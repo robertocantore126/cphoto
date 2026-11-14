@@ -67,7 +67,15 @@ static void read_block(Rd *r, PsdLayer *l, bool psb, uint64_t end) {
 	if (key_is(key, "luni") && len >= 4) read_unicode_name(r, (uint32_t)len, l->name, sizeof l->name);
 	else if ((key_is(key, "lsct") || key_is(key, "lsdk")) && len >= 4) l->section = (int)r32(r);
 	else if (key_is(key, "iOpa") && len >= 1) l->fill = r8(r);
-	else if (key_is(key, "lfx2") || key_is(key, "lrFX") || key_is(key, "lmfx")) l->effects = true;
+	else if (key_is(key, "lfx2") || key_is(key, "lmfx")) {
+		l->effects = true;
+		if (len <= (1u << 20)) { /* psd_fx.c reads it; a bigger block is not a real record */
+			l->fx = xmalloc((size_t)len);
+			rbytes(r, l->fx, (size_t)len);
+			l->fx_len = (uint32_t)len;
+		}
+	}
+	else if (key_is(key, "lrFX")) l->effects = true; /* legacy (Photoshop 5) effects: reported, not read */
 	else if (key_is(key, "SoLd") || key_is(key, "PlLd") || key_is(key, "SoLE")) l->smart = true;
 	else if (key_is(key, "TySh") || key_is(key, "tySh")) l->text = true;
 	else if (key_is(key, "SoCo") || key_is(key, "GdFl") || key_is(key, "PtFl")) l->fill_layer = true;
@@ -180,6 +188,7 @@ PsdFile *psd_open(const wchar_t *path, char *err, size_t cap) {
 void psd_close(PsdFile *p) {
 	if (!p) return;
 	if (p->f) fclose(p->f);
+	for (int i = 0; i < p->nlayers; i++) xfree(p->layers[i].fx);
 	xfree(p->layers);
 	xfree(p);
 }

@@ -3,6 +3,7 @@
  * layer's tiles. Tiles of one value become shared tiles (E2), fully transparent ones are dropped. */
 #define PC_MEM_TAG MEM_IO
 #include "psd.h"
+#include "psd_fx.h"
 #include "plat.h"
 #include "trace/trace.h"
 
@@ -251,6 +252,24 @@ static void left_out(PsdReport *rep, const char *why) {
 	}
 }
 
+/* The effects of one layer: their counts, and why any were left out. */
+static void merge_fx(PsdReport *rep, const FxStats *st) {
+	rep->fx_applied += st->applied;
+	rep->fx_skipped += st->skipped;
+	for (int i = 0; i < 3; i++) {
+		int slot = -1;
+		if (!st->why[i][0]) continue;
+		for (int k = 0; k < 3; k++) {
+			if (!strcmp(rep->fx_why[k], st->why[i])) { rep->fx_why_n[k] += st->why_n[i]; slot = -2; break; }
+			if (!rep->fx_why[k][0] && slot == -1) slot = k;
+		}
+		if (slot >= 0) {
+			snprintf(rep->fx_why[slot], sizeof rep->fx_why[slot], "%s", st->why[i]);
+			rep->fx_why_n[slot] = st->why_n[i];
+		}
+	}
+}
+
 static void note(PsdReport *rep, const char *what, int n) {
 	if (!n) return;
 	size_t at = strlen(rep->notes);
@@ -316,7 +335,26 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 		}
 		ok = load_layer(p, pl, &l, &b, &in, pixels);
 		if (!ok) { snprintf(err, cap, "The pixels of layer %d (\"%s\") are damaged or use ZIP compression, which is not read yet.", i, pl->name); layer_free(&l); break; }
+		/* Its effects become layers of their own: behind it, the layer, then the ones above. */
+		Fx fx;
+		FxStats st;
+		FxStack stack;
+		memset(&stack, 0, sizeof stack);
+		bool has_fx = pl->fx_len && psd_fx_parse(pl, &fx, &st);
+		if (has_fx) {
+			char ferr[128] = "";
+			if (!psd_fx_build(&l, &fx, d, &stack, &st, ferr, sizeof ferr)) {
+				fx_skipped_add(&st, ferr[0] ? ferr : "an effect that could not be built");
+				memset(&stack, 0, sizeof stack);
+			}
+		}
+		for (int k = 0; k < stack.next; k++) doc_insert_layer(d, d->nlayers, &stack.ext[k]);
 		doc_insert_layer(d, d->nlayers, &l);
+		for (int k = 0; k < stack.nover; k++) doc_insert_layer(d, d->nlayers, &stack.over[k]);
+		if (has_fx) {
+			rep->fx_layers += stack.next + stack.nover;
+			merge_fx(rep, &st);
+		}
 	}
 	xfree(b.buf);
 	xfree(b.rows);
@@ -326,7 +364,9 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	note(rep, "groups flattened approximately", rep->approx_groups);
 	note(rep, "adjustment layers not computed (left out)", rep->unsupported_adjust);
 	for (int k = 0; k < 6 && rep->why[k][0]; k++) note(rep, rep->why[k], rep->why_count[k]);
-	note(rep, "layers with effects (shown without them)", rep->effects);
+	note(rep, "layers with effects", rep->effects);
+	note(rep, "layer effects drawn as their own layers", rep->fx_applied);
+	for (int k = 0; k < 3 && rep->fx_why[k][0]; k++) note(rep, rep->fx_why[k], rep->fx_why_n[k]);
 	note(rep, "smart objects, text or fill layers (shown as stored pixels)", rep->smart + rep->text + rep->fill_layers);
 	PC_ZONE_END();
 	if (!ok) { doc_free(d); return NULL; }

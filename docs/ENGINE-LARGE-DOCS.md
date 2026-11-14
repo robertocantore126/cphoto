@@ -206,8 +206,33 @@ motivo nel report.
 - PSB di riferimento: 73 regolazioni, 57 calcolate; restano fuori 14 Mappe sfumatura non
   Classiche (Percettiva/Smooth) e 2 con più di due stop. Il composito è ancora lontano da quello di
   Photoshop per gli effetti di livello (98 livelli) e quelle mappe.
-- Prossimo in E4: Mappa sfumatura a N stop con i metodi di interpolazione (`gradient_bake.rs`),
-  poi gli effetti di livello; gruppi veri con E3.6; ZIP (inflate).
+**Effetti di livello (2026-11-14, branch `feat/psd-layer-effects`).** Il blocco `lfx2`/`lmfx` di
+ogni livello (max 1 MiB) si legge con `src/psd_desc.c` (`psd_fx_parse.c` lo mappa sugli effetti:
+ombre, ombre interne, bagliori esterni/interni, satinazione, sovrapposizione colore e sfumatura,
+contorno, smusso/rilievo). Gli effetti non restano un campo del documento: all'import ognuno
+diventa un livello pixel a sé, sotto o sopra il livello, con la fusione e l'opacità dell'effetto,
+composto dall'ordine di Photoshop (ombre, bagliori esterni, contorno, smusso esterno, livello,
+sovrapposizioni, satinazione, bagliore interno, ombra interna, contorno interno, smusso interno).
+Le mappe (`src/psd_fx_map.c`: EDT esatta di Felzenszwalb, due passate box per la sfumatura,
+contorni lineari a tratti, campionamento della sfumatura) e i colori (`src/psd_fx_paint.c`) sono il
+porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
+- Ciò che il file dichiara ma non si può disegnare (motivo nel `PsdReport`): pattern di
+  sovrapposizione/smusso, effetti con disturbo, smusso Chisel, fusione Dissolvi, contorno
+  sfumato.
+  `lrFX` (i sei effetti «vecchi», pre-CS) resta solo segnalato.
+- Gate `tests/test_psd_fx.c`: nove fixture fatte da Photoshop (`tools/ps-adjust/make-fx.ps1` +
+  `fx.jsx`, in `E:\ps-fx\out` o `%CPHOTO_FX_FIXTURES%`), una foto più un rettangolo con un solo
+  stile; l'oracolo è la copia appiattita `<nome>-flat.psd` (l'immagine composta dentro il PSD a
+  livelli non sempre si ricompone dopo `setd`). Scarti misurati, fissati come cricchetto: 0 per
+  Sovrapposizione colore; 1 Satina; 2 Ombra; 3 Ombra interna; 7 Bagliore esterno e interno (96,0 e
+  95,4% esatti); 42 Contorno (99,7%, solo gli angoli: l'unione dello stroke di Photoshop è più
+  tonda della distanza euclidea); 109 Smusso e 160 Rilievo (95,1 e 94,3%), dove le facce non stanno
+  ancora dove le mette lo smusso Smooth di Photoshop.
+- Le fixture scrivono gli stili con `useGlobalLight` falso: con la luce globale attiva Photoshop
+  salva in `lagl` l'angolo del documento e non quello con cui ha disegnato, quindi il file mente
+  sull'ombra. Per gli effetti sui livelli `lagl` è comunque l'unica informazione disponibile.
+- Prossimo in E4: le facce dello smusso Smooth e Rilievo; Mappa sfumatura a N stop con i metodi di
+  interpolazione (`gradient_bake.rs`); gruppi veri con E3.6; ZIP (inflate).
 - (Prima:) le regolazioni restanti (dai descrittori, porting da `psd_import.rs` e
   `crates/compose/src/adjust*`), poi gli effetti di livello; gruppi veri con E3.6; ZIP (inflate).
 

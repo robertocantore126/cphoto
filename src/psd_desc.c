@@ -124,6 +124,39 @@ bool psd_desc_object(PsdBytes d, const char *key, PsdBytes *out) {
 	return true;
 }
 
+bool psd_desc_enum(PsdBytes d, const char *key, char *out, size_t cap) {
+	Cur c;
+	char t[4], type[64];
+	if (!find(d, key, &c, t) || memcmp(t, "enum", 4)) return false;
+	id(&c, type, sizeof type);
+	id(&c, out, cap);
+	return c.ok;
+}
+
+int psd_desc_list(PsdBytes d, const char *key, PsdBytes *items, int max) {
+	Cur c;
+	char t[4];
+	if (!find(d, key, &c, t) || memcmp(t, "VlLs", 4)) return -1;
+	uint32_t n = u32(&c);
+	if (n > (1u << 20)) return -1;
+	int k = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		char it[4];
+		if (!need(&c, 4)) return -1;
+		memcpy(it, c.p + c.at, 4);
+		c.at += 4;
+		if (!memcmp(it, "Objc", 4) || !memcmp(it, "GlbO", 4)) {
+			if (k < max) { items[k].p = c.p + c.at; items[k].n = c.n - c.at; }
+			k++;
+			skip_descriptor(&c);
+			if (!c.ok) return -1;
+		} else if (!skip_value(&c, it)) {
+			return -1;
+		}
+	}
+	return k;
+}
+
 int psd_desc_count(PsdBytes d) {
 	Cur c = { d.p, d.n, 0, true };
 	unicode(&c);

@@ -11,8 +11,10 @@
  * fill, clipping, visibility, pass-through groups (flattened: exact at 100% opacity), and the
  * adjustment layers cphoto has (psd_adjust.c: Levels, Curves, Hue/Saturation, Color Balance,
  * Brightness/Contrast, Exposure, Vibrance, Black & White, Photo Filter, Channel Mixer, Selective
- * Color, two-stop Gradient Map, Invert, Posterize, Threshold). Everything else is reported in
- * PsdReport and shown with the pixels the file holds. */
+ * Color, two-stop Gradient Map, Invert, Posterize, Threshold), and the layer effects of the
+ * `lfx2`/`lmfx` block (psd_fx.h): each one is imported as its own pixel layer under or over the
+ * layer it decorates, with the effect's own blend mode and opacity. Everything else is reported
+ * in PsdReport and shown with the pixels the file holds. */
 #ifndef PC_PSD_H
 #define PC_PSD_H
 
@@ -41,6 +43,8 @@ typedef struct {
 	uint8_t cged[512];        /* CgEd: Brightness/Contrast's modern settings */
 	uint32_t cged_len;
 	bool effects, smart, text, fill_layer;
+	uint8_t *fx;              /* the lfx2/lmfx block (psd_fx.c): version + effects descriptor */
+	uint32_t fx_len;
 } PsdLayer;
 
 typedef struct {
@@ -60,6 +64,9 @@ typedef struct {
 	char why[6][64];          /* distinct reasons they were left out, with counts */
 	int why_count[6];
 	int effects, smart, text, fill_layers; /* shown as their stored pixels */
+	int fx_applied, fx_skipped, fx_layers; /* layer effects turned into layers, and what was left out */
+	char fx_why[3][48];
+	int fx_why_n[3];
 	char notes[512];
 } PsdReport;
 
@@ -77,6 +84,9 @@ bool psd_desc_number(PsdBytes d, const char *key, double *out);  /* long, doub o
 bool psd_desc_bool(PsdBytes d, const char *key, bool *out);
 bool psd_desc_object(PsdBytes d, const char *key, PsdBytes *out);
 int psd_desc_count(PsdBytes d);
+bool psd_desc_enum(PsdBytes d, const char *key, char *out, size_t cap);
+/* The descriptors of a list value; the count (which may exceed max), or -1. */
+int psd_desc_list(PsdBytes d, const char *key, PsdBytes *items, int max);
 
 /* An adjustment layer's record as cphoto's Adjust (psd_adjust.c); false with the reason when
  * cphoto cannot reproduce it exactly. */
