@@ -25,7 +25,8 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-#define PCC_MAGIC "PCCDOC02"
+#define PCC_MAGIC "PCCDOC03"
+#define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
 
 static bool wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n; }
@@ -77,6 +78,17 @@ static bool save_native(const Document *d, const wchar_t *path) {
 			int32_t xy[2] = { e->x, e->y };
 			ok = wr(f, xy, 8) && wr(f, e->t->data, tb);
 		}
+		/* the layer mask, after the pixels so a 02 file keeps its layout */
+		uint8_t mask_flags[2] = { l->has_mask, l->mask_enabled };
+		int32_t mcount = l->has_mask ? l->mask.count : 0;
+		ok = ok && wr(f, mask_flags, 2) && wr(f, &mcount, 4);
+		size_t mb = surface_tile_bytes(&l->mask);
+		for (int s = 0; ok && s < l->mask.cap; s++) {
+			const TileSlot *e = &l->mask.slots[s];
+			if (!e->t) continue;
+			int32_t xy[2] = { e->x, e->y };
+			ok = wr(f, xy, 8) && wr(f, e->t->data, mb);
+		}
 	}
 	if (fclose(f) != 0) ok = false;
 	return ok;
@@ -88,9 +100,11 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	char magic[8];
 	int32_t hdr[6];
 	float dpi;
-	bool known = rd(f, magic, 8) != 0; /* 02 writes the adjustment record, 01 predates it */
-	bool v1 = known && memcmp(magic, PCC_MAGIC_V1, 8) == 0;
-	if (!known || (!v1 && memcmp(magic, PCC_MAGIC, 8) != 0) || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
+	/* 03 adds the layer masks, 02 the adjustment record, 01 neither */
+	bool known = rd(f, magic, 8) != 0;
+	int ver = known ? magic[7] - '0' : 0;
+	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 3;
+	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
 		snprintf(err, errcap, "Not a cphoto document.");
@@ -109,7 +123,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		int32_t blend, count;
 		ok = rd(f, l.name, sizeof l.name) && rd(f, flags, 8) && rd(f, &blend, 4) && rd(f, &l.opacity, 4) && rd(f, &l.fill_opacity, 4) && rd(f, &count, 4);
 		l.name[sizeof l.name - 1] = 0;
-		if (ok && !v1) ok = rd_adjust(f, &l.adjust); /* 01 documents have no adjustment layers */
+		if (ok && ver >= 2) ok = rd_adjust(f, &l.adjust);
 		l.visible = flags[0]; l.locks.transparent = flags[1]; l.locks.pixels = flags[2]; l.locks.position = flags[3];
 		l.locks.all = flags[4]; l.clipped = flags[5]; l.is_background = flags[6]; l.kind = (LayerKind)flags[7];
 		l.blend = (blend >= 0 && blend < BLEND_COUNT) ? (BlendMode)blend : BLEND_NORMAL;
@@ -118,6 +132,19 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 			int32_t xy[2];
 			ok = rd(f, xy, 8);
 			if (ok) ok = rd(f, surface_tile_mut(&l.pixels, xy[0], xy[1]), tb);
+		}
+		if (ok && ver >= 3) {
+			uint8_t mask_flags[2];
+			int32_t mcount = 0;
+			ok = rd(f, mask_flags, 2) && rd(f, &mcount, 4) && mcount >= 0;
+			l.has_mask = ok && mask_flags[0] != 0;
+			l.mask_enabled = ok && mask_flags[1] != 0;
+			size_t mb = surface_tile_bytes(&l.mask);
+			for (int t = 0; ok && t < mcount; t++) {
+				int32_t xy[2];
+				ok = rd(f, xy, 8);
+				if (ok) ok = rd(f, surface_tile_mut(&l.mask, xy[0], xy[1]), mb);
+			}
 		}
 		doc_insert_layer(d, d->nlayers, &l);
 	}

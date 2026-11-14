@@ -85,7 +85,10 @@ static const Menu MENUS[] = {
 		{ "New Brightness/Contrast Adjustment Layer", "layer.adjustment.brightnessContrast" },
 		{ "New Hue/Saturation Adjustment Layer", "layer.adjustment.hueSaturation" },
 		{ "New Invert Adjustment Layer", "layer.adjustment.invert" },
-		{ "New Desaturate Adjustment Layer", "layer.adjustment.desaturate" } } },
+		{ "New Desaturate Adjustment Layer", "layer.adjustment.desaturate" },
+		{ "Reveal All", "layer.mask.revealAll", true }, { "Hide All", "layer.mask.hideAll" },
+		{ "Apply Layer Mask", "layer.mask.apply" }, { "Delete Layer Mask", "layer.mask.delete" },
+		{ "Disable/Enable Layer Mask", "layer.mask.toggle" } } },
 	{ "Select", { { "All", "select.all" }, { "Deselect", "select.deselect" }, { "Inverse", "select.inverse" } } },
 	{ "View", { { "Zoom In", "view.zoomIn" }, { "Zoom Out", "view.zoomOut" }, { "Fit on Screen", "view.fit", true }, { "100%", "view.actual" } } },
 	{ "Window", { { "Color", "window.color" }, { "History", "window.history" }, { "Layers", "window.layers" },
@@ -578,6 +581,72 @@ static void draw_thumb(App *a, Rect r, const Layer *l) {
 	PC_ZONE_END();
 }
 
+static void draw_mask_thumb(App *a, Rect r, const Layer *l);
+
+/* One row of the layer list: visibility, thumbnail, mask thumbnail, name and locks. */
+static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
+	Ui *u = &a->ui;
+	Session *s = &a->s;
+	Document *d = s->doc;
+	Layer *l = &d->layers[i];
+	bool hov = ui_hover(u, row) && rect_contains(list, u->mx, u->my);
+	if (i == d->active) fill_rect(&u->fb, row, u->t.row_selected);
+	else if (hov) fill_rect(&u->fb, row, u->t.hover);
+	Rect eye = rect_xywh(row.x0 + S(u, 6), row.y0 + (rh - S(u, 24)) / 2, S(u, 24), S(u, 24));
+	if (ui_icon_button(u, uid("lp.eye", (int)l->id), eye, l->visible ? "eye" : "eye-off", false, true)) layer_set_visible(s, i, !l->visible);
+	int indent = l->clipped ? S(u, 14) : 0;
+	if (l->clipped) ui_icon(u, "clip-below", eye.x1 + S(u, 10), (row.y0 + row.y1) / 2, S(u, 12), u->t.text_dim);
+	Rect th = rect_xywh(eye.x1 + S(u, 8) + indent, row.y0 + S(u, 4), rh - S(u, 8), rh - S(u, 8));
+	draw_thumb(a, th, l);
+	Rect mth = th;
+	if (l->has_mask) { /* the mask sits next to the pixels; a click switches what the brush paints */
+		mth = rect_xywh(th.x1 + S(u, 4), th.y0, rect_w(th), rect_h(th));
+		draw_mask_thumb(a, mth, l);
+		if (u->pressed && !u->press_consumed && ui_hover(u, mth)) {
+			layer_select(s, i);
+			if (u->mods & KMOD_SHIFT) layer_toggle_mask(s);
+			else s->mask_edit = !s->mask_edit;
+			u->press_consumed = true;
+		}
+	} else if (u->pressed && !u->press_consumed && ui_hover(u, th)) {
+		layer_select(s, i);
+		s->mask_edit = false;
+		u->press_consumed = true;
+	}
+	Rect nr = rect_make(mth.x1 + S(u, 10), row.y0, row.x1 - S(u, 30), row.y1);
+	if (a->rename_index == i && u->focus == uid("lp.rename", 0)) {
+		bool done;
+		Rect er = rect_make(nr.x0, row.y0 + S(u, 8), nr.x1, row.y1 - S(u, 8));
+		ui_text_field(u, uid("lp.rename", 0), er, a->rename_buf, sizeof a->rename_buf, &done);
+		if (done) layer_rename(s, i, a->rename_buf);
+	} else {
+		draw_text(&u->fb, nr, l->name, FONT_BODY, u->t.text, ALIGN_LEFT);
+		if (u->dbl && (ui_hover(u, nr) || ui_hover(u, th)) && !l->is_background) {
+			if (l->kind == LAYER_ADJUSTMENT && adjust_has_params(l->adjust.kind)) { /* reopen its properties */
+				layer_select(s, i);
+				a->adj_channel = 0;
+				a->dialog = 2;
+				u->focus = 0;
+			} else {
+				a->rename_index = i;
+				snprintf(a->rename_buf, sizeof a->rename_buf, "%s", l->name);
+				u->focus = uid("lp.rename", 0);
+				snprintf(u->edit, sizeof u->edit, "%s", l->name);
+				u->edit_fresh = true;
+				u->edit_commit = u->edit_cancel = false;
+			}
+		}
+	}
+	if (l->locks.all || l->locks.pixels || l->locks.position || l->locks.transparent || l->is_background)
+		ui_icon(u, "lock", row.x1 - S(u, 16), (row.y0 + row.y1) / 2, S(u, 13), u->t.text_dim);
+	if (u->pressed && !u->press_consumed && hov && !ui_hover(u, eye)) {
+		layer_select(s, i);
+		a->drag_layer = i;
+		a->layer_dragging = false;
+		u->active = uid("lp.row", 0);
+	}
+}
+
 /* Dragging a row reorders the layer: the insertion line follows the pointer. */
 static void layers_drag(App *a, Rect list, int rh) {
 	Ui *u = &a->ui;
@@ -598,6 +667,31 @@ static void layers_drag(App *a, Rect list, int rh) {
 		layer_reorder(s, from, to);
 		a->layer_dragging = false;
 	}
+}
+
+/* The mask stacked next to its layer's thumbnail, as in Photoshop; a disabled mask is dimmed. */
+static void draw_mask_thumb(App *a, Rect r, const Layer *l) {
+	Ui *u = &a->ui;
+	Document *d = a->s.doc;
+	PC_ZONE_BEGIN("ui.mask_thumbnail", CAT_UI);
+	fill_rect(&u->fb, r, u->t.field);
+	Rect c = rect_isect(r, u->fb.clip);
+	for (int y = c.y0; y < c.y1; y++) {
+		int dy = (int)((y - r.y0) * (double)d->h / rect_h(r));
+		for (int x = c.x0; x < c.x1; x++) {
+			int dx = (int)((x - r.x0) * (double)d->w / rect_w(r));
+			float v = surface_sample0(&l->mask, imin(dx, d->w - 1), imin(dy, d->h - 1));
+			if (!l->mask_enabled) v = v * 0.45f + 0.3f;
+			int g = (int)(fclamp(v, 0, 1) * 255 + 0.5f);
+			u->fb.px[(size_t)y * u->fb.w + x] = rgb(g, g, g);
+		}
+	}
+	bool editing = a->s.mask_edit && d->nlayers && &d->layers[d->active] == l;
+	stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, fmax2(1, u->sc),
+		editing ? u->t.accent : u->t.field_border);
+	if (!l->mask_enabled) ui_icon(u, "ban", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, imin(rect_w(r), rect_h(r)) * 2 / 3, u->t.text_dim);
+	PC_COUNT(C_THUMB_PIXELS, (int64_t)rect_w(c) * rect_h(c));
+	PC_ZONE_END();
 }
 
 static void draw_layers_panel(App *a, Rect r) {
@@ -647,57 +741,13 @@ static void draw_layers_panel(App *a, Rect r) {
 	if (ui_hover(u, list) && u->wheel != 0) { a->layer_scroll -= (int)(u->wheel * rh); u->wheel = 0; }
 	a->layer_scroll = iclamp(a->layer_scroll, 0, imax(0, total - rect_h(list)));
 	fb_set_clip(&u->fb, list);
-	int hover_index = -1;
 	for (int k = 0; k < d->nlayers; k++) {
 		int i = d->nlayers - 1 - k;
-		Layer *l = &d->layers[i];
 		Rect row = rect_xywh(list.x0, list.y0 + k * rh - a->layer_scroll, rect_w(list), rh);
 		if (row.y1 < list.y0 || row.y0 > list.y1) continue;
-		bool hov = ui_hover(u, row) && rect_contains(list, u->mx, u->my);
-		if (hov) hover_index = i;
-		if (i == d->active) fill_rect(&u->fb, row, u->t.row_selected);
-		else if (hov) fill_rect(&u->fb, row, u->t.hover);
-		Rect eye = rect_xywh(row.x0 + S(u, 6), row.y0 + (rh - S(u, 24)) / 2, S(u, 24), S(u, 24));
-		if (ui_icon_button(u, uid("lp.eye", (int)l->id), eye, l->visible ? "eye" : "eye-off", false, true)) layer_set_visible(s, i, !l->visible);
-		int indent = l->clipped ? S(u, 14) : 0;
-		if (l->clipped) ui_icon(u, "clip-below", eye.x1 + S(u, 10), (row.y0 + row.y1) / 2, S(u, 12), u->t.text_dim);
-		Rect th = rect_xywh(eye.x1 + S(u, 8) + indent, row.y0 + S(u, 4), rh - S(u, 8), rh - S(u, 8));
-		draw_thumb(a, th, l);
-		Rect nr = rect_make(th.x1 + S(u, 10), row.y0, row.x1 - S(u, 30), row.y1);
-		if (a->rename_index == i && u->focus == uid("lp.rename", 0)) {
-			bool done;
-			Rect er = rect_make(nr.x0, row.y0 + S(u, 8), nr.x1, row.y1 - S(u, 8));
-			ui_text_field(u, uid("lp.rename", 0), er, a->rename_buf, sizeof a->rename_buf, &done);
-			if (done) layer_rename(s, i, a->rename_buf);
-		} else {
-			draw_text(&u->fb, nr, l->name, l->is_background ? FONT_BODY : FONT_BODY, u->t.text, ALIGN_LEFT);
-			if (u->dbl && (ui_hover(u, nr) || ui_hover(u, th)) && !l->is_background) {
-				if (l->kind == LAYER_ADJUSTMENT && adjust_has_params(l->adjust.kind)) { /* reopen its properties */
-					layer_select(s, i);
-					a->adj_channel = 0;
-					a->dialog = 2;
-					u->focus = 0;
-				} else {
-					a->rename_index = i;
-					snprintf(a->rename_buf, sizeof a->rename_buf, "%s", l->name);
-					u->focus = uid("lp.rename", 0);
-					snprintf(u->edit, sizeof u->edit, "%s", l->name);
-					u->edit_fresh = true;
-					u->edit_commit = u->edit_cancel = false;
-				}
-			}
-		}
-		if (l->locks.all || l->locks.pixels || l->locks.position || l->locks.transparent || l->is_background)
-			ui_icon(u, "lock", row.x1 - S(u, 16), (row.y0 + row.y1) / 2, S(u, 13), u->t.text_dim);
-		if (u->pressed && !u->press_consumed && hov && !ui_hover(u, eye)) {
-			layer_select(s, i);
-			a->drag_layer = i;
-			a->layer_dragging = false;
-			u->active = uid("lp.row", 0);
-		}
+		draw_layer_row(a, list, row, i, rh);
 	}
 	layers_drag(a, list, rh);
-	(void)hover_index;
 	fb_reset_clip(&u->fb);
 	/* footer */
 	Rect ft = rect_make(body.x0, body.y1 - footer_h, body.x1, body.y1);

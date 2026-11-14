@@ -75,6 +75,7 @@ typedef struct Session {
 	bool poly_active;       /* polygonal lasso: points placed, waiting for close */
 	Rect damage;            /* union since the UI last looked; for overlay redraws */
 	bool sel_changed;
+	bool mask_edit;         /* painting goes to the active layer's mask instead of its pixels */
 
 	/* clipboard (engine_clip.c) */
 	double paste_cx, paste_cy; /* where a paste centres when there is no selection: the app sets the view centre */
@@ -141,6 +142,12 @@ void layer_select(Session *s, int index);
 void layer_rename(Session *s, int index, const char *name);
 void layer_reorder(Session *s, int from, int to);
 void layer_toggle_lock(Session *s, int index, int which /* 0 transparent, 1 pixels, 2 position, 3 all */);
+
+/* Layer masks: grayscale coverage in the layer's pixel space, 1 = shown. */
+void layer_add_mask(Session *s, bool hide_all);
+void layer_delete_mask(Session *s);
+void layer_apply_mask(Session *s);
+void layer_toggle_mask(Session *s);
 
 /* Adjustment layers (adjust.h): inserted above the active layer and edited live. */
 void layer_new_adjustment(Session *s, AdjustKind kind);

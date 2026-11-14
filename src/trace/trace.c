@@ -96,7 +96,7 @@ static double g_gauge[G_COUNT];
 static const char *COUNTER_NAMES[C_COUNT] = {
 	"frames", "input events", "commands", "history pushes",
 	"tiles composed", "pixels composed", "mip tiles", "tiles created", "tile COW copies", "tiles freed",
-	"comp cache hit", "comp cache miss", "adjusted pixels", "adjust LUT hit", "adjust LUT miss", "icon hit", "icon miss", "icon evict",
+	"comp cache hit", "comp cache miss", "adjusted pixels", "adjust LUT hit", "adjust LUT miss", "masked pixels", "icon hit", "icon miss", "icon evict",
 	"dabs", "stroke pixels", "canvas pixels", "thumb pixels",
 	"text hit", "text miss", "text evict", "text fallback", "canvas full", "canvas partial", "canvas mismatch",
 	"allocs", "frees", "alloc bytes",

@@ -47,9 +47,13 @@ typedef struct {
 	bool has_last;
 	double carry;         /* path distance to the next dab */
 	int ndabs;
+	bool mask_mode;       /* the target is a layer mask: grayscale ink, no selection, no blend mode */
 } StrokeRenderer;
 
 void stroke_begin(StrokeRenderer *s, const BrushSettings *b, const Surface *layer, const Surface *sel, Rect clip, bool lock_alpha);
+/* A stroke into a layer mask: the brush colour's luminance is the ink (black hides, white reveals),
+ * the eraser reveals, and there is no selection or blend mode (Photoshop's mask painting). */
+void stroke_begin_mask(StrokeRenderer *s, const BrushSettings *b, const Surface *mask, Rect clip);
 /* Adds a pointer sample, places the dabs it reaches, and repaints target from pre + coverage over
  * the damaged rect, which it returns. */
 Rect stroke_add(StrokeRenderer *s, StrokePoint p, Surface *target);

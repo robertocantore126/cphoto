@@ -20,13 +20,19 @@ void layer_init(Layer *l, const Document *d, const char *name) {
 	l->kind = LAYER_RASTER;
 	l->adjust = adjust_default(ADJ_NONE);
 	surface_init(&l->pixels, doc_layer_format(d), NULL);
+	float shown[1] = { 1.0f }; /* a missing mask tile is "shown", so an empty mask reveals all */
+	surface_init(&l->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), shown);
 }
 
-void layer_free(Layer *l) { surface_free(&l->pixels); }
+void layer_free(Layer *l) {
+	surface_free(&l->pixels);
+	surface_free(&l->mask);
+}
 
 void layer_clone(Layer *dst, const Layer *src) {
 	*dst = *src;
 	surface_clone(&dst->pixels, &src->pixels);
+	surface_clone(&dst->mask, &src->mask);
 }
 
 static void doc_reserve(Document *d, int n) {

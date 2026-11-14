@@ -214,6 +214,7 @@ static const struct { const char *id; bool must_change; } COMMANDS_TESTED[] = {
 	{ "edit.fillForeground", true }, { "edit.clear", true }, { "select.inverse", false },
 	{ "select.deselect", false }, { "select.all", false }, { "select.deselect", false },
 	{ "layer.delete", false }, { "color.swap", false }, { "edit.fillBackground", true },
+	{ "layer.mask.hideAll", true }, { "layer.mask.toggle", true }, { "layer.mask.apply", true },
 	{ "layer.adjustment.invert", true }, { "layer.adjustment.levels", false },
 	{ "layer.flatten", false },
 };

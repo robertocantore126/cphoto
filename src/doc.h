@@ -31,6 +31,9 @@ typedef struct Layer {
 	LayerKind kind;
 	Adjust adjust;      /* LAYER_ADJUSTMENT: what the layer does to the stack below it */
 	Surface pixels;
+	Surface mask;       /* layer mask: Gray U8 coverage in the layer's own pixel space, 1 = shown */
+	bool has_mask;
+	bool mask_enabled;
 	int ox, oy;         /* Move Tool drag in progress: pixels are shown shifted by (ox, oy) and
 	                     * translated for real on release. 0 at every other time. */
 } Layer;

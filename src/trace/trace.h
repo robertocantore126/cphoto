@@ -64,6 +64,7 @@ typedef enum {
 	C_ADJUST_PIXELS,    /* pixels an adjustment layer evaluated */
 	C_ADJ_LUT_HIT,      /* adjustment curves whose table was still the one for these params */
 	C_ADJ_LUT_MISS,     /* adjustment tables rebuilt (once per worker and parameter set) */
+	C_MASKED_PIXELS,    /* pixels read through a layer mask while composing */
 	C_ICON_HIT,
 	C_ICON_MISS,
 	C_ICON_EVICT,       /* the icon cache never evicts; kept so a future limit shows up */

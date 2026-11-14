@@ -5,7 +5,7 @@
 /* Per-worker scratch (docs/RULES.md 4.3: no allocation per item in a parallel loop). Slot 0 is
  * handed to callers through compose_scratch for compose_region's output; slots 1-2 are
  * compose_region's own. Buffers grow and are kept. */
-typedef struct { float *buf[3]; size_t cap[3]; } Scratch;
+typedef struct { float *buf[4]; size_t cap[4]; } Scratch;
 static Scratch g_scratch[PAR_MAX_THREADS];
 
 static float *scratch_get(int slot, size_t nfloats) {
@@ -34,6 +34,7 @@ void compose_region(const Document *d, Rect r, float *out) {
 	memset(out, 0, n * 4 * sizeof(float));
 	float *src = scratch_get(1, n * 4);
 	float *base_alpha = scratch_get(2, n); /* content alpha of the current clipping base */
+	float *cov = scratch_get(3, n);        /* the current layer's mask coverage */
 	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n);
 	bool base_visible = false, base_loaded = false;
 	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
@@ -46,15 +47,31 @@ void compose_region(const Document *d, Rect r, float *out) {
 			base_loaded = false;
 		}
 		if (!l->visible || (l->clipped && !base_visible)) continue;
+		bool masked = l->has_mask && l->mask_enabled;
+		if (masked) {
+			surface_read_mask_region(&l->mask, lr, cov);
+			PC_COUNT(C_MASKED_PIXELS, (int64_t)n);
+		}
 		if (l->kind == LAYER_ADJUSTMENT) { /* edits the stack below it, has no pixels of its own */
 			float opacity = l->opacity * l->fill_opacity;
-			adjust_apply(out, (int)n, &l->adjust, opacity, (l->clipped && base_loaded) ? base_alpha : NULL, quantum);
+			bool clipped = l->clipped && base_loaded;
+			const float *cover = NULL;
+			if (masked || clipped) {
+				for (size_t i = 0; i < n; i++) {
+					float c = masked ? cov[i] : 1.0f;
+					if (clipped) c *= base_alpha[i];
+					cov[i] = c;
+				}
+				cover = cov;
+			}
+			adjust_apply(out, (int)n, &l->adjust, opacity, cover, quantum);
 			continue;
 		}
 		float opacity = l->opacity * l->fill_opacity;
 		if (opacity <= 0.0f) {
 			if (!l->clipped) { /* still the base of its clipping group */
 				surface_read_rgba_region(&l->pixels, lr, src);
+				if (masked) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= cov[i];
 				for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
 				base_loaded = true;
 			}
@@ -65,6 +82,7 @@ void compose_region(const Document *d, Rect r, float *out) {
 			continue;
 		}
 		surface_read_rgba_region(&l->pixels, lr, src);
+		if (masked) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= cov[i];
 		if (!l->clipped) {
 			for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
 			base_loaded = true;

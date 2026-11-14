@@ -98,6 +98,11 @@ void stroke_begin(StrokeRenderer *s, const BrushSettings *b, const Surface *laye
 	s->cov = xcalloc((size_t)s->ctw * s->cth, sizeof(float *));
 }
 
+void stroke_begin_mask(StrokeRenderer *s, const BrushSettings *b, const Surface *mask, Rect clip) {
+	stroke_begin(s, b, mask, NULL, clip, false);
+	s->mask_mode = true;
+}
+
 void stroke_end(StrokeRenderer *s) {
 	if (s->cov) {
 		for (int i = 0; i < s->ctw * s->cth; i++) xfree(s->cov[i]);
@@ -172,8 +177,35 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure) {
 	return r;
 }
 
+/* Repaint a mask target = pre + coverage over r: the ink is the brush colour's luminance, and the
+ * eraser reveals (starts from coverage and moves towards 1), as in Photoshop. */
+static void apply_mask(StrokeRenderer *s, Rect r, Surface *target) {
+	int w = rect_w(r), h = rect_h(r);
+	size_t n = (size_t)w * h;
+	PC_ZONE_BEGIN("paint.apply_mask", CAT_CPU);
+	PC_COUNT(C_STROKE_PIXELS, (int64_t)n);
+	float *buf = xmalloc(n * sizeof(float));
+	surface_read_mask_region(&s->pre, r, buf);
+	float op = fclamp(s->b.opacity, 0.0f, 1.0f);
+	float ink = 0.299f * s->b.color[0] + 0.587f * s->b.color[1] + 0.114f * s->b.color[2];
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			size_t i = (size_t)y * w + x;
+			float c = cov_get(s, r.x0 + x - s->clip.x0, r.y0 + y - s->clip.y0);
+			if (c <= 0.0f) continue;
+			float a = c * op;
+			float to = s->b.erase ? 1.0f : ink;
+			buf[i] += (to - buf[i]) * a;
+		}
+	}
+	surface_write_mask_region(target, r, buf);
+	xfree(buf);
+	PC_ZONE_END();
+}
+
 /* Repaint target = pre + coverage over r. */
 static void apply(StrokeRenderer *s, Rect r, Surface *target) {
+	if (s->mask_mode) { apply_mask(s, r, target); return; }
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
 	PC_ZONE_BEGIN("paint.apply", CAT_CPU);
@@ -237,7 +269,7 @@ static Rect stroke_add_impl(StrokeRenderer *s, StrokePoint p, Surface *target) {
 		s->last = p;
 	}
 	if (!rect_is_empty(dmg)) {
-		apply(s, dmg, target);
+		apply(s, dmg, target); /* mask_mode picks the grayscale path */
 		s->bounds = rect_union(s->bounds, dmg);
 	}
 	return dmg;
