@@ -110,103 +110,11 @@ static bool is_hdr(int quantum) { return quantum == 0; }
 
 /* ---------------- Hue/Saturation (color.rs) ---------------- */
 
-typedef struct { float h, s, l; } Hsl;
-
-static Hsl rgb_to_hsl(const float c[3]) {
-	float max = fmax2(fmax2(c[0], c[1]), c[2]);
-	float min = fmin2(fmin2(c[0], c[1]), c[2]);
-	Hsl o;
-	o.l = (max + min) / 2.0f;
-	if (fabsf(max - min) < 1e-7f) { o.h = o.s = 0; return o; }
-	float d = max - min;
-	o.s = o.l > 0.5f ? d / fmax2(2.0f - max - min, 1e-6f) : d / fmax2(max + min, 1e-6f);
-	float h;
-	if (max == c[0]) h = fmodf((c[1] - c[2]) / d, 6.0f);
-	else if (max == c[1]) h = (c[2] - c[0]) / d + 2.0f;
-	else h = (c[0] - c[1]) / d + 4.0f;
-	if (h < 0) h += 6.0f;
-	o.h = h / 6.0f;
-	return o;
-}
-
-/* The colour of hue h (0..1) with its smallest channel at p and its largest at q. */
-static void hue_rgb(float h, float p, float q, float out[3]) {
-	float t[3] = { h + 1.0f / 3.0f, h, h - 1.0f / 3.0f };
-	for (int i = 0; i < 3; i++) {
-		float x = t[i] - floorf(t[i]);
-		if (x < 1.0f / 6.0f) out[i] = p + (q - p) * 6.0f * x;
-		else if (x < 0.5f) out[i] = q;
-		else if (x < 2.0f / 3.0f) out[i] = p + (q - p) * (2.0f / 3.0f - x) * 6.0f;
-		else out[i] = p;
-	}
-}
-
-static void hsl_to_rgb(float h, float s, float l, float out[3]) {
-	if (s <= 0.0f) { out[0] = out[1] = out[2] = l; return; }
-	float q = l < 0.5f ? l * (1.0f + s) : l + s - l * s;
-	hue_rgb(h, 2.0f * l - q, q, out);
-}
-
-/* Colorize builds the colour at the lightened (or darkened) lightness instead of shifting the
- * pixel's hue: black with Lightness +30 becomes a 30 % lightness colour, not grey. */
-static void hue_colorize(float c[3], float hue_deg, float s, float l) {
-	Hsl hsl = rgb_to_hsl(c);
-	float lighten = l > 0.0f ? hsl.l + (1.0f - hsl.l) * l : hsl.l * (1.0f + l);
-	float h = hue_deg / 360.0f;
-	h -= floorf(h);
-	hsl_to_rgb(h, fminf(fabsf(s), 1.0f), fclamp(lighten, 0, 1), c);
-}
-
 /* A 32-bit Colorize scales the saturation by 1 - |lightness| (colorize_saturation); 8- and
  * 16-bit documents keep the full saturation. */
 static float colorize_saturation(float s, float lightness, bool colorize, int quantum) {
 	if (colorize && is_hdr(quantum)) return fclamp(s, -1, 1) * (1.0f - fminf(fabsf(lightness), 1.0f));
 	return s;
-}
-
-static float rem360(float x) {
-	if (!isfinite(x)) return 0.0f;
-	float r = fmodf(x, 360.0f);
-	return r < 0.0f ? r + 360.0f : r;
-}
-
-/* How much a hue belongs to the range centred on `centre` (photocraft-doc adjust.rs
- * HueRange::weight on Photoshop's default bounds: fully on within 15 degrees of the centre,
- * fading out to 45). */
-static float hue_range_weight(float deg, float centre) {
-	float a = centre - 45.0f;
-	float b1 = rem360(centre - 15.0f - a);
-	float b2 = fmax2(rem360(centre + 15.0f - a), b1), b3 = fmax2(rem360(centre + 45.0f - a), b2);
-	float h = rem360(deg - a);
-	if (h <= b1) return b1 <= 0.0f ? 1.0f : h / b1;
-	if (h <= b2) return 1.0f;
-	if (h <= b3) return b3 <= b2 ? 1.0f : (b3 - h) / (b3 - b2);
-	return 0.0f;
-}
-
-/* hue_range_tables at one hue: the six ranges' edits added up where they overlap, as a hue shift
- * in degrees and saturation and lightness as fractions. cphoto sums them per pixel rather than
- * sampling a 4096-entry table per channel: the same sum. */
-static void hue_range_offsets(const Adjust *a, float deg, float out[3]) {
-	out[0] = out[1] = out[2] = 0.0f;
-	for (int i = 0; i < 6; i++) {
-		const HueRangePara *r = &a->hs_range[i];
-		if (r->hue == 0.0f && r->saturation == 0.0f && r->lightness == 0.0f) continue;
-		float w = hue_range_weight(deg, 60.0f * (float)i);
-		out[0] += w * r->hue;
-		out[1] += w * r->saturation / 100.0f;
-		out[2] += w * r->lightness / 100.0f;
-	}
-}
-
-/* A range's Lightness, applied after the master edits: it moves each channel towards the pixel's
- * brightest channel when raised and towards its darkest when lowered, not towards white or
- * black (measured in Photoshop 27.11). */
-static void range_lightness(float c[3], float l) {
-	l = fclamp(l, -1, 1);
-	if (l == 0.0f) return;
-	float target = l > 0.0f ? fmaxf(fmaxf(c[0], c[1]), c[2]) : fminf(fminf(c[0], c[1]), c[2]);
-	for (int i = 0; i < 3; i++) c[i] += (target - c[i]) * fabsf(l);
 }
 
 /* Hue shift in degrees, saturation and lightness in -1..1, in an 8/16-bit document: lighten
@@ -473,6 +381,7 @@ const char *adjust_name(AdjustKind k) {
 	case ADJ_CURVES: return "Curves";
 	case ADJ_PHOTO_FILTER: return "Photo Filter";
 	case ADJ_CHANNEL_MIXER: return "Channel Mixer";
+	case ADJ_SELECTIVE_COLOR: return "Selective Color";
 	default: return "";
 	}
 }
@@ -515,6 +424,7 @@ Adjust adjust_default(AdjustKind k) {
 	a.bw_tint[0] = 0.882f;
 	a.bw_tint[1] = 0.827f;
 	a.bw_tint[2] = 0.702f;
+	a.sel_relative = true; /* Photoshop's default method */
 	return a;
 }
 
@@ -552,6 +462,10 @@ bool adjust_is_identity(const Adjust *a) {
 		for (int i = 0; i < 3; i++)
 			for (int j = 0; j < 4; j++) if (a->mixer[i][j] != (i == j ? 1.0f : 0.0f)) return false;
 		return true;
+	case ADJ_SELECTIVE_COLOR: /* every range at zero leaves the pixel alone, whatever the method */
+		for (int i = 0; i < 9; i++)
+			for (int j = 0; j < 4; j++) if (a->sel[i][j] != 0) return false;
+		return true;
 	default: return false; /* Black & White, Posterize, Threshold always change something */
 	}
 }
@@ -575,6 +489,7 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 	if (memcmp(a->mixer, b->mixer, sizeof a->mixer) || a->mixer_mono != b->mixer_mono) return false;
 	if (memcmp(a->bw_tint, b->bw_tint, sizeof a->bw_tint) || a->bw_tint_on != b->bw_tint_on) return false;
 	if (a->hs_colorize != b->hs_colorize || memcmp(a->hs_range, b->hs_range, sizeof a->hs_range)) return false;
+	if (memcmp(a->sel, b->sel, sizeof a->sel) || a->sel_relative != b->sel_relative) return false;
 	return a->posterize == b->posterize && a->threshold == b->threshold;
 }
 
@@ -657,6 +572,7 @@ typedef struct { const Adjust *a; int quantum; float photo[3][3]; float mixer[3]
 
 static void photo_filter_px(const PixelCtx *c, float px[3]);
 static void channel_mixer_px(const PixelCtx *c, float px[3]);
+static void selective_color_px(const Adjust *a, float c[3]);
 
 static void pixel_ctx_init(PixelCtx *c, const Adjust *a, int quantum) {
 	c->a = a;
@@ -686,6 +602,9 @@ static void adjust_pixel(float *p, const PixelCtx *c) {
 		break;
 	case ADJ_CHANNEL_MIXER:
 		channel_mixer_px(c, p);
+		break;
+	case ADJ_SELECTIVE_COLOR:
+		selective_color_px(a, p);
 		break;
 	case ADJ_BLACK_WHITE: { /* 32-bit greys keep superwhites up to 16 (color.rs) */
 		float g = fclamp(black_white_gray(p, a->bw), 0, is_hdr(quantum) ? 16.0f : 1.0f);
@@ -752,6 +671,47 @@ static void photo_filter_px(const PixelCtx *c, float px[3]) {
 		for (int i = 0; i < 3; i++) f[i] = fclamp(f[i], 0, 1);
 	}
 	for (int i = 0; i < 3; i++) px[i] = f[i];
+}
+
+/* How much a colour belongs to each Selective Color range (color.rs selective_color_weights):
+ * reds, yellows, greens, cyans, blues and magentas by chroma within the hue sector, then whites,
+ * neutrals and blacks by lightness. */
+static void selective_weights(const float c[3], float w[9]) {
+	float mx = fmaxf(c[0], fmaxf(c[1], c[2])), mn = fminf(c[0], fminf(c[1], c[2]));
+	float mid = c[0] + c[1] + c[2] - mx - mn;
+	float top[3], bottom[3];
+	for (int i = 0; i < 3; i++) {
+		top[i] = c[i] >= mx ? mx - mid : 0.0f;
+		bottom[i] = c[i] <= mn ? mid - mn : 0.0f;
+	}
+	w[0] = top[0];    /* reds */
+	w[1] = bottom[2]; /* yellows */
+	w[2] = top[1];    /* greens */
+	w[3] = bottom[0]; /* cyans */
+	w[4] = top[2];    /* blues */
+	w[5] = bottom[1]; /* magentas */
+	w[6] = fmaxf((mn - 0.5f) * 2.0f, 0.0f);
+	w[7] = fclamp(1.0f - fabsf(mx - 0.5f) - fabsf(mn - 0.5f), 0, 1);
+	w[8] = fmaxf((0.5f - mx) * 2.0f, 0.0f);
+}
+
+/* Selective Color on one pixel (color.rs selective_color): each range shifts the cyan, magenta and
+ * yellow ink (1 - R, G, B) by its percentage plus its black percentage, weighted by the pixel's
+ * membership. Relative scales the shift by the ink present; Absolute by the room the ink has. */
+static void selective_color_px(const Adjust *a, float c[3]) {
+	float w[9], delta[3] = { 0, 0, 0 };
+	selective_weights(c, w);
+	for (int r = 0; r < 9; r++) {
+		if (w[r] <= 0.0f) continue;
+		for (int i = 0; i < 3; i++) {
+			float ink = 1.0f - c[i], d = (a->sel[r][i] + a->sel[r][3]) / 100.0f;
+			if (a->sel_relative) d *= ink;
+			else if (d > 0.0f) d *= fminf(2.0f * (1.0f - ink), 1.0f);
+			else d *= fminf(2.0f * ink, 1.0f);
+			delta[i] += d * w[r];
+		}
+	}
+	for (int i = 0; i < 3; i++) c[i] = fclamp(c[i] - delta[i], 0, 1);
 }
 
 /* The Channel Mixer on one pixel (adjust.rs): each output is its row's weighted sum and its

@@ -13,7 +13,7 @@ typedef enum {
 	/* appended: the stored kind numbers of older .pcc files stay valid */
 	ADJ_EXPOSURE, ADJ_VIBRANCE, ADJ_COLOR_BALANCE, ADJ_BLACK_WHITE, ADJ_POSTERIZE, ADJ_THRESHOLD,
 	/* appended again: the kind numbers written by older .pcc files keep their meaning */
-	ADJ_CURVES, ADJ_PHOTO_FILTER, ADJ_CHANNEL_MIXER,
+	ADJ_CURVES, ADJ_PHOTO_FILTER, ADJ_CHANNEL_MIXER, ADJ_SELECTIVE_COLOR,
 	ADJ_KIND_COUNT
 } AdjustKind;
 
@@ -129,6 +129,10 @@ typedef struct {
 	/* Hue/Saturation's Colorize and its six ranges */
 	bool hs_colorize;
 	HueRangePara hs_range[6];
+	/* Selective Color: cyan, magenta, yellow and black for each of the nine ranges (reds,
+	 * yellows, greens, cyans, blues, magentas, whites, neutrals, blacks), and Relative */
+	float sel[9][4];
+	bool sel_relative;
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096
@@ -153,5 +157,101 @@ float adjust_lut_at(const AdjustLut *t, int channel, float v);
  * coverage (n floats, or NULL) scales the mix per pixel (a clipping base's alpha). Alpha is
  * left alone, and a fully transparent pixel is skipped (photocraft-compose `map_rgb`). */
 void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *coverage, int quantum);
+
+/* ---- the pure colour math of the colour adjustments (this header's stated job: data and math
+ * on straight floats). adjust.c keeps the tables and the pixel loops. ---- */
+
+typedef struct { float h, s, l; } Hsl;
+
+/* photocraft-compose color.rs rgb_to_hsl. */
+static inline Hsl rgb_to_hsl(const float c[3]) {
+	float max = fmax2(fmax2(c[0], c[1]), c[2]);
+	float min = fmin2(fmin2(c[0], c[1]), c[2]);
+	Hsl o;
+	o.l = (max + min) / 2.0f;
+	if (fabsf(max - min) < 1e-7f) { o.h = o.s = 0; return o; }
+	float d = max - min;
+	o.s = o.l > 0.5f ? d / fmax2(2.0f - max - min, 1e-6f) : d / fmax2(max + min, 1e-6f);
+	float h;
+	if (max == c[0]) h = fmodf((c[1] - c[2]) / d, 6.0f);
+	else if (max == c[1]) h = (c[2] - c[0]) / d + 2.0f;
+	else h = (c[0] - c[1]) / d + 4.0f;
+	if (h < 0) h += 6.0f;
+	o.h = h / 6.0f;
+	return o;
+}
+
+/* The colour of hue h (0..1) with its smallest channel at p and its largest at q. */
+static inline void hue_rgb(float h, float p, float q, float out[3]) {
+	float t[3] = { h + 1.0f / 3.0f, h, h - 1.0f / 3.0f };
+	for (int i = 0; i < 3; i++) {
+		float x = t[i] - floorf(t[i]);
+		if (x < 1.0f / 6.0f) out[i] = p + (q - p) * 6.0f * x;
+		else if (x < 0.5f) out[i] = q;
+		else if (x < 2.0f / 3.0f) out[i] = p + (q - p) * (2.0f / 3.0f - x) * 6.0f;
+		else out[i] = p;
+	}
+}
+
+static inline void hsl_to_rgb(float h, float s, float l, float out[3]) {
+	if (s <= 0.0f) { out[0] = out[1] = out[2] = l; return; }
+	float q = l < 0.5f ? l * (1.0f + s) : l + s - l * s;
+	hue_rgb(h, 2.0f * l - q, q, out);
+}
+
+/* Colorize builds the colour at the lightened (or darkened) lightness instead of shifting the
+ * pixel's hue: black with Lightness +30 becomes a 30 % lightness colour, not grey. */
+static inline void hue_colorize(float c[3], float hue_deg, float s, float l) {
+	Hsl hsl = rgb_to_hsl(c);
+	float lighten = l > 0.0f ? hsl.l + (1.0f - hsl.l) * l : hsl.l * (1.0f + l);
+	float h = hue_deg / 360.0f;
+	h -= floorf(h);
+	hsl_to_rgb(h, fminf(fabsf(s), 1.0f), fclamp(lighten, 0, 1), c);
+}
+
+static inline float rem360(float x) {
+	if (!isfinite(x)) return 0.0f;
+	float r = fmodf(x, 360.0f);
+	return r < 0.0f ? r + 360.0f : r;
+}
+
+/* How much a hue belongs to the range centred on `centre` (photocraft-doc adjust.rs
+ * HueRange::weight on Photoshop's default bounds: fully on within 15 degrees of the centre,
+ * fading out to 45). */
+static inline float hue_range_weight(float deg, float centre) {
+	float a = centre - 45.0f;
+	float b1 = rem360(centre - 15.0f - a);
+	float b2 = fmax2(rem360(centre + 15.0f - a), b1), b3 = fmax2(rem360(centre + 45.0f - a), b2);
+	float h = rem360(deg - a);
+	if (h <= b1) return b1 <= 0.0f ? 1.0f : h / b1;
+	if (h <= b2) return 1.0f;
+	if (h <= b3) return b3 <= b2 ? 1.0f : (b3 - h) / (b3 - b2);
+	return 0.0f;
+}
+
+/* hue_range_tables at one hue: the six ranges' edits added up where they overlap, as a hue shift
+ * in degrees and saturation and lightness as fractions. cphoto sums them per pixel rather than
+ * sampling a 4096-entry table per channel: the same sum. */
+static inline void hue_range_offsets(const Adjust *a, float deg, float out[3]) {
+	out[0] = out[1] = out[2] = 0.0f;
+	for (int i = 0; i < 6; i++) {
+		const HueRangePara *r = &a->hs_range[i];
+		if (r->hue == 0.0f && r->saturation == 0.0f && r->lightness == 0.0f) continue;
+		float w = hue_range_weight(deg, 60.0f * (float)i);
+		out[0] += w * r->hue;
+		out[1] += w * r->saturation / 100.0f;
+		out[2] += w * r->lightness / 100.0f;
+	}
+}
+
+/* A range's Lightness, applied after the master edits: it moves each channel towards the pixel's
+ * brightest channel when raised and towards its darkest when lowered, not towards white or
+ * black (measured in Photoshop 27.11). */
+static inline void range_lightness(float c[3], float l) {
+	l = fclamp(l, -1, 1);
+	if (l == 0.0f) return;
+	float target = l > 0.0f ? fmaxf(fmaxf(c[0], c[1]), c[2]) : fminf(fminf(c[0], c[1]), c[2]);
+	for (int i = 0; i < 3; i++) c[i] += (target - c[i]) * fabsf(l);
+}
 
 #endif

@@ -56,6 +56,14 @@ static int rows_for(Adjust *a, int sel, Row *r) {
 		r[n++] = (Row){ "Constant", &m[3], -200, 200, 100, 0, "%" };
 		break;
 	}
+	case ADJ_SELECTIVE_COLOR: {
+		float *m = a->sel[iclamp(sel, 0, 8)];
+		r[n++] = (Row){ "Cyan", &m[0], -100, 100, 1, 0, "%" };
+		r[n++] = (Row){ "Magenta", &m[1], -100, 100, 1, 0, "%" };
+		r[n++] = (Row){ "Yellow", &m[2], -100, 100, 1, 0, "%" };
+		r[n++] = (Row){ "Black", &m[3], -100, 100, 1, 0, "%" };
+		break;
+	}
 	case ADJ_POSTERIZE:
 		r[n++] = (Row){ "Levels", &a->posterize, 2, 255, 1, 0, "" };
 		break;
@@ -104,6 +112,7 @@ static const struct { AdjustKind kind; const char *icon, *cmd; } KINDS[] = {
 	{ ADJ_BLACK_WHITE, "contrast", "layer.adjustment.blackWhite" },
 	{ ADJ_PHOTO_FILTER, "swatch-book", "layer.adjustment.photoFilter" },
 	{ ADJ_CHANNEL_MIXER, "palette", "layer.adjustment.channelMixer" },
+	{ ADJ_SELECTIVE_COLOR, "blend", "layer.adjustment.selectiveColor" },
 	{ ADJ_INVERT, "squares-subtract", "layer.adjustment.invert" },
 	{ ADJ_POSTERIZE, "layers", "layer.adjustment.posterize" },
 	{ ADJ_THRESHOLD, "square", "layer.adjustment.threshold" },
@@ -259,6 +268,72 @@ static void parameter_rows(App *a, Rect body, Rect content, int *y, int pad, int
 	}
 }
 
+/* The selector under the header: Levels' channel, Color Balance's tone, Channel Mixer's output,
+ * Hue/Saturation's range, Selective Color's range and method. Returns the next y. */
+static int adjustment_selectors(App *a, Rect body, Rect content, int y, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	static const char *chans[] = { "RGB", "Red", "Green", "Blue" };
+	static const char *tones[] = { "Shadows", "Midtones", "Highlights" };
+	bool levels = next->kind == ADJ_LEVELS, balance = next->kind == ADJ_COLOR_BALANCE;
+	bool curves = next->kind == ADJ_CURVES, mixer = next->kind == ADJ_CHANNEL_MIXER;
+	bool hue = next->kind == ADJ_HUE_SATURATION, selc = next->kind == ADJ_SELECTIVE_COLOR;
+	a->adj_channel = iclamp(a->adj_channel, 0, balance || mixer ? 2 : 3);
+	if (selc) { /* the nine ranges and Photoshop's Relative/Absolute method */
+		static const char *colors[] = { "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas", "Whites", "Neutrals", "Blacks" };
+		static const char *methods[] = { "Relative", "Absolute" };
+		int lw = S(u, 56);
+		a->adj_range = iclamp(a->adj_range, 0, 8);
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Colors", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		if (y >= content.y0 && y + fh <= content.y1)
+			ui_dropdown(u, uid("pp.colors", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), colors, 9, &a->adj_range, NULL);
+		y += fh + S(u, 8);
+		int mth = next->sel_relative ? 0 : 1;
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Method", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		if (y >= content.y0 && y + fh <= content.y1 &&
+			ui_dropdown(u, uid("pp.method", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), methods, 2, &mth, NULL) &&
+			(mth == 0) != next->sel_relative) {
+			next->sel_relative = mth == 0;
+			*changed = *commit = true;
+		}
+		y += fh + S(u, 12);
+	}
+	if (hue) { /* Colorize works on the whole image, so its Range list is inert (Photoshop greys it) */
+		static const char *ranges[] = { "Master", "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas" };
+		int lw = S(u, 56);
+		a->adj_range = next->hs_colorize ? 0 : iclamp(a->adj_range, 0, 6);
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Range", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect dr = rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh);
+		if (next->hs_colorize) {
+			fill_rrect(&u->fb, dr, u->t.radius_sm, u->t.field);
+			stroke_rrect(&u->fb, dr, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
+			draw_text(&u->fb, rect_make(dr.x0 + S(u, 8), dr.y0, dr.x1, dr.y1), ranges[0], FONT_BODY, u->t.text_faint, ALIGN_LEFT);
+		} else if (y >= content.y0 && y + fh <= content.y1) {
+			ui_dropdown(u, uid("pp.range", 0), dr, ranges, 7, &a->adj_range, NULL);
+		}
+		y += fh + S(u, 12);
+	}
+	if (mixer) {
+		static const char *mix_ch[] = { "Red", "Green", "Blue" };
+		static const char *mix_gray[] = { "Gray" };
+		int lw = S(u, 88), at = next->mixer_mono ? 0 : a->adj_channel;
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Output Channel", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect dr = rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh);
+		if (y >= content.y0 && y + fh <= content.y1)
+			ui_dropdown(u, uid("pp.mixerch", 0), dr, next->mixer_mono ? mix_gray : mix_ch, next->mixer_mono ? 1 : 3, &at, NULL);
+		if (!next->mixer_mono) a->adj_channel = iclamp(at, 0, 2);
+		y += fh + S(u, 12);
+	}
+	if (levels || balance || curves) {
+		int lw = S(u, 70);
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), balance ? "Tone" : "Channel", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect dr = rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh);
+		if (y >= content.y0 && y + fh <= content.y1)
+			ui_dropdown(u, uid("pp.channel", 0), dr, balance ? tones : chans, balance ? 3 : 4, &a->adj_channel, NULL);
+		y += fh + S(u, 12);
+	}
+	return y;
+}
+
 /* Header and parameter rows of the active adjustment layer. */
 static void adjustment_properties(App *a, Rect body, Layer *l) {
 	Ui *u = &a->ui;
@@ -279,44 +354,15 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	int y0 = content.y0 + S(u, 8) - a->props_scroll;
 	y = y0;
 #define INSIDE(top, h) ((top) >= content.y0 && (top) + (h) <= content.y1)
-	static const char *chans[] = { "RGB", "Red", "Green", "Blue" };
-	static const char *tones[] = { "Shadows", "Midtones", "Highlights" };
 	bool levels = next.kind == ADJ_LEVELS, balance = next.kind == ADJ_COLOR_BALANCE;
 	bool curves = next.kind == ADJ_CURVES, photo = next.kind == ADJ_PHOTO_FILTER;
 	bool mixer = next.kind == ADJ_CHANNEL_MIXER;
 	bool hue = next.kind == ADJ_HUE_SATURATION, bw = next.kind == ADJ_BLACK_WHITE;
-	if (hue) { /* Colorize works on the whole image, so its Range list is inert (Photoshop greys it) */
-		static const char *ranges[] = { "Master", "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas" };
-		a->adj_range = next.hs_colorize ? 0 : iclamp(a->adj_range, 0, 6);
-		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 56), y + fh), "Range", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		Rect dr = rect_make(body.x0 + pad + S(u, 56), y, body.x1 - pad, y + fh);
-		if (next.hs_colorize) {
-			fill_rrect(&u->fb, dr, u->t.radius_sm, u->t.field);
-			stroke_rrect(&u->fb, dr, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
-			draw_text(&u->fb, rect_make(dr.x0 + S(u, 8), dr.y0, dr.x1, dr.y1), ranges[0], FONT_BODY, u->t.text_faint, ALIGN_LEFT);
-		} else if (INSIDE(y, fh)) ui_dropdown(u, uid("pp.range", 0), dr, ranges, 7, &a->adj_range, NULL);
-		y += fh + S(u, 12);
-	}
-	a->adj_channel = iclamp(a->adj_channel, 0, balance || mixer ? 2 : 3);
-	if (mixer) {
-		static const char *mix_ch[] = { "Red", "Green", "Blue" };
-		static const char *mix_gray[] = { "Gray" };
-		int at = next.mixer_mono ? 0 : a->adj_channel;
-		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 88), y + fh), "Output Channel", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		Rect dr = rect_make(body.x0 + pad + S(u, 88), y, body.x1 - pad, y + fh);
-		if (INSIDE(y, fh)) ui_dropdown(u, uid("pp.mixerch", 0), dr, next.mixer_mono ? mix_gray : mix_ch, next.mixer_mono ? 1 : 3, &at, NULL);
-		if (!next.mixer_mono) a->adj_channel = iclamp(at, 0, 2);
-		y += fh + S(u, 12);
-	}
-	if (levels || balance || curves) {
-		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 70), y + fh), balance ? "Tone" : "Channel", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		Rect dr = rect_make(body.x0 + pad + S(u, 70), y, body.x1 - pad, y + fh);
-		if (INSIDE(y, fh)) ui_dropdown(u, uid("pp.channel", 0), dr, balance ? tones : chans, balance ? 3 : 4, &a->adj_channel, NULL);
-		y += fh + S(u, 12);
-	}
+	bool selc = next.kind == ADJ_SELECTIVE_COLOR;
+	y = adjustment_selectors(a, body, content, y, pad, fh, &next, &changed, &commit);
 	if (photo) photo_header(a, body, content, &y, pad, fh, &next, &changed, &commit);
 	if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
-	else parameter_rows(a, body, content, &y, pad, fh, &next, hue ? a->adj_range : a->adj_channel, &changed, &commit);
+	else parameter_rows(a, body, content, &y, pad, fh, &next, hue || selc ? a->adj_range : a->adj_channel, &changed, &commit);
 	if (hue) {
 		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
 		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.colorize", 0), cb, "Colorize", &next.hs_colorize)) {
