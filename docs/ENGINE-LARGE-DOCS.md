@@ -247,8 +247,29 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
   illuminati dal lato sbagliato (scarto 109 e 160); la formula della luce, che è quella di
   `bevel.rs` (`lagl` 120 = luce da sinistra in alto, `(cos, -sin)`), era già giusta, e il secondo
   errore era il passaggio interno dello smusso che non veniva calcolato per gli stili Emboss.
-- Prossimo in E4: Mappa sfumatura a N stop con i metodi di interpolazione (`gradient_bake.rs`);
-  le regolazioni rimaste (16 nel PSB); gruppi veri con E3.6; ZIP (inflate).
+- `probes/probe_psd_attrib.c` attribuisce lo scarto di un composito reale: griglia 40x50, e per
+  ogni cella scende la pila dei record fermandosi sulla prima cosa che dà forma all'immagine
+  (contenuto, contenuto con effetti, regolazione calcolata, regolazione tolta, oggetto avanzato,
+  gruppo approssimato). Aggiunge le medie a blocchi 8x8, il dump della pila in un pixel (`--at X,Y`)
+  e quattro ablazioni della base (`CPHOTO_ATTRIB_NOMASK`, `_NOBLEND`, `_NOOPAC`, `_NOCLIP`).
+- Misura sul PSB di riferimento (3992x4990, 534 record, 315 con il bit nascosto, 272 dei 611
+  livelli del documento visibili): lo scarto **non** sta nelle cose che mancano. Nessuna cella ha in
+  cima una mappa sfumatura tolta, una regolazione tolta o un gruppo approssimato: tutto sta su
+  contenuto che già disegniamo — 20,9% delle celle con errore 59,5, il 56,0% sotto livelli con
+  effetti (56,6, che è un tetto: un effetto dipinge solo una fascia attorno al bordo), 23,1% oggetti
+  avanzati, testo o riempimenti mostrati coi pixel salvati (46,7). Le medie a blocchi 8x8 sbagliano
+  44,2 contro 54,9 al pixel: è una differenza grossolana di tono e struttura, non di registro.
+- Il bit di visibilità è letto giusto (invertendolo lo scarto sale da 54,9 a 113,2), e le ablazioni
+  dicono che ogni meccanismo della base tira dalla parte giusta, con il ritaglio che fa il lavoro
+  più grosso: senza ritaglio 150,6; senza maschere 54,9; tutto Normal 56,2; opacità piena 56,2.
+- `tests/test_psb.c`: il PSB non può stare nel repository (3 GB), quindi il gate si accende con
+  `CPHOTO_PSB` (scratch `CPHOTO_PSB_SCRATCH`, budget `CPHOTO_PSB_BUDGET_MB`) e spento lo dice; quando
+  gira tiene il cricchetto a media 55 e 4,4% esatti (misurato 54,874 e 4,49%, effetti 0 lasciati
+  fuori).
+- Prossimo in E4, in quest'ordine: un **oracolo vero per il PSB** — una copia appiattita fatta da
+  Photoshop, come per gli effetti, perché il composito salvato dentro il file può essere vecchio —
+  e poi la bisettrice dei livelli su quell'oracolo; Mappa sfumatura a N stop con i metodi di
+  interpolazione (`gradient_bake.rs`); gruppi veri con E3.6; ZIP (inflate).
 - (Prima:) le regolazioni restanti (dai descrittori, porting da `psd_import.rs` e
   `crates/compose/src/adjust*`), poi gli effetti di livello; gruppi veri con E3.6; ZIP (inflate).
 
