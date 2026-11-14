@@ -1,4 +1,6 @@
-/* Gate (opt-in): the reference PSB against Photoshop's own composite.
+/* Gate (opt-in): a PSB against Photoshop's own composite, or better, against a copy Photoshop
+ * flattened (`CPHOTO_PSB_REF`: tools/ps-adjust/flatten.ps1) when the composite the file carries
+ * cannot be trusted. The PSB measured with an oracle is weird-1.psb: mean 11.811, exact 66.14%.
  *
  * A 3 GB file cannot be carried by the repository, so this gate runs only when it is named:
  *   set CPHOTO_PSB=C:\Users\...\Downloads\finallynewopera.psb && build.bat test
@@ -67,9 +69,25 @@ int main(void) {
 		rep.layers, rep.pixel_layers, rep.adjustments, rep.groups, rep.fx_applied, rep.fx_layers, rep.fx_skipped, rep.fx_none);
 	if (rep.notes[0]) printf("    %s\n", rep.notes);
 	check(rep.fx_skipped == 0, "every layer effect is drawn, none left out");
+	/* CPHOTO_PSB_REF names a copy Photoshop flattened (tools/ps-adjust/flatten.ps1): a composite made
+	 * on purpose, unlike the one a layered file carries. With it the ratchet is the measured 12.0 and
+	 * 20% exact; without it, the file's own composite is all there is and the line is looser. */
+	const wchar_t *refpath = _wgetenv(L"CPHOTO_PSB_REF");
+	bool have_ref = refpath && refpath[0];
 	uint8_t *ref = xmalloc((size_t)d->w * d->h * 4);
-	bool got = psd_read_merged(p, ref, err, sizeof err);
-	check(got, "its composite image reads");
+	bool got;
+	if (have_ref) {
+		PsdFile *q = psd_open(refpath, err, sizeof err);
+		got = q && q->w == d->w && q->h == d->h && psd_read_merged(q, ref, err, sizeof err);
+		if (!got && !err[0]) snprintf(err, sizeof err, "the flattened copy is not the same size");
+		check(got, "the copy Photoshop flattened reads");
+		if (q) psd_close(q);
+		printf("    reference: a copy flattened by Photoshop\n");
+	} else {
+		got = psd_read_merged(p, ref, err, sizeof err);
+		check(got, "its composite image reads");
+		printf("    reference: the composite stored in the file itself\n");
+	}
 	if (got) {
 		CompCache c;
 		cache_init(&c, d->w, d->h);
@@ -88,8 +106,11 @@ int main(void) {
 		}
 		double mean = sum / (3.0 * (double)n), ex = 100.0 * (double)exact / (3.0 * (double)n);
 		printf("    vs Photoshop: mean %.3f, exact %.2f%%\n", mean, ex);
-		check(mean <= 55.0, "the composite stays within a mean of 55 levels of the file's composite");
-		check(ex >= 4.4, "at least 4.4% of the samples are exact");
+		double mean_lim = have_ref ? 11.9 : 55.0, exact_lim = have_ref ? 66.0 : 4.4;
+		check(mean <= mean_lim, have_ref ? "the composite stays within a mean of 11.9 levels of the flattened copy"
+										  : "the composite stays within a mean of 55 levels of the file's composite");
+		check(ex >= exact_lim, have_ref ? "at least 66% of the samples against the copy are exact"
+										 : "at least 4.4% of the samples are exact");
 		cache_free(&c);
 	}
 	xfree(ref);

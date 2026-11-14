@@ -250,15 +250,26 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
 - `probes/probe_psd_attrib.c` attribuisce lo scarto di un composito reale: griglia 40x50, e per
   ogni cella scende la pila dei record fermandosi sulla prima cosa che dà forma all'immagine
   (contenuto, contenuto con effetti, regolazione calcolata, regolazione tolta, oggetto avanzato,
-  gruppo approssimato). Aggiunge le medie a blocchi 8x8, il dump della pila in un pixel (`--at X,Y`)
-  e quattro ablazioni della base (`CPHOTO_ATTRIB_NOMASK`, `_NOBLEND`, `_NOOPAC`, `_NOCLIP`).
+  gruppo approssimato). Aggiunge le medie a blocchi 8x8, il dump della pila in un pixel (`--at X,Y`),
+  il confronto con un altro file (`--ref`, cioè una copia appiattita) e quattro ablazioni della base
+  (`CPHOTO_ATTRIB_NOMASK`, `_NOBLEND`, `_NOOPAC`, `_NOCLIP`).
+- Il primo giro del probe dichiarava zero celle in cima a una regolazione, e non era vero: nel PSB
+  **tutte e 73 le regolazioni hanno il rettangolo vuoto** (non hanno pixel) e cosí i 13 capigruppo, e
+  il test sul rettangolo le saltava tutte. Il censimento ora lo stampa (`census:`), il classificatore
+  è corretto — un rettangolo vuoto su un record senza pixel vale tutto il documento, un gruppo
+  arriva dove arrivano i suoi record, una regolazione ritagliata non ferma la discesa perché tocca
+  solo il livello a cui si aggancia.
 - Misura sul PSB di riferimento (3992x4990, 534 record, 315 con il bit nascosto, 272 dei 611
-  livelli del documento visibili): lo scarto **non** sta nelle cose che mancano. Nessuna cella ha in
-  cima una mappa sfumatura tolta, una regolazione tolta o un gruppo approssimato: tutto sta su
-  contenuto che già disegniamo — 20,9% delle celle con errore 59,5, il 56,0% sotto livelli con
-  effetti (56,6, che è un tetto: un effetto dipinge solo una fascia attorno al bordo), 23,1% oggetti
-  avanzati, testo o riempimenti mostrati coi pixel salvati (46,7). Le medie a blocchi 8x8 sbagliano
-  44,2 contro 54,9 al pixel: è una differenza grossolana di tono e struttura, non di registro.
+  livelli del documento visibili, 49 regolazioni nascoste e 15 ritagliate): lo scarto **non** sta
+  nelle cose che mancano. Con il classificatore corretto l'84,6% delle celle ha in cima una
+  regolazione che calcoliamo (errore 56,88, l'87,6% della massa d'errore) e il 15,4% contenuto con
+  effetti (44,10); zero celle per mappe sfumatura tolte, regolazioni tolte, oggetti avanzati o
+  gruppi approssimati. Le medie a blocchi 8x8 sbagliano 44,2 contro 54,9 al pixel: è una differenza
+  grossolana di tono e struttura, non di registro.
+- Quella regolazione in cima è la stessa per quasi tutto il documento: una regolazione non
+  ritagliata copre tutto ciò che sta sotto, quindi l'attribuzione per cella non separa più la causa,
+  dice solo che il colore finale passa quasi ovunque attraverso le nostre regolazioni. Da lí in poi
+  servono un termine di paragone vero e la bisettrice dei livelli.
 - Il bit di visibilità è letto giusto (invertendolo lo scarto sale da 54,9 a 113,2), e le ablazioni
   dicono che ogni meccanismo della base tira dalla parte giusta, con il ritaglio che fa il lavoro
   più grosso: senza ritaglio 150,6; senza maschere 54,9; tutto Normal 56,2; opacità piena 56,2.
@@ -266,10 +277,28 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
   `CPHOTO_PSB` (scratch `CPHOTO_PSB_SCRATCH`, budget `CPHOTO_PSB_BUDGET_MB`) e spento lo dice; quando
   gira tiene il cricchetto a media 55 e 4,4% esatti (misurato 54,874 e 4,49%, effetti 0 lasciati
   fuori).
-- Prossimo in E4, in quest'ordine: un **oracolo vero per il PSB** — una copia appiattita fatta da
-  Photoshop, come per gli effetti, perché il composito salvato dentro il file può essere vecchio —
-  e poi la bisettrice dei livelli su quell'oracolo; Mappa sfumatura a N stop con i metodi di
-  interpolazione (`gradient_bake.rs`); gruppi veri con E3.6; ZIP (inflate).
+- `tools/ps-adjust/flatten.ps1` + `flatten.jsx` fanno l'**oracolo vero**: aprono un documento in
+  Photoshop, ne appiattiscono una copia e la salvano (`-Source … -Out …`), perché il composito
+  salvato dentro un file a livelli può essere vecchio.
+- Photoshop **non apre** il PSB di riferimento perché è un file riscritto da PhotoCraft (che dentro
+  ci lascia la stringa «Adobe Photoshop 26.5»): sia `finallynewopera.psb` (3,1 GB) sia la sua metà
+  `finallynewopera-half.psb` escono con `Error 8000: Cannot open the file because the open options
+  are incorrect`, mentre lo stesso script appiattisce senza problemi `weird-1.psb` (460 MB). Il
+  composito dentro quei due file è quindi di PhotoCraft, non di Photoshop: il 54,9 (e il nostro
+  composito 14 livelli più scuro del loro) è un **confronto fra due implementazioni**, non una
+  misura di parità — un segnale da indagare, non un oracolo. Il numero resta come cricchetto.
+- Misura su un PSB vero (`weird-1.psb`: 104 livelli, 2 gruppi, 45 effetti) contro la copia
+  appiattita da Photoshop: media **11,81**, 66,1% esatti. Attribuzione: contenuto che disegniamo
+  43,6% delle celle con errore 3,33; contenuto con effetti 34,0% con 16,48 (47,5% della massa, ed è
+  un tetto perché la cella contiene anche il centro del livello); oggetti avanzati o testo 12,6% con
+  20,52; il gruppo approssimato 9,8% con 22,28. Lo scarto sta dove manca o è approssimato qualcosa,
+  e il contenuto semplice è quasi esatto.
+- `tests/test_psb.c` prende l'oracolo con `CPHOTO_PSB_REF` (la copia appiattita) e allora tiene il
+  cricchetto a media 11,9 e 66% esatti; senza, confronta con il composito del file e tiene 55 e
+  4,4%.
+- Prossimo in E4, in quest'ordine: gli effetti (la massa più grossa su un file vero), i gruppi veri
+  con E3.6 (22,3 dove il gruppo è approssimato), gli oggetti avanzati e il testo (20,5), poi Mappa
+  sfumatura a N stop (`gradient_bake.rs`) e ZIP (inflate).
 - (Prima:) le regolazioni restanti (dai descrittori, porting da `psd_import.rs` e
   `crates/compose/src/adjust*`), poi gli effetti di livello; gruppi veri con E3.6; ZIP (inflate).
 

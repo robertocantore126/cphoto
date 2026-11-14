@@ -31,8 +31,33 @@ static const char *FNAME[F_COUNT] = {
 };
 
 static bool inside(const PsdLayer *l, int x0, int y0, int x1, int y1) {
+	if (l->right <= l->left || l->bottom <= l->top)
+		/* Adjustment layers carry an empty rectangle: they have no pixels and Photoshop applies them
+		 * to everything under them. (In the reference PSB all 73 have it empty, so a plain rectangle
+		 * test skipped every one of them.) */
+		return l->adj[0] != 0;
 	return l->left < x1 && l->right > x0 && l->top < y1 && l->bottom > y0;
 }
+
+/* A group header has no rectangle either: the group reaches as far as its own records do. */
+static bool group_reaches(const PsdFile *p, int i, int x0, int y0, int x1, int y1) {
+	int depth = 0;
+	for (int k = i - 1; k >= 0; k--) {
+		const PsdLayer *l = &p->layers[k];
+		if (l->section == 3) {
+			if (depth == 0) break;
+			depth--;
+		} else if (l->section == 1 || l->section == 2) {
+			depth++;
+		} else if (inside(l, x0, y0, x1, y1)) {
+			return true;
+		}
+	}
+	return false;
+}
+
+/* A group only changes how its contents blend, so it is charged to cells whose picture comes from
+ * inside it: the walk carries the flag down and the first stop below the header inherits it. */
 
 /* An opaque layer hides everything under it; opacity and masks are per pixel, so this is the
  * coarse "surely covers" test the attribution leans on. */
@@ -40,45 +65,98 @@ static bool covers(const PsdLayer *l) {
 	return l->opacity >= 200 && l->fill >= 200 && !l->has_mask && l->clipping == 0;
 }
 
+/* What the layer records say about the kinds the grid walks over: an adjustment or a group header
+ * with an empty rectangle would be skipped by a rectangle test, so count them instead of guessing. */
+static void census(const PsdFile *p) {
+	int adj = 0, adj_empty = 0, adj_hidden = 0, adj_clip = 0, grp = 0, grp_empty = 0, grp_hidden = 0;
+	for (int i = 0; i < p->nlayers; i++) {
+		const PsdLayer *l = &p->layers[i];
+		bool empty = l->right <= l->left || l->bottom <= l->top;
+		bool hidden = (l->flags & 2) != 0;
+		if (l->adj[0]) {
+			adj++;
+			adj_empty += empty;
+			adj_hidden += hidden;
+			adj_clip += l->clipping != 0;
+		} else if (l->section == 1 || l->section == 2) {
+			grp++;
+			grp_empty += empty;
+			grp_hidden += hidden;
+		}
+	}
+	printf("  census: %d adjustments (empty rect %d, hidden %d, clipped %d); %d groups (empty rect %d, hidden %d)\n",
+		adj, adj_empty, adj_hidden, adj_clip, grp, grp_empty, grp_hidden);
+	/* Rectangles outside the canvas are what a reader that trusts the file never notices and
+	 * Photoshop refuses to open. */
+	int bad = 0;
+	for (int i = 0; i < p->nlayers; i++) {
+		const PsdLayer *l = &p->layers[i];
+		if (l->right <= l->left && l->bottom <= l->top) continue; /* empty: a record without pixels */
+		if (l->left >= 0 && l->top >= 0 && l->right <= p->w && l->bottom <= p->h) continue;
+		if (bad < 3) printf("    rect outside the canvas: [%d] '%s' %d,%d..%d,%d\n", i, l->name, l->left, l->top, l->right, l->bottom);
+		bad++;
+	}
+	printf("  %d record(s) with a rectangle outside the %dx%d canvas\n", bad, p->w, p->h);
+	for (int i = 0; i < p->nlayers; i++) {
+		const PsdLayer *l = &p->layers[i];
+		if (!l->adj[0]) continue;
+		bool first = true;
+		for (int k = 0; k < i; k++) if (memcmp(p->layers[k].adj, l->adj, 4) == 0) { first = false; break; }
+		if (!first) continue;
+		int n = 0;
+		for (int k = 0; k < p->nlayers; k++) n += memcmp(p->layers[k].adj, l->adj, 4) == 0;
+		printf("    key '%.4s' x%d\n", l->adj, n);
+	}
+}
+
 static int classify(const PsdFile *p, int x0, int y0, int x1, int y1) {
+	bool approx = false;
 	for (int i = p->nlayers - 1; i >= 0; i--) {
 		const PsdLayer *l = &p->layers[i];
 		if (l->flags & 2) continue; /* hidden */
-		if (!inside(l, x0, y0, x1, y1)) continue;
-		if (l->section == 1) { /* a group start: pass-through at 100 % is transparent to the walk */
+		if (l->section == 1 || l->section == 2) {
 			bool passthrough = memcmp(l->blend, "pass", 4) == 0 && l->opacity == 255;
-			if (!passthrough) return F_GROUP;
+			if (!passthrough && group_reaches(p, i, x0, y0, x1, y1)) approx = true;
 			continue;
 		}
 		if (l->section != 0) continue;
 		if (l->adj[0]) {
+			if (l->clipping) continue; /* clipped: it only touches the layer it clips to, found below */
 			Adjust a;
 			char why[64];
 			if (psd_map_adjust(l, &a, why, sizeof why)) return F_ADJ;
 			return memcmp(l->adj, "grdm", 4) == 0 ? F_GRAD : F_DROPPED;
 		}
-		if (l->smart || l->text || l->fill_layer) return F_SMART;
-		if (covers(l)) return (l->fx_len || l->lrfx_len) ? F_EFFECTS : F_CONTENT;
+		if (!inside(l, x0, y0, x1, y1)) continue;
+		if (l->smart || l->text || l->fill_layer) return approx ? F_GROUP : F_SMART;
+		if (!covers(l)) continue;
+		if (approx) return F_GROUP;
+		return (l->fx_len || l->lrfx_len) ? F_EFFECTS : F_CONTENT;
 	}
-	return F_CONTENT;
+	return approx ? F_GROUP : F_CONTENT;
 }
 
 int main(int argc, char **argv) {
 	par_init();
 	trace_init();
-	int i = 1;
-	if (argc > 2 && strcmp(argv[1], "--budget-mb") == 0) {
-		CreateDirectoryW(L"E:\\cphoto-scratch", NULL);
-		spill_configure(L"E:\\cphoto-scratch", (int64_t)atoll(argv[2]) << 20);
-		i = 3;
-	}
-	/* --at X,Y: dump the stack of the composite at one pixel, to see which layer shapes it. */
-	int at_x = -1, at_y = -1;
-	if (i + 1 < argc && strcmp(argv[i], "--at") == 0) {
-		sscanf(argv[i + 1], "%d,%d", &at_x, &at_y);
+	int i = 1, at_x = -1, at_y = -1;
+	const char *ref_arg = NULL;
+	/* --at X,Y dumps the stack at one pixel; --ref compares against another file's composite (a copy
+	 * flattened by Photoshop) instead of the one stored in the document. */
+	while (i + 1 < argc) {
+		if (!strcmp(argv[i], "--budget-mb")) {
+			CreateDirectoryW(L"E:\\cphoto-scratch", NULL);
+			spill_configure(L"E:\\cphoto-scratch", (int64_t)atoll(argv[i + 1]) << 20);
+		} else if (!strcmp(argv[i], "--at")) {
+			sscanf(argv[i + 1], "%d,%d", &at_x, &at_y);
+		} else if (!strcmp(argv[i], "--ref")) {
+			ref_arg = argv[i + 1];
+		} else {
+			break;
+		}
 		i += 2;
 	}
-	if (i >= argc) { printf("usage: probe_psd_attrib [--budget-mb N] [--at X,Y] file.psd\n"); return 1; }
+	if (i >= argc) { printf("usage: probe_psd_attrib [--budget-mb N] [--at X,Y] [--ref file.psd] file.psd\n"); return 1; }
 	wchar_t path[520];
 	MultiByteToWideChar(CP_UTF8, 0, argv[i], -1, path, 520);
 	char err[256] = "";
@@ -117,6 +195,17 @@ int main(int argc, char **argv) {
 	cache_update(&c, d);
 	uint8_t *ref = xmalloc((size_t)d->w * d->h * 4);
 	if (!psd_read_merged(p, ref, err, sizeof err)) { printf("%s\n", err); xfree(ref); cache_free(&c); doc_free(d); psd_close(p); return 1; }
+	if (ref_arg) {
+		wchar_t rp[520];
+		MultiByteToWideChar(CP_UTF8, 0, ref_arg, -1, rp, 520);
+		PsdFile *q = psd_open(rp, err, sizeof err);
+		if (!q || q->w != d->w || q->h != d->h || !psd_read_merged(q, ref, err, sizeof err)) {
+			printf("reference %s: %s\n", ref_arg, err[0] ? err : "not the same size");
+			return 1;
+		}
+		printf("  reference image: %s\n", ref_arg);
+		psd_close(q);
+	}
 	int cw = (d->w + COLS - 1) / COLS, ch = (d->h + ROWS - 1) / ROWS;
 	double cells = 0, err_sum = 0;
 	/* The file's own composite can be transparent or premultiplied where the canvas is empty, and
@@ -168,8 +257,9 @@ int main(int argc, char **argv) {
 		int fhidden = 0, vis = 0, n = 0;
 		for (int k = 0; k < p->nlayers; k++) fhidden += (p->layers[k].flags & 2) != 0;
 		for (int k = 0; k < d->nlayers; k++) { n++; vis += d->layers[k].visible; }
-		printf("  hidden bit on %d of %d records; %d of %d document layers visible\n", fhidden, p->nlayers, vis, n);
+			printf("  hidden bit on %d of %d records; %d of %d document layers visible\n", fhidden, p->nlayers, vis, n);
 	}
+	census(p);
 	printf("kind: %s\n", "'.' content, 'e' content with effects, 'A' adjustment we compute, 'g' gradient map dropped, 'a' other dropped, 's' smart/text, 'G' flattened group");
 	printf("error: 0 = under 4 levels, 1 = 4-15, 2 = 16-40, 3 = over 40\n");
 	for (int cy = 0; cy < ROWS; cy++) {
