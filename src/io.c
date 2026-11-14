@@ -27,8 +27,8 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-/* 06 stores tiles compressed (io_tiles.h); 05 is reserved for the adjustments lane's parameters
- * and is merged into 06 when the branches meet (docs/ENGINE-LARGE-DOCS.md). */
+/* 06 = the 05 layer record (Curves points and the adjustments lane's parameters) with the tiles
+ * compressed (io_tiles.h), docs/ENGINE-LARGE-DOCS.md E2. */
 #define PCC_MAGIC "PCCDOC06"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
@@ -77,6 +77,102 @@ static bool wr_adjust_extra(FILE *f, const Adjust *a) {
 	return wr(f, x, sizeof x);
 }
 
+/* Format 05 appends the parameters of the adjustments added in November 2026, in this order:
+ * Curves (four channels: a count and 16 input/output pairs, master then red, green, blue) and
+ * Photo Filter (colour, density, Preserve Luminosity), Channel Mixer (three rows of four and
+ * Monochrome), Black & White's Tint (colour and switch), Hue/Saturation's Colorize and six ranges
+ * (a shift and a saturation and lightness change each), Selective Color (four inks for each of the
+ * nine ranges and the method) and Gradient Map (two stops, Reverse, Dither). */
+#define ADJ5_PER_CURVE (1 + ADJ_CURVE_MAX * 2)
+#define ADJ5_PER_FILTER 5
+#define ADJ5_PER_MIXER 13
+#define ADJ5_PER_TINT 4
+#define ADJ5_PER_HS 19
+#define ADJ5_PER_SEL 37
+#define ADJ5_PER_GRAD 8
+#define ADJ5_FILTER_AT (4 * ADJ5_PER_CURVE)
+#define ADJ5_MIXER_AT (ADJ5_FILTER_AT + ADJ5_PER_FILTER)
+#define ADJ5_TINT_AT (ADJ5_MIXER_AT + ADJ5_PER_MIXER)
+#define ADJ5_HS_AT (ADJ5_TINT_AT + ADJ5_PER_TINT)
+#define ADJ5_SEL_AT (ADJ5_HS_AT + ADJ5_PER_HS)
+#define ADJ5_GRAD_AT (ADJ5_SEL_AT + ADJ5_PER_SEL)
+#define ADJ_EXTRA5 (ADJ5_GRAD_AT + ADJ5_PER_GRAD)
+static void adjust_extra5(const Adjust *a, float *x) {
+	for (int i = 0; i < 4; i++) {
+		float *o = x + i * ADJ5_PER_CURVE;
+		o[0] = (float)a->curve[i].n;
+		for (int k = 0; k < ADJ_CURVE_MAX; k++) {
+			o[1 + k * 2] = a->curve[i].p[k].input;
+			o[2 + k * 2] = a->curve[i].p[k].output;
+		}
+	}
+	float *f = x + ADJ5_FILTER_AT;
+	memcpy(f, a->filter_color, 3 * sizeof(float));
+	f[3] = a->filter_density;
+	f[4] = a->filter_preserve ? 1.0f : 0.0f;
+	float *m = x + ADJ5_MIXER_AT;
+	memcpy(m, a->mixer, sizeof a->mixer);
+	m[12] = a->mixer_mono ? 1.0f : 0.0f;
+	float *t = x + ADJ5_TINT_AT;
+	memcpy(t, a->bw_tint, 3 * sizeof(float));
+	t[3] = a->bw_tint_on ? 1.0f : 0.0f;
+	float *h = x + ADJ5_HS_AT;
+	h[0] = a->hs_colorize ? 1.0f : 0.0f;
+	for (int i = 0; i < 6; i++) {
+		h[1 + i * 3] = a->hs_range[i].hue;
+		h[2 + i * 3] = a->hs_range[i].saturation;
+		h[3 + i * 3] = a->hs_range[i].lightness;
+	}
+	float *k = x + ADJ5_SEL_AT;
+	memcpy(k, a->sel, sizeof a->sel);
+	k[36] = a->sel_relative ? 1.0f : 0.0f;
+	float *g = x + ADJ5_GRAD_AT;
+	memcpy(g, a->grad_stop, sizeof a->grad_stop);
+	g[6] = a->grad_reverse ? 1.0f : 0.0f;
+	g[7] = a->grad_dither ? 1.0f : 0.0f;
+}
+
+static void adjust_from_extra5(Adjust *a, const float *x) {
+	for (int i = 0; i < 4; i++) {
+		const float *o = x + i * ADJ5_PER_CURVE;
+		a->curve[i].n = iclamp((int)o[0], 0, ADJ_CURVE_MAX);
+		for (int k = 0; k < ADJ_CURVE_MAX; k++) {
+			a->curve[i].p[k].input = o[1 + k * 2];
+			a->curve[i].p[k].output = o[2 + k * 2];
+		}
+	}
+	const float *f = x + ADJ5_FILTER_AT;
+	memcpy(a->filter_color, f, 3 * sizeof(float));
+	a->filter_density = f[3];
+	a->filter_preserve = f[4] != 0.0f;
+	const float *m = x + ADJ5_MIXER_AT;
+	memcpy(a->mixer, m, sizeof a->mixer);
+	a->mixer_mono = m[12] != 0.0f;
+	const float *t = x + ADJ5_TINT_AT;
+	memcpy(a->bw_tint, t, 3 * sizeof(float));
+	a->bw_tint_on = t[3] != 0.0f;
+	const float *h = x + ADJ5_HS_AT;
+	a->hs_colorize = h[0] != 0.0f;
+	for (int i = 0; i < 6; i++) {
+		a->hs_range[i].hue = h[1 + i * 3];
+		a->hs_range[i].saturation = h[2 + i * 3];
+		a->hs_range[i].lightness = h[3 + i * 3];
+	}
+	const float *k = x + ADJ5_SEL_AT;
+	memcpy(a->sel, k, sizeof a->sel);
+	a->sel_relative = k[36] != 0.0f;
+	const float *g = x + ADJ5_GRAD_AT;
+	memcpy(a->grad_stop, g, sizeof a->grad_stop);
+	a->grad_reverse = g[6] != 0.0f;
+	a->grad_dither = g[7] != 0.0f;
+}
+
+static bool wr_adjust_extra5(FILE *f, const Adjust *a) {
+	float x[ADJ_EXTRA5];
+	adjust_extra5(a, x);
+	return wr(f, x, sizeof x);
+}
+
 static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 	int32_t kind;
 	float v[5 + 4 * 5];
@@ -92,6 +188,11 @@ static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 		float x[ADJ_EXTRA];
 		if (!rd(f, x, sizeof x)) return false;
 		adjust_from_extra(a, x);
+	}
+	if (ver >= 5) {
+		float x[ADJ_EXTRA5];
+		if (!rd(f, x, sizeof x)) return false;
+		adjust_from_extra5(a, x);
 	}
 	return true;
 }
@@ -111,7 +212,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		uint8_t flags[8] = { l->visible, l->locks.transparent, l->locks.pixels, l->locks.position, l->locks.all, l->clipped, l->is_background, (uint8_t)l->kind };
 		int32_t blend = (int32_t)l->blend;
 		int32_t count = l->pixels.count;
-		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4) && wr_adjust(f, &l->adjust) && wr_adjust_extra(f, &l->adjust);
+		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4) && wr_adjust(f, &l->adjust) && wr_adjust_extra(f, &l->adjust) && wr_adjust_extra5(f, &l->adjust);
 		ok = ok && pcc_write_tiles(f, &l->pixels, &codec);
 		/* the layer mask, after the pixels so a 02 file keeps its layout */
 		uint8_t mask_flags[2] = { l->has_mask, l->mask_enabled };
@@ -130,10 +231,11 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	char magic[8];
 	int32_t hdr[6];
 	float dpi;
-	/* 04 adds the newer adjustments' parameters, 03 the layer masks, 02 the adjustment record */
+	/* 06 compresses the tiles, 05 adds Curves' point lists, 04 the newer adjustments' parameters, 03 the layer masks, 02
+	 * the adjustment record */
 	bool known = rd(f, magic, 8) != 0;
 	int ver = known ? magic[7] - '0' : 0;
-	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ((ver >= 1 && ver <= 4) || ver == 6);
+	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 6;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);

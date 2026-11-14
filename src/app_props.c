@@ -45,6 +45,25 @@ static int rows_for(Adjust *a, int sel, Row *r) {
 	case ADJ_BLACK_WHITE:
 		for (int i = 0; i < 6; i++) r[n++] = (Row){ BW[i], &a->bw[i], -200, 300, 1, 0, "%" };
 		break;
+	case ADJ_PHOTO_FILTER:
+		r[n++] = (Row){ "Density", &a->filter_density, 0, 100, 100, 0, "%" };
+		break;
+	case ADJ_CHANNEL_MIXER: {
+		float *m = a->mixer[a->mixer_mono ? 0 : iclamp(sel, 0, 2)];
+		r[n++] = (Row){ "Red", &m[0], -200, 200, 100, 0, "%" };
+		r[n++] = (Row){ "Green", &m[1], -200, 200, 100, 0, "%" };
+		r[n++] = (Row){ "Blue", &m[2], -200, 200, 100, 0, "%" };
+		r[n++] = (Row){ "Constant", &m[3], -200, 200, 100, 0, "%" };
+		break;
+	}
+	case ADJ_SELECTIVE_COLOR: {
+		float *m = a->sel[iclamp(sel, 0, 8)];
+		r[n++] = (Row){ "Cyan", &m[0], -100, 100, 1, 0, "%" };
+		r[n++] = (Row){ "Magenta", &m[1], -100, 100, 1, 0, "%" };
+		r[n++] = (Row){ "Yellow", &m[2], -100, 100, 1, 0, "%" };
+		r[n++] = (Row){ "Black", &m[3], -100, 100, 1, 0, "%" };
+		break;
+	}
 	case ADJ_POSTERIZE:
 		r[n++] = (Row){ "Levels", &a->posterize, 2, 255, 1, 0, "" };
 		break;
@@ -63,8 +82,16 @@ static int rows_for(Adjust *a, int sel, Row *r) {
 		r[n++] = (Row){ "Output White", &lv->out_white, 0, 255, 255, 0, "" };
 		break;
 	case ADJ_HUE_SATURATION:
-		r[n++] = (Row){ "Hue", &a->hue, -180, 180, 1, 0, "\xC2\xB0" };
-		r[n++] = (Row){ "Saturation", &a->saturation, -100, 100, 1, 0, "" };
+		if (sel > 0) { /* one colour range's own three sliders */
+			HueRangePara *hr = &a->hs_range[iclamp(sel - 1, 0, 5)];
+			r[n++] = (Row){ "Hue", &hr->hue, -180, 180, 1, 0, "\xC2\xB0" };
+			r[n++] = (Row){ "Saturation", &hr->saturation, -100, 100, 1, 0, "" };
+			r[n++] = (Row){ "Lightness", &hr->lightness, -100, 100, 1, 0, "" };
+			break;
+		}
+		/* Colorize paints a hue from 0 to 360 instead of shifting it */
+		r[n++] = (Row){ "Hue", &a->hue, a->hs_colorize ? 0.0f : -180.0f, a->hs_colorize ? 360.0f : 180.0f, 1, 0, "\xC2\xB0" };
+		r[n++] = (Row){ "Saturation", &a->saturation, a->hs_colorize ? 0.0f : -100.0f, 100, 1, 0, "" };
 		r[n++] = (Row){ "Lightness", &a->lightness, -100, 100, 1, 0, "" };
 		break;
 	default: break;
@@ -77,11 +104,16 @@ static int rows_for(Adjust *a, int sel, Row *r) {
 static const struct { AdjustKind kind; const char *icon, *cmd; } KINDS[] = {
 	{ ADJ_BRIGHTNESS_CONTRAST, "sun", "layer.adjustment.brightnessContrast" },
 	{ ADJ_LEVELS, "gauge", "layer.adjustment.levels" },
+	{ ADJ_CURVES, "pen-tool", "layer.adjustment.curves" },
 	{ ADJ_EXPOSURE, "scan", "layer.adjustment.exposure" },
 	{ ADJ_VIBRANCE, "sparkles", "layer.adjustment.vibrance" },
 	{ ADJ_HUE_SATURATION, "droplet", "layer.adjustment.hueSaturation" },
 	{ ADJ_COLOR_BALANCE, "blend", "layer.adjustment.colorBalance" },
 	{ ADJ_BLACK_WHITE, "contrast", "layer.adjustment.blackWhite" },
+	{ ADJ_PHOTO_FILTER, "swatch-book", "layer.adjustment.photoFilter" },
+	{ ADJ_CHANNEL_MIXER, "palette", "layer.adjustment.channelMixer" },
+	{ ADJ_SELECTIVE_COLOR, "blend", "layer.adjustment.selectiveColor" },
+	{ ADJ_GRADIENT_MAP, "gradient", "layer.adjustment.gradientMap" },
 	{ ADJ_INVERT, "squares-subtract", "layer.adjustment.invert" },
 	{ ADJ_POSTERIZE, "layers", "layer.adjustment.posterize" },
 	{ ADJ_THRESHOLD, "square", "layer.adjustment.threshold" },
@@ -102,6 +134,105 @@ static void levels_order(Adjust *a, int ch) {
 
 static void draw_note(App *a, Rect r, const char *text) {
 	draw_text(&a->ui.fb, r, text, FONT_BODY, a->ui.t.text_dim, ALIGN_CENTER);
+}
+
+/* ---- Photo Filter ---- */
+
+/* PhotoCraft's filter presets (engine adjust_params.rs PHOTO_FILTERS); "Color" keeps the current
+ * colour, as Photoshop's Custom entry does. */
+static const struct { const char *label; float rgb[3]; } FILTERS[] = {
+	{ "Warming Filter (85)", { 236.0f / 255.0f, 138.0f / 255.0f, 0.0f } },
+	{ "Warming Filter (LBA)", { 250.0f / 255.0f, 150.0f / 255.0f, 0.0f } },
+	{ "Warming Filter (81)", { 235.0f / 255.0f, 177.0f / 255.0f, 19.0f / 255.0f } },
+	{ "Cooling Filter (80)", { 0.0f, 109.0f / 255.0f, 1.0f } },
+	{ "Cooling Filter (LBB)", { 0.0f, 93.0f / 255.0f, 1.0f } },
+	{ "Cooling Filter (82)", { 0.0f, 181.0f / 255.0f, 1.0f } },
+	{ "Red", { 234.0f / 255.0f, 26.0f / 255.0f, 26.0f / 255.0f } },
+	{ "Orange", { 243.0f / 255.0f, 132.0f / 255.0f, 23.0f / 255.0f } },
+	{ "Yellow", { 249.0f / 255.0f, 227.0f / 255.0f, 28.0f / 255.0f } },
+	{ "Green", { 25.0f / 255.0f, 201.0f / 255.0f, 25.0f / 255.0f } },
+	{ "Cyan", { 29.0f / 255.0f, 203.0f / 255.0f, 234.0f / 255.0f } },
+	{ "Blue", { 29.0f / 255.0f, 53.0f / 255.0f, 234.0f / 255.0f } },
+	{ "Violet", { 155.0f / 255.0f, 29.0f / 255.0f, 234.0f / 255.0f } },
+	{ "Magenta", { 227.0f / 255.0f, 24.0f / 255.0f, 227.0f / 255.0f } },
+	{ "Sepia", { 172.0f / 255.0f, 122.0f / 255.0f, 51.0f / 255.0f } },
+	{ "Deep Red", { 1.0f, 0.0f, 0.0f } },
+	{ "Deep Blue", { 0.0f, 34.0f / 255.0f, 205.0f / 255.0f } },
+	{ "Deep Emerald", { 0.0f, 140.0f / 255.0f, 0.0f } },
+	{ "Deep Yellow", { 1.0f, 213.0f / 255.0f, 0.0f } },
+	{ "Underwater", { 0.0f, 194.0f / 255.0f, 177.0f / 255.0f } },
+};
+#define NFILTERS ((int)(sizeof FILTERS / sizeof FILTERS[0]))
+
+static const char **filter_labels(void) {
+	static const char *labels[NFILTERS + 1];
+	static bool ready;
+	if (!ready) {
+		for (int i = 0; i < NFILTERS; i++) labels[i] = FILTERS[i].label;
+		labels[NFILTERS] = "Color";
+		ready = true;
+	}
+	return labels;
+}
+
+/* The preset a colour is, or NFILTERS for a colour of its own. */
+static int filter_preset_of(const float c[3]) {
+	for (int i = 0; i < NFILTERS; i++) {
+		const float *p = FILTERS[i].rgb;
+		if (fabsf(c[0] - p[0]) < 0.5f / 255.0f && fabsf(c[1] - p[1]) < 0.5f / 255.0f && fabsf(c[2] - p[2]) < 0.5f / 255.0f) return i;
+	}
+	return NFILTERS;
+}
+
+/* A colour swatch that takes the current foreground colour when clicked (adjustment_panel's
+ * pickers are the foreground, as in the toolbar's swatches). */
+static bool color_swatch(App *a, uint32_t id, Rect r, float color[3], bool live) {
+	Ui *u = &a->ui;
+	fill_rrect(&u->fb, r, u->t.radius_sm, color_f(color));
+	stroke_rrect(&u->fb, r, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
+	if (!live || !ui_clicked(u, id, r)) return false;
+	memcpy(color, a->s.fg, 3 * sizeof(float));
+	return true;
+}
+
+/* Gradient Map: the two stops (each takes the foreground colour when clicked) and, as Photoshop's
+ * dialog, the button that re-reads them from the current foreground and background colours. */
+static void gradient_header(App *a, Rect body, Rect content, int *y, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	bool live = *y >= content.y0 && *y + fh <= content.y1;
+	int sw = S(u, 44), sh = fh - S(u, 6);
+	Rect r0 = rect_xywh(body.x0 + pad, *y + S(u, 3), sw, sh), r1 = rect_xywh(r0.x1 + S(u, 4), *y + S(u, 3), sw, sh);
+	draw_text(&u->fb, rect_make(r1.x1 + S(u, 8), *y, body.x1 - pad, *y + fh), "Stops", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	if (color_swatch(a, uid("pp.grad0", 0), r0, next->grad_stop[0], live) |
+		color_swatch(a, uid("pp.grad1", 0), r1, next->grad_stop[1], live)) /* both, always */
+		*changed = *commit = true;
+	*y += fh + S(u, 8);
+	Rect btn = rect_make(body.x0 + pad, *y, body.x1 - pad, *y + fh);
+	if (live && ui_text_button(u, uid("pp.gradfg", 0), btn, "Use Foreground to Background", false, true)) {
+		memcpy(next->grad_stop[0], a->s.fg, 3 * sizeof(float));
+		memcpy(next->grad_stop[1], a->s.bg, 3 * sizeof(float));
+		*changed = *commit = true;
+	}
+	*y += fh + S(u, 8);
+}
+
+/* The filter dropdown and the colour swatch, which takes the foreground colour when clicked. */
+static void photo_header(App *a, Rect body, Rect content, int *y, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	int lw = S(u, 46), sel = filter_preset_of(next->filter_color), pick = sel;
+	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), "Filter", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	if (*y >= content.y0 && *y + fh <= content.y1 &&
+		ui_dropdown(u, uid("pp.filter", 0), rect_make(body.x0 + pad + lw, *y, body.x1 - pad, *y + fh), filter_labels(), NFILTERS + 1, &pick, NULL) &&
+		pick != sel && pick < NFILTERS) {
+		memcpy(next->filter_color, FILTERS[pick].rgb, sizeof next->filter_color);
+		*changed = *commit = true;
+	}
+	*y += fh + S(u, 8);
+	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), "Color", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	Rect sw = rect_xywh(body.x0 + pad + lw, *y + S(u, 3), S(u, 44), fh - S(u, 6));
+	if (color_swatch(a, uid("pp.filtercolor", 0), sw, next->filter_color, *y >= content.y0 && *y + fh <= content.y1))
+		*changed = *commit = true;
+	*y += fh + S(u, 8);
 }
 
 /* Footer: clip to the layer below on the left; reset, visibility and delete on the right.
@@ -131,6 +262,100 @@ static bool adjustment_footer(App *a, Rect body, Layer *l, Adjust *next, bool *c
 	return false;
 }
 
+/* The slider rows of the selected parameter set: a label, a value field and a slider under it
+ * (widgets::slider_row). A row only takes input while it is fully inside the content area, so a
+ * hidden one can't be clicked through the panels around it. */
+static void parameter_rows(App *a, Rect body, Rect content, int *y, int pad, int fh, Adjust *next, int sel, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	Row rows[MAX_ROWS], defs[MAX_ROWS];
+	Adjust def = adjust_default(next->kind);
+	int n = rows_for(next, sel, rows);
+	rows_for(&def, sel, defs);
+	for (int i = 0; i < n; i++) {
+		Row *r = &rows[i];
+		float shown = *r->v * r->scale;
+		bool live = *y >= content.y0 && *y + fh + S(u, 20) <= content.y1;
+		draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x1 - pad - S(u, 80), *y + fh), r->label, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect field = rect_make(body.x1 - pad - S(u, 74), *y, body.x1 - pad, *y + fh);
+		int rn = live ? ui_number(u, uid("pp.field", i), field, &shown, r->lo, r->hi, (r->hi - r->lo) / 300.0f, r->suffix, r->decimals) : 0;
+		*y += fh + S(u, 2);
+		Rect track = rect_make(body.x0 + pad - S(u, 7), *y, body.x1 - pad + S(u, 7), *y + S(u, 18));
+		int rs = live ? ui_slider(u, uid("pp.slider", i), track, &shown, r->lo, r->hi, *defs[i].v * defs[i].scale, r->decimals) : 0;
+		*y += S(u, 28);
+		if (rn || rs) {
+			*r->v = shown / r->scale;
+			*changed = true;
+			if (rn == 2 || rs == 2) *commit = true;
+		}
+	}
+}
+
+/* The selector under the header: Levels' channel, Color Balance's tone, Channel Mixer's output,
+ * Hue/Saturation's range, Selective Color's range and method. Returns the next y. */
+static int adjustment_selectors(App *a, Rect body, Rect content, int y, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	static const char *chans[] = { "RGB", "Red", "Green", "Blue" };
+	static const char *tones[] = { "Shadows", "Midtones", "Highlights" };
+	bool levels = next->kind == ADJ_LEVELS, balance = next->kind == ADJ_COLOR_BALANCE;
+	bool curves = next->kind == ADJ_CURVES, mixer = next->kind == ADJ_CHANNEL_MIXER;
+	bool hue = next->kind == ADJ_HUE_SATURATION, selc = next->kind == ADJ_SELECTIVE_COLOR;
+	a->adj_channel = iclamp(a->adj_channel, 0, balance || mixer ? 2 : 3);
+	if (selc) { /* the nine ranges and Photoshop's Relative/Absolute method */
+		static const char *colors[] = { "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas", "Whites", "Neutrals", "Blacks" };
+		static const char *methods[] = { "Relative", "Absolute" };
+		int lw = S(u, 56);
+		a->adj_range = iclamp(a->adj_range, 0, 8);
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Colors", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		if (y >= content.y0 && y + fh <= content.y1)
+			ui_dropdown(u, uid("pp.colors", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), colors, 9, &a->adj_range, NULL);
+		y += fh + S(u, 8);
+		int mth = next->sel_relative ? 0 : 1;
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Method", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		if (y >= content.y0 && y + fh <= content.y1 &&
+			ui_dropdown(u, uid("pp.method", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), methods, 2, &mth, NULL) &&
+			(mth == 0) != next->sel_relative) {
+			next->sel_relative = mth == 0;
+			*changed = *commit = true;
+		}
+		y += fh + S(u, 12);
+	}
+	if (hue) { /* Colorize works on the whole image, so its Range list is inert (Photoshop greys it) */
+		static const char *ranges[] = { "Master", "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas" };
+		int lw = S(u, 56);
+		a->adj_range = next->hs_colorize ? 0 : iclamp(a->adj_range, 0, 6);
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Range", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect dr = rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh);
+		if (next->hs_colorize) {
+			fill_rrect(&u->fb, dr, u->t.radius_sm, u->t.field);
+			stroke_rrect(&u->fb, dr, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
+			draw_text(&u->fb, rect_make(dr.x0 + S(u, 8), dr.y0, dr.x1, dr.y1), ranges[0], FONT_BODY, u->t.text_faint, ALIGN_LEFT);
+		} else if (y >= content.y0 && y + fh <= content.y1) {
+			ui_dropdown(u, uid("pp.range", 0), dr, ranges, 7, &a->adj_range, NULL);
+		}
+		y += fh + S(u, 12);
+	}
+	if (mixer) {
+		static const char *mix_ch[] = { "Red", "Green", "Blue" };
+		static const char *mix_gray[] = { "Gray" };
+		int lw = S(u, 88), at = next->mixer_mono ? 0 : a->adj_channel;
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Output Channel", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect dr = rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh);
+		if (y >= content.y0 && y + fh <= content.y1)
+			ui_dropdown(u, uid("pp.mixerch", 0), dr, next->mixer_mono ? mix_gray : mix_ch, next->mixer_mono ? 1 : 3, &at, NULL);
+		if (!next->mixer_mono) a->adj_channel = iclamp(at, 0, 2);
+		y += fh + S(u, 12);
+	}
+	if (levels || balance || curves) {
+		int lw = S(u, 70);
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), balance ? "Tone" : "Channel", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect dr = rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh);
+		if (y >= content.y0 && y + fh <= content.y1)
+			ui_dropdown(u, uid("pp.channel", 0), dr, balance ? tones : chans, balance ? 3 : 4, &a->adj_channel, NULL);
+		y += fh + S(u, 12);
+	}
+	return y;
+}
+
 /* Header and parameter rows of the active adjustment layer. */
 static void adjustment_properties(App *a, Rect body, Layer *l) {
 	Ui *u = &a->ui;
@@ -151,36 +376,61 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	int y0 = content.y0 + S(u, 8) - a->props_scroll;
 	y = y0;
 #define INSIDE(top, h) ((top) >= content.y0 && (top) + (h) <= content.y1)
-	static const char *chans[] = { "RGB", "Red", "Green", "Blue" };
-	static const char *tones[] = { "Shadows", "Midtones", "Highlights" };
 	bool levels = next.kind == ADJ_LEVELS, balance = next.kind == ADJ_COLOR_BALANCE;
-	a->adj_channel = iclamp(a->adj_channel, 0, balance ? 2 : 3);
-	if (levels || balance) {
-		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 70), y + fh), levels ? "Channel" : "Tone", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		Rect dr = rect_make(body.x0 + pad + S(u, 70), y, body.x1 - pad, y + fh);
-		if (INSIDE(y, fh)) ui_dropdown(u, uid("pp.channel", 0), dr, levels ? chans : tones, levels ? 4 : 3, &a->adj_channel, NULL);
-		y += fh + S(u, 12);
-	}
-	Row rows[MAX_ROWS], defs[MAX_ROWS];
-	Adjust def = adjust_default(next.kind);
-	int n = rows_for(&next, a->adj_channel, rows);
-	rows_for(&def, a->adj_channel, defs);
-	for (int i = 0; i < n; i++) {
-		Row *r = &rows[i];
-		float shown = *r->v * r->scale;
-		bool live = INSIDE(y, fh + S(u, 20));
-		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x1 - pad - S(u, 80), y + fh), r->label, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		Rect field = rect_make(body.x1 - pad - S(u, 74), y, body.x1 - pad, y + fh);
-		int rn = live ? ui_number(u, uid("pp.field", i), field, &shown, r->lo, r->hi, (r->hi - r->lo) / 300.0f, r->suffix, r->decimals) : 0;
-		y += fh + S(u, 2);
-		Rect track = rect_make(body.x0 + pad - S(u, 7), y, body.x1 - pad + S(u, 7), y + S(u, 18));
-		int rs = live ? ui_slider(u, uid("pp.slider", i), track, &shown, r->lo, r->hi, *defs[i].v * defs[i].scale, r->decimals) : 0;
-		y += S(u, 28);
-		if (rn || rs) {
-			*r->v = shown / r->scale;
-			changed = true;
-			if (rn == 2 || rs == 2) commit = true;
+	bool curves = next.kind == ADJ_CURVES, photo = next.kind == ADJ_PHOTO_FILTER;
+	bool mixer = next.kind == ADJ_CHANNEL_MIXER;
+	bool hue = next.kind == ADJ_HUE_SATURATION, bw = next.kind == ADJ_BLACK_WHITE;
+	bool selc = next.kind == ADJ_SELECTIVE_COLOR, grad = next.kind == ADJ_GRADIENT_MAP;
+	y = adjustment_selectors(a, body, content, y, pad, fh, &next, &changed, &commit);
+	if (grad) gradient_header(a, body, content, &y, pad, fh, &next, &changed, &commit);
+	if (photo) photo_header(a, body, content, &y, pad, fh, &next, &changed, &commit);
+	if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
+	else parameter_rows(a, body, content, &y, pad, fh, &next, hue || selc ? a->adj_range : a->adj_channel, &changed, &commit);
+	if (hue) {
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.colorize", 0), cb, "Colorize", &next.hs_colorize)) {
+			/* ticking it starts Saturation at 25 %, as Photoshop's Colorize does */
+			if (next.hs_colorize && next.saturation < 25.0f) next.saturation = 25.0f;
+			changed = commit = true;
 		}
+		y += fh + S(u, 8);
+	}
+	if (grad) {
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.reverse", 0), cb, "Reverse", &next.grad_reverse)) changed = commit = true;
+		y += fh + S(u, 2);
+		cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.dither", 0), cb, "Dither", &next.grad_dither)) changed = commit = true;
+		y += fh + S(u, 8);
+	}
+	if (bw) { /* Tint and its colour, under the six weight sliders */
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.tint", 0), cb, "Tint", &next.bw_tint_on)) changed = commit = true;
+		y += fh + S(u, 6);
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 46), y + fh), "Color", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect sw = rect_xywh(body.x0 + pad + S(u, 46), y + S(u, 3), S(u, 44), fh - S(u, 6));
+		if (color_swatch(a, uid("pp.tintcolor", 0), sw, next.bw_tint, INSIDE(y, fh))) changed = commit = true;
+		y += fh + S(u, 8);
+	}
+	if (photo) {
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.preserve", 1), cb, "Preserve Luminosity", &next.filter_preserve)) changed = commit = true;
+		y += fh + S(u, 8);
+	}
+	if (mixer) { /* the row's total, as Photoshop warns when it is far from 100 %, and Monochrome */
+		float *m = next.mixer[next.mixer_mono ? 0 : a->adj_channel];
+		char total[64];
+		snprintf(total, sizeof total, "Total: %.0f%%", (m[0] + m[1] + m[2]) * 100.0f);
+		draw_text(&u->fb, rect_make(body.x1 - pad - S(u, 90), y, body.x1 - pad, y + fh), total, FONT_BODY, u->t.text_dim, ALIGN_RIGHT);
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad - S(u, 90), y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.mono", 0), cb, "Monochrome", &next.mixer_mono)) {
+			/* turning it on starts from Photoshop's grey mix (adjust_params.rs) */
+			if (next.mixer_mono) {
+				next.mixer[0][0] = 0.4f; next.mixer[0][1] = 0.4f; next.mixer[0][2] = 0.2f; next.mixer[0][3] = 0.0f;
+			}
+			changed = commit = true;
+		}
+		y += fh + S(u, 8);
 	}
 	if (balance) {
 		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);

@@ -1028,6 +1028,27 @@ static void c_mask_apply(Session *s) { layer_apply_mask(s); }
 static void c_mask_toggle(Session *s) { layer_toggle_mask(s); }
 
 static void c_adj_levels(Session *s) { layer_new_adjustment(s, ADJ_LEVELS); }
+static void c_adj_curves(Session *s) { layer_new_adjustment(s, ADJ_CURVES); }
+static void c_adj_photo_filter(Session *s) { layer_new_adjustment(s, ADJ_PHOTO_FILTER); }
+static void c_adj_channel_mixer(Session *s) { layer_new_adjustment(s, ADJ_CHANNEL_MIXER); }
+static void c_adj_selective_color(Session *s) { layer_new_adjustment(s, ADJ_SELECTIVE_COLOR); }
+
+/* Gradient Map starts from the current foreground and background colours, as Photoshop's does, so
+ * the layer is built here rather than by layer_new_adjustment: one history entry, the colours in
+ * it. */
+static void c_adj_gradient_map(Session *s) {
+	Document *d = s->doc;
+	if (!d) return;
+	Layer l;
+	layer_init(&l, d, adjust_name(ADJ_GRADIENT_MAP));
+	l.kind = LAYER_ADJUSTMENT;
+	l.adjust = adjust_default(ADJ_GRADIENT_MAP);
+	memcpy(l.adjust.grad_stop[0], s->fg, 3 * sizeof(float));
+	memcpy(l.adjust.grad_stop[1], s->bg, 3 * sizeof(float));
+	d->active = doc_insert_layer(d, d->active + 1, &l);
+	session_invalidate(s, doc_bounds(d));
+	history_push(s, "New Adjustment Layer");
+}
 static void c_adj_bright_contrast(Session *s) { layer_new_adjustment(s, ADJ_BRIGHTNESS_CONTRAST); }
 static void c_adj_hue_sat(Session *s) { layer_new_adjustment(s, ADJ_HUE_SATURATION); }
 static void c_adj_invert(Session *s) { layer_new_adjustment(s, ADJ_INVERT); }
@@ -1075,6 +1096,11 @@ const Command COMMANDS[] = {
 	{ "layer.mergeDown", "Merge Down", "Ctrl+E", c_merge_down, not_bottom },
 	{ "layer.flatten", "Flatten Image", "", c_flatten, has_doc },
 	{ "layer.adjustment.levels", "New Adjustment Layer: Levels", "", c_adj_levels, has_doc },
+	{ "layer.adjustment.curves", "New Adjustment Layer: Curves", "", c_adj_curves, has_doc },
+	{ "layer.adjustment.photoFilter", "New Adjustment Layer: Photo Filter", "", c_adj_photo_filter, has_doc },
+	{ "layer.adjustment.channelMixer", "New Adjustment Layer: Channel Mixer", "", c_adj_channel_mixer, has_doc },
+	{ "layer.adjustment.selectiveColor", "New Adjustment Layer: Selective Color", "", c_adj_selective_color, has_doc },
+	{ "layer.adjustment.gradientMap", "New Adjustment Layer: Gradient Map", "", c_adj_gradient_map, has_doc },
 	{ "layer.adjustment.brightnessContrast", "New Adjustment Layer: Brightness/Contrast", "", c_adj_bright_contrast, has_doc },
 	{ "layer.adjustment.hueSaturation", "New Adjustment Layer: Hue/Saturation", "", c_adj_hue_sat, has_doc },
 	{ "layer.adjustment.invert", "New Adjustment Layer: Invert", "", c_adj_invert, has_doc },

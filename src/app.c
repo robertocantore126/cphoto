@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "filters.h"
 #include "io.h"
 #include "trace/trace.h"
 #include <stdio.h>
@@ -85,11 +86,16 @@ static const Menu MENUS[] = {
 		/* Photoshop's Layer > New Adjustment Layer order */
 		{ "New Brightness/Contrast Adjustment Layer", "layer.adjustment.brightnessContrast", true },
 		{ "New Levels Adjustment Layer", "layer.adjustment.levels" },
+		{ "New Curves Adjustment Layer", "layer.adjustment.curves" },
 		{ "New Exposure Adjustment Layer", "layer.adjustment.exposure" },
 		{ "New Vibrance Adjustment Layer", "layer.adjustment.vibrance" },
 		{ "New Hue/Saturation Adjustment Layer", "layer.adjustment.hueSaturation" },
 		{ "New Color Balance Adjustment Layer", "layer.adjustment.colorBalance" },
 		{ "New Black & White Adjustment Layer", "layer.adjustment.blackWhite" },
+		{ "New Photo Filter Adjustment Layer", "layer.adjustment.photoFilter" },
+		{ "New Channel Mixer Adjustment Layer", "layer.adjustment.channelMixer" },
+		{ "New Selective Color Adjustment Layer", "layer.adjustment.selectiveColor" },
+		{ "New Gradient Map Adjustment Layer", "layer.adjustment.gradientMap" },
 		{ "New Invert Adjustment Layer", "layer.adjustment.invert" },
 		{ "New Posterize Adjustment Layer", "layer.adjustment.posterize" },
 		{ "New Threshold Adjustment Layer", "layer.adjustment.threshold" },
@@ -98,6 +104,8 @@ static const Menu MENUS[] = {
 		{ "Apply Layer Mask", "layer.mask.apply" }, { "Delete Layer Mask", "layer.mask.delete" },
 		{ "Disable/Enable Layer Mask", "layer.mask.toggle" } } },
 	{ "Select", { { "All", "select.all" }, { "Deselect", "select.deselect" }, { "Inverse", "select.inverse" } } },
+	{ "Filter", { { "Gaussian Blur...", "filter.gaussianBlur" }, { "Box Blur...", "filter.boxBlur", true },
+		{ "Unsharp Mask...", "filter.unsharpMask", true }, { "Add Noise...", "filter.addNoise", true } } },
 	{ "View", { { "Zoom In", "view.zoomIn" }, { "Zoom Out", "view.zoomOut" }, { "Fit on Screen", "view.fit", true }, { "100%", "view.actual" } } },
 	{ "Window", { { "Color", "window.color" }, { "History", "window.history" }, { "Layers", "window.layers" }, { "Properties", "window.properties" },
 		{ "Pro (Dark)", "window.theme.pro", true }, { "Pro (Medium Gray)", "window.theme.proMedium" } } },
@@ -119,6 +127,10 @@ static const char *shortcut_for(const char *id) {
 static bool menu_enabled(App *a, const char *id) {
 	if (cmd_find(id)) return cmd_enabled(&a->s, id);
 	if (!strncmp(id, "view.", 5)) return a->s.doc != NULL;
+	if (!strncmp(id, "filter.", 7)) { /* a filter needs pixels: the layer, or its targeted mask */
+		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
+		return l && (l->kind == LAYER_RASTER || (a->s.mask_edit && l->has_mask));
+	}
 	return true;
 }
 
@@ -899,6 +911,119 @@ static void draw_start(App *a, Rect r) {
 	draw_text(&u->fb, rect_make(r.x0, cy + S(u, 34), r.x1, cy + S(u, 56)), "or drop an image here", FONT_SMALL, u->t.text_faint, ALIGN_CENTER);
 }
 
+/* What the filter dialog currently holds. */
+static FilterParams filter_params(const App *a) {
+	FilterParams p;
+	p.kind = (FilterKind)a->filter;
+	p.radius = a->f_radius;
+	p.amount = a->f_amount;
+	p.threshold = a->f_threshold;
+	p.gaussian = a->f_gauss != 0;
+	p.mono = a->f_mono != 0;
+	p.seed = (unsigned)a->f_seed;
+	return p;
+}
+
+/* Applies the dialog's filter to the active layer, or to its mask when the mask is targeted: read
+ * the selection's bounds grown by the kernel, filter, mix by the selection's coverage as the pixel
+ * adjustments do, write back (engine.c adjust_layer is the model). */
+static void apply_filter(App *a) {
+	Session *s = &a->s;
+	Document *d = s->doc;
+	Layer *l = d ? doc_active(d) : NULL;
+	if (!l) return;
+	bool masked = s->mask_edit && l->has_mask;
+	if (!l->visible || (masked ? l->locks.all : layer_pixels_locked(l))) {
+		if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not apply the filter because the target layer is hidden or locked.");
+		return;
+	}
+	Surface *sf = masked ? &l->mask : &l->pixels;
+	if (!masked && l->kind != LAYER_RASTER) return; /* an adjustment layer has no pixels to filter */
+	Rect extent = masked ? doc_bounds(d) : surface_tile_bounds(sf);
+	Rect r = d->has_selection ? sel_bounds(d) : extent;
+	r = rect_isect(r, rect_isect(extent, doc_bounds(d)));
+	if (rect_is_empty(r)) return;
+	FilterParams p = filter_params(a);
+	int grow = filter_halo(&p);
+	Rect g = rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), rect_isect(extent, doc_bounds(d)));
+	size_t n = (size_t)rect_w(g) * rect_h(g), m = (size_t)rect_w(r) * rect_h(r);
+	float *in = xmalloc(n * 4 * sizeof(float)), *out = xmalloc(n * 4 * sizeof(float));
+	float *sel = d->has_selection ? xmalloc(m * sizeof(float)) : NULL;
+	surface_read_rgba_region(sf, g, in);
+	if (sel) surface_read_mask_region(&d->selection, r, sel);
+	FilterPass f = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
+	filter_apply(&p, &f);
+	for (int y = 0; y < rect_h(r); y++) {
+		for (int x = 0; x < rect_w(r); x++) {
+			size_t i = ((size_t)(f.ry + y) * (size_t)f.w + (size_t)(f.rx + x)) * 4;
+			float c = sel ? sel[(size_t)y * (size_t)rect_w(r) + (size_t)x] : 1.0f;
+			for (int k = 0; k < 3; k++) out[i + k] = in[i + k] + (out[i + k] - in[i + k]) * c;
+			out[i + 3] = in[i + 3];
+		}
+	}
+	surface_write_rgba_region(sf, r, out + ((size_t)f.ry * (size_t)f.w + (size_t)f.rx) * 4);
+	session_invalidate(s, r);
+	history_push(s, filter_name(p.kind));
+	xfree(in);
+	xfree(out);
+	xfree(sel);
+}
+
+/* The filter's dialog, in the style of draw_new_dialog: its rows, then OK and Cancel (Enter and
+ * Escape too), and the filter is applied when OK ends it. */
+static void draw_filter_dialog(App *a) {
+	Ui *u = &a->ui;
+	Rect all = rect_make(0, 0, u->fb.w, u->fb.h);
+	fill_rect(&u->fb, all, rgba(0, 0, 0, 110));
+	bool noise = a->filter == FILTER_ADD_NOISE;
+	int fh = S(u, 26), rows = a->filter == FILTER_UNSHARP_MASK || noise ? 3 : 1;
+	int w = S(u, 360), h = S(u, 114) + rows * (fh + S(u, 8)); /* title, rows, OK/Cancel */
+	Rect c = rect_xywh((all.x1 - w) / 2, (all.y1 - h) / 2, w, h);
+	fill_rrect(&u->fb, rect_make(c.x0 + S(u, 3), c.y0 + S(u, 4), c.x1 + S(u, 3), c.y1 + S(u, 4)), u->t.radius * 2, rgba(0, 0, 0, 100));
+	fill_rrect(&u->fb, c, u->t.radius * 2, u->t.card);
+	stroke_rrect(&u->fb, c, u->t.radius * 2, fmax2(1, u->sc), u->t.field_border);
+	int pad = S(u, 18), lw = S(u, 90), y = c.y0 + pad;
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x1, y + S(u, 24)), filter_name((FilterKind)a->filter), FONT_HEADING, u->t.text, ALIGN_LEFT);
+	y += S(u, 36);
+	Rect field = rect_xywh(c.x0 + pad + lw, y, S(u, 110), fh);
+	if (a->filter == FILTER_GAUSSIAN_BLUR || a->filter == FILTER_BOX_BLUR) {
+		draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Radius", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		ui_number(u, uid("fd.radius", 0), field, &a->f_radius, a->filter == FILTER_BOX_BLUR ? 1.0f : 0.1f,
+			a->filter == FILTER_BOX_BLUR ? 2000.0f : 1000.0f, 0.1f, "px", 1);
+		y += fh + S(u, 8);
+	} else if (a->filter == FILTER_UNSHARP_MASK) {
+		draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Amount", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		ui_number(u, uid("fd.amount", 0), field, &a->f_amount, 1.0f, 500.0f, 0.5f, "%", 0);
+		y += fh + S(u, 8);
+		draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Radius", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		ui_number(u, uid("fd.radius", 1), rect_xywh(c.x0 + pad + lw, y, S(u, 110), fh), &a->f_radius, 0.1f, 1000.0f, 0.1f, "px", 1);
+		y += fh + S(u, 8);
+		draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Threshold", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		ui_number(u, uid("fd.threshold", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 110), fh), &a->f_threshold, 0.0f, 255.0f, 0.25f, "", 0);
+		y += fh + S(u, 8);
+	} else {
+		draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Amount", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		ui_number(u, uid("fd.amount", 1), field, &a->f_amount, 0.1f, 400.0f, 0.25f, "%", 0);
+		y += fh + S(u, 8);
+		static const char *dists[] = { "Uniform", "Gaussian" };
+		draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Distribution", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		ui_dropdown(u, uid("fd.dist", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 130), fh), dists, 2, &a->f_gauss, NULL);
+		y += fh + S(u, 8);
+		bool mono = a->f_mono != 0;
+		if (ui_checkbox(u, uid("fd.mono", 0), rect_make(c.x0 + pad, y, c.x1 - pad, y + fh), "Monochromatic", &mono)) a->f_mono = mono ? 1 : 0;
+	}
+	int bw = S(u, 96), bh = S(u, 30);
+	Rect ok = rect_xywh(c.x1 - pad - bw, c.y1 - pad - bh, bw, bh);
+	Rect cancel = rect_xywh(ok.x0 - S(u, 10) - bw, ok.y0, bw, bh);
+	bool go = ui_text_button(u, uid("fd.ok", 0), ok, "OK", true, true) || (u->focus == 0 && ui_key(u, VK_RETURN));
+	bool close = ui_text_button(u, uid("fd.cancel", 0), cancel, "Cancel", false, true) || (u->focus == 0 && ui_key(u, VK_ESCAPE));
+	if (close) a->dialog = 0;
+	else if (go) {
+		a->dialog = 0;
+		apply_filter(a);
+	}
+}
+
 static void draw_new_dialog(App *a) {
 	Ui *u = &a->ui;
 	Rect all = rect_make(0, 0, u->fb.w, u->fb.h);
@@ -1027,6 +1152,7 @@ void app_frame(App *a) {
 		u->mx = sv_mx; u->my = sv_my;
 		u->press_consumed = false;
 		if (a->dialog == 1) draw_new_dialog(a);
+		else if (a->dialog == 2) draw_filter_dialog(a);
 		ui_draw_popup(u);
 	}
 	/* cursor */
@@ -1157,6 +1283,24 @@ void app_command(App *a, const char *id) {
 			/* Levels opens on RGB, Color Balance on Midtones (Photoshop) */
 			a->adj_channel = !strcmp(id, "layer.adjustment.colorBalance") ? 1 : 0;
 		}
+	}
+	else if (!strncmp(id, "filter.", 7)) {
+		/* Photoshop's Filter menu opens a modal dialog and applies on OK */
+		if (!s->doc) return;
+		a->filter = !strcmp(id, "filter.boxBlur") ? FILTER_BOX_BLUR : !strcmp(id, "filter.unsharpMask") ? FILTER_UNSHARP_MASK :
+			!strcmp(id, "filter.addNoise") ? FILTER_ADD_NOISE : FILTER_GAUSSIAN_BLUR;
+		/* Photoshop's starting values, once per filter; after that the dialog remembers */
+		if (!(a->f_seen & (1 << a->filter))) {
+			a->f_seen |= 1 << a->filter;
+			a->f_radius = 4.0f;
+			switch (a->filter) {
+			case FILTER_UNSHARP_MASK: a->f_amount = 100.0f; a->f_radius = 1.0f; a->f_threshold = 0.0f; break;
+			case FILTER_ADD_NOISE: a->f_amount = 12.5f; a->f_gauss = 0; a->f_mono = 0; a->f_seed = 1; break;
+			default: break;
+			}
+		}
+		a->dialog = 2;
+		a->ui.focus = 0;
 	}
 	else if (!strcmp(id, "file.new")) { if (ask_save(a)) { a->dialog = 1; a->ui.focus = 0; } }
 	else if (!strcmp(id, "file.open") || !strcmp(id, "file.close")) {

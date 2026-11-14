@@ -3,6 +3,7 @@
  * files, not from an approximation of ours. */
 #include "adjust.h"
 #include "trace/trace.h"
+#include <float.h>
 
 /* ---------------- modern Brightness/Contrast (tone.rs) ---------------- */
 
@@ -105,43 +106,15 @@ static float levels_eval(const LevelsChannel *ch, float v, float q) {
 	return whole_level(ch->out_black + t * (ch->out_white - ch->out_black), q);
 }
 
+static bool is_hdr(int quantum) { return quantum == 0; }
+
 /* ---------------- Hue/Saturation (color.rs) ---------------- */
 
-typedef struct { float h, s, l; } Hsl;
-
-static Hsl rgb_to_hsl(const float c[3]) {
-	float max = fmax2(fmax2(c[0], c[1]), c[2]);
-	float min = fmin2(fmin2(c[0], c[1]), c[2]);
-	Hsl o;
-	o.l = (max + min) / 2.0f;
-	if (fabsf(max - min) < 1e-7f) { o.h = o.s = 0; return o; }
-	float d = max - min;
-	o.s = o.l > 0.5f ? d / fmax2(2.0f - max - min, 1e-6f) : d / fmax2(max + min, 1e-6f);
-	float h;
-	if (max == c[0]) h = fmodf((c[1] - c[2]) / d, 6.0f);
-	else if (max == c[1]) h = (c[2] - c[0]) / d + 2.0f;
-	else h = (c[0] - c[1]) / d + 4.0f;
-	if (h < 0) h += 6.0f;
-	o.h = h / 6.0f;
-	return o;
-}
-
-/* The colour of hue h (0..1) with its smallest channel at p and its largest at q. */
-static void hue_rgb(float h, float p, float q, float out[3]) {
-	float t[3] = { h + 1.0f / 3.0f, h, h - 1.0f / 3.0f };
-	for (int i = 0; i < 3; i++) {
-		float x = t[i] - floorf(t[i]);
-		if (x < 1.0f / 6.0f) out[i] = p + (q - p) * 6.0f * x;
-		else if (x < 0.5f) out[i] = q;
-		else if (x < 2.0f / 3.0f) out[i] = p + (q - p) * (2.0f / 3.0f - x) * 6.0f;
-		else out[i] = p;
-	}
-}
-
-static void hsl_to_rgb(float h, float s, float l, float out[3]) {
-	if (s <= 0.0f) { out[0] = out[1] = out[2] = l; return; }
-	float q = l < 0.5f ? l * (1.0f + s) : l + s - l * s;
-	hue_rgb(h, 2.0f * l - q, q, out);
+/* A 32-bit Colorize scales the saturation by 1 - |lightness| (colorize_saturation); 8- and
+ * 16-bit documents keep the full saturation. */
+static float colorize_saturation(float s, float lightness, bool colorize, int quantum) {
+	if (colorize && is_hdr(quantum)) return fclamp(s, -1, 1) * (1.0f - fminf(fabsf(lightness), 1.0f));
+	return s;
 }
 
 /* Hue shift in degrees, saturation and lightness in -1..1, in an 8/16-bit document: lighten
@@ -163,8 +136,6 @@ static float srgb_decode(float v) { v = fmaxf(v, 0); return v <= 0.04045f ? v / 
 static float srgb_encode(float v) { v = fmaxf(v, 0); return v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f; }
 
 /* quantum 0 is a 32-bit document: its samples are linear light already and are not clipped. */
-static bool is_hdr(int quantum) { return quantum == 0; }
-
 /* ---------------- Exposure (adjust.rs) ---------------- */
 
 /* In linear light: (lin * 2^exposure + offset)^(1/gamma). RGB documents linearise through a pure
@@ -238,6 +209,36 @@ static void vibrance_px(float c[3], const Adjust *a, int quantum) {
 		c[i] = hdr ? x : srgb_encode(x);
 	}
 }
+
+/* ---------------- luminosity and W3C SetLum/ClipColor (color/blend.rs) ---------------- */
+
+static float lum(const float c[3]) { return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2]; }
+
+/* ClipColor: moves c towards its grey until every channel is inside 0..top, keeping the
+ * luminosity. A colour whose luminosity is itself out of range becomes its grey: the plain
+ * formula turned such colours inside out, and for a grey it divided by rounding noise. */
+static void clip_color(float c[3], float top) {
+	float l = lum(c), n = fminf(fminf(c[0], c[1]), c[2]), x = fmaxf(fmaxf(c[0], c[1]), c[2]);
+	if (n < 0.0f) {
+		float d = l - n;
+		for (int i = 0; i < 3; i++) c[i] = (l > 0.0f && d > 0.0f) ? l + (c[i] - l) * l / d : l;
+	}
+	if (x > top) {
+		float d = x - l;
+		for (int i = 0; i < 3; i++) c[i] = (l < top && d > 0.0f) ? l + (c[i] - l) * (top - l) / d : l;
+	}
+}
+
+/* c with its luminosity moved to l, clipped back into gamut towards grey (SetLum). */
+static void set_lum_top(float c[3], float l, float top) {
+	float d = l - lum(c);
+	c[0] += d;
+	c[1] += d;
+	c[2] += d;
+	clip_color(c, top);
+}
+
+static void set_lum(float c[3], float l) { set_lum_top(c, l, 1.0f); }
 
 /* ---------------- Color Balance (color.rs BalanceCurve) ---------------- */
 
@@ -325,6 +326,43 @@ static bool threshold_white(const float c[3], float level, int quantum) {
 	return sum > 100.0f * t - 50.0f;
 }
 
+/* ---------------- Photo Filter (color.rs photo_filter_matrix) ---------------- */
+
+/* D50 white and the Bradford-adapted sRGB <-> D50 XYZ matrices (color/convert.rs). */
+static const float D50[3] = { 0.96422f, 1.0f, 0.82521f };
+static const float SRGB_TO_XYZ_D50[3][3] = {
+	{ 0.436074f, 0.385064f, 0.143080f },
+	{ 0.222504f, 0.716878f, 0.060618f },
+	{ 0.013932f, 0.097104f, 0.714173f },
+};
+static const float XYZ_D50_TO_SRGB[3][3] = {
+	{ 3.133856f, -1.616867f, -0.490615f },
+	{ -0.978768f, 1.916142f, 0.033454f },
+	{ 0.071945f, -0.228991f, 1.405243f },
+};
+
+static void mat3_mul(const float m[3][3], const float v[3], float out[3]) {
+	for (int r = 0; r < 3; r++) out[r] = m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2];
+}
+
+/* Photoshop multiplies the pixel's D50 XYZ, relative to white, by the filter colour's, mixed in
+ * by the density: a fixed linear map, so it is folded into one matrix. normalize_y keeps the
+ * luminance Y (32-bit Preserve Luminosity); 8/16-bit documents instead restore the encoded
+ * luminosity afterwards, like the Luminosity blend mode. */
+static void photo_filter_matrix(const float color[3], float density, bool normalize_y, float m[3][3]) {
+	float d = isfinite(density) ? fclamp(density, 0, 1) : 0.0f;
+	float lin[3] = { srgb_decode(fclamp(color[0], 0, 1)), srgb_decode(fclamp(color[1], 0, 1)), srgb_decode(fclamp(color[2], 0, 1)) };
+	float xyz[3], s[3];
+	mat3_mul(SRGB_TO_XYZ_D50, lin, xyz);
+	for (int i = 0; i < 3; i++) s[i] = 1.0f - d + d * xyz[i] / D50[i];
+	float y = s[1];
+	if (normalize_y && y > 1e-6f) for (int i = 0; i < 3; i++) s[i] /= y;
+	for (int r = 0; r < 3; r++)
+		for (int c = 0; c < 3; c++)
+			m[r][c] = XYZ_D50_TO_SRGB[r][0] * s[0] * SRGB_TO_XYZ_D50[0][c] + XYZ_D50_TO_SRGB[r][1] * s[1] * SRGB_TO_XYZ_D50[1][c] +
+				XYZ_D50_TO_SRGB[r][2] * s[2] * SRGB_TO_XYZ_D50[2][c];
+}
+
 /* ---------------- the public table ---------------- */
 
 const char *adjust_name(AdjustKind k) {
@@ -340,6 +378,11 @@ const char *adjust_name(AdjustKind k) {
 	case ADJ_BLACK_WHITE: return "Black & White";
 	case ADJ_POSTERIZE: return "Posterize";
 	case ADJ_THRESHOLD: return "Threshold";
+	case ADJ_CURVES: return "Curves";
+	case ADJ_PHOTO_FILTER: return "Photo Filter";
+	case ADJ_CHANNEL_MIXER: return "Channel Mixer";
+	case ADJ_SELECTIVE_COLOR: return "Selective Color";
+	case ADJ_GRADIENT_MAP: return "Gradient Map";
 	default: return "";
 	}
 }
@@ -351,7 +394,7 @@ bool adjust_has_params(AdjustKind k) {
 /* Per-channel tone curves go through the memoised table; Posterize and Threshold stay per pixel
  * because a table interpolated between entries would blur their steps. */
 bool adjust_needs_lut(AdjustKind k) {
-	return k == ADJ_INVERT || k == ADJ_BRIGHTNESS_CONTRAST || k == ADJ_LEVELS || k == ADJ_COLOR_BALANCE;
+	return k == ADJ_INVERT || k == ADJ_BRIGHTNESS_CONTRAST || k == ADJ_LEVELS || k == ADJ_COLOR_BALANCE || k == ADJ_CURVES;
 }
 
 static LevelsChannel levels_identity(void) {
@@ -363,7 +406,7 @@ Adjust adjust_default(AdjustKind k) {
 	Adjust a;
 	memset(&a, 0, sizeof a);
 	a.kind = k;
-	for (int i = 0; i < 4; i++) a.levels[i] = levels_identity();
+	for (int i = 0; i < 4; i++) { a.levels[i] = levels_identity(); curve_identity(&a.curve[i]); }
 	/* PhotoCraft's defaults (adjust_params.rs) */
 	a.exposure_gamma = 1.0f;
 	static const float BW_DEFAULTS[6] = { 40, 60, 40, 60, 20, 80 };
@@ -371,6 +414,20 @@ Adjust adjust_default(AdjustKind k) {
 	a.posterize = 4;
 	a.threshold = 128.0f / 255.0f;
 	a.balance_preserve = true;
+	/* PhotoCraft's defaults (adjust_params.rs): Warming Filter (85) at 25 %, Preserve Luminosity */
+	a.filter_color[0] = 236.0f / 255.0f;
+	a.filter_color[1] = 138.0f / 255.0f;
+	a.filter_color[2] = 0.0f;
+	a.filter_density = 0.25f;
+	a.filter_preserve = true;
+	for (int i = 0; i < 3; i++) a.mixer[i][i] = 1.0f; /* the identity matrix */
+	/* Photoshop's default tint is a light sepia (adjust_params.rs), off until Tint is ticked */
+	a.bw_tint[0] = 0.882f;
+	a.bw_tint[1] = 0.827f;
+	a.bw_tint[2] = 0.702f;
+	a.sel_relative = true; /* Photoshop's default method */
+	/* Gradient Map's default stops are black to white (adjust_params.rs gradientMap) */
+	a.grad_stop[1][0] = a.grad_stop[1][1] = a.grad_stop[1][2] = 1.0f;
 	return a;
 }
 
@@ -388,13 +445,34 @@ bool adjust_is_identity(const Adjust *a) {
 	case ADJ_LEVELS:
 		for (int i = 0; i < 4; i++) if (!levels_identity_p(&a->levels[i])) return false;
 		return true;
-	case ADJ_HUE_SATURATION: return a->hue == 0 && a->saturation == 0 && a->lightness == 0;
+	case ADJ_HUE_SATURATION:
+		if (a->hs_colorize) return false; /* Colorize paints the hue and saturation */
+		for (int i = 0; i < 6; i++)
+			if (a->hs_range[i].hue != 0 || a->hs_range[i].saturation != 0 || a->hs_range[i].lightness != 0) return false;
+		return a->hue == 0 && a->saturation == 0 && a->lightness == 0;
 	case ADJ_EXPOSURE: return a->exposure == 0 && a->exposure_offset == 0 && a->exposure_gamma == 1;
 	case ADJ_VIBRANCE: return a->vibrance == 0 && a->vibrance_saturation == 0;
 	case ADJ_COLOR_BALANCE:
 		for (int i = 0; i < 3; i++)
 			for (int j = 0; j < 3; j++) if (a->balance[i][j] != 0) return false;
 		return true;
+	case ADJ_CURVES:
+		for (int i = 0; i < 4; i++) if (!curve_is_identity(&a->curve[i])) return false;
+		return true;
+	case ADJ_PHOTO_FILTER: return a->filter_density == 0.0f; /* no filter colour mixed in */
+	case ADJ_CHANNEL_MIXER:
+		if (a->mixer_mono) return false; /* grey from one row is a change whatever the row */
+		for (int i = 0; i < 3; i++)
+			for (int j = 0; j < 4; j++) if (a->mixer[i][j] != (i == j ? 1.0f : 0.0f)) return false;
+		return true;
+	case ADJ_SELECTIVE_COLOR: /* every range at zero leaves the pixel alone, whatever the method */
+		for (int i = 0; i < 9; i++)
+			for (int j = 0; j < 4; j++) if (a->sel[i][j] != 0) return false;
+		return true;
+	case ADJ_GRADIENT_MAP:
+		/* black to white is grey, not the pixel: only a plain foreground-to-background map
+		 * that reads the pixel back unchanged counts as identity */
+		return false;
 	default: return false; /* Black & White, Posterize, Threshold always change something */
 	}
 }
@@ -412,6 +490,15 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 	if (a->vibrance != b->vibrance || a->vibrance_saturation != b->vibrance_saturation) return false;
 	if (memcmp(a->balance, b->balance, sizeof a->balance) || a->balance_preserve != b->balance_preserve) return false;
 	if (memcmp(a->bw, b->bw, sizeof a->bw)) return false;
+	for (int i = 0; i < 4; i++) if (!curve_equal(&a->curve[i], &b->curve[i])) return false;
+	if (memcmp(a->filter_color, b->filter_color, sizeof a->filter_color) || a->filter_density != b->filter_density ||
+		a->filter_preserve != b->filter_preserve) return false;
+	if (memcmp(a->mixer, b->mixer, sizeof a->mixer) || a->mixer_mono != b->mixer_mono) return false;
+	if (memcmp(a->bw_tint, b->bw_tint, sizeof a->bw_tint) || a->bw_tint_on != b->bw_tint_on) return false;
+	if (a->hs_colorize != b->hs_colorize || memcmp(a->hs_range, b->hs_range, sizeof a->hs_range)) return false;
+	if (memcmp(a->sel, b->sel, sizeof a->sel) || a->sel_relative != b->sel_relative) return false;
+	if (memcmp(a->grad_stop, b->grad_stop, sizeof a->grad_stop) ||
+		a->grad_reverse != b->grad_reverse || a->grad_dither != b->grad_dither) return false;
 	return a->posterize == b->posterize && a->threshold == b->threshold;
 }
 
@@ -432,6 +519,8 @@ bool adjust_lut_build(AdjustLut *t, const Adjust *a, int quantum) {
 	float q = quantum > 1 ? (float)quantum : 0.0f;
 	Brightness br;
 	if (a->kind == ADJ_BRIGHTNESS_CONTRAST && a->brightness != 0.0f) br = brightness_new(a->brightness);
+	CurveSpline cs[4]; /* the spline solve once per channel, not once per sample */
+	if (a->kind == ADJ_CURVES) for (int i = 0; i < 4; i++) curve_spline_init(&cs[i], &a->curve[i]);
 	for (int ch = 0; ch < 3; ch++) {
 		BalanceCurve bc = balance_curve(a->balance, a->balance_preserve, ch);
 		for (int k = 0; k < ADJ_LUT_SIZE; k++) {
@@ -442,6 +531,10 @@ bool adjust_lut_build(AdjustLut *t, const Adjust *a, int quantum) {
 			case ADJ_BRIGHTNESS_CONTRAST:
 				o = a->brightness == 0.0f ? v : brightness_eval(&br, v);
 				o = modern_contrast(o, a->contrast);
+				break;
+			case ADJ_CURVES: /* the channel's own curve, then the master (tone.rs tone_luts) */
+				o = curve_spline_at(&cs[ch + 1], v);
+				o = curve_spline_at(&cs[0], o);
 				break;
 			default: /* ADJ_LEVELS: the channel's own curve, then the composite channel */
 				o = levels_eval(&a->levels[ch + 1], v, q);
@@ -482,7 +575,31 @@ static const AdjustLut *lut_for(const Adjust *a, int quantum) {
 	return m->valid ? &m->lut : NULL;
 }
 
-static void adjust_pixel(float *p, const Adjust *a, int quantum) {
+/* What one buffer's evaluation needs beyond its parameters: Photo Filter's folded matrix, worked
+ * out once per buffer rather than once per pixel. */
+typedef struct { const Adjust *a; int quantum; float photo[3][3]; float mixer[3][4]; } PixelCtx;
+
+static void photo_filter_px(const PixelCtx *c, float px[3]);
+static void channel_mixer_px(const PixelCtx *c, float px[3]);
+static void selective_color_px(const Adjust *a, float c[3]);
+static void gradient_map_px(const Adjust *a, float c[3], float dith);
+
+static void pixel_ctx_init(PixelCtx *c, const Adjust *a, int quantum) {
+	c->a = a;
+	c->quantum = quantum;
+	if (a->kind == ADJ_PHOTO_FILTER)
+		photo_filter_matrix(a->filter_color, a->filter_density, a->filter_preserve && is_hdr(quantum), c->photo);
+	if (a->kind == ADJ_CHANNEL_MIXER)
+		for (int ch = 0; ch < 3; ch++) {
+			const float *m = a->mixer[a->mixer_mono ? 0 : ch];
+			for (int k = 0; k < 3; k++) c->mixer[ch][k] = is_hdr(quantum) ? truncf(m[k] * 1024.0f) / 1024.0f : m[k];
+			c->mixer[ch][3] = is_hdr(quantum) ? m[3] * 255.0f / 512.0f : m[3];
+		}
+}
+
+static void adjust_pixel(float *p, const PixelCtx *c, float dither) {
+	const Adjust *a = c->a;
+	int quantum = c->quantum;
 	switch (a->kind) {
 	case ADJ_EXPOSURE:
 		for (int c = 0; c < 3; c++) p[c] = exposure_eval(p[c], a, quantum);
@@ -490,9 +607,33 @@ static void adjust_pixel(float *p, const Adjust *a, int quantum) {
 	case ADJ_VIBRANCE:
 		vibrance_px(p, a, quantum);
 		break;
+	case ADJ_PHOTO_FILTER:
+		photo_filter_px(c, p);
+		break;
+	case ADJ_CHANNEL_MIXER:
+		channel_mixer_px(c, p);
+		break;
+	case ADJ_SELECTIVE_COLOR:
+		selective_color_px(a, p);
+		break;
+	case ADJ_GRADIENT_MAP:
+		gradient_map_px(a, p, dither);
+		break;
 	case ADJ_BLACK_WHITE: { /* 32-bit greys keep superwhites up to 16 (color.rs) */
 		float g = fclamp(black_white_gray(p, a->bw), 0, is_hdr(quantum) ? 16.0f : 1.0f);
-		p[0] = p[1] = p[2] = g;
+		if (!a->bw_tint_on) {
+			p[0] = p[1] = p[2] = g;
+			break;
+		}
+		/* Tinted like the Color blend mode: the tint's hue and saturation at the grey's
+		 * luminosity (SetLum + ClipColor). 32-bit documents clip nothing, as the blend mode. */
+		float t[3] = { a->bw_tint[0], a->bw_tint[1], a->bw_tint[2] };
+		if (is_hdr(quantum)) set_lum_top(t, g, FLT_MAX);
+		else {
+			set_lum(t, g);
+			for (int i = 0; i < 3; i++) t[i] = fclamp(t[i], 0, 1);
+		}
+		for (int i = 0; i < 3; i++) p[i] = t[i];
 		break;
 	}
 	case ADJ_POSTERIZE:
@@ -508,16 +649,114 @@ static void adjust_pixel(float *p, const Adjust *a, int quantum) {
 		p[0] = p[1] = p[2] = g;
 		break;
 	}
-	case ADJ_HUE_SATURATION:
-		hue_saturation(p, a->hue, a->saturation / 100.0f, a->lightness / 100.0f);
+	case ADJ_HUE_SATURATION: {
+		float dh = 0.0f, ds = 0.0f, dl = 0.0f;
+		if (!a->hs_colorize) { /* the ranges follow the pixel's original hue, however dull it is */
+			Hsl hsl = rgb_to_hsl(p);
+			float off[3];
+			hue_range_offsets(a, hsl.h * 360.0f, off);
+			dh = off[0];
+			ds = off[1];
+			dl = off[2];
+		}
+		float l = fclamp(a->lightness / 100.0f, -1, 1);
+		float sat = colorize_saturation(fclamp(a->saturation / 100.0f + ds, -1, 1), l, a->hs_colorize, quantum);
+		if (a->hs_colorize) hue_colorize(p, a->hue + dh, sat, l);
+		else hue_saturation(p, a->hue + dh, sat, l);
+		range_lightness(p, dl);
 		break;
+	}
 	default: break;
 	}
+}
+
+/* Photo Filter on one pixel: the folded matrix in linear light, then the encoded luminosity put
+ * back in an 8/16-bit document; a 32-bit document keeps its linear samples unclipped. */
+static void photo_filter_px(const PixelCtx *c, float px[3]) {
+	float src[3] = { px[0], px[1], px[2] }, f[3];
+	if (is_hdr(c->quantum)) {
+		mat3_mul(c->photo, src, f);
+	} else {
+		float lin[3] = { srgb_decode(src[0]), srgb_decode(src[1]), srgb_decode(src[2]) };
+		mat3_mul(c->photo, lin, f);
+		for (int i = 0; i < 3; i++) f[i] = srgb_encode(f[i]);
+		if (c->a->filter_preserve) set_lum(f, lum(src));
+		for (int i = 0; i < 3; i++) f[i] = fclamp(f[i], 0, 1);
+	}
+	for (int i = 0; i < 3; i++) px[i] = f[i];
+}
+
+/* How much a colour belongs to each Selective Color range (color.rs selective_color_weights):
+ * reds, yellows, greens, cyans, blues and magentas by chroma within the hue sector, then whites,
+ * neutrals and blacks by lightness. */
+static void selective_weights(const float c[3], float w[9]) {
+	float mx = fmaxf(c[0], fmaxf(c[1], c[2])), mn = fminf(c[0], fminf(c[1], c[2]));
+	float mid = c[0] + c[1] + c[2] - mx - mn;
+	float top[3], bottom[3];
+	for (int i = 0; i < 3; i++) {
+		top[i] = c[i] >= mx ? mx - mid : 0.0f;
+		bottom[i] = c[i] <= mn ? mid - mn : 0.0f;
+	}
+	w[0] = top[0];    /* reds */
+	w[1] = bottom[2]; /* yellows */
+	w[2] = top[1];    /* greens */
+	w[3] = bottom[0]; /* cyans */
+	w[4] = top[2];    /* blues */
+	w[5] = bottom[1]; /* magentas */
+	w[6] = fmaxf((mn - 0.5f) * 2.0f, 0.0f);
+	w[7] = fclamp(1.0f - fabsf(mx - 0.5f) - fabsf(mn - 0.5f), 0, 1);
+	w[8] = fmaxf((0.5f - mx) * 2.0f, 0.0f);
+}
+
+/* Selective Color on one pixel (color.rs selective_color): each range shifts the cyan, magenta and
+ * yellow ink (1 - R, G, B) by its percentage plus its black percentage, weighted by the pixel's
+ * membership. Relative scales the shift by the ink present; Absolute by the room the ink has. */
+static void selective_color_px(const Adjust *a, float c[3]) {
+	float w[9], delta[3] = { 0, 0, 0 };
+	selective_weights(c, w);
+	for (int r = 0; r < 9; r++) {
+		if (w[r] <= 0.0f) continue;
+		for (int i = 0; i < 3; i++) {
+			float ink = 1.0f - c[i], d = (a->sel[r][i] + a->sel[r][3]) / 100.0f;
+			if (a->sel_relative) d *= ink;
+			else if (d > 0.0f) d *= fminf(2.0f * (1.0f - ink), 1.0f);
+			else d *= fminf(2.0f * ink, 1.0f);
+			delta[i] += d * w[r];
+		}
+	}
+	for (int i = 0; i < 3; i++) c[i] = fclamp(c[i] - delta[i], 0, 1);
+}
+
+/* Gradient Map on one pixel (adjust.rs GradientMap): the W3C luminosity picks the colour of the
+ * two stops, Reverse flips it and Dither adds half a level of ordered noise. A 32-bit document
+ * keeps a stop outside 0..1 as it is when it does not dither, as the reference does. */
+static void gradient_map_px(const Adjust *a, float c[3], float dith) {
+	float t = fclamp(lum(c), 0, 1);
+	if (a->grad_reverse) t = 1.0f - t;
+	for (int i = 0; i < 3; i++) {
+		float v = a->grad_stop[0][i] + (a->grad_stop[1][i] - a->grad_stop[0][i]) * t;
+		c[i] = dith != 0.0f ? fclamp(v + dith, 0, 1) : v;
+	}
+}
+
+/* The Channel Mixer on one pixel (adjust.rs): each output is its row's weighted sum and its
+ * constant, clamped in an 8/16-bit document and unclipped at 32 bits. The rows are already cut
+ * for the document's depth by pixel_ctx_init. */
+static void channel_mixer_px(const PixelCtx *c, float px[3]) {
+	float out[3];
+	for (int ch = 0; ch < 3; ch++) {
+		const float *m = c->mixer[ch];
+		out[ch] = m[0] * px[0] + m[1] * px[1] + m[2] * px[2] + m[3];
+		if (!is_hdr(c->quantum)) out[ch] = fclamp(out[ch], 0, 1);
+	}
+	for (int ch = 0; ch < 3; ch++) px[ch] = out[ch];
 }
 
 void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *coverage, int quantum) {
 	if (!a || a->kind == ADJ_NONE || mix <= 0.0f || adjust_is_identity(a)) return;
 	const AdjustLut *lut = adjust_needs_lut(a->kind) ? lut_for(a, quantum) : NULL;
+	PixelCtx ctx;
+	pixel_ctx_init(&ctx, a, quantum);
 	for (int i = 0; i < n; i++) {
 		float *p = rgba + (size_t)i * 4;
 		if (p[3] <= 0.0f) continue;
@@ -527,7 +766,10 @@ void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *c
 			for (int c = 0; c < 3; c++) p[c] += (adjust_lut_at(lut, c, p[c]) - p[c]) * m;
 		} else {
 			float o[4] = { p[0], p[1], p[2], p[3] };
-			adjust_pixel(o, a, quantum);
+			/* Gradient Map dithers on the pixel's place in the 4x4 tile: the buffer comes
+			 * from compose.c without its origin, so its index stands in for the position. */
+			float dith = a->kind == ADJ_GRADIENT_MAP && a->grad_dither ? bayer4(i & 3, (i >> 2) & 3) / 255.0f : 0.0f;
+			adjust_pixel(o, &ctx, dith);
 			for (int c = 0; c < 3; c++) p[c] += (o[c] - p[c]) * m;
 		}
 	}

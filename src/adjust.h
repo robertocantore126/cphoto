@@ -12,11 +12,92 @@ typedef enum {
 	ADJ_BRIGHTNESS_CONTRAST, ADJ_LEVELS, ADJ_HUE_SATURATION,
 	/* appended: the stored kind numbers of older .pcc files stay valid */
 	ADJ_EXPOSURE, ADJ_VIBRANCE, ADJ_COLOR_BALANCE, ADJ_BLACK_WHITE, ADJ_POSTERIZE, ADJ_THRESHOLD,
+	/* appended again: the kind numbers written by older .pcc files keep their meaning */
+	ADJ_CURVES, ADJ_PHOTO_FILTER, ADJ_CHANNEL_MIXER, ADJ_SELECTIVE_COLOR, ADJ_GRADIENT_MAP,
 	ADJ_KIND_COUNT
 } AdjustKind;
 
 /* Photoshop's Levels, per channel: input black/white, midtone gamma, output black/white. */
 typedef struct { float in_black, in_white, gamma, out_black, out_white; } LevelsChannel;
+
+/* One of Hue/Saturation's six colour ranges (reds, yellows, greens, cyans, blues, magentas): a
+ * hue shift in degrees and a saturation and lightness change in percent. They keep Photoshop's
+ * default extent for the range, because the panel has no range bar yet. */
+typedef struct { float hue, saturation, lightness; } HueRangePara;
+
+/* Curves: per channel (master, then red, green, blue) a list of points in 0..1, at most 16
+ * (photocraft-doc `CurvePoint`); the identity is the two end points. */
+#define ADJ_CURVE_MAX 16
+typedef struct { float input, output; } CurvePoint;
+typedef struct { int n; CurvePoint p[ADJ_CURVE_MAX]; } CurveChannel;
+
+/* One curve's natural cubic spline, its points sorted and de-duplicated (photocraft-compose
+ * `curve_samples`), with the tridiagonal solve done once instead of once per sample. */
+typedef struct { int n; double x[ADJ_CURVE_MAX], y[ADJ_CURVE_MAX], m2[ADJ_CURVE_MAX]; } CurveSpline;
+
+/* Small pure functions the editor (app_props_curves.c) and the table build share, so they live
+ * here rather than in one of the two translation units that call them. */
+static inline void curve_identity(CurveChannel *c) {
+	c->n = 2;
+	c->p[0] = (CurvePoint){ 0.0f, 0.0f };
+	c->p[1] = (CurvePoint){ 1.0f, 1.0f };
+}
+
+static inline bool curve_is_identity(const CurveChannel *c) {
+	if (c->n == 2) return c->p[0].input == 0.0f && c->p[0].output == 0.0f && c->p[1].input == 1.0f && c->p[1].output == 1.0f;
+	return c->n < 2;
+}
+
+static inline bool curve_equal(const CurveChannel *a, const CurveChannel *b) {
+	if (a->n != b->n) return false;
+	for (int i = 0; i < a->n && i < ADJ_CURVE_MAX; i++)
+		if (a->p[i].input != b->p[i].input || a->p[i].output != b->p[i].output) return false;
+	return true;
+}
+
+static inline int curve_point_cmp(const void *x, const void *y) {
+	const CurvePoint *a = x, *b = y;
+	return a->input < b->input ? -1 : a->input > b->input ? 1 : 0;
+}
+
+/* Sort by input, drop points closer than 1e-6 (an input can hold one output) and the second
+ * derivatives of the natural spline: the same tridiagonal solve as `curve_samples`. */
+static inline void curve_spline_init(CurveSpline *s, const CurveChannel *c) {
+	CurvePoint pts[ADJ_CURVE_MAX];
+	int n = 0;
+	for (int i = 0; i < c->n && i < ADJ_CURVE_MAX; i++)
+		if (isfinite(c->p[i].input) && isfinite(c->p[i].output)) pts[n++] = c->p[i];
+	qsort(pts, (size_t)n, sizeof pts[0], curve_point_cmp);
+	int k = 0;
+	for (int i = 0; i < n; i++)
+		if (k == 0 || fabsf(pts[i].input - pts[k - 1].input) >= 1e-6f) pts[k++] = pts[i];
+	s->n = n = k;
+	for (int i = 0; i < n; i++) { s->x[i] = pts[i].input; s->y[i] = pts[i].output; s->m2[i] = 0.0; }
+	if (n < 3) return; /* two points are the straight line the zero second derivatives make */
+	double cc[ADJ_CURVE_MAX] = { 0 }, d[ADJ_CURVE_MAX] = { 0 };
+	for (int i = 1; i < n - 1; i++) {
+		double h0 = s->x[i] - s->x[i - 1], h1 = s->x[i + 1] - s->x[i];
+		double a = h0 / 6.0, b = (h0 + h1) / 3.0, g = h1 / 6.0;
+		double r = (s->y[i + 1] - s->y[i]) / h1 - (s->y[i] - s->y[i - 1]) / h0;
+		double denom = b - a * cc[i - 1];
+		cc[i] = g / denom;
+		d[i] = (r - a * d[i - 1]) / denom;
+	}
+	for (int i = n - 2; i >= 1; i--) s->m2[i] = d[i] - cc[i] * s->m2[i + 1];
+}
+
+/* The spline at v: constant outside the first and last points, like Photoshop's curve. */
+static inline float curve_spline_at(const CurveSpline *s, float v) {
+	if (s->n < 2) return fclamp(v, 0, 1);
+	if (v <= s->x[0]) return fclamp((float)s->y[0], 0, 1);
+	if (v >= s->x[s->n - 1]) return fclamp((float)s->y[s->n - 1], 0, 1);
+	int i = 0;
+	while (i + 2 < s->n && v > s->x[i + 1]) i++;
+	double x0 = s->x[i], x1 = s->x[i + 1], h = x1 - x0, t = v;
+	double a = (x1 - t) / h, b = (t - x0) / h;
+	double y = a * s->y[i] + b * s->y[i + 1] + ((a * a * a - a) * s->m2[i] + (b * b * b - b) * s->m2[i + 1]) * h * h / 6.0;
+	return fclamp((float)y, 0, 1);
+}
 
 /* Parameter ranges are PhotoCraft's (crates/engine/src/adjust_params.rs). Every field the
  * evaluation reads must also be in adjust_equal and in io.c's record. */
@@ -24,6 +105,7 @@ typedef struct {
 	AdjustKind kind;
 	float brightness, contrast;       /* -150..150 and -50..100 (Photoshop's modern curves) */
 	LevelsChannel levels[4];          /* [0] composite (RGB), [1..3] red, green, blue */
+	CurveChannel curve[4];            /* Curves: [0] master (RGB), [1..3] red, green, blue */
 	float hue, saturation, lightness; /* degrees; -100..100; -100..100 */
 	float exposure, exposure_offset, exposure_gamma; /* stops -20..20; -0.5..0.5; 0.01..9.99 */
 	float vibrance, vibrance_saturation;             /* -100..100 each */
@@ -32,6 +114,28 @@ typedef struct {
 	float posterize;      /* levels, whole, 2..255 */
 	float threshold;      /* level / 255, whole levels 1..255 */
 	bool balance_preserve; /* Color Balance's Preserve Luminosity */
+	/* Photo Filter (color.rs photo_filter_matrix): the filter colour, its density 0..1 and
+	 * Preserve Luminosity (on by default) */
+	float filter_color[3];
+	float filter_density;
+	bool filter_preserve;
+	/* Channel Mixer: for each output channel a row of red, green and blue source percentages
+	 * (fractions) and a constant; Monochrome mixes all three outputs with the first row */
+	float mixer[3][4];
+	bool mixer_mono;
+	/* Black & White's Tint: a colour applied like the Color blend mode, off by default */
+	float bw_tint[3];
+	bool bw_tint_on;
+	/* Hue/Saturation's Colorize and its six ranges */
+	bool hs_colorize;
+	HueRangePara hs_range[6];
+	/* Selective Color: cyan, magenta, yellow and black for each of the nine ranges (reds,
+	 * yellows, greens, cyans, blues, magentas, whites, neutrals, blacks), and Relative */
+	float sel[9][4];
+	bool sel_relative;
+	/* Gradient Map: the stop at the shadow end and the one at the highlight end, Reverse, Dither */
+	float grad_stop[2][3];
+	bool grad_reverse, grad_dither;
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096
@@ -56,5 +160,108 @@ float adjust_lut_at(const AdjustLut *t, int channel, float v);
  * coverage (n floats, or NULL) scales the mix per pixel (a clipping base's alpha). Alpha is
  * left alone, and a fully transparent pixel is skipped (photocraft-compose `map_rgb`). */
 void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *coverage, int quantum);
+
+/* ---- the pure colour math of the colour adjustments (this header's stated job: data and math
+ * on straight floats). adjust.c keeps the tables and the pixel loops. ---- */
+
+typedef struct { float h, s, l; } Hsl;
+
+/* photocraft-compose color.rs rgb_to_hsl. */
+static inline Hsl rgb_to_hsl(const float c[3]) {
+	float max = fmax2(fmax2(c[0], c[1]), c[2]);
+	float min = fmin2(fmin2(c[0], c[1]), c[2]);
+	Hsl o;
+	o.l = (max + min) / 2.0f;
+	if (fabsf(max - min) < 1e-7f) { o.h = o.s = 0; return o; }
+	float d = max - min;
+	o.s = o.l > 0.5f ? d / fmax2(2.0f - max - min, 1e-6f) : d / fmax2(max + min, 1e-6f);
+	float h;
+	if (max == c[0]) h = fmodf((c[1] - c[2]) / d, 6.0f);
+	else if (max == c[1]) h = (c[2] - c[0]) / d + 2.0f;
+	else h = (c[0] - c[1]) / d + 4.0f;
+	if (h < 0) h += 6.0f;
+	o.h = h / 6.0f;
+	return o;
+}
+
+/* The colour of hue h (0..1) with its smallest channel at p and its largest at q. */
+static inline void hue_rgb(float h, float p, float q, float out[3]) {
+	float t[3] = { h + 1.0f / 3.0f, h, h - 1.0f / 3.0f };
+	for (int i = 0; i < 3; i++) {
+		float x = t[i] - floorf(t[i]);
+		if (x < 1.0f / 6.0f) out[i] = p + (q - p) * 6.0f * x;
+		else if (x < 0.5f) out[i] = q;
+		else if (x < 2.0f / 3.0f) out[i] = p + (q - p) * (2.0f / 3.0f - x) * 6.0f;
+		else out[i] = p;
+	}
+}
+
+static inline void hsl_to_rgb(float h, float s, float l, float out[3]) {
+	if (s <= 0.0f) { out[0] = out[1] = out[2] = l; return; }
+	float q = l < 0.5f ? l * (1.0f + s) : l + s - l * s;
+	hue_rgb(h, 2.0f * l - q, q, out);
+}
+
+/* Colorize builds the colour at the lightened (or darkened) lightness instead of shifting the
+ * pixel's hue: black with Lightness +30 becomes a 30 % lightness colour, not grey. */
+static inline void hue_colorize(float c[3], float hue_deg, float s, float l) {
+	Hsl hsl = rgb_to_hsl(c);
+	float lighten = l > 0.0f ? hsl.l + (1.0f - hsl.l) * l : hsl.l * (1.0f + l);
+	float h = hue_deg / 360.0f;
+	h -= floorf(h);
+	hsl_to_rgb(h, fminf(fabsf(s), 1.0f), fclamp(lighten, 0, 1), c);
+}
+
+static inline float rem360(float x) {
+	if (!isfinite(x)) return 0.0f;
+	float r = fmodf(x, 360.0f);
+	return r < 0.0f ? r + 360.0f : r;
+}
+
+/* How much a hue belongs to the range centred on `centre` (photocraft-doc adjust.rs
+ * HueRange::weight on Photoshop's default bounds: fully on within 15 degrees of the centre,
+ * fading out to 45). */
+static inline float hue_range_weight(float deg, float centre) {
+	float a = centre - 45.0f;
+	float b1 = rem360(centre - 15.0f - a);
+	float b2 = fmax2(rem360(centre + 15.0f - a), b1), b3 = fmax2(rem360(centre + 45.0f - a), b2);
+	float h = rem360(deg - a);
+	if (h <= b1) return b1 <= 0.0f ? 1.0f : h / b1;
+	if (h <= b2) return 1.0f;
+	if (h <= b3) return b3 <= b2 ? 1.0f : (b3 - h) / (b3 - b2);
+	return 0.0f;
+}
+
+/* hue_range_tables at one hue: the six ranges' edits added up where they overlap, as a hue shift
+ * in degrees and saturation and lightness as fractions. cphoto sums them per pixel rather than
+ * sampling a 4096-entry table per channel: the same sum. */
+static inline void hue_range_offsets(const Adjust *a, float deg, float out[3]) {
+	out[0] = out[1] = out[2] = 0.0f;
+	for (int i = 0; i < 6; i++) {
+		const HueRangePara *r = &a->hs_range[i];
+		if (r->hue == 0.0f && r->saturation == 0.0f && r->lightness == 0.0f) continue;
+		float w = hue_range_weight(deg, 60.0f * (float)i);
+		out[0] += w * r->hue;
+		out[1] += w * r->saturation / 100.0f;
+		out[2] += w * r->lightness / 100.0f;
+	}
+}
+
+/* Ordered-dither offset in -0.5..0.5 (4x4 Bayer matrix) for document pixel (x, y)
+ * (photocraft-compose color.rs bayer4). */
+static inline float bayer4(int x, int y) {
+	static const float M[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+	return (M[(y & 3) * 4 + (x & 3)] + 0.5f) / 16.0f - 0.5f;
+}
+
+/* A range's Lightness, applied after the master edits: it moves each channel towards the pixel's
+ * brightest channel when raised and towards its darkest when lowered, not towards white or
+ * black (measured in Photoshop 27.11). */
+static inline void range_lightness(float c[3], float l) {
+	l = fclamp(l, -1, 1);
+	if (l == 0.0f) return;
+	float target = l > 0.0f ? fmaxf(fmaxf(c[0], c[1]), c[2]) : fminf(fminf(c[0], c[1]), c[2]);
+	for (int i = 0; i < 3; i++) c[i] += (target - c[i]) * fabsf(l);
+}
 
 #endif
