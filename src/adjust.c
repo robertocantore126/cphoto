@@ -157,6 +157,174 @@ static void hue_saturation(float c[3], float hue, float s, float l) {
 	hsl_to_rgb(hh, fclamp(ss, 0, 1), hsl.l, c);
 }
 
+/* ---------------- tone transfer (adjust.rs Transfer, color convert.rs) ---------------- */
+
+static float srgb_decode(float v) { v = fmaxf(v, 0); return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f); }
+static float srgb_encode(float v) { v = fmaxf(v, 0); return v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f; }
+
+/* quantum 0 is a 32-bit document: its samples are linear light already and are not clipped. */
+static bool is_hdr(int quantum) { return quantum == 0; }
+
+/* ---------------- Exposure (adjust.rs) ---------------- */
+
+/* In linear light: (lin * 2^exposure + offset)^(1/gamma). RGB documents linearise through a pure
+ * 2.2 power for Exposure (Transfer::for_exposure), not the sRGB curve. */
+static float exposure_eval(float v, const Adjust *a, int quantum) {
+	float m = powf(2.0f, a->exposure), g = fmaxf(a->exposure_gamma, 0.01f);
+	if (is_hdr(quantum)) {
+		float lin = v * m + a->exposure_offset;
+		return g == 1.0f ? lin : copysignf(powf(fabsf(lin), 1.0f / g), lin);
+	}
+	float lin = fmaxf(powf(fmaxf(v, 0), 2.2f) * m + a->exposure_offset, 0.0f);
+	if (g != 1.0f) lin = powf(lin, 1.0f / g);
+	return fclamp(powf(fmaxf(lin, 0), 1.0f / 2.2f), 0, 1);
+}
+
+/* ---------------- Vibrance (color.rs vibrance_px, vibrance_lin) ---------------- */
+
+static const float VIBRANCE_GREY[2] = { 0.288f, 0.712f };
+static const float VIBRANCE_BOOST[7] = { 0.5001f, 0.0887f, 0.4374f, 0.7573f, -0.8113f, 0.5154f, 2.8026f };
+
+static float hsv_hue(const float c[3], float mx, float mn) {
+	float d = mx - mn, h;
+	if (mx == c[0]) { h = fmodf((c[1] - c[2]) / d, 6.0f); if (h < 0) h += 6.0f; }
+	else if (mx == c[1]) h = (c[2] - c[0]) / d + 2.0f;
+	else h = (c[0] - c[1]) / d + 4.0f;
+	return h * 60.0f;
+}
+
+static float vibrance_skin(float h) {
+	if (h <= 30.0f) return 1.0f;
+	if (h < 45.0f) return (45.0f - h) / 15.0f;
+	if (h < 300.0f) return 0.0f;
+	return (h - 300.0f) / 60.0f;
+}
+
+static void vibrance_lin(float c[3], float v) {
+	float mx = fmaxf(c[0], fmaxf(c[1], c[2])), mn = fminf(c[0], fminf(c[1], c[2]));
+	if (mx <= 0.0f || mx - mn <= 1e-9f) return;
+	float t = 1.0f - mn / mx;
+	float shape = t * (1.0f - t) * (2.0f - t + t * t) * mx * fmaxf(1.0f - mx, 0.0f);
+	float t2, v2;
+	if (v < 0.0f) {
+		float a = -v;
+		t2 = t * (1.0f - a / 4.0f) * (1.0f - a + a * t * (1.0f + t) / 2.0f);
+		v2 = mx - a * shape;
+	} else {
+		const float *k = VIBRANCE_BOOST;
+		float w = vibrance_skin(hsv_hue(c, mx, mn));
+		float a = v * (1.0f - w) + 0.64f * powf(v, 1.6f) * w;
+		float boost = (k[0] * a + k[1] * a * a) * powf(t, k[2]) * powf(1.0f - t, k[3]) * expf((k[4] + k[5] * a + k[6] * (1.0f - t)) * fmaxf(1.0f - mx, 0.0f));
+		t2 = fminf(t * (1.0f + boost), 1.0f);
+		v2 = mx + v / 4.0f * shape;
+	}
+	float m2 = v2 * (1.0f - t2), s = (v2 - m2) / (mx - mn);
+	for (int i = 0; i < 3; i++) c[i] = m2 + (c[i] - mn) * s;
+}
+
+/* Vibrance then Saturation, both in linear light through the document's tone curve (sRGB). */
+static void vibrance_px(float c[3], const Adjust *a, int quantum) {
+	bool hdr = is_hdr(quantum);
+	float hi = hdr ? INFINITY : 1.0f, v = a->vibrance / 100.0f, s = a->vibrance_saturation / 100.0f;
+	float l[3];
+	for (int i = 0; i < 3; i++) l[i] = hdr ? fmaxf(c[i], 0) : srgb_decode(c[i]);
+	if (v != 0.0f) vibrance_lin(l, v);
+	if (s != 0.0f) {
+		float g = VIBRANCE_GREY[0] * l[0] + VIBRANCE_GREY[1] * l[1];
+		for (int i = 0; i < 3; i++) l[i] = fclamp(g + (1.0f + s) * (l[i] - g), 0, hi);
+	}
+	for (int i = 0; i < 3; i++) {
+		float x = fclamp(l[i], 0, hi);
+		c[i] = hdr ? x : srgb_encode(x);
+	}
+}
+
+/* ---------------- Color Balance (color.rs BalanceCurve) ---------------- */
+
+typedef struct { float b, w, e; bool knee; float u0, s0, p, d; } BalanceCurve;
+
+static BalanceCurve balance_curve(const float tones[3][3], bool preserve, int ch) {
+	float t[3][3];
+	for (int i = 0; i < 3; i++)
+		for (int j = 0; j < 3; j++) t[i][j] = isfinite(tones[i][j]) ? fclamp(tones[i][j], -100, 100) : 0.0f;
+	float black, white, m;
+	if (preserve) {
+		float smax = fmaxf(t[0][0], fmaxf(t[0][1], t[0][2]));
+		float hmin = fminf(t[2][0], fminf(t[2][1], t[2][2]));
+		float mmax = fmaxf(t[1][0], fmaxf(t[1][1], t[1][2])), mmin = fminf(t[1][0], fminf(t[1][1], t[1][2]));
+		black = smax - t[0][ch];
+		white = t[2][ch] - hmin;
+		m = t[1][ch] - (mmax + mmin) / 2.0f;
+	} else {
+		black = fmaxf(-t[0][ch], 0.0f);
+		white = fmaxf(t[2][ch], 0.0f);
+		m = t[1][ch] + (t[0][ch] + t[2][ch]) / 2.0f;
+	}
+	BalanceCurve c = { black / 255.0f, 1.0f - white / 255.0f, 0, false, 0, 0, 0, 0 };
+	float gamma = powf(2.0f, m / 100.0f);
+	c.e = 1.0f / fmaxf(gamma, 0.01f);
+	if (gamma > 1.0f) { /* start at slope 2^gamma and join the power curve in a cubic Hermite */
+		float s0 = powf(2.0f, gamma);
+		float u0 = fminf(2.0f * powf(s0, 1.0f / (c.e - 1.0f)), 1.0f);
+		if (!isnan(u0) && u0 > 0.0f) {
+			c.knee = true;
+			c.u0 = u0; c.s0 = s0; c.p = powf(u0, c.e); c.d = c.e * powf(u0, c.e - 1.0f);
+		}
+	}
+	return c;
+}
+
+static float balance_eval(const BalanceCurve *c, float v) {
+	v = isfinite(v) ? fclamp(v, 0, 1) : 0.0f;
+	if (v >= c->w) return 1.0f;
+	if (v <= c->b) return 0.0f;
+	float u = (v - c->b) / (c->w - c->b);
+	if (c->knee && u < c->u0) {
+		float t = u / c->u0, t2 = t * t, t3 = t2 * t;
+		return fclamp((t3 - 2 * t2 + t) * c->u0 * c->s0 + (3 * t2 - 2 * t3) * c->p + (t3 - t2) * c->u0 * c->d, 0, 1);
+	}
+	return powf(u, c->e);
+}
+
+/* ---------------- Black & White, Posterize, Threshold ---------------- */
+
+/* Grey = smallest channel + the secondary part (middle - smallest) and the primary part
+ * (largest - middle) weighted by their sliders (color.rs black_white_gray). */
+static float black_white_gray(const float c[3], const float w[6]) {
+	float r = c[0], g = c[1], b = c[2];
+	float mx = fmaxf(r, fmaxf(g, b)), mn = fminf(r, fminf(g, b)), mid = r + g + b - mx - mn;
+	int primary = (r >= g && r >= b) ? 0 : (g >= b ? 2 : 4);
+	int secondary = (b <= r && b <= g) ? 1 : (r <= g ? 3 : 5);
+	return mn + (mid - mn) * w[secondary] / 100.0f + (mx - mid) * w[primary] / 100.0f;
+}
+
+/* Photoshop posterize (tone.rs posterize_in): n equal bins over the sample range. 16-bit
+ * documents bin the 16-bit sample and land on 8-bit levels through a 16-bit step. */
+static float posterize_in(float v, float levels, int quantum) {
+	double n = fmin(fmax(floor(levels + 0.5), 2.0), 255.0);
+	if (quantum == 65535) {
+		double x = floor(fmin(fmax(v, 0.0), 1.0) * 32768.0 + 0.5);
+		double bin = fmin(floor(x * n / 32768.0), n - 1.0);
+		double step = floor(bin * 32768.0 / (n - 1.0));
+		return (float)(floor((step * 255.0 + 16384.0) / 32768.0) / 255.0);
+	}
+	float x = floorf(fclamp(v, 0, 1) * 255.0f + 0.5f);
+	float bin = fminf(floorf(x * (float)n / 256.0f), (float)n - 1.0f);
+	return floorf(bin * 255.0f / ((float)n - 1.0f)) / 255.0f;
+}
+
+/* Threshold splits on the luminosity 0.30 R + 0.59 G + 0.11 B of whole samples
+ * (channels.rs threshold_white). */
+static bool threshold_white(const float c[3], float level, int quantum) {
+	float t = floorf(level * 255.0f + 0.5f);
+	if (is_hdr(quantum)) return (0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2]) * 255.0f >= t;
+	float q = quantum == 65535 ? 32768.0f : 255.0f, sum = 0;
+	const float wt[3] = { 30, 59, 11 };
+	for (int i = 0; i < 3; i++) sum += wt[i] * floorf(fclamp(c[i], 0, 1) * q + 0.5f);
+	if (quantum == 65535) return sum >= 100.0f * floorf(t * 32768.0f / 255.0f + 0.5f);
+	return sum > 100.0f * t - 50.0f;
+}
+
 /* ---------------- the public table ---------------- */
 
 const char *adjust_name(AdjustKind k) {
@@ -166,16 +334,24 @@ const char *adjust_name(AdjustKind k) {
 	case ADJ_BRIGHTNESS_CONTRAST: return "Brightness/Contrast";
 	case ADJ_LEVELS: return "Levels";
 	case ADJ_HUE_SATURATION: return "Hue/Saturation";
+	case ADJ_EXPOSURE: return "Exposure";
+	case ADJ_VIBRANCE: return "Vibrance";
+	case ADJ_COLOR_BALANCE: return "Color Balance";
+	case ADJ_BLACK_WHITE: return "Black & White";
+	case ADJ_POSTERIZE: return "Posterize";
+	case ADJ_THRESHOLD: return "Threshold";
 	default: return "";
 	}
 }
 
 bool adjust_has_params(AdjustKind k) {
-	return k == ADJ_BRIGHTNESS_CONTRAST || k == ADJ_LEVELS || k == ADJ_HUE_SATURATION;
+	return k != ADJ_NONE && k != ADJ_INVERT && k != ADJ_DESATURATE && k < ADJ_KIND_COUNT;
 }
 
+/* Per-channel tone curves go through the memoised table; Posterize and Threshold stay per pixel
+ * because a table interpolated between entries would blur their steps. */
 bool adjust_needs_lut(AdjustKind k) {
-	return k == ADJ_INVERT || k == ADJ_BRIGHTNESS_CONTRAST || k == ADJ_LEVELS;
+	return k == ADJ_INVERT || k == ADJ_BRIGHTNESS_CONTRAST || k == ADJ_LEVELS || k == ADJ_COLOR_BALANCE;
 }
 
 static LevelsChannel levels_identity(void) {
@@ -188,6 +364,13 @@ Adjust adjust_default(AdjustKind k) {
 	memset(&a, 0, sizeof a);
 	a.kind = k;
 	for (int i = 0; i < 4; i++) a.levels[i] = levels_identity();
+	/* PhotoCraft's defaults (adjust_params.rs) */
+	a.exposure_gamma = 1.0f;
+	static const float BW_DEFAULTS[6] = { 40, 60, 40, 60, 20, 80 };
+	memcpy(a.bw, BW_DEFAULTS, sizeof a.bw);
+	a.posterize = 4;
+	a.threshold = 128.0f / 255.0f;
+	a.balance_preserve = true;
 	return a;
 }
 
@@ -206,7 +389,13 @@ bool adjust_is_identity(const Adjust *a) {
 		for (int i = 0; i < 4; i++) if (!levels_identity_p(&a->levels[i])) return false;
 		return true;
 	case ADJ_HUE_SATURATION: return a->hue == 0 && a->saturation == 0 && a->lightness == 0;
-	default: return true;
+	case ADJ_EXPOSURE: return a->exposure == 0 && a->exposure_offset == 0 && a->exposure_gamma == 1;
+	case ADJ_VIBRANCE: return a->vibrance == 0 && a->vibrance_saturation == 0;
+	case ADJ_COLOR_BALANCE:
+		for (int i = 0; i < 3; i++)
+			for (int j = 0; j < 3; j++) if (a->balance[i][j] != 0) return false;
+		return true;
+	default: return false; /* Black & White, Posterize, Threshold always change something */
 	}
 }
 
@@ -219,7 +408,11 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 		if (x->in_black != y->in_black || x->in_white != y->in_white || x->gamma != y->gamma ||
 			x->out_black != y->out_black || x->out_white != y->out_white) return false;
 	}
-	return true;
+	if (a->exposure != b->exposure || a->exposure_offset != b->exposure_offset || a->exposure_gamma != b->exposure_gamma) return false;
+	if (a->vibrance != b->vibrance || a->vibrance_saturation != b->vibrance_saturation) return false;
+	if (memcmp(a->balance, b->balance, sizeof a->balance) || a->balance_preserve != b->balance_preserve) return false;
+	if (memcmp(a->bw, b->bw, sizeof a->bw)) return false;
+	return a->posterize == b->posterize && a->threshold == b->threshold;
 }
 
 uint64_t adjust_fingerprint(const Adjust *a) {
@@ -240,10 +433,12 @@ bool adjust_lut_build(AdjustLut *t, const Adjust *a, int quantum) {
 	Brightness br;
 	if (a->kind == ADJ_BRIGHTNESS_CONTRAST && a->brightness != 0.0f) br = brightness_new(a->brightness);
 	for (int ch = 0; ch < 3; ch++) {
+		BalanceCurve bc = balance_curve(a->balance, a->balance_preserve, ch);
 		for (int k = 0; k < ADJ_LUT_SIZE; k++) {
 			float v = (float)k / (float)(ADJ_LUT_SIZE - 1), o;
 			switch (a->kind) {
 			case ADJ_INVERT: o = 1.0f - v; break;
+			case ADJ_COLOR_BALANCE: o = balance_eval(&bc, v); break;
 			case ADJ_BRIGHTNESS_CONTRAST:
 				o = a->brightness == 0.0f ? v : brightness_eval(&br, v);
 				o = modern_contrast(o, a->contrast);
@@ -287,8 +482,27 @@ static const AdjustLut *lut_for(const Adjust *a, int quantum) {
 	return m->valid ? &m->lut : NULL;
 }
 
-static void adjust_pixel(float *p, const Adjust *a) {
+static void adjust_pixel(float *p, const Adjust *a, int quantum) {
 	switch (a->kind) {
+	case ADJ_EXPOSURE:
+		for (int c = 0; c < 3; c++) p[c] = exposure_eval(p[c], a, quantum);
+		break;
+	case ADJ_VIBRANCE:
+		vibrance_px(p, a, quantum);
+		break;
+	case ADJ_BLACK_WHITE: { /* 32-bit greys keep superwhites up to 16 (color.rs) */
+		float g = fclamp(black_white_gray(p, a->bw), 0, is_hdr(quantum) ? 16.0f : 1.0f);
+		p[0] = p[1] = p[2] = g;
+		break;
+	}
+	case ADJ_POSTERIZE:
+		for (int c = 0; c < 3; c++) p[c] = posterize_in(p[c], a->posterize, quantum);
+		break;
+	case ADJ_THRESHOLD: {
+		float v = threshold_white(p, a->threshold, quantum) ? 1.0f : 0.0f;
+		p[0] = p[1] = p[2] = v;
+		break;
+	}
 	case ADJ_DESATURATE: {
 		float g = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2];
 		p[0] = p[1] = p[2] = g;
@@ -313,7 +527,7 @@ void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *c
 			for (int c = 0; c < 3; c++) p[c] += (adjust_lut_at(lut, c, p[c]) - p[c]) * m;
 		} else {
 			float o[4] = { p[0], p[1], p[2], p[3] };
-			adjust_pixel(o, a);
+			adjust_pixel(o, a, quantum);
 			for (int c = 0; c < 3; c++) p[c] += (o[c] - p[c]) * m;
 		}
 	}

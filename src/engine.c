@@ -247,6 +247,26 @@ SelOp sel_op_for_mods(Session *s, int mods) {
 /* The layer mask is being painted instead of the pixels (Photoshop's mask thumbnail). */
 static bool on_mask(const Session *s, const Layer *l) { return s->mask_edit && l->has_mask; }
 
+/* What a pixel command or tool writes to: the active layer, or with its mask targeted a stand-in
+ * layer whose pixels are the mask (Photoshop sends Fill, Clear, Invert, the bucket and the
+ * gradient to the mask). The stand-in is Background-like: no alpha, so Clear fills with the
+ * background colour and a fill writes the colour's grey. edit_end hands the surface back. */
+static Layer *edit_begin(Session *s, Layer *stand) {
+	Layer *l = doc_active(s->doc);
+	if (!on_mask(s, l)) return l;
+	*stand = *l;
+	stand->pixels = l->mask;
+	stand->is_background = true;
+	stand->kind = LAYER_RASTER;
+	memset(&stand->locks, 0, sizeof stand->locks);
+	return stand;
+}
+
+static void edit_end(Session *s, const Layer *t) {
+	Layer *l = doc_active(s->doc);
+	if (t != l) l->mask = t->pixels;
+}
+
 static bool can_edit_pixels(Session *s, const char *tool) {
 	Layer *l = doc_active(s->doc);
 	char msg[200];
@@ -380,7 +400,9 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		return;
 	case TOOL_BUCKET: {
 		if (!can_edit_pixels(s, "paint bucket")) return;
-		Rect r = op_bucket(d, l, (int)floor(x), (int)floor(y), s->fg, &s->bucket);
+		Layer stand, *t = edit_begin(s, &stand);
+		Rect r = op_bucket(d, t, (int)floor(x), (int)floor(y), s->fg, &s->bucket);
+		edit_end(s, t);
 		if (!rect_is_empty(r)) {
 			session_invalidate(s, r);
 			history_push(s, "Paint Bucket");
@@ -517,7 +539,9 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		break;
 	case TOOL_GRADIENT: {
 		if (fabs(x - s->ax) + fabs(y - s->ay) < 1.0) break;
-		Rect r = op_gradient(d, l, (float)s->ax, (float)s->ay, (float)x, (float)y, s->fg, s->bg, &s->grad);
+		Layer stand, *t = edit_begin(s, &stand);
+		Rect r = op_gradient(d, t, (float)s->ax, (float)s->ay, (float)x, (float)y, s->fg, s->bg, &s->grad);
+		edit_end(s, t);
 		session_invalidate(s, r);
 		history_push(s, "Gradient");
 		s->sel_changed = true;
@@ -764,14 +788,30 @@ void layer_new_adjustment(Session *s, AdjustKind kind) {
 	history_push(s, "New Adjustment Layer");
 }
 
+/* Whether layer l's parameters differ from the last history state: a slider applies every value
+ * live without committing, so by the release the layer already holds the final value and only
+ * the history knows where the edit started. */
+static bool adjust_unrecorded(const Session *s, const Layer *l) {
+	const Document *h = s->hist[s->hist_pos].doc;
+	for (int k = 0; h && k < h->nlayers; k++)
+		if (h->layers[k].id == l->id) return !adjust_equal(&h->layers[k].adjust, &l->adjust);
+	return true;
+}
+
 void layer_adjust_set(Session *s, int i, const Adjust *a, bool commit) {
 	Document *d = s->doc;
 	if (!d || i < 0 || i >= d->nlayers) return;
 	Layer *l = &d->layers[i];
-	if (l->kind != LAYER_ADJUSTMENT || adjust_equal(&l->adjust, a)) return;
-	l->adjust = *a;
-	session_invalidate(s, doc_bounds(d));
-	if (commit) history_push(s, "Adjustment");
+	if (l->kind != LAYER_ADJUSTMENT) return;
+	if (!adjust_equal(&l->adjust, a)) {
+		l->adjust = *a;
+		session_invalidate(s, doc_bounds(d));
+	}
+	if (commit && adjust_unrecorded(s, l)) {
+		char label[64];
+		snprintf(label, sizeof label, "Modify %s Layer", adjust_name(l->adjust.kind)); /* Photoshop's entry */
+		history_push(s, label);
+	}
 }
 
 void layer_toggle_lock(Session *s, int i, int which) {
@@ -792,6 +832,7 @@ static bool can_redo(Session *s) { return has_doc(s) && s->hist_pos < s->nhist -
 static bool layer_editable(Session *s) {
 	if (!has_doc(s)) return false;
 	Layer *l = doc_active(s->doc);
+	if (l && on_mask(s, l)) return !l->locks.all; /* an adjustment layer's mask is editable too */
 	return l && !layer_pixels_locked(l);
 }
 static bool not_bottom(Session *s) { return has_doc(s) && s->doc->active > 0 && !s->doc->layers[s->doc->active].is_background; }
@@ -828,19 +869,20 @@ static void c_close(Session *s) { session_close_document(s); }
 static void c_undo(Session *s) { history_undo(s); }
 static void c_redo(Session *s) { history_redo(s); }
 
-static void c_fill_fg(Session *s) {
-	Layer *l = doc_active(s->doc);
-	session_invalidate(s, op_fill(s->doc, l, s->fg, BLEND_NORMAL, 1.0f, false));
+static void fill_with(Session *s, const float rgba[4]) {
+	Layer stand, *t = edit_begin(s, &stand);
+	Rect r = op_fill(s->doc, t, rgba, BLEND_NORMAL, 1.0f, false);
+	edit_end(s, t);
+	session_invalidate(s, r);
 	history_push(s, "Fill");
 }
-static void c_fill_bg(Session *s) {
-	Layer *l = doc_active(s->doc);
-	session_invalidate(s, op_fill(s->doc, l, s->bg, BLEND_NORMAL, 1.0f, false));
-	history_push(s, "Fill");
-}
+static void c_fill_fg(Session *s) { fill_with(s, s->fg); }
+static void c_fill_bg(Session *s) { fill_with(s, s->bg); }
 static void c_clear(Session *s) {
-	Layer *l = doc_active(s->doc);
-	session_invalidate(s, op_clear(s->doc, l, s->bg));
+	Layer stand, *t = edit_begin(s, &stand);
+	Rect r = op_clear(s->doc, t, s->bg);
+	edit_end(s, t);
+	session_invalidate(s, r);
 	history_push(s, "Clear");
 }
 
@@ -957,8 +999,10 @@ typedef struct { int kind; } AdjCtx;
 
 static void adjust_layer(Session *s, int kind, const char *label) {
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
-	Rect r = d->has_selection ? sel_bounds(d) : rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(d));
+	Layer stand, *l = edit_begin(s, &stand);
+	/* a mask has no tiles where it is untouched white, so on a mask the whole canvas counts */
+	Rect extent = l == &stand ? doc_bounds(d) : surface_tile_bounds(&l->pixels);
+	Rect r = d->has_selection ? sel_bounds(d) : rect_isect(extent, doc_bounds(d));
 	if (rect_is_empty(r)) return;
 	size_t n = (size_t)rect_w(r) * rect_h(r);
 	float *buf = xmalloc(n * 4 * sizeof(float));
@@ -973,6 +1017,7 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 		for (int k = 0; k < 3; k++) p[k] += (o[k] - p[k]) * c;
 	}
 	surface_write_rgba_region(&l->pixels, r, buf);
+	edit_end(s, l);
 	xfree(buf);
 	xfree(sel);
 	session_invalidate(s, r);
@@ -981,31 +1026,44 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 static void c_invert(Session *s) { adjust_layer(s, 0, "Invert"); }
 static void c_desaturate(Session *s) { adjust_layer(s, 1, "Desaturate"); }
 
+static void flip_surface(Surface *sf, Rect db, bool horizontal, bool prune) {
+	int w = rect_w(db), h = rect_h(db);
+	float *buf = xmalloc((size_t)w * h * 4 * sizeof(float));
+	surface_read_rgba_region(sf, db, buf);
+	for (int y = 0; y < (horizontal ? h : h / 2); y++)
+		for (int x = 0; x < (horizontal ? w / 2 : w); x++) {
+			float *a = buf + ((size_t)y * w + x) * 4;
+			float *b = horizontal ? buf + ((size_t)y * w + (w - 1 - x)) * 4 : buf + ((size_t)(h - 1 - y) * w + x) * 4;
+			float t[4];
+			memcpy(t, a, 16); memcpy(a, b, 16); memcpy(b, t, 16);
+		}
+	surface_clear(sf);
+	surface_write_rgba_region(sf, db, buf);
+	if (prune) surface_prune(sf);
+	xfree(buf);
+}
+
 static void c_flip(Session *s, bool horizontal) {
 	Document *d = s->doc;
 	Rect db = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = &d->layers[i];
-		size_t n = (size_t)d->w * d->h;
-		float *buf = xmalloc(n * 4 * sizeof(float));
-		surface_read_rgba_region(&l->pixels, db, buf);
-		for (int y = 0; y < (horizontal ? d->h : d->h / 2); y++)
-			for (int x = 0; x < (horizontal ? d->w / 2 : d->w); x++) {
-				float *a = buf + ((size_t)y * d->w + x) * 4;
-				float *b = horizontal ? buf + ((size_t)y * d->w + (d->w - 1 - x)) * 4 : buf + ((size_t)(d->h - 1 - y) * d->w + x) * 4;
-				float t[4];
-				memcpy(t, a, 16); memcpy(a, b, 16); memcpy(b, t, 16);
-			}
-		surface_clear(&l->pixels);
-		surface_write_rgba_region(&l->pixels, db, buf);
-		if (!l->is_background) surface_prune(&l->pixels);
-		xfree(buf);
+		if (l->kind == LAYER_RASTER) flip_surface(&l->pixels, db, horizontal, !l->is_background);
+		if (l->has_mask) flip_surface(&l->mask, db, horizontal, false); /* the mask follows its layer */
 	}
 	sel_none(d);
 	session_invalidate(s, db);
 	history_push(s, horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical");
 }
 static bool active_has_mask(Session *s) { return has_doc(s) && doc_active(s->doc)->has_mask; }
+/* Photoshop: the Background takes no mask, and a layer has one layer mask at most. */
+static bool can_add_mask(Session *s) {
+	if (!has_doc(s)) return false;
+	const Layer *l = doc_active(s->doc);
+	return !l->has_mask && !l->is_background;
+}
+/* Apply bakes the mask into pixels; an adjustment layer has none to bake into. */
+static bool can_apply_mask(Session *s) { return active_has_mask(s) && doc_active(s->doc)->kind == LAYER_RASTER; }
 static void c_mask_reveal(Session *s) { layer_add_mask(s, false); }
 static void c_mask_hide(Session *s) { layer_add_mask(s, true); }
 static void c_mask_delete(Session *s) { layer_delete_mask(s); }
@@ -1017,6 +1075,12 @@ static void c_adj_bright_contrast(Session *s) { layer_new_adjustment(s, ADJ_BRIG
 static void c_adj_hue_sat(Session *s) { layer_new_adjustment(s, ADJ_HUE_SATURATION); }
 static void c_adj_invert(Session *s) { layer_new_adjustment(s, ADJ_INVERT); }
 static void c_adj_desaturate(Session *s) { layer_new_adjustment(s, ADJ_DESATURATE); }
+static void c_adj_exposure(Session *s) { layer_new_adjustment(s, ADJ_EXPOSURE); }
+static void c_adj_vibrance(Session *s) { layer_new_adjustment(s, ADJ_VIBRANCE); }
+static void c_adj_color_balance(Session *s) { layer_new_adjustment(s, ADJ_COLOR_BALANCE); }
+static void c_adj_black_white(Session *s) { layer_new_adjustment(s, ADJ_BLACK_WHITE); }
+static void c_adj_posterize(Session *s) { layer_new_adjustment(s, ADJ_POSTERIZE); }
+static void c_adj_threshold(Session *s) { layer_new_adjustment(s, ADJ_THRESHOLD); }
 static void c_flip_h(Session *s) { c_flip(s, true); }
 static void c_flip_v(Session *s) { c_flip(s, false); }
 static void c_swap(Session *s) { swap_colors(s); }
@@ -1058,10 +1122,16 @@ const Command COMMANDS[] = {
 	{ "layer.adjustment.hueSaturation", "New Adjustment Layer: Hue/Saturation", "", c_adj_hue_sat, has_doc },
 	{ "layer.adjustment.invert", "New Adjustment Layer: Invert", "", c_adj_invert, has_doc },
 	{ "layer.adjustment.desaturate", "New Adjustment Layer: Desaturate", "", c_adj_desaturate, has_doc },
-	{ "layer.mask.revealAll", "Layer Mask: Reveal All", "", c_mask_reveal, has_doc },
-	{ "layer.mask.hideAll", "Layer Mask: Hide All", "", c_mask_hide, has_doc },
+	{ "layer.adjustment.exposure", "New Adjustment Layer: Exposure", "", c_adj_exposure, has_doc },
+	{ "layer.adjustment.vibrance", "New Adjustment Layer: Vibrance", "", c_adj_vibrance, has_doc },
+	{ "layer.adjustment.colorBalance", "New Adjustment Layer: Color Balance", "", c_adj_color_balance, has_doc },
+	{ "layer.adjustment.blackWhite", "New Adjustment Layer: Black & White", "", c_adj_black_white, has_doc },
+	{ "layer.adjustment.posterize", "New Adjustment Layer: Posterize", "", c_adj_posterize, has_doc },
+	{ "layer.adjustment.threshold", "New Adjustment Layer: Threshold", "", c_adj_threshold, has_doc },
+	{ "layer.mask.revealAll", "Layer Mask: Reveal All", "", c_mask_reveal, can_add_mask },
+	{ "layer.mask.hideAll", "Layer Mask: Hide All", "", c_mask_hide, can_add_mask },
 	{ "layer.mask.delete", "Delete Layer Mask", "", c_mask_delete, active_has_mask },
-	{ "layer.mask.apply", "Apply Layer Mask", "", c_mask_apply, active_has_mask },
+	{ "layer.mask.apply", "Apply Layer Mask", "", c_mask_apply, can_apply_mask },
 	{ "layer.mask.toggle", "Disable/Enable Layer Mask", "", c_mask_toggle, active_has_mask },
 	{ "select.all", "All", "Ctrl+A", c_sel_all, has_doc },
 	{ "select.deselect", "Deselect", "Ctrl+D", c_deselect, has_sel },

@@ -10,17 +10,28 @@ typedef enum {
 	ADJ_NONE = 0,
 	ADJ_INVERT, ADJ_DESATURATE,
 	ADJ_BRIGHTNESS_CONTRAST, ADJ_LEVELS, ADJ_HUE_SATURATION,
+	/* appended: the stored kind numbers of older .pcc files stay valid */
+	ADJ_EXPOSURE, ADJ_VIBRANCE, ADJ_COLOR_BALANCE, ADJ_BLACK_WHITE, ADJ_POSTERIZE, ADJ_THRESHOLD,
 	ADJ_KIND_COUNT
 } AdjustKind;
 
 /* Photoshop's Levels, per channel: input black/white, midtone gamma, output black/white. */
 typedef struct { float in_black, in_white, gamma, out_black, out_white; } LevelsChannel;
 
+/* Parameter ranges are PhotoCraft's (crates/engine/src/adjust_params.rs). Every field the
+ * evaluation reads must also be in adjust_equal and in io.c's record. */
 typedef struct {
 	AdjustKind kind;
 	float brightness, contrast;       /* -150..150 and -50..100 (Photoshop's modern curves) */
 	LevelsChannel levels[4];          /* [0] composite (RGB), [1..3] red, green, blue */
 	float hue, saturation, lightness; /* degrees; -100..100; -100..100 */
+	float exposure, exposure_offset, exposure_gamma; /* stops -20..20; -0.5..0.5; 0.01..9.99 */
+	float vibrance, vibrance_saturation;             /* -100..100 each */
+	float balance[3][3];  /* shadows, midtones, highlights x cyan-red, magenta-green, yellow-blue, -100..100 */
+	float bw[6];          /* Black & White: reds, yellows, greens, cyans, blues, magentas in percent, -200..300 */
+	float posterize;      /* levels, whole, 2..255 */
+	float threshold;      /* level / 255, whole levels 1..255 */
+	bool balance_preserve; /* Color Balance's Preserve Luminosity */
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096

@@ -351,6 +351,41 @@ int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float pe
 	return result;
 }
 
+/* PhotoCraft's Pro slider (widgets::slider_with): a 3 px track, filled up to a round knob of
+ * radius 6. A press jumps the knob to the pointer and drags it; a double click puts `reset` back
+ * (Photoshop). Returns 1 while a drag changes the value, 2 when an edit ends. */
+int ui_slider(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float reset, int decimals) {
+	int result = 0;
+	bool hov = ui_hover(u, r);
+	float tx0 = (float)r.x0 + S(u, 7), tx1 = (float)r.x1 - S(u, 7);
+	if (hov && u->dbl && !u->press_consumed) {
+		if (*v != reset) { *v = reset; result = 2; }
+		u->press_consumed = true;
+		u->active = 0;
+	} else if (press_in(u, r)) {
+		u->active = id;
+		u->press_consumed = true;
+	}
+	if (u->active == id && u->down) {
+		float f = fclamp(((float)u->mx - tx0) / fmax2(1.0f, tx1 - tx0), 0, 1);
+		float nv = lo + f * (hi - lo);
+		float q = powf(10.0f, (float)(decimals > 0 ? decimals : 0));
+		nv = fclamp(roundf(nv * q) / q, lo, hi);
+		if (nv != *v) { *v = nv; result = 1; }
+	}
+	if (u->active == id && u->released) result = 2;
+	float cy = (r.y0 + r.y1) * 0.5f;
+	float kx = tx0 + fclamp((*v - lo) / (hi - lo), 0, 1) * (tx1 - tx0);
+	int th = imax(2, S(u, 3));
+	Rect track = rect_make((int)tx0, (int)(cy - th * 0.5f), (int)tx1, (int)(cy - th * 0.5f) + th);
+	fill_rrect(&u->fb, track, 2.0f * u->sc, u->t.field_border);
+	fill_rrect(&u->fb, rect_make(track.x0, track.y0, (int)kx, track.y1), 2.0f * u->sc, u->t.text_dim);
+	float kr = 6.0f * u->sc;
+	fill_circle(&u->fb, kx, cy + u->sc, kr + 0.5f * u->sc, rgba(0, 0, 0, 90));
+	fill_circle(&u->fb, kx, cy, kr, rgb(236, 236, 236));
+	return result;
+}
+
 bool ui_text_field(Ui *u, uint32_t id, Rect r, char *buf, int cap, bool *committed) {
 	*committed = false;
 	bool hov = ui_hover(u, r);

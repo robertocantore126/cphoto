@@ -77,6 +77,8 @@ bool ui_text_button(Ui *u, uint32_t id, Rect r, const char *label, bool primary,
 bool ui_checkbox(Ui *u, uint32_t id, Rect r, const char *label, bool *v);
 /* Returns 1 while the value changes (scrub/wheel), 2 when an edit is committed. */
 int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float per_px, const char *suffix, int decimals);
+/* Thin-track slider with a round knob; double click resets. Returns like ui_number. */
+int ui_slider(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float reset, int decimals);
 bool ui_text_field(Ui *u, uint32_t id, Rect r, char *buf, int cap, bool *committed);
 /* Dropdown showing items[*sel]; returns true when the user picked another item. */
 bool ui_dropdown(Ui *u, uint32_t id, Rect r, const char **items, int n, int *sel, const bool *sep_before);

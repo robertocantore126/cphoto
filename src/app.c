@@ -66,7 +66,8 @@ static void zoom_center(App *a, int dir) {
 /* ---------------- menus ---------------- */
 
 typedef struct { const char *label, *cmd; bool sep; } MenuItem;
-typedef struct { const char *title; MenuItem items[20]; } Menu;
+#define MENU_ITEMS 32
+typedef struct { const char *title; MenuItem items[MENU_ITEMS]; } Menu;
 
 static const Menu MENUS[] = {
 	{ "File", { { "New...", "file.new" }, { "Open...", "file.open" }, { "Close", "file.close", true },
@@ -81,17 +82,24 @@ static const Menu MENUS[] = {
 		{ "Layer from Background", "layer.fromBackground", true }, { "Create/Release Clipping Mask", "layer.clippingMask" },
 		{ "Bring Forward", "layer.bringForward", true }, { "Send Backward", "layer.sendBackward" },
 		{ "Merge Down", "layer.mergeDown", true }, { "Flatten Image", "layer.flatten" },
-		{ "New Levels Adjustment Layer", "layer.adjustment.levels", true },
-		{ "New Brightness/Contrast Adjustment Layer", "layer.adjustment.brightnessContrast" },
+		/* Photoshop's Layer > New Adjustment Layer order */
+		{ "New Brightness/Contrast Adjustment Layer", "layer.adjustment.brightnessContrast", true },
+		{ "New Levels Adjustment Layer", "layer.adjustment.levels" },
+		{ "New Exposure Adjustment Layer", "layer.adjustment.exposure" },
+		{ "New Vibrance Adjustment Layer", "layer.adjustment.vibrance" },
 		{ "New Hue/Saturation Adjustment Layer", "layer.adjustment.hueSaturation" },
+		{ "New Color Balance Adjustment Layer", "layer.adjustment.colorBalance" },
+		{ "New Black & White Adjustment Layer", "layer.adjustment.blackWhite" },
 		{ "New Invert Adjustment Layer", "layer.adjustment.invert" },
+		{ "New Posterize Adjustment Layer", "layer.adjustment.posterize" },
+		{ "New Threshold Adjustment Layer", "layer.adjustment.threshold" },
 		{ "New Desaturate Adjustment Layer", "layer.adjustment.desaturate" },
 		{ "Reveal All", "layer.mask.revealAll", true }, { "Hide All", "layer.mask.hideAll" },
 		{ "Apply Layer Mask", "layer.mask.apply" }, { "Delete Layer Mask", "layer.mask.delete" },
 		{ "Disable/Enable Layer Mask", "layer.mask.toggle" } } },
 	{ "Select", { { "All", "select.all" }, { "Deselect", "select.deselect" }, { "Inverse", "select.inverse" } } },
 	{ "View", { { "Zoom In", "view.zoomIn" }, { "Zoom Out", "view.zoomOut" }, { "Fit on Screen", "view.fit", true }, { "100%", "view.actual" } } },
-	{ "Window", { { "Color", "window.color" }, { "History", "window.history" }, { "Layers", "window.layers" },
+	{ "Window", { { "Color", "window.color" }, { "History", "window.history" }, { "Layers", "window.layers" }, { "Properties", "window.properties" },
 		{ "Pro (Dark)", "window.theme.pro", true }, { "Pro (Medium Gray)", "window.theme.proMedium" } } },
 	{ "Help", { { "About cphoto", "help.about" } } },
 };
@@ -120,6 +128,7 @@ static bool menu_checked(App *a, const char *id) {
 	if (!strcmp(id, "window.color")) return g_show_color;
 	if (!strcmp(id, "window.history")) return g_show_history;
 	if (!strcmp(id, "window.layers")) return g_show_layers;
+	if (!strcmp(id, "window.properties")) return a->show_props;
 	return false;
 }
 
@@ -127,7 +136,7 @@ static void open_menu(App *a, int m, Rect title) {
 	Ui *u = &a->ui;
 	ui_open_popup(u, POPUP_MENU, uid("menu", m), title);
 	u->popup.anchor = rect_make(title.x0, a->menu_bar.y0, title.x1, a->menu_bar.y1);
-	for (int i = 0; i < 20 && MENUS[m].items[i].label; i++) {
+	for (int i = 0; i < MENU_ITEMS && MENUS[m].items[i].label; i++) {
 		const MenuItem *it = &MENUS[m].items[i];
 		ui_popup_item(u, it->label, shortcut_for(it->cmd), menu_enabled(a, it->cmd), it->sep, menu_checked(a, it->cmd));
 	}
@@ -154,7 +163,7 @@ static void draw_menu_bar(App *a) {
 		int pick;
 		if (ui_popup_result(u, id, &pick)) {
 			int k = 0;
-			for (int i = 0; i < 20 && MENUS[m].items[i].label; i++, k++)
+			for (int i = 0; i < MENU_ITEMS && MENUS[m].items[i].label; i++, k++)
 				if (k == pick) { app_command(a, MENUS[m].items[i].cmd); break; }
 		}
 		x += w;
@@ -607,6 +616,10 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 			if (u->mods & KMOD_SHIFT) layer_toggle_mask(s);
 			else s->mask_edit = !s->mask_edit;
 			u->press_consumed = true;
+		} else if (u->pressed && !u->press_consumed && ui_hover(u, th)) { /* back to the pixels */
+			layer_select(s, i);
+			s->mask_edit = false;
+			u->press_consumed = true;
 		}
 	} else if (u->pressed && !u->press_consumed && ui_hover(u, th)) {
 		layer_select(s, i);
@@ -622,11 +635,10 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	} else {
 		draw_text(&u->fb, nr, l->name, FONT_BODY, u->t.text, ALIGN_LEFT);
 		if (u->dbl && (ui_hover(u, nr) || ui_hover(u, th)) && !l->is_background) {
-			if (l->kind == LAYER_ADJUSTMENT && adjust_has_params(l->adjust.kind)) { /* reopen its properties */
+			if (l->kind == LAYER_ADJUSTMENT && ui_hover(u, th)) { /* the thumbnail shows its Properties */
 				layer_select(s, i);
-				a->adj_channel = 0;
-				a->dialog = 2;
-				u->focus = 0;
+				a->show_props = true;
+				a->props_tab = 0;
 			} else {
 				a->rename_index = i;
 				snprintf(a->rename_buf, sizeof a->rename_buf, "%s", l->name);
@@ -761,15 +773,38 @@ static void draw_layers_panel(App *a, Rect r) {
 		if (ui_icon_button(u, uid("lp.foot", i), br, btns[i].icon, false, cmd_enabled(s, btns[i].cmd))) app_command(a, btns[i].cmd);
 		bx -= S(u, 30);
 	}
+	/* then, leftwards as in PhotoCraft's footer: the adjustment menu and Add a mask */
+	int by = ft.y0 + (footer_h - S(u, 26)) / 2;
+	app_adjustment_menu_button(a, rect_xywh(bx - S(u, 26), by, S(u, 26), S(u, 26)));
+	bx -= S(u, 30);
+	if (ui_icon_button(u, uid("lp.mask", 0), rect_xywh(bx - S(u, 26), by, S(u, 26), S(u, 26)), "layer-mask", false, cmd_enabled(s, "layer.mask.revealAll")))
+		app_command(a, "layer.mask.revealAll");
+}
+
+/* Properties | Adjustments, between Color and History (PhotoCraft's Pro dock order). */
+static void draw_props_group(App *a, Rect r) {
+	Ui *u = &a->ui;
+	const char *tabs[] = { "Properties", "Adjustments" };
+	Rect hdr = rect_make(r.x0, r.y0, r.x1, r.y0 + S(u, 28));
+	Rect body = panel_header(a, r, tabs, 2, a->props_tab);
+	int tx = hdr.x0;
+	for (int i = 0; i < 2; i++) {
+		int w = text_width(FONT_MEDIUM, tabs[i]) + S(u, 24);
+		if (ui_clicked(u, uid("ptab", i), rect_make(tx, hdr.y0, tx + w, hdr.y1))) a->props_tab = i;
+		tx += w;
+	}
+	app_draw_properties_panel(a, body);
 }
 
 static void draw_dock(App *a, Rect strip, Rect dock) {
 	Ui *u = &a->ui;
 	fill_rect(&u->fb, strip, u->t.chrome);
 	fill_rect(&u->fb, rect_make(strip.x0, strip.y0, strip.x0 + imax(1, S(u, 1)), strip.y1), u->t.separator);
-	struct { const char *icon; bool *flag; } icons[] = { { "palette", &g_show_color }, { "clock", &g_show_history }, { "layers", &g_show_layers } };
+	struct { const char *icon; bool *flag; } icons[] = {
+		{ "palette", &g_show_color }, { "sliders-horizontal", &a->show_props }, { "clock", &g_show_history }, { "layers", &g_show_layers },
+	};
 	int y = strip.y0 + S(u, 8);
-	for (int i = 0; i < 3; i++) {
+	for (int i = 0; i < 4; i++) {
 		Rect r = rect_xywh(strip.x0 + (rect_w(strip) - S(u, 30)) / 2, y, S(u, 30), S(u, 30));
 		if (ui_icon_button(u, uid("strip", i), r, icons[i].icon, *icons[i].flag, true)) *icons[i].flag = !*icons[i].flag;
 		y += S(u, 36);
@@ -779,6 +814,11 @@ static void draw_dock(App *a, Rect strip, Rect dock) {
 	int ch = g_show_color ? S(u, 200) : 0, hh = g_show_history ? S(u, 150) : 0;
 	int y0 = dock.y0;
 	if (g_show_color) { PC_ZONE_BEGIN("ui.color_panel", CAT_UI); draw_color_panel(a, rect_make(dock.x0, y0, dock.x1, y0 + ch)); PC_ZONE_END(); y0 += ch + gap; }
+	if (a->show_props) {
+		int ph = (g_show_history || g_show_layers) ? S(u, 250) : dock.y1 - y0; /* PhotoCraft's default height */
+		draw_props_group(a, rect_make(dock.x0, y0, dock.x1, y0 + ph));
+		y0 += ph + gap;
+	}
 	if (g_show_history) {
 		int h = g_show_layers ? hh : dock.y1 - y0;
 		PC_ZONE_BEGIN("ui.history_panel", CAT_UI);
@@ -911,6 +951,7 @@ void app_init(App *a, HWND hwnd, float scale) {
 	a->ui.t = tokens_for(a->theme);
 	a->zoom = 1;
 	a->rename_index = -1;
+	a->show_props = true; /* Photoshop's Essentials shows Properties */
 	a->new_w = 1920;
 	a->new_h = 1080;
 	for (int m = 0; m < BLEND_COUNT; m++) {
@@ -986,7 +1027,6 @@ void app_frame(App *a) {
 		u->mx = sv_mx; u->my = sv_my;
 		u->press_consumed = false;
 		if (a->dialog == 1) draw_new_dialog(a);
-		else if (a->dialog == 2) app_draw_adjust_dialog(a);
 		ui_draw_popup(u);
 	}
 	/* cursor */
@@ -1102,18 +1142,20 @@ void app_command(App *a, const char *id) {
 	else if (!strcmp(id, "window.color")) g_show_color = !g_show_color;
 	else if (!strcmp(id, "window.history")) g_show_history = !g_show_history;
 	else if (!strcmp(id, "window.layers")) g_show_layers = !g_show_layers;
+	else if (!strcmp(id, "window.properties")) a->show_props = !a->show_props;
 	else if (!strcmp(id, "help.about"))
 		MessageBoxW(a->hwnd, L"cphoto\n\nA port of PhotoCraft's engine (tiled copy-on-write surfaces, W3C blend modes, "
 			L"the round-tip brush engine) and its Pro workspace to C.\n\nPhotoCraft is MIT/Apache-2.0; icons from Lucide (ISC); Inter (OFL).",
 			L"About cphoto", MB_OK | MB_ICONINFORMATION);
 	else if (!strcmp(id, "file.exit")) PostMessageW(a->hwnd, WM_CLOSE, 0, 0);
 	else if (!strncmp(id, "layer.adjustment.", 17)) {
-		cmd_run(s, id);
-		Layer *al = s->doc ? doc_active(s->doc) : NULL;
-		if (al && al->kind == LAYER_ADJUSTMENT && adjust_has_params(al->adjust.kind)) {
-			a->adj_channel = 0;
-			a->dialog = 2;
-			a->ui.focus = 0;
+		/* the new layer's settings open in Properties, as in Photoshop: no modal dialog */
+		if (cmd_run(s, id)) {
+			a->show_props = true;
+			a->props_tab = 0;
+			a->props_scroll = 0;
+			/* Levels opens on RGB, Color Balance on Midtones (Photoshop) */
+			a->adj_channel = !strcmp(id, "layer.adjustment.colorBalance") ? 1 : 0;
 		}
 	}
 	else if (!strcmp(id, "file.new")) { if (ask_save(a)) { a->dialog = 1; a->ui.focus = 0; } }

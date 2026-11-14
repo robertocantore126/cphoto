@@ -1,0 +1,243 @@
+/* The Properties group (Properties | Adjustments), docked like PhotoCraft's Pro workspace
+ * (panels/properties.rs). Properties shows the active adjustment layer: a header with its kind,
+ * then one row per parameter, a label with a value field and a slider under it
+ * (widgets::slider_row), and a footer like Photoshop's (clip, reset, visibility, delete).
+ * Adjustments is the grid of one-click adjustment layers (properties.rs adjustments_grid).
+ * Every change applies live; a finished drag, a typed value or a reset is one history step. */
+#define PC_MEM_TAG MEM_UI
+#include "app.h"
+#include "trace/trace.h"
+#include <stdio.h>
+
+typedef struct {
+	const char *label;
+	float *v;       /* the parameter as stored */
+	float lo, hi;   /* range as shown */
+	float scale;    /* shown = stored * scale (Levels stores 0..1 and shows 0..255) */
+	int decimals;
+	const char *suffix;
+} Row;
+
+#define MAX_ROWS 6
+
+/* The rows of kind a->kind; `sel` is the Levels channel or the Color Balance tone. Ranges and
+ * labels are PhotoCraft's (engine adjust_params.rs, ui adjust_editors). */
+static int rows_for(Adjust *a, int sel, Row *r) {
+	LevelsChannel *lv = &a->levels[iclamp(sel, 0, 3)];
+	float *bal = a->balance[iclamp(sel, 0, 2)];
+	static const char *BW[6] = { "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas" };
+	int n = 0;
+	switch (a->kind) {
+	case ADJ_EXPOSURE:
+		r[n++] = (Row){ "Exposure", &a->exposure, -20, 20, 1, 2, "" };
+		r[n++] = (Row){ "Offset", &a->exposure_offset, -0.5f, 0.5f, 1, 4, "" };
+		r[n++] = (Row){ "Gamma Correction", &a->exposure_gamma, 0.01f, 9.99f, 1, 2, "" };
+		break;
+	case ADJ_VIBRANCE:
+		r[n++] = (Row){ "Vibrance", &a->vibrance, -100, 100, 1, 0, "" };
+		r[n++] = (Row){ "Saturation", &a->vibrance_saturation, -100, 100, 1, 0, "" };
+		break;
+	case ADJ_COLOR_BALANCE:
+		r[n++] = (Row){ "Cyan / Red", &bal[0], -100, 100, 1, 0, "" };
+		r[n++] = (Row){ "Magenta / Green", &bal[1], -100, 100, 1, 0, "" };
+		r[n++] = (Row){ "Yellow / Blue", &bal[2], -100, 100, 1, 0, "" };
+		break;
+	case ADJ_BLACK_WHITE:
+		for (int i = 0; i < 6; i++) r[n++] = (Row){ BW[i], &a->bw[i], -200, 300, 1, 0, "%" };
+		break;
+	case ADJ_POSTERIZE:
+		r[n++] = (Row){ "Levels", &a->posterize, 2, 255, 1, 0, "" };
+		break;
+	case ADJ_THRESHOLD:
+		r[n++] = (Row){ "Threshold Level", &a->threshold, 1, 255, 255, 0, "" };
+		break;
+	case ADJ_BRIGHTNESS_CONTRAST: /* Photoshop's modern ranges (adjust_editors/basic.rs) */
+		r[n++] = (Row){ "Brightness", &a->brightness, -150, 150, 1, 0, "" };
+		r[n++] = (Row){ "Contrast", &a->contrast, -50, 100, 1, 0, "" };
+		break;
+	case ADJ_LEVELS:
+		r[n++] = (Row){ "Input Black", &lv->in_black, 0, 253, 255, 0, "" };
+		r[n++] = (Row){ "Gamma", &lv->gamma, 0.1f, 9.99f, 1, 2, "" };
+		r[n++] = (Row){ "Input White", &lv->in_white, 2, 255, 255, 0, "" };
+		r[n++] = (Row){ "Output Black", &lv->out_black, 0, 255, 255, 0, "" };
+		r[n++] = (Row){ "Output White", &lv->out_white, 0, 255, 255, 0, "" };
+		break;
+	case ADJ_HUE_SATURATION:
+		r[n++] = (Row){ "Hue", &a->hue, -180, 180, 1, 0, "\xC2\xB0" };
+		r[n++] = (Row){ "Saturation", &a->saturation, -100, 100, 1, 0, "" };
+		r[n++] = (Row){ "Lightness", &a->lightness, -100, 100, 1, 0, "" };
+		break;
+	default: break;
+	}
+	return n;
+}
+
+/* The Adjustments grid and the footer menu, in PhotoCraft's order; the icon is also the
+ * Properties header's kind icon. */
+static const struct { AdjustKind kind; const char *icon, *cmd; } KINDS[] = {
+	{ ADJ_BRIGHTNESS_CONTRAST, "sun", "layer.adjustment.brightnessContrast" },
+	{ ADJ_LEVELS, "gauge", "layer.adjustment.levels" },
+	{ ADJ_EXPOSURE, "scan", "layer.adjustment.exposure" },
+	{ ADJ_VIBRANCE, "sparkles", "layer.adjustment.vibrance" },
+	{ ADJ_HUE_SATURATION, "droplet", "layer.adjustment.hueSaturation" },
+	{ ADJ_COLOR_BALANCE, "blend", "layer.adjustment.colorBalance" },
+	{ ADJ_BLACK_WHITE, "contrast", "layer.adjustment.blackWhite" },
+	{ ADJ_INVERT, "squares-subtract", "layer.adjustment.invert" },
+	{ ADJ_POSTERIZE, "layers", "layer.adjustment.posterize" },
+	{ ADJ_THRESHOLD, "square", "layer.adjustment.threshold" },
+	{ ADJ_DESATURATE, "circle-dashed", "layer.adjustment.desaturate" }, /* cphoto's own, after PhotoCraft's */
+};
+#define NKINDS ((int)(sizeof KINDS / sizeof KINDS[0]))
+
+static const char *kind_icon(AdjustKind k) {
+	for (int i = 0; i < NKINDS; i++) if (KINDS[i].kind == k) return KINDS[i].icon;
+	return "adjustment-layer";
+}
+
+/* Levels keeps the input black two levels under the input white. */
+static void levels_order(Adjust *a, int ch) {
+	LevelsChannel *lv = &a->levels[ch];
+	if (lv->in_white - lv->in_black < 2.0f / 255.0f) lv->in_black = fmaxf(0, lv->in_white - 2.0f / 255.0f);
+}
+
+static void draw_note(App *a, Rect r, const char *text) {
+	draw_text(&a->ui.fb, r, text, FONT_BODY, a->ui.t.text_dim, ALIGN_CENTER);
+}
+
+/* Footer: clip to the layer below on the left; reset, visibility and delete on the right.
+ * Returns true when the layer was deleted. */
+static bool adjustment_footer(App *a, Rect body, Layer *l, Adjust *next, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	Session *s = &a->s;
+	int footer_h = S(u, 32), b = S(u, 26);
+	Rect ft = rect_make(body.x0, body.y1 - footer_h, body.x1, body.y1);
+	fill_rect(&u->fb, rect_make(ft.x0, ft.y0, ft.x1, ft.y0 + 1), u->t.separator);
+	int by = ft.y0 + (footer_h - b) / 2, bx = ft.x0 + S(u, 8);
+	if (ui_icon_button(u, uid("pp.clip", 0), rect_xywh(bx, by, b, b), "clip-below", l->clipped, cmd_enabled(s, "layer.clippingMask")))
+		app_command(a, "layer.clippingMask");
+	bx = ft.x1 - S(u, 8) - b * 3 - S(u, 8);
+	if (ui_icon_button(u, uid("pp.reset", 0), rect_xywh(bx, by, b, b), "rotate-ccw", false, adjust_has_params(next->kind))) {
+		*next = adjust_default(next->kind);
+		*changed = *commit = true;
+	}
+	bx += b + S(u, 4);
+	if (ui_icon_button(u, uid("pp.eye", 0), rect_xywh(bx, by, b, b), l->visible ? "eye" : "eye-off", false, true))
+		layer_set_visible(s, s->doc->active, !l->visible);
+	bx += b + S(u, 4);
+	if (ui_icon_button(u, uid("pp.trash", 0), rect_xywh(bx, by, b, b), "trash", false, cmd_enabled(s, "layer.delete"))) {
+		app_command(a, "layer.delete");
+		return true;
+	}
+	return false;
+}
+
+/* Header and parameter rows of the active adjustment layer. */
+static void adjustment_properties(App *a, Rect body, Layer *l) {
+	Ui *u = &a->ui;
+	Session *s = &a->s;
+	int pad = S(u, 12), fh = S(u, 24), y = body.y0 + S(u, 10);
+	ui_icon(u, kind_icon(l->adjust.kind), body.x0 + pad + S(u, 9), y + fh / 2, S(u, 16), u->t.text);
+	draw_text(&u->fb, rect_make(body.x0 + pad + S(u, 26), y, body.x1 - pad, y + fh), adjust_name(l->adjust.kind), FONT_MEDIUM, u->t.text, ALIGN_LEFT);
+	y += fh + S(u, 8);
+	fill_rect(&u->fb, rect_make(body.x0 + pad, y, body.x1 - pad, y + imax(1, S(u, 1))), u->t.separator);
+	y += S(u, 2);
+	Adjust next = l->adjust;
+	bool changed = false, commit = false;
+	/* the rows scroll between the header and the footer; a row only takes input while it is
+	 * fully inside, so a hidden one can't be clicked through the panels around it */
+	Rect content = rect_make(body.x0, y, body.x1, body.y1 - S(u, 32));
+	if (ui_hover(u, content) && u->wheel != 0) { a->props_scroll -= (int)(u->wheel * S(u, 40)); u->wheel = 0; }
+	fb_set_clip(&u->fb, rect_isect(content, body));
+	int y0 = content.y0 + S(u, 8) - a->props_scroll;
+	y = y0;
+#define INSIDE(top, h) ((top) >= content.y0 && (top) + (h) <= content.y1)
+	static const char *chans[] = { "RGB", "Red", "Green", "Blue" };
+	static const char *tones[] = { "Shadows", "Midtones", "Highlights" };
+	bool levels = next.kind == ADJ_LEVELS, balance = next.kind == ADJ_COLOR_BALANCE;
+	a->adj_channel = iclamp(a->adj_channel, 0, balance ? 2 : 3);
+	if (levels || balance) {
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 70), y + fh), levels ? "Channel" : "Tone", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect dr = rect_make(body.x0 + pad + S(u, 70), y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh)) ui_dropdown(u, uid("pp.channel", 0), dr, levels ? chans : tones, levels ? 4 : 3, &a->adj_channel, NULL);
+		y += fh + S(u, 12);
+	}
+	Row rows[MAX_ROWS], defs[MAX_ROWS];
+	Adjust def = adjust_default(next.kind);
+	int n = rows_for(&next, a->adj_channel, rows);
+	rows_for(&def, a->adj_channel, defs);
+	for (int i = 0; i < n; i++) {
+		Row *r = &rows[i];
+		float shown = *r->v * r->scale;
+		bool live = INSIDE(y, fh + S(u, 20));
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x1 - pad - S(u, 80), y + fh), r->label, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect field = rect_make(body.x1 - pad - S(u, 74), y, body.x1 - pad, y + fh);
+		int rn = live ? ui_number(u, uid("pp.field", i), field, &shown, r->lo, r->hi, (r->hi - r->lo) / 300.0f, r->suffix, r->decimals) : 0;
+		y += fh + S(u, 2);
+		Rect track = rect_make(body.x0 + pad - S(u, 7), y, body.x1 - pad + S(u, 7), y + S(u, 18));
+		int rs = live ? ui_slider(u, uid("pp.slider", i), track, &shown, r->lo, r->hi, *defs[i].v * defs[i].scale, r->decimals) : 0;
+		y += S(u, 28);
+		if (rn || rs) {
+			*r->v = shown / r->scale;
+			changed = true;
+			if (rn == 2 || rs == 2) commit = true;
+		}
+	}
+	if (balance) {
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.preserve", 0), cb, "Preserve Luminosity", &next.balance_preserve)) changed = commit = true;
+		y += fh + S(u, 8);
+	}
+#undef INSIDE
+	if (levels) levels_order(&next, a->adj_channel);
+	if (!adjust_has_params(next.kind)) draw_note(a, rect_make(body.x0, y, body.x1, y + fh), "No settings to adjust");
+	a->props_scroll = iclamp(a->props_scroll, 0, imax(0, (y - y0) + S(u, 8) - rect_h(content)));
+	fb_set_clip(&u->fb, body);
+	if (adjustment_footer(a, body, l, &next, &changed, &commit)) return;
+	if (changed || commit) layer_adjust_set(s, s->doc->active, &next, commit);
+}
+
+static void adjustments_grid(App *a, Rect body) {
+	Ui *u = &a->ui;
+	int pad = S(u, 12), y = body.y0 + S(u, 10);
+	draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x1 - pad, y + S(u, 20)), "Add an adjustment", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	y += S(u, 26);
+	int x = body.x0 + pad, b = S(u, 30);
+	for (int i = 0; i < NKINDS; i++) {
+		if (x + b > body.x1 - pad) { x = body.x0 + pad; y += b + S(u, 2); }
+		if (ui_icon_button(u, uid("pp.add", i), rect_xywh(x, y, b, b), KINDS[i].icon, false, cmd_enabled(&a->s, KINDS[i].cmd)))
+			app_command(a, KINDS[i].cmd);
+		x += b + S(u, 2);
+	}
+}
+
+void app_draw_properties_panel(App *a, Rect body) {
+	Ui *u = &a->ui;
+	PC_ZONE_BEGIN("ui.properties_panel", CAT_UI);
+	fill_rect(&u->fb, body, u->t.card);
+	fb_set_clip(&u->fb, body);
+	Document *d = a->s.doc;
+	if (a->props_tab == 1) {
+		if (d) adjustments_grid(a, body);
+	} else {
+		Layer *l = d ? doc_active(d) : NULL;
+		if (l && l->kind == LAYER_ADJUSTMENT) adjustment_properties(a, body, l);
+		else draw_note(a, rect_make(body.x0, body.y0, body.x1, body.y0 + S(u, 60)), "No properties");
+	}
+	fb_reset_clip(&u->fb);
+	PC_ZONE_END();
+}
+
+/* Layers footer: "Create new fill or adjustment layer" opens its menu, as in PhotoCraft
+ * (panels/layers.rs footer_menu_button). */
+void app_adjustment_menu_button(App *a, Rect r) {
+	Ui *u = &a->ui;
+	uint32_t owner = uid("lp.adjmenu", 0);
+	bool open = u->popup.kind == POPUP_MENU && u->popup.owner == owner;
+	if (ui_icon_button(u, uid("lp.adj", 0), r, "adjustment-layer", open, a->s.doc != NULL) && !open) {
+		ui_open_popup(u, POPUP_MENU, owner, r);
+		for (int i = 0; i < NKINDS; i++)
+			ui_popup_item(u, adjust_name(KINDS[i].kind), NULL, cmd_enabled(&a->s, KINDS[i].cmd), false, false);
+	}
+	int pick;
+	if (ui_popup_result(u, owner, &pick) && pick >= 0 && pick < NKINDS) app_command(a, KINDS[pick].cmd);
+}

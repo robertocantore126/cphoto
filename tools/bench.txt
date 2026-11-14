@@ -21,7 +21,7 @@ cmd layer.mergeDown
 cmd layer.adjustment.levels
 cmd layer.mask.hideAll
 cmd layer.mask.toggle
-cmd layer.mask.apply
+cmd layer.mask.delete
 cmd edit.undo
 cmd edit.undo
 cmd layer.mergeDown

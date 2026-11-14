@@ -25,7 +25,8 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-#define PCC_MAGIC "PCCDOC03"
+#define PCC_MAGIC "PCCDOC04"
+#define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
 
@@ -45,7 +46,34 @@ static bool wr_adjust(FILE *f, const Adjust *a) {
 	return wr(f, &kind, 4) && wr(f, v, sizeof v);
 }
 
-static bool rd_adjust(FILE *f, Adjust *a) {
+/* Format 04 appends the parameters of Exposure, Vibrance, Color Balance, Black & White,
+ * Posterize and Threshold, in this order. */
+#define ADJ_EXTRA 23
+static void adjust_extra(const Adjust *a, float *x) {
+	x[0] = a->exposure; x[1] = a->exposure_offset; x[2] = a->exposure_gamma;
+	x[3] = a->vibrance; x[4] = a->vibrance_saturation;
+	memcpy(x + 5, a->balance, 9 * sizeof(float));
+	x[14] = a->balance_preserve ? 1.0f : 0.0f;
+	memcpy(x + 15, a->bw, 6 * sizeof(float));
+	x[21] = a->posterize; x[22] = a->threshold;
+}
+
+static void adjust_from_extra(Adjust *a, const float *x) {
+	a->exposure = x[0]; a->exposure_offset = x[1]; a->exposure_gamma = x[2];
+	a->vibrance = x[3]; a->vibrance_saturation = x[4];
+	memcpy(a->balance, x + 5, 9 * sizeof(float));
+	a->balance_preserve = x[14] != 0.0f;
+	memcpy(a->bw, x + 15, 6 * sizeof(float));
+	a->posterize = x[21]; a->threshold = x[22];
+}
+
+static bool wr_adjust_extra(FILE *f, const Adjust *a) {
+	float x[ADJ_EXTRA];
+	adjust_extra(a, x);
+	return wr(f, x, sizeof x);
+}
+
+static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 	int32_t kind;
 	float v[5 + 4 * 5];
 	if (!rd(f, &kind, 4) || !rd(f, v, sizeof v)) return false;
@@ -55,6 +83,11 @@ static bool rd_adjust(FILE *f, Adjust *a) {
 		const float *o = v + 5 + i * 5;
 		a->levels[i].in_black = o[0]; a->levels[i].in_white = o[1]; a->levels[i].gamma = o[2];
 		a->levels[i].out_black = o[3]; a->levels[i].out_white = o[4];
+	}
+	if (ver >= 4) {
+		float x[ADJ_EXTRA];
+		if (!rd(f, x, sizeof x)) return false;
+		adjust_from_extra(a, x);
 	}
 	return true;
 }
@@ -70,7 +103,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		uint8_t flags[8] = { l->visible, l->locks.transparent, l->locks.pixels, l->locks.position, l->locks.all, l->clipped, l->is_background, (uint8_t)l->kind };
 		int32_t blend = (int32_t)l->blend;
 		int32_t count = l->pixels.count;
-		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4) && wr_adjust(f, &l->adjust);
+		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4) && wr_adjust(f, &l->adjust) && wr_adjust_extra(f, &l->adjust);
 		size_t tb = surface_tile_bytes(&l->pixels);
 		for (int s = 0; ok && s < l->pixels.cap; s++) {
 			const TileSlot *e = &l->pixels.slots[s];
@@ -100,10 +133,10 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	char magic[8];
 	int32_t hdr[6];
 	float dpi;
-	/* 03 adds the layer masks, 02 the adjustment record, 01 neither */
+	/* 04 adds the newer adjustments' parameters, 03 the layer masks, 02 the adjustment record */
 	bool known = rd(f, magic, 8) != 0;
 	int ver = known ? magic[7] - '0' : 0;
-	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 3;
+	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 4;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
@@ -123,7 +156,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		int32_t blend, count;
 		ok = rd(f, l.name, sizeof l.name) && rd(f, flags, 8) && rd(f, &blend, 4) && rd(f, &l.opacity, 4) && rd(f, &l.fill_opacity, 4) && rd(f, &count, 4);
 		l.name[sizeof l.name - 1] = 0;
-		if (ok && ver >= 2) ok = rd_adjust(f, &l.adjust);
+		if (ok && ver >= 2) ok = rd_adjust(f, &l.adjust, ver);
 		l.visible = flags[0]; l.locks.transparent = flags[1]; l.locks.pixels = flags[2]; l.locks.position = flags[3];
 		l.locks.all = flags[4]; l.clipped = flags[5]; l.is_background = flags[6]; l.kind = (LayerKind)flags[7];
 		l.blend = (blend >= 0 && blend < BLEND_COUNT) ? (BlendMode)blend : BLEND_NORMAL;

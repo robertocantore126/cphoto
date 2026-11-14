@@ -215,6 +215,53 @@ static void test_roundtrip(void) {
 	}
 }
 
+static void layer_px(const Layer *l, int x, int y, float out[4]) { surface_read_rgba_region(&l->pixels, rect_make(x, y, x + 1, y + 1), out); }
+
+/* With the mask targeted, Fill, Invert and Clear go to the mask and leave the pixels alone, and a
+ * canvas flip carries the mask with its layer (all found in the app, 2026-11-14). */
+static void test_commands_on_mask(void) {
+	fixture();
+	size_t n = doc_floats(&g_s);
+	float *got = malloc(n * sizeof *got);
+	cmd_run(&g_s, "layer.mask.revealAll"); /* targets the mask, as clicking its thumbnail does */
+	Layer *l = doc_active(g_s.doc);
+	float before[4], after[4];
+	layer_px(l, 64, 48, before);
+	composite(&g_s, got);
+	check(max_from_white(got, n) > 0.1f, "the layer shows before the fill (the check can fail)");
+	g_s.fg[0] = g_s.fg[1] = g_s.fg[2] = 0; g_s.fg[3] = 1;
+	cmd_run(&g_s, "edit.fillForeground");
+	l = doc_active(g_s.doc);
+	layer_px(l, 64, 48, after);
+	check(memcmp(before, after, sizeof before) == 0, "Fill with the mask targeted leaves the pixels alone");
+	check(surface_sample0(&l->mask, 64, 48) == 0.0f, "...and fills the mask black");
+	composite(&g_s, got);
+	check(max_from_white(got, n) < 1.0f / 255.0f, "...which hides the layer");
+	cmd_run(&g_s, "image.adjustments.invert");
+	l = doc_active(g_s.doc);
+	check(surface_sample0(&l->mask, 64, 48) == 1.0f, "Invert with the mask targeted inverts the mask");
+	cmd_run(&g_s, "edit.fillForeground");
+	select_rect(4, 4, 40, 40);
+	g_s.bg[0] = g_s.bg[1] = g_s.bg[2] = 1; g_s.bg[3] = 1;
+	cmd_run(&g_s, "edit.clear");
+	cmd_run(&g_s, "select.deselect");
+	l = doc_active(g_s.doc);
+	check(surface_sample0(&l->mask, 20, 20) == 1.0f && surface_sample0(&l->mask, 100, 20) == 0.0f,
+		"Clear with the mask targeted fills the selection with the background colour");
+	cmd_run(&g_s, "image.flipCanvasHorizontal");
+	l = doc_active(g_s.doc);
+	check(surface_sample0(&l->mask, 127 - 20, 20) == 1.0f && surface_sample0(&l->mask, 20, 20) == 0.0f,
+		"a canvas flip flips the mask with its layer");
+	cmd_run(&g_s, "layer.adjustment.invert");
+	cmd_run(&g_s, "layer.mask.revealAll");
+	check(cmd_enabled(&g_s, "edit.fillForeground"), "an adjustment layer's targeted mask takes a fill");
+	g_s.mask_edit = false;
+	check(!cmd_enabled(&g_s, "edit.fillForeground"), "...its content does not (the check can fail)");
+	check(!cmd_enabled(&g_s, "layer.mask.apply"), "Apply Layer Mask is off on an adjustment layer");
+	cmd_run(&g_s, "layer.mask.delete");
+	free(got);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -228,6 +275,7 @@ int main(void) {
 	test_paint_and_undo();
 	test_apply();
 	test_adjustment_mask();
+	test_commands_on_mask();
 	test_roundtrip();
 	session_close_document(&g_s);
 	printf("test_mask: %s\n", g_fail ? "FAILED" : "OK");

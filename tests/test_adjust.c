@@ -118,6 +118,28 @@ static void test_identity(void) {
 	free(same);
 }
 
+/* The order the Properties panel sends a slider drag in: every value live without commit, then a
+ * commit with the value the layer already holds. The commit must still record one step, and undo
+ * must return to where the drag started, not remove the layer (found in the app, 2026-11-14). */
+static void test_drag_commit(void) {
+	fixture();
+	cmd_run(&g_s, "layer.adjustment.brightnessContrast");
+	int layers = g_s.doc->nlayers, steps = g_s.hist_pos;
+	Adjust a = doc_active(g_s.doc)->adjust;
+	for (int v = 5; v <= 75; v += 5) {
+		a.brightness = (float)v;
+		layer_adjust_set(&g_s, g_s.doc->active, &a, false);
+	}
+	check(g_s.hist_pos == steps, "a drag in progress records no history");
+	layer_adjust_set(&g_s, g_s.doc->active, &a, true);
+	check(g_s.hist_pos == steps + 1, "the release records one step though the value did not change");
+	layer_adjust_set(&g_s, g_s.doc->active, &a, true);
+	check(g_s.hist_pos == steps + 1, "a second commit with nothing new records nothing");
+	check(history_undo(&g_s), "undo runs");
+	check(g_s.doc->nlayers == layers, "undo keeps the adjustment layer");
+	check(doc_active(g_s.doc)->adjust.brightness == 0.0f, "undo returns to the value before the drag");
+}
+
 static void test_levels(void) {
 	AdjustLut identity, levels;
 	Adjust a = adjust_default(ADJ_LEVELS);
@@ -236,6 +258,166 @@ static void test_roundtrip(void) {
 	}
 }
 
+/* ---- the adjustments ported on 2026-11-14, against Photoshop's own numbers ----
+ * Every expected value below is a Photoshop measurement copied from PhotoCraft's tests
+ * (compose/src/adjust/tone_tests.rs, compose/src/tests.rs), not a value of ours. */
+
+/* One opaque pixel through adjustment a in a document of the given quantum (255: 8-bit,
+ * 65535: 16-bit, 0: 32-bit), returned in 0..255. */
+static void apply_255(const Adjust *a, const float in[3], float scale, int quantum, float out[3]) {
+	float p[4] = { in[0] / scale, in[1] / scale, in[2] / scale, 1.0f };
+	adjust_apply(p, 1, a, 1.0f, NULL, quantum);
+	for (int i = 0; i < 3; i++) out[i] = p[i] * 255.0f;
+}
+
+static bool near3(const float got[3], const float want[3], float tol) {
+	return fabsf(got[0] - want[0]) <= tol && fabsf(got[1] - want[1]) <= tol && fabsf(got[2] - want[2]) <= tol;
+}
+
+static void test_threshold_posterize(void) {
+	Adjust t = adjust_default(ADJ_THRESHOLD);
+	struct { float c[3]; int level; bool white; } t8[] = {
+		{ { 87, 51, 31 }, 60, true }, { { 90, 49, 33 }, 60, true }, { { 68, 57, 50 }, 60, true },
+		{ { 48, 63, 72 }, 60, false }, { { 131, 109, 99 }, 115, false },
+	};
+	bool ok = true;
+	for (int i = 0; i < 5; i++) {
+		float o[3];
+		t.threshold = (float)t8[i].level / 255.0f;
+		apply_255(&t, t8[i].c, 255.0f, 255, o);
+		ok = ok && (o[0] == (t8[i].white ? 255.0f : 0.0f)) && o[0] == o[1] && o[1] == o[2];
+	}
+	check(ok, "8-bit Threshold splits on the luminosity like Photoshop (5 measured colours)");
+	struct { float c[3]; int level; bool white; } t16[] = {
+		{ { 8995, 7196, 6425 }, 60, false }, { { 11180, 6554, 3984 }, 60, false },
+		{ { 16448, 16448, 16448 }, 128, true }, { { 16447, 16447, 16447 }, 128, false },
+	};
+	ok = true;
+	for (int i = 0; i < 4; i++) {
+		float o[3];
+		t.threshold = (float)t16[i].level / 255.0f;
+		apply_255(&t, t16[i].c, 32768.0f, 65535, o);
+		ok = ok && (o[0] == (t16[i].white ? 255.0f : 0.0f));
+	}
+	check(ok, "16-bit Threshold matches Photoshop (128 splits at 16448)");
+	Adjust p = adjust_default(ADJ_POSTERIZE);
+	struct { int levels; float x; int want; } p16[] = {
+		{ 3, 10794, 0 }, { 3, 10923, 128 }, { 3, 21845, 128 }, { 3, 21974, 255 }, { 13, 2504, 0 },
+		{ 13, 2542, 21 }, { 13, 7453, 42 }, { 13, 7582, 64 }, { 21, 3341, 25 },
+	};
+	ok = true;
+	for (int i = 0; i < 9; i++) {
+		float in[3] = { p16[i].x, p16[i].x, p16[i].x }, o[3];
+		p.posterize = (float)p16[i].levels;
+		apply_255(&p, in, 32768.0f, 65535, o);
+		ok = ok && fabsf(o[0] - (float)p16[i].want) < 1e-2f;
+	}
+	check(ok, "16-bit Posterize matches Photoshop (9 measured samples)");
+	float mid[3] = { 128, 128, 128 }, o8[3], o16[3];
+	p.posterize = 3;
+	apply_255(&p, mid, 255.0f, 255, o8);
+	float mid16[3] = { 10923, 10923, 10923 };
+	apply_255(&p, mid16, 32768.0f, 65535, o16);
+	check(o8[0] == 127.0f && o16[0] == 128.0f, "8 and 16 bits keep their own rules (127 vs 128, the check can fail)");
+}
+
+static void test_color_balance(void) {
+	static const float X[17] = { 0, 16, 32, 48, 64, 80, 96, 112, 128, 144, 160, 176, 192, 208, 224, 240, 255 };
+	struct { int tone; float amount; bool preserve; float red[17], green[17]; } m[] = {
+		{ 1, 50, false, { 0, 36, 59, 78, 96, 112, 128, 142, 156, 170, 183, 196, 209, 221, 233, 244, 255 }, { 0 } },
+		{ 0, -100, false, { 0, 0, 0, 0, 0, 0, 0, 7, 23, 43, 67, 93, 122, 154, 186, 221, 255 }, { 0 } },
+		{ 2, 100, false, { 0, 51, 84, 111, 136, 160, 182, 202, 223, 242, 255, 255, 255, 255, 255, 255, 255 }, { 0 } },
+		{ 0, 50, true, { 0 }, { 0, 0, 0, 0, 17, 37, 57, 77, 97, 117, 137, 157, 177, 197, 216, 236, 255 } },
+		{ 2, -100, true, { 0 }, { 0, 26, 53, 79, 105, 132, 158, 184, 211, 237, 255, 255, 255, 255, 255, 255, 255 } },
+	};
+	int worst = 0;
+	for (int k = 0; k < 5; k++) {
+		Adjust a = adjust_default(ADJ_COLOR_BALANCE);
+		a.balance_preserve = m[k].preserve;
+		a.balance[m[k].tone][0] = m[k].amount;
+		for (int i = 0; i < 17; i++) {
+			float in[3] = { X[i], X[i], X[i] }, o[3];
+			apply_255(&a, in, 255.0f, 255, o);
+			/* rows measured for red keep green on the grey; the preserve rows measured green */
+			float want_r = m[k].preserve ? X[i] : m[k].red[i], want_g = m[k].preserve ? m[k].green[i] : X[i];
+			int dr = abs((int)lroundf(o[0]) - (int)want_r), dg = abs((int)lroundf(o[1]) - (int)want_g);
+			if (dr > worst) worst = dr;
+			if (dg > worst) worst = dg;
+		}
+	}
+	if (worst > 1) printf("    worst difference %d levels\n", worst);
+	check(worst <= 1, "Color Balance matches Photoshop within a level (5 measured ramps)");
+	Adjust a = adjust_default(ADJ_COLOR_BALANCE);
+	a.balance[0][0] = 50; a.balance[0][2] = 50; /* shadows red and blue +50, Preserve Luminosity */
+	float in[3] = { 128, 128, 128 }, o[3];
+	apply_255(&a, in, 255.0f, 255, o);
+	check(lroundf(o[0]) == 128 && lroundf(o[1]) == 97 && lroundf(o[2]) == 128, "two sliders in one tone darken only green, like Photoshop");
+}
+
+static void test_vibrance_exposure_bw(void) {
+	Adjust v = adjust_default(ADJ_VIBRANCE);
+	v.vibrance_saturation = -100;
+	struct { float c[3], g; } grey[] = { { { 251, 201, 0 }, 217 }, { { 255, 0, 0 }, 146 }, { { 0, 255, 0 }, 219.4f }, { { 0, 0, 255 }, 0 }, { { 255, 255, 0 }, 255 } };
+	bool ok = true;
+	for (int i = 0; i < 5; i++) {
+		float o[3], w[3] = { grey[i].g, grey[i].g, grey[i].g };
+		apply_255(&v, grey[i].c, 255.0f, 255, o);
+		ok = ok && near3(o, w, 0.5f);
+	}
+	check(ok, "Vibrance's Saturation -100 greys like Photoshop (blue has no weight)");
+	struct { float c[3], vib, want[3]; } neg[] = {
+		{ { 255, 0, 0 }, -100, { 255, 137, 137 } }, { { 128, 0, 0 }, -100, { 128, 65.7f, 65.7f } },
+		{ { 224, 176, 144 }, -100, { 213.2f, 197.4f, 188.8f } }, { { 64, 128, 192 }, -100, { 124.4f, 149.0f, 185.0f } },
+		{ { 255, 128, 0 }, -50, { 255, 152, 99.1f } }, { { 251, 201, 0 }, -50, { 251, 208.1f, 97.4f } },
+		{ { 32, 96, 64 }, -50, { 50.1f, 91.7f, 68.6f } },
+	};
+	ok = true;
+	for (int i = 0; i < 7; i++) {
+		Adjust a = adjust_default(ADJ_VIBRANCE);
+		a.vibrance = neg[i].vib;
+		float o[3];
+		apply_255(&a, neg[i].c, 255.0f, 255, o);
+		ok = ok && near3(o, neg[i].want, 0.6f);
+	}
+	check(ok, "negative Vibrance matches Photoshop (7 measured colours)");
+	Adjust e = adjust_default(ADJ_EXPOSURE);
+	e.exposure_offset = 0.1738f;
+	float in[3] = { 76, 76, 76 }, o[3];
+	apply_255(&e, in, 255.0f, 255, o);
+	check(lroundf(o[0]) == 134, "Exposure's offset goes through a 2.2 gamma, like Photoshop (76 -> 134)");
+	Adjust b = adjust_default(ADJ_BLACK_WHITE);
+	float grey50[3] = { 127.5f, 127.5f, 127.5f }, red[3] = { 255, 0, 0 }, yellow[3] = { 255, 255, 0 }, g1[3], g2[3], g3[3];
+	apply_255(&b, grey50, 255.0f, 255, g1);
+	apply_255(&b, red, 255.0f, 255, g2);
+	apply_255(&b, yellow, 255.0f, 255, g3);
+	check(fabsf(g1[0] - 127.5f) < 1e-3f && fabsf(g2[0] - 0.4f * 255) < 1e-3f && fabsf(g3[0] - 0.6f * 255) < 1e-3f,
+		"Black & White: greys keep their value, red 40%, yellow 60% (defaults)");
+}
+
+/* Format 04 carries the new parameters; a default layer of every new kind survives too. */
+static void test_roundtrip_v4(void) {
+	fixture();
+	cmd_run(&g_s, "layer.adjustment.colorBalance");
+	Adjust next = doc_active(g_s.doc)->adjust;
+	next.balance[2][1] = -35; next.balance_preserve = false;
+	layer_adjust_set(&g_s, g_s.doc->active, &next, true);
+	const char *kinds[] = { "layer.adjustment.exposure", "layer.adjustment.vibrance", "layer.adjustment.blackWhite",
+		"layer.adjustment.posterize", "layer.adjustment.threshold" };
+	for (int i = 0; i < 5; i++) check(cmd_run(&g_s, kinds[i]), kinds[i]);
+	Layer *bw = doc_active(g_s.doc) - 2; /* Black & White, under Posterize and Threshold */
+	Adjust bwa = bw->adjust;
+	bwa.bw[3] = 155;
+	layer_adjust_set(&g_s, (int)(bw - g_s.doc->layers), &bwa, true);
+	int n = g_s.doc->nlayers;
+	Adjust want[16];
+	for (int i = 0; i < n && i < 16; i++) want[i] = g_s.doc->layers[i].adjust;
+	const wchar_t *path = L"obj\\test_adjust_v4.pcc";
+	check(session_save_path(&g_s, path) && session_open_path(&g_s, path), "a document with every new kind saves and opens");
+	bool same = g_s.doc->nlayers == n;
+	for (int i = 0; same && i < n; i++) same = adjust_equal(&g_s.doc->layers[i].adjust, &want[i]);
+	check(same, "every parameter survives the round trip (Color Balance, Black & White edited)");
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -245,10 +427,15 @@ int main(void) {
 	printf("test_adjust: adjustment layers\n");
 	test_differential();
 	test_identity();
+	test_drag_commit();
 	test_levels();
 	test_hue_saturation();
 	test_clipping();
 	test_roundtrip();
+	test_threshold_posterize();
+	test_color_balance();
+	test_vibrance_exposure_bw();
+	test_roundtrip_v4();
 	session_close_document(&g_s);
 	printf("test_adjust: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

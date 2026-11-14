@@ -54,10 +54,15 @@ typedef struct App {
 	float opacity_live, fill_live;
 
 	/* dialogs */
-	int dialog;          /* 0 none, 1 new document, 2 adjustment layer properties */
+	int dialog;          /* 0 none, 1 new document */
 	float new_w, new_h;
 	int new_bg;
-	int adj_channel;     /* Levels: 0 composite, 1..3 red, green, blue */
+
+	/* Properties panel (app_props.c) */
+	bool show_props;
+	int props_tab;       /* 0 Properties, 1 Adjustments */
+	int adj_channel;     /* Levels: 0 composite, 1..3 red, green, blue; Color Balance: the tone */
+	int props_scroll;    /* rows scrolled under the header, in pixels */
 
 	/* selection outline cache (doc-sized, 1 = inside) */
 	uint8_t *selmask;
@@ -87,8 +92,9 @@ static inline double app_to_scr_y(const App *a, double dy) { return (dy - a->pan
 void app_render_canvas(App *a);
 void app_draw_overlays(App *a);
 
-/* app_adjust.c: the adjustment layer's properties dialog */
-void app_draw_adjust_dialog(App *a);
+/* app_props.c: the Properties | Adjustments group and the Layers footer's adjustment menu */
+void app_draw_properties_panel(App *a, Rect body);
+void app_adjustment_menu_button(App *a, Rect r);
 
 /* app_hud.c: tracer HUD and trace capture */
 void app_draw_hud(App *a);
