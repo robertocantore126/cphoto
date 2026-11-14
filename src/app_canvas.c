@@ -29,11 +29,13 @@ static void rebuild_selmask(App *a) {
 		const TileSlot *e = &s->slots[i];
 		if (!e->t) continue;
 		Rect r = rect_isect(tile_rect(e->x, e->y), doc_bounds(d));
+		const uint8_t *data = tile_pin(e->t);
 		for (int y = r.y0; y < r.y1; y++) {
-			const uint8_t *src = e->t->data + (size_t)(y & 255) * TILE_SIZE + (r.x0 & 255);
+			const uint8_t *src = data + (size_t)(y & 255) * TILE_SIZE + (r.x0 & 255);
 			uint8_t *dst = a->selmask + (size_t)y * d->w + r.x0;
 			for (int x = r.x0; x < r.x1; x++) *dst++ = *src++ >= 128;
 		}
+		tile_unpin(e->t);
 	}
 }
 

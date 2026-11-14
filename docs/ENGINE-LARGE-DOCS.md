@@ -63,6 +63,27 @@ per i conteggi.
   passa a fissa/rilascia dentro `raster.c`, e chi è fuori legge e scrive per regioni, come già fa
   la maggior parte del codice.
 
+**Stato (2026-11-14): fatto.** `src/spill.c` (celle, registro, orologio, thread `spill`, allocatore
+di estensioni), `src/lz4.c` (blocco LZ4 + CRC-32), `src/plat_file_win32.c` (file delete-on-close,
+pool di 16 handle `ReOpenFile` per le letture, lock SRW, thread). `Tile` non ha più `data[]` in
+coda: `surface_tile_get` / `surface_tile_mut` restituiscono il `Tile`, e i byte si usano tra
+`tile_pin` e `tile_unpin` (o `tile_pin_mut` / `tile_unpin_mut`). Gli header dei tile vengono da
+slab, così un tile resta una sola allocazione (il bench a cricchetto lo controlla).
+- Differenze dal Rust: niente coalescenza delle estensioni libere (una lista per dimensione in
+  unità da 4 KB; tutto si azzera quando il file si svuota); niente thread di interrogazione della
+  cartella (lo spazio libero si chiede in linea ogni 64 MB scritti). Un tile illeggibile fissa un
+  segnaposto di zeri e blocca il salvataggio `.pcc` (`spill_stats.failed`).
+- Avvio dell'app: `E:\cphoto-scratch` se `E:` esiste, altrimenti `%TEMP%`; budget = metà della RAM
+  fisica. `--scratch <dir>` e `--tile-budget-mb <n>` (0 = spento). HUD (F12): residenti, budget,
+  picco, scratch, evizioni, riletture, attese, e la pausa o l'errore in rosso.
+- Gate `tests/test_spill.c` (2,4 s): 2048², 9 livelli, budget 48 MB (il documento ne usa 3×).
+  Composito dopo la costruzione, dopo un tratto su un livello già sfrattato e dopo undo identico
+  byte per byte a quello in RAM; picco residente 61 MB contro il tetto di 60 MB + i tile fissati
+  dai worker; cartella impossibile rifiutata con il motivo. Autocontrollo: il controllo del budget
+  fallisce sulla corsa in RAM, il confronto su un byte cambiato.
+- Il tetto è il budget + 25%, non il budget: il thread di sfondo scende al 90% quando il budget è
+  superato, e chi alloca aiuta solo oltre il 125% (come PhotoCraft).
+
 ### E2 — Tile compatti
 - Un tile uniforme si salva come un solo pixel (le tinte unite e i livelli vuoti ai bordi).
 - I tile freddi si comprimono in RAM prima di andare su disco.
@@ -78,6 +99,26 @@ per i conteggi.
 6. Gruppi con passthrough, che servono al PSB.
 - Gate: `test_work_budget` esteso (tile composti per gesto) e differenziale contro la composizione
   completa da zero.
+
+**Stato (2026-11-14): 1, 2 e 5 fatti.**
+- E3.1/E3.5 in `src/engine_inval.c`: `session_invalidate_layer` marca i tile del livello (tutto il
+  documento solo per le regolazioni e i livelli con pixel di default non trasparente);
+  `session_invalidate_diff` sostituisce `doc_diff` per undo, redo e salti nella cronologia: i
+  livelli si accoppiano per id, quindi aggiungere, cancellare o spostare un livello marca solo i
+  suoi tile e quelli dei livelli con cui ha scambiato posto. Visibilità, opacità, riempimento,
+  fusione e ordine passano da qui. Gli altri comandi invalidano ancora per rettangolo (prossimo
+  passo: `layer_extent` è sparito, ma `mask_invalidate` e i comandi di `ops` no).
+  Corretto di passaggio: mostrare o nascondere un livello di regolazione non invalidava nulla (i
+  suoi `pixels` sono vuoti).
+- E3.2 in `compose.c` (`first_layer`): per ogni tile si parte dal livello più alto pixel, visibile,
+  non agganciato, senza maschera attiva, Normale (o passthrough) con opacità × riempimento = 1 e
+  alfa 1 su tutto il tile. Il compositore copia già quei pixel così come sono, quindi i byte non
+  cambiano. Contatore `C_LAYERS_COVERED`.
+- Gate `tests/test_compose_diff.c`: 98 passi (comandi, pannello livelli, undo/redo di ognuno, le
+  condizioni del salto cambiate sul livello coprente) confrontati byte per byte con un composito
+  ricostruito da zero senza salto; l'undo di un tocco nell'angolo ricompone 2 tile, non 48.
+  Verificato che fallisce con ciascuno di 7 bug iniettati (livello cancellato non marcato, ordine
+  ignorato, regolazioni limitate ai loro tile, e ogni condizione del salto tolta).
 
 ### E4 — Lettore PSD/PSB (porting di `crates/psd`, `lazy.rs` per primo)
 - Struttura in memoria; i canali letti in streaming dal file, decodificati (RLE/ZIP) e scritti

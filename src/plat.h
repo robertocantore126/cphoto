@@ -21,6 +21,37 @@ long plat_xchg(volatile long *v, long x);
 int64_t plat_add64(volatile int64_t *v, int64_t x); /* returns the new value */
 void plat_max64(volatile int64_t *v, int64_t x);
 void plat_barrier(void);
+long plat_cas(volatile long *v, long x, long cmp); /* returns the value seen; stored x if it was cmp */
+
+/* Slim reader/writer lock; zero-initialised is unlocked (an SRWLOCK). Not recursive: a thread
+ * must not take the same lock twice. Exclusive mode doubles as a mutex. */
+typedef struct { void *p; } PlatRw;
+void plat_rw_shared(PlatRw *l);
+void plat_rw_shared_done(PlatRw *l);
+void plat_rw_exclusive(PlatRw *l);
+bool plat_rw_try_exclusive(PlatRw *l);
+void plat_rw_exclusive_done(PlatRw *l);
+
+/* A background thread (runs until the process ends) and an auto-reset event to wake it. */
+bool plat_thread_start(void (*fn)(void *), void *ctx, const char *name);
+void *plat_event_create(void);
+void plat_event_set(void *ev);
+void plat_event_wait(void *ev, uint32_t ms);
+void plat_sleep(uint32_t ms);
+
+/* Scratch file (plat_file_win32.c): created in dir, deleted when closed or when the process ends.
+ * All I/O is positioned. Reads go through a pool of handles to the same file (one Windows handle
+ * serialises reads, docs/RULES.md 5.8); writes go through the main handle. Errors set msg. */
+typedef struct PlatFile PlatFile;
+PlatFile *plat_scratch_create(const wchar_t *dir, char *msg, size_t cap);
+void plat_file_close(PlatFile *f);
+bool plat_file_write_at(PlatFile *f, uint64_t off, const void *p, size_t n, char *msg, size_t cap);
+bool plat_file_read_at(PlatFile *f, uint64_t off, void *p, size_t n, char *msg, size_t cap);
+bool plat_file_truncate(PlatFile *f, uint64_t size);
+/* Free bytes on the volume holding dir, or UINT64_MAX if it cannot be measured. */
+uint64_t plat_disk_free(const wchar_t *dir);
+bool plat_dir_exists(const wchar_t *dir);
+uint64_t plat_physical_memory(void);
 
 /* process */
 typedef struct {

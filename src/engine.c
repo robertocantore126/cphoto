@@ -115,45 +115,6 @@ bool session_save_path(Session *s, const wchar_t *path) {
 	return true;
 }
 
-/* Tiles that are not the same object in the two surfaces: shared tiles are equal by construction. */
-static Rect diff_tiles(const Surface *x, const Surface *y, Rect r) {
-	for (int k = 0; k < x->cap; k++)
-		if (x->slots[k].t && !surface_tile_shared(x, y, x->slots[k].x, x->slots[k].y)) r = rect_union(r, tile_rect(x->slots[k].x, x->slots[k].y));
-	for (int k = 0; k < y->cap; k++)
-		if (y->slots[k].t && !surface_tile_shared(x, y, y->slots[k].x, y->slots[k].y)) r = rect_union(r, tile_rect(y->slots[k].x, y->slots[k].y));
-	return r;
-}
-
-/* Rect where two snapshots differ, from tile identity (shared tiles are equal by construction). */
-static Rect doc_diff(const Document *a, const Document *b) {
-	Rect r = { 0, 0, 0, 0 };
-	bool same_shape = a->nlayers == b->nlayers;
-	for (int i = 0; same_shape && i < a->nlayers; i++) {
-		const Layer *x = &a->layers[i], *y = &b->layers[i];
-		if (x->id != y->id || x->visible != y->visible || x->blend != y->blend || x->opacity != y->opacity ||
-			x->fill_opacity != y->fill_opacity || x->clipped != y->clipped || x->ox != y->ox || x->oy != y->oy ||
-			x->kind != y->kind || !adjust_equal(&x->adjust, &y->adjust) ||
-			x->has_mask != y->has_mask || x->mask_enabled != y->mask_enabled)
-			same_shape = false; /* every field the composite reads (RULES 5.5) */
-	}
-	if (!same_shape) {
-		for (int i = 0; i < a->nlayers; i++) {
-			r = rect_union(r, surface_tile_bounds(&a->layers[i].pixels));
-			if (a->layers[i].has_mask) r = rect_union(r, surface_tile_bounds(&a->layers[i].mask));
-		}
-		for (int i = 0; i < b->nlayers; i++) {
-			r = rect_union(r, surface_tile_bounds(&b->layers[i].pixels));
-			if (b->layers[i].has_mask) r = rect_union(r, surface_tile_bounds(&b->layers[i].mask));
-		}
-		return r;
-	}
-	for (int i = 0; i < a->nlayers; i++) {
-		r = diff_tiles(&a->layers[i].pixels, &b->layers[i].pixels, r);
-		r = diff_tiles(&a->layers[i].mask, &b->layers[i].mask, r);
-	}
-	return r;
-}
-
 static void history_push_impl(Session *s, const char *label) {
 	if (!s->doc) return;
 	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free(s->hist[i].doc);
@@ -184,11 +145,10 @@ static void restore(Session *s, int pos) {
 	/* name and path belong to the file, not to the history state */
 	memcpy(d->name, cur->name, sizeof d->name);
 	memcpy(d->path, cur->path, sizeof d->path);
-	Rect r = doc_diff(cur, d);
 	s->doc = d;
+	session_invalidate_diff(s, cur, d);
 	doc_free(cur);
 	s->hist_pos = pos;
-	session_invalidate(s, r);
 	s->sel_changed = true;
 	s->modified = true;
 	PC_ZONE_END();
@@ -633,12 +593,11 @@ void default_colors(Session *s) {
 
 /* ---------------- layer panel operations ---------------- */
 
-static Rect layer_extent(const Layer *l) { return surface_tile_bounds(&l->pixels); }
 
 void layer_set_visible(Session *s, int i, bool v) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i].visible == v) return;
 	s->doc->layers[i].visible = v;
-	session_invalidate(s, layer_extent(&s->doc->layers[i]));
+	session_invalidate_layer(s, &s->doc->layers[i]);
 	history_push(s, v ? "Show Layer" : "Hide Layer");
 }
 
@@ -647,7 +606,7 @@ void layer_set_opacity(Session *s, int i, float o, bool commit) {
 	o = fclamp(o, 0, 1);
 	if (s->doc->layers[i].opacity != o) {
 		s->doc->layers[i].opacity = o;
-		session_invalidate(s, layer_extent(&s->doc->layers[i]));
+		session_invalidate_layer(s, &s->doc->layers[i]);
 	}
 	if (commit) history_push(s, "Layer Opacity");
 }
@@ -657,7 +616,7 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 	o = fclamp(o, 0, 1);
 	if (s->doc->layers[i].fill_opacity != o) {
 		s->doc->layers[i].fill_opacity = o;
-		session_invalidate(s, layer_extent(&s->doc->layers[i]));
+		session_invalidate_layer(s, &s->doc->layers[i]);
 	}
 	if (commit) history_push(s, "Fill Opacity");
 }
@@ -665,7 +624,7 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 void layer_set_blend(Session *s, int i, BlendMode m) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i].blend == m) return;
 	s->doc->layers[i].blend = m;
-	session_invalidate(s, layer_extent(&s->doc->layers[i]));
+	session_invalidate_layer(s, &s->doc->layers[i]);
 	history_push(s, "Blending Change");
 }
 
@@ -686,11 +645,9 @@ void layer_reorder(Session *s, int from, int to) {
 	if (!d || from == to || from < 0 || from >= d->nlayers) return;
 	to = iclamp(to, 0, d->nlayers - 1);
 	if (d->layers[from].is_background || d->layers[to].is_background) return;
-	Rect r = rect_union(layer_extent(&d->layers[from]), layer_extent(&d->layers[to]));
-	for (int i = imin(from, to); i <= imax(from, to); i++) r = rect_union(r, layer_extent(&d->layers[i]));
+	for (int i = imin(from, to); i <= imax(from, to); i++) session_invalidate_layer(s, &d->layers[i]);
 	doc_move_layer(d, from, to);
 	d->active = to;
-	session_invalidate(s, r);
 	history_push(s, "Layer Order");
 }
 

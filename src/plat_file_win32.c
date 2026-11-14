@@ -1,0 +1,152 @@
+/* Win32 implementation of plat.h's locks, background threads and scratch file. */
+#define PC_MEM_TAG MEM_MISC
+#include "plat.h"
+#include "base.h"
+#include "trace/trace.h"
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <stdio.h>
+
+_Static_assert(sizeof(PlatRw) == sizeof(SRWLOCK), "PlatRw must hold an SRWLOCK");
+
+long plat_cas(volatile long *v, long x, long cmp) { return InterlockedCompareExchange(v, x, cmp); }
+
+void plat_rw_shared(PlatRw *l) { AcquireSRWLockShared((PSRWLOCK)l); }
+void plat_rw_shared_done(PlatRw *l) { ReleaseSRWLockShared((PSRWLOCK)l); }
+void plat_rw_exclusive(PlatRw *l) { AcquireSRWLockExclusive((PSRWLOCK)l); }
+bool plat_rw_try_exclusive(PlatRw *l) { return TryAcquireSRWLockExclusive((PSRWLOCK)l) != 0; }
+void plat_rw_exclusive_done(PlatRw *l) { ReleaseSRWLockExclusive((PSRWLOCK)l); }
+
+typedef struct { void (*fn)(void *); void *ctx; char name[32]; } ThreadStart;
+
+static DWORD WINAPI thread_main(LPVOID arg) {
+	ThreadStart ts = *(ThreadStart *)arg;
+	xfree(arg);
+	trace_thread_name(ts.name);
+	ts.fn(ts.ctx);
+	return 0;
+}
+
+bool plat_thread_start(void (*fn)(void *), void *ctx, const char *name) {
+	ThreadStart *ts = xmalloc(sizeof *ts);
+	ts->fn = fn;
+	ts->ctx = ctx;
+	snprintf(ts->name, sizeof ts->name, "%s", name);
+	HANDLE h = CreateThread(NULL, 0, thread_main, ts, 0, NULL);
+	if (!h) { xfree(ts); return false; }
+	CloseHandle(h);
+	return true;
+}
+
+void *plat_event_create(void) { return CreateEventA(NULL, FALSE, FALSE, NULL); }
+void plat_event_set(void *ev) { SetEvent((HANDLE)ev); }
+void plat_event_wait(void *ev, uint32_t ms) { WaitForSingleObject((HANDLE)ev, ms); }
+void plat_sleep(uint32_t ms) { Sleep(ms); }
+
+uint64_t plat_disk_free(const wchar_t *dir) {
+	ULARGE_INTEGER avail;
+	if (!GetDiskFreeSpaceExW(dir, &avail, NULL, NULL)) return UINT64_MAX;
+	return avail.QuadPart;
+}
+
+bool plat_dir_exists(const wchar_t *dir) {
+	DWORD a = GetFileAttributesW(dir);
+	return a != INVALID_FILE_ATTRIBUTES && (a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+uint64_t plat_physical_memory(void) {
+	MEMORYSTATUSEX ms = { sizeof ms };
+	return GlobalMemoryStatusEx(&ms) ? ms.ullTotalPhys : 0;
+}
+
+/* ---- scratch file ---- */
+
+#define READERS 16
+
+struct PlatFile {
+	HANDLE main;
+	HANDLE readers[READERS];  /* ReOpenFile handles, opened on first use */
+	volatile long busy[READERS];
+	PlatRw open_lock;
+};
+
+static void last_error(char *msg, size_t cap, const char *what) {
+	if (cap) snprintf(msg, cap, "%s (Win32 error %lu)", what, (unsigned long)GetLastError());
+}
+
+PlatFile *plat_scratch_create(const wchar_t *dir, char *msg, size_t cap) {
+	wchar_t path[MAX_PATH + 64];
+	_snwprintf(path, MAX_PATH + 63, L"%s\\cphoto-scratch-%lu-%llu.tmp", dir, (unsigned long)GetCurrentProcessId(), (unsigned long long)plat_ticks());
+	path[MAX_PATH + 63] = 0;
+	/* Delete-on-close: the space comes back when the process ends, even on a crash. */
+	HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+		CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
+	if (h == INVALID_HANDLE_VALUE) { last_error(msg, cap, "could not create the scratch file"); return NULL; }
+	PlatFile *f = xcalloc(1, sizeof *f);
+	f->main = h;
+	return f;
+}
+
+void plat_file_close(PlatFile *f) {
+	if (!f) return;
+	for (int i = 0; i < READERS; i++) if (f->readers[i]) CloseHandle(f->readers[i]);
+	CloseHandle(f->main);
+	xfree(f);
+}
+
+static bool io_at(HANDLE h, uint64_t off, void *p, size_t n, bool write) {
+	uint8_t *b = p;
+	while (n) {
+		DWORD chunk = n > (1u << 30) ? (1u << 30) : (DWORD)n, done = 0;
+		OVERLAPPED ov = { 0 };
+		ov.Offset = (DWORD)off;
+		ov.OffsetHigh = (DWORD)(off >> 32);
+		BOOL ok = write ? WriteFile(h, b, chunk, &done, &ov) : ReadFile(h, b, chunk, &done, &ov);
+		if (!ok || done == 0) return false;
+		b += done;
+		off += done;
+		n -= done;
+	}
+	return true;
+}
+
+bool plat_file_write_at(PlatFile *f, uint64_t off, const void *p, size_t n, char *msg, size_t cap) {
+	if (io_at(f->main, off, (void *)p, n, true)) return true;
+	last_error(msg, cap, "scratch write failed");
+	return false;
+}
+
+/* Take a free reader handle (opening it on first use); falls back to waiting on one. */
+static int take_reader(PlatFile *f) {
+	int start = (int)(plat_thread_id() % READERS);
+	for (int k = 0; k < READERS; k++) {
+		int i = (start + k) % READERS;
+		if (plat_cas(&f->busy[i], 1, 0) != 0) continue;
+		if (!f->readers[i]) {
+			HANDLE h = ReOpenFile(f->main, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, 0);
+			if (h == INVALID_HANDLE_VALUE) { plat_xchg(&f->busy[i], 0); return -1; }
+			f->readers[i] = h;
+		}
+		return i;
+	}
+	return -1;
+}
+
+bool plat_file_read_at(PlatFile *f, uint64_t off, void *p, size_t n, char *msg, size_t cap) {
+	int i = take_reader(f);
+	bool ok;
+	if (i < 0) {
+		ok = io_at(f->main, off, p, n, false); /* every reader busy: the main handle still works */
+	} else {
+		ok = io_at(f->readers[i], off, p, n, false);
+		plat_xchg(&f->busy[i], 0);
+	}
+	if (!ok) last_error(msg, cap, "scratch read failed");
+	return ok;
+}
+
+bool plat_file_truncate(PlatFile *f, uint64_t size) {
+	FILE_END_OF_FILE_INFO eof;
+	eof.EndOfFile.QuadPart = (LONGLONG)size;
+	return SetFileInformationByHandle(f->main, FileEndOfFileInfo, &eof, sizeof eof) != 0;
+}

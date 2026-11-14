@@ -24,8 +24,31 @@ static bool layer_touches(const Layer *l, Rect r) {
 	if (l->pixels.def[pf_channels(l->pixels.fmt) - 1] > 0) return true; /* non-transparent default */
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++)
-			if (surface_tile(&l->pixels, tx, ty)) return true;
+			if (surface_has_tile(&l->pixels, tx, ty)) return true;
 	return false;
+}
+
+static bool g_cover_skip = true;
+void compose_set_cover_skip(bool on) { g_cover_skip = on; }
+
+/* The lowest layer that matters in r: the topmost one that replaces everything below it there (a
+ * pixel layer, visible, unclipped, unmasked, Normal at full opacity and fill, opaque over all of r).
+ * Its pixels are copied as they are (compose's fast path), so starting there gives the same bytes.
+ * Clipped layers above it clip to it or to a layer above it, never to one below. */
+static int first_layer(const Document *d, Rect r) {
+	if (!g_cover_skip) return 0;
+	for (int li = d->nlayers - 1; li > 0; li--) {
+		const Layer *l = &d->layers[li];
+		if (l->kind == LAYER_ADJUSTMENT || !l->visible || l->clipped || (l->has_mask && l->mask_enabled)) continue;
+		if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) continue;
+		if (l->opacity * l->fill_opacity < 1.0f) continue;
+		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
+		if (surface_region_opaque(&l->pixels, lr)) {
+			PC_COUNT(C_LAYERS_COVERED, li);
+			return li;
+		}
+	}
+	return 0;
 }
 
 void compose_region(const Document *d, Rect r, float *out) {
@@ -39,7 +62,7 @@ void compose_region(const Document *d, Rect r, float *out) {
 	bool base_visible = false, base_loaded = false;
 	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
 
-	for (int li = 0; li < d->nlayers; li++) {
+	for (int li = first_layer(d, r); li < d->nlayers; li++) {
 		const Layer *l = &d->layers[li];
 		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy); /* r in the layer's pixels */
 		if (!l->clipped) {

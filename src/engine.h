@@ -96,6 +96,9 @@ bool history_redo(Session *s);
 void history_jump(Session *s, int pos);
 
 void session_invalidate(Session *s, Rect r);
+/* engine_inval.c: invalidation by set of tiles */
+void session_invalidate_layer(Session *s, const Layer *l);   /* every composite tile the layer can affect */
+void session_invalidate_diff(Session *s, const Document *a, const Document *b); /* where two snapshots differ */
 void session_set_tool(Session *s, Tool t);
 BrushSettings *session_brush(Session *s);   /* settings of the current painting tool, or NULL */
 

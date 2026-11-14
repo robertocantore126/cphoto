@@ -93,6 +93,9 @@ static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 }
 
 static bool save_native(const Document *d, const wchar_t *path) {
+	SpillStats ss;
+	spill_stats(&ss);
+	if (ss.failed) return false; /* a tile could not be read back from the scratch disk: never save zeros */
 	FILE *f = _wfopen(path, L"wb");
 	if (!f) return false;
 	bool ok = wr(f, PCC_MAGIC, 8);
@@ -109,7 +112,8 @@ static bool save_native(const Document *d, const wchar_t *path) {
 			const TileSlot *e = &l->pixels.slots[s];
 			if (!e->t) continue;
 			int32_t xy[2] = { e->x, e->y };
-			ok = wr(f, xy, 8) && wr(f, e->t->data, tb);
+			ok = wr(f, xy, 8) && wr(f, tile_pin(e->t), tb);
+			tile_unpin(e->t);
 		}
 		/* the layer mask, after the pixels so a 02 file keeps its layout */
 		uint8_t mask_flags[2] = { l->has_mask, l->mask_enabled };
@@ -120,7 +124,8 @@ static bool save_native(const Document *d, const wchar_t *path) {
 			const TileSlot *e = &l->mask.slots[s];
 			if (!e->t) continue;
 			int32_t xy[2] = { e->x, e->y };
-			ok = wr(f, xy, 8) && wr(f, e->t->data, mb);
+			ok = wr(f, xy, 8) && wr(f, tile_pin(e->t), mb);
+			tile_unpin(e->t);
 		}
 	}
 	if (fclose(f) != 0) ok = false;
@@ -164,7 +169,11 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		for (int t = 0; ok && t < count; t++) {
 			int32_t xy[2];
 			ok = rd(f, xy, 8);
-			if (ok) ok = rd(f, surface_tile_mut(&l.pixels, xy[0], xy[1]), tb);
+			if (ok) {
+				Tile *tt = surface_tile_mut(&l.pixels, xy[0], xy[1]);
+				ok = rd(f, tile_pin_mut(tt), tb);
+				tile_unpin_mut(tt);
+			}
 		}
 		if (ok && ver >= 3) {
 			uint8_t mask_flags[2];
@@ -176,7 +185,11 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 			for (int t = 0; ok && t < mcount; t++) {
 				int32_t xy[2];
 				ok = rd(f, xy, 8);
-				if (ok) ok = rd(f, surface_tile_mut(&l.mask, xy[0], xy[1]), mb);
+				if (ok) {
+					Tile *tt = surface_tile_mut(&l.mask, xy[0], xy[1]);
+					ok = rd(f, tile_pin_mut(tt), mb);
+					tile_unpin_mut(tt);
+				}
 			}
 		}
 		doc_insert_layer(d, d->nlayers, &l);
@@ -210,7 +223,8 @@ static Document *open_flat(const wchar_t *path, char *err, size_t errcap) {
 	/* write straight into the U8 RGBA tiles */
 	for (int ty = 0; ty < (h + TILE_SIZE - 1) / TILE_SIZE; ty++) {
 		for (int tx = 0; tx < (w + TILE_SIZE - 1) / TILE_SIZE; tx++) {
-			uint8_t *t = surface_tile_mut(&l->pixels, tx, ty);
+			Tile *tt = surface_tile_mut(&l->pixels, tx, ty);
+			uint8_t *t = tile_pin_mut(tt);
 			Rect r = rect_isect(tile_rect(tx, ty), rect_make(0, 0, w, h));
 			for (int y = r.y0; y < r.y1; y++) {
 				const uint8_t *s = rgba + ((size_t)y * w + r.x0) * 4;
@@ -218,6 +232,7 @@ static Document *open_flat(const wchar_t *path, char *err, size_t errcap) {
 				memcpy(o, s, (size_t)rect_w(r) * 4);
 				for (int x = r.x0; x < r.x1; x++, s += 4) if (s[3] != 255) opaque = false;
 			}
+			tile_unpin_mut(tt);
 		}
 	}
 	xfree(rgba);

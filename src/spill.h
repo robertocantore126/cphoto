@@ -1,0 +1,70 @@
+/* Scratch disk: tile pixels beyond a memory budget move to a file and come back on access
+ * (port of photocraft-raster spill.rs and scratch_file.rs).
+ *
+ * Every Tile keeps its bytes in a cell: resident (data != NULL) or on disk (data == NULL, with its
+ * extent in the scratch file, LZ4 + CRC-32). Whoever uses the bytes pins the tile: tile_pin for
+ * reading (shared, many readers), tile_pin_mut for writing (exclusive). A pinned tile is never
+ * evicted; a spilled tile is read back by whoever pins it first.
+ *
+ * - Accounting. spill_stats counts the bytes of every live resident tile, spilling on or off.
+ * - Eviction is the clock ("second chance") algorithm over a registry of every live tile: a tile
+ *   touched since the hand last passed keeps its place once. A background thread evicts down to
+ *   90% of the budget once it is exceeded; a thread that pushes memory past 125% helps.
+ * - Clean tiles are free to drop. A tile written to disk and not changed since keeps its extent,
+ *   so evicting it again only frees memory; pinning it for writing frees the extent.
+ * - History first. A tile a write replaced (copy-on-write) is left only to the undo history: it
+ *   loses its reference bit, so the hand takes it on its first pass.
+ * - Off by default. Until spill_configure sets a directory and a budget nothing is evicted.
+ *
+ * Failures never crash and are never silent (docs/RULES.md 5.1): a write or create that fails, or
+ * a volume running low, keeps the tile in memory and pauses spilling (spill_stats.last_error),
+ * retried with backoff. A read that fails keeps the extent, marks the tile failed and pins a
+ * zeroed placeholder; spill_stats.failed counts such tiles and saving refuses while it is not 0. */
+#ifndef PC_SPILL_H
+#define PC_SPILL_H
+
+#include "base.h"
+#include "plat.h"
+
+typedef struct Tile {
+	volatile long refs;
+	volatile long referenced;  /* clock bit: touched since the hand passed */
+	PlatRw lock;               /* shared = pinned for reading; exclusive = writing, loading, evicting */
+	uint8_t *volatile data;    /* NULL while spilled */
+	uint32_t len;
+	int32_t reg;               /* index in the clock registry */
+	uint64_t ext_off;          /* disk copy matching data; ext_alloc == 0: none */
+	uint32_t ext_len, ext_alloc, ext_crc;
+	volatile long failed;      /* the disk copy could not be read back */
+} Tile;
+
+Tile *tile_new(size_t len);   /* resident, contents undefined */
+void tile_retain(Tile *t);
+void tile_release(Tile *t);
+const uint8_t *tile_pin(Tile *t);  /* until tile_unpin; never NULL */
+void tile_unpin(Tile *t);
+uint8_t *tile_pin_mut(Tile *t);    /* the caller must hold the only reference; until tile_unpin_mut */
+void tile_unpin_mut(Tile *t);
+void tile_mark_cold(Tile *t);      /* only the history holds it now */
+
+typedef struct {
+	int64_t resident, peak_resident; /* bytes of tile data in memory */
+	int64_t live;                    /* tiles alive */
+	int64_t budget;                  /* configured budget; 0 = off */
+	bool active, paused;
+	int64_t evictions, reloads, written_bytes, read_bytes, waits;
+	int64_t scratch_used;            /* bytes of the scratch file in use */
+	int64_t failed;                  /* tiles whose disk copy could not be read */
+	char last_error[256];
+} SpillStats;
+
+/* Opens a scratch file in dir and keeps resident tile bytes near budget. Returns false (with the
+ * reason in spill_stats.last_error) if the file cannot be created; nothing spills then. */
+bool spill_configure(const wchar_t *dir, int64_t budget);
+void spill_set_budget(int64_t budget);  /* 0 turns eviction off; spilled tiles still come back */
+void spill_stats(SpillStats *out);
+void spill_reset_peak(void);
+/* Evict down to target bytes now, on this thread (tests, and before a big allocation). */
+void spill_evict_to(int64_t target);
+
+#endif

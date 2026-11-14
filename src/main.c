@@ -400,12 +400,35 @@ static int run_bench_cli(int argc, wchar_t **argv, int at) {
 	return ok ? 0 : 1;
 }
 
+/* Scratch disk (docs/ENGINE-LARGE-DOCS.md E1): tile bytes beyond the budget go to a file. Defaults
+ * to E:\cphoto-scratch when E: exists (C: is nearly full on this PC), else %TEMP%, with half the
+ * physical memory for tiles. --scratch <dir> and --tile-budget-mb <n> override; 0 turns it off. */
+static void start_scratch(void) {
+	wchar_t dir[MAX_PATH] = L"";
+	int64_t budget = (int64_t)(plat_physical_memory() / 2);
+	int argc = 0;
+	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+	for (int i = 1; argv && i + 1 < argc; i++) {
+		if (wcscmp(argv[i], L"--scratch") == 0) wcsncpy(dir, argv[i + 1], MAX_PATH - 1);
+		if (wcscmp(argv[i], L"--tile-budget-mb") == 0) budget = _wtoi64(argv[i + 1]) << 20;
+	}
+	if (argv) LocalFree(argv);
+	if (budget <= 0) return;
+	if (!dir[0]) {
+		if (plat_dir_exists(L"E:\\")) wcscpy(dir, L"E:\\cphoto-scratch");
+		else if (!GetTempPathW(MAX_PATH, dir)) return;
+	}
+	CreateDirectoryW(dir, NULL); /* may exist; a real failure is reported by spill_configure */
+	spill_configure(dir, budget); /* on failure the reason shows in the HUD and tiles stay in memory */
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	(void)prev; (void)cmd;
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 	trace_init();
 	par_init();
 	io_init();
+	start_scratch();
 
 	/* the bench runs before any window exists: no UI, no assets, no interaction */
 	int argc = 0;

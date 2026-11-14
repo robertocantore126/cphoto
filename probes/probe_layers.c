@@ -5,9 +5,11 @@
  * allocator holds per category. Stops at max layers or at the private-memory limit, so it never
  * pushes the PC into paging (15.8 GB machine). Then: one undo, a full recompose, a .pcc save to
  * E: and its reopen.
- *   probe_layers.exe [w h max_layers limit_mb out.pcc] */
+ *   probe_layers.exe [w h max_layers limit_mb out.pcc budget_mb]
+ * budget_mb > 0 turns the scratch disk on (E:\cphoto-scratch) with that tile budget. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "spill.h"
 #include "io.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -27,8 +29,13 @@ static void mem_line(const char *what, double ms) {
 	pc_mem_stats(MEM_TILE, &tile);
 	pc_mem_stats(MEM_DOC, &doc);
 	pc_mem_stats(MEM_CACHE, &cache);
-	printf("%-26s %8.1f ms  private %6.0f MB  tiles %6.0f MB  doc %5.1f MB  cache %5.0f MB\n", what, ms,
-		pm.private_bytes / 1048576.0, tile.live / 1048576.0, doc.live / 1048576.0, cache.live / 1048576.0);
+	SpillStats ss;
+	spill_stats(&ss);
+	trace_frame_end(); /* rolls the counters into their totals */
+	printf("%-26s %8.1f ms  private %6.0f MB  tiles %6.0f MB (resident %6.0f, scratch %6.0f)  cache %5.0f MB  covered %lld\n", what, ms,
+		pm.private_bytes / 1048576.0, tile.live / 1048576.0, ss.resident / 1048576.0, ss.scratch_used / 1048576.0,
+		cache.live / 1048576.0, (long long)trace_counter_total(C_LAYERS_COVERED));
+	(void)doc; /* kept for the header line's categories; the document structures stay small */
 	fflush(stdout);
 }
 
@@ -43,8 +50,13 @@ int main(int argc, char **argv) {
 	int max_layers = argc > 3 ? atoi(argv[3]) : 400;
 	uint64_t limit_mb = argc > 4 ? (uint64_t)atoll(argv[4]) : 6000;
 	const char *out = argc > 5 ? argv[5] : "E:\\cphoto-stress\\probe_layers.pcc";
+	int64_t budget_mb = argc > 6 ? atoll(argv[6]) : 0;
 	par_init();
 	io_init();
+	if (budget_mb > 0) {
+		CreateDirectoryW(L"E:\\cphoto-scratch", NULL); /* may exist; spill_configure reports a real failure */
+		if (!spill_configure(L"E:\\cphoto-scratch", budget_mb << 20)) { SpillStats ss; spill_stats(&ss); printf("scratch: %s\n", ss.last_error); }
+	}
 	trace_init();
 	trace_set_enabled(true);
 	session_init(&g_s, (Services){ 0 });

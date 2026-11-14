@@ -1,0 +1,107 @@
+/* Invalidation by set of tiles (docs/ENGINE-LARGE-DOCS.md E3.1, E3.5): the composite tiles a
+ * change can affect are marked one by one, never as the rectangle that contains them all. Two
+ * strokes in opposite corners dirty their own tiles, not the whole document between them. */
+#define PC_MEM_TAG MEM_DOC
+#include "engine.h"
+#include "trace/trace.h"
+
+static void mark(Session *s, Rect r) {
+	r = rect_isect(r, doc_bounds(s->doc));
+	if (rect_is_empty(r)) return;
+	cache_invalidate(&s->cache, r);
+	s->damage = rect_union(s->damage, r);
+}
+
+/* One stored tile of a layer surface, shown at the layer's offset: 1 to 4 composite tiles. */
+static void mark_tile(Session *s, const Layer *l, int tx, int ty) {
+	Rect r = tile_rect(tx, ty);
+	mark(s, rect_make(r.x0 + l->ox, r.y0 + l->oy, r.x1 + l->ox, r.y1 + l->oy));
+}
+
+static void mark_surface(Session *s, const Layer *l, const Surface *sf) {
+	for (int k = 0; k < sf->cap; k++) if (sf->slots[k].t) mark_tile(s, l, sf->slots[k].x, sf->slots[k].y);
+}
+
+/* A layer whose effect is not bounded by its tiles: an adjustment edits everything below it, and a
+ * pixel layer with a non-transparent default pixel covers the whole plane. */
+static bool unbounded(const Layer *l) {
+	return l->kind == LAYER_ADJUSTMENT || l->pixels.def[pf_channels(l->pixels.fmt) - 1] > 0;
+}
+
+void session_invalidate_layer(Session *s, const Layer *l) {
+	if (!s->doc) return;
+	if (unbounded(l)) { mark(s, doc_bounds(s->doc)); return; }
+	mark_surface(s, l, &l->pixels);
+	/* a mask only shows through the layer's pixels: its tiles beyond them change nothing */
+}
+
+/* Tiles that are not the same object in the two surfaces: shared tiles are equal by construction. */
+static void mark_diff(Session *s, const Layer *l, const Surface *x, const Surface *y) {
+	for (int k = 0; k < x->cap; k++)
+		if (x->slots[k].t && !surface_tile_shared(x, y, x->slots[k].x, x->slots[k].y)) mark_tile(s, l, x->slots[k].x, x->slots[k].y);
+	for (int k = 0; k < y->cap; k++)
+		if (y->slots[k].t && !surface_tile_shared(x, y, y->slots[k].x, y->slots[k].y)) mark_tile(s, l, y->slots[k].x, y->slots[k].y);
+}
+
+/* Every field the composite reads (RULES 5.5), apart from the pixels and the mask. */
+static bool same_props(const Layer *x, const Layer *y) {
+	return x->visible == y->visible && x->blend == y->blend && x->opacity == y->opacity &&
+		x->fill_opacity == y->fill_opacity && x->clipped == y->clipped && x->ox == y->ox && x->oy == y->oy &&
+		x->kind == y->kind && adjust_equal(&x->adjust, &y->adjust) && x->has_mask == y->has_mask &&
+		x->mask_enabled == y->mask_enabled && memcmp(x->pixels.def, y->pixels.def, sizeof x->pixels.def) == 0 &&
+		memcmp(x->mask.def, y->mask.def, sizeof x->mask.def) == 0;
+}
+
+/* Id of the layer a clipped layer clips to (the nearest unclipped one below), 0 for none. */
+static uint64_t clip_base(const Document *d, int i) {
+	if (!d->layers[i].clipped) return 0;
+	for (int j = i - 1; j >= 0; j--) if (!d->layers[j].clipped) return d->layers[j].id;
+	return 0;
+}
+
+static int find_id(const Document *d, uint64_t id, int hint) {
+	if (hint >= 0 && hint < d->nlayers && d->layers[hint].id == id) return hint;
+	for (int i = 0; i < d->nlayers; i++) if (d->layers[i].id == id) return i;
+	return -1;
+}
+
+/* Marks the composite tiles where two snapshots of the document can differ (undo, redo, a jump in
+ * the history). Layers are matched by id, so adding, deleting or reordering one layer marks that
+ * layer's tiles (and those of the layers it changed places with), not every layer's. */
+void session_invalidate_diff(Session *s, const Document *a, const Document *b) {
+	PC_ZONE_BEGIN("history.diff", CAT_CPU);
+	/* a index -> rank among common layers: on the stack up to 1024 layers, else a buffer kept
+	 * between calls (history runs on one thread), so an undo allocates nothing */
+	int small[1024];
+	static int *big;
+	static int bigcap;
+	int *rank = small;
+	if (a->nlayers > 1024) {
+		if (bigcap < a->nlayers) {
+			xfree(big);
+			bigcap = a->nlayers + 1024;
+			big = xmalloc(sizeof(int) * (size_t)bigcap);
+		}
+		rank = big;
+	}
+	int common = 0;
+	for (int i = 0; i < a->nlayers; i++) rank[i] = find_id(b, a->layers[i].id, i) >= 0 ? common++ : -1;
+	int seen = 0;
+	for (int j = 0; j < b->nlayers; j++) {
+		const Layer *y = &b->layers[j];
+		int i = find_id(a, y->id, j);
+		if (i < 0) { session_invalidate_layer(s, y); continue; } /* added */
+		const Layer *x = &a->layers[i];
+		bool moved = rank[i] != seen++;
+		if (moved || !same_props(x, y) || clip_base(a, i) != clip_base(b, j)) {
+			session_invalidate_layer(s, x);
+			session_invalidate_layer(s, y);
+			continue;
+		}
+		if (!x->visible) continue; /* hidden in both, and so are the layers clipped to it */
+		mark_diff(s, y, &x->pixels, &y->pixels);
+		if (x->has_mask) mark_diff(s, y, &x->mask, &y->mask);
+	}
+	for (int i = 0; i < a->nlayers; i++) if (rank[i] < 0) session_invalidate_layer(s, &a->layers[i]); /* deleted */
+	PC_ZONE_END();
+}

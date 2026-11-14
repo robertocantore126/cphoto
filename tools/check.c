@@ -36,7 +36,7 @@ static void add(const char *rule, const char *path, const char *name, const char
 
 static int layer_of(const char *module) {
 	static const struct { const char *prefix; int layer; bool exact; } T[] = {
-		{ "base", 0, true }, { "color", 0, true }, { "raster", 0, true }, { "trace", 0, true }, { "alloc", 0, true }, { "adjust", 0, true },
+		{ "base", 0, true }, { "color", 0, true }, { "raster", 0, true }, { "spill", 0, true }, { "lz4", 0, true }, { "trace", 0, true }, { "alloc", 0, true }, { "adjust", 0, true },
 		{ "plat", 0, true }, /* plat.h is the interface the engine may use; plat_*.c implement it in L6 */
 		{ "doc", 1, true },
 		{ "paint", 2, true }, { "ops", 2, true },

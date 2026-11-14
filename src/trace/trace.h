@@ -54,11 +54,15 @@ typedef enum {
 	C_COMMANDS,
 	C_HISTORY_PUSH,
 	C_TILES_COMPOSED,
+	C_LAYERS_COVERED,   /* layer x tile pairs skipped: an opaque Normal layer above hides them */
 	C_PIXELS_COMPOSED,
 	C_MIP_TILES,
 	C_TILE_CREATED,
 	C_TILE_COW_COPY,
 	C_TILE_FREED,
+	C_SPILL_EVICT,      /* tiles moved to the scratch file */
+	C_SPILL_RELOAD,     /* tiles read back from it */
+	C_SPILL_WAIT,       /* pins that found their tile on disk and waited for the read */
 	C_COMP_CACHE_HIT,   /* visible composite tiles that were clean */
 	C_COMP_CACHE_MISS,  /* visible composite tiles that had to be recomposed */
 	C_ADJUST_PIXELS,    /* pixels an adjustment layer evaluated */

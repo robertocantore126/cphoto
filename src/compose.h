@@ -11,6 +11,9 @@ void compose_region(const Document *d, Rect r, float *out);
 /* A per-worker buffer of at least nfloats floats for compose_region's output, reused across calls:
  * valid until the same thread asks for it again. */
 float *compose_scratch(size_t nfloats);
+/* Skipping layers hidden under an opaque Normal layer at 100% (on by default). Off only for the
+ * differential gate that compares both paths. */
+void compose_set_cover_skip(bool on);
 
 #define MIP_MAX 16
 
