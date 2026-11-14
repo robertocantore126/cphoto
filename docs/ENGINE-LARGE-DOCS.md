@@ -204,8 +204,14 @@ motivo nel report.
   Bilanciamento; 3 per Livelli e Tonalità/saturazione; 4 Colora; 5 Selettivo, Vividezza, Filtro
   fotografico.
 - PSB di riferimento: 73 regolazioni, 57 calcolate; restano fuori 14 Mappe sfumatura non
-  Classiche (Percettiva/Smooth) e 2 con più di due stop. Il composito è ancora lontano da quello di
-  Photoshop per gli effetti di livello (98 livelli) e quelle mappe.
+  Classiche (Percettiva/Smooth) e 2 con più di due stop.
+- Composito di `finallynewopera.psb` (3992×4990, `probes/probe_psd.c`), misurato il 2026-11-14:
+  con gli effetti 89 effetti su 98 livelli disegnati come 119 livelli, scarto medio 54,9, massimo
+  255, esatti 4,49%, 78,0% oltre 15 livelli; senza (import degli effetti spento) medio 57,8, esatti
+  4,22%, 78,8% oltre 15. Gli effetti avvicinano di 2,9 livelli di media, poco perché il composito
+  è dominato da ciò che ancora manca: 16 regolazioni tolte, 1 gruppo appiattito, 16 mappe
+  sfumatura, 37 livelli con oggetti avanzati/testo, e i 9 livelli con soli effetti `lrFX`.
+  Composito: 1,4 s (1,2 s senza effetti); apertura 21,5 s e 5,0 GB privati.
 **Effetti di livello (2026-11-14, branch `feat/psd-layer-effects`).** Il blocco `lfx2`/`lmfx` di
 ogni livello (max 1 MiB) si legge con `src/psd_desc.c` (`psd_fx_parse.c` lo mappa sugli effetti:
 ombre, ombre interne, bagliori esterni/interni, satinazione, sovrapposizione colore e sfumatura,
@@ -226,13 +232,16 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
   livelli non sempre si ricompone dopo `setd`). Scarti misurati, fissati come cricchetto: 0 per
   Sovrapposizione colore; 1 Satina; 2 Ombra; 3 Ombra interna; 7 Bagliore esterno e interno (96,0 e
   95,4% esatti); 42 Contorno (99,7%, solo gli angoli: l'unione dello stroke di Photoshop è più
-  tonda della distanza euclidea); 109 Smusso e 160 Rilievo (95,1 e 94,3%), dove le facce non stanno
-  ancora dove le mette lo smusso Smooth di Photoshop.
+  tonda della distanza euclidea); 10 Smusso e 19 Rilievo (96,8 e 94,9%).
 - Le fixture scrivono gli stili con `useGlobalLight` falso: con la luce globale attiva Photoshop
   salva in `lagl` l'angolo del documento e non quello con cui ha disegnato, quindi il file mente
-  sull'ombra. Per gli effetti sui livelli `lagl` è comunque l'unica informazione disponibile.
-- Prossimo in E4: le facce dello smusso Smooth e Rilievo; Mappa sfumatura a N stop con i metodi di
-  interpolazione (`gradient_bake.rs`); gruppi veri con E3.6; ZIP (inflate).
+  sull'ombra e sulla luce dello smusso. Con la luce globale accesa lo smusso e il rilievo venivano
+  illuminati dal lato sbagliato (scarto 109 e 160); la formula della luce, che è quella di
+  `bevel.rs` (`lagl` 120 = luce da sinistra in alto, `(cos, -sin)`), era già giusta, e il secondo
+  errore era il passaggio interno dello smusso che non veniva calcolato per gli stili Emboss.
+- Prossimo in E4: il blocco `lrFX` (i sei effetti di Photoshop 5, 9 livelli del PSB di
+  riferimento); Mappa sfumatura a N stop con i metodi di interpolazione (`gradient_bake.rs`);
+  gruppi veri con E3.6; ZIP (inflate).
 - (Prima:) le regolazioni restanti (dai descrittori, porting da `psd_import.rs` e
   `crates/compose/src/adjust*`), poi gli effetti di livello; gruppi veri con E3.6; ZIP (inflate).
 

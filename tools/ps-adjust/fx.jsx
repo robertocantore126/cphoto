@@ -110,9 +110,13 @@ function bevel(l, style) {
 	d.putBoolean(c('enab'), true);
 	d.putEnumerated(c('bvlT'), c('bvlT'), c('SfBL'));
 	d.putEnumerated(c('bvlS'), c('BESl'), c(style));
-	d.putBoolean(c('uglg'), true); ang(d, 'lagl', 120); ang(d, 'Lald', 30);
+	ang(d, 'lagl', 120); ang(d, 'Lald', 30);
 	pct(d, 'srgR', 150); px(d, 'blur', 10); px(d, 'Sftn', 2);
 	d.putEnumerated(c('bvlD'), c('BESs'), c('In  '));
+	/* Global light off as well: otherwise Photoshop draws with the document's own angle and still
+	 * writes `lagl` 120 into the file, which is how the first bevel fixtures came out lit from the
+	 * wrong side. */
+	d.putBoolean(c('uglg'), false);
 	d.putEnumerated(c('hglM'), c('BlnM'), c('Scrn'));
 	d.putObject(c('hglC'), c('RGBC'), rgb(255, 255, 255)); pct(d, 'hglO', 75);
 	d.putEnumerated(c('sdwM'), c('BlnM'), c('Mltp'));

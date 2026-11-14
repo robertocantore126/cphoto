@@ -66,6 +66,9 @@ int main(int argc, char **argv) {
 		if (!d) { printf("  FAILED: %s\n", err); psd_close(p); continue; }
 		printf("  %d layers (%d pixel, %d adjustments), %d groups; %s\n", rep.layers, rep.pixel_layers, rep.adjustments, rep.groups,
 			rep.notes[0] ? rep.notes : "everything supported");
+		printf("  effects: %d on %d layers, drawn as %d layers, %d left out", rep.fx_applied, rep.fx_layers, rep.fx_layers, rep.fx_skipped);
+		for (int k = 0; k < 3 && rep.fx_why[k][0]; k++) printf(", %d %s", rep.fx_why_n[k], rep.fx_why[k]);
+		printf("\n");
 		CompCache c;
 		cache_init(&c, d->w, d->h);
 		uint64_t t2 = plat_ticks();

@@ -202,10 +202,10 @@ static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float d
 	float light[3], se, gloss[256];
 	int has_gloss = fx_contour_lut(&e->gloss, gloss);
 	float a = e->angle * 3.14159265f / 180.0f, al = e->altitude * 3.14159265f / 180.0f;
-	/* Photoshop's bevel reads `lagl` mirrored across x from where a drop shadow puts the light:
-	 * at 120deg the lit facets face up and to the right and the shadowed ones down and to the left
-	 * (the bevel and emboss fixtures measure exactly that). */
-	light[0] = -cosf(a) * cosf(al);
+	/* `lagl` is where the light sits: at 120deg it comes from up and to the left, on screen
+	 * coordinates (y down), so the vector points at it and the facets facing it are the lit ones.
+	 * The effect fixtures keep `useGlobalLight` off, so this is the angle that rendered. */
+	light[0] = cosf(a) * cosf(al);
 	light[1] = -sinf(a) * cosf(al);
 	light[2] = se = sinf(al);
 	for (int y = 0; y < c->h; y++)
@@ -231,7 +231,10 @@ static void bevel_maps(const Ctx *c, const FxEffect *e, FxMap *hi, FxMap *sh) {
 	if (g.paint != 2) {
 		bevel_shade(c, e, &h, depth, g.paint, hi, sh);
 	} else {
+		/* Emboss styles paint both halves: the inside one over the shape (its alpha), the outside
+		 * one in the band past the edge (a pillow faces the other way). */
 		FxMap ho = fxmap_new(c->w, c->h, 0.0f), so = fxmap_new(c->w, c->h, 0.0f);
+		bevel_shade(c, e, &h, depth, 0, hi, sh);
 		bevel_shade(c, e, &h, g.pillow ? -depth : depth, 1, &ho, &so);
 		for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
 			float s = fclamp(c->shape.v[i], 0.0f, 1.0f);

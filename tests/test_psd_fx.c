@@ -135,8 +135,8 @@ int main(void) {
 		{ L"stroke.psd", 42, 99.7 }, /* the outside stroke's corners: Photoshop's join is rounder */
 		{ L"glow.psd", 7, 96.0 },
 		{ L"innerglow.psd", 7, 95.4 },
-		{ L"bevel.psd", 109, 95.1 }, /* the facets do not sit where Photoshop's smooth bevel puts them */
-		{ L"emboss.psd", 160, 94.3 },
+		{ L"bevel.psd", 10, 96.7 },
+		{ L"emboss.psd", 19, 94.8 },
 	};
 	for (size_t i = 0; i < sizeof FX / sizeof *FX; i++) fixture(dir, FX[i].file, FX[i].maxd, FX[i].exact);
 	if (g_fail) { printf("test_psd_fx: %d failure(s)\n", g_fail); return 1; }
