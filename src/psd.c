@@ -34,10 +34,7 @@ static bool long_key(const char k[4]) {
 	return false;
 }
 
-/* Adjustment keys cphoto reads from their binary record, and the ones it only recognises. */
-static bool adj_supported(const char k[4]) {
-	return key_is(k, "nvrt") || key_is(k, "thrs") || key_is(k, "post") || key_is(k, "levl");
-}
+/* Adjustment keys (the layer is an adjustment layer; psd_adjust.c decides if cphoto has it). */
 static bool adj_key(const char k[4]) {
 	static const char *A[] = { "levl", "curv", "brit", "blnc", "blwh", "hue2", "hue ", "selc", "mixr", "grdm", "phfl",
 		"expA", "vibA", "nvrt", "thrs", "post", "clrL" };
@@ -74,11 +71,17 @@ static void read_block(Rd *r, PsdLayer *l, bool psb, uint64_t end) {
 	else if (key_is(key, "SoLd") || key_is(key, "PlLd") || key_is(key, "SoLE")) l->smart = true;
 	else if (key_is(key, "TySh") || key_is(key, "tySh")) l->text = true;
 	else if (key_is(key, "SoCo") || key_is(key, "GdFl") || key_is(key, "PtFl")) l->fill_layer = true;
+	else if (key_is(key, "CgEd") && len <= sizeof l->cged) {
+		rbytes(r, l->cged, (size_t)len);
+		l->cged_len = (uint32_t)len;
+	}
 	else if (adj_key(key) && !l->adj[0]) {
 		memcpy(l->adj, key, 4);
-		if (adj_supported(key) && len <= sizeof l->adj_data) {
+		if (len <= sizeof l->adj_data) {
 			rbytes(r, l->adj_data, (size_t)len);
 			l->adj_len = (uint32_t)len;
+		} else {
+			l->adj_truncated = true;
 		}
 	}
 	seek(r, next);

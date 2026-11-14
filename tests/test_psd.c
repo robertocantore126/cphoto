@@ -8,6 +8,8 @@
  *
  * Also: a truncated file is refused with a reason, and malformed PackBits rows are rejected.
  * Self-check (LEZIONI V3): hiding one layer must make the comparison fail.
+ * Adjustment layers: one Photoshop-made file per kind (E:\ps-adjust\out, or %CPHOTO_ADJ_FIXTURES%),
+ * each within the difference measured when it was ported.
  * Fixtures are the user's real files in %CPHOTO_PSD_FIXTURES% (default C:\Users\39389\Downloads);
  * a missing one fails the gate, it is never skipped. */
 #define PC_MEM_TAG MEM_MISC
@@ -49,7 +51,8 @@ static Diff compare(Session *s, const uint8_t *ref) {
 	return r;
 }
 
-static void fixture(const wchar_t *dir, const wchar_t *file) {
+/* One real file against Photoshop's composite: within maxd levels, at least min_exact % exact. */
+static void fixture(const wchar_t *dir, const wchar_t *file, int maxd, double min_exact) {
 	wchar_t path[520];
 	swprintf(path, 520, L"%s\\%s", dir, file);
 	char name[260];
@@ -74,12 +77,13 @@ static void fixture(const wchar_t *dir, const wchar_t *file) {
 	if (s.doc) {
 		Diff df = compare(&s, ref);
 		printf("    vs Photoshop: max %d, exact %.3f%%\n", df.maxd, df.exact);
-		check(df.maxd <= 1 && df.exact >= 99.9, "the composite equals Photoshop's within 1 level");
+		snprintf(what, sizeof what, "the composite equals Photoshop's within %d level(s), %.1f%% exact", maxd, min_exact);
+		check(df.maxd <= maxd && df.exact >= min_exact, what);
 		int hide = s.doc->nlayers - 1;
 		while (hide > 0 && !s.doc->layers[hide].visible) hide--;
 		s.doc->layers[hide].visible = false;
 		Diff bad = compare(&s, ref);
-		check(bad.maxd > 1, "self-check: hiding a layer fails the comparison");
+		check(bad.maxd > maxd || bad.exact < min_exact, "self-check: hiding the top layer fails the comparison");
 		session_close_document(&s);
 	}
 	xfree(ref);
@@ -126,8 +130,22 @@ int main(void) {
 	if (env && env[0]) wcsncpy(dir, env, 259);
 	printf("test_psd: the PSD reader against Photoshop's own composite\n");
 	packbits();
-	fixture(dir, L"python.psd");
-	fixture(dir, L"Untitled-122.psd");
+	fixture(dir, L"python.psd", 1, 99.9);
+	fixture(dir, L"Untitled-122.psd", 1, 99.9);
+
+	/* One adjustment layer each over a photo, made by Photoshop (tools/ps-adjust/make.ps1). The
+	 * bounds are the differences measured on 2026-11-14 (a ratchet: lower them when the math gets
+	 * closer, never raise them). */
+	wchar_t adir[260] = L"E:\\ps-adjust\\out";
+	const wchar_t *aenv = _wgetenv(L"CPHOTO_ADJ_FIXTURES");
+	if (aenv && aenv[0]) wcsncpy(adir, aenv, 259);
+	static const struct { const wchar_t *file; int maxd; double exact; } ADJ[] = {
+		{ L"invert.psd", 0, 100 }, { L"posterize.psd", 0, 100 }, { L"threshold.psd", 0, 100 }, { L"mixer.psd", 0, 100 },
+		{ L"exposure.psd", 1, 98.5 }, { L"gradmap.psd", 1, 98.5 }, { L"curves.psd", 1, 91.5 }, { L"blackwhite.psd", 1, 91.5 },
+		{ L"brightness.psd", 1, 85.5 }, { L"balance.psd", 1, 77 }, { L"levels.psd", 3, 91 }, { L"huesat.psd", 3, 63 },
+		{ L"colorize.psd", 4, 48.5 }, { L"selective.psd", 5, 92.5 }, { L"vibrance.psd", 5, 68 }, { L"photofilter.psd", 5, 64 },
+	};
+	for (size_t i = 0; i < sizeof ADJ / sizeof *ADJ; i++) fixture(adir, ADJ[i].file, ADJ[i].maxd, ADJ[i].exact);
 	truncated(dir);
 	if (g_fail) { printf("test_psd: %d failure(s)\n", g_fail); return 1; }
 	printf("test_psd: OK\n");

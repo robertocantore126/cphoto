@@ -192,42 +192,6 @@ static bool load_layer(PsdFile *p, const PsdLayer *pl, Layer *l, LoadBuf *b, Til
 	return ok;
 }
 
-/* ---- adjustment records cphoto computes (Photoshop file format, binary records) ---- */
-
-static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
-
-static bool map_adjust(const PsdLayer *pl, Adjust *a) {
-	const uint8_t *d = pl->adj_data;
-	uint32_t n = pl->adj_len;
-	if (memcmp(pl->adj, "nvrt", 4) == 0) { *a = adjust_default(ADJ_INVERT); return true; }
-	if (memcmp(pl->adj, "thrs", 4) == 0 && n >= 2) {
-		*a = adjust_default(ADJ_THRESHOLD);
-		a->threshold = iclamp(be16(d), 1, 255) / 255.0f;
-		return true;
-	}
-	if (memcmp(pl->adj, "post", 4) == 0 && n >= 2) {
-		*a = adjust_default(ADJ_POSTERIZE);
-		a->posterize = (float)iclamp(be16(d), 2, 255);
-		return true;
-	}
-	if (memcmp(pl->adj, "levl", 4) == 0 && n >= 2 + 4 * 10) {
-		/* version, then records of input floor, input ceiling, output floor, output ceiling, gamma x 100:
-		 * [0] the composite, [1..3] red, green, blue */
-		*a = adjust_default(ADJ_LEVELS);
-		for (int i = 0; i < 4; i++) {
-			const uint8_t *r = d + 2 + i * 10;
-			LevelsChannel *c = &a->levels[i];
-			c->in_black = be16(r) / 255.0f;
-			c->in_white = be16(r + 2) / 255.0f;
-			c->out_black = be16(r + 4) / 255.0f;
-			c->out_white = be16(r + 6) / 255.0f;
-			c->gamma = be16(r + 8) / 100.0f;
-		}
-		return true;
-	}
-	return false;
-}
-
 static BlendMode map_blend(const char k[4]) {
 	static const struct { const char *key; BlendMode m; } T[] = {
 		{ "pass", BLEND_PASS_THROUGH }, { "norm", BLEND_NORMAL }, { "diss", BLEND_DISSOLVE }, { "dark", BLEND_DARKEN },
@@ -276,6 +240,14 @@ static void common(Layer *l, const PsdLayer *pl, bool group_hidden) {
 		surface_init(&l->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), &def);
 		l->has_mask = true;
 		l->mask_enabled = !(pl->mflags & 2);
+	}
+}
+
+static void left_out(PsdReport *rep, const char *why) {
+	rep->unsupported_adjust++;
+	for (int i = 0; i < 6; i++) {
+		if (!rep->why[i][0]) snprintf(rep->why[i], sizeof rep->why[i], "%s", why);
+		if (strcmp(rep->why[i], why) == 0) { rep->why_count[i]++; return; }
 	}
 }
 
@@ -331,7 +303,8 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 		bool pixels = true;
 		if (pl->adj[0]) {
 			rep->adjustments++;
-			if (!map_adjust(pl, &l.adjust)) { rep->unsupported_adjust++; layer_free(&l); continue; }
+			char why[64];
+			if (!psd_map_adjust(pl, &l.adjust, why, sizeof why)) { left_out(rep, why); layer_free(&l); continue; }
 			l.kind = LAYER_ADJUSTMENT;
 			pixels = false;
 		} else {
@@ -352,6 +325,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	interner_free(&in);
 	note(rep, "groups flattened approximately", rep->approx_groups);
 	note(rep, "adjustment layers not computed (left out)", rep->unsupported_adjust);
+	for (int k = 0; k < 6 && rep->why[k][0]; k++) note(rep, rep->why[k], rep->why_count[k]);
 	note(rep, "layers with effects (shown without them)", rep->effects);
 	note(rep, "smart objects, text or fill layers (shown as stored pixels)", rep->smart + rep->text + rep->fill_layers);
 	PC_ZONE_END();

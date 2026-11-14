@@ -9,8 +9,10 @@
  *
  * Supported: 8-bit RGB, raw and RLE (PackBits) channels, layer masks, blend modes, opacity and
  * fill, clipping, visibility, pass-through groups (flattened: exact at 100% opacity), and the
- * adjustment layers cphoto computes from their binary records (Invert, Threshold, Posterize,
- * Levels). Everything else is reported in PsdReport and shown with the pixels the file holds. */
+ * adjustment layers cphoto has (psd_adjust.c: Levels, Curves, Hue/Saturation, Color Balance,
+ * Brightness/Contrast, Exposure, Vibrance, Black & White, Photo Filter, Channel Mixer, Selective
+ * Color, two-stop Gradient Map, Invert, Posterize, Threshold). Everything else is reported in
+ * PsdReport and shown with the pixels the file holds. */
 #ifndef PC_PSD_H
 #define PC_PSD_H
 
@@ -33,8 +35,11 @@ typedef struct {
 	char name[96];
 	int section;              /* lsct: 0 other, 1 open group, 2 closed group, 3 group end */
 	char adj[4];              /* adjustment key, or zeros */
-	uint8_t adj_data[1024];   /* its record, when it is one cphoto reads (short binary records) */
+	uint8_t adj_data[2048];   /* its record */
 	uint32_t adj_len;
+	bool adj_truncated;       /* longer than adj_data: not read */
+	uint8_t cged[512];        /* CgEd: Brightness/Contrast's modern settings */
+	uint32_t cged_len;
 	bool effects, smart, text, fill_layer;
 } PsdLayer;
 
@@ -52,6 +57,8 @@ typedef struct {
 	int layers, groups, adjustments, pixel_layers;
 	int approx_groups;        /* groups that are not pass-through at 100%: flattened, not exact */
 	int unsupported_adjust;   /* adjustment layers left out */
+	char why[6][64];          /* distinct reasons they were left out, with counts */
+	int why_count[6];
 	int effects, smart, text, fill_layers; /* shown as their stored pixels */
 	char notes[512];
 } PsdReport;
@@ -62,6 +69,18 @@ void psd_close(PsdFile *p);
 Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *err, size_t cap);
 /* The composite image stored in the file, straight RGBA8 (w*h*4); false if it cannot be read. */
 bool psd_read_merged(PsdFile *p, uint8_t *rgba, char *err, size_t cap);
+
+/* Photoshop action descriptors (psd_desc.c), read by key at the top level. */
+typedef struct { const uint8_t *p; size_t n; } PsdBytes;
+bool psd_versioned(const uint8_t *p, size_t n, PsdBytes *out); /* skips the 4-byte version */
+bool psd_desc_number(PsdBytes d, const char *key, double *out);  /* long, doub or UntF */
+bool psd_desc_bool(PsdBytes d, const char *key, bool *out);
+bool psd_desc_object(PsdBytes d, const char *key, PsdBytes *out);
+int psd_desc_count(PsdBytes d);
+
+/* An adjustment layer's record as cphoto's Adjust (psd_adjust.c); false with the reason when
+ * cphoto cannot reproduce it exactly. */
+bool psd_map_adjust(const PsdLayer *pl, Adjust *a, char *why, size_t cap);
 
 /* PackBits rows (psd_load.c): decodes into exactly n bytes; false when the row is malformed. */
 bool packbits_row(const uint8_t *src, size_t srclen, uint8_t *out, size_t n);

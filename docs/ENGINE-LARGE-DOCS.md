@@ -189,7 +189,26 @@ e dalla riga di comando.
   di Photoshop con scarto massimo 1 livello (misurato: 0 e 1) e ≥ 99,9% di campioni esatti; un file
   troncato si rifiuta; PackBits malformato si rifiuta; nascondere un livello fa fallire il
   confronto.
-- Prossimo in E4: le regolazioni restanti (dai descrittori, porting da `psd_import.rs` e
+**Regolazioni (2026-11-14, dopo il merge di `feat/adjustments-next`).** `src/psd_adjust.c` (porting
+di `crates/io/src/adjust_map.rs`) mappa Livelli, Curve, Tonalità/Saturazione (con Colora e i sei
+intervalli, estensione di default), Bilanciamento colore, Luminosità/contrasto moderno (dal `CgEd`),
+Esposizione, Vividezza, Bianco e nero, Filtro fotografico (RGB, Lab, grigio, XYZ v3), Miscelatore
+canali, Colore selettivo, Inverti, Posterizza, Soglia, e la Mappa sfumatura quando ha due stop RGB
+agli estremi, Classica, Smoothness 0. `src/psd_desc.c` legge i descrittori di Photoshop quanto
+basta (numeri, booleani, oggetti per chiave). Ciò che cphoto non sa riprodurre si toglie con il
+motivo nel report.
+- Oracolo per regolazione: `tools/ps-adjust/make.ps1` + `adj.jsx` fanno creare a Photoshop (COM)
+  un PSD per tipo, una foto più una regolazione non di default, in `E:\ps-adjust\out`. Scarti
+  misurati e fissati come cricchetto in `test_psd`: 0 livelli per Inverti, Posterizza, Soglia,
+  Miscelatore; 1 per Esposizione, Mappa sfumatura, Curve, Bianco e nero, Luminosità/contrasto,
+  Bilanciamento; 3 per Livelli e Tonalità/saturazione; 4 Colora; 5 Selettivo, Vividezza, Filtro
+  fotografico.
+- PSB di riferimento: 73 regolazioni, 57 calcolate; restano fuori 14 Mappe sfumatura non
+  Classiche (Percettiva/Smooth) e 2 con più di due stop. Il composito è ancora lontano da quello di
+  Photoshop per gli effetti di livello (98 livelli) e quelle mappe.
+- Prossimo in E4: Mappa sfumatura a N stop con i metodi di interpolazione (`gradient_bake.rs`),
+  poi gli effetti di livello; gruppi veri con E3.6; ZIP (inflate).
+- (Prima:) le regolazioni restanti (dai descrittori, porting da `psd_import.rs` e
   `crates/compose/src/adjust*`), poi gli effetti di livello; gruppi veri con E3.6; ZIP (inflate).
 
 ### E5 — Compositore GPU (D3D11, porting di `crates/gpu/src/compose.wgsl` in HLSL)
