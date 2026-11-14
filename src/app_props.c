@@ -45,6 +45,9 @@ static int rows_for(Adjust *a, int sel, Row *r) {
 	case ADJ_BLACK_WHITE:
 		for (int i = 0; i < 6; i++) r[n++] = (Row){ BW[i], &a->bw[i], -200, 300, 1, 0, "%" };
 		break;
+	case ADJ_PHOTO_FILTER:
+		r[n++] = (Row){ "Density", &a->filter_density, 0, 100, 100, 0, "%" };
+		break;
 	case ADJ_POSTERIZE:
 		r[n++] = (Row){ "Levels", &a->posterize, 2, 255, 1, 0, "" };
 		break;
@@ -83,6 +86,7 @@ static const struct { AdjustKind kind; const char *icon, *cmd; } KINDS[] = {
 	{ ADJ_HUE_SATURATION, "droplet", "layer.adjustment.hueSaturation" },
 	{ ADJ_COLOR_BALANCE, "blend", "layer.adjustment.colorBalance" },
 	{ ADJ_BLACK_WHITE, "contrast", "layer.adjustment.blackWhite" },
+	{ ADJ_PHOTO_FILTER, "swatch-book", "layer.adjustment.photoFilter" },
 	{ ADJ_INVERT, "squares-subtract", "layer.adjustment.invert" },
 	{ ADJ_POSTERIZE, "layers", "layer.adjustment.posterize" },
 	{ ADJ_THRESHOLD, "square", "layer.adjustment.threshold" },
@@ -103,6 +107,77 @@ static void levels_order(Adjust *a, int ch) {
 
 static void draw_note(App *a, Rect r, const char *text) {
 	draw_text(&a->ui.fb, r, text, FONT_BODY, a->ui.t.text_dim, ALIGN_CENTER);
+}
+
+/* ---- Photo Filter ---- */
+
+/* PhotoCraft's filter presets (engine adjust_params.rs PHOTO_FILTERS); "Color" keeps the current
+ * colour, as Photoshop's Custom entry does. */
+static const struct { const char *label; float rgb[3]; } FILTERS[] = {
+	{ "Warming Filter (85)", { 236.0f / 255.0f, 138.0f / 255.0f, 0.0f } },
+	{ "Warming Filter (LBA)", { 250.0f / 255.0f, 150.0f / 255.0f, 0.0f } },
+	{ "Warming Filter (81)", { 235.0f / 255.0f, 177.0f / 255.0f, 19.0f / 255.0f } },
+	{ "Cooling Filter (80)", { 0.0f, 109.0f / 255.0f, 1.0f } },
+	{ "Cooling Filter (LBB)", { 0.0f, 93.0f / 255.0f, 1.0f } },
+	{ "Cooling Filter (82)", { 0.0f, 181.0f / 255.0f, 1.0f } },
+	{ "Red", { 234.0f / 255.0f, 26.0f / 255.0f, 26.0f / 255.0f } },
+	{ "Orange", { 243.0f / 255.0f, 132.0f / 255.0f, 23.0f / 255.0f } },
+	{ "Yellow", { 249.0f / 255.0f, 227.0f / 255.0f, 28.0f / 255.0f } },
+	{ "Green", { 25.0f / 255.0f, 201.0f / 255.0f, 25.0f / 255.0f } },
+	{ "Cyan", { 29.0f / 255.0f, 203.0f / 255.0f, 234.0f / 255.0f } },
+	{ "Blue", { 29.0f / 255.0f, 53.0f / 255.0f, 234.0f / 255.0f } },
+	{ "Violet", { 155.0f / 255.0f, 29.0f / 255.0f, 234.0f / 255.0f } },
+	{ "Magenta", { 227.0f / 255.0f, 24.0f / 255.0f, 227.0f / 255.0f } },
+	{ "Sepia", { 172.0f / 255.0f, 122.0f / 255.0f, 51.0f / 255.0f } },
+	{ "Deep Red", { 1.0f, 0.0f, 0.0f } },
+	{ "Deep Blue", { 0.0f, 34.0f / 255.0f, 205.0f / 255.0f } },
+	{ "Deep Emerald", { 0.0f, 140.0f / 255.0f, 0.0f } },
+	{ "Deep Yellow", { 1.0f, 213.0f / 255.0f, 0.0f } },
+	{ "Underwater", { 0.0f, 194.0f / 255.0f, 177.0f / 255.0f } },
+};
+#define NFILTERS ((int)(sizeof FILTERS / sizeof FILTERS[0]))
+
+static const char **filter_labels(void) {
+	static const char *labels[NFILTERS + 1];
+	static bool ready;
+	if (!ready) {
+		for (int i = 0; i < NFILTERS; i++) labels[i] = FILTERS[i].label;
+		labels[NFILTERS] = "Color";
+		ready = true;
+	}
+	return labels;
+}
+
+/* The preset a colour is, or NFILTERS for a colour of its own. */
+static int filter_preset_of(const float c[3]) {
+	for (int i = 0; i < NFILTERS; i++) {
+		const float *p = FILTERS[i].rgb;
+		if (fabsf(c[0] - p[0]) < 0.5f / 255.0f && fabsf(c[1] - p[1]) < 0.5f / 255.0f && fabsf(c[2] - p[2]) < 0.5f / 255.0f) return i;
+	}
+	return NFILTERS;
+}
+
+/* The filter dropdown and the colour swatch, which takes the foreground colour when clicked. */
+static void photo_header(App *a, Rect body, Rect content, int *y, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	int lw = S(u, 46), sel = filter_preset_of(next->filter_color), pick = sel;
+	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), "Filter", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	if (*y >= content.y0 && *y + fh <= content.y1 &&
+		ui_dropdown(u, uid("pp.filter", 0), rect_make(body.x0 + pad + lw, *y, body.x1 - pad, *y + fh), filter_labels(), NFILTERS + 1, &pick, NULL) &&
+		pick != sel && pick < NFILTERS) {
+		memcpy(next->filter_color, FILTERS[pick].rgb, sizeof next->filter_color);
+		*changed = *commit = true;
+	}
+	*y += fh + S(u, 8);
+	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), "Color", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	Rect sw = rect_xywh(body.x0 + pad + lw, *y + S(u, 3), S(u, 44), fh - S(u, 6));
+	fill_rrect(&u->fb, sw, u->t.radius_sm, color_f(next->filter_color));
+	stroke_rrect(&u->fb, sw, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
+	if (*y >= content.y0 && *y + fh <= content.y1 && ui_clicked(u, uid("pp.filtercolor", 0), sw)) {
+		memcpy(next->filter_color, a->s.fg, sizeof next->filter_color);
+		*changed = *commit = true;
+	}
+	*y += fh + S(u, 8);
 }
 
 /* Footer: clip to the layer below on the left; reset, visibility and delete on the right.
@@ -183,7 +258,7 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	static const char *chans[] = { "RGB", "Red", "Green", "Blue" };
 	static const char *tones[] = { "Shadows", "Midtones", "Highlights" };
 	bool levels = next.kind == ADJ_LEVELS, balance = next.kind == ADJ_COLOR_BALANCE;
-	bool curves = next.kind == ADJ_CURVES;
+	bool curves = next.kind == ADJ_CURVES, photo = next.kind == ADJ_PHOTO_FILTER;
 	a->adj_channel = iclamp(a->adj_channel, 0, balance ? 2 : 3);
 	if (levels || balance || curves) {
 		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 70), y + fh), balance ? "Tone" : "Channel", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
@@ -191,8 +266,14 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 		if (INSIDE(y, fh)) ui_dropdown(u, uid("pp.channel", 0), dr, balance ? tones : chans, balance ? 3 : 4, &a->adj_channel, NULL);
 		y += fh + S(u, 12);
 	}
+	if (photo) photo_header(a, body, content, &y, pad, fh, &next, &changed, &commit);
 	if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
 	else parameter_rows(a, body, content, &y, pad, fh, &next, a->adj_channel, &changed, &commit);
+	if (photo) {
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.preserve", 1), cb, "Preserve Luminosity", &next.filter_preserve)) changed = commit = true;
+		y += fh + S(u, 8);
+	}
 	if (balance) {
 		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
 		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.preserve", 0), cb, "Preserve Luminosity", &next.balance_preserve)) changed = commit = true;

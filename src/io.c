@@ -74,9 +74,12 @@ static bool wr_adjust_extra(FILE *f, const Adjust *a) {
 }
 
 /* Format 05 appends the parameters of the adjustments added in November 2026, in this order:
- * Curves (four channels: a count and 16 input/output pairs, master then red, green, blue). */
+ * Curves (four channels: a count and 16 input/output pairs, master then red, green, blue) and
+ * Photo Filter (colour, density, Preserve Luminosity). */
 #define ADJ5_PER_CURVE (1 + ADJ_CURVE_MAX * 2)
-#define ADJ_EXTRA5 (4 * ADJ5_PER_CURVE)
+#define ADJ5_PER_FILTER 5
+#define ADJ5_FILTER_AT (4 * ADJ5_PER_CURVE)
+#define ADJ_EXTRA5 (ADJ5_FILTER_AT + ADJ5_PER_FILTER)
 static void adjust_extra5(const Adjust *a, float *x) {
 	for (int i = 0; i < 4; i++) {
 		float *o = x + i * ADJ5_PER_CURVE;
@@ -86,6 +89,10 @@ static void adjust_extra5(const Adjust *a, float *x) {
 			o[2 + k * 2] = a->curve[i].p[k].output;
 		}
 	}
+	float *f = x + ADJ5_FILTER_AT;
+	memcpy(f, a->filter_color, 3 * sizeof(float));
+	f[3] = a->filter_density;
+	f[4] = a->filter_preserve ? 1.0f : 0.0f;
 }
 
 static void adjust_from_extra5(Adjust *a, const float *x) {
@@ -97,6 +104,10 @@ static void adjust_from_extra5(Adjust *a, const float *x) {
 			a->curve[i].p[k].output = o[2 + k * 2];
 		}
 	}
+	const float *f = x + ADJ5_FILTER_AT;
+	memcpy(a->filter_color, f, 3 * sizeof(float));
+	a->filter_density = f[3];
+	a->filter_preserve = f[4] != 0.0f;
 }
 
 static bool wr_adjust_extra5(FILE *f, const Adjust *a) {

@@ -303,6 +303,34 @@ static void vibrance_px(float c[3], const Adjust *a, int quantum) {
 	}
 }
 
+/* ---------------- luminosity and W3C SetLum/ClipColor (color/blend.rs) ---------------- */
+
+static float lum(const float c[3]) { return 0.3f * c[0] + 0.59f * c[1] + 0.11f * c[2]; }
+
+/* ClipColor: moves c towards its grey until every channel is inside 0..top, keeping the
+ * luminosity. A colour whose luminosity is itself out of range becomes its grey: the plain
+ * formula turned such colours inside out, and for a grey it divided by rounding noise. */
+static void clip_color(float c[3], float top) {
+	float l = lum(c), n = fminf(fminf(c[0], c[1]), c[2]), x = fmaxf(fmaxf(c[0], c[1]), c[2]);
+	if (n < 0.0f) {
+		float d = l - n;
+		for (int i = 0; i < 3; i++) c[i] = (l > 0.0f && d > 0.0f) ? l + (c[i] - l) * l / d : l;
+	}
+	if (x > top) {
+		float d = x - l;
+		for (int i = 0; i < 3; i++) c[i] = (l < top && d > 0.0f) ? l + (c[i] - l) * (top - l) / d : l;
+	}
+}
+
+/* c with its luminosity moved to l, clipped back into gamut towards grey (SetLum). */
+static void set_lum(float c[3], float l) {
+	float d = l - lum(c);
+	c[0] += d;
+	c[1] += d;
+	c[2] += d;
+	clip_color(c, 1.0f);
+}
+
 /* ---------------- Color Balance (color.rs BalanceCurve) ---------------- */
 
 typedef struct { float b, w, e; bool knee; float u0, s0, p, d; } BalanceCurve;
@@ -389,6 +417,43 @@ static bool threshold_white(const float c[3], float level, int quantum) {
 	return sum > 100.0f * t - 50.0f;
 }
 
+/* ---------------- Photo Filter (color.rs photo_filter_matrix) ---------------- */
+
+/* D50 white and the Bradford-adapted sRGB <-> D50 XYZ matrices (color/convert.rs). */
+static const float D50[3] = { 0.96422f, 1.0f, 0.82521f };
+static const float SRGB_TO_XYZ_D50[3][3] = {
+	{ 0.436074f, 0.385064f, 0.143080f },
+	{ 0.222504f, 0.716878f, 0.060618f },
+	{ 0.013932f, 0.097104f, 0.714173f },
+};
+static const float XYZ_D50_TO_SRGB[3][3] = {
+	{ 3.133856f, -1.616867f, -0.490615f },
+	{ -0.978768f, 1.916142f, 0.033454f },
+	{ 0.071945f, -0.228991f, 1.405243f },
+};
+
+static void mat3_mul(const float m[3][3], const float v[3], float out[3]) {
+	for (int r = 0; r < 3; r++) out[r] = m[r][0] * v[0] + m[r][1] * v[1] + m[r][2] * v[2];
+}
+
+/* Photoshop multiplies the pixel's D50 XYZ, relative to white, by the filter colour's, mixed in
+ * by the density: a fixed linear map, so it is folded into one matrix. normalize_y keeps the
+ * luminance Y (32-bit Preserve Luminosity); 8/16-bit documents instead restore the encoded
+ * luminosity afterwards, like the Luminosity blend mode. */
+static void photo_filter_matrix(const float color[3], float density, bool normalize_y, float m[3][3]) {
+	float d = isfinite(density) ? fclamp(density, 0, 1) : 0.0f;
+	float lin[3] = { srgb_decode(fclamp(color[0], 0, 1)), srgb_decode(fclamp(color[1], 0, 1)), srgb_decode(fclamp(color[2], 0, 1)) };
+	float xyz[3], s[3];
+	mat3_mul(SRGB_TO_XYZ_D50, lin, xyz);
+	for (int i = 0; i < 3; i++) s[i] = 1.0f - d + d * xyz[i] / D50[i];
+	float y = s[1];
+	if (normalize_y && y > 1e-6f) for (int i = 0; i < 3; i++) s[i] /= y;
+	for (int r = 0; r < 3; r++)
+		for (int c = 0; c < 3; c++)
+			m[r][c] = XYZ_D50_TO_SRGB[r][0] * s[0] * SRGB_TO_XYZ_D50[0][c] + XYZ_D50_TO_SRGB[r][1] * s[1] * SRGB_TO_XYZ_D50[1][c] +
+				XYZ_D50_TO_SRGB[r][2] * s[2] * SRGB_TO_XYZ_D50[2][c];
+}
+
 /* ---------------- the public table ---------------- */
 
 const char *adjust_name(AdjustKind k) {
@@ -405,6 +470,7 @@ const char *adjust_name(AdjustKind k) {
 	case ADJ_POSTERIZE: return "Posterize";
 	case ADJ_THRESHOLD: return "Threshold";
 	case ADJ_CURVES: return "Curves";
+	case ADJ_PHOTO_FILTER: return "Photo Filter";
 	default: return "";
 	}
 }
@@ -436,6 +502,12 @@ Adjust adjust_default(AdjustKind k) {
 	a.posterize = 4;
 	a.threshold = 128.0f / 255.0f;
 	a.balance_preserve = true;
+	/* PhotoCraft's defaults (adjust_params.rs): Warming Filter (85) at 25 %, Preserve Luminosity */
+	a.filter_color[0] = 236.0f / 255.0f;
+	a.filter_color[1] = 138.0f / 255.0f;
+	a.filter_color[2] = 0.0f;
+	a.filter_density = 0.25f;
+	a.filter_preserve = true;
 	return a;
 }
 
@@ -463,6 +535,7 @@ bool adjust_is_identity(const Adjust *a) {
 	case ADJ_CURVES:
 		for (int i = 0; i < 4; i++) if (!curve_is_identity(&a->curve[i])) return false;
 		return true;
+	case ADJ_PHOTO_FILTER: return a->filter_density == 0.0f; /* no filter colour mixed in */
 	default: return false; /* Black & White, Posterize, Threshold always change something */
 	}
 }
@@ -481,6 +554,8 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 	if (memcmp(a->balance, b->balance, sizeof a->balance) || a->balance_preserve != b->balance_preserve) return false;
 	if (memcmp(a->bw, b->bw, sizeof a->bw)) return false;
 	for (int i = 0; i < 4; i++) if (!curve_equal(&a->curve[i], &b->curve[i])) return false;
+	if (memcmp(a->filter_color, b->filter_color, sizeof a->filter_color) || a->filter_density != b->filter_density ||
+		a->filter_preserve != b->filter_preserve) return false;
 	return a->posterize == b->posterize && a->threshold == b->threshold;
 }
 
@@ -557,13 +632,31 @@ static const AdjustLut *lut_for(const Adjust *a, int quantum) {
 	return m->valid ? &m->lut : NULL;
 }
 
-static void adjust_pixel(float *p, const Adjust *a, int quantum) {
+/* What one buffer's evaluation needs beyond its parameters: Photo Filter's folded matrix, worked
+ * out once per buffer rather than once per pixel. */
+typedef struct { const Adjust *a; int quantum; float photo[3][3]; } PixelCtx;
+
+static void photo_filter_px(const PixelCtx *c, float px[3]);
+
+static void pixel_ctx_init(PixelCtx *c, const Adjust *a, int quantum) {
+	c->a = a;
+	c->quantum = quantum;
+	if (a->kind == ADJ_PHOTO_FILTER)
+		photo_filter_matrix(a->filter_color, a->filter_density, a->filter_preserve && is_hdr(quantum), c->photo);
+}
+
+static void adjust_pixel(float *p, const PixelCtx *c) {
+	const Adjust *a = c->a;
+	int quantum = c->quantum;
 	switch (a->kind) {
 	case ADJ_EXPOSURE:
 		for (int c = 0; c < 3; c++) p[c] = exposure_eval(p[c], a, quantum);
 		break;
 	case ADJ_VIBRANCE:
 		vibrance_px(p, a, quantum);
+		break;
+	case ADJ_PHOTO_FILTER:
+		photo_filter_px(c, p);
 		break;
 	case ADJ_BLACK_WHITE: { /* 32-bit greys keep superwhites up to 16 (color.rs) */
 		float g = fclamp(black_white_gray(p, a->bw), 0, is_hdr(quantum) ? 16.0f : 1.0f);
@@ -590,9 +683,27 @@ static void adjust_pixel(float *p, const Adjust *a, int quantum) {
 	}
 }
 
+/* Photo Filter on one pixel: the folded matrix in linear light, then the encoded luminosity put
+ * back in an 8/16-bit document; a 32-bit document keeps its linear samples unclipped. */
+static void photo_filter_px(const PixelCtx *c, float px[3]) {
+	float src[3] = { px[0], px[1], px[2] }, f[3];
+	if (is_hdr(c->quantum)) {
+		mat3_mul(c->photo, src, f);
+	} else {
+		float lin[3] = { srgb_decode(src[0]), srgb_decode(src[1]), srgb_decode(src[2]) };
+		mat3_mul(c->photo, lin, f);
+		for (int i = 0; i < 3; i++) f[i] = srgb_encode(f[i]);
+		if (c->a->filter_preserve) set_lum(f, lum(src));
+		for (int i = 0; i < 3; i++) f[i] = fclamp(f[i], 0, 1);
+	}
+	for (int i = 0; i < 3; i++) px[i] = f[i];
+}
+
 void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *coverage, int quantum) {
 	if (!a || a->kind == ADJ_NONE || mix <= 0.0f || adjust_is_identity(a)) return;
 	const AdjustLut *lut = adjust_needs_lut(a->kind) ? lut_for(a, quantum) : NULL;
+	PixelCtx ctx;
+	pixel_ctx_init(&ctx, a, quantum);
 	for (int i = 0; i < n; i++) {
 		float *p = rgba + (size_t)i * 4;
 		if (p[3] <= 0.0f) continue;
@@ -602,7 +713,7 @@ void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *c
 			for (int c = 0; c < 3; c++) p[c] += (adjust_lut_at(lut, c, p[c]) - p[c]) * m;
 		} else {
 			float o[4] = { p[0], p[1], p[2], p[3] };
-			adjust_pixel(o, a, quantum);
+			adjust_pixel(o, &ctx);
 			for (int c = 0; c < 3; c++) p[c] += (o[c] - p[c]) * m;
 		}
 	}

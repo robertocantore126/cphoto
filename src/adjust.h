@@ -13,7 +13,7 @@ typedef enum {
 	/* appended: the stored kind numbers of older .pcc files stay valid */
 	ADJ_EXPOSURE, ADJ_VIBRANCE, ADJ_COLOR_BALANCE, ADJ_BLACK_WHITE, ADJ_POSTERIZE, ADJ_THRESHOLD,
 	/* appended again: the kind numbers written by older .pcc files keep their meaning */
-	ADJ_CURVES,
+	ADJ_CURVES, ADJ_PHOTO_FILTER,
 	ADJ_KIND_COUNT
 } AdjustKind;
 
@@ -50,6 +50,11 @@ typedef struct {
 	float posterize;      /* levels, whole, 2..255 */
 	float threshold;      /* level / 255, whole levels 1..255 */
 	bool balance_preserve; /* Color Balance's Preserve Luminosity */
+	/* Photo Filter (color.rs photo_filter_matrix): the filter colour, its density 0..1 and
+	 * Preserve Luminosity (on by default) */
+	float filter_color[3];
+	float filter_density;
+	bool filter_preserve;
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096
