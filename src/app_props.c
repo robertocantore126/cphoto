@@ -113,6 +113,7 @@ static const struct { AdjustKind kind; const char *icon, *cmd; } KINDS[] = {
 	{ ADJ_PHOTO_FILTER, "swatch-book", "layer.adjustment.photoFilter" },
 	{ ADJ_CHANNEL_MIXER, "palette", "layer.adjustment.channelMixer" },
 	{ ADJ_SELECTIVE_COLOR, "blend", "layer.adjustment.selectiveColor" },
+	{ ADJ_GRADIENT_MAP, "gradient", "layer.adjustment.gradientMap" },
 	{ ADJ_INVERT, "squares-subtract", "layer.adjustment.invert" },
 	{ ADJ_POSTERIZE, "layers", "layer.adjustment.posterize" },
 	{ ADJ_THRESHOLD, "square", "layer.adjustment.threshold" },
@@ -192,6 +193,27 @@ static bool color_swatch(App *a, uint32_t id, Rect r, float color[3], bool live)
 	if (!live || !ui_clicked(u, id, r)) return false;
 	memcpy(color, a->s.fg, 3 * sizeof(float));
 	return true;
+}
+
+/* Gradient Map: the two stops (each takes the foreground colour when clicked) and, as Photoshop's
+ * dialog, the button that re-reads them from the current foreground and background colours. */
+static void gradient_header(App *a, Rect body, Rect content, int *y, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	bool live = *y >= content.y0 && *y + fh <= content.y1;
+	int sw = S(u, 44), sh = fh - S(u, 6);
+	Rect r0 = rect_xywh(body.x0 + pad, *y + S(u, 3), sw, sh), r1 = rect_xywh(r0.x1 + S(u, 4), *y + S(u, 3), sw, sh);
+	draw_text(&u->fb, rect_make(r1.x1 + S(u, 8), *y, body.x1 - pad, *y + fh), "Stops", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	if (color_swatch(a, uid("pp.grad0", 0), r0, next->grad_stop[0], live) |
+		color_swatch(a, uid("pp.grad1", 0), r1, next->grad_stop[1], live)) /* both, always */
+		*changed = *commit = true;
+	*y += fh + S(u, 8);
+	Rect btn = rect_make(body.x0 + pad, *y, body.x1 - pad, *y + fh);
+	if (live && ui_text_button(u, uid("pp.gradfg", 0), btn, "Use Foreground to Background", false, true)) {
+		memcpy(next->grad_stop[0], a->s.fg, 3 * sizeof(float));
+		memcpy(next->grad_stop[1], a->s.bg, 3 * sizeof(float));
+		*changed = *commit = true;
+	}
+	*y += fh + S(u, 8);
 }
 
 /* The filter dropdown and the colour swatch, which takes the foreground colour when clicked. */
@@ -358,8 +380,9 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	bool curves = next.kind == ADJ_CURVES, photo = next.kind == ADJ_PHOTO_FILTER;
 	bool mixer = next.kind == ADJ_CHANNEL_MIXER;
 	bool hue = next.kind == ADJ_HUE_SATURATION, bw = next.kind == ADJ_BLACK_WHITE;
-	bool selc = next.kind == ADJ_SELECTIVE_COLOR;
+	bool selc = next.kind == ADJ_SELECTIVE_COLOR, grad = next.kind == ADJ_GRADIENT_MAP;
 	y = adjustment_selectors(a, body, content, y, pad, fh, &next, &changed, &commit);
+	if (grad) gradient_header(a, body, content, &y, pad, fh, &next, &changed, &commit);
 	if (photo) photo_header(a, body, content, &y, pad, fh, &next, &changed, &commit);
 	if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
 	else parameter_rows(a, body, content, &y, pad, fh, &next, hue || selc ? a->adj_range : a->adj_channel, &changed, &commit);
@@ -370,6 +393,14 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 			if (next.hs_colorize && next.saturation < 25.0f) next.saturation = 25.0f;
 			changed = commit = true;
 		}
+		y += fh + S(u, 8);
+	}
+	if (grad) {
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.reverse", 0), cb, "Reverse", &next.grad_reverse)) changed = commit = true;
+		y += fh + S(u, 2);
+		cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.dither", 0), cb, "Dither", &next.grad_dither)) changed = commit = true;
 		y += fh + S(u, 8);
 	}
 	if (bw) { /* Tint and its colour, under the six weight sliders */

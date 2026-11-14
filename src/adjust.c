@@ -382,6 +382,7 @@ const char *adjust_name(AdjustKind k) {
 	case ADJ_PHOTO_FILTER: return "Photo Filter";
 	case ADJ_CHANNEL_MIXER: return "Channel Mixer";
 	case ADJ_SELECTIVE_COLOR: return "Selective Color";
+	case ADJ_GRADIENT_MAP: return "Gradient Map";
 	default: return "";
 	}
 }
@@ -425,6 +426,8 @@ Adjust adjust_default(AdjustKind k) {
 	a.bw_tint[1] = 0.827f;
 	a.bw_tint[2] = 0.702f;
 	a.sel_relative = true; /* Photoshop's default method */
+	/* Gradient Map's default stops are black to white (adjust_params.rs gradientMap) */
+	a.grad_stop[1][0] = a.grad_stop[1][1] = a.grad_stop[1][2] = 1.0f;
 	return a;
 }
 
@@ -466,6 +469,10 @@ bool adjust_is_identity(const Adjust *a) {
 		for (int i = 0; i < 9; i++)
 			for (int j = 0; j < 4; j++) if (a->sel[i][j] != 0) return false;
 		return true;
+	case ADJ_GRADIENT_MAP:
+		/* black to white is grey, not the pixel: only a plain foreground-to-background map
+		 * that reads the pixel back unchanged counts as identity */
+		return false;
 	default: return false; /* Black & White, Posterize, Threshold always change something */
 	}
 }
@@ -490,6 +497,8 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 	if (memcmp(a->bw_tint, b->bw_tint, sizeof a->bw_tint) || a->bw_tint_on != b->bw_tint_on) return false;
 	if (a->hs_colorize != b->hs_colorize || memcmp(a->hs_range, b->hs_range, sizeof a->hs_range)) return false;
 	if (memcmp(a->sel, b->sel, sizeof a->sel) || a->sel_relative != b->sel_relative) return false;
+	if (memcmp(a->grad_stop, b->grad_stop, sizeof a->grad_stop) ||
+		a->grad_reverse != b->grad_reverse || a->grad_dither != b->grad_dither) return false;
 	return a->posterize == b->posterize && a->threshold == b->threshold;
 }
 
@@ -573,6 +582,7 @@ typedef struct { const Adjust *a; int quantum; float photo[3][3]; float mixer[3]
 static void photo_filter_px(const PixelCtx *c, float px[3]);
 static void channel_mixer_px(const PixelCtx *c, float px[3]);
 static void selective_color_px(const Adjust *a, float c[3]);
+static void gradient_map_px(const Adjust *a, float c[3], float dith);
 
 static void pixel_ctx_init(PixelCtx *c, const Adjust *a, int quantum) {
 	c->a = a;
@@ -587,7 +597,7 @@ static void pixel_ctx_init(PixelCtx *c, const Adjust *a, int quantum) {
 		}
 }
 
-static void adjust_pixel(float *p, const PixelCtx *c) {
+static void adjust_pixel(float *p, const PixelCtx *c, float dither) {
 	const Adjust *a = c->a;
 	int quantum = c->quantum;
 	switch (a->kind) {
@@ -605,6 +615,9 @@ static void adjust_pixel(float *p, const PixelCtx *c) {
 		break;
 	case ADJ_SELECTIVE_COLOR:
 		selective_color_px(a, p);
+		break;
+	case ADJ_GRADIENT_MAP:
+		gradient_map_px(a, p, dither);
 		break;
 	case ADJ_BLACK_WHITE: { /* 32-bit greys keep superwhites up to 16 (color.rs) */
 		float g = fclamp(black_white_gray(p, a->bw), 0, is_hdr(quantum) ? 16.0f : 1.0f);
@@ -714,6 +727,18 @@ static void selective_color_px(const Adjust *a, float c[3]) {
 	for (int i = 0; i < 3; i++) c[i] = fclamp(c[i] - delta[i], 0, 1);
 }
 
+/* Gradient Map on one pixel (adjust.rs GradientMap): the W3C luminosity picks the colour of the
+ * two stops, Reverse flips it and Dither adds half a level of ordered noise, which only means
+ * something in an 8/16-bit document. */
+static void gradient_map_px(const Adjust *a, float c[3], float dith) {
+	float t = fclamp(lum(c), 0, 1);
+	if (a->grad_reverse) t = 1.0f - t;
+	for (int i = 0; i < 3; i++) {
+		float v = a->grad_stop[0][i] + (a->grad_stop[1][i] - a->grad_stop[0][i]) * t;
+		c[i] = fclamp(v + dith, 0, 1);
+	}
+}
+
 /* The Channel Mixer on one pixel (adjust.rs): each output is its row's weighted sum and its
  * constant, clamped in an 8/16-bit document and unclipped at 32 bits. The rows are already cut
  * for the document's depth by pixel_ctx_init. */
@@ -741,7 +766,10 @@ void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *c
 			for (int c = 0; c < 3; c++) p[c] += (adjust_lut_at(lut, c, p[c]) - p[c]) * m;
 		} else {
 			float o[4] = { p[0], p[1], p[2], p[3] };
-			adjust_pixel(o, &ctx);
+			/* Gradient Map dithers on the pixel's place in the 4x4 tile: the buffer comes
+			 * from compose.c without its origin, so its index stands in for the position. */
+			float dith = a->kind == ADJ_GRADIENT_MAP && a->grad_dither ? bayer4(i & 3, (i >> 2) & 3) / 255.0f : 0.0f;
+			adjust_pixel(o, &ctx, dith);
 			for (int c = 0; c < 3; c++) p[c] += (o[c] - p[c]) * m;
 		}
 	}

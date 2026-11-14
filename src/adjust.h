@@ -13,7 +13,7 @@ typedef enum {
 	/* appended: the stored kind numbers of older .pcc files stay valid */
 	ADJ_EXPOSURE, ADJ_VIBRANCE, ADJ_COLOR_BALANCE, ADJ_BLACK_WHITE, ADJ_POSTERIZE, ADJ_THRESHOLD,
 	/* appended again: the kind numbers written by older .pcc files keep their meaning */
-	ADJ_CURVES, ADJ_PHOTO_FILTER, ADJ_CHANNEL_MIXER, ADJ_SELECTIVE_COLOR,
+	ADJ_CURVES, ADJ_PHOTO_FILTER, ADJ_CHANNEL_MIXER, ADJ_SELECTIVE_COLOR, ADJ_GRADIENT_MAP,
 	ADJ_KIND_COUNT
 } AdjustKind;
 
@@ -133,6 +133,9 @@ typedef struct {
 	 * yellows, greens, cyans, blues, magentas, whites, neutrals, blacks), and Relative */
 	float sel[9][4];
 	bool sel_relative;
+	/* Gradient Map: the stop at the shadow end and the one at the highlight end, Reverse, Dither */
+	float grad_stop[2][3];
+	bool grad_reverse, grad_dither;
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096
@@ -242,6 +245,13 @@ static inline void hue_range_offsets(const Adjust *a, float deg, float out[3]) {
 		out[1] += w * r->saturation / 100.0f;
 		out[2] += w * r->lightness / 100.0f;
 	}
+}
+
+/* Ordered-dither offset in -0.5..0.5 (4x4 Bayer matrix) for document pixel (x, y)
+ * (photocraft-compose color.rs bayer4). */
+static inline float bayer4(int x, int y) {
+	static const float M[16] = { 0, 8, 2, 10, 12, 4, 14, 6, 3, 11, 1, 9, 15, 7, 13, 5 };
+	return (M[(y & 3) * 4 + (x & 3)] + 0.5f) / 16.0f - 0.5f;
 }
 
 /* A range's Lightness, applied after the master edits: it moves each channel towards the pixel's

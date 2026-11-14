@@ -77,20 +77,22 @@ static bool wr_adjust_extra(FILE *f, const Adjust *a) {
  * Curves (four channels: a count and 16 input/output pairs, master then red, green, blue) and
  * Photo Filter (colour, density, Preserve Luminosity), Channel Mixer (three rows of four and
  * Monochrome), Black & White's Tint (colour and switch), Hue/Saturation's Colorize and six ranges
- * (a shift and a saturation and lightness change each) and Selective Color (four inks for each of
- * the nine ranges and the method). */
+ * (a shift and a saturation and lightness change each), Selective Color (four inks for each of the
+ * nine ranges and the method) and Gradient Map (two stops, Reverse, Dither). */
 #define ADJ5_PER_CURVE (1 + ADJ_CURVE_MAX * 2)
 #define ADJ5_PER_FILTER 5
 #define ADJ5_PER_MIXER 13
 #define ADJ5_PER_TINT 4
 #define ADJ5_PER_HS 19
 #define ADJ5_PER_SEL 37
+#define ADJ5_PER_GRAD 8
 #define ADJ5_FILTER_AT (4 * ADJ5_PER_CURVE)
 #define ADJ5_MIXER_AT (ADJ5_FILTER_AT + ADJ5_PER_FILTER)
 #define ADJ5_TINT_AT (ADJ5_MIXER_AT + ADJ5_PER_MIXER)
 #define ADJ5_HS_AT (ADJ5_TINT_AT + ADJ5_PER_TINT)
 #define ADJ5_SEL_AT (ADJ5_HS_AT + ADJ5_PER_HS)
-#define ADJ_EXTRA5 (ADJ5_SEL_AT + ADJ5_PER_SEL)
+#define ADJ5_GRAD_AT (ADJ5_SEL_AT + ADJ5_PER_SEL)
+#define ADJ_EXTRA5 (ADJ5_GRAD_AT + ADJ5_PER_GRAD)
 static void adjust_extra5(const Adjust *a, float *x) {
 	for (int i = 0; i < 4; i++) {
 		float *o = x + i * ADJ5_PER_CURVE;
@@ -120,6 +122,10 @@ static void adjust_extra5(const Adjust *a, float *x) {
 	float *k = x + ADJ5_SEL_AT;
 	memcpy(k, a->sel, sizeof a->sel);
 	k[36] = a->sel_relative ? 1.0f : 0.0f;
+	float *g = x + ADJ5_GRAD_AT;
+	memcpy(g, a->grad_stop, sizeof a->grad_stop);
+	g[6] = a->grad_reverse ? 1.0f : 0.0f;
+	g[7] = a->grad_dither ? 1.0f : 0.0f;
 }
 
 static void adjust_from_extra5(Adjust *a, const float *x) {
@@ -151,6 +157,10 @@ static void adjust_from_extra5(Adjust *a, const float *x) {
 	const float *k = x + ADJ5_SEL_AT;
 	memcpy(a->sel, k, sizeof a->sel);
 	a->sel_relative = k[36] != 0.0f;
+	const float *g = x + ADJ5_GRAD_AT;
+	memcpy(a->grad_stop, g, sizeof a->grad_stop);
+	a->grad_reverse = g[6] != 0.0f;
+	a->grad_dither = g[7] != 0.0f;
 }
 
 static bool wr_adjust_extra5(FILE *f, const Adjust *a) {
