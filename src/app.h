@@ -61,8 +61,10 @@ typedef struct App {
 	/* Properties panel (app_props.c) */
 	bool show_props;
 	int props_tab;       /* 0 Properties, 1 Adjustments */
-	int adj_channel;     /* Levels: 0 composite, 1..3 red, green, blue; Color Balance: the tone */
+	int adj_channel;     /* Levels/Curves: 0 composite, 1..3 red, green, blue; Color Balance: the tone */
 	int props_scroll;    /* rows scrolled under the header, in pixels */
+	int curve_point;     /* Curves: the selected point of the selected channel */
+	bool curve_drag;     /* Curves: a point is being dragged */
 
 	/* selection outline cache (doc-sized, 1 = inside) */
 	uint8_t *selmask;
@@ -95,6 +97,9 @@ void app_draw_overlays(App *a);
 /* app_props.c: the Properties | Adjustments group and the Layers footer's adjustment menu */
 void app_draw_properties_panel(App *a, Rect body);
 void app_adjustment_menu_button(App *a, Rect r);
+
+/* app_props_curves.c: Curves' graph editor and the selected point's Input/Output fields */
+void app_props_curves(App *a, Rect body, Rect content, int *y, Adjust *next, bool *changed, bool *commit);
 
 /* app_hud.c: tracer HUD and trace capture */
 void app_draw_hud(App *a);

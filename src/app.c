@@ -85,6 +85,7 @@ static const Menu MENUS[] = {
 		/* Photoshop's Layer > New Adjustment Layer order */
 		{ "New Brightness/Contrast Adjustment Layer", "layer.adjustment.brightnessContrast", true },
 		{ "New Levels Adjustment Layer", "layer.adjustment.levels" },
+		{ "New Curves Adjustment Layer", "layer.adjustment.curves" },
 		{ "New Exposure Adjustment Layer", "layer.adjustment.exposure" },
 		{ "New Vibrance Adjustment Layer", "layer.adjustment.vibrance" },
 		{ "New Hue/Saturation Adjustment Layer", "layer.adjustment.hueSaturation" },

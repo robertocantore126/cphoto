@@ -12,11 +12,28 @@ typedef enum {
 	ADJ_BRIGHTNESS_CONTRAST, ADJ_LEVELS, ADJ_HUE_SATURATION,
 	/* appended: the stored kind numbers of older .pcc files stay valid */
 	ADJ_EXPOSURE, ADJ_VIBRANCE, ADJ_COLOR_BALANCE, ADJ_BLACK_WHITE, ADJ_POSTERIZE, ADJ_THRESHOLD,
+	/* appended again: the kind numbers written by older .pcc files keep their meaning */
+	ADJ_CURVES,
 	ADJ_KIND_COUNT
 } AdjustKind;
 
 /* Photoshop's Levels, per channel: input black/white, midtone gamma, output black/white. */
 typedef struct { float in_black, in_white, gamma, out_black, out_white; } LevelsChannel;
+
+/* Curves: per channel (master, then red, green, blue) a list of points in 0..1, at most 16
+ * (photocraft-doc `CurvePoint`); the identity is the two end points. */
+#define ADJ_CURVE_MAX 16
+typedef struct { float input, output; } CurvePoint;
+typedef struct { int n; CurvePoint p[ADJ_CURVE_MAX]; } CurveChannel;
+
+/* One curve's natural cubic spline, its points sorted and de-duplicated (photocraft-compose
+ * `curve_samples`), with the tridiagonal solve done once instead of once per sample. */
+typedef struct { int n; double x[ADJ_CURVE_MAX], y[ADJ_CURVE_MAX], m2[ADJ_CURVE_MAX]; } CurveSpline;
+void curve_identity(CurveChannel *c);
+bool curve_is_identity(const CurveChannel *c);
+bool curve_equal(const CurveChannel *a, const CurveChannel *b);
+void curve_spline_init(CurveSpline *s, const CurveChannel *c); /* fewer than two points: identity */
+float curve_spline_at(const CurveSpline *s, float v);
 
 /* Parameter ranges are PhotoCraft's (crates/engine/src/adjust_params.rs). Every field the
  * evaluation reads must also be in adjust_equal and in io.c's record. */
@@ -24,6 +41,7 @@ typedef struct {
 	AdjustKind kind;
 	float brightness, contrast;       /* -150..150 and -50..100 (Photoshop's modern curves) */
 	LevelsChannel levels[4];          /* [0] composite (RGB), [1..3] red, green, blue */
+	CurveChannel curve[4];            /* Curves: [0] master (RGB), [1..3] red, green, blue */
 	float hue, saturation, lightness; /* degrees; -100..100; -100..100 */
 	float exposure, exposure_offset, exposure_gamma; /* stops -20..20; -0.5..0.5; 0.01..9.99 */
 	float vibrance, vibrance_saturation;             /* -100..100 each */

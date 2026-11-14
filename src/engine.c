@@ -1071,6 +1071,7 @@ static void c_mask_apply(Session *s) { layer_apply_mask(s); }
 static void c_mask_toggle(Session *s) { layer_toggle_mask(s); }
 
 static void c_adj_levels(Session *s) { layer_new_adjustment(s, ADJ_LEVELS); }
+static void c_adj_curves(Session *s) { layer_new_adjustment(s, ADJ_CURVES); }
 static void c_adj_bright_contrast(Session *s) { layer_new_adjustment(s, ADJ_BRIGHTNESS_CONTRAST); }
 static void c_adj_hue_sat(Session *s) { layer_new_adjustment(s, ADJ_HUE_SATURATION); }
 static void c_adj_invert(Session *s) { layer_new_adjustment(s, ADJ_INVERT); }
@@ -1118,6 +1119,7 @@ const Command COMMANDS[] = {
 	{ "layer.mergeDown", "Merge Down", "Ctrl+E", c_merge_down, not_bottom },
 	{ "layer.flatten", "Flatten Image", "", c_flatten, has_doc },
 	{ "layer.adjustment.levels", "New Adjustment Layer: Levels", "", c_adj_levels, has_doc },
+	{ "layer.adjustment.curves", "New Adjustment Layer: Curves", "", c_adj_curves, has_doc },
 	{ "layer.adjustment.brightnessContrast", "New Adjustment Layer: Brightness/Contrast", "", c_adj_bright_contrast, has_doc },
 	{ "layer.adjustment.hueSaturation", "New Adjustment Layer: Hue/Saturation", "", c_adj_hue_sat, has_doc },
 	{ "layer.adjustment.invert", "New Adjustment Layer: Invert", "", c_adj_invert, has_doc },

@@ -105,6 +105,70 @@ static float levels_eval(const LevelsChannel *ch, float v, float q) {
 	return whole_level(ch->out_black + t * (ch->out_white - ch->out_black), q);
 }
 
+/* ---------------- Curves (tone.rs curve_samples) ---------------- */
+
+void curve_identity(CurveChannel *c) {
+	c->n = 2;
+	c->p[0] = (CurvePoint){ 0.0f, 0.0f };
+	c->p[1] = (CurvePoint){ 1.0f, 1.0f };
+}
+
+bool curve_is_identity(const CurveChannel *c) {
+	if (c->n == 2) return c->p[0].input == 0.0f && c->p[0].output == 0.0f && c->p[1].input == 1.0f && c->p[1].output == 1.0f;
+	return c->n < 2;
+}
+
+bool curve_equal(const CurveChannel *a, const CurveChannel *b) {
+	if (a->n != b->n) return false;
+	for (int i = 0; i < a->n && i < ADJ_CURVE_MAX; i++)
+		if (a->p[i].input != b->p[i].input || a->p[i].output != b->p[i].output) return false;
+	return true;
+}
+
+static int curve_point_cmp(const void *x, const void *y) {
+	const CurvePoint *a = x, *b = y;
+	return a->input < b->input ? -1 : a->input > b->input ? 1 : 0;
+}
+
+/* Sort by input, drop points closer than 1e-6 (an input can hold one output) and the second
+ * derivatives of the natural spline: the same tridiagonal solve as `curve_samples`. */
+void curve_spline_init(CurveSpline *s, const CurveChannel *c) {
+	CurvePoint pts[ADJ_CURVE_MAX];
+	int n = 0;
+	for (int i = 0; i < c->n && i < ADJ_CURVE_MAX; i++)
+		if (isfinite(c->p[i].input) && isfinite(c->p[i].output)) pts[n++] = c->p[i];
+	qsort(pts, (size_t)n, sizeof pts[0], curve_point_cmp);
+	int k = 0;
+	for (int i = 0; i < n; i++)
+		if (k == 0 || fabsf(pts[i].input - pts[k - 1].input) >= 1e-6f) pts[k++] = pts[i];
+	s->n = n = k;
+	for (int i = 0; i < n; i++) { s->x[i] = pts[i].input; s->y[i] = pts[i].output; s->m2[i] = 0.0; }
+	if (n < 3) return; /* two points are the straight line the zero second derivatives make */
+	double cc[ADJ_CURVE_MAX] = { 0 }, d[ADJ_CURVE_MAX] = { 0 };
+	for (int i = 1; i < n - 1; i++) {
+		double h0 = s->x[i] - s->x[i - 1], h1 = s->x[i + 1] - s->x[i];
+		double a = h0 / 6.0, b = (h0 + h1) / 3.0, g = h1 / 6.0;
+		double r = (s->y[i + 1] - s->y[i]) / h1 - (s->y[i] - s->y[i - 1]) / h0;
+		double denom = b - a * cc[i - 1];
+		cc[i] = g / denom;
+		d[i] = (r - a * d[i - 1]) / denom;
+	}
+	for (int i = n - 2; i >= 1; i--) s->m2[i] = d[i] - cc[i] * s->m2[i + 1];
+}
+
+/* The spline at v: constant outside the first and last points, like Photoshop's curve. */
+float curve_spline_at(const CurveSpline *s, float v) {
+	if (s->n < 2) return fclamp(v, 0, 1);
+	if (v <= s->x[0]) return fclamp((float)s->y[0], 0, 1);
+	if (v >= s->x[s->n - 1]) return fclamp((float)s->y[s->n - 1], 0, 1);
+	int i = 0;
+	while (i + 2 < s->n && v > s->x[i + 1]) i++;
+	double x0 = s->x[i], x1 = s->x[i + 1], h = x1 - x0, t = v;
+	double a = (x1 - t) / h, b = (t - x0) / h;
+	double y = a * s->y[i] + b * s->y[i + 1] + ((a * a * a - a) * s->m2[i] + (b * b * b - b) * s->m2[i + 1]) * h * h / 6.0;
+	return fclamp((float)y, 0, 1);
+}
+
 /* ---------------- Hue/Saturation (color.rs) ---------------- */
 
 typedef struct { float h, s, l; } Hsl;
@@ -340,6 +404,7 @@ const char *adjust_name(AdjustKind k) {
 	case ADJ_BLACK_WHITE: return "Black & White";
 	case ADJ_POSTERIZE: return "Posterize";
 	case ADJ_THRESHOLD: return "Threshold";
+	case ADJ_CURVES: return "Curves";
 	default: return "";
 	}
 }
@@ -351,7 +416,7 @@ bool adjust_has_params(AdjustKind k) {
 /* Per-channel tone curves go through the memoised table; Posterize and Threshold stay per pixel
  * because a table interpolated between entries would blur their steps. */
 bool adjust_needs_lut(AdjustKind k) {
-	return k == ADJ_INVERT || k == ADJ_BRIGHTNESS_CONTRAST || k == ADJ_LEVELS || k == ADJ_COLOR_BALANCE;
+	return k == ADJ_INVERT || k == ADJ_BRIGHTNESS_CONTRAST || k == ADJ_LEVELS || k == ADJ_COLOR_BALANCE || k == ADJ_CURVES;
 }
 
 static LevelsChannel levels_identity(void) {
@@ -363,7 +428,7 @@ Adjust adjust_default(AdjustKind k) {
 	Adjust a;
 	memset(&a, 0, sizeof a);
 	a.kind = k;
-	for (int i = 0; i < 4; i++) a.levels[i] = levels_identity();
+	for (int i = 0; i < 4; i++) { a.levels[i] = levels_identity(); curve_identity(&a.curve[i]); }
 	/* PhotoCraft's defaults (adjust_params.rs) */
 	a.exposure_gamma = 1.0f;
 	static const float BW_DEFAULTS[6] = { 40, 60, 40, 60, 20, 80 };
@@ -395,6 +460,9 @@ bool adjust_is_identity(const Adjust *a) {
 		for (int i = 0; i < 3; i++)
 			for (int j = 0; j < 3; j++) if (a->balance[i][j] != 0) return false;
 		return true;
+	case ADJ_CURVES:
+		for (int i = 0; i < 4; i++) if (!curve_is_identity(&a->curve[i])) return false;
+		return true;
 	default: return false; /* Black & White, Posterize, Threshold always change something */
 	}
 }
@@ -412,6 +480,7 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 	if (a->vibrance != b->vibrance || a->vibrance_saturation != b->vibrance_saturation) return false;
 	if (memcmp(a->balance, b->balance, sizeof a->balance) || a->balance_preserve != b->balance_preserve) return false;
 	if (memcmp(a->bw, b->bw, sizeof a->bw)) return false;
+	for (int i = 0; i < 4; i++) if (!curve_equal(&a->curve[i], &b->curve[i])) return false;
 	return a->posterize == b->posterize && a->threshold == b->threshold;
 }
 
@@ -432,6 +501,8 @@ bool adjust_lut_build(AdjustLut *t, const Adjust *a, int quantum) {
 	float q = quantum > 1 ? (float)quantum : 0.0f;
 	Brightness br;
 	if (a->kind == ADJ_BRIGHTNESS_CONTRAST && a->brightness != 0.0f) br = brightness_new(a->brightness);
+	CurveSpline cs[4]; /* the spline solve once per channel, not once per sample */
+	if (a->kind == ADJ_CURVES) for (int i = 0; i < 4; i++) curve_spline_init(&cs[i], &a->curve[i]);
 	for (int ch = 0; ch < 3; ch++) {
 		BalanceCurve bc = balance_curve(a->balance, a->balance_preserve, ch);
 		for (int k = 0; k < ADJ_LUT_SIZE; k++) {
@@ -442,6 +513,10 @@ bool adjust_lut_build(AdjustLut *t, const Adjust *a, int quantum) {
 			case ADJ_BRIGHTNESS_CONTRAST:
 				o = a->brightness == 0.0f ? v : brightness_eval(&br, v);
 				o = modern_contrast(o, a->contrast);
+				break;
+			case ADJ_CURVES: /* the channel's own curve, then the master (tone.rs tone_luts) */
+				o = curve_spline_at(&cs[ch + 1], v);
+				o = curve_spline_at(&cs[0], o);
 				break;
 			default: /* ADJ_LEVELS: the channel's own curve, then the composite channel */
 				o = levels_eval(&a->levels[ch + 1], v, q);

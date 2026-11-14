@@ -77,6 +77,7 @@ static int rows_for(Adjust *a, int sel, Row *r) {
 static const struct { AdjustKind kind; const char *icon, *cmd; } KINDS[] = {
 	{ ADJ_BRIGHTNESS_CONTRAST, "sun", "layer.adjustment.brightnessContrast" },
 	{ ADJ_LEVELS, "gauge", "layer.adjustment.levels" },
+	{ ADJ_CURVES, "pen-tool", "layer.adjustment.curves" },
 	{ ADJ_EXPOSURE, "scan", "layer.adjustment.exposure" },
 	{ ADJ_VIBRANCE, "sparkles", "layer.adjustment.vibrance" },
 	{ ADJ_HUE_SATURATION, "droplet", "layer.adjustment.hueSaturation" },
@@ -131,6 +132,34 @@ static bool adjustment_footer(App *a, Rect body, Layer *l, Adjust *next, bool *c
 	return false;
 }
 
+/* The slider rows of the selected parameter set: a label, a value field and a slider under it
+ * (widgets::slider_row). A row only takes input while it is fully inside the content area, so a
+ * hidden one can't be clicked through the panels around it. */
+static void parameter_rows(App *a, Rect body, Rect content, int *y, int pad, int fh, Adjust *next, int sel, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	Row rows[MAX_ROWS], defs[MAX_ROWS];
+	Adjust def = adjust_default(next->kind);
+	int n = rows_for(next, sel, rows);
+	rows_for(&def, sel, defs);
+	for (int i = 0; i < n; i++) {
+		Row *r = &rows[i];
+		float shown = *r->v * r->scale;
+		bool live = *y >= content.y0 && *y + fh + S(u, 20) <= content.y1;
+		draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x1 - pad - S(u, 80), *y + fh), r->label, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect field = rect_make(body.x1 - pad - S(u, 74), *y, body.x1 - pad, *y + fh);
+		int rn = live ? ui_number(u, uid("pp.field", i), field, &shown, r->lo, r->hi, (r->hi - r->lo) / 300.0f, r->suffix, r->decimals) : 0;
+		*y += fh + S(u, 2);
+		Rect track = rect_make(body.x0 + pad - S(u, 7), *y, body.x1 - pad + S(u, 7), *y + S(u, 18));
+		int rs = live ? ui_slider(u, uid("pp.slider", i), track, &shown, r->lo, r->hi, *defs[i].v * defs[i].scale, r->decimals) : 0;
+		*y += S(u, 28);
+		if (rn || rs) {
+			*r->v = shown / r->scale;
+			*changed = true;
+			if (rn == 2 || rs == 2) *commit = true;
+		}
+	}
+}
+
 /* Header and parameter rows of the active adjustment layer. */
 static void adjustment_properties(App *a, Rect body, Layer *l) {
 	Ui *u = &a->ui;
@@ -154,34 +183,16 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	static const char *chans[] = { "RGB", "Red", "Green", "Blue" };
 	static const char *tones[] = { "Shadows", "Midtones", "Highlights" };
 	bool levels = next.kind == ADJ_LEVELS, balance = next.kind == ADJ_COLOR_BALANCE;
+	bool curves = next.kind == ADJ_CURVES;
 	a->adj_channel = iclamp(a->adj_channel, 0, balance ? 2 : 3);
-	if (levels || balance) {
-		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 70), y + fh), levels ? "Channel" : "Tone", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	if (levels || balance || curves) {
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 70), y + fh), balance ? "Tone" : "Channel", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 		Rect dr = rect_make(body.x0 + pad + S(u, 70), y, body.x1 - pad, y + fh);
-		if (INSIDE(y, fh)) ui_dropdown(u, uid("pp.channel", 0), dr, levels ? chans : tones, levels ? 4 : 3, &a->adj_channel, NULL);
+		if (INSIDE(y, fh)) ui_dropdown(u, uid("pp.channel", 0), dr, balance ? tones : chans, balance ? 3 : 4, &a->adj_channel, NULL);
 		y += fh + S(u, 12);
 	}
-	Row rows[MAX_ROWS], defs[MAX_ROWS];
-	Adjust def = adjust_default(next.kind);
-	int n = rows_for(&next, a->adj_channel, rows);
-	rows_for(&def, a->adj_channel, defs);
-	for (int i = 0; i < n; i++) {
-		Row *r = &rows[i];
-		float shown = *r->v * r->scale;
-		bool live = INSIDE(y, fh + S(u, 20));
-		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x1 - pad - S(u, 80), y + fh), r->label, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		Rect field = rect_make(body.x1 - pad - S(u, 74), y, body.x1 - pad, y + fh);
-		int rn = live ? ui_number(u, uid("pp.field", i), field, &shown, r->lo, r->hi, (r->hi - r->lo) / 300.0f, r->suffix, r->decimals) : 0;
-		y += fh + S(u, 2);
-		Rect track = rect_make(body.x0 + pad - S(u, 7), y, body.x1 - pad + S(u, 7), y + S(u, 18));
-		int rs = live ? ui_slider(u, uid("pp.slider", i), track, &shown, r->lo, r->hi, *defs[i].v * defs[i].scale, r->decimals) : 0;
-		y += S(u, 28);
-		if (rn || rs) {
-			*r->v = shown / r->scale;
-			changed = true;
-			if (rn == 2 || rs == 2) commit = true;
-		}
-	}
+	if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
+	else parameter_rows(a, body, content, &y, pad, fh, &next, a->adj_channel, &changed, &commit);
 	if (balance) {
 		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
 		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.preserve", 0), cb, "Preserve Luminosity", &next.balance_preserve)) changed = commit = true;

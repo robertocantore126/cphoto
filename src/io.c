@@ -25,7 +25,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-#define PCC_MAGIC "PCCDOC04"
+#define PCC_MAGIC "PCCDOC05"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -73,6 +73,38 @@ static bool wr_adjust_extra(FILE *f, const Adjust *a) {
 	return wr(f, x, sizeof x);
 }
 
+/* Format 05 appends the parameters of the adjustments added in November 2026, in this order:
+ * Curves (four channels: a count and 16 input/output pairs, master then red, green, blue). */
+#define ADJ5_PER_CURVE (1 + ADJ_CURVE_MAX * 2)
+#define ADJ_EXTRA5 (4 * ADJ5_PER_CURVE)
+static void adjust_extra5(const Adjust *a, float *x) {
+	for (int i = 0; i < 4; i++) {
+		float *o = x + i * ADJ5_PER_CURVE;
+		o[0] = (float)a->curve[i].n;
+		for (int k = 0; k < ADJ_CURVE_MAX; k++) {
+			o[1 + k * 2] = a->curve[i].p[k].input;
+			o[2 + k * 2] = a->curve[i].p[k].output;
+		}
+	}
+}
+
+static void adjust_from_extra5(Adjust *a, const float *x) {
+	for (int i = 0; i < 4; i++) {
+		const float *o = x + i * ADJ5_PER_CURVE;
+		a->curve[i].n = iclamp((int)o[0], 0, ADJ_CURVE_MAX);
+		for (int k = 0; k < ADJ_CURVE_MAX; k++) {
+			a->curve[i].p[k].input = o[1 + k * 2];
+			a->curve[i].p[k].output = o[2 + k * 2];
+		}
+	}
+}
+
+static bool wr_adjust_extra5(FILE *f, const Adjust *a) {
+	float x[ADJ_EXTRA5];
+	adjust_extra5(a, x);
+	return wr(f, x, sizeof x);
+}
+
 static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 	int32_t kind;
 	float v[5 + 4 * 5];
@@ -89,6 +121,11 @@ static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 		if (!rd(f, x, sizeof x)) return false;
 		adjust_from_extra(a, x);
 	}
+	if (ver >= 5) {
+		float x[ADJ_EXTRA5];
+		if (!rd(f, x, sizeof x)) return false;
+		adjust_from_extra5(a, x);
+	}
 	return true;
 }
 
@@ -103,7 +140,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		uint8_t flags[8] = { l->visible, l->locks.transparent, l->locks.pixels, l->locks.position, l->locks.all, l->clipped, l->is_background, (uint8_t)l->kind };
 		int32_t blend = (int32_t)l->blend;
 		int32_t count = l->pixels.count;
-		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4) && wr_adjust(f, &l->adjust) && wr_adjust_extra(f, &l->adjust);
+		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4) && wr_adjust(f, &l->adjust) && wr_adjust_extra(f, &l->adjust) && wr_adjust_extra5(f, &l->adjust);
 		size_t tb = surface_tile_bytes(&l->pixels);
 		for (int s = 0; ok && s < l->pixels.cap; s++) {
 			const TileSlot *e = &l->pixels.slots[s];
@@ -133,10 +170,11 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	char magic[8];
 	int32_t hdr[6];
 	float dpi;
-	/* 04 adds the newer adjustments' parameters, 03 the layer masks, 02 the adjustment record */
+	/* 05 adds Curves' point lists, 04 the newer adjustments' parameters, 03 the layer masks, 02
+	 * the adjustment record */
 	bool known = rd(f, magic, 8) != 0;
 	int ver = known ? magic[7] - '0' : 0;
-	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 4;
+	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 5;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
