@@ -188,20 +188,20 @@ int filter_halo(const FilterParams *p) {
 static void gaussian_and_sharpen(const FilterParams *p, const FilterPass *f, bool sharpen) {
 	float *k = xmalloc(MAX_TAPS * sizeof(float));
 	int r = sharpen ? gauss_taps(p->radius, k) : gauss_blur_taps(p->radius, k);
+	/* one row of horizontal results at a time would be better still (PhotoCraft streams rows);
+	 * here the second pass writes straight into the caller's buffer, so a call costs one extra
+	 * buffer the size of the region, not two */
 	size_t n = (size_t)f->w * (size_t)f->h;
 	float *tmp = xmalloc(n * 4 * sizeof(float));
-	float *blur = xmalloc(n * 4 * sizeof(float));
 	pass_h(f->in, tmp, f->w, f->h, k, r);
-	pass_v(tmp, blur, f->w, f->h, 0, f->w, k, r);
-	if (!sharpen) {
-		memcpy(f->out, blur, n * 4 * sizeof(float));
-	} else {
+	pass_v(tmp, f->out, f->w, f->h, 0, f->w, k, r);
+	if (sharpen) {
 		float amount = p->amount / 100.0f, thresh = p->threshold / 255.0f;
 		for (size_t i = 0; i < n; i++) {
-			const float *o = f->in + i * 4, *b = blur + i * 4;
-			float *d = f->out + i * 4;
+			const float *o = f->in + i * 4;
+			float *d = f->out + i * 4; /* the blurred sample, replaced in place */
 			for (int c = 0; c < 3; c++) {
-				float diff = o[c] - b[c];
+				float diff = o[c] - d[c];
 				d[c] = fabsf(diff) + 1e-6f >= thresh ? o[c] + amount * diff : o[c];
 			}
 			d[3] = o[3];
@@ -209,7 +209,6 @@ static void gaussian_and_sharpen(const FilterParams *p, const FilterPass *f, boo
 	}
 	xfree(k);
 	xfree(tmp);
-	xfree(blur);
 }
 
 static void box_blur(const FilterParams *p, const FilterPass *f) {

@@ -728,14 +728,14 @@ static void selective_color_px(const Adjust *a, float c[3]) {
 }
 
 /* Gradient Map on one pixel (adjust.rs GradientMap): the W3C luminosity picks the colour of the
- * two stops, Reverse flips it and Dither adds half a level of ordered noise, which only means
- * something in an 8/16-bit document. */
+ * two stops, Reverse flips it and Dither adds half a level of ordered noise. A 32-bit document
+ * keeps a stop outside 0..1 as it is when it does not dither, as the reference does. */
 static void gradient_map_px(const Adjust *a, float c[3], float dith) {
 	float t = fclamp(lum(c), 0, 1);
 	if (a->grad_reverse) t = 1.0f - t;
 	for (int i = 0; i < 3; i++) {
 		float v = a->grad_stop[0][i] + (a->grad_stop[1][i] - a->grad_stop[0][i]) * t;
-		c[i] = fclamp(v + dith, 0, 1);
+		c[i] = dith != 0.0f ? fclamp(v + dith, 0, 1) : v;
 	}
 }
 

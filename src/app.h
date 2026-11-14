@@ -61,6 +61,7 @@ typedef struct App {
 	int filter;          /* FilterKind */
 	float f_radius, f_amount, f_threshold;
 	int f_gauss, f_mono, f_seed;
+	int f_seen;          /* a bit per filter: its defaults have been put in place */
 
 	/* Properties panel (app_props.c) */
 	bool show_props;

@@ -126,7 +126,11 @@ static const char *shortcut_for(const char *id) {
 
 static bool menu_enabled(App *a, const char *id) {
 	if (cmd_find(id)) return cmd_enabled(&a->s, id);
-	if (!strncmp(id, "view.", 5) || !strncmp(id, "filter.", 7)) return a->s.doc != NULL;
+	if (!strncmp(id, "view.", 5)) return a->s.doc != NULL;
+	if (!strncmp(id, "filter.", 7)) { /* a filter needs pixels: the layer, or its targeted mask */
+		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
+		return l && (l->kind == LAYER_RASTER || (a->s.mask_edit && l->has_mask));
+	}
 	return true;
 }
 
@@ -972,13 +976,13 @@ static void draw_filter_dialog(App *a) {
 	Rect all = rect_make(0, 0, u->fb.w, u->fb.h);
 	fill_rect(&u->fb, all, rgba(0, 0, 0, 110));
 	bool noise = a->filter == FILTER_ADD_NOISE;
-	draw_text(&u->fb, all, "", FONT_BODY, u->t.text, ALIGN_LEFT); /* keeps the frame's text state */
-	int w = S(u, 360), h = noise ? S(u, 230) : S(u, 190);
+	int fh = S(u, 26), rows = a->filter == FILTER_UNSHARP_MASK || noise ? 3 : 1;
+	int w = S(u, 360), h = S(u, 114) + rows * (fh + S(u, 8)); /* title, rows, OK/Cancel */
 	Rect c = rect_xywh((all.x1 - w) / 2, (all.y1 - h) / 2, w, h);
 	fill_rrect(&u->fb, rect_make(c.x0 + S(u, 3), c.y0 + S(u, 4), c.x1 + S(u, 3), c.y1 + S(u, 4)), u->t.radius * 2, rgba(0, 0, 0, 100));
 	fill_rrect(&u->fb, c, u->t.radius * 2, u->t.card);
 	stroke_rrect(&u->fb, c, u->t.radius * 2, fmax2(1, u->sc), u->t.field_border);
-	int pad = S(u, 18), fh = S(u, 26), lw = S(u, 90), y = c.y0 + pad;
+	int pad = S(u, 18), lw = S(u, 90), y = c.y0 + pad;
 	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x1, y + S(u, 24)), filter_name((FilterKind)a->filter), FONT_HEADING, u->t.text, ALIGN_LEFT);
 	y += S(u, 36);
 	Rect field = rect_xywh(c.x0 + pad + lw, y, S(u, 110), fh);
@@ -1285,6 +1289,16 @@ void app_command(App *a, const char *id) {
 		if (!s->doc) return;
 		a->filter = !strcmp(id, "filter.boxBlur") ? FILTER_BOX_BLUR : !strcmp(id, "filter.unsharpMask") ? FILTER_UNSHARP_MASK :
 			!strcmp(id, "filter.addNoise") ? FILTER_ADD_NOISE : FILTER_GAUSSIAN_BLUR;
+		/* Photoshop's starting values, once per filter; after that the dialog remembers */
+		if (!(a->f_seen & (1 << a->filter))) {
+			a->f_seen |= 1 << a->filter;
+			a->f_radius = 4.0f;
+			switch (a->filter) {
+			case FILTER_UNSHARP_MASK: a->f_amount = 100.0f; a->f_radius = 1.0f; a->f_threshold = 0.0f; break;
+			case FILTER_ADD_NOISE: a->f_amount = 12.5f; a->f_gauss = 0; a->f_mono = 0; a->f_seed = 1; break;
+			default: break;
+			}
+		}
 		a->dialog = 2;
 		a->ui.focus = 0;
 	}
