@@ -129,9 +129,11 @@ void par_for(int n, ParFn fn, void *ctx) {
 	g_ctx = ctx;
 	g_n = n;
 	g_left = n;
+	/* Reset before opening: once g_next is 0 a straggler may finish the whole job and set the
+	 * event, and a reset after that would erase the signal and leave us waiting forever. */
+	ResetEvent(g_done);
 	MemoryBarrier();
 	InterlockedExchange(&g_next, 0);
-	ResetEvent(g_done);
 	int wake = imin(n, g_threads) - 1;
 	if (wake > 0) ReleaseSemaphore(g_start, wake, NULL);
 	run_items();
