@@ -471,6 +471,7 @@ const char *adjust_name(AdjustKind k) {
 	case ADJ_THRESHOLD: return "Threshold";
 	case ADJ_CURVES: return "Curves";
 	case ADJ_PHOTO_FILTER: return "Photo Filter";
+	case ADJ_CHANNEL_MIXER: return "Channel Mixer";
 	default: return "";
 	}
 }
@@ -508,6 +509,7 @@ Adjust adjust_default(AdjustKind k) {
 	a.filter_color[2] = 0.0f;
 	a.filter_density = 0.25f;
 	a.filter_preserve = true;
+	for (int i = 0; i < 3; i++) a.mixer[i][i] = 1.0f; /* the identity matrix */
 	return a;
 }
 
@@ -536,6 +538,11 @@ bool adjust_is_identity(const Adjust *a) {
 		for (int i = 0; i < 4; i++) if (!curve_is_identity(&a->curve[i])) return false;
 		return true;
 	case ADJ_PHOTO_FILTER: return a->filter_density == 0.0f; /* no filter colour mixed in */
+	case ADJ_CHANNEL_MIXER:
+		if (a->mixer_mono) return false; /* grey from one row is a change whatever the row */
+		for (int i = 0; i < 3; i++)
+			for (int j = 0; j < 4; j++) if (a->mixer[i][j] != (i == j ? 1.0f : 0.0f)) return false;
+		return true;
 	default: return false; /* Black & White, Posterize, Threshold always change something */
 	}
 }
@@ -556,6 +563,7 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 	for (int i = 0; i < 4; i++) if (!curve_equal(&a->curve[i], &b->curve[i])) return false;
 	if (memcmp(a->filter_color, b->filter_color, sizeof a->filter_color) || a->filter_density != b->filter_density ||
 		a->filter_preserve != b->filter_preserve) return false;
+	if (memcmp(a->mixer, b->mixer, sizeof a->mixer) || a->mixer_mono != b->mixer_mono) return false;
 	return a->posterize == b->posterize && a->threshold == b->threshold;
 }
 
@@ -634,15 +642,22 @@ static const AdjustLut *lut_for(const Adjust *a, int quantum) {
 
 /* What one buffer's evaluation needs beyond its parameters: Photo Filter's folded matrix, worked
  * out once per buffer rather than once per pixel. */
-typedef struct { const Adjust *a; int quantum; float photo[3][3]; } PixelCtx;
+typedef struct { const Adjust *a; int quantum; float photo[3][3]; float mixer[3][4]; } PixelCtx;
 
 static void photo_filter_px(const PixelCtx *c, float px[3]);
+static void channel_mixer_px(const PixelCtx *c, float px[3]);
 
 static void pixel_ctx_init(PixelCtx *c, const Adjust *a, int quantum) {
 	c->a = a;
 	c->quantum = quantum;
 	if (a->kind == ADJ_PHOTO_FILTER)
 		photo_filter_matrix(a->filter_color, a->filter_density, a->filter_preserve && is_hdr(quantum), c->photo);
+	if (a->kind == ADJ_CHANNEL_MIXER)
+		for (int ch = 0; ch < 3; ch++) {
+			const float *m = a->mixer[a->mixer_mono ? 0 : ch];
+			for (int k = 0; k < 3; k++) c->mixer[ch][k] = is_hdr(quantum) ? truncf(m[k] * 1024.0f) / 1024.0f : m[k];
+			c->mixer[ch][3] = is_hdr(quantum) ? m[3] * 255.0f / 512.0f : m[3];
+		}
 }
 
 static void adjust_pixel(float *p, const PixelCtx *c) {
@@ -657,6 +672,9 @@ static void adjust_pixel(float *p, const PixelCtx *c) {
 		break;
 	case ADJ_PHOTO_FILTER:
 		photo_filter_px(c, p);
+		break;
+	case ADJ_CHANNEL_MIXER:
+		channel_mixer_px(c, p);
 		break;
 	case ADJ_BLACK_WHITE: { /* 32-bit greys keep superwhites up to 16 (color.rs) */
 		float g = fclamp(black_white_gray(p, a->bw), 0, is_hdr(quantum) ? 16.0f : 1.0f);
@@ -697,6 +715,19 @@ static void photo_filter_px(const PixelCtx *c, float px[3]) {
 		for (int i = 0; i < 3; i++) f[i] = fclamp(f[i], 0, 1);
 	}
 	for (int i = 0; i < 3; i++) px[i] = f[i];
+}
+
+/* The Channel Mixer on one pixel (adjust.rs): each output is its row's weighted sum and its
+ * constant, clamped in an 8/16-bit document and unclipped at 32 bits. The rows are already cut
+ * for the document's depth by pixel_ctx_init. */
+static void channel_mixer_px(const PixelCtx *c, float px[3]) {
+	float out[3];
+	for (int ch = 0; ch < 3; ch++) {
+		const float *m = c->mixer[ch];
+		out[ch] = m[0] * px[0] + m[1] * px[1] + m[2] * px[2] + m[3];
+		if (!is_hdr(c->quantum)) out[ch] = fclamp(out[ch], 0, 1);
+	}
+	for (int ch = 0; ch < 3; ch++) px[ch] = out[ch];
 }
 
 void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *coverage, int quantum) {

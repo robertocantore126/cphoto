@@ -13,7 +13,7 @@ typedef enum {
 	/* appended: the stored kind numbers of older .pcc files stay valid */
 	ADJ_EXPOSURE, ADJ_VIBRANCE, ADJ_COLOR_BALANCE, ADJ_BLACK_WHITE, ADJ_POSTERIZE, ADJ_THRESHOLD,
 	/* appended again: the kind numbers written by older .pcc files keep their meaning */
-	ADJ_CURVES, ADJ_PHOTO_FILTER,
+	ADJ_CURVES, ADJ_PHOTO_FILTER, ADJ_CHANNEL_MIXER,
 	ADJ_KIND_COUNT
 } AdjustKind;
 
@@ -55,6 +55,10 @@ typedef struct {
 	float filter_color[3];
 	float filter_density;
 	bool filter_preserve;
+	/* Channel Mixer: for each output channel a row of red, green and blue source percentages
+	 * (fractions) and a constant; Monochrome mixes all three outputs with the first row */
+	float mixer[3][4];
+	bool mixer_mono;
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096

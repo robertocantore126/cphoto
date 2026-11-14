@@ -92,6 +92,7 @@ static const Menu MENUS[] = {
 		{ "New Color Balance Adjustment Layer", "layer.adjustment.colorBalance" },
 		{ "New Black & White Adjustment Layer", "layer.adjustment.blackWhite" },
 		{ "New Photo Filter Adjustment Layer", "layer.adjustment.photoFilter" },
+		{ "New Channel Mixer Adjustment Layer", "layer.adjustment.channelMixer" },
 		{ "New Invert Adjustment Layer", "layer.adjustment.invert" },
 		{ "New Posterize Adjustment Layer", "layer.adjustment.posterize" },
 		{ "New Threshold Adjustment Layer", "layer.adjustment.threshold" },

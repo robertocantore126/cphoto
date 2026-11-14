@@ -48,6 +48,14 @@ static int rows_for(Adjust *a, int sel, Row *r) {
 	case ADJ_PHOTO_FILTER:
 		r[n++] = (Row){ "Density", &a->filter_density, 0, 100, 100, 0, "%" };
 		break;
+	case ADJ_CHANNEL_MIXER: {
+		float *m = a->mixer[a->mixer_mono ? 0 : iclamp(sel, 0, 2)];
+		r[n++] = (Row){ "Red", &m[0], -200, 200, 100, 0, "%" };
+		r[n++] = (Row){ "Green", &m[1], -200, 200, 100, 0, "%" };
+		r[n++] = (Row){ "Blue", &m[2], -200, 200, 100, 0, "%" };
+		r[n++] = (Row){ "Constant", &m[3], -200, 200, 100, 0, "%" };
+		break;
+	}
 	case ADJ_POSTERIZE:
 		r[n++] = (Row){ "Levels", &a->posterize, 2, 255, 1, 0, "" };
 		break;
@@ -87,6 +95,7 @@ static const struct { AdjustKind kind; const char *icon, *cmd; } KINDS[] = {
 	{ ADJ_COLOR_BALANCE, "blend", "layer.adjustment.colorBalance" },
 	{ ADJ_BLACK_WHITE, "contrast", "layer.adjustment.blackWhite" },
 	{ ADJ_PHOTO_FILTER, "swatch-book", "layer.adjustment.photoFilter" },
+	{ ADJ_CHANNEL_MIXER, "palette", "layer.adjustment.channelMixer" },
 	{ ADJ_INVERT, "squares-subtract", "layer.adjustment.invert" },
 	{ ADJ_POSTERIZE, "layers", "layer.adjustment.posterize" },
 	{ ADJ_THRESHOLD, "square", "layer.adjustment.threshold" },
@@ -259,7 +268,18 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	static const char *tones[] = { "Shadows", "Midtones", "Highlights" };
 	bool levels = next.kind == ADJ_LEVELS, balance = next.kind == ADJ_COLOR_BALANCE;
 	bool curves = next.kind == ADJ_CURVES, photo = next.kind == ADJ_PHOTO_FILTER;
-	a->adj_channel = iclamp(a->adj_channel, 0, balance ? 2 : 3);
+	bool mixer = next.kind == ADJ_CHANNEL_MIXER;
+	a->adj_channel = iclamp(a->adj_channel, 0, balance || mixer ? 2 : 3);
+	if (mixer) {
+		static const char *mix_ch[] = { "Red", "Green", "Blue" };
+		static const char *mix_gray[] = { "Gray" };
+		int at = next.mixer_mono ? 0 : a->adj_channel;
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 88), y + fh), "Output Channel", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect dr = rect_make(body.x0 + pad + S(u, 88), y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh)) ui_dropdown(u, uid("pp.mixerch", 0), dr, next.mixer_mono ? mix_gray : mix_ch, next.mixer_mono ? 1 : 3, &at, NULL);
+		if (!next.mixer_mono) a->adj_channel = iclamp(at, 0, 2);
+		y += fh + S(u, 12);
+	}
 	if (levels || balance || curves) {
 		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 70), y + fh), balance ? "Tone" : "Channel", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 		Rect dr = rect_make(body.x0 + pad + S(u, 70), y, body.x1 - pad, y + fh);
@@ -272,6 +292,21 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	if (photo) {
 		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
 		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.preserve", 1), cb, "Preserve Luminosity", &next.filter_preserve)) changed = commit = true;
+		y += fh + S(u, 8);
+	}
+	if (mixer) { /* the row's total, as Photoshop warns when it is far from 100 %, and Monochrome */
+		float *m = next.mixer[next.mixer_mono ? 0 : a->adj_channel];
+		char total[64];
+		snprintf(total, sizeof total, "Total: %.0f%%", (m[0] + m[1] + m[2]) * 100.0f);
+		draw_text(&u->fb, rect_make(body.x1 - pad - S(u, 90), y, body.x1 - pad, y + fh), total, FONT_BODY, u->t.text_dim, ALIGN_RIGHT);
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad - S(u, 90), y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.mono", 0), cb, "Monochrome", &next.mixer_mono)) {
+			/* turning it on starts from Photoshop's grey mix (adjust_params.rs) */
+			if (next.mixer_mono) {
+				next.mixer[0][0] = 0.4f; next.mixer[0][1] = 0.4f; next.mixer[0][2] = 0.2f; next.mixer[0][3] = 0.0f;
+			}
+			changed = commit = true;
+		}
 		y += fh + S(u, 8);
 	}
 	if (balance) {
