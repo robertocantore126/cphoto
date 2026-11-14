@@ -1,0 +1,469 @@
+#include "ui.h"
+#include "engine.h"
+#include <stdio.h>
+
+/* ---- theme (ui-egui theme.rs: Pro is Photoshop's darkest brightness, ProMedium the default) ---- */
+
+Tokens tokens_for(int theme) {
+	Tokens t;
+	/* Pro (Dark) */
+	t.chrome = rgb(50, 50, 50);
+	t.canvas = rgb(40, 40, 40);
+	t.dock = rgb(30, 30, 30);
+	t.card = rgb(50, 50, 50);
+	t.card_border = rgb(30, 30, 30);
+	t.field = rgb(36, 36, 36);
+	t.field_border = rgb(74, 74, 74);
+	t.hover = rgb(66, 66, 66);
+	t.pressed = rgb(78, 78, 78);
+	t.text = rgb(222, 222, 222);
+	t.text_dim = rgb(178, 178, 178);
+	t.text_faint = rgb(128, 128, 128);
+	t.icon = rgb(200, 200, 200);
+	t.accent = rgb(55, 142, 240);
+	t.accent_soft = rgb(78, 78, 78);
+	t.separator = rgb(30, 30, 30);
+	t.tab_strip = rgb(38, 38, 38);
+	t.row_selected = rgb(82, 82, 82);
+	t.radius_sm = 3;
+	t.radius = 4;
+	if (theme == THEME_PRO_MEDIUM) {
+		t.chrome = rgb(83, 83, 83);
+		t.dock = rgb(66, 66, 66);
+		t.card = rgb(83, 83, 83);
+		t.card_border = rgb(66, 66, 66);
+		t.field = rgb(69, 69, 69);
+		t.field_border = rgb(104, 104, 104);
+		t.hover = rgb(98, 98, 98);
+		t.pressed = rgb(112, 112, 112);
+		t.text = rgb(238, 238, 238);
+		t.text_dim = rgb(212, 212, 212);
+		t.text_faint = rgb(160, 160, 160);
+		t.icon = rgb(226, 226, 226);
+		t.accent_soft = rgb(110, 110, 110);
+		t.separator = rgb(62, 62, 62);
+		t.tab_strip = rgb(74, 74, 74);
+		t.row_selected = rgb(107, 107, 107);
+	}
+	return t;
+}
+
+const char *theme_label(int theme) { return theme == THEME_PRO_DARK ? "Pro (Dark)" : "Pro (Medium Gray)"; }
+
+uint32_t uid(const char *s, int i) {
+	uint32_t h = 2166136261u;
+	for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
+	h = (h ^ (uint32_t)i) * 16777619u;
+	return h ? h : 1;
+}
+
+/* ---- frame ---- */
+
+bool ui_popup_open(Ui *u) { return u->popup.kind != POPUP_NONE; }
+void ui_close_popup(Ui *u) { u->popup.kind = POPUP_NONE; }
+
+void ui_begin(Ui *u) {
+	u->hot = 0;
+	u->cursor = NULL;
+	u->press_consumed = false;
+	if (u->popup.kind != POPUP_NONE) {
+		Popup *p = &u->popup;
+		p->hovered = -1;
+		if (rect_contains(p->r, u->mx, u->my)) {
+			int i = (u->my - p->r.y0 - S(u, 4)) / p->item_h;
+			/* separators add height: walk the items */
+			int y = p->r.y0 + S(u, 4);
+			for (int k = 0; k < p->n; k++) {
+				if (p->sep_before[k]) y += S(u, 9);
+				if (u->my >= y && u->my < y + p->item_h) { p->hovered = k; break; }
+				y += p->item_h;
+			}
+			(void)i;
+		}
+		if (u->pressed) {
+			if (rect_contains(p->r, u->mx, u->my)) {
+				if (p->hovered >= 0 && p->enabled[p->hovered]) {
+					u->popup_done = true;
+					u->popup_done_owner = p->owner;
+					u->popup_result = p->hovered;
+					p->kind = POPUP_NONE;
+				}
+				u->press_consumed = true;
+			} else if (!(p->kind == POPUP_MENU && rect_contains(p->anchor, u->mx, u->my))) {
+				/* a press outside closes it; a press on the menu bar may open another menu */
+				bool on_bar = p->kind == POPUP_MENU && u->my >= p->anchor.y0 && u->my < p->anchor.y1;
+				p->kind = POPUP_NONE;
+				if (!on_bar) u->press_consumed = true;
+			} else {
+				p->kind = POPUP_NONE; /* clicking the open menu's title closes it */
+				u->press_consumed = true;
+			}
+		}
+		if (u->popup.kind != POPUP_NONE) {
+			for (int k = 0; k < u->nkeys; k++) {
+				if (u->keys[k] == VK_ESCAPE) { u->popup.kind = POPUP_NONE; u->keys[k] = 0; }
+				else if (u->keys[k] == VK_DOWN || u->keys[k] == VK_UP) {
+					int dir = u->keys[k] == VK_DOWN ? 1 : -1;
+					int h = p->hovered;
+					for (int step = 0; step < p->n; step++) {
+						h = (h + dir + p->n) % p->n;
+						if (p->enabled[h]) break;
+					}
+					p->hovered = h;
+					u->keys[k] = 0;
+				}
+			}
+		}
+	}
+}
+
+void ui_end(Ui *u) {
+	u->pressed = u->released = u->rpressed = u->dbl = false;
+	u->wheel = 0;
+	u->nkeys = 0;
+	u->nchars = 0;
+	if (!u->down) u->active = 0;
+	u->popup_done = false;
+}
+
+bool ui_hover(Ui *u, Rect r) {
+	if (!rect_contains(r, u->mx, u->my)) return false;
+	if (u->popup.kind != POPUP_NONE && rect_contains(u->popup.r, u->mx, u->my)) return false;
+	return true;
+}
+
+static bool press_in(Ui *u, Rect r) { return u->pressed && !u->press_consumed && ui_hover(u, r); }
+
+bool ui_clicked(Ui *u, uint32_t id, Rect r) {
+	if (press_in(u, r)) u->active = id;
+	return u->released && u->active == id && ui_hover(u, r);
+}
+
+bool ui_key(Ui *u, int vk) {
+	for (int i = 0; i < u->nkeys; i++)
+		if (u->keys[i] == vk) { u->keys[i] = 0; return true; }
+	return false;
+}
+
+/* ---- icons: rasterised once per (name, size), cached ---- */
+
+typedef struct { char name[48]; int size; uint8_t *mask; } IconEntry;
+static IconEntry *g_icons;
+static int g_nicons, g_capicons;
+
+static const uint8_t *icon_mask(Ui *u, const char *name, int size) {
+	for (int i = 0; i < g_nicons; i++)
+		if (g_icons[i].size == size && strcmp(g_icons[i].name, name) == 0) return g_icons[i].mask;
+	if (g_nicons == g_capicons) {
+		g_capicons = g_capicons ? g_capicons * 2 : 64;
+		g_icons = xrealloc(g_icons, sizeof(IconEntry) * g_capicons);
+	}
+	IconEntry *e = &g_icons[g_nicons++];
+	snprintf(e->name, sizeof e->name, "%s", name);
+	e->size = size;
+	e->mask = xcalloc((size_t)size * size, 1);
+	wchar_t path[MAX_PATH];
+	swprintf(path, MAX_PATH, L"%s\\icons\\%hs.svg", u->asset_dir, name);
+	FILE *f = _wfopen(path, L"rb");
+	if (f) {
+		fseek(f, 0, SEEK_END);
+		long n = ftell(f);
+		fseek(f, 0, SEEK_SET);
+		char *txt = xmalloc((size_t)n + 1);
+		size_t got = fread(txt, 1, (size_t)n, f);
+		txt[got] = 0;
+		fclose(f);
+		svg_render(txt, size, 1.75f, e->mask);
+		free(txt);
+	}
+	return e->mask;
+}
+
+void ui_icon(Ui *u, const char *name, int cx, int cy, int size, Color c) {
+	const uint8_t *m = icon_mask(u, name, size);
+	draw_mask(&u->fb, cx - size / 2, cy - size / 2, m, size, size, c);
+}
+
+bool ui_icon_button(Ui *u, uint32_t id, Rect r, const char *icon, bool selected, bool enabled) {
+	bool hov = enabled && ui_hover(u, r);
+	bool click = enabled && ui_clicked(u, id, r);
+	Tokens *t = &u->t;
+	if (selected) fill_rrect(&u->fb, r, t->radius, t->accent_soft);
+	else if (hov) fill_rrect(&u->fb, r, t->radius, u->active == id ? t->pressed : t->hover);
+	int size = S(u, 18);
+	if (rect_h(r) < S(u, 24)) size = S(u, 14);
+	ui_icon(u, icon, (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, size, enabled ? t->icon : t->text_faint);
+	return click;
+}
+
+bool ui_text_button(Ui *u, uint32_t id, Rect r, const char *label, bool primary, bool enabled) {
+	bool hov = enabled && ui_hover(u, r);
+	bool click = enabled && ui_clicked(u, id, r);
+	Tokens *t = &u->t;
+	float rad = rect_h(r) * 0.5f; /* Pro: pill buttons */
+	if (primary) {
+		fill_rrect(&u->fb, r, rad, hov ? rgb(75, 156, 245) : t->accent);
+		draw_text(&u->fb, r, label, FONT_MEDIUM, rgb(255, 255, 255), ALIGN_CENTER);
+	} else {
+		if (hov) fill_rrect(&u->fb, r, rad, t->hover);
+		stroke_rrect(&u->fb, r, rad, fmax2(1.0f, u->sc * 1.5f), enabled ? t->text_dim : t->text_faint);
+		draw_text(&u->fb, r, label, FONT_MEDIUM, enabled ? t->text : t->text_faint, ALIGN_CENTER);
+	}
+	return click;
+}
+
+bool ui_checkbox(Ui *u, uint32_t id, Rect r, const char *label, bool *v) {
+	Tokens *t = &u->t;
+	int box = S(u, 14);
+	Rect b = rect_xywh(r.x0, (r.y0 + r.y1 - box) / 2, box, box);
+	bool click = ui_clicked(u, id, r);
+	if (click) *v = !*v;
+	if (*v) {
+		fill_rrect(&u->fb, b, t->radius_sm, t->accent);
+		float s = (float)box;
+		draw_line(&u->fb, b.x0 + s * 0.22f, b.y0 + s * 0.52f, b.x0 + s * 0.42f, b.y0 + s * 0.72f, fmax2(1.5f, u->sc * 1.6f), rgb(255, 255, 255));
+		draw_line(&u->fb, b.x0 + s * 0.42f, b.y0 + s * 0.72f, b.x0 + s * 0.78f, b.y0 + s * 0.3f, fmax2(1.5f, u->sc * 1.6f), rgb(255, 255, 255));
+	} else {
+		fill_rrect(&u->fb, b, t->radius_sm, t->field);
+		stroke_rrect(&u->fb, b, t->radius_sm, fmax2(1.0f, u->sc), ui_hover(u, r) ? t->text_dim : t->field_border);
+	}
+	if (label) draw_text(&u->fb, rect_make(b.x1 + S(u, 6), r.y0, r.x1, r.y1), label, FONT_BODY, t->text, ALIGN_LEFT);
+	return click;
+}
+
+static void format_num(char *out, size_t cap, float v, int decimals) {
+	if (decimals <= 0) snprintf(out, cap, "%d", (int)lroundf(v));
+	else snprintf(out, cap, "%.*f", decimals, v);
+}
+
+/* Shared text editing for the focused field: returns true on commit. */
+static void edit_keys(Ui *u, bool numeric) {
+	size_t len = strlen(u->edit);
+	for (int i = 0; i < u->nchars; i++) {
+		wchar_t c = u->chars[i];
+		if (c == 8) { /* backspace */
+			if (u->edit_fresh) { u->edit[0] = 0; len = 0; u->edit_fresh = false; }
+			else if (len) u->edit[--len] = 0;
+			continue;
+		}
+		if (c < 32) continue;
+		if (numeric && !((c >= '0' && c <= '9') || c == '.' || c == '-' || c == ',')) continue;
+		if (u->edit_fresh) { u->edit[0] = 0; len = 0; u->edit_fresh = false; }
+		if (c == ',') c = '.';
+		if (c < 128 && len + 1 < sizeof u->edit) { u->edit[len++] = (char)c; u->edit[len] = 0; }
+		else if (c >= 128 && len + 4 < sizeof u->edit) {
+			char mb[8];
+			int n = WideCharToMultiByte(CP_UTF8, 0, &c, 1, mb, 8, NULL, NULL);
+			memcpy(u->edit + len, mb, n);
+			len += n;
+			u->edit[len] = 0;
+		}
+	}
+	u->nchars = 0;
+	if (ui_key(u, VK_RETURN) || ui_key(u, VK_TAB)) u->edit_commit = true;
+	if (ui_key(u, VK_ESCAPE)) u->edit_cancel = true;
+}
+
+static void draw_field(Ui *u, Rect r, const char *text, bool focused, bool fresh, const char *suffix) {
+	Tokens *t = &u->t;
+	fill_rrect(&u->fb, r, t->radius_sm, t->field);
+	stroke_rrect(&u->fb, r, t->radius_sm, fmax2(1.0f, u->sc), focused ? t->accent : t->field_border);
+	int sw = suffix ? text_width(FONT_SMALL, suffix) + S(u, 6) : 0;
+	Rect tr = rect_make(r.x0 + S(u, 6), r.y0, r.x1 - S(u, 6) - sw, r.y1);
+	if (focused && fresh) {
+		int w = text_width(FONT_BODY, text);
+		fill_rect(&u->fb, rect_make(tr.x1 - w - 1, r.y0 + S(u, 4), tr.x1 + 1, r.y1 - S(u, 4)), with_alpha(t->accent, 140));
+	}
+	draw_text(&u->fb, tr, text, FONT_BODY, t->text, suffix ? ALIGN_RIGHT : ALIGN_LEFT);
+	if (focused && !fresh) {
+		int w = text_width(FONT_BODY, text);
+		int cx = suffix ? tr.x1 : tr.x0 + w;
+		fill_rect(&u->fb, rect_make(cx, r.y0 + S(u, 5), cx + imax(1, S(u, 1)), r.y1 - S(u, 5)), t->text);
+	}
+	if (suffix) draw_text(&u->fb, rect_make(r.x1 - S(u, 6) - sw, r.y0, r.x1 - S(u, 4), r.y1), suffix, FONT_SMALL, t->text_faint, ALIGN_CENTER);
+}
+
+int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float per_px, const char *suffix, int decimals) {
+	int result = 0;
+	bool hov = ui_hover(u, r);
+	if (hov) u->cursor = IDC_SIZEWE;
+	if (press_in(u, r)) {
+		if (u->focus && u->focus != id) u->edit_commit = true; /* another field loses focus */
+		u->active = id;
+		u->drag_v0 = *v;
+		u->dragged = false;
+		u->press_x = u->mx;
+	}
+	if (u->active == id && u->down) {
+		int dx = u->mx - u->press_x;
+		if (abs(dx) > S(u, 3)) u->dragged = true;
+		if (u->dragged) {
+			float step = per_px * ((u->mods & KMOD_SHIFT) ? 10.0f : 1.0f);
+			float nv = fclamp(u->drag_v0 + dx * step, lo, hi);
+			if (decimals <= 0) nv = roundf(nv);
+			if (nv != *v) { *v = nv; result = 1; }
+		}
+	}
+	if (u->active == id && u->released) {
+		if (u->dragged) result = 2;
+		else if (hov) { /* a click focuses the field for typing */
+			u->focus = id;
+			format_num(u->edit, sizeof u->edit, *v, decimals);
+			u->edit_fresh = true;
+			u->edit_commit = u->edit_cancel = false;
+		}
+	}
+	if (hov && u->wheel != 0 && u->focus != id) {
+		float step = decimals > 0 ? powf(10.0f, (float)-decimals) : 1.0f;
+		if (u->mods & KMOD_SHIFT) step *= 10;
+		*v = fclamp(*v + (u->wheel > 0 ? step : -step), lo, hi);
+		u->wheel = 0;
+		result = 2;
+	}
+	bool focused = u->focus == id;
+	if (focused) {
+		edit_keys(u, true);
+		if (u->pressed && !hov && !u->press_consumed) u->edit_commit = true;
+		if (u->edit_cancel) { u->focus = 0; u->edit_cancel = false; }
+		else if (u->edit_commit) {
+			if (u->edit[0]) {
+				float nv = fclamp((float)atof(u->edit), lo, hi);
+				if (decimals <= 0) nv = roundf(nv);
+				*v = nv;
+				result = 2;
+			}
+			u->focus = 0;
+			u->edit_commit = false;
+		}
+	}
+	char txt[64];
+	if (u->focus == id) snprintf(txt, sizeof txt, "%s", u->edit);
+	else format_num(txt, sizeof txt, *v, decimals);
+	draw_field(u, r, txt, u->focus == id, u->edit_fresh, suffix);
+	return result;
+}
+
+bool ui_text_field(Ui *u, uint32_t id, Rect r, char *buf, int cap, bool *committed) {
+	*committed = false;
+	bool hov = ui_hover(u, r);
+	if (hov) u->cursor = IDC_IBEAM;
+	if (u->focus != id) {
+		/* callers focus a text field by setting u->focus and u->edit themselves */
+		draw_field(u, r, buf, false, false, NULL);
+		return false;
+	}
+	edit_keys(u, false);
+	if (u->pressed && !hov && !u->press_consumed) u->edit_commit = true;
+	if (u->edit_cancel) { u->focus = 0; u->edit_cancel = false; }
+	else if (u->edit_commit) {
+		snprintf(buf, cap, "%s", u->edit);
+		u->focus = 0;
+		u->edit_commit = false;
+		*committed = true;
+	}
+	draw_field(u, r, u->focus == id ? u->edit : buf, u->focus == id, u->edit_fresh, NULL);
+	return *committed;
+}
+
+bool ui_dropdown(Ui *u, uint32_t id, Rect r, const char **items, int n, int *sel, const bool *sep) {
+	Tokens *t = &u->t;
+	bool hov = ui_hover(u, r);
+	if (ui_clicked(u, id, r) || (press_in(u, r) && false)) {
+		ui_open_popup(u, POPUP_DROPDOWN, id, r);
+		for (int i = 0; i < n; i++) ui_popup_item(u, items[i], NULL, true, sep ? sep[i] : false, i == *sel);
+		u->popup.hovered = *sel;
+	}
+	fill_rrect(&u->fb, r, t->radius_sm, hov ? t->hover : t->field);
+	stroke_rrect(&u->fb, r, t->radius_sm, fmax2(1.0f, u->sc), t->field_border);
+	draw_text(&u->fb, rect_make(r.x0 + S(u, 8), r.y0, r.x1 - S(u, 22), r.y1), (*sel >= 0 && *sel < n) ? items[*sel] : "", FONT_BODY, t->text, ALIGN_LEFT);
+	ui_icon(u, "chevron-down", r.x1 - S(u, 12), (r.y0 + r.y1) / 2, S(u, 14), t->text_dim);
+	int pick;
+	if (ui_popup_result(u, id, &pick) && pick != *sel) { *sel = pick; return true; }
+	return false;
+}
+
+void ui_tab(Ui *u, Rect r, const char *label, bool selected) {
+	Tokens *t = &u->t;
+	if (selected) fill_rect(&u->fb, r, t->card);
+	draw_text(&u->fb, r, label, selected ? FONT_MEDIUM : FONT_BODY, selected ? t->text : t->text_faint, ALIGN_CENTER);
+}
+
+void ui_separator_v(Ui *u, int x, int y0, int y1) {
+	fill_rect(&u->fb, rect_make(x, y0, x + imax(1, S(u, 1)), y1), u->t.separator);
+}
+
+/* ---- popups ---- */
+
+void ui_open_popup(Ui *u, int kind, uint32_t owner, Rect anchor) {
+	Popup *p = &u->popup;
+	memset(p, 0, sizeof *p);
+	p->kind = kind;
+	p->owner = owner;
+	p->anchor = anchor;
+	p->hovered = -1;
+	p->item_h = S(u, kind == POPUP_MENU ? 26 : 24);
+}
+
+void ui_popup_item(Ui *u, const char *label, const char *shortcut, bool enabled, bool sep_before, bool checked) {
+	Popup *p = &u->popup;
+	if (p->n >= POPUP_MAX) return;
+	p->label[p->n] = label;
+	p->shortcut[p->n] = shortcut;
+	p->enabled[p->n] = enabled;
+	p->sep_before[p->n] = sep_before;
+	p->checked[p->n] = checked;
+	p->n++;
+	/* size and place: below the anchor, kept inside the window */
+	int w = rect_w(p->anchor);
+	int h = S(u, 8);
+	for (int i = 0; i < p->n; i++) {
+		int tw = text_width(FONT_BODY, p->label[i]) + S(u, 44);
+		if (p->shortcut[i] && p->shortcut[i][0]) tw += text_width(FONT_BODY, p->shortcut[i]) + S(u, 36);
+		if (tw > w) w = tw;
+		h += p->item_h + (p->sep_before[i] ? S(u, 9) : 0);
+	}
+	if (p->kind == POPUP_MENU) w = imax(w, S(u, 220));
+	int x = p->anchor.x0, y = p->anchor.y1 + (p->kind == POPUP_DROPDOWN ? S(u, 2) : 0);
+	if (x + w > u->fb.w) x = u->fb.w - w;
+	if (y + h > u->fb.h) {
+		/* no room below: above the anchor if it fits there, else as low as the window allows */
+		y = p->anchor.y0 - h >= 0 ? p->anchor.y0 - h : imax(0, u->fb.h - h);
+	}
+	p->r = rect_xywh(x, y, w, h);
+}
+
+bool ui_popup_result(Ui *u, uint32_t owner, int *index) {
+	if (u->popup_done && u->popup_done_owner == owner) {
+		*index = u->popup_result;
+		u->popup_done = false;
+		return true;
+	}
+	return false;
+}
+
+void ui_draw_popup(Ui *u) {
+	Popup *p = &u->popup;
+	if (p->kind == POPUP_NONE) return;
+	Tokens *t = &u->t;
+	fb_reset_clip(&u->fb);
+	Rect sh = rect_make(p->r.x0 + S(u, 2), p->r.y0 + S(u, 3), p->r.x1 + S(u, 2), p->r.y1 + S(u, 4));
+	fill_rrect(&u->fb, sh, t->radius, rgba(0, 0, 0, 90));
+	fill_rrect(&u->fb, p->r, t->radius, t->card);
+	stroke_rrect(&u->fb, p->r, t->radius, fmax2(1.0f, u->sc), t->field_border);
+	int y = p->r.y0 + S(u, 4);
+	for (int i = 0; i < p->n; i++) {
+		if (p->sep_before[i]) {
+			fill_rect(&u->fb, rect_make(p->r.x0 + S(u, 8), y + S(u, 4), p->r.x1 - S(u, 8), y + S(u, 4) + imax(1, S(u, 1))), t->field_border);
+			y += S(u, 9);
+		}
+		Rect ir = rect_make(p->r.x0 + S(u, 4), y, p->r.x1 - S(u, 4), y + p->item_h);
+		if (i == p->hovered && p->enabled[i]) fill_rrect(&u->fb, ir, t->radius_sm, t->accent);
+		Color tc = !p->enabled[i] ? t->text_faint : (i == p->hovered ? rgb(255, 255, 255) : t->text);
+		if (p->checked[i]) ui_icon(u, "check", ir.x0 + S(u, 12), (ir.y0 + ir.y1) / 2, S(u, 14), tc);
+		draw_text(&u->fb, rect_make(ir.x0 + S(u, 26), ir.y0, ir.x1 - S(u, 8), ir.y1), p->label[i], FONT_BODY, tc, ALIGN_LEFT);
+		if (p->shortcut[i] && p->shortcut[i][0])
+			draw_text(&u->fb, rect_make(ir.x0, ir.y0, ir.x1 - S(u, 10), ir.y1), p->shortcut[i], FONT_BODY,
+				i == p->hovered && p->enabled[i] ? rgb(235, 235, 235) : t->text_faint, ALIGN_RIGHT);
+		y += p->item_h;
+	}
+}

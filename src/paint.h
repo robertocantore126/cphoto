@@ -1,0 +1,58 @@
+/* Brush engine (port of the round-tip core of photocraft-paint).
+ *
+ * Dabs composite with "build-up up to stroke opacity" semantics: within one stroke, coverage
+ * accumulates with flow towards each dab's opacity ceiling (c <- c + v*(ceil - c)), and the stroke
+ * composites once at the stroke opacity over the layer as it was before the stroke. */
+#ifndef PC_PAINT_H
+#define PC_PAINT_H
+
+#include "doc.h"
+
+typedef struct {
+	float size;      /* diameter in pixels */
+	float hardness;  /* 0 soft .. 1 hard */
+	float spacing;   /* fraction of the diameter */
+	float opacity;   /* stroke ceiling */
+	float flow;      /* per-dab build-up */
+	bool pressure_size;
+	bool pressure_opacity;
+	float color[4];  /* straight RGBA */
+	bool erase;
+	bool aliased;    /* Pencil: coverage 0 or 1 on the pixel grid */
+	BlendMode mode;
+} BrushSettings;
+
+void brush_default(BrushSettings *b);
+
+typedef struct { double x, y; float pressure; double time; } StrokePoint;
+
+void tip_shape(float radius, float hardness, float *core, float *shoulder);
+float tip_coverage(float d, float radius, float hardness);
+void grid_center(double x, double y, float diameter, float *cx, float *cy);
+
+#define COV_TILE 64
+
+typedef struct {
+	BrushSettings b;
+	Surface pre;          /* the layer before the stroke (shares tiles) */
+	const Surface *sel;   /* selection coverage, or NULL */
+	bool lock_alpha;
+	bool erase_to_color;  /* Background layer: the eraser paints the background colour */
+	float erase_color[4];
+	Rect clip;            /* document bounds */
+	int ctw, cth;
+	float **cov;          /* COV_TILE^2 tiles over clip, lazily allocated */
+	Rect bounds;          /* everything painted so far */
+	StrokePoint last;
+	bool has_last;
+	double carry;         /* path distance to the next dab */
+	int ndabs;
+} StrokeRenderer;
+
+void stroke_begin(StrokeRenderer *s, const BrushSettings *b, const Surface *layer, const Surface *sel, Rect clip, bool lock_alpha);
+/* Adds a pointer sample, places the dabs it reaches, and repaints target from pre + coverage over
+ * the damaged rect, which it returns. */
+Rect stroke_add(StrokeRenderer *s, StrokePoint p, Surface *target);
+void stroke_end(StrokeRenderer *s);
+
+#endif

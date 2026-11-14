@@ -1,0 +1,186 @@
+#include "compose.h"
+
+static bool layer_touches(const Layer *l, Rect r) {
+	if (l->pixels.def[pf_channels(l->pixels.fmt) - 1] > 0) return true; /* non-transparent default */
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
+		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++)
+			if (surface_tile(&l->pixels, tx, ty)) return true;
+	return false;
+}
+
+void compose_region(const Document *d, Rect r, float *out) {
+	int w = rect_w(r), h = rect_h(r);
+	size_t n = (size_t)w * h;
+	memset(out, 0, n * 4 * sizeof(float));
+	float *src = xmalloc(n * 4 * sizeof(float));
+	float *base_alpha = xmalloc(n * sizeof(float)); /* content alpha of the current clipping base */
+	bool base_visible = false, base_loaded = false;
+
+	for (int li = 0; li < d->nlayers; li++) {
+		const Layer *l = &d->layers[li];
+		if (!l->clipped) {
+			base_visible = l->visible;
+			base_loaded = false;
+		}
+		if (!l->visible || (l->clipped && !base_visible)) continue;
+		float opacity = l->opacity * l->fill_opacity;
+		if (opacity <= 0.0f) {
+			if (!l->clipped) { /* still the base of its clipping group */
+				surface_read_rgba_region(&l->pixels, r, src);
+				for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
+				base_loaded = true;
+			}
+			continue;
+		}
+		if (!layer_touches(l, r)) {
+			if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); base_loaded = true; }
+			continue;
+		}
+		surface_read_rgba_region(&l->pixels, r, src);
+		if (!l->clipped) {
+			for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
+			base_loaded = true;
+		} else if (base_loaded) {
+			for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
+		}
+		BlendMode mode = l->blend == BLEND_PASS_THROUGH ? BLEND_NORMAL : l->blend;
+		for (int y = 0; y < h; y++) {
+			float *o = out + (size_t)y * w * 4;
+			float *s = src + (size_t)y * w * 4;
+			for (int x = 0; x < w; x++, o += 4, s += 4) {
+				if (s[3] <= 0.0f) continue;
+				if (mode == BLEND_DISSOLVE) {
+					/* per-pixel coverage decision from document coordinates (deterministic) */
+					float a = s[3] * opacity;
+					float keep = dither_noise(r.x0 + x, r.y0 + y) < a ? 1.0f : 0.0f;
+					float s2[4] = { s[0], s[1], s[2], keep };
+					composite(BLEND_NORMAL, o, s2, 1.0f, o);
+				} else if (mode == BLEND_NORMAL && s[3] >= 1.0f && opacity >= 1.0f) {
+					o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = 1.0f;
+				} else {
+					composite(mode, o, s, opacity, o);
+				}
+			}
+		}
+	}
+	free(src);
+	free(base_alpha);
+}
+
+/* ---- display cache ---- */
+
+void cache_init(CompCache *c, int w, int h) {
+	memset(c, 0, sizeof *c);
+	c->w = w;
+	c->h = h;
+	int lw = w, lh = h;
+	for (int k = 0; k < MIP_MAX; k++) {
+		c->lw[k] = lw;
+		c->lh[k] = lh;
+		c->lvl[k] = xcalloc((size_t)lw * lh, 4);
+		c->levels = k + 1;
+		if (lw <= 1 && lh <= 1) break;
+		lw = imax(1, (lw + 1) / 2);
+		lh = imax(1, (lh + 1) / 2);
+	}
+	c->tw = (w + TILE_SIZE - 1) / TILE_SIZE;
+	c->th = (h + TILE_SIZE - 1) / TILE_SIZE;
+	c->dirty = xmalloc((size_t)c->tw * c->th);
+	cache_invalidate_all(c);
+}
+
+void cache_free(CompCache *c) {
+	for (int k = 0; k < c->levels; k++) free(c->lvl[k]);
+	free(c->dirty);
+	memset(c, 0, sizeof *c);
+}
+
+void cache_invalidate(CompCache *c, Rect r) {
+	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
+	if (rect_is_empty(r)) return;
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
+		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++)
+			c->dirty[ty * c->tw + tx] = 1;
+}
+
+void cache_invalidate_all(CompCache *c) {
+	memset(c->dirty, 1, (size_t)c->tw * c->th);
+}
+
+typedef struct {
+	CompCache *c;
+	const Document *d;
+	int *list;
+} ComposeJob;
+
+static void compose_tile(void *ctx, int i) {
+	ComposeJob *j = ctx;
+	CompCache *c = j->c;
+	int t = j->list[i];
+	int tx = t % c->tw, ty = t / c->tw;
+	Rect r = rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->w, c->h));
+	int w = rect_w(r), h = rect_h(r);
+	float *buf = xmalloc((size_t)w * h * 4 * sizeof(float));
+	compose_region(j->d, r, buf);
+	for (int y = 0; y < h; y++) {
+		uint8_t *o = c->lvl[0] + ((size_t)(r.y0 + y) * c->w + r.x0) * 4;
+		const float *s = buf + (size_t)y * w * 4;
+		for (int x = 0; x < w; x++, o += 4, s += 4) {
+			float a = fclamp(s[3], 0, 1);
+			o[0] = (uint8_t)(fclamp(s[0], 0, 1) * a * 255.0f + 0.5f);
+			o[1] = (uint8_t)(fclamp(s[1], 0, 1) * a * 255.0f + 0.5f);
+			o[2] = (uint8_t)(fclamp(s[2], 0, 1) * a * 255.0f + 0.5f);
+			o[3] = (uint8_t)(a * 255.0f + 0.5f);
+		}
+	}
+	free(buf);
+}
+
+typedef struct { CompCache *c; int k; Rect r; } MipJob;
+
+static void mip_rows(void *ctx, int i) {
+	MipJob *j = ctx;
+	CompCache *c = j->c;
+	int k = j->k;
+	int y = j->r.y0 + i;
+	const uint8_t *src = c->lvl[k - 1];
+	int sw = c->lw[k - 1], sh = c->lh[k - 1];
+	uint8_t *o = c->lvl[k] + ((size_t)y * c->lw[k] + j->r.x0) * 4;
+	int y0 = imin(2 * y, sh - 1), y1 = imin(2 * y + 1, sh - 1);
+	for (int x = j->r.x0; x < j->r.x1; x++, o += 4) {
+		int x0 = imin(2 * x, sw - 1), x1 = imin(2 * x + 1, sw - 1);
+		const uint8_t *a = src + ((size_t)y0 * sw + x0) * 4, *b = src + ((size_t)y0 * sw + x1) * 4;
+		const uint8_t *cc = src + ((size_t)y1 * sw + x0) * 4, *d = src + ((size_t)y1 * sw + x1) * 4;
+		for (int ch = 0; ch < 4; ch++) o[ch] = (uint8_t)((a[ch] + b[ch] + cc[ch] + d[ch] + 2) >> 2);
+	}
+}
+
+bool cache_update(CompCache *c, const Document *d) {
+	int count = 0;
+	for (int i = 0; i < c->tw * c->th; i++) if (c->dirty[i]) count++;
+	if (!count) return false;
+	int *list = xmalloc(sizeof(int) * count);
+	Rect changed = { 0, 0, 0, 0 };
+	count = 0;
+	for (int i = 0; i < c->tw * c->th; i++) {
+		if (!c->dirty[i]) continue;
+		list[count++] = i;
+		c->dirty[i] = 0;
+		changed = rect_union(changed, tile_rect(i % c->tw, i / c->tw));
+	}
+	ComposeJob job = { c, d, list };
+	par_for(count, compose_tile, &job);
+	free(list);
+	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
+	/* refresh mips over the changed region, level by level */
+	Rect r = changed;
+	for (int k = 1; k < c->levels; k++) {
+		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
+		r = rect_isect(r, rect_make(0, 0, c->lw[k], c->lh[k]));
+		if (rect_is_empty(r)) break;
+		MipJob mj = { c, k, r };
+		par_for(rect_h(r), mip_rows, &mj);
+	}
+	c->generation++;
+	return true;
+}

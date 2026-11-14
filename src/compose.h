@@ -1,0 +1,32 @@
+/* CPU compositor (port of photocraft-compose's reference path for pixel layers) and the
+ * display cache: the composite kept as premultiplied RGBA8 per 256-tile, plus a mip pyramid
+ * so a zoomed-out view samples a few pixels per screen pixel, not hundreds. */
+#ifndef PC_COMPOSE_H
+#define PC_COMPOSE_H
+
+#include "doc.h"
+
+/* Straight RGBA f32 of the visible layer stack over transparency, rect_w*rect_h*4 floats. */
+void compose_region(const Document *d, Rect r, float *out);
+
+#define MIP_MAX 16
+
+typedef struct {
+	int w, h;          /* document size */
+	int levels;
+	uint8_t *lvl[MIP_MAX]; /* premultiplied RGBA8, row-major */
+	int lw[MIP_MAX], lh[MIP_MAX];
+	int tw, th;
+	uint8_t *dirty;    /* per tile of level 0 */
+	Rect mip_dirty;    /* level-0 region whose mips are stale */
+	int generation;    /* bumps on every update that changed pixels */
+} CompCache;
+
+void cache_init(CompCache *c, int w, int h);
+void cache_free(CompCache *c);
+void cache_invalidate(CompCache *c, Rect r);
+void cache_invalidate_all(CompCache *c);
+/* Recompose the dirty tiles (in parallel) and refresh their mips. Returns true if anything changed. */
+bool cache_update(CompCache *c, const Document *d);
+
+#endif

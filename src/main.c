@@ -1,0 +1,374 @@
+/* PhotoCraft C: Win32 entry point. Owns the window, turns mouse/pen/keyboard messages into
+ * app calls, and provides the platform services (file dialogs, messages) the engine asks for. */
+#include "app.h"
+#include "io.h"
+#include <stdio.h>
+#include <commdlg.h>
+#include <shellapi.h>
+#include <dwmapi.h>
+
+static App g_app;
+static HWND g_hwnd;
+#define ANTS_TIMER 1
+
+static int key_mods(void) {
+	int m = 0;
+	if (GetKeyState(VK_SHIFT) & 0x8000) m |= KMOD_SHIFT;
+	if (GetKeyState(VK_CONTROL) & 0x8000) m |= KMOD_CTRL;
+	if (GetKeyState(VK_MENU) & 0x8000) m |= KMOD_ALT;
+	return m;
+}
+
+/* ---- services ---- */
+
+static bool pick_open(void *app, wchar_t *out, int cap) {
+	App *a = app;
+	OPENFILENAMEW ofn = { sizeof ofn };
+	out[0] = 0;
+	ofn.hwndOwner = a->hwnd;
+	ofn.lpstrFilter = L"All supported\0*.pcc;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0PhotoCraft C (*.pcc)\0*.pcc\0Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All files\0*.*\0";
+	ofn.lpstrFile = out;
+	ofn.nMaxFile = cap;
+	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+	return GetOpenFileNameW(&ofn) != 0;
+}
+
+static bool pick_save(void *app, wchar_t *out, int cap, const char *name, bool flat) {
+	App *a = app;
+	OPENFILENAMEW ofn = { sizeof ofn };
+	MultiByteToWideChar(CP_UTF8, 0, name, -1, out, cap);
+	ofn.hwndOwner = a->hwnd;
+	ofn.lpstrFilter = flat ? L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg\0" : L"PhotoCraft C (*.pcc)\0*.pcc\0";
+	ofn.lpstrDefExt = flat ? L"png" : L"pcc";
+	ofn.lpstrFile = out;
+	ofn.nMaxFile = cap;
+	ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+	if (!GetSaveFileNameW(&ofn)) return false;
+	/* the filter decides the extension when the name has none of ours */
+	if (flat && ofn.nFilterIndex == 2) {
+		wchar_t *dot = wcsrchr(out, L'.');
+		if (!dot || (_wcsicmp(dot, L".jpg") && _wcsicmp(dot, L".jpeg"))) wcscat(out, L".jpg");
+	}
+	return true;
+}
+
+static void new_dialog(void *app) {
+	App *a = app;
+	a->dialog = 1;
+}
+
+static void message(void *app, const char *title, const char *text) {
+	App *a = app;
+	wchar_t t[128], m[600];
+	MultiByteToWideChar(CP_UTF8, 0, title, -1, t, 128);
+	MultiByteToWideChar(CP_UTF8, 0, text, -1, m, 600);
+	MessageBoxW(a->hwnd, m, t, MB_OK | MB_ICONINFORMATION);
+}
+
+/* ---- painting ---- */
+
+static void paint_now(HWND hwnd) {
+	RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
+}
+
+static void update_ants_timer(void) {
+	Session *s = &g_app.s;
+	bool want = s->doc && (s->doc->has_selection || s->dragging || s->poly_active);
+	if (want != g_app.ants_timer) {
+		if (want) SetTimer(g_hwnd, ANTS_TIMER, 120, NULL);
+		else KillTimer(g_hwnd, ANTS_TIMER);
+		g_app.ants_timer = want;
+	}
+}
+
+static void open_file(const wchar_t *path) {
+	if (!app_wants_close(&g_app)) return;
+	if (session_open_path(&g_app.s, path)) app_after_document(&g_app);
+	paint_now(g_hwnd);
+}
+
+/* ---- pen input (WM_POINTER): pressure and the coalesced samples between messages ---- */
+
+static bool g_pen_ui; /* this pen contact started outside the canvas: let Windows turn it into mouse input */
+
+static void pen_point(HWND hwnd, const POINTER_PEN_INFO *pi, double *x, double *y, float *pressure) {
+	POINT p = pi->pointerInfo.ptPixelLocation;
+	ScreenToClient(hwnd, &p);
+	/* HIMETRIC location gives sub-pixel precision when the device reports it */
+	*x = p.x;
+	*y = p.y;
+	*pressure = (pi->penMask & PEN_MASK_PRESSURE) ? pi->pressure / 1024.0f : 1.0f;
+}
+
+static LRESULT handle_pointer(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	UINT32 id = GET_POINTERID_WPARAM(wp);
+	POINTER_INPUT_TYPE type;
+	if (!GetPointerType(id, &type) || type != PT_PEN) return DefWindowProcW(hwnd, msg, wp, lp);
+	POINTER_PEN_INFO pi;
+	if (!GetPointerPenInfo(id, &pi)) return DefWindowProcW(hwnd, msg, wp, lp);
+	double x, y;
+	float pr;
+	pen_point(hwnd, &pi, &x, &y, &pr);
+	Ui *u = &g_app.ui;
+	u->mx = (int)x;
+	u->my = (int)y;
+	if (msg == WM_POINTERDOWN) {
+		bool barrel = (pi.penFlags & PEN_FLAG_BARREL) != 0;
+		if (!barrel && app_canvas_press(&g_app, (int)x, (int)y, 0, pr, key_mods(), true)) {
+			g_pen_ui = false;
+			SetCapture(hwnd);
+			update_ants_timer();
+			paint_now(hwnd);
+			return 0;
+		}
+		g_pen_ui = true;
+		return DefWindowProcW(hwnd, msg, wp, lp);
+	}
+	if (msg == WM_POINTERUPDATE) {
+		if (g_pen_ui || !g_app.canvas_drag) return DefWindowProcW(hwnd, msg, wp, lp);
+		UINT32 count = 0;
+		POINTER_PEN_INFO hist[64];
+		count = 64;
+		if (GetPointerPenInfoHistory(id, &count, hist) && count > 1) {
+			if (count > 64) count = 64;
+			for (int i = (int)count - 1; i >= 0; i--) { /* oldest first */
+				double hx, hy;
+				float hp;
+				pen_point(hwnd, &hist[i], &hx, &hy, &hp);
+				app_canvas_motion(&g_app, hx, hy, hp, key_mods());
+			}
+		} else {
+			app_canvas_motion(&g_app, x, y, pr, key_mods());
+		}
+		InvalidateRect(hwnd, NULL, FALSE);
+		return 0;
+	}
+	if (msg == WM_POINTERUP) {
+		if (g_pen_ui) { g_pen_ui = false; return DefWindowProcW(hwnd, msg, wp, lp); }
+		ReleaseCapture();
+		app_canvas_release(&g_app, (int)x, (int)y, key_mods());
+		update_ants_timer();
+		paint_now(hwnd);
+		return 0;
+	}
+	return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+/* ---- window procedure ---- */
+
+static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	App *a = &g_app;
+	Ui *u = &a->ui;
+	switch (msg) {
+	case WM_PAINT: {
+		PAINTSTRUCT ps;
+		HDC dc = BeginPaint(hwnd, &ps);
+		app_frame(a);
+		BitBlt(dc, 0, 0, u->fb.w, u->fb.h, u->fb.dc, 0, 0, SRCCOPY);
+		EndPaint(hwnd, &ps);
+		update_ants_timer();
+		return 0;
+	}
+	case WM_ERASEBKGND:
+		return 1;
+	case WM_SIZE:
+		InvalidateRect(hwnd, NULL, FALSE);
+		return 0;
+	case WM_GETMINMAXINFO: {
+		MINMAXINFO *mm = (MINMAXINFO *)lp;
+		mm->ptMinTrackSize.x = 900;
+		mm->ptMinTrackSize.y = 600;
+		return 0;
+	}
+	case WM_DPICHANGED: {
+		app_set_scale(a, HIWORD(wp) / 96.0f);
+		RECT *r = (RECT *)lp;
+		SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
+		InvalidateRect(hwnd, NULL, FALSE);
+		return 0;
+	}
+	case WM_POINTERDOWN: case WM_POINTERUPDATE: case WM_POINTERUP:
+		return handle_pointer(hwnd, msg, wp, lp);
+	case WM_MOUSEMOVE: {
+		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+		u->mx = x;
+		u->my = y;
+		u->mods = key_mods();
+		if (a->canvas_drag && !a->pen_active) app_canvas_motion(a, x, y, 1.0f, u->mods);
+		InvalidateRect(hwnd, NULL, FALSE);
+		return 0;
+	}
+	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: {
+		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+		u->mx = x;
+		u->my = y;
+		u->mods = key_mods();
+		SetCapture(hwnd);
+		int button = msg == WM_MBUTTONDOWN ? 1 : msg == WM_RBUTTONDOWN ? 2 : 0;
+		if (msg == WM_LBUTTONDBLCLK && a->s.poly_active && app_canvas_wants(a, x, y)) {
+			tool_double_click(&a->s, x, y);
+			paint_now(hwnd);
+			return 0;
+		}
+		if (app_canvas_press(a, x, y, button, 1.0f, u->mods, false)) {
+			a->pen_active = false;
+			update_ants_timer();
+			paint_now(hwnd);
+			return 0;
+		}
+		if (button == 0) {
+			u->down = true;
+			u->pressed = true;
+			u->dbl = msg == WM_LBUTTONDBLCLK;
+			u->press_x = x;
+			u->press_y = y;
+		} else if (button == 2) {
+			u->rpressed = true;
+		}
+		paint_now(hwnd);
+		return 0;
+	}
+	case WM_LBUTTONUP: case WM_MBUTTONUP: case WM_RBUTTONUP: {
+		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+		ReleaseCapture();
+		u->mx = x;
+		u->my = y;
+		u->mods = key_mods();
+		if (a->canvas_drag || a->hand_drag) {
+			app_canvas_release(a, x, y, u->mods);
+		} else if (msg == WM_LBUTTONUP) {
+			u->down = false;
+			u->released = true;
+		}
+		update_ants_timer();
+		paint_now(hwnd);
+		return 0;
+	}
+	case WM_CAPTURECHANGED:
+		if (a->canvas_drag && (HWND)lp != hwnd) {
+			/* capture lost mid-stroke (e.g. a dialog): finish the stroke where it is */
+			app_canvas_release(a, u->mx, u->my, 0);
+		}
+		return 0;
+	case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
+		POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };
+		ScreenToClient(hwnd, &p);
+		float delta = (short)HIWORD(wp) / 120.0f;
+		if (msg == WM_MOUSEHWHEEL) delta = -delta;
+		app_wheel(a, p.x, p.y, delta, key_mods(), msg == WM_MOUSEHWHEEL);
+		u->mods = key_mods();
+		InvalidateRect(hwnd, NULL, FALSE);
+		return 0;
+	}
+	case WM_KEYDOWN: case WM_SYSKEYDOWN: {
+		int vk = (int)wp;
+		int mods = key_mods();
+		u->mods = mods;
+		if (vk == VK_SPACE && (lp & (1 << 30))) return 0; /* auto-repeat */
+		if (app_key(a, vk, mods)) {
+			update_ants_timer();
+			paint_now(hwnd);
+			return 0;
+		}
+		if (u->nkeys < 32) u->keys[u->nkeys++] = vk;
+		paint_now(hwnd);
+		if (msg == WM_SYSKEYDOWN && vk != VK_F4) return 0;
+		return msg == WM_SYSKEYDOWN ? DefWindowProcW(hwnd, msg, wp, lp) : 0;
+	}
+	case WM_KEYUP: case WM_SYSKEYUP:
+		app_key_up(a, (int)wp);
+		u->mods = key_mods();
+		InvalidateRect(hwnd, NULL, FALSE);
+		return msg == WM_SYSKEYUP ? 0 : 0;
+	case WM_SYSCHAR:
+		return 0; /* no beep for Alt shortcuts */
+	case WM_CHAR:
+		if (u->focus && u->nchars < 64) {
+			u->chars[u->nchars++] = (wchar_t)wp;
+			paint_now(hwnd);
+		} else if (app_char(a, (wchar_t)wp)) {
+			paint_now(hwnd);
+		}
+		return 0;
+	case WM_TIMER:
+		if (wp == ANTS_TIMER) {
+			app_tick(a);
+			InvalidateRect(hwnd, NULL, FALSE);
+		}
+		return 0;
+	case WM_SETCURSOR:
+		if (LOWORD(lp) == HTCLIENT) {
+			if (app_cursor_hidden()) SetCursor(NULL);
+			else SetCursor(LoadCursorW(NULL, u->cursor ? u->cursor : IDC_ARROW));
+			return TRUE;
+		}
+		break;
+	case WM_DROPFILES: {
+		wchar_t path[MAX_PATH];
+		if (DragQueryFileW((HDROP)wp, 0, path, MAX_PATH)) open_file(path);
+		DragFinish((HDROP)wp);
+		return 0;
+	}
+	case WM_CLOSE:
+		if (app_wants_close(a)) DestroyWindow(hwnd);
+		return 0;
+	case WM_DESTROY:
+		PostQuitMessage(0);
+		return 0;
+	}
+	return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
+	(void)prev; (void)cmd;
+	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+	par_init();
+	io_init();
+
+	/* assets live next to the executable */
+	wchar_t exe[MAX_PATH], dir[MAX_PATH];
+	GetModuleFileNameW(NULL, exe, MAX_PATH);
+	wcscpy(dir, exe);
+	wchar_t *slash = wcsrchr(dir, L'\\');
+	if (slash) *slash = 0;
+	swprintf(g_app.ui.asset_dir, MAX_PATH, L"%s\\assets", dir);
+	wchar_t fonts[MAX_PATH];
+	swprintf(fonts, MAX_PATH, L"%s\\fonts", g_app.ui.asset_dir);
+	gfx_load_fonts(fonts);
+
+	WNDCLASSEXW wc = { sizeof wc };
+	wc.style = CS_DBLCLKS;
+	wc.lpfnWndProc = wndproc;
+	wc.hInstance = inst;
+	wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
+	wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
+	wc.lpszClassName = L"PhotoCraftC";
+	RegisterClassExW(&wc);
+
+	g_hwnd = CreateWindowExW(WS_EX_ACCEPTFILES, L"PhotoCraftC", L"PhotoCraft C", WS_OVERLAPPEDWINDOW,
+		CW_USEDEFAULT, CW_USEDEFAULT, 1600, 1000, NULL, NULL, inst, NULL);
+	BOOL dark = TRUE;
+	DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
+	float scale = GetDpiForWindow(g_hwnd) / 96.0f;
+	app_init(&g_app, g_hwnd, scale);
+	Services sv = { pick_open, pick_save, new_dialog, message, &g_app };
+	session_init(&g_app.s, sv);
+	snprintf(g_app.s.status, sizeof g_app.s.status, "Ready");
+
+	int argc = 0;
+	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+	if (argv && argc > 1) {
+		if (session_open_path(&g_app.s, argv[1])) app_after_document(&g_app);
+	}
+	if (argv) LocalFree(argv);
+
+	ShowWindow(g_hwnd, show == SW_SHOWDEFAULT || show == SW_SHOWNORMAL ? SW_SHOWMAXIMIZED : show);
+	UpdateWindow(g_hwnd);
+
+	MSG m;
+	while (GetMessageW(&m, NULL, 0, 0) > 0) {
+		TranslateMessage(&m);
+		DispatchMessageW(&m);
+	}
+	return 0;
+}

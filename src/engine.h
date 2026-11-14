@@ -1,0 +1,132 @@
+/* Session: the open document, history, colours, tool state, and the command registry (port of the
+ * photocraft-engine idea: every user-visible action is a command with a stable id, and the menu,
+ * shortcuts and toolbar all dispatch by id). Headless: no UI code in here. */
+#ifndef PC_ENGINE_H
+#define PC_ENGINE_H
+
+#include "doc.h"
+#include "compose.h"
+#include "paint.h"
+#include "ops.h"
+
+typedef enum {
+	TOOL_MOVE,
+	TOOL_RECT_MARQUEE, TOOL_ELLIPSE_MARQUEE, TOOL_LASSO, TOOL_POLY_LASSO,
+	TOOL_BRUSH, TOOL_PENCIL, TOOL_ERASER,
+	TOOL_GRADIENT, TOOL_BUCKET,
+	TOOL_EYEDROPPER,
+	TOOL_HAND, TOOL_ZOOM,
+	TOOL_COUNT
+} Tool;
+
+const char *tool_name(Tool t);
+const char *tool_icon(Tool t);   /* PhotoCraft icon id (assets/icons/<id>.svg) */
+const char *tool_key(Tool t);    /* shortcut letter */
+
+typedef struct { Document *doc; char label[64]; } HistState;
+
+#define HISTORY_STATES 50
+
+/* Platform services the app injects (PhotoCraft's `Services`): dialogs live in the UI. */
+typedef struct {
+	bool (*pick_open_path)(void *app, wchar_t *out, int cap);
+	bool (*pick_save_path)(void *app, wchar_t *out, int cap, const char *suggested_name, bool flat);
+	void (*new_document_dialog)(void *app);
+	void (*message)(void *app, const char *title, const char *text);
+	void *app;
+} Services;
+
+typedef struct Session {
+	Document *doc;          /* NULL: start screen */
+	HistState hist[HISTORY_STATES];
+	int nhist, hist_pos;
+	bool modified;
+	CompCache cache;
+	Services sv;
+
+	float fg[4], bg[4];
+	Tool tool;
+	BrushSettings brush, pencil, eraser;
+	BucketOptions bucket;
+	GradientOptions grad;
+	SelOp sel_op;
+	bool sel_aa;
+	bool sample_all;        /* eyedropper: All Layers */
+	bool move_auto_select;
+	int jpeg_quality;
+
+	char status[256];
+
+	/* interaction in progress */
+	bool dragging;
+	Tool drag_tool;
+	double ax, ay, px, py;  /* anchor and last pointer, document coords */
+	StrokeRenderer stroke;
+	Surface move_pre, move_sel_pre;
+	bool move_has_sel;
+	int move_dx, move_dy;
+	Rect move_last;         /* region the last move step repainted */
+	SelOp drag_op;          /* selection op chosen by the modifiers at press */
+	bool has_last_paint;    /* Shift-click draws a line from here */
+	double last_paint_x, last_paint_y;
+	float *lasso;           /* xy pairs */
+	int nlasso, caplasso;
+	bool poly_active;       /* polygonal lasso: points placed, waiting for close */
+	Rect damage;            /* union since the UI last looked; for overlay redraws */
+	bool sel_changed;
+} Session;
+
+void session_init(Session *s, Services sv);
+void session_set_document(Session *s, Document *d, const char *label);
+void session_close_document(Session *s);
+void session_new_document(Session *s, int w, int h, int bg_kind /* 0 white, 1 black, 2 transparent, 3 background colour */, const char *name);
+bool session_open_path(Session *s, const wchar_t *path);
+bool session_save_path(Session *s, const wchar_t *path);
+
+void history_push(Session *s, const char *label);
+bool history_undo(Session *s);
+bool history_redo(Session *s);
+void history_jump(Session *s, int pos);
+
+void session_invalidate(Session *s, Rect r);
+void session_set_tool(Session *s, Tool t);
+BrushSettings *session_brush(Session *s);   /* settings of the current painting tool, or NULL */
+
+/* Pointer input in document coordinates. mods: bit0 shift, bit1 ctrl, bit2 alt. */
+enum { KMOD_SHIFT = 1, KMOD_CTRL = 2, KMOD_ALT = 4 };
+void tool_down(Session *s, double x, double y, float pressure, int mods);
+void tool_move(Session *s, double x, double y, float pressure, int mods);
+void tool_up(Session *s, double x, double y, int mods);
+void tool_double_click(Session *s, double x, double y);
+void tool_cancel(Session *s);
+SelOp sel_op_for_mods(Session *s, int mods);
+
+/* ---- commands ---- */
+typedef struct {
+	const char *id;
+	const char *label;
+	const char *shortcut; /* display text */
+	void (*run)(Session *s);
+	bool (*enabled)(Session *s);
+} Command;
+
+extern const Command COMMANDS[];
+extern const int COMMAND_COUNT;
+const Command *cmd_find(const char *id);
+bool cmd_enabled(Session *s, const char *id);
+bool cmd_run(Session *s, const char *id);
+
+/* Layer panel operations that take arguments (the panel calls these). */
+void layer_set_visible(Session *s, int index, bool visible);
+void layer_set_opacity(Session *s, int index, float opacity, bool commit);
+void layer_set_fill(Session *s, int index, float fill, bool commit);
+void layer_set_blend(Session *s, int index, BlendMode m);
+void layer_select(Session *s, int index);
+void layer_rename(Session *s, int index, const char *name);
+void layer_reorder(Session *s, int from, int to);
+void layer_toggle_lock(Session *s, int index, int which /* 0 transparent, 1 pixels, 2 position, 3 all */);
+
+void swap_colors(Session *s);
+void default_colors(Session *s);
+
+#endif

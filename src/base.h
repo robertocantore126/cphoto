@@ -1,0 +1,67 @@
+/* Shared basics: integer rects, tile geometry, allocation and a small parallel-for.
+ * Mirrors photocraft-geom (Rect, TILE_SIZE, TileCoord). */
+#ifndef PC_BASE_H
+#define PC_BASE_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#define TILE_SIZE 256
+#define TILE_SHIFT 8
+
+typedef struct { int x0, y0, x1, y1; } Rect;
+
+static inline Rect rect_make(int x0, int y0, int x1, int y1) { Rect r = { x0, y0, x1, y1 }; return r; }
+static inline Rect rect_xywh(int x, int y, int w, int h) { Rect r = { x, y, x + w, y + h }; return r; }
+static inline bool rect_is_empty(Rect r) { return r.x1 <= r.x0 || r.y1 <= r.y0; }
+static inline int rect_w(Rect r) { return r.x1 - r.x0; }
+static inline int rect_h(Rect r) { return r.y1 - r.y0; }
+static inline int imin(int a, int b) { return a < b ? a : b; }
+static inline int imax(int a, int b) { return a > b ? a : b; }
+static inline int iclamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }
+static inline float fclamp(float v, float lo, float hi) { return v < lo ? lo : v > hi ? hi : v; }
+static inline float fmin2(float a, float b) { return a < b ? a : b; }
+static inline float fmax2(float a, float b) { return a > b ? a : b; }
+static inline Rect rect_isect(Rect a, Rect b) {
+	Rect r = { imax(a.x0, b.x0), imax(a.y0, b.y0), imin(a.x1, b.x1), imin(a.y1, b.y1) };
+	if (rect_is_empty(r)) { Rect e = { 0, 0, 0, 0 }; return e; }
+	return r;
+}
+static inline Rect rect_union(Rect a, Rect b) {
+	if (rect_is_empty(a)) return b;
+	if (rect_is_empty(b)) return a;
+	Rect r = { imin(a.x0, b.x0), imin(a.y0, b.y0), imax(a.x1, b.x1), imax(a.y1, b.y1) };
+	return r;
+}
+static inline bool rect_contains(Rect r, int x, int y) { return x >= r.x0 && x < r.x1 && y >= r.y0 && y < r.y1; }
+/* Floor division that also works for negative coordinates (Rust's div_euclid for a positive divisor). */
+static inline int floor_div(int a, int b) { int q = a / b; if ((a % b != 0) && ((a < 0) != (b < 0))) q--; return q; }
+static inline int tile_of(int v) { return v >> TILE_SHIFT; } /* arithmetic shift = floor for 256 */
+
+void *xmalloc(size_t n);
+void *xcalloc(size_t n, size_t sz);
+void *xrealloc(void *p, size_t n);
+char *xstrdup(const char *s);
+
+/* Runs fn(ctx, i) for i in [0, n) on the worker pool and waits. Falls back to a plain loop for n <= 1. */
+typedef void (*ParFn)(void *ctx, int i);
+void par_init(void);
+void par_for(int n, ParFn fn, void *ctx);
+int par_threads(void);
+
+double now_ms(void);
+
+/* Per-pixel noise in [0,1) from a position hash (photocraft-color dither_noise): same bits. */
+static inline float dither_noise(int x, int y) {
+	uint32_t h = ((uint32_t)x * 0x9E3779B1u) ^ ((uint32_t)y * 0x85EBCA77u);
+	h ^= h >> 15;
+	h *= 0x2C1B3C6Du;
+	h ^= h >> 12;
+	return (float)(h & 0xFFFF) / 65535.0f;
+}
+
+#endif

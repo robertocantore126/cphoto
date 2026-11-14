@@ -1,0 +1,876 @@
+#include "engine.h"
+#include "io.h"
+#include <stdio.h>
+#include <wchar.h>
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+
+static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
+	[TOOL_MOVE] = { "Move Tool", "move", "V" },
+	[TOOL_RECT_MARQUEE] = { "Rectangular Marquee Tool", "square-dashed", "M" },
+	[TOOL_ELLIPSE_MARQUEE] = { "Elliptical Marquee Tool", "ellipse-dashed", "M" },
+	[TOOL_LASSO] = { "Lasso Tool", "lasso", "L" },
+	[TOOL_POLY_LASSO] = { "Polygonal Lasso Tool", "pentagon", "L" },
+	[TOOL_BRUSH] = { "Brush Tool", "brush", "B" },
+	[TOOL_PENCIL] = { "Pencil Tool", "pencil", "B" },
+	[TOOL_ERASER] = { "Eraser Tool", "eraser", "E" },
+	[TOOL_GRADIENT] = { "Gradient Tool", "gradient", "G" },
+	[TOOL_BUCKET] = { "Paint Bucket Tool", "paint-bucket", "G" },
+	[TOOL_EYEDROPPER] = { "Eyedropper Tool", "pipette", "I" },
+	[TOOL_HAND] = { "Hand Tool", "hand", "H" },
+	[TOOL_ZOOM] = { "Zoom Tool", "zoom-in", "Z" },
+};
+const char *tool_name(Tool t) { return TOOLS[t].name; }
+const char *tool_icon(Tool t) { return TOOLS[t].icon; }
+const char *tool_key(Tool t) { return TOOLS[t].key; }
+
+static void status(Session *s, const char *fmt, const char *arg) {
+	snprintf(s->status, sizeof s->status, fmt, arg ? arg : "");
+}
+
+void session_init(Session *s, Services sv) {
+	memset(s, 0, sizeof *s);
+	s->sv = sv;
+	default_colors(s);
+	brush_default(&s->brush);
+	brush_default(&s->pencil);
+	s->pencil.size = 1;
+	s->pencil.aliased = true;
+	brush_default(&s->eraser);
+	s->eraser.erase = true;
+	s->eraser.hardness = 1.0f;
+	s->bucket = (BucketOptions){ 32.0f, true, true, false, BLEND_NORMAL, 1.0f };
+	s->grad = (GradientOptions){ GRAD_LINEAR, false, true, BLEND_NORMAL, 1.0f };
+	s->sel_op = SEL_NEW;
+	s->sel_aa = true;
+	s->jpeg_quality = 90;
+	s->tool = TOOL_BRUSH;
+}
+
+/* ---------------- document + history ---------------- */
+
+static void history_clear(Session *s) {
+	for (int i = 0; i < s->nhist; i++) doc_free(s->hist[i].doc);
+	s->nhist = s->hist_pos = 0;
+}
+
+void session_close_document(Session *s) {
+	tool_cancel(s);
+	history_clear(s);
+	if (s->doc) {
+		doc_free(s->doc);
+		cache_free(&s->cache);
+	}
+	s->doc = NULL;
+	s->modified = false;
+}
+
+void session_set_document(Session *s, Document *d, const char *label) {
+	session_close_document(s);
+	s->doc = d;
+	cache_init(&s->cache, d->w, d->h);
+	s->hist[0].doc = doc_clone(d);
+	snprintf(s->hist[0].label, sizeof s->hist[0].label, "%s", label);
+	s->nhist = 1;
+	s->hist_pos = 0;
+	s->modified = false;
+}
+
+void session_new_document(Session *s, int w, int h, int bg_kind, const char *name) {
+	float white[4] = { 1, 1, 1, 1 }, black[4] = { 0, 0, 0, 1 };
+	const float *bg = bg_kind == 0 ? white : bg_kind == 1 ? black : bg_kind == 3 ? s->bg : NULL;
+	Document *d = doc_new(w, h, MODE_RGB, SAMPLE_U8, bg, name);
+	session_set_document(s, d, "New");
+	status(s, "Created %s", name);
+}
+
+bool session_open_path(Session *s, const wchar_t *path) {
+	char err[256];
+	Document *d = io_open(path, err, sizeof err);
+	if (!d) {
+		if (s->sv.message) s->sv.message(s->sv.app, "Open", err);
+		return false;
+	}
+	session_set_document(s, d, "Open");
+	status(s, "Opened %s", d->name);
+	return true;
+}
+
+bool session_save_path(Session *s, const wchar_t *path) {
+	char err[256];
+	if (!s->doc) return false;
+	if (!io_save(s->doc, path, s->jpeg_quality, err, sizeof err)) {
+		if (s->sv.message) s->sv.message(s->sv.app, "Save", err);
+		return false;
+	}
+	if (io_is_native(path)) {
+		wcsncpy(s->doc->path, path, 519);
+		const wchar_t *b = wcsrchr(path, L'\\');
+		b = b ? b + 1 : path;
+		WideCharToMultiByte(CP_UTF8, 0, b, -1, s->doc->name, sizeof s->doc->name, NULL, NULL);
+		s->modified = false;
+	}
+	status(s, "Saved %s", s->doc->name);
+	return true;
+}
+
+/* Rect where two snapshots differ, from tile identity (shared tiles are equal by construction). */
+static Rect doc_diff(const Document *a, const Document *b) {
+	Rect r = { 0, 0, 0, 0 };
+	bool same_shape = a->nlayers == b->nlayers;
+	for (int i = 0; same_shape && i < a->nlayers; i++) {
+		const Layer *x = &a->layers[i], *y = &b->layers[i];
+		if (x->id != y->id || x->visible != y->visible || x->blend != y->blend || x->opacity != y->opacity ||
+			x->fill_opacity != y->fill_opacity || x->clipped != y->clipped)
+			same_shape = false;
+	}
+	if (!same_shape) {
+		for (int i = 0; i < a->nlayers; i++) r = rect_union(r, surface_tile_bounds(&a->layers[i].pixels));
+		for (int i = 0; i < b->nlayers; i++) r = rect_union(r, surface_tile_bounds(&b->layers[i].pixels));
+		return r;
+	}
+	for (int i = 0; i < a->nlayers; i++) {
+		const Surface *x = &a->layers[i].pixels, *y = &b->layers[i].pixels;
+		for (int k = 0; k < x->cap; k++)
+			if (x->slots[k].t && !surface_tile_shared(x, y, x->slots[k].x, x->slots[k].y)) r = rect_union(r, tile_rect(x->slots[k].x, x->slots[k].y));
+		for (int k = 0; k < y->cap; k++)
+			if (y->slots[k].t && !surface_tile_shared(x, y, y->slots[k].x, y->slots[k].y)) r = rect_union(r, tile_rect(y->slots[k].x, y->slots[k].y));
+	}
+	return r;
+}
+
+void history_push(Session *s, const char *label) {
+	if (!s->doc) return;
+	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free(s->hist[i].doc);
+	s->nhist = s->hist_pos + 1;
+	if (s->nhist == HISTORY_STATES) {
+		doc_free(s->hist[0].doc);
+		memmove(&s->hist[0], &s->hist[1], sizeof(HistState) * (HISTORY_STATES - 1));
+		s->nhist--;
+	}
+	s->hist[s->nhist].doc = doc_clone(s->doc);
+	snprintf(s->hist[s->nhist].label, sizeof s->hist[s->nhist].label, "%s", label);
+	s->hist_pos = s->nhist;
+	s->nhist++;
+	s->modified = true;
+}
+
+static void restore(Session *s, int pos) {
+	Document *cur = s->doc;
+	Document *d = doc_clone(s->hist[pos].doc);
+	/* name and path belong to the file, not to the history state */
+	memcpy(d->name, cur->name, sizeof d->name);
+	memcpy(d->path, cur->path, sizeof d->path);
+	Rect r = doc_diff(cur, d);
+	s->doc = d;
+	doc_free(cur);
+	s->hist_pos = pos;
+	session_invalidate(s, r);
+	s->sel_changed = true;
+	s->modified = true;
+}
+
+bool history_undo(Session *s) {
+	if (!s->doc || s->dragging || s->hist_pos <= 0) return false;
+	status(s, "Undo %s", s->hist[s->hist_pos].label);
+	restore(s, s->hist_pos - 1);
+	return true;
+}
+
+bool history_redo(Session *s) {
+	if (!s->doc || s->dragging || s->hist_pos >= s->nhist - 1) return false;
+	restore(s, s->hist_pos + 1);
+	status(s, "Redo %s", s->hist[s->hist_pos].label);
+	return true;
+}
+
+void history_jump(Session *s, int pos) {
+	if (!s->doc || s->dragging || pos < 0 || pos >= s->nhist || pos == s->hist_pos) return;
+	restore(s, pos);
+}
+
+void session_invalidate(Session *s, Rect r) {
+	if (!s->doc || rect_is_empty(r)) return;
+	cache_invalidate(&s->cache, r);
+	s->damage = rect_union(s->damage, r);
+}
+
+/* ---------------- tools ---------------- */
+
+void session_set_tool(Session *s, Tool t) {
+	if (s->dragging) tool_cancel(s);
+	if (s->poly_active && t != TOOL_POLY_LASSO) { s->poly_active = false; s->nlasso = 0; }
+	s->tool = t;
+}
+
+BrushSettings *session_brush(Session *s) {
+	switch (s->tool) {
+	case TOOL_BRUSH: return &s->brush;
+	case TOOL_PENCIL: return &s->pencil;
+	case TOOL_ERASER: return &s->eraser;
+	default: return NULL;
+	}
+}
+
+SelOp sel_op_for_mods(Session *s, int mods) {
+	bool sh = mods & KMOD_SHIFT, alt = mods & KMOD_ALT;
+	if (sh && alt) return SEL_INTERSECT;
+	if (sh) return SEL_ADD;
+	if (alt) return SEL_SUB;
+	return s->sel_op;
+}
+
+static bool can_edit_pixels(Session *s, const char *tool) {
+	Layer *l = doc_active(s->doc);
+	char msg[200];
+	if (!l) return false;
+	if (!l->visible) {
+		snprintf(msg, sizeof msg, "Could not use the %s because the target layer is hidden.", tool);
+		if (s->sv.message) s->sv.message(s->sv.app, "PhotoCraft", msg);
+		return false;
+	}
+	if (layer_pixels_locked(l)) {
+		snprintf(msg, sizeof msg, "Could not use the %s because the layer is locked.", tool);
+		if (s->sv.message) s->sv.message(s->sv.app, "PhotoCraft", msg);
+		return false;
+	}
+	return true;
+}
+
+static void lasso_add(Session *s, double x, double y) {
+	if (s->nlasso + 1 > s->caplasso) {
+		s->caplasso = s->caplasso ? s->caplasso * 2 : 256;
+		s->lasso = xrealloc(s->lasso, sizeof(float) * 2 * s->caplasso);
+	}
+	s->lasso[2 * s->nlasso] = (float)x;
+	s->lasso[2 * s->nlasso + 1] = (float)y;
+	s->nlasso++;
+}
+
+static void sample_color(Session *s, double x, double y, bool to_bg) {
+	float c[4];
+	op_sample(s->doc, doc_active(s->doc), (int)floor(x), (int)floor(y), s->sample_all || s->tool != TOOL_EYEDROPPER, c);
+	if (c[3] <= 0) return; /* transparent: Photoshop leaves the colour */
+	float *dst = to_bg ? s->bg : s->fg;
+	dst[0] = c[0]; dst[1] = c[1]; dst[2] = c[2]; dst[3] = 1;
+}
+
+static Rect marquee_rect(Session *s) {
+	double x0 = fmin(s->ax, s->px), y0 = fmin(s->ay, s->py), x1 = fmax(s->ax, s->px), y1 = fmax(s->ay, s->py);
+	return rect_make((int)lround(x0), (int)lround(y0), (int)lround(x1), (int)lround(y1));
+}
+
+void tool_down(Session *s, double x, double y, float pressure, int mods) {
+	if (!s->doc || s->dragging) return;
+	Document *d = s->doc;
+	Layer *l = doc_active(d);
+	s->ax = s->px = x;
+	s->ay = s->py = y;
+	switch (s->tool) {
+	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
+		if ((mods & KMOD_ALT) && s->tool != TOOL_ERASER) { /* Alt: eyedropper while painting */
+			sample_color(s, x, y, false);
+			s->dragging = true;
+			s->drag_tool = TOOL_EYEDROPPER;
+			return;
+		}
+		if (!can_edit_pixels(s, s->tool == TOOL_ERASER ? "eraser" : s->tool == TOOL_PENCIL ? "pencil" : "brush")) return;
+		BrushSettings b = *session_brush(s);
+		memcpy(b.color, s->fg, sizeof b.color);
+		stroke_begin(&s->stroke, &b, &l->pixels, d->has_selection ? &d->selection : NULL, doc_bounds(d), layer_alpha_locked(l) && !b.erase);
+		if (b.erase && l->is_background) {
+			s->stroke.erase_to_color = true;
+			memcpy(s->stroke.erase_color, s->bg, sizeof s->bg);
+			s->stroke.erase_color[3] = 1;
+		}
+		s->dragging = true;
+		s->drag_tool = s->tool;
+		if ((mods & KMOD_SHIFT) && s->has_last_paint) { /* Shift-click: straight line from the last stroke */
+			StrokePoint a = { s->last_paint_x, s->last_paint_y, pressure, 0 };
+			session_invalidate(s, stroke_add(&s->stroke, a, &l->pixels));
+		}
+		StrokePoint p = { x, y, pressure, 0 };
+		session_invalidate(s, stroke_add(&s->stroke, p, &l->pixels));
+		return;
+	}
+	case TOOL_MOVE: {
+		if ((mods & KMOD_CTRL) || s->move_auto_select) { /* auto-select the topmost layer with a pixel here */
+			int px = (int)floor(x), py = (int)floor(y);
+			if (px >= 0 && py >= 0 && px < d->w && py < d->h)
+				for (int i = d->nlayers - 1; i >= 0; i--) {
+					float c[4];
+					if (!d->layers[i].visible) continue;
+					surface_read_rgba(&d->layers[i].pixels, px, py, c);
+					if (c[3] > 0.0f) { d->active = i; l = &d->layers[i]; break; }
+				}
+		}
+		if (l->locks.position || l->locks.all) {
+			if (s->sv.message) s->sv.message(s->sv.app, "PhotoCraft", "Could not complete the move because the layer is locked.");
+			return;
+		}
+		surface_clone(&s->move_pre, &l->pixels);
+		s->move_has_sel = d->has_selection;
+		if (s->move_has_sel) surface_clone(&s->move_sel_pre, &d->selection);
+		s->move_dx = s->move_dy = 0;
+		s->move_last = rect_make(0, 0, 0, 0);
+		s->dragging = true;
+		s->drag_tool = TOOL_MOVE;
+		return;
+	}
+	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_LASSO:
+		s->dragging = true;
+		s->drag_tool = s->tool;
+		s->drag_op = sel_op_for_mods(s, mods);
+		if (s->tool == TOOL_LASSO) { s->nlasso = 0; lasso_add(s, x, y); }
+		return;
+	case TOOL_POLY_LASSO:
+		if (!s->poly_active) {
+			s->poly_active = true;
+			s->nlasso = 0;
+			s->drag_op = sel_op_for_mods(s, mods);
+			lasso_add(s, x, y);
+		} else if (s->nlasso >= 3) {
+			/* clicking near the first point closes the polygon */
+			double fx = s->lasso[0] - x, fy = s->lasso[1] - y;
+			if (fx * fx + fy * fy <= 16.0) { tool_double_click(s, x, y); return; }
+		}
+		lasso_add(s, x, y); /* the rubber-band point follows the pointer */
+		return;
+	case TOOL_GRADIENT:
+		if (!can_edit_pixels(s, "gradient tool")) return;
+		s->dragging = true;
+		s->drag_tool = TOOL_GRADIENT;
+		return;
+	case TOOL_BUCKET: {
+		if (!can_edit_pixels(s, "paint bucket")) return;
+		Rect r = op_bucket(d, l, (int)floor(x), (int)floor(y), s->fg, &s->bucket);
+		if (!rect_is_empty(r)) {
+			session_invalidate(s, r);
+			history_push(s, "Paint Bucket");
+		}
+		return;
+	}
+	case TOOL_EYEDROPPER:
+		sample_color(s, x, y, (mods & KMOD_ALT) != 0);
+		s->dragging = true;
+		s->drag_tool = TOOL_EYEDROPPER;
+		return;
+	default:
+		return;
+	}
+}
+
+void tool_move(Session *s, double x, double y, float pressure, int mods) {
+	if (!s->doc) return;
+	if (s->poly_active && s->nlasso > 0) { /* rubber band */
+		s->lasso[2 * (s->nlasso - 1)] = (float)x;
+		s->lasso[2 * (s->nlasso - 1) + 1] = (float)y;
+		s->sel_changed = true;
+	}
+	if (!s->dragging) return;
+	Document *d = s->doc;
+	Layer *l = doc_active(d);
+	switch (s->drag_tool) {
+	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
+		StrokePoint p = { x, y, pressure, 0 };
+		session_invalidate(s, stroke_add(&s->stroke, p, &l->pixels));
+		break;
+	}
+	case TOOL_MOVE: {
+		double dxf = x - s->ax, dyf = y - s->ay;
+		if (mods & KMOD_SHIFT) { if (fabs(dxf) > fabs(dyf)) dyf = 0; else dxf = 0; }
+		int dx = (int)lround(dxf), dy = (int)lround(dyf);
+		if (dx == s->move_dx && dy == s->move_dy) break;
+		s->move_dx = dx;
+		s->move_dy = dy;
+		Rect r = op_move(&l->pixels, &s->move_pre, s->move_has_sel ? &s->move_sel_pre : NULL, dx, dy, doc_bounds(d));
+		session_invalidate(s, rect_union(r, s->move_last));
+		s->move_last = r;
+		if (s->move_has_sel) {
+			Surface moved;
+			surface_translated(&moved, &s->move_sel_pre, dx, dy);
+			surface_free(&d->selection);
+			d->selection = moved;
+			s->sel_changed = true;
+		}
+		break;
+	}
+	case TOOL_LASSO:
+		lasso_add(s, x, y);
+		s->sel_changed = true;
+		break;
+	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_GRADIENT:
+		s->sel_changed = true;
+		break;
+	case TOOL_EYEDROPPER:
+		sample_color(s, x, y, (mods & KMOD_ALT) != 0 && s->tool == TOOL_EYEDROPPER);
+		break;
+	default:
+		break;
+	}
+	s->px = x;
+	s->py = y;
+}
+
+void tool_up(Session *s, double x, double y, int mods) {
+	(void)mods;
+	if (!s->doc || !s->dragging) return;
+	Document *d = s->doc;
+	Layer *l = doc_active(d);
+	s->px = x;
+	s->py = y;
+	s->dragging = false;
+	switch (s->drag_tool) {
+	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
+		bool painted = s->stroke.ndabs > 0;
+		s->has_last_paint = true;
+		s->last_paint_x = s->stroke.last.x;
+		s->last_paint_y = s->stroke.last.y;
+		Tool t = s->drag_tool;
+		stroke_end(&s->stroke);
+		if (painted) history_push(s, tool_name(t));
+		break;
+	}
+	case TOOL_MOVE:
+		surface_free(&s->move_pre);
+		if (s->move_has_sel) surface_free(&s->move_sel_pre);
+		if (s->move_dx || s->move_dy) history_push(s, "Move");
+		break;
+	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: {
+		Rect r = marquee_rect(s);
+		if (rect_w(r) < 1 || rect_h(r) < 1) { /* a click without a drag deselects */
+			if (s->drag_op == SEL_NEW && d->has_selection) { sel_none(d); history_push(s, "Deselect"); }
+		} else {
+			if (s->drag_tool == TOOL_RECT_MARQUEE) sel_rect(d, r, s->drag_op);
+			else sel_ellipse(d, r, s->drag_op, s->sel_aa);
+			history_push(s, s->drag_tool == TOOL_RECT_MARQUEE ? "Rectangular Marquee" : "Elliptical Marquee");
+		}
+		s->sel_changed = true;
+		break;
+	}
+	case TOOL_LASSO:
+		if (s->nlasso >= 3) {
+			sel_polygon(d, s->lasso, s->nlasso, s->drag_op, s->sel_aa);
+			history_push(s, "Lasso");
+		} else if (s->drag_op == SEL_NEW && d->has_selection) {
+			sel_none(d);
+			history_push(s, "Deselect");
+		}
+		s->nlasso = 0;
+		s->sel_changed = true;
+		break;
+	case TOOL_GRADIENT: {
+		if (fabs(x - s->ax) + fabs(y - s->ay) < 1.0) break;
+		Rect r = op_gradient(d, l, (float)s->ax, (float)s->ay, (float)x, (float)y, s->fg, s->bg, &s->grad);
+		session_invalidate(s, r);
+		history_push(s, "Gradient");
+		s->sel_changed = true;
+		break;
+	}
+	default:
+		break;
+	}
+}
+
+void tool_double_click(Session *s, double x, double y) {
+	(void)x; (void)y;
+	if (!s->doc || !s->poly_active) return;
+	/* drop the rubber-band point (and a duplicate from the double click) */
+	if (s->nlasso > 0) s->nlasso--;
+	if (s->nlasso >= 3) {
+		sel_polygon(s->doc, s->lasso, s->nlasso, s->drag_op, s->sel_aa);
+		history_push(s, "Polygonal Lasso");
+	}
+	s->poly_active = false;
+	s->nlasso = 0;
+	s->sel_changed = true;
+}
+
+void tool_cancel(Session *s) {
+	if (s->poly_active) { s->poly_active = false; s->nlasso = 0; s->sel_changed = true; }
+	if (!s->dragging || !s->doc) { s->dragging = false; return; }
+	Document *d = s->doc;
+	Layer *l = doc_active(d);
+	s->dragging = false;
+	switch (s->drag_tool) {
+	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
+		session_invalidate(s, s->stroke.bounds);
+		surface_assign(&l->pixels, &s->stroke.pre);
+		stroke_end(&s->stroke);
+		break;
+	case TOOL_MOVE:
+		session_invalidate(s, s->move_last);
+		surface_free(&l->pixels);
+		l->pixels = s->move_pre;
+		if (s->move_has_sel) { surface_free(&d->selection); d->selection = s->move_sel_pre; }
+		break;
+	default:
+		break;
+	}
+	s->nlasso = 0;
+	s->sel_changed = true;
+}
+
+/* ---------------- colours ---------------- */
+
+void swap_colors(Session *s) {
+	float t[4];
+	memcpy(t, s->fg, sizeof t);
+	memcpy(s->fg, s->bg, sizeof t);
+	memcpy(s->bg, t, sizeof t);
+}
+
+void default_colors(Session *s) {
+	float b[4] = { 0, 0, 0, 1 }, w[4] = { 1, 1, 1, 1 };
+	memcpy(s->fg, b, sizeof b);
+	memcpy(s->bg, w, sizeof w);
+}
+
+/* ---------------- layer panel operations ---------------- */
+
+static Rect layer_extent(const Layer *l) { return surface_tile_bounds(&l->pixels); }
+
+void layer_set_visible(Session *s, int i, bool v) {
+	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i].visible == v) return;
+	s->doc->layers[i].visible = v;
+	session_invalidate(s, layer_extent(&s->doc->layers[i]));
+	history_push(s, v ? "Show Layer" : "Hide Layer");
+}
+
+void layer_set_opacity(Session *s, int i, float o, bool commit) {
+	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
+	o = fclamp(o, 0, 1);
+	if (s->doc->layers[i].opacity != o) {
+		s->doc->layers[i].opacity = o;
+		session_invalidate(s, layer_extent(&s->doc->layers[i]));
+	}
+	if (commit) history_push(s, "Layer Opacity");
+}
+
+void layer_set_fill(Session *s, int i, float o, bool commit) {
+	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
+	o = fclamp(o, 0, 1);
+	if (s->doc->layers[i].fill_opacity != o) {
+		s->doc->layers[i].fill_opacity = o;
+		session_invalidate(s, layer_extent(&s->doc->layers[i]));
+	}
+	if (commit) history_push(s, "Fill Opacity");
+}
+
+void layer_set_blend(Session *s, int i, BlendMode m) {
+	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i].blend == m) return;
+	s->doc->layers[i].blend = m;
+	session_invalidate(s, layer_extent(&s->doc->layers[i]));
+	history_push(s, "Blending Change");
+}
+
+void layer_select(Session *s, int i) {
+	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
+	s->doc->active = i;
+}
+
+void layer_rename(Session *s, int i, const char *name) {
+	if (!s->doc || i < 0 || i >= s->doc->nlayers || !name[0] || strcmp(s->doc->layers[i].name, name) == 0) return;
+	snprintf(s->doc->layers[i].name, sizeof s->doc->layers[i].name, "%s", name);
+	history_push(s, "Rename Layer");
+}
+
+void layer_reorder(Session *s, int from, int to) {
+	Document *d = s->doc;
+	if (!d || from == to || from < 0 || from >= d->nlayers) return;
+	to = iclamp(to, 0, d->nlayers - 1);
+	if (d->layers[from].is_background || d->layers[to].is_background) return;
+	Rect r = rect_union(layer_extent(&d->layers[from]), layer_extent(&d->layers[to]));
+	for (int i = imin(from, to); i <= imax(from, to); i++) r = rect_union(r, layer_extent(&d->layers[i]));
+	doc_move_layer(d, from, to);
+	d->active = to;
+	session_invalidate(s, r);
+	history_push(s, "Layer Order");
+}
+
+void layer_toggle_lock(Session *s, int i, int which) {
+	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
+	Locks *k = &s->doc->layers[i].locks;
+	if (s->doc->layers[i].is_background) return;
+	bool *f = which == 0 ? &k->transparent : which == 1 ? &k->pixels : which == 2 ? &k->position : &k->all;
+	*f = !*f;
+	history_push(s, "Lock Layer");
+}
+
+/* ---------------- commands ---------------- */
+
+static bool has_doc(Session *s) { return s->doc != NULL && !s->dragging; }
+static bool has_sel(Session *s) { return has_doc(s) && s->doc->has_selection; }
+static bool can_undo(Session *s) { return has_doc(s) && s->hist_pos > 0; }
+static bool can_redo(Session *s) { return has_doc(s) && s->hist_pos < s->nhist - 1; }
+static bool layer_editable(Session *s) {
+	if (!has_doc(s)) return false;
+	Layer *l = doc_active(s->doc);
+	return l && !layer_pixels_locked(l);
+}
+static bool not_bottom(Session *s) { return has_doc(s) && s->doc->active > 0 && !s->doc->layers[s->doc->active].is_background; }
+static bool not_top(Session *s) { return has_doc(s) && s->doc->active < s->doc->nlayers - 1 && !s->doc->layers[s->doc->active].is_background; }
+static bool many_layers(Session *s) { return has_doc(s) && s->doc->nlayers > 1; }
+static bool active_is_bg(Session *s) { return has_doc(s) && doc_active(s->doc)->is_background; }
+
+static void c_new(Session *s) { if (s->sv.new_document_dialog) s->sv.new_document_dialog(s->sv.app); }
+static void c_open(Session *s) {
+	wchar_t p[520];
+	if (s->sv.pick_open_path && s->sv.pick_open_path(s->sv.app, p, 520)) session_open_path(s, p);
+}
+static void c_save_as(Session *s) {
+	wchar_t p[520];
+	char name[260];
+	snprintf(name, sizeof name, "%s", s->doc->name);
+	char *dot = strrchr(name, '.');
+	if (dot) *dot = 0;
+	if (s->sv.pick_save_path && s->sv.pick_save_path(s->sv.app, p, 520, name, false)) session_save_path(s, p);
+}
+static void c_save(Session *s) {
+	if (s->doc->path[0] && io_is_native(s->doc->path)) session_save_path(s, s->doc->path);
+	else c_save_as(s);
+}
+static void c_export(Session *s) {
+	wchar_t p[520];
+	char name[260];
+	snprintf(name, sizeof name, "%s", s->doc->name);
+	char *dot = strrchr(name, '.');
+	if (dot) *dot = 0;
+	if (s->sv.pick_save_path && s->sv.pick_save_path(s->sv.app, p, 520, name, true)) session_save_path(s, p);
+}
+static void c_close(Session *s) { session_close_document(s); }
+static void c_undo(Session *s) { history_undo(s); }
+static void c_redo(Session *s) { history_redo(s); }
+
+static void c_fill_fg(Session *s) {
+	Layer *l = doc_active(s->doc);
+	session_invalidate(s, op_fill(s->doc, l, s->fg, BLEND_NORMAL, 1.0f, false));
+	history_push(s, "Fill");
+}
+static void c_fill_bg(Session *s) {
+	Layer *l = doc_active(s->doc);
+	session_invalidate(s, op_fill(s->doc, l, s->bg, BLEND_NORMAL, 1.0f, false));
+	history_push(s, "Fill");
+}
+static void c_clear(Session *s) {
+	Layer *l = doc_active(s->doc);
+	session_invalidate(s, op_clear(s->doc, l, s->bg));
+	history_push(s, "Clear");
+}
+
+static void c_sel_all(Session *s) { sel_all(s->doc); s->sel_changed = true; history_push(s, "Select All"); }
+static void c_deselect(Session *s) { sel_none(s->doc); s->sel_changed = true; history_push(s, "Deselect"); }
+static void c_inverse(Session *s) { sel_invert(s->doc); s->sel_changed = true; history_push(s, "Select Inverse"); }
+
+static void c_layer_new(Session *s) {
+	Document *d = s->doc;
+	Layer l;
+	char name[96];
+	doc_unique_layer_name(d, "Layer", name, sizeof name);
+	layer_init(&l, d, name);
+	d->active = doc_insert_layer(d, d->active + 1, &l);
+	history_push(s, "New Layer");
+}
+static void c_layer_dup(Session *s) {
+	Document *d = s->doc;
+	Layer *src = doc_active(d);
+	Layer l;
+	layer_clone(&l, src);
+	l.id = next_id();
+	l.is_background = false;
+	memset(&l.locks, 0, sizeof l.locks);
+	snprintf(l.name, sizeof l.name, "%.85s copy", src->name);
+	d->active = doc_insert_layer(d, d->active + 1, &l);
+	session_invalidate(s, surface_tile_bounds(&l.pixels));
+	history_push(s, "Duplicate Layer");
+}
+static void c_layer_delete(Session *s) {
+	Document *d = s->doc;
+	if (d->nlayers <= 1) return;
+	session_invalidate(s, surface_tile_bounds(&doc_active(d)->pixels));
+	doc_remove_layer(d, d->active);
+	history_push(s, "Delete Layer");
+}
+static void c_layer_up(Session *s) { layer_reorder(s, s->doc->active, s->doc->active + 1); }
+static void c_layer_down(Session *s) {
+	if (s->doc->active - 1 >= 0 && s->doc->layers[s->doc->active - 1].is_background) return;
+	layer_reorder(s, s->doc->active, s->doc->active - 1);
+}
+static void c_layer_clip(Session *s) {
+	Layer *l = doc_active(s->doc);
+	if (s->doc->active == 0 || l->is_background) return;
+	l->clipped = !l->clipped;
+	session_invalidate(s, surface_tile_bounds(&l->pixels));
+	history_push(s, l->clipped ? "Create Clipping Mask" : "Release Clipping Mask");
+}
+static void c_from_bg(Session *s) {
+	Layer *l = doc_active(s->doc);
+	l->is_background = false;
+	memset(&l->locks, 0, sizeof l->locks);
+	snprintf(l->name, sizeof l->name, "Layer 0");
+	history_push(s, "Layer From Background");
+}
+
+/* Composite the active layer into the one below (Merge Down). */
+static void c_merge_down(Session *s) {
+	Document *d = s->doc;
+	int i = d->active;
+	if (i <= 0) return;
+	Layer *up = &d->layers[i], *lo = &d->layers[i - 1];
+	if (up->visible) {
+		Rect r = rect_isect(surface_tile_bounds(&up->pixels), doc_bounds(d));
+		if (!rect_is_empty(r)) {
+			/* a two-layer document with the lower layer as is, to reuse the compositor */
+			Document tmp = *d;
+			Layer pair[2];
+			pair[0] = *lo;
+			pair[0].blend = BLEND_NORMAL; pair[0].opacity = 1; pair[0].fill_opacity = 1; pair[0].clipped = false; pair[0].visible = true;
+			pair[1] = *up;
+			tmp.layers = pair;
+			tmp.nlayers = 2;
+			size_t n = (size_t)rect_w(r) * rect_h(r);
+			float *buf = xmalloc(n * 4 * sizeof(float));
+			compose_region(&tmp, r, buf);
+			surface_write_rgba_region(&lo->pixels, r, buf);
+			free(buf);
+			session_invalidate(s, r);
+		}
+	}
+	doc_remove_layer(d, i);
+	d->active = i - 1;
+	history_push(s, "Merge Down");
+}
+
+static void c_flatten(Session *s) {
+	Document *d = s->doc;
+	Rect db = doc_bounds(d);
+	Layer bg;
+	layer_init(&bg, d, "Background");
+	bg.is_background = true;
+	bg.locks.position = bg.locks.transparent = true;
+	float white[4] = { 1, 1, 1, 1 }, px[MAX_CHANNELS];
+	for (int by = 0; by < d->h; by += TILE_SIZE) {
+		Rect b = rect_make(0, by, d->w, imin(by + TILE_SIZE, d->h));
+		size_t n = (size_t)rect_w(b) * rect_h(b);
+		float *buf = xmalloc(n * 4 * sizeof(float));
+		compose_region(d, b, buf);
+		for (size_t k = 0; k < n; k++) composite(BLEND_NORMAL, white, buf + k * 4, 1.0f, buf + k * 4);
+		surface_write_rgba_region(&bg.pixels, b, buf);
+		free(buf);
+	}
+	(void)px;
+	while (d->nlayers) doc_remove_layer(d, d->nlayers - 1);
+	doc_insert_layer(d, 0, &bg);
+	d->active = 0;
+	session_invalidate(s, db);
+	history_push(s, "Flatten Image");
+}
+
+typedef struct { int kind; } AdjCtx;
+
+static void adjust_layer(Session *s, int kind, const char *label) {
+	Document *d = s->doc;
+	Layer *l = doc_active(d);
+	Rect r = d->has_selection ? sel_bounds(d) : rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(d));
+	if (rect_is_empty(r)) return;
+	size_t n = (size_t)rect_w(r) * rect_h(r);
+	float *buf = xmalloc(n * 4 * sizeof(float));
+	float *sel = NULL;
+	surface_read_rgba_region(&l->pixels, r, buf);
+	if (d->has_selection) { sel = xmalloc(n * sizeof(float)); surface_read_mask_region(&d->selection, r, sel); }
+	for (size_t i = 0; i < n; i++) {
+		float *p = buf + i * 4, o[3];
+		if (kind == 0) { o[0] = 1 - p[0]; o[1] = 1 - p[1]; o[2] = 1 - p[2]; }
+		else { float g = 0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]; o[0] = o[1] = o[2] = g; }
+		float c = sel ? sel[i] : 1.0f;
+		for (int k = 0; k < 3; k++) p[k] += (o[k] - p[k]) * c;
+	}
+	surface_write_rgba_region(&l->pixels, r, buf);
+	free(buf);
+	free(sel);
+	session_invalidate(s, r);
+	history_push(s, label);
+}
+static void c_invert(Session *s) { adjust_layer(s, 0, "Invert"); }
+static void c_desaturate(Session *s) { adjust_layer(s, 1, "Desaturate"); }
+
+static void c_flip(Session *s, bool horizontal) {
+	Document *d = s->doc;
+	Rect db = doc_bounds(d);
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		size_t n = (size_t)d->w * d->h;
+		float *buf = xmalloc(n * 4 * sizeof(float));
+		surface_read_rgba_region(&l->pixels, db, buf);
+		for (int y = 0; y < (horizontal ? d->h : d->h / 2); y++)
+			for (int x = 0; x < (horizontal ? d->w / 2 : d->w); x++) {
+				float *a = buf + ((size_t)y * d->w + x) * 4;
+				float *b = horizontal ? buf + ((size_t)y * d->w + (d->w - 1 - x)) * 4 : buf + ((size_t)(d->h - 1 - y) * d->w + x) * 4;
+				float t[4];
+				memcpy(t, a, 16); memcpy(a, b, 16); memcpy(b, t, 16);
+			}
+		surface_clear(&l->pixels);
+		surface_write_rgba_region(&l->pixels, db, buf);
+		if (!l->is_background) surface_prune(&l->pixels);
+		free(buf);
+	}
+	sel_none(d);
+	session_invalidate(s, db);
+	history_push(s, horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical");
+}
+static void c_flip_h(Session *s) { c_flip(s, true); }
+static void c_flip_v(Session *s) { c_flip(s, false); }
+static void c_swap(Session *s) { swap_colors(s); }
+static void c_default_colors(Session *s) { default_colors(s); }
+static bool always(Session *s) { (void)s; return true; }
+
+const Command COMMANDS[] = {
+	{ "file.new", "New...", "Ctrl+N", c_new, always },
+	{ "file.open", "Open...", "Ctrl+O", c_open, always },
+	{ "file.close", "Close", "Ctrl+W", c_close, has_doc },
+	{ "file.save", "Save", "Ctrl+S", c_save, has_doc },
+	{ "file.saveAs", "Save As...", "Shift+Ctrl+S", c_save_as, has_doc },
+	{ "file.export", "Export As PNG/JPEG...", "Alt+Shift+Ctrl+W", c_export, has_doc },
+	{ "edit.undo", "Undo", "Ctrl+Z", c_undo, can_undo },
+	{ "edit.redo", "Redo", "Shift+Ctrl+Z", c_redo, can_redo },
+	{ "edit.fillForeground", "Fill with Foreground", "Alt+Backspace", c_fill_fg, layer_editable },
+	{ "edit.fillBackground", "Fill with Background", "Ctrl+Backspace", c_fill_bg, layer_editable },
+	{ "edit.clear", "Clear", "Delete", c_clear, layer_editable },
+	{ "image.adjustments.invert", "Invert", "Ctrl+I", c_invert, layer_editable },
+	{ "image.adjustments.desaturate", "Desaturate", "Shift+Ctrl+U", c_desaturate, layer_editable },
+	{ "image.flipCanvasHorizontal", "Flip Canvas Horizontal", "", c_flip_h, has_doc },
+	{ "image.flipCanvasVertical", "Flip Canvas Vertical", "", c_flip_v, has_doc },
+	{ "layer.new", "New Layer", "Shift+Ctrl+N", c_layer_new, has_doc },
+	{ "layer.duplicate", "Duplicate Layer", "Ctrl+J", c_layer_dup, has_doc },
+	{ "layer.delete", "Delete Layer", "", c_layer_delete, many_layers },
+	{ "layer.fromBackground", "Layer from Background", "", c_from_bg, active_is_bg },
+	{ "layer.clippingMask", "Create/Release Clipping Mask", "Alt+Ctrl+G", c_layer_clip, not_bottom },
+	{ "layer.bringForward", "Bring Forward", "Ctrl+]", c_layer_up, not_top },
+	{ "layer.sendBackward", "Send Backward", "Ctrl+[", c_layer_down, not_bottom },
+	{ "layer.mergeDown", "Merge Down", "Ctrl+E", c_merge_down, not_bottom },
+	{ "layer.flatten", "Flatten Image", "", c_flatten, has_doc },
+	{ "select.all", "All", "Ctrl+A", c_sel_all, has_doc },
+	{ "select.deselect", "Deselect", "Ctrl+D", c_deselect, has_sel },
+	{ "select.inverse", "Inverse", "Shift+Ctrl+I", c_inverse, has_doc },
+	{ "color.swap", "Switch Foreground and Background Colors", "X", c_swap, always },
+	{ "color.default", "Default Foreground and Background Colors", "D", c_default_colors, always },
+};
+const int COMMAND_COUNT = sizeof COMMANDS / sizeof COMMANDS[0];
+
+const Command *cmd_find(const char *id) {
+	for (int i = 0; i < COMMAND_COUNT; i++) if (strcmp(COMMANDS[i].id, id) == 0) return &COMMANDS[i];
+	return NULL;
+}
+
+bool cmd_enabled(Session *s, const char *id) {
+	const Command *c = cmd_find(id);
+	return c && (!c->enabled || c->enabled(s));
+}
+
+bool cmd_run(Session *s, const char *id) {
+	const Command *c = cmd_find(id);
+	if (!c || (c->enabled && !c->enabled(s))) return false;
+	c->run(s);
+	return true;
+}
+

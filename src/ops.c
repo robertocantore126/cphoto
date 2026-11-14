@@ -1,0 +1,489 @@
+#include "ops.h"
+#include "compose.h"
+
+/* ---------------- selection ---------------- */
+
+Rect sel_bounds(const Document *d) {
+	if (!d->has_selection) return rect_make(0, 0, 0, 0);
+	return rect_isect(surface_content_bounds(&d->selection), doc_bounds(d));
+}
+
+void sel_normalize(Document *d) {
+	surface_prune(&d->selection);
+	if (d->selection.count == 0) d->has_selection = false;
+}
+
+Rect sel_apply_shape(Document *d, Rect sb, ShapeFn fn, void *ctx, SelOp op) {
+	Rect db = doc_bounds(d);
+	Rect old = d->has_selection ? rect_isect(surface_tile_bounds(&d->selection), db) : rect_make(0, 0, 0, 0);
+	sb = rect_isect(sb, db);
+	if (!d->has_selection && op == SEL_ADD) op = SEL_NEW;
+	if (!d->has_selection && (op == SEL_SUB || op == SEL_INTERSECT)) return rect_make(0, 0, 0, 0);
+	if (op == SEL_NEW) {
+		surface_clear(&d->selection);
+		d->has_selection = false;
+	}
+	Rect work = op == SEL_INTERSECT ? old : sb;
+	if (!rect_is_empty(work)) {
+		size_t n = (size_t)rect_w(work) * rect_h(work);
+		float *shape = xcalloc(n, sizeof(float));
+		float *cur = xmalloc(n * sizeof(float));
+		Rect sw = rect_isect(work, sb);
+		if (!rect_is_empty(sw)) {
+			float *tmp = xcalloc((size_t)rect_w(sw) * rect_h(sw), sizeof(float));
+			fn(ctx, sw, tmp);
+			for (int y = sw.y0; y < sw.y1; y++)
+				memcpy(shape + (size_t)(y - work.y0) * rect_w(work) + (sw.x0 - work.x0), tmp + (size_t)(y - sw.y0) * rect_w(sw), sizeof(float) * rect_w(sw));
+			free(tmp);
+		}
+		surface_read_mask_region(&d->selection, work, cur);
+		for (size_t i = 0; i < n; i++) {
+			float s = shape[i], c = cur[i];
+			switch (op) {
+			case SEL_NEW: c = s; break;
+			case SEL_ADD: c = fmax2(c, s); break;
+			case SEL_SUB: c = c * (1.0f - s); break;
+			case SEL_INTERSECT: c = c * s; break;
+			}
+			cur[i] = c;
+		}
+		surface_write_mask_region(&d->selection, work, cur);
+		free(shape);
+		free(cur);
+	}
+	d->has_selection = true;
+	sel_normalize(d);
+	return rect_union(old, sb);
+}
+
+static void rect_shape(void *ctx, Rect r, float *m) {
+	(void)ctx;
+	for (size_t i = 0; i < (size_t)rect_w(r) * rect_h(r); i++) m[i] = 1.0f;
+}
+
+Rect sel_rect(Document *d, Rect r, SelOp op) { return sel_apply_shape(d, r, rect_shape, NULL, op); }
+
+typedef struct { float cx, cy, rx, ry; bool aa; } EllipseCtx;
+
+static void ellipse_shape(void *ctx, Rect r, float *m) {
+	EllipseCtx *e = ctx;
+	int w = rect_w(r);
+	for (int y = r.y0; y < r.y1; y++) {
+		for (int x = r.x0; x < r.x1; x++) {
+			float v = 0;
+			if (e->aa) {
+				for (int sy = 0; sy < 4; sy++)
+					for (int sx = 0; sx < 4; sx++) {
+						float px = (x + (sx + 0.5f) / 4 - e->cx) / e->rx, py = (y + (sy + 0.5f) / 4 - e->cy) / e->ry;
+						if (px * px + py * py <= 1.0f) v += 1.0f / 16;
+					}
+			} else {
+				float px = (x + 0.5f - e->cx) / e->rx, py = (y + 0.5f - e->cy) / e->ry;
+				v = px * px + py * py <= 1.0f ? 1.0f : 0.0f;
+			}
+			m[(size_t)(y - r.y0) * w + (x - r.x0)] = v;
+		}
+	}
+}
+
+Rect sel_ellipse(Document *d, Rect r, SelOp op, bool aa) {
+	if (rect_is_empty(r)) return sel_apply_shape(d, r, rect_shape, NULL, op);
+	EllipseCtx e = { (r.x0 + r.x1) * 0.5f, (r.y0 + r.y1) * 0.5f, rect_w(r) * 0.5f, rect_h(r) * 0.5f, aa };
+	return sel_apply_shape(d, r, ellipse_shape, &e, op);
+}
+
+typedef struct { const float *xy; int n; bool aa; } PolyCtx;
+
+static int cmp_float(const void *a, const void *b) {
+	float x = *(const float *)a, y = *(const float *)b;
+	return (x > y) - (x < y);
+}
+
+/* Even-odd scanline fill with 4 sub-scanlines and exact horizontal span coverage. */
+static void polygon_shape(void *ctx, Rect r, float *m) {
+	PolyCtx *p = ctx;
+	int w = rect_w(r);
+	float *xs = xmalloc(sizeof(float) * (p->n + 1));
+	int subs = p->aa ? 4 : 1;
+	for (int y = r.y0; y < r.y1; y++) {
+		float *row = m + (size_t)(y - r.y0) * w;
+		for (int s = 0; s < subs; s++) {
+			float sy = y + (s + 0.5f) / subs;
+			int k = 0;
+			for (int i = 0; i < p->n; i++) {
+				float x0 = p->xy[2 * i], y0 = p->xy[2 * i + 1];
+				float x1 = p->xy[2 * ((i + 1) % p->n)], y1 = p->xy[2 * ((i + 1) % p->n) + 1];
+				if ((y0 <= sy && y1 > sy) || (y1 <= sy && y0 > sy)) xs[k++] = x0 + (sy - y0) / (y1 - y0) * (x1 - x0);
+			}
+			qsort(xs, k, sizeof(float), cmp_float);
+			for (int i = 0; i + 1 < k; i += 2) {
+				float a = fmax2(xs[i], (float)r.x0), b = fmin2(xs[i + 1], (float)r.x1);
+				if (b <= a) continue;
+				if (!p->aa) {
+					for (int x = (int)ceilf(a - 0.5f); x < (int)ceilf(b - 0.5f); x++)
+						if (x >= r.x0 && x < r.x1) row[x - r.x0] = 1.0f;
+					continue;
+				}
+				int xa = (int)floorf(a), xb = (int)floorf(b);
+				float wgt = 1.0f / subs;
+				if (xa == xb) { if (xa >= r.x0 && xa < r.x1) row[xa - r.x0] += (b - a) * wgt; continue; }
+				if (xa >= r.x0) row[xa - r.x0] += (xa + 1 - a) * wgt;
+				for (int x = xa + 1; x < xb; x++) row[x - r.x0] += wgt;
+				if (xb < r.x1) row[xb - r.x0] += (b - xb) * wgt;
+			}
+		}
+		for (int x = 0; x < w; x++) row[x] = fclamp(row[x], 0, 1);
+	}
+	free(xs);
+}
+
+Rect sel_polygon(Document *d, const float *xy, int n, SelOp op, bool aa) {
+	if (n < 3) return rect_make(0, 0, 0, 0);
+	float x0 = xy[0], y0 = xy[1], x1 = xy[0], y1 = xy[1];
+	for (int i = 1; i < n; i++) {
+		x0 = fmin2(x0, xy[2 * i]); x1 = fmax2(x1, xy[2 * i]);
+		y0 = fmin2(y0, xy[2 * i + 1]); y1 = fmax2(y1, xy[2 * i + 1]);
+	}
+	PolyCtx p = { xy, n, aa };
+	Rect b = rect_make((int)floorf(x0), (int)floorf(y0), (int)ceilf(x1) + 1, (int)ceilf(y1) + 1);
+	return sel_apply_shape(d, b, polygon_shape, &p, op);
+}
+
+Rect sel_all(Document *d) {
+	float one = 1.0f;
+	surface_clear(&d->selection);
+	surface_fill_rect(&d->selection, doc_bounds(d), &one);
+	d->has_selection = true;
+	return doc_bounds(d);
+}
+
+Rect sel_none(Document *d) {
+	Rect b = d->has_selection ? surface_tile_bounds(&d->selection) : rect_make(0, 0, 0, 0);
+	surface_clear(&d->selection);
+	d->has_selection = false;
+	return b;
+}
+
+Rect sel_invert(Document *d) {
+	Rect db = doc_bounds(d);
+	size_t n = (size_t)d->w * d->h;
+	if (!d->has_selection) return sel_all(d);
+	float *m = xmalloc(n * sizeof(float));
+	surface_read_mask_region(&d->selection, db, m);
+	for (size_t i = 0; i < n; i++) m[i] = 1.0f - m[i];
+	surface_write_mask_region(&d->selection, db, m);
+	free(m);
+	sel_normalize(d);
+	return db;
+}
+
+/* ---------------- fills ---------------- */
+
+/* Applies f(pixel, coverage) over r, where coverage is the selection (or 1). */
+typedef void (*PixelFn)(void *ctx, int x, int y, float *px, float cov);
+
+static void map_pixels(Document *d, Layer *l, Rect r, PixelFn fn, void *ctx) {
+	r = rect_isect(r, doc_bounds(d));
+	if (rect_is_empty(r)) return;
+	/* tile-row bands keep the scratch buffers small on big documents */
+	for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
+		Rect b = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
+		size_t n = (size_t)rect_w(b) * rect_h(b);
+		float *buf = xmalloc(n * 4 * sizeof(float));
+		float *sel = NULL;
+		surface_read_rgba_region(&l->pixels, b, buf);
+		if (d->has_selection) {
+			sel = xmalloc(n * sizeof(float));
+			surface_read_mask_region(&d->selection, b, sel);
+		}
+		for (int y = b.y0; y < b.y1; y++)
+			for (int x = b.x0; x < b.x1; x++) {
+				size_t i = (size_t)(y - b.y0) * rect_w(b) + (x - b.x0);
+				float c = sel ? sel[i] : 1.0f;
+				if (c > 0.0f) fn(ctx, x, y, buf + i * 4, c);
+			}
+		surface_write_rgba_region(&l->pixels, b, buf);
+		free(buf);
+		free(sel);
+	}
+}
+
+typedef struct { float rgba[4]; BlendMode mode; float opacity; bool atop; } FillCtx;
+
+static void fill_px(void *ctx, int x, int y, float *px, float c) {
+	FillCtx *f = ctx;
+	float a = c * f->opacity;
+	if (f->mode == BLEND_DISSOLVE) { a = dither_noise(x, y) < a ? 1.0f : 0.0f; }
+	BlendMode m = f->mode == BLEND_DISSOLVE ? BLEND_NORMAL : f->mode;
+	if (f->atop) composite_atop(m, px, f->rgba, a, px);
+	else composite(m, px, f->rgba, a, px);
+}
+
+Rect op_fill(Document *d, Layer *l, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
+	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
+	FillCtx f = { { rgba[0], rgba[1], rgba[2], rgba[3] }, mode, opacity, preserve_alpha || layer_alpha_locked(l) };
+	map_pixels(d, l, r, fill_px, &f);
+	return r;
+}
+
+typedef struct { const float *bg; bool to_bg; } ClearCtx;
+
+static void clear_px(void *ctx, int x, int y, float *px, float c) {
+	ClearCtx *k = ctx;
+	(void)x; (void)y;
+	if (k->to_bg) composite(BLEND_NORMAL, px, k->bg, c, px);
+	else px[3] *= 1.0f - c;
+}
+
+Rect op_clear(Document *d, Layer *l, const float bg[4]) {
+	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
+	ClearCtx k = { bg, l->is_background };
+	if (!d->has_selection && !l->is_background) {
+		surface_clear(&l->pixels);
+		return r;
+	}
+	map_pixels(d, l, r, clear_px, &k);
+	if (!l->is_background) surface_prune(&l->pixels);
+	return r;
+}
+
+/* ---------------- sampling ---------------- */
+
+void op_sample(const Document *d, const Layer *l, int x, int y, bool all_layers, float rgba[4]) {
+	x = iclamp(x, 0, d->w - 1);
+	y = iclamp(y, 0, d->h - 1);
+	if (all_layers || !l) compose_region(d, rect_make(x, y, x + 1, y + 1), rgba);
+	else surface_read_rgba(&l->pixels, x, y, rgba);
+}
+
+/* ---------------- paint bucket ---------------- */
+
+typedef struct { const Document *d; const Layer *l; bool all; uint8_t *out; } SrcJob;
+
+static void read_band(void *ctx, int i) {
+	SrcJob *j = ctx;
+	int y0 = i * TILE_SIZE, y1 = imin(y0 + TILE_SIZE, j->d->h);
+	Rect b = rect_make(0, y0, j->d->w, y1);
+	size_t n = (size_t)rect_w(b) * rect_h(b);
+	float *buf = xmalloc(n * 4 * sizeof(float));
+	if (j->all) compose_region(j->d, b, buf);
+	else surface_read_rgba_region(&j->l->pixels, b, buf);
+	uint8_t *o = j->out + (size_t)y0 * j->d->w * 4;
+	for (size_t k = 0; k < n * 4; k++) o[k] = (uint8_t)(fclamp(buf[k], 0, 1) * 255.0f + 0.5f);
+	free(buf);
+}
+
+Rect op_bucket(Document *d, Layer *l, int sx, int sy, const float rgba[4], const BucketOptions *o) {
+	if (sx < 0 || sy < 0 || sx >= d->w || sy >= d->h) return rect_make(0, 0, 0, 0);
+	int w = d->w, h = d->h;
+	uint8_t *src = xmalloc((size_t)w * h * 4);
+	SrcJob job = { d, l, o->all_layers, src };
+	par_for((h + TILE_SIZE - 1) / TILE_SIZE, read_band, &job);
+	uint8_t *mask = xcalloc((size_t)w * h, 1);
+	const uint8_t *seed = src + ((size_t)sy * w + sx) * 4;
+	int tol = (int)(o->tolerance + 0.5f);
+	uint8_t s0 = seed[0], s1 = seed[1], s2 = seed[2], s3 = seed[3];
+#define MATCH(p) (abs((p)[0] - s0) <= tol && abs((p)[1] - s1) <= tol && abs((p)[2] - s2) <= tol && abs((p)[3] - s3) <= tol)
+	int bx0 = w, by0 = h, bx1 = -1, by1 = -1;
+	if (o->contiguous) {
+		/* scanline flood fill with an explicit stack of seeds */
+		int cap = 4096, top = 0;
+		int *stack = xmalloc(sizeof(int) * 2 * cap);
+		stack[top++] = sx; stack[top++] = sy;
+		while (top) {
+			int y = stack[--top], x = stack[--top];
+			const uint8_t *row = src + (size_t)y * w * 4;
+			uint8_t *mrow = mask + (size_t)y * w;
+			if (mrow[x] || !MATCH(row + x * 4)) continue;
+			int xl = x, xr = x;
+			while (xl > 0 && !mrow[xl - 1] && MATCH(row + (xl - 1) * 4)) xl--;
+			while (xr < w - 1 && !mrow[xr + 1] && MATCH(row + (xr + 1) * 4)) xr++;
+			memset(mrow + xl, 1, xr - xl + 1);
+			if (xl < bx0) bx0 = xl;
+			if (xr > bx1) bx1 = xr;
+			if (y < by0) by0 = y;
+			if (y > by1) by1 = y;
+			for (int dy = -1; dy <= 1; dy += 2) {
+				int ny = y + dy;
+				if (ny < 0 || ny >= h) continue;
+				const uint8_t *nrow = src + (size_t)ny * w * 4;
+				const uint8_t *nm = mask + (size_t)ny * w;
+				bool in = false;
+				for (int nx = xl; nx <= xr; nx++) {
+					bool ok = !nm[nx] && MATCH(nrow + nx * 4);
+					if (ok && !in) {
+						if (top + 2 > cap * 2) { cap *= 2; stack = xrealloc(stack, sizeof(int) * 2 * cap); }
+						stack[top++] = nx; stack[top++] = ny;
+					}
+					in = ok;
+				}
+			}
+		}
+		free(stack);
+	} else {
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++)
+				if (MATCH(src + ((size_t)y * w + x) * 4)) {
+					mask[(size_t)y * w + x] = 1;
+					if (x < bx0) bx0 = x;
+					if (x > bx1) bx1 = x;
+					if (y < by0) by0 = y;
+					if (y > by1) by1 = y;
+				}
+	}
+#undef MATCH
+	free(src);
+	Rect r = { 0, 0, 0, 0 };
+	if (bx1 >= 0) {
+		r = rect_make(imax(bx0 - 1, 0), imax(by0 - 1, 0), imin(bx1 + 2, w), imin(by1 + 2, h));
+		size_t n = (size_t)rect_w(r) * rect_h(r);
+		float *buf = xmalloc(n * 4 * sizeof(float));
+		float *sel = NULL;
+		surface_read_rgba_region(&l->pixels, r, buf);
+		if (d->has_selection) { sel = xmalloc(n * sizeof(float)); surface_read_mask_region(&d->selection, r, sel); }
+		bool atop = layer_alpha_locked(l);
+		for (int y = r.y0; y < r.y1; y++) {
+			for (int x = r.x0; x < r.x1; x++) {
+				float c = mask[(size_t)y * w + x];
+				if (o->antialias && c == 0.0f) {
+					/* a soft one-pixel rim where the fill meets a matching neighbour */
+					int k = 0;
+					if (x > 0 && mask[(size_t)y * w + x - 1]) k++;
+					if (x < w - 1 && mask[(size_t)y * w + x + 1]) k++;
+					if (y > 0 && mask[(size_t)(y - 1) * w + x]) k++;
+					if (y < h - 1 && mask[(size_t)(y + 1) * w + x]) k++;
+					c = k ? 0.125f * k : 0.0f;
+					c = fmin2(c, 0.5f);
+				}
+				size_t i = (size_t)(y - r.y0) * rect_w(r) + (x - r.x0);
+				if (sel) c *= sel[i];
+				if (c <= 0) continue;
+				float a = c * o->opacity;
+				float *px = buf + i * 4;
+				BlendMode m = o->mode;
+				if (m == BLEND_DISSOLVE) { a = dither_noise(x, y) < a ? 1.0f : 0.0f; m = BLEND_NORMAL; }
+				if (atop) composite_atop(m, px, rgba, a, px);
+				else composite(m, px, rgba, a, px);
+			}
+		}
+		surface_write_rgba_region(&l->pixels, r, buf);
+		free(buf);
+		free(sel);
+	}
+	free(mask);
+	return r;
+}
+
+/* ---------------- gradient ---------------- */
+
+typedef struct {
+	float x0, y0, dx, dy, len2, len;
+	float fg[4], bg[4];
+	const GradientOptions *o;
+} GradCtx;
+
+static void grad_px(void *ctx, int x, int y, float *px, float c) {
+	GradCtx *g = ctx;
+	float vx = x + 0.5f - g->x0, vy = y + 0.5f - g->y0;
+	float t;
+	switch (g->o->type) {
+	case GRAD_RADIAL: t = g->len > 0 ? sqrtf(vx * vx + vy * vy) / g->len : 1.0f; break;
+	case GRAD_ANGLE: {
+		float a = atan2f(vy, vx) - atan2f(g->dy, g->dx);
+		t = a / (2.0f * 3.14159265f);
+		t -= floorf(t);
+		break;
+	}
+	case GRAD_REFLECTED: t = g->len2 > 0 ? fabsf((vx * g->dx + vy * g->dy) / g->len2) : 1.0f; break;
+	case GRAD_DIAMOND: {
+		/* distance in the gradient's own axes, max-norm */
+		float ux = g->len2 > 0 ? (vx * g->dx + vy * g->dy) / g->len2 : 1.0f;
+		float uy = g->len2 > 0 ? (-vx * g->dy + vy * g->dx) / g->len2 : 1.0f;
+		t = fmax2(fabsf(ux), fabsf(uy));
+		break;
+	}
+	default: t = g->len2 > 0 ? (vx * g->dx + vy * g->dy) / g->len2 : 1.0f; break;
+	}
+	t = fclamp(t, 0, 1);
+	if (g->o->reverse) t = 1 - t;
+	float col[4];
+	for (int i = 0; i < 4; i++) col[i] = g->fg[i] + (g->bg[i] - g->fg[i]) * t;
+	if (g->o->dither) {
+		float n = (dither_noise(x, y) - 0.5f) / 255.0f;
+		for (int i = 0; i < 3; i++) col[i] = fclamp(col[i] + n, 0, 1);
+	}
+	float a = c * g->o->opacity;
+	BlendMode m = g->o->mode;
+	if (m == BLEND_DISSOLVE) { a = dither_noise(x, y) < a ? 1.0f : 0.0f; m = BLEND_NORMAL; }
+	composite(m, px, col, a, px);
+}
+
+typedef struct { GradCtx *g; bool atop; } GradAtop;
+
+Rect op_gradient(Document *d, Layer *l, float x0, float y0, float x1, float y1, const float fg[4], const float bg[4], const GradientOptions *o) {
+	GradCtx g;
+	g.x0 = x0; g.y0 = y0; g.dx = x1 - x0; g.dy = y1 - y0;
+	g.len2 = g.dx * g.dx + g.dy * g.dy;
+	g.len = sqrtf(g.len2);
+	memcpy(g.fg, fg, sizeof g.fg);
+	memcpy(g.bg, bg, sizeof g.bg);
+	g.o = o;
+	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
+	if (layer_alpha_locked(l)) {
+		/* keep the layer's transparency: paint, then restore each pixel's alpha */
+		Rect rr = rect_isect(r, doc_bounds(d));
+		size_t n = (size_t)rect_w(rr) * rect_h(rr);
+		float *alpha = xmalloc(n * sizeof(float));
+		float *buf = xmalloc(n * 4 * sizeof(float));
+		surface_read_rgba_region(&l->pixels, rr, buf);
+		for (size_t i = 0; i < n; i++) alpha[i] = buf[i * 4 + 3];
+		map_pixels(d, l, rr, grad_px, &g);
+		surface_read_rgba_region(&l->pixels, rr, buf);
+		for (size_t i = 0; i < n; i++) buf[i * 4 + 3] = alpha[i];
+		surface_write_rgba_region(&l->pixels, rr, buf);
+		free(alpha);
+		free(buf);
+		return rr;
+	}
+	map_pixels(d, l, r, grad_px, &g);
+	return r;
+}
+
+/* ---------------- move ---------------- */
+
+Rect op_move(Surface *target, const Surface *pre, const Surface *sel_pre, int dx, int dy, Rect doc) {
+	if (!sel_pre) {
+		Rect old = surface_tile_bounds(target);
+		Surface moved;
+		surface_translated(&moved, pre, dx, dy);
+		surface_free(target);
+		*target = moved;
+		return rect_union(old, surface_tile_bounds(target));
+	}
+	Rect sb = rect_isect(surface_content_bounds(sel_pre), doc);
+	if (rect_is_empty(sb)) return sb;
+	Rect moved = rect_make(sb.x0 + dx, sb.y0 + dy, sb.x1 + dx, sb.y1 + dy);
+	Rect r = rect_union(sb, rect_isect(moved, doc));
+	Rect oldr = surface_tile_bounds(target);
+	surface_assign(target, pre);
+	size_t n = (size_t)rect_w(r) * rect_h(r);
+	float *base = xmalloc(n * 4 * sizeof(float));
+	float *lift = xmalloc(n * 4 * sizeof(float));
+	float *sel = xmalloc(n * sizeof(float));
+	float *lsel = xmalloc(n * sizeof(float));
+	Rect src = rect_make(r.x0 - dx, r.y0 - dy, r.x1 - dx, r.y1 - dy);
+	surface_read_rgba_region(pre, r, base);
+	surface_read_mask_region(sel_pre, r, sel);
+	surface_read_rgba_region(pre, src, lift);
+	surface_read_mask_region(sel_pre, src, lsel);
+	for (size_t i = 0; i < n; i++) {
+		float *b = base + i * 4, *s = lift + i * 4;
+		b[3] *= 1.0f - sel[i];
+		s[3] *= lsel[i];
+		composite(BLEND_NORMAL, b, s, 1.0f, b);
+	}
+	surface_write_rgba_region(target, r, base);
+	free(base); free(lift); free(sel); free(lsel);
+	(void)oldr;
+	return r;
+}

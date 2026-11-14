@@ -1,0 +1,80 @@
+/* The desktop shell: PhotoCraft's Pro workspace (menu bar, options bar, two-column toolbar,
+ * document tab, canvas, right dock with Color / History / Layers, status bar). */
+#ifndef PC_APP_H
+#define PC_APP_H
+
+#include "ui.h"
+#include "engine.h"
+
+typedef struct App {
+	Ui ui;
+	Session s;
+	HWND hwnd;
+	int theme;
+
+	/* view: screen = (doc - pan) * zoom + canvas origin */
+	double zoom, panx, pany;
+	bool view_fitted;
+	Rect canvas_r;
+
+	/* canvas pointer */
+	bool canvas_drag;
+	bool hand_drag, zoom_drag;
+	double hand_sx, hand_sy, pan0x, pan0y;
+	bool space;
+	bool pen_active;
+	float pressure;
+
+	/* menus */
+	int menu_open;
+	Rect menu_bar;
+
+	/* color panel */
+	int color_target;   /* 0 foreground, 1 background */
+	float hsv[3];
+	bool hsv_drag;
+
+	/* layers */
+	int rename_index;
+	char rename_buf[96];
+	int drag_layer, drag_target;
+	bool layer_dragging;
+	int layer_scroll;
+	float opacity_live, fill_live;
+
+	/* dialogs */
+	int dialog;          /* 0 none, 1 new document */
+	float new_w, new_h;
+	int new_bg;
+
+	/* selection outline cache (doc-sized, 1 = inside) */
+	uint8_t *selmask;
+	int selw, selh;
+	int ants_phase;
+	bool ants_timer;
+
+	double frame_ms;
+} App;
+
+void app_init(App *a, HWND hwnd, float dpi_scale);
+void app_frame(App *a);                   /* lay out, handle input, draw into a->ui.fb */
+void app_set_scale(App *a, float scale);
+
+/* Canvas pointer from the window procedure (client coordinates). Returns true if the canvas took it. */
+bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods, bool pen);
+void app_canvas_motion(App *a, double sx, double sy, float pressure, int mods);
+void app_canvas_release(App *a, int sx, int sy, int mods);
+bool app_canvas_wants(App *a, int sx, int sy);
+void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal);
+bool app_key(App *a, int vk, int mods);   /* global shortcuts; true if handled */
+void app_key_up(App *a, int vk);
+bool app_char(App *a, wchar_t c);
+void app_tick(App *a);                    /* marching ants */
+void app_fit(App *a);
+void app_zoom_at(App *a, double factor_or_level, int sx, int sy, bool absolute);
+void app_command(App *a, const char *id);
+bool app_wants_close(App *a);
+void app_after_document(App *a);
+bool app_cursor_hidden(void);
+
+#endif
