@@ -381,6 +381,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 	for (int i = 1; argv && i < argc; i++) {
 		if (wcscmp(argv[i], L"--trace") == 0) { g_app.hud = true; trace_set_enabled(true); continue; }
+		if (wcscmp(argv[i], L"--verify-canvas") == 0) { g_app.verify_canvas = true; continue; }
 		if (session_open_path(&g_app.s, argv[i])) app_after_document(&g_app);
 	}
 	if (argv) LocalFree(argv);

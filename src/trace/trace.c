@@ -98,6 +98,7 @@ static const char *COUNTER_NAMES[C_COUNT] = {
 	"tiles composed", "pixels composed", "mip tiles", "tiles created", "tile COW copies", "tiles freed",
 	"comp cache hit", "comp cache miss", "icon hit", "icon miss", "icon evict",
 	"dabs", "stroke pixels", "canvas pixels", "thumb pixels",
+	"text hit", "text miss", "text evict", "text fallback", "canvas full", "canvas partial", "canvas mismatch",
 	"allocs", "frees", "alloc bytes",
 };
 
@@ -247,6 +248,10 @@ bool trace_capture_stop(const wchar_t *path, char *summary, size_t cap) {
 			ts, s->counters[C_TILES_COMPOSED], s->counters[C_MIP_TILES], s->counters[C_TILE_CREATED], s->counters[C_TILE_COW_COPY], s->counters[C_TILE_FREED]);
 		fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"cache\",\"ts\":%.3f,\"args\":{\"comp hit\":%lld,\"comp miss\":%lld,\"icon hit\":%lld,\"icon miss\":%lld}}",
 			ts, s->counters[C_COMP_CACHE_HIT], s->counters[C_COMP_CACHE_MISS], s->counters[C_ICON_HIT], s->counters[C_ICON_MISS]);
+		fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"canvas\",\"ts\":%.3f,\"args\":{\"full\":%lld,\"partial\":%lld,\"mismatch px\":%lld,\"px drawn\":%lld}}",
+			ts, s->counters[C_CANVAS_FULL], s->counters[C_CANVAS_PARTIAL], s->counters[C_CANVAS_MISMATCH], s->counters[C_CANVAS_PIXELS]);
+		fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"text cache\",\"ts\":%.3f,\"args\":{\"hit\":%lld,\"miss\":%lld,\"evict\":%lld,\"fallback\":%lld}}",
+			ts, s->counters[C_TEXT_HIT], s->counters[C_TEXT_MISS], s->counters[C_TEXT_EVICT], s->counters[C_TEXT_FALLBACK]);
 		fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"allocations\",\"ts\":%.3f,\"args\":{\"allocs\":%lld,\"frees\":%lld}}",
 			ts, s->counters[C_ALLOCS], s->counters[C_FREES]);
 		fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"memory MB\",\"ts\":%.3f,\"args\":{", ts);

@@ -74,6 +74,11 @@ typedef struct Session {
 	bool poly_active;       /* polygonal lasso: points placed, waiting for close */
 	Rect damage;            /* union since the UI last looked; for overlay redraws */
 	bool sel_changed;
+
+	/* clipboard (engine_clip.c) */
+	double paste_cx, paste_cy; /* where a paste centres when there is no selection: the app sets the view centre */
+	uint32_t clip_seq;      /* clipboard sequence number after our last copy */
+	int clip_x, clip_y;     /* document position of that copy, for Paste in Place */
 } Session;
 
 void session_init(Session *s, Services sv);
@@ -109,6 +114,16 @@ typedef struct {
 	void (*run)(Session *s);
 	bool (*enabled)(Session *s);
 } Command;
+
+/* engine_clip.c */
+void cmd_copy(Session *s);
+void cmd_copy_merged(Session *s);
+void cmd_cut(Session *s);
+void cmd_paste(Session *s);
+void cmd_paste_in_place(Session *s);
+bool cmd_can_copy(Session *s);
+bool cmd_can_cut(Session *s);
+bool cmd_can_paste(Session *s);
 
 extern const Command COMMANDS[];
 extern const int COMMAND_COUNT;

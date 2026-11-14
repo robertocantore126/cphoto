@@ -68,6 +68,13 @@ typedef enum {
 	C_STROKE_PIXELS,
 	C_CANVAS_PIXELS,
 	C_THUMB_PIXELS,
+	C_TEXT_HIT,
+	C_TEXT_MISS,
+	C_TEXT_EVICT,
+	C_TEXT_FALLBACK,   /* too wide for its rect: drawn by GDI with an ellipsis */
+	C_CANVAS_FULL,     /* canvas frames redrawn whole (view changed) */
+	C_CANVAS_PARTIAL,  /* canvas frames that redrew only what the composite changed */
+	C_CANVAS_MISMATCH, /* --verify-canvas: pixels where a partial redraw differs from a full one */
 	C_ALLOCS,
 	C_FREES,
 	C_ALLOC_BYTES,

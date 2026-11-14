@@ -6,6 +6,17 @@
 #include "ui.h"
 #include "engine.h"
 
+/* What the canvas buffer was drawn for: any difference means a full redraw. */
+typedef struct {
+	double zoom, panx, pany;
+	Rect cr;
+	uint64_t doc_id;
+	int dw, dh;
+	const void *lvl0;
+	Color bg;
+	float sc;
+} CanvasView;
+
 typedef struct App {
 	Ui ui;
 	Session s;
@@ -55,7 +66,25 @@ typedef struct App {
 
 	double frame_ms;
 	bool hud;            /* F12: the tracer's live readout */
+
+	/* canvas view buffer (app_canvas.c) */
+	uint32_t *cbuf;
+	int cbw, cbh;
+	CanvasView cview;
+	uint32_t *ants;      /* screen pixels of the selection outline, (y << 16) | x */
+	int nants, capants;
+	bool ants_valid;
+	bool verify_canvas;  /* --verify-canvas */
 } App;
+
+static inline double app_to_doc_x(const App *a, double sx) { return (sx - a->canvas_r.x0) / a->zoom + a->panx; }
+static inline double app_to_doc_y(const App *a, double sy) { return (sy - a->canvas_r.y0) / a->zoom + a->pany; }
+static inline double app_to_scr_x(const App *a, double dx) { return (dx - a->panx) * a->zoom + a->canvas_r.x0; }
+static inline double app_to_scr_y(const App *a, double dy) { return (dy - a->pany) * a->zoom + a->canvas_r.y0; }
+
+/* app_canvas.c */
+void app_render_canvas(App *a);
+void app_draw_overlays(App *a);
 
 /* app_hud.c: tracer HUD and trace capture */
 void app_draw_hud(App *a);

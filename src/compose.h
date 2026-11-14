@@ -29,8 +29,9 @@ void cache_init(CompCache *c, int w, int h);
 void cache_free(CompCache *c);
 void cache_invalidate(CompCache *c, Rect r);
 void cache_invalidate_all(CompCache *c);
-/* Recompose the dirty tiles (in parallel) and refresh their mips. Returns true if anything changed. */
-bool cache_update(CompCache *c, const Document *d);
+/* Recompose the dirty tiles (in parallel) and refresh their mips. Returns the document rect that
+ * changed (empty if nothing did). */
+Rect cache_update(CompCache *c, const Document *d);
 /* Counts the tiles of doc rect r that are clean (hit) or still dirty (miss), before an update. */
 void cache_count_visible(const CompCache *c, Rect r);
 

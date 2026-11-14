@@ -176,10 +176,10 @@ static void mip_rows(void *ctx, int i) {
 	}
 }
 
-bool cache_update(CompCache *c, const Document *d) {
+Rect cache_update(CompCache *c, const Document *d) {
 	int count = 0;
 	for (int i = 0; i < c->tw * c->th; i++) if (c->dirty[i]) count++;
-	if (!count) return false;
+	if (!count) return rect_make(0, 0, 0, 0);
 	PC_ZONE_BEGIN("compose.update", CAT_CPU);
 	int *list = xmalloc(sizeof(int) * count);
 	Rect changed = { 0, 0, 0, 0 };
@@ -208,7 +208,7 @@ bool cache_update(CompCache *c, const Document *d) {
 	PC_ZONE_END_ID(mip);
 	c->generation++;
 	PC_ZONE_END();
-	return true;
+	return changed;
 }
 
 void cache_count_visible(const CompCache *c, Rect r) {

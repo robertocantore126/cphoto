@@ -1,0 +1,204 @@
+/* Clipboard images (plat.h). Reads, in order: the registered "PNG" format browsers and most image
+ * apps write (keeps alpha), CF_DIBV5 / CF_DIB (24 or 32 bit), or CF_HDROP (an image file copied in
+ * Explorer). Writes "PNG", CF_DIBV5 (32-bit with alpha) and CF_DIB (24-bit over white, for apps
+ * that ignore alpha). */
+#define PC_MEM_TAG MEM_IO
+#include "plat.h"
+#include "base.h"
+#include "trace/trace.h"
+#define WIN32_LEAN_AND_MEAN
+#include <windows.h>
+#include <shellapi.h>
+
+static UINT png_format(void) {
+	static UINT f;
+	if (!f) f = RegisterClipboardFormatW(L"PNG");
+	return f;
+}
+
+uint32_t plat_clipboard_sequence(void) { return GetClipboardSequenceNumber(); }
+
+bool plat_clipboard_has_image(void) {
+	return IsClipboardFormatAvailable(png_format()) || IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_DIB) ||
+		IsClipboardFormatAvailable(CF_HDROP);
+}
+
+/* ---- reading ---- */
+
+static bool read_png(int *w, int *h, uint8_t **rgba) {
+	HANDLE hd = GetClipboardData(png_format());
+	if (!hd) return false;
+	const void *p = GlobalLock(hd);
+	if (!p) return false;
+	bool ok = plat_image_decode_memory(p, GlobalSize(hd), w, h, rgba);
+	GlobalUnlock(hd);
+	return ok;
+}
+
+static uint32_t mask_shift(uint32_t m) { uint32_t s = 0; while (m && !(m & 1)) { m >>= 1; s++; } return s; }
+
+static bool read_dib(UINT format, int *w, int *h, uint8_t **rgba) {
+	HANDLE hd = GetClipboardData(format);
+	if (!hd) return false;
+	const uint8_t *p = GlobalLock(hd);
+	size_t size = GlobalSize(hd);
+	if (!p || size < sizeof(BITMAPINFOHEADER)) { if (p) GlobalUnlock(hd); return false; }
+	const BITMAPINFOHEADER *bi = (const BITMAPINFOHEADER *)p;
+	int bw = bi->biWidth, bh = bi->biHeight, bpp = bi->biBitCount;
+	bool top_down = bh < 0;
+	if (top_down) bh = -bh;
+	bool ok = bw > 0 && bh > 0 && (bpp == 24 || bpp == 32) && (bi->biCompression == BI_RGB || bi->biCompression == BI_BITFIELDS);
+	if (!ok) { GlobalUnlock(hd); return false; }
+	uint32_t rm = 0x00FF0000, gm = 0x0000FF00, bm = 0x000000FF, am = 0;
+	size_t off = bi->biSize;
+	if (bi->biCompression == BI_BITFIELDS) {
+		const uint32_t *m = bi->biSize >= sizeof(BITMAPV4HEADER) ? (const uint32_t *)(p + 40) : (const uint32_t *)(p + bi->biSize);
+		rm = m[0]; gm = m[1]; bm = m[2];
+		if (bi->biSize >= sizeof(BITMAPV4HEADER)) am = m[3];
+		if (bi->biSize == sizeof(BITMAPINFOHEADER)) off += 12;
+	} else if (bpp == 32 && bi->biSize >= sizeof(BITMAPV4HEADER)) {
+		am = 0xFF000000;
+	}
+	off += (size_t)bi->biClrUsed * 4;
+	size_t stride = ((size_t)bw * bpp / 8 + 3) & ~(size_t)3;
+	if (off + stride * bh > size) { GlobalUnlock(hd); return false; }
+	uint8_t *out = xmalloc((size_t)bw * bh * 4);
+	bool any_alpha = false;
+	for (int y = 0; y < bh; y++) {
+		const uint8_t *row = p + off + stride * (size_t)(top_down ? y : bh - 1 - y);
+		uint8_t *o = out + (size_t)y * bw * 4;
+		for (int x = 0; x < bw; x++, o += 4) {
+			if (bpp == 24) {
+				const uint8_t *s = row + x * 3;
+				o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = 255;
+				continue;
+			}
+			uint32_t v = ((const uint32_t *)row)[x];
+			o[0] = (uint8_t)((v & rm) >> mask_shift(rm));
+			o[1] = (uint8_t)((v & gm) >> mask_shift(gm));
+			o[2] = (uint8_t)((v & bm) >> mask_shift(bm));
+			/* 32-bit BI_RGB keeps alpha in the top byte by convention; many writers leave it 0 */
+			o[3] = (uint8_t)(am ? (v & am) >> mask_shift(am) : v >> 24);
+			if (o[3]) any_alpha = true;
+		}
+	}
+	if (bpp == 32 && !any_alpha) /* an all-zero alpha channel means "no alpha" */
+		for (size_t k = 0; k < (size_t)bw * bh; k++) out[k * 4 + 3] = 255;
+	GlobalUnlock(hd);
+	*w = bw;
+	*h = bh;
+	*rgba = out;
+	return true;
+}
+
+static bool read_file_drop(int *w, int *h, uint8_t **rgba) {
+	HANDLE hd = GetClipboardData(CF_HDROP);
+	if (!hd) return false;
+	wchar_t path[MAX_PATH];
+	UINT n = DragQueryFileW((HDROP)hd, 0xFFFFFFFF, NULL, 0);
+	for (UINT i = 0; i < n; i++)
+		if (DragQueryFileW((HDROP)hd, i, path, MAX_PATH) && plat_image_decode(path, w, h, rgba)) return true;
+	return false;
+}
+
+bool plat_clipboard_get_image(int *w, int *h, uint8_t **rgba) {
+	PC_ZONE_BEGIN("clipboard.get", CAT_IO);
+	bool ok = false;
+	if (OpenClipboard(NULL)) {
+		ok = (IsClipboardFormatAvailable(png_format()) && read_png(w, h, rgba)) ||
+			(IsClipboardFormatAvailable(CF_DIBV5) && read_dib(CF_DIBV5, w, h, rgba)) ||
+			(IsClipboardFormatAvailable(CF_DIB) && read_dib(CF_DIB, w, h, rgba)) ||
+			(IsClipboardFormatAvailable(CF_HDROP) && read_file_drop(w, h, rgba));
+		CloseClipboard();
+	}
+	PC_ZONE_END();
+	return ok;
+}
+
+/* ---- writing ---- */
+
+static HGLOBAL global_copy(const void *data, size_t n) {
+	HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n);
+	if (!g) return NULL;
+	memcpy(GlobalLock(g), data, n);
+	GlobalUnlock(g);
+	return g;
+}
+
+static HGLOBAL make_dibv5(int w, int h, const uint8_t *rgba) {
+	size_t px = (size_t)w * h * 4;
+	HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPV5HEADER) + px);
+	if (!g) return NULL;
+	uint8_t *p = GlobalLock(g);
+	BITMAPV5HEADER *v = (BITMAPV5HEADER *)p;
+	memset(v, 0, sizeof *v);
+	v->bV5Size = sizeof *v;
+	v->bV5Width = w;
+	v->bV5Height = h; /* bottom-up, the convention readers expect */
+	v->bV5Planes = 1;
+	v->bV5BitCount = 32;
+	v->bV5Compression = BI_BITFIELDS;
+	v->bV5SizeImage = (DWORD)px;
+	v->bV5RedMask = 0x00FF0000;
+	v->bV5GreenMask = 0x0000FF00;
+	v->bV5BlueMask = 0x000000FF;
+	v->bV5AlphaMask = 0xFF000000;
+	v->bV5CSType = LCS_sRGB;
+	v->bV5Intent = LCS_GM_IMAGES;
+	uint8_t *o = p + sizeof *v;
+	for (int y = 0; y < h; y++) {
+		const uint8_t *s = rgba + (size_t)(h - 1 - y) * w * 4;
+		for (int x = 0; x < w; x++, s += 4, o += 4) { o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = s[3]; }
+	}
+	GlobalUnlock(g);
+	return g;
+}
+
+static HGLOBAL make_dib24(int w, int h, const uint8_t *rgba) {
+	size_t stride = ((size_t)w * 3 + 3) & ~(size_t)3;
+	HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(BITMAPINFOHEADER) + stride * h);
+	if (!g) return NULL;
+	uint8_t *p = GlobalLock(g);
+	BITMAPINFOHEADER *bi = (BITMAPINFOHEADER *)p;
+	bi->biSize = sizeof *bi;
+	bi->biWidth = w;
+	bi->biHeight = h;
+	bi->biPlanes = 1;
+	bi->biBitCount = 24;
+	bi->biCompression = BI_RGB;
+	bi->biSizeImage = (DWORD)(stride * h);
+	for (int y = 0; y < h; y++) {
+		const uint8_t *s = rgba + (size_t)(h - 1 - y) * w * 4;
+		uint8_t *o = p + sizeof *bi + stride * y;
+		for (int x = 0; x < w; x++, s += 4, o += 3) {
+			int a = s[3];
+			for (int c = 0; c < 3; c++) o[2 - c] = (uint8_t)((s[c] * a + 255 * (255 - a) + 127) / 255); /* over white */
+		}
+	}
+	GlobalUnlock(g);
+	return g;
+}
+
+bool plat_clipboard_set_image(int w, int h, const uint8_t *rgba) {
+	PC_ZONE_BEGIN("clipboard.set", CAT_IO);
+	bool ok = false;
+	uint8_t *png = NULL;
+	size_t npng = 0;
+	bool have_png = plat_image_encode_png_memory(w, h, rgba, &png, &npng);
+	if (OpenClipboard(NULL)) {
+		EmptyClipboard();
+		ok = true;
+		if (have_png) {
+			HGLOBAL g = global_copy(png, npng);
+			if (!g || !SetClipboardData(png_format(), g)) ok = false;
+		}
+		HGLOBAL v5 = make_dibv5(w, h, rgba);
+		if (!v5 || !SetClipboardData(CF_DIBV5, v5)) ok = false;
+		HGLOBAL d24 = make_dib24(w, h, rgba);
+		if (!d24 || !SetClipboardData(CF_DIB, d24)) ok = false;
+		CloseClipboard();
+	}
+	xfree(png);
+	PC_ZONE_END();
+	return ok;
+}

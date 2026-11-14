@@ -5,7 +5,14 @@ dependencies beyond Windows). It keeps PhotoCraft's engine choices and its Pro w
 essential tools first.
 
 Build: `build.bat` (Visual Studio Build Tools in `C:\BuildTools`). A full optimised rebuild takes about
-2 seconds. Run: `photocraft-c.exe [--trace] [file]` (assets/ must sit next to the exe).
+2 seconds. Run: `photocraft-c.exe [--trace] [--verify-canvas] [file]` (assets/ must sit next to the exe).
+`--verify-canvas` redraws the whole canvas after every partial redraw and counts differing pixels
+(HUD and trace: "canvas mismatch"). `build.bat test` runs the gates in `tests/`.
+
+Clipboard: Ctrl+C / Shift+Ctrl+C (merged) / Ctrl+X copy the selection (or the canvas) as PNG + DIB
+with alpha; Ctrl+V pastes an image copied from a browser or another program (PNG, DIB, or a file
+copied in Explorer) as a new layer in the middle of the view, or into a new document when none is
+open; Shift+Ctrl+V pastes in place.
 
 Measuring: F12 shows the tracer HUD (zones per frame, tile and cache counters, memory per category
 and peak, allocations per frame). Ctrl+Alt+P starts and stops a capture written to

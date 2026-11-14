@@ -1,6 +1,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "gfx.h"
 #include <stdio.h>
+#include "trace/trace.h"
 
 void fb_resize(Fb *fb, int w, int h) {
 	if (w < 1) w = 1;
@@ -83,9 +84,10 @@ static float rrect_sd(float px, float py, float x0, float y0, float x1, float y1
 }
 
 void fill_rrect(Fb *fb, Rect r, float rad, Color c) {
+	PC_ZONE_BEGIN("gfx.fill_rrect", CAT_UI);
 	GdiFlush();
 	rad = fmin2(rad, fmin2(rect_w(r), rect_h(r)) * 0.5f);
-	if (rad <= 0.5f) { fill_rect(fb, r, c); return; }
+	if (rad <= 0.5f) { fill_rect(fb, r, c); PC_ZONE_END(); return; }
 	int ir = (int)ceilf(rad);
 	/* the middle band is plain */
 	fill_rect(fb, rect_make(r.x0, r.y0 + ir, r.x1, r.y1 - ir), c);
@@ -99,9 +101,11 @@ void fill_rrect(Fb *fb, Rect r, float rad, Color c) {
 				if (cov > 0) blend_px(fb, x, y, c, (int)(cov * 255));
 			}
 	}
+	PC_ZONE_END();
 }
 
 void stroke_rrect(Fb *fb, Rect r, float rad, float width, Color c) {
+	PC_ZONE_BEGIN("gfx.stroke_rrect", CAT_UI);
 	GdiFlush();
 	rad = fmin2(rad, fmin2(rect_w(r), rect_h(r)) * 0.5f);
 	Rect b = rect_isect(r, fb->clip);
@@ -115,6 +119,7 @@ void stroke_rrect(Fb *fb, Rect r, float rad, float width, Color c) {
 			if (cov > 0) blend_px(fb, x, y, c, (int)(cov * 255));
 		}
 	}
+	PC_ZONE_END();
 }
 
 void draw_line(Fb *fb, float x0, float y0, float x1, float y1, float width, Color c) {
@@ -149,114 +154,36 @@ void stroke_circle(Fb *fb, float cx, float cy, float r, float width, Color c) {
 	GdiFlush();
 	float hw = width * 0.5f;
 	Rect b = rect_isect(rect_make((int)floorf(cx - r - hw - 1), (int)floorf(cy - r - hw - 1), (int)ceilf(cx + r + hw + 1), (int)ceilf(cy + r + hw + 1)), fb->clip);
+	/* visit only the ring: per row, the x spans between the inner and outer radius */
+	float ro = r + hw + 1.0f, ri = fmax2(0.0f, r - hw - 1.0f);
 	for (int y = b.y0; y < b.y1; y++) {
-		float dy = y + 0.5f - cy;
-		for (int x = b.x0; x < b.x1; x++) {
-			float d = sqrtf((x + 0.5f - cx) * (x + 0.5f - cx) + dy * dy);
-			float cov = fclamp(hw + 0.5f - fabsf(d - r), 0, 1);
-			if (cov > 0) blend_px(fb, x, y, c, (int)(cov * 255));
+		float dy = y + 0.5f - cy, dy2 = dy * dy;
+		if (dy2 > ro * ro) continue;
+		float xo = sqrtf(ro * ro - dy2), xi = dy2 < ri * ri ? sqrtf(ri * ri - dy2) : 0.0f;
+		int spans[2][2] = {
+			{ (int)floorf(cx - xo - 0.5f), (int)ceilf(cx - xi + 0.5f) },
+			{ (int)floorf(cx + xi - 0.5f), (int)ceilf(cx + xo + 0.5f) },
+		};
+		int ns = xi > 0.0f ? 2 : 1;
+		if (ns == 1) spans[0][1] = spans[1][1];
+		for (int k = 0; k < ns; k++) {
+			int x0 = imax(spans[k][0], b.x0), x1 = imin(spans[k][1], b.x1);
+			for (int x = x0; x < x1; x++) {
+				float d = sqrtf((x + 0.5f - cx) * (x + 0.5f - cx) + dy2);
+				float cov = fclamp(hw + 0.5f - fabsf(d - r), 0, 1);
+				if (cov > 0) blend_px(fb, x, y, c, (int)(cov * 255));
+			}
 		}
 	}
 }
 
 void draw_mask(Fb *fb, int x0, int y0, const uint8_t *a, int w, int h, Color c) {
+	PC_ZONE_BEGIN("gfx.icon", CAT_UI);
 	GdiFlush();
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
 			int v = a[y * w + x];
 			if (v) blend_px(fb, x0 + x, y0 + y, c, v);
 		}
-}
-
-/* ---- text ---- */
-
-static HFONT g_fonts[FONT_COUNT];
-static float g_scale = 1.0f;
-static bool g_inter = false;
-
-void gfx_load_fonts(const wchar_t *dir) {
-	const wchar_t *files[] = { L"Inter-Regular.ttf", L"Inter-Medium.ttf", L"Inter-SemiBold.ttf" };
-	int ok = 0;
-	for (int i = 0; i < 3; i++) {
-		wchar_t p[MAX_PATH];
-		swprintf(p, MAX_PATH, L"%s\\%s", dir, files[i]);
-		if (AddFontResourceExW(p, FR_PRIVATE, 0) > 0) ok++;
-	}
-	g_inter = ok > 0;
-}
-
-void gfx_set_scale(float scale) {
-	g_scale = scale;
-	for (int i = 0; i < FONT_COUNT; i++) if (g_fonts[i]) DeleteObject(g_fonts[i]);
-	const wchar_t *face = g_inter ? L"Inter" : L"Segoe UI";
-	struct { float size; int weight; } spec[FONT_COUNT] = {
-		[FONT_BODY] = { 12.0f, FW_NORMAL },
-		[FONT_MEDIUM] = { 12.0f, FW_MEDIUM },
-		[FONT_SEMIBOLD] = { 12.0f, FW_SEMIBOLD },
-		[FONT_SMALL] = { 10.5f, FW_NORMAL },
-		[FONT_HEADING] = { 15.0f, FW_SEMIBOLD },
-	};
-	for (int i = 0; i < FONT_COUNT; i++) {
-		if (i == FONT_MONO) {
-			g_fonts[i] = CreateFontW(-(int)lroundf(11.5f * scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-				OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
-			continue;
-		}
-		g_fonts[i] = CreateFontW(-(int)lroundf(spec[i].size * scale * 1.08f), 0, 0, 0, spec[i].weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
-			OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
-	}
-}
-
-static int to_wide(const char *s, wchar_t *out, int cap) {
-	int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, cap);
-	return n > 0 ? n - 1 : 0;
-}
-
-static HDC measure_dc(void) {
-	static HDC dc;
-	if (!dc) dc = CreateCompatibleDC(NULL);
-	return dc;
-}
-
-int text_width(FontId f, const char *s) {
-	wchar_t w[512];
-	int n = to_wide(s, w, 512);
-	HDC dc = measure_dc();
-	HGDIOBJ old = SelectObject(dc, g_fonts[f]);
-	SIZE sz = { 0 };
-	GetTextExtentPoint32W(dc, w, n, &sz);
-	SelectObject(dc, old);
-	return sz.cx;
-}
-
-int text_height(FontId f) {
-	HDC dc = measure_dc();
-	HGDIOBJ old = SelectObject(dc, g_fonts[f]);
-	TEXTMETRICW tm;
-	GetTextMetricsW(dc, &tm);
-	SelectObject(dc, old);
-	return tm.tmHeight;
-}
-
-void draw_text(Fb *fb, Rect r, const char *s, FontId f, Color c, int align) {
-	wchar_t w[512];
-	int n = to_wide(s, w, 512);
-	if (!n) return;
-	Rect cr = rect_isect(r, fb->clip);
-	if (rect_is_empty(cr)) return;
-	HGDIOBJ old = SelectObject(fb->dc, g_fonts[f]);
-	SetTextColor(fb->dc, RGB((c >> 16) & 255, (c >> 8) & 255, c & 255));
-	RECT rc = { r.x0, r.y0, r.x1, r.y1 };
-	UINT fmt = DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS |
-		(align == ALIGN_CENTER ? DT_CENTER : align == ALIGN_RIGHT ? DT_RIGHT : DT_LEFT);
-	HRGN rg = CreateRectRgn(cr.x0, cr.y0, cr.x1, cr.y1);
-	SelectClipRgn(fb->dc, rg);
-	DrawTextW(fb->dc, w, n, &rc, fmt);
-	DeleteObject(rg);
-	/* restore the frame clip */
-	HRGN fr = CreateRectRgn(fb->clip.x0, fb->clip.y0, fb->clip.x1, fb->clip.y1);
-	SelectClipRgn(fb->dc, fr);
-	DeleteObject(fr);
-	SelectObject(fb->dc, old);
-	GdiFlush();
+	PC_ZONE_END();
 }

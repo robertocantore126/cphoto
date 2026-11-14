@@ -37,5 +37,14 @@ size_t plat_utf16_to_utf8(const wchar_t *s, char *out, size_t cap);
 bool plat_image_decode(const wchar_t *path, int *w, int *h, uint8_t **rgba);
 bool plat_image_encode(const wchar_t *path, int w, int h, const uint8_t *rgba, bool jpeg, int quality);
 void plat_image_init(void);
+bool plat_image_decode_memory(const void *data, size_t n, int *w, int *h, uint8_t **rgba);
+bool plat_image_encode_png_memory(int w, int h, const uint8_t *rgba, uint8_t **out, size_t *n);
+
+/* clipboard, straight RGBA8 images. get reads, in order of preference, the "PNG" format browsers
+ * write, a 32/24-bit DIB, or the first image file of a copied file list. */
+bool plat_clipboard_has_image(void);
+bool plat_clipboard_get_image(int *w, int *h, uint8_t **rgba);
+bool plat_clipboard_set_image(int w, int h, const uint8_t *rgba);
+uint32_t plat_clipboard_sequence(void);
 
 #endif

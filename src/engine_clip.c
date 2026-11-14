@@ -1,0 +1,129 @@
+/* Edit > Cut / Copy / Copy Merged / Paste / Paste in Place, through the platform clipboard. */
+#define PC_MEM_TAG MEM_SCRATCH
+#include "engine.h"
+#include "plat.h"
+#include "trace/trace.h"
+#include <stdio.h>
+
+/* The region a copy takes: the selection's bounds, or the whole canvas (Photoshop copies the
+ * canvas when nothing is selected). */
+static Rect copy_rect(Document *d) { return d->has_selection ? sel_bounds(d) : doc_bounds(d); }
+
+/* Straight RGBA8 of r from the active layer (or the composite), cut to the selection. */
+static uint8_t *grab(Session *s, Rect r, bool merged) {
+	Document *d = s->doc;
+	int w = rect_w(r), h = rect_h(r);
+	uint8_t *out = pc_alloc((size_t)w * h * 4, MEM_IO);
+	float *buf = xmalloc((size_t)w * 4 * sizeof(float));
+	float *sel = d->has_selection ? xmalloc((size_t)w * sizeof(float)) : NULL;
+	for (int y = r.y0; y < r.y1; y++) {
+		Rect row = rect_make(r.x0, y, r.x1, y + 1);
+		if (merged) compose_region(d, row, buf);
+		else surface_read_rgba_region(&doc_active(d)->pixels, row, buf);
+		if (sel) surface_read_mask_region(&d->selection, row, sel);
+		uint8_t *o = out + (size_t)(y - r.y0) * w * 4;
+		for (int x = 0; x < w; x++) {
+			float a = buf[x * 4 + 3] * (sel ? sel[x] : 1.0f);
+			for (int c = 0; c < 3; c++) o[x * 4 + c] = (uint8_t)(fclamp(buf[x * 4 + c], 0, 1) * 255 + 0.5f);
+			o[x * 4 + 3] = (uint8_t)(fclamp(a, 0, 1) * 255 + 0.5f);
+		}
+	}
+	xfree(buf);
+	xfree(sel);
+	return out;
+}
+
+static bool copy_to_clipboard(Session *s, bool merged) {
+	Rect r = copy_rect(s->doc);
+	if (rect_is_empty(r)) {
+		snprintf(s->status, sizeof s->status, "Could not copy: the selected area is empty.");
+		return false;
+	}
+	uint8_t *px = grab(s, r, merged);
+	bool ok = plat_clipboard_set_image(rect_w(r), rect_h(r), px);
+	xfree(px);
+	if (!ok) {
+		if (s->sv.message) s->sv.message(s->sv.app, "Copy", "Could not put the image on the clipboard.");
+		return false;
+	}
+	s->clip_seq = plat_clipboard_sequence();
+	s->clip_x = r.x0;
+	s->clip_y = r.y0;
+	snprintf(s->status, sizeof s->status, "Copied %d \xC3\x97 %d px%s", rect_w(r), rect_h(r), merged ? " (merged)" : "");
+	return true;
+}
+
+bool cmd_can_copy(Session *s) { return s->doc && !s->dragging && (!s->doc->has_selection || !rect_is_empty(sel_bounds(s->doc))); }
+bool cmd_can_cut(Session *s) { return cmd_can_copy(s) && !layer_pixels_locked(doc_active(s->doc)); }
+bool cmd_can_paste(Session *s) { return !s->dragging && plat_clipboard_has_image(); }
+
+void cmd_copy(Session *s) { copy_to_clipboard(s, false); }
+void cmd_copy_merged(Session *s) { copy_to_clipboard(s, true); }
+
+void cmd_cut(Session *s) {
+	if (!copy_to_clipboard(s, false)) return;
+	Layer *l = doc_active(s->doc);
+	session_invalidate(s, op_clear(s->doc, l, s->bg));
+	history_push(s, "Cut");
+}
+
+/* A new layer above the active one holding the image with its top-left at (x, y). */
+static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int y) {
+	Document *d = s->doc;
+	Layer l;
+	char name[96];
+	doc_unique_layer_name(d, "Layer", name, sizeof name);
+	layer_init(&l, d, name);
+	Rect r = rect_isect(rect_xywh(x, y, w, h), doc_bounds(d));
+	float *row = xmalloc((size_t)imax(1, rect_w(r)) * 4 * sizeof(float));
+	for (int yy = r.y0; yy < r.y1; yy++) {
+		const uint8_t *src = px + ((size_t)(yy - y) * w + (r.x0 - x)) * 4;
+		for (int k = 0; k < rect_w(r) * 4; k++) row[k] = src[k] * (1.0f / 255.0f);
+		surface_write_rgba_region(&l.pixels, rect_make(r.x0, yy, r.x1, yy + 1), row);
+	}
+	xfree(row);
+	surface_prune(&l.pixels);
+	d->active = doc_insert_layer(d, d->active + 1, &l);
+	if (d->has_selection) { /* the pasted layer is what is selected now, as in Photoshop */
+		sel_none(d);
+		s->sel_changed = true;
+	}
+	session_invalidate(s, r);
+	history_push(s, "Paste");
+	snprintf(s->status, sizeof s->status, "Pasted %d \xC3\x97 %d px as %s", w, h, name);
+}
+
+static void paste(Session *s, bool in_place) {
+	PC_ZONE_BEGIN("edit.paste_image", CAT_CPU);
+	int w = 0, h = 0;
+	uint8_t *px = NULL;
+	if (!plat_clipboard_get_image(&w, &h, &px)) {
+		if (s->sv.message) s->sv.message(s->sv.app, "Paste", "The clipboard has no image this program can read.");
+		PC_ZONE_END();
+		return;
+	}
+	if (!s->doc) { /* nothing open: a new document the size of the image, as File > New from the clipboard */
+		session_new_document(s, w, h, 0, "Clipboard");
+		s->paste_cx = w / 2.0;
+		s->paste_cy = h / 2.0;
+	}
+	Document *d = s->doc;
+	int x, y;
+	if (in_place && s->clip_seq == plat_clipboard_sequence()) {
+		x = s->clip_x;
+		y = s->clip_y;
+	} else if (d->has_selection) {
+		Rect b = sel_bounds(d);
+		x = (b.x0 + b.x1 - w) / 2;
+		y = (b.y0 + b.y1 - h) / 2;
+	} else {
+		x = (int)floor(s->paste_cx - w / 2.0);
+		y = (int)floor(s->paste_cy - h / 2.0);
+	}
+	paste_layer(s, px, w, h, x, y);
+	pc_free(px);
+	PC_ZONE_END();
+}
+
+void cmd_paste(Session *s) { paste(s, false); }
+void cmd_paste_in_place(Session *s) { paste(s, true); }

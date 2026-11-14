@@ -22,14 +22,11 @@ static const double ZOOM_STEPS[] = {
 
 static bool g_show_color = true, g_show_history = true, g_show_layers = true;
 static uint64_t g_last_doc_id;
-static bool g_hide_cursor;
 
 /* ---------------- view ---------------- */
 
-static double to_doc_x(App *a, double sx) { return (sx - a->canvas_r.x0) / a->zoom + a->panx; }
-static double to_doc_y(App *a, double sy) { return (sy - a->canvas_r.y0) / a->zoom + a->pany; }
-static double to_scr_x(App *a, double dx) { return (dx - a->panx) * a->zoom + a->canvas_r.x0; }
-static double to_scr_y(App *a, double dy) { return (dy - a->pany) * a->zoom + a->canvas_r.y0; }
+#define to_doc_x app_to_doc_x
+#define to_doc_y app_to_doc_y
 
 void app_fit(App *a) {
 	Document *d = a->s.doc;
@@ -66,215 +63,6 @@ static void zoom_center(App *a, int dir) {
 	zoom_step(a, dir, (a->canvas_r.x0 + a->canvas_r.x1) / 2, (a->canvas_r.y0 + a->canvas_r.y1) / 2);
 }
 
-/* ---------------- selection outline cache ---------------- */
-
-static void rebuild_selmask(App *a) {
-	Document *d = a->s.doc;
-	if (!d) return;
-	if (a->selw != d->w || a->selh != d->h) {
-		xfree(a->selmask);
-		a->selmask = xmalloc((size_t)d->w * d->h);
-		a->selw = d->w;
-		a->selh = d->h;
-	}
-	memset(a->selmask, 0, (size_t)d->w * d->h);
-	if (!d->has_selection) return;
-	const Surface *s = &d->selection;
-	for (int i = 0; i < s->cap; i++) {
-		const TileSlot *e = &s->slots[i];
-		if (!e->t) continue;
-		Rect r = rect_isect(tile_rect(e->x, e->y), doc_bounds(d));
-		for (int y = r.y0; y < r.y1; y++) {
-			const uint8_t *src = e->t->data + (size_t)(y & 255) * TILE_SIZE + (r.x0 & 255);
-			uint8_t *dst = a->selmask + (size_t)y * d->w + r.x0;
-			for (int x = r.x0; x < r.x1; x++) *dst++ = *src++ >= 128;
-		}
-	}
-}
-
-/* ---------------- canvas rendering ---------------- */
-
-typedef struct {
-	App *a;
-	Rect cr;
-	int *colx;     /* doc x per screen column, -1 outside */
-	int level;
-	double lscale; /* level pixels per doc pixel */
-	bool ants;
-} CanvasJob;
-
-#define BAND 16
-
-static inline uint32_t over_checker(const uint8_t *p, int chk) {
-	int ia = 255 - p[3];
-	int r = p[0] + (chk * ia + 127) / 255, g = p[1] + (chk * ia + 127) / 255, b = p[2] + (chk * ia + 127) / 255;
-	return 0xFF000000u | ((uint32_t)imin(r, 255) << 16) | ((uint32_t)imin(g, 255) << 8) | (uint32_t)imin(b, 255);
-}
-
-static void canvas_band(void *ctx, int band) {
-	CanvasJob *j = ctx;
-	App *a = j->a;
-	Document *d = a->s.doc;
-	CompCache *c = &a->s.cache;
-	Fb *fb = &a->ui.fb;
-	Color bgc = a->ui.t.canvas | 0xFF000000u;
-	int y0 = j->cr.y0 + band * BAND, y1 = imin(y0 + BAND, j->cr.y1);
-	int chk_size = imax(4, S(&a->ui, 8));
-	const uint8_t *L = c->lvl[j->level];
-	int lw = c->lw[j->level], lh = c->lh[j->level];
-	for (int sy = y0; sy < y1; sy++) {
-		uint32_t *row = fb->px + (size_t)sy * fb->w;
-		double dyf = to_doc_y(a, sy + 0.5);
-		int iy = (int)floor(dyf);
-		bool yin = iy >= 0 && iy < d->h;
-		int iy_next = (int)floor(to_doc_y(a, sy + 1.5));
-		for (int sx = j->cr.x0; sx < j->cr.x1; sx++) {
-			int ix = j->colx[sx - j->cr.x0];
-			if (!yin || ix < 0) { row[sx] = bgc; continue; }
-			int chk = (((sx - j->cr.x0) / chk_size + (sy - j->cr.y0) / chk_size) & 1) ? 204 : 255;
-			uint32_t out;
-			if (j->level == 0 && a->zoom >= 1.0) {
-				out = over_checker(L + ((size_t)iy * lw + ix) * 4, chk);
-			} else {
-				/* bilinear at the chosen mip level */
-				double lx = to_doc_x(a, sx + 0.5) * j->lscale - 0.5, ly = dyf * j->lscale - 0.5;
-				int x0 = (int)floor(lx), yy0 = (int)floor(ly);
-				float fx = (float)(lx - x0), fy = (float)(ly - yy0);
-				int x1 = imin(x0 + 1, lw - 1), yy1 = imin(yy0 + 1, lh - 1);
-				x0 = imax(x0, 0); yy0 = imax(yy0, 0);
-				const uint8_t *p00 = L + ((size_t)yy0 * lw + x0) * 4, *p10 = L + ((size_t)yy0 * lw + x1) * 4;
-				const uint8_t *p01 = L + ((size_t)yy1 * lw + x0) * 4, *p11 = L + ((size_t)yy1 * lw + x1) * 4;
-				uint8_t p[4];
-				for (int k = 0; k < 4; k++) {
-					float top = p00[k] + (p10[k] - p00[k]) * fx, bot = p01[k] + (p11[k] - p01[k]) * fx;
-					p[k] = (uint8_t)(top + (bot - top) * fy + 0.5f);
-				}
-				out = over_checker(p, chk);
-			}
-			if (j->ants) {
-				const uint8_t *m = a->selmask;
-				bool in = m[(size_t)iy * d->w + ix];
-				int ixr = sx + 1 < j->cr.x1 ? j->colx[sx + 1 - j->cr.x0] : -1;
-				bool edge = false;
-				if (ixr != ix) edge = (ixr < 0 ? false : m[(size_t)iy * d->w + ixr]) != in || (ixr < 0 && in);
-				if (!edge && iy_next != iy) edge = (iy_next >= 0 && iy_next < d->h ? m[(size_t)iy_next * d->w + ix] : false) != in;
-				if (!edge && in) { /* the document edge closes the outline */
-					if (ix == 0 && (sx == j->cr.x0 || j->colx[sx - 1 - j->cr.x0] < 0)) edge = true;
-					if (iy == 0 && (int)floor(to_doc_y(a, sy - 0.5)) < 0) edge = true;
-				}
-				if (edge) out = (((sx + sy + a->ants_phase) >> 2) & 1) ? 0xFF000000u : 0xFFFFFFFFu;
-			}
-			row[sx] = out;
-		}
-	}
-}
-
-static void render_canvas(App *a) {
-	Document *d = a->s.doc;
-	Rect cr = rect_isect(a->canvas_r, rect_make(0, 0, a->ui.fb.w, a->ui.fb.h));
-	if (rect_is_empty(cr)) return;
-	PC_ZONE_BEGIN("canvas.render", CAT_UI);
-	Rect vis = rect_make((int)floor(to_doc_x(a, cr.x0)), (int)floor(to_doc_y(a, cr.y0)), (int)ceil(to_doc_x(a, cr.x1)) + 1, (int)ceil(to_doc_y(a, cr.y1)) + 1);
-	cache_count_visible(&a->s.cache, vis);
-	cache_update(&a->s.cache, d);
-	if (a->s.sel_changed) {
-		rebuild_selmask(a);
-		a->s.sel_changed = false;
-	}
-	CanvasJob j = { a, cr, NULL, 0, 1.0, false };
-	j.colx = xmalloc(sizeof(int) * rect_w(cr));
-	for (int sx = cr.x0; sx < cr.x1; sx++) {
-		int ix = (int)floor(to_doc_x(a, sx + 0.5));
-		j.colx[sx - cr.x0] = (ix >= 0 && ix < d->w) ? ix : -1;
-	}
-	if (a->zoom < 1.0) {
-		int lv = (int)floor(log2(1.0 / a->zoom));
-		lv = iclamp(lv, 0, a->s.cache.levels - 1);
-		j.level = lv;
-	}
-	j.lscale = (double)a->s.cache.lw[j.level] / d->w;
-	j.ants = d->has_selection && a->selmask;
-	GdiFlush();
-	PC_ZONE_BEGIN_ID(px, "canvas.pixels", CAT_UI);
-	par_for((rect_h(cr) + BAND - 1) / BAND, canvas_band, &j);
-	PC_ZONE_END_ID(px);
-	PC_COUNT(C_CANVAS_PIXELS, (int64_t)rect_w(cr) * rect_h(cr));
-	xfree(j.colx);
-	PC_ZONE_END();
-}
-
-/* Marching ants along a segment (screen space). */
-static void ants_line(App *a, float x0, float y0, float x1, float y1) {
-	float len = hypotf(x1 - x0, y1 - y0);
-	int n = (int)ceilf(len) + 1;
-	for (int i = 0; i <= n; i++) {
-		float t = n ? (float)i / n : 0;
-		int x = (int)floorf(x0 + (x1 - x0) * t), y = (int)floorf(y0 + (y1 - y0) * t);
-		Color c = (((x + y + a->ants_phase) >> 2) & 1) ? rgb(0, 0, 0) : rgb(255, 255, 255);
-		blend_px(&a->ui.fb, x, y, c, 255);
-	}
-}
-
-static void draw_overlays(App *a) {
-	PC_ZONE_BEGIN("canvas.overlays", CAT_UI);
-	Session *s = &a->s;
-	Fb *fb = &a->ui.fb;
-	fb_set_clip(fb, a->canvas_r);
-	if (s->dragging && (s->drag_tool == TOOL_RECT_MARQUEE || s->drag_tool == TOOL_ELLIPSE_MARQUEE)) {
-		float x0 = (float)to_scr_x(a, fmin(s->ax, s->px)), y0 = (float)to_scr_y(a, fmin(s->ay, s->py));
-		float x1 = (float)to_scr_x(a, fmax(s->ax, s->px)), y1 = (float)to_scr_y(a, fmax(s->ay, s->py));
-		if (s->drag_tool == TOOL_RECT_MARQUEE) {
-			ants_line(a, x0, y0, x1, y0); ants_line(a, x1, y0, x1, y1);
-			ants_line(a, x1, y1, x0, y1); ants_line(a, x0, y1, x0, y0);
-		} else {
-			float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
-			int n = 96;
-			for (int i = 0; i < n; i++) {
-				float t0 = 6.2831853f * i / n, t1 = 6.2831853f * (i + 1) / n;
-				ants_line(a, cx + rx * cosf(t0), cy + ry * sinf(t0), cx + rx * cosf(t1), cy + ry * sinf(t1));
-			}
-		}
-	}
-	if ((s->dragging && s->drag_tool == TOOL_LASSO) || s->poly_active) {
-		for (int i = 1; i < s->nlasso; i++)
-			ants_line(a, (float)to_scr_x(a, s->lasso[2 * i - 2]), (float)to_scr_y(a, s->lasso[2 * i - 1]),
-				(float)to_scr_x(a, s->lasso[2 * i]), (float)to_scr_y(a, s->lasso[2 * i + 1]));
-	}
-	if (s->dragging && s->drag_tool == TOOL_GRADIENT) {
-		float x0 = (float)to_scr_x(a, s->ax), y0 = (float)to_scr_y(a, s->ay), x1 = (float)to_scr_x(a, s->px), y1 = (float)to_scr_y(a, s->py);
-		draw_line(fb, x0, y0, x1, y1, 3.0f * a->ui.sc, rgba(0, 0, 0, 160));
-		draw_line(fb, x0, y0, x1, y1, 1.2f * a->ui.sc, rgb(255, 255, 255));
-		fill_circle(fb, x0, y0, 3.5f * a->ui.sc, rgb(255, 255, 255));
-		fill_circle(fb, x1, y1, 3.5f * a->ui.sc, rgb(255, 255, 255));
-	}
-	/* brush outline (PhotoCraft cursor_outline: black 160 outside, white 235 inside) */
-	g_hide_cursor = false;
-	BrushSettings *b = session_brush(s);
-	bool painting_tool = b && !a->space && !a->hand_drag && !(a->ui.mods & KMOD_ALT && s->tool != TOOL_ERASER);
-	if (painting_tool && rect_contains(a->canvas_r, a->ui.mx, a->ui.my) && !ui_popup_open(&a->ui) && !a->dialog) {
-		float r = (float)(b->size * a->zoom * 0.5);
-		float cx = (float)a->ui.mx + 0.5f, cy = (float)a->ui.my + 0.5f;
-		if (b->aliased && b->size <= 1.5f && a->zoom >= 4) { /* pencil: the pixel square */
-			double dx = floor(to_doc_x(a, a->ui.mx + 0.5)), dy = floor(to_doc_y(a, a->ui.my + 0.5));
-			Rect pr = rect_make((int)to_scr_x(a, dx), (int)to_scr_y(a, dy), (int)to_scr_x(a, dx + 1), (int)to_scr_y(a, dy + 1));
-			stroke_rrect(fb, pr, 0, 1, rgba(0, 0, 0, 160));
-		}
-		if (r >= 3) {
-			stroke_circle(fb, cx, cy, r + 0.5f, 1.0f, rgba(0, 0, 0, 160));
-			stroke_circle(fb, cx, cy, r - 0.5f, 1.0f, rgba(255, 255, 255, 235));
-		}
-		if (r < 6) { /* small tips also get a crosshair */
-			float k = 6 * a->ui.sc;
-			draw_line(fb, cx - k, cy, cx + k, cy, 1, rgba(0, 0, 0, 200));
-			draw_line(fb, cx, cy - k, cx, cy + k, 1, rgba(0, 0, 0, 200));
-			draw_line(fb, cx - k + 1, cy + 1, cx + k + 1, cy + 1, 1, rgba(255, 255, 255, 160));
-		}
-		g_hide_cursor = true;
-	}
-	fb_reset_clip(fb);
-	PC_ZONE_END();
-}
-
 /* ---------------- menus ---------------- */
 
 typedef struct { const char *label, *cmd; bool sep; } MenuItem;
@@ -283,7 +71,9 @@ typedef struct { const char *title; MenuItem items[20]; } Menu;
 static const Menu MENUS[] = {
 	{ "File", { { "New...", "file.new" }, { "Open...", "file.open" }, { "Close", "file.close", true },
 		{ "Save", "file.save", true }, { "Save As...", "file.saveAs" }, { "Export As PNG/JPEG...", "file.export" }, { "Exit", "file.exit", true } } },
-	{ "Edit", { { "Undo", "edit.undo" }, { "Redo", "edit.redo" }, { "Fill with Foreground", "edit.fillForeground", true },
+	{ "Edit", { { "Undo", "edit.undo" }, { "Redo", "edit.redo" }, { "Cut", "edit.cut", true }, { "Copy", "edit.copy" },
+		{ "Copy Merged", "edit.copyMerged" }, { "Paste", "edit.paste" }, { "Paste in Place", "edit.pasteInPlace" },
+		{ "Fill with Foreground", "edit.fillForeground", true },
 		{ "Fill with Background", "edit.fillBackground" }, { "Clear", "edit.clear" } } },
 	{ "Image", { { "Invert", "image.adjustments.invert" }, { "Desaturate", "image.adjustments.desaturate" },
 		{ "Flip Canvas Horizontal", "image.flipCanvasHorizontal", true }, { "Flip Canvas Vertical", "image.flipCanvasVertical" } } },
@@ -912,13 +702,15 @@ static void draw_dock(App *a, Rect strip, Rect dock) {
 	int gap = S(u, 2);
 	int ch = g_show_color ? S(u, 200) : 0, hh = g_show_history ? S(u, 150) : 0;
 	int y0 = dock.y0;
-	if (g_show_color) { draw_color_panel(a, rect_make(dock.x0, y0, dock.x1, y0 + ch)); y0 += ch + gap; }
+	if (g_show_color) { PC_ZONE_BEGIN("ui.color_panel", CAT_UI); draw_color_panel(a, rect_make(dock.x0, y0, dock.x1, y0 + ch)); PC_ZONE_END(); y0 += ch + gap; }
 	if (g_show_history) {
 		int h = g_show_layers ? hh : dock.y1 - y0;
+		PC_ZONE_BEGIN("ui.history_panel", CAT_UI);
 		draw_history_panel(a, rect_make(dock.x0, y0, dock.x1, y0 + h));
+		PC_ZONE_END();
 		y0 += h + gap;
 	}
-	if (g_show_layers) draw_layers_panel(a, rect_make(dock.x0, y0, dock.x1, dock.y1));
+	if (g_show_layers) { PC_ZONE_BEGIN("ui.layers_panel", CAT_UI); draw_layers_panel(a, rect_make(dock.x0, y0, dock.x1, dock.y1)); PC_ZONE_END(); }
 }
 
 /* ---------------- status bar, tab, start screen, dialog ---------------- */
@@ -1097,18 +889,18 @@ void app_frame(App *a) {
 
 	if (a->s.doc) {
 		if (!a->view_fitted) app_fit(a);
-		render_canvas(a);
-		draw_overlays(a);
+		app_render_canvas(a);
+		app_draw_overlays(a);
 	} else {
 		draw_start(a, a->canvas_r);
 	}
 	PC_ZONE_BEGIN_ID(panels, "ui.panels", CAT_UI);
-	draw_doc_tab(a, tab);
-	draw_toolbar(a, tools);
-	draw_dock(a, strip, dock);
-	draw_options_bar(a, opt);
-	draw_status(a, status);
-	draw_menu_bar(a);
+	{ PC_ZONE_BEGIN("ui.tab", CAT_UI); draw_doc_tab(a, tab); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("ui.toolbar", CAT_UI); draw_toolbar(a, tools); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("ui.dock", CAT_UI); draw_dock(a, strip, dock); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("ui.options", CAT_UI); draw_options_bar(a, opt); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("ui.status", CAT_UI); draw_status(a, status); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("ui.menubar", CAT_UI); draw_menu_bar(a); PC_ZONE_END(); }
 	PC_ZONE_END_ID(panels);
 	if (a->hud) app_draw_hud(a);
 	ui_draw_popup(u);
@@ -1138,7 +930,6 @@ void app_frame(App *a) {
 	PC_ZONE_END();
 }
 
-bool app_cursor_hidden(void) { return g_hide_cursor; }
 
 /* ---------------- input ---------------- */
 
@@ -1247,7 +1038,13 @@ void app_command(App *a, const char *id) {
 			if ((s->doc ? s->doc->id : 0) != before) app_after_document(a);
 		}
 	} else {
+		if (!strncmp(id, "edit.paste", 10) && s->doc) { /* paste lands in the middle of the view */
+			s->paste_cx = to_doc_x(a, (c.x0 + c.x1) / 2.0);
+			s->paste_cy = to_doc_y(a, (c.y0 + c.y1) / 2.0);
+		}
+		uint64_t before = s->doc ? s->doc->id : 0;
 		cmd_run(s, id);
+		if ((s->doc ? s->doc->id : 0) != before) app_after_document(a);
 	}
 }
 
@@ -1267,6 +1064,9 @@ bool app_key(App *a, int vk, int mods) {
 		case 'Q': app_command(a, "file.exit"); return true;
 		case 'Z': app_command(a, shift ? "edit.redo" : "edit.undo"); return true;
 		case 'Y': app_command(a, "edit.redo"); return true;
+		case 'C': app_command(a, shift ? "edit.copyMerged" : "edit.copy"); return true;
+		case 'X': app_command(a, "edit.cut"); return true;
+		case 'V': app_command(a, shift ? "edit.pasteInPlace" : "edit.paste"); return true;
 		case 'A': app_command(a, "select.all"); return true;
 		case 'D': app_command(a, "select.deselect"); return true;
 		case 'I': app_command(a, shift ? "select.inverse" : "image.adjustments.invert"); return true;
