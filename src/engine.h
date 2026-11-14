@@ -142,6 +142,10 @@ void layer_rename(Session *s, int index, const char *name);
 void layer_reorder(Session *s, int from, int to);
 void layer_toggle_lock(Session *s, int index, int which /* 0 transparent, 1 pixels, 2 position, 3 all */);
 
+/* Adjustment layers (adjust.h): inserted above the active layer and edited live. */
+void layer_new_adjustment(Session *s, AdjustKind kind);
+void layer_adjust_set(Session *s, int index, const Adjust *a, bool commit);
+
 void swap_colors(Session *s);
 void default_colors(Session *s);
 

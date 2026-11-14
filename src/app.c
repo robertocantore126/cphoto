@@ -80,7 +80,12 @@ static const Menu MENUS[] = {
 	{ "Layer", { { "New Layer", "layer.new" }, { "Duplicate Layer", "layer.duplicate" }, { "Delete Layer", "layer.delete" },
 		{ "Layer from Background", "layer.fromBackground", true }, { "Create/Release Clipping Mask", "layer.clippingMask" },
 		{ "Bring Forward", "layer.bringForward", true }, { "Send Backward", "layer.sendBackward" },
-		{ "Merge Down", "layer.mergeDown", true }, { "Flatten Image", "layer.flatten" } } },
+		{ "Merge Down", "layer.mergeDown", true }, { "Flatten Image", "layer.flatten" },
+		{ "New Levels Adjustment Layer", "layer.adjustment.levels", true },
+		{ "New Brightness/Contrast Adjustment Layer", "layer.adjustment.brightnessContrast" },
+		{ "New Hue/Saturation Adjustment Layer", "layer.adjustment.hueSaturation" },
+		{ "New Invert Adjustment Layer", "layer.adjustment.invert" },
+		{ "New Desaturate Adjustment Layer", "layer.adjustment.desaturate" } } },
 	{ "Select", { { "All", "select.all" }, { "Deselect", "select.deselect" }, { "Inverse", "select.inverse" } } },
 	{ "View", { { "Zoom In", "view.zoomIn" }, { "Zoom Out", "view.zoomOut" }, { "Fit on Screen", "view.fit", true }, { "100%", "view.actual" } } },
 	{ "Window", { { "Color", "window.color" }, { "History", "window.history" }, { "Layers", "window.layers" },
@@ -546,6 +551,13 @@ static void draw_thumb(App *a, Rect r, const Layer *l) {
 	PC_ZONE_BEGIN("ui.thumbnail", CAT_UI);
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
+	if (l->kind != LAYER_RASTER) { /* an adjustment layer has no pixels to show, only its kind */
+		fill_rect(&u->fb, r, u->t.field);
+		stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);
+		ui_icon(u, "adjustment-layer", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, imin(rect_w(r), rect_h(r)) * 2 / 3, u->t.text_dim);
+		PC_ZONE_END();
+		return;
+	}
 	double sc = fmin((double)rect_w(r) / d->w, (double)rect_h(r) / d->h);
 	int tw = imax(1, (int)(d->w * sc)), th = imax(1, (int)(d->h * sc));
 	Rect t = rect_xywh(r.x0 + (rect_w(r) - tw) / 2, r.y0 + (rect_h(r) - th) / 2, tw, th);
@@ -564,6 +576,28 @@ static void draw_thumb(App *a, Rect r, const Layer *l) {
 	stroke_rrect(&u->fb, rect_make(t.x0 - 1, t.y0 - 1, t.x1 + 1, t.y1 + 1), 0, 1, u->t.field_border);
 	PC_COUNT(C_THUMB_PIXELS, (int64_t)rect_w(c) * rect_h(c));
 	PC_ZONE_END();
+}
+
+/* Dragging a row reorders the layer: the insertion line follows the pointer. */
+static void layers_drag(App *a, Rect list, int rh) {
+	Ui *u = &a->ui;
+	Session *s = &a->s;
+	Document *d = s->doc;
+	if (u->active == uid("lp.row", 0) && u->down) {
+		if (abs(u->my - u->press_y) > S(u, 6)) a->layer_dragging = true;
+		if (a->layer_dragging) {
+			int k = iclamp((u->my - list.y0 + a->layer_scroll + rh / 2) / rh, 0, d->nlayers);
+			int yline = list.y0 + k * rh - a->layer_scroll;
+			fill_rect(&u->fb, rect_make(list.x0, yline - S(u, 1), list.x1, yline + S(u, 1)), u->t.accent);
+			a->drag_target = d->nlayers - k; /* insertion index counted from the bottom */
+		}
+	}
+	if (u->released && u->active == uid("lp.row", 0) && a->layer_dragging) {
+		int from = a->drag_layer, to = a->drag_target;
+		if (to > from) to--;
+		layer_reorder(s, from, to);
+		a->layer_dragging = false;
+	}
 }
 
 static void draw_layers_panel(App *a, Rect r) {
@@ -637,13 +671,20 @@ static void draw_layers_panel(App *a, Rect r) {
 			if (done) layer_rename(s, i, a->rename_buf);
 		} else {
 			draw_text(&u->fb, nr, l->name, l->is_background ? FONT_BODY : FONT_BODY, u->t.text, ALIGN_LEFT);
-			if (u->dbl && ui_hover(u, nr) && !l->is_background) {
-				a->rename_index = i;
-				snprintf(a->rename_buf, sizeof a->rename_buf, "%s", l->name);
-				u->focus = uid("lp.rename", 0);
-				snprintf(u->edit, sizeof u->edit, "%s", l->name);
-				u->edit_fresh = true;
-				u->edit_commit = u->edit_cancel = false;
+			if (u->dbl && (ui_hover(u, nr) || ui_hover(u, th)) && !l->is_background) {
+				if (l->kind == LAYER_ADJUSTMENT && adjust_has_params(l->adjust.kind)) { /* reopen its properties */
+					layer_select(s, i);
+					a->adj_channel = 0;
+					a->dialog = 2;
+					u->focus = 0;
+				} else {
+					a->rename_index = i;
+					snprintf(a->rename_buf, sizeof a->rename_buf, "%s", l->name);
+					u->focus = uid("lp.rename", 0);
+					snprintf(u->edit, sizeof u->edit, "%s", l->name);
+					u->edit_fresh = true;
+					u->edit_commit = u->edit_cancel = false;
+				}
 			}
 		}
 		if (l->locks.all || l->locks.pixels || l->locks.position || l->locks.transparent || l->is_background)
@@ -655,22 +696,7 @@ static void draw_layers_panel(App *a, Rect r) {
 			u->active = uid("lp.row", 0);
 		}
 	}
-	/* drag to reorder */
-	if (u->active == uid("lp.row", 0) && u->down) {
-		if (abs(u->my - u->press_y) > S(u, 6)) a->layer_dragging = true;
-		if (a->layer_dragging) {
-			int k = iclamp((u->my - list.y0 + a->layer_scroll + rh / 2) / rh, 0, d->nlayers);
-			int yline = list.y0 + k * rh - a->layer_scroll;
-			fill_rect(&u->fb, rect_make(list.x0, yline - S(u, 1), list.x1, yline + S(u, 1)), u->t.accent);
-			a->drag_target = d->nlayers - k; /* insertion index counted from the bottom */
-		}
-	}
-	if (u->released && u->active == uid("lp.row", 0) && a->layer_dragging) {
-		int from = a->drag_layer, to = a->drag_target;
-		if (to > from) to--;
-		layer_reorder(s, from, to);
-		a->layer_dragging = false;
-	}
+	layers_drag(a, list, rh);
 	(void)hover_index;
 	fb_reset_clip(&u->fb);
 	/* footer */
@@ -910,6 +936,7 @@ void app_frame(App *a) {
 		u->mx = sv_mx; u->my = sv_my;
 		u->press_consumed = false;
 		if (a->dialog == 1) draw_new_dialog(a);
+		else if (a->dialog == 2) app_draw_adjust_dialog(a);
 		ui_draw_popup(u);
 	}
 	/* cursor */
@@ -1030,6 +1057,15 @@ void app_command(App *a, const char *id) {
 			L"the round-tip brush engine) and its Pro workspace to C.\n\nPhotoCraft is MIT/Apache-2.0; icons from Lucide (ISC); Inter (OFL).",
 			L"About cphoto", MB_OK | MB_ICONINFORMATION);
 	else if (!strcmp(id, "file.exit")) PostMessageW(a->hwnd, WM_CLOSE, 0, 0);
+	else if (!strncmp(id, "layer.adjustment.", 17)) {
+		cmd_run(s, id);
+		Layer *al = s->doc ? doc_active(s->doc) : NULL;
+		if (al && al->kind == LAYER_ADJUSTMENT && adjust_has_params(al->adjust.kind)) {
+			a->adj_channel = 0;
+			a->dialog = 2;
+			a->ui.focus = 0;
+		}
+	}
 	else if (!strcmp(id, "file.new")) { if (ask_save(a)) { a->dialog = 1; a->ui.focus = 0; } }
 	else if (!strcmp(id, "file.open") || !strcmp(id, "file.close")) {
 		if (ask_save(a)) {

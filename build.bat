@@ -23,7 +23,7 @@ exit /b 0
 rem Gates (docs\RULES.md 6): each tests\test_*.c is built with the engine's platform layer and run.
 rem Tests link the headless engine (L0-L5) and its platform layer, never the UI (L6).
 if not exist obj\tests mkdir obj\tests
-set ENGINE=src\color.c src\raster.c src\doc.c src\paint.c src\ops.c src\compose.c src\io.c src\engine.c src\engine_clip.c
+set ENGINE=src\color.c src\raster.c src\adjust.c src\doc.c src\paint.c src\ops.c src\compose.c src\io.c src\engine.c src\engine_clip.c
 set PLAT=src\plat_win32.c src\plat_image_win32.c src\plat_clipboard_win32.c src\trace\trace.c src\trace\alloc.c
 for %%f in (tests\test_*.c) do (
 	cl /nologo /std:c17 /MP /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Isrc /Foobj\tests\ %%f %ENGINE% %PLAT% /Fe:obj\tests\%%~nf.exe user32.lib gdi32.lib gdiplus.lib ole32.lib shell32.lib >nul || exit /b 1

@@ -54,9 +54,10 @@ typedef struct App {
 	float opacity_live, fill_live;
 
 	/* dialogs */
-	int dialog;          /* 0 none, 1 new document */
+	int dialog;          /* 0 none, 1 new document, 2 adjustment layer properties */
 	float new_w, new_h;
 	int new_bg;
+	int adj_channel;     /* Levels: 0 composite, 1..3 red, green, blue */
 
 	/* selection outline cache (doc-sized, 1 = inside) */
 	uint8_t *selmask;
@@ -85,6 +86,9 @@ static inline double app_to_scr_y(const App *a, double dy) { return (dy - a->pan
 /* app_canvas.c */
 void app_render_canvas(App *a);
 void app_draw_overlays(App *a);
+
+/* app_adjust.c: the adjustment layer's properties dialog */
+void app_draw_adjust_dialog(App *a);
 
 /* app_hud.c: tracer HUD and trace capture */
 void app_draw_hud(App *a);

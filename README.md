@@ -25,7 +25,8 @@ repository and for measuring are in [docs/RULES.md](docs/RULES.md).
 |---|---|---|
 | `color.c` | `crates/color` | runtime `PixelFormat` (mode, U8/U16/F32, alpha), all 27 Photoshop blend modes with the same formulas (PS Soft Light, Hard Mix edge, W3C non-separable SetLum/ClipColor), the W3C straight-alpha `composite` / `composite_atop` |
 | `raster.c` | `crates/raster` | sparse 256x256 tiles, reference-counted copy-on-write (`Arc` there), default pixel for missing tiles, translate, prune |
-| `doc.c` | `crates/doc` | bottom-to-top layers with blend, opacity, fill, locks, clipping, Background layer; `LayerKind` enum kept for the non-raster kinds |
+| `doc.c` | `crates/doc` | bottom-to-top layers with blend, opacity, fill, locks, clipping, Background layer; raster and adjustment layers, the rest of `LayerKind` kept for the kinds still to come |
+| `adjust.c` | `crates/compose/src/adjust` | adjustment layers evaluated in the compositor: Invert, Desaturate, Levels (master and per channel), Brightness/Contrast (Photoshop's modern curves, knee and contrast S-curve) and Hue/Saturation, with the 8-bit whole-level rounding, a per-worker curve table counted hit/miss |
 | `compose.c` | `crates/compose` | CPU compositor with clipping groups and hashed Dissolve; display cache of dirty tiles + mip pyramid, composed in parallel |
 | `paint.c` | `crates/paint` | the round tip (`TIP_SHAPE` table, `soft_exp`, 1.2 px edge, 4x4 subsampling under 3 px), flow builds up to the dab ceiling and the stroke composites once at Opacity, pencil `grid_center` snapping |
 | `engine.c` | `crates/engine` | commands by stable id (`edit.undo`, `layer.mergeDown`, ...) shared by menus and shortcuts; history as document snapshots (cheap thanks to shared tiles) |
@@ -34,15 +35,18 @@ repository and for measuring are in [docs/RULES.md](docs/RULES.md).
 Tools: Move (layer or selection), Rectangular/Elliptical Marquee, Lasso, Polygonal Lasso, Brush,
 Pencil, Eraser, Gradient (5 types, dither), Paint Bucket (tolerance, contiguous, all layers),
 Eyedropper, Hand, Zoom. Panels: Color/Swatches, History, Layers (blend, opacity, fill, locks,
-visibility, rename, drag to reorder). Pen pressure through `WM_POINTER`, including the coalesced
-samples between messages.
+visibility, rename, drag to reorder, adjustment layers with their properties on a double click).
+Pen pressure through `WM_POINTER`, including the coalesced samples between messages.
 
 Files: PNG/JPEG/BMP/GIF/TIFF in, PNG/JPEG export, and the native layered `.pcc`.
 
 ## Not ported yet
 
-Adjustment/text/shape/smart layers, masks, layer effects, filters, transforms, PSD, colour management
+Text/shape/smart layers, layer masks, layer effects, filters, transforms, PSD, colour management
 (ICC), the GPU compositor, brush dynamics beyond pressure, `.pcc` compression (tiles are stored raw).
+Adjustment layers cover Invert, Desaturate, Levels, Brightness/Contrast and Hue/Saturation; Curves,
+Exposure, Color Balance, Black & White, Vibrance, Channel Mixer, Photo Filter and Color Lookup are
+not there yet.
 
 PhotoCraft is MIT/Apache-2.0 (see LICENSE-MIT, LICENSE-APACHE). Icons: Lucide (ISC), see
 assets/icons. Font: Inter (OFL), see assets/fonts.

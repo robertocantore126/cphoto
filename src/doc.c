@@ -18,6 +18,7 @@ void layer_init(Layer *l, const Document *d, const char *name) {
 	l->opacity = 1.0f;
 	l->fill_opacity = 1.0f;
 	l->kind = LAYER_RASTER;
+	l->adjust = adjust_default(ADJ_NONE);
 	surface_init(&l->pixels, doc_layer_format(d), NULL);
 }
 

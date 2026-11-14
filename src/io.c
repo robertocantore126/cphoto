@@ -25,10 +25,38 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-#define PCC_MAGIC "PCCDOC01"
+#define PCC_MAGIC "PCCDOC02"
+#define PCC_MAGIC_V1 "PCCDOC01"
 
 static bool wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n; }
 static bool rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
+
+/* An adjustment layer's parameters: the kind, then every float the evaluation reads. Integers and
+ * floats only, so the record does not depend on the compiler's struct layout. */
+static bool wr_adjust(FILE *f, const Adjust *a) {
+	int32_t kind = (int32_t)a->kind;
+	float v[5 + 4 * 5] = { a->brightness, a->contrast, a->hue, a->saturation, a->lightness };
+	for (int i = 0; i < 4; i++) {
+		float *o = v + 5 + i * 5;
+		o[0] = a->levels[i].in_black; o[1] = a->levels[i].in_white; o[2] = a->levels[i].gamma;
+		o[3] = a->levels[i].out_black; o[4] = a->levels[i].out_white;
+	}
+	return wr(f, &kind, 4) && wr(f, v, sizeof v);
+}
+
+static bool rd_adjust(FILE *f, Adjust *a) {
+	int32_t kind;
+	float v[5 + 4 * 5];
+	if (!rd(f, &kind, 4) || !rd(f, v, sizeof v)) return false;
+	*a = adjust_default(kind > ADJ_NONE && kind < ADJ_KIND_COUNT ? (AdjustKind)kind : ADJ_NONE);
+	a->brightness = v[0]; a->contrast = v[1]; a->hue = v[2]; a->saturation = v[3]; a->lightness = v[4];
+	for (int i = 0; i < 4; i++) {
+		const float *o = v + 5 + i * 5;
+		a->levels[i].in_black = o[0]; a->levels[i].in_white = o[1]; a->levels[i].gamma = o[2];
+		a->levels[i].out_black = o[3]; a->levels[i].out_white = o[4];
+	}
+	return true;
+}
 
 static bool save_native(const Document *d, const wchar_t *path) {
 	FILE *f = _wfopen(path, L"wb");
@@ -41,7 +69,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		uint8_t flags[8] = { l->visible, l->locks.transparent, l->locks.pixels, l->locks.position, l->locks.all, l->clipped, l->is_background, (uint8_t)l->kind };
 		int32_t blend = (int32_t)l->blend;
 		int32_t count = l->pixels.count;
-		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4);
+		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4) && wr_adjust(f, &l->adjust);
 		size_t tb = surface_tile_bytes(&l->pixels);
 		for (int s = 0; ok && s < l->pixels.cap; s++) {
 			const TileSlot *e = &l->pixels.slots[s];
@@ -60,7 +88,9 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	char magic[8];
 	int32_t hdr[6];
 	float dpi;
-	if (!rd(f, magic, 8) || memcmp(magic, PCC_MAGIC, 8) != 0 || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
+	bool known = rd(f, magic, 8) != 0; /* 02 writes the adjustment record, 01 predates it */
+	bool v1 = known && memcmp(magic, PCC_MAGIC_V1, 8) == 0;
+	if (!known || (!v1 && memcmp(magic, PCC_MAGIC, 8) != 0) || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
 		snprintf(err, errcap, "Not a cphoto document.");
@@ -79,6 +109,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		int32_t blend, count;
 		ok = rd(f, l.name, sizeof l.name) && rd(f, flags, 8) && rd(f, &blend, 4) && rd(f, &l.opacity, 4) && rd(f, &l.fill_opacity, 4) && rd(f, &count, 4);
 		l.name[sizeof l.name - 1] = 0;
+		if (ok && !v1) ok = rd_adjust(f, &l.adjust); /* 01 documents have no adjustment layers */
 		l.visible = flags[0]; l.locks.transparent = flags[1]; l.locks.pixels = flags[2]; l.locks.position = flags[3];
 		l.locks.all = flags[4]; l.clipped = flags[5]; l.is_background = flags[6]; l.kind = (LayerKind)flags[7];
 		l.blend = (blend >= 0 && blend < BLEND_COUNT) ? (BlendMode)blend : BLEND_NORMAL;

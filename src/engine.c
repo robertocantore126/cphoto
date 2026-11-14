@@ -122,8 +122,9 @@ static Rect doc_diff(const Document *a, const Document *b) {
 	for (int i = 0; same_shape && i < a->nlayers; i++) {
 		const Layer *x = &a->layers[i], *y = &b->layers[i];
 		if (x->id != y->id || x->visible != y->visible || x->blend != y->blend || x->opacity != y->opacity ||
-			x->fill_opacity != y->fill_opacity || x->clipped != y->clipped || x->ox != y->ox || x->oy != y->oy)
-			same_shape = false;
+			x->fill_opacity != y->fill_opacity || x->clipped != y->clipped || x->ox != y->ox || x->oy != y->oy ||
+			x->kind != y->kind || !adjust_equal(&x->adjust, &y->adjust))
+			same_shape = false; /* every field the composite reads (RULES 5.5) */
 	}
 	if (!same_shape) {
 		for (int i = 0; i < a->nlayers; i++) r = rect_union(r, surface_tile_bounds(&a->layers[i].pixels));
@@ -636,6 +637,29 @@ void layer_reorder(Session *s, int from, int to) {
 	history_push(s, "Layer Order");
 }
 
+/* An adjustment layer edits the stack below it: no pixels, so the whole canvas can change. */
+void layer_new_adjustment(Session *s, AdjustKind kind) {
+	Document *d = s->doc;
+	if (!d || kind == ADJ_NONE) return;
+	Layer l;
+	layer_init(&l, d, adjust_name(kind));
+	l.kind = LAYER_ADJUSTMENT;
+	l.adjust = adjust_default(kind);
+	d->active = doc_insert_layer(d, d->active + 1, &l);
+	session_invalidate(s, doc_bounds(d));
+	history_push(s, "New Adjustment Layer");
+}
+
+void layer_adjust_set(Session *s, int i, const Adjust *a, bool commit) {
+	Document *d = s->doc;
+	if (!d || i < 0 || i >= d->nlayers) return;
+	Layer *l = &d->layers[i];
+	if (l->kind != LAYER_ADJUSTMENT || adjust_equal(&l->adjust, a)) return;
+	l->adjust = *a;
+	session_invalidate(s, doc_bounds(d));
+	if (commit) history_push(s, "Adjustment");
+}
+
 void layer_toggle_lock(Session *s, int i, int which) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
 	Locks *k = &s->doc->layers[i].locks;
@@ -866,6 +890,11 @@ static void c_flip(Session *s, bool horizontal) {
 	session_invalidate(s, db);
 	history_push(s, horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical");
 }
+static void c_adj_levels(Session *s) { layer_new_adjustment(s, ADJ_LEVELS); }
+static void c_adj_bright_contrast(Session *s) { layer_new_adjustment(s, ADJ_BRIGHTNESS_CONTRAST); }
+static void c_adj_hue_sat(Session *s) { layer_new_adjustment(s, ADJ_HUE_SATURATION); }
+static void c_adj_invert(Session *s) { layer_new_adjustment(s, ADJ_INVERT); }
+static void c_adj_desaturate(Session *s) { layer_new_adjustment(s, ADJ_DESATURATE); }
 static void c_flip_h(Session *s) { c_flip(s, true); }
 static void c_flip_v(Session *s) { c_flip(s, false); }
 static void c_swap(Session *s) { swap_colors(s); }
@@ -902,6 +931,11 @@ const Command COMMANDS[] = {
 	{ "layer.sendBackward", "Send Backward", "Ctrl+[", c_layer_down, not_bottom },
 	{ "layer.mergeDown", "Merge Down", "Ctrl+E", c_merge_down, not_bottom },
 	{ "layer.flatten", "Flatten Image", "", c_flatten, has_doc },
+	{ "layer.adjustment.levels", "New Adjustment Layer: Levels", "", c_adj_levels, has_doc },
+	{ "layer.adjustment.brightnessContrast", "New Adjustment Layer: Brightness/Contrast", "", c_adj_bright_contrast, has_doc },
+	{ "layer.adjustment.hueSaturation", "New Adjustment Layer: Hue/Saturation", "", c_adj_hue_sat, has_doc },
+	{ "layer.adjustment.invert", "New Adjustment Layer: Invert", "", c_adj_invert, has_doc },
+	{ "layer.adjustment.desaturate", "New Adjustment Layer: Desaturate", "", c_adj_desaturate, has_doc },
 	{ "select.all", "All", "Ctrl+A", c_sel_all, has_doc },
 	{ "select.deselect", "Deselect", "Ctrl+D", c_deselect, has_sel },
 	{ "select.inverse", "Inverse", "Shift+Ctrl+I", c_inverse, has_doc },

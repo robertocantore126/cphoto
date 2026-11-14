@@ -36,6 +36,7 @@ void compose_region(const Document *d, Rect r, float *out) {
 	float *base_alpha = scratch_get(2, n); /* content alpha of the current clipping base */
 	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n);
 	bool base_visible = false, base_loaded = false;
+	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
 
 	for (int li = 0; li < d->nlayers; li++) {
 		const Layer *l = &d->layers[li];
@@ -45,6 +46,11 @@ void compose_region(const Document *d, Rect r, float *out) {
 			base_loaded = false;
 		}
 		if (!l->visible || (l->clipped && !base_visible)) continue;
+		if (l->kind == LAYER_ADJUSTMENT) { /* edits the stack below it, has no pixels of its own */
+			float opacity = l->opacity * l->fill_opacity;
+			adjust_apply(out, (int)n, &l->adjust, opacity, (l->clipped && base_loaded) ? base_alpha : NULL, quantum);
+			continue;
+		}
 		float opacity = l->opacity * l->fill_opacity;
 		if (opacity <= 0.0f) {
 			if (!l->clipped) { /* still the base of its clipping group */

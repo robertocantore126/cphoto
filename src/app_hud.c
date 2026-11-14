@@ -68,6 +68,9 @@ void app_draw_hud(App *a) {
 	int64_t ih = trace_counter_last(C_ICON_HIT), im = trace_counter_last(C_ICON_MISS);
 	snprintf(t, sizeof t, "composite cache %d%% hit (%lld/%lld)   icons %d%% hit (%lld miss)", pct(ch, cm), ch, ch + cm, pct(ih, im), im);
 	y = hud_line(a, p, y, t, lo);
+	int64_t ah = trace_counter_last(C_ADJ_LUT_HIT), am = trace_counter_last(C_ADJ_LUT_MISS);
+	snprintf(t, sizeof t, "adjustment px %lld   curve tables %d%% hit (%lld rebuilt)", trace_counter_last(C_ADJUST_PIXELS), pct(ah, am), am);
+	y = hud_line(a, p, y, t, lo);
 	snprintf(t, sizeof t, "dabs %lld   stroke px %lld   canvas px %lld   thumb px %lld", trace_counter_last(C_DABS),
 		trace_counter_last(C_STROKE_PIXELS), trace_counter_last(C_CANVAS_PIXELS), trace_counter_last(C_THUMB_PIXELS));
 	y = hud_line(a, p, y, t, lo);

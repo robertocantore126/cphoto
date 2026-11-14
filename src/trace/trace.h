@@ -61,6 +61,9 @@ typedef enum {
 	C_TILE_FREED,
 	C_COMP_CACHE_HIT,   /* visible composite tiles that were clean */
 	C_COMP_CACHE_MISS,  /* visible composite tiles that had to be recomposed */
+	C_ADJUST_PIXELS,    /* pixels an adjustment layer evaluated */
+	C_ADJ_LUT_HIT,      /* adjustment curves whose table was still the one for these params */
+	C_ADJ_LUT_MISS,     /* adjustment tables rebuilt (once per worker and parameter set) */
 	C_ICON_HIT,
 	C_ICON_MISS,
 	C_ICON_EVICT,       /* the icon cache never evicts; kept so a future limit shows up */

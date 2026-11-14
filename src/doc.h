@@ -5,9 +5,10 @@
 #define PC_DOC_H
 
 #include "raster.h"
+#include "adjust.h"
 
-/* LayerContent kinds of photocraft-doc. Only Raster is implemented in this port; the enum is
- * kept so the model does not assume "a layer is a pixel buffer". */
+/* LayerContent kinds of photocraft-doc. Raster and Adjustment are implemented in this port; the
+ * rest of the enum is kept so the model does not assume "a layer is a pixel buffer". */
 typedef enum { LAYER_RASTER, LAYER_GROUP, LAYER_ADJUSTMENT, LAYER_FILL, LAYER_TEXT, LAYER_SHAPE, LAYER_SMART } LayerKind;
 
 typedef struct {
@@ -28,6 +29,7 @@ typedef struct Layer {
 	bool clipped;       /* clipping mask onto the layer below */
 	bool is_background;
 	LayerKind kind;
+	Adjust adjust;      /* LAYER_ADJUSTMENT: what the layer does to the stack below it */
 	Surface pixels;
 	int ox, oy;         /* Move Tool drag in progress: pixels are shown shifted by (ox, oy) and
 	                     * translated for real on release. 0 at every other time. */
