@@ -54,9 +54,13 @@ typedef struct App {
 	float opacity_live, fill_live;
 
 	/* dialogs */
-	int dialog;          /* 0 none, 1 new document */
+	int dialog;          /* 0 none, 1 new document, 2 a filter */
 	float new_w, new_h;
 	int new_bg;
+	/* the filter dialog, kept between uses as Photoshop's dialogs are */
+	int filter;          /* FilterKind */
+	float f_radius, f_amount, f_threshold;
+	int f_gauss, f_mono, f_seed;
 
 	/* Properties panel (app_props.c) */
 	bool show_props;
