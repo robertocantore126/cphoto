@@ -41,7 +41,7 @@ static int layer_of(const char *module) {
 		{ "doc", 1, true },
 		{ "paint", 2, true }, { "ops", 2, true },
 		{ "compose", 3, true },
-		{ "io", 4, true }, { "io_", 4, false },
+		{ "io", 4, true }, { "io_", 4, false }, { "psd", 4, true }, { "psd_", 4, false },
 		{ "engine", 5, true }, { "engine_", 5, false }, { "bench", 5, true },
 		{ "plat_", 6, false }, { "gfx", 6, true }, { "gfx_", 6, false }, { "svg", 6, true }, { "ui", 6, true }, { "app", 6, false }, { "main", 6, true },
 	};

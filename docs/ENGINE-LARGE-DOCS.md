@@ -49,6 +49,9 @@ tile 2 GB, scratch su `E:`):
 
 Il caso è favorevole al salto dei livelli coperti; un PSB reale ne beneficia meno.
 
+Con il `.pcc` 06 (E2), stesso probe: salvataggio 30 s (era 67), file 3,27 GB (era 8,05),
+riapertura 32 s.
+
 Già noto: i comandi invalidano il rettangolo che contiene tutti i tile del livello, non i tile
 stessi (`test_work_budget`: 48 tile ricomposti dove ne cambiano 11).
 
@@ -164,6 +167,30 @@ slab, così un tile resta una sola allocazione (il bench a cricchetto lo control
   salvataggio, e si mostra con i pixel che il file già contiene.
 - Gate: l'immagine composta salvata nel PSB fa da oracolo. Il composito di cphoto le si confronta
   sui documenti che usano solo funzioni supportate, con una tolleranza misurata.
+
+**Stato (2026-11-14): prima parte fatta.** `src/psd.c` legge la struttura (header, record,
+maschere, blocchi `luni lsct iOpa lyid`, chiavi di regolazione, effetti, oggetti avanzati, testo,
+offset di ogni canale) senza toccare i pixel; `src/psd_load.c` legge i canali di ogni livello una
+volta, in ordine di file, e decodifica bande di 256 righe (RLE o grezze) direttamente nei tile sui
+worker. Tile di un solo valore condivisi (E2), quelli trasparenti scartati. Si apre da File > Apri
+e dalla riga di comando.
+- Supportato: 8 bit RGB, RLE e grezzo, maschere di livello, modalità di fusione, opacità e
+  riempimento, clipping, visibilità, gruppi passthrough (appiattiti: esatti al 100%), regolazioni
+  Inverti, Soglia, Posterizza, Livelli dal record binario. Tutto il resto finisce nel
+  `PsdReport` (gruppi approssimati, regolazioni tolte, livelli con effetti, oggetti avanzati e
+  testo mostrati con i pixel salvati). ZIP, 16/32 bit e modi diversi da RGB si rifiutano con il
+  motivo.
+- Misure (`probes/probe_psd.c`, budget tile 4 GB): `finallynewopera.psb` (534 record, 2,7 GB di
+  canali) si apre in 8,6 s, struttura 9 ms, 5,2 GB privati (Photoshop: 16–22 s, picco 11,7 GB).
+  Composito da 638 ms. Ma il composito è lontano da quello di Photoshop: 51 regolazioni non
+  calcolate (`curv hue2 grdm blnc expA vibA selc mixr brit`), 98 livelli con effetti.
+- Gate `tests/test_psd.c`: `python.psd` e `Untitled-122.psd` (in `Downloads`, o in
+  `%CPHOTO_PSD_FIXTURES%`; se mancano il gate fallisce) aperti dalla porta vera danno il composito
+  di Photoshop con scarto massimo 1 livello (misurato: 0 e 1) e ≥ 99,9% di campioni esatti; un file
+  troncato si rifiuta; PackBits malformato si rifiuta; nascondere un livello fa fallire il
+  confronto.
+- Prossimo in E4: le regolazioni restanti (dai descrittori, porting da `psd_import.rs` e
+  `crates/compose/src/adjust*`), poi gli effetti di livello; gruppi veri con E3.6; ZIP (inflate).
 
 ### E5 — Compositore GPU (D3D11, porting di `crates/gpu/src/compose.wgsl` in HLSL)
 - Solo per il percorso di visualizzazione. La CPU resta il riferimento.

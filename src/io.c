@@ -1,6 +1,7 @@
 #define PC_MEM_TAG MEM_IO
 #include "io.h"
 #include "io_tiles.h"
+#include "psd.h"
 #include "compose.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -253,7 +254,16 @@ static Document *open_flat(const wchar_t *path, char *err, size_t errcap) {
 
 Document *io_open(const wchar_t *path, char *err, size_t errcap) {
 	PC_ZONE_BEGIN("io.open", CAT_IO);
-	Document *d = io_is_native(path) ? open_native(path, err, errcap) : open_flat(path, err, errcap);
+	Document *d;
+	if (psd_is_path(path)) {
+		PsdFile *p = psd_open(path, err, errcap);
+		char name[260];
+		base_name(path, name, sizeof name);
+		d = p ? psd_to_document(p, name, NULL, err, errcap) : NULL;
+		psd_close(p);
+	} else {
+		d = io_is_native(path) ? open_native(path, err, errcap) : open_flat(path, err, errcap);
+	}
 	PC_ZONE_END();
 	return d;
 }

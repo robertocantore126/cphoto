@@ -35,7 +35,7 @@ static bool pick_open(void *app, wchar_t *out, int cap) {
 	OPENFILENAMEW ofn = { sizeof ofn };
 	out[0] = 0;
 	ofn.hwndOwner = a->hwnd;
-	ofn.lpstrFilter = L"All supported\0*.pcc;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0cphoto (*.pcc)\0*.pcc\0Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All files\0*.*\0";
+	ofn.lpstrFilter = L"All supported\0*.pcc;*.psd;*.psb;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0cphoto (*.pcc)\0*.pcc\0Photoshop (*.psd, *.psb)\0*.psd;*.psb\0Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All files\0*.*\0";
 	ofn.lpstrFile = out;
 	ofn.nMaxFile = cap;
 	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
