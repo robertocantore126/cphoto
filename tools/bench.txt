@@ -1,0 +1,29 @@
+# cphoto bench script (src/bench.h documents the verbs). Run it with:
+#   cphoto.exe --bench tools/bench.txt --repeat 5 --json obj/bench.json --baseline tools/bench-baseline.txt
+# Each step is measured with the composite catch-up it causes; the counters of the first repetition
+# are the ones tools/bench-baseline.txt holds, and they may only shrink.
+# A 3000x2000 document is 12x8 tiles: big enough to cross tile boundaries in every gesture.
+new 3000 2000 0
+color 0.85 0.25 0.10
+size 160
+cmd layer.new
+cmd edit.fillForeground
+color 0.10 0.45 0.85
+size 90
+dab 1400 900
+stroke 120 120 2880 1880
+stroke 2880 120 120 1880
+cmd layer.duplicate
+select 600 400 2400 1600
+cmd edit.clear
+cmd select.deselect
+cmd layer.mergeDown
+cmd layer.adjustment.levels
+cmd layer.mask.hideAll
+cmd layer.mask.toggle
+cmd layer.mask.apply
+cmd edit.undo
+cmd edit.undo
+cmd layer.mergeDown
+cmd image.flipCanvasHorizontal
+cmd layer.flatten

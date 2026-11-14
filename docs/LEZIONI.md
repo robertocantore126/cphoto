@@ -75,7 +75,7 @@ Poche lezioni, ma la classe su cui sono finite più ore e più trace (lossy-laye
 | P2 | Un derivato costoso (effetti, miniature) si calcola una volta per (layer, revisione, parametri), mai dentro il ciclo per tile; ha un contatore "costruito" ≤ chiavi distinte | arriverà con gli effetti; il contatore nasce con la feature |
 | P3 | Contratto di ogni cache: chiave fatta dei suoi input, hit/miss/evizioni contati, capacità ≥ ciò che usa un gesto, evizione per costo di ricostruzione, mai sfrattare ciò che il consumatore legge subito dopo, nessun budget da una grandezza che oscilla (`one-slot-stamp-cache-thrashes`, `evict-by-rebuild-cost`, `hold-what-the-consumer-reads-next`, `derived-budget-restarts-workers`) | `RULES.md` §2.4 per i contatori; il resto in review |
 | P4 | Niente strutture pesanti create per una sola operazione; buffer per worker riusati (`heap-contention-needs-the-real-process`) | `tools/check.c` (allocazioni solo via `pc_alloc`) + P1 |
-| P5 | I conteggi per gesto vanno in un bench con baseline che può solo scendere; i tempi come p50/p95 su 5 ripetizioni | **manca** `--bench` |
+| P5 | I conteggi per gesto vanno in un bench con baseline che può solo scendere; i tempi come p50/p95 su 5 ripetizioni | `--bench` + `tools/bench-baseline.txt`, applicati da `tests/test_bench.c` |
 
 Non prevengono niente: aggiungere una cache (rende economico il sintomo), spostare il lavoro su un
 worker (cambia solo chi paga), una soglia di tempo scelta a intuito.

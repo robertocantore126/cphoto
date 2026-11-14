@@ -5,7 +5,8 @@ dependencies beyond Windows). It keeps PhotoCraft's engine choices and its Pro w
 essential tools first.
 
 Build: `build.bat` (Visual Studio Build Tools in `C:\BuildTools`). A full optimised rebuild takes about
-2 seconds. Run: `cphoto.exe [--trace] [--verify-canvas] [file]` (assets/ must sit next to the exe).
+2 seconds. Run: `cphoto.exe [--trace] [--verify-canvas] [file]` (assets/ must sit next to the exe);
+`cphoto.exe --bench <script>` runs without a window (see below).
 `--verify-canvas` redraws the whole canvas after every partial redraw and counts differing pixels
 (HUD and trace: "canvas mismatch"). `build.bat test` runs the gates in `tests/`.
 
@@ -19,6 +20,14 @@ and peak, allocations per frame). Ctrl+Alt+P starts and stops a capture written 
 `traces/<date>.json`; open it in [ui.perfetto.dev](https://ui.perfetto.dev). The rules for the
 repository and for measuring are in [docs/RULES.md](docs/RULES.md).
 
+Bench: `cphoto.exe --bench tools/bench.txt --repeat 5 --json obj/bench.json --baseline
+tools/bench-baseline.txt` replays a script of commands and gestures with no window and no
+interaction, prints per step the tiles composed, the allocations and the p50/p95 time of the
+composite catch-up it causes, writes the JSON summary, and exits 1 when a step costs more than its
+line in `tools/bench-baseline.txt` (one line per step, in the script's order; the list may only
+shrink). `src/bench.h` documents the script verbs, `tests/test_bench.c` enforces the baseline on
+every `build.bat test`.
+
 ## What is ported, and from where
 
 | C module | PhotoCraft source | What it keeps |
@@ -31,6 +40,7 @@ repository and for measuring are in [docs/RULES.md](docs/RULES.md).
 | `compose.c` | `crates/compose` | CPU compositor with clipping groups and hashed Dissolve; display cache of dirty tiles + mip pyramid, composed in parallel |
 | `paint.c` | `crates/paint` | the round tip (`TIP_SHAPE` table, `soft_exp`, 1.2 px edge, 4x4 subsampling under 3 px), flow builds up to the dab ceiling and the stroke composites once at Opacity, pencil `grid_center` snapping |
 | `engine.c` | `crates/engine` | commands by stable id (`edit.undo`, `layer.mergeDown`, ...) shared by menus and shortcuts; history as document snapshots (cheap thanks to shared tiles) |
+| `bench.c` | `perf`, `scripts` | the headless replay of a script of commands and gestures, with per-step counts and p50/p95 times and a baseline that may only shrink |
 | `ui.c`, `app.c` | `crates/ui-egui` | Pro (Dark) and Pro (Medium Gray) theme tokens, Inter font, the Lucide icon set at stroke 1.75, PhotoCraft's layout |
 
 Tools: Move (layer or selection), Rectangular/Elliptical Marquee, Lasso, Polygonal Lasso, Brush,

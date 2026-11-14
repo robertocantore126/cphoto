@@ -58,9 +58,12 @@ pc_free(p);
 - **Cattura (Ctrl+Alt+P):** scrive `traces/<data>.json` in formato Chrome Trace Event, da aprire
   in [ui.perfetto.dev](https://ui.perfetto.dev). Contiene zone, contatori e memoria nel tempo.
 - **Avvio con il tracer acceso:** `cphoto.exe --trace [file]` apre con l'HUD visibile.
-- **Bench da riga di comando (da fare):** `cphoto.exe --bench <script>` riprodurrà una
-  sequenza di comandi e tratti (i comandi hanno id stabili) senza interazione, scrivendo un
-  riepilogo JSON.
+- **Bench da riga di comando:** `cphoto.exe --bench <script> [--repeat N] [--json file]
+  [--baseline file]` riproduce una sequenza di comandi e tratti (gli id dei comandi sono stabili)
+  senza finestra e senza interazione, stampa per passo tile composti, allocazioni e tempi p50/p95
+  del lavoro di composizione che il passo causa, scrive un riepilogo JSON e esce con codice 1 se
+  un passo costa più della sua riga in `tools/bench-baseline.txt` (una riga per passo, nell'ordine
+  dello script; la lista può solo scendere). `tests/test_bench.c` lo applica a ogni `build.bat test`.
 
 ### 2.4 Definizione di "fatto"
 

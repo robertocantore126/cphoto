@@ -2,6 +2,7 @@
 /* cphoto: Win32 entry point. Owns the window, turns mouse/pen/keyboard messages into
  * app calls, and provides the platform services (file dialogs, messages) the engine asks for. */
 #include "app.h"
+#include "bench.h"
 #include "io.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -340,12 +341,83 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	return DefWindowProcW(hwnd, msg, wp, lp);
 }
 
+/* The bench talks to the parent console when there is one: this is a WINDOWS-subsystem binary. */
+static void bench_console(void) {
+	if (AttachConsole(ATTACH_PARENT_PROCESS)) {
+		(void)!freopen("CONOUT$", "w", stdout);
+		(void)!freopen("CONOUT$", "w", stderr);
+	}
+}
+
+/* cphoto.exe --bench <script> [--repeat N] [--json out.json] [--baseline baseline.txt]
+ * Headless: no window, no interaction. Exit code 1 when the script fails or the baseline regresses
+ * (docs/RULES.md 2.3, P5). The counters are the first repetition's; the times are p50/p95 over N. */
+static int run_bench_cli(int argc, wchar_t **argv, int at) {
+	bench_console();
+	if (at >= argc) {
+		printf("usage: cphoto.exe --bench <script> [--repeat N] [--json out.json] [--baseline baseline.txt]\n");
+		return 2;
+	}
+	trace_set_enabled(true); /* the counters the bench reports are the tracer's (RULES 2.3) */
+	const wchar_t *script = argv[at];
+	const wchar_t *json = L"obj/bench.json";
+	const wchar_t *baseline = NULL;
+	int reps = 5;
+	for (int i = at + 1; i < argc; i++) {
+		if (!wcscmp(argv[i], L"--repeat") && i + 1 < argc) { reps = _wtoi(argv[++i]); continue; }
+		if (!wcscmp(argv[i], L"--json") && i + 1 < argc) { json = argv[++i]; continue; }
+		if (!wcscmp(argv[i], L"--baseline") && i + 1 < argc) { baseline = argv[++i]; continue; }
+		printf("bench: unknown option %ls\n", argv[i]);
+		return 2;
+	}
+	Session *s = xmalloc(sizeof *s);
+	BenchResult *r = xmalloc(sizeof *r);
+	session_init(s, (Services){ 0 });
+	bool ok = bench_run_file(s, script, reps, r);
+	if (!ok) {
+		printf("bench: %s: %s\n", r->script[0] ? r->script : "(script)", r->error[0] ? r->error : "the run failed");
+	} else if (!bench_write_json(r, json)) {
+		printf("bench: could not write the JSON summary\n");
+		ok = false;
+	} else {
+		for (int i = 0; i < r->nsteps; i++) {
+			const BenchStep *st = &r->step[i];
+			printf("%-36.36s tiles %6lld  allocs %6lld  p50 %7.2f ms  p95 %7.2f ms\n", st->name,
+				(long long)st->tiles_composed, (long long)st->allocs,
+				bench_pct(st->ms, r->reps, 50), bench_pct(st->ms, r->reps, 95));
+		}
+		printf("total p50 %.2f ms  p95 %.2f ms  over %d repetition(s)\n",
+			bench_pct(r->total_ms, r->reps, 50), bench_pct(r->total_ms, r->reps, 95), r->reps);
+	}
+	if (ok && baseline) {
+		char report[4096];
+		if (bench_check_baseline(r, baseline, report, sizeof report) > 0) ok = false;
+		printf("%s\n", report);
+	}
+	session_close_document(s);
+	xfree(r);
+	xfree(s);
+	return ok ? 0 : 1;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	(void)prev; (void)cmd;
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 	trace_init();
 	par_init();
 	io_init();
+
+	/* the bench runs before any window exists: no UI, no assets, no interaction */
+	int argc = 0;
+	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
+	if (argv) {
+		for (int i = 1; i < argc; i++)
+			if (wcscmp(argv[i], L"--bench") == 0) {
+				int rc = run_bench_cli(argc, argv, i + 1);
+				LocalFree(argv);
+				return rc;
+			}
+	}
 
 	/* assets live next to the executable */
 	wchar_t exe[MAX_PATH], dir[MAX_PATH];
@@ -377,8 +449,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	session_init(&g_app.s, sv);
 	snprintf(g_app.s.status, sizeof g_app.s.status, "Ready");
 
-	int argc = 0;
-	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 	for (int i = 1; argv && i < argc; i++) {
 		if (wcscmp(argv[i], L"--trace") == 0) { g_app.hud = true; trace_set_enabled(true); continue; }
 		if (wcscmp(argv[i], L"--verify-canvas") == 0) { g_app.verify_canvas = true; continue; }

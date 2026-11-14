@@ -1,0 +1,25 @@
+# Bench baseline for tools/bench.txt (src/bench.h). Format: <tiles composed> <allocs> <step>.
+# One line per script step, in the script's order; tests/test_bench.c enforces it on every run.
+# The list may only shrink: fix a regression, then tighten the line to the new value.
+# The counters come from the tracer; the per-worker scratch buffers make the alloc column depend
+# on the machine's core count, so a machine with a different pool regenerates the alloc column
+# (never the tiles column, which is structural).
+0 3 cmd layer.new
+96 111 cmd edit.fillForeground
+1 12 dab 1400 900
+29 202 stroke 120 120 2880 1880
+29 202 stroke 2880 120 120 1880
+96 6 cmd layer.duplicate
+0 59 select 600 400 2400 1600
+48 64 cmd edit.clear
+0 6 cmd select.deselect
+96 105 cmd layer.mergeDown
+96 5 cmd layer.adjustment.levels
+96 105 cmd layer.mask.hideAll
+96 6 cmd layer.mask.toggle
+96 5 cmd layer.mask.apply
+96 6 cmd edit.undo
+96 6 cmd edit.undo
+0 5 cmd layer.mergeDown
+96 199 cmd image.flipCanvasHorizontal
+96 111 cmd layer.flatten
