@@ -74,8 +74,16 @@ static int rows_for(Adjust *a, int sel, Row *r) {
 		r[n++] = (Row){ "Output White", &lv->out_white, 0, 255, 255, 0, "" };
 		break;
 	case ADJ_HUE_SATURATION:
-		r[n++] = (Row){ "Hue", &a->hue, -180, 180, 1, 0, "\xC2\xB0" };
-		r[n++] = (Row){ "Saturation", &a->saturation, -100, 100, 1, 0, "" };
+		if (sel > 0) { /* one colour range's own three sliders */
+			HueRangePara *hr = &a->hs_range[iclamp(sel - 1, 0, 5)];
+			r[n++] = (Row){ "Hue", &hr->hue, -180, 180, 1, 0, "\xC2\xB0" };
+			r[n++] = (Row){ "Saturation", &hr->saturation, -100, 100, 1, 0, "" };
+			r[n++] = (Row){ "Lightness", &hr->lightness, -100, 100, 1, 0, "" };
+			break;
+		}
+		/* Colorize paints a hue from 0 to 360 instead of shifting it */
+		r[n++] = (Row){ "Hue", &a->hue, a->hs_colorize ? 0.0f : -180.0f, a->hs_colorize ? 360.0f : 180.0f, 1, 0, "\xC2\xB0" };
+		r[n++] = (Row){ "Saturation", &a->saturation, a->hs_colorize ? 0.0f : -100.0f, 100, 1, 0, "" };
 		r[n++] = (Row){ "Lightness", &a->lightness, -100, 100, 1, 0, "" };
 		break;
 	default: break;
@@ -166,6 +174,17 @@ static int filter_preset_of(const float c[3]) {
 	return NFILTERS;
 }
 
+/* A colour swatch that takes the current foreground colour when clicked (adjustment_panel's
+ * pickers are the foreground, as in the toolbar's swatches). */
+static bool color_swatch(App *a, uint32_t id, Rect r, float color[3], bool live) {
+	Ui *u = &a->ui;
+	fill_rrect(&u->fb, r, u->t.radius_sm, color_f(color));
+	stroke_rrect(&u->fb, r, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
+	if (!live || !ui_clicked(u, id, r)) return false;
+	memcpy(color, a->s.fg, 3 * sizeof(float));
+	return true;
+}
+
 /* The filter dropdown and the colour swatch, which takes the foreground colour when clicked. */
 static void photo_header(App *a, Rect body, Rect content, int *y, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
 	Ui *u = &a->ui;
@@ -180,12 +199,8 @@ static void photo_header(App *a, Rect body, Rect content, int *y, int pad, int f
 	*y += fh + S(u, 8);
 	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), "Color", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 	Rect sw = rect_xywh(body.x0 + pad + lw, *y + S(u, 3), S(u, 44), fh - S(u, 6));
-	fill_rrect(&u->fb, sw, u->t.radius_sm, color_f(next->filter_color));
-	stroke_rrect(&u->fb, sw, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
-	if (*y >= content.y0 && *y + fh <= content.y1 && ui_clicked(u, uid("pp.filtercolor", 0), sw)) {
-		memcpy(next->filter_color, a->s.fg, sizeof next->filter_color);
+	if (color_swatch(a, uid("pp.filtercolor", 0), sw, next->filter_color, *y >= content.y0 && *y + fh <= content.y1))
 		*changed = *commit = true;
-	}
 	*y += fh + S(u, 8);
 }
 
@@ -269,6 +284,19 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	bool levels = next.kind == ADJ_LEVELS, balance = next.kind == ADJ_COLOR_BALANCE;
 	bool curves = next.kind == ADJ_CURVES, photo = next.kind == ADJ_PHOTO_FILTER;
 	bool mixer = next.kind == ADJ_CHANNEL_MIXER;
+	bool hue = next.kind == ADJ_HUE_SATURATION, bw = next.kind == ADJ_BLACK_WHITE;
+	if (hue) { /* Colorize works on the whole image, so its Range list is inert (Photoshop greys it) */
+		static const char *ranges[] = { "Master", "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas" };
+		a->adj_range = next.hs_colorize ? 0 : iclamp(a->adj_range, 0, 6);
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 56), y + fh), "Range", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect dr = rect_make(body.x0 + pad + S(u, 56), y, body.x1 - pad, y + fh);
+		if (next.hs_colorize) {
+			fill_rrect(&u->fb, dr, u->t.radius_sm, u->t.field);
+			stroke_rrect(&u->fb, dr, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
+			draw_text(&u->fb, rect_make(dr.x0 + S(u, 8), dr.y0, dr.x1, dr.y1), ranges[0], FONT_BODY, u->t.text_faint, ALIGN_LEFT);
+		} else if (INSIDE(y, fh)) ui_dropdown(u, uid("pp.range", 0), dr, ranges, 7, &a->adj_range, NULL);
+		y += fh + S(u, 12);
+	}
 	a->adj_channel = iclamp(a->adj_channel, 0, balance || mixer ? 2 : 3);
 	if (mixer) {
 		static const char *mix_ch[] = { "Red", "Green", "Blue" };
@@ -288,7 +316,25 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	}
 	if (photo) photo_header(a, body, content, &y, pad, fh, &next, &changed, &commit);
 	if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
-	else parameter_rows(a, body, content, &y, pad, fh, &next, a->adj_channel, &changed, &commit);
+	else parameter_rows(a, body, content, &y, pad, fh, &next, hue ? a->adj_range : a->adj_channel, &changed, &commit);
+	if (hue) {
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.colorize", 0), cb, "Colorize", &next.hs_colorize)) {
+			/* ticking it starts Saturation at 25 %, as Photoshop's Colorize does */
+			if (next.hs_colorize && next.saturation < 25.0f) next.saturation = 25.0f;
+			changed = commit = true;
+		}
+		y += fh + S(u, 8);
+	}
+	if (bw) { /* Tint and its colour, under the six weight sliders */
+		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.tint", 0), cb, "Tint", &next.bw_tint_on)) changed = commit = true;
+		y += fh + S(u, 6);
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 46), y + fh), "Color", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		Rect sw = rect_xywh(body.x0 + pad + S(u, 46), y + S(u, 3), S(u, 44), fh - S(u, 6));
+		if (color_swatch(a, uid("pp.tintcolor", 0), sw, next.bw_tint, INSIDE(y, fh))) changed = commit = true;
+		y += fh + S(u, 8);
+	}
 	if (photo) {
 		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
 		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.preserve", 1), cb, "Preserve Luminosity", &next.filter_preserve)) changed = commit = true;

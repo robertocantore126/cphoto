@@ -20,6 +20,11 @@ typedef enum {
 /* Photoshop's Levels, per channel: input black/white, midtone gamma, output black/white. */
 typedef struct { float in_black, in_white, gamma, out_black, out_white; } LevelsChannel;
 
+/* One of Hue/Saturation's six colour ranges (reds, yellows, greens, cyans, blues, magentas): a
+ * hue shift in degrees and a saturation and lightness change in percent. They keep Photoshop's
+ * default extent for the range, because the panel has no range bar yet. */
+typedef struct { float hue, saturation, lightness; } HueRangePara;
+
 /* Curves: per channel (master, then red, green, blue) a list of points in 0..1, at most 16
  * (photocraft-doc `CurvePoint`); the identity is the two end points. */
 #define ADJ_CURVE_MAX 16
@@ -29,11 +34,70 @@ typedef struct { int n; CurvePoint p[ADJ_CURVE_MAX]; } CurveChannel;
 /* One curve's natural cubic spline, its points sorted and de-duplicated (photocraft-compose
  * `curve_samples`), with the tridiagonal solve done once instead of once per sample. */
 typedef struct { int n; double x[ADJ_CURVE_MAX], y[ADJ_CURVE_MAX], m2[ADJ_CURVE_MAX]; } CurveSpline;
-void curve_identity(CurveChannel *c);
-bool curve_is_identity(const CurveChannel *c);
-bool curve_equal(const CurveChannel *a, const CurveChannel *b);
-void curve_spline_init(CurveSpline *s, const CurveChannel *c); /* fewer than two points: identity */
-float curve_spline_at(const CurveSpline *s, float v);
+
+/* Small pure functions the editor (app_props_curves.c) and the table build share, so they live
+ * here rather than in one of the two translation units that call them. */
+static inline void curve_identity(CurveChannel *c) {
+	c->n = 2;
+	c->p[0] = (CurvePoint){ 0.0f, 0.0f };
+	c->p[1] = (CurvePoint){ 1.0f, 1.0f };
+}
+
+static inline bool curve_is_identity(const CurveChannel *c) {
+	if (c->n == 2) return c->p[0].input == 0.0f && c->p[0].output == 0.0f && c->p[1].input == 1.0f && c->p[1].output == 1.0f;
+	return c->n < 2;
+}
+
+static inline bool curve_equal(const CurveChannel *a, const CurveChannel *b) {
+	if (a->n != b->n) return false;
+	for (int i = 0; i < a->n && i < ADJ_CURVE_MAX; i++)
+		if (a->p[i].input != b->p[i].input || a->p[i].output != b->p[i].output) return false;
+	return true;
+}
+
+static inline int curve_point_cmp(const void *x, const void *y) {
+	const CurvePoint *a = x, *b = y;
+	return a->input < b->input ? -1 : a->input > b->input ? 1 : 0;
+}
+
+/* Sort by input, drop points closer than 1e-6 (an input can hold one output) and the second
+ * derivatives of the natural spline: the same tridiagonal solve as `curve_samples`. */
+static inline void curve_spline_init(CurveSpline *s, const CurveChannel *c) {
+	CurvePoint pts[ADJ_CURVE_MAX];
+	int n = 0;
+	for (int i = 0; i < c->n && i < ADJ_CURVE_MAX; i++)
+		if (isfinite(c->p[i].input) && isfinite(c->p[i].output)) pts[n++] = c->p[i];
+	qsort(pts, (size_t)n, sizeof pts[0], curve_point_cmp);
+	int k = 0;
+	for (int i = 0; i < n; i++)
+		if (k == 0 || fabsf(pts[i].input - pts[k - 1].input) >= 1e-6f) pts[k++] = pts[i];
+	s->n = n = k;
+	for (int i = 0; i < n; i++) { s->x[i] = pts[i].input; s->y[i] = pts[i].output; s->m2[i] = 0.0; }
+	if (n < 3) return; /* two points are the straight line the zero second derivatives make */
+	double cc[ADJ_CURVE_MAX] = { 0 }, d[ADJ_CURVE_MAX] = { 0 };
+	for (int i = 1; i < n - 1; i++) {
+		double h0 = s->x[i] - s->x[i - 1], h1 = s->x[i + 1] - s->x[i];
+		double a = h0 / 6.0, b = (h0 + h1) / 3.0, g = h1 / 6.0;
+		double r = (s->y[i + 1] - s->y[i]) / h1 - (s->y[i] - s->y[i - 1]) / h0;
+		double denom = b - a * cc[i - 1];
+		cc[i] = g / denom;
+		d[i] = (r - a * d[i - 1]) / denom;
+	}
+	for (int i = n - 2; i >= 1; i--) s->m2[i] = d[i] - cc[i] * s->m2[i + 1];
+}
+
+/* The spline at v: constant outside the first and last points, like Photoshop's curve. */
+static inline float curve_spline_at(const CurveSpline *s, float v) {
+	if (s->n < 2) return fclamp(v, 0, 1);
+	if (v <= s->x[0]) return fclamp((float)s->y[0], 0, 1);
+	if (v >= s->x[s->n - 1]) return fclamp((float)s->y[s->n - 1], 0, 1);
+	int i = 0;
+	while (i + 2 < s->n && v > s->x[i + 1]) i++;
+	double x0 = s->x[i], x1 = s->x[i + 1], h = x1 - x0, t = v;
+	double a = (x1 - t) / h, b = (t - x0) / h;
+	double y = a * s->y[i] + b * s->y[i + 1] + ((a * a * a - a) * s->m2[i] + (b * b * b - b) * s->m2[i + 1]) * h * h / 6.0;
+	return fclamp((float)y, 0, 1);
+}
 
 /* Parameter ranges are PhotoCraft's (crates/engine/src/adjust_params.rs). Every field the
  * evaluation reads must also be in adjust_equal and in io.c's record. */
@@ -59,6 +123,12 @@ typedef struct {
 	 * (fractions) and a constant; Monochrome mixes all three outputs with the first row */
 	float mixer[3][4];
 	bool mixer_mono;
+	/* Black & White's Tint: a colour applied like the Color blend mode, off by default */
+	float bw_tint[3];
+	bool bw_tint_on;
+	/* Hue/Saturation's Colorize and its six ranges */
+	bool hs_colorize;
+	HueRangePara hs_range[6];
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096

@@ -75,14 +75,19 @@ static bool wr_adjust_extra(FILE *f, const Adjust *a) {
 
 /* Format 05 appends the parameters of the adjustments added in November 2026, in this order:
  * Curves (four channels: a count and 16 input/output pairs, master then red, green, blue) and
- * Photo Filter (colour, density, Preserve Luminosity) and Channel Mixer (three rows of four and
- * Monochrome). */
+ * Photo Filter (colour, density, Preserve Luminosity), Channel Mixer (three rows of four and
+ * Monochrome), Black & White's Tint (colour and switch) and Hue/Saturation's Colorize and six
+ * ranges (a shift and a saturation and lightness change each). */
 #define ADJ5_PER_CURVE (1 + ADJ_CURVE_MAX * 2)
 #define ADJ5_PER_FILTER 5
 #define ADJ5_PER_MIXER 13
+#define ADJ5_PER_TINT 4
+#define ADJ5_PER_HS 19
 #define ADJ5_FILTER_AT (4 * ADJ5_PER_CURVE)
 #define ADJ5_MIXER_AT (ADJ5_FILTER_AT + ADJ5_PER_FILTER)
-#define ADJ_EXTRA5 (ADJ5_MIXER_AT + ADJ5_PER_MIXER)
+#define ADJ5_TINT_AT (ADJ5_MIXER_AT + ADJ5_PER_MIXER)
+#define ADJ5_HS_AT (ADJ5_TINT_AT + ADJ5_PER_TINT)
+#define ADJ_EXTRA5 (ADJ5_HS_AT + ADJ5_PER_HS)
 static void adjust_extra5(const Adjust *a, float *x) {
 	for (int i = 0; i < 4; i++) {
 		float *o = x + i * ADJ5_PER_CURVE;
@@ -99,6 +104,16 @@ static void adjust_extra5(const Adjust *a, float *x) {
 	float *m = x + ADJ5_MIXER_AT;
 	memcpy(m, a->mixer, sizeof a->mixer);
 	m[12] = a->mixer_mono ? 1.0f : 0.0f;
+	float *t = x + ADJ5_TINT_AT;
+	memcpy(t, a->bw_tint, 3 * sizeof(float));
+	t[3] = a->bw_tint_on ? 1.0f : 0.0f;
+	float *h = x + ADJ5_HS_AT;
+	h[0] = a->hs_colorize ? 1.0f : 0.0f;
+	for (int i = 0; i < 6; i++) {
+		h[1 + i * 3] = a->hs_range[i].hue;
+		h[2 + i * 3] = a->hs_range[i].saturation;
+		h[3 + i * 3] = a->hs_range[i].lightness;
+	}
 }
 
 static void adjust_from_extra5(Adjust *a, const float *x) {
@@ -117,6 +132,16 @@ static void adjust_from_extra5(Adjust *a, const float *x) {
 	const float *m = x + ADJ5_MIXER_AT;
 	memcpy(a->mixer, m, sizeof a->mixer);
 	a->mixer_mono = m[12] != 0.0f;
+	const float *t = x + ADJ5_TINT_AT;
+	memcpy(a->bw_tint, t, 3 * sizeof(float));
+	a->bw_tint_on = t[3] != 0.0f;
+	const float *h = x + ADJ5_HS_AT;
+	a->hs_colorize = h[0] != 0.0f;
+	for (int i = 0; i < 6; i++) {
+		a->hs_range[i].hue = h[1 + i * 3];
+		a->hs_range[i].saturation = h[2 + i * 3];
+		a->hs_range[i].lightness = h[3 + i * 3];
+	}
 }
 
 static bool wr_adjust_extra5(FILE *f, const Adjust *a) {

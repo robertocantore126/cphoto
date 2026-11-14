@@ -3,6 +3,7 @@
  * files, not from an approximation of ours. */
 #include "adjust.h"
 #include "trace/trace.h"
+#include <float.h>
 
 /* ---------------- modern Brightness/Contrast (tone.rs) ---------------- */
 
@@ -105,69 +106,7 @@ static float levels_eval(const LevelsChannel *ch, float v, float q) {
 	return whole_level(ch->out_black + t * (ch->out_white - ch->out_black), q);
 }
 
-/* ---------------- Curves (tone.rs curve_samples) ---------------- */
-
-void curve_identity(CurveChannel *c) {
-	c->n = 2;
-	c->p[0] = (CurvePoint){ 0.0f, 0.0f };
-	c->p[1] = (CurvePoint){ 1.0f, 1.0f };
-}
-
-bool curve_is_identity(const CurveChannel *c) {
-	if (c->n == 2) return c->p[0].input == 0.0f && c->p[0].output == 0.0f && c->p[1].input == 1.0f && c->p[1].output == 1.0f;
-	return c->n < 2;
-}
-
-bool curve_equal(const CurveChannel *a, const CurveChannel *b) {
-	if (a->n != b->n) return false;
-	for (int i = 0; i < a->n && i < ADJ_CURVE_MAX; i++)
-		if (a->p[i].input != b->p[i].input || a->p[i].output != b->p[i].output) return false;
-	return true;
-}
-
-static int curve_point_cmp(const void *x, const void *y) {
-	const CurvePoint *a = x, *b = y;
-	return a->input < b->input ? -1 : a->input > b->input ? 1 : 0;
-}
-
-/* Sort by input, drop points closer than 1e-6 (an input can hold one output) and the second
- * derivatives of the natural spline: the same tridiagonal solve as `curve_samples`. */
-void curve_spline_init(CurveSpline *s, const CurveChannel *c) {
-	CurvePoint pts[ADJ_CURVE_MAX];
-	int n = 0;
-	for (int i = 0; i < c->n && i < ADJ_CURVE_MAX; i++)
-		if (isfinite(c->p[i].input) && isfinite(c->p[i].output)) pts[n++] = c->p[i];
-	qsort(pts, (size_t)n, sizeof pts[0], curve_point_cmp);
-	int k = 0;
-	for (int i = 0; i < n; i++)
-		if (k == 0 || fabsf(pts[i].input - pts[k - 1].input) >= 1e-6f) pts[k++] = pts[i];
-	s->n = n = k;
-	for (int i = 0; i < n; i++) { s->x[i] = pts[i].input; s->y[i] = pts[i].output; s->m2[i] = 0.0; }
-	if (n < 3) return; /* two points are the straight line the zero second derivatives make */
-	double cc[ADJ_CURVE_MAX] = { 0 }, d[ADJ_CURVE_MAX] = { 0 };
-	for (int i = 1; i < n - 1; i++) {
-		double h0 = s->x[i] - s->x[i - 1], h1 = s->x[i + 1] - s->x[i];
-		double a = h0 / 6.0, b = (h0 + h1) / 3.0, g = h1 / 6.0;
-		double r = (s->y[i + 1] - s->y[i]) / h1 - (s->y[i] - s->y[i - 1]) / h0;
-		double denom = b - a * cc[i - 1];
-		cc[i] = g / denom;
-		d[i] = (r - a * d[i - 1]) / denom;
-	}
-	for (int i = n - 2; i >= 1; i--) s->m2[i] = d[i] - cc[i] * s->m2[i + 1];
-}
-
-/* The spline at v: constant outside the first and last points, like Photoshop's curve. */
-float curve_spline_at(const CurveSpline *s, float v) {
-	if (s->n < 2) return fclamp(v, 0, 1);
-	if (v <= s->x[0]) return fclamp((float)s->y[0], 0, 1);
-	if (v >= s->x[s->n - 1]) return fclamp((float)s->y[s->n - 1], 0, 1);
-	int i = 0;
-	while (i + 2 < s->n && v > s->x[i + 1]) i++;
-	double x0 = s->x[i], x1 = s->x[i + 1], h = x1 - x0, t = v;
-	double a = (x1 - t) / h, b = (t - x0) / h;
-	double y = a * s->y[i] + b * s->y[i + 1] + ((a * a * a - a) * s->m2[i] + (b * b * b - b) * s->m2[i + 1]) * h * h / 6.0;
-	return fclamp((float)y, 0, 1);
-}
+static bool is_hdr(int quantum) { return quantum == 0; }
 
 /* ---------------- Hue/Saturation (color.rs) ---------------- */
 
@@ -208,6 +147,68 @@ static void hsl_to_rgb(float h, float s, float l, float out[3]) {
 	hue_rgb(h, 2.0f * l - q, q, out);
 }
 
+/* Colorize builds the colour at the lightened (or darkened) lightness instead of shifting the
+ * pixel's hue: black with Lightness +30 becomes a 30 % lightness colour, not grey. */
+static void hue_colorize(float c[3], float hue_deg, float s, float l) {
+	Hsl hsl = rgb_to_hsl(c);
+	float lighten = l > 0.0f ? hsl.l + (1.0f - hsl.l) * l : hsl.l * (1.0f + l);
+	float h = hue_deg / 360.0f;
+	h -= floorf(h);
+	hsl_to_rgb(h, fminf(fabsf(s), 1.0f), fclamp(lighten, 0, 1), c);
+}
+
+/* A 32-bit Colorize scales the saturation by 1 - |lightness| (colorize_saturation); 8- and
+ * 16-bit documents keep the full saturation. */
+static float colorize_saturation(float s, float lightness, bool colorize, int quantum) {
+	if (colorize && is_hdr(quantum)) return fclamp(s, -1, 1) * (1.0f - fminf(fabsf(lightness), 1.0f));
+	return s;
+}
+
+static float rem360(float x) {
+	if (!isfinite(x)) return 0.0f;
+	float r = fmodf(x, 360.0f);
+	return r < 0.0f ? r + 360.0f : r;
+}
+
+/* How much a hue belongs to the range centred on `centre` (photocraft-doc adjust.rs
+ * HueRange::weight on Photoshop's default bounds: fully on within 15 degrees of the centre,
+ * fading out to 45). */
+static float hue_range_weight(float deg, float centre) {
+	float a = centre - 45.0f;
+	float b1 = rem360(centre - 15.0f - a);
+	float b2 = fmax2(rem360(centre + 15.0f - a), b1), b3 = fmax2(rem360(centre + 45.0f - a), b2);
+	float h = rem360(deg - a);
+	if (h <= b1) return b1 <= 0.0f ? 1.0f : h / b1;
+	if (h <= b2) return 1.0f;
+	if (h <= b3) return b3 <= b2 ? 1.0f : (b3 - h) / (b3 - b2);
+	return 0.0f;
+}
+
+/* hue_range_tables at one hue: the six ranges' edits added up where they overlap, as a hue shift
+ * in degrees and saturation and lightness as fractions. cphoto sums them per pixel rather than
+ * sampling a 4096-entry table per channel: the same sum. */
+static void hue_range_offsets(const Adjust *a, float deg, float out[3]) {
+	out[0] = out[1] = out[2] = 0.0f;
+	for (int i = 0; i < 6; i++) {
+		const HueRangePara *r = &a->hs_range[i];
+		if (r->hue == 0.0f && r->saturation == 0.0f && r->lightness == 0.0f) continue;
+		float w = hue_range_weight(deg, 60.0f * (float)i);
+		out[0] += w * r->hue;
+		out[1] += w * r->saturation / 100.0f;
+		out[2] += w * r->lightness / 100.0f;
+	}
+}
+
+/* A range's Lightness, applied after the master edits: it moves each channel towards the pixel's
+ * brightest channel when raised and towards its darkest when lowered, not towards white or
+ * black (measured in Photoshop 27.11). */
+static void range_lightness(float c[3], float l) {
+	l = fclamp(l, -1, 1);
+	if (l == 0.0f) return;
+	float target = l > 0.0f ? fmaxf(fmaxf(c[0], c[1]), c[2]) : fminf(fminf(c[0], c[1]), c[2]);
+	for (int i = 0; i < 3; i++) c[i] += (target - c[i]) * fabsf(l);
+}
+
 /* Hue shift in degrees, saturation and lightness in -1..1, in an 8/16-bit document: lighten
  * first, then rotate the hue and scale the saturation of the result. */
 static void hue_saturation(float c[3], float hue, float s, float l) {
@@ -227,8 +228,6 @@ static float srgb_decode(float v) { v = fmaxf(v, 0); return v <= 0.04045f ? v / 
 static float srgb_encode(float v) { v = fmaxf(v, 0); return v <= 0.0031308f ? v * 12.92f : 1.055f * powf(v, 1.0f / 2.4f) - 0.055f; }
 
 /* quantum 0 is a 32-bit document: its samples are linear light already and are not clipped. */
-static bool is_hdr(int quantum) { return quantum == 0; }
-
 /* ---------------- Exposure (adjust.rs) ---------------- */
 
 /* In linear light: (lin * 2^exposure + offset)^(1/gamma). RGB documents linearise through a pure
@@ -323,13 +322,15 @@ static void clip_color(float c[3], float top) {
 }
 
 /* c with its luminosity moved to l, clipped back into gamut towards grey (SetLum). */
-static void set_lum(float c[3], float l) {
+static void set_lum_top(float c[3], float l, float top) {
 	float d = l - lum(c);
 	c[0] += d;
 	c[1] += d;
 	c[2] += d;
-	clip_color(c, 1.0f);
+	clip_color(c, top);
 }
+
+static void set_lum(float c[3], float l) { set_lum_top(c, l, 1.0f); }
 
 /* ---------------- Color Balance (color.rs BalanceCurve) ---------------- */
 
@@ -510,6 +511,10 @@ Adjust adjust_default(AdjustKind k) {
 	a.filter_density = 0.25f;
 	a.filter_preserve = true;
 	for (int i = 0; i < 3; i++) a.mixer[i][i] = 1.0f; /* the identity matrix */
+	/* Photoshop's default tint is a light sepia (adjust_params.rs), off until Tint is ticked */
+	a.bw_tint[0] = 0.882f;
+	a.bw_tint[1] = 0.827f;
+	a.bw_tint[2] = 0.702f;
 	return a;
 }
 
@@ -527,7 +532,11 @@ bool adjust_is_identity(const Adjust *a) {
 	case ADJ_LEVELS:
 		for (int i = 0; i < 4; i++) if (!levels_identity_p(&a->levels[i])) return false;
 		return true;
-	case ADJ_HUE_SATURATION: return a->hue == 0 && a->saturation == 0 && a->lightness == 0;
+	case ADJ_HUE_SATURATION:
+		if (a->hs_colorize) return false; /* Colorize paints the hue and saturation */
+		for (int i = 0; i < 6; i++)
+			if (a->hs_range[i].hue != 0 || a->hs_range[i].saturation != 0 || a->hs_range[i].lightness != 0) return false;
+		return a->hue == 0 && a->saturation == 0 && a->lightness == 0;
 	case ADJ_EXPOSURE: return a->exposure == 0 && a->exposure_offset == 0 && a->exposure_gamma == 1;
 	case ADJ_VIBRANCE: return a->vibrance == 0 && a->vibrance_saturation == 0;
 	case ADJ_COLOR_BALANCE:
@@ -564,6 +573,8 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 	if (memcmp(a->filter_color, b->filter_color, sizeof a->filter_color) || a->filter_density != b->filter_density ||
 		a->filter_preserve != b->filter_preserve) return false;
 	if (memcmp(a->mixer, b->mixer, sizeof a->mixer) || a->mixer_mono != b->mixer_mono) return false;
+	if (memcmp(a->bw_tint, b->bw_tint, sizeof a->bw_tint) || a->bw_tint_on != b->bw_tint_on) return false;
+	if (a->hs_colorize != b->hs_colorize || memcmp(a->hs_range, b->hs_range, sizeof a->hs_range)) return false;
 	return a->posterize == b->posterize && a->threshold == b->threshold;
 }
 
@@ -678,7 +689,19 @@ static void adjust_pixel(float *p, const PixelCtx *c) {
 		break;
 	case ADJ_BLACK_WHITE: { /* 32-bit greys keep superwhites up to 16 (color.rs) */
 		float g = fclamp(black_white_gray(p, a->bw), 0, is_hdr(quantum) ? 16.0f : 1.0f);
-		p[0] = p[1] = p[2] = g;
+		if (!a->bw_tint_on) {
+			p[0] = p[1] = p[2] = g;
+			break;
+		}
+		/* Tinted like the Color blend mode: the tint's hue and saturation at the grey's
+		 * luminosity (SetLum + ClipColor). 32-bit documents clip nothing, as the blend mode. */
+		float t[3] = { a->bw_tint[0], a->bw_tint[1], a->bw_tint[2] };
+		if (is_hdr(quantum)) set_lum_top(t, g, FLT_MAX);
+		else {
+			set_lum(t, g);
+			for (int i = 0; i < 3; i++) t[i] = fclamp(t[i], 0, 1);
+		}
+		for (int i = 0; i < 3; i++) p[i] = t[i];
 		break;
 	}
 	case ADJ_POSTERIZE:
@@ -694,9 +717,23 @@ static void adjust_pixel(float *p, const PixelCtx *c) {
 		p[0] = p[1] = p[2] = g;
 		break;
 	}
-	case ADJ_HUE_SATURATION:
-		hue_saturation(p, a->hue, a->saturation / 100.0f, a->lightness / 100.0f);
+	case ADJ_HUE_SATURATION: {
+		float dh = 0.0f, ds = 0.0f, dl = 0.0f;
+		if (!a->hs_colorize) { /* the ranges follow the pixel's original hue, however dull it is */
+			Hsl hsl = rgb_to_hsl(p);
+			float off[3];
+			hue_range_offsets(a, hsl.h * 360.0f, off);
+			dh = off[0];
+			ds = off[1];
+			dl = off[2];
+		}
+		float l = fclamp(a->lightness / 100.0f, -1, 1);
+		float sat = colorize_saturation(fclamp(a->saturation / 100.0f + ds, -1, 1), l, a->hs_colorize, quantum);
+		if (a->hs_colorize) hue_colorize(p, a->hue + dh, sat, l);
+		else hue_saturation(p, a->hue + dh, sat, l);
+		range_lightness(p, dl);
 		break;
+	}
 	default: break;
 	}
 }

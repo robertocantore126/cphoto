@@ -63,6 +63,7 @@ typedef struct App {
 	int props_tab;       /* 0 Properties, 1 Adjustments */
 	int adj_channel;     /* Levels/Curves: 0 composite, 1..3 red, green, blue; Color Balance: the tone */
 	int props_scroll;    /* rows scrolled under the header, in pixels */
+	int adj_range;       /* Hue/Saturation: 0 Master, 1..6 reds .. magentas */
 	int curve_point;     /* Curves: the selected point of the selected channel */
 	bool curve_drag;     /* Curves: a point is being dragged */
 
