@@ -303,15 +303,44 @@ void surface_write_mask_region(Surface *s, Rect r, const float *in) {
 	}
 }
 
+/* Puts t at (tx, ty), taking over the caller's reference and releasing the tile it replaces. */
+void surface_put_tile(Surface *s, int tx, int ty, Tile *t) {
+	int i = find_slot(s, tx, ty);
+	if (i >= 0) {
+		Tile *old = s->slots[i].t;
+		s->slots[i].t = t;
+		tile_release(old);
+		return;
+	}
+	insert_tile(s, tx, ty, t);
+}
+
+static Tile *filled_tile(const Surface *s, const uint8_t *px) {
+	size_t bytes = surface_tile_bytes(s);
+	int bpp = pf_bpp(s->fmt);
+	Tile *t = tile_new(bytes);
+	uint8_t *d = tile_pin_mut(t);
+	for (size_t p = 0; p < (size_t)TILE_SIZE * TILE_SIZE; p++) memcpy(d + p * bpp, px, bpp);
+	tile_unpin_mut(t);
+	return t;
+}
+
 void surface_fill_rect(Surface *s, Rect r, const float *px) {
 	if (rect_is_empty(r)) return;
 	int n = pf_channels(s->fmt), bpp = pf_bpp(s->fmt);
 	uint8_t bytes[MAX_CHANNELS * 4];
 	for (int c = 0; c < n; c++) write_sample(bytes, s->fmt.sample, c, px[c]);
+	Tile *full = NULL; /* one tile shared by every fully covered position */
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
 			if (rect_is_empty(tr)) continue;
+			if (rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) {
+				if (!full) full = filled_tile(s, bytes);
+				tile_retain(full);
+				surface_put_tile(s, tx, ty, full);
+				continue;
+			}
 			Tile *tt = surface_tile_mut(s, tx, ty);
 			uint8_t *t = tile_pin_mut(tt);
 			for (int y = tr.y0; y < tr.y1; y++) {
@@ -321,6 +350,75 @@ void surface_fill_rect(Surface *s, Rect r, const float *px) {
 			tile_unpin_mut(tt);
 		}
 	}
+	if (full) tile_release(full);
+}
+
+/* ---- uniform tiles ---- */
+
+bool tile_bytes_uniform(const uint8_t *d, int bpp) {
+	size_t row = (size_t)TILE_SIZE * bpp;
+	for (int p = 1; p < TILE_SIZE; p++) if (memcmp(d + (size_t)p * bpp, d, bpp) != 0) return false; /* first row */
+	for (int y = 1; y < TILE_SIZE; y++) if (memcmp(d + (size_t)y * row, d, row) != 0) return false;
+	return true;
+}
+
+Tile *interner_tile(TileInterner *in, const Surface *s, const uint8_t *px) {
+	uint32_t len = (uint32_t)surface_tile_bytes(s);
+	int bpp = pf_bpp(s->fmt);
+	for (int i = 0; i < in->n; i++)
+		if (in->e[i].len == len && memcmp(in->e[i].px, px, bpp) == 0) { tile_retain(in->e[i].t); return in->e[i].t; }
+	Tile *t = filled_tile(s, px);
+	if (in->n < INTERN_MAX) { /* past the limit each value still gets its own tile, just not shared */
+		in->e[in->n].len = len;
+		memcpy(in->e[in->n].px, px, bpp);
+		in->e[in->n].t = t;
+		tile_retain(t);
+		in->n++;
+	}
+	return t;
+}
+
+void interner_free(TileInterner *in) {
+	for (int i = 0; i < in->n; i++) tile_release(in->e[i].t);
+	in->n = 0;
+}
+
+int surface_share_uniform(Surface *s, TileInterner *in) {
+	return surface_share_uniform_in(s, rect_make(INT32_MIN / 2, INT32_MIN / 2, INT32_MAX / 2, INT32_MAX / 2), in);
+}
+
+int surface_share_uniform_in(Surface *s, Rect r, TileInterner *in) {
+	int bpp = pf_bpp(s->fmt), shared = 0;
+	uint32_t len = (uint32_t)surface_tile_bytes(s);
+	for (int i = 0; i < s->cap; i++) {
+		Tile *t = s->slots[i].t;
+		if (!t || rect_is_empty(rect_isect(tile_rect(s->slots[i].x, s->slots[i].y), r))) continue;
+		bool known = false;
+		for (int k = 0; k < in->n && !known; k++) known = in->e[k].t == t;
+		if (known) continue;
+		const uint8_t *d = tile_pin(t);
+		bool uni = tile_bytes_uniform(d, bpp);
+		uint8_t px[MAX_CHANNELS * 4];
+		memcpy(px, d, bpp);
+		tile_unpin(t);
+		if (!uni) continue;
+		int k = 0;
+		while (k < in->n && !(in->e[k].len == len && memcmp(in->e[k].px, px, bpp) == 0)) k++;
+		if (k == in->n) {
+			if (in->n == INTERN_MAX) continue;
+			in->e[k].len = len; /* this tile becomes the shared one for its value */
+			memcpy(in->e[k].px, px, bpp);
+			in->e[k].t = t;
+			tile_retain(t);
+			in->n++;
+			continue;
+		}
+		tile_retain(in->e[k].t);
+		s->slots[i].t = in->e[k].t;
+		tile_release(t);
+		shared++;
+	}
+	return shared;
 }
 
 bool surface_region_opaque(const Surface *s, Rect r) {

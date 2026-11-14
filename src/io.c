@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_IO
 #include "io.h"
+#include "io_tiles.h"
 #include "compose.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -25,7 +26,9 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-#define PCC_MAGIC "PCCDOC04"
+/* 06 stores tiles compressed (io_tiles.h); 05 is reserved for the adjustments lane's parameters
+ * and is merged into 06 when the branches meet (docs/ENGINE-LARGE-DOCS.md). */
+#define PCC_MAGIC "PCCDOC06"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -98,6 +101,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	if (ss.failed) return false; /* a tile could not be read back from the scratch disk: never save zeros */
 	FILE *f = _wfopen(path, L"wb");
 	if (!f) return false;
+	TileCodec codec = { 0 };
 	bool ok = wr(f, PCC_MAGIC, 8);
 	int32_t hdr[6] = { d->w, d->h, (int32_t)d->mode, (int32_t)d->depth, d->nlayers, d->active };
 	ok = ok && wr(f, hdr, sizeof hdr) && wr(f, &d->dpi, sizeof d->dpi);
@@ -107,27 +111,14 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		int32_t blend = (int32_t)l->blend;
 		int32_t count = l->pixels.count;
 		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4) && wr_adjust(f, &l->adjust) && wr_adjust_extra(f, &l->adjust);
-		size_t tb = surface_tile_bytes(&l->pixels);
-		for (int s = 0; ok && s < l->pixels.cap; s++) {
-			const TileSlot *e = &l->pixels.slots[s];
-			if (!e->t) continue;
-			int32_t xy[2] = { e->x, e->y };
-			ok = wr(f, xy, 8) && wr(f, tile_pin(e->t), tb);
-			tile_unpin(e->t);
-		}
+		ok = ok && pcc_write_tiles(f, &l->pixels, &codec);
 		/* the layer mask, after the pixels so a 02 file keeps its layout */
 		uint8_t mask_flags[2] = { l->has_mask, l->mask_enabled };
 		int32_t mcount = l->has_mask ? l->mask.count : 0;
 		ok = ok && wr(f, mask_flags, 2) && wr(f, &mcount, 4);
-		size_t mb = surface_tile_bytes(&l->mask);
-		for (int s = 0; ok && s < l->mask.cap; s++) {
-			const TileSlot *e = &l->mask.slots[s];
-			if (!e->t) continue;
-			int32_t xy[2] = { e->x, e->y };
-			ok = wr(f, xy, 8) && wr(f, tile_pin(e->t), mb);
-			tile_unpin(e->t);
-		}
+		if (l->has_mask) ok = ok && pcc_write_tiles(f, &l->mask, &codec);
 	}
+	codec_free(&codec);
 	if (fclose(f) != 0) ok = false;
 	return ok;
 }
@@ -141,7 +132,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	/* 04 adds the newer adjustments' parameters, 03 the layer masks, 02 the adjustment record */
 	bool known = rd(f, magic, 8) != 0;
 	int ver = known ? magic[7] - '0' : 0;
-	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 4;
+	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ((ver >= 1 && ver <= 4) || ver == 6);
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
@@ -154,6 +145,8 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	doc_remove_layer(d, 0);
 	d->dpi = dpi;
 	bool ok = true;
+	TileCodec codec = { 0 };
+	TileInterner in = { 0 };
 	for (int i = 0; ok && i < hdr[4]; i++) {
 		Layer l;
 		layer_init(&l, d, "");
@@ -166,7 +159,8 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		l.locks.all = flags[4]; l.clipped = flags[5]; l.is_background = flags[6]; l.kind = (LayerKind)flags[7];
 		l.blend = (blend >= 0 && blend < BLEND_COUNT) ? (BlendMode)blend : BLEND_NORMAL;
 		size_t tb = surface_tile_bytes(&l.pixels);
-		for (int t = 0; ok && t < count; t++) {
+		if (ok && ver >= 6) ok = pcc_read_tiles(f, &l.pixels, count, &codec, &in);
+		for (int t = 0; ok && ver < 6 && t < count; t++) {
 			int32_t xy[2];
 			ok = rd(f, xy, 8);
 			if (ok) {
@@ -182,7 +176,8 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 			l.has_mask = ok && mask_flags[0] != 0;
 			l.mask_enabled = ok && mask_flags[1] != 0;
 			size_t mb = surface_tile_bytes(&l.mask);
-			for (int t = 0; ok && t < mcount; t++) {
+			if (ok && ver >= 6) ok = pcc_read_tiles(f, &l.mask, mcount, &codec, &in);
+			for (int t = 0; ok && ver < 6 && t < mcount; t++) {
 				int32_t xy[2];
 				ok = rd(f, xy, 8);
 				if (ok) {
@@ -192,8 +187,14 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 				}
 			}
 		}
+		if (ver < 6) { /* raw tiles: share the uniform ones, as 06 records them */
+			surface_share_uniform(&l.pixels, &in);
+			surface_share_uniform(&l.mask, &in);
+		}
 		doc_insert_layer(d, d->nlayers, &l);
 	}
+	codec_free(&codec);
+	interner_free(&in);
 	fclose(f);
 	if (!ok || d->nlayers == 0) {
 		doc_free(d);
@@ -236,6 +237,9 @@ static Document *open_flat(const wchar_t *path, char *err, size_t errcap) {
 		}
 	}
 	xfree(rgba);
+	TileInterner in = { 0 }; /* a flat image's solid areas cost one tile each value */
+	surface_share_uniform(&l->pixels, &in);
+	interner_free(&in);
 	if (opaque) {
 		l->is_background = true;
 		l->locks.position = true;

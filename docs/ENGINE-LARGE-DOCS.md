@@ -34,6 +34,21 @@ che cambia in ogni tile), fermata a 3 GB privati perché la RAM libera era di 4,
 | Salvataggio `.pcc` | 8,6 s per 2,8 GB (330 MB/s), file grezzo | nessuna compressione dei tile |
 | Riapertura `.pcc` | 4,5 s, 3 GB privati | carica tutto in RAM |
 
+**Dopo E1 + E3.1/E3.2** (2026-11-14, stesso probe, `probe_layers 4096 4096 120 6000 … 2048`: budget
+tile 2 GB, scratch su `E:`):
+
+| Misura | Valore |
+|---|---|
+| Livelli | 120 (7,7 GB di pixel), nessun limite raggiunto |
+| Memoria privata | 2,0–2,3 GB per tutta la corsa; scratch 2,4 GB (LZ4 ~2,4:1 su sfumature con dither) |
+| Ricomposizione per livello aggiunto | 43 ms in media, piatta da 1 a 120 livelli (ogni livello è opaco: si compone solo quello in cima) |
+| Undo + composito | 51 ms (era 819 ms) |
+| Ricomposizione completa | 44 ms a 120 livelli (era 781 ms a 40) |
+| Salvataggio `.pcc` grezzo | 67 s per 8,05 GB (120 MB/s: un tile alla volta, riletto dallo scratch) |
+| Riapertura + composito | 31 s, 2,3 GB privati |
+
+Il caso è favorevole al salto dei livelli coperti; un PSB reale ne beneficia meno.
+
 Già noto: i comandi invalidano il rettangolo che contiene tutti i tile del livello, non i tile
 stessi (`test_work_budget`: 48 tile ricomposti dove ne cambiano 11).
 
@@ -89,6 +104,26 @@ slab, così un tile resta una sola allocazione (il bench a cricchetto lo control
 - I tile freddi si comprimono in RAM prima di andare su disco.
 - `.pcc` compresso (formato 06).
 - Gate: conteggio dei tile uniformi su un documento costruito apposta, e round trip byte per byte.
+
+**Stato (2026-11-14): fatto.**
+- Tile uniformi come in PhotoCraft: non un tile da un pixel (ogni lettore vorrebbe di nuovo i byte
+  pieni), ma un tile solo condiviso da tutte le posizioni con quel valore. `surface_fill_rect`
+  condivide i tile coperti per intero; `TileInterner` + `surface_share_uniform(_in)` li accorpa
+  dopo un riempimento con selezione (`op_fill`), all'apertura di un'immagine piatta e di un `.pcc`
+  vecchio. Copy-on-write separa un tile quando lo si modifica. Su disco, nel `.pcc` 06, un tile
+  uniforme è un pixel.
+- Livello in RAM in `spill.c`: un tile freddo si comprime prima in memoria (LZ4, tenuto solo se
+  scende a 3/4 o meno); se al giro successivo è ancora freddo va su disco così com'è, senza
+  ricomprimerlo; fissarlo lo decomprime senza I/O. Il budget conta i byte compressi. HUD e
+  `SpillStats` (`packed_bytes`, `packs`, `unpacks`).
+- `.pcc` 06 (`src/io_tiles.c`): ogni tile è `x, y, tipo, n, crc, n byte`, tipo grezzo, uniforme o
+  LZ4; codifica e decodifica a lotti di 64 tile sul pool di worker, file letto e scritto in ordine.
+  Il CRC per record fa rifiutare un file danneggiato invece di aprirlo con pixel sbagliati. Si
+  leggono ancora 01–04. La 05 resta di DeepSeek: al merge i suoi parametri entrano nella 06.
+- Gate `tests/test_compact.c`: sfondo bianco 2000×1300 = 13 tile parziali + 1 condiviso,
+  riempimento allineato = 1 tile; round trip 06 identico per pixel, maschere e composito; file a
+  4,7 MB contro 32 MB grezzi; un byte invertito fa rifiutare il file. `test_spill` controlla anche
+  che dei tile siano stati compressi in RAM e decompressi.
 
 ### E3 — Compositore che scala con ciò che cambia
 1. Invalidazione per insieme di tile, non per rettangolo che li contiene tutti.

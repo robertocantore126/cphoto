@@ -18,6 +18,7 @@
 
 static volatile int64_t g_resident, g_peak, g_live, g_active, g_budget;
 static volatile int64_t g_evictions, g_reloads, g_written, g_read, g_waits, g_failed;
+static volatile int64_t g_packed, g_packs, g_unpacks;
 static volatile long g_paused;
 
 /* clock registry */
@@ -227,6 +228,11 @@ void tile_release(Tile *t) {
 		pc_free(t->data);
 		plat_add64(&g_resident, -(int64_t)t->len);
 	}
+	if (t->packed) {
+		pc_free(t->packed);
+		plat_add64(&g_resident, -(int64_t)t->packed_len);
+		plat_add64(&g_packed, -(int64_t)t->packed_len);
+	}
 	if (t->ext_alloc) extent_free(t->ext_off, t->ext_alloc);
 	if (t->failed) plat_add64(&g_failed, -1);
 	plat_add64(&g_live, -1);
@@ -234,9 +240,30 @@ void tile_release(Tile *t) {
 	reg_remove(t); /* last: returns the header to the free list */
 }
 
-/* Fill t->data from the scratch file (the caller holds t's lock exclusively). */
+/* Unpack t's in-memory copy (the caller holds t's lock exclusively). */
+static bool unpack(Tile *t) {
+	uint8_t *d = pc_alloc(t->len, MEM_TILE);
+	if (lz4_decompress(t->packed, t->packed_len, d, t->len) != t->len) {
+		pc_free(d);
+		set_error("a tile packed in memory did not decode to its size; editing and saving are blocked");
+		if (!t->failed) { t->failed = 1; plat_add64(&g_failed, 1); }
+		return false;
+	}
+	t->data = d;
+	pc_free(t->packed);
+	plat_add64(&g_resident, (int64_t)t->len - (int64_t)t->packed_len);
+	plat_max64(&g_peak, g_resident);
+	plat_add64(&g_packed, -(int64_t)t->packed_len);
+	t->packed = NULL;
+	t->packed_len = 0;
+	plat_add64(&g_unpacks, 1);
+	return true;
+}
+
+/* Fill t->data from memory or the scratch file (the caller holds t's lock exclusively). */
 static bool load(Tile *t) {
 	if (t->data) return true;
+	if (t->packed) return unpack(t);
 	char msg[160] = "a spilled tile has no scratch copy";
 	bool ok = false;
 	uint8_t *d = NULL;
@@ -307,40 +334,74 @@ void tile_unpin_mut(Tile *t) { plat_rw_exclusive_done(&t->lock); }
 
 void tile_mark_cold(Tile *t) { t->referenced = 0; }
 
-/* Move t to disk if nobody is using it. Returns the bytes freed. */
-static int64_t evict(Tile *t) {
-	if (!plat_rw_try_exclusive(&t->lock)) return 0;
-	if (!t->data || !g_active) { plat_rw_exclusive_done(&t->lock); return 0; }
-	if (!t->ext_alloc) {
-		uint8_t *buf = work_buf(lz4_bound(t->len));
-		size_t n = lz4_compress(t->data, t->len, buf);
-		uint32_t units = (uint32_t)((n + UNIT - 1) / UNIT);
-		char msg[160];
-		if (units > NCLASS) { plat_rw_exclusive_done(&t->lock); pause_spill("a tile is too large for the scratch file"); return 0; }
-		if ((int64_t)g_end > (int64_t)g_next_check) {
-			g_next_check = g_end + SPACE_CHECK_EVERY;
-			if (!volume_has_room()) { plat_rw_exclusive_done(&t->lock); pause_spill("the scratch volume has less than 1 GB free"); return 0; }
-		}
-		uint64_t off = extent_alloc((int)units);
-		if (!plat_file_write_at(g_file, off, buf, n, msg, sizeof msg)) {
-			extent_free(off, units * UNIT);
-			plat_rw_exclusive_done(&t->lock);
-			pause_spill(msg);
-			return 0;
-		}
-		t->ext_off = off;
-		t->ext_len = (uint32_t)n;
-		t->ext_alloc = units * UNIT;
-		t->ext_crc = crc32_ieee(buf, n);
-		plat_add64(&g_written, (int64_t)n);
+/* Write n packed bytes as t's disk copy. On failure msg says why (the caller pauses spilling). */
+static bool write_extent(Tile *t, const uint8_t *buf, size_t n, char *msg, size_t cap) {
+	uint32_t units = (uint32_t)((n + UNIT - 1) / UNIT);
+	if (units > NCLASS) { snprintf(msg, cap, "a tile is too large for the scratch file"); return false; }
+	if ((int64_t)g_end > (int64_t)g_next_check) {
+		g_next_check = g_end + SPACE_CHECK_EVERY;
+		if (!volume_has_room()) { snprintf(msg, cap, "the scratch volume has less than 1 GB free"); return false; }
 	}
+	uint64_t off = extent_alloc((int)units);
+	if (!plat_file_write_at(g_file, off, buf, n, msg, cap)) {
+		extent_free(off, units * UNIT);
+		return false;
+	}
+	t->ext_off = off;
+	t->ext_len = (uint32_t)n;
+	t->ext_alloc = units * UNIT;
+	t->ext_crc = crc32_ieee(buf, n);
+	plat_add64(&g_written, (int64_t)n);
+	return true;
+}
+
+static void drop_data(Tile *t) {
 	pc_free(t->data);
 	t->data = NULL;
 	plat_add64(&g_resident, -(int64_t)t->len);
 	plat_add64(&g_evictions, 1);
 	PC_COUNT(C_SPILL_EVICT, 1);
+}
+
+/* One step down for t if nobody is using it: raw -> packed in memory (or straight to disk when it
+ * does not shrink, or when a clean disk copy exists) -> disk. Returns the bytes freed. */
+static int64_t evict(Tile *t) {
+	if (!plat_rw_try_exclusive(&t->lock)) return 0;
+	char msg[160];
+	int64_t freed = 0;
+	if (!g_active || (!t->data && !t->packed)) goto done;
+	if (t->data && t->ext_alloc) { /* clean: the disk copy still matches */
+		drop_data(t);
+		freed = t->len;
+	} else if (t->data) {
+		uint8_t *buf = work_buf(lz4_bound(t->len));
+		size_t n = lz4_compress(t->data, t->len, buf);
+		if (n <= (size_t)t->len / 4 * 3) {
+			t->packed = pc_alloc(n, MEM_TILE);
+			memcpy(t->packed, buf, n);
+			t->packed_len = (uint32_t)n;
+			drop_data(t);
+			plat_add64(&g_resident, (int64_t)n);
+			plat_add64(&g_packed, (int64_t)n);
+			plat_add64(&g_packs, 1);
+			freed = (int64_t)t->len - (int64_t)n;
+		} else {
+			if (!write_extent(t, buf, n, msg, sizeof msg)) { plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
+			drop_data(t);
+			freed = t->len;
+		}
+	} else { /* packed: to disk as it is */
+		if (!write_extent(t, t->packed, t->packed_len, msg, sizeof msg)) { plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
+		pc_free(t->packed);
+		freed = t->packed_len;
+		plat_add64(&g_resident, -(int64_t)t->packed_len);
+		plat_add64(&g_packed, -(int64_t)t->packed_len);
+		t->packed = NULL;
+		t->packed_len = 0;
+	}
+done:
 	plat_rw_exclusive_done(&t->lock);
-	return t->len;
+	return freed;
 }
 
 /* One bounded clock pass: evicts unreferenced resident tiles until resident <= target. */
@@ -355,7 +416,7 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 			if (g_hand >= n) g_hand = 0;
 			Tile *t = g_reg[g_hand++];
 			scanned++;
-			if (!t->data) continue;
+			if (!t->data && !t->packed) continue;
 			if (t->referenced) { t->referenced = 0; continue; }
 			long r = t->refs;
 			if (r <= 0 || plat_cas(&t->refs, r + 1, r) != r) continue; /* dying, or raced */
@@ -432,6 +493,9 @@ void spill_stats(SpillStats *o) {
 	o->written_bytes = g_written;
 	o->read_bytes = g_read;
 	o->waits = g_waits;
+	o->packed_bytes = g_packed;
+	o->packs = g_packs;
+	o->unpacks = g_unpacks;
 	o->scratch_used = g_used;
 	o->failed = g_failed;
 	plat_rw_shared(&g_cfg_lock);

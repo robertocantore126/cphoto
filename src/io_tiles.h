@@ -1,0 +1,32 @@
+/* Tile records of the .pcc format 06 (docs/ENGINE-LARGE-DOCS.md E2): each stored tile is
+ *   int32 x, int32 y, uint8 kind, uint32 n, uint32 crc, n bytes
+ * kind 0 = raw tile bytes (n = tile bytes), 1 = uniform (n = bytes per pixel, one pixel repeated
+ * over the tile), 2 = LZ4 block (decodes to the tile bytes). crc is the CRC-32 of the n bytes:
+ * a damaged file is refused, never opened with wrong pixels. Tiles are encoded and decoded in
+ * batches on the worker pool; the file is read and written in order on the calling thread. */
+#ifndef PC_IO_TILES_H
+#define PC_IO_TILES_H
+
+#include "doc.h"
+#include <stdio.h>
+
+#define CODEC_BATCH 64
+
+typedef struct {
+	size_t len, slot;                 /* tile bytes; bytes per batch slot (LZ4 bound) */
+	int bpp;
+	uint8_t *buf;                     /* CODEC_BATCH slots, kept for the whole save or open */
+	Tile *tiles[CODEC_BATCH];
+	int32_t xy[CODEC_BATCH][2];
+	uint8_t kind[CODEC_BATCH];
+	uint32_t n[CODEC_BATCH], crc[CODEC_BATCH];
+	bool ok[CODEC_BATCH];
+	int64_t raw, uniform, packed;     /* tiles written or read per kind */
+} TileCodec;
+
+void codec_free(TileCodec *c);
+bool pcc_write_tiles(FILE *f, const Surface *s, TileCodec *c);
+/* Reads count records into s (fresh tiles; uniform ones shared through in). */
+bool pcc_read_tiles(FILE *f, Surface *s, int count, TileCodec *c, TileInterner *in);
+
+#endif

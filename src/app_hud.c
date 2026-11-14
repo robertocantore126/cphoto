@@ -37,7 +37,7 @@ static int sorted_zones(ZoneSite **out, int cap) {
 void app_draw_hud(App *a) {
 	Ui *u = &a->ui;
 	Fb *fb = &u->fb;
-	int w = S(u, 470), h = S(u, 600);
+	int w = S(u, 470), h = S(u, 615);
 	Rect p = rect_xywh(a->canvas_r.x1 - w - S(u, 10), a->canvas_r.y0 + S(u, 10), w, h);
 	fb_set_clip(fb, a->canvas_r);
 	fill_rrect(fb, p, u->t.radius * 2, rgba(20, 20, 20, 225));
@@ -103,6 +103,8 @@ void app_draw_hud(App *a) {
 	snprintf(t, sizeof t, "tiles %.0f / %.0f MB budget (peak %.0f)   scratch %.0f MB%s", mb(ss.resident), mb(ss.budget),
 		mb(ss.peak_resident), mb(ss.scratch_used), ss.active ? "" : ss.paused ? "   PAUSED" : "   off");
 	y = hud_line(a, p, y, t, ss.paused || ss.failed ? rgb(250, 120, 100) : hi);
+	snprintf(t, sizeof t, "packed in RAM %.0f MB (%lld packed, %lld unpacked)", mb(ss.packed_bytes), ss.packs, ss.unpacks);
+	y = hud_line(a, p, y, t, lo);
 	snprintf(t, sizeof t, "spill: %lld out, %lld back, %lld waits (frame %lld/%lld/%lld)%s", ss.evictions, ss.reloads, ss.waits,
 		trace_counter_last(C_SPILL_EVICT), trace_counter_last(C_SPILL_RELOAD), trace_counter_last(C_SPILL_WAIT), ss.failed ? "   READ FAILED" : "");
 	y = hud_line(a, p, y, t, lo);

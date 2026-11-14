@@ -108,15 +108,17 @@ int main(void) {
 	spill_reset_peak();
 	run(got);
 	spill_stats(&st);
-	printf("  peak resident %lld MB, %lld evictions, %lld reloads, %lld MB written, %lld MB read, %lld helps\n",
-		st.peak_resident >> 20, st.evictions, st.reloads, st.written_bytes >> 20, st.read_bytes >> 20, st.waits);
+	printf("  peak resident %lld MB, %lld evictions, %lld packed in memory (%lld unpacked), %lld disk reloads,\n"
+		"  %lld MB written, %lld MB read, %lld helps\n", st.peak_resident >> 20, st.evictions, st.packs, st.unpacks,
+		st.reloads, st.written_bytes >> 20, st.read_bytes >> 20, st.waits);
 	check(same(ref[0], got[0]), "the built composite is identical to the in-memory run");
 	check(same(ref[1], got[1]), "after a stroke on a spilled layer, identical");
 	check(same(ref[2], got[2]), "after undo, identical");
 	check(within_budget(st.peak_resident), "resident tiles stay within the budget's hard ceiling");
 	check(st.evictions > 0 && st.reloads > 0, "tiles went to disk and came back");
+	check(st.packs > 0 && st.unpacks > 0, "tiles were packed in memory and unpacked (E2)");
 	check(st.failed == 0 && st.last_error[0] == 0, "no read failed and spilling never paused");
-	check(st.resident == 0 && st.scratch_used == 0, "closing the document frees memory and scratch space");
+	check(st.resident == 0 && st.scratch_used == 0 && st.packed_bytes == 0, "closing the document frees memory and scratch space");
 
 	/* self-check: each check above must be able to fail */
 	check(!within_budget(ref_peak), "self-check: the budget check fails on the in-memory run");

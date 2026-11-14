@@ -36,6 +36,7 @@ Tile *surface_tile_get(const Surface *s, int tx, int ty);  /* NULL = default; pi
 static inline bool surface_has_tile(const Surface *s, int tx, int ty) { return surface_tile_get(s, tx, ty) != NULL; }
 Tile *surface_tile_mut(Surface *s, int tx, int ty);   /* unique, created from default; pin_mut to write */
 void surface_drop_tile(Surface *s, int tx, int ty);
+void surface_put_tile(Surface *s, int tx, int ty, Tile *t); /* takes the caller's reference */
 bool surface_tile_shared(const Surface *a, const Surface *b, int tx, int ty); /* same tile object */
 
 void surface_read_pixel(const Surface *s, int x, int y, float *px);
@@ -50,7 +51,27 @@ void surface_write_rgba_region(Surface *s, Rect r, const float *in);
 void surface_read_mask_region(const Surface *s, Rect r, float *out);
 void surface_write_mask_region(Surface *s, Rect r, const float *in);
 
+/* Fully covered tiles share one tile (photocraft-raster fill_rect): a solid fill costs one tile
+ * however large r is, and copy-on-write splits a tile off when it is edited. */
 void surface_fill_rect(Surface *s, Rect r, const float *px);
+
+/* Uniform tiles (docs/ENGINE-LARGE-DOCS.md E2, photocraft TileInterner): every tile holding one
+ * pixel value throughout is replaced by the interner's tile for that value, so a white background,
+ * an opaque mask or a solid fill costs one tile across every surface sharing the interner. */
+#define INTERN_MAX 64
+typedef struct {
+	int n;
+	struct { uint32_t len; uint8_t px[MAX_CHANNELS * 4]; Tile *t; } e[INTERN_MAX];
+} TileInterner;
+void interner_free(TileInterner *in);   /* drops the interner's references, not the tiles in use */
+/* Returns the tiles that now share an interned tile. */
+int surface_share_uniform(Surface *s, TileInterner *in);
+/* The same for the tiles that meet r only (after an edit confined to r). */
+int surface_share_uniform_in(Surface *s, Rect r, TileInterner *in);
+/* One encoded pixel repeated over a whole tile of bpp bytes per pixel. */
+bool tile_bytes_uniform(const uint8_t *d, int bpp);
+/* The interned tile for one encoded pixel (created full of it on first use); a new reference. */
+Tile *interner_tile(TileInterner *in, const Surface *s, const uint8_t *px);
 /* Every pixel of r has alpha 1 as the region readers convert it (no alpha channel: true). */
 bool surface_region_opaque(const Surface *s, Rect r);
 Rect surface_tile_bounds(const Surface *s);    /* union of stored tiles */

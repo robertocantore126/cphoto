@@ -225,6 +225,9 @@ static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode m
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
 	FillCtx f = { { rgba[0], rgba[1], rgba[2], rgba[3] }, mode, opacity, preserve_alpha || layer_alpha_locked(l) };
 	map_pixels(d, l, r, fill_px, &f);
+	TileInterner in = { 0 }; /* a solid fill costs one tile per value (E2) */
+	surface_share_uniform_in(&l->pixels, r, &in);
+	interner_free(&in);
 	return r;
 }
 

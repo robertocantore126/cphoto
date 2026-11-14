@@ -6,7 +6,11 @@
  * reading (shared, many readers), tile_pin_mut for writing (exclusive). A pinned tile is never
  * evicted; a spilled tile is read back by whoever pins it first.
  *
- * - Accounting. spill_stats counts the bytes of every live resident tile, spilling on or off.
+ * - Two tiers (docs/ENGINE-LARGE-DOCS.md E2). A cold tile is first packed in memory (LZ4, kept
+ *   only if it shrinks to 3/4 or less); a packed tile still cold on the hand's next pass goes to
+ *   disk as it is, without compressing again. Pinning unpacks it, with no I/O.
+ * - Accounting. spill_stats counts the bytes of every live resident tile (raw and packed),
+ *   spilling on or off.
  * - Eviction is the clock ("second chance") algorithm over a registry of every live tile: a tile
  *   touched since the hand last passed keeps its place once. A background thread evicts down to
  *   90% of the budget once it is exceeded; a thread that pushes memory past 125% helps.
@@ -30,7 +34,9 @@ typedef struct Tile {
 	volatile long refs;
 	volatile long referenced;  /* clock bit: touched since the hand passed */
 	PlatRw lock;               /* shared = pinned for reading; exclusive = writing, loading, evicting */
-	uint8_t *volatile data;    /* NULL while spilled */
+	uint8_t *volatile data;    /* NULL while packed or spilled */
+	uint8_t *packed;           /* LZ4 copy kept in memory while data is NULL (E2); NULL otherwise */
+	uint32_t packed_len;
 	uint32_t len;
 	int32_t reg;               /* index in the clock registry */
 	uint64_t ext_off;          /* disk copy matching data; ext_alloc == 0: none */
@@ -53,6 +59,7 @@ typedef struct {
 	int64_t budget;                  /* configured budget; 0 = off */
 	bool active, paused;
 	int64_t evictions, reloads, written_bytes, read_bytes, waits;
+	int64_t packed_bytes, packs, unpacks; /* the in-memory tier: bytes held, tiles packed, unpacked */
 	int64_t scratch_used;            /* bytes of the scratch file in use */
 	int64_t failed;                  /* tiles whose disk copy could not be read */
 	char last_error[256];
