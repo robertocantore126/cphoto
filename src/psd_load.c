@@ -341,6 +341,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 		FxStack stack;
 		memset(&stack, 0, sizeof stack);
 		bool has_fx = pl->fx_len && psd_fx_parse(pl, &fx, &st);
+		if (!pl->fx_len && pl->lrfx_len) has_fx = psd_fx_parse_legacy(pl->lrfx, pl->lrfx_len, &fx, &st);
 		if (has_fx) {
 			char ferr[128] = "";
 			if (!psd_fx_build(&l, &fx, d, &stack, &st, ferr, sizeof ferr)) {
@@ -354,6 +355,8 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 		if (has_fx) {
 			rep->fx_layers += stack.next + stack.nover;
 			merge_fx(rep, &st);
+		} else if (pl->effects && !pl->adj[0]) { /* adjustment layers are not in rep->effects */
+			rep->fx_none++; /* a block whose effects are all switched off: Photoshop draws nothing either */
 		}
 	}
 	xfree(b.buf);
@@ -366,6 +369,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	for (int k = 0; k < 6 && rep->why[k][0]; k++) note(rep, rep->why[k], rep->why_count[k]);
 	note(rep, "layers with effects", rep->effects);
 	note(rep, "layer effects drawn as their own layers", rep->fx_applied);
+	note(rep, "layers whose layer effects are all switched off", rep->fx_none);
 	for (int k = 0; k < 3 && rep->fx_why[k][0]; k++) note(rep, rep->fx_why[k], rep->fx_why_n[k]);
 	note(rep, "smart objects, text or fill layers (shown as stored pixels)", rep->smart + rep->text + rep->fill_layers);
 	PC_ZONE_END();

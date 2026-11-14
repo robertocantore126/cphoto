@@ -206,12 +206,14 @@ motivo nel report.
 - PSB di riferimento: 73 regolazioni, 57 calcolate; restano fuori 14 Mappe sfumatura non
   Classiche (Percettiva/Smooth) e 2 con più di due stop.
 - Composito di `finallynewopera.psb` (3992×4990, `probes/probe_psd.c`), misurato il 2026-11-14:
-  con gli effetti 89 effetti su 98 livelli disegnati come 119 livelli, scarto medio 54,9, massimo
-  255, esatti 4,49%, 78,0% oltre 15 livelli; senza (import degli effetti spento) medio 57,8, esatti
-  4,22%, 78,8% oltre 15. Gli effetti avvicinano di 2,9 livelli di media, poco perché il composito
-  è dominato da ciò che ancora manca: 16 regolazioni tolte, 1 gruppo appiattito, 16 mappe
-  sfumatura, 37 livelli con oggetti avanzati/testo, e i 9 livelli con soli effetti `lrFX`.
-  Composito: 1,4 s (1,2 s senza effetti); apertura 21,5 s e 5,0 GB privati.
+  98 livelli portano un blocco di effetti; 89 effetti (su 77 di quei livelli) si disegnano come 119
+  livelli, nessuno resta fuori con un motivo, e i 21 livelli che restano hanno tutti gli effetti
+  spenti nel file (Photoshop non ne disegna nessuno). Scarto medio 54,9, massimo 255, esatti
+  4,49%, 78,0% oltre 15 livelli; senza import degli effetti (misurato con l'import spento) medio
+  57,8, esatti 4,22%, 78,8% oltre 15. Gli effetti avvicinano di 2,9 livelli di media, poco perché
+  il composito è dominato da ciò che ancora manca: 16 regolazioni tolte, 1 gruppo appiattito, 16
+  mappe sfumatura, 37 livelli con oggetti avanzati/testo. Composito: 1,5 s (1,2 s senza effetti);
+  apertura 21,5 s e 5,0 GB privati.
 **Effetti di livello (2026-11-14, branch `feat/psd-layer-effects`).** Il blocco `lfx2`/`lmfx` di
 ogni livello (max 1 MiB) si legge con `src/psd_desc.c` (`psd_fx_parse.c` lo mappa sugli effetti:
 ombre, ombre interne, bagliori esterni/interni, satinazione, sovrapposizione colore e sfumatura,
@@ -225,7 +227,13 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
 - Ciò che il file dichiara ma non si può disegnare (motivo nel `PsdReport`): pattern di
   sovrapposizione/smusso, effetti con disturbo, smusso Chisel, fusione Dissolvi, contorno
   sfumato.
-  `lrFX` (i sei effetti «vecchi», pre-CS) resta solo segnalato.
+- Il blocco `lrFX` (i sei effetti di Photoshop 5, formato binario fisso) si legge con
+  `psd_fx_parse_legacy`: ombre, bagliori esterni/interni e riempimento colore; lo smusso legacy
+  resta segnalato. Si usa solo per i livelli che non hanno `lfx2` (Photoshop scrive entrambi), e
+  nel PSB di riferimento nessun livello ne ha bisogno: i 98 che portano effetti hanno tutti il
+  descrittore moderno.
+- Il cammino del descrittore (`src/psd_desc.c`) ora salta anche i riferimenti `obj ` (prima si
+  fermava lí e perdeva le chiavi successive), che gli stili portano per texture e pattern.
 - Gate `tests/test_psd_fx.c`: nove fixture fatte da Photoshop (`tools/ps-adjust/make-fx.ps1` +
   `fx.jsx`, in `E:\ps-fx\out` o `%CPHOTO_FX_FIXTURES%`), una foto più un rettangolo con un solo
   stile; l'oracolo è la copia appiattita `<nome>-flat.psd` (l'immagine composta dentro il PSD a
@@ -239,9 +247,8 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
   illuminati dal lato sbagliato (scarto 109 e 160); la formula della luce, che è quella di
   `bevel.rs` (`lagl` 120 = luce da sinistra in alto, `(cos, -sin)`), era già giusta, e il secondo
   errore era il passaggio interno dello smusso che non veniva calcolato per gli stili Emboss.
-- Prossimo in E4: il blocco `lrFX` (i sei effetti di Photoshop 5, 9 livelli del PSB di
-  riferimento); Mappa sfumatura a N stop con i metodi di interpolazione (`gradient_bake.rs`);
-  gruppi veri con E3.6; ZIP (inflate).
+- Prossimo in E4: Mappa sfumatura a N stop con i metodi di interpolazione (`gradient_bake.rs`);
+  le regolazioni rimaste (16 nel PSB); gruppi veri con E3.6; ZIP (inflate).
 - (Prima:) le regolazioni restanti (dai descrittori, porting da `psd_import.rs` e
   `crates/compose/src/adjust*`), poi gli effetti di livello; gruppi veri con E3.6; ZIP (inflate).
 

@@ -1,6 +1,7 @@
 /* Photoshop action descriptors, read only as far as adjustment records need (see psd.h):
- * top-level numbers, booleans and nested objects by key. Every value type in the file format is
- * skipped by its length; a reference ('obj ') or an unknown type stops the walk (not found). */
+ * top-level numbers, booleans, enums, lists, nested objects and references (psd_fx.c needs the
+ * last two) by key. Every value type in the file format is skipped by its length; an unknown type
+ * stops the walk (not found). */
 #define PC_MEM_TAG MEM_IO
 #include "psd.h"
 
@@ -52,6 +53,31 @@ static void skip_descriptor(Cur *c) {
 	}
 }
 
+/* A reference ('obj '): a count, then items whose payload depends on their type — 'prop' (a class
+ * and a key), 'Clss' (a class), 'Enmr' (class, type, value), 'Idnt' (a key), 'Indx' and 'rele' (a
+ * long), 'name' (a unicode name and a class), 'RlOf' (a long and a key). Effect descriptors carry
+ * them (a bevel's texture, a stroke's pattern) and a walk that stops on them loses every key
+ * after it. */
+static bool skip_reference(Cur *c) {
+	char tmp[64];
+	uint32_t n = u32(c);
+	for (uint32_t i = 0; c->ok && i < n; i++) {
+		char it[4];
+		if (!need(c, 4)) return false;
+		memcpy(it, c->p + c->at, 4);
+		c->at += 4;
+		if (!memcmp(it, "prop", 4)) { id(c, tmp, sizeof tmp); id(c, tmp, sizeof tmp); }
+		else if (!memcmp(it, "Clss", 4)) id(c, tmp, sizeof tmp);
+		else if (!memcmp(it, "Enmr", 4)) { id(c, tmp, sizeof tmp); id(c, tmp, sizeof tmp); id(c, tmp, sizeof tmp); }
+		else if (!memcmp(it, "Idnt", 4)) id(c, tmp, sizeof tmp);
+		else if (!memcmp(it, "Indx", 4) || !memcmp(it, "rele", 4)) skip(c, 4);
+		else if (!memcmp(it, "name", 4)) { unicode(c); id(c, tmp, sizeof tmp); }
+		else if (!memcmp(it, "RlOf", 4)) { skip(c, 4); id(c, tmp, sizeof tmp); }
+		else return false;
+	}
+	return c->ok;
+}
+
 static bool skip_value(Cur *c, const char t[4]) {
 	char tmp[64];
 	if (!memcmp(t, "Objc", 4) || !memcmp(t, "GlbO", 4)) { skip_descriptor(c); return c->ok; }
@@ -75,7 +101,8 @@ static bool skip_value(Cur *c, const char t[4]) {
 	if (!memcmp(t, "enum", 4)) { id(c, tmp, sizeof tmp); id(c, tmp, sizeof tmp); return c->ok; }
 	if (!memcmp(t, "type", 4) || !memcmp(t, "GlbC", 4)) { unicode(c); id(c, tmp, sizeof tmp); return c->ok; }
 	if (!memcmp(t, "tdta", 4) || !memcmp(t, "alis", 4) || !memcmp(t, "Pth ", 4)) { uint32_t n = u32(c); skip(c, n); return c->ok; }
-	return false; /* 'obj ' references and anything unknown */
+	if (!memcmp(t, "obj ", 4)) return skip_reference(c);
+	return false; /* anything else: the walk cannot go on */
 }
 
 /* Walks the items of the descriptor at d (its unicode name first) until key; leaves the cursor on

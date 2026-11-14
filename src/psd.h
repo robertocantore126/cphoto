@@ -45,6 +45,8 @@ typedef struct {
 	bool effects, smart, text, fill_layer;
 	uint8_t *fx;              /* the lfx2/lmfx block (psd_fx.c): version + effects descriptor */
 	uint32_t fx_len;
+	uint8_t *lrfx;            /* its legacy lrFX block (Photoshop 5), when it has one instead */
+	uint32_t lrfx_len;
 } PsdLayer;
 
 typedef struct {
@@ -63,8 +65,9 @@ typedef struct {
 	int unsupported_adjust;   /* adjustment layers left out */
 	char why[6][64];          /* distinct reasons they were left out, with counts */
 	int why_count[6];
-	int effects, smart, text, fill_layers; /* shown as their stored pixels */
+	int effects, smart, text, fill_layers; /* layers carrying effects, smart objects, text, fills */
 	int fx_applied, fx_skipped, fx_layers; /* layer effects turned into layers, and what was left out */
+	int fx_none;              /* layers whose effects block holds nothing live (all switched off) */
 	char fx_why[3][48];
 	int fx_why_n[3];
 	char notes[512];

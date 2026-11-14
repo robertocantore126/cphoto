@@ -75,7 +75,14 @@ static void read_block(Rd *r, PsdLayer *l, bool psb, uint64_t end) {
 			l->fx_len = (uint32_t)len;
 		}
 	}
-	else if (key_is(key, "lrFX")) l->effects = true; /* legacy (Photoshop 5) effects: reported, not read */
+	else if (key_is(key, "lrFX")) { /* the legacy (Photoshop 5) layout, binary rather than a descriptor */
+		l->effects = true;
+		if (len <= (1u << 20) && !l->lrfx) {
+			l->lrfx = xmalloc((size_t)len);
+			rbytes(r, l->lrfx, (size_t)len);
+			l->lrfx_len = (uint32_t)len;
+		}
+	}
 	else if (key_is(key, "SoLd") || key_is(key, "PlLd") || key_is(key, "SoLE")) l->smart = true;
 	else if (key_is(key, "TySh") || key_is(key, "tySh")) l->text = true;
 	else if (key_is(key, "SoCo") || key_is(key, "GdFl") || key_is(key, "PtFl")) l->fill_layer = true;
@@ -188,7 +195,10 @@ PsdFile *psd_open(const wchar_t *path, char *err, size_t cap) {
 void psd_close(PsdFile *p) {
 	if (!p) return;
 	if (p->f) fclose(p->f);
-	for (int i = 0; i < p->nlayers; i++) xfree(p->layers[i].fx);
+	for (int i = 0; i < p->nlayers; i++) {
+		xfree(p->layers[i].fx);
+		xfree(p->layers[i].lrfx);
+	}
 	xfree(p->layers);
 	xfree(p);
 }

@@ -1,6 +1,6 @@
 /* Photoshop layer effects (layer styles) read from a layer's `lfx2` / `lmfx` block (the descriptor
  * keys are the ones documented by psd-tools and ag-psd; the formulas are PhotoCraft's,
- * crates/io/src/effects_map.rs and crates/compose/src/effects).
+ * crates/io/src/effects_map.rs and crates/compose/src/effects) or from its legacy `lrFX` block.
  *
  * cphoto has no layer-style editor yet, so an effect is not a property of the document model: at
  * import each effect becomes a pixel layer of its own, placed under or over the layer it belongs
@@ -75,6 +75,9 @@ typedef struct {
 
 /* Reads one layer's effects; false when the layer has none cphoto can show (fx is then empty). */
 bool psd_fx_parse(const PsdLayer *pl, Fx *fx, FxStats *st);
+/* The same for a layer whose only effects are a legacy `lrFX` block (Photoshop 5), which stores
+ * the same six effects as fixed binary records instead of a descriptor. */
+bool psd_fx_parse_legacy(const uint8_t *d, uint32_t len, Fx *fx, FxStats *st);
 /* Counts one effect (or one failure) that this build cannot reproduce, with its reason. */
 int fx_skipped_add(FxStats *st, const char *why);
 

@@ -14,8 +14,10 @@
 #include "engine.h"
 #include "io.h"
 #include "psd.h"
+#include "psd_fx.h"
 #include "plat.h"
 #include "trace/trace.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -118,6 +120,79 @@ static void fixture(const wchar_t *dir, const wchar_t *file, int maxd, double mi
 	xfree(ref);
 }
 
+/* The legacy `lrFX` block has no fixture of its own (Photoshop writes `lfx2` now, and the one file
+ * that still has them is a 3 GB PSB no gate can carry), so its offsets are pinned here instead:
+ * three records written by hand plus a block that ends mid-record. */
+static void put16(uint8_t *p, unsigned v) { p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; }
+static void put32(uint8_t *p, uint32_t v) {
+	p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+static void put_fixed(uint8_t *p, float v) { put32(p, (uint32_t)(int32_t)lroundf(v * 65536.0f)); }
+static void put_colour(uint8_t *p, float r, float g, float b) {
+	put16(p, 1); /* RGB colour space */
+	put16(p + 2, (unsigned)lroundf(r * 255.0f) << 8);
+	put16(p + 4, (unsigned)lroundf(g * 255.0f) << 8);
+	put16(p + 6, (unsigned)lroundf(b * 255.0f) << 8);
+}
+static uint8_t *rec(uint8_t *p, const char *key, uint32_t size) {
+	memcpy(p, "8BIM", 4);
+	memcpy(p + 4, key, 4);
+	put32(p + 8, size);
+	return p + 12;
+}
+
+static void legacy_effects(void) {
+	uint8_t b[256];
+	memset(b, 0, sizeof b);
+	put16(b + 2, 3);
+	uint8_t *p = b + 4, *q = rec(p, "dsdw", 41);
+	put32(q, 0);
+	put_fixed(q + 4, 12.5f);
+	put_fixed(q + 12, 120.0f);
+	put_fixed(q + 16, 18.0f);
+	put_colour(q + 20, 0.5f, 0.25f, 0.0f);
+	memcpy(q + 30, "8BIM", 4);
+	memcpy(q + 34, "mul ", 4);
+	q[38] = 1;
+	q[40] = 191;
+	p += 12 + 41;
+	q = rec(p, "oglw", 32);
+	put32(q, 0);
+	put_fixed(q + 4, 18.0f);
+	put_colour(q + 12, 1.0f, 0.0f, 0.5f);
+	memcpy(q + 22, "8BIM", 4);
+	memcpy(q + 26, "scrn", 4);
+	q[30] = 1;
+	q[31] = 204;
+	p += 12 + 32;
+	q = rec(p, "sofi", 24);
+	put32(q, 0);
+	memcpy(q + 4, "8BIM", 4);
+	memcpy(q + 8, "norm", 4);
+	put_colour(q + 12, 0.9f, 0.1f, 0.2f);
+	q[22] = 255;
+	q[23] = 1;
+	p += 12 + 24;
+	Fx fx;
+	FxStats st;
+	bool ok = psd_fx_parse_legacy(b, (uint32_t)(p - b), &fx, &st);
+	check(ok && fx.n == 3 && st.skipped == 0, "a legacy lrFX block reads its three effects");
+	if (fx.n == 3) {
+		bool sh = fx.e[0].kind == FX_DROP_SHADOW && fx.e[0].blend == BLEND_MULTIPLY && fabsf(fx.e[0].size - 12.5f) < 0.01f
+			&& fabsf(fx.e[0].angle - 120.0f) < 0.01f && fabsf(fx.e[0].distance - 18.0f) < 0.01f
+			&& fabsf(fx.e[0].opacity - 191.0f / 255.0f) < 0.01f && fabsf(fx.e[0].rgb[0] - 0.5f) < 0.01f;
+		check(sh, "its drop shadow keeps blur, angle, distance, colour, mode and opacity");
+		bool gl = fx.e[1].kind == FX_OUTER_GLOW && fx.e[1].blend == BLEND_SCREEN && fabsf(fx.e[1].size - 18.0f) < 0.01f;
+		check(gl, "its outer glow keeps its blur and screen mix");
+		bool fi = fx.e[2].kind == FX_COLOR_OVERLAY && fabsf(fx.e[2].rgb[2] - 0.2f) < 0.02f;
+		check(fi, "its solid fill keeps its colour");
+	}
+	memset(&fx, 0, sizeof fx);
+	check(!psd_fx_parse_legacy(b, 20, &fx, &st) && fx.n == 0, "a block that ends mid-record reads nothing");
+	memset(&fx, 0, sizeof fx);
+	check(!psd_fx_parse_legacy(NULL, 0, &fx, &st) && fx.n == 0, "a missing block is no effects, not a crash");
+}
+
 int main(void) {
 	par_init();
 	io_init();
@@ -138,6 +213,7 @@ int main(void) {
 		{ L"bevel.psd", 10, 96.7 },
 		{ L"emboss.psd", 19, 94.8 },
 	};
+	legacy_effects();
 	for (size_t i = 0; i < sizeof FX / sizeof *FX; i++) fixture(dir, FX[i].file, FX[i].maxd, FX[i].exact);
 	if (g_fail) { printf("test_psd_fx: %d failure(s)\n", g_fail); return 1; }
 	printf("test_psd_fx: OK\n");

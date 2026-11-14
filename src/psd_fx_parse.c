@@ -308,6 +308,98 @@ bool psd_fx_parse(const PsdLayer *pl, Fx *fx, FxStats *st) {
 	return fx->n > 0;
 }
 
+/* ---- the legacy lrFX block (Photoshop 5) ---- */
+
+/* Its offsets, from PhotoCraft's effects_map.rs parse_lrfx: a version and a count, then each effect
+ * as an "8BIM" signature, a four-character key and the size of the record that follows. Shadows
+ * carry a version, blur / intensity / angle / distance as 16.16 fixed point, a colour (two-byte
+ * space plus four two-byte components), the blend keys, then enabled, use-global-light and opacity;
+ * glows drop the angle and distance, a solid fill only has the blend, the colour and opacity. */
+static uint16_t be16(const uint8_t *b) { return (uint16_t)(((uint16_t)b[0] << 8) | b[1]); }
+static uint32_t be32(const uint8_t *b) {
+	return ((uint32_t)b[0] << 24) | ((uint32_t)b[1] << 16) | ((uint32_t)b[2] << 8) | (uint32_t)b[3];
+}
+static float be_fixed(const uint8_t *b) { return (float)((int32_t)be32(b)) / 65536.0f; }
+
+static void legacy_color(const uint8_t *p, float rgb[3]) {
+	for (int i = 0; i < 3; i++) rgb[i] = (float)(be16(p + 2 + i * 2) >> 8) / 255.0f;
+}
+
+/* The two keys of the blend pair: the second is the mode. */
+static int legacy_blend(const uint8_t *p) {
+	char k[5];
+	memcpy(k, p + 4, 4);
+	k[4] = 0;
+	return blend_from(k);
+}
+
+/* One legacy record; false when it is not an effect cphoto draws (counted in st when it should). */
+static bool legacy_one(const uint8_t *d, uint32_t len, const char *key, Fx *fx, FxStats *st) {
+	if (!memcmp(key, "bevl", 4)) {
+		if (st) fx_skipped_add(st, "a legacy lrFX bevel");
+		return false;
+	}
+	bool shadow = !memcmp(key, "dsdw", 4) || !memcmp(key, "isdw", 4);
+	bool glow = !memcmp(key, "oglw", 4) || !memcmp(key, "iglw", 4);
+	bool fill = !memcmp(key, "sofi", 4);
+	if (!shadow && !glow && !fill) return false;
+	uint32_t need = shadow ? 41 : glow ? 32 : 24;
+	if (len < need) return false;
+	if (fx->n >= FX_MAX_EFFECTS) {
+		if (st) fx_skipped_add(st, "more than 8 effects on one layer");
+		return false;
+	}
+	FxEffect e;
+	memset(&e, 0, sizeof e);
+	if (shadow) {
+		e.kind = key[0] == 'd' ? FX_DROP_SHADOW : FX_INNER_SHADOW;
+		e.size = be_fixed(d + 4);
+		e.angle = be_fixed(d + 12);
+		e.distance = be_fixed(d + 16);
+		legacy_color(d + 20, e.rgb);
+		e.blend = legacy_blend(d + 30);
+		if (!d[38]) return false; /* enabled */
+		e.opacity = (float)d[40] / 255.0f;
+	} else if (glow) {
+		e.kind = key[0] == 'o' ? FX_OUTER_GLOW : FX_INNER_GLOW;
+		e.size = be_fixed(d + 4);
+		legacy_color(d + 12, e.rgb);
+		e.blend = legacy_blend(d + 22);
+		if (!d[30]) return false;
+		e.opacity = (float)d[31] / 255.0f;
+		e.range = 0.5f; /* the legacy dialog has no Range: Photoshop's 50 % */
+	} else {
+		e.kind = FX_COLOR_OVERLAY;
+		e.blend = legacy_blend(d + 4);
+		legacy_color(d + 12, e.rgb);
+		e.opacity = (float)d[22] / 255.0f;
+		if (!d[23]) return false;
+	}
+	fx->e[fx->n++] = e;
+	return true;
+}
+
+bool psd_fx_parse_legacy(const uint8_t *d, uint32_t len, Fx *fx, FxStats *st) {
+	memset(fx, 0, sizeof *fx);
+	if (st) memset(st, 0, sizeof *st);
+	fx->on = true;
+	if (!d || len < 4) return false;
+	int count = (int)be16(d + 2);
+	uint32_t at = 4;
+	for (int i = 0; i < count; i++) {
+		if (at + 12 > len || memcmp(d + at, "8BIM", 4) != 0) break;
+		char key[5];
+		memcpy(key, d + at + 4, 4);
+		key[4] = 0;
+		uint32_t size = be32(d + at + 8), b = at + 12;
+		if (size > len - b) break; /* a record that runs past the block: stop, keep what read */
+		legacy_one(d + b, size, key, fx, st);
+		at = b + size;
+	}
+	if (st) st->applied = fx->n;
+	return fx->n > 0;
+}
+
 /* The one place a skip is counted, shared with psd_fx_paint.c. */
 int fx_skipped_add(FxStats *st, const char *why) {
 	st->skipped++;
