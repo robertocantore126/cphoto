@@ -1,5 +1,5 @@
 #define PC_MEM_TAG MEM_UI
-/* PhotoCraft C: Win32 entry point. Owns the window, turns mouse/pen/keyboard messages into
+/* cphoto: Win32 entry point. Owns the window, turns mouse/pen/keyboard messages into
  * app calls, and provides the platform services (file dialogs, messages) the engine asks for. */
 #include "app.h"
 #include "io.h"
@@ -34,7 +34,7 @@ static bool pick_open(void *app, wchar_t *out, int cap) {
 	OPENFILENAMEW ofn = { sizeof ofn };
 	out[0] = 0;
 	ofn.hwndOwner = a->hwnd;
-	ofn.lpstrFilter = L"All supported\0*.pcc;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0PhotoCraft C (*.pcc)\0*.pcc\0Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All files\0*.*\0";
+	ofn.lpstrFilter = L"All supported\0*.pcc;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0cphoto (*.pcc)\0*.pcc\0Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All files\0*.*\0";
 	ofn.lpstrFile = out;
 	ofn.nMaxFile = cap;
 	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
@@ -46,7 +46,7 @@ static bool pick_save(void *app, wchar_t *out, int cap, const char *name, bool f
 	OPENFILENAMEW ofn = { sizeof ofn };
 	MultiByteToWideChar(CP_UTF8, 0, name, -1, out, cap);
 	ofn.hwndOwner = a->hwnd;
-	ofn.lpstrFilter = flat ? L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg\0" : L"PhotoCraft C (*.pcc)\0*.pcc\0";
+	ofn.lpstrFilter = flat ? L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg\0" : L"cphoto (*.pcc)\0*.pcc\0";
 	ofn.lpstrDefExt = flat ? L"png" : L"pcc";
 	ofn.lpstrFile = out;
 	ofn.nMaxFile = cap;
@@ -364,10 +364,10 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	wc.hInstance = inst;
 	wc.hCursor = LoadCursorW(NULL, IDC_ARROW);
 	wc.hIcon = LoadIconW(NULL, IDI_APPLICATION);
-	wc.lpszClassName = L"PhotoCraftC";
+	wc.lpszClassName = L"cphoto";
 	RegisterClassExW(&wc);
 
-	g_hwnd = CreateWindowExW(WS_EX_ACCEPTFILES, L"PhotoCraftC", L"PhotoCraft C", WS_OVERLAPPEDWINDOW,
+	g_hwnd = CreateWindowExW(WS_EX_ACCEPTFILES, L"cphoto", L"cphoto", WS_OVERLAPPEDWINDOW,
 		CW_USEDEFAULT, CW_USEDEFAULT, 1600, 1000, NULL, NULL, inst, NULL);
 	BOOL dark = TRUE;
 	DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);

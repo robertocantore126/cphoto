@@ -1,5 +1,5 @@
 @echo off
-rem Builds photocraft-c.exe with the Visual Studio Build Tools (C17, all cores).
+rem Builds cphoto.exe with the Visual Studio Build Tools (C17, all cores).
 rem   build.bat           rule check (tools\check.c) + optimised build
 rem   build.bat debug     rule check + no optimisation, debug info
 rem   build.bat check     rule check only
@@ -14,16 +14,19 @@ if "%1"=="check" exit /b 0
 if "%1"=="test" goto test
 set OPT=/O2 /DNDEBUG
 if "%1"=="debug" set OPT=/Od /Zi
-cl /nologo /std:c17 /MP %OPT% /W3 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Foobj\ src\*.c src\trace\*.c /Fe:photocraft-c.exe ^
+cl /nologo /std:c17 /MP %OPT% /W3 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Foobj\ src\*.c src\trace\*.c /Fe:cphoto.exe ^
 	user32.lib gdi32.lib comdlg32.lib shell32.lib gdiplus.lib ole32.lib shcore.lib dwmapi.lib ^
 	/link /SUBSYSTEM:WINDOWS || exit /b 1
 exit /b 0
 
 :test
 rem Gates (docs\RULES.md 6): each tests\test_*.c is built with the engine's platform layer and run.
+rem Tests link the headless engine (L0-L5) and its platform layer, never the UI (L6).
 if not exist obj\tests mkdir obj\tests
+set ENGINE=src\color.c src\raster.c src\doc.c src\paint.c src\ops.c src\compose.c src\io.c src\engine.c src\engine_clip.c
+set PLAT=src\plat_win32.c src\plat_image_win32.c src\plat_clipboard_win32.c src\trace\trace.c src\trace\alloc.c
 for %%f in (tests\test_*.c) do (
-	cl /nologo /std:c17 /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /Isrc /Foobj\tests\ %%f src\plat_win32.c src\trace\trace.c src\trace\alloc.c /Fe:obj\tests\%%~nf.exe user32.lib >nul || exit /b 1
+	cl /nologo /std:c17 /MP /O2 /W3 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Isrc /Foobj\tests\ %%f %ENGINE% %PLAT% /Fe:obj\tests\%%~nf.exe user32.lib gdi32.lib gdiplus.lib ole32.lib shell32.lib >nul || exit /b 1
 	obj\tests\%%~nf.exe || exit /b 1
 )
 exit /b 0

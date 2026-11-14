@@ -56,7 +56,7 @@ void plat_process_memory(PlatMemory *m) {
 }
 
 void plat_fatal(const char *msg) {
-	MessageBoxA(NULL, msg, "PhotoCraft C", MB_ICONERROR);
+	MessageBoxA(NULL, msg, "cphoto", MB_ICONERROR);
 	ExitProcess(1);
 }
 

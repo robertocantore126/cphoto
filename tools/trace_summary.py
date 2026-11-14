@@ -1,4 +1,4 @@
-"""Summarise a PhotoCraft C trace (traces/*.json): per zone, calls, total, mean and p95 per call,
+"""Summarise a cphoto trace (traces/*.json): per zone, calls, total, mean and p95 per call,
 and per frame. Usage: python -I tools/trace_summary.py [trace.json] [--top N]"""
 import collections
 import glob

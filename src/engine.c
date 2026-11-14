@@ -122,7 +122,7 @@ static Rect doc_diff(const Document *a, const Document *b) {
 	for (int i = 0; same_shape && i < a->nlayers; i++) {
 		const Layer *x = &a->layers[i], *y = &b->layers[i];
 		if (x->id != y->id || x->visible != y->visible || x->blend != y->blend || x->opacity != y->opacity ||
-			x->fill_opacity != y->fill_opacity || x->clipped != y->clipped)
+			x->fill_opacity != y->fill_opacity || x->clipped != y->clipped || x->ox != y->ox || x->oy != y->oy)
 			same_shape = false;
 	}
 	if (!same_shape) {
@@ -236,12 +236,12 @@ static bool can_edit_pixels(Session *s, const char *tool) {
 	if (!l) return false;
 	if (!l->visible) {
 		snprintf(msg, sizeof msg, "Could not use the %s because the target layer is hidden.", tool);
-		if (s->sv.message) s->sv.message(s->sv.app, "PhotoCraft", msg);
+		if (s->sv.message) s->sv.message(s->sv.app, "cphoto", msg);
 		return false;
 	}
 	if (layer_pixels_locked(l)) {
 		snprintf(msg, sizeof msg, "Could not use the %s because the layer is locked.", tool);
-		if (s->sv.message) s->sv.message(s->sv.app, "PhotoCraft", msg);
+		if (s->sv.message) s->sv.message(s->sv.app, "cphoto", msg);
 		return false;
 	}
 	return true;
@@ -315,7 +315,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 				}
 		}
 		if (l->locks.position || l->locks.all) {
-			if (s->sv.message) s->sv.message(s->sv.app, "PhotoCraft", "Could not complete the move because the layer is locked.");
+			if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not complete the move because the layer is locked.");
 			return;
 		}
 		surface_clone(&s->move_pre, &l->pixels);
@@ -323,6 +323,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		if (s->move_has_sel) surface_clone(&s->move_sel_pre, &d->selection);
 		s->move_dx = s->move_dy = 0;
 		s->move_last = rect_make(0, 0, 0, 0);
+		s->move_src = surface_tile_bounds(&l->pixels);
 		s->dragging = true;
 		s->drag_tool = TOOL_MOVE;
 		return;
@@ -393,7 +394,14 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 		if (dx == s->move_dx && dy == s->move_dy) break;
 		s->move_dx = dx;
 		s->move_dy = dy;
-		Rect r = op_move(&l->pixels, &s->move_pre, s->move_has_sel ? &s->move_sel_pre : NULL, dx, dy, doc_bounds(d));
+		Rect r;
+		if (s->move_has_sel) {
+			r = op_move(&l->pixels, &s->move_pre, &s->move_sel_pre, dx, dy, doc_bounds(d));
+		} else { /* whole layer: shown shifted, no pixel touched until release (move_commit) */
+			l->ox = dx;
+			l->oy = dy;
+			r = rect_make(s->move_src.x0 + dx, s->move_src.y0 + dy, s->move_src.x1 + dx, s->move_src.y1 + dy);
+		}
 		session_invalidate(s, rect_union(r, s->move_last));
 		s->move_last = r;
 		if (s->move_has_sel) {
@@ -442,6 +450,13 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		break;
 	}
 	case TOOL_MOVE:
+		if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
+			Surface moved;
+			surface_translated(&moved, &l->pixels, l->ox, l->oy);
+			surface_free(&l->pixels);
+			l->pixels = moved;
+			l->ox = l->oy = 0;
+		}
 		surface_free(&s->move_pre);
 		if (s->move_has_sel) surface_free(&s->move_sel_pre);
 		if (s->move_dx || s->move_dy) history_push(s, "Move");
@@ -530,7 +545,9 @@ void tool_cancel(Session *s) {
 		stroke_end(&s->stroke);
 		break;
 	case TOOL_MOVE:
-		session_invalidate(s, s->move_last);
+		/* the original place too: move_last only holds the last step's area */
+		session_invalidate(s, rect_union(s->move_last, s->move_has_sel ? s->move_last : s->move_src));
+		l->ox = l->oy = 0;
 		surface_free(&l->pixels);
 		l->pixels = s->move_pre;
 		if (s->move_has_sel) { surface_free(&d->selection); d->selection = s->move_sel_pre; }
@@ -906,6 +923,7 @@ bool cmd_enabled(Session *s, const char *id) {
 bool cmd_run(Session *s, const char *id) {
 	const Command *c = cmd_find(id);
 	if (!c || (c->enabled && !c->enabled(s))) return false;
+	if (s->dragging && s->drag_tool == TOOL_MOVE) return false; /* the moving layer is shown shifted until release */
 	static ZoneSite sites[64];
 	int idx = (int)(c - COMMANDS);
 	ZoneSite *site = idx < 64 ? &sites[idx] : NULL;

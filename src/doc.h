@@ -29,6 +29,8 @@ typedef struct Layer {
 	bool is_background;
 	LayerKind kind;
 	Surface pixels;
+	int ox, oy;         /* Move Tool drag in progress: pixels are shown shifted by (ox, oy) and
+	                     * translated for real on release. 0 at every other time. */
 } Layer;
 
 typedef struct Document {

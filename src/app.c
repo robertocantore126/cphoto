@@ -85,7 +85,7 @@ static const Menu MENUS[] = {
 	{ "View", { { "Zoom In", "view.zoomIn" }, { "Zoom Out", "view.zoomOut" }, { "Fit on Screen", "view.fit", true }, { "100%", "view.actual" } } },
 	{ "Window", { { "Color", "window.color" }, { "History", "window.history" }, { "Layers", "window.layers" },
 		{ "Pro (Dark)", "window.theme.pro", true }, { "Pro (Medium Gray)", "window.theme.proMedium" } } },
-	{ "Help", { { "About PhotoCraft C", "help.about" } } },
+	{ "Help", { { "About cphoto", "help.about" } } },
 };
 #define NMENUS (int)(sizeof MENUS / sizeof MENUS[0])
 
@@ -775,7 +775,7 @@ static void draw_start(App *a, Rect r) {
 	Ui *u = &a->ui;
 	fill_rect(&u->fb, r, u->t.canvas);
 	int cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
-	draw_text(&u->fb, rect_make(r.x0, cy - S(u, 90), r.x1, cy - S(u, 56)), "PhotoCraft C", FONT_HEADING, u->t.text, ALIGN_CENTER);
+	draw_text(&u->fb, rect_make(r.x0, cy - S(u, 90), r.x1, cy - S(u, 56)), "cphoto", FONT_HEADING, u->t.text, ALIGN_CENTER);
 	draw_text(&u->fb, rect_make(r.x0, cy - S(u, 58), r.x1, cy - S(u, 36)), "A port of PhotoCraft's engine and workspace to C", FONT_BODY, u->t.text_faint, ALIGN_CENTER);
 	int bw = S(u, 140), bh = S(u, 32);
 	if (ui_text_button(u, uid("start.new", 0), rect_xywh(cx - bw - S(u, 6), cy - S(u, 10), bw, bh), "New file", true, true)) app_command(a, "file.new");
@@ -1002,7 +1002,7 @@ static bool ask_save(App *a) {
 	if (!a->s.doc || !a->s.modified) return true;
 	wchar_t msg[400];
 	swprintf(msg, 400, L"Save changes to the document \"%hs\" before closing?", a->s.doc->name);
-	int r = MessageBoxW(a->hwnd, msg, L"PhotoCraft", MB_YESNOCANCEL | MB_ICONWARNING);
+	int r = MessageBoxW(a->hwnd, msg, L"cphoto", MB_YESNOCANCEL | MB_ICONWARNING);
 	if (r == IDCANCEL) return false;
 	if (r == IDYES) {
 		cmd_run(&a->s, "file.save");
@@ -1026,9 +1026,9 @@ void app_command(App *a, const char *id) {
 	else if (!strcmp(id, "window.history")) g_show_history = !g_show_history;
 	else if (!strcmp(id, "window.layers")) g_show_layers = !g_show_layers;
 	else if (!strcmp(id, "help.about"))
-		MessageBoxW(a->hwnd, L"PhotoCraft C\n\nA port of PhotoCraft's engine (tiled copy-on-write surfaces, W3C blend modes, "
+		MessageBoxW(a->hwnd, L"cphoto\n\nA port of PhotoCraft's engine (tiled copy-on-write surfaces, W3C blend modes, "
 			L"the round-tip brush engine) and its Pro workspace to C.\n\nPhotoCraft is MIT/Apache-2.0; icons from Lucide (ISC); Inter (OFL).",
-			L"About PhotoCraft C", MB_OK | MB_ICONINFORMATION);
+			L"About cphoto", MB_OK | MB_ICONINFORMATION);
 	else if (!strcmp(id, "file.exit")) PostMessageW(a->hwnd, WM_CLOSE, 0, 0);
 	else if (!strcmp(id, "file.new")) { if (ask_save(a)) { a->dialog = 1; a->ui.focus = 0; } }
 	else if (!strcmp(id, "file.open") || !strcmp(id, "file.close")) {

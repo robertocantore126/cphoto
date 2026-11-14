@@ -65,6 +65,7 @@ typedef struct Session {
 	Surface move_pre, move_sel_pre;
 	bool move_has_sel;
 	int move_dx, move_dy;
+	Rect move_src;          /* tile bounds of the moving layer at press (no-selection move) */
 	Rect move_last;         /* region the last move step repainted */
 	SelOp drag_op;          /* selection op chosen by the modifiers at press */
 	bool has_last_paint;    /* Shift-click draws a line from here */

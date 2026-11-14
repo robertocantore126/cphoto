@@ -1,11 +1,11 @@
-# PhotoCraft C
+# cphoto
 
 A first port of [PhotoCraft](https://github.com/storytold/photocraft) to plain C17 (Win32 + GDI, no
 dependencies beyond Windows). It keeps PhotoCraft's engine choices and its Pro workspace look, with the
 essential tools first.
 
 Build: `build.bat` (Visual Studio Build Tools in `C:\BuildTools`). A full optimised rebuild takes about
-2 seconds. Run: `photocraft-c.exe [--trace] [--verify-canvas] [file]` (assets/ must sit next to the exe).
+2 seconds. Run: `cphoto.exe [--trace] [--verify-canvas] [file]` (assets/ must sit next to the exe).
 `--verify-canvas` redraws the whole canvas after every partial redraw and counts differing pixels
 (HUD and trace: "canvas mismatch"). `build.bat test` runs the gates in `tests/`.
 

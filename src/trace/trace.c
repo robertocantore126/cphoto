@@ -222,7 +222,7 @@ bool trace_capture_stop(const wchar_t *path, char *summary, size_t cap) {
 	long nrings = g_nrings < MAX_THREADS ? g_nrings : MAX_THREADS;
 	uint64_t zones = 0, dropped = 0;
 	fprintf(f, "{\"displayTimeUnit\":\"ms\",\"traceEvents\":[\n");
-	fprintf(f, "{\"ph\":\"M\",\"name\":\"process_name\",\"pid\":1,\"tid\":0,\"args\":{\"name\":\"PhotoCraft C\"}}");
+	fprintf(f, "{\"ph\":\"M\",\"name\":\"process_name\",\"pid\":1,\"tid\":0,\"args\":{\"name\":\"cphoto\"}}");
 	for (long i = 0; i < nrings; i++) {
 		ThreadRing *r = g_rings[i];
 		if (!r) continue;

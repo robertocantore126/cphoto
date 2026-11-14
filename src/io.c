@@ -63,7 +63,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	if (!rd(f, magic, 8) || memcmp(magic, PCC_MAGIC, 8) != 0 || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
-		snprintf(err, errcap, "Not a PhotoCraft C document.");
+		snprintf(err, errcap, "Not a cphoto document.");
 		return NULL;
 	}
 	char name[260];

@@ -1,4 +1,4 @@
-# Regole del repository PhotoCraft C
+# Regole del repository cphoto
 
 Queste regole valgono per chiunque scriva codice qui, persone o agenti. Le regole marcate
 **[check]** sono verificate da `tools/check.c` a ogni build: una violazione nuova fa fallire la
@@ -57,8 +57,8 @@ pc_free(p);
   per frame, hit rate delle cache. Valori dell'ultimo frame e media mobile.
 - **Cattura (Ctrl+Alt+P):** scrive `traces/<data>.json` in formato Chrome Trace Event, da aprire
   in [ui.perfetto.dev](https://ui.perfetto.dev). Contiene zone, contatori e memoria nel tempo.
-- **Avvio con il tracer acceso:** `photocraft-c.exe --trace [file]` apre con l'HUD visibile.
-- **Bench da riga di comando (da fare):** `photocraft-c.exe --bench <script>` riprodurrà una
+- **Avvio con il tracer acceso:** `cphoto.exe --trace [file]` apre con l'HUD visibile.
+- **Bench da riga di comando (da fare):** `cphoto.exe --bench <script>` riprodurrà una
   sequenza di comandi e tratti (i comandi hanno id stabili) senza interazione, scrivendo un
   riepilogo JSON.
 
@@ -68,6 +68,9 @@ Un sottosistema nuovo non è finito finché non ha le sue zone e i suoi contator
 non è finita finché non conta hit, miss ed evizioni.
 
 ## 3. Regole di misura (lezioni già pagate)
+
+Il catalogo completo delle classi di errore, con il controllo che applica ciascuna, è in
+[`LEZIONI.md`](LEZIONI.md).
 
 1. **Conta, non solo il tempo.** Una media bassa può nascondere un numero enorme di chiamate.
    Riporta sempre conteggio e tempo, e dividi i totali in parti.

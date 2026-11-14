@@ -39,6 +39,7 @@ void compose_region(const Document *d, Rect r, float *out) {
 
 	for (int li = 0; li < d->nlayers; li++) {
 		const Layer *l = &d->layers[li];
+		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy); /* r in the layer's pixels */
 		if (!l->clipped) {
 			base_visible = l->visible;
 			base_loaded = false;
@@ -47,17 +48,17 @@ void compose_region(const Document *d, Rect r, float *out) {
 		float opacity = l->opacity * l->fill_opacity;
 		if (opacity <= 0.0f) {
 			if (!l->clipped) { /* still the base of its clipping group */
-				surface_read_rgba_region(&l->pixels, r, src);
+				surface_read_rgba_region(&l->pixels, lr, src);
 				for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
 				base_loaded = true;
 			}
 			continue;
 		}
-		if (!layer_touches(l, r)) {
+		if (!layer_touches(l, lr)) {
 			if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); base_loaded = true; }
 			continue;
 		}
-		surface_read_rgba_region(&l->pixels, r, src);
+		surface_read_rgba_region(&l->pixels, lr, src);
 		if (!l->clipped) {
 			for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
 			base_loaded = true;
@@ -105,12 +106,14 @@ void cache_init(CompCache *c, int w, int h) {
 	c->tw = (w + TILE_SIZE - 1) / TILE_SIZE;
 	c->th = (h + TILE_SIZE - 1) / TILE_SIZE;
 	c->dirty = pc_alloc((size_t)c->tw * c->th, MEM_CACHE);
+	c->list = pc_alloc(sizeof(int) * (size_t)c->tw * c->th, MEM_CACHE);
 	cache_invalidate_all(c);
 }
 
 void cache_free(CompCache *c) {
 	for (int k = 0; k < c->levels; k++) xfree(c->lvl[k]);
 	xfree(c->dirty);
+	xfree(c->list);
 	memset(c, 0, sizeof *c);
 }
 
@@ -181,7 +184,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 	for (int i = 0; i < c->tw * c->th; i++) if (c->dirty[i]) count++;
 	if (!count) return rect_make(0, 0, 0, 0);
 	PC_ZONE_BEGIN("compose.update", CAT_CPU);
-	int *list = xmalloc(sizeof(int) * count);
+	int *list = c->list; /* kept from cache_init: an update allocates nothing */
 	Rect changed = { 0, 0, 0, 0 };
 	count = 0;
 	for (int i = 0; i < c->tw * c->th; i++) {
@@ -192,7 +195,6 @@ Rect cache_update(CompCache *c, const Document *d) {
 	}
 	ComposeJob job = { c, d, list };
 	par_for(count, compose_tile, &job);
-	xfree(list);
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
 	/* refresh mips over the changed region, level by level */
 	PC_ZONE_BEGIN_ID(mip, "compose.mip", CAT_CPU);

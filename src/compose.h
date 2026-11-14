@@ -21,6 +21,7 @@ typedef struct {
 	int lw[MIP_MAX], lh[MIP_MAX];
 	int tw, th;
 	uint8_t *dirty;    /* per tile of level 0 */
+	int *list;         /* cache_update's work list, one slot per tile */
 	Rect mip_dirty;    /* level-0 region whose mips are stale */
 	int generation;    /* bumps on every update that changed pixels */
 } CompCache;
