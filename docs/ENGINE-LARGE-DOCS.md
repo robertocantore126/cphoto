@@ -234,13 +234,30 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
   descrittore moderno.
 - Il cammino del descrittore (`src/psd_desc.c`) ora salta anche i riferimenti `obj ` (prima si
   fermava lí e perdeva le chiavi successive), che gli stili portano per texture e pattern.
-- Gate `tests/test_psd_fx.c`: nove fixture fatte da Photoshop (`tools/ps-adjust/make-fx.ps1` +
+- Gate `tests/test_psd_fx.c`: undici fixture fatte da Photoshop (`tools/ps-adjust/make-fx.ps1` +
   `fx.jsx`, in `E:\ps-fx\out` o `%CPHOTO_FX_FIXTURES%`), una foto più un rettangolo con un solo
   stile; l'oracolo è la copia appiattita `<nome>-flat.psd` (l'immagine composta dentro il PSD a
-  livelli non sempre si ricompone dopo `setd`). Scarti misurati, fissati come cricchetto: 0 per
-  Sovrapposizione colore; 1 Satina; 2 Ombra; 3 Ombra interna; 7 Bagliore esterno e interno (96,0 e
-  95,4% esatti); 42 Contorno (99,7%, solo gli angoli: l'unione dello stroke di Photoshop è più
-  tonda della distanza euclidea); 10 Smusso e 19 Rilievo (96,8 e 94,9%).
+  livelli non sempre si ricompone dopo `setd`). Oltre ai nove stili di base ci sono le varianti
+  ruotate di 20 gradi (`-rot`) e gli smussi cesellati (`bvlT` `PrBL` e `Slmt`), che sono quelli che
+  leggono la distanza dal bordo. Scarti misurati, fissati come cricchetto: 0 per Sovrapposizione
+  colore; 1 Ombra (99,0% esatti), Satina (99,1%) e Contorno (99,8%, **era 42**: l'angolo dello
+  stroke prima seguiva la distanza euclidea); 3 Ombra interna (97,9%); 8 Bagliore esterno (96,1%);
+  7 Bagliore interno (95,4%); 10 Smusso (96,8%) e 19 Rilievo (94,9%); 55 / 28 / 160 per gli smussi
+  cesellati (97,3% duro, 97,3% morbido, 95,3% ruotato).
+- `src/psd_fx_dist.c` è il porting di `effects/distance.rs`: la distanza chamfer 5x5 (i suoi insiemi
+  di livello sono ottagoni come quelli di Photoshop: l'angolo di uno stroke misura 3,236 = √5 + 1,
+  non 3,162), il coverage locale, i pixel di bordo netti — con l'edge messo dal loro coverage e la
+  normale raddrizzata dalla retta dei punti di bordo vicini — e i campi dello smusso cesellato
+  misurati su quell'edge. Con il chamfer l'angolo dello stroke passa da 42 a 1 livello e l'ombra da
+  2 a 1; lo spread di ombre e bagliori usa lo stesso metro (`dilate`).
+- Nello smusso mancava la **Contour** sull'altezza (era letta solo come gloss per l'illuminazione):
+  ora il profilo passa nella sua LUT prima della sfocatura di `soften`, come `bevel.rs`, e gli
+  stili Emboss e i cesellati esterni ombreggiano anche il pixel oltre la portata della sfocatura
+  che Photoshop continua a inclinare.
+- Aperto: sui rettangoli ruotati due pixel d'angolo escono 53 contro 213 (max 160) e la fixture non
+  dice perché; e nessuna fixture esercita il raffinamento dei bordi netti, perché il riempimento di
+  una selezione in Photoshop scrive un alpha binario (0 o 255) anche con l'antialiasing chiesto: per
+  provarlo serve una forma con bordi sfumati (testo o forma vettoriale).
 - Le fixture scrivono gli stili con `useGlobalLight` falso: con la luce globale attiva Photoshop
   salva in `lagl` l'angolo del documento e non quello con cui ha disegnato, quindi il file mente
   sull'ombra e sulla luce dello smusso. Con la luce globale accesa lo smusso e il rilievo venivano

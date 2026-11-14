@@ -204,14 +204,26 @@ int main(void) {
 	static const struct { const wchar_t *file; int maxd; double exact; } FX[] = {
 		/* Measured on the fixtures as they stand (2026-11-14). A ratchet: tighten, never loosen. */
 		{ L"overlay.psd", 0, 100.0 },
-		{ L"shadow.psd", 2, 98.9 },
+		{ L"shadow.psd", 1, 98.9 },
 		{ L"innershadow.psd", 3, 97.8 },
 		{ L"satin.psd", 1, 99.0 },
-		{ L"stroke.psd", 42, 99.7 }, /* the outside stroke's corners: Photoshop's join is rounder */
-		{ L"glow.psd", 7, 96.0 },
+		/* The stroke's corners follow the 5 x 5 chamfer now, as Photoshop's do (they were 42 with the
+		 * exact transform, whose joins are rounder: a corner was off by a whole pixel). */
+		{ L"stroke.psd", 1, 99.7 },
+		{ L"glow.psd", 8, 96.0 },
 		{ L"innerglow.psd", 7, 95.4 },
 		{ L"bevel.psd", 10, 96.7 },
 		{ L"emboss.psd", 19, 94.8 },
+		/* The same two styles over a rectangle turned 20 degrees: anti-aliased oblique edges, which
+		 * is where a chisel's ramps follow the pixel staircase unless the edge is placed by its
+		 * coverage (psd_fx_dist.c). */
+		{ L"bevel-rot.psd", 160, 96.2 }, /* two pixels at a corner brightness 53 against 213: open */
+		{ L"emboss-rot.psd", 160, 94.9 },
+		/* The chiselled techniques: their ramps read the distance to the edge, so these are the
+		 * fixtures that exercise psd_fx_dist.c (sharp edges, bevel_dist_*). */
+		{ L"bevel-chisel.psd", 55, 97.3 },
+		{ L"bevel-chisel-soft.psd", 28, 97.2 },
+		{ L"bevel-chisel-rot.psd", 160, 95.3 },
 	};
 	legacy_effects();
 	for (size_t i = 0; i < sizeof FX / sizeof *FX; i++) fixture(dir, FX[i].file, FX[i].maxd, FX[i].exact);

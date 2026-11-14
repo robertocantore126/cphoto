@@ -7,7 +7,7 @@ New-Item -ItemType Directory -Force $out | Out-Null
 $ps = New-Object -ComObject Photoshop.Application
 $ps.DisplayDialogs = 3
 $lib = '$.evalFile(new File("C:/Users/39389/Documents/XuanZhi9/cphoto/tools/ps-adjust/fx.jsx"));'
-$kinds = 'shadow','innershadow','glow','innerglow','overlay','stroke','satin','bevel','emboss'
+$kinds = 'shadow','innershadow','glow','innerglow','overlay','stroke','satin','bevel','emboss','bevel-rot','emboss-rot','bevel-chisel','bevel-chisel-soft','bevel-chisel-rot'
 if ($Only) { $kinds = @($Only) }
 foreach ($k in $kinds) {
     try {

@@ -103,12 +103,13 @@ FX.satin = function (l) {
 	contour(d, 'MpgS');
 	l.putObject(c('ChFX'), c('ChFX'), d);
 };
-function bevel(l, style) {
+function bevel(l, style, tech) {
 	var d = new ActionDescriptor();
 	d.putBoolean(s('present'), true);
 	d.putBoolean(s('showInDialog'), true);
 	d.putBoolean(c('enab'), true);
-	d.putEnumerated(c('bvlT'), c('bvlT'), c('SfBL'));
+	// bvlT: SfBL = Smooth, PrBL = Chisel Hard, Slmt = Chisel Soft.
+	d.putEnumerated(c('bvlT'), c('bvlT'), c(tech || 'SfBL'));
 	d.putEnumerated(c('bvlS'), c('BESl'), c(style));
 	ang(d, 'lagl', 120); ang(d, 'Lald', 30);
 	pct(d, 'srgR', 150); px(d, 'blur', 10); px(d, 'Sftn', 2);
@@ -127,6 +128,9 @@ function bevel(l, style) {
 }
 FX.bevel = function (l) { bevel(l, 'InrB'); };
 FX.emboss = function (l) { bevel(l, 'Embs'); };
+// The chiselled techniques are the ones whose ramps read the distance to the edge.
+FX['bevel-chisel'] = function (l) { bevel(l, 'InrB', 'PrBL'); };
+FX['bevel-chisel-soft'] = function (l) { bevel(l, 'InrB', 'Slmt'); };
 
 function setStyle(lfx) {
 	var r = new ActionReference();
@@ -145,15 +149,22 @@ function run(name, src, outdir) {
 	doc.resizeImage(UnitValue(640, 'px'), null, 72, ResampleMethod.BICUBIC);
 	var lay = doc.artLayers.add();
 	doc.activeLayer = lay;
-	doc.selection.select([[100, 100], [420, 100], [420, 330], [100, 330]]);
+	// -aa fills the selection with anti-aliasing on: the edge pixels are partly covered, which is
+	// what the chiselled bevels' edge refinement reads (psd_fx_dist.c). Without it Photoshop fills
+	// a hard edge and the layer's alpha is 0 or 255 only.
+	var aa = name.indexOf('-aa') >= 0;
+	doc.selection.select([[100, 100], [420, 100], [420, 330], [100, 330]], SelectionType.REPLACE, 0, aa);
 	var f = new SolidColor();
 	f.rgb.hexValue = '3A7BD5';
 	doc.selection.fill(f);
 	doc.selection.deselect();
+	// A rotated rectangle has anti-aliased oblique edges, which is where a chiselled bevel's ramps
+	// follow the pixel staircase unless the edge is placed by its coverage (<kind>-rot).
+	if (name.indexOf('-rot') >= 0) doc.activeLayer.rotate(20);
 	var lfx = new ActionDescriptor();
 	pct(lfx, 'Scl ', 100);
 	lfx.putBoolean(s('masterFXSwitch'), true);
-	FX[name](lfx);
+	FX[name.replace('-rot', '').replace('-aa', '')](lfx);
 	setStyle(lfx);
 	var file = new File(outdir + '/' + name + '.psd');
 	var o = new PhotoshopSaveOptions();

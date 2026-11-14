@@ -5,6 +5,7 @@
  * same interpolations. Everything here is single-threaded and allocates once per call. */
 #define PC_MEM_TAG MEM_IO
 #include "psd_fx_map.h"
+#include "psd_fx_dist.h"
 
 #define FX_EPS (0.5f / 255.0f)
 #define FX_FAR 1.0e12f
@@ -176,9 +177,11 @@ FxMap fxmap_dist(const FxMap *s, bool to_inside) {
 	return d;
 }
 
+/* The spread of shadows and softer glows grows the shape by the chamfer, whose octagonal level
+ * sets are the ones Photoshop's spread follows (blur.rs dilate). */
 void fxmap_dilate(FxMap *m, float r) {
 	if (!m->v || !(r > 0.0f)) return;
-	FxMap d = fxmap_dist(m, true);
+	FxMap d = fxmap_chamfer(m, false);
 	for (size_t i = 0; i < (size_t)m->w * (size_t)m->h; i++) {
 		float dv = d.v[i], o = m->v[i];
 		m->v[i] = dv < 0.0f ? fmin2(1.0f, o + r) : fmax2(o, fclamp(r + 0.5f - dv, 0.0f, 1.0f));

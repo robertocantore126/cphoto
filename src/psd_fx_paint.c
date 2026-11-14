@@ -6,6 +6,7 @@
  * inner shadow, the inside parts of strokes and the inner bevel. */
 #define PC_MEM_TAG MEM_IO
 #include "psd_fx.h"
+#include "psd_fx_dist.h"
 #include "psd_fx_map.h"
 #include <stdio.h>
 
@@ -129,8 +130,11 @@ static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside) {
 	stroke_widths(e, &in_w, &out_w);
 	width = inside ? in_w : out_w;
 	if (width <= 0.0f) return m;
-	/* to_inside=false seeds the pixels outside the shape: the distance grows inwards. */
-	FxMap d = fxmap_dist(&c->shape, !inside);
+	/* The inside part measures with the 5 x 5 chamfer, as Photoshop does; the outside part too while
+	 * it is narrower than 20 px, and with the exact transform beyond, where the chamfer's octagon
+	 * would bend a wide stroke's edge into facets (distance.rs stroke_outside_exact). */
+	FxMap d = inside ? fxmap_chamfer(&c->shape, true)
+		: (width >= 20.0f ? fxmap_dist(&c->shape, true) : fxmap_chamfer(&c->shape, false));
 	for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
 		bool within = c->shape.v[i] > FX_EPS;
 		if (within != inside) continue;
@@ -175,30 +179,47 @@ static float chisel_h(int paint, float size, float din, float dout, bool soft) {
 	return din > 0.0f ? fclamp((din + 1.5f) / ramp, 0.0f, (size + 2.0f) / ramp) : 0.0f;
 }
 
+/* The height profile through the bevel's Contour element, before any soften. */
+static void bevel_contour(FxMap *h, const FxEffect *e) {
+	float lut[256];
+	if (fx_contour_lut(&e->contour, lut)) lut_apply(h, 1, lut);
+}
+
 static FxMap bevel_height(const Ctx *c, const FxEffect *e, const BevelGeom *g) {
+	float size = fmaxf(e->size, 1.0f);
 	if (e->tech == FX_TECH_SMOOTH) {
 		FxMap m = fxmap_new(c->w, c->h, 0.0f);
 		fxmap_copy(&m, &c->shape);
 		fxmap_tent(&m, g->width);
+		bevel_contour(&m, e);
 		return m;
 	}
 	FxMap m = fxmap_new(c->w, c->h, 0.0f);
-	FxMap din = fxmap_dist(&c->shape, false), dout = fxmap_dist(&c->shape, true);
+	/* The fields are refined where the edge is anti-aliased, so a chisel's ramps stay planar across
+	 * an oblique edge instead of following the pixel staircase (distance.rs bevel_dist_*). */
+	FxSharp sh = fxsharp_find(&c->shape);
+	FxMap din = fxmap_bevel_dist(&c->shape, &sh, true, size), dout = fxmap_bevel_dist(&c->shape, &sh, false, size);
 	bool soft = e->tech == FX_TECH_CHISEL_SOFT;
-	for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] = chisel_h(g->paint, fmaxf(e->size, 1.0f), din.v[i], dout.v[i], soft);
+	for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] = chisel_h(g->paint, size, din.v[i], dout.v[i], soft);
 	if (soft && g->paint == 2) fxmap_tent(&m, fmaxf(e->size * 0.25f, 1.0f));
+	bevel_contour(&m, e);
+	fxsharp_free(&sh);
 	fxmap_free(&din);
 	fxmap_free(&dout);
 	return m;
 }
 
-static bool on_bevel(const FxMap *h, int x, int y) {
-	return fxmap_at(h, x, y) > 1e-5f || fxmap_at(h, x + 1, y) > 1e-5f || fxmap_at(h, x - 1, y) > 1e-5f
+/* A pixel is on the bevel where its height is raised; emboss styles and the outer chisel styles
+ * also shade the last pixel past the blur's reach, which still slopes (bevel.rs bevel_maps). */
+static bool on_bevel(const FxMap *h, int x, int y, bool reach_past) {
+	if (fxmap_at(h, x, y) > 1e-5f) return true;
+	if (!reach_past) return false;
+	return fxmap_at(h, x + 1, y) > 1e-5f || fxmap_at(h, x - 1, y) > 1e-5f
 		|| fxmap_at(h, x, y + 1) > 1e-5f || fxmap_at(h, x, y - 1) > 1e-5f;
 }
 
 /* One shading pass: 0 paints the shape (times its alpha), 1 the band just outside it. */
-static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float depth, int region, FxMap *hi, FxMap *sh) {
+static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float depth, int region, bool reach_past, FxMap *hi, FxMap *sh) {
 	float light[3], se, gloss[256];
 	int has_gloss = fx_contour_lut(&e->gloss, gloss);
 	float a = e->angle * 3.14159265f / 180.0f, al = e->altitude * 3.14159265f / 180.0f;
@@ -215,7 +236,7 @@ static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float d
 			float gy = (fxmap_at(h, x, y + 1) - fxmap_at(h, x, y - 1)) * 0.5f * depth;
 			float len = sqrtf(gx * gx + gy * gy + 1.0f);
 			float shade = (-gx * light[0] - gy * light[1] + light[2]) / len;
-			float cover = region == 0 ? c->shape.v[i] : (c->shape.v[i] < 1.0f - FX_EPS && on_bevel(h, x, y) ? 1.0f : 0.0f);
+			float cover = region == 0 ? c->shape.v[i] : (c->shape.v[i] < 1.0f - FX_EPS && on_bevel(h, x, y, reach_past) ? 1.0f : 0.0f);
 			float k = has_gloss ? fx_lut(gloss, shade) - fx_lut(gloss, se) : shade - se;
 			if (k > 0.0f) hi->v[i] = fclamp(k / fmaxf(1.0f - se, 1e-3f), 0.0f, 1.0f) * cover;
 			else sh->v[i] = fclamp(-k / fmaxf(se, 1e-3f), 0.0f, 1.0f) * cover;
@@ -227,15 +248,16 @@ static void bevel_maps(const Ctx *c, const FxEffect *e, FxMap *hi, FxMap *sh) {
 	float depth;
 	bevel_geom(e, &g, &depth);
 	FxMap h = bevel_height(c, e, &g);
+	bool reach_past = g.paint == 2 || (g.paint == 1 && e->tech != FX_TECH_SMOOTH);
 	if (e->soften >= 1.0f) fxmap_tent(&h, e->soften);
 	if (g.paint != 2) {
-		bevel_shade(c, e, &h, depth, g.paint, hi, sh);
+		bevel_shade(c, e, &h, depth, g.paint, reach_past, hi, sh);
 	} else {
 		/* Emboss styles paint both halves: the inside one over the shape (its alpha), the outside
 		 * one in the band past the edge (a pillow faces the other way). */
 		FxMap ho = fxmap_new(c->w, c->h, 0.0f), so = fxmap_new(c->w, c->h, 0.0f);
-		bevel_shade(c, e, &h, depth, 0, hi, sh);
-		bevel_shade(c, e, &h, g.pillow ? -depth : depth, 1, &ho, &so);
+		bevel_shade(c, e, &h, depth, 0, reach_past, hi, sh);
+		bevel_shade(c, e, &h, g.pillow ? -depth : depth, 1, reach_past, &ho, &so);
 		for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
 			float s = fclamp(c->shape.v[i], 0.0f, 1.0f);
 			float a = hi->v[i], b = sh->v[i];
