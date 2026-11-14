@@ -8,6 +8,9 @@
 
 /* Straight RGBA f32 of the visible layer stack over transparency, rect_w*rect_h*4 floats. */
 void compose_region(const Document *d, Rect r, float *out);
+/* A per-worker buffer of at least nfloats floats for compose_region's output, reused across calls:
+ * valid until the same thread asks for it again. */
+float *compose_scratch(size_t nfloats);
 
 #define MIP_MAX 16
 
@@ -28,5 +31,7 @@ void cache_invalidate(CompCache *c, Rect r);
 void cache_invalidate_all(CompCache *c);
 /* Recompose the dirty tiles (in parallel) and refresh their mips. Returns true if anything changed. */
 bool cache_update(CompCache *c, const Document *d);
+/* Counts the tiles of doc rect r that are clean (hit) or still dirty (miss), before an update. */
+void cache_count_visible(const CompCache *c, Rect r);
 
 #endif

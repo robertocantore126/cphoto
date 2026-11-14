@@ -5,7 +5,12 @@ dependencies beyond Windows). It keeps PhotoCraft's engine choices and its Pro w
 essential tools first.
 
 Build: `build.bat` (Visual Studio Build Tools in `C:\BuildTools`). A full optimised rebuild takes about
-2 seconds. Run: `photocraft-c.exe [file]` (assets/ must sit next to the exe).
+2 seconds. Run: `photocraft-c.exe [--trace] [file]` (assets/ must sit next to the exe).
+
+Measuring: F12 shows the tracer HUD (zones per frame, tile and cache counters, memory per category
+and peak, allocations per frame). Ctrl+Alt+P starts and stops a capture written to
+`traces/<date>.json`; open it in [ui.perfetto.dev](https://ui.perfetto.dev). The rules for the
+repository and for measuring are in [docs/RULES.md](docs/RULES.md).
 
 ## What is ported, and from where
 

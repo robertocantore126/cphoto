@@ -3,19 +3,3 @@ file-lines src/app.c
 file-lines src/engine.c
 func-lines src/main.c wndproc
 layer-include src/ops.c compose.h
-platform-include src/base.c windows.h
-platform-include src/doc.c windows.h
-platform-include src/engine.c windows.h
-platform-include src/io.c windows.h
-platform-include src/raster.c windows.h
-raw-alloc src/app.c
-raw-alloc src/base.c
-raw-alloc src/compose.c
-raw-alloc src/doc.c
-raw-alloc src/engine.c
-raw-alloc src/io.c
-raw-alloc src/ops.c
-raw-alloc src/paint.c
-raw-alloc src/raster.c
-raw-alloc src/svg.c
-raw-alloc src/ui.c

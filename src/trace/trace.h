@@ -1,0 +1,109 @@
+/* The built-in tracer (docs/RULES.md 2): zones, counters and gauges, aggregated per frame for the
+ * HUD and recorded as Chrome Trace Event JSON for ui.perfetto.dev.
+ *
+ * Always compiled; trace_set_enabled turns it on. Off, a zone costs one load of a flag.
+ * Zones are per call site: a static ZoneSite holds the name and the per-frame totals, so the hot
+ * path never builds strings or allocates. Nested zones in one scope need distinct ids:
+ *
+ *   PC_ZONE_BEGIN("compose.update", CAT_CPU);
+ *   PC_ZONE_BEGIN_ID(mip, "compose.mip", CAT_CPU);
+ *   ...
+ *   PC_ZONE_END_ID(mip);
+ *   PC_ZONE_END();
+ *
+ * A zone opened right after a case label needs braces (C17 does not allow a declaration there). */
+#ifndef PC_TRACE_H
+#define PC_TRACE_H
+
+#include <stdint.h>
+#include <stdbool.h>
+#include <stddef.h>
+#include <wchar.h>
+#include "alloc.h"
+
+typedef enum { CAT_CPU, CAT_GPU, CAT_IO, CAT_UI, CAT_WORKER, CAT_COUNT } TraceCat;
+
+typedef struct ZoneSite {
+	const char *name;
+	int cat;
+	volatile long registered;
+	struct ZoneSite *next;
+	volatile int64_t frame_ticks, frame_count; /* accumulating in the current frame */
+	int64_t last_ticks, last_count;            /* the previous frame */
+	int64_t max_ticks;                         /* longest single run since the last frame */
+	int64_t last_max_ticks;
+	double avg_ms;                             /* moving average of last_ticks, in ms */
+	int64_t total_count;
+} ZoneSite;
+
+extern volatile long g_trace_on;
+
+uint64_t trace_zone_begin(ZoneSite *site);
+void trace_zone_end(ZoneSite *site, uint64_t t0);
+
+#define PC_ZONE_BEGIN_ID(id, name_, cat_) \
+	static ZoneSite id##_site = { name_, cat_ }; \
+	uint64_t id##_t0 = trace_zone_begin(&id##_site)
+#define PC_ZONE_END_ID(id) trace_zone_end(&id##_site, id##_t0)
+#define PC_ZONE_BEGIN(name_, cat_) PC_ZONE_BEGIN_ID(pcz_, name_, cat_)
+#define PC_ZONE_END() PC_ZONE_END_ID(pcz_)
+
+typedef enum {
+	C_FRAMES,
+	C_INPUT_EVENTS,
+	C_COMMANDS,
+	C_HISTORY_PUSH,
+	C_TILES_COMPOSED,
+	C_PIXELS_COMPOSED,
+	C_MIP_TILES,
+	C_TILE_CREATED,
+	C_TILE_COW_COPY,
+	C_TILE_FREED,
+	C_COMP_CACHE_HIT,   /* visible composite tiles that were clean */
+	C_COMP_CACHE_MISS,  /* visible composite tiles that had to be recomposed */
+	C_ICON_HIT,
+	C_ICON_MISS,
+	C_ICON_EVICT,       /* the icon cache never evicts; kept so a future limit shows up */
+	C_DABS,
+	C_STROKE_PIXELS,
+	C_CANVAS_PIXELS,
+	C_THUMB_PIXELS,
+	C_ALLOCS,
+	C_FREES,
+	C_ALLOC_BYTES,
+	C_COUNT
+} CounterId;
+
+typedef enum {
+	G_INPUT_LATENCY_MS, /* last input event to the frame that showed it */
+	G_FRAME_MS,
+	G_COUNT
+} GaugeId;
+
+void trace_count(CounterId c, int64_t n);
+#define PC_COUNT(c, n) do { if (g_trace_on) trace_count((c), (n)); } while (0)
+void trace_gauge(GaugeId g, double v);
+
+void trace_init(void);
+void trace_set_enabled(bool on);
+bool trace_enabled(void);
+void trace_thread_name(const char *name);
+/* End of a UI frame: moves the frame totals to "last", updates averages, samples memory. */
+void trace_frame_end(void);
+
+/* Readers for the HUD. */
+ZoneSite *trace_sites(void);
+int64_t trace_counter_last(CounterId c);
+int64_t trace_counter_total(CounterId c);
+const char *trace_counter_name(CounterId c);
+double trace_gauge_last(GaugeId g);
+double trace_ticks_ms(int64_t ticks);
+double trace_zone_cost_ns(void);  /* measured cost of one begin/end pair while enabled */
+
+/* Capture to a Chrome Trace Event JSON file. */
+void trace_capture_start(void);
+bool trace_capture_active(void);
+/* Writes the file and stops; summary gets a one-line description. */
+bool trace_capture_stop(const wchar_t *path, char *summary, size_t cap);
+
+#endif

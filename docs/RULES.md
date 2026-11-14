@@ -57,8 +57,10 @@ pc_free(p);
   per frame, hit rate delle cache. Valori dell'ultimo frame e media mobile.
 - **Cattura (Ctrl+Alt+P):** scrive `traces/<data>.json` in formato Chrome Trace Event, da aprire
   in [ui.perfetto.dev](https://ui.perfetto.dev). Contiene zone, contatori e memoria nel tempo.
-- **Bench da riga di comando:** `photocraft-c.exe --bench <script>` riproduce una sequenza di
-  comandi e tratti (i comandi hanno id stabili) senza interazione, e scrive un riepilogo JSON.
+- **Avvio con il tracer acceso:** `photocraft-c.exe --trace [file]` apre con l'HUD visibile.
+- **Bench da riga di comando (da fare):** `photocraft-c.exe --bench <script>` riprodurrà una
+  sequenza di comandi e tratti (i comandi hanno id stabili) senza interazione, scrivendo un
+  riepilogo JSON.
 
 ### 2.4 Definizione di "fatto"
 

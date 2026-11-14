@@ -1,0 +1,48 @@
+/* Tagged allocator (docs/RULES.md 4.3): every allocation in src/ goes through here, so the live
+ * bytes, the peak and the allocation counts are known per category at any time.
+ *
+ * Each .c file defines PC_MEM_TAG (its default category) before using xmalloc/xcalloc/xrealloc/
+ * xstrdup; a file that forgets gets a compile error. pc_alloc takes an explicit tag. */
+#ifndef PC_ALLOC_H
+#define PC_ALLOC_H
+
+#include <stddef.h>
+#include <stdint.h>
+
+typedef enum {
+	MEM_TILE,     /* surface tiles (raster) */
+	MEM_CACHE,    /* composite cache and mips, icon cache */
+	MEM_SCRATCH,  /* temporary buffers of one operation */
+	MEM_STROKE,   /* brush coverage of the stroke in progress */
+	MEM_DOC,      /* document and layer structures, history */
+	MEM_UI,       /* frame buffer helpers, widgets, selection outline */
+	MEM_IO,       /* decode/encode buffers */
+	MEM_TRACE,    /* the tracer's own buffers */
+	MEM_MISC,
+	MEM_COUNT
+} MemTag;
+
+void *pc_alloc(size_t n, MemTag tag);
+void *pc_calloc(size_t n, size_t size, MemTag tag);
+void *pc_realloc(void *p, size_t n, MemTag tag);
+void pc_free(void *p);
+char *pc_strdup(const char *s, MemTag tag);
+
+typedef struct {
+	int64_t live;            /* bytes allocated now */
+	int64_t peak;            /* most bytes ever allocated at once */
+	int64_t allocs, frees;   /* totals since start */
+	int64_t bytes_allocated; /* total bytes ever requested */
+} MemStats;
+
+void pc_mem_stats(MemTag tag, MemStats *out);
+void pc_mem_total(MemStats *out);
+const char *mem_tag_name(MemTag tag);
+
+#define xmalloc(n) pc_alloc((n), PC_MEM_TAG)
+#define xcalloc(n, s) pc_calloc((n), (s), PC_MEM_TAG)
+#define xrealloc(p, n) pc_realloc((p), (n), PC_MEM_TAG)
+#define xstrdup(s) pc_strdup((s), PC_MEM_TAG)
+#define xfree(p) pc_free(p)
+
+#endif

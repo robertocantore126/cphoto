@@ -1,9 +1,10 @@
+#define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include "io.h"
 #include <stdio.h>
 #include <wchar.h>
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "plat.h"
+#include "trace/trace.h"
 
 static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_MOVE] = { "Move Tool", "move", "V" },
@@ -107,7 +108,7 @@ bool session_save_path(Session *s, const wchar_t *path) {
 		wcsncpy(s->doc->path, path, 519);
 		const wchar_t *b = wcsrchr(path, L'\\');
 		b = b ? b + 1 : path;
-		WideCharToMultiByte(CP_UTF8, 0, b, -1, s->doc->name, sizeof s->doc->name, NULL, NULL);
+		plat_utf16_to_utf8(b, s->doc->name, sizeof s->doc->name);
 		s->modified = false;
 	}
 	status(s, "Saved %s", s->doc->name);
@@ -139,7 +140,7 @@ static Rect doc_diff(const Document *a, const Document *b) {
 	return r;
 }
 
-void history_push(Session *s, const char *label) {
+static void history_push_impl(Session *s, const char *label) {
 	if (!s->doc) return;
 	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free(s->hist[i].doc);
 	s->nhist = s->hist_pos + 1;
@@ -155,7 +156,15 @@ void history_push(Session *s, const char *label) {
 	s->modified = true;
 }
 
+void history_push(Session *s, const char *label) {
+	PC_ZONE_BEGIN("history.push", CAT_CPU);
+	history_push_impl(s, label);
+	PC_COUNT(C_HISTORY_PUSH, 1);
+	PC_ZONE_END();
+}
+
 static void restore(Session *s, int pos) {
+	PC_ZONE_BEGIN("history.restore", CAT_CPU);
 	Document *cur = s->doc;
 	Document *d = doc_clone(s->hist[pos].doc);
 	/* name and path belong to the file, not to the history state */
@@ -168,6 +177,7 @@ static void restore(Session *s, int pos) {
 	session_invalidate(s, r);
 	s->sel_changed = true;
 	s->modified = true;
+	PC_ZONE_END();
 }
 
 bool history_undo(Session *s) {
@@ -260,7 +270,7 @@ static Rect marquee_rect(Session *s) {
 	return rect_make((int)lround(x0), (int)lround(y0), (int)lround(x1), (int)lround(y1));
 }
 
-void tool_down(Session *s, double x, double y, float pressure, int mods) {
+static void tool_down_impl(Session *s, double x, double y, float pressure, int mods) {
 	if (!s->doc || s->dragging) return;
 	Document *d = s->doc;
 	Layer *l = doc_active(d);
@@ -360,7 +370,7 @@ void tool_down(Session *s, double x, double y, float pressure, int mods) {
 	}
 }
 
-void tool_move(Session *s, double x, double y, float pressure, int mods) {
+static void tool_move_impl(Session *s, double x, double y, float pressure, int mods) {
 	if (!s->doc) return;
 	if (s->poly_active && s->nlasso > 0) { /* rubber band */
 		s->lasso[2 * (s->nlasso - 1)] = (float)x;
@@ -412,8 +422,8 @@ void tool_move(Session *s, double x, double y, float pressure, int mods) {
 	s->py = y;
 }
 
-void tool_up(Session *s, double x, double y, int mods) {
-	(void)mods;
+static void tool_up_impl(Session *s, double x, double y, int mods) {
+	(void)mods; /* the release itself has no modifier behaviour yet */
 	if (!s->doc || !s->dragging) return;
 	Document *d = s->doc;
 	Layer *l = doc_active(d);
@@ -470,6 +480,27 @@ void tool_up(Session *s, double x, double y, int mods) {
 	default:
 		break;
 	}
+}
+
+void tool_down(Session *s, double x, double y, float pressure, int mods) {
+	PC_ZONE_BEGIN("tool.down", CAT_CPU);
+	tool_down_impl(s, x, y, pressure, mods);
+	PC_COUNT(C_INPUT_EVENTS, 1);
+	PC_ZONE_END();
+}
+
+void tool_move(Session *s, double x, double y, float pressure, int mods) {
+	PC_ZONE_BEGIN("tool.move", CAT_CPU);
+	tool_move_impl(s, x, y, pressure, mods);
+	PC_COUNT(C_INPUT_EVENTS, 1);
+	PC_ZONE_END();
+}
+
+void tool_up(Session *s, double x, double y, int mods) {
+	PC_ZONE_BEGIN("tool.up", CAT_CPU);
+	tool_up_impl(s, x, y, mods);
+	PC_COUNT(C_INPUT_EVENTS, 1);
+	PC_ZONE_END();
 }
 
 void tool_double_click(Session *s, double x, double y) {
@@ -732,7 +763,7 @@ static void c_merge_down(Session *s) {
 			float *buf = xmalloc(n * 4 * sizeof(float));
 			compose_region(&tmp, r, buf);
 			surface_write_rgba_region(&lo->pixels, r, buf);
-			free(buf);
+			xfree(buf);
 			session_invalidate(s, r);
 		}
 	}
@@ -756,7 +787,7 @@ static void c_flatten(Session *s) {
 		compose_region(d, b, buf);
 		for (size_t k = 0; k < n; k++) composite(BLEND_NORMAL, white, buf + k * 4, 1.0f, buf + k * 4);
 		surface_write_rgba_region(&bg.pixels, b, buf);
-		free(buf);
+		xfree(buf);
 	}
 	(void)px;
 	while (d->nlayers) doc_remove_layer(d, d->nlayers - 1);
@@ -786,8 +817,8 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 		for (int k = 0; k < 3; k++) p[k] += (o[k] - p[k]) * c;
 	}
 	surface_write_rgba_region(&l->pixels, r, buf);
-	free(buf);
-	free(sel);
+	xfree(buf);
+	xfree(sel);
 	session_invalidate(s, r);
 	history_push(s, label);
 }
@@ -812,7 +843,7 @@ static void c_flip(Session *s, bool horizontal) {
 		surface_clear(&l->pixels);
 		surface_write_rgba_region(&l->pixels, db, buf);
 		if (!l->is_background) surface_prune(&l->pixels);
-		free(buf);
+		xfree(buf);
 	}
 	sel_none(d);
 	session_invalidate(s, db);
@@ -870,7 +901,14 @@ bool cmd_enabled(Session *s, const char *id) {
 bool cmd_run(Session *s, const char *id) {
 	const Command *c = cmd_find(id);
 	if (!c || (c->enabled && !c->enabled(s))) return false;
+	static ZoneSite sites[64];
+	int idx = (int)(c - COMMANDS);
+	ZoneSite *site = idx < 64 ? &sites[idx] : NULL;
+	if (site && !site->name) { site->name = c->id; site->cat = CAT_CPU; }
+	uint64_t t0 = site ? trace_zone_begin(site) : 0;
 	c->run(s);
+	if (site) trace_zone_end(site, t0);
+	PC_COUNT(C_COMMANDS, 1);
 	return true;
 }
 

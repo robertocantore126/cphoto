@@ -37,7 +37,7 @@ void stroke_circle(Fb *fb, float cx, float cy, float r, float width, Color c);
 void draw_mask(Fb *fb, int x, int y, const uint8_t *a, int w, int h, Color c);
 void blend_px(Fb *fb, int x, int y, Color c, int cov);
 
-typedef enum { FONT_BODY, FONT_MEDIUM, FONT_SEMIBOLD, FONT_SMALL, FONT_HEADING, FONT_COUNT } FontId;
+typedef enum { FONT_BODY, FONT_MEDIUM, FONT_SEMIBOLD, FONT_SMALL, FONT_HEADING, FONT_MONO, FONT_COUNT } FontId;
 enum { ALIGN_LEFT, ALIGN_CENTER, ALIGN_RIGHT };
 
 void gfx_load_fonts(const wchar_t *dir);

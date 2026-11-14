@@ -1,5 +1,7 @@
+#define PC_MEM_TAG MEM_CACHE
 #include "ui.h"
 #include "engine.h"
+#include "trace/trace.h"
 #include <stdio.h>
 
 /* ---- theme (ui-egui theme.rs: Pro is Photoshop's darkest brightness, ProMedium the default) ---- */
@@ -153,7 +155,12 @@ static int g_nicons, g_capicons;
 
 static const uint8_t *icon_mask(Ui *u, const char *name, int size) {
 	for (int i = 0; i < g_nicons; i++)
-		if (g_icons[i].size == size && strcmp(g_icons[i].name, name) == 0) return g_icons[i].mask;
+		if (g_icons[i].size == size && strcmp(g_icons[i].name, name) == 0) {
+			PC_COUNT(C_ICON_HIT, 1);
+			return g_icons[i].mask;
+		}
+	PC_COUNT(C_ICON_MISS, 1);
+	PC_ZONE_BEGIN("ui.icon_raster", CAT_UI);
 	if (g_nicons == g_capicons) {
 		g_capicons = g_capicons ? g_capicons * 2 : 64;
 		g_icons = xrealloc(g_icons, sizeof(IconEntry) * g_capicons);
@@ -174,8 +181,9 @@ static const uint8_t *icon_mask(Ui *u, const char *name, int size) {
 		txt[got] = 0;
 		fclose(f);
 		svg_render(txt, size, 1.75f, e->mask);
-		free(txt);
+		xfree(txt);
 	}
+	PC_ZONE_END();
 	return e->mask;
 }
 

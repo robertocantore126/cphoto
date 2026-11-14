@@ -1,5 +1,7 @@
+#define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "io.h"
+#include "trace/trace.h"
 #include <stdio.h>
 #include <commdlg.h>
 
@@ -70,7 +72,7 @@ static void rebuild_selmask(App *a) {
 	Document *d = a->s.doc;
 	if (!d) return;
 	if (a->selw != d->w || a->selh != d->h) {
-		free(a->selmask);
+		xfree(a->selmask);
 		a->selmask = xmalloc((size_t)d->w * d->h);
 		a->selw = d->w;
 		a->selh = d->h;
@@ -171,6 +173,9 @@ static void render_canvas(App *a) {
 	Document *d = a->s.doc;
 	Rect cr = rect_isect(a->canvas_r, rect_make(0, 0, a->ui.fb.w, a->ui.fb.h));
 	if (rect_is_empty(cr)) return;
+	PC_ZONE_BEGIN("canvas.render", CAT_UI);
+	Rect vis = rect_make((int)floor(to_doc_x(a, cr.x0)), (int)floor(to_doc_y(a, cr.y0)), (int)ceil(to_doc_x(a, cr.x1)) + 1, (int)ceil(to_doc_y(a, cr.y1)) + 1);
+	cache_count_visible(&a->s.cache, vis);
 	cache_update(&a->s.cache, d);
 	if (a->s.sel_changed) {
 		rebuild_selmask(a);
@@ -190,8 +195,12 @@ static void render_canvas(App *a) {
 	j.lscale = (double)a->s.cache.lw[j.level] / d->w;
 	j.ants = d->has_selection && a->selmask;
 	GdiFlush();
+	PC_ZONE_BEGIN_ID(px, "canvas.pixels", CAT_UI);
 	par_for((rect_h(cr) + BAND - 1) / BAND, canvas_band, &j);
-	free(j.colx);
+	PC_ZONE_END_ID(px);
+	PC_COUNT(C_CANVAS_PIXELS, (int64_t)rect_w(cr) * rect_h(cr));
+	xfree(j.colx);
+	PC_ZONE_END();
 }
 
 /* Marching ants along a segment (screen space). */
@@ -207,6 +216,7 @@ static void ants_line(App *a, float x0, float y0, float x1, float y1) {
 }
 
 static void draw_overlays(App *a) {
+	PC_ZONE_BEGIN("canvas.overlays", CAT_UI);
 	Session *s = &a->s;
 	Fb *fb = &a->ui.fb;
 	fb_set_clip(fb, a->canvas_r);
@@ -262,6 +272,7 @@ static void draw_overlays(App *a) {
 		g_hide_cursor = true;
 	}
 	fb_reset_clip(fb);
+	PC_ZONE_END();
 }
 
 /* ---------------- menus ---------------- */
@@ -742,6 +753,7 @@ static void draw_history_panel(App *a, Rect r) {
 }
 
 static void draw_thumb(App *a, Rect r, const Layer *l) {
+	PC_ZONE_BEGIN("ui.thumbnail", CAT_UI);
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
 	double sc = fmin((double)rect_w(r) / d->w, (double)rect_h(r) / d->h);
@@ -760,6 +772,8 @@ static void draw_thumb(App *a, Rect r, const Layer *l) {
 			u->fb.px[(size_t)y * u->fb.w + x] = rgb(out[0], out[1], out[2]);
 		}
 	stroke_rrect(&u->fb, rect_make(t.x0 - 1, t.y0 - 1, t.x1 + 1, t.y1 + 1), 0, 1, u->t.field_border);
+	PC_COUNT(C_THUMB_PIXELS, (int64_t)rect_w(c) * rect_h(c));
+	PC_ZONE_END();
 }
 
 static void draw_layers_panel(App *a, Rect r) {
@@ -1046,6 +1060,7 @@ void app_after_document(App *a) {
 }
 
 void app_frame(App *a) {
+	PC_ZONE_BEGIN("ui.frame", CAT_UI);
 	double t0 = now_ms();
 	Ui *u = &a->ui;
 	Fb *fb = &u->fb;
@@ -1087,12 +1102,15 @@ void app_frame(App *a) {
 	} else {
 		draw_start(a, a->canvas_r);
 	}
+	PC_ZONE_BEGIN_ID(panels, "ui.panels", CAT_UI);
 	draw_doc_tab(a, tab);
 	draw_toolbar(a, tools);
 	draw_dock(a, strip, dock);
 	draw_options_bar(a, opt);
 	draw_status(a, status);
 	draw_menu_bar(a);
+	PC_ZONE_END_ID(panels);
+	if (a->hud) app_draw_hud(a);
 	ui_draw_popup(u);
 	if (modal) {
 		u->pressed = sv_pressed; u->released = sv_released; u->dbl = sv_dbl;
@@ -1117,6 +1135,7 @@ void app_frame(App *a) {
 	}
 	ui_end(u);
 	a->frame_ms = now_ms() - t0;
+	PC_ZONE_END();
 }
 
 bool app_cursor_hidden(void) { return g_hide_cursor; }
@@ -1235,8 +1254,10 @@ void app_command(App *a, const char *id) {
 bool app_key(App *a, int vk, int mods) {
 	Session *s = &a->s;
 	Ui *u = &a->ui;
-	if (u->focus || a->dialog || ui_popup_open(u)) return false;
 	bool ctrl = mods & KMOD_CTRL, shift = mods & KMOD_SHIFT, alt = mods & KMOD_ALT;
+	if (vk == VK_F12) { app_toggle_hud(a); return true; }
+	if (ctrl && alt && vk == 'P') { app_toggle_capture(a); return true; }
+	if (u->focus || a->dialog || ui_popup_open(u)) return false;
 	if (ctrl) {
 		switch (vk) {
 		case 'N': app_command(a, shift ? "layer.new" : "file.new"); return true;

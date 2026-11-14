@@ -54,7 +54,13 @@ typedef struct App {
 	bool ants_timer;
 
 	double frame_ms;
+	bool hud;            /* F12: the tracer's live readout */
 } App;
+
+/* app_hud.c: tracer HUD and trace capture */
+void app_draw_hud(App *a);
+void app_toggle_hud(App *a);
+void app_toggle_capture(App *a);
 
 void app_init(App *a, HWND hwnd, float dpi_scale);
 void app_frame(App *a);                   /* lay out, handle input, draw into a->ui.fb */

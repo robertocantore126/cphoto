@@ -1,35 +1,12 @@
+#define PC_MEM_TAG MEM_IO
 #include "io.h"
 #include "compose.h"
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "plat.h"
+#include "trace/trace.h"
 #include <stdio.h>
 #include <wchar.h>
 
-/* ---- GDI+ flat API (gdiplus.dll ships with Windows) ---- */
-typedef struct { UINT32 GdiplusVersion; void *DebugEventCallback; BOOL SuppressBackgroundThread; BOOL SuppressExternalCodecs; } GdiplusStartupInput;
-typedef struct { INT X, Y, Width, Height; } GpRect;
-typedef struct { UINT Width, Height; INT Stride; INT PixelFormat; void *Scan0; UINT_PTR Reserved; } GpBitmapData;
-typedef struct { GUID Guid; ULONG NumberOfValues; ULONG Type; void *Value; } GpEncoderParameter;
-typedef struct { UINT Count; GpEncoderParameter Parameter[1]; } GpEncoderParameters;
-int __stdcall GdiplusStartup(ULONG_PTR *token, const GdiplusStartupInput *input, void *output);
-int __stdcall GdipCreateBitmapFromScan0(INT width, INT height, INT stride, INT format, BYTE *scan0, void **bitmap);
-int __stdcall GdipCreateBitmapFromFile(const WCHAR *filename, void **bitmap);
-int __stdcall GdipSaveImageToFile(void *image, const WCHAR *filename, const CLSID *encoder, const GpEncoderParameters *params);
-int __stdcall GdipGetImageWidth(void *image, UINT *width);
-int __stdcall GdipGetImageHeight(void *image, UINT *height);
-int __stdcall GdipBitmapLockBits(void *bitmap, const GpRect *rect, UINT flags, INT format, GpBitmapData *data);
-int __stdcall GdipBitmapUnlockBits(void *bitmap, GpBitmapData *data);
-int __stdcall GdipDisposeImage(void *image);
-#define PIXEL_FORMAT_32BPP_ARGB 0x26200A
-static const CLSID PNG_ENCODER = { 0x557cf406, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
-static const CLSID JPG_ENCODER = { 0x557cf401, 0x1a04, 0x11d3, { 0x9a, 0x73, 0x00, 0x00, 0xf8, 0x1e, 0xf3, 0x2e } };
-static const GUID ENCODER_QUALITY = { 0x1d5be4b5, 0xfa4a, 0x452d, { 0x9c, 0xdd, 0x5d, 0xb3, 0x51, 0x05, 0xe7, 0xeb } };
-
-void io_init(void) {
-	static ULONG_PTR token;
-	GdiplusStartupInput in = { 1, NULL, FALSE, FALSE };
-	GdiplusStartup(&token, &in, NULL);
-}
+void io_init(void) { plat_image_init(); }
 
 static const wchar_t *ext_of(const wchar_t *p) {
 	const wchar_t *dot = wcsrchr(p, L'.');
@@ -43,7 +20,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 	const wchar_t *f = wcsrchr(path, L'/');
 	if (f > s) s = f;
 	s = s ? s + 1 : path;
-	WideCharToMultiByte(CP_UTF8, 0, s, -1, out, (int)cap, NULL, NULL);
+	plat_utf16_to_utf8(s, out, cap);
 }
 
 /* ---- native .pcc ---- */
@@ -126,46 +103,33 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 
 /* ---- flat images ---- */
 
-Document *io_open(const wchar_t *path, char *err, size_t errcap) {
-	if (io_is_native(path)) return open_native(path, err, errcap);
-	void *bmp = NULL;
-	if (GdipCreateBitmapFromFile(path, &bmp) != 0 || !bmp) {
+static Document *open_flat(const wchar_t *path, char *err, size_t errcap) {
+	int w = 0, h = 0;
+	uint8_t *rgba = NULL;
+	if (!plat_image_decode(path, &w, &h, &rgba)) {
 		snprintf(err, errcap, "Could not read the image (unsupported format or damaged file).");
-		return NULL;
-	}
-	UINT w = 0, h = 0;
-	GdipGetImageWidth(bmp, &w);
-	GdipGetImageHeight(bmp, &h);
-	GpRect rc = { 0, 0, (INT)w, (INT)h };
-	GpBitmapData data;
-	if (w == 0 || h == 0 || GdipBitmapLockBits(bmp, &rc, 1, PIXEL_FORMAT_32BPP_ARGB, &data) != 0) {
-		GdipDisposeImage(bmp);
-		snprintf(err, errcap, "Could not decode the image.");
 		return NULL;
 	}
 	char name[260];
 	base_name(path, name, sizeof name);
-	Document *d = doc_new((int)w, (int)h, MODE_RGB, SAMPLE_U8, NULL, name);
+	Document *d = doc_new(w, h, MODE_RGB, SAMPLE_U8, NULL, name);
 	Layer *l = &d->layers[0];
 	snprintf(l->name, sizeof l->name, "Background");
 	bool opaque = true;
 	/* write straight into the U8 RGBA tiles */
-	for (int ty = 0; ty < ((int)h + TILE_SIZE - 1) / TILE_SIZE; ty++) {
-		for (int tx = 0; tx < ((int)w + TILE_SIZE - 1) / TILE_SIZE; tx++) {
+	for (int ty = 0; ty < (h + TILE_SIZE - 1) / TILE_SIZE; ty++) {
+		for (int tx = 0; tx < (w + TILE_SIZE - 1) / TILE_SIZE; tx++) {
 			uint8_t *t = surface_tile_mut(&l->pixels, tx, ty);
 			Rect r = rect_isect(tile_rect(tx, ty), rect_make(0, 0, w, h));
 			for (int y = r.y0; y < r.y1; y++) {
-				const uint8_t *s = (const uint8_t *)data.Scan0 + (size_t)y * data.Stride + (size_t)r.x0 * 4;
+				const uint8_t *s = rgba + ((size_t)y * w + r.x0) * 4;
 				uint8_t *o = t + ((size_t)(y & 255) * TILE_SIZE + (r.x0 & 255)) * 4;
-				for (int x = r.x0; x < r.x1; x++, s += 4, o += 4) {
-					o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = s[3];
-					if (s[3] != 255) opaque = false;
-				}
+				memcpy(o, s, (size_t)rect_w(r) * 4);
+				for (int x = r.x0; x < r.x1; x++, s += 4) if (s[3] != 255) opaque = false;
 			}
 		}
 	}
-	GdipBitmapUnlockBits(bmp, &data);
-	GdipDisposeImage(bmp);
+	xfree(rgba);
 	if (opaque) {
 		l->is_background = true;
 		l->locks.position = true;
@@ -177,52 +141,50 @@ Document *io_open(const wchar_t *path, char *err, size_t errcap) {
 	return d;
 }
 
-typedef struct { const Document *d; uint8_t *bgra; } FlatJob;
+Document *io_open(const wchar_t *path, char *err, size_t errcap) {
+	PC_ZONE_BEGIN("io.open", CAT_IO);
+	Document *d = io_is_native(path) ? open_native(path, err, errcap) : open_flat(path, err, errcap);
+	PC_ZONE_END();
+	return d;
+}
+
+typedef struct { const Document *d; uint8_t *rgba; } FlatJob;
 
 static void flat_band(void *ctx, int i) {
 	FlatJob *j = ctx;
 	int w = j->d->w;
 	Rect b = rect_make(0, i * TILE_SIZE, w, imin((i + 1) * TILE_SIZE, j->d->h));
 	size_t n = (size_t)rect_w(b) * rect_h(b);
-	float *buf = xmalloc(n * 4 * sizeof(float));
+	float *buf = compose_scratch(n * 4);
 	compose_region(j->d, b, buf);
-	uint8_t *o = j->bgra + (size_t)b.y0 * w * 4;
-	for (size_t k = 0; k < n; k++) {
-		o[k * 4 + 0] = (uint8_t)(fclamp(buf[k * 4 + 2], 0, 1) * 255 + 0.5f);
-		o[k * 4 + 1] = (uint8_t)(fclamp(buf[k * 4 + 1], 0, 1) * 255 + 0.5f);
-		o[k * 4 + 2] = (uint8_t)(fclamp(buf[k * 4 + 0], 0, 1) * 255 + 0.5f);
-		o[k * 4 + 3] = (uint8_t)(fclamp(buf[k * 4 + 3], 0, 1) * 255 + 0.5f);
-	}
-	free(buf);
+	uint8_t *o = j->rgba + (size_t)b.y0 * w * 4;
+	for (size_t k = 0; k < n * 4; k++) o[k] = (uint8_t)(fclamp(buf[k], 0, 1) * 255 + 0.5f);
 }
 
 bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err, size_t errcap) {
+	PC_ZONE_BEGIN("io.save", CAT_IO);
+	bool ok;
 	if (io_is_native(path)) {
-		if (!save_native(d, path)) { snprintf(err, errcap, "Could not write the document."); return false; }
-		return true;
-	}
-	const wchar_t *ext = ext_of(path);
-	bool jpg = _wcsicmp(ext, L"jpg") == 0 || _wcsicmp(ext, L"jpeg") == 0;
-	uint8_t *bgra = xmalloc((size_t)d->w * d->h * 4);
-	FlatJob job = { d, bgra };
-	par_for((d->h + TILE_SIZE - 1) / TILE_SIZE, flat_band, &job);
-	if (jpg) { /* JPEG has no alpha: flatten over white, as Photoshop's export does */
-		for (size_t k = 0; k < (size_t)d->w * d->h; k++) {
-			uint8_t *p = bgra + k * 4;
-			int a = p[3];
-			for (int c = 0; c < 3; c++) p[c] = (uint8_t)((p[c] * a + 255 * (255 - a) + 127) / 255);
-			p[3] = 255;
+		ok = save_native(d, path);
+		if (!ok) snprintf(err, errcap, "Could not write the document.");
+	} else {
+		const wchar_t *ext = ext_of(path);
+		bool jpg = _wcsicmp(ext, L"jpg") == 0 || _wcsicmp(ext, L"jpeg") == 0;
+		uint8_t *rgba = xmalloc((size_t)d->w * d->h * 4);
+		FlatJob job = { d, rgba };
+		par_for((d->h + TILE_SIZE - 1) / TILE_SIZE, flat_band, &job);
+		if (jpg) { /* JPEG has no alpha: flatten over white, as Photoshop's export does */
+			for (size_t k = 0; k < (size_t)d->w * d->h; k++) {
+				uint8_t *p = rgba + k * 4;
+				int a = p[3];
+				for (int c = 0; c < 3; c++) p[c] = (uint8_t)((p[c] * a + 255 * (255 - a) + 127) / 255);
+				p[3] = 255;
+			}
 		}
+		ok = plat_image_encode(path, d->w, d->h, rgba, jpg, jpeg_quality);
+		xfree(rgba);
+		if (!ok) snprintf(err, errcap, "Could not write the image.");
 	}
-	void *bmp = NULL;
-	bool ok = GdipCreateBitmapFromScan0(d->w, d->h, d->w * 4, PIXEL_FORMAT_32BPP_ARGB, bgra, &bmp) == 0;
-	if (ok) {
-		ULONG q = (ULONG)iclamp(jpeg_quality, 1, 100);
-		GpEncoderParameters params = { 1, { { ENCODER_QUALITY, 1, 4 /* EncoderParameterValueTypeLong */, &q } } };
-		ok = GdipSaveImageToFile(bmp, path, jpg ? &JPG_ENCODER : &PNG_ENCODER, jpg ? &params : NULL) == 0;
-		GdipDisposeImage(bmp);
-	}
-	free(bgra);
-	if (!ok) snprintf(err, errcap, "Could not write the image.");
+	PC_ZONE_END();
 	return ok;
 }

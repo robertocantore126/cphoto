@@ -1,3 +1,4 @@
+#define PC_MEM_TAG MEM_UI
 #include "svg.h"
 #include <ctype.h>
 #include <stdio.h>
@@ -328,7 +329,7 @@ static void parse(Scene *sc, const char *svg, float stroke_override) {
 			if (!strcmp(name, "path")) {
 				char *d = xmalloc(16384);
 				if (attr(p, end, "d", d, 16384)) parse_path(s, d);
-				free(d);
+				xfree(d);
 			} else if (!strcmp(name, "line")) {
 				Poly *l = shape_new_poly(s);
 				poly_add(l, attrf(p, end, "x1", 0), attrf(p, end, "y1", 0));
@@ -344,7 +345,7 @@ static void parse(Scene *sc, const char *svg, float stroke_override) {
 			} else {
 				char *pts = xmalloc(8192);
 				if (attr(p, end, "points", pts, 8192)) add_points(s, pts, !strcmp(name, "polygon"));
-				free(pts);
+				xfree(pts);
 			}
 		}
 		p = end + 1;
@@ -353,10 +354,10 @@ static void parse(Scene *sc, const char *svg, float stroke_override) {
 
 static void scene_free(Scene *sc) {
 	for (int i = 0; i < sc->n; i++) {
-		for (int j = 0; j < sc->shapes[i].n; j++) free(sc->shapes[i].polys[j].pts);
-		free(sc->shapes[i].polys);
+		for (int j = 0; j < sc->shapes[i].n; j++) xfree(sc->shapes[i].polys[j].pts);
+		xfree(sc->shapes[i].polys);
 	}
-	free(sc->shapes);
+	xfree(sc->shapes);
 }
 
 /* Split a polyline into dash pieces (as new polys). */
@@ -472,13 +473,13 @@ bool svg_render(const char *svg, int size, float stroke_width, uint8_t *out) {
 					}
 			}
 			if (st == &dashed) {
-				for (int j = 0; j < dashed.n; j++) free(dashed.polys[j].pts);
-				free(dashed.polys);
+				for (int j = 0; j < dashed.n; j++) xfree(dashed.polys[j].pts);
+				xfree(dashed.polys);
 			}
 		}
 	}
 	for (int i = 0; i < size * size; i++) out[i] = (uint8_t)(fclamp(acc[i], 0, 1) * 255 + 0.5f);
-	free(acc);
+	xfree(acc);
 	bool any = sc.n > 0;
 	scene_free(&sc);
 	return any;

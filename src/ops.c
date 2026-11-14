@@ -1,4 +1,6 @@
+#define PC_MEM_TAG MEM_SCRATCH
 #include "ops.h"
+#include "trace/trace.h"
 #include "compose.h"
 
 /* ---------------- selection ---------------- */
@@ -13,7 +15,7 @@ void sel_normalize(Document *d) {
 	if (d->selection.count == 0) d->has_selection = false;
 }
 
-Rect sel_apply_shape(Document *d, Rect sb, ShapeFn fn, void *ctx, SelOp op) {
+static Rect sel_apply_shape_impl(Document *d, Rect sb, ShapeFn fn, void *ctx, SelOp op) {
 	Rect db = doc_bounds(d);
 	Rect old = d->has_selection ? rect_isect(surface_tile_bounds(&d->selection), db) : rect_make(0, 0, 0, 0);
 	sb = rect_isect(sb, db);
@@ -34,7 +36,7 @@ Rect sel_apply_shape(Document *d, Rect sb, ShapeFn fn, void *ctx, SelOp op) {
 			fn(ctx, sw, tmp);
 			for (int y = sw.y0; y < sw.y1; y++)
 				memcpy(shape + (size_t)(y - work.y0) * rect_w(work) + (sw.x0 - work.x0), tmp + (size_t)(y - sw.y0) * rect_w(sw), sizeof(float) * rect_w(sw));
-			free(tmp);
+			xfree(tmp);
 		}
 		surface_read_mask_region(&d->selection, work, cur);
 		for (size_t i = 0; i < n; i++) {
@@ -48,8 +50,8 @@ Rect sel_apply_shape(Document *d, Rect sb, ShapeFn fn, void *ctx, SelOp op) {
 			cur[i] = c;
 		}
 		surface_write_mask_region(&d->selection, work, cur);
-		free(shape);
-		free(cur);
+		xfree(shape);
+		xfree(cur);
 	}
 	d->has_selection = true;
 	sel_normalize(d);
@@ -134,7 +136,7 @@ static void polygon_shape(void *ctx, Rect r, float *m) {
 		}
 		for (int x = 0; x < w; x++) row[x] = fclamp(row[x], 0, 1);
 	}
-	free(xs);
+	xfree(xs);
 }
 
 Rect sel_polygon(Document *d, const float *xy, int n, SelOp op, bool aa) {
@@ -172,7 +174,7 @@ Rect sel_invert(Document *d) {
 	surface_read_mask_region(&d->selection, db, m);
 	for (size_t i = 0; i < n; i++) m[i] = 1.0f - m[i];
 	surface_write_mask_region(&d->selection, db, m);
-	free(m);
+	xfree(m);
 	sel_normalize(d);
 	return db;
 }
@@ -203,8 +205,8 @@ static void map_pixels(Document *d, Layer *l, Rect r, PixelFn fn, void *ctx) {
 				if (c > 0.0f) fn(ctx, x, y, buf + i * 4, c);
 			}
 		surface_write_rgba_region(&l->pixels, b, buf);
-		free(buf);
-		free(sel);
+		xfree(buf);
+		xfree(sel);
 	}
 }
 
@@ -219,7 +221,7 @@ static void fill_px(void *ctx, int x, int y, float *px, float c) {
 	else composite(m, px, f->rgba, a, px);
 }
 
-Rect op_fill(Document *d, Layer *l, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
+static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
 	FillCtx f = { { rgba[0], rgba[1], rgba[2], rgba[3] }, mode, opacity, preserve_alpha || layer_alpha_locked(l) };
 	map_pixels(d, l, r, fill_px, &f);
@@ -270,10 +272,10 @@ static void read_band(void *ctx, int i) {
 	else surface_read_rgba_region(&j->l->pixels, b, buf);
 	uint8_t *o = j->out + (size_t)y0 * j->d->w * 4;
 	for (size_t k = 0; k < n * 4; k++) o[k] = (uint8_t)(fclamp(buf[k], 0, 1) * 255.0f + 0.5f);
-	free(buf);
+	xfree(buf);
 }
 
-Rect op_bucket(Document *d, Layer *l, int sx, int sy, const float rgba[4], const BucketOptions *o) {
+static Rect op_bucket_impl(Document *d, Layer *l, int sx, int sy, const float rgba[4], const BucketOptions *o) {
 	if (sx < 0 || sy < 0 || sx >= d->w || sy >= d->h) return rect_make(0, 0, 0, 0);
 	int w = d->w, h = d->h;
 	uint8_t *src = xmalloc((size_t)w * h * 4);
@@ -319,7 +321,7 @@ Rect op_bucket(Document *d, Layer *l, int sx, int sy, const float rgba[4], const
 				}
 			}
 		}
-		free(stack);
+		xfree(stack);
 	} else {
 		for (int y = 0; y < h; y++)
 			for (int x = 0; x < w; x++)
@@ -332,7 +334,7 @@ Rect op_bucket(Document *d, Layer *l, int sx, int sy, const float rgba[4], const
 				}
 	}
 #undef MATCH
-	free(src);
+	xfree(src);
 	Rect r = { 0, 0, 0, 0 };
 	if (bx1 >= 0) {
 		r = rect_make(imax(bx0 - 1, 0), imax(by0 - 1, 0), imin(bx1 + 2, w), imin(by1 + 2, h));
@@ -367,10 +369,10 @@ Rect op_bucket(Document *d, Layer *l, int sx, int sy, const float rgba[4], const
 			}
 		}
 		surface_write_rgba_region(&l->pixels, r, buf);
-		free(buf);
-		free(sel);
+		xfree(buf);
+		xfree(sel);
 	}
-	free(mask);
+	xfree(mask);
 	return r;
 }
 
@@ -420,7 +422,7 @@ static void grad_px(void *ctx, int x, int y, float *px, float c) {
 
 typedef struct { GradCtx *g; bool atop; } GradAtop;
 
-Rect op_gradient(Document *d, Layer *l, float x0, float y0, float x1, float y1, const float fg[4], const float bg[4], const GradientOptions *o) {
+static Rect op_gradient_impl(Document *d, Layer *l, float x0, float y0, float x1, float y1, const float fg[4], const float bg[4], const GradientOptions *o) {
 	GradCtx g;
 	g.x0 = x0; g.y0 = y0; g.dx = x1 - x0; g.dy = y1 - y0;
 	g.len2 = g.dx * g.dx + g.dy * g.dy;
@@ -441,8 +443,8 @@ Rect op_gradient(Document *d, Layer *l, float x0, float y0, float x1, float y1, 
 		surface_read_rgba_region(&l->pixels, rr, buf);
 		for (size_t i = 0; i < n; i++) buf[i * 4 + 3] = alpha[i];
 		surface_write_rgba_region(&l->pixels, rr, buf);
-		free(alpha);
-		free(buf);
+		xfree(alpha);
+		xfree(buf);
 		return rr;
 	}
 	map_pixels(d, l, r, grad_px, &g);
@@ -451,7 +453,7 @@ Rect op_gradient(Document *d, Layer *l, float x0, float y0, float x1, float y1, 
 
 /* ---------------- move ---------------- */
 
-Rect op_move(Surface *target, const Surface *pre, const Surface *sel_pre, int dx, int dy, Rect doc) {
+static Rect op_move_impl(Surface *target, const Surface *pre, const Surface *sel_pre, int dx, int dy, Rect doc) {
 	if (!sel_pre) {
 		Rect old = surface_tile_bounds(target);
 		Surface moved;
@@ -483,7 +485,42 @@ Rect op_move(Surface *target, const Surface *pre, const Surface *sel_pre, int dx
 		composite(BLEND_NORMAL, b, s, 1.0f, b);
 	}
 	surface_write_rgba_region(target, r, base);
-	free(base); free(lift); free(sel); free(lsel);
+	xfree(base); xfree(lift); xfree(sel); xfree(lsel);
 	(void)oldr;
+	return r;
+}
+
+Rect sel_apply_shape(Document *d, Rect sb, ShapeFn fn, void *ctx, SelOp op) {
+	PC_ZONE_BEGIN("ops.selection", CAT_CPU);
+	Rect r = sel_apply_shape_impl(d, sb, fn, ctx, op);
+	PC_ZONE_END();
+	return r;
+}
+
+Rect op_fill(Document *d, Layer *l, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
+	PC_ZONE_BEGIN("ops.fill", CAT_CPU);
+	Rect r = op_fill_impl(d, l, rgba, mode, opacity, preserve_alpha);
+	PC_ZONE_END();
+	return r;
+}
+
+Rect op_bucket(Document *d, Layer *l, int sx, int sy, const float rgba[4], const BucketOptions *o) {
+	PC_ZONE_BEGIN("ops.bucket", CAT_CPU);
+	Rect r = op_bucket_impl(d, l, sx, sy, rgba, o);
+	PC_ZONE_END();
+	return r;
+}
+
+Rect op_gradient(Document *d, Layer *l, float x0, float y0, float x1, float y1, const float fg[4], const float bg[4], const GradientOptions *o) {
+	PC_ZONE_BEGIN("ops.gradient", CAT_CPU);
+	Rect r = op_gradient_impl(d, l, x0, y0, x1, y1, fg, bg, o);
+	PC_ZONE_END();
+	return r;
+}
+
+Rect op_move(Surface *target, const Surface *pre, const Surface *sel_pre, int dx, int dy, Rect doc) {
+	PC_ZONE_BEGIN("ops.move", CAT_CPU);
+	Rect r = op_move_impl(target, pre, sel_pre, dx, dy, doc);
+	PC_ZONE_END();
 	return r;
 }

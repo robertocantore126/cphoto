@@ -13,6 +13,6 @@ obj\check.exe . || exit /b 1
 if "%1"=="check" exit /b 0
 set OPT=/O2 /DNDEBUG
 if "%1"=="debug" set OPT=/Od /Zi
-cl /nologo /std:c17 /MP %OPT% /W3 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Foobj\ src\*.c /Fe:photocraft-c.exe ^
+cl /nologo /std:c17 /MP %OPT% /W3 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Foobj\ src\*.c src\trace\*.c /Fe:photocraft-c.exe ^
 	user32.lib gdi32.lib comdlg32.lib shell32.lib gdiplus.lib ole32.lib shcore.lib dwmapi.lib ^
 	/link /SUBSYSTEM:WINDOWS || exit /b 1

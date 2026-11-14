@@ -1,4 +1,24 @@
+#define PC_MEM_TAG MEM_SCRATCH
 #include "compose.h"
+#include "trace/trace.h"
+
+/* Per-worker scratch (docs/RULES.md 4.3: no allocation per item in a parallel loop). Slot 0 is
+ * handed to callers through compose_scratch for compose_region's output; slots 1-2 are
+ * compose_region's own. Buffers grow and are kept. */
+typedef struct { float *buf[3]; size_t cap[3]; } Scratch;
+static Scratch g_scratch[PAR_MAX_THREADS];
+
+static float *scratch_get(int slot, size_t nfloats) {
+	Scratch *s = &g_scratch[par_worker_index()];
+	if (s->cap[slot] < nfloats) {
+		xfree(s->buf[slot]);
+		s->buf[slot] = pc_alloc(nfloats * sizeof(float), MEM_SCRATCH);
+		s->cap[slot] = nfloats;
+	}
+	return s->buf[slot];
+}
+
+float *compose_scratch(size_t nfloats) { return scratch_get(0, nfloats); }
 
 static bool layer_touches(const Layer *l, Rect r) {
 	if (l->pixels.def[pf_channels(l->pixels.fmt) - 1] > 0) return true; /* non-transparent default */
@@ -12,8 +32,9 @@ void compose_region(const Document *d, Rect r, float *out) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
 	memset(out, 0, n * 4 * sizeof(float));
-	float *src = xmalloc(n * 4 * sizeof(float));
-	float *base_alpha = xmalloc(n * sizeof(float)); /* content alpha of the current clipping base */
+	float *src = scratch_get(1, n * 4);
+	float *base_alpha = scratch_get(2, n); /* content alpha of the current clipping base */
+	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n);
 	bool base_visible = false, base_loaded = false;
 
 	for (int li = 0; li < d->nlayers; li++) {
@@ -63,8 +84,6 @@ void compose_region(const Document *d, Rect r, float *out) {
 			}
 		}
 	}
-	free(src);
-	free(base_alpha);
 }
 
 /* ---- display cache ---- */
@@ -77,7 +96,7 @@ void cache_init(CompCache *c, int w, int h) {
 	for (int k = 0; k < MIP_MAX; k++) {
 		c->lw[k] = lw;
 		c->lh[k] = lh;
-		c->lvl[k] = xcalloc((size_t)lw * lh, 4);
+		c->lvl[k] = pc_calloc((size_t)lw * lh, 4, MEM_CACHE);
 		c->levels = k + 1;
 		if (lw <= 1 && lh <= 1) break;
 		lw = imax(1, (lw + 1) / 2);
@@ -85,13 +104,13 @@ void cache_init(CompCache *c, int w, int h) {
 	}
 	c->tw = (w + TILE_SIZE - 1) / TILE_SIZE;
 	c->th = (h + TILE_SIZE - 1) / TILE_SIZE;
-	c->dirty = xmalloc((size_t)c->tw * c->th);
+	c->dirty = pc_alloc((size_t)c->tw * c->th, MEM_CACHE);
 	cache_invalidate_all(c);
 }
 
 void cache_free(CompCache *c) {
-	for (int k = 0; k < c->levels; k++) free(c->lvl[k]);
-	free(c->dirty);
+	for (int k = 0; k < c->levels; k++) xfree(c->lvl[k]);
+	xfree(c->dirty);
 	memset(c, 0, sizeof *c);
 }
 
@@ -120,7 +139,8 @@ static void compose_tile(void *ctx, int i) {
 	int tx = t % c->tw, ty = t / c->tw;
 	Rect r = rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->w, c->h));
 	int w = rect_w(r), h = rect_h(r);
-	float *buf = xmalloc((size_t)w * h * 4 * sizeof(float));
+	PC_ZONE_BEGIN("compose.tile", CAT_WORKER);
+	float *buf = compose_scratch((size_t)w * h * 4);
 	compose_region(j->d, r, buf);
 	for (int y = 0; y < h; y++) {
 		uint8_t *o = c->lvl[0] + ((size_t)(r.y0 + y) * c->w + r.x0) * 4;
@@ -133,7 +153,8 @@ static void compose_tile(void *ctx, int i) {
 			o[3] = (uint8_t)(a * 255.0f + 0.5f);
 		}
 	}
-	free(buf);
+	PC_COUNT(C_TILES_COMPOSED, 1);
+	PC_ZONE_END();
 }
 
 typedef struct { CompCache *c; int k; Rect r; } MipJob;
@@ -159,6 +180,7 @@ bool cache_update(CompCache *c, const Document *d) {
 	int count = 0;
 	for (int i = 0; i < c->tw * c->th; i++) if (c->dirty[i]) count++;
 	if (!count) return false;
+	PC_ZONE_BEGIN("compose.update", CAT_CPU);
 	int *list = xmalloc(sizeof(int) * count);
 	Rect changed = { 0, 0, 0, 0 };
 	count = 0;
@@ -170,9 +192,10 @@ bool cache_update(CompCache *c, const Document *d) {
 	}
 	ComposeJob job = { c, d, list };
 	par_for(count, compose_tile, &job);
-	free(list);
+	xfree(list);
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
 	/* refresh mips over the changed region, level by level */
+	PC_ZONE_BEGIN_ID(mip, "compose.mip", CAT_CPU);
 	Rect r = changed;
 	for (int k = 1; k < c->levels; k++) {
 		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
@@ -180,7 +203,23 @@ bool cache_update(CompCache *c, const Document *d) {
 		if (rect_is_empty(r)) break;
 		MipJob mj = { c, k, r };
 		par_for(rect_h(r), mip_rows, &mj);
+		PC_COUNT(C_MIP_TILES, ((int64_t)rect_w(r) * rect_h(r) + TILE_SIZE * TILE_SIZE - 1) / (TILE_SIZE * TILE_SIZE));
 	}
+	PC_ZONE_END_ID(mip);
 	c->generation++;
+	PC_ZONE_END();
 	return true;
+}
+
+void cache_count_visible(const CompCache *c, Rect r) {
+	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
+	if (rect_is_empty(r)) return;
+	int64_t hit = 0, miss = 0;
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
+		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
+			if (c->dirty[ty * c->tw + tx]) miss++;
+			else hit++;
+		}
+	PC_COUNT(C_COMP_CACHE_HIT, hit);
+	PC_COUNT(C_COMP_CACHE_MISS, miss);
 }

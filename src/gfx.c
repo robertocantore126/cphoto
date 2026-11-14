@@ -1,3 +1,4 @@
+#define PC_MEM_TAG MEM_UI
 #include "gfx.h"
 #include <stdio.h>
 
@@ -196,6 +197,11 @@ void gfx_set_scale(float scale) {
 		[FONT_HEADING] = { 15.0f, FW_SEMIBOLD },
 	};
 	for (int i = 0; i < FONT_COUNT; i++) {
+		if (i == FONT_MONO) {
+			g_fonts[i] = CreateFontW(-(int)lroundf(11.5f * scale), 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+				OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, FIXED_PITCH, L"Consolas");
+			continue;
+		}
 		g_fonts[i] = CreateFontW(-(int)lroundf(spec[i].size * scale * 1.08f), 0, 0, 0, spec[i].weight, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
 			OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, CLEARTYPE_QUALITY, DEFAULT_PITCH, face);
 	}

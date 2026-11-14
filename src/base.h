@@ -42,16 +42,19 @@ static inline bool rect_contains(Rect r, int x, int y) { return x >= r.x0 && x <
 static inline int floor_div(int a, int b) { int q = a / b; if ((a % b != 0) && ((a < 0) != (b < 0))) q--; return q; }
 static inline int tile_of(int v) { return v >> TILE_SHIFT; } /* arithmetic shift = floor for 256 */
 
-void *xmalloc(size_t n);
-void *xcalloc(size_t n, size_t sz);
-void *xrealloc(void *p, size_t n);
-char *xstrdup(const char *s);
+/* Allocation: xmalloc/xcalloc/xrealloc/xstrdup/xfree with the file's PC_MEM_TAG (trace/alloc.h). */
+#include "trace/alloc.h"
 
-/* Runs fn(ctx, i) for i in [0, n) on the worker pool and waits. Falls back to a plain loop for n <= 1. */
+/* Runs fn(ctx, i) for i in [0, n) on the worker pool and waits. Falls back to a plain loop for n <= 1.
+ * Implemented in plat_win32.c. */
+#define PAR_MAX_THREADS 32
 typedef void (*ParFn)(void *ctx, int i);
 void par_init(void);
 void par_for(int n, ParFn fn, void *ctx);
 int par_threads(void);
+/* 0 for the thread that called par_for (or any thread outside the pool), 1.. for workers:
+ * an index into per-worker scratch buffers. */
+int par_worker_index(void);
 
 double now_ms(void);
 

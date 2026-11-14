@@ -1,3 +1,4 @@
+#define PC_MEM_TAG MEM_MISC
 #include "color.h"
 
 const char *mode_name(ColorMode m) {

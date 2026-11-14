@@ -1,7 +1,10 @@
+#define PC_MEM_TAG MEM_UI
 /* PhotoCraft C: Win32 entry point. Owns the window, turns mouse/pen/keyboard messages into
  * app calls, and provides the platform services (file dialogs, messages) the engine asks for. */
 #include "app.h"
 #include "io.h"
+#include "plat.h"
+#include "trace/trace.h"
 #include <stdio.h>
 #include <commdlg.h>
 #include <shellapi.h>
@@ -9,6 +12,11 @@
 
 static App g_app;
 static HWND g_hwnd;
+static uint64_t g_input_tick; /* first input not yet shown on screen, for G_INPUT_LATENCY_MS */
+
+static void note_input(void) {
+	if (!g_input_tick) g_input_tick = plat_ticks();
+}
 #define ANTS_TIMER 1
 
 static int key_mods(void) {
@@ -129,6 +137,7 @@ static LRESULT handle_pointer(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		UINT32 count = 0;
 		POINTER_PEN_INFO hist[64];
 		count = 64;
+		note_input();
 		if (GetPointerPenInfoHistory(id, &count, hist) && count > 1) {
 			if (count > 64) count = 64;
 			for (int i = (int)count - 1; i >= 0; i--) { /* oldest first */
@@ -164,8 +173,19 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		PAINTSTRUCT ps;
 		HDC dc = BeginPaint(hwnd, &ps);
 		app_frame(a);
-		BitBlt(dc, 0, 0, u->fb.w, u->fb.h, u->fb.dc, 0, 0, SRCCOPY);
+		{
+			PC_ZONE_BEGIN("present", CAT_UI);
+			BitBlt(dc, 0, 0, u->fb.w, u->fb.h, u->fb.dc, 0, 0, SRCCOPY);
+			PC_ZONE_END();
+		}
 		EndPaint(hwnd, &ps);
+		if (g_input_tick) {
+			trace_gauge(G_INPUT_LATENCY_MS, (double)(plat_ticks() - g_input_tick) * 1000.0 / (double)plat_tick_freq());
+			g_input_tick = 0;
+		}
+		trace_gauge(G_FRAME_MS, a->frame_ms);
+		PC_COUNT(C_FRAMES, 1);
+		trace_frame_end();
 		update_ants_timer();
 		return 0;
 	}
@@ -195,6 +215,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		u->my = y;
 		u->mods = key_mods();
 		if (a->canvas_drag && !a->pen_active) app_canvas_motion(a, x, y, 1.0f, u->mods);
+		note_input();
 		InvalidateRect(hwnd, NULL, FALSE);
 		return 0;
 	}
@@ -322,6 +343,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	(void)prev; (void)cmd;
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
+	trace_init();
 	par_init();
 	io_init();
 
@@ -357,8 +379,9 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 
 	int argc = 0;
 	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-	if (argv && argc > 1) {
-		if (session_open_path(&g_app.s, argv[1])) app_after_document(&g_app);
+	for (int i = 1; argv && i < argc; i++) {
+		if (wcscmp(argv[i], L"--trace") == 0) { g_app.hud = true; trace_set_enabled(true); continue; }
+		if (session_open_path(&g_app.s, argv[i])) app_after_document(&g_app);
 	}
 	if (argv) LocalFree(argv);
 

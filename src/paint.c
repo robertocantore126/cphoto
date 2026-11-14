@@ -1,4 +1,6 @@
+#define PC_MEM_TAG MEM_STROKE
 #include "paint.h"
+#include "trace/trace.h"
 
 void brush_default(BrushSettings *b) {
 	memset(b, 0, sizeof *b);
@@ -98,8 +100,8 @@ void stroke_begin(StrokeRenderer *s, const BrushSettings *b, const Surface *laye
 
 void stroke_end(StrokeRenderer *s) {
 	if (s->cov) {
-		for (int i = 0; i < s->ctw * s->cth; i++) free(s->cov[i]);
-		free(s->cov);
+		for (int i = 0; i < s->ctw * s->cth; i++) xfree(s->cov[i]);
+		xfree(s->cov);
 	}
 	surface_free(&s->pre);
 	memset(s, 0, sizeof *s);
@@ -166,6 +168,7 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure) {
 		}
 	}
 	s->ndabs++;
+	PC_COUNT(C_DABS, 1);
 	return r;
 }
 
@@ -173,6 +176,8 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure) {
 static void apply(StrokeRenderer *s, Rect r, Surface *target) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
+	PC_ZONE_BEGIN("paint.apply", CAT_CPU);
+	PC_COUNT(C_STROKE_PIXELS, (int64_t)n);
 	float *buf = xmalloc(n * 4 * sizeof(float));
 	float *sel = NULL;
 	surface_read_rgba_region(&s->pre, r, buf);
@@ -204,11 +209,12 @@ static void apply(StrokeRenderer *s, Rect r, Surface *target) {
 		}
 	}
 	surface_write_rgba_region(target, r, buf);
-	free(buf);
-	free(sel);
+	xfree(buf);
+	xfree(sel);
+	PC_ZONE_END();
 }
 
-Rect stroke_add(StrokeRenderer *s, StrokePoint p, Surface *target) {
+static Rect stroke_add_impl(StrokeRenderer *s, StrokePoint p, Surface *target) {
 	Rect dmg = { 0, 0, 0, 0 };
 	if (!s->has_last) {
 		dmg = place_dab(s, p.x, p.y, p.pressure);
@@ -235,4 +241,11 @@ Rect stroke_add(StrokeRenderer *s, StrokePoint p, Surface *target) {
 		s->bounds = rect_union(s->bounds, dmg);
 	}
 	return dmg;
+}
+
+Rect stroke_add(StrokeRenderer *s, StrokePoint p, Surface *target) {
+	PC_ZONE_BEGIN("paint.stroke_add", CAT_CPU);
+	Rect r = stroke_add_impl(s, p, target);
+	PC_ZONE_END();
+	return r;
 }

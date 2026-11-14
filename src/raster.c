@@ -1,6 +1,7 @@
+#define PC_MEM_TAG MEM_TILE
 #include "raster.h"
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
+#include "plat.h"
+#include "trace/trace.h"
 
 static inline uint32_t hash_xy(int x, int y) {
 	uint32_t h = (uint32_t)x * 0x9E3779B1u ^ ((uint32_t)y * 0x85EBCA77u + 0x632BE5ABu);
@@ -14,10 +15,16 @@ static Tile *tile_alloc(size_t bytes) {
 	Tile *t = xmalloc(sizeof(Tile) + bytes);
 	t->refs = 1;
 	t->pad = 0;
+	PC_COUNT(C_TILE_CREATED, 1);
 	return t;
 }
-static inline void tile_retain(Tile *t) { InterlockedIncrement(&t->refs); }
-static inline void tile_release(Tile *t) { if (InterlockedDecrement(&t->refs) == 0) free(t); }
+static inline void tile_retain(Tile *t) { plat_inc(&t->refs); }
+static inline void tile_release(Tile *t) {
+	if (plat_dec(&t->refs) == 0) {
+		PC_COUNT(C_TILE_FREED, 1);
+		xfree(t);
+	}
+}
 
 void surface_init(Surface *s, PixelFormat fmt, const float *def) {
 	memset(s, 0, sizeof *s);
@@ -31,7 +38,7 @@ void surface_init(Surface *s, PixelFormat fmt, const float *def) {
 
 void surface_free(Surface *s) {
 	for (int i = 0; i < s->cap; i++) if (s->slots[i].t) tile_release(s->slots[i].t);
-	free(s->slots);
+	xfree(s->slots);
 	s->slots = NULL;
 	s->cap = s->count = 0;
 }
@@ -79,7 +86,7 @@ static void grow(Surface *s) {
 		while (ns[j].t) j = (j + 1) & m;
 		ns[j] = e;
 	}
-	free(s->slots);
+	xfree(s->slots);
 	s->slots = ns;
 	s->cap = ncap;
 }
@@ -124,6 +131,7 @@ uint8_t *surface_tile_mut(Surface *s, int tx, int ty) {
 		if (t->refs == 1) return t->data;
 		Tile *c = tile_alloc(bytes);
 		memcpy(c->data, t->data, bytes);
+		PC_COUNT(C_TILE_COW_COPY, 1);
 		s->slots[i].t = c;
 		tile_release(t);
 		return c->data;

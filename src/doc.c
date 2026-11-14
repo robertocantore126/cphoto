@@ -1,10 +1,10 @@
+#define PC_MEM_TAG MEM_DOC
 #include "doc.h"
+#include "plat.h"
 #include <stdio.h>
-#define WIN32_LEAN_AND_MEAN
-#include <windows.h>
 
-static volatile LONG64 g_next_id = 1;
-uint64_t next_id(void) { return (uint64_t)InterlockedIncrement64(&g_next_id); }
+static volatile int64_t g_next_id = 1;
+uint64_t next_id(void) { return (uint64_t)plat_add64(&g_next_id, 1); }
 
 PixelFormat doc_layer_format(const Document *d) { return pf_make(d->mode, d->depth, true); }
 Rect doc_bounds(const Document *d) { return rect_make(0, 0, d->w, d->h); }
@@ -77,9 +77,9 @@ Document *doc_clone(const Document *s) {
 void doc_free(Document *d) {
 	if (!d) return;
 	for (int i = 0; i < d->nlayers; i++) layer_free(&d->layers[i]);
-	free(d->layers);
+	xfree(d->layers);
 	surface_free(&d->selection);
-	free(d);
+	xfree(d);
 }
 
 Layer *doc_active(Document *d) {
