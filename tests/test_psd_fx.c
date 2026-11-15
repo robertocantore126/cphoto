@@ -15,6 +15,8 @@
 #include "io.h"
 #include "psd.h"
 #include "psd_fx.h"
+#include "psd_fx_dist.h"
+#include "psd_fx_map.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <math.h>
@@ -141,6 +143,30 @@ static uint8_t *rec(uint8_t *p, const char *key, uint32_t size) {
 	return p + 12;
 }
 
+/* fxmap_dist_exact starts the outside field from the coverage of the nearest shape pixel, as
+ * PhotoCraft's dist_outside does. On a hard edge that correction is zero, which is why no fixture
+ * moved when it was added; on a half-covered edge it pushes the field out by that half pixel. */
+static void distance_seed(void) {
+	int w = 24, h = 4;
+	FxMap hard = fxmap_new(w, h, 0.0f), soft = fxmap_new(w, h, 0.0f);
+	char msg[200];
+	for (int y = 0; y < h; y++) {
+		hard.v[y * w + 12] = 1.0f;
+		soft.v[y * w + 12] = 0.5f; /* covered halfway: the edge sits half a pixel further right */
+	}
+	FxMap a = fxmap_dist_exact(&hard, true), b = fxmap_dist_exact(&soft, true);
+	float da = a.v[1 * w + 4], db = b.v[1 * w + 4]; /* both eight pixels from column 12 */
+	snprintf(msg, sizeof msg, "8 px from a full edge is 7.5, got %.3f", (double)da);
+	check(fabsf(da - 7.5f) < 1e-3f, msg);
+	snprintf(msg, sizeof msg, "8 px from a half-covered one is 8.0, got %.3f", (double)db);
+	check(fabsf(db - 8.0f) < 1e-3f, msg);
+	printf("  distance seed: full edge %.2f, half-covered %.2f (same 8 px)\n", (double)da, (double)db);
+	fxmap_free(&a);
+	fxmap_free(&b);
+	fxmap_free(&hard);
+	fxmap_free(&soft);
+}
+
 static void legacy_effects(void) {
 	uint8_t b[256];
 	memset(b, 0, sizeof b);
@@ -214,17 +240,20 @@ int main(void) {
 		{ L"innerglow.psd", 7, 95.4 },
 		{ L"bevel.psd", 10, 96.7 },
 		{ L"emboss.psd", 19, 94.8 },
-		/* The same two styles over a rectangle turned 20 degrees: anti-aliased oblique edges, which
-		 * is where a chisel's ramps follow the pixel staircase unless the edge is placed by its
-		 * coverage (psd_fx_dist.c). */
-		{ L"bevel-rot.psd", 160, 96.2 }, /* two pixels at a corner brightness 53 against 213: open */
-		{ L"emboss-rot.psd", 160, 94.9 },
+		/* The same two styles over a rectangle turned 20 degrees: oblique edges, which is where a
+		 * chisel's ramps follow the pixel staircase unless the edge is placed by its coverage
+		 * (psd_fx_dist.c). The rectangle also runs off the bottom of the canvas, which is what the
+		 * 160s were: the effect map was clipped to the canvas, so the bevel read the canvas edge as
+		 * the layer's (psd_fx_paint.c, psd_fx_build). They are now in line with the straight ones. */
+		{ L"bevel-rot.psd", 10, 96.4 },
+		{ L"emboss-rot.psd", 22, 95.0 },
 		/* The chiselled techniques: their ramps read the distance to the edge, so these are the
 		 * fixtures that exercise psd_fx_dist.c (sharp edges, bevel_dist_*). */
 		{ L"bevel-chisel.psd", 55, 97.3 },
 		{ L"bevel-chisel-soft.psd", 28, 97.2 },
-		{ L"bevel-chisel-rot.psd", 160, 95.3 },
+		{ L"bevel-chisel-rot.psd", 38, 95.3 },
 	};
+	distance_seed();
 	legacy_effects();
 	for (size_t i = 0; i < sizeof FX / sizeof *FX; i++) fixture(dir, FX[i].file, FX[i].maxd, FX[i].exact);
 	if (g_fail) { printf("test_psd_fx: %d failure(s)\n", g_fail); return 1; }

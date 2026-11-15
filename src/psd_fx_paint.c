@@ -428,7 +428,10 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 	if (rect_is_empty(r)) return true;
 	float grow = fx_reach(fx);
 	r = rect_make((int)floorf((float)r.x0 - grow), (int)floorf((float)r.y0 - grow), (int)ceilf((float)r.x1 + grow), (int)ceilf((float)r.y1 + grow));
-	r = rect_isect(r, doc_bounds(d));
+	/* Deliberately not clipped to the canvas: a layer that runs past the edge still has its full shape
+	 * there, and clipping the map would put a false shape edge where the canvas ends, which the bevel
+	 * reads as the real one (its band lands `size` pixels inside the canvas instead of outside it).
+	 * The composite clips; the maps must see the whole layer. */
 	if (rect_is_empty(r)) return true;
 	Ctx c;
 	memset(&c, 0, sizeof c);

@@ -252,16 +252,21 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
   2 a 1; lo spread di ombre e bagliori usa lo stesso metro (`dilate`). Anche la distanza esatta ora
   parte dal coverage del pixel di bordo più vicino (`fxmap_dist_exact`), come `dist_outside`: sui
   bordi binari delle fixture non cambia nulla, su un bordo sfumato sposta il campo di quel che dice
-  l'alpha.
+  l'alpha. Che lo faccia è verificato in `tests/test_psd_fx.c` (`distance_seed`), perché le fixture
+  non possono dimostrarlo: bordo pieno 7,5, bordo coperto a metà 8,0 alla stessa distanza.
 - Nello smusso mancava la **Contour** sull'altezza (era letta solo come gloss per l'illuminazione):
   ora il profilo passa nella sua LUT prima della sfocatura di `soften`, come `bevel.rs`, e gli
   stili Emboss e i cesellati esterni ombreggiano anche il pixel oltre la portata della sfocatura
   che Photoshop continua a inclinare.
-- Aperto: sui rettangoli ruotati una banda di pixel sopra il bordo inferiore esce a ombra piena
-  (15,31,53 contro una rampa 49..58 di Photoshop, max 160) e la fixture non dice perché; e nessuna
-  fixture esercita il raffinamento dei bordi netti, perché il riempimento di una selezione in
-  Photoshop scrive un alpha binario (0 o 255) anche con l'antialiasing chiesto: per provarlo serve
-  una forma con bordi sfumati (testo o forma vettoriale).
+- Risolto: la banda a ombra piena sulle ruotate era la mappa dell'effetto **tagliata su
+  `doc_bounds`**. Il rettangolo ruotato esce dalla tela (y fino a 378 su 360) e il taglio metteva un
+  bordo di forma finto dove finisce la tela, che lo smusso leggeva come quello vero: la sua banda
+  cadeva `size` px *dentro* la tela invece che fuori. Senza taglio (`psd_fx_build`) le tre ruotate
+  passano da 160 livelli a 10 (bevel), 22 (emboss), 38 (chisel), in linea con le loro gemelle dritte.
+  La mappa può ora uscire dalla tela: sono i livelli d'effetto a portare pixel fuori, e a tagliare è
+  il composito. Aperto: nessuna fixture esercita il raffinamento dei bordi netti, perché il
+  riempimento di una selezione in Photoshop scrive un alpha binario (0 o 255) anche con
+  l'antialiasing chiesto: per provarlo serve una forma con bordi sfumati (testo o forma vettoriale).
 - GUI: gli effetti restano livelli propri (`<livello> <effetto>`), quindi si vedono, si spengono e si
   riordinano dal pannello Livelli come qualunque livello; quello che l'import non ha disegnato lo
   dice la barra di stato (`io_last_import_notes()`: «Opened x.psb: 1 adjustment layer(s) not
