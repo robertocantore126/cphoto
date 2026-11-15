@@ -446,27 +446,9 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	if (p->icc_data && p->icc_size > 0) {
 		char pname[64] = "";
 		plat_icc_profile_name(p->icc_data, p->icc_size, pname, sizeof pname);
+		/* kept with the pixels as stored, so a PSD round trip is exact at any depth; Edit >
+		 * Convert to Profile converts on request */
 		doc_set_icc(d, p->icc_data, p->icc_size, pname);
-		if (!strstr(pname, "sRGB")) {
-			for (int i = 0; i < d->nlayers; i++) {
-				Layer *l = &d->layers[i];
-				if (l->kind != LAYER_RASTER) continue;
-				Rect tb = surface_tile_bounds(&l->pixels);
-				if (rect_is_empty(tb)) continue;
-				int rw = rect_w(tb), rh = rect_h(tb);
-				size_t np = (size_t)rw * rh;
-				float *fbuf = xmalloc(np * 4 * sizeof(float));
-				uint8_t *ubuf = xmalloc(np * 4);
-				surface_read_rgba_region(&l->pixels, tb, fbuf);
-				for (size_t k = 0; k < np * 4; k++) ubuf[k] = (uint8_t)iclamp((int)lroundf(fbuf[k] * 255.0f), 0, 255);
-				if (plat_icc_convert_rgba(ubuf, rw, rh, p->icc_data, p->icc_size, NULL, 0)) {
-					for (size_t k = 0; k < np * 4; k++) fbuf[k] = ubuf[k] * (1.0f / 255.0f);
-					surface_write_rgba_region(&l->pixels, tb, fbuf);
-				}
-				xfree(ubuf);
-				xfree(fbuf);
-			}
-		}
 	}
 	d->active = imax(0, d->nlayers - 1);
 	return d;

@@ -144,6 +144,49 @@ static void run(bool with_sel) {
 	engine_transform_chain_drop(&r);
 }
 
+/* The app commits off the UI thread (engine_transform_bg_*): the chain must end where the
+ * synchronous commit leaves it, or the next reopen puts back an older result. */
+static bool bg_commit(Session *s, int *idx, const double rect[4], double q[4][2]) {
+	TfBgWork *w = engine_transform_bg_prepare(s, idx, 1, rect, q, INTERP_BICUBIC, "Free Transform");
+	if (!w) return false;
+	engine_transform_bg_run(w);
+	bool ok = engine_transform_bg_finish(s, w);
+	engine_transform_bg_free(w);
+	return ok;
+}
+
+static void run_bg(void) {
+	static Session s, r;
+	int idx = setup(&s, false), ridx = setup(&r, false);
+	double qa[4][2], qb[4][2], qc[4][2], rect[4], quad[4][2];
+	quad_of(0.55, 12.0, 0, 0, qa);
+	quad_of(0.85, -27.0, 6.5, 3.25, qb);
+	check(bg_commit(&s, &idx, R, qa), "background: first commit runs");
+	check(engine_transform_chain_resume(&s, &idx, 1, rect, quad), "  ...reopening resumes the chain");
+	check(bg_commit(&s, &idx, rect, qb), "  ...a second commit runs off the UI thread");
+	check(engine_transform_apply_quad_layers(&r, &ridx, 1, R, qb, INTERP_BICUBIC, "Free Transform"), "  ...the reference transforms once");
+	float *got = grab(&s, idx), *ref = grab(&r, ridx);
+	long d = diff(got, ref, 0, 0);
+	char what[96];
+	snprintf(what, sizeof what, "  ...two chained commits == one transform (%ld values differ)", d);
+	check(d == 0, what);
+	check(engine_transform_chain_resume(&s, &idx, 1, rect, quad), "  ...the next reopen resumes again");
+	engine_transform_chain_abort(&s);
+	float *now = grab(&s, idx);
+	d = diff(now, got, 0, 0);
+	snprintf(what, sizeof what, "  ...and cancel keeps the last commit (%ld values differ)", d);
+	check(d == 0, what);
+	check(engine_transform_chain_resume(&s, &idx, 1, rect, quad), "  ...reopened once more");
+	for (int i = 0; i < 4; i++) { qc[i][0] = qb[i][0] + 9; qc[i][1] = qb[i][1] + 4; }
+	TfBgWork *w = engine_transform_bg_prepare(&s, &idx, 1, rect, qc, INTERP_BICUBIC, "Free Transform");
+	check(w == NULL, "  ...a whole-pixel move stays an offset (no background warp)");
+	engine_transform_bg_free(w);
+	engine_transform_chain_abort(&s);
+	xfree(got); xfree(ref); xfree(now);
+	engine_transform_chain_drop(&s);
+	engine_transform_chain_drop(&r);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -151,6 +194,7 @@ int main(void) {
 	printf("test_transform_chain: auto-committed transforms resample the originals once\n");
 	run(false);
 	run(true);
+	run_bg();
 	printf("test_transform_chain: %s\n", g_fail ? "FAIL" : "OK");
 	return g_fail ? 1 : 0;
 }

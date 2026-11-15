@@ -48,6 +48,8 @@ typedef struct {
 	void *app;
 } Services;
 
+#define FX_CLIP_PATS (FX_MAX_EFFECTS * 2)
+
 typedef struct Session {
 	Document *doc;          /* NULL: start screen */
 	HistState hist[HISTORY_STATES];
@@ -117,8 +119,10 @@ typedef struct Session {
 	bool fade_mask;
 	bool has_clip_fx;
 	Fx clip_fx;
-	DocPattern clip_fx_pats[FX_MAX_EFFECTS * 2];
+	DocPattern clip_fx_pats[FX_CLIP_PATS];
 	int n_clip_fx_pats;
+	DocPattern clip_layer_fx_pats[FX_CLIP_PATS]; /* the patterns clip_layer_fx paints */
+	int n_clip_layer_fx_pats;
 
 	/* M3 retouch & view state */
 	BrushSettings retouch_brush;
@@ -295,6 +299,8 @@ void layer_fx_set(Session *s, int index, const Fx *fx, bool commit);
 void layer_fx_clear(Session *s, int index);
 void layer_fx_toggle_all(Session *s, int index);
 void layer_fx_toggle_one(Session *s, int index, int effect_index);
+void fx_pats_keep(const Document *d, const Fx *fx, DocPattern *arr, int *n);
+void fx_pats_give(Document *d, const DocPattern *arr, int n);
 bool layer_fx_copy(Session *s, int index);
 bool layer_fx_paste(Session *s, int index);
 bool layer_fx_scale(Session *s, int index, float factor);

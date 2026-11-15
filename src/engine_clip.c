@@ -53,8 +53,10 @@ static bool copy_to_clipboard(Session *s, bool merged) {
 	if (!merged && al && al->fx && al->fx->n > 0) {
 		s->clip_layer_fx = *al->fx;
 		s->has_clip_layer_fx = true;
+		fx_pats_keep(s->doc, al->fx, s->clip_layer_fx_pats, &s->n_clip_layer_fx_pats);
 	} else {
 		s->has_clip_layer_fx = false;
+		fx_pats_keep(NULL, NULL, s->clip_layer_fx_pats, &s->n_clip_layer_fx_pats);
 	}
 	snprintf(s->status, sizeof s->status, "Copied %d \xC3\x97 %d px%s", rect_w(r), rect_h(r), merged ? " (merged)" : "");
 	return true;
@@ -91,6 +93,7 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 	xfree(row);
 	surface_prune(&l.pixels);
 	if (s->has_clip_layer_fx && s->clip_seq == plat_clipboard_sequence()) {
+		fx_pats_give(d, s->clip_layer_fx_pats, s->n_clip_layer_fx_pats); /* from another document */
 		*layer_fx_mut(&l) = s->clip_layer_fx;
 		if (l.fx->n > 0) l.fx_expanded = true;
 	}

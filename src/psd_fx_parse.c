@@ -107,16 +107,18 @@ static void gradient_of(PsdBytes d, FxGradient *g) {
 	if (!psd_desc_object(d, "Grad", &gd)) return;
 	double intr = 4096.0;
 	if (psd_desc_number(gd, "Intr", &intr)) g->smoothness = fclamp((float)intr / 4096.0f, 0.0f, 1.0f);
-	const char *mth = enum_key(gd, "GrdM", "Clss", buf, sizeof buf);
-	g->method = !memcmp(mth, "Prcp", 4) ? GRAD_METHOD_PERCEPTUAL
-		: !memcmp(mth, "Lnr ", 4) ? GRAD_METHOD_LINEAR : GRAD_METHOD_CLASSIC;
+	/* gradientsInterpolationMethod (type gradientInterpolationMethodType) sits beside Grad:
+	 * Perc, Lnr , Gcls; Smooth/Stripes have no engine method and read as Classic */
+	const char *mth = enum_key(d, "gradientsInterpolationMethod", "Gcls", buf, sizeof buf);
+	g->method = !strcmp(mth, "Perc") ? GRAD_METHOD_PERCEPTUAL
+		: !strcmp(mth, "Lnr ") ? GRAD_METHOD_LINEAR : GRAD_METHOD_CLASSIC;
 	int n = psd_desc_list(gd, "Clrs", items, FX_MAX_STOPS);
 	for (int i = 0; i < n && g->nc < FX_MAX_STOPS; i++) {
 		double at, md = 50.0;
 		if (!psd_desc_number(items[i], "Lctn", &at)) continue;
 		g->cat[g->nc] = fclamp((float)at / 4096.0f, 0.0f, 1.0f);
 		psd_desc_number(items[i], "Mdpn", &md);
-		g->cmid[g->nc] = fclamp((float)md / 100.0f, 0.13f, 0.87f);
+		g->cmid[g->nc] = fclamp((float)md / 100.0f, 0.05f, 0.95f); /* Photoshop's range */
 		if (!color_of(items[i], "Clr ", g->crgb[g->nc])) continue;
 		g->nc++;
 	}
@@ -126,7 +128,7 @@ static void gradient_of(PsdBytes d, FxGradient *g) {
 		if (!psd_desc_number(items[i], "Lctn", &at)) continue;
 		g->aat[g->na] = fclamp((float)at / 4096.0f, 0.0f, 1.0f);
 		psd_desc_number(items[i], "Mdpn", &md);
-		g->amid[g->na] = fclamp((float)md / 100.0f, 0.13f, 0.87f);
+		g->amid[g->na] = fclamp((float)md / 100.0f, 0.05f, 0.95f);
 		g->aalpha[g->na] = fclamp(num(items[i], "Opct", 100.0f) / 100.0f, 0.0f, 1.0f);
 		g->na++;
 	}

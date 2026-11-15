@@ -156,20 +156,34 @@ bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op) {
 	return true;
 }
 
+/* The refined alpha covers wr only: outside the selection's bounds (plus what the filters reach)
+ * it is 0, so neither the work nor the memory scale with the document. */
+typedef struct { Rect wr; const float *buf; } RefineShapeCtx;
+
+static void refine_shape_fn(void *ctx, Rect r, float *out) {
+	const RefineShapeCtx *c = (const RefineShapeCtx *)ctx;
+	int rw = rect_w(r), ww = rect_w(c->wr);
+	for (int y = r.y0; y < r.y1; y++)
+		memcpy(out + (size_t)(y - r.y0) * rw, c->buf + (size_t)(y - c->wr.y0) * ww + (r.x0 - c->wr.x0), (size_t)rw * sizeof(float));
+}
+
 bool engine_select_refine(Session *s, const RefineParams *p, int output_mode) {
 	if (!s || !s->doc || !p || !s->doc->has_selection) return false;
 	Document *d = s->doc;
-	Rect db = doc_bounds(d);
-	int w = rect_w(db), h = rect_h(db);
+	Rect db = doc_bounds(d), sb = sel_bounds(d);
+	const int margin = 160; /* guided radius 64 + feather kernel 64 + smooth 12 + decontaminate 6 */
+	Rect wr = rect_isect(rect_make(sb.x0 - margin, sb.y0 - margin, sb.x1 + margin, sb.y1 + margin), db);
+	if (rect_is_empty(wr)) return false;
+	int w = rect_w(wr), h = rect_h(wr);
 	size_t n = (size_t)w * h;
 	float *alpha = xmalloc(n * sizeof(float));
-	surface_read_mask_region(&d->selection, db, alpha);
+	surface_read_mask_region(&d->selection, wr, alpha);
 	uint8_t *rgba = xmalloc(n * 4);
-	op_read_source_region_u8(d, doc_active(d), db, true, rgba);
+	op_read_source_region_u8(d, doc_active(d), wr, true, rgba);
 	ops_refine_mask(rgba, alpha, w, h, p);
+	RefineShapeCtx ctx = { wr, alpha };
 	if (output_mode == 0) {
-		ChanShapeCtx ctx = { w, h, alpha };
-		sel_apply_shape(d, db, chan_shape_fn, &ctx, SEL_NEW);
+		sel_apply_shape(d, wr, refine_shape_fn, &ctx, SEL_NEW);
 		s->sel_changed = true;
 		history_push(s, "Select and Mask");
 	} else {
@@ -185,18 +199,26 @@ bool engine_select_refine(Session *s, const RefineParams *p, int output_mode) {
 			target = doc_active(d);
 		}
 		if (target) {
-			if (!target->has_mask) {
-				target->has_mask = true;
-				target->mask_enabled = true;
+			/* the output replaces any mask: hidden everywhere but the refined area */
+			float hidden[4] = { 0, 0, 0, 0 };
+			surface_free(&target->mask);
+			surface_init(&target->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), hidden);
+			target->has_mask = true;
+			target->mask_enabled = true;
+			surface_write_mask_region(&target->mask, wr, alpha);
+			bool decont = p->decontaminate && p->decontam_amount > 0.0f && target->kind == LAYER_RASTER;
+			if (decont && d->depth != SAMPLE_U8) {
+				snprintf(s->status, sizeof s->status, "Decontaminate Colors skipped: it works on 8-bit documents");
+				decont = false;
 			}
-			surface_write_mask_region(&target->mask, db, alpha);
-			if (p->decontaminate && p->decontam_amount > 0.0f && target->kind == LAYER_RASTER) {
+			if (decont) {
 				uint8_t *lrgba = xmalloc(n * 4);
-				op_read_source_region_u8(d, target, db, false, lrgba);
+				op_read_source_region_u8(d, target, wr, false, lrgba);
 				ops_decontaminate_rgba(lrgba, alpha, w, h, p->decontam_amount);
 				float *flt = xmalloc(n * 4 * sizeof(float));
 				for (size_t i = 0; i < n * 4; i++) flt[i] = lrgba[i] * (1.0f / 255.0f);
-				surface_write_rgba_region(&target->pixels, db, flt);
+				surface_write_rgba_region(&target->pixels, wr, flt);
+				surface_prune(&target->pixels);
 				xfree(flt);
 				xfree(lrgba);
 			}

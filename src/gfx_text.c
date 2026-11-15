@@ -170,10 +170,26 @@ static void lru_push_front(int idx) {
 	if (g_tail < 0) g_tail = idx;
 }
 
+/* Linear probing without tombstones (backward-shift delete): a tombstone per eviction used up the
+ * empty slots, and a lookup that finds no empty slot never ends. Each entry after the hole moves
+ * back into it unless its home slot lies cyclically in (hole, entry]. */
 static void ht_remove(uint32_t h, int idx) {
-	uint32_t i = h & (TEXT_SLOTS - 1);
-	for (; g_ht[i] != -1; i = (i + 1) & (TEXT_SLOTS - 1))
-		if (g_ht[i] == idx) { g_ht[i] = -2; return; }
+	const uint32_t m = TEXT_SLOTS - 1;
+	uint32_t i = h & m;
+	while (g_ht[i] != idx) {
+		if (g_ht[i] == -1) return;
+		i = (i + 1) & m;
+	}
+	for (uint32_t j = i;;) {
+		j = (j + 1) & m;
+		if (g_ht[j] == -1) break;
+		uint32_t k = g_entries[g_ht[j]].hash & m;
+		bool stays = i <= j ? (k > i && k <= j) : (k > i || k <= j);
+		if (stays) continue;
+		g_ht[i] = g_ht[j];
+		i = j;
+	}
+	g_ht[i] = -1;
 }
 
 static void raster_mask(FontId f, const wchar_t *w, int n, int gw, int gh, uint8_t *mask) {
@@ -195,9 +211,8 @@ static void raster_mask(FontId f, const wchar_t *w, int n, int gw, int gh, uint8
 static const TextEntry *lookup(FontId f, const char *s) {
 	ht_init_once();
 	uint32_t h = text_hash(f, s);
-	uint32_t i = h & (TEXT_SLOTS - 1), first_tomb = UINT32_MAX;
+	uint32_t i = h & (TEXT_SLOTS - 1);
 	for (; g_ht[i] != -1; i = (i + 1) & (TEXT_SLOTS - 1)) {
-		if (g_ht[i] == -2) { if (first_tomb == UINT32_MAX) first_tomb = i; continue; }
 		int idx = g_ht[i];
 		if (g_entries[idx].hash == h && g_entries[idx].font == (int)f && strcmp(g_entries[idx].s, s) == 0) {
 			PC_COUNT(C_TEXT_HIT, 1);
@@ -205,7 +220,7 @@ static const TextEntry *lookup(FontId f, const char *s) {
 			return &g_entries[idx];
 		}
 	}
-	uint32_t slot = first_tomb != UINT32_MAX ? first_tomb : i;
+	uint32_t slot = i;
 	PC_COUNT(C_TEXT_MISS, 1);
 	PC_ZONE_BEGIN("gfx.text_raster", CAT_UI);
 	int idx;
@@ -216,8 +231,8 @@ static const TextEntry *lookup(FontId f, const char *s) {
 		xfree(g_entries[idx].s);
 		xfree(g_entries[idx].mask);
 		PC_COUNT(C_TEXT_EVICT, 1);
-		/* re-probe in case ht_remove freed a slot */
-		for (slot = h & (TEXT_SLOTS - 1); g_ht[slot] >= 0; slot = (slot + 1) & (TEXT_SLOTS - 1)) {}
+		/* the removal may have shifted entries: probe again for the first empty slot */
+		for (slot = h & (TEXT_SLOTS - 1); g_ht[slot] != -1; slot = (slot + 1) & (TEXT_SLOTS - 1)) {}
 	} else {
 		idx = g_ntext++;
 	}

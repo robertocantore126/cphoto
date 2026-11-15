@@ -216,6 +216,9 @@ void app_frame(App *a) {
 	if (a->s.doc && a->s.doc->id != g_last_doc_id) app_after_document(a);
 	app_transform_poll(a);
 	app_ai_poll(a);
+	/* input while a transform commits in the background: the layers still hold the preview, so
+	 * let the commit land before any panel, key or wheel acts on them */
+	if (app_transform_busy(a) && (u->pressed || u->nkeys > 0 || u->wheel != 0.0f)) app_transform_wait(a);
 	gui_thumbs_frame(a);
 
 	/* a modal dialog takes the input: hide it from the workspace widgets */
@@ -271,7 +274,7 @@ void app_frame(App *a) {
 
 	if (need_chrome) {
 		app_draw_chrome(a, tab, tools, strip, dock, opt, status, menu_owns_press);
-	} else if (a->zoom != a->chrome_zoom) {
+	} else if (a->zoom != a->chrome_zoom || rect_contains(a->canvas_r, u->mx, u->my)) {
 		PC_ZONE_BEGIN("ui.status", CAT_UI);
 		gui_status_bar(a, status);
 		PC_ZONE_END();
@@ -323,6 +326,7 @@ bool app_canvas_wants(App *a, int sx, int sy) {
 
 bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods, bool pen) {
 	if (!app_canvas_wants(a, sx, sy)) return false;
+	if (app_transform_busy(a)) app_transform_wait(a); /* a stroke must not land on the preview */
 	Session *s = &a->s;
 	a->canvas_drag = true;
 	a->pen_active = pen;

@@ -55,13 +55,12 @@ Pen pressure through `WM_POINTER`, including the coalesced samples between messa
 
 Files: PNG/JPEG/BMP/GIF/TIFF in, PNG/JPEG export, and the native layered `.pcc`.
 
-## Not ported yet
+## Overview and remaining gaps
 
-Text/shape/smart layers, vector masks and mask feathering, layer effects, filters, transforms, PSD, colour management
-(ICC), the GPU compositor, brush dynamics beyond pressure, `.pcc` compression (tiles are stored raw).
-Adjustments still missing: Curves (needs its curve editor), Photo Filter, Channel Mixer, Gradient
-Map, Selective Color, Color Lookup; Black & White's Tint and Hue/Saturation's Colorize and hue
-ranges; adjustments in Lab and CMYK documents.
+cphoto has grown beyond the initial port: text, shapes, Smart Objects, extended filters, transforms
+and PSD/PSB import are present in the code, although several of these features are opt-in and PSD/PSB
+export is gated. For a current overview and a comparison with PhotoCraft, including known gaps and
+scope caveats, see [docs/CONFRONTO-PHOTOCRAFT.md](docs/CONFRONTO-PHOTOCRAFT.md).
 
 PhotoCraft is MIT/Apache-2.0 (see LICENSE-MIT, LICENSE-APACHE). Icons: Lucide (ISC), see
 assets/icons. Font: Inter (OFL), see assets/fonts.

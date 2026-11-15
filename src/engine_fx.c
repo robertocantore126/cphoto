@@ -110,23 +110,43 @@ void layer_fx_toggle_one(Session *s, int i, int effect_index) {
 	history_push(s, l->fx->e[effect_index].enabled ? "Show Layer Effect" : "Hide Layer Effect");
 }
 
-static void clip_fx_pats_clear(Session *s) {
-	for (int k = 0; k < s->n_clip_fx_pats; k++) xfree(s->clip_fx_pats[k].rgba);
-	memset(s->clip_fx_pats, 0, sizeof s->clip_fx_pats);
-	s->n_clip_fx_pats = 0;
-}
-
-static void clip_fx_pat_add(Session *s, const Document *d, const char *pid) {
-	if (!pid[0] || s->n_clip_fx_pats >= FX_MAX_EFFECTS * 2) return;
-	for (int m = 0; m < s->n_clip_fx_pats; m++)
-		if (!strcmp(s->clip_fx_pats[m].id, pid)) return;
+static void fx_pat_add(DocPattern *arr, int *n, const Document *d, const char *pid) {
+	if (!pid[0] || *n >= FX_CLIP_PATS) return;
+	for (int m = 0; m < *n; m++)
+		if (!strcmp(arr[m].id, pid)) return;
 	const DocPattern *p = doc_pattern_find(d, pid);
 	if (!p || !p->rgba || p->w <= 0 || p->h <= 0) return;
-	DocPattern *dst = &s->clip_fx_pats[s->n_clip_fx_pats++];
+	DocPattern *dst = &arr[(*n)++];
 	*dst = *p;
+	dst->refs = 0;
 	size_t nb = (size_t)p->w * (size_t)p->h * 4;
 	dst->rgba = xmalloc(nb);
 	memcpy(dst->rgba, p->rgba, nb);
+}
+
+/* Copies of the document patterns fx paints (pattern overlay, stroke, bevel texture), kept with a
+ * clipboard so a paste into another document can add them; fx NULL only empties arr. */
+void fx_pats_keep(const Document *d, const Fx *fx, DocPattern *arr, int *n) {
+	for (int k = 0; k < *n; k++) xfree(arr[k].rgba);
+	memset(arr, 0, sizeof(DocPattern) * FX_CLIP_PATS);
+	*n = 0;
+	if (!d || !fx) return;
+	for (int k = 0; k < fx->n; k++) {
+		fx_pat_add(arr, n, d, fx->e[k].pat_id);
+		fx_pat_add(arr, n, d, fx->e[k].tex_id);
+	}
+}
+
+/* Adds to d the kept patterns it lacks. */
+void fx_pats_give(Document *d, const DocPattern *arr, int n) {
+	for (int k = 0; k < n; k++) {
+		const DocPattern *cp = &arr[k];
+		if (!cp->id[0] || !cp->rgba || doc_pattern_find(d, cp->id)) continue;
+		size_t nb = (size_t)cp->w * (size_t)cp->h * 4;
+		uint8_t *copy = xmalloc(nb);
+		memcpy(copy, cp->rgba, nb);
+		if (!doc_pattern_add(d, cp->id, cp->name, cp->w, cp->h, copy)) xfree(copy);
+	}
 }
 
 bool layer_fx_copy(Session *s, int i) {
@@ -134,13 +154,9 @@ bool layer_fx_copy(Session *s, int i) {
 	if (!d || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
 	const Layer *l = &d->layers[i];
 	if (!l->fx || l->fx->n <= 0) return false;
-	clip_fx_pats_clear(s);
 	s->clip_fx = *l->fx;
 	s->has_clip_fx = true;
-	for (int k = 0; k < l->fx->n; k++) {
-		clip_fx_pat_add(s, d, l->fx->e[k].pat_id);
-		clip_fx_pat_add(s, d, l->fx->e[k].tex_id);
-	}
+	fx_pats_keep(d, l->fx, s->clip_fx_pats, &s->n_clip_fx_pats);
 	return true;
 }
 
@@ -149,14 +165,7 @@ bool layer_fx_paste(Session *s, int i) {
 	if (!d || i < 0 || i >= d->nlayers || !s->has_clip_fx || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
 	Layer *l = &d->layers[i];
 	if (!fx_kind_supported(l)) return false;
-	for (int k = 0; k < s->n_clip_fx_pats; k++) {
-		const DocPattern *cp = &s->clip_fx_pats[k];
-		if (!cp->id[0] || !cp->rgba || doc_pattern_find(d, cp->id)) continue;
-		size_t nb = (size_t)cp->w * (size_t)cp->h * 4;
-		uint8_t *copy = xmalloc(nb);
-		memcpy(copy, cp->rgba, nb);
-		if (!doc_pattern_add(d, cp->id, cp->name, cp->w, cp->h, copy)) xfree(copy);
-	}
+	fx_pats_give(d, s->clip_fx_pats, s->n_clip_fx_pats);
 	*layer_fx_mut(l) = s->clip_fx;
 	if (l->fx->n > 0) l->fx_expanded = true;
 	session_refresh_layer_fx(s, l);

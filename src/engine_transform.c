@@ -333,6 +333,16 @@ static void chain_start(Session *s, const int *idx, int n, const double src_rect
 	s->tf_chain = c;
 }
 
+/* Text and shape layers are drawn from their data: a warp of their pixels would not last, so
+ * they only move (layer_commit_offset moves the data too). */
+static bool layers_have_vector(const Document *d, const int *idx, int n) {
+	for (int i = 0; i < n; i++) {
+		LayerKind k = d->layers[idx[i]].kind;
+		if (k == LAYER_TEXT || k == LAYER_SHAPE) return true;
+	}
+	return false;
+}
+
 /* b == a moved by whole pixels: the commit is an offset, not a resample. */
 static bool quad_shift(const double a[4][2], const double b[4][2], int *dx, int *dy) {
 	double ex = b[0][0] - a[0][0], ey = b[0][1] - a[0][1];
@@ -379,18 +389,24 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 		engine_transform_chain_abort(s); /* reopened and let go unchanged */
 		return true;
 	}
+	double rq0[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] }, { src_rect[2], src_rect[3] }, { src_rect[0], src_rect[3] } };
+	if (layers_have_vector(d, idx, n) && (sel || !quad_shift(chained ? c->quad : rq0, quad, &dx, &dy))) {
+		snprintf(s->status, sizeof s->status, "Text and shape layers can only be moved: rasterize them to transform");
+		return false;
+	}
 	if (!chained) {
 		if (homography_is_identity(&h)) return true;
 		chain_start(s, idx, n, src_rect, sel);
 		c = s->tf_chain;
 	}
-	Rect touched = rect_make(0, 0, 0, 0);
+	Rect touched = rect_make(0, 0, 0, 0), chain_area = rect_make(0, 0, 0, 0);
 	double rq[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] }, { src_rect[2], src_rect[3] }, { src_rect[0], src_rect[3] } };
 	if (chained && !sel && quad_shift(c->quad, quad, &dx, &dy)) {
 		touched = chain_unswap(s, true); /* the committed result, moved */
 		for (int i = 0; i < n; i++) touched = rect_union(touched, shift_layer(s, &d->layers[idx[i]], dx, dy));
+		chain_area = touched; /* originals out, the moved result in: nothing else marked it */
 	} else {
-		if (chained) touched = chain_drop_done(s);
+		if (chained) chain_area = chain_drop_done(s);
 		if (!sel && quad_shift(rq, quad, &dx, &dy)) {
 			for (int i = 0; i < n; i++) {
 				Layer *l = &d->layers[idx[i]];
@@ -413,6 +429,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 			}
 		}
 	}
+	if (!rect_is_empty(chain_area)) session_invalidate(s, rect_isect(chain_area, doc_bounds(d)));
 	history_push(s, label ? label : "Free Transform");
 	c->serial = s->edit_serial;
 	memcpy(c->quad, quad, sizeof c->quad);
@@ -515,6 +532,9 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 	bool sel = n == 1 && d->has_selection;
 	int dx = 0, dy = 0;
 	if (!sel && quad_shift(rq, quad, &dx, &dy)) return NULL;
+	if (layers_have_vector(d, idx, n)) return NULL;
+	const struct TfChain *rc = s->tf_chain;
+	if (rc && rc->resumed && !sel && quad_shift(rc->quad, quad, &dx, &dy)) return NULL; /* an offset, or unchanged */
 	Homography h;
 	if (!homography_rect_to_quad(src_rect, quad, &h)) return NULL;
 	TfBgWork *w = xcalloc(1, sizeof *w);
@@ -567,14 +587,19 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 		const Layer *l = &d->layers[k];
 		if (l->locks.all || (!l->is_background && l->locks.position)) return false;
 	}
+	/* a reopened chain: the layers hold the originals the job warped, the previous result is
+	 * dropped (history has it), exactly as engine_transform_apply_quad_layers does */
 	struct TfChain *c = s->tf_chain;
-	if (c && c->resumed && !chain_matches(s, w->idx, w->n)) engine_transform_chain_abort(s);
-	c = s->tf_chain;
-	if (!c || !c->resumed) {
+	Rect chain_area = rect_make(0, 0, 0, 0);
+	if (c && c->resumed) {
+		if (!chain_matches(s, w->idx, w->n)) return false; /* the caller puts the result back */
+		chain_area = chain_drop_done(s);
+	} else {
 		engine_transform_chain_drop(s);
 		chain_start(s, w->idx, w->n, w->src_rect, w->has_sel);
 		c = s->tf_chain;
 	}
+	if (!rect_is_empty(chain_area)) session_invalidate(s, rect_isect(chain_area, doc_bounds(d)));
 	for (int i = 0; i < w->n; i++) {
 		Layer *l = &d->layers[w->idx[i]];
 		session_invalidate_layer(s, l);

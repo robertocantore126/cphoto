@@ -7,7 +7,7 @@
 #include <string.h>
 
 typedef struct {
-	int w, h;
+	int x0, y0, w, h; /* buf covers the ROI at (x0, y0) */
 	float *buf;
 } QsMaskCtx;
 
@@ -15,7 +15,7 @@ static void qs_mask_fn(void *ctx, Rect r, float *out) {
 	const QsMaskCtx *c = (const QsMaskCtx *)ctx;
 	int rw = rect_w(r), rh = rect_h(r);
 	for (int y = 0; y < rh; y++)
-		memcpy(out + (size_t)y * rw, c->buf + (size_t)(r.y0 + y) * c->w + r.x0, (size_t)rw * sizeof(float));
+		memcpy(out + (size_t)y * rw, c->buf + (size_t)(r.y0 - c->y0 + y) * c->w + (r.x0 - c->x0), (size_t)rw * sizeof(float));
 }
 
 static float point_seg_dist_sq(float px, float py, float ax, float ay, float bx, float by) {
@@ -254,7 +254,7 @@ Rect op_quick_select(Document *d, const Layer *l, const float *pts, int npts, fl
 		}
 	}
 	xfree(fg);
-	QsMaskCtx ctx = { rw, rh, full };
+	QsMaskCtx ctx = { roi.x0, roi.y0, rw, rh, full };
 	Rect changed = sel_apply_shape(d, roi, qs_mask_fn, &ctx, op);
 	xfree(full);
 	PC_ZONE_END();

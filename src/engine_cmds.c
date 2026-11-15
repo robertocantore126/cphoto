@@ -174,6 +174,10 @@ static void c_assign_profile(Session *s) {
 static void c_convert_profile(Session *s) {
 	if (!s || !s->doc) return;
 	Document *d = s->doc;
+	if (d->icc_data && d->icc_size > 0 && !strstr(d->icc_name, "sRGB") && (d->depth != SAMPLE_U8 || d->mode != MODE_RGB)) {
+		snprintf(s->status, sizeof s->status, "Convert to Profile needs an 8-bit RGB document");
+		return;
+	}
 	if (d->icc_data && d->icc_size > 0 && !strstr(d->icc_name, "sRGB")) {
 		for (int i = 0; i < d->nlayers; i++) {
 			Layer *l = &d->layers[i];

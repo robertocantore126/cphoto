@@ -371,9 +371,10 @@ bool plat_image_decode_icc(const wchar_t *path, int *w, int *h, uint8_t **rgba, 
 			    SUCCEEDED(IWICColorContext_GetProfileBytes(cc, 0, NULL, &csz)) && csz > 0) {
 				uint8_t *buf = xmalloc(csz);
 				if (SUCCEEDED(IWICColorContext_GetProfileBytes(cc, csz, buf, &csz))) {
-					*icc_out = buf;
-					*icc_len = csz;
-					plat_icc_convert_rgba(*rgba, *w, *h, buf, csz, NULL, 0);
+					/* converted to sRGB: the profile no longer describes the pixels, drop it; kept
+					 * (with the pixels as they are) only when the conversion failed */
+					if (plat_icc_convert_rgba(*rgba, *w, *h, buf, csz, NULL, 0)) xfree(buf);
+					else { *icc_out = buf; *icc_len = csz; }
 				} else {
 					xfree(buf);
 				}

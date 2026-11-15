@@ -185,6 +185,7 @@ static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
 
 bool app_transform_start(App *a, TransformMode mode) {
 	if (!cphoto_env_on("CPHOTO_TRANSFORM") || !a || !a->s.doc) return false;
+	if (app_transform_busy(a)) app_transform_wait(a); /* the previous commit lands first */
 	if (app_transform_active(a)) { g_tf.mode = mode; return true; }
 	Document *d = a->s.doc;
 	bool several = layer_selected_count(d) > 1 || doc_active(d)->kind == LAYER_GROUP;

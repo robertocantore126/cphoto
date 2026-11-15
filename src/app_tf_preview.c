@@ -237,5 +237,7 @@ void tf_preview_swap_saved(App *a, bool to_saved) {
 		bool hm = l->has_mask; l->has_mask = t->saved_has_mask; t->saved_has_mask = hm;
 		int ox = l->ox; l->ox = t->sox; t->sox = ox;
 		int oy = l->oy; l->oy = t->soy; t->soy = oy;
+		/* the preview hides the effects: a commit must clone them as the layer had them */
+		if (l->fx) { bool on = l->fx->on; l->fx->on = t->saved_fx_on; t->saved_fx_on = on; }
 	}
 }

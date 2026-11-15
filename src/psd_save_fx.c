@@ -74,15 +74,14 @@ static void common(PsdW *w, const FxEffect *e) {
 
 static void gradient_keys(PsdW *w, const FxGradient *g) {
 	static const char *styles[5] = { "Lnr ", "Rdl ", "Angl", "Rflc", "Dmnd" };
-	static const char *methods[3] = { "Clss", "Prcp", "Lnr " };
+	static const char *methods[3] = { "Gcls", "Perc", "Lnr " }; /* GRAD_METHOD_* order */
 	pw_obj(w, "Grad", "Grdn");
 	pw_text(w, "Nm  ", "Custom");
 	pw_enum(w, "GrdF", "GrdF", "CstS");
 	pw_doub(w, "Intr", (double)fclamp(g->smoothness, 0.0f, 1.0f) * 4096.0);
-	pw_enum(w, "GrdM", "Grmd", methods[iclamp(g->method, 0, 2)]);
 	pw_list(w, "Clrs");
 	for (int i = 0; i < g->nc; i++) {
-		float md = g->cmid[i] > 0.0f ? fclamp(g->cmid[i], 0.13f, 0.87f) : 0.50f;
+		float md = g->cmid[i] > 0.0f ? fclamp(g->cmid[i], 0.05f, 0.95f) : 0.50f;
 		pw_obj(w, NULL, "Clrt");
 		rgb_obj(w, "Clr ", g->crgb[i]);
 		pw_enum(w, "Type", "Clry", "UsrS");
@@ -94,7 +93,7 @@ static void gradient_keys(PsdW *w, const FxGradient *g) {
 	pw_list(w, "Trns");
 	int na = g->na > 0 ? g->na : 2;
 	for (int i = 0; i < na; i++) {
-		float md = (g->na > 0 && g->amid[i] > 0.0f) ? fclamp(g->amid[i], 0.13f, 0.87f) : 0.50f;
+		float md = (g->na > 0 && g->amid[i] > 0.0f) ? fclamp(g->amid[i], 0.05f, 0.95f) : 0.50f;
 		pw_obj(w, NULL, "TrnS");
 		pw_unit(w, "Opct", "#Prc", g->na > 0 ? fclamp(g->aalpha[i], 0, 1) * 100.0 : 100.0);
 		pw_long(w, "Lctn", g->na > 0 ? (int32_t)lroundf(fclamp(g->aat[i], 0, 1) * 4096.0f) : (i ? 4096 : 0));
@@ -104,6 +103,7 @@ static void gradient_keys(PsdW *w, const FxGradient *g) {
 	pw_end(w);
 	pw_end(w);
 	pw_unit(w, "Angl", "#Ang", g->angle);
+	pw_enum(w, "gradientsInterpolationMethod", "gradientInterpolationMethodType", methods[iclamp(g->method, 0, 2)]);
 	pw_enum(w, "Type", "GrdT", styles[iclamp(g->style, 0, 4)]);
 	pw_bool(w, "Rvrs", g->reverse);
 	pw_bool(w, "Algn", g->align);

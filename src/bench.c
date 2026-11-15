@@ -381,7 +381,7 @@ bool headless_run_file(Session *s, const wchar_t *script, const wchar_t *doc_pat
 		if (!headless_line(s, verb, q + off, line, err, cap)) ok = false;
 	}
 	xfree(text);
-	const wchar_t *save_to = (out_path && out_path[0]) ? out_path : doc_path;
+	const wchar_t *save_to = out_path; /* only --out saves: the input stays as it was */
 	if (ok && save_to && save_to[0] && s->doc) {
 		if (!session_save_path(s, save_to)) {
 			if (err && cap) snprintf(err, cap, "could not save document");
