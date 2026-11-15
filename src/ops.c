@@ -181,50 +181,103 @@ Rect sel_invert(Document *d) {
 
 /* ---------------- fills ---------------- */
 
-/* Applies f(pixel, coverage) over r, where coverage is the selection (or 1). */
-typedef void (*PixelFn)(void *ctx, int x, int y, float *px, float cov);
+/* Applies f(row, coverage) over r, where coverage is the selection (or NULL for 1). */
+typedef void (*RowFn)(void *ctx, int x0, int y, int n, float *px, const float *cov);
 
-static void map_pixels(Document *d, Layer *l, Rect r, PixelFn fn, void *ctx) {
+typedef struct {
+	const Document *d;
+	const Layer *l;
+	Rect band;
+	int tx0, ntx;
+	RowFn fn;
+	void *ctx;
+	float **out_bufs;
+} MapBandCtx;
+
+static void map_tile_worker(void *p, int i) {
+	MapBandCtx *mc = p;
+	int tx = mc->tx0 + i;
+	Rect tb = rect_isect(tile_rect(tx, mc->band.y0 / TILE_SIZE), mc->band);
+	if (rect_is_empty(tb)) return;
+	int rw = rect_w(tb), rh = rect_h(tb);
+	size_t n = (size_t)rw * rh;
+	float *buf = xmalloc(n * 4 * sizeof(float));
+	float *sel = NULL;
+	surface_read_rgba_region(&mc->l->pixels, tb, buf);
+	if (mc->d->has_selection) {
+		sel = xmalloc(n * sizeof(float));
+		surface_read_mask_region(&mc->d->selection, tb, sel);
+	}
+	for (int y = tb.y0; y < tb.y1; y++) {
+		size_t row_off = (size_t)(y - tb.y0) * rw;
+		mc->fn(mc->ctx, tb.x0, y, rw, buf + row_off * 4, sel ? sel + row_off : NULL);
+	}
+	xfree(sel);
+	mc->out_bufs[i] = buf;
+}
+
+static void map_pixels(Document *d, Layer *l, Rect r, RowFn fn, void *ctx) {
 	r = rect_isect(r, doc_bounds(d));
 	if (rect_is_empty(r)) return;
-	/* tile-row bands keep the scratch buffers small on big documents */
-	for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
-		Rect b = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
-		size_t n = (size_t)rect_w(b) * rect_h(b);
-		float *buf = xmalloc(n * 4 * sizeof(float));
-		float *sel = NULL;
-		surface_read_rgba_region(&l->pixels, b, buf);
-		if (d->has_selection) {
-			sel = xmalloc(n * sizeof(float));
-			surface_read_mask_region(&d->selection, b, sel);
-		}
-		for (int y = b.y0; y < b.y1; y++)
-			for (int x = b.x0; x < b.x1; x++) {
-				size_t i = (size_t)(y - b.y0) * rect_w(b) + (x - b.x0);
-				float c = sel ? sel[i] : 1.0f;
-				if (c > 0.0f) fn(ctx, x, y, buf + i * 4, c);
+	if (!cphoto_env_on("CPHOTO_PAR_FILL")) {
+		for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
+			Rect b = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
+			int rw = rect_w(b), rh = rect_h(b);
+			size_t n = (size_t)rw * rh;
+			float *buf = xmalloc(n * 4 * sizeof(float));
+			float *sel = NULL;
+			surface_read_rgba_region(&l->pixels, b, buf);
+			if (d->has_selection) {
+				sel = xmalloc(n * sizeof(float));
+				surface_read_mask_region(&d->selection, b, sel);
 			}
-		surface_write_rgba_region(&l->pixels, b, buf);
-		xfree(buf);
-		xfree(sel);
+			for (int y = b.y0; y < b.y1; y++) {
+				size_t row_off = (size_t)(y - b.y0) * rw;
+				fn(ctx, b.x0, y, rw, buf + row_off * 4, sel ? sel + row_off : NULL);
+			}
+			surface_write_rgba_region(&l->pixels, b, buf);
+			xfree(buf);
+			xfree(sel);
+		}
+		return;
 	}
+	int tx0 = r.x0 / TILE_SIZE, tx1 = (r.x1 - 1) / TILE_SIZE, ntx = tx1 - tx0 + 1;
+	float **out_bufs = xcalloc((size_t)ntx, sizeof(float *));
+	for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
+		Rect band = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
+		MapBandCtx mc = { d, l, band, tx0, ntx, fn, ctx, out_bufs };
+		if (ntx == 1) map_tile_worker(&mc, 0);
+		else par_for(ntx, map_tile_worker, &mc);
+		for (int i = 0; i < ntx; i++) {
+			if (!out_bufs[i]) continue;
+			Rect tb = rect_isect(tile_rect(tx0 + i, by / TILE_SIZE), band);
+			surface_write_rgba_region(&l->pixels, tb, out_bufs[i]);
+			xfree(out_bufs[i]);
+			out_bufs[i] = NULL;
+		}
+	}
+	xfree(out_bufs);
 }
 
 typedef struct { float rgba[4]; BlendMode mode; float opacity; bool atop; } FillCtx;
 
-static void fill_px(void *ctx, int x, int y, float *px, float c) {
-	FillCtx *f = ctx;
-	float a = c * f->opacity;
-	if (f->mode == BLEND_DISSOLVE) { a = dither_noise(x, y) < a ? 1.0f : 0.0f; }
+static void fill_row(void *ctx, int x0, int y, int n, float *px, const float *cov) {
+	const FillCtx *f = ctx;
 	BlendMode m = f->mode == BLEND_DISSOLVE ? BLEND_NORMAL : f->mode;
-	if (f->atop) composite_atop(m, px, f->rgba, a, px);
-	else composite(m, px, f->rgba, a, px);
+	for (int i = 0; i < n; i++, px += 4) {
+		float c = cov ? cov[i] : 1.0f;
+		if (c <= 0.0f) continue;
+		float a = c * f->opacity;
+		if (f->mode == BLEND_DISSOLVE) a = dither_noise(x0 + i, y) < a ? 1.0f : 0.0f;
+		if (f->atop) composite_atop(m, px, f->rgba, a, px);
+		else composite(m, px, f->rgba, a, px);
+	}
 }
 
 static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
 	FillCtx f = { { rgba[0], rgba[1], rgba[2], rgba[3] }, mode, opacity, preserve_alpha || layer_alpha_locked(l) };
-	map_pixels(d, l, r, fill_px, &f);
+	map_pixels(d, l, r, fill_row, &f);
 	TileInterner in = { 0 }; /* a solid fill costs one tile per value (E2) */
 	surface_share_uniform_in(&l->pixels, r, &in);
 	interner_free(&in);
@@ -233,11 +286,15 @@ static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode m
 
 typedef struct { const float *bg; bool to_bg; } ClearCtx;
 
-static void clear_px(void *ctx, int x, int y, float *px, float c) {
-	ClearCtx *k = ctx;
-	(void)x; (void)y;
-	if (k->to_bg) composite(BLEND_NORMAL, px, k->bg, c, px);
-	else px[3] *= 1.0f - c;
+static void clear_row(void *ctx, int x0, int y, int n, float *px, const float *cov) {
+	const ClearCtx *k = ctx;
+	(void)x0; (void)y;
+	for (int i = 0; i < n; i++, px += 4) {
+		float c = cov ? cov[i] : 1.0f;
+		if (c <= 0.0f) continue;
+		if (k->to_bg) composite(BLEND_NORMAL, px, k->bg, c, px);
+		else px[3] *= 1.0f - c;
+	}
 }
 
 Rect op_clear(Document *d, Layer *l, const float bg[4]) {
@@ -247,7 +304,7 @@ Rect op_clear(Document *d, Layer *l, const float bg[4]) {
 		surface_clear(&l->pixels);
 		return r;
 	}
-	map_pixels(d, l, r, clear_px, &k);
+	map_pixels(d, l, r, clear_row, &k);
 	if (!l->is_background) surface_prune(&l->pixels);
 	return r;
 }
@@ -390,6 +447,7 @@ typedef struct {
 	float x0, y0, dx, dy, len2, len;
 	float fg[4], bg[4];
 	const GradientOptions *o;
+	bool atop;
 } GradCtx;
 
 void op_gradient_eval_preset(int preset, bool transparency, bool reverse, float t, const float fg[4], const float bg[4], float out[4]) {
@@ -421,48 +479,51 @@ void op_gradient_eval_preset(int preset, bool transparency, bool reverse, float 
 	if (!transparency) out[3] = 1.0f;
 }
 
-static void grad_px(void *ctx, int x, int y, float *px, float c) {
-	GradCtx *g = ctx;
-	float vx = x + 0.5f - g->x0, vy = y + 0.5f - g->y0;
-	float t;
-	switch (g->o->type) {
-	case GRAD_RADIAL: t = g->len > 0 ? sqrtf(vx * vx + vy * vy) / g->len : 1.0f; break;
-	case GRAD_ANGLE: {
-		float a = atan2f(vy, vx) - atan2f(g->dy, g->dx);
-		t = a / (2.0f * 3.14159265f);
-		t -= floorf(t);
-		break;
+static void grad_row(void *ctx, int x0, int y, int n, float *px, const float *cov) {
+	const GradCtx *g = ctx;
+	float vy = (float)y + 0.5f - g->y0;
+	float vx = (float)x0 + 0.5f - g->x0;
+	float inv_l2 = g->len2 > 0.0f ? 1.0f / g->len2 : 0.0f;
+	float dt_x = g->dx * inv_l2, dt_y = -g->dy * inv_l2;
+	float t_lin = g->len2 > 0.0f ? (vx * g->dx + vy * g->dy) * inv_l2 : 1.0f;
+	float u_y = g->len2 > 0.0f ? (-vx * g->dy + vy * g->dx) * inv_l2 : 1.0f;
+	float dir_ang = g->o->type == GRAD_ANGLE ? atan2f(g->dy, g->dx) : 0.0f;
+	for (int i = 0; i < n; i++, px += 4, vx += 1.0f, t_lin += dt_x, u_y += dt_y) {
+		float c = cov ? cov[i] : 1.0f;
+		if (c <= 0.0f) continue;
+		float t;
+		switch (g->o->type) {
+		case GRAD_RADIAL: t = g->len > 0.0f ? sqrtf(vx * vx + vy * vy) / g->len : 1.0f; break;
+		case GRAD_ANGLE: {
+			float a = atan2f(vy, vx) - dir_ang;
+			t = a * (1.0f / (2.0f * 3.14159265f));
+			t -= floorf(t);
+			break;
+		}
+		case GRAD_REFLECTED: t = g->len2 > 0.0f ? fabsf(t_lin) : 1.0f; break;
+		case GRAD_DIAMOND: t = g->len2 > 0.0f ? fmax2(fabsf(t_lin), fabsf(u_y)) : 1.0f; break;
+		default: t = t_lin; break;
+		}
+		float col[4];
+		if (g->o->custom.nc >= 1) {
+			float gt = fclamp(t, 0.0f, 1.0f);
+			if (g->o->reverse) gt = 1.0f - gt;
+			op_gradient_sample(&g->o->custom, gt, col);
+			if (!g->o->transparency) col[3] = 1.0f;
+		} else {
+			op_gradient_eval_preset(g->o->preset, g->o->transparency, g->o->reverse, t, g->fg, g->bg, col);
+		}
+		if (g->o->dither) {
+			float dn = (dither_noise(x0 + i, y) - 0.5f) / 255.0f;
+			for (int k = 0; k < 3; k++) col[k] = fclamp(col[k] + dn, 0.0f, 1.0f);
+		}
+		float a = c * g->o->opacity;
+		BlendMode m = g->o->mode;
+		if (m == BLEND_DISSOLVE) { a = dither_noise(x0 + i, y) < a ? 1.0f : 0.0f; m = BLEND_NORMAL; }
+		if (g->atop) composite_atop(m, px, col, a, px);
+		else composite(m, px, col, a, px);
 	}
-	case GRAD_REFLECTED: t = g->len2 > 0 ? fabsf((vx * g->dx + vy * g->dy) / g->len2) : 1.0f; break;
-	case GRAD_DIAMOND: {
-		/* distance in the gradient's own axes, max-norm */
-		float ux = g->len2 > 0 ? (vx * g->dx + vy * g->dy) / g->len2 : 1.0f;
-		float uy = g->len2 > 0 ? (-vx * g->dy + vy * g->dx) / g->len2 : 1.0f;
-		t = fmax2(fabsf(ux), fabsf(uy));
-		break;
-	}
-	default: t = g->len2 > 0 ? (vx * g->dx + vy * g->dy) / g->len2 : 1.0f; break;
-	}
-	float col[4];
-	if (g->o->custom.nc >= 1) { /* the session fills it from the preset when unedited */
-		float gt = fclamp(t, 0.0f, 1.0f);
-		if (g->o->reverse) gt = 1.0f - gt;
-		op_gradient_sample(&g->o->custom, gt, col);
-		if (!g->o->transparency) col[3] = 1.0f;
-	} else {
-		op_gradient_eval_preset(g->o->preset, g->o->transparency, g->o->reverse, t, g->fg, g->bg, col);
-	}
-	if (g->o->dither) {
-		float n = (dither_noise(x, y) - 0.5f) / 255.0f;
-		for (int i = 0; i < 3; i++) col[i] = fclamp(col[i] + n, 0, 1);
-	}
-	float a = c * g->o->opacity;
-	BlendMode m = g->o->mode;
-	if (m == BLEND_DISSOLVE) { a = dither_noise(x, y) < a ? 1.0f : 0.0f; m = BLEND_NORMAL; }
-	composite(m, px, col, a, px);
 }
-
-typedef struct { GradCtx *g; bool atop; } GradAtop;
 
 static Rect op_gradient_impl(Document *d, Layer *l, float x0, float y0, float x1, float y1, const float fg[4], const float bg[4], const GradientOptions *o) {
 	GradCtx g;
@@ -472,24 +533,9 @@ static Rect op_gradient_impl(Document *d, Layer *l, float x0, float y0, float x1
 	memcpy(g.fg, fg, sizeof g.fg);
 	memcpy(g.bg, bg, sizeof g.bg);
 	g.o = o;
+	g.atop = layer_alpha_locked(l);
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
-	if (layer_alpha_locked(l)) {
-		/* keep the layer's transparency: paint, then restore each pixel's alpha */
-		Rect rr = rect_isect(r, doc_bounds(d));
-		size_t n = (size_t)rect_w(rr) * rect_h(rr);
-		float *alpha = xmalloc(n * sizeof(float));
-		float *buf = xmalloc(n * 4 * sizeof(float));
-		surface_read_rgba_region(&l->pixels, rr, buf);
-		for (size_t i = 0; i < n; i++) alpha[i] = buf[i * 4 + 3];
-		map_pixels(d, l, rr, grad_px, &g);
-		surface_read_rgba_region(&l->pixels, rr, buf);
-		for (size_t i = 0; i < n; i++) buf[i * 4 + 3] = alpha[i];
-		surface_write_rgba_region(&l->pixels, rr, buf);
-		xfree(alpha);
-		xfree(buf);
-		return rr;
-	}
-	map_pixels(d, l, r, grad_px, &g);
+	map_pixels(d, l, r, grad_row, &g);
 	return r;
 }
 
