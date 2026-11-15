@@ -1,0 +1,39 @@
+/* The dialog kit (dialogs/*.rs in PhotoCraft): a centred modal card with a title, an aligned label
+ * column, OK / Cancel / Preview, Alt turning Cancel into Reset, Enter for OK and Escape for Cancel,
+ * and remembered values. Every dialog in the shell is built from it. */
+#ifndef PC_GUI_DIALOG_H
+#define PC_GUI_DIALOG_H
+
+#include "app.h"
+
+/* Dialog kinds in App.dialog (1..7 and 3 belong to the engine's own dialogs). */
+enum {
+	DLG_NONE = 0, DLG_NEW = 1, DLG_FILTER = 2, DLG_FX = 3,
+	DLG_IMAGE_SIZE = 4, DLG_CANVAS_SIZE = 5, DLG_ROTATE = 6, DLG_TRIM = 7,
+	DLG_COLOR = 8, DLG_SAVE_PROMPT = 9, DLG_NEW_LAYER = 10, DLG_DUP_LAYER = 11,
+	DLG_FILL = 12, DLG_STROKE = 13, DLG_FEATHER = 14, DLG_COLOR_RANGE = 15,
+	DLG_EXPORT_AS = 16, DLG_PREFS = 17, DLG_NEW_GROUP = 18, DLG_SOLID = 19, DLG_PATTERN = 20,
+};
+
+/* The card; *y receives the first row's top. */
+Rect gui_dialog_begin(App *a, const char *title, int w, int h, int *y);
+/* 1 OK, -1 Cancel, 2 Reset (Alt+Cancel); 0 while the dialog is open. */
+int gui_dialog_buttons(App *a, Rect c, uint32_t id);
+int gui_dialog_label_col(App *a);   /* width of the label column */
+Rect gui_dialog_field(App *a, Rect c, int *y, const char *label, int w);
+Rect gui_dialog_row(App *a, Rect c, int *y, int h);
+
+/* The dialog of a dead menu item, in read-only preview (CPHOTO_GUI_PREVIEW=1). */
+bool gui_dlg_preview(App *a, const char *id);
+void app_open_color_dialog(App *a, int target);
+
+/* Each dialog's body, called by app_frame while App.dialog holds its kind. */
+void gui_dlg_new(App *a);
+void gui_dlg_filter(App *a);
+void gui_dlg_color(App *a);
+void gui_dlg_save_prompt(App *a);
+void gui_dlg_new_layer(App *a);
+void gui_dlg_duplicate_layer(App *a);
+void gui_dlg_stub(App *a);          /* Fill, Stroke, Feather, Color Range, Export As, ... */
+
+#endif

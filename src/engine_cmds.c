@@ -2,12 +2,27 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 
+static bool always_ok(Session *s) { (void)s; return true; }
 static bool has_doc(Session *s) { return s && s->doc != NULL; }
 static bool has_sel(Session *s) { return s && s->doc && s->doc->has_selection; }
+static bool can_reselect(Session *s) { return has_doc(s) && !s->doc->has_selection && s->doc->has_prev_selection; }
+static bool can_fade(Session *s) { return engine_can_fade(s); }
+static bool can_toggle_last(Session *s) { return has_doc(s) && s->nhist > 1; }
+static bool can_paste_into(Session *s) { return has_sel(s) && cmd_can_paste(s); }
+static bool can_load_sel(Session *s) { return has_doc(s) && (s->doc->nchannels > 0 || doc_active(s->doc) != NULL); }
+static bool can_edit_px(Session *s) {
+	if (!has_doc(s)) return false;
+	const Layer *l = doc_active(s->doc);
+	if (!l) return false;
+	return (s->mask_edit && l->has_mask) ? !l->locks.all : !layer_pixels_locked(l);
+}
+static bool can_stroke(Session *s) { return can_edit_px(s) && has_sel(s); }
 
 static void c_rot_180(Session *s) { session_rotate_canvas_90(s, 2); }
 static void c_rot_90cw(Session *s) { session_rotate_canvas_90(s, 1); }
 static void c_rot_90ccw(Session *s) { session_rotate_canvas_90(s, 3); }
+static void c_flip_ch(Session *s) { cmd_run(s, "image.flipCanvasHorizontal"); }
+static void c_flip_cv(Session *s) { cmd_run(s, "image.flipCanvasVertical"); }
 static void c_reveal_all(Session *s) { session_reveal_all(s); }
 static void c_mode_rgb(Session *s) { session_convert_mode(s, MODE_RGB); }
 static void c_mode_gray(Session *s) { session_convert_mode(s, MODE_GRAYSCALE); }
@@ -19,6 +34,38 @@ static void c_crop_sel(Session *s) {
 	Rect r = sel_bounds(s->doc);
 	if (!rect_is_empty(r)) session_crop_rect(s, r, true, false, "Crop");
 }
+static void c_tf_rot180(Session *s) { engine_transform_flip_rotate_layer(s, false, false, 180.0, "Rotate 180"); }
+static void c_tf_rot90cw(Session *s) { engine_transform_flip_rotate_layer(s, false, false, 90.0, "Rotate 90 CW"); }
+static void c_tf_rot90ccw(Session *s) { engine_transform_flip_rotate_layer(s, false, false, -90.0, "Rotate 90 CCW"); }
+static void c_tf_fliph(Session *s) { engine_transform_flip_rotate_layer(s, true, false, 0.0, "Flip Horizontal"); }
+static void c_tf_flipv(Session *s) { engine_transform_flip_rotate_layer(s, false, true, 0.0, "Flip Vertical"); }
+
+static void c_reselect(Session *s) { engine_select_reselect(s); }
+static void c_expand(Session *s) { engine_select_expand(s, 5.0f); }
+static void c_contract(Session *s) { engine_select_contract(s, 5.0f, false); }
+static void c_border(Session *s) { engine_select_border(s, 5.0f); }
+static void c_smooth(Session *s) { engine_select_smooth(s, 5.0f); }
+static void c_feather(Session *s) { engine_select_feather(s, 5.0f, false); }
+static void c_grow(Session *s) { engine_select_grow(s, 32.0f); }
+static void c_similar(Session *s) { engine_select_similar(s, 32.0f); }
+static void c_color_range(Session *s) {
+	ColorRangeOptions o = { CR_SAMPLED, { s->fg[0], s->fg[1], s->fg[2] }, 40.0f, false, 100.0f, false };
+	engine_select_color_range(s, &o);
+}
+static void c_save_sel(Session *s) { engine_save_selection(s, NULL, -1, 0); }
+static void c_load_sel(Session *s) { engine_load_selection(s, s->doc && s->doc->nchannels > 0 ? 0 : -1, false, SEL_NEW); }
+static void c_toggle_last(Session *s) {
+	if (s->hist_pos > 0) history_undo(s);
+	else if (s->hist_pos < s->nhist - 1) history_redo(s);
+}
+static void c_fade(Session *s) { engine_fade_commit(s, 0.5f, BLEND_NORMAL); }
+static void c_fill_adv(Session *s) { engine_fill_advanced(s, 0, s->fg, 1.0f, BLEND_NORMAL, false, 1.0f, 0.0f); }
+static void c_stroke(Session *s) { engine_stroke_selection(s, 3.0f, 0, s->fg, 1.0f, BLEND_NORMAL, false); }
+static void c_def_pat(Session *s) { engine_define_pattern(s); }
+static void c_purge_undo(Session *s) { engine_purge(s, 0); }
+static void c_purge_clip(Session *s) { engine_purge(s, 1); }
+static void c_purge_hist(Session *s) { engine_purge(s, 2); }
+static void c_purge_all(Session *s) { engine_purge(s, 3); }
 
 const Command EXTRA_COMMANDS[] = {
 	{ "image.mode.rgb", "RGB Color", "", c_mode_rgb, has_doc },
@@ -30,6 +77,44 @@ const Command EXTRA_COMMANDS[] = {
 	{ "image.rotation.180", "Rotate Canvas 180", "", c_rot_180, has_doc },
 	{ "image.rotation.90cw", "Rotate Canvas 90 Clockwise", "", c_rot_90cw, has_doc },
 	{ "image.rotation.90ccw", "Rotate Canvas 90 Counter Clockwise", "", c_rot_90ccw, has_doc },
+	{ "image.imageRotation.180", "180", "", c_rot_180, has_doc },
+	{ "image.imageRotation.90cw", "90 Clockwise", "", c_rot_90cw, has_doc },
+	{ "image.imageRotation.90ccw", "90 Counter Clockwise", "", c_rot_90ccw, has_doc },
+	{ "image.imageRotation.flipCanvasHorizontal", "Flip Canvas Horizontal", "", c_flip_ch, has_doc },
+	{ "image.imageRotation.flipCanvasVertical", "Flip Canvas Vertical", "", c_flip_cv, has_doc },
 	{ "image.revealAll", "Reveal All", "", c_reveal_all, has_doc },
+	{ "edit.transform.rot180", "Rotate 180", "", c_tf_rot180, has_doc },
+	{ "edit.transform.rot90cw", "Rotate 90 Clockwise", "", c_tf_rot90cw, has_doc },
+	{ "edit.transform.rot90ccw", "Rotate 90 Counter Clockwise", "", c_tf_rot90ccw, has_doc },
+	{ "edit.transform.flipH", "Flip Horizontal", "", c_tf_fliph, has_doc },
+	{ "edit.transform.flipV", "Flip Vertical", "", c_tf_flipv, has_doc },
+	{ "edit.transform.rotate180", "Rotate 180", "", c_tf_rot180, has_doc },
+	{ "edit.transform.rotate90Cw", "Rotate 90 Clockwise", "", c_tf_rot90cw, has_doc },
+	{ "edit.transform.rotate90Ccw", "Rotate 90 Counter Clockwise", "", c_tf_rot90ccw, has_doc },
+	{ "edit.transform.flipHorizontal", "Flip Horizontal", "", c_tf_fliph, has_doc },
+	{ "edit.transform.flipVertical", "Flip Vertical", "", c_tf_flipv, has_doc },
+	{ "edit.toggleLastState", "Toggle Last State", "Ctrl+Alt+Z", c_toggle_last, can_toggle_last },
+	{ "edit.fade", "Fade...", "Ctrl+Shift+F", c_fade, can_fade },
+	{ "edit.pasteSpecial.pasteInPlace", "Paste in Place", "Ctrl+Shift+V", cmd_paste_in_place, cmd_can_paste },
+	{ "edit.pasteSpecial.pasteInto", "Paste Into", "Ctrl+Alt+Shift+V", cmd_paste_into, can_paste_into },
+	{ "edit.pasteSpecial.pasteOutside", "Paste Outside", "", cmd_paste_outside, can_paste_into },
+	{ "edit.fill", "Fill...", "Shift+F5", c_fill_adv, can_edit_px },
+	{ "edit.stroke", "Stroke...", "", c_stroke, can_stroke },
+	{ "edit.definePattern", "Define Pattern...", "", c_def_pat, has_doc },
+	{ "edit.purge.undo", "Undo", "", c_purge_undo, has_doc },
+	{ "edit.purge.clipboard", "Clipboard", "", c_purge_clip, always_ok },
+	{ "edit.purge.histories", "Histories", "", c_purge_hist, has_doc },
+	{ "edit.purge.all", "All", "", c_purge_all, has_doc },
+	{ "select.reselect", "Reselect", "Ctrl+Shift+D", c_reselect, can_reselect },
+	{ "select.colorRange", "Color Range...", "", c_color_range, has_doc },
+	{ "select.modify.border", "Border...", "", c_border, has_sel },
+	{ "select.modify.smooth", "Smooth...", "", c_smooth, has_sel },
+	{ "select.modify.expand", "Expand...", "", c_expand, has_sel },
+	{ "select.modify.contract", "Contract...", "", c_contract, has_sel },
+	{ "select.modify.feather", "Feather...", "Shift+F6", c_feather, has_sel },
+	{ "select.grow", "Grow", "", c_grow, has_sel },
+	{ "select.similar", "Similar", "", c_similar, has_sel },
+	{ "select.saveSelection", "Save Selection...", "", c_save_sel, has_doc },
+	{ "select.loadSelection", "Load Selection...", "", c_load_sel, can_load_sel },
 };
 const int EXTRA_COMMAND_COUNT = (int)(sizeof EXTRA_COMMANDS / sizeof EXTRA_COMMANDS[0]);

@@ -127,3 +127,37 @@ static void paste(Session *s, bool in_place) {
 
 void cmd_paste(Session *s) { paste(s, false); }
 void cmd_paste_in_place(Session *s) { paste(s, true); }
+
+static void paste_special_masked(Session *s, bool outside) {
+	if (!s->doc || !s->doc->has_selection) { paste(s, false); return; }
+	int w = 0, h = 0;
+	uint8_t *px = NULL;
+	if (!plat_clipboard_get_image(&w, &h, &px)) return;
+	Document *d = s->doc;
+	Surface sm;
+	surface_clone(&sm, &d->selection);
+	Rect b = sel_bounds(d);
+	int x = (b.x0 + b.x1 - w) / 2, y = (b.y0 + b.y1 - h) / 2;
+	paste_layer(s, px, w, h, x, y);
+	pc_free(px);
+	Layer *l = doc_active(d);
+	if (outside) {
+		Rect db = doc_bounds(d);
+		int dw = rect_w(db), dh = rect_h(db);
+		float *buf = xmalloc((size_t)dw * dh * sizeof(float));
+		surface_read_mask_region(&sm, db, buf);
+		for (int i = 0; i < dw * dh; i++) buf[i] = 1.0f - buf[i];
+		surface_write_mask_region(&l->mask, db, buf);
+		xfree(buf);
+	} else {
+		surface_assign(&l->mask, &sm);
+	}
+	surface_free(&sm);
+	l->has_mask = true;
+	l->mask_enabled = true;
+	session_invalidate(s, doc_bounds(d));
+	history_push(s, outside ? "Paste Outside" : "Paste Into");
+}
+
+void cmd_paste_into(Session *s) { paste_special_masked(s, false); }
+void cmd_paste_outside(Session *s) { paste_special_masked(s, true); }

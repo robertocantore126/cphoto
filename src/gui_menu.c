@@ -1,0 +1,450 @@
+/* The menu bar and its popups: PhotoCraft's full tree (menu_catalog.c), nested to three levels,
+ * with a submenu opening to the right on hover and keyboard navigation that skips dead items.
+ * A dead item is drawn grey and does nothing; with CPHOTO_GUI_PREVIEW=1 it opens its shell. */
+#define PC_MEM_TAG MEM_UI
+#include "app.h"
+#include "gui_dialog.h"
+#include "menu_catalog.h"
+#include <stdio.h>
+#include <string.h>
+
+#define MENU_MAX_ROWS 160
+#define MENU_LEVELS 3
+#define MENU_MAX_TITLES 12
+#define MENU_ARENA 49152
+
+typedef struct {
+	const char *label, *shortcut, *id;  /* id NULL on a separator or a submenu row */
+	const char *sub;                    /* submenu label, NULL on a leaf */
+	bool sep;
+} MenuRow;
+
+static const char *const MENU_TITLES[] = { "File", "Edit", "Image", "Layer", "Type", "Select", "Filter", "View", "Window", "Help" };
+#define NTITLES ((int)(sizeof MENU_TITLES / sizeof MENU_TITLES[0]))
+
+/* Entries PhotoCraft adds outside its catalogue: cphoto's themes, the panels the dock gained, Help. */
+typedef struct { const char *path, *label, *shortcut, *id; } MenuExtra;
+static const MenuExtra MENU_EXTRA[] = {
+	{ "Window", "Pro (Dark)", "", "window.theme.pro" },
+	{ "Window", "Pro (Medium Gray)", "", "window.theme.proMedium" },
+	{ "Window", "Character", "", "window.character" },
+	{ "Window", "Navigator", "", "window.navigator" },
+	{ "Window", "Brushes", "", "window.brushes" },
+	{ "Help/About cphoto", "About cphoto", "", "help.about" },
+};
+
+static int g_open = -1;
+static int g_sel[MENU_LEVELS];
+static int g_scroll[MENU_LEVELS];
+static Rect g_rect[MENU_LEVELS];
+static Rect g_titles[MENU_MAX_TITLES];
+static int g_ntitles;
+static MenuRow g_rows[MENU_LEVELS][MENU_MAX_ROWS];
+static MenuRow g_scratch[MENU_MAX_ROWS];
+static char g_key[MENU_LEVELS][192];
+static char g_arena[MENU_ARENA];
+static size_t g_arena_used;
+
+static int row_sep_h(Ui *u) { return S(u, 7); }
+static int row_h(Ui *u) { return S(u, 26); }
+
+/* ---------------- rows ---------------- */
+
+static const char *arena_dup(const char *s, size_t len) {
+	if (g_arena_used + len + 1 > MENU_ARENA) len = MENU_ARENA > g_arena_used + 1 ? MENU_ARENA - g_arena_used - 1 : 0;
+	char *out = g_arena + g_arena_used;
+	memcpy(out, s, len);
+	out[len] = 0;
+	g_arena_used += len + 1;
+	return out;
+}
+
+static void row_leaf(MenuRow *rows, int *n, const char *label, const char *sc, const char *id) {
+	if (*n >= MENU_MAX_ROWS) return;
+	MenuRow *r = &rows[(*n)++];
+	bool sep = strcmp(id, "---") == 0;
+	r->label = sep ? "" : label;
+	r->id = id;
+	r->shortcut = sc ? sc : "";
+	r->sub = NULL;
+	r->sep = sep;
+}
+
+static void row_sub(MenuRow *rows, int *n, const char *label, size_t len) {
+	if (*n >= MENU_MAX_ROWS) return;
+	for (int i = 0; i < *n; i++)
+		if (rows[i].sub && strlen(rows[i].sub) == len && strncmp(rows[i].sub, label, len) == 0) return;
+	MenuRow *r = &rows[(*n)++];
+	r->label = arena_dup(label, len);
+	r->id = NULL;
+	r->shortcut = "";
+	r->sub = r->label;
+	r->sep = false;
+}
+
+/* One catalogue entry under `key`: a leaf when its path is the key itself, otherwise a submenu row
+ * for the next path component, placed where its first child appears. */
+static void row_entry(MenuRow *rows, int *n, const char *key, const char *path, const char *label,
+                      const char *sc, const char *id) {
+	size_t kl = strlen(key);
+	if (strncmp(path, key, kl) != 0 || (path[kl] != 0 && path[kl] != '/')) return;
+	if (path[kl] == 0) { row_leaf(rows, n, label, sc, id); return; }
+	const char *rest = path + kl + 1, *slash = strchr(rest, '/');
+	row_sub(rows, n, rest, slash ? (size_t)(slash - rest) : strlen(rest));
+}
+
+static int collect(const char *key, MenuRow *rows) {
+	int n = 0, parts = menu_catalog_parts();
+	for (int p = 0; p < parts; p++) {
+		int cnt = 0;
+		const MenuEntry *tab = menu_catalog_part(p, &cnt);
+		for (int i = 0; i < cnt; i++)
+			row_entry(rows, &n, key, tab[i].path, tab[i].label, tab[i].shortcut, tab[i].id);
+	}
+	for (size_t i = 0; i < sizeof MENU_EXTRA / sizeof MENU_EXTRA[0]; i++)
+		row_entry(rows, &n, key, MENU_EXTRA[i].path, MENU_EXTRA[i].label, MENU_EXTRA[i].shortcut, MENU_EXTRA[i].id);
+	return n;
+}
+
+static void sub_key(char *out, size_t cap, const char *parent, const char *label) {
+	snprintf(out, cap, "%s/%s", parent, label);
+}
+
+/* ---------------- state of a row ---------------- */
+
+static bool row_ok(App *a, const char *id) {
+	if (!id || !cmd_live(id)) return false;
+	const char *real = gui_alias(id);
+	const Command *c = cmd_find(real);
+	if (c) return cmd_enabled(&a->s, real);
+	if (!strcmp(real, "layer.style.blending")) return app_fx_can_style(&a->s);
+	if (!strncmp(real, "view.", 5)) return a->s.doc != NULL;
+	if (!strcmp(real, "image.imageSize") || !strcmp(real, "image.canvasSize")) return a->s.doc != NULL;
+	if (!strcmp(real, "image.rotation.arbitrary") || !strcmp(real, "image.trim")) return a->s.doc != NULL;
+	if (!strncmp(real, "filter.", 7)) { /* a filter needs pixels: the layer, or its targeted mask */
+		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
+		return l && (l->kind == LAYER_RASTER || (a->s.mask_edit && l->has_mask));
+	}
+	return true;
+}
+
+static bool sub_ok(App *a, const char *parent, const char *label, int depth) {
+	char key[192];
+	size_t mark = g_arena_used;
+	sub_key(key, sizeof key, parent, label);
+	int n = collect(key, g_scratch);
+	for (int i = 0; i < n; i++) {
+		if (g_scratch[i].sub) {
+			if (depth < 2 && sub_ok(a, key, g_scratch[i].sub, depth + 1)) { g_arena_used = mark; return true; }
+		} else if (row_ok(a, g_scratch[i].id)) { g_arena_used = mark; return true; }
+	}
+	g_arena_used = mark;
+	return false;
+}
+
+static bool row_enabled(App *a, const MenuRow *r, const char *parent) {
+	if (r->sep) return false;
+	if (r->sub) return gui_preview() || sub_ok(a, parent, r->sub, 1);
+	return row_ok(a, r->id);
+}
+
+static bool menu_checked(App *a, const char *id) {
+	const char *real = gui_alias(id ? id : "");
+	if (!strcmp(real, "window.theme.pro")) return a->theme == THEME_PRO_DARK;
+	if (!strcmp(real, "window.theme.proMedium")) return a->theme == THEME_PRO_MEDIUM;
+	if (!strcmp(real, "window.color")) return a->show_color;
+	if (!strcmp(real, "window.history")) return a->show_history;
+	if (!strcmp(real, "window.layers")) return a->show_layers;
+	if (!strcmp(real, "window.properties")) return a->show_props && a->props_tab == 0;
+	if (!strcmp(real, "window.adjustments")) return a->show_props && a->props_tab == 1;
+	if (!strcmp(real, "window.character") || !strcmp(real, "window.navigator") || !strcmp(real, "window.brushes")) return true;
+	return false;
+}
+
+/* ---------------- geometry and drawing ---------------- */
+
+static int popup_height(Ui *u, const MenuRow *rows, int n) {
+	int h = S(u, 8);
+	for (int i = 0; i < n; i++) h += row_h(u) + (rows[i].sep ? row_sep_h(u) : 0);
+	return h;
+}
+
+static int popup_width(Ui *u, const MenuRow *rows, int n) {
+	int w = S(u, 220);
+	for (int i = 0; i < n; i++) {
+		if (rows[i].sep) continue;
+		int tw = text_width(FONT_BODY, rows[i].label) + S(u, 46);
+		if (rows[i].sub) tw += S(u, 18);
+		if (rows[i].shortcut[0]) tw += text_width(FONT_BODY, rows[i].shortcut) + S(u, 34);
+		if (tw > w) w = tw;
+	}
+	return w;
+}
+
+/* Top of row `idx` inside a popup of `n` rows, in popup coordinates (before the scroll). */
+static int row_y(Ui *u, const MenuRow *rows, int idx) {
+	int y = S(u, 4);
+	for (int i = 0; i < idx && i < MENU_MAX_ROWS; i++) y += row_h(u) + (rows[i].sep ? row_sep_h(u) : 0);
+	if (idx >= 0 && idx < MENU_MAX_ROWS && rows[idx].sep) y += row_sep_h(u);
+	return y;
+}
+
+static Rect row_rect(Ui *u, Rect r, const MenuRow *rows, int idx, int scroll) {
+	int y = r.y0 + row_y(u, rows, idx) - scroll;
+	return rect_make(r.x0 + S(u, 4), y, r.x1 - S(u, 4), y + row_h(u));
+}
+
+static int popup_hover(Ui *u, Rect r, const MenuRow *rows, int n) {
+	if (!rect_contains(r, u->mx, u->my)) return -1;
+	int y = r.y0 + S(u, 4), ih = row_h(u);
+	for (int i = 0; i < n; i++) {
+		if (rows[i].sep) { y += row_sep_h(u); continue; }
+		if (u->my >= y && u->my < y + ih) return i;
+		y += ih;
+	}
+	return -1;
+}
+
+static void draw_popup(App *a, Rect r, const MenuRow *rows, int n, int sel, int scroll, const char *parent) {
+	Ui *u = &a->ui;
+	fill_rrect(&u->fb, rect_make(r.x0 + S(u, 2), r.y0 + S(u, 3), r.x1 + S(u, 2), r.y1 + S(u, 4)), u->t.radius, rgba(0, 0, 0, 90));
+	fill_rrect(&u->fb, r, u->t.radius, u->t.card);
+	stroke_rrect(&u->fb, r, u->t.radius, fmax2(1.0f, u->sc), u->t.field_border);
+	fb_set_clip(&u->fb, rect_make(r.x0 + 1, r.y0 + 2, r.x1 - 1, r.y1 - 2));
+	int y = r.y0 + S(u, 4) - scroll, ih = row_h(u);
+	for (int i = 0; i < n; i++) {
+		if (rows[i].sep) {
+			int sy = y + row_sep_h(u) / 2;
+			fill_rect(&u->fb, rect_make(r.x0 + S(u, 8), sy, r.x1 - S(u, 8), sy + imax(1, S(u, 1))), u->t.field_border);
+			y += row_sep_h(u);
+			continue;
+		}
+		Rect ir = rect_make(r.x0 + S(u, 4), y, r.x1 - S(u, 4), y + ih);
+		if (ir.y1 >= r.y0 && ir.y0 <= r.y1) {
+			bool on = row_enabled(a, &rows[i], parent);
+			bool hov = i == sel && on;
+			if (hov) fill_rrect(&u->fb, ir, u->t.radius_sm, u->t.accent);
+			Color tc = !on ? u->t.text_faint : (hov ? rgb(255, 255, 255) : u->t.text);
+			if (rows[i].id && menu_checked(a, rows[i].id)) ui_icon(u, "check", ir.x0 + S(u, 12), (ir.y0 + ir.y1) / 2, S(u, 14), tc);
+			draw_text(&u->fb, rect_make(ir.x0 + S(u, 26), ir.y0, ir.x1 - S(u, 8), ir.y1), rows[i].label, FONT_BODY, tc, ALIGN_LEFT);
+			if (rows[i].shortcut[0])
+				draw_text(&u->fb, rect_make(ir.x0, ir.y0, ir.x1 - S(u, 26), ir.y1), rows[i].shortcut, FONT_BODY,
+					hov ? rgb(235, 235, 235) : u->t.text_faint, ALIGN_RIGHT);
+			if (rows[i].sub) ui_icon(u, "chevron-right", ir.x1 - S(u, 12), (ir.y0 + ir.y1) / 2, S(u, 13), tc);
+		}
+		y += ih;
+	}
+	fb_reset_clip(&u->fb);
+}
+
+/* The popup of `level`, opened beside its parent row; it flips to the left when it would not fit. */
+static Rect place_popup(App *a, int level, Rect parent, Rect parent_row, int w, int h) {
+	Ui *u = &a->ui;
+	Rect r;
+	if (level == 0) {
+		r = rect_xywh(parent.x0, a->menu_bar.y1, w, h);
+	} else {
+		int x = parent.x1 - S(u, 4);
+		if (x + w > u->fb.w - S(u, 4)) x = parent.x0 - w + S(u, 4);
+		r = rect_xywh(x, parent_row.y0 - S(u, 4), w, h);
+	}
+	if (r.x0 < S(u, 4)) r.x0 = S(u, 4);
+	if (r.x0 + w > u->fb.w - S(u, 4)) r.x0 = u->fb.w - S(u, 4) - w;
+	r.x1 = r.x0 + w;
+	int vis = imin(h, u->fb.h - r.y0 - S(u, 4));
+	if (vis < S(u, 80)) { r.y0 = imax(S(u, 4), u->fb.h - h - S(u, 4)); vis = imin(h, u->fb.h - r.y0 - S(u, 4)); }
+	r.y1 = r.y0 + imax(S(u, 60), vis);
+	return r;
+}
+
+static void popup_scroll(Ui *u, Rect r, int content, int *scroll) {
+	int max_sc = imax(0, content - rect_h(r));
+	if (rect_contains(r, u->mx, u->my) && u->wheel != 0) {
+		*scroll = iclamp(*scroll - (int)lroundf(u->wheel * row_h(u) * 2.0f), 0, max_sc);
+		u->wheel = 0;
+	}
+	*scroll = iclamp(*scroll, 0, max_sc);
+}
+
+/* ---------------- interaction ---------------- */
+
+static void close_all(void) {
+	g_open = -1;
+	for (int i = 0; i < MENU_LEVELS; i++) { g_sel[i] = -1; g_scroll[i] = 0; g_rect[i] = rect_make(0, 0, 0, 0); }
+}
+
+static void run_row(App *a, const MenuRow *r) {
+	if (!r->id || r->sep) return;
+	if (row_ok(a, r->id)) app_command(a, r->id);
+	else if (gui_preview()) gui_dlg_preview(a, r->id);
+}
+
+static bool point_aim(Ui *u, Rect from, Rect to, int mx, int my) {
+	/* the diagonal between a submenu and its parent row keeps the submenu open (PhotoCraft's aim) */
+	int x0 = from.x1, x1 = to.x0;
+	if (x1 <= x0 || mx < x0 || mx > x1) return false;
+	float f = (float)(mx - x0) / (float)(x1 - x0);
+	float y0 = (float)from.y0 + ((float)to.y0 - (float)from.y0) * f;
+	float y1 = (float)from.y1 + ((float)to.y1 - (float)from.y1) * f;
+	return my >= (int)fminf(y0, y1) - S(u, 4) && my <= (int)fmaxf(y0, y1) + S(u, 4);
+}
+
+static void menu_overlay(App *a) {
+	Ui *u = &a->ui;
+	if (g_open < 0) return;
+	Rect parent = g_titles[g_open], parent_row = parent;
+	for (int level = 0; level < MENU_LEVELS; level++) {
+		const char *key = level == 0 ? MENU_TITLES[g_open] : g_key[level];
+		int n = collect(key, g_rows[level]);
+		if (!n) return;
+		int w = popup_width(u, g_rows[level], n), h = popup_height(u, g_rows[level], n);
+		Rect r = place_popup(a, level, parent, parent_row, w, h);
+		g_rect[level] = r;
+		popup_scroll(u, r, h, &g_scroll[level]);
+		int hov = popup_hover(u, r, g_rows[level], n);
+		bool pressed_here = u->pressed && !u->press_consumed && rect_contains(r, u->mx, u->my) && hov >= 0;
+		if (hov >= 0 && hov != g_sel[level]) {
+			g_sel[level] = hov;
+			for (int d = level + 1; d < MENU_LEVELS; d++) g_sel[d] = -1;
+		}
+		draw_popup(a, r, g_rows[level], n, g_sel[level], g_scroll[level], key);
+		MenuRow *row = g_sel[level] >= 0 ? &g_rows[level][g_sel[level]] : NULL;
+		if (pressed_here) {
+			u->press_consumed = true;
+			if (row && row->sub) {
+				g_sel[level + 1] = 0;
+			} else {
+				if (row) run_row(a, row);
+				close_all();
+				return;
+			}
+		}
+		if (!row || !row->sub) {
+			if (u->released && !u->press_consumed && hov >= 0 && level > 0) return; /* a drag ended here */
+			return;
+		}
+		bool child_kept = g_sel[level + 1] >= 0 || rect_contains(g_rect[level + 1], u->mx, u->my) ||
+			point_aim(u, row_rect(u, r, g_rows[level], g_sel[level], g_scroll[level]), g_rect[level + 1], u->mx, u->my);
+		if (level + 1 >= MENU_LEVELS) return;
+		if (hov >= 0 || child_kept) {
+			parent = r;
+			parent_row = row_rect(u, r, g_rows[level], g_sel[level], g_scroll[level]);
+			sub_key(g_key[level + 1], sizeof g_key[level + 1], key, row->sub);
+			if (g_sel[level + 1] < 0) g_sel[level + 1] = 0;
+		} else {
+			g_sel[level + 1] = -1;
+			return;
+		}
+	}
+}
+
+void gui_menu_bar(App *a) {
+	Ui *u = &a->ui;
+	Rect bar = a->menu_bar;
+	fill_rect(&u->fb, bar, u->t.chrome);
+	g_arena_used = 0;
+	int x = bar.x0 + S(u, 8);
+	g_ntitles = 0;
+	for (int m = 0; m < NTITLES; m++) {
+		int w = text_width(FONT_BODY, MENU_TITLES[m]) + S(u, 14);
+		Rect r = rect_make(x, bar.y0 + S(u, 3), x + w, bar.y1 - S(u, 3));
+		g_titles[g_ntitles++] = r;
+		bool open = g_open == m;
+		if (open || ui_hover(u, r)) fill_rrect(&u->fb, r, u->t.radius_sm, open ? u->t.accent_soft : u->t.hover);
+		draw_text(&u->fb, r, MENU_TITLES[m], FONT_BODY, u->t.text, ALIGN_CENTER);
+		if (u->pressed && !u->press_consumed && rect_contains(r, u->mx, u->my)) {
+			u->press_consumed = true;
+			int was = g_open;
+			close_all();
+			if (was != m) {
+				g_open = m;
+				g_sel[0] = -1;
+			}
+		} else if (g_open >= 0 && !open && ui_hover(u, r)) {
+			g_open = m;
+			g_sel[0] = g_sel[1] = g_sel[2] = -1;
+		}
+		x += w;
+	}
+	if (a->s.doc) {
+		char t[300];
+		snprintf(t, sizeof t, "%s%s", a->s.doc->name, a->s.modified ? "  \xE2\x80\xA2" : "");
+		draw_text(&u->fb, rect_make(bar.x0 + S(u, 420), bar.y0, bar.x1 - S(u, 420), bar.y1), t, FONT_MEDIUM,
+			u->t.text_dim, ALIGN_CENTER);
+	}
+	fill_rect(&u->fb, rect_make(bar.x0, bar.y1 - imax(1, S(u, 1)), bar.x1, bar.y1), u->t.separator);
+	if (g_open < 0) return;
+	menu_overlay(a);
+	if (u->pressed && !u->press_consumed) { /* a press anywhere else closes the menu */
+		bool on_bar = u->my >= bar.y0 && u->my < bar.y1;
+		if (!on_bar) { u->press_consumed = true; close_all(); }
+	}
+}
+
+/* A press that would reach a widget under the open menus belongs to them. */
+bool gui_menu_takes_press(App *a) {
+	Ui *u = &a->ui;
+	if (g_open < 0) return false;
+	for (int i = 0; i < MENU_LEVELS; i++)
+		if (g_rect[i].x1 > g_rect[i].x0 && rect_contains(g_rect[i], u->mx, u->my)) return true;
+	return u->my >= a->menu_bar.y0 && u->my < a->menu_bar.y1;
+}
+
+bool gui_menu_open(void) { return g_open >= 0; }
+
+/* Arrow keys move the deepest open level, Left/Right walk the bar, Enter runs, Esc closes a level. */
+bool gui_menu_key(App *a, int vk, int mods) {
+	(void)mods;
+	if (g_open < 0) {
+		if (vk == VK_MENU || vk == VK_F10) { g_open = 0; g_sel[0] = g_sel[1] = g_sel[2] = -1; return true; }
+		return false;
+	}
+	int deepest = 0;
+	for (int i = 1; i < MENU_LEVELS; i++)
+		if (g_key[i][0] && g_sel[i - 1] >= 0 && g_rows[i - 1][g_sel[i - 1]].sub && g_rows[i - 1][g_sel[i - 1]].sub &&
+			strstr(g_key[i], g_rows[i - 1][g_sel[i - 1]].sub)) deepest = i;
+	if (vk == VK_ESCAPE) {
+		g_sel[deepest] = -1;
+		if (deepest == 0) close_all();
+		return true;
+	}
+	if (vk == VK_LEFT) {
+		if (deepest > 0) g_sel[deepest] = -1;
+		else { g_open = (g_open + NTITLES - 1) % NTITLES; g_sel[0] = g_sel[1] = g_sel[2] = -1; }
+		return true;
+	}
+	if (vk == VK_RIGHT) {
+		MenuRow *row = g_sel[deepest] >= 0 ? &g_rows[deepest][g_sel[deepest]] : NULL;
+		if (row && row->sub && deepest + 1 < MENU_LEVELS) {
+			g_sel[deepest + 1] = 0;
+		} else {
+			g_open = (g_open + 1) % NTITLES;
+			g_sel[0] = g_sel[1] = g_sel[2] = -1;
+		}
+		return true;
+	}
+	if (vk == VK_DOWN || vk == VK_UP) {
+		int n = collect(deepest == 0 ? MENU_TITLES[g_open] : g_key[deepest], g_rows[deepest]);
+		int dir = vk == VK_DOWN ? 1 : -1, from = g_sel[deepest];
+		for (int step = 0; step < n; step++) {
+			from = (from + dir + n) % n;
+			const char *key = deepest == 0 ? MENU_TITLES[g_open] : g_key[deepest];
+			if (row_enabled(a, &g_rows[deepest][from], key)) { g_sel[deepest] = from; return true; }
+		}
+		return true;
+	}
+	if (vk == VK_RETURN) {
+		int n = collect(deepest == 0 ? MENU_TITLES[g_open] : g_key[deepest], g_rows[deepest]);
+		(void)n;
+		if (g_sel[deepest] < 0) return true;
+		MenuRow *row = &g_rows[deepest][g_sel[deepest]];
+		if (row->sub && deepest + 1 < MENU_LEVELS) {
+			g_sel[deepest + 1] = 0;
+		} else {
+			run_row(a, row);
+			close_all();
+		}
+		return true;
+	}
+	return false;
+}

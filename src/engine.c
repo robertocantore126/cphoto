@@ -12,6 +12,7 @@ static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_ELLIPSE_MARQUEE] = { "Elliptical Marquee Tool", "ellipse-dashed", "M" },
 	[TOOL_LASSO] = { "Lasso Tool", "lasso", "L" },
 	[TOOL_POLY_LASSO] = { "Polygonal Lasso Tool", "pentagon", "L" },
+	[TOOL_CROP] = { "Crop Tool", "crop", "C" },
 	[TOOL_BRUSH] = { "Brush Tool", "brush", "B" },
 	[TOOL_PENCIL] = { "Pencil Tool", "pencil", "B" },
 	[TOOL_ERASER] = { "Eraser Tool", "eraser", "E" },
@@ -20,6 +21,8 @@ static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_EYEDROPPER] = { "Eyedropper Tool", "pipette", "I" },
 	[TOOL_HAND] = { "Hand Tool", "hand", "H" },
 	[TOOL_ZOOM] = { "Zoom Tool", "zoom-in", "Z" },
+	[TOOL_WAND] = { "Magic Wand Tool", "wand-sparkles", "W" },
+	[TOOL_MAG_LASSO] = { "Magnetic Lasso Tool", "lasso-magnetic", "L" },
 };
 const char *tool_name(Tool t) { return TOOLS[t].name; }
 const char *tool_icon(Tool t) { return TOOLS[t].icon; }
@@ -42,6 +45,11 @@ void session_init(Session *s, Services sv) {
 	s->eraser.hardness = 1.0f;
 	s->bucket = (BucketOptions){ 32.0f, true, true, false, BLEND_NORMAL, 1.0f };
 	s->grad = (GradientOptions){ GRAD_LINEAR, false, true, BLEND_NORMAL, 1.0f };
+	s->wand = (WandOptions){ 32.0f, true, true, false };
+	s->last_fill_opacity = 1.0f;
+	s->last_fill_scale = 1.0f;
+	s->last_stroke_width = 1.0f;
+	s->last_stroke_opacity = 1.0f;
 	s->sel_op = SEL_NEW;
 	s->sel_aa = true;
 	s->jpeg_quality = 90;
@@ -58,6 +66,8 @@ static void history_clear(Session *s) {
 void session_close_document(Session *s) {
 	tool_cancel(s);
 	history_clear(s);
+	s->fade_eligible = false;
+	surface_free(&s->fade_orig);
 	if (s->doc) {
 		doc_free(s->doc);
 		cache_free(&s->cache);
@@ -118,8 +128,12 @@ bool session_save_path(Session *s, const wchar_t *path) {
 	return true;
 }
 
+static bool g_fade_arm;
+
 static void history_push_impl(Session *s, const char *label) {
 	if (!s->doc) return;
+	s->fade_eligible = g_fade_arm;
+	g_fade_arm = false;
 	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free(s->hist[i].doc);
 	s->nhist = s->hist_pos + 1;
 	if (s->nhist == HISTORY_STATES) {
@@ -162,6 +176,7 @@ static void restore(Session *s, int pos) {
 
 bool history_undo(Session *s) {
 	if (!s->doc || s->dragging || s->hist_pos <= 0) return false;
+	s->fade_eligible = false;
 	status(s, "Undo %s", s->hist[s->hist_pos].label);
 	restore(s, s->hist_pos - 1);
 	return true;
@@ -169,6 +184,7 @@ bool history_undo(Session *s) {
 
 bool history_redo(Session *s) {
 	if (!s->doc || s->dragging || s->hist_pos >= s->nhist - 1) return false;
+	s->fade_eligible = false;
 	restore(s, s->hist_pos + 1);
 	status(s, "Redo %s", s->hist[s->hist_pos].label);
 	return true;
@@ -176,6 +192,7 @@ bool history_redo(Session *s) {
 
 void history_jump(Session *s, int pos) {
 	if (!s->doc || s->dragging || pos < 0 || pos >= s->nhist || pos == s->hist_pos) return;
+	s->fade_eligible = false;
 	restore(s, pos);
 }
 
@@ -189,7 +206,7 @@ void session_invalidate(Session *s, Rect r) {
 
 void session_set_tool(Session *s, Tool t) {
 	if (s->dragging) tool_cancel(s);
-	if (s->poly_active && t != TOOL_POLY_LASSO) { s->poly_active = false; s->nlasso = 0; }
+	if (s->poly_active && t != TOOL_POLY_LASSO && t != TOOL_MAG_LASSO) { s->poly_active = false; s->nlasso = 0; }
 	s->tool = t;
 }
 
@@ -210,6 +227,24 @@ SelOp sel_op_for_mods(Session *s, int mods) {
 	return s->sel_op;
 }
 
+void session_record_fade(Session *s, const Layer *l, const Surface *orig, bool is_mask) {
+	(void)orig;
+	if (!s || !l) return;
+	s->fade_layer_id = l->id;
+	s->fade_mask = is_mask;
+	g_fade_arm = true;
+}
+
+static Layer *edit_begin(Session *s, Layer *stand);
+static void edit_end(Session *s, const Layer *t);
+static bool can_edit_pixels(Session *s, const char *tool);
+
+bool session_has_doc(const Session *s) { return s && s->doc != NULL && !s->dragging; }
+bool session_can_edit_pixels(Session *s, const char *what) { return can_edit_pixels(s, what); }
+Layer *session_edit_begin(Session *s, Layer *stand) { return edit_begin(s, stand); }
+void session_edit_end(Session *s, const Layer *t) { edit_end(s, t); }
+void session_status(Session *s, const char *fmt, const char *arg) { status(s, fmt, arg); }
+
 /* The layer mask is being painted instead of the pixels (Photoshop's mask thumbnail). */
 static bool on_mask(const Session *s, const Layer *l) { return s->mask_edit && l->has_mask; }
 
@@ -219,12 +254,16 @@ static bool on_mask(const Session *s, const Layer *l) { return s->mask_edit && l
  * background colour and a fill writes the colour's grey. edit_end hands the surface back. */
 static Layer *edit_begin(Session *s, Layer *stand) {
 	Layer *l = doc_active(s->doc);
-	if (!on_mask(s, l)) return l;
+	if (!on_mask(s, l)) {
+		session_record_fade(s, l, &l->pixels, false);
+		return l;
+	}
 	*stand = *l;
 	stand->pixels = l->mask;
 	stand->is_background = true;
 	stand->kind = LAYER_RASTER;
 	memset(&stand->locks, 0, sizeof stand->locks);
+	session_record_fade(s, l, &l->mask, true);
 	return stand;
 }
 
@@ -250,6 +289,36 @@ static bool can_edit_pixels(Session *s, const char *tool) {
 		return false;
 	}
 	return true;
+}
+
+static void lasso_snap(const Session *s, double x, double y, double *ox, double *oy) {
+	*ox = x; *oy = y;
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_MAG_LASSO")) return;
+	const Document *d = s->doc;
+	const Layer *l = doc_active((Document *)d);
+	int cx = (int)floor(x), cy = (int)floor(y);
+	Rect r = rect_isect(rect_make(cx - 9, cy - 9, cx + 10, cy + 10), doc_bounds(d));
+	int w = rect_w(r), h = rect_h(r);
+	if (w < 3 || h < 3) return;
+	uint8_t *px = xmalloc((size_t)w * h * 4);
+	op_read_source_region_u8(d, l, r, !l, px);
+	float best = 0.05f;
+	for (int py = 1; py < h - 1; py++) {
+		for (int px_i = 1; px_i < w - 1; px_i++) {
+			float lum[9];
+			for (int dy = -1; dy <= 1; dy++)
+				for (int dx = -1; dx <= 1; dx++) {
+					const uint8_t *p = px + ((size_t)(py + dy) * w + (px_i + dx)) * 4;
+					lum[(dy + 1) * 3 + (dx + 1)] = (0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]) * (1.0f / 255.0f);
+				}
+			float gx = -lum[0] + lum[2] - 2.0f * lum[3] + 2.0f * lum[5] - lum[6] + lum[8];
+			float gy = -lum[0] - 2.0f * lum[1] - lum[2] + lum[6] + 2.0f * lum[7] + lum[8];
+			float dist = hypotf((float)(r.x0 + px_i) - (float)x, (float)(r.y0 + py) - (float)y);
+			float score = sqrtf(gx * gx + gy * gy) - dist * 0.02f;
+			if (score > best) { best = score; *ox = (double)(r.x0 + px_i) + 0.5; *oy = (double)(r.y0 + py) + 0.5; }
+		}
+	}
+	xfree(px);
 }
 
 static void lasso_add(Session *s, double x, double y) {
@@ -345,9 +414,11 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		s->drag_op = sel_op_for_mods(s, mods);
 		if (s->tool == TOOL_LASSO) { s->nlasso = 0; lasso_add(s, x, y); }
 		return;
-	case TOOL_POLY_LASSO:
+	case TOOL_POLY_LASSO: case TOOL_MAG_LASSO:
+		if (s->tool == TOOL_MAG_LASSO) lasso_snap(s, x, y, &x, &y);
 		if (!s->poly_active) {
 			s->poly_active = true;
+			s->drag_tool = s->tool;
 			s->nlasso = 0;
 			s->drag_op = sel_op_for_mods(s, mods);
 			lasso_add(s, x, y);
@@ -358,6 +429,14 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		}
 		lasso_add(s, x, y); /* the rubber-band point follows the pointer */
 		return;
+	case TOOL_WAND: {
+		Rect r = op_magic_wand(d, doc_active(d), (int)floor(x), (int)floor(y), &s->wand, sel_op_for_mods(s, mods));
+		if (!rect_is_empty(r) || d->has_selection) {
+			s->sel_changed = true;
+			history_push(s, "Magic Wand");
+		}
+		return;
+	}
 	case TOOL_GRADIENT:
 		if (!can_edit_pixels(s, "gradient tool")) return;
 		s->dragging = true;
@@ -388,8 +467,22 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 static void tool_move_impl(Session *s, double x, double y, float pressure, int mods) {
 	if (!s->doc) return;
 	if (s->poly_active && s->nlasso > 0) { /* rubber band */
-		s->lasso[2 * (s->nlasso - 1)] = (float)x;
-		s->lasso[2 * (s->nlasso - 1) + 1] = (float)y;
+		if (s->tool == TOOL_MAG_LASSO && s->nlasso >= 2) {
+			double sx, sy;
+			lasso_snap(s, x, y, &sx, &sy);
+			double dx = sx - s->lasso[2 * (s->nlasso - 2)], dy = sy - s->lasso[2 * (s->nlasso - 2) + 1];
+			if (dx * dx + dy * dy >= 100.0) {
+				s->lasso[2 * (s->nlasso - 1)] = (float)sx;
+				s->lasso[2 * (s->nlasso - 1) + 1] = (float)sy;
+				lasso_add(s, sx, sy);
+			} else {
+				s->lasso[2 * (s->nlasso - 1)] = (float)sx;
+				s->lasso[2 * (s->nlasso - 1) + 1] = (float)sy;
+			}
+		} else {
+			s->lasso[2 * (s->nlasso - 1)] = (float)x;
+			s->lasso[2 * (s->nlasso - 1) + 1] = (float)y;
+		}
 		s->sel_changed = true;
 	}
 	if (!s->dragging) return;
@@ -459,6 +552,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		s->last_paint_x = s->stroke.last.x;
 		s->last_paint_y = s->stroke.last.y;
 		Tool t = s->drag_tool;
+		if (painted) session_record_fade(s, l, &s->stroke.pre, s->stroke.mask_mode);
 		stroke_end(&s->stroke);
 		if (painted) {
 			session_refresh_layer_fx(s, l);
@@ -564,7 +658,7 @@ void tool_double_click(Session *s, double x, double y) {
 	if (s->nlasso > 0) s->nlasso--;
 	if (s->nlasso >= 3) {
 		sel_polygon(s->doc, s->lasso, s->nlasso, s->drag_op, s->sel_aa);
-		history_push(s, "Polygonal Lasso");
+		history_push(s, s->tool == TOOL_MAG_LASSO ? "Magnetic Lasso" : "Polygonal Lasso");
 	}
 	s->poly_active = false;
 	s->nlasso = 0;

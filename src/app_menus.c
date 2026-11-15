@@ -12,7 +12,18 @@ static const Menu MENUS[] = {
 	{ "Edit", { { "Undo", "edit.undo" }, { "Redo", "edit.redo" }, { "Cut", "edit.cut", true }, { "Copy", "edit.copy" },
 		{ "Copy Merged", "edit.copyMerged" }, { "Paste", "edit.paste" }, { "Paste in Place", "edit.pasteInPlace" },
 		{ "Fill with Foreground", "edit.fillForeground", true },
-		{ "Fill with Background", "edit.fillBackground" }, { "Clear", "edit.clear" } } },
+		{ "Fill with Background", "edit.fillBackground" }, { "Clear", "edit.clear" },
+		{ "Free Transform", "edit.freeTransform", true },
+		{ "Transform: Scale", "edit.transform.scale" },
+		{ "Transform: Rotate", "edit.transform.rotate" },
+		{ "Transform: Skew", "edit.transform.skew" },
+		{ "Transform: Distort", "edit.transform.distort" },
+		{ "Transform: Perspective", "edit.transform.perspective" },
+		{ "Transform: Rotate 180\xC2\xB0", "edit.transform.rot180", true },
+		{ "Transform: Rotate 90\xC2\xB0 CW", "edit.transform.rot90cw" },
+		{ "Transform: Rotate 90\xC2\xB0 CCW", "edit.transform.rot90ccw" },
+		{ "Transform: Flip Horizontal", "edit.transform.flipH" },
+		{ "Transform: Flip Vertical", "edit.transform.flipV" } } },
 	{ "Image", {
 		{ "Mode: RGB Color", "image.mode.rgb" },
 		{ "Mode: Grayscale", "image.mode.grayscale" },
@@ -82,6 +93,7 @@ const char *app_menu_item(int m, int i, const char **cmd, bool *sep) {
 const char *app_extra_shortcut(const char *id) {
 	if (!strcmp(id, "image.imageSize")) return "Ctrl+Alt+I";
 	if (!strcmp(id, "image.canvasSize")) return "Ctrl+Alt+C";
+	if (!strcmp(id, "edit.freeTransform")) return "Ctrl+T";
 	return NULL;
 }
 
@@ -89,6 +101,8 @@ bool app_extra_menu_enabled(App *a, const char *id) {
 	if (!strcmp(id, "image.imageSize") || !strcmp(id, "image.canvasSize") ||
 	    !strcmp(id, "image.rotation.arbitrary") || !strcmp(id, "image.trim"))
 		return a->s.doc != NULL;
+	if (!strcmp(id, "edit.freeTransform") || !strncmp(id, "edit.transform.", 15))
+		return engine_transform_can_start(&a->s, NULL, 0);
 	return true;
 }
 

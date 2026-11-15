@@ -1,0 +1,87 @@
+/* The dialog kit: one card, one label column, one row of buttons, one set of keys, so every dialog
+ * in the shell looks and behaves like the others (dialogs/label_column.rs, dialog_alt_reset.rs). */
+#define PC_MEM_TAG MEM_UI
+#include "gui_dialog.h"
+#include "gui_dlg_stubs.h"
+#include <stdio.h>
+#include <string.h>
+
+#define DLG_PAD 18
+
+Rect gui_dialog_begin(App *a, const char *title, int w, int h, int *y) {
+	Ui *u = &a->ui;
+	Rect all = rect_make(0, 0, u->fb.w, u->fb.h);
+	fill_rect(&u->fb, all, rgba(0, 0, 0, 110));
+	Rect c = rect_xywh((all.x1 - w) / 2, (all.y1 - h) / 2, w, h);
+	fill_rrect(&u->fb, rect_make(c.x0 + S(u, 3), c.y0 + S(u, 4), c.x1 + S(u, 3), c.y1 + S(u, 4)), u->t.radius * 2, rgba(0, 0, 0, 100));
+	fill_rrect(&u->fb, c, u->t.radius * 2, u->t.card);
+	stroke_rrect(&u->fb, c, u->t.radius * 2, fmax2(1, u->sc), u->t.field_border);
+	draw_text(&u->fb, rect_make(c.x0 + S(u, DLG_PAD), c.y0 + S(u, DLG_PAD), c.x1 - S(u, DLG_PAD), c.y0 + S(u, DLG_PAD) + S(u, 24)),
+		title, FONT_HEADING, u->t.text, ALIGN_LEFT);
+	*y = c.y0 + S(u, DLG_PAD) + S(u, 34);
+	return c;
+}
+
+int gui_dialog_label_col(App *a) { return S(&a->ui, 112); }
+
+Rect gui_dialog_row(App *a, Rect c, int *y, int h) {
+	Rect r = rect_make(c.x0 + S(&a->ui, DLG_PAD), *y, c.x1 - S(&a->ui, DLG_PAD), *y + h);
+	*y += h + S(&a->ui, 8);
+	return r;
+}
+
+Rect gui_dialog_field(App *a, Rect c, int *y, const char *label, int w) {
+	Ui *u = &a->ui;
+	int fh = S(u, 26);
+	draw_text(&u->fb, rect_make(c.x0 + S(u, DLG_PAD), *y, c.x0 + S(u, DLG_PAD) + gui_dialog_label_col(a), *y + fh),
+		label, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	Rect f = rect_xywh(c.x0 + S(u, DLG_PAD) + gui_dialog_label_col(a), *y, w, fh);
+	*y += fh + S(u, 8);
+	return f;
+}
+
+int gui_dialog_buttons(App *a, Rect c, uint32_t id) {
+	Ui *u = &a->ui;
+	int pad = S(u, DLG_PAD), bw = S(u, 96), bh = S(u, 30);
+	Rect ok = rect_xywh(c.x1 - pad - bw, c.y1 - pad - bh, bw, bh);
+	Rect cancel = rect_xywh(ok.x0 - S(u, 10) - bw, ok.y0, bw, bh);
+	if (!a->dlg_readonly && ui_text_button(u, id, ok, "OK", true, true)) return 1;
+	if (a->dlg_readonly) ui_text_button(u, id, ok, "OK", true, false);
+	bool alt = (u->mods & KMOD_ALT) != 0;
+	if (ui_text_button(u, id + 1, cancel, alt ? "Reset" : "Cancel", false, true)) return alt ? 2 : -1;
+	if (u->focus == 0 && ui_key(u, VK_RETURN) && !a->dlg_readonly) return 1;
+	if (u->focus == 0 && ui_key(u, VK_ESCAPE)) return -1;
+	return 0;
+}
+
+/* Which shell a dead id opens, for the preview mode. */
+struct PreviewId { const char *id; int dlg; };
+static const struct PreviewId PREVIEW_IDS[] = {
+	{ "edit.fill", DLG_FILL },
+	{ "edit.stroke", DLG_STROKE },
+	{ "select.modify.feather", DLG_FEATHER },
+	{ "select.modify.expand", DLG_FEATHER },
+	{ "select.modify.contract", DLG_FEATHER },
+	{ "select.modify.border", DLG_FEATHER },
+	{ "select.modify.smooth", DLG_FEATHER },
+	{ "select.colorRange", DLG_COLOR_RANGE },
+	{ "file.export.exportAs", DLG_EXPORT_AS },
+	{ "edit.preferences.general", DLG_PREFS },
+	{ "layer.new.group", DLG_NEW_GROUP },
+	{ "layer.newFillLayer.solidColor", DLG_SOLID },
+	{ "layer.newFillLayer.pattern", DLG_PATTERN },
+};
+
+bool gui_dlg_preview(App *a, const char *id) {
+	if (!gui_preview() || !id) return false;
+	/* a live command keeps running normally; only a dead one opens its shell */
+	if (cmd_live(id) && strcmp(gui_alias(id), "file.export.exportAs") != 0) return false;
+	for (size_t i = 0; i < sizeof PREVIEW_IDS / sizeof PREVIEW_IDS[0]; i++)
+		if (!strcmp(PREVIEW_IDS[i].id, id)) {
+			a->dialog = PREVIEW_IDS[i].dlg;
+			a->dlg_readonly = true;
+			a->ui.focus = 0;
+			return true;
+		}
+	return false;
+}

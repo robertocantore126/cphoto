@@ -1,0 +1,147 @@
+#define PC_MEM_TAG MEM_DOC
+#include "engine.h"
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+void engine_select_reselect(Session *s) {
+	if (!s || !s->doc || s->doc->has_selection) return;
+	Document *d = s->doc;
+	const Surface *prev = d->has_prev_selection ? &d->prev_selection : NULL;
+	if (!prev) {
+		for (int i = s->hist_pos - 1; i >= 0; i--) {
+			const Document *hd = s->hist[i].doc;
+			if (hd && hd->has_selection) { prev = &hd->selection; break; }
+		}
+	}
+	if (!prev) return;
+	surface_assign(&d->selection, prev);
+	d->has_selection = true;
+	sel_normalize(d);
+	s->sel_changed = true;
+	history_push(s, "Reselect");
+}
+
+void engine_select_expand(Session *s, float radius) {
+	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
+	op_select_expand(s->doc, radius);
+	s->sel_changed = true;
+	history_push(s, "Expand Selection");
+}
+
+void engine_select_contract(Session *s, float radius, bool canvas_bounds) {
+	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
+	op_select_contract(s->doc, radius, canvas_bounds);
+	s->sel_changed = true;
+	history_push(s, "Contract Selection");
+}
+
+void engine_select_border(Session *s, float width) {
+	if (!s || !s->doc || !s->doc->has_selection || width <= 0.0f) return;
+	op_select_border(s->doc, width);
+	s->sel_changed = true;
+	history_push(s, "Border Selection");
+}
+
+void engine_select_smooth(Session *s, float radius) {
+	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
+	op_select_smooth(s->doc, radius);
+	s->sel_changed = true;
+	history_push(s, "Smooth Selection");
+}
+
+void engine_select_feather(Session *s, float radius, bool canvas_bounds) {
+	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
+	op_select_feather(s->doc, radius, canvas_bounds);
+	s->sel_changed = true;
+	history_push(s, "Feather Selection");
+}
+
+void engine_select_grow(Session *s, float tolerance) {
+	if (!s || !s->doc || !s->doc->has_selection) return;
+	op_select_grow(s->doc, doc_active(s->doc), tolerance, s->sample_all);
+	s->sel_changed = true;
+	history_push(s, "Grow Selection");
+}
+
+void engine_select_similar(Session *s, float tolerance) {
+	if (!s || !s->doc || !s->doc->has_selection) return;
+	op_select_similar(s->doc, doc_active(s->doc), tolerance, s->sample_all);
+	s->sel_changed = true;
+	history_push(s, "Similar Selection");
+}
+
+void engine_select_color_range(Session *s, const ColorRangeOptions *o) {
+	if (!s || !s->doc || !o) return;
+	op_color_range(s->doc, doc_active(s->doc), o, SEL_NEW);
+	s->sel_changed = true;
+	history_push(s, "Color Range");
+}
+
+bool engine_save_selection(Session *s, const char *name, int channel_idx, int op) {
+	if (!s || !s->doc) return false;
+	Document *d = s->doc;
+	const Surface *src = d->has_selection ? &d->selection : NULL;
+	if (channel_idx < 0 || channel_idx >= d->nchannels) {
+		int idx = doc_add_channel(d, name, src);
+		if (idx < 0) return false;
+	} else {
+		Rect db = doc_bounds(d);
+		int np = rect_w(db) * rect_h(db);
+		float *cur = xmalloc((size_t)np * sizeof(float));
+		float *sel = xcalloc((size_t)np, sizeof(float));
+		surface_read_mask_region(&d->channels[channel_idx].data, db, cur);
+		if (src) surface_read_mask_region(src, db, sel);
+		for (int i = 0; i < np; i++) {
+			cur[i] = op == 1 ? fmax2(cur[i], sel[i])
+			       : op == 2 ? fmax2(0.0f, cur[i] - sel[i])
+			       : op == 3 ? fmin2(cur[i], sel[i])
+			       : sel[i];
+		}
+		surface_write_mask_region(&d->channels[channel_idx].data, db, cur);
+		xfree(sel); xfree(cur);
+	}
+	history_push(s, "Save Selection");
+	return true;
+}
+
+typedef struct {
+	int w, h;
+	float *buf;
+} ChanShapeCtx;
+
+static void chan_shape_fn(void *ctx, Rect r, float *out) {
+	const ChanShapeCtx *c = (const ChanShapeCtx *)ctx;
+	int rw = rect_w(r), rh = rect_h(r);
+	for (int y = 0; y < rh; y++)
+		memcpy(out + (size_t)y * rw, c->buf + (size_t)(r.y0 + y) * c->w + r.x0, (size_t)rw * sizeof(float));
+}
+
+bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op) {
+	if (!s || !s->doc) return false;
+	Document *d = s->doc;
+	Rect db = doc_bounds(d);
+	int np = rect_w(db) * rect_h(db);
+	float *buf = xmalloc((size_t)np * sizeof(float));
+	if (channel_idx >= 0 && channel_idx < d->nchannels) {
+		surface_read_mask_region(&d->channels[channel_idx].data, db, buf);
+	} else if (channel_idx == -2) {
+		Layer *l = doc_active(d);
+		if (!l || !l->has_mask) { xfree(buf); return false; }
+		surface_read_mask_region(&l->mask, db, buf);
+	} else {
+		Layer *l = doc_active(d);
+		if (!l) { xfree(buf); return false; }
+		float *rgba = xmalloc((size_t)np * 4 * sizeof(float));
+		surface_read_rgba_region(&l->pixels, db, rgba);
+		for (int i = 0; i < np; i++) buf[i] = rgba[i * 4 + 3];
+		xfree(rgba);
+	}
+	if (invert) for (int i = 0; i < np; i++) buf[i] = 1.0f - buf[i];
+	ChanShapeCtx ctx = { d->w, d->h, buf };
+	sel_apply_shape(d, db, chan_shape_fn, &ctx, op);
+	xfree(buf);
+	s->sel_changed = true;
+	history_push(s, "Load Selection");
+	return true;
+}

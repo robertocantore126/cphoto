@@ -359,6 +359,7 @@ void app_draw_overlays(App *a) {
 		fill_circle(fb, x0, y0, 3.5f * a->ui.sc, rgb(255, 255, 255));
 		fill_circle(fb, x1, y1, 3.5f * a->ui.sc, rgb(255, 255, 255));
 	}
+	app_extra_overlays(a);
 	g_hide_cursor = false;
 	brush_cursor(a);
 	fb_reset_clip(fb);

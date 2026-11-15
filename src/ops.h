@@ -96,4 +96,62 @@ bool warp_output_clipped(Rect src_rect, const Homography *h);
 void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp);
 void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip);
 
+typedef enum {
+	PAT_CHECKER = 0,
+	PAT_DIAGONAL_STRIPES,
+	PAT_DOTS,
+	PAT_CROSSHATCH,
+	PAT_BRICK,
+	PAT_HEX_GRID,
+	PAT_CUSTOM,
+	PAT_COUNT
+} PatternKind;
+
+typedef struct {
+	int w, h;
+	uint8_t *rgba;
+} PatternTile;
+
+void op_pattern_generate(PatternKind kind, const PatternTile *custom, const float fg[4], const float bg[4], PatternTile *out);
+bool op_define_pattern(const Document *d, const Layer *l, Rect area, PatternTile *out);
+void pattern_tile_free(PatternTile *t);
+Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale, float angle_deg, BlendMode mode, float opacity, bool preserve_alpha);
+
+typedef struct {
+	float tolerance;
+	bool anti_aliased;
+	bool contiguous;
+	bool all_layers;
+} WandOptions;
+
+Rect op_magic_wand(Document *d, const Layer *l, int sx, int sy, const WandOptions *o, SelOp op);
+
+void edt_2d(float *d, int w, int h);
+Rect op_select_expand(Document *d, float radius);
+Rect op_select_contract(Document *d, float radius, bool canvas_bounds);
+Rect op_select_border(Document *d, float width);
+Rect op_select_smooth(Document *d, float radius);
+Rect op_select_feather(Document *d, float radius, bool canvas_bounds);
+Rect op_select_grow(Document *d, const Layer *l, float tolerance, bool all_layers);
+Rect op_select_similar(Document *d, const Layer *l, float tolerance, bool all_layers);
+
+typedef enum {
+	CR_SAMPLED = 0,
+	CR_REDS, CR_YELLOWS, CR_GREENS, CR_CYANS, CR_BLUES, CR_MAGENTAS,
+	CR_HIGHLIGHTS, CR_MIDTONES, CR_SHADOWS,
+	CR_OUT_OF_GAMUT, CR_SKIN_TONES
+} ColorRangeKind;
+
+typedef struct {
+	ColorRangeKind kind;
+	float sampled_rgb[3];
+	float fuzziness;
+	bool localized;
+	float range;
+	bool invert;
+} ColorRangeOptions;
+
+Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, SelOp op);
+Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha);
+
 #endif

@@ -61,6 +61,9 @@ typedef struct {
 	uint32_t popup_done_owner;
 	int popup_result;
 	bool press_consumed;
+	int disabled;         /* depth of ui_disabled_push: every widget is grey and inert */
+	bool off_stack[8];    /* what each push asked for */
+	int off_depth;
 	wchar_t asset_dir[MAX_PATH];
 	LPCWSTR cursor;
 } Ui;
@@ -87,6 +90,11 @@ bool ui_text_field(Ui *u, uint32_t id, Rect r, char *buf, int cap, bool *committ
 bool ui_dropdown(Ui *u, uint32_t id, Rect r, const char **items, int n, int *sel, const bool *sep_before);
 void ui_tab(Ui *u, Rect r, const char *label, bool selected);
 void ui_separator_v(Ui *u, int x, int y0, int y1);
+
+/* A disabled block: ui_hover is false, no click, drag, wheel, focus or key reaches the widgets
+ * inside, and they draw text and borders in the theme's text_faint (PhotoCraft's add_enabled(false)). */
+void ui_disabled_push(Ui *u, bool off);
+void ui_disabled_pop(Ui *u);
 
 void ui_open_popup(Ui *u, int kind, uint32_t owner, Rect anchor);
 void ui_popup_item(Ui *u, const char *label, const char *shortcut, bool enabled, bool sep_before, bool checked);

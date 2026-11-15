@@ -128,6 +128,7 @@ Document *doc_new(int w, int h, ColorMode mode, SampleType depth, const float bg
 	d->mode = mode;
 	d->depth = depth;
 	surface_init(&d->selection, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
+	surface_init(&d->prev_selection, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
 	Layer l;
 	if (bg && bg[3] > 0) {
 		layer_init(&l, d, "Background");
@@ -153,6 +154,8 @@ Document *doc_clone(const Document *s) {
 	doc_reserve(d, s->nlayers > 0 ? s->nlayers : 1);
 	for (int i = 0; i < s->nlayers; i++) layer_clone(&d->layers[i], &s->layers[i]);
 	surface_clone(&d->selection, &s->selection);
+	surface_clone(&d->prev_selection, &s->prev_selection);
+	for (int i = 0; i < s->nchannels; i++) surface_clone(&d->channels[i].data, &s->channels[i].data);
 	return d;
 }
 
@@ -161,6 +164,8 @@ void doc_free(Document *d) {
 	for (int i = 0; i < d->nlayers; i++) layer_free(&d->layers[i]);
 	xfree(d->layers);
 	surface_free(&d->selection);
+	surface_free(&d->prev_selection);
+	for (int i = 0; i < d->nchannels; i++) surface_free(&d->channels[i].data);
 	xfree(d);
 }
 
@@ -208,3 +213,24 @@ void doc_unique_layer_name(const Document *d, const char *base, char *out, size_
 
 bool layer_pixels_locked(const Layer *l) { return l->locks.all || l->locks.pixels || l->kind != LAYER_RASTER; }
 bool layer_alpha_locked(const Layer *l) { return l->locks.transparent || l->locks.all; }
+
+int doc_add_channel(Document *d, const char *name, const Surface *src) {
+	if (!d || d->nchannels >= MAX_ALPHA_CHANNELS) return -1;
+	int idx = d->nchannels++;
+	AlphaChannel *ch = &d->channels[idx];
+	memset(ch, 0, sizeof *ch);
+	if (name && name[0]) snprintf(ch->name, sizeof ch->name, "%s", name);
+	else snprintf(ch->name, sizeof ch->name, "Alpha %d", idx + 1);
+	ch->visible = false;
+	ch->color[0] = 1.0f; ch->color[1] = 0.0f; ch->color[2] = 0.0f; ch->color[3] = 0.5f;
+	if (src) surface_clone(&ch->data, src);
+	else surface_init(&ch->data, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
+	return idx;
+}
+
+void doc_remove_channel(Document *d, int idx) {
+	if (!d || idx < 0 || idx >= d->nchannels) return;
+	surface_free(&d->channels[idx].data);
+	memmove(&d->channels[idx], &d->channels[idx + 1], sizeof(AlphaChannel) * (d->nchannels - idx - 1));
+	d->nchannels--;
+}

@@ -112,6 +112,15 @@ typedef struct Layer {
 	                     * translated for real on release. 0 at every other time. */
 } Layer;
 
+#define MAX_ALPHA_CHANNELS 16
+
+typedef struct {
+	char name[96];
+	bool visible;
+	float color[4];
+	Surface data; /* Gray U8 */
+} AlphaChannel;
+
 typedef struct Document {
 	uint64_t id;
 	char name[260];
@@ -125,6 +134,10 @@ typedef struct Document {
 	int active;
 	bool has_selection;
 	Surface selection; /* Gray U8, 0 outside */
+	bool has_prev_selection;
+	Surface prev_selection;
+	AlphaChannel channels[MAX_ALPHA_CHANNELS];
+	int nchannels;
 } Document;
 
 uint64_t next_id(void);
@@ -155,5 +168,8 @@ void doc_unique_layer_name(const Document *d, const char *base, char *out, size_
 
 bool layer_pixels_locked(const Layer *l);
 bool layer_alpha_locked(const Layer *l);
+
+int doc_add_channel(Document *d, const char *name, const Surface *src);
+void doc_remove_channel(Document *d, int idx);
 
 #endif

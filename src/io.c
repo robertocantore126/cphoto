@@ -28,8 +28,8 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-/* 07 = 06 plus layer effects (Layer.fx); 06 compresses the tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC07"
+/* 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
+#define PCC_MAGIC "PCCDOC08"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -346,6 +346,15 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		if (l->has_mask) ok = ok && pcc_write_tiles(f, &l->mask, &codec);
 		if (has_fx) ok = ok && wr_fx(f, l);
 	}
+	int32_t nch = d->nchannels;
+	ok = ok && wr(f, &nch, 4);
+	for (int i = 0; ok && i < nch; i++) {
+		const AlphaChannel *ch = &d->channels[i];
+		uint8_t vis = ch->visible ? 1 : 0;
+		int32_t ccount = ch->data.count;
+		ok = ok && wr(f, ch->name, sizeof ch->name) && wr(f, &vis, 1) && wr(f, ch->color, sizeof ch->color) && wr(f, &ccount, 4);
+		ok = ok && pcc_write_tiles(f, &ch->data, &codec);
+	}
 	codec_free(&codec);
 	if (fclose(f) != 0) ok = false;
 	return ok;
@@ -361,7 +370,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	 * adjustments' parameters, 03 the layer masks, 02 the adjustment record */
 	bool known = rd(f, magic, 8) != 0;
 	int ver = known ? magic[7] - '0' : 0;
-	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 7;
+	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 8;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
@@ -426,6 +435,25 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 			if (ok) layer_rebuild_fx(d, &l);
 		}
 		doc_insert_layer(d, d->nlayers, &l);
+	}
+	if (ok && ver >= 8) {
+		int32_t nch = 0;
+		if (rd(f, &nch, 4) && nch >= 0 && nch <= MAX_ALPHA_CHANNELS) {
+			for (int i = 0; ok && i < nch; i++) {
+				AlphaChannel ch = { 0 };
+				uint8_t vis = 0;
+				int32_t ccount = 0;
+				ok = rd(f, ch.name, sizeof ch.name) && rd(f, &vis, 1) && rd(f, ch.color, sizeof ch.color) && rd(f, &ccount, 4) && ccount >= 0;
+				ch.name[sizeof ch.name - 1] = 0;
+				ch.visible = vis != 0;
+				surface_init(&ch.data, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
+				if (ok) ok = pcc_read_tiles(f, &ch.data, ccount, &codec, &in);
+				if (ok && d->nchannels < MAX_ALPHA_CHANNELS) d->channels[d->nchannels++] = ch;
+				else surface_free(&ch.data);
+			}
+		} else {
+			ok = false;
+		}
 	}
 	codec_free(&codec);
 	interner_free(&in);

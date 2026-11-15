@@ -214,6 +214,13 @@ static void draw_trim_dialog(App *a) {
 }
 
 bool app_extra_command(App *a, const char *id) {
+	if (!strcmp(id, "edit.freeTransform")) { app_transform_start(a, TF_FREE); return true; }
+	if (!strcmp(id, "edit.transform.scale")) { app_transform_start(a, TF_SCALE); return true; }
+	if (!strcmp(id, "edit.transform.rotate")) { app_transform_start(a, TF_ROTATE); return true; }
+	if (!strcmp(id, "edit.transform.skew")) { app_transform_start(a, TF_SKEW); return true; }
+	if (!strcmp(id, "edit.transform.distort")) { app_transform_start(a, TF_DISTORT); return true; }
+	if (!strcmp(id, "edit.transform.perspective")) { app_transform_start(a, TF_PERSPECTIVE); return true; }
+	if (!strcmp(id, "image.crop") && app_crop_pending(a)) { app_crop_commit(a); return true; }
 	if (!strcmp(id, "image.imageSize")) { open_image_size(a); return true; }
 	if (!strcmp(id, "image.canvasSize")) { open_canvas_size(a); return true; }
 	if (!strcmp(id, "image.rotation.arbitrary")) {
@@ -222,6 +229,31 @@ bool app_extra_command(App *a, const char *id) {
 	}
 	if (!strcmp(id, "image.trim")) {
 		if (a->s.doc) { a->dialog = 7; a->ui.focus = 0; }
+		return true;
+	}
+	if (!strcmp(id, "edit.fill")) {
+		if (a->s.doc) { a->dialog = 12; a->dlg_readonly = false; a->dlg_variant = NULL; a->ui.focus = 0; }
+		return true;
+	}
+	if (!strcmp(id, "edit.stroke")) {
+		if (a->s.doc && a->s.doc->has_selection) { a->dialog = 13; a->dlg_readonly = false; a->dlg_variant = NULL; a->ui.focus = 0; }
+		return true;
+	}
+	if (!strcmp(id, "select.modify.feather") || !strcmp(id, "select.modify.expand") ||
+		!strcmp(id, "select.modify.contract") || !strcmp(id, "select.modify.border") || !strcmp(id, "select.modify.smooth")) {
+		if (a->s.doc && a->s.doc->has_selection) {
+			a->dlg_variant = !strcmp(id, "select.modify.expand") ? "Expand"
+				: !strcmp(id, "select.modify.contract") ? "Contract"
+				: !strcmp(id, "select.modify.border") ? "Border"
+				: !strcmp(id, "select.modify.smooth") ? "Smooth" : "Feather";
+			a->dialog = 14;
+			a->dlg_readonly = false;
+			a->ui.focus = 0;
+		}
+		return true;
+	}
+	if (!strcmp(id, "select.colorRange")) {
+		if (a->s.doc) { a->dialog = 15; a->dlg_readonly = false; a->dlg_variant = NULL; a->ui.focus = 0; }
 		return true;
 	}
 	return false;
@@ -235,8 +267,62 @@ void app_extra_dialog(App *a) {
 }
 
 bool app_extra_key(App *a, int vk, int mods) {
-	bool ctrl = (mods & KMOD_CTRL) != 0, alt = (mods & KMOD_ALT) != 0;
+	bool ctrl = (mods & KMOD_CTRL) != 0, shift = (mods & KMOD_SHIFT) != 0, alt = (mods & KMOD_ALT) != 0;
+	if (app_transform_key(a, vk, mods)) return true;
+	if (app_crop_key(a, vk, mods)) return true;
+	if (!ctrl && shift && !alt && vk == VK_F5) { app_command(a, "edit.fill"); return true; }
+	if (!ctrl && shift && !alt && vk == VK_F6) { app_command(a, "select.modify.feather"); return true; }
+	if (ctrl && shift && !alt && vk == 'D') { app_command(a, "select.reselect"); return true; }
+	if (ctrl && shift && !alt && vk == 'F') { app_command(a, "edit.fade"); return true; }
+	if (ctrl && !shift && alt && vk == 'Z') { app_command(a, "edit.toggleLastState"); return true; }
+	if (ctrl && !shift && !alt && vk == 'T') { app_command(a, "edit.freeTransform"); return true; }
 	if (ctrl && alt && vk == 'I') { app_command(a, "image.imageSize"); return true; }
 	if (ctrl && alt && vk == 'C') { app_command(a, "image.canvasSize"); return true; }
 	return false;
+}
+
+void app_extra_key_up(App *a, int vk) { (void)a; (void)vk; }
+bool app_extra_char(App *a, wchar_t c) { (void)a; (void)c; return false; }
+
+bool app_extra_options_bar(App *a, Rect bar, int x) {
+	if (app_transform_options_bar(a, bar, x)) return true;
+	if (app_crop_options_bar(a, bar, x)) return true;
+	return false;
+}
+
+bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods) {
+	(void)pressure;
+	if (app_transform_press(a, sx, sy, button, mods)) return true;
+	if (app_crop_press(a, sx, sy, button, mods)) return true;
+	return false;
+}
+
+bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int mods) {
+	(void)pressure;
+	if (app_transform_motion(a, sx, sy, mods)) return true;
+	if (app_crop_motion(a, sx, sy, mods)) return true;
+	return false;
+}
+
+bool app_extra_canvas_release(App *a, int sx, int sy, int mods) {
+	if (app_transform_release(a, sx, sy, mods)) return true;
+	if (app_crop_release(a, sx, sy, mods)) return true;
+	return false;
+}
+
+void app_extra_overlays(App *a) {
+	app_crop_draw(a);
+	app_transform_draw(a);
+}
+
+LPCWSTR app_extra_cursor(App *a, bool modal) {
+	if (modal || !a->s.doc) return NULL;
+	LPCWSTR c = app_transform_cursor(a);
+	if (c) return c;
+	return app_crop_cursor(a);
+}
+
+void app_extra_frame_sync(App *a) {
+	app_transform_sync(a);
+	app_crop_sync(a);
 }

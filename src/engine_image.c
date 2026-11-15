@@ -223,7 +223,7 @@ bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKin
 	return true;
 }
 
-bool session_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_background, const char *label) {
+static bool apply_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_background) {
 	if (!s || !s->doc || rect_is_empty(r)) return false;
 	Document *d = s->doc;
 	int ow = d->w, oh = d->h;
@@ -251,6 +251,11 @@ bool session_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_backgro
 	s->sel_changed = true;
 	refresh_all_fx(s);
 	session_resize_cache(s);
+	return true;
+}
+
+bool session_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_background, const char *label) {
+	if (!apply_crop_rect(s, r, delete_pixels, keep_background)) return false;
 	history_push(s, label ? label : "Crop");
 	return true;
 }
@@ -342,9 +347,8 @@ static void warp_mask_preserve_def(Surface *sf, const Homography *h, InterpMode 
 	*sf = out;
 }
 
-bool session_rotate_canvas_arbitrary(Session *s, double deg_cw, InterpMode interp) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_ROTATE_CANVAS")) return false;
-	if (!isfinite(deg_cw)) return false;
+static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homography *out_h) {
+	if (!s || !s->doc || !isfinite(deg_cw)) return false;
 	double rem = fmod(deg_cw, 360.0);
 	if (rem < 0.0) rem += 360.0;
 	if (fabs(rem) < 1e-9 || fabs(rem - 360.0) < 1e-9) return false;
@@ -363,9 +367,7 @@ bool session_rotate_canvas_arbitrary(Session *s, double deg_cw, InterpMode inter
 			Rect sb = surface_content_bounds(&l->pixels);
 			Surface rot;
 			op_warp_surface(&rot, &l->pixels, sb, &h, interp);
-			if (l->is_background) {
-				fill_bg_extension(&rot, rect_make(0, 0, nw, nh), rect_make(0, 0, 0, 0), bg);
-			}
+			if (l->is_background) fill_bg_extension(&rot, rect_make(0, 0, nw, nh), rect_make(0, 0, 0, 0), bg);
 			surface_free(&l->pixels);
 			l->pixels = rot;
 		}
@@ -378,9 +380,37 @@ bool session_rotate_canvas_arbitrary(Session *s, double deg_cw, InterpMode inter
 	}
 	d->w = nw;
 	d->h = nh;
+	if (out_h) *out_h = h;
+	return true;
+}
+
+bool session_rotate_canvas_arbitrary(Session *s, double deg_cw, InterpMode interp) {
+	if (!cphoto_env_on("CPHOTO_ROTATE_CANVAS") || !rotate_doc_geom(s, deg_cw, interp, NULL)) return false;
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, "Rotate Canvas");
+	return true;
+}
+
+bool engine_crop_with_angle(Session *s, Rect r, double frame_deg_cw, bool delete_pixels, InterpMode interp) {
+	if (!s || !s->doc || rect_is_empty(r) || !cphoto_env_on("CPHOTO_CROP")) return false;
+	Document *d = s->doc;
+	double cw = rect_w(r), ch = rect_h(r);
+	if (fabs(frame_deg_cw) > 1e-4) {
+		if (!delete_pixels) {
+			for (int i = 0; i < d->nlayers; i++)
+				if (d->layers[i].is_background) unlock_background_layer(&d->layers[i]);
+		}
+		Homography h;
+		if (rotate_doc_geom(s, -frame_deg_cw, interp, &h)) {
+			double rx = (r.x0 + r.x1) * 0.5, ry = (r.y0 + r.y1) * 0.5, ncx = rx, ncy = ry;
+			homography_apply(&h, rx, ry, &ncx, &ncy);
+			int x0 = (int)llround(ncx - cw * 0.5), y0 = (int)llround(ncy - ch * 0.5);
+			r = rect_xywh(x0, y0, (int)llround(cw), (int)llround(ch));
+		}
+	}
+	if (!apply_crop_rect(s, r, delete_pixels, false)) return false;
+	history_push(s, "Crop");
 	return true;
 }
 
