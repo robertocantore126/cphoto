@@ -66,12 +66,15 @@ static void sc_load(void) {
 }
 
 static void sc_save(void) {
-	wchar_t p[520]; sc_path(p, 520);
-	FILE *f = _wfopen(p, L"wb");
+	wchar_t p[520], tmp[600]; sc_path(p, 520);
+	if (!plat_atomic_temp_path(p, tmp, 600)) return;
+	FILE *f = _wfopen(tmp, L"wb");
 	if (!f) return;
-	for (int i = 0; i < g_nsc; i++)
-		fprintf(f, "%s=%d,%d\n", g_sc[i].id, g_sc[i].vk, g_sc[i].mods);
-	fclose(f);
+	bool ok = true;
+	for (int i = 0; ok && i < g_nsc; i++)
+		if (fprintf(f, "%s=%d,%d\n", g_sc[i].id, g_sc[i].vk, g_sc[i].mods) < 0) ok = false;
+	if (ok) plat_atomic_commit_file(f, tmp, p);
+	else plat_atomic_abort_file(f, tmp);
 }
 
 static void fmt_key(int vk, int mods, char *out, size_t cap) {

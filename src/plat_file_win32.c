@@ -5,6 +5,7 @@
 #include "trace/trace.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <io.h>
 #include <stdio.h>
 
 _Static_assert(sizeof(PlatRw) == sizeof(SRWLOCK), "PlatRw must hold an SRWLOCK");
@@ -78,8 +79,9 @@ PlatFile *plat_scratch_create(const wchar_t *dir, char *msg, size_t cap) {
 	wchar_t path[MAX_PATH + 64];
 	_snwprintf(path, MAX_PATH + 63, L"%s\\cphoto-scratch-%lu-%llu.tmp", dir, (unsigned long)GetCurrentProcessId(), (unsigned long long)plat_ticks());
 	path[MAX_PATH + 63] = 0;
-	/* Delete-on-close: the space comes back when the process ends, even on a crash. */
-	HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, NULL,
+	/* Delete-on-close: the space comes back when the process ends, even on a crash.
+	 * Disallow external writers (no FILE_SHARE_WRITE on main). */
+	HANDLE h = CreateFileW(path, GENERIC_READ | GENERIC_WRITE, FILE_SHARE_READ | FILE_SHARE_DELETE, NULL,
 		CREATE_NEW, FILE_ATTRIBUTE_TEMPORARY | FILE_FLAG_DELETE_ON_CLOSE, NULL);
 	if (h == INVALID_HANDLE_VALUE) { last_error(msg, cap, "could not create the scratch file"); return NULL; }
 	PlatFile *f = xcalloc(1, sizeof *f);
@@ -149,4 +151,51 @@ bool plat_file_truncate(PlatFile *f, uint64_t size) {
 	FILE_END_OF_FILE_INFO eof;
 	eof.EndOfFile.QuadPart = (LONGLONG)size;
 	return SetFileInformationByHandle(f->main, FileEndOfFileInfo, &eof, sizeof eof) != 0;
+}
+
+static volatile LONG g_atomic_seq = 0;
+
+bool plat_atomic_temp_path(const wchar_t *dest, wchar_t *tmp, size_t cap) {
+	if (!dest || !dest[0] || !tmp || cap == 0) return false;
+	LONG seq = InterlockedIncrement(&g_atomic_seq);
+	int n = _snwprintf(tmp, cap, L"%s.tmp.%lu.%ld", dest, (unsigned long)GetCurrentProcessId(), (long)seq);
+	if (n < 0 || (size_t)n >= cap) {
+		tmp[0] = 0;
+		return false;
+	}
+	return true;
+}
+
+bool plat_atomic_replace(const wchar_t *tmp, const wchar_t *dest) {
+	if (!tmp || !dest) return false;
+	if (MoveFileExW(tmp, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+	DeleteFileW(tmp);
+	return false;
+}
+
+void plat_file_delete(const wchar_t *path) {
+	if (path && path[0]) DeleteFileW(path);
+}
+
+bool plat_atomic_commit_file(FILE *f, const wchar_t *tmp, const wchar_t *dest) {
+	if (!f) { plat_file_delete(tmp); return false; }
+	bool ok = fflush(f) == 0;
+	if (ok) {
+		int fd = _fileno(f);
+		if (fd >= 0) {
+			HANDLE h = (HANDLE)_get_osfhandle(fd);
+			if (h != INVALID_HANDLE_VALUE) FlushFileBuffers(h);
+		}
+	}
+	if (fclose(f) != 0) ok = false;
+	if (!ok) {
+		plat_file_delete(tmp);
+		return false;
+	}
+	return plat_atomic_replace(tmp, dest);
+}
+
+void plat_atomic_abort_file(FILE *f, const wchar_t *tmp) {
+	if (f) fclose(f);
+	plat_file_delete(tmp);
 }

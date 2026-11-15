@@ -38,8 +38,15 @@ static bool pick_open(void *app, wchar_t *out, int cap) {
 	ofn.lpstrFilter = L"All supported\0*.pcc;*.psd;*.psb;*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0cphoto (*.pcc)\0*.pcc\0Photoshop (*.psd, *.psb)\0*.psd;*.psb\0Images\0*.png;*.jpg;*.jpeg;*.bmp;*.gif;*.tif;*.tiff\0All files\0*.*\0";
 	ofn.lpstrFile = out;
 	ofn.nMaxFile = cap;
-	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 	return GetOpenFileNameW(&ofn) != 0;
+}
+
+static bool append_ext_safe(wchar_t *out, int cap, const wchar_t *ext) {
+	size_t len = wcslen(out), elen = wcslen(ext);
+	if (len + elen >= (size_t)cap) return false;
+	memcpy(out + len, ext, (elen + 1) * sizeof(wchar_t));
+	return true;
 }
 
 static bool pick_save(void *app, wchar_t *out, int cap, const char *name, bool flat) {
@@ -50,19 +57,34 @@ static bool pick_save(void *app, wchar_t *out, int cap, const char *name, bool f
 	bool psd_save_ok = !flat && cphoto_env_on("CPHOTO_PSD_SAVE");
 	ofn.lpstrFilter = flat ? L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg\0"
 		: (psd_save_ok ? L"cphoto (*.pcc)\0*.pcc\0Photoshop (*.psd)\0*.psd\0Large Document (*.psb)\0*.psb\0" : L"cphoto (*.pcc)\0*.pcc\0");
-	ofn.lpstrDefExt = flat ? L"png" : L"pcc";
+	ofn.lpstrDefExt = NULL;
 	ofn.lpstrFile = out;
 	ofn.nMaxFile = cap;
-	ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+	ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 	if (!GetSaveFileNameW(&ofn)) return false;
 	/* the filter decides the extension when the name has none of ours */
-	if (flat && ofn.nFilterIndex == 2) {
+	const wchar_t *want = NULL;
+	if (flat) {
 		wchar_t *dot = wcsrchr(out, L'.');
-		if (!dot || (_wcsicmp(dot, L".jpg") && _wcsicmp(dot, L".jpeg"))) wcscat(out, L".jpg");
+		if (ofn.nFilterIndex == 2) {
+			if (!dot || (_wcsicmp(dot, L".jpg") && _wcsicmp(dot, L".jpeg"))) want = L".jpg";
+		} else if (!dot || _wcsicmp(dot, L".png")) {
+			want = L".png";
+		}
 	} else if (psd_save_ok && (ofn.nFilterIndex == 2 || ofn.nFilterIndex == 3)) {
-		const wchar_t *want = ofn.nFilterIndex == 3 ? L".psb" : L".psd";
+		const wchar_t *ext = ofn.nFilterIndex == 3 ? L".psb" : L".psd";
 		wchar_t *dot = wcsrchr(out, L'.');
-		if (!dot || (_wcsicmp(dot, L".psd") && _wcsicmp(dot, L".psb"))) wcscat(out, want);
+		if (!dot || (_wcsicmp(dot, L".psd") && _wcsicmp(dot, L".psb"))) want = ext;
+	} else {
+		wchar_t *dot = wcsrchr(out, L'.');
+		if (!dot || _wcsicmp(dot, L".pcc")) want = L".pcc";
+	}
+	if (want) {
+		if (!append_ext_safe(out, cap, want)) return false;
+		if (GetFileAttributesW(out) != INVALID_FILE_ATTRIBUTES) {
+			if (MessageBoxW(a->hwnd, L"The target file already exists. Replace it?", L"Save As", MB_YESNO | MB_ICONWARNING) != IDYES)
+				return false;
+		}
 	}
 	return true;
 }

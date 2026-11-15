@@ -240,6 +240,7 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 	bool ok = wr(f, &kinds, 1);
 	if (ok && l->smart) {
 		const SmartData *sm = l->smart;
+		if (sm->raw_len > (size_t)INT32_MAX) return false;
 		int32_t sc = sm->source.count, mc = sm->has_filter_mask ? sm->filter_mask.count : 0;
 		int32_t dims[4] = { sm->src_w, sm->src_h, sm->n_filters, (int32_t)sm->raw_len };
 		uint8_t sfl[4] = { sm->filters_enabled ? 1 : 0, sm->filters_expanded ? 1 : 0, sm->has_filter_mask ? 1 : 0, sm->filter_mask_enabled ? 1 : 0 };
@@ -253,11 +254,45 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 	}
 	if (ok && l->text) {
 		const TextData *td = l->text;
-		ok = wr(f, td, sizeof *td);
+		/* Zero-padded copy so uninitialised struct padding is never written to disk. */
+		TextData td_clean;
+		memset(&td_clean, 0, sizeof td_clean);
+		memcpy(td_clean.content, td->content, sizeof td_clean.content);
+		memcpy(td_clean.font_family, td->font_family, sizeof td_clean.font_family);
+		td_clean.font_size = td->font_size;
+		td_clean.bold = td->bold;
+		td_clean.italic = td->italic;
+		td_clean.underline = td->underline;
+		td_clean.strikethrough = td->strikethrough;
+		td_clean.align = td->align;
+		td_clean.tracking = td->tracking;
+		td_clean.leading = td->leading;
+		memcpy(td_clean.color, td->color, sizeof td_clean.color);
+		td_clean.x = td->x;
+		td_clean.y = td->y;
+		td_clean.vertical = td->vertical;
+		ok = wr(f, &td_clean, sizeof td_clean);
 	}
 	if (ok && l->shape) {
 		const ShapeData *sh = l->shape;
-		ok = wr(f, sh, sizeof *sh) && wr_path_data(f, sh->custom_path);
+		/* Zero-padded copy with custom_path cleared so heap pointers/padding never leak to disk. */
+		ShapeData sh_clean;
+		memset(&sh_clean, 0, sizeof sh_clean);
+		sh_clean.kind = sh->kind;
+		sh_clean.x = sh->x; sh_clean.y = sh->y; sh_clean.w = sh->w; sh_clean.h = sh->h;
+		sh_clean.sides = sh->sides;
+		sh_clean.corner_r = sh->corner_r;
+		sh_clean.inner_ratio = sh->inner_ratio;
+		sh_clean.fill_kind = sh->fill_kind;
+		memcpy(sh_clean.fill_rgb, sh->fill_rgb, sizeof sh_clean.fill_rgb);
+		sh_clean.fill_grad = sh->fill_grad;
+		sh_clean.stroke_kind = sh->stroke_kind;
+		memcpy(sh_clean.stroke_rgb, sh->stroke_rgb, sizeof sh_clean.stroke_rgb);
+		sh_clean.stroke_width = sh->stroke_width;
+		sh_clean.stroke_align = sh->stroke_align;
+		sh_clean.line_x0 = sh->line_x0; sh_clean.line_y0 = sh->line_y0;
+		sh_clean.line_x1 = sh->line_x1; sh_clean.line_y1 = sh->line_y1;
+		ok = wr(f, &sh_clean, sizeof sh_clean) && wr_path_data(f, sh->custom_path);
 	}
 	return ok;
 }
@@ -313,7 +348,9 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	SpillStats ss;
 	spill_stats(&ss);
 	if (ss.failed) return false; /* a tile could not be read back from the scratch disk: never save zeros */
-	FILE *f = _wfopen(path, L"wb");
+	wchar_t tmp[600];
+	if (!plat_atomic_temp_path(path, tmp, 600)) return false;
+	FILE *f = _wfopen(tmp, L"wb");
 	if (!f) return false;
 	TileCodec codec = { 0 };
 	bool ok = wr(f, PCC_MAGIC, 8);
@@ -372,8 +409,11 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	for (int i = 0; ok && i < d->npaths && i < DOC_MAX_PATHS; i++)
 		ok = wr_path_data(f, d->paths[i]);
 	codec_free(&codec);
-	if (fclose(f) != 0) ok = false;
-	return ok;
+	if (!ok) {
+		plat_atomic_abort_file(f, tmp);
+		return false;
+	}
+	return plat_atomic_commit_file(f, tmp, path);
 }
 
 static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, TileInterner *in, int32_t *out_pidx) {
@@ -669,6 +709,18 @@ bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err
 	} else if (psd_is_path(path) && cphoto_env_on("CPHOTO_PSD_SAVE")) {
 		ok = psd_save(d, path, _wcsicmp(ext_of(path), L"psb") == 0, err, errcap);
 	} else {
+		SpillStats ss;
+		spill_stats(&ss);
+		if (ss.failed) {
+			snprintf(err, errcap, "Scratch disk failed; cannot export the image safely.");
+			PC_ZONE_END();
+			return false;
+		}
+		if (d->w <= 0 || d->h <= 0 || (size_t)d->w > SIZE_MAX / 4 / (size_t)d->h) {
+			snprintf(err, errcap, "Image is too large to export.");
+			PC_ZONE_END();
+			return false;
+		}
 		const wchar_t *ext = ext_of(path);
 		bool jpg = _wcsicmp(ext, L"jpg") == 0 || _wcsicmp(ext, L"jpeg") == 0;
 		uint8_t *rgba = xmalloc((size_t)d->w * d->h * 4);

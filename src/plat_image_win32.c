@@ -130,6 +130,15 @@ bool plat_image_encode_png_memory(int w, int h, const uint8_t *rgba, uint8_t **o
 
 bool plat_image_encode(const wchar_t *path, int w, int h, const uint8_t *rgba, bool jpeg, int quality) {
 	PC_ZONE_BEGIN("io.encode", CAT_IO);
+	if (!path || !rgba || w <= 0 || h <= 0 || (size_t)w > SIZE_MAX / 4 / (size_t)h) {
+		PC_ZONE_END();
+		return false;
+	}
+	wchar_t tmp[600];
+	if (!plat_atomic_temp_path(path, tmp, 600)) {
+		PC_ZONE_END();
+		return false;
+	}
 	uint8_t *bgra = xmalloc((size_t)w * h * 4);
 	for (size_t k = 0; k < (size_t)w * h; k++) {
 		const uint8_t *s = rgba + k * 4;
@@ -141,10 +150,12 @@ bool plat_image_encode(const wchar_t *path, int w, int h, const uint8_t *rgba, b
 	if (ok) {
 		ULONG q = (ULONG)iclamp(quality, 1, 100);
 		GpEncoderParameters params = { 1, { { ENCODER_QUALITY, 1, 4 /* EncoderParameterValueTypeLong */, &q } } };
-		ok = GdipSaveImageToFile(bmp, path, jpeg ? &JPG_ENCODER : &PNG_ENCODER, jpeg ? &params : NULL) == 0;
+		ok = GdipSaveImageToFile(bmp, tmp, jpeg ? &JPG_ENCODER : &PNG_ENCODER, jpeg ? &params : NULL) == 0;
 		GdipDisposeImage(bmp);
 	}
 	xfree(bgra);
+	if (ok) ok = plat_atomic_replace(tmp, path);
+	else plat_file_delete(tmp);
 	PC_ZONE_END();
 	return ok;
 }

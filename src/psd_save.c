@@ -33,13 +33,19 @@ static bool wr_u32(FILE *f, uint32_t v) {
 	uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
 	return wr_b(f, b, 4);
 }
-static bool wr_len(FILE *f, bool psb, uint64_t v) { return psb ? wr_u32(f, (uint32_t)(v >> 32)) && wr_u32(f, (uint32_t)v) : wr_u32(f, (uint32_t)v); }
+static bool wr_len(FILE *f, bool psb, uint64_t v) {
+	if (!psb && v > UINT32_MAX) return false;
+	return psb ? wr_u32(f, (uint32_t)(v >> 32)) && wr_u32(f, (uint32_t)v) : wr_u32(f, (uint32_t)v);
+}
 
-static void patch_len(FILE *f, bool psb, long long pos, uint64_t val) {
+static bool patch_len(FILE *f, bool psb, long long pos, uint64_t val) {
+	if (pos < 0) return false;
 	long long cur = _ftelli64(f);
-	_fseeki64(f, pos, SEEK_SET);
-	wr_len(f, psb, val);
-	_fseeki64(f, cur, SEEK_SET);
+	if (cur < 0) return false;
+	if (_fseeki64(f, pos, SEEK_SET) != 0) return false;
+	bool ok = wr_len(f, psb, val);
+	if (_fseeki64(f, cur, SEEK_SET) != 0) return false;
+	return ok;
 }
 
 /* PackBits for one row; dst holds at least n + n / 128 + 2 bytes. */
@@ -335,6 +341,7 @@ static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, co
 					row[x] = (uint8_t)lroundf(fclamp(v, 0, 1) * 255.0f);
 				}
 				size_t n = packbits(row, w, rle);
+				if (!psb && n > 0xFFFFu) { ok = false; break; }
 				ok = wr_b(f, rle, n);
 				size_t at = (size_t)(y0 + dy) * csz;
 				if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
@@ -342,12 +349,14 @@ static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, co
 			}
 		}
 		long long end = _ftelli64(f);
-		_fseeki64(f, counts_at, SEEK_SET);
-		ok = ok && wr_b(f, counts, (size_t)h * csz);
-		_fseeki64(f, end, SEEK_SET);
+		if (ok && (end < 0 || counts_at < 0 || _fseeki64(f, counts_at, SEEK_SET) != 0 ||
+			!wr_b(f, counts, (size_t)h * csz) || _fseeki64(f, end, SEEK_SET) != 0))
+			ok = false;
 		xfree(counts); xfree(buf); xfree(row); xfree(rle);
 	}
-	patch_len(f, psb, ri->len_at[c], (uint64_t)(_ftelli64(f) - start));
+	long long ch_end = _ftelli64(f);
+	if (ok && (start < 0 || ch_end < start || !patch_len(f, psb, ri->len_at[c], (uint64_t)(ch_end - start))))
+		ok = false;
 	return ok;
 }
 
@@ -361,20 +370,22 @@ static bool write_merged(FILE *f, bool psb, const Document *d) {
 	for (int c = 0; c < 4; c++) pw_init(&data[c]);
 	float *band = xmalloc((size_t)w * BAND * 4 * sizeof(float));
 	uint8_t *row = xmalloc((size_t)w), *rle = xmalloc((size_t)w + (size_t)w / 64 + 16);
-	for (int y0 = 0; y0 < h; y0 += BAND) {
+	bool ok = true;
+	for (int y0 = 0; ok && y0 < h; y0 += BAND) {
 		int bh = imin(BAND, h - y0);
 		compose_region(d, rect_make(0, y0, w, y0 + bh), band);
-		for (int c = 0; c < 4; c++)
+		for (int c = 0; ok && c < 4; c++)
 			for (int dy = 0; dy < bh; dy++) {
 				for (int x = 0; x < w; x++) row[x] = (uint8_t)lroundf(fclamp(band[((size_t)dy * w + x) * 4 + c], 0, 1) * 255.0f);
 				size_t n = packbits(row, w, rle);
+				if (!psb && n > 0xFFFFu) { ok = false; break; }
 				pw_bytes(&data[c], rle, n);
 				size_t at = ((size_t)c * h + (size_t)(y0 + dy)) * csz;
 				if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
 				else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
 			}
 	}
-	bool ok = wr_u16(f, 1) && wr_b(f, counts, (size_t)h * 4 * csz);
+	ok = ok && wr_u16(f, 1) && wr_b(f, counts, (size_t)h * 4 * csz);
 	for (int c = 0; c < 4; c++) { ok = ok && wr_b(f, data[c].b, data[c].n); pw_free(&data[c]); }
 	xfree(counts); xfree(band); xfree(row); xfree(rle);
 	return ok;
@@ -398,8 +409,15 @@ static bool write_resources(FILE *f, float dpi) {
 
 bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_t errcap) {
 	if (!d || !path) return false;
+	SpillStats ss;
+	spill_stats(&ss);
+	if (ss.failed) {
+		if (err && errcap) snprintf(err, errcap, "Scratch disk failed; cannot save the Photoshop file safely.");
+		return false;
+	}
 	if (!psb && (d->w > 30000 || d->h > 30000)) psb = true;
-	FILE *f = _wfopen(path, L"wb");
+	wchar_t tmp[600];
+	FILE *f = plat_atomic_temp_path(path, tmp, 600) ? _wfopen(tmp, L"wb") : NULL;
 	if (!f) { if (err && errcap) snprintf(err, errcap, "Could not create the Photoshop file."); return false; }
 	PC_ZONE_BEGIN("psd.save", CAT_IO);
 	SavePatterns *sp = xcalloc(1, sizeof *sp);
@@ -426,20 +444,24 @@ bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_
 	}
 	for (int i = 0; ok && i < nrec; i++)
 		for (int c = 0; ok && !dropped[i] && c < info[i].nch; c++) ok = write_channel(f, psb, &recs[i], d, &info[i], c);
-	long long li_end = _ftelli64(f);
-	if ((li_end - li_at) & 1) { ok = ok && wr_b(f, "", 1); li_end++; }
-	patch_len(f, psb, li_at, (uint64_t)(li_end - li_at - (psb ? 8 : 4)));
-	{ /* negative: the first alpha channel of the composite is its transparency */
+	long long li_end = ok ? _ftelli64(f) : -1;
+	if (ok && li_end >= 0 && ((li_end - li_at) & 1)) { ok = wr_b(f, "", 1); li_end++; }
+	if (ok && (li_end < li_at + (psb ? 8 : 4) || !patch_len(f, psb, li_at, (uint64_t)(li_end - li_at - (psb ? 8 : 4)))))
+		ok = false;
+	if (ok) { /* negative: the first alpha channel of the composite is its transparency */
 		long long cur = _ftelli64(f);
-		_fseeki64(f, count_at, SEEK_SET);
-		ok = ok && wr_u16(f, (uint16_t)(int16_t)-written);
-		_fseeki64(f, cur, SEEK_SET);
+		if (cur < 0 || count_at < 0 || _fseeki64(f, count_at, SEEK_SET) != 0 ||
+			!wr_u16(f, (uint16_t)(int16_t)-written) || _fseeki64(f, cur, SEEK_SET) != 0)
+			ok = false;
 	}
 	ok = ok && wr_u32(f, 0); /* global layer mask info */
 	ok = ok && write_patterns(f, sp);
-	patch_len(f, psb, lm_at, (uint64_t)(_ftelli64(f) - lm_at - (psb ? 8 : 4)));
+	long long lm_end = ok ? _ftelli64(f) : -1;
+	if (ok && (lm_end < lm_at + (psb ? 8 : 4) || !patch_len(f, psb, lm_at, (uint64_t)(lm_end - lm_at - (psb ? 8 : 4)))))
+		ok = false;
 	ok = ok && write_merged(f, psb, d);
-	if (fclose(f) != 0) ok = false;
+	if (ok) ok = plat_atomic_commit_file(f, tmp, path);
+	else plat_atomic_abort_file(f, tmp);
 	PC_ZONE_END();
 	if (err && errcap) {
 		if (!ok) snprintf(err, errcap, "Could not write the Photoshop file.");

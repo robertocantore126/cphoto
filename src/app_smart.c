@@ -20,7 +20,7 @@ static bool pick_open_smart_path(App *a, wchar_t *out, size_t cap) {
 	ofn.lpstrFilter = L"Images & PSD (*.png;*.jpg;*.bmp;*.psd;*.psb)\0*.png;*.jpg;*.jpeg;*.bmp;*.psd;*.psb\0All Files\0*.*\0";
 	ofn.lpstrFile = out;
 	ofn.nMaxFile = (DWORD)cap;
-	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST;
+	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 	return GetOpenFileNameW(&ofn) != 0;
 }
 
@@ -32,7 +32,7 @@ static bool pick_export_smart_path(App *a, wchar_t *out, size_t cap) {
 	ofn.lpstrDefExt = L"png";
 	ofn.lpstrFile = out;
 	ofn.nMaxFile = (DWORD)cap;
-	ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST;
+	ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 	return GetSaveFileNameW(&ofn) != 0;
 }
 

@@ -306,7 +306,9 @@ bool layer_smart_export_contents(Session *s, int idx, const wchar_t *path) {
 		int v = (int)lroundf(fclamp(fpx[i], 0.0f, 1.0f) * 255.0f);
 		rgba[i] = (uint8_t)iclamp(v, 0, 255);
 	}
-	bool ok = plat_image_encode(path, w, h, rgba, false, 95);
+	const wchar_t *dot = wcsrchr(path, L'.');
+	bool jpeg = dot && (_wcsicmp(dot, L".jpg") == 0 || _wcsicmp(dot, L".jpeg") == 0);
+	bool ok = plat_image_encode(path, w, h, rgba, jpeg, 95);
 	xfree(rgba); xfree(fpx);
 	return ok;
 }

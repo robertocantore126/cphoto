@@ -6,6 +6,7 @@
 #include <stdint.h>
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdio.h>
 #include <wchar.h>
 
 /* time */
@@ -52,6 +53,14 @@ bool plat_file_truncate(PlatFile *f, uint64_t size);
 uint64_t plat_disk_free(const wchar_t *dir);
 bool plat_dir_exists(const wchar_t *dir);
 uint64_t plat_physical_memory(void);
+
+/* Atomic file save helpers (plat_file_win32.c): write to a unique temp file in the same
+ * directory as dest, flush to disk, and atomically replace dest on commit. */
+bool plat_atomic_temp_path(const wchar_t *dest, wchar_t *tmp, size_t cap);
+bool plat_atomic_commit_file(FILE *f, const wchar_t *tmp, const wchar_t *dest);
+void plat_atomic_abort_file(FILE *f, const wchar_t *tmp);
+bool plat_atomic_replace(const wchar_t *tmp, const wchar_t *dest);
+void plat_file_delete(const wchar_t *path);
 
 /* process */
 typedef struct {

@@ -44,16 +44,19 @@ static void recent_load(void) {
 }
 
 static void recent_save(void) {
-	wchar_t p[520];
+	wchar_t p[520], tmp[600];
 	recent_path(p, 520);
-	FILE *f = _wfopen(p, L"wb");
+	if (!plat_atomic_temp_path(p, tmp, 600)) return;
+	FILE *f = _wfopen(tmp, L"wb");
 	if (!f) return;
-	for (int i = 0; i < g_nrec; i++) {
+	bool ok = true;
+	for (int i = 0; ok && i < g_nrec; i++) {
 		char u8[1040];
 		plat_utf16_to_utf8(g_rec[i], u8, sizeof u8);
-		fprintf(f, "%s\n", u8);
+		if (fprintf(f, "%s\n", u8) < 0) ok = false;
 	}
-	fclose(f);
+	if (ok) plat_atomic_commit_file(f, tmp, p);
+	else plat_atomic_abort_file(f, tmp);
 }
 
 void app_files_add(const wchar_t *path) {

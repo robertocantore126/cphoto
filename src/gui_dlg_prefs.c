@@ -56,13 +56,15 @@ void app_prefs_load(App *a) {
 }
 
 static void prefs_save(void) {
-	wchar_t p[520];
+	wchar_t p[520], tmp[600];
 	prefs_path(p, 520);
-	FILE *f = _wfopen(p, L"wb");
+	if (!plat_atomic_temp_path(p, tmp, 600)) return;
+	FILE *f = _wfopen(tmp, L"wb");
 	if (!f) return;
-	fprintf(f, "theme=%d\nui_scale=%.0f\nhistory_states=%.0f\ncache_mb=%.0f\ngrid_spacing=%.0f\nauto_update=%d\n",
-		g_pr.theme_idx, g_pr.ui_scale, g_pr.history_states, g_pr.cache_mb, g_pr.grid_spacing, g_pr.auto_update ? 1 : 0);
-	fclose(f);
+	bool ok = fprintf(f, "theme=%d\nui_scale=%.0f\nhistory_states=%.0f\ncache_mb=%.0f\ngrid_spacing=%.0f\nauto_update=%d\n",
+		g_pr.theme_idx, g_pr.ui_scale, g_pr.history_states, g_pr.cache_mb, g_pr.grid_spacing, g_pr.auto_update ? 1 : 0) >= 0;
+	if (ok) plat_atomic_commit_file(f, tmp, p);
+	else plat_atomic_abort_file(f, tmp);
 }
 
 void app_prefs_open(App *a, int tab) {
