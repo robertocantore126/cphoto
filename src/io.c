@@ -28,10 +28,11 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-/* 10 = 09 plus Color Lookup LUT and Fill layer content;
+/* 11 = 10 plus Smart Objects, Type layers, Shape layers, and Document Paths;
+ * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC10"
+#define PCC_MAGIC "PCCDOC11"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -343,6 +344,114 @@ static bool rd_fx(FILE *f, Layer *l) {
 	return true;
 }
 
+static bool wr_path_data(FILE *f, const PathData *pd) {
+	int32_t nsub = pd ? iclamp(pd->nsub, 0, PATH_MAX_SUBPATHS) : 0;
+	if (!pd) return wr(f, &nsub, 4);
+	bool ok = wr(f, &nsub, 4) && wr(f, pd->name, sizeof pd->name);
+	for (int s = 0; ok && s < nsub; s++) {
+		int32_t n = iclamp(pd->subs[s].n, 0, PATH_MAX_ANCHORS);
+		uint8_t cl = pd->subs[s].closed ? 1 : 0;
+		ok = wr(f, &n, 4) && wr(f, &cl, 1);
+		if (ok && n > 0) ok = wr(f, pd->subs[s].pts, (size_t)n * sizeof(PathAnchor));
+	}
+	return ok;
+}
+
+static bool rd_path_data(FILE *f, PathData **out) {
+	int32_t nsub = 0;
+	if (!rd(f, &nsub, 4) || nsub < 0 || nsub > PATH_MAX_SUBPATHS) return false;
+	if (nsub == 0) { *out = NULL; return true; }
+	PathData *pd = xcalloc(1, sizeof *pd);
+	pd->refs = 1;
+	pd->nsub = nsub;
+	bool ok = rd(f, pd->name, sizeof pd->name);
+	pd->name[sizeof pd->name - 1] = 0;
+	for (int s = 0; ok && s < nsub; s++) {
+		int32_t n = 0;
+		uint8_t cl = 0;
+		ok = rd(f, &n, 4) && rd(f, &cl, 1) && n >= 0 && n <= PATH_MAX_ANCHORS;
+		pd->subs[s].n = n;
+		pd->subs[s].closed = cl != 0;
+		if (ok && n > 0) ok = rd(f, pd->subs[s].pts, (size_t)n * sizeof(PathAnchor));
+	}
+	if (!ok) { xfree(pd); *out = NULL; } else { *out = pd; }
+	return ok;
+}
+
+static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
+	uint8_t kinds = (l->smart ? 1 : 0) | (l->text ? 2 : 0) | (l->shape ? 4 : 0);
+	bool ok = wr(f, &kinds, 1);
+	if (ok && l->smart) {
+		const SmartData *sm = l->smart;
+		int32_t sc = sm->source.count, mc = sm->has_filter_mask ? sm->filter_mask.count : 0;
+		int32_t dims[4] = { sm->src_w, sm->src_h, sm->n_filters, (int32_t)sm->raw_len };
+		uint8_t sfl[4] = { sm->filters_enabled ? 1 : 0, sm->filters_expanded ? 1 : 0, sm->has_filter_mask ? 1 : 0, sm->filter_mask_enabled ? 1 : 0 };
+		ok = wr(f, dims, sizeof dims) && wr(f, sfl, 4) && wr(f, sm->quad, sizeof sm->quad) &&
+			wr(f, sm->ext, sizeof sm->ext) && wr(f, &sc, 4) && pcc_write_tiles(f, &sm->source, codec) &&
+			wr(f, &mc, 4);
+		if (ok && sm->has_filter_mask) ok = pcc_write_tiles(f, &sm->filter_mask, codec);
+		for (int k = 0; ok && k < sm->n_filters && k < SMART_MAX_FILTERS; k++)
+			ok = wr(f, &sm->filters[k], sizeof(SmartFilterEntry));
+		if (ok && sm->raw_len > 0 && sm->raw) ok = wr(f, sm->raw, sm->raw_len);
+	}
+	if (ok && l->text) {
+		const TextData *td = l->text;
+		ok = wr(f, td, sizeof *td);
+	}
+	if (ok && l->shape) {
+		const ShapeData *sh = l->shape;
+		ok = wr(f, sh, sizeof *sh) && wr_path_data(f, sh->custom_path);
+	}
+	return ok;
+}
+
+static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileCodec *codec, TileInterner *in) {
+	uint8_t kinds = 0;
+	if (!rd(f, &kinds, 1)) return false;
+	bool ok = true;
+	if (kinds & 1) {
+		int32_t dims[4], sc = 0, mc = 0;
+		uint8_t sfl[4];
+		SmartData *sm = xcalloc(1, sizeof *sm);
+		sm->refs = 1;
+		ok = rd(f, dims, sizeof dims) && rd(f, sfl, 4) && rd(f, sm->quad, sizeof sm->quad) &&
+			rd(f, sm->ext, sizeof sm->ext) && rd(f, &sc, 4);
+		sm->src_w = dims[0]; sm->src_h = dims[1];
+		sm->n_filters = iclamp(dims[2], 0, SMART_MAX_FILTERS);
+		sm->raw_len = dims[3] > 0 ? (size_t)dims[3] : 0;
+		sm->filters_enabled = sfl[0] != 0; sm->filters_expanded = sfl[1] != 0;
+		sm->has_filter_mask = sfl[2] != 0; sm->filter_mask_enabled = sfl[3] != 0;
+		surface_init(&sm->source, doc_layer_format(d), NULL);
+		if (ok) ok = pcc_read_tiles(f, &sm->source, sc, codec, in) && rd(f, &mc, 4);
+		if (sm->has_filter_mask) {
+			surface_init(&sm->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
+			if (ok) ok = pcc_read_tiles(f, &sm->filter_mask, mc, codec, in);
+		}
+		for (int k = 0; ok && k < sm->n_filters; k++)
+			ok = rd(f, &sm->filters[k], sizeof(SmartFilterEntry));
+		if (ok && sm->raw_len > 0) {
+			sm->raw = xmalloc(sm->raw_len);
+			ok = rd(f, sm->raw, sm->raw_len);
+		}
+		l->smart = sm;
+	}
+	if (ok && (kinds & 2)) {
+		TextData *td = xcalloc(1, sizeof *td);
+		ok = rd(f, td, sizeof *td);
+		td->refs = 1;
+		l->text = td;
+	}
+	if (ok && (kinds & 4)) {
+		ShapeData *sh = xcalloc(1, sizeof *sh);
+		ok = rd(f, sh, sizeof *sh);
+		sh->refs = 1;
+		sh->custom_path = NULL;
+		if (ok) ok = rd_path_data(f, &sh->custom_path);
+		l->shape = sh;
+	}
+	return ok;
+}
+
 static bool save_native(const Document *d, const wchar_t *path) {
 	SpillStats ss;
 	spill_stats(&ss);
@@ -380,7 +489,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		ok = ok && wr(f, fhdr, sizeof fhdr) && wr(f, l->fill_rgb, sizeof l->fill_rgb) &&
 			wr(f, &l->fill_pat_scale, 4) && wr(f, &l->fill_pat_angle, 4) &&
 			wr(f, l->fill_pat_fg, sizeof l->fill_pat_fg) && wr(f, l->fill_pat_bg, sizeof l->fill_pat_bg) &&
-			wr(f, &l->fill_grad, sizeof l->fill_grad);
+			wr(f, &l->fill_grad, sizeof l->fill_grad) && wr_v11_layer(f, l, &codec);
 	}
 	int32_t nch = d->nchannels;
 	ok = ok && wr(f, &nch, 4);
@@ -392,7 +501,10 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		ok = ok && pcc_write_tiles(f, &ch->data, &codec);
 	}
 	float gll[2] = { d->global_light_angle, d->global_light_altitude };
-	ok = ok && wr(f, gll, sizeof gll);
+	int32_t np[2] = { d->npaths, d->active_path };
+	ok = ok && wr(f, gll, sizeof gll) && wr(f, np, sizeof np);
+	for (int i = 0; ok && i < d->npaths && i < DOC_MAX_PATHS; i++)
+		ok = wr_path_data(f, d->paths[i]);
 	codec_free(&codec);
 	if (fclose(f) != 0) ok = false;
 	return ok;
@@ -475,6 +587,7 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, T
 			l.fill_pat_kind = (int)fhdr[1];
 		}
 	}
+	if (ok && ver >= 11) ok = rd_v11_layer(f, d, &l, codec, in);
 	doc_insert_layer(d, d->nlayers, &l);
 	return ok;
 }
@@ -488,7 +601,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	bool known = rd(f, magic, 8) != 0;
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
-	bool okver = known && ver >= 1 && ver <= 10;
+	bool okver = known && ver >= 1 && ver <= 11;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
@@ -534,6 +647,13 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		float gll[2];
 		ok = rd(f, gll, sizeof gll);
 		if (ok) { d->global_light_angle = gll[0]; d->global_light_altitude = gll[1]; }
+	}
+	if (ok && ver >= 11) {
+		int32_t np[2] = { 0, -1 };
+		ok = rd(f, np, sizeof np) && np[0] >= 0 && np[0] <= DOC_MAX_PATHS;
+		d->npaths = ok ? np[0] : 0;
+		d->active_path = ok ? np[1] : -1;
+		for (int i = 0; ok && i < d->npaths; i++) ok = rd_path_data(f, &d->paths[i]);
 	}
 	codec_free(&codec);
 	interner_free(&in);
@@ -655,6 +775,8 @@ bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err
 	if (io_is_native(path)) {
 		ok = save_native(d, path);
 		if (!ok) snprintf(err, errcap, "Could not write the document.");
+	} else if (psd_is_path(path) && cphoto_env_on("CPHOTO_PSD_SAVE")) {
+		ok = psd_save(d, path, _wcsicmp(ext_of(path), L"psb") == 0, err, errcap);
 	} else {
 		const wchar_t *ext = ext_of(path);
 		bool jpg = _wcsicmp(ext, L"jpg") == 0 || _wcsicmp(ext, L"jpeg") == 0;

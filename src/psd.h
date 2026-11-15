@@ -77,6 +77,7 @@ bool psd_is_path(const wchar_t *path);
 PsdFile *psd_open(const wchar_t *path, char *err, size_t cap);
 void psd_close(PsdFile *p);
 Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *err, size_t cap);
+bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_t errcap);
 /* The composite image stored in the file, straight RGBA8 (w*h*4); false if it cannot be read. */
 bool psd_read_merged(PsdFile *p, uint8_t *rgba, char *err, size_t cap);
 
