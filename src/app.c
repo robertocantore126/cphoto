@@ -110,6 +110,7 @@ void app_init(App *a, HWND hwnd, float scale) {
 	a->stub_opacity = 100;
 	gui_opts_init();
 	app_set_scale(a, scale);
+	app_prefs_load(a);
 }
 
 void app_after_document(App *a) {
@@ -124,6 +125,7 @@ void app_after_document(App *a) {
 	a->s.sel_changed = true;
 	a->layer_scroll = 0;
 	g_last_doc_id = a->s.doc ? a->s.doc->id : 0;
+	if (a->s.doc && a->s.doc->path[0]) app_files_add(a->s.doc->path);
 	const char *notes = io_last_import_notes();
 	if (a->s.doc && notes && notes[0]) app_post_toast(a, "PSD Import Notes", notes, false);
 }

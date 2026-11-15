@@ -254,6 +254,23 @@ bool app_pen_release(App *a, int sx, int sy, int mods);
 void app_pen_draw_overlay(App *a);
 void app_pen_panel_paths(App *a, Rect body);
 
+/* UX8/UX9/UX10/IN9 */
+void app_files_add(const wchar_t *path);
+void app_files_clear(void);
+void app_files_draw_recent(App *a, Rect r);
+void app_prefs_load(App *a);
+void app_prefs_open(App *a, int tab);
+bool gui_dlg_prefs_live(App *a);
+void app_guides_draw(App *a);
+bool app_guides_press(App *a, int sx, int sy, int button);
+bool app_guides_motion(App *a, double sx, double sy);
+bool app_guides_release(App *a, int sx, int sy);
+bool app_guides_command(App *a, const char *id);
+bool app_guides_checked(const char *id);
+bool app_shortcuts_dispatch(App *a, int vk, int mods);
+void app_shortcuts_open(App *a);
+void gui_dlg_shortcuts(App *a);
+
 /* app_hud.c: tracer HUD and trace capture */
 void app_draw_hud(App *a);
 void app_toggle_hud(App *a);

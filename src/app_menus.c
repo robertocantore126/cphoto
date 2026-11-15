@@ -112,6 +112,7 @@ bool app_extra_menu_enabled(App *a, const char *id) {
 }
 
 bool app_extra_menu_checked(App *a, const char *id) {
+	if (app_guides_checked(id)) return true;
 	const Document *d = a->s.doc;
 	if (!d) return false;
 	if (!strcmp(id, "image.mode.rgb")) return d->mode == MODE_RGB;

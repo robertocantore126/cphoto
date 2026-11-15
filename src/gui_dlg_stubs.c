@@ -197,6 +197,7 @@ static void export_dialog(App *a) {
 }
 
 static void prefs_dialog(App *a) {
+	if (gui_dlg_prefs_live(a)) return;
 	Ui *u = &a->ui;
 	int w = S(u, 460), h = S(u, 260), y = 0;
 	Rect c = gui_dialog_begin(a, "Preferences", w, h, &y);

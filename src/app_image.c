@@ -304,6 +304,13 @@ bool app_extra_command(App *a, const char *id) {
 	if (!strcmp(id, "image.adjustments.matchColor")) { app_open_tone_dialog(a, 26); return true; }
 	if (!strcmp(id, "image.adjustments.replaceColor")) { app_open_tone_dialog(a, 27); return true; }
 	if (app_smart_command(a, id)) return true;
+	if (app_guides_command(a, id)) return true;
+	if (!strcmp(id, "edit.keyboardShortcuts") && cphoto_env_on("CPHOTO_SHORTCUTS")) { app_shortcuts_open(a); return true; }
+	if (!strncmp(id, "edit.preferences.", 17) && cphoto_env_on("CPHOTO_PREFS")) {
+		int tab = !strcmp(id, "edit.preferences.interface") ? 1 : (!strcmp(id, "edit.preferences.performance") ? 2 : 0);
+		app_prefs_open(a, tab);
+		return true;
+	}
 	int fk = fx_cmd_kind(id);
 	if (fk >= 0) {
 		if (app_fx_can_style(&a->s)) app_open_fx_dialog(a, a->s.doc->active, fk);
@@ -320,10 +327,15 @@ void app_extra_dialog(App *a) {
 	else if (a->dialog == 21) app_draw_global_light_dialog(a);
 	else if (a->dialog == 22) app_draw_scale_fx_dialog(a);
 	else if (a->dialog == 28) app_draw_smart_dialog(a);
+	else if (a->dialog == 29) gui_dlg_shortcuts(a);
 }
 
 bool app_extra_key(App *a, int vk, int mods) {
 	bool ctrl = (mods & KMOD_CTRL) != 0, shift = (mods & KMOD_SHIFT) != 0, alt = (mods & KMOD_ALT) != 0;
+	if (app_shortcuts_dispatch(a, vk, mods)) return true;
+	if (ctrl && !shift && !alt && vk == 'R' && cphoto_env_on("CPHOTO_RULERS_GUIDES")) { app_command(a, "view.rulers"); return true; }
+	if (ctrl && !shift && !alt && vk == 'K' && cphoto_env_on("CPHOTO_PREFS")) { app_command(a, "edit.preferences.general"); return true; }
+	if (ctrl && shift && alt && vk == 'K' && cphoto_env_on("CPHOTO_SHORTCUTS")) { app_command(a, "edit.keyboardShortcuts"); return true; }
 	if (app_transform_key(a, vk, mods)) return true;
 	if (app_crop_key(a, vk, mods)) return true;
 	if (ctrl && !shift && !alt && vk == 'G') { app_command(a, "layer.groupLayers"); return true; }
@@ -365,6 +377,7 @@ bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, 
 		app_canvas_context_menu(a, sx, sy);
 		return true;
 	}
+	if (app_guides_press(a, sx, sy, button)) return true;
 	if (app_transform_press(a, sx, sy, button, mods)) return true;
 	if (app_crop_press(a, sx, sy, button, mods)) return true;
 	if (app_type_press(a, sx, sy, button, mods)) return true;
@@ -375,6 +388,7 @@ bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, 
 
 bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int mods) {
 	(void)pressure;
+	if (app_guides_motion(a, sx, sy)) return true;
 	if (app_transform_motion(a, sx, sy, mods)) return true;
 	if (app_crop_motion(a, sx, sy, mods)) return true;
 	if (app_shapes_motion(a, sx, sy, mods)) return true;
@@ -383,6 +397,7 @@ bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int m
 }
 
 bool app_extra_canvas_release(App *a, int sx, int sy, int mods) {
+	if (app_guides_release(a, sx, sy)) return true;
 	if (app_transform_release(a, sx, sy, mods)) return true;
 	if (app_crop_release(a, sx, sy, mods)) return true;
 	if (app_shapes_release(a, sx, sy, mods)) return true;
@@ -396,6 +411,7 @@ void app_extra_overlays(App *a) {
 	app_type_draw_overlay(a);
 	app_shapes_draw_overlay(a);
 	app_pen_draw_overlay(a);
+	app_guides_draw(a);
 }
 
 LPCWSTR app_extra_cursor(App *a, bool modal) {
