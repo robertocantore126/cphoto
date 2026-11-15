@@ -689,6 +689,44 @@ Document *io_open(const wchar_t *path, char *err, size_t errcap) {
 
 /* ---- flat images ---- */
 
+typedef struct {
+	const Document *d;
+	Rect band;
+	int y0, bh;
+	bool jpg;
+	uint8_t *band_rgba;
+} ExportBandJob;
+
+static void export_tile_worker(void *vctx, int tx) {
+	const ExportBandJob *j = (const ExportBandJob *)vctx;
+	const Document *d = j->d;
+	Rect tr = rect_isect(tile_rect(tx, tile_of(j->y0)), j->band);
+	if (rect_is_empty(tr)) return;
+	int tw = rect_w(tr), th = rect_h(tr);
+	size_t n = (size_t)tw * (size_t)th;
+	float *buf = compose_scratch(n * 4);
+	compose_region(d, tr, buf);
+	for (int y = 0; y < th; y++) {
+		const float *s = buf + (size_t)y * (size_t)tw * 4;
+		uint8_t *o = j->band_rgba + ((size_t)(tr.y0 - j->y0 + y) * (size_t)d->w + (size_t)tr.x0) * 4;
+		if (j->jpg) {
+			for (int x = 0; x < tw; x++, s += 4, o += 4) {
+				int r = (int)(fclamp(s[0], 0, 1) * 255 + 0.5f);
+				int g = (int)(fclamp(s[1], 0, 1) * 255 + 0.5f);
+				int b = (int)(fclamp(s[2], 0, 1) * 255 + 0.5f);
+				int a = (int)(fclamp(s[3], 0, 1) * 255 + 0.5f);
+				o[0] = (uint8_t)((r * a + 255 * (255 - a) + 127) / 255);
+				o[1] = (uint8_t)((g * a + 255 * (255 - a) + 127) / 255);
+				o[2] = (uint8_t)((b * a + 255 * (255 - a) + 127) / 255);
+				o[3] = 255;
+			}
+		} else {
+			for (int x = 0; x < tw * 4; x++)
+				o[x] = (uint8_t)(fclamp(s[x], 0, 1) * 255 + 0.5f);
+		}
+	}
+}
+
 bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err, size_t errcap) {
 	PC_ZONE_BEGIN("io.save", CAT_IO);
 	bool ok;
@@ -720,23 +758,13 @@ bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err
 		}
 		int max_bh = imin(TILE_SIZE, d->h);
 		uint8_t *band_rgba = xmalloc((size_t)d->w * (size_t)max_bh * 4);
+		int ntx = tile_of(d->w - 1) + 1;
 		ok = true;
 		for (int y0 = 0; ok && y0 < d->h; y0 += TILE_SIZE) {
 			int bh = imin(TILE_SIZE, d->h - y0);
 			Rect b = rect_make(0, y0, d->w, y0 + bh);
-			size_t n = (size_t)d->w * (size_t)bh;
-			float *buf = compose_scratch(n * 4);
-			compose_region(d, b, buf);
-			for (size_t k = 0; k < n * 4; k++)
-				band_rgba[k] = (uint8_t)(fclamp(buf[k], 0, 1) * 255 + 0.5f);
-			if (jpg) { /* JPEG has no alpha: flatten over white, as Photoshop's export does */
-				for (size_t k = 0; k < n; k++) {
-					uint8_t *p = band_rgba + k * 4;
-					int a = p[3];
-					for (int c = 0; c < 3; c++) p[c] = (uint8_t)((p[c] * a + 255 * (255 - a) + 127) / 255);
-					p[3] = 255;
-				}
-			}
+			ExportBandJob job = { d, b, y0, bh, jpg, band_rgba };
+			par_for(ntx, export_tile_worker, &job);
 			ok = plat_image_encode_band(enc, bh, band_rgba);
 		}
 		xfree(band_rgba);
