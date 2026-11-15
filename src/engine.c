@@ -71,7 +71,7 @@ void session_init(Session *s, Services sv) {
 	s->eraser.erase = true;
 	s->eraser.hardness = 1.0f;
 	s->bucket = (BucketOptions){ 32.0f, true, true, false, BLEND_NORMAL, 1.0f };
-	s->grad = (GradientOptions){ GRAD_LINEAR, false, true, BLEND_NORMAL, 1.0f };
+	s->grad = (GradientOptions){ GRAD_LINEAR, false, true, BLEND_NORMAL, 1.0f, true, 0 };
 	s->wand = (WandOptions){ 32.0f, true, true, false };
 	s->last_fill_opacity = 1.0f;
 	s->last_fill_scale = 1.0f;

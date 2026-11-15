@@ -22,29 +22,132 @@ static float between(float v, float lo, float hi) {
 	return fclamp(v, lo, hi);
 }
 
-static void draw_curve_graph(App *a, Rect g, const CurveChannel *c, int sel) {
+static uint32_t g_hist[4][64];
+static uint32_t g_hist_max[4];
+static const Document *g_hist_doc;
+static int g_hist_pos = -1, g_hist_w, g_hist_h;
+
+static void ensure_curve_histogram(const App *a) {
+	if (!a->s.doc || a->s.cache.levels <= 0) return;
+	if (g_hist_doc == a->s.doc && g_hist_pos == a->s.hist_pos &&
+	    g_hist_w == a->s.cache.w && g_hist_h == a->s.cache.h)
+		return;
+	int lvl = imin(2, a->s.cache.levels - 1);
+	const uint8_t *buf = a->s.cache.lvl[lvl];
+	int w = a->s.cache.lw[lvl], h = a->s.cache.lh[lvl];
+	if (!buf || w <= 0 || h <= 0) return;
+	memset(g_hist, 0, sizeof g_hist);
+	memset(g_hist_max, 0, sizeof g_hist_max);
+	int sx = imax(1, w / 160), sy = imax(1, h / 160);
+	for (int y = 0; y < h; y += sy) {
+		const uint8_t *row = buf + (size_t)y * (size_t)w * 4;
+		for (int x = 0; x < w; x += sx) {
+			const uint8_t *p = row + (size_t)x * 4;
+			uint8_t al = p[3];
+			if (al == 0) continue;
+			int r = p[0], g = p[1], b = p[2];
+			if (al < 255) {
+				r = imin(255, (r * 255) / al);
+				g = imin(255, (g * 255) / al);
+				b = imin(255, (b * 255) / al);
+			}
+			int lum = (77 * r + 150 * g + 29 * b) >> 8;
+			g_hist[0][lum >> 2]++;
+			g_hist[1][r >> 2]++;
+			g_hist[2][g >> 2]++;
+			g_hist[3][b >> 2]++;
+		}
+	}
+	for (int c = 0; c < 4; c++) {
+		uint32_t m = 1;
+		for (int i = 0; i < 64; i++)
+			if (g_hist[c][i] > m) m = g_hist[c][i];
+		g_hist_max[c] = m;
+	}
+	g_hist_doc = a->s.doc;
+	g_hist_pos = a->s.hist_pos;
+	g_hist_w = a->s.cache.w;
+	g_hist_h = a->s.cache.h;
+}
+
+static void apply_curve_preset(CurveChannel *c, int preset) {
+	if (preset == 0) {
+		curve_identity(c);
+	} else if (preset == 1) {
+		c->n = 3;
+		c->p[0] = (CurvePoint){0.0f, 0.0f};
+		c->p[1] = (CurvePoint){0.5f, 0.38f};
+		c->p[2] = (CurvePoint){1.0f, 1.0f};
+	} else if (preset == 2) {
+		c->n = 3;
+		c->p[0] = (CurvePoint){0.0f, 0.0f};
+		c->p[1] = (CurvePoint){0.5f, 0.62f};
+		c->p[2] = (CurvePoint){1.0f, 1.0f};
+	} else if (preset == 3) {
+		c->n = 2;
+		c->p[0] = (CurvePoint){0.06f, 0.0f};
+		c->p[1] = (CurvePoint){0.94f, 1.0f};
+	} else if (preset == 4) {
+		c->n = 4;
+		c->p[0] = (CurvePoint){0.0f, 0.0f};
+		c->p[1] = (CurvePoint){0.25f, 0.20f};
+		c->p[2] = (CurvePoint){0.75f, 0.80f};
+		c->p[3] = (CurvePoint){1.0f, 1.0f};
+	} else if (preset == 5) {
+		c->n = 4;
+		c->p[0] = (CurvePoint){0.0f, 0.0f};
+		c->p[1] = (CurvePoint){0.25f, 0.14f};
+		c->p[2] = (CurvePoint){0.75f, 0.86f};
+		c->p[3] = (CurvePoint){1.0f, 1.0f};
+	} else if (preset == 6) {
+		c->n = 2;
+		c->p[0] = (CurvePoint){0.0f, 1.0f};
+		c->p[1] = (CurvePoint){1.0f, 0.0f};
+	}
+}
+
+static void draw_curve_graph(App *a, Rect g, const CurveChannel *c, int ch, int sel) {
 	Ui *u = &a->ui;
 	fill_rrect(&u->fb, g, u->t.radius_sm, u->t.field);
 	stroke_rrect(&u->fb, g, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
+	ensure_curve_histogram(a);
+	if (g_hist_max[ch] > 0) {
+		Color hcol = ch == 0 ? rgba(165, 165, 175, 55)
+		           : ch == 1 ? rgba(220, 80, 80, 70)
+		           : ch == 2 ? rgba(80, 200, 100, 70)
+		                     : rgba(80, 145, 235, 70);
+		int gw = imax(1, rect_w(g) - 2), gh = imax(1, rect_h(g) - 4);
+		for (int i = 0; i < 64; i++) {
+			int bh = (int)((float)g_hist[ch][i] / (float)g_hist_max[ch] * (float)gh * 0.75f);
+			if (bh <= 0) continue;
+			int x0 = g.x0 + 1 + (gw * i) / 64;
+			int x1 = imax(x0 + 1, g.x0 + 1 + (gw * (i + 1)) / 64);
+			fill_rect(&u->fb, rect_make(x0, g.y1 - 1 - bh, x1, g.y1 - 1), hcol);
+		}
+	}
 	for (int i = 1; i < 4; i++) { /* the quarter grid */
 		int x = g.x0 + rect_w(g) * i / 4, y = g.y0 + rect_h(g) * i / 4;
 		fill_rect(&u->fb, rect_make(x, g.y0 + 1, x + 1, g.y1 - 1), u->t.separator);
 		fill_rect(&u->fb, rect_make(g.x0 + 1, y, g.x1 - 1, y + 1), u->t.separator);
 	}
 	draw_line(&u->fb, (float)g.x0, (float)(g.y1 - 1), (float)(g.x1 - 1), (float)g.y0, fmax2(1, u->sc), u->t.separator);
+	Color line_col = ch == 0 ? u->t.text
+	               : ch == 1 ? rgb(235, 95, 95)
+	               : ch == 2 ? rgb(95, 215, 115)
+	                         : rgb(95, 160, 245);
 	CurveSpline sp;
 	curve_spline_init(&sp, c);
 	float px = (float)curve_sx(g, 0), py = (float)curve_sy(g, curve_spline_at(&sp, 0));
 	for (int x = 1; x < rect_w(g); x++) {
 		float nx = curve_x_of(g, g.x0 + x), sx = (float)curve_sx(g, nx), sy = (float)curve_sy(g, curve_spline_at(&sp, nx));
-		draw_line(&u->fb, px, py, sx, sy, fmax2(1.5f, u->sc * 1.5f), u->t.text);
+		draw_line(&u->fb, px, py, sx, sy, fmax2(1.5f, u->sc * 1.5f), line_col);
 		px = sx;
 		py = sy;
 	}
 	for (int i = 0; i < c->n; i++) {
 		float cx = (float)curve_sx(g, c->p[i].input), cy = (float)curve_sy(g, c->p[i].output);
 		float rad = (float)S(u, i == sel ? 4.0f : 3.0f);
-		fill_circle(&u->fb, cx, cy, rad, i == sel ? u->t.accent : u->t.text);
+		fill_circle(&u->fb, cx, cy, rad, i == sel ? u->t.accent : line_col);
 	}
 }
 
@@ -144,10 +247,30 @@ void app_props_curves(App *a, Rect body, Rect content, int *y, Adjust *next, boo
 	int ch = iclamp(a->adj_channel, 0, 3);
 	CurveChannel *c = &next->curve[ch];
 	if (c->n < 2) curve_identity(c);
+	static const char *k_presets[] = {
+		"Default", "Darker", "Lighter", "Linear Contrast", "Medium Contrast", "Strong Contrast", "Negative"
+	};
+	static int g_preset = 0;
+	int row_w = body.x1 - body.x0 - pad * 2;
+	int rst_w = S(u, 52);
+	Rect pr = rect_xywh(body.x0 + pad, *y, imax(S(u, 80), row_w - rst_w - S(u, 6)), fh);
+	Rect rr = rect_xywh(pr.x1 + S(u, 6), *y, rst_w, fh);
+	if (ui_dropdown(u, uid("curves.preset", ch), pr, k_presets, 7, &g_preset, NULL)) {
+		apply_curve_preset(c, g_preset);
+		a->curve_point = 0;
+		*changed = *commit = true;
+	}
+	if (ui_text_button(u, uid("curves.reset", ch), rr, "Reset", false, true)) {
+		curve_identity(c);
+		g_preset = 0;
+		a->curve_point = 0;
+		*changed = *commit = true;
+	}
+	*y += fh + S(u, 8);
 	int size = imax(imin(body.x1 - body.x0 - pad * 2, S(u, 190)), S(u, 60));
 	Rect g = rect_make(body.x0 + pad, *y, body.x0 + pad + size, *y + size);
 	bool live = *y >= content.y0 && *y + size <= content.y1;
-	draw_curve_graph(a, g, c, iclamp(a->curve_point, 0, c->n - 1));
+	draw_curve_graph(a, g, c, ch, iclamp(a->curve_point, 0, c->n - 1));
 	curve_graph_input(a, g, next, ch, live, changed, commit);
 	*y += size + S(u, 10);
 	a->curve_point = iclamp(a->curve_point, 0, c->n - 1);

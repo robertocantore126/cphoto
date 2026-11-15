@@ -17,6 +17,15 @@ void gui_opts_init(void) {
 	g_blend_ready = true;
 }
 
+void gui_opts_overlay(App *a) {
+	gui_opts_paint_overlay(a);
+	gui_opts_grad_overlay(a);
+}
+
+bool gui_opts_takes_press(App *a) {
+	return gui_opts_paint_takes_press(a) || gui_opts_grad_takes_press(a);
+}
+
 int gui_label_at(App *a, int x, Rect bar, const char *label) {
 	Ui *u = &a->ui;
 	int w = text_width(FONT_BODY, label);

@@ -172,6 +172,7 @@ void app_frame(App *a) {
 	float sv_wheel = u->wheel;
 	int sv_nkeys = u->nkeys, sv_nchars = u->nchars;
 	int sv_mx = u->mx, sv_my = u->my;
+	bool menu_owns_press = false, opts_owns_press = false;
 	if (modal) {
 		u->pressed = u->released = u->dbl = false;
 		u->wheel = 0;
@@ -182,7 +183,9 @@ void app_frame(App *a) {
 		u->press_consumed = false;
 	} else {
 		ui_begin(u);
-		if (gui_menu_takes_press(a)) u->press_consumed = true;
+		menu_owns_press = gui_menu_takes_press(a);
+		opts_owns_press = gui_opts_takes_press(a);
+		if (menu_owns_press || opts_owns_press) u->press_consumed = true;
 	}
 
 	int W = fb->w, H = fb->h;
@@ -211,10 +214,13 @@ void app_frame(App *a) {
 	{ PC_ZONE_BEGIN("ui.status", CAT_UI); gui_status_bar(a, status); PC_ZONE_END(); }
 	PC_ZONE_END_ID(panels);
 	/* the menu bar last, so its popups sit over the workspace */
+	if (menu_owns_press) u->press_consumed = false;
 	{ PC_ZONE_BEGIN("ui.menubar", CAT_UI); gui_menu_bar(a); PC_ZONE_END(); }
 	app_draw_toasts(a);
 	if (a->hud) app_draw_hud(a);
 	if (!modal) {
+		if (opts_owns_press && !menu_owns_press) u->press_consumed = false;
+		gui_opts_overlay(a);
 		app_context_menu_poll(a);
 		ui_draw_popup(u);
 	}

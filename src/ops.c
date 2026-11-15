@@ -392,6 +392,35 @@ typedef struct {
 	const GradientOptions *o;
 } GradCtx;
 
+void op_gradient_eval_preset(int preset, bool transparency, bool reverse, float t, const float fg[4], const float bg[4], float out[4]) {
+	t = fclamp(t, 0, 1);
+	if (reverse) t = 1.0f - t;
+	if (preset == 1) { /* FG to Transparent */
+		out[0] = fg[0]; out[1] = fg[1]; out[2] = fg[2];
+		out[3] = fg[3] * (1.0f - t);
+	} else if (preset == 2) { /* Black to White */
+		out[0] = out[1] = out[2] = t;
+		out[3] = 1.0f;
+	} else if (preset == 3) { /* Spectrum */
+		float h = t * 6.0f;
+		int hi = (int)floorf(h) % 6;
+		float f = h - floorf(h);
+		float q = 1.0f - f;
+		switch (hi) {
+		case 0: out[0] = 1; out[1] = f; out[2] = 0; break;
+		case 1: out[0] = q; out[1] = 1; out[2] = 0; break;
+		case 2: out[0] = 0; out[1] = 1; out[2] = f; break;
+		case 3: out[0] = 0; out[1] = q; out[2] = 1; break;
+		case 4: out[0] = f; out[1] = 0; out[2] = 1; break;
+		default: out[0] = 1; out[1] = 0; out[2] = q; break;
+		}
+		out[3] = 1.0f;
+	} else { /* FG to BG */
+		for (int i = 0; i < 4; i++) out[i] = fg[i] + (bg[i] - fg[i]) * t;
+	}
+	if (!transparency) out[3] = 1.0f;
+}
+
 static void grad_px(void *ctx, int x, int y, float *px, float c) {
 	GradCtx *g = ctx;
 	float vx = x + 0.5f - g->x0, vy = y + 0.5f - g->y0;
@@ -414,10 +443,8 @@ static void grad_px(void *ctx, int x, int y, float *px, float c) {
 	}
 	default: t = g->len2 > 0 ? (vx * g->dx + vy * g->dy) / g->len2 : 1.0f; break;
 	}
-	t = fclamp(t, 0, 1);
-	if (g->o->reverse) t = 1 - t;
 	float col[4];
-	for (int i = 0; i < 4; i++) col[i] = g->fg[i] + (g->bg[i] - g->fg[i]) * t;
+	op_gradient_eval_preset(g->o->preset, g->o->transparency, g->o->reverse, t, g->fg, g->bg, col);
 	if (g->o->dither) {
 		float n = (dither_noise(x, y) - 0.5f) / 255.0f;
 		for (int i = 0; i < 3; i++) col[i] = fclamp(col[i] + n, 0, 1);

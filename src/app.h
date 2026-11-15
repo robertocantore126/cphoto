@@ -358,6 +358,13 @@ bool gui_tool_live(int index);
 /* gui_opts*.c */
 void gui_opts_init(void);
 void gui_options_bar(App *a, Rect bar);
+void gui_opts_overlay(App *a);
+bool gui_opts_takes_press(App *a);
+void gui_opts_paint_overlay(App *a);
+bool gui_opts_paint_takes_press(App *a);
+void gui_opts_grad_overlay(App *a);
+bool gui_opts_grad_takes_press(App *a);
+void gui_opts_brush_pill(App *a, Rect bar, int *x, const BrushSettings *b);
 bool gui_blend_dropdown(App *a, uint32_t id, Rect r, BlendMode *mode);
 bool gui_blend_dropdown_group(App *a, uint32_t id, Rect r, BlendMode *mode);
 int gui_label_at(App *a, int x, Rect bar, const char *label);

@@ -43,7 +43,10 @@ typedef struct {
 	bool dither;
 	BlendMode mode;
 	float opacity;
+	bool transparency;
+	int preset; /* 0=FG->BG, 1=FG->Transparent, 2=Black->White, 3=Spectrum */
 } GradientOptions;
+void op_gradient_eval_preset(int preset, bool transparency, bool reverse, float t, const float fg[4], const float bg[4], float out[4]);
 Rect op_gradient(Document *d, Layer *l, float x0, float y0, float x1, float y1, const float fg[4], const float bg[4], const GradientOptions *o);
 
 /* Move tool: target = pre with the selected pixels (or the whole layer) moved by (dx, dy). */

@@ -9,7 +9,7 @@
 #include <string.h>
 
 #define MENU_MAX_ROWS 160
-#define MENU_LEVELS 3
+#define MENU_LEVELS 4
 #define MENU_MAX_TITLES 12
 #define MENU_ARENA 49152
 
@@ -37,6 +37,9 @@ static int g_open = -1;
 static int g_sel[MENU_LEVELS];
 static int g_scroll[MENU_LEVELS];
 static Rect g_rect[MENU_LEVELS];
+static int g_aim_x[MENU_LEVELS];
+static int g_aim_y[MENU_LEVELS];
+static int g_aim_frames[MENU_LEVELS];
 static Rect g_titles[MENU_MAX_TITLES];
 static int g_ntitles;
 static MenuRow g_rows[MENU_LEVELS][MENU_MAX_ROWS];
@@ -277,9 +280,9 @@ static Rect row_rect(Ui *u, Rect r, const MenuRow *rows, int idx, int scroll) {
 	return rect_make(r.x0 + S(u, 4), y, r.x1 - S(u, 4), y + row_h(u));
 }
 
-static int popup_hover(Ui *u, Rect r, const MenuRow *rows, int n) {
+static int popup_hover(Ui *u, Rect r, const MenuRow *rows, int n, int scroll) {
 	if (!rect_contains(r, u->mx, u->my)) return -1;
-	int y = r.y0 + S(u, 4), ih = row_h(u);
+	int y = r.y0 + S(u, 4) - scroll, ih = row_h(u);
 	for (int i = 0; i < n; i++) {
 		if (rows[i].sep) { y += row_sep_h(u); continue; }
 		if (u->my >= y && u->my < y + ih) return i;
@@ -327,8 +330,8 @@ static Rect place_popup(App *a, int level, Rect parent, Rect parent_row, int w, 
 	if (level == 0) {
 		r = rect_xywh(parent.x0, a->menu_bar.y1, w, h);
 	} else {
-		int x = parent.x1 - S(u, 4);
-		if (x + w > u->fb.w - S(u, 4)) x = parent.x0 - w + S(u, 4);
+		int x = parent.x1;
+		if (x + w > u->fb.w - S(u, 4)) x = parent.x0 - w;
 		r = rect_xywh(x, parent_row.y0 - S(u, 4), w, h);
 	}
 	if (r.x0 < S(u, 4)) r.x0 = S(u, 4);
@@ -351,10 +354,19 @@ static void popup_scroll(Ui *u, Rect r, int content, int *scroll) {
 
 /* ---------------- interaction ---------------- */
 
+static void clear_from(int start) {
+	for (int i = start; i < MENU_LEVELS; i++) {
+		g_sel[i] = -1;
+		g_scroll[i] = 0;
+		g_rect[i] = rect_make(0, 0, 0, 0);
+		g_aim_frames[i] = 0;
+	}
+}
+
 static void close_all(void) {
 	g_open = -1;
 	g_query[0] = 0;
-	for (int i = 0; i < MENU_LEVELS; i++) { g_sel[i] = -1; g_scroll[i] = 0; g_rect[i] = rect_make(0, 0, 0, 0); }
+	clear_from(0);
 }
 
 static void run_row(App *a, const MenuRow *r) {
@@ -363,14 +375,25 @@ static void run_row(App *a, const MenuRow *r) {
 	else if (gui_preview()) gui_dlg_preview(a, r->id);
 }
 
-static bool point_aim(Ui *u, Rect from, Rect to, int mx, int my) {
-	/* the diagonal between a submenu and its parent row keeps the submenu open (PhotoCraft's aim) */
-	int x0 = from.x1, x1 = to.x0;
-	if (x1 <= x0 || mx < x0 || mx > x1) return false;
-	float f = (float)(mx - x0) / (float)(x1 - x0);
-	float y0 = (float)from.y0 + ((float)to.y0 - (float)from.y0) * f;
-	float y1 = (float)from.y1 + ((float)to.y1 - (float)from.y1) * f;
-	return my >= (int)fminf(y0, y1) - S(u, 4) && my <= (int)fmaxf(y0, y1) + S(u, 4);
+static bool point_aim_tri(Ui *u, int ax, int ay, Rect to, int mx, int my) {
+	/* Triangle from last cursor position inside parent row to the open submenu's near edge. */
+	if (rect_is_empty(to)) return false;
+	int pad = S(u, 4);
+	if (to.x0 >= ax) {
+		if (mx <= ax || mx >= to.x0) return false;
+		float f = (float)(mx - ax) / (float)imax(1, to.x0 - ax);
+		float y0 = (float)ay + ((float)to.y0 - (float)ay) * f;
+		float y1 = (float)ay + ((float)to.y1 - (float)ay) * f;
+		return my >= (int)y0 - pad && my <= (int)y1 + pad;
+	}
+	if (to.x1 <= ax) {
+		if (mx >= ax || mx <= to.x1) return false;
+		float f = (float)(ax - mx) / (float)imax(1, ax - to.x1);
+		float y0 = (float)ay + ((float)to.y0 - (float)ay) * f;
+		float y1 = (float)ay + ((float)to.y1 - (float)ay) * f;
+		return my >= (int)y0 - pad && my <= (int)y1 + pad;
+	}
+	return false;
 }
 
 static void menu_overlay(App *a) {
@@ -385,7 +408,7 @@ static void menu_overlay(App *a) {
 		const char *key = level == 0 ? MENU_TITLES[g_open] : g_key[level];
 		int n = level_rows(level, g_rows[level]);
 		int field_h = (help && level == 0) ? S(u, 34) : 0;
-		if (!n && !field_h) return;
+		if (!n && !field_h) { clear_from(level); return; }
 		int w = imax(popup_width(u, g_rows[level], n), field_h ? S(u, 300) : 0);
 		int h = popup_height(u, g_rows[level], n) + field_h;
 		Rect full = place_popup(a, level, parent, parent_row, w, h);
@@ -400,17 +423,37 @@ static void menu_overlay(App *a) {
 			if (!g_query[0] && u->focus == fid && !u->edit[0])
 				draw_text(&u->fb, rect_make(fr.x0 + S(u, 8), fr.y0, fr.x1, fr.y1), "Search menus", FONT_BODY, u->t.text_faint, ALIGN_LEFT);
 			r.y0 += field_h;
-			if (!n) { g_rect[level] = full; return; }
+			if (!n) { g_rect[level] = full; clear_from(level + 1); return; }
 		}
 		g_rect[level] = full;
 		popup_scroll(u, r, h - field_h, &g_scroll[level]);
-		int hov = popup_hover(u, r, g_rows[level], n);
+		bool blocked_by_child = false;
+		for (int k = level + 1; k < MENU_LEVELS; k++) {
+			if (!rect_is_empty(g_rect[k]) && rect_contains(g_rect[k], u->mx, u->my)) { blocked_by_child = true; break; }
+		}
+		int hov = blocked_by_child ? -1 : popup_hover(u, r, g_rows[level], n, g_scroll[level]);
 		bool pressed_here = u->pressed && !u->press_consumed && rect_contains(r, u->mx, u->my) && hov >= 0;
-		if (hov >= 0 && hov != g_sel[level]) {
+		if (hov >= 0 && hov == g_sel[level]) {
+			g_aim_x[level] = u->mx;
+			g_aim_y[level] = u->my;
+			g_aim_frames[level] = 0;
+		}
+		bool aiming = (level + 1 < MENU_LEVELS && g_sel[level] >= 0 && g_rows[level][g_sel[level]].sub &&
+			g_aim_frames[level] < 18 &&
+			point_aim_tri(u, g_aim_x[level], g_aim_y[level], g_rect[level + 1], u->mx, u->my));
+		if (aiming) g_aim_frames[level]++;
+		if (hov >= 0 && hov != g_sel[level] && (!aiming || pressed_here)) {
 			g_sel[level] = hov;
-			for (int d = level + 1; d < MENU_LEVELS; d++) g_sel[d] = -1;
+			g_aim_x[level] = u->mx;
+			g_aim_y[level] = u->my;
+			g_aim_frames[level] = 0;
+			clear_from(level + 1);
 		}
 		draw_popup(a, r, g_rows[level], n, g_sel[level], g_scroll[level], key);
+		if (g_scroll[level] > 0)
+			ui_icon(u, "chevron-up", (r.x0 + r.x1) / 2, r.y0 + S(u, 6), S(u, 11), u->t.text_dim);
+		if (g_scroll[level] < imax(0, (h - field_h) - rect_h(r)))
+			ui_icon(u, "chevron-down", (r.x0 + r.x1) / 2, r.y1 - S(u, 6), S(u, 11), u->t.text_dim);
 		if (hov >= 0 && !g_rows[level][hov].sep && !row_enabled(a, &g_rows[level][hov], key)) /* a dead item still names itself */
 			snprintf(a->s.status, sizeof a->s.status, "%s \xE2\x80\x94 %s", g_rows[level][hov].label,
 				g_rows[level][hov].id && !cmd_live(g_rows[level][hov].id) ? "not available yet" : "not available now");
@@ -418,7 +461,7 @@ static void menu_overlay(App *a) {
 		if (pressed_here) {
 			u->press_consumed = true;
 			if (row && row->sub) {
-				g_sel[level + 1] = 0;
+				if (level + 1 < MENU_LEVELS) g_sel[level + 1] = 0;
 			} else {
 				if (row) run_row(a, row);
 				close_all();
@@ -426,19 +469,19 @@ static void menu_overlay(App *a) {
 			}
 		}
 		if (!row || !row->sub) {
-			if (u->released && !u->press_consumed && hov >= 0 && level > 0) return; /* a drag ended here */
+			clear_from(level + 1);
 			return;
 		}
-		bool child_kept = g_sel[level + 1] >= 0 || rect_contains(g_rect[level + 1], u->mx, u->my) ||
-			point_aim(u, row_rect(u, r, g_rows[level], g_sel[level], g_scroll[level]), g_rect[level + 1], u->mx, u->my);
 		if (level + 1 >= MENU_LEVELS) return;
-		if (hov >= 0 || child_kept) {
+		bool child_active = (g_sel[level + 1] >= 0) ||
+			(!rect_is_empty(g_rect[level + 1]) && rect_contains(g_rect[level + 1], u->mx, u->my)) ||
+			aiming || (hov == g_sel[level]);
+		if (child_active) {
 			parent = r;
 			parent_row = row_rect(u, r, g_rows[level], g_sel[level], g_scroll[level]);
 			sub_key(g_key[level + 1], sizeof g_key[level + 1], key, row->sub);
-			if (g_sel[level + 1] < 0) g_sel[level + 1] = 0;
 		} else {
-			g_sel[level + 1] = -1;
+			clear_from(level + 1);
 			return;
 		}
 	}
@@ -470,7 +513,7 @@ void gui_menu_bar(App *a) {
 			}
 		} else if (g_open >= 0 && !open && ui_hover(u, r)) {
 			g_open = m;
-			g_sel[0] = g_sel[1] = g_sel[2] = -1;
+			clear_from(0);
 		}
 		x += w;
 	}
@@ -505,21 +548,21 @@ bool gui_menu_key(App *a, int vk, int mods) {
 	(void)mods;
 	if (g_open < 0) {
 		/* F10 only: Alt is a modifier (eyedropper, duplicate-drag, option clicks), as in PhotoCraft */
-		if (vk == VK_F10) { g_open = 0; g_sel[0] = g_sel[1] = g_sel[2] = -1; return true; }
+		if (vk == VK_F10) { g_open = 0; clear_from(0); return true; }
 		return false;
 	}
 	int deepest = 0;
 	for (int i = 1; i < MENU_LEVELS; i++)
-		if (g_key[i][0] && g_sel[i - 1] >= 0 && g_rows[i - 1][g_sel[i - 1]].sub && g_rows[i - 1][g_sel[i - 1]].sub &&
+		if (g_key[i][0] && g_sel[i - 1] >= 0 && g_rows[i - 1][g_sel[i - 1]].sub &&
 			strstr(g_key[i], g_rows[i - 1][g_sel[i - 1]].sub)) deepest = i;
 	if (vk == VK_ESCAPE) {
-		g_sel[deepest] = -1;
+		clear_from(deepest);
 		if (deepest == 0) close_all();
 		return true;
 	}
 	if (vk == VK_LEFT) {
-		if (deepest > 0) g_sel[deepest] = -1;
-		else { g_open = (g_open + NTITLES - 1) % NTITLES; g_sel[0] = g_sel[1] = g_sel[2] = -1; }
+		if (deepest > 0) clear_from(deepest);
+		else { g_open = (g_open + NTITLES - 1) % NTITLES; clear_from(0); }
 		return true;
 	}
 	if (vk == VK_RIGHT) {
@@ -528,7 +571,7 @@ bool gui_menu_key(App *a, int vk, int mods) {
 			g_sel[deepest + 1] = 0;
 		} else {
 			g_open = (g_open + 1) % NTITLES;
-			g_sel[0] = g_sel[1] = g_sel[2] = -1;
+			clear_from(0);
 		}
 		return true;
 	}

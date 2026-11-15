@@ -6,6 +6,7 @@
 static void retouch_brush_common(App *a, Rect bar, int *x) {
 	Ui *u = &a->ui;
 	BrushSettings *b = &a->s.retouch_brush;
+	gui_opts_brush_pill(a, bar, x, b);
 	*x = gui_label_at(a, *x, bar, "Size:");
 	ui_number(u, uid("rt.size", a->s.tool), gui_field_at(a, x, bar, S(u, 60)), &b->size, 1, 5000, 0.5f, "px", 0);
 	float h = b->hardness * 100.0f;
