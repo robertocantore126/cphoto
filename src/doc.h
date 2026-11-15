@@ -35,7 +35,18 @@ typedef enum { FX_GRAD_LINEAR, FX_GRAD_RADIAL, FX_GRAD_ANGLE, FX_GRAD_REFLECTED,
 #define FX_MAX_STOPS 8
 #define FX_MAX_POINTS 16
 #define FX_MAX_LAYERS 20
+#define FX_PAT_ID 48        /* a pattern's Photoshop id (a UUID) and its NUL */
 #define SMART_MAX_FILTERS 8
+
+/* A pattern stored with the document (PSD Patt block): straight RGBA8, shared by every snapshot
+ * of the document (refs), never edited in place. Effects find it by id (FxEffect.pat_id). */
+typedef struct {
+	volatile long refs;
+	char id[FX_PAT_ID];
+	char name[64];
+	int w, h;
+	uint8_t *rgba;
+} DocPattern;
 #define SMART_PARAM_BYTES 384
 
 typedef struct {
@@ -167,12 +178,23 @@ typedef struct {
 	int tex_pat;
 	float tex_scale, tex_depth;
 	bool tex_invert;
+	/* A pattern from the document's store (PSD import), by id; "" paints pat_kind / tex_pat's
+	 * built-in tile instead. Link with Layer tiles from the effects reference point, else from the
+	 * canvas origin; the phase offsets that origin (photocraft-compose pattern.rs Placement). */
+	char pat_id[FX_PAT_ID];
+	bool pat_link;
+	float pat_phase[2];
+	char tex_id[FX_PAT_ID];
+	bool tex_link;
+	float tex_phase[2];
 } FxEffect;
 
 typedef struct {
 	bool on;            /* the master "Layer Effects" switch */
 	int n;
 	FxEffect e[FX_MAX_EFFECTS];
+	bool has_ref;       /* PSD fxrp: where linked patterns tile from; else the layer's top-left */
+	double ref[2];
 } Fx;
 
 typedef struct {
@@ -258,6 +280,8 @@ typedef struct Document {
 	int npaths, active_path;
 	float global_light_angle;
 	float global_light_altitude;
+	DocPattern **patterns; /* shared with snapshots: doc_clone retains, doc_free releases */
+	int npatterns;
 } Document;
 
 uint64_t next_id(void);
@@ -266,6 +290,10 @@ Rect doc_bounds(const Document *d);
 
 Document *doc_new(int w, int h, ColorMode mode, SampleType depth, const float background_rgba[4], const char *name);
 Document *doc_clone(const Document *d);  /* snapshot: shares all tiles */
+/* The pattern store: add takes ownership of rgba (w*h*4) and returns false when it is full or the
+ * id is already there (the earlier one stays); find returns NULL for an unknown id. */
+bool doc_pattern_add(Document *d, const char *id, const char *name, int w, int h, uint8_t *rgba);
+const DocPattern *doc_pattern_find(const Document *d, const char *id);
 void doc_free(Document *d);
 
 void layer_init(Layer *l, const Document *d, const char *name);

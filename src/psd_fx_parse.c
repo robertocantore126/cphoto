@@ -166,7 +166,26 @@ static bool glow_of(PsdBytes d, bool inner, FxEffect *e) {
 	return true;
 }
 
-/* false for a pattern stroke, which cphoto has no pattern library for. */
+/* The pattern an effect paints with (Ptrn: Nm, Idnt), and where it tiles from: Link with Layer
+ * (Algn, on unless false) and the phase point (Hrzn, Vrtc), as photocraft-io blocks.rs reads them. */
+static void pattern_ref(PsdBytes d, char id[FX_PAT_ID]) {
+	PsdBytes p;
+	id[0] = 0;
+	if (psd_desc_object(d, "Ptrn", &p)) psd_desc_text(p, "Idnt", id, FX_PAT_ID);
+}
+
+static void pattern_place(PsdBytes d, bool *link, float phase[2]) {
+	bool b = true;
+	*link = !(psd_desc_bool(d, "Algn", &b) && !b);
+	phase[0] = phase[1] = 0.0f;
+	PsdBytes ph;
+	if (psd_desc_object(d, "phase", &ph)) {
+		phase[0] = num(ph, "Hrzn", 0.0f);
+		phase[1] = num(ph, "Vrtc", 0.0f);
+	}
+}
+
+/* false for a pattern stroke when patterns are switched off (CPHOTO_PATTERN_OVERLAY=0). */
 static bool stroke_of(PsdBytes d, FxEffect *e) {
 	char buf[64];
 	const char *paint = enum_key(d, "PntT", "SClr", buf, sizeof buf);
@@ -184,7 +203,9 @@ static bool stroke_of(PsdBytes d, FxEffect *e) {
 		if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return false;
 		e->fill_type = 2;
 		e->pat_kind = 0;
-		e->pat_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.05f, 10.0f);
+		e->pat_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.01f, 10.0f);
+		pattern_ref(d, e->pat_id);
+		e->pat_link = true; /* a stroke's pattern tiles from the effects reference point */
 		return true;
 	} else {
 		color_of(d, "Clr ", e->rgb);
@@ -207,7 +228,10 @@ static void pattern_of(PsdBytes d, FxEffect *e) {
 	e->kind = FX_PATTERN_OVERLAY;
 	common_of(d, BLEND_NORMAL, 1.0f, e);
 	e->pat_kind = 0;
-	e->pat_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.05f, 10.0f);
+	e->pat_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.01f, 10.0f);
+	e->pat_angle = num(d, "Angl", 0.0f);
+	pattern_ref(d, e->pat_id);
+	pattern_place(d, &e->pat_link, e->pat_phase);
 }
 
 static void satin_of(PsdBytes d, FxEffect *e) {
@@ -249,9 +273,11 @@ static bool bevel_of(PsdBytes d, FxEffect *e) {
 	if (e->bevel_tex) {
 		if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return false;
 		e->tex_pat = 0;
-		e->tex_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.05f, 10.0f);
+		e->tex_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.01f, 10.0f);
 		e->tex_depth = fclamp(num(d, "textureDepth", 100.0f) / 100.0f, -10.0f, 10.0f);
 		e->tex_invert = flag(d, "InvT", false);
+		pattern_ref(d, e->tex_id);
+		pattern_place(d, &e->tex_link, e->tex_phase);
 	}
 	return true;
 }
@@ -263,7 +289,7 @@ static bool parse_one(const char *key, PsdBytes d, Fx *fx, FxStats *st) {
 	bool present = true, enabled = true, ok = true;
 	if (psd_desc_bool(d, "present", &present) && !present) return false;
 	if (psd_desc_bool(d, "enab", &enabled) && !enabled) return false;
-	if (fx->n >= FX_MAX_EFFECTS) { fx_skipped_add(st, "more than 8 effects on one layer"); return false; }
+	if (fx->n >= FX_MAX_EFFECTS) { fx_skipped_add(st, "too many effects on one layer"); return false; }
 	FxEffect e;
 	memset(&e, 0, sizeof e);
 	e.enabled = true;

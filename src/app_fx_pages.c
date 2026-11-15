@@ -13,6 +13,32 @@ static const char *PAT_NAMES[6] = {
 	"Checkerboard", "Diagonal Stripes", "Dots", "Crosshatch", "Brick", "Hex Grid",
 };
 
+/* The Pattern dropdown: the document's own patterns (from the PSD it was opened from) first, by
+ * name, then the built-in tiles. A built-in clears pat_id; a document pattern sets it. */
+#define PAT_ROW_DOC 32
+static bool pattern_row(App *a, uint32_t id, int x, int *y, char pat_id[FX_PAT_ID], int *builtin, bool *link) {
+	const Document *d = a->s.doc;
+	int nd = d ? imin(d->npatterns, PAT_ROW_DOC) : 0;
+	const char *items[PAT_ROW_DOC + 6];
+	char names[PAT_ROW_DOC][64];
+	for (int i = 0; i < nd; i++) {
+		snprintf(names[i], sizeof names[i], "%s", d->patterns[i]->name[0] ? d->patterns[i]->name : d->patterns[i]->id);
+		items[i] = names[i];
+	}
+	for (int k = 0; k < 6; k++) items[nd + k] = PAT_NAMES[k];
+	int sel = nd + iclamp(*builtin, 0, 5);
+	for (int i = 0; i < nd; i++) if (pat_id[0] && !strcmp(pat_id, d->patterns[i]->id)) sel = i;
+	if (!app_fx_drop_row(&a->ui, id, "Pattern", x, y, items, nd + 6, &sel)) return false;
+	if (sel < nd) {
+		if (!pat_id[0]) *link = true; /* Photoshop's default: Link with Layer */
+		snprintf(pat_id, FX_PAT_ID, "%s", d->patterns[sel]->id);
+	} else {
+		pat_id[0] = 0;
+		*builtin = sel - nd;
+	}
+	return true;
+}
+
 static bool blend_if_range_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, uint8_t v[4]) {
 	int fh = S(u, 22), lw = S(u, 105);
 	draw_text(&u->fb, rect_xywh(x, *y, lw, fh), label, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
@@ -78,10 +104,9 @@ bool app_fx_draw_pattern_overlay(App *a, FxEffect *e, int x, int *y, int w) {
 	bool ch = false;
 	ch |= app_fx_blend_row(u, uid("fx.po.bm", 0), "Blend Mode", x, y, w, &e->blend);
 	ch |= app_fx_pct_row(u, uid("fx.po.op", 0), "Opacity", x, y, w, &e->opacity, 100.0f);
-	int pk = iclamp(e->pat_kind, 0, 5);
-	if (app_fx_drop_row(u, uid("fx.po.pat", 0), "Pattern", x, y, PAT_NAMES, 6, &pk)) { e->pat_kind = pk; ch = true; }
-	float sc = fclamp(e->pat_scale * 100.0f, 5.0f, 1000.0f);
-	if (app_fx_slider_row(u, uid("fx.po.sc", 0), "Scale", x, y, w, &sc, 5.0f, 1000.0f, 100.0f, "%", 0)) {
+	ch |= pattern_row(a, uid("fx.po.pat", 0), x, y, e->pat_id, &e->pat_kind, &e->pat_link);
+	float sc = fclamp(e->pat_scale * 100.0f, 1.0f, 1000.0f);
+	if (app_fx_slider_row(u, uid("fx.po.sc", 0), "Scale", x, y, w, &sc, 1.0f, 1000.0f, 100.0f, "%", 0)) {
 		e->pat_scale = sc / 100.0f;
 		ch = true;
 	}
@@ -116,10 +141,9 @@ bool app_fx_draw_stroke_fill(App *a, FxEffect *e, int x, int *y, int w) {
 		ch |= app_fx_slider_row(u, uid("fx.st.ga", 0), "Angle", x, y, w, &e->grad.angle, -180.0f, 180.0f, 90.0f, "\xC2\xB0", 0);
 	} else if (e->fill_type == 2) {
 		e->has_grad = false;
-		int pk = iclamp(e->pat_kind, 0, 5);
-		if (app_fx_drop_row(u, uid("fx.st.pt", 0), "Pattern", x, y, PAT_NAMES, 6, &pk)) { e->pat_kind = pk; ch = true; }
-		float sc = fclamp(e->pat_scale * 100.0f, 5.0f, 1000.0f);
-		if (app_fx_slider_row(u, uid("fx.st.ps2", 0), "Scale", x, y, w, &sc, 5.0f, 1000.0f, 100.0f, "%", 0)) {
+		ch |= pattern_row(a, uid("fx.st.pt", 0), x, y, e->pat_id, &e->pat_kind, &e->pat_link);
+		float sc = fclamp(e->pat_scale * 100.0f, 1.0f, 1000.0f);
+		if (app_fx_slider_row(u, uid("fx.st.ps2", 0), "Scale", x, y, w, &sc, 1.0f, 1000.0f, 100.0f, "%", 0)) {
 			e->pat_scale = sc / 100.0f;
 			ch = true;
 		}
@@ -166,10 +190,9 @@ bool app_fx_draw_bevel_extra(App *a, FxEffect *e, int x, int *y, int w) {
 	if (ui_checkbox(u, uid("fx.bv.tex", 0), rect_xywh(x, *y, w, fh), "Texture", &e->bevel_tex)) ch = true;
 	*y += fh + S(u, 4);
 	if (e->bevel_tex) {
-		int pk = iclamp(e->tex_pat, 0, 5);
-		if (app_fx_drop_row(u, uid("fx.bv.tpt", 0), "Pattern", x, y, PAT_NAMES, 6, &pk)) { e->tex_pat = pk; ch = true; }
-		float sc = fclamp(e->tex_scale * 100.0f, 5.0f, 1000.0f);
-		if (app_fx_slider_row(u, uid("fx.bv.tsc", 0), "Scale", x, y, w, &sc, 5.0f, 1000.0f, 100.0f, "%", 0)) {
+		ch |= pattern_row(a, uid("fx.bv.tpt", 0), x, y, e->tex_id, &e->tex_pat, &e->tex_link);
+		float sc = fclamp(e->tex_scale * 100.0f, 1.0f, 1000.0f);
+		if (app_fx_slider_row(u, uid("fx.bv.tsc", 0), "Scale", x, y, w, &sc, 1.0f, 1000.0f, 100.0f, "%", 0)) {
 			e->tex_scale = sc / 100.0f;
 			ch = true;
 		}

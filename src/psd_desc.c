@@ -4,6 +4,7 @@
  * stops the walk (not found). */
 #define PC_MEM_TAG MEM_IO
 #include "psd.h"
+#include "plat.h"
 
 typedef struct { const uint8_t *p; size_t n, at; bool ok; } Cur;
 
@@ -158,6 +159,25 @@ bool psd_desc_enum(PsdBytes d, const char *key, char *out, size_t cap) {
 	id(&c, type, sizeof type);
 	id(&c, out, cap);
 	return c.ok;
+}
+
+/* A TEXT value (UTF-16) as ASCII/UTF-8, without its trailing NUL: pattern ids are UUIDs. */
+bool psd_desc_text(PsdBytes d, const char *key, char *out, size_t cap) {
+	Cur c;
+	char t[4];
+	if (!cap || !find(d, key, &c, t) || memcmp(t, "TEXT", 4)) return false;
+	uint32_t n = u32(&c);
+	if (!need(&c, (size_t)n * 2)) return false;
+	wchar_t w[128];
+	uint32_t k = 0;
+	for (uint32_t i = 0; i < n; i++) {
+		uint16_t ch = (uint16_t)(c.p[c.at + i * 2] << 8 | c.p[c.at + i * 2 + 1]);
+		if (ch == 0) break;
+		if (k < 127) w[k++] = (wchar_t)ch;
+	}
+	w[k] = 0;
+	plat_utf16_to_utf8(w, out, cap);
+	return true;
 }
 
 int psd_desc_list(PsdBytes d, const char *key, PsdBytes *items, int max) {

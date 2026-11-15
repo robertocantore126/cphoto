@@ -1,6 +1,6 @@
 /* Gate (opt-in): a PSB against Photoshop's own composite, or better, against a copy Photoshop
  * flattened (`CPHOTO_PSB_REF`: tools/ps-adjust/flatten.ps1) when the composite the file carries
- * cannot be trusted. The PSB measured with an oracle is weird-1.psb: mean 11.811, exact 66.14%.
+ * cannot be trusted. The PSB measured with an oracle is weird-1.psb: mean 9.567, exact 68.85%.
  *
  * A 3 GB file cannot be carried by the repository, so this gate runs only when it is named:
  *   set CPHOTO_PSB=C:\Users\...\Downloads\finallynewopera.psb && build.bat test
@@ -106,10 +106,11 @@ int main(void) {
 		}
 		double mean = sum / (3.0 * (double)n), ex = 100.0 * (double)exact / (3.0 * (double)n);
 		printf("    vs Photoshop: mean %.3f, exact %.2f%%\n", mean, ex);
-		double mean_lim = have_ref ? 11.9 : 55.0, exact_lim = have_ref ? 66.0 : 4.4;
-		check(mean <= mean_lim, have_ref ? "the composite stays within a mean of 11.9 levels of the flattened copy"
+		/* weird-1 with the file's own patterns painted (psd_patt.c), 2026-11-15: mean 9.567, 68.85 % */
+		double mean_lim = have_ref ? 9.6 : 55.0, exact_lim = have_ref ? 68.8 : 4.4;
+		check(mean <= mean_lim, have_ref ? "the composite stays within a mean of 9.6 levels of the flattened copy"
 										  : "the composite stays within a mean of 55 levels of the file's composite");
-		check(ex >= exact_lim, have_ref ? "at least 66% of the samples against the copy are exact"
+		check(ex >= exact_lim, have_ref ? "at least 68.8% of the samples against the copy are exact"
 										 : "at least 4.4% of the samples are exact");
 		cache_free(&c);
 	}

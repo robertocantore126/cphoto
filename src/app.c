@@ -92,13 +92,8 @@ void app_init(App *a, HWND hwnd, float scale) {
 	a->show_character = false;
 	a->show_navigator = false;
 	a->show_brushes = false;
-	a->dock_tab[0] = 0; /* Color */
-	a->dock_tab[1] = 0; /* Properties */
-	a->dock_tab[2] = 0; /* Character */
-	a->dock_tab[3] = 0; /* Navigator */
-	a->dock_tab[4] = 0; /* History */
-	a->dock_tab[5] = 0; /* Layers */
-	a->dock_tab[6] = 0; /* Brushes */
+	/* each group opens on its first tab: dock_tab is a position inside the group (gui_dock.c) */
+	for (int g = 0; g < 7; g++) a->dock_tab[g] = 0;
 	a->preview_tool = -1;
 	a->sel_swatch = -1;
 	a->scrubby_zoom = true;
@@ -415,7 +410,6 @@ void app_command(App *a, const char *raw) {
 		if (cmd_run(s, id)) {
 			a->show_props = true;
 			a->props_tab = 0;
-			a->dock_tab[1] = 0;
 			a->props_scroll = 0;
 			/* Levels opens on RGB, Color Balance on Midtones (Photoshop) */
 			a->adj_channel = !strcmp(id, "layer.adjustment.colorBalance") ? 1 : 0;

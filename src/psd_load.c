@@ -321,6 +321,23 @@ static void attach_psd_fx(const PsdLayer *pl, const Document *d, Layer *l, PsdRe
 	bool has_fx = pl->fx_len && psd_fx_parse(pl, &fx, &st);
 	if (!pl->fx_len && pl->lrfx_len) has_fx = psd_fx_parse_legacy(pl->lrfx, pl->lrfx_len, &fx, &st);
 	if (has_fx) {
+		/* A pattern effect paints the file's own pattern (Patt block, by id). One whose pattern is
+		 * not in the file is left out and reported, never painted with a stand-in. */
+		for (int i = 0; i < fx.n; i++) {
+			FxEffect *e = &fx.e[i];
+			bool needs = e->kind == FX_PATTERN_OVERLAY || (e->kind == FX_STROKE && e->fill_type == 2);
+			const char *why = NULL;
+			if (needs && !doc_pattern_find(d, e->pat_id)) why = e->kind == FX_STROKE ? "a pattern stroke whose pattern is not in the file" : "a pattern overlay whose pattern is not in the file";
+			else if (e->kind == FX_BEVEL && e->bevel_tex && !doc_pattern_find(d, e->tex_id)) why = "a bevel texture whose pattern is not in the file";
+			if (!why) continue;
+			fx_skipped_add(&st, why);
+			memmove(&fx.e[i], &fx.e[i + 1], sizeof fx.e[0] * (size_t)(fx.n - i - 1));
+			fx.n--;
+			i--;
+		}
+		fx.has_ref = pl->has_fxrp;
+		fx.ref[0] = pl->fxrp[0];
+		fx.ref[1] = pl->fxrp[1];
 		*layer_fx_mut(l) = fx;
 		l->fx_expanded = l->fx->n > 0;
 		char ferr[128] = "";
@@ -349,6 +366,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	PC_ZONE_BEGIN("psd.pixels", CAT_IO);
 	Document *d = doc_new(p->w, p->h, MODE_RGB, SAMPLE_U8, NULL, name);
 	doc_remove_layer(d, 0);
+	if (p->patt) psd_patterns_load(p->patt, p->patt_len, d); /* before any layer: effects paint with them */
 	bool real_groups = cphoto_env_on("CPHOTO_GROUPS");
 	bool *hidden = xcalloc((size_t)imax(p->nlayers, 1), sizeof(bool));
 	if (!real_groups) group_state(p, hidden, rep);

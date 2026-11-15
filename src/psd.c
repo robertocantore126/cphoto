@@ -86,6 +86,13 @@ static void read_block(Rd *r, PsdLayer *l, bool psb, uint64_t end) {
 	else if (key_is(key, "SoLd") || key_is(key, "PlLd") || key_is(key, "SoLE")) l->smart = true;
 	else if (key_is(key, "TySh") || key_is(key, "tySh")) l->text = true;
 	else if (key_is(key, "SoCo") || key_is(key, "GdFl") || key_is(key, "PtFl")) l->fill_layer = true;
+	else if (key_is(key, "fxrp") && len >= 16) { /* two big-endian doubles, x then y */
+		for (int k = 0; k < 2; k++) {
+			uint64_t bits = r64(r);
+			memcpy(&l->fxrp[k], &bits, 8);
+		}
+		l->has_fxrp = r->ok;
+	}
 	else if (key_is(key, "CgEd") && len <= sizeof l->cged) {
 		rbytes(r, l->cged, (size_t)len);
 		l->cged_len = (uint32_t)len;
@@ -140,6 +147,44 @@ static bool read_record(Rd *r, PsdLayer *l, bool psb, char *err, size_t cap) {
 	return r->ok;
 }
 
+/* Whether a tagged block starts at pos (8BIM or 8B64). */
+static bool block_at(Rd *r, uint64_t pos, uint64_t end) {
+	if (pos + 12 > end) return false;
+	seek(r, pos);
+	char sig[4];
+	rbytes(r, sig, 4);
+	return r->ok && (key_is(sig, "8BIM") || key_is(sig, "8B64"));
+}
+
+/* The tagged blocks after the layer info and the global layer mask: cphoto keeps the Patt block
+ * (an 8-bit document's patterns). Photoshop pads these blocks to 4 bytes, other writers to 2, so
+ * the next block is looked for at either. A failure here never fails the open: the patterns are
+ * only missing, and the effects that need them are reported as left out. */
+static void read_global_blocks(Rd *r, PsdFile *p, uint64_t li_end, uint64_t lm_end) {
+	if (!r->ok || li_end + 4 > lm_end) return;
+	seek(r, li_end);
+	uint64_t gm = r32(r); /* global layer mask info */
+	uint64_t pos = tell(r) + gm;
+	while (r->ok && block_at(r, pos, lm_end)) {
+		char key[4];
+		rbytes(r, key, 4);
+		uint64_t len = (p->psb && long_key(key)) ? r64(r) : r32(r);
+		uint64_t start = tell(r);
+		if (!r->ok || start + len > lm_end) break;
+		if (key_is(key, "Patt") && !p->patt && len > 0 && len <= (256u << 20)) {
+			p->patt = xmalloc((size_t)len);
+			rbytes(r, p->patt, (size_t)len);
+			p->patt_len = r->ok ? (uint32_t)len : 0;
+		}
+		uint64_t next = start + len;
+		uint64_t pad4 = start + ((len + 3) & ~(uint64_t)3), pad2 = start + ((len + 1) & ~(uint64_t)1);
+		if (block_at(r, pad4, lm_end)) next = pad4;
+		else if (block_at(r, pad2, lm_end)) next = pad2;
+		pos = next;
+	}
+	r->ok = true; /* the layer structure is already read: a short tail is not an error */
+}
+
 static bool read_layers(Rd *r, PsdFile *p, char *err, size_t cap) {
 	uint64_t lm_len = rlen(r, p->psb), lm_start = tell(r);
 	p->merged_off = lm_start + lm_len;
@@ -158,6 +203,7 @@ static bool read_layers(Rd *r, PsdFile *p, char *err, size_t cap) {
 		}
 	p->layer_bytes = off - tell(r);
 	if (off > li_start + li_len + 8) { snprintf(err, cap, "The channel data runs past its section."); return false; }
+	read_global_blocks(r, p, li_start + li_len, lm_start + lm_len);
 	return true;
 }
 
@@ -200,5 +246,6 @@ void psd_close(PsdFile *p) {
 		xfree(p->layers[i].lrfx);
 	}
 	xfree(p->layers);
+	xfree(p->patt);
 	xfree(p);
 }

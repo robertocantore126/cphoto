@@ -301,7 +301,50 @@ Document *doc_clone(const Document *s) {
 	surface_clone(&d->prev_selection, &s->prev_selection);
 	for (int i = 0; i < s->nchannels; i++) surface_clone(&d->channels[i].data, &s->channels[i].data);
 	for (int i = 0; i < s->npaths; i++) d->paths[i] = path_retain(s->paths[i]);
+	d->patterns = NULL;
+	if (s->npatterns > 0) {
+		d->patterns = xmalloc(sizeof *d->patterns * (size_t)s->npatterns);
+		for (int i = 0; i < s->npatterns; i++) {
+			d->patterns[i] = s->patterns[i];
+			plat_inc(&d->patterns[i]->refs);
+		}
+	}
 	return d;
+}
+
+static void pattern_release(DocPattern *p) {
+	if (!p || plat_dec(&p->refs) > 0) return;
+	xfree(p->rgba);
+	xfree(p);
+}
+
+#define DOC_MAX_PATTERNS 256
+
+bool doc_pattern_add(Document *d, const char *id, const char *name, int w, int h, uint8_t *rgba) {
+	if (!d || !id || !id[0] || !rgba || w <= 0 || h <= 0 || d->npatterns >= DOC_MAX_PATTERNS || doc_pattern_find(d, id)) {
+		xfree(rgba);
+		return false;
+	}
+	DocPattern *p = xcalloc(1, sizeof *p);
+	p->refs = 1;
+	snprintf(p->id, sizeof p->id, "%s", id);
+	snprintf(p->name, sizeof p->name, "%s", name ? name : "");
+	p->w = w;
+	p->h = h;
+	p->rgba = rgba;
+	DocPattern **grown = xmalloc(sizeof *grown * (size_t)(d->npatterns + 1));
+	if (d->npatterns) memcpy(grown, d->patterns, sizeof *grown * (size_t)d->npatterns);
+	grown[d->npatterns++] = p;
+	xfree(d->patterns);
+	d->patterns = grown;
+	return true;
+}
+
+const DocPattern *doc_pattern_find(const Document *d, const char *id) {
+	if (!d || !id || !id[0]) return NULL;
+	for (int i = 0; i < d->npatterns; i++)
+		if (!strcmp(d->patterns[i]->id, id)) return d->patterns[i];
+	return NULL;
 }
 
 void doc_free(Document *d) {
@@ -312,6 +355,8 @@ void doc_free(Document *d) {
 	surface_free(&d->prev_selection);
 	for (int i = 0; i < d->npaths; i++) path_release(d->paths[i]);
 	for (int i = 0; i < d->nchannels; i++) surface_free(&d->channels[i].data);
+	for (int i = 0; i < d->npatterns; i++) pattern_release(d->patterns[i]);
+	xfree(d->patterns);
 	xfree(d);
 }
 

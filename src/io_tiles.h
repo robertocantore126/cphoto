@@ -24,6 +24,10 @@ typedef struct {
 	int64_t raw, uniform, packed;     /* tiles written or read per kind */
 } TileCodec;
 
+/* A layer's effects record (io_fx.c), written when the layer has effects. */
+bool pcc_wr_fx(FILE *f, const Layer *l);
+bool pcc_rd_fx(FILE *f, Layer *l, int ver);
+
 void codec_free(TileCodec *c);
 bool pcc_write_tiles(FILE *f, const Surface *s, TileCodec *c);
 /* Reads count records into s (fresh tiles; uniform ones shared through in). */

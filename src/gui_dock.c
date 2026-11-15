@@ -75,17 +75,30 @@ static void draw_body(App *a, int tab, Rect body) {
 	}
 }
 
+/* The selected tab of a group, as a position inside it (0 = its first tab). Properties keeps its
+ * own a->props_tab, which app_props.c reads, so the dock and that panel never disagree. */
+static int *group_sel(App *a, int g) {
+	return g == G_PROPS ? &a->props_tab : &a->dock_tab[g];
+}
+
+static int group_tab(App *a, int g) {
+	int rel = *group_sel(a, g);
+	if (rel < 0 || rel >= GROUPS[g].count) rel = *group_sel(a, g) = 0;
+	return GROUPS[g].first + rel;
+}
+
 /* The group's header: its tabs, the panel menu, and the collapse chevron. */
-static Rect draw_header(App *a, Rect r, int g, int *sel) {
+static Rect draw_header(App *a, Rect r, int g) {
 	Ui *u = &a->ui;
 	Rect h = rect_make(r.x0, r.y0, r.x1, r.y0 + S(u, 28));
 	fill_rect(&u->fb, h, u->t.tab_strip);
 	int x = h.x0;
+	int *sel = group_sel(a, g);
 	for (int i = 0; i < GROUPS[g].count; i++) {
 		int tab = GROUPS[g].first + i;
 		int w = text_width(FONT_MEDIUM, TABS[tab].label) + S(u, 24);
-		ui_tab(u, rect_make(x, h.y0, x + w, h.y1), TABS[tab].label, tab == *sel);
-		if (ui_clicked(u, uid("docktab", tab), rect_make(x, h.y0, x + w, h.y1))) *sel = tab;
+		ui_tab(u, rect_make(x, h.y0, x + w, h.y1), TABS[tab].label, i == *sel);
+		if (ui_clicked(u, uid("docktab", tab), rect_make(x, h.y0, x + w, h.y1))) *sel = i;
 		x += w;
 	}
 	Rect menu = rect_xywh(h.x1 - S(u, 44), h.y0 + S(u, 7), S(u, 16), S(u, 14));
@@ -159,15 +172,13 @@ void gui_dock(App *a, Rect strip, Rect dock) {
 		Rect r = rect_make(dock.x0, y, dock.x1, y + h);
 		if (open) {
 			fill_rect(&u->fb, r, u->t.card);
-			Rect body = draw_header(a, r, g, &a->dock_tab[g]);
-			draw_body(a, a->dock_tab[g], body);
+			Rect body = draw_header(a, r, g);
+			draw_body(a, group_tab(a, g), body);
 			stroke_rrect(&u->fb, r, 0, 1, u->t.card_border);
 		} else {
 			fill_rect(&u->fb, r, u->t.card);
-			int sel = a->dock_tab[g];
-			(void)sel;
 			Rect h2 = rect_make(r.x0, r.y0, r.x1, r.y1);
-			draw_text(&u->fb, rect_make(h2.x0 + S(u, 10), h2.y0, h2.x1 - S(u, 40), h2.y1), TABS[a->dock_tab[g]].label,
+			draw_text(&u->fb, rect_make(h2.x0 + S(u, 10), h2.y0, h2.x1 - S(u, 40), h2.y1), TABS[group_tab(a, g)].label,
 				FONT_MEDIUM, u->t.text_dim, ALIGN_LEFT);
 			if (ui_icon_button(u, uid("dockchev", g), rect_xywh(h2.x1 - S(u, 24), h2.y0 + S(u, 7), S(u, 14), S(u, 14)),
 				"chevron-right", false, true)) *group_flag(a, g) = true;
@@ -181,10 +192,6 @@ bool gui_dock_command(App *a, const char *id) {
 	if (strncmp(id, "window.", 7) != 0) return false;
 	const char *name = id + 7;
 	if (!strcmp(name, "theme.pro") || !strcmp(name, "theme.proMedium")) return false;
-	for (int g = 0; g < G_COUNT; g++) {
-		const char *rail = GROUPS[g].rail;
-		(void)rail;
-	}
 	const char *gname[] = { "color", "properties", "character", "navigator", "history", "layers", "brushes" };
 	for (int g = 0; g < G_COUNT; g++)
 		if (!strcmp(name, gname[g])) {
@@ -197,8 +204,7 @@ bool gui_dock_command(App *a, const char *id) {
 		if (!strcmp(name, TABS[t].id)) {
 			int g = group_of(t);
 			*group_flag(a, g) = true;
-			a->dock_tab[g] = t;
-			if (g == G_PROPS) a->props_tab = t - GROUPS[g].first;
+			*group_sel(a, g) = t - GROUPS[g].first;
 			return true;
 		}
 	return false;

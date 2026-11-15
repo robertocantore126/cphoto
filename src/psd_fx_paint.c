@@ -21,7 +21,75 @@ typedef struct {
 	Rect sb;     /* the layer's own bounds: the frame an overlay's gradient runs in */
 	int w, h;
 	FxMap shape;
+	double ax, ay; /* where linked patterns tile from: fxrp, else the shape's top-left */
 } Ctx;
+
+/* ---- patterns (photocraft-compose pattern.rs: Placement and Tile::sample_area) ---- */
+
+typedef struct { double ox, oy, c, s, inv; int taps; } PatPlace;
+
+/* Document point -> tile: from the anchor (when linked, else the canvas origin) plus the phase,
+ * scaled, and rotated counter-clockwise by angle degrees. */
+static PatPlace pat_place(const Ctx *c, bool link, const float phase[2], float scale, float angle) {
+	PatPlace p;
+	p.ox = (link ? c->ax : 0.0) + phase[0];
+	p.oy = (link ? c->ay : 0.0) + phase[1];
+	double s = scale;
+	p.inv = (isfinite(s) && s > 0.0) ? 1.0 / fmax(s, 1e-6) : 1.0;
+	double a = (double)angle * 3.14159265358979323846 / 180.0;
+	p.c = cos(a);
+	p.s = sin(a);
+	/* below 100 % a pixel covers inv tile pixels: that many taps per axis (at most 8) box-filter it */
+	p.taps = (p.inv > 1.0) ? (int)fmin(ceil(p.inv), 8.0) : 1;
+	return p;
+}
+
+/* Bilinear, wrapping, premultiplied. */
+static void pat_premul(const DocPattern *t, double u, double v, float acc[4]) {
+	u -= 0.5;
+	v -= 0.5;
+	double x0 = floor(u), y0 = floor(v);
+	float fx = (float)(u - x0), fy = (float)(v - y0);
+	acc[0] = acc[1] = acc[2] = acc[3] = 0.0f;
+	for (int dy = 0; dy < 2; dy++) {
+		float wy = dy ? fy : 1.0f - fy;
+		if (wy == 0.0f) continue;
+		long long ty = ((long long)y0 + dy) % t->h;
+		if (ty < 0) ty += t->h;
+		for (int dx = 0; dx < 2; dx++) {
+			float wx = dx ? fx : 1.0f - fx;
+			if (wx == 0.0f) continue;
+			long long tx = ((long long)x0 + dx) % t->w;
+			if (tx < 0) tx += t->w;
+			const uint8_t *q = t->rgba + ((size_t)ty * t->w + (size_t)tx) * 4;
+			float a = q[3] / 255.0f, k = wx * wy;
+			acc[0] += q[0] / 255.0f * a * k;
+			acc[1] += q[1] / 255.0f * a * k;
+			acc[2] += q[2] / 255.0f * a * k;
+			acc[3] += a * k;
+		}
+	}
+}
+
+/* The pattern at the centre of document pixel (x, y), straight alpha. */
+static void pat_sample(const DocPattern *t, const PatPlace *p, int x, int y, float out[4]) {
+	float acc[4] = { 0, 0, 0, 0 }, q[4];
+	int n = p->taps;
+	for (int j = 0; j < n; j++)
+		for (int i = 0; i < n; i++) {
+			double px = x + 0.5 + ((i + 0.5) / n - 0.5) - p->ox, py = y + 0.5 + ((j + 0.5) / n - 0.5) - p->oy;
+			double u = (px * p->c - py * p->s) * p->inv, v = (px * p->s + py * p->c) * p->inv;
+			pat_premul(t, u, v, q);
+			for (int k = 0; k < 4; k++) acc[k] += q[k];
+		}
+	float inv_n = 1.0f / (float)(n * n);
+	float a = acc[3] * inv_n;
+	if (a <= 0.0f) { out[0] = out[1] = out[2] = out[3] = 0.0f; return; }
+	out[0] = acc[0] * inv_n / a;
+	out[1] = acc[1] * inv_n / a;
+	out[2] = acc[2] * inv_n / a;
+	out[3] = fminf(a, 1.0f);
+}
 
 static float fx_angle_of(const Ctx *c, const FxEffect *e) {
 	return (e->use_global_light && c->d && cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) ? c->d->global_light_angle : e->angle;
@@ -264,8 +332,27 @@ static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float d
 		}
 }
 
-static void apply_bevel_tex(FxMap *h, const Ctx *c, const FxEffect *e) {
+/* Texture element (bevel.rs bevel_height): the pattern's luminance x alpha as extra height,
+ * scaled so a full-contrast step at 100 % depth slopes like the bevel at its depth. */
+static bool apply_doc_tex(FxMap *h, const Ctx *c, const FxEffect *e, const BevelGeom *g, float depth) {
+	const DocPattern *t = doc_pattern_find(c->d, e->tex_id);
+	if (!t) return false;
+	float unit = fabsf(e->depth) > 1e-6f ? fmaxf(fabsf(depth / e->depth), 1e-3f) : fmaxf(g->width, 1.0f);
+	float k = e->tex_depth / unit;
+	PatPlace p = pat_place(c, e->tex_link, e->tex_phase, e->tex_scale, 0.0f);
+	float q[4];
+	for (int y = 0; y < c->h; y++)
+		for (int x = 0; x < c->w; x++) {
+			pat_sample(t, &p, c->r.x0 + x, c->r.y0 + y, q);
+			float l = (0.299f * q[0] + 0.587f * q[1] + 0.114f * q[2]) * q[3];
+			h->v[(size_t)y * c->w + x] += k * (e->tex_invert ? 1.0f - l : l);
+		}
+	return true;
+}
+
+static void apply_bevel_tex(FxMap *h, const Ctx *c, const FxEffect *e, const BevelGeom *g, float depth) {
 	if (!e->bevel_tex || !cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return;
+	if (e->tex_id[0]) { apply_doc_tex(h, c, e, g, depth); return; }
 	float fg[4] = { 1, 1, 1, 1 }, bg[4] = { 0, 0, 0, 1 };
 	PatternTile pt;
 	int pk = (e->tex_pat >= 0 && e->tex_pat < PAT_CUSTOM) ? e->tex_pat : 0;
@@ -290,7 +377,7 @@ static void bevel_maps(const Ctx *c, const FxEffect *e, FxMap *hi, FxMap *sh) {
 	float depth;
 	bevel_geom(e, &g, &depth);
 	FxMap h = bevel_height(c, e, &g);
-	apply_bevel_tex(&h, c, e);
+	apply_bevel_tex(&h, c, e, &g, depth);
 	bool reach_past = g.paint == 2 || (g.paint == 1 && e->tech != FX_TECH_SMOOTH);
 	/* Soften rounds the smooth height map, whose tent already ends in a slope; over a chisel's
 	 * linear ramps it would shave the slope at the shape's edge instead, where Photoshop keeps it
@@ -348,7 +435,12 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 	float rgba[4];
 	PatternTile pt = { 0 };
 	bool use_pat = pat_fx && (pat_fx->kind == FX_PATTERN_OVERLAY || (pat_fx->kind == FX_STROKE && pat_fx->fill_type == 2)) && cphoto_env_on("CPHOTO_PATTERN_OVERLAY");
-	if (use_pat) {
+	/* the document's own pattern (PSD import): sampled as Photoshop places it */
+	const DocPattern *dp = use_pat && pat_fx->pat_id[0] ? doc_pattern_find(c->d, pat_fx->pat_id) : NULL;
+	PatPlace place;
+	if (dp) place = pat_place(c, pat_fx->pat_link, pat_fx->pat_phase, pat_fx->pat_scale, pat_fx->pat_angle);
+	else if (use_pat && pat_fx->pat_id[0]) return; /* its pattern is gone: an empty plane, never a stand-in */
+	if (use_pat && !dp) {
 		float fg[4] = { pat_fx->rgb[0], pat_fx->rgb[1], pat_fx->rgb[2], 1.0f };
 		float bg[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 		int pk = (pat_fx->pat_kind >= 0 && pat_fx->pat_kind < PAT_CUSTOM) ? pat_fx->pat_kind : 0;
@@ -371,7 +463,11 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 					uint8_t *o = d + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (x & (TILE_SIZE - 1))) * 4;
 					if (a <= 0.0f) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
 					float col[3] = { rgb[0], rgb[1], rgb[2] };
-					if (use_pat && pt.rgba) {
+					if (dp) {
+						pat_sample(dp, &place, x, y, rgba);
+						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
+						a *= rgba[3];
+					} else if (use_pat && pt.rgba) {
 						sample_pat(&pt, pat_fx->pat_scale, pat_fx->pat_angle, x, y, rgba);
 						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
 						a *= rgba[3];
@@ -387,7 +483,7 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 				}
 			tile_unpin_mut(t);
 		}
-	if (use_pat) pattern_tile_free(&pt);
+	if (pt.rgba) pattern_tile_free(&pt);
 }
 
 static void add_map(FxStack *st, const Ctx *c, const FxEffect *e, const FxMap *m, bool over,
@@ -522,7 +618,18 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 		}
 	}
 	bool any = false;
-	for (size_t i = 0; i < (size_t)c.w * c.h && !any; i++) any = c.shape.v[i] > FX_EPS;
+	int sx0 = c.w, sy0 = c.h;
+	for (int y = 0; y < c.h; y++)
+		for (int x = 0; x < c.w; x++)
+			if (c.shape.v[(size_t)y * c.w + x] > FX_EPS) {
+				any = true;
+				if (x < sx0) sx0 = x;
+				if (y < sy0) sy0 = y;
+			}
+	/* linked patterns tile from the effects reference point (PSD fxrp), else from the top-left of
+	 * the layer's shape (photocraft-compose composite.rs: reference, else the shape bounds) */
+	c.ax = fx->has_ref ? fx->ref[0] : (double)(c.r.x0 + sx0);
+	c.ay = fx->has_ref ? fx->ref[1] : (double)(c.r.y0 + sy0);
 	if (any) {
 		build_ext(&c, fx, st);
 		build_over(&c, fx, st);

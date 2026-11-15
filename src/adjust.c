@@ -592,7 +592,7 @@ static const AdjustLut *lut_for(const Adjust *a, int quantum) {
 
 /* What one buffer's evaluation needs beyond its parameters: Photo Filter's folded matrix, worked
  * out once per buffer rather than once per pixel. */
-typedef struct { const Adjust *a; int quantum; bool grad_ex; float photo[3][3]; float mixer[3][4]; } PixelCtx;
+typedef struct { const Adjust *a; int quantum; bool grad_ex, lut_ex; float photo[3][3]; float mixer[3][4]; } PixelCtx;
 
 static void photo_filter_px(const PixelCtx *c, float px[3]);
 static void channel_mixer_px(const PixelCtx *c, float px[3]);
@@ -602,6 +602,7 @@ static void gradient_map_px(const PixelCtx *c, float px[3], float dith);
 static void pixel_ctx_init(PixelCtx *c, const Adjust *a, int quantum) {
 	c->a = a; c->quantum = quantum;
 	c->grad_ex = a->kind == ADJ_GRADIENT_MAP && cphoto_env_on("CPHOTO_GRAD_STOPS");
+	c->lut_ex = a->kind == ADJ_COLOR_LOOKUP && cphoto_env_on("CPHOTO_ADJUST_EX"); /* once per buffer, not per pixel */
 	if (a->kind == ADJ_PHOTO_FILTER)
 		photo_filter_matrix(a->filter_color, a->filter_density, a->filter_preserve && is_hdr(quantum), c->photo);
 	if (a->kind == ADJ_CHANNEL_MIXER)
@@ -635,7 +636,7 @@ static void adjust_pixel(float *p, const PixelCtx *c, float dither) {
 		gradient_map_px(c, p, dither);
 		break;
 	case ADJ_COLOR_LOOKUP:
-		if (cphoto_env_on("CPHOTO_ADJUST_EX")) adj_lut3d_px(a, p, dither);
+		if (c->lut_ex) adj_lut3d_px(a, p, dither);
 		break;
 	case ADJ_BLACK_WHITE: { /* 32-bit greys keep superwhites up to 16 (color.rs) */
 		float g = fclamp(black_white_gray(p, a->bw), 0, is_hdr(quantum) ? 16.0f : 1.0f);

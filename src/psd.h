@@ -47,6 +47,8 @@ typedef struct {
 	uint32_t fx_len;
 	uint8_t *lrfx;            /* its legacy lrFX block (Photoshop 5), when it has one instead */
 	uint32_t lrfx_len;
+	bool has_fxrp;            /* fxrp: the effects reference point linked patterns tile from */
+	double fxrp[2];
 } PsdLayer;
 
 typedef struct {
@@ -57,6 +59,8 @@ typedef struct {
 	PsdLayer *layers;         /* bottom to top, as in the file */
 	uint64_t merged_off;      /* the composite image the file carries */
 	uint64_t layer_bytes;     /* channel bytes of every layer */
+	uint8_t *patt;            /* the global Patt block (8-bit patterns), read by psd_patt.c */
+	uint32_t patt_len;
 } PsdFile;
 
 typedef struct {
@@ -89,12 +93,18 @@ bool psd_desc_bool(PsdBytes d, const char *key, bool *out);
 bool psd_desc_object(PsdBytes d, const char *key, PsdBytes *out);
 int psd_desc_count(PsdBytes d);
 bool psd_desc_enum(PsdBytes d, const char *key, char *out, size_t cap);
+bool psd_desc_text(PsdBytes d, const char *key, char *out, size_t cap); /* TEXT, as UTF-8 */
 /* The descriptors of a list value; the count (which may exceed max), or -1. */
 int psd_desc_list(PsdBytes d, const char *key, PsdBytes *items, int max);
 
 /* An adjustment layer's record as cphoto's Adjust (psd_adjust.c); false with the reason when
  * cphoto cannot reproduce it exactly. */
 bool psd_map_adjust(const PsdLayer *pl, Adjust *a, char *why, size_t cap);
+
+/* The patterns of a Patt block (psd_patt.c) into the document's store; returns how many. */
+int psd_patterns_load(const uint8_t *data, size_t len, Document *d);
+/* The patterns of a document as a Patt block (psd_patt.c); NULL when it has none. */
+uint8_t *psd_patterns_write(const Document *d, size_t *out_len);
 
 /* PackBits rows (psd_load.c): decodes into exactly n bytes; false when the row is malformed. */
 bool packbits_row(const uint8_t *src, size_t srclen, uint8_t *out, size_t n);
