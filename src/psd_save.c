@@ -311,6 +311,30 @@ static bool write_record(FILE *f, bool psb, const Rec *r, const Document *d, Rec
 	return ok;
 }
 
+typedef struct {
+	const float *buf;
+	int w, c;
+	bool mask;
+	size_t max_rle;
+	uint8_t *rle_all;
+	size_t *rle_len;
+} PackChanCtx;
+
+static void pack_chan_worker(void *p, int dy) {
+	PackChanCtx *pc = p;
+	int w = pc->w, c = pc->c;
+	uint8_t *row = xmalloc((size_t)w);
+	if (pc->mask) {
+		const float *s = pc->buf + (size_t)dy * w;
+		for (int x = 0; x < w; x++) row[x] = (uint8_t)lroundf(fclamp(s[x], 0, 1) * 255.0f);
+	} else {
+		const float *s = pc->buf + (size_t)dy * w * 4 + (c == 0 ? 3 : c - 1);
+		for (int x = 0; x < w; x++) row[x] = (uint8_t)lroundf(fclamp(s[(size_t)x * 4], 0, 1) * 255.0f);
+	}
+	pc->rle_len[dy] = packbits(row, w, pc->rle_all + (size_t)dy * pc->max_rle);
+	xfree(row);
+}
+
 /* One channel of a record: PackBits rows over its bounds, read a band at a time. c: 0 alpha,
  * 1..3 red, green, blue, 4 the mask. */
 static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, const RecInfo *ri, int c) {
@@ -328,31 +352,48 @@ static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, co
 		uint8_t *counts = xcalloc((size_t)h, csz);
 		ok = ok && wr_b(f, counts, (size_t)h * csz);
 		float *buf = xmalloc((size_t)w * BAND * 4 * sizeof(float));
-		uint8_t *row = xmalloc((size_t)w), *rle = xmalloc((size_t)w + (size_t)w / 64 + 16);
+		size_t max_rle = (size_t)w + (size_t)w / 64 + 16;
+		bool par = cphoto_env_on("CPHOTO_PAR_PSD_SAVE");
+		uint8_t *row = par ? NULL : xmalloc((size_t)w);
+		uint8_t *rle = xmalloc(par ? (size_t)BAND * max_rle : max_rle);
+		size_t *rle_len = par ? xmalloc((size_t)BAND * sizeof(size_t)) : NULL;
 		for (int y0 = 0; ok && y0 < h; y0 += BAND) {
 			int bh = imin(BAND, h - y0);
 			Rect lr = rect_make(b.x0 - l->ox, b.y0 + y0 - l->oy, b.x1 - l->ox, b.y0 + y0 + bh - l->oy);
 			if (c == 4) surface_read_mask_region(&l->mask, lr, buf);
 			else if (ri->pixels_of_fill) compose_fill_layer(l, d, lr, buf);
 			else surface_read_rgba_region(&l->pixels, lr, buf);
-			for (int dy = 0; ok && dy < bh; dy++) {
-				for (int x = 0; x < w; x++) {
-					float v = c == 4 ? buf[(size_t)dy * w + x] : buf[((size_t)dy * w + x) * 4 + (c == 0 ? 3 : c - 1)];
-					row[x] = (uint8_t)lroundf(fclamp(v, 0, 1) * 255.0f);
+			if (par && bh > 1) {
+				PackChanCtx pc = { buf, w, c, c == 4, max_rle, rle, rle_len };
+				par_for(bh, pack_chan_worker, &pc);
+				for (int dy = 0; ok && dy < bh; dy++) {
+					size_t n = rle_len[dy];
+					if (!psb && n > 0xFFFFu) { ok = false; break; }
+					ok = wr_b(f, rle + (size_t)dy * max_rle, n);
+					size_t at = (size_t)(y0 + dy) * csz;
+					if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
+					else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
 				}
-				size_t n = packbits(row, w, rle);
-				if (!psb && n > 0xFFFFu) { ok = false; break; }
-				ok = wr_b(f, rle, n);
-				size_t at = (size_t)(y0 + dy) * csz;
-				if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
-				else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
+			} else {
+				for (int dy = 0; ok && dy < bh; dy++) {
+					for (int x = 0; x < w; x++) {
+						float v = c == 4 ? buf[(size_t)dy * w + x] : buf[((size_t)dy * w + x) * 4 + (c == 0 ? 3 : c - 1)];
+						row[x] = (uint8_t)lroundf(fclamp(v, 0, 1) * 255.0f);
+					}
+					size_t n = packbits(row, w, rle);
+					if (!psb && n > 0xFFFFu) { ok = false; break; }
+					ok = wr_b(f, rle, n);
+					size_t at = (size_t)(y0 + dy) * csz;
+					if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
+					else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
+				}
 			}
 		}
 		long long end = _ftelli64(f);
 		if (ok && (end < 0 || counts_at < 0 || _fseeki64(f, counts_at, SEEK_SET) != 0 ||
 			!wr_b(f, counts, (size_t)h * csz) || _fseeki64(f, end, SEEK_SET) != 0))
 			ok = false;
-		xfree(counts); xfree(buf); xfree(row); xfree(rle);
+		xfree(counts); xfree(buf); xfree(row); xfree(rle); xfree(rle_len);
 	}
 	long long ch_end = _ftelli64(f);
 	if (ok && (start < 0 || ch_end < start || !patch_len(f, psb, ri->len_at[c], (uint64_t)(ch_end - start))))
@@ -363,6 +404,24 @@ static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, co
 /* The composite, R G B then its transparency, composed a band at a time: channel 0 streams
  * directly into f after a placeholder counts table; channels 1..3 stream to temp files and
  * are appended in order so peak RAM stays O(w * BAND). */
+typedef struct {
+	const float *band;
+	int w, bh;
+	size_t max_rle;
+	uint8_t *rle_all;
+	size_t *rle_len;
+} PackMergedCtx;
+
+static void pack_merged_worker(void *p, int job) {
+	PackMergedCtx *pm = p;
+	int c = job / pm->bh, dy = job % pm->bh, w = pm->w;
+	uint8_t *row = xmalloc((size_t)w);
+	const float *s = pm->band + (size_t)dy * w * 4 + c;
+	for (int x = 0; x < w; x++) row[x] = (uint8_t)lroundf(fclamp(s[(size_t)x * 4], 0, 1) * 255.0f);
+	pm->rle_len[job] = packbits(row, w, pm->rle_all + (size_t)job * pm->max_rle);
+	xfree(row);
+}
+
 static bool write_merged(FILE *f, bool psb, const Document *d, const wchar_t *path) {
 	int w = d->w, h = d->h;
 	size_t csz = psb ? 4 : 2;
@@ -379,20 +438,39 @@ static bool write_merged(FILE *f, bool psb, const Document *d, const wchar_t *pa
 			ok = false;
 	}
 	float *band = xmalloc((size_t)w * BAND * 4 * sizeof(float));
-	uint8_t *row = xmalloc((size_t)w), *rle = xmalloc((size_t)w + (size_t)w / 64 + 16);
+	size_t max_rle = (size_t)w + (size_t)w / 64 + 16;
+	bool par = cphoto_env_on("CPHOTO_PAR_PSD_SAVE");
+	uint8_t *row = par ? NULL : xmalloc((size_t)w);
+	uint8_t *rle = xmalloc(par ? (size_t)BAND * 4 * max_rle : max_rle);
+	size_t *rle_len = par ? xmalloc((size_t)BAND * 4 * sizeof(size_t)) : NULL;
 	for (int y0 = 0; ok && y0 < h; y0 += BAND) {
 		int bh = imin(BAND, h - y0);
 		compose_region(d, rect_make(0, y0, w, y0 + bh), band);
-		for (int c = 0; ok && c < 4; c++)
-			for (int dy = 0; ok && dy < bh; dy++) {
-				for (int x = 0; x < w; x++) row[x] = (uint8_t)lroundf(fclamp(band[((size_t)dy * w + x) * 4 + c], 0, 1) * 255.0f);
-				size_t n = packbits(row, w, rle);
-				if (!psb && n > 0xFFFFu) { ok = false; break; }
-				ok = wr_b(ch_f[c], rle, n);
-				size_t at = ((size_t)c * h + (size_t)(y0 + dy)) * csz;
-				if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
-				else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
-			}
+		if (par) {
+			PackMergedCtx pm = { band, w, bh, max_rle, rle, rle_len };
+			par_for(4 * bh, pack_merged_worker, &pm);
+			for (int c = 0; ok && c < 4; c++)
+				for (int dy = 0; ok && dy < bh; dy++) {
+					int job = c * bh + dy;
+					size_t n = rle_len[job];
+					if (!psb && n > 0xFFFFu) { ok = false; break; }
+					ok = wr_b(ch_f[c], rle + (size_t)job * max_rle, n);
+					size_t at = ((size_t)c * h + (size_t)(y0 + dy)) * csz;
+					if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
+					else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
+				}
+		} else {
+			for (int c = 0; ok && c < 4; c++)
+				for (int dy = 0; ok && dy < bh; dy++) {
+					for (int x = 0; x < w; x++) row[x] = (uint8_t)lroundf(fclamp(band[((size_t)dy * w + x) * 4 + c], 0, 1) * 255.0f);
+					size_t n = packbits(row, w, rle);
+					if (!psb && n > 0xFFFFu) { ok = false; break; }
+					ok = wr_b(ch_f[c], rle, n);
+					size_t at = ((size_t)c * h + (size_t)(y0 + dy)) * csz;
+					if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
+					else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
+				}
+		}
 	}
 	uint8_t copy[65536];
 	for (int c = 1; c < 4; c++) {
@@ -411,7 +489,7 @@ static bool write_merged(FILE *f, bool psb, const Document *d, const wchar_t *pa
 	if (ok && (end_at < 0 || _fseeki64(f, counts_at, SEEK_SET) != 0 ||
 		!wr_b(f, counts, counts_bytes) || _fseeki64(f, end_at, SEEK_SET) != 0))
 		ok = false;
-	xfree(counts); xfree(band); xfree(row); xfree(rle);
+	xfree(counts); xfree(band); xfree(row); xfree(rle); xfree(rle_len);
 	return ok;
 }
 
