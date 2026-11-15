@@ -19,6 +19,13 @@ void layer_init(Layer *l, const Document *d, const char *name) {
 	l->fill_opacity = 1.0f;
 	l->kind = LAYER_RASTER;
 	l->adjust = adjust_default(ADJ_NONE);
+	l->expanded = true;
+	l->blend_clipped = true;
+	l->trans_shapes = true;
+	for (int c = 0; c < 4; c++) {
+		l->blend_if[c][2] = 255; l->blend_if[c][3] = 255;
+		l->blend_if[c][6] = 255; l->blend_if[c][7] = 255;
+	}
 	surface_init(&l->pixels, doc_layer_format(d), NULL);
 	float shown[1] = { 1.0f }; /* a missing mask tile is "shown", so an empty mask reveals all */
 	surface_init(&l->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), shown);
@@ -125,6 +132,8 @@ Document *doc_new(int w, int h, ColorMode mode, SampleType depth, const float bg
 	d->w = w;
 	d->h = h;
 	d->dpi = 72.0f;
+	d->global_light_angle = 120.0f;
+	d->global_light_altitude = 30.0f;
 	d->mode = mode;
 	d->depth = depth;
 	surface_init(&d->selection, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
@@ -233,4 +242,64 @@ void doc_remove_channel(Document *d, int idx) {
 	surface_free(&d->channels[idx].data);
 	memmove(&d->channels[idx], &d->channels[idx + 1], sizeof(AlphaChannel) * (d->nchannels - idx - 1));
 	d->nchannels--;
+}
+
+int doc_find_layer_by_id(const Document *d, uint64_t id) {
+	if (!d || id == 0) return -1;
+	for (int i = 0; i < d->nlayers; i++)
+		if (d->layers[i].id == id) return i;
+	return -1;
+}
+
+int doc_layer_depth(const Document *d, int idx) {
+	if (!d || idx < 0 || idx >= d->nlayers) return 0;
+	int depth = 0;
+	uint64_t pid = d->layers[idx].parent_id;
+	while (pid != 0 && depth < 16) {
+		int p = doc_find_layer_by_id(d, pid);
+		if (p < 0) break;
+		depth++;
+		pid = d->layers[p].parent_id;
+	}
+	return depth;
+}
+
+bool doc_is_descendant(const Document *d, int idx, uint64_t group_id) {
+	if (!d || idx < 0 || idx >= d->nlayers || group_id == 0) return false;
+	uint64_t pid = d->layers[idx].parent_id;
+	for (int hop = 0; hop < 16 && pid != 0; hop++) {
+		if (pid == group_id) return true;
+		int p = doc_find_layer_by_id(d, pid);
+		if (p < 0) break;
+		pid = d->layers[p].parent_id;
+	}
+	return false;
+}
+
+bool doc_layer_ancestors_visible(const Document *d, int idx) {
+	if (!d || idx < 0 || idx >= d->nlayers) return false;
+	uint64_t pid = d->layers[idx].parent_id;
+	for (int hop = 0; hop < 16 && pid != 0; hop++) {
+		int p = doc_find_layer_by_id(d, pid);
+		if (p < 0) break;
+		if (!d->layers[p].visible) return false;
+		pid = d->layers[p].parent_id;
+	}
+	return true;
+}
+
+bool doc_has_groups(const Document *d) {
+	if (!d) return false;
+	for (int i = 0; i < d->nlayers; i++)
+		if (d->layers[i].kind == LAYER_GROUP || d->layers[i].parent_id != 0) return true;
+	return false;
+}
+
+bool layer_blend_if_is_default(const Layer *l) {
+	if (!l) return true;
+	for (int c = 0; c < 4; c++) {
+		if (l->blend_if[c][0] != 0 || l->blend_if[c][1] != 0 || l->blend_if[c][2] != 255 || l->blend_if[c][3] != 255) return false;
+		if (l->blend_if[c][4] != 0 || l->blend_if[c][5] != 0 || l->blend_if[c][6] != 255 || l->blend_if[c][7] != 255) return false;
+	}
+	return true;
 }

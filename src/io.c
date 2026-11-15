@@ -28,8 +28,9 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-/* 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC08"
+/* 09 = 08 plus layer groups, advanced blend options, and global light;
+ * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
+#define PCC_MAGIC "PCCDOC09"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -199,7 +200,7 @@ static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 
 #define FX_CONTOUR_WORDS (1 + FX_MAX_POINTS * 2)
 #define FX_GRAD_WORDS (5 + FX_MAX_STOPS * 6 + 2)
-#define FX_EFF_WORDS (13 + 22 + FX_CONTOUR_WORDS * 2 + FX_GRAD_WORDS)
+#define FX_EFF_WORDS (13 + 22 + FX_CONTOUR_WORDS * 2 + FX_GRAD_WORDS + 10)
 
 static void pack_f(uint32_t *dst, float v) { memcpy(dst, &v, 4); }
 static float unpack_f(const uint32_t *src) { float v; memcpy(&v, src, 4); return v; }
@@ -252,6 +253,16 @@ static void pack_fx_effect(const FxEffect *e, uint32_t *w) {
 	}
 	pack_f(w + p++, e->grad.angle);
 	pack_f(w + p++, e->grad.scale);
+	w[p++] = e->use_global_light ? 1u : 0u;
+	w[p++] = (uint32_t)(int32_t)e->fill_type;
+	w[p++] = (uint32_t)(int32_t)e->pat_kind;
+	pack_f(w + p++, e->pat_scale);
+	pack_f(w + p++, e->pat_angle);
+	w[p++] = e->bevel_tex ? 1u : 0u;
+	w[p++] = (uint32_t)(int32_t)e->tex_pat;
+	pack_f(w + p++, e->tex_scale);
+	pack_f(w + p++, e->tex_depth);
+	w[p++] = e->tex_invert ? 1u : 0u;
 }
 
 static void unpack_fx_effect(const uint32_t *w, FxEffect *e) {
@@ -287,6 +298,16 @@ static void unpack_fx_effect(const uint32_t *w, FxEffect *e) {
 	}
 	e->grad.angle = unpack_f(w + p++);
 	e->grad.scale = unpack_f(w + p++);
+	e->use_global_light = w[p++] != 0;
+	e->fill_type = (int32_t)w[p++];
+	e->pat_kind = (int32_t)w[p++];
+	e->pat_scale = unpack_f(w + p++); if (!(e->pat_scale > 0.0f)) e->pat_scale = 1.0f;
+	e->pat_angle = unpack_f(w + p++);
+	e->bevel_tex = w[p++] != 0;
+	e->tex_pat = (int32_t)w[p++];
+	e->tex_scale = unpack_f(w + p++); if (!(e->tex_scale > 0.0f)) e->tex_scale = 1.0f;
+	e->tex_depth = unpack_f(w + p++); if (!(e->tex_depth > 0.0f)) e->tex_depth = 1.0f;
+	e->tex_invert = w[p++] != 0;
 }
 
 static bool wr_fx(FILE *f, const Layer *l) {
@@ -345,6 +366,13 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		ok = ok && wr(f, mask_flags, 2) && wr(f, &mcount, 4);
 		if (l->has_mask) ok = ok && pcc_write_tiles(f, &l->mask, &codec);
 		if (has_fx) ok = ok && wr_fx(f, l);
+		int32_t pidx = (int32_t)doc_find_layer_by_id(d, l->parent_id);
+		uint8_t adv[6] = {
+			l->expanded ? 1 : 0, (uint8_t)iclamp(l->knockout, 0, 2),
+			l->blend_interior ? 1 : 0, l->blend_clipped ? 1 : 0,
+			l->trans_shapes ? 1 : 0, l->mask_hides_fx ? 1 : 0
+		};
+		ok = ok && wr(f, &pidx, 4) && wr(f, adv, 6) && wr(f, l->blend_if, sizeof l->blend_if);
 	}
 	int32_t nch = d->nchannels;
 	ok = ok && wr(f, &nch, 4);
@@ -355,8 +383,72 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		ok = ok && wr(f, ch->name, sizeof ch->name) && wr(f, &vis, 1) && wr(f, ch->color, sizeof ch->color) && wr(f, &ccount, 4);
 		ok = ok && pcc_write_tiles(f, &ch->data, &codec);
 	}
+	float gll[2] = { d->global_light_angle, d->global_light_altitude };
+	ok = ok && wr(f, gll, sizeof gll);
 	codec_free(&codec);
 	if (fclose(f) != 0) ok = false;
+	return ok;
+}
+
+static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, TileInterner *in, int32_t *out_pidx) {
+	Layer l;
+	layer_init(&l, d, "");
+	uint8_t flags[8];
+	int32_t blend, count;
+	bool ok = rd(f, l.name, sizeof l.name) && rd(f, flags, 8) && rd(f, &blend, 4) && rd(f, &l.opacity, 4) && rd(f, &l.fill_opacity, 4) && rd(f, &count, 4);
+	l.name[sizeof l.name - 1] = 0;
+	if (ok && ver >= 2) ok = rd_adjust(f, &l.adjust, ver);
+	l.visible = ver >= 7 ? (flags[0] & 1) != 0 : flags[0] != 0;
+	l.locks.transparent = flags[1]; l.locks.pixels = flags[2]; l.locks.position = flags[3];
+	l.locks.all = flags[4]; l.clipped = flags[5]; l.is_background = flags[6]; l.kind = (LayerKind)flags[7];
+	l.blend = (blend >= 0 && blend < BLEND_COUNT) ? (BlendMode)blend : BLEND_NORMAL;
+	size_t tb = surface_tile_bytes(&l.pixels);
+	if (ok && ver >= 6) ok = pcc_read_tiles(f, &l.pixels, count, codec, in);
+	for (int t = 0; ok && ver < 6 && t < count; t++) {
+		int32_t xy[2];
+		ok = rd(f, xy, 8);
+		if (ok) {
+			Tile *tt = surface_tile_mut(&l.pixels, xy[0], xy[1]);
+			ok = rd(f, tile_pin_mut(tt), tb);
+			tile_unpin_mut(tt);
+		}
+	}
+	if (ok && ver >= 3) {
+		uint8_t mask_flags[2];
+		int32_t mcount = 0;
+		ok = rd(f, mask_flags, 2) && rd(f, &mcount, 4) && mcount >= 0;
+		l.has_mask = ok && mask_flags[0] != 0;
+		l.mask_enabled = ok && mask_flags[1] != 0;
+		size_t mb = surface_tile_bytes(&l.mask);
+		if (ok && ver >= 6) ok = pcc_read_tiles(f, &l.mask, mcount, codec, in);
+		for (int t = 0; ok && ver < 6 && t < mcount; t++) {
+			int32_t xy[2];
+			ok = rd(f, xy, 8);
+			if (ok) {
+				Tile *tt = surface_tile_mut(&l.mask, xy[0], xy[1]);
+				ok = rd(f, tile_pin_mut(tt), mb);
+				tile_unpin_mut(tt);
+			}
+		}
+	}
+	if (ver < 6) {
+		surface_share_uniform(&l.pixels, in);
+		surface_share_uniform(&l.mask, in);
+	}
+	if (ok && ver >= 7 && (flags[0] & 2)) {
+		ok = rd_fx(f, &l);
+		if (ok) layer_rebuild_fx(d, &l);
+	}
+	if (ok && ver >= 9 && out_pidx) {
+		uint8_t adv[6];
+		ok = rd(f, out_pidx, 4) && rd(f, adv, 6) && rd(f, l.blend_if, sizeof l.blend_if);
+		if (ok) {
+			l.expanded = adv[0] != 0; l.knockout = iclamp(adv[1], 0, 2);
+			l.blend_interior = adv[2] != 0; l.blend_clipped = adv[3] != 0;
+			l.trans_shapes = adv[4] != 0; l.mask_hides_fx = adv[5] != 0;
+		}
+	}
+	doc_insert_layer(d, d->nlayers, &l);
 	return ok;
 }
 
@@ -366,11 +458,9 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	char magic[8];
 	int32_t hdr[6];
 	float dpi;
-	/* 07 adds Layer.fx, 06 compresses the tiles, 05 adds Curves' point lists, 04 the newer
-	 * adjustments' parameters, 03 the layer masks, 02 the adjustment record */
 	bool known = rd(f, magic, 8) != 0;
 	int ver = known ? magic[7] - '0' : 0;
-	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 8;
+	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 9;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
@@ -385,57 +475,14 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	bool ok = true;
 	TileCodec codec = { 0 };
 	TileInterner in = { 0 };
-	for (int i = 0; ok && i < hdr[4]; i++) {
-		Layer l;
-		layer_init(&l, d, "");
-		uint8_t flags[8];
-		int32_t blend, count;
-		ok = rd(f, l.name, sizeof l.name) && rd(f, flags, 8) && rd(f, &blend, 4) && rd(f, &l.opacity, 4) && rd(f, &l.fill_opacity, 4) && rd(f, &count, 4);
-		l.name[sizeof l.name - 1] = 0;
-		if (ok && ver >= 2) ok = rd_adjust(f, &l.adjust, ver);
-		l.visible = ver >= 7 ? (flags[0] & 1) != 0 : flags[0] != 0;
-		l.locks.transparent = flags[1]; l.locks.pixels = flags[2]; l.locks.position = flags[3];
-		l.locks.all = flags[4]; l.clipped = flags[5]; l.is_background = flags[6]; l.kind = (LayerKind)flags[7];
-		l.blend = (blend >= 0 && blend < BLEND_COUNT) ? (BlendMode)blend : BLEND_NORMAL;
-		size_t tb = surface_tile_bytes(&l.pixels);
-		if (ok && ver >= 6) ok = pcc_read_tiles(f, &l.pixels, count, &codec, &in);
-		for (int t = 0; ok && ver < 6 && t < count; t++) {
-			int32_t xy[2];
-			ok = rd(f, xy, 8);
-			if (ok) {
-				Tile *tt = surface_tile_mut(&l.pixels, xy[0], xy[1]);
-				ok = rd(f, tile_pin_mut(tt), tb);
-				tile_unpin_mut(tt);
-			}
-		}
-		if (ok && ver >= 3) {
-			uint8_t mask_flags[2];
-			int32_t mcount = 0;
-			ok = rd(f, mask_flags, 2) && rd(f, &mcount, 4) && mcount >= 0;
-			l.has_mask = ok && mask_flags[0] != 0;
-			l.mask_enabled = ok && mask_flags[1] != 0;
-			size_t mb = surface_tile_bytes(&l.mask);
-			if (ok && ver >= 6) ok = pcc_read_tiles(f, &l.mask, mcount, &codec, &in);
-			for (int t = 0; ok && ver < 6 && t < mcount; t++) {
-				int32_t xy[2];
-				ok = rd(f, xy, 8);
-				if (ok) {
-					Tile *tt = surface_tile_mut(&l.mask, xy[0], xy[1]);
-					ok = rd(f, tile_pin_mut(tt), mb);
-					tile_unpin_mut(tt);
-				}
-			}
-		}
-		if (ver < 6) { /* raw tiles: share the uniform ones, as 06 records them */
-			surface_share_uniform(&l.pixels, &in);
-			surface_share_uniform(&l.mask, &in);
-		}
-		if (ok && ver >= 7 && (flags[0] & 2)) {
-			ok = rd_fx(f, &l);
-			if (ok) layer_rebuild_fx(d, &l);
-		}
-		doc_insert_layer(d, d->nlayers, &l);
+	int32_t *pidx = (ver >= 9 && hdr[4] > 0) ? xmalloc(sizeof(int32_t) * (size_t)hdr[4]) : NULL;
+	for (int i = 0; ok && i < hdr[4]; i++)
+		ok = open_native_layer(f, d, ver, &codec, &in, pidx ? &pidx[i] : NULL);
+	if (ok && ver >= 9 && pidx) {
+		for (int i = 0; i < d->nlayers; i++)
+			if (pidx[i] >= 0 && pidx[i] < d->nlayers) d->layers[i].parent_id = d->layers[pidx[i]].id;
 	}
+	xfree(pidx);
 	if (ok && ver >= 8) {
 		int32_t nch = 0;
 		if (rd(f, &nch, 4) && nch >= 0 && nch <= MAX_ALPHA_CHANNELS) {
@@ -454,6 +501,11 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		} else {
 			ok = false;
 		}
+	}
+	if (ok && ver >= 9) {
+		float gll[2];
+		ok = rd(f, gll, sizeof gll);
+		if (ok) { d->global_light_angle = gll[0]; d->global_light_altitude = gll[1]; }
 	}
 	codec_free(&codec);
 	interner_free(&in);

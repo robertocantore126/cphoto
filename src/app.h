@@ -59,6 +59,9 @@ typedef struct App {
 	bool layer_dragging;
 	int layer_scroll;
 	float opacity_live, fill_live;
+	int layer_filter;
+	uint64_t last_reveal_doc_id, last_reveal_layer_id;
+	int fx_drag_src;
 
 	/* dialogs */
 	int dialog;          /* 0 none, see gui_dialog.h's DLG_* */
@@ -81,10 +84,15 @@ typedef struct App {
 	/* the Layer Style dialog (app_fx.c) */
 	int fx_layer;        /* layer index being styled */
 	int fx_page;         /* -1 Blending Options, else FxKind */
+	int fx_sel_idx;      /* active FxEffect index inside layer->fx->e[] */
+	int fx_blend_if_ch;  /* 0 Gray, 1 R, 2 G, 3 B */
 	bool fx_preview;     /* live canvas preview while editing */
 	Fx fx_saved;         /* snapshot of layer->fx when dialog opened (restored on Cancel) */
 	BlendMode fx_saved_blend;
 	float fx_saved_op, fx_saved_fill;
+	int fx_saved_ko;
+	bool fx_saved_bi, fx_saved_bc, fx_saved_ts, fx_saved_mh;
+	uint8_t fx_saved_b_if[4][8];
 
 	/* Properties panel (app_props.c) */
 	int props_tab;       /* 0 Properties, 1 Adjustments */
@@ -141,6 +149,22 @@ void app_layer_row_clicks(App *a, int i, Layer *l, Rect th, Rect mth, Rect nr);
 int app_layer_fx_subrows(const Layer *l);
 void app_draw_layer_fx_badge(App *a, Rect row, int layer_index, Layer *l, int *right_x);
 int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_index, Layer *l);
+void app_draw_global_light_dialog(App *a);
+void app_draw_scale_fx_dialog(App *a);
+bool app_fx_draw_advanced_blending(App *a, Layer *l, int rx, int *ry, int rw);
+bool app_fx_draw_pattern_overlay(App *a, FxEffect *e, int x, int *y, int w);
+bool app_fx_draw_stroke_fill(App *a, FxEffect *e, int x, int *y, int w);
+bool app_fx_draw_bevel_extra(App *a, FxEffect *e, int x, int *y, int w);
+bool app_fx_draw_global_light_chk(App *a, FxEffect *e, int x, int *y, int w);
+void app_layer_context_menu(App *a, int layer_idx);
+void app_canvas_context_menu(App *a, int sx, int sy);
+void app_context_menu_poll(App *a);
+bool app_fx_slider_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, float *v, float lo, float hi, float reset, const char *suf, int dec);
+bool app_fx_pct_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, float *v01, float reset_pct);
+bool app_fx_color_row(App *a, uint32_t id, const char *label, int x, int *y, int w, float rgb_v[3]);
+bool app_fx_blend_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, int *mode);
+bool app_fx_drop_row(Ui *u, uint32_t id, const char *label, int x, int *y, const char **items, int n, int *sel);
+void app_fx_open_instance(App *a, int layer_index, int fx_idx);
 
 /* app_hud.c: tracer HUD and trace capture */
 void app_draw_hud(App *a);
@@ -209,6 +233,7 @@ bool gui_tool_live(int index);
 void gui_opts_init(void);
 void gui_options_bar(App *a, Rect bar);
 bool gui_blend_dropdown(App *a, uint32_t id, Rect r, BlendMode *mode);
+bool gui_blend_dropdown_group(App *a, uint32_t id, Rect r, BlendMode *mode);
 int gui_label_at(App *a, int x, Rect bar, const char *label);
 Rect gui_field_at(App *a, int *x, Rect bar, int w);
 int gui_bar_icon(App *a, Rect bar, const char *icon);

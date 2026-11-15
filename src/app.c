@@ -74,6 +74,7 @@ void app_init(App *a, HWND hwnd, float scale) {
 	a->ui.t = tokens_for(a->theme);
 	a->zoom = 1;
 	a->rename_index = -1;
+	a->fx_drag_src = -1;
 	a->show_props = true; /* Photoshop's Essentials shows Properties */
 	a->show_color = true;
 	a->show_history = true;
@@ -101,6 +102,9 @@ void app_init(App *a, HWND hwnd, float scale) {
 
 void app_after_document(App *a) {
 	a->view_fitted = false;
+	a->fx_drag_src = -1;
+	a->last_reveal_doc_id = 0;
+	a->last_reveal_layer_id = 0;
 	a->s.sel_changed = true;
 	a->layer_scroll = 0;
 	g_last_doc_id = a->s.doc ? a->s.doc->id : 0;
@@ -111,7 +115,10 @@ static void draw_dialogs(App *a) {
 	case DLG_NEW: gui_dlg_new(a); break;
 	case DLG_FILTER: gui_dlg_filter(a); break;
 	case DLG_FX: app_draw_fx_dialog(a); break;
-	case DLG_IMAGE_SIZE: case DLG_CANVAS_SIZE: case DLG_ROTATE: case DLG_TRIM: app_extra_dialog(a); break;
+	case DLG_IMAGE_SIZE: case DLG_CANVAS_SIZE: case DLG_ROTATE: case DLG_TRIM:
+	case DLG_GLOBAL_LIGHT: case DLG_SCALE_FX:
+		app_extra_dialog(a);
+		break;
 	case DLG_COLOR: gui_dlg_color(a); break;
 	case DLG_SAVE_PROMPT: gui_dlg_save_prompt(a); break;
 	case DLG_NEW_LAYER: gui_dlg_new_layer(a); break;
@@ -183,7 +190,10 @@ void app_frame(App *a) {
 	/* the menu bar last, so its popups sit over the workspace */
 	{ PC_ZONE_BEGIN("ui.menubar", CAT_UI); gui_menu_bar(a); PC_ZONE_END(); }
 	if (a->hud) app_draw_hud(a);
-	if (!modal) ui_draw_popup(u);
+	if (!modal) {
+		app_context_menu_poll(a);
+		ui_draw_popup(u);
+	}
 	if (modal) {
 		u->pressed = sv_pressed; u->released = sv_released; u->dbl = sv_dbl;
 		u->wheel = sv_wheel; u->nkeys = sv_nkeys; u->nchars = sv_nchars;

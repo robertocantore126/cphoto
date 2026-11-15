@@ -105,3 +105,131 @@ void layer_fx_toggle_one(Session *s, int i, int effect_index) {
 	session_refresh_layer_fx(s, l);
 	history_push(s, l->fx->e[effect_index].enabled ? "Show Layer Effect" : "Hide Layer Effect");
 }
+
+bool layer_fx_copy(Session *s, int i) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	const Layer *l = &d->layers[i];
+	if (!l->fx || l->fx->n <= 0) return false;
+	s->clip_fx = *l->fx;
+	s->has_clip_fx = true;
+	return true;
+}
+
+bool layer_fx_paste(Session *s, int i) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || i < 0 || i >= d->nlayers || !s->has_clip_fx || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	Layer *l = &d->layers[i];
+	if (l->kind != LAYER_RASTER) return false;
+	*layer_fx_mut(l) = s->clip_fx;
+	if (l->fx->n > 0) l->fx_expanded = true;
+	session_refresh_layer_fx(s, l);
+	history_push(s, "Paste Layer Style");
+	return true;
+}
+
+static float fclamp_fx(float v, float lo, float hi) { return v < lo ? lo : (v > hi ? hi : v); }
+
+bool layer_fx_scale(Session *s, int i, float factor) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || i < 0 || i >= d->nlayers || factor <= 0.0f || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	Layer *l = &d->layers[i];
+	if (!l->fx || l->fx->n <= 0) return false;
+	float f = fclamp_fx(factor, 0.01f, 10.0f);
+	for (int k = 0; k < l->fx->n; k++) {
+		FxEffect *e = &l->fx->e[k];
+		e->size = fclamp_fx(e->size * f, 0.0f, 250.0f);
+		e->distance = fclamp_fx(e->distance * f, 0.0f, 30000.0f);
+		e->soften = fclamp_fx(e->soften * f, 0.0f, 250.0f);
+	}
+	session_refresh_layer_fx(s, l);
+	history_push(s, "Scale Effects");
+	return true;
+}
+
+bool layer_fx_create_layers(Session *s, int i) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	Layer *l = &d->layers[i];
+	if (l->kind != LAYER_RASTER || !l->fx || l->fx->n <= 0) return false;
+	if (!l->fx->on) l->fx->on = true;
+	if (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0) layer_rebuild_fx(d, l);
+	if (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0) return false;
+	Rect old_b = layer_fx_bounds(l);
+	uint64_t pid = l->parent_id;
+	float lop = l->opacity;
+	char base[96];
+	snprintf(base, sizeof base, "%s", l->name);
+	FxStack *st = l->fx_stack;
+	l->fx_stack = NULL;
+	if (l->fx) { xfree(l->fx); l->fx = NULL; }
+	l->fx_expanded = false;
+	bool was_active = (d->active == i);
+	int cur = i;
+	for (int k = 0; k < st->next; k++) {
+		char nm[96];
+		snprintf(nm, sizeof nm, "%s's Drop Effect", base);
+		Layer nl;
+		layer_init(&nl, d, nm);
+		nl.pixels = st->ext[k].pixels;
+		memset(&st->ext[k].pixels, 0, sizeof st->ext[k].pixels);
+		nl.blend = st->ext[k].blend;
+		nl.opacity = fclamp_fx(st->ext[k].opacity * lop, 0.0f, 1.0f);
+		nl.parent_id = pid;
+		int pos = doc_insert_layer(d, cur, &nl);
+		cur = pos + 1;
+	}
+	for (int k = 0; k < st->nover; k++) {
+		char nm[96];
+		snprintf(nm, sizeof nm, "%s's Overlay Effect", base);
+		Layer nl;
+		layer_init(&nl, d, nm);
+		nl.pixels = st->over[k].pixels;
+		memset(&st->over[k].pixels, 0, sizeof st->over[k].pixels);
+		nl.blend = st->over[k].blend;
+		nl.opacity = fclamp_fx(st->over[k].opacity * lop, 0.0f, 1.0f);
+		nl.parent_id = pid;
+		nl.clipped = true;
+		doc_insert_layer(d, cur + 1 + k, &nl);
+	}
+	if (was_active) d->active = cur;
+	fx_stack_free(st);
+	xfree(st);
+	session_invalidate(s, old_b);
+	history_push(s, "Create Layers");
+	return true;
+}
+
+void doc_fx_hide_all(Session *s, bool hide) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || !cphoto_env_on("CPHOTO_FX_CMDS")) return;
+	bool any = false;
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		if (!l->fx || l->fx->n <= 0 || l->fx->on == !hide) continue;
+		l->fx->on = !hide;
+		session_refresh_layer_fx(s, l);
+		any = true;
+	}
+	if (any) history_push(s, hide ? "Hide All Effects" : "Show All Effects");
+}
+
+void doc_set_global_light(Session *s, float angle, float altitude, bool commit) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || !cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) return;
+	float alt = fclamp_fx(altitude, 0.0f, 90.0f);
+	bool ch = d->global_light_angle != angle || d->global_light_altitude != alt;
+	d->global_light_angle = angle;
+	d->global_light_altitude = alt;
+	if (ch) {
+		for (int i = 0; i < d->nlayers; i++) {
+			Layer *l = &d->layers[i];
+			if (!l->fx || !l->fx->on) continue;
+			bool uses = false;
+			for (int k = 0; k < l->fx->n && !uses; k++)
+				uses = l->fx->e[k].enabled && l->fx->e[k].use_global_light;
+			if (uses) session_refresh_layer_fx(s, l);
+		}
+	}
+	if (commit) history_push(s, "Global Light");
+}

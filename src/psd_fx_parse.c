@@ -178,9 +178,14 @@ static bool stroke_of(PsdBytes d, FxEffect *e) {
 	e->stroke_pos = !memcmp(styl, "Ins", 3) ? FX_STROKE_INSIDE : !memcmp(styl, "Ctr", 3) ? FX_STROKE_CENTER : FX_STROKE_OUTSIDE;
 	if (!memcmp(paint, "GrFl", 4)) {
 		e->has_grad = true;
+		e->fill_type = 1;
 		gradient_of(d, &e->grad);
 	} else if (!memcmp(paint, "Ptrn", 4)) {
-		return false;
+		if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return false;
+		e->fill_type = 2;
+		e->pat_kind = 0;
+		e->pat_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.05f, 10.0f);
+		return true;
 	} else {
 		color_of(d, "Clr ", e->rgb);
 	}
@@ -196,6 +201,13 @@ static void overlay_of(PsdBytes d, bool gradient, FxEffect *e) {
 	} else {
 		color_of(d, "Clr ", e->rgb);
 	}
+}
+
+static void pattern_of(PsdBytes d, FxEffect *e) {
+	e->kind = FX_PATTERN_OVERLAY;
+	common_of(d, BLEND_NORMAL, 1.0f, e);
+	e->pat_kind = 0;
+	e->pat_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.05f, 10.0f);
 }
 
 static void satin_of(PsdBytes d, FxEffect *e) {
@@ -233,7 +245,15 @@ static bool bevel_of(PsdBytes d, FxEffect *e) {
 	if (!color_of(d, "hglC", e->hi_rgb)) { e->hi_rgb[0] = e->hi_rgb[1] = e->hi_rgb[2] = 1.0f; }
 	color_of(d, "sdwC", e->sh_rgb);
 	contour_of(d, "TrnS", &e->gloss);
-	return !flag(d, "useTexture", false);
+	e->bevel_tex = flag(d, "useTexture", false);
+	if (e->bevel_tex) {
+		if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return false;
+		e->tex_pat = 0;
+		e->tex_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.05f, 10.0f);
+		e->tex_depth = fclamp(num(d, "textureDepth", 100.0f) / 100.0f, -10.0f, 10.0f);
+		e->tex_invert = flag(d, "InvT", false);
+	}
+	return true;
 }
 
 int fx_skipped_add(FxStats *st, const char *why); /* psd_fx_paint.c reports the same way */
@@ -249,6 +269,9 @@ static bool parse_one(const char *key, PsdBytes d, Fx *fx, FxStats *st) {
 	e.enabled = true;
 	e.opacity = 1.0f;
 	e.blend = BLEND_NORMAL;
+	e.pat_scale = 1.0f;
+	e.tex_scale = 1.0f;
+	e.tex_depth = 1.0f;
 	if (!strcmp(key, "DrSh")) shadow_of(d, false, &e);
 	else if (!strcmp(key, "IrSh")) shadow_of(d, true, &e);
 	else if (!strcmp(key, "OrGl") || !strcmp(key, "IrGl")) {
@@ -259,18 +282,18 @@ static bool parse_one(const char *key, PsdBytes d, Fx *fx, FxStats *st) {
 		if (!ok) fx_skipped_add(st, "a pattern stroke");
 	} else if (!strcmp(key, "SoFi")) overlay_of(d, false, &e);
 	else if (!strcmp(key, "GrFl")) overlay_of(d, true, &e);
-	else if (!strcmp(key, "ChFX")) satin_of(d, &e);
+	else if (!strcmp(key, "patternFill")) {
+		if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) { fx_skipped_add(st, "a pattern overlay"); return false; }
+		pattern_of(d, &e);
+	} else if (!strcmp(key, "ChFX")) satin_of(d, &e);
 	else if (!strcmp(key, "ebbl")) {
 		ok = bevel_of(d, &e);
 		if (!ok) fx_skipped_add(st, "a bevel with a texture");
-	} else if (!strcmp(key, "patternFill")) {
-		fx_skipped_add(st, "a pattern overlay");
-		return false;
 	} else {
 		return false;
 	}
 	if (!ok) return false;
-	if (e.size <= 0.0f && e.kind != FX_COLOR_OVERLAY && e.kind != FX_GRADIENT_OVERLAY) return false;
+	if (e.size <= 0.0f && e.kind != FX_COLOR_OVERLAY && e.kind != FX_GRADIENT_OVERLAY && e.kind != FX_PATTERN_OVERLAY) return false;
 	fx->e[fx->n++] = e;
 	return true;
 }
@@ -279,7 +302,7 @@ static bool parse_one(const char *key, PsdBytes d, Fx *fx, FxStats *st) {
 static const struct { const char *key, *multi; } KINDS[] = {
 	{ "DrSh", "dropShadowMulti" }, { "IrSh", "innerShadowMulti" }, { "OrGl", "" }, { "IrGl", "" },
 	{ "ebbl", "" }, { "ChFX", "" }, { "SoFi", "solidFillMulti" }, { "GrFl", "gradientFillMulti" },
-	{ "FrFX", "frameFXMulti" },
+	{ "patternFill", "" }, { "FrFX", "frameFXMulti" },
 };
 
 bool psd_fx_parse(const PsdLayer *pl, Fx *fx, FxStats *st) {
@@ -420,6 +443,7 @@ const char *fx_kind_label(FxKind kind) {
 	case FX_INNER_GLOW: return "Inner Glow";
 	case FX_COLOR_OVERLAY: return "Color Overlay";
 	case FX_GRADIENT_OVERLAY: return "Gradient Overlay";
+	case FX_PATTERN_OVERLAY: return "Pattern Overlay";
 	case FX_STROKE: return "Stroke";
 	case FX_SATIN: return "Satin";
 	case FX_BEVEL: return "Bevel & Emboss";
@@ -434,6 +458,9 @@ FxEffect fx_effect_default(FxKind kind) {
 	e.enabled = true;
 	e.blend = BLEND_NORMAL;
 	e.opacity = 1.0f;
+	e.pat_scale = 1.0f;
+	e.tex_scale = 1.0f;
+	e.tex_depth = 1.0f;
 	switch (kind) {
 	case FX_DROP_SHADOW:
 	case FX_INNER_SHADOW:
@@ -442,6 +469,7 @@ FxEffect fx_effect_default(FxKind kind) {
 		e.angle = 120.0f;
 		e.distance = 5.0f;
 		e.size = 5.0f;
+		e.use_global_light = true;
 		break;
 	case FX_OUTER_GLOW:
 	case FX_INNER_GLOW:
@@ -467,6 +495,10 @@ FxEffect fx_effect_default(FxKind kind) {
 		e.grad.scale = 1.0f;
 		e.grad.align = true;
 		break;
+	case FX_PATTERN_OVERLAY:
+		e.pat_kind = 0;
+		e.pat_scale = 1.0f;
+		break;
 	case FX_STROKE:
 		e.size = 3.0f;
 		e.stroke_pos = FX_STROKE_OUTSIDE;
@@ -487,6 +519,7 @@ FxEffect fx_effect_default(FxKind kind) {
 		e.size = 5.0f;
 		e.angle = 120.0f;
 		e.altitude = 30.0f;
+		e.use_global_light = true;
 		e.hi_blend = BLEND_SCREEN;
 		e.hi_rgb[0] = e.hi_rgb[1] = e.hi_rgb[2] = 1.0f;
 		e.hi_opacity = 0.75f;

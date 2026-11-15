@@ -67,6 +67,43 @@ static void c_purge_clip(Session *s) { engine_purge(s, 1); }
 static void c_purge_hist(Session *s) { engine_purge(s, 2); }
 static void c_purge_all(Session *s) { engine_purge(s, 3); }
 
+static bool active_not_bg(Session *s) {
+	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
+	return l && !l->is_background && cphoto_env_on("CPHOTO_GROUPS");
+}
+static bool active_is_group(Session *s) {
+	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
+	return l && l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS");
+}
+static bool active_can_fx(Session *s) {
+	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
+	return l && l->kind == LAYER_RASTER && l->fx && l->fx->n > 0 && cphoto_env_on("CPHOTO_FX_CMDS");
+}
+static bool can_paste_fx(Session *s) {
+	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
+	return l && l->kind == LAYER_RASTER && s->has_clip_fx && cphoto_env_on("CPHOTO_FX_CMDS");
+}
+static bool doc_has_any_fx(Session *s) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	for (int i = 0; i < s->doc->nlayers; i++)
+		if (s->doc->layers[i].fx && s->doc->layers[i].fx->n > 0) return true;
+	return false;
+}
+static void c_group_new_from(Session *s) { if (s->doc) layer_new_group(s, NULL, BLEND_PASS_THROUGH, 1.0f, true); }
+static void c_ungroup(Session *s) { if (s->doc) layer_ungroup(s, s->doc->active); }
+static void c_merge_group(Session *s) { if (s->doc) layer_merge_group(s, s->doc->active); }
+static void c_fx_copy(Session *s) { if (s->doc) layer_fx_copy(s, s->doc->active); }
+static void c_fx_paste(Session *s) { if (s->doc) layer_fx_paste(s, s->doc->active); }
+static void c_fx_create_layers(Session *s) { if (s->doc) layer_fx_create_layers(s, s->doc->active); }
+static void c_fx_hide_all(Session *s) {
+	if (!s->doc) return;
+	bool any_on = false;
+	for (int i = 0; i < s->doc->nlayers && !any_on; i++)
+		if (s->doc->layers[i].fx && s->doc->layers[i].fx->on && s->doc->layers[i].fx->n > 0) any_on = true;
+	doc_fx_hide_all(s, any_on);
+}
+static void c_fx_rasterize(Session *s) { if (s->doc) layer_rasterize_style(s, s->doc->active); }
+
 const Command EXTRA_COMMANDS[] = {
 	{ "image.mode.rgb", "RGB Color", "", c_mode_rgb, has_doc },
 	{ "image.mode.grayscale", "Grayscale", "", c_mode_gray, has_doc },
@@ -116,5 +153,14 @@ const Command EXTRA_COMMANDS[] = {
 	{ "select.similar", "Similar", "", c_similar, has_sel },
 	{ "select.saveSelection", "Save Selection...", "", c_save_sel, has_doc },
 	{ "select.loadSelection", "Load Selection...", "", c_load_sel, can_load_sel },
+	{ "layer.new.groupFromLayers", "Group from Layers...", "", c_group_new_from, active_not_bg },
+	{ "layer.groupLayers", "Group Layers", "Ctrl+G", c_group_new_from, active_not_bg },
+	{ "layer.ungroupLayers", "Ungroup Layers", "Shift+Ctrl+G", c_ungroup, active_is_group },
+	{ "layer.mergeGroup", "Merge Group", "", c_merge_group, active_is_group },
+	{ "layer.layerStyle.copyLayerStyle", "Copy Layer Style", "", c_fx_copy, active_can_fx },
+	{ "layer.layerStyle.pasteLayerStyle", "Paste Layer Style", "", c_fx_paste, can_paste_fx },
+	{ "layer.layerStyle.createLayer", "Create Layer", "", c_fx_create_layers, active_can_fx },
+	{ "layer.layerStyle.hideAllEffects", "Hide All Effects", "", c_fx_hide_all, doc_has_any_fx },
+	{ "layer.rasterize.layerStyle", "Rasterize Layer Style", "", c_fx_rasterize, active_can_fx },
 };
 const int EXTRA_COMMAND_COUNT = (int)(sizeof EXTRA_COMMANDS / sizeof EXTRA_COMMANDS[0]);

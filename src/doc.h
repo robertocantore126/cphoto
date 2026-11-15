@@ -21,7 +21,7 @@ typedef struct {
 /* Layer styles (Photoshop lfx2 / lrFX and the Layer Style dialog). */
 typedef enum {
 	FX_DROP_SHADOW, FX_INNER_SHADOW, FX_OUTER_GLOW, FX_INNER_GLOW,
-	FX_COLOR_OVERLAY, FX_GRADIENT_OVERLAY, FX_STROKE, FX_SATIN, FX_BEVEL,
+	FX_COLOR_OVERLAY, FX_GRADIENT_OVERLAY, FX_PATTERN_OVERLAY, FX_STROKE, FX_SATIN, FX_BEVEL,
 	FX_KIND_COUNT
 } FxKind;
 
@@ -30,7 +30,7 @@ typedef enum { FX_BEVEL_INNER, FX_BEVEL_OUTER, FX_BEVEL_EMBOSS, FX_BEVEL_PILLOW 
 typedef enum { FX_TECH_SMOOTH, FX_TECH_CHISEL_HARD, FX_TECH_CHISEL_SOFT } FxBevelTech;
 typedef enum { FX_GRAD_LINEAR, FX_GRAD_RADIAL, FX_GRAD_ANGLE, FX_GRAD_REFLECTED, FX_GRAD_DIAMOND } FxGradStyle;
 
-#define FX_MAX_EFFECTS 12
+#define FX_MAX_EFFECTS 16
 #define FX_MAX_STOPS 8
 #define FX_MAX_POINTS 16
 #define FX_MAX_LAYERS 20
@@ -68,6 +68,14 @@ typedef struct {
 	int hi_blend, sh_blend;
 	float hi_opacity, sh_opacity;
 	FxContour gloss;
+	bool use_global_light;
+	int fill_type;      /* stroke: 0 = Color, 1 = Gradient, 2 = Pattern */
+	int pat_kind;
+	float pat_scale, pat_angle;
+	bool bevel_tex;
+	int tex_pat;
+	float tex_scale, tex_depth;
+	bool tex_invert;
 } FxEffect;
 
 typedef struct {
@@ -108,6 +116,14 @@ typedef struct Layer {
 	Surface mask;       /* layer mask: Gray U8 coverage in the layer's own pixel space, 1 = shown */
 	bool has_mask;
 	bool mask_enabled;
+	uint64_t parent_id; /* 0 = top level, else id of enclosing LAYER_GROUP */
+	bool expanded;      /* LAYER_GROUP: expanded in Layers panel */
+	int knockout;       /* 0 = None, 1 = Shallow, 2 = Deep */
+	bool blend_interior;
+	bool blend_clipped;
+	bool trans_shapes;
+	bool mask_hides_fx;
+	uint8_t blend_if[4][8]; /* [Gray,R,G,B][this b0,b1,w0,w1, under b0,b1,w0,w1] */
 	int ox, oy;         /* Move Tool drag in progress: pixels are shown shifted by (ox, oy) and
 	                     * translated for real on release. 0 at every other time. */
 } Layer;
@@ -138,6 +154,8 @@ typedef struct Document {
 	Surface prev_selection;
 	AlphaChannel channels[MAX_ALPHA_CHANNELS];
 	int nchannels;
+	float global_light_angle;
+	float global_light_altitude;
 } Document;
 
 uint64_t next_id(void);
@@ -171,5 +189,12 @@ bool layer_alpha_locked(const Layer *l);
 
 int doc_add_channel(Document *d, const char *name, const Surface *src);
 void doc_remove_channel(Document *d, int idx);
+
+int doc_find_layer_by_id(const Document *d, uint64_t id);
+int doc_layer_depth(const Document *d, int idx);
+bool doc_is_descendant(const Document *d, int idx, uint64_t group_id);
+bool doc_layer_ancestors_visible(const Document *d, int idx);
+bool doc_has_groups(const Document *d);
+bool layer_blend_if_is_default(const Layer *l);
 
 #endif

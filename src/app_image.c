@@ -213,6 +213,24 @@ static void draw_trim_dialog(App *a) {
 	}
 }
 
+static int fx_cmd_kind(const char *id) {
+	static const struct { const char *id; FxKind k; } M[] = {
+		{ "layer.layerStyle.bevelEmboss", FX_BEVEL },
+		{ "layer.layerStyle.stroke", FX_STROKE },
+		{ "layer.layerStyle.innerShadow", FX_INNER_SHADOW },
+		{ "layer.layerStyle.innerGlow", FX_INNER_GLOW },
+		{ "layer.layerStyle.satin", FX_SATIN },
+		{ "layer.layerStyle.colorOverlay", FX_COLOR_OVERLAY },
+		{ "layer.layerStyle.gradientOverlay", FX_GRADIENT_OVERLAY },
+		{ "layer.layerStyle.patternOverlay", FX_PATTERN_OVERLAY },
+		{ "layer.layerStyle.outerGlow", FX_OUTER_GLOW },
+		{ "layer.layerStyle.dropShadow", FX_DROP_SHADOW },
+	};
+	for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
+		if (!strcmp(id, M[i].id)) return (int)M[i].k;
+	return -1;
+}
+
 bool app_extra_command(App *a, const char *id) {
 	if (!strcmp(id, "edit.freeTransform")) { app_transform_start(a, TF_FREE); return true; }
 	if (!strcmp(id, "edit.transform.scale")) { app_transform_start(a, TF_SCALE); return true; }
@@ -256,6 +274,23 @@ bool app_extra_command(App *a, const char *id) {
 		if (a->s.doc) { a->dialog = 15; a->dlg_readonly = false; a->dlg_variant = NULL; a->ui.focus = 0; }
 		return true;
 	}
+	if (!strcmp(id, "layer.new.group")) {
+		if (a->s.doc && cphoto_env_on("CPHOTO_GROUPS")) { a->dialog = 18; a->dlg_readonly = false; a->ui.focus = 0; }
+		return true;
+	}
+	if (!strcmp(id, "layer.layerStyle.globalLight")) {
+		if (a->s.doc && cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) { a->dialog = 21; a->dlg_readonly = false; a->ui.focus = 0; }
+		return true;
+	}
+	if (!strcmp(id, "layer.layerStyle.scaleEffects")) {
+		if (a->s.doc && cphoto_env_on("CPHOTO_FX_CMDS")) { a->dialog = 22; a->dlg_readonly = false; a->ui.focus = 0; }
+		return true;
+	}
+	int fk = fx_cmd_kind(id);
+	if (fk >= 0) {
+		if (app_fx_can_style(&a->s)) app_open_fx_dialog(a, a->s.doc->active, fk);
+		return true;
+	}
 	return false;
 }
 
@@ -264,12 +299,16 @@ void app_extra_dialog(App *a) {
 	else if (a->dialog == 5) draw_canvas_size_dialog(a);
 	else if (a->dialog == 6) draw_rotate_arbitrary_dialog(a);
 	else if (a->dialog == 7) draw_trim_dialog(a);
+	else if (a->dialog == 21) app_draw_global_light_dialog(a);
+	else if (a->dialog == 22) app_draw_scale_fx_dialog(a);
 }
 
 bool app_extra_key(App *a, int vk, int mods) {
 	bool ctrl = (mods & KMOD_CTRL) != 0, shift = (mods & KMOD_SHIFT) != 0, alt = (mods & KMOD_ALT) != 0;
 	if (app_transform_key(a, vk, mods)) return true;
 	if (app_crop_key(a, vk, mods)) return true;
+	if (ctrl && !shift && !alt && vk == 'G') { app_command(a, "layer.groupLayers"); return true; }
+	if (ctrl && shift && !alt && vk == 'G') { app_command(a, "layer.ungroupLayers"); return true; }
 	if (!ctrl && shift && !alt && vk == VK_F5) { app_command(a, "edit.fill"); return true; }
 	if (!ctrl && shift && !alt && vk == VK_F6) { app_command(a, "select.modify.feather"); return true; }
 	if (ctrl && shift && !alt && vk == 'D') { app_command(a, "select.reselect"); return true; }
@@ -292,6 +331,10 @@ bool app_extra_options_bar(App *a, Rect bar, int x) {
 
 bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods) {
 	(void)pressure;
+	if (button == 2 && cphoto_env_on("CPHOTO_CONTEXT_MENU")) {
+		app_canvas_context_menu(a, sx, sy);
+		return true;
+	}
 	if (app_transform_press(a, sx, sy, button, mods)) return true;
 	if (app_crop_press(a, sx, sy, button, mods)) return true;
 	return false;

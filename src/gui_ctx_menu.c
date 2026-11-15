@@ -1,0 +1,151 @@
+/* Context menus (IN8): right-click menus for canvas tools and Layers panel rows. */
+#define PC_MEM_TAG MEM_UI
+#include "app.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+enum { CTX_NONE, CTX_CMD_LIST, CTX_MOVE_HIT, CTX_PAINT_PRESETS };
+
+static int g_ctx_mode;
+static int g_ctx_n;
+static const char *g_ctx_cmds[POPUP_MAX];
+static int g_ctx_hits[POPUP_MAX];
+static char g_ctx_names[POPUP_MAX][96];
+
+static BrushSettings *active_paint_brush(Session *s) {
+	if (s->tool == TOOL_PENCIL) return &s->pencil;
+	if (s->tool == TOOL_ERASER) return &s->eraser;
+	return &s->brush;
+}
+
+static void add_cmd_item(App *a, const char *label, const char *cmd, bool enabled, bool sep, bool checked) {
+	if (g_ctx_n >= POPUP_MAX) return;
+	g_ctx_cmds[g_ctx_n++] = cmd;
+	ui_popup_item(&a->ui, label, NULL, enabled, sep, checked);
+}
+
+void app_layer_context_menu(App *a, int layer_idx) {
+	if (!a || !a->s.doc || !cphoto_env_on("CPHOTO_CONTEXT_MENU")) return;
+	Document *d = a->s.doc;
+	if (layer_idx < 0 || layer_idx >= d->nlayers) return;
+	Ui *u = &a->ui;
+	const Layer *l = &d->layers[layer_idx];
+	g_ctx_mode = CTX_CMD_LIST;
+	g_ctx_n = 0;
+	ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(u->mx, u->my, 1, 1));
+	add_cmd_item(a, "Blending Options...", "layer.style.blending", app_fx_can_style(&a->s), false, false);
+	add_cmd_item(a, "Duplicate Layer", "layer.duplicate", cmd_enabled(&a->s, "layer.duplicate"), true, false);
+	add_cmd_item(a, "Delete Layer", "layer.delete", cmd_enabled(&a->s, "layer.delete"), false, false);
+	add_cmd_item(a, "Group Layers", "layer.groupLayers", cmd_enabled(&a->s, "layer.groupLayers"), true, false);
+	add_cmd_item(a, "Ungroup Layers", "layer.ungroupLayers", cmd_enabled(&a->s, "layer.ungroupLayers"), false, false);
+	add_cmd_item(a, l->clipped ? "Release Clipping Mask" : "Create Clipping Mask", "layer.clippingMask",
+		cmd_enabled(&a->s, "layer.clippingMask"), true, false);
+	add_cmd_item(a, l->has_mask ? "Delete Layer Mask" : "Add Layer Mask",
+		l->has_mask ? "layer.mask.delete" : "layer.mask.revealAll",
+		cmd_enabled(&a->s, l->has_mask ? "layer.mask.delete" : "layer.mask.revealAll"), false, false);
+	add_cmd_item(a, l->kind == LAYER_GROUP ? "Merge Group" : "Merge Down", "layer.mergeDown",
+		cmd_enabled(&a->s, "layer.mergeDown"), true, false);
+	add_cmd_item(a, "Copy Layer Style", "layer.layerStyle.copyLayerStyle",
+		cmd_enabled(&a->s, "layer.layerStyle.copyLayerStyle"), true, false);
+	add_cmd_item(a, "Paste Layer Style", "layer.layerStyle.pasteLayerStyle",
+		cmd_enabled(&a->s, "layer.layerStyle.pasteLayerStyle"), false, false);
+	add_cmd_item(a, "Clear Layer Style", "layer.layerStyle.clear", cmd_enabled(&a->s, "layer.style.clear"), false, false);
+	add_cmd_item(a, "Rasterize Layer Style", "layer.rasterize.layerStyle",
+		cmd_enabled(&a->s, "layer.rasterize.layerStyle"), false, false);
+}
+
+static void open_move_menu(App *a, int sx, int sy) {
+	Ui *u = &a->ui;
+	Document *d = a->s.doc;
+	int px = (int)floor(app_to_doc_x(a, sx + 0.5)), py = (int)floor(app_to_doc_y(a, sy + 0.5));
+	g_ctx_mode = CTX_MOVE_HIT;
+	g_ctx_n = 0;
+	ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(sx, sy, 1, 1));
+	if (px >= 0 && py >= 0 && px < d->w && py < d->h) {
+		for (int i = d->nlayers - 1; i >= 0 && g_ctx_n < POPUP_MAX - 2; i--) {
+			const Layer *l = &d->layers[i];
+			if (!l->visible || !doc_layer_ancestors_visible(d, i) || l->kind != LAYER_RASTER) continue;
+			float c[4];
+			surface_read_rgba(&l->pixels, px, py, c);
+			if (c[3] <= 0.0f) continue;
+			snprintf(g_ctx_names[g_ctx_n], sizeof g_ctx_names[g_ctx_n], "%s", l->name);
+			g_ctx_hits[g_ctx_n] = i;
+			ui_popup_item(u, g_ctx_names[g_ctx_n], NULL, true, false, i == d->active);
+			g_ctx_n++;
+		}
+	}
+	if (g_ctx_n == 0) {
+		g_ctx_hits[g_ctx_n] = -1;
+		ui_popup_item(u, "(No pixel layers here)", NULL, false, false, false);
+		g_ctx_n++;
+	}
+	g_ctx_hits[g_ctx_n] = -2;
+	ui_popup_item(u, "Auto-Select Layer", NULL, true, true, a->s.move_auto_select);
+	g_ctx_n++;
+}
+
+void app_canvas_context_menu(App *a, int sx, int sy) {
+	if (!a || !a->s.doc || !cphoto_env_on("CPHOTO_CONTEXT_MENU")) return;
+	Ui *u = &a->ui;
+	Tool t = a->s.tool;
+	if (t == TOOL_MOVE) { open_move_menu(a, sx, sy); return; }
+	if (t == TOOL_BRUSH || t == TOOL_PENCIL || t == TOOL_ERASER) {
+		const BrushSettings *b = active_paint_brush(&a->s);
+		g_ctx_mode = CTX_PAINT_PRESETS;
+		g_ctx_n = 0;
+		ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(sx, sy, 1, 1));
+		static const char *lbls[] = {
+			"Size: 5 px", "Size: 15 px", "Size: 30 px", "Size: 60 px", "Size: 120 px",
+			"Hardness: 0% (Soft)", "Hardness: 50%", "Hardness: 100% (Hard)",
+			"Opacity: 25%", "Opacity: 50%", "Opacity: 100%",
+		};
+		static const float sz[] = { 5, 15, 30, 60, 120 };
+		for (int i = 0; i < 5; i++)
+			ui_popup_item(u, lbls[i], NULL, true, false, fabsf(b->size - sz[i]) < 0.5f);
+		ui_popup_item(u, lbls[5], NULL, t != TOOL_PENCIL, true, fabsf(b->hardness - 0.0f) < 0.05f);
+		ui_popup_item(u, lbls[6], NULL, t != TOOL_PENCIL, false, fabsf(b->hardness - 0.5f) < 0.05f);
+		ui_popup_item(u, lbls[7], NULL, t != TOOL_PENCIL, false, fabsf(b->hardness - 1.0f) < 0.05f);
+		ui_popup_item(u, lbls[8], NULL, true, true, fabsf(b->opacity - 0.25f) < 0.05f);
+		ui_popup_item(u, lbls[9], NULL, true, false, fabsf(b->opacity - 0.50f) < 0.05f);
+		ui_popup_item(u, lbls[10], NULL, true, false, fabsf(b->opacity - 1.00f) < 0.05f);
+		return;
+	}
+	g_ctx_mode = CTX_CMD_LIST;
+	g_ctx_n = 0;
+	ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(sx, sy, 1, 1));
+	if (t == TOOL_RECT_MARQUEE || t == TOOL_ELLIPSE_MARQUEE || t == TOOL_LASSO ||
+		t == TOOL_POLY_LASSO || t == TOOL_MAG_LASSO || t == TOOL_WAND) {
+		add_cmd_item(a, "Deselect", "select.deselect", cmd_enabled(&a->s, "select.deselect"), false, false);
+		add_cmd_item(a, "Select Inverse", "select.inverse", cmd_enabled(&a->s, "select.inverse"), false, false);
+		add_cmd_item(a, "Feather...", "select.modify.feather", cmd_enabled(&a->s, "select.modify.feather"), true, false);
+		add_cmd_item(a, "Fill...", "edit.fill", true, true, false);
+		add_cmd_item(a, "Stroke...", "edit.stroke", a->s.doc->has_selection, false, false);
+		add_cmd_item(a, "Free Transform", "edit.freeTransform", engine_transform_can_start(&a->s, NULL, 0), true, false);
+		return;
+	}
+	add_cmd_item(a, "Zoom In", "view.zoomIn", true, false, false);
+	add_cmd_item(a, "Zoom Out", "view.zoomOut", true, false, false);
+	add_cmd_item(a, "Fit on Screen", "view.fit", true, true, false);
+	add_cmd_item(a, "100%", "view.actual", true, false, false);
+}
+
+void app_context_menu_poll(App *a) {
+	if (!a) return;
+	int pick = -1;
+	if (!ui_popup_result(&a->ui, uid("ctx.menu", 0), &pick) || pick < 0) return;
+	if (g_ctx_mode == CTX_CMD_LIST && pick < g_ctx_n && g_ctx_cmds[pick]) {
+		app_command(a, g_ctx_cmds[pick]);
+	} else if (g_ctx_mode == CTX_MOVE_HIT && pick < g_ctx_n) {
+		int h = g_ctx_hits[pick];
+		if (h >= 0) layer_select(&a->s, h);
+		else if (h == -2) a->s.move_auto_select = !a->s.move_auto_select;
+	} else if (g_ctx_mode == CTX_PAINT_PRESETS) {
+		BrushSettings *b = active_paint_brush(&a->s);
+		static const float sz[] = { 5, 15, 30, 60, 120 };
+		if (pick < 5) b->size = sz[pick];
+		else if (pick < 8) b->hardness = (pick - 5) * 0.5f;
+		else if (pick < 11) b->opacity = pick == 8 ? 0.25f : (pick == 9 ? 0.5f : 1.0f);
+	}
+	g_ctx_mode = CTX_NONE;
+}

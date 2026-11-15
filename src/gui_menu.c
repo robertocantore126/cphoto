@@ -118,6 +118,15 @@ static bool row_ok(App *a, const char *id) {
 	const Command *c = cmd_find(real);
 	if (c) return cmd_enabled(&a->s, real);
 	if (!strcmp(real, "layer.style.blending")) return app_fx_can_style(&a->s);
+	if (!strncmp(real, "layer.layerStyle.", 17)) {
+		if (!strcmp(real, "layer.layerStyle.globalLight")) return a->s.doc != NULL && cphoto_env_on("CPHOTO_GLOBAL_LIGHT");
+		if (!strcmp(real, "layer.layerStyle.scaleEffects")) {
+			const Layer *al = a->s.doc ? doc_active(a->s.doc) : NULL;
+			return al && al->fx && al->fx->n > 0 && cphoto_env_on("CPHOTO_FX_CMDS");
+		}
+		return app_fx_can_style(&a->s);
+	}
+	if (!strcmp(real, "layer.new.group")) return a->s.doc != NULL && cphoto_env_on("CPHOTO_GROUPS");
 	if (!strncmp(real, "view.", 5)) return a->s.doc != NULL;
 	if (!strcmp(real, "image.imageSize") || !strcmp(real, "image.canvasSize")) return a->s.doc != NULL;
 	if (!strcmp(real, "image.rotation.arbitrary") || !strcmp(real, "image.trim")) return a->s.doc != NULL;

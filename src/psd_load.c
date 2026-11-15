@@ -228,10 +228,10 @@ static void group_state(const PsdFile *p, bool *hidden, PsdReport *rep) {
 	}
 }
 
-static void common(Layer *l, const PsdLayer *pl, bool group_hidden) {
+static void common(Layer *l, const PsdLayer *pl, bool group_hidden, bool as_group) {
 	l->visible = !(pl->flags & 2) && !group_hidden;
 	l->blend = map_blend(pl->blend);
-	if (l->blend == BLEND_PASS_THROUGH) l->blend = BLEND_NORMAL; /* only groups pass through */
+	if (l->blend == BLEND_PASS_THROUGH && !as_group) l->blend = BLEND_NORMAL; /* only groups pass through */
 	l->opacity = pl->opacity / 255.0f;
 	l->fill_opacity = pl->fill / 255.0f;
 	l->clipped = pl->clipping != 0;
@@ -300,6 +300,33 @@ static bool flat_layer(PsdFile *p, Document *d, TileInterner *in, char *err, siz
 	return ok;
 }
 
+static void attach_psd_fx(const PsdLayer *pl, const Document *d, Layer *l, PsdReport *rep) {
+	Fx fx;
+	FxStats st;
+	bool has_fx = pl->fx_len && psd_fx_parse(pl, &fx, &st);
+	if (!pl->fx_len && pl->lrfx_len) has_fx = psd_fx_parse_legacy(pl->lrfx, pl->lrfx_len, &fx, &st);
+	if (has_fx) {
+		*layer_fx_mut(l) = fx;
+		l->fx_expanded = l->fx->n > 0;
+		char ferr[128] = "";
+		FxStack *fst = layer_fx_stack_mut(l);
+		if (!psd_fx_build(l, l->fx, d, fst, &st, ferr, sizeof ferr)) {
+			fx_skipped_add(&st, ferr[0] ? ferr : "an effect that could not be built");
+			fx_stack_free(fst);
+			xfree(l->fx_stack);
+			l->fx_stack = NULL;
+		} else if (fst->next == 0 && fst->nover == 0) {
+			xfree(l->fx_stack);
+			l->fx_stack = NULL;
+		} else {
+			rep->fx_layers += fst->next + fst->nover;
+		}
+		merge_fx(rep, &st);
+	} else if (pl->effects && !pl->adj[0]) {
+		rep->fx_none++;
+	}
+}
+
 Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *err, size_t cap) {
 	PsdReport local;
 	if (!rep) rep = &local;
@@ -307,18 +334,42 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	PC_ZONE_BEGIN("psd.pixels", CAT_IO);
 	Document *d = doc_new(p->w, p->h, MODE_RGB, SAMPLE_U8, NULL, name);
 	doc_remove_layer(d, 0);
+	bool real_groups = cphoto_env_on("CPHOTO_GROUPS");
 	bool *hidden = xcalloc((size_t)imax(p->nlayers, 1), sizeof(bool));
-	group_state(p, hidden, rep);
+	if (!real_groups) group_state(p, hidden, rep);
 	LoadBuf b = { 0 };
 	TileInterner in = { 0 };
+	int grp_start[64];
+	int grp_depth = 0;
 	bool ok = true;
 	for (int i = 0; ok && i < p->nlayers; i++) {
 		const PsdLayer *pl = &p->layers[i];
-		if (pl->section != 0) continue; /* group record or group end */
+		if (pl->section == 3) {
+			if (real_groups && grp_depth < 64) grp_start[grp_depth++] = d->nlayers;
+			continue;
+		}
+		if (pl->section == 1 || pl->section == 2) {
+			if (!real_groups) continue;
+			rep->groups++;
+			int start = (grp_depth > 0) ? grp_start[--grp_depth] : d->nlayers;
+			Layer l;
+			layer_init(&l, d, pl->name[0] ? pl->name : "Group");
+			l.kind = LAYER_GROUP;
+			l.expanded = (pl->section == 1);
+			common(&l, pl, false, true);
+			ok = load_layer(p, pl, &l, &b, &in, false);
+			if (!ok) { layer_free(&l); break; }
+			attach_psd_fx(pl, d, &l, rep);
+			for (int k = start; k < d->nlayers; k++)
+				if (d->layers[k].parent_id == 0) d->layers[k].parent_id = l.id;
+			doc_insert_layer(d, d->nlayers, &l);
+			continue;
+		}
+		if (pl->section != 0) continue;
 		rep->layers++;
 		Layer l;
 		layer_init(&l, d, pl->name[0] ? pl->name : "Layer");
-		common(&l, pl, hidden[i]);
+		common(&l, pl, real_groups ? false : hidden[i], false);
 		bool pixels = true;
 		if (pl->adj[0]) {
 			rep->adjustments++;
@@ -335,31 +386,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 		}
 		ok = load_layer(p, pl, &l, &b, &in, pixels);
 		if (!ok) { snprintf(err, cap, "The pixels of layer %d (\"%s\") are damaged or use ZIP compression, which is not read yet.", i, pl->name); layer_free(&l); break; }
-		/* Its effects are stored on the layer itself and prebuilt into its effect stack. */
-		Fx fx;
-		FxStats st;
-		bool has_fx = pl->fx_len && psd_fx_parse(pl, &fx, &st);
-		if (!pl->fx_len && pl->lrfx_len) has_fx = psd_fx_parse_legacy(pl->lrfx, pl->lrfx_len, &fx, &st);
-		if (has_fx) {
-			*layer_fx_mut(&l) = fx;
-			l.fx_expanded = l.fx->n > 0;
-			char ferr[128] = "";
-			FxStack *fst = layer_fx_stack_mut(&l);
-			if (!psd_fx_build(&l, l.fx, d, fst, &st, ferr, sizeof ferr)) {
-				fx_skipped_add(&st, ferr[0] ? ferr : "an effect that could not be built");
-				fx_stack_free(fst);
-				xfree(l.fx_stack);
-				l.fx_stack = NULL;
-			} else if (fst->next == 0 && fst->nover == 0) {
-				xfree(l.fx_stack);
-				l.fx_stack = NULL;
-			} else {
-				rep->fx_layers += fst->next + fst->nover;
-			}
-			merge_fx(rep, &st);
-		} else if (pl->effects && !pl->adj[0]) { /* adjustment layers are not in rep->effects */
-			rep->fx_none++; /* a block whose effects are all switched off: Photoshop draws nothing either */
-		}
+		attach_psd_fx(pl, d, &l, rep);
 		doc_insert_layer(d, d->nlayers, &l);
 	}
 	xfree(b.buf);

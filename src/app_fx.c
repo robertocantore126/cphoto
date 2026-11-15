@@ -5,33 +5,67 @@
 #include "app.h"
 #include "psd_fx.h"
 #include <stdio.h>
+#include <string.h>
 #include <commdlg.h>
 
 static const FxKind MENU_KINDS[] = {
 	FX_BEVEL, FX_STROKE, FX_INNER_SHADOW, FX_INNER_GLOW, FX_SATIN,
-	FX_COLOR_OVERLAY, FX_GRADIENT_OVERLAY, FX_OUTER_GLOW, FX_DROP_SHADOW,
+	FX_COLOR_OVERLAY, FX_GRADIENT_OVERLAY, FX_PATTERN_OVERLAY, FX_OUTER_GLOW, FX_DROP_SHADOW,
 };
 #define N_MENU_KINDS (int)(sizeof MENU_KINDS / sizeof MENU_KINDS[0])
 
-void app_open_fx_dialog(App *a, int layer_index, int page) {
-	Document *d = a->s.doc;
-	if (!d || layer_index < 0 || layer_index >= d->nlayers) return;
-	Layer *l = &d->layers[layer_index];
-	if (l->kind != LAYER_RASTER) return;
-	layer_select(&a->s, layer_index);
-	a->fx_layer = layer_index;
-	a->fx_page = page;
-	a->fx_preview = true;
+static void fx_save_state(App *a, const Layer *l) {
 	a->fx_saved = l->fx ? *l->fx : (Fx){ 0 };
 	a->fx_saved_blend = l->blend;
 	a->fx_saved_op = l->opacity;
 	a->fx_saved_fill = l->fill_opacity;
-	if (page >= 0 && page < FX_KIND_COUNT) {
+	a->fx_saved_ko = l->knockout;
+	a->fx_saved_bi = l->blend_interior;
+	a->fx_saved_bc = l->blend_clipped;
+	a->fx_saved_ts = l->trans_shapes;
+	a->fx_saved_mh = l->mask_hides_fx;
+	memcpy(a->fx_saved_b_if, l->blend_if, sizeof l->blend_if);
+}
+
+static void fx_restore_state(const App *a, Layer *l) {
+	l->blend = a->fx_saved_blend;
+	l->opacity = a->fx_saved_op;
+	l->fill_opacity = a->fx_saved_fill;
+	l->knockout = a->fx_saved_ko;
+	l->blend_interior = a->fx_saved_bi;
+	l->blend_clipped = a->fx_saved_bc;
+	l->trans_shapes = a->fx_saved_ts;
+	l->mask_hides_fx = a->fx_saved_mh;
+	memcpy(l->blend_if, a->fx_saved_b_if, sizeof l->blend_if);
+}
+
+static void open_fx_internal(App *a, int layer_index, int page, int sel_idx) {
+	Document *d = a->s.doc;
+	if (!d || layer_index < 0 || layer_index >= d->nlayers) return;
+	Layer *l = &d->layers[layer_index];
+	bool ok_grp = (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS"));
+	if (l->kind != LAYER_RASTER && !ok_grp) return;
+	if (ok_grp) page = -1;
+	layer_select(&a->s, layer_index);
+	a->fx_layer = layer_index;
+	a->fx_page = page;
+	a->fx_preview = true;
+	fx_save_state(a, l);
+	if (page >= 0 && page < FX_KIND_COUNT && l->kind == LAYER_RASTER) {
 		Fx *fx = layer_fx_mut(l);
-		if (fx_ensure_kind(fx, (FxKind)page)) {
-			l->fx_expanded = true;
-			session_refresh_layer_fx(&a->s, l);
+		if (sel_idx >= 0 && sel_idx < fx->n && fx->e[sel_idx].kind == (FxKind)page) {
+			fx->on = true;
+			fx->e[sel_idx].enabled = true;
+			a->fx_sel_idx = sel_idx;
+		} else if (fx_ensure_kind(fx, (FxKind)page)) {
+			a->fx_sel_idx = fx_find_kind(fx, (FxKind)page);
+		} else {
+			a->fx_sel_idx = -1;
 		}
+		l->fx_expanded = true;
+		session_refresh_layer_fx(&a->s, l);
+	} else {
+		a->fx_sel_idx = -1;
 	}
 	a->dialog = 3;
 	a->ui.focus = 0;
@@ -39,9 +73,21 @@ void app_open_fx_dialog(App *a, int layer_index, int page) {
 	a->ui.popup_done = false;
 }
 
+void app_open_fx_dialog(App *a, int layer_index, int page) {
+	open_fx_internal(a, layer_index, page, -1);
+}
+
+void app_fx_open_instance(App *a, int layer_index, int fx_idx) {
+	Document *d = a->s.doc;
+	if (!d || layer_index < 0 || layer_index >= d->nlayers) return;
+	const Layer *l = &d->layers[layer_index];
+	int pg = (l->fx && fx_idx >= 0 && fx_idx < l->fx->n) ? (int)l->fx->e[fx_idx].kind : -1;
+	open_fx_internal(a, layer_index, pg, fx_idx);
+}
+
 bool app_fx_can_style(const Session *s) {
 	const Layer *l = s && s->doc ? doc_active((Document *)s->doc) : NULL;
-	return l && l->kind == LAYER_RASTER;
+	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")));
 }
 
 /* Handles thumbnail, mask, and row double-click in the Layers panel so app.c stays concise. */
@@ -143,7 +189,13 @@ void app_draw_layer_fx_badge(App *a, Rect row, int layer_index, Layer *l, int *r
 	fill_rrect(&u->fb, badge, u->t.radius_sm, bhov ? u->t.hover : u->t.field);
 	stroke_rrect(&u->fb, badge, u->t.radius_sm, 1.0f, u->t.field_border);
 	draw_text(&u->fb, badge, "fx", FONT_SMALL, l->fx->on ? u->t.text : u->t.text_faint, ALIGN_CENTER);
+	if (cphoto_env_on("CPHOTO_FX_CMDS") && u->pressed && !u->press_consumed && bhov) {
+		a->fx_drag_src = layer_index;
+		u->active = uid("lp.fxbdg", (int)l->id);
+		u->press_consumed = true;
+	}
 	if (ui_clicked(u, uid("lp.fxbdg", (int)l->id), badge) || (u->dbl && bhov)) {
+		a->fx_drag_src = -1;
 		u->press_consumed = true;
 		app_open_fx_dialog(a, layer_index, l->fx->e[0].kind);
 	}
@@ -176,7 +228,8 @@ int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_in
 		uint32_t rid = uid("lp.fxrow", (int)l->id * 32 + (r + 1));
 		if ((ui_clicked(u, rid, tr) || (u->dbl && hov && !ui_hover(u, eye))) && !l->is_background) {
 			u->press_consumed = true;
-			app_open_fx_dialog(a, layer_index, r < 0 ? -1 : (int)l->fx->e[r].kind);
+			if (r < 0) app_open_fx_dialog(a, layer_index, -1);
+			else app_fx_open_instance(a, layer_index, r);
 		}
 	}
 	return total_h;
@@ -278,7 +331,13 @@ static bool draw_fx_shadow_page(App *a, FxEffect *e, int x, int *y, int w, bool 
 	ch |= fx_blend_row(u, uid("fx.sh.bm", inner), "Blend Mode", x, y, w, &e->blend);
 	ch |= fx_color_row(a, uid("fx.sh.col", inner), "Color", x, y, w, e->rgb);
 	ch |= fx_pct_row(u, uid("fx.sh.op", inner), "Opacity", x, y, w, &e->opacity, 75.0f);
-	ch |= fx_slider_row(u, uid("fx.sh.ang", inner), "Angle", x, y, w, &e->angle, -180.0f, 180.0f, 120.0f, "\xC2\xB0", 0);
+	ch |= app_fx_draw_global_light_chk(a, e, x, y, w);
+	if (e->use_global_light && cphoto_env_on("CPHOTO_GLOBAL_LIGHT") && a->s.doc)
+		e->angle = a->s.doc->global_light_angle;
+	bool ach = fx_slider_row(u, uid("fx.sh.ang", inner), "Angle", x, y, w, &e->angle, -180.0f, 180.0f, 120.0f, "\xC2\xB0", 0);
+	if (ach && e->use_global_light && cphoto_env_on("CPHOTO_GLOBAL_LIGHT") && a->s.doc)
+		doc_set_global_light(&a->s, e->angle, a->s.doc->global_light_altitude, false);
+	ch |= ach;
 	ch |= fx_slider_row(u, uid("fx.sh.dst", inner), "Distance", x, y, w, &e->distance, 0.0f, 250.0f, 5.0f, "px", 0);
 	ch |= fx_pct_row(u, uid("fx.sh.spr", inner), inner ? "Choke" : "Spread", x, y, w, &e->spread, 0.0f);
 	ch |= fx_slider_row(u, uid("fx.sh.sz", inner), "Size", x, y, w, &e->size, 0.0f, 250.0f, 5.0f, "px", 0);
@@ -351,12 +410,21 @@ static bool draw_fx_bevel_page(App *a, FxEffect *e, int x, int *y, int w) {
 	}
 	ch |= fx_slider_row(u, uid("fx.bv.sz", 0), "Size", x, y, w, &e->size, 1.0f, 250.0f, 5.0f, "px", 0);
 	ch |= fx_slider_row(u, uid("fx.bv.sf", 0), "Soften", x, y, w, &e->soften, 0.0f, 16.0f, 0.0f, "px", 0);
-	ch |= fx_slider_row(u, uid("fx.bv.an", 0), "Angle", x, y, w, &e->angle, -180.0f, 180.0f, 120.0f, "\xC2\xB0", 0);
-	ch |= fx_slider_row(u, uid("fx.bv.al", 0), "Altitude", x, y, w, &e->altitude, 0.0f, 90.0f, 30.0f, "\xC2\xB0", 0);
+	ch |= app_fx_draw_global_light_chk(a, e, x, y, w);
+	if (e->use_global_light && cphoto_env_on("CPHOTO_GLOBAL_LIGHT") && a->s.doc) {
+		e->angle = a->s.doc->global_light_angle;
+		e->altitude = a->s.doc->global_light_altitude;
+	}
+	bool lch = fx_slider_row(u, uid("fx.bv.an", 0), "Angle", x, y, w, &e->angle, -180.0f, 180.0f, 120.0f, "\xC2\xB0", 0);
+	lch |= fx_slider_row(u, uid("fx.bv.al", 0), "Altitude", x, y, w, &e->altitude, 0.0f, 90.0f, 30.0f, "\xC2\xB0", 0);
+	if (lch && e->use_global_light && cphoto_env_on("CPHOTO_GLOBAL_LIGHT") && a->s.doc)
+		doc_set_global_light(&a->s, e->angle, e->altitude, false);
+	ch |= lch;
 	ch |= fx_mode_color_row(a, uid("fx.bv.hbm", 0), "Highlight Mode", x, y, &e->hi_blend, e->hi_rgb);
 	ch |= fx_pct_row(u, uid("fx.bv.hop", 0), "Highlight Opacity", x, y, w, &e->hi_opacity, 75.0f);
 	ch |= fx_mode_color_row(a, uid("fx.bv.sbm", 0), "Shadow Mode", x, y, &e->sh_blend, e->sh_rgb);
 	ch |= fx_pct_row(u, uid("fx.bv.sop", 0), "Shadow Opacity", x, y, w, &e->sh_opacity, 75.0f);
+	ch |= app_fx_draw_bevel_extra(a, e, x, y, w);
 	return ch;
 }
 
@@ -370,7 +438,9 @@ static bool draw_fx_other_page(App *a, FxEffect *e, int x, int *y, int w) {
 		ch |= fx_drop_row(u, uid("fx.st.ps", 0), "Position", x, y, pos, 3, &e->stroke_pos);
 		ch |= fx_blend_row(u, uid("fx.st.bm", 0), "Blend Mode", x, y, w, &e->blend);
 		ch |= fx_pct_row(u, uid("fx.st.op", 0), "Opacity", x, y, w, &e->opacity, 100.0f);
-		if (fx_color_row(a, uid("fx.st.cl", 0), "Color", x, y, w, e->rgb)) { e->has_grad = false; ch = true; }
+		ch |= app_fx_draw_stroke_fill(a, e, x, y, w);
+	} else if (e->kind == FX_PATTERN_OVERLAY) {
+		ch |= app_fx_draw_pattern_overlay(a, e, x, y, w);
 	} else if (e->kind == FX_SATIN) {
 		ch |= fx_blend_row(u, uid("fx.sa.bm", 0), "Blend Mode", x, y, w, &e->blend);
 		ch |= fx_color_row(a, uid("fx.sa.cl", 0), "Color", x, y, w, e->rgb);
@@ -416,6 +486,10 @@ static bool draw_fx_other_page(App *a, FxEffect *e, int x, int *y, int w) {
 	return ch;
 }
 
+static bool fx_is_multi_kind(FxKind k) {
+	return k == FX_STROKE || k == FX_DROP_SHADOW || k == FX_INNER_SHADOW || k == FX_COLOR_OVERLAY || k == FX_GRADIENT_OVERLAY;
+}
+
 static bool draw_fx_sidebar(App *a, Layer *l, Rect side) {
 	Ui *u = &a->ui;
 	bool ch = false;
@@ -427,7 +501,8 @@ static bool draw_fx_sidebar(App *a, Layer *l, Rect side) {
 	if (a->fx_page == -1) fill_rrect(&u->fb, br, u->t.radius_sm, u->t.row_selected);
 	else if (ui_hover(u, br)) fill_rrect(&u->fb, br, u->t.radius_sm, u->t.hover);
 	draw_text(&u->fb, rect_make(br.x0 + S(u, 10), br.y0, br.x1, br.y1), "Blending Options", FONT_MEDIUM, u->t.text, ALIGN_LEFT);
-	if (ui_clicked(u, uid("fx.sb.blend", 0), br)) { a->fx_page = -1; u->focus = 0; ui_close_popup(u); }
+	if (ui_clicked(u, uid("fx.sb.blend", 0), br)) { a->fx_page = -1; a->fx_sel_idx = -1; u->focus = 0; ui_close_popup(u); }
+	if (l->kind != LAYER_RASTER) return false;
 	y += rh + S(u, 4);
 	fill_rect(&u->fb, rect_make(side.x0 + S(u, 8), y, side.x1 - S(u, 8), y + 1), u->t.separator);
 	y += S(u, 5);
@@ -442,7 +517,7 @@ static bool draw_fx_sidebar(App *a, Layer *l, Rect side) {
 		bool cb_val = en;
 		if (ui_checkbox(u, uid("fx.sb.cb", i), cb, NULL, &cb_val)) {
 			if (cb_val) {
-				if (fx_ensure_kind(layer_fx_mut(l), k)) a->fx_page = (int)k;
+				if (fx_ensure_kind(layer_fx_mut(l), k)) { a->fx_page = (int)k; a->fx_sel_idx = fx_find_kind(l->fx, k); }
 			} else if (idx >= 0) {
 				l->fx->e[idx].enabled = false;
 			}
@@ -450,8 +525,19 @@ static bool draw_fx_sidebar(App *a, Layer *l, Rect side) {
 			ui_close_popup(u);
 			ch = true;
 		}
-		Rect lr = rect_make(cb.x1 + S(u, 2), r.y0, r.x1 - S(u, 4), r.y1);
+		bool has_add = cphoto_env_on("CPHOTO_MULTI_FX") && fx_is_multi_kind(k) && idx >= 0 && l->fx && l->fx->n < FX_MAX_EFFECTS;
+		int right_pad = has_add ? S(u, 26) : S(u, 4);
+		Rect lr = rect_make(cb.x1 + S(u, 2), r.y0, r.x1 - right_pad, r.y1);
 		draw_text(&u->fb, lr, fx_kind_label(k), FONT_BODY, en ? u->t.text : u->t.text_dim, ALIGN_LEFT);
+		if (has_add && ui_icon_button(u, uid("fx.sb.add", i), rect_xywh(r.x1 - S(u, 24), r.y0 + S(u, 3), S(u, 22), rh - S(u, 6)), "plus", false, true)) {
+			Fx *fx = layer_fx_mut(l);
+			fx->e[fx->n] = fx_effect_default(k);
+			fx->on = true;
+			a->fx_sel_idx = fx->n++;
+			a->fx_page = (int)k;
+			u->focus = 0;
+			ch = true;
+		}
 		if (ui_clicked(u, uid("fx.sb.row", i), lr)) {
 			a->fx_page = (int)k;
 			u->focus = 0;
@@ -460,9 +546,50 @@ static bool draw_fx_sidebar(App *a, Layer *l, Rect side) {
 				fx_ensure_kind(layer_fx_mut(l), k);
 				ch = true;
 			}
+			a->fx_sel_idx = fx_find_kind(l->fx, k);
 		}
 		y += rh;
 	}
+	return ch;
+}
+
+static FxEffect *resolve_fx_instance(App *a, Fx *fx, FxKind kind) {
+	if (a->fx_sel_idx >= 0 && a->fx_sel_idx < fx->n && fx->e[a->fx_sel_idx].kind == kind)
+		return &fx->e[a->fx_sel_idx];
+	int idx = fx_find_kind(fx, kind);
+	if (idx >= 0) { a->fx_sel_idx = idx; return &fx->e[idx]; }
+	FxEffect *e = fx_ensure_kind(fx, kind);
+	a->fx_sel_idx = e ? fx_find_kind(fx, kind) : -1;
+	return e;
+}
+
+static bool draw_fx_instance_tabs(App *a, Fx *fx, FxKind kind, int rx, int *ry, int rw) {
+	if (!cphoto_env_on("CPHOTO_MULTI_FX") || !fx_is_multi_kind(kind)) return false;
+	int ids[FX_MAX_EFFECTS], cnt = 0;
+	for (int i = 0; i < fx->n; i++)
+		if (fx->e[i].kind == kind) ids[cnt++] = i;
+	if (cnt <= 1) return false;
+	Ui *u = &a->ui;
+	bool ch = false;
+	int bh = S(u, 22), bw = S(u, 36), x = rx;
+	for (int i = 0; i < cnt && x + bw <= rx + rw; i++) {
+		char lbl[16];
+		snprintf(lbl, sizeof lbl, "#%d", i + 1);
+		bool sel = (a->fx_sel_idx == ids[i]);
+		if (ui_text_button(u, uid("fx.inst", i), rect_xywh(x, *ry, bw, bh), lbl, sel, true))
+			a->fx_sel_idx = ids[i];
+		x += bw + S(u, 4);
+	}
+	if (a->fx_sel_idx >= 0 && a->fx_sel_idx < fx->n && x + bw <= rx + rw) {
+		if (ui_text_button(u, uid("fx.inst.rm", 0), rect_xywh(x + S(u, 4), *ry, bw, bh), "Del", false, true)) {
+			int rm = a->fx_sel_idx;
+			for (int k = rm; k + 1 < fx->n; k++) fx->e[k] = fx->e[k + 1];
+			fx->n--;
+			a->fx_sel_idx = fx_find_kind(fx, kind);
+			ch = true;
+		}
+	}
+	*ry += bh + S(u, 6);
 	return ch;
 }
 
@@ -473,7 +600,7 @@ void app_draw_fx_dialog(App *a) {
 	Layer *l = &d->layers[a->fx_layer];
 	Rect all = rect_make(0, 0, u->fb.w, u->fb.h);
 	fill_rect(&u->fb, all, rgba(0, 0, 0, 110));
-	int w = imin(S(u, 620), u->fb.w - S(u, 16)), h = imin(S(u, 496), u->fb.h - S(u, 16)), pad = S(u, 16);
+	int w = imin(S(u, 640), u->fb.w - S(u, 16)), h = imin(S(u, 590), u->fb.h - S(u, 16)), pad = S(u, 16);
 	Rect c = rect_xywh((all.x1 - w) / 2, (all.y1 - h) / 2, w, h);
 	fill_rrect(&u->fb, rect_make(c.x0 + S(u, 3), c.y0 + S(u, 4), c.x1 + S(u, 3), c.y1 + S(u, 4)), u->t.radius * 2, rgba(0, 0, 0, 100));
 	fill_rrect(&u->fb, c, u->t.radius * 2, u->t.card);
@@ -490,14 +617,24 @@ void app_draw_fx_dialog(App *a) {
 	ry += S(u, 28);
 	if (a->fx_page < 0) {
 		int bm = (int)l->blend;
-		if (fx_blend_row(u, uid("fx.bo.bm", 0), "Blend Mode", rx, &ry, rw, &bm)) { l->blend = (BlendMode)bm; session_invalidate_layer(&a->s, l); }
-		if (fx_pct_row(u, uid("fx.bo.op", 0), "Opacity", rx, &ry, rw, &l->opacity, 100.0f)) session_invalidate_layer(&a->s, l);
-		if (fx_pct_row(u, uid("fx.bo.fl", 0), "Fill Opacity", rx, &ry, rw, &l->fill_opacity, 100.0f)) session_invalidate_layer(&a->s, l);
-		if (l->fx && l->fx->n > 0 && ui_checkbox(u, uid("fx.bo.on", 0), rect_xywh(rx, ry, rw, S(u, 24)), "Enable Layer Effects", &l->fx->on)) fx_ch = true;
+		bool bch = false;
+		if (l->kind == LAYER_GROUP) bch = gui_blend_dropdown_group(a, uid("fx.bo.bmg", 0), rect_xywh(rx + S(u, 105), ry, S(u, 160), S(u, 24)), &l->blend);
+		else bch = fx_blend_row(u, uid("fx.bo.bm", 0), "Blend Mode", rx, &ry, rw, &bm);
+		if (l->kind == LAYER_GROUP) {
+			draw_text(&u->fb, rect_xywh(rx, ry, S(u, 105), S(u, 24)), "Blend Mode", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+			ry += S(u, 30);
+		} else if (bch) l->blend = (BlendMode)bm;
+		bch |= fx_pct_row(u, uid("fx.bo.op", 0), "Opacity", rx, &ry, rw, &l->opacity, 100.0f);
+		bch |= fx_pct_row(u, uid("fx.bo.fl", 0), "Fill Opacity", rx, &ry, rw, &l->fill_opacity, 100.0f);
+		if (l->kind == LAYER_RASTER && l->fx && l->fx->n > 0 &&
+			ui_checkbox(u, uid("fx.bo.on", 0), rect_xywh(rx, ry, rw, S(u, 24)), "Enable Layer Effects", &l->fx->on)) fx_ch = true;
+		if (l->kind == LAYER_RASTER && l->fx && l->fx->n > 0) ry += S(u, 26);
+		bch |= app_fx_draw_advanced_blending(a, l, rx, &ry, rw);
+		if (bch) session_invalidate_layer(&a->s, l);
 	} else {
 		Fx *fx = layer_fx_mut(l);
-		int idx = fx_find_kind(fx, (FxKind)a->fx_page);
-		FxEffect *e = idx >= 0 ? &fx->e[idx] : fx_ensure_kind(fx, (FxKind)a->fx_page);
+		fx_ch |= draw_fx_instance_tabs(a, fx, (FxKind)a->fx_page, rx, &ry, rw);
+		FxEffect *e = resolve_fx_instance(a, fx, (FxKind)a->fx_page);
 		bool page_ch = false;
 		if (!e) draw_text(&u->fb, rect_xywh(rx, ry, rw, S(u, 24)), "Maximum effects reached.", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 		else if (e->kind == FX_DROP_SHADOW || e->kind == FX_INNER_SHADOW) page_ch = draw_fx_shadow_page(a, e, rx, &ry, rw, e->kind == FX_INNER_SHADOW);
@@ -533,18 +670,42 @@ void app_draw_fx_dialog(App *a) {
 	if (close) {
 		if (a->fx_saved.on || a->fx_saved.n > 0) *layer_fx_mut(l) = a->fx_saved;
 		else layer_fx_drop(l);
-		l->blend = a->fx_saved_blend; l->opacity = a->fx_saved_op; l->fill_opacity = a->fx_saved_fill;
+		fx_restore_state(a, l);
 		session_refresh_layer_fx(&a->s, l);
 		session_invalidate_layer(&a->s, l);
 		a->dialog = 0;
 	} else if (go) {
 		Fx *fx = l->fx;
 		for (int i = fx ? fx->n - 1 : -1; i >= 0; i--)
-			if (!fx->e[i].enabled && fx_find_kind(&a->fx_saved, fx->e[i].kind) < 0)
-				fx_remove_kind(fx, fx->e[i].kind);
+			if (!fx->e[i].enabled && i >= a->fx_saved.n) {
+				for (int k = i; k + 1 < fx->n; k++) fx->e[k] = fx->e[k + 1];
+				fx->n--;
+			}
 		if (!a->fx_preview) session_refresh_layer_fx(&a->s, l);
+		bool adv = l->blend != a->fx_saved_blend || l->opacity != a->fx_saved_op || l->fill_opacity != a->fx_saved_fill ||
+			l->knockout != a->fx_saved_ko || l->blend_interior != a->fx_saved_bi || l->blend_clipped != a->fx_saved_bc ||
+			l->trans_shapes != a->fx_saved_ts || l->mask_hides_fx != a->fx_saved_mh ||
+			memcmp(l->blend_if, a->fx_saved_b_if, sizeof l->blend_if) != 0;
 		Fx empty = { 0 };
-		layer_fx_set(&a->s, a->fx_layer, fx ? fx : &empty, true);
+		bool fx_changed = !fx_equal(&a->fx_saved, fx ? fx : &empty);
+		layer_fx_set(&a->s, a->fx_layer, fx ? fx : &empty, fx_changed);
+		if (!fx_changed && adv) history_push(&a->s, "Blending Options");
 		a->dialog = 0;
 	}
+}
+
+bool app_fx_slider_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, float *v, float lo, float hi, float reset, const char *suf, int dec) {
+	return fx_slider_row(u, id, label, x, y, w, v, lo, hi, reset, suf, dec);
+}
+bool app_fx_pct_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, float *v01, float reset_pct) {
+	return fx_pct_row(u, id, label, x, y, w, v01, reset_pct);
+}
+bool app_fx_color_row(App *a, uint32_t id, const char *label, int x, int *y, int w, float rgb_v[3]) {
+	return fx_color_row(a, id, label, x, y, w, rgb_v);
+}
+bool app_fx_blend_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, int *mode) {
+	return fx_blend_row(u, id, label, x, y, w, mode);
+}
+bool app_fx_drop_row(Ui *u, uint32_t id, const char *label, int x, int *y, const char **items, int n, int *sel) {
+	return fx_drop_row(u, id, label, x, y, items, n, sel);
 }

@@ -571,7 +571,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 				surface_free(&l->mask);
 				l->mask = moved;
 			}
-			if (l->fx_stack) {
+			if (l->fx_stack && cphoto_env_on("CPHOTO_FX_CACHE")) {
 				for (int k = 0; k < l->fx_stack->next; k++) {
 					surface_translated(&moved, &l->fx_stack->ext[k].pixels, l->ox, l->oy);
 					surface_free(&l->fx_stack->ext[k].pixels);
@@ -584,6 +584,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 				}
 			}
 			l->ox = l->oy = 0;
+			if (!cphoto_env_on("CPHOTO_FX_CACHE")) session_refresh_layer_fx(s, l);
 		} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
 			session_refresh_layer_fx(s, l);
 		}
@@ -761,11 +762,20 @@ void layer_rename(Session *s, int i, const char *name) {
 void layer_reorder(Session *s, int from, int to) {
 	Document *d = s->doc;
 	if (!d || from == to || from < 0 || from >= d->nlayers) return;
+	if (d->layers[from].kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+		layer_group_reorder(s, from, to);
+		return;
+	}
 	to = iclamp(to, 0, d->nlayers - 1);
 	if (d->layers[from].is_background || d->layers[to].is_background) return;
 	for (int i = imin(from, to); i <= imax(from, to); i++) session_invalidate_layer(s, &d->layers[i]);
 	doc_move_layer(d, from, to);
 	d->active = to;
+	if (cphoto_env_on("CPHOTO_GROUPS") && d->layers[to].parent_id != 0) {
+		int p = doc_find_layer_by_id(d, d->layers[to].parent_id);
+		if (p >= 0 && (to > p || to < doc_group_span(d, p)))
+			d->layers[to].parent_id = d->layers[p].parent_id;
+	}
 	history_push(s, "Layer Order");
 }
 
@@ -983,6 +993,10 @@ static void c_layer_new(Session *s) {
 static void c_layer_dup(Session *s) {
 	Document *d = s->doc;
 	Layer *src = doc_active(d);
+	if (src && src->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+		layer_group_duplicate(s, d->active);
+		return;
+	}
 	Layer l;
 	layer_clone(&l, src);
 	l.id = next_id();
@@ -990,13 +1004,18 @@ static void c_layer_dup(Session *s) {
 	memset(&l.locks, 0, sizeof l.locks);
 	snprintf(l.name, sizeof l.name, "%.85s copy", src->name);
 	d->active = doc_insert_layer(d, d->active + 1, &l);
-	session_invalidate(s, layer_tile_bounds(&l));
+	session_invalidate_layer(s, &l);
 	history_push(s, "Duplicate Layer");
 }
 static void c_layer_delete(Session *s) {
 	Document *d = s->doc;
 	if (d->nlayers <= 1) return;
-	session_invalidate(s, layer_tile_bounds(doc_active(d)));
+	Layer *act = doc_active(d);
+	if (act && act->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+		layer_group_delete(s, d->active);
+		return;
+	}
+	session_invalidate_layer(s, act);
 	doc_remove_layer(d, d->active);
 	history_push(s, "Delete Layer");
 }
@@ -1009,7 +1028,7 @@ static void c_layer_clip(Session *s) {
 	Layer *l = doc_active(s->doc);
 	if (s->doc->active == 0 || l->is_background) return;
 	l->clipped = !l->clipped;
-	session_invalidate(s, layer_tile_bounds(l));
+	session_invalidate_layer(s, l);
 	history_push(s, l->clipped ? "Create Clipping Mask" : "Release Clipping Mask");
 }
 static void c_from_bg(Session *s) {
@@ -1024,6 +1043,10 @@ static void c_from_bg(Session *s) {
 static void c_merge_down(Session *s) {
 	Document *d = s->doc;
 	int i = d->active;
+	if (i >= 0 && i < d->nlayers && d->layers[i].kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+		layer_merge_group(s, i);
+		return;
+	}
 	if (i <= 0) return;
 	Layer *up = &d->layers[i], *lo = &d->layers[i - 1];
 	if (up->visible) {
@@ -1081,18 +1104,13 @@ static void c_flatten(Session *s) {
 
 typedef struct { int kind; } AdjCtx;
 
-static void adjust_layer(Session *s, int kind, const char *label) {
-	Document *d = s->doc;
-	Layer stand, *l = edit_begin(s, &stand);
-	/* a mask has no tiles where it is untouched white, so on a mask the whole canvas counts */
-	Rect extent = l == &stand ? doc_bounds(d) : surface_tile_bounds(&l->pixels);
-	Rect r = d->has_selection ? sel_bounds(d) : rect_isect(extent, doc_bounds(d));
+static void adjust_rect(Surface *sf, const Surface *sel_sf, Rect r, int kind) {
 	if (rect_is_empty(r)) return;
 	size_t n = (size_t)rect_w(r) * rect_h(r);
 	float *buf = xmalloc(n * 4 * sizeof(float));
-	float *sel = NULL;
-	surface_read_rgba_region(&l->pixels, r, buf);
-	if (d->has_selection) { sel = xmalloc(n * sizeof(float)); surface_read_mask_region(&d->selection, r, sel); }
+	float *sel = sel_sf ? xmalloc(n * sizeof(float)) : NULL;
+	surface_read_rgba_region(sf, r, buf);
+	if (sel_sf) surface_read_mask_region(sel_sf, r, sel);
 	for (size_t i = 0; i < n; i++) {
 		float *p = buf + i * 4, o[3];
 		if (kind == 0) { o[0] = 1 - p[0]; o[1] = 1 - p[1]; o[2] = 1 - p[2]; }
@@ -1100,11 +1118,35 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 		float c = sel ? sel[i] : 1.0f;
 		for (int k = 0; k < 3; k++) p[k] += (o[k] - p[k]) * c;
 	}
-	surface_write_rgba_region(&l->pixels, r, buf);
-	edit_end(s, l);
+	surface_write_rgba_region(sf, r, buf);
 	xfree(buf);
 	xfree(sel);
-	session_invalidate(s, r);
+}
+
+static void adjust_layer(Session *s, int kind, const char *label) {
+	Document *d = s->doc;
+	Layer stand, *l = edit_begin(s, &stand);
+	/* a mask has no tiles where it is untouched white, so on a mask the whole canvas counts */
+	Rect extent = l == &stand ? doc_bounds(d) : surface_tile_bounds(&l->pixels);
+	Rect r = d->has_selection ? sel_bounds(d) : rect_isect(extent, doc_bounds(d));
+	if (rect_is_empty(r)) { edit_end(s, l); return; }
+	if (!d->has_selection && l != &stand && l->pixels.def[3] == 0.0f && cphoto_env_on("CPHOTO_TIGHT_INVAL")) {
+		Rect db = doc_bounds(d);
+		int cap = l->pixels.cap, ntiles = 0;
+		TileSlot *slots = l->pixels.slots;
+		int32_t stk[512];
+		int32_t *heap = l->pixels.count > 256 ? xmalloc(sizeof(int32_t) * 2 * (size_t)l->pixels.count) : NULL;
+		int32_t *coords = heap ? heap : stk;
+		for (int k = 0; k < cap; k++) if (slots[k].t) { coords[ntiles * 2] = slots[k].x; coords[ntiles * 2 + 1] = slots[k].y; ntiles++; }
+		for (int t = 0; t < ntiles; t++) adjust_rect(&l->pixels, NULL, rect_isect(tile_rect(coords[t * 2], coords[t * 2 + 1]), db), kind);
+		xfree(heap);
+		edit_end(s, l);
+		session_invalidate_layer(s, doc_active(d));
+	} else {
+		adjust_rect(&l->pixels, d->has_selection ? &d->selection : NULL, r, kind);
+		edit_end(s, l);
+		session_invalidate(s, r);
+	}
 	session_refresh_layer_fx(s, doc_active(d));
 	history_push(s, label);
 }
