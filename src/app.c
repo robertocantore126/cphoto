@@ -153,6 +153,33 @@ static void draw_dialogs(App *a) {
 	}
 }
 
+static AiBgWork *g_bg_ai;
+
+static void ai_bg_thread(void *ctx) { engine_ai_bg_run((AiBgWork *)ctx); }
+
+static void app_ai_poll(App *a) {
+	if (!g_bg_ai || !engine_ai_bg_done(g_bg_ai)) return;
+	AiBgWork *w = g_bg_ai;
+	g_bg_ai = NULL;
+	engine_ai_bg_finish(&a->s, w);
+	engine_ai_bg_free(w);
+	app_job_end(a);
+	a->dirty_chrome = true;
+}
+
+static bool app_ai_start(App *a, int kind, Rect box, int px, int py, SelOp op, const char *lbl) {
+	if (g_bg_ai) return false;
+	AiBgWork *w = engine_ai_bg_prepare(&a->s, kind, box, px, py, op, a->s.sel_aa);
+	if (!w) return false;
+	g_bg_ai = w;
+	app_job_begin(a, lbl);
+	if (!plat_thread_start(ai_bg_thread, w, "cphoto_ai_sel")) {
+		engine_ai_bg_run(w);
+		app_ai_poll(a);
+	}
+	return true;
+}
+
 static void app_draw_chrome(App *a, Rect tab, Rect tools, Rect strip, Rect dock, Rect opt, Rect status, bool menu_owns_press) {
 	Ui *u = &a->ui;
 	PC_ZONE_BEGIN_ID(panels, "ui.panels", CAT_UI);
@@ -187,6 +214,7 @@ void app_frame(App *a) {
 	u->t = tokens_for(a->theme);
 	if (a->s.doc && a->s.doc->id != g_last_doc_id) app_after_document(a);
 	app_transform_poll(a);
+	app_ai_poll(a);
 	gui_thumbs_frame(a);
 
 	/* a modal dialog takes the input: hide it from the workspace widgets */
@@ -384,6 +412,16 @@ void app_canvas_release(App *a, int sx, int sy, int mods) {
 	if (a->s.doc) {
 		double dx, dy;
 		app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
+		if (a->s.dragging && a->s.drag_tool == TOOL_OBJECT_SELECT) {
+			Session *s = &a->s;
+			Rect r = rect_isect(rect_make((int)floor(fmin(s->ax, dx)), (int)floor(fmin(s->ay, dy)),
+				(int)ceil(fmax(s->ax, dx)), (int)ceil(fmax(s->ay, dy))), doc_bounds(s->doc));
+			int kind = (rect_w(r) < 4 && rect_h(r) < 4) ? 2 : 1;
+			s->dragging = false;
+			if (!app_ai_start(a, kind, r, (int)floor(dx), (int)floor(dy), s->drag_op, "Object Selection"))
+				snprintf(s->status, sizeof s->status, "Object Selection in progress...");
+			return;
+		}
 		tool_up(&a->s, dx, dy, mods);
 	}
 }
@@ -497,6 +535,9 @@ void app_command(App *a, const char *raw) {
 			cmd_run(s, id);
 			if ((s->doc ? s->doc->id : 0) != before) app_after_document(a);
 		}
+	} else if (!strcmp(id, "select.subject") && s->doc) {
+		if (!app_ai_start(a, 0, rect_make(0, 0, 0, 0), 0, 0, s->sel_op, "Select Subject"))
+			snprintf(s->status, sizeof s->status, "Select Subject in progress...");
 	} else if (!app_extra_command(a, id)) {
 		if (!strncmp(id, "edit.paste", 10) && s->doc) { /* paste lands in the middle of the view */
 			app_scr_to_doc(a, (c.x0 + c.x1) / 2.0, (c.y0 + c.y1) / 2.0, &s->paste_cx, &s->paste_cy);
@@ -606,4 +647,5 @@ void app_key_up(App *a, int vk) {
 void app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
 	app_transform_poll(a);
+	app_ai_poll(a);
 }

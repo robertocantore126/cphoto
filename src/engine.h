@@ -354,6 +354,13 @@ Rect op_object_select_point(Document *d, int sx, int sy, SelOp op, bool aa);
 Rect op_select_subject_cached(Document *d, const CompCache *cache, bool all_layers, SelOp op, bool aa);
 Rect op_object_select_box_cached(Document *d, const CompCache *cache, bool all_layers, Rect box, SelOp op, bool aa);
 Rect op_object_select_point_cached(Document *d, const CompCache *cache, bool all_layers, int sx, int sy, SelOp op, bool aa);
+
+typedef struct AiBgWork AiBgWork;
+AiBgWork *engine_ai_bg_prepare(Session *s, int kind, Rect box, int px, int py, SelOp op, bool aa);
+void engine_ai_bg_run(AiBgWork *w);
+bool engine_ai_bg_done(const AiBgWork *w);
+bool engine_ai_bg_finish(Session *s, AiBgWork *w);
+void engine_ai_bg_free(AiBgWork *w);
 bool engine_save_selection(Session *s, const char *name, int channel_idx, int op);
 bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op);
 

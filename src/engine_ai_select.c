@@ -78,21 +78,28 @@ static bool cache_is_clean(const CompCache *c) {
 /* Composites only the active layer over white into a downsampled `dw x dh` RGB float buffer. */
 static bool render_active_layer_rgb(const Document *d, const Layer *l, int dw, int dh, float *out_rgb3) {
 	if (!d || !l || dw <= 0 || dh <= 0 || !out_rgb3) return false;
+	size_t nout = (size_t)dw * (size_t)dh * 3;
+	for (size_t i = 0; i < nout; i++) out_rgb3[i] = 1.0f;
+	Rect tb = surface_tile_bounds(&l->pixels);
+	Rect lb = rect_isect(doc_bounds(d), rect_make(tb.x0 + l->ox, tb.y0 + l->oy, tb.x1 + l->ox, tb.y1 + l->oy));
+	int lw = rect_w(lb);
+	if (lw <= 0 || rect_h(lb) <= 0) return true;
 	const int strip_h = 64;
-	float *strip = (float *)xmalloc((size_t)d->w * (size_t)strip_h * 4 * sizeof(float));
+	float *strip = (float *)xmalloc((size_t)lw * (size_t)strip_h * 4 * sizeof(float));
 	if (!strip) return false;
-	for (int sy0 = 0; sy0 < d->h; sy0 += strip_h) {
-		int sy1 = imin(d->h, sy0 + strip_h);
-		surface_read_rgba_region(&l->pixels, rect_make(-l->ox, sy0 - l->oy, d->w - l->ox, sy1 - l->oy), strip);
+	for (int sy0 = lb.y0; sy0 < lb.y1; sy0 += strip_h) {
+		int sy1 = imin(lb.y1, sy0 + strip_h);
+		surface_read_rgba_region(&l->pixels, rect_make(lb.x0 - l->ox, sy0 - l->oy, lb.x1 - l->ox, sy1 - l->oy), strip);
 		for (int dy = 0; dy < dh; dy++) {
 			float fy = ((float)dy + 0.5f) * (float)d->h / (float)dh - 0.5f;
 			int iy = iclamp((int)floorf(fy + 0.5f), 0, d->h - 1);
 			if (iy < sy0 || iy >= sy1) continue;
-			const float *row = strip + (size_t)(iy - sy0) * (size_t)d->w * 4;
+			const float *row = strip + (size_t)(iy - sy0) * (size_t)lw * 4;
 			for (int dx = 0; dx < dw; dx++) {
 				float fx = ((float)dx + 0.5f) * (float)d->w / (float)dw - 0.5f;
 				int ix = iclamp((int)floorf(fx + 0.5f), 0, d->w - 1);
-				const float *px = row + (size_t)ix * 4;
+				if (ix < lb.x0 || ix >= lb.x1) continue;
+				const float *px = row + (size_t)(ix - lb.x0) * 4;
 				float a = fclamp(px[3], 0.0f, 1.0f);
 				size_t idx = ((size_t)dy * (size_t)dw + (size_t)dx) * 3;
 				out_rgb3[idx + 0] = fclamp(px[0] * a + (1.0f - a), 0.0f, 1.0f);
@@ -197,7 +204,7 @@ static Rect mask_nonzero_doc_bounds(const float *mask, int mw, int mh, int doc_w
 	for (int y = 0; y < mh; y++) {
 		const float *row = mask + (size_t)y * (size_t)mw;
 		for (int x = 0; x < mw; x++) {
-			if (row[x] > 0.0f) {
+			if (row[x] > (1.0f / 255.0f)) {
 				if (x < x0) x0 = x;
 				if (x > x1) x1 = x;
 				if (y < y0) y0 = y;
@@ -414,7 +421,11 @@ Rect op_select_subject_cached(Document *d, const CompCache *cache, bool all_laye
 				for (size_t i = 0; i < npix; i++)
 					logits[i] = sigmoidf_safe(logits[i]);
 				Rect sb = mask_nonzero_doc_bounds(logits, S, S, d->w, d->h);
-				if (rect_is_empty(sb)) sb = doc_bounds(d);
+				if (rect_is_empty(sb)) {
+					if (op == SEL_NEW) sel_none(d);
+					xfree(rgb3); xfree(nchw); xfree(logits);
+					return rect_make(0, 0, 0, 0);
+				}
 				AiMaskCtx ctx = { logits, S, S, d->w, d->h, aa };
 				Rect r = sel_apply_shape(d, sb, ai_mask_fn, &ctx, op);
 				xfree(rgb3); xfree(nchw); xfree(logits);
@@ -555,7 +566,11 @@ Rect op_object_select_point_cached(Document *d, const CompCache *cache, bool all
 	}
 
 	Rect sb = mask_nonzero_doc_bounds(mask, ew, eh, d->w, d->h);
-	if (rect_is_empty(sb)) sb = doc_bounds(d);
+	if (rect_is_empty(sb)) {
+		if (op == SEL_NEW) sel_none(d);
+		xfree(mask); xfree(rgb3);
+		return rect_make(0, 0, 0, 0);
+	}
 	AiMaskCtx ctx = { mask, ew, eh, d->w, d->h, aa };
 	Rect r = sel_apply_shape(d, sb, ai_mask_fn, &ctx, op);
 	xfree(mask);
@@ -573,4 +588,179 @@ Rect op_object_select_box(Document *d, Rect box, SelOp op, bool aa) {
 
 Rect op_object_select_point(Document *d, int px, int py, SelOp op, bool aa) {
 	return op_object_select_point_cached(d, NULL, false, px, py, op, aa);
+}
+
+struct AiBgWork {
+	uint64_t doc_id;
+	int doc_w, doc_h;
+	int kind; /* 0=subject, 1=box, 2=point */
+	Rect box, sb;
+	int px, py;
+	SelOp op;
+	bool aa, ai_avail, ok;
+	int ew, eh;
+	float *rgb3, *mask;
+	volatile long done;
+};
+
+AiBgWork *engine_ai_bg_prepare(Session *s, int kind, Rect box, int px, int py, SelOp op, bool aa) {
+	if (!s || !s->doc || s->doc->w <= 0 || s->doc->h <= 0) return NULL;
+	Document *d = s->doc;
+	AiBgWork *w = xcalloc(1, sizeof *w);
+	w->doc_id = d->id; w->doc_w = d->w; w->doc_h = d->h;
+	w->kind = kind; w->box = box; w->px = px; w->py = py;
+	w->op = op; w->aa = aa;
+	w->ai_avail = plat_ai_available();
+	if (kind == 0) {
+		w->ew = w->ai_avail ? 1024 : 256;
+		w->eh = w->ai_avail ? 1024 : 256;
+		if (!w->ai_avail) {
+			sam_target_size(d->w, d->h, &w->ew, &w->eh);
+			w->ew = imin(w->ew, 256); w->eh = imin(w->eh, 256);
+		}
+	} else {
+		sam_target_size(d->w, d->h, &w->ew, &w->eh);
+	}
+	w->rgb3 = xmalloc((size_t)w->ew * (size_t)w->eh * 3 * sizeof(float));
+	if (!w->rgb3 || !render_composite_rgb_cached(d, &s->cache, s->ai_sample_all, w->ew, w->eh, w->rgb3)) {
+		engine_ai_bg_free(w);
+		return NULL;
+	}
+	return w;
+}
+
+static void ai_bg_subject(AiBgWork *w) {
+	size_t npix = (size_t)w->ew * (size_t)w->eh;
+	w->mask = xcalloc(npix, sizeof(float));
+	if (!w->mask) return;
+	if (w->ai_avail) {
+		float *nchw = xmalloc(npix * 3 * sizeof(float));
+		const float mean[3] = { 0.485f, 0.456f, 0.406f }, stdv[3] = { 0.229f, 0.224f, 0.225f };
+		for (size_t i = 0; i < npix; i++) {
+			nchw[i] = (w->rgb3[i * 3 + 0] - mean[0]) / stdv[0];
+			nchw[npix + i] = (w->rgb3[i * 3 + 1] - mean[1]) / stdv[1];
+			nchw[npix * 2 + i] = (w->rgb3[i * 3 + 2] - mean[2]) / stdv[2];
+		}
+		if (plat_ai_subject(nchw, w->ew, w->eh, w->mask)) {
+			for (size_t i = 0; i < npix; i++) w->mask[i] = sigmoidf_safe(w->mask[i]);
+			w->sb = mask_nonzero_doc_bounds(w->mask, w->ew, w->eh, w->doc_w, w->doc_h);
+			w->ok = true;
+		}
+		xfree(nchw);
+	}
+	if (!w->ok) {
+		fallback_lab_object_box(w->rgb3, w->ew, w->eh, 0, 0, w->ew, w->eh, w->mask);
+		w->sb = rect_make(0, 0, w->doc_w, w->doc_h);
+		w->ok = true;
+	}
+}
+
+static void ai_bg_sam(AiBgWork *w) {
+	size_t npix = (size_t)w->ew * (size_t)w->eh;
+	w->mask = xcalloc(npix, sizeof(float));
+	if (!w->mask) return;
+	bool has_sam = false;
+	uint64_t key = hash_bytes(w->rgb3, npix * 3 * sizeof(float), ((uint64_t)w->doc_w << 32) | (uint64_t)w->doc_h);
+	if (w->ai_avail) {
+		float *nchw = xmalloc(npix * 3 * sizeof(float));
+		for (size_t i = 0; i < npix; i++) {
+			nchw[i] = w->rgb3[i * 3 + 0];
+			nchw[npix + i] = w->rgb3[i * 3 + 1];
+			nchw[npix * 2 + i] = w->rgb3[i * 3 + 2];
+		}
+		has_sam = plat_ai_sam_encode(key, nchw, w->ew, w->eh);
+		xfree(nchw);
+	}
+	float sx = (float)w->ew / (float)w->doc_w, sy = (float)w->eh / (float)w->doc_h;
+	if (w->kind == 1) {
+		int bx0 = iclamp((int)floorf((float)w->box.x0 * sx), 0, w->ew - 1);
+		int by0 = iclamp((int)floorf((float)w->box.y0 * sy), 0, w->eh - 1);
+		int bx1 = iclamp((int)ceilf((float)w->box.x1 * sx), bx0 + 1, w->ew);
+		int by1 = iclamp((int)ceilf((float)w->box.y1 * sy), by0 + 1, w->eh);
+		bool dec = false;
+		if (has_sam) {
+			float *m3 = xmalloc(npix * 3 * sizeof(float));
+			float ious[3] = { 0 }, coords[4] = { (float)bx0, (float)by0, (float)(bx1 - 1), (float)(by1 - 1) }, labels[2] = { 2, 3 };
+			if (m3 && plat_ai_sam_decode(key, w->ew, w->eh, coords, labels, 2, m3, ious)) {
+				int best = 0; float best_s = -1.0f;
+				int tol = imax(4, (int)(0.03f * (float)imax(bx1 - bx0, by1 - by0)));
+				int rx0 = imax(0, bx0 - tol), ry0 = imax(0, by0 - tol), rx1 = imin(w->ew, bx1 + tol), ry1 = imin(w->eh, by1 + tol);
+				for (int k = 0; k < 3; k++) {
+					const float *mk = m3 + (size_t)k * npix;
+					double in_b = 0, tot = 0;
+					for (int y = 0; y < w->eh; y += 4) for (int x = 0; x < w->ew; x += 4)
+						if (mk[(size_t)y * w->ew + x] > 0.0f) { tot++; if (y >= ry0 && y < ry1 && x >= rx0 && x < rx1) in_b++; }
+					float sc = ious[k] * (float)(in_b / fmax(1.0, tot));
+					if (sc > best_s) { best_s = sc; best = k; }
+				}
+				const float *win = m3 + (size_t)best * npix;
+				for (int y = ry0; y < ry1; y++) for (int x = rx0; x < rx1; x++)
+					w->mask[(size_t)y * w->ew + x] = sigmoidf_safe(win[(size_t)y * w->ew + x]);
+				keep_connected_mask(w->mask, w->ew, w->eh, (bx0 + bx1) / 2, (by0 + by1) / 2, true, bx0, by0, bx1 - 1, by1 - 1);
+				dec = true;
+			}
+			xfree(m3);
+		}
+		if (!dec) fallback_lab_object_box(w->rgb3, w->ew, w->eh, bx0, by0, bx1, by1, w->mask);
+		w->sb = w->box; w->ok = true;
+	} else {
+		int px = iclamp((int)lroundf((float)w->px * sx), 0, w->ew - 1);
+		int py = iclamp((int)lroundf((float)w->py * sy), 0, w->eh - 1);
+		bool dec = false;
+		if (has_sam) {
+			float *m3 = xmalloc(npix * 3 * sizeof(float));
+			float ious[3] = { 0 }, coords[2] = { (float)px, (float)py }, labels[1] = { 1 };
+			if (m3 && plat_ai_sam_decode(key, w->ew, w->eh, coords, labels, 1, m3, ious)) {
+				int best = (ious[1] > ious[0]) ? 1 : 0;
+				if (ious[2] > ious[best]) best = 2;
+				const float *win = m3 + (size_t)best * npix;
+				for (size_t i = 0; i < npix; i++) w->mask[i] = sigmoidf_safe(win[i]);
+				keep_connected_mask(w->mask, w->ew, w->eh, px, py, false, 0, 0, 0, 0);
+				dec = true;
+			}
+			xfree(m3);
+		}
+		if (!dec) {
+			int rad = imax(16, imin(w->ew, w->eh) / 4);
+			fallback_lab_object_box(w->rgb3, w->ew, w->eh, px - rad, py - rad, px + rad, py + rad, w->mask);
+		}
+		w->sb = mask_nonzero_doc_bounds(w->mask, w->ew, w->eh, w->doc_w, w->doc_h);
+		w->ok = true;
+	}
+}
+
+void engine_ai_bg_run(AiBgWork *w) {
+	if (!w) return;
+	if (w->kind == 0) ai_bg_subject(w);
+	else ai_bg_sam(w);
+	plat_xchg(&w->done, 1);
+}
+
+bool engine_ai_bg_done(const AiBgWork *w) {
+	return w && plat_cas((volatile long *)&w->done, 0, 0) != 0;
+}
+
+bool engine_ai_bg_finish(Session *s, AiBgWork *w) {
+	if (!w || !s || !s->doc || s->doc->id != w->doc_id || !w->ok || !w->mask) return false;
+	Document *d = s->doc;
+	bool had_sel = d->has_selection;
+	Rect res = rect_make(0, 0, 0, 0);
+	if (!rect_is_empty(w->sb)) {
+		AiMaskCtx ctx = { w->mask, w->ew, w->eh, d->w, d->h, w->aa };
+		res = sel_apply_shape(d, w->sb, ai_mask_fn, &ctx, w->op);
+	} else if (w->op == SEL_NEW) {
+		sel_none(d);
+	}
+	if (!rect_is_empty(res) || (had_sel && !d->has_selection)) {
+		s->sel_changed = true;
+		history_push(s, w->kind == 0 ? "Select Subject" : "Object Selection");
+	}
+	return true;
+}
+
+void engine_ai_bg_free(AiBgWork *w) {
+	if (!w) return;
+	xfree(w->rgb3);
+	xfree(w->mask);
+	xfree(w);
 }
