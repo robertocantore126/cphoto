@@ -634,7 +634,7 @@ static void fill_properties(App *a, Rect body, Layer *l) {
 		int sn = ui_number(u, uid("pf.gsc", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), &sc, 10, 150, 1, "%", 0);
 		if (sn) { next.fill_grad.scale = sc * 0.01f; next.fill_grad.has_vec = false; ch = true; if (sn == 2) commit = true; }
 		y += fh + S(u, 8);
-		if (ui_checkbox(u, uid("pf.grv", 0), rect_make(body.x0 + pad, y, S(u, 90), y + fh), "Reverse", &next.fill_grad.reverse)) ch = commit = true;
+		if (ui_checkbox(u, uid("pf.grv", 0), rect_xywh(body.x0 + pad, y, S(u, 90), fh), "Reverse", &next.fill_grad.reverse)) ch = commit = true;
 		if (ui_checkbox(u, uid("pf.gdth", 0), rect_make(body.x0 + pad + S(u, 96), y, body.x1 - pad, y + fh), "Dither", &next.fill_grad.dither)) ch = commit = true;
 	} else {
 		static const char *pnames[] = { "Checkerboard", "Diagonal Stripes", "Dots", "Crosshatch", "Brick", "Hex Grid" };

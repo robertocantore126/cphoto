@@ -239,21 +239,25 @@ static void grad_editor_group_box(Ui *u, Rect r, const char *title) {
 static int grad_editor_top_bar(App *a, uint32_t id_base, int tx0, int tx1, int y, FxGradient *g, bool *ch, bool *cm) {
 	Ui *u = &a->ui;
 	int fh = S(u, 22);
+	bool narrow = (tx1 - tx0) < S(u, 300);
 	static const char *methods[3] = { "Classic", "Perceptual", "Linear" };
 	int m = iclamp(g->method, 0, 2);
 	draw_text(&u->fb, rect_xywh(tx0, y, S(u, 52), fh), "Method:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	if (ui_dropdown(u, id_base + 50, rect_xywh(tx0 + S(u, 54), y, S(u, 96), fh), methods, 3, &m, NULL) && m != g->method) {
+	if (ui_dropdown(u, id_base + 50, rect_xywh(tx0 + S(u, 54), y, narrow ? (tx1 - tx0 - S(u, 54)) : S(u, 96), fh), methods, 3, &m, NULL) && m != g->method) {
 		g->method = m; *ch = *cm = true;
 	}
+	int sy = narrow ? y + fh + S(u, 4) : y;
 	float sm = fclamp(g->smoothness, 0.0f, 1.0f) * 100.0f;
-	draw_text(&u->fb, rect_xywh(tx1 - S(u, 134), y, S(u, 78), fh), "Smoothness:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	int sn = ui_number(u, id_base + 51, rect_xywh(tx1 - S(u, 54), y, S(u, 54), fh), &sm, 0, 100, 1, "%", 0);
+	draw_text(&u->fb, rect_xywh(narrow ? tx0 : tx1 - S(u, 134), sy, S(u, 78), fh), "Smoothness:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+	int sn = ui_number(u, id_base + 51, rect_xywh(tx1 - S(u, 54), sy, S(u, 54), fh), &sm, 0, 100, 1, "%", 0);
 	if (sn) { g->smoothness = fclamp(sm * 0.01f, 0.0f, 1.0f); *ch = true; if (sn == 2) *cm = true; }
-	return fh + S(u, 6);
+	return (narrow ? fh * 2 + S(u, 4) : fh) + S(u, 6);
 }
 
 static int grad_editor_opacity_box(Ui *a_u, uint32_t id_base, int tx0, int tx1, int y, FxGradient *g, bool *ch, bool *cm) {
-	int fh = S(a_u, 22), pad = S(a_u, 8), bh = S(a_u, 48);
+	int fh = S(a_u, 22), pad = S(a_u, 8);
+	bool narrow = (tx1 - tx0) < S(a_u, 300);
+	int bh = narrow ? S(a_u, 74) : S(a_u, 48);
 	Rect box = rect_make(tx0, y, tx1, y + bh);
 	grad_editor_group_box(a_u, box, "Opacity");
 	int ry = y + S(a_u, 20), rx = tx0 + pad;
@@ -268,9 +272,10 @@ static int grad_editor_opacity_box(Ui *a_u, uint32_t id_base, int tx0, int tx1, 
 	ui_disabled_pop(a_u);
 	bool is_pos = is_op || g_ge.sel_kind == 3;
 	ui_disabled_push(a_u, !is_pos);
-	int px = rx + S(a_u, 114);
-	draw_text(&a_u->fb, rect_xywh(px, ry, S(a_u, 54), fh), "Position:", FONT_SMALL, a_u->t.text_dim, ALIGN_LEFT);
-	int ln = ui_number(a_u, id_base + 31, rect_xywh(px + S(a_u, 54), ry, S(a_u, 52), fh), &loc, is_op ? 0.0f : 13.0f, is_op ? 100.0f : 87.0f, 0.5f, "%", 0);
+	int py = narrow ? ry + fh + S(a_u, 4) : ry;
+	int px = narrow ? rx : rx + S(a_u, 114);
+	draw_text(&a_u->fb, rect_xywh(px, py, S(a_u, 54), fh), "Position:", FONT_SMALL, a_u->t.text_dim, ALIGN_LEFT);
+	int ln = ui_number(a_u, id_base + 31, rect_xywh(px + S(a_u, 54), py, S(a_u, 52), fh), &loc, is_op ? 0.0f : 13.0f, is_op ? 100.0f : 87.0f, 0.5f, "%", 0);
 	if (ln && is_op) { g->aat[idx] = fclamp(loc * 0.01f, 0.0f, 1.0f); g_ge.sel_idx = op_gradient_sort_alpha_stops(g, idx); *ch = true; if (ln == 2) *cm = true; }
 	else if (ln && g_ge.sel_kind == 3 && g_ge.sel_idx + 1 < g->na) { g->amid[g_ge.sel_idx] = fclamp(loc * 0.01f, 0.13f, 0.87f); *ch = true; if (ln == 2) *cm = true; }
 	ui_disabled_pop(a_u);
@@ -282,7 +287,9 @@ static int grad_editor_opacity_box(Ui *a_u, uint32_t id_base, int tx0, int tx1, 
 
 static int grad_editor_color_box(App *a, uint32_t id_base, int tx0, int tx1, int y, FxGradient *g, bool *ch, bool *cm) {
 	Ui *u = &a->ui;
-	int fh = S(u, 22), pad = S(u, 8), bh = S(u, 48);
+	int fh = S(u, 22), pad = S(u, 8);
+	bool narrow = (tx1 - tx0) < S(u, 310);
+	int bh = narrow ? S(u, 74) : S(u, 48);
 	Rect box = rect_make(tx0, y, tx1, y + bh);
 	grad_editor_group_box(u, box, "Color");
 	int ry = y + S(u, 20), rx = tx0 + pad;
@@ -319,13 +326,14 @@ static int grad_editor_color_box(App *a, uint32_t id_base, int tx0, int tx1, int
 	bool is_pos = is_col || g_ge.sel_kind == 2;
 	ui_disabled_push(u, !is_pos);
 	float loc = is_col ? g->cat[idx] * 100.0f : (g_ge.sel_kind == 2 && g_ge.sel_idx + 1 < g->nc ? (g->cmid[g_ge.sel_idx] > 0.0f ? g->cmid[g_ge.sel_idx] : 0.5f) * 100.0f : 0.0f);
-	int px = sw.x1 + S(u, 8);
-	draw_text(&u->fb, rect_xywh(px, ry, S(u, 52), fh), "Position:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	int ln = ui_number(u, id_base + 11, rect_xywh(px + S(u, 54), ry, S(u, 48), fh), &loc, is_col ? 0.0f : 13.0f, is_col ? 100.0f : 87.0f, 0.5f, "%", 0);
+	int py = narrow ? ry + fh + S(u, 4) : ry;
+	int px = narrow ? rx : sw.x1 + S(u, 8);
+	draw_text(&u->fb, rect_xywh(px, py, S(u, 52), fh), "Position:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+	int ln = ui_number(u, id_base + 11, rect_xywh(px + S(u, 54), py, S(u, 48), fh), &loc, is_col ? 0.0f : 13.0f, is_col ? 100.0f : 87.0f, 0.5f, "%", 0);
 	if (ln && is_col) { g->cat[idx] = fclamp(loc * 0.01f, 0.0f, 1.0f); g_ge.sel_idx = op_gradient_sort_color_stops(g, idx); *ch = true; if (ln == 2) *cm = true; }
 	else if (ln && g_ge.sel_kind == 2 && g_ge.sel_idx + 1 < g->nc) { g->cmid[g_ge.sel_idx] = fclamp(loc * 0.01f, 0.13f, 0.87f); *ch = true; if (ln == 2) *cm = true; }
 	ui_disabled_pop(u);
-	if (ui_text_button(u, id_base + 12, rect_xywh(tx1 - pad - S(u, 52), ry, S(u, 52), fh), "Delete", false, is_col && g->nc > 2)) {
+	if (ui_text_button(u, id_base + 12, rect_xywh(tx1 - pad - S(u, 52), narrow ? py : ry, S(u, 52), fh), "Delete", false, is_col && g->nc > 2)) {
 		g_ge.sel_idx = op_gradient_del_color_stop(g, idx); *ch = *cm = true;
 	}
 	return bh + S(u, 4);

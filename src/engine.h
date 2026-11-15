@@ -96,6 +96,8 @@ typedef struct Session {
 	double paste_cx, paste_cy; /* where a paste centres when there is no selection: the app sets the view centre */
 	uint32_t clip_seq;      /* clipboard sequence number after our last copy */
 	int clip_x, clip_y;     /* document position of that copy, for Paste in Place */
+	Fx clip_layer_fx;       /* layer effects captured on Copy/Cut for Paste */
+	bool has_clip_layer_fx;
 
 	/* M1 everyday tools + edit/select commands */
 	WandOptions wand;

@@ -232,6 +232,7 @@ void app_context_menu_poll(App *a);
 bool app_fx_slider_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, float *v, float lo, float hi, float reset, const char *suf, int dec);
 bool app_fx_pct_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, float *v01, float reset_pct);
 bool app_fx_color_row(App *a, uint32_t id, const char *label, int x, int *y, int w, float rgb_v[3]);
+bool app_fx_gradient_swatch_row(App *a, uint32_t id, const char *label, int x, int *y, int w, FxGradient *g);
 bool app_fx_blend_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, int *mode);
 bool app_fx_drop_row(Ui *u, uint32_t id, const char *label, int x, int *y, const char **items, int n, int *sel);
 void app_fx_open_instance(App *a, int layer_index, int fx_idx);

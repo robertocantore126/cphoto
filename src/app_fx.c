@@ -425,6 +425,92 @@ static bool draw_fx_bevel_page(App *a, FxEffect *e, int x, int *y, int w) {
 	return ch;
 }
 
+static bool g_fx_grad_open;
+static FxGradient *g_fx_grad_target;
+static Rect g_fx_grad_anchor;
+
+bool app_fx_gradient_swatch_row(App *a, uint32_t id, const char *label, int x, int *y, int w, FxGradient *g) {
+	(void)w;
+	Ui *u = &a->ui;
+	int fh = S(u, 24);
+	draw_text(&u->fb, rect_xywh(x, *y, S(u, 100), fh), label, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	Rect sw = rect_xywh(x + S(u, 105), *y + S(u, 2), S(u, 160), S(u, 20));
+	for (int px = sw.x0 + 1; px < sw.x1 - 1; px++) {
+		float t = (float)(px - sw.x0 - 1) / (float)imax(1, rect_w(sw) - 3);
+		float rgba_f[4];
+		op_gradient_sample(g, g->reverse ? 1.0f - t : t, rgba_f);
+		float al = rgba_f[3];
+		for (int py = sw.y0 + 1; py < sw.y1 - 1; py++) {
+			float bgv = (((px - sw.x0) / imax(1, S(u, 4)) + (py - sw.y0) / imax(1, S(u, 4))) & 1) ? 0.72f : 0.50f;
+			Color c = rgb((uint8_t)iclamp((int)((rgba_f[0] * al + bgv * (1.0f - al)) * 255 + 0.5f), 0, 255),
+			              (uint8_t)iclamp((int)((rgba_f[1] * al + bgv * (1.0f - al)) * 255 + 0.5f), 0, 255),
+			              (uint8_t)iclamp((int)((rgba_f[2] * al + bgv * (1.0f - al)) * 255 + 0.5f), 0, 255));
+			u->fb.px[(size_t)py * u->fb.w + px] = c;
+		}
+	}
+	stroke_rrect(&u->fb, sw, u->t.radius_sm, fmax2(1, u->sc), (g_fx_grad_open && g_fx_grad_target == g) ? u->t.accent : u->t.field_border);
+	if (ui_clicked(u, id, sw)) {
+		if (g_fx_grad_open && g_fx_grad_target == g) g_fx_grad_open = false;
+		else { g_fx_grad_open = true; g_fx_grad_target = g; g_fx_grad_anchor = sw; }
+	}
+	*y += fh + S(u, 6);
+	return false;
+}
+
+static bool fx_gradient_overlay_page(App *a, FxEffect *e, int x, int *y, int w) {
+	Ui *u = &a->ui;
+	int fh = S(u, 24);
+	bool ch = false;
+	static const char *gstyles[] = { "Linear", "Radial", "Angle", "Reflected", "Diamond" };
+	static const char *gmethods[] = { "Classic", "Perceptual", "Linear" };
+	if (e->grad.nc < 2) {
+		FxEffect def = fx_effect_default(FX_GRADIENT_OVERLAY);
+		e->grad = def.grad;
+		e->has_grad = true;
+	}
+	ch |= fx_blend_row(u, uid("fx.go.bm", 0), "Blend Mode", x, y, w, &e->blend);
+	ch |= fx_pct_row(u, uid("fx.go.op", 0), "Opacity", x, y, w, &e->opacity, 100.0f);
+	ch |= app_fx_gradient_swatch_row(a, uid("fx.go.sw", 0), "Gradient", x, y, w, &e->grad);
+	ch |= ui_checkbox(u, uid("fx.go.rv", 0), rect_xywh(x + S(u, 105), *y, S(u, 90), fh), "Reverse", &e->grad.reverse);
+	ch |= ui_checkbox(u, uid("fx.go.dt", 0), rect_xywh(x + S(u, 200), *y, S(u, 90), fh), "Dither", &e->grad.dither);
+	*y += fh + S(u, 6);
+	ch |= fx_drop_row(u, uid("fx.go.st", 0), "Style", x, y, gstyles, 5, &e->grad.style);
+	ch |= fx_slider_row(u, uid("fx.go.an", 0), "Angle", x, y, w, &e->grad.angle, -180.0f, 180.0f, 90.0f, "\xC2\xB0", 0);
+	float sc_pct = e->grad.scale * 100.0f;
+	if (fx_slider_row(u, uid("fx.go.sc", 0), "Scale", x, y, w, &sc_pct, 10.0f, 150.0f, 100.0f, "%", 0)) {
+		e->grad.scale = sc_pct / 100.0f;
+		ch = true;
+	}
+	ch |= fx_drop_row(u, uid("fx.go.mt", 0), "Method", x, y, gmethods, 3, &e->grad.method);
+	ch |= ui_checkbox(u, uid("fx.go.al", 0), rect_xywh(x + S(u, 105), *y, S(u, 160), fh), "Align with Layer", &e->grad.align);
+	*y += fh + S(u, 6);
+	if (ch) e->has_grad = true;
+	return ch;
+}
+
+static bool fx_grad_popover_overlay(App *a, bool *fx_ch) {
+	if (!g_fx_grad_open || !g_fx_grad_target) return false;
+	Ui *u = &a->ui;
+	int pw = S(u, 376), ph = S(u, 248);
+	int px = iclamp(g_fx_grad_anchor.x0, S(u, 8), imax(S(u, 8), u->fb.w - pw - S(u, 8)));
+	int py = g_fx_grad_anchor.y1 + S(u, 4);
+	if (py + ph > u->fb.h - S(u, 8)) py = imax(S(u, 8), g_fx_grad_anchor.y0 - ph - S(u, 4));
+	Rect pop = rect_xywh(px, py, pw, ph);
+	if (a->dialog != 8 /* DLG_COLOR */ && (ui_key(u, VK_ESCAPE) || (u->pressed && !u->press_consumed && !rect_contains(pop, u->mx, u->my) && !rect_contains(g_fx_grad_anchor, u->mx, u->my)))) {
+		g_fx_grad_open = false;
+		u->press_consumed = true;
+		return true;
+	}
+	fill_rrect(&u->fb, rect_make(pop.x0 + S(u, 2), pop.y0 + S(u, 4), pop.x1 + S(u, 2), pop.y1 + S(u, 5)), u->t.radius, rgba(0, 0, 0, 96));
+	fill_rrect(&u->fb, pop, u->t.radius, u->t.card);
+	stroke_rrect(&u->fb, pop, u->t.radius, fmax2(1.0f, u->sc), u->t.field_border);
+	bool ed_ch = false, ed_cm = false;
+	gui_grad_editor(a, uid("fx.ged", 0), rect_make(pop.x0 + S(u, 8), pop.y0 + S(u, 8), pop.x1 - S(u, 8), pop.y1 - S(u, 8)), g_fx_grad_target, &ed_ch, &ed_cm);
+	if (ed_ch || ed_cm) *fx_ch = true;
+	if (u->pressed && rect_contains(pop, u->mx, u->my)) u->press_consumed = true;
+	return false;
+}
+
 static bool draw_fx_other_page(App *a, FxEffect *e, int x, int *y, int w) {
 	Ui *u = &a->ui;
 	bool ch = false;
@@ -452,33 +538,7 @@ static bool draw_fx_other_page(App *a, FxEffect *e, int x, int *y, int w) {
 		if (fx_color_row(a, uid("fx.co.cl", 0), "Color", x, y, w, e->rgb)) { e->has_grad = false; ch = true; }
 		ch |= fx_pct_row(u, uid("fx.co.op", 0), "Opacity", x, y, w, &e->opacity, 100.0f);
 	} else if (e->kind == FX_GRADIENT_OVERLAY) {
-		static const char *gstyles[] = { "Linear", "Radial", "Angle", "Reflected", "Diamond" };
-		if (e->grad.nc < 2) {
-			FxEffect def = fx_effect_default(FX_GRADIENT_OVERLAY);
-			e->grad = def.grad;
-			e->has_grad = true;
-		}
-		ch |= fx_blend_row(u, uid("fx.go.bm", 0), "Blend Mode", x, y, w, &e->blend);
-		ch |= fx_pct_row(u, uid("fx.go.op", 0), "Opacity", x, y, w, &e->opacity, 100.0f);
-		ch |= fx_color_row(a, uid("fx.go.c0", 0), "Start Color", x, y, w, e->grad.crgb[0]);
-		ch |= fx_color_row(a, uid("fx.go.c1", 0), "End Color", x, y, w, e->grad.crgb[e->grad.nc - 1]);
-		if (ui_text_button(u, uid("fx.go.fgbg", 0), rect_xywh(x + S(u, 105), *y, S(u, 170), fh), "Foreground to Background", false, true)) {
-			memcpy(e->grad.crgb[0], a->s.fg, 3 * sizeof(float));
-			memcpy(e->grad.crgb[e->grad.nc - 1], a->s.bg, 3 * sizeof(float));
-			ch = true;
-		}
-		*y += fh + S(u, 6);
-		ch |= fx_drop_row(u, uid("fx.go.st", 0), "Style", x, y, gstyles, 5, &e->grad.style);
-		ch |= fx_slider_row(u, uid("fx.go.an", 0), "Angle", x, y, w, &e->grad.angle, -180.0f, 180.0f, 90.0f, "\xC2\xB0", 0);
-		float sc_pct = e->grad.scale * 100.0f;
-		if (fx_slider_row(u, uid("fx.go.sc", 0), "Scale", x, y, w, &sc_pct, 10.0f, 150.0f, 100.0f, "%", 0)) {
-			e->grad.scale = sc_pct / 100.0f;
-			ch = true;
-		}
-		ch |= ui_checkbox(u, uid("fx.go.rv", 0), rect_xywh(x, *y, S(u, 120), fh), "Reverse", &e->grad.reverse);
-		ch |= ui_checkbox(u, uid("fx.go.al", 0), rect_xywh(x + S(u, 130), *y, S(u, 160), fh), "Align with Layer", &e->grad.align);
-		*y += fh + S(u, 6);
-		if (ch) e->has_grad = true;
+		ch |= fx_gradient_overlay_page(a, e, x, y, w);
 	}
 	return ch;
 }
@@ -647,6 +707,7 @@ void app_draw_fx_dialog(App *a) {
 		a->fx_page = -1;
 		fx_ch = true;
 	}
+	bool pop_esc = fx_grad_popover_overlay(a, &fx_ch);
 	if (fx_ch) {
 		if (l->fx && l->fx->n > 0) l->fx_expanded = true;
 		if (a->fx_preview) session_refresh_layer_fx(&a->s, l);
@@ -662,8 +723,9 @@ void app_draw_fx_dialog(App *a) {
 	}
 	Rect ok = rect_xywh(c.x1 - pad - bw, fy, bw, bh);
 	Rect cancel = rect_xywh(ok.x0 - S(u, 10) - bw, fy, bw, bh);
-	bool go = ui_text_button(u, uid("fx.ok", 0), ok, "OK", true, true) || (u->focus == 0 && ui_key(u, VK_RETURN));
-	bool close = ui_text_button(u, uid("fx.cancel", 0), cancel, "Cancel", false, true) || (u->focus == 0 && ui_key(u, VK_ESCAPE));
+	bool go = ui_text_button(u, uid("fx.ok", 0), ok, "OK", true, true) || (!pop_esc && u->focus == 0 && ui_key(u, VK_RETURN));
+	bool close = ui_text_button(u, uid("fx.cancel", 0), cancel, "Cancel", false, true) || (!pop_esc && u->focus == 0 && ui_key(u, VK_ESCAPE));
+	if (close || go) g_fx_grad_open = false;
 	if (close) {
 		if (a->fx_saved.on || a->fx_saved.n > 0) *layer_fx_mut(l) = a->fx_saved;
 		else layer_fx_drop(l);

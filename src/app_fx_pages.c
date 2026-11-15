@@ -135,8 +135,10 @@ bool app_fx_draw_stroke_fill(App *a, FxEffect *e, int x, int *y, int w) {
 			e->grad = def.grad;
 		}
 		e->has_grad = true;
-		ch |= app_fx_color_row(a, uid("fx.st.gc0", 0), "Start Color", x, y, w, e->grad.crgb[0]);
-		ch |= app_fx_color_row(a, uid("fx.st.gc1", 0), "End Color", x, y, w, e->grad.crgb[e->grad.nc - 1]);
+		ch |= app_fx_gradient_swatch_row(a, uid("fx.st.gsw", 0), "Gradient", x, y, w, &e->grad);
+		ch |= ui_checkbox(u, uid("fx.st.grv", 0), rect_xywh(x + S(u, 105), *y, S(u, 90), S(u, 24)), "Reverse", &e->grad.reverse);
+		ch |= ui_checkbox(u, uid("fx.st.gdt", 0), rect_xywh(x + S(u, 200), *y, S(u, 90), S(u, 24)), "Dither", &e->grad.dither);
+		*y += S(u, 30);
 		ch |= app_fx_drop_row(u, uid("fx.st.gs", 0), "Style", x, y, gstyles, 5, &e->grad.style);
 		ch |= app_fx_slider_row(u, uid("fx.st.ga", 0), "Angle", x, y, w, &e->grad.angle, -180.0f, 180.0f, 90.0f, "\xC2\xB0", 0);
 	} else if (e->fill_type == 2) {

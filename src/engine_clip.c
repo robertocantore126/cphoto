@@ -49,6 +49,13 @@ static bool copy_to_clipboard(Session *s, bool merged) {
 	s->clip_seq = plat_clipboard_sequence();
 	s->clip_x = r.x0;
 	s->clip_y = r.y0;
+	const Layer *al = doc_active(s->doc);
+	if (!merged && al && al->fx && al->fx->n > 0) {
+		s->clip_layer_fx = *al->fx;
+		s->has_clip_layer_fx = true;
+	} else {
+		s->has_clip_layer_fx = false;
+	}
 	snprintf(s->status, sizeof s->status, "Copied %d \xC3\x97 %d px%s", rect_w(r), rect_h(r), merged ? " (merged)" : "");
 	return true;
 }
@@ -83,12 +90,18 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 	}
 	xfree(row);
 	surface_prune(&l.pixels);
+	if (s->has_clip_layer_fx && s->clip_seq == plat_clipboard_sequence()) {
+		*layer_fx_mut(&l) = s->clip_layer_fx;
+		if (l.fx->n > 0) l.fx_expanded = true;
+	}
 	d->active = doc_insert_layer(d, d->active + 1, &l);
 	if (d->has_selection) { /* the pasted layer is what is selected now, as in Photoshop */
 		sel_none(d);
 		s->sel_changed = true;
 	}
-	session_invalidate(s, r);
+	Layer *ins = doc_active(d);
+	Rect inv = (ins && ins->fx) ? rect_union(r, layer_fx_bounds(ins)) : r;
+	session_invalidate(s, inv);
 	history_push(s, "Paste");
 	snprintf(s->status, sizeof s->status, "Pasted %d \xC3\x97 %d px as %s", w, h, name);
 }

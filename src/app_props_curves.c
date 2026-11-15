@@ -198,7 +198,8 @@ static void curve_graph_input(App *a, Rect g, Adjust *next, int ch, bool live, b
 		}
 		*commit = true;
 	}
-	if (live && ui_hover(u, g) && c->n > 2 && ui_key(u, VK_DELETE)) {
+	if (live && (ui_hover(u, g) || u->active == uid("pp.curve", ch)) && u->focus == 0 && c->n > 2 &&
+	    (ui_key(u, VK_DELETE) || ui_key(u, VK_BACK))) {
 		int i = iclamp(a->curve_point, 0, c->n - 1);
 		memmove(&c->p[i], &c->p[i + 1], (size_t)(c->n - i - 1) * sizeof c->p[0]);
 		c->n--;
@@ -241,6 +242,28 @@ static void point_fields(App *a, Rect body, Rect content, int *y, int pad, int f
 	if (ri == 2 || ro == 2) *commit = true;
 }
 
+static void curve_auto_channel(App *a, CurveChannel *c, int ch) {
+	ensure_curve_histogram(a);
+	uint64_t total = 0;
+	for (int i = 0; i < 64; i++) total += g_hist[ch][i];
+	if (total < 16) { curve_identity(c); return; }
+	uint64_t lo_cut = total / 200, hi_cut = total - lo_cut, acc = 0;
+	int lo_b = 0, hi_b = 63;
+	for (int i = 0; i < 64; i++) {
+		acc += g_hist[ch][i];
+		if (acc >= lo_cut) { lo_b = i; break; }
+	}
+	acc = 0;
+	for (int i = 0; i < 64; i++) {
+		acc += g_hist[ch][i];
+		if (acc >= hi_cut) { hi_b = i; break; }
+	}
+	if (hi_b <= lo_b) { curve_identity(c); return; }
+	c->n = 2;
+	c->p[0] = (CurvePoint){ fclamp((float)lo_b / 63.0f, 0.0f, 0.45f), 0.0f };
+	c->p[1] = (CurvePoint){ fclamp((float)hi_b / 63.0f, 0.55f, 1.0f), 1.0f };
+}
+
 void app_props_curves(App *a, Rect body, Rect content, int *y, Adjust *next, bool *changed, bool *commit) {
 	Ui *u = &a->ui;
 	int pad = S(u, 12), fh = S(u, 24);
@@ -251,12 +274,23 @@ void app_props_curves(App *a, Rect body, Rect content, int *y, Adjust *next, boo
 		"Default", "Darker", "Lighter", "Linear Contrast", "Medium Contrast", "Strong Contrast", "Negative"
 	};
 	static int g_preset = 0;
+	static const Document *g_pdoc = NULL;
+	static int g_play = -1;
+	int cur_lay = a->s.doc ? a->s.doc->active : -1;
+	if (g_pdoc != a->s.doc || g_play != cur_lay) { g_pdoc = a->s.doc; g_play = cur_lay; g_preset = 0; }
 	int row_w = body.x1 - body.x0 - pad * 2;
-	int rst_w = S(u, 52);
-	Rect pr = rect_xywh(body.x0 + pad, *y, imax(S(u, 80), row_w - rst_w - S(u, 6)), fh);
-	Rect rr = rect_xywh(pr.x1 + S(u, 6), *y, rst_w, fh);
+	int auto_w = S(u, 42), rst_w = S(u, 46), gap = S(u, 4);
+	Rect pr = rect_xywh(body.x0 + pad, *y, imax(S(u, 60), row_w - auto_w - rst_w - gap * 2), fh);
+	Rect ar = rect_xywh(pr.x1 + gap, *y, auto_w, fh);
+	Rect rr = rect_xywh(ar.x1 + gap, *y, rst_w, fh);
 	if (ui_dropdown(u, uid("curves.preset", ch), pr, k_presets, 7, &g_preset, NULL)) {
 		apply_curve_preset(c, g_preset);
+		a->curve_point = 0;
+		*changed = *commit = true;
+	}
+	if (ui_text_button(u, uid("curves.auto", ch), ar, "Auto", false, true)) {
+		curve_auto_channel(a, c, ch);
+		g_preset = 0;
 		a->curve_point = 0;
 		*changed = *commit = true;
 	}
