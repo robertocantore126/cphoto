@@ -1,0 +1,242 @@
+/* Image menu dialogs and extra command/key routing (UX1). */
+#define PC_MEM_TAG MEM_UI
+#include "app.h"
+#include <stdio.h>
+
+static struct {
+	float is_w, is_h, is_dpi;
+	double is_aspect;
+	bool is_constrain, is_resample, is_scale_styles;
+	int is_mode;
+
+	int cs_ow, cs_oh;
+	float cs_w, cs_h;
+	bool cs_relative;
+	int cs_ax, cs_ay, cs_ext;
+
+	float rot_angle;
+	int rot_dir, rot_interp;
+
+	int trim_based;
+	bool trim_top, trim_bot, trim_left, trim_right;
+} g_img = {
+	.is_constrain = true, .is_resample = true, .is_scale_styles = true, .is_mode = RESAMPLE_BICUBIC_AUTOMATIC,
+	.cs_ax = 1, .cs_ay = 1, .cs_ext = EXT_BACKGROUND,
+	.rot_angle = 15.0f, .rot_dir = 0, .rot_interp = INTERP_BICUBIC,
+	.trim_based = TRIM_TRANSPARENT, .trim_top = true, .trim_bot = true, .trim_left = true, .trim_right = true
+};
+
+static void open_image_size(App *a) {
+	const Document *d = a->s.doc;
+	if (!d) return;
+	g_img.is_w = (float)d->w;
+	g_img.is_h = (float)d->h;
+	g_img.is_dpi = d->dpi > 0 ? d->dpi : 72.0f;
+	g_img.is_aspect = (double)d->w / (double)imax(d->h, 1);
+	a->dialog = 4;
+	a->ui.focus = 0;
+}
+
+static void open_canvas_size(App *a) {
+	const Document *d = a->s.doc;
+	if (!d) return;
+	g_img.cs_ow = d->w;
+	g_img.cs_oh = d->h;
+	g_img.cs_w = g_img.cs_relative ? 0.0f : (float)d->w;
+	g_img.cs_h = g_img.cs_relative ? 0.0f : (float)d->h;
+	a->dialog = 5;
+	a->ui.focus = 0;
+}
+
+static Rect begin_modal_card(Ui *u, int w, int h, const char *title, int *y_out) {
+	Rect all = rect_make(0, 0, u->fb.w, u->fb.h);
+	fill_rect(&u->fb, all, rgba(0, 0, 0, 110));
+	Rect c = rect_xywh((all.x1 - w) / 2, (all.y1 - h) / 2, w, h);
+	fill_rrect(&u->fb, rect_make(c.x0 + S(u, 3), c.y0 + S(u, 4), c.x1 + S(u, 3), c.y1 + S(u, 4)), u->t.radius * 2, rgba(0, 0, 0, 100));
+	fill_rrect(&u->fb, c, u->t.radius * 2, u->t.card);
+	stroke_rrect(&u->fb, c, u->t.radius * 2, fmax2(1, u->sc), u->t.field_border);
+	int pad = S(u, 18);
+	draw_text(&u->fb, rect_make(c.x0 + pad, c.y0 + pad, c.x1 - pad, c.y0 + pad + S(u, 24)), title, FONT_HEADING, u->t.text, ALIGN_LEFT);
+	*y_out = c.y0 + pad + S(u, 34);
+	return c;
+}
+
+static int end_modal_buttons(Ui *u, Rect c, const char *ok_id) {
+	int pad = S(u, 18), bw = S(u, 92), bh = S(u, 28);
+	Rect ok = rect_xywh(c.x1 - pad - bw, c.y1 - pad - bh, bw, bh);
+	Rect cancel = rect_xywh(ok.x0 - S(u, 10) - bw, ok.y0, bw, bh);
+	if (ui_text_button(u, uid(ok_id, 0), ok, "OK", true, true) || (u->focus == 0 && ui_key(u, VK_RETURN))) return 1;
+	if (ui_text_button(u, uid(ok_id, 1), cancel, "Cancel", false, true) || (u->focus == 0 && ui_key(u, VK_ESCAPE))) return -1;
+	return 0;
+}
+
+static void draw_image_size_dialog(App *a) {
+	Ui *u = &a->ui;
+	const Document *d = a->s.doc;
+	if (!d) { a->dialog = 0; return; }
+	int w = S(u, 420), h = S(u, 330), y = 0;
+	Rect c = begin_modal_card(u, w, h, "Image Size", &y);
+	int pad = S(u, 18), lw = S(u, 115), fh = S(u, 26), row = fh + S(u, 8);
+	char dim[128];
+	int nw = imax(1, (int)lroundf(g_img.is_w)), nh = imax(1, (int)lroundf(g_img.is_h));
+	snprintf(dim, sizeof dim, "Dimensions:  %d x %d px  ->  %d x %d px", d->w, d->h, nw, nh);
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x1 - pad, y + S(u, 20)), dim, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	y += S(u, 28);
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Width", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	float prev_w = g_img.is_w;
+	if (ui_number(u, uid("is.w", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 130), fh), &g_img.is_w, 1, 300000, 1, "px", 0)
+	    && g_img.is_constrain && g_img.is_resample && fabsf(g_img.is_w - prev_w) > 0.0f)
+		g_img.is_h = fclamp((float)round((double)g_img.is_w / g_img.is_aspect), 1.0f, 300000.0f);
+	y += row;
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Height", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	float prev_h = g_img.is_h;
+	if (ui_number(u, uid("is.h", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 130), fh), &g_img.is_h, 1, 300000, 1, "px", 0)
+	    && g_img.is_constrain && g_img.is_resample && fabsf(g_img.is_h - prev_h) > 0.0f)
+		g_img.is_w = fclamp((float)round((double)g_img.is_h * g_img.is_aspect), 1.0f, 300000.0f);
+	y += row;
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Resolution", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	ui_number(u, uid("is.dpi", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 130), fh), &g_img.is_dpi, 1, 10000, 0.5f, "ppi", 0);
+	y += row;
+	ui_checkbox(u, uid("is.link", 0), rect_make(c.x0 + pad, y, c.x1 - pad, y + fh), "Constrain Proportions", &g_img.is_constrain);
+	y += row;
+	ui_checkbox(u, uid("is.rs", 0), rect_make(c.x0 + pad, y, S(u, 140) + c.x0, y + fh), "Resample", &g_img.is_resample);
+	static const char *rnames[RESAMPLE_COUNT];
+	for (int i = 0; i < RESAMPLE_COUNT; i++) rnames[i] = resample_name((ResampleMode)i);
+	ui_dropdown(u, uid("is.mode", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 240), fh), rnames, RESAMPLE_COUNT, &g_img.is_mode, NULL);
+	y += row;
+	ui_checkbox(u, uid("is.ss", 0), rect_make(c.x0 + pad, y, c.x1 - pad, y + fh), "Scale Styles", &g_img.is_scale_styles);
+	int res = end_modal_buttons(u, c, "is.btn");
+	if (res < 0) { a->dialog = 0; }
+	else if (res > 0) {
+		a->dialog = 0;
+		session_image_size(&a->s, (int)lroundf(g_img.is_w), (int)lroundf(g_img.is_h),
+		                   g_img.is_dpi, g_img.is_resample, (ResampleMode)g_img.is_mode, g_img.is_scale_styles);
+	}
+}
+
+static void draw_canvas_size_dialog(App *a) {
+	Ui *u = &a->ui;
+	const Document *d = a->s.doc;
+	if (!d) { a->dialog = 0; return; }
+	int w = S(u, 420), h = S(u, 330), y = 0;
+	Rect c = begin_modal_card(u, w, h, "Canvas Size", &y);
+	int pad = S(u, 18), lw = S(u, 115), fh = S(u, 26), row = fh + S(u, 8);
+	int nw = imax(1, (int)lroundf(g_img.cs_relative ? (g_img.cs_ow + g_img.cs_w) : g_img.cs_w));
+	int nh = imax(1, (int)lroundf(g_img.cs_relative ? (g_img.cs_oh + g_img.cs_h) : g_img.cs_h));
+	char info[128];
+	snprintf(info, sizeof info, "Current:  %d x %d px    New:  %d x %d px", g_img.cs_ow, g_img.cs_oh, nw, nh);
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x1 - pad, y + S(u, 20)), info, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	y += S(u, 26);
+	float lo = g_img.cs_relative ? -30000.0f : 1.0f;
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Width", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	ui_number(u, uid("cs.w", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 130), fh), &g_img.cs_w, lo, 300000, 1, "px", 0);
+	y += row;
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Height", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	ui_number(u, uid("cs.h", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 130), fh), &g_img.cs_h, lo, 300000, 1, "px", 0);
+	y += row;
+	bool was_rel = g_img.cs_relative;
+	if (ui_checkbox(u, uid("cs.rel", 0), rect_make(c.x0 + pad, y, c.x1 - pad, y + fh), "Relative", &g_img.cs_relative)
+	    && was_rel != g_img.cs_relative) {
+		if (g_img.cs_relative) { g_img.cs_w -= g_img.cs_ow; g_img.cs_h -= g_img.cs_oh; }
+		else { g_img.cs_w += g_img.cs_ow; g_img.cs_h += g_img.cs_oh; }
+	}
+	y += row;
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + S(u, 72)), "Anchor", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	int gs = S(u, 24), gx0 = c.x0 + pad + lw;
+	for (int gy = 0; gy < 3; gy++) {
+		for (int gx = 0; gx < 3; gx++) {
+			Rect cell = rect_xywh(gx0 + gx * (gs + S(u, 2)), y + gy * (gs + S(u, 2)), gs, gs);
+			bool cur = (gx == g_img.cs_ax && gy == g_img.cs_ay);
+			fill_rrect(&u->fb, cell, u->t.radius_sm, cur ? u->t.accent : u->t.field);
+			stroke_rrect(&u->fb, cell, u->t.radius_sm, 1, u->t.field_border);
+			if (ui_clicked(u, uid("cs.a", gy * 3 + gx), cell)) { g_img.cs_ax = gx; g_img.cs_ay = gy; }
+		}
+	}
+	y += gs * 3 + S(u, 10);
+	static const char *exts[] = { "Background", "Foreground", "White", "Black", "50% Gray", "Transparent" };
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Extension", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	ui_dropdown(u, uid("cs.ext", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 160), fh), exts, 6, &g_img.cs_ext, NULL);
+	int res = end_modal_buttons(u, c, "cs.btn");
+	if (res < 0) a->dialog = 0;
+	else if (res > 0) {
+		a->dialog = 0;
+		session_canvas_size(&a->s, nw, nh, g_img.cs_ax, g_img.cs_ay, (ExtColorKind)g_img.cs_ext);
+	}
+}
+
+static void draw_rotate_arbitrary_dialog(App *a) {
+	Ui *u = &a->ui;
+	int w = S(u, 350), h = S(u, 210), y = 0;
+	Rect c = begin_modal_card(u, w, h, "Rotate Canvas", &y);
+	int pad = S(u, 18), lw = S(u, 105), fh = S(u, 26), row = fh + S(u, 8);
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Angle", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	ui_number(u, uid("ra.a", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 110), fh), &g_img.rot_angle, -3600, 3600, 0.25f, "\xC2\xB0", 1);
+	y += row;
+	static const char *dirs[] = { "Clockwise (CW)", "Counter Clockwise (CCW)" };
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Direction", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	ui_dropdown(u, uid("ra.d", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 185), fh), dirs, 2, &g_img.rot_dir, NULL);
+	y += row;
+	static const char *interps[] = { "Nearest Neighbor", "Bilinear", "Bicubic" };
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Interpolation", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	ui_dropdown(u, uid("ra.i", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 160), fh), interps, 3, &g_img.rot_interp, NULL);
+	int res = end_modal_buttons(u, c, "ra.btn");
+	if (res < 0) a->dialog = 0;
+	else if (res > 0) {
+		a->dialog = 0;
+		double deg = g_img.rot_dir ? -(double)g_img.rot_angle : (double)g_img.rot_angle;
+		session_rotate_canvas_arbitrary(&a->s, deg, (InterpMode)g_img.rot_interp);
+	}
+}
+
+static void draw_trim_dialog(App *a) {
+	Ui *u = &a->ui;
+	int w = S(u, 360), h = S(u, 240), y = 0;
+	Rect c = begin_modal_card(u, w, h, "Trim", &y);
+	int pad = S(u, 18), lw = S(u, 95), fh = S(u, 26), row = fh + S(u, 8);
+	static const char *based[] = { "Transparent Pixels", "Top Left Pixel Color", "Bottom Right Pixel Color" };
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x0 + pad + lw, y + fh), "Based On", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	ui_dropdown(u, uid("tr.b", 0), rect_xywh(c.x0 + pad + lw, y, S(u, 200), fh), based, 3, &g_img.trim_based, NULL);
+	y += row + S(u, 4);
+	draw_text(&u->fb, rect_make(c.x0 + pad, y, c.x1 - pad, y + S(u, 20)), "Trim Away:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	y += S(u, 22);
+	int cw = (w - pad * 2) / 2;
+	ui_checkbox(u, uid("tr.t", 0), rect_xywh(c.x0 + pad, y, cw, fh), "Top", &g_img.trim_top);
+	ui_checkbox(u, uid("tr.b2", 0), rect_xywh(c.x0 + pad + cw, y, cw, fh), "Bottom", &g_img.trim_bot);
+	y += row;
+	ui_checkbox(u, uid("tr.l", 0), rect_xywh(c.x0 + pad, y, cw, fh), "Left", &g_img.trim_left);
+	ui_checkbox(u, uid("tr.r", 0), rect_xywh(c.x0 + pad + cw, y, cw, fh), "Right", &g_img.trim_right);
+	int res = end_modal_buttons(u, c, "tr.btn");
+	if (res < 0) a->dialog = 0;
+	else if (res > 0) {
+		a->dialog = 0;
+		session_trim(&a->s, (TrimBasedOn)g_img.trim_based, g_img.trim_top, g_img.trim_bot, g_img.trim_left, g_img.trim_right);
+	}
+}
+
+bool app_extra_command(App *a, const char *id) {
+	if (!strcmp(id, "image.imageSize")) { open_image_size(a); return true; }
+	if (!strcmp(id, "image.canvasSize")) { open_canvas_size(a); return true; }
+	if (!strcmp(id, "image.rotation.arbitrary")) {
+		if (a->s.doc) { a->dialog = 6; a->ui.focus = 0; }
+		return true;
+	}
+	if (!strcmp(id, "image.trim")) {
+		if (a->s.doc) { a->dialog = 7; a->ui.focus = 0; }
+		return true;
+	}
+	return false;
+}
+
+void app_extra_dialog(App *a) {
+	if (a->dialog == 4) draw_image_size_dialog(a);
+	else if (a->dialog == 5) draw_canvas_size_dialog(a);
+	else if (a->dialog == 6) draw_rotate_arbitrary_dialog(a);
+	else if (a->dialog == 7) draw_trim_dialog(a);
+}
+
+bool app_extra_key(App *a, int vk, int mods) {
+	bool ctrl = (mods & KMOD_CTRL) != 0, alt = (mods & KMOD_ALT) != 0;
+	if (ctrl && alt && vk == 'I') { app_command(a, "image.imageSize"); return true; }
+	if (ctrl && alt && vk == 'C') { app_command(a, "image.canvasSize"); return true; }
+	return false;
+}

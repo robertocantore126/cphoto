@@ -149,7 +149,10 @@ static void restore(Session *s, int pos) {
 	memcpy(d->name, cur->name, sizeof d->name);
 	memcpy(d->path, cur->path, sizeof d->path);
 	s->doc = d;
-	session_invalidate_diff(s, cur, d);
+	if (cur->w != d->w || cur->h != d->h || cur->mode != d->mode || cur->depth != d->depth)
+		session_resize_cache(s);
+	else
+		session_invalidate_diff(s, cur, d);
 	doc_free(cur);
 	s->hist_pos = pos;
 	s->sel_changed = true;
@@ -1161,6 +1164,7 @@ const int COMMAND_COUNT = sizeof COMMANDS / sizeof COMMANDS[0];
 
 const Command *cmd_find(const char *id) {
 	for (int i = 0; i < COMMAND_COUNT; i++) if (strcmp(COMMANDS[i].id, id) == 0) return &COMMANDS[i];
+	for (int i = 0; i < EXTRA_COMMAND_COUNT; i++) if (strcmp(EXTRA_COMMANDS[i].id, id) == 0) return &EXTRA_COMMANDS[i];
 	return NULL;
 }
 
@@ -1173,9 +1177,11 @@ bool cmd_run(Session *s, const char *id) {
 	const Command *c = cmd_find(id);
 	if (!c || (c->enabled && !c->enabled(s))) return false;
 	if (s->dragging && s->drag_tool == TOOL_MOVE) return false; /* the moving layer is shown shifted until release */
-	static ZoneSite sites[64];
-	int idx = (int)(c - COMMANDS);
-	ZoneSite *site = idx < 64 ? &sites[idx] : NULL;
+	static ZoneSite sites[256];
+	int idx = (c >= COMMANDS && c < COMMANDS + COMMAND_COUNT)
+		? (int)(c - COMMANDS)
+		: COMMAND_COUNT + (int)(c - EXTRA_COMMANDS);
+	ZoneSite *site = idx < 256 ? &sites[idx] : NULL;
 	if (site && !site->name) { site->name = c->id; site->cat = CAT_CPU; }
 	uint64_t t0 = site ? trace_zone_begin(site) : 0;
 	c->run(s);

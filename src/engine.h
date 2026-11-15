@@ -132,9 +132,27 @@ bool cmd_can_paste(Session *s);
 
 extern const Command COMMANDS[];
 extern const int COMMAND_COUNT;
+extern const Command EXTRA_COMMANDS[];
+extern const int EXTRA_COMMAND_COUNT;
 const Command *cmd_find(const char *id);
 bool cmd_enabled(Session *s, const char *id);
 bool cmd_run(Session *s, const char *id);
+
+/* engine_image.c (UX1 & shared crop/transform helpers) */
+typedef enum { EXT_BACKGROUND, EXT_FOREGROUND, EXT_WHITE, EXT_BLACK, EXT_GRAY, EXT_TRANSPARENT } ExtColorKind;
+typedef enum { TRIM_TRANSPARENT, TRIM_TOP_LEFT, TRIM_BOTTOM_RIGHT } TrimBasedOn;
+
+void engine_bake_offset(Layer *l);
+void session_resize_cache(Session *s);
+bool session_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_background, const char *label);
+bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, ResampleMode mode, bool scale_styles);
+bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKind ext);
+bool session_rotate_canvas_90(Session *s, int turns_cw);
+bool session_rotate_canvas_arbitrary(Session *s, double deg_cw, InterpMode interp);
+bool session_trim(Session *s, TrimBasedOn based, bool top, bool bottom, bool left, bool right);
+bool session_reveal_all(Session *s);
+bool session_convert_mode(Session *s, ColorMode mode);
+bool session_convert_depth(Session *s, SampleType depth);
 
 /* Layer panel operations that take arguments (the panel calls these). */
 void layer_set_visible(Session *s, int index, bool visible);

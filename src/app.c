@@ -66,58 +66,11 @@ static void zoom_center(App *a, int dir) {
 
 /* ---------------- menus ---------------- */
 
-typedef struct { const char *label, *cmd; bool sep; } MenuItem;
-#define MENU_ITEMS 32
-typedef struct { const char *title; MenuItem items[MENU_ITEMS]; } Menu;
-
-static const Menu MENUS[] = {
-	{ "File", { { "New...", "file.new" }, { "Open...", "file.open" }, { "Close", "file.close", true },
-		{ "Save", "file.save", true }, { "Save As...", "file.saveAs" }, { "Export As PNG/JPEG...", "file.export" }, { "Exit", "file.exit", true } } },
-	{ "Edit", { { "Undo", "edit.undo" }, { "Redo", "edit.redo" }, { "Cut", "edit.cut", true }, { "Copy", "edit.copy" },
-		{ "Copy Merged", "edit.copyMerged" }, { "Paste", "edit.paste" }, { "Paste in Place", "edit.pasteInPlace" },
-		{ "Fill with Foreground", "edit.fillForeground", true },
-		{ "Fill with Background", "edit.fillBackground" }, { "Clear", "edit.clear" } } },
-	{ "Image", { { "Invert", "image.adjustments.invert" }, { "Desaturate", "image.adjustments.desaturate" },
-		{ "Flip Canvas Horizontal", "image.flipCanvasHorizontal", true }, { "Flip Canvas Vertical", "image.flipCanvasVertical" } } },
-	{ "Layer", { { "New Layer", "layer.new" }, { "Duplicate Layer", "layer.duplicate" }, { "Delete Layer", "layer.delete" },
-		{ "Layer from Background", "layer.fromBackground", true }, { "Create/Release Clipping Mask", "layer.clippingMask" },
-		{ "Bring Forward", "layer.bringForward", true }, { "Send Backward", "layer.sendBackward" },
-		{ "Merge Down", "layer.mergeDown", true }, { "Flatten Image", "layer.flatten" },
-		/* Photoshop's Layer > New Adjustment Layer order */
-		{ "New Brightness/Contrast Adjustment Layer", "layer.adjustment.brightnessContrast", true },
-		{ "New Levels Adjustment Layer", "layer.adjustment.levels" },
-		{ "New Curves Adjustment Layer", "layer.adjustment.curves" },
-		{ "New Exposure Adjustment Layer", "layer.adjustment.exposure" },
-		{ "New Vibrance Adjustment Layer", "layer.adjustment.vibrance" },
-		{ "New Hue/Saturation Adjustment Layer", "layer.adjustment.hueSaturation" },
-		{ "New Color Balance Adjustment Layer", "layer.adjustment.colorBalance" },
-		{ "New Black & White Adjustment Layer", "layer.adjustment.blackWhite" },
-		{ "New Photo Filter Adjustment Layer", "layer.adjustment.photoFilter" },
-		{ "New Channel Mixer Adjustment Layer", "layer.adjustment.channelMixer" },
-		{ "New Selective Color Adjustment Layer", "layer.adjustment.selectiveColor" },
-		{ "New Gradient Map Adjustment Layer", "layer.adjustment.gradientMap" },
-		{ "New Invert Adjustment Layer", "layer.adjustment.invert" },
-		{ "New Posterize Adjustment Layer", "layer.adjustment.posterize" },
-		{ "New Threshold Adjustment Layer", "layer.adjustment.threshold" },
-		{ "New Desaturate Adjustment Layer", "layer.adjustment.desaturate" },
-		{ "Reveal All", "layer.mask.revealAll", true }, { "Hide All", "layer.mask.hideAll" },
-		{ "Apply Layer Mask", "layer.mask.apply" }, { "Delete Layer Mask", "layer.mask.delete" },
-		{ "Disable/Enable Layer Mask", "layer.mask.toggle" },
-		{ "Layer Style (Blending Options)...", "layer.style.blending", true },
-		{ "Clear Layer Style", "layer.style.clear" } } },
-	{ "Select", { { "All", "select.all" }, { "Deselect", "select.deselect" }, { "Inverse", "select.inverse" } } },
-	{ "Filter", { { "Gaussian Blur...", "filter.gaussianBlur" }, { "Box Blur...", "filter.boxBlur", true },
-		{ "Unsharp Mask...", "filter.unsharpMask", true }, { "Add Noise...", "filter.addNoise", true } } },
-	{ "View", { { "Zoom In", "view.zoomIn" }, { "Zoom Out", "view.zoomOut" }, { "Fit on Screen", "view.fit", true }, { "100%", "view.actual" } } },
-	{ "Window", { { "Color", "window.color" }, { "History", "window.history" }, { "Layers", "window.layers" }, { "Properties", "window.properties" },
-		{ "Pro (Dark)", "window.theme.pro", true }, { "Pro (Medium Gray)", "window.theme.proMedium" } } },
-	{ "Help", { { "About cphoto", "help.about" } } },
-};
-#define NMENUS (int)(sizeof MENUS / sizeof MENUS[0])
-
 static const char *shortcut_for(const char *id) {
 	const Command *c = cmd_find(id);
-	if (c) return c->shortcut;
+	if (c && c->shortcut && c->shortcut[0]) return c->shortcut;
+	const char *ex = app_extra_shortcut(id);
+	if (ex) return ex;
 	if (!strcmp(id, "view.zoomIn")) return "Ctrl++";
 	if (!strcmp(id, "view.zoomOut")) return "Ctrl+-";
 	if (!strcmp(id, "view.fit")) return "Ctrl+0";
@@ -134,7 +87,7 @@ static bool menu_enabled(App *a, const char *id) {
 		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
 		return l && (l->kind == LAYER_RASTER || (a->s.mask_edit && l->has_mask));
 	}
-	return true;
+	return app_extra_menu_enabled(a, id);
 }
 
 static bool menu_checked(App *a, const char *id) {
@@ -144,17 +97,17 @@ static bool menu_checked(App *a, const char *id) {
 	if (!strcmp(id, "window.history")) return g_show_history;
 	if (!strcmp(id, "window.layers")) return g_show_layers;
 	if (!strcmp(id, "window.properties")) return a->show_props;
-	return false;
+	return app_extra_menu_checked(a, id);
 }
 
 static void open_menu(App *a, int m, Rect title) {
 	Ui *u = &a->ui;
 	ui_open_popup(u, POPUP_MENU, uid("menu", m), title);
 	u->popup.anchor = rect_make(title.x0, a->menu_bar.y0, title.x1, a->menu_bar.y1);
-	for (int i = 0; i < MENU_ITEMS && MENUS[m].items[i].label; i++) {
-		const MenuItem *it = &MENUS[m].items[i];
-		ui_popup_item(u, it->label, shortcut_for(it->cmd), menu_enabled(a, it->cmd), it->sep, menu_checked(a, it->cmd));
-	}
+	const char *label, *cmd;
+	bool sep;
+	for (int i = 0; (label = app_menu_item(m, i, &cmd, &sep)) != NULL; i++)
+		ui_popup_item(u, label, shortcut_for(cmd), menu_enabled(a, cmd), sep, menu_checked(a, cmd));
 	/* anchor the popup under the title */
 	u->popup.r = rect_xywh(title.x0, a->menu_bar.y1, rect_w(u->popup.r), rect_h(u->popup.r));
 	a->menu_open = m;
@@ -164,22 +117,22 @@ static void draw_menu_bar(App *a) {
 	Ui *u = &a->ui;
 	Rect bar = a->menu_bar;
 	fill_rect(&u->fb, bar, u->t.chrome);
-	int x = bar.x0 + S(u, 8);
-	for (int m = 0; m < NMENUS; m++) {
-		int w = text_width(FONT_BODY, MENUS[m].title) + S(u, 14);
+	int x = bar.x0 + S(u, 8), nmenus = app_menu_count();
+	for (int m = 0; m < nmenus; m++) {
+		const char *title = app_menu_title(m);
+		int w = text_width(FONT_BODY, title) + S(u, 14);
 		Rect r = rect_make(x, bar.y0 + S(u, 3), x + w, bar.y1 - S(u, 3));
 		uint32_t id = uid("menu", m);
 		bool open = u->popup.kind == POPUP_MENU && u->popup.owner == id;
 		if (open || ui_hover(u, r)) fill_rrect(&u->fb, r, u->t.radius_sm, open ? u->t.accent_soft : u->t.hover);
-		draw_text(&u->fb, r, MENUS[m].title, FONT_BODY, u->t.text, ALIGN_CENTER);
+		draw_text(&u->fb, r, title, FONT_BODY, u->t.text, ALIGN_CENTER);
 		if (u->pressed && !u->press_consumed && ui_hover(u, r) && !open) open_menu(a, m, r);
 		/* hovering another title while a menu is open switches to it */
 		if (u->popup.kind == POPUP_MENU && !open && ui_hover(u, r)) open_menu(a, m, r);
 		int pick;
 		if (ui_popup_result(u, id, &pick)) {
-			int k = 0;
-			for (int i = 0; i < MENU_ITEMS && MENUS[m].items[i].label; i++, k++)
-				if (k == pick) { app_command(a, MENUS[m].items[i].cmd); break; }
+			const char *cmd;
+			if (app_menu_item(m, pick, &cmd, NULL)) app_command(a, cmd);
 		}
 		x += w;
 	}
@@ -1144,6 +1097,7 @@ void app_frame(App *a) {
 		if (a->dialog == 1) draw_new_dialog(a);
 		else if (a->dialog == 2) draw_filter_dialog(a);
 		else if (a->dialog == 3) app_draw_fx_dialog(a);
+		else app_extra_dialog(a);
 		ui_draw_popup(u);
 	}
 	/* cursor */
@@ -1303,7 +1257,7 @@ void app_command(App *a, const char *id) {
 			cmd_run(s, id);
 			if ((s->doc ? s->doc->id : 0) != before) app_after_document(a);
 		}
-	} else {
+	} else if (!app_extra_command(a, id)) {
 		if (!strncmp(id, "edit.paste", 10) && s->doc) { /* paste lands in the middle of the view */
 			s->paste_cx = to_doc_x(a, (c.x0 + c.x1) / 2.0);
 			s->paste_cy = to_doc_y(a, (c.y0 + c.y1) / 2.0);
@@ -1321,6 +1275,7 @@ bool app_key(App *a, int vk, int mods) {
 	if (vk == VK_F12) { app_toggle_hud(a); return true; }
 	if (ctrl && alt && vk == 'P') { app_toggle_capture(a); return true; }
 	if (u->focus || a->dialog || ui_popup_open(u)) return false;
+	if (app_extra_key(a, vk, mods)) return true;
 	if (ctrl) {
 		switch (vk) {
 		case 'N': app_command(a, shift ? "layer.new" : "file.new"); return true;

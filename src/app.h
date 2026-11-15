@@ -129,6 +129,17 @@ void app_draw_hud(App *a);
 void app_toggle_hud(App *a);
 void app_toggle_capture(App *a);
 
+/* app_menus.c & app_image.c: modular menu data, shortcuts and dialogs */
+int app_menu_count(void);
+const char *app_menu_title(int m);
+const char *app_menu_item(int m, int i, const char **cmd, bool *sep);
+const char *app_extra_shortcut(const char *id);
+bool app_extra_menu_enabled(App *a, const char *id);
+bool app_extra_menu_checked(App *a, const char *id);
+bool app_extra_command(App *a, const char *id);
+void app_extra_dialog(App *a);
+bool app_extra_key(App *a, int vk, int mods);
+
 void app_init(App *a, HWND hwnd, float dpi_scale);
 void app_frame(App *a);                   /* lay out, handle input, draw into a->ui.fb */
 void app_set_scale(App *a, float scale);

@@ -1,0 +1,487 @@
+/* Image menu operations (UX1, port of photocraft-engine image_cmds.rs & mode_cmds.rs). */
+#define PC_MEM_TAG MEM_DOC
+#include "engine.h"
+#include "psd_fx.h"
+#include <stdio.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+static void translate_inplace(Surface *sf, int dx, int dy) {
+	if (!dx && !dy) return;
+	Surface moved;
+	surface_translated(&moved, sf, dx, dy);
+	surface_free(sf);
+	*sf = moved;
+}
+
+void engine_bake_offset(Layer *l) {
+	if (!l || (!l->ox && !l->oy)) return;
+	if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, l->ox, l->oy);
+	if (l->has_mask) translate_inplace(&l->mask, l->ox, l->oy);
+	if (l->fx_stack) {
+		for (int i = 0; i < l->fx_stack->next; i++) translate_inplace(&l->fx_stack->ext[i].pixels, l->ox, l->oy);
+		for (int i = 0; i < l->fx_stack->nover; i++) translate_inplace(&l->fx_stack->over[i].pixels, l->ox, l->oy);
+	}
+	l->ox = l->oy = 0;
+}
+
+void session_resize_cache(Session *s) {
+	if (!s || !s->doc) return;
+	cache_free(&s->cache);
+	cache_init(&s->cache, s->doc->w, s->doc->h);
+}
+
+static void refresh_all_fx(Session *s) {
+	for (int i = 0; i < s->doc->nlayers; i++)
+		session_refresh_layer_fx(s, &s->doc->layers[i]);
+}
+
+static void scale_fx_styles(Fx *fx, float k) {
+	if (!fx || k == 1.0f || k <= 0.0f) return;
+	for (int i = 0; i < fx->n; i++) {
+		FxEffect *e = &fx->e[i];
+		e->distance *= k;
+		e->size *= k;
+	}
+}
+
+bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, ResampleMode mode, bool scale_styles) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_IMAGE_SIZE")) return false;
+	Document *d = s->doc;
+	nw = iclamp(nw, 1, 300000);
+	nh = iclamp(nh, 1, 300000);
+	dpi = fclamp(dpi, 1.0f, 10000.0f);
+	if (!resample) {
+		if (fabsf(d->dpi - dpi) < 1e-4f) return false;
+		d->dpi = dpi;
+		history_push(s, "Image Size");
+		return true;
+	}
+	d->dpi = dpi;
+	if (nw == d->w && nh == d->h) {
+		history_push(s, "Image Size");
+		return true;
+	}
+	double sx = (double)nw / (double)imax(d->w, 1);
+	double sy = (double)nh / (double)imax(d->h, 1);
+	float k = (float)((sx + sy) * 0.5);
+	Rect canvas = doc_bounds(d);
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		engine_bake_offset(l);
+		if (l->kind == LAYER_RASTER) {
+			Surface scaled;
+			op_resize_surface_in_canvas(&scaled, &l->pixels, sx, sy, mode, canvas);
+			surface_free(&l->pixels);
+			l->pixels = scaled;
+		}
+		if (l->has_mask) {
+			Surface scaled;
+			op_resize_surface_in_canvas(&scaled, &l->mask, sx, sy, RESAMPLE_BILINEAR, canvas);
+			surface_free(&l->mask);
+			l->mask = scaled;
+		}
+		if (scale_styles && l->fx) scale_fx_styles(l->fx, k);
+	}
+	if (d->has_selection) {
+		Surface scaled;
+		op_resize_surface_in_canvas(&scaled, &d->selection, sx, sy, RESAMPLE_BILINEAR, canvas);
+		surface_free(&d->selection);
+		d->selection = scaled;
+		sel_normalize(d);
+		s->sel_changed = true;
+	}
+	d->w = nw;
+	d->h = nh;
+	refresh_all_fx(s);
+	session_resize_cache(s);
+	history_push(s, "Image Size");
+	return true;
+}
+
+static void ext_rgba(const Session *s, ExtColorKind ext, float rgba[4]) {
+	switch (ext) {
+	case EXT_FOREGROUND: memcpy(rgba, s->fg, 16); break;
+	case EXT_WHITE: rgba[0] = rgba[1] = rgba[2] = rgba[3] = 1.0f; break;
+	case EXT_BLACK: rgba[0] = rgba[1] = rgba[2] = 0.0f; rgba[3] = 1.0f; break;
+	case EXT_GRAY: rgba[0] = rgba[1] = rgba[2] = 0.5f; rgba[3] = 1.0f; break;
+	case EXT_TRANSPARENT: memset(rgba, 0, 16); break;
+	default: memcpy(rgba, s->bg, 16); break;
+	}
+}
+
+static void fill_bg_extension(Surface *surf, Rect canvas, Rect old, const float rgba[4]) {
+	float px[MAX_CHANNELS] = { 0 };
+	pf_from_rgba(surf->fmt, rgba, px);
+	Rect keep = rect_isect(rect_isect(surface_content_bounds(surf), old), canvas);
+	Rect strips[4];
+	int ns = 0;
+	if (rect_is_empty(keep)) {
+		strips[ns++] = canvas;
+	} else {
+		strips[ns++] = rect_make(canvas.x0, canvas.y0, canvas.x1, keep.y0);
+		strips[ns++] = rect_make(canvas.x0, keep.y1, canvas.x1, canvas.y1);
+		strips[ns++] = rect_make(canvas.x0, keep.y0, keep.x0, keep.y1);
+		strips[ns++] = rect_make(keep.x1, keep.y0, canvas.x1, keep.y1);
+	}
+	int n = pf_channels(surf->fmt), a = n - 1;
+	float pa = surf->fmt.alpha ? px[a] : 1.0f;
+	for (int s = 0; s < ns; s++) {
+		Rect r = strips[s];
+		if (rect_is_empty(r)) continue;
+		if (!surf->fmt.alpha || !surface_has_tiles_in(surf, r)) {
+			surface_fill_rect(surf, r, px);
+			continue;
+		}
+		size_t np = (size_t)rect_w(r) * rect_h(r);
+		float *d = xmalloc(np * n * sizeof(float));
+		surface_read_region(surf, r, d);
+		for (size_t i = 0; i < np; i++) {
+			float *p = d + i * n;
+			float ta = p[a], oa = ta + pa * (1.0f - ta);
+			for (int c = 0; c < a; c++) p[c] = oa > 0.0f ? (p[c] * ta + px[c] * pa * (1.0f - ta)) / oa : 0.0f;
+			p[a] = oa;
+		}
+		surface_write_region(surf, r, d);
+		xfree(d);
+	}
+}
+
+static void translate_doc(Document *d, int dx, int dy) {
+	if (!dx && !dy) return;
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		engine_bake_offset(l);
+		if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, dx, dy);
+		if (l->has_mask) translate_inplace(&l->mask, dx, dy);
+	}
+	if (d->has_selection) translate_inplace(&d->selection, dx, dy);
+}
+
+static void crop_surface_to(Surface *sf, Rect r, bool prune) {
+	Rect cr = rect_isect(surface_tile_bounds(sf), r);
+	Surface out;
+	surface_init(&out, sf->fmt, sf->def);
+	if (!rect_is_empty(cr)) {
+		int n = pf_channels(sf->fmt);
+		for (int ty = tile_of(cr.y0); ty <= tile_of(cr.y1 - 1); ty++) {
+			for (int tx = tile_of(cr.x0); tx <= tile_of(cr.x1 - 1); tx++) {
+				Rect tr = rect_isect(tile_rect(tx, ty), cr);
+				if (rect_is_empty(tr)) continue;
+				float *buf = xmalloc((size_t)rect_w(tr) * rect_h(tr) * n * sizeof(float));
+				surface_read_region(sf, tr, buf);
+				surface_write_region(&out, tr, buf);
+				xfree(buf);
+			}
+		}
+	}
+	if (prune) surface_prune(&out);
+	surface_free(sf);
+	*sf = out;
+}
+
+static void unlock_background_layer(Layer *bg) {
+	if (!bg || !bg->is_background) return;
+	bg->is_background = false;
+	bg->locks.position = false;
+	bg->locks.transparent = false;
+	snprintf(bg->name, sizeof bg->name, "Layer 0");
+}
+
+bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKind ext) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_CANVAS_SIZE")) return false;
+	Document *d = s->doc;
+	nw = iclamp(nw, 1, 300000);
+	nh = iclamp(nh, 1, 300000);
+	ax = iclamp(ax, 0, 2);
+	ay = iclamp(ay, 0, 2);
+	int ow = d->w, oh = d->h;
+	if (nw == ow && nh == oh) return false;
+	int dx = (int)llround((double)(nw - ow) * (ax * 0.5));
+	int dy = (int)llround((double)(nh - oh) * (ay * 0.5));
+	translate_doc(d, dx, dy);
+	d->w = nw;
+	d->h = nh;
+	float rgba[4];
+	ext_rgba(s, ext, rgba);
+	bool grew = nw > ow || nh > oh;
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		if (!l->is_background) continue;
+		if (ext == EXT_TRANSPARENT && grew) unlock_background_layer(l);
+		else if (rgba[3] > 0.0f && l->kind == LAYER_RASTER)
+			fill_bg_extension(&l->pixels, doc_bounds(d), rect_xywh(dx, dy, ow, oh), rgba);
+		break;
+	}
+	sel_normalize(d);
+	s->sel_changed = true;
+	refresh_all_fx(s);
+	session_resize_cache(s);
+	history_push(s, "Canvas Size");
+	return true;
+}
+
+bool session_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_background, const char *label) {
+	if (!s || !s->doc || rect_is_empty(r)) return false;
+	Document *d = s->doc;
+	int ow = d->w, oh = d->h;
+	bool extends = r.x0 < 0 || r.y0 < 0 || r.x1 > ow || r.y1 > oh;
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		engine_bake_offset(l);
+		if (delete_pixels && l->kind == LAYER_RASTER) crop_surface_to(&l->pixels, r, !l->is_background);
+	}
+	translate_doc(d, -r.x0, -r.y0);
+	d->w = rect_w(r);
+	d->h = rect_h(r);
+	if (extends) {
+		float bg[4] = { s->bg[0], s->bg[1], s->bg[2], 1.0f };
+		for (int i = 0; i < d->nlayers; i++) {
+			Layer *l = &d->layers[i];
+			if (!l->is_background) continue;
+			if (!delete_pixels && !keep_background) unlock_background_layer(l);
+			else if (l->kind == LAYER_RASTER)
+				fill_bg_extension(&l->pixels, doc_bounds(d), rect_xywh(-r.x0, -r.y0, ow, oh), bg);
+			break;
+		}
+	}
+	sel_none(d);
+	s->sel_changed = true;
+	refresh_all_fx(s);
+	session_resize_cache(s);
+	history_push(s, label ? label : "Crop");
+	return true;
+}
+
+static void rotate_surface_90(Surface *sf, int ow, int oh, int turns, bool prune) {
+	Surface out;
+	surface_init(&out, sf->fmt, sf->def);
+	int n = pf_channels(sf->fmt);
+	float *inb = xmalloc((size_t)TILE_SIZE * TILE_SIZE * n * sizeof(float));
+	float *outb = xmalloc((size_t)TILE_SIZE * TILE_SIZE * n * sizeof(float));
+	for (int i = 0; i < sf->cap; i++) {
+		if (!sf->slots[i].t) continue;
+		Rect tr = tile_rect(sf->slots[i].x, sf->slots[i].y);
+		int tw = rect_w(tr), th = rect_h(tr);
+		surface_read_region(sf, tr, inb);
+		Rect dr;
+		if (turns == 1) dr = rect_make(oh - tr.y1, tr.x0, oh - tr.y0, tr.x1);
+		else if (turns == 2) dr = rect_make(ow - tr.x1, oh - tr.y1, ow - tr.x0, oh - tr.y0);
+		else dr = rect_make(tr.y0, ow - tr.x1, tr.y1, ow - tr.x0);
+		int dw = rect_w(dr);
+		for (int sy = tr.y0; sy < tr.y1; sy++) {
+			for (int sx = tr.x0; sx < tr.x1; sx++) {
+				int dx = turns == 1 ? tr.y1 - 1 - sy : turns == 2 ? tr.x1 - 1 - sx : sy - tr.y0;
+				int dy = turns == 1 ? sx - tr.x0 : turns == 2 ? tr.y1 - 1 - sy : tr.x1 - 1 - sx;
+				const float *sp = inb + ((size_t)(sy - tr.y0) * tw + (sx - tr.x0)) * n;
+				float *dp = outb + ((size_t)dy * dw + dx) * n;
+				memcpy(dp, sp, (size_t)n * sizeof(float));
+			}
+		}
+		surface_write_region(&out, dr, outb);
+	}
+	xfree(inb);
+	xfree(outb);
+	if (prune) surface_prune(&out);
+	surface_free(sf);
+	*sf = out;
+}
+
+bool session_rotate_canvas_90(Session *s, int turns_cw) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_ROTATE_CANVAS")) return false;
+	int turns = ((turns_cw % 4) + 4) % 4;
+	if (turns == 0) return false;
+	Document *d = s->doc;
+	int ow = d->w, oh = d->h;
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		engine_bake_offset(l);
+		if (l->kind == LAYER_RASTER) rotate_surface_90(&l->pixels, ow, oh, turns, !l->is_background);
+		if (l->has_mask) rotate_surface_90(&l->mask, ow, oh, turns, false);
+	}
+	if (d->has_selection) {
+		rotate_surface_90(&d->selection, ow, oh, turns, true);
+		sel_normalize(d);
+		s->sel_changed = true;
+	}
+	if (turns & 1) { d->w = oh; d->h = ow; }
+	refresh_all_fx(s);
+	session_resize_cache(s);
+	history_push(s, turns == 1 ? "Rotate Canvas 90 CW" : turns == 2 ? "Rotate Canvas 180" : "Rotate Canvas 90 CCW");
+	return true;
+}
+
+static void warp_mask_preserve_def(Surface *sf, const Homography *h, InterpMode interp) {
+	Rect b = surface_tile_bounds(sf);
+	if (rect_is_empty(b)) return;
+	Surface warped;
+	op_warp_surface(&warped, sf, b, h, interp);
+	Surface out;
+	surface_init(&out, sf->fmt, sf->def);
+	Rect wb = surface_tile_bounds(&warped);
+	if (!rect_is_empty(wb)) {
+		float *buf = xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(float));
+		float *m = xmalloc((size_t)TILE_SIZE * TILE_SIZE * sizeof(float));
+		for (int ty = tile_of(wb.y0); ty <= tile_of(wb.y1 - 1); ty++) {
+			for (int tx = tile_of(wb.x0); tx <= tile_of(wb.x1 - 1); tx++) {
+				Rect tr = rect_isect(tile_rect(tx, ty), wb);
+				if (rect_is_empty(tr)) continue;
+				surface_read_rgba_region(&warped, tr, buf);
+				int np = rect_w(tr) * rect_h(tr);
+				for (int i = 0; i < np; i++) m[i] = buf[i * 4] * buf[i * 4 + 3] + sf->def[0] * (1.0f - buf[i * 4 + 3]);
+				surface_write_mask_region(&out, tr, m);
+			}
+		}
+		xfree(m); xfree(buf);
+	}
+	surface_free(&warped);
+	surface_prune(&out);
+	surface_free(sf);
+	*sf = out;
+}
+
+bool session_rotate_canvas_arbitrary(Session *s, double deg_cw, InterpMode interp) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_ROTATE_CANVAS")) return false;
+	if (!isfinite(deg_cw)) return false;
+	double rem = fmod(deg_cw, 360.0);
+	if (rem < 0.0) rem += 360.0;
+	if (fabs(rem) < 1e-9 || fabs(rem - 360.0) < 1e-9) return false;
+	Document *d = s->doc;
+	double rad = deg_cw * (M_PI / 180.0), sn = sin(rad), cs = cos(rad);
+	double ow = d->w, oh = d->h;
+	int nw = imax(1, (int)ceil(ow * fabs(cs) + oh * fabs(sn) - 1e-6));
+	int nh = imax(1, (int)ceil(ow * fabs(sn) + oh * fabs(cs) - 1e-6));
+	double cx = ow * 0.5, cy = oh * 0.5, nx = nw * 0.5, ny = nh * 0.5;
+	Homography h = {{ cs, -sn, nx - (cs * cx - sn * cy), sn, cs, ny - (sn * cx + cs * cy), 0.0, 0.0, 1.0 }};
+	float bg[4] = { s->bg[0], s->bg[1], s->bg[2], 1.0f };
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		engine_bake_offset(l);
+		if (l->kind == LAYER_RASTER) {
+			Rect sb = surface_content_bounds(&l->pixels);
+			Surface rot;
+			op_warp_surface(&rot, &l->pixels, sb, &h, interp);
+			if (l->is_background) {
+				fill_bg_extension(&rot, rect_make(0, 0, nw, nh), rect_make(0, 0, 0, 0), bg);
+			}
+			surface_free(&l->pixels);
+			l->pixels = rot;
+		}
+		if (l->has_mask) warp_mask_preserve_def(&l->mask, &h, interp);
+	}
+	if (d->has_selection) {
+		warp_mask_preserve_def(&d->selection, &h, INTERP_BILINEAR);
+		sel_normalize(d);
+		s->sel_changed = true;
+	}
+	d->w = nw;
+	d->h = nh;
+	refresh_all_fx(s);
+	session_resize_cache(s);
+	history_push(s, "Rotate Canvas");
+	return true;
+}
+
+bool session_trim(Session *s, TrimBasedOn based, bool top, bool bottom, bool left, bool right) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_TRIM")) return false;
+	Document *d = s->doc;
+	int w = d->w, h = d->h;
+	float ref[4] = { 0 };
+	if (based == TRIM_TOP_LEFT) compose_region(d, rect_make(0, 0, 1, 1), ref);
+	else if (based == TRIM_BOTTOM_RIGHT) compose_region(d, rect_make(w - 1, h - 1, w, h), ref);
+	float half = d->depth == SAMPLE_U8 ? 0.5f / 255.0f : d->depth == SAMPLE_U16 ? 0.5f / 65535.0f : 0.0f;
+	float *rowbuf = xmalloc((size_t)w * TILE_SIZE * 4 * sizeof(float));
+	int bx0 = w, by0 = h, bx1 = -1, by1 = -1;
+	for (int y0 = 0; y0 < h; y0 += TILE_SIZE) {
+		int y1 = imin(y0 + TILE_SIZE, h);
+		compose_region(d, rect_make(0, y0, w, y1), rowbuf);
+		for (int y = y0; y < y1; y++) {
+			const float *p = rowbuf + (size_t)(y - y0) * w * 4;
+			for (int x = 0; x < w; x++, p += 4) {
+				bool diff = false;
+				if (based == TRIM_TRANSPARENT) {
+					diff = half > 0.0f ? (p[3] >= half) : (p[3] > 0.0f);
+				} else {
+					if (fabsf(p[3] - ref[3]) > 0.5f / 255.0f) diff = true;
+					else for (int c = 0; c < 3; c++)
+						if (fabsf(p[c] * p[3] - ref[c] * ref[3]) > 0.5f / 255.0f) diff = true;
+				}
+				if (diff) {
+					if (x < bx0) bx0 = x;
+					if (y < by0) by0 = y;
+					if (x + 1 > bx1) bx1 = x + 1;
+					if (y + 1 > by1) by1 = y + 1;
+				}
+			}
+		}
+	}
+	xfree(rowbuf);
+	if (bx1 <= bx0 || by1 <= by0) return false;
+	Rect r = rect_make(left ? bx0 : 0, top ? by0 : 0, right ? bx1 : w, bottom ? by1 : h);
+	if (r.x0 == 0 && r.y0 == 0 && r.x1 == w && r.y1 == h) return false;
+	return session_crop_rect(s, r, true, true, "Trim");
+}
+
+bool session_reveal_all(Session *s) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_TRIM")) return false;
+	Document *d = s->doc;
+	Rect b = doc_bounds(d);
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		if (l->kind != LAYER_RASTER) continue;
+		Rect cb = surface_content_bounds(&l->pixels);
+		if (rect_is_empty(cb)) continue;
+		b = rect_union(b, rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy));
+	}
+	if (b.x0 == 0 && b.y0 == 0 && b.x1 == d->w && b.y1 == d->h) return false;
+	return session_crop_rect(s, b, false, true, "Reveal All");
+}
+
+bool session_convert_mode(Session *s, ColorMode mode) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_COLOR_MODE")) return false;
+	Document *d = s->doc;
+	if (d->mode == mode) return false;
+	d->mode = mode;
+	PixelFormat dst = doc_layer_format(d);
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		if (l->kind != LAYER_RASTER) continue;
+		Surface conv;
+		surface_convert_format(&conv, &l->pixels, dst);
+		surface_free(&l->pixels);
+		l->pixels = conv;
+	}
+	refresh_all_fx(s);
+	session_resize_cache(s);
+	history_push(s, mode == MODE_GRAYSCALE ? "Grayscale" : "RGB Color");
+	return true;
+}
+
+bool session_convert_depth(Session *s, SampleType depth) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_COLOR_MODE")) return false;
+	Document *d = s->doc;
+	if (d->depth == depth) return false;
+	d->depth = depth;
+	PixelFormat dst = doc_layer_format(d);
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = &d->layers[i];
+		if (l->kind == LAYER_RASTER) {
+			Surface conv;
+			surface_convert_format(&conv, &l->pixels, dst);
+			surface_free(&l->pixels);
+			l->pixels = conv;
+		}
+		if (l->has_mask) {
+			Surface mconv;
+			surface_convert_format(&mconv, &l->mask, pf_make(MODE_GRAYSCALE, depth, false));
+			surface_free(&l->mask);
+			l->mask = mconv;
+		}
+	}
+	refresh_all_fx(s);
+	session_resize_cache(s);
+	history_push(s, sample_name(depth));
+	return true;
+}
