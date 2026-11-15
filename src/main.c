@@ -497,7 +497,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
 	float scale = GetDpiForWindow(g_hwnd) / 96.0f;
 	app_init(&g_app, g_hwnd, scale);
-	Services sv = { pick_open, pick_save, new_dialog, message, &g_app };
+	Services sv = { pick_open, pick_save, new_dialog, message, app_type_rasterize, &g_app };
 	session_init(&g_app.s, sv);
 	snprintf(g_app.s.status, sizeof g_app.s.status, "Ready");
 

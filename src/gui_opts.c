@@ -269,6 +269,10 @@ void gui_options_bar(App *a, Rect bar) {
 		hand_zoom_bar(a, bar, "zoom-in");
 		break;
 	default:
+		if (s->tool >= TOOL_TYPE && s->tool <= TOOL_DIRECT_SEL) {
+			int x = gui_bar_icon(a, bar, tool_icon(s->tool));
+			if (app_extra_options_bar(a, bar, x)) break;
+		}
 		preview_bar(a, bar, 4);
 		break;
 	}

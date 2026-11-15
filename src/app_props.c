@@ -673,6 +673,8 @@ void app_draw_properties_panel(App *a, Rect body) {
 		Layer *l = d ? doc_active(d) : NULL;
 		if (l && l->kind == LAYER_ADJUSTMENT) adjustment_properties(a, body, l);
 		else if (l && l->kind == LAYER_FILL && cphoto_env_on("CPHOTO_FILL_LAYERS")) fill_properties(a, body, l);
+		else if (l && l->kind == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL")) app_shapes_properties(a, body, l);
+		else if (l && l->kind == LAYER_TEXT && cphoto_env_on("CPHOTO_TYPE_TOOL")) app_type_panel_character(a, body);
 		else draw_note(a, rect_make(body.x0, body.y0, body.x1, body.y0 + S(u, 60)), "No properties");
 	}
 	fb_reset_clip(&u->fb);

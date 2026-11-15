@@ -31,8 +31,16 @@ static void draw_thumb(App *a, Rect r, const Layer *l) {
 		PC_ZONE_END();
 		return;
 	}
+	if (l->kind == LAYER_TEXT && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
+		fill_rect(&u->fb, r, u->t.field);
+		stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);
+		ui_icon(u, "type", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, imin(rect_w(r), rect_h(r)) * 2 / 3, u->t.text);
+		PC_ZONE_END();
+		return;
+	}
 	bool is_smart = l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS");
-	if (l->kind != LAYER_RASTER && !is_smart) { /* an adjustment layer has no pixels to show, only its kind */
+	bool is_shape = l->kind == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL");
+	if (l->kind != LAYER_RASTER && !is_smart && !is_shape) { /* an adjustment layer has no pixels to show, only its kind */
 		fill_rect(&u->fb, r, u->t.field);
 		stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);
 		ui_icon(u, "adjustment-layer", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, imin(rect_w(r), rect_h(r)) * 2 / 3, u->t.text_dim);

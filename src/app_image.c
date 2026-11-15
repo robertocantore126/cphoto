@@ -336,6 +336,7 @@ bool app_extra_key(App *a, int vk, int mods) {
 	if (ctrl && !shift && !alt && vk == 'T') { app_command(a, "edit.freeTransform"); return true; }
 	if (ctrl && alt && vk == 'I') { app_command(a, "image.imageSize"); return true; }
 	if (ctrl && alt && vk == 'C') { app_command(a, "image.canvasSize"); return true; }
+	if (app_type_key(a, vk, mods)) return true;
 	if (cphoto_env_on("CPHOTO_FILTERS_EX")) {
 		if (ctrl && alt && !shift && vk == 'F') { app_command(a, "filter.lastFilter"); return true; }
 		if (ctrl && shift && !alt && vk == 'X') { app_command(a, "filter.liquify"); return true; }
@@ -344,11 +345,17 @@ bool app_extra_key(App *a, int vk, int mods) {
 }
 
 void app_extra_key_up(App *a, int vk) { (void)a; (void)vk; }
-bool app_extra_char(App *a, wchar_t c) { (void)a; (void)c; return false; }
+bool app_extra_char(App *a, wchar_t c) {
+	if (app_type_char(a, c)) return true;
+	return false;
+}
 
 bool app_extra_options_bar(App *a, Rect bar, int x) {
 	if (app_transform_options_bar(a, bar, x)) return true;
 	if (app_crop_options_bar(a, bar, x)) return true;
+	if (app_type_options_bar(a, bar, x)) return true;
+	if (app_shapes_options_bar(a, bar, x)) return true;
+	if (app_pen_options_bar(a, bar, x)) return true;
 	return false;
 }
 
@@ -360,6 +367,9 @@ bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, 
 	}
 	if (app_transform_press(a, sx, sy, button, mods)) return true;
 	if (app_crop_press(a, sx, sy, button, mods)) return true;
+	if (app_type_press(a, sx, sy, button, mods)) return true;
+	if (app_shapes_press(a, sx, sy, button, mods)) return true;
+	if (app_pen_press(a, sx, sy, button, mods)) return true;
 	return false;
 }
 
@@ -367,18 +377,25 @@ bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int m
 	(void)pressure;
 	if (app_transform_motion(a, sx, sy, mods)) return true;
 	if (app_crop_motion(a, sx, sy, mods)) return true;
+	if (app_shapes_motion(a, sx, sy, mods)) return true;
+	if (app_pen_motion(a, sx, sy, mods)) return true;
 	return false;
 }
 
 bool app_extra_canvas_release(App *a, int sx, int sy, int mods) {
 	if (app_transform_release(a, sx, sy, mods)) return true;
 	if (app_crop_release(a, sx, sy, mods)) return true;
+	if (app_shapes_release(a, sx, sy, mods)) return true;
+	if (app_pen_release(a, sx, sy, mods)) return true;
 	return false;
 }
 
 void app_extra_overlays(App *a) {
 	app_crop_draw(a);
 	app_transform_draw(a);
+	app_type_draw_overlay(a);
+	app_shapes_draw_overlay(a);
+	app_pen_draw_overlay(a);
 }
 
 LPCWSTR app_extra_cursor(App *a, bool modal) {

@@ -22,6 +22,16 @@ void engine_bake_offset(Layer *l) {
 	else if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
 		translate_inplace(&l->pixels, l->ox, l->oy);
 		layer_smart_offset(l, l->ox, l->oy);
+	} else if (l->kind == LAYER_TEXT && l->text && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
+		translate_inplace(&l->pixels, l->ox, l->oy);
+		TextData *td = layer_text_mut(l);
+		td->x += l->ox; td->y += l->oy;
+	} else if (l->kind == LAYER_SHAPE && l->shape && cphoto_env_on("CPHOTO_SHAPES_TOOL")) {
+		translate_inplace(&l->pixels, l->ox, l->oy);
+		ShapeData *sd = layer_shape_mut(l);
+		sd->x += l->ox; sd->y += l->oy;
+		sd->line_x0 += l->ox; sd->line_y0 += l->oy;
+		sd->line_x1 += l->ox; sd->line_y1 += l->oy;
 	}
 	if (l->has_mask) translate_inplace(&l->mask, l->ox, l->oy);
 	if (l->fx_stack) {

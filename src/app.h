@@ -230,6 +230,30 @@ void app_draw_smart_dialog(App *a);
 bool app_smart_command(App *a, const char *id);
 void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx);
 
+/* app_type.c (TO7), app_shapes.c (TO8), app_pen.c (TO9) */
+bool app_type_rasterize(void *app, const TextData *td, int doc_w, int doc_h, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y);
+bool app_type_options_bar(App *a, Rect bar, int x);
+bool app_type_press(App *a, int sx, int sy, int button, int mods);
+bool app_type_key(App *a, int vk, int mods);
+bool app_type_char(App *a, wchar_t c);
+void app_type_draw_overlay(App *a);
+void app_type_panel_character(App *a, Rect body);
+void app_type_panel_paragraph(App *a, Rect body);
+
+bool app_shapes_options_bar(App *a, Rect bar, int x);
+bool app_shapes_press(App *a, int sx, int sy, int button, int mods);
+bool app_shapes_motion(App *a, double sx, double sy, int mods);
+bool app_shapes_release(App *a, int sx, int sy, int mods);
+void app_shapes_draw_overlay(App *a);
+void app_shapes_properties(App *a, Rect body, Layer *l);
+
+bool app_pen_options_bar(App *a, Rect bar, int x);
+bool app_pen_press(App *a, int sx, int sy, int button, int mods);
+bool app_pen_motion(App *a, double sx, double sy, int mods);
+bool app_pen_release(App *a, int sx, int sy, int mods);
+void app_pen_draw_overlay(App *a);
+void app_pen_panel_paths(App *a, Rect body);
+
 /* app_hud.c: tracer HUD and trace capture */
 void app_draw_hud(App *a);
 void app_toggle_hud(App *a);

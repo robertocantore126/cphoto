@@ -19,6 +19,7 @@ static void dead_row(App *a, Rect *body, const char *label, const char *value) {
 }
 
 void gui_panel_character(App *a, Rect body) {
+	if (cphoto_env_on("CPHOTO_TYPE_TOOL")) { app_type_panel_character(a, body); return; }
 	dead_row(a, &body, "Font:", "Inter");
 	dead_row(a, &body, "Style:", "Regular");
 	dead_row(a, &body, "Size:", "24 pt");
@@ -27,6 +28,7 @@ void gui_panel_character(App *a, Rect body) {
 }
 
 void gui_panel_paragraph(App *a, Rect body) {
+	if (cphoto_env_on("CPHOTO_TYPE_TOOL")) { app_type_panel_paragraph(a, body); return; }
 	Ui *u = &a->ui;
 	ui_disabled_push(u, true);
 	int bx = body.x0 + S(u, 8), by = body.y0 + S(u, 8);
@@ -107,6 +109,7 @@ void gui_panel_channels(App *a, Rect body) {
 }
 
 void gui_panel_paths(App *a, Rect body) {
+	if (cphoto_env_on("CPHOTO_PEN_PATHS")) { app_pen_panel_paths(a, body); return; }
 	Ui *u = &a->ui;
 	ui_disabled_push(u, true);
 	int by = body.y1 - S(u, 30), bx = body.x1 - S(u, 10);

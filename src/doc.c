@@ -136,12 +136,101 @@ SmartData *layer_smart_mut(Layer *l) {
 	return n;
 }
 
+TextData *text_retain(TextData *t) {
+	if (t) plat_inc(&t->refs);
+	return t;
+}
+
+void text_release(TextData *t) {
+	if (!t || plat_dec(&t->refs) > 0) return;
+	xfree(t);
+}
+
+TextData *layer_text_mut(Layer *l) {
+	if (!l) return NULL;
+	if (!l->text) {
+		l->text = xcalloc(1, sizeof *l->text);
+		l->text->refs = 1;
+		snprintf(l->text->font_family, sizeof l->text->font_family, "Inter");
+		l->text->font_size = 48.0f;
+		l->text->leading = 1.2f;
+		l->text->color[3] = 1.0f;
+		return l->text;
+	}
+	if (l->text->refs == 1) return l->text;
+	TextData *n = xmalloc(sizeof *n);
+	*n = *l->text;
+	n->refs = 1;
+	text_release(l->text);
+	l->text = n;
+	return n;
+}
+
+ShapeData *shape_retain(ShapeData *s) {
+	if (s) plat_inc(&s->refs);
+	return s;
+}
+
+void shape_release(ShapeData *s) {
+	if (!s || plat_dec(&s->refs) > 0) return;
+	path_release(s->custom_path);
+	xfree(s);
+}
+
+ShapeData *layer_shape_mut(Layer *l) {
+	if (!l) return NULL;
+	if (!l->shape) {
+		l->shape = xcalloc(1, sizeof *l->shape);
+		l->shape->refs = 1;
+		l->shape->sides = 5;
+		l->shape->inner_ratio = 0.45f;
+		l->shape->fill_kind = 1;
+		l->shape->fill_rgb[3] = 1.0f;
+		l->shape->stroke_width = 2.0f;
+		l->shape->stroke_rgb[3] = 1.0f;
+		return l->shape;
+	}
+	if (l->shape->refs == 1) return l->shape;
+	ShapeData *n = xmalloc(sizeof *n);
+	*n = *l->shape;
+	n->refs = 1;
+	n->custom_path = path_retain(l->shape->custom_path);
+	shape_release(l->shape);
+	l->shape = n;
+	return n;
+}
+
+PathData *path_retain(PathData *p) {
+	if (p) plat_inc(&p->refs);
+	return p;
+}
+
+void path_release(PathData *p) {
+	if (!p || plat_dec(&p->refs) > 0) return;
+	xfree(p);
+}
+
+PathData *doc_path_mut(Document *d, int idx) {
+	if (!d || idx < 0 || idx >= d->npaths || !d->paths[idx]) return NULL;
+	if (d->paths[idx]->refs == 1) return d->paths[idx];
+	PathData *n = xmalloc(sizeof *n);
+	*n = *d->paths[idx];
+	n->refs = 1;
+	path_release(d->paths[idx]);
+	d->paths[idx] = n;
+	return n;
+}
+
 void layer_free(Layer *l) {
 	surface_free(&l->pixels);
 	surface_free(&l->mask);
 	layer_fx_drop(l);
 	smart_release(l->smart);
 	l->smart = NULL;
+	text_release(l->text);
+	l->text = NULL;
+	shape_release(l->shape);
+	l->shape = NULL;
 }
 
 void layer_clone(Layer *dst, const Layer *src) {
@@ -149,6 +238,8 @@ void layer_clone(Layer *dst, const Layer *src) {
 	surface_clone(&dst->pixels, &src->pixels);
 	surface_clone(&dst->mask, &src->mask);
 	dst->smart = smart_retain(src->smart);
+	dst->text = text_retain(src->text);
+	dst->shape = shape_retain(src->shape);
 	dst->fx = NULL;
 	dst->fx_stack = NULL;
 	if (src->fx && (src->fx->on || src->fx->n > 0)) {
@@ -209,6 +300,7 @@ Document *doc_clone(const Document *s) {
 	surface_clone(&d->selection, &s->selection);
 	surface_clone(&d->prev_selection, &s->prev_selection);
 	for (int i = 0; i < s->nchannels; i++) surface_clone(&d->channels[i].data, &s->channels[i].data);
+	for (int i = 0; i < s->npaths; i++) d->paths[i] = path_retain(s->paths[i]);
 	return d;
 }
 
@@ -218,6 +310,7 @@ void doc_free(Document *d) {
 	xfree(d->layers);
 	surface_free(&d->selection);
 	surface_free(&d->prev_selection);
+	for (int i = 0; i < d->npaths; i++) path_release(d->paths[i]);
 	for (int i = 0; i < d->nchannels; i++) surface_free(&d->channels[i].data);
 	xfree(d);
 }
