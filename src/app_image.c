@@ -275,6 +275,11 @@ bool app_extra_command(App *a, const char *id) {
 		if (a->s.doc) { a->dialog = 15; a->dlg_readonly = false; a->dlg_variant = NULL; a->ui.focus = 0; }
 		return true;
 	}
+	if (!strcmp(id, "select.selectAndMask")) {
+		if (a->s.doc && a->s.doc->has_selection) { a->dialog = DLG_SELECT_MASK; a->dlg_readonly = false; a->ui.focus = 0; }
+		else if (a->s.doc) snprintf(a->s.status, sizeof a->s.status, "Select and Mask requires an active selection");
+		return true;
+	}
 	if (!strcmp(id, "layer.new.group")) {
 		if (a->s.doc && cphoto_env_on("CPHOTO_GROUPS")) { a->dialog = 18; a->dlg_readonly = false; a->ui.focus = 0; }
 		return true;

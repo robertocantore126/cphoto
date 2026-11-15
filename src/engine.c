@@ -24,6 +24,7 @@ static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_WAND] = { "Magic Wand Tool", "wand-sparkles", "W" },
 	[TOOL_MAG_LASSO] = { "Magnetic Lasso Tool", "lasso-magnetic", "L" },
 	[TOOL_OBJECT_SELECT] = { "Object Selection Tool", "square-dashed-mouse-pointer", "W" },
+	[TOOL_QUICK_SELECT] = { "Quick Selection Tool", "wand-sparkles", "W" },
 	[TOOL_SPOT_HEALING] = { "Spot Healing Brush Tool", "bandage", "J" },
 	[TOOL_HEALING] = { "Healing Brush Tool", "bandage", "J" },
 	[TOOL_CLONE_STAMP] = { "Clone Stamp Tool", "stamp", "S" },
@@ -88,6 +89,7 @@ void session_init(Session *s, Services sv) {
 	s->dodge_range = 1;
 	s->dodge_exposure = 0.5f;
 	s->dodge_protect = true;
+	s->quick_size = 24.0f;
 	s->sponge_vibrance = true;
 	s->focus_strength = 0.5f;
 	s->focus_protect = true;
@@ -532,11 +534,21 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 	case TOOL_MOVE:
 		move_down(s, d, l, x, y, mods);
 		return;
-	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_LASSO: case TOOL_OBJECT_SELECT:
+	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_LASSO: case TOOL_OBJECT_SELECT: case TOOL_QUICK_SELECT:
 		s->dragging = true;
 		s->drag_tool = s->tool;
 		s->drag_op = sel_op_for_mods(s, mods);
 		if (s->tool == TOOL_LASSO) { s->nlasso = 0; lasso_add(s, x, y); }
+		if (s->tool == TOOL_QUICK_SELECT) {
+			s->quick_npts = 0;
+			if (s->quick_cap < 64) {
+				s->quick_cap = 64;
+				s->quick_pts = xrealloc(s->quick_pts, (size_t)s->quick_cap * 2 * sizeof(float));
+			}
+			s->quick_pts[0] = (float)x;
+			s->quick_pts[1] = (float)y;
+			s->quick_npts = 1;
+		}
 		return;
 	case TOOL_POLY_LASSO: case TOOL_MAG_LASSO:
 		if (s->tool == TOOL_MAG_LASSO) lasso_snap(s, x, y, &x, &y);
@@ -651,6 +663,23 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 		lasso_add(s, x, y);
 		s->sel_changed = true;
 		break;
+	case TOOL_QUICK_SELECT:
+		if (s->quick_npts > 0) {
+			float lx = s->quick_pts[(s->quick_npts - 1) * 2];
+			float ly = s->quick_pts[(s->quick_npts - 1) * 2 + 1];
+			float min_step = fmax2(2.0f, s->quick_size * 0.25f);
+			if ((x - lx) * (x - lx) + (y - ly) * (y - ly) >= min_step * min_step) {
+				if (s->quick_npts >= s->quick_cap) {
+					s->quick_cap *= 2;
+					s->quick_pts = xrealloc(s->quick_pts, (size_t)s->quick_cap * 2 * sizeof(float));
+				}
+				s->quick_pts[s->quick_npts * 2] = (float)x;
+				s->quick_pts[s->quick_npts * 2 + 1] = (float)y;
+				s->quick_npts++;
+			}
+		}
+		s->sel_changed = true;
+		break;
 	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_OBJECT_SELECT: case TOOL_GRADIENT:
 		s->sel_changed = true;
 		break;
@@ -663,6 +692,19 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 	}
 	s->px = x;
 	s->py = y;
+}
+
+static void quick_select_finish(Session *s) {
+	Document *d = s->doc;
+	if (s->quick_npts > 0) {
+		SelOp qop = (s->drag_op == SEL_NEW && d->has_selection) ? SEL_ADD : s->drag_op;
+		Rect res = op_quick_select(d, doc_active(d), s->quick_pts, s->quick_npts, s->quick_size, s->quick_sample_all, qop);
+		if (!rect_is_empty(res)) {
+			s->sel_changed = true;
+			history_push(s, "Quick Selection");
+		}
+	}
+	s->quick_npts = 0;
 }
 
 static void tool_up_impl(Session *s, double x, double y, int mods) {
@@ -737,6 +779,9 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		}
 		s->nlasso = 0;
 		s->sel_changed = true;
+		break;
+	case TOOL_QUICK_SELECT:
+		quick_select_finish(s);
 		break;
 	case TOOL_GRADIENT: {
 		if (fabs(x - s->ax) + fabs(y - s->ay) < 1.0) break;

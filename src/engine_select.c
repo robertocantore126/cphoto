@@ -155,3 +155,58 @@ bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op) {
 	history_push(s, "Load Selection");
 	return true;
 }
+
+bool engine_select_refine(Session *s, const RefineParams *p, int output_mode) {
+	if (!s || !s->doc || !p || !s->doc->has_selection) return false;
+	Document *d = s->doc;
+	Rect db = doc_bounds(d);
+	int w = rect_w(db), h = rect_h(db);
+	size_t n = (size_t)w * h;
+	float *alpha = xmalloc(n * sizeof(float));
+	surface_read_mask_region(&d->selection, db, alpha);
+	uint8_t *rgba = xmalloc(n * 4);
+	op_read_source_region_u8(d, doc_active(d), db, true, rgba);
+	ops_refine_mask(rgba, alpha, w, h, p);
+	if (output_mode == 0) {
+		ChanShapeCtx ctx = { w, h, alpha };
+		sel_apply_shape(d, db, chan_shape_fn, &ctx, SEL_NEW);
+		s->sel_changed = true;
+		history_push(s, "Select and Mask");
+	} else {
+		Layer *target = doc_active(d);
+		if (output_mode == 2 && target) {
+			Layer cp;
+			layer_clone(&cp, target);
+			cp.id = next_id();
+			cp.is_background = false;
+			snprintf(cp.name, sizeof cp.name, "%.85s Masked", target->name);
+			int ins = d->active + 1;
+			d->active = doc_insert_layer(d, ins, &cp);
+			target = doc_active(d);
+		}
+		if (target) {
+			if (!target->has_mask) {
+				target->has_mask = true;
+				target->mask_enabled = true;
+			}
+			surface_write_mask_region(&target->mask, db, alpha);
+			if (p->decontaminate && p->decontam_amount > 0.0f && target->kind == LAYER_RASTER) {
+				uint8_t *lrgba = xmalloc(n * 4);
+				op_read_source_region_u8(d, target, db, false, lrgba);
+				ops_decontaminate_rgba(lrgba, alpha, w, h, p->decontam_amount);
+				float *flt = xmalloc(n * 4 * sizeof(float));
+				for (size_t i = 0; i < n * 4; i++) flt[i] = lrgba[i] * (1.0f / 255.0f);
+				surface_write_rgba_region(&target->pixels, db, flt);
+				xfree(flt);
+				xfree(lrgba);
+			}
+			sel_none(d);
+			s->sel_changed = true;
+			session_invalidate(s, db);
+			history_push(s, "Select and Mask");
+		}
+	}
+	xfree(rgba);
+	xfree(alpha);
+	return true;
+}

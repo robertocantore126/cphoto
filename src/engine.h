@@ -17,7 +17,7 @@ typedef enum {
 	TOOL_GRADIENT, TOOL_BUCKET,
 	TOOL_EYEDROPPER,
 	TOOL_HAND, TOOL_ZOOM,
-	TOOL_WAND, TOOL_MAG_LASSO, TOOL_OBJECT_SELECT,
+	TOOL_WAND, TOOL_MAG_LASSO, TOOL_OBJECT_SELECT, TOOL_QUICK_SELECT,
 	TOOL_SPOT_HEALING, TOOL_HEALING, TOOL_CLONE_STAMP,
 	TOOL_BLUR, TOOL_SHARPEN, TOOL_SMUDGE,
 	TOOL_DODGE, TOOL_BURN, TOOL_SPONGE,
@@ -147,6 +147,12 @@ typedef struct Session {
 	int nsnaps, active_snap;
 	bool chan_rgb_vis[3];
 	int active_channel; /* -1 RGB, 0..2 R/G/B, -2 layer mask, >=100 alpha 100+i */
+
+	/* FE3 Quick Selection */
+	float quick_size;
+	bool quick_sample_all;
+	float *quick_pts;
+	int quick_npts, quick_cap;
 } Session;
 
 void session_init(Session *s, Services sv);
@@ -366,6 +372,7 @@ bool engine_ai_bg_finish(Session *s, AiBgWork *w);
 void engine_ai_bg_free(AiBgWork *w);
 bool engine_save_selection(Session *s, const char *name, int channel_idx, int op);
 bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op);
+bool engine_select_refine(Session *s, const RefineParams *p, int output_mode);
 
 /* engine_edit.c */
 void engine_fill_advanced(Session *s, int kind, const float color[4], float opacity, BlendMode mode, bool preserve_alpha, float pat_scale, float pat_angle);

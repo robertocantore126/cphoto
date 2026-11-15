@@ -15,7 +15,7 @@ enum {
 	DLG_EXPORT_AS = 16, DLG_PREFS = 17, DLG_NEW_GROUP = 18, DLG_SOLID = 19, DLG_PATTERN = 20,
 	DLG_GLOBAL_LIGHT = 21, DLG_SCALE_FX = 22,
 	DLG_GRADIENT_FILL = 23, DLG_TONE_SH = 24, DLG_TONE_HDR = 25, DLG_TONE_MATCH = 26, DLG_TONE_REPLACE = 27,
-	DLG_LIQUIFY = 28,
+	DLG_LIQUIFY = 28, DLG_SELECT_MASK = 29,
 };
 
 /* The card; *y receives the first row's top. */
@@ -50,5 +50,6 @@ bool gui_filter_handle_command(App *a, const char *id);
 void gui_dlg_filter_ex(App *a);
 void gui_open_liquify_dialog(App *a);
 void gui_dlg_liquify(App *a);
+void gui_dlg_select_mask(App *a);
 
 #endif

@@ -40,11 +40,15 @@ void gui_opts_select(App *a, Rect bar) {
 		ui_dropdown(u, uid("opt.lassomode", 0), gui_field_at(a, &x, bar, S(u, 110)), modes, 4, &md, NULL);
 		ui_disabled_pop(u);
 	}
-	ui_disabled_push(u, true);
-	if (ui_text_button(u, uid("opt.mask", 0), rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 140), S(u, 26)), "Select and Mask...", false, true))
-		;
-	ui_disabled_pop(u);
+	if (ui_text_button(u, uid("opt.mask", 0), rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 140), S(u, 26)), "Select and Mask...", false, s->doc && s->doc->has_selection))
+		app_command(a, "select.selectAndMask");
 	x += S(u, 152);
+	if (s->tool == TOOL_QUICK_SELECT) {
+		x = gui_label_at(a, x, bar, "Size:");
+		ui_number(u, uid("opt.qsize", 0), gui_field_at(a, &x, bar, S(u, 52)), &s->quick_size, 1, 500, 1.0f, "px", 0);
+		ui_checkbox(u, uid("opt.qall", 0), rect_xywh(x, bar.y0, S(u, 132), rect_h(bar)), "Sample All Layers", &s->quick_sample_all);
+		x += S(u, 138);
+	}
 	if (s->tool == TOOL_OBJECT_SELECT) {
 		ui_checkbox(u, uid("opt.aiall", 0), rect_xywh(x, bar.y0, S(u, 132), rect_h(bar)), "Sample All Layers", &s->ai_sample_all);
 		x += S(u, 138);
