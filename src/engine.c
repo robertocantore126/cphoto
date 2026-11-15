@@ -23,6 +23,16 @@ static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_ZOOM] = { "Zoom Tool", "zoom-in", "Z" },
 	[TOOL_WAND] = { "Magic Wand Tool", "wand-sparkles", "W" },
 	[TOOL_MAG_LASSO] = { "Magnetic Lasso Tool", "lasso-magnetic", "L" },
+	[TOOL_SPOT_HEALING] = { "Spot Healing Brush Tool", "bandage", "J" },
+	[TOOL_HEALING] = { "Healing Brush Tool", "bandage", "J" },
+	[TOOL_CLONE_STAMP] = { "Clone Stamp Tool", "stamp", "S" },
+	[TOOL_BLUR] = { "Blur Tool", "droplet", "" },
+	[TOOL_SHARPEN] = { "Sharpen Tool", "triangle", "" },
+	[TOOL_SMUDGE] = { "Smudge Tool", "pointer", "" },
+	[TOOL_DODGE] = { "Dodge Tool", "lollipop", "O" },
+	[TOOL_BURN] = { "Burn Tool", "flame", "O" },
+	[TOOL_SPONGE] = { "Sponge Tool", "cloud", "O" },
+	[TOOL_ROTATE_VIEW] = { "Rotate View Tool", "compass", "R" },
 };
 const char *tool_name(Tool t) { return TOOLS[t].name; }
 const char *tool_icon(Tool t) { return TOOLS[t].icon; }
@@ -54,13 +64,33 @@ void session_init(Session *s, Services sv) {
 	s->sel_aa = true;
 	s->jpeg_quality = 90;
 	s->tool = TOOL_BRUSH;
+	brush_default(&s->retouch_brush);
+	s->clone_aligned = true;
+	s->dodge_range = 1;
+	s->dodge_exposure = 0.5f;
+	s->dodge_protect = true;
+	s->sponge_vibrance = true;
+	s->focus_strength = 0.5f;
+	s->focus_protect = true;
+	s->smudge_strength = 0.5f;
+	s->smudge_mode = BLEND_NORMAL;
+	s->chan_rgb_vis[0] = s->chan_rgb_vis[1] = s->chan_rgb_vis[2] = true;
+	s->active_channel = -1;
+	s->active_snap = -1;
 }
 
 /* ---------------- document + history ---------------- */
 
+static void snapshots_clear(Session *s) {
+	for (int i = 0; i < s->nsnaps; i++) doc_free(s->snaps[i].doc);
+	s->nsnaps = 0;
+	s->active_snap = -1;
+}
+
 static void history_clear(Session *s) {
 	for (int i = 0; i < s->nhist; i++) doc_free(s->hist[i].doc);
 	s->nhist = s->hist_pos = 0;
+	snapshots_clear(s);
 }
 
 void session_close_document(Session *s) {
@@ -84,6 +114,14 @@ void session_set_document(Session *s, Document *d, const char *label) {
 	snprintf(s->hist[0].label, sizeof s->hist[0].label, "%s", label);
 	s->nhist = 1;
 	s->hist_pos = 0;
+	s->chan_rgb_vis[0] = s->chan_rgb_vis[1] = s->chan_rgb_vis[2] = true;
+	s->active_channel = -1;
+	s->active_snap = -1;
+	if (cphoto_env_on("CPHOTO_PANELS_REAL")) {
+		s->snaps[0].doc = doc_clone(d);
+		snprintf(s->snaps[0].name, sizeof s->snaps[0].name, "%s", label && label[0] ? label : "Open");
+		s->nsnaps = 1;
+	}
 	s->modified = false;
 }
 
@@ -145,6 +183,7 @@ static void history_push_impl(Session *s, const char *label) {
 	snprintf(s->hist[s->nhist].label, sizeof s->hist[s->nhist].label, "%s", label);
 	s->hist_pos = s->nhist;
 	s->nhist++;
+	s->active_snap = -1;
 	s->modified = true;
 }
 
@@ -169,6 +208,7 @@ static void restore(Session *s, int pos) {
 		session_invalidate_diff(s, cur, d);
 	doc_free(cur);
 	s->hist_pos = pos;
+	s->active_snap = -1;
 	s->sel_changed = true;
 	s->modified = true;
 	PC_ZONE_END();
@@ -191,9 +231,48 @@ bool history_redo(Session *s) {
 }
 
 void history_jump(Session *s, int pos) {
-	if (!s->doc || s->dragging || pos < 0 || pos >= s->nhist || pos == s->hist_pos) return;
+	if (!s->doc || s->dragging || pos < 0 || pos >= s->nhist) return;
+	if (pos == s->hist_pos && s->active_snap < 0) return;
 	s->fade_eligible = false;
 	restore(s, pos);
+	s->active_snap = -1;
+}
+
+bool history_new_snapshot(Session *s, const char *name) {
+	if (!s || !s->doc || s->nsnaps >= MAX_SNAPSHOTS) return false;
+	int idx = s->nsnaps++;
+	s->snaps[idx].doc = doc_clone(s->doc);
+	if (name && name[0]) snprintf(s->snaps[idx].name, sizeof s->snaps[idx].name, "%s", name);
+	else snprintf(s->snaps[idx].name, sizeof s->snaps[idx].name, "Snapshot %d", idx);
+	s->active_snap = idx;
+	return true;
+}
+
+void history_select_snapshot(Session *s, int idx) {
+	if (!s || !s->doc || s->dragging || idx < 0 || idx >= s->nsnaps) return;
+	Document *cur = s->doc;
+	Document *d = doc_clone(s->snaps[idx].doc);
+	memcpy(d->name, cur->name, sizeof d->name);
+	memcpy(d->path, cur->path, sizeof d->path);
+	s->doc = d;
+	if (cur->w != d->w || cur->h != d->h || cur->mode != d->mode || cur->depth != d->depth)
+		session_resize_cache(s);
+	else
+		session_invalidate_diff(s, cur, d);
+	doc_free(cur);
+	s->active_snap = idx;
+	s->fade_eligible = false;
+	s->sel_changed = true;
+}
+
+void history_delete_snapshot(Session *s, int idx) {
+	if (!s || idx < 0 || idx >= s->nsnaps) return;
+	doc_free(s->snaps[idx].doc);
+	if (idx + 1 < s->nsnaps)
+		memmove(&s->snaps[idx], &s->snaps[idx + 1], sizeof(HistSnapshot) * (size_t)(s->nsnaps - idx - 1));
+	s->nsnaps--;
+	if (s->active_snap == idx) s->active_snap = -1;
+	else if (s->active_snap > idx) s->active_snap--;
 }
 
 void session_invalidate(Session *s, Rect r) {
@@ -215,7 +294,7 @@ BrushSettings *session_brush(Session *s) {
 	case TOOL_BRUSH: return &s->brush;
 	case TOOL_PENCIL: return &s->pencil;
 	case TOOL_ERASER: return &s->eraser;
-	default: return NULL;
+	default: return engine_is_retouch_tool(s->tool) ? &s->retouch_brush : NULL;
 	}
 }
 
@@ -350,6 +429,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 	Layer *l = doc_active(d);
 	s->ax = s->px = x;
 	s->ay = s->py = y;
+	if (engine_retouch_down(s, x, y, pressure, mods)) return;
 	switch (s->tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
 		if ((mods & KMOD_ALT) && s->tool != TOOL_ERASER) { /* Alt: eyedropper while painting */
@@ -531,6 +611,7 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 		sample_color(s, x, y, (mods & KMOD_ALT) != 0 && s->tool == TOOL_EYEDROPPER);
 		break;
 	default:
+		if (engine_is_retouch_tool(s->drag_tool)) engine_retouch_move(s, x, y, pressure, mods);
 		break;
 	}
 	s->px = x;
@@ -627,6 +708,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		break;
 	}
 	default:
+		if (engine_is_retouch_tool(s->drag_tool)) engine_retouch_up(s, x, y, mods);
 		break;
 	}
 }
@@ -689,6 +771,7 @@ void tool_cancel(Session *s) {
 		if (s->move_has_sel) { surface_free(&d->selection); d->selection = s->move_sel_pre; }
 		break;
 	default:
+		if (engine_is_retouch_tool(s->drag_tool)) engine_retouch_cancel(s);
 		break;
 	}
 	s->nlasso = 0;
@@ -872,6 +955,7 @@ void layer_new_adjustment(Session *s, AdjustKind kind) {
 	layer_init(&l, d, adjust_name(kind));
 	l.kind = LAYER_ADJUSTMENT;
 	l.adjust = adjust_default(kind);
+	adj_lut_prepare(&l.adjust);
 	d->active = doc_insert_layer(d, d->active + 1, &l);
 	session_invalidate(s, doc_bounds(d));
 	history_push(s, "New Adjustment Layer");
@@ -894,6 +978,7 @@ void layer_adjust_set(Session *s, int i, const Adjust *a, bool commit) {
 	if (l->kind != LAYER_ADJUSTMENT) return;
 	if (!adjust_equal(&l->adjust, a)) {
 		l->adjust = *a;
+		adj_lut_prepare(&l->adjust);
 		session_invalidate(s, doc_bounds(d));
 	}
 	if (commit && adjust_unrecorded(s, l)) {

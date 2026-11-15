@@ -10,6 +10,7 @@
 /* LayerContent kinds of photocraft-doc. Raster and Adjustment are implemented in this port; the
  * rest of the enum is kept so the model does not assume "a layer is a pixel buffer". */
 typedef enum { LAYER_RASTER, LAYER_GROUP, LAYER_ADJUSTMENT, LAYER_FILL, LAYER_TEXT, LAYER_SHAPE, LAYER_SMART } LayerKind;
+typedef enum { FILL_SOLID = 0, FILL_GRADIENT = 1, FILL_PATTERN = 2 } FillKind;
 
 typedef struct {
 	bool transparent; /* Lock transparent pixels */
@@ -109,6 +110,12 @@ typedef struct Layer {
 	bool is_background;
 	LayerKind kind;
 	Adjust adjust;      /* LAYER_ADJUSTMENT: what the layer does to the stack below it */
+	FillKind fill_kind; /* LAYER_FILL (FX10): 0=Solid Color, 1=Gradient, 2=Pattern */
+	float fill_rgb[4];
+	FxGradient fill_grad;
+	int fill_pat_kind;
+	float fill_pat_scale, fill_pat_angle;
+	float fill_pat_fg[4], fill_pat_bg[4];
 	Fx *fx;             /* layer style parameters (NULL when the layer has no style) */
 	bool fx_expanded;   /* whether the layer's Effects sub-rows are expanded in the Layers panel */
 	FxStack *fx_stack;  /* prebuilt effect surfaces behind/over the layer's pixels (NULL when none) */

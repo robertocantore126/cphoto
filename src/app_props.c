@@ -6,6 +6,7 @@
  * Every change applies live; a finished drag, a typed value or a reset is one history step. */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "gui_dialog.h"
 #include "trace/trace.h"
 #include <stdio.h>
 
@@ -114,6 +115,7 @@ static const struct { AdjustKind kind; const char *icon, *cmd; } KINDS[] = {
 	{ ADJ_CHANNEL_MIXER, "palette", "layer.adjustment.channelMixer" },
 	{ ADJ_SELECTIVE_COLOR, "blend", "layer.adjustment.selectiveColor" },
 	{ ADJ_GRADIENT_MAP, "gradient", "layer.adjustment.gradientMap" },
+	{ ADJ_COLOR_LOOKUP, "palette", "layer.adjustment.colorLookup" },
 	{ ADJ_INVERT, "squares-subtract", "layer.adjustment.invert" },
 	{ ADJ_POSTERIZE, "layers", "layer.adjustment.posterize" },
 	{ ADJ_THRESHOLD, "square", "layer.adjustment.threshold" },
@@ -384,6 +386,31 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	y = adjustment_selectors(a, body, content, y, pad, fh, &next, &changed, &commit);
 	if (grad) gradient_header(a, body, content, &y, pad, fh, &next, &changed, &commit);
 	if (photo) photo_header(a, body, content, &y, pad, fh, &next, &changed, &commit);
+	if (next.kind == ADJ_COLOR_LOOKUP) {
+		static const char *luts[10];
+		int nlut = adj_lut_preset_count();
+		for (int i = 0; i < nlut && i < 10; i++) luts[i] = adj_lut_preset_name(i);
+		int pick = iclamp(next.lut_preset, 0, nlut - 1), lw = S(u, 56);
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "3D LUT", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		if (INSIDE(y, fh) && ui_dropdown(u, uid("pp.lut", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), luts, nlut, &pick, NULL) && pick != next.lut_preset) {
+			if (pick == nlut - 1) {
+				if (app_pick_lut_file(a, next.lut_path, sizeof next.lut_path)) next.lut_preset = pick;
+			} else { next.lut_preset = pick; memset(next.lut_path, 0, sizeof next.lut_path); }
+			changed = commit = true;
+		}
+		y += fh + S(u, 8);
+		float st = next.lut_strength * 100.0f;
+		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x1 - pad - S(u, 78), y + fh), "Strength", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		int rn = INSIDE(y, fh) ? ui_number(u, uid("pp.lutst", 0), rect_make(body.x1 - pad - S(u, 74), y, body.x1 - pad, y + fh), &st, 0, 100, 1, "%", 0) : 0;
+		y += fh + S(u, 2);
+		int rs = INSIDE(y, S(u, 18)) ? ui_slider(u, uid("pp.lutsl", 0), rect_make(body.x0 + pad - S(u, 7), y, body.x1 - pad + S(u, 7), y + S(u, 18)), &st, 0, 100, 100, 0) : 0;
+		y += S(u, 28);
+		if (rn || rs) { next.lut_strength = st * 0.01f; changed = true; if (rn == 2 || rs == 2) commit = true; }
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.luttet", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), "Tetrahedral", &next.lut_tetrahedral)) changed = commit = true;
+		y += fh + S(u, 4);
+		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.lutdith", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), "Dither", &next.lut_dither)) changed = commit = true;
+		y += fh + S(u, 8);
+	}
 	if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
 	else parameter_rows(a, body, content, &y, pad, fh, &next, hue || selc ? a->adj_range : a->adj_channel, &changed, &commit);
 	if (hue) {
@@ -446,6 +473,61 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 	if (changed || commit) layer_adjust_set(s, s->doc->active, &next, commit);
 }
 
+static void fill_properties(App *a, Rect body, Layer *l) {
+	Ui *u = &a->ui;
+	Session *s = &a->s;
+	int pad = S(u, 12), fh = S(u, 24), y = body.y0 + S(u, 10);
+	const char *title = l->fill_kind == FILL_GRADIENT ? "Gradient Fill" : l->fill_kind == FILL_PATTERN ? "Pattern Fill" : "Solid Color";
+	draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), title, FONT_MEDIUM, u->t.text, ALIGN_LEFT);
+	y += fh + S(u, 8);
+	fill_rect(&u->fb, rect_make(body.x0 + pad, y, body.x1 - pad, y + imax(1, S(u, 1))), u->t.separator);
+	y += S(u, 10);
+	Layer next = *l;
+	bool ch = false, commit = false;
+	if (l->fill_kind == FILL_SOLID) {
+		Rect sw = rect_xywh(body.x0 + pad, y, S(u, 46), S(u, 24));
+		if (color_swatch(a, uid("pf.col", 0), sw, next.fill_rgb, true)) ch = commit = true;
+		y += S(u, 32);
+		const char *cn[] = { "R", "G", "B" };
+		for (int k = 0; k < 3; k++) {
+			float v = next.fill_rgb[k] * 255.0f;
+			draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 22), y + fh), cn[k], FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+			int rs = ui_slider(u, uid("pf.c", k), rect_make(body.x0 + pad + S(u, 20), y, body.x1 - pad, y + S(u, 20)), &v, 0, 255, 128, 0);
+			if (rs) { next.fill_rgb[k] = fclamp(v / 255.0f, 0.0f, 1.0f); ch = true; if (rs == 2) commit = true; }
+			y += S(u, 26);
+		}
+	} else if (l->fill_kind == FILL_GRADIENT) {
+		static const char *styles[] = { "Linear", "Radial", "Angle", "Reflected", "Diamond" };
+		int st = next.fill_grad.style;
+		if (ui_dropdown(u, uid("pf.gs", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), styles, 5, &st, NULL) && st != next.fill_grad.style) {
+			next.fill_grad.style = st; ch = commit = true;
+		}
+		y += fh + S(u, 8);
+		float ang = next.fill_grad.angle, sc = next.fill_grad.scale * 100.0f;
+		int rn = ui_number(u, uid("pf.ga", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), &ang, -180, 180, 1, "\xC2\xB0", 0);
+		if (rn) { next.fill_grad.angle = ang; ch = true; if (rn == 2) commit = true; }
+		y += fh + S(u, 8);
+		int sn = ui_number(u, uid("pf.gsc", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), &sc, 10, 150, 1, "%", 0);
+		if (sn) { next.fill_grad.scale = sc * 0.01f; ch = true; if (sn == 2) commit = true; }
+		y += fh + S(u, 8);
+		if (ui_checkbox(u, uid("pf.grv", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), "Reverse", &next.fill_grad.reverse)) ch = commit = true;
+	} else {
+		static const char *pnames[] = { "Checkerboard", "Diagonal Stripes", "Dots", "Crosshatch", "Brick", "Hex Grid" };
+		int pk = next.fill_pat_kind;
+		if (ui_dropdown(u, uid("pf.pk", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), pnames, 6, &pk, NULL) && pk != next.fill_pat_kind) {
+			next.fill_pat_kind = pk; ch = commit = true;
+		}
+		y += fh + S(u, 8);
+		float sc = next.fill_pat_scale * 100.0f, ang = next.fill_pat_angle;
+		int sn = ui_number(u, uid("pf.ps", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), &sc, 5, 1000, 1, "%", 0);
+		if (sn) { next.fill_pat_scale = sc * 0.01f; ch = true; if (sn == 2) commit = true; }
+		y += fh + S(u, 8);
+		int an = ui_number(u, uid("pf.pa", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), &ang, -180, 180, 1, "\xC2\xB0", 0);
+		if (an) { next.fill_pat_angle = ang; ch = true; if (an == 2) commit = true; }
+	}
+	if (ch || commit) layer_fill_set(s, s->doc->active, &next, commit);
+}
+
 static void adjustments_grid(App *a, Rect body) {
 	Ui *u = &a->ui;
 	int pad = S(u, 12), y = body.y0 + S(u, 10);
@@ -471,6 +553,7 @@ void app_draw_properties_panel(App *a, Rect body) {
 	} else {
 		Layer *l = d ? doc_active(d) : NULL;
 		if (l && l->kind == LAYER_ADJUSTMENT) adjustment_properties(a, body, l);
+		else if (l && l->kind == LAYER_FILL && cphoto_env_on("CPHOTO_FILL_LAYERS")) fill_properties(a, body, l);
 		else draw_note(a, rect_make(body.x0, body.y0, body.x1, body.y0 + S(u, 60)), "No properties");
 	}
 	fb_reset_clip(&u->fb);

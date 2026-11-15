@@ -445,7 +445,8 @@ static void apply_tf_drag(double p[2], int mods) {
 bool app_transform_press(App *a, int sx, int sy, int button, int mods) {
 	if (!app_transform_active(a) || button != 0) return false;
 	(void)mods;
-	double dx = app_to_doc_x(a, sx + 0.5), dy = app_to_doc_y(a, sy + 0.5);
+	double dx, dy;
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
 	double tol = 12.0 / fmax(a->zoom, 0.05);
 	double p[2] = { dx, dy };
 	g_tf.drag_hit = tf_hit_test(g_tf.quad, g_tf.pivot, p, tol);
@@ -460,7 +461,8 @@ bool app_transform_press(App *a, int sx, int sy, int button, int mods) {
 
 bool app_transform_motion(App *a, double sx, double sy, int mods) {
 	if (!app_transform_active(a) || !g_tf.dragging) return false;
-	double p[2] = { app_to_doc_x(a, sx + 0.5), app_to_doc_y(a, sy + 0.5) };
+	double p[2];
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &p[0], &p[1]);
 	g_tf.drag_moved |= pt_dist(p, g_tf.drag_start) * a->zoom > 2.5;
 	apply_tf_drag(p, mods);
 	return true;
@@ -509,8 +511,17 @@ static void draw_preview_pixels(App *a) {
 	Fb *fb = &a->ui.fb;
 	Rect cr = rect_isect(a->canvas_r, rect_make(0, 0, fb->w, fb->h));
 	if (rect_is_empty(cr) || !g_tf.under_inited) return;
-	Rect vis = rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
-		(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);
+	double vis_xs[2] = { (double)cr.x0, (double)cr.x1 }, vis_ys[2] = { (double)cr.y0, (double)cr.y1 };
+	double vminx = 1e18, vminy = 1e18, vmaxx = -1e18, vmaxy = -1e18;
+	for (int iy = 0; iy < 2; iy++) for (int ix = 0; ix < 2; ix++) {
+		double vx, vy;
+		app_scr_to_doc(a, vis_xs[ix], vis_ys[iy], &vx, &vy);
+		if (vx < vminx) vminx = vx;
+		if (vx > vmaxx) vmaxx = vx;
+		if (vy < vminy) vminy = vy;
+		if (vy > vmaxy) vmaxy = vy;
+	}
+	Rect vis = rect_make((int)floor(vminx), (int)floor(vminy), (int)ceil(vmaxx) + 1, (int)ceil(vmaxy) + 1);
 	cache_count_visible(&g_tf.under_cache, vis);
 	cache_update(&g_tf.under_cache, g_tf.pd_under);
 	if (g_tf.has_above) { cache_count_visible(&g_tf.above_cache, vis); cache_update(&g_tf.above_cache, g_tf.pd_above); }
@@ -524,12 +535,14 @@ static void draw_preview_pixels(App *a) {
 	}
 	int chk = imax(4, S(&a->ui, 8));
 	double rw = fmax(g_tf.rect[2] - g_tf.rect[0], 1e-6), rh = fmax(g_tf.rect[3] - g_tf.rect[1], 1e-6);
+	double rot = cphoto_env_on("CPHOTO_VIEW_NAV") ? a->view_angle : 0.0;
+	double step_x = cos(rot) / a->zoom, step_y = -sin(rot) / a->zoom;
 	for (int sy = cr.y0; sy < cr.y1; sy++) {
-		double dy = app_to_doc_y(a, sy + 0.5);
+		double dx, dy;
+		app_scr_to_doc(a, cr.x0 + 0.5, sy + 0.5, &dx, &dy);
 		int cy_p = ((sy - cr.y0) / chk) & 1;
 		uint32_t *row = fb->px + (size_t)sy * fb->w;
-		for (int sx = cr.x0; sx < cr.x1; sx++) {
-			double dx = app_to_doc_x(a, sx + 0.5);
+		for (int sx = cr.x0; sx < cr.x1; sx++, dx += step_x, dy += step_y) {
 			int r = 0, g = 0, b = 0, al = 0;
 			bool inside_doc = (dx >= 0.0 && dx < d->w && dy >= 0.0 && dy < d->h);
 			if (inside_doc) {
@@ -575,7 +588,7 @@ void app_transform_draw(App *a) {
 	Fb *fb = &a->ui.fb;
 	float sc = a->ui.sc;
 	double sq[4][2];
-	for (int i = 0; i < 4; i++) { sq[i][0] = app_to_scr_x(a, g_tf.quad[i][0]); sq[i][1] = app_to_scr_y(a, g_tf.quad[i][1]); }
+	for (int i = 0; i < 4; i++) app_doc_to_scr(a, g_tf.quad[i][0], g_tf.quad[i][1], &sq[i][0], &sq[i][1]);
 	for (int i = 0; i < 4; i++) {
 		int j = (i + 1) & 3;
 		draw_line(fb, (float)sq[i][0], (float)sq[i][1], (float)sq[j][0], (float)sq[j][1], 1.5f * sc, a->ui.t.accent);
@@ -589,7 +602,9 @@ void app_transform_draw(App *a) {
 		Rect er = rect_xywh((int)lround(mx) - eh / 2, (int)lround(my) - eh / 2, eh, eh);
 		fill_rect(fb, er, rgb(255, 255, 255)); stroke_rrect(fb, er, 0, sc, a->ui.t.accent);
 	}
-	float px = (float)app_to_scr_x(a, g_tf.pivot[0]), py = (float)app_to_scr_y(a, g_tf.pivot[1]);
+	double pxd, pyd;
+	app_doc_to_scr(a, g_tf.pivot[0], g_tf.pivot[1], &pxd, &pyd);
+	float px = (float)pxd, py = (float)pyd;
 	stroke_circle(fb, px, py, 5.0f * sc, 1.5f * sc, a->ui.t.accent);
 	draw_line(fb, px - 8.0f * sc, py, px + 8.0f * sc, py, sc, a->ui.t.accent);
 	draw_line(fb, px, py - 8.0f * sc, px, py + 8.0f * sc, sc, a->ui.t.accent);
@@ -611,7 +626,8 @@ bool app_transform_key(App *a, int vk, int mods) {
 
 LPCWSTR app_transform_cursor(App *a) {
 	if (!app_transform_active(a)) return NULL;
-	double p[2] = { app_to_doc_x(a, a->ui.mx + 0.5), app_to_doc_y(a, a->ui.my + 0.5) };
+	double p[2];
+	app_scr_to_doc(a, a->ui.mx + 0.5, a->ui.my + 0.5, &p[0], &p[1]);
 	TfHit h = tf_hit_test(g_tf.quad, g_tf.pivot, p, 12.0 / fmax(a->zoom, 0.05));
 	if (h.kind == TF_HIT_INSIDE || h.kind == TF_HIT_PIVOT) return IDC_SIZEALL;
 	if (h.kind == TF_HIT_CORNER || h.kind == TF_HIT_EDGE) return IDC_SIZENWSE;

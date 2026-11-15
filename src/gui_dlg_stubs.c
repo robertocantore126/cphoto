@@ -58,12 +58,18 @@ void gui_dlg_new_group_ok(App *a, const GroupParams *p) {
 	layer_new_group(&a->s, p->name, (BlendMode)p->mode, p->opacity * 0.01f, false);
 }
 
+static SolidParams g_solid = { { 0, 0, 0, 1 } };
+static PatternParams g_pat = { 100, 0, 100, BLEND_NORMAL, "" };
+static int g_pat_kind = 0;
+
 void gui_dlg_solid_ok(App *a, const SolidParams *p) {
-	(void)a; (void)p; /* layer.newFillLayer.solidColor: no fill layers in the engine */
+	if (!a || !p || !cphoto_env_on("CPHOTO_FILL_LAYERS")) return;
+	layer_new_fill(&a->s, FILL_SOLID, p->color, NULL, 0, 1.0f, 0.0f);
 }
 
 void gui_dlg_pattern_ok(App *a, const PatternParams *p) {
-	(void)a; (void)p; /* layer.newFillLayer.pattern: no fill layers in the engine */
+	if (!a || !p || !cphoto_env_on("CPHOTO_FILL_LAYERS")) return;
+	layer_new_fill(&a->s, FILL_PATTERN, NULL, NULL, g_pat_kind, fmaxf(p->scale * 0.01f, 0.05f), p->angle);
 }
 
 /* ---- the shells ---- */
@@ -246,38 +252,41 @@ static void group_dialog(App *a) {
 
 static void solid_dialog(App *a) {
 	Ui *u = &a->ui;
-	int w = S(u, 400), h = S(u, 210), y = 0;
+	int w = S(u, 400), h = S(u, 260), y = 0;
 	Rect c = gui_dialog_begin(a, "New Fill Layer: Solid Color", w, h, &y);
-	SolidParams p = { { a->s.fg[0], a->s.fg[1], a->s.fg[2], 1 } };
-	ui_disabled_push(u, true);
-	Rect row = gui_dialog_row(a, c, &y, S(u, 60));
-	Rect sw = rect_xywh(row.x0, row.y0, S(u, 60), S(u, 60));
-	fill_rect(&u->fb, sw, color_f(p.color));
+	bool live = cphoto_env_on("CPHOTO_FILL_LAYERS");
+	ui_disabled_push(u, !live);
+	Rect row = gui_dialog_row(a, c, &y, S(u, 46));
+	Rect sw = rect_xywh(row.x0, row.y0, S(u, 46), S(u, 46));
+	fill_rect(&u->fb, sw, color_f(g_solid.color));
 	stroke_rrect(&u->fb, sw, u->t.radius_sm, 1, u->t.field_border);
-	ui_text_button(u, uid("solid.pick", 0), rect_xywh(sw.x1 + S(u, 12), (sw.y0 + sw.y1 - S(u, 26)) / 2, S(u, 120), S(u, 26)), "Color Picker...", false, true);
+	if (ui_text_button(u, uid("solid.fg", 0), rect_xywh(sw.x1 + S(u, 12), sw.y0 + S(u, 10), S(u, 130), S(u, 26)), "Use Foreground", false, true))
+		memcpy(g_solid.color, a->s.fg, 3 * sizeof(float));
+	const char *cn[] = { "Red:", "Green:", "Blue:" };
+	for (int k = 0; k < 3; k++) {
+		float v = g_solid.color[k] * 255.0f;
+		Rect r = gui_dialog_field(a, c, &y, cn[k], S(u, 140));
+		if (ui_number(u, uid("solid.c", k), r, &v, 0, 255, 1, "", 0)) g_solid.color[k] = fclamp(v / 255.0f, 0.0f, 1.0f);
+	}
 	ui_disabled_pop(u);
-	STUB_END("solid.btn", gui_dlg_solid_ok(a, &p));
+	STUB_END("solid.btn", gui_dlg_solid_ok(a, &g_solid));
 }
 
 static void pattern_dialog(App *a) {
 	Ui *u = &a->ui;
 	int w = S(u, 420), h = S(u, 280), y = 0;
 	Rect c = gui_dialog_begin(a, "New Fill Layer: Pattern", w, h, &y);
-	PatternParams p = { 100, 0, 100, BLEND_NORMAL, "" };
-	ui_disabled_push(u, true);
-	Rect grid = rect_xywh(c.x0 + S(u, 18), y, S(u, 120), S(u, 120));
-	fill_rect(&u->fb, grid, u->t.field);
-	stroke_rrect(&u->fb, grid, u->t.radius_sm, 1, u->t.field_border);
-	for (int gy = 1; gy < 4; gy++)
-		for (int gx = 1; gx < 4; gx++)
-			fill_rect(&u->fb, rect_xywh(grid.x0 + gx * S(u, 30) - 1, grid.y0, grid.x0 + gx * S(u, 30), grid.y1), u->t.field_border);
-	(void)grid;
+	bool live = cphoto_env_on("CPHOTO_FILL_LAYERS");
+	ui_disabled_push(u, !live);
+	static const char *pnames[] = { "Checkerboard", "Diagonal Stripes", "Dots", "Crosshatch", "Brick", "Hex Grid" };
+	Rect pf = gui_dialog_field(a, c, &y, "Pattern:", S(u, 170));
+	ui_dropdown(u, uid("pat.kind", 0), pf, pnames, 6, &g_pat_kind, NULL);
 	Rect sf = gui_dialog_field(a, c, &y, "Scale:", S(u, 70));
-	ui_number(u, uid("pat.scale", 0), sf, &p.scale, 1, 1000, 0.5f, "%", 0);
+	ui_number(u, uid("pat.scale", 0), sf, &g_pat.scale, 5, 1000, 1, "%", 0);
 	Rect af = gui_dialog_field(a, c, &y, "Angle:", S(u, 70));
-	ui_number(u, uid("pat.angle", 0), af, &p.angle, -180, 180, 0.5f, "\xC2\xB0", 0);
+	ui_number(u, uid("pat.angle", 0), af, &g_pat.angle, -180, 180, 1, "\xC2\xB0", 0);
 	ui_disabled_pop(u);
-	STUB_END("pat.btn", gui_dlg_pattern_ok(a, &p));
+	STUB_END("pat.btn", gui_dlg_pattern_ok(a, &g_pat));
 }
 
 void gui_dlg_stub(App *a) {
@@ -287,6 +296,7 @@ void gui_dlg_stub(App *a) {
 		memcpy(g_fill.color, a->s.fg, sizeof g_fill.color);
 		memcpy(g_stroke.color, a->s.fg, sizeof g_stroke.color);
 		memcpy(g_cr.color, a->s.fg, sizeof g_cr.color);
+		memcpy(g_solid.color, a->s.fg, 3 * sizeof(float)); g_solid.color[3] = 1.0f;
 		if (a->dialog == DLG_NEW_GROUP && a->s.doc) {
 			doc_unique_layer_name(a->s.doc, "Group", g_grp.name, sizeof g_grp.name);
 			g_grp.mode = BLEND_PASS_THROUGH;

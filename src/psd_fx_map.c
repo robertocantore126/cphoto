@@ -6,6 +6,7 @@
 #define PC_MEM_TAG MEM_IO
 #include "psd_fx_map.h"
 #include "psd_fx_dist.h"
+#include "ops.h"
 #include "plat.h"
 
 #define FX_EPS (0.5f / 255.0f)
@@ -219,60 +220,11 @@ int fx_lut_satin(const FxContour *c, float lut[256]) {
 }
 
 void fx_gradient_sample(const FxGradient *g, float t, float rgba[4]) {
-	float v = fclamp(t, 0.0f, 1.0f);
-	if (g->nc <= 0) { rgba[0] = rgba[1] = rgba[2] = v; }
-	else if (g->nc == 1 || v <= g->cat[0]) memcpy(rgba, g->crgb[0], sizeof(float) * 3);
-	else if (v >= g->cat[g->nc - 1]) memcpy(rgba, g->crgb[g->nc - 1], sizeof(float) * 3);
-	else {
-		memcpy(rgba, g->crgb[g->nc - 1], sizeof(float) * 3);
-		for (int i = 1; i < g->nc; i++) {
-			if (v > g->cat[i]) continue;
-			float span = g->cat[i] - g->cat[i - 1];
-			float k = span > 1e-6f ? (v - g->cat[i - 1]) / span : 0.0f;
-			for (int c = 0; c < 3; c++) rgba[c] = g->crgb[i - 1][c] + (g->crgb[i][c] - g->crgb[i - 1][c]) * k;
-			break;
-		}
-	}
-	rgba[3] = 1.0f;
-	if (g->na <= 0) return;
-	if (g->na == 1 || v <= g->aat[0]) { rgba[3] = g->aalpha[0]; return; }
-	if (v >= g->aat[g->na - 1]) { rgba[3] = g->aalpha[g->na - 1]; return; }
-	for (int i = 1; i < g->na; i++) {
-		if (v > g->aat[i]) continue;
-		float span = g->aat[i] - g->aat[i - 1];
-		float k = span > 1e-6f ? (v - g->aat[i - 1]) / span : 0.0f;
-		rgba[3] = g->aalpha[i - 1] + (g->aalpha[i] - g->aalpha[i - 1]) * k;
-		return;
-	}
-}
-
-static void grad_units(float angle, float w, float h, float *chord, float *len) {
-	float rad = angle * FX_PI / 180.0f, s = sinf(rad), c = cosf(rad);
-	*len = fmaxf(sqrtf(c * w * c * w + s * h * s * h), 1.0f);
-	*chord = fmaxf(fmin2(w / fmaxf(fabsf(c), 1e-6f), h / fmaxf(fabsf(s), 1e-6f)), 1.0f);
+	op_gradient_sample(g, t, rgba);
 }
 
 float fx_gradient_t(const FxGradient *g, float x, float y, Rect bounds) {
-	float w = (float)imax(rect_w(bounds), 1), h = (float)imax(rect_h(bounds), 1);
-	float cx = (float)bounds.x0 + w * 0.5f, cy = (float)bounds.y0 + h * 0.5f;
-	float rad = g->angle * FX_PI / 180.0f, s = sinf(rad), c = cosf(rad);
-	float dx = x - cx, dy = y - cy, along = dx * c - dy * s, across = dx * s + dy * c;
-	float chord, len, sc = fmaxf(g->scale, 1e-3f), t;
-	grad_units(g->angle, w, h, &chord, &len);
-	chord *= sc;
-	len *= sc;
-	switch (g->style) {
-	case FX_GRAD_RADIAL: t = sqrtf(dx * dx + dy * dy) / (len * 0.5f); break;
-	case FX_GRAD_DIAMOND: t = (fabsf(along) + fabsf(across)) / (len * 0.5f); break;
-	case FX_GRAD_ANGLE:
-		t = (rad - atan2f(-dy, dx)) / (2.0f * FX_PI);
-		t -= floorf(t);
-		break;
-	case FX_GRAD_REFLECTED: t = fabsf((along - 0.5f * (c - s)) / (chord * 0.5f)); break;
-	default: t = (along - 0.5f * (c - s)) / chord + 0.5f; break;
-	}
-	t = fclamp(t, 0.0f, 1.0f);
-	return g->reverse ? 1.0f - t : t;
+	return op_gradient_t(g, x, y, bounds);
 }
 
 float fx_hash(int x, int y) {

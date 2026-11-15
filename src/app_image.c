@@ -1,6 +1,7 @@
 /* Image menu dialogs and extra command/key routing (UX1). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "gui_dialog.h"
 #include <stdio.h>
 
 static struct {
@@ -286,6 +287,22 @@ bool app_extra_command(App *a, const char *id) {
 		if (a->s.doc && cphoto_env_on("CPHOTO_FX_CMDS")) { a->dialog = 22; a->dlg_readonly = false; a->ui.focus = 0; }
 		return true;
 	}
+	if (!strcmp(id, "layer.newFillLayer.solidColor")) {
+		if (a->s.doc && cphoto_env_on("CPHOTO_FILL_LAYERS")) { a->dialog = 19; a->dlg_readonly = false; a->ui.focus = 0; }
+		return true;
+	}
+	if (!strcmp(id, "layer.newFillLayer.gradient")) {
+		if (a->s.doc && cphoto_env_on("CPHOTO_FILL_LAYERS")) app_open_tone_dialog(a, 23);
+		return true;
+	}
+	if (!strcmp(id, "layer.newFillLayer.pattern")) {
+		if (a->s.doc && cphoto_env_on("CPHOTO_FILL_LAYERS")) { a->dialog = 20; a->dlg_readonly = false; a->ui.focus = 0; }
+		return true;
+	}
+	if (!strcmp(id, "image.adjustments.shadowsHighlights")) { app_open_tone_dialog(a, 24); return true; }
+	if (!strcmp(id, "image.adjustments.hdrToning")) { app_open_tone_dialog(a, 25); return true; }
+	if (!strcmp(id, "image.adjustments.matchColor")) { app_open_tone_dialog(a, 26); return true; }
+	if (!strcmp(id, "image.adjustments.replaceColor")) { app_open_tone_dialog(a, 27); return true; }
 	int fk = fx_cmd_kind(id);
 	if (fk >= 0) {
 		if (app_fx_can_style(&a->s)) app_open_fx_dialog(a, a->s.doc->active, fk);
@@ -317,6 +334,10 @@ bool app_extra_key(App *a, int vk, int mods) {
 	if (ctrl && !shift && !alt && vk == 'T') { app_command(a, "edit.freeTransform"); return true; }
 	if (ctrl && alt && vk == 'I') { app_command(a, "image.imageSize"); return true; }
 	if (ctrl && alt && vk == 'C') { app_command(a, "image.canvasSize"); return true; }
+	if (cphoto_env_on("CPHOTO_FILTERS_EX")) {
+		if (ctrl && alt && !shift && vk == 'F') { app_command(a, "filter.lastFilter"); return true; }
+		if (ctrl && shift && !alt && vk == 'X') { app_command(a, "filter.liquify"); return true; }
+	}
 	return false;
 }
 

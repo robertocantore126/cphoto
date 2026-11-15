@@ -107,6 +107,23 @@ static void pen_point(HWND hwnd, const POINTER_PEN_INFO *pi, double *x, double *
 	*x = p.x;
 	*y = p.y;
 	*pressure = (pi->penMask & PEN_MASK_PRESSURE) ? pi->pressure / 1024.0f : 1.0f;
+	if (cphoto_env_on("CPHOTO_PEN_INK")) {
+		g_app.pen_tilt_x = (pi->penMask & PEN_MASK_TILT_X) ? (float)pi->tiltX / 90.0f : 0.0f;
+		g_app.pen_tilt_y = (pi->penMask & PEN_MASK_TILT_Y) ? (float)pi->tiltY / 90.0f : 0.0f;
+	}
+}
+
+static void pen_sync_eraser(const POINTER_PEN_INFO *pi) {
+	if (!cphoto_env_on("CPHOTO_PEN_INK")) return;
+	bool eraser = (pi->penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER)) != 0;
+	if (eraser && !g_app.pen_eraser_active) {
+		g_app.pen_prev_tool = g_app.s.tool;
+		g_app.pen_eraser_active = true;
+		if (g_app.s.tool != TOOL_ERASER) session_set_tool(&g_app.s, TOOL_ERASER);
+	} else if (!eraser && g_app.pen_eraser_active) {
+		g_app.pen_eraser_active = false;
+		if (g_app.s.tool == TOOL_ERASER) session_set_tool(&g_app.s, g_app.pen_prev_tool);
+	}
 }
 
 static LRESULT handle_pointer(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -118,11 +135,19 @@ static LRESULT handle_pointer(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	double x, y;
 	float pr;
 	pen_point(hwnd, &pi, &x, &y, &pr);
+	pen_sync_eraser(&pi);
 	Ui *u = &g_app.ui;
 	u->mx = (int)x;
 	u->my = (int)y;
 	if (msg == WM_POINTERDOWN) {
 		bool barrel = (pi.penFlags & PEN_FLAG_BARREL) != 0;
+		if (barrel && cphoto_env_on("CPHOTO_PEN_INK")) {
+			if (app_canvas_press(&g_app, (int)x, (int)y, 2, pr, key_mods(), true)) {
+				g_pen_ui = true;
+				paint_now(hwnd);
+				return 0;
+			}
+		}
 		if (!barrel && app_canvas_press(&g_app, (int)x, (int)y, 0, pr, key_mods(), true)) {
 			g_pen_ui = false;
 			SetCapture(hwnd);
@@ -222,6 +247,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	}
 	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+		if (a->pen_eraser_active && cphoto_env_on("CPHOTO_PEN_INK")) {
+			a->pen_eraser_active = false;
+			if (a->s.tool == TOOL_ERASER) session_set_tool(&a->s, a->pen_prev_tool);
+		}
 		u->mx = x;
 		u->my = y;
 		u->mods = key_mods();

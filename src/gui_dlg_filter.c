@@ -65,6 +65,7 @@ void gui_dlg_filter_apply(App *a) {
 }
 
 void gui_dlg_filter(App *a) {
+	if (cphoto_env_on("CPHOTO_FILTERS_EX")) { gui_dlg_filter_ex(a); return; }
 	Ui *u = &a->ui;
 	bool noise = a->filter == FILTER_ADD_NOISE;
 	int rows = (a->filter == FILTER_UNSHARP_MASK || noise) ? 3 : 2;

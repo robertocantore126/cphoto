@@ -166,12 +166,33 @@ static void hand_zoom_bar(App *a, Rect bar, const char *icon) {
 	if (ui_text_button(u, uid("opt.fit", 0), rect_xywh(x, (bar.y0 + bar.y1 - h) / 2, bw, h), "Fit Screen", false, a->s.doc != NULL))
 		app_command(a, "view.fit");
 	x += bw + S(u, 10);
-	ui_disabled_push(u, true);
+	bool nav = cphoto_env_on("CPHOTO_VIEW_NAV");
 	bool dummy = false, fill = false;
-	ui_checkbox(u, uid("opt.scrubby", 0), rect_xywh(x, bar.y0, S(u, 120), rect_h(bar)), "Scrubby Zoom", &dummy);
+	ui_disabled_push(u, !nav);
+	ui_checkbox(u, uid("opt.scrubby", 0), rect_xywh(x, bar.y0, S(u, 120), rect_h(bar)), "Scrubby Zoom", nav ? &a->scrubby_zoom : &dummy);
+	ui_disabled_pop(u);
 	x += S(u, 130);
+	ui_disabled_push(u, true);
 	ui_checkbox(u, uid("opt.resize", 0), rect_xywh(x, bar.y0, S(u, 200), rect_h(bar)), "Resize Windows to Fit", &fill);
 	ui_disabled_pop(u);
+}
+
+static void rotate_view_bar(App *a, Rect bar) {
+	Ui *u = &a->ui;
+	int x = gui_bar_icon(a, bar, "compass");
+	int bw = S(u, 96), h = S(u, 26);
+	float deg = (float)(a->view_angle * (180.0 / 3.14159265358979323846));
+	x = gui_label_at(a, x, bar, "Angle:");
+	if (ui_number(u, uid("opt.rotdeg", 0), gui_field_at(a, &x, bar, S(u, 64)), &deg, -180.0f, 180.0f, 1.0f, "%.1f", 0))
+		a->view_angle = deg * (3.14159265358979323846 / 180.0);
+	if (ui_text_button(u, uid("opt.rotreset", 0), rect_xywh(x, (bar.y0 + bar.y1 - h) / 2, bw, h), "Reset View", false, a->s.doc != NULL && a->view_angle != 0.0))
+		a->view_angle = 0.0;
+	x += bw + S(u, 8);
+	if (ui_text_button(u, uid("opt.100", 0), rect_xywh(x, (bar.y0 + bar.y1 - h) / 2, bw, h), "100%", false, a->s.doc != NULL))
+		app_command(a, "view.actual");
+	x += bw + S(u, 8);
+	if (ui_text_button(u, uid("opt.fit", 0), rect_xywh(x, (bar.y0 + bar.y1 - h) / 2, bw, h), "Fit Screen", false, a->s.doc != NULL))
+		app_command(a, "view.fit");
 }
 
 static void wand_bar(App *a, Rect bar) {
@@ -209,6 +230,11 @@ void gui_options_bar(App *a, Rect bar) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
 		gui_opts_paint(a, bar);
 		break;
+	case TOOL_SPOT_HEALING: case TOOL_HEALING: case TOOL_CLONE_STAMP:
+	case TOOL_BLUR: case TOOL_SHARPEN: case TOOL_SMUDGE:
+	case TOOL_DODGE: case TOOL_BURN: case TOOL_SPONGE:
+		gui_opts_retouch(a, bar);
+		break;
 	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_LASSO: case TOOL_POLY_LASSO: case TOOL_MAG_LASSO:
 		gui_opts_select(a, bar);
 		break;
@@ -234,6 +260,10 @@ void gui_options_bar(App *a, Rect bar) {
 		break;
 	case TOOL_HAND:
 		hand_zoom_bar(a, bar, "hand");
+		break;
+	case TOOL_ROTATE_VIEW:
+		if (cphoto_env_on("CPHOTO_VIEW_NAV")) rotate_view_bar(a, bar);
+		else preview_bar(a, bar, 4);
 		break;
 	case TOOL_ZOOM:
 		hand_zoom_bar(a, bar, "zoom-in");

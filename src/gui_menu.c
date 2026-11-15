@@ -127,10 +127,20 @@ static bool row_ok(App *a, const char *id) {
 		return app_fx_can_style(&a->s);
 	}
 	if (!strcmp(real, "layer.new.group")) return a->s.doc != NULL && cphoto_env_on("CPHOTO_GROUPS");
+	if (!strncmp(real, "layer.newFillLayer.", 19)) return a->s.doc != NULL && cphoto_env_on("CPHOTO_FILL_LAYERS");
+	if (!strcmp(real, "image.adjustments.shadowsHighlights") || !strcmp(real, "image.adjustments.hdrToning") ||
+	    !strcmp(real, "image.adjustments.matchColor") || !strcmp(real, "image.adjustments.replaceColor")) {
+		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
+		return l && l->kind == LAYER_RASTER && !layer_pixels_locked(l) && cphoto_env_on("CPHOTO_ADJUST_EX");
+	}
 	if (!strncmp(real, "view.", 5)) return a->s.doc != NULL;
 	if (!strcmp(real, "image.imageSize") || !strcmp(real, "image.canvasSize")) return a->s.doc != NULL;
 	if (!strcmp(real, "image.rotation.arbitrary") || !strcmp(real, "image.trim")) return a->s.doc != NULL;
 	if (!strncmp(real, "filter.", 7)) { /* a filter needs pixels: the layer, or its targeted mask */
+		bool base = !strcmp(real, "filter.gaussianBlur") || !strcmp(real, "filter.boxBlur") ||
+			!strcmp(real, "filter.unsharpMask") || !strcmp(real, "filter.addNoise");
+		if (!base && !cphoto_env_on("CPHOTO_FILTERS_EX")) return false;
+		if (!strcmp(real, "filter.lastFilter") && !a->has_last_filter) return false;
 		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
 		return l && (l->kind == LAYER_RASTER || (a->s.mask_edit && l->has_mask));
 	}

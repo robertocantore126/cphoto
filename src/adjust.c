@@ -383,12 +383,14 @@ const char *adjust_name(AdjustKind k) {
 	case ADJ_CHANNEL_MIXER: return "Channel Mixer";
 	case ADJ_SELECTIVE_COLOR: return "Selective Color";
 	case ADJ_GRADIENT_MAP: return "Gradient Map";
+	case ADJ_COLOR_LOOKUP: return "Color Lookup";
+	case ADJ_EQUALIZE: return "Equalize";
 	default: return "";
 	}
 }
 
 bool adjust_has_params(AdjustKind k) {
-	return k != ADJ_NONE && k != ADJ_INVERT && k != ADJ_DESATURATE && k < ADJ_KIND_COUNT;
+	return k != ADJ_NONE && k != ADJ_INVERT && k != ADJ_DESATURATE && k != ADJ_EQUALIZE && k < ADJ_KIND_COUNT;
 }
 
 /* Per-channel tone curves go through the memoised table; Posterize and Threshold stay per pixel
@@ -428,6 +430,7 @@ Adjust adjust_default(AdjustKind k) {
 	a.sel_relative = true; /* Photoshop's default method */
 	/* Gradient Map's default stops are black to white (adjust_params.rs gradientMap) */
 	a.grad_stop[1][0] = a.grad_stop[1][1] = a.grad_stop[1][2] = 1.0f;
+	a.lut_strength = 1.0f;
 	return a;
 }
 
@@ -473,6 +476,11 @@ bool adjust_is_identity(const Adjust *a) {
 		/* black to white is grey, not the pixel: only a plain foreground-to-background map
 		 * that reads the pixel back unchanged counts as identity */
 		return false;
+	case ADJ_COLOR_LOOKUP:
+		if (!cphoto_env_on("CPHOTO_ADJUST_EX") || a->lut_strength <= 0.0f) return true;
+		return a->lut_preset <= 0 && !a->lut_path[0];
+	case ADJ_EQUALIZE:
+		return !cphoto_env_on("CPHOTO_ADJUST_EX");
 	default: return false; /* Black & White, Posterize, Threshold always change something */
 	}
 }
@@ -499,6 +507,9 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 	if (memcmp(a->sel, b->sel, sizeof a->sel) || a->sel_relative != b->sel_relative) return false;
 	if (memcmp(a->grad_stop, b->grad_stop, sizeof a->grad_stop) ||
 		a->grad_reverse != b->grad_reverse || a->grad_dither != b->grad_dither) return false;
+	if (a->lut_preset != b->lut_preset || a->lut_tetrahedral != b->lut_tetrahedral ||
+		a->lut_dither != b->lut_dither || a->lut_strength != b->lut_strength ||
+		strcmp(a->lut_path, b->lut_path) != 0) return false;
 	return a->posterize == b->posterize && a->threshold == b->threshold;
 }
 
@@ -618,6 +629,9 @@ static void adjust_pixel(float *p, const PixelCtx *c, float dither) {
 		break;
 	case ADJ_GRADIENT_MAP:
 		gradient_map_px(a, p, dither);
+		break;
+	case ADJ_COLOR_LOOKUP:
+		if (cphoto_env_on("CPHOTO_ADJUST_EX")) adj_lut3d_px(a, p, dither);
 		break;
 	case ADJ_BLACK_WHITE: { /* 32-bit greys keep superwhites up to 16 (color.rs) */
 		float g = fclamp(black_white_gray(p, a->bw), 0, is_hdr(quantum) ? 16.0f : 1.0f);
@@ -754,6 +768,7 @@ static void channel_mixer_px(const PixelCtx *c, float px[3]) {
 
 void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *coverage, int quantum) {
 	if (!a || a->kind == ADJ_NONE || mix <= 0.0f || adjust_is_identity(a)) return;
+	if (a->kind == ADJ_EQUALIZE) { adj_equalize_buf(rgba, n, mix, coverage); return; }
 	const AdjustLut *lut = adjust_needs_lut(a->kind) ? lut_for(a, quantum) : NULL;
 	PixelCtx ctx;
 	pixel_ctx_init(&ctx, a, quantum);

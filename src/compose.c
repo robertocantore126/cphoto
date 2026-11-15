@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_SCRATCH
 #include "compose.h"
+#include "ops.h"
 #include "trace/trace.h"
 
 /* Per-worker scratch (docs/RULES.md 4.3: no allocation per item in a parallel loop). Slot 0 is
@@ -129,7 +130,7 @@ static int first_layer(const Document *d, Rect r) {
 	if (!g_cover_skip) return 0;
 	for (int li = d->nlayers - 1; li > 0; li--) {
 		const Layer *l = &d->layers[li];
-		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->parent_id != 0) continue;
+		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->kind == LAYER_FILL || l->parent_id != 0) continue;
 		if (!layer_blend_if_is_default(l) || l->knockout != 0) continue;
 		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled)) continue;
 		if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) continue;
@@ -189,35 +190,73 @@ static void compose_group_layer(const Document *d, const Layer *l, Rect r, float
 	blend_src(out, grp, w, h, r, l->blend, l->opacity * l->fill_opacity);
 }
 
+static void compose_source_finish(const Layer *l, int w, int h, Rect r, float *out, float *src,
+	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
+	bool clipped, float *base_alpha, bool *base_loaded) {
+	size_t n = (size_t)w * h;
+	float opacity = l->opacity * l->fill_opacity;
+	if (masked) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= cov[i];
+	if (!l->clipped) {
+		for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
+		*base_loaded = true;
+	} else if (clipped) {
+		for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
+	}
+	if (l->knockout != 0 && cphoto_env_on("CPHOTO_BLEND_OPTIONS"))
+		apply_knockout(out, l->knockout == 1 ? knock_shallow : knock_deep, src, n, l->opacity);
+	if (opacity > 0.0f) {
+		apply_blend_if(l, out, src, n);
+		blend_src(out, src, w, h, r, l->blend, opacity);
+	}
+}
+
+static void fill_layer_eval(const Layer *l, const Document *d, Rect lr, float *src) {
+	int w = rect_w(lr), h = rect_h(lr);
+	size_t n = (size_t)w * h;
+	if (l->fill_kind == FILL_SOLID) {
+		float c[4] = { l->fill_rgb[0], l->fill_rgb[1], l->fill_rgb[2], fclamp(l->fill_rgb[3], 0.0f, 1.0f) };
+		for (size_t i = 0; i < n; i++) memcpy(src + i * 4, c, 4 * sizeof(float));
+		return;
+	}
+	if (l->fill_kind == FILL_GRADIENT) {
+		Rect b = doc_bounds(d);
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++) {
+				float t = op_gradient_t(&l->fill_grad, (float)(lr.x0 + x) + 0.5f, (float)(lr.y0 + y) + 0.5f, b);
+				op_gradient_sample(&l->fill_grad, t, src + ((size_t)y * w + x) * 4);
+			}
+		return;
+	}
+	uint8_t pbuf[32 * 16 * 4];
+	PatternTile pat = { 0, 0, pbuf };
+	op_pattern_builtin_tile((PatternKind)l->fill_pat_kind, l->fill_pat_fg, l->fill_pat_bg, pbuf, &pat.w, &pat.h);
+	float inv_s = 1.0f / fmax2(l->fill_pat_scale, 0.05f);
+	float rad = -l->fill_pat_angle * 0.0174532925f, cs = cosf(rad), sn = sinf(rad);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			float sx = (float)(lr.x0 + x), sy = (float)(lr.y0 + y);
+			op_pattern_sample(&pat, (sx * cs - sy * sn) * inv_s, (sx * sn + sy * cs) * inv_s, src + ((size_t)y * w + x) * 4);
+		}
+}
+
 static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rect r, float *out,
 	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
 	bool clipped, float *base_alpha, bool *base_loaded) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
 	float *src = scratch_get(1, n * 4);
-	(void)d;
 	bool mask_fx = l->mask_hides_fx && cphoto_env_on("CPHOTO_BLEND_OPTIONS");
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
 	if (has_fx && l->fx_stack->next > 0)
 		compose_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, src, out);
-	float opacity = l->opacity * l->fill_opacity;
-	if (!layer_touches(l, lr)) {
+	if (l->kind == LAYER_FILL) {
+		fill_layer_eval(l, d, lr, src);
+		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded);
+	} else if (!layer_touches(l, lr)) {
 		if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }
 	} else {
 		surface_read_rgba_region(&l->pixels, lr, src);
-		if (masked) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= cov[i];
-		if (!l->clipped) {
-			for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
-			*base_loaded = true;
-		} else if (clipped) {
-			for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
-		}
-		if (l->knockout != 0 && cphoto_env_on("CPHOTO_BLEND_OPTIONS"))
-			apply_knockout(out, l->knockout == 1 ? knock_shallow : knock_deep, src, n, l->opacity);
-		if (opacity > 0.0f) {
-			apply_blend_if(l, out, src, n);
-			blend_src(out, src, w, h, r, l->blend, opacity);
-		}
+		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded);
 	}
 	if (has_fx && l->fx_stack->nover > 0)
 		compose_fx_planes(l->fx_stack->over, l->fx_stack->nover, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, src, out);
@@ -264,6 +303,7 @@ static void compose_list(const Document *d, uint64_t parent_id, int start_li, Re
 			compose_group_layer(d, l, r, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded, depth);
 			continue;
 		}
+		if (l->kind == LAYER_FILL && !cphoto_env_on("CPHOTO_FILL_LAYERS")) continue;
 		compose_raster_layer(l, d, lr, r, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded);
 	}
 }

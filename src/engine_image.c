@@ -515,3 +515,123 @@ bool session_convert_depth(Session *s, SampleType depth) {
 	history_push(s, sample_name(depth));
 	return true;
 }
+
+void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGradient *grad, int pat_kind, float pat_scale, float pat_angle) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || !cphoto_env_on("CPHOTO_FILL_LAYERS")) return;
+	const char *base = kind == FILL_GRADIENT ? "Gradient Fill" : kind == FILL_PATTERN ? "Pattern Fill" : "Color Fill";
+	char name[96];
+	doc_unique_layer_name(d, base, name, sizeof name);
+	Layer l;
+	layer_init(&l, d, name);
+	l.kind = LAYER_FILL;
+	l.fill_kind = kind;
+	if (rgba) memcpy(l.fill_rgb, rgba, sizeof l.fill_rgb);
+	else { memcpy(l.fill_rgb, s->fg, 3 * sizeof(float)); l.fill_rgb[3] = 1.0f; }
+	if (grad) l.fill_grad = *grad;
+	else {
+		l.fill_grad.nc = 2; l.fill_grad.cat[0] = 0.0f; l.fill_grad.cat[1] = 1.0f;
+		memcpy(l.fill_grad.crgb[0], s->fg, 3 * sizeof(float));
+		memcpy(l.fill_grad.crgb[1], s->bg, 3 * sizeof(float));
+		l.fill_grad.na = 2; l.fill_grad.aat[0] = 0.0f; l.fill_grad.aat[1] = 1.0f;
+		l.fill_grad.aalpha[0] = 1.0f; l.fill_grad.aalpha[1] = 0.0f;
+		l.fill_grad.angle = 90.0f; l.fill_grad.scale = 1.0f; l.fill_grad.align = true;
+	}
+	l.fill_pat_kind = pat_kind;
+	l.fill_pat_scale = fmaxf(pat_scale, 0.05f);
+	l.fill_pat_angle = pat_angle;
+	memcpy(l.fill_pat_fg, s->fg, sizeof l.fill_pat_fg);
+	memcpy(l.fill_pat_bg, s->bg, sizeof l.fill_pat_bg);
+	d->active = doc_insert_layer(d, d->active + 1, &l);
+	session_invalidate(s, doc_bounds(d));
+	history_push(s, base);
+}
+
+static bool fill_equal(const Layer *a, const Layer *b) {
+	if (a->fill_kind != b->fill_kind) return false;
+	if (memcmp(a->fill_rgb, b->fill_rgb, sizeof a->fill_rgb) != 0) return false;
+	if (memcmp(&a->fill_grad, &b->fill_grad, sizeof a->fill_grad) != 0) return false;
+	return a->fill_pat_kind == b->fill_pat_kind && a->fill_pat_scale == b->fill_pat_scale &&
+		a->fill_pat_angle == b->fill_pat_angle &&
+		memcmp(a->fill_pat_fg, b->fill_pat_fg, sizeof a->fill_pat_fg) == 0 &&
+		memcmp(a->fill_pat_bg, b->fill_pat_bg, sizeof a->fill_pat_bg) == 0;
+}
+
+void layer_fill_set(Session *s, int i, const Layer *src, bool commit) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || !src || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FILL_LAYERS")) return;
+	Layer *l = &d->layers[i];
+	if (l->kind != LAYER_FILL) return;
+	if (!fill_equal(l, src)) {
+		l->fill_kind = src->fill_kind;
+		memcpy(l->fill_rgb, src->fill_rgb, sizeof l->fill_rgb);
+		l->fill_grad = src->fill_grad;
+		l->fill_pat_kind = src->fill_pat_kind;
+		l->fill_pat_scale = fmaxf(src->fill_pat_scale, 0.05f);
+		l->fill_pat_angle = src->fill_pat_angle;
+		memcpy(l->fill_pat_fg, src->fill_pat_fg, sizeof l->fill_pat_fg);
+		memcpy(l->fill_pat_bg, src->fill_pat_bg, sizeof l->fill_pat_bg);
+		session_invalidate(s, doc_bounds(d));
+	}
+	if (commit) history_push(s, "Modify Fill Layer");
+}
+
+bool session_tone_shadows_highlights(Session *s, const ShadowsHighlightsParams *p) {
+	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
+	Layer *l = doc_active(s->doc);
+	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
+	Rect dm = op_shadows_highlights(s->doc, l, p);
+	if (rect_is_empty(dm)) return false;
+	session_refresh_layer_fx(s, l);
+	session_invalidate(s, dm);
+	history_push(s, "Shadows/Highlights");
+	return true;
+}
+
+bool session_tone_hdr_toning(Session *s, const HdrToningParams *p) {
+	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
+	Layer *l = doc_active(s->doc);
+	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
+	Rect dm = op_hdr_toning(s->doc, p);
+	if (rect_is_empty(dm)) return false;
+	session_refresh_layer_fx(s, l);
+	session_invalidate(s, dm);
+	history_push(s, "HDR Toning");
+	return true;
+}
+
+bool session_tone_match_color(Session *s, const MatchColorParams *p) {
+	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
+	Layer *l = doc_active(s->doc);
+	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
+	Rect dm = op_match_color(s->doc, l, p);
+	if (rect_is_empty(dm)) return false;
+	session_refresh_layer_fx(s, l);
+	session_invalidate(s, dm);
+	history_push(s, "Match Color");
+	return true;
+}
+
+bool session_tone_replace_color(Session *s, const ReplaceColorParams *p) {
+	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
+	Layer *l = doc_active(s->doc);
+	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
+	Rect dm = op_replace_color(s->doc, l, p);
+	if (rect_is_empty(dm)) return false;
+	session_refresh_layer_fx(s, l);
+	session_invalidate(s, dm);
+	history_push(s, "Replace Color");
+	return true;
+}
+
+bool session_tone_equalize(Session *s) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
+	Layer *l = doc_active(s->doc);
+	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
+	Rect dm = op_equalize(s->doc, l);
+	if (rect_is_empty(dm)) return false;
+	session_refresh_layer_fx(s, l);
+	session_invalidate(s, dm);
+	history_push(s, "Equalize");
+	return true;
+}

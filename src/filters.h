@@ -6,7 +6,29 @@
 
 #include "base.h"
 
-typedef enum { FILTER_GAUSSIAN_BLUR, FILTER_BOX_BLUR, FILTER_UNSHARP_MASK, FILTER_ADD_NOISE } FilterKind;
+typedef enum {
+	FILTER_GAUSSIAN_BLUR, FILTER_BOX_BLUR, FILTER_UNSHARP_MASK, FILTER_ADD_NOISE,
+	/* FX8 Blur */
+	FILTER_AVERAGE, FILTER_BLUR, FILTER_BLUR_MORE, FILTER_MOTION_BLUR, FILTER_RADIAL_BLUR,
+	FILTER_SURFACE_BLUR, FILTER_LENS_BLUR, FILTER_SHAPE_BLUR, FILTER_SMART_BLUR,
+	/* FX8 Sharpen */
+	FILTER_SHARPEN, FILTER_SHARPEN_MORE, FILTER_SHARPEN_EDGES, FILTER_SMART_SHARPEN,
+	/* FX8 Noise */
+	FILTER_DESPECKLE, FILTER_MEDIAN, FILTER_DUST_SCRATCHES, FILTER_REDUCE_NOISE,
+	/* FX8 Pixelate */
+	FILTER_MOSAIC, FILTER_CRYSTALLIZE, FILTER_POINTILLIZE, FILTER_COLOR_HALFTONE,
+	FILTER_MEZZOTINT, FILTER_FACET, FILTER_FRAGMENT,
+	/* FX8 Distort */
+	FILTER_DISPLACE, FILTER_PINCH, FILTER_POLAR, FILTER_RIPPLE, FILTER_SHEAR,
+	FILTER_SPHERIZE, FILTER_TWIRL, FILTER_WAVE, FILTER_ZIGZAG,
+	/* FX8 Render */
+	FILTER_CLOUDS, FILTER_DIFF_CLOUDS, FILTER_FIBERS, FILTER_LENS_FLARE,
+	/* FX8 Stylize */
+	FILTER_EMBOSS, FILTER_FIND_EDGES, FILTER_SOLARIZE,
+	/* FX8 Other */
+	FILTER_HIGH_PASS, FILTER_MINIMUM, FILTER_MAXIMUM, FILTER_OFFSET, FILTER_CUSTOM,
+	FILTER_KIND_COUNT
+} FilterKind;
 
 /* The dialog's parameters, in Photoshop's units (crates/engine/src/filters.rs): radius in pixels,
  * amount in percent, threshold in levels. */
@@ -36,5 +58,57 @@ int filter_halo(const FilterParams *p);
 /* Reads (rx, ry, rw, rh) and everything the kernel needs around it from in, writes the rectangle
  * to out. Both buffers are w x h; the samples outside the rectangle are scratch. */
 void filter_apply(const FilterParams *p, const FilterPass *f);
+
+/* Extended parameters & helpers for FX8 (CPHOTO_FILTERS_EX). Kept separate from FilterParams
+ * so legacy callers using FilterParams initializers remain unaffected. */
+typedef struct {
+	FilterParams base;
+	float angle, distance, cell, dx, dy;
+	float cx, cy;
+	float scale, offset;
+	float wl_min, wl_max, amp_min, amp_max;
+	float noise, sharpen, color_denoise, curvature;
+	int mode, quality, edge, waves, blades, lens, preserve, mezzo;
+	bool stretch, invert, jpeg;
+	float kernel[25];
+	float shear_y[5];
+	float fg[4], bg[4];
+	const float *map_rgba;
+	int map_w, map_h;
+} FilterExParams;
+
+const char *filter_ex_name(FilterKind k);
+int filter_ex_halo(const FilterExParams *p);
+bool filter_ex_needs_full(FilterKind k);
+bool filter_ex_has_dialog(FilterKind k);
+void filter_ex_defaults(FilterKind k, FilterExParams *p);
+void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
+void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
+
+/* Liquify displacement field (FX8, filters_liquify.c). */
+typedef enum {
+	LIQ_FORWARD_WARP = 0, LIQ_RECONSTRUCT, LIQ_SMOOTH, LIQ_TWIRL_CW, LIQ_TWIRL_CCW,
+	LIQ_PUCKER, LIQ_BLOAT, LIQ_PUSH_LEFT, LIQ_FREEZE, LIQ_THAW, LIQ_TOOL_COUNT
+} LiqTool;
+
+typedef struct {
+	int bx0, by0, bw, bh;
+	int gw, gh;
+	double cell;
+	float *d;       /* gw * gh * 2 (dx, dy) */
+	float *freeze;  /* gw * gh (0..1) */
+} LiqField;
+
+bool liq_field_init(LiqField *lf, int bx0, int by0, int bw, int bh);
+void liq_field_free(LiqField *lf);
+void liq_field_dab(LiqField *lf, LiqTool tool, double cx, double cy, double dx, double dy,
+                   float size, float density, float pressure, float rate);
+void liq_field_stroke_seg(LiqField *lf, LiqTool tool, double x0, double y0, double x1, double y1,
+                          float size, float density, float pressure, float rate, double *carry);
+void liq_field_reconstruct_all(LiqField *lf, float amount01);
+void liq_field_freeze_op(LiqField *lf, int op); /* 0 thaw all, 1 freeze all, 2 invert */
+void liq_field_render_proxy(const LiqField *lf, const float *src, int sw, int sh,
+                            float *dst, int dw, int dh, bool show_mesh, bool show_mask);
+void filter_liquify_apply(const LiqField *lf, const FilterPass *f);
 
 #endif
