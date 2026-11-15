@@ -8,6 +8,7 @@
 #include "psd_fx.h"
 #include "psd_fx_dist.h"
 #include "psd_fx_map.h"
+#include "ops.h"
 #include <stdio.h>
 
 #define FX_EPS (0.5f / 255.0f)
@@ -21,6 +22,14 @@ typedef struct {
 	int w, h;
 	FxMap shape;
 } Ctx;
+
+static float fx_angle_of(const Ctx *c, const FxEffect *e) {
+	return (e->use_global_light && c->d && cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) ? c->d->global_light_angle : e->angle;
+}
+
+static float fx_alt_of(const Ctx *c, const FxEffect *e) {
+	return (e->use_global_light && c->d && cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) ? c->d->global_light_altitude : e->altitude;
+}
 
 typedef struct { int paint; float width, depth; bool pillow; } BevelGeom; /* paint: 0 in, 1 out, 2 both */
 
@@ -59,7 +68,7 @@ static FxMap map_shadow(const Ctx *c, const FxEffect *e, bool inner) {
 	if (inner) for (size_t i = 0; i < (size_t)c->w * c->h; i++) src.v[i] = 1.0f - c->shape.v[i];
 	else fxmap_copy(&src, &c->shape);
 	float dx, dy, lut[256];
-	offset_of(e->angle, e->distance, &dx, &dy);
+	offset_of(fx_angle_of(c, e), e->distance, &dx, &dy);
 	fxmap_shift(&m, &src, dx, dy, inner ? 1.0f : 0.0f);
 	fxmap_dilate(&m, roundf(e->size * e->spread));
 	fxmap_tent(&m, e->size * (1.0f - e->spread));
@@ -234,7 +243,7 @@ static bool on_bevel(const FxMap *h, int x, int y, bool reach_past) {
 static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float depth, int region, bool reach_past, FxMap *hi, FxMap *sh) {
 	float light[3], se, gloss[256];
 	int has_gloss = fx_contour_lut(&e->gloss, gloss);
-	float a = e->angle * 3.14159265f / 180.0f, al = e->altitude * 3.14159265f / 180.0f;
+	float a = fx_angle_of(c, e) * 3.14159265f / 180.0f, al = fx_alt_of(c, e) * 3.14159265f / 180.0f;
 	/* `lagl` is where the light sits: at 120deg it comes from up and to the left, on screen
 	 * coordinates (y down), so the vector points at it and the facets facing it are the lit ones.
 	 * The effect fixtures keep `useGlobalLight` off, so this is the angle that rendered. */
@@ -255,11 +264,33 @@ static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float d
 		}
 }
 
+static void apply_bevel_tex(FxMap *h, const Ctx *c, const FxEffect *e) {
+	if (!e->bevel_tex || !cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return;
+	float fg[4] = { 1, 1, 1, 1 }, bg[4] = { 0, 0, 0, 1 };
+	PatternTile pt;
+	int pk = (e->tex_pat >= 0 && e->tex_pat < PAT_CUSTOM) ? e->tex_pat : 0;
+	op_pattern_generate((PatternKind)pk, NULL, fg, bg, &pt);
+	if (!pt.rgba || pt.w <= 0 || pt.h <= 0) { pattern_tile_free(&pt); return; }
+	float inv_s = 1.0f / fmaxf(e->tex_scale, 0.05f);
+	for (int y = 0; y < c->h; y++)
+		for (int x = 0; x < c->w; x++) {
+			int px = ((int)floorf((float)(c->r.x0 + x) * inv_s) % pt.w + pt.w) % pt.w;
+			int py = ((int)floorf((float)(c->r.y0 + y) * inv_s) % pt.h + pt.h) % pt.h;
+			const uint8_t *q = pt.rgba + ((size_t)py * pt.w + px) * 4;
+			float lum = (0.299f * q[0] + 0.587f * q[1] + 0.114f * q[2]) / 255.0f;
+			if (e->tex_invert) lum = 1.0f - lum;
+			size_t idx = (size_t)y * c->w + x;
+			h->v[idx] = fclamp(h->v[idx] + (lum - 0.5f) * e->tex_depth * 0.5f, 0.0f, 1.0f);
+		}
+	pattern_tile_free(&pt);
+}
+
 static void bevel_maps(const Ctx *c, const FxEffect *e, FxMap *hi, FxMap *sh) {
 	BevelGeom g;
 	float depth;
 	bevel_geom(e, &g, &depth);
 	FxMap h = bevel_height(c, e, &g);
+	apply_bevel_tex(&h, c, e);
 	bool reach_past = g.paint == 2 || (g.paint == 1 && e->tech != FX_TECH_SMOOTH);
 	/* Soften rounds the smooth height map, whose tent already ends in a slope; over a chisel's
 	 * linear ramps it would shave the slope at the shape's edge instead, where Photoshop keeps it
@@ -301,9 +332,28 @@ static FxPlane *slot(FxStack *st, bool over, BlendMode blend, float opacity) {
 	return p;
 }
 
+static void sample_pat(const PatternTile *pt, float scale, float angle_deg, int x, int y, float out[4]) {
+	float sc = fmaxf(scale, 0.05f);
+	float rad = -angle_deg * 3.14159265f / 180.0f, cs = cosf(rad), sn = sinf(rad);
+	float fx = ((float)x * cs - (float)y * sn) / sc;
+	float fy = ((float)x * sn + (float)y * cs) / sc;
+	int px = ((int)floorf(fx) % pt->w + pt->w) % pt->w;
+	int py = ((int)floorf(fy) % pt->h + pt->h) % pt->h;
+	const uint8_t *q = pt->rgba + ((size_t)py * pt->w + px) * 4;
+	out[0] = q[0] / 255.0f; out[1] = q[1] / 255.0f; out[2] = q[2] / 255.0f; out[3] = q[3] / 255.0f;
+}
+
 /* Writes colour x coverage over the rect; tiles with no coverage are not created. */
-static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb[3], const FxGradient *grad) {
+static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb[3], const FxGradient *grad, const FxEffect *pat_fx) {
 	float rgba[4];
+	PatternTile pt = { 0 };
+	bool use_pat = pat_fx && (pat_fx->kind == FX_PATTERN_OVERLAY || (pat_fx->kind == FX_STROKE && pat_fx->fill_type == 2)) && cphoto_env_on("CPHOTO_PATTERN_OVERLAY");
+	if (use_pat) {
+		float fg[4] = { pat_fx->rgb[0], pat_fx->rgb[1], pat_fx->rgb[2], 1.0f };
+		float bg[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
+		int pk = (pat_fx->pat_kind >= 0 && pat_fx->pat_kind < PAT_CUSTOM) ? pat_fx->pat_kind : 0;
+		op_pattern_generate((PatternKind)pk, NULL, fg, bg, &pt);
+	}
 	for (int ty = tile_of(c->r.y0); ty <= tile_of(c->r.y1 - 1); ty++)
 		for (int tx = tile_of(c->r.x0); tx <= tile_of(c->r.x1 - 1); tx++) {
 			Rect tr = rect_isect(tile_rect(tx, ty), c->r);
@@ -321,7 +371,11 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 					uint8_t *o = d + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (x & (TILE_SIZE - 1))) * 4;
 					if (a <= 0.0f) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
 					float col[3] = { rgb[0], rgb[1], rgb[2] };
-					if (grad) {
+					if (use_pat && pt.rgba) {
+						sample_pat(&pt, pat_fx->pat_scale, pat_fx->pat_angle, x, y, rgba);
+						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
+						a *= rgba[3];
+					} else if (grad) {
 						fx_gradient_sample(grad, fx_gradient_t(grad, (float)x + 0.5f, (float)y + 0.5f, c->sb), rgba);
 						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
 						a *= rgba[3];
@@ -333,19 +387,19 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 				}
 			tile_unpin_mut(t);
 		}
+	if (use_pat) pattern_tile_free(&pt);
 }
 
 static void add_map(FxStack *st, const Ctx *c, const FxEffect *e, const FxMap *m, bool over,
 	const float rgb[3], const FxGradient *grad, BlendMode blend, float opacity, const char *what) {
 	bool any = false;
-	(void)e;
 	(void)what;
 	if (!m->v || opacity <= 0.0f) return;
 	for (size_t i = 0; i < (size_t)m->w * (size_t)m->h && !any; i++) any = m->v[i] > 0.0f;
 	if (!any) return; /* an empty half of a stroke is not a plane */
 	FxPlane *p = slot(st, over, blend, opacity);
 	if (!p) return;
-	fill_plane(p, c, m, rgb, grad);
+	fill_plane(p, c, m, rgb, grad, e);
 }
 
 /* ---- the stack ---- */
@@ -380,7 +434,7 @@ static void build_ext(Ctx *c, const Fx *fx, FxStack *st) {
 }
 
 static void build_over(Ctx *c, const Fx *fx, FxStack *st) {
-	static const FxKind KINDS[] = { FX_GRADIENT_OVERLAY, FX_COLOR_OVERLAY, FX_SATIN, FX_INNER_GLOW, FX_INNER_SHADOW };
+	static const FxKind KINDS[] = { FX_PATTERN_OVERLAY, FX_GRADIENT_OVERLAY, FX_COLOR_OVERLAY, FX_SATIN, FX_INNER_GLOW, FX_INNER_SHADOW };
 	for (size_t k = 0; k < sizeof KINDS / sizeof *KINDS; k++)
 		for (int j = fx->n - 1; j >= 0; j--) {
 			const FxEffect *e = &fx->e[j];
@@ -388,7 +442,8 @@ static void build_over(Ctx *c, const Fx *fx, FxStack *st) {
 			FxMap m = KINDS[k] == FX_INNER_GLOW ? map_glow(c, e, true) : KINDS[k] == FX_INNER_SHADOW ? map_shadow(c, e, true)
 				: KINDS[k] == FX_SATIN ? map_satin(c, e) : map_full(c);
 			const char *what = KINDS[k] == FX_SATIN ? "Satin" : KINDS[k] == FX_INNER_GLOW ? "Inner Glow"
-				: KINDS[k] == FX_INNER_SHADOW ? "Inner Shadow" : KINDS[k] == FX_COLOR_OVERLAY ? "Color Overlay" : "Gradient Overlay";
+				: KINDS[k] == FX_INNER_SHADOW ? "Inner Shadow" : KINDS[k] == FX_COLOR_OVERLAY ? "Color Overlay"
+				: KINDS[k] == FX_PATTERN_OVERLAY ? "Pattern Overlay" : "Gradient Overlay";
 			add_map(st, c, e, &m, true, e->rgb, e->has_grad ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, what);
 			fxmap_free(&m);
 		}

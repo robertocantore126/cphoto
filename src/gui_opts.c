@@ -46,9 +46,20 @@ int gui_bar_icon(App *a, Rect bar, const char *icon) {
 
 bool gui_blend_dropdown(App *a, uint32_t id, Rect r, BlendMode *mode) {
 	if (!g_blend_ready) gui_opts_init();
+	if (*mode == BLEND_PASS_THROUGH) return gui_blend_dropdown_group(a, id, r, mode);
 	int sel = (int)*mode - BLEND_NORMAL;
 	if (ui_dropdown(&a->ui, id, r, BLEND_ITEMS + BLEND_NORMAL, BLEND_COUNT - BLEND_NORMAL, &sel, BLEND_SEP + BLEND_NORMAL)) {
 		*mode = (BlendMode)(sel + BLEND_NORMAL);
+		return true;
+	}
+	return false;
+}
+
+bool gui_blend_dropdown_group(App *a, uint32_t id, Rect r, BlendMode *mode) {
+	if (!g_blend_ready) gui_opts_init();
+	int sel = iclamp((int)*mode, 0, BLEND_COUNT - 1);
+	if (ui_dropdown(&a->ui, id, r, BLEND_ITEMS, BLEND_COUNT, &sel, BLEND_SEP)) {
+		*mode = (BlendMode)sel;
 		return true;
 	}
 	return false;

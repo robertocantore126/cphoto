@@ -54,7 +54,8 @@ void gui_dlg_prefs_ok(App *a, const PrefsParams *p) {
 }
 
 void gui_dlg_new_group_ok(App *a, const GroupParams *p) {
-	(void)a; (void)p; /* layer.new.group: the engine has no groups */
+	if (!a || !p || !cphoto_env_on("CPHOTO_GROUPS")) return;
+	layer_new_group(&a->s, p->name, (BlendMode)p->mode, p->opacity * 0.01f, false);
 }
 
 void gui_dlg_solid_ok(App *a, const SolidParams *p) {
@@ -73,6 +74,7 @@ static FillParams g_fill = { 0, 100.0f, 0.0f, 100.0f, BLEND_NORMAL, false, { 0, 
 static StrokeParams g_stroke = { 3.0f, 100.0f, 0, BLEND_NORMAL, { 0, 0, 0, 1 } };
 static FeatherParams g_feather = { 1.0f, false };
 static ColorRangeParams g_cr = { 0, 0, 40.0f, false, { 1, 1, 1, 1 } };
+static GroupParams g_grp = { "Group 1", BLEND_PASS_THROUGH, 0, 100.0f };
 
 static void blend_and_opacity(App *a, Rect c, int *y, BlendMode *mode, float *opacity) {
 	Ui *u = &a->ui;
@@ -170,9 +172,12 @@ static void export_dialog(App *a) {
 	int fsel = 0;
 	ui_dropdown(u, uid("ex.format", 0), ff, formats, 4, &fsel, NULL);
 	Rect qf = gui_dialog_field(a, c, &y, "Quality:", S(u, 70));
-	ui_number(u, uid("ex.q", 0), qf, &p.quality, 0, 100, 0.5f, "%", 0);
+	float qv = (float)p.quality, sv = (float)p.scale;
+	ui_number(u, uid("ex.q", 0), qf, &qv, 0, 100, 0.5f, "%", 0);
+	p.quality = (int)lroundf(qv);
 	Rect sf = gui_dialog_field(a, c, &y, "Scale:", S(u, 70));
-	ui_number(u, uid("ex.scale", 0), sf, &p.scale, 1, 1000, 0.5f, "%", 0);
+	ui_number(u, uid("ex.scale", 0), sf, &sv, 1, 1000, 0.5f, "%", 0);
+	p.scale = (int)lroundf(sv);
 	Rect wf = gui_dialog_field(a, c, &y, "Width:", S(u, 90));
 	ui_number(u, uid("ex.w", 0), wf, &p.width, 1, 30000, 1, "px", 0);
 	Rect hf = gui_dialog_field(a, c, &y, "Height:", S(u, 90));
@@ -209,7 +214,9 @@ static void prefs_dialog(App *a) {
 	int lang = 0;
 	ui_dropdown(u, uid("prefs.lang", 0), lf, langs, 2, &lang, NULL);
 	Rect sf = gui_dialog_field(a, c, &y, "UI Scale:", S(u, 70));
-	ui_number(u, uid("prefs.scale", 0), sf, &p.ui_scale, 50, 200, 0.5f, "%", 0);
+	float usv = (float)p.ui_scale;
+	ui_number(u, uid("prefs.scale", 0), sf, &usv, 50, 200, 0.5f, "%", 0);
+	p.ui_scale = (int)lroundf(usv);
 	ui_disabled_pop(u);
 	STUB_END("prefs.btn", gui_dlg_prefs_ok(a, &p));
 }
@@ -218,20 +225,23 @@ static void group_dialog(App *a) {
 	Ui *u = &a->ui;
 	int w = S(u, 400), h = S(u, 240), y = 0;
 	Rect c = gui_dialog_begin(a, "New Group", w, h, &y);
-	GroupParams p = { "", BLEND_NORMAL, 0, 100 };
-	snprintf(p.name, sizeof p.name, "Group 1");
-	ui_disabled_push(u, true);
+	bool live = cphoto_env_on("CPHOTO_GROUPS");
+	ui_disabled_push(u, !live);
 	Rect nf = gui_dialog_field(a, c, &y, "Name:", S(u, 180));
-	fill_rrect(&u->fb, nf, u->t.radius_sm, u->t.field);
-	draw_text(&u->fb, rect_make(nf.x0 + S(u, 6), nf.y0, nf.x1, nf.y1), p.name, FONT_BODY, u->t.text_faint, ALIGN_LEFT);
+	bool committed = false;
+	ui_text_field(u, uid("grp.name", 0), nf, g_grp.name, sizeof g_grp.name, &committed);
 	static const char *colors[] = { "None", "Red", "Orange", "Yellow", "Green", "Blue", "Violet", "Gray" };
 	Rect cr = gui_dialog_field(a, c, &y, "Color:", S(u, 140));
-	int cs = 0;
-	ui_dropdown(u, uid("grp.color", 0), cr, colors, 8, &cs, NULL);
-	BlendMode mode = (BlendMode)p.mode;
-	blend_and_opacity(a, c, &y, &mode, &p.opacity);
+	ui_dropdown(u, uid("grp.color", 0), cr, colors, 8, &g_grp.color, NULL);
+	BlendMode mode = (BlendMode)g_grp.mode;
+	Rect mr = gui_dialog_field(a, c, &y, "Mode:", S(u, 150));
+	if (gui_blend_dropdown_group(a, uid("grp.mode", 0), mr, &mode)) g_grp.mode = (int)mode;
+	Rect orow = gui_dialog_field(a, c, &y, "Opacity:", S(u, 60));
+	ui_number(u, uid("grp.op", 0), orow, &g_grp.opacity, 0, 100, 0.5f, "%", 0);
 	ui_disabled_pop(u);
-	STUB_END("grp.btn", gui_dlg_new_group_ok(a, &p));
+	int res = gui_dialog_buttons(a, c, uid("grp.btn", 0));
+	if (res > 0 || committed) { gui_dlg_new_group_ok(a, &g_grp); a->dialog = DLG_NONE; }
+	else if (res < 0) a->dialog = DLG_NONE;
 }
 
 static void solid_dialog(App *a) {
@@ -277,6 +287,12 @@ void gui_dlg_stub(App *a) {
 		memcpy(g_fill.color, a->s.fg, sizeof g_fill.color);
 		memcpy(g_stroke.color, a->s.fg, sizeof g_stroke.color);
 		memcpy(g_cr.color, a->s.fg, sizeof g_cr.color);
+		if (a->dialog == DLG_NEW_GROUP && a->s.doc) {
+			doc_unique_layer_name(a->s.doc, "Group", g_grp.name, sizeof g_grp.name);
+			g_grp.mode = BLEND_PASS_THROUGH;
+			g_grp.color = 0;
+			g_grp.opacity = 100.0f;
+		}
 	}
 	switch (a->dialog) {
 	case DLG_FILL: fill_dialog(a); break;

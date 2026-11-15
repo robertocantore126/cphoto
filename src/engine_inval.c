@@ -30,7 +30,18 @@ static bool unbounded(const Layer *l) {
 
 void session_invalidate_layer(Session *s, const Layer *l) {
 	if (!s->doc) return;
+	if (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+		for (int i = 0; i < s->doc->nlayers; i++)
+			if (s->doc->layers[i].parent_id == l->id) session_invalidate_layer(s, &s->doc->layers[i]);
+		if (!unbounded(l)) mark_surface(s, l, &l->mask);
+		return;
+	}
 	if (unbounded(l)) { mark(s, doc_bounds(s->doc)); return; }
+	if (!cphoto_env_on("CPHOTO_TIGHT_INVAL")) {
+		Rect b = layer_tile_bounds(l);
+		mark(s, b);
+		return;
+	}
 	mark_surface(s, l, &l->pixels);
 	if (l->fx_stack) {
 		for (int k = 0; k < l->fx_stack->next; k++) mark_surface(s, l, &l->fx_stack->ext[k].pixels);
@@ -51,7 +62,11 @@ static void mark_diff(Session *s, const Layer *l, const Surface *x, const Surfac
 static bool same_props(const Layer *x, const Layer *y) {
 	return x->visible == y->visible && x->blend == y->blend && x->opacity == y->opacity &&
 		x->fill_opacity == y->fill_opacity && x->clipped == y->clipped && x->ox == y->ox && x->oy == y->oy &&
-		x->kind == y->kind && adjust_equal(&x->adjust, &y->adjust) && fx_equal(x->fx, y->fx) &&
+		x->kind == y->kind && x->parent_id == y->parent_id && x->knockout == y->knockout &&
+		x->blend_interior == y->blend_interior && x->blend_clipped == y->blend_clipped &&
+		x->trans_shapes == y->trans_shapes && x->mask_hides_fx == y->mask_hides_fx &&
+		memcmp(x->blend_if, y->blend_if, sizeof x->blend_if) == 0 &&
+		adjust_equal(&x->adjust, &y->adjust) && fx_equal(x->fx, y->fx) &&
 		x->has_mask == y->has_mask && x->mask_enabled == y->mask_enabled &&
 		memcmp(x->pixels.def, y->pixels.def, sizeof x->pixels.def) == 0 &&
 		memcmp(x->mask.def, y->mask.def, sizeof x->mask.def) == 0;

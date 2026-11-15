@@ -6,6 +6,7 @@
 #define PC_MEM_TAG MEM_IO
 #include "psd_fx_map.h"
 #include "psd_fx_dist.h"
+#include "plat.h"
 
 #define FX_EPS (0.5f / 255.0f)
 #define FX_FAR 1.0e12f
@@ -88,14 +89,38 @@ static void box_line(const float *src, int n, int x0, float *dst, int dn, int r,
 }
 
 /* Two box passes along one line, exactly the convolution with the tent kernel (zero outside). */
-static void tent_line(const float *src, float *dst, int n, int r, float f, float norm) {
+static void tent_line_buf(const float *src, float *dst, float *mid, int n, int r, float f, float norm) {
 	if (n <= 0) return;
 	if (r == 0) { memcpy(dst, src, sizeof(float) * (size_t)n); return; }
 	int m = n + 2 * r;
-	float *mid = xmalloc(sizeof(float) * (size_t)m);
 	box_line(src, n, -r, mid, m, r, f, norm);
 	box_line(mid, m, r, dst, n, r, f, norm);
-	xfree(mid);
+}
+
+typedef struct {
+	FxMap *m;
+	int r;
+	float f, norm;
+	float *scratch;
+	size_t stride;
+} TentJob;
+
+static void tent_row_job(void *ctx, int y) {
+	TentJob *j = ctx;
+	float *b = j->scratch + (size_t)par_worker_index() * j->stride;
+	float *in = b, *out = b + j->m->w, *mid = out + j->m->w;
+	memcpy(in, j->m->v + (size_t)y * j->m->w, sizeof(float) * (size_t)j->m->w);
+	tent_line_buf(in, out, mid, j->m->w, j->r, j->f, j->norm);
+	memcpy(j->m->v + (size_t)y * j->m->w, out, sizeof(float) * (size_t)j->m->w);
+}
+
+static void tent_col_job(void *ctx, int x) {
+	TentJob *j = ctx;
+	float *b = j->scratch + (size_t)par_worker_index() * j->stride;
+	float *in = b, *out = b + j->m->h, *mid = out + j->m->h;
+	for (int y = 0; y < j->m->h; y++) in[y] = j->m->v[(size_t)y * j->m->w + x];
+	tent_line_buf(in, out, mid, j->m->h, j->r, j->f, j->norm);
+	for (int y = 0; y < j->m->h; y++) j->m->v[(size_t)y * j->m->w + x] = out[y];
 }
 
 void fxmap_tent(FxMap *m, float width) {
@@ -104,19 +129,28 @@ void fxmap_tent(FxMap *m, float width) {
 	float f, norm;
 	box_geom(width, &r, &f, &norm);
 	if (r == 0) return;
-	float *in = xmalloc(sizeof(float) * (size_t)size), *out = xmalloc(sizeof(float) * (size_t)size);
+	size_t stride = (size_t)size * 2 + (size_t)(size + 2 * r);
+	if ((size_t)m->w * m->h >= 16384 && cphoto_env_on("CPHOTO_FX_CACHE")) {
+		float *scratch = xmalloc(sizeof(float) * PAR_MAX_THREADS * stride);
+		TentJob j = { m, r, f, norm, scratch, stride };
+		par_for(m->h, tent_row_job, &j);
+		par_for(m->w, tent_col_job, &j);
+		xfree(scratch);
+		return;
+	}
+	float *scratch = xmalloc(sizeof(float) * stride);
+	float *in = scratch, *out = scratch + size, *mid = out + size;
 	for (int y = 0; y < m->h; y++) {
 		memcpy(in, m->v + (size_t)y * m->w, sizeof(float) * (size_t)m->w);
-		tent_line(in, out, m->w, r, f, norm);
+		tent_line_buf(in, out, mid, m->w, r, f, norm);
 		memcpy(m->v + (size_t)y * m->w, out, sizeof(float) * (size_t)m->w);
 	}
 	for (int x = 0; x < m->w; x++) {
 		for (int y = 0; y < m->h; y++) in[y] = m->v[(size_t)y * m->w + x];
-		tent_line(in, out, m->h, r, f, norm);
+		tent_line_buf(in, out, mid, m->h, r, f, norm);
 		for (int y = 0; y < m->h; y++) m->v[(size_t)y * m->w + x] = out[y];
 	}
-	xfree(in);
-	xfree(out);
+	xfree(scratch);
 }
 
 /* The exact transform lives in psd_fx_dist.c, where it also keeps the nearest seed pixel: the
