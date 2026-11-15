@@ -30,29 +30,71 @@ void surface_init(Surface *s, PixelFormat fmt, const float *def) {
 	}
 }
 
-void surface_free(Surface *s) {
+static void surface_drop_slots(Surface *s) {
+	if (s->slot_refs && plat_dec(s->slot_refs) > 0) {
+		s->slots = NULL;
+		s->slot_refs = NULL;
+		s->cap = s->count = 0;
+		return;
+	}
 	for (int i = 0; i < s->cap; i++) if (s->slots[i].t) tile_release(s->slots[i].t);
 	xfree(s->slots);
+	xfree((void *)s->slot_refs);
 	s->slots = NULL;
+	s->slot_refs = NULL;
 	s->cap = s->count = 0;
 }
 
+static void surface_detach(Surface *s) {
+	if (!s->slots || !s->slot_refs || *s->slot_refs <= 1) return;
+	TileSlot *ns = xmalloc(sizeof(TileSlot) * s->cap);
+	memcpy(ns, s->slots, sizeof(TileSlot) * s->cap);
+	for (int i = 0; i < s->cap; i++) if (ns[i].t) tile_retain(ns[i].t);
+	volatile long *nr = xmalloc(sizeof(long));
+	*nr = 1;
+	if (plat_dec(s->slot_refs) <= 0) {
+		for (int i = 0; i < s->cap; i++) if (s->slots[i].t) tile_release(s->slots[i].t);
+		xfree(s->slots);
+		xfree((void *)s->slot_refs);
+	}
+	s->slots = ns;
+	s->slot_refs = nr;
+}
+
+void surface_free(Surface *s) {
+	surface_drop_slots(s);
+}
+
 void surface_clear(Surface *s) {
+	if (s->slot_refs && *s->slot_refs > 1) {
+		surface_drop_slots(s);
+		return;
+	}
 	for (int i = 0; i < s->cap; i++) if (s->slots[i].t) { tile_release(s->slots[i].t); s->slots[i].t = NULL; }
 	s->count = 0;
 }
 
 void surface_clone(Surface *dst, const Surface *src) {
 	*dst = *src;
-	if (src->cap) {
-		dst->slots = xmalloc(sizeof(TileSlot) * src->cap);
-		memcpy(dst->slots, src->slots, sizeof(TileSlot) * src->cap);
-		for (int i = 0; i < src->cap; i++) if (dst->slots[i].t) tile_retain(dst->slots[i].t);
+	if (!src->cap || !src->slots) {
+		dst->slots = NULL;
+		dst->slot_refs = NULL;
+		return;
 	}
+	if (src->slot_refs && cphoto_env_on("CPHOTO_HIST_SHARE")) {
+		plat_inc(src->slot_refs);
+		return;
+	}
+	dst->slots = xmalloc(sizeof(TileSlot) * src->cap);
+	memcpy(dst->slots, src->slots, sizeof(TileSlot) * src->cap);
+	for (int i = 0; i < src->cap; i++) if (dst->slots[i].t) tile_retain(dst->slots[i].t);
+	dst->slot_refs = xmalloc(sizeof(long));
+	*dst->slot_refs = 1;
 }
 
 void surface_assign(Surface *dst, const Surface *src) {
 	if (dst == src) return;
+	if (dst->slots == src->slots && dst->slot_refs == src->slot_refs && dst->slots != NULL) return;
 	Surface tmp;
 	surface_clone(&tmp, src);
 	surface_free(dst);
@@ -83,6 +125,10 @@ static void grow(Surface *s) {
 	xfree(s->slots);
 	s->slots = ns;
 	s->cap = ncap;
+	if (!s->slot_refs) {
+		s->slot_refs = xmalloc(sizeof(long));
+		*s->slot_refs = 1;
+	}
 }
 
 static void insert_tile(Surface *s, int x, int y, Tile *t) {
@@ -102,6 +148,7 @@ Tile *surface_tile_get(const Surface *s, int tx, int ty) {
 }
 
 bool surface_tile_shared(const Surface *a, const Surface *b, int tx, int ty) {
+	if (a->slots == b->slots) return true;
 	int i = find_slot(a, tx, ty), j = find_slot(b, tx, ty);
 	if (i < 0 && j < 0) return true;
 	if (i < 0 || j < 0) return false;
@@ -118,6 +165,7 @@ static void fill_default(const Surface *s, uint8_t *data) {
 }
 
 Tile *surface_tile_mut(Surface *s, int tx, int ty) {
+	surface_detach(s);
 	size_t bytes = surface_tile_bytes(s);
 	int i = find_slot(s, tx, ty);
 	if (i >= 0) {
@@ -142,6 +190,7 @@ Tile *surface_tile_mut(Surface *s, int tx, int ty) {
 }
 
 void surface_drop_tile(Surface *s, int tx, int ty) {
+	surface_detach(s);
 	int i = find_slot(s, tx, ty);
 	if (i < 0) return;
 	tile_release(s->slots[i].t);
@@ -397,6 +446,7 @@ void surface_write_rgba_step(Surface *s, int x0, int y0, int w, int h, int step,
 
 /* Puts t at (tx, ty), taking over the caller's reference and releasing the tile it replaces. */
 void surface_put_tile(Surface *s, int tx, int ty, Tile *t) {
+	surface_detach(s);
 	int i = find_slot(s, tx, ty);
 	if (i >= 0) {
 		Tile *old = s->slots[i].t;
@@ -505,6 +555,7 @@ int surface_share_uniform_in(Surface *s, Rect r, TileInterner *in) {
 			in->n++;
 			continue;
 		}
+		surface_detach(s);
 		tile_retain(in->e[k].t);
 		s->slots[i].t = in->e[k].t;
 		tile_release(t);

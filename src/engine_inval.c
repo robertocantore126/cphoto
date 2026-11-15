@@ -53,6 +53,7 @@ void session_invalidate_layer(Session *s, const Layer *l) {
 
 /* Tiles that are not the same object in the two surfaces: shared tiles are equal by construction. */
 static void mark_diff(Session *s, const Layer *l, const Surface *x, const Surface *y) {
+	if (x->slots == y->slots) return;
 	for (int k = 0; k < x->cap; k++)
 		if (x->slots[k].t && !surface_tile_shared(x, y, x->slots[k].x, x->slots[k].y)) mark_tile(s, l, x->slots[k].x, x->slots[k].y);
 	for (int k = 0; k < y->cap; k++)

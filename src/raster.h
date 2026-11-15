@@ -20,6 +20,7 @@ typedef struct Surface {
 	float def[MAX_CHANNELS];          /* default pixel, native channels */
 	uint8_t defbytes[MAX_CHANNELS * 4];
 	TileSlot *slots;                  /* open addressing, linear probing; t == NULL is empty */
+	volatile long *slot_refs;         /* CoW refcount for slots table (NULL when slots == NULL) */
 	int cap, count;
 } Surface;
 
