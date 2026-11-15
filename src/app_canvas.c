@@ -101,9 +101,7 @@ static inline uint32_t over_checker(uint32_t r, uint32_t g, uint32_t b, uint32_t
 	return 0xFF000000u | ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (b > 255 ? 255 : b);
 }
 
-static uint32_t apply_chan_view(const Document *d, const Session *s, uint32_t px, int ix, int iy) {
-	if (!cphoto_env_on("CPHOTO_PANELS_REAL")) return px;
-	uint32_t vis = (s->chan_rgb_vis[0] ? 1u : 0u) | (s->chan_rgb_vis[1] ? 2u : 0u) | (s->chan_rgb_vis[2] ? 4u : 0u);
+static uint32_t apply_chan_view(const Document *d, uint32_t vis, uint32_t px, int doc_x, int doc_y) {
 	uint32_t r = (px >> 16) & 255u, g = (px >> 8) & 255u, b = px & 255u;
 	if (vis != 7u) {
 		if (vis == 1u) g = b = r;
@@ -111,10 +109,10 @@ static uint32_t apply_chan_view(const Document *d, const Session *s, uint32_t px
 		else if (vis == 4u) r = g = b;
 		else { if (!(vis & 1u)) r = 0; if (!(vis & 2u)) g = 0; if (!(vis & 4u)) b = 0; }
 	}
-	if (ix >= 0 && iy >= 0) {
+	if (doc_x >= 0 && doc_y >= 0) {
 		for (int c = 0; c < d->nchannels; c++) {
 			if (!d->channels[c].visible || d->channels[c].data.count == 0) continue;
-			float mv = surface_sample0(&d->channels[c].data, ix, iy);
+			float mv = surface_sample0(&d->channels[c].data, doc_x, doc_y);
 			if (mv > 0.001f) {
 				float oa = fclamp(mv * fclamp(d->channels[c].color[3], 0.1f, 1.0f), 0.0f, 0.85f);
 				float cr = fclamp(d->channels[c].color[0], 0.0f, 1.0f) * 255.0f;
@@ -215,7 +213,7 @@ static void canvas_band_rot(CanvasJob *j, int band) {
 			} else {
 				px = sample_mip_bilerp(L, lw, lh, ls, dx, dy, chk);
 			}
-			row[i] = cmask != 7u ? apply_chan_view(doc, &a->s, px, ix, iy) : px;
+			row[i] = cmask != 7u ? apply_chan_view(doc, cmask, px, ix << j->level, iy << j->level) : px;
 		}
 	}
 }
@@ -246,7 +244,7 @@ static void canvas_band(void *ctx, int band) {
 				if (ix < 0) { row[i] = bg; continue; }
 				const uint8_t *p = src + (size_t)ix * 4;
 				uint32_t px = over_checker(p[0], p[1], p[2], p[3], (j->cx[i] ^ cyp) ? 204 : 255);
-				row[i] = cmask != 7u ? apply_chan_view(doc, &a->s, px, ix, iy) : px;
+				row[i] = cmask != 7u ? apply_chan_view(doc, cmask, px, ix << j->level, iy << j->level) : px;
 			}
 			continue;
 		}
@@ -262,7 +260,7 @@ static void canvas_band(void *ctx, int band) {
 				v[k] = (top * gy + bot * fy + 32768) >> 16;
 			}
 			uint32_t px = over_checker(v[0], v[1], v[2], v[3], (j->cx[i] ^ cyp) ? 204 : 255);
-			row[i] = cmask != 7u ? apply_chan_view(doc, &a->s, px, ix, iy) : px;
+			row[i] = cmask != 7u ? apply_chan_view(doc, cmask, px, ix << j->level, iy << j->level) : px;
 		}
 	}
 }

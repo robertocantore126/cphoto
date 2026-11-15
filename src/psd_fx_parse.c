@@ -102,21 +102,31 @@ static void gradient_of(PsdBytes d, FxGradient *g) {
 	memset(g, 0, sizeof *g);
 	g->angle = 90.0f;
 	g->scale = 1.0f;
+	g->smoothness = 1.0f;
 	g->align = true;
 	if (!psd_desc_object(d, "Grad", &gd)) return;
+	double intr = 4096.0;
+	if (psd_desc_number(gd, "Intr", &intr)) g->smoothness = fclamp((float)intr / 4096.0f, 0.0f, 1.0f);
+	const char *mth = enum_key(gd, "GrdM", "Clss", buf, sizeof buf);
+	g->method = !memcmp(mth, "Prcp", 4) ? GRAD_METHOD_PERCEPTUAL
+		: !memcmp(mth, "Lnr ", 4) ? GRAD_METHOD_LINEAR : GRAD_METHOD_CLASSIC;
 	int n = psd_desc_list(gd, "Clrs", items, FX_MAX_STOPS);
 	for (int i = 0; i < n && g->nc < FX_MAX_STOPS; i++) {
-		double at;
+		double at, md = 50.0;
 		if (!psd_desc_number(items[i], "Lctn", &at)) continue;
 		g->cat[g->nc] = fclamp((float)at / 4096.0f, 0.0f, 1.0f);
+		psd_desc_number(items[i], "Mdpn", &md);
+		g->cmid[g->nc] = fclamp((float)md / 100.0f, 0.13f, 0.87f);
 		if (!color_of(items[i], "Clr ", g->crgb[g->nc])) continue;
 		g->nc++;
 	}
 	n = psd_desc_list(gd, "Trns", items, FX_MAX_STOPS);
 	for (int i = 0; i < n && g->na < FX_MAX_STOPS; i++) {
-		double at;
+		double at, md = 50.0;
 		if (!psd_desc_number(items[i], "Lctn", &at)) continue;
 		g->aat[g->na] = fclamp((float)at / 4096.0f, 0.0f, 1.0f);
+		psd_desc_number(items[i], "Mdpn", &md);
+		g->amid[g->na] = fclamp((float)md / 100.0f, 0.13f, 0.87f);
 		g->aalpha[g->na] = fclamp(num(items[i], "Opct", 100.0f) / 100.0f, 0.0f, 1.0f);
 		g->na++;
 	}
@@ -127,6 +137,7 @@ static void gradient_of(PsdBytes d, FxGradient *g) {
 	g->scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.01f, 10.0f);
 	g->reverse = flag(d, "Rvrs", false);
 	g->align = flag(d, "Algn", true);
+	g->dither = flag(d, "Dthr", false);
 }
 
 static void common_of(PsdBytes d, BlendMode def, float def_opacity, FxEffect *e) {

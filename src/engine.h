@@ -117,6 +117,8 @@ typedef struct Session {
 	bool fade_mask;
 	bool has_clip_fx;
 	Fx clip_fx;
+	DocPattern clip_fx_pats[FX_MAX_EFFECTS * 2];
+	int n_clip_fx_pats;
 
 	/* M3 retouch & view state */
 	BrushSettings retouch_brush;

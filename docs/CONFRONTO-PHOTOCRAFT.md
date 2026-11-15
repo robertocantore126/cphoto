@@ -26,15 +26,14 @@ sua funzione abbia già parità con Photoshop.
 | **Immagine e colore** | I tipi del modello includono RGB, grigio, CMYK, Lab e altri modi, campioni U8/U16/F32 e modalità di fusione. Questo descrive il modello interno, non garantisce che ogni formato o comando supporti ogni combinazione. |
 | **Strumenti** | Spostamento, selezioni rettangolari/ellittiche e lasso, ritaglio, pennello, matita, gomma, gradiente, secchiello, contagocce, mano e zoom; include anche strumenti di ritocco, liquify, testo, forme e tracciati. |
 | **Modifica** | Maschere, livelli di regolazione e riempimento, stili livello, trasformazioni, filtri e cronologia. Il catalogo delle regolazioni include, tra le altre, Curve, Channel Mixer, Selective Color, Gradient Map, Color Lookup ed Equalize. |
-| **File** | Apre immagini PNG, JPEG, BMP, GIF e TIFF; salva immagini appiattite PNG/JPEG. `.pcc` è il formato nativo a livelli. Legge PSD/PSB; la scrittura PSD/PSB è condizionata alla variabile `CPHOTO_PSD_SAVE`. |
+| **File** | Apre immagini PNG, JPEG, BMP, GIF e TIFF; salva immagini appiattite PNG/JPEG. `.pcc` è il formato nativo a livelli. Legge e scrive PSD/PSB (disattivabile tramite kill-switch `CPHOTO_PSD_SAVE=0`). |
 | **Misurazione** | Tracer integrato, HUD, catture Perfetto, verifica ridisegno del canvas e benchmark headless `--bench`, con test e baseline del repository. |
 
-### Funzioni implementate ma non attive per impostazione predefinita
+### Flag di controllo (opt-out, attivi per impostazione predefinita)
 
-La presenza di codice non significa che la funzione sia esposta nel normale avvio. In particolare,
-il codice condiziona l’accesso ad alcune aree a variabili d’ambiente:
+Tutti i flag `CPHOTO_*` in `cphoto_env_on` sono **kill-switch opt-out**: sono attivi per impostazione predefinita nell’avvio standard e vengono disattivati solo impostando la variabile d’ambiente a `0`:
 
-| Funzione | Flag rilevato |
+| Funzione | Flag kill-switch (disattiva con `=0`) |
 |---|---|
 | Filtri estesi e relativi dialoghi | `CPHOTO_FILTERS_EX` |
 | Smart Object e Smart Filter | `CPHOTO_SMART_OBJECTS` |
@@ -42,8 +41,7 @@ il codice condiziona l’accesso ad alcune aree a variabili d’ambiente:
 | Strumenti/comandi forma | `CPHOTO_SHAPES_TOOL` |
 | Salvataggio PSD/PSB | `CPHOTO_PSD_SAVE` |
 
-Questi flag sono una distinzione operativa rilevante: le funzioni non vanno conteggiate come
-disponibili nella configurazione standard senza verificare come l’eseguibile venga avviato.
+Questi flag servono solo per isolare o disattivare rapidamente singoli sottosistemi (`=0`); nella configurazione standard tutte queste funzioni sono già abilitate.
 
 ## Cosa manca rispetto a PhotoCraft
 
@@ -52,7 +50,7 @@ disponibili nella configurazione standard senza verificare come l’eseguibile v
 | **Piattaforme** | App desktop per Windows, macOS, Linux e FreeBSD; build web tramite WebAssembly. | cphoto è un’app Windows basata su Win32/GDI+. Non risultano port desktop per gli altri sistemi né una build browser. |
 | **Composizione GPU** | Compositor wgpu per Metal, Vulkan, DirectX 12 e WebGPU, affiancato da un compositor CPU di riferimento. | Il compositor di cphoto è CPU; non c’è un percorso GPU equivalente. |
 | **Formati e scambio** | Oltre a PSD/PSB e immagini comuni, PhotoCraft documenta TIFF a livelli, PDN3, OpenRaster, XCF, KRA, SVG, numerosi formati raster e RAW, HEIC in lettura e `.pcraft`. | cphoto gestisce un insieme più ristretto. Mancano almeno i formati di progetto OpenRaster, XCF, KRA, PDN e `.pcraft`, TIFF a livelli, SVG come contenuto vettoriale interoperabile, RAW/DNG e altri formati elencati da PhotoCraft. `.pcc` è un formato distinto e non sostituisce la compatibilità con questi formati. |
-| **PSD/PSB** | Supporto PSD/PSB più ampio, con test di rendering su corpus documentati da PhotoCraft. | cphoto importa PSD/PSB ma segnala quando effetti o livelli di regolazione non sono calcolati. L’esportazione è disattivata salvo `CPHOTO_PSD_SAVE`; non emerge qui una verifica differenziale di compatibilità/rendering paragonabile a quella dichiarata da PhotoCraft. |
+| **PSD/PSB** | Supporto PSD/PSB più ampio, con test di rendering su corpus documentati da PhotoCraft. | cphoto importa ed esporta PSD/PSB (attivo per default, disattivabile con `CPHOTO_PSD_SAVE=0`), ma segnala quando effetti o livelli di regolazione non sono calcolati. |
 | **Gestione del colore** | Gestione ICC: profili incorporati, assegnazione e conversione, intenti di rendering, soft proof e avviso fuori gamma. | cphoto ha tipi colore e profondità nel modello, ma non un flusso ICC equivalente né le funzioni di soft proofing e gamut warning documentate da PhotoCraft. |
 | **RAW** | PhotoCraft include sviluppo RAW con supporto documentato per DNG e diversi formati di fotocamera. | cphoto non include un decoder/sviluppatore RAW né il relativo flusso di sviluppo. |
 | **Selezione e ritocco** | Oltre agli strumenti base, PhotoCraft documenta Quick/Object Selection, Select and Mask e un insieme più ampio di strumenti di selezione e ritocco. | In cphoto il catalogo degli strumenti comprende bacchetta magica e lasso magnetico, ma non emerge un flusso equivalente di selezione assistita e rifinitura; anche il set di strumenti di ritocco è più limitato. |
@@ -64,11 +62,10 @@ disponibili nella configurazione standard senza verificare come l’eseguibile v
 ### Cosa non va contato come lacuna assoluta
 
 - cphoto possiede già livelli di testo e forma, tracciati, trasformazioni, stili livello, regolazioni e
-  Smart Filter; testo, forme, filtri estesi e Smart Object hanno però flag di attivazione.
+  Smart Filter (tutti attivi per default, con kill-switch opt-out `=0`).
 - Il modello colore enumera più modi e profondità. La lacuna evidenziata sopra riguarda il flusso
   completo di profili ICC e proofing, non l’assenza di qualunque supporto a colore o profondità.
-- La lettura PSD/PSB è presente: il divario è nella copertura dei contenuti, nella gestione dei
-  componenti non calcolati, nell’esportazione opt-in e nelle prove di compatibilità documentate.
+- La lettura e scrittura PSD/PSB sono presenti e attive per default: il divario è nella copertura dei contenuti, nella gestione dei componenti non calcolati e nelle prove di compatibilità documentate.
 - Tracer, benchmark e gate di misurazione di cphoto sono funzionalità reali del progetto; non
   sostituiscono però piattaforme, formati o API mancanti.
 
