@@ -135,7 +135,7 @@ static uint64_t splitmix64(uint64_t x) {
 static float rand01(uint64_t s) { return (float)((splitmix64(s) >> 40) * (1.0 / 16777216.0)); }
 static float rand_signed(uint64_t s) { return rand01(s) * 2.0f - 1.0f; }
 
-static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure) {
+static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, float tilt_x, float tilt_y, float pen_rot) {
 	float diameter = dab_diameter(s, pressure);
 	float ceil_ = s->b.pressure_opacity ? fclamp(pressure, 0.0f, 1.0f) : 1.0f;
 	float flow = fclamp(s->b.flow, 0.0f, 1.0f);
@@ -148,6 +148,19 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure) {
 			diameter = fmax2(0.5f, diameter * (1.0f - fclamp(s->b.size_jitter, 0.0f, 1.0f) * rand01(seed ^ 1)));
 		if (s->b.angle_jitter > 0.0f)
 			angle += fclamp(s->b.angle_jitter, 0.0f, 1.0f) * 180.0f * rand_signed(seed ^ 2);
+		if (s->b.opacity_jitter > 0.0f)
+			ceil_ *= (1.0f - fclamp(s->b.opacity_jitter, 0.0f, 1.0f) * rand01(seed ^ 5));
+		if (s->b.pressure_flow)
+			flow *= fclamp(pressure, 0.0f, 1.0f);
+		if (s->b.flow_jitter > 0.0f)
+			flow *= (1.0f - fclamp(s->b.flow_jitter, 0.0f, 1.0f) * rand01(seed ^ 6));
+		if (s->b.tilt_angle && (fabsf(tilt_x) > 0.01f || fabsf(tilt_y) > 0.01f)) {
+			float tmag = fclamp(sqrtf(tilt_x * tilt_x + tilt_y * tilt_y), 0.0f, 1.0f);
+			angle = atan2f(tilt_y, tilt_x) * (180.0f / 3.14159265f);
+			roundness = fclamp(roundness * (1.0f - 0.65f * tmag), 0.1f, 1.0f);
+		}
+		if (s->b.rot_angle)
+			angle += pen_rot;
 		if (s->b.scatter > 0.0f) {
 			float rad_s = fclamp(s->b.scatter, 0.0f, 10.0f) * diameter * 0.5f;
 			x += rand_signed(seed ^ 3) * rad_s;
@@ -294,7 +307,7 @@ static Rect stroke_add_impl(StrokeRenderer *s, StrokePoint p, Surface *target) {
 	}
 	Rect dmg = { 0, 0, 0, 0 };
 	if (!s->has_last) {
-		dmg = place_dab(s, p.x, p.y, p.pressure);
+		dmg = place_dab(s, p.x, p.y, p.pressure, p.tilt_x, p.tilt_y, p.rotation);
 		s->last = p;
 		s->has_last = true;
 		s->carry = dab_interval(s, p.pressure);
@@ -307,7 +320,11 @@ static Rect stroke_add_impl(StrokeRenderer *s, StrokePoint p, Surface *target) {
 		while (pos <= len && guard++ < 100000) {
 			double t = pos / len;
 			float pr = s->last.pressure + (float)t * (p.pressure - s->last.pressure);
-			dmg = rect_union(dmg, place_dab(s, s->last.x + dx * t, s->last.y + dy * t, pr));
+			float tx = s->last.tilt_x + (float)t * (p.tilt_x - s->last.tilt_x);
+			float ty = s->last.tilt_y + (float)t * (p.tilt_y - s->last.tilt_y);
+			float dr = fmodf(p.rotation - s->last.rotation + 540.0f, 360.0f) - 180.0f;
+			float rt = s->last.rotation + (float)t * dr;
+			dmg = rect_union(dmg, place_dab(s, s->last.x + dx * t, s->last.y + dy * t, pr, tx, ty, rt));
 			pos += dab_interval(s, pr);
 		}
 		s->carry = pos - len;

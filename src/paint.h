@@ -24,13 +24,18 @@ typedef struct {
 	float roundness;   /* 0.01..1.0 (0 treated as 1.0) */
 	float size_jitter; /* 0..1 */
 	float angle_jitter;/* 0..1 */
+	float opacity_jitter; /* 0..1 */
+	float flow_jitter;    /* 0..1 */
+	bool pressure_flow;
+	bool tilt_angle;
+	bool rot_angle;
 	float scatter;     /* 0..10 diameters */
 	float smoothing;   /* 0..1 EMA pull-string */
 } BrushSettings;
 
 void brush_default(BrushSettings *b);
 
-typedef struct { double x, y; float pressure; double time; } StrokePoint;
+typedef struct { double x, y; float pressure; double time; float tilt_x, tilt_y, rotation; } StrokePoint;
 
 void tip_shape(float radius, float hardness, float *core, float *shoulder);
 float tip_coverage(float d, float radius, float hardness);

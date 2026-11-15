@@ -193,7 +193,7 @@ typedef struct App {
 	bool scrubby_zoom, zoom_moved;
 	int zoom_sx, zoom_sy;
 	double zoom_start;
-	float pen_tilt_x, pen_tilt_y;
+	float pen_tilt_x, pen_tilt_y, pen_rotation;
 	bool pen_eraser_active;
 	Tool pen_prev_tool;
 } App;

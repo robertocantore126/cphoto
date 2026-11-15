@@ -236,10 +236,20 @@ static void brush_presets_grid(Ui *u, Rect pop, int y, BrushSettings *b) {
 }
 
 static Rect brush_pop_rect(Ui *u) {
-	int pw = S(u, 336), ph = S(u, 258);
+	int pw = S(u, 336), ph = S(u, 366);
 	int px = iclamp(g_brush_anchor.x0, S(u, 4), u->fb.w - pw - S(u, 4));
 	int py = g_brush_anchor.y1 + S(u, 4);
 	return rect_xywh(px, py, pw, ph);
+}
+
+static void brush_dyn_row(Ui *u, uint32_t id, int x, int y, int w, const char *lbl, float *v, float max_v, const char *suf) {
+	int lw = S(u, 88), nw = S(u, 52), sw = w - lw - nw - S(u, 6);
+	draw_text(&u->fb, rect_xywh(x, y, lw, S(u, 20)), lbl, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+	float pct = (*v) * (max_v == 100.0f ? 100.0f : 1.0f);
+	if (ui_slider(u, id, rect_xywh(x + lw, y, sw, S(u, 20)), &pct, 0.0f, max_v, 0.0f, 0))
+		*v = pct / (max_v == 100.0f ? 100.0f : 1.0f);
+	if (ui_number(u, id + 50, rect_xywh(x + lw + sw + S(u, 6), y, nw, S(u, 20)), &pct, 0.0f, max_v, max_v * 0.01f, suf, 0))
+		*v = pct / (max_v == 100.0f ? 100.0f : 1.0f);
 }
 
 bool gui_opts_paint_takes_press(App *a) {
@@ -283,5 +293,13 @@ void gui_opts_paint_overlay(App *a) {
 	}
 
 	brush_presets_grid(u, pop, dial_r.y1 + S(u, 12), b);
+	int dy = dial_r.y1 + S(u, 148), dw = rect_w(pop) - pad * 2;
+	brush_dyn_row(u, uid("bpop.sj", 0), pop.x0 + pad, dy, dw, "Size Jitter:", &b->size_jitter, 100.0f, "%");
+	brush_dyn_row(u, uid("bpop.oj", 0), pop.x0 + pad, dy + S(u, 22), dw, "Opacity Jitter:", &b->opacity_jitter, 100.0f, "%");
+	brush_dyn_row(u, uid("bpop.fj", 0), pop.x0 + pad, dy + S(u, 44), dw, "Flow Jitter:", &b->flow_jitter, 100.0f, "%");
+	brush_dyn_row(u, uid("bpop.aj", 0), pop.x0 + pad, dy + S(u, 66), dw, "Angle Jitter:", &b->angle_jitter, 100.0f, "%");
+	ui_checkbox(u, uid("bpop.tilt", 0), rect_xywh(pop.x0 + pad, dy + S(u, 90), S(u, 92), S(u, 20)), "Pen Tilt", &b->tilt_angle);
+	ui_checkbox(u, uid("bpop.rot", 0), rect_xywh(pop.x0 + pad + S(u, 100), dy + S(u, 90), S(u, 100), S(u, 20)), "Rotation", &b->rot_angle);
+	ui_checkbox(u, uid("bpop.pflow", 0), rect_xywh(pop.x0 + pad + S(u, 208), dy + S(u, 90), S(u, 110), S(u, 20)), "Flow Press.", &b->pressure_flow);
 	if (rect_contains(pop, u->mx, u->my) && u->pressed) u->press_consumed = true;
 }

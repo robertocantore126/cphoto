@@ -524,10 +524,10 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		s->dragging = true;
 		s->drag_tool = s->tool;
 		if ((mods & KMOD_SHIFT) && s->has_last_paint) { /* Shift-click: straight line from the last stroke */
-			StrokePoint a = { s->last_paint_x, s->last_paint_y, pressure, 0 };
+			StrokePoint a = { s->last_paint_x, s->last_paint_y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
 			session_invalidate(s, stroke_add(&s->stroke, a, target));
 		}
-		StrokePoint p = { x, y, pressure, 0 };
+		StrokePoint p = { x, y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
 		session_invalidate(s, stroke_add(&s->stroke, p, target));
 		return;
 	}
@@ -626,7 +626,7 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 	Layer *l = doc_active(d);
 	switch (s->drag_tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
-		StrokePoint p = { x, y, pressure, 0 };
+		StrokePoint p = { x, y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
 		session_invalidate(s, stroke_add(&s->stroke, p, s->stroke.mask_mode ? &l->mask : &l->pixels));
 		break;
 	}

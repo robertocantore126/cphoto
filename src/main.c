@@ -175,6 +175,10 @@ static void pen_point(HWND hwnd, const POINTER_PEN_INFO *pi, double *x, double *
 	if (cphoto_env_on("CPHOTO_PEN_INK")) {
 		g_app.pen_tilt_x = (pi->penMask & PEN_MASK_TILT_X) ? (float)pi->tiltX / 90.0f : 0.0f;
 		g_app.pen_tilt_y = (pi->penMask & PEN_MASK_TILT_Y) ? (float)pi->tiltY / 90.0f : 0.0f;
+		g_app.pen_rotation = (pi->penMask & PEN_MASK_ROTATION) ? (float)pi->rotation : 0.0f;
+		g_app.s.pen_tilt_x = g_app.pen_tilt_x;
+		g_app.s.pen_tilt_y = g_app.pen_tilt_y;
+		g_app.s.pen_rotation = g_app.pen_rotation;
 	}
 }
 

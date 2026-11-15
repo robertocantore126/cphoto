@@ -153,6 +153,9 @@ typedef struct Session {
 	bool quick_sample_all;
 	float *quick_pts;
 	int quick_npts, quick_cap;
+
+	/* FE5 Pen tilt/rotation */
+	float pen_tilt_x, pen_tilt_y, pen_rotation;
 } Session;
 
 void session_init(Session *s, Services sv);
