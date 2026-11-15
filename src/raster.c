@@ -62,10 +62,14 @@ static void surface_detach(Surface *s) {
 }
 
 void surface_free(Surface *s) {
+	surface_pyr_release(s->pyr);
+	s->pyr = NULL;
 	surface_drop_slots(s);
 }
 
 void surface_clear(Surface *s) {
+	surface_pyr_release(s->pyr);
+	s->pyr = NULL;
 	if (s->slot_refs && *s->slot_refs > 1) {
 		surface_drop_slots(s);
 		return;
@@ -76,6 +80,7 @@ void surface_clear(Surface *s) {
 
 void surface_clone(Surface *dst, const Surface *src) {
 	*dst = *src;
+	dst->pyr = surface_pyr_retain(src->pyr);
 	if (!src->cap || !src->slots) {
 		dst->slots = NULL;
 		dst->slot_refs = NULL;
@@ -164,7 +169,12 @@ static void fill_default(const Surface *s, uint8_t *data) {
 	for (size_t p = 0; p < n; p++) memcpy(data + p * bpp, s->defbytes, bpp);
 }
 
+static void surface_inval_pyr(Surface *s) {
+	if (s->pyr) { surface_pyr_release(s->pyr); s->pyr = NULL; }
+}
+
 Tile *surface_tile_mut(Surface *s, int tx, int ty) {
+	surface_inval_pyr(s);
 	surface_detach(s);
 	size_t bytes = surface_tile_bytes(s);
 	int i = find_slot(s, tx, ty);
@@ -190,6 +200,7 @@ Tile *surface_tile_mut(Surface *s, int tx, int ty) {
 }
 
 void surface_drop_tile(Surface *s, int tx, int ty) {
+	surface_inval_pyr(s);
 	surface_detach(s);
 	int i = find_slot(s, tx, ty);
 	if (i < 0) return;
@@ -403,6 +414,7 @@ static void read_step(const Surface *s, int x0, int y0, int w, int h, int step, 
 }
 
 void surface_read_rgba_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
+	if (step >= 4 && surface_pyr_read_step(s, x0, y0, w, h, step, out)) return;
 	read_step(s, x0, y0, w, h, step, out, 4);
 }
 
@@ -446,6 +458,7 @@ void surface_write_rgba_step(Surface *s, int x0, int y0, int w, int h, int step,
 
 /* Puts t at (tx, ty), taking over the caller's reference and releasing the tile it replaces. */
 void surface_put_tile(Surface *s, int tx, int ty, Tile *t) {
+	surface_inval_pyr(s);
 	surface_detach(s);
 	int i = find_slot(s, tx, ty);
 	if (i >= 0) {

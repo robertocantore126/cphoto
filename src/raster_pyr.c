@@ -1,0 +1,107 @@
+#define PC_MEM_TAG MEM_TILE
+#include "raster.h"
+#include "plat.h"
+#include <string.h>
+
+struct SurfacePyr {
+	volatile long refs;
+	Surface lvl[2]; /* [0] = 1/4 res (shift 2), [1] = 1/16 res (shift 4), RGBA8 */
+	bool built;
+};
+
+SurfacePyr *surface_pyr_retain(SurfacePyr *p) {
+	if (p) plat_inc(&p->refs);
+	return p;
+}
+
+void surface_pyr_release(SurfacePyr *p) {
+	if (!p || plat_dec(&p->refs) > 0) return;
+	surface_free(&p->lvl[0]);
+	surface_free(&p->lvl[1]);
+	xfree(p);
+}
+
+static inline int floor_shr(int v, int s) {
+	int mask = (1 << s) - 1;
+	return v >= 0 ? (v >> s) : -((-v + mask) >> s);
+}
+
+static void downsample_tile(const Surface *src, Tile *t, int tx, int ty, Surface *p0, Surface *p1) {
+	const uint8_t *d = tile_pin(t);
+	int n = pf_channels(src->fmt);
+	bool rgba8 = src->fmt.mode == MODE_RGB && src->fmt.sample == SAMPLE_U8 && src->fmt.alpha;
+
+	int t0x = floor_shr(tx, 2), t0y = floor_shr(ty, 2);
+	int ox0 = (tx & 3) * 64, oy0 = (ty & 3) * 64;
+	Tile *dst0 = surface_tile_mut(p0, t0x, t0y);
+	uint8_t *b0 = tile_pin_mut(dst0);
+	for (int sy = 0; sy < 64; sy++) {
+		uint8_t *out = b0 + ((size_t)(oy0 + sy) * TILE_SIZE + ox0) * 4;
+		int y = sy * 4;
+		for (int sx = 0; sx < 64; sx++, out += 4) {
+			int x = sx * 4;
+			size_t idx = ((size_t)y * TILE_SIZE + x) * n;
+			if (rgba8) {
+				memcpy(out, d + idx, 4);
+			} else {
+				float px[MAX_CHANNELS] = { 0 }, rgba[4];
+				for (int c = 0; c < n; c++) px[c] = read_sample(d, src->fmt.sample, idx + c);
+				pf_to_rgba(src->fmt, px, rgba);
+				for (int c = 0; c < 4; c++) out[c] = (uint8_t)(fclamp(rgba[c], 0, 1) * 255.0f + 0.5f);
+			}
+		}
+	}
+	tile_unpin_mut(dst0);
+
+	int t1x = floor_shr(tx, 4), t1y = floor_shr(ty, 4);
+	int ox1 = (tx & 15) * 16, oy1 = (ty & 15) * 16;
+	Tile *dst1 = surface_tile_mut(p1, t1x, t1y);
+	uint8_t *b1 = tile_pin_mut(dst1);
+	for (int sy = 0; sy < 16; sy++) {
+		uint8_t *out = b1 + ((size_t)(oy1 + sy) * TILE_SIZE + ox1) * 4;
+		int y = sy * 16;
+		for (int sx = 0; sx < 16; sx++, out += 4) {
+			int x = sx * 16;
+			size_t idx = ((size_t)y * TILE_SIZE + x) * n;
+			if (rgba8) {
+				memcpy(out, d + idx, 4);
+			} else {
+				float px[MAX_CHANNELS] = { 0 }, rgba[4];
+				for (int c = 0; c < n; c++) px[c] = read_sample(d, src->fmt.sample, idx + c);
+				pf_to_rgba(src->fmt, px, rgba);
+				for (int c = 0; c < 4; c++) out[c] = (uint8_t)(fclamp(rgba[c], 0, 1) * 255.0f + 0.5f);
+			}
+		}
+	}
+	tile_unpin_mut(dst1);
+	tile_unpin(t);
+}
+
+void surface_pyr_ensure(const Surface *s) {
+	if (!cphoto_env_on("CPHOTO_LAYER_PYRAMID") || !s || s->count <= 0) return;
+	if (s->pyr && s->pyr->built) return;
+	SurfacePyr *p = xcalloc(1, sizeof *p);
+	p->refs = 1;
+	float def_rgba[4];
+	pf_to_rgba(s->fmt, s->def, def_rgba);
+	PixelFormat fmt = pf_make(MODE_RGB, SAMPLE_U8, true);
+	surface_init(&p->lvl[0], fmt, def_rgba);
+	surface_init(&p->lvl[1], fmt, def_rgba);
+	for (int i = 0; i < s->cap; i++) {
+		if (!s->slots[i].t) continue;
+		downsample_tile(s, s->slots[i].t, s->slots[i].x, s->slots[i].y, &p->lvl[0], &p->lvl[1]);
+	}
+	p->built = true;
+	surface_pyr_release(s->pyr);
+	((Surface *)s)->pyr = p;
+}
+
+bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
+	if (!cphoto_env_on("CPHOTO_LAYER_PYRAMID") || step < 4 || !s || !s->pyr || !s->pyr->built) return false;
+	if (step >= 16) {
+		surface_read_rgba_step(&s->pyr->lvl[1], floor_shr(x0, 4), floor_shr(y0, 4), w, h, step >> 4, out);
+		return true;
+	}
+	surface_read_rgba_step(&s->pyr->lvl[0], floor_shr(x0, 2), floor_shr(y0, 2), w, h, step >> 2, out);
+	return true;
+}

@@ -558,6 +558,10 @@ static void backdrop_start(CompCache *c, const Document *d, int k, int top) {
 	 * it), at most 64x down so a tile keeps 4x4 samples */
 	c->bd_level = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
 	c->lowres = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
+	if (c->bd_level >= 2 && cphoto_env_on("CPHOTO_LAYER_PYRAMID")) {
+		for (int i = k; i <= top && i < d->nlayers; i++)
+			surface_pyr_ensure(&d->layers[i].pixels);
+	}
 }
 
 void cache_backdrop_begin(CompCache *c, const Document *d, int li) { cache_backdrop_begin_range(c, d, li, li); }
@@ -585,8 +589,15 @@ void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi)
 void cache_backdrop_end(CompCache *c) {
 	/* tiles composed at a reduced level, or over a flattened top (within a level of exact): compose
 	 * them again whole, at full resolution */
-	for (int i = 0; c->bd && i < c->tw * c->th; i++)
-		if ((c->lowres && c->lowres[i]) || (c->ab_slab && c->bd[i])) c->dirty[i] = 1;
+	bool defer = cphoto_env_on("CPHOTO_LAYER_PYRAMID") && c->bg_dirty && !rect_is_empty(c->view_rect);
+	for (int i = 0; c->bd && i < c->tw * c->th; i++) {
+		if ((c->lowres && c->lowres[i]) || (c->ab_slab && c->bd[i])) {
+			if (defer && rect_is_empty(rect_isect(tile_rect(i % c->tw, i / c->tw), c->view_rect)))
+				c->bg_dirty[i] = 1;
+			else
+				c->dirty[i] = 1;
+		}
+	}
 	xfree(c->lowres);
 	c->lowres = NULL;
 	c->bd_level = 0;

@@ -14,6 +14,7 @@
 #include "spill.h"
 
 typedef struct { int32_t x, y; Tile *t; } TileSlot;
+typedef struct SurfacePyr SurfacePyr;
 
 typedef struct Surface {
 	PixelFormat fmt;
@@ -21,8 +22,14 @@ typedef struct Surface {
 	uint8_t defbytes[MAX_CHANNELS * 4];
 	TileSlot *slots;                  /* open addressing, linear probing; t == NULL is empty */
 	volatile long *slot_refs;         /* CoW refcount for slots table (NULL when slots == NULL) */
+	SurfacePyr *pyr;                  /* D5: optional 1/4 + 1/16 RGBA8 pyramid (refcounted) */
 	int cap, count;
 } Surface;
+
+SurfacePyr *surface_pyr_retain(SurfacePyr *p);
+void surface_pyr_release(SurfacePyr *p);
+void surface_pyr_ensure(const Surface *s);
+bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out);
 
 void surface_init(Surface *s, PixelFormat fmt, const float *def);
 void surface_free(Surface *s);

@@ -653,5 +653,9 @@ void app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
 	app_transform_poll(a);
 	app_ai_poll(a);
-	if (a->s.doc && !a->s.dragging) cache_step_bg(&a->s.cache, a->s.doc, 8);
+	if (a->s.doc && !a->s.dragging) {
+		cache_step_bg(&a->s.cache, a->s.doc, 8);
+		const Layer *al = doc_active(a->s.doc);
+		if (al && (a->s.doc->w >= 4096 || a->s.doc->h >= 4096)) surface_pyr_ensure(&al->pixels);
+	}
 }
