@@ -596,14 +596,21 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 
 static Document *open_flat(const wchar_t *path, char *err, size_t errcap) {
 	int w = 0, h = 0;
-	uint8_t *rgba = NULL;
-	if (!plat_image_decode(path, &w, &h, &rgba)) {
+	uint8_t *rgba = NULL, *icc = NULL;
+	size_t icc_len = 0;
+	if (!plat_image_decode_icc(path, &w, &h, &rgba, &icc, &icc_len)) {
 		snprintf(err, errcap, "Could not read the image (unsupported format or damaged file).");
 		return NULL;
 	}
 	char name[260];
 	base_name(path, name, sizeof name);
 	Document *d = doc_new(w, h, MODE_RGB, SAMPLE_U8, NULL, name);
+	if (icc && icc_len > 0) {
+		char pname[64] = "";
+		plat_icc_profile_name(icc, icc_len, pname, sizeof pname);
+		doc_set_icc(d, icc, icc_len, pname);
+		xfree(icc);
+	}
 	Layer *l = &d->layers[0];
 	snprintf(l->name, sizeof l->name, "Background");
 	bool opaque = true;

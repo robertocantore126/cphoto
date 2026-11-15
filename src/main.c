@@ -499,6 +499,32 @@ static int run_bench_cli(int argc, wchar_t **argv, int at) {
 	return ok ? 0 : 1;
 }
 
+/* cphoto.exe --run <script.txt> [doc.psd] [--out out.psd] */
+static int run_headless_cli(int argc, wchar_t **argv, int at) {
+	bench_console();
+	if (at >= argc) {
+		printf("usage: cphoto.exe --run <script.txt> [doc.psd] [--out out.psd]\n");
+		return 2;
+	}
+	const wchar_t *script = argv[at];
+	const wchar_t *doc_path = NULL;
+	const wchar_t *out_path = NULL;
+	for (int i = at + 1; i < argc; i++) {
+		if (!wcscmp(argv[i], L"--out") && i + 1 < argc) { out_path = argv[++i]; continue; }
+		if (!doc_path) { doc_path = argv[i]; continue; }
+		printf("run: unknown option %ls\n", argv[i]);
+		return 2;
+	}
+	Session *s = xmalloc(sizeof *s);
+	session_init(s, (Services){ 0 });
+	char err[256] = "";
+	bool ok = headless_run_file(s, script, doc_path, out_path, err, sizeof err);
+	if (!ok) printf("run: %s\n", err[0] ? err : "failed");
+	session_close_document(s);
+	xfree(s);
+	return ok ? 0 : 1;
+}
+
 /* Scratch disk (docs/ENGINE-LARGE-DOCS.md E1): tile bytes beyond the budget go to a file. Defaults
  * to E:\cphoto-scratch when E: exists (C: is nearly full on this PC), else %TEMP%, with half the
  * physical memory for tiles. --scratch <dir> and --tile-budget-mb <n> override; 0 turns it off. */
@@ -533,12 +559,18 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	int argc = 0;
 	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 	if (argv) {
-		for (int i = 1; i < argc; i++)
+		for (int i = 1; i < argc; i++) {
 			if (wcscmp(argv[i], L"--bench") == 0) {
 				int rc = run_bench_cli(argc, argv, i + 1);
 				LocalFree(argv);
 				return rc;
 			}
+			if (wcscmp(argv[i], L"--run") == 0) {
+				int rc = run_headless_cli(argc, argv, i + 1);
+				LocalFree(argv);
+				return rc;
+			}
+		}
 	}
 
 	/* assets live next to the executable */

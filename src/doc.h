@@ -300,6 +300,9 @@ typedef struct Document {
 	float global_light_altitude;
 	DocPattern **patterns; /* shared with snapshots: doc_clone retains, doc_free releases */
 	int npatterns;
+	uint8_t *icc_data;
+	size_t icc_size;
+	char icc_name[64];
 } Document;
 
 uint64_t next_id(void);
@@ -312,6 +315,7 @@ Document *doc_clone(const Document *d);  /* snapshot: shares all tiles */
  * id is already there (the earlier one stays); find returns NULL for an unknown id. */
 bool doc_pattern_add(Document *d, const char *id, const char *name, int w, int h, uint8_t *rgba);
 const DocPattern *doc_pattern_find(const Document *d, const char *id);
+void doc_set_icc(Document *d, const uint8_t *data, size_t len, const char *name);
 void doc_free(Document *d);
 
 void layer_init(Layer *l, const Document *d, const char *name);

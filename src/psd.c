@@ -214,6 +214,28 @@ static bool read_layers(Rd *r, PsdFile *p, char *err, size_t cap) {
 	return true;
 }
 
+static void read_resources(Rd *r, PsdFile *p) {
+	uint32_t res_len = r32(r);
+	uint64_t end = tell(r) + res_len;
+	while (r->ok && tell(r) + 12 <= end) {
+		char sig[4];
+		rbytes(r, sig, 4);
+		if (!key_is(sig, "8BIM")) break;
+		uint16_t id = r16(r);
+		uint8_t nlen = r8(r);
+		skip(r, nlen + ((nlen + 1) & 1));
+		uint32_t dlen = r32(r);
+		uint64_t next = tell(r) + dlen + (dlen & 1);
+		if (id == 0x040F && dlen > 0 && dlen < 16u * 1024u * 1024u && !p->icc_data) {
+			p->icc_data = xmalloc(dlen);
+			rbytes(r, p->icc_data, dlen);
+			p->icc_size = dlen;
+		}
+		seek(r, next);
+	}
+	seek(r, end);
+}
+
 PsdFile *psd_open(const wchar_t *path, char *err, size_t cap) {
 	PC_ZONE_BEGIN("psd.structure", CAT_IO);
 	FILE *f = _wfopen(path, L"rb");
@@ -234,7 +256,7 @@ PsdFile *psd_open(const wchar_t *path, char *err, size_t cap) {
 	else if (p->w <= 0 || p->h <= 0 || p->w > 300000 || p->h > 300000) { ok = false; snprintf(err, cap, "The document size is not valid."); }
 	if (ok) {
 		skip(&r, r32(&r)); /* color mode data */
-		skip(&r, r32(&r)); /* image resources */
+		read_resources(&r, p); /* image resources (ICC profile 0x040F) */
 		ok = r.ok && read_layers(&r, p, err, cap);
 		if (ok && !r.ok) { ok = false; snprintf(err, cap, "The file is truncated."); }
 		_fseeki64(f, 0, SEEK_END);
@@ -254,5 +276,6 @@ void psd_close(PsdFile *p) {
 	}
 	xfree(p->layers);
 	xfree(p->patt);
+	xfree(p->icc_data);
 	xfree(p);
 }

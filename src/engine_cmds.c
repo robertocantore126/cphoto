@@ -164,6 +164,42 @@ static void c_sf_del_mask(Session *s) { if (s->doc) layer_smart_delete_filter_ma
 static void c_sf_tog_mask(Session *s) { if (s->doc) layer_smart_toggle_filter_mask(s, s->doc->active); }
 static void c_sf_clear(Session *s) { if (s->doc) layer_smart_clear_filters(s, s->doc->active); }
 
+static void c_assign_profile(Session *s) {
+	if (!s || !s->doc) return;
+	doc_set_icc(s->doc, NULL, 0, "sRGB IEC61966-2.1");
+	snprintf(s->status, sizeof s->status, "Assigned profile: %s", s->doc->icc_name);
+	history_push(s, "Assign Profile");
+}
+
+static void c_convert_profile(Session *s) {
+	if (!s || !s->doc) return;
+	Document *d = s->doc;
+	if (d->icc_data && d->icc_size > 0 && !strstr(d->icc_name, "sRGB")) {
+		for (int i = 0; i < d->nlayers; i++) {
+			Layer *l = &d->layers[i];
+			if (l->kind != LAYER_RASTER) continue;
+			Rect tb = surface_tile_bounds(&l->pixels);
+			if (rect_is_empty(tb)) continue;
+			int rw = rect_w(tb), rh = rect_h(tb);
+			size_t np = (size_t)rw * rh;
+			float *fbuf = xmalloc(np * 4 * sizeof(float));
+			uint8_t *ubuf = xmalloc(np * 4);
+			surface_read_rgba_region(&l->pixels, tb, fbuf);
+			for (size_t k = 0; k < np * 4; k++) ubuf[k] = (uint8_t)iclamp((int)lroundf(fbuf[k] * 255.0f), 0, 255);
+			if (plat_icc_convert_rgba(ubuf, rw, rh, d->icc_data, d->icc_size, NULL, 0)) {
+				for (size_t k = 0; k < np * 4; k++) fbuf[k] = ubuf[k] * (1.0f / 255.0f);
+				surface_write_rgba_region(&l->pixels, tb, fbuf);
+			}
+			xfree(ubuf);
+			xfree(fbuf);
+		}
+		session_invalidate(s, doc_bounds(d));
+	}
+	doc_set_icc(d, NULL, 0, "sRGB IEC61966-2.1");
+	snprintf(s->status, sizeof s->status, "Converted to profile: %s", d->icc_name);
+	history_push(s, "Convert to Profile");
+}
+
 const Command EXTRA_COMMANDS[] = {
 	{ "image.mode.rgb", "RGB Color", "", c_mode_rgb, has_doc },
 	{ "image.mode.grayscale", "Grayscale", "", c_mode_gray, has_doc },
@@ -241,5 +277,7 @@ const Command EXTRA_COMMANDS[] = {
 	{ "layer.smartFilter.deleteFilterMask", "Delete Filter Mask", "", c_sf_del_mask, active_smart_has_fmask },
 	{ "layer.smartFilter.disableFilterMask", "Disable Filter Mask", "", c_sf_tog_mask, active_smart_has_fmask },
 	{ "layer.smartFilter.clearSmartFilters", "Clear Smart Filters", "", c_sf_clear, active_smart_has_filters },
+	{ "edit.assignProfile", "Assign Profile...", "", c_assign_profile, has_doc },
+	{ "edit.convertToProfile", "Convert to Profile...", "", c_convert_profile, has_doc },
 };
 const int EXTRA_COMMAND_COUNT = (int)(sizeof EXTRA_COMMANDS / sizeof EXTRA_COMMANDS[0]);

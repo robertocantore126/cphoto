@@ -415,17 +415,26 @@ static bool write_merged(FILE *f, bool psb, const Document *d, const wchar_t *pa
 	return ok;
 }
 
-/* Image resources: the resolution (1005), so the file keeps its dpi. */
-static bool write_resources(FILE *f, float dpi) {
+/* Image resources: resolution (1005) and optional ICC profile (1039 / 0x040F). */
+static bool write_resources(FILE *f, const Document *d) {
 	PsdW w;
 	pw_init(&w);
 	pw_bytes(&w, "8BIM", 4);
 	pw_u16(&w, 1005);
 	pw_u16(&w, 0); /* empty Pascal name, padded */
 	pw_u32(&w, 16);
-	uint32_t fixed = (uint32_t)lroundf(fclamp(dpi > 0 ? dpi : 72.0f, 1.0f, 30000.0f) * 65536.0f);
+	float dpi = d->dpi > 0 ? d->dpi : 72.0f;
+	uint32_t fixed = (uint32_t)lroundf(fclamp(dpi, 1.0f, 30000.0f) * 65536.0f);
 	pw_u32(&w, fixed); pw_u16(&w, 1); pw_u16(&w, 1);
 	pw_u32(&w, fixed); pw_u16(&w, 1); pw_u16(&w, 1);
+	if (d->icc_data && d->icc_size > 0 && d->icc_size < 16u * 1024u * 1024u) {
+		pw_bytes(&w, "8BIM", 4);
+		pw_u16(&w, 0x040F);
+		pw_u16(&w, 0);
+		pw_u32(&w, (uint32_t)d->icc_size);
+		pw_bytes(&w, d->icc_data, d->icc_size);
+		if (d->icc_size & 1) pw_u8(&w, 0);
+	}
 	bool ok = wr_u32(f, (uint32_t)w.n) && wr_b(f, w.b, w.n);
 	pw_free(&w);
 	return ok;
@@ -452,7 +461,7 @@ bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_
 	collect(d, 0, recs, &nrec, 0);
 	bool ok = wr_b(f, "8BPS", 4) && wr_u16(f, psb ? 2 : 1) && wr_u32(f, 0) && wr_u16(f, 0) &&
 		wr_u16(f, 4) && wr_u32(f, (uint32_t)d->h) && wr_u32(f, (uint32_t)d->w) && wr_u16(f, 8) && wr_u16(f, 3);
-	ok = ok && wr_u32(f, 0) && write_resources(f, d->dpi); /* no colour mode data */
+	ok = ok && wr_u32(f, 0) && write_resources(f, d); /* no colour mode data */
 	long long lm_at = _ftelli64(f);
 	ok = ok && wr_len(f, psb, 0);
 	long long li_at = _ftelli64(f);

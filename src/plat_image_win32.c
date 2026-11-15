@@ -267,3 +267,122 @@ bool plat_image_encode_end(PlatImgEncoder *e, bool ok) {
 	xfree(e);
 	return ok;
 }
+
+static uint32_t icc_be32(const uint8_t *p) {
+	return ((uint32_t)p[0] << 24) | ((uint32_t)p[1] << 16) | ((uint32_t)p[2] << 8) | p[3];
+}
+
+bool plat_icc_profile_name(const uint8_t *icc, size_t len, char *out, size_t cap) {
+	if (!out || cap == 0) return false;
+	out[0] = 0;
+	if (!icc || len < 132) return false;
+	uint32_t ntags = icc_be32(icc + 128);
+	if (ntags > 256 || 132 + (size_t)ntags * 12 > len) return false;
+	for (uint32_t i = 0; i < ntags; i++) {
+		const uint8_t *t = icc + 132 + (size_t)i * 12;
+		if (memcmp(t, "desc", 4) != 0) continue;
+		uint32_t off = icc_be32(t + 4), sz = icc_be32(t + 8);
+		if (off < 132 || sz < 12 || (size_t)off + sz > len) continue;
+		const uint8_t *d = icc + off;
+		if (memcmp(d, "desc", 4) == 0 && sz > 12) {
+			uint32_t slen = icc_be32(d + 8);
+			if (slen > 0 && 12 + slen <= sz) {
+				size_t copy = slen < cap - 1 ? slen : cap - 1;
+				memcpy(out, d + 12, copy);
+				out[copy] = 0;
+				return true;
+			}
+		} else if (memcmp(d, "mluc", 4) == 0 && sz >= 28) {
+			uint32_t slen = icc_be32(d + 20), soff = icc_be32(d + 24);
+			if (soff >= 16 && (size_t)soff + slen <= sz) {
+				size_t o = 0;
+				for (uint32_t k = 0; k + 1 < slen && o + 1 < cap; k += 2) {
+					uint16_t ch = ((uint16_t)d[soff + k] << 8) | d[soff + k + 1];
+					if (ch >= 32 && ch < 127) out[o++] = (char)ch;
+				}
+				out[o] = 0;
+				if (o > 0) return true;
+			}
+		}
+	}
+	return false;
+}
+
+bool plat_icc_convert_rgba(uint8_t *rgba, int w, int h, const uint8_t *src_icc, size_t src_len, const uint8_t *dst_icc, size_t dst_len) {
+	if (!rgba || w <= 0 || h <= 0) return false;
+	if (!src_icc && !dst_icc) return true;
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	IWICImagingFactory *fac = NULL;
+	if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&fac))) return false;
+	IWICColorContext *sc = NULL, *dc = NULL;
+	IWICColorTransform *xf = NULL;
+	IWICBitmap *bmp = NULL;
+	bool ok = false;
+	size_t stride = (size_t)w * 4, bytes = stride * (size_t)h;
+	uint8_t *bgra = xmalloc(bytes);
+	for (size_t i = 0; i < (size_t)w * h; i++) {
+		bgra[i * 4 + 0] = rgba[i * 4 + 2]; bgra[i * 4 + 1] = rgba[i * 4 + 1];
+		bgra[i * 4 + 2] = rgba[i * 4 + 0]; bgra[i * 4 + 3] = rgba[i * 4 + 3];
+	}
+	if (SUCCEEDED(IWICImagingFactory_CreateColorContext(fac, &sc)) &&
+	    SUCCEEDED(IWICImagingFactory_CreateColorContext(fac, &dc)) &&
+	    SUCCEEDED(src_icc ? IWICColorContext_InitializeFromMemory(sc, src_icc, (UINT)src_len)
+	                      : IWICColorContext_InitializeFromExifColorSpace(sc, 1)) &&
+	    SUCCEEDED(dst_icc ? IWICColorContext_InitializeFromMemory(dc, dst_icc, (UINT)dst_len)
+	                      : IWICColorContext_InitializeFromExifColorSpace(dc, 1)) &&
+	    SUCCEEDED(IWICImagingFactory_CreateBitmapFromMemory(fac, (UINT)w, (UINT)h, &GUID_WICPixelFormat32bppBGRA, (UINT)stride, (UINT)bytes, bgra, &bmp)) &&
+	    SUCCEEDED(IWICImagingFactory_CreateColorTransformer(fac, &xf)) &&
+	    SUCCEEDED(IWICColorTransform_Initialize(xf, (IWICBitmapSource *)bmp, sc, dc, &GUID_WICPixelFormat32bppBGRA)) &&
+	    SUCCEEDED(IWICColorTransform_CopyPixels(xf, NULL, (UINT)stride, (UINT)bytes, bgra))) {
+		for (size_t i = 0; i < (size_t)w * h; i++) {
+			rgba[i * 4 + 0] = bgra[i * 4 + 2]; rgba[i * 4 + 1] = bgra[i * 4 + 1];
+			rgba[i * 4 + 2] = bgra[i * 4 + 0]; rgba[i * 4 + 3] = bgra[i * 4 + 3];
+		}
+		ok = true;
+	}
+	xfree(bgra);
+	if (xf) IWICColorTransform_Release(xf);
+	if (bmp) IWICBitmap_Release(bmp);
+	if (dc) IWICColorContext_Release(dc);
+	if (sc) IWICColorContext_Release(sc);
+	IWICImagingFactory_Release(fac);
+	return ok;
+}
+
+bool plat_image_decode_icc(const wchar_t *path, int *w, int *h, uint8_t **rgba, uint8_t **icc_out, size_t *icc_len) {
+	if (icc_out) *icc_out = NULL;
+	if (icc_len) *icc_len = 0;
+	if (!plat_image_decode(path, w, h, rgba)) return false;
+	if (!icc_out || !icc_len) return true;
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	IWICImagingFactory *fac = NULL;
+	if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&fac))) return true;
+	IWICBitmapDecoder *dec = NULL;
+	IWICBitmapFrameDecode *frm = NULL;
+	IWICColorContext *cc = NULL;
+	if (SUCCEEDED(IWICImagingFactory_CreateDecoderFromFilename(fac, path, NULL, GENERIC_READ, WICDecodeMetadataCacheOnDemand, &dec)) &&
+	    SUCCEEDED(IWICBitmapDecoder_GetFrame(dec, 0, &frm)) &&
+	    SUCCEEDED(IWICImagingFactory_CreateColorContext(fac, &cc))) {
+		UINT cnt = 0;
+		if (SUCCEEDED(IWICBitmapFrameDecode_GetColorContexts(frm, 1, &cc, &cnt)) && cnt > 0) {
+			WICColorContextType ctype = WICColorContextUninitialized;
+			UINT csz = 0;
+			if (SUCCEEDED(IWICColorContext_GetType(cc, &ctype)) && ctype == WICColorContextProfile &&
+			    SUCCEEDED(IWICColorContext_GetProfileBytes(cc, 0, NULL, &csz)) && csz > 0) {
+				uint8_t *buf = xmalloc(csz);
+				if (SUCCEEDED(IWICColorContext_GetProfileBytes(cc, csz, buf, &csz))) {
+					*icc_out = buf;
+					*icc_len = csz;
+					plat_icc_convert_rgba(*rgba, *w, *h, buf, csz, NULL, 0);
+				} else {
+					xfree(buf);
+				}
+			}
+		}
+	}
+	if (cc) IWICColorContext_Release(cc);
+	if (frm) IWICBitmapFrameDecode_Release(frm);
+	if (dec) IWICBitmapDecoder_Release(dec);
+	IWICImagingFactory_Release(fac);
+	return true;
+}

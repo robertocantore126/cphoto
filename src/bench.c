@@ -304,3 +304,89 @@ int bench_check_baseline(const BenchResult *r, const wchar_t *path, char *report
 	if (!report[0]) snprintf(report, cap, "bench: baseline matches (%d step(s))", r->nsteps);
 	return regressions;
 }
+
+static bool headless_line(Session *s, const char *verb, const char *rest, int line, char *err, size_t cap) {
+	if (!strcmp(verb, "cmd")) {
+		char id[96];
+		if (sscanf(rest, " %95s", id) != 1) return fail(err, cap, line, "cmd needs a command id");
+		if (!cmd_find(id) || !cmd_enabled(s, id) || !cmd_run(s, id)) return fail(err, cap, line, "command failed");
+		return true;
+	}
+	if (!strcmp(verb, "quick")) {
+		double x0, y0, x1, y1;
+		float sz = 0;
+		if (sscanf(rest, " %lf %lf %lf %lf %f", &x0, &y0, &x1, &y1, &sz) < 4) return fail(err, cap, line, "quick needs x0 y0 x1 y1");
+		if (sz > 0) s->quick_size = sz;
+		session_set_tool(s, TOOL_QUICK_SELECT);
+		tool_down(s, x0, y0, 1.0f, 0);
+		for (int i = 1; i <= 8; i++) tool_move(s, x0 + (x1 - x0) * i / 8.0, y0 + (y1 - y0) * i / 8.0, 1.0f, 0);
+		tool_up(s, x1, y1, 0);
+		return true;
+	}
+	if (!strcmp(verb, "save")) {
+		char p8[512] = "";
+		if (sscanf(rest, " %511[^\r\n]", p8) != 1) return fail(err, cap, line, "save needs a path");
+		wchar_t wp[520];
+		mbstowcs(wp, p8, 519);
+		wp[519] = 0;
+		if (!session_save_path(s, wp)) return fail(err, cap, line, "save failed");
+		return true;
+	}
+	if (setup_verb(s, verb, rest) || stroke_verb(s, verb, rest)) return true;
+	if (cmd_find(verb)) {
+		if (!cmd_enabled(s, verb) || !cmd_run(s, verb)) return fail(err, cap, line, "command failed");
+		return true;
+	}
+	return fail(err, cap, line, "unknown verb or command");
+}
+
+bool headless_run_file(Session *s, const wchar_t *script, const wchar_t *doc_path, const wchar_t *out_path, char *err, size_t cap) {
+	if (err && cap) err[0] = 0;
+	if (doc_path && doc_path[0] && !session_open_path(s, doc_path)) {
+		if (err && cap) snprintf(err, cap, "could not open document");
+		return false;
+	}
+	FILE *f = _wfopen(script, L"rb");
+	if (!f) {
+		if (err && cap) snprintf(err, cap, "could not read script");
+		return false;
+	}
+	fseek(f, 0, SEEK_END);
+	long n = ftell(f);
+	fseek(f, 0, SEEK_SET);
+	if (n < 0 || n > 4 * 1024 * 1024) { fclose(f); if (err && cap) snprintf(err, cap, "script too large"); return false; }
+	char *text = xmalloc((size_t)n + 1);
+	bool rd_ok = fread(text, 1, (size_t)n, f) == (size_t)n;
+	fclose(f);
+	if (!rd_ok) { xfree(text); if (err && cap) snprintf(err, cap, "could not read script"); return false; }
+	text[n] = 0;
+	bool ok = true;
+	int line = 0;
+	const char *p = text;
+	while (*p && ok) {
+		const char *e = strchr(p, '\n');
+		size_t len = e ? (size_t)(e - p) : strlen(p);
+		char buf[512];
+		if (len >= sizeof buf) len = sizeof buf - 1;
+		memcpy(buf, p, len);
+		buf[len] = 0;
+		p = e ? e + 1 : p + strlen(p);
+		line++;
+		const char *q = buf;
+		while (*q == ' ' || *q == '\t' || *q == '\r') q++;
+		if (!*q || *q == '#') continue;
+		char verb[96] = "";
+		int off = 0;
+		sscanf(q, "%95s%n", verb, &off);
+		if (!headless_line(s, verb, q + off, line, err, cap)) ok = false;
+	}
+	xfree(text);
+	const wchar_t *save_to = (out_path && out_path[0]) ? out_path : doc_path;
+	if (ok && save_to && save_to[0] && s->doc) {
+		if (!session_save_path(s, save_to)) {
+			if (err && cap) snprintf(err, cap, "could not save document");
+			ok = false;
+		}
+	}
+	return ok;
+}

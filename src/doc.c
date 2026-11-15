@@ -309,6 +309,13 @@ Document *doc_clone(const Document *s) {
 			plat_inc(&d->patterns[i]->refs);
 		}
 	}
+	d->icc_data = NULL;
+	d->icc_size = 0;
+	if (s->icc_data && s->icc_size > 0) {
+		d->icc_data = xmalloc(s->icc_size);
+		memcpy(d->icc_data, s->icc_data, s->icc_size);
+		d->icc_size = s->icc_size;
+	}
 	return d;
 }
 
@@ -347,6 +354,19 @@ const DocPattern *doc_pattern_find(const Document *d, const char *id) {
 	return NULL;
 }
 
+void doc_set_icc(Document *d, const uint8_t *data, size_t len, const char *name) {
+	if (!d) return;
+	xfree(d->icc_data);
+	d->icc_data = NULL;
+	d->icc_size = 0;
+	if (data && len > 0) {
+		d->icc_data = xmalloc(len);
+		memcpy(d->icc_data, data, len);
+		d->icc_size = len;
+	}
+	snprintf(d->icc_name, sizeof d->icc_name, "%s", (name && name[0]) ? name : "sRGB IEC61966-2.1");
+}
+
 void doc_free(Document *d) {
 	if (!d) return;
 	for (int i = 0; i < d->nlayers; i++) layer_free(&d->layers[i]);
@@ -357,6 +377,7 @@ void doc_free(Document *d) {
 	for (int i = 0; i < d->nchannels; i++) surface_free(&d->channels[i].data);
 	for (int i = 0; i < d->npatterns; i++) pattern_release(d->patterns[i]);
 	xfree(d->patterns);
+	xfree(d->icc_data);
 	xfree(d);
 }
 

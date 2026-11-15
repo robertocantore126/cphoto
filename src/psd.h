@@ -62,6 +62,8 @@ typedef struct {
 	uint64_t layer_bytes;     /* channel bytes of every layer */
 	uint8_t *patt;            /* the global Patt block (8-bit patterns), read by psd_patt.c */
 	uint32_t patt_len;
+	uint8_t *icc_data;
+	size_t icc_size;
 } PsdFile;
 
 typedef struct {

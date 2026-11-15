@@ -75,6 +75,9 @@ size_t plat_utf16_to_utf8(const wchar_t *s, char *out, size_t cap);
 
 /* image codecs (PNG, JPEG, BMP, GIF, TIFF in; PNG, JPEG out), straight RGBA8 rows */
 bool plat_image_decode(const wchar_t *path, int *w, int *h, uint8_t **rgba);
+bool plat_image_decode_icc(const wchar_t *path, int *w, int *h, uint8_t **rgba, uint8_t **icc_out, size_t *icc_len);
+bool plat_icc_convert_rgba(uint8_t *rgba, int w, int h, const uint8_t *src_icc, size_t src_len, const uint8_t *dst_icc, size_t dst_len);
+bool plat_icc_profile_name(const uint8_t *icc, size_t len, char *out, size_t cap);
 bool plat_image_encode(const wchar_t *path, int w, int h, const uint8_t *rgba, bool jpeg, int quality);
 typedef struct PlatImgEncoder PlatImgEncoder;
 PlatImgEncoder *plat_image_encode_begin(const wchar_t *path, int w, int h, bool jpeg, int quality);

@@ -41,6 +41,8 @@ typedef struct {
 bool bench_run(Session *s, const char *text, int reps, BenchResult *r);
 /* Reads and runs a script file (UTF-8). */
 bool bench_run_file(Session *s, const wchar_t *path, int reps, BenchResult *r);
+/* Headless command runner (--run file.txt [doc.psd] [--out out.psd]). */
+bool headless_run_file(Session *s, const wchar_t *script, const wchar_t *doc_path, const wchar_t *out_path, char *err, size_t cap);
 /* Writes the summary; false if the file cannot be written. */
 bool bench_write_json(const BenchResult *r, const wchar_t *path);
 /* The p-th percentile (0..100) of the first n values, after sorting a copy. */
