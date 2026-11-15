@@ -87,14 +87,142 @@ static void build_tables(CanvasJob *j) {
 	}
 }
 
+static uint32_t current_chan_mask(const Session *s) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PANELS_REAL")) return 7u;
+	uint32_t m = (s->chan_rgb_vis[0] ? 1u : 0u) | (s->chan_rgb_vis[1] ? 2u : 0u) | (s->chan_rgb_vis[2] ? 4u : 0u);
+	for (int i = 0; i < s->doc->nchannels && i < 16; i++)
+		if (s->doc->channels[i].visible) m |= 1u << (3 + i);
+	return m;
+}
+
 static inline uint32_t over_checker(uint32_t r, uint32_t g, uint32_t b, uint32_t a, uint32_t chk) {
 	uint32_t ia = 255 - a, k = (chk * ia + 127) / 255;
 	r += k; g += k; b += k;
 	return 0xFF000000u | ((r > 255 ? 255 : r) << 16) | ((g > 255 ? 255 : g) << 8) | (b > 255 ? 255 : b);
 }
 
+static uint32_t apply_chan_view(const Document *d, const Session *s, uint32_t px, int ix, int iy) {
+	if (!cphoto_env_on("CPHOTO_PANELS_REAL")) return px;
+	uint32_t vis = (s->chan_rgb_vis[0] ? 1u : 0u) | (s->chan_rgb_vis[1] ? 2u : 0u) | (s->chan_rgb_vis[2] ? 4u : 0u);
+	uint32_t r = (px >> 16) & 255u, g = (px >> 8) & 255u, b = px & 255u;
+	if (vis != 7u) {
+		if (vis == 1u) g = b = r;
+		else if (vis == 2u) r = b = g;
+		else if (vis == 4u) r = g = b;
+		else { if (!(vis & 1u)) r = 0; if (!(vis & 2u)) g = 0; if (!(vis & 4u)) b = 0; }
+	}
+	if (ix >= 0 && iy >= 0) {
+		for (int c = 0; c < d->nchannels; c++) {
+			if (!d->channels[c].visible || d->channels[c].data.count == 0) continue;
+			float mv = surface_sample0(&d->channels[c].data, ix, iy);
+			if (mv > 0.001f) {
+				float oa = fclamp(mv * fclamp(d->channels[c].color[3], 0.1f, 1.0f), 0.0f, 0.85f);
+				float cr = fclamp(d->channels[c].color[0], 0.0f, 1.0f) * 255.0f;
+				float cg = fclamp(d->channels[c].color[1], 0.0f, 1.0f) * 255.0f;
+				float cb = fclamp(d->channels[c].color[2], 0.0f, 1.0f) * 255.0f;
+				r = (uint32_t)(r * (1.0f - oa) + cr * oa);
+				g = (uint32_t)(g * (1.0f - oa) + cg * oa);
+				b = (uint32_t)(b * (1.0f - oa) + cb * oa);
+			}
+		}
+	}
+	return 0xFF000000u | (r << 16) | (g << 8) | b;
+}
+
+static bool view_is_rot(const App *a) {
+	return a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV");
+}
+
+void app_scr_to_doc(const App *a, double sx, double sy, double *dx, double *dy) {
+	double ux = sx, uy = sy;
+	if (view_is_rot(a)) {
+		double cx = (a->canvas_r.x0 + a->canvas_r.x1) * 0.5;
+		double cy = (a->canvas_r.y0 + a->canvas_r.y1) * 0.5;
+		double c = cos(a->view_angle), s = sin(a->view_angle);
+		double rx = sx - cx, ry = sy - cy;
+		ux = cx + rx * c + ry * s;
+		uy = cy - rx * s + ry * c;
+	}
+	*dx = (ux - a->canvas_r.x0) / a->zoom + a->panx;
+	*dy = (uy - a->canvas_r.y0) / a->zoom + a->pany;
+}
+
+void app_doc_to_scr(const App *a, double dx, double dy, double *sx, double *sy) {
+	double ux = (dx - a->panx) * a->zoom + a->canvas_r.x0;
+	double uy = (dy - a->pany) * a->zoom + a->canvas_r.y0;
+	if (view_is_rot(a)) {
+		double cx = (a->canvas_r.x0 + a->canvas_r.x1) * 0.5;
+		double cy = (a->canvas_r.y0 + a->canvas_r.y1) * 0.5;
+		double c = cos(a->view_angle), s = sin(a->view_angle);
+		double rx = ux - cx, ry = uy - cy;
+		*sx = cx + rx * c - ry * s;
+		*sy = cy + rx * s + ry * c;
+		return;
+	}
+	*sx = ux;
+	*sy = uy;
+}
+
+static void view_rot_step(const App *a, double sx, double sy, double *dx0, double *dy0, double *step_x, double *step_y) {
+	app_scr_to_doc(a, sx, sy, dx0, dy0);
+	double c = cos(a->view_angle), s = sin(a->view_angle), iz = 1.0 / a->zoom;
+	*step_x = c * iz;
+	*step_y = -s * iz;
+}
+
+static uint32_t sample_mip_bilerp(const uint8_t *L, int lw, int lh, double ls, double dx, double dy, uint32_t chk) {
+	double lx = dx * ls - 0.5, ly = dy * ls - 0.5;
+	int bx = (int)floor(lx), by = (int)floor(ly);
+	uint32_t fx = (uint32_t)((lx - bx) * 256.0 + 0.5), fy = (uint32_t)((ly - by) * 256.0 + 0.5);
+	uint32_t gx = 256 - fx, gy = 256 - fy;
+	int x0 = iclamp(bx, 0, lw - 1), x1 = iclamp(bx + 1, 0, lw - 1);
+	int y0 = iclamp(by, 0, lh - 1), y1 = iclamp(by + 1, 0, lh - 1);
+	const uint8_t *t0 = L + (size_t)y0 * lw * 4, *t1 = L + (size_t)y1 * lw * 4;
+	const uint8_t *p00 = t0 + x0 * 4, *p10 = t0 + x1 * 4, *p01 = t1 + x0 * 4, *p11 = t1 + x1 * 4;
+	uint32_t v[4];
+	for (int k = 0; k < 4; k++) {
+		uint32_t top = p00[k] * gx + p10[k] * fx, bot = p01[k] * gx + p11[k] * fx;
+		v[k] = (top * gy + bot * fy + 32768) >> 16;
+	}
+	return over_checker(v[0], v[1], v[2], v[3], chk);
+}
+
+static void canvas_band_rot(CanvasJob *j, int band) {
+	App *a = j->a;
+	CompCache *c = &a->s.cache;
+	const Document *doc = a->s.doc;
+	uint32_t bg = a->ui.t.canvas | 0xFF000000u;
+	int w = rect_w(j->cr), lw = c->lw[j->level], lh = c->lh[j->level];
+	int ry0 = j->reg.y0 + band * BAND, ry1 = imin(ry0 + BAND, j->reg.y1);
+	int c0 = j->reg.x0 - j->cr.x0, c1 = j->reg.x1 - j->cr.x0;
+	const uint8_t *L = c->lvl[j->level];
+	double ls = 1.0 / (1 << j->level);
+	uint32_t cmask = current_chan_mask(&a->s);
+	for (int sy = ry0; sy < ry1; sy++) {
+		int r = sy - j->cr.y0;
+		uint32_t *row = j->out + (size_t)r * w;
+		uint32_t cyp = j->cy[r];
+		double dx, dy, step_x, step_y;
+		view_rot_step(a, j->cr.x0 + c0 + 0.5, sy + 0.5, &dx, &dy, &step_x, &step_y);
+		for (int i = c0; i < c1; i++, dx += step_x, dy += step_y) {
+			int ix = (int)floor(dx), iy = (int)floor(dy);
+			if (ix < 0 || iy < 0 || ix >= doc->w || iy >= doc->h) { row[i] = bg; continue; }
+			uint32_t chk = (j->cx[i] ^ cyp) ? 204u : 255u;
+			uint32_t px;
+			if (j->nearest) {
+				const uint8_t *p = L + ((size_t)iy * lw + ix) * 4;
+				px = over_checker(p[0], p[1], p[2], p[3], chk);
+			} else {
+				px = sample_mip_bilerp(L, lw, lh, ls, dx, dy, chk);
+			}
+			row[i] = cmask != 7u ? apply_chan_view(doc, &a->s, px, ix, iy) : px;
+		}
+	}
+}
+
 static void canvas_band(void *ctx, int band) {
 	CanvasJob *j = ctx;
+	if (view_is_rot(j->a)) { canvas_band_rot(j, band); return; }
 	App *a = j->a;
 	CompCache *c = &a->s.cache;
 	uint32_t bg = a->ui.t.canvas | 0xFF000000u;
@@ -103,6 +231,8 @@ static void canvas_band(void *ctx, int band) {
 	int c0 = j->reg.x0 - j->cr.x0, c1 = j->reg.x1 - j->cr.x0;
 	const uint8_t *L = c->lvl[j->level];
 	int lw = c->lw[j->level];
+	uint32_t cmask = current_chan_mask(&a->s);
+	const Document *doc = a->s.doc;
 	for (int sy = ry0; sy < ry1; sy++) {
 		int r = sy - j->cr.y0;
 		uint32_t *row = j->out + (size_t)r * w;
@@ -115,21 +245,24 @@ static void canvas_band(void *ctx, int band) {
 				int ix = j->ix[i];
 				if (ix < 0) { row[i] = bg; continue; }
 				const uint8_t *p = src + (size_t)ix * 4;
-				row[i] = over_checker(p[0], p[1], p[2], p[3], (j->cx[i] ^ cyp) ? 204 : 255);
+				uint32_t px = over_checker(p[0], p[1], p[2], p[3], (j->cx[i] ^ cyp) ? 204 : 255);
+				row[i] = cmask != 7u ? apply_chan_view(doc, &a->s, px, ix, iy) : px;
 			}
 			continue;
 		}
 		const uint8_t *t0 = L + (size_t)j->y0[r] * lw * 4, *t1 = L + (size_t)j->y1[r] * lw * 4;
 		uint32_t fy = (uint32_t)j->fy[r], gy = 256 - fy;
 		for (int i = c0; i < c1; i++) {
-			if (j->ix[i] < 0) { row[i] = bg; continue; }
+			int ix = j->ix[i];
+			if (ix < 0) { row[i] = bg; continue; }
 			const uint8_t *p00 = t0 + j->x0[i] * 4, *p10 = t0 + j->x1[i] * 4, *p01 = t1 + j->x0[i] * 4, *p11 = t1 + j->x1[i] * 4;
 			uint32_t fx = (uint32_t)j->fx[i], gx = 256 - fx, v[4];
 			for (int k = 0; k < 4; k++) {
 				uint32_t top = p00[k] * gx + p10[k] * fx, bot = p01[k] * gx + p11[k] * fx;
 				v[k] = (top * gy + bot * fy + 32768) >> 16;
 			}
-			row[i] = over_checker(v[0], v[1], v[2], v[3], (j->cx[i] ^ cyp) ? 204 : 255);
+			uint32_t px = over_checker(v[0], v[1], v[2], v[3], (j->cx[i] ^ cyp) ? 204 : 255);
+			row[i] = cmask != 7u ? apply_chan_view(doc, &a->s, px, ix, iy) : px;
 		}
 	}
 }
@@ -149,12 +282,73 @@ static void ants_add(App *a, int x, int y) {
 	a->ants[a->nants++] = ((uint32_t)y << 16) | (uint32_t)x;
 }
 
+static Rect rot_scr_bounds(const App *a, Rect dr, Rect clip, int pad) {
+	double xs[2] = { (double)dr.x0, (double)dr.x1 }, ys[2] = { (double)dr.y0, (double)dr.y1 };
+	double minx = 1e18, miny = 1e18, maxx = -1e18, maxy = -1e18;
+	for (int iy = 0; iy < 2; iy++) for (int ix = 0; ix < 2; ix++) {
+		double sx, sy;
+		app_doc_to_scr(a, xs[ix], ys[iy], &sx, &sy);
+		if (sx < minx) minx = sx;
+		if (sx > maxx) maxx = sx;
+		if (sy < miny) miny = sy;
+		if (sy > maxy) maxy = sy;
+	}
+	Rect sr = rect_make((int)floor(minx) - pad, (int)floor(miny) - pad, (int)ceil(maxx) + pad, (int)ceil(maxy) + pad);
+	return rect_isect(sr, clip);
+}
+
+static Rect rot_doc_vis(const App *a, Rect cr) {
+	double xs[2] = { (double)cr.x0, (double)cr.x1 }, ys[2] = { (double)cr.y0, (double)cr.y1 };
+	double minx = 1e18, miny = 1e18, maxx = -1e18, maxy = -1e18;
+	for (int iy = 0; iy < 2; iy++) for (int ix = 0; ix < 2; ix++) {
+		double dx, dy;
+		app_scr_to_doc(a, xs[ix], ys[iy], &dx, &dy);
+		if (dx < minx) minx = dx;
+		if (dx > maxx) maxx = dx;
+		if (dy < miny) miny = dy;
+		if (dy > maxy) maxy = dy;
+	}
+	return rect_make((int)floor(minx), (int)floor(miny), (int)ceil(maxx) + 1, (int)ceil(maxy) + 1);
+}
+
+static void rebuild_ants_rot(App *a, const CanvasJob *j, Rect sb) {
+	Document *d = a->s.doc;
+	const uint8_t *m = a->selmask;
+	Rect sr = rot_scr_bounds(a, sb, j->cr, 2);
+	double c = cos(a->view_angle), s = sin(a->view_angle), iz = 1.0 / a->zoom;
+	double step_x = c * iz, step_y = -s * iz, down_x = s * iz, down_y = c * iz;
+	for (int sy = sr.y0; sy < sr.y1; sy++) {
+		double dx, dy, dummy_x, dummy_y;
+		view_rot_step(a, sr.x0 + 0.5, sy + 0.5, &dx, &dy, &dummy_x, &dummy_y);
+		for (int sx = sr.x0; sx < sr.x1; sx++, dx += step_x, dy += step_y) {
+			int ix = (int)floor(dx), iy = (int)floor(dy);
+			if (ix < 0 || iy < 0 || ix >= d->w || iy >= d->h) continue;
+			bool in = m[(size_t)iy * d->w + ix];
+			int ixr = (int)floor(dx + step_x), iyr = (int)floor(dy + step_y);
+			int ixd = (int)floor(dx + down_x), iyd = (int)floor(dy + down_y);
+			int ixl = (int)floor(dx - step_x), iyl = (int)floor(dy - step_y);
+			int ixu = (int)floor(dx - down_x), iyu = (int)floor(dy - down_y);
+			bool in_r = sx + 1 < j->cr.x1 && ixr >= 0 && iyr >= 0 && ixr < d->w && iyr < d->h ? m[(size_t)iyr * d->w + ixr] : false;
+			bool in_d = sy + 1 < j->cr.y1 && ixd >= 0 && iyd >= 0 && ixd < d->w && iyd < d->h ? m[(size_t)iyd * d->w + ixd] : false;
+			bool out_l = sx <= j->cr.x0 || ixl < 0 || iyl < 0 || ixl >= d->w || iyl >= d->h;
+			bool out_u = sy <= j->cr.y0 || ixu < 0 || iyu < 0 || ixu >= d->w || iyu >= d->h;
+			if (in != in_r || in != in_d || (in && (out_l || out_u))) ants_add(a, sx, sy);
+		}
+	}
+}
+
 static void rebuild_ants(App *a, const CanvasJob *j) {
 	PC_ZONE_BEGIN("canvas.ants_rebuild", CAT_UI);
 	Document *d = a->s.doc;
 	a->nants = 0;
 	if (d->has_selection && a->selmask) {
 		Rect sb = rect_isect(surface_tile_bounds(&d->selection), doc_bounds(d));
+		if (view_is_rot(a)) {
+			rebuild_ants_rot(a, j, sb);
+			a->ants_valid = true;
+			PC_ZONE_END();
+			return;
+		}
 		Rect sr = rect_make((int)floor(app_to_scr_x(a, sb.x0)) - 1, (int)floor(app_to_scr_y(a, sb.y0)) - 1,
 			(int)ceil(app_to_scr_x(a, sb.x1)) + 2, (int)ceil(app_to_scr_y(a, sb.y1)) + 2);
 		sr = rect_isect(sr, j->cr);
@@ -192,16 +386,19 @@ static void draw_ants(App *a) {
 
 static bool same_view(App *a, Rect cr) {
 	CanvasView *v = &a->cview;
-	return a->cbuf && v->zoom == a->zoom && v->panx == a->panx && v->pany == a->pany && !memcmp(&v->cr, &cr, sizeof cr) &&
-		v->doc_id == a->s.doc->id && v->dw == a->s.doc->w && v->dh == a->s.doc->h && v->lvl0 == a->s.cache.lvl[0] &&
-		v->bg == a->ui.t.canvas && v->sc == a->ui.sc;
+	double ang = view_is_rot(a) ? a->view_angle : 0.0;
+	return a->cbuf && v->zoom == a->zoom && v->panx == a->panx && v->pany == a->pany && v->angle == ang &&
+		!memcmp(&v->cr, &cr, sizeof cr) && v->doc_id == a->s.doc->id && v->dw == a->s.doc->w && v->dh == a->s.doc->h &&
+		v->lvl0 == a->s.cache.lvl[0] && v->bg == a->ui.t.canvas && v->sc == a->ui.sc && v->chan_mask == current_chan_mask(&a->s);
 }
 
 static void remember_view(App *a, Rect cr) {
 	CanvasView *v = &a->cview;
 	v->zoom = a->zoom; v->panx = a->panx; v->pany = a->pany; v->cr = cr;
+	v->angle = view_is_rot(a) ? a->view_angle : 0.0;
 	v->doc_id = a->s.doc->id; v->dw = a->s.doc->w; v->dh = a->s.doc->h;
 	v->lvl0 = a->s.cache.lvl[0]; v->bg = a->ui.t.canvas; v->sc = a->ui.sc;
+	v->chan_mask = current_chan_mask(&a->s);
 }
 
 static void verify(App *a, CanvasJob *j) {
@@ -225,8 +422,9 @@ void app_render_canvas(App *a) {
 	if (rect_is_empty(cr)) return;
 	PC_ZONE_BEGIN("canvas.render", CAT_UI);
 	int w = rect_w(cr), h = rect_h(cr);
-	Rect vis = rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
-		(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);
+	Rect vis = view_is_rot(a) ? rot_doc_vis(a, cr) :
+		rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
+			(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);
 	cache_count_visible(&a->s.cache, vis);
 	Rect changed = cache_update(&a->s.cache, d);
 	bool full = !same_view(a, cr);
@@ -249,9 +447,9 @@ void app_render_canvas(App *a) {
 		j.reg = cr;
 		PC_COUNT(C_CANVAS_FULL, 1);
 	} else if (!rect_is_empty(changed)) {
-		Rect sr = rect_make((int)floor(app_to_scr_x(a, changed.x0)) - 3, (int)floor(app_to_scr_y(a, changed.y0)) - 3,
-			(int)ceil(app_to_scr_x(a, changed.x1)) + 3, (int)ceil(app_to_scr_y(a, changed.y1)) + 3);
-		j.reg = rect_isect(sr, cr);
+		j.reg = view_is_rot(a) ? rot_scr_bounds(a, changed, cr, 4) :
+			rect_isect(rect_make((int)floor(app_to_scr_x(a, changed.x0)) - 3, (int)floor(app_to_scr_y(a, changed.y0)) - 3,
+				(int)ceil(app_to_scr_x(a, changed.x1)) + 3, (int)ceil(app_to_scr_y(a, changed.y1)) + 3), cr);
 		PC_COUNT(C_CANVAS_PARTIAL, 1);
 	} else {
 		j.reg = rect_make(0, 0, 0, 0);
@@ -297,24 +495,36 @@ static void ants_line(App *a, float x0, float y0, float x1, float y1) {
 static void selection_previews(App *a) {
 	Session *s = &a->s;
 	if (s->dragging && (s->drag_tool == TOOL_RECT_MARQUEE || s->drag_tool == TOOL_ELLIPSE_MARQUEE)) {
-		float x0 = (float)app_to_scr_x(a, fmin(s->ax, s->px)), y0 = (float)app_to_scr_y(a, fmin(s->ay, s->py));
-		float x1 = (float)app_to_scr_x(a, fmax(s->ax, s->px)), y1 = (float)app_to_scr_y(a, fmax(s->ay, s->py));
+		double dx0 = fmin(s->ax, s->px), dy0 = fmin(s->ay, s->py);
+		double dx1 = fmax(s->ax, s->px), dy1 = fmax(s->ay, s->py);
 		if (s->drag_tool == TOOL_RECT_MARQUEE) {
-			ants_line(a, x0, y0, x1, y0); ants_line(a, x1, y0, x1, y1);
-			ants_line(a, x1, y1, x0, y1); ants_line(a, x0, y1, x0, y0);
+			double x00, y00, x10, y10, x11, y11, x01, y01;
+			app_doc_to_scr(a, dx0, dy0, &x00, &y00); app_doc_to_scr(a, dx1, dy0, &x10, &y10);
+			app_doc_to_scr(a, dx1, dy1, &x11, &y11); app_doc_to_scr(a, dx0, dy1, &x01, &y01);
+			ants_line(a, (float)x00, (float)y00, (float)x10, (float)y10);
+			ants_line(a, (float)x10, (float)y10, (float)x11, (float)y11);
+			ants_line(a, (float)x11, (float)y11, (float)x01, (float)y01);
+			ants_line(a, (float)x01, (float)y01, (float)x00, (float)y00);
 		} else {
-			float cx = (x0 + x1) / 2, cy = (y0 + y1) / 2, rx = (x1 - x0) / 2, ry = (y1 - y0) / 2;
+			double dcx = (dx0 + dx1) * 0.5, dcy = (dy0 + dy1) * 0.5;
+			double drx = (dx1 - dx0) * 0.5, dry = (dy1 - dy0) * 0.5;
 			int n = 96;
 			for (int i = 0; i < n; i++) {
-				float t0 = 6.2831853f * i / n, t1 = 6.2831853f * (i + 1) / n;
-				ants_line(a, cx + rx * cosf(t0), cy + ry * sinf(t0), cx + rx * cosf(t1), cy + ry * sinf(t1));
+				double t0 = 6.283185307179586 * i / n, t1 = 6.283185307179586 * (i + 1) / n;
+				double sx0, sy0, sx1, sy1;
+				app_doc_to_scr(a, dcx + drx * cos(t0), dcy + dry * sin(t0), &sx0, &sy0);
+				app_doc_to_scr(a, dcx + drx * cos(t1), dcy + dry * sin(t1), &sx1, &sy1);
+				ants_line(a, (float)sx0, (float)sy0, (float)sx1, (float)sy1);
 			}
 		}
 	}
 	if ((s->dragging && s->drag_tool == TOOL_LASSO) || s->poly_active) {
-		for (int i = 1; i < s->nlasso; i++)
-			ants_line(a, (float)app_to_scr_x(a, s->lasso[2 * i - 2]), (float)app_to_scr_y(a, s->lasso[2 * i - 1]),
-				(float)app_to_scr_x(a, s->lasso[2 * i]), (float)app_to_scr_y(a, s->lasso[2 * i + 1]));
+		for (int i = 1; i < s->nlasso; i++) {
+			double sx0, sy0, sx1, sy1;
+			app_doc_to_scr(a, s->lasso[2 * i - 2], s->lasso[2 * i - 1], &sx0, &sy0);
+			app_doc_to_scr(a, s->lasso[2 * i], s->lasso[2 * i + 1], &sx1, &sy1);
+			ants_line(a, (float)sx0, (float)sy0, (float)sx1, (float)sy1);
+		}
 	}
 }
 
@@ -328,9 +538,21 @@ static void brush_cursor(App *a) {
 	float r = (float)(b->size * a->zoom * 0.5);
 	float cx = (float)a->ui.mx + 0.5f, cy = (float)a->ui.my + 0.5f;
 	if (b->aliased && b->size <= 1.5f && a->zoom >= 4) { /* pencil: the pixel square */
-		double dx = floor(app_to_doc_x(a, a->ui.mx + 0.5)), dy = floor(app_to_doc_y(a, a->ui.my + 0.5));
-		Rect pr = rect_make((int)app_to_scr_x(a, dx), (int)app_to_scr_y(a, dy), (int)app_to_scr_x(a, dx + 1), (int)app_to_scr_y(a, dy + 1));
-		stroke_rrect(fb, pr, 0, 1, rgba(0, 0, 0, 160));
+		double dx, dy;
+		app_scr_to_doc(a, a->ui.mx + 0.5, a->ui.my + 0.5, &dx, &dy);
+		dx = floor(dx); dy = floor(dy);
+		if (view_is_rot(a)) {
+			double qx[4], qy[4];
+			app_doc_to_scr(a, dx, dy, &qx[0], &qy[0]);
+			app_doc_to_scr(a, dx + 1, dy, &qx[1], &qy[1]);
+			app_doc_to_scr(a, dx + 1, dy + 1, &qx[2], &qy[2]);
+			app_doc_to_scr(a, dx, dy + 1, &qx[3], &qy[3]);
+			for (int i = 0; i < 4; i++)
+				draw_line(fb, (float)qx[i], (float)qy[i], (float)qx[(i + 1) & 3], (float)qy[(i + 1) & 3], 1, rgba(0, 0, 0, 160));
+		} else {
+			Rect pr = rect_make((int)app_to_scr_x(a, dx), (int)app_to_scr_y(a, dy), (int)app_to_scr_x(a, dx + 1), (int)app_to_scr_y(a, dy + 1));
+			stroke_rrect(fb, pr, 0, 1, rgba(0, 0, 0, 160));
+		}
 	}
 	if (r >= 3) {
 		stroke_circle(fb, cx, cy, r + 0.5f, 1.0f, rgba(0, 0, 0, 160));
@@ -352,12 +574,13 @@ void app_draw_overlays(App *a) {
 	fb_set_clip(fb, a->canvas_r);
 	selection_previews(a);
 	if (s->dragging && s->drag_tool == TOOL_GRADIENT) {
-		float x0 = (float)app_to_scr_x(a, s->ax), y0 = (float)app_to_scr_y(a, s->ay);
-		float x1 = (float)app_to_scr_x(a, s->px), y1 = (float)app_to_scr_y(a, s->py);
-		draw_line(fb, x0, y0, x1, y1, 3.0f * a->ui.sc, rgba(0, 0, 0, 160));
-		draw_line(fb, x0, y0, x1, y1, 1.2f * a->ui.sc, rgb(255, 255, 255));
-		fill_circle(fb, x0, y0, 3.5f * a->ui.sc, rgb(255, 255, 255));
-		fill_circle(fb, x1, y1, 3.5f * a->ui.sc, rgb(255, 255, 255));
+		double x0, y0, x1, y1;
+		app_doc_to_scr(a, s->ax, s->ay, &x0, &y0);
+		app_doc_to_scr(a, s->px, s->py, &x1, &y1);
+		draw_line(fb, (float)x0, (float)y0, (float)x1, (float)y1, 3.0f * a->ui.sc, rgba(0, 0, 0, 160));
+		draw_line(fb, (float)x0, (float)y0, (float)x1, (float)y1, 1.2f * a->ui.sc, rgb(255, 255, 255));
+		fill_circle(fb, (float)x0, (float)y0, 3.5f * a->ui.sc, rgb(255, 255, 255));
+		fill_circle(fb, (float)x1, (float)y1, 3.5f * a->ui.sc, rgb(255, 255, 255));
 	}
 	app_extra_overlays(a);
 	g_hide_cursor = false;

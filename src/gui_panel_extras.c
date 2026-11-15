@@ -92,6 +92,7 @@ void gui_panel_brushes(App *a, Rect body) {
 }
 
 void gui_panel_channels(App *a, Rect body) {
+	if (cphoto_env_on("CPHOTO_PANELS_REAL")) { gui_panels_real_channels(a, body); return; }
 	Ui *u = &a->ui;
 	int rh = S(u, 26), y = body.y0 + S(u, 6);
 	const char *names[] = { "RGB", "Red", "Green", "Blue" };

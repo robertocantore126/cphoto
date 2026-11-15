@@ -22,8 +22,20 @@ static const char *const APP_COMMANDS[] = {
 	"layer.layerStyle.outerGlow", "layer.layerStyle.dropShadow",
 	"layer.layerStyle.globalLight", "layer.layerStyle.scaleEffects",
 	"image.imageSize", "image.canvasSize", "image.rotation.arbitrary", "image.trim",
+	"layer.newFillLayer.solidColor", "layer.newFillLayer.gradient", "layer.newFillLayer.pattern",
+	"image.adjustments.shadowsHighlights", "image.adjustments.hdrToning",
+	"image.adjustments.matchColor", "image.adjustments.replaceColor",
 	"edit.freeTransform", "edit.transform.scale", "edit.transform.rotate", "edit.transform.skew", "edit.transform.distort", "edit.transform.perspective",
 	"filter.gaussianBlur", "filter.boxBlur", "filter.unsharpMask", "filter.addNoise",
+	"filter.lastFilter", "filter.liquify",
+	"filter.blur.average", "filter.blur.blur", "filter.blur.blurMore", "filter.blur.motionBlur", "filter.blur.radialBlur", "filter.blur.surfaceBlur", "filter.blur.lensBlur", "filter.blur.shapeBlur", "filter.blur.smartBlur",
+	"filter.sharpen.sharpen", "filter.sharpen.sharpenMore", "filter.sharpen.sharpenEdges", "filter.sharpen.smartSharpen",
+	"filter.noise.despeckle", "filter.noise.median", "filter.noise.dustAndScratches", "filter.noise.reduceNoise",
+	"filter.pixelate.mosaic", "filter.pixelate.crystallize", "filter.pixelate.pointillize", "filter.pixelate.colorHalftone", "filter.pixelate.mezzotint", "filter.pixelate.facet", "filter.pixelate.fragment",
+	"filter.distort.displace", "filter.distort.pinch", "filter.distort.polarCoordinates", "filter.distort.ripple", "filter.distort.shear", "filter.distort.spherize", "filter.distort.twirl", "filter.distort.wave", "filter.distort.zigZag",
+	"filter.render.clouds", "filter.render.differenceClouds", "filter.render.fibers", "filter.render.lensFlare",
+	"filter.stylize.emboss", "filter.stylize.findEdges", "filter.stylize.solarize",
+	"filter.other.highPass", "filter.other.minimum", "filter.other.maximum", "filter.other.offset", "filter.other.custom",
 };
 
 /* Catalogue id -> cphoto id, where the two spell the same command differently. */

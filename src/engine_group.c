@@ -17,7 +17,7 @@ int doc_group_span(const Document *d, int idx) {
 static bool group_has_doc_scope_fx_or_adj(const Document *d, int lo, int hi) {
 	for (int k = lo; k <= hi; k++) {
 		const Layer *l = &d->layers[k];
-		if (l->kind == LAYER_ADJUSTMENT || l->pixels.def[3] > 0.0f) return true;
+		if (l->kind == LAYER_ADJUSTMENT || (l->kind == LAYER_FILL && cphoto_env_on("CPHOTO_FILL_LAYERS")) || l->pixels.def[3] > 0.0f) return true;
 	}
 	return false;
 }

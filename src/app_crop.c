@@ -278,7 +278,8 @@ bool app_crop_options_bar(App *a, Rect bar, int x) {
 
 bool app_crop_press(App *a, int sx, int sy, int button, int mods) {
 	if (a->s.tool != TOOL_CROP || !a->s.doc || button != 0 || !cphoto_env_on("CPHOTO_CROP")) return false;
-	double dx = app_to_doc_x(a, sx + 0.5), dy = app_to_doc_y(a, sy + 0.5);
+	double dx, dy;
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
 	g_crop.dismissed_doc_id = 0;
 	if (!g_crop.active) init_default_frame(a->s.doc);
 	if (g_crop.straighten_armed || (mods & KMOD_CTRL)) {
@@ -309,7 +310,8 @@ bool app_crop_press(App *a, int sx, int sy, int button, int mods) {
 
 bool app_crop_motion(App *a, double sx, double sy, int mods) {
 	if (a->s.tool != TOOL_CROP || g_crop.drag == CROP_DRAG_NONE || !a->s.doc) return false;
-	double dx = app_to_doc_x(a, sx + 0.5), dy = app_to_doc_y(a, sy + 0.5);
+	double dx, dy;
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
 	double ddx = dx - g_crop.start[0], ddy = dy - g_crop.start[1];
 	double r = current_ratio(a->s.doc);
 	if (g_crop.drag == CROP_DRAG_STRAIGHTEN) {
@@ -440,16 +442,15 @@ void app_crop_draw(App *a) {
 	if (a->s.tool != TOOL_CROP || !a->s.doc || !g_crop.active || !cphoto_env_on("CPHOTO_CROP")) return;
 	Fb *fb = &a->ui.fb;
 	float sc = a->ui.sc;
-	double q[4][2], sq[4][2], cx, cy;
+	double q[4][2], sq[4][2], cx, cy, scx, scy;
 	frame_corners(g_crop.rect, g_crop.angle, q);
 	rect_center(g_crop.rect, &cx, &cy);
-	for (int i = 0; i < 4; i++) {
-		sq[i][0] = app_to_scr_x(a, q[i][0]);
-		sq[i][1] = app_to_scr_y(a, q[i][1]);
-	}
+	for (int i = 0; i < 4; i++) app_doc_to_scr(a, q[i][0], q[i][1], &sq[i][0], &sq[i][1]);
+	app_doc_to_scr(a, cx, cy, &scx, &scy);
+	double va = cphoto_env_on("CPHOTO_VIEW_NAV") ? a->view_angle * (180.0 / M_PI) : 0.0;
 	dim_outside_quad(fb, rect_isect(a->canvas_r, rect_make(0, 0, fb->w, fb->h)),
-		app_to_scr_x(a, cx), app_to_scr_y(a, cy), (g_crop.rect[2] - g_crop.rect[0]) * 0.5 * a->zoom,
-		(g_crop.rect[3] - g_crop.rect[1]) * 0.5 * a->zoom, g_crop.angle);
+		scx, scy, (g_crop.rect[2] - g_crop.rect[0]) * 0.5 * a->zoom,
+		(g_crop.rect[3] - g_crop.rect[1]) * 0.5 * a->zoom, g_crop.angle + va);
 	draw_crop_guides(fb, sq, sc);
 	for (int i = 0; i < 4; i++) {
 		int j = (i + 1) & 3;
@@ -459,10 +460,11 @@ void app_crop_draw(App *a) {
 		fill_rect(fb, rect_xywh((int)lround(mx) - S(&a->ui, 3), (int)lround(my) - S(&a->ui, 3), S(&a->ui, 6), S(&a->ui, 6)), rgb(255, 255, 255));
 	}
 	if (g_crop.drag == CROP_DRAG_STRAIGHTEN) {
-		float x0 = (float)app_to_scr_x(a, g_crop.ruler_a[0]), y0 = (float)app_to_scr_y(a, g_crop.ruler_a[1]);
-		float x1 = (float)app_to_scr_x(a, g_crop.ruler_b[0]), y1 = (float)app_to_scr_y(a, g_crop.ruler_b[1]);
-		draw_line(fb, x0, y0, x1, y1, 2.5f * sc, rgb(0, 0, 0));
-		draw_line(fb, x0, y0, x1, y1, 1.2f * sc, rgb(120, 200, 255));
+		double x0, y0, x1, y1;
+		app_doc_to_scr(a, g_crop.ruler_a[0], g_crop.ruler_a[1], &x0, &y0);
+		app_doc_to_scr(a, g_crop.ruler_b[0], g_crop.ruler_b[1], &x1, &y1);
+		draw_line(fb, (float)x0, (float)y0, (float)x1, (float)y1, 2.5f * sc, rgb(0, 0, 0));
+		draw_line(fb, (float)x0, (float)y0, (float)x1, (float)y1, 1.2f * sc, rgb(120, 200, 255));
 	}
 }
 
@@ -493,7 +495,9 @@ LPCWSTR app_crop_cursor(App *a) {
 	if (a->s.tool != TOOL_CROP || !g_crop.active || !cphoto_env_on("CPHOTO_CROP")) return NULL;
 	if (g_crop.straighten_armed || (a->ui.mods & KMOD_CTRL)) return IDC_CROSS;
 	int hx = 0, hy = 0;
-	int z = crop_hit_test(a, app_to_doc_x(a, a->ui.mx + 0.5), app_to_doc_y(a, a->ui.my + 0.5), &hx, &hy);
+	double mx, my;
+	app_scr_to_doc(a, a->ui.mx + 0.5, a->ui.my + 0.5, &mx, &my);
+	int z = crop_hit_test(a, mx, my, &hx, &hy);
 	if (z == 2) return g_crop.default_frame ? IDC_CROSS : IDC_SIZEALL;
 	if (z == 1) {
 		double vx, vy;

@@ -103,6 +103,10 @@ static void c_fx_hide_all(Session *s) {
 	doc_fx_hide_all(s, any_on);
 }
 static void c_fx_rasterize(Session *s) { if (s->doc) layer_rasterize_style(s, s->doc->active); }
+static bool adj_ex_ok(Session *s) { return has_doc(s) && cphoto_env_on("CPHOTO_ADJUST_EX"); }
+static bool tone_ex_ok(Session *s) { return can_edit_px(s) && cphoto_env_on("CPHOTO_ADJUST_EX"); }
+static void c_adj_color_lookup(Session *s) { layer_new_adjustment(s, ADJ_COLOR_LOOKUP); }
+static void c_tone_equalize(Session *s) { session_tone_equalize(s); }
 
 const Command EXTRA_COMMANDS[] = {
 	{ "image.mode.rgb", "RGB Color", "", c_mode_rgb, has_doc },
@@ -162,5 +166,7 @@ const Command EXTRA_COMMANDS[] = {
 	{ "layer.layerStyle.createLayer", "Create Layer", "", c_fx_create_layers, active_can_fx },
 	{ "layer.layerStyle.hideAllEffects", "Hide All Effects", "", c_fx_hide_all, doc_has_any_fx },
 	{ "layer.rasterize.layerStyle", "Rasterize Layer Style", "", c_fx_rasterize, active_can_fx },
+	{ "layer.adjustment.colorLookup", "New Adjustment Layer: Color Lookup", "", c_adj_color_lookup, adj_ex_ok },
+	{ "image.adjustments.equalize", "Equalize", "", c_tone_equalize, tone_ex_ok },
 };
 const int EXTRA_COMMAND_COUNT = (int)(sizeof EXTRA_COMMANDS / sizeof EXTRA_COMMANDS[0]);

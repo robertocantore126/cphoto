@@ -44,10 +44,20 @@ void app_zoom_at(App *a, double v, int sx, int sy, bool absolute) {
 	if (!a->s.doc) return;
 	double z = absolute ? v : a->zoom * v;
 	z = fmin(fmax(z, 0.01), 64.0);
-	double dx = app_to_doc_x(a, sx), dy = app_to_doc_y(a, sy);
+	double dx, dy;
+	app_scr_to_doc(a, sx, sy, &dx, &dy);
+	double ux = sx, uy = sy;
+	if (a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV")) {
+		double cx = (a->canvas_r.x0 + a->canvas_r.x1) * 0.5;
+		double cy = (a->canvas_r.y0 + a->canvas_r.y1) * 0.5;
+		double c = cos(a->view_angle), s = sin(a->view_angle);
+		double rx = sx - cx, ry = sy - cy;
+		ux = cx + rx * c + ry * s;
+		uy = cy - rx * s + ry * c;
+	}
 	a->zoom = z;
-	a->panx = dx - (sx - a->canvas_r.x0) / z;
-	a->pany = dy - (sy - a->canvas_r.y0) / z;
+	a->panx = dx - (ux - a->canvas_r.x0) / z;
+	a->pany = dy - (uy - a->canvas_r.y0) / z;
 }
 
 static void zoom_step(App *a, int dir, int sx, int sy) {
@@ -90,6 +100,8 @@ void app_init(App *a, HWND hwnd, float scale) {
 	a->dock_tab[5] = 0; /* Layers */
 	a->dock_tab[6] = 0; /* Brushes */
 	a->preview_tool = -1;
+	a->sel_swatch = -1;
+	a->scrubby_zoom = true;
 	a->new_w = 1920;
 	a->new_h = 1080;
 	a->new_dpi = 72;
@@ -102,12 +114,18 @@ void app_init(App *a, HWND hwnd, float scale) {
 
 void app_after_document(App *a) {
 	a->view_fitted = false;
+	a->view_angle = 0.0;
+	a->rot_drag = false;
+	a->zoom_drag = false;
+	a->zoom_moved = false;
 	a->fx_drag_src = -1;
 	a->last_reveal_doc_id = 0;
 	a->last_reveal_layer_id = 0;
 	a->s.sel_changed = true;
 	a->layer_scroll = 0;
 	g_last_doc_id = a->s.doc ? a->s.doc->id : 0;
+	const char *notes = io_last_import_notes();
+	if (a->s.doc && notes && notes[0]) app_post_toast(a, "PSD Import Notes", notes, false);
 }
 
 static void draw_dialogs(App *a) {
@@ -127,6 +145,10 @@ static void draw_dialogs(App *a) {
 	case DLG_PREFS: case DLG_NEW_GROUP: case DLG_SOLID: case DLG_PATTERN:
 		gui_dlg_stub(a);
 		break;
+	case DLG_GRADIENT_FILL: case DLG_TONE_SH: case DLG_TONE_HDR: case DLG_TONE_MATCH: case DLG_TONE_REPLACE:
+		app_draw_tone_dialog(a);
+		break;
+	case DLG_LIQUIFY: gui_dlg_liquify(a); break;
 	default: break;
 	}
 }
@@ -189,6 +211,7 @@ void app_frame(App *a) {
 	PC_ZONE_END_ID(panels);
 	/* the menu bar last, so its popups sit over the workspace */
 	{ PC_ZONE_BEGIN("ui.menubar", CAT_UI); gui_menu_bar(a); PC_ZONE_END(); }
+	app_draw_toasts(a);
 	if (a->hud) app_draw_hud(a);
 	if (!modal) {
 		app_context_menu_poll(a);
@@ -209,7 +232,7 @@ void app_frame(App *a) {
 		else if (rect_contains(a->canvas_r, u->mx, u->my) && a->s.doc && !modal && !ui_popup_open(u)) {
 			Tool t = a->s.tool;
 			if (a->space || a->hand_drag || t == TOOL_HAND) u->cursor = IDC_SIZEALL;
-			else if (t == TOOL_MOVE) u->cursor = IDC_SIZEALL;
+			else if (t == TOOL_MOVE || (t == TOOL_ROTATE_VIEW && cphoto_env_on("CPHOTO_VIEW_NAV"))) u->cursor = IDC_SIZEALL;
 			else if (t == TOOL_EYEDROPPER || t == TOOL_BUCKET || t == TOOL_GRADIENT || t == TOOL_RECT_MARQUEE ||
 				t == TOOL_ELLIPSE_MARQUEE || t == TOOL_LASSO || t == TOOL_POLY_LASSO ||
 				t == TOOL_WAND || t == TOOL_MAG_LASSO || t == TOOL_ZOOM) u->cursor = IDC_CROSS;
@@ -242,7 +265,22 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 		a->pan0y = a->pany;
 		return true;
 	}
+	if (s->tool == TOOL_ROTATE_VIEW && button == 0 && cphoto_env_on("CPHOTO_VIEW_NAV")) {
+		double cx = (a->canvas_r.x0 + a->canvas_r.x1) * 0.5, cy = (a->canvas_r.y0 + a->canvas_r.y1) * 0.5;
+		a->rot_drag = true;
+		a->rot_start_mouse_ang = atan2(sy - cy, sx - cx);
+		a->rot_start_view_ang = a->view_angle;
+		return true;
+	}
 	if (s->tool == TOOL_ZOOM) {
+		if (button == 0 && a->scrubby_zoom && cphoto_env_on("CPHOTO_VIEW_NAV")) {
+			a->zoom_drag = true;
+			a->zoom_moved = false;
+			a->zoom_sx = sx;
+			a->zoom_sy = sy;
+			a->zoom_start = a->zoom;
+			return true;
+		}
 		if (mods & KMOD_ALT) zoom_step(a, -1, sx, sy);
 		else zoom_step(a, 1, sx, sy);
 		a->canvas_drag = false;
@@ -250,27 +288,64 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 	}
 	if (app_extra_canvas_press(a, sx, sy, button, pressure, mods)) return true;
 	if (button != 0) { a->canvas_drag = false; return true; }
-	tool_down(s, app_to_doc_x(a, sx + 0.5), app_to_doc_y(a, sy + 0.5), pressure, mods);
+	double dx, dy;
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
+	tool_down(s, dx, dy, pressure, mods);
 	return true;
 }
 
 void app_canvas_motion(App *a, double sx, double sy, float pressure, int mods) {
 	if (!a->s.doc) return;
 	if (a->hand_drag) {
-		a->panx = a->pan0x - (sx - a->hand_sx) / a->zoom;
-		a->pany = a->pan0y - (sy - a->hand_sy) / a->zoom;
+		double dsx = sx - a->hand_sx, dsy = sy - a->hand_sy;
+		if (a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV")) {
+			double c = cos(a->view_angle), s = sin(a->view_angle);
+			double ux = dsx * c + dsy * s, uy = -dsx * s + dsy * c;
+			dsx = ux; dsy = uy;
+		}
+		a->panx = a->pan0x - dsx / a->zoom;
+		a->pany = a->pan0y - dsy / a->zoom;
+		return;
+	}
+	if (a->rot_drag) {
+		double cx = (a->canvas_r.x0 + a->canvas_r.x1) * 0.5, cy = (a->canvas_r.y0 + a->canvas_r.y1) * 0.5;
+		double ang = a->rot_start_view_ang + (atan2(sy - cy, sx - cx) - a->rot_start_mouse_ang);
+		const double pi = 3.14159265358979323846;
+		while (ang > pi) ang -= 2.0 * pi;
+		while (ang < -pi) ang += 2.0 * pi;
+		if (mods & KMOD_SHIFT) ang = round(ang / (pi / 12.0)) * (pi / 12.0);
+		a->view_angle = ang;
+		return;
+	}
+	if (a->zoom_drag) {
+		if (!a->zoom_moved && (fabs(sx - a->zoom_sx) + fabs(sy - a->zoom_sy)) > 3.0) a->zoom_moved = true;
+		if (a->zoom_moved) {
+			double factor = exp((sx - a->zoom_sx) * 0.008);
+			app_zoom_at(a, a->zoom_start * factor, a->zoom_sx, a->zoom_sy, true);
+		}
 		return;
 	}
 	if (app_extra_canvas_motion(a, sx, sy, pressure, mods)) return;
-	tool_move(&a->s, app_to_doc_x(a, sx + 0.5), app_to_doc_y(a, sy + 0.5), pressure, mods);
+	double dx, dy;
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
+	tool_move(&a->s, dx, dy, pressure, mods);
 }
 
 void app_canvas_release(App *a, int sx, int sy, int mods) {
 	if (a->hand_drag) { a->hand_drag = false; a->canvas_drag = false; return; }
+	if (a->rot_drag) { a->rot_drag = false; a->canvas_drag = false; return; }
+	if (a->zoom_drag) {
+		if (!a->zoom_moved) zoom_step(a, (mods & KMOD_ALT) ? -1 : 1, a->zoom_sx, a->zoom_sy);
+		a->zoom_drag = false; a->zoom_moved = false; a->canvas_drag = false; return;
+	}
 	if (!a->canvas_drag) return;
 	a->canvas_drag = false;
 	if (app_extra_canvas_release(a, sx, sy, mods)) return;
-	if (a->s.doc) tool_up(&a->s, app_to_doc_x(a, sx + 0.5), app_to_doc_y(a, sy + 0.5), mods);
+	if (a->s.doc) {
+		double dx, dy;
+		app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
+		tool_up(&a->s, dx, dy, mods);
+	}
 }
 
 void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal) {
@@ -283,8 +358,16 @@ void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal) {
 		return;
 	}
 	double step = 60.0 * a->ui.sc / a->zoom * (delta > 0 ? -1 : 1);
-	if (horizontal || (mods & KMOD_SHIFT)) a->panx += horizontal ? -step : step;
-	else a->pany += step;
+	double vx = (horizontal || (mods & KMOD_SHIFT)) ? (horizontal ? -step : step) : 0.0;
+	double vy = (horizontal || (mods & KMOD_SHIFT)) ? 0.0 : step;
+	if (a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV")) {
+		double c = cos(a->view_angle), s = sin(a->view_angle);
+		a->panx += vx * c + vy * s;
+		a->pany += -vx * s + vy * c;
+	} else {
+		a->panx += vx;
+		a->pany += vy;
+	}
 }
 
 /* The unsaved-changes prompt, in the shell; `action` says what to do once it is answered. */
@@ -339,6 +422,7 @@ void app_command(App *a, const char *raw) {
 	else if (!strncmp(id, "filter.", 7)) {
 		/* Photoshop's Filter menu opens a modal dialog and applies on OK */
 		if (!s->doc) return;
+		if (cphoto_env_on("CPHOTO_FILTERS_EX") && gui_filter_handle_command(a, id)) return;
 		a->filter = !strcmp(id, "filter.boxBlur") ? FILTER_BOX_BLUR : !strcmp(id, "filter.unsharpMask") ? FILTER_UNSHARP_MASK :
 			!strcmp(id, "filter.addNoise") ? FILTER_ADD_NOISE : FILTER_GAUSSIAN_BLUR;
 		/* Photoshop's starting values, once per filter; after that the dialog remembers */
@@ -364,8 +448,7 @@ void app_command(App *a, const char *raw) {
 		}
 	} else if (!app_extra_command(a, id)) {
 		if (!strncmp(id, "edit.paste", 10) && s->doc) { /* paste lands in the middle of the view */
-			s->paste_cx = app_to_doc_x(a, (c.x0 + c.x1) / 2.0);
-			s->paste_cy = app_to_doc_y(a, (c.y0 + c.y1) / 2.0);
+			app_scr_to_doc(a, (c.x0 + c.x1) / 2.0, (c.y0 + c.y1) / 2.0, &s->paste_cx, &s->paste_cy);
 		}
 		uint64_t before = s->doc ? s->doc->id : 0;
 		cmd_run(s, id);
@@ -403,7 +486,7 @@ bool app_key(App *a, int vk, int mods) {
 		case 'G': if (alt) { app_command(a, "layer.clippingMask"); return true; } break;
 		case VK_OEM_6: app_command(a, "layer.bringForward"); return true;
 		case VK_OEM_4: app_command(a, "layer.sendBackward"); return true;
-		case '0': app_command(a, "view.fit"); return true;
+		case '0': app_command(a, (alt && cphoto_env_on("CPHOTO_VIEW_NAV")) ? "view.actual" : "view.fit"); return true;
 		case '1': app_command(a, "view.actual"); return true;
 		case VK_OEM_PLUS: case VK_ADD: app_command(a, "view.zoomIn"); return true;
 		case VK_OEM_MINUS: case VK_SUBTRACT: app_command(a, "view.zoomOut"); return true;
@@ -422,7 +505,11 @@ bool app_key(App *a, int vk, int mods) {
 	if (!alt && gui_tool_key(a, vk, mods)) return true;
 	switch (vk) {
 	case VK_SPACE: a->space = true; return true;
-	case VK_ESCAPE: tool_cancel(s); return true;
+	case VK_ESCAPE:
+		if (a->job_active && cphoto_env_on("CPHOTO_STATUS_JOBS")) { a->job_cancel_req = true; return true; }
+		if (s->tool == TOOL_ROTATE_VIEW && a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV")) { a->view_angle = 0.0; return true; }
+		tool_cancel(s);
+		return true;
 	case VK_RETURN: if (s->poly_active) { tool_double_click(s, 0, 0); return true; } return false;
 	case VK_DELETE: case VK_BACK: app_command(a, "edit.clear"); return true;
 	case 'X': swap_colors(s); return true;

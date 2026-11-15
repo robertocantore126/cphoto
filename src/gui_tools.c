@@ -40,9 +40,9 @@ static const GuiTool TOOLS[] = {
 	{ "Ruler Tool", "ruler", 'I', 6, 1, -1 },
 	{ "Note Tool", "message-square", 'I', 6, 1, -1 },
 	{ "Count Tool", "circle-dot", 'I', 6, 1, -1 },
-	{ "Spot Healing Brush Tool", "bandage", 'J', 7, 2, -1 },
+	{ "Spot Healing Brush Tool", "bandage", 'J', 7, 2, TOOL_SPOT_HEALING },
 	{ "Remove Tool", "bandage-sparkle", 'J', 7, 2, -1 },
-	{ "Healing Brush Tool", "bandage", 'J', 7, 2, -1 },
+	{ "Healing Brush Tool", "bandage", 'J', 7, 2, TOOL_HEALING },
 	{ "Patch Tool", "lasso-select", 'J', 7, 2, -1 },
 	{ "Content-Aware Move Tool", "arrow-left-right", 'J', 7, 2, -1 },
 	{ "Red Eye Tool", "eye", 'J', 7, 2, -1 },
@@ -50,7 +50,7 @@ static const GuiTool TOOLS[] = {
 	{ "Pencil Tool", "pencil", 'B', 8, 2, TOOL_PENCIL },
 	{ "Color Replacement Tool", "brush-replace", 'B', 8, 2, -1 },
 	{ "Mixer Brush Tool", "palette", 'B', 8, 2, -1 },
-	{ "Clone Stamp Tool", "stamp", 'S', 9, 2, -1 },
+	{ "Clone Stamp Tool", "stamp", 'S', 9, 2, TOOL_CLONE_STAMP },
 	{ "Pattern Stamp Tool", "grid-3x3", 'S', 9, 2, -1 },
 	{ "History Brush Tool", "history-brush", 'Y', 10, 2, -1 },
 	{ "Art History Brush Tool", "sparkles", 'Y', 10, 2, -1 },
@@ -59,12 +59,12 @@ static const GuiTool TOOLS[] = {
 	{ "Magic Eraser Tool", "eraser-magic", 'E', 11, 2, -1 },
 	{ "Gradient Tool", "gradient", 'G', 12, 2, TOOL_GRADIENT },
 	{ "Paint Bucket Tool", "paint-bucket", 'G', 12, 2, TOOL_BUCKET },
-	{ "Blur Tool", "droplet", 0, 13, 2, -1 },
-	{ "Sharpen Tool", "triangle", 0, 13, 2, -1 },
-	{ "Smudge Tool", "pointer", 0, 13, 2, -1 },
-	{ "Dodge Tool", "lollipop", 'O', 14, 2, -1 },
-	{ "Burn Tool", "flame", 'O', 14, 2, -1 },
-	{ "Sponge Tool", "cloud", 'O', 14, 2, -1 },
+	{ "Blur Tool", "droplet", 0, 13, 2, TOOL_BLUR },
+	{ "Sharpen Tool", "triangle", 0, 13, 2, TOOL_SHARPEN },
+	{ "Smudge Tool", "pointer", 0, 13, 2, TOOL_SMUDGE },
+	{ "Dodge Tool", "lollipop", 'O', 14, 2, TOOL_DODGE },
+	{ "Burn Tool", "flame", 'O', 14, 2, TOOL_BURN },
+	{ "Sponge Tool", "cloud", 'O', 14, 2, TOOL_SPONGE },
 	{ "Pen Tool", "pen-tool", 'P', 15, 3, -1 },
 	{ "Freeform Pen Tool", "pen-freeform", 'P', 15, 3, -1 },
 	{ "Curvature Pen Tool", "pen-curvature", 'P', 15, 3, -1 },
@@ -85,7 +85,7 @@ static const GuiTool TOOLS[] = {
 	{ "Line Tool", "line", 'U', 18, 3, -1 },
 	{ "Custom Shape Tool", "cloud", 'U', 18, 3, -1 },
 	{ "Hand Tool", "hand", 'H', 19, 4, TOOL_HAND },
-	{ "Rotate View Tool", "compass", 'R', 19, 4, -1 },
+	{ "Rotate View Tool", "compass", 'R', 19, 4, TOOL_ROTATE_VIEW },
 	{ "Zoom Tool", "zoom-in", 'Z', 20, 4, TOOL_ZOOM },
 };
 
@@ -97,7 +97,11 @@ static int g_flyout = -1;        /* slot whose flyout is open */
 static Rect g_flyout_r;
 static bool g_double = true;
 
-bool gui_tool_live(int idx) { return idx >= 0 && idx < NTOOLS && TOOLS[idx].engine >= 0; }
+bool gui_tool_live(int idx) {
+	if (idx < 0 || idx >= NTOOLS || TOOLS[idx].engine < 0) return false;
+	if (TOOLS[idx].engine == TOOL_ROTATE_VIEW && !cphoto_env_on("CPHOTO_VIEW_NAV")) return false;
+	return true;
+}
 
 static int tools_in_slot(int slot, int *out, int max) {
 	int n = 0;
@@ -250,9 +254,11 @@ void gui_toolbox(App *a, Rect r) {
 				gui_tool_select(a, next_live_in_slot(slot, idx));
 				u->press_consumed = true;
 			}
-			if (u->dbl && rect_contains(br, u->mx, u->my)) {
-				app_command(a, TOOLS[idx].engine == TOOL_HAND ? "view.fit" : "view.actual");
-			}
+		}
+		if (u->dbl && rect_contains(br, u->mx, u->my)) {
+			if (TOOLS[idx].engine == TOOL_HAND) app_command(a, "view.fit");
+			else if (TOOLS[idx].engine == TOOL_ZOOM) app_command(a, "view.actual");
+			else if (TOOLS[idx].engine == TOOL_ROTATE_VIEW && cphoto_env_on("CPHOTO_VIEW_NAV")) a->view_angle = 0.0;
 		}
 		if (g_flyout == slot) draw_flyout(a, slot, br);
 		col++;

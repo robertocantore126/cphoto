@@ -113,9 +113,52 @@ typedef struct {
 } PatternTile;
 
 void op_pattern_generate(PatternKind kind, const PatternTile *custom, const float fg[4], const float bg[4], PatternTile *out);
+void op_pattern_builtin_tile(PatternKind kind, const float fg[4], const float bg[4], uint8_t *rgba_2048, int *out_w, int *out_h);
+void op_pattern_sample(const PatternTile *pat, float u, float v, float out[4]);
 bool op_define_pattern(const Document *d, const Layer *l, Rect area, PatternTile *out);
 void pattern_tile_free(PatternTile *t);
 Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale, float angle_deg, BlendMode mode, float opacity, bool preserve_alpha);
+
+void op_gradient_sample(const FxGradient *g, float t, float rgba[4]);
+float op_gradient_t(const FxGradient *g, float x, float y, Rect bounds);
+
+/* Destructive tone / color adjustments (ops_tone.c, FX9). */
+typedef struct {
+	float shadow_amount, shadow_tone, shadow_radius;
+	float highlight_amount, highlight_tone, highlight_radius;
+	float color, midtone, black_clip, white_clip;
+} ShadowsHighlightsParams;
+
+typedef struct {
+	float radius, strength, gamma, exposure, detail;
+	float shadow, highlight, vibrance, saturation;
+} HdrToningParams;
+
+typedef struct {
+	float luminance, intensity, fade;
+	bool neutralize;
+	int source_layer; /* -1 = none (self), else layer index */
+	bool use_sel_source, use_sel_target;
+} MatchColorParams;
+
+typedef struct {
+	float color[3];
+	float fuzziness;
+	float hue, saturation, lightness;
+	bool localized;
+	float range, pick_x, pick_y;
+} ReplaceColorParams;
+
+ShadowsHighlightsParams op_shadows_highlights_default(void);
+HdrToningParams op_hdr_toning_default(void);
+MatchColorParams op_match_color_default(void);
+ReplaceColorParams op_replace_color_default(void);
+
+Rect op_shadows_highlights(Document *d, Layer *l, const ShadowsHighlightsParams *p);
+Rect op_hdr_toning(Document *d, const HdrToningParams *p);
+Rect op_match_color(Document *d, Layer *l, const MatchColorParams *p);
+Rect op_replace_color(Document *d, Layer *l, const ReplaceColorParams *p);
+Rect op_equalize(Document *d, Layer *l);
 
 typedef struct {
 	float tolerance;

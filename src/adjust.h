@@ -14,6 +14,8 @@ typedef enum {
 	ADJ_EXPOSURE, ADJ_VIBRANCE, ADJ_COLOR_BALANCE, ADJ_BLACK_WHITE, ADJ_POSTERIZE, ADJ_THRESHOLD,
 	/* appended again: the kind numbers written by older .pcc files keep their meaning */
 	ADJ_CURVES, ADJ_PHOTO_FILTER, ADJ_CHANNEL_MIXER, ADJ_SELECTIVE_COLOR, ADJ_GRADIENT_MAP,
+	/* appended for FX9 (PCCDOC10): */
+	ADJ_COLOR_LOOKUP, ADJ_EQUALIZE,
 	ADJ_KIND_COUNT
 } AdjustKind;
 
@@ -136,6 +138,11 @@ typedef struct {
 	/* Gradient Map: the stop at the shadow end and the one at the highlight end, Reverse, Dither */
 	float grad_stop[2][3];
 	bool grad_reverse, grad_dither;
+	/* Color Lookup (FX9): 0=None, 1..8=built-in look, 9=custom .cube/.3dl file */
+	int lut_preset;
+	bool lut_tetrahedral, lut_dither;
+	float lut_strength;
+	char lut_path[260];
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096
@@ -160,6 +167,14 @@ float adjust_lut_at(const AdjustLut *t, int channel, float v);
  * coverage (n floats, or NULL) scales the mix per pixel (a clipping base's alpha). Alpha is
  * left alone, and a fully transparent pixel is skipped (photocraft-compose `map_rgb`). */
 void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *coverage, int quantum);
+
+/* 3D LUT / Equalize helpers (adjust_lut.c). */
+int adj_lut_preset_count(void);
+const char *adj_lut_preset_name(int idx);
+bool adj_lut_load_file(const char *path);
+void adj_lut_prepare(const Adjust *a);
+void adj_lut3d_px(const Adjust *a, float c[3], float dither);
+void adj_equalize_buf(float *rgba, int n, float mix, const float *coverage);
 
 /* ---- the pure colour math of the colour adjustments (this header's stated job: data and math
  * on straight floats). adjust.c keeps the tables and the pixel loops. ---- */

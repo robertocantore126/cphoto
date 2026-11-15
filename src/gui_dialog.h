@@ -14,6 +14,8 @@ enum {
 	DLG_FILL = 12, DLG_STROKE = 13, DLG_FEATHER = 14, DLG_COLOR_RANGE = 15,
 	DLG_EXPORT_AS = 16, DLG_PREFS = 17, DLG_NEW_GROUP = 18, DLG_SOLID = 19, DLG_PATTERN = 20,
 	DLG_GLOBAL_LIGHT = 21, DLG_SCALE_FX = 22,
+	DLG_GRADIENT_FILL = 23, DLG_TONE_SH = 24, DLG_TONE_HDR = 25, DLG_TONE_MATCH = 26, DLG_TONE_REPLACE = 27,
+	DLG_LIQUIFY = 28,
 };
 
 /* The card; *y receives the first row's top. */
@@ -36,5 +38,12 @@ void gui_dlg_save_prompt(App *a);
 void gui_dlg_new_layer(App *a);
 void gui_dlg_duplicate_layer(App *a);
 void gui_dlg_stub(App *a);          /* Fill, Stroke, Feather, Color Range, Export As, ... */
+void app_open_tone_dialog(App *a, int dlg);
+void app_draw_tone_dialog(App *a);
+bool app_pick_lut_file(App *a, char *out, size_t cap);
+bool gui_filter_handle_command(App *a, const char *id);
+void gui_dlg_filter_ex(App *a);
+void gui_open_liquify_dialog(App *a);
+void gui_dlg_liquify(App *a);
 
 #endif

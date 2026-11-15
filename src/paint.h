@@ -68,4 +68,20 @@ void stroke_begin_mask(StrokeRenderer *s, const BrushSettings *b, const Surface 
 Rect stroke_add(StrokeRenderer *s, StrokePoint p, Surface *target);
 void stroke_end(StrokeRenderer *s);
 
+/* Retouch & Poisson kernels (src/paint_retouch.c) */
+typedef enum { TONE_SHADOWS = 0, TONE_MIDTONES = 1, TONE_HIGHLIGHTS = 2 } ToneRange;
+
+void poisson_solve_membrane(int w, int h, const uint8_t *unknown, float *v);
+void poisson_seamless_clone(int w, int h, int ch, const float *src, const float *dst, const uint8_t *mask, float *out);
+void poisson_membrane_fill(int w, int h, int ch, const float *img, const uint8_t *hole, float *out);
+
+void retouch_dodge_burn(const float c[3], float e, ToneRange range, bool burn, bool protect_tones, float out[3]);
+void retouch_sponge(const float c[3], float amount, bool saturate, bool vibrance, float out[3]);
+void retouch_local_blur(const float *data, int w, int h, int x0, int y0, int x1, int y1, float sigma, float *out);
+void retouch_local_sharpen(const float *data, int w, int h, int x0, int y0, int x1, int y1, float amount, bool protect_detail, float *out);
+
+float paint_dab_reach(float diameter, float hardness);
+float paint_dab_coverage(float dx, float dy, float diameter, float hardness, float roundness, float cos_a, float sin_a, bool ellip);
+void paint_mix_premul(float *dst, const float *src, float k);
+
 #endif

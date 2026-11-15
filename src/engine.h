@@ -18,6 +18,10 @@ typedef enum {
 	TOOL_EYEDROPPER,
 	TOOL_HAND, TOOL_ZOOM,
 	TOOL_WAND, TOOL_MAG_LASSO,
+	TOOL_SPOT_HEALING, TOOL_HEALING, TOOL_CLONE_STAMP,
+	TOOL_BLUR, TOOL_SHARPEN, TOOL_SMUDGE,
+	TOOL_DODGE, TOOL_BURN, TOOL_SPONGE,
+	TOOL_ROTATE_VIEW,
 	TOOL_COUNT
 } Tool;
 
@@ -26,8 +30,10 @@ const char *tool_icon(Tool t);   /* PhotoCraft icon id (assets/icons/<id>.svg) *
 const char *tool_key(Tool t);    /* shortcut letter */
 
 typedef struct { Document *doc; char label[64]; } HistState;
+typedef struct { Document *doc; char name[64]; } HistSnapshot;
 
 #define HISTORY_STATES 50
+#define MAX_SNAPSHOTS 8
 
 /* Platform services the app injects (PhotoCraft's `Services`): dialogs live in the UI. */
 typedef struct {
@@ -100,6 +106,34 @@ typedef struct Session {
 	bool fade_mask;
 	bool has_clip_fx;
 	Fx clip_fx;
+
+	/* M3 retouch & view state */
+	BrushSettings retouch_brush;
+	bool has_clone_src;
+	double clone_src_x, clone_src_y;
+	double clone_anchor_x, clone_anchor_y;
+	bool clone_has_anchor;
+	bool clone_aligned;
+	int clone_sample_mode;  /* 0: Current Layer, 1: Current & Below, 2: All Layers */
+	int spot_type;          /* 0: Content-Aware, 1: Create Texture, 2: Proximity Match */
+	bool retouch_sample_all;
+	int dodge_range;        /* 0: Shadows, 1: Midtones, 2: Highlights */
+	float dodge_exposure;   /* 0.01..1.0 */
+	bool dodge_protect;
+	bool sponge_saturate;
+	bool sponge_vibrance;
+	float focus_strength;   /* 0.01..1.0 */
+	bool focus_protect;
+	float smudge_strength;  /* 0.01..1.0 */
+	bool smudge_finger;
+	BlendMode smudge_mode;
+	void *retouch_ctx;
+
+	/* M3 panels: snapshots & channels */
+	HistSnapshot snaps[MAX_SNAPSHOTS];
+	int nsnaps, active_snap;
+	bool chan_rgb_vis[3];
+	int active_channel; /* -1 RGB, 0..2 R/G/B, -2 layer mask, >=100 alpha 100+i */
 } Session;
 
 void session_init(Session *s, Services sv);
@@ -113,6 +147,9 @@ void history_push(Session *s, const char *label);
 bool history_undo(Session *s);
 bool history_redo(Session *s);
 void history_jump(Session *s, int pos);
+bool history_new_snapshot(Session *s, const char *name);
+void history_select_snapshot(Session *s, int idx);
+void history_delete_snapshot(Session *s, int idx);
 
 void session_invalidate(Session *s, Rect r);
 /* engine_inval.c: invalidation by set of tiles */
@@ -202,6 +239,13 @@ void layer_toggle_mask(Session *s);
 /* Adjustment layers (adjust.h): inserted above the active layer and edited live. */
 void layer_new_adjustment(Session *s, AdjustKind kind);
 void layer_adjust_set(Session *s, int index, const Adjust *a, bool commit);
+void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGradient *grad, int pat_kind, float pat_scale, float pat_angle);
+void layer_fill_set(Session *s, int index, const Layer *src_fill, bool commit);
+bool session_tone_shadows_highlights(Session *s, const ShadowsHighlightsParams *p);
+bool session_tone_hdr_toning(Session *s, const HdrToningParams *p);
+bool session_tone_match_color(Session *s, const MatchColorParams *p);
+bool session_tone_replace_color(Session *s, const ReplaceColorParams *p);
+bool session_tone_equalize(Session *s);
 
 /* Layer effects (engine_fx.c): edited live and rebuilt when the layer's shape or style changes. */
 void session_refresh_layer_fx(Session *s, Layer *l);
@@ -263,5 +307,12 @@ void engine_fade_preview(Session *s, float opacity, BlendMode mode);
 void engine_fade_commit(Session *s, float opacity, BlendMode mode);
 void engine_fade_cancel(Session *s);
 void engine_purge(Session *s, int what);
+
+/* engine_retouch.c */
+bool engine_is_retouch_tool(Tool t);
+bool engine_retouch_down(Session *s, double x, double y, float pressure, int mods);
+void engine_retouch_move(Session *s, double x, double y, float pressure, int mods);
+void engine_retouch_up(Session *s, double x, double y, int mods);
+void engine_retouch_cancel(Session *s);
 
 #endif

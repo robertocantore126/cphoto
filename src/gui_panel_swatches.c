@@ -10,6 +10,7 @@ static const uint32_t SAMPLES[] = {
 };
 
 void gui_panel_swatches(App *a, Rect body) {
+	if (cphoto_env_on("CPHOTO_PANELS_REAL")) { gui_panels_real_swatches(a, body); return; }
 	Ui *u = &a->ui;
 	ui_disabled_push(u, true);
 	int cs = S(u, 22), gap = S(u, 4);
@@ -30,6 +31,7 @@ void gui_panel_swatches(App *a, Rect body) {
 }
 
 void gui_panel_gradients(App *a, Rect body) {
+	if (cphoto_env_on("CPHOTO_PANELS_REAL")) { gui_panels_real_gradients(a, body); return; }
 	Ui *u = &a->ui;
 	ui_disabled_push(u, true);
 	int rh = S(u, 26);
@@ -46,6 +48,7 @@ void gui_panel_gradients(App *a, Rect body) {
 }
 
 void gui_panel_patterns(App *a, Rect body) {
+	if (cphoto_env_on("CPHOTO_PANELS_REAL")) { gui_panels_real_patterns(a, body); return; }
 	Ui *u = &a->ui;
 	ui_disabled_push(u, true);
 	int cs = S(u, 40), gap = S(u, 6);

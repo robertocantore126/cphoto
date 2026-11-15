@@ -16,6 +16,21 @@ static void draw_thumb(App *a, Rect r, const Layer *l) {
 		PC_ZONE_END();
 		return;
 	}
+	if (l->kind == LAYER_FILL) {
+		if (l->fill_kind == FILL_SOLID) fill_rect(&u->fb, r, color_f(l->fill_rgb));
+		else if (l->fill_kind == FILL_GRADIENT) {
+			for (int x = r.x0; x < r.x1; x++) {
+				float c[4]; op_gradient_sample(&l->fill_grad, (float)(x - r.x0) / (float)imax(rect_w(r) - 1, 1), c);
+				fill_rect(&u->fb, rect_make(x, r.y0, x + 1, r.y1), color_f(c));
+			}
+		} else {
+			fill_rect(&u->fb, r, u->t.field);
+			ui_icon(u, "pattern", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, imin(rect_w(r), rect_h(r)) * 2 / 3, u->t.text_dim);
+		}
+		stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);
+		PC_ZONE_END();
+		return;
+	}
 	if (l->kind != LAYER_RASTER) { /* an adjustment layer has no pixels to show, only its kind */
 		fill_rect(&u->fb, r, u->t.field);
 		stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);

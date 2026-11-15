@@ -58,7 +58,9 @@ void app_layer_context_menu(App *a, int layer_idx) {
 static void open_move_menu(App *a, int sx, int sy) {
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
-	int px = (int)floor(app_to_doc_x(a, sx + 0.5)), py = (int)floor(app_to_doc_y(a, sy + 0.5));
+	double fpx, fpy;
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &fpx, &fpy);
+	int px = (int)floor(fpx), py = (int)floor(fpy);
 	g_ctx_mode = CTX_MOVE_HIT;
 	g_ctx_n = 0;
 	ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(sx, sy, 1, 1));

@@ -7,10 +7,13 @@
 
 #include "ui.h"
 #include "engine.h"
+#include "filters.h"
 
 /* What the canvas buffer was drawn for: any difference means a full redraw. */
 typedef struct {
 	double zoom, panx, pany;
+	double angle;
+	uint32_t chan_mask;
 	Rect cr;
 	uint64_t doc_id;
 	int dw, dh;
@@ -18,6 +21,13 @@ typedef struct {
 	Color bg;
 	float sc;
 } CanvasView;
+
+typedef struct {
+	char title[80];
+	char body[160];
+	double shown_ms;
+	bool error, active;
+} AppToast;
 
 typedef struct App {
 	Ui ui;
@@ -81,6 +91,17 @@ typedef struct App {
 	float f_radius, f_amount, f_threshold;
 	int f_gauss, f_mono, f_seed;
 	int f_seen;          /* a bit per filter: its defaults have been put in place */
+	uint64_t f_seen64;
+	FilterExParams f_mem[FILTER_KIND_COUNT];
+	FilterExParams f_cur;
+	bool has_last_filter;
+	int last_filter_kind;
+	FilterExParams last_filter_params;
+	bool f_preview, f_snap_active, f_snap_mask;
+	float *f_snap_buf;
+	int f_snap_x, f_snap_y, f_snap_w, f_snap_h;
+	float *f_displace_map;
+	int f_displace_w, f_displace_h;
 	/* the Layer Style dialog (app_fx.c) */
 	int fx_layer;        /* layer index being styled */
 	int fx_page;         /* -1 Blending Options, else FxKind */
@@ -122,8 +143,39 @@ typedef struct App {
 	int nants, capants;
 	bool ants_valid;
 	bool verify_canvas;  /* --verify-canvas */
+
+	/* M3-C: real panels & status/jobs/toasts */
+	bool nav_drag;
+	uint64_t hist_gen, hist_doc_id;
+	int hist_chan;
+	uint32_t hist_bins[4][256];
+	float hist_mean[4], hist_std[4];
+	int hist_median[4];
+	int64_t hist_px;
+	uint32_t user_swatches[32];
+	int n_user_swatches, sel_swatch, grad_preset, pat_preset;
+	int chan_scroll, hist_scroll;
+	int status_mode; /* 0 dimensions, 1 sizes, 2 scratch */
+	bool job_active, job_cancel_req;
+	float job_progress;
+	char job_label[64];
+	AppToast toasts[3];
+	char last_import_toast[200];
+
+	/* M3-D: rotated canvas navigation & Windows Ink pen */
+	double view_angle;
+	bool rot_drag;
+	double rot_start_mouse_ang, rot_start_view_ang;
+	bool scrubby_zoom, zoom_moved;
+	int zoom_sx, zoom_sy;
+	double zoom_start;
+	float pen_tilt_x, pen_tilt_y;
+	bool pen_eraser_active;
+	Tool pen_prev_tool;
 } App;
 
+void app_scr_to_doc(const App *a, double sx, double sy, double *dx, double *dy);
+void app_doc_to_scr(const App *a, double dx, double dy, double *sx, double *sy);
 static inline double app_to_doc_x(const App *a, double sx) { return (sx - a->canvas_r.x0) / a->zoom + a->panx; }
 static inline double app_to_doc_y(const App *a, double sy) { return (sy - a->canvas_r.y0) / a->zoom + a->pany; }
 static inline double app_to_scr_x(const App *a, double dx) { return (dx - a->panx) * a->zoom + a->canvas_r.x0; }
@@ -238,6 +290,7 @@ int gui_label_at(App *a, int x, Rect bar, const char *label);
 Rect gui_field_at(App *a, int *x, Rect bar, int w);
 int gui_bar_icon(App *a, Rect bar, const char *icon);
 void gui_opts_paint(App *a, Rect bar);
+void gui_opts_retouch(App *a, Rect bar);
 void gui_opts_select(App *a, Rect bar);
 void gui_opts_gradient(App *a, Rect bar);
 void gui_opts_bucket(App *a, Rect bar);
@@ -264,8 +317,24 @@ void gui_panel_brushes(App *a, Rect body);
 void gui_panel_channels(App *a, Rect body);
 void gui_panel_paths(App *a, Rect body);
 
-/* gui_status.c */
+/* gui_panels_real.c */
+void gui_panels_real_navigator(App *a, Rect body);
+void gui_panels_real_histogram(App *a, Rect body);
+void gui_panels_real_info(App *a, Rect body);
+void gui_panels_real_swatches(App *a, Rect body);
+void gui_panels_real_gradients(App *a, Rect body);
+void gui_panels_real_patterns(App *a, Rect body);
+void gui_panels_real_channels(App *a, Rect body);
+void gui_panels_real_history(App *a, Rect body);
+
+/* gui_status.c & gui_status_jobs.c */
 void gui_status_bar(App *a, Rect r);
+void gui_status_bar_real(App *a, Rect r);
+void app_post_toast(App *a, const char *title, const char *body, bool error);
+void app_draw_toasts(App *a);
+void app_job_begin(App *a, const char *label);
+void app_job_update(App *a, float progress);
+void app_job_end(App *a);
 void gui_doc_tab(App *a, Rect r);
 void gui_start_screen(App *a, Rect r);
 

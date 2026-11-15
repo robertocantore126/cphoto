@@ -28,9 +28,10 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-/* 09 = 08 plus layer groups, advanced blend options, and global light;
+/* 10 = 09 plus Color Lookup LUT and Fill layer content;
+ * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC09"
+#define PCC_MAGIC "PCCDOC10"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -373,6 +374,13 @@ static bool save_native(const Document *d, const wchar_t *path) {
 			l->trans_shapes ? 1 : 0, l->mask_hides_fx ? 1 : 0
 		};
 		ok = ok && wr(f, &pidx, 4) && wr(f, adv, 6) && wr(f, l->blend_if, sizeof l->blend_if);
+		uint32_t lut_i[3] = { (uint32_t)l->adjust.lut_preset, l->adjust.lut_tetrahedral ? 1u : 0u, l->adjust.lut_dither ? 1u : 0u };
+		ok = ok && wr(f, lut_i, sizeof lut_i) && wr(f, &l->adjust.lut_strength, 4) && wr(f, l->adjust.lut_path, sizeof l->adjust.lut_path);
+		uint32_t fhdr[3] = { (uint32_t)l->fill_kind, (uint32_t)l->fill_pat_kind, (uint32_t)l->fill_grad.nc };
+		ok = ok && wr(f, fhdr, sizeof fhdr) && wr(f, l->fill_rgb, sizeof l->fill_rgb) &&
+			wr(f, &l->fill_pat_scale, 4) && wr(f, &l->fill_pat_angle, 4) &&
+			wr(f, l->fill_pat_fg, sizeof l->fill_pat_fg) && wr(f, l->fill_pat_bg, sizeof l->fill_pat_bg) &&
+			wr(f, &l->fill_grad, sizeof l->fill_grad);
 	}
 	int32_t nch = d->nchannels;
 	ok = ok && wr(f, &nch, 4);
@@ -448,6 +456,25 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, T
 			l.trans_shapes = adv[4] != 0; l.mask_hides_fx = adv[5] != 0;
 		}
 	}
+	if (ok && ver >= 10) {
+		uint32_t lut_i[3], fhdr[3];
+		ok = rd(f, lut_i, sizeof lut_i) && rd(f, &l.adjust.lut_strength, 4) && rd(f, l.adjust.lut_path, sizeof l.adjust.lut_path);
+		if (ok) {
+			l.adjust.lut_preset = (int)lut_i[0];
+			l.adjust.lut_tetrahedral = lut_i[1] != 0;
+			l.adjust.lut_dither = lut_i[2] != 0;
+			l.adjust.lut_path[sizeof l.adjust.lut_path - 1] = 0;
+			adj_lut_prepare(&l.adjust);
+		}
+		ok = ok && rd(f, fhdr, sizeof fhdr) && rd(f, l.fill_rgb, sizeof l.fill_rgb) &&
+			rd(f, &l.fill_pat_scale, 4) && rd(f, &l.fill_pat_angle, 4) &&
+			rd(f, l.fill_pat_fg, sizeof l.fill_pat_fg) && rd(f, l.fill_pat_bg, sizeof l.fill_pat_bg) &&
+			rd(f, &l.fill_grad, sizeof l.fill_grad);
+		if (ok) {
+			l.fill_kind = (fhdr[0] <= FILL_PATTERN) ? (FillKind)fhdr[0] : FILL_SOLID;
+			l.fill_pat_kind = (int)fhdr[1];
+		}
+	}
 	doc_insert_layer(d, d->nlayers, &l);
 	return ok;
 }
@@ -459,8 +486,9 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	int32_t hdr[6];
 	float dpi;
 	bool known = rd(f, magic, 8) != 0;
-	int ver = known ? magic[7] - '0' : 0;
-	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 9;
+	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
+		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
+	bool okver = known && ver >= 1 && ver <= 10;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);

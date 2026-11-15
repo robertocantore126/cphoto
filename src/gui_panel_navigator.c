@@ -13,6 +13,7 @@ static void dead_slider(App *a, Rect r, float value) {
 }
 
 void gui_panel_navigator(App *a, Rect body) {
+	if (cphoto_env_on("CPHOTO_PANELS_REAL")) { gui_panels_real_navigator(a, body); return; }
 	Ui *u = &a->ui;
 	int pad = S(u, 8);
 	Rect frame = rect_make(body.x0 + pad, body.y0 + pad, body.x1 - pad, body.y1 - pad - S(u, 30));
@@ -36,6 +37,7 @@ void gui_panel_navigator(App *a, Rect body) {
 }
 
 void gui_panel_histogram(App *a, Rect body) {
+	if (cphoto_env_on("CPHOTO_PANELS_REAL")) { gui_panels_real_histogram(a, body); return; }
 	Ui *u = &a->ui;
 	int pad = S(u, 8);
 	Rect frame = rect_make(body.x0 + pad, body.y0 + pad, body.x1 - pad, body.y1 - pad - S(u, 22));
@@ -53,6 +55,7 @@ void gui_panel_histogram(App *a, Rect body) {
 }
 
 void gui_panel_info(App *a, Rect body) {
+	if (cphoto_env_on("CPHOTO_PANELS_REAL")) { gui_panels_real_info(a, body); return; }
 	Ui *u = &a->ui;
 	const char *labels[] = { "R :", "G :", "B :", "X :", "Y :" };
 	const char *values[] = { "--", "--", "--", "--", "--" };
