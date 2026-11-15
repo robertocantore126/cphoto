@@ -365,6 +365,7 @@ bool gui_opts_paint_takes_press(App *a);
 void gui_opts_grad_overlay(App *a);
 bool gui_opts_grad_takes_press(App *a);
 int gui_grad_editor(App *a, uint32_t id_base, Rect r, FxGradient *g, bool *changed, bool *commit);
+void app_open_color_for(App *a, float *rgb, int return_dialog);
 bool app_gradient_press(App *a, int sx, int sy, int button, int mods);
 bool app_gradient_motion(App *a, double sx, double sy, int mods);
 bool app_gradient_release(App *a, int sx, int sy, int mods);

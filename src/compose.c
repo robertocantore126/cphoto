@@ -394,7 +394,17 @@ static void compose_range(const Document *d, uint64_t parent_id, int start_li, i
 				}
 				cover = cov;
 			}
-			adjust_apply(out, (int)n, &l->adjust, opacity, cover, quantum);
+			if (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) {
+				adjust_apply(out, (int)n, &l->adjust, opacity, cover, quantum);
+			} else {
+				float *adj = scratch_get(1, n * 4);
+				memcpy(adj, out, n * 4 * sizeof(float));
+				adjust_apply(adj, (int)n, &l->adjust, 1.0f, NULL, quantum);
+				for (size_t i = 0; i < n; i++) {
+					float a = opacity * (cover ? cover[i] : 1.0f);
+					if (a > 0.0f) composite(l->blend, out + i * 4, adj + i * 4, a, out + i * 4);
+				}
+			}
 			continue;
 		}
 		if (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {

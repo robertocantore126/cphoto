@@ -1,6 +1,7 @@
 /* Brush, Pencil, Eraser options bar + Photoshop/Photopea-style Brush Preset & Slider popover. */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include <math.h>
 #include <stdio.h>
 
 static bool g_brush_pop;
@@ -98,19 +99,144 @@ void gui_opts_paint(App *a, Rect bar) {
 		b->smoothing = smooth / 100.0f;
 }
 
-static void draw_slider_row(Ui *u, Rect c, int *y, uint32_t id, const char *lbl, float *v, float lo, float hi, float reset, const char *fmt) {
-	int rh = S(u, 22), pad = S(u, 10);
-	draw_text(&u->fb, rect_make(c.x0 + pad, *y, c.x1 - pad, *y + S(u, 18)), lbl, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	char buf[32];
-	snprintf(buf, sizeof buf, fmt, *v);
-	draw_text(&u->fb, rect_make(c.x0 + pad, *y, c.x1 - pad, *y + S(u, 18)), buf, FONT_SMALL, u->t.text, ALIGN_RIGHT);
-	*y += S(u, 18);
-	ui_slider(u, id, rect_make(c.x0 + pad, *y, c.x1 - pad, *y + rh), v, lo, hi, reset, 0);
-	*y += rh + S(u, 6);
+static int g_brush_preset = 5;
+static int g_dial_drag; /* 0=none, 1=angle, 2=roundness */
+
+static void draw_dial_ellipse(Fb *fb, float cx, float cy, float R, float rnd, float ang_deg, Color col) {
+	float rad = ang_deg * 0.0174532925f;
+	float cs = cosf(rad), sn = sinf(rad);
+	float px0 = 0, py0 = 0;
+	for (int i = 0; i <= 48; i++) {
+		float a = (float)i * (6.2831853f / 48.0f);
+		float lx = cosf(a) * R, ly = sinf(a) * R * rnd;
+		float sx = cx + lx * cs - ly * sn, sy = cy + lx * sn + ly * cs;
+		if (i > 0) draw_line(fb, px0, py0, sx, sy, 1.3f, col);
+		px0 = sx; py0 = sy;
+	}
+}
+
+static void brush_dial_widget(Ui *u, Rect box, BrushSettings *b) {
+	float cx = (box.x0 + box.x1) * 0.5f, cy = (box.y0 + box.y1) * 0.5f;
+	float R = fmin2((float)rect_w(box), (float)rect_h(box)) * 0.43f;
+	float rnd = b->roundness > 0.01f ? fclamp(b->roundness, 0.05f, 1.0f) : 1.0f;
+	float rad = b->angle * 0.0174532925f;
+	float cs = cosf(rad), sn = sinf(rad);
+
+	/* Outer ring & crosshairs */
+	draw_dial_ellipse(u->fb.px ? &u->fb : NULL, cx, cy, R, 1.0f, 0.0f, rgba(160, 160, 160, 110));
+	draw_line(&u->fb, cx - R, cy, cx + R, cy, 1.0f, rgba(160, 160, 160, 80));
+	draw_line(&u->fb, cx, cy - R, cx, cy + R, 1.0f, rgba(160, 160, 160, 80));
+	if (rnd < 0.99f) draw_dial_ellipse(&u->fb, cx, cy, R, rnd, b->angle, rgb(210, 210, 210));
+
+	/* Top & bottom roundness dots + angle perimeter handle */
+	float top_x = cx - (-R * rnd) * sn, top_y = cy + (-R * rnd) * cs;
+	float bot_x = cx - (R * rnd) * sn,  bot_y = cy + (R * rnd) * cs;
+	float ang_x = cx + R * cs, ang_y = cy + R * sn;
+	fill_circle(&u->fb, top_x, top_y, 3.8f * u->sc, rgb(225, 225, 225));
+	fill_circle(&u->fb, bot_x, bot_y, 3.8f * u->sc, rgb(225, 225, 225));
+	fill_circle(&u->fb, ang_x, ang_y, 4.0f * u->sc, rgb(235, 235, 235));
+
+	uint32_t did = uid("bpop.dial", 0);
+	if (u->pressed && !u->press_consumed && rect_contains(box, u->mx, u->my)) {
+		u->press_consumed = true;
+		u->active = did;
+		float d_top = hypotf((float)u->mx - top_x, (float)u->my - top_y);
+		float d_bot = hypotf((float)u->mx - bot_x, (float)u->my - bot_y);
+		g_dial_drag = (d_top <= 9.0f * u->sc || d_bot <= 9.0f * u->sc) ? 2 : 1;
+	}
+	if (u->active == did && g_dial_drag) {
+		if (u->down) {
+			float dx = (float)u->mx - cx, dy = (float)u->my - cy;
+			if (g_dial_drag == 1) {
+				b->angle = atan2f(dy, dx) * 57.2957795f;
+			} else {
+				float along = fabsf(-dx * sn + dy * cs);
+				b->roundness = fclamp(along / fmax2(R, 1.0f), 0.05f, 1.0f);
+			}
+		} else if (u->released) {
+			g_dial_drag = 0;
+		}
+	}
+}
+
+static void draw_brush_thumb(Fb *fb, Rect r, float hd, float rnd, float ang, float scat) {
+	int cx = (r.x0 + r.x1) / 2, cy = (r.y0 + r.y1) / 2;
+	float rad = (float)imin(rect_w(r), rect_h(r)) * 0.36f;
+	float cs = cosf(ang * 0.0174532925f), sn = sinf(ang * 0.0174532925f);
+	float inv_r = 1.0f / fmax2(rnd, 0.1f);
+	for (int y = r.y0 + 1; y < r.y1 - 1; y++) {
+		for (int x = r.x0 + 1; x < r.x1 - 1; x++) {
+			float dx = (float)(x - cx), dy = (float)(y - cy);
+			float lx = dx * cs + dy * sn, ly = (-dx * sn + dy * cs) * inv_r;
+			float d = sqrtf(lx * lx + ly * ly);
+			float a = tip_coverage(d, rad, hd);
+			if (scat > 0.0f && a > 0.05f) {
+				uint32_t h = (uint32_t)(x * 73856093u ^ y * 19349663u);
+				if ((h & 255) < (uint32_t)(scat * 32.0f)) a *= 0.25f;
+			}
+			if (a > 0.01f) {
+				uint8_t v = (uint8_t)lroundf(fclamp(a, 0.0f, 1.0f) * 215.0f);
+				Color dst = fb->px[(size_t)y * fb->w + x];
+				uint8_t r0 = (uint8_t)imin(255, ((dst >> 16) & 255) + v);
+				uint8_t g0 = (uint8_t)imin(255, ((dst >> 8) & 255) + v);
+				uint8_t b0 = (uint8_t)imin(255, (dst & 255) + v);
+				fb->px[(size_t)y * fb->w + x] = rgb(r0, g0, b0);
+			}
+		}
+	}
+}
+
+static void brush_presets_grid(Ui *u, Rect pop, int y, BrushSettings *b) {
+	int pw = rect_w(pop), pad = S(u, 8);
+	Rect hdr = rect_make(pop.x0 + pad, y, pop.x1 - pad, y + S(u, 22));
+	fill_rrect(&u->fb, hdr, u->t.radius_sm, u->t.field);
+	ui_icon(u, "folder", hdr.x0 + S(u, 12), (hdr.y0 + hdr.y1) / 2, S(u, 13), u->t.text_dim);
+	draw_text(&u->fb, rect_make(hdr.x0 + S(u, 24), hdr.y0, hdr.x1 - S(u, 20), hdr.y1), "Default", FONT_SMALL, u->t.text, ALIGN_LEFT);
+	ui_icon(u, "chevron-down", hdr.x1 - S(u, 10), (hdr.y0 + hdr.y1) / 2, S(u, 11), u->t.text_dim);
+	y = hdr.y1 + S(u, 6);
+
+	static const struct { const char *lbl; float sz, hd, sp, rnd, ang, scat; bool psz; } PR[14] = {
+		{ "--",  32, 0.00f, 0.12f, 1.00f,   0, 0.0f, false },
+		{ "--",  32, 1.00f, 0.12f, 1.00f,   0, 0.0f, false },
+		{ "12",  12, 1.00f, 0.12f, 1.00f,   0, 0.0f, false },
+		{ "24",  24, 1.00f, 0.12f, 1.00f,   0, 0.0f, false },
+		{ "12",  12, 0.00f, 0.12f, 1.00f,   0, 0.0f, false },
+		{ "24",  24, 0.00f, 0.12f, 1.00f,   0, 0.0f, false },
+		{ "76",  76, 0.45f, 0.18f, 0.80f,  25, 0.4f, false },
+		{ "80",  80, 0.70f, 0.35f, 0.45f, -35, 1.2f, false },
+		{ "105",105, 0.75f, 0.40f, 0.45f,  45, 1.5f, false },
+		{ "87",  87, 0.85f, 0.15f, 0.25f,  90, 0.2f, false },
+		{ "99",  99, 0.80f, 0.15f, 0.20f,  85, 0.4f, false },
+		{ "100",100, 0.75f, 0.18f, 0.22f,  95, 0.3f, false },
+		{ "87",  87, 0.85f, 0.15f, 0.25f,  88, 0.1f, false },
+		{ "20",  20, 1.00f, 0.10f, 1.00f,   0, 0.0f, true  },
+	};
+	int cols = 7, cw = (pw - pad * 2 - S(u, 4) * (cols - 1)) / cols, ch = S(u, 44);
+	for (int i = 0; i < 14; i++) {
+		int col = i % cols, row = i / cols;
+		Rect cr = rect_xywh(pop.x0 + pad + col * (cw + S(u, 4)), y + row * (ch + S(u, 4)), cw, ch);
+		bool hov = ui_hover(u, cr), sel = (g_brush_preset == i);
+		if (sel || hov) fill_rrect(&u->fb, cr, u->t.radius_sm, sel ? rgba(255, 160, 80, 35) : u->t.hover);
+		if (sel) stroke_rrect(&u->fb, cr, u->t.radius_sm, 1.5f, rgb(235, 145, 70));
+		Rect tr = rect_make(cr.x0, cr.y0, cr.x1, cr.y1 - S(u, 13));
+		draw_brush_thumb(&u->fb, tr, PR[i].hd, PR[i].rnd, PR[i].ang, PR[i].scat);
+		draw_text(&u->fb, rect_make(cr.x0, cr.y1 - S(u, 13), cr.x1, cr.y1), PR[i].lbl, FONT_SMALL, u->t.text_dim, ALIGN_CENTER);
+		if (hov && u->pressed && !u->press_consumed) {
+			u->press_consumed = true;
+			g_brush_preset = i;
+			b->size = PR[i].sz;
+			b->hardness = PR[i].hd;
+			b->spacing = PR[i].sp;
+			b->roundness = PR[i].rnd;
+			b->angle = PR[i].ang;
+			b->scatter = PR[i].scat;
+			b->pressure_size = PR[i].psz;
+		}
+	}
 }
 
 static Rect brush_pop_rect(Ui *u) {
-	int pw = S(u, 268), ph = S(u, 316);
+	int pw = S(u, 336), ph = S(u, 258);
 	int px = iclamp(g_brush_anchor.x0, S(u, 4), u->fb.w - pw - S(u, 4));
 	int py = g_brush_anchor.y1 + S(u, 4);
 	return rect_xywh(px, py, pw, ph);
@@ -127,7 +253,6 @@ void gui_opts_paint_overlay(App *a) {
 	if (!b) { g_brush_pop = false; return; }
 	Ui *u = &a->ui;
 	Rect pop = brush_pop_rect(u);
-	int pw = rect_w(pop);
 	if (ui_key(u, VK_ESCAPE) || (u->pressed && !u->press_consumed && !rect_contains(pop, u->mx, u->my) && !rect_contains(g_brush_anchor, u->mx, u->my))) {
 		g_brush_pop = false;
 		return;
@@ -135,40 +260,28 @@ void gui_opts_paint_overlay(App *a) {
 	fill_rrect(&u->fb, rect_make(pop.x0 + S(u, 2), pop.y0 + S(u, 4), pop.x1 + S(u, 2), pop.y1 + S(u, 5)), u->t.radius, rgba(0, 0, 0, 96));
 	fill_rrect(&u->fb, pop, u->t.radius, u->t.card);
 	stroke_rrect(&u->fb, pop, u->t.radius, fmax2(1.0f, u->sc), u->t.field_border);
-	int y = pop.y0 + S(u, 10);
-	draw_slider_row(u, pop, &y, uid("bpop.sz", 0), "Size", &b->size, 1.0f, 1000.0f, 20.0f, "%.0f px");
+
+	int pad = S(u, 10), dial_s = S(u, 92);
+	Rect dial_r = rect_xywh(pop.x0 + pad, pop.y0 + pad, dial_s, dial_s);
+	brush_dial_widget(u, dial_r, b);
+
+	int rx = dial_r.x1 + S(u, 12), rw = pop.x1 - pad - rx, y = pop.y0 + pad;
+	draw_text(&u->fb, rect_xywh(rx, y, S(u, 64), S(u, 22)), "Size:", FONT_BODY, u->t.text, ALIGN_LEFT);
+	ui_number(u, uid("bpop.szn", 0), rect_xywh(pop.x1 - pad - S(u, 66), y, S(u, 66), S(u, 22)), &b->size, 1, 5000, 0.5f, "px", 0);
+	y += S(u, 24);
+	ui_slider(u, uid("bpop.sz", 0), rect_xywh(rx, y, rw, S(u, 18)), &b->size, 1.0f, 2000.0f, 20.0f, 0);
+	y += S(u, 24);
+
 	if (a->s.tool != TOOL_PENCIL) {
 		float h = b->hardness * 100.0f;
-		draw_slider_row(u, pop, &y, uid("bpop.hd", 0), "Hardness", &h, 0.0f, 100.0f, 80.0f, "%.0f%%");
-		b->hardness = h / 100.0f;
+		draw_text(&u->fb, rect_xywh(rx, y, S(u, 74), S(u, 22)), "Hardness:", FONT_BODY, u->t.text, ALIGN_LEFT);
+		if (ui_number(u, uid("bpop.hdn", 0), rect_xywh(pop.x1 - pad - S(u, 66), y, S(u, 66), S(u, 22)), &h, 0, 100, 0.5f, "%", 0))
+			b->hardness = h / 100.0f;
+		y += S(u, 24);
+		if (ui_slider(u, uid("bpop.hd", 0), rect_xywh(rx, y, rw, S(u, 18)), &h, 0.0f, 100.0f, 80.0f, 0))
+			b->hardness = h / 100.0f;
 	}
-	float sp = b->spacing * 100.0f;
-	draw_slider_row(u, pop, &y, uid("bpop.sp", 0), "Spacing", &sp, 1.0f, 200.0f, 15.0f, "%.0f%%");
-	b->spacing = sp / 100.0f;
-	draw_slider_row(u, pop, &y, uid("bpop.ang", 0), "Angle", &b->angle, -180.0f, 180.0f, 0.0f, "%.0f\xC2\xB0");
 
-	y += S(u, 4);
-	draw_text(&u->fb, rect_make(pop.x0 + S(u, 10), y, pop.x1 - S(u, 10), y + S(u, 16)), "Quick Presets", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	y += S(u, 20);
-	static const struct { const char *name; float sz, hd, sp; bool psz, pop; } PRESETS[6] = {
-		{ "Soft", 45, 0.0f, 0.15f, false, false },
-		{ "Hard", 20, 1.0f, 0.12f, false, false },
-		{ "Fine", 4, 0.9f, 0.10f, true, false },
-		{ "Air", 90, 0.0f, 0.08f, false, true },
-		{ "Ink", 14, 1.0f, 0.10f, true, true },
-		{ "Stipple", 28, 0.6f, 0.85f, false, false },
-	};
-	int cw = (pw - S(u, 28)) / 3, ch = S(u, 26);
-	for (int i = 0; i < 6; i++) {
-		int col = i % 3, row = i / 3;
-		Rect br = rect_xywh(pop.x0 + S(u, 10) + col * (cw + S(u, 4)), y + row * (ch + S(u, 4)), cw, ch);
-		if (ui_text_button(u, uid("bpop.pr", i), br, PRESETS[i].name, false, true)) {
-			b->size = PRESETS[i].sz;
-			b->hardness = PRESETS[i].hd;
-			b->spacing = PRESETS[i].sp;
-			b->pressure_size = PRESETS[i].psz;
-			b->pressure_opacity = PRESETS[i].pop;
-		}
-	}
+	brush_presets_grid(u, pop, dial_r.y1 + S(u, 12), b);
 	if (rect_contains(pop, u->mx, u->my) && u->pressed) u->press_consumed = true;
 }

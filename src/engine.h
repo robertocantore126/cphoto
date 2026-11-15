@@ -99,6 +99,7 @@ typedef struct Session {
 
 	/* M1 everyday tools + edit/select commands */
 	WandOptions wand;
+	bool ai_sample_all;     /* AI Object Select / Select Subject: false = active layer only (default), true = all layers */
 	PatternTile custom_pat;
 	int last_fill_kind;
 	float last_fill_opacity, last_fill_scale, last_fill_angle;
@@ -330,9 +331,9 @@ void engine_ai_prewarm(void);
 Rect op_select_subject(Document *d, SelOp op, bool aa);
 Rect op_object_select_box(Document *d, Rect box, SelOp op, bool aa);
 Rect op_object_select_point(Document *d, int sx, int sy, SelOp op, bool aa);
-Rect op_select_subject_cached(Document *d, const CompCache *cache, SelOp op, bool aa);
-Rect op_object_select_box_cached(Document *d, const CompCache *cache, Rect box, SelOp op, bool aa);
-Rect op_object_select_point_cached(Document *d, const CompCache *cache, int sx, int sy, SelOp op, bool aa);
+Rect op_select_subject_cached(Document *d, const CompCache *cache, bool all_layers, SelOp op, bool aa);
+Rect op_object_select_box_cached(Document *d, const CompCache *cache, bool all_layers, Rect box, SelOp op, bool aa);
+Rect op_object_select_point_cached(Document *d, const CompCache *cache, bool all_layers, int sx, int sy, SelOp op, bool aa);
 bool engine_save_selection(Session *s, const char *name, int channel_idx, int op);
 bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op);
 

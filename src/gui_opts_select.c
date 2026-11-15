@@ -45,6 +45,10 @@ void gui_opts_select(App *a, Rect bar) {
 		;
 	ui_disabled_pop(u);
 	x += S(u, 152);
+	if (s->tool == TOOL_OBJECT_SELECT) {
+		ui_checkbox(u, uid("opt.aiall", 0), rect_xywh(x, bar.y0, S(u, 132), rect_h(bar)), "Sample All Layers", &s->ai_sample_all);
+		x += S(u, 138);
+	}
 	if (ui_text_button(u, uid("opt.sub", 0), rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 114), S(u, 26)), "Select Subject", false, s->doc != NULL))
 		app_command(a, "select.subject");
 	x += S(u, 122);

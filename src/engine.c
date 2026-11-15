@@ -717,9 +717,9 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		Rect r = marquee_rect(s);
 		Rect res;
 		if (rect_w(r) < 4 && rect_h(r) < 4)
-			res = op_object_select_point_cached(d, &s->cache, (int)floor(x), (int)floor(y), s->drag_op, s->sel_aa);
+			res = op_object_select_point_cached(d, &s->cache, s->ai_sample_all, (int)floor(x), (int)floor(y), s->drag_op, s->sel_aa);
 		else
-			res = op_object_select_box_cached(d, &s->cache, r, s->drag_op, s->sel_aa);
+			res = op_object_select_box_cached(d, &s->cache, s->ai_sample_all, r, s->drag_op, s->sel_aa);
 		if (!rect_is_empty(res) || d->has_selection) {
 			s->sel_changed = true;
 			history_push(s, "Object Selection");

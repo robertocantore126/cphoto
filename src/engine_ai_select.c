@@ -75,9 +75,44 @@ static bool cache_is_clean(const CompCache *c) {
 	return true;
 }
 
-/* Fast path: samples from the pre-flattened CompCache mip pyramid instead of recomposing all layers. */
-static bool render_composite_rgb_cached(const Document *d, const CompCache *c, int dw, int dh, float *out_rgb3) {
+/* Composites only the active layer over white into a downsampled `dw x dh` RGB float buffer. */
+static bool render_active_layer_rgb(const Document *d, const Layer *l, int dw, int dh, float *out_rgb3) {
+	if (!d || !l || dw <= 0 || dh <= 0 || !out_rgb3) return false;
+	const int strip_h = 64;
+	float *strip = (float *)xmalloc((size_t)d->w * (size_t)strip_h * 4 * sizeof(float));
+	if (!strip) return false;
+	for (int sy0 = 0; sy0 < d->h; sy0 += strip_h) {
+		int sy1 = imin(d->h, sy0 + strip_h);
+		surface_read_rgba_region(&l->pixels, rect_make(-l->ox, sy0 - l->oy, d->w - l->ox, sy1 - l->oy), strip);
+		for (int dy = 0; dy < dh; dy++) {
+			float fy = ((float)dy + 0.5f) * (float)d->h / (float)dh - 0.5f;
+			int iy = iclamp((int)floorf(fy + 0.5f), 0, d->h - 1);
+			if (iy < sy0 || iy >= sy1) continue;
+			const float *row = strip + (size_t)(iy - sy0) * (size_t)d->w * 4;
+			for (int dx = 0; dx < dw; dx++) {
+				float fx = ((float)dx + 0.5f) * (float)d->w / (float)dw - 0.5f;
+				int ix = iclamp((int)floorf(fx + 0.5f), 0, d->w - 1);
+				const float *px = row + (size_t)ix * 4;
+				float a = fclamp(px[3], 0.0f, 1.0f);
+				size_t idx = ((size_t)dy * (size_t)dw + (size_t)dx) * 3;
+				out_rgb3[idx + 0] = fclamp(px[0] * a + (1.0f - a), 0.0f, 1.0f);
+				out_rgb3[idx + 1] = fclamp(px[1] * a + (1.0f - a), 0.0f, 1.0f);
+				out_rgb3[idx + 2] = fclamp(px[2] * a + (1.0f - a), 0.0f, 1.0f);
+			}
+		}
+	}
+	xfree(strip);
+	return true;
+}
+
+/* Fast path: samples active layer when !all_layers, or pre-flattened CompCache mip pyramid when all_layers. */
+static bool render_composite_rgb_cached(const Document *d, const CompCache *c, bool all_layers, int dw, int dh, float *out_rgb3) {
 	if (!d || dw <= 0 || dh <= 0 || !out_rgb3) return false;
+	if (!all_layers) {
+		const Layer *al = (d->active >= 0 && d->active < d->nlayers) ? &d->layers[d->active] : NULL;
+		if (al && al->kind != LAYER_GROUP && al->kind != LAYER_ADJUSTMENT && al->kind != LAYER_FILL)
+			return render_active_layer_rgb(d, al, dw, dh, out_rgb3);
+	}
 	if (!cache_is_clean(c) || c->w != d->w || c->h != d->h)
 		return render_composite_rgb(d, dw, dh, out_rgb3);
 
@@ -334,13 +369,13 @@ static void sam_target_size(int doc_w, int doc_h, int *enc_w, int *enc_h) {
 	*enc_h = 1024;
 }
 
-static bool run_sam_encode(const Document *d, const CompCache *cache, int *out_ew, int *out_eh, float **out_rgb3) {
+static bool run_sam_encode(const Document *d, const CompCache *cache, bool all_layers, int *out_ew, int *out_eh, float **out_rgb3) {
 	int ew = 0, eh = 0;
 	sam_target_size(d->w, d->h, &ew, &eh);
 	size_t npix = (size_t)ew * (size_t)eh;
 	float *rgb3 = (float *)xmalloc(npix * 3 * sizeof(float));
 	if (!rgb3) return false;
-	if (!render_composite_rgb_cached(d, cache, ew, eh, rgb3)) { xfree(rgb3); return false; }
+	if (!render_composite_rgb_cached(d, cache, all_layers, ew, eh, rgb3)) { xfree(rgb3); return false; }
 	*out_ew = ew;
 	*out_eh = eh;
 	*out_rgb3 = rgb3;
@@ -359,7 +394,7 @@ static bool run_sam_encode(const Document *d, const CompCache *cache, int *out_e
 	return ok;
 }
 
-Rect op_select_subject_cached(Document *d, const CompCache *cache, SelOp op, bool aa) {
+Rect op_select_subject_cached(Document *d, const CompCache *cache, bool all_layers, SelOp op, bool aa) {
 	if (!d || d->w <= 0 || d->h <= 0) return rect_make(0, 0, 0, 0);
 	const int S = 1024;
 	if (plat_ai_available()) {
@@ -367,7 +402,7 @@ Rect op_select_subject_cached(Document *d, const CompCache *cache, SelOp op, boo
 		float *rgb3 = (float *)xmalloc(npix * 3 * sizeof(float));
 		float *nchw = (float *)xmalloc(npix * 3 * sizeof(float));
 		float *logits = (float *)xmalloc(npix * sizeof(float));
-		if (rgb3 && nchw && logits && render_composite_rgb_cached(d, cache, S, S, rgb3)) {
+		if (rgb3 && nchw && logits && render_composite_rgb_cached(d, cache, all_layers, S, S, rgb3)) {
 			const float mean[3] = { 0.485f, 0.456f, 0.406f };
 			const float stdv[3] = { 0.229f, 0.224f, 0.225f };
 			for (size_t i = 0; i < npix; i++) {
@@ -396,7 +431,7 @@ Rect op_select_subject_cached(Document *d, const CompCache *cache, SelOp op, boo
 	fh = imin(fh, 256);
 	float *rgb3 = (float *)xmalloc((size_t)fw * (size_t)fh * 3 * sizeof(float));
 	float *mask = (float *)xmalloc((size_t)fw * (size_t)fh * sizeof(float));
-	if (!rgb3 || !mask || !render_composite_rgb_cached(d, cache, fw, fh, rgb3)) {
+	if (!rgb3 || !mask || !render_composite_rgb_cached(d, cache, all_layers, fw, fh, rgb3)) {
 		xfree(rgb3); xfree(mask);
 		return rect_make(0, 0, 0, 0);
 	}
@@ -407,7 +442,7 @@ Rect op_select_subject_cached(Document *d, const CompCache *cache, SelOp op, boo
 	return r;
 }
 
-Rect op_object_select_box_cached(Document *d, const CompCache *cache, Rect box, SelOp op, bool aa) {
+Rect op_object_select_box_cached(Document *d, const CompCache *cache, bool all_layers, Rect box, SelOp op, bool aa) {
 	if (!d || d->w <= 0 || d->h <= 0) return rect_make(0, 0, 0, 0);
 	box.x0 = iclamp(box.x0, 0, d->w);
 	box.y0 = iclamp(box.y0, 0, d->h);
@@ -417,7 +452,7 @@ Rect op_object_select_box_cached(Document *d, const CompCache *cache, Rect box, 
 
 	int ew = 0, eh = 0;
 	float *rgb3 = NULL;
-	bool has_sam = run_sam_encode(d, cache, &ew, &eh, &rgb3);
+	bool has_sam = run_sam_encode(d, cache, all_layers, &ew, &eh, &rgb3);
 	size_t npix = (size_t)ew * (size_t)eh;
 	float *mask = (float *)xcalloc(npix, sizeof(float));
 	if (!mask) { xfree(rgb3); return rect_make(0, 0, 0, 0); }
@@ -482,14 +517,14 @@ Rect op_object_select_box_cached(Document *d, const CompCache *cache, Rect box, 
 	return r;
 }
 
-Rect op_object_select_point_cached(Document *d, const CompCache *cache, int px, int py, SelOp op, bool aa) {
+Rect op_object_select_point_cached(Document *d, const CompCache *cache, bool all_layers, int px, int py, SelOp op, bool aa) {
 	if (!d || d->w <= 0 || d->h <= 0) return rect_make(0, 0, 0, 0);
 	px = iclamp(px, 0, d->w - 1);
 	py = iclamp(py, 0, d->h - 1);
 
 	int ew = 0, eh = 0;
 	float *rgb3 = NULL;
-	bool has_sam = run_sam_encode(d, cache, &ew, &eh, &rgb3);
+	bool has_sam = run_sam_encode(d, cache, all_layers, &ew, &eh, &rgb3);
 	size_t npix = (size_t)ew * (size_t)eh;
 	float *mask = (float *)xcalloc(npix, sizeof(float));
 	if (!mask) { xfree(rgb3); return rect_make(0, 0, 0, 0); }
@@ -529,13 +564,13 @@ Rect op_object_select_point_cached(Document *d, const CompCache *cache, int px, 
 }
 
 Rect op_select_subject(Document *d, SelOp op, bool aa) {
-	return op_select_subject_cached(d, NULL, op, aa);
+	return op_select_subject_cached(d, NULL, false, op, aa);
 }
 
 Rect op_object_select_box(Document *d, Rect box, SelOp op, bool aa) {
-	return op_object_select_box_cached(d, NULL, box, op, aa);
+	return op_object_select_box_cached(d, NULL, false, box, op, aa);
 }
 
 Rect op_object_select_point(Document *d, int px, int py, SelOp op, bool aa) {
-	return op_object_select_point_cached(d, NULL, px, py, op, aa);
+	return op_object_select_point_cached(d, NULL, false, px, py, op, aa);
 }

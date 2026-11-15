@@ -80,7 +80,7 @@ void engine_select_color_range(Session *s, const ColorRangeOptions *o) {
 
 void engine_select_subject(Session *s) {
 	if (!s || !s->doc) return;
-	Rect r = op_select_subject_cached(s->doc, &s->cache, s->sel_op, s->sel_aa);
+	Rect r = op_select_subject_cached(s->doc, &s->cache, s->ai_sample_all, s->sel_op, s->sel_aa);
 	if (!rect_is_empty(r) || s->doc->has_selection) {
 		s->sel_changed = true;
 		history_push(s, "Select Subject");
