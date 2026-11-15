@@ -312,6 +312,27 @@ void fxsharp_free(FxSharp *e) {
 	memset(e, 0, sizeof *e);
 }
 
+FxMap fxmap_dist_exact(const FxMap *s, bool to_inside) {
+	int w = s->w, h = s->h;
+	size_t n = (size_t)w * (size_t)h;
+	FxMap o = fxmap_new(w, h, 0.0f);
+	bool *seed = xmalloc(n * sizeof(bool));
+	float *d2 = xmalloc(n * sizeof(float));
+	int *near = xmalloc(n * sizeof(int));
+	if (!o.v) { xfree(seed); xfree(d2); xfree(near); return o; }
+	for (size_t i = 0; i < n; i++) seed[i] = to_inside ? s->v[i] > FX_EPS : s->v[i] <= FX_EPS;
+	edt_nearest(seed, w, h, d2, near);
+	for (size_t i = 0; i < n; i++) {
+		if (seed[i]) { o.v[i] = -0.5f; continue; }
+		o.v[i] = sqrtf(d2[i]) - 0.5f;
+		if (to_inside) o.v[i] += 1.0f - fminf(s->v[near[i]], 1.0f); /* the edge sits inside the covered pixel */
+	}
+	xfree(seed);
+	xfree(d2);
+	xfree(near);
+	return o;
+}
+
 FxMap fxmap_bevel_dist(const FxMap *s, const FxSharp *e, bool to_inside, float reach) {
 	int w = s->w, h = s->h;
 	size_t n = (size_t)w * (size_t)h;

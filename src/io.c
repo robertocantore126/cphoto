@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_IO
 #include "io.h"
+#include "psd.h"
 #include "io_tiles.h"
 #include "psd.h"
 #include "compose.h"
@@ -354,14 +355,41 @@ static Document *open_flat(const wchar_t *path, char *err, size_t errcap) {
 	return d;
 }
 
+/* What the last import could not draw, for the status bar: a PSB can leave whole features out
+ * (effects, adjustment layers, groups), and the engine already counts them. */
+static char g_import[200];
+
+const char *io_last_import_notes(void) { return g_import; }
+
+static void import_notes(const PsdReport *rep) {
+	size_t at = 0;
+	g_import[0] = 0;
+	struct { int n; const char *what; } T[] = {
+		{ rep->fx_skipped, "effect(s) not drawn" },
+		{ rep->unsupported_adjust, "adjustment layer(s) not computed" },
+		{ rep->approx_groups, "group(s) approximated" },
+	};
+	for (size_t i = 0; i < sizeof T / sizeof *T; i++) {
+		if (T[i].n <= 0) continue;
+		at = strlen(g_import);
+		if (at) snprintf(g_import + at, sizeof g_import - at, ", ");
+		at = strlen(g_import);
+		snprintf(g_import + at, sizeof g_import - at, "%d %s", T[i].n, T[i].what);
+	}
+}
+
 Document *io_open(const wchar_t *path, char *err, size_t errcap) {
 	PC_ZONE_BEGIN("io.open", CAT_IO);
 	Document *d;
+	g_import[0] = 0;
 	if (psd_is_path(path)) {
 		PsdFile *p = psd_open(path, err, errcap);
 		char name[260];
+		PsdReport rep;
+		memset(&rep, 0, sizeof rep);
 		base_name(path, name, sizeof name);
-		d = p ? psd_to_document(p, name, NULL, err, errcap) : NULL;
+		d = p ? psd_to_document(p, name, &rep, err, errcap) : NULL;
+		if (d) import_notes(&rep);
 		psd_close(p);
 	} else {
 		d = io_is_native(path) ? open_native(path, err, errcap) : open_flat(path, err, errcap);

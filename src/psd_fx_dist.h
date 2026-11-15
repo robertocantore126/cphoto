@@ -16,6 +16,11 @@ FxMap fxmap_local_coverage(const FxMap *s);
  * (to_inside) or outside it, -0.5 on the near side. */
 FxMap fxmap_chamfer(const FxMap *s, bool to_inside);
 
+/* The exact Euclidean distance, with the outside one seeded by the edge pixel's coverage as
+ * PhotoCraft's dist_outside is (`d - 1/2 + (1 - alpha of the nearest covered pixel)`), so a soft
+ * edge shifts the field by what its alpha says. */
+FxMap fxmap_dist_exact(const FxMap *s, bool to_inside);
+
 /* A sharp, anti-aliased edge pixel: where the straight edge crossing it sits and which way it
  * faces. Photographs and soft ramps have none. */
 typedef struct {

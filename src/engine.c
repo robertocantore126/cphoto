@@ -93,7 +93,10 @@ bool session_open_path(Session *s, const wchar_t *path) {
 		return false;
 	}
 	session_set_document(s, d, "Open");
-	status(s, "Opened %s", d->name);
+	/* An import that left something out says so in the status bar rather than only in the report. */
+	const char *notes = io_last_import_notes();
+	if (notes && notes[0]) snprintf(s->status, sizeof s->status, "Opened %s: %s", d->name, notes);
+	else status(s, "Opened %s", d->name);
 	return true;
 }
 

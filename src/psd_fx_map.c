@@ -119,63 +119,9 @@ void fxmap_tent(FxMap *m, float width) {
 	xfree(out);
 }
 
-/* 1D squared distance transform (Felzenszwalb & Huttenlocher), as distance.rs dt1. */
-static void edt1(const float *f, int n, float *out, int *v, float *z) {
-	int k = 0;
-	v[0] = 0;
-	z[0] = -1.0e20f;
-	z[1] = 1.0e20f;
-	for (int q = 1; q < n; q++) {
-		for (;;) {
-			int p = v[k];
-			float s = ((f[q] + (float)q * (float)q) - (f[p] + (float)p * (float)p)) / (2.0f * (float)q - 2.0f * (float)p);
-			if (s <= z[k] && k > 0) { k--; continue; }
-			if (s <= z[k]) { v[0] = q; z[0] = -1.0e20f; z[1] = 1.0e20f; }
-			else { k++; v[k] = q; z[k] = s; z[k + 1] = 1.0e20f; }
-			break;
-		}
-	}
-	k = 0;
-	for (int q = 0; q < n; q++) {
-		while (z[k + 1] < (float)q) k++;
-		float d = (float)(q - v[k]);
-		out[q] = d * d + f[v[k]];
-	}
-}
-
-FxMap fxmap_dist(const FxMap *s, bool to_inside) {
-	FxMap d = fxmap_new(s->w, s->h, 0.0f);
-	FxMap sq = fxmap_new(s->w, s->h, 0.0f);
-	if (!d.v || !sq.v) { fxmap_free(&sq); return d; }
-	int n = imax(s->w, s->h);
-	float *line = xmalloc(sizeof(float) * (size_t)n), *out = xmalloc(sizeof(float) * (size_t)n);
-	int *v = xmalloc(sizeof(int) * (size_t)(n + 2));
-	float *z = xmalloc(sizeof(float) * (size_t)(n + 2));
-	for (int x = 0; x < s->w; x++) {
-		for (int y = 0; y < s->h; y++) {
-			float a = s->v[(size_t)y * s->w + x];
-			line[y] = (to_inside ? a > FX_EPS : a <= FX_EPS) ? 0.0f : FX_FAR;
-		}
-		edt1(line, s->h, out, v, z);
-		for (int y = 0; y < s->h; y++) sq.v[(size_t)y * s->w + x] = out[y];
-	}
-	for (int y = 0; y < s->h; y++) {
-		memcpy(line, sq.v + (size_t)y * s->w, sizeof(float) * (size_t)s->w);
-		edt1(line, s->w, out, v, z);
-		memcpy(sq.v + (size_t)y * s->w, out, sizeof(float) * (size_t)s->w);
-	}
-	for (size_t i = 0; i < (size_t)s->w * (size_t)s->h; i++) {
-		float a = s->v[i];
-		bool near = to_inside ? a > FX_EPS : a <= FX_EPS;
-		d.v[i] = near ? -0.5f : sqrtf(sq.v[i]) - 0.5f;
-	}
-	xfree(line);
-	xfree(out);
-	xfree(v);
-	xfree(z);
-	fxmap_free(&sq);
-	return d;
-}
+/* The exact transform lives in psd_fx_dist.c, where it also keeps the nearest seed pixel: the
+ * outside field is seeded by that pixel's coverage, as distance.rs dist_outside is. */
+FxMap fxmap_dist(const FxMap *s, bool to_inside) { return fxmap_dist_exact(s, to_inside); }
 
 /* The spread of shadows and softer glows grows the shape by the chamfer, whose octagonal level
  * sets are the ones Photoshop's spread follows (blur.rs dilate). */

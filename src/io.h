@@ -7,6 +7,9 @@
 
 void io_init(void);
 Document *io_open(const wchar_t *path, char *err, size_t errcap);
+/* What the last PSD/PSB import could not draw ("3 effects not drawn, 16 adjustment layers not
+ * computed"), empty when it drew everything or the file was not a layered Photoshop document. */
+const char *io_last_import_notes(void);
 bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err, size_t errcap);
 bool io_is_native(const wchar_t *path);
 

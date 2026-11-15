@@ -249,15 +249,24 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
   non 3,162), il coverage locale, i pixel di bordo netti — con l'edge messo dal loro coverage e la
   normale raddrizzata dalla retta dei punti di bordo vicini — e i campi dello smusso cesellato
   misurati su quell'edge. Con il chamfer l'angolo dello stroke passa da 42 a 1 livello e l'ombra da
-  2 a 1; lo spread di ombre e bagliori usa lo stesso metro (`dilate`).
+  2 a 1; lo spread di ombre e bagliori usa lo stesso metro (`dilate`). Anche la distanza esatta ora
+  parte dal coverage del pixel di bordo più vicino (`fxmap_dist_exact`), come `dist_outside`: sui
+  bordi binari delle fixture non cambia nulla, su un bordo sfumato sposta il campo di quel che dice
+  l'alpha.
 - Nello smusso mancava la **Contour** sull'altezza (era letta solo come gloss per l'illuminazione):
   ora il profilo passa nella sua LUT prima della sfocatura di `soften`, come `bevel.rs`, e gli
   stili Emboss e i cesellati esterni ombreggiano anche il pixel oltre la portata della sfocatura
   che Photoshop continua a inclinare.
-- Aperto: sui rettangoli ruotati due pixel d'angolo escono 53 contro 213 (max 160) e la fixture non
-  dice perché; e nessuna fixture esercita il raffinamento dei bordi netti, perché il riempimento di
-  una selezione in Photoshop scrive un alpha binario (0 o 255) anche con l'antialiasing chiesto: per
-  provarlo serve una forma con bordi sfumati (testo o forma vettoriale).
+- Aperto: sui rettangoli ruotati una banda di pixel sopra il bordo inferiore esce a ombra piena
+  (15,31,53 contro una rampa 49..58 di Photoshop, max 160) e la fixture non dice perché; e nessuna
+  fixture esercita il raffinamento dei bordi netti, perché il riempimento di una selezione in
+  Photoshop scrive un alpha binario (0 o 255) anche con l'antialiasing chiesto: per provarlo serve
+  una forma con bordi sfumati (testo o forma vettoriale).
+- GUI: gli effetti restano livelli propri (`<livello> <effetto>`), quindi si vedono, si spengono e si
+  riordinano dal pannello Livelli come qualunque livello; quello che l'import non ha disegnato lo
+  dice la barra di stato (`io_last_import_notes()`: «Opened x.psb: 1 adjustment layer(s) not
+  computed, 2 group(s) approximated»). Non c'è un pannello stili, e non è una svista: cphoto non ha
+  un modello di stile di livello, gli effetti sono pixel (psd_fx.h).
 - Le fixture scrivono gli stili con `useGlobalLight` falso: con la luce globale attiva Photoshop
   salva in `lagl` l'angolo del documento e non quello con cui ha disegnato, quindi il file mente
   sull'ombra e sulla luce dello smusso. Con la luce globale accesa lo smusso e il rilievo venivano
