@@ -2,6 +2,8 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include <stdio.h>
+#include <math.h>
+#include <string.h>
 
 static void ensure_alpha_layer(Document *d, Layer *l) {
 	if (!l->is_background) return;
@@ -200,8 +202,143 @@ static Rect warp_layer(Session *s, Layer *l, const Homography *h, const double s
 	return rect_union(old_b, layer_tile_bounds(l));
 }
 
+/* ---- auto-commit chains ---- */
+
+struct TfChain {
+	bool resumed, sel;      /* resumed: the layers hold orig, done holds the committed result */
+	uint64_t doc_id;
+	uint32_t serial;        /* edit_serial right after the chain's last commit */
+	int n, *idx;
+	uint64_t *ids;
+	Layer *orig, *done;
+	double rect[4], quad[4][2];
+};
+
+static bool chain_matches(const Session *s, const int *idx, int n) {
+	const struct TfChain *c = s->tf_chain;
+	if (!c || !s->doc || c->doc_id != s->doc->id || c->serial != s->edit_serial || c->n != n) return false;
+	for (int i = 0; i < n; i++)
+		if (c->idx[i] != idx[i] || idx[i] < 0 || idx[i] >= s->doc->nlayers || s->doc->layers[idx[i]].id != c->ids[i]) return false;
+	return true;
+}
+
+static Rect layer_doc_bounds(const Layer *l) { return layer_tile_bounds(l); }
+
+/* Puts the committed result back in place of the originals; returns the area that changed. */
+static Rect chain_unswap(Session *s, bool keep_done) {
+	struct TfChain *c = s->tf_chain;
+	Rect r = rect_make(0, 0, 0, 0);
+	for (int i = 0; i < c->n; i++) {
+		Layer *cur = &s->doc->layers[c->idx[i]];
+		r = rect_union(r, layer_doc_bounds(cur));
+		layer_free(cur);
+		if (keep_done) { *cur = c->done[i]; r = rect_union(r, layer_doc_bounds(cur)); }
+		else layer_free(&c->done[i]);
+	}
+	c->resumed = false;
+	return r;
+}
+
+/* Keeps the originals in place to warp them again; the previous result is dropped (history has it). */
+static Rect chain_drop_done(Session *s) {
+	struct TfChain *c = s->tf_chain;
+	Rect r = rect_make(0, 0, 0, 0);
+	for (int i = 0; i < c->n; i++) {
+		r = rect_union(r, layer_doc_bounds(&c->done[i]));
+		layer_free(&c->done[i]);
+	}
+	c->resumed = false;
+	return r;
+}
+
+void engine_transform_chain_abort(Session *s) {
+	struct TfChain *c = s ? s->tf_chain : NULL;
+	if (!c || !c->resumed) return;
+	if (!s->doc || c->doc_id != s->doc->id) { /* the document went away: nothing to put back */
+		for (int i = 0; i < c->n; i++) layer_free(&c->done[i]);
+		c->resumed = false;
+		engine_transform_chain_drop(s);
+		return;
+	}
+	session_invalidate(s, rect_isect(chain_unswap(s, true), doc_bounds(s->doc)));
+}
+
+void engine_transform_chain_drop(Session *s) {
+	struct TfChain *c = s ? s->tf_chain : NULL;
+	if (!c) return;
+	if (c->resumed) { engine_transform_chain_abort(s); c = s->tf_chain; if (!c) return; }
+	for (int i = 0; i < c->n; i++) layer_free(&c->orig[i]);
+	xfree(c->idx); xfree(c->ids); xfree(c->orig); xfree(c->done);
+	xfree(c);
+	s->tf_chain = NULL;
+}
+
+bool engine_transform_chain_resume(Session *s, const int *idx, int n, double rect[4], double quad[4][2]) {
+	if (!s || !s->doc || !s->tf_chain) return false;
+	struct TfChain *c = s->tf_chain;
+	if (c->resumed || !chain_matches(s, idx, n) || c->sel != (n == 1 && s->doc->has_selection)) {
+		engine_transform_chain_drop(s);
+		return false;
+	}
+	Rect r = rect_make(0, 0, 0, 0);
+	for (int i = 0; i < n; i++) {
+		Layer *cur = &s->doc->layers[idx[i]];
+		r = rect_union(r, layer_doc_bounds(cur));
+		c->done[i] = *cur;
+		layer_clone(cur, &c->orig[i]);
+		r = rect_union(r, layer_doc_bounds(cur));
+	}
+	c->resumed = true;
+	session_invalidate(s, rect_isect(r, doc_bounds(s->doc)));
+	memcpy(rect, c->rect, sizeof c->rect);
+	memcpy(quad, c->quad, sizeof c->quad);
+	return true;
+}
+
+static void chain_start(Session *s, const int *idx, int n, const double src_rect[4], bool sel) {
+	engine_transform_chain_drop(s);
+	struct TfChain *c = xcalloc(1, sizeof *c);
+	c->doc_id = s->doc->id;
+	c->sel = sel;
+	c->n = n;
+	c->idx = xmalloc(sizeof(int) * (size_t)n);
+	c->ids = xmalloc(sizeof(uint64_t) * (size_t)n);
+	c->orig = xcalloc((size_t)n, sizeof(Layer));
+	c->done = xcalloc((size_t)n, sizeof(Layer));
+	for (int i = 0; i < n; i++) {
+		c->idx[i] = idx[i];
+		c->ids[i] = s->doc->layers[idx[i]].id;
+		layer_clone(&c->orig[i], &s->doc->layers[idx[i]]);
+	}
+	memcpy(c->rect, src_rect, sizeof c->rect);
+	s->tf_chain = c;
+}
+
+/* b == a moved by whole pixels: the commit is an offset, not a resample. */
+static bool quad_shift(const double a[4][2], const double b[4][2], int *dx, int *dy) {
+	double ex = b[0][0] - a[0][0], ey = b[0][1] - a[0][1];
+	if (fabs(ex - round(ex)) > 1e-6 || fabs(ey - round(ey)) > 1e-6) return false;
+	for (int i = 1; i < 4; i++)
+		if (fabs(b[i][0] - a[i][0] - ex) > 1e-6 || fabs(b[i][1] - a[i][1] - ey) > 1e-6) return false;
+	*dx = (int)round(ex);
+	*dy = (int)round(ey);
+	return true;
+}
+
+static Rect shift_layer(Session *s, Layer *l, int dx, int dy) {
+	Rect old_b = layer_doc_bounds(l);
+	ensure_alpha_layer(s->doc, l);
+	engine_bake_offset(l);
+	l->ox = dx;
+	l->oy = dy;
+	layer_commit_offset(s, l);
+	return rect_union(old_b, layer_doc_bounds(l));
+}
+
 /* Several layers through one quad (Move > transform controls on several selected): one history
- * step. The selection lifts pixels only when one layer is transformed, as Free Transform opened. */
+ * step. The selection lifts pixels only when one layer is transformed, as Free Transform opened.
+ * A resumed chain warps the originals (src_rect is then the chain's frame); a move by whole
+ * pixels only shifts the layers, so dragging the box commits without resampling. */
 bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const double src_rect[4], const double quad[4][2],
 	InterpMode interp, const char *label) {
 	if (!cphoto_env_on("CPHOTO_TRANSFORM") || !s || !s->doc || n <= 0) return false;
@@ -215,12 +352,37 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 	}
 	Homography h;
 	if (!homography_rect_to_quad(src_rect, quad, &h)) return false;
-	if (homography_is_identity(&h)) return true;
+	bool sel = n == 1 && d->has_selection;
+	struct TfChain *c = s->tf_chain;
+	bool chained = c && c->resumed && c->doc_id == d->id && c->n == n && memcmp(c->idx, idx, sizeof(int) * (size_t)n) == 0;
+	int dx, dy;
+	if (chained && quad_shift(c->quad, quad, &dx, &dy) && dx == 0 && dy == 0) {
+		engine_transform_chain_abort(s); /* reopened and let go unchanged */
+		return true;
+	}
+	if (!chained) {
+		if (homography_is_identity(&h)) return true;
+		chain_start(s, idx, n, src_rect, sel);
+		c = s->tf_chain;
+	}
 	Rect touched = rect_make(0, 0, 0, 0);
-	for (int i = 0; i < n; i++)
-		touched = rect_union(touched, warp_layer(s, &d->layers[idx[i]], &h, src_rect, quad, interp, n == 1 && d->has_selection));
+	double rq[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] }, { src_rect[2], src_rect[3] }, { src_rect[0], src_rect[3] } };
+	if (chained && !sel && quad_shift(c->quad, quad, &dx, &dy)) {
+		touched = chain_unswap(s, true); /* the committed result, moved */
+		for (int i = 0; i < n; i++) touched = rect_union(touched, shift_layer(s, &d->layers[idx[i]], dx, dy));
+	} else {
+		if (chained) touched = chain_drop_done(s);
+		if (!sel && quad_shift(rq, quad, &dx, &dy)) {
+			for (int i = 0; i < n; i++) touched = rect_union(touched, shift_layer(s, &d->layers[idx[i]], dx, dy));
+		} else {
+			for (int i = 0; i < n; i++)
+				touched = rect_union(touched, warp_layer(s, &d->layers[idx[i]], &h, src_rect, quad, interp, sel));
+		}
+	}
 	session_invalidate(s, rect_isect(touched, doc_bounds(d)));
 	history_push(s, label ? label : "Free Transform");
+	c->serial = s->edit_serial;
+	memcpy(c->quad, quad, sizeof c->quad);
 	return true;
 }
 

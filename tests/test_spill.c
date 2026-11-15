@@ -56,6 +56,7 @@ static void run(uint8_t *out[3]) {
 		cmd_run(&s, "layer.new");
 		layer_set_opacity(&s, s.doc->active, 0.6f, true);
 		session_set_tool(&s, TOOL_GRADIENT);
+		s.grad.non_destructive = false; /* painted pixels: the tiles this gate spills */
 		s.fg[0] = (float)(n % 7) / 7.0f; s.fg[1] = (float)(n % 5) / 5.0f; s.fg[2] = (float)(n % 3) / 3.0f; s.fg[3] = 1;
 		double a = n * 0.37;
 		tool_down(&s, W / 2.0 - cos(a) * W / 2, H / 2.0 - sin(a) * H / 2, 1.0f, 0);

@@ -1,0 +1,85 @@
+/* Gate: .pcc 12 files still open after FxGradient grew (format 13).
+ * tests/data/legacy-v12.pcc was written by the engine of 7b08c00, the last one with the short
+ * gradient layout: a gradient fill layer, a gradient-filled shape and a pixel layer after them.
+ * A reader that takes the new sizeof for those records lands mid-record for everything after. */
+#define PC_MEM_TAG MEM_MISC
+#include "engine.h"
+#include "io.h"
+#include "trace/trace.h"
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+
+static int g_fail;
+
+static void check(bool ok, const char *what) {
+	printf("  %-66s %s\n", what, ok ? "ok" : "FAIL");
+	if (!ok) g_fail++;
+}
+
+static bool grad_is_fixture(const FxGradient *g) {
+	return g->nc == 3 && g->na == 2 && fabsf(g->cat[1] - 0.4f) < 1e-6f && g->crgb[0][0] == 1 && g->crgb[1][1] == 1 &&
+		g->crgb[2][2] == 1 && g->aalpha[1] == 0.25f && g->style == 1 && g->angle == 33 && g->scale == 0.75f &&
+		g->reverse && g->align;
+}
+
+static bool grad_is_old_default(const FxGradient *g) {
+	for (int i = 0; i < FX_MAX_STOPS; i++) if (g->cmid[i] != 0 || g->amid[i] != 0) return false;
+	return g->method == GRAD_METHOD_CLASSIC && g->smoothness == 0 && !g->dither && !g->has_vec;
+}
+
+static Layer *find(Document *d, LayerKind k) {
+	for (int i = 0; i < d->nlayers; i++) if (d->layers[i].kind == k) return &d->layers[i];
+	return NULL;
+}
+
+int main(void) {
+	trace_init();
+	printf("test_pcc_legacy: a .pcc 12 with fill and shape layers opens in format 13\n");
+	char err[256] = "";
+	Document *d = io_open(L"tests\\data\\legacy-v12.pcc", err, sizeof err);
+	check(d != NULL, "the .pcc 12 fixture opens");
+	if (!d) { printf("  (%s)\ntest_pcc_legacy: FAIL\n", err); return 1; }
+	check(d->nlayers == 4, "it has its four layers");
+	Layer *fl = find(d, LAYER_FILL), *sl = find(d, LAYER_SHAPE);
+	check(fl && fl->fill_kind == FILL_GRADIENT && grad_is_fixture(&fl->fill_grad), "the fill layer's gradient reads back");
+	check(fl && grad_is_old_default(&fl->fill_grad), "  ...with the new fields zero (Classic, 50 % midpoints: drawn as before)");
+	const ShapeData *sh = sl ? sl->shape : NULL;
+	check(sh && sh->kind == SHAPE_ELLIPSE && sh->x == 5 && sh->y == 6 && sh->w == 30 && sh->h == 20 && sh->fill_kind == 2,
+		"the shape reads back");
+	check(sh && sh->stroke_width == 3 && sh->stroke_align == 2 && sh->stroke_rgb[0] == 0.5f && sh->line_x1 == 3 && sh->line_y1 == 4,
+		"  ...its fields after the gradient too");
+	check(sh && grad_is_fixture(&sh->fill_grad) && grad_is_old_default(&sh->fill_grad), "  ...and its gradient fill");
+	Layer *top = &d->layers[d->nlayers - 1];
+	float px[4] = { 0 };
+	surface_read_rgba(&top->pixels, 15 - top->ox, 15 - top->oy, px);
+	check(!strcmp(top->name, "after") && px[0] == 1 && px[1] == 0 && px[3] == 1, "the layer after them is intact (name and pixels)");
+
+	/* format 13 keeps the new fields, on fill layers and on gradient effects */
+	if (fl) {
+		fl->fill_grad.method = GRAD_METHOD_PERCEPTUAL; fl->fill_grad.cmid[0] = 0.3f; fl->fill_grad.smoothness = 0.6f;
+		fl->fill_grad.dither = true;
+	}
+	Fx *fx = layer_fx_mut(top);
+	fx->on = true; fx->n = 1;
+	fx->e[0].kind = FX_GRADIENT_OVERLAY; fx->e[0].enabled = true; fx->e[0].opacity = 1;
+	fx->e[0].grad = fl ? fl->fill_grad : (FxGradient){ 0 };
+	fx->e[0].grad.amid[0] = 0.7f; fx->e[0].grad.method = GRAD_METHOD_LINEAR;
+	FxGradient want_fill = fl ? fl->fill_grad : (FxGradient){ 0 }, want_fx = fx->e[0].grad;
+	const wchar_t *tmp = L"E:\\cphoto-test-pcc13.pcc";
+	check(io_save(d, tmp, 90, err, sizeof err), "it saves as format 13");
+	Document *e = io_open(tmp, err, sizeof err);
+	check(e != NULL, "and opens again");
+	if (e) {
+		Layer *fl2 = find(e, LAYER_FILL), *top2 = &e->layers[e->nlayers - 1];
+		check(fl2 && !memcmp(&fl2->fill_grad, &want_fill, sizeof want_fill), "the fill gradient's method, midpoints, smoothness and dither survive");
+		const FxGradient *g2 = top2->fx && top2->fx->n == 1 ? &top2->fx->e[0].grad : NULL;
+		check(g2 && g2->method == want_fx.method && g2->amid[0] == want_fx.amid[0] && g2->cmid[0] == want_fx.cmid[0] &&
+			g2->smoothness == want_fx.smoothness && g2->dither == want_fx.dither, "a Gradient Overlay keeps them too");
+		doc_free(e);
+	}
+	_wremove(tmp);
+	doc_free(d);
+	printf("test_pcc_legacy: %s\n", g_fail ? "FAIL" : "OK");
+	return g_fail ? 1 : 0;
+}

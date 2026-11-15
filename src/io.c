@@ -32,7 +32,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC12" /* 12: the document's patterns, effect pattern ids, fxrp */
+#define PCC_MAGIC "PCCDOC13" /* 13: FxGradient grew (midpoints, method, smoothness, dither, vector) */
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -297,7 +297,7 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 	return ok;
 }
 
-static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileCodec *codec, TileInterner *in) {
+static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileCodec *codec, TileInterner *in, int ver) {
 	uint8_t kinds = 0;
 	if (!rd(f, &kinds, 1)) return false;
 	bool ok = true;
@@ -335,7 +335,7 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileCodec *codec, TileI
 	}
 	if (ok && (kinds & 4)) {
 		ShapeData *sh = xcalloc(1, sizeof *sh);
-		ok = rd(f, sh, sizeof *sh);
+		ok = pcc_rd_shape(f, ver, sh);
 		sh->refs = 1;
 		sh->custom_path = NULL;
 		if (ok) ok = rd_path_data(f, &sh->custom_path);
@@ -487,13 +487,13 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, T
 		ok = ok && rd(f, fhdr, sizeof fhdr) && rd(f, l.fill_rgb, sizeof l.fill_rgb) &&
 			rd(f, &l.fill_pat_scale, 4) && rd(f, &l.fill_pat_angle, 4) &&
 			rd(f, l.fill_pat_fg, sizeof l.fill_pat_fg) && rd(f, l.fill_pat_bg, sizeof l.fill_pat_bg) &&
-			rd(f, &l.fill_grad, sizeof l.fill_grad);
+			pcc_rd_grad(f, ver, &l.fill_grad);
 		if (ok) {
 			l.fill_kind = (fhdr[0] <= FILL_PATTERN) ? (FillKind)fhdr[0] : FILL_SOLID;
 			l.fill_pat_kind = (int)fhdr[1];
 		}
 	}
-	if (ok && ver >= 11) ok = rd_v11_layer(f, d, &l, codec, in);
+	if (ok && ver >= 11) ok = rd_v11_layer(f, d, &l, codec, in, ver);
 	doc_insert_layer(d, d->nlayers, &l);
 	return ok;
 }
@@ -507,7 +507,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	bool known = rd(f, magic, 8) != 0;
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
-	bool okver = known && ver >= 1 && ver <= 12;
+	bool okver = known && ver >= 1 && ver <= 13;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);

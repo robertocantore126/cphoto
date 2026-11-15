@@ -72,7 +72,7 @@ void session_init(Session *s, Services sv) {
 	s->eraser.erase = true;
 	s->eraser.hardness = 1.0f;
 	s->bucket = (BucketOptions){ 32.0f, true, true, false, BLEND_NORMAL, 1.0f };
-	s->grad = (GradientOptions){ GRAD_LINEAR, false, true, BLEND_NORMAL, 1.0f, true, 0, true, true, { 0 } };
+	s->grad = (GradientOptions){ GRAD_LINEAR, false, true, BLEND_NORMAL, 1.0f, true, 0, true, false, { 0 } }; /* has_custom: only once the stops are edited */
 	op_gradient_init_preset(&s->grad.custom, 0, s->fg, s->bg);
 	s->wand = (WandOptions){ 32.0f, true, true, false };
 	s->last_fill_opacity = 1.0f;
@@ -739,9 +739,10 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		break;
 	case TOOL_GRADIENT: {
 		if (fabs(x - s->ax) + fabs(y - s->ay) < 1.0) break;
+		/* an unedited preset follows the current Foreground/Background colours */
+		if (!s->grad.has_custom || s->grad.custom.nc <= 0) op_gradient_init_preset(&s->grad.custom, s->grad.preset, s->fg, s->bg);
 		if (s->grad.non_destructive && cphoto_env_on("CPHOTO_FILL_LAYERS")) {
 			FxGradient g = s->grad.custom;
-			if (!s->grad.has_custom || g.nc <= 0) op_gradient_init_preset(&g, s->grad.preset, s->fg, s->bg);
 			g.style = (int)s->grad.type;
 			g.reverse = s->grad.reverse;
 			g.dither = s->grad.dither;
@@ -1480,6 +1481,7 @@ bool cmd_run(Session *s, const char *id) {
 	uint64_t t0 = site ? trace_zone_begin(site) : 0;
 	c->run(s);
 	if (site) trace_zone_end(site, t0);
+	trace_mark("command", CAT_UI, c->id);
 	PC_COUNT(C_COMMANDS, 1);
 	return true;
 }

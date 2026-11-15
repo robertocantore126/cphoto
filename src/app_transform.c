@@ -206,6 +206,10 @@ bool app_transform_start(App *a, TransformMode mode) {
 			return false;
 		}
 	}
+	/* auto-commit chain: reopen on the originals, framed where the last commit left them */
+	double crect[4], cquad[4][2];
+	bool resumed = engine_transform_chain_resume(&a->s, g_tf.idx, g_tf.n, crect, cquad);
+	if (resumed) fb = rect_make((int)crect[0], (int)crect[1], (int)crect[2], (int)crect[3]);
 	g_tf.active = true;
 	g_tf.mode = mode;
 	g_tf.doc_id = d->id;
@@ -217,14 +221,25 @@ bool app_transform_start(App *a, TransformMode mode) {
 	memcpy(g_tf.quad, q, sizeof q);
 	g_tf.pivot[0] = (fb.x0 + fb.x1) * 0.5;
 	g_tf.pivot[1] = (fb.y0 + fb.y1) * 0.5;
+	if (resumed) {
+		memcpy(g_tf.rect, crect, sizeof crect);
+		memcpy(g_tf.quad, cquad, sizeof cquad);
+		g_tf.pivot[0] = (cquad[0][0] + cquad[1][0] + cquad[2][0] + cquad[3][0]) * 0.25;
+		g_tf.pivot[1] = (cquad[0][1] + cquad[1][1] + cquad[2][1] + cquad[3][1]) * 0.25;
+	}
 	tf_preview_begin(a, g_tf.idx, g_tf.n, use_sel, fb);
 	return true;
 }
 
-void app_transform_cancel(App *a) {
+static void tf_close(App *a) {
 	g_tf.active = false;
 	g_tf.dragging = false;
 	tf_preview_end(a);
+}
+
+void app_transform_cancel(App *a) {
+	tf_close(a);
+	engine_transform_chain_abort(&a->s); /* a reopened chain puts the committed result back */
 }
 
 void app_transform_commit(App *a) {
@@ -236,8 +251,9 @@ void app_transform_commit(App *a) {
 	const char *lbl = g_tf.mode == TF_SCALE ? "Scale" : g_tf.mode == TF_ROTATE ? "Rotate"
 		: g_tf.mode == TF_SKEW ? "Skew" : g_tf.mode == TF_DISTORT ? "Distort"
 		: g_tf.mode == TF_PERSPECTIVE ? "Perspective" : "Free Transform";
-	app_transform_cancel(a); /* puts the layers back; the real transform follows */
-	engine_transform_apply_quad_layers(&a->s, g_tf.idx, g_tf.n, sr, q, interp, lbl);
+	tf_close(a); /* puts the layers back; the real transform follows */
+	if (!engine_transform_apply_quad_layers(&a->s, g_tf.idx, g_tf.n, sr, q, interp, lbl))
+		engine_transform_chain_abort(&a->s); /* refused: a reopened chain must not keep the originals */
 }
 
 void app_transform_sync(App *a) {
@@ -347,6 +363,7 @@ static void apply_tf_drag(double p[2], int mods) {
 
 	if (h.kind == TF_HIT_PIVOT) { g_tf.pivot[0] = p[0]; g_tf.pivot[1] = p[1]; return; }
 	if (h.kind == TF_HIT_INSIDE) {
+		dx = round(dx); dy = round(dy); /* whole pixels: the commit is then an offset, not a resample */
 		if (shift) {
 			if (fabs(dx) >= fabs(dy) * 2.0) dy = 0.0;
 			else if (fabs(dy) >= fabs(dx) * 2.0) dx = 0.0;

@@ -1,6 +1,7 @@
 /* The status bar (panels/status_bar.rs), the document tab (titlebar.rs) and the start screen. */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "trace/trace.h"
 #include <stdio.h>
 
 #define TO_DOC_X app_to_doc_x
@@ -15,6 +16,9 @@ void gui_status_bar(App *a, Rect r) {
 	/* the background jobs' progress takes the right end, as jobs_ui::status_progress does */
 	int jobs_w = S(u, 130);
 	Rect jobs = rect_make(r.x1 - jobs_w, r.y0, r.x1 - S(u, 8), r.y1);
+	Rect tb = rect_xywh(jobs.x0 - S(u, 80), (r.y0 + r.y1 - S(u, 18)) / 2, S(u, 74), S(u, 18));
+	if (ui_text_button(u, uid("st.tracejson", 0), tb, "Trace JSON", trace_capture_active(), true))
+		app_download_trace_json(a);
 	ui_disabled_push(u, true);
 	draw_text(&u->fb, rect_make(jobs.x0, jobs.y0, jobs.x1 - S(u, 70), jobs.y1), "No jobs", FONT_SMALL, u->t.text_faint, ALIGN_RIGHT);
 	ui_text_button(u, uid("st.cancel", 0), rect_xywh(jobs.x1 - S(u, 62), (jobs.y0 + jobs.y1 - S(u, 18)) / 2, S(u, 62), S(u, 18)),

@@ -73,10 +73,8 @@ static FxGradient *grad_active_target(App *a, bool *is_layer, Layer *scratch) {
 		return &scratch->fill_grad;
 	}
 	*is_layer = false;
-	if (!a->s.grad.has_custom || a->s.grad.custom.nc <= 0) {
+	if (!a->s.grad.has_custom || a->s.grad.custom.nc <= 0) /* unedited: shows the live colours */
 		op_gradient_init_preset(&a->s.grad.custom, a->s.grad.preset, a->s.fg, a->s.bg);
-		a->s.grad.has_custom = true;
-	}
 	return &a->s.grad.custom;
 }
 
@@ -487,6 +485,7 @@ void gui_opts_grad_overlay(App *a) {
 			u->press_consumed = true;
 			a->s.grad.preset = i;
 			op_gradient_init_preset(ag, i, a->s.fg, a->s.bg);
+			if (!is_layer) a->s.grad.has_custom = false; /* a preset follows the colours again */
 			ch = cm = true;
 		}
 	}
@@ -496,6 +495,7 @@ void gui_opts_grad_overlay(App *a) {
 	gui_grad_editor(a, uid("opt.ged", 0), rect_make(pop.x0 + pad, y, pop.x1 - pad, pop.y1 - S(u, 8)), ag, &ed_ch, &ed_cm);
 	ch = ch || ed_ch;
 	cm = cm || ed_cm;
+	if (!is_layer && (ed_ch || ed_cm)) a->s.grad.has_custom = true; /* edited stops stay as edited */
 	if (is_layer && (ch || cm)) {
 		a->s.grad.custom = *ag;
 		layer_fill_set(&a->s, a->s.doc->active, &scratch, cm);

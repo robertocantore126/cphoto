@@ -3,6 +3,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "spill.h"
+#include "trace/trace.h"
 #include <stdio.h>
 #include <math.h>
 
@@ -57,8 +58,12 @@ void gui_status_bar_real(App *a, Rect r) {
 	int jobs_w = S(u, 190);
 	Rect jobs = rect_make(r.x1 - jobs_w, r.y0, r.x1 - S(u, 8), r.y1);
 	draw_job_strip(a, jobs);
+	Rect tb = rect_xywh(jobs.x0 - S(u, 80), (r.y0 + r.y1 - S(u, 18)) / 2, S(u, 74), S(u, 18));
+	if (ui_text_button(u, uid("st.tracejson", 0), tb, "Trace JSON", trace_capture_active(), true))
+		app_download_trace_json(a);
+	int right_end = tb.x0 - S(u, 8);
 	if (!s->doc) {
-		draw_text(&u->fb, rect_make(r.x0 + S(u, 12), r.y0, jobs.x0, r.y1), s->status, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+		draw_text(&u->fb, rect_make(r.x0 + S(u, 12), r.y0, right_end, r.y1), s->status, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
 		return;
 	}
 	int x = r.x0 + S(u, 8);
@@ -99,7 +104,7 @@ void gui_status_bar_real(App *a, Rect r) {
 		draw_text(&u->fb, rect_make(x, r.y0, x + w + 4, r.y1), buf, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
 		x += w + S(u, 16);
 	}
-	draw_text(&u->fb, rect_make(x, r.y0, jobs.x0 - S(u, 8), r.y1), a->job_active ? a->job_label : s->status, FONT_SMALL, u->t.text_faint, ALIGN_LEFT);
+	draw_text(&u->fb, rect_make(x, r.y0, right_end, r.y1), a->job_active ? a->job_label : s->status, FONT_SMALL, u->t.text_faint, ALIGN_LEFT);
 }
 
 void app_post_toast(App *a, const char *title, const char *body, bool error) {

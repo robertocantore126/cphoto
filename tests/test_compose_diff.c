@@ -98,6 +98,7 @@ static void build(void) {
 	stroke(40, 60, 1900, 1250, 0.9f, 0.2f, 0.1f);
 	cmd_run(&g_s, "layer.new");
 	g_s.grad.dither = true;
+	g_s.grad.non_destructive = false; /* painted pixels: the opaque cover this gate needs */
 	g_s.fg[0] = 0.2f; g_s.fg[1] = 0.4f; g_s.fg[2] = 0.9f; g_s.fg[3] = 1;
 	select_rect(0, 0, 900, 1300); /* opaque over the left half only */
 	gradient(0, 0, 900, 1300);

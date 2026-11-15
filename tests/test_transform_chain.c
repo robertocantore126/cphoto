@@ -1,0 +1,156 @@
+/* Gate: auto-committed transforms chain on the originals (engine_transform.c TfChain).
+ * Each drag release commits Free Transform; reopening must warp the pixels from before the first
+ * commit, so the result equals ONE transform from the original (no resample of a resample), and a
+ * box moved by whole pixels must commit as an offset, without any resample. */
+#define PC_MEM_TAG MEM_MISC
+#include "engine.h"
+#include "plat.h"
+#include "trace/trace.h"
+#include <stdio.h>
+#include <string.h>
+#include <math.h>
+
+static int g_fail;
+
+static void check(bool ok, const char *what) {
+	printf("  %-66s %s\n", what, ok ? "ok" : "FAIL");
+	if (!ok) g_fail++;
+}
+
+static const double R[4] = { 100, 100, 300, 260 };
+
+static void quad_of(double scale, double deg, double sx, double sy, double q[4][2]) {
+	double cx = (R[0] + R[2]) * 0.5, cy = (R[1] + R[3]) * 0.5, a = deg * 3.14159265358979323846 / 180.0;
+	double c[4][2] = { { R[0], R[1] }, { R[2], R[1] }, { R[2], R[3] }, { R[0], R[3] } };
+	for (int i = 0; i < 4; i++) {
+		double dx = (c[i][0] - cx) * scale, dy = (c[i][1] - cy) * scale;
+		q[i][0] = cx + dx * cos(a) - dy * sin(a) + sx;
+		q[i][1] = cy + dx * sin(a) + dy * cos(a) + sy;
+	}
+}
+
+/* A document whose layer holds high-frequency noise: a second resample changes it visibly. */
+static int setup(Session *s, bool with_sel) {
+	session_init(s, (Services){ 0 });
+	session_new_document(s, 512, 512, 2, "chain");
+	cmd_run(s, "layer.new");
+	Layer *l = doc_active(s->doc);
+	for (int y = (int)R[1]; y < (int)R[3]; y++)
+		for (int x = (int)R[0]; x < (int)R[2]; x++) {
+			uint32_t h = (uint32_t)(x * 73856093u) ^ (uint32_t)(y * 19349663u);
+			h ^= h >> 13; h *= 0x5bd1e995u; h ^= h >> 15;
+			float px[4] = { (h & 255) / 255.0f, ((h >> 8) & 255) / 255.0f, ((h >> 16) & 255) / 255.0f, 1.0f };
+			surface_write_pixel(&l->pixels, x, y, px);
+		}
+	if (with_sel) {
+		session_set_tool(s, TOOL_RECT_MARQUEE);
+		tool_down(s, 120, 110, 1.0f, 0);
+		tool_move(s, 260, 240, 1.0f, 0);
+		tool_up(s, 260, 240, 0);
+	}
+	return s->doc->active;
+}
+
+/* The layer's pixels over a fixed doc rect, offsets applied. */
+static float *grab(const Session *s, int idx) {
+	const Layer *l = &s->doc->layers[idx];
+	Rect r = rect_make(-l->ox, -l->oy, 512 - l->ox, 512 - l->oy);
+	float *buf = xmalloc((size_t)512 * 512 * 4 * sizeof(float));
+	surface_read_rgba_region(&l->pixels, r, buf);
+	return buf;
+}
+
+static long diff(const float *a, const float *b, int shx, int shy) {
+	long n = 0;
+	for (int y = 0; y < 512; y++)
+		for (int x = 0; x < 512; x++) {
+			int bx = x - shx, by = y - shy;
+			for (int c = 0; c < 4; c++) {
+				float vb = (bx >= 0 && by >= 0 && bx < 512 && by < 512) ? b[((size_t)by * 512 + bx) * 4 + c] : 0.0f;
+				if (a[((size_t)y * 512 + x) * 4 + c] != vb) n++;
+			}
+		}
+	return n;
+}
+
+static int64_t warps(void) {
+	for (ZoneSite *z = trace_sites(); z; z = z->next)
+		if (!strcmp(z->name, "ops.transform")) return z->frame_count;
+	return 0;
+}
+
+static void run(bool with_sel) {
+	const char *tag = with_sel ? "selection" : "layer";
+	static Session s, r;
+	int idx = setup(&s, with_sel), ridx = setup(&r, with_sel);
+	float *orig = grab(&s, idx);
+	double qa[4][2], qb[4][2], qc[4][2], rect[4], quad[4][2];
+	quad_of(0.55, 12.0, 0, 0, qa);
+	quad_of(0.85, -27.0, 6.5, 3.25, qb);
+
+	int nh = s.nhist;
+	check(engine_transform_apply_quad_layers(&s, &idx, 1, R, qa, INTERP_BICUBIC, "Free Transform"), "first commit runs");
+	check(s.nhist == nh + 1, "it is one history step");
+	char what[96];
+	snprintf(what, sizeof what, "%s: reopening resumes the chain", tag);
+	check(engine_transform_chain_resume(&s, &idx, 1, rect, quad), what);
+	check(!memcmp(rect, R, sizeof rect) && !memcmp(quad, qa, sizeof quad), "  ...framed at the first frame and the committed quad");
+	float *now = grab(&s, idx);
+	check(diff(now, orig, 0, 0) == 0, "  ...with the original pixels back in the layer");
+	xfree(now);
+
+	check(engine_transform_apply_quad_layers(&s, &idx, 1, rect, qb, INTERP_BICUBIC, "Free Transform"), "second commit runs");
+	check(engine_transform_apply_quad_layers(&r, &ridx, 1, R, qb, INTERP_BICUBIC, "Free Transform"), "the reference transforms once");
+	float *got = grab(&s, idx), *ref = grab(&r, ridx);
+	long d = diff(got, ref, 0, 0);
+	snprintf(what, sizeof what, "%s: two chained commits == one transform (%ld values differ)", tag, d);
+	check(d == 0, what);
+	ref[((size_t)180 * 512 + 200) * 4] += 0.5f;
+	check(diff(got, ref, 0, 0) != 0, "  self-check: one changed value is caught");
+	xfree(ref);
+
+	/* a whole-pixel move of the box: an offset, no resample */
+	check(engine_transform_chain_resume(&s, &idx, 1, rect, quad), "reopening again resumes");
+	for (int i = 0; i < 4; i++) { qc[i][0] = qb[i][0] + 13; qc[i][1] = qb[i][1] - 7; }
+	int64_t w0 = warps();
+	check(engine_transform_apply_quad_layers(&s, &idx, 1, rect, qc, INTERP_BICUBIC, "Free Transform"), "a moved box commits");
+	float *moved = grab(&s, idx);
+	if (!with_sel) {
+		check(warps() == w0, "  ...without a resample");
+		d = diff(moved, got, 13, -7);
+		snprintf(what, sizeof what, "  ...as the committed result moved by (13, -7) (%ld values differ)", d);
+		check(d == 0, what);
+	} else {
+		check(warps() > w0, "  ...a lifted selection is warped again (the rest stays)");
+	}
+
+	/* reopen and cancel: the committed result comes back, no history */
+	nh = s.nhist;
+	check(engine_transform_chain_resume(&s, &idx, 1, rect, quad), "reopening once more resumes");
+	engine_transform_chain_abort(&s);
+	now = grab(&s, idx);
+	check(diff(now, moved, 0, 0) == 0 && s.nhist == nh, "cancel puts the committed result back, no history step");
+	xfree(now);
+
+	/* any other step ends the chain; so does undo */
+	cmd_run(&s, "layer.new");
+	s.doc->active = idx;
+	check(!engine_transform_chain_resume(&s, &idx, 1, rect, quad), "another history step ends the chain");
+	check(engine_transform_apply_quad_layers(&s, &idx, 1, R, qa, INTERP_BICUBIC, "Free Transform"), "a new chain starts");
+	cmd_run(&s, "edit.undo");
+	check(!engine_transform_chain_resume(&s, &idx, 1, rect, quad), "undo ends the chain");
+	xfree(orig); xfree(got); xfree(moved);
+	engine_transform_chain_drop(&s);
+	engine_transform_chain_drop(&r);
+}
+
+int main(void) {
+	par_init();
+	trace_init();
+	trace_set_enabled(true);
+	printf("test_transform_chain: auto-committed transforms resample the originals once\n");
+	run(false);
+	run(true);
+	printf("test_transform_chain: %s\n", g_fail ? "FAIL" : "OK");
+	return g_fail ? 1 : 0;
+}

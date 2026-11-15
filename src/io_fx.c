@@ -12,7 +12,10 @@ static bool rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
 #define FX_GRAD_WORDS (5 + FX_MAX_STOPS * 6 + 2)
 /* 12: the document pattern an effect paints with (two ids) and where it tiles from */
 #define FX_PAT_WORDS (FX_PAT_ID / 4 * 2 + 6)
-#define FX_EFF_WORDS (13 + 22 + FX_CONTOUR_WORDS * 2 + FX_GRAD_WORDS + 10 + FX_PAT_WORDS)
+/* 13: the gradient's method, smoothness, dither and midpoints (zero in older records: Classic,
+ * midpoints at 50 %, no smoothing, as those drew) */
+#define FX_GRAD2_WORDS (3 + FX_MAX_STOPS * 2)
+#define FX_EFF_WORDS (13 + 22 + FX_CONTOUR_WORDS * 2 + FX_GRAD_WORDS + 10 + FX_PAT_WORDS + FX_GRAD2_WORDS)
 
 static void pack_f(uint32_t *dst, float v) { memcpy(dst, &v, 4); }
 static float unpack_f(const uint32_t *src) { float v; memcpy(&v, src, 4); return v; }
@@ -83,6 +86,10 @@ static void pack_fx_effect(const FxEffect *e, uint32_t *w) {
 	w[p++] = e->tex_link ? 1u : 0u;
 	pack_f(w + p++, e->tex_phase[0]);
 	pack_f(w + p++, e->tex_phase[1]);
+	w[p++] = (uint32_t)(int32_t)e->grad.method;
+	pack_f(w + p++, e->grad.smoothness);
+	w[p++] = e->grad.dither ? 1u : 0u;
+	for (int i = 0; i < FX_MAX_STOPS; i++) { pack_f(w + p++, e->grad.cmid[i]); pack_f(w + p++, e->grad.amid[i]); }
 }
 
 static void unpack_fx_effect(const uint32_t *w, FxEffect *e) {
@@ -138,6 +145,11 @@ static void unpack_fx_effect(const uint32_t *w, FxEffect *e) {
 	e->tex_link = w[p++] != 0;
 	e->tex_phase[0] = unpack_f(w + p++);
 	e->tex_phase[1] = unpack_f(w + p++);
+	int32_t m = (int32_t)w[p++];
+	e->grad.method = (m >= GRAD_METHOD_CLASSIC && m <= GRAD_METHOD_LINEAR) ? m : GRAD_METHOD_CLASSIC;
+	e->grad.smoothness = fclamp(unpack_f(w + p++), 0.0f, 1.0f);
+	e->grad.dither = w[p++] != 0;
+	for (int i = 0; i < FX_MAX_STOPS; i++) { e->grad.cmid[i] = unpack_f(w + p++); e->grad.amid[i] = unpack_f(w + p++); }
 }
 
 bool pcc_wr_fx(FILE *f, const Layer *l) {
@@ -177,5 +189,64 @@ bool pcc_rd_fx(FILE *f, Layer *l, int ver) {
 		if (!rd(f, &has_ref, 1) || !rd(f, fx->ref, sizeof fx->ref)) return false;
 		fx->has_ref = has_ref != 0;
 	}
+	return true;
+}
+
+/* Up to .pcc 12 fill and shape layers stored FxGradient raw in its old, shorter layout. Its
+ * zeroed new fields (Classic, midpoints 0.5, no smoothness or dither) draw as it did. */
+typedef struct {
+	int nc, na;
+	float cat[FX_MAX_STOPS], crgb[FX_MAX_STOPS][3];
+	float aat[FX_MAX_STOPS], aalpha[FX_MAX_STOPS];
+	int style;
+	float angle, scale;
+	bool reverse, align;
+} FxGradient12;
+typedef struct {
+	volatile long refs;
+	ShapeKind kind;
+	float x, y, w, h;
+	int sides;
+	float corner_r, inner_ratio;
+	int fill_kind;
+	float fill_rgb[4];
+	FxGradient12 fill_grad;
+	int stroke_kind;
+	float stroke_rgb[4];
+	float stroke_width;
+	int stroke_align;
+	float line_x0, line_y0, line_x1, line_y1;
+	PathData *custom_path;
+} ShapeData12;
+
+static void grad_from12(FxGradient *g, const FxGradient12 *o) {
+	memset(g, 0, sizeof *g);
+	g->nc = o->nc; g->na = o->na;
+	memcpy(g->cat, o->cat, sizeof g->cat); memcpy(g->crgb, o->crgb, sizeof g->crgb);
+	memcpy(g->aat, o->aat, sizeof g->aat); memcpy(g->aalpha, o->aalpha, sizeof g->aalpha);
+	g->style = o->style; g->angle = o->angle; g->scale = o->scale;
+	g->reverse = o->reverse; g->align = o->align;
+}
+
+bool pcc_rd_grad(FILE *f, int ver, FxGradient *g) {
+	if (ver >= 13) return rd(f, g, sizeof *g) != 0;
+	FxGradient12 o;
+	if (!rd(f, &o, sizeof o)) return false;
+	grad_from12(g, &o);
+	return true;
+}
+
+bool pcc_rd_shape(FILE *f, int ver, ShapeData *sh) {
+	if (ver >= 13) return rd(f, sh, sizeof *sh) != 0;
+	ShapeData12 o;
+	if (!rd(f, &o, sizeof o)) return false;
+	memset(sh, 0, sizeof *sh);
+	sh->kind = o.kind; sh->x = o.x; sh->y = o.y; sh->w = o.w; sh->h = o.h;
+	sh->sides = o.sides; sh->corner_r = o.corner_r; sh->inner_ratio = o.inner_ratio;
+	sh->fill_kind = o.fill_kind; memcpy(sh->fill_rgb, o.fill_rgb, sizeof sh->fill_rgb);
+	grad_from12(&sh->fill_grad, &o.fill_grad);
+	sh->stroke_kind = o.stroke_kind; memcpy(sh->stroke_rgb, o.stroke_rgb, sizeof sh->stroke_rgb);
+	sh->stroke_width = o.stroke_width; sh->stroke_align = o.stroke_align;
+	sh->line_x0 = o.line_x0; sh->line_y0 = o.line_y0; sh->line_x1 = o.line_x1; sh->line_y1 = o.line_y1;
 	return true;
 }

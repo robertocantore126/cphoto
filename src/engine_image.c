@@ -590,6 +590,17 @@ void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGrad
 	l.fill_pat_angle = pat_angle;
 	memcpy(l.fill_pat_fg, s->fg, sizeof l.fill_pat_fg);
 	memcpy(l.fill_pat_bg, s->bg, sizeof l.fill_pat_bg);
+	if (d->has_selection) { /* as Photoshop: the selection becomes the fill layer's mask */
+		l.has_mask = true;
+		l.mask_enabled = true;
+		surface_clear(&l.mask);
+		Rect r = doc_bounds(d);
+		float *buf = xmalloc((size_t)rect_w(r) * rect_h(r) * sizeof(float));
+		surface_read_mask_region(&d->selection, r, buf);
+		surface_write_mask_region(&l.mask, r, buf);
+		xfree(buf);
+		surface_prune(&l.mask);
+	}
 	d->active = doc_insert_layer(d, d->active + 1, &l);
 	session_invalidate(s, doc_bounds(d));
 	history_push(s, base);

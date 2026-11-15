@@ -32,6 +32,8 @@ typedef struct ZoneSite {
 	int64_t last_ticks, last_count;            /* the previous frame */
 	int64_t max_ticks;                         /* longest single run since the last frame */
 	int64_t last_max_ticks;
+	int64_t peak_ticks;                        /* all-time longest single run */
+	int64_t total_ticks;                       /* cumulative ticks across all frames */
 	double avg_ms;                             /* moving average of last_ticks, in ms */
 	int64_t total_count;
 } ZoneSite;
@@ -115,10 +117,10 @@ double trace_gauge_last(GaugeId g);
 double trace_ticks_ms(int64_t ticks);
 double trace_zone_cost_ns(void);  /* measured cost of one begin/end pair while enabled */
 
-/* Capture to a Chrome Trace Event JSON file. */
+/* Capture / export to a Chrome Trace Event JSON file (ui.perfetto.dev + summary). */
+void trace_mark(const char *name, TraceCat cat, const char *detail);
 void trace_capture_start(void);
 bool trace_capture_active(void);
-/* Writes the file and stops; summary gets a one-line description. */
 bool trace_capture_stop(const wchar_t *path, char *summary, size_t cap);
-
+bool trace_export_json(const wchar_t *path, char *summary, size_t cap);
 #endif

@@ -2,6 +2,7 @@
 #include "engine.h"
 #include <math.h>
 #include <stdio.h>
+#include <string.h>
 
 static int g_fail;
 #define CHECK(cond, msg) do { \
@@ -71,6 +72,39 @@ int main(void) {
 	CHECK(fabsf(op_gradient_t(&g, 150.0f, 150.0f, b) - 0.5f) < 1e-4f, "Diamond vector uses max-norm");
 	g.style = FX_GRAD_ANGLE;
 	CHECK(fabsf(op_gradient_t(&g, 100.0f, 200.0f, b) - 0.25f) < 1e-4f, "Angle vector sweeps 0.25 at +90 deg");
+
+	/* The tool in a session: an unedited preset follows the colours, a fill layer takes the selection. */
+	static Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 200, 100, 0, "grad");
+	cmd_run(&s, "layer.new");
+	s.grad.non_destructive = false;
+	session_set_tool(&s, TOOL_GRADIENT);
+	float px[4];
+	for (int k = 0; k < 2; k++) {
+		float c[4] = { k ? 0.0f : 1.0f, k ? 1.0f : 0.0f, 0.0f, 1.0f };
+		memcpy(s.fg, c, sizeof c);
+		tool_down(&s, 0, 50, 1.0f, 0);
+		tool_up(&s, 200, 50, 0);
+		surface_read_rgba(&doc_active(s.doc)->pixels, 2, 50, px);
+		CHECK(fabsf(px[0] - c[0]) < 0.03f && fabsf(px[1] - c[1]) < 0.03f,
+			k ? "...and after the Foreground changes, the new colour" : "the tool paints the current Foreground");
+	}
+	session_set_tool(&s, TOOL_RECT_MARQUEE);
+	tool_down(&s, 0, 0, 1.0f, 0);
+	tool_move(&s, 100, 100, 1.0f, 0);
+	tool_up(&s, 100, 100, 0);
+	s.grad.non_destructive = true;
+	session_set_tool(&s, TOOL_GRADIENT);
+	tool_down(&s, 0, 50, 1.0f, 0);
+	tool_up(&s, 200, 50, 0);
+	const Layer *fl = doc_active(s.doc);
+	float in = 0, out = 1;
+	if (fl->has_mask) {
+		surface_read_mask_region(&fl->mask, rect_make(50, 50, 51, 51), &in);
+		surface_read_mask_region(&fl->mask, rect_make(150, 50, 151, 51), &out);
+	}
+	CHECK(fl->kind == LAYER_FILL && fl->has_mask && in > 0.99f && out < 0.01f, "a gradient fill layer takes the selection as its mask");
 
 	printf("test_gradient: %s\n", g_fail ? "FAIL" : "OK");
 	return g_fail ? 1 : 0;

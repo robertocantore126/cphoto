@@ -24,7 +24,7 @@ int main(void) {
 	printf("test_ai_select: Object Selection & Select Subject (onnx=%s)\n",
 	       plat_ai_available() ? "yes" : "cpu-fallback");
 
-	Document *d = doc_new(128, 128, 0, 0, NULL, "test");
+	Document *d = doc_new(128, 128, MODE_RGB, SAMPLE_U8, NULL, "test");
 	Layer *l = doc_active(d);
 	for (int y = 0; y < 128; y++) {
 		for (int x = 0; x < 128; x++) {

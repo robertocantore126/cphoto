@@ -62,22 +62,18 @@ static bool pick_save(void *app, wchar_t *out, int cap, const char *name, bool f
 	ofn.nMaxFile = cap;
 	ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
 	if (!GetSaveFileNameW(&ofn)) return false;
-	/* the filter decides the extension when the name has none of ours */
+	/* the filter decides the extension only when the name has none of this dialog's: a typed
+	 * "photo.jpg" under the PNG filter stays a JPEG, as before (io_save goes by the extension) */
 	const wchar_t *want = NULL;
+	const wchar_t *dot = wcsrchr(out, L'.');
+	const wchar_t *slash = wcsrchr(out, L'\\');
+	if (dot && slash && dot < slash) dot = NULL;
+	bool png = dot && !_wcsicmp(dot, L".png"), jpg = dot && (!_wcsicmp(dot, L".jpg") || !_wcsicmp(dot, L".jpeg"));
+	bool pcc = dot && !_wcsicmp(dot, L".pcc"), psd = dot && (!_wcsicmp(dot, L".psd") || !_wcsicmp(dot, L".psb"));
 	if (flat) {
-		wchar_t *dot = wcsrchr(out, L'.');
-		if (ofn.nFilterIndex == 2) {
-			if (!dot || (_wcsicmp(dot, L".jpg") && _wcsicmp(dot, L".jpeg"))) want = L".jpg";
-		} else if (!dot || _wcsicmp(dot, L".png")) {
-			want = L".png";
-		}
-	} else if (psd_save_ok && (ofn.nFilterIndex == 2 || ofn.nFilterIndex == 3)) {
-		const wchar_t *ext = ofn.nFilterIndex == 3 ? L".psb" : L".psd";
-		wchar_t *dot = wcsrchr(out, L'.');
-		if (!dot || (_wcsicmp(dot, L".psd") && _wcsicmp(dot, L".psb"))) want = ext;
-	} else {
-		wchar_t *dot = wcsrchr(out, L'.');
-		if (!dot || _wcsicmp(dot, L".pcc")) want = L".pcc";
+		if (!png && !jpg) want = ofn.nFilterIndex == 2 ? L".jpg" : L".png";
+	} else if (!pcc && !(psd && psd_save_ok)) {
+		want = psd_save_ok && ofn.nFilterIndex == 3 ? L".psb" : psd_save_ok && ofn.nFilterIndex == 2 ? L".psd" : L".pcc";
 	}
 	if (want) {
 		if (!append_ext_safe(out, cap, want)) return false;

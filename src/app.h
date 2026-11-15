@@ -290,6 +290,7 @@ void gui_dlg_shortcuts(App *a);
 void app_draw_hud(App *a);
 void app_toggle_hud(App *a);
 void app_toggle_capture(App *a);
+void app_download_trace_json(App *a);
 
 /* app_menus.c & app_image.c & app_crop.c & app_transform.c */
 const char *app_extra_shortcut(const char *id);

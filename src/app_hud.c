@@ -6,6 +6,7 @@
 #include <stdio.h>
 #include <direct.h>
 #include <time.h>
+#include <commdlg.h>
 
 #define HUD_ZONES 14
 
@@ -37,7 +38,7 @@ static int sorted_zones(ZoneSite **out, int cap) {
 void app_draw_hud(App *a) {
 	Ui *u = &a->ui;
 	Fb *fb = &u->fb;
-	int w = S(u, 470), h = S(u, 615);
+	int w = S(u, 520), h = S(u, 645);
 	Rect p = rect_xywh(a->canvas_r.x1 - w - S(u, 10), a->canvas_r.y0 + S(u, 10), w, h);
 	fb_set_clip(fb, a->canvas_r);
 	fill_rrect(fb, p, u->t.radius * 2, rgba(20, 20, 20, 225));
@@ -48,14 +49,14 @@ void app_draw_hud(App *a) {
 		trace_capture_active() ? "\xE2\x97\x8F REC" : "");
 	y = hud_line(a, p, y, t, hi);
 
-	y = hud_line(a, p, y + S(u, 4), "ZONES (last frame)          ms    calls     max    avg", head);
+	y = hud_line(a, p, y + S(u, 4), "ZONES (last frame)          ms    calls     max    avg    peak", head);
 	ZoneSite *z[HUD_ZONES];
 	int nz = sorted_zones(z, HUD_ZONES);
 	int64_t zones_total = 0;
 	for (ZoneSite *s = trace_sites(); s; s = s->next) zones_total += s->last_count;
 	for (int i = 0; i < nz; i++) {
-		snprintf(t, sizeof t, "%-24.24s %7.2f %7lld %7.2f %6.2f", z[i]->name, trace_ticks_ms(z[i]->last_ticks), z[i]->last_count,
-			trace_ticks_ms(z[i]->last_max_ticks), z[i]->avg_ms);
+		snprintf(t, sizeof t, "%-24.24s %7.2f %7lld %7.2f %6.2f %7.2f", z[i]->name, trace_ticks_ms(z[i]->last_ticks), z[i]->last_count,
+			trace_ticks_ms(z[i]->last_max_ticks), z[i]->avg_ms, trace_ticks_ms(z[i]->peak_ticks));
 		y = hud_line(a, p, y, t, i < 3 ? hi : lo);
 	}
 
@@ -114,7 +115,14 @@ void app_draw_hud(App *a) {
 	snprintf(t, sizeof t, "%lld zones/frame x %.0f ns = %.3f ms (%.1f%% of the frame)   CPU only, no GPU path yet", zones_total,
 		trace_zone_cost_ns(), over, a->frame_ms > 0 ? 100.0 * over / a->frame_ms : 0.0);
 	y = hud_line(a, p, y, t, lo);
-	hud_line(a, p, y, "F12 hide   Ctrl+Alt+P record a trace for ui.perfetto.dev", lo);
+	y = hud_line(a, p, y, "F12 hide   Ctrl+Alt+P record a trace for ui.perfetto.dev", lo);
+	int by = y + S(u, 4), bh = S(u, 22);
+	Rect r_rec = rect_xywh(p.x0 + S(u, 10), by, S(u, 110), bh);
+	Rect r_dl = rect_xywh(r_rec.x1 + S(u, 8), by, S(u, 130), bh);
+	if (ui_text_button(u, uid("hud.rec", 0), r_rec, trace_capture_active() ? "Stop & Save" : "Record Trace", trace_capture_active(), true))
+		app_toggle_capture(a);
+	if (ui_text_button(u, uid("hud.dl", 0), r_dl, "Download JSON", false, true))
+		app_download_trace_json(a);
 	fb_reset_clip(fb);
 }
 
@@ -145,4 +153,28 @@ void app_toggle_capture(App *a) {
 	if (!a->hud) trace_set_enabled(false);
 	plat_utf16_to_utf8(path, p8, sizeof p8);
 	snprintf(a->s.status, sizeof a->s.status, ok ? "%s -> %s (open in ui.perfetto.dev)" : "%s", summary, p8);
+}
+
+void app_download_trace_json(App *a) {
+	if (!a) return;
+	wchar_t path[MAX_PATH];
+	time_t now = time(NULL);
+	struct tm tm;
+	localtime_s(&tm, &now);
+	swprintf(path, MAX_PATH, L"cphoto-trace-%04d%02d%02d-%02d%02d%02d.json",
+		tm.tm_year + 1900, tm.tm_mon + 1, tm.tm_mday, tm.tm_hour, tm.tm_min, tm.tm_sec);
+	OPENFILENAMEW ofn = { sizeof ofn };
+	ofn.hwndOwner = a->hwnd;
+	ofn.lpstrFilter = L"Chrome / Perfetto Trace JSON (*.json)\0*.json\0All Files\0*.*\0";
+	ofn.lpstrDefExt = L"json";
+	ofn.lpstrFile = path;
+	ofn.nMaxFile = MAX_PATH;
+	ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+	if (!GetSaveFileNameW(&ofn)) return;
+	char summary[160], p8[MAX_PATH * 2];
+	bool ok = trace_export_json(path, summary, sizeof summary);
+	if (!a->hud && !trace_capture_active()) trace_set_enabled(false);
+	plat_utf16_to_utf8(path, p8, sizeof p8);
+	snprintf(a->s.status, sizeof a->s.status, ok ? "%s -> %s (open in ui.perfetto.dev)" : "%s", summary, p8);
+	app_post_toast(a, ok ? "Trace JSON Saved" : "Trace Export Failed", summary, !ok);
 }

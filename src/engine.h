@@ -53,6 +53,7 @@ typedef struct Session {
 	HistState hist[HISTORY_STATES];
 	int nhist, hist_pos;
 	uint32_t edit_serial;   /* bumps on every history push and restore: cached views of layers check it */
+	struct TfChain *tf_chain; /* engine_transform.c: the layers before a run of committed transforms */
 	bool modified;
 	CompCache cache;
 	Services sv;
@@ -231,6 +232,13 @@ bool engine_transform_apply_quad(Session *s, const double src_rect[4], const dou
 bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const double src_rect[4], const double quad[4][2],
 	InterpMode interp, const char *label);
 bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, double rot_deg_cw, const char *label);
+/* Auto-commit chains: when the last history step is a transform of these same layers, reopening
+ * puts their pixels from before the first transform back (no history step) and hands out that
+ * frame and the quad they were committed to, so the next commit resamples the originals once
+ * instead of resampling a resample. Abort puts the committed result back (cancel, undo). */
+bool engine_transform_chain_resume(Session *s, const int *idx, int n, double rect[4], double quad[4][2]);
+void engine_transform_chain_abort(Session *s);
+void engine_transform_chain_drop(Session *s);
 
 /* Layer panel operations that take arguments (the panel calls these). */
 void layer_set_visible(Session *s, int index, bool visible);

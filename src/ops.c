@@ -444,7 +444,7 @@ static void grad_px(void *ctx, int x, int y, float *px, float c) {
 	default: t = g->len2 > 0 ? (vx * g->dx + vy * g->dy) / g->len2 : 1.0f; break;
 	}
 	float col[4];
-	if (g->o->has_custom && g->o->custom.nc >= 1) {
+	if (g->o->custom.nc >= 1) { /* the session fills it from the preset when unedited */
 		float gt = fclamp(t, 0.0f, 1.0f);
 		if (g->o->reverse) gt = 1.0f - gt;
 		op_gradient_sample(&g->o->custom, gt, col);
