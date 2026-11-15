@@ -147,6 +147,29 @@ static int first_layer(const Document *d, Rect r) {
 static void compose_list(const Document *d, uint64_t parent_id, int start_li, Rect r,
 	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth);
 
+/* Whether the next layer above l in its own list is clipped onto it. */
+static bool next_sibling_clipped(const Document *d, const Layer *l) {
+	for (const Layer *x = l + 1; x < d->layers + d->nlayers; x++)
+		if (x->parent_id == l->parent_id) return x->clipped;
+	return false;
+}
+
+/* A pass-through group as a clipping base: its children's own coverage, composed apart (in
+ * Photoshop a clipping mask clips to the group's content, never to everything below it). The
+ * mask and the group's opacity shape it, as they shape an isolated group's alpha. */
+static void pass_group_base(const Document *d, const Layer *l, Rect r, bool masked, const float *cov,
+	float *base_alpha, bool *base_loaded, int depth) {
+	size_t n = (size_t)rect_w(r) * rect_h(r);
+	/* weird-1 vs Photoshop (2026-11-15): this isolated composite's alpha gives mean 9.53, the union
+	 * of the children's content alpha 9.78 (69.2 % exact against 68.9 %): Photoshop's own rule for a
+	 * clip onto a pass-through group is not settled yet; a base of 1 everywhere gave 23.9. */
+	float *iso = scratch_get(4 + depth * 2, n * 4), *child_base = scratch_get(4 + depth * 2 + 1, n);
+	memset(iso, 0, n * 4 * sizeof(float));
+	compose_list(d, l->id, 0, r, iso, NULL, NULL, child_base, depth + 1);
+	for (size_t i = 0; i < n; i++) base_alpha[i] = iso[i * 4 + 3] * (masked ? cov[i] : 1.0f);
+	*base_loaded = true;
+}
+
 static void compose_group_layer(const Document *d, const Layer *l, Rect r, float *out,
 	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
 	bool clipped, float *base_alpha, bool *base_loaded, int depth) {
@@ -154,11 +177,12 @@ static void compose_group_layer(const Document *d, const Layer *l, Rect r, float
 	size_t n = (size_t)w * h;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	bool pass = (l->blend == BLEND_PASS_THROUGH) && !has_fx;
+	bool base_needed = !l->clipped && depth < 9 && next_sibling_clipped(d, l);
 	if (pass && l->opacity >= 1.0f && l->fill_opacity >= 1.0f && !masked && !clipped &&
 		layer_blend_if_is_default(l) && l->knockout == 0) {
 		float *child_base = (depth < 9) ? scratch_get(4 + depth * 2 + 1, n) : base_alpha;
 		compose_list(d, l->id, 0, r, out, knock_shallow, knock_deep, child_base, depth + 1);
-		if (!l->clipped) { for (size_t i = 0; i < n; i++) base_alpha[i] = 1.0f; *base_loaded = true; }
+		if (base_needed) pass_group_base(d, l, r, false, cov, base_alpha, base_loaded, depth);
 		return;
 	}
 	if (depth >= 9) return;
@@ -175,6 +199,8 @@ static void compose_group_layer(const Document *d, const Layer *l, Rect r, float
 			float *o = out + i * 4, *g = grp + i * 4;
 			for (int c = 0; c < 4; c++) o[c] += (g[c] - o[c]) * m;
 		}
+		/* grp (scratch 4 + depth * 2) is spent: the base may reuse it */
+		if (base_needed) pass_group_base(d, l, r, masked, cov, base_alpha, base_loaded, depth);
 		return;
 	}
 	if (masked) for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= cov[i];
@@ -210,7 +236,7 @@ static void compose_source_finish(const Layer *l, int w, int h, Rect r, float *o
 	}
 }
 
-static void fill_layer_eval(const Layer *l, const Document *d, Rect lr, float *src) {
+void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src) {
 	int w = rect_w(lr), h = rect_h(lr);
 	size_t n = (size_t)w * h;
 	if (l->fill_kind == FILL_SOLID) {
@@ -250,7 +276,7 @@ static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rec
 	if (has_fx && l->fx_stack->next > 0)
 		compose_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, src, out);
 	if (l->kind == LAYER_FILL) {
-		fill_layer_eval(l, d, lr, src);
+		compose_fill_layer(l, d, lr, src);
 		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded);
 	} else if (!layer_touches(l, lr)) {
 		if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }

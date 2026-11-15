@@ -222,11 +222,11 @@ static void put_pattern(Buf *o, const DocPattern *p) {
 	xfree(rec.b);
 }
 
-uint8_t *psd_patterns_write(const Document *d, size_t *out_len) {
+uint8_t *psd_patterns_write(const DocPattern *const *pats, int n, size_t *out_len) {
 	*out_len = 0;
-	if (!d || d->npatterns <= 0) return NULL;
+	if (!pats || n <= 0) return NULL;
 	Buf o = { 0 };
-	for (int i = 0; i < d->npatterns; i++) put_pattern(&o, d->patterns[i]);
+	for (int i = 0; i < n; i++) put_pattern(&o, pats[i]);
 	*out_len = o.n;
 	return o.b;
 }

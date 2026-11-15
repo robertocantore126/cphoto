@@ -36,6 +36,7 @@ typedef struct {
 	uint8_t mdefault, mflags;
 	char name[96];
 	int section;              /* lsct: 0 other, 1 open group, 2 closed group, 3 group end */
+	char section_blend[4];    /* lsct's blend key (a group's real mode: "pass" lives only here), or zeros */
 	char adj[4];              /* adjustment key, or zeros */
 	uint8_t adj_data[2048];   /* its record */
 	uint32_t adj_len;
@@ -103,8 +104,8 @@ bool psd_map_adjust(const PsdLayer *pl, Adjust *a, char *why, size_t cap);
 
 /* The patterns of a Patt block (psd_patt.c) into the document's store; returns how many. */
 int psd_patterns_load(const uint8_t *data, size_t len, Document *d);
-/* The patterns of a document as a Patt block (psd_patt.c); NULL when it has none. */
-uint8_t *psd_patterns_write(const Document *d, size_t *out_len);
+/* Patterns as a Patt block's data (psd_patt.c); NULL when n is 0. */
+uint8_t *psd_patterns_write(const DocPattern *const *pats, int n, size_t *out_len);
 
 /* PackBits rows (psd_load.c): decodes into exactly n bytes; false when the row is malformed. */
 bool packbits_row(const uint8_t *src, size_t srclen, uint8_t *out, size_t n);

@@ -235,7 +235,8 @@ static void group_state(const PsdFile *p, bool *hidden, PsdReport *rep) {
 		hidden[i] = !parent;
 		if (pl->section == 1 || pl->section == 2) {
 			rep->groups++;
-			if (memcmp(pl->blend, "pass", 4) != 0 || pl->opacity != 255 || pl->fill != 255 || pl->has_mask) rep->approx_groups++;
+			bool pass = memcmp(pl->blend, "pass", 4) == 0 || memcmp(pl->section_blend, "pass", 4) == 0;
+			if (!pass || pl->opacity != 255 || pl->fill != 255 || pl->has_mask) rep->approx_groups++;
 			if (depth < MAXD) vis[depth++] = parent && !(pl->flags & 2);
 		} else if (pl->section == 3 && depth > 0) {
 			depth--;
@@ -246,6 +247,8 @@ static void group_state(const PsdFile *p, bool *hidden, PsdReport *rep) {
 static void common(Layer *l, const PsdLayer *pl, bool group_hidden, bool as_group) {
 	l->visible = !(pl->flags & 2) && !group_hidden;
 	l->blend = map_blend(pl->blend);
+	/* a group's mode is its lsct key when it has one: the record itself says norm for pass-through */
+	if (as_group && pl->section_blend[0]) l->blend = map_blend(pl->section_blend);
 	if (l->blend == BLEND_PASS_THROUGH && !as_group) l->blend = BLEND_NORMAL; /* only groups pass through */
 	l->opacity = pl->opacity / 255.0f;
 	l->fill_opacity = pl->fill / 255.0f;

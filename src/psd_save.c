@@ -1,56 +1,49 @@
-/* PSD / PSB writer (EN7, gated by CPHOTO_PSD_SAVE). Streams layer channels and the merged
- * composite band-by-band using PackBits RLE so large documents do not allocate full-doc buffers. */
+/* PSD / PSB writer (EN7, CPHOTO_PSD_SAVE). Port of the structure photocraft-io psd_export writes:
+ *
+ *   - groups as Photoshop nests them: in file order (bottom to top) a section divider (lsct 3,
+ *     "</Layer group>"), the group's children, then the group's own record (lsct 1 open, 2 closed,
+ *     with its blend key, "pass" for pass-through);
+ *   - every layer at its content bounds, with its mask at the mask's bounds and default colour,
+ *     its fill opacity (iOpa), locks (lspf), Unicode name (luni) and Blend If ranges;
+ *   - adjustment layers as their adjustment blocks (psd_save_adj.c);
+ *   - layer effects as lfx2 and fxrp (psd_save_fx.c), and the patterns they paint with as the
+ *     global Patt block (the document's own, and the built-in tiles under cphoto ids);
+ *   - the merged composite, with its transparency as the first alpha channel (negative layer
+ *     count), and the resolution resource.
+ *
+ * Layers Photoshop would need more than pixels for (text, shapes, smart objects, fill layers) are
+ * written with the pixels cphoto shows for them, and the save says so. Channels are PackBits rows;
+ * layer pixels are read a band at a time, and the composite is composed a band at a time. */
 #define PC_MEM_TAG MEM_IO
-#include "psd.h"
+#include "psd_save.h"
 #include "compose.h"
+#include "ops.h"
 #include "trace/trace.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
-#include <math.h>
 
-static bool wr_b(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n; }
-static bool wr_u8(FILE *f, uint8_t v) { return wr_b(f, &v, 1); }
+#define BAND 64
+
+/* ---- file ---- */
+
+static bool wr_b(FILE *f, const void *p, size_t n) { return n == 0 || fwrite(p, 1, n, f) == n; }
 static bool wr_u16(FILE *f, uint16_t v) { uint8_t b[2] = { (uint8_t)(v >> 8), (uint8_t)v }; return wr_b(f, b, 2); }
 static bool wr_u32(FILE *f, uint32_t v) {
 	uint8_t b[4] = { (uint8_t)(v >> 24), (uint8_t)(v >> 16), (uint8_t)(v >> 8), (uint8_t)v };
 	return wr_b(f, b, 4);
 }
-static bool wr_u64(FILE *f, uint64_t v) {
-	return wr_u32(f, (uint32_t)(v >> 32)) && wr_u32(f, (uint32_t)v);
-}
-static bool wr_len(FILE *f, bool psb, uint64_t v) { return psb ? wr_u64(f, v) : wr_u32(f, (uint32_t)v); }
+static bool wr_len(FILE *f, bool psb, uint64_t v) { return psb ? wr_u32(f, (uint32_t)(v >> 32)) && wr_u32(f, (uint32_t)v) : wr_u32(f, (uint32_t)v); }
 
-static void patch_len(FILE *f, bool psb, long pos, uint64_t val) {
-	long cur = ftell(f);
-	fseek(f, pos, SEEK_SET);
+static void patch_len(FILE *f, bool psb, long long pos, uint64_t val) {
+	long long cur = _ftelli64(f);
+	_fseeki64(f, pos, SEEK_SET);
 	wr_len(f, psb, val);
-	fseek(f, cur, SEEK_SET);
+	_fseeki64(f, cur, SEEK_SET);
 }
 
-static const char *blend_key(BlendMode m) {
-	switch (m) {
-	case BLEND_PASS_THROUGH: return "pass";
-	case BLEND_MULTIPLY:     return "mul ";
-	case BLEND_SCREEN:       return "scrn";
-	case BLEND_OVERLAY:      return "over";
-	case BLEND_DARKEN:       return "dark";
-	case BLEND_LIGHTEN:      return "lite";
-	case BLEND_COLOR_DODGE:  return "div ";
-	case BLEND_COLOR_BURN:   return "idiv";
-	case BLEND_SOFT_LIGHT:   return "sLit";
-	case BLEND_HARD_LIGHT:   return "hLit";
-	case BLEND_DIFFERENCE:   return "diff";
-	case BLEND_EXCLUSION:    return "smud";
-	case BLEND_HUE:          return "hue ";
-	case BLEND_SATURATION:   return "sat ";
-	case BLEND_COLOR:        return "colr";
-	case BLEND_LUMINOSITY:   return "lum ";
-	default:                 return "norm";
-	}
-}
-
-/* PackBits RLE encoder for one scanline of n bytes; dst must hold at least n + (n + 127) / 128 + 2. */
-static size_t packbits_encode(const uint8_t *src, int n, uint8_t *dst) {
+/* PackBits for one row; dst holds at least n + n / 128 + 2 bytes. */
+static size_t packbits(const uint8_t *src, int n, uint8_t *dst) {
 	int i = 0;
 	size_t o = 0;
 	while (i < n) {
@@ -60,143 +53,346 @@ static size_t packbits_encode(const uint8_t *src, int n, uint8_t *dst) {
 			dst[o++] = (uint8_t)(257 - run);
 			dst[o++] = src[i];
 			i += run;
-		} else {
-			int lit_start = i;
-			int lit = 0;
-			while (i < n && lit < 128) {
-				int r2 = 1;
-				while (i + r2 < n && r2 < 3 && src[i + r2] == src[i]) r2++;
-				if (r2 >= 3 && lit > 0) break;
-				i++;
-				lit++;
-			}
-			dst[o++] = (uint8_t)(lit - 1);
-			memcpy(dst + o, src + lit_start, (size_t)lit);
-			o += (size_t)lit;
+			continue;
 		}
+		int start = i, lit = 0;
+		while (i < n && lit < 128) {
+			int r = 1;
+			while (i + r < n && r < 3 && src[i + r] == src[i]) r++;
+			if (r >= 3) break;
+			i++;
+			lit++;
+		}
+		dst[o++] = (uint8_t)(lit - 1);
+		memcpy(dst + o, src + start, (size_t)lit);
+		o += (size_t)lit;
 	}
 	return o;
 }
 
-static bool write_layer_record(FILE *f, bool psb, const Layer *l, int w, int h, long *ch_len_pos) {
-	bool has_pixels = l->kind != LAYER_GROUP;
-	int32_t top = 0, left = 0, bottom = has_pixels ? h : 0, right = has_pixels ? w : 0;
-	bool ok = wr_u32(f, (uint32_t)top) && wr_u32(f, (uint32_t)left) &&
-		wr_u32(f, (uint32_t)bottom) && wr_u32(f, (uint32_t)right);
-	int nch = l->has_mask ? 5 : 4;
-	ok = ok && wr_u16(f, (uint16_t)nch);
-	const int16_t ids[5] = { -1, 0, 1, 2, -2 };
-	for (int c = 0; ok && c < nch; c++) {
+/* ---- the patterns a save writes ---- */
+
+void save_pattern_use(SavePatterns *sp, const char *id) {
+	for (int i = 0; i < sp->nused; i++) if (!strcmp(sp->used[i], id)) return;
+	if (sp->nused < 256) snprintf(sp->used[sp->nused++], FX_PAT_ID, "%s", id);
+}
+
+const char *save_pattern_builtin(SavePatterns *sp, int kind, const float fg[3], const float bg[3]) {
+	kind = iclamp(kind, 0, PAT_CUSTOM - 1);
+	char id[FX_PAT_ID];
+	snprintf(id, sizeof id, "cphoto-%d-%02x%02x%02x-%02x%02x%02x", kind,
+		(int)lroundf(fclamp(fg[0], 0, 1) * 255), (int)lroundf(fclamp(fg[1], 0, 1) * 255), (int)lroundf(fclamp(fg[2], 0, 1) * 255),
+		(int)lroundf(fclamp(bg[0], 0, 1) * 255), (int)lroundf(fclamp(bg[1], 0, 1) * 255), (int)lroundf(fclamp(bg[2], 0, 1) * 255));
+	for (int i = 0; i < sp->nbuiltin; i++) if (!strcmp(sp->builtin[i].id, id)) return sp->builtin[i].id;
+	if (sp->nbuiltin >= SAVE_MAX_BUILTIN) return sp->builtin[SAVE_MAX_BUILTIN - 1].id;
+	int k = sp->nbuiltin++;
+	snprintf(sp->builtin[k].id, FX_PAT_ID, "%s", id);
+	sp->builtin[k].kind = kind;
+	memcpy(sp->builtin[k].fg, fg, sizeof sp->builtin[k].fg);
+	memcpy(sp->builtin[k].bg, bg, sizeof sp->builtin[k].bg);
+	return sp->builtin[k].id;
+}
+
+/* The global Patt block: the used document patterns and the built-in tiles. */
+static bool write_patterns(FILE *f, const SavePatterns *sp) {
+	int n = sp->nused + sp->nbuiltin;
+	if (n == 0) return true;
+	const DocPattern **list = xcalloc((size_t)n, sizeof *list);
+	DocPattern *made = xcalloc((size_t)imax(sp->nbuiltin, 1), sizeof *made);
+	int k = 0;
+	for (int i = 0; i < sp->nused; i++) {
+		const DocPattern *p = doc_pattern_find(sp->d, sp->used[i]);
+		if (p) list[k++] = p;
+	}
+	static const char *names[6] = { "Checkerboard", "Diagonal Stripes", "Dots", "Crosshatch", "Brick", "Hex Grid" };
+	for (int i = 0; i < sp->nbuiltin; i++) {
+		float fg[4] = { sp->builtin[i].fg[0], sp->builtin[i].fg[1], sp->builtin[i].fg[2], 1 };
+		float bg[4] = { sp->builtin[i].bg[0], sp->builtin[i].bg[1], sp->builtin[i].bg[2], 1 };
+		PatternTile t = { 0 };
+		op_pattern_generate((PatternKind)sp->builtin[i].kind, NULL, fg, bg, &t);
+		if (!t.rgba || t.w <= 0 || t.h <= 0) { pattern_tile_free(&t); continue; }
+		DocPattern *p = &made[i];
+		snprintf(p->id, sizeof p->id, "%s", sp->builtin[i].id);
+		snprintf(p->name, sizeof p->name, "%s", names[iclamp(sp->builtin[i].kind, 0, 5)]);
+		p->w = t.w;
+		p->h = t.h;
+		p->rgba = t.rgba; /* freed below */
+		list[k++] = p;
+	}
+	size_t len = 0;
+	uint8_t *data = psd_patterns_write(list, k, &len);
+	bool ok = true;
+	if (data) {
+		PsdW w;
+		pw_init(&w);
+		pw_block(&w, "Patt", data, len, 4);
+		ok = wr_b(f, w.b, w.n);
+		pw_free(&w);
+		xfree(data);
+	}
+	for (int i = 0; i < sp->nbuiltin; i++) xfree(made[i].rgba);
+	xfree(made);
+	xfree(list);
+	return ok;
+}
+
+/* ---- records ---- */
+
+typedef struct { const Layer *l; bool divider; } Rec;
+
+/* Children before their group's record, a divider before the children (bottom to top). */
+static void collect(const Document *d, uint64_t parent, Rec *out, int *n, int depth) {
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = &d->layers[i];
+		if (l->parent_id != parent) continue;
+		if (l->kind == LAYER_GROUP && depth < 32) {
+			out[(*n)++] = (Rec){ l, true };
+			collect(d, l->id, out, n, depth + 1);
+		}
+		out[(*n)++] = (Rec){ l, false };
+	}
+}
+
+typedef struct {
+	Rect bounds;             /* document pixels the channels cover */
+	Rect mbounds;            /* the mask's */
+	bool mask, pixels_of_fill;
+	long long len_at[5];     /* where each channel's length goes */
+	int nch;
+} RecInfo;
+
+static const char *blend_key(BlendMode m) {
+	switch (m) {
+	case BLEND_PASS_THROUGH: return "pass";
+	case BLEND_DISSOLVE: return "diss";
+	case BLEND_DARKEN: return "dark";
+	case BLEND_MULTIPLY: return "mul ";
+	case BLEND_COLOR_BURN: return "idiv";
+	case BLEND_LINEAR_BURN: return "lbrn";
+	case BLEND_DARKER_COLOR: return "dkCl";
+	case BLEND_LIGHTEN: return "lite";
+	case BLEND_SCREEN: return "scrn";
+	case BLEND_COLOR_DODGE: return "div ";
+	case BLEND_LINEAR_DODGE: return "lddg";
+	case BLEND_LIGHTER_COLOR: return "lgCl";
+	case BLEND_OVERLAY: return "over";
+	case BLEND_SOFT_LIGHT: return "sLit";
+	case BLEND_HARD_LIGHT: return "hLit";
+	case BLEND_VIVID_LIGHT: return "vLit";
+	case BLEND_LINEAR_LIGHT: return "lLit";
+	case BLEND_PIN_LIGHT: return "pLit";
+	case BLEND_HARD_MIX: return "hMix";
+	case BLEND_DIFFERENCE: return "diff";
+	case BLEND_EXCLUSION: return "smud";
+	case BLEND_SUBTRACT: return "fsub";
+	case BLEND_DIVIDE: return "fdiv";
+	case BLEND_HUE: return "hue ";
+	case BLEND_SATURATION: return "sat ";
+	case BLEND_COLOR: return "colr";
+	case BLEND_LUMINOSITY: return "lum ";
+	default: return "norm";
+	}
+}
+
+static Rect shift(Rect r, int dx, int dy) { return rect_is_empty(r) ? r : rect_make(r.x0 + dx, r.y0 + dy, r.x1 + dx, r.y1 + dy); }
+
+static bool has_pixels(const Rec *r) {
+	return !r->divider && r->l->kind != LAYER_GROUP && r->l->kind != LAYER_ADJUSTMENT;
+}
+
+typedef struct { int as_pixels, adjust_left_out; } SaveNotes;
+
+/* The record's extra blocks: name, section, fill opacity, locks, adjustment, effects. */
+static void extra_blocks(PsdW *x, const Rec *r, const Document *d, SavePatterns *sp, SaveNotes *notes, bool *drop) {
+	const Layer *l = r->l;
+	const char *name = r->divider ? "</Layer group>" : l->name;
+	{ /* luni: the name in UTF-16, no NUL */
+		PsdW u;
+		pw_init(&u);
+		pw_text(&u, NULL, name); /* writes "TEXT" + count incl NUL + units: strip the OSType and NUL */
+		uint32_t units = ((uint32_t)u.b[4] << 24 | (uint32_t)u.b[5] << 16 | (uint32_t)u.b[6] << 8 | u.b[7]) - 1;
+		PsdW v;
+		pw_init(&v);
+		pw_u32(&v, units);
+		pw_bytes(&v, u.b + 8, (size_t)units * 2);
+		pw_block(x, "luni", v.b, v.n, 4);
+		pw_free(&u);
+		pw_free(&v);
+	}
+	if (r->divider || l->kind == LAYER_GROUP) {
+		PsdW s;
+		pw_init(&s);
+		pw_u32(&s, r->divider ? 3u : (l->expanded ? 1u : 2u));
+		if (!r->divider) {
+			pw_bytes(&s, "8BIM", 4);
+			pw_bytes(&s, blend_key(l->blend), 4);
+		}
+		pw_block(x, "lsct", s.b, s.n, 2);
+		pw_free(&s);
+	}
+	if (r->divider) return;
+	uint8_t fop[4] = { (uint8_t)lroundf(fclamp(l->fill_opacity, 0, 1) * 255.0f), 0, 0, 0 };
+	pw_block(x, "iOpa", fop, 4, 2);
+	uint32_t locks = (l->locks.transparent ? 1u : 0u) | (l->locks.pixels ? 2u : 0u) | (l->locks.position ? 4u : 0u) | (l->locks.all ? 0x80000000u : 0u);
+	uint8_t lb[4] = { (uint8_t)(locks >> 24), (uint8_t)(locks >> 16), (uint8_t)(locks >> 8), (uint8_t)locks };
+	pw_block(x, "lspf", lb, 4, 2);
+	if (l->kind == LAYER_ADJUSTMENT && !psd_save_adjust(x, &l->adjust)) { notes->adjust_left_out++; *drop = true; return; }
+	if (l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE || l->kind == LAYER_SMART || l->kind == LAYER_FILL) notes->as_pixels++;
+	if (l->kind != LAYER_GROUP && l->kind != LAYER_ADJUSTMENT) psd_save_fx(x, l, d, sp);
+}
+
+static bool write_record(FILE *f, bool psb, const Rec *r, const Document *d, RecInfo *ri, SavePatterns *sp, SaveNotes *notes, bool *drop) {
+	const Layer *l = r->l;
+	memset(ri, 0, sizeof *ri);
+	if (has_pixels(r)) {
+		ri->pixels_of_fill = l->kind == LAYER_FILL;
+		ri->bounds = ri->pixels_of_fill ? doc_bounds(d) : shift(surface_content_bounds(&l->pixels), l->ox, l->oy);
+	}
+	ri->mask = !r->divider && l->has_mask;
+	if (ri->mask) ri->mbounds = shift(surface_content_bounds(&l->mask), l->ox, l->oy);
+	PsdW x;
+	pw_init(&x);
+	extra_blocks(&x, r, d, sp, notes, drop);
+	if (*drop) { pw_free(&x); return true; }
+	ri->nch = ri->mask ? 5 : 4;
+	Rect b = ri->bounds;
+	bool ok = wr_u32(f, (uint32_t)b.y0) && wr_u32(f, (uint32_t)b.x0) && wr_u32(f, (uint32_t)b.y1) && wr_u32(f, (uint32_t)b.x1) &&
+		wr_u16(f, (uint16_t)ri->nch);
+	static const int16_t ids[5] = { -1, 0, 1, 2, -2 };
+	for (int c = 0; ok && c < ri->nch; c++) {
 		ok = wr_u16(f, (uint16_t)ids[c]);
-		ch_len_pos[c] = ftell(f);
+		ri->len_at[c] = _ftelli64(f);
 		ok = ok && wr_len(f, psb, 2);
 	}
-	uint8_t op = (uint8_t)(fclamp(l->opacity, 0, 1) * 255.0f + 0.5f);
-	uint8_t fl = (l->visible ? 0 : 2) | (l->locks.all ? 16 : 0);
-	ok = ok && wr_b(f, "8BIM", 4) && wr_b(f, blend_key(l->blend), 4) &&
-		wr_u8(f, op) && wr_u8(f, l->clipped ? 1 : 0) && wr_u8(f, fl) && wr_u8(f, 0);
-	long extra_pos = ftell(f);
-	ok = ok && wr_u32(f, 0);
-	if (l->has_mask) {
-		ok = ok && wr_u32(f, 20) && wr_u32(f, 0) && wr_u32(f, 0) &&
-			wr_u32(f, (uint32_t)h) && wr_u32(f, (uint32_t)w) &&
-			wr_u8(f, 255) && wr_u8(f, l->mask_enabled ? 0 : 2) && wr_u16(f, 0);
+	BlendMode bm = r->divider ? BLEND_NORMAL : l->blend;
+	uint8_t op = r->divider ? 255 : (uint8_t)lroundf(fclamp(l->opacity, 0, 1) * 255.0f);
+	uint8_t flags = (uint8_t)(((r->divider || l->visible) ? 0 : 2) | 8);
+	ok = ok && wr_b(f, "8BIM", 4) && wr_b(f, blend_key(bm), 4) && wr_b(f, &op, 1);
+	uint8_t clip = (!r->divider && l->clipped) ? 1 : 0, filler = 0;
+	ok = ok && wr_b(f, &clip, 1) && wr_b(f, &flags, 1) && wr_b(f, &filler, 1);
+	PsdW e;
+	pw_init(&e);
+	if (ri->mask) {
+		Rect m = ri->mbounds;
+		pw_u32(&e, 20);
+		pw_u32(&e, (uint32_t)m.y0); pw_u32(&e, (uint32_t)m.x0); pw_u32(&e, (uint32_t)m.y1); pw_u32(&e, (uint32_t)m.x1);
+		pw_u8(&e, l->mask.defbytes[0] >= 128 ? 255 : 0);
+		pw_u8(&e, l->mask_enabled ? 0 : 2);
+		pw_u16(&e, 0);
 	} else {
-		ok = ok && wr_u32(f, 0);
+		pw_u32(&e, 0);
 	}
-	ok = ok && wr_u32(f, 0); /* blending ranges */
-	size_t nlen = strlen(l->name);
-	if (nlen > 255) nlen = 255;
-	ok = ok && wr_u8(f, (uint8_t)nlen) && wr_b(f, l->name, nlen);
-	size_t pad = (4 - ((1 + nlen) & 3)) & 3;
-	for (size_t p = 0; ok && p < pad; p++) ok = wr_u8(f, 0);
-	/* iOpa: fill opacity */
-	uint8_t fop = (uint8_t)(fclamp(l->fill_opacity, 0, 1) * 255.0f + 0.5f);
-	ok = ok && wr_b(f, "8BIMiOpa", 8) && wr_u32(f, 4) && wr_u8(f, fop) && wr_u8(f, 0) && wr_u8(f, 0) && wr_u8(f, 0);
-	if (l->kind == LAYER_GROUP) {
-		uint32_t sec = l->expanded ? 1u : 2u;
-		ok = ok && wr_b(f, "8BIMlsct", 8) && wr_u32(f, 4) && wr_u32(f, sec);
+	if (!r->divider && !layer_blend_if_is_default(l)) {
+		pw_u32(&e, 32);
+		for (int ch = 0; ch < 4; ch++) pw_bytes(&e, l->blend_if[ch], 8);
+	} else {
+		pw_u32(&e, 0);
 	}
-	long extra_end = ftell(f);
-	patch_len(f, false, extra_pos, (uint64_t)(extra_end - extra_pos - 4));
+	const char *name = r->divider ? "</Layer group>" : l->name;
+	uint8_t pas[256];
+	size_t nl = 0;
+	for (const unsigned char *p = (const unsigned char *)name; *p && nl < 255; p++) {
+		if (*p >= 0x80 && (*p & 0xC0) == 0x80) continue; /* UTF-8 continuation: the luni block has the real name */
+		pas[nl++] = *p < 0x80 ? *p : '?';
+	}
+	pw_u8(&e, (uint8_t)nl);
+	pw_bytes(&e, pas, nl);
+	while ((1 + nl) % 4) { pw_u8(&e, 0); nl++; }
+	pw_bytes(&e, x.b, x.n);
+	ok = ok && wr_u32(f, (uint32_t)e.n) && wr_b(f, e.b, e.n);
+	pw_free(&e);
+	pw_free(&x);
 	return ok;
 }
 
-static bool write_channel_rle(FILE *f, bool psb, const Surface *s, int ch_idx, int w, int h,
-	uint8_t *row_raw, uint8_t *row_rle, long len_pos) {
-	long ch_start = ftell(f);
-	if (!wr_u16(f, 1)) return false; /* compression = 1 (RLE) */
-	long counts_pos = ftell(f);
-	size_t cnt_sz = (size_t)h * (psb ? 4 : 2);
-	uint8_t *zeros = xcalloc(1, cnt_sz);
-	bool ok = wr_b(f, zeros, cnt_sz);
-	xfree(zeros);
-	uint8_t *counts_buf = xmalloc(cnt_sz);
-	for (int y = 0; ok && y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			float px[4];
-			if (ch_idx == 4) {
-				float v = surface_sample0(s, x, y);
-				row_raw[x] = (uint8_t)(fclamp(v, 0, 1) * 255.0f + 0.5f);
-			} else {
-				surface_read_rgba(s, x, y, px);
-				int si = ch_idx == 0 ? 3 : ch_idx - 1;
-				row_raw[x] = (uint8_t)(fclamp(px[si], 0, 1) * 255.0f + 0.5f);
-			}
-		}
-		size_t rlen = packbits_encode(row_raw, w, row_rle);
-		ok = wr_b(f, row_rle, rlen);
-		if (psb) {
-			counts_buf[y * 4 + 0] = (uint8_t)(rlen >> 24); counts_buf[y * 4 + 1] = (uint8_t)(rlen >> 16);
-			counts_buf[y * 4 + 2] = (uint8_t)(rlen >> 8);  counts_buf[y * 4 + 3] = (uint8_t)rlen;
-		} else {
-			counts_buf[y * 2 + 0] = (uint8_t)(rlen >> 8);  counts_buf[y * 2 + 1] = (uint8_t)rlen;
-		}
-	}
-	long ch_end = ftell(f);
-	fseek(f, counts_pos, SEEK_SET);
-	ok = ok && wr_b(f, counts_buf, cnt_sz);
-	fseek(f, ch_end, SEEK_SET);
-	xfree(counts_buf);
-	patch_len(f, psb, len_pos, (uint64_t)(ch_end - ch_start));
-	return ok;
-}
-
-static bool write_merged_rle(FILE *f, bool psb, const Document *d, uint8_t *row_raw, uint8_t *row_rle) {
-	int w = d->w, h = d->h;
-	if (!wr_u16(f, 1)) return false;
-	long counts_pos = ftell(f);
-	size_t row_cnt_sz = (size_t)h * (psb ? 4 : 2);
-	uint8_t *counts_buf = xcalloc(4, row_cnt_sz);
-	bool ok = wr_b(f, counts_buf, row_cnt_sz * 4);
-	float *band = xmalloc((size_t)w * TILE_SIZE * 4 * sizeof(float));
-	for (int ch = 0; ok && ch < 4; ch++) {
-		for (int y0 = 0; ok && y0 < h; y0 += TILE_SIZE) {
-			int bh = imin(TILE_SIZE, h - y0);
-			compose_region(d, rect_make(0, y0, w, y0 + bh), band);
+/* One channel of a record: PackBits rows over its bounds, read a band at a time. c: 0 alpha,
+ * 1..3 red, green, blue, 4 the mask. */
+static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, const RecInfo *ri, int c) {
+	const Layer *l = r->l;
+	Rect b = c == 4 ? ri->mbounds : ri->bounds;
+	long long start = _ftelli64(f);
+	int w = rect_w(b), h = rect_h(b);
+	bool ok;
+	if (rect_is_empty(b) || (c < 4 && !has_pixels(r))) {
+		ok = wr_u16(f, 0); /* raw, no rows */
+	} else {
+		ok = wr_u16(f, 1);
+		size_t csz = psb ? 4 : 2;
+		long long counts_at = _ftelli64(f);
+		uint8_t *counts = xcalloc((size_t)h, csz);
+		ok = ok && wr_b(f, counts, (size_t)h * csz);
+		float *buf = xmalloc((size_t)w * BAND * 4 * sizeof(float));
+		uint8_t *row = xmalloc((size_t)w), *rle = xmalloc((size_t)w + (size_t)w / 64 + 16);
+		for (int y0 = 0; ok && y0 < h; y0 += BAND) {
+			int bh = imin(BAND, h - y0);
+			Rect lr = rect_make(b.x0 - l->ox, b.y0 + y0 - l->oy, b.x1 - l->ox, b.y0 + y0 + bh - l->oy);
+			if (c == 4) surface_read_mask_region(&l->mask, lr, buf);
+			else if (ri->pixels_of_fill) compose_fill_layer(l, d, lr, buf);
+			else surface_read_rgba_region(&l->pixels, lr, buf);
 			for (int dy = 0; ok && dy < bh; dy++) {
-				int y = y0 + dy;
-				const float *src = band + (size_t)dy * w * 4;
-				for (int x = 0; x < w; x++)
-					row_raw[x] = (uint8_t)(fclamp(src[x * 4 + ch], 0, 1) * 255.0f + 0.5f);
-				size_t rlen = packbits_encode(row_raw, w, row_rle);
-				ok = wr_b(f, row_rle, rlen);
-				size_t idx = (size_t)ch * h + (size_t)y;
-				if (psb) {
-					counts_buf[idx * 4 + 0] = (uint8_t)(rlen >> 24); counts_buf[idx * 4 + 1] = (uint8_t)(rlen >> 16);
-					counts_buf[idx * 4 + 2] = (uint8_t)(rlen >> 8);  counts_buf[idx * 4 + 3] = (uint8_t)rlen;
-				} else {
-					counts_buf[idx * 2 + 0] = (uint8_t)(rlen >> 8);  counts_buf[idx * 2 + 1] = (uint8_t)rlen;
+				for (int x = 0; x < w; x++) {
+					float v = c == 4 ? buf[(size_t)dy * w + x] : buf[((size_t)dy * w + x) * 4 + (c == 0 ? 3 : c - 1)];
+					row[x] = (uint8_t)lroundf(fclamp(v, 0, 1) * 255.0f);
 				}
+				size_t n = packbits(row, w, rle);
+				ok = wr_b(f, rle, n);
+				size_t at = (size_t)(y0 + dy) * csz;
+				if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
+				else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
 			}
 		}
+		long long end = _ftelli64(f);
+		_fseeki64(f, counts_at, SEEK_SET);
+		ok = ok && wr_b(f, counts, (size_t)h * csz);
+		_fseeki64(f, end, SEEK_SET);
+		xfree(counts); xfree(buf); xfree(row); xfree(rle);
 	}
-	long end = ftell(f);
-	fseek(f, counts_pos, SEEK_SET);
-	ok = ok && wr_b(f, counts_buf, row_cnt_sz * 4);
-	fseek(f, end, SEEK_SET);
-	xfree(band);
-	xfree(counts_buf);
+	patch_len(f, psb, ri->len_at[c], (uint64_t)(_ftelli64(f) - start));
+	return ok;
+}
+
+/* The composite, R G B then its transparency, composed a band at a time: each channel's rows
+ * are kept packed in memory until the four are written in order. */
+static bool write_merged(FILE *f, bool psb, const Document *d) {
+	int w = d->w, h = d->h;
+	size_t csz = psb ? 4 : 2;
+	uint8_t *counts = xcalloc((size_t)h * 4, csz);
+	PsdW data[4];
+	for (int c = 0; c < 4; c++) pw_init(&data[c]);
+	float *band = xmalloc((size_t)w * BAND * 4 * sizeof(float));
+	uint8_t *row = xmalloc((size_t)w), *rle = xmalloc((size_t)w + (size_t)w / 64 + 16);
+	for (int y0 = 0; y0 < h; y0 += BAND) {
+		int bh = imin(BAND, h - y0);
+		compose_region(d, rect_make(0, y0, w, y0 + bh), band);
+		for (int c = 0; c < 4; c++)
+			for (int dy = 0; dy < bh; dy++) {
+				for (int x = 0; x < w; x++) row[x] = (uint8_t)lroundf(fclamp(band[((size_t)dy * w + x) * 4 + c], 0, 1) * 255.0f);
+				size_t n = packbits(row, w, rle);
+				pw_bytes(&data[c], rle, n);
+				size_t at = ((size_t)c * h + (size_t)(y0 + dy)) * csz;
+				if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
+				else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
+			}
+	}
+	bool ok = wr_u16(f, 1) && wr_b(f, counts, (size_t)h * 4 * csz);
+	for (int c = 0; c < 4; c++) { ok = ok && wr_b(f, data[c].b, data[c].n); pw_free(&data[c]); }
+	xfree(counts); xfree(band); xfree(row); xfree(rle);
+	return ok;
+}
+
+/* Image resources: the resolution (1005), so the file keeps its dpi. */
+static bool write_resources(FILE *f, float dpi) {
+	PsdW w;
+	pw_init(&w);
+	pw_bytes(&w, "8BIM", 4);
+	pw_u16(&w, 1005);
+	pw_u16(&w, 0); /* empty Pascal name, padded */
+	pw_u32(&w, 16);
+	uint32_t fixed = (uint32_t)lroundf(fclamp(dpi > 0 ? dpi : 72.0f, 1.0f, 30000.0f) * 65536.0f);
+	pw_u32(&w, fixed); pw_u16(&w, 1); pw_u16(&w, 1);
+	pw_u32(&w, fixed); pw_u16(&w, 1); pw_u16(&w, 1);
+	bool ok = wr_u32(f, (uint32_t)w.n) && wr_b(f, w.b, w.n);
+	pw_free(&w);
 	return ok;
 }
 
@@ -204,43 +400,57 @@ bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_
 	if (!d || !path) return false;
 	if (!psb && (d->w > 30000 || d->h > 30000)) psb = true;
 	FILE *f = _wfopen(path, L"wb");
-	if (!f) { snprintf(err, errcap, "Could not create PSD/PSB file."); return false; }
+	if (!f) { if (err && errcap) snprintf(err, errcap, "Could not create the Photoshop file."); return false; }
+	PC_ZONE_BEGIN("psd.save", CAT_IO);
+	SavePatterns *sp = xcalloc(1, sizeof *sp);
+	sp->d = d;
+	SaveNotes notes = { 0 };
+	Rec *recs = xcalloc((size_t)imax(d->nlayers * 2, 1), sizeof *recs);
+	int nrec = 0;
+	collect(d, 0, recs, &nrec, 0);
 	bool ok = wr_b(f, "8BPS", 4) && wr_u16(f, psb ? 2 : 1) && wr_u32(f, 0) && wr_u16(f, 0) &&
 		wr_u16(f, 4) && wr_u32(f, (uint32_t)d->h) && wr_u32(f, (uint32_t)d->w) && wr_u16(f, 8) && wr_u16(f, 3);
-	ok = ok && wr_u32(f, 0) && wr_u32(f, 0); /* Color Mode Data + Image Resources */
-	long lmi_pos = ftell(f);
+	ok = ok && wr_u32(f, 0) && write_resources(f, d->dpi); /* no colour mode data */
+	long long lm_at = _ftelli64(f);
 	ok = ok && wr_len(f, psb, 0);
-	long li_pos = ftell(f);
+	long long li_at = _ftelli64(f);
 	ok = ok && wr_len(f, psb, 0);
-	ok = ok && wr_u16(f, (uint16_t)d->nlayers);
-	long (*ch_pos)[5] = d->nlayers > 0 ? xcalloc((size_t)d->nlayers, sizeof *ch_pos) : NULL;
-	for (int i = 0; ok && i < d->nlayers; i++)
-		ok = write_layer_record(f, psb, &d->layers[i], d->w, d->h, ch_pos[i]);
-	uint8_t *row_raw = xmalloc((size_t)d->w);
-	uint8_t *row_rle = xmalloc((size_t)d->w + (size_t)d->w / 64 + 16);
-	for (int i = 0; ok && i < d->nlayers; i++) {
-		const Layer *l = &d->layers[i];
-		int nch = l->has_mask ? 5 : 4;
-		if (l->kind == LAYER_GROUP) {
-			for (int c = 0; ok && c < nch; c++) ok = wr_u16(f, 0);
-		} else {
-			for (int c = 0; ok && c < nch; c++) {
-				const Surface *s = (c == 4) ? &l->mask : &l->pixels;
-				ok = write_channel_rle(f, psb, s, c, d->w, d->h, row_raw, row_rle, ch_pos[i][c]);
-			}
-		}
+	long long count_at = _ftelli64(f);
+	ok = ok && wr_u16(f, 0);
+	RecInfo *info = xcalloc((size_t)imax(nrec, 1), sizeof *info);
+	bool *dropped = xcalloc((size_t)imax(nrec, 1), sizeof *dropped);
+	int written = 0;
+	for (int i = 0; ok && i < nrec; i++) {
+		ok = write_record(f, psb, &recs[i], d, &info[i], sp, &notes, &dropped[i]);
+		if (!dropped[i]) written++;
 	}
-	if ((ftell(f) - (li_pos + (psb ? 8 : 4))) & 1) ok = ok && wr_u8(f, 0);
-	long li_end = ftell(f);
-	patch_len(f, psb, li_pos, (uint64_t)(li_end - li_pos - (psb ? 8 : 4)));
-	ok = ok && wr_u32(f, 0); /* Global layer mask info */
-	long lmi_end = ftell(f);
-	patch_len(f, psb, lmi_pos, (uint64_t)(lmi_end - lmi_pos - (psb ? 8 : 4)));
-	ok = ok && write_merged_rle(f, psb, d, row_raw, row_rle);
-	xfree(ch_pos);
-	xfree(row_raw);
-	xfree(row_rle);
+	for (int i = 0; ok && i < nrec; i++)
+		for (int c = 0; ok && !dropped[i] && c < info[i].nch; c++) ok = write_channel(f, psb, &recs[i], d, &info[i], c);
+	long long li_end = _ftelli64(f);
+	if ((li_end - li_at) & 1) { ok = ok && wr_b(f, "", 1); li_end++; }
+	patch_len(f, psb, li_at, (uint64_t)(li_end - li_at - (psb ? 8 : 4)));
+	{ /* negative: the first alpha channel of the composite is its transparency */
+		long long cur = _ftelli64(f);
+		_fseeki64(f, count_at, SEEK_SET);
+		ok = ok && wr_u16(f, (uint16_t)(int16_t)-written);
+		_fseeki64(f, cur, SEEK_SET);
+	}
+	ok = ok && wr_u32(f, 0); /* global layer mask info */
+	ok = ok && write_patterns(f, sp);
+	patch_len(f, psb, lm_at, (uint64_t)(_ftelli64(f) - lm_at - (psb ? 8 : 4)));
+	ok = ok && write_merged(f, psb, d);
 	if (fclose(f) != 0) ok = false;
-	if (!ok && err && errcap) snprintf(err, errcap, "Could not write PSD/PSB file.");
+	PC_ZONE_END();
+	if (err && errcap) {
+		if (!ok) snprintf(err, errcap, "Could not write the Photoshop file.");
+		else if (notes.as_pixels || notes.adjust_left_out)
+			snprintf(err, errcap, "Saved. %d text, shape, smart object or fill layer(s) written as pixels; %d adjustment layer(s) Photoshop has no equivalent for left out.",
+				notes.as_pixels, notes.adjust_left_out);
+		else err[0] = 0;
+	}
+	xfree(info);
+	xfree(dropped);
+	xfree(recs);
+	xfree(sp);
 	return ok;
 }

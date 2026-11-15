@@ -65,7 +65,14 @@ static void read_block(Rd *r, PsdLayer *l, bool psb, uint64_t end) {
 	uint64_t start = tell(r), next = start + len + (len & 1); /* layer blocks pad to even */
 	if (next > end) next = end;
 	if (key_is(key, "luni") && len >= 4) read_unicode_name(r, (uint32_t)len, l->name, sizeof l->name);
-	else if ((key_is(key, "lsct") || key_is(key, "lsdk")) && len >= 4) l->section = (int)r32(r);
+	else if ((key_is(key, "lsct") || key_is(key, "lsdk")) && len >= 4) {
+		l->section = (int)r32(r);
+		if (len >= 12) { /* 8BIM, then the group's blend key: Photoshop keeps pass-through here only */
+			char sig[4];
+			rbytes(r, sig, 4);
+			if (key_is(sig, "8BIM")) rbytes(r, l->section_blend, 4);
+		}
+	}
 	else if (key_is(key, "iOpa") && len >= 1) l->fill = r8(r);
 	else if (key_is(key, "lfx2") || key_is(key, "lmfx")) {
 		l->effects = true;
