@@ -127,7 +127,7 @@ void app_canvas_context_menu(App *a, int sx, int sy) {
 	g_ctx_n = 0;
 	ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(sx, sy, 1, 1));
 	if (t == TOOL_RECT_MARQUEE || t == TOOL_ELLIPSE_MARQUEE || t == TOOL_LASSO ||
-		t == TOOL_POLY_LASSO || t == TOOL_MAG_LASSO || t == TOOL_WAND) {
+		t == TOOL_POLY_LASSO || t == TOOL_MAG_LASSO || t == TOOL_WAND || t == TOOL_OBJECT_SELECT) {
 		add_cmd_item(a, "Deselect", "select.deselect", cmd_enabled(&a->s, "select.deselect"), false, false);
 		add_cmd_item(a, "Select Inverse", "select.inverse", cmd_enabled(&a->s, "select.inverse"), false, false);
 		add_cmd_item(a, "Feather...", "select.modify.feather", cmd_enabled(&a->s, "select.modify.feather"), true, false);

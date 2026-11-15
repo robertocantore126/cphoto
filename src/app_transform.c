@@ -436,7 +436,8 @@ bool app_transform_release(App *a, int sx, int sy, int mods) {
 	bool moved = g_tf.drag_moved;
 	g_tf.dragging = false;
 	a->canvas_drag = false;
-	if (hk == TF_HIT_OUTSIDE && !moved) app_transform_commit(a);
+	if ((moved && hk != TF_HIT_PIVOT) || (hk == TF_HIT_OUTSIDE && !moved))
+		app_transform_commit(a);
 	return true;
 }
 

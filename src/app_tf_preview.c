@@ -159,7 +159,9 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		miny = fmin(miny, quad[i][1]); maxy = fmax(maxy, quad[i][1]);
 	}
 	Rect bb = rect_isect(rect_make((int)floor(minx) - 1, (int)floor(miny) - 1, (int)ceil(maxx) + 1, (int)ceil(maxy) + 1), doc_bounds(d));
-	int step = c->bd ? 1 << c->bd_level : 1;
+	int step = (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers &&
+	            d->layers[c->bd_layer].id == c->bd_id && c->bd_level > 0)
+	         ? (1 << c->bd_level) : 1;
 	int gx0 = ((bb.x0 + step - 1) / step) * step, gy0 = ((bb.y0 + step - 1) / step) * step;
 	int gw = bb.x1 > gx0 ? (bb.x1 - 1 - gx0) / step + 1 : 0, gh = bb.y1 > gy0 ? (bb.y1 - 1 - gy0) / step + 1 : 0;
 	double cx = (quad[0][0] + quad[2][0]) * 0.5, cy = (quad[0][1] + quad[2][1]) * 0.5;

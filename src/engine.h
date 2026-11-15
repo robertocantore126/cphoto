@@ -17,7 +17,7 @@ typedef enum {
 	TOOL_GRADIENT, TOOL_BUCKET,
 	TOOL_EYEDROPPER,
 	TOOL_HAND, TOOL_ZOOM,
-	TOOL_WAND, TOOL_MAG_LASSO,
+	TOOL_WAND, TOOL_MAG_LASSO, TOOL_OBJECT_SELECT,
 	TOOL_SPOT_HEALING, TOOL_HEALING, TOOL_CLONE_STAMP,
 	TOOL_BLUR, TOOL_SHARPEN, TOOL_SMUDGE,
 	TOOL_DODGE, TOOL_BURN, TOOL_SPONGE,
@@ -325,6 +325,14 @@ void engine_select_feather(Session *s, float radius, bool canvas_bounds);
 void engine_select_grow(Session *s, float tolerance);
 void engine_select_similar(Session *s, float tolerance);
 void engine_select_color_range(Session *s, const ColorRangeOptions *o);
+void engine_select_subject(Session *s);
+void engine_ai_prewarm(void);
+Rect op_select_subject(Document *d, SelOp op, bool aa);
+Rect op_object_select_box(Document *d, Rect box, SelOp op, bool aa);
+Rect op_object_select_point(Document *d, int sx, int sy, SelOp op, bool aa);
+Rect op_select_subject_cached(Document *d, const CompCache *cache, SelOp op, bool aa);
+Rect op_object_select_box_cached(Document *d, const CompCache *cache, Rect box, SelOp op, bool aa);
+Rect op_object_select_point_cached(Document *d, const CompCache *cache, int sx, int sy, SelOp op, bool aa);
 bool engine_save_selection(Session *s, const char *name, int channel_idx, int op);
 bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op);
 

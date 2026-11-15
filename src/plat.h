@@ -106,4 +106,14 @@ PlatGpu *plat_gpu_create(void);
 void plat_gpu_destroy(PlatGpu *g);
 bool plat_gpu_compose_tile(PlatGpu *g, int w, int h, const PlatGpuLayer *layers, int nlayers, float *out_rgba);
 
+/* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
+ * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */
+bool plat_ai_available(void);
+void plat_ai_warmup(void);
+bool plat_ai_subject(const float *nchw_rgb, int w, int h, float *out_logits);
+bool plat_ai_sam_encode(uint64_t image_key, const float *nchw_rgb, int w, int h);
+bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h,
+                        const float *pt_coords, const float *pt_labels, int npts,
+                        float *out_masks_3hw, float *out_ious_3);
+
 #endif

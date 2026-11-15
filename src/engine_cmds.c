@@ -52,6 +52,7 @@ static void c_color_range(Session *s) {
 	ColorRangeOptions o = { CR_SAMPLED, { s->fg[0], s->fg[1], s->fg[2] }, 40.0f, false, 100.0f, false };
 	engine_select_color_range(s, &o);
 }
+static void c_subject(Session *s) { engine_select_subject(s); }
 static void c_save_sel(Session *s) { engine_save_selection(s, NULL, -1, 0); }
 static void c_load_sel(Session *s) { engine_load_selection(s, s->doc && s->doc->nchannels > 0 ? 0 : -1, false, SEL_NEW); }
 static void c_toggle_last(Session *s) {
@@ -203,6 +204,7 @@ const Command EXTRA_COMMANDS[] = {
 	{ "edit.purge.all", "All", "", c_purge_all, has_doc },
 	{ "select.reselect", "Reselect", "Ctrl+Shift+D", c_reselect, can_reselect },
 	{ "select.colorRange", "Color Range...", "", c_color_range, has_doc },
+	{ "select.subject", "Subject", "", c_subject, has_doc },
 	{ "select.modify.border", "Border...", "", c_border, has_sel },
 	{ "select.modify.smooth", "Smooth...", "", c_smooth, has_sel },
 	{ "select.modify.expand", "Expand...", "", c_expand, has_sel },

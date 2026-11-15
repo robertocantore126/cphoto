@@ -27,7 +27,7 @@ static const GuiTool TOOLS[] = {
 	{ "Lasso Tool", "lasso", 'L', 2, 1, TOOL_LASSO },
 	{ "Polygonal Lasso Tool", "pentagon", 'L', 2, 1, TOOL_POLY_LASSO },
 	{ "Magnetic Lasso Tool", "lasso-magnetic", 'L', 2, 1, TOOL_MAG_LASSO },
-	{ "Object Selection Tool", "square-dashed-mouse-pointer", 'W', 3, 1, -1 },
+	{ "Object Selection Tool", "square-dashed-mouse-pointer", 'W', 3, 1, TOOL_OBJECT_SELECT },
 	{ "Quick Selection Tool", "quick-selection", 'W', 3, 1, -1 },
 	{ "Magic Wand Tool", "wand-sparkles", 'W', 3, 1, TOOL_WAND },
 	{ "Crop Tool", "crop", 'C', 4, 1, TOOL_CROP },

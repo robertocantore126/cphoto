@@ -244,6 +244,7 @@ void gui_options_bar(App *a, Rect bar) {
 		gui_opts_retouch(a, bar);
 		break;
 	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_LASSO: case TOOL_POLY_LASSO: case TOOL_MAG_LASSO:
+	case TOOL_OBJECT_SELECT:
 		gui_opts_select(a, bar);
 		break;
 	case TOOL_WAND:

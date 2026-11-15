@@ -23,6 +23,7 @@ static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_ZOOM] = { "Zoom Tool", "zoom-in", "Z" },
 	[TOOL_WAND] = { "Magic Wand Tool", "wand-sparkles", "W" },
 	[TOOL_MAG_LASSO] = { "Magnetic Lasso Tool", "lasso-magnetic", "L" },
+	[TOOL_OBJECT_SELECT] = { "Object Selection Tool", "square-dashed-mouse-pointer", "W" },
 	[TOOL_SPOT_HEALING] = { "Spot Healing Brush Tool", "bandage", "J" },
 	[TOOL_HEALING] = { "Healing Brush Tool", "bandage", "J" },
 	[TOOL_CLONE_STAMP] = { "Clone Stamp Tool", "stamp", "S" },
@@ -306,6 +307,7 @@ void session_set_tool(Session *s, Tool t) {
 	if (s->dragging) tool_cancel(s);
 	if (s->poly_active && t != TOOL_POLY_LASSO && t != TOOL_MAG_LASSO) { s->poly_active = false; s->nlasso = 0; }
 	s->tool = t;
+	if (t == TOOL_OBJECT_SELECT) engine_ai_prewarm();
 }
 
 BrushSettings *session_brush(Session *s) {
@@ -529,7 +531,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 	case TOOL_MOVE:
 		move_down(s, d, l, x, y, mods);
 		return;
-	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_LASSO:
+	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_LASSO: case TOOL_OBJECT_SELECT:
 		s->dragging = true;
 		s->drag_tool = s->tool;
 		s->drag_op = sel_op_for_mods(s, mods);
@@ -648,7 +650,7 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 		lasso_add(s, x, y);
 		s->sel_changed = true;
 		break;
-	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_GRADIENT:
+	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_OBJECT_SELECT: case TOOL_GRADIENT:
 		s->sel_changed = true;
 		break;
 	case TOOL_EYEDROPPER:
@@ -708,6 +710,19 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 			history_push(s, s->drag_tool == TOOL_RECT_MARQUEE ? "Rectangular Marquee" : "Elliptical Marquee");
 		}
 		s->sel_changed = true;
+		break;
+	}
+	case TOOL_OBJECT_SELECT: {
+		Rect r = marquee_rect(s);
+		Rect res;
+		if (rect_w(r) < 4 && rect_h(r) < 4)
+			res = op_object_select_point_cached(d, &s->cache, (int)floor(x), (int)floor(y), s->drag_op, s->sel_aa);
+		else
+			res = op_object_select_box_cached(d, &s->cache, r, s->drag_op, s->sel_aa);
+		if (!rect_is_empty(res) || d->has_selection) {
+			s->sel_changed = true;
+			history_push(s, "Object Selection");
+		}
 		break;
 	}
 	case TOOL_LASSO:

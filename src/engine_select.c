@@ -78,6 +78,15 @@ void engine_select_color_range(Session *s, const ColorRangeOptions *o) {
 	history_push(s, "Color Range");
 }
 
+void engine_select_subject(Session *s) {
+	if (!s || !s->doc) return;
+	Rect r = op_select_subject_cached(s->doc, &s->cache, s->sel_op, s->sel_aa);
+	if (!rect_is_empty(r) || s->doc->has_selection) {
+		s->sel_changed = true;
+		history_push(s, "Select Subject");
+	}
+}
+
 bool engine_save_selection(Session *s, const char *name, int channel_idx, int op) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;

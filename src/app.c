@@ -242,7 +242,7 @@ void app_frame(App *a) {
 			else if (t == TOOL_MOVE || (t == TOOL_ROTATE_VIEW && cphoto_env_on("CPHOTO_VIEW_NAV"))) u->cursor = IDC_SIZEALL;
 			else if (t == TOOL_EYEDROPPER || t == TOOL_BUCKET || t == TOOL_GRADIENT || t == TOOL_RECT_MARQUEE ||
 				t == TOOL_ELLIPSE_MARQUEE || t == TOOL_LASSO || t == TOOL_POLY_LASSO ||
-				t == TOOL_WAND || t == TOOL_MAG_LASSO || t == TOOL_ZOOM) u->cursor = IDC_CROSS;
+				t == TOOL_WAND || t == TOOL_MAG_LASSO || t == TOOL_OBJECT_SELECT || t == TOOL_ZOOM) u->cursor = IDC_CROSS;
 			else u->cursor = IDC_ARROW;
 		} else {
 			u->cursor = IDC_ARROW;
