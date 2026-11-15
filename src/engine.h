@@ -240,6 +240,16 @@ bool engine_transform_chain_resume(Session *s, const int *idx, int n, double rec
 void engine_transform_chain_abort(Session *s);
 void engine_transform_chain_drop(Session *s);
 
+typedef struct TfBgWork TfBgWork;
+TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const double src_rect[4],
+	const double quad[4][2], InterpMode interp, const char *label);
+void engine_transform_bg_run(TfBgWork *w);
+bool engine_transform_bg_finish(Session *s, TfBgWork *w);
+void engine_transform_bg_free(TfBgWork *w);
+bool engine_transform_bg_done(const TfBgWork *w);
+float engine_transform_bg_progress(const TfBgWork *w);
+void engine_transform_bg_cancel(TfBgWork *w);
+
 /* Layer panel operations that take arguments (the panel calls these). */
 void layer_set_visible(Session *s, int index, bool visible);
 void layer_set_opacity(Session *s, int index, float opacity, bool commit);

@@ -164,6 +164,7 @@ void app_frame(App *a) {
 	fb_reset_clip(fb);
 	u->t = tokens_for(a->theme);
 	if (a->s.doc && a->s.doc->id != g_last_doc_id) app_after_document(a);
+	app_transform_poll(a);
 	gui_thumbs_frame(a);
 
 	/* a modal dialog takes the input: hide it from the workspace widgets */
@@ -394,6 +395,10 @@ void app_command(App *a, const char *raw) {
 	const char *id = gui_alias(raw);
 	/* an open transform shows its layers swapped for a preview (app_tf_preview.c): no command may
 	 * see that. Undo cancels it; anything else but the view and the transform's own applies it. */
+	if (app_transform_busy(a) && strncmp(id, "view.", 5) && strncmp(id, "window.", 7) && strncmp(id, "help.", 5)) {
+		if (!strcmp(id, "edit.undo") || !strncmp(id, "file.", 5)) app_transform_wait(a);
+		else { snprintf(s->status, sizeof s->status, "Finishing transform..."); return; }
+	}
 	if (app_transform_active(a) && strncmp(id, "view.", 5) && strncmp(id, "window.", 7) && strncmp(id, "help.", 5) &&
 		strcmp(id, "edit.freeTransform") && strncmp(id, "edit.transform.", 15)) {
 		if (!strcmp(id, "edit.undo")) { app_transform_cancel(a); return; }
@@ -567,4 +572,5 @@ void app_key_up(App *a, int vk) {
 
 void app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
+	app_transform_poll(a);
 }

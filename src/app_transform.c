@@ -242,8 +242,43 @@ void app_transform_cancel(App *a) {
 	engine_transform_chain_abort(&a->s); /* a reopened chain puts the committed result back */
 }
 
+static TfBgWork *g_bg_tf;
+
+static void tf_bg_thread(void *ctx) {
+	engine_transform_bg_run((TfBgWork *)ctx);
+}
+
+bool app_transform_busy(const App *a) {
+	(void)a;
+	return g_bg_tf != NULL;
+}
+
+void app_transform_poll(App *a) {
+	if (!g_bg_tf) return;
+	if (a->job_cancel_req) engine_transform_bg_cancel(g_bg_tf);
+	if (!engine_transform_bg_done(g_bg_tf)) {
+		app_job_update(a, engine_transform_bg_progress(g_bg_tf));
+		return;
+	}
+	TfBgWork *w = g_bg_tf;
+	g_bg_tf = NULL;
+	tf_preview_end(a);
+	if (!engine_transform_bg_finish(&a->s, w))
+		engine_transform_chain_abort(&a->s);
+	engine_transform_bg_free(w);
+	app_job_end(a);
+}
+
+void app_transform_wait(App *a) {
+	while (g_bg_tf) {
+		app_transform_poll(a);
+		if (g_bg_tf) Sleep(2);
+	}
+}
+
 void app_transform_commit(App *a) {
 	if (!app_transform_active(a)) { app_transform_cancel(a); return; }
+	if (g_bg_tf) return;
 	double sr[4], q[4][2];
 	memcpy(sr, g_tf.rect, sizeof sr);
 	memcpy(q, g_tf.quad, sizeof q);
@@ -251,6 +286,20 @@ void app_transform_commit(App *a) {
 	const char *lbl = g_tf.mode == TF_SCALE ? "Scale" : g_tf.mode == TF_ROTATE ? "Rotate"
 		: g_tf.mode == TF_SKEW ? "Skew" : g_tf.mode == TF_DISTORT ? "Distort"
 		: g_tf.mode == TF_PERSPECTIVE ? "Perspective" : "Free Transform";
+	tf_preview_swap_saved(a, true);
+	TfBgWork *w = engine_transform_bg_prepare(&a->s, g_tf.idx, g_tf.n, sr, q, interp, lbl);
+	tf_preview_swap_saved(a, false);
+	if (w) {
+		g_tf.active = false;
+		g_tf.dragging = false;
+		g_bg_tf = w;
+		app_job_begin(a, lbl);
+		if (!plat_thread_start(tf_bg_thread, w, "cphoto_tf_commit")) {
+			engine_transform_bg_run(w);
+			app_transform_poll(a);
+		}
+		return;
+	}
 	tf_close(a); /* puts the layers back; the real transform follows */
 	if (!engine_transform_apply_quad_layers(&a->s, g_tf.idx, g_tf.n, sr, q, interp, lbl))
 		engine_transform_chain_abort(&a->s); /* refused: a reopened chain must not keep the originals */

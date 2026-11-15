@@ -223,3 +223,19 @@ void tf_preview_end(App *a) {
 		session_invalidate(s, rect_isect(area, doc_bounds(d)));
 	}
 }
+
+void tf_preview_swap_saved(App *a, bool to_saved) {
+	if (!g.on || !a || !a->s.doc) return;
+	Document *d = a->s.doc;
+	(void)to_saved;
+	for (int i = 0; i < g.n; i++) {
+		TfpLayer *t = &g.l[i];
+		if (t->idx < 0 || t->idx >= d->nlayers) continue;
+		Layer *l = &d->layers[t->idx];
+		Surface spx = l->pixels; l->pixels = t->saved_px; t->saved_px = spx;
+		Surface sm = l->mask; l->mask = t->saved_mask; t->saved_mask = sm;
+		bool hm = l->has_mask; l->has_mask = t->saved_has_mask; t->saved_has_mask = hm;
+		int ox = l->ox; l->ox = t->sox; t->sox = ox;
+		int oy = l->oy; l->oy = t->soy; t->soy = oy;
+	}
+}

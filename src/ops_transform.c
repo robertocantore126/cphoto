@@ -385,6 +385,33 @@ static void warp_tile_worker(void *ctx, int idx) {
 	j->out[idx].buf = outp;
 }
 
+static bool crop_surface_for_resize(const Surface *cur, Rect src_rect, Surface *cropped) {
+	Rect sb = surface_tile_bounds(cur);
+	Rect crop_r = rect_isect(rect_make(src_rect.x0 - 4, src_rect.y0 - 4, src_rect.x1 + 4, src_rect.y1 + 4), sb);
+	if (rect_is_empty(crop_r) ||
+	    (crop_r.x0 == sb.x0 && crop_r.y0 == sb.y0 && crop_r.x1 == sb.x1 && crop_r.y1 == sb.y1))
+		return false;
+	surface_init(cropped, cur->fmt, cur->def);
+	int nc = pf_channels(cur->fmt);
+	float *tbuf = xmalloc((size_t)TILE_SIZE * TILE_SIZE * nc * sizeof(float));
+	for (int ty = tile_of(crop_r.y0); ty <= tile_of(crop_r.y1 - 1); ty++) {
+		for (int tx = tile_of(crop_r.x0); tx <= tile_of(crop_r.x1 - 1); tx++) {
+			Tile *t = surface_tile_get(cur, tx, ty);
+			if (!t) continue;
+			Rect tr = tile_rect(tx, ty), ir = rect_isect(tr, crop_r);
+			if (ir.x0 == tr.x0 && ir.y0 == tr.y0 && ir.x1 == tr.x1 && ir.y1 == tr.y1) {
+				tile_retain(t);
+				surface_put_tile(cropped, tx, ty, t);
+			} else {
+				surface_read_region(cur, ir, tbuf);
+				surface_write_region(cropped, ir, tbuf);
+			}
+		}
+	}
+	xfree(tbuf);
+	return true;
+}
+
 static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Homography *h_in, InterpMode interp, const Rect *clip) {
 	PC_ZONE_BEGIN("ops.transform", CAT_CPU);
 	PixelFormat fmt = src->fmt;
@@ -414,7 +441,10 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 	double scale = homography_local_scale(&h, cx, cy);
 	if (use_new && interp == INTERP_BICUBIC && scale < 0.999 && scale > 0.0) {
 		double f = fmax(scale, 1.0 / 64.0);
-		op_resize_surface(&reduced, cur, f, f, RESAMPLE_BICUBIC);
+		Surface cropped;
+		bool has_crop = crop_surface_for_resize(cur, src_rect, &cropped);
+		op_resize_surface(&reduced, has_crop ? &cropped : cur, f, f, RESAMPLE_BICUBIC);
+		if (has_crop) surface_free(&cropped);
 		cur = &reduced;
 		has_red = true;
 		Homography hs = {{ 1.0 / f, 0, 0, 0, 1.0 / f, 0, 0, 0, 1.0 }};

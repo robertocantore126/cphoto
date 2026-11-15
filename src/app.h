@@ -325,6 +325,9 @@ bool app_transform_active(const App *a);
 bool app_transform_start(App *a, TransformMode mode);
 void app_transform_cancel(App *a);
 void app_transform_commit(App *a);
+void app_transform_poll(App *a);
+bool app_transform_busy(const App *a);
+void app_transform_wait(App *a);
 void app_transform_sync(App *a);
 bool app_transform_options_bar(App *a, Rect bar, int x);
 bool app_transform_press(App *a, int sx, int sy, int button, int mods);
@@ -339,6 +342,7 @@ LPCWSTR app_transform_controls_cursor(App *a);
 /* app_tf_preview.c: an open transform's layers shown as the document composes them */
 bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame);
 void tf_preview_update(App *a, const double rect[4], const double quad[4][2]);
+void tf_preview_swap_saved(App *a, bool to_saved);
 void tf_preview_end(App *a);
 
 /* gui_live.c: liveness, catalogue id aliases, preview mode */

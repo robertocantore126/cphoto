@@ -170,9 +170,8 @@ static void warp_gray_preserve(Surface *sf, const Homography *h, InterpMode inte
 
 /* One layer through h: its pixels (only the selected ones when sel), mask, smart object, effects.
  * Returns the area it covered before and after. */
-static Rect warp_layer(Session *s, Layer *l, const Homography *h, const double src_rect[4], const double quad[4][2],
+static Rect warp_layer(Session *s, Document *d, Layer *l, const Homography *h, const double src_rect[4], const double quad[4][2],
 	InterpMode interp, bool sel) {
-	Document *d = s->doc;
 	Rect old_b = layer_tile_bounds(l);
 	ensure_alpha_layer(d, l);
 	engine_bake_offset(l);
@@ -194,11 +193,11 @@ static Rect warp_layer(Session *s, Layer *l, const Homography *h, const double s
 			surface_free(&l->pixels);
 			l->pixels = moved;
 		}
-	} else if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+	} else if (s && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
 		layer_smart_transform_quad(s, l, src_rect, quad);
 	}
 	if (l->has_mask) warp_gray_preserve(&l->mask, h, interp);
-	session_refresh_layer_fx(s, l);
+	if (s) session_refresh_layer_fx(s, l);
 	return rect_union(old_b, layer_tile_bounds(l));
 }
 
@@ -373,13 +372,27 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 	} else {
 		if (chained) touched = chain_drop_done(s);
 		if (!sel && quad_shift(rq, quad, &dx, &dy)) {
-			for (int i = 0; i < n; i++) touched = rect_union(touched, shift_layer(s, &d->layers[idx[i]], dx, dy));
+			for (int i = 0; i < n; i++) {
+				Layer *l = &d->layers[idx[i]];
+				session_invalidate_layer(s, l);
+				Rect tr = shift_layer(s, l, dx, dy);
+				session_invalidate_layer(s, l);
+				if ((l->fx && l->fx->on) || l->kind != LAYER_RASTER)
+					session_invalidate(s, rect_isect(tr, doc_bounds(d)));
+				touched = rect_union(touched, tr);
+			}
 		} else {
-			for (int i = 0; i < n; i++)
-				touched = rect_union(touched, warp_layer(s, &d->layers[idx[i]], &h, src_rect, quad, interp, sel));
+			for (int i = 0; i < n; i++) {
+				Layer *l = &d->layers[idx[i]];
+				session_invalidate_layer(s, l);
+				Rect tr = warp_layer(s, d, l, &h, src_rect, quad, interp, sel);
+				session_invalidate_layer(s, l);
+				if ((l->fx && l->fx->on) || l->kind != LAYER_RASTER)
+					session_invalidate(s, rect_isect(tr, doc_bounds(d)));
+				touched = rect_union(touched, tr);
+			}
 		}
 	}
-	session_invalidate(s, rect_isect(touched, doc_bounds(d)));
 	history_push(s, label ? label : "Free Transform");
 	c->serial = s->edit_serial;
 	memcpy(c->quad, quad, sizeof c->quad);
@@ -421,4 +434,141 @@ bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, do
 		quad[i][1] = cy + sn * dx + cs * dy;
 	}
 	return engine_transform_apply_quad(s, sr, quad, INTERP_BICUBIC, label);
+}
+
+#define TF_BG_MAX 64
+struct TfBgWork {
+	uint64_t doc_id;
+	int doc_w, doc_h;
+	ColorMode mode;
+	SampleType depth;
+	int n;
+	int idx[TF_BG_MAX];
+	uint64_t ids[TF_BG_MAX];
+	Layer *layers;
+	Rect touched[TF_BG_MAX];
+	double src_rect[4];
+	double quad[4][2];
+	InterpMode interp;
+	Homography h;
+	bool has_sel;
+	Surface sel;
+	char label[64];
+	bool ok;
+	volatile long done, cancel, step;
+};
+
+TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const double src_rect[4],
+	const double quad[4][2], InterpMode interp, const char *label) {
+	if (!cphoto_env_on("CPHOTO_TRANSFORM") || !s || !s->doc || n <= 0 || n > TF_BG_MAX) return NULL;
+	Document *d = s->doc;
+	for (int i = 0; i < n; i++) {
+		if (idx[i] < 0 || idx[i] >= d->nlayers) return NULL;
+		const Layer *l = &d->layers[idx[i]];
+		if (l->locks.all || (!l->is_background && l->locks.position)) return NULL;
+		if (l->kind == LAYER_SMART) return NULL;
+	}
+	double rq[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] },
+	                    { src_rect[2], src_rect[3] }, { src_rect[0], src_rect[3] } };
+	bool sel = n == 1 && d->has_selection;
+	int dx = 0, dy = 0;
+	if (!sel && quad_shift(rq, quad, &dx, &dy)) return NULL;
+	Homography h;
+	if (!homography_rect_to_quad(src_rect, quad, &h)) return NULL;
+	TfBgWork *w = xcalloc(1, sizeof *w);
+	w->doc_id = d->id;
+	w->doc_w = d->w;
+	w->doc_h = d->h;
+	w->mode = d->mode;
+	w->depth = d->depth;
+	w->n = n;
+	w->layers = xcalloc((size_t)n, sizeof(Layer));
+	memcpy(w->src_rect, src_rect, sizeof w->src_rect);
+	memcpy(w->quad, quad, sizeof w->quad);
+	w->interp = interp;
+	w->h = h;
+	w->has_sel = sel;
+	if (sel) surface_clone(&w->sel, &d->selection);
+	snprintf(w->label, sizeof w->label, "%s", label ? label : "Free Transform");
+	for (int i = 0; i < n; i++) {
+		w->idx[i] = idx[i];
+		w->ids[i] = d->layers[idx[i]].id;
+		layer_clone(&w->layers[i], &d->layers[idx[i]]);
+	}
+	return w;
+}
+
+void engine_transform_bg_run(TfBgWork *w) {
+	if (!w) return;
+	Document tmp_d = { 0 };
+	tmp_d.w = w->doc_w;
+	tmp_d.h = w->doc_h;
+	tmp_d.mode = w->mode;
+	tmp_d.depth = w->depth;
+	tmp_d.has_selection = w->has_sel;
+	tmp_d.selection = w->sel;
+	for (int i = 0; i < w->n; i++) {
+		if (plat_cas(&w->cancel, 0, 0)) break;
+		w->touched[i] = warp_layer(NULL, &tmp_d, &w->layers[i], &w->h, w->src_rect, w->quad, w->interp, w->has_sel);
+		plat_inc(&w->step);
+	}
+	w->ok = !plat_cas(&w->cancel, 0, 0);
+	plat_xchg(&w->done, 1);
+}
+
+bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
+	if (!w || !s || !s->doc || s->doc->id != w->doc_id || !w->ok) return false;
+	Document *d = s->doc;
+	for (int i = 0; i < w->n; i++) {
+		int k = w->idx[i];
+		if (k < 0 || k >= d->nlayers || d->layers[k].id != w->ids[i]) return false;
+		const Layer *l = &d->layers[k];
+		if (l->locks.all || (!l->is_background && l->locks.position)) return false;
+	}
+	struct TfChain *c = s->tf_chain;
+	if (c && c->resumed && !chain_matches(s, w->idx, w->n)) engine_transform_chain_abort(s);
+	c = s->tf_chain;
+	if (!c || !c->resumed) {
+		engine_transform_chain_drop(s);
+		chain_start(s, w->idx, w->n, w->src_rect, w->has_sel);
+		c = s->tf_chain;
+	}
+	for (int i = 0; i < w->n; i++) {
+		Layer *l = &d->layers[w->idx[i]];
+		session_invalidate_layer(s, l);
+		Layer tmp = *l;
+		*l = w->layers[i];
+		w->layers[i] = tmp;
+		if (l->fx && l->fx->on) session_refresh_layer_fx(s, l);
+		session_invalidate_layer(s, l);
+		if ((l->fx && l->fx->on) || l->kind != LAYER_RASTER)
+			session_invalidate(s, rect_isect(w->touched[i], doc_bounds(d)));
+	}
+	history_push(s, w->label[0] ? w->label : "Free Transform");
+	if (c) {
+		c->serial = s->edit_serial;
+		memcpy(c->quad, w->quad, sizeof c->quad);
+	}
+	return true;
+}
+
+void engine_transform_bg_free(TfBgWork *w) {
+	if (!w) return;
+	if (w->has_sel) surface_free(&w->sel);
+	for (int i = 0; i < w->n; i++) layer_free(&w->layers[i]);
+	xfree(w->layers);
+	xfree(w);
+}
+
+bool engine_transform_bg_done(const TfBgWork *w) {
+	return w && plat_cas((volatile long *)&w->done, 0, 0) != 0;
+}
+
+float engine_transform_bg_progress(const TfBgWork *w) {
+	if (!w || w->n <= 0) return 0.0f;
+	return (float)plat_cas((volatile long *)&w->step, 0, 0) / (float)w->n;
+}
+
+void engine_transform_bg_cancel(TfBgWork *w) {
+	if (w) plat_xchg(&w->cancel, 1);
 }
