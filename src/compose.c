@@ -706,8 +706,7 @@ static void compose_tile(void *ctx, int i) {
 		memset(buf, 0, (size_t)n * 4 * sizeof(float));
 		float *base_alpha = scratch_get(2, (size_t)n);
 		PC_COUNT(C_PIXELS_COMPOSED, n);
-		const char *gpu_env = getenv("CPHOTO_GPU_COMPOSE");
-		if (gpu_env && strcmp(gpu_env, "1") == 0) compose_region_gpu(j->d, r, buf);
+		if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(j->d, r, buf);
 		else compose_list(j->d, 0, first_layer(j->d, r), r, buf, NULL, NULL, base_alpha, 0);
 	}
 	t_shift = 0;

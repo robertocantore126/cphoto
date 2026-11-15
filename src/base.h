@@ -67,10 +67,9 @@ static inline float dither_noise(int x, int y) {
 	return (float)(h & 0xFFFF) / 65535.0f;
 }
 
-/* Feature kill-switch: returns true unless CPHOTO_<NAME> is set to "0". */
-static inline bool cphoto_env_on(const char *name) {
-	const char *v = getenv(name);
-	return !v || strcmp(v, "0") != 0;
-}
+/* Feature kill-switch: returns true unless CPHOTO_<NAME> is set to "0" (cached in alloc.c). */
+bool cphoto_env_on_cached(const char *name);
+bool cphoto_env_opt_in(const char *name);
+static inline bool cphoto_env_on(const char *name) { return cphoto_env_on_cached(name); }
 
 #endif

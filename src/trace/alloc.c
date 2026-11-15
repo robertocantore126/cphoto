@@ -106,3 +106,37 @@ static void copy_slot(const Slot *s, MemStats *o) {
 
 void pc_mem_stats(MemTag tag, MemStats *out) { copy_slot(&g_slots[(unsigned)tag < MEM_COUNT ? tag : MEM_MISC], out); }
 void pc_mem_total(MemStats *out) { copy_slot(&g_total, out); }
+
+#define ENV_CACHE_MAX 128
+typedef struct { const char *name; bool on; bool eq1; } EnvEntry;
+static EnvEntry g_env[ENV_CACHE_MAX];
+static int g_env_n;
+static PlatRw g_env_lock;
+
+static EnvEntry env_lookup(const char *name) {
+	plat_rw_shared(&g_env_lock);
+	for (int i = 0; i < g_env_n; i++) {
+		if (g_env[i].name == name || strcmp(g_env[i].name, name) == 0) {
+			EnvEntry e = g_env[i];
+			plat_rw_shared_done(&g_env_lock);
+			return e;
+		}
+	}
+	plat_rw_shared_done(&g_env_lock);
+	const char *v = getenv(name);
+	EnvEntry e = { name, !v || strcmp(v, "0") != 0, v && strcmp(v, "1") == 0 };
+	plat_rw_exclusive(&g_env_lock);
+	for (int i = 0; i < g_env_n; i++) {
+		if (strcmp(g_env[i].name, name) == 0) {
+			e = g_env[i];
+			plat_rw_exclusive_done(&g_env_lock);
+			return e;
+		}
+	}
+	if (g_env_n < ENV_CACHE_MAX) g_env[g_env_n++] = (EnvEntry){ name, e.on, e.eq1 };
+	plat_rw_exclusive_done(&g_env_lock);
+	return e;
+}
+
+bool cphoto_env_on_cached(const char *name) { return env_lookup(name).on; }
+bool cphoto_env_opt_in(const char *name) { return env_lookup(name).eq1; }
