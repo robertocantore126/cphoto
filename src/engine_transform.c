@@ -21,10 +21,20 @@ static void ensure_alpha_layer(Document *d, Layer *l) {
 
 Rect engine_transform_bounds(const Document *d, const Layer *l) {
 	if (!d || !l) return rect_make(0, 0, 0, 0);
+	if (l->kind == LAYER_GROUP) {
+		Rect gb = rect_make(0, 0, 0, 0);
+		for (int k = 0; k < d->nlayers; k++) {
+			const Layer *c = &d->layers[k];
+			if (c->kind == LAYER_GROUP || !doc_is_descendant(d, k, l->id)) continue;
+			gb = rect_union(gb, engine_transform_bounds(d, c));
+		}
+		return gb;
+	}
 	bool is_smart = l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS");
-	Rect b = (l->kind == LAYER_RASTER || is_smart) ? surface_content_bounds(&l->pixels)
-	         : l->has_mask                         ? surface_content_bounds(&l->mask)
-	                                               : rect_make(0, 0, 0, 0);
+	bool has_px = l->kind == LAYER_RASTER || is_smart || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE;
+	Rect b = has_px         ? surface_content_bounds(&l->pixels)
+	         : l->has_mask  ? surface_content_bounds(&l->mask)
+	                        : rect_make(0, 0, 0, 0);
 	if (rect_is_empty(b) && l->has_mask) b = surface_content_bounds(&l->mask);
 	if (rect_is_empty(b)) return rect_make(0, 0, 0, 0);
 	b = rect_make(b.x0 + l->ox, b.y0 + l->oy, b.x1 + l->ox, b.y1 + l->oy);
@@ -46,6 +56,16 @@ bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 	if (l->locks.all || (!l->is_background && l->locks.position)) {
 		if (err && err_cap) snprintf(err, err_cap, "Layer is locked");
 		return false;
+	}
+	if (l->kind == LAYER_GROUP) {
+		for (int k = 0; k < d->nlayers; k++) {
+			const Layer *c = &d->layers[k];
+			if (!doc_is_descendant(d, k, l->id)) continue;
+			if (c->locks.all || (!c->is_background && c->locks.position)) {
+				if (err && err_cap) snprintf(err, err_cap, "A layer in the group is locked");
+				return false;
+			}
+		}
 	}
 	if (l->kind == LAYER_ADJUSTMENT && !l->has_mask) {
 		if (err && err_cap) snprintf(err, err_cap, "Adjustment layers have nothing to transform");
@@ -419,7 +439,24 @@ bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, do
 	}
 	Document *d = s->doc;
 	Layer *l = doc_active(d);
-	Rect b = engine_transform_bounds(d, l);
+	bool multi = layer_selected_count(d) > 1 || l->kind == LAYER_GROUP;
+	int *idx = NULL, n = 0;
+	Rect b = rect_make(0, 0, 0, 0);
+	if (multi) {
+		idx = xmalloc(sizeof(int) * (size_t)d->nlayers);
+		for (int k = 0; k < d->nlayers; k++) {
+			const Layer *m = &d->layers[k];
+			if (!layer_in_move_set(d, k) || m->kind == LAYER_GROUP) continue;
+			Rect cb = surface_content_bounds(&m->pixels);
+			if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+			if (rect_is_empty(cb)) continue;
+			idx[n++] = k;
+			b = rect_union(b, rect_make(cb.x0 + m->ox, cb.y0 + m->oy, cb.x1 + m->ox, cb.y1 + m->oy));
+		}
+		if (n == 0 || rect_is_empty(b)) { xfree(idx); return false; }
+	} else {
+		b = engine_transform_bounds(d, l);
+	}
 	double sr[4] = { (double)b.x0, (double)b.y0, (double)b.x1, (double)b.y1 };
 	double cx = (sr[0] + sr[2]) * 0.5, cy = (sr[1] + sr[3]) * 0.5;
 	double corners[4][2] = { {sr[0], sr[1]}, {sr[2], sr[1]}, {sr[2], sr[3]}, {sr[0], sr[3]} };
@@ -432,6 +469,11 @@ bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, do
 		if (flip_v) dy = -dy;
 		quad[i][0] = cx + cs * dx - sn * dy;
 		quad[i][1] = cy + sn * dx + cs * dy;
+	}
+	if (multi) {
+		bool ok = engine_transform_apply_quad_layers(s, idx, n, sr, quad, INTERP_BICUBIC, label);
+		xfree(idx);
+		return ok;
 	}
 	return engine_transform_apply_quad(s, sr, quad, INTERP_BICUBIC, label);
 }

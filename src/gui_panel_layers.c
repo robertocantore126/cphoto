@@ -258,9 +258,13 @@ static void layers_drag(App *a, Rect list, int rh, int srh) {
 	if (u->released && u->active == uid("lp.row", 0) && !a->layer_dragging && layer_selected_count(d) > 1)
 		layer_select(s, a->drag_layer); /* a click, not a drag, on one of several: that one alone */
 	if (u->released && u->active == uid("lp.row", 0) && a->layer_dragging) {
-		int from = a->drag_layer, to = a->drag_target;
-		if (to > from) to--;
-		layer_reorder(s, from, to);
+		if (layer_selected_count(d) > 1) {
+			layer_reorder_selected(s, a->drag_target);
+		} else {
+			int from = a->drag_layer, to = a->drag_target;
+			if (to > from) to--;
+			layer_reorder(s, from, to);
+		}
 		a->layer_dragging = false;
 	}
 }

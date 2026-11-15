@@ -489,3 +489,58 @@ int layer_settle_parent(Document *d, int i) {
 	d->layers[i].parent_id = above->parent_id;
 	return i;
 }
+
+void layer_reorder_selected(Session *s, int slot) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || d->nlayers < 2) return;
+	int n = d->nlayers, cnt = 0, single = -1;
+	bool *in = xcalloc((size_t)n, 1);
+	for (int k = 0; k < n; k++) {
+		if (layer_in_move_set(d, k) && !d->layers[k].is_background) {
+			in[k] = true;
+			single = k;
+			cnt++;
+		}
+	}
+	if (cnt == 0) { xfree(in); return; }
+	if (cnt == 1) {
+		xfree(in);
+		int to = slot > single ? slot - 1 : slot;
+		layer_reorder(s, single, to);
+		return;
+	}
+	int min_i = d->layers[0].is_background ? 1 : 0;
+	slot = iclamp(slot, min_i, n);
+	uint64_t active_id = (d->active >= 0 && d->active < n) ? d->layers[d->active].id : 0;
+	uint64_t target_pid = 0;
+	if (cphoto_env_on("CPHOTO_GROUPS")) {
+		int ref = slot;
+		while (ref < n && in[ref]) ref++;
+		if (ref < n) {
+			const Layer *above = &d->layers[ref];
+			if (above->kind == LAYER_GROUP && above->expanded) target_pid = above->id;
+			else target_pid = above->parent_id;
+		}
+	}
+	Layer *tmp = xmalloc(sizeof(Layer) * (size_t)n);
+	int o = 0;
+	for (int k = 0; k < slot; k++) if (!in[k]) tmp[o++] = d->layers[k];
+	int moved_start = o;
+	for (int k = 0; k < n; k++) if (in[k]) tmp[o++] = d->layers[k];
+	int moved_end = o;
+	for (int k = slot; k < n; k++) if (!in[k]) tmp[o++] = d->layers[k];
+	if (cphoto_env_on("CPHOTO_GROUPS")) {
+		for (int k = moved_start; k < moved_end; k++) {
+			uint64_t lp = tmp[k].parent_id;
+			bool internal = false;
+			for (int j = moved_start; j < moved_end; j++) if (tmp[j].id == lp) { internal = true; break; }
+			if (!internal) tmp[k].parent_id = target_pid;
+		}
+	}
+	memcpy(d->layers, tmp, sizeof(Layer) * (size_t)n);
+	xfree(tmp);
+	xfree(in);
+	for (int k = 0; k < n; k++) if (d->layers[k].id == active_id) { d->active = k; break; }
+	session_invalidate(s, doc_bounds(d));
+	history_push(s, "Layer Order");
+}

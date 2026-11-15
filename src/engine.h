@@ -260,6 +260,7 @@ void layer_set_blend(Session *s, int index, BlendMode m);
 void layer_select(Session *s, int index);
 void layer_rename(Session *s, int index, const char *name);
 void layer_reorder(Session *s, int from, int to);
+void layer_reorder_selected(Session *s, int slot);
 void layer_toggle_lock(Session *s, int index, int which /* 0 transparent, 1 pixels, 2 position, 3 all */);
 
 /* Layer masks: grayscale coverage in the layer's pixel space, 1 = shown. */

@@ -171,8 +171,11 @@ static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
 	*frame = rect_make(0, 0, 0, 0);
 	for (int k = 0; k < d->nlayers; k++) {
 		const Layer *m = &d->layers[k];
-		if (!layer_in_move_set(d, k) || m->kind == LAYER_GROUP || m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL) continue;
-		Rect cb = surface_content_bounds(&m->pixels);
+		if (!layer_in_move_set(d, k) || m->kind == LAYER_GROUP) continue;
+		Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL)
+		          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
+		          : surface_content_bounds(&m->pixels);
+		if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
 		if (rect_is_empty(cb)) continue;
 		idx[n++] = k;
 		*frame = rect_union(*frame, rect_make(cb.x0 + m->ox, cb.y0 + m->oy, cb.x1 + m->ox, cb.y1 + m->oy));
