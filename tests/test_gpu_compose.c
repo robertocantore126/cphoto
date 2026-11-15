@@ -1,0 +1,119 @@
+/* Differential gate (E5): D3D11 GPU compositor vs CPU reference compose_region(). */
+#define PC_MEM_TAG MEM_MISC
+#include "compose.h"
+#include "doc.h"
+#include "ops.h"
+#include "trace/trace.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+
+static int g_fail;
+
+static void check(bool ok, const char *what) {
+	printf("  %-72s %s\n", what, ok ? "ok" : "FAIL");
+	if (!ok) g_fail++;
+}
+
+static void fill_pattern_layer(Layer *l, int w, int h, int seed) {
+	for (int y = 0; y < h; y++) {
+		for (int x = 0; x < w; x++) {
+			float px[4] = {
+				fmodf((float)(x * 7 + y * 3 + seed * 31), 255.0f) / 255.0f,
+				fmodf((float)(x * 5 + y * 11 + seed * 17), 255.0f) / 255.0f,
+				fmodf((float)(x * 13 + y * 2 + seed * 43), 255.0f) / 255.0f,
+				((x + y + seed) % 7 == 0) ? 0.0f : (0.25f + 0.75f * ((float)((x * 3 + y + seed) % 10) / 9.0f))
+			};
+			surface_write_pixel(&l->pixels, x, y, px);
+		}
+	}
+}
+
+static float max_diff(const float *a, const float *b, size_t n) {
+	float m = 0.0f;
+	for (size_t i = 0; i < n; i++) {
+		float d = fabsf(a[i] - b[i]);
+		if (d > m) m = d;
+	}
+	return m;
+}
+
+int main(void) {
+	trace_init();
+	printf("test_gpu_compose: D3D11 GPU vs CPU differential\n");
+	const int W = 96, H = 96;
+	Rect r = rect_make(0, 0, W, H);
+	float *cpu = xmalloc((size_t)W * H * 4 * sizeof(float));
+	float *gpu = xmalloc((size_t)W * H * 4 * sizeof(float));
+
+	Document *d = doc_new(W, H, MODE_RGB, SAMPLE_U8, NULL, "gpu");
+	fill_pattern_layer(&d->layers[0], W, H, 1);
+	Layer l1;
+	layer_init(&l1, d, "Top");
+	fill_pattern_layer(&l1, W, H, 2);
+	l1.opacity = 0.75f;
+	l1.fill_opacity = 0.85f;
+	l1.has_mask = true;
+	l1.mask_enabled = true;
+	for (int y = 0; y < H; y++)
+		for (int x = 0; x < W; x++) {
+			float m = (float)x / (float)W;
+			surface_write_pixel(&l1.mask, x, y, &m);
+		}
+	doc_insert_layer(d, d->nlayers, &l1);
+
+	/* Test every GPU blend mode against CPU reference */
+	float worst = 0.0f;
+	for (int m = BLEND_NORMAL; m < BLEND_COUNT; m++) {
+		if (m == BLEND_DISSOLVE) continue;
+		d->layers[1].blend = (BlendMode)m;
+		compose_region(d, r, cpu);
+		bool used_gpu = compose_region_gpu(d, r, gpu);
+		if (!used_gpu) {
+			check(false, "GPU compositor initialised and ran");
+			break;
+		}
+		float md = max_diff(cpu, gpu, (size_t)W * H * 4);
+		if (md > worst) worst = md;
+		if (md > 1e-3f) {
+			char msg[128];
+			snprintf(msg, sizeof msg, "blend %s (%d) max diff %.6f <= 1e-3", blend_name((BlendMode)m), m, md);
+			check(false, msg);
+		}
+	}
+	char msg[128];
+	snprintf(msg, sizeof msg, "all 26 blend modes + mask + opacity match CPU (worst %.6f)", worst);
+	check(worst <= 1e-3f, msg);
+
+	/* Test clipping mask */
+	Layer l2;
+	layer_init(&l2, d, "Clipped");
+	fill_pattern_layer(&l2, W, H, 3);
+	l2.clipped = true;
+	l2.blend = BLEND_MULTIPLY;
+	l2.opacity = 0.9f;
+	d->layers[1].blend = BLEND_NORMAL;
+	doc_insert_layer(d, d->nlayers, &l2);
+	compose_region(d, r, cpu);
+	bool used_gpu = compose_region_gpu(d, r, gpu);
+	float clip_diff = max_diff(cpu, gpu, (size_t)W * H * 4);
+	snprintf(msg, sizeof msg, "clipping mask matches CPU (diff %.6f)", clip_diff);
+	check(used_gpu && clip_diff <= 1e-3f, msg);
+
+	/* Test CPU fallback when an adjustment layer is added */
+	Layer adj;
+	layer_init(&adj, d, "Adj");
+	adj.kind = LAYER_ADJUSTMENT;
+	adj.adjust = adjust_default(ADJ_INVERT);
+	doc_insert_layer(d, d->nlayers, &adj);
+	used_gpu = compose_region_gpu(d, r, gpu);
+	compose_region(d, r, cpu);
+	check(!used_gpu && max_diff(cpu, gpu, (size_t)W * H * 4) == 0.0f,
+		"adjustment layer falls back cleanly to CPU");
+
+	xfree(cpu);
+	xfree(gpu);
+	doc_free(d);
+	printf("test_gpu_compose: %s\n", g_fail ? "FAILED" : "OK");
+	return g_fail ? 1 : 0;
+}

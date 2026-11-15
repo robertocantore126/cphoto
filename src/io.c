@@ -687,18 +687,7 @@ Document *io_open(const wchar_t *path, char *err, size_t errcap) {
 	return d;
 }
 
-typedef struct { const Document *d; uint8_t *rgba; } FlatJob;
-
-static void flat_band(void *ctx, int i) {
-	FlatJob *j = ctx;
-	int w = j->d->w;
-	Rect b = rect_make(0, i * TILE_SIZE, w, imin((i + 1) * TILE_SIZE, j->d->h));
-	size_t n = (size_t)rect_w(b) * rect_h(b);
-	float *buf = compose_scratch(n * 4);
-	compose_region(j->d, b, buf);
-	uint8_t *o = j->rgba + (size_t)b.y0 * w * 4;
-	for (size_t k = 0; k < n * 4; k++) o[k] = (uint8_t)(fclamp(buf[k], 0, 1) * 255 + 0.5f);
-}
+/* ---- flat images ---- */
 
 bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err, size_t errcap) {
 	PC_ZONE_BEGIN("io.save", CAT_IO);
@@ -723,19 +712,35 @@ bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err
 		}
 		const wchar_t *ext = ext_of(path);
 		bool jpg = _wcsicmp(ext, L"jpg") == 0 || _wcsicmp(ext, L"jpeg") == 0;
-		uint8_t *rgba = xmalloc((size_t)d->w * d->h * 4);
-		FlatJob job = { d, rgba };
-		par_for((d->h + TILE_SIZE - 1) / TILE_SIZE, flat_band, &job);
-		if (jpg) { /* JPEG has no alpha: flatten over white, as Photoshop's export does */
-			for (size_t k = 0; k < (size_t)d->w * d->h; k++) {
-				uint8_t *p = rgba + k * 4;
-				int a = p[3];
-				for (int c = 0; c < 3; c++) p[c] = (uint8_t)((p[c] * a + 255 * (255 - a) + 127) / 255);
-				p[3] = 255;
-			}
+		PlatImgEncoder *enc = plat_image_encode_begin(path, d->w, d->h, jpg, jpeg_quality);
+		if (!enc) {
+			snprintf(err, errcap, "Could not write the image.");
+			PC_ZONE_END();
+			return false;
 		}
-		ok = plat_image_encode(path, d->w, d->h, rgba, jpg, jpeg_quality);
-		xfree(rgba);
+		int max_bh = imin(TILE_SIZE, d->h);
+		uint8_t *band_rgba = xmalloc((size_t)d->w * (size_t)max_bh * 4);
+		ok = true;
+		for (int y0 = 0; ok && y0 < d->h; y0 += TILE_SIZE) {
+			int bh = imin(TILE_SIZE, d->h - y0);
+			Rect b = rect_make(0, y0, d->w, y0 + bh);
+			size_t n = (size_t)d->w * (size_t)bh;
+			float *buf = compose_scratch(n * 4);
+			compose_region(d, b, buf);
+			for (size_t k = 0; k < n * 4; k++)
+				band_rgba[k] = (uint8_t)(fclamp(buf[k], 0, 1) * 255 + 0.5f);
+			if (jpg) { /* JPEG has no alpha: flatten over white, as Photoshop's export does */
+				for (size_t k = 0; k < n; k++) {
+					uint8_t *p = band_rgba + k * 4;
+					int a = p[3];
+					for (int c = 0; c < 3; c++) p[c] = (uint8_t)((p[c] * a + 255 * (255 - a) + 127) / 255);
+					p[3] = 255;
+				}
+			}
+			ok = plat_image_encode_band(enc, bh, band_rgba);
+		}
+		xfree(band_rgba);
+		ok = plat_image_encode_end(enc, ok);
 		if (!ok) snprintf(err, errcap, "Could not write the image.");
 	}
 	PC_ZONE_END();

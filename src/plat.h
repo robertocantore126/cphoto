@@ -76,6 +76,10 @@ size_t plat_utf16_to_utf8(const wchar_t *s, char *out, size_t cap);
 /* image codecs (PNG, JPEG, BMP, GIF, TIFF in; PNG, JPEG out), straight RGBA8 rows */
 bool plat_image_decode(const wchar_t *path, int *w, int *h, uint8_t **rgba);
 bool plat_image_encode(const wchar_t *path, int w, int h, const uint8_t *rgba, bool jpeg, int quality);
+typedef struct PlatImgEncoder PlatImgEncoder;
+PlatImgEncoder *plat_image_encode_begin(const wchar_t *path, int w, int h, bool jpeg, int quality);
+bool plat_image_encode_band(PlatImgEncoder *enc, int bh, const uint8_t *rgba);
+bool plat_image_encode_end(PlatImgEncoder *enc, bool ok);
 void plat_image_init(void);
 bool plat_image_decode_memory(const void *data, size_t n, int *w, int *h, uint8_t **rgba);
 bool plat_image_encode_png_memory(int w, int h, const uint8_t *rgba, uint8_t **out, size_t *n);
@@ -86,5 +90,20 @@ bool plat_clipboard_has_image(void);
 bool plat_clipboard_get_image(int *w, int *h, uint8_t **rgba);
 bool plat_clipboard_set_image(int w, int h, const uint8_t *rgba);
 uint32_t plat_clipboard_sequence(void);
+
+/* D3D11 GPU compositor (plat_gpu_win32.c, E5): composites a tile of RGBA float layers
+ * via an HLSL compute shader. Returns false if D3D11 is unavailable. */
+typedef struct PlatGpu PlatGpu;
+typedef struct {
+	const float *rgba;   /* w*h*4 floats */
+	const float *mask;   /* NULL or w*h floats */
+	int blend;           /* BlendMode */
+	float opacity;
+	float fill_opacity;
+	bool clipped;
+} PlatGpuLayer;
+PlatGpu *plat_gpu_create(void);
+void plat_gpu_destroy(PlatGpu *g);
+bool plat_gpu_compose_tile(PlatGpu *g, int w, int h, const PlatGpuLayer *layers, int nlayers, float *out_rgba);
 
 #endif

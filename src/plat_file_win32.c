@@ -5,7 +5,7 @@
 #include "trace/trace.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
-#include <io.h>
+#include <corecrt_io.h>
 #include <stdio.h>
 
 _Static_assert(sizeof(PlatRw) == sizeof(SRWLOCK), "PlatRw must hold an SRWLOCK");

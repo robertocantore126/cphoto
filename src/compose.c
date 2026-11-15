@@ -414,6 +414,65 @@ void compose_region(const Document *d, Rect r, float *out) {
 	compose_list(d, 0, first_layer(d, r), r, out, NULL, NULL, base_alpha, 0);
 }
 
+static bool gpu_can_compose_doc(const Document *d) {
+	if (!d || d->nlayers <= 0) return false;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = &d->layers[i];
+		if (!l->visible) continue;
+		if (l->kind != LAYER_RASTER || l->parent_id != 0 || l->blend == BLEND_DISSOLVE) return false;
+		if (l->fx && (l->fx->on || l->fx->n > 0)) return false;
+		if (l->knockout != 0 || !layer_blend_if_is_default(l) || l->blend_interior) return false;
+	}
+	return true;
+}
+
+static PlatGpu *gpu_singleton(void) {
+	static PlatRw lock;
+	static PlatGpu *gpu;
+	static bool tried;
+	plat_rw_exclusive(&lock);
+	if (!tried) {
+		tried = true;
+		gpu = plat_gpu_create();
+	}
+	plat_rw_exclusive_done(&lock);
+	return gpu;
+}
+
+bool compose_region_gpu(const Document *d, Rect r, float *out) {
+	if (!gpu_can_compose_doc(d)) { compose_region(d, r, out); return false; }
+	PlatGpu *g = gpu_singleton();
+	if (!g) { compose_region(d, r, out); return false; }
+	int w = rect_w(r), h = rect_h(r);
+	size_t n = (size_t)w * (size_t)h;
+	PlatGpuLayer *gl = xcalloc((size_t)d->nlayers, sizeof *gl);
+	float **bufs = xcalloc((size_t)d->nlayers * 2, sizeof *bufs);
+	int ng = 0;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = &d->layers[i];
+		if (!l->visible || l->opacity <= 0.0f) continue;
+		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
+		float *rgba = xmalloc(n * 4 * sizeof(float));
+		surface_read_rgba_region(&l->pixels, lr, rgba);
+		bufs[ng * 2] = rgba;
+		float *mask = NULL;
+		if (l->has_mask && l->mask_enabled) {
+			mask = xmalloc(n * sizeof(float));
+			surface_read_mask_region(&l->mask, lr, mask);
+			bufs[ng * 2 + 1] = mask;
+		}
+		gl[ng++] = (PlatGpuLayer){
+			rgba, mask, (int)l->blend, l->opacity, l->fill_opacity, l->clipped
+		};
+	}
+	bool ok = plat_gpu_compose_tile(g, w, h, gl, ng, out);
+	for (int i = 0; i < ng * 2; i++) xfree(bufs[i]);
+	xfree(bufs);
+	xfree(gl);
+	if (!ok) compose_region(d, r, out);
+	return ok;
+}
+
 /* ---- display cache ---- */
 
 void cache_init(CompCache *c, int w, int h) {
@@ -631,7 +690,9 @@ static void compose_tile(void *ctx, int i) {
 		memset(buf, 0, (size_t)n * 4 * sizeof(float));
 		float *base_alpha = scratch_get(2, (size_t)n);
 		PC_COUNT(C_PIXELS_COMPOSED, n);
-		compose_list(j->d, 0, first_layer(j->d, r), r, buf, NULL, NULL, base_alpha, 0);
+		const char *gpu_env = getenv("CPHOTO_GPU_COMPOSE");
+		if (gpu_env && strcmp(gpu_env, "1") == 0) compose_region_gpu(j->d, r, buf);
+		else compose_list(j->d, 0, first_layer(j->d, r), r, buf, NULL, NULL, base_alpha, 0);
 	}
 	t_shift = 0;
 	if (L > 0) c->lowres[t] = 1;

@@ -8,6 +8,8 @@
 
 /* Straight RGBA f32 of the visible layer stack over transparency, rect_w*rect_h*4 floats. */
 void compose_region(const Document *d, Rect r, float *out);
+/* D3D11 GPU compositor (E5): composites r on GPU if eligible, else falls back to CPU. */
+bool compose_region_gpu(const Document *d, Rect r, float *out);
 /* A fill layer's straight RGBA over lr (layer space), before its mask and blend. */
 void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src);
 /* A per-worker buffer of at least nfloats floats for compose_region's output, reused across calls:

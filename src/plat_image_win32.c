@@ -7,6 +7,7 @@
 #define COBJMACROS
 #include <windows.h>
 #include <objbase.h>
+#include <wincodec.h>
 
 typedef struct { UINT32 GdiplusVersion; void *DebugEventCallback; BOOL SuppressBackgroundThread; BOOL SuppressExternalCodecs; } GdiplusStartupInput;
 typedef struct { INT X, Y, Width, Height; } GpRect;
@@ -157,5 +158,112 @@ bool plat_image_encode(const wchar_t *path, int w, int h, const uint8_t *rgba, b
 	if (ok) ok = plat_atomic_replace(tmp, path);
 	else plat_file_delete(tmp);
 	PC_ZONE_END();
+	return ok;
+}
+
+struct PlatImgEncoder {
+	IWICImagingFactory *factory;
+	IWICStream *stream;
+	IWICBitmapEncoder *encoder;
+	IWICBitmapFrameEncode *frame;
+	uint8_t *band;
+	size_t band_cap;
+	int w, h, rows_written;
+	bool jpeg;
+	wchar_t dest[520];
+	wchar_t tmp[600];
+};
+
+PlatImgEncoder *plat_image_encode_begin(const wchar_t *path, int w, int h, bool jpeg, int quality) {
+	if (!path || w <= 0 || h <= 0 || wcslen(path) >= 520) return NULL;
+	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	PlatImgEncoder *e = xcalloc(1, sizeof *e);
+	e->w = w; e->h = h; e->jpeg = jpeg;
+	wcscpy_s(e->dest, 520, path);
+	if (!plat_atomic_temp_path(path, e->tmp, 600)) { xfree(e); return NULL; }
+	HRESULT hr = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
+		&IID_IWICImagingFactory, (void **)&e->factory);
+	if (FAILED(hr)) goto fail;
+	hr = IWICImagingFactory_CreateStream(e->factory, &e->stream);
+	if (FAILED(hr)) goto fail;
+	hr = IWICStream_InitializeFromFilename(e->stream, e->tmp, GENERIC_WRITE);
+	if (FAILED(hr)) goto fail;
+	hr = IWICImagingFactory_CreateEncoder(e->factory,
+		jpeg ? &GUID_ContainerFormatJpeg : &GUID_ContainerFormatPng, NULL, &e->encoder);
+	if (FAILED(hr)) goto fail;
+	hr = IWICBitmapEncoder_Initialize(e->encoder, (IStream *)e->stream, WICBitmapEncoderNoCache);
+	if (FAILED(hr)) goto fail;
+	IPropertyBag2 *props = NULL;
+	hr = IWICBitmapEncoder_CreateNewFrame(e->encoder, &e->frame, &props);
+	if (FAILED(hr)) { if (props) IPropertyBag2_Release(props); goto fail; }
+	if (props && jpeg) {
+		PROPBAG2 opt = { 0 };
+		opt.pstrName = L"ImageQuality";
+		VARIANT val;
+		VariantInit(&val);
+		val.vt = VT_R4;
+		val.fltVal = (float)iclamp(quality, 1, 100) / 100.0f;
+		IPropertyBag2_Write(props, 1, &opt, &val);
+	}
+	hr = IWICBitmapFrameEncode_Initialize(e->frame, props);
+	if (props) IPropertyBag2_Release(props);
+	if (FAILED(hr)) goto fail;
+	hr = IWICBitmapFrameEncode_SetSize(e->frame, (UINT)w, (UINT)h);
+	if (FAILED(hr)) goto fail;
+	WICPixelFormatGUID fmt = jpeg ? GUID_WICPixelFormat24bppBGR : GUID_WICPixelFormat32bppBGRA;
+	hr = IWICBitmapFrameEncode_SetPixelFormat(e->frame, &fmt);
+	if (FAILED(hr)) goto fail;
+	return e;
+fail:
+	plat_image_encode_end(e, false);
+	return NULL;
+}
+
+bool plat_image_encode_band(PlatImgEncoder *e, int bh, const uint8_t *rgba) {
+	if (!e || !rgba || bh <= 0 || e->rows_written + bh > e->h) return false;
+	size_t bpp = e->jpeg ? 3u : 4u;
+	size_t stride = (size_t)e->w * bpp;
+	if (stride > SIZE_MAX / (size_t)bh) return false;
+	size_t need = stride * (size_t)bh;
+	if (e->band_cap < need) {
+		xfree(e->band);
+		e->band = xmalloc(need);
+		e->band_cap = need;
+	}
+	size_t npix = (size_t)e->w * (size_t)bh;
+	if (e->jpeg) {
+		for (size_t k = 0; k < npix; k++) {
+			const uint8_t *s = rgba + k * 4;
+			uint8_t *o = e->band + k * 3;
+			o[0] = s[2]; o[1] = s[1]; o[2] = s[0];
+		}
+	} else {
+		for (size_t k = 0; k < npix; k++) {
+			const uint8_t *s = rgba + k * 4;
+			uint8_t *o = e->band + k * 4;
+			o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = s[3];
+		}
+	}
+	HRESULT hr = IWICBitmapFrameEncode_WritePixels(e->frame, (UINT)bh, (UINT)stride, (UINT)need, e->band);
+	if (FAILED(hr)) return false;
+	e->rows_written += bh;
+	return true;
+}
+
+bool plat_image_encode_end(PlatImgEncoder *e, bool ok) {
+	if (!e) return false;
+	if (ok) {
+		if (e->rows_written != e->h) ok = false;
+		if (ok && FAILED(IWICBitmapFrameEncode_Commit(e->frame))) ok = false;
+		if (ok && FAILED(IWICBitmapEncoder_Commit(e->encoder))) ok = false;
+	}
+	if (e->frame) IWICBitmapFrameEncode_Release(e->frame);
+	if (e->encoder) IWICBitmapEncoder_Release(e->encoder);
+	if (e->stream) IWICStream_Release(e->stream);
+	if (e->factory) IWICImagingFactory_Release(e->factory);
+	xfree(e->band);
+	if (ok) ok = plat_atomic_replace(e->tmp, e->dest);
+	else plat_file_delete(e->tmp);
+	xfree(e);
 	return ok;
 }

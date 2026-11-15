@@ -360,33 +360,57 @@ static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, co
 	return ok;
 }
 
-/* The composite, R G B then its transparency, composed a band at a time: each channel's rows
- * are kept packed in memory until the four are written in order. */
-static bool write_merged(FILE *f, bool psb, const Document *d) {
+/* The composite, R G B then its transparency, composed a band at a time: channel 0 streams
+ * directly into f after a placeholder counts table; channels 1..3 stream to temp files and
+ * are appended in order so peak RAM stays O(w * BAND). */
+static bool write_merged(FILE *f, bool psb, const Document *d, const wchar_t *path) {
 	int w = d->w, h = d->h;
 	size_t csz = psb ? 4 : 2;
+	size_t counts_bytes = (size_t)h * 4 * csz;
 	uint8_t *counts = xcalloc((size_t)h * 4, csz);
-	PsdW data[4];
-	for (int c = 0; c < 4; c++) pw_init(&data[c]);
+	bool ok = wr_u16(f, 1);
+	long long counts_at = _ftelli64(f);
+	if (counts_at < 0) ok = false;
+	ok = ok && wr_b(f, counts, counts_bytes);
+	FILE *ch_f[4] = { f, NULL, NULL, NULL };
+	wchar_t ch_tmp[4][600] = { { 0 } };
+	for (int c = 1; ok && c < 4; c++) {
+		if (!plat_atomic_temp_path(path, ch_tmp[c], 600) || !(ch_f[c] = _wfopen(ch_tmp[c], L"w+b")))
+			ok = false;
+	}
 	float *band = xmalloc((size_t)w * BAND * 4 * sizeof(float));
 	uint8_t *row = xmalloc((size_t)w), *rle = xmalloc((size_t)w + (size_t)w / 64 + 16);
-	bool ok = true;
 	for (int y0 = 0; ok && y0 < h; y0 += BAND) {
 		int bh = imin(BAND, h - y0);
 		compose_region(d, rect_make(0, y0, w, y0 + bh), band);
 		for (int c = 0; ok && c < 4; c++)
-			for (int dy = 0; dy < bh; dy++) {
+			for (int dy = 0; ok && dy < bh; dy++) {
 				for (int x = 0; x < w; x++) row[x] = (uint8_t)lroundf(fclamp(band[((size_t)dy * w + x) * 4 + c], 0, 1) * 255.0f);
 				size_t n = packbits(row, w, rle);
 				if (!psb && n > 0xFFFFu) { ok = false; break; }
-				pw_bytes(&data[c], rle, n);
+				ok = wr_b(ch_f[c], rle, n);
 				size_t at = ((size_t)c * h + (size_t)(y0 + dy)) * csz;
 				if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
 				else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
 			}
 	}
-	ok = ok && wr_u16(f, 1) && wr_b(f, counts, (size_t)h * 4 * csz);
-	for (int c = 0; c < 4; c++) { ok = ok && wr_b(f, data[c].b, data[c].n); pw_free(&data[c]); }
+	uint8_t copy[65536];
+	for (int c = 1; c < 4; c++) {
+		if (ok && ch_f[c]) {
+			if (fflush(ch_f[c]) != 0 || _fseeki64(ch_f[c], 0, SEEK_SET) != 0) ok = false;
+			while (ok) {
+				size_t nr = fread(copy, 1, sizeof copy, ch_f[c]);
+				if (nr > 0 && !wr_b(f, copy, nr)) ok = false;
+				if (nr < sizeof copy) { if (ferror(ch_f[c])) ok = false; break; }
+			}
+		}
+		if (ch_f[c]) fclose(ch_f[c]);
+		if (ch_tmp[c][0]) plat_file_delete(ch_tmp[c]);
+	}
+	long long end_at = ok ? _ftelli64(f) : -1;
+	if (ok && (end_at < 0 || _fseeki64(f, counts_at, SEEK_SET) != 0 ||
+		!wr_b(f, counts, counts_bytes) || _fseeki64(f, end_at, SEEK_SET) != 0))
+		ok = false;
 	xfree(counts); xfree(band); xfree(row); xfree(rle);
 	return ok;
 }
@@ -459,7 +483,7 @@ bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_
 	long long lm_end = ok ? _ftelli64(f) : -1;
 	if (ok && (lm_end < lm_at + (psb ? 8 : 4) || !patch_len(f, psb, lm_at, (uint64_t)(lm_end - lm_at - (psb ? 8 : 4)))))
 		ok = false;
-	ok = ok && write_merged(f, psb, d);
+	ok = ok && write_merged(f, psb, d, path);
 	if (ok) ok = plat_atomic_commit_file(f, tmp, path);
 	else plat_atomic_abort_file(f, tmp);
 	PC_ZONE_END();
