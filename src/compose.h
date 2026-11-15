@@ -50,7 +50,25 @@ typedef struct {
 	int preview_level;
 	int bd_level;
 	uint8_t *lowres;
+	/* D1: tiled display cache for giant documents (>512 MB mip pyramid). */
+	int dense_from;    /* finest level kept densely in lvl[] (0 when doc fits) */
+	Rect view_rect;    /* last visible doc rect (for progressive priority) */
+	uint8_t *bg_dirty; /* per level-0 tile: 1 if dense_from needs background recompose */
+	void *tile_cache;  /* CompTileCache* for LRU tiles at levels 0..dense_from-1 */
 } CompCache;
+
+#define COMP_CACHE_MAX_BYTES (512ULL << 20)
+#define COMP_DENSE_BUDGET    (384ULL << 20)
+size_t cache_budget_bytes(void);
+const uint8_t *cache_tile_ptr(const CompCache *c, int level, int tx, int ty);
+const uint8_t *cache_px(const CompCache *c, int level, int x, int y);
+bool cache_step_bg(CompCache *c, const Document *d, int max_tiles);
+void comp_tile_cache_free(CompCache *c);
+void comp_tile_cache_inval(CompCache *c, Rect r);
+void comp_tile_cache_inval_all(CompCache *c);
+uint8_t *comp_tile_cache_put(CompCache *c, int level, int tx, int ty);
+void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, int L, uint8_t *dst, int dst_stride);
+void cache_refresh_mips(CompCache *c, int L, Rect changed);
 
 void cache_init(CompCache *c, int w, int h);
 void cache_free(CompCache *c);

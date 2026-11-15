@@ -491,47 +491,6 @@ bool compose_region_gpu(const Document *d, Rect r, float *out) {
 
 /* ---- display cache ---- */
 
-void cache_init(CompCache *c, int w, int h) {
-	memset(c, 0, sizeof *c);
-	c->w = w;
-	c->h = h;
-	int lw = w, lh = h;
-	for (int k = 0; k < MIP_MAX; k++) {
-		c->lw[k] = lw;
-		c->lh[k] = lh;
-		c->lvl[k] = pc_calloc((size_t)lw * lh, 4, MEM_CACHE);
-		c->levels = k + 1;
-		if (lw <= 1 && lh <= 1) break;
-		lw = imax(1, (lw + 1) / 2);
-		lh = imax(1, (lh + 1) / 2);
-	}
-	c->tw = (w + TILE_SIZE - 1) / TILE_SIZE;
-	c->th = (h + TILE_SIZE - 1) / TILE_SIZE;
-	c->dirty = pc_alloc((size_t)c->tw * c->th, MEM_CACHE);
-	c->list = pc_alloc(sizeof(int) * (size_t)c->tw * c->th, MEM_CACHE);
-	cache_invalidate_all(c);
-}
-
-void cache_free(CompCache *c) {
-	cache_backdrop_end(c);
-	for (int k = 0; k < c->levels; k++) xfree(c->lvl[k]);
-	xfree(c->dirty);
-	xfree(c->list);
-	memset(c, 0, sizeof *c);
-}
-
-void cache_invalidate(CompCache *c, Rect r) {
-	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
-	if (rect_is_empty(r)) return;
-	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
-		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++)
-			c->dirty[ty * c->tw + tx] = 1;
-}
-
-void cache_invalidate_all(CompCache *c) {
-	memset(c->dirty, 1, (size_t)c->tw * c->th);
-}
-
 typedef struct {
 	CompCache *c;
 	const Document *d;
@@ -690,29 +649,31 @@ static Rect rect_at_level(Rect r, int L) {
 	return rect_make(r.x0 >> L, r.y0 >> L, (r.x1 + m) >> L, (r.y1 + m) >> L);
 }
 
-static void compose_tile(void *ctx, int i) {
-	ComposeJob *j = ctx;
-	CompCache *c = j->c;
-	int t = j->list[i];
-	int tx = t % c->tw, ty = t / c->tw;
-	int L = j->level;
-	Rect r = rect_at_level(rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->w, c->h)), L);
+void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, int L, uint8_t *dst, int dst_stride) {
+	int t = ty * c->tw + tx;
+	Rect r = dst
+		? rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->lw[L], c->lh[L]))
+		: rect_at_level(rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->w, c->h)), L);
 	int w = rect_w(r), h = rect_h(r);
+	if (w <= 0 || h <= 0) return;
 	PC_ZONE_BEGIN("compose.tile", CAT_WORKER);
 	float *buf = compose_scratch((size_t)w * h * 4);
 	t_shift = L;
-	if (!compose_over_backdrop(c, j->d, t, r, buf)) {
+	if (dst || !compose_over_backdrop(c, d, t, r, buf)) {
 		int64_t n = (int64_t)w * h;
 		memset(buf, 0, (size_t)n * 4 * sizeof(float));
 		float *base_alpha = scratch_get(2, (size_t)n);
 		PC_COUNT(C_PIXELS_COMPOSED, n);
-		if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(j->d, r, buf);
-		else compose_list(j->d, 0, first_layer(j->d, r), r, buf, NULL, NULL, base_alpha, 0);
+		if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(d, r, buf);
+		else compose_list(d, 0, first_layer(d, r), r, buf, NULL, NULL, base_alpha, 0);
 	}
 	t_shift = 0;
-	if (L > 0) c->lowres[t] = 1;
+	if (!dst && L > 0 && c->lowres) c->lowres[t] = 1;
+	uint8_t *base = dst ? dst : c->lvl[L];
+	int stride = dst ? dst_stride : c->lw[L];
+	int ox = dst ? 0 : r.x0, oy = dst ? 0 : r.y0;
 	for (int y = 0; y < h; y++) {
-		uint8_t *o = c->lvl[L] + ((size_t)(r.y0 + y) * c->lw[L] + r.x0) * 4;
+		uint8_t *o = base + ((size_t)(oy + y) * stride + ox) * 4;
 		const float *s = buf + (size_t)y * w * 4;
 		for (int x = 0; x < w; x++, o += 4, s += 4) {
 			float a = fclamp(s[3], 0, 1);
@@ -724,6 +685,13 @@ static void compose_tile(void *ctx, int i) {
 	}
 	PC_COUNT(C_TILES_COMPOSED, 1);
 	PC_ZONE_END();
+}
+
+static void compose_tile(void *ctx, int i) {
+	ComposeJob *j = ctx;
+	CompCache *c = j->c;
+	int t = j->list[i];
+	cache_compose_level_tile(c, j->d, t % c->tw, t / c->tw, j->level, NULL, 0);
 }
 
 typedef struct { CompCache *c; int k; Rect r; } MipJob;
@@ -745,27 +713,7 @@ static void mip_rows(void *ctx, int i) {
 	}
 }
 
-Rect cache_update(CompCache *c, const Document *d) {
-	int count = 0;
-	for (int i = 0; i < c->tw * c->th; i++) if (c->dirty[i]) count++;
-	if (!count) return rect_make(0, 0, 0, 0);
-	PC_ZONE_BEGIN("compose.update", CAT_CPU);
-	int *list = c->list; /* kept from cache_init: an update allocates nothing */
-	Rect changed = { 0, 0, 0, 0 };
-	count = 0;
-	for (int i = 0; i < c->tw * c->th; i++) {
-		if (!c->dirty[i]) continue;
-		list[count++] = i;
-		c->dirty[i] = 0;
-		changed = rect_union(changed, tile_rect(i % c->tw, i / c->tw));
-	}
-	/* during a drag over a kept backdrop: at the level the canvas shows (cache_backdrop_begin) */
-	int L = 0;
-	if (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers && d->layers[c->bd_layer].id == c->bd_id) L = c->bd_level;
-	ComposeJob job = { c, d, list, L };
-	par_for(count, compose_tile, &job);
-	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
-	/* refresh mips over the changed region, level by level, from the level composed */
+void cache_refresh_mips(CompCache *c, int L, Rect changed) {
 	PC_ZONE_BEGIN_ID(mip, "compose.mip", CAT_CPU);
 	Rect r = rect_isect(rect_at_level(changed, L), rect_make(0, 0, c->lw[L], c->lh[L]));
 	for (int k = L + 1; k < c->levels; k++) {
@@ -777,20 +725,61 @@ Rect cache_update(CompCache *c, const Document *d) {
 		PC_COUNT(C_MIP_TILES, ((int64_t)rect_w(r) * rect_h(r) + TILE_SIZE * TILE_SIZE - 1) / (TILE_SIZE * TILE_SIZE));
 	}
 	PC_ZONE_END_ID(mip);
+}
+
+static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
+	Rect vis = rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h));
+	if (rect_is_empty(vis)) vis = rect_make(0, 0, c->w, c->h);
+	Rect lr = rect_isect(rect_at_level(vis, L), rect_make(0, 0, c->lw[L], c->lh[L]));
+	if (rect_is_empty(lr)) return lr;
+	int tx0 = tile_of(lr.x0), tx1 = tile_of(lr.x1 - 1);
+	int ty0 = tile_of(lr.y0), ty1 = tile_of(lr.y1 - 1);
+	Rect changed = { 0, 0, 0, 0 };
+	for (int ty = ty0; ty <= ty1; ty++) {
+		for (int tx = tx0; tx <= tx1; tx++) {
+			if (!cache_tile_ptr(c, L, tx, ty)) {
+				uint8_t *buf = comp_tile_cache_put(c, L, tx, ty);
+				cache_compose_level_tile(c, d, tx, ty, L, buf, TILE_SIZE);
+				changed = rect_union(changed, rect_make((tx * TILE_SIZE) << L, (ty * TILE_SIZE) << L,
+					((tx + 1) * TILE_SIZE) << L, ((ty + 1) * TILE_SIZE) << L));
+			}
+		}
+	}
+	int vx0 = tile_of(vis.x0), vx1 = tile_of(vis.x1 - 1);
+	int vy0 = tile_of(vis.y0), vy1 = tile_of(vis.y1 - 1);
+	for (int ty = vy0; ty <= vy1; ty++)
+		for (int tx = vx0; tx <= vx1; tx++)
+			c->dirty[ty * c->tw + tx] = 0;
+	if (!rect_is_empty(changed)) c->generation++;
+	return rect_isect(changed, rect_make(0, 0, c->w, c->h));
+}
+
+Rect cache_update(CompCache *c, const Document *d) {
+	int disp_L = iclamp(c->preview_level, 0, c->levels - 1);
+	if (c->dense_from > 0 && disp_L < c->dense_from) return update_tiled_view(c, d, disp_L);
+	int count = 0;
+	for (int i = 0; i < c->tw * c->th; i++) if (c->dirty[i]) count++;
+	if (!count) return rect_make(0, 0, 0, 0);
+	PC_ZONE_BEGIN("compose.update", CAT_CPU);
+	int *list = c->list;
+	Rect changed = { 0, 0, 0, 0 };
+	count = 0;
+	for (int i = 0; i < c->tw * c->th; i++) {
+		if (!c->dirty[i]) continue;
+		list[count++] = i;
+		c->dirty[i] = 0;
+		changed = rect_union(changed, tile_rect(i % c->tw, i / c->tw));
+	}
+	int L = c->dense_from;
+	if (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers && d->layers[c->bd_layer].id == c->bd_id)
+		L = imax(c->bd_level, c->dense_from);
+	else if (c->dense_from > 0 && disp_L > c->dense_from)
+		L = disp_L;
+	ComposeJob job = { c, d, list, L };
+	par_for(count, compose_tile, &job);
+	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
+	cache_refresh_mips(c, L, changed);
 	c->generation++;
 	PC_ZONE_END();
 	return changed;
-}
-
-void cache_count_visible(const CompCache *c, Rect r) {
-	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
-	if (rect_is_empty(r)) return;
-	int64_t hit = 0, miss = 0;
-	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
-		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
-			if (c->dirty[ty * c->tw + tx]) miss++;
-			else hit++;
-		}
-	PC_COUNT(C_COMP_CACHE_HIT, hit);
-	PC_COUNT(C_COMP_CACHE_MISS, miss);
 }

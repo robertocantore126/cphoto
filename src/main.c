@@ -531,13 +531,19 @@ static int run_headless_cli(int argc, wchar_t **argv, int at) {
 static void start_scratch(void) {
 	wchar_t dir[MAX_PATH] = L"";
 	int64_t budget = (int64_t)(plat_physical_memory() / 2);
+	bool explicit_budget = false;
 	int argc = 0;
 	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 	for (int i = 1; argv && i + 1 < argc; i++) {
 		if (wcscmp(argv[i], L"--scratch") == 0) wcsncpy(dir, argv[i + 1], MAX_PATH - 1);
-		if (wcscmp(argv[i], L"--tile-budget-mb") == 0) budget = _wtoi64(argv[i + 1]) << 20;
+		if (wcscmp(argv[i], L"--tile-budget-mb") == 0) { budget = _wtoi64(argv[i + 1]) << 20; explicit_budget = true; }
 	}
 	if (argv) LocalFree(argv);
+	if (!explicit_budget && cphoto_env_on("CPHOTO_TILED_DISPLAY")) {
+		int64_t cb = (int64_t)cache_budget_bytes();
+		if (budget > cb + (256LL << 20)) budget -= cb;
+		else if (budget > (256LL << 20)) budget = 256LL << 20;
+	}
 	if (budget <= 0) return;
 	if (!dir[0]) {
 		if (plat_dir_exists(L"E:\\")) wcscpy(dir, L"E:\\cphoto-scratch");

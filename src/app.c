@@ -653,4 +653,5 @@ void app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
 	app_transform_poll(a);
 	app_ai_poll(a);
+	if (a->s.doc && !a->s.dragging) cache_step_bg(&a->s.cache, a->s.doc, 8);
 }

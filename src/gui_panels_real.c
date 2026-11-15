@@ -17,10 +17,10 @@ static inline uint32_t nav_checker(uint32_t r, uint32_t g, uint32_t b, uint32_t 
 static void nav_draw_thumb(App *a, Rect tr, const CompCache *c) {
 	Ui *u = &a->ui;
 	Rect clip = rect_isect(tr, rect_make(0, 0, u->fb.w, u->fb.h));
-	if (rect_is_empty(clip) || !c->lvl[0]) return;
+	if (rect_is_empty(clip) || c->levels <= 0 || !c->lvl[c->dense_from]) return;
 	int tw = rect_w(tr), th = rect_h(tr);
-	int lvl = 0;
-	for (int k = 1; k < c->levels; k++)
+	int lvl = c->dense_from;
+	for (int k = c->dense_from + 1; k < c->levels; k++)
 		if (c->lw[k] >= tw && c->lh[k] >= th) lvl = k;
 	const uint8_t *src = c->lvl[lvl];
 	int sw = c->lw[lvl], sh = c->lh[lvl];
@@ -99,10 +99,10 @@ void gui_panels_real_navigator(App *a, Rect body) {
 static void hist_recompute(App *a) {
 	Session *s = &a->s;
 	const CompCache *c = &s->cache;
-	if (!s->doc || !c->lvl[0]) return;
+	if (!s->doc || c->levels <= 0 || !c->lvl[c->dense_from]) return;
 	memset(a->hist_bins, 0, sizeof a->hist_bins);
-	int lvl = 0;
-	for (int k = 0; k < c->levels; k++) {
+	int lvl = c->dense_from;
+	for (int k = c->dense_from; k < c->levels; k++) {
 		lvl = k;
 		if ((int64_t)c->lw[k] * c->lh[k] <= 300000) break;
 	}
@@ -210,8 +210,8 @@ void gui_panels_real_info(App *a, Rect body) {
 		dx = (int)floor(fdx);
 		dy = (int)floor(fdy);
 		has_pt = true;
-		if (dx >= 0 && dy >= 0 && dx < d->w && dy < d->h && s->cache.lvl[0]) {
-			const uint8_t *p = s->cache.lvl[0] + ((size_t)dy * s->cache.lw[0] + dx) * 4;
+		if (dx >= 0 && dy >= 0 && dx < d->w && dy < d->h && s->cache.levels > 0) {
+			const uint8_t *p = cache_px(&s->cache, 0, dx, dy);
 			if (p[3] > 0 && p[3] < 255) {
 				pr = (uint8_t)iclamp(p[0] * 255 / p[3], 0, 255);
 				pg = (uint8_t)iclamp(p[1] * 255 / p[3], 0, 255);

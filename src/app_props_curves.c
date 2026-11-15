@@ -32,7 +32,7 @@ static void ensure_curve_histogram(const App *a) {
 	if (g_hist_doc == a->s.doc && g_hist_pos == a->s.hist_pos &&
 	    g_hist_w == a->s.cache.w && g_hist_h == a->s.cache.h)
 		return;
-	int lvl = imin(2, a->s.cache.levels - 1);
+	int lvl = iclamp(imax(2, a->s.cache.dense_from), 0, a->s.cache.levels - 1);
 	const uint8_t *buf = a->s.cache.lvl[lvl];
 	int w = a->s.cache.lw[lvl], h = a->s.cache.lh[lvl];
 	if (!buf || w <= 0 || h <= 0) return;

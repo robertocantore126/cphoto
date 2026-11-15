@@ -65,7 +65,7 @@ static bool render_composite_rgb(const Document *d, int dw, int dh, float *out_r
 }
 
 static bool cache_is_clean(const CompCache *c) {
-	if (!c || c->levels <= 0 || !c->lvl[0] || c->bd_layer != 0) return false;
+	if (!c || c->levels <= 0 || !c->lvl[c->dense_from] || c->bd_layer != 0) return false;
 	if (c->dirty) {
 		int ntiles = c->tw * c->th;
 		for (int i = 0; i < ntiles; i++) {
@@ -123,9 +123,9 @@ static bool render_composite_rgb_cached(const Document *d, const CompCache *c, b
 	if (!cache_is_clean(c) || c->w != d->w || c->h != d->h)
 		return render_composite_rgb(d, dw, dh, out_rgb3);
 
-	int k = 0;
+	int k = c->dense_from;
 	if (rect_is_empty(c->mip_dirty)) {
-		for (int i = 1; i < c->levels; i++) {
+		for (int i = c->dense_from + 1; i < c->levels; i++) {
 			if (!c->lvl[i]) break;
 			if (c->lw[i] >= dw && c->lh[i] >= dh) k = i;
 			else break;

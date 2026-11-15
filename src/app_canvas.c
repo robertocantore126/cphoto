@@ -168,15 +168,19 @@ static void view_rot_step(const App *a, double sx, double sy, double *dx0, doubl
 	*step_y = -s * iz;
 }
 
-static uint32_t sample_mip_bilerp(const uint8_t *L, int lw, int lh, double ls, double dx, double dy, uint32_t chk) {
+static uint32_t sample_mip_bilerp(const CompCache *c, int level, double ls, double dx, double dy, uint32_t chk) {
+	int lw = c->lw[level], lh = c->lh[level];
+	const uint8_t *L = c->lvl[level];
 	double lx = dx * ls - 0.5, ly = dy * ls - 0.5;
 	int bx = (int)floor(lx), by = (int)floor(ly);
 	uint32_t fx = (uint32_t)((lx - bx) * 256.0 + 0.5), fy = (uint32_t)((ly - by) * 256.0 + 0.5);
 	uint32_t gx = 256 - fx, gy = 256 - fy;
 	int x0 = iclamp(bx, 0, lw - 1), x1 = iclamp(bx + 1, 0, lw - 1);
 	int y0 = iclamp(by, 0, lh - 1), y1 = iclamp(by + 1, 0, lh - 1);
-	const uint8_t *t0 = L + (size_t)y0 * lw * 4, *t1 = L + (size_t)y1 * lw * 4;
-	const uint8_t *p00 = t0 + x0 * 4, *p10 = t0 + x1 * 4, *p01 = t1 + x0 * 4, *p11 = t1 + x1 * 4;
+	const uint8_t *p00 = L ? L + ((size_t)y0 * lw + x0) * 4 : cache_px(c, level, x0, y0);
+	const uint8_t *p10 = L ? L + ((size_t)y0 * lw + x1) * 4 : cache_px(c, level, x1, y0);
+	const uint8_t *p01 = L ? L + ((size_t)y1 * lw + x0) * 4 : cache_px(c, level, x0, y1);
+	const uint8_t *p11 = L ? L + ((size_t)y1 * lw + x1) * 4 : cache_px(c, level, x1, y1);
 	uint32_t v[4];
 	for (int k = 0; k < 4; k++) {
 		uint32_t top = p00[k] * gx + p10[k] * fx, bot = p01[k] * gx + p11[k] * fx;
@@ -190,7 +194,7 @@ static void canvas_band_rot(CanvasJob *j, int band) {
 	CompCache *c = &a->s.cache;
 	const Document *doc = a->s.doc;
 	uint32_t bg = a->ui.t.canvas | 0xFF000000u;
-	int w = rect_w(j->cr), lw = c->lw[j->level], lh = c->lh[j->level];
+	int w = rect_w(j->cr), lw = c->lw[j->level];
 	int ry0 = j->reg.y0 + band * BAND, ry1 = imin(ry0 + BAND, j->reg.y1);
 	int c0 = j->reg.x0 - j->cr.x0, c1 = j->reg.x1 - j->cr.x0;
 	const uint8_t *L = c->lvl[j->level];
@@ -208,10 +212,10 @@ static void canvas_band_rot(CanvasJob *j, int band) {
 			uint32_t chk = (j->cx[i] ^ cyp) ? 204u : 255u;
 			uint32_t px;
 			if (j->nearest) {
-				const uint8_t *p = L + ((size_t)iy * lw + ix) * 4;
+				const uint8_t *p = L ? L + ((size_t)iy * lw + ix) * 4 : cache_px(c, j->level, ix, iy);
 				px = over_checker(p[0], p[1], p[2], p[3], chk);
 			} else {
-				px = sample_mip_bilerp(L, lw, lh, ls, dx, dy, chk);
+				px = sample_mip_bilerp(c, j->level, ls, dx, dy, chk);
 			}
 			row[i] = cmask != 7u ? apply_chan_view(doc, cmask, px, ix, iy) : px;
 		}
@@ -238,22 +242,28 @@ static void canvas_band(void *ctx, int band) {
 		if (iy < 0) { for (int i = c0; i < c1; i++) row[i] = bg; continue; }
 		uint32_t cyp = j->cy[r];
 		if (j->nearest) {
-			const uint8_t *src = L + (size_t)iy * lw * 4;
+			const uint8_t *src = L ? L + (size_t)iy * lw * 4 : NULL;
 			for (int i = c0; i < c1; i++) {
 				int ix = j->ix[i];
 				if (ix < 0) { row[i] = bg; continue; }
-				const uint8_t *p = src + (size_t)ix * 4;
+				const uint8_t *p = src ? src + (size_t)ix * 4 : cache_px(c, j->level, ix, iy);
 				uint32_t px = over_checker(p[0], p[1], p[2], p[3], (j->cx[i] ^ cyp) ? 204 : 255);
 				row[i] = cmask != 7u ? apply_chan_view(doc, cmask, px, ix, iy) : px;
 			}
 			continue;
 		}
-		const uint8_t *t0 = L + (size_t)j->y0[r] * lw * 4, *t1 = L + (size_t)j->y1[r] * lw * 4;
+		int y0r = j->y0[r], y1r = j->y1[r];
+		const uint8_t *t0 = L ? L + (size_t)y0r * lw * 4 : NULL;
+		const uint8_t *t1 = L ? L + (size_t)y1r * lw * 4 : NULL;
 		uint32_t fy = (uint32_t)j->fy[r], gy = 256 - fy;
 		for (int i = c0; i < c1; i++) {
 			int ix = j->ix[i];
 			if (ix < 0) { row[i] = bg; continue; }
-			const uint8_t *p00 = t0 + j->x0[i] * 4, *p10 = t0 + j->x1[i] * 4, *p01 = t1 + j->x0[i] * 4, *p11 = t1 + j->x1[i] * 4;
+			int x0c = j->x0[i], x1c = j->x1[i];
+			const uint8_t *p00 = t0 ? t0 + x0c * 4 : cache_px(c, j->level, x0c, y0r);
+			const uint8_t *p10 = t0 ? t0 + x1c * 4 : cache_px(c, j->level, x1c, y0r);
+			const uint8_t *p01 = t1 ? t1 + x0c * 4 : cache_px(c, j->level, x0c, y1r);
+			const uint8_t *p11 = t1 ? t1 + x1c * 4 : cache_px(c, j->level, x1c, y1r);
 			uint32_t fx = (uint32_t)j->fx[i], gx = 256 - fx, v[4];
 			for (int k = 0; k < 4; k++) {
 				uint32_t top = p00[k] * gx + p10[k] * fx, bot = p01[k] * gx + p11[k] * fx;
@@ -425,6 +435,7 @@ void app_render_canvas(App *a) {
 			(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);
 	cache_count_visible(&a->s.cache, vis);
 	/* the level this view samples (as j.level below): a drag preview composes at it (compose.c) */
+	a->s.cache.view_rect = vis;
 	a->s.cache.preview_level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, a->s.cache.levels - 1) : 0;
 	Rect changed = cache_update(&a->s.cache, d);
 	bool full = !same_view(a, cr);
