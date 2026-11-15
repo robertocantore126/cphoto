@@ -72,8 +72,9 @@ static bool filter_target_rect(const App *a, FilterKind k, Rect *out_r, bool *ou
 	const Layer *l = d ? doc_active((Document *)d) : NULL;
 	if (!d || !l) return false;
 	bool masked = a->s.mask_edit && l->has_mask;
-	if (!l->visible || (masked ? l->locks.all : layer_pixels_locked(l))) return false;
-	if (!masked && l->kind != LAYER_RASTER) return false;
+	bool is_smart = !masked && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS");
+	if (!l->visible || (masked ? l->locks.all : (!is_smart && layer_pixels_locked(l))) || (is_smart && l->locks.all)) return false;
+	if (!masked && l->kind != LAYER_RASTER && !is_smart) return false;
 	const Surface *sf = masked ? &l->mask : &l->pixels;
 	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
 	Rect extent = (masked || gen) ? doc_bounds(d) : surface_tile_bounds(sf);
@@ -94,6 +95,7 @@ static void snap_free(App *a) {
 static void snap_capture(App *a, Rect r, bool masked) {
 	snap_free(a);
 	Layer *l = doc_active(a->s.doc);
+	if (!masked && l && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) return;
 	Surface *sf = masked ? &l->mask : &l->pixels;
 	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
 	a->f_snap_buf = xmalloc(m * 4 * sizeof(float));
@@ -103,6 +105,13 @@ static void snap_capture(App *a, Rect r, bool masked) {
 }
 
 static void snap_restore(App *a) {
+	if (a->f_smart_prev_active && a->s.doc) {
+		layer_smart_preview_cancel(&a->s, a->s.doc->active, a->f_smart_prev_idx, !a->f_smart_editing,
+			&a->f_smart_saved, sizeof a->f_smart_saved);
+		a->f_smart_prev_active = false;
+		if (!a->f_smart_editing) a->f_smart_prev_idx = -1;
+		return;
+	}
 	if (!a->f_snap_active || !a->f_snap_buf || !a->s.doc) return;
 	Layer *l = doc_active(a->s.doc);
 	if (!l) return;
@@ -124,6 +133,24 @@ static void apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist
 	}
 	Document *d = a->s.doc;
 	Layer *l = doc_active(d);
+	if (!masked && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		FilterExParams sp = *pin;
+		memcpy(sp.fg, a->s.fg, 16); memcpy(sp.bg, a->s.bg, 16);
+		if (push_hist) {
+			if (a->f_smart_editing)
+				layer_smart_set_filter(&a->s, d->active, a->f_smart_edit_idx, &sp, sizeof sp);
+			else
+				layer_smart_add_filter(&a->s, d->active, (int)k, filter_ex_name(k), &sp, sizeof sp);
+			a->f_smart_prev_active = false;
+		} else {
+			int fi = a->f_smart_editing ? a->f_smart_edit_idx : a->f_smart_prev_idx;
+			if (layer_smart_preview_filter(&a->s, d->active, &fi, (int)k, filter_ex_name(k), &sp, sizeof sp)) {
+				a->f_smart_prev_idx = fi;
+				a->f_smart_prev_active = true;
+			}
+		}
+		return;
+	}
 	Surface *sf = masked ? &l->mask : &l->pixels;
 	FilterExParams p = *pin;
 	memcpy(p.fg, a->s.fg, 16); memcpy(p.bg, a->s.bg, 16);
@@ -362,6 +389,9 @@ bool gui_filter_handle_command(App *a, const char *id) {
 	if (!(a->f_seen64 & bit)) { a->f_seen64 |= bit; filter_ex_defaults(k, &a->f_mem[k]); }
 	a->filter = (int)k;
 	a->f_cur = a->f_mem[k];
+	a->f_smart_editing = false;
+	a->f_smart_prev_active = false;
+	a->f_smart_prev_idx = -1;
 	a->f_preview = true;
 	Rect r; bool masked;
 	if (filter_target_rect(a, k, &r, &masked)) {
@@ -391,14 +421,32 @@ void gui_dlg_filter_ex(App *a) {
 		filter_ex_defaults(k, &a->f_cur);
 		if (a->f_preview) apply_ex_on_target(a, &a->f_cur, false, true);
 	} else if (res > 0) {
-		if (!a->f_preview || !a->f_snap_active) apply_ex_on_target(a, &a->f_cur, false, false);
-		history_push(&a->s, filter_ex_name(k));
+		Layer *al = a->s.doc ? doc_active(a->s.doc) : NULL;
+		if (al && al->kind == LAYER_SMART && !a->s.mask_edit && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+			if (a->f_smart_prev_active) {
+				if (a->f_smart_editing)
+					layer_smart_set_filter(&a->s, a->s.doc->active, a->f_smart_edit_idx, &a->f_cur, sizeof a->f_cur);
+				else
+					history_push(&a->s, filter_ex_name(k));
+			} else {
+				apply_ex_on_target(a, &a->f_cur, true, false);
+			}
+			a->f_smart_editing = false;
+			a->f_smart_prev_active = false;
+			a->f_smart_prev_idx = -1;
+		} else {
+			if (!a->f_preview || !a->f_snap_active) apply_ex_on_target(a, &a->f_cur, false, false);
+			history_push(&a->s, filter_ex_name(k));
+		}
 		a->f_mem[k] = a->f_cur;
 		a->last_filter_kind = (int)k; a->last_filter_params = a->f_cur; a->has_last_filter = true;
 		snap_free(a);
 		a->dialog = DLG_NONE;
 	} else if (res < 0) {
 		snap_restore(a);
+		a->f_smart_editing = false;
+		a->f_smart_prev_active = false;
+		a->f_smart_prev_idx = -1;
 		snap_free(a);
 		a->dialog = DLG_NONE;
 	}

@@ -32,9 +32,10 @@ bool packbits_row(const uint8_t *src, size_t srclen, uint8_t *out, size_t n) {
 typedef struct {
 	const uint8_t *data;
 	size_t len;
-	int comp;          /* 0 raw, 1 RLE */
+	int comp;          /* 0 raw, 1 RLE, 2 ZIP, 3 ZIP+prediction */
 	Rect r;            /* document rect the plane covers */
 	size_t *row;       /* rows + 1 offsets into data */
+	uint8_t *zip_buf;  /* inflated pixels when comp is 2 or 3 */
 } Plane;
 
 typedef struct {
@@ -60,6 +61,7 @@ static uint8_t *scratch(size_t n) {
 static bool decode_row(const Plane *p, int y, uint8_t *out) {
 	int w = rect_w(p->r);
 	int row = y - p->r.y0;
+	if (p->zip_buf) { memcpy(out, p->zip_buf + p->row[row], (size_t)w); return true; }
 	const uint8_t *src = p->data + p->row[row];
 	size_t n = p->row[row + 1] - p->row[row];
 	if (p->comp == 0) { if (n < (size_t)w) return false; memcpy(out, src, w); return true; }
@@ -107,6 +109,18 @@ static bool plane_rows(Plane *p, bool psb) {
 	if (p->comp == 0) {
 		if (p->len < 2 + (size_t)w * h) return false;
 		for (int y = 0; y <= h; y++) p->row[y] = 2 + (size_t)y * w;
+		return true;
+	}
+	p->zip_buf = NULL;
+	if ((p->comp == 2 || p->comp == 3) && cphoto_env_on("CPHOTO_PSD_ZIP")) {
+		size_t total = (size_t)w * h;
+		if (total > ((size_t)1 << 30)) return false;
+		p->zip_buf = xmalloc(total ? total : 1);
+		if (!psd_zlib_inflate(p->data + 2, p->len - 2, p->zip_buf, total)) {
+			xfree(p->zip_buf); p->zip_buf = NULL; return false;
+		}
+		if (p->comp == 3) psd_zip_unpredict(p->zip_buf, w, h);
+		for (int y = 0; y <= h; y++) p->row[y] = (size_t)y * w;
 		return true;
 	}
 	if (p->comp != 1) return false;
@@ -190,6 +204,7 @@ static bool load_layer(PsdFile *p, const PsdLayer *pl, Layer *l, LoadBuf *b, Til
 	if (!ok) return false;
 	if (pixels && rgba[0] && rgba[1] && rgba[2]) ok = fill_surface(&l->pixels, lr, rgba, 4, in);
 	if (ok && mask && pl->has_mask) ok = fill_surface(&l->mask, mr, &mask, 1, in);
+	for (int i = 0; i < used; i++) xfree(pls[i].zip_buf);
 	return ok;
 }
 
@@ -386,6 +401,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 		}
 		ok = load_layer(p, pl, &l, &b, &in, pixels);
 		if (!ok) { snprintf(err, cap, "The pixels of layer %d (\"%s\") are damaged or use ZIP compression, which is not read yet.", i, pl->name); layer_free(&l); break; }
+		if (pl->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) doc_layer_init_smart(d, &l);
 		attach_psd_fx(pl, d, &l, rep);
 		doc_insert_layer(d, d->nlayers, &l);
 	}
@@ -425,6 +441,28 @@ bool psd_read_merged(PsdFile *p, uint8_t *rgba, char *err, size_t cap) {
 	int comp = cw[0] << 8 | cw[1];
 	size_t cs = p->psb ? 4 : 2, rows = (size_t)p->channels * h, srccap = (size_t)w * 2 + 16;
 	uint8_t *counts = NULL, *row = xmalloc((size_t)w), *src = xmalloc(srccap);
+	if (ok && (comp == 2 || comp == 3) && cphoto_env_on("CPHOTO_PSD_ZIP")) {
+		long long cur = _ftelli64(p->f);
+		_fseeki64(p->f, 0, SEEK_END);
+		long long end = _ftelli64(p->f);
+		_fseeki64(p->f, cur, SEEK_SET);
+		size_t slen = (end > cur) ? (size_t)(end - cur) : 0;
+		size_t plane_n = (size_t)w * h, total = (size_t)p->channels * plane_n;
+		uint8_t *zsrc = xmalloc(slen ? slen : 1), *raw = xmalloc(total ? total : 1);
+		ok = fread(zsrc, 1, slen, p->f) == slen && psd_zlib_inflate(zsrc, slen, raw, total);
+		if (ok && comp == 3) psd_zip_unpredict(raw, w, p->channels * h);
+		if (ok) {
+			if (nc < 4) for (size_t i = 0; i < plane_n; i++) rgba[i * 4 + 3] = 255;
+			for (int c = 0; c < nc; c++) {
+				const uint8_t *srcp = raw + (size_t)c * plane_n;
+				for (size_t i = 0; i < plane_n; i++) rgba[i * 4 + c] = srcp[i];
+			}
+		}
+		xfree(raw); xfree(zsrc); xfree(row); xfree(src);
+		if (!ok) snprintf(err, cap, "The composite image in the file could not be read.");
+		PC_ZONE_END();
+		return ok;
+	}
 	if (ok && comp == 1) {
 		counts = xmalloc(rows * cs);
 		ok = fread(counts, 1, rows * cs, p->f) == rows * cs;

@@ -102,16 +102,53 @@ bool fx_equal(const Fx *a, const Fx *b) {
 	return a->n == 0 || memcmp(a->e, b->e, (size_t)a->n * sizeof(FxEffect)) == 0;
 }
 
+SmartData *smart_retain(SmartData *s) {
+	if (s) plat_inc(&s->refs);
+	return s;
+}
+
+void smart_release(SmartData *s) {
+	if (!s || plat_dec(&s->refs) > 0) return;
+	surface_free(&s->source);
+	surface_free(&s->filter_mask);
+	xfree(s->raw);
+	xfree(s);
+}
+
+SmartData *layer_smart_mut(Layer *l) {
+	if (!l || !l->smart) return NULL;
+	if (l->smart->refs <= 1) return l->smart;
+	SmartData *o = l->smart;
+	SmartData *n = xcalloc(1, sizeof *n);
+	*n = *o;
+	n->refs = 1;
+	surface_clone(&n->source, &o->source);
+	surface_clone(&n->filter_mask, &o->filter_mask);
+	if (o->raw && o->raw_len > 0) {
+		n->raw = xmalloc(o->raw_len);
+		memcpy(n->raw, o->raw, o->raw_len);
+	} else {
+		n->raw = NULL;
+		n->raw_len = 0;
+	}
+	smart_release(o);
+	l->smart = n;
+	return n;
+}
+
 void layer_free(Layer *l) {
 	surface_free(&l->pixels);
 	surface_free(&l->mask);
 	layer_fx_drop(l);
+	smart_release(l->smart);
+	l->smart = NULL;
 }
 
 void layer_clone(Layer *dst, const Layer *src) {
 	*dst = *src;
 	surface_clone(&dst->pixels, &src->pixels);
 	surface_clone(&dst->mask, &src->mask);
+	dst->smart = smart_retain(src->smart);
 	dst->fx = NULL;
 	dst->fx_stack = NULL;
 	if (src->fx && (src->fx->on || src->fx->n > 0)) {
@@ -308,5 +345,31 @@ bool layer_blend_if_is_default(const Layer *l) {
 		if (l->blend_if[c][0] != 0 || l->blend_if[c][1] != 0 || l->blend_if[c][2] != 255 || l->blend_if[c][3] != 255) return false;
 		if (l->blend_if[c][4] != 0 || l->blend_if[c][5] != 0 || l->blend_if[c][6] != 255 || l->blend_if[c][7] != 255) return false;
 	}
+	return true;
+}
+
+bool doc_layer_init_smart(const Document *d, Layer *l) {
+	if (!d || !l || l->kind == LAYER_SMART) return false;
+	Rect sb = surface_content_bounds(&l->pixels);
+	if (rect_is_empty(sb)) sb = doc_bounds(d);
+	SmartData *sd = xcalloc(1, sizeof *sd);
+	sd->refs = 1;
+	sd->src_w = imax(1, rect_w(sb));
+	sd->src_h = imax(1, rect_h(sb));
+	surface_translated(&sd->source, &l->pixels, -sb.x0, -sb.y0);
+	float one[1] = { 1.0f };
+	surface_init(&sd->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), one);
+	sd->filters_enabled = true;
+	sd->filters_expanded = true;
+	sd->filter_mask_enabled = true;
+	sd->quad[0][0] = sb.x0; sd->quad[0][1] = sb.y0;
+	sd->quad[1][0] = sb.x1; sd->quad[1][1] = sb.y0;
+	sd->quad[2][0] = sb.x1; sd->quad[2][1] = sb.y1;
+	sd->quad[3][0] = sb.x0; sd->quad[3][1] = sb.y1;
+	l->kind = LAYER_SMART;
+	l->smart = sd;
+	l->is_background = false;
+	l->locks.position = false;
+	l->locks.transparent = false;
 	return true;
 }

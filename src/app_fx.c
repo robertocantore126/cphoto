@@ -39,19 +39,24 @@ static void fx_restore_state(const App *a, Layer *l) {
 	memcpy(l->blend_if, a->fx_saved_b_if, sizeof l->blend_if);
 }
 
+static bool app_fx_layer_has_styles(const Layer *l) {
+	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")));
+}
+
 static void open_fx_internal(App *a, int layer_index, int page, int sel_idx) {
 	Document *d = a->s.doc;
 	if (!d || layer_index < 0 || layer_index >= d->nlayers) return;
 	Layer *l = &d->layers[layer_index];
 	bool ok_grp = (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS"));
-	if (l->kind != LAYER_RASTER && !ok_grp) return;
+	bool ok_px = app_fx_layer_has_styles(l);
+	if (!ok_px && !ok_grp) return;
 	if (ok_grp) page = -1;
 	layer_select(&a->s, layer_index);
 	a->fx_layer = layer_index;
 	a->fx_page = page;
 	a->fx_preview = true;
 	fx_save_state(a, l);
-	if (page >= 0 && page < FX_KIND_COUNT && l->kind == LAYER_RASTER) {
+	if (page >= 0 && page < FX_KIND_COUNT && ok_px) {
 		Fx *fx = layer_fx_mut(l);
 		if (sel_idx >= 0 && sel_idx < fx->n && fx->e[sel_idx].kind == (FxKind)page) {
 			fx->on = true;
@@ -87,7 +92,7 @@ void app_fx_open_instance(App *a, int layer_index, int fx_idx) {
 
 bool app_fx_can_style(const Session *s) {
 	const Layer *l = s && s->doc ? doc_active((Document *)s->doc) : NULL;
-	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")));
+	return app_fx_layer_has_styles(l) || (l && l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS"));
 }
 
 /* Handles thumbnail, mask, and row double-click in the Layers panel so app.c stays concise. */
@@ -502,7 +507,7 @@ static bool draw_fx_sidebar(App *a, Layer *l, Rect side) {
 	else if (ui_hover(u, br)) fill_rrect(&u->fb, br, u->t.radius_sm, u->t.hover);
 	draw_text(&u->fb, rect_make(br.x0 + S(u, 10), br.y0, br.x1, br.y1), "Blending Options", FONT_MEDIUM, u->t.text, ALIGN_LEFT);
 	if (ui_clicked(u, uid("fx.sb.blend", 0), br)) { a->fx_page = -1; a->fx_sel_idx = -1; u->focus = 0; ui_close_popup(u); }
-	if (l->kind != LAYER_RASTER) return false;
+	if (!app_fx_layer_has_styles(l)) return false;
 	y += rh + S(u, 4);
 	fill_rect(&u->fb, rect_make(side.x0 + S(u, 8), y, side.x1 - S(u, 8), y + 1), u->t.separator);
 	y += S(u, 5);
@@ -626,9 +631,9 @@ void app_draw_fx_dialog(App *a) {
 		} else if (bch) l->blend = (BlendMode)bm;
 		bch |= fx_pct_row(u, uid("fx.bo.op", 0), "Opacity", rx, &ry, rw, &l->opacity, 100.0f);
 		bch |= fx_pct_row(u, uid("fx.bo.fl", 0), "Fill Opacity", rx, &ry, rw, &l->fill_opacity, 100.0f);
-		if (l->kind == LAYER_RASTER && l->fx && l->fx->n > 0 &&
+		if (app_fx_layer_has_styles(l) && l->fx && l->fx->n > 0 &&
 			ui_checkbox(u, uid("fx.bo.on", 0), rect_xywh(rx, ry, rw, S(u, 24)), "Enable Layer Effects", &l->fx->on)) fx_ch = true;
-		if (l->kind == LAYER_RASTER && l->fx && l->fx->n > 0) ry += S(u, 26);
+		if (app_fx_layer_has_styles(l) && l->fx && l->fx->n > 0) ry += S(u, 26);
 		bch |= app_fx_draw_advanced_blending(a, l, rx, &ry, rw);
 		if (bch) session_invalidate_layer(&a->s, l);
 	} else {

@@ -102,6 +102,9 @@ typedef struct App {
 	int f_snap_x, f_snap_y, f_snap_w, f_snap_h;
 	float *f_displace_map;
 	int f_displace_w, f_displace_h;
+	bool f_smart_editing, f_smart_prev_active;
+	int f_smart_edit_idx, f_smart_prev_idx;
+	FilterExParams f_smart_saved;
 	/* the Layer Style dialog (app_fx.c) */
 	int fx_layer;        /* layer index being styled */
 	int fx_page;         /* -1 Blending Options, else FxKind */
@@ -122,6 +125,7 @@ typedef struct App {
 	int adj_range;       /* Hue/Saturation: 0 Master, 1..6 reds .. magentas */
 	int curve_point;     /* Curves: the selected point of the selected channel */
 	bool curve_drag;     /* Curves: a point is being dragged */
+	int adj_grad_stop;   /* Gradient Map: selected stop index (EN5) */
 	int preview_tool;    /* preview mode: the dead toolbox slot whose bar is shown (-1 none) */
 	bool alt_eyedropper; /* temporary Alt eyedropper while painting */
 	Tool alt_prev_tool;
@@ -217,6 +221,14 @@ bool app_fx_color_row(App *a, uint32_t id, const char *label, int x, int *y, int
 bool app_fx_blend_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, int *mode);
 bool app_fx_drop_row(Ui *u, uint32_t id, const char *label, int x, int *y, const char **items, int n, int *sel);
 void app_fx_open_instance(App *a, int layer_index, int fx_idx);
+
+/* app_smart.c: Smart Object dialogs & Layers panel Smart Filter rows (EN4) */
+int app_smart_filter_subrows(const Layer *l);
+int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int layer_index, Layer *l);
+void app_open_smart_filter_blend(App *a, int layer_idx, int f_idx);
+void app_draw_smart_dialog(App *a);
+bool app_smart_command(App *a, const char *id);
+void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx);
 
 /* app_hud.c: tracer HUD and trace capture */
 void app_draw_hud(App *a);

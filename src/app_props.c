@@ -197,9 +197,128 @@ static bool color_swatch(App *a, uint32_t id, Rect r, float color[3], bool live)
 	return true;
 }
 
-/* Gradient Map: the two stops (each takes the foreground colour when clicked) and, as Photoshop's
- * dialog, the button that re-reads them from the current foreground and background colours. */
+static void grad_sync_stops(Adjust *a) {
+	if (a->grad_n >= 2) return;
+	a->grad_n = 2;
+	memcpy(a->grad_stops[0], a->grad_stop[0], 12);
+	memcpy(a->grad_stops[1], a->grad_stop[1], 12);
+	a->grad_pos[0] = 0.0f; a->grad_pos[1] = 1.0f;
+	a->grad_mid[0] = 0.5f; a->grad_mid[1] = 0.5f;
+	adj_grad_bake(a);
+}
+
+static void gradient_bar(App *a, Rect bar, Adjust *next, bool live, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	int bw = imax(1, rect_w(bar));
+	for (int x = 0; x < bw; x++) {
+		float t = (float)x / (float)imax(1, bw - 1), rgb[3];
+		adj_grad_eval(next, next->grad_reverse ? 1.0f - t : t, rgb);
+		fill_rect(&u->fb, rect_xywh(bar.x0 + x, bar.y0, 1, rect_h(bar)), color_f(rgb));
+	}
+	stroke_rrect(&u->fb, bar, 0, fmax2(1, u->sc), u->t.field_border);
+	uint32_t id = uid("pp.gradbar", 0);
+	int r = S(u, 5), sy = bar.y1 + S(u, 6);
+	for (int i = 0; i < next->grad_n; i++) {
+		int sx = bar.x0 + (int)lroundf(fclamp(next->grad_pos[i], 0.0f, 1.0f) * (float)(bw - 1));
+		Rect mk = rect_make(sx - r, sy - r, sx + r, sy + r);
+		fill_rect(&u->fb, mk, color_f(next->grad_stops[i]));
+		stroke_rrect(&u->fb, mk, 0, fmax2(1, u->sc), i == a->adj_grad_stop ? u->t.accent : u->t.field_border);
+	}
+	if (!live) return;
+	Rect hit = rect_make(bar.x0, bar.y0, bar.x1, bar.y1 + S(u, 12));
+	if (u->pressed && !u->press_consumed && ui_hover(u, hit)) {
+		float t = fclamp((float)(u->mx - bar.x0) / (float)imax(1, bw - 1), 0.0f, 1.0f);
+		int best = -1;
+		float best_d = (float)S(u, 7);
+		for (int i = 0; i < next->grad_n; i++) {
+			float sx = bar.x0 + fclamp(next->grad_pos[i], 0.0f, 1.0f) * (float)(bw - 1);
+			float d = fabsf((float)u->mx - sx);
+			if (d <= best_d) { best_d = d; best = i; }
+		}
+		if (best >= 0) {
+			a->adj_grad_stop = best; u->active = id; u->press_consumed = true;
+		} else if (next->grad_n < ADJ_GRAD_MAX_STOPS) {
+			float rgb[3]; adj_grad_eval(next, t, rgb);
+			int k = next->grad_n++;
+			memcpy(next->grad_stops[k], rgb, 12);
+			next->grad_pos[k] = t; next->grad_mid[k] = 0.5f;
+			adj_grad_bake(next);
+			for (int i = 0; i < next->grad_n; i++) if (fabsf(next->grad_pos[i] - t) < 1e-4f) { a->adj_grad_stop = i; break; }
+			*changed = *commit = true; u->active = id; u->press_consumed = true;
+		}
+	}
+	if (u->active == id) {
+		int idx = iclamp(a->adj_grad_stop, 0, next->grad_n - 1);
+		if (u->down) {
+			float lo = idx > 0 ? next->grad_pos[idx - 1] + 0.005f : 0.0f;
+			float hi = idx + 1 < next->grad_n ? next->grad_pos[idx + 1] - 0.005f : 1.0f;
+			float t = fclamp((float)(u->mx - bar.x0) / (float)imax(1, bw - 1), lo, hi);
+			if (fabsf(t - next->grad_pos[idx]) > 1e-4f) { next->grad_pos[idx] = t; adj_grad_bake(next); *changed = true; }
+		} else if (u->released) { u->active = 0; *commit = true; }
+	}
+}
+
+static void gradient_controls_ex(App *a, Rect body, Rect content, int *y, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
+	Ui *u = &a->ui;
+	grad_sync_stops(next);
+	a->adj_grad_stop = iclamp(a->adj_grad_stop, 0, next->grad_n - 1);
+	Rect bar = rect_make(body.x0 + pad, *y, body.x1 - pad, *y + S(u, 18));
+	gradient_bar(a, bar, next, *y >= content.y0 && *y + S(u, 30) <= content.y1, changed, commit);
+	*y += S(u, 32);
+	int idx = a->adj_grad_stop, bw = S(u, 28), gap = S(u, 4);
+	Rect sw = rect_xywh(body.x0 + pad, *y + S(u, 2), S(u, 38), fh - S(u, 4));
+	bool live = *y >= content.y0 && *y + fh <= content.y1;
+	if (color_swatch(a, uid("pp.gcol", 0), sw, next->grad_stops[idx], live)) { adj_grad_bake(next); *changed = *commit = true; }
+	Rect badd = rect_xywh(sw.x1 + gap, *y, bw, fh), bdel = rect_xywh(badd.x1 + gap, *y, bw, fh);
+	if (ui_text_button(u, uid("pp.gadd", 0), badd, "+", false, live && next->grad_n < ADJ_GRAD_MAX_STOPS)) {
+		float t = idx + 1 < next->grad_n ? 0.5f * (next->grad_pos[idx] + next->grad_pos[idx + 1]) : 0.5f * (next->grad_pos[idx - 1] + next->grad_pos[idx]);
+		float rgb[3]; adj_grad_eval(next, t, rgb);
+		int k = next->grad_n++; memcpy(next->grad_stops[k], rgb, 12); next->grad_pos[k] = t; next->grad_mid[k] = 0.5f;
+		adj_grad_bake(next); a->adj_grad_stop = idx + 1 < next->grad_n ? idx + 1 : idx; *changed = *commit = true;
+	}
+	if (ui_text_button(u, uid("pp.gdel", 0), bdel, "-", false, live && next->grad_n > 2)) {
+		for (int i = idx; i + 1 < next->grad_n; i++) {
+			memcpy(next->grad_stops[i], next->grad_stops[i + 1], 12);
+			next->grad_pos[i] = next->grad_pos[i + 1]; next->grad_mid[i] = next->grad_mid[i + 1];
+		}
+		next->grad_n--; a->adj_grad_stop = iclamp(idx, 0, next->grad_n - 1);
+		adj_grad_bake(next); *changed = *commit = true;
+	}
+	Rect fgb = rect_make(bdel.x1 + gap, *y, body.x1 - pad, *y + fh);
+	if (ui_text_button(u, uid("pp.gradfg", 0), fgb, "Fg->Bg", false, live)) {
+		next->grad_n = 2; memcpy(next->grad_stops[0], a->s.fg, 12); memcpy(next->grad_stops[1], a->s.bg, 12);
+		next->grad_pos[0] = 0.0f; next->grad_pos[1] = 1.0f; next->grad_mid[0] = 0.5f;
+		a->adj_grad_stop = 0; adj_grad_bake(next); *changed = *commit = true;
+	}
+	*y += fh + S(u, 6);
+	float loc = next->grad_pos[idx] * 100.0f, mid = next->grad_mid[idx] * 100.0f, sm = next->grad_smooth * 100.0f;
+	int lw = S(u, 56), fw = S(u, 66);
+	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), "Location", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	int rl = (*y >= content.y0 && *y + fh <= content.y1) ? ui_number(u, uid("pp.gloc", 0), rect_xywh(body.x0 + pad + lw, *y, fw, fh), &loc, 0, 100, 0.5f, "%", 0) : 0;
+	if (rl) { next->grad_pos[idx] = fclamp(loc * 0.01f, 0.0f, 1.0f); adj_grad_bake(next); *changed = true; if (rl == 2) *commit = true; }
+	if (idx + 1 < next->grad_n) {
+		int mx = body.x0 + pad + lw + fw + S(u, 6);
+		draw_text(&u->fb, rect_make(mx, *y, mx + S(u, 28), *y + fh), "Mid", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		int rm = (*y >= content.y0 && *y + fh <= content.y1) ? ui_number(u, uid("pp.gmid", 0), rect_make(mx + S(u, 28), *y, body.x1 - pad, *y + fh), &mid, 5, 95, 0.5f, "%", 0) : 0;
+		if (rm) { next->grad_mid[idx] = fclamp(mid * 0.01f, 0.05f, 0.95f); adj_grad_bake(next); *changed = true; if (rm == 2) *commit = true; }
+	}
+	*y += fh + S(u, 6);
+	static const char *GMETH[4] = { "Classic", "Perceptual", "Linear", "Smooth" };
+	int gm = iclamp(next->grad_method, 0, 3);
+	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), "Method", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	if (*y >= content.y0 && *y + fh <= content.y1 && ui_dropdown(u, uid("pp.gmth", 0), rect_make(body.x0 + pad + lw, *y, body.x1 - pad, *y + fh), GMETH, 4, &gm, NULL) && gm != next->grad_method) {
+		next->grad_method = gm; adj_grad_bake(next); *changed = *commit = true;
+	}
+	*y += fh + S(u, 6);
+	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x1 - pad - fw - 4, *y + fh), "Smoothness", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	int rsm = (*y >= content.y0 && *y + fh <= content.y1) ? ui_number(u, uid("pp.gsmth", 0), rect_make(body.x1 - pad - fw, *y, body.x1 - pad, *y + fh), &sm, 0, 100, 0.5f, "%", 0) : 0;
+	if (rsm) { next->grad_smooth = fclamp(sm * 0.01f, 0.0f, 1.0f); adj_grad_bake(next); *changed = true; if (rsm == 2) *commit = true; }
+	*y += fh + S(u, 8);
+}
+
+/* Gradient Map: N-stop editor when CPHOTO_GRAD_STOPS is on, else two legacy stops. */
 static void gradient_header(App *a, Rect body, Rect content, int *y, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
+	if (cphoto_env_on("CPHOTO_GRAD_STOPS")) { gradient_controls_ex(a, body, content, y, pad, fh, next, changed, commit); return; }
 	Ui *u = &a->ui;
 	bool live = *y >= content.y0 && *y + fh <= content.y1;
 	int sw = S(u, 44), sh = fh - S(u, 6);

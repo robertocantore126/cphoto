@@ -53,6 +53,16 @@ void app_layer_context_menu(App *a, int layer_idx) {
 	add_cmd_item(a, "Clear Layer Style", "layer.layerStyle.clear", cmd_enabled(&a->s, "layer.style.clear"), false, false);
 	add_cmd_item(a, "Rasterize Layer Style", "layer.rasterize.layerStyle",
 		cmd_enabled(&a->s, "layer.rasterize.layerStyle"), false, false);
+	if (cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		if (l->kind == LAYER_SMART) {
+			add_cmd_item(a, "New Smart Object via Copy", "layer.smartObjects.newSmartObjectViaCopy", true, true, false);
+			add_cmd_item(a, "Replace Contents...", "layer.smartObjects.replaceContents", true, false, false);
+			add_cmd_item(a, "Export Contents...", "layer.smartObjects.exportContents", true, false, false);
+			add_cmd_item(a, "Rasterize Layer", "layer.smartObjects.rasterize", true, false, false);
+		} else if (cmd_enabled(&a->s, "layer.smartObjects.convertToSmartObject")) {
+			add_cmd_item(a, "Convert to Smart Object", "layer.smartObjects.convertToSmartObject", true, true, false);
+		}
+	}
 }
 
 static void open_move_menu(App *a, int sx, int sy) {

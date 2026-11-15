@@ -138,6 +138,16 @@ typedef struct {
 	/* Gradient Map: the stop at the shadow end and the one at the highlight end, Reverse, Dither */
 	float grad_stop[2][3];
 	bool grad_reverse, grad_dither;
+	/* EN5: N-stop Gradient Map + interpolation method + baked LUT */
+	int grad_n;
+	float grad_stops[16][3];
+	float grad_pos[16];
+	float grad_mid[16];
+	float grad_smooth;
+	int grad_method;
+	int grad_baked_n;
+	float grad_baked_pos[97];
+	float grad_baked_rgb[97][3];
 	/* Color Lookup (FX9): 0=None, 1..8=built-in look, 9=custom .cube/.3dl file */
 	int lut_preset;
 	bool lut_tetrahedral, lut_dither;
@@ -146,6 +156,15 @@ typedef struct {
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096
+#define ADJ_GRAD_MAX_STOPS 16
+#define ADJ_GRAD_BAKED_MAX 97
+
+typedef enum {
+	GRAD_M_CLASSIC = 0,
+	GRAD_M_PERCEPTUAL,
+	GRAD_M_LINEAR,
+	GRAD_M_SMOOTH
+} GradMethod;
 
 typedef struct { float ch[3][ADJ_LUT_SIZE]; } AdjustLut;
 
@@ -175,6 +194,11 @@ bool adj_lut_load_file(const char *path);
 void adj_lut_prepare(const Adjust *a);
 void adj_lut3d_px(const Adjust *a, float c[3], float dither);
 void adj_equalize_buf(float *rgba, int n, float mix, const float *coverage);
+/* Gradient Map N-stop baking (adjust_lut.c). */
+int adj_grad_bake_stops(int n, const float (*rgb)[3], const float *pos, const float *mid,
+	float smooth, int method, float *out_pos, float (*out_rgb)[3]);
+void adj_grad_bake(Adjust *a);
+void adj_grad_eval(const Adjust *a, float t, float out[3]);
 
 /* ---- the pure colour math of the colour adjustments (this header's stated job: data and math
  * on straight floats). adjust.c keeps the tables and the pixel loops. ---- */

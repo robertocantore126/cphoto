@@ -35,8 +35,38 @@ typedef enum { FX_GRAD_LINEAR, FX_GRAD_RADIAL, FX_GRAD_ANGLE, FX_GRAD_REFLECTED,
 #define FX_MAX_STOPS 8
 #define FX_MAX_POINTS 16
 #define FX_MAX_LAYERS 20
+#define SMART_MAX_FILTERS 8
+#define SMART_PARAM_BYTES 384
 
-typedef struct { int n; float in[FX_MAX_POINTS], out[FX_MAX_POINTS]; } FxContour;
+typedef struct {
+	int n; float in[FX_MAX_POINTS], out[FX_MAX_POINTS];
+} FxContour;
+
+typedef struct {
+	int kind;           /* FilterKind */
+	bool enabled;
+	float opacity;      /* 0..1 */
+	BlendMode blend;
+	char name[48];
+	uint8_t params[SMART_PARAM_BYTES]; /* FilterExParams raw bytes */
+} SmartFilterEntry;
+
+typedef struct {
+	volatile long refs;
+	Surface source;     /* original un-transformed, un-filtered source pixels in (0..src_w, 0..src_h) */
+	int src_w, src_h;
+	double quad[4][2];  /* TL, TR, BR, BL in document pixel coords */
+	int n_filters;
+	SmartFilterEntry filters[SMART_MAX_FILTERS];
+	bool filters_enabled;
+	bool filters_expanded;
+	Surface filter_mask;
+	bool has_filter_mask;
+	bool filter_mask_enabled;
+	uint8_t *raw;
+	size_t raw_len;
+	char ext[16];
+} SmartData;
 
 typedef struct {
 	int nc, na;
@@ -119,6 +149,7 @@ typedef struct Layer {
 	Fx *fx;             /* layer style parameters (NULL when the layer has no style) */
 	bool fx_expanded;   /* whether the layer's Effects sub-rows are expanded in the Layers panel */
 	FxStack *fx_stack;  /* prebuilt effect surfaces behind/over the layer's pixels (NULL when none) */
+	SmartData *smart;   /* EN4: refcounted CoW Smart Object data (NULL unless LAYER_SMART) */
 	Surface pixels;
 	Surface mask;       /* layer mask: Gray U8 coverage in the layer's own pixel space, 1 = shown */
 	bool has_mask;
@@ -181,6 +212,10 @@ void fx_stack_clone(FxStack *dst, const FxStack *src);
 Fx *layer_fx_mut(Layer *l);
 FxStack *layer_fx_stack_mut(Layer *l);
 void layer_fx_drop(Layer *l);
+SmartData *smart_retain(SmartData *s);
+void smart_release(SmartData *s);
+SmartData *layer_smart_mut(Layer *l);
+bool doc_layer_init_smart(const Document *d, Layer *l);
 Rect layer_fx_bounds(const Layer *l);
 Rect layer_tile_bounds(const Layer *l);
 bool fx_equal(const Fx *a, const Fx *b);

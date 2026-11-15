@@ -479,7 +479,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 			return;
 		}
 		surface_clone(&s->move_pre, &l->pixels);
-		s->move_has_sel = d->has_selection;
+		s->move_has_sel = d->has_selection && !(l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"));
 		if (s->move_has_sel) surface_clone(&s->move_sel_pre, &d->selection);
 		s->move_dx = s->move_dy = 0;
 		s->move_last = rect_make(0, 0, 0, 0);
@@ -664,6 +664,8 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 					l->fx_stack->over[k].pixels = moved;
 				}
 			}
+			if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))
+				layer_smart_offset(l, l->ox, l->oy);
 			l->ox = l->oy = 0;
 			if (!cphoto_env_on("CPHOTO_FX_CACHE")) session_refresh_layer_fx(s, l);
 		} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
@@ -1261,6 +1263,15 @@ static void c_flip(Session *s, bool horizontal) {
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = &d->layers[i];
 		if (l->kind == LAYER_RASTER) flip_surface(&l->pixels, db, horizontal, !l->is_background);
+		else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+			SmartData *sd = layer_smart_mut(l);
+			for (int k = 0; k < 4; k++) {
+				if (horizontal) sd->quad[k][0] = (double)d->w - sd->quad[k][0];
+				else sd->quad[k][1] = (double)d->h - sd->quad[k][1];
+			}
+			if (sd->has_filter_mask) flip_surface(&sd->filter_mask, db, horizontal, false);
+			smart_rebuild_layer(d, l);
+		}
 		if (l->has_mask) flip_surface(&l->mask, db, horizontal, false); /* the mask follows its layer */
 		session_refresh_layer_fx(s, l);
 	}

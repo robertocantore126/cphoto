@@ -7,7 +7,7 @@ typedef struct { const char *label, *cmd; bool sep; } MenuItem;
 typedef struct { const char *title; MenuItem items[MENU_MAX_ITEMS]; } Menu;
 
 static const Menu MENUS[] = {
-	{ "File", { { "New...", "file.new" }, { "Open...", "file.open" }, { "Close", "file.close", true },
+	{ "File", { { "New...", "file.new" }, { "Open...", "file.open" }, { "Open as Smart Object...", "file.openAsSmartObject" }, { "Close", "file.close", true },
 		{ "Save", "file.save", true }, { "Save As...", "file.saveAs" }, { "Export As PNG/JPEG...", "file.export" }, { "Exit", "file.exit", true } } },
 	{ "Edit", { { "Undo", "edit.undo" }, { "Redo", "edit.redo" }, { "Cut", "edit.cut", true }, { "Copy", "edit.copy" },
 		{ "Copy Merged", "edit.copyMerged" }, { "Paste", "edit.paste" }, { "Paste in Place", "edit.pasteInPlace" },
@@ -68,7 +68,12 @@ static const Menu MENUS[] = {
 		{ "Apply Layer Mask", "layer.mask.apply" }, { "Delete Layer Mask", "layer.mask.delete" },
 		{ "Disable/Enable Layer Mask", "layer.mask.toggle" },
 		{ "Layer Style (Blending Options)...", "layer.style.blending", true },
-		{ "Clear Layer Style", "layer.style.clear" } } },
+		{ "Clear Layer Style", "layer.style.clear" },
+		{ "Convert to Smart Object", "layer.smartObjects.convertToSmartObject", true },
+		{ "New Smart Object via Copy", "layer.smartObjects.newSmartObjectViaCopy" },
+		{ "Replace Contents...", "layer.smartObjects.replaceContents" },
+		{ "Export Contents...", "layer.smartObjects.exportContents" },
+		{ "Rasterize Smart Object", "layer.smartObjects.rasterize" } } },
 	{ "Select", { { "All", "select.all" }, { "Deselect", "select.deselect" }, { "Inverse", "select.inverse" } } },
 	{ "Filter", { { "Gaussian Blur...", "filter.gaussianBlur" }, { "Box Blur...", "filter.boxBlur", true },
 		{ "Unsharp Mask...", "filter.unsharpMask", true }, { "Add Noise...", "filter.addNoise", true } } },

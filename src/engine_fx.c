@@ -32,8 +32,12 @@ void fx_remove_kind(Fx *fx, FxKind kind) {
 	if (fx->n == 0) fx->on = false;
 }
 
+static bool fx_kind_supported(const Layer *l) {
+	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")));
+}
+
 void session_refresh_layer_fx(Session *s, Layer *l) {
-	if (!s || !s->doc || !l || l->kind != LAYER_RASTER) return;
+	if (!s || !s->doc || !fx_kind_supported(l)) return;
 	bool has_spec = l->fx && l->fx->on && l->fx->n > 0;
 	bool has_stack = l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
 	if (!has_spec && !has_stack) return;
@@ -59,7 +63,7 @@ void layer_fx_set(Session *s, int i, const Fx *fx, bool commit) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || !fx || i < 0 || i >= d->nlayers) return;
 	Layer *l = &d->layers[i];
-	if (l->kind != LAYER_RASTER) return;
+	if (!fx_kind_supported(l)) return;
 	if (!fx_equal(l->fx, fx)) {
 		if (fx->n == 0 && !fx->on) {
 			if (l->fx) { xfree(l->fx); l->fx = NULL; }
@@ -120,7 +124,7 @@ bool layer_fx_paste(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers || !s->has_clip_fx || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
 	Layer *l = &d->layers[i];
-	if (l->kind != LAYER_RASTER) return false;
+	if (!fx_kind_supported(l)) return false;
 	*layer_fx_mut(l) = s->clip_fx;
 	if (l->fx->n > 0) l->fx_expanded = true;
 	session_refresh_layer_fx(s, l);
@@ -151,7 +155,7 @@ bool layer_fx_create_layers(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
 	Layer *l = &d->layers[i];
-	if (l->kind != LAYER_RASTER || !l->fx || l->fx->n <= 0) return false;
+	if (!fx_kind_supported(l) || !l->fx || l->fx->n <= 0) return false;
 	if (!l->fx->on) l->fx->on = true;
 	if (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0) layer_rebuild_fx(d, l);
 	if (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0) return false;

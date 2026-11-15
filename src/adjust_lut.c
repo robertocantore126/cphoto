@@ -397,3 +397,185 @@ void adj_equalize_buf(float *rgba, int n, float mix, const float *coverage) {
 		}
 	}
 }
+
+/* ---- Gradient Map N-stop baking (EN5, PhotoCraft crates/io/src/gradient_bake.rs) ---- */
+
+static float gm_lin(float c) {
+	return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static float gm_enc(float c) {
+	c = fclamp(c, 0.0f, 1.0f);
+	return c <= 0.0031308f ? 12.92f * c : 1.055f * powf(c, 1.0f / 2.4f) - 0.055f;
+}
+
+static void gm_to_oklab(const float rgb[3], float out[3]) {
+	float r = gm_lin(rgb[0]), g = gm_lin(rgb[1]), b = gm_lin(rgb[2]);
+	float l = cbrtf(fmaxf(0.41222146f * r + 0.53633255f * g + 0.051445995f * b, 0.0f));
+	float m = cbrtf(fmaxf(0.2119035f * r + 0.6806995f * g + 0.10739696f * b, 0.0f));
+	float s = cbrtf(fmaxf(0.08830246f * r + 0.28171885f * g + 0.6299787f * b, 0.0f));
+	out[0] = 0.21045426f * l + 0.7936178f * m - 0.004072047f * s;
+	out[1] = 1.9779985f * l - 2.4285922f * m + 0.4505937f * s;
+	out[2] = 0.025904037f * l + 0.78277177f * m - 0.80867577f * s;
+}
+
+static void gm_from_oklab(const float p[3], float rgb[3]) {
+	float l = p[0] + 0.39633778f * p[1] + 0.21580376f * p[2];
+	float m = p[0] - 0.105561346f * p[1] - 0.06385417f * p[2];
+	float s = p[0] - 0.08948418f * p[1] - 1.2914855f * p[2];
+	l = l * l * l; m = m * m * m; s = s * s * s;
+	rgb[0] = gm_enc(4.0767417f * l - 3.3077116f * m + 0.23096994f * s);
+	rgb[1] = gm_enc(-1.268438f * l + 2.6097574f * m - 0.34131938f * s);
+	rgb[2] = gm_enc(-0.0041960863f * l - 0.7034186f * m + 1.7076147f * s);
+}
+
+static void gm_into_space(int method, const float rgb[3], float out[3]) {
+	float clamped[3] = {
+		isfinite(rgb[0]) ? fclamp(rgb[0], 0.0f, 1.0f) : 0.0f,
+		isfinite(rgb[1]) ? fclamp(rgb[1], 0.0f, 1.0f) : 0.0f,
+		isfinite(rgb[2]) ? fclamp(rgb[2], 0.0f, 1.0f) : 0.0f
+	};
+	if (method == GRAD_M_LINEAR) {
+		for (int c = 0; c < 3; c++) out[c] = gm_lin(clamped[c]);
+	} else if (method == GRAD_M_PERCEPTUAL || method == GRAD_M_SMOOTH) {
+		gm_to_oklab(clamped, out);
+	} else {
+		for (int c = 0; c < 3; c++) out[c] = clamped[c];
+	}
+}
+
+static void gm_out_space(int method, const float p[3], float rgb[3]) {
+	if (method == GRAD_M_LINEAR) {
+		for (int c = 0; c < 3; c++) rgb[c] = gm_enc(p[c]);
+	} else if (method == GRAD_M_PERCEPTUAL || method == GRAD_M_SMOOTH) {
+		gm_from_oklab(p, rgb);
+	} else {
+		for (int c = 0; c < 3; c++) rgb[c] = fclamp(p[c], 0.0f, 1.0f);
+	}
+}
+
+static float gm_smooth_ease(float u) {
+	static const float E[17] = {
+		0.0f, 0.0438f, 0.099f, 0.1644f, 0.2303f, 0.2988f, 0.3667f, 0.433f, 0.4974f,
+		0.5642f, 0.6302f, 0.6985f, 0.7656f, 0.8333f, 0.8945f, 0.9517f, 1.0f
+	};
+	float x = fclamp(u, 0.0f, 1.0f) * 16.0f;
+	int i = iclamp((int)floorf(x), 0, 15);
+	return E[i] + (E[i + 1] - E[i]) * (x - (float)i);
+}
+
+static void gm_tangent(int n, const float *pos, const float (*pts)[3], int k, float m[3]) {
+	int a = k == 0 ? 0 : k == n - 1 ? n - 2 : k - 1;
+	int b = k == 0 ? 1 : k == n - 1 ? n - 1 : k + 1;
+	float d = fmaxf(pos[b] - pos[a], 1e-6f);
+	float half = (k == 0 || k == n - 1) ? 0.5f : 1.0f;
+	for (int c = 0; c < 3; c++) m[c] = (pts[b][c] - pts[a][c]) / d * half;
+}
+
+static void gm_eval_space(int n, const float *pos, const float (*pts)[3], const float *mid,
+		float smooth, float t, int method, float out[3]) {
+	if (n < 1) { out[0] = out[1] = out[2] = 0.0f; return; }
+	if (t <= pos[0] || n < 2) { memcpy(out, pts[0], 12); return; }
+	if (t >= pos[n - 1]) { memcpy(out, pts[n - 1], 12); return; }
+	int i = 0;
+	for (int k = 0; k < n - 1; k++) {
+		if (t >= pos[k] && t <= pos[k + 1]) { i = k; break; }
+	}
+	float h = fmaxf(pos[i + 1] - pos[i], 1e-6f);
+	float u = fclamp((t - pos[i]) / h, 0.0f, 1.0f);
+	float md = fclamp(isfinite(mid[i]) ? mid[i] : 0.5f, 0.05f, 0.95f);
+	u = u <= md ? 0.5f * u / md : 0.5f + 0.5f * (u - md) / (1.0f - md);
+	if (method == GRAD_M_SMOOTH) {
+		float e = gm_smooth_ease(u);
+		for (int c = 0; c < 3; c++) out[c] = pts[i][c] + (pts[i + 1][c] - pts[i][c]) * e;
+		return;
+	}
+	float m0[3], m1[3];
+	gm_tangent(n, pos, pts, i, m0);
+	gm_tangent(n, pos, pts, i + 1, m1);
+	float u2 = u * u, u3 = u2 * u;
+	float h00 = 2.0f * u3 - 3.0f * u2 + 1.0f, h10 = u3 - 2.0f * u2 + u;
+	float h01 = -2.0f * u3 + 3.0f * u2, h11 = u3 - u2;
+	for (int c = 0; c < 3; c++) {
+		float p0 = pts[i][c], p1 = pts[i + 1][c];
+		float linear = p0 + (p1 - p0) * u;
+		float spline = h00 * p0 + h10 * h * m0[c] + h01 * p1 + h11 * h * m1[c];
+		float v = linear + (spline - linear) * smooth;
+		float lo = fminf(p0, p1), hi = fmaxf(p0, p1);
+		out[c] = isfinite(lo) && isfinite(hi) ? fclamp(v, lo, hi) : v;
+	}
+}
+
+int adj_grad_bake_stops(int n, const float (*rgb)[3], const float *pos, const float *mid,
+		float smooth, int method, float *out_pos, float (*out_rgb)[3]) {
+	if (n < 2) return 0;
+	if (n > ADJ_GRAD_MAX_STOPS) n = ADJ_GRAD_MAX_STOPS;
+	float sp[ADJ_GRAD_MAX_STOPS], sm[ADJ_GRAD_MAX_STOPS];
+	float sc[ADJ_GRAD_MAX_STOPS][3], pts[ADJ_GRAD_MAX_STOPS][3];
+	int ord[ADJ_GRAD_MAX_STOPS];
+	for (int i = 0; i < n; i++) ord[i] = i;
+	for (int i = 1; i < n; i++) {
+		int key = ord[i], j = i - 1;
+		float pk = isfinite(pos[key]) ? fclamp(pos[key], 0.0f, 1.0f) : 0.0f;
+		while (j >= 0 && (isfinite(pos[ord[j]]) ? fclamp(pos[ord[j]], 0.0f, 1.0f) : 0.0f) > pk) {
+			ord[j + 1] = ord[j]; j--;
+		}
+		ord[j + 1] = key;
+	}
+	for (int i = 0; i < n; i++) {
+		int idx = ord[i];
+		sp[i] = isfinite(pos[idx]) ? fclamp(pos[idx], 0.0f, 1.0f) : 0.0f;
+		sm[i] = (mid && isfinite(mid[idx])) ? fclamp(mid[idx], 0.05f, 0.95f) : 0.5f;
+		for (int c = 0; c < 3; c++) sc[i][c] = isfinite(rgb[idx][c]) ? fclamp(rgb[idx][c], 0.0f, 1.0f) : 0.0f;
+		gm_into_space(method, sc[i], pts[i]);
+	}
+	float smv = isfinite(smooth) ? fclamp(smooth, 0.0f, 1.0f) : 0.0f;
+	for (int k = 0; k < ADJ_GRAD_BAKED_MAX; k++) {
+		float t = (float)k / (float)(ADJ_GRAD_BAKED_MAX - 1);
+		float space_v[3];
+		gm_eval_space(n, sp, pts, sm, smv, t, method, space_v);
+		out_pos[k] = t;
+		gm_out_space(method, space_v, out_rgb[k]);
+	}
+	return ADJ_GRAD_BAKED_MAX;
+}
+
+void adj_grad_bake(Adjust *a) {
+	if (!a || a->grad_n < 2) { if (a) a->grad_baked_n = 0; return; }
+	int n = iclamp(a->grad_n, 2, ADJ_GRAD_MAX_STOPS);
+	/* Keep source stops sorted ascending so UI / PSD order stays monotonic */
+	for (int i = 1; i < n; i++) {
+		float pk = fclamp(a->grad_pos[i], 0.0f, 1.0f), mk = a->grad_mid[i];
+		float ck[3] = { a->grad_stops[i][0], a->grad_stops[i][1], a->grad_stops[i][2] };
+		int j = i - 1;
+		while (j >= 0 && a->grad_pos[j] > pk) {
+			a->grad_pos[j + 1] = a->grad_pos[j];
+			a->grad_mid[j + 1] = a->grad_mid[j];
+			memcpy(a->grad_stops[j + 1], a->grad_stops[j], 12);
+			j--;
+		}
+		a->grad_pos[j + 1] = pk;
+		a->grad_mid[j + 1] = mk;
+		memcpy(a->grad_stops[j + 1], ck, 12);
+	}
+	a->grad_n = n;
+	a->grad_baked_n = adj_grad_bake_stops(n, a->grad_stops, a->grad_pos, a->grad_mid,
+		a->grad_smooth, a->grad_method, a->grad_baked_pos, a->grad_baked_rgb);
+	memcpy(a->grad_stop[0], a->grad_stops[0], 12);
+	memcpy(a->grad_stop[1], a->grad_stops[n - 1], 12);
+}
+
+void adj_grad_eval(const Adjust *a, float t, float out[3]) {
+	t = fclamp(t, 0.0f, 1.0f);
+	if (a->grad_baked_n >= 2 && a->grad_n >= 2) {
+		int nb = a->grad_baked_n;
+		float idx = t * (float)(nb - 1);
+		int i0 = iclamp((int)idx, 0, nb - 1), i1 = imin(i0 + 1, nb - 1);
+		float f = idx - (float)i0;
+		for (int c = 0; c < 3; c++)
+			out[c] = a->grad_baked_rgb[i0][c] + (a->grad_baked_rgb[i1][c] - a->grad_baked_rgb[i0][c]) * f;
+		return;
+	}
+	for (int c = 0; c < 3; c++)
+		out[c] = a->grad_stop[0][c] + (a->grad_stop[1][c] - a->grad_stop[0][c]) * t;
+}

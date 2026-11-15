@@ -1,0 +1,491 @@
+/* Smart Objects & non-destructive Smart Filters (EN4, CPHOTO_SMART_OBJECTS). */
+#define PC_MEM_TAG MEM_DOC
+#include "engine.h"
+#include "filters.h"
+#include "compose.h"
+#include "plat.h"
+#include "psd.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+_Static_assert(sizeof(FilterExParams) <= SMART_PARAM_BYTES, "SMART_PARAM_BYTES must hold FilterExParams");
+
+static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surface *res, const SmartFilterEntry *fe) {
+	FilterExParams p;
+	memcpy(&p, fe->params, sizeof p);
+	p.map_rgba = NULL; p.map_w = p.map_h = 0;
+	FilterKind k = (FilterKind)fe->kind;
+	p.base.kind = k;
+	bool full = filter_ex_needs_full(k);
+	int grow = filter_ex_halo(&p);
+	Rect dom = doc_bounds(d);
+	Rect content = surface_content_bounds(res);
+	if (rect_is_empty(content)) content = dom;
+	int pad = imin(grow, 64);
+	Rect r = full ? dom : rect_isect(rect_make(content.x0 - pad, content.y0 - pad, content.x1 + pad, content.y1 + pad), dom);
+	if (rect_is_empty(r)) return;
+	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
+	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g), m = (size_t)rect_w(r) * (size_t)rect_h(r);
+	float *in = xmalloc(n * 4 * sizeof(float)), *out = xmalloc(n * 4 * sizeof(float));
+	float *wb = xmalloc(m * 4 * sizeof(float));
+	float *fmask = (sd->has_filter_mask && sd->filter_mask_enabled) ? xmalloc(m * sizeof(float)) : NULL;
+	surface_read_rgba_region(res, g, in);
+	if (fmask) surface_read_mask_region(&sd->filter_mask, r, fmask);
+	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
+	filter_ex_apply(&p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
+	size_t rw = (size_t)rect_w(r);
+	float op = fclamp(fe->opacity, 0.0f, 1.0f);
+	for (int y = 0; y < rect_h(r); y++) {
+		for (int x = 0; x < rect_w(r); x++) {
+			size_t si = ((size_t)(fp.ry + y) * (size_t)fp.w + (size_t)(fp.rx + x)) * 4;
+			size_t di = ((size_t)y * rw + (size_t)x) * 4;
+			float cov = op * (fmask ? fclamp(fmask[(size_t)y * rw + (size_t)x], 0.0f, 1.0f) : 1.0f);
+			float src_px[4] = { out[si], out[si + 1], out[si + 2], (k == FILTER_CLOUDS || k == FILTER_FIBERS) ? out[si + 3] : in[si + 3] };
+			if (fe->blend == BLEND_NORMAL) {
+				for (int c = 0; c < 3; c++) wb[di + c] = in[si + c] + (src_px[c] - in[si + c]) * cov;
+				wb[di + 3] = in[si + 3] + (src_px[3] - in[si + 3]) * cov;
+			} else {
+				float blended[4];
+				composite(fe->blend, in + si, src_px, cov, blended);
+				memcpy(wb + di, blended, 16);
+			}
+		}
+	}
+	surface_write_rgba_region(res, r, wb);
+	xfree(fmask); xfree(wb); xfree(out); xfree(in);
+}
+
+static bool smart_quad_is_translation(const SmartData *sd, int *dx, int *dy) {
+	double x0 = sd->quad[0][0], y0 = sd->quad[0][1];
+	double w = (double)sd->src_w, h = (double)sd->src_h;
+	if (fabs(sd->quad[1][0] - (x0 + w)) > 1e-3 || fabs(sd->quad[1][1] - y0) > 1e-3) return false;
+	if (fabs(sd->quad[2][0] - (x0 + w)) > 1e-3 || fabs(sd->quad[2][1] - (y0 + h)) > 1e-3) return false;
+	if (fabs(sd->quad[3][0] - x0) > 1e-3 || fabs(sd->quad[3][1] - (y0 + h)) > 1e-3) return false;
+	if (fabs(x0 - floor(x0 + 0.5)) > 1e-3 || fabs(y0 - floor(y0 + 0.5)) > 1e-3) return false;
+	*dx = (int)llround(x0); *dy = (int)llround(y0);
+	return true;
+}
+
+void smart_rebuild_layer(const Document *d, Layer *l) {
+	if (!d || !l || l->kind != LAYER_SMART || !l->smart) return;
+	const SmartData *sd = l->smart;
+	Surface res;
+	int idx = 0, idy = 0;
+	if (sd->src_w <= 0 || sd->src_h <= 0) {
+		surface_init(&res, doc_layer_format(d), NULL);
+	} else if (smart_quad_is_translation(sd, &idx, &idy)) {
+		surface_translated(&res, &sd->source, idx, idy);
+	} else {
+		double sr[4] = { 0.0, 0.0, (double)sd->src_w, (double)sd->src_h };
+		Homography h;
+		if (homography_rect_to_quad(sr, sd->quad, &h))
+			op_warp_surface(&res, &sd->source, rect_make(0, 0, sd->src_w, sd->src_h), &h, INTERP_BICUBIC);
+		else
+			surface_init(&res, doc_layer_format(d), NULL);
+	}
+	if (sd->filters_enabled && sd->n_filters > 0) {
+		for (int i = 0; i < sd->n_filters; i++) {
+			if (sd->filters[i].enabled && sd->filters[i].opacity > 0.0f)
+				apply_one_smart_filter(d, sd, &res, &sd->filters[i]);
+		}
+	}
+	surface_prune(&res);
+	surface_free(&l->pixels);
+	l->pixels = res;
+}
+
+void layer_smart_offset(Layer *l, int dx, int dy) {
+	if (!l || l->kind != LAYER_SMART || !l->smart || (!dx && !dy)) return;
+	SmartData *sd = layer_smart_mut(l);
+	for (int i = 0; i < 4; i++) { sd->quad[i][0] += dx; sd->quad[i][1] += dy; }
+	if (sd->has_filter_mask) {
+		Surface m; surface_translated(&m, &sd->filter_mask, dx, dy);
+		surface_free(&sd->filter_mask); sd->filter_mask = m;
+	}
+}
+
+bool layer_smart_transform_quad(Session *s, Layer *l, const double src_rect[4], const double quad[4][2]) {
+	if (!s || !s->doc || !l || l->kind != LAYER_SMART || !l->smart || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Homography h;
+	if (!homography_rect_to_quad(src_rect, quad, &h)) return false;
+	SmartData *sd = layer_smart_mut(l);
+	for (int i = 0; i < 4; i++) {
+		double nx = 0.0, ny = 0.0;
+		homography_apply(&h, sd->quad[i][0], sd->quad[i][1], &nx, &ny);
+		sd->quad[i][0] = nx; sd->quad[i][1] = ny;
+	}
+	smart_rebuild_layer(s->doc, l);
+	return true;
+}
+
+static void refresh_and_inval(Session *s, Layer *l, Rect old_b, const char *hist) {
+	session_refresh_layer_fx(s, l);
+	Rect nb = layer_tile_bounds(l);
+	session_invalidate(s, rect_isect(rect_union(old_b, nb), doc_bounds(s->doc)));
+	if (hist) history_push(s, hist);
+}
+
+bool layer_convert_to_smart(Session *s, int idx) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind == LAYER_SMART || (l->kind != LAYER_RASTER && l->kind != LAYER_FILL && l->kind != LAYER_TEXT && l->kind != LAYER_SHAPE)) return false;
+	if (l->locks.all) return false;
+	engine_bake_offset(l);
+	Rect old_b = layer_tile_bounds(l);
+	if (!doc_layer_init_smart(d, l)) return false;
+	s->mask_edit = false;
+	refresh_and_inval(s, l, old_b, "Convert to Smart Object");
+	return true;
+}
+
+bool layer_new_smart_via_copy(Session *s, int idx) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *src = &d->layers[idx];
+	if (src->kind != LAYER_SMART || !src->smart) return false;
+	Layer copy; layer_clone(&copy, src);
+	copy.id = next_id();
+	snprintf(copy.name, sizeof copy.name, "%s copy", src->name);
+	layer_smart_mut(&copy); /* unlink refs so copy owns an independent SmartData */
+	d->active = doc_insert_layer(d, idx + 1, &copy);
+	session_invalidate_layer(s, &d->layers[d->active]);
+	history_push(s, "New Smart Object via Copy");
+	return true;
+}
+
+bool layer_smart_reset_transform(Session *s, int idx) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart || l->locks.all || l->locks.position) return false;
+	engine_bake_offset(l);
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	double cx = 0.0, cy = 0.0;
+	for (int i = 0; i < 4; i++) { cx += sd->quad[i][0]; cy += sd->quad[i][1]; }
+	cx *= 0.25; cy *= 0.25;
+	double x0 = floor(cx - sd->src_w * 0.5 + 0.5), y0 = floor(cy - sd->src_h * 0.5 + 0.5);
+	double x1 = x0 + sd->src_w, y1 = y0 + sd->src_h;
+	sd->quad[0][0] = x0; sd->quad[0][1] = y0;
+	sd->quad[1][0] = x1; sd->quad[1][1] = y0;
+	sd->quad[2][0] = x1; sd->quad[2][1] = y1;
+	sd->quad[3][0] = x0; sd->quad[3][1] = y1;
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, "Reset Smart Object Transform");
+	return true;
+}
+
+bool layer_rasterize_smart(Session *s, int idx) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART) return false;
+	engine_bake_offset(l);
+	Rect old_b = layer_tile_bounds(l);
+	smart_release(l->smart);
+	l->smart = NULL;
+	l->kind = LAYER_RASTER;
+	refresh_and_inval(s, l, old_b, "Rasterize Smart Object");
+	return true;
+}
+
+static bool load_smart_image(const wchar_t *path, const Document *ref_doc, SmartData **out_sd) {
+	int w = 0, h = 0; uint8_t *rgba = NULL;
+	char psd_err[256] = "";
+	if (psd_is_path(path)) {
+		PsdFile *p = psd_open(path, psd_err, sizeof psd_err);
+		if (!p) return false;
+		w = p->w; h = p->h;
+		rgba = xmalloc((size_t)w * h * 4);
+		bool ok = psd_read_merged(p, rgba, psd_err, sizeof psd_err);
+		psd_close(p);
+		if (!ok) { xfree(rgba); return false; }
+	} else if (!plat_image_decode(path, &w, &h, &rgba) || !rgba) {
+		return false;
+	}
+	SmartData *sd = xcalloc(1, sizeof *sd);
+	sd->refs = 1; sd->src_w = w; sd->src_h = h;
+	sd->filters_enabled = true; sd->filters_expanded = true; sd->filter_mask_enabled = true;
+	PixelFormat fmt = ref_doc ? doc_layer_format(ref_doc) : pf_make(MODE_RGB, SAMPLE_U8, true);
+	surface_init(&sd->source, fmt, NULL);
+	float zero[1] = { 1.0f };
+	surface_init(&sd->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), zero);
+	float *fpx = xmalloc((size_t)w * h * 4 * sizeof(float));
+	for (size_t i = 0; i < (size_t)w * h * 4; i++) fpx[i] = rgba[i] / 255.0f;
+	surface_write_rgba_region(&sd->source, rect_make(0, 0, w, h), fpx);
+	xfree(fpx); xfree(rgba);
+	FILE *f = _wfopen(path, L"rb");
+	if (f) {
+		_fseeki64(f, 0, SEEK_END); long long sz = _ftelli64(f); _fseeki64(f, 0, SEEK_SET);
+		if (sz > 0 && sz <= (128LL << 20)) {
+			sd->raw = xmalloc((size_t)sz);
+			if (fread(sd->raw, 1, (size_t)sz, f) == (size_t)sz) sd->raw_len = (size_t)sz;
+			else { xfree(sd->raw); sd->raw = NULL; }
+		}
+		fclose(f);
+	}
+	const wchar_t *dot = wcsrchr(path, L'.');
+	if (dot) plat_utf16_to_utf8(dot + 1, sd->ext, sizeof sd->ext);
+	sd->quad[0][0] = 0; sd->quad[0][1] = 0;
+	sd->quad[1][0] = w; sd->quad[1][1] = 0;
+	sd->quad[2][0] = w; sd->quad[2][1] = h;
+	sd->quad[3][0] = 0; sd->quad[3][1] = h;
+	*out_sd = sd;
+	return true;
+}
+
+bool session_open_as_smart_object(Session *s, const wchar_t *path) {
+	if (!s || !path || !path[0] || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	SmartData *sd = NULL;
+	if (!load_smart_image(path, NULL, &sd)) return false;
+	char name[96] = "Smart Object";
+	const wchar_t *sl = wcsrchr(path, L'\\');
+	plat_utf16_to_utf8(sl ? sl + 1 : path, name, sizeof name);
+	float bg[4] = { 0, 0, 0, 0 };
+	Document *d = doc_new(sd->src_w, sd->src_h, MODE_RGB, SAMPLE_U8, bg, name);
+	doc_remove_layer(d, 0);
+	Layer l; layer_init(&l, d, name);
+	l.kind = LAYER_SMART; l.smart = sd;
+	smart_rebuild_layer(d, &l);
+	doc_insert_layer(d, 0, &l);
+	d->active = 0;
+	session_set_document(s, d, "Open as Smart Object");
+	return true;
+}
+
+bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path) {
+	if (!s || !s->doc || !path || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart) return false;
+	SmartData *nsd = NULL;
+	if (!load_smart_image(path, d, &nsd)) return false;
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *osd = l->smart;
+	/* keep filters, filter mask, and mapped position scaled to old bounding box */
+	double cx = 0, cy = 0, ow = fabs(osd->quad[1][0] - osd->quad[0][0]), oh = fabs(osd->quad[2][1] - osd->quad[0][1]);
+	for (int i = 0; i < 4; i++) { cx += osd->quad[i][0] * 0.25; cy += osd->quad[i][1] * 0.25; }
+	double nw = ow > 1.0 ? ow : nsd->src_w, nh = oh > 1.0 ? oh : nsd->src_h;
+	nsd->quad[0][0] = cx - nw * 0.5; nsd->quad[0][1] = cy - nh * 0.5;
+	nsd->quad[1][0] = cx + nw * 0.5; nsd->quad[1][1] = cy - nh * 0.5;
+	nsd->quad[2][0] = cx + nw * 0.5; nsd->quad[2][1] = cy + nh * 0.5;
+	nsd->quad[3][0] = cx - nw * 0.5; nsd->quad[3][1] = cy + nh * 0.5;
+	nsd->n_filters = osd->n_filters;
+	memcpy(nsd->filters, osd->filters, sizeof osd->filters);
+	nsd->filters_enabled = osd->filters_enabled; nsd->filters_expanded = osd->filters_expanded;
+	nsd->has_filter_mask = osd->has_filter_mask; nsd->filter_mask_enabled = osd->filter_mask_enabled;
+	surface_free(&nsd->filter_mask); surface_clone(&nsd->filter_mask, &osd->filter_mask);
+	smart_release(osd);
+	l->smart = nsd;
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, "Replace Contents");
+	return true;
+}
+
+bool layer_smart_export_contents(Session *s, int idx, const wchar_t *path) {
+	if (!s || !s->doc || !path || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	const Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart) return false;
+	const SmartData *sd = l->smart;
+	int w = sd->src_w, h = sd->src_h;
+	if (w <= 0 || h <= 0) return false;
+	float *fpx = xmalloc((size_t)w * h * 4 * sizeof(float));
+	uint8_t *rgba = xmalloc((size_t)w * h * 4);
+	surface_read_rgba_region(&sd->source, rect_make(0, 0, w, h), fpx);
+	for (size_t i = 0; i < (size_t)w * h * 4; i++) {
+		int v = (int)lroundf(fclamp(fpx[i], 0.0f, 1.0f) * 255.0f);
+		rgba[i] = (uint8_t)iclamp(v, 0, 255);
+	}
+	bool ok = plat_image_encode(path, w, h, rgba, false, 95);
+	xfree(rgba); xfree(fpx);
+	return ok;
+}
+
+bool layer_smart_add_filter(Session *s, int idx, int kind, const char *name, const void *params_ex, size_t params_sz) {
+	if (!s || !s->doc || !params_ex || params_sz > SMART_PARAM_BYTES || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart || l->smart->n_filters >= SMART_MAX_FILTERS) return false;
+	engine_bake_offset(l);
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	SmartFilterEntry *fe = &sd->filters[sd->n_filters++];
+	memset(fe, 0, sizeof *fe);
+	fe->kind = kind; fe->enabled = true; fe->opacity = 1.0f; fe->blend = BLEND_NORMAL;
+	snprintf(fe->name, sizeof fe->name, "%s", name ? name : "Filter");
+	memcpy(fe->params, params_ex, params_sz);
+	sd->filters_enabled = true; sd->filters_expanded = true;
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, fe->name);
+	return true;
+}
+
+bool layer_smart_set_filter(Session *s, int idx, int f_idx, const void *params_ex, size_t params_sz) {
+	if (!s || !s->doc || !params_ex || params_sz > SMART_PARAM_BYTES || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
+	engine_bake_offset(l);
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	memcpy(sd->filters[f_idx].params, params_ex, params_sz);
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, "Edit Smart Filter");
+	return true;
+}
+
+bool layer_smart_set_filter_blend(Session *s, int idx, int f_idx, BlendMode blend, float opacity) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	sd->filters[f_idx].blend = blend;
+	sd->filters[f_idx].opacity = fclamp(opacity, 0.0f, 1.0f);
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, "Smart Filter Blending Options");
+	return true;
+}
+
+bool layer_smart_toggle_filter(Session *s, int idx, int f_idx) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	sd->filters[f_idx].enabled = !sd->filters[f_idx].enabled;
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, "Toggle Smart Filter");
+	return true;
+}
+
+bool layer_smart_toggle_all_filters(Session *s, int idx) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart) return false;
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	sd->filters_enabled = !sd->filters_enabled;
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, sd->filters_enabled ? "Enable Smart Filters" : "Disable Smart Filters");
+	return true;
+}
+
+bool layer_smart_delete_filter(Session *s, int idx, int f_idx) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	for (int i = f_idx; i + 1 < sd->n_filters; i++) sd->filters[i] = sd->filters[i + 1];
+	sd->n_filters--;
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, "Delete Smart Filter");
+	return true;
+}
+
+bool layer_smart_clear_filters(Session *s, int idx) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart || l->smart->n_filters <= 0) return false;
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	sd->n_filters = 0;
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, "Clear Smart Filters");
+	return true;
+}
+
+bool layer_smart_delete_filter_mask(Session *s, int idx) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart || !l->smart->has_filter_mask) return false;
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	sd->has_filter_mask = false; sd->filter_mask_enabled = false;
+	surface_clear(&sd->filter_mask);
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, "Delete Filter Mask");
+	return true;
+}
+
+bool layer_smart_toggle_filter_mask(Session *s, int idx) {
+	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart || !l->smart->has_filter_mask) return false;
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	sd->filter_mask_enabled = !sd->filter_mask_enabled;
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, sd->filter_mask_enabled ? "Enable Filter Mask" : "Disable Filter Mask");
+	return true;
+}
+
+bool layer_smart_preview_filter(Session *s, int idx, int *f_idx_io, int kind, const char *name, const void *params_ex, size_t params_sz) {
+	if (!s || !s->doc || !f_idx_io || !params_ex || params_sz > SMART_PARAM_BYTES || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = &d->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart) return false;
+	engine_bake_offset(l);
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	int fi = *f_idx_io;
+	if (fi < 0 || fi >= sd->n_filters) {
+		if (sd->n_filters >= SMART_MAX_FILTERS) return false;
+		fi = sd->n_filters++;
+		SmartFilterEntry *fe = &sd->filters[fi];
+		memset(fe, 0, sizeof *fe);
+		fe->kind = kind; fe->enabled = true; fe->opacity = 1.0f; fe->blend = BLEND_NORMAL;
+		snprintf(fe->name, sizeof fe->name, "%s", name ? name : "Filter");
+		*f_idx_io = fi;
+	}
+	memcpy(sd->filters[fi].params, params_ex, params_sz);
+	sd->filters_enabled = true;
+	sd->filters_expanded = true;
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, NULL);
+	return true;
+}
+
+void layer_smart_preview_cancel(Session *s, int idx, int f_idx, bool is_new, const void *restore_params, size_t params_sz) {
+	if (!s || !s->doc || idx < 0 || idx >= s->doc->nlayers) return;
+	Layer *l = &s->doc->layers[idx];
+	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return;
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	if (is_new) {
+		for (int i = f_idx; i + 1 < sd->n_filters; i++) sd->filters[i] = sd->filters[i + 1];
+		sd->n_filters--;
+	} else if (restore_params && params_sz <= SMART_PARAM_BYTES) {
+		memcpy(sd->filters[f_idx].params, restore_params, params_sz);
+	}
+	smart_rebuild_layer(s->doc, l);
+	refresh_and_inval(s, l, old_b, NULL);
+}

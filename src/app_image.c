@@ -303,6 +303,7 @@ bool app_extra_command(App *a, const char *id) {
 	if (!strcmp(id, "image.adjustments.hdrToning")) { app_open_tone_dialog(a, 25); return true; }
 	if (!strcmp(id, "image.adjustments.matchColor")) { app_open_tone_dialog(a, 26); return true; }
 	if (!strcmp(id, "image.adjustments.replaceColor")) { app_open_tone_dialog(a, 27); return true; }
+	if (app_smart_command(a, id)) return true;
 	int fk = fx_cmd_kind(id);
 	if (fk >= 0) {
 		if (app_fx_can_style(&a->s)) app_open_fx_dialog(a, a->s.doc->active, fk);
@@ -318,6 +319,7 @@ void app_extra_dialog(App *a) {
 	else if (a->dialog == 7) draw_trim_dialog(a);
 	else if (a->dialog == 21) app_draw_global_light_dialog(a);
 	else if (a->dialog == 22) app_draw_scale_fx_dialog(a);
+	else if (a->dialog == 28) app_draw_smart_dialog(a);
 }
 
 bool app_extra_key(App *a, int vk, int mods) {

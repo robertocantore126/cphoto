@@ -315,4 +315,27 @@ void engine_retouch_move(Session *s, double x, double y, float pressure, int mod
 void engine_retouch_up(Session *s, double x, double y, int mods);
 void engine_retouch_cancel(Session *s);
 
+/* engine_smart.c (EN4 Smart Objects & Smart Filters) */
+void smart_rebuild_layer(const Document *d, Layer *l);
+void layer_smart_offset(Layer *l, int dx, int dy);
+bool layer_smart_transform_quad(Session *s, Layer *l, const double src_rect[4], const double quad[4][2]);
+bool layer_convert_to_smart(Session *s, int idx);
+bool layer_new_smart_via_copy(Session *s, int idx);
+bool layer_smart_reset_transform(Session *s, int idx);
+bool layer_rasterize_smart(Session *s, int idx);
+bool session_open_as_smart_object(Session *s, const wchar_t *path);
+bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path);
+bool layer_smart_export_contents(Session *s, int idx, const wchar_t *path);
+bool layer_smart_add_filter(Session *s, int idx, int kind, const char *name, const void *params_ex, size_t params_sz);
+bool layer_smart_set_filter(Session *s, int idx, int f_idx, const void *params_ex, size_t params_sz);
+bool layer_smart_set_filter_blend(Session *s, int idx, int f_idx, BlendMode blend, float opacity);
+bool layer_smart_toggle_filter(Session *s, int idx, int f_idx);
+bool layer_smart_toggle_all_filters(Session *s, int idx);
+bool layer_smart_delete_filter(Session *s, int idx, int f_idx);
+bool layer_smart_clear_filters(Session *s, int idx);
+bool layer_smart_delete_filter_mask(Session *s, int idx);
+bool layer_smart_toggle_filter_mask(Session *s, int idx);
+bool layer_smart_preview_filter(Session *s, int idx, int *f_idx_io, int kind, const char *name, const void *params_ex, size_t params_sz);
+void layer_smart_preview_cancel(Session *s, int idx, int f_idx, bool is_new, const void *restore_params, size_t params_sz);
+
 #endif

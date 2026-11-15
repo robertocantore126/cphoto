@@ -19,6 +19,10 @@ static void translate_inplace(Surface *sf, int dx, int dy) {
 void engine_bake_offset(Layer *l) {
 	if (!l || (!l->ox && !l->oy)) return;
 	if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, l->ox, l->oy);
+	else if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		translate_inplace(&l->pixels, l->ox, l->oy);
+		layer_smart_offset(l, l->ox, l->oy);
+	}
 	if (l->has_mask) translate_inplace(&l->mask, l->ox, l->oy);
 	if (l->fx_stack) {
 		for (int i = 0; i < l->fx_stack->next; i++) translate_inplace(&l->fx_stack->ext[i].pixels, l->ox, l->oy);
@@ -76,6 +80,16 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 			op_resize_surface_in_canvas(&scaled, &l->pixels, sx, sy, mode, canvas);
 			surface_free(&l->pixels);
 			l->pixels = scaled;
+		} else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+			SmartData *sd = layer_smart_mut(l);
+			for (int q = 0; q < 4; q++) { sd->quad[q][0] *= sx; sd->quad[q][1] *= sy; }
+			if (sd->has_filter_mask) {
+				Surface ms;
+				op_resize_surface_in_canvas(&ms, &sd->filter_mask, sx, sy, RESAMPLE_BILINEAR, canvas);
+				surface_free(&sd->filter_mask);
+				sd->filter_mask = ms;
+			}
+			smart_rebuild_layer(d, l);
 		}
 		if (l->has_mask) {
 			Surface scaled;
@@ -155,6 +169,10 @@ static void translate_doc(Document *d, int dx, int dy) {
 		Layer *l = &d->layers[i];
 		engine_bake_offset(l);
 		if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, dx, dy);
+		else if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+			translate_inplace(&l->pixels, dx, dy);
+			layer_smart_offset(l, dx, dy);
+		}
 		if (l->has_mask) translate_inplace(&l->mask, dx, dy);
 	}
 	if (d->has_selection) translate_inplace(&d->selection, dx, dy);
@@ -304,6 +322,17 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 		Layer *l = &d->layers[i];
 		engine_bake_offset(l);
 		if (l->kind == LAYER_RASTER) rotate_surface_90(&l->pixels, ow, oh, turns, !l->is_background);
+		else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+			SmartData *sd = layer_smart_mut(l);
+			for (int q = 0; q < 4; q++) {
+				double x = sd->quad[q][0], y = sd->quad[q][1];
+				if (turns == 1) { sd->quad[q][0] = (double)oh - y; sd->quad[q][1] = x; }
+				else if (turns == 2) { sd->quad[q][0] = (double)ow - x; sd->quad[q][1] = (double)oh - y; }
+				else { sd->quad[q][0] = y; sd->quad[q][1] = (double)ow - x; }
+			}
+			if (sd->has_filter_mask) rotate_surface_90(&sd->filter_mask, ow, oh, turns, false);
+			smart_rebuild_layer(d, l);
+		}
 		if (l->has_mask) rotate_surface_90(&l->mask, ow, oh, turns, false);
 	}
 	if (d->has_selection) {
@@ -370,6 +399,14 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 			if (l->is_background) fill_bg_extension(&rot, rect_make(0, 0, nw, nh), rect_make(0, 0, 0, 0), bg);
 			surface_free(&l->pixels);
 			l->pixels = rot;
+		} else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+			SmartData *sd = layer_smart_mut(l);
+			for (int q = 0; q < 4; q++) {
+				double nx = sd->quad[q][0], ny = sd->quad[q][1];
+				homography_apply(&h, nx, ny, &sd->quad[q][0], &sd->quad[q][1]);
+			}
+			if (sd->has_filter_mask) warp_mask_preserve_def(&sd->filter_mask, &h, interp);
+			smart_rebuild_layer(d, l);
 		}
 		if (l->has_mask) warp_mask_preserve_def(&l->mask, &h, interp);
 	}
@@ -460,7 +497,7 @@ bool session_reveal_all(Session *s) {
 	Rect b = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = &d->layers[i];
-		if (l->kind != LAYER_RASTER) continue;
+		if (l->kind != LAYER_RASTER && !(l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))) continue;
 		Rect cb = surface_content_bounds(&l->pixels);
 		if (rect_is_empty(cb)) continue;
 		b = rect_union(b, rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy));
@@ -469,20 +506,30 @@ bool session_reveal_all(Session *s) {
 	return session_crop_rect(s, b, false, true, "Reveal All");
 }
 
+static void convert_layer_format(const Document *d, Layer *l, PixelFormat dst) {
+	if (l->kind == LAYER_RASTER) {
+		Surface conv;
+		surface_convert_format(&conv, &l->pixels, dst);
+		surface_free(&l->pixels);
+		l->pixels = conv;
+	} else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		SmartData *sd = layer_smart_mut(l);
+		Surface conv;
+		surface_convert_format(&conv, &sd->source, dst);
+		surface_free(&sd->source);
+		sd->source = conv;
+		smart_rebuild_layer(d, l);
+	}
+}
+
 bool session_convert_mode(Session *s, ColorMode mode) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_COLOR_MODE")) return false;
 	Document *d = s->doc;
 	if (d->mode == mode) return false;
 	d->mode = mode;
 	PixelFormat dst = doc_layer_format(d);
-	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
-		if (l->kind != LAYER_RASTER) continue;
-		Surface conv;
-		surface_convert_format(&conv, &l->pixels, dst);
-		surface_free(&l->pixels);
-		l->pixels = conv;
-	}
+	for (int i = 0; i < d->nlayers; i++)
+		convert_layer_format(d, &d->layers[i], dst);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, mode == MODE_GRAYSCALE ? "Grayscale" : "RGB Color");
@@ -497,12 +544,7 @@ bool session_convert_depth(Session *s, SampleType depth) {
 	PixelFormat dst = doc_layer_format(d);
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = &d->layers[i];
-		if (l->kind == LAYER_RASTER) {
-			Surface conv;
-			surface_convert_format(&conv, &l->pixels, dst);
-			surface_free(&l->pixels);
-			l->pixels = conv;
-		}
+		convert_layer_format(d, l, dst);
 		if (l->has_mask) {
 			Surface mconv;
 			surface_convert_format(&mconv, &l->mask, pf_make(MODE_GRAYSCALE, depth, false));
