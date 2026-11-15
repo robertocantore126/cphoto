@@ -44,6 +44,14 @@ void surface_write_pixel(Surface *s, int x, int y, const float *px);
 void surface_read_rgba(const Surface *s, int x, int y, float rgba[4]);
 float surface_sample0(const Surface *s, int x, int y);  /* first channel (masks) */
 
+/* Region transfer in the surface's native channels, row-major, rect_w*rect_h*pf_channels(s->fmt) floats. */
+void surface_read_region(const Surface *s, Rect r, float *out);
+void surface_write_region(Surface *s, Rect r, const float *in);
+/* True if any tile intersecting r is stored (non-default). */
+bool surface_has_tiles_in(const Surface *s, Rect r);
+/* Convert src into dst with format fmt (dst must be uninitialised or freed). */
+void surface_convert_format(Surface *dst, const Surface *src, PixelFormat fmt);
+
 /* Region transfer as straight RGBA f32, row-major, rect_w*rect_h*4 floats. */
 void surface_read_rgba_region(const Surface *s, Rect r, float *out);
 void surface_write_rgba_region(Surface *s, Rect r, const float *in);
