@@ -249,9 +249,12 @@ int main(void) {
 		{ L"emboss-rot.psd", 22, 95.0 },
 		/* The chiselled techniques: their ramps read the distance to the edge, so these are the
 		 * fixtures that exercise psd_fx_dist.c (sharp edges, bevel_dist_*). */
-		{ L"bevel-chisel.psd", 55, 97.3 },
+		/* Soften runs over the signed distance, which continues across the shape's edge, rather than
+		 * over the height, which is 0 all round it (psd_fx_paint.c bevel_height): 55 -> 34. Chisel
+		 * Soft keeps the height blur it was measured with; where the rest sits is in E4. */
+		{ L"bevel-chisel.psd", 34, 98.4 },
 		{ L"bevel-chisel-soft.psd", 28, 97.2 },
-		{ L"bevel-chisel-rot.psd", 38, 95.3 },
+		{ L"bevel-chisel-rot.psd", 38, 95.6 },
 	};
 	distance_seed();
 	legacy_effects();

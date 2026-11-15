@@ -200,6 +200,18 @@ static FxMap bevel_height(const Ctx *c, const FxEffect *e, const BevelGeom *g) {
 	FxSharp sh = fxsharp_find(&c->shape);
 	FxMap din = fxmap_bevel_dist(&c->shape, &sh, true, size), dout = fxmap_bevel_dist(&c->shape, &sh, false, size);
 	bool soft = e->tech == FX_TECH_CHISEL_SOFT;
+	/* Soften rounds the ramps where they end (at the top of the bevel, and past the shape for the
+	 * styles that paint there) but not at the shape's edge, where Photoshop keeps the slope: blurring
+	 * the height would shave it (a chisel's height is 0 all round the shape), so the blur runs over
+	 * the one signed distance that continues across the edge instead. */
+	if (e->soften >= 1.0f && !soft) {
+		for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] = din.v[i] > 0.0f ? din.v[i] : -dout.v[i];
+		fxmap_tent(&m, e->soften);
+		for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
+			din.v[i] = m.v[i];
+			dout.v[i] = -m.v[i];
+		}
+	}
 	for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] = chisel_h(g->paint, size, din.v[i], dout.v[i], soft);
 	if (soft && g->paint == 2) fxmap_tent(&m, fmaxf(e->size * 0.25f, 1.0f));
 	bevel_contour(&m, e);
@@ -249,7 +261,10 @@ static void bevel_maps(const Ctx *c, const FxEffect *e, FxMap *hi, FxMap *sh) {
 	bevel_geom(e, &g, &depth);
 	FxMap h = bevel_height(c, e, &g);
 	bool reach_past = g.paint == 2 || (g.paint == 1 && e->tech != FX_TECH_SMOOTH);
-	if (e->soften >= 1.0f) fxmap_tent(&h, e->soften);
+	/* Soften rounds the smooth height map, whose tent already ends in a slope; over a chisel's
+	 * linear ramps it would shave the slope at the shape's edge instead, where Photoshop keeps it
+	 * (probe_fx_params: the corner shading of bevel-chisel matches only without it). */
+	if (e->soften >= 1.0f && e->tech != FX_TECH_CHISEL_HARD) fxmap_tent(&h, e->soften);
 	if (g.paint != 2) {
 		bevel_shade(c, e, &h, depth, g.paint, reach_past, hi, sh);
 	} else {

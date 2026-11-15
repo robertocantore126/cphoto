@@ -242,8 +242,8 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
   leggono la distanza dal bordo. Scarti misurati, fissati come cricchetto: 0 per Sovrapposizione
   colore; 1 Ombra (99,0% esatti), Satina (99,1%) e Contorno (99,8%, **era 42**: l'angolo dello
   stroke prima seguiva la distanza euclidea); 3 Ombra interna (97,9%); 8 Bagliore esterno (96,1%);
-  7 Bagliore interno (95,4%); 10 Smusso (96,8%) e 19 Rilievo (94,9%); 55 / 28 / 160 per gli smussi
-  cesellati (97,3% duro, 97,3% morbido, 95,3% ruotato).
+  7 Bagliore interno (95,4%); 10 Smusso (96,8%) e 19 Rilievo (94,9%); 34 / 28 / 38 per gli smussi
+  cesellati (98,4% duro, 97,3% morbido, 95,6% ruotato).
 - `src/psd_fx_dist.c` è il porting di `effects/distance.rs`: la distanza chamfer 5x5 (i suoi insiemi
   di livello sono ottagoni come quelli di Photoshop: l'angolo di uno stroke misura 3,236 = √5 + 1,
   non 3,162), il coverage locale, i pixel di bordo netti — con l'edge messo dal loro coverage e la
@@ -267,6 +267,19 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
   il composito. Aperto: nessuna fixture esercita il raffinamento dei bordi netti, perché il
   riempimento di una selezione in Photoshop scrive un alpha binario (0 o 255) anche con
   l'antialiasing chiesto: per provarlo serve una forma con bordi sfumati (testo o forma vettoriale).
+- Smusso cesellato, il `soften` (Sftn): deve passare sul **campo di distanza con segno**, che
+  continua oltre il bordo della forma, non sull'altezza — che fuori dalla forma è 0, e sfocarla
+  taglia la pendenza proprio sull'ultimo pixel: alla curva d'angolo l'ombra scendeva a 0,55 dove
+  Photoshop tiene 0,66 (`probes/probe_fx_params.c`, che rifà il conto sull'angolo di un rettangolo
+  uguale a quello della fixture). 55 → 34 livelli. Chisel Soft tiene la sfocatura sull'altezza
+  (sul campo con segno peggiora a 78) e resta a 28: la sua formula parte un pixel più fuori.
+- Bagliore esterno, cosa resta dei suoi 8 livelli (sono quattro pixel d'angolo): il percorso è
+  identico a `paint.rs` — `spread_split` (dilata `round(size × spread)`, poi `tent(size × (1 −
+  spread))`), LUT `min(v / range, 1)`, chamfer 5x5 con gli stessi pesi — e il `tent` conserva le
+  costanti (verificato). Misurata la copertura implicita (`probe_fx_win --cov`, che spegne i livelli
+  d'effetto per leggere il fondo sotto il bagliore) la nostra è sotto dell'1–6% lungo la discesa,
+  come un profilo spostato di ~0,4 px; il choke frazionario (2,7 invece di 3) peggiora (8 → 13),
+  quindi non è quello. Aperto.
 - GUI: gli effetti restano livelli propri (`<livello> <effetto>`), quindi si vedono, si spengono e si
   riordinano dal pannello Livelli come qualunque livello; quello che l'import non ha disegnato lo
   dice la barra di stato (`io_last_import_notes()`: «Opened x.psb: 1 adjustment layer(s) not
