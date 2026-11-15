@@ -161,10 +161,18 @@ function run(name, src, outdir) {
 	// A rotated rectangle has anti-aliased oblique edges, which is where a chiselled bevel's ramps
 	// follow the pixel staircase unless the edge is placed by its coverage (<kind>-rot).
 	if (name.indexOf('-rot') >= 0) doc.activeLayer.rotate(20);
+	// A soft-edged layer with scattered faint pixels around it, as a pasted cut-out has (Rob's heart,
+	// 2026-11-15): the stroke has to decide where the edge of a blurred, speckled alpha is (<kind>-soft).
+	if (name.indexOf('-soft') >= 0) {
+		doc.activeLayer.applyGaussianBlur(6);
+		doc.selection.select([[60, 60], [460, 60], [460, 370], [60, 370]], SelectionType.REPLACE, 0, false);
+		doc.selection.fill(f, ColorBlendMode.DISSOLVE, 3, false); /* scattered pixels round the shape */
+		doc.selection.deselect();
+	}
 	var lfx = new ActionDescriptor();
 	pct(lfx, 'Scl ', 100);
 	lfx.putBoolean(s('masterFXSwitch'), true);
-	FX[name.replace('-rot', '').replace('-aa', '')](lfx);
+	FX[name.replace('-rot', '').replace('-aa', '').replace('-soft', '')](lfx);
 	setStyle(lfx);
 	var file = new File(outdir + '/' + name + '.psd');
 	var o = new PhotoshopSaveOptions();

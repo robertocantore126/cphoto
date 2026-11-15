@@ -167,6 +167,11 @@ void gui_dock(App *a, Rect strip, Rect dock) {
 	for (int g = 0; g < G_COUNT; g++) {
 		bool open = *group_flag(a, g);
 		int h = open ? group_height(a, g, y, dock.y1) : S(u, 28);
+		if (open && g == G_LAYERS) { /* Layers takes what the groups under it leave, as Photoshop's does */
+			int below = 0;
+			for (int k = g + 1; k < G_COUNT; k++) below += (*group_flag(a, k) ? imax(S(u, 60), g_h[k]) : S(u, 28)) + gap;
+			h = imax(h, dock.y1 - y - below);
+		}
 		if (y + h > dock.y1) h = dock.y1 - y;
 		if (h <= 0) break;
 		Rect r = rect_make(dock.x0, y, dock.x1, y + h);

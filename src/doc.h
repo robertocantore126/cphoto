@@ -201,6 +201,7 @@ typedef struct {
 	Surface pixels;
 	BlendMode blend;
 	float opacity;      /* the effect's own opacity (0..1); multiplied by layer->opacity at compose time */
+	bool shades_composite; /* Emboss / Pillow Emboss: shades the composited layer, in and out of its shape */
 } FxPlane;
 
 typedef struct {
@@ -240,6 +241,7 @@ typedef struct Layer {
 	bool mask_enabled;
 	uint64_t parent_id; /* 0 = top level, else id of enclosing LAYER_GROUP */
 	bool expanded;      /* LAYER_GROUP: expanded in Layers panel */
+	bool selected;      /* one of several selected layers; read through layer_is_selected (engine_group.c) */
 	int knockout;       /* 0 = None, 1 = Shallow, 2 = Deep */
 	bool blend_interior;
 	bool blend_clipped;
@@ -270,6 +272,9 @@ typedef struct Document {
 	Layer *layers; /* bottom-to-top */
 	int nlayers, cap;
 	int active;
+	/* The id of the active layer the Layer.selected flags were set with: when anything makes another
+	 * layer active, the flags no longer count and the selection is the active layer alone. */
+	uint64_t multi_owner;
 	bool has_selection;
 	Surface selection; /* Gray U8, 0 outside */
 	bool has_prev_selection;

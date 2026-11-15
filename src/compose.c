@@ -21,6 +21,28 @@ static float *scratch_get(int slot, size_t nfloats) {
 
 float *compose_scratch(size_t nfloats) { return scratch_get(0, nfloats); }
 
+/* Composing at pyramid level t_shift (a drag preview, compose_tile): the rect r handed down is in
+ * that level's pixels, and each one samples the document pixel at (x << t_shift, y << t_shift),
+ * nearest, through the stepped reads. 0 everywhere else: every read is the plain region read. */
+static __declspec(thread) int t_shift;
+
+/* The document rect r covers, in l's own pixel space. */
+static Rect layer_rect(Rect r, const Layer *l) {
+	int s = t_shift;
+	return rect_make((r.x0 << s) - l->ox, (r.y0 << s) - l->oy, (r.x1 << s) - l->ox, (r.y1 << s) - l->oy);
+}
+
+/* lr from layer_rect, into rect_w(r) * rect_h(r) samples. */
+static void read_rgba(const Surface *s, Rect lr, int w, int h, float *out) {
+	if (!t_shift) surface_read_rgba_region(s, lr, out);
+	else surface_read_rgba_step(s, lr.x0, lr.y0, w, h, 1 << t_shift, out);
+}
+
+static void read_mask(const Surface *s, Rect lr, int w, int h, float *out) {
+	if (!t_shift) surface_read_mask_region(s, lr, out);
+	else surface_read_mask_step(s, lr.x0, lr.y0, w, h, 1 << t_shift, out);
+}
+
 static float blend_if_ramp(float v, uint8_t b0, uint8_t b1, uint8_t w0, uint8_t w1) {
 	if (v < (float)b0 || v > (float)w1) return 0.0f;
 	float w = 1.0f;
@@ -112,7 +134,7 @@ static void compose_fx_planes(const FxPlane *planes, int nplanes, Rect lr, Rect 
 		const FxPlane *p = &planes[k];
 		float op = fclamp(p->opacity * layer_op, 0.0f, 1.0f);
 		if (op <= 0.0f || !surface_touches(&p->pixels, lr)) continue;
-		surface_read_rgba_region(&p->pixels, lr, src);
+		read_rgba(&p->pixels, lr, w, h, src);
 		if (mask_fx && cov) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= cov[i];
 		if (clipped) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
 		blend_src(out, src, w, h, r, p->blend, op);
@@ -135,7 +157,7 @@ static int first_layer(const Document *d, Rect r) {
 		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled)) continue;
 		if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) continue;
 		if (l->opacity * l->fill_opacity < 1.0f) continue;
-		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
+		Rect lr = layer_rect(r, l);
 		if (surface_region_opaque(&l->pixels, lr)) {
 			PC_COUNT(C_LAYERS_COVERED, li);
 			return li;
@@ -216,14 +238,15 @@ static void compose_group_layer(const Document *d, const Layer *l, Rect r, float
 	blend_src(out, grp, w, h, r, l->blend, l->opacity * l->fill_opacity);
 }
 
+/* shape: the layer's own alpha when src already carries its interior effects (compose_isolated),
+ * which is what layers clipped to it clip to; NULL: src's alpha. */
 static void compose_source_finish(const Layer *l, int w, int h, Rect r, float *out, float *src,
 	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
-	bool clipped, float *base_alpha, bool *base_loaded) {
+	bool clipped, float *base_alpha, bool *base_loaded, float opacity, const float *shape) {
 	size_t n = (size_t)w * h;
-	float opacity = l->opacity * l->fill_opacity;
 	if (masked) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= cov[i];
 	if (!l->clipped) {
-		for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
+		for (size_t i = 0; i < n; i++) base_alpha[i] = shape ? shape[i] * (masked ? cov[i] : 1.0f) : src[i * 4 + 3];
 		*base_loaded = true;
 	} else if (clipped) {
 		for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
@@ -236,8 +259,8 @@ static void compose_source_finish(const Layer *l, int w, int h, Rect r, float *o
 	}
 }
 
-void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src) {
-	int w = rect_w(lr), h = rect_h(lr);
+/* w x h samples at (x0 + x*step, y0 + y*step) in layer space. */
+static void fill_layer_at(const Layer *l, const Document *d, int x0, int y0, int w, int h, int step, float *src) {
 	size_t n = (size_t)w * h;
 	if (l->fill_kind == FILL_SOLID) {
 		float c[4] = { l->fill_rgb[0], l->fill_rgb[1], l->fill_rgb[2], fclamp(l->fill_rgb[3], 0.0f, 1.0f) };
@@ -248,7 +271,7 @@ void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src) 
 		Rect b = doc_bounds(d);
 		for (int y = 0; y < h; y++)
 			for (int x = 0; x < w; x++) {
-				float t = op_gradient_t(&l->fill_grad, (float)(lr.x0 + x) + 0.5f, (float)(lr.y0 + y) + 0.5f, b);
+				float t = op_gradient_t(&l->fill_grad, (float)(x0 + x * step) + 0.5f, (float)(y0 + y * step) + 0.5f, b);
 				op_gradient_sample(&l->fill_grad, t, src + ((size_t)y * w + x) * 4);
 			}
 		return;
@@ -260,9 +283,46 @@ void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src) 
 	float rad = -l->fill_pat_angle * 0.0174532925f, cs = cosf(rad), sn = sinf(rad);
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
-			float sx = (float)(lr.x0 + x), sy = (float)(lr.y0 + y);
+			float sx = (float)(x0 + x * step), sy = (float)(y0 + y * step);
 			op_pattern_sample(&pat, (sx * cs - sy * sn) * inv_s, (sx * sn + sy * cs) * inv_s, src + ((size_t)y * w + x) * 4);
 		}
+}
+
+void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src) {
+	fill_layer_at(l, d, lr.x0, lr.y0, rect_w(lr), rect_h(lr), 1, src);
+}
+
+/* A Normal layer with interior effects (overlays, satin, inner glow and shadow, inner bevel), as
+ * PhotoCraft composes it (effects/composite.rs): in a buffer of its own the content keeps its colour
+ * at full coverage, Fill as its alpha, the interior planes paint over that, and only then does the
+ * layer's alpha apply. A half-transparent pixel under a 100 % overlay keeps its alpha and takes the
+ * overlay's colour; painting the planes over the composite instead turned a cut-out's faint fringe
+ * into an opaque halo of pattern and bevel (weird-1 Layers 31 and 35, Rob 2026-11-15). */
+static void compose_isolated(const Layer *l, Rect lr, Rect r, float *out, const float *knock_shallow,
+	const float *knock_deep, bool masked, float *cov, bool clipped, float *base_alpha, bool *base_loaded, float *src) {
+	int w = rect_w(r), h = rect_h(r);
+	size_t n = (size_t)w * h;
+	float *shape = scratch_get(23, n), *pl = scratch_get(22, n * 4);
+	float fill = fclamp(l->fill_opacity, 0.0f, 1.0f);
+	read_rgba(&l->pixels, lr, w, h, src);
+	for (size_t i = 0; i < n; i++) {
+		shape[i] = src[i * 4 + 3];
+		src[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? fill : 0.0f;
+	}
+	const FxStack *st = l->fx_stack;
+	for (int k = 0; k < st->nover; k++) {
+		const FxPlane *p = &st->over[k];
+		float op = fclamp(p->opacity, 0.0f, 1.0f);
+		if (p->shades_composite || op <= 0.0f || !surface_touches(&p->pixels, lr)) continue;
+		read_rgba(&p->pixels, lr, w, h, pl);
+		blend_src(src, pl, w, h, r, p->blend, op);
+	}
+	for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= fminf(shape[i], 1.0f);
+	compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
+		l->opacity, shape);
+	for (int k = 0; k < st->nover; k++) /* Emboss shades the composited layer, inside and out */
+		if (st->over[k].shades_composite)
+			compose_fx_planes(&st->over[k], 1, lr, r, w, h, l->opacity, clipped, base_alpha, false, masked ? cov : NULL, pl, out);
 }
 
 static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rect r, float *out,
@@ -276,19 +336,25 @@ static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rec
 	if (has_fx && l->fx_stack->next > 0)
 		compose_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, src, out);
 	if (l->kind == LAYER_FILL) {
-		compose_fill_layer(l, d, lr, src);
-		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded);
+		fill_layer_at(l, d, lr.x0, lr.y0, w, h, 1 << t_shift, src);
+		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
+			l->opacity * l->fill_opacity, NULL);
 	} else if (!layer_touches(l, lr)) {
 		if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }
+	} else if (has_fx && l->fx_stack->nover > 0 && !mask_fx && l->knockout == 0 &&
+		(l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH)) {
+		compose_isolated(l, lr, r, out, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded, src);
+		return; /* the interior planes are in it */
 	} else {
-		surface_read_rgba_region(&l->pixels, lr, src);
-		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded);
+		read_rgba(&l->pixels, lr, w, h, src);
+		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
+			l->opacity * l->fill_opacity, NULL);
 	}
 	if (has_fx && l->fx_stack->nover > 0)
 		compose_fx_planes(l->fx_stack->over, l->fx_stack->nover, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, src, out);
 }
 
-static void compose_list(const Document *d, uint64_t parent_id, int start_li, Rect r,
+static void compose_range(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r,
 	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
@@ -296,10 +362,10 @@ static void compose_list(const Document *d, uint64_t parent_id, int start_li, Re
 	bool base_visible = false, base_loaded = false;
 	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
 
-	for (int li = start_li; li < d->nlayers; li++) {
+	for (int li = start_li; li < end_li; li++) {
 		const Layer *l = &d->layers[li];
 		if (l->parent_id != parent_id) continue;
-		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
+		Rect lr = layer_rect(r, l);
 		if (!l->clipped) {
 			base_visible = l->visible;
 			base_loaded = false;
@@ -307,7 +373,7 @@ static void compose_list(const Document *d, uint64_t parent_id, int start_li, Re
 		if (!l->visible || (l->clipped && !base_visible)) continue;
 		bool masked = l->has_mask && l->mask_enabled;
 		if (masked) {
-			surface_read_mask_region(&l->mask, lr, cov);
+			read_mask(&l->mask, lr, w, h, cov);
 			PC_COUNT(C_MASKED_PIXELS, (int64_t)n);
 		}
 		if (l->kind == LAYER_ADJUSTMENT) {
@@ -332,6 +398,11 @@ static void compose_list(const Document *d, uint64_t parent_id, int start_li, Re
 		if (l->kind == LAYER_FILL && !cphoto_env_on("CPHOTO_FILL_LAYERS")) continue;
 		compose_raster_layer(l, d, lr, r, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded);
 	}
+}
+
+static void compose_list(const Document *d, uint64_t parent_id, int start_li, Rect r,
+	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
+	compose_range(d, parent_id, start_li, d->nlayers, r, out, knock_shallow, knock_deep, base_alpha, depth);
 }
 
 void compose_region(const Document *d, Rect r, float *out) {
@@ -367,6 +438,7 @@ void cache_init(CompCache *c, int w, int h) {
 }
 
 void cache_free(CompCache *c) {
+	cache_backdrop_end(c);
 	for (int k = 0; k < c->levels; k++) xfree(c->lvl[k]);
 	xfree(c->dirty);
 	xfree(c->list);
@@ -389,20 +461,182 @@ typedef struct {
 	CompCache *c;
 	const Document *d;
 	int *list;
+	int level; /* pyramid level the tiles are composed at (0 but in a drag preview) */
 } ComposeJob;
+
+/* ---- backdrop of an interactive move ---- */
+
+#define BD_MAX_TILES 192 /* 1 MB of floats each; tiles beyond it are composed whole */
+#define BD_TILE_FLOATS ((size_t)TILE_SIZE * TILE_SIZE * 4)
+
+static bool planes_normal(const FxPlane *p, int n) {
+	for (int i = 0; i < n; i++) if (p[i].blend != BLEND_NORMAL) return false;
+	return true;
+}
+
+/* Whether a layer reaches the composite only through Normal "over" (associative), so the layers
+ * from it up can be flattened once and laid over whatever is below them. Not: adjustments, other
+ * blend modes (Dissolve included), effects that blend otherwise (a Multiply shadow), knockout,
+ * Blend If, and pass-through groups that mix in straight alpha (opacity, mask) or hold such layers. */
+static bool flat_ok(const Document *d, const Layer *l, int depth) {
+	if (!l->visible) return true;
+	if (l->kind == LAYER_ADJUSTMENT || l->knockout != 0 || !layer_blend_if_is_default(l)) return false;
+	if (l->fx_stack && (!planes_normal(l->fx_stack->ext, l->fx_stack->next) || !planes_normal(l->fx_stack->over, l->fx_stack->nover)))
+		return false;
+	bool has_fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && !has_fx) {
+		if (depth > 8 || l->opacity * l->fill_opacity < 1.0f || (l->has_mask && l->mask_enabled)) return false;
+		for (int i = 0; i < d->nlayers; i++)
+			if (d->layers[i].parent_id == l->id && !flat_ok(d, &d->layers[i], depth + 1)) return false;
+		return true;
+	}
+	return l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH;
+}
+
+/* The lowest top-level, unclipped layer above li from which everything up to the top is flat_ok;
+ * d->nlayers when there is none. Clipped layers above it clip to it or to a layer above it. */
+static int flat_from(const Document *d, int li) {
+	int m = d->nlayers;
+	for (int i = d->nlayers - 1; i > li; i--) {
+		const Layer *l = &d->layers[i];
+		if (l->parent_id != 0) continue;
+		if (!flat_ok(d, l, 0)) break;
+		if (!l->clipped) m = i;
+	}
+	return m;
+}
+
+/* Keep the composite of the top-level layers under index k; ab_from counts from top, the moving
+ * layer (or group). A few allocations here and none per pointer step (RULES 4.3,
+ * test_work_budget): the slabs' pages become resident only as tiles are first composed. */
+static void backdrop_start(CompCache *c, const Document *d, int k, int top) {
+	c->bd_cap = imin(BD_MAX_TILES, c->tw * c->th);
+	c->bd = pc_calloc((size_t)c->tw * c->th, sizeof(float *), MEM_CACHE);
+	c->bd_slab = pc_alloc((size_t)c->bd_cap * BD_TILE_FLOATS * sizeof(float), MEM_CACHE);
+	c->ab_from = flat_from(d, top);
+	if (c->ab_from < d->nlayers)
+		c->ab_slab = pc_alloc((size_t)c->bd_cap * BD_TILE_FLOATS * sizeof(float), MEM_CACHE);
+	c->bd_layer = k;
+	c->bd_id = d->layers[k].id;
+	c->bd_used = 0;
+	c->ab_tiles = 0;
+	/* the drag composes at the level the canvas shows (fixed for the drag: the backdrop is kept at
+	 * it), at most 64x down so a tile keeps 4x4 samples */
+	c->bd_level = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
+	c->lowres = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
+}
+
+void cache_backdrop_begin(CompCache *c, const Document *d, int li) { cache_backdrop_begin_range(c, d, li, li); }
+
+/* The layers lo..hi may change (a layer, a group's contents and the group, several selected).
+ * Restarting the top-level list at lo is the full loop from there on when the first top-level layer
+ * at or above lo is unclipped (it resets the clip base; a layer inside a group is composed when the
+ * loop reaches its group, which sits above it). The flattened top starts above hi's top-level
+ * ancestor, never inside a group that holds a moving layer. */
+void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi) {
+	cache_backdrop_end(c);
+	if (lo <= 0 || hi < lo || hi >= d->nlayers) return;
+	int first = lo;
+	while (first < d->nlayers && d->layers[first].parent_id != 0) first++;
+	if (first >= d->nlayers || d->layers[first].clipped) return;
+	int top = hi;
+	for (int guard = 0; d->layers[top].parent_id != 0 && guard < 32; guard++) {
+		int p = doc_find_layer_by_id(d, d->layers[top].parent_id);
+		if (p < 0) return;
+		top = p;
+	}
+	backdrop_start(c, d, lo, top);
+}
+
+void cache_backdrop_end(CompCache *c) {
+	/* tiles composed at a reduced level, or over a flattened top (within a level of exact): compose
+	 * them again whole, at full resolution */
+	for (int i = 0; c->bd && i < c->tw * c->th; i++)
+		if ((c->lowres && c->lowres[i]) || (c->ab_slab && c->bd[i])) c->dirty[i] = 1;
+	xfree(c->lowres);
+	c->lowres = NULL;
+	c->bd_level = 0;
+	xfree(c->bd);
+	xfree(c->bd_slab);
+	xfree(c->ab_slab);
+	c->bd = NULL;
+	c->bd_slab = c->ab_slab = NULL;
+	c->bd_cap = 0;
+	c->bd_layer = 0;
+	c->bd_id = 0;
+	c->bd_used = 0;
+	c->ab_from = 0;
+}
+
+/* Tile t over its kept backdrop: the layers below the moving one are composed once per tile and
+ * the frame composes only from the moving layer up. compose_range restarted at an unclipped
+ * top-level layer is the same loop from there on (it resets the clip base at that layer, and
+ * layers above it clip to it or to a layer above it), so the bytes match compose_region's.
+ * When the layers from ab_from up are all flat_ok they are also composed once, over transparency,
+ * and laid over the result with Normal: "over" is associative, so this differs from the full loop
+ * only by float rounding (within a level of 255); cache_backdrop_end recomposes those tiles. */
+static bool compose_over_backdrop(CompCache *c, const Document *d, int t, Rect r, float *out) {
+	int k = c->bd_layer;
+	if (k <= 0 || !c->bd || k >= d->nlayers || d->layers[k].id != c->bd_id) return false;
+	int start = first_layer(d, r);
+	if (start >= k) return false; /* the moving layer or one above it covers the tile */
+	int w = rect_w(r), h = rect_h(r);
+	size_t n = (size_t)w * h;
+	float *base_alpha = scratch_get(2, n);
+	float *b = c->bd[t];
+	if (!b) {
+		long slot = plat_inc(&c->bd_used) - 1;
+		if (slot >= c->bd_cap) return false;
+		b = c->bd_slab + (size_t)slot * BD_TILE_FLOATS;
+		memset(b, 0, n * 4 * sizeof(float));
+		compose_range(d, 0, start, k, r, b, NULL, NULL, base_alpha, 0);
+		if (c->ab_slab) {
+			float *a = c->ab_slab + (size_t)slot * BD_TILE_FLOATS;
+			memset(a, 0, n * 4 * sizeof(float));
+			compose_range(d, 0, c->ab_from, d->nlayers, r, a, NULL, NULL, base_alpha, 0);
+		}
+		c->bd[t] = b; /* each tile is composed by one worker at a time */
+	}
+	memcpy(out, b, n * 4 * sizeof(float));
+	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n);
+	if (!c->ab_slab) {
+		compose_range(d, 0, k, d->nlayers, r, out, NULL, NULL, base_alpha, 0);
+		return true;
+	}
+	compose_range(d, 0, k, c->ab_from, r, out, NULL, NULL, base_alpha, 0);
+	blend_src(out, c->ab_slab + (size_t)(b - c->bd_slab), w, h, r, BLEND_NORMAL, 1.0f);
+	plat_inc(&c->ab_tiles);
+	return true;
+}
+
+/* The document rect r at pyramid level L: the pixels whose samples (x << L, y << L) fall in it. */
+static Rect rect_at_level(Rect r, int L) {
+	int m = (1 << L) - 1;
+	return rect_make(r.x0 >> L, r.y0 >> L, (r.x1 + m) >> L, (r.y1 + m) >> L);
+}
 
 static void compose_tile(void *ctx, int i) {
 	ComposeJob *j = ctx;
 	CompCache *c = j->c;
 	int t = j->list[i];
 	int tx = t % c->tw, ty = t / c->tw;
-	Rect r = rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->w, c->h));
+	int L = j->level;
+	Rect r = rect_at_level(rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->w, c->h)), L);
 	int w = rect_w(r), h = rect_h(r);
 	PC_ZONE_BEGIN("compose.tile", CAT_WORKER);
 	float *buf = compose_scratch((size_t)w * h * 4);
-	compose_region(j->d, r, buf);
+	t_shift = L;
+	if (!compose_over_backdrop(c, j->d, t, r, buf)) {
+		int64_t n = (int64_t)w * h;
+		memset(buf, 0, (size_t)n * 4 * sizeof(float));
+		float *base_alpha = scratch_get(2, (size_t)n);
+		PC_COUNT(C_PIXELS_COMPOSED, n);
+		compose_list(j->d, 0, first_layer(j->d, r), r, buf, NULL, NULL, base_alpha, 0);
+	}
+	t_shift = 0;
+	if (L > 0) c->lowres[t] = 1;
 	for (int y = 0; y < h; y++) {
-		uint8_t *o = c->lvl[0] + ((size_t)(r.y0 + y) * c->w + r.x0) * 4;
+		uint8_t *o = c->lvl[L] + ((size_t)(r.y0 + y) * c->lw[L] + r.x0) * 4;
 		const float *s = buf + (size_t)y * w * 4;
 		for (int x = 0; x < w; x++, o += 4, s += 4) {
 			float a = fclamp(s[3], 0, 1);
@@ -449,13 +683,16 @@ Rect cache_update(CompCache *c, const Document *d) {
 		c->dirty[i] = 0;
 		changed = rect_union(changed, tile_rect(i % c->tw, i / c->tw));
 	}
-	ComposeJob job = { c, d, list };
+	/* during a drag over a kept backdrop: at the level the canvas shows (cache_backdrop_begin) */
+	int L = 0;
+	if (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers && d->layers[c->bd_layer].id == c->bd_id) L = c->bd_level;
+	ComposeJob job = { c, d, list, L };
 	par_for(count, compose_tile, &job);
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
-	/* refresh mips over the changed region, level by level */
+	/* refresh mips over the changed region, level by level, from the level composed */
 	PC_ZONE_BEGIN_ID(mip, "compose.mip", CAT_CPU);
-	Rect r = changed;
-	for (int k = 1; k < c->levels; k++) {
+	Rect r = rect_isect(rect_at_level(changed, L), rect_make(0, 0, c->lw[L], c->lh[L]));
+	for (int k = L + 1; k < c->levels; k++) {
 		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
 		r = rect_isect(r, rect_make(0, 0, c->lw[k], c->lh[k]));
 		if (rect_is_empty(r)) break;

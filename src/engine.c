@@ -202,6 +202,7 @@ static void history_push_impl(Session *s, const char *label) {
 	s->nhist++;
 	s->active_snap = -1;
 	s->modified = true;
+	s->edit_serial++;
 }
 
 void history_push(Session *s, const char *label) {
@@ -225,6 +226,7 @@ static void restore(Session *s, int pos) {
 		session_invalidate_diff(s, cur, d);
 	doc_free(cur);
 	s->hist_pos = pos;
+	s->edit_serial++;
 	s->active_snap = -1;
 	s->sel_changed = true;
 	s->modified = true;
@@ -441,30 +443,47 @@ static Rect marquee_rect(Session *s) {
 }
 
 static void move_down(Session *s, Document *d, Layer *l, double x, double y, int mods) {
-	if ((mods & KMOD_CTRL) || s->move_auto_select) { /* auto-select the topmost layer with a pixel here */
-		int px = (int)floor(x), py = (int)floor(y);
-		if (px >= 0 && py >= 0 && px < d->w && py < d->h)
-			for (int i = d->nlayers - 1; i >= 0; i--) {
-				float c[4];
-				if (!d->layers[i].visible) continue;
-				surface_read_rgba(&d->layers[i].pixels, px, py, c);
-				if (c[3] > 0.0f) { d->active = i; l = &d->layers[i]; break; }
-			}
+	if ((mods & KMOD_CTRL) || s->move_auto_select) { /* auto-select the topmost layer showing a pixel here */
+		int i = layer_pick_at(d, (int)floor(x), (int)floor(y)); /* locked and hidden ones are clicked through */
+		if (i >= 0 && !layer_is_selected(d, i)) layer_select(s, i); /* one of several selected keeps them */
+		l = doc_active(d);
 	}
 	if (l->locks.position || l->locks.all) {
 		if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not complete the move because the layer is locked.");
 		return;
 	}
+	/* several selected layers, or a group, move as a set (PhotoCraft, Photoshop), never through a selection */
+	s->move_group = layer_selected_count(d) > 1 || (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS"));
+	int lo = d->active, hi = d->active;
+	if (s->move_group) {
+		xfree(s->move_idx);
+		s->move_idx = xmalloc(sizeof(int) * (size_t)d->nlayers);
+		s->move_n = 0;
+		for (int k = 0; k < d->nlayers; k++) {
+			if (!layer_in_move_set(d, k)) continue;
+			const Layer *m = &d->layers[k];
+			if (m->is_background || m->locks.position || m->locks.all) {
+				if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not complete the move because the layer is locked.");
+				return;
+			}
+			lo = imin(lo, k);
+			hi = imax(hi, k);
+			if (m->kind != LAYER_GROUP) s->move_idx[s->move_n++] = k;
+		}
+		if (s->move_n == 0) return; /* an empty group: nothing to move */
+	}
 	surface_clone(&s->move_pre, &l->pixels);
-	s->move_has_sel = d->has_selection && !(l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) &&
+	s->move_has_sel = !s->move_group && d->has_selection && !(l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) &&
 		!(l->kind == LAYER_TEXT && cphoto_env_on("CPHOTO_TYPE_TOOL")) &&
 		!(l->kind == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL"));
 	if (s->move_has_sel) surface_clone(&s->move_sel_pre, &d->selection);
 	s->move_dx = s->move_dy = 0;
 	s->move_last = rect_make(0, 0, 0, 0);
-	s->move_src = layer_tile_bounds(l);
+	s->move_src = s->move_group ? move_set_bounds(d, s->move_idx, s->move_n) : layer_tile_bounds(l);
 	s->dragging = true;
 	s->drag_tool = TOOL_MOVE;
+	/* only these layers change until release: keep what lies below them (compose.c backdrop) */
+	cache_backdrop_begin_range(&s->cache, d, lo, hi);
 }
 
 static void tool_down_impl(Session *s, double x, double y, float pressure, int mods) {
@@ -606,7 +625,10 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 		Rect r;
 		if (s->move_has_sel) {
 			r = op_move(&l->pixels, &s->move_pre, &s->move_sel_pre, dx, dy, doc_bounds(d));
-		} else { /* whole layer: shown shifted, no pixel touched until release (move_commit) */
+		} else if (s->move_group) { /* a set: every layer in it shown shifted until release */
+			for (int k = 0; k < s->move_n; k++) { d->layers[s->move_idx[k]].ox = dx; d->layers[s->move_idx[k]].oy = dy; }
+			r = rect_make(s->move_src.x0 + dx, s->move_src.y0 + dy, s->move_src.x1 + dx, s->move_src.y1 + dy);
+		} else { /* whole layer: shown shifted, no pixel touched until release (layer_commit_offset) */
 			l->ox = dx;
 			l->oy = dy;
 			r = rect_make(s->move_src.x0 + dx, s->move_src.y0 + dy, s->move_src.x1 + dx, s->move_src.y1 + dy);
@@ -648,6 +670,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 	s->px = x;
 	s->py = y;
 	s->dragging = false;
+	cache_backdrop_end(&s->cache);
 	switch (s->drag_tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
 		bool painted = s->stroke.ndabs > 0;
@@ -664,42 +687,10 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		break;
 	}
 	case TOOL_MOVE:
-		if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
-			Surface moved;
-			surface_translated(&moved, &l->pixels, l->ox, l->oy);
-			surface_free(&l->pixels);
-			l->pixels = moved;
-			if (l->has_mask) { /* the mask travels with the layer it masks */
-				surface_translated(&moved, &l->mask, l->ox, l->oy);
-				surface_free(&l->mask);
-				l->mask = moved;
-			}
-			if (l->fx_stack && cphoto_env_on("CPHOTO_FX_CACHE")) {
-				for (int k = 0; k < l->fx_stack->next; k++) {
-					surface_translated(&moved, &l->fx_stack->ext[k].pixels, l->ox, l->oy);
-					surface_free(&l->fx_stack->ext[k].pixels);
-					l->fx_stack->ext[k].pixels = moved;
-				}
-				for (int k = 0; k < l->fx_stack->nover; k++) {
-					surface_translated(&moved, &l->fx_stack->over[k].pixels, l->ox, l->oy);
-					surface_free(&l->fx_stack->over[k].pixels);
-					l->fx_stack->over[k].pixels = moved;
-				}
-			}
-			if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))
-				layer_smart_offset(l, l->ox, l->oy);
-			if (l->kind == LAYER_TEXT && l->text && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
-				TextData *td = layer_text_mut(l);
-				td->x += l->ox; td->y += l->oy;
-			}
-			if (l->kind == LAYER_SHAPE && l->shape && cphoto_env_on("CPHOTO_SHAPES_TOOL")) {
-				ShapeData *sd = layer_shape_mut(l);
-				sd->x += l->ox; sd->y += l->oy;
-				sd->line_x0 += l->ox; sd->line_y0 += l->oy;
-				sd->line_x1 += l->ox; sd->line_y1 += l->oy;
-			}
-			l->ox = l->oy = 0;
-			if (!cphoto_env_on("CPHOTO_FX_CACHE")) session_refresh_layer_fx(s, l);
+		if (s->move_group) { /* every layer of the set was shown shifted: translate each once */
+			for (int k = 0; k < s->move_n; k++) layer_commit_offset(s, &d->layers[s->move_idx[k]]);
+		} else if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
+			layer_commit_offset(s, l);
 		} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
 			session_refresh_layer_fx(s, l);
 		}
@@ -788,6 +779,7 @@ void tool_cancel(Session *s) {
 	Document *d = s->doc;
 	Layer *l = doc_active(d);
 	s->dragging = false;
+	cache_backdrop_end(&s->cache);
 	switch (s->drag_tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
 		session_invalidate(s, s->stroke.bounds);
@@ -799,6 +791,7 @@ void tool_cancel(Session *s) {
 	case TOOL_MOVE:
 		/* the original place too: move_last only holds the last step's area */
 		session_invalidate(s, rect_union(s->move_last, s->move_has_sel ? s->move_last : s->move_src));
+		for (int k = 0; s->move_group && k < s->move_n; k++) d->layers[s->move_idx[k]].ox = d->layers[s->move_idx[k]].oy = 0;
 		l->ox = l->oy = 0;
 		surface_free(&l->pixels);
 		l->pixels = s->move_pre;
@@ -853,6 +846,8 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 	if (s->doc->layers[i].fill_opacity != o) {
 		s->doc->layers[i].fill_opacity = o;
 		session_invalidate_layer(s, &s->doc->layers[i]);
+		/* an outside stroke's plane under the shape depends on Fill (psd_fx_paint.c map_stroke) */
+		if (fx_find_kind(s->doc->layers[i].fx, FX_STROKE) >= 0) session_refresh_layer_fx(s, &s->doc->layers[i]);
 	}
 	if (commit) history_push(s, "Fill Opacity");
 }
@@ -868,6 +863,7 @@ void layer_select(Session *s, int i) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
 	if (s->doc->active != i) s->mask_edit = false; /* a new layer starts on its pixels */
 	s->doc->active = i;
+	s->doc->multi_owner = 0; /* one layer selected again */
 }
 
 void layer_rename(Session *s, int i, const char *name) {
@@ -888,10 +884,9 @@ void layer_reorder(Session *s, int from, int to) {
 	for (int i = imin(from, to); i <= imax(from, to); i++) session_invalidate_layer(s, &d->layers[i]);
 	doc_move_layer(d, from, to);
 	d->active = to;
-	if (cphoto_env_on("CPHOTO_GROUPS") && d->layers[to].parent_id != 0) {
-		int p = doc_find_layer_by_id(d, d->layers[to].parent_id);
-		if (p >= 0 && (to > p || to < doc_group_span(d, p)))
-			d->layers[to].parent_id = d->layers[p].parent_id;
+	if (cphoto_env_on("CPHOTO_GROUPS")) { /* joins or leaves a group by where it landed */
+		d->active = layer_settle_parent(d, to);
+		session_invalidate_layer(s, &d->layers[d->active]);
 	}
 	history_push(s, "Layer Order");
 }
@@ -1128,7 +1123,7 @@ static void c_layer_dup(Session *s) {
 }
 static void c_layer_delete(Session *s) {
 	Document *d = s->doc;
-	if (d->nlayers <= 1) return;
+	if (d->nlayers <= 1 || layer_delete_selected(s)) return;
 	Layer *act = doc_active(d);
 	if (act && act->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
 		layer_group_delete(s, d->active);

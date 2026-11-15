@@ -11,7 +11,7 @@ typedef enum { TF_HIT_NONE, TF_HIT_CORNER, TF_HIT_EDGE, TF_HIT_PIVOT, TF_HIT_INS
 typedef struct { TfHitKind kind; int idx; } TfHit;
 
 static struct {
-	bool active, drag_moved, dragging, has_above;
+	bool active, drag_moved, dragging;
 	TransformMode mode;
 	uint64_t doc_id;
 	int layer_idx;
@@ -22,24 +22,11 @@ static struct {
 	TfHit drag_hit;
 	double drag_start[2], quad0[4][2], pivot0[2];
 
-	uint8_t *tex; /* straight RGBA U8 */
-	int tw, th;
-	float layer_alpha;
-	Document *pd_under, *pd_above;
-	CompCache under_cache, above_cache;
-	bool under_inited, above_inited;
+	int *idx, n;        /* the layers transformed (app_tf_preview.c shows them) */
+	bool keep_ratio;    /* the link button: corners and sides keep proportions (Shift flips it) */
 } g_tf = { .interp = INTERP_BICUBIC };
 
 static double pt_dist(const double a[2], const double b[2]) { return hypot(a[0] - b[0], a[1] - b[1]); }
-
-static void free_preview_data(void) {
-	xfree(g_tf.tex); g_tf.tex = NULL; g_tf.tw = g_tf.th = 0;
-	if (g_tf.under_inited) { cache_free(&g_tf.under_cache); g_tf.under_inited = false; }
-	if (g_tf.above_inited) { cache_free(&g_tf.above_cache); g_tf.above_inited = false; }
-	if (g_tf.pd_under) { doc_free(g_tf.pd_under); g_tf.pd_under = NULL; }
-	if (g_tf.pd_above) { doc_free(g_tf.pd_above); g_tf.pd_above = NULL; }
-	g_tf.has_above = false;
-}
 
 static bool point_in_quad(const double q[4][2], const double p[2]) {
 	bool c = false;
@@ -164,58 +151,61 @@ static void tf_rotate_about_pivot(double deg) {
 	}
 }
 
-static void build_preview_texture(const Surface *moving, const Layer *mask_src, int ox, int oy, Rect sr) {
-	int sw = imax(1, rect_w(sr)), sh = imax(1, rect_h(sr));
-	int tw = sw, th = sh;
-	if (tw > 1024 || th > 1024) {
-		double k = 1024.0 / (double)imax(tw, th);
-		tw = imax(1, (int)lround(tw * k));
-		th = imax(1, (int)lround(th * k));
-	}
-	g_tf.tw = tw; g_tf.th = th;
-	g_tf.tex = xmalloc((size_t)tw * th * 4);
-	float *tmp = xmalloc((size_t)sw * sh * 4 * sizeof(float));
-	surface_read_rgba_region(moving, sr, tmp);
-	float *mbuf = NULL;
-	if (mask_src && mask_src->has_mask && mask_src->mask_enabled) {
-		mbuf = xmalloc((size_t)sw * sh * sizeof(float));
-		Rect mr = rect_make(sr.x0 - ox, sr.y0 - oy, sr.x1 - ox, sr.y1 - oy);
-		surface_read_mask_region(&mask_src->mask, mr, mbuf);
-	}
-	for (int y = 0; y < th; y++) {
-		int sy = iclamp((int)(((y + 0.5) / th) * sh), 0, sh - 1);
-		for (int x = 0; x < tw; x++) {
-			int sx = iclamp((int)(((x + 0.5) / tw) * sw), 0, sw - 1);
-			const float *p = tmp + ((size_t)sy * sw + sx) * 4;
-			float al = p[3] * (mbuf ? mbuf[(size_t)sy * sw + sx] : 1.0f);
-			uint8_t *o = g_tf.tex + ((size_t)y * tw + x) * 4;
-			o[0] = (uint8_t)(fclamp(p[0], 0, 1) * 255.0f + 0.5f);
-			o[1] = (uint8_t)(fclamp(p[1], 0, 1) * 255.0f + 0.5f);
-			o[2] = (uint8_t)(fclamp(p[2], 0, 1) * 255.0f + 0.5f);
-			o[3] = (uint8_t)(fclamp(al, 0, 1) * 255.0f + 0.5f);
-		}
-	}
-	xfree(mbuf);
-	xfree(tmp);
-}
-
 bool app_transform_active(const App *a) {
 	return g_tf.active && a && a->s.doc && g_tf.doc_id == a->s.doc->id;
 }
 
+/* What the transform acts on: the active layer, or with several selected (or a group) every layer
+ * holding pixels among them, framed together (PhotoCraft transform_controls_layers). */
+static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
+	Document *d = a->s.doc;
+	Layer *l = doc_active(d);
+	*use_sel = false;
+	if (layer_selected_count(d) <= 1 && l->kind != LAYER_GROUP) {
+		idx[0] = d->active;
+		*frame = engine_transform_bounds(d, l);
+		if (d->has_selection && l->kind == LAYER_RASTER) { *frame = rect_isect(sel_bounds(d), doc_bounds(d)); *use_sel = true; }
+		return 1;
+	}
+	int n = 0;
+	*frame = rect_make(0, 0, 0, 0);
+	for (int k = 0; k < d->nlayers; k++) {
+		const Layer *m = &d->layers[k];
+		if (!layer_in_move_set(d, k) || m->kind == LAYER_GROUP || m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL) continue;
+		Rect cb = surface_content_bounds(&m->pixels);
+		if (rect_is_empty(cb)) continue;
+		idx[n++] = k;
+		*frame = rect_union(*frame, rect_make(cb.x0 + m->ox, cb.y0 + m->oy, cb.x1 + m->ox, cb.y1 + m->oy));
+	}
+	return n;
+}
+
 bool app_transform_start(App *a, TransformMode mode) {
-	if (!cphoto_env_on("CPHOTO_TRANSFORM") || !a) return false;
+	if (!cphoto_env_on("CPHOTO_TRANSFORM") || !a || !a->s.doc) return false;
 	if (app_transform_active(a)) { g_tf.mode = mode; return true; }
+	Document *d = a->s.doc;
+	bool several = layer_selected_count(d) > 1 || doc_active(d)->kind == LAYER_GROUP;
 	char err[128];
-	if (!engine_transform_can_start(&a->s, err, sizeof err)) {
+	if (!several && !engine_transform_can_start(&a->s, err, sizeof err)) {
 		snprintf(a->s.status, sizeof a->s.status, "%s", err);
 		return false;
 	}
-	free_preview_data();
-	Document *d = a->s.doc;
-	Layer *l = doc_active(d);
-	Rect cb = engine_transform_bounds(d, l);
-	Rect fb = d->has_selection ? sel_bounds(d) : cb;
+	xfree(g_tf.idx);
+	g_tf.idx = xmalloc(sizeof(int) * (size_t)d->nlayers);
+	Rect fb;
+	bool use_sel;
+	g_tf.n = transform_set(a, g_tf.idx, &fb, &use_sel);
+	if (g_tf.n == 0 || rect_is_empty(fb)) {
+		snprintf(a->s.status, sizeof a->s.status, "Could not transform: the layers are empty");
+		return false;
+	}
+	for (int i = 0; i < g_tf.n; i++) {
+		const Layer *m = &d->layers[g_tf.idx[i]];
+		if (m->locks.all || (!m->is_background && m->locks.position)) {
+			snprintf(a->s.status, sizeof a->s.status, "Could not transform because the layer is locked.");
+			return false;
+		}
+	}
 	g_tf.active = true;
 	g_tf.mode = mode;
 	g_tf.doc_id = d->id;
@@ -227,52 +217,14 @@ bool app_transform_start(App *a, TransformMode mode) {
 	memcpy(g_tf.quad, q, sizeof q);
 	g_tf.pivot[0] = (fb.x0 + fb.x1) * 0.5;
 	g_tf.pivot[1] = (fb.y0 + fb.y1) * 0.5;
-	g_tf.layer_alpha = l->visible ? l->opacity * l->fill_opacity : 0.0f;
-
-	g_tf.pd_under = doc_clone(d);
-	Layer *ul = &g_tf.pd_under->layers[g_tf.layer_idx];
-	int lox = l->ox, loy = l->oy;
-	engine_bake_offset(ul);
-	if (l->kind == LAYER_RASTER && d->has_selection) {
-		Surface lifted, rest;
-		if (ul->is_background && !ul->pixels.fmt.alpha) {
-			Surface conv;
-			surface_convert_format(&conv, &ul->pixels, pf_make(d->mode, d->depth, true));
-			surface_free(&ul->pixels);
-			ul->pixels = conv;
-		}
-		ul->is_background = false;
-		engine_transform_split_selected(&ul->pixels, &d->selection, &lifted, &rest);
-		surface_free(&ul->pixels); ul->pixels = rest;
-		build_preview_texture(&lifted, ul, 0, 0, fb);
-		surface_free(&lifted);
-	} else {
-		build_preview_texture(&ul->pixels, l, lox, loy, fb);
-		ul->visible = false;
-	}
-	for (int i = g_tf.layer_idx + 1; i < g_tf.pd_under->nlayers; i++) {
-		if (g_tf.pd_under->layers[i].visible) g_tf.has_above = true;
-		g_tf.pd_under->layers[i].visible = false;
-	}
-	cache_init(&g_tf.under_cache, d->w, d->h);
-	g_tf.under_inited = true;
-	if (g_tf.has_above) {
-		g_tf.pd_above = doc_clone(d);
-		for (int i = 0; i <= g_tf.layer_idx; i++) {
-			g_tf.pd_above->layers[i].visible = false;
-			g_tf.pd_above->layers[i].is_background = false;
-		}
-		cache_init(&g_tf.above_cache, d->w, d->h);
-		g_tf.above_inited = true;
-	}
+	tf_preview_begin(a, g_tf.idx, g_tf.n, use_sel, fb);
 	return true;
 }
 
 void app_transform_cancel(App *a) {
-	(void)a;
 	g_tf.active = false;
 	g_tf.dragging = false;
-	free_preview_data();
+	tf_preview_end(a);
 }
 
 void app_transform_commit(App *a) {
@@ -284,8 +236,8 @@ void app_transform_commit(App *a) {
 	const char *lbl = g_tf.mode == TF_SCALE ? "Scale" : g_tf.mode == TF_ROTATE ? "Rotate"
 		: g_tf.mode == TF_SKEW ? "Skew" : g_tf.mode == TF_DISTORT ? "Distort"
 		: g_tf.mode == TF_PERSPECTIVE ? "Perspective" : "Free Transform";
-	app_transform_cancel(a);
-	engine_transform_apply_quad(&a->s, sr, q, interp, lbl);
+	app_transform_cancel(a); /* puts the layers back; the real transform follows */
+	engine_transform_apply_quad_layers(&a->s, g_tf.idx, g_tf.n, sr, q, interp, lbl);
 }
 
 void app_transform_sync(App *a) {
@@ -294,7 +246,8 @@ void app_transform_sync(App *a) {
 		app_transform_cancel(a);
 		return;
 	}
-	if (a->s.tool != g_tf.tool_at_open) app_transform_commit(a);
+	if (a->s.tool != g_tf.tool_at_open) { app_transform_commit(a); return; }
+	tf_preview_update(a, g_tf.rect, g_tf.quad); /* before the canvas composes this frame */
 }
 
 bool app_transform_options_bar(App *a, Rect bar, int x) {
@@ -320,14 +273,19 @@ bool app_transform_options_bar(App *a, Rect bar, int x) {
 	}
 	x += S(u, 60);
 	draw_text(&u->fb, rect_make(x, bar.y0, x + S(u, 22), bar.y1), "W:", FONT_BODY, u->t.text_dim, ALIGN_LEFT); x += S(u, 22);
-	if (ui_number(u, uid("tf.w", 0), rect_xywh(x, cy, S(u, 56), bh), &fw, -10000, 10000, 0.5f, "%", 1)) tf_scale_about_pivot(fw, hp);
+	if (ui_number(u, uid("tf.w", 0), rect_xywh(x, cy, S(u, 56), bh), &fw, -10000, 10000, 0.5f, "%", 1)) tf_scale_about_pivot(fw, g_tf.keep_ratio && fabs(wp) > 1e-6 ? hp * fw / wp : hp);
 	x += S(u, 60);
 	draw_text(&u->fb, rect_make(x, bar.y0, x + S(u, 22), bar.y1), "H:", FONT_BODY, u->t.text_dim, ALIGN_LEFT); x += S(u, 22);
-	if (ui_number(u, uid("tf.h", 0), rect_xywh(x, cy, S(u, 56), bh), &fh, -10000, 10000, 0.5f, "%", 1)) tf_scale_about_pivot(wp, fh);
+	if (ui_number(u, uid("tf.h", 0), rect_xywh(x, cy, S(u, 56), bh), &fh, -10000, 10000, 0.5f, "%", 1)) tf_scale_about_pivot(g_tf.keep_ratio && fabs(hp) > 1e-6 ? wp * fh / hp : wp, fh);
 	x += S(u, 60);
 	draw_text(&u->fb, rect_make(x, bar.y0, x + S(u, 42), bar.y1), "Angle:", FONT_BODY, u->t.text_dim, ALIGN_LEFT); x += S(u, 44);
 	if (ui_number(u, uid("tf.ang", 0), rect_xywh(x, cy, S(u, 56), bh), &fa, -180, 180, 0.5f, "\xC2\xB0", 1)) tf_rotate_about_pivot(fa);
 	x += S(u, 62);
+	{ /* the W/H link: keep proportions (off: Rob's default) */
+		Rect lr = rect_xywh(x, cy, bh, bh);
+		if (ui_icon_button(u, uid("tf.link", 0), lr, "link", g_tf.keep_ratio, true)) g_tf.keep_ratio = !g_tf.keep_ratio;
+		x += bh + S(u, 8);
+	}
 	static const char *interps[] = { "Nearest", "Bilinear", "Bicubic" };
 	int ii = (int)g_tf.interp;
 	if (ui_dropdown(u, uid("tf.int", 0), rect_xywh(x, cy, S(u, 88), bh), interps, 3, &ii, NULL)) g_tf.interp = (InterpMode)ii;
@@ -349,7 +307,10 @@ static void apply_tf_scale_edge_corner(TfHit h, double p[2], int mods) {
 	bool mr = (h.kind == TF_HIT_CORNER && (h.idx == 1 || h.idx == 2)) || (h.kind == TF_HIT_EDGE && h.idx == 1);
 	bool mt = (h.kind == TF_HIT_CORNER && (h.idx == 0 || h.idx == 1)) || (h.kind == TF_HIT_EDGE && h.idx == 0);
 	bool mb = (h.kind == TF_HIT_CORNER && (h.idx == 2 || h.idx == 3)) || (h.kind == TF_HIT_EDGE && h.idx == 2);
-	bool alt = (mods & KMOD_ALT) != 0, shift = (mods & KMOD_SHIFT) != 0;
+	/* Rob: corners and sides scale freely; the link button or Shift keeps the proportions. Below,
+	 * shift == true means free (the code's old Photoshop CC sense: Shift unlocked them) */
+	bool keep = g_tf.keep_ratio != ((mods & KMOD_SHIFT) != 0);
+	bool alt = (mods & KMOD_ALT) != 0, shift = !keep;
 	double hu_s = ml ? 0.0 : 1.0, hv_s = mt ? 0.0 : 1.0;
 	double au = (ml || mr) ? (alt ? pu : 1.0 - hu_s) : 0.5, ku = (ml || mr) && fabs(hu_s - au) > 1e-9 ? (u - au) / (hu_s - au) : 1.0;
 	double av = (mt || mb) ? (alt ? pv : 1.0 - hv_s) : 0.5, kv = (mt || mb) && fabs(hv_s - av) > 1e-9 ? (v - av) / (hv_s - av) : 1.0;
@@ -479,112 +440,8 @@ bool app_transform_release(App *a, int sx, int sy, int mods) {
 	return true;
 }
 
-static void sample_tex_bilerp(double fx, double fy, float alpha_mul, int out[4]) {
-	int x0 = (int)floor(fx), y0 = (int)floor(fy);
-	double tx = fx - x0, ty = fy - y0;
-	double w00 = (1.0 - tx) * (1.0 - ty), w10 = tx * (1.0 - ty), w01 = (1.0 - tx) * ty, w11 = tx * ty;
-	double sr = 0, sg = 0, sb = 0, sa = 0;
-	int xs[4] = { x0, x0 + 1, x0, x0 + 1 }, ys[4] = { y0, y0, y0 + 1, y0 + 1 };
-	double ws[4] = { w00, w10, w01, w11 };
-	for (int i = 0; i < 4; i++) {
-		if (xs[i] < 0 || ys[i] < 0 || xs[i] >= g_tf.tw || ys[i] >= g_tf.th) continue;
-		const uint8_t *p = g_tf.tex + ((size_t)ys[i] * g_tf.tw + xs[i]) * 4;
-		double a = p[3] * ws[i];
-		sr += p[0] * a; sg += p[1] * a; sb += p[2] * a; sa += a;
-	}
-	if (sa <= 1e-6) { out[0] = out[1] = out[2] = out[3] = 0; return; }
-	double s = (1.0 / 255.0) * alpha_mul;
-	out[0] = (int)(sr * s + 0.5); out[1] = (int)(sg * s + 0.5);
-	out[2] = (int)(sb * s + 0.5); out[3] = (int)(sa * alpha_mul + 0.5);
-}
-
-static void sample_cache_bgra(const CompCache *c, const Document *d, int level, double dx, double dy, uint8_t out[4]) {
-	int lw = c->lw[level], lh = c->lh[level];
-	int ix = iclamp((int)floor(dx * ((double)lw / d->w)), 0, lw - 1);
-	int iy = iclamp((int)floor(dy * ((double)lh / d->h)), 0, lh - 1);
-	const uint8_t *p = c->lvl[level] + ((size_t)iy * lw + ix) * 4;
-	out[0] = p[0]; out[1] = p[1]; out[2] = p[2]; out[3] = p[3];
-}
-
-static void draw_preview_pixels(App *a) {
-	Document *d = a->s.doc;
-	Fb *fb = &a->ui.fb;
-	Rect cr = rect_isect(a->canvas_r, rect_make(0, 0, fb->w, fb->h));
-	if (rect_is_empty(cr) || !g_tf.under_inited) return;
-	double vis_xs[2] = { (double)cr.x0, (double)cr.x1 }, vis_ys[2] = { (double)cr.y0, (double)cr.y1 };
-	double vminx = 1e18, vminy = 1e18, vmaxx = -1e18, vmaxy = -1e18;
-	for (int iy = 0; iy < 2; iy++) for (int ix = 0; ix < 2; ix++) {
-		double vx, vy;
-		app_scr_to_doc(a, vis_xs[ix], vis_ys[iy], &vx, &vy);
-		if (vx < vminx) vminx = vx;
-		if (vx > vmaxx) vmaxx = vx;
-		if (vy < vminy) vminy = vy;
-		if (vy > vmaxy) vmaxy = vy;
-	}
-	Rect vis = rect_make((int)floor(vminx), (int)floor(vminy), (int)ceil(vmaxx) + 1, (int)ceil(vmaxy) + 1);
-	cache_count_visible(&g_tf.under_cache, vis);
-	cache_update(&g_tf.under_cache, g_tf.pd_under);
-	if (g_tf.has_above) { cache_count_visible(&g_tf.above_cache, vis); cache_update(&g_tf.above_cache, g_tf.pd_above); }
-	int level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, g_tf.under_cache.levels - 1) : 0;
-	Homography h, inv;
-	bool has_h = g_tf.tex && homography_rect_to_quad(g_tf.rect, g_tf.quad, &h) && homography_inverse(&h, &inv);
-	double front = 1.0;
-	if (has_h) {
-		double cx = (g_tf.quad[0][0] + g_tf.quad[2][0]) * 0.5, cy = (g_tf.quad[0][1] + g_tf.quad[2][1]) * 0.5;
-		front = (inv.m[6] * cx + inv.m[7] * cy + inv.m[8]) >= 0.0 ? 1.0 : -1.0;
-	}
-	int chk = imax(4, S(&a->ui, 8));
-	double rw = fmax(g_tf.rect[2] - g_tf.rect[0], 1e-6), rh = fmax(g_tf.rect[3] - g_tf.rect[1], 1e-6);
-	double rot = cphoto_env_on("CPHOTO_VIEW_NAV") ? a->view_angle : 0.0;
-	double step_x = cos(rot) / a->zoom, step_y = -sin(rot) / a->zoom;
-	for (int sy = cr.y0; sy < cr.y1; sy++) {
-		double dx, dy;
-		app_scr_to_doc(a, cr.x0 + 0.5, sy + 0.5, &dx, &dy);
-		int cy_p = ((sy - cr.y0) / chk) & 1;
-		uint32_t *row = fb->px + (size_t)sy * fb->w;
-		for (int sx = cr.x0; sx < cr.x1; sx++, dx += step_x, dy += step_y) {
-			int r = 0, g = 0, b = 0, al = 0;
-			bool inside_doc = (dx >= 0.0 && dx < d->w && dy >= 0.0 && dy < d->h);
-			if (inside_doc) {
-				uint8_t u[4]; sample_cache_bgra(&g_tf.under_cache, d, level, dx, dy, u);
-				r = u[0]; g = u[1]; b = u[2]; al = u[3];
-			}
-			if (has_h && front * (inv.m[6] * dx + inv.m[7] * dy + inv.m[8]) > 1e-6) {
-				double u, v;
-				homography_apply(&inv, dx, dy, &u, &v);
-				double fx = (u - g_tf.rect[0]) / rw * g_tf.tw - 0.5, fy = (v - g_tf.rect[1]) / rh * g_tf.th - 0.5;
-				if (fx >= -1.0 && fy >= -1.0 && fx <= g_tf.tw && fy <= g_tf.th) {
-					int sp[4];
-					sample_tex_bilerp(fx, fy, g_tf.layer_alpha, sp);
-					if (sp[3] > 0) {
-						int ita = 255 - sp[3];
-						r = sp[0] + (r * ita + 127) / 255;
-						g = sp[1] + (g * ita + 127) / 255;
-						b = sp[2] + (b * ita + 127) / 255;
-						al = sp[3] + (al * ita + 127) / 255;
-					}
-				}
-			}
-			if (inside_doc && g_tf.has_above) {
-				uint8_t ov[4]; sample_cache_bgra(&g_tf.above_cache, d, level, dx, dy, ov);
-				if (ov[3] > 0) {
-					int ia = 255 - ov[3];
-					r = ov[0] + (r * ia + 127) / 255; g = ov[1] + (g * ia + 127) / 255;
-					b = ov[2] + (b * ia + 127) / 255; al = ov[3] + (al * ia + 127) / 255;
-				}
-			}
-			if (!inside_doc && al == 0) continue;
-			uint32_t k = ((((sx - cr.x0) / chk) ^ cy_p) & 1) ? 204u : 255u;
-			int ia = 255 - al, kb = (int)(k * ia + 127) / 255;
-			r += kb; g += kb; b += kb;
-			row[sx] = 0xFF000000u | ((uint32_t)(r > 255 ? 255 : r) << 16) | ((uint32_t)(g > 255 ? 255 : g) << 8) | (uint32_t)(b > 255 ? 255 : b);
-		}
-	}
-}
-
 void app_transform_draw(App *a) {
 	if (!app_transform_active(a)) return;
-	draw_preview_pixels(a);
 	Fb *fb = &a->ui.fb;
 	float sc = a->ui.sc;
 	double sq[4][2];
@@ -622,6 +479,95 @@ bool app_transform_key(App *a, int vk, int mods) {
 	for (int i = 0; i < 4; i++) { g_tf.quad[i][0] += dx; g_tf.quad[i][1] += dy; }
 	g_tf.pivot[0] += dx; g_tf.pivot[1] += dy;
 	return true;
+}
+
+/* ---- Move tool > Show Transform Controls (photocraft canvas/transform_controls.rs) ----
+ * With the Move tool the active layer is framed by the box Free Transform would open, with its
+ * eight handles. A press on a handle, or in the band just outside the box (rotate), opens Free
+ * Transform and goes on driving it; inside the box the press stays the Move tool's. Not on the
+ * Background, nor during a drag or an open transform. The frame is cached per layer state. */
+
+static struct { uint64_t doc_id, layer_id, owner; uint32_t serial; int ox, oy, nsel; bool sel; Rect b; } g_tc;
+
+/* The box joins every selected layer (and a selected group's), as PhotoCraft's does. */
+static bool controls_frame(App *a, Rect *out) {
+	Session *s = &a->s;
+	Document *d = s->doc;
+	if (!d || s->tool != TOOL_MOVE || !a->move_show_transform || app_transform_active(a) || s->dragging ||
+		!cphoto_env_on("CPHOTO_TRANSFORM") || d->nlayers <= 0) return false;
+	Layer *l = doc_active(d);
+	int nsel = layer_selected_count(d);
+	if (!l || (nsel == 1 && (l->is_background || l->kind == LAYER_ADJUSTMENT))) return false;
+	if (g_tc.doc_id != d->id || g_tc.layer_id != l->id || g_tc.serial != s->edit_serial || g_tc.nsel != nsel ||
+		g_tc.owner != d->multi_owner || g_tc.ox != l->ox || g_tc.oy != l->oy || g_tc.sel != d->has_selection) {
+		g_tc.doc_id = d->id; g_tc.layer_id = l->id; g_tc.serial = s->edit_serial; g_tc.nsel = nsel;
+		g_tc.owner = d->multi_owner; g_tc.ox = l->ox; g_tc.oy = l->oy; g_tc.sel = d->has_selection;
+		int *idx = xmalloc(sizeof(int) * (size_t)d->nlayers);
+		bool use_sel;
+		if (transform_set(a, idx, &g_tc.b, &use_sel) == 0) g_tc.b = rect_make(0, 0, 0, 0);
+		xfree(idx);
+	}
+	if (rect_is_empty(g_tc.b)) return false;
+	*out = g_tc.b;
+	return true;
+}
+
+/* Corner, edge, or the rotation band (5 to 18 screen pixels outside); none inside or far away. */
+static TfHit controls_hit(App *a, Rect b, int sx, int sy) {
+	double q[4][2] = { {b.x0, b.y0}, {b.x1, b.y0}, {b.x1, b.y1}, {b.x0, b.y1} };
+	double far_pivot[2] = { 1e18, 1e18 }, p[2];
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &p[0], &p[1]);
+	double z = fmax(a->zoom, 0.05);
+	TfHit h = tf_hit_test(q, far_pivot, p, 12.0 / z);
+	if (h.kind == TF_HIT_OUTSIDE) {
+		double close = 5.0 / z, band = 18.0 / z; /* not "near": windows.h defines it away */
+		bool in_band = p[0] >= b.x0 - band && p[0] <= b.x1 + band && p[1] >= b.y0 - band && p[1] <= b.y1 + band;
+		bool too_near = p[0] >= b.x0 - close && p[0] <= b.x1 + close && p[1] >= b.y0 - close && p[1] <= b.y1 + close;
+		if (!in_band || too_near) h.kind = TF_HIT_NONE;
+	}
+	return h;
+}
+
+bool app_transform_controls_press(App *a, int sx, int sy, int button, int mods) {
+	Rect b;
+	if (button != 0 || !controls_frame(a, &b)) return false;
+	TfHit h = controls_hit(a, b, sx, sy);
+	if (h.kind != TF_HIT_CORNER && h.kind != TF_HIT_EDGE && h.kind != TF_HIT_OUTSIDE) return false;
+	if (!app_transform_start(a, TF_FREE)) return false; /* the reason is in the status bar */
+	return app_transform_press(a, sx, sy, button, mods);
+}
+
+void app_transform_controls_draw(App *a) {
+	Rect b;
+	if (!controls_frame(a, &b)) return;
+	Fb *fb = &a->ui.fb;
+	float sc = a->ui.sc;
+	double q[4][2] = { {b.x0, b.y0}, {b.x1, b.y0}, {b.x1, b.y1}, {b.x0, b.y1} }, sq[4][2];
+	for (int i = 0; i < 4; i++) app_doc_to_scr(a, q[i][0], q[i][1], &sq[i][0], &sq[i][1]);
+	int hs = S(&a->ui, 7);
+	for (int i = 0; i < 4; i++) {
+		int j = (i + 1) & 3;
+		draw_line(fb, (float)sq[i][0], (float)sq[i][1], (float)sq[j][0], (float)sq[j][1], sc, a->ui.t.accent);
+	}
+	for (int i = 0; i < 4; i++) {
+		int j = (i + 1) & 3;
+		double pts[2][2] = { { sq[i][0], sq[i][1] }, { (sq[i][0] + sq[j][0]) * 0.5, (sq[i][1] + sq[j][1]) * 0.5 } };
+		for (int k = 0; k < 2; k++) {
+			Rect r = rect_xywh((int)lround(pts[k][0]) - hs / 2, (int)lround(pts[k][1]) - hs / 2, hs, hs);
+			fill_rect(fb, r, rgb(255, 255, 255));
+			stroke_rrect(fb, r, 0, sc, a->ui.t.accent);
+		}
+	}
+}
+
+LPCWSTR app_transform_controls_cursor(App *a) {
+	Rect b;
+	if (!controls_frame(a, &b)) return NULL;
+	TfHit h = controls_hit(a, b, a->ui.mx, a->ui.my);
+	if (h.kind == TF_HIT_CORNER) return (h.idx == 0 || h.idx == 2) ? IDC_SIZENWSE : IDC_SIZENESW;
+	if (h.kind == TF_HIT_EDGE) return (h.idx == 0 || h.idx == 2) ? IDC_SIZENS : IDC_SIZEWE;
+	if (h.kind == TF_HIT_OUTSIDE) return IDC_CROSS; /* rotate */
+	return NULL;
 }
 
 LPCWSTR app_transform_cursor(App *a) {

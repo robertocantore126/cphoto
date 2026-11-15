@@ -58,6 +58,11 @@ void surface_write_rgba_region(Surface *s, Rect r, const float *in);
 /* First channel of a mask surface as f32, rect_w*rect_h floats. */
 void surface_read_mask_region(const Surface *s, Rect r, float *out);
 void surface_write_mask_region(Surface *s, Rect r, const float *in);
+/* Nearest-pixel reductions for previews: the samples at (x0 + i*step, y0 + j*step), i < w, j < h,
+ * as the region reads give them (straight RGBA f32 / first channel f32), one pin per tile. */
+void surface_read_rgba_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out);
+void surface_read_mask_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out);
+void surface_write_rgba_step(Surface *s, int x0, int y0, int w, int h, int step, const float *in);
 
 /* Fully covered tiles share one tile (photocraft-raster fill_rect): a solid fill costs one tile
  * however large r is, and copy-on-write splits a tile off when it is edited. */

@@ -288,6 +288,10 @@ int main(void) {
 		/* The stroke's corners follow the 5 x 5 chamfer now, as Photoshop's do (they were 42 with the
 		 * exact transform, whose joins are rounder: a corner was off by a whole pixel). */
 		{ L"stroke.psd", 1, 99.7 },
+		/* The same stroke on a blurred layer speckled with scattered pixels (fx.jsx -soft, Rob's heart):
+		 * 85.9 % exact, max 245, while the stroke stopped where the layer's alpha began; the stroke
+		 * shows under the layer's transparency now, as Photoshop's does (psd_fx_paint.c map_stroke). */
+		{ L"stroke-soft.psd", 1, 99.9 },
 		{ L"glow.psd", 8, 96.0 },
 		{ L"innerglow.psd", 7, 95.4 },
 		{ L"bevel.psd", 10, 96.7 },

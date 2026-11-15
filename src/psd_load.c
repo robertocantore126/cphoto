@@ -3,6 +3,7 @@
  * layer's tiles. Tiles of one value become shared tiles (E2), fully transparent ones are dropped. */
 #define PC_MEM_TAG MEM_IO
 #include "psd.h"
+#include "io.h"
 #include "psd_fx.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -379,6 +380,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	int grp_depth = 0;
 	bool ok = true;
 	for (int i = 0; ok && i < p->nlayers; i++) {
+		io_progress((float)i / (float)p->nlayers, "Reading layers");
 		const PsdLayer *pl = &p->layers[i];
 		if (pl->section == 3) {
 			if (real_groups && grp_depth < 64) grp_start[grp_depth++] = d->nlayers;

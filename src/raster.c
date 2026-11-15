@@ -303,6 +303,98 @@ void surface_write_mask_region(Surface *s, Rect r, const float *in) {
 	}
 }
 
+/* ---- stepped reads (previews at a pyramid level) ---- */
+
+static int ceil_div(int a, int b) { return a >= 0 ? (a + b - 1) / b : -((-a) / b); }
+
+/* The sample indices i in [0, n) whose coordinate org + i*step falls in [t0, t1). */
+static void step_span(int org, int step, int n, int t0, int t1, int *a, int *b) {
+	*a = imax(0, ceil_div(t0 - org, step));
+	*b = imin(n, ceil_div(t1 - org, step));
+}
+
+/* chans 4: straight RGBA as surface_read_rgba_region; chans 1: the first channel. */
+static void read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out, int chans) {
+	int n = pf_channels(s->fmt);
+	float defv[4];
+	if (chans == 4) pf_to_rgba(s->fmt, s->def, defv);
+	else defv[0] = s->def[0];
+	int xl = x0 + (w - 1) * step, yl = y0 + (h - 1) * step;
+	for (int ty = tile_of(y0); ty <= tile_of(yl); ty++) {
+		int j0, j1;
+		step_span(y0, step, h, ty * TILE_SIZE, (ty + 1) * TILE_SIZE, &j0, &j1);
+		if (j0 >= j1) continue;
+		for (int tx = tile_of(x0); tx <= tile_of(xl); tx++) {
+			int i0, i1;
+			step_span(x0, step, w, tx * TILE_SIZE, (tx + 1) * TILE_SIZE, &i0, &i1);
+			if (i0 >= i1) continue;
+			Pin pin = pin_at(s, tx, ty);
+			const uint8_t *t = pin.p;
+			for (int j = j0; j < j1; j++) {
+				int y = (y0 + j * step) & (TILE_SIZE - 1);
+				float *o = out + ((size_t)j * w + i0) * chans;
+				for (int i = i0; i < i1; i++, o += chans) {
+					if (!t) { memcpy(o, defv, chans * sizeof(float)); continue; }
+					int x = (x0 + i * step) & (TILE_SIZE - 1);
+					size_t base = ((size_t)y * TILE_SIZE + x) * n;
+					if (chans == 1) { o[0] = read_sample(t, s->fmt.sample, base); continue; }
+					if (is_rgba8(s->fmt)) {
+						const uint8_t *p = t + base;
+						o[0] = p[0] * (1.0f / 255); o[1] = p[1] * (1.0f / 255); o[2] = p[2] * (1.0f / 255); o[3] = p[3] * (1.0f / 255);
+					} else {
+						float px[MAX_CHANNELS];
+						for (int c = 0; c < n; c++) px[c] = read_sample(t, s->fmt.sample, base + c);
+						pf_to_rgba(s->fmt, px, o);
+					}
+				}
+			}
+			unpin(pin);
+		}
+	}
+}
+
+void surface_read_rgba_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
+	read_step(s, x0, y0, w, h, step, out, 4);
+}
+
+void surface_read_mask_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
+	read_step(s, x0, y0, w, h, step, out, 1);
+}
+
+void surface_write_rgba_step(Surface *s, int x0, int y0, int w, int h, int step, const float *in) {
+	int n = pf_channels(s->fmt);
+	int xl = x0 + (w - 1) * step, yl = y0 + (h - 1) * step;
+	for (int ty = tile_of(y0); ty <= tile_of(yl); ty++) {
+		int j0, j1;
+		step_span(y0, step, h, ty * TILE_SIZE, (ty + 1) * TILE_SIZE, &j0, &j1);
+		if (j0 >= j1) continue;
+		for (int tx = tile_of(x0); tx <= tile_of(xl); tx++) {
+			int i0, i1;
+			step_span(x0, step, w, tx * TILE_SIZE, (tx + 1) * TILE_SIZE, &i0, &i1);
+			if (i0 >= i1) continue;
+			Tile *tt = surface_tile_mut(s, tx, ty);
+			uint8_t *t = tile_pin_mut(tt);
+			for (int j = j0; j < j1; j++) {
+				int y = (y0 + j * step) & (TILE_SIZE - 1);
+				const float *src = in + ((size_t)j * w + i0) * 4;
+				for (int i = i0; i < i1; i++, src += 4) {
+					int x = (x0 + i * step) & (TILE_SIZE - 1);
+					size_t base = ((size_t)y * TILE_SIZE + x) * n;
+					if (is_rgba8(s->fmt)) {
+						uint8_t *p = t + base;
+						for (int c = 0; c < 4; c++) p[c] = (uint8_t)(fclamp(src[c], 0, 1) * 255.0f + 0.5f);
+					} else {
+						float px[MAX_CHANNELS];
+						pf_from_rgba(s->fmt, src, px);
+						for (int c = 0; c < n; c++) write_sample(t, s->fmt.sample, base + c, px[c]);
+					}
+				}
+			}
+			tile_unpin_mut(tt);
+		}
+	}
+}
+
 /* Puts t at (tx, ty), taking over the caller's reference and releasing the tile it replaces. */
 void surface_put_tile(Surface *s, int tx, int ty, Tile *t) {
 	int i = find_slot(s, tx, ty);

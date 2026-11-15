@@ -499,8 +499,10 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	TileCodec codec = { 0 };
 	TileInterner in = { 0 };
 	int32_t *pidx = (ver >= 9 && hdr[4] > 0) ? xmalloc(sizeof(int32_t) * (size_t)hdr[4]) : NULL;
-	for (int i = 0; ok && i < hdr[4]; i++)
+	for (int i = 0; ok && i < hdr[4]; i++) {
+		io_progress((float)i / (float)imax(1, hdr[4]), "Reading layers");
 		ok = open_native_layer(f, d, ver, &codec, &in, pidx ? &pidx[i] : NULL);
+	}
 	if (ok && ver >= 9 && pidx) {
 		for (int i = 0; i < d->nlayers; i++)
 			if (pidx[i] >= 0 && pidx[i] < d->nlayers) d->layers[i].parent_id = d->layers[pidx[i]].id;
@@ -601,6 +603,11 @@ static char g_import[200];
 
 const char *io_last_import_notes(void) { return g_import; }
 
+static IoProgressFn g_progress;
+static void *g_progress_ctx;
+void io_set_progress(IoProgressFn fn, void *ctx) { g_progress = fn; g_progress_ctx = ctx; }
+void io_progress(float frac, const char *what) { if (g_progress) g_progress(g_progress_ctx, frac, what); }
+
 static void import_notes(const PsdReport *rep) {
 	size_t at = 0;
 	g_import[0] = 0;
@@ -622,6 +629,7 @@ Document *io_open(const wchar_t *path, char *err, size_t errcap) {
 	PC_ZONE_BEGIN("io.open", CAT_IO);
 	Document *d;
 	g_import[0] = 0;
+	io_progress(0.0f, "Opening");
 	if (psd_is_path(path)) {
 		PsdFile *p = psd_open(path, err, errcap);
 		char name[260];
@@ -634,6 +642,7 @@ Document *io_open(const wchar_t *path, char *err, size_t errcap) {
 	} else {
 		d = io_is_native(path) ? open_native(path, err, errcap) : open_flat(path, err, errcap);
 	}
+	io_progress(1.0f, NULL); /* done: the bar goes */
 	PC_ZONE_END();
 	return d;
 }

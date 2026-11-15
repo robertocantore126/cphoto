@@ -121,10 +121,9 @@ static void move_bar(App *a, Rect bar) {
 	int x = gui_bar_icon(a, bar, "move");
 	ui_checkbox(u, uid("opt.auto", 0), rect_xywh(x, bar.y0, S(u, 110), rect_h(bar)), "Auto-Select", &s->move_auto_select);
 	x += S(u, 120);
-	ui_disabled_push(u, true);
-	bool dummy = false;
-	ui_checkbox(u, uid("opt.transform", 0), rect_xywh(x, bar.y0, S(u, 160), rect_h(bar)), "Show Transform Controls", &dummy);
+	ui_checkbox(u, uid("opt.transform", 0), rect_xywh(x, bar.y0, S(u, 160), rect_h(bar)), "Show Transform Controls", &a->move_show_transform);
 	x += S(u, 172);
+	ui_disabled_push(u, true);
 	for (int i = 0; i < 4; i++) {
 		Rect r = rect_xywh(x, (bar.y0 + bar.y1 - S(u, 28)) / 2, S(u, 28), S(u, 28));
 		ui_icon_button(u, uid("opt.align", i), r, i == 0 ? "align-left" : i == 1 ? "align-center" : i == 2 ? "align-right" : "align-justify", false, true);

@@ -110,6 +110,70 @@ static void sub_key(char *out, size_t cap, const char *parent, const char *label
 	snprintf(out, cap, "%s/%s", parent, label);
 }
 
+/* ---------------- Help > Search (PhotoCraft menus/search.rs) ---------------- */
+
+#define HELP_MENU 9
+#define SEARCH_MAX 15
+static char g_query[64];
+
+static void lower(const char *s, char *out, size_t cap) {
+	size_t i = 0;
+	for (; s[i] && i + 1 < cap; i++) out[i] = (char)((s[i] >= 'A' && s[i] <= 'Z') ? s[i] + 32 : s[i]);
+	out[i] = 0;
+}
+
+/* The label starting with the query, then a word of it, then anywhere in it, then its menu path. */
+static int search_rank(const char *q, const char *label, const char *path) {
+	char l[160], p[192];
+	lower(label, l, sizeof l);
+	lower(path, p, sizeof p);
+	size_t n = strlen(q);
+	if (!strncmp(l, q, n)) return 0;
+	for (const char *w = l; *w; w++)
+		if ((w == l || !((w[-1] >= 'a' && w[-1] <= 'z') || (w[-1] >= '0' && w[-1] <= '9'))) && !strncmp(w, q, n)) return 1;
+	if (strstr(l, q)) return 2;
+	if (strstr(p, q)) return 3;
+	return -1;
+}
+
+static void search_consider(MenuRow *rows, int *n, int *ranks, const char *q, const char *path, const char *label, const char *sc, const char *id) {
+	if (!strcmp(id, "---")) return;
+	int r = search_rank(q, label, path);
+	if (r < 0) return;
+	for (int i = 0; i < *n; i++) if (!strcmp(rows[i].id, id)) return; /* one row per command */
+	if (*n >= SEARCH_MAX && r >= ranks[*n - 1]) return;
+	int at = *n < SEARCH_MAX ? (*n)++ : SEARCH_MAX - 1;
+	while (at > 0 && ranks[at - 1] > r) { rows[at] = rows[at - 1]; ranks[at] = ranks[at - 1]; at--; }
+	char shown[192];
+	snprintf(shown, sizeof shown, "%s   (%s)", label, path);
+	for (char *c = shown; *c; c++) if (*c == '/') *c = '>';
+	rows[at] = (MenuRow){ arena_dup(shown, strlen(shown)), sc ? sc : "", id, NULL, false };
+	ranks[at] = r;
+}
+
+static int search_rows(MenuRow *rows) {
+	char q[64];
+	lower(g_query, q, sizeof q);
+	int n = 0, ranks[SEARCH_MAX];
+	int parts = menu_catalog_parts();
+	for (int p = 0; p < parts; p++) {
+		int cnt = 0;
+		const MenuEntry *tab = menu_catalog_part(p, &cnt);
+		for (int i = 0; i < cnt; i++) search_consider(rows, &n, ranks, q, tab[i].path, tab[i].label, tab[i].shortcut, tab[i].id);
+	}
+	for (size_t i = 0; i < sizeof MENU_EXTRA / sizeof MENU_EXTRA[0]; i++)
+		search_consider(rows, &n, ranks, q, MENU_EXTRA[i].path, MENU_EXTRA[i].label, MENU_EXTRA[i].shortcut, MENU_EXTRA[i].id);
+	return n;
+}
+
+static bool searching(void) { return g_query[0] != 0; }
+
+/* The rows of a level: the menu's own, or the search results under Help's field. */
+static int level_rows(int level, MenuRow *rows) {
+	if (level == 0 && searching()) return search_rows(rows);
+	return collect(level == 0 ? MENU_TITLES[g_open] : g_key[level], rows);
+}
+
 /* ---------------- state of a row ---------------- */
 
 static bool row_ok(App *a, const char *id) {
@@ -289,6 +353,7 @@ static void popup_scroll(Ui *u, Rect r, int content, int *scroll) {
 
 static void close_all(void) {
 	g_open = -1;
+	g_query[0] = 0;
 	for (int i = 0; i < MENU_LEVELS; i++) { g_sel[i] = -1; g_scroll[i] = 0; g_rect[i] = rect_make(0, 0, 0, 0); }
 }
 
@@ -312,14 +377,33 @@ static void menu_overlay(App *a) {
 	Ui *u = &a->ui;
 	if (g_open < 0) return;
 	Rect parent = g_titles[g_open], parent_row = parent;
+	bool help = g_open == HELP_MENU;
+	if (!help) g_query[0] = 0;
+	uint32_t fid = uid("menu.search", 0);
+	if (help && u->focus == fid) snprintf(g_query, sizeof g_query, "%s", u->edit); /* live, as it is typed */
 	for (int level = 0; level < MENU_LEVELS; level++) {
 		const char *key = level == 0 ? MENU_TITLES[g_open] : g_key[level];
-		int n = collect(key, g_rows[level]);
-		if (!n) return;
-		int w = popup_width(u, g_rows[level], n), h = popup_height(u, g_rows[level], n);
-		Rect r = place_popup(a, level, parent, parent_row, w, h);
-		g_rect[level] = r;
-		popup_scroll(u, r, h, &g_scroll[level]);
+		int n = level_rows(level, g_rows[level]);
+		int field_h = (help && level == 0) ? S(u, 34) : 0;
+		if (!n && !field_h) return;
+		int w = imax(popup_width(u, g_rows[level], n), field_h ? S(u, 300) : 0);
+		int h = popup_height(u, g_rows[level], n) + field_h;
+		Rect full = place_popup(a, level, parent, parent_row, w, h);
+		Rect r = full;
+		if (field_h) { /* Help > Search: the field over the rows, focused as the menu opens */
+			fill_rrect(&u->fb, full, u->t.radius, u->t.card);
+			stroke_rrect(&u->fb, full, u->t.radius, fmax2(1.0f, u->sc), u->t.field_border);
+			Rect fr = rect_make(full.x0 + S(u, 8), full.y0 + S(u, 6), full.x1 - S(u, 8), full.y0 + field_h - S(u, 4));
+			if (u->focus != fid) { u->focus = fid; snprintf(u->edit, sizeof u->edit, "%s", g_query); u->edit_fresh = false; }
+			bool committed = false;
+			ui_text_field(u, fid, fr, g_query, (int)sizeof g_query, &committed);
+			if (!g_query[0] && u->focus == fid && !u->edit[0])
+				draw_text(&u->fb, rect_make(fr.x0 + S(u, 8), fr.y0, fr.x1, fr.y1), "Search menus", FONT_BODY, u->t.text_faint, ALIGN_LEFT);
+			r.y0 += field_h;
+			if (!n) { g_rect[level] = full; return; }
+		}
+		g_rect[level] = full;
+		popup_scroll(u, r, h - field_h, &g_scroll[level]);
 		int hov = popup_hover(u, r, g_rows[level], n);
 		bool pressed_here = u->pressed && !u->press_consumed && rect_contains(r, u->mx, u->my) && hov >= 0;
 		if (hov >= 0 && hov != g_sel[level]) {
@@ -327,6 +411,9 @@ static void menu_overlay(App *a) {
 			for (int d = level + 1; d < MENU_LEVELS; d++) g_sel[d] = -1;
 		}
 		draw_popup(a, r, g_rows[level], n, g_sel[level], g_scroll[level], key);
+		if (hov >= 0 && !g_rows[level][hov].sep && !row_enabled(a, &g_rows[level][hov], key)) /* a dead item still names itself */
+			snprintf(a->s.status, sizeof a->s.status, "%s \xE2\x80\x94 %s", g_rows[level][hov].label,
+				g_rows[level][hov].id && !cmd_live(g_rows[level][hov].id) ? "not available yet" : "not available now");
 		MenuRow *row = g_sel[level] >= 0 ? &g_rows[level][g_sel[level]] : NULL;
 		if (pressed_here) {
 			u->press_consumed = true;
@@ -362,6 +449,8 @@ void gui_menu_bar(App *a) {
 	Rect bar = a->menu_bar;
 	fill_rect(&u->fb, bar, u->t.chrome);
 	g_arena_used = 0;
+	/* the search field keeps the keyboard only while Help is open */
+	if (g_open != HELP_MENU && u->focus == uid("menu.search", 0)) u->focus = 0;
 	int x = bar.x0 + S(u, 8);
 	g_ntitles = 0;
 	for (int m = 0; m < NTITLES; m++) {
@@ -415,7 +504,8 @@ bool gui_menu_open(void) { return g_open >= 0; }
 bool gui_menu_key(App *a, int vk, int mods) {
 	(void)mods;
 	if (g_open < 0) {
-		if (vk == VK_MENU || vk == VK_F10) { g_open = 0; g_sel[0] = g_sel[1] = g_sel[2] = -1; return true; }
+		/* F10 only: Alt is a modifier (eyedropper, duplicate-drag, option clicks), as in PhotoCraft */
+		if (vk == VK_F10) { g_open = 0; g_sel[0] = g_sel[1] = g_sel[2] = -1; return true; }
 		return false;
 	}
 	int deepest = 0;
@@ -443,7 +533,7 @@ bool gui_menu_key(App *a, int vk, int mods) {
 		return true;
 	}
 	if (vk == VK_DOWN || vk == VK_UP) {
-		int n = collect(deepest == 0 ? MENU_TITLES[g_open] : g_key[deepest], g_rows[deepest]);
+		int n = level_rows(deepest, g_rows[deepest]);
 		int dir = vk == VK_DOWN ? 1 : -1, from = g_sel[deepest];
 		for (int step = 0; step < n; step++) {
 			from = (from + dir + n) % n;
@@ -453,8 +543,9 @@ bool gui_menu_key(App *a, int vk, int mods) {
 		return true;
 	}
 	if (vk == VK_RETURN) {
-		int n = collect(deepest == 0 ? MENU_TITLES[g_open] : g_key[deepest], g_rows[deepest]);
-		(void)n;
+		int n = level_rows(deepest, g_rows[deepest]);
+		if (g_sel[deepest] < 0 && deepest == 0 && searching()) /* Enter in the field runs the first result it can */
+			for (int i = 0; i < n && g_sel[0] < 0; i++) if (row_ok(a, g_rows[0][i].id)) g_sel[0] = i;
 		if (g_sel[deepest] < 0) return true;
 		MenuRow *row = &g_rows[deepest][g_sel[deepest]];
 		if (row->sub && deepest + 1 < MENU_LEVELS) {

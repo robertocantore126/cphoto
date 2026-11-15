@@ -89,7 +89,9 @@ static bool doc_has_any_fx(Session *s) {
 		if (s->doc->layers[i].fx && s->doc->layers[i].fx->n > 0) return true;
 	return false;
 }
-static void c_group_new_from(Session *s) { if (s->doc) layer_new_group(s, NULL, BLEND_PASS_THROUGH, 1.0f, true); }
+static void c_group_new_from(Session *s) { /* several selected: all of them, else the active layer */
+	if (s->doc && layer_group_selected(s) < 0) layer_new_group(s, NULL, BLEND_PASS_THROUGH, 1.0f, true);
+}
 static void c_ungroup(Session *s) { if (s->doc) layer_ungroup(s, s->doc->active); }
 static void c_merge_group(Session *s) { if (s->doc) layer_merge_group(s, s->doc->active); }
 static void c_fx_copy(Session *s) { if (s->doc) layer_fx_copy(s, s->doc->active); }

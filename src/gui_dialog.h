@@ -20,6 +20,8 @@ enum {
 
 /* The card; *y receives the first row's top. */
 Rect gui_dialog_begin(App *a, const char *title, int w, int h, int *y);
+/* Where a w x h dialog sits: centred plus where its title strip (grip_h tall) was dragged to. */
+Rect gui_dialog_place(App *a, int w, int h, int grip_h);
 /* 1 OK, -1 Cancel, 2 Reset (Alt+Cancel); 0 while the dialog is open. */
 int gui_dialog_buttons(App *a, Rect c, uint32_t id);
 int gui_dialog_label_col(App *a);   /* width of the label column */
@@ -28,7 +30,10 @@ Rect gui_dialog_row(App *a, Rect c, int *y, int h);
 
 /* The dialog of a dead menu item, in read-only preview (CPHOTO_GUI_PREVIEW=1). */
 bool gui_dlg_preview(App *a, const char *id);
-void app_open_color_dialog(App *a, int target);
+void app_open_color_dialog(App *a, int target); /* 0 foreground, 1 background */
+/* The picker on any three-float colour (a Layer Style swatch); it goes back to return_dialog on OK
+ * or Cancel and sets a->dlg_color_dirty, which that dialog takes as a change. */
+void app_open_color_for(App *a, float *rgb, int return_dialog);
 
 /* Each dialog's body, called by app_frame while App.dialog holds its kind. */
 void gui_dlg_new(App *a);

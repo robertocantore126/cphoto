@@ -85,9 +85,12 @@ void app_init(App *a, HWND hwnd, float scale) {
 	a->zoom = 1;
 	a->rename_index = -1;
 	a->fx_drag_src = -1;
-	a->show_props = true; /* Photoshop's Essentials shows Properties */
+	a->move_show_transform = true; /* Rob: the Move tool frames the layer with handles by default */
+	/* Rob (2026-11-15): Color and Layers open, Layers taking the rest of the dock (gui_dock.c);
+	 * Properties, Navigator and History start collapsed to their headers */
+	a->show_props = false;
 	a->show_color = true;
-	a->show_history = true;
+	a->show_history = false;
 	a->show_layers = true;
 	a->show_character = false;
 	a->show_navigator = false;
@@ -161,6 +164,7 @@ void app_frame(App *a) {
 	fb_reset_clip(fb);
 	u->t = tokens_for(a->theme);
 	if (a->s.doc && a->s.doc->id != g_last_doc_id) app_after_document(a);
+	gui_thumbs_frame(a);
 
 	/* a modal dialog takes the input: hide it from the workspace widgets */
 	bool modal = a->dialog != 0;
@@ -382,6 +386,13 @@ void app_command(App *a, const char *raw) {
 	Session *s = &a->s;
 	Rect c = a->canvas_r;
 	const char *id = gui_alias(raw);
+	/* an open transform shows its layers swapped for a preview (app_tf_preview.c): no command may
+	 * see that. Undo cancels it; anything else but the view and the transform's own applies it. */
+	if (app_transform_active(a) && strncmp(id, "view.", 5) && strncmp(id, "window.", 7) && strncmp(id, "help.", 5) &&
+		strcmp(id, "edit.freeTransform") && strncmp(id, "edit.transform.", 15)) {
+		if (!strcmp(id, "edit.undo")) { app_transform_cancel(a); return; }
+		app_transform_commit(a);
+	}
 	if (!strcmp(id, "view.zoomIn")) zoom_center(a, 1);
 	else if (!strcmp(id, "view.zoomOut")) zoom_center(a, -1);
 	else if (!strcmp(id, "view.fit")) app_fit(a);

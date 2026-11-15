@@ -102,7 +102,7 @@ int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int laye
 	if (!cphoto_env_on("CPHOTO_SMART_OBJECTS")) return 0;
 	Ui *u = &a->ui;
 	Session *s = &a->s;
-	int sh = S(u, 24), total_h = 0;
+	int sh = S(u, LAYER_SUBROW_H), total_h = 0;
 	const SmartData *sd = l->smart;
 	int max_r = sd->filters_expanded ? sd->n_filters : 0;
 	for (int r = -1; r < max_r; r++) {

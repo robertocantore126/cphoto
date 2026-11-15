@@ -4,9 +4,9 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "psd_fx.h"
+#include "gui_dialog.h"
 #include <stdio.h>
 #include <string.h>
-#include <commdlg.h>
 
 static const FxKind MENU_KINDS[] = {
 	FX_BEVEL, FX_STROKE, FX_INNER_SHADOW, FX_INNER_GLOW, FX_SATIN,
@@ -211,7 +211,7 @@ int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_in
 	if (!l->fx || l->fx->n <= 0 || !l->fx_expanded) return 0;
 	Ui *u = &a->ui;
 	Session *s = &a->s;
-	int sh = S(u, 24), total_h = 0;
+	int sh = S(u, LAYER_SUBROW_H), total_h = 0;
 	for (int r = -1; r < l->fx->n; r++) {
 		Rect sr = rect_xywh(x0, y + total_h, w, sh);
 		total_h += sh;
@@ -242,20 +242,12 @@ int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_in
 
 /* ---- Layer Style dialog widgets ---- */
 
+/* cphoto's own colour picker (gui_dlg_color.c) on the swatch's colour: it edits the effect live
+ * and comes back here, where a->dlg_color_dirty makes the dialog rebuild the effect. */
 static bool pick_rgb_modal(App *a, float rgb_io[3]) {
-	static COLORREF custom[16];
-	CHOOSECOLORW cc = { sizeof cc };
-	cc.hwndOwner = a->hwnd;
-	cc.rgbResult = RGB((int)(fclamp(rgb_io[0], 0, 1) * 255 + 0.5f),
-		(int)(fclamp(rgb_io[1], 0, 1) * 255 + 0.5f), (int)(fclamp(rgb_io[2], 0, 1) * 255 + 0.5f));
-	cc.lpCustColors = custom;
-	cc.Flags = CC_FULLOPEN | CC_RGBINIT;
 	a->ui.down = false;
-	if (!ChooseColorW(&cc)) return false;
-	rgb_io[0] = GetRValue(cc.rgbResult) / 255.0f;
-	rgb_io[1] = GetGValue(cc.rgbResult) / 255.0f;
-	rgb_io[2] = GetBValue(cc.rgbResult) / 255.0f;
-	return true;
+	app_open_color_for(a, rgb_io, DLG_FX);
+	return false;
 }
 
 static bool fx_slider_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w,
@@ -603,10 +595,9 @@ void app_draw_fx_dialog(App *a) {
 	Document *d = a->s.doc;
 	if (!d || a->fx_layer < 0 || a->fx_layer >= d->nlayers) { a->dialog = 0; return; }
 	Layer *l = &d->layers[a->fx_layer];
-	Rect all = rect_make(0, 0, u->fb.w, u->fb.h);
-	fill_rect(&u->fb, all, rgba(0, 0, 0, 110));
+	/* no dimming: the dialog moves (by its title) so the effect can be watched on the canvas */
 	int w = imin(S(u, 640), u->fb.w - S(u, 16)), h = imin(S(u, 590), u->fb.h - S(u, 16)), pad = S(u, 16);
-	Rect c = rect_xywh((all.x1 - w) / 2, (all.y1 - h) / 2, w, h);
+	Rect c = gui_dialog_place(a, w, h, pad + S(u, 30));
 	fill_rrect(&u->fb, rect_make(c.x0 + S(u, 3), c.y0 + S(u, 4), c.x1 + S(u, 3), c.y1 + S(u, 4)), u->t.radius * 2, rgba(0, 0, 0, 100));
 	fill_rrect(&u->fb, c, u->t.radius * 2, u->t.card);
 	stroke_rrect(&u->fb, c, u->t.radius * 2, fmax2(1, u->sc), u->t.field_border);
@@ -616,6 +607,7 @@ void app_draw_fx_dialog(App *a) {
 	int top = c.y0 + pad + S(u, 34), bot = c.y1 - pad - S(u, 38);
 	Rect side = rect_make(c.x0 + pad, top, c.x0 + pad + S(u, 180), bot);
 	bool fx_ch = draw_fx_sidebar(a, l, side);
+	if (a->dlg_color_dirty) { a->dlg_color_dirty = false; fx_ch = true; } /* back from the colour picker */
 	int rx = side.x1 + S(u, 18), rw = c.x1 - pad - rx, ry = top;
 	const char *ptitle = a->fx_page < 0 ? "Blending Options: Default" : fx_kind_label((FxKind)a->fx_page);
 	draw_text(&u->fb, rect_xywh(rx, ry, rw, S(u, 22)), ptitle, FONT_MEDIUM, u->t.text, ALIGN_LEFT);

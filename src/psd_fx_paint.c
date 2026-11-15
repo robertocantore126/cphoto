@@ -212,8 +212,20 @@ static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside) {
 	 * would bend a wide stroke's edge into facets (distance.rs stroke_outside_exact). */
 	FxMap d = inside ? fxmap_chamfer(&c->shape, true)
 		: (width >= 20.0f ? fxmap_dist(&c->shape, true) : fxmap_chamfer(&c->shape, false));
+	/* Under the shape the outside part shows through the layer's own transparency: Photoshop
+	 * combines them as content * a * fill + stroke * (1 - a) (measured on a blurred layer, fx.jsx
+	 * stroke-soft: at a = 136/255 the pixel is 53 % layer, 47 % stroke). The plane lies under the
+	 * content, which covers it with a * fill, so its coverage there is (1 - a) / (1 - a * fill):
+	 * the whole stroke under a soft edge at Fill 100 %, nothing under an opaque one at Fill 0 %. */
+	float fill = c->src ? fclamp(c->src->fill_opacity, 0.0f, 1.0f) : 1.0f;
 	for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
-		bool within = c->shape.v[i] > FX_EPS;
+		float a = c->shape.v[i];
+		bool within = a > FX_EPS;
+		if (!inside && within) {
+			float den = 1.0f - fminf(a, 1.0f) * fill;
+			m.v[i] = den > 1e-6f ? fclamp((1.0f - fminf(a, 1.0f)) / den, 0.0f, 1.0f) : 0.0f;
+			continue;
+		}
 		if (within != inside) continue;
 		m.v[i] = fclamp(width + 0.5f - d.v[i], 0.0f, 1.0f);
 	}
@@ -555,8 +567,12 @@ static void build_over(Ctx *c, const Fx *fx, FxStack *st) {
 		if (!e->enabled || e->kind != FX_BEVEL || e->bevel_style == FX_BEVEL_OUTER) continue;
 		FxMap hi = fxmap_new(c->w, c->h, 0.0f), sh = fxmap_new(c->w, c->h, 0.0f);
 		bevel_maps(c, e, &hi, &sh);
+		int from = st->nover;
 		add_map(st, c, e, &hi, true, e->hi_rgb, NULL, (BlendMode)e->hi_blend, e->hi_opacity, "Bevel Highlight");
 		add_map(st, c, e, &sh, true, e->sh_rgb, NULL, (BlendMode)e->sh_blend, e->sh_opacity, "Bevel Shadow");
+		/* PhotoCraft: Emboss styles shade the composited layer, their maps cover inside and out */
+		for (int k = from; k < st->nover; k++)
+			st->over[k].shades_composite = e->bevel_style == FX_BEVEL_EMBOSS || e->bevel_style == FX_BEVEL_PILLOW;
 		fxmap_free(&hi);
 		fxmap_free(&sh);
 	}
@@ -600,7 +616,10 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 	c.src = src;
 	c.d = d;
 	c.r = r;
-	c.sb = surface_tile_bounds(&src->pixels);
+	/* the frame a Gradient Overlay spans: the layer's content, as PhotoCraft's effects_frame (the
+	 * tile bounds were up to 255 px wider a side and slid the gradient, weird-1 Layer 35) */
+	c.sb = surface_content_bounds(&src->pixels);
+	if (rect_is_empty(c.sb)) c.sb = surface_tile_bounds(&src->pixels);
 	c.w = rect_w(r);
 	c.h = rect_h(r);
 	c.shape = fxmap_new(c.w, c.h, 0.0f);

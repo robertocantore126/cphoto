@@ -426,6 +426,8 @@ void app_render_canvas(App *a) {
 		rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
 			(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);
 	cache_count_visible(&a->s.cache, vis);
+	/* the level this view samples (as j.level below): a drag preview composes at it (compose.c) */
+	a->s.cache.preview_level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, a->s.cache.levels - 1) : 0;
 	Rect changed = cache_update(&a->s.cache, d);
 	bool full = !same_view(a, cr);
 	if (full && (a->cbw != w || a->cbh != h || !a->cbuf)) {

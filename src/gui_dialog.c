@@ -8,11 +8,34 @@
 
 #define DLG_PAD 18
 
+/* Where a dialog of w x h sits: centred, plus how far its title bar was dragged (kept per dialog
+ * kind for the session, as Photoshop keeps a dialog where it was left). grip_h: the title strip
+ * that drags it; the dialog stays on screen by at least that strip. */
+static int g_dx[256], g_dy[256], g_drag = -1, g_px, g_py, g_ox, g_oy;
+
+Rect gui_dialog_place(App *a, int w, int h, int grip_h) {
+	Ui *u = &a->ui;
+	int k = a->dialog & 255;
+	Rect grip = rect_xywh((u->fb.w - w) / 2 + g_dx[k], (u->fb.h - h) / 2 + g_dy[k], w, grip_h);
+	if (u->pressed && !u->press_consumed && rect_contains(grip, u->mx, u->my)) {
+		g_drag = k; g_px = u->mx; g_py = u->my; g_ox = g_dx[k]; g_oy = g_dy[k];
+		u->press_consumed = true;
+	}
+	if (g_drag == k && u->down) { g_dx[k] = g_ox + u->mx - g_px; g_dy[k] = g_oy + u->my - g_py; }
+	if (u->released || !u->down) { if (g_drag == k && !u->down) g_drag = -1; }
+	if (rect_contains(grip, u->mx, u->my) || g_drag == k) u->cursor = IDC_SIZEALL;
+	int x0 = iclamp((u->fb.w - w) / 2 + g_dx[k], S(u, 60) - w, u->fb.w - S(u, 60));
+	int y0 = iclamp((u->fb.h - h) / 2 + g_dy[k], 0, u->fb.h - grip_h);
+	g_dx[k] = x0 - (u->fb.w - w) / 2;
+	g_dy[k] = y0 - (u->fb.h - h) / 2;
+	return rect_xywh(x0, y0, w, h);
+}
+
 Rect gui_dialog_begin(App *a, const char *title, int w, int h, int *y) {
 	Ui *u = &a->ui;
 	Rect all = rect_make(0, 0, u->fb.w, u->fb.h);
 	fill_rect(&u->fb, all, rgba(0, 0, 0, 110));
-	Rect c = rect_xywh((all.x1 - w) / 2, (all.y1 - h) / 2, w, h);
+	Rect c = gui_dialog_place(a, w, h, S(u, DLG_PAD) + S(u, 30));
 	fill_rrect(&u->fb, rect_make(c.x0 + S(u, 3), c.y0 + S(u, 4), c.x1 + S(u, 3), c.y1 + S(u, 4)), u->t.radius * 2, rgba(0, 0, 0, 100));
 	fill_rrect(&u->fb, c, u->t.radius * 2, u->t.card);
 	stroke_rrect(&u->fb, c, u->t.radius * 2, fmax2(1, u->sc), u->t.field_border);

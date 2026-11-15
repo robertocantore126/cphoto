@@ -14,6 +14,7 @@
 #include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define W 2000
@@ -22,6 +23,7 @@
 static Session g_s;
 static uint64_t g_cover_id; /* the opaque gradient layer */
 static int g_fail, g_steps;
+static long g_flat; /* tile composes over a flattened top seen in a drag */
 static uint8_t *g_fresh;
 
 static void settle(void) { while (!rect_is_empty(cache_update(&g_s.cache, g_s.doc))) {} }
@@ -113,6 +115,292 @@ static void build(void) {
 	settle();
 }
 
+/* Mid-drag: the composite made over the kept backdrop (compose.c, cache_backdrop_begin) against a
+ * full one composed with the backdrop switched off. Over the kept backdrop alone the bytes must be
+ * the same; with the top flattened too (ab_slab) a byte may be one level off ("over" regrouped,
+ * float rounding), never more. Returns the bytes outside that. */
+static long long drag_stale_bytes(void) {
+	settle();
+	CompCache *c = &g_s.cache;
+	size_t n = (size_t)g_s.doc->w * g_s.doc->h * 4;
+	uint8_t *keep = xmalloc(n);
+	memcpy(keep, c->lvl[0], n);
+	int k = c->bd_layer;
+	int tol = c->ab_slab ? 1 : 0;
+	c->bd_layer = 0;
+	compose_set_cover_skip(false);
+	cache_invalidate_all(c);
+	settle();
+	compose_set_cover_skip(true);
+	c->bd_layer = k;
+	long long diff = 0;
+	for (size_t i = 0; i < n; i++) diff += abs((int)keep[i] - (int)c->lvl[0][i]) > tol;
+	xfree(keep);
+	return diff;
+}
+
+/* Mid-drag at pyramid level L (a zoomed-out view): each pixel of lvl[L] is the document pixel at
+ * (x << L, y << L), nearest, so it must equal that pixel of a full composite made with the backdrop
+ * off (one level off where the top was flattened). Returns the bytes outside that. */
+static long long drag_level_stale_bytes(int L) {
+	settle();
+	CompCache *c = &g_s.cache;
+	int lw = c->lw[L], lh = c->lh[L];
+	size_t nl = (size_t)lw * lh * 4;
+	uint8_t *keep = xmalloc(nl);
+	memcpy(keep, c->lvl[L], nl);
+	/* only the tiles the drag composed at the level hold samples; the rest hold the mip average */
+	uint8_t *lowres = xmalloc((size_t)c->tw * c->th);
+	bool low = false;
+	for (int i = 0; i < c->tw * c->th; i++) { lowres[i] = c->lowres ? c->lowres[i] : 0; low |= lowres[i] != 0; }
+	int k = c->bd_layer, tol = c->ab_slab ? 1 : 0;
+	c->bd_layer = 0;
+	compose_set_cover_skip(false);
+	cache_invalidate_all(c);
+	settle();
+	compose_set_cover_skip(true);
+	c->bd_layer = k;
+	long long diff = low ? 0 : -1; /* -1: no tile was composed at the level */
+	for (int y = 0; y < lh && diff >= 0; y++)
+		for (int x = 0; x < lw; x++)
+			for (int ch = 0; ch < 4 && lowres[tile_of(y << L) * c->tw + tile_of(x << L)]; ch++) {
+				int a = keep[((size_t)y * lw + x) * 4 + ch];
+				int b = c->lvl[0][(((size_t)(y << L)) * c->w + ((size_t)x << L)) * 4 + ch];
+				diff += abs(a - b) > tol;
+			}
+	xfree(lowres);
+	xfree(keep);
+	return diff;
+}
+
+static int g_level; /* the canvas level drags are previewed at (cache.preview_level) */
+
+static long drag_layer(int li, const char *what, bool cancel) {
+	g_s.cache.preview_level = g_level;
+	layer_select(&g_s, li);
+	session_set_tool(&g_s, TOOL_MOVE);
+	tool_down(&g_s, 1000, 650, 1.0f, 0);
+	long used = 0;
+	for (int i = 1; i <= 6; i++) {
+		tool_move(&g_s, 1000 + i * 37, 650 - i * 23, 1.0f, 0);
+		long long d = g_level ? drag_level_stale_bytes(g_level) : drag_stale_bytes();
+		if (d < 0) { printf("  %-40s step %d: no tile was composed at level %d  FAIL\n", what, i, g_level); g_fail++; d = 0; }
+		g_steps++;
+		if (g_s.cache.bd_used > used) used = g_s.cache.bd_used;
+		if (g_s.cache.ab_tiles > g_flat) g_flat = g_s.cache.ab_tiles;
+		if (d) { printf("  %-40s step %d: %lld bytes differ from a full composite  FAIL\n", what, i, d); g_fail++; }
+	}
+	if (cancel) tool_cancel(&g_s);
+	else tool_up(&g_s, 1000 + 6 * 37, 650 - 6 * 23, 0);
+	if (g_s.cache.bd) { printf("  %-40s the backdrop outlived the drag  FAIL\n", what); g_fail++; }
+	step(what);
+	if (!cancel) { cmd_run(&g_s, "edit.undo"); step("  undo"); cmd_run(&g_s, "edit.redo"); step("  redo"); }
+	return used;
+}
+
+static bool rect_eq(Rect a, Rect b) { return a.x0 == b.x0 && a.y0 == b.y0 && a.x1 == b.x1 && a.y1 == b.y1; }
+
+static void expect(bool ok, const char *what) {
+	if (!ok) { printf("  %-60s FAIL\n", what); g_fail++; }
+}
+
+/* Groups: the Move tool drags a whole group (its layers shifted, exact during and after, at full
+ * and reduced level), and a layer dragged in the list joins the open group it lands in, or goes
+ * below a closed group's contents. */
+static void group_checks(void) {
+	Document *d = g_s.doc;
+	layer_select(&g_s, 5);
+	int gi = layer_new_group(&g_s, NULL, BLEND_PASS_THROUGH, 1.0f, true); /* Ctrl+G on the masked layer */
+	step("group from layer");
+	expect(gi > 0 && d->layers[gi].kind == LAYER_GROUP && d->layers[gi - 1].parent_id == d->layers[gi].id, "Ctrl+G puts the layer in a new group");
+	d = g_s.doc;
+	{ /* a locked group: what is in it is clicked through too */
+		int px = -1, py = -1;
+		for (int y = 5; y < d->h && px < 0; y += 13)
+			for (int x = 5; x < d->w; x += 13)
+				if (layer_pick_at(d, x, y) == gi - 1) { px = x; py = y; break; }
+		expect(px >= 0, "a pixel of the grouped layer picks it");
+		if (px >= 0) {
+			d->layers[gi].locks.all = true;
+			expect(layer_pick_at(d, px, py) != gi - 1, "a layer in a locked group is clicked through");
+			d->layers[gi].locks.all = false;
+		}
+	}
+	Rect before = engine_transform_bounds(d, &d->layers[gi - 1]);
+	for (g_level = 0; g_level <= 2; g_level += 2) {
+		char what[64];
+		snprintf(what, sizeof what, "move group, level %d", g_level);
+		drag_layer(gi, what, true); /* cancelled: checks during the drag, then nothing moved */
+	}
+	g_level = 0;
+	g_s.cache.preview_level = 0;
+	d = g_s.doc;
+	expect(rect_eq(engine_transform_bounds(d, &d->layers[gi - 1]), before), "a cancelled group move leaves its layer in place");
+	layer_select(&g_s, gi);
+	session_set_tool(&g_s, TOOL_MOVE);
+	tool_down(&g_s, 1000, 650, 1.0f, 0);
+	tool_move(&g_s, 1040, 630, 1.0f, 0);
+	tool_up(&g_s, 1040, 630, 0);
+	step("move group, released");
+	d = g_s.doc;
+	Rect after = engine_transform_bounds(d, &d->layers[gi - 1]);
+	expect(after.x0 == before.x0 + 40 && after.y0 == before.y0 - 20 && d->layers[gi - 1].ox == 0, "a group move translates the layer in it");
+	cmd_run(&g_s, "edit.undo");
+	step("  undo");
+
+	/* the list: a new top layer dropped right under the open group's row joins it */
+	d = g_s.doc;
+	layer_select(&g_s, d->nlayers - 1);
+	cmd_run(&g_s, "layer.new");
+	d = g_s.doc;
+	int top = d->nlayers - 1;
+	gi = top - 1;
+	uint64_t gid = d->layers[gi].id, nid = d->layers[top].id;
+	layer_reorder(&g_s, top, gi); /* lands at gi, the group's row right above it */
+	step("drop into open group");
+	d = g_s.doc;
+	int ni = doc_find_layer_by_id(d, nid);
+	expect(ni >= 0 && d->layers[ni].parent_id == gid, "a layer dropped under an open group's row joins it");
+	layer_reorder(&g_s, ni, d->nlayers - 1);
+	step("drag back out");
+	d = g_s.doc;
+	ni = doc_find_layer_by_id(d, nid);
+	expect(ni == d->nlayers - 1 && d->layers[ni].parent_id == 0, "dragged above the group it leaves it");
+	gi = doc_find_layer_by_id(d, gid);
+	d->layers[gi].expanded = false;
+	layer_reorder(&g_s, ni, gi); /* onto the closed group's row: lands below its contents */
+	step("drop on closed group");
+	d = g_s.doc;
+	ni = doc_find_layer_by_id(d, nid);
+	gi = doc_find_layer_by_id(d, gid);
+	expect(ni >= 0 && d->layers[ni].parent_id == 0 && ni < doc_group_span(d, gi), "a drop on a closed group goes below its contents, outside it");
+	d->layers[gi].expanded = true;
+}
+
+/* Two top-level pixel layers with another layer between them, by index (bottom one first). */
+static bool two_apart(int *a, int *b) {
+	Document *d = g_s.doc;
+	int found[8], n = 0;
+	for (int i = 1; i < d->nlayers && n < 8; i++) {
+		const Layer *l = &d->layers[i];
+		if (l->parent_id == 0 && l->kind == LAYER_RASTER && !l->clipped && !l->is_background) found[n++] = i;
+	}
+	for (int x = 0; x < n; x++)
+		for (int y = x + 1; y < n; y++)
+			if (found[y] - found[x] >= 2) { *a = found[x]; *b = found[y]; return true; }
+	return false;
+}
+
+/* Several selected layers: Ctrl/Shift selection and its lapse, a Move drag of two (exact during
+ * and after, both translated), Ctrl+G and Delete on two. */
+static void multi_checks(void) {
+	int a, b;
+	if (!two_apart(&a, &b)) { expect(false, "the fixture has two pixel layers apart"); return; }
+	layer_select(&g_s, a);
+	layer_select_toggle(&g_s, b);
+	Document *d = g_s.doc;
+	expect(layer_selected_count(d) == 2 && d->active == b && layer_is_selected(d, a), "Ctrl-click adds a layer and makes it active");
+	layer_select_toggle(&g_s, b);
+	expect(layer_selected_count(d) == 1 && d->active == a, "Ctrl-click on a selected one removes it");
+	layer_select_range(&g_s, b);
+	expect(layer_selected_count(d) == b - a + 1, "Shift-click selects the run");
+	d->active = 0;
+	expect(layer_selected_count(d) == 1, "another layer made active ends the multi-selection");
+
+	for (g_level = 0; g_level <= 2; g_level += 2) {
+		layer_select(&g_s, a);
+		layer_select_toggle(&g_s, b);
+		d = g_s.doc;
+		Rect ba = engine_transform_bounds(d, &d->layers[a]), bb = engine_transform_bounds(d, &d->layers[b]);
+		g_s.cache.preview_level = g_level;
+		session_set_tool(&g_s, TOOL_MOVE);
+		tool_down(&g_s, 1000, 650, 1.0f, 0);
+		for (int i = 1; i <= 4; i++) {
+			tool_move(&g_s, 1000 + i * 15, 650 + i * 10, 1.0f, 0);
+			long long df = g_level ? drag_level_stale_bytes(g_level) : drag_stale_bytes();
+			g_steps++;
+			if (df) { printf("  move two selected, level %d, step %d: %lld bytes differ  FAIL\n", g_level, i, df); g_fail++; }
+		}
+		tool_up(&g_s, 1060, 690, 0);
+		step("move two selected, released");
+		d = g_s.doc;
+		Rect na = engine_transform_bounds(d, &d->layers[a]), nb = engine_transform_bounds(d, &d->layers[b]);
+		expect(na.x0 == ba.x0 + 60 && na.y0 == ba.y0 + 40 && nb.x0 == bb.x0 + 60 && nb.y0 == bb.y0 + 40, "both selected layers moved");
+		cmd_run(&g_s, "edit.undo");
+		step("  undo");
+	}
+	g_level = 0;
+	g_s.cache.preview_level = 0;
+
+	/* Free Transform on both: one quad, one history step */
+	d = g_s.doc;
+	{
+		Rect ba = engine_transform_bounds(d, &d->layers[a]), bb = engine_transform_bounds(d, &d->layers[b]);
+		Rect fr = rect_union(ba, bb);
+		double sr[4] = { fr.x0, fr.y0, fr.x1, fr.y1 };
+		double q[4][2] = { {fr.x0 + 30, fr.y0 + 20}, {fr.x1 + 30, fr.y0 + 20}, {fr.x1 + 30, fr.y1 + 20}, {fr.x0 + 30, fr.y1 + 20} };
+		int idx[2] = { a, b }, hist = g_s.hist_pos;
+		expect(engine_transform_apply_quad_layers(&g_s, idx, 2, sr, q, INTERP_BILINEAR, "Free Transform"), "a transform of two layers applies");
+		step("transform two layers");
+		d = g_s.doc;
+		Rect na = engine_transform_bounds(d, &d->layers[a]), nb = engine_transform_bounds(d, &d->layers[b]);
+		/* a resampled edge may gain a pixel of coverage: within one */
+		bool moved = abs(na.x0 - (ba.x0 + 30)) <= 1 && abs(na.y0 - (ba.y0 + 20)) <= 1 && abs(nb.x0 - (bb.x0 + 30)) <= 1 && abs(nb.y0 - (bb.y0 + 20)) <= 1;
+		if (!moved) printf("    a %d,%d -> %d,%d   b %d,%d -> %d,%d\n", ba.x0, ba.y0, na.x0, na.y0, bb.x0, bb.y0, nb.x0, nb.y0);
+		expect(moved, "both layers moved with the quad");
+		expect(g_s.hist_pos == hist + 1 || g_s.nhist == HISTORY_STATES, "one history step for both");
+		cmd_run(&g_s, "edit.undo");
+		step("  undo");
+		d = g_s.doc;
+		expect(engine_transform_bounds(d, &d->layers[a]).x0 == ba.x0 && engine_transform_bounds(d, &d->layers[b]).x0 == bb.x0, "one undo puts both back");
+	}
+
+	/* auto-select clicks through a locked layer, and through anything in a locked group */
+	d = g_s.doc;
+	{ /* earlier drags left some layers off the canvas: take whatever the canvas picks first */
+		int px = -1, py = -1, k = -1;
+		for (int y = 5; y < d->h && k < 1; y += 17)
+			for (int x = 5; x < d->w; x += 17) {
+				int p = layer_pick_at(d, x, y);
+				if (p >= 1 && !d->layers[p].is_background) { px = x; py = y; k = p; break; }
+			}
+		expect(k >= 1, "a pixel of a layer picks it");
+		if (k >= 1) {
+			d->layers[k].locks.all = true;
+			expect(layer_pick_at(d, px, py) != k, "a locked layer is clicked through");
+			d->layers[k].locks.all = false;
+			d->layers[k].visible = false;
+			expect(layer_pick_at(d, px, py) != k, "a hidden layer is clicked through");
+			d->layers[k].visible = true;
+		}
+	}
+
+	d = g_s.doc;
+	int n0 = d->nlayers;
+	uint64_t ida = d->layers[a].id, idb = d->layers[b].id;
+	layer_select(&g_s, a);
+	layer_select_toggle(&g_s, b);
+	cmd_run(&g_s, "layer.groupLayers");
+	step("group two selected");
+	d = g_s.doc;
+	int ga = doc_find_layer_by_id(d, ida), gb = doc_find_layer_by_id(d, idb), g = d->active;
+	expect(d->nlayers == n0 + 1 && d->layers[g].kind == LAYER_GROUP && ga >= 0 && gb >= 0 &&
+		d->layers[ga].parent_id == d->layers[g].id && d->layers[gb].parent_id == d->layers[g].id &&
+		gb == g - 1 && ga == g - 2, "Ctrl+G gathers both, in order, under one new group");
+	cmd_run(&g_s, "edit.undo");
+	step("  undo");
+
+	d = g_s.doc;
+	layer_select(&g_s, a);
+	layer_select_toggle(&g_s, b);
+	cmd_run(&g_s, "layer.delete");
+	step("delete two selected");
+	d = g_s.doc;
+	expect(d->nlayers == n0 - 2 && doc_find_layer_by_id(d, ida) < 0 && doc_find_layer_by_id(d, idb) < 0, "Delete removes both");
+	cmd_run(&g_s, "edit.undo");
+	step("  undo");
+}
+
 static int64_t composed_by_undo_of_corner_dab(void) {
 	settle();
 	trace_frame_end();
@@ -148,6 +436,73 @@ int main(void) {
 	cmd_run(&g_s, "edit.redo");
 	cache_invalidate_all(&g_s.cache);
 	settle();
+
+	/* Move drags over a kept backdrop: the 70% layer that a clipped layer sits on, the masked top
+	 * layer, the clipped layer itself (no backdrop: it depends on its base), one under the opaque
+	 * gradient, and a cancelled drag. Layers: 0 white, 1 stroke, 2 gradient, 3 at 70%, 4 clipped, 5 masked. */
+	long used = drag_layer(3, "move: layer under a clipped one", false);
+	used += drag_layer(5, "move: masked top layer", false);
+	if (drag_layer(4, "move: clipped layer", false) != 0) { printf("  a clipped layer used a backdrop  FAIL\n"); g_fail++; }
+	drag_layer(1, "move: layer under the opaque gradient", false);
+	drag_layer(5, "move: cancelled", true);
+	/* every layer effect at its defaults, on the dragged layer and on the masked layer above it
+	 * (an effect that blends other than Normal keeps the top from being flattened) */
+	for (int kind = 0; kind < FX_KIND_COUNT; kind++) {
+		for (int on = 3; on <= 5; on += 2) {
+			Fx fx;
+			memset(&fx, 0, sizeof fx);
+			fx_ensure_kind(&fx, (FxKind)kind);
+			layer_fx_set(&g_s, on, &fx, true);
+			step("set effect");
+			char what[64];
+			snprintf(what, sizeof what, "move with fx %d on layer %d", kind, on);
+			used += drag_layer(3, what, false);
+			layer_fx_clear(&g_s, on);
+			step("clear effect");
+		}
+	}
+	/* the same drags previewed at pyramid levels 1 and 2 (a view at 50% and 25%), then exact again */
+	for (g_level = 1; g_level <= 2; g_level++) {
+		char what[64];
+		snprintf(what, sizeof what, "level %d: layer under a clipped one", g_level);
+		used += drag_layer(3, what, false);
+		snprintf(what, sizeof what, "level %d: masked top layer", g_level);
+		used += drag_layer(5, what, false);
+		snprintf(what, sizeof what, "level %d: cancelled", g_level);
+		drag_layer(5, what, true);
+		Fx fx;
+		memset(&fx, 0, sizeof fx);
+		fx_ensure_kind(&fx, FX_BEVEL);
+		layer_fx_set(&g_s, 3, &fx, true);
+		snprintf(what, sizeof what, "level %d: bevel layer", g_level);
+		used += drag_layer(3, what, false);
+		layer_fx_clear(&g_s, 3);
+		step("clear effect");
+	}
+	g_level = 0;
+	g_s.cache.preview_level = 0;
+	printf("  move drags composed %ld tile(s) over a kept backdrop, %ld under a flattened top\n", used, g_flat);
+	if (used <= 0) { printf("  no drag used the backdrop: it is not exercised  FAIL\n"); g_fail++; }
+	if (g_flat <= 0) { printf("  no drag flattened the layers above: it is not exercised  FAIL\n"); g_fail++; }
+	{ /* self-check: a layer below the moving one changed mid-drag leaves the backdrop stale, and the
+	   * comparison must see it (the contract: nothing below changes until release) */
+		layer_select(&g_s, 5);
+		session_set_tool(&g_s, TOOL_MOVE);
+		tool_down(&g_s, 1000, 650, 1.0f, 0);
+		tool_move(&g_s, 1040, 640, 1.0f, 0);
+		settle();
+		Rect red_r = rect_make(1200, 300, 1500, 600);
+		surface_fill_rect(&g_s.doc->layers[1].pixels, red_r, red);
+		cache_invalidate(&g_s.cache, red_r);
+		if (drag_stale_bytes() == 0) { printf("  self-check: a stale backdrop was not caught  FAIL\n"); g_fail++; }
+		tool_cancel(&g_s);
+		cmd_run(&g_s, "edit.undo");
+		cmd_run(&g_s, "edit.redo");
+		cache_invalidate_all(&g_s.cache);
+		settle();
+	}
+	multi_checks();
+	group_checks(); /* last of the drags: it regroups the layers */
 
 	trace_frame_end();
 	cache_invalidate_all(&g_s.cache);

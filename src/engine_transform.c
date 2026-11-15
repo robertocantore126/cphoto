@@ -166,27 +166,20 @@ static void warp_gray_preserve(Surface *sf, const Homography *h, InterpMode inte
 	*sf = out;
 }
 
-bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label) {
-	if (!cphoto_env_on("CPHOTO_TRANSFORM")) return false;
-	char err[128];
-	if (!engine_transform_can_start(s, err, sizeof err)) {
-		if (s) snprintf(s->status, sizeof s->status, "%s", err);
-		return false;
-	}
-	Homography h;
-	if (!homography_rect_to_quad(src_rect, quad, &h)) return false;
-	if (homography_is_identity(&h)) return true;
+/* One layer through h: its pixels (only the selected ones when sel), mask, smart object, effects.
+ * Returns the area it covered before and after. */
+static Rect warp_layer(Session *s, Layer *l, const Homography *h, const double src_rect[4], const double quad[4][2],
+	InterpMode interp, bool sel) {
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
 	Rect old_b = layer_tile_bounds(l);
 	ensure_alpha_layer(d, l);
 	engine_bake_offset(l);
 	if (l->kind == LAYER_RASTER) {
-		if (d->has_selection) {
+		if (sel) {
 			Surface lifted, rest, moved;
 			engine_transform_split_selected(&l->pixels, &d->selection, &lifted, &rest);
 			Rect lsb = surface_content_bounds(&lifted);
-			op_warp_surface(&moved, &lifted, lsb, &h, interp);
+			op_warp_surface(&moved, &lifted, lsb, h, interp);
 			composite_over_surface(&rest, &moved);
 			surface_free(&lifted);
 			surface_free(&moved);
@@ -195,19 +188,51 @@ bool engine_transform_apply_quad(Session *s, const double src_rect[4], const dou
 		} else {
 			Rect sb = surface_content_bounds(&l->pixels);
 			Surface moved;
-			op_warp_surface(&moved, &l->pixels, sb, &h, interp);
+			op_warp_surface(&moved, &l->pixels, sb, h, interp);
 			surface_free(&l->pixels);
 			l->pixels = moved;
 		}
 	} else if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
 		layer_smart_transform_quad(s, l, src_rect, quad);
 	}
-	if (l->has_mask) warp_gray_preserve(&l->mask, &h, interp);
+	if (l->has_mask) warp_gray_preserve(&l->mask, h, interp);
 	session_refresh_layer_fx(s, l);
-	Rect new_b = layer_tile_bounds(l);
-	session_invalidate(s, rect_isect(rect_union(old_b, new_b), doc_bounds(d)));
+	return rect_union(old_b, layer_tile_bounds(l));
+}
+
+/* Several layers through one quad (Move > transform controls on several selected): one history
+ * step. The selection lifts pixels only when one layer is transformed, as Free Transform opened. */
+bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const double src_rect[4], const double quad[4][2],
+	InterpMode interp, const char *label) {
+	if (!cphoto_env_on("CPHOTO_TRANSFORM") || !s || !s->doc || n <= 0) return false;
+	Document *d = s->doc;
+	for (int i = 0; i < n; i++) {
+		const Layer *l = &d->layers[idx[i]];
+		if (l->locks.all || (!l->is_background && l->locks.position)) {
+			snprintf(s->status, sizeof s->status, "Layer is locked");
+			return false;
+		}
+	}
+	Homography h;
+	if (!homography_rect_to_quad(src_rect, quad, &h)) return false;
+	if (homography_is_identity(&h)) return true;
+	Rect touched = rect_make(0, 0, 0, 0);
+	for (int i = 0; i < n; i++)
+		touched = rect_union(touched, warp_layer(s, &d->layers[idx[i]], &h, src_rect, quad, interp, n == 1 && d->has_selection));
+	session_invalidate(s, rect_isect(touched, doc_bounds(d)));
 	history_push(s, label ? label : "Free Transform");
 	return true;
+}
+
+bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label) {
+	if (!cphoto_env_on("CPHOTO_TRANSFORM")) return false;
+	char err[128];
+	if (!engine_transform_can_start(s, err, sizeof err)) {
+		if (s) snprintf(s->status, sizeof s->status, "%s", err);
+		return false;
+	}
+	int one = s->doc->active;
+	return engine_transform_apply_quad_layers(s, &one, 1, src_rect, quad, interp, label);
 }
 
 bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, double rot_deg_cw, const char *label) {

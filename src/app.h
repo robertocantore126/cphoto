@@ -29,6 +29,11 @@ typedef struct {
 	bool error, active;
 } AppToast;
 
+/* Layers panel rows, unscaled px: a layer, and an effect or smart filter under it (Rob: compact,
+ * as Photopea's, so more layers show) */
+#define LAYER_ROW_H 32
+#define LAYER_SUBROW_H 20
+
 typedef struct App {
 	Ui ui;
 	Session s;
@@ -86,6 +91,15 @@ typedef struct App {
 	float stub_opacity;
 	int dlg_color_target;
 	float dlg_hsv[3];
+	/* the colour picker's target: three floats it edits live, what Cancel puts back, the dialog
+	 * it returns to, and whether that dialog must take the new colour (gui_dlg_color.c) */
+	float *dlg_color_ptr;
+	float dlg_color_work[4], dlg_color_saved[3];
+	int dlg_color_return;
+	bool dlg_color_dirty;
+	bool ui_hold;        /* a toolbox button is held: keep frames coming for the long-press flyout */
+	bool thumbs_pending; /* a layer thumbnail is stale and waiting for a frame (gui_thumbs.c) */
+	bool move_show_transform; /* Move > Show Transform Controls (on by default, app_transform.c) */
 	/* the filter dialog, kept between uses as Photoshop's dialogs are */
 	int filter;          /* FilterKind */
 	float f_radius, f_amount, f_threshold;
@@ -317,6 +331,13 @@ bool app_transform_release(App *a, int sx, int sy, int mods);
 void app_transform_draw(App *a);
 bool app_transform_key(App *a, int vk, int mods);
 LPCWSTR app_transform_cursor(App *a);
+bool app_transform_controls_press(App *a, int sx, int sy, int button, int mods);
+void app_transform_controls_draw(App *a);
+LPCWSTR app_transform_controls_cursor(App *a);
+/* app_tf_preview.c: an open transform's layers shown as the document composes them */
+bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame);
+void tf_preview_update(App *a, const double rect[4], const double quad[4][2]);
+void tf_preview_end(App *a);
 
 /* gui_live.c: liveness, catalogue id aliases, preview mode */
 bool cmd_live(const char *id);
@@ -390,6 +411,10 @@ void app_job_update(App *a, float progress);
 void app_job_end(App *a);
 void gui_doc_tab(App *a, Rect r);
 void gui_start_screen(App *a, Rect r);
+/* gui_thumbs.c: cached Layers panel thumbnails */
+void gui_thumbs_frame(App *a);
+bool gui_thumb_draw(App *a, Rect r, const Layer *l, int kind);
+Rect gui_thumb_rect(const Document *d, Rect r);
 
 void app_init(App *a, HWND hwnd, float dpi_scale);
 void app_frame(App *a);                   /* lay out, handle input, draw into a->ui.fb */

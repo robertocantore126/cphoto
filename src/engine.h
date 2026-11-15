@@ -52,6 +52,7 @@ typedef struct Session {
 	Document *doc;          /* NULL: start screen */
 	HistState hist[HISTORY_STATES];
 	int nhist, hist_pos;
+	uint32_t edit_serial;   /* bumps on every history push and restore: cached views of layers check it */
 	bool modified;
 	CompCache cache;
 	Services sv;
@@ -76,6 +77,8 @@ typedef struct Session {
 	StrokeRenderer stroke;
 	Surface move_pre, move_sel_pre;
 	bool move_has_sel;
+	bool move_group;        /* the Move drag moves a set: several selected layers or a group's */
+	int *move_idx, move_n;  /* that set's layers holding content, by index (fixed during the drag) */
 	int move_dx, move_dy;
 	Rect move_src;          /* tile bounds of the moving layer at press (no-selection move) */
 	Rect move_last;         /* region the last move step repainted */
@@ -222,6 +225,8 @@ bool engine_transform_can_start(const Session *s, char *err, size_t err_cap);
 Rect engine_transform_bounds(const Document *d, const Layer *l);
 void engine_transform_split_selected(const Surface *src, const Surface *sel, Surface *lifted, Surface *rest);
 bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label);
+bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const double src_rect[4], const double quad[4][2],
+	InterpMode interp, const char *label);
 bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, double rot_deg_cw, const char *label);
 
 /* Layer panel operations that take arguments (the panel calls these). */
@@ -271,6 +276,27 @@ bool layer_rasterize_style(Session *s, int idx);
 bool layer_group_duplicate(Session *s, int idx);
 bool layer_group_delete(Session *s, int idx);
 bool layer_group_reorder(Session *s, int from, int to);
+/* Move tool (engine_group.c): a layer shown shifted by (ox, oy) gets its pixels, mask, effect planes
+ * and vector origin translated once and the offset cleared; a group's layers all take one offset;
+ * what a group's move can change. */
+void layer_commit_offset(Session *s, Layer *l);
+/* Several selected layers (engine_group.c). The active layer is always selected; Ctrl-click
+ * toggles, Shift-click selects the run from the active layer; layer_select selects one again, and
+ * anything else that makes another layer active does too. */
+bool layer_is_selected(const Document *d, int i);
+int layer_selected_count(const Document *d);
+void layer_select_toggle(Session *s, int i);
+void layer_select_range(Session *s, int i);
+void layer_select_keep(Session *s, int i);   /* a press on a row already among several keeps them */
+bool layer_in_move_set(const Document *d, int k); /* selected, or inside a selected group */
+int layer_pick_at(const Document *d, int px, int py); /* auto-select: locked/hidden clicked through */
+Rect move_set_bounds(const Document *d, const int *idx, int n);
+int layer_delete_selected(Session *s);       /* layers deleted; 0: not several selected */
+int layer_group_selected(Session *s);        /* the new group's index; -1: not several selected */
+/* After a layer lands at index i in the list: it joins the group it was dropped into (the row
+ * above is an open group, or a layer in one), or leaves one; a drop under a closed group's row
+ * goes below its contents. Returns the layer's index. */
+int layer_settle_parent(Document *d, int i);
 int fx_find_kind(const Fx *fx, FxKind kind);
 FxEffect *fx_ensure_kind(Fx *fx, FxKind kind);
 void fx_remove_kind(Fx *fx, FxKind kind);

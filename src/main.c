@@ -86,9 +86,50 @@ static void paint_now(HWND hwnd) {
 	RedrawWindow(hwnd, NULL, NULL, RDW_INVALIDATE | RDW_UPDATENOW);
 }
 
+/* The loading bar of a long open (io_progress): drawn straight on the window over the canvas,
+ * at most every 50 ms, while the open runs on this thread. PeekMessage tells Windows the app is
+ * alive, so it does not grey the window out as "Not responding" during a 50-second PSB. */
+static void open_progress(void *ctx, float frac, const char *what) {
+	static unsigned long long last;
+	App *a = ctx;
+	MSG m;
+	PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE);
+	if (!what || !g_hwnd) return;
+	unsigned long long now = GetTickCount64();
+	if (frac > 0.0f && now - last < 50) return;
+	last = now;
+	RECT cr;
+	GetClientRect(g_hwnd, &cr);
+	Rect c = rect_is_empty(a->canvas_r) ? rect_make(cr.left, cr.top, cr.right, cr.bottom) : a->canvas_r;
+	int pw = imin(S(&a->ui, 360), rect_w(c) - 20), ph = S(&a->ui, 64);
+	RECT panel = { (c.x0 + c.x1 - pw) / 2, (c.y0 + c.y1 - ph) / 2, 0, 0 };
+	panel.right = panel.left + pw;
+	panel.bottom = panel.top + ph;
+	HDC dc = GetDC(g_hwnd);
+	HBRUSH bg = CreateSolidBrush(RGB(50, 50, 50)), track = CreateSolidBrush(RGB(30, 30, 30)), fill = CreateSolidBrush(RGB(64, 140, 230));
+	FillRect(dc, &panel, bg);
+	int pad = S(&a->ui, 14);
+	RECT bar = { panel.left + pad, panel.bottom - pad - S(&a->ui, 8), panel.right - pad, panel.bottom - pad };
+	FillRect(dc, &bar, track);
+	RECT done = bar;
+	done.right = bar.left + (int)((bar.right - bar.left) * fclamp(frac, 0.0f, 1.0f));
+	FillRect(dc, &done, fill);
+	wchar_t label[128];
+	_snwprintf(label, 128, L"%hs...  %d%%", what, (int)(fclamp(frac, 0.0f, 1.0f) * 100.0f + 0.5f)); /* ASCII: cl reads the source as cp1252 */
+	RECT tr = { panel.left + pad, panel.top + pad - S(&a->ui, 2), panel.right - pad, bar.top - S(&a->ui, 4) };
+	SetBkMode(dc, TRANSPARENT);
+	SetTextColor(dc, RGB(230, 230, 230));
+	HGDIOBJ old = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
+	DrawTextW(dc, label, -1, &tr, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+	SelectObject(dc, old);
+	DeleteObject(bg); DeleteObject(track); DeleteObject(fill);
+	ReleaseDC(g_hwnd, dc);
+}
+
 static void update_ants_timer(void) {
 	Session *s = &g_app.s;
-	bool want = s->doc && (s->doc->has_selection || s->dragging || s->poly_active);
+	/* also while a toolbox button is held: its flyout opens after a long press with no input */
+	bool want = (s->doc && (s->doc->has_selection || s->dragging || s->poly_active)) || g_app.ui_hold || g_app.thumbs_pending;
 	if (want != g_app.ants_timer) {
 		if (want) SetTimer(g_hwnd, ANTS_TIMER, 120, NULL);
 		else KillTimer(g_hwnd, ANTS_TIMER);
@@ -211,6 +252,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 			PC_ZONE_END();
 		}
 		EndPaint(hwnd, &ps);
+		update_ants_timer(); /* cheap when nothing changed; starts and stops it for a held tool button */
 		if (g_input_tick) {
 			trace_gauge(G_INPUT_LATENCY_MS, (double)(plat_ticks() - g_input_tick) * 1000.0 / (double)plat_tick_freq());
 			g_input_tick = 0;
@@ -505,17 +547,20 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	app_init(&g_app, g_hwnd, scale);
 	Services sv = { pick_open, pick_save, new_dialog, message, app_type_rasterize, &g_app };
 	session_init(&g_app.s, sv);
+	g_app.s.move_auto_select = true; /* Rob: the Move tool picks the layer under the pointer by default */
 	snprintf(g_app.s.status, sizeof g_app.s.status, "Ready");
+	io_set_progress(open_progress, &g_app);
 
+	/* the window first, so a file named on the command line opens with its loading bar showing */
+	ShowWindow(g_hwnd, show == SW_SHOWDEFAULT || show == SW_SHOWNORMAL ? SW_SHOWMAXIMIZED : show);
+	UpdateWindow(g_hwnd);
 	for (int i = 1; argv && i < argc; i++) {
 		if (wcscmp(argv[i], L"--trace") == 0) { g_app.hud = true; trace_set_enabled(true); continue; }
 		if (wcscmp(argv[i], L"--verify-canvas") == 0) { g_app.verify_canvas = true; continue; }
 		if (session_open_path(&g_app.s, argv[i])) app_after_document(&g_app);
 	}
 	if (argv) LocalFree(argv);
-
-	ShowWindow(g_hwnd, show == SW_SHOWDEFAULT || show == SW_SHOWNORMAL ? SW_SHOWMAXIMIZED : show);
-	UpdateWindow(g_hwnd);
+	InvalidateRect(g_hwnd, NULL, FALSE);
 
 	MSG m;
 	while (GetMessageW(&m, NULL, 0, 0) > 0) {

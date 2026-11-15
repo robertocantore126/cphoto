@@ -94,6 +94,8 @@ static const GuiTool TOOLS[] = {
 
 static int g_shown[NSLOTS];      /* the tool each slot shows: the last one used there */
 static int g_flyout = -1;        /* slot whose flyout is open */
+static int g_hold_slot = -1;     /* slot pressed and still held: a long press opens its flyout */
+static unsigned long long g_hold_t;
 static Rect g_flyout_r;
 static bool g_double = true;
 
@@ -216,6 +218,8 @@ void gui_toolbox(App *a, Rect r) {
 	Session *s = &a->s;
 	fill_rect(&u->fb, r, u->t.chrome);
 	fill_rect(&u->fb, rect_make(r.x1 - imax(1, S(u, 1)), r.y0, r.x1, r.y1), u->t.separator);
+	if (!u->down && !u->pressed) g_hold_slot = -1;
+	a->ui_hold = g_hold_slot >= 0;
 	int cols = g_double ? 2 : 1;
 	int bs = S(u, cols == 2 ? 28 : 30), gap = S(u, 3);
 	int grid_w = cols * bs + (cols - 1) * gap;
@@ -254,6 +258,19 @@ void gui_toolbox(App *a, Rect r) {
 		int list[8], n = tools_in_slot(slot, list, 8);
 		if (n > 1) {
 			if (u->rpressed && rect_contains(br, u->mx, u->my)) g_flyout = slot;
+			/* PhotoCraft toolbar.rs: right-click, a long press, or a press dragged off the button
+			 * opens the flyout; holding selects the tool shown, as a click does */
+			if (u->pressed && !(u->mods & KMOD_ALT) && rect_contains(br, u->mx, u->my)) {
+				g_hold_slot = slot;
+				g_hold_t = GetTickCount64();
+			}
+			if (g_hold_slot == slot && u->down) {
+				bool away = !rect_contains(br, u->mx, u->my);
+				if (away || GetTickCount64() - g_hold_t >= 400) {
+					g_flyout = slot;
+					g_hold_slot = -1;
+				}
+			}
 			if (u->pressed && !u->press_consumed && (u->mods & KMOD_ALT) && rect_contains(br, u->mx, u->my)) {
 				gui_tool_select(a, next_live_in_slot(slot, idx));
 				u->press_consumed = true;

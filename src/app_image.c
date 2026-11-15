@@ -379,6 +379,7 @@ bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, 
 	}
 	if (app_guides_press(a, sx, sy, button)) return true;
 	if (app_transform_press(a, sx, sy, button, mods)) return true;
+	if (app_transform_controls_press(a, sx, sy, button, mods)) return true;
 	if (app_crop_press(a, sx, sy, button, mods)) return true;
 	if (app_type_press(a, sx, sy, button, mods)) return true;
 	if (app_shapes_press(a, sx, sy, button, mods)) return true;
@@ -408,6 +409,7 @@ bool app_extra_canvas_release(App *a, int sx, int sy, int mods) {
 void app_extra_overlays(App *a) {
 	app_crop_draw(a);
 	app_transform_draw(a);
+	app_transform_controls_draw(a);
 	app_type_draw_overlay(a);
 	app_shapes_draw_overlay(a);
 	app_pen_draw_overlay(a);
@@ -418,6 +420,7 @@ LPCWSTR app_extra_cursor(App *a, bool modal) {
 	if (modal || !a->s.doc) return NULL;
 	LPCWSTR c = app_transform_cursor(a);
 	if (c) return c;
+	if ((c = app_transform_controls_cursor(a)) != NULL) return c;
 	return app_crop_cursor(a);
 }
 

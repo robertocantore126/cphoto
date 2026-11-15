@@ -29,6 +29,25 @@ typedef struct {
 	int *list;         /* cache_update's work list, one slot per tile */
 	Rect mip_dirty;    /* level-0 region whose mips are stale */
 	int generation;    /* bumps on every update that changed pixels */
+	/* The backdrop of an interactive move (cache_backdrop_begin): per tile, the composite of the
+	 * layers below the moving one, kept in float so continuing from it gives the same bytes. */
+	int bd_layer;      /* index of the moving top-level layer; 0: off */
+	uint64_t bd_id;
+	float **bd;        /* per tile, NULL until that tile is first composed */
+	float *bd_slab;    /* room for bd_cap tiles, allocated once when the drag begins */
+	int bd_cap;
+	volatile long bd_used;
+	/* the layers from ab_from to the top flattened once per tile (same slots as bd_slab), when they
+	 * all blend with Normal; NULL when not. Within a level of exact: recomposed at the end. */
+	int ab_from;
+	float *ab_slab;
+	volatile long ab_tiles; /* tile composes that used it (for the gate) */
+	/* The pyramid level the canvas shows (the app sets it every frame). A drag composes at it,
+	 * sampling each document pixel nearest, straight into lvl[bd_level]; those tiles are marked in
+	 * lowres and composed again at full resolution when the drag ends. */
+	int preview_level;
+	int bd_level;
+	uint8_t *lowres;
 } CompCache;
 
 void cache_init(CompCache *c, int w, int h);
@@ -38,6 +57,14 @@ void cache_invalidate_all(CompCache *c);
 /* Recompose the dirty tiles (in parallel) and refresh their mips. Returns the document rect that
  * changed (empty if nothing did). */
 Rect cache_update(CompCache *c, const Document *d);
+/* While only layer li changes (a Move drag), compose each tile from li up over a kept composite of
+ * the layers below it. Off when li is in a group, clipped, or 0. End it before anything else edits
+ * the document; cache_free ends it too. */
+void cache_backdrop_begin(CompCache *c, const Document *d, int li);
+void cache_backdrop_end(CompCache *c);
+/* The same when the layers at indices lo..hi may change: a group with its contents, several
+ * selected layers, a layer inside a group. */
+void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi);
 /* Counts the tiles of doc rect r that are clean (hit) or still dirty (miss), before an update. */
 void cache_count_visible(const CompCache *c, Rect r);
 

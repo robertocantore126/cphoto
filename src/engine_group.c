@@ -260,3 +260,232 @@ bool layer_group_reorder(Session *s, int from, int to) {
 	history_push(s, "Layer Order");
 	return true;
 }
+
+/* ---- Move tool ---- */
+
+static void translate_surface(Surface *sf, int dx, int dy) {
+	Surface moved;
+	surface_translated(&moved, sf, dx, dy);
+	surface_free(sf);
+	*sf = moved;
+}
+
+void layer_commit_offset(Session *s, Layer *l) {
+	int dx = l->ox, dy = l->oy;
+	if (!dx && !dy) return;
+	translate_surface(&l->pixels, dx, dy);
+	if (l->has_mask) translate_surface(&l->mask, dx, dy); /* the mask travels with the layer it masks */
+	if (l->fx_stack && cphoto_env_on("CPHOTO_FX_CACHE")) {
+		for (int k = 0; k < l->fx_stack->next; k++) translate_surface(&l->fx_stack->ext[k].pixels, dx, dy);
+		for (int k = 0; k < l->fx_stack->nover; k++) translate_surface(&l->fx_stack->over[k].pixels, dx, dy);
+	}
+	if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) layer_smart_offset(l, dx, dy);
+	if (l->kind == LAYER_TEXT && l->text && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
+		TextData *td = layer_text_mut(l);
+		td->x += dx; td->y += dy;
+	}
+	if (l->kind == LAYER_SHAPE && l->shape && cphoto_env_on("CPHOTO_SHAPES_TOOL")) {
+		ShapeData *sd = layer_shape_mut(l);
+		sd->x += dx; sd->y += dy;
+		sd->line_x0 += dx; sd->line_y0 += dy;
+		sd->line_x1 += dx; sd->line_y1 += dy;
+	}
+	l->ox = l->oy = 0;
+	if (!cphoto_env_on("CPHOTO_FX_CACHE")) session_refresh_layer_fx(s, l);
+}
+
+/* Move > Auto-Select: the topmost layer showing a pixel at (px, py). Hidden layers, fully locked
+ * ones, and anything inside a hidden or fully locked group are clicked through (Rob's rule: the
+ * Layers panel is the only way into a locked layer); the layer mask counts. -1: none. */
+int layer_pick_at(const Document *d, int px, int py) {
+	if (!d || px < 0 || py < 0 || px >= d->w || py >= d->h) return -1;
+	for (int i = d->nlayers - 1; i >= 0; i--) {
+		const Layer *l = &d->layers[i];
+		if (!l->visible || l->locks.all || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT ||
+			l->kind == LAYER_FILL) continue;
+		bool through = false;
+		uint64_t pid = l->parent_id;
+		for (int guard = 0; pid != 0 && guard < 32 && !through; guard++) {
+			int g = doc_find_layer_by_id(d, pid);
+			if (g < 0) break;
+			through = !d->layers[g].visible || d->layers[g].locks.all;
+			pid = d->layers[g].parent_id;
+		}
+		if (through) continue;
+		float c[4];
+		surface_read_rgba(&l->pixels, px - l->ox, py - l->oy, c);
+		float al = c[3];
+		if (l->has_mask && l->mask_enabled) al *= surface_sample0(&l->mask, px - l->ox, py - l->oy);
+		if (al > 0.5f / 255.0f) return i;
+	}
+	return -1;
+}
+
+/* ---- several selected layers (PhotoCraft selected_layers) ---- */
+
+static bool multi_live(const Document *d) {
+	return d->multi_owner != 0 && d->active >= 0 && d->active < d->nlayers && d->layers[d->active].id == d->multi_owner;
+}
+
+bool layer_is_selected(const Document *d, int i) {
+	if (!d || i < 0 || i >= d->nlayers) return false;
+	return i == d->active || (multi_live(d) && d->layers[i].selected);
+}
+
+int layer_selected_count(const Document *d) {
+	int n = 0;
+	for (int i = 0; d && i < d->nlayers; i++) n += layer_is_selected(d, i);
+	return n;
+}
+
+/* Make the flags say what is selected now (the active layer alone if they had lapsed). */
+static void multi_take(Document *d) {
+	if (!multi_live(d)) {
+		for (int k = 0; k < d->nlayers; k++) d->layers[k].selected = false;
+		d->layers[d->active].selected = true;
+	}
+	d->multi_owner = d->layers[d->active].id;
+}
+
+static void multi_make_active(Session *s, int i) {
+	Document *d = s->doc;
+	if (d->active != i) s->mask_edit = false;
+	d->active = i;
+	d->layers[i].selected = true;
+	d->multi_owner = d->layers[i].id;
+}
+
+void layer_select_toggle(Session *s, int i) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || i < 0 || i >= d->nlayers) return;
+	multi_take(d);
+	if (!d->layers[i].selected) { multi_make_active(s, i); return; }
+	if (layer_selected_count(d) <= 1) return; /* one layer stays selected */
+	d->layers[i].selected = false;
+	if (i != d->active) return;
+	for (int k = d->nlayers - 1; k >= 0; k--)
+		if (d->layers[k].selected) { multi_make_active(s, k); return; }
+}
+
+void layer_select_range(Session *s, int i) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || i < 0 || i >= d->nlayers) return;
+	int a = d->active;
+	for (int k = 0; k < d->nlayers; k++) d->layers[k].selected = k >= imin(a, i) && k <= imax(a, i);
+	multi_make_active(s, i);
+}
+
+void layer_select_keep(Session *s, int i) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || i < 0 || i >= d->nlayers) return;
+	if (layer_selected_count(d) > 1 && layer_is_selected(d, i)) { multi_take(d); multi_make_active(s, i); }
+	else layer_select(s, i);
+}
+
+/* What a Move drag or a multi-layer command acts on: the selected layers and everything inside a
+ * selected group. */
+bool layer_in_move_set(const Document *d, int k) {
+	if (layer_is_selected(d, k)) return true;
+	uint64_t pid = d->layers[k].parent_id;
+	for (int guard = 0; pid != 0 && guard < 32; guard++) {
+		int g = doc_find_layer_by_id(d, pid);
+		if (g < 0) return false;
+		if (layer_is_selected(d, g)) return true;
+		pid = d->layers[g].parent_id;
+	}
+	return false;
+}
+
+Rect move_set_bounds(const Document *d, const int *idx, int n) {
+	Rect r = rect_make(0, 0, 0, 0);
+	for (int i = 0; i < n; i++) {
+		const Layer *l = &d->layers[idx[i]];
+		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL || l->pixels.def[3] > 0.0f) return doc_bounds(d);
+		r = rect_union(r, layer_tile_bounds(l));
+		r = rect_union(r, layer_fx_bounds(l));
+	}
+	return rect_isect(r, doc_bounds(d));
+}
+
+int layer_delete_selected(Session *s) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || layer_selected_count(d) < 2) return 0;
+	bool *gone = xcalloc((size_t)d->nlayers, 1);
+	int cnt = 0, lowest = d->nlayers;
+	for (int k = 0; k < d->nlayers; k++)
+		if (layer_in_move_set(d, k) && !d->layers[k].is_background) { gone[k] = true; cnt++; lowest = imin(lowest, k); }
+	if (cnt == 0 || cnt >= d->nlayers) { xfree(gone); return 0; } /* one layer has to stay */
+	session_invalidate(s, doc_bounds(d));
+	for (int k = d->nlayers - 1; k >= 0; k--) if (gone[k]) doc_remove_layer(d, k);
+	xfree(gone);
+	d->multi_owner = 0;
+	d->active = iclamp(lowest - 1, 0, d->nlayers - 1);
+	history_push(s, "Delete Layers");
+	return cnt;
+}
+
+/* Ctrl+G with several layers selected: they (and the contents of selected groups) are gathered,
+ * in their order, where the topmost of them was, under one new group there. */
+int layer_group_selected(Session *s) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || layer_selected_count(d) < 2 || !cphoto_env_on("CPHOTO_GROUPS")) return -1;
+	int n = d->nlayers, top = -1, ns = 0;
+	bool *in = xcalloc((size_t)n, 1);
+	for (int k = 0; k < n; k++)
+		if (layer_in_move_set(d, k) && !d->layers[k].is_background) { in[k] = true; top = k; ns++; }
+	if (ns < 1) { xfree(in); return -1; }
+	uint64_t pid = d->layers[top].parent_id;
+	while (pid != 0) { /* the group goes where the topmost one is, among its own siblings */
+		int p = doc_find_layer_by_id(d, pid);
+		if (p < 0 || !in[p]) break;
+		pid = d->layers[p].parent_id;
+	}
+	Layer *tmp = xmalloc(sizeof(Layer) * (size_t)n);
+	int o = 0;
+	for (int k = 0; k < n; k++) {
+		if (k == top) for (int j = 0; j < n; j++) if (in[j]) tmp[o++] = d->layers[j];
+		if (!in[k]) tmp[o++] = d->layers[k];
+	}
+	memcpy(d->layers, tmp, sizeof(Layer) * (size_t)n);
+	xfree(tmp);
+	int last = ns - 1; /* the gathered run starts after the layers that were under the topmost one */
+	for (int k = 0; k < top; k++) if (!in[k]) last++;
+	Layer g;
+	char nm[96];
+	doc_unique_layer_name(d, "Group", nm, sizeof nm);
+	layer_init(&g, d, nm);
+	g.kind = LAYER_GROUP;
+	g.blend = BLEND_PASS_THROUGH;
+	g.opacity = 1.0f;
+	g.expanded = true;
+	g.parent_id = pid;
+	for (int k = last - ns + 1; k <= last; k++) {
+		uint64_t lp = d->layers[k].parent_id;
+		bool root = true;
+		for (int j = last - ns + 1; j <= last; j++) if (d->layers[j].id == lp) root = false;
+		if (root) d->layers[k].parent_id = g.id;
+	}
+	xfree(in);
+	d->multi_owner = 0;
+	d->active = doc_insert_layer(d, last + 1, &g);
+	session_invalidate(s, doc_bounds(d));
+	history_push(s, "Group Layers");
+	return d->active;
+}
+
+int layer_settle_parent(Document *d, int i) {
+	if (i < 0 || i >= d->nlayers) return i;
+	if (i + 1 >= d->nlayers) { d->layers[i].parent_id = 0; return i; } /* the top of the list */
+	const Layer *above = &d->layers[i + 1];
+	if (above->kind == LAYER_GROUP && above->expanded) { d->layers[i].parent_id = above->id; return i; }
+	if (above->kind == LAYER_GROUP) { /* a closed group: its contents are under it, so go below them */
+		uint64_t gid = above->id, pid = above->parent_id;
+		int lo = i;
+		while (lo > 0 && doc_is_descendant(d, lo - 1, gid)) lo--;
+		d->layers[i].parent_id = pid;
+		if (lo < i) { doc_move_layer(d, i, lo); i = lo; }
+		return i;
+	}
+	d->layers[i].parent_id = above->parent_id;
+	return i;
+}

@@ -14,20 +14,29 @@ static void sync_hsv_dialog(App *a, float *c) {
 	}
 }
 
-void app_open_color_dialog(App *a, int target) {
-	a->dlg_color_target = target;
-	float *c = target == 0 ? a->s.fg : a->s.bg;
-	rgb_to_hsv(c, a->dlg_hsv);
+void app_open_color_for(App *a, float *rgb, int return_dialog) {
+	a->dlg_color_ptr = rgb;
+	for (int i = 0; i < 3; i++) a->dlg_color_work[i] = a->dlg_color_saved[i] = fclamp(rgb[i], 0, 1);
+	a->dlg_color_work[3] = 1.0f;
+	a->dlg_color_return = return_dialog;
+	a->dlg_color_dirty = false;
+	rgb_to_hsv(a->dlg_color_work, a->dlg_hsv);
 	a->dialog = DLG_COLOR;
 	a->dlg_readonly = false;
 	a->ui.focus = 0;
+}
+
+void app_open_color_dialog(App *a, int target) {
+	a->dlg_color_target = target;
+	app_open_color_for(a, target == 0 ? a->s.fg : a->s.bg, DLG_NONE);
 }
 
 void gui_dlg_color(App *a) {
 	Ui *u = &a->ui;
 	int w = S(u, 420), h = S(u, 340), y = 0;
 	Rect c = gui_dialog_begin(a, "Color Picker", w, h, &y);
-	float *col = a->dlg_color_target == 0 ? a->s.fg : a->s.bg;
+	if (!a->dlg_color_ptr) { a->dialog = DLG_NONE; return; }
+	float *col = a->dlg_color_work; /* edited here, written to the target live below */
 	sync_hsv_dialog(a, col);
 	int pad = S(u, 18);
 	Rect sq = rect_make(c.x0 + pad, y, c.x0 + pad + S(u, 200), y + S(u, 200));
@@ -111,16 +120,29 @@ void gui_dlg_color(App *a) {
 	(void)add;
 	ui_disabled_pop(u);
 	int res = gui_dialog_buttons(a, c, uid("dlg.color.btn", 0));
-	if (res == 2) { /* Reset: the default colours */
-		float *c2 = a->dlg_color_target == 0 ? a->s.fg : a->s.bg;
-		c2[0] = c2[1] = c2[2] = 0;
-		c2[3] = 1;
-		rgb_to_hsv(c2, a->dlg_hsv);
-	} else if (res > 0) {
-		a->dialog = DLG_NONE;
+	if (res == 2) { /* Reset (Alt): back to the colour the picker opened on */
+		for (int i = 0; i < 3; i++) col[i] = a->dlg_color_saved[i];
+		rgb_to_hsv(col, a->dlg_hsv);
+	}
+	/* live, as Photoshop's picker updates what it edits while it is open */
+	bool moved = false;
+	for (int i = 0; i < 3; i++) {
+		if (a->dlg_color_ptr[i] != col[i]) moved = true;
+		a->dlg_color_ptr[i] = col[i];
+	}
+	if (moved) {
+		a->dlg_color_dirty = true;
+		/* over a Layer Style with Preview on, the canvas follows the colour */
+		if (a->dlg_color_return == DLG_FX && a->fx_preview && a->s.doc && a->fx_layer >= 0 && a->fx_layer < a->s.doc->nlayers)
+			session_refresh_layer_fx(&a->s, &a->s.doc->layers[a->fx_layer]);
+	}
+	if (res < 0) { /* Cancel puts back what was there */
+		for (int i = 0; i < 3; i++) a->dlg_color_ptr[i] = a->dlg_color_saved[i];
+		a->dlg_color_dirty = true;
+	}
+	if ((res > 0 && res != 2) || res < 0) {
+		a->dialog = a->dlg_color_return;
 		a->dlg_readonly = false;
-	} else if (res < 0) {
-		a->dialog = DLG_NONE;
-		a->dlg_readonly = false;
+		a->dlg_color_ptr = NULL;
 	}
 }

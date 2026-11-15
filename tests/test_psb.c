@@ -106,11 +106,13 @@ int main(void) {
 		}
 		double mean = sum / (3.0 * (double)n), ex = 100.0 * (double)exact / (3.0 * (double)n);
 		printf("    vs Photoshop: mean %.3f, exact %.2f%%\n", mean, ex);
-		/* weird-1 with the file's own patterns painted (psd_patt.c), 2026-11-15: mean 9.567, 68.85 % */
-		double mean_lim = have_ref ? 9.6 : 55.0, exact_lim = have_ref ? 68.8 : 4.4;
-		check(mean <= mean_lim, have_ref ? "the composite stays within a mean of 9.6 levels of the flattened copy"
+		/* weird-1 with the file's own patterns painted (psd_patt.c), 2026-11-15: mean 9.567, 68.85 %.
+		 * Interior effects in the layer's own buffer (compose.c compose_isolated), the stroke under a
+		 * soft edge, the gradient overlay over the layer's content frame: mean 4.503, 73.01 %. */
+		double mean_lim = have_ref ? 4.55 : 55.0, exact_lim = have_ref ? 72.9 : 4.4;
+		check(mean <= mean_lim, have_ref ? "the composite stays within a mean of 4.55 levels of the flattened copy"
 										  : "the composite stays within a mean of 55 levels of the file's composite");
-		check(ex >= exact_lim, have_ref ? "at least 68.8% of the samples against the copy are exact"
+		check(ex >= exact_lim, have_ref ? "at least 72.9% of the samples against the copy are exact"
 										 : "at least 4.4% of the samples are exact");
 		cache_free(&c);
 	}
