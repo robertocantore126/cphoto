@@ -107,7 +107,64 @@ static bool mixer(const uint8_t *d, uint32_t n, Adjust *a) {
 
 /* grdm: cphoto's Gradient Map has two stops, interpolated linearly in sRGB. That is Photoshop's
  * own result only for two RGB stops at the ends, plain midpoints, Classic and Smoothness 0. */
+static bool color_struct(uint16_t space, const uint8_t *c, float rgb[3]);
+
+static bool gradient_map_ex(const uint8_t *d, uint32_t n, Adjust *a, const char **why) {
+	if (!has(d, n, 0, 8)) return false;
+	uint16_t ver = be16(d);
+	uint32_t at = ver == 1 ? 4 : ver == 3 ? 8 : 0;
+	if (!at) return false;
+	int method = GRAD_M_CLASSIC;
+	if (ver == 3) {
+		if (!memcmp(d + 4, "Perc", 4)) method = GRAD_M_PERCEPTUAL;
+		else if (!memcmp(d + 4, "Lnr ", 4)) method = GRAD_M_LINEAR;
+		else if (!memcmp(d + 4, "Smoo", 4)) method = GRAD_M_SMOOTH;
+		else if (memcmp(d + 4, "Gcls", 4) && memcmp(d + 4, "Clsc", 4) &&
+				memcmp(d + 4, "    ", 4) && memcmp(d + 4, "\0\0\0\0", 4)) {
+			*why = "a gradient map with an unknown interpolation method";
+			return false;
+		}
+	}
+	if (!has(d, n, at, 4)) return false;
+	at += 4 + be32(d + at) * 2;
+	if (!has(d, n, at, 2)) return false;
+	int ns = be16(d + at);
+	at += 2;
+	if (ns < 1 || ns > ADJ_GRAD_MAX_STOPS || !has(d, n, at, (uint32_t)ns * 20)) {
+		*why = ns > ADJ_GRAD_MAX_STOPS ? "a gradient map with more than 16 stops" : "a truncated gradient map";
+		return false;
+	}
+	*a = adjust_default(ADJ_GRADIENT_MAP);
+	a->grad_method = method;
+	for (int s = 0; s < ns; s++) {
+		const uint8_t *q = d + at + (uint32_t)s * 20;
+		a->grad_pos[s] = fclamp(be32(q) / 4096.0f, 0.0f, 1.0f);
+		a->grad_mid[s] = fclamp(be32(q + 4) / 100.0f, 0.05f, 0.95f);
+		if (!color_struct(be16(q + 8), q + 10, a->grad_stops[s])) {
+			*why = "a gradient map stop in an unsupported colour space";
+			return false;
+		}
+	}
+	a->grad_n = ns;
+	if (ns == 1) {
+		memcpy(a->grad_stops[1], a->grad_stops[0], 12);
+		a->grad_pos[1] = 1.0f; a->grad_mid[1] = 0.5f;
+		a->grad_n = 2;
+	}
+	at += (uint32_t)ns * 20;
+	if (has(d, n, at, 2)) {
+		uint16_t nts = be16(d + at);
+		at += 2 + (uint32_t)nts * 10u + 2;
+		if (has(d, n, at, 2)) a->grad_smooth = fclamp(be16(d + at) / 4096.0f, 0.0f, 1.0f);
+	}
+	a->grad_reverse = d[2] != 0;
+	a->grad_dither = d[3] != 0;
+	adj_grad_bake(a);
+	return true;
+}
+
 static bool gradient_map(const uint8_t *d, uint32_t n, Adjust *a, const char **why) {
+	if (cphoto_env_on("CPHOTO_GRAD_STOPS")) return gradient_map_ex(d, n, a, why);
 	if (!has(d, n, 0, 8)) return false;
 	uint16_t ver = be16(d);
 	uint32_t at = ver == 1 ? 4 : ver == 3 ? 8 : 0;
@@ -203,10 +260,32 @@ static void xyz_d50_to_srgb(float x, float y, float z, float rgb[3]) {
 
 static float lab_finv(float t) { float t3 = t * t * t; return t3 > 0.008856f ? t3 : (116.0f * t - 16.0f) / 903.3f; }
 
-/* A Photoshop colour structure (space + four u16): RGB, Lab and Grayscale, as decode_known_color
- * reads them. CMYK needs a document profile cphoto does not have. */
+static void hsb_to_rgb(float h, float s, float v, float rgb[3]) {
+	float hh = isfinite(h) ? fmodf(h, 360.0f) : 0.0f;
+	if (hh < 0.0f) hh += 360.0f;
+	hh /= 60.0f;
+	s = fclamp(s, 0.0f, 1.0f); v = fclamp(v, 0.0f, 1.0f);
+	int sec = (int)floorf(hh);
+	float f = hh - (float)sec;
+	float p = v * (1.0f - s), q = v * (1.0f - s * f), t = v * (1.0f - s * (1.0f - f));
+	switch (sec) {
+	case 0: rgb[0] = v; rgb[1] = t; rgb[2] = p; break;
+	case 1: rgb[0] = q; rgb[1] = v; rgb[2] = p; break;
+	case 2: rgb[0] = p; rgb[1] = v; rgb[2] = t; break;
+	case 3: rgb[0] = p; rgb[1] = q; rgb[2] = v; break;
+	case 4: rgb[0] = t; rgb[1] = p; rgb[2] = v; break;
+	default: rgb[0] = v; rgb[1] = p; rgb[2] = q; break;
+	}
+}
+
+/* A Photoshop colour structure (space + four u16): RGB, HSB, Lab and Grayscale, as
+ * decode_known_color reads them. CMYK needs a document profile cphoto does not have. */
 static bool color_struct(uint16_t space, const uint8_t *c, float rgb[3]) {
 	if (space == 0) { for (int i = 0; i < 3; i++) rgb[i] = be16(c + i * 2) / 65535.0f; return true; }
+	if (space == 1) {
+		hsb_to_rgb(be16(c) / 65535.0f * 360.0f, be16(c + 2) / 65535.0f, be16(c + 4) / 65535.0f, rgb);
+		return true;
+	}
 	if (space == 8) { float v = 1.0f - imin(be16(c), 10000) / 10000.0f; rgb[0] = rgb[1] = rgb[2] = v; return true; }
 	if (space == 7) {
 		float L = imin(be16(c), 10000) / 100.0f, A = bei16(c + 2) / 100.0f, B = bei16(c + 4) / 100.0f;

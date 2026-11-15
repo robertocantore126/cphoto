@@ -538,14 +538,15 @@ void psd_fx_stack_free(FxStack *st) {
 
 void layer_rebuild_fx(const Document *d, Layer *l) {
 	if (!d || !l) return;
+	bool fx_ok = l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"));
 	if (l->fx_stack) {
 		fx_stack_free(l->fx_stack);
-		if (l->kind != LAYER_RASTER || !l->fx || !l->fx->on || l->fx->n <= 0) {
+		if (!fx_ok || !l->fx || !l->fx->on || l->fx->n <= 0) {
 			xfree(l->fx_stack);
 			l->fx_stack = NULL;
 		}
 	}
-	if (l->kind == LAYER_RASTER && l->fx && l->fx->on && l->fx->n > 0) {
+	if (fx_ok && l->fx && l->fx->on && l->fx->n > 0) {
 		char err[64] = "";
 		FxStack *st = layer_fx_stack_mut(l);
 		psd_fx_build(l, l->fx, d, st, NULL, err, sizeof err);

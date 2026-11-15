@@ -349,6 +349,45 @@ static void draw_field(Ui *u, Rect r, const char *text, bool focused, bool fresh
 	if (suffix) draw_text(&u->fb, rect_make(r.x1 - S(u, 6) - sw, r.y0, r.x1 - S(u, 4), r.y1), suffix, FONT_SMALL, t->text_faint, ALIGN_CENTER);
 }
 
+static double eval_expr_add(const char **p);
+static double eval_expr_atom(const char **p) {
+	while (**p == ' ') (*p)++;
+	if (**p == '(') {
+		(*p)++;
+		double v = eval_expr_add(p);
+		if (**p == ')') (*p)++;
+		return v;
+	}
+	char *end = NULL;
+	double v = strtod(*p, &end);
+	if (end && end != *p) *p = end;
+	return v;
+}
+static double eval_expr_mul(const char **p) {
+	double v = eval_expr_atom(p);
+	for (;;) {
+		while (**p == ' ') (*p)++;
+		char op = **p;
+		if (op != '*' && op != '/') break;
+		(*p)++;
+		double r = eval_expr_atom(p);
+		v = op == '*' ? v * r : (fabs(r) > 1e-9 ? v / r : v);
+	}
+	return v;
+}
+static double eval_expr_add(const char **p) {
+	double v = eval_expr_mul(p);
+	for (;;) {
+		while (**p == ' ') (*p)++;
+		char op = **p;
+		if (op != '+' && op != '-') break;
+		(*p)++;
+		double r = eval_expr_mul(p);
+		v = op == '+' ? v + r : v - r;
+	}
+	return v;
+}
+
 int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float per_px, const char *suffix, int decimals) {
 	int result = 0;
 	bool hov = ui_hover(u, r);
@@ -364,9 +403,10 @@ int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float pe
 		int dx = u->mx - u->press_x;
 		if (abs(dx) > S(u, 3)) u->dragged = true;
 		if (u->dragged) {
-			float step = per_px * ((u->mods & KMOD_SHIFT) ? 10.0f : 1.0f);
+			float mul = (u->mods & KMOD_SHIFT) ? 10.0f : ((cphoto_env_on("CPHOTO_SCRUBBY_FIELDS") && (u->mods & KMOD_ALT)) ? 0.1f : 1.0f);
+			float step = per_px * mul;
 			float nv = fclamp(u->drag_v0 + dx * step, lo, hi);
-			if (decimals <= 0) nv = roundf(nv);
+			if (decimals <= 0 && mul >= 1.0f) nv = roundf(nv);
 			if (nv != *v) { *v = nv; result = 1; }
 		}
 	}
@@ -393,7 +433,9 @@ int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float pe
 		if (u->edit_cancel) { u->focus = 0; u->edit_cancel = false; }
 		else if (u->edit_commit) {
 			if (u->edit[0]) {
-				float nv = fclamp((float)atof(u->edit), lo, hi);
+				const char *ep = u->edit;
+				double val = cphoto_env_on("CPHOTO_SCRUBBY_FIELDS") ? eval_expr_add(&ep) : atof(u->edit);
+				float nv = fclamp((float)val, lo, hi);
 				if (decimals <= 0) nv = roundf(nv);
 				*v = nv;
 				result = 2;

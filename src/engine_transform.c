@@ -19,13 +19,14 @@ static void ensure_alpha_layer(Document *d, Layer *l) {
 
 Rect engine_transform_bounds(const Document *d, const Layer *l) {
 	if (!d || !l) return rect_make(0, 0, 0, 0);
-	Rect b = (l->kind == LAYER_RASTER) ? surface_content_bounds(&l->pixels)
-	         : l->has_mask             ? surface_content_bounds(&l->mask)
-	                                   : rect_make(0, 0, 0, 0);
+	bool is_smart = l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS");
+	Rect b = (l->kind == LAYER_RASTER || is_smart) ? surface_content_bounds(&l->pixels)
+	         : l->has_mask                         ? surface_content_bounds(&l->mask)
+	                                               : rect_make(0, 0, 0, 0);
 	if (rect_is_empty(b) && l->has_mask) b = surface_content_bounds(&l->mask);
 	if (rect_is_empty(b)) return rect_make(0, 0, 0, 0);
 	b = rect_make(b.x0 + l->ox, b.y0 + l->oy, b.x1 + l->ox, b.y1 + l->oy);
-	if (d->has_selection) b = rect_isect(b, sel_bounds(d));
+	if (d->has_selection && !is_smart) b = rect_isect(b, sel_bounds(d));
 	return b;
 }
 
@@ -198,6 +199,8 @@ bool engine_transform_apply_quad(Session *s, const double src_rect[4], const dou
 			surface_free(&l->pixels);
 			l->pixels = moved;
 		}
+	} else if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		layer_smart_transform_quad(s, l, src_rect, quad);
 	}
 	if (l->has_mask) warp_gray_preserve(&l->mask, &h, interp);
 	session_refresh_layer_fx(s, l);

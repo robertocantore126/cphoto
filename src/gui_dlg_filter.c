@@ -31,6 +31,17 @@ void gui_dlg_filter_apply(App *a) {
 		return;
 	}
 	Surface *sf = masked ? &l->mask : &l->pixels;
+	if (!masked && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		FilterExParams ep;
+		filter_ex_defaults((FilterKind)a->filter, &ep);
+		ep.base = filter_params(a);
+		if (a->f_smart_editing)
+			layer_smart_set_filter(s, d->active, a->f_smart_edit_idx, &ep, sizeof ep);
+		else
+			layer_smart_add_filter(s, d->active, (int)ep.base.kind, filter_name(ep.base.kind), &ep, sizeof ep);
+		a->f_smart_editing = false;
+		return;
+	}
 	if (!masked && l->kind != LAYER_RASTER) return; /* an adjustment layer has no pixels to filter */
 	Rect extent = masked ? doc_bounds(d) : surface_tile_bounds(sf);
 	Rect r = d->has_selection ? sel_bounds(d) : extent;

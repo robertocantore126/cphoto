@@ -102,6 +102,9 @@ typedef struct App {
 	int f_snap_x, f_snap_y, f_snap_w, f_snap_h;
 	float *f_displace_map;
 	int f_displace_w, f_displace_h;
+	bool f_smart_editing, f_smart_prev_active;
+	int f_smart_edit_idx, f_smart_prev_idx;
+	FilterExParams f_smart_saved;
 	/* the Layer Style dialog (app_fx.c) */
 	int fx_layer;        /* layer index being styled */
 	int fx_page;         /* -1 Blending Options, else FxKind */
@@ -122,6 +125,7 @@ typedef struct App {
 	int adj_range;       /* Hue/Saturation: 0 Master, 1..6 reds .. magentas */
 	int curve_point;     /* Curves: the selected point of the selected channel */
 	bool curve_drag;     /* Curves: a point is being dragged */
+	int adj_grad_stop;   /* Gradient Map: selected stop index (EN5) */
 	int preview_tool;    /* preview mode: the dead toolbox slot whose bar is shown (-1 none) */
 	bool alt_eyedropper; /* temporary Alt eyedropper while painting */
 	Tool alt_prev_tool;
@@ -217,6 +221,55 @@ bool app_fx_color_row(App *a, uint32_t id, const char *label, int x, int *y, int
 bool app_fx_blend_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, int *mode);
 bool app_fx_drop_row(Ui *u, uint32_t id, const char *label, int x, int *y, const char **items, int n, int *sel);
 void app_fx_open_instance(App *a, int layer_index, int fx_idx);
+
+/* app_smart.c: Smart Object dialogs & Layers panel Smart Filter rows (EN4) */
+int app_smart_filter_subrows(const Layer *l);
+int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int layer_index, Layer *l);
+void app_open_smart_filter_blend(App *a, int layer_idx, int f_idx);
+void app_draw_smart_dialog(App *a);
+bool app_smart_command(App *a, const char *id);
+void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx);
+
+/* app_type.c (TO7), app_shapes.c (TO8), app_pen.c (TO9) */
+bool app_type_rasterize(void *app, const TextData *td, int doc_w, int doc_h, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y);
+bool app_type_options_bar(App *a, Rect bar, int x);
+bool app_type_press(App *a, int sx, int sy, int button, int mods);
+bool app_type_key(App *a, int vk, int mods);
+bool app_type_char(App *a, wchar_t c);
+void app_type_draw_overlay(App *a);
+void app_type_panel_character(App *a, Rect body);
+void app_type_panel_paragraph(App *a, Rect body);
+
+bool app_shapes_options_bar(App *a, Rect bar, int x);
+bool app_shapes_press(App *a, int sx, int sy, int button, int mods);
+bool app_shapes_motion(App *a, double sx, double sy, int mods);
+bool app_shapes_release(App *a, int sx, int sy, int mods);
+void app_shapes_draw_overlay(App *a);
+void app_shapes_properties(App *a, Rect body, Layer *l);
+
+bool app_pen_options_bar(App *a, Rect bar, int x);
+bool app_pen_press(App *a, int sx, int sy, int button, int mods);
+bool app_pen_motion(App *a, double sx, double sy, int mods);
+bool app_pen_release(App *a, int sx, int sy, int mods);
+void app_pen_draw_overlay(App *a);
+void app_pen_panel_paths(App *a, Rect body);
+
+/* UX8/UX9/UX10/IN9 */
+void app_files_add(const wchar_t *path);
+void app_files_clear(void);
+void app_files_draw_recent(App *a, Rect r);
+void app_prefs_load(App *a);
+void app_prefs_open(App *a, int tab);
+bool gui_dlg_prefs_live(App *a);
+void app_guides_draw(App *a);
+bool app_guides_press(App *a, int sx, int sy, int button);
+bool app_guides_motion(App *a, double sx, double sy);
+bool app_guides_release(App *a, int sx, int sy);
+bool app_guides_command(App *a, const char *id);
+bool app_guides_checked(const char *id);
+bool app_shortcuts_dispatch(App *a, int vk, int mods);
+void app_shortcuts_open(App *a);
+void gui_dlg_shortcuts(App *a);
 
 /* app_hud.c: tracer HUD and trace capture */
 void app_draw_hud(App *a);

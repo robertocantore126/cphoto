@@ -108,6 +108,59 @@ static bool tone_ex_ok(Session *s) { return can_edit_px(s) && cphoto_env_on("CPH
 static void c_adj_color_lookup(Session *s) { layer_new_adjustment(s, ADJ_COLOR_LOOKUP); }
 static void c_tone_equalize(Session *s) { session_tone_equalize(s); }
 
+static bool smart_ok(Session *s) { return has_doc(s) && cphoto_env_on("CPHOTO_SMART_OBJECTS"); }
+static bool active_is_smart(Session *s) {
+	const Layer *l = smart_ok(s) ? doc_active(s->doc) : NULL;
+	return l && l->kind == LAYER_SMART;
+}
+static bool active_can_smart(Session *s) {
+	const Layer *l = smart_ok(s) ? doc_active(s->doc) : NULL;
+	return l && l->kind != LAYER_SMART && !l->locks.all &&
+		(l->kind == LAYER_RASTER || l->kind == LAYER_FILL || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE);
+}
+static bool active_smart_has_filters(Session *s) {
+	return active_is_smart(s) && doc_active(s->doc)->smart && doc_active(s->doc)->smart->n_filters > 0;
+}
+static bool active_smart_has_fmask(Session *s) {
+	return active_is_smart(s) && doc_active(s->doc)->smart && doc_active(s->doc)->smart->has_filter_mask;
+}
+static bool active_is_text(Session *s) {
+	return s->doc && cphoto_env_on("CPHOTO_TYPE_TOOL") && doc_active(s->doc)->kind == LAYER_TEXT;
+}
+static bool active_is_shape(Session *s) {
+	return s->doc && cphoto_env_on("CPHOTO_SHAPES_TOOL") && doc_active(s->doc)->kind == LAYER_SHAPE;
+}
+static bool rasterize_any_ok(Session *s) {
+	return s->doc && (cphoto_env_on("CPHOTO_SMART_OBJECTS") || cphoto_env_on("CPHOTO_TYPE_TOOL") || cphoto_env_on("CPHOTO_SHAPES_TOOL"));
+}
+static void c_text_rasterize(Session *s) { if (s->doc) layer_rasterize_text(s, s->doc->active); }
+static void c_shape_rasterize(Session *s) { if (s->doc) layer_rasterize_shape(s, s->doc->active); }
+static void c_smart_convert(Session *s) { if (s->doc) layer_convert_to_smart(s, s->doc->active); }
+static void c_smart_via_copy(Session *s) { if (s->doc) layer_new_smart_via_copy(s, s->doc->active); }
+static void c_smart_reset_tf(Session *s) { if (s->doc) layer_smart_reset_transform(s, s->doc->active); }
+static void c_smart_rasterize(Session *s) { if (s->doc) layer_rasterize_smart(s, s->doc->active); }
+static void c_rasterize_layer(Session *s) {
+	if (!s->doc) return;
+	const Layer *l = doc_active(s->doc);
+	if (l->kind == LAYER_SMART) layer_rasterize_smart(s, s->doc->active);
+	else if (l->kind == LAYER_TEXT) layer_rasterize_text(s, s->doc->active);
+	else if (l->kind == LAYER_SHAPE) layer_rasterize_shape(s, s->doc->active);
+	else if (l->fx && l->fx->n > 0) layer_rasterize_style(s, s->doc->active);
+}
+static void c_rasterize_all(Session *s) {
+	if (!s->doc) return;
+	for (int i = 0; i < s->doc->nlayers; i++) {
+		LayerKind k = s->doc->layers[i].kind;
+		if (k == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) layer_rasterize_smart(s, i);
+		else if (k == LAYER_TEXT && cphoto_env_on("CPHOTO_TYPE_TOOL")) layer_rasterize_text(s, i);
+		else if (k == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL")) layer_rasterize_shape(s, i);
+	}
+}
+static void c_sf_toggle_all(Session *s) { if (s->doc) layer_smart_toggle_all_filters(s, s->doc->active); }
+static void c_sf_del_mask(Session *s) { if (s->doc) layer_smart_delete_filter_mask(s, s->doc->active); }
+static void c_sf_tog_mask(Session *s) { if (s->doc) layer_smart_toggle_filter_mask(s, s->doc->active); }
+static void c_sf_clear(Session *s) { if (s->doc) layer_smart_clear_filters(s, s->doc->active); }
+
 const Command EXTRA_COMMANDS[] = {
 	{ "image.mode.rgb", "RGB Color", "", c_mode_rgb, has_doc },
 	{ "image.mode.grayscale", "Grayscale", "", c_mode_gray, has_doc },
@@ -168,5 +221,21 @@ const Command EXTRA_COMMANDS[] = {
 	{ "layer.rasterize.layerStyle", "Rasterize Layer Style", "", c_fx_rasterize, active_can_fx },
 	{ "layer.adjustment.colorLookup", "New Adjustment Layer: Color Lookup", "", c_adj_color_lookup, adj_ex_ok },
 	{ "image.adjustments.equalize", "Equalize", "", c_tone_equalize, tone_ex_ok },
+	{ "filter.convertForSmartFilters", "Convert for Smart Filters", "", c_smart_convert, active_can_smart },
+	{ "layer.smartObjects.convertToSmartObject", "Convert to Smart Object", "", c_smart_convert, active_can_smart },
+	{ "layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", "", c_smart_via_copy, active_is_smart },
+	{ "layer.smartObjects.resetTransform", "Reset Transform", "", c_smart_reset_tf, active_is_smart },
+	{ "layer.smartObjects.convertToLayers", "Convert to Layers", "", c_smart_rasterize, active_is_smart },
+	{ "layer.smartObjects.rasterize", "Rasterize", "", c_smart_rasterize, active_is_smart },
+	{ "layer.rasterize.type", "Type", "", c_text_rasterize, active_is_text },
+	{ "type.rasterizeTypeLayer", "Rasterize Type Layer", "", c_text_rasterize, active_is_text },
+	{ "layer.rasterize.shape", "Shape", "", c_shape_rasterize, active_is_shape },
+	{ "layer.rasterize.smartObject", "Smart Object", "", c_smart_rasterize, active_is_smart },
+	{ "layer.rasterize.layer", "Layer", "", c_rasterize_layer, rasterize_any_ok },
+	{ "layer.rasterize.allLayers", "All Layers", "", c_rasterize_all, rasterize_any_ok },
+	{ "layer.smartFilter.disableSmartFilters", "Disable Smart Filters", "", c_sf_toggle_all, active_smart_has_filters },
+	{ "layer.smartFilter.deleteFilterMask", "Delete Filter Mask", "", c_sf_del_mask, active_smart_has_fmask },
+	{ "layer.smartFilter.disableFilterMask", "Disable Filter Mask", "", c_sf_tog_mask, active_smart_has_fmask },
+	{ "layer.smartFilter.clearSmartFilters", "Clear Smart Filters", "", c_sf_clear, active_smart_has_filters },
 };
 const int EXTRA_COMMAND_COUNT = (int)(sizeof EXTRA_COMMANDS / sizeof EXTRA_COMMANDS[0]);

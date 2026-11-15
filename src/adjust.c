@@ -506,7 +506,11 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 	if (a->hs_colorize != b->hs_colorize || memcmp(a->hs_range, b->hs_range, sizeof a->hs_range)) return false;
 	if (memcmp(a->sel, b->sel, sizeof a->sel) || a->sel_relative != b->sel_relative) return false;
 	if (memcmp(a->grad_stop, b->grad_stop, sizeof a->grad_stop) ||
-		a->grad_reverse != b->grad_reverse || a->grad_dither != b->grad_dither) return false;
+		a->grad_reverse != b->grad_reverse || a->grad_dither != b->grad_dither || a->grad_n != b->grad_n) return false;
+	if (a->grad_n > 0 && (a->grad_method != b->grad_method || a->grad_smooth != b->grad_smooth ||
+		memcmp(a->grad_stops, b->grad_stops, (size_t)a->grad_n * 12) ||
+		memcmp(a->grad_pos, b->grad_pos, (size_t)a->grad_n * 4) ||
+		memcmp(a->grad_mid, b->grad_mid, (size_t)a->grad_n * 4))) return false;
 	if (a->lut_preset != b->lut_preset || a->lut_tetrahedral != b->lut_tetrahedral ||
 		a->lut_dither != b->lut_dither || a->lut_strength != b->lut_strength ||
 		strcmp(a->lut_path, b->lut_path) != 0) return false;
@@ -588,16 +592,16 @@ static const AdjustLut *lut_for(const Adjust *a, int quantum) {
 
 /* What one buffer's evaluation needs beyond its parameters: Photo Filter's folded matrix, worked
  * out once per buffer rather than once per pixel. */
-typedef struct { const Adjust *a; int quantum; float photo[3][3]; float mixer[3][4]; } PixelCtx;
+typedef struct { const Adjust *a; int quantum; bool grad_ex; float photo[3][3]; float mixer[3][4]; } PixelCtx;
 
 static void photo_filter_px(const PixelCtx *c, float px[3]);
 static void channel_mixer_px(const PixelCtx *c, float px[3]);
 static void selective_color_px(const Adjust *a, float c[3]);
-static void gradient_map_px(const Adjust *a, float c[3], float dith);
+static void gradient_map_px(const PixelCtx *c, float px[3], float dith);
 
 static void pixel_ctx_init(PixelCtx *c, const Adjust *a, int quantum) {
-	c->a = a;
-	c->quantum = quantum;
+	c->a = a; c->quantum = quantum;
+	c->grad_ex = a->kind == ADJ_GRADIENT_MAP && cphoto_env_on("CPHOTO_GRAD_STOPS");
 	if (a->kind == ADJ_PHOTO_FILTER)
 		photo_filter_matrix(a->filter_color, a->filter_density, a->filter_preserve && is_hdr(quantum), c->photo);
 	if (a->kind == ADJ_CHANNEL_MIXER)
@@ -628,7 +632,7 @@ static void adjust_pixel(float *p, const PixelCtx *c, float dither) {
 		selective_color_px(a, p);
 		break;
 	case ADJ_GRADIENT_MAP:
-		gradient_map_px(a, p, dither);
+		gradient_map_px(c, p, dither);
 		break;
 	case ADJ_COLOR_LOOKUP:
 		if (cphoto_env_on("CPHOTO_ADJUST_EX")) adj_lut3d_px(a, p, dither);
@@ -744,13 +748,13 @@ static void selective_color_px(const Adjust *a, float c[3]) {
 /* Gradient Map on one pixel (adjust.rs GradientMap): the W3C luminosity picks the colour of the
  * two stops, Reverse flips it and Dither adds half a level of ordered noise. A 32-bit document
  * keeps a stop outside 0..1 as it is when it does not dither, as the reference does. */
-static void gradient_map_px(const Adjust *a, float c[3], float dith) {
-	float t = fclamp(lum(c), 0, 1);
+static void gradient_map_px(const PixelCtx *ctx, float c[3], float dith) {
+	const Adjust *a = ctx->a;
+	float t = fclamp(lum(c), 0, 1), g[3];
 	if (a->grad_reverse) t = 1.0f - t;
-	for (int i = 0; i < 3; i++) {
-		float v = a->grad_stop[0][i] + (a->grad_stop[1][i] - a->grad_stop[0][i]) * t;
-		c[i] = dith != 0.0f ? fclamp(v + dith, 0, 1) : v;
-	}
+	if (ctx->grad_ex && a->grad_baked_n >= 2) adj_grad_eval(a, t, g);
+	else for (int i = 0; i < 3; i++) g[i] = a->grad_stop[0][i] + (a->grad_stop[1][i] - a->grad_stop[0][i]) * t;
+	for (int i = 0; i < 3; i++) c[i] = dith != 0.0f ? fclamp(g[i] + dith, 0, 1) : g[i];
 }
 
 /* The Channel Mixer on one pixel (adjust.rs): each output is its row's weighted sum and its

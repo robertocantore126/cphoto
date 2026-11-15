@@ -77,6 +77,7 @@ bool psd_is_path(const wchar_t *path);
 PsdFile *psd_open(const wchar_t *path, char *err, size_t cap);
 void psd_close(PsdFile *p);
 Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *err, size_t cap);
+bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_t errcap);
 /* The composite image stored in the file, straight RGBA8 (w*h*4); false if it cannot be read. */
 bool psd_read_merged(PsdFile *p, uint8_t *rgba, char *err, size_t cap);
 
@@ -97,5 +98,11 @@ bool psd_map_adjust(const PsdLayer *pl, Adjust *a, char *why, size_t cap);
 
 /* PackBits rows (psd_load.c): decodes into exactly n bytes; false when the row is malformed. */
 bool packbits_row(const uint8_t *src, size_t srclen, uint8_t *out, size_t n);
+
+/* Zlib inflate/deflate and horizontal byte prediction for PSD ZIP channels (psd_zip.c). */
+bool psd_zlib_inflate(const uint8_t *src, size_t srclen, uint8_t *dst, size_t dstlen);
+uint8_t *psd_zlib_deflate(const uint8_t *src, size_t srclen, size_t *out_len);
+void psd_zip_unpredict(uint8_t *buf, int w, int h);
+void psd_zip_predict(uint8_t *buf, int w, int h);
 
 #endif

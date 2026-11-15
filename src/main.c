@@ -47,7 +47,9 @@ static bool pick_save(void *app, wchar_t *out, int cap, const char *name, bool f
 	OPENFILENAMEW ofn = { sizeof ofn };
 	MultiByteToWideChar(CP_UTF8, 0, name, -1, out, cap);
 	ofn.hwndOwner = a->hwnd;
-	ofn.lpstrFilter = flat ? L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg\0" : L"cphoto (*.pcc)\0*.pcc\0";
+	bool psd_save_ok = !flat && cphoto_env_on("CPHOTO_PSD_SAVE");
+	ofn.lpstrFilter = flat ? L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg\0"
+		: (psd_save_ok ? L"cphoto (*.pcc)\0*.pcc\0Photoshop (*.psd)\0*.psd\0Large Document (*.psb)\0*.psb\0" : L"cphoto (*.pcc)\0*.pcc\0");
 	ofn.lpstrDefExt = flat ? L"png" : L"pcc";
 	ofn.lpstrFile = out;
 	ofn.nMaxFile = cap;
@@ -57,6 +59,10 @@ static bool pick_save(void *app, wchar_t *out, int cap, const char *name, bool f
 	if (flat && ofn.nFilterIndex == 2) {
 		wchar_t *dot = wcsrchr(out, L'.');
 		if (!dot || (_wcsicmp(dot, L".jpg") && _wcsicmp(dot, L".jpeg"))) wcscat(out, L".jpg");
+	} else if (psd_save_ok && (ofn.nFilterIndex == 2 || ofn.nFilterIndex == 3)) {
+		const wchar_t *want = ofn.nFilterIndex == 3 ? L".psb" : L".psd";
+		wchar_t *dot = wcsrchr(out, L'.');
+		if (!dot || (_wcsicmp(dot, L".psd") && _wcsicmp(dot, L".psb"))) wcscat(out, want);
 	}
 	return true;
 }
@@ -497,7 +503,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
 	float scale = GetDpiForWindow(g_hwnd) / 96.0f;
 	app_init(&g_app, g_hwnd, scale);
-	Services sv = { pick_open, pick_save, new_dialog, message, &g_app };
+	Services sv = { pick_open, pick_save, new_dialog, message, app_type_rasterize, &g_app };
 	session_init(&g_app.s, sv);
 	snprintf(g_app.s.status, sizeof g_app.s.status, "Ready");
 

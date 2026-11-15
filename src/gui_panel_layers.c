@@ -31,7 +31,16 @@ static void draw_thumb(App *a, Rect r, const Layer *l) {
 		PC_ZONE_END();
 		return;
 	}
-	if (l->kind != LAYER_RASTER) { /* an adjustment layer has no pixels to show, only its kind */
+	if (l->kind == LAYER_TEXT && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
+		fill_rect(&u->fb, r, u->t.field);
+		stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);
+		ui_icon(u, "type", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, imin(rect_w(r), rect_h(r)) * 2 / 3, u->t.text);
+		PC_ZONE_END();
+		return;
+	}
+	bool is_smart = l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS");
+	bool is_shape = l->kind == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL");
+	if (l->kind != LAYER_RASTER && !is_smart && !is_shape) { /* an adjustment layer has no pixels to show, only its kind */
 		fill_rect(&u->fb, r, u->t.field);
 		stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);
 		ui_icon(u, "adjustment-layer", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, imin(rect_w(r), rect_h(r)) * 2 / 3, u->t.text_dim);
@@ -54,6 +63,12 @@ static void draw_thumb(App *a, Rect r, const Layer *l) {
 			u->fb.px[(size_t)y * u->fb.w + x] = rgb(out[0], out[1], out[2]);
 		}
 	stroke_rrect(&u->fb, rect_make(t.x0 - 1, t.y0 - 1, t.x1 + 1, t.y1 + 1), 0, 1, u->t.field_border);
+	if (is_smart) {
+		int bs = imax(6, imin(rect_w(t), rect_h(t)) / 3);
+		Rect sb = rect_make(t.x1 - bs, t.y1 - bs, t.x1, t.y1);
+		fill_rect(&u->fb, sb, u->t.card);
+		stroke_rrect(&u->fb, sb, 0, 1, u->t.accent);
+	}
 	PC_COUNT(C_THUMB_PIXELS, (int64_t)rect_w(c) * rect_h(c));
 	PC_ZONE_END();
 }
@@ -95,7 +110,8 @@ static bool layer_row_visible(const App *a, const Document *d, int idx) {
 		}
 	}
 	if (cphoto_env_on("CPHOTO_LAYER_FILTER")) {
-		if (a->layer_filter == 1 && l->kind != LAYER_RASTER) return false;
+		bool is_px = l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"));
+		if (a->layer_filter == 1 && !is_px) return false;
 		if (a->layer_filter == 2 && l->kind != LAYER_ADJUSTMENT) return false;
 		if (a->layer_filter == 3 && l->kind != LAYER_GROUP) return false;
 	}
@@ -124,7 +140,8 @@ static void handle_fx_badge_drop(App *a, int dst) {
 	int src = a->fx_drag_src;
 	a->fx_drag_src = -1;
 	if (!d || src < 0 || src >= d->nlayers || dst < 0 || dst >= d->nlayers || src == dst) return;
-	if (d->layers[dst].kind != LAYER_RASTER || !d->layers[src].fx || d->layers[src].fx->n <= 0) return;
+	if ((d->layers[dst].kind != LAYER_RASTER && !(d->layers[dst].kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))) ||
+		!d->layers[src].fx || d->layers[src].fx->n <= 0) return;
 	*layer_fx_mut(&d->layers[dst]) = *d->layers[src].fx;
 	d->layers[dst].fx_expanded = true;
 	bool copy = (a->ui.mods & KMOD_ALT) != 0;
@@ -145,7 +162,9 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	bool hov = ui_hover(u, row) && rect_contains(list, u->mx, u->my);
 	if (i == d->active) fill_rect(&u->fb, row, u->t.row_selected);
 	else if (hov) fill_rect(&u->fb, row, u->t.hover);
-	if (a->fx_drag_src >= 0 && hov && i != a->fx_drag_src && l->kind == LAYER_RASTER && cphoto_env_on("CPHOTO_FX_CMDS")) {
+	if (a->fx_drag_src >= 0 && hov && i != a->fx_drag_src &&
+		(l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))) &&
+		cphoto_env_on("CPHOTO_FX_CMDS")) {
 		stroke_rrect(&u->fb, row, 0, 1.5f, u->t.accent);
 		if (u->released) handle_fx_badge_drop(a, i);
 	}
@@ -213,7 +232,7 @@ static void layers_drag(App *a, Rect list, int rh, int srh) {
 				int i = d->nlayers - 1 - k;
 				if (!layer_row_visible(a, d, i)) continue;
 				if (abs(u->my - ry) < abs(u->my - best_y)) { best_y = ry; best_to = i + 1; }
-				ry += rh + app_layer_fx_subrows(&d->layers[i]) * srh;
+				ry += rh + (app_layer_fx_subrows(&d->layers[i]) + app_smart_filter_subrows(&d->layers[i])) * srh;
 			}
 			if (abs(u->my - ry) < abs(u->my - best_y)) { best_y = ry; best_to = 0; }
 			fill_rect(&u->fb, rect_make(list.x0, best_y - S(u, 1), list.x1, best_y + S(u, 1)), u->t.accent);
@@ -253,7 +272,7 @@ static void layers_reveal_active(App *a, Document *d, int list_h, int rh, int sr
 			else if (ry + rh > a->layer_scroll + list_h) a->layer_scroll = ry + rh - list_h;
 			break;
 		}
-		ry += rh + app_layer_fx_subrows(&d->layers[i]) * srh;
+		ry += rh + (app_layer_fx_subrows(&d->layers[i]) + app_smart_filter_subrows(&d->layers[i])) * srh;
 	}
 }
 
@@ -347,7 +366,7 @@ void gui_panel_layers(App *a, Rect body) {
 	int total = 0;
 	for (int i = 0; i < d->nlayers; i++) {
 		if (!layer_row_visible(a, d, i)) continue;
-		total += rh + app_layer_fx_subrows(&d->layers[i]) * srh;
+		total += rh + (app_layer_fx_subrows(&d->layers[i]) + app_smart_filter_subrows(&d->layers[i])) * srh;
 	}
 	layers_reveal_active(a, d, rect_h(list), rh, srh);
 	if (ui_hover(u, list) && u->wheel != 0) { a->layer_scroll -= (int)(u->wheel * rh); u->wheel = 0; }
@@ -361,6 +380,7 @@ void gui_panel_layers(App *a, Rect body) {
 		ry += rh;
 		if (row.y1 >= list.y0 && row.y0 <= list.y1) draw_layer_row(a, list, row, i, rh);
 		ry += app_draw_layer_fx_rows(a, list, list.x0, ry, rect_w(list), i, &d->layers[i]);
+		ry += app_draw_smart_filter_rows(a, list, list.x0, ry, rect_w(list), i, &d->layers[i]);
 	}
 	layers_drag(a, list, rh, srh);
 	if (!u->down) a->fx_drag_src = -1;

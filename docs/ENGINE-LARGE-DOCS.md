@@ -353,6 +353,11 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
 
 ### E6 — Scrittore PSB/PSD, e `.pcc` 06 in streaming dallo scratch
 
+**Aggiornamento M4 (2026-11-15):**
+- **ZIP PSD/PSB (`EN6`, `CPHOTO_PSD_ZIP`):** `src/psd_zip.c` e `src/psd_load.c` decodificano ora i canali compressi con `compression = 2` (ZIP grezzo) e `compression = 3` (ZIP con predittore orizzontale per riga).
+- **Scrittore PSD/PSB (`EN7`, `CPHOTO_PSD_SAVE`):** `src/psd_save.c` (`psd_save`) scrive file `.psd` e `.psb` con canali e composito finale compressi con PackBits RLE e codificati per bande di `TILE_SIZE` righe senza allocare buffer dell'intero documento.
+- **Formato `.pcc` v11 (`PCCDOC11`):** `src/io.c` legge le versioni `v1..v11` e salva in `PCCDOC11` i tile in streaming tramite `io_tiles.c` (`CODEC_BATCH = 64`), includendo `SmartData` (con `source` e `filter_mask` salvati come tile), `TextData`, `ShapeData` e i `PathData` del documento.
+
 **Ordine:** E1 → E3.1/E3.2 (economici, sbloccano subito i documenti con molti livelli) → E2 → E4 →
 E3.3–6 → E5 → E6. Il PSB non si apre prima di E1: 479 livelli in RAM non ci stanno.
 </content>

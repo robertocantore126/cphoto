@@ -87,4 +87,5 @@ void gui_start_screen(App *a, Rect r) {
 	if (ui_text_button(u, uid("start.open", 0), rect_xywh(cx + S(u, 6), cy - S(u, 10), bw, bh), "Open", false, true))
 		app_command(a, "file.open");
 	draw_text(&u->fb, rect_make(r.x0, cy + S(u, 34), r.x1, cy + S(u, 56)), "or drop an image here", FONT_SMALL, u->t.text_faint, ALIGN_CENTER);
+	app_files_draw_recent(a, r);
 }

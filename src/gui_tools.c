@@ -65,25 +65,25 @@ static const GuiTool TOOLS[] = {
 	{ "Dodge Tool", "lollipop", 'O', 14, 2, TOOL_DODGE },
 	{ "Burn Tool", "flame", 'O', 14, 2, TOOL_BURN },
 	{ "Sponge Tool", "cloud", 'O', 14, 2, TOOL_SPONGE },
-	{ "Pen Tool", "pen-tool", 'P', 15, 3, -1 },
-	{ "Freeform Pen Tool", "pen-freeform", 'P', 15, 3, -1 },
+	{ "Pen Tool", "pen-tool", 'P', 15, 3, TOOL_PEN },
+	{ "Freeform Pen Tool", "pen-freeform", 'P', 15, 3, TOOL_PEN_FREEFORM },
 	{ "Curvature Pen Tool", "pen-curvature", 'P', 15, 3, -1 },
-	{ "Add Anchor Point Tool", "pen-add-anchor", 0, 15, 3, -1 },
-	{ "Delete Anchor Point Tool", "pen-delete-anchor", 0, 15, 3, -1 },
-	{ "Convert Point Tool", "convert-point", 0, 15, 3, -1 },
-	{ "Type Tool", "type", 'T', 16, 3, -1 },
-	{ "Vertical Type Tool", "type", 'T', 16, 3, -1 },
+	{ "Add Anchor Point Tool", "pen-add-anchor", 0, 15, 3, TOOL_PEN_ADD },
+	{ "Delete Anchor Point Tool", "pen-delete-anchor", 0, 15, 3, TOOL_PEN_DEL },
+	{ "Convert Point Tool", "convert-point", 0, 15, 3, TOOL_PEN_CONVERT },
+	{ "Type Tool", "type", 'T', 16, 3, TOOL_TYPE },
+	{ "Vertical Type Tool", "type", 'T', 16, 3, TOOL_TYPE_VERT },
 	{ "Vertical Type Mask Tool", "type-mask-vertical", 'T', 16, 3, -1 },
-	{ "Horizontal Type Mask Tool", "type-mask", 'T', 16, 3, -1 },
-	{ "Path Selection Tool", "mouse-pointer-2", 'A', 17, 3, -1 },
-	{ "Direct Selection Tool", "direct-select", 'A', 17, 3, -1 },
-	{ "Rectangle Tool", "rectangle-horizontal", 'U', 18, 3, -1 },
-	{ "Ellipse Tool", "circle", 'U', 18, 3, -1 },
-	{ "Triangle Tool", "triangle", 'U', 18, 3, -1 },
-	{ "Polygon Tool", "pentagon", 'U', 18, 3, -1 },
-	{ "Star Tool", "star", 'U', 18, 3, -1 },
-	{ "Line Tool", "line", 'U', 18, 3, -1 },
-	{ "Custom Shape Tool", "cloud", 'U', 18, 3, -1 },
+	{ "Horizontal Type Mask Tool", "type-mask", 'T', 16, 3, TOOL_TYPE_MASK },
+	{ "Path Selection Tool", "mouse-pointer-2", 'A', 17, 3, TOOL_PATH_SEL },
+	{ "Direct Selection Tool", "direct-select", 'A', 17, 3, TOOL_DIRECT_SEL },
+	{ "Rectangle Tool", "rectangle-horizontal", 'U', 18, 3, TOOL_SHAPE_RECT },
+	{ "Ellipse Tool", "circle", 'U', 18, 3, TOOL_SHAPE_ELLIPSE },
+	{ "Triangle Tool", "triangle", 'U', 18, 3, TOOL_SHAPE_TRIANGLE },
+	{ "Polygon Tool", "pentagon", 'U', 18, 3, TOOL_SHAPE_POLYGON },
+	{ "Star Tool", "star", 'U', 18, 3, TOOL_SHAPE_STAR },
+	{ "Line Tool", "line", 'U', 18, 3, TOOL_SHAPE_LINE },
+	{ "Custom Shape Tool", "cloud", 'U', 18, 3, TOOL_SHAPE_CUSTOM },
 	{ "Hand Tool", "hand", 'H', 19, 4, TOOL_HAND },
 	{ "Rotate View Tool", "compass", 'R', 19, 4, TOOL_ROTATE_VIEW },
 	{ "Zoom Tool", "zoom-in", 'Z', 20, 4, TOOL_ZOOM },
@@ -99,7 +99,11 @@ static bool g_double = true;
 
 bool gui_tool_live(int idx) {
 	if (idx < 0 || idx >= NTOOLS || TOOLS[idx].engine < 0) return false;
-	if (TOOLS[idx].engine == TOOL_ROTATE_VIEW && !cphoto_env_on("CPHOTO_VIEW_NAV")) return false;
+	int e = TOOLS[idx].engine;
+	if (e == TOOL_ROTATE_VIEW && !cphoto_env_on("CPHOTO_VIEW_NAV")) return false;
+	if (e >= TOOL_TYPE && e <= TOOL_TYPE_MASK && !cphoto_env_on("CPHOTO_TYPE_TOOL")) return false;
+	if (e >= TOOL_SHAPE_RECT && e <= TOOL_SHAPE_CUSTOM && !cphoto_env_on("CPHOTO_SHAPES_TOOL")) return false;
+	if (e >= TOOL_PEN && e <= TOOL_DIRECT_SEL && !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
 	return true;
 }
 

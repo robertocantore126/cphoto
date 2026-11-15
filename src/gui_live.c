@@ -36,6 +36,13 @@ static const char *const APP_COMMANDS[] = {
 	"filter.render.clouds", "filter.render.differenceClouds", "filter.render.fibers", "filter.render.lensFlare",
 	"filter.stylize.emboss", "filter.stylize.findEdges", "filter.stylize.solarize",
 	"filter.other.highPass", "filter.other.minimum", "filter.other.maximum", "filter.other.offset", "filter.other.custom",
+	"file.openAsSmartObject", "layer.smartObjects.replaceContents", "layer.smartObjects.exportContents",
+	"layer.smartFilter.blendingOptions",
+	"edit.preferences.general", "edit.preferences.interface", "edit.preferences.performance",
+	"edit.preferences.unitsAndRulers", "edit.preferences.guidesGridAndSlices",
+	"edit.keyboardShortcuts",
+	"view.rulers", "view.show.guides", "view.show.grid", "view.snap",
+	"view.snapTo.guides", "view.snapTo.grid", "view.snapTo.documentBounds", "view.snapTo.all", "view.clearGuides",
 };
 
 /* Catalogue id -> cphoto id, where the two spell the same command differently. */

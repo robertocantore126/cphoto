@@ -35,8 +35,38 @@ typedef enum { FX_GRAD_LINEAR, FX_GRAD_RADIAL, FX_GRAD_ANGLE, FX_GRAD_REFLECTED,
 #define FX_MAX_STOPS 8
 #define FX_MAX_POINTS 16
 #define FX_MAX_LAYERS 20
+#define SMART_MAX_FILTERS 8
+#define SMART_PARAM_BYTES 384
 
-typedef struct { int n; float in[FX_MAX_POINTS], out[FX_MAX_POINTS]; } FxContour;
+typedef struct {
+	int n; float in[FX_MAX_POINTS], out[FX_MAX_POINTS];
+} FxContour;
+
+typedef struct {
+	int kind;           /* FilterKind */
+	bool enabled;
+	float opacity;      /* 0..1 */
+	BlendMode blend;
+	char name[48];
+	uint8_t params[SMART_PARAM_BYTES]; /* FilterExParams raw bytes */
+} SmartFilterEntry;
+
+typedef struct {
+	volatile long refs;
+	Surface source;     /* original un-transformed, un-filtered source pixels in (0..src_w, 0..src_h) */
+	int src_w, src_h;
+	double quad[4][2];  /* TL, TR, BR, BL in document pixel coords */
+	int n_filters;
+	SmartFilterEntry filters[SMART_MAX_FILTERS];
+	bool filters_enabled;
+	bool filters_expanded;
+	Surface filter_mask;
+	bool has_filter_mask;
+	bool filter_mask_enabled;
+	uint8_t *raw;
+	size_t raw_len;
+	char ext[16];
+} SmartData;
 
 typedef struct {
 	int nc, na;
@@ -46,6 +76,66 @@ typedef struct {
 	float angle, scale;
 	bool reverse, align;
 } FxGradient;
+
+#define PATH_MAX_ANCHORS 64
+#define PATH_MAX_SUBPATHS 8
+#define DOC_MAX_PATHS 16
+
+typedef struct {
+	float ax, ay;
+	float ix, iy;
+	float ox, oy;
+	bool has_in, has_out, smooth;
+} PathAnchor;
+
+typedef struct {
+	int n;
+	PathAnchor pts[PATH_MAX_ANCHORS];
+	bool closed;
+} PathSubpath;
+
+typedef struct {
+	volatile long refs;
+	char name[64];
+	int nsub;
+	PathSubpath subs[PATH_MAX_SUBPATHS];
+} PathData;
+
+typedef struct {
+	volatile long refs;
+	char content[1024];
+	char font_family[64];
+	float font_size;
+	bool bold, italic, underline, strikethrough;
+	int align;          /* 0=Left, 1=Center, 2=Right */
+	float tracking;     /* 0 default */
+	float leading;      /* 1.2 default */
+	float color[4];
+	double x, y;
+	bool vertical;
+} TextData;
+
+typedef enum {
+	SHAPE_RECT, SHAPE_ELLIPSE, SHAPE_TRIANGLE, SHAPE_POLYGON, SHAPE_STAR, SHAPE_LINE, SHAPE_CUSTOM
+} ShapeKind;
+
+typedef struct {
+	volatile long refs;
+	ShapeKind kind;
+	float x, y, w, h;
+	int sides;
+	float corner_r;
+	float inner_ratio;
+	int fill_kind;      /* 0=None, 1=Solid, 2=Gradient */
+	float fill_rgb[4];
+	FxGradient fill_grad;
+	int stroke_kind;    /* 0=None, 1=Solid */
+	float stroke_rgb[4];
+	float stroke_width;
+	int stroke_align;   /* 0=Center, 1=Inside, 2=Outside */
+	float line_x0, line_y0, line_x1, line_y1;
+	PathData *custom_path;
+} ShapeData;
 
 typedef struct {
 	FxKind kind;
@@ -119,6 +209,9 @@ typedef struct Layer {
 	Fx *fx;             /* layer style parameters (NULL when the layer has no style) */
 	bool fx_expanded;   /* whether the layer's Effects sub-rows are expanded in the Layers panel */
 	FxStack *fx_stack;  /* prebuilt effect surfaces behind/over the layer's pixels (NULL when none) */
+	SmartData *smart;   /* EN4: refcounted CoW Smart Object data (NULL unless LAYER_SMART) */
+	TextData *text;     /* TO7: refcounted CoW Type data (NULL unless LAYER_TEXT) */
+	ShapeData *shape;   /* TO8: refcounted CoW Shape data (NULL unless LAYER_SHAPE) */
 	Surface pixels;
 	Surface mask;       /* layer mask: Gray U8 coverage in the layer's own pixel space, 1 = shown */
 	bool has_mask;
@@ -161,6 +254,8 @@ typedef struct Document {
 	Surface prev_selection;
 	AlphaChannel channels[MAX_ALPHA_CHANNELS];
 	int nchannels;
+	PathData *paths[DOC_MAX_PATHS];
+	int npaths, active_path;
 	float global_light_angle;
 	float global_light_altitude;
 } Document;
@@ -181,6 +276,19 @@ void fx_stack_clone(FxStack *dst, const FxStack *src);
 Fx *layer_fx_mut(Layer *l);
 FxStack *layer_fx_stack_mut(Layer *l);
 void layer_fx_drop(Layer *l);
+SmartData *smart_retain(SmartData *s);
+void smart_release(SmartData *s);
+SmartData *layer_smart_mut(Layer *l);
+bool doc_layer_init_smart(const Document *d, Layer *l);
+TextData *text_retain(TextData *t);
+void text_release(TextData *t);
+TextData *layer_text_mut(Layer *l);
+ShapeData *shape_retain(ShapeData *s);
+void shape_release(ShapeData *s);
+ShapeData *layer_shape_mut(Layer *l);
+PathData *path_retain(PathData *p);
+void path_release(PathData *p);
+PathData *doc_path_mut(Document *d, int idx);
 Rect layer_fx_bounds(const Layer *l);
 Rect layer_tile_bounds(const Layer *l);
 bool fx_equal(const Fx *a, const Fx *b);

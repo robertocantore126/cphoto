@@ -22,6 +22,9 @@ typedef enum {
 	TOOL_BLUR, TOOL_SHARPEN, TOOL_SMUDGE,
 	TOOL_DODGE, TOOL_BURN, TOOL_SPONGE,
 	TOOL_ROTATE_VIEW,
+	TOOL_TYPE, TOOL_TYPE_VERT, TOOL_TYPE_MASK,
+	TOOL_SHAPE_RECT, TOOL_SHAPE_ELLIPSE, TOOL_SHAPE_TRIANGLE, TOOL_SHAPE_POLYGON, TOOL_SHAPE_STAR, TOOL_SHAPE_LINE, TOOL_SHAPE_CUSTOM,
+	TOOL_PEN, TOOL_PEN_FREEFORM, TOOL_PEN_ADD, TOOL_PEN_DEL, TOOL_PEN_CONVERT, TOOL_PATH_SEL, TOOL_DIRECT_SEL,
 	TOOL_COUNT
 } Tool;
 
@@ -41,6 +44,7 @@ typedef struct {
 	bool (*pick_save_path)(void *app, wchar_t *out, int cap, const char *suggested_name, bool flat);
 	void (*new_document_dialog)(void *app);
 	void (*message)(void *app, const char *title, const char *text);
+	bool (*rasterize_text)(void *app, const TextData *td, int doc_w, int doc_h, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y);
 	void *app;
 } Services;
 
@@ -314,5 +318,47 @@ bool engine_retouch_down(Session *s, double x, double y, float pressure, int mod
 void engine_retouch_move(Session *s, double x, double y, float pressure, int mods);
 void engine_retouch_up(Session *s, double x, double y, int mods);
 void engine_retouch_cancel(Session *s);
+
+/* engine_smart.c (EN4 Smart Objects & Smart Filters) */
+void smart_rebuild_layer(const Document *d, Layer *l);
+void layer_smart_offset(Layer *l, int dx, int dy);
+bool layer_smart_transform_quad(Session *s, Layer *l, const double src_rect[4], const double quad[4][2]);
+bool layer_convert_to_smart(Session *s, int idx);
+bool layer_new_smart_via_copy(Session *s, int idx);
+bool layer_smart_reset_transform(Session *s, int idx);
+bool layer_rasterize_smart(Session *s, int idx);
+bool session_open_as_smart_object(Session *s, const wchar_t *path);
+bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path);
+bool layer_smart_export_contents(Session *s, int idx, const wchar_t *path);
+bool layer_smart_add_filter(Session *s, int idx, int kind, const char *name, const void *params_ex, size_t params_sz);
+bool layer_smart_set_filter(Session *s, int idx, int f_idx, const void *params_ex, size_t params_sz);
+bool layer_smart_set_filter_blend(Session *s, int idx, int f_idx, BlendMode blend, float opacity);
+bool layer_smart_toggle_filter(Session *s, int idx, int f_idx);
+bool layer_smart_toggle_all_filters(Session *s, int idx);
+bool layer_smart_delete_filter(Session *s, int idx, int f_idx);
+bool layer_smart_clear_filters(Session *s, int idx);
+bool layer_smart_delete_filter_mask(Session *s, int idx);
+bool layer_smart_toggle_filter_mask(Session *s, int idx);
+bool layer_smart_preview_filter(Session *s, int idx, int *f_idx_io, int kind, const char *name, const void *params_ex, size_t params_sz);
+void layer_smart_preview_cancel(Session *s, int idx, int f_idx, bool is_new, const void *restore_params, size_t params_sz);
+
+/* engine_vector.c (TO7 Type, TO8 Shapes, TO9 Pen + Paths) */
+void layer_text_rebuild(Session *s, Layer *l);
+bool layer_new_text(Session *s, const TextData *td);
+bool layer_text_set(Session *s, int idx, const TextData *td, bool commit);
+bool layer_rasterize_text(Session *s, int idx);
+void layer_shape_rebuild(const Document *d, Layer *l);
+bool layer_new_shape(Session *s, const ShapeData *sd, const char *name);
+bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit);
+bool layer_rasterize_shape(Session *s, int idx);
+int doc_add_path(Session *s, const char *name);
+bool doc_delete_path(Session *s, int p_idx);
+bool path_add_anchor(Session *s, int p_idx, float ax, float ay, float ix, float iy, float ox, float oy, bool has_handles, bool smooth);
+bool path_close_subpath(Session *s, int p_idx);
+bool path_move_anchor(Session *s, int p_idx, int sub, int pt, float ax, float ay, int handle_mode);
+bool path_delete_anchor(Session *s, int p_idx, int sub, int pt);
+bool path_to_selection(Session *s, int p_idx, SelOp op, bool aa);
+bool path_fill(Session *s, int p_idx);
+bool path_stroke(Session *s, int p_idx, float width);
 
 #endif

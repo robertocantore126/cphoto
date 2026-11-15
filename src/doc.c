@@ -102,16 +102,144 @@ bool fx_equal(const Fx *a, const Fx *b) {
 	return a->n == 0 || memcmp(a->e, b->e, (size_t)a->n * sizeof(FxEffect)) == 0;
 }
 
+SmartData *smart_retain(SmartData *s) {
+	if (s) plat_inc(&s->refs);
+	return s;
+}
+
+void smart_release(SmartData *s) {
+	if (!s || plat_dec(&s->refs) > 0) return;
+	surface_free(&s->source);
+	surface_free(&s->filter_mask);
+	xfree(s->raw);
+	xfree(s);
+}
+
+SmartData *layer_smart_mut(Layer *l) {
+	if (!l || !l->smart) return NULL;
+	if (l->smart->refs <= 1) return l->smart;
+	SmartData *o = l->smart;
+	SmartData *n = xcalloc(1, sizeof *n);
+	*n = *o;
+	n->refs = 1;
+	surface_clone(&n->source, &o->source);
+	surface_clone(&n->filter_mask, &o->filter_mask);
+	if (o->raw && o->raw_len > 0) {
+		n->raw = xmalloc(o->raw_len);
+		memcpy(n->raw, o->raw, o->raw_len);
+	} else {
+		n->raw = NULL;
+		n->raw_len = 0;
+	}
+	smart_release(o);
+	l->smart = n;
+	return n;
+}
+
+TextData *text_retain(TextData *t) {
+	if (t) plat_inc(&t->refs);
+	return t;
+}
+
+void text_release(TextData *t) {
+	if (!t || plat_dec(&t->refs) > 0) return;
+	xfree(t);
+}
+
+TextData *layer_text_mut(Layer *l) {
+	if (!l) return NULL;
+	if (!l->text) {
+		l->text = xcalloc(1, sizeof *l->text);
+		l->text->refs = 1;
+		snprintf(l->text->font_family, sizeof l->text->font_family, "Inter");
+		l->text->font_size = 48.0f;
+		l->text->leading = 1.2f;
+		l->text->color[3] = 1.0f;
+		return l->text;
+	}
+	if (l->text->refs == 1) return l->text;
+	TextData *n = xmalloc(sizeof *n);
+	*n = *l->text;
+	n->refs = 1;
+	text_release(l->text);
+	l->text = n;
+	return n;
+}
+
+ShapeData *shape_retain(ShapeData *s) {
+	if (s) plat_inc(&s->refs);
+	return s;
+}
+
+void shape_release(ShapeData *s) {
+	if (!s || plat_dec(&s->refs) > 0) return;
+	path_release(s->custom_path);
+	xfree(s);
+}
+
+ShapeData *layer_shape_mut(Layer *l) {
+	if (!l) return NULL;
+	if (!l->shape) {
+		l->shape = xcalloc(1, sizeof *l->shape);
+		l->shape->refs = 1;
+		l->shape->sides = 5;
+		l->shape->inner_ratio = 0.45f;
+		l->shape->fill_kind = 1;
+		l->shape->fill_rgb[3] = 1.0f;
+		l->shape->stroke_width = 2.0f;
+		l->shape->stroke_rgb[3] = 1.0f;
+		return l->shape;
+	}
+	if (l->shape->refs == 1) return l->shape;
+	ShapeData *n = xmalloc(sizeof *n);
+	*n = *l->shape;
+	n->refs = 1;
+	n->custom_path = path_retain(l->shape->custom_path);
+	shape_release(l->shape);
+	l->shape = n;
+	return n;
+}
+
+PathData *path_retain(PathData *p) {
+	if (p) plat_inc(&p->refs);
+	return p;
+}
+
+void path_release(PathData *p) {
+	if (!p || plat_dec(&p->refs) > 0) return;
+	xfree(p);
+}
+
+PathData *doc_path_mut(Document *d, int idx) {
+	if (!d || idx < 0 || idx >= d->npaths || !d->paths[idx]) return NULL;
+	if (d->paths[idx]->refs == 1) return d->paths[idx];
+	PathData *n = xmalloc(sizeof *n);
+	*n = *d->paths[idx];
+	n->refs = 1;
+	path_release(d->paths[idx]);
+	d->paths[idx] = n;
+	return n;
+}
+
 void layer_free(Layer *l) {
 	surface_free(&l->pixels);
 	surface_free(&l->mask);
 	layer_fx_drop(l);
+	smart_release(l->smart);
+	l->smart = NULL;
+	text_release(l->text);
+	l->text = NULL;
+	shape_release(l->shape);
+	l->shape = NULL;
 }
 
 void layer_clone(Layer *dst, const Layer *src) {
 	*dst = *src;
 	surface_clone(&dst->pixels, &src->pixels);
 	surface_clone(&dst->mask, &src->mask);
+	dst->smart = smart_retain(src->smart);
+	dst->text = text_retain(src->text);
+	dst->shape = shape_retain(src->shape);
 	dst->fx = NULL;
 	dst->fx_stack = NULL;
 	if (src->fx && (src->fx->on || src->fx->n > 0)) {
@@ -172,6 +300,7 @@ Document *doc_clone(const Document *s) {
 	surface_clone(&d->selection, &s->selection);
 	surface_clone(&d->prev_selection, &s->prev_selection);
 	for (int i = 0; i < s->nchannels; i++) surface_clone(&d->channels[i].data, &s->channels[i].data);
+	for (int i = 0; i < s->npaths; i++) d->paths[i] = path_retain(s->paths[i]);
 	return d;
 }
 
@@ -181,6 +310,7 @@ void doc_free(Document *d) {
 	xfree(d->layers);
 	surface_free(&d->selection);
 	surface_free(&d->prev_selection);
+	for (int i = 0; i < d->npaths; i++) path_release(d->paths[i]);
 	for (int i = 0; i < d->nchannels; i++) surface_free(&d->channels[i].data);
 	xfree(d);
 }
@@ -308,5 +438,31 @@ bool layer_blend_if_is_default(const Layer *l) {
 		if (l->blend_if[c][0] != 0 || l->blend_if[c][1] != 0 || l->blend_if[c][2] != 255 || l->blend_if[c][3] != 255) return false;
 		if (l->blend_if[c][4] != 0 || l->blend_if[c][5] != 0 || l->blend_if[c][6] != 255 || l->blend_if[c][7] != 255) return false;
 	}
+	return true;
+}
+
+bool doc_layer_init_smart(const Document *d, Layer *l) {
+	if (!d || !l || l->kind == LAYER_SMART) return false;
+	Rect sb = surface_content_bounds(&l->pixels);
+	if (rect_is_empty(sb)) sb = doc_bounds(d);
+	SmartData *sd = xcalloc(1, sizeof *sd);
+	sd->refs = 1;
+	sd->src_w = imax(1, rect_w(sb));
+	sd->src_h = imax(1, rect_h(sb));
+	surface_translated(&sd->source, &l->pixels, -sb.x0, -sb.y0);
+	float one[1] = { 1.0f };
+	surface_init(&sd->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), one);
+	sd->filters_enabled = true;
+	sd->filters_expanded = true;
+	sd->filter_mask_enabled = true;
+	sd->quad[0][0] = sb.x0; sd->quad[0][1] = sb.y0;
+	sd->quad[1][0] = sb.x1; sd->quad[1][1] = sb.y0;
+	sd->quad[2][0] = sb.x1; sd->quad[2][1] = sb.y1;
+	sd->quad[3][0] = sb.x0; sd->quad[3][1] = sb.y1;
+	l->kind = LAYER_SMART;
+	l->smart = sd;
+	l->is_background = false;
+	l->locks.position = false;
+	l->locks.transparent = false;
 	return true;
 }

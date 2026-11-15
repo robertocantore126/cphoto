@@ -33,6 +33,23 @@ static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_BURN] = { "Burn Tool", "flame", "O" },
 	[TOOL_SPONGE] = { "Sponge Tool", "cloud", "O" },
 	[TOOL_ROTATE_VIEW] = { "Rotate View Tool", "compass", "R" },
+	[TOOL_TYPE] = { "Type Tool", "type", "T" },
+	[TOOL_TYPE_VERT] = { "Vertical Type Tool", "type", "T" },
+	[TOOL_TYPE_MASK] = { "Horizontal Type Mask Tool", "type-mask", "T" },
+	[TOOL_SHAPE_RECT] = { "Rectangle Tool", "rectangle-horizontal", "U" },
+	[TOOL_SHAPE_ELLIPSE] = { "Ellipse Tool", "circle", "U" },
+	[TOOL_SHAPE_TRIANGLE] = { "Triangle Tool", "triangle", "U" },
+	[TOOL_SHAPE_POLYGON] = { "Polygon Tool", "pentagon", "U" },
+	[TOOL_SHAPE_STAR] = { "Star Tool", "star", "U" },
+	[TOOL_SHAPE_LINE] = { "Line Tool", "line", "U" },
+	[TOOL_SHAPE_CUSTOM] = { "Custom Shape Tool", "cloud", "U" },
+	[TOOL_PEN] = { "Pen Tool", "pen-tool", "P" },
+	[TOOL_PEN_FREEFORM] = { "Freeform Pen Tool", "pen-freeform", "P" },
+	[TOOL_PEN_ADD] = { "Add Anchor Point Tool", "pen-add-anchor", "" },
+	[TOOL_PEN_DEL] = { "Delete Anchor Point Tool", "pen-delete-anchor", "" },
+	[TOOL_PEN_CONVERT] = { "Convert Point Tool", "convert-point", "" },
+	[TOOL_PATH_SEL] = { "Path Selection Tool", "mouse-pointer-2", "A" },
+	[TOOL_DIRECT_SEL] = { "Direct Selection Tool", "direct-select", "A" },
 };
 const char *tool_name(Tool t) { return TOOLS[t].name; }
 const char *tool_icon(Tool t) { return TOOLS[t].icon; }
@@ -423,6 +440,33 @@ static Rect marquee_rect(Session *s) {
 	return rect_make((int)lround(x0), (int)lround(y0), (int)lround(x1), (int)lround(y1));
 }
 
+static void move_down(Session *s, Document *d, Layer *l, double x, double y, int mods) {
+	if ((mods & KMOD_CTRL) || s->move_auto_select) { /* auto-select the topmost layer with a pixel here */
+		int px = (int)floor(x), py = (int)floor(y);
+		if (px >= 0 && py >= 0 && px < d->w && py < d->h)
+			for (int i = d->nlayers - 1; i >= 0; i--) {
+				float c[4];
+				if (!d->layers[i].visible) continue;
+				surface_read_rgba(&d->layers[i].pixels, px, py, c);
+				if (c[3] > 0.0f) { d->active = i; l = &d->layers[i]; break; }
+			}
+	}
+	if (l->locks.position || l->locks.all) {
+		if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not complete the move because the layer is locked.");
+		return;
+	}
+	surface_clone(&s->move_pre, &l->pixels);
+	s->move_has_sel = d->has_selection && !(l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) &&
+		!(l->kind == LAYER_TEXT && cphoto_env_on("CPHOTO_TYPE_TOOL")) &&
+		!(l->kind == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL"));
+	if (s->move_has_sel) surface_clone(&s->move_sel_pre, &d->selection);
+	s->move_dx = s->move_dy = 0;
+	s->move_last = rect_make(0, 0, 0, 0);
+	s->move_src = layer_tile_bounds(l);
+	s->dragging = true;
+	s->drag_tool = TOOL_MOVE;
+}
+
 static void tool_down_impl(Session *s, double x, double y, float pressure, int mods) {
 	if (!s->doc || s->dragging) return;
 	Document *d = s->doc;
@@ -463,31 +507,9 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		session_invalidate(s, stroke_add(&s->stroke, p, target));
 		return;
 	}
-	case TOOL_MOVE: {
-		if ((mods & KMOD_CTRL) || s->move_auto_select) { /* auto-select the topmost layer with a pixel here */
-			int px = (int)floor(x), py = (int)floor(y);
-			if (px >= 0 && py >= 0 && px < d->w && py < d->h)
-				for (int i = d->nlayers - 1; i >= 0; i--) {
-					float c[4];
-					if (!d->layers[i].visible) continue;
-					surface_read_rgba(&d->layers[i].pixels, px, py, c);
-					if (c[3] > 0.0f) { d->active = i; l = &d->layers[i]; break; }
-				}
-		}
-		if (l->locks.position || l->locks.all) {
-			if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not complete the move because the layer is locked.");
-			return;
-		}
-		surface_clone(&s->move_pre, &l->pixels);
-		s->move_has_sel = d->has_selection;
-		if (s->move_has_sel) surface_clone(&s->move_sel_pre, &d->selection);
-		s->move_dx = s->move_dy = 0;
-		s->move_last = rect_make(0, 0, 0, 0);
-		s->move_src = layer_tile_bounds(l);
-		s->dragging = true;
-		s->drag_tool = TOOL_MOVE;
+	case TOOL_MOVE:
+		move_down(s, d, l, x, y, mods);
 		return;
-	}
 	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_LASSO:
 		s->dragging = true;
 		s->drag_tool = s->tool;
@@ -663,6 +685,18 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 					surface_free(&l->fx_stack->over[k].pixels);
 					l->fx_stack->over[k].pixels = moved;
 				}
+			}
+			if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))
+				layer_smart_offset(l, l->ox, l->oy);
+			if (l->kind == LAYER_TEXT && l->text && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
+				TextData *td = layer_text_mut(l);
+				td->x += l->ox; td->y += l->oy;
+			}
+			if (l->kind == LAYER_SHAPE && l->shape && cphoto_env_on("CPHOTO_SHAPES_TOOL")) {
+				ShapeData *sd = layer_shape_mut(l);
+				sd->x += l->ox; sd->y += l->oy;
+				sd->line_x0 += l->ox; sd->line_y0 += l->oy;
+				sd->line_x1 += l->ox; sd->line_y1 += l->oy;
 			}
 			l->ox = l->oy = 0;
 			if (!cphoto_env_on("CPHOTO_FX_CACHE")) session_refresh_layer_fx(s, l);
@@ -1261,6 +1295,15 @@ static void c_flip(Session *s, bool horizontal) {
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = &d->layers[i];
 		if (l->kind == LAYER_RASTER) flip_surface(&l->pixels, db, horizontal, !l->is_background);
+		else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+			SmartData *sd = layer_smart_mut(l);
+			for (int k = 0; k < 4; k++) {
+				if (horizontal) sd->quad[k][0] = (double)d->w - sd->quad[k][0];
+				else sd->quad[k][1] = (double)d->h - sd->quad[k][1];
+			}
+			if (sd->has_filter_mask) flip_surface(&sd->filter_mask, db, horizontal, false);
+			smart_rebuild_layer(d, l);
+		}
 		if (l->has_mask) flip_surface(&l->mask, db, horizontal, false); /* the mask follows its layer */
 		session_refresh_layer_fx(s, l);
 	}
