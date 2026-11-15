@@ -20,12 +20,51 @@ static float *scratch_get(int slot, size_t nfloats) {
 
 float *compose_scratch(size_t nfloats) { return scratch_get(0, nfloats); }
 
-static bool layer_touches(const Layer *l, Rect r) {
-	if (l->pixels.def[pf_channels(l->pixels.fmt) - 1] > 0) return true; /* non-transparent default */
+static bool surface_touches(const Surface *s, Rect r) {
+	if (s->def[pf_channels(s->fmt) - 1] > 0) return true; /* non-transparent default */
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++)
-			if (surface_has_tile(&l->pixels, tx, ty)) return true;
+			if (surface_has_tile(s, tx, ty)) return true;
 	return false;
+}
+
+static bool layer_touches(const Layer *l, Rect r) {
+	return surface_touches(&l->pixels, r);
+}
+
+static void blend_src(float *out, const float *src, int w, int h, Rect r, BlendMode mode, float opacity) {
+	if (mode == BLEND_PASS_THROUGH) mode = BLEND_NORMAL;
+	for (int y = 0; y < h; y++) {
+		float *o = out + (size_t)y * w * 4;
+		const float *s = src + (size_t)y * w * 4;
+		for (int x = 0; x < w; x++, o += 4, s += 4) {
+			if (s[3] <= 0.0f) continue;
+			if (mode == BLEND_DISSOLVE) {
+				/* per-pixel coverage decision from document coordinates (deterministic) */
+				float a = s[3] * opacity;
+				float keep = dither_noise(r.x0 + x, r.y0 + y) < a ? 1.0f : 0.0f;
+				float s2[4] = { s[0], s[1], s[2], keep };
+				composite(BLEND_NORMAL, o, s2, 1.0f, o);
+			} else if (mode == BLEND_NORMAL && s[3] >= 1.0f && opacity >= 1.0f) {
+				o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = 1.0f;
+			} else {
+				composite(mode, o, s, opacity, o);
+			}
+		}
+	}
+}
+
+static void compose_fx_planes(const FxPlane *planes, int nplanes, Rect lr, Rect r, int w, int h,
+	float layer_op, bool clipped, const float *base_alpha, float *src, float *out) {
+	size_t n = (size_t)w * h;
+	for (int k = 0; k < nplanes; k++) {
+		const FxPlane *p = &planes[k];
+		float op = fclamp(p->opacity * layer_op, 0.0f, 1.0f);
+		if (op <= 0.0f || !surface_touches(&p->pixels, lr)) continue;
+		surface_read_rgba_region(&p->pixels, lr, src);
+		if (clipped) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
+		blend_src(out, src, w, h, r, p->blend, op);
+	}
 }
 
 static bool g_cover_skip = true;
@@ -90,6 +129,9 @@ void compose_region(const Document *d, Rect r, float *out) {
 			adjust_apply(out, (int)n, &l->adjust, opacity, cover, quantum);
 			continue;
 		}
+		bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
+		if (has_fx && l->fx_stack->next > 0)
+			compose_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, l->opacity, l->clipped && base_loaded, base_alpha, src, out);
 		float opacity = l->opacity * l->fill_opacity;
 		if (opacity <= 0.0f) {
 			if (!l->clipped) { /* still the base of its clipping group */
@@ -98,39 +140,21 @@ void compose_region(const Document *d, Rect r, float *out) {
 				for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
 				base_loaded = true;
 			}
-			continue;
-		}
-		if (!layer_touches(l, lr)) {
+		} else if (!layer_touches(l, lr)) {
 			if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); base_loaded = true; }
-			continue;
-		}
-		surface_read_rgba_region(&l->pixels, lr, src);
-		if (masked) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= cov[i];
-		if (!l->clipped) {
-			for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
-			base_loaded = true;
-		} else if (base_loaded) {
-			for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
-		}
-		BlendMode mode = l->blend == BLEND_PASS_THROUGH ? BLEND_NORMAL : l->blend;
-		for (int y = 0; y < h; y++) {
-			float *o = out + (size_t)y * w * 4;
-			float *s = src + (size_t)y * w * 4;
-			for (int x = 0; x < w; x++, o += 4, s += 4) {
-				if (s[3] <= 0.0f) continue;
-				if (mode == BLEND_DISSOLVE) {
-					/* per-pixel coverage decision from document coordinates (deterministic) */
-					float a = s[3] * opacity;
-					float keep = dither_noise(r.x0 + x, r.y0 + y) < a ? 1.0f : 0.0f;
-					float s2[4] = { s[0], s[1], s[2], keep };
-					composite(BLEND_NORMAL, o, s2, 1.0f, o);
-				} else if (mode == BLEND_NORMAL && s[3] >= 1.0f && opacity >= 1.0f) {
-					o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = 1.0f;
-				} else {
-					composite(mode, o, s, opacity, o);
-				}
+		} else {
+			surface_read_rgba_region(&l->pixels, lr, src);
+			if (masked) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= cov[i];
+			if (!l->clipped) {
+				for (size_t i = 0; i < n; i++) base_alpha[i] = src[i * 4 + 3];
+				base_loaded = true;
+			} else if (base_loaded) {
+				for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
 			}
+			blend_src(out, src, w, h, r, l->blend, opacity);
 		}
+		if (has_fx && l->fx_stack->nover > 0)
+			compose_fx_planes(l->fx_stack->over, l->fx_stack->nover, lr, r, w, h, l->opacity, l->clipped && base_loaded, base_alpha, src, out);
 	}
 }
 

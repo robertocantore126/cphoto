@@ -335,29 +335,32 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 		}
 		ok = load_layer(p, pl, &l, &b, &in, pixels);
 		if (!ok) { snprintf(err, cap, "The pixels of layer %d (\"%s\") are damaged or use ZIP compression, which is not read yet.", i, pl->name); layer_free(&l); break; }
-		/* Its effects become layers of their own: behind it, the layer, then the ones above. */
+		/* Its effects are stored on the layer itself and prebuilt into its effect stack. */
 		Fx fx;
 		FxStats st;
-		FxStack stack;
-		memset(&stack, 0, sizeof stack);
 		bool has_fx = pl->fx_len && psd_fx_parse(pl, &fx, &st);
 		if (!pl->fx_len && pl->lrfx_len) has_fx = psd_fx_parse_legacy(pl->lrfx, pl->lrfx_len, &fx, &st);
 		if (has_fx) {
+			*layer_fx_mut(&l) = fx;
+			l.fx_expanded = l.fx->n > 0;
 			char ferr[128] = "";
-			if (!psd_fx_build(&l, &fx, d, &stack, &st, ferr, sizeof ferr)) {
+			FxStack *fst = layer_fx_stack_mut(&l);
+			if (!psd_fx_build(&l, l.fx, d, fst, &st, ferr, sizeof ferr)) {
 				fx_skipped_add(&st, ferr[0] ? ferr : "an effect that could not be built");
-				memset(&stack, 0, sizeof stack);
+				fx_stack_free(fst);
+				xfree(l.fx_stack);
+				l.fx_stack = NULL;
+			} else if (fst->next == 0 && fst->nover == 0) {
+				xfree(l.fx_stack);
+				l.fx_stack = NULL;
+			} else {
+				rep->fx_layers += fst->next + fst->nover;
 			}
-		}
-		for (int k = 0; k < stack.next; k++) doc_insert_layer(d, d->nlayers, &stack.ext[k]);
-		doc_insert_layer(d, d->nlayers, &l);
-		for (int k = 0; k < stack.nover; k++) doc_insert_layer(d, d->nlayers, &stack.over[k]);
-		if (has_fx) {
-			rep->fx_layers += stack.next + stack.nover;
 			merge_fx(rep, &st);
 		} else if (pl->effects && !pl->adj[0]) { /* adjustment layers are not in rep->effects */
 			rep->fx_none++; /* a block whose effects are all switched off: Photoshop draws nothing either */
 		}
+		doc_insert_layer(d, d->nlayers, &l);
 	}
 	xfree(b.buf);
 	xfree(b.rows);
@@ -368,7 +371,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	note(rep, "adjustment layers not computed (left out)", rep->unsupported_adjust);
 	for (int k = 0; k < 6 && rep->why[k][0]; k++) note(rep, rep->why[k], rep->why_count[k]);
 	note(rep, "layers with effects", rep->effects);
-	note(rep, "layer effects drawn as their own layers", rep->fx_applied);
+	note(rep, "layer effects drawn as planes", rep->fx_applied);
 	note(rep, "layers whose layer effects are all switched off", rep->fx_none);
 	for (int k = 0; k < 3 && rep->fx_why[k][0]; k++) note(rep, rep->fx_why[k], rep->fx_why_n[k]);
 	note(rep, "smart objects, text or fill layers (shown as stored pixels)", rep->smart + rep->text + rep->fill_layers);

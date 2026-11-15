@@ -94,7 +94,7 @@ static void fixture(const wchar_t *dir, const wchar_t *file, int maxd, double mi
 	if (!got) { xfree(ref); psd_close(p); return; }
 	PsdReport rep;
 	Document *d = psd_to_document(p, name, &rep, err, sizeof err);
-	printf("    effects: %d drawn as %d layers, %d left out", rep.fx_applied, rep.fx_layers, rep.fx_skipped);
+	printf("    effects: %d drawn as %d planes, %d left out", rep.fx_applied, rep.fx_layers, rep.fx_skipped);
 	for (int k = 0; k < 3 && rep.fx_why[k][0]; k++) printf(", %d %s", rep.fx_why_n[k], rep.fx_why[k]);
 	printf("\n");
 	check(d != NULL && rep.fx_skipped == 0, "it opens with every effect drawn");
@@ -219,6 +219,58 @@ static void legacy_effects(void) {
 	check(!psd_fx_parse_legacy(NULL, 0, &fx, &st) && fx.n == 0, "a missing block is no effects, not a crash");
 }
 
+static void live_style_ops(void) {
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 64, 64, 0, "fx"); /* white background */
+	cmd_run(&s, "layer.new");
+	Layer *l = doc_active(s.doc);
+	float blue[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
+	surface_fill_rect(&l->pixels, rect_make(20, 20, 44, 44), blue);
+	cache_invalidate_all(&s.cache);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	uint8_t base_r = s.cache.lvl[0][(32 * 64 + 32) * 4];
+
+	Fx fx = l->fx ? *l->fx : (Fx){ 0 };
+	FxEffect *ce = fx_ensure_kind(&fx, FX_COLOR_OVERLAY);
+	ce->rgb[0] = 1.0f; ce->rgb[1] = 0.0f; ce->rgb[2] = 0.0f;
+	ce->opacity = 1.0f;
+	FxEffect *drop = fx_ensure_kind(&fx, FX_DROP_SHADOW);
+	drop->distance = 6.0f; drop->size = 0.0f; drop->angle = 180.0f; drop->opacity = 1.0f;
+	int idx = fx_find_kind(&fx, FX_COLOR_OVERLAY);
+	layer_fx_set(&s, 1, &fx, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.lvl[0][(32 * 64 + 32) * 4] > 250 && base_r == 0, "live Color Overlay paints the layer red");
+	check(s.cache.lvl[0][(32 * 64 + 46) * 4] < 200, "live Drop Shadow darkens pixels outside the layer");
+
+	layer_fx_toggle_one(&s, 1, idx);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.lvl[0][(32 * 64 + 32) * 4] == 0, "toggling one effect off restores original fill while keeping shadow");
+
+	layer_fx_toggle_all(&s, 1);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.lvl[0][(32 * 64 + 46) * 4] == 255, "toggling all effects off hides the drop shadow too");
+
+	history_undo(&s);
+	history_undo(&s);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.lvl[0][(32 * 64 + 32) * 4] > 250, "undo restores the active Color Overlay");
+
+	const wchar_t *tmp = L"test_fx_roundtrip.pcc";
+	char err[128] = "";
+	check(io_save(s.doc, tmp, 90, err, sizeof err), ".pcc saves a document with layer effects");
+	Document *loaded = io_open(tmp, err, sizeof err);
+	check(loaded && loaded->nlayers == 2 && fx_equal(loaded->layers[1].fx, s.doc->layers[1].fx) && loaded->layers[1].fx_stack && loaded->layers[1].fx_stack->nover == 1,
+		".pcc round-trip preserves layer effects and rebuilds fx_stack");
+	if (loaded) doc_free(loaded);
+	_wremove(tmp);
+
+	layer_fx_clear(&s, 1);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(!s.doc->layers[1].fx && s.cache.lvl[0][(32 * 64 + 32) * 4] == 0, "Clear Layer Style removes effects and updates canvas");
+	session_close_document(&s);
+}
+
 int main(void) {
 	par_init();
 	io_init();
@@ -258,6 +310,7 @@ int main(void) {
 	};
 	distance_seed();
 	legacy_effects();
+	live_style_ops();
 	for (size_t i = 0; i < sizeof FX / sizeof *FX; i++) fixture(dir, FX[i].file, FX[i].maxd, FX[i].exact);
 	if (g_fail) { printf("test_psd_fx: %d failure(s)\n", g_fail); return 1; }
 	printf("test_psd_fx: OK\n");

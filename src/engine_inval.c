@@ -32,6 +32,10 @@ void session_invalidate_layer(Session *s, const Layer *l) {
 	if (!s->doc) return;
 	if (unbounded(l)) { mark(s, doc_bounds(s->doc)); return; }
 	mark_surface(s, l, &l->pixels);
+	if (l->fx_stack) {
+		for (int k = 0; k < l->fx_stack->next; k++) mark_surface(s, l, &l->fx_stack->ext[k].pixels);
+		for (int k = 0; k < l->fx_stack->nover; k++) mark_surface(s, l, &l->fx_stack->over[k].pixels);
+	}
 	/* a mask only shows through the layer's pixels: its tiles beyond them change nothing */
 }
 
@@ -47,8 +51,9 @@ static void mark_diff(Session *s, const Layer *l, const Surface *x, const Surfac
 static bool same_props(const Layer *x, const Layer *y) {
 	return x->visible == y->visible && x->blend == y->blend && x->opacity == y->opacity &&
 		x->fill_opacity == y->fill_opacity && x->clipped == y->clipped && x->ox == y->ox && x->oy == y->oy &&
-		x->kind == y->kind && adjust_equal(&x->adjust, &y->adjust) && x->has_mask == y->has_mask &&
-		x->mask_enabled == y->mask_enabled && memcmp(x->pixels.def, y->pixels.def, sizeof x->pixels.def) == 0 &&
+		x->kind == y->kind && adjust_equal(&x->adjust, &y->adjust) && fx_equal(x->fx, y->fx) &&
+		x->has_mask == y->has_mask && x->mask_enabled == y->mask_enabled &&
+		memcmp(x->pixels.def, y->pixels.def, sizeof x->pixels.def) == 0 &&
 		memcmp(x->mask.def, y->mask.def, sizeof x->mask.def) == 0;
 }
 
@@ -101,6 +106,22 @@ void session_invalidate_diff(Session *s, const Document *a, const Document *b) {
 		if (!x->visible) continue; /* hidden in both, and so are the layers clipped to it */
 		mark_diff(s, y, &x->pixels, &y->pixels);
 		if (x->has_mask) mark_diff(s, y, &x->mask, &y->mask);
+		int xext = x->fx_stack ? x->fx_stack->next : 0, yext = y->fx_stack ? y->fx_stack->next : 0;
+		for (int k = 0; k < imax(xext, yext); k++) {
+			const Surface *sx = k < xext ? &x->fx_stack->ext[k].pixels : NULL;
+			const Surface *sy = k < yext ? &y->fx_stack->ext[k].pixels : NULL;
+			if (sx && sy) mark_diff(s, y, sx, sy);
+			else if (sx) mark_surface(s, x, sx);
+			else if (sy) mark_surface(s, y, sy);
+		}
+		int xov = x->fx_stack ? x->fx_stack->nover : 0, yov = y->fx_stack ? y->fx_stack->nover : 0;
+		for (int k = 0; k < imax(xov, yov); k++) {
+			const Surface *sx = k < xov ? &x->fx_stack->over[k].pixels : NULL;
+			const Surface *sy = k < yov ? &y->fx_stack->over[k].pixels : NULL;
+			if (sx && sy) mark_diff(s, y, sx, sy);
+			else if (sx) mark_surface(s, x, sx);
+			else if (sy) mark_surface(s, y, sy);
+		}
 	}
 	for (int i = 0; i < a->nlayers; i++) if (rank[i] < 0) session_invalidate_layer(s, &a->layers[i]); /* deleted */
 	PC_ZONE_END();

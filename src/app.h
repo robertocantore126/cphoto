@@ -54,7 +54,7 @@ typedef struct App {
 	float opacity_live, fill_live;
 
 	/* dialogs */
-	int dialog;          /* 0 none, 1 new document, 2 a filter */
+	int dialog;          /* 0 none, 1 new document, 2 a filter, 3 Layer Style */
 	float new_w, new_h;
 	int new_bg;
 	/* the filter dialog, kept between uses as Photoshop's dialogs are */
@@ -62,6 +62,13 @@ typedef struct App {
 	float f_radius, f_amount, f_threshold;
 	int f_gauss, f_mono, f_seed;
 	int f_seen;          /* a bit per filter: its defaults have been put in place */
+	/* the Layer Style dialog (app_fx.c) */
+	int fx_layer;        /* layer index being styled */
+	int fx_page;         /* -1 Blending Options, else FxKind */
+	bool fx_preview;     /* live canvas preview while editing */
+	Fx fx_saved;         /* snapshot of layer->fx when dialog opened (restored on Cancel) */
+	BlendMode fx_saved_blend;
+	float fx_saved_op, fx_saved_fill;
 
 	/* Properties panel (app_props.c) */
 	bool show_props;
@@ -106,6 +113,16 @@ void app_adjustment_menu_button(App *a, Rect r);
 
 /* app_props_curves.c: Curves' graph editor and the selected point's Input/Output fields */
 void app_props_curves(App *a, Rect body, Rect content, int *y, Adjust *next, bool *changed, bool *commit);
+
+/* app_fx.c: the Layers footer's fx menu, effect sub-rows and the Layer Style dialog */
+void app_fx_menu_button(App *a, Rect r);
+void app_open_fx_dialog(App *a, int layer_index, int page);
+void app_draw_fx_dialog(App *a);
+bool app_fx_can_style(const Session *s);
+void app_layer_row_clicks(App *a, int i, Layer *l, Rect th, Rect mth, Rect nr);
+int app_layer_fx_subrows(const Layer *l);
+void app_draw_layer_fx_badge(App *a, Rect row, int layer_index, Layer *l, int *right_x);
+int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_index, Layer *l);
 
 /* app_hud.c: tracer HUD and trace capture */
 void app_draw_hud(App *a);

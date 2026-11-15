@@ -24,15 +24,90 @@ void layer_init(Layer *l, const Document *d, const char *name) {
 	surface_init(&l->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), shown);
 }
 
+void fx_stack_free(FxStack *st) {
+	if (!st) return;
+	for (int i = 0; i < st->next; i++) surface_free(&st->ext[i].pixels);
+	for (int i = 0; i < st->nover; i++) surface_free(&st->over[i].pixels);
+	memset(st, 0, sizeof *st);
+}
+
+void fx_stack_clone(FxStack *dst, const FxStack *src) {
+	if (!dst || !src) return;
+	*dst = *src;
+	for (int i = 0; i < src->next; i++) surface_clone(&dst->ext[i].pixels, &src->ext[i].pixels);
+	for (int i = 0; i < src->nover; i++) surface_clone(&dst->over[i].pixels, &src->over[i].pixels);
+}
+
+Fx *layer_fx_mut(Layer *l) {
+	if (!l->fx) l->fx = xcalloc(1, sizeof *l->fx);
+	return l->fx;
+}
+
+FxStack *layer_fx_stack_mut(Layer *l) {
+	if (!l->fx_stack) l->fx_stack = xcalloc(1, sizeof *l->fx_stack);
+	return l->fx_stack;
+}
+
+void layer_fx_drop(Layer *l) {
+	if (!l) return;
+	if (l->fx_stack) {
+		fx_stack_free(l->fx_stack);
+		xfree(l->fx_stack);
+		l->fx_stack = NULL;
+	}
+	if (l->fx) {
+		xfree(l->fx);
+		l->fx = NULL;
+	}
+}
+
+Rect layer_fx_bounds(const Layer *l) {
+	Rect r = rect_make(0, 0, 0, 0);
+	if (!l || !l->fx_stack) return r;
+	for (int i = 0; i < l->fx_stack->next; i++) r = rect_union(r, surface_tile_bounds(&l->fx_stack->ext[i].pixels));
+	for (int i = 0; i < l->fx_stack->nover; i++) r = rect_union(r, surface_tile_bounds(&l->fx_stack->over[i].pixels));
+	if (rect_is_empty(r)) return r;
+	return rect_make(r.x0 + l->ox, r.y0 + l->oy, r.x1 + l->ox, r.y1 + l->oy);
+}
+
+Rect layer_tile_bounds(const Layer *l) {
+	Rect r = surface_tile_bounds(&l->pixels);
+	if (l->fx_stack) {
+		for (int i = 0; i < l->fx_stack->next; i++) r = rect_union(r, surface_tile_bounds(&l->fx_stack->ext[i].pixels));
+		for (int i = 0; i < l->fx_stack->nover; i++) r = rect_union(r, surface_tile_bounds(&l->fx_stack->over[i].pixels));
+	}
+	if (rect_is_empty(r)) return r;
+	return rect_make(r.x0 + l->ox, r.y0 + l->oy, r.x1 + l->ox, r.y1 + l->oy);
+}
+
+bool fx_equal(const Fx *a, const Fx *b) {
+	static const Fx zero = { 0 };
+	if (!a) a = &zero;
+	if (!b) b = &zero;
+	if (a->on != b->on || a->n != b->n) return false;
+	return a->n == 0 || memcmp(a->e, b->e, (size_t)a->n * sizeof(FxEffect)) == 0;
+}
+
 void layer_free(Layer *l) {
 	surface_free(&l->pixels);
 	surface_free(&l->mask);
+	layer_fx_drop(l);
 }
 
 void layer_clone(Layer *dst, const Layer *src) {
 	*dst = *src;
 	surface_clone(&dst->pixels, &src->pixels);
 	surface_clone(&dst->mask, &src->mask);
+	dst->fx = NULL;
+	dst->fx_stack = NULL;
+	if (src->fx && (src->fx->on || src->fx->n > 0)) {
+		dst->fx = xmalloc(sizeof *dst->fx);
+		*dst->fx = *src->fx;
+	}
+	if (src->fx_stack && (src->fx_stack->next > 0 || src->fx_stack->nover > 0)) {
+		dst->fx_stack = xmalloc(sizeof *dst->fx_stack);
+		fx_stack_clone(dst->fx_stack, src->fx_stack);
+	}
 }
 
 static void doc_reserve(Document *d, int n) {

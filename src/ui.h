@@ -31,6 +31,9 @@ typedef struct {
 	bool checked[POPUP_MAX];
 	int hovered;
 	int item_h;
+	int content_h;
+	int scroll;
+	bool scroll_drag;
 } Popup;
 
 typedef struct {

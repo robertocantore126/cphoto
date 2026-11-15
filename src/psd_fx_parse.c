@@ -246,6 +246,7 @@ static bool parse_one(const char *key, PsdBytes d, Fx *fx, FxStats *st) {
 	if (fx->n >= FX_MAX_EFFECTS) { fx_skipped_add(st, "more than 8 effects on one layer"); return false; }
 	FxEffect e;
 	memset(&e, 0, sizeof e);
+	e.enabled = true;
 	e.opacity = 1.0f;
 	e.blend = BLEND_NORMAL;
 	if (!strcmp(key, "DrSh")) shadow_of(d, false, &e);
@@ -351,6 +352,7 @@ static bool legacy_one(const uint8_t *d, uint32_t len, const char *key, Fx *fx, 
 	}
 	FxEffect e;
 	memset(&e, 0, sizeof e);
+	e.enabled = true;
 	if (shadow) {
 		e.kind = key[0] == 'd' ? FX_DROP_SHADOW : FX_INNER_SHADOW;
 		e.size = be_fixed(d + 4);
@@ -408,4 +410,91 @@ int fx_skipped_add(FxStats *st, const char *why) {
 		if (strcmp(st->why[i], why) == 0) { st->why_n[i]++; return st->skipped; }
 	}
 	return st->skipped;
+}
+
+const char *fx_kind_label(FxKind kind) {
+	switch (kind) {
+	case FX_DROP_SHADOW: return "Drop Shadow";
+	case FX_INNER_SHADOW: return "Inner Shadow";
+	case FX_OUTER_GLOW: return "Outer Glow";
+	case FX_INNER_GLOW: return "Inner Glow";
+	case FX_COLOR_OVERLAY: return "Color Overlay";
+	case FX_GRADIENT_OVERLAY: return "Gradient Overlay";
+	case FX_STROKE: return "Stroke";
+	case FX_SATIN: return "Satin";
+	case FX_BEVEL: return "Bevel & Emboss";
+	default: return "Effect";
+	}
+}
+
+FxEffect fx_effect_default(FxKind kind) {
+	FxEffect e;
+	memset(&e, 0, sizeof e);
+	e.kind = kind;
+	e.enabled = true;
+	e.blend = BLEND_NORMAL;
+	e.opacity = 1.0f;
+	switch (kind) {
+	case FX_DROP_SHADOW:
+	case FX_INNER_SHADOW:
+		e.blend = BLEND_MULTIPLY;
+		e.opacity = 0.75f;
+		e.angle = 120.0f;
+		e.distance = 5.0f;
+		e.size = 5.0f;
+		break;
+	case FX_OUTER_GLOW:
+	case FX_INNER_GLOW:
+		e.blend = BLEND_SCREEN;
+		e.opacity = 0.75f;
+		e.rgb[0] = 1.0f; e.rgb[1] = 1.0f; e.rgb[2] = 190.0f / 255.0f;
+		e.size = 5.0f;
+		e.range = 0.5f;
+		break;
+	case FX_COLOR_OVERLAY:
+		e.rgb[0] = 0.85f; e.rgb[1] = 0.15f; e.rgb[2] = 0.15f;
+		break;
+	case FX_GRADIENT_OVERLAY:
+		e.has_grad = true;
+		e.grad.nc = 2;
+		e.grad.cat[0] = 0.0f; e.grad.cat[1] = 1.0f;
+		e.grad.crgb[1][0] = e.grad.crgb[1][1] = e.grad.crgb[1][2] = 1.0f;
+		e.grad.na = 2;
+		e.grad.aat[0] = 0.0f; e.grad.aat[1] = 1.0f;
+		e.grad.aalpha[0] = e.grad.aalpha[1] = 1.0f;
+		e.grad.style = FX_GRAD_LINEAR;
+		e.grad.angle = 90.0f;
+		e.grad.scale = 1.0f;
+		e.grad.align = true;
+		break;
+	case FX_STROKE:
+		e.size = 3.0f;
+		e.stroke_pos = FX_STROKE_OUTSIDE;
+		break;
+	case FX_SATIN:
+		e.blend = BLEND_MULTIPLY;
+		e.opacity = 0.5f;
+		e.angle = 19.0f;
+		e.distance = 11.0f;
+		e.size = 14.0f;
+		e.invert = true;
+		break;
+	case FX_BEVEL:
+		e.bevel_style = FX_BEVEL_INNER;
+		e.tech = FX_TECH_SMOOTH;
+		e.depth = 1.0f;
+		e.bevel_up = true;
+		e.size = 5.0f;
+		e.angle = 120.0f;
+		e.altitude = 30.0f;
+		e.hi_blend = BLEND_SCREEN;
+		e.hi_rgb[0] = e.hi_rgb[1] = e.hi_rgb[2] = 1.0f;
+		e.hi_opacity = 0.75f;
+		e.sh_blend = BLEND_MULTIPLY;
+		e.sh_opacity = 0.75f;
+		break;
+	default:
+		break;
+	}
+	return e;
 }

@@ -102,7 +102,9 @@ static const Menu MENUS[] = {
 		{ "New Desaturate Adjustment Layer", "layer.adjustment.desaturate" },
 		{ "Reveal All", "layer.mask.revealAll", true }, { "Hide All", "layer.mask.hideAll" },
 		{ "Apply Layer Mask", "layer.mask.apply" }, { "Delete Layer Mask", "layer.mask.delete" },
-		{ "Disable/Enable Layer Mask", "layer.mask.toggle" } } },
+		{ "Disable/Enable Layer Mask", "layer.mask.toggle" },
+		{ "Layer Style (Blending Options)...", "layer.style.blending", true },
+		{ "Clear Layer Style", "layer.style.clear" } } },
 	{ "Select", { { "All", "select.all" }, { "Deselect", "select.deselect" }, { "Inverse", "select.inverse" } } },
 	{ "Filter", { { "Gaussian Blur...", "filter.gaussianBlur" }, { "Box Blur...", "filter.boxBlur", true },
 		{ "Unsharp Mask...", "filter.unsharpMask", true }, { "Add Noise...", "filter.addNoise", true } } },
@@ -125,6 +127,7 @@ static const char *shortcut_for(const char *id) {
 }
 
 static bool menu_enabled(App *a, const char *id) {
+	if (!strcmp(id, "layer.style.blending")) return app_fx_can_style(&a->s);
 	if (cmd_find(id)) return cmd_enabled(&a->s, id);
 	if (!strncmp(id, "view.", 5)) return a->s.doc != NULL;
 	if (!strncmp(id, "filter.", 7)) { /* a filter needs pixels: the layer, or its targeted mask */
@@ -623,22 +626,14 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	if (l->has_mask) { /* the mask sits next to the pixels; a click switches what the brush paints */
 		mth = rect_xywh(th.x1 + S(u, 4), th.y0, rect_w(th), rect_h(th));
 		draw_mask_thumb(a, mth, l);
-		if (u->pressed && !u->press_consumed && ui_hover(u, mth)) {
-			layer_select(s, i);
-			if (u->mods & KMOD_SHIFT) layer_toggle_mask(s);
-			else s->mask_edit = !s->mask_edit;
-			u->press_consumed = true;
-		} else if (u->pressed && !u->press_consumed && ui_hover(u, th)) { /* back to the pixels */
-			layer_select(s, i);
-			s->mask_edit = false;
-			u->press_consumed = true;
-		}
-	} else if (u->pressed && !u->press_consumed && ui_hover(u, th)) {
-		layer_select(s, i);
-		s->mask_edit = false;
-		u->press_consumed = true;
 	}
-	Rect nr = rect_make(mth.x1 + S(u, 10), row.y0, row.x1 - S(u, 30), row.y1);
+	int right_x = row.x1 - S(u, 6);
+	if (l->locks.all || l->locks.pixels || l->locks.position || l->locks.transparent || l->is_background) {
+		ui_icon(u, "lock", row.x1 - S(u, 16), (row.y0 + row.y1) / 2, S(u, 13), u->t.text_dim);
+		right_x = row.x1 - S(u, 26);
+	}
+	app_draw_layer_fx_badge(a, row, i, l, &right_x);
+	Rect nr = rect_make(mth.x1 + S(u, 10), row.y0, right_x, row.y1);
 	if (a->rename_index == i && u->focus == uid("lp.rename", 0)) {
 		bool done;
 		Rect er = rect_make(nr.x0, row.y0 + S(u, 8), nr.x1, row.y1 - S(u, 8));
@@ -646,23 +641,8 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 		if (done) layer_rename(s, i, a->rename_buf);
 	} else {
 		draw_text(&u->fb, nr, l->name, FONT_BODY, u->t.text, ALIGN_LEFT);
-		if (u->dbl && (ui_hover(u, nr) || ui_hover(u, th)) && !l->is_background) {
-			if (l->kind == LAYER_ADJUSTMENT && ui_hover(u, th)) { /* the thumbnail shows its Properties */
-				layer_select(s, i);
-				a->show_props = true;
-				a->props_tab = 0;
-			} else {
-				a->rename_index = i;
-				snprintf(a->rename_buf, sizeof a->rename_buf, "%s", l->name);
-				u->focus = uid("lp.rename", 0);
-				snprintf(u->edit, sizeof u->edit, "%s", l->name);
-				u->edit_fresh = true;
-				u->edit_commit = u->edit_cancel = false;
-			}
-		}
 	}
-	if (l->locks.all || l->locks.pixels || l->locks.position || l->locks.transparent || l->is_background)
-		ui_icon(u, "lock", row.x1 - S(u, 16), (row.y0 + row.y1) / 2, S(u, 13), u->t.text_dim);
+	app_layer_row_clicks(a, i, l, th, mth, nr);
 	if (u->pressed && !u->press_consumed && hov && !ui_hover(u, eye)) {
 		layer_select(s, i);
 		a->drag_layer = i;
@@ -760,16 +740,19 @@ static void draw_layers_panel(App *a, Rect r) {
 	/* layer list (top layer first) */
 	int footer_h = S(u, 32);
 	Rect list = rect_make(body.x0, y, body.x1, body.y1 - footer_h);
-	int rh = S(u, 40);
+	int rh = S(u, 40), srh = S(u, 24);
 	int total = d->nlayers * rh;
+	for (int i = 0; i < d->nlayers; i++) total += app_layer_fx_subrows(&d->layers[i]) * srh;
 	if (ui_hover(u, list) && u->wheel != 0) { a->layer_scroll -= (int)(u->wheel * rh); u->wheel = 0; }
 	a->layer_scroll = iclamp(a->layer_scroll, 0, imax(0, total - rect_h(list)));
 	fb_set_clip(&u->fb, list);
+	int ry = list.y0 - a->layer_scroll;
 	for (int k = 0; k < d->nlayers; k++) {
 		int i = d->nlayers - 1 - k;
-		Rect row = rect_xywh(list.x0, list.y0 + k * rh - a->layer_scroll, rect_w(list), rh);
-		if (row.y1 < list.y0 || row.y0 > list.y1) continue;
-		draw_layer_row(a, list, row, i, rh);
+		Rect row = rect_xywh(list.x0, ry, rect_w(list), rh);
+		ry += rh;
+		if (row.y1 >= list.y0 && row.y0 <= list.y1) draw_layer_row(a, list, row, i, rh);
+		ry += app_draw_layer_fx_rows(a, list, list.x0, ry, rect_w(list), i, &d->layers[i]);
 	}
 	layers_drag(a, list, rh);
 	fb_reset_clip(&u->fb);
@@ -785,12 +768,14 @@ static void draw_layers_panel(App *a, Rect r) {
 		if (ui_icon_button(u, uid("lp.foot", i), br, btns[i].icon, false, cmd_enabled(s, btns[i].cmd))) app_command(a, btns[i].cmd);
 		bx -= S(u, 30);
 	}
-	/* then, leftwards as in PhotoCraft's footer: the adjustment menu and Add a mask */
+	/* then, leftwards as in PhotoCraft's footer: the adjustment menu, Add a mask, and fx */
 	int by = ft.y0 + (footer_h - S(u, 26)) / 2;
 	app_adjustment_menu_button(a, rect_xywh(bx - S(u, 26), by, S(u, 26), S(u, 26)));
 	bx -= S(u, 30);
 	if (ui_icon_button(u, uid("lp.mask", 0), rect_xywh(bx - S(u, 26), by, S(u, 26), S(u, 26)), "layer-mask", false, cmd_enabled(s, "layer.mask.revealAll")))
 		app_command(a, "layer.mask.revealAll");
+	bx -= S(u, 30);
+	app_fx_menu_button(a, rect_xywh(bx - S(u, 26), by, S(u, 26), S(u, 26)));
 }
 
 /* Properties | Adjustments, between Color and History (PhotoCraft's Pro dock order). */
@@ -963,6 +948,7 @@ static void apply_filter(App *a) {
 	}
 	surface_write_rgba_region(sf, r, out + ((size_t)f.ry * (size_t)f.w + (size_t)f.rx) * 4);
 	session_invalidate(s, r);
+	session_refresh_layer_fx(s, l);
 	history_push(s, filter_name(p.kind));
 	xfree(in);
 	xfree(out);
@@ -1116,8 +1102,12 @@ void app_frame(App *a) {
 		u->wheel = 0;
 		u->nkeys = u->nchars = 0;
 		u->mx = u->my = -10000;
+		u->hot = 0;
+		u->cursor = NULL;
+		u->press_consumed = false;
+	} else {
+		ui_begin(u);
 	}
-	ui_begin(u);
 
 	int W = fb->w, H = fb->h;
 	a->menu_bar = rect_make(0, 0, W, S(u, MENU_H));
@@ -1145,14 +1135,15 @@ void app_frame(App *a) {
 	{ PC_ZONE_BEGIN("ui.menubar", CAT_UI); draw_menu_bar(a); PC_ZONE_END(); }
 	PC_ZONE_END_ID(panels);
 	if (a->hud) app_draw_hud(a);
-	ui_draw_popup(u);
+	if (!modal) ui_draw_popup(u);
 	if (modal) {
 		u->pressed = sv_pressed; u->released = sv_released; u->dbl = sv_dbl;
 		u->wheel = sv_wheel; u->nkeys = sv_nkeys; u->nchars = sv_nchars;
 		u->mx = sv_mx; u->my = sv_my;
-		u->press_consumed = false;
+		ui_begin(u);
 		if (a->dialog == 1) draw_new_dialog(a);
 		else if (a->dialog == 2) draw_filter_dialog(a);
+		else if (a->dialog == 3) app_draw_fx_dialog(a);
 		ui_draw_popup(u);
 	}
 	/* cursor */
@@ -1274,6 +1265,9 @@ void app_command(App *a, const char *id) {
 			L"the round-tip brush engine) and its Pro workspace to C.\n\nPhotoCraft is MIT/Apache-2.0; icons from Lucide (ISC); Inter (OFL).",
 			L"About cphoto", MB_OK | MB_ICONINFORMATION);
 	else if (!strcmp(id, "file.exit")) PostMessageW(a->hwnd, WM_CLOSE, 0, 0);
+	else if (!strcmp(id, "layer.style.blending")) {
+		if (s->doc) app_open_fx_dialog(a, s->doc->active, -1);
+	}
 	else if (!strncmp(id, "layer.adjustment.", 17)) {
 		/* the new layer's settings open in Properties, as in Photoshop: no modal dialog */
 		if (cmd_run(s, id)) {

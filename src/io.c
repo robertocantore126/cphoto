@@ -1,8 +1,8 @@
 #define PC_MEM_TAG MEM_IO
 #include "io.h"
-#include "psd.h"
 #include "io_tiles.h"
 #include "psd.h"
+#include "psd_fx.h"
 #include "compose.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -28,9 +28,8 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
 
 /* ---- native .pcc ---- */
 
-/* 06 = the 05 layer record (Curves points and the adjustments lane's parameters) with the tiles
- * compressed (io_tiles.h), docs/ENGINE-LARGE-DOCS.md E2. */
-#define PCC_MAGIC "PCCDOC06"
+/* 07 = 06 plus layer effects (Layer.fx); 06 compresses the tiles (io_tiles.h). */
+#define PCC_MAGIC "PCCDOC07"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -198,6 +197,130 @@ static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 	return true;
 }
 
+#define FX_CONTOUR_WORDS (1 + FX_MAX_POINTS * 2)
+#define FX_GRAD_WORDS (5 + FX_MAX_STOPS * 6 + 2)
+#define FX_EFF_WORDS (13 + 22 + FX_CONTOUR_WORDS * 2 + FX_GRAD_WORDS)
+
+static void pack_f(uint32_t *dst, float v) { memcpy(dst, &v, 4); }
+static float unpack_f(const uint32_t *src) { float v; memcpy(&v, src, 4); return v; }
+
+static void pack_contour(uint32_t *w, const FxContour *c) {
+	w[0] = (uint32_t)iclamp(c->n, 0, FX_MAX_POINTS);
+	for (int i = 0; i < FX_MAX_POINTS; i++) {
+		pack_f(w + 1 + i, c->in[i]);
+		pack_f(w + 1 + FX_MAX_POINTS + i, c->out[i]);
+	}
+}
+
+static void unpack_contour(const uint32_t *w, FxContour *c) {
+	c->n = iclamp((int32_t)w[0], 0, FX_MAX_POINTS);
+	for (int i = 0; i < FX_MAX_POINTS; i++) {
+		c->in[i] = unpack_f(w + 1 + i);
+		c->out[i] = unpack_f(w + 1 + FX_MAX_POINTS + i);
+	}
+}
+
+static void pack_fx_effect(const FxEffect *e, uint32_t *w) {
+	memset(w, 0, FX_EFF_WORDS * 4);
+	int p = 0;
+	int iv[13] = {
+		(int)e->kind, e->enabled ? 1 : 0, e->blend, e->from_center ? 1 : 0, e->stroke_pos,
+		e->invert ? 1 : 0, e->precise ? 1 : 0, e->has_grad ? 1 : 0, e->bevel_style, e->tech,
+		e->bevel_up ? 1 : 0, e->hi_blend, e->sh_blend
+	};
+	for (int i = 0; i < 13; i++) w[p++] = (uint32_t)(int32_t)iv[i];
+	float fv[22] = {
+		e->opacity, e->rgb[0], e->rgb[1], e->rgb[2],
+		e->angle, e->distance, e->spread, e->size, e->range, e->noise, e->jitter,
+		e->depth, e->soften, e->altitude,
+		e->hi_rgb[0], e->hi_rgb[1], e->hi_rgb[2], e->sh_rgb[0], e->sh_rgb[1], e->sh_rgb[2],
+		e->hi_opacity, e->sh_opacity
+	};
+	for (int i = 0; i < 22; i++) pack_f(w + p++, fv[i]);
+	pack_contour(w + p, &e->contour); p += FX_CONTOUR_WORDS;
+	pack_contour(w + p, &e->gloss); p += FX_CONTOUR_WORDS;
+	w[p++] = (uint32_t)iclamp(e->grad.nc, 0, FX_MAX_STOPS);
+	w[p++] = (uint32_t)iclamp(e->grad.na, 0, FX_MAX_STOPS);
+	w[p++] = (uint32_t)(int32_t)e->grad.style;
+	w[p++] = (uint32_t)(e->grad.reverse ? 1 : 0);
+	w[p++] = (uint32_t)(e->grad.align ? 1 : 0);
+	for (int i = 0; i < FX_MAX_STOPS; i++) {
+		pack_f(w + p++, e->grad.cat[i]);
+		for (int c = 0; c < 3; c++) pack_f(w + p++, e->grad.crgb[i][c]);
+		pack_f(w + p++, e->grad.aat[i]);
+		pack_f(w + p++, e->grad.aalpha[i]);
+	}
+	pack_f(w + p++, e->grad.angle);
+	pack_f(w + p++, e->grad.scale);
+}
+
+static void unpack_fx_effect(const uint32_t *w, FxEffect *e) {
+	memset(e, 0, sizeof *e);
+	int p = 0;
+	int32_t k = (int32_t)w[p++];
+	e->kind = (k >= 0 && k < FX_KIND_COUNT) ? (FxKind)k : FX_DROP_SHADOW;
+	e->enabled = w[p++] != 0; e->blend = (int32_t)w[p++];
+	e->from_center = w[p++] != 0; e->stroke_pos = (int32_t)w[p++];
+	e->invert = w[p++] != 0; e->precise = w[p++] != 0; e->has_grad = w[p++] != 0;
+	e->bevel_style = (int32_t)w[p++]; e->tech = (int32_t)w[p++];
+	e->bevel_up = w[p++] != 0; e->hi_blend = (int32_t)w[p++]; e->sh_blend = (int32_t)w[p++];
+	e->opacity = unpack_f(w + p++);
+	for (int c = 0; c < 3; c++) e->rgb[c] = unpack_f(w + p++);
+	e->angle = unpack_f(w + p++); e->distance = unpack_f(w + p++); e->spread = unpack_f(w + p++);
+	e->size = unpack_f(w + p++); e->range = unpack_f(w + p++); e->noise = unpack_f(w + p++); e->jitter = unpack_f(w + p++);
+	e->depth = unpack_f(w + p++); e->soften = unpack_f(w + p++); e->altitude = unpack_f(w + p++);
+	for (int c = 0; c < 3; c++) e->hi_rgb[c] = unpack_f(w + p++);
+	for (int c = 0; c < 3; c++) e->sh_rgb[c] = unpack_f(w + p++);
+	e->hi_opacity = unpack_f(w + p++); e->sh_opacity = unpack_f(w + p++);
+	unpack_contour(w + p, &e->contour); p += FX_CONTOUR_WORDS;
+	unpack_contour(w + p, &e->gloss); p += FX_CONTOUR_WORDS;
+	e->grad.nc = iclamp((int32_t)w[p++], 0, FX_MAX_STOPS);
+	e->grad.na = iclamp((int32_t)w[p++], 0, FX_MAX_STOPS);
+	e->grad.style = (int32_t)w[p++];
+	e->grad.reverse = w[p++] != 0;
+	e->grad.align = w[p++] != 0;
+	for (int i = 0; i < FX_MAX_STOPS; i++) {
+		e->grad.cat[i] = unpack_f(w + p++);
+		for (int c = 0; c < 3; c++) e->grad.crgb[i][c] = unpack_f(w + p++);
+		e->grad.aat[i] = unpack_f(w + p++);
+		e->grad.aalpha[i] = unpack_f(w + p++);
+	}
+	e->grad.angle = unpack_f(w + p++);
+	e->grad.scale = unpack_f(w + p++);
+}
+
+static bool wr_fx(FILE *f, const Layer *l) {
+	const Fx *fx = l->fx;
+	uint8_t hdr[4] = { fx && fx->on ? 1 : 0, l->fx_expanded ? 1 : 0, 0, 0 };
+	int32_t n = fx ? fx->n : 0;
+	if (!wr(f, hdr, 4) || !wr(f, &n, 4)) return false;
+	for (int i = 0; i < n; i++) {
+		uint32_t w[FX_EFF_WORDS], rec_len = (uint32_t)sizeof w;
+		pack_fx_effect(&fx->e[i], w);
+		if (!wr(f, &rec_len, 4) || !wr(f, w, rec_len)) return false;
+	}
+	return true;
+}
+
+static bool rd_fx(FILE *f, Layer *l) {
+	uint8_t hdr[4];
+	int32_t n = 0;
+	if (!rd(f, hdr, 4) || !rd(f, &n, 4) || n < 0 || n > FX_MAX_EFFECTS) return false;
+	Fx *fx = layer_fx_mut(l);
+	fx->on = hdr[0] != 0;
+	l->fx_expanded = hdr[1] != 0;
+	fx->n = n;
+	for (int i = 0; i < n; i++) {
+		uint32_t rec_len = 0, w[FX_EFF_WORDS] = { 0 };
+		if (!rd(f, &rec_len, 4)) return false;
+		size_t take = rec_len < sizeof w ? rec_len : sizeof w;
+		if (take && !rd(f, w, take)) return false;
+		if (rec_len > sizeof w && fseek(f, (long)(rec_len - sizeof w), SEEK_CUR) != 0) return false;
+		unpack_fx_effect(w, &fx->e[i]);
+	}
+	return true;
+}
+
 static bool save_native(const Document *d, const wchar_t *path) {
 	SpillStats ss;
 	spill_stats(&ss);
@@ -210,7 +333,8 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	ok = ok && wr(f, hdr, sizeof hdr) && wr(f, &d->dpi, sizeof d->dpi);
 	for (int i = 0; ok && i < d->nlayers; i++) {
 		const Layer *l = &d->layers[i];
-		uint8_t flags[8] = { l->visible, l->locks.transparent, l->locks.pixels, l->locks.position, l->locks.all, l->clipped, l->is_background, (uint8_t)l->kind };
+		bool has_fx = l->fx && (l->fx->on || l->fx->n > 0);
+		uint8_t flags[8] = { (uint8_t)((l->visible ? 1 : 0) | (has_fx ? 2 : 0)), l->locks.transparent, l->locks.pixels, l->locks.position, l->locks.all, l->clipped, l->is_background, (uint8_t)l->kind };
 		int32_t blend = (int32_t)l->blend;
 		int32_t count = l->pixels.count;
 		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4) && wr_adjust(f, &l->adjust) && wr_adjust_extra(f, &l->adjust) && wr_adjust_extra5(f, &l->adjust);
@@ -220,6 +344,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		int32_t mcount = l->has_mask ? l->mask.count : 0;
 		ok = ok && wr(f, mask_flags, 2) && wr(f, &mcount, 4);
 		if (l->has_mask) ok = ok && pcc_write_tiles(f, &l->mask, &codec);
+		if (has_fx) ok = ok && wr_fx(f, l);
 	}
 	codec_free(&codec);
 	if (fclose(f) != 0) ok = false;
@@ -232,11 +357,11 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	char magic[8];
 	int32_t hdr[6];
 	float dpi;
-	/* 06 compresses the tiles, 05 adds Curves' point lists, 04 the newer adjustments' parameters, 03 the layer masks, 02
-	 * the adjustment record */
+	/* 07 adds Layer.fx, 06 compresses the tiles, 05 adds Curves' point lists, 04 the newer
+	 * adjustments' parameters, 03 the layer masks, 02 the adjustment record */
 	bool known = rd(f, magic, 8) != 0;
 	int ver = known ? magic[7] - '0' : 0;
-	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 6;
+	bool okver = known && memcmp(magic, "PCCDOC0", 7) == 0 && ver >= 1 && ver <= 7;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
@@ -259,7 +384,8 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		ok = rd(f, l.name, sizeof l.name) && rd(f, flags, 8) && rd(f, &blend, 4) && rd(f, &l.opacity, 4) && rd(f, &l.fill_opacity, 4) && rd(f, &count, 4);
 		l.name[sizeof l.name - 1] = 0;
 		if (ok && ver >= 2) ok = rd_adjust(f, &l.adjust, ver);
-		l.visible = flags[0]; l.locks.transparent = flags[1]; l.locks.pixels = flags[2]; l.locks.position = flags[3];
+		l.visible = ver >= 7 ? (flags[0] & 1) != 0 : flags[0] != 0;
+		l.locks.transparent = flags[1]; l.locks.pixels = flags[2]; l.locks.position = flags[3];
 		l.locks.all = flags[4]; l.clipped = flags[5]; l.is_background = flags[6]; l.kind = (LayerKind)flags[7];
 		l.blend = (blend >= 0 && blend < BLEND_COUNT) ? (BlendMode)blend : BLEND_NORMAL;
 		size_t tb = surface_tile_bytes(&l.pixels);
@@ -294,6 +420,10 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		if (ver < 6) { /* raw tiles: share the uniform ones, as 06 records them */
 			surface_share_uniform(&l.pixels, &in);
 			surface_share_uniform(&l.mask, &in);
+		}
+		if (ok && ver >= 7 && (flags[0] & 2)) {
+			ok = rd_fx(f, &l);
+			if (ok) layer_rebuild_fx(d, &l);
 		}
 		doc_insert_layer(d, d->nlayers, &l);
 	}

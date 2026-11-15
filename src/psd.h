@@ -12,9 +12,9 @@
  * adjustment layers cphoto has (psd_adjust.c: Levels, Curves, Hue/Saturation, Color Balance,
  * Brightness/Contrast, Exposure, Vibrance, Black & White, Photo Filter, Channel Mixer, Selective
  * Color, two-stop Gradient Map, Invert, Posterize, Threshold), and the layer effects of the
- * `lfx2`/`lmfx` block (psd_fx.h): each one is imported as its own pixel layer under or over the
- * layer it decorates, with the effect's own blend mode and opacity. Everything else is reported
- * in PsdReport and shown with the pixels the file holds. */
+ * `lfx2`/`lmfx` block (`psd_fx.h`): stored on `Layer.fx` and prebuilt as effect planes (`Layer.fx_stack`)
+ * under or over the layer it decorates. Everything else is reported in PsdReport and shown with
+ * the pixels the file holds. */
 #ifndef PC_PSD_H
 #define PC_PSD_H
 

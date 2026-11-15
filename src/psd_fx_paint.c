@@ -285,27 +285,24 @@ static void bevel_maps(const Ctx *c, const FxEffect *e, FxMap *hi, FxMap *sh) {
 	fxmap_free(&h);
 }
 
-/* ---- layers ---- */
+/* ---- planes ---- */
 
-static Layer *slot(FxStack *st, bool over, const Ctx *c, const char *what, BlendMode blend, float opacity) {
+static FxPlane *slot(FxStack *st, bool over, BlendMode blend, float opacity) {
 	int n = over ? st->nover : st->next;
-	Layer *l;
+	FxPlane *p;
 	if (n >= FX_MAX_LAYERS) return NULL;
-	l = over ? &st->over[st->nover] : &st->ext[st->next];
-	layer_init(l, c->d, "");
-	snprintf(l->name, sizeof l->name, "%.60s %.24s", c->src->name, what);
-	l->visible = c->src->visible;
-	l->clipped = c->src->clipped;
-	l->blend = blend;
-	l->opacity = fclamp(opacity * c->src->opacity, 0.0f, 1.0f);
-	l->fill_opacity = 1.0f;
+	p = over ? &st->over[st->nover] : &st->ext[st->next];
+	memset(p, 0, sizeof *p);
+	surface_init(&p->pixels, pf_make(MODE_RGB, SAMPLE_U8, true), NULL);
+	p->blend = blend;
+	p->opacity = fclamp(opacity, 0.0f, 1.0f);
 	if (over) st->nover++;
 	else st->next++;
-	return l;
+	return p;
 }
 
 /* Writes colour x coverage over the rect; tiles with no coverage are not created. */
-static void fill_layer(Layer *l, const Ctx *c, const FxMap *m, const float rgb[3], const FxGradient *grad) {
+static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb[3], const FxGradient *grad) {
 	float rgba[4];
 	for (int ty = tile_of(c->r.y0); ty <= tile_of(c->r.y1 - 1); ty++)
 		for (int tx = tile_of(c->r.x0); tx <= tile_of(c->r.x1 - 1); tx++) {
@@ -315,7 +312,7 @@ static void fill_layer(Layer *l, const Ctx *c, const FxMap *m, const float rgb[3
 				for (int x = tr.x0; x < tr.x1; x++)
 					if (fxmap_at(m, x - c->r.x0, y - c->r.y0) > 0.0f) { any = true; break; }
 			if (!any) continue;
-			Tile *t = surface_tile_mut(&l->pixels, tx, ty);
+			Tile *t = surface_tile_mut(&p->pixels, tx, ty);
 			uint8_t *d = tile_pin_mut(t);
 			for (int y = tr.y0; y < tr.y1; y++)
 				for (int x = tr.x0; x < tr.x1; x++) {
@@ -342,12 +339,13 @@ static void add_map(FxStack *st, const Ctx *c, const FxEffect *e, const FxMap *m
 	const float rgb[3], const FxGradient *grad, BlendMode blend, float opacity, const char *what) {
 	bool any = false;
 	(void)e;
+	(void)what;
 	if (!m->v || opacity <= 0.0f) return;
 	for (size_t i = 0; i < (size_t)m->w * (size_t)m->h && !any; i++) any = m->v[i] > 0.0f;
-	if (!any) return; /* an empty half of a stroke is not a layer */
-	Layer *l = slot(st, over, c, what, blend, opacity);
-	if (!l) return;
-	fill_layer(l, c, m, rgb, grad);
+	if (!any) return; /* an empty half of a stroke is not a plane */
+	FxPlane *p = slot(st, over, blend, opacity);
+	if (!p) return;
+	fill_plane(p, c, m, rgb, grad);
 }
 
 /* ---- the stack ---- */
@@ -357,21 +355,21 @@ static void build_ext(Ctx *c, const Fx *fx, FxStack *st) {
 	for (size_t k = 0; k < sizeof KINDS / sizeof *KINDS; k++)
 		for (int j = fx->n - 1; j >= 0; j--) {
 			const FxEffect *e = &fx->e[j];
-			if (e->kind != KINDS[k]) continue;
+			if (!e->enabled || e->kind != KINDS[k]) continue;
 			FxMap m = KINDS[k] == FX_DROP_SHADOW ? map_shadow(c, e, false) : map_glow(c, e, false);
 			add_map(st, c, e, &m, false, e->rgb, NULL, (BlendMode)e->blend, e->opacity, KINDS[k] == FX_DROP_SHADOW ? "Drop Shadow" : "Outer Glow");
 			fxmap_free(&m);
 		}
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
-		if (e->kind != FX_STROKE) continue;
+		if (!e->enabled || e->kind != FX_STROKE) continue;
 		FxMap m = map_stroke(c, e, false);
 		add_map(st, c, e, &m, false, e->rgb, e->has_grad ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, "Stroke");
 		fxmap_free(&m);
 	}
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
-		if (e->kind != FX_BEVEL || e->bevel_style != FX_BEVEL_OUTER) continue;
+		if (!e->enabled || e->kind != FX_BEVEL || e->bevel_style != FX_BEVEL_OUTER) continue;
 		FxMap hi = fxmap_new(c->w, c->h, 0.0f), sh = fxmap_new(c->w, c->h, 0.0f);
 		bevel_maps(c, e, &hi, &sh);
 		add_map(st, c, e, &hi, false, e->hi_rgb, NULL, (BlendMode)e->hi_blend, e->hi_opacity, "Bevel Highlight");
@@ -386,7 +384,7 @@ static void build_over(Ctx *c, const Fx *fx, FxStack *st) {
 	for (size_t k = 0; k < sizeof KINDS / sizeof *KINDS; k++)
 		for (int j = fx->n - 1; j >= 0; j--) {
 			const FxEffect *e = &fx->e[j];
-			if (e->kind != KINDS[k]) continue;
+			if (!e->enabled || e->kind != KINDS[k]) continue;
 			FxMap m = KINDS[k] == FX_INNER_GLOW ? map_glow(c, e, true) : KINDS[k] == FX_INNER_SHADOW ? map_shadow(c, e, true)
 				: KINDS[k] == FX_SATIN ? map_satin(c, e) : map_full(c);
 			const char *what = KINDS[k] == FX_SATIN ? "Satin" : KINDS[k] == FX_INNER_GLOW ? "Inner Glow"
@@ -396,14 +394,14 @@ static void build_over(Ctx *c, const Fx *fx, FxStack *st) {
 		}
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
-		if (e->kind != FX_STROKE) continue;
+		if (!e->enabled || e->kind != FX_STROKE) continue;
 		FxMap m = map_stroke(c, e, true);
 		add_map(st, c, e, &m, true, e->rgb, e->has_grad ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, "Stroke");
 		fxmap_free(&m);
 	}
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
-		if (e->kind != FX_BEVEL || e->bevel_style == FX_BEVEL_OUTER) continue;
+		if (!e->enabled || e->kind != FX_BEVEL || e->bevel_style == FX_BEVEL_OUTER) continue;
 		FxMap hi = fxmap_new(c->w, c->h, 0.0f), sh = fxmap_new(c->w, c->h, 0.0f);
 		bevel_maps(c, e, &hi, &sh);
 		add_map(st, c, e, &hi, true, e->hi_rgb, NULL, (BlendMode)e->hi_blend, e->hi_opacity, "Bevel Highlight");
@@ -418,6 +416,7 @@ static float fx_reach(const Fx *fx) {
 	float m = 0.0f;
 	for (int i = 0; i < fx->n; i++) {
 		const FxEffect *e = &fx->e[i];
+		if (!e->enabled) continue;
 		float r = 0.0f;
 		switch (e->kind) {
 		case FX_DROP_SHADOW: case FX_INNER_SHADOW: r = fabsf(e->distance) + e->size; break;
@@ -433,12 +432,9 @@ static float fx_reach(const Fx *fx) {
 }
 
 bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st, FxStats *stats, char *err, size_t cap) {
+	(void)err;
+	(void)cap;
 	if (!fx->on || fx->n == 0) return true;
-	PixelFormat f = doc_layer_format(d);
-	if (f.sample != SAMPLE_U8 || pf_channels(f) != 4) {
-		snprintf(err, cap, "Layer effects need an 8-bit RGBA document.");
-		return false;
-	}
 	Rect r = rect_union(surface_tile_bounds(&src->pixels), surface_tile_bounds(&src->mask));
 	if (rect_is_empty(r)) return true;
 	float grow = fx_reach(fx);
@@ -482,7 +478,25 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 }
 
 void psd_fx_stack_free(FxStack *st) {
-	for (int i = 0; i < st->next; i++) layer_free(&st->ext[i]);
-	for (int i = 0; i < st->nover; i++) layer_free(&st->over[i]);
-	memset(st, 0, sizeof *st);
+	fx_stack_free(st);
+}
+
+void layer_rebuild_fx(const Document *d, Layer *l) {
+	if (!d || !l) return;
+	if (l->fx_stack) {
+		fx_stack_free(l->fx_stack);
+		if (l->kind != LAYER_RASTER || !l->fx || !l->fx->on || l->fx->n <= 0) {
+			xfree(l->fx_stack);
+			l->fx_stack = NULL;
+		}
+	}
+	if (l->kind == LAYER_RASTER && l->fx && l->fx->on && l->fx->n > 0) {
+		char err[64] = "";
+		FxStack *st = layer_fx_stack_mut(l);
+		psd_fx_build(l, l->fx, d, st, NULL, err, sizeof err);
+		if (st->next == 0 && st->nover == 0) {
+			xfree(l->fx_stack);
+			l->fx_stack = NULL;
+		}
+	}
 }

@@ -64,59 +64,99 @@ uint32_t uid(const char *s, int i) {
 bool ui_popup_open(Ui *u) { return u->popup.kind != POPUP_NONE; }
 void ui_close_popup(Ui *u) { u->popup.kind = POPUP_NONE; }
 
+static int popup_sep_h(Ui *u, const Popup *p) { return S(u, p->n > 15 ? 6 : 9); }
+
+static int popup_item_y(Ui *u, const Popup *p, int idx) {
+	int y = S(u, 4), sh = popup_sep_h(u, p);
+	for (int k = 0; k < idx && k < p->n; k++) {
+		if (p->sep_before[k]) y += sh;
+		y += p->item_h;
+	}
+	if (idx >= 0 && idx < p->n && p->sep_before[idx]) y += sh;
+	return y;
+}
+
+static void popup_ensure_visible(Ui *u, Popup *p, int idx) {
+	int vis = rect_h(p->r);
+	if (idx < 0 || idx >= p->n || p->content_h <= vis) return;
+	int iy = popup_item_y(u, p, idx);
+	if (iy < p->scroll + S(u, 4)) p->scroll = imax(0, iy - S(u, 4));
+	else if (iy + p->item_h > p->scroll + vis - S(u, 4)) p->scroll = imin(p->content_h - vis, iy + p->item_h - vis + S(u, 4));
+}
+
+static void popup_handle_input(Ui *u, Popup *p) {
+	int vis = rect_h(p->r), max_sc = imax(0, p->content_h - vis), sb_w = max_sc > 0 ? S(u, 10) : 0;
+	if (!u->down) p->scroll_drag = false;
+	if (max_sc > 0 && u->wheel != 0) {
+		p->scroll = iclamp(p->scroll - (int)lroundf(u->wheel * p->item_h * 2.5f), 0, max_sc);
+		u->wheel = 0;
+	}
+	Rect sb = rect_make(p->r.x1 - sb_w, p->r.y0 + S(u, 4), p->r.x1, p->r.y1 - S(u, 4));
+	if (max_sc > 0 && u->pressed && rect_contains(sb, u->mx, u->my)) {
+		p->scroll_drag = true;
+		u->press_consumed = true;
+	}
+	if (p->scroll_drag && u->down) {
+		int th = imax(S(u, 20), vis * vis / imax(1, p->content_h));
+		float f = (float)(u->my - sb.y0 - th / 2) / (float)imax(1, rect_h(sb) - th);
+		p->scroll = iclamp((int)lroundf(f * max_sc), 0, max_sc);
+		u->press_consumed = true;
+	}
+	p->hovered = -1;
+	if (rect_contains(p->r, u->mx, u->my) && !p->scroll_drag && u->mx < p->r.x1 - sb_w) {
+		int y = p->r.y0 + S(u, 4) - p->scroll, sh = popup_sep_h(u, p);
+		for (int k = 0; k < p->n; k++) {
+			if (p->sep_before[k]) y += sh;
+			if (u->my >= y && u->my < y + p->item_h) { p->hovered = k; break; }
+			y += p->item_h;
+		}
+	}
+	if (u->pressed && !u->press_consumed) {
+		if (rect_contains(p->r, u->mx, u->my)) {
+			if (p->hovered >= 0 && p->enabled[p->hovered]) {
+				u->popup_done = true;
+				u->popup_done_owner = p->owner;
+				u->popup_result = p->hovered;
+				p->kind = POPUP_NONE;
+			}
+			u->press_consumed = true;
+		} else if (!(p->kind == POPUP_MENU && rect_contains(p->anchor, u->mx, u->my))) {
+			bool on_bar = p->kind == POPUP_MENU && u->my >= p->anchor.y0 && u->my < p->anchor.y1;
+			p->kind = POPUP_NONE;
+			if (!on_bar) u->press_consumed = true;
+		} else {
+			p->kind = POPUP_NONE;
+			u->press_consumed = true;
+		}
+	}
+	if (p->kind != POPUP_NONE) {
+		for (int k = 0; k < u->nkeys; k++) {
+			if (u->keys[k] == VK_ESCAPE) { p->kind = POPUP_NONE; u->keys[k] = 0; }
+			else if (u->keys[k] == VK_RETURN && p->hovered >= 0 && p->enabled[p->hovered]) {
+				u->popup_done = true;
+				u->popup_done_owner = p->owner;
+				u->popup_result = p->hovered;
+				p->kind = POPUP_NONE;
+				u->keys[k] = 0;
+			} else if (u->keys[k] == VK_DOWN || u->keys[k] == VK_UP) {
+				int dir = u->keys[k] == VK_DOWN ? 1 : -1, h = p->hovered;
+				for (int step = 0; step < p->n; step++) {
+					h = (h + dir + p->n) % p->n;
+					if (p->enabled[h]) break;
+				}
+				p->hovered = h;
+				popup_ensure_visible(u, p, h);
+				u->keys[k] = 0;
+			}
+		}
+	}
+}
+
 void ui_begin(Ui *u) {
 	u->hot = 0;
 	u->cursor = NULL;
 	u->press_consumed = false;
-	if (u->popup.kind != POPUP_NONE) {
-		Popup *p = &u->popup;
-		p->hovered = -1;
-		if (rect_contains(p->r, u->mx, u->my)) {
-			int i = (u->my - p->r.y0 - S(u, 4)) / p->item_h;
-			/* separators add height: walk the items */
-			int y = p->r.y0 + S(u, 4);
-			for (int k = 0; k < p->n; k++) {
-				if (p->sep_before[k]) y += S(u, 9);
-				if (u->my >= y && u->my < y + p->item_h) { p->hovered = k; break; }
-				y += p->item_h;
-			}
-			(void)i;
-		}
-		if (u->pressed) {
-			if (rect_contains(p->r, u->mx, u->my)) {
-				if (p->hovered >= 0 && p->enabled[p->hovered]) {
-					u->popup_done = true;
-					u->popup_done_owner = p->owner;
-					u->popup_result = p->hovered;
-					p->kind = POPUP_NONE;
-				}
-				u->press_consumed = true;
-			} else if (!(p->kind == POPUP_MENU && rect_contains(p->anchor, u->mx, u->my))) {
-				/* a press outside closes it; a press on the menu bar may open another menu */
-				bool on_bar = p->kind == POPUP_MENU && u->my >= p->anchor.y0 && u->my < p->anchor.y1;
-				p->kind = POPUP_NONE;
-				if (!on_bar) u->press_consumed = true;
-			} else {
-				p->kind = POPUP_NONE; /* clicking the open menu's title closes it */
-				u->press_consumed = true;
-			}
-		}
-		if (u->popup.kind != POPUP_NONE) {
-			for (int k = 0; k < u->nkeys; k++) {
-				if (u->keys[k] == VK_ESCAPE) { u->popup.kind = POPUP_NONE; u->keys[k] = 0; }
-				else if (u->keys[k] == VK_DOWN || u->keys[k] == VK_UP) {
-					int dir = u->keys[k] == VK_DOWN ? 1 : -1;
-					int h = p->hovered;
-					for (int step = 0; step < p->n; step++) {
-						h = (h + dir + p->n) % p->n;
-						if (p->enabled[h]) break;
-					}
-					p->hovered = h;
-					u->keys[k] = 0;
-				}
-			}
-		}
-	}
+	if (u->popup.kind != POPUP_NONE) popup_handle_input(u, &u->popup);
 }
 
 void ui_end(Ui *u) {
@@ -411,10 +451,11 @@ bool ui_text_field(Ui *u, uint32_t id, Rect r, char *buf, int cap, bool *committ
 bool ui_dropdown(Ui *u, uint32_t id, Rect r, const char **items, int n, int *sel, const bool *sep) {
 	Tokens *t = &u->t;
 	bool hov = ui_hover(u, r);
-	if (ui_clicked(u, id, r) || (press_in(u, r) && false)) {
+	if (ui_clicked(u, id, r)) {
 		ui_open_popup(u, POPUP_DROPDOWN, id, r);
 		for (int i = 0; i < n; i++) ui_popup_item(u, items[i], NULL, true, sep ? sep[i] : false, i == *sel);
 		u->popup.hovered = *sel;
+		popup_ensure_visible(u, &u->popup, *sel);
 	}
 	fill_rrect(&u->fb, r, t->radius_sm, hov ? t->hover : t->field);
 	stroke_rrect(&u->fb, r, t->radius_sm, fmax2(1.0f, u->sc), t->field_border);
@@ -456,23 +497,35 @@ void ui_popup_item(Ui *u, const char *label, const char *shortcut, bool enabled,
 	p->sep_before[p->n] = sep_before;
 	p->checked[p->n] = checked;
 	p->n++;
-	/* size and place: below the anchor, kept inside the window */
-	int w = rect_w(p->anchor);
-	int h = S(u, 8);
+	p->item_h = S(u, p->kind == POPUP_MENU ? 26 : (p->n > 15 ? 21 : 24));
+	int w = rect_w(p->anchor), h = S(u, 8), sh = popup_sep_h(u, p);
 	for (int i = 0; i < p->n; i++) {
 		int tw = text_width(FONT_BODY, p->label[i]) + S(u, 44);
 		if (p->shortcut[i] && p->shortcut[i][0]) tw += text_width(FONT_BODY, p->shortcut[i]) + S(u, 36);
 		if (tw > w) w = tw;
-		h += p->item_h + (p->sep_before[i] ? S(u, 9) : 0);
+		h += p->item_h + (p->sep_before[i] ? sh : 0);
 	}
 	if (p->kind == POPUP_MENU) w = imax(w, S(u, 220));
-	int x = p->anchor.x0, y = p->anchor.y1 + (p->kind == POPUP_DROPDOWN ? S(u, 2) : 0);
-	if (x + w > u->fb.w) x = u->fb.w - w;
-	if (y + h > u->fb.h) {
-		/* no room below: above the anchor if it fits there, else as low as the window allows */
-		y = p->anchor.y0 - h >= 0 ? p->anchor.y0 - h : imax(0, u->fb.h - h);
+	p->content_h = h;
+	int gap = p->kind == POPUP_DROPDOWN ? S(u, 2) : 0;
+	int below = u->fb.h - (p->anchor.y1 + gap) - S(u, 6);
+	int above = (p->anchor.y0 - gap) - S(u, 6);
+	int vis_h = h, y = p->anchor.y1 + gap;
+	if (h <= below) {
+		y = p->anchor.y1 + gap;
+	} else if (h <= above) {
+		y = p->anchor.y0 - gap - h;
+	} else if (below >= above || below >= S(u, 180)) {
+		vis_h = imin(h, imax(S(u, 120), below));
+		y = p->anchor.y1 + gap;
+	} else {
+		vis_h = imin(h, imax(S(u, 120), above));
+		y = imax(S(u, 4), p->anchor.y0 - gap - vis_h);
 	}
-	p->r = rect_xywh(x, y, w, h);
+	if (p->content_h > vis_h) w += S(u, 10);
+	int x = p->anchor.x0;
+	if (x + w > u->fb.w - S(u, 4)) x = imax(S(u, 4), u->fb.w - S(u, 4) - w);
+	p->r = rect_xywh(x, y, w, vis_h);
 }
 
 bool ui_popup_result(Ui *u, uint32_t owner, int *index) {
@@ -489,24 +542,36 @@ void ui_draw_popup(Ui *u) {
 	if (p->kind == POPUP_NONE) return;
 	Tokens *t = &u->t;
 	fb_reset_clip(&u->fb);
-	Rect sh = rect_make(p->r.x0 + S(u, 2), p->r.y0 + S(u, 3), p->r.x1 + S(u, 2), p->r.y1 + S(u, 4));
-	fill_rrect(&u->fb, sh, t->radius, rgba(0, 0, 0, 90));
+	Rect sh_r = rect_make(p->r.x0 + S(u, 2), p->r.y0 + S(u, 3), p->r.x1 + S(u, 2), p->r.y1 + S(u, 4));
+	fill_rrect(&u->fb, sh_r, t->radius, rgba(0, 0, 0, 90));
 	fill_rrect(&u->fb, p->r, t->radius, t->card);
 	stroke_rrect(&u->fb, p->r, t->radius, fmax2(1.0f, u->sc), t->field_border);
-	int y = p->r.y0 + S(u, 4);
+	int vis = rect_h(p->r), max_sc = imax(0, p->content_h - vis), sb_w = max_sc > 0 ? S(u, 10) : 0;
+	int sh = popup_sep_h(u, p), y = p->r.y0 + S(u, 4) - p->scroll;
+	fb_set_clip(&u->fb, rect_make(p->r.x0 + 1, p->r.y0 + S(u, 2), p->r.x1 - 1, p->r.y1 - S(u, 2)));
 	for (int i = 0; i < p->n; i++) {
 		if (p->sep_before[i]) {
-			fill_rect(&u->fb, rect_make(p->r.x0 + S(u, 8), y + S(u, 4), p->r.x1 - S(u, 8), y + S(u, 4) + imax(1, S(u, 1))), t->field_border);
-			y += S(u, 9);
+			int sy = y + sh / 2;
+			fill_rect(&u->fb, rect_make(p->r.x0 + S(u, 8), sy, p->r.x1 - S(u, 8) - sb_w, sy + imax(1, S(u, 1))), t->field_border);
+			y += sh;
 		}
-		Rect ir = rect_make(p->r.x0 + S(u, 4), y, p->r.x1 - S(u, 4), y + p->item_h);
-		if (i == p->hovered && p->enabled[i]) fill_rrect(&u->fb, ir, t->radius_sm, t->accent);
-		Color tc = !p->enabled[i] ? t->text_faint : (i == p->hovered ? rgb(255, 255, 255) : t->text);
-		if (p->checked[i]) ui_icon(u, "check", ir.x0 + S(u, 12), (ir.y0 + ir.y1) / 2, S(u, 14), tc);
-		draw_text(&u->fb, rect_make(ir.x0 + S(u, 26), ir.y0, ir.x1 - S(u, 8), ir.y1), p->label[i], FONT_BODY, tc, ALIGN_LEFT);
-		if (p->shortcut[i] && p->shortcut[i][0])
-			draw_text(&u->fb, rect_make(ir.x0, ir.y0, ir.x1 - S(u, 10), ir.y1), p->shortcut[i], FONT_BODY,
-				i == p->hovered && p->enabled[i] ? rgb(235, 235, 235) : t->text_faint, ALIGN_RIGHT);
+		Rect ir = rect_make(p->r.x0 + S(u, 4), y, p->r.x1 - S(u, 4) - sb_w, y + p->item_h);
+		if (ir.y1 >= p->r.y0 && ir.y0 <= p->r.y1) {
+			if (i == p->hovered && p->enabled[i]) fill_rrect(&u->fb, ir, t->radius_sm, t->accent);
+			Color tc = !p->enabled[i] ? t->text_faint : (i == p->hovered ? rgb(255, 255, 255) : t->text);
+			if (p->checked[i]) ui_icon(u, "check", ir.x0 + S(u, 12), (ir.y0 + ir.y1) / 2, S(u, 14), tc);
+			draw_text(&u->fb, rect_make(ir.x0 + S(u, 26), ir.y0, ir.x1 - S(u, 8), ir.y1), p->label[i], FONT_BODY, tc, ALIGN_LEFT);
+			if (p->shortcut[i] && p->shortcut[i][0])
+				draw_text(&u->fb, rect_make(ir.x0, ir.y0, ir.x1 - S(u, 10), ir.y1), p->shortcut[i], FONT_BODY,
+					i == p->hovered && p->enabled[i] ? rgb(235, 235, 235) : t->text_faint, ALIGN_RIGHT);
+		}
 		y += p->item_h;
 	}
+	if (max_sc > 0) {
+		int tr_y0 = p->r.y0 + S(u, 4), tr_h = vis - S(u, 8);
+		int th = imax(S(u, 20), vis * tr_h / imax(1, p->content_h));
+		int ty = tr_y0 + (tr_h - th) * p->scroll / max_sc;
+		fill_rrect(&u->fb, rect_make(p->r.x1 - S(u, 7), ty, p->r.x1 - S(u, 3), ty + th), S(u, 2), t->text_faint);
+	}
+	fb_reset_clip(&u->fb);
 }

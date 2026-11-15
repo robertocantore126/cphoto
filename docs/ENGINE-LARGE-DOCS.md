@@ -340,9 +340,8 @@ porting di `crates/compose/src/effects/{paint,bevel,blur,distance}.rs`.
 - `tests/test_psb.c` prende l'oracolo con `CPHOTO_PSB_REF` (la copia appiattita) e allora tiene il
   cricchetto a media 11,9 e 66% esatti; senza, confronta con il composito del file e tiene 55 e
   4,4%.
-- Prossimo in E4, in quest'ordine: gli effetti (la massa più grossa su un file vero), i gruppi veri
-  con E3.6 (22,3 dove il gruppo è approssimato), gli oggetti avanzati e il testo (20,5), poi Mappa
-  sfumatura a N stop (`gradient_bake.rs`) e ZIP (inflate).
+- **Aggiornamento FX1 (2026-11-15):** gli effetti di livello vivono ora su `Layer.fx` e `Layer.fx_stack` (puntatori nulli quando il livello non ha stili, cosí i livelli senza stili non pagano memoria né copie negli snapshot), composti come piani `ext`/`over` in `compose_region`, modificabili dal vivo nel dialogo *Layer Style* (`src/app_fx.c`, `src/engine_fx.c`) e salvati campo-per-campo in `.pcc` versione `PCCDOC07`.
+- Prossimo in E4, in quest'ordine: gruppi veri (`EN1`) con E3.6, Cache piani FX (`EN3`), Blend If & Blending Options (`FX2`), Pattern / Multi-FX / Global Light (`FX3`–`FX6`), Mappa sfumatura a N stop (`EN8`) e ZIP (`EN6`) / PSD writer (`EN10`).
 - (Prima:) le regolazioni restanti (dai descrittori, porting da `psd_import.rs` e
   `crates/compose/src/adjust*`), poi gli effetti di livello; gruppi veri con E3.6; ZIP (inflate).
 

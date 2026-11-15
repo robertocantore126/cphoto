@@ -156,6 +156,16 @@ void layer_toggle_mask(Session *s);
 void layer_new_adjustment(Session *s, AdjustKind kind);
 void layer_adjust_set(Session *s, int index, const Adjust *a, bool commit);
 
+/* Layer effects (engine_fx.c): edited live and rebuilt when the layer's shape or style changes. */
+void session_refresh_layer_fx(Session *s, Layer *l);
+void layer_fx_set(Session *s, int index, const Fx *fx, bool commit);
+void layer_fx_clear(Session *s, int index);
+void layer_fx_toggle_all(Session *s, int index);
+void layer_fx_toggle_one(Session *s, int index, int effect_index);
+int fx_find_kind(const Fx *fx, FxKind kind);
+FxEffect *fx_ensure_kind(Fx *fx, FxKind kind);
+void fx_remove_kind(Fx *fx, FxKind kind);
+
 void swap_colors(Session *s);
 void default_colors(Session *s);
 

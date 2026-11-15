@@ -18,6 +18,77 @@ typedef struct {
 	bool all;
 } Locks;
 
+/* Layer styles (Photoshop lfx2 / lrFX and the Layer Style dialog). */
+typedef enum {
+	FX_DROP_SHADOW, FX_INNER_SHADOW, FX_OUTER_GLOW, FX_INNER_GLOW,
+	FX_COLOR_OVERLAY, FX_GRADIENT_OVERLAY, FX_STROKE, FX_SATIN, FX_BEVEL,
+	FX_KIND_COUNT
+} FxKind;
+
+typedef enum { FX_STROKE_OUTSIDE, FX_STROKE_INSIDE, FX_STROKE_CENTER } FxStrokePos;
+typedef enum { FX_BEVEL_INNER, FX_BEVEL_OUTER, FX_BEVEL_EMBOSS, FX_BEVEL_PILLOW } FxBevelStyle;
+typedef enum { FX_TECH_SMOOTH, FX_TECH_CHISEL_HARD, FX_TECH_CHISEL_SOFT } FxBevelTech;
+typedef enum { FX_GRAD_LINEAR, FX_GRAD_RADIAL, FX_GRAD_ANGLE, FX_GRAD_REFLECTED, FX_GRAD_DIAMOND } FxGradStyle;
+
+#define FX_MAX_EFFECTS 12
+#define FX_MAX_STOPS 8
+#define FX_MAX_POINTS 16
+#define FX_MAX_LAYERS 20
+
+typedef struct { int n; float in[FX_MAX_POINTS], out[FX_MAX_POINTS]; } FxContour;
+
+typedef struct {
+	int nc, na;
+	float cat[FX_MAX_STOPS], crgb[FX_MAX_STOPS][3];
+	float aat[FX_MAX_STOPS], aalpha[FX_MAX_STOPS];
+	int style;
+	float angle, scale;
+	bool reverse, align;
+} FxGradient;
+
+typedef struct {
+	FxKind kind;
+	bool enabled;
+	int blend;          /* BlendMode */
+	float opacity;      /* 0..1 */
+	float rgb[3];
+	float angle, distance, spread, size, range, noise, jitter; /* px, and 0..1 for spread/range/noise */
+	FxContour contour;
+	bool from_center;   /* inner glow: source is the centre */
+	int stroke_pos;
+	bool invert;        /* satin */
+	bool precise;       /* glow technique: Precise rather than Softer */
+	bool has_grad;
+	FxGradient grad;
+	int bevel_style, tech;
+	bool bevel_up;
+	float depth;        /* 0..10: Photoshop's depth / 100 */
+	float soften, altitude;
+	float hi_rgb[3], sh_rgb[3];
+	int hi_blend, sh_blend;
+	float hi_opacity, sh_opacity;
+	FxContour gloss;
+} FxEffect;
+
+typedef struct {
+	bool on;            /* the master "Layer Effects" switch */
+	int n;
+	FxEffect e[FX_MAX_EFFECTS];
+} Fx;
+
+typedef struct {
+	Surface pixels;
+	BlendMode blend;
+	float opacity;      /* the effect's own opacity (0..1); multiplied by layer->opacity at compose time */
+} FxPlane;
+
+typedef struct {
+	FxPlane ext[FX_MAX_LAYERS];
+	int next;
+	FxPlane over[FX_MAX_LAYERS];
+	int nover;
+} FxStack;
+
 typedef struct Layer {
 	uint64_t id;
 	char name[96];
@@ -30,6 +101,9 @@ typedef struct Layer {
 	bool is_background;
 	LayerKind kind;
 	Adjust adjust;      /* LAYER_ADJUSTMENT: what the layer does to the stack below it */
+	Fx *fx;             /* layer style parameters (NULL when the layer has no style) */
+	bool fx_expanded;   /* whether the layer's Effects sub-rows are expanded in the Layers panel */
+	FxStack *fx_stack;  /* prebuilt effect surfaces behind/over the layer's pixels (NULL when none) */
 	Surface pixels;
 	Surface mask;       /* layer mask: Gray U8 coverage in the layer's own pixel space, 1 = shown */
 	bool has_mask;
@@ -64,6 +138,14 @@ void doc_free(Document *d);
 void layer_init(Layer *l, const Document *d, const char *name);
 void layer_free(Layer *l);
 void layer_clone(Layer *dst, const Layer *src);
+void fx_stack_free(FxStack *st);
+void fx_stack_clone(FxStack *dst, const FxStack *src);
+Fx *layer_fx_mut(Layer *l);
+FxStack *layer_fx_stack_mut(Layer *l);
+void layer_fx_drop(Layer *l);
+Rect layer_fx_bounds(const Layer *l);
+Rect layer_tile_bounds(const Layer *l);
+bool fx_equal(const Fx *a, const Fx *b);
 
 Layer *doc_active(Document *d);
 int doc_insert_layer(Document *d, int index, const Layer *l); /* takes ownership of l's contents */

@@ -65,7 +65,7 @@ int main(void) {
 	Document *d = psd_to_document(p, "finallynewopera", &rep, err, sizeof err);
 	check(d != NULL, "its layers import");
 	if (!d) { printf("    %s\n", err); psd_close(p); printf("test_psb: 1 failure(s)\n"); return 1; }
-	printf("    %d layers, %d pixel, %d adjustments, %d groups; effects %d drawn as %d layers, %d left out, %d switched off\n",
+	printf("    %d layers, %d pixel, %d adjustments, %d groups; effects %d drawn as %d planes, %d left out, %d switched off\n",
 		rep.layers, rep.pixel_layers, rep.adjustments, rep.groups, rep.fx_applied, rep.fx_layers, rep.fx_skipped, rep.fx_none);
 	if (rep.notes[0]) printf("    %s\n", rep.notes);
 	check(rep.fx_skipped == 0, "every layer effect is drawn, none left out");

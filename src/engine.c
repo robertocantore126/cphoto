@@ -331,8 +331,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		if (s->move_has_sel) surface_clone(&s->move_sel_pre, &d->selection);
 		s->move_dx = s->move_dy = 0;
 		s->move_last = rect_make(0, 0, 0, 0);
-		s->move_src = surface_tile_bounds(&l->pixels);
-		if (l->has_mask) s->move_src = rect_union(s->move_src, surface_tile_bounds(&l->mask));
+		s->move_src = layer_tile_bounds(l);
 		s->dragging = true;
 		s->drag_tool = TOOL_MOVE;
 		return;
@@ -368,6 +367,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		edit_end(s, t);
 		if (!rect_is_empty(r)) {
 			session_invalidate(s, r);
+			session_refresh_layer_fx(s, doc_active(d));
 			history_push(s, "Paint Bucket");
 		}
 		return;
@@ -457,7 +457,10 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		s->last_paint_y = s->stroke.last.y;
 		Tool t = s->drag_tool;
 		stroke_end(&s->stroke);
-		if (painted) history_push(s, tool_name(t));
+		if (painted) {
+			session_refresh_layer_fx(s, l);
+			history_push(s, tool_name(t));
+		}
 		break;
 	}
 	case TOOL_MOVE:
@@ -471,7 +474,21 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 				surface_free(&l->mask);
 				l->mask = moved;
 			}
+			if (l->fx_stack) {
+				for (int k = 0; k < l->fx_stack->next; k++) {
+					surface_translated(&moved, &l->fx_stack->ext[k].pixels, l->ox, l->oy);
+					surface_free(&l->fx_stack->ext[k].pixels);
+					l->fx_stack->ext[k].pixels = moved;
+				}
+				for (int k = 0; k < l->fx_stack->nover; k++) {
+					surface_translated(&moved, &l->fx_stack->over[k].pixels, l->ox, l->oy);
+					surface_free(&l->fx_stack->over[k].pixels);
+					l->fx_stack->over[k].pixels = moved;
+				}
+			}
 			l->ox = l->oy = 0;
+		} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
+			session_refresh_layer_fx(s, l);
 		}
 		surface_free(&s->move_pre);
 		if (s->move_has_sel) surface_free(&s->move_sel_pre);
@@ -506,6 +523,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		Rect r = op_gradient(d, t, (float)s->ax, (float)s->ay, (float)x, (float)y, s->fg, s->bg, &s->grad);
 		edit_end(s, t);
 		session_invalidate(s, r);
+		session_refresh_layer_fx(s, doc_active(d));
 		history_push(s, "Gradient");
 		s->sel_changed = true;
 		break;
@@ -692,6 +710,7 @@ void layer_add_mask(Session *s, bool hide_all) {
 		surface_fill_rect(&l->mask, doc_bounds(d), black);
 	}
 	s->mask_edit = true;
+	session_refresh_layer_fx(s, l);
 	mask_invalidate(s);
 	history_push(s, "Add Layer Mask");
 }
@@ -701,6 +720,7 @@ void layer_delete_mask(Session *s) {
 	if (!l || !l->has_mask) return;
 	mask_drop(l);
 	s->mask_edit = false;
+	session_refresh_layer_fx(s, l);
 	mask_invalidate(s);
 	history_push(s, "Delete Layer Mask");
 }
@@ -723,6 +743,7 @@ void layer_apply_mask(Session *s) {
 	}
 	mask_drop(l);
 	s->mask_edit = false;
+	session_refresh_layer_fx(s, l);
 	mask_invalidate(s);
 	history_push(s, "Apply Layer Mask");
 }
@@ -731,6 +752,7 @@ void layer_toggle_mask(Session *s) {
 	Layer *l = s->doc ? doc_active(s->doc) : NULL;
 	if (!l || !l->has_mask) return;
 	l->mask_enabled = !l->mask_enabled;
+	session_refresh_layer_fx(s, l);
 	mask_invalidate(s);
 	history_push(s, l->mask_enabled ? "Enable Layer Mask" : "Disable Layer Mask");
 }
@@ -834,6 +856,7 @@ static void fill_with(Session *s, const float rgba[4]) {
 	Rect r = op_fill(s->doc, t, rgba, BLEND_NORMAL, 1.0f, false);
 	edit_end(s, t);
 	session_invalidate(s, r);
+	session_refresh_layer_fx(s, doc_active(s->doc));
 	history_push(s, "Fill");
 }
 static void c_fill_fg(Session *s) { fill_with(s, s->fg); }
@@ -843,6 +866,7 @@ static void c_clear(Session *s) {
 	Rect r = op_clear(s->doc, t, s->bg);
 	edit_end(s, t);
 	session_invalidate(s, r);
+	session_refresh_layer_fx(s, doc_active(s->doc));
 	history_push(s, "Clear");
 }
 
@@ -869,13 +893,13 @@ static void c_layer_dup(Session *s) {
 	memset(&l.locks, 0, sizeof l.locks);
 	snprintf(l.name, sizeof l.name, "%.85s copy", src->name);
 	d->active = doc_insert_layer(d, d->active + 1, &l);
-	session_invalidate(s, surface_tile_bounds(&l.pixels));
+	session_invalidate(s, layer_tile_bounds(&l));
 	history_push(s, "Duplicate Layer");
 }
 static void c_layer_delete(Session *s) {
 	Document *d = s->doc;
 	if (d->nlayers <= 1) return;
-	session_invalidate(s, surface_tile_bounds(&doc_active(d)->pixels));
+	session_invalidate(s, layer_tile_bounds(doc_active(d)));
 	doc_remove_layer(d, d->active);
 	history_push(s, "Delete Layer");
 }
@@ -888,7 +912,7 @@ static void c_layer_clip(Session *s) {
 	Layer *l = doc_active(s->doc);
 	if (s->doc->active == 0 || l->is_background) return;
 	l->clipped = !l->clipped;
-	session_invalidate(s, surface_tile_bounds(&l->pixels));
+	session_invalidate(s, layer_tile_bounds(l));
 	history_push(s, l->clipped ? "Create Clipping Mask" : "Release Clipping Mask");
 }
 static void c_from_bg(Session *s) {
@@ -906,13 +930,15 @@ static void c_merge_down(Session *s) {
 	if (i <= 0) return;
 	Layer *up = &d->layers[i], *lo = &d->layers[i - 1];
 	if (up->visible) {
-		Rect r = rect_isect(surface_tile_bounds(&up->pixels), doc_bounds(d));
+		Rect r = rect_isect(layer_tile_bounds(up), doc_bounds(d));
 		if (!rect_is_empty(r)) {
 			/* a two-layer document with the lower layer as is, to reuse the compositor */
 			Document tmp = *d;
 			Layer pair[2];
 			pair[0] = *lo;
 			pair[0].blend = BLEND_NORMAL; pair[0].opacity = 1; pair[0].fill_opacity = 1; pair[0].clipped = false; pair[0].visible = true;
+			memset(&pair[0].fx, 0, sizeof pair[0].fx);
+			memset(&pair[0].fx_stack, 0, sizeof pair[0].fx_stack);
 			pair[1] = *up;
 			tmp.layers = pair;
 			tmp.nlayers = 2;
@@ -923,6 +949,7 @@ static void c_merge_down(Session *s) {
 			xfree(buf);
 			if (lo->has_mask) mask_drop(lo); /* the composite already has both masks */
 			session_invalidate(s, r);
+			session_refresh_layer_fx(s, lo);
 		}
 	}
 	doc_remove_layer(d, i);
@@ -981,6 +1008,7 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 	xfree(buf);
 	xfree(sel);
 	session_invalidate(s, r);
+	session_refresh_layer_fx(s, doc_active(d));
 	history_push(s, label);
 }
 static void c_invert(Session *s) { adjust_layer(s, 0, "Invert"); }
@@ -1010,11 +1038,14 @@ static void c_flip(Session *s, bool horizontal) {
 		Layer *l = &d->layers[i];
 		if (l->kind == LAYER_RASTER) flip_surface(&l->pixels, db, horizontal, !l->is_background);
 		if (l->has_mask) flip_surface(&l->mask, db, horizontal, false); /* the mask follows its layer */
+		session_refresh_layer_fx(s, l);
 	}
 	sel_none(d);
 	session_invalidate(s, db);
 	history_push(s, horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical");
 }
+static bool active_has_fx(Session *s) { const Layer *l = has_doc(s) ? doc_active(s->doc) : NULL; return l && l->fx && l->fx->n > 0; }
+static void c_fx_clear(Session *s) { if (s->doc) layer_fx_clear(s, s->doc->active); }
 static bool active_has_mask(Session *s) { return has_doc(s) && doc_active(s->doc)->has_mask; }
 /* Photoshop: the Background takes no mask, and a layer has one layer mask at most. */
 static bool can_add_mask(Session *s) {
@@ -1119,6 +1150,7 @@ const Command COMMANDS[] = {
 	{ "layer.mask.delete", "Delete Layer Mask", "", c_mask_delete, active_has_mask },
 	{ "layer.mask.apply", "Apply Layer Mask", "", c_mask_apply, can_apply_mask },
 	{ "layer.mask.toggle", "Disable/Enable Layer Mask", "", c_mask_toggle, active_has_mask },
+	{ "layer.style.clear", "Clear Layer Style", "", c_fx_clear, active_has_fx },
 	{ "select.all", "All", "Ctrl+A", c_sel_all, has_doc },
 	{ "select.deselect", "Deselect", "Ctrl+D", c_deselect, has_sel },
 	{ "select.inverse", "Inverse", "Shift+Ctrl+I", c_inverse, has_doc },
