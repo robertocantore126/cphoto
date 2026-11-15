@@ -72,7 +72,8 @@ void session_init(Session *s, Services sv) {
 	s->eraser.erase = true;
 	s->eraser.hardness = 1.0f;
 	s->bucket = (BucketOptions){ 32.0f, true, true, false, BLEND_NORMAL, 1.0f };
-	s->grad = (GradientOptions){ GRAD_LINEAR, false, true, BLEND_NORMAL, 1.0f, true, 0 };
+	s->grad = (GradientOptions){ GRAD_LINEAR, false, true, BLEND_NORMAL, 1.0f, true, 0, true, true, { 0 } };
+	op_gradient_init_preset(&s->grad.custom, 0, s->fg, s->bg);
 	s->wand = (WandOptions){ 32.0f, true, true, false };
 	s->last_fill_opacity = 1.0f;
 	s->last_fill_scale = 1.0f;
@@ -738,6 +739,25 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		break;
 	case TOOL_GRADIENT: {
 		if (fabs(x - s->ax) + fabs(y - s->ay) < 1.0) break;
+		if (s->grad.non_destructive && cphoto_env_on("CPHOTO_FILL_LAYERS")) {
+			FxGradient g = s->grad.custom;
+			if (!s->grad.has_custom || g.nc <= 0) op_gradient_init_preset(&g, s->grad.preset, s->fg, s->bg);
+			g.style = (int)s->grad.type;
+			g.reverse = s->grad.reverse;
+			g.dither = s->grad.dither;
+			g.has_vec = true;
+			g.x0 = (float)s->ax; g.y0 = (float)s->ay;
+			g.x1 = (float)x; g.y1 = (float)y;
+			Layer *cur = doc_active(d);
+			if (cur && cur->kind == LAYER_FILL && cur->fill_kind == FILL_GRADIENT) {
+				Layer next = *cur;
+				next.fill_grad = g;
+				layer_fill_set(s, d->active, &next, true);
+			} else {
+				layer_new_fill(s, FILL_GRADIENT, NULL, &g, 0, 1.0f, 0.0f);
+			}
+			break;
+		}
 		Layer stand, *t = edit_begin(s, &stand);
 		Rect r = op_gradient(d, t, (float)s->ax, (float)s->ay, (float)x, (float)y, s->fg, s->bg, &s->grad);
 		edit_end(s, t);

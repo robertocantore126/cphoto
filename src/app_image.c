@@ -384,6 +384,7 @@ bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, 
 	if (app_type_press(a, sx, sy, button, mods)) return true;
 	if (app_shapes_press(a, sx, sy, button, mods)) return true;
 	if (app_pen_press(a, sx, sy, button, mods)) return true;
+	if (app_gradient_press(a, sx, sy, button, mods)) return true;
 	return false;
 }
 
@@ -394,6 +395,7 @@ bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int m
 	if (app_crop_motion(a, sx, sy, mods)) return true;
 	if (app_shapes_motion(a, sx, sy, mods)) return true;
 	if (app_pen_motion(a, sx, sy, mods)) return true;
+	if (app_gradient_motion(a, sx, sy, mods)) return true;
 	return false;
 }
 
@@ -403,6 +405,7 @@ bool app_extra_canvas_release(App *a, int sx, int sy, int mods) {
 	if (app_crop_release(a, sx, sy, mods)) return true;
 	if (app_shapes_release(a, sx, sy, mods)) return true;
 	if (app_pen_release(a, sx, sy, mods)) return true;
+	if (app_gradient_release(a, sx, sy, mods)) return true;
 	return false;
 }
 
@@ -413,6 +416,7 @@ void app_extra_overlays(App *a) {
 	app_type_draw_overlay(a);
 	app_shapes_draw_overlay(a);
 	app_pen_draw_overlay(a);
+	app_gradient_draw_overlay(a);
 	app_guides_draw(a);
 }
 

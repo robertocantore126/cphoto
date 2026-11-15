@@ -79,13 +79,26 @@ typedef struct {
 	char ext[16];
 } SmartData;
 
+typedef enum {
+	GRAD_METHOD_CLASSIC = 0,
+	GRAD_METHOD_PERCEPTUAL = 1,
+	GRAD_METHOD_LINEAR = 2
+} GradMethod;
+
 typedef struct {
 	int nc, na;
 	float cat[FX_MAX_STOPS], crgb[FX_MAX_STOPS][3];
 	float aat[FX_MAX_STOPS], aalpha[FX_MAX_STOPS];
+	float cmid[FX_MAX_STOPS]; /* 0.13..0.87 (0 -> default 0.50) between color stop i and i+1 */
+	float amid[FX_MAX_STOPS]; /* 0.13..0.87 (0 -> default 0.50) between opacity stop i and i+1 */
 	int style;
+	int method;               /* GradMethod: 0=Classic sRGB, 1=Perceptual/Oklab, 2=Linear */
+	float smoothness;         /* 0.0..1.0 global smoothness curve */
 	float angle, scale;
 	bool reverse, align;
+	bool dither;
+	bool has_vec;             /* true when driven by explicit doc-space start->end vector */
+	float x0, y0, x1, y1;
 } FxGradient;
 
 #define PATH_MAX_ANCHORS 64

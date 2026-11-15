@@ -167,6 +167,49 @@ void op_pattern_sample(const PatternTile *pat, float u, float v, float out[4]) {
 	sample_tile_bilinear(pat, u, v, out);
 }
 
+static inline float grad_srgb_to_lin(float c) {
+	return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f);
+}
+
+static inline float grad_lin_to_srgb(float c) {
+	c = fclamp(c, 0.0f, 1.0f);
+	return c <= 0.0031308f ? 12.92f * c : 1.055f * powf(c, 1.0f / 2.4f) - 0.055f;
+}
+
+static void grad_to_oklab(const float rgb[3], float out[3]) {
+	float r = grad_srgb_to_lin(fclamp(rgb[0], 0.0f, 1.0f));
+	float g = grad_srgb_to_lin(fclamp(rgb[1], 0.0f, 1.0f));
+	float b = grad_srgb_to_lin(fclamp(rgb[2], 0.0f, 1.0f));
+	float l = cbrtf(fmaxf(0.41222146f * r + 0.53633255f * g + 0.051445995f * b, 0.0f));
+	float m = cbrtf(fmaxf(0.2119035f * r + 0.6806995f * g + 0.10739696f * b, 0.0f));
+	float s = cbrtf(fmaxf(0.08830246f * r + 0.28171885f * g + 0.6299787f * b, 0.0f));
+	out[0] = 0.21045426f * l + 0.7936178f * m - 0.004072047f * s;
+	out[1] = 1.9779985f * l - 2.4285922f * m + 0.4505937f * s;
+	out[2] = 0.025904037f * l + 0.78277177f * m - 0.80867577f * s;
+}
+
+static void grad_from_oklab(const float p[3], float rgb[3]) {
+	float l = p[0] + 0.39633778f * p[1] + 0.21580376f * p[2];
+	float m = p[0] - 0.105561346f * p[1] - 0.06385417f * p[2];
+	float s = p[0] - 0.08948418f * p[1] - 1.2914855f * p[2];
+	l = l * l * l; m = m * m * m; s = s * s * s;
+	rgb[0] = grad_lin_to_srgb(4.0767417f * l - 3.3077116f * m + 0.23096994f * s);
+	rgb[1] = grad_lin_to_srgb(-1.268438f * l + 2.6097574f * m - 0.34131938f * s);
+	rgb[2] = grad_lin_to_srgb(-0.0041960863f * l - 0.7034186f * m + 1.7076147f * s);
+}
+
+static float grad_bias(float u, float mid, float smooth) {
+	u = fclamp(u, 0.0f, 1.0f);
+	float m = (mid > 0.0f) ? fclamp(mid, 0.13f, 0.87f) : 0.5f;
+	float w = (u <= m) ? (0.5f * u / m) : (0.5f + 0.5f * (u - m) / (1.0f - m));
+	float sm = fclamp(smooth, 0.0f, 1.0f);
+	if (sm > 1e-4f) {
+		float ss = w * w * (3.0f - 2.0f * w);
+		w = w + (ss - w) * sm;
+	}
+	return fclamp(w, 0.0f, 1.0f);
+}
+
 void op_gradient_sample(const FxGradient *g, float t, float rgba[4]) {
 	float v = fclamp(t, 0.0f, 1.0f);
 	if (g->nc <= 0) { rgba[0] = rgba[1] = rgba[2] = v; }
@@ -177,8 +220,23 @@ void op_gradient_sample(const FxGradient *g, float t, float rgba[4]) {
 		for (int i = 1; i < g->nc; i++) {
 			if (v > g->cat[i]) continue;
 			float span = g->cat[i] - g->cat[i - 1];
-			float k = span > 1e-6f ? (v - g->cat[i - 1]) / span : 0.0f;
-			for (int c = 0; c < 3; c++) rgba[c] = g->crgb[i - 1][c] + (g->crgb[i][c] - g->crgb[i - 1][c]) * k;
+			float u = span > 1e-6f ? (v - g->cat[i - 1]) / span : 0.0f;
+			float k = grad_bias(u, g->cmid[i - 1], g->smoothness);
+			if (g->method == GRAD_METHOD_PERCEPTUAL) {
+				float a_lab[3], b_lab[3], m_lab[3];
+				grad_to_oklab(g->crgb[i - 1], a_lab);
+				grad_to_oklab(g->crgb[i], b_lab);
+				for (int c = 0; c < 3; c++) m_lab[c] = a_lab[c] + (b_lab[c] - a_lab[c]) * k;
+				grad_from_oklab(m_lab, rgba);
+			} else if (g->method == GRAD_METHOD_LINEAR) {
+				for (int c = 0; c < 3; c++) {
+					float a_lin = grad_srgb_to_lin(g->crgb[i - 1][c]);
+					float b_lin = grad_srgb_to_lin(g->crgb[i][c]);
+					rgba[c] = grad_lin_to_srgb(a_lin + (b_lin - a_lin) * k);
+				}
+			} else {
+				for (int c = 0; c < 3; c++) rgba[c] = g->crgb[i - 1][c] + (g->crgb[i][c] - g->crgb[i - 1][c]) * k;
+			}
 			break;
 		}
 	}
@@ -189,7 +247,8 @@ void op_gradient_sample(const FxGradient *g, float t, float rgba[4]) {
 	for (int i = 1; i < g->na; i++) {
 		if (v > g->aat[i]) continue;
 		float span = g->aat[i] - g->aat[i - 1];
-		float k = span > 1e-6f ? (v - g->aat[i - 1]) / span : 0.0f;
+		float u = span > 1e-6f ? (v - g->aat[i - 1]) / span : 0.0f;
+		float k = grad_bias(u, g->amid[i - 1], g->smoothness);
 		rgba[3] = g->aalpha[i - 1] + (g->aalpha[i] - g->aalpha[i - 1]) * k;
 		return;
 	}
@@ -197,13 +256,39 @@ void op_gradient_sample(const FxGradient *g, float t, float rgba[4]) {
 
 float op_gradient_t(const FxGradient *g, float x, float y, Rect bounds) {
 	const float pi = 3.14159265358979323846f;
+	float t;
+	if (g->has_vec) {
+		float vx = x - g->x0, vy = y - g->y0;
+		float dx = g->x1 - g->x0, dy = g->y1 - g->y0;
+		float len2 = dx * dx + dy * dy;
+		float len = sqrtf(len2);
+		switch (g->style) {
+		case FX_GRAD_RADIAL: t = len > 1e-4f ? sqrtf(vx * vx + vy * vy) / len : 1.0f; break;
+		case FX_GRAD_ANGLE: {
+			float a = atan2f(vy, vx) - atan2f(dy, dx);
+			t = a / (2.0f * pi);
+			t -= floorf(t);
+			break;
+		}
+		case FX_GRAD_REFLECTED: t = len2 > 1e-6f ? fabsf((vx * dx + vy * dy) / len2) : 1.0f; break;
+		case FX_GRAD_DIAMOND: {
+			float ux = len2 > 1e-6f ? (vx * dx + vy * dy) / len2 : 1.0f;
+			float uy = len2 > 1e-6f ? (-vx * dy + vy * dx) / len2 : 1.0f;
+			t = fmax2(fabsf(ux), fabsf(uy));
+			break;
+		}
+		default: t = len2 > 1e-6f ? (vx * dx + vy * dy) / len2 : 1.0f; break;
+		}
+		t = fclamp(t, 0.0f, 1.0f);
+		return g->reverse ? 1.0f - t : t;
+	}
 	float w = (float)imax(rect_w(bounds), 1), h = (float)imax(rect_h(bounds), 1);
 	float cx = (float)bounds.x0 + w * 0.5f, cy = (float)bounds.y0 + h * 0.5f;
 	float rad = g->angle * pi / 180.0f, s = sinf(rad), c = cosf(rad);
 	float dx = x - cx, dy = y - cy, along = dx * c - dy * s, across = dx * s + dy * c;
 	float len = fmaxf(sqrtf(c * w * c * w + s * h * s * h), 1.0f);
 	float chord = fmaxf(fmin2(w / fmaxf(fabsf(c), 1e-6f), h / fmaxf(fabsf(s), 1e-6f)), 1.0f);
-	float sc = fmaxf(g->scale, 1e-3f), t;
+	float sc = fmaxf(g->scale, 1e-3f);
 	chord *= sc;
 	len *= sc;
 	switch (g->style) {
@@ -218,6 +303,164 @@ float op_gradient_t(const FxGradient *g, float x, float y, Rect bounds) {
 	}
 	t = fclamp(t, 0.0f, 1.0f);
 	return g->reverse ? 1.0f - t : t;
+}
+
+void op_gradient_ensure_vec(FxGradient *g, Rect bounds) {
+	if (!g || g->has_vec) return;
+	const float pi = 3.14159265358979323846f;
+	float w = (float)imax(rect_w(bounds), 1), h = (float)imax(rect_h(bounds), 1);
+	float cx = (float)bounds.x0 + w * 0.5f, cy = (float)bounds.y0 + h * 0.5f;
+	float rad = g->angle * pi / 180.0f, s = sinf(rad), c = cosf(rad);
+	float sc = fmaxf(g->scale, 1e-3f);
+	float len = fmaxf(sqrtf(c * w * c * w + s * h * s * h), 1.0f) * sc;
+	float chord = fmaxf(fmin2(w / fmaxf(fabsf(c), 1e-6f), h / fmaxf(fabsf(s), 1e-6f)), 1.0f) * sc;
+	if (g->style == FX_GRAD_RADIAL || g->style == FX_GRAD_DIAMOND || g->style == FX_GRAD_REFLECTED || g->style == FX_GRAD_ANGLE) {
+		float r = (g->style == FX_GRAD_REFLECTED ? chord : len) * 0.5f;
+		g->x0 = cx; g->y0 = cy;
+		g->x1 = cx + c * r; g->y1 = cy - s * r;
+	} else {
+		float half = chord * 0.5f;
+		g->x0 = cx - c * half; g->y0 = cy + s * half;
+		g->x1 = cx + c * half; g->y1 = cy - s * half;
+	}
+	g->has_vec = true;
+}
+
+void op_gradient_init_preset(FxGradient *g, int preset, const float fg[4], const float bg[4]) {
+	if (!g) return;
+	int style = g->style;
+	float angle = g->angle, scale = g->scale > 0.0f ? g->scale : 1.0f;
+	bool reverse = g->reverse, align = g->align, dither = g->dither, has_vec = g->has_vec;
+	float x0 = g->x0, y0 = g->y0, x1 = g->x1, y1 = g->y1;
+	memset(g, 0, sizeof *g);
+	g->style = style; g->angle = angle; g->scale = scale;
+	g->reverse = reverse; g->align = align; g->dither = dither;
+	g->has_vec = has_vec; g->x0 = x0; g->y0 = y0; g->x1 = x1; g->y1 = y1;
+	g->method = GRAD_METHOD_PERCEPTUAL;
+	g->smoothness = 1.0f;
+	for (int i = 0; i < FX_MAX_STOPS; i++) { g->cmid[i] = 0.5f; g->amid[i] = 0.5f; }
+
+	g->na = 2;
+	g->aat[0] = 0.0f; g->aat[1] = 1.0f;
+	g->aalpha[0] = 1.0f; g->aalpha[1] = 1.0f;
+
+	if (preset == 1) { /* FG to Transparent */
+		g->nc = 2; g->cat[0] = 0.0f; g->cat[1] = 1.0f;
+		memcpy(g->crgb[0], fg, 12); memcpy(g->crgb[1], fg, 12);
+		g->aalpha[0] = fg[3]; g->aalpha[1] = 0.0f;
+	} else if (preset == 2) { /* Black to White */
+		g->nc = 2; g->cat[0] = 0.0f; g->cat[1] = 1.0f;
+		g->crgb[1][0] = g->crgb[1][1] = g->crgb[1][2] = 1.0f;
+	} else if (preset == 3) { /* Spectrum */
+		static const float sp[7][3] = {
+			{ 1, 0, 0 }, { 1, 1, 0 }, { 0, 1, 0 }, { 0, 1, 1 }, { 0, 0, 1 }, { 1, 0, 1 }, { 1, 0, 0 }
+		};
+		g->nc = 7;
+		for (int i = 0; i < 7; i++) {
+			g->cat[i] = (float)i / 6.0f;
+			memcpy(g->crgb[i], sp[i], 12);
+		}
+	} else if (preset == 4) { /* Sunset */
+		g->nc = 4;
+		g->cat[0] = 0.0f;  g->crgb[0][0] = 0.16f; g->crgb[0][1] = 0.09f; g->crgb[0][2] = 0.34f;
+		g->cat[1] = 0.38f; g->crgb[1][0] = 0.78f; g->crgb[1][1] = 0.21f; g->crgb[1][2] = 0.38f;
+		g->cat[2] = 0.74f; g->crgb[2][0] = 0.98f; g->crgb[2][1] = 0.56f; g->crgb[2][2] = 0.22f;
+		g->cat[3] = 1.0f;  g->crgb[3][0] = 1.00f; g->crgb[3][1] = 0.89f; g->crgb[3][2] = 0.54f;
+	} else if (preset == 5) { /* Ocean */
+		g->nc = 3;
+		g->cat[0] = 0.0f;  g->crgb[0][0] = 0.04f; g->crgb[0][1] = 0.15f; g->crgb[0][2] = 0.36f;
+		g->cat[1] = 0.52f; g->crgb[1][0] = 0.08f; g->crgb[1][1] = 0.55f; g->crgb[1][2] = 0.68f;
+		g->cat[2] = 1.0f;  g->crgb[2][0] = 0.62f; g->crgb[2][1] = 0.94f; g->crgb[2][2] = 0.88f;
+	} else { /* FG to BG */
+		g->nc = 2; g->cat[0] = 0.0f; g->cat[1] = 1.0f;
+		memcpy(g->crgb[0], fg, 12); memcpy(g->crgb[1], bg, 12);
+		g->aalpha[0] = fg[3]; g->aalpha[1] = bg[3];
+	}
+}
+
+int op_gradient_sort_color_stops(FxGradient *g, int track_idx) {
+	if (!g || g->nc <= 1) return track_idx;
+	int n = imin(g->nc, FX_MAX_STOPS);
+	for (int i = 1; i < n; i++) {
+		float p = fclamp(g->cat[i], 0.0f, 1.0f), m = g->cmid[i];
+		float rgb[3] = { g->crgb[i][0], g->crgb[i][1], g->crgb[i][2] };
+		int j = i - 1;
+		while (j >= 0 && g->cat[j] > p) {
+			g->cat[j + 1] = g->cat[j];
+			g->cmid[j + 1] = g->cmid[j];
+			memcpy(g->crgb[j + 1], g->crgb[j], 12);
+			if (track_idx == j) track_idx = j + 1;
+			else if (track_idx == j + 1) track_idx = j;
+			j--;
+		}
+		g->cat[j + 1] = p;
+		g->cmid[j + 1] = m;
+		memcpy(g->crgb[j + 1], rgb, 12);
+		if (track_idx == i) track_idx = j + 1;
+	}
+	return track_idx;
+}
+
+int op_gradient_sort_alpha_stops(FxGradient *g, int track_idx) {
+	if (!g || g->na <= 1) return track_idx;
+	int n = imin(g->na, FX_MAX_STOPS);
+	for (int i = 1; i < n; i++) {
+		float p = fclamp(g->aat[i], 0.0f, 1.0f), a = g->aalpha[i], m = g->amid[i];
+		int j = i - 1;
+		while (j >= 0 && g->aat[j] > p) {
+			g->aat[j + 1] = g->aat[j];
+			g->aalpha[j + 1] = g->aalpha[j];
+			g->amid[j + 1] = g->amid[j];
+			if (track_idx == j) track_idx = j + 1;
+			else if (track_idx == j + 1) track_idx = j;
+			j--;
+		}
+		g->aat[j + 1] = p;
+		g->aalpha[j + 1] = a;
+		g->amid[j + 1] = m;
+		if (track_idx == i) track_idx = j + 1;
+	}
+	return track_idx;
+}
+
+int op_gradient_add_color_stop(FxGradient *g, float pos, const float rgb[3]) {
+	if (!g || g->nc >= FX_MAX_STOPS) return -1;
+	int k = g->nc++;
+	g->cat[k] = fclamp(pos, 0.0f, 1.0f);
+	memcpy(g->crgb[k], rgb, 12);
+	g->cmid[k] = 0.5f;
+	return op_gradient_sort_color_stops(g, k);
+}
+
+int op_gradient_del_color_stop(FxGradient *g, int idx) {
+	if (!g || g->nc <= 2 || idx < 0 || idx >= g->nc) return idx;
+	for (int i = idx; i < g->nc - 1; i++) {
+		g->cat[i] = g->cat[i + 1];
+		g->cmid[i] = g->cmid[i + 1];
+		memcpy(g->crgb[i], g->crgb[i + 1], 12);
+	}
+	g->nc--;
+	return iclamp(idx, 0, g->nc - 1);
+}
+
+int op_gradient_add_alpha_stop(FxGradient *g, float pos, float alpha) {
+	if (!g || g->na >= FX_MAX_STOPS) return -1;
+	int k = g->na++;
+	g->aat[k] = fclamp(pos, 0.0f, 1.0f);
+	g->aalpha[k] = fclamp(alpha, 0.0f, 1.0f);
+	g->amid[k] = 0.5f;
+	return op_gradient_sort_alpha_stops(g, k);
+}
+
+int op_gradient_del_alpha_stop(FxGradient *g, int idx) {
+	if (!g || g->na <= 2 || idx < 0 || idx >= g->na) return idx;
+	for (int i = idx; i < g->na - 1; i++) {
+		g->aat[i] = g->aat[i + 1];
+		g->aalpha[i] = g->aalpha[i + 1];
+		g->amid[i] = g->amid[i + 1];
+	}
+	g->na--;
+	return iclamp(idx, 0, g->na - 1);
 }
 
 Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale, float angle_deg, BlendMode mode, float opacity, bool preserve_alpha) {

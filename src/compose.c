@@ -271,8 +271,14 @@ static void fill_layer_at(const Layer *l, const Document *d, int x0, int y0, int
 		Rect b = doc_bounds(d);
 		for (int y = 0; y < h; y++)
 			for (int x = 0; x < w; x++) {
-				float t = op_gradient_t(&l->fill_grad, (float)(x0 + x * step) + 0.5f, (float)(y0 + y * step) + 0.5f, b);
-				op_gradient_sample(&l->fill_grad, t, src + ((size_t)y * w + x) * 4);
+				int px = x0 + x * step, py = y0 + y * step;
+				float t = op_gradient_t(&l->fill_grad, (float)px + 0.5f, (float)py + 0.5f, b);
+				float *dst = src + ((size_t)y * w + x) * 4;
+				op_gradient_sample(&l->fill_grad, t, dst);
+				if (l->fill_grad.dither) {
+					float n = (dither_noise(px, py) - 0.5f) / 255.0f;
+					for (int c = 0; c < 3; c++) dst[c] = fclamp(dst[c] + n, 0.0f, 1.0f);
+				}
 			}
 		return;
 	}

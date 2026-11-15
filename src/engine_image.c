@@ -582,12 +582,8 @@ void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGrad
 	else { memcpy(l.fill_rgb, s->fg, 3 * sizeof(float)); l.fill_rgb[3] = 1.0f; }
 	if (grad) l.fill_grad = *grad;
 	else {
-		l.fill_grad.nc = 2; l.fill_grad.cat[0] = 0.0f; l.fill_grad.cat[1] = 1.0f;
-		memcpy(l.fill_grad.crgb[0], s->fg, 3 * sizeof(float));
-		memcpy(l.fill_grad.crgb[1], s->bg, 3 * sizeof(float));
-		l.fill_grad.na = 2; l.fill_grad.aat[0] = 0.0f; l.fill_grad.aat[1] = 1.0f;
-		l.fill_grad.aalpha[0] = 1.0f; l.fill_grad.aalpha[1] = 0.0f;
-		l.fill_grad.angle = 90.0f; l.fill_grad.scale = 1.0f; l.fill_grad.align = true;
+		op_gradient_init_preset(&l.fill_grad, 0, s->fg, s->bg);
+		l.fill_grad.angle = 90.0f; l.fill_grad.scale = 1.0f; l.fill_grad.align = true; l.fill_grad.dither = true;
 	}
 	l.fill_pat_kind = pat_kind;
 	l.fill_pat_scale = fmaxf(pat_scale, 0.05f);

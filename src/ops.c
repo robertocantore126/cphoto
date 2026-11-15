@@ -444,7 +444,14 @@ static void grad_px(void *ctx, int x, int y, float *px, float c) {
 	default: t = g->len2 > 0 ? (vx * g->dx + vy * g->dy) / g->len2 : 1.0f; break;
 	}
 	float col[4];
-	op_gradient_eval_preset(g->o->preset, g->o->transparency, g->o->reverse, t, g->fg, g->bg, col);
+	if (g->o->has_custom && g->o->custom.nc >= 1) {
+		float gt = fclamp(t, 0.0f, 1.0f);
+		if (g->o->reverse) gt = 1.0f - gt;
+		op_gradient_sample(&g->o->custom, gt, col);
+		if (!g->o->transparency) col[3] = 1.0f;
+	} else {
+		op_gradient_eval_preset(g->o->preset, g->o->transparency, g->o->reverse, t, g->fg, g->bg, col);
+	}
 	if (g->o->dither) {
 		float n = (dither_noise(x, y) - 0.5f) / 255.0f;
 		for (int i = 0; i < 3; i++) col[i] = fclamp(col[i] + n, 0, 1);

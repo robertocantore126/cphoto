@@ -616,6 +616,11 @@ static void fill_properties(App *a, Rect body, Layer *l) {
 			y += S(u, 26);
 		}
 	} else if (l->fill_kind == FILL_GRADIENT) {
+		bool ed_ch = false, ed_cm = false;
+		int eh = gui_grad_editor(a, uid("pf.ged", 0), rect_make(body.x0 + pad - S(u, 6), y, body.x1 - pad + S(u, 6), body.y1), &next.fill_grad, &ed_ch, &ed_cm);
+		if (ed_ch) ch = true;
+		if (ed_cm) commit = true;
+		y += eh + S(u, 8);
 		static const char *styles[] = { "Linear", "Radial", "Angle", "Reflected", "Diamond" };
 		int st = next.fill_grad.style;
 		if (ui_dropdown(u, uid("pf.gs", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), styles, 5, &st, NULL) && st != next.fill_grad.style) {
@@ -624,12 +629,13 @@ static void fill_properties(App *a, Rect body, Layer *l) {
 		y += fh + S(u, 8);
 		float ang = next.fill_grad.angle, sc = next.fill_grad.scale * 100.0f;
 		int rn = ui_number(u, uid("pf.ga", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), &ang, -180, 180, 1, "\xC2\xB0", 0);
-		if (rn) { next.fill_grad.angle = ang; ch = true; if (rn == 2) commit = true; }
+		if (rn) { next.fill_grad.angle = ang; next.fill_grad.has_vec = false; ch = true; if (rn == 2) commit = true; }
 		y += fh + S(u, 8);
 		int sn = ui_number(u, uid("pf.gsc", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), &sc, 10, 150, 1, "%", 0);
-		if (sn) { next.fill_grad.scale = sc * 0.01f; ch = true; if (sn == 2) commit = true; }
+		if (sn) { next.fill_grad.scale = sc * 0.01f; next.fill_grad.has_vec = false; ch = true; if (sn == 2) commit = true; }
 		y += fh + S(u, 8);
-		if (ui_checkbox(u, uid("pf.grv", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), "Reverse", &next.fill_grad.reverse)) ch = commit = true;
+		if (ui_checkbox(u, uid("pf.grv", 0), rect_make(body.x0 + pad, y, S(u, 90), y + fh), "Reverse", &next.fill_grad.reverse)) ch = commit = true;
+		if (ui_checkbox(u, uid("pf.gdth", 0), rect_make(body.x0 + pad + S(u, 96), y, body.x1 - pad, y + fh), "Dither", &next.fill_grad.dither)) ch = commit = true;
 	} else {
 		static const char *pnames[] = { "Checkerboard", "Diagonal Stripes", "Dots", "Crosshatch", "Brick", "Hex Grid" };
 		int pk = next.fill_pat_kind;

@@ -44,7 +44,10 @@ typedef struct {
 	BlendMode mode;
 	float opacity;
 	bool transparency;
-	int preset; /* 0=FG->BG, 1=FG->Transparent, 2=Black->White, 3=Spectrum */
+	int preset; /* 0=FG->BG, 1=FG->Transparent, 2=Black->White, 3=Spectrum, 4=Sunset, 5=Ocean */
+	bool non_destructive;
+	bool has_custom;
+	FxGradient custom;
 } GradientOptions;
 void op_gradient_eval_preset(int preset, bool transparency, bool reverse, float t, const float fg[4], const float bg[4], float out[4]);
 Rect op_gradient(Document *d, Layer *l, float x0, float y0, float x1, float y1, const float fg[4], const float bg[4], const GradientOptions *o);
@@ -124,6 +127,14 @@ Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale,
 
 void op_gradient_sample(const FxGradient *g, float t, float rgba[4]);
 float op_gradient_t(const FxGradient *g, float x, float y, Rect bounds);
+void op_gradient_init_preset(FxGradient *g, int preset, const float fg[4], const float bg[4]);
+void op_gradient_ensure_vec(FxGradient *g, Rect bounds);
+int op_gradient_add_color_stop(FxGradient *g, float pos, const float rgb[3]);
+int op_gradient_del_color_stop(FxGradient *g, int idx);
+int op_gradient_add_alpha_stop(FxGradient *g, float pos, float alpha);
+int op_gradient_del_alpha_stop(FxGradient *g, int idx);
+int op_gradient_sort_color_stops(FxGradient *g, int track_idx);
+int op_gradient_sort_alpha_stops(FxGradient *g, int track_idx);
 
 /* Destructive tone / color adjustments (ops_tone.c, FX9). */
 typedef struct {
