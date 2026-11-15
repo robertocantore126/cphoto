@@ -183,6 +183,12 @@ typedef struct App {
 	/* M3-D: rotated canvas navigation & Windows Ink pen */
 	double view_angle;
 	bool rot_drag;
+
+	/* PF2.1: dirty-chrome tracking for partial UI redraw */
+	bool dirty_chrome, chrome_valid, chrome_overlay_prev;
+	int chrome_w, chrome_h, chrome_theme, chrome_tool;
+	uint64_t chrome_serial, chrome_doc_id;
+	double chrome_zoom;
 	double rot_start_mouse_ang, rot_start_view_ang;
 	bool scrubby_zoom, zoom_moved;
 	int zoom_sx, zoom_sy;

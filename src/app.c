@@ -153,6 +153,28 @@ static void draw_dialogs(App *a) {
 	}
 }
 
+static void app_draw_chrome(App *a, Rect tab, Rect tools, Rect strip, Rect dock, Rect opt, Rect status, bool menu_owns_press) {
+	Ui *u = &a->ui;
+	PC_ZONE_BEGIN_ID(panels, "ui.panels", CAT_UI);
+	{ PC_ZONE_BEGIN("ui.tab", CAT_UI); gui_doc_tab(a, tab); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("ui.toolbar", CAT_UI); gui_toolbox(a, tools); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("ui.dock", CAT_UI); gui_dock(a, strip, dock); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("ui.options", CAT_UI); gui_options_bar(a, opt); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("ui.status", CAT_UI); gui_status_bar(a, status); PC_ZONE_END(); }
+	PC_ZONE_END_ID(panels);
+	if (menu_owns_press) u->press_consumed = false;
+	{ PC_ZONE_BEGIN("ui.menubar", CAT_UI); gui_menu_bar(a); PC_ZONE_END(); }
+	a->chrome_valid = true;
+	a->dirty_chrome = false;
+	a->chrome_w = u->fb.w;
+	a->chrome_h = u->fb.h;
+	a->chrome_theme = a->theme;
+	a->chrome_doc_id = a->s.doc ? a->s.doc->id : 0;
+	a->chrome_serial = a->s.edit_serial;
+	a->chrome_tool = a->s.tool;
+	a->chrome_zoom = a->zoom;
+}
+
 void app_frame(App *a) {
 	PC_ZONE_BEGIN("ui.frame", CAT_UI);
 	double t0 = now_ms();
@@ -199,6 +221,15 @@ void app_frame(App *a) {
 	Rect tab = rect_make(tools.x1, opt.y1, strip.x0, opt.y1 + S(u, TAB_H));
 	a->canvas_r = rect_make(tools.x1, tab.y1, strip.x0, status.y0);
 
+	uint64_t cur_doc = a->s.doc ? a->s.doc->id : 0;
+	bool need_chrome = !a->chrome_valid || a->dirty_chrome || a->chrome_overlay_prev ||
+		W != a->chrome_w || H != a->chrome_h || a->theme != a->chrome_theme ||
+		modal || ui_popup_open(u) || gui_menu_open() || a->hud || a->job_active || a->thumbs_pending ||
+		u->pressed || u->released || u->wheel != 0.0f || u->nkeys > 0 || u->nchars > 0 || u->focus != 0 ||
+		cur_doc != a->chrome_doc_id || a->s.edit_serial != a->chrome_serial || a->s.tool != a->chrome_tool ||
+		(!rect_contains(a->canvas_r, u->mx, u->my) && u->mx > -5000);
+
+	fb_set_clip(fb, a->canvas_r);
 	if (a->s.doc) {
 		app_extra_frame_sync(a);
 		if (!a->view_fitted) app_fit(a);
@@ -207,16 +238,16 @@ void app_frame(App *a) {
 	} else {
 		gui_start_screen(a, a->canvas_r);
 	}
-	PC_ZONE_BEGIN_ID(panels, "ui.panels", CAT_UI);
-	{ PC_ZONE_BEGIN("ui.tab", CAT_UI); gui_doc_tab(a, tab); PC_ZONE_END(); }
-	{ PC_ZONE_BEGIN("ui.toolbar", CAT_UI); gui_toolbox(a, tools); PC_ZONE_END(); }
-	{ PC_ZONE_BEGIN("ui.dock", CAT_UI); gui_dock(a, strip, dock); PC_ZONE_END(); }
-	{ PC_ZONE_BEGIN("ui.options", CAT_UI); gui_options_bar(a, opt); PC_ZONE_END(); }
-	{ PC_ZONE_BEGIN("ui.status", CAT_UI); gui_status_bar(a, status); PC_ZONE_END(); }
-	PC_ZONE_END_ID(panels);
-	/* the menu bar last, so its popups sit over the workspace */
-	if (menu_owns_press) u->press_consumed = false;
-	{ PC_ZONE_BEGIN("ui.menubar", CAT_UI); gui_menu_bar(a); PC_ZONE_END(); }
+	fb_reset_clip(fb);
+
+	if (need_chrome) {
+		app_draw_chrome(a, tab, tools, strip, dock, opt, status, menu_owns_press);
+	} else if (a->zoom != a->chrome_zoom) {
+		PC_ZONE_BEGIN("ui.status", CAT_UI);
+		gui_status_bar(a, status);
+		PC_ZONE_END();
+		a->chrome_zoom = a->zoom;
+	}
 	app_draw_toasts(a);
 	if (a->hud) app_draw_hud(a);
 	if (!modal) {
@@ -225,6 +256,7 @@ void app_frame(App *a) {
 		app_context_menu_poll(a);
 		ui_draw_popup(u);
 	}
+	a->chrome_overlay_prev = modal || ui_popup_open(u) || gui_menu_open() || a->hud;
 	if (modal) {
 		u->pressed = sv_pressed; u->released = sv_released; u->dbl = sv_dbl;
 		u->wheel = sv_wheel; u->nkeys = sv_nkeys; u->nchars = sv_nchars;
@@ -390,6 +422,7 @@ static bool ask_save(App *a, int action) {
 bool app_wants_close(App *a) { return ask_save(a, 4); }
 
 void app_command(App *a, const char *raw) {
+	a->dirty_chrome = true;
 	Session *s = &a->s;
 	Rect c = a->canvas_r;
 	const char *id = gui_alias(raw);

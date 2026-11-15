@@ -10,7 +10,7 @@ static HFONT g_fonts[FONT_COUNT];
 static int g_font_height[FONT_COUNT];
 static bool g_inter = false;
 
-/* ---- cache ---- */
+/* ---- LRU cache + per-glyph numeric fast path ---- */
 
 typedef struct {
 	uint32_t hash;
@@ -18,23 +18,53 @@ typedef struct {
 	char *s;
 	int w, h;
 	uint8_t *mask;
+	int prev, next;
+	bool used;
 } TextEntry;
 
+typedef struct {
+	bool ready;
+	int w, h;
+	uint8_t *mask;
+} GlyphEntry;
+
 #define TEXT_SLOTS 8192
-#define TEXT_MAX 6000
-static TextEntry g_text[TEXT_SLOTS];
-static int g_ntext;
+#define TEXT_MAX 4096
+static TextEntry g_entries[TEXT_MAX];
+static int g_ht[TEXT_SLOTS];
+static bool g_ht_init;
+static int g_head = -1, g_tail = -1, g_ntext;
+static GlyphEntry g_glyphs[FONT_COUNT][128];
+
+static void ht_init_once(void) {
+	if (!g_ht_init) {
+		for (int i = 0; i < TEXT_SLOTS; i++) g_ht[i] = -1;
+		g_ht_init = true;
+	}
+}
 
 static void cache_clear(void) {
+	ht_init_once();
 	int dropped = 0;
-	for (int i = 0; i < TEXT_SLOTS; i++) {
-		if (!g_text[i].s) continue;
-		xfree(g_text[i].s);
-		xfree(g_text[i].mask);
+	for (int i = 0; i < TEXT_MAX; i++) {
+		if (!g_entries[i].used) continue;
+		xfree(g_entries[i].s);
+		xfree(g_entries[i].mask);
+		g_entries[i].used = false;
+		g_entries[i].s = NULL;
+		g_entries[i].mask = NULL;
 		dropped++;
 	}
-	memset(g_text, 0, sizeof g_text);
+	for (int i = 0; i < TEXT_SLOTS; i++) g_ht[i] = -1;
+	g_head = g_tail = -1;
 	g_ntext = 0;
+	for (int f = 0; f < FONT_COUNT; f++) {
+		for (int c = 0; c < 128; c++) {
+			xfree(g_glyphs[f][c].mask);
+			g_glyphs[f][c].mask = NULL;
+			g_glyphs[f][c].ready = false;
+		}
+	}
 	PC_COUNT(C_TEXT_EVICT, dropped);
 }
 
@@ -124,19 +154,72 @@ static uint32_t text_hash(int font, const char *s) {
 	return h ? h : 1;
 }
 
-static const TextEntry *lookup(FontId f, const char *s) {
-	uint32_t h = text_hash(f, s);
+static void lru_unlink(int idx) {
+	TextEntry *e = &g_entries[idx];
+	if (e->prev >= 0) g_entries[e->prev].next = e->next; else g_head = e->next;
+	if (e->next >= 0) g_entries[e->next].prev = e->prev; else g_tail = e->prev;
+	e->prev = e->next = -1;
+}
+
+static void lru_push_front(int idx) {
+	TextEntry *e = &g_entries[idx];
+	e->prev = -1;
+	e->next = g_head;
+	if (g_head >= 0) g_entries[g_head].prev = idx;
+	g_head = idx;
+	if (g_tail < 0) g_tail = idx;
+}
+
+static void ht_remove(uint32_t h, int idx) {
 	uint32_t i = h & (TEXT_SLOTS - 1);
-	for (; g_text[i].s; i = (i + 1) & (TEXT_SLOTS - 1))
-		if (g_text[i].hash == h && g_text[i].font == (int)f && strcmp(g_text[i].s, s) == 0) {
-			PC_COUNT(C_TEXT_HIT, 1);
-			return &g_text[i];
+	for (; g_ht[i] != -1; i = (i + 1) & (TEXT_SLOTS - 1))
+		if (g_ht[i] == idx) { g_ht[i] = -2; return; }
+}
+
+static void raster_mask(FontId f, const wchar_t *w, int n, int gw, int gh, uint8_t *mask) {
+	if (gw <= 0 || gh <= 0 || n <= 0) return;
+	raster_target(gw, gh);
+	memset(g_rbits, 0, (size_t)g_rw * g_rh * 4);
+	HGDIOBJ o2 = SelectObject(g_rdc, g_fonts[f]);
+	TextOutW(g_rdc, 0, 0, w, n);
+	SelectObject(g_rdc, o2);
+	GdiFlush();
+	for (int y = 0; y < gh; y++)
+		for (int x = 0; x < gw; x++) {
+			uint32_t p = g_rbits[(size_t)y * g_rw + x];
+			int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
+			mask[(size_t)y * gw + x] = (uint8_t)imax(r, imax(g, b));
 		}
+}
+
+static const TextEntry *lookup(FontId f, const char *s) {
+	ht_init_once();
+	uint32_t h = text_hash(f, s);
+	uint32_t i = h & (TEXT_SLOTS - 1), first_tomb = UINT32_MAX;
+	for (; g_ht[i] != -1; i = (i + 1) & (TEXT_SLOTS - 1)) {
+		if (g_ht[i] == -2) { if (first_tomb == UINT32_MAX) first_tomb = i; continue; }
+		int idx = g_ht[i];
+		if (g_entries[idx].hash == h && g_entries[idx].font == (int)f && strcmp(g_entries[idx].s, s) == 0) {
+			PC_COUNT(C_TEXT_HIT, 1);
+			if (idx != g_head) { lru_unlink(idx); lru_push_front(idx); }
+			return &g_entries[idx];
+		}
+	}
+	uint32_t slot = first_tomb != UINT32_MAX ? first_tomb : i;
 	PC_COUNT(C_TEXT_MISS, 1);
 	PC_ZONE_BEGIN("gfx.text_raster", CAT_UI);
-	if (g_ntext >= TEXT_MAX) { /* full: start over (counted as evictions) */
-		cache_clear();
-		i = h & (TEXT_SLOTS - 1);
+	int idx;
+	if (g_ntext >= TEXT_MAX) {
+		idx = g_tail;
+		lru_unlink(idx);
+		ht_remove(g_entries[idx].hash, idx);
+		xfree(g_entries[idx].s);
+		xfree(g_entries[idx].mask);
+		PC_COUNT(C_TEXT_EVICT, 1);
+		/* re-probe in case ht_remove freed a slot */
+		for (slot = h & (TEXT_SLOTS - 1); g_ht[slot] >= 0; slot = (slot + 1) & (TEXT_SLOTS - 1)) {}
+	} else {
+		idx = g_ntext++;
 	}
 	wchar_t w[512];
 	int n = to_wide(s, w, 512);
@@ -145,33 +228,60 @@ static const TextEntry *lookup(FontId f, const char *s) {
 	SIZE sz = { 0 };
 	GetTextExtentPoint32W(md, w, n, &sz);
 	SelectObject(md, old);
-	TextEntry *e = &g_text[i];
+	TextEntry *e = &g_entries[idx];
 	e->hash = h;
 	e->font = f;
 	e->s = xstrdup(s);
 	e->w = sz.cx;
 	e->h = g_font_height[f];
 	e->mask = xcalloc((size_t)imax(1, e->w) * imax(1, e->h), 1);
-	if (e->w > 0 && n > 0) {
-		raster_target(e->w, e->h);
-		memset(g_rbits, 0, (size_t)g_rw * g_rh * 4);
-		HGDIOBJ o2 = SelectObject(g_rdc, g_fonts[f]);
-		TextOutW(g_rdc, 0, 0, w, n);
-		SelectObject(g_rdc, o2);
-		GdiFlush();
-		for (int y = 0; y < e->h; y++)
-			for (int x = 0; x < e->w; x++) {
-				uint32_t p = g_rbits[(size_t)y * g_rw + x];
-				int r = (p >> 16) & 255, g = (p >> 8) & 255, b = p & 255;
-				e->mask[(size_t)y * e->w + x] = (uint8_t)imax(r, imax(g, b));
-			}
-	}
-	g_ntext++;
+	e->used = true;
+	raster_mask(f, w, n, e->w, e->h, e->mask);
+	g_ht[slot] = idx;
+	lru_push_front(idx);
 	PC_ZONE_END();
 	return e;
 }
 
-int text_width(FontId f, const char *s) { return *s ? lookup(f, s)->w : 0; }
+static bool is_num_char(uint8_t c) {
+	return (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == '%' ||
+	       c == 'p' || c == 'x' || c == ' ' || c == ':' || c == ',' || c == '/';
+}
+
+static bool is_num_str(const char *s) {
+	int len = 0;
+	for (; s[len]; len++) {
+		if (!is_num_char((uint8_t)s[len]) || len >= 32) return false;
+	}
+	return len > 0;
+}
+
+static const GlyphEntry *glyph_get(FontId f, uint8_t ch) {
+	GlyphEntry *g = &g_glyphs[f][ch];
+	if (g->ready) return g;
+	wchar_t w[2] = { (wchar_t)ch, 0 };
+	HDC md = measure_dc();
+	HGDIOBJ old = SelectObject(md, g_fonts[f]);
+	SIZE sz = { 0 };
+	GetTextExtentPoint32W(md, w, 1, &sz);
+	SelectObject(md, old);
+	g->w = sz.cx;
+	g->h = g_font_height[f];
+	g->mask = xcalloc((size_t)imax(1, g->w) * imax(1, g->h), 1);
+	raster_mask(f, w, 1, g->w, g->h, g->mask);
+	g->ready = true;
+	return g;
+}
+
+int text_width(FontId f, const char *s) {
+	if (!*s) return 0;
+	if (is_num_str(s)) {
+		int w = 0;
+		for (const char *p = s; *p; p++) w += glyph_get(f, (uint8_t)*p)->w;
+		return w;
+	}
+	return lookup(f, s)->w;
+}
 int text_height(FontId f) { return g_font_height[f]; }
 
 /* GDI path with an end ellipsis, for strings wider than their rect (rare, counted). */
@@ -195,24 +305,12 @@ static void draw_text_gdi(Fb *fb, Rect r, const char *s, FontId f, Color c, int 
 	GdiFlush();
 }
 
-void draw_text(Fb *fb, Rect r, const char *s, FontId f, Color c, int align) {
-	if (!*s) return;
-	Rect cr = rect_isect(r, fb->clip);
-	if (rect_is_empty(cr)) return;
-	PC_ZONE_BEGIN("gfx.text", CAT_UI);
-	const TextEntry *e = lookup(f, s);
-	if (e->w > rect_w(r)) {
-		PC_COUNT(C_TEXT_FALLBACK, 1);
-		draw_text_gdi(fb, r, s, f, c, align, cr);
-		PC_ZONE_END();
-		return;
-	}
-	int x0 = align == ALIGN_CENTER ? (r.x0 + r.x1 - e->w) / 2 : align == ALIGN_RIGHT ? r.x1 - e->w : r.x0;
-	int y0 = r.y0 + (rect_h(r) - e->h) / 2;
-	Rect dst = rect_isect(rect_xywh(x0, y0, e->w, e->h), cr);
+static void blit_mask(Fb *fb, int x0, int y0, int mw, int mh, const uint8_t *mask, Color c, Rect cr) {
+	Rect dst = rect_isect(rect_xywh(x0, y0, mw, mh), cr);
+	if (rect_is_empty(dst)) return;
 	int cr_ = (c >> 16) & 255, cg = (c >> 8) & 255, cb = c & 255, ca = (int)(c >> 24);
 	for (int y = dst.y0; y < dst.y1; y++) {
-		const uint8_t *m = e->mask + (size_t)(y - y0) * e->w + (dst.x0 - x0);
+		const uint8_t *m = mask + (size_t)(y - y0) * mw + (dst.x0 - x0);
 		uint32_t *p = fb->px + (size_t)y * fb->w + dst.x0;
 		for (int x = dst.x0; x < dst.x1; x++, m++, p++) {
 			int a = (*m * ca + 127) / 255;
@@ -225,5 +323,37 @@ void draw_text(Fb *fb, Rect r, const char *s, FontId f, Color c, int align) {
 			*p = 0xFF000000u | ((uint32_t)rr << 16) | ((uint32_t)gg << 8) | (uint32_t)bb;
 		}
 	}
+}
+
+void draw_text(Fb *fb, Rect r, const char *s, FontId f, Color c, int align) {
+	if (!*s) return;
+	Rect cr = rect_isect(r, fb->clip);
+	if (rect_is_empty(cr)) return;
+	PC_ZONE_BEGIN("gfx.text", CAT_UI);
+	if (is_num_str(s)) {
+		int tw = text_width(f, s), th = g_font_height[f];
+		if (tw <= rect_w(r)) {
+			int x0 = align == ALIGN_CENTER ? (r.x0 + r.x1 - tw) / 2 : align == ALIGN_RIGHT ? r.x1 - tw : r.x0;
+			int y0 = r.y0 + (rect_h(r) - th) / 2;
+			for (const char *p = s; *p; p++) {
+				const GlyphEntry *g = glyph_get(f, (uint8_t)*p);
+				blit_mask(fb, x0, y0, g->w, g->h, g->mask, c, cr);
+				x0 += g->w;
+			}
+			PC_COUNT(C_TEXT_HIT, 1);
+			PC_ZONE_END();
+			return;
+		}
+	}
+	const TextEntry *e = lookup(f, s);
+	if (e->w > rect_w(r)) {
+		PC_COUNT(C_TEXT_FALLBACK, 1);
+		draw_text_gdi(fb, r, s, f, c, align, cr);
+		PC_ZONE_END();
+		return;
+	}
+	int x0 = align == ALIGN_CENTER ? (r.x0 + r.x1 - e->w) / 2 : align == ALIGN_RIGHT ? r.x1 - e->w : r.x0;
+	int y0 = r.y0 + (rect_h(r) - e->h) / 2;
+	blit_mask(fb, x0, y0, e->w, e->h, e->mask, c, cr);
 	PC_ZONE_END();
 }

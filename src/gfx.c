@@ -60,18 +60,29 @@ void blend_px(Fb *fb, int x, int y, Color c, int cov) {
 }
 
 void fill_rect(Fb *fb, Rect r, Color c) {
-	GdiFlush();
 	r = rect_isect(r, fb->clip);
 	if (rect_is_empty(r)) return;
-	if ((c >> 24) == 255) {
+	uint32_t ca = c >> 24;
+	if (ca == 0) return;
+	if (ca == 255) {
 		for (int y = r.y0; y < r.y1; y++) {
 			uint32_t *p = fb->px + (size_t)y * fb->w + r.x0;
 			for (int x = r.x0; x < r.x1; x++) *p++ = c;
 		}
 		return;
 	}
-	for (int y = r.y0; y < r.y1; y++)
-		for (int x = r.x0; x < r.x1; x++) blend_px(fb, x, y, c, 255);
+	int a = (int)ca, ia = 255 - a;
+	int sr = (int)((c >> 16) & 255) * a, sg = (int)((c >> 8) & 255) * a, sb = (int)(c & 255) * a;
+	for (int y = r.y0; y < r.y1; y++) {
+		uint32_t *p = fb->px + (size_t)y * fb->w + r.x0;
+		for (int x = r.x0; x < r.x1; x++, p++) {
+			uint32_t d = *p;
+			int dr = (sr + (int)((d >> 16) & 255) * ia + 127) / 255;
+			int dg = (sg + (int)((d >> 8) & 255) * ia + 127) / 255;
+			int db = (sb + (int)(d & 255) * ia + 127) / 255;
+			*p = 0xFF000000u | ((uint32_t)dr << 16) | ((uint32_t)dg << 8) | (uint32_t)db;
+		}
+	}
 }
 
 /* Signed distance to a rounded rect (negative inside). */
@@ -85,28 +96,39 @@ static float rrect_sd(float px, float py, float x0, float y0, float x1, float y1
 
 void fill_rrect(Fb *fb, Rect r, float rad, Color c) {
 	PC_ZONE_BEGIN("gfx.fill_rrect", CAT_UI);
-	GdiFlush();
 	rad = fmin2(rad, fmin2(rect_w(r), rect_h(r)) * 0.5f);
 	if (rad <= 0.5f) { fill_rect(fb, r, c); PC_ZONE_END(); return; }
 	int ir = (int)ceilf(rad);
 	/* the middle band is plain */
 	fill_rect(fb, rect_make(r.x0, r.y0 + ir, r.x1, r.y1 - ir), c);
 	Rect bands[2] = { rect_make(r.x0, r.y0, r.x1, r.y0 + ir), rect_make(r.x0, r.y1 - ir, r.x1, r.y1) };
+	int lx1 = r.x0 + ir, rx0 = r.x1 - ir;
+	if (rx0 > lx1) {
+		fill_rect(fb, rect_make(lx1, bands[0].y0, rx0, bands[0].y1), c);
+		fill_rect(fb, rect_make(lx1, bands[1].y0, rx0, bands[1].y1), c);
+	}
 	for (int k = 0; k < 2; k++) {
 		Rect b = rect_isect(bands[k], fb->clip);
-		for (int y = b.y0; y < b.y1; y++)
-			for (int x = b.x0; x < b.x1; x++) {
+		if (rect_is_empty(b)) continue;
+		int l_end = imin(b.x1, lx1), r_beg = imax(b.x0, imax(lx1, rx0));
+		for (int y = b.y0; y < b.y1; y++) {
+			for (int x = b.x0; x < l_end; x++) {
 				float d = rrect_sd(x + 0.5f, y + 0.5f, (float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1, rad);
 				float cov = fclamp(0.5f - d, 0, 1);
 				if (cov > 0) blend_px(fb, x, y, c, (int)(cov * 255));
 			}
+			for (int x = r_beg; x < b.x1; x++) {
+				float d = rrect_sd(x + 0.5f, y + 0.5f, (float)r.x0, (float)r.y0, (float)r.x1, (float)r.y1, rad);
+				float cov = fclamp(0.5f - d, 0, 1);
+				if (cov > 0) blend_px(fb, x, y, c, (int)(cov * 255));
+			}
+		}
 	}
 	PC_ZONE_END();
 }
 
 void stroke_rrect(Fb *fb, Rect r, float rad, float width, Color c) {
 	PC_ZONE_BEGIN("gfx.stroke_rrect", CAT_UI);
-	GdiFlush();
 	rad = fmin2(rad, fmin2(rect_w(r), rect_h(r)) * 0.5f);
 	Rect b = rect_isect(r, fb->clip);
 	float inset = width * 0.5f;
@@ -123,7 +145,6 @@ void stroke_rrect(Fb *fb, Rect r, float rad, float width, Color c) {
 }
 
 void draw_line(Fb *fb, float x0, float y0, float x1, float y1, float width, Color c) {
-	GdiFlush();
 	float hw = width * 0.5f;
 	int bx0 = (int)floorf(fmin2(x0, x1) - hw - 1), bx1 = (int)ceilf(fmax2(x0, x1) + hw + 1);
 	int by0 = (int)floorf(fmin2(y0, y1) - hw - 1), by1 = (int)ceilf(fmax2(y0, y1) + hw + 1);
@@ -140,7 +161,6 @@ void draw_line(Fb *fb, float x0, float y0, float x1, float y1, float width, Colo
 }
 
 void fill_circle(Fb *fb, float cx, float cy, float r, Color c) {
-	GdiFlush();
 	Rect b = rect_isect(rect_make((int)floorf(cx - r - 1), (int)floorf(cy - r - 1), (int)ceilf(cx + r + 1), (int)ceilf(cy + r + 1)), fb->clip);
 	for (int y = b.y0; y < b.y1; y++)
 		for (int x = b.x0; x < b.x1; x++) {
@@ -151,7 +171,6 @@ void fill_circle(Fb *fb, float cx, float cy, float r, Color c) {
 }
 
 void stroke_circle(Fb *fb, float cx, float cy, float r, float width, Color c) {
-	GdiFlush();
 	float hw = width * 0.5f;
 	Rect b = rect_isect(rect_make((int)floorf(cx - r - hw - 1), (int)floorf(cy - r - hw - 1), (int)ceilf(cx + r + hw + 1), (int)ceilf(cy + r + hw + 1)), fb->clip);
 	/* visit only the ring: per row, the x spans between the inner and outer radius */
@@ -179,7 +198,6 @@ void stroke_circle(Fb *fb, float cx, float cy, float r, float width, Color c) {
 
 void draw_mask(Fb *fb, int x0, int y0, const uint8_t *a, int w, int h, Color c) {
 	PC_ZONE_BEGIN("gfx.icon", CAT_UI);
-	GdiFlush();
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
 			int v = a[y * w + x];
