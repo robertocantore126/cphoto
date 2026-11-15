@@ -1,0 +1,538 @@
+/* High-quality separable surface resampling (port of photocraft-algo resample.rs, EN9). */
+#define PC_MEM_TAG MEM_SCRATCH
+#include "ops.h"
+#include "filters.h"
+#include "trace/trace.h"
+#include <limits.h>
+
+#ifndef M_PI
+#define M_PI 3.14159265358979323846
+#endif
+
+#define RESAMPLE_PHASES 128.0
+#define RESAMPLE_BAND 64
+#define RESAMPLE_READ_BUDGET (1u << 24)
+
+const char *resample_name(ResampleMode m) {
+	static const char *names[RESAMPLE_COUNT] = {
+		"Nearest Neighbor",
+		"Bilinear",
+		"Bicubic (smooth gradients)",
+		"Bicubic Smoother (enlargement)",
+		"Bicubic Sharper (reduction)",
+		"Bicubic Automatic",
+		"Lanczos",
+		"Preserve Details (enlargement)",
+	};
+	return (unsigned)m < RESAMPLE_COUNT ? names[m] : "Bicubic";
+}
+
+typedef enum { K_NEAREST, K_BILINEAR, K_KEYS, K_LANCZOS } KernelKind;
+typedef struct { KernelKind kind; double a, stretch; } KernelSpec;
+typedef struct { double sx, sy; KernelSpec kx, ky; } PassSpec;
+
+static KernelSpec make_keys(ResampleMode mode, double s) {
+	s = s < 0.25 ? 0.25 : s > 1.0 ? 1.0 : s;
+	double a = -0.75, stretch = 1.0;
+	if (mode == RESAMPLE_BICUBIC_SMOOTHER) { a = -0.625 - 0.5 * (1.0 - s); stretch = 1.15; }
+	else if (mode == RESAMPLE_BICUBIC_SHARPER) { a = -1.0 - 1.6 * (1.0 - s); stretch = 1.05; }
+	KernelSpec k = { K_KEYS, a, stretch / s };
+	return k;
+}
+
+static double keys_weight(double x, double a) {
+	x = fabs(x);
+	if (x < 1.0) return (a + 2.0) * x * x * x - (a + 3.0) * x * x + 1.0;
+	if (x < 2.0) return a * (x * x * x - 5.0 * x * x + 8.0 * x - 4.0);
+	return 0.0;
+}
+
+static double lanczos_weight(double x) {
+	x = fabs(x);
+	if (x < 1e-9) return 1.0;
+	if (x < 3.0) {
+		double px = M_PI * x;
+		return 3.0 * sin(px) * sin(px / 3.0) / (px * px);
+	}
+	return 0.0;
+}
+
+static int plan_passes(ResampleMode filter, double sx, double sy, PassSpec out[2]) {
+	KernelSpec nearest = { K_NEAREST, 0.0, 1.0 };
+	KernelSpec bilinear = { K_BILINEAR, 0.0, 1.0 };
+	KernelSpec lanczos = { K_LANCZOS, 0.0, 1.0 };
+	if (!cphoto_env_on("CPHOTO_RESAMPLE")) {
+		out[0] = (PassSpec){ sx, sy, filter == RESAMPLE_NEAREST ? nearest : bilinear, filter == RESAMPLE_NEAREST ? nearest : bilinear };
+		return 1;
+	}
+	if (filter == RESAMPLE_NEAREST) { out[0] = (PassSpec){ sx, sy, nearest, nearest }; return 1; }
+	if (filter == RESAMPLE_BILINEAR) { out[0] = (PassSpec){ sx, sy, bilinear, bilinear }; return 1; }
+	if (filter == RESAMPLE_LANCZOS || (filter == RESAMPLE_PRESERVE_DETAILS && (sx > 1.0 || sy > 1.0))) {
+		out[0] = (PassSpec){ sx, sy, lanczos, lanczos };
+		return 1;
+	}
+	if (filter == RESAMPLE_PRESERVE_DETAILS) filter = RESAMPLE_BICUBIC_SHARPER;
+	if (filter == RESAMPLE_BICUBIC_AUTOMATIC) {
+		if (sx <= 1.0 && sy <= 1.0) filter = RESAMPLE_BICUBIC_SHARPER;
+		else if (sx >= 1.0 && sy >= 1.0) filter = RESAMPLE_BICUBIC_SMOOTHER;
+		else if (sx < 1.0) {
+			out[0] = (PassSpec){ sx, 1.0, make_keys(RESAMPLE_BICUBIC_SHARPER, sx), nearest };
+			out[1] = (PassSpec){ 1.0, sy, nearest, make_keys(RESAMPLE_BICUBIC_SMOOTHER, sy) };
+			return 2;
+		} else {
+			out[0] = (PassSpec){ 1.0, sy, nearest, make_keys(RESAMPLE_BICUBIC_SHARPER, sy) };
+			out[1] = (PassSpec){ sx, 1.0, make_keys(RESAMPLE_BICUBIC_SMOOTHER, sx), nearest };
+			return 2;
+		}
+	}
+	KernelSpec k = make_keys(filter, sy != 1.0 ? sy : sx);
+	if (sx == 1.0 || sy == 1.0) { out[0] = (PassSpec){ sx, sy, k, k }; return 1; }
+	if (sy < sx) {
+		out[0] = (PassSpec){ 1.0, sy, k, k };
+		out[1] = (PassSpec){ sx, 1.0, k, k };
+	} else {
+		out[0] = (PassSpec){ sx, 1.0, k, k };
+		out[1] = (PassSpec){ 1.0, sy, k, k };
+	}
+	return 2;
+}
+
+typedef struct { int start, len; size_t off; float outside; } TapEntry;
+typedef struct { TapEntry *entries; int count; float *weights; size_t wlen; } TapTable;
+
+static void tap_table_free(TapTable *t) { xfree(t->entries); xfree(t->weights); memset(t, 0, sizeof *t); }
+
+static double sample_position(int o, double scale, bool has_edge, int e0, int e1) {
+	double u = ((double)o + 0.5) / scale - 0.5;
+	if (has_edge) {
+		int hi = imax(e1, e0);
+		if (u < (double)e0) u = (double)e0;
+		if (u > (double)hi) u = (double)hi;
+	}
+	double j = floor(u);
+	return j + floor((u - j) * RESAMPLE_PHASES + 0.5) / RESAMPLE_PHASES;
+}
+
+static void cover_span(int o, double scale, int *a, int *b) {
+	int fa = (int)floor((double)o / scale + 1e-9);
+	double bd = floor((double)(o + 1) / scale + 1e-9);
+	*a = fa;
+	*b = (int)(bd > (double)fa + 1.0 ? bd : (double)fa + 1.0);
+}
+
+static void spread_weights(double *w, int wlen, int64_t lo, int64_t a, int64_t b, double v) {
+	if (wlen <= 0) return;
+	int64_t denom = b - a > 1 ? b - a : 1;
+	double each = v / (double)denom;
+	int64_t end = lo + wlen;
+	int64_t ia = a > lo ? a : lo, ib = b < end ? b : end;
+	for (int64_t i = ia; i < ib; i++) w[i - lo] += each;
+	if (a < lo) {
+		int64_t pre = (b < lo ? b : lo) - a;
+		w[0] += each * (double)pre;
+	}
+	if (b > end) {
+		int64_t post = b - (a > end ? a : end);
+		w[wlen - 1] += each * (double)post;
+	}
+}
+
+static double *compute_weights(int o, double scale, KernelSpec k, bool has_edge, int e0, int e1, int c0, int c1, int *out_lo, int *out_len) {
+	int64_t ka = has_edge ? (int64_t)e0 : (int64_t)c0 - 1;
+	int64_t kb = has_edge ? (int64_t)imax(e1, e0) : (int64_t)c1 + 1;
+	if (k.kind == K_NEAREST) {
+		double u = ((double)o + 0.5) / scale - 0.5;
+		*out_lo = (int)floor(u + 0.5);
+		*out_len = 1;
+		double *w = xmalloc(sizeof(double));
+		w[0] = 1.0;
+		return w;
+	}
+	if (k.kind == K_BILINEAR && scale < 0.5 && cphoto_env_on("CPHOTO_RESAMPLE")) {
+		int a, b;
+		cover_span(o, scale, &a, &b);
+		int64_t lo = (int64_t)a < ka ? ka : (int64_t)a > kb ? kb : (int64_t)a;
+		int64_t hi = (int64_t)b - 1 < ka ? ka : (int64_t)b - 1 > kb ? kb : (int64_t)b - 1;
+		if (hi < lo) hi = lo;
+		int len = (int)(hi - lo + 1);
+		double *w = xcalloc((size_t)len, sizeof(double));
+		spread_weights(w, len, lo, a, b, 1.0);
+		*out_lo = (int)lo; *out_len = len;
+		return w;
+	}
+	if (k.kind == K_BILINEAR) {
+		double u = sample_position(o, scale, has_edge, e0, e1), j = floor(u);
+		*out_lo = (int)j; *out_len = 2;
+		double *w = xmalloc(2 * sizeof(double));
+		w[0] = 1.0 - (u - j); w[1] = u - j;
+		return w;
+	}
+	if (k.kind == K_KEYS && scale < 0.25) {
+		double inner = 4.0 * scale;
+		int ie0 = has_edge ? (int)ceil((double)e0 * inner - 1e-9) : 0;
+		int ie1 = has_edge ? (int)ceil((double)(e1 + 1) * inner - 1e-9) - 1 : 0;
+		int k0 = 0, kn = 0;
+		double *kw = compute_weights(o, 0.25, k, has_edge, ie0, ie1, INT_MIN / 4, INT_MAX / 4, &k0, &kn);
+		int64_t lo = INT64_MAX, hi = INT64_MIN;
+		for (int i = 0; i < kn; i++) {
+			int ck = has_edge ? iclamp(k0 + i, ie0, imax(ie1, ie0)) : k0 + i;
+			int ba, bb;
+			cover_span(ck, inner, &ba, &bb);
+			if (ba < lo) lo = ba;
+			if (bb > hi) hi = bb;
+		}
+		if (kn == 0) { lo = 0; hi = 0; }
+		int64_t klo = lo < ka ? ka : lo > kb ? kb : lo;
+		int64_t khi = hi - 1 < ka ? ka : hi - 1 > kb ? kb : hi - 1;
+		if (khi < klo) khi = klo;
+		int len = (int)(khi - klo + 1);
+		double *w = xcalloc((size_t)len, sizeof(double));
+		for (int i = 0; i < kn; i++) {
+			int ck = has_edge ? iclamp(k0 + i, ie0, imax(ie1, ie0)) : k0 + i;
+			int ba, bb;
+			cover_span(ck, inner, &ba, &bb);
+			spread_weights(w, len, klo, ba, bb, kw[i]);
+		}
+		xfree(kw);
+		*out_lo = (int)klo; *out_len = len;
+		return w;
+	}
+	if (k.kind == K_KEYS) {
+		double u = sample_position(o, scale, has_edge, e0, e1);
+		int lo = (int)floor(u - 2.0 * k.stretch), hi = (int)ceil(u + 2.0 * k.stretch);
+		int len = hi - lo + 1;
+		double *w = xmalloc((size_t)len * sizeof(double)), sum = 0.0;
+		for (int i = 0; i < len; i++) { w[i] = keys_weight((u - (double)(lo + i)) / k.stretch, k.a); sum += w[i]; }
+		if (fabs(sum) > 1e-12) for (int i = 0; i < len; i++) w[i] /= sum;
+		*out_lo = lo; *out_len = len;
+		return w;
+	}
+	double stretch = scale < 1.0 ? 1.0 / scale : 1.0;
+	double u = ((double)o + 0.5) / scale - 0.5;
+	if (has_edge) { int hi = imax(e1, e0); u = u < e0 ? e0 : u > hi ? hi : u; }
+	int lo = (int)ceil(u - 3.0 * stretch), hi = (int)floor(u + 3.0 * stretch);
+	int len = hi >= lo ? hi - lo + 1 : 1;
+	double *w = xmalloc((size_t)len * sizeof(double)), sum = 0.0;
+	for (int i = 0; i < len; i++) { w[i] = lanczos_weight(((double)(lo + i) - u) / stretch); sum += w[i]; }
+	double inv = fabs(sum) > 1e-12 ? 1.0 / sum : 1.0;
+	for (int i = 0; i < len; i++) w[i] *= inv;
+	*out_lo = lo; *out_len = len;
+	return w;
+}
+
+static TapTable build_taps(int dst0, int dst1, double scale, KernelSpec k, bool has_edge, int e0, int e1, int c0, int c1) {
+	TapTable t = { 0 };
+	int cnt = dst1 - dst0;
+	if (cnt <= 0) return t;
+	if (scale == 1.0) k = (KernelSpec){ K_NEAREST, 0.0, 1.0 };
+	t.count = cnt;
+	t.entries = xcalloc((size_t)cnt, sizeof(TapEntry));
+	size_t cap = (size_t)cnt * 4;
+	t.weights = xmalloc(cap * sizeof(float));
+	float *folded = NULL;
+	int fcap = 0;
+	for (int idx = 0; idx < cnt; idx++) {
+		int o = dst0 + idx, lo = 0, wn = 0;
+		double *w = compute_weights(o, scale, k, has_edge, e0, e1, c0, c1, &lo, &wn);
+		int hi = lo + wn - 1;
+		int start = has_edge ? iclamp(lo, e0, e1) : lo;
+		int end = has_edge ? iclamp(hi, e0, e1) : hi;
+		int flen = imax(end - start + 1, 1);
+		if (flen > fcap) { fcap = flen; folded = xrealloc(folded, (size_t)fcap * sizeof(float)); }
+		memset(folded, 0, (size_t)flen * sizeof(float));
+		for (int i = 0; i < wn; i++) {
+			int pos = (has_edge ? iclamp(lo + i, e0, e1) : lo + i) - start;
+			if (pos >= 0 && pos < flen) folded[pos] += (float)w[i];
+		}
+		xfree(w);
+		int a = imax(start, c0), b = imin(start + flen - 1, c1);
+		if (a > b) {
+			float sum = 0.0f;
+			for (int i = 0; i < flen; i++) sum += folded[i];
+			t.entries[idx] = (TapEntry){ c0, 0, t.wlen, sum };
+			continue;
+		}
+		int i0 = a - start, i1 = b - start + 1, keep = i1 - i0;
+		float outside = 0.0f;
+		for (int i = 0; i < i0; i++) outside += folded[i];
+		for (int i = i1; i < flen; i++) outside += folded[i];
+		if (t.wlen + (size_t)keep > cap) {
+			cap = (cap * 2 > t.wlen + (size_t)keep) ? cap * 2 : t.wlen + (size_t)keep;
+			t.weights = xrealloc(t.weights, cap * sizeof(float));
+		}
+		memcpy(t.weights + t.wlen, folded + i0, (size_t)keep * sizeof(float));
+		t.entries[idx] = (TapEntry){ a, keep, t.wlen, outside };
+		t.wlen += (size_t)keep;
+	}
+	xfree(folded);
+	return t;
+}
+
+static void premultiply_buf(float *p, size_t pixels, int n, bool alpha) {
+	if (!alpha || n < 2) return;
+	int a = n - 1;
+	for (size_t i = 0; i < pixels; i++, p += n) {
+		float al = p[a];
+		for (int c = 0; c < a; c++) p[c] *= al;
+	}
+}
+
+static void unpremultiply_buf(float *p, size_t pixels, int n, bool alpha) {
+	if (!alpha || n < 2) return;
+	int a = n - 1;
+	for (size_t i = 0; i < pixels; i++, p += n) {
+		float al = p[a];
+		if (al > 1e-6f) {
+			float inv = 1.0f / al;
+			for (int c = 0; c < a; c++) p[c] *= inv;
+		} else {
+			for (int c = 0; c < a; c++) p[c] = 0.0f;
+		}
+		p[a] = fclamp(al, 0.0f, 1.0f);
+	}
+}
+
+Rect op_scaled_rect(Rect r, double sx, double sy) {
+	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
+	return rect_make((int)floor((double)r.x0 * sx), (int)floor((double)r.y0 * sy),
+	                 (int)ceil((double)r.x1 * sx), (int)ceil((double)r.y1 * sy));
+}
+
+typedef struct {
+	const Surface *src;
+	int n;
+	bool alpha;
+	Rect dst, area;
+	TapTable hx, vy;
+	int x_lo, x_hi, rows_per_read;
+	float def[MAX_CHANNELS];
+	float *def_row;
+} PassState;
+
+static void horizontal_row(const PassState *st, const float *row, float *out) {
+	int n = st->n, x_lo = st->x_lo, rw = st->x_hi - st->x_lo;
+	for (int o = 0; o < st->hx.count; o++) {
+		const TapEntry *t = &st->hx.entries[o];
+		const float *wt = st->hx.weights + t->off;
+		float acc[MAX_CHANNELS] = { 0 };
+		for (int k = 0; k < t->len; k++) {
+			int ix = t->start + k - x_lo;
+			if (ix >= 0 && ix < rw) {
+				const float *sp = row + (size_t)ix * n;
+				float w = wt[k];
+				for (int c = 0; c < n; c++) acc[c] += sp[c] * w;
+			}
+		}
+		for (int c = 0; c < n; c++) acc[c] += st->def[c] * t->outside;
+		memcpy(out + (size_t)o * n, acc, (size_t)n * sizeof(float));
+	}
+}
+
+static bool pass_state_init(PassState *st, const Surface *s, PassSpec pass, const Rect *canvas) {
+	memset(st, 0, sizeof *st);
+	Rect content = surface_content_bounds(s);
+	Rect dst = op_scaled_rect(content, pass.sx, pass.sy);
+	if (rect_is_empty(dst)) return false;
+	bool has_edge = false;
+	Rect edge = rect_make(0, 0, 0, 0);
+	if (canvas && !rect_is_empty(*canvas)) {
+		edge = rect_union(content, *canvas);
+		has_edge = !rect_is_empty(edge);
+	}
+	Rect area = has_edge ? edge : content;
+	st->src = s;
+	st->n = pf_channels(s->fmt);
+	st->alpha = s->fmt.alpha;
+	st->dst = dst;
+	st->area = area;
+	st->hx = build_taps(dst.x0, dst.x1, pass.sx, pass.kx, has_edge, edge.x0, edge.x1 - 1, area.x0, area.x1 - 1);
+	st->vy = build_taps(dst.y0, dst.y1, pass.sy, pass.ky, has_edge, edge.y0, edge.y1 - 1, area.y0, area.y1 - 1);
+	int x_lo = INT_MAX, x_hi = INT_MIN;
+	for (int i = 0; i < st->hx.count; i++) {
+		const TapEntry *t = &st->hx.entries[i];
+		if (t->len > 0 && t->start < x_lo) x_lo = t->start;
+		if (t->start + t->len > x_hi) x_hi = t->start + t->len;
+	}
+	if (x_lo == INT_MAX) x_lo = area.x0;
+	if (x_hi < x_lo) x_hi = x_lo;
+	st->x_lo = x_lo; st->x_hi = x_hi;
+	memcpy(st->def, s->def, (size_t)st->n * sizeof(float));
+	premultiply_buf(st->def, 1, st->n, st->alpha);
+	int rw = imax(x_hi - x_lo, 0), dw = rect_w(dst);
+	float *tmp_row = xmalloc((size_t)imax(rw, 1) * st->n * sizeof(float));
+	for (int i = 0; i < rw; i++) memcpy(tmp_row + (size_t)i * st->n, st->def, (size_t)st->n * sizeof(float));
+	st->def_row = xmalloc((size_t)dw * st->n * sizeof(float));
+	horizontal_row(st, tmp_row, st->def_row);
+	xfree(tmp_row);
+	size_t row_floats = (size_t)imax(x_hi - x_lo, 1) * st->n;
+	if ((size_t)dw * st->n > row_floats) row_floats = (size_t)dw * st->n;
+	int rpr = (int)(RESAMPLE_READ_BUDGET / row_floats);
+	st->rows_per_read = iclamp(rpr, 1, TILE_SIZE);
+	return true;
+}
+
+static void pass_state_free(PassState *st) {
+	tap_table_free(&st->hx);
+	tap_table_free(&st->vy);
+	xfree(st->def_row);
+}
+
+typedef struct { Rect r; float *buf; } BandOut;
+typedef struct { const PassState *st; int b0; BandOut *out; } BandJob;
+
+static void compute_band(void *ctx, int idx) {
+	BandJob *job = ctx;
+	const PassState *st = job->st;
+	int b = job->b0 + idx, n = st->n, dw = rect_w(st->dst);
+	int r0 = b * RESAMPLE_BAND, r1 = imin((b + 1) * RESAMPLE_BAND, st->vy.count);
+	int rcnt = r1 - r0;
+	const TapEntry *band = st->vy.entries + r0;
+	int y_lo = INT_MAX, y_hi = INT_MIN;
+	for (int i = 0; i < rcnt; i++) {
+		if (band[i].len > 0 && band[i].start < y_lo) y_lo = band[i].start;
+		if (band[i].start + band[i].len > y_hi) y_hi = band[i].start + band[i].len;
+	}
+	if (y_lo == INT_MAX) y_lo = st->area.y0;
+	if (y_hi < y_lo) y_hi = y_lo;
+	float *res = xcalloc((size_t)rcnt * dw * n, sizeof(float));
+	float *rows = NULL, *hrows = NULL;
+	size_t rcap = 0, hcap = 0;
+	for (int y = y_lo; y < y_hi;) {
+		int y1 = imin((floor_div(y, TILE_SIZE) + 1) * TILE_SIZE, y_hi);
+		if (surface_has_tiles_in(st->src, rect_make(st->x_lo, y, st->x_hi, y1))) {
+			for (int c0 = y; c0 < y1;) {
+				int c1 = imin(c0 + st->rows_per_read, y1);
+				Rect rd = rect_make(st->x_lo, c0, st->x_hi, c1);
+				int rw = rect_w(rd), rh = c1 - c0;
+				size_t rn = (size_t)rw * rh * n, hn = (size_t)rh * dw * n;
+				if (rn > rcap) { rcap = rn; rows = xrealloc(rows, rcap * sizeof(float)); }
+				if (hn > hcap) { hcap = hn; hrows = xrealloc(hrows, hcap * sizeof(float)); }
+				surface_read_region(st->src, rd, rows);
+				premultiply_buf(rows, (size_t)rw * rh, n, st->alpha);
+				for (int r = 0; r < rh; r++) horizontal_row(st, rows + (size_t)r * rw * n, hrows + (size_t)r * dw * n);
+				for (int r = 0; r < rh; r++) {
+					int sy = c0 + r;
+					const float *h = hrows + (size_t)r * dw * n;
+					for (int i = 0; i < rcnt; i++) {
+						int widx = sy - band[i].start;
+						if (widx >= 0 && widx < band[i].len) {
+							float w = st->vy.weights[band[i].off + (size_t)widx];
+							float *d = res + (size_t)i * dw * n;
+							for (int k = 0; k < dw * n; k++) d[k] += h[k] * w;
+						}
+					}
+				}
+				c0 = c1;
+			}
+		} else {
+			for (int i = 0; i < rcnt; i++) {
+				int a = imax(y - band[i].start, 0), b2 = imin(y1 - band[i].start, band[i].len);
+				float w = 0.0f;
+				for (int k = a; k < b2; k++) w += st->vy.weights[band[i].off + (size_t)k];
+				if (w != 0.0f) {
+					float *d = res + (size_t)i * dw * n;
+					for (int k = 0; k < dw * n; k++) d[k] += st->def_row[k] * w;
+				}
+			}
+		}
+		y = y1;
+	}
+	for (int i = 0; i < rcnt; i++) {
+		float w = band[i].outside;
+		if (w != 0.0f) {
+			float *d = res + (size_t)i * dw * n;
+			for (int k = 0; k < dw * n; k++) d[k] += st->def_row[k] * w;
+		}
+	}
+	if (st->alpha && n >= 2) {
+		for (size_t p = 0; p < (size_t)rcnt * dw; p++) res[p * n + (n - 1)] = fclamp(res[p * n + (n - 1)], 0.0f, 1.0f);
+	}
+	unpremultiply_buf(res, (size_t)rcnt * dw, n, st->alpha);
+	xfree(rows);
+	xfree(hrows);
+	job->out[idx].r = rect_make(st->dst.x0, st->dst.y0 + r0, st->dst.x1, st->dst.y0 + r1);
+	job->out[idx].buf = res;
+}
+
+static void resize_pass(Surface *out, const Surface *s, PassSpec pass, const Rect *canvas) {
+	surface_init(out, s->fmt, s->def);
+	PassState st;
+	if (!pass_state_init(&st, s, pass, canvas)) return;
+	int nbands = (st.vy.count + RESAMPLE_BAND - 1) / RESAMPLE_BAND;
+	int group = imax(par_threads() * 2, 1);
+	BandOut *chunk = xmalloc((size_t)group * sizeof(BandOut));
+	for (int b0 = 0; b0 < nbands; b0 += group) {
+		int cnt = imin(group, nbands - b0);
+		BandJob job = { &st, b0, chunk };
+		par_for(cnt, compute_band, &job);
+		for (int i = 0; i < cnt; i++) {
+			surface_write_region(out, chunk[i].r, chunk[i].buf);
+			xfree(chunk[i].buf);
+		}
+	}
+	xfree(chunk);
+	pass_state_free(&st);
+}
+
+static void apply_preserve_details(Surface *s, double sx, double sy) {
+	Rect dst = surface_content_bounds(s);
+	if (rect_is_empty(dst)) return;
+	FilterParams p = { .kind = FILTER_UNSHARP_MASK, .amount = 30.0f, .radius = 0.6f * (float)fmax(sx, sy), .threshold = 0.0f };
+	int halo = filter_halo(&p);
+	Surface out;
+	surface_init(&out, s->fmt, s->def);
+	for (int ty = tile_of(dst.y0); ty <= tile_of(dst.y1 - 1); ty++) {
+		for (int tx = tile_of(dst.x0); tx <= tile_of(dst.x1 - 1); tx++) {
+			Rect tr = rect_isect(tile_rect(tx, ty), dst);
+			if (rect_is_empty(tr)) continue;
+			Rect g = rect_isect(rect_make(tr.x0 - halo, tr.y0 - halo, tr.x1 + halo, tr.y1 + halo), dst);
+			size_t gn = (size_t)rect_w(g) * rect_h(g);
+			float *in = xmalloc(gn * 4 * sizeof(float)), *fbuf = xmalloc(gn * 4 * sizeof(float));
+			surface_read_rgba_region(s, g, in);
+			FilterPass fp = { in, fbuf, rect_w(g), rect_h(g), g.x0, g.y0, tr.x0 - g.x0, tr.y0 - g.y0, rect_w(tr), rect_h(tr) };
+			filter_apply(&p, &fp);
+			float *crop = xmalloc((size_t)rect_w(tr) * rect_h(tr) * 4 * sizeof(float));
+			for (int y = 0; y < fp.rh; y++) {
+				memcpy(crop + (size_t)y * fp.rw * 4,
+				       fbuf + ((size_t)(fp.ry + y) * fp.w + fp.rx) * 4,
+				       (size_t)fp.rw * 4 * sizeof(float));
+			}
+			surface_write_rgba_region(&out, tr, crop);
+			xfree(crop); xfree(fbuf); xfree(in);
+		}
+	}
+	surface_free(s);
+	*s = out;
+}
+
+static void resize_impl(Surface *dst, const Surface *src, double sx, double sy, ResampleMode mode, const Rect *canvas) {
+	PC_ZONE_BEGIN("ops.resample", CAT_CPU);
+	PassSpec passes[2];
+	int np = plan_passes(mode, sx, sy, passes);
+	Surface cur = { 0 };
+	bool has_cur = false;
+	Rect cbox = canvas ? *canvas : rect_make(0, 0, 0, 0);
+	bool has_canvas = canvas != NULL;
+	for (int i = 0; i < np; i++) {
+		Surface next;
+		resize_pass(&next, has_cur ? &cur : src, passes[i], has_canvas ? &cbox : NULL);
+		if (has_cur) surface_free(&cur);
+		cur = next;
+		has_cur = true;
+		if (has_canvas) cbox = op_scaled_rect(cbox, passes[i].sx, passes[i].sy);
+	}
+	if (!has_cur) surface_clone(&cur, src);
+	if (cphoto_env_on("CPHOTO_RESAMPLE") && mode == RESAMPLE_PRESERVE_DETAILS && (sx > 1.0 || sy > 1.0))
+		apply_preserve_details(&cur, sx, sy);
+	surface_prune(&cur);
+	*dst = cur;
+	PC_ZONE_END();
+}
+
+void op_resize_surface(Surface *dst, const Surface *src, double sx, double sy, ResampleMode mode) {
+	resize_impl(dst, src, sx, sy, mode, NULL);
+}
+
+void op_resize_surface_in_canvas(Surface *dst, const Surface *src, double sx, double sy, ResampleMode mode, Rect canvas) {
+	resize_impl(dst, src, sx, sy, mode, &canvas);
+}

@@ -532,3 +532,74 @@ void surface_translated(Surface *dst, const Surface *src, int dx, int dy) {
 		tile_unpin(t);
 	}
 }
+
+bool surface_has_tiles_in(const Surface *s, Rect r) {
+	if (rect_is_empty(r) || s->count == 0) return false;
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
+		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++)
+			if (surface_tile_get(s, tx, ty)) return true;
+	return false;
+}
+
+void surface_read_region(const Surface *s, Rect r, float *out) {
+	if (rect_is_empty(r)) return;
+	if (is_rgba8(s->fmt)) { surface_read_rgba_region(s, r, out); return; }
+	int w = rect_w(r), n = pf_channels(s->fmt);
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
+		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
+			Rect tr = rect_isect(tile_rect(tx, ty), r);
+			if (rect_is_empty(tr)) continue;
+			Pin pin = pin_at(s, tx, ty);
+			const uint8_t *t = pin.p;
+			for (int y = tr.y0; y < tr.y1; y++) {
+				float *o = out + ((size_t)(y - r.y0) * w + (tr.x0 - r.x0)) * n;
+				if (!t) {
+					for (int x = tr.x0; x < tr.x1; x++, o += n) memcpy(o, s->def, (size_t)n * sizeof(float));
+					continue;
+				}
+				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
+				for (int x = tr.x0; x < tr.x1; x++, o += n, base += n)
+					for (int c = 0; c < n; c++) o[c] = read_sample(t, s->fmt.sample, base + c);
+			}
+			unpin(pin);
+		}
+	}
+}
+
+void surface_write_region(Surface *s, Rect r, const float *in) {
+	if (rect_is_empty(r)) return;
+	if (is_rgba8(s->fmt)) { surface_write_rgba_region(s, r, in); return; }
+	int w = rect_w(r), n = pf_channels(s->fmt);
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
+		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
+			Rect tr = rect_isect(tile_rect(tx, ty), r);
+			if (rect_is_empty(tr)) continue;
+			Tile *tt = surface_tile_mut(s, tx, ty);
+			uint8_t *t = tile_pin_mut(tt);
+			for (int y = tr.y0; y < tr.y1; y++) {
+				const float *i = in + ((size_t)(y - r.y0) * w + (tr.x0 - r.x0)) * n;
+				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
+				for (int x = tr.x0; x < tr.x1; x++, i += n, base += n)
+					for (int c = 0; c < n; c++) write_sample(t, s->fmt.sample, base + c, i[c]);
+			}
+			tile_unpin_mut(tt);
+		}
+	}
+}
+
+void surface_convert_format(Surface *dst, const Surface *src, PixelFormat fmt) {
+	if (pf_eq(src->fmt, fmt)) { surface_clone(dst, src); return; }
+	float rgba[4], def[MAX_CHANNELS] = { 0 };
+	pf_to_rgba(src->fmt, src->def, rgba);
+	pf_from_rgba(fmt, rgba, def);
+	surface_init(dst, fmt, def);
+	float *buf = xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(float));
+	for (int i = 0; i < src->cap; i++) {
+		if (!src->slots[i].t) continue;
+		Rect tr = tile_rect(src->slots[i].x, src->slots[i].y);
+		surface_read_rgba_region(src, tr, buf);
+		surface_write_rgba_region(dst, tr, buf);
+	}
+	xfree(buf);
+	surface_prune(dst);
+}

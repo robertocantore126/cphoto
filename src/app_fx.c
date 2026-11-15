@@ -45,9 +45,25 @@ bool app_fx_can_style(const Session *s) {
 }
 
 /* Handles thumbnail, mask, and row double-click in the Layers panel so app.c stays concise. */
+static SelOp thumb_sel_op(int mods) {
+	if ((mods & KMOD_SHIFT) && (mods & KMOD_ALT)) return SEL_INTERSECT;
+	if (mods & KMOD_SHIFT) return SEL_ADD;
+	if (mods & KMOD_ALT) return SEL_SUB;
+	return SEL_NEW;
+}
+
 void app_layer_row_clicks(App *a, int i, Layer *l, Rect th, Rect mth, Rect nr) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
+	if (u->pressed && !u->press_consumed && (u->mods & KMOD_CTRL) && cphoto_env_on("CPHOTO_THUMB_SELECT") &&
+		((l->has_mask && ui_hover(u, mth)) || ui_hover(u, th))) {
+		int saved = s->doc->active;
+		s->doc->active = i;
+		engine_load_selection(s, (l->has_mask && ui_hover(u, mth)) ? -2 : -1, false, thumb_sel_op(u->mods));
+		s->doc->active = saved;
+		u->press_consumed = true;
+		return;
+	}
 	if (l->has_mask && u->pressed && !u->press_consumed && ui_hover(u, mth)) {
 		layer_select(s, i);
 		if (u->mods & KMOD_SHIFT) layer_toggle_mask(s);

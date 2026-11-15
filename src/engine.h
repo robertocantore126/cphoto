@@ -12,10 +12,12 @@
 typedef enum {
 	TOOL_MOVE,
 	TOOL_RECT_MARQUEE, TOOL_ELLIPSE_MARQUEE, TOOL_LASSO, TOOL_POLY_LASSO,
+	TOOL_CROP,
 	TOOL_BRUSH, TOOL_PENCIL, TOOL_ERASER,
 	TOOL_GRADIENT, TOOL_BUCKET,
 	TOOL_EYEDROPPER,
 	TOOL_HAND, TOOL_ZOOM,
+	TOOL_WAND, TOOL_MAG_LASSO,
 	TOOL_COUNT
 } Tool;
 
@@ -81,6 +83,21 @@ typedef struct Session {
 	double paste_cx, paste_cy; /* where a paste centres when there is no selection: the app sets the view centre */
 	uint32_t clip_seq;      /* clipboard sequence number after our last copy */
 	int clip_x, clip_y;     /* document position of that copy, for Paste in Place */
+
+	/* M1 everyday tools + edit/select commands */
+	WandOptions wand;
+	PatternTile custom_pat;
+	int last_fill_kind;
+	float last_fill_opacity, last_fill_scale, last_fill_angle;
+	BlendMode last_fill_mode;
+	bool last_fill_preserve;
+	float last_stroke_width, last_stroke_opacity;
+	int last_stroke_pos;
+	BlendMode last_stroke_mode;
+	bool fade_eligible;
+	Surface fade_orig;
+	uint64_t fade_layer_id;
+	bool fade_mask;
 } Session;
 
 void session_init(Session *s, Services sv);
@@ -132,9 +149,37 @@ bool cmd_can_paste(Session *s);
 
 extern const Command COMMANDS[];
 extern const int COMMAND_COUNT;
+extern const Command EXTRA_COMMANDS[];
+extern const int EXTRA_COMMAND_COUNT;
 const Command *cmd_find(const char *id);
 bool cmd_enabled(Session *s, const char *id);
 bool cmd_run(Session *s, const char *id);
+
+/* engine_image.c (UX1 & shared crop/transform helpers) */
+typedef enum { EXT_BACKGROUND, EXT_FOREGROUND, EXT_WHITE, EXT_BLACK, EXT_GRAY, EXT_TRANSPARENT } ExtColorKind;
+typedef enum { TRIM_TRANSPARENT, TRIM_TOP_LEFT, TRIM_BOTTOM_RIGHT } TrimBasedOn;
+
+void engine_bake_offset(Layer *l);
+void session_resize_cache(Session *s);
+bool session_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_background, const char *label);
+bool engine_crop_with_angle(Session *s, Rect r, double frame_deg_cw, bool delete_pixels, InterpMode interp);
+bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, ResampleMode mode, bool scale_styles);
+bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKind ext);
+bool session_rotate_canvas_90(Session *s, int turns_cw);
+bool session_rotate_canvas_arbitrary(Session *s, double deg_cw, InterpMode interp);
+bool session_trim(Session *s, TrimBasedOn based, bool top, bool bottom, bool left, bool right);
+bool session_reveal_all(Session *s);
+bool session_convert_mode(Session *s, ColorMode mode);
+bool session_convert_depth(Session *s, SampleType depth);
+
+/* engine_transform.c (TO2 Free Transform & Edit > Transform) */
+typedef enum { TF_FREE, TF_SCALE, TF_ROTATE, TF_SKEW, TF_DISTORT, TF_PERSPECTIVE } TransformMode;
+
+bool engine_transform_can_start(const Session *s, char *err, size_t err_cap);
+Rect engine_transform_bounds(const Document *d, const Layer *l);
+void engine_transform_split_selected(const Surface *src, const Surface *sel, Surface *lifted, Surface *rest);
+bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label);
+bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, double rot_deg_cw, const char *label);
 
 /* Layer panel operations that take arguments (the panel calls these). */
 void layer_set_visible(Session *s, int index, bool visible);
@@ -168,5 +213,39 @@ void fx_remove_kind(Fx *fx, FxKind kind);
 
 void swap_colors(Session *s);
 void default_colors(Session *s);
+
+bool session_has_doc(const Session *s);
+bool session_can_edit_pixels(Session *s, const char *what);
+Layer *session_edit_begin(Session *s, Layer *stand);
+void session_edit_end(Session *s, const Layer *t);
+void session_status(Session *s, const char *fmt, const char *arg);
+void session_record_fade(Session *s, const Layer *l, const Surface *orig, bool is_mask);
+
+/* engine_clip.c */
+void cmd_paste_into(Session *s);
+void cmd_paste_outside(Session *s);
+
+/* engine_select.c */
+void engine_select_reselect(Session *s);
+void engine_select_expand(Session *s, float radius);
+void engine_select_contract(Session *s, float radius, bool canvas_bounds);
+void engine_select_border(Session *s, float width);
+void engine_select_smooth(Session *s, float radius);
+void engine_select_feather(Session *s, float radius, bool canvas_bounds);
+void engine_select_grow(Session *s, float tolerance);
+void engine_select_similar(Session *s, float tolerance);
+void engine_select_color_range(Session *s, const ColorRangeOptions *o);
+bool engine_save_selection(Session *s, const char *name, int channel_idx, int op);
+bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op);
+
+/* engine_edit.c */
+void engine_fill_advanced(Session *s, int kind, const float color[4], float opacity, BlendMode mode, bool preserve_alpha, float pat_scale, float pat_angle);
+void engine_stroke_selection(Session *s, float width, int position, const float color[4], float opacity, BlendMode mode, bool preserve_alpha);
+void engine_define_pattern(Session *s);
+bool engine_can_fade(const Session *s);
+void engine_fade_preview(Session *s, float opacity, BlendMode mode);
+void engine_fade_commit(Session *s, float opacity, BlendMode mode);
+void engine_fade_cancel(Session *s);
+void engine_purge(Session *s, int what);
 
 #endif

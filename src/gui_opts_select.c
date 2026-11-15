@@ -1,0 +1,52 @@
+/* Marquee and Lasso options: the selection-operation buttons and Anti-alias are live; Feather,
+ * Style, Refine Edge and Select and Mask are PhotoCraft's shell of options, dead for now. */
+#define PC_MEM_TAG MEM_UI
+#include "app.h"
+
+void gui_opts_select(App *a, Rect bar) {
+	Ui *u = &a->ui;
+	Session *s = &a->s;
+	int x = gui_bar_icon(a, bar, tool_icon(s->tool));
+	int bh = S(u, 28);
+	const char *ops[4] = { "square", "plus", "minus", "path-op-intersect" };
+	for (int i = 0; i < 4; i++) {
+		Rect r = rect_xywh(x, (bar.y0 + bar.y1 - bh) / 2, bh, bh);
+		if (ui_icon_button(u, uid("opt.selop", i), r, ops[i], s->sel_op == (SelOp)i, true)) s->sel_op = (SelOp)i;
+		x += bh + S(u, 2);
+	}
+	x += S(u, 10);
+	ui_separator_v(u, x - S(u, 6), bar.y0 + S(u, 8), bar.y1 - S(u, 8));
+	x += S(u, 6);
+	x = gui_label_at(a, x, bar, "Feather:");
+	ui_disabled_push(u, true);
+	float feather = 0;
+	ui_number(u, uid("opt.feather", 0), gui_field_at(a, &x, bar, S(u, 50)), &feather, 0, 1000, 0.5f, "px", 0);
+	ui_disabled_pop(u);
+	ui_checkbox(u, uid("opt.aa", 0), rect_xywh(x, bar.y0, S(u, 90), rect_h(bar)), "Anti-alias", &s->sel_aa);
+	x += S(u, 100);
+	bool ellipse = s->tool == TOOL_ELLIPSE_MARQUEE || s->tool == TOOL_RECT_MARQUEE;
+	if (ellipse) {
+		ui_disabled_push(u, true);
+		x = gui_label_at(a, x, bar, "Style:");
+		static const char *styles[] = { "Normal", "Fixed Ratio", "Fixed Size" };
+		int st = 0;
+		ui_dropdown(u, uid("opt.style", 0), gui_field_at(a, &x, bar, S(u, 130)), styles, 3, &st, NULL);
+		ui_disabled_pop(u);
+	} else {
+		ui_disabled_push(u, true);
+		static const char *modes[] = { "New", "Add", "Subtract", "Intersect" };
+		x = gui_label_at(a, x, bar, "Mode:");
+		int md = 0;
+		ui_dropdown(u, uid("opt.lassomode", 0), gui_field_at(a, &x, bar, S(u, 110)), modes, 4, &md, NULL);
+		ui_disabled_pop(u);
+	}
+	ui_disabled_push(u, true);
+	if (ui_text_button(u, uid("opt.mask", 0), rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 140), S(u, 26)), "Select and Mask...", false, true))
+		;
+	ui_disabled_pop(u);
+	x += S(u, 152);
+	if (s->doc && s->doc->has_selection) {
+		if (ui_text_button(u, uid("opt.desel", 0), rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 90), S(u, 26)), "Deselect", false, true))
+			app_command(a, "select.deselect");
+	}
+}

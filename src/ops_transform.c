@@ -1,0 +1,502 @@
+/* Free Transform projective warps (port of photocraft-algo transform.rs, EN9). */
+#define PC_MEM_TAG MEM_SCRATCH
+#include "ops.h"
+#include "trace/trace.h"
+
+#define WARP_REACH (1 << 20)
+#define MIN_FORESHORTENING 0.005
+#define MAX_ESTIMATE_RATIO 4.0
+#define MAX_ASPECT_SWING 0.1
+
+Homography homography_identity(void) {
+	Homography h = {{ 1, 0, 0, 0, 1, 0, 0, 0, 1 }};
+	return h;
+}
+
+bool homography_is_identity(const Homography *h) {
+	const double *m = h->m;
+	if (fabs(m[8]) < 1e-12) return false;
+	double w = m[8];
+	return fabs(m[0] / w - 1.0) < 1e-9 && fabs(m[4] / w - 1.0) < 1e-9
+	    && fabs(m[1] / w) < 1e-9 && fabs(m[2] / w) < 1e-9
+	    && fabs(m[3] / w) < 1e-9 && fabs(m[5] / w) < 1e-9
+	    && fabs(m[6] / w) < 1e-9 && fabs(m[7] / w) < 1e-9;
+}
+
+void homography_apply(const Homography *h, double x, double y, double *ox, double *oy) {
+	const double *m = h->m;
+	double w = m[6] * x + m[7] * y + m[8];
+	*ox = (m[0] * x + m[1] * y + m[2]) / w;
+	*oy = (m[3] * x + m[4] * y + m[5]) / w;
+}
+
+double homography_w(const Homography *h, double x, double y) {
+	return h->m[6] * x + h->m[7] * y + h->m[8];
+}
+
+static double front_side(const Homography *h, double x0, double y0, double x1, double y1) {
+	double cx[4] = { x0, x1, x1, x0 }, cy[4] = { y0, y0, y1, y1 };
+	int ahead = 0;
+	for (int i = 0; i < 4; i++) if (homography_w(h, cx[i], cy[i]) > 0.0) ahead++;
+	if (ahead >= 3) return 1.0;
+	if (ahead <= 1) return -1.0;
+	return homography_w(h, (x0 + x1) * 0.5, (y0 + y1) * 0.5) >= 0.0 ? 1.0 : -1.0;
+}
+
+Homography homography_mul(const Homography *a, const Homography *b) {
+	Homography r = { 0 };
+	for (int i = 0; i < 3; i++)
+		for (int j = 0; j < 3; j++)
+			for (int k = 0; k < 3; k++)
+				r.m[i * 3 + j] += a->m[i * 3 + k] * b->m[k * 3 + j];
+	return r;
+}
+
+bool homography_inverse(const Homography *h, Homography *out) {
+	const double *m = h->m;
+	double c[9] = {
+		m[4] * m[8] - m[5] * m[7], m[2] * m[7] - m[1] * m[8], m[1] * m[5] - m[2] * m[4],
+		m[5] * m[6] - m[3] * m[8], m[0] * m[8] - m[2] * m[6], m[2] * m[3] - m[0] * m[5],
+		m[3] * m[7] - m[4] * m[6], m[1] * m[6] - m[0] * m[7], m[0] * m[4] - m[1] * m[3],
+	};
+	double det = m[0] * c[0] + m[1] * c[3] + m[2] * c[6];
+	if (fabs(det) < 1e-12) return false;
+	for (int i = 0; i < 9; i++) out->m[i] = c[i] / det;
+	return true;
+}
+
+static bool square_to_quad(const double q[4][2], Homography *out) {
+	double x0 = q[0][0], y0 = q[0][1], x1 = q[1][0], y1 = q[1][1];
+	double x2 = q[2][0], y2 = q[2][1], x3 = q[3][0], y3 = q[3][1];
+	double sx = x0 - x1 + x2 - x3, sy = y0 - y1 + y2 - y3;
+	if (fabs(sx) < 1e-12 && fabs(sy) < 1e-12) {
+		*out = (Homography){{ x1 - x0, x3 - x0, x0, y1 - y0, y3 - y0, y0, 0.0, 0.0, 1.0 }};
+		return true;
+	}
+	double dx1 = x1 - x2, dx2 = x3 - x2, dy1 = y1 - y2, dy2 = y3 - y2;
+	double den = dx1 * dy2 - dx2 * dy1;
+	if (fabs(den) < 1e-12) return false;
+	double g = (sx * dy2 - dx2 * sy) / den, h = (dx1 * sy - sx * dy1) / den;
+	*out = (Homography){{
+		x1 - x0 + g * x1, x3 - x0 + h * x3, x0,
+		y1 - y0 + g * y1, y3 - y0 + h * y3, y0,
+		g, h, 1.0
+	}};
+	return true;
+}
+
+bool homography_rect_to_quad(const double r[4], const double quad[4][2], Homography *out) {
+	double w = r[2] - r[0], h = r[3] - r[1];
+	if (w <= 0.0 || h <= 0.0) return false;
+	Homography sq;
+	if (!square_to_quad(quad, &sq)) return false;
+	Homography to_unit = {{ 1.0 / w, 0.0, -r[0] / w, 0.0, 1.0 / h, -r[1] / h, 0.0, 0.0, 1.0 }};
+	*out = homography_mul(&sq, &to_unit);
+	return true;
+}
+
+bool homography_quad_to_rect(const double quad[4][2], double w, double h, Homography *out) {
+	if (!warp_convex_quad(quad) || !isfinite(w) || !isfinite(h) || w <= 0.0 || h <= 0.0) return false;
+	double r[4] = { 0.0, 0.0, w, h };
+	Homography fw;
+	if (!homography_rect_to_quad(r, quad, &fw)) return false;
+	return homography_inverse(&fw, out);
+}
+
+double homography_local_scale(const Homography *h, double x, double y) {
+	double ax, ay, bx, by, cx, cy, dx, dy;
+	homography_apply(h, x - 0.5, y, &ax, &ay);
+	homography_apply(h, x + 0.5, y, &bx, &by);
+	homography_apply(h, x, y - 0.5, &cx, &cy);
+	homography_apply(h, x, y + 0.5, &dx, &dy);
+	return sqrt(fabs((bx - ax) * (dy - cy) - (by - ay) * (dx - cx)));
+}
+
+bool warp_convex_quad(const double q[4][2]) {
+	for (int i = 0; i < 4; i++)
+		if (!isfinite(q[i][0]) || !isfinite(q[i][1])) return false;
+	double area2 = 0.0;
+	for (int i = 0; i < 4; i++) {
+		const double *a = q[i], *b = q[(i + 1) % 4], *c = q[(i + 2) % 4];
+		double e1x = b[0] - a[0], e1y = b[1] - a[1];
+		double e2x = c[0] - b[0], e2y = c[1] - b[1];
+		double cross = e1x * e2y - e1y * e2x;
+		if (isnan(cross) || cross <= 1e-3 * hypot(e1x, e1y) * hypot(e2x, e2y)) return false;
+		area2 += a[0] * b[1] - b[0] * a[1];
+	}
+	return isfinite(area2) && area2 >= 2.0;
+}
+
+void warp_quad_size(const double q[4][2], double *ow, double *oh) {
+	double top = hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]);
+	double bot = hypot(q[2][0] - q[3][0], q[2][1] - q[3][1]);
+	double lft = hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]);
+	double rgt = hypot(q[2][0] - q[1][0], q[2][1] - q[1][1]);
+	*ow = (top + bot) * 0.5;
+	*oh = (lft + rgt) * 0.5;
+}
+
+static bool perspective_estimate(const double q[4][2], double cx, double cy, double *ow, double *oa) {
+	double r[4] = { 0.0, 0.0, 1.0, 1.0 };
+	Homography hm;
+	if (!homography_rect_to_quad(r, q, &hm)) return false;
+	double a = hm.m[0], b = hm.m[1], d = hm.m[3], e = hm.m[4], g = hm.m[6], h = hm.m[7];
+	if (fmin(fabs(g), fabs(h)) < MIN_FORESHORTENING) return false;
+	double ux = a - g * cx, uy = d - g * cy, vx = b - h * cx, vy = e - h * cy;
+	double focal2 = -(ux * vx + uy * vy) / (g * h);
+	if (!isfinite(focal2) || focal2 <= 0.0) return false;
+	double focal = sqrt(focal2);
+	double aspect = hypot(hypot(ux, uy), g * focal) / hypot(hypot(vx, vy), h * focal);
+	static const double st[4][2] = { {0, 0}, {1, 0}, {1, 1}, {0, 1} };
+	double w = 0.0;
+	for (int i = 0; i < 4; i++) {
+		double sc = hypot(a - q[i][0] * g, d - q[i][1] * g) / (1.0 + g * st[i][0] + h * st[i][1]);
+		if (sc > w) w = sc;
+	}
+	*ow = w; *oa = aspect;
+	return true;
+}
+
+void warp_quad_free_size(const double q[4][2], double cx, double cy, double *ow, double *oh) {
+	double ew = fmax(hypot(q[1][0] - q[0][0], q[1][1] - q[0][1]), hypot(q[2][0] - q[3][0], q[2][1] - q[3][1]));
+	double eh = fmax(hypot(q[3][0] - q[0][0], q[3][1] - q[0][1]), hypot(q[2][0] - q[1][0], q[2][1] - q[1][1]));
+	double width = 0.0, aspect = 1.0;
+	bool ok = perspective_estimate(q, cx, cy, &width, &aspect);
+	for (int c = 0; ok && c < 4; c++) {
+		for (int ax = 0; ok && ax < 2; ax++) {
+			for (int step = -1; ok && step <= 1; step += 2) {
+				double nudged[4][2];
+				memcpy(nudged, q, sizeof nudged);
+				nudged[c][ax] += (double)step;
+				double w2, a2;
+				if (!perspective_estimate(nudged, cx, cy, &w2, &a2) || fabs(a2 / aspect - 1.0) > MAX_ASPECT_SWING) ok = false;
+			}
+		}
+	}
+	double h = ok ? width / aspect : 0.0;
+	if (ok && isfinite(width) && isfinite(h)
+	    && width >= ew / MAX_ESTIMATE_RATIO && width <= ew * MAX_ESTIMATE_RATIO
+	    && h >= eh / MAX_ESTIMATE_RATIO && h <= eh * MAX_ESTIMATE_RATIO) {
+		*ow = width; *oh = h;
+	} else {
+		*ow = ew; *oh = eh;
+	}
+}
+
+static bool corner_bounds(const double corners[4][2], Rect *out) {
+	double lim = (double)WARP_REACH;
+	double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+	for (int i = 0; i < 4; i++) {
+		if (!isfinite(corners[i][0]) || !isfinite(corners[i][1])) return false;
+		if (corners[i][0] < x0) x0 = corners[i][0];
+		if (corners[i][1] < y0) y0 = corners[i][1];
+		if (corners[i][0] > x1) x1 = corners[i][0];
+		if (corners[i][1] > y1) y1 = corners[i][1];
+	}
+	int bx0 = (int)fmax(floor(x0), -lim) - 1, by0 = (int)fmax(floor(y0), -lim) - 1;
+	int bx1 = (int)fmin(ceil(x1), lim) + 1, by1 = (int)fmin(ceil(y1), lim) + 1;
+	*out = rect_make(bx0, by0, bx1, by1);
+	return true;
+}
+
+static bool compute_warp_corners(Rect r, const Homography *h, double corners[4][2]) {
+	Homography inv;
+	if (rect_is_empty(r) || !homography_inverse(h, &inv)) return false;
+	int xs[4] = { r.x0, r.x1, r.x1, r.x0 }, ys[4] = { r.y0, r.y0, r.y1, r.y1 };
+	for (int i = 0; i < 4; i++) homography_apply(h, (double)xs[i], (double)ys[i], &corners[i][0], &corners[i][1]);
+	return true;
+}
+
+bool warp_output_bounds(Rect src_rect, const Homography *h, Rect *out) {
+	double corners[4][2];
+	return compute_warp_corners(src_rect, h, corners) && corner_bounds(corners, out);
+}
+
+bool warp_output_clipped(Rect src_rect, const Homography *h) {
+	double corners[4][2];
+	if (!compute_warp_corners(src_rect, h, corners)) return false;
+	double lim = (double)WARP_REACH;
+	for (int i = 0; i < 4; i++) {
+		double x = corners[i][0], y = corners[i][1];
+		if (!isfinite(x) || !isfinite(y) || floor(x) < -lim || ceil(x) > lim || floor(y) < -lim || ceil(y) > lim)
+			return true;
+	}
+	return false;
+}
+
+static void bicubic_weights(double t, double w[4]) {
+	const double A = -0.75;
+	double x0 = 1.0 + t, x1 = t, x2 = 1.0 - t, x3 = 2.0 - t;
+	w[0] = A * (x0 * x0 * x0 - 5.0 * x0 * x0 + 8.0 * x0 - 4.0);
+	w[1] = (A + 2.0) * x1 * x1 * x1 - (A + 3.0) * x1 * x1 + 1.0;
+	w[2] = (A + 2.0) * x2 * x2 * x2 - (A + 3.0) * x2 * x2 + 1.0;
+	w[3] = A * (x3 * x3 * x3 - 5.0 * x3 * x3 + 8.0 * x3 - 4.0);
+}
+
+typedef struct { Rect r; float *buf; } WarpTileOut;
+
+typedef struct {
+	const Surface *src;
+	Rect src_rect;
+	Homography inv;
+	InterpMode interp;
+	bool has_side, has_front;
+	double side, w_lo, front;
+	int n, a, b0;
+	const Rect *tiles;
+	WarpTileOut *out;
+} WarpJob;
+
+static int clip_tile_poly(const Homography *inv, Rect t, double s, double w_lo, double fp[6][2]) {
+	double tc[4][2] = { {t.x0, t.y0}, {t.x1, t.y0}, {t.x1, t.y1}, {t.x0, t.y1} };
+	double d[4];
+	for (int i = 0; i < 4; i++) d[i] = s * homography_w(inv, tc[i][0], tc[i][1]) - w_lo;
+	int np = 0;
+	for (int i = 0; i < 4; i++) {
+		int j = (i + 1) & 3;
+		if (d[i] >= 0.0) { fp[np][0] = tc[i][0]; fp[np][1] = tc[i][1]; np++; }
+		if ((d[i] >= 0.0) != (d[j] >= 0.0)) {
+			double k = d[i] / (d[i] - d[j]);
+			fp[np][0] = tc[i][0] + (tc[j][0] - tc[i][0]) * k;
+			fp[np][1] = tc[i][1] + (tc[j][1] - tc[i][1]) * k;
+			np++;
+		}
+	}
+	return np;
+}
+
+static void warp_tile_worker(void *ctx, int idx) {
+	WarpJob *j = ctx;
+	Rect t = j->tiles[j->b0 + idx];
+	j->out[idx] = (WarpTileOut){ t, NULL };
+	Rect foot = j->src_rect;
+	if (j->has_side) {
+		double poly[6][2];
+		int np = clip_tile_poly(&j->inv, t, j->side, j->w_lo, poly);
+		if (np == 0) return;
+		double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+		for (int i = 0; i < np; i++) {
+			double u, v;
+			homography_apply(&j->inv, poly[i][0], poly[i][1], &u, &v);
+			if (u < x0) x0 = u; if (v < y0) y0 = v;
+			if (u > x1) x1 = u; if (v > y1) y1 = v;
+		}
+		foot = rect_isect(rect_make((int)floor(x0) - 3, (int)floor(y0) - 3, (int)ceil(x1) + 3, (int)ceil(y1) + 3), j->src_rect);
+	} else {
+		double wc[4] = {
+			homography_w(&j->inv, t.x0, t.y0), homography_w(&j->inv, t.x1, t.y0),
+			homography_w(&j->inv, t.x1, t.y1), homography_w(&j->inv, t.x0, t.y1)
+		};
+		bool any_le = false, any_ge = false;
+		for (int i = 0; i < 4; i++) { if (wc[i] <= 0.0) any_le = true; if (wc[i] >= 0.0) any_ge = true; }
+		if (!(any_le && any_ge)) {
+			double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+			int xs[4] = { t.x0, t.x1, t.x1, t.x0 }, ys[4] = { t.y0, t.y0, t.y1, t.y1 };
+			for (int i = 0; i < 4; i++) {
+				double u, v;
+				homography_apply(&j->inv, (double)xs[i], (double)ys[i], &u, &v);
+				if (u < x0) x0 = u; if (v < y0) y0 = v;
+				if (u > x1) x1 = u; if (v > y1) y1 = v;
+			}
+			foot = rect_isect(rect_make((int)floor(x0) - 3, (int)floor(y0) - 3, (int)ceil(x1) + 3, (int)ceil(y1) + 3), j->src_rect);
+		}
+	}
+	if (rect_is_empty(foot) || !surface_has_tiles_in(j->src, foot)) return;
+	int n = j->n, a = j->a, fw = rect_w(foot), fh = rect_h(foot);
+	float *px = xmalloc((size_t)fw * fh * n * sizeof(float));
+	surface_read_region(j->src, foot, px);
+	for (size_t i = 0; i < (size_t)fw * fh; i++) {
+		float al = px[i * n + a];
+		for (int c = 0; c < a; c++) px[i * n + c] *= al;
+	}
+	double mx = (t.x0 + t.x1) * 0.5, my = (t.y0 + t.y1) * 0.5, ox, oy, dx0, dx1, dy0, dy1;
+	homography_apply(&j->inv, mx, my, &ox, &oy);
+	homography_apply(&j->inv, mx + 1.0, my, &dx0, &dx1);
+	homography_apply(&j->inv, mx, my + 1.0, &dy0, &dy1);
+	double fu = fabs(dx0 - ox) + fabs(dy0 - ox), fv = fabs(dx1 - oy) + fabs(dy1 - oy);
+	double foot_u = (isfinite(fu) && fu > 1e-12) ? fu : 1.0;
+	double foot_v = (isfinite(fv) && fv > 1e-12) ? fv : 1.0;
+	int tw = rect_w(t), th = rect_h(t);
+	float *outp = xcalloc((size_t)tw * th * n, sizeof(float));
+	bool any = false;
+	for (int y = t.y0; y < t.y1; y++) {
+		for (int x = t.x0; x < t.x1; x++) {
+			if (j->has_front && j->front * homography_w(&j->inv, x + 0.5, y + 0.5) <= 0.0) continue;
+			double u, v;
+			homography_apply(&j->inv, x + 0.5, y + 0.5, &u, &v);
+			u -= 0.5; v -= 0.5;
+			if (u < j->src_rect.x0 - 1.0 || v < j->src_rect.y0 - 1.0 || u > j->src_rect.x1 || v > j->src_rect.y1) continue;
+			double acc[MAX_CHANNELS] = { 0 };
+			if (j->interp == INTERP_NEAREST) {
+				int ix = (int)floor(u + 0.5), iy = (int)floor(v + 0.5);
+				if (ix >= foot.x0 && iy >= foot.y0 && ix < foot.x1 && iy < foot.y1) {
+					const float *sp = px + ((size_t)(iy - foot.y0) * fw + (ix - foot.x0)) * n;
+					for (int c = 0; c < n; c++) acc[c] = sp[c];
+				}
+			} else if (j->interp == INTERP_BILINEAR) {
+				int ix = (int)floor(u), iy = (int)floor(v);
+				double fx = u - ix, fy = v - iy;
+				for (int dy = 0; dy <= 1; dy++) {
+					double wy = dy == 0 ? 1.0 - fy : fy;
+					int cy = iclamp(iy + dy, j->src_rect.y0, j->src_rect.y1 - 1);
+					if (cy < foot.y0 || cy >= foot.y1) continue;
+					for (int dx = 0; dx <= 1; dx++) {
+						int cx = iclamp(ix + dx, j->src_rect.x0, j->src_rect.x1 - 1);
+						if (cx < foot.x0 || cx >= foot.x1) continue;
+						double k = (dx == 0 ? 1.0 - fx : fx) * wy;
+						const float *sp = px + ((size_t)(cy - foot.y0) * fw + (cx - foot.x0)) * n;
+						for (int c = 0; c < n; c++) acc[c] += sp[c] * k;
+					}
+				}
+			} else {
+				int ix = (int)floor(u), iy = (int)floor(v);
+				double wx[4], wy[4];
+				bicubic_weights(u - ix, wx); bicubic_weights(v - iy, wy);
+				for (int jj = 0; jj < 4; jj++) {
+					int cy = iclamp(iy - 1 + jj, j->src_rect.y0, j->src_rect.y1 - 1);
+					if (cy < foot.y0 || cy >= foot.y1) continue;
+					for (int ii = 0; ii < 4; ii++) {
+						int cx = iclamp(ix - 1 + ii, j->src_rect.x0, j->src_rect.x1 - 1);
+						if (cx < foot.x0 || cx >= foot.x1) continue;
+						double k = wx[ii] * wy[jj];
+						const float *sp = px + ((size_t)(cy - foot.y0) * fw + (cx - foot.x0)) * n;
+						for (int c = 0; c < n; c++) acc[c] += sp[c] * k;
+					}
+				}
+			}
+			if (j->interp != INTERP_NEAREST) {
+				double uc = u + 0.5, vc = v + 0.5;
+				double cu = fmin(uc - j->src_rect.x0, j->src_rect.x1 - uc) / foot_u + 0.5;
+				double cv = fmin(vc - j->src_rect.y0, j->src_rect.y1 - vc) / foot_v + 0.5;
+				cu = cu < 0.0 ? 0.0 : cu > 1.0 ? 1.0 : cu;
+				cv = cv < 0.0 ? 0.0 : cv > 1.0 ? 1.0 : cv;
+				for (int c = 0; c < n; c++) acc[c] *= cu * cv;
+			}
+			double al = acc[a] < 0.0 ? 0.0 : acc[a] > 1.0 ? 1.0 : acc[a];
+			if (al <= 0.0) continue;
+			any = true;
+			size_t o = ((size_t)(y - t.y0) * tw + (x - t.x0)) * n;
+			for (int c = 0; c < a; c++) outp[o + c] = (float)(acc[c] / acc[a]);
+			outp[o + a] = (float)al;
+		}
+	}
+	xfree(px);
+	if (!any) { xfree(outp); return; }
+	j->out[idx].buf = outp;
+}
+
+static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Homography *h_in, InterpMode interp, const Rect *clip) {
+	PC_ZONE_BEGIN("ops.transform", CAT_CPU);
+	PixelFormat fmt = src->fmt;
+	Surface converted = { 0 }, reduced = { 0 };
+	bool has_conv = false, has_red = false;
+	const Surface *cur = src;
+	if (!fmt.alpha) {
+		fmt = pf_make(fmt.mode, fmt.sample, true);
+		surface_convert_format(&converted, src, fmt);
+		cur = &converted;
+		has_conv = true;
+	}
+	float def[MAX_CHANNELS] = { 0 };
+	surface_init(dst, fmt, def);
+	if (rect_is_empty(src_rect) || (clip && rect_is_empty(*clip))) {
+		if (has_conv) surface_free(&converted);
+		PC_ZONE_END();
+		return;
+	}
+	bool use_new = cphoto_env_on("CPHOTO_RESAMPLE");
+	if (!use_new && interp == INTERP_BICUBIC) interp = INTERP_BILINEAR;
+	Homography h = *h_in;
+	double cx = clip ? 0.0 : (src_rect.x0 + src_rect.x1) * 0.5;
+	double cy = clip ? 0.0 : (src_rect.y0 + src_rect.y1) * 0.5;
+	Homography inv0;
+	if (clip && homography_inverse(&h, &inv0)) homography_apply(&inv0, (clip->x0 + clip->x1) * 0.5, (clip->y0 + clip->y1) * 0.5, &cx, &cy);
+	double scale = homography_local_scale(&h, cx, cy);
+	if (use_new && interp == INTERP_BICUBIC && scale < 0.999 && scale > 0.0) {
+		double f = fmax(scale, 1.0 / 64.0);
+		op_resize_surface(&reduced, cur, f, f, RESAMPLE_BICUBIC);
+		cur = &reduced;
+		has_red = true;
+		Homography hs = {{ 1.0 / f, 0, 0, 0, 1.0 / f, 0, 0, 0, 1.0 }};
+		h = homography_mul(&h, &hs);
+		src_rect = op_scaled_rect(src_rect, f, f);
+	}
+	Homography inv;
+	if (!homography_inverse(&h, &inv)) goto done;
+	double corners[4][2];
+	int sxs[4] = { src_rect.x0, src_rect.x1, src_rect.x1, src_rect.x0 };
+	int sys[4] = { src_rect.y0, src_rect.y0, src_rect.y1, src_rect.y1 };
+	for (int i = 0; i < 4; i++) homography_apply(&h, (double)sxs[i], (double)sys[i], &corners[i][0], &corners[i][1]);
+	double pxs[4] = { src_rect.x0 - 1.0, src_rect.x1 + 1.0, src_rect.x1 + 1.0, src_rect.x0 - 1.0 };
+	double pys[4] = { src_rect.y0 - 1.0, src_rect.y0 - 1.0, src_rect.y1 + 1.0, src_rect.y1 + 1.0 };
+	double fw[4], max_fw = 0.0;
+	bool all_pos = true, all_neg = true;
+	for (int i = 0; i < 4; i++) {
+		fw[i] = homography_w(&h, pxs[i], pys[i]);
+		if (fw[i] <= 0.0) all_pos = false;
+		if (fw[i] >= 0.0) all_neg = false;
+		if (fabs(fw[i]) > max_fw) max_fw = fabs(fw[i]);
+	}
+	bool has_side = all_pos || all_neg;
+	double side = all_pos ? 1.0 : -1.0, w_lo = max_fw > 0.0 ? 1.0 / max_fw : 0.0;
+	bool has_front = !has_side;
+	double front = 1.0;
+	if (has_front) {
+		if (clip) {
+			bool cp = true, cn = true;
+			int cxs[4] = { clip->x0, clip->x1, clip->x1, clip->x0 }, cys[4] = { clip->y0, clip->y0, clip->y1, clip->y1 };
+			for (int i = 0; i < 4; i++) {
+				double w = homography_w(&inv, cxs[i], cys[i]);
+				if (w <= 0.0) cp = false; if (w >= 0.0) cn = false;
+			}
+			front = cp ? 1.0 : cn ? -1.0 : front_side(&h, src_rect.x0, src_rect.y0, src_rect.x1, src_rect.y1);
+		} else {
+			front = front_side(&h, src_rect.x0, src_rect.y0, src_rect.x1, src_rect.y1);
+		}
+	}
+	Rect bounds, target;
+	bool has_b = corner_bounds(corners, &bounds);
+	if (clip && has_b && has_side) target = rect_isect(bounds, *clip);
+	else if (clip) target = *clip;
+	else if (has_b) target = bounds;
+	else goto done;
+	if (rect_is_empty(target)) goto done;
+	int tx0 = tile_of(target.x0), tx1 = tile_of(target.x1 - 1);
+	int ty0 = tile_of(target.y0), ty1 = tile_of(target.y1 - 1);
+	int ntiles = (tx1 - tx0 + 1) * (ty1 - ty0 + 1), nt = 0;
+	Rect *tiles = xmalloc((size_t)ntiles * sizeof(Rect));
+	for (int ty = ty0; ty <= ty1; ty++)
+		for (int tx = tx0; tx <= tx1; tx++) {
+			Rect tr = rect_isect(tile_rect(tx, ty), target);
+			if (!rect_is_empty(tr)) tiles[nt++] = tr;
+		}
+	int n = pf_channels(fmt), a = n - 1;
+	int group = imax(par_threads() * 2, 1);
+	WarpTileOut *chunk = xmalloc((size_t)group * sizeof(WarpTileOut));
+	for (int b0 = 0; b0 < nt; b0 += group) {
+		int cnt = imin(group, nt - b0);
+		WarpJob job = { cur, src_rect, inv, interp, has_side, has_front, side, w_lo, front, n, a, b0, tiles, chunk };
+		par_for(cnt, warp_tile_worker, &job);
+		for (int i = 0; i < cnt; i++) {
+			if (chunk[i].buf) {
+				surface_write_region(dst, chunk[i].r, chunk[i].buf);
+				xfree(chunk[i].buf);
+			}
+		}
+	}
+	xfree(chunk);
+	xfree(tiles);
+done:
+	if (has_red) surface_free(&reduced);
+	if (has_conv) surface_free(&converted);
+	surface_prune(dst);
+	PC_ZONE_END();
+}
+
+void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp) {
+	warp_impl(dst, src, src_rect, h, interp, NULL);
+}
+
+void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip) {
+	warp_impl(dst, src, src_rect, h, interp, &clip);
+}

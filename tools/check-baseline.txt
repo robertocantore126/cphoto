@@ -1,5 +1,4 @@
 # Known rule violations (docs/RULES.md). This list may only shrink: fix one, delete its line.
-file-lines src/app.c
 file-lines src/engine.c
 func-lines src/main.c wndproc
 layer-include src/ops.c compose.h

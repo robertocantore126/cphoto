@@ -11,6 +11,7 @@ void brush_default(BrushSettings *b) {
 	b->flow = 1.0f;
 	b->color[3] = 1.0f;
 	b->mode = BLEND_NORMAL;
+	b->roundness = 1.0f;
 }
 
 /* Core radius and shoulder width (fractions of the radius) by hardness in tenths: hardness 0 is
@@ -124,10 +125,41 @@ static double dab_interval(const StrokeRenderer *s, float pressure) {
 }
 
 /* Accumulate one dab into the coverage map; returns its rect (clipped). */
+static uint64_t splitmix64(uint64_t x) {
+	x += 0x9e3779b97f4a7c15ULL;
+	x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	x = (x ^ (x >> 27)) * 0x94d049bb133111ebULL;
+	return x ^ (x >> 31);
+}
+
+static float rand01(uint64_t s) { return (float)((splitmix64(s) >> 40) * (1.0 / 16777216.0)); }
+static float rand_signed(uint64_t s) { return rand01(s) * 2.0f - 1.0f; }
+
 static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure) {
 	float diameter = dab_diameter(s, pressure);
 	float ceil_ = s->b.pressure_opacity ? fclamp(pressure, 0.0f, 1.0f) : 1.0f;
 	float flow = fclamp(s->b.flow, 0.0f, 1.0f);
+	bool dyn = cphoto_env_on("CPHOTO_PAINT_DYNAMICS");
+	float roundness = s->b.roundness > 0.0f ? fclamp(s->b.roundness, 0.01f, 1.0f) : 1.0f;
+	float angle = s->b.angle;
+	if (dyn) {
+		uint64_t seed = (uint64_t)(s->ndabs + 1) * 0x9e3779b97f4a7c15ULL;
+		if (s->b.size_jitter > 0.0f)
+			diameter = fmax2(0.5f, diameter * (1.0f - fclamp(s->b.size_jitter, 0.0f, 1.0f) * rand01(seed ^ 1)));
+		if (s->b.angle_jitter > 0.0f)
+			angle += fclamp(s->b.angle_jitter, 0.0f, 1.0f) * 180.0f * rand_signed(seed ^ 2);
+		if (s->b.scatter > 0.0f) {
+			float rad_s = fclamp(s->b.scatter, 0.0f, 10.0f) * diameter * 0.5f;
+			x += rand_signed(seed ^ 3) * rad_s;
+			y += rand_signed(seed ^ 4) * rad_s;
+		}
+	}
+	bool ellip = dyn && (roundness < 0.999f || fabsf(angle) > 0.01f);
+	float ca = 1.0f, sa = 0.0f, inv_rnd = 1.0f / roundness;
+	if (ellip) {
+		float a_rad = -angle * 0.0174532925f;
+		ca = cosf(a_rad); sa = sinf(a_rad);
+	}
 	Rect r;
 	float cx, cy, radius = diameter * 0.5f;
 	TipProfile prof = { 0 };
@@ -158,11 +190,13 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure) {
 				for (int sy = 0; sy < 4; sy++)
 					for (int sx = 0; sx < 4; sx++) {
 						float ddx = dx + SUBPIXEL[sx], ddy = dy + SUBPIXEL[sy];
-						v += profile_coverage(prof, sqrtf(ddx * ddx + ddy * ddy));
+						float dist = ellip ? hypotf(ddx * ca - ddy * sa, (ddx * sa + ddy * ca) * inv_rnd) : sqrtf(ddx * ddx + ddy * ddy);
+						v += profile_coverage(prof, dist);
 					}
 				v *= 1.0f / 16.0f;
 			} else {
-				v = profile_coverage(prof, sqrtf(dx * dx + dy * dy));
+				float dist = ellip ? hypotf(dx * ca - dy * sa, (dx * sa + dy * ca) * inv_rnd) : sqrtf(dx * dx + dy * dy);
+				v = profile_coverage(prof, dist);
 			}
 			if (v <= 0.0f) continue;
 			v *= flow;
@@ -247,6 +281,17 @@ static void apply(StrokeRenderer *s, Rect r, Surface *target) {
 }
 
 static Rect stroke_add_impl(StrokeRenderer *s, StrokePoint p, Surface *target) {
+	if (cphoto_env_on("CPHOTO_PAINT_DYNAMICS") && s->b.smoothing > 0.0f) {
+		if (!s->has_smooth) {
+			s->smooth_x = p.x; s->smooth_y = p.y; s->smooth_pr = p.pressure; s->has_smooth = true;
+		} else {
+			double a = fclamp(1.0 - s->b.smoothing * 0.85, 0.05, 1.0);
+			s->smooth_x += (p.x - s->smooth_x) * a;
+			s->smooth_y += (p.y - s->smooth_y) * a;
+			s->smooth_pr += (float)a * (p.pressure - s->smooth_pr);
+			p.x = s->smooth_x; p.y = s->smooth_y; p.pressure = s->smooth_pr;
+		}
+	}
 	Rect dmg = { 0, 0, 0, 0 };
 	if (!s->has_last) {
 		dmg = place_dab(s, p.x, p.y, p.pressure);

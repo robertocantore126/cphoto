@@ -168,7 +168,22 @@ void ui_end(Ui *u) {
 	u->popup_done = false;
 }
 
+void ui_disabled_push(Ui *u, bool off) {
+	if (u->off_depth >= 8) return;
+	u->off_stack[u->off_depth++] = off;
+	u->disabled = 0;
+	for (int i = 0; i < u->off_depth; i++) if (u->off_stack[i]) u->disabled++;
+}
+
+void ui_disabled_pop(Ui *u) {
+	if (u->off_depth <= 0) return;
+	u->off_depth--;
+	u->disabled = 0;
+	for (int i = 0; i < u->off_depth; i++) if (u->off_stack[i]) u->disabled++;
+}
+
 bool ui_hover(Ui *u, Rect r) {
+	if (u->disabled) return false;
 	if (!rect_contains(r, u->mx, u->my)) return false;
 	if (u->popup.kind != POPUP_NONE && rect_contains(u->popup.r, u->mx, u->my)) return false;
 	return true;
@@ -233,6 +248,7 @@ void ui_icon(Ui *u, const char *name, int cx, int cy, int size, Color c) {
 }
 
 bool ui_icon_button(Ui *u, uint32_t id, Rect r, const char *icon, bool selected, bool enabled) {
+	enabled = enabled && !u->disabled;
 	bool hov = enabled && ui_hover(u, r);
 	bool click = enabled && ui_clicked(u, id, r);
 	Tokens *t = &u->t;
@@ -245,6 +261,7 @@ bool ui_icon_button(Ui *u, uint32_t id, Rect r, const char *icon, bool selected,
 }
 
 bool ui_text_button(Ui *u, uint32_t id, Rect r, const char *label, bool primary, bool enabled) {
+	enabled = enabled && !u->disabled;
 	bool hov = enabled && ui_hover(u, r);
 	bool click = enabled && ui_clicked(u, id, r);
 	Tokens *t = &u->t;
@@ -262,6 +279,7 @@ bool ui_text_button(Ui *u, uint32_t id, Rect r, const char *label, bool primary,
 
 bool ui_checkbox(Ui *u, uint32_t id, Rect r, const char *label, bool *v) {
 	Tokens *t = &u->t;
+	bool off = u->disabled != 0;
 	int box = S(u, 14);
 	Rect b = rect_xywh(r.x0, (r.y0 + r.y1 - box) / 2, box, box);
 	bool click = ui_clicked(u, id, r);
@@ -273,9 +291,9 @@ bool ui_checkbox(Ui *u, uint32_t id, Rect r, const char *label, bool *v) {
 		draw_line(&u->fb, b.x0 + s * 0.42f, b.y0 + s * 0.72f, b.x0 + s * 0.78f, b.y0 + s * 0.3f, fmax2(1.5f, u->sc * 1.6f), rgb(255, 255, 255));
 	} else {
 		fill_rrect(&u->fb, b, t->radius_sm, t->field);
-		stroke_rrect(&u->fb, b, t->radius_sm, fmax2(1.0f, u->sc), ui_hover(u, r) ? t->text_dim : t->field_border);
+		stroke_rrect(&u->fb, b, t->radius_sm, fmax2(1.0f, u->sc), !off && ui_hover(u, r) ? t->text_dim : t->field_border);
 	}
-	if (label) draw_text(&u->fb, rect_make(b.x1 + S(u, 6), r.y0, r.x1, r.y1), label, FONT_BODY, t->text, ALIGN_LEFT);
+	if (label) draw_text(&u->fb, rect_make(b.x1 + S(u, 6), r.y0, r.x1, r.y1), label, FONT_BODY, off ? t->text_faint : t->text, ALIGN_LEFT);
 	return click;
 }
 
@@ -312,7 +330,7 @@ static void edit_keys(Ui *u, bool numeric) {
 	if (ui_key(u, VK_ESCAPE)) u->edit_cancel = true;
 }
 
-static void draw_field(Ui *u, Rect r, const char *text, bool focused, bool fresh, const char *suffix) {
+static void draw_field(Ui *u, Rect r, const char *text, bool focused, bool fresh, const char *suffix, bool off) {
 	Tokens *t = &u->t;
 	fill_rrect(&u->fb, r, t->radius_sm, t->field);
 	stroke_rrect(&u->fb, r, t->radius_sm, fmax2(1.0f, u->sc), focused ? t->accent : t->field_border);
@@ -322,7 +340,7 @@ static void draw_field(Ui *u, Rect r, const char *text, bool focused, bool fresh
 		int w = text_width(FONT_BODY, text);
 		fill_rect(&u->fb, rect_make(tr.x1 - w - 1, r.y0 + S(u, 4), tr.x1 + 1, r.y1 - S(u, 4)), with_alpha(t->accent, 140));
 	}
-	draw_text(&u->fb, tr, text, FONT_BODY, t->text, suffix ? ALIGN_RIGHT : ALIGN_LEFT);
+	draw_text(&u->fb, tr, text, FONT_BODY, off ? t->text_faint : t->text, suffix ? ALIGN_RIGHT : ALIGN_LEFT);
 	if (focused && !fresh) {
 		int w = text_width(FONT_BODY, text);
 		int cx = suffix ? tr.x1 : tr.x0 + w;
@@ -387,7 +405,7 @@ int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float pe
 	char txt[64];
 	if (u->focus == id) snprintf(txt, sizeof txt, "%s", u->edit);
 	else format_num(txt, sizeof txt, *v, decimals);
-	draw_field(u, r, txt, u->focus == id, u->edit_fresh, suffix);
+	draw_field(u, r, txt, u->focus == id, u->edit_fresh, suffix, u->disabled != 0);
 	return result;
 }
 
@@ -418,11 +436,12 @@ int ui_slider(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float re
 	float kx = tx0 + fclamp((*v - lo) / (hi - lo), 0, 1) * (tx1 - tx0);
 	int th = imax(2, S(u, 3));
 	Rect track = rect_make((int)tx0, (int)(cy - th * 0.5f), (int)tx1, (int)(cy - th * 0.5f) + th);
+	bool off = u->disabled != 0;
 	fill_rrect(&u->fb, track, 2.0f * u->sc, u->t.field_border);
-	fill_rrect(&u->fb, rect_make(track.x0, track.y0, (int)kx, track.y1), 2.0f * u->sc, u->t.text_dim);
+	fill_rrect(&u->fb, rect_make(track.x0, track.y0, (int)kx, track.y1), 2.0f * u->sc, off ? u->t.field_border : u->t.text_dim);
 	float kr = 6.0f * u->sc;
 	fill_circle(&u->fb, kx, cy + u->sc, kr + 0.5f * u->sc, rgba(0, 0, 0, 90));
-	fill_circle(&u->fb, kx, cy, kr, rgb(236, 236, 236));
+	fill_circle(&u->fb, kx, cy, kr, off ? u->t.text_faint : rgb(236, 236, 236));
 	return result;
 }
 
@@ -432,7 +451,7 @@ bool ui_text_field(Ui *u, uint32_t id, Rect r, char *buf, int cap, bool *committ
 	if (hov) u->cursor = IDC_IBEAM;
 	if (u->focus != id) {
 		/* callers focus a text field by setting u->focus and u->edit themselves */
-		draw_field(u, r, buf, false, false, NULL);
+		draw_field(u, r, buf, false, false, NULL, u->disabled != 0);
 		return false;
 	}
 	edit_keys(u, false);
@@ -444,7 +463,7 @@ bool ui_text_field(Ui *u, uint32_t id, Rect r, char *buf, int cap, bool *committ
 		u->edit_commit = false;
 		*committed = true;
 	}
-	draw_field(u, r, u->focus == id ? u->edit : buf, u->focus == id, u->edit_fresh, NULL);
+	draw_field(u, r, u->focus == id ? u->edit : buf, u->focus == id, u->edit_fresh, NULL, u->disabled != 0);
 	return *committed;
 }
 
@@ -459,7 +478,8 @@ bool ui_dropdown(Ui *u, uint32_t id, Rect r, const char **items, int n, int *sel
 	}
 	fill_rrect(&u->fb, r, t->radius_sm, hov ? t->hover : t->field);
 	stroke_rrect(&u->fb, r, t->radius_sm, fmax2(1.0f, u->sc), t->field_border);
-	draw_text(&u->fb, rect_make(r.x0 + S(u, 8), r.y0, r.x1 - S(u, 22), r.y1), (*sel >= 0 && *sel < n) ? items[*sel] : "", FONT_BODY, t->text, ALIGN_LEFT);
+	draw_text(&u->fb, rect_make(r.x0 + S(u, 8), r.y0, r.x1 - S(u, 22), r.y1), (*sel >= 0 && *sel < n) ? items[*sel] : "", FONT_BODY,
+		u->disabled ? t->text_faint : t->text, ALIGN_LEFT);
 	ui_icon(u, "chevron-down", r.x1 - S(u, 12), (r.y0 + r.y1) / 2, S(u, 14), t->text_dim);
 	int pick;
 	if (ui_popup_result(u, id, &pick) && pick != *sel) { *sel = pick; return true; }
@@ -469,6 +489,7 @@ bool ui_dropdown(Ui *u, uint32_t id, Rect r, const char **items, int n, int *sel
 void ui_tab(Ui *u, Rect r, const char *label, bool selected) {
 	Tokens *t = &u->t;
 	if (selected) fill_rect(&u->fb, r, t->card);
+	if (u->disabled) { draw_text(&u->fb, r, label, FONT_BODY, t->text_faint, ALIGN_CENTER); return; }
 	draw_text(&u->fb, r, label, selected ? FONT_MEDIUM : FONT_BODY, selected ? t->text : t->text_faint, ALIGN_CENTER);
 }
 

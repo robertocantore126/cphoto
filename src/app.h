@@ -1,5 +1,7 @@
 /* The desktop shell: PhotoCraft's Pro workspace (menu bar, options bar, two-column toolbar,
- * document tab, canvas, right dock with Color / History / Layers, status bar). */
+ * document tab, canvas, right dock with its rail, status bar). The pieces live in gui_*.c: the
+ * menu tree in gui_menu.c, the toolbox in gui_tools.c, the bars in gui_opts*.c, the dock and
+ * panels in gui_dock.c and gui_panel*.c, the dialogs in gui_dialog.c and gui_dlg*.c. */
 #ifndef PC_APP_H
 #define PC_APP_H
 
@@ -37,8 +39,13 @@ typedef struct App {
 	float pressure;
 
 	/* menus */
-	int menu_open;
+	bool menu_open;
 	Rect menu_bar;
+
+	/* dock: which groups are open and which tab each group shows */
+	bool show_color, show_history, show_layers;
+	bool show_props, show_character, show_navigator, show_brushes;
+	int dock_tab[7];
 
 	/* color panel */
 	int color_target;   /* 0 foreground, 1 background */
@@ -54,9 +61,18 @@ typedef struct App {
 	float opacity_live, fill_live;
 
 	/* dialogs */
-	int dialog;          /* 0 none, 1 new document, 2 a filter, 3 Layer Style */
-	float new_w, new_h;
-	int new_bg;
+	int dialog;          /* 0 none, see gui_dialog.h's DLG_* */
+	bool dlg_readonly;   /* the shell is open in preview: OK is dead */
+	const char *dlg_variant; /* which menu entry opened a one-field dialog (Feather/Expand/...) */
+	float new_w, new_h, new_dpi;
+	int new_bg, new_mode;
+	int save_action;     /* what to do once the unsaved-changes prompt is answered */
+	char layer_name[96];
+	int layer_mode;
+	float layer_opacity;
+	float stub_opacity;
+	int dlg_color_target;
+	float dlg_hsv[3];
 	/* the filter dialog, kept between uses as Photoshop's dialogs are */
 	int filter;          /* FilterKind */
 	float f_radius, f_amount, f_threshold;
@@ -71,13 +87,15 @@ typedef struct App {
 	float fx_saved_op, fx_saved_fill;
 
 	/* Properties panel (app_props.c) */
-	bool show_props;
 	int props_tab;       /* 0 Properties, 1 Adjustments */
 	int adj_channel;     /* Levels/Curves: 0 composite, 1..3 red, green, blue; Color Balance: the tone */
 	int props_scroll;    /* rows scrolled under the header, in pixels */
 	int adj_range;       /* Hue/Saturation: 0 Master, 1..6 reds .. magentas */
 	int curve_point;     /* Curves: the selected point of the selected channel */
 	bool curve_drag;     /* Curves: a point is being dragged */
+	int preview_tool;    /* preview mode: the dead toolbox slot whose bar is shown (-1 none) */
+	bool alt_eyedropper; /* temporary Alt eyedropper while painting */
+	Tool alt_prev_tool;
 
 	/* selection outline cache (doc-sized, 1 = inside) */
 	uint8_t *selmask;
@@ -128,6 +146,103 @@ int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_in
 void app_draw_hud(App *a);
 void app_toggle_hud(App *a);
 void app_toggle_capture(App *a);
+
+/* app_menus.c & app_image.c & app_crop.c & app_transform.c */
+const char *app_extra_shortcut(const char *id);
+bool app_extra_menu_enabled(App *a, const char *id);
+bool app_extra_menu_checked(App *a, const char *id);
+bool app_extra_command(App *a, const char *id);
+void app_extra_dialog(App *a);
+bool app_extra_key(App *a, int vk, int mods);
+void app_extra_key_up(App *a, int vk);
+bool app_extra_char(App *a, wchar_t c);
+bool app_extra_options_bar(App *a, Rect bar, int x);
+bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods);
+bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int mods);
+bool app_extra_canvas_release(App *a, int sx, int sy, int mods);
+void app_extra_overlays(App *a);
+LPCWSTR app_extra_cursor(App *a, bool modal);
+void app_extra_frame_sync(App *a);
+
+bool app_crop_pending(const App *a);
+void app_crop_cancel(App *a);
+bool app_crop_commit(App *a);
+void app_crop_sync(App *a);
+bool app_crop_options_bar(App *a, Rect bar, int x);
+bool app_crop_press(App *a, int sx, int sy, int button, int mods);
+bool app_crop_motion(App *a, double sx, double sy, int mods);
+bool app_crop_release(App *a, int sx, int sy, int mods);
+void app_crop_draw(App *a);
+bool app_crop_key(App *a, int vk, int mods);
+LPCWSTR app_crop_cursor(App *a);
+
+bool app_transform_active(const App *a);
+bool app_transform_start(App *a, TransformMode mode);
+void app_transform_cancel(App *a);
+void app_transform_commit(App *a);
+void app_transform_sync(App *a);
+bool app_transform_options_bar(App *a, Rect bar, int x);
+bool app_transform_press(App *a, int sx, int sy, int button, int mods);
+bool app_transform_motion(App *a, double sx, double sy, int mods);
+bool app_transform_release(App *a, int sx, int sy, int mods);
+void app_transform_draw(App *a);
+bool app_transform_key(App *a, int vk, int mods);
+LPCWSTR app_transform_cursor(App *a);
+
+/* gui_live.c: liveness, catalogue id aliases, preview mode */
+bool cmd_live(const char *id);
+const char *gui_alias(const char *id);
+bool gui_preview(void);
+
+/* gui_menu.c */
+void gui_menu_bar(App *a);
+bool gui_menu_takes_press(App *a);
+bool gui_menu_open(void);
+bool gui_menu_key(App *a, int vk, int mods);
+
+/* gui_tools.c */
+void gui_toolbox(App *a, Rect r);
+bool gui_tool_key(App *a, int vk, int mods);
+bool gui_tool_live(int index);
+
+/* gui_opts*.c */
+void gui_opts_init(void);
+void gui_options_bar(App *a, Rect bar);
+bool gui_blend_dropdown(App *a, uint32_t id, Rect r, BlendMode *mode);
+int gui_label_at(App *a, int x, Rect bar, const char *label);
+Rect gui_field_at(App *a, int *x, Rect bar, int w);
+int gui_bar_icon(App *a, Rect bar, const char *icon);
+void gui_opts_paint(App *a, Rect bar);
+void gui_opts_select(App *a, Rect bar);
+void gui_opts_gradient(App *a, Rect bar);
+void gui_opts_bucket(App *a, Rect bar);
+
+/* gui_dock.c */
+void gui_dock(App *a, Rect strip, Rect dock);
+bool gui_dock_command(App *a, const char *id);
+
+/* gui_panel*.c: the panels' bodies (their headers belong to the dock) */
+void gui_panel_color(App *a, Rect body);
+void gui_panel_swatches(App *a, Rect body);
+void gui_panel_gradients(App *a, Rect body);
+void gui_panel_patterns(App *a, Rect body);
+void gui_panel_history(App *a, Rect body);
+void gui_panel_layers(App *a, Rect body);
+void gui_panel_navigator(App *a, Rect body);
+void gui_panel_histogram(App *a, Rect body);
+void gui_panel_info(App *a, Rect body);
+void gui_panel_character(App *a, Rect body);
+void gui_panel_paragraph(App *a, Rect body);
+void gui_panel_actions(App *a, Rect body);
+void gui_panel_comps(App *a, Rect body);
+void gui_panel_brushes(App *a, Rect body);
+void gui_panel_channels(App *a, Rect body);
+void gui_panel_paths(App *a, Rect body);
+
+/* gui_status.c */
+void gui_status_bar(App *a, Rect r);
+void gui_doc_tab(App *a, Rect r);
+void gui_start_screen(App *a, Rect r);
 
 void app_init(App *a, HWND hwnd, float dpi_scale);
 void app_frame(App *a);                   /* lay out, handle input, draw into a->ui.fb */

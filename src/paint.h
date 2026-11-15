@@ -20,6 +20,12 @@ typedef struct {
 	bool erase;
 	bool aliased;    /* Pencil: coverage 0 or 1 on the pixel grid */
 	BlendMode mode;
+	float angle;       /* brush tip angle in degrees */
+	float roundness;   /* 0.01..1.0 (0 treated as 1.0) */
+	float size_jitter; /* 0..1 */
+	float angle_jitter;/* 0..1 */
+	float scatter;     /* 0..10 diameters */
+	float smoothing;   /* 0..1 EMA pull-string */
 } BrushSettings;
 
 void brush_default(BrushSettings *b);
@@ -48,6 +54,9 @@ typedef struct {
 	double carry;         /* path distance to the next dab */
 	int ndabs;
 	bool mask_mode;       /* the target is a layer mask: grayscale ink, no selection, no blend mode */
+	double smooth_x, smooth_y;
+	float smooth_pr;
+	bool has_smooth;
 } StrokeRenderer;
 
 void stroke_begin(StrokeRenderer *s, const BrushSettings *b, const Surface *layer, const Surface *sel, Rect clip, bool lock_alpha);
