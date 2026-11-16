@@ -574,13 +574,16 @@ Rect cache_update(CompCache *c, const Document *d) {
 	if (!count) return extra;
 	PC_ZONE_BEGIN("compose.update", CAT_CPU);
 	int *list = c->list;
+	int in_view_count = 0;
 	count = 0;
-	for (int pass = 0; pass < (bd_vis_only ? 1 : 2); pass++)
+	for (int pass = 0; pass < (bd_vis_only ? 1 : 2); pass++) {
 		for (int i = 0; i < c->tw * c->th; i++) {
 			if (!c->dirty[i] || tile_in_view(c, i) != (pass == 0)) continue;
 			list[count++] = i;
 			c->dirty[i] = 0;
 		}
+		if (pass == 0) in_view_count = count;
+	}
 	int L = c->dense_from;
 	if (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers && d->layers[c->bd_layer].id == c->bd_id)
 		L = imax(c->bd_level, c->dense_from);
@@ -592,7 +595,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 	if (fast) L = imin(disp_L, PROG_MAX_LEVEL);
 	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers,
 		c->bd ? ", over a drag backdrop" : fast ? ", preview (refined later)" : "");
-	if (c->slice_ms > 0.0f && count > 16) {
+	if (!c->bd && c->slice_ms > 0.0f && count > in_view_count && count > 16) {
 		uint64_t t0 = plat_ticks(), budget = (uint64_t)(c->slice_ms * (double)plat_tick_freq() / 1000.0);
 		int done = 0;
 		while (done < count) {
@@ -600,7 +603,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 			ComposeJob job = { c, d, list + done, L };
 			par_for(batch, compose_tile, &job);
 			done += batch;
-			if (done < count && plat_ticks() - t0 >= budget) break;
+			if (done >= in_view_count && done < count && plat_ticks() - t0 >= budget) break;
 		}
 		if (done < count) {
 			for (int j = done; j < count; j++) c->dirty[list[j]] = 1;
