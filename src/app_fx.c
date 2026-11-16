@@ -338,6 +338,7 @@ static bool draw_fx_shadow_page(App *a, FxEffect *e, int x, int *y, int w, bool 
 	ch |= fx_slider_row(u, uid("fx.sh.dst", inner), "Distance", x, y, w, &e->distance, 0.0f, 250.0f, 5.0f, "px", 0);
 	ch |= fx_pct_row(u, uid("fx.sh.spr", inner), inner ? "Choke" : "Spread", x, y, w, &e->spread, 0.0f);
 	ch |= fx_slider_row(u, uid("fx.sh.sz", inner), "Size", x, y, w, &e->size, 0.0f, 250.0f, 5.0f, "px", 0);
+	ch |= app_fx_contour_row(u, uid("fx.sh.cnt", inner), "Contour", x, y, &e->contour);
 	ch |= fx_pct_row(u, uid("fx.sh.ns", inner), "Noise", x, y, w, &e->noise, 0.0f);
 	return ch;
 }
@@ -347,9 +348,17 @@ static bool draw_fx_glow_page(App *a, FxEffect *e, int x, int *y, int w, bool in
 	bool ch = false;
 	static const char *techs[] = { "Softer", "Precise" };
 	static const char *srcs[] = { "Edge", "Center" };
+	static const char *fills[] = { "Color", "Gradient" };
 	ch |= fx_blend_row(u, uid("fx.gl.bm", inner), "Blend Mode", x, y, w, &e->blend);
 	ch |= fx_pct_row(u, uid("fx.gl.op", inner), "Opacity", x, y, w, &e->opacity, 75.0f);
-	ch |= fx_color_row(a, uid("fx.gl.col", inner), "Color", x, y, w, e->rgb);
+	int ft = e->has_grad ? 1 : 0;
+	if (fx_drop_row(u, uid("fx.gl.ft", inner), "Fill Type", x, y, fills, 2, &ft)) {
+		e->has_grad = (ft == 1);
+		if (e->has_grad && e->grad.nc < 2) e->grad = fx_effect_default(FX_GRADIENT_OVERLAY).grad;
+		ch = true;
+	}
+	if (e->has_grad) ch |= app_fx_gradient_swatch_row(a, uid("fx.gl.gr", inner), "Gradient", x, y, w, &e->grad);
+	else ch |= fx_color_row(a, uid("fx.gl.col", inner), "Color", x, y, w, e->rgb);
 	int tech = e->precise ? 1 : 0;
 	if (fx_drop_row(u, uid("fx.gl.tc", inner), "Technique", x, y, techs, 2, &tech)) { e->precise = tech == 1; ch = true; }
 	if (inner) {
@@ -358,6 +367,7 @@ static bool draw_fx_glow_page(App *a, FxEffect *e, int x, int *y, int w, bool in
 	}
 	ch |= fx_pct_row(u, uid("fx.gl.spr", inner), inner ? "Choke" : "Spread", x, y, w, &e->spread, 0.0f);
 	ch |= fx_slider_row(u, uid("fx.gl.sz", inner), "Size", x, y, w, &e->size, 0.0f, 250.0f, 5.0f, "px", 0);
+	ch |= app_fx_contour_row(u, uid("fx.gl.cnt", inner), "Contour", x, y, &e->contour);
 	float rng = fclamp(e->range * 100.0f, 1.0f, 100.0f);
 	if (fx_slider_row(u, uid("fx.gl.rng", inner), "Range", x, y, w, &rng, 1.0f, 100.0f, 50.0f, "%", 0)) {
 		e->range = rng / 100.0f;
@@ -477,7 +487,7 @@ static bool fx_gradient_overlay_page(App *a, FxEffect *e, int x, int *y, int w) 
 	ch |= fx_drop_row(u, uid("fx.go.st", 0), "Style", x, y, gstyles, 5, &e->grad.style);
 	ch |= fx_slider_row(u, uid("fx.go.an", 0), "Angle", x, y, w, &e->grad.angle, -180.0f, 180.0f, 90.0f, "\xC2\xB0", 0);
 	float sc_pct = e->grad.scale * 100.0f;
-	if (fx_slider_row(u, uid("fx.go.sc", 0), "Scale", x, y, w, &sc_pct, 10.0f, 150.0f, 100.0f, "%", 0)) {
+	if (fx_slider_row(u, uid("fx.go.sc", 0), "Scale", x, y, w, &sc_pct, 10.0f, 400.0f, 100.0f, "%", 0)) {
 		e->grad.scale = sc_pct / 100.0f;
 		ch = true;
 	}
@@ -531,6 +541,7 @@ static bool draw_fx_other_page(App *a, FxEffect *e, int x, int *y, int w) {
 		ch |= fx_slider_row(u, uid("fx.sa.an", 0), "Angle", x, y, w, &e->angle, -180.0f, 180.0f, 19.0f, "\xC2\xB0", 0);
 		ch |= fx_slider_row(u, uid("fx.sa.ds", 0), "Distance", x, y, w, &e->distance, 1.0f, 250.0f, 11.0f, "px", 0);
 		ch |= fx_slider_row(u, uid("fx.sa.sz", 0), "Size", x, y, w, &e->size, 0.0f, 250.0f, 14.0f, "px", 0);
+		ch |= app_fx_contour_row(u, uid("fx.sa.cnt", 0), "Contour", x, y, &e->contour);
 		ch |= ui_checkbox(u, uid("fx.sa.iv", 0), rect_xywh(x, *y, w, fh), "Invert", &e->invert);
 		*y += fh + S(u, 6);
 	} else if (e->kind == FX_COLOR_OVERLAY) {

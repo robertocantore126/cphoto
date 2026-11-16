@@ -231,6 +231,7 @@ bool app_fx_draw_advanced_blending(App *a, Layer *l, int rx, int *ry, int rw);
 bool app_fx_draw_pattern_overlay(App *a, FxEffect *e, int x, int *y, int w);
 bool app_fx_draw_stroke_fill(App *a, FxEffect *e, int x, int *y, int w);
 bool app_fx_draw_bevel_extra(App *a, FxEffect *e, int x, int *y, int w);
+bool app_fx_contour_row(Ui *u, uint32_t id, const char *label, int x, int *y, FxContour *c);
 bool app_fx_draw_global_light_chk(App *a, FxEffect *e, int x, int *y, int w);
 void app_layer_context_menu(App *a, int layer_idx);
 void app_canvas_context_menu(App *a, int sx, int sy);

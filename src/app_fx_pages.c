@@ -178,16 +178,22 @@ static void apply_contour_preset(FxContour *c, int preset) {
 	for (int i = 0; i < c->n; i++) { c->in[i] = PI[p][i]; c->out[i] = PO[p][i]; }
 }
 
+bool app_fx_contour_row(Ui *u, uint32_t id, const char *label, int x, int *y, FxContour *c) {
+	static const char *contours[] = { "Linear", "Cone", "Gaussian", "Ring", "Double Ring" };
+	int cs = c->n == 3 ? 1 : (c->n == 5 ? (c->out[1] > 180 ? 3 : 2) : (c->n >= 7 ? 4 : 0));
+	if (app_fx_drop_row(u, id, label, x, y, contours, 5, &cs)) {
+		apply_contour_preset(c, cs);
+		return true;
+	}
+	return false;
+}
+
 bool app_fx_draw_bevel_extra(App *a, FxEffect *e, int x, int *y, int w) {
 	if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return false;
 	Ui *u = &a->ui;
 	bool ch = false;
-	static const char *contours[] = { "Linear", "Cone", "Gaussian", "Ring", "Double Ring" };
-	int cs = e->gloss.n == 3 ? 1 : (e->gloss.n == 5 ? (e->gloss.out[1] > 180 ? 3 : 2) : (e->gloss.n >= 7 ? 4 : 0));
-	if (app_fx_drop_row(u, uid("fx.bv.cnt", 0), "Gloss Contour", x, y, contours, 5, &cs)) {
-		apply_contour_preset(&e->gloss, cs);
-		ch = true;
-	}
+	ch |= app_fx_contour_row(u, uid("fx.bv.cnt", 0), "Gloss Contour", x, y, &e->gloss);
+	ch |= app_fx_contour_row(u, uid("fx.bv.scnt", 0), "Contour", x, y, &e->contour);
 	int fh = S(u, 22);
 	if (ui_checkbox(u, uid("fx.bv.tex", 0), rect_xywh(x, *y, w, fh), "Texture", &e->bevel_tex)) ch = true;
 	*y += fh + S(u, 4);
