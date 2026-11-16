@@ -374,6 +374,7 @@ static bool draw_fx_glow_page(App *a, FxEffect *e, int x, int *y, int w, bool in
 		ch = true;
 	}
 	ch |= fx_pct_row(u, uid("fx.gl.ns", inner), "Noise", x, y, w, &e->noise, 0.0f);
+	ch |= fx_pct_row(u, uid("fx.gl.jit", inner), "Jitter", x, y, w, &e->jitter, 0.0f);
 	return ch;
 }
 
@@ -398,12 +399,12 @@ static bool fx_mode_color_row(App *a, uint32_t id, const char *label, int x, int
 static bool draw_fx_bevel_page(App *a, FxEffect *e, int x, int *y, int w) {
 	Ui *u = &a->ui;
 	bool ch = false;
-	static const char *styles[] = { "Inner Bevel", "Outer Bevel", "Emboss", "Pillow Emboss" };
+	static const char *styles[] = { "Inner Bevel", "Outer Bevel", "Emboss", "Pillow Emboss", "Stroke Emboss" };
 	static const char *techs[] = { "Smooth", "Chisel Hard", "Chisel Soft" };
 	static const char *dirs[] = { "Up", "Down" };
 	int fh = S(u, 24), lw = S(u, 105), dir = e->bevel_up ? 0 : 1;
 	draw_text(&u->fb, rect_xywh(x, *y, lw, fh), "Style / Dir", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	ch |= ui_dropdown(u, uid("fx.bv.st", 0), rect_xywh(x + lw, *y, S(u, 150), fh), styles, 4, &e->bevel_style, NULL);
+	ch |= ui_dropdown(u, uid("fx.bv.st", 0), rect_xywh(x + lw, *y, S(u, 150), fh), styles, 5, &e->bevel_style, NULL);
 	if (ui_dropdown(u, uid("fx.bv.dr", 0), rect_xywh(x + lw + S(u, 158), *y, S(u, 100), fh), dirs, 2, &dir, NULL)) {
 		e->bevel_up = dir == 0;
 		ch = true;
@@ -415,8 +416,8 @@ static bool draw_fx_bevel_page(App *a, FxEffect *e, int x, int *y, int w) {
 		e->depth = depth_pct / 100.0f;
 		ch = true;
 	}
-	ch |= fx_slider_row(u, uid("fx.bv.sz", 0), "Size", x, y, w, &e->size, 1.0f, 250.0f, 5.0f, "px", 0);
-	ch |= fx_slider_row(u, uid("fx.bv.sf", 0), "Soften", x, y, w, &e->soften, 0.0f, 16.0f, 0.0f, "px", 0);
+	ch |= fx_slider_row(u, uid("fx.bv.sz", 0), "Size", x, y, w, &e->size, 0.0f, 250.0f, 5.0f, "px", 0);
+	ch |= fx_slider_row(u, uid("fx.bv.sf", 0), "Soften", x, y, w, &e->soften, 0.0f, 20.0f, 0.0f, "px", 0);
 	ch |= app_fx_draw_global_light_chk(a, e, x, y, w);
 	if (e->use_global_light && cphoto_env_on("CPHOTO_GLOBAL_LIGHT") && a->s.doc) {
 		e->angle = a->s.doc->global_light_angle;

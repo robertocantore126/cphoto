@@ -141,7 +141,7 @@ static FxMap map_shadow(const Ctx *c, const FxEffect *e, bool inner) {
 	fxmap_dilate(&m, roundf(e->size * e->spread));
 	fxmap_tent(&m, e->size * (1.0f - e->spread));
 	lut_apply(&m, fx_contour_lut(&e->contour, lut), lut);
-	noise_apply(&m, e->noise, c->r.x0, c->r.y0);
+	noise_apply(&m, fmaxf(e->noise, e->jitter * 0.5f), c->r.x0, c->r.y0);
 	if (inner) for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] *= c->shape.v[i];
 	fxmap_free(&src);
 	return m;
@@ -172,7 +172,7 @@ static FxMap map_glow(const Ctx *c, const FxEffect *e, bool inner) {
 	has = fx_lut_ranged(&e->contour, e->range, lut);
 	lut_apply(&m, has, lut);
 	if (inner && e->from_center) for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] = 1.0f - m.v[i];
-	noise_apply(&m, e->noise, c->r.x0, c->r.y0);
+	noise_apply(&m, fmaxf(e->noise, e->jitter * 0.5f), c->r.x0, c->r.y0);
 	if (inner) for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] *= c->shape.v[i];
 	fxmap_free(&src);
 	return m;
@@ -519,7 +519,7 @@ static void build_ext(Ctx *c, const Fx *fx, FxStack *st) {
 			const FxEffect *e = &fx->e[j];
 			if (!e->enabled || e->kind != KINDS[k]) continue;
 			FxMap m = KINDS[k] == FX_DROP_SHADOW ? map_shadow(c, e, false) : map_glow(c, e, false);
-			add_map(st, c, e, &m, false, e->rgb, NULL, (BlendMode)e->blend, e->opacity, KINDS[k] == FX_DROP_SHADOW ? "Drop Shadow" : "Outer Glow");
+			add_map(st, c, e, &m, false, e->rgb, (KINDS[k] == FX_OUTER_GLOW && e->has_grad) ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, KINDS[k] == FX_DROP_SHADOW ? "Drop Shadow" : "Outer Glow");
 			fxmap_free(&m);
 		}
 	for (int j = fx->n - 1; j >= 0; j--) {
@@ -566,13 +566,27 @@ static void build_over(Ctx *c, const Fx *fx, FxStack *st) {
 		const FxEffect *e = &fx->e[j];
 		if (!e->enabled || e->kind != FX_BEVEL || e->bevel_style == FX_BEVEL_OUTER) continue;
 		FxMap hi = fxmap_new(c->w, c->h, 0.0f), sh = fxmap_new(c->w, c->h, 0.0f);
-		bevel_maps(c, e, &hi, &sh);
+		if (e->bevel_style == FX_BEVEL_STROKE) {
+			const FxEffect *se = NULL;
+			for (int si = fx->n - 1; si >= 0 && !se; si--)
+				if (fx->e[si].enabled && fx->e[si].kind == FX_STROKE) se = &fx->e[si];
+			if (!se) { fxmap_free(&hi); fxmap_free(&sh); continue; }
+			FxMap sin = map_stroke(c, se, true), sout = map_stroke(c, se, false), saved = c->shape;
+			for (size_t i = 0; i < (size_t)c->w * c->h; i++) sin.v[i] = fclamp(sin.v[i] + sout.v[i], 0.0f, 1.0f);
+			c->shape = sin;
+			bevel_maps(c, e, &hi, &sh);
+			c->shape = saved;
+			fxmap_free(&sin);
+			fxmap_free(&sout);
+		} else {
+			bevel_maps(c, e, &hi, &sh);
+		}
 		int from = st->nover;
 		add_map(st, c, e, &hi, true, e->hi_rgb, NULL, (BlendMode)e->hi_blend, e->hi_opacity, "Bevel Highlight");
 		add_map(st, c, e, &sh, true, e->sh_rgb, NULL, (BlendMode)e->sh_blend, e->sh_opacity, "Bevel Shadow");
 		/* PhotoCraft: Emboss styles shade the composited layer, their maps cover inside and out */
 		for (int k = from; k < st->nover; k++)
-			st->over[k].shades_composite = e->bevel_style == FX_BEVEL_EMBOSS || e->bevel_style == FX_BEVEL_PILLOW;
+			st->over[k].shades_composite = e->bevel_style == FX_BEVEL_EMBOSS || e->bevel_style == FX_BEVEL_PILLOW || e->bevel_style == FX_BEVEL_STROKE;
 		fxmap_free(&hi);
 		fxmap_free(&sh);
 	}

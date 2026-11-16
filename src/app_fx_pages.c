@@ -111,6 +111,8 @@ bool app_fx_draw_pattern_overlay(App *a, FxEffect *e, int x, int *y, int w) {
 		ch = true;
 	}
 	ch |= app_fx_slider_row(u, uid("fx.po.an", 0), "Angle", x, y, w, &e->pat_angle, -180.0f, 180.0f, 0.0f, "\xC2\xB0", 0);
+	ch |= app_fx_slider_row(u, uid("fx.po.ox", 0), "Off X", x, y, w, &e->pat_phase[0], -400.0f, 400.0f, 0.0f, "px", 0);
+	ch |= app_fx_slider_row(u, uid("fx.po.oy", 0), "Off Y", x, y, w, &e->pat_phase[1], -400.0f, 400.0f, 0.0f, "px", 0);
 	return ch;
 }
 
@@ -211,6 +213,8 @@ bool app_fx_draw_bevel_extra(App *a, FxEffect *e, int x, int *y, int w) {
 		}
 		if (ui_checkbox(u, uid("fx.bv.tiv", 0), rect_xywh(x, *y, w, fh), "Invert Texture", &e->tex_invert)) ch = true;
 		*y += fh + S(u, 4);
+		ch |= app_fx_slider_row(u, uid("fx.bv.tox", 0), "Off X", x, y, w, &e->tex_phase[0], -400.0f, 400.0f, 0.0f, "px", 0);
+		ch |= app_fx_slider_row(u, uid("fx.bv.toy", 0), "Off Y", x, y, w, &e->tex_phase[1], -400.0f, 400.0f, 0.0f, "px", 0);
 	}
 	return ch;
 }
