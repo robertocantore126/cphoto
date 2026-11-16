@@ -24,6 +24,8 @@ static struct {
 
 	int *idx, n;        /* the layers transformed (app_tf_preview.c shows them) */
 	bool keep_ratio;    /* the link button: corners and sides keep proportions (Shift flips it) */
+	uint32_t bar_active;
+	double bar_quad0[4][2], bar_pivot0[2], bar_w0, bar_h0, bar_ang0, bar_x0, bar_y0;
 } g_tf = { .interp = INTERP_BICUBIC };
 
 static double pt_dist(const double a[2], const double b[2]) { return hypot(a[0] - b[0], a[1] - b[1]); }
@@ -126,28 +128,26 @@ static void tf_parts_readout(double *ow, double *oh, double *oang, double *oskew
 	*oskew_h = sh * (180.0 / M_PI);
 }
 
-static void tf_scale_about_pivot(double sx_pct, double sy_pct) {
-	double ow, oh, ang, sh;
-	tf_parts_readout(&ow, &oh, &ang, &sh);
-	double ku = fabs(ow) > 1e-6 ? sx_pct / ow : 1.0, kv = fabs(oh) > 1e-6 ? sy_pct / oh : 1.0;
+static void tf_scale_about_pivot_from(const double q0[4][2], const double pv[2], double w0, double h0, double sx_pct, double sy_pct) {
+	if (fabs(sx_pct) < 0.5) sx_pct = sx_pct < 0 ? -0.5 : 0.5;
+	if (fabs(sy_pct) < 0.5) sy_pct = sy_pct < 0 ? -0.5 : 0.5;
+	double ku = fabs(w0) > 1e-4 ? sx_pct / w0 : 1.0, kv = fabs(h0) > 1e-4 ? sy_pct / h0 : 1.0;
 	static const double unit[4] = { 0.0, 0.0, 1.0, 1.0 };
 	Homography h, inv;
-	if (!homography_rect_to_quad(unit, g_tf.quad, &h) || !homography_inverse(&h, &inv)) return;
-	double pu, pv;
-	homography_apply(&inv, g_tf.pivot[0], g_tf.pivot[1], &pu, &pv);
-	double r[4] = { pu - pu * ku, pv - pv * kv, pu + (1.0 - pu) * ku, pv + (1.0 - pv) * kv };
+	if (!homography_rect_to_quad(unit, q0, &h) || !homography_inverse(&h, &inv)) return;
+	double pu, pv_u;
+	homography_apply(&inv, pv[0], pv[1], &pu, &pv_u);
+	double r[4] = { pu - pu * ku, pv_u - pv_u * kv, pu + (1.0 - pu) * ku, pv_u + (1.0 - pv_u) * kv };
 	double us[4][2] = { {r[0], r[1]}, {r[2], r[1]}, {r[2], r[3]}, {r[0], r[3]} };
 	for (int i = 0; i < 4; i++) homography_apply(&h, us[i][0], us[i][1], &g_tf.quad[i][0], &g_tf.quad[i][1]);
 }
 
-static void tf_rotate_about_pivot(double deg) {
-	double ow, oh, ang, sh;
-	tf_parts_readout(&ow, &oh, &ang, &sh);
-	double da = (deg - ang) * (M_PI / 180.0), sn = sin(da), cs = cos(da);
+static void tf_rotate_about_pivot_from(const double q0[4][2], const double pv[2], double ang0, double deg) {
+	double da = (deg - ang0) * (M_PI / 180.0), sn = sin(da), cs = cos(da);
 	for (int i = 0; i < 4; i++) {
-		double dx = g_tf.quad[i][0] - g_tf.pivot[0], dy = g_tf.quad[i][1] - g_tf.pivot[1];
-		g_tf.quad[i][0] = g_tf.pivot[0] + dx * cs - dy * sn;
-		g_tf.quad[i][1] = g_tf.pivot[1] + dx * sn + dy * cs;
+		double dx = q0[i][0] - pv[0], dy = q0[i][1] - pv[1];
+		g_tf.quad[i][0] = pv[0] + dx * cs - dy * sn;
+		g_tf.quad[i][1] = pv[1] + dx * sn + dy * cs;
 	}
 }
 
@@ -325,30 +325,73 @@ bool app_transform_options_bar(App *a, Rect bar, int x) {
 	int bh = S(u, 26), cy = (bar.y0 + bar.y1 - bh) / 2;
 	double wp, hp, ang, sh;
 	tf_parts_readout(&wp, &hp, &ang, &sh);
+	if (u->active == 0) g_tf.bar_active = 0;
+	uint32_t ids[5] = { uid("tf.x", 0), uid("tf.y", 0), uid("tf.w", 0), uid("tf.h", 0), uid("tf.ang", 0) };
+	for (int k = 0; k < 5; k++) {
+		if (u->active == ids[k] && g_tf.bar_active != ids[k]) {
+			g_tf.bar_active = ids[k];
+			memcpy(g_tf.bar_quad0, g_tf.quad, sizeof g_tf.bar_quad0);
+			memcpy(g_tf.bar_pivot0, g_tf.pivot, sizeof g_tf.bar_pivot0);
+			g_tf.bar_w0 = wp; g_tf.bar_h0 = hp; g_tf.bar_ang0 = ang;
+			g_tf.bar_x0 = g_tf.pivot[0]; g_tf.bar_y0 = g_tf.pivot[1];
+		}
+	}
+	bool ch = false;
 	float px = (float)g_tf.pivot[0], py = (float)g_tf.pivot[1];
 	float fw = (float)wp, fh = (float)hp, fa = (float)ang;
 	draw_text(&u->fb, rect_make(x, bar.y0, x + S(u, 18), bar.y1), "X:", FONT_BODY, u->t.text_dim, ALIGN_LEFT); x += S(u, 20);
-	if (ui_number(u, uid("tf.x", 0), rect_xywh(x, cy, S(u, 54), bh), &px, -300000, 300000, 1, "px", 0)) {
-		double dx = px - g_tf.pivot[0];
-		for (int i = 0; i < 4; i++) g_tf.quad[i][0] += dx;
-		g_tf.pivot[0] = px;
+	if (ui_number(u, ids[0], rect_xywh(x, cy, S(u, 54), bh), &px, -300000, 300000, 1, "px", 0)) {
+		const double (*q0)[2] = g_tf.bar_active == ids[0] ? g_tf.bar_quad0 : g_tf.quad;
+		double x0 = g_tf.bar_active == ids[0] ? g_tf.bar_x0 : g_tf.pivot[0];
+		double dx = px - x0;
+		for (int i = 0; i < 4; i++) g_tf.quad[i][0] = q0[i][0] + dx;
+		g_tf.pivot[0] = px; ch = true;
 	}
 	x += S(u, 58);
 	draw_text(&u->fb, rect_make(x, bar.y0, x + S(u, 18), bar.y1), "Y:", FONT_BODY, u->t.text_dim, ALIGN_LEFT); x += S(u, 20);
-	if (ui_number(u, uid("tf.y", 0), rect_xywh(x, cy, S(u, 54), bh), &py, -300000, 300000, 1, "px", 0)) {
-		double dy = py - g_tf.pivot[1];
-		for (int i = 0; i < 4; i++) g_tf.quad[i][1] += dy;
-		g_tf.pivot[1] = py;
+	if (ui_number(u, ids[1], rect_xywh(x, cy, S(u, 54), bh), &py, -300000, 300000, 1, "px", 0)) {
+		const double (*q0)[2] = g_tf.bar_active == ids[1] ? g_tf.bar_quad0 : g_tf.quad;
+		double y0 = g_tf.bar_active == ids[1] ? g_tf.bar_y0 : g_tf.pivot[1];
+		double dy = py - y0;
+		for (int i = 0; i < 4; i++) g_tf.quad[i][1] = q0[i][1] + dy;
+		g_tf.pivot[1] = py; ch = true;
 	}
 	x += S(u, 60);
 	draw_text(&u->fb, rect_make(x, bar.y0, x + S(u, 22), bar.y1), "W:", FONT_BODY, u->t.text_dim, ALIGN_LEFT); x += S(u, 22);
-	if (ui_number(u, uid("tf.w", 0), rect_xywh(x, cy, S(u, 56), bh), &fw, -10000, 10000, 0.5f, "%", 1)) tf_scale_about_pivot(fw, g_tf.keep_ratio && fabs(wp) > 1e-6 ? hp * fw / wp : hp);
+	if (ui_number(u, ids[2], rect_xywh(x, cy, S(u, 56), bh), &fw, -10000, 10000, 0.5f, "%", 1)) {
+		const double (*q0)[2] = g_tf.bar_active == ids[2] ? g_tf.bar_quad0 : g_tf.quad;
+		const double *pv = g_tf.bar_active == ids[2] ? g_tf.bar_pivot0 : g_tf.pivot;
+		double w0 = g_tf.bar_active == ids[2] ? g_tf.bar_w0 : wp;
+		double h0 = g_tf.bar_active == ids[2] ? g_tf.bar_h0 : hp;
+		tf_scale_about_pivot_from(q0, pv, w0, h0, fw, g_tf.keep_ratio && fabs(w0) > 1e-6 ? h0 * fw / w0 : h0);
+		ch = true;
+	}
 	x += S(u, 60);
 	draw_text(&u->fb, rect_make(x, bar.y0, x + S(u, 22), bar.y1), "H:", FONT_BODY, u->t.text_dim, ALIGN_LEFT); x += S(u, 22);
-	if (ui_number(u, uid("tf.h", 0), rect_xywh(x, cy, S(u, 56), bh), &fh, -10000, 10000, 0.5f, "%", 1)) tf_scale_about_pivot(g_tf.keep_ratio && fabs(hp) > 1e-6 ? wp * fh / hp : wp, fh);
+	if (ui_number(u, ids[3], rect_xywh(x, cy, S(u, 56), bh), &fh, -10000, 10000, 0.5f, "%", 1)) {
+		const double (*q0)[2] = g_tf.bar_active == ids[3] ? g_tf.bar_quad0 : g_tf.quad;
+		const double *pv = g_tf.bar_active == ids[3] ? g_tf.bar_pivot0 : g_tf.pivot;
+		double w0 = g_tf.bar_active == ids[3] ? g_tf.bar_w0 : wp;
+		double h0 = g_tf.bar_active == ids[3] ? g_tf.bar_h0 : hp;
+		tf_scale_about_pivot_from(q0, pv, w0, h0, g_tf.keep_ratio && fabs(h0) > 1e-6 ? w0 * fh / h0 : w0, fh);
+		ch = true;
+	}
 	x += S(u, 60);
 	draw_text(&u->fb, rect_make(x, bar.y0, x + S(u, 42), bar.y1), "Angle:", FONT_BODY, u->t.text_dim, ALIGN_LEFT); x += S(u, 44);
-	if (ui_number(u, uid("tf.ang", 0), rect_xywh(x, cy, S(u, 56), bh), &fa, -180, 180, 0.5f, "\xC2\xB0", 1)) tf_rotate_about_pivot(fa);
+	if (ui_number(u, ids[4], rect_xywh(x, cy, S(u, 56), bh), &fa, -180, 180, 0.5f, "\xC2\xB0", 1)) {
+		const double (*q0)[2] = g_tf.bar_active == ids[4] ? g_tf.bar_quad0 : g_tf.quad;
+		const double *pv = g_tf.bar_active == ids[4] ? g_tf.bar_pivot0 : g_tf.pivot;
+		double a0 = g_tf.bar_active == ids[4] ? g_tf.bar_ang0 : ang;
+		tf_rotate_about_pivot_from(q0, pv, a0, fa);
+		ch = true;
+	}
+	if (ch && a->s.doc) {
+		tf_preview_update(a, g_tf.rect, g_tf.quad);
+		fb_set_clip(&u->fb, a->canvas_r);
+		app_render_canvas(a);
+		app_draw_overlays(a);
+		fb_reset_clip(&u->fb);
+	}
 	x += S(u, 62);
 	{ /* the W/H link: keep proportions (off: Rob's default) */
 		Rect lr = rect_xywh(x, cy, bh, bh);
@@ -564,8 +607,8 @@ static struct { uint64_t doc_id, layer_id, owner; uint32_t serial; int ox, oy, n
 static bool controls_frame(App *a, Rect *out) {
 	Session *s = &a->s;
 	Document *d = s->doc;
-	if (!d || s->tool != TOOL_MOVE || !a->move_show_transform || app_transform_active(a) || s->dragging ||
-		!cphoto_env_on("CPHOTO_TRANSFORM") || d->nlayers <= 0) return false;
+	if (!d || s->tool != TOOL_MOVE || !a->move_show_transform || app_transform_active(a) || app_transform_busy(a) ||
+		s->dragging || !cphoto_env_on("CPHOTO_TRANSFORM") || d->nlayers <= 0) return false;
 	Layer *l = doc_active(d);
 	int nsel = layer_selected_count(d);
 	if (!l || (nsel == 1 && (l->is_background || l->kind == LAYER_ADJUSTMENT))) return false;

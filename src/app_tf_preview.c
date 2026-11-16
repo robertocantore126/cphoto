@@ -208,6 +208,10 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		miny = fmin(miny, quad[i][1]); maxy = fmax(maxy, quad[i][1]);
 	}
 	Rect bb = rect_isect(rect_make((int)floor(minx) - 1, (int)floor(miny) - 1, (int)ceil(maxx) + 1, (int)ceil(maxy) + 1), doc_bounds(d));
+	if (!rect_is_empty(c->view_rect)) {
+		Rect vr = rect_make(c->view_rect.x0 - 256, c->view_rect.y0 - 256, c->view_rect.x1 + 256, c->view_rect.y1 + 256);
+		bb = rect_isect(bb, vr);
+	}
 	int step = (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers &&
 	            d->layers[c->bd_layer].id == c->bd_id && c->bd_level > 0)
 	         ? (1 << c->bd_level) : 1;

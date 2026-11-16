@@ -261,7 +261,7 @@ void app_frame(App *a) {
 	bool need_chrome = !a->chrome_valid || a->dirty_chrome || a->chrome_overlay_prev ||
 		W != a->chrome_w || H != a->chrome_h || a->theme != a->chrome_theme ||
 		modal || ui_popup_open(u) || gui_menu_open() || a->hud || a->job_active || a->thumbs_pending ||
-		u->pressed || u->released || u->wheel != 0.0f || u->nkeys > 0 || u->nchars > 0 || u->focus != 0 ||
+		u->pressed || u->released || u->down || u->active != 0 || u->wheel != 0.0f || u->nkeys > 0 || u->nchars > 0 || u->focus != 0 ||
 		cur_doc != a->chrome_doc_id || a->s.edit_serial != a->chrome_serial || a->s.tool != a->chrome_tool ||
 		(!rect_contains(a->canvas_r, u->mx, u->my) && u->mx > -5000);
 
