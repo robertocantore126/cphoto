@@ -561,6 +561,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 	 * only what this returns */
 	Rect extra = c->refined;
 	c->refined = rect_make(0, 0, 0, 0);
+	c->slice_pending = false;
 	ensure_layer_index(c, d);
 	int disp_L = iclamp(c->preview_level, 0, c->levels - 1);
 	if (c->dense_from > 0 && disp_L < c->dense_from) return rect_union(update_tiled_view(c, d, disp_L), extra);
@@ -573,14 +574,13 @@ Rect cache_update(CompCache *c, const Document *d) {
 	if (!count) return extra;
 	PC_ZONE_BEGIN("compose.update", CAT_CPU);
 	int *list = c->list;
-	Rect changed = { 0, 0, 0, 0 };
 	count = 0;
-	for (int i = 0; i < c->tw * c->th; i++) {
-		if (!c->dirty[i] || (bd_vis_only && !tile_in_view(c, i))) continue;
-		list[count++] = i;
-		c->dirty[i] = 0;
-		changed = rect_union(changed, tile_rect(i % c->tw, i / c->tw));
-	}
+	for (int pass = 0; pass < (bd_vis_only ? 1 : 2); pass++)
+		for (int i = 0; i < c->tw * c->th; i++) {
+			if (!c->dirty[i] || tile_in_view(c, i) != (pass == 0)) continue;
+			list[count++] = i;
+			c->dirty[i] = 0;
+		}
 	int L = c->dense_from;
 	if (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers && d->layers[c->bd_layer].id == c->bd_id)
 		L = imax(c->bd_level, c->dense_from);
@@ -592,10 +592,31 @@ Rect cache_update(CompCache *c, const Document *d) {
 	if (fast) L = imin(disp_L, PROG_MAX_LEVEL);
 	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers,
 		c->bd ? ", over a drag backdrop" : fast ? ", preview (refined later)" : "");
-	ComposeJob job = { c, d, list, L };
-	par_for(count, compose_tile, &job);
-	if (prog && !c->bd)
-		for (int i = 0; i < count; i++) c->pending[list[i]] = (uint8_t)L; /* 0: exact */
+	if (c->slice_ms > 0.0f && count > 16) {
+		uint64_t t0 = plat_ticks(), budget = (uint64_t)(c->slice_ms * (double)plat_tick_freq() / 1000.0);
+		int done = 0;
+		while (done < count) {
+			int batch = imin(16, count - done);
+			ComposeJob job = { c, d, list + done, L };
+			par_for(batch, compose_tile, &job);
+			done += batch;
+			if (done < count && plat_ticks() - t0 >= budget) break;
+		}
+		if (done < count) {
+			for (int j = done; j < count; j++) c->dirty[list[j]] = 1;
+			c->slice_pending = true;
+			count = done;
+		}
+	} else {
+		ComposeJob job = { c, d, list, L };
+		par_for(count, compose_tile, &job);
+	}
+	Rect changed = { 0, 0, 0, 0 };
+	for (int i = 0; i < count; i++) {
+		int idx = list[i];
+		changed = rect_union(changed, tile_rect(idx % c->tw, idx / c->tw));
+		if (prog && !c->bd) c->pending[idx] = (uint8_t)L; /* 0: exact */
+	}
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
 	cache_refresh_mips(c, L, changed);
 	c->generation++;

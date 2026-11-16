@@ -461,5 +461,7 @@ void app_command(App *a, const char *id);
 bool app_wants_close(App *a);
 void app_after_document(App *a);
 bool app_cursor_hidden(void);
+bool plat_present_d3d11(void *hwnd, const uint32_t *px, int w, int h);
+void plat_present_shutdown(void);
 
 #endif

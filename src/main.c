@@ -273,10 +273,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		app_frame(a);
 		{
 			PC_ZONE_BEGIN("present", CAT_UI);
-			BitBlt(dc, 0, 0, u->fb.w, u->fb.h, u->fb.dc, 0, 0, SRCCOPY);
+			if (!plat_present_d3d11(hwnd, u->fb.px, u->fb.w, u->fb.h))
+				BitBlt(dc, 0, 0, u->fb.w, u->fb.h, u->fb.dc, 0, 0, SRCCOPY);
 			PC_ZONE_END();
 		}
 		EndPaint(hwnd, &ps);
+		if (a->s.doc && a->s.cache.slice_pending) InvalidateRect(hwnd, NULL, FALSE);
 		update_ants_timer(); /* cheap when nothing changed; starts and stops it for a held tool button */
 		if (g_input_tick) {
 			trace_gauge(G_INPUT_LATENCY_MS, (double)(plat_ticks() - g_input_tick) * 1000.0 / (double)plat_tick_freq());
@@ -437,6 +439,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		if (app_wants_close(a)) DestroyWindow(hwnd);
 		return 0;
 	case WM_DESTROY:
+		plat_present_shutdown();
 		PostQuitMessage(0);
 		return 0;
 	}

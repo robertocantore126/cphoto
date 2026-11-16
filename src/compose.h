@@ -69,6 +69,8 @@ typedef struct {
 	int idx_nlayers, idx_tw, idx_th, idx_words;
 	uint64_t *idx_tiles;
 	bool idx_dirty;
+	float slice_ms;    /* if > 0, cache_update yields after this many ms and sets slice_pending */
+	bool slice_pending;
 } CompCache;
 
 #define COMP_CACHE_MAX_BYTES (512ULL << 20)

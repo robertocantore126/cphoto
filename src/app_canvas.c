@@ -439,6 +439,7 @@ void app_render_canvas(App *a) {
 	a->s.cache.preview_level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, a->s.cache.levels - 1) : 0;
 	/* zoomed out, edits compose at this level first and are refined in app_tick (compose_cache.c) */
 	a->s.cache.progressive = cphoto_env_on("CPHOTO_PROGRESSIVE_COMPOSE");
+	a->s.cache.slice_ms = 8.0f;
 	Rect changed = cache_update(&a->s.cache, d);
 	bool full = !same_view(a, cr);
 	if (full && (a->cbw != w || a->cbh != h || !a->cbuf)) {
