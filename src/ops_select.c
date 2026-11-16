@@ -383,35 +383,55 @@ Rect op_select_similar(Document *d, const Layer *l, float tolerance, bool all_la
 	return doc_bounds(d);
 }
 
-static float cr_pixel_score(const uint8_t p[4], const ColorRangeOptions *o) {
+static float cr_sampled_score(const float rgb[3], float px, float py, int w, int h, float fuzz, const ColorRangeOptions *o) {
+	float t_full = fuzz;
+	float t_edge = fminf(1.0f, fuzz + fmaxf(0.06f, fuzz * 0.25f));
+	float span = fmax2(t_edge - t_full, 1e-4f);
+	float range_px = o->localized ? fmaxf(1.0f, (fclamp(o->range, 1.0f, 100.0f) / 100.0f) * hypotf((float)w, (float)h) * 0.5f) : 0.0f;
+	int n = o->nsamples > 0 ? imin(o->nsamples, CR_MAX_SAMPLES) : 1;
+	float best = 0.0f;
+	for (int i = 0; i < n; i++) {
+		const float *sr = o->nsamples > 0 ? o->samples[i].rgb : o->sampled_rgb;
+		float d = fmax2(fabsf(rgb[0] - sr[0]), fmax2(fabsf(rgb[1] - sr[1]), fabsf(rgb[2] - sr[2])));
+		float a_col = d <= t_full ? 1.0f : d >= t_edge ? 0.0f : (t_edge - d) / span;
+		if (a_col <= 0.0f) continue;
+		if (o->localized && o->nsamples > 0) {
+			float sd = hypotf(px - o->samples[i].x, py - o->samples[i].y);
+			if (sd >= range_px) continue;
+			float a_sp = sd <= range_px * 0.5f ? 1.0f : 1.0f - (sd - range_px * 0.5f) / (range_px * 0.5f);
+			a_col *= fclamp(a_sp, 0.0f, 1.0f);
+		}
+		if (a_col > best) best = a_col;
+	}
+	return best;
+}
+
+float op_color_range_pixel(const uint8_t p[4], float px, float py, int w, int h, const ColorRangeOptions *o) {
 	float rgb[3] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f };
 	float a = p[3] / 255.0f;
-	float fuzz = fclamp(o->fuzziness, 1.0f, 200.0f) / 200.0f;
+	float fuzz = fclamp(o->fuzziness, 0.0f, 200.0f) / 200.0f;
+	float score = 0.0f;
 	if (o->kind == CR_SAMPLED) {
-		float dr = rgb[0] - o->sampled_rgb[0], dg = rgb[1] - o->sampled_rgb[1], db = rgb[2] - o->sampled_rgb[2];
-		float d = sqrtf(dr * dr + dg * dg + db * db) / 1.73205f;
-		float lo = fuzz * 0.5f, hi = fmax2(lo + 0.05f, fuzz * 1.1f);
-		return fclamp(1.0f - (d - lo) / (hi - lo), 0.0f, 1.0f) * a;
-	}
-	if (o->kind >= CR_REDS && o->kind <= CR_MAGENTAS) {
+		score = cr_sampled_score(rgb, px, py, w, h, fuzz, o) * a;
+	} else if (o->kind >= CR_REDS && o->kind <= CR_MAGENTAS) {
 		float hsv[3];
 		rgb_to_hsv(rgb, hsv);
 		static const float tgt[6] = { 0.0f, 60.0f, 120.0f, 180.0f, 240.0f, 300.0f };
 		float diff = fabsf(hsv[0] - tgt[o->kind - CR_REDS]);
 		if (diff > 180.0f) diff = 360.0f - diff;
-		float w = 30.0f + fuzz * 60.0f;
-		return fclamp(1.0f - diff / w, 0.0f, 1.0f) * fclamp(hsv[1] * 2.0f, 0.0f, 1.0f) * a;
-	}
-	if (o->kind == CR_SKIN_TONES) {
+		float rad = 30.0f + fuzz * 60.0f;
+		score = fclamp(1.0f - diff / rad, 0.0f, 1.0f) * fclamp(hsv[1] * 2.0f, 0.0f, 1.0f) * a;
+	} else if (o->kind == CR_SKIN_TONES) {
 		float mx = fmax2(rgb[0], fmax2(rgb[1], rgb[2])), mn = fmin2(rgb[0], fmin2(rgb[1], rgb[2]));
 		bool ok = rgb[0] > 0.37f && rgb[1] > 0.15f && rgb[2] > 0.08f && rgb[0] > rgb[1] && rgb[0] > rgb[2] && (mx - mn) > 0.06f && fabsf(rgb[0] - rgb[1]) > 0.06f;
-		return ok ? a : 0.0f;
+		score = ok ? a : 0.0f;
+	} else {
+		float lum = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
+		if (o->kind == CR_HIGHLIGHTS) score = fclamp((lum - 0.5f) / fmax2(0.15f, 0.5f - fuzz * 0.3f), 0.0f, 1.0f) * a;
+		else if (o->kind == CR_SHADOWS) score = fclamp((0.5f - lum) / fmax2(0.15f, 0.5f - fuzz * 0.3f), 0.0f, 1.0f) * a;
+		else if (o->kind == CR_MIDTONES) score = fclamp(1.0f - fabsf(lum - 0.5f) * (2.5f - fuzz), 0.0f, 1.0f) * a;
 	}
-	float lum = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
-	if (o->kind == CR_HIGHLIGHTS) return fclamp((lum - 0.5f) / fmax2(0.15f, 0.5f - fuzz * 0.3f), 0.0f, 1.0f) * a;
-	if (o->kind == CR_SHADOWS) return fclamp((0.5f - lum) / fmax2(0.15f, 0.5f - fuzz * 0.3f), 0.0f, 1.0f) * a;
-	if (o->kind == CR_MIDTONES) return fclamp(1.0f - fabsf(lum - 0.5f) * (2.5f - fuzz), 0.0f, 1.0f) * a;
-	return 0.0f;
+	return o->invert ? 1.0f - score : score;
 }
 
 Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, SelOp op) {
@@ -421,10 +441,11 @@ Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, Sel
 	uint8_t *src = xmalloc((size_t)w * h * 4);
 	op_read_source_region_u8(d, l, doc_bounds(d), l == NULL, src);
 	float *mask = xmalloc((size_t)w * h * sizeof(float));
-	for (int i = 0; i < w * h; i++) {
-		float v = cr_pixel_score(src + (size_t)i * 4, o);
-		mask[i] = o->invert ? 1.0f - v : v;
-	}
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			size_t i = (size_t)y * w + x;
+			mask[i] = op_color_range_pixel(src + i * 4, (float)x, (float)y, w, h, o);
+		}
 	BufShapeCtx ctx = { w, h, mask };
 	Rect r = sel_apply_shape(d, doc_bounds(d), buf_shape_fn, &ctx, op);
 	xfree(mask); xfree(src);

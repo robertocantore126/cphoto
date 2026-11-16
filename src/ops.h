@@ -199,6 +199,13 @@ typedef enum {
 	CR_OUT_OF_GAMUT, CR_SKIN_TONES
 } ColorRangeKind;
 
+#define CR_MAX_SAMPLES 16
+
+typedef struct {
+	float rgb[3];
+	float x, y;
+} ColorRangeSample;
+
 typedef struct {
 	ColorRangeKind kind;
 	float sampled_rgb[3];
@@ -206,8 +213,11 @@ typedef struct {
 	bool localized;
 	float range;
 	bool invert;
+	ColorRangeSample samples[CR_MAX_SAMPLES];
+	int nsamples;
 } ColorRangeOptions;
 
+float op_color_range_pixel(const uint8_t p[4], float px, float py, int w, int h, const ColorRangeOptions *o);
 Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, SelOp op);
 Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha);
 Rect op_quick_select(Document *d, const Layer *l, const float *pts, int npts, float size, bool all_layers, SelOp op);

@@ -40,8 +40,10 @@ void gui_dlg_color_range_ok(App *a, const ColorRangeParams *p) {
 	o.sampled_rgb[2] = p->color[2];
 	o.fuzziness = p->fuzziness;
 	o.localized = p->localized;
-	o.range = 100.0f;
-	o.invert = false;
+	o.range = p->range > 0.0f ? p->range : 50.0f;
+	o.invert = p->invert;
+	o.nsamples = imin(p->nsamples, CR_MAX_SAMPLES);
+	for (int i = 0; i < o.nsamples; i++) o.samples[i] = p->samples[i];
 	engine_select_color_range(&a->s, &o);
 }
 
@@ -79,7 +81,7 @@ static const char *g_stub_prev_var = NULL;
 static FillParams g_fill = { 0, 100.0f, 0.0f, 100.0f, BLEND_NORMAL, false, { 0, 0, 0, 1 } };
 static StrokeParams g_stroke = { 3.0f, 100.0f, 0, BLEND_NORMAL, { 0, 0, 0, 1 } };
 static FeatherParams g_feather = { 1.0f, false };
-static ColorRangeParams g_cr = { 0, 0, 40.0f, false, { 1, 1, 1, 1 } };
+static ColorRangeParams g_cr = { 0, 0, 40.0f, 50.0f, false, false, { 1, 1, 1, 1 }, { { { 0 } } }, 0 };
 static GroupParams g_grp = { "Group 1", BLEND_PASS_THROUGH, 0, 100.0f };
 
 static void blend_and_opacity(App *a, Rect c, int *y, BlendMode *mode, float *opacity) {
@@ -149,21 +151,105 @@ static void feather_dialog(App *a) {
 	STUB_END("feather.btn", gui_dlg_feather_ok(a, &g_feather));
 }
 
+static uint8_t *g_cr_thumb;
+static int g_cr_tw, g_cr_th, g_cr_dw, g_cr_dh;
+static uint64_t g_cr_doc_id;
+static int g_cr_serial = -1;
+
+static void cr_ensure_thumb(App *a, int max_w, int max_h) {
+	const Document *d = a->s.doc;
+	if (!d) return;
+	if (g_cr_thumb && g_cr_doc_id == d->id && g_cr_serial == a->s.edit_serial && g_cr_tw > 0) return;
+	double sc = fmin((double)max_w / imax(1, d->w), (double)max_h / imax(1, d->h));
+	int tw = imax(1, (int)(d->w * sc)), th = imax(1, (int)(d->h * sc));
+	xfree(g_cr_thumb);
+	g_cr_thumb = xmalloc((size_t)tw * th * 4);
+	g_cr_tw = tw; g_cr_th = th; g_cr_dw = d->w; g_cr_dh = d->h;
+	g_cr_doc_id = d->id; g_cr_serial = a->s.edit_serial;
+	const Layer *al = doc_active(d);
+	for (int y = 0; y < th; y++) {
+		int dy = iclamp((y * d->h) / th, 0, d->h - 1);
+		for (int x = 0; x < tw; x++) {
+			int dx = iclamp((x * d->w) / tw, 0, d->w - 1);
+			const uint8_t *px = al ? cache_px(&a->s.cache, 0, dx, dy) : cache_px(&a->s.cache, 0, dx, dy);
+			if (al && al->kind == LAYER_RASTER) {
+				float rgba_f[4];
+				surface_read_rgba_region(&al->pixels, rect_make(dx - al->ox, dy - al->oy, dx - al->ox + 1, dy - al->oy + 1), rgba_f);
+				uint8_t *o = g_cr_thumb + ((size_t)y * tw + x) * 4;
+				for (int k = 0; k < 4; k++) o[k] = (uint8_t)(fclamp(rgba_f[k], 0, 1) * 255 + 0.5f);
+			} else {
+				uint8_t *o = g_cr_thumb + ((size_t)y * tw + x) * 4;
+				o[0] = px[0]; o[1] = px[1]; o[2] = px[2]; o[3] = px[3];
+			}
+		}
+	}
+	if (g_cr.nsamples == 0) {
+		g_cr.samples[0].rgb[0] = a->s.fg[0]; g_cr.samples[0].rgb[1] = a->s.fg[1]; g_cr.samples[0].rgb[2] = a->s.fg[2];
+		g_cr.samples[0].x = d->w * 0.5f; g_cr.samples[0].y = d->h * 0.5f;
+		g_cr.nsamples = 1;
+		memcpy(g_cr.color, a->s.fg, 3 * sizeof(float));
+	}
+}
+
+static void cr_sample_at(int tx, int ty, int mods) {
+	if (!g_cr_thumb || tx < 0 || ty < 0 || tx >= g_cr_tw || ty >= g_cr_th) return;
+	const uint8_t *p = g_cr_thumb + ((size_t)ty * g_cr_tw + tx) * 4;
+	float dx = (tx + 0.5f) * g_cr_dw / g_cr_tw, dy = (ty + 0.5f) * g_cr_dh / g_cr_th;
+	if (mods & KMOD_ALT) {
+		if (g_cr.nsamples <= 1) return;
+		int best = 0; float best_d = 1e30f;
+		for (int i = 0; i < g_cr.nsamples; i++) {
+			float dd = hypotf(dx - g_cr.samples[i].x, dy - g_cr.samples[i].y);
+			if (dd < best_d) { best_d = dd; best = i; }
+		}
+		for (int i = best; i + 1 < g_cr.nsamples; i++) g_cr.samples[i] = g_cr.samples[i + 1];
+		g_cr.nsamples--;
+		return;
+	}
+	ColorRangeSample s = { { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f }, dx, dy };
+	if ((mods & KMOD_SHIFT) && g_cr.nsamples < CR_MAX_SAMPLES) g_cr.samples[g_cr.nsamples++] = s;
+	else { g_cr.samples[0] = s; g_cr.nsamples = 1; }
+	memcpy(g_cr.color, s.rgb, 3 * sizeof(float));
+}
+
 static void color_range_dialog(App *a) {
 	Ui *u = &a->ui;
-	int w = S(u, 480), h = S(u, 300), y = 0;
+	int w = S(u, 480), h = S(u, 380), y = 0;
 	Rect c = gui_dialog_begin(a, "Color Range", w, h, &y);
 	static const char *sels[] = { "Sampled Colors", "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas", "Highlights", "Midtones", "Shadows" };
 	Rect sf = gui_dialog_field(a, c, &y, "Select:", S(u, 150));
 	ui_dropdown(u, uid("cr.sel", 0), sf, sels, 10, &g_cr.select_kind, NULL);
 	Rect ff = gui_dialog_field(a, c, &y, "Fuzziness:", S(u, 150));
 	ui_slider(u, uid("cr.fuzz", 0), ff, &g_cr.fuzziness, 0, 200, 40, 0);
-	Rect pr = gui_dialog_row(a, c, &y, S(u, 26));
-	ui_checkbox(u, uid("cr.local", 0), pr, "Localized Color Clusters", &g_cr.localized);
-	Rect prev = rect_xywh(c.x0 + S(u, 18), y, S(u, 200), c.y1 - y - S(u, 54));
-	fill_rect(&u->fb, prev, u->t.field);
+	Rect pr = gui_dialog_row(a, c, &y, S(u, 24));
+	ui_checkbox(u, uid("cr.local", 0), rect_xywh(pr.x0, pr.y0, S(u, 220), S(u, 24)), "Localized Color Clusters", &g_cr.localized);
+	ui_checkbox(u, uid("cr.inv", 0), rect_xywh(pr.x0 + S(u, 230), pr.y0, S(u, 100), S(u, 24)), "Invert", &g_cr.invert);
+	if (g_cr.localized) {
+		Rect rf = gui_dialog_field(a, c, &y, "Range:", S(u, 150));
+		ui_slider(u, uid("cr.rng", 0), rf, &g_cr.range, 1, 100, 50, 0);
+	}
+	Rect prev = rect_xywh(c.x0 + S(u, 18), y, rect_w(c) - S(u, 36), c.y1 - y - S(u, 54));
+	fill_rect(&u->fb, prev, rgb(0, 0, 0));
+	cr_ensure_thumb(a, imax(16, rect_w(prev) - 2), imax(16, rect_h(prev) - 2));
+	if (g_cr_thumb && g_cr_tw > 0 && g_cr_th > 0) {
+		ColorRangeOptions opt = { (ColorRangeKind)g_cr.select_kind, { g_cr.color[0], g_cr.color[1], g_cr.color[2] },
+			g_cr.fuzziness, g_cr.localized, g_cr.range, g_cr.invert, { { { 0 } } }, g_cr.nsamples };
+		for (int i = 0; i < imin(g_cr.nsamples, CR_MAX_SAMPLES); i++) opt.samples[i] = g_cr.samples[i];
+		int ox = prev.x0 + (rect_w(prev) - g_cr_tw) / 2, oy = prev.y0 + (rect_h(prev) - g_cr_th) / 2;
+		for (int py = 0; py < g_cr_th; py++) {
+			for (int px = 0; px < g_cr_tw; px++) {
+				const uint8_t *sp = g_cr_thumb + ((size_t)py * g_cr_tw + px) * 4;
+				float dx = (px + 0.5f) * g_cr_dw / g_cr_tw, dy = (py + 0.5f) * g_cr_dh / g_cr_th;
+				uint8_t v = (uint8_t)(fclamp(op_color_range_pixel(sp, dx, dy, g_cr_dw, g_cr_dh, &opt), 0.0f, 1.0f) * 255.0f + 0.5f);
+				u->fb.px[(size_t)(oy + py) * u->fb.w + (ox + px)] = rgb(v, v, v);
+			}
+		}
+		if (u->pressed && !u->press_consumed && rect_contains(rect_xywh(ox, oy, g_cr_tw, g_cr_th), u->mx, u->my)) {
+			cr_sample_at(u->mx - ox, u->my - oy, u->mods);
+			u->press_consumed = true;
+		}
+	}
 	stroke_rrect(&u->fb, prev, u->t.radius_sm, 1, u->t.field_border);
-	draw_text(&u->fb, prev, "Selection Preview", FONT_SMALL, u->t.text_faint, ALIGN_CENTER);
 	STUB_END("cr.btn", gui_dlg_color_range_ok(a, &g_cr));
 }
 

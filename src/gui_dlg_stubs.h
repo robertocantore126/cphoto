@@ -9,7 +9,14 @@
 typedef struct { int kind; float opacity, angle, scale; int mode; bool preserve; float color[4]; } FillParams;
 typedef struct { float width, opacity; int position, mode; float color[4]; } StrokeParams;
 typedef struct { float radius; bool canvas_bounds; } FeatherParams;
-typedef struct { int select_kind, preview; float fuzziness; bool localized; float color[4]; } ColorRangeParams;
+typedef struct {
+	int select_kind, preview;
+	float fuzziness, range;
+	bool localized, invert;
+	float color[4];
+	ColorRangeSample samples[CR_MAX_SAMPLES];
+	int nsamples;
+} ColorRangeParams;
 typedef struct { int format, quality, scale; float width, height; } ExportParams;
 typedef struct { int tab, language, ui_scale; bool auto_update; } PrefsParams;
 typedef struct { char name[96]; int mode, color; float opacity; } GroupParams;
