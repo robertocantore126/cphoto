@@ -21,8 +21,19 @@ typedef struct {
 	Rect sb;     /* the layer's own bounds: the frame an overlay's gradient runs in */
 	int w, h;
 	FxMap shape;
+	FxMap dist_in, dist_out;
+	bool has_dist_in, has_dist_out;
 	double ax, ay; /* where linked patterns tile from: fxrp, else the shape's top-left */
 } Ctx;
+
+static const FxMap *ctx_dist(Ctx *c, bool to_inside) {
+	if (to_inside) {
+		if (!c->has_dist_in) { c->dist_in = fxmap_dist(&c->shape, true); c->has_dist_in = true; }
+		return &c->dist_in;
+	}
+	if (!c->has_dist_out) { c->dist_out = fxmap_dist(&c->shape, false); c->has_dist_out = true; }
+	return &c->dist_out;
+}
 
 /* ---- patterns (photocraft-compose pattern.rs: Placement and Tile::sample_area) ---- */
 
@@ -147,7 +158,7 @@ static FxMap map_shadow(const Ctx *c, const FxEffect *e, bool inner) {
 	return m;
 }
 
-static FxMap map_glow(const Ctx *c, const FxEffect *e, bool inner) {
+static FxMap map_glow(Ctx *c, const FxEffect *e, bool inner) {
 	FxMap src = fxmap_new(c->w, c->h, 0.0f);
 	FxMap m = fxmap_new(c->w, c->h, 0.0f);
 	float lut[256];
@@ -158,12 +169,11 @@ static FxMap map_glow(const Ctx *c, const FxEffect *e, bool inner) {
 		/* Precise: coverage falls linearly from 0.5 at the edge to 0 at size + 1 px, solid within
 		 * the spread (paint.rs glow_map, measured against Photoshop 27). */
 		float solid = e->size * e->spread, soft = fmaxf(e->size + 1.0f - solid, 1e-3f);
-		FxMap d = fxmap_dist(&c->shape, !inner);
+		const FxMap *d = ctx_dist(c, !inner);
 		for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
-			float v = d.v[i] + 0.5f;
+			float v = d->v[i] + 0.5f;
 			m.v[i] = v <= solid ? 1.0f : 0.5f * (1.0f - fclamp((v - solid) / soft, 0.0f, 1.0f));
 		}
-		fxmap_free(&d);
 	} else {
 		fxmap_copy(&m, &src);
 		fxmap_dilate(&m, roundf(e->size * e->spread));
@@ -484,6 +494,12 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 		int pk = (pat_fx->pat_kind >= 0 && pat_fx->pat_kind < PAT_CUSTOM) ? pat_fx->pat_kind : 0;
 		op_pattern_generate((PatternKind)pk, NULL, fg, bg, &pt);
 	}
+	bool solid_only = !use_pat && !grad;
+	if (solid_only) {
+		surface_init(&p->pixels, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
+		p->is_solid = true;
+		p->solid_rgb[0] = rgb[0]; p->solid_rgb[1] = rgb[1]; p->solid_rgb[2] = rgb[2];
+	}
 	for (int ty = tile_of(c->r.y0); ty <= tile_of(c->r.y1 - 1); ty++)
 		for (int tx = tile_of(c->r.x0); tx <= tile_of(c->r.x1 - 1); tx++) {
 			Rect tr = rect_isect(tile_rect(tx, ty), c->r);
@@ -498,7 +514,12 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 				for (int x = tr.x0; x < tr.x1; x++) {
 					size_t at = (size_t)(y - c->r.y0) * c->w + (size_t)(x - c->r.x0);
 					float a = fclamp(m->v[at], 0.0f, 1.0f);
-					uint8_t *o = d + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (x & (TILE_SIZE - 1))) * 4;
+					size_t idx = (size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (x & (TILE_SIZE - 1));
+					if (solid_only) {
+						d[idx] = a > 0.0f ? (uint8_t)(a * 255.0f + 0.5f) : 0;
+						continue;
+					}
+					uint8_t *o = d + idx * 4;
 					if (a <= 0.0f) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
 					float col[3] = { rgb[0], rgb[1], rgb[2] };
 					if (dp) {
@@ -537,6 +558,14 @@ static void add_map(FxStack *st, const Ctx *c, const FxEffect *e, const FxMap *m
 	if (!any) return; /* an empty half of a stroke is not a plane */
 	FxPlane *p = slot(st, over, blend, opacity);
 	if (!p) return;
+	if (e && e->kind == FX_COLOR_OVERLAY && !e->has_grad && c->src &&
+		(c->src->blend == BLEND_NORMAL || c->src->blend == BLEND_PASS_THROUGH) &&
+		!c->src->mask_hides_fx && c->src->knockout == 0) {
+		p->is_solid = true;
+		p->no_pixels = true;
+		p->solid_rgb[0] = rgb[0]; p->solid_rgb[1] = rgb[1]; p->solid_rgb[2] = rgb[2];
+		return;
+	}
 	fill_plane(p, c, m, rgb, grad, e);
 }
 
@@ -646,7 +675,10 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 	(void)err;
 	(void)cap;
 	if (!fx->on || fx->n == 0) return true;
-	Rect r = rect_union(surface_tile_bounds(&src->pixels), surface_tile_bounds(&src->mask));
+	Rect sb = surface_content_bounds(&src->pixels);
+	Rect mb = (src->has_mask && src->mask_enabled) ? surface_content_bounds(&src->mask) : rect_make(0, 0, 0, 0);
+	Rect r = rect_isect(rect_is_empty(sb) ? mb : (rect_is_empty(mb) ? sb : rect_union(sb, mb)),
+		rect_union(surface_tile_bounds(&src->pixels), surface_tile_bounds(&src->mask)));
 	if (rect_is_empty(r)) return true;
 	float grow = fx_reach(fx);
 	r = rect_make((int)floorf((float)r.x0 - grow), (int)floorf((float)r.y0 - grow), (int)ceilf((float)r.x1 + grow), (int)ceilf((float)r.y1 + grow));
@@ -697,6 +729,8 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 		build_ext(&c, fx, st);
 		build_over(&c, fx, st);
 	}
+	if (c.has_dist_in) fxmap_free(&c.dist_in);
+	if (c.has_dist_out) fxmap_free(&c.dist_out);
 	fxmap_free(&c.shape);
 	(void)stats;
 	return true;
@@ -709,20 +743,23 @@ void psd_fx_stack_free(FxStack *st) {
 void layer_rebuild_fx(const Document *d, Layer *l) {
 	if (!d || !l) return;
 	bool fx_ok = l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"));
-	if (l->fx_stack) {
-		fx_stack_free(l->fx_stack);
-		if (!fx_ok || !l->fx || !l->fx->on || l->fx->n <= 0) {
+	bool need = fx_ok && l->fx && l->fx->on && l->fx->n > 0;
+	if (!need || !l->visible || l->opacity <= 0.0f) {
+		if (l->fx_stack) {
+			fx_stack_free(l->fx_stack);
 			xfree(l->fx_stack);
 			l->fx_stack = NULL;
 		}
+		l->fx_dirty = need;
+		return;
 	}
-	if (fx_ok && l->fx && l->fx->on && l->fx->n > 0) {
-		char err[64] = "";
-		FxStack *st = layer_fx_stack_mut(l);
-		psd_fx_build(l, l->fx, d, st, NULL, err, sizeof err);
-		if (st->next == 0 && st->nover == 0) {
-			xfree(l->fx_stack);
-			l->fx_stack = NULL;
-		}
+	l->fx_dirty = false;
+	if (l->fx_stack) fx_stack_free(l->fx_stack);
+	char err[64] = "";
+	FxStack *st = layer_fx_stack_mut(l);
+	psd_fx_build(l, l->fx, d, st, NULL, err, sizeof err);
+	if (st->next == 0 && st->nover == 0) {
+		xfree(l->fx_stack);
+		l->fx_stack = NULL;
 	}
 }

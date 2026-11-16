@@ -218,6 +218,9 @@ typedef struct {
 	BlendMode blend;
 	float opacity;      /* the effect's own opacity (0..1); multiplied by layer->opacity at compose time */
 	bool shades_composite; /* Emboss / Pillow Emboss: shades the composited layer, in and out of its shape */
+	bool is_solid;      /* pixels holds 1-channel PF_GRAY8 coverage; colour is solid_rgb */
+	bool no_pixels;     /* Color Overlay on Normal layer: no tiles allocated, uses solid_rgb over shape */
+	float solid_rgb[3];
 } FxPlane;
 
 typedef struct {
@@ -247,6 +250,7 @@ typedef struct Layer {
 	float fill_pat_fg[4], fill_pat_bg[4];
 	Fx *fx;             /* layer style parameters (NULL when the layer has no style) */
 	bool fx_expanded;   /* whether the layer's Effects sub-rows are expanded in the Layers panel */
+	bool fx_dirty;      /* true when FX rebuild was deferred because layer was hidden or 0% opacity */
 	FxStack *fx_stack;  /* prebuilt effect surfaces behind/over the layer's pixels (NULL when none) */
 	SmartData *smart;   /* EN4: refcounted CoW Smart Object data (NULL unless LAYER_SMART) */
 	TextData *text;     /* TO7: refcounted CoW Type data (NULL unless LAYER_TEXT) */

@@ -79,7 +79,10 @@ Rect layer_fx_bounds(const Layer *l) {
 	Rect r = rect_make(0, 0, 0, 0);
 	if (!l || !l->fx_stack) return r;
 	for (int i = 0; i < l->fx_stack->next; i++) r = rect_union(r, surface_tile_bounds(&l->fx_stack->ext[i].pixels));
-	for (int i = 0; i < l->fx_stack->nover; i++) r = rect_union(r, surface_tile_bounds(&l->fx_stack->over[i].pixels));
+	for (int i = 0; i < l->fx_stack->nover; i++) {
+		if (l->fx_stack->over[i].no_pixels) r = rect_union(r, surface_tile_bounds(&l->pixels));
+		else r = rect_union(r, surface_tile_bounds(&l->fx_stack->over[i].pixels));
+	}
 	if (rect_is_empty(r)) return r;
 	return rect_make(r.x0 + l->ox, r.y0 + l->oy, r.x1 + l->ox, r.y1 + l->oy);
 }
@@ -88,7 +91,10 @@ Rect layer_tile_bounds(const Layer *l) {
 	Rect r = surface_tile_bounds(&l->pixels);
 	if (l->fx_stack) {
 		for (int i = 0; i < l->fx_stack->next; i++) r = rect_union(r, surface_tile_bounds(&l->fx_stack->ext[i].pixels));
-		for (int i = 0; i < l->fx_stack->nover; i++) r = rect_union(r, surface_tile_bounds(&l->fx_stack->over[i].pixels));
+		for (int i = 0; i < l->fx_stack->nover; i++) {
+		if (l->fx_stack->over[i].no_pixels) r = rect_union(r, surface_tile_bounds(&l->pixels));
+		else r = rect_union(r, surface_tile_bounds(&l->fx_stack->over[i].pixels));
+	}
 	}
 	if (rect_is_empty(r)) return r;
 	return rect_make(r.x0 + l->ox, r.y0 + l->oy, r.x1 + l->ox, r.y1 + l->oy);

@@ -98,13 +98,36 @@ static void edt1(const float *f, int n, int *idx, float *out, int *v, float *z) 
 	}
 }
 
+typedef struct {
+	float *line, *out, *z;
+	int *v, *idx, *sy;
+	int n_cap;
+	size_t wh_cap;
+} EdtScratch;
+static EdtScratch g_edt_scratch[PAR_MAX_THREADS];
+
 /* Squared distance to the nearest seed pixel, and that pixel's index. */
 static void edt_nearest(const bool *seed, int w, int h, float *d2, int *near) {
 	int n = imax(w, h);
-	float *line = xmalloc(sizeof(float) * (size_t)n), *out = xmalloc(sizeof(float) * (size_t)n);
-	int *v = xmalloc(sizeof(int) * (size_t)(n + 2)), *idx = xmalloc(sizeof(int) * (size_t)n);
-	float *z = xmalloc(sizeof(float) * (size_t)(n + 2));
-	int *sy = xmalloc(sizeof(int) * (size_t)w * (size_t)h);
+	size_t wh = (size_t)w * (size_t)h;
+	int wi = par_worker_index();
+	EdtScratch *sc = &g_edt_scratch[wi >= 0 && wi < PAR_MAX_THREADS ? wi : 0];
+	if (sc->n_cap < n) {
+		xfree(sc->line); xfree(sc->out); xfree(sc->v); xfree(sc->idx); xfree(sc->z);
+		sc->line = xmalloc(sizeof(float) * (size_t)n);
+		sc->out = xmalloc(sizeof(float) * (size_t)n);
+		sc->v = xmalloc(sizeof(int) * (size_t)(n + 2));
+		sc->idx = xmalloc(sizeof(int) * (size_t)n);
+		sc->z = xmalloc(sizeof(float) * (size_t)(n + 2));
+		sc->n_cap = n;
+	}
+	if (sc->wh_cap < wh) {
+		xfree(sc->sy);
+		sc->sy = xmalloc(sizeof(int) * wh);
+		sc->wh_cap = wh;
+	}
+	float *line = sc->line, *out = sc->out, *z = sc->z;
+	int *v = sc->v, *idx = sc->idx, *sy = sc->sy;
 	for (int x = 0; x < w; x++) {
 		for (int y = 0; y < h; y++) line[y] = seed[(size_t)y * w + x] ? 0.0f : FX_INF;
 		edt1(line, h, idx, out, v, z);
@@ -122,12 +145,6 @@ static void edt_nearest(const bool *seed, int w, int h, float *d2, int *near) {
 			near[(size_t)y * w + x] = sy[(size_t)nc * h + y] * w + nc;
 		}
 	}
-	xfree(line);
-	xfree(out);
-	xfree(v);
-	xfree(idx);
-	xfree(z);
-	xfree(sy);
 }
 
 /* ---- sharp edges ---- */

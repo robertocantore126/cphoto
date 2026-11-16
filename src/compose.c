@@ -7,7 +7,7 @@
 /* Per-worker scratch (docs/RULES.md 4.3: no allocation per item in a parallel loop). Slot 0 is
  * handed to callers through compose_scratch for compose_region's output; slots 1-2 are
  * compose_region's own. Buffers grow and are kept. */
-typedef struct { float *buf[24]; size_t cap[24]; } Scratch;
+typedef struct { float *buf[25]; size_t cap[25]; } Scratch;
 static Scratch g_scratch[PAR_MAX_THREADS];
 
 static float *scratch_get(int slot, size_t nfloats) {
@@ -74,22 +74,15 @@ static void apply_knockout(float *out, const float *kb, const float *src, size_t
 	for (size_t i = 0; i < n; i++) {
 		float ka = fclamp(src[i * 4 + 3] * layer_op, 0.0f, 1.0f);
 		if (ka <= 0.0f) continue;
-		float *o = out + i * 4;
-		float oa = o[3];
-		float ba = kb ? kb[i * 4 + 3] : 0.0f;
+		float *o = out + i * 4, oa = o[3], ba = kb ? kb[i * 4 + 3] : 0.0f;
 		float pa0 = o[0] * oa, pa1 = o[1] * oa, pa2 = o[2] * oa;
-		float pb0 = kb ? kb[i * 4 + 0] * ba : 0.0f;
-		float pb1 = kb ? kb[i * 4 + 1] * ba : 0.0f;
-		float pb2 = kb ? kb[i * 4 + 2] * ba : 0.0f;
+		float pb0 = kb ? kb[i * 4] * ba : 0.0f, pb1 = kb ? kb[i * 4 + 1] * ba : 0.0f, pb2 = kb ? kb[i * 4 + 2] * ba : 0.0f;
 		float na = oa * (1.0f - ka) + ba * ka;
-		if (na <= 1e-6f) {
-			o[0] = o[1] = o[2] = o[3] = 0.0f;
-		} else {
+		if (na <= 1e-6f) { o[0] = o[1] = o[2] = o[3] = 0.0f; }
+		else {
 			float inv = 1.0f / na;
-			o[0] = (pa0 * (1.0f - ka) + pb0 * ka) * inv;
-			o[1] = (pa1 * (1.0f - ka) + pb1 * ka) * inv;
-			o[2] = (pa2 * (1.0f - ka) + pb2 * ka) * inv;
-			o[3] = na;
+			o[0] = (pa0 * (1.0f - ka) + pb0 * ka) * inv; o[1] = (pa1 * (1.0f - ka) + pb1 * ka) * inv;
+			o[2] = (pa2 * (1.0f - ka) + pb2 * ka) * inv; o[3] = na;
 		}
 	}
 }
@@ -128,14 +121,25 @@ static void blend_src(float *out, const float *src, int w, int h, Rect r, BlendM
 	}
 }
 
+static void read_fx_plane(const FxPlane *p, Rect lr, int w, int h, float *dst) {
+	if (!p->is_solid) { read_rgba(&p->pixels, lr, w, h, dst); return; }
+	size_t n = (size_t)w * h;
+	float *m = scratch_get(24, n);
+	read_mask(&p->pixels, lr, w, h, m);
+	for (size_t i = 0; i < n; i++) {
+		dst[i * 4] = p->solid_rgb[0]; dst[i * 4 + 1] = p->solid_rgb[1];
+		dst[i * 4 + 2] = p->solid_rgb[2]; dst[i * 4 + 3] = m[i];
+	}
+}
+
 static void compose_fx_planes(const FxPlane *planes, int nplanes, Rect lr, Rect r, int w, int h,
 	float layer_op, bool clipped, const float *base_alpha, bool mask_fx, const float *cov, float *src, float *out) {
 	size_t n = (size_t)w * h;
 	for (int k = 0; k < nplanes; k++) {
 		const FxPlane *p = &planes[k];
 		float op = fclamp(p->opacity * layer_op, 0.0f, 1.0f);
-		if (op <= 0.0f || !surface_touches(&p->pixels, lr)) continue;
-		read_rgba(&p->pixels, lr, w, h, src);
+		if (op <= 0.0f || p->no_pixels || !surface_touches(&p->pixels, lr)) continue;
+		read_fx_plane(p, lr, w, h, src);
 		if (mask_fx && cov) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= cov[i];
 		if (clipped) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
 		blend_src(out, src, w, h, r, p->blend, op);
@@ -354,8 +358,17 @@ static void compose_isolated(const Layer *l, Rect lr, Rect r, float *out, const 
 	for (int k = 0; k < st->nover; k++) {
 		const FxPlane *p = &st->over[k];
 		float op = fclamp(p->opacity, 0.0f, 1.0f);
-		if (p->shades_composite || op <= 0.0f || !surface_touches(&p->pixels, lr)) continue;
-		read_rgba(&p->pixels, lr, w, h, pl);
+		if (p->shades_composite || op <= 0.0f) continue;
+		if (p->no_pixels) {
+			for (size_t i = 0; i < n; i++) {
+				pl[i * 4] = p->solid_rgb[0]; pl[i * 4 + 1] = p->solid_rgb[1];
+				pl[i * 4 + 2] = p->solid_rgb[2]; pl[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? 1.0f : 0.0f;
+			}
+			blend_src(src, pl, w, h, r, p->blend, op);
+			continue;
+		}
+		if (!surface_touches(&p->pixels, lr)) continue;
+		read_fx_plane(p, lr, w, h, pl);
 		blend_src(src, pl, w, h, r, p->blend, op);
 	}
 	for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= fminf(shape[i], 1.0f);

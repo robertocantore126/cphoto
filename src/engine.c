@@ -916,17 +916,21 @@ void default_colors(Session *s) {
 
 void layer_set_visible(Session *s, int i, bool v) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i].visible == v) return;
-	s->doc->layers[i].visible = v;
-	session_invalidate_layer(s, &s->doc->layers[i]);
+	Layer *l = &s->doc->layers[i];
+	l->visible = v;
+	if (v && l->opacity > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
+	session_invalidate_layer(s, l);
 	history_push(s, v ? "Show Layer" : "Hide Layer");
 }
 
 void layer_set_opacity(Session *s, int i, float o, bool commit) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
 	o = fclamp(o, 0, 1);
-	if (s->doc->layers[i].opacity != o) {
-		s->doc->layers[i].opacity = o;
-		session_invalidate_layer(s, &s->doc->layers[i]);
+	Layer *l = &s->doc->layers[i];
+	if (l->opacity != o) {
+		l->opacity = o;
+		if (l->visible && o > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
+		session_invalidate_layer(s, l);
 	}
 	if (commit) history_push(s, "Layer Opacity");
 }
