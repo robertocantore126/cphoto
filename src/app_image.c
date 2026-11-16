@@ -378,7 +378,13 @@ bool app_extra_options_bar(App *a, Rect bar, int x) {
 
 bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods) {
 	(void)pressure;
+	if (button == 2 && (mods & KMOD_CTRL)) {
+		a->canvas_drag = false;
+		app_command(a, "edit.freeTransform");
+		return true;
+	}
 	if (button == 2 && cphoto_env_on("CPHOTO_CONTEXT_MENU")) {
+		a->canvas_drag = false;
 		app_canvas_context_menu(a, sx, sy);
 		return true;
 	}

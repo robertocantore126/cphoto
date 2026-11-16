@@ -122,8 +122,13 @@ static int group_height(App *a, int g, int y, int bottom) {
 	if (!*group_flag(a, g)) return S(u, 28);
 	int h = imax(S(u, 60), g_h[g]);
 	if (y + h > bottom) h = imax(S(u, 60), bottom - y);
+	return h;
+}
+
+static void group_resize_edge(App *a, int g, int x0, int x1, int y, int h) {
+	Ui *u = &a->ui;
 	uint32_t id = uid("dock.edge", g);
-	Rect edge = rect_make(a->menu_bar.x0, y + h - S(u, 2), a->menu_bar.x1, y + h + S(u, 3));
+	Rect edge = rect_make(x0, y + h - S(u, 2), x1, y + h + S(u, 3));
 	if (u->pressed && !u->press_consumed && rect_contains(edge, u->mx, u->my)) {
 		g_resize = g;
 		g_edge_id = id;
@@ -132,7 +137,6 @@ static int group_height(App *a, int g, int y, int bottom) {
 	if (g_resize == g && u->down) g_h[g] = imax(S(u, 60), y + (u->my - u->press_y) + h - y);
 	if (g_resize == g && u->released) g_resize = -1;
 	if (ui_hover(u, edge)) u->cursor = IDC_SIZENS;
-	return h;
 }
 
 /* The rail: six buttons in dock.rs order, each toggling its group. */
@@ -174,6 +178,7 @@ void gui_dock(App *a, Rect strip, Rect dock) {
 		}
 		if (y + h > dock.y1) h = dock.y1 - y;
 		if (h <= 0) break;
+		if (open) group_resize_edge(a, g, dock.x0, dock.x1, y, h);
 		Rect r = rect_make(dock.x0, y, dock.x1, y + h);
 		if (open) {
 			fill_rect(&u->fb, r, u->t.card);
