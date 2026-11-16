@@ -30,6 +30,20 @@ void surface_init(Surface *s, PixelFormat fmt, const float *def) {
 	}
 }
 
+/* A slot table and its copy-on-write refcount are one allocation: the count lives in a header slot
+ * before the table (a separate 8-byte block per surface was one more allocation for every layer a
+ * command builds). slot_refs always points into the block that s->slots belongs to. */
+static TileSlot *slots_alloc(int cap, bool zero, volatile long **refs) {
+	TileSlot *b = zero ? xcalloc((size_t)cap + 1, sizeof(TileSlot)) : xmalloc(sizeof(TileSlot) * ((size_t)cap + 1));
+	*refs = (volatile long *)(void *)b;
+	**refs = 1;
+	return b + 1;
+}
+
+static void slots_free(TileSlot *slots) {
+	if (slots) xfree(slots - 1);
+}
+
 static void surface_drop_slots(Surface *s) {
 	if (s->slot_refs && plat_dec(s->slot_refs) > 0) {
 		s->slots = NULL;
@@ -38,8 +52,7 @@ static void surface_drop_slots(Surface *s) {
 		return;
 	}
 	for (int i = 0; i < s->cap; i++) if (s->slots[i].t) tile_release(s->slots[i].t);
-	xfree(s->slots);
-	xfree((void *)s->slot_refs);
+	slots_free(s->slots);
 	s->slots = NULL;
 	s->slot_refs = NULL;
 	s->cap = s->count = 0;
@@ -47,15 +60,13 @@ static void surface_drop_slots(Surface *s) {
 
 static void surface_detach(Surface *s) {
 	if (!s->slots || !s->slot_refs || *s->slot_refs <= 1) return;
-	TileSlot *ns = xmalloc(sizeof(TileSlot) * s->cap);
+	volatile long *nr;
+	TileSlot *ns = slots_alloc(s->cap, false, &nr);
 	memcpy(ns, s->slots, sizeof(TileSlot) * s->cap);
 	for (int i = 0; i < s->cap; i++) if (ns[i].t) tile_retain(ns[i].t);
-	volatile long *nr = xmalloc(sizeof(long));
-	*nr = 1;
 	if (plat_dec(s->slot_refs) <= 0) {
 		for (int i = 0; i < s->cap; i++) if (s->slots[i].t) tile_release(s->slots[i].t);
-		xfree(s->slots);
-		xfree((void *)s->slot_refs);
+		slots_free(s->slots);
 	}
 	s->slots = ns;
 	s->slot_refs = nr;
@@ -71,7 +82,12 @@ void surface_clear(Surface *s) {
 	surface_pyr_release(s->pyr);
 	s->pyr = NULL;
 	if (s->slot_refs && *s->slot_refs > 1) {
+		/* shared with history: leave that table to it, and keep the size here (a cleared surface
+		 * is usually refilled at once; dropping to no table made the refill grow it again) */
+		int cap = s->cap;
 		surface_drop_slots(s);
+		s->slots = slots_alloc(cap, true, &s->slot_refs);
+		s->cap = cap;
 		return;
 	}
 	for (int i = 0; i < s->cap; i++) if (s->slots[i].t) { tile_release(s->slots[i].t); s->slots[i].t = NULL; }
@@ -90,11 +106,9 @@ void surface_clone(Surface *dst, const Surface *src) {
 		plat_inc(src->slot_refs);
 		return;
 	}
-	dst->slots = xmalloc(sizeof(TileSlot) * src->cap);
+	dst->slots = slots_alloc(src->cap, false, &dst->slot_refs);
 	memcpy(dst->slots, src->slots, sizeof(TileSlot) * src->cap);
 	for (int i = 0; i < src->cap; i++) if (dst->slots[i].t) tile_retain(dst->slots[i].t);
-	dst->slot_refs = xmalloc(sizeof(long));
-	*dst->slot_refs = 1;
 }
 
 void surface_assign(Surface *dst, const Surface *src) {
@@ -118,7 +132,8 @@ static int find_slot(const Surface *s, int x, int y) {
 
 static void grow(Surface *s) {
 	int ncap = s->cap ? s->cap * 2 : 64;
-	TileSlot *ns = xcalloc(ncap, sizeof(TileSlot));
+	volatile long *nr; /* a table only grows after surface_detach: never shared, its count is 1 */
+	TileSlot *ns = slots_alloc(ncap, true, &nr);
 	uint32_t m = (uint32_t)ncap - 1;
 	for (int i = 0; i < s->cap; i++) {
 		TileSlot e = s->slots[i];
@@ -127,13 +142,10 @@ static void grow(Surface *s) {
 		while (ns[j].t) j = (j + 1) & m;
 		ns[j] = e;
 	}
-	xfree(s->slots);
+	slots_free(s->slots);
 	s->slots = ns;
+	s->slot_refs = nr;
 	s->cap = ncap;
-	if (!s->slot_refs) {
-		s->slot_refs = xmalloc(sizeof(long));
-		*s->slot_refs = 1;
-	}
 }
 
 static void insert_tile(Surface *s, int x, int y, Tile *t) {

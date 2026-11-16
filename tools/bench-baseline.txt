@@ -4,22 +4,22 @@
 # The counters come from the tracer; the per-worker scratch buffers make the alloc column depend
 # on the machine's core count, so a machine with a different pool regenerates the alloc column
 # (never the tiles column, which is structural).
-0 3 cmd layer.new
-96 111 cmd edit.fillForeground
-1 12 dab 1400 900
-29 202 stroke 120 120 2880 1880
-29 202 stroke 2880 120 120 1880
-96 6 cmd layer.duplicate
-0 59 select 600 400 2400 1600
-48 64 cmd edit.clear
-0 6 cmd select.deselect
-96 105 cmd layer.mergeDown
-96 5 cmd layer.adjustment.levels
-96 105 cmd layer.mask.hideAll
-96 6 cmd layer.mask.toggle
-96 5 cmd layer.mask.delete
-96 6 cmd edit.undo
-96 6 cmd edit.undo
-0 5 cmd layer.mergeDown
+0 2 cmd layer.new
+96 102 cmd edit.fillForeground
+1 10 dab 1400 900
+29 200 stroke 120 120 2880 1880
+29 200 stroke 2880 120 120 1880
+96 2 cmd layer.duplicate
+0 55 select 600 400 2400 1600
+48 53 cmd edit.clear
+0 3 cmd select.deselect
+96 103 cmd layer.mergeDown
+96 2 cmd layer.adjustment.levels
+96 25 cmd layer.mask.hideAll
+96 2 cmd layer.mask.toggle
+96 2 cmd layer.mask.delete
+96 2 cmd edit.undo
+96 2 cmd edit.undo
+0 2 cmd layer.mergeDown
 96 199 cmd image.flipCanvasHorizontal
-96 111 cmd layer.flatten
+96 109 cmd layer.flatten

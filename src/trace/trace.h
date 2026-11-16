@@ -36,6 +36,7 @@ typedef struct ZoneSite {
 	int64_t total_ticks;                       /* cumulative ticks across all frames */
 	double avg_ms;                             /* moving average of last_ticks, in ms */
 	int64_t total_count;
+	bool fine; /* gfx.*: thousands per frame; summed per frame in the capture, not one event each */
 } ZoneSite;
 
 extern volatile long g_trace_on;
@@ -49,6 +50,17 @@ void trace_zone_end(ZoneSite *site, uint64_t t0);
 #define PC_ZONE_END_ID(id) trace_zone_end(&id##_site, id##_t0)
 #define PC_ZONE_BEGIN(name_, cat_) PC_ZONE_BEGIN_ID(pcz_, name_, cat_)
 #define PC_ZONE_END() PC_ZONE_END_ID(pcz_)
+
+/* Context for a zone (tool, layer, level...), shown as its "detail" in the trace. Meant for rare
+ * zones (a click, a history step): it formats a string. Call it between BEGIN and END. */
+void trace_zone_note(const ZoneSite *site, uint64_t t0, const char *fmt, ...);
+#define PC_ZONE_NOTE_ID(id, ...) do { if (id##_t0) trace_zone_note(&id##_site, id##_t0, __VA_ARGS__); } while (0)
+#define PC_ZONE_NOTE(...) PC_ZONE_NOTE_ID(pcz_, __VA_ARGS__)
+
+/* Slow zones on the UI thread (TRACE_SLOW_MS or longer) are kept with all their children in a
+ * separate buffer the per-thread rings never overwrite, so a hitch a minute ago is still in the
+ * next trace. */
+#define TRACE_SLOW_MS 33
 
 typedef enum {
 	C_FRAMES,

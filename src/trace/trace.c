@@ -1,6 +1,7 @@
 #define PC_MEM_TAG MEM_TRACE
 #include "trace.h"
 #include "../plat.h"
+#include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -14,6 +15,7 @@ static volatile long g_sites_lock;
 static void register_site(ZoneSite *s) {
 	while (plat_xchg(&g_sites_lock, 1)) { /* spin: registration happens once per site */ }
 	if (!s->registered) {
+		s->fine = strncmp(s->name, "gfx.", 4) == 0;
 		s->next = g_sites;
 		g_sites = s;
 		s->registered = 1;
@@ -35,8 +37,59 @@ typedef struct {
 	uint32_t tid;
 	char name[32];
 	ZoneEvent *ev;
-	uint64_t written;
+	uint64_t written; /* never reset: a zone's index identifies it (the slow keeper relies on it) */
+	uint64_t base;    /* written at the start of the capture */
 } ThreadRing;
+
+/* ---- slow zones kept apart (UI thread only, so no locking) ---- */
+
+typedef struct { ZoneEvent e; const ThreadRing *ring; uint64_t seq; } KeptEvent;
+#define KEEP_SIZE (1u << 16) /* 2 MB: allocated on the first slow zone */
+#define KEEP_MAX_CHILDREN 4096
+static KeptEvent *g_kept;
+static uint64_t g_nkept, g_kept_upto;
+static int64_t g_slow_ticks; /* 0: keeping is off (CPHOTO_TRACE_KEEP_SLOW=0, or before trace_init) */
+static bool g_fine_sum;      /* CPHOTO_TRACE_FINE_SUM=0 records every gfx.* zone again */
+bool cphoto_env_on_cached(const char *name); /* base.h; the tracer does not include it */
+
+/* the slow zone just written to r and every zone that ran inside it (they ended before it, so they
+ * are the ring's last entries that started after it); zones a slow parent already kept are not
+ * copied twice */
+static void keep_slow(ThreadRing *r, uint64_t t0) {
+	if (!g_kept) g_kept = pc_alloc(sizeof(KeptEvent) * KEEP_SIZE, MEM_TRACE);
+	uint64_t lo = r->written > RING_SIZE ? r->written - RING_SIZE : 0;
+	if (g_kept_upto > lo) lo = g_kept_upto;
+	if (r->written - lo > KEEP_MAX_CHILDREN) lo = r->written - KEEP_MAX_CHILDREN;
+	uint64_t k = r->written;
+	while (k > lo && r->ev[(k - 1) & (RING_SIZE - 1)].t0 >= t0) k--;
+	for (; k < r->written; k++) {
+		KeptEvent *ke = &g_kept[g_nkept++ & (KEEP_SIZE - 1)];
+		ke->e = r->ev[k & (RING_SIZE - 1)];
+		ke->ring = r;
+		ke->seq = k;
+	}
+	g_kept_upto = r->written;
+}
+
+/* ---- zone notes: context text matched to its zone by thread, site and start ---- */
+
+#define MAX_NOTES 4096
+typedef struct { uint64_t t0; const ZoneSite *site; uint32_t tid; char text[120]; } ZoneNote;
+static ZoneNote g_notes[MAX_NOTES];
+static volatile long g_nnotes;
+
+void trace_zone_note(const ZoneSite *site, uint64_t t0, const char *fmt, ...) {
+	if (!t0) return;
+	long idx = plat_inc(&g_nnotes) - 1;
+	ZoneNote *n = &g_notes[(uint32_t)idx & (MAX_NOTES - 1)];
+	n->t0 = t0;
+	n->site = site;
+	n->tid = plat_thread_id();
+	va_list ap;
+	va_start(ap, fmt);
+	vsnprintf(n->text, sizeof n->text, fmt, ap);
+	va_end(ap);
+}
 
 #define MAX_INSTANTS 2048
 typedef struct {
@@ -56,8 +109,12 @@ static volatile long g_capturing;
 static uint64_t g_capture_t0;
 static __declspec(thread) ThreadRing *t_ring;
 static __declspec(thread) char t_name[32];
+static __declspec(thread) bool t_is_ui;
 
-void trace_thread_name(const char *name) { snprintf(t_name, sizeof t_name, "%s", name); }
+void trace_thread_name(const char *name) {
+	snprintf(t_name, sizeof t_name, "%s", name);
+	t_is_ui = strcmp(name, "ui") == 0;
+}
 
 void trace_mark(const char *name, TraceCat cat, const char *detail) {
 	if (!g_trace_on && !g_capturing) return;
@@ -98,6 +155,8 @@ void trace_zone_end(ZoneSite *s, uint64_t t0) {
 	plat_add64(&s->frame_ticks, d);
 	plat_add64(&s->frame_count, 1);
 	plat_max64(&s->max_ticks, d);
+	bool slow = g_slow_ticks > 0 && d >= g_slow_ticks;
+	if (s->fine && g_fine_sum && !slow) return; /* summed per frame (FrameSample.fine), not one event each */
 	if (g_capturing || g_trace_on) {
 		ThreadRing *r = my_ring();
 		if (r) {
@@ -106,6 +165,7 @@ void trace_zone_end(ZoneSite *s, uint64_t t0) {
 			e->t1 = t1;
 			e->site = s;
 			r->written++;
+			if (slow && t_is_ui) keep_slow(r, t0);
 		}
 	}
 }
@@ -134,13 +194,20 @@ double trace_gauge_last(GaugeId g) { return g_gauge[g]; }
 double trace_ticks_ms(int64_t ticks) { return (double)ticks * 1000.0 / (double)plat_tick_freq(); }
 
 /* per-frame samples recorded during a capture (UI thread only) */
+#define MAX_FINE 12
+typedef struct { const ZoneSite *site; float ms; int32_t n; } FineTotal;
 typedef struct {
 	uint64_t t;
 	int64_t counters[C_COUNT];
 	double gauges[G_COUNT];
 	int64_t mem_live[MEM_COUNT];
 	uint64_t process_private;
+	FineTotal fine[MAX_FINE]; /* the gfx.* zones of the frame: time and calls per site */
+	int nfine;
 } FrameSample;
+
+static FineTotal g_fine_last[MAX_FINE];
+static int g_nfine_last;
 
 #define ROLLING_FRAMES 512
 static FrameSample *g_samples;
@@ -154,6 +221,8 @@ double trace_zone_cost_ns(void) { return g_zone_cost_ns; }
 void trace_init(void) {
 	trace_thread_name("ui");
 	g_capture_t0 = plat_ticks();
+	g_slow_ticks = cphoto_env_on_cached("CPHOTO_TRACE_KEEP_SLOW") ? (int64_t)plat_tick_freq() * TRACE_SLOW_MS / 1000 : 0;
+	g_fine_sum = cphoto_env_on_cached("CPHOTO_TRACE_FINE_SUM");
 	/* calibrate the cost of an enabled zone, so the HUD can state the tracer's own overhead */
 	static ZoneSite cal = { "trace.calibrate", CAT_CPU };
 	long was = g_trace_on;
@@ -169,6 +238,9 @@ void trace_init(void) {
 
 void trace_set_enabled(bool on) {
 	if (on && !g_trace_on && g_capture_t0 == 0) g_capture_t0 = plat_ticks();
+	/* the slow keeper's buffer now, not inside the first slow zone (where it was one more
+	 * allocation charged to whatever step that was) */
+	if (on && g_slow_ticks && !g_kept) g_kept = pc_alloc(sizeof(KeptEvent) * KEEP_SIZE, MEM_TRACE);
 	g_trace_on = on ? 1 : 0;
 }
 bool trace_enabled(void) { return g_trace_on != 0; }
@@ -185,6 +257,8 @@ static void sample_frame(FrameSample *f) {
 	PlatMemory pm;
 	plat_process_memory(&pm);
 	f->process_private = pm.private_bytes;
+	memcpy(f->fine, g_fine_last, sizeof f->fine);
+	f->nfine = g_nfine_last;
 }
 
 void trace_frame_end(void) {
@@ -196,8 +270,11 @@ void trace_frame_end(void) {
 		g_count_last[c] = v;
 		g_count_total[c] += v;
 	}
+	g_nfine_last = 0;
 	for (ZoneSite *s = g_sites; s; s = s->next) {
 		int64_t t = s->frame_ticks, n = s->frame_count, mx = s->max_ticks;
+		if (s->fine && n > 0 && g_nfine_last < MAX_FINE)
+			g_fine_last[g_nfine_last++] = (FineTotal){ s, (float)trace_ticks_ms(t), (int32_t)n };
 		plat_add64(&s->frame_ticks, -t);
 		plat_add64(&s->frame_count, -n);
 		s->max_ticks = 0;
@@ -225,7 +302,7 @@ void trace_frame_end(void) {
 /* ---- capture & JSON export ---- */
 
 void trace_capture_start(void) {
-	for (long i = 0; i < g_nrings && i < MAX_THREADS; i++) if (g_rings[i]) g_rings[i]->written = 0;
+	for (long i = 0; i < g_nrings && i < MAX_THREADS; i++) if (g_rings[i]) g_rings[i]->base = g_rings[i]->written;
 	g_nsamples = 0;
 	g_ninstants = 0;
 	g_capture_t0 = plat_ticks();
@@ -273,18 +350,93 @@ static void write_sample_events(FILE *f, const FrameSample *s, uint64_t t0) {
 	for (int m = 0; m < MEM_COUNT; m++) fprintf(f, "\"%s\":%.2f,", mem_tag_name((MemTag)m), s->mem_live[m] / 1048576.0);
 	fprintf(f, "\"process private\":%.2f}}", s->process_private / 1048576.0);
 	fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"input latency ms\",\"ts\":%.3f,\"args\":{\"ms\":%.3f}}", ts, s->gauges[G_INPUT_LATENCY_MS]);
+	if (s->nfine > 0) { /* the gfx.* zones, summed per frame instead of one event each */
+		fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"ui drawing ms\",\"ts\":%.3f,\"args\":{", ts);
+		for (int i = 0; i < s->nfine; i++) {
+			if (i) fputc(',', f);
+			write_json_string(f, s->fine[i].site->name);
+			fprintf(f, ":%.3f", s->fine[i].ms);
+		}
+		fprintf(f, "}},\n{\"ph\":\"C\",\"pid\":1,\"name\":\"ui drawing calls\",\"ts\":%.3f,\"args\":{", ts);
+		for (int i = 0; i < s->nfine; i++) {
+			if (i) fputc(',', f);
+			write_json_string(f, s->fine[i].site->name);
+			fprintf(f, ":%d", s->fine[i].n);
+		}
+		fputs("}}", f);
+	}
 }
 
-static void write_other_data(FILE *f, uint64_t zones, uint64_t dropped, int nframes, bool rolling, int short_threads) {
+/* ---- notes lookup at export: (thread, site, start) -> note ---- */
+
+#define NOTE_TABLE 8192
+static int g_note_table[NOTE_TABLE];
+
+static uint32_t note_hash(uint32_t tid, const ZoneSite *site, uint64_t t0) {
+	uint64_t h = (t0 ^ ((uint64_t)(uintptr_t)site << 7) ^ tid) * 0x9E3779B97F4A7C15ull;
+	return (uint32_t)(h >> 40) & (NOTE_TABLE - 1);
+}
+
+static void build_note_table(void) {
+	for (int i = 0; i < NOTE_TABLE; i++) g_note_table[i] = -1;
+	long nn = g_nnotes < MAX_NOTES ? g_nnotes : MAX_NOTES;
+	for (long k = g_nnotes - nn; k < g_nnotes; k++) {
+		int idx = (int)((uint32_t)k & (MAX_NOTES - 1));
+		const ZoneNote *n = &g_notes[idx];
+		uint32_t h = note_hash(n->tid, n->site, n->t0);
+		while (g_note_table[h] >= 0) h = (h + 1) & (NOTE_TABLE - 1); /* at most half full */
+		g_note_table[h] = idx;
+	}
+}
+
+static const ZoneNote *find_note(uint32_t tid, const ZoneEvent *e) {
+	for (uint32_t h = note_hash(tid, e->site, e->t0);; h = (h + 1) & (NOTE_TABLE - 1)) {
+		int idx = g_note_table[h];
+		if (idx < 0) return NULL;
+		const ZoneNote *n = &g_notes[idx];
+		if (n->tid == tid && n->site == e->site && n->t0 == e->t0) return n;
+	}
+}
+
+static void write_zone(FILE *f, uint32_t tid, const ZoneEvent *e, uint64_t base, bool kept) {
+	fprintf(f, ",\n{\"ph\":\"X\",\"pid\":1,\"tid\":%u,\"ts\":%.3f,\"dur\":%.3f,\"cat\":\"%s\",\"name\":", tid,
+		us_of(e->t0, base), us_of(e->t1, e->t0), CAT_NAMES[e->site->cat % CAT_COUNT]);
+	write_json_string(f, e->site->name);
+	const ZoneNote *n = find_note(tid, e);
+	if (n || kept) {
+		fputs(",\"args\":{", f);
+		if (kept) fputs("\"kept\":\"slow\"", f);
+		if (n) {
+			if (kept) fputc(',', f);
+			fputs("\"detail\":", f);
+			write_json_string(f, n->text);
+		}
+		fputc('}', f);
+	}
+	fputc('}', f);
+}
+
+typedef struct {
+	FILE *f;
+	uint64_t win;  /* window start: ring zones and instants before it are not written */
+	uint64_t base; /* time origin of the file: the window, or the oldest kept slow zone if earlier */
+	bool capture;
+	uint64_t zones, dropped, kept;
+	int short_threads;
+} Export;
+
+static void write_other_data(FILE *f, const Export *x, int nframes, bool rolling) {
 	PlatMemory pm;
 	plat_process_memory(&pm);
 	/* window: what the events and counter tracks cover; zone_summary, counters and memory are
 	 * totals since the start of the session, not of the window */
 	fprintf(f, "\n],\"otherData\":{\"window\":\"%s\",\"zones\":%llu,\"dropped_zones\":%llu,\"threads_missing_window_start\":%d,"
 		"\"frames\":%d,\"zone_cost_ns\":%.1f,\"process_private_mb\":%.2f,\"working_set_mb\":%.2f,"
+		"\"slow_ms\":%d,\"kept_slow_zones\":%llu,\"fine_zones\":\"%s\","
 		"\"zone_summary_scope\":\"session\",\n\"zone_summary\":[",
-		rolling ? "last frames" : "capture", zones, dropped, short_threads, nframes, g_zone_cost_ns,
-		pm.private_bytes / 1048576.0, pm.working_set / 1048576.0);
+		rolling ? "last frames" : "capture", x->zones, x->dropped, x->short_threads, nframes, g_zone_cost_ns,
+		pm.private_bytes / 1048576.0, pm.working_set / 1048576.0, g_slow_ticks ? TRACE_SLOW_MS : 0, x->kept,
+		g_fine_sum ? "gfx.* summed per frame: tracks 'ui drawing ms' and 'ui drawing calls'" : "every zone recorded");
 	bool first = true;
 	for (ZoneSite *s = g_sites; s; s = s->next) {
 		if (!s->total_count && !s->last_count) continue;
@@ -314,63 +466,80 @@ static void write_other_data(FILE *f, uint64_t zones, uint64_t dropped, int nfra
 	fprintf(f, "}}}\n");
 }
 
+static void export_ring(Export *x, const ThreadRing *r) {
+	fprintf(x->f, ",\n{\"ph\":\"M\",\"name\":\"thread_name\",\"pid\":1,\"tid\":%u,\"args\":{\"name\":", r->tid);
+	write_json_string(x->f, r->name);
+	fprintf(x->f, "}}");
+	uint64_t start = x->capture ? r->base : 0, span = r->written - start;
+	uint64_t n = span < RING_SIZE ? span : RING_SIZE;
+	if (span > RING_SIZE) {
+		x->dropped += span - RING_SIZE; /* overwritten, before or inside the window */
+		if (r->ev[(r->written - n) & (RING_SIZE - 1)].t0 > x->win) x->short_threads++; /* lost part of the window */
+	}
+	for (uint64_t k = r->written - n; k < r->written; k++) {
+		const ZoneEvent *e = &r->ev[k & (RING_SIZE - 1)];
+		if (e->t0 < x->win) continue;
+		write_zone(x->f, r->tid, e, x->base, false);
+		x->zones++;
+	}
+}
+
+/* the kept slow zones the rings no longer hold (overwritten, or before the window) */
+static void export_kept(Export *x) {
+	uint64_t nk = g_nkept < KEEP_SIZE ? g_nkept : KEEP_SIZE;
+	for (uint64_t k = g_nkept - nk; k < g_nkept; k++) {
+		const KeptEvent *ke = &g_kept[k & (KEEP_SIZE - 1)];
+		const ThreadRing *r = ke->ring;
+		uint64_t start = x->capture ? r->base : 0, span = r->written - start;
+		uint64_t live = r->written - (span < RING_SIZE ? span : RING_SIZE);
+		if (ke->seq >= live && ke->e.t0 >= x->win) continue; /* export_ring wrote it */
+		write_zone(x->f, r->tid, &ke->e, x->base, true);
+		x->kept++;
+	}
+}
+
 static bool write_trace_file(const wchar_t *path, bool use_capture, char *summary, size_t cap) {
 	FILE *f = _wfopen(path, L"wb");
 	if (!f) { snprintf(summary, cap, "Could not write the trace file."); return false; }
-	uint64_t t0 = g_capture_t0 ? g_capture_t0 : plat_ticks();
+	Export x = { f, g_capture_t0 ? g_capture_t0 : plat_ticks() };
 	/* without a capture the window is the rolling frame samples: start the events there too, or
 	 * a quiet thread's ring (workers) spans the whole session while the UI's covers seconds */
 	bool rolling = !(use_capture && g_nsamples > 0);
+	x.capture = !rolling;
 	uint64_t nroll = g_nroll < ROLLING_FRAMES ? g_nroll : ROLLING_FRAMES;
-	if (rolling && nroll > 0) t0 = g_roll[(g_nroll - nroll) & (ROLLING_FRAMES - 1)].t;
+	if (rolling && nroll > 0) x.win = g_roll[(g_nroll - nroll) & (ROLLING_FRAMES - 1)].t;
+	x.base = x.win;
+	uint64_t nk = g_nkept < KEEP_SIZE ? g_nkept : KEEP_SIZE;
+	for (uint64_t k = g_nkept - nk; k < g_nkept; k++)
+		if (g_kept[k & (KEEP_SIZE - 1)].e.t0 < x.base) x.base = g_kept[k & (KEEP_SIZE - 1)].e.t0;
+	build_note_table();
 	long nrings = g_nrings < MAX_THREADS ? g_nrings : MAX_THREADS;
-	uint64_t zones = 0, dropped = 0;
-	int short_threads = 0;
 	fprintf(f, "{\"displayTimeUnit\":\"ms\",\"traceEvents\":[\n");
 	fprintf(f, "{\"ph\":\"M\",\"name\":\"process_name\",\"pid\":1,\"tid\":0,\"args\":{\"name\":\"cphoto\"}}");
-	for (long i = 0; i < nrings; i++) {
-		ThreadRing *r = g_rings[i];
-		if (!r) continue;
-		fprintf(f, ",\n{\"ph\":\"M\",\"name\":\"thread_name\",\"pid\":1,\"tid\":%u,\"args\":{\"name\":", r->tid);
-		write_json_string(f, r->name);
-		fprintf(f, "}}");
-		uint64_t n = r->written < RING_SIZE ? r->written : RING_SIZE;
-		if (r->written > RING_SIZE) {
-			dropped += r->written - RING_SIZE; /* overwritten, before or inside the window */
-			if (r->ev[(r->written - n) & (RING_SIZE - 1)].t0 > t0) short_threads++; /* lost part of the window */
-		}
-		for (uint64_t k = r->written - n; k < r->written; k++) {
-			const ZoneEvent *e = &r->ev[k & (RING_SIZE - 1)];
-			if (e->t0 < t0) continue;
-			fprintf(f, ",\n{\"ph\":\"X\",\"pid\":1,\"tid\":%u,\"ts\":%.3f,\"dur\":%.3f,\"cat\":\"%s\",\"name\":", r->tid,
-				us_of(e->t0, t0), us_of(e->t1, e->t0), CAT_NAMES[e->site->cat % CAT_COUNT]);
-			write_json_string(f, e->site->name);
-			fprintf(f, "}");
-			zones++;
-		}
-	}
+	for (long i = 0; i < nrings; i++) if (g_rings[i]) export_ring(&x, g_rings[i]);
+	export_kept(&x);
 	long ni = g_ninstants < MAX_INSTANTS ? g_ninstants : MAX_INSTANTS;
 	for (long k = g_ninstants - ni; k < g_ninstants; k++) {
 		const InstantEvent *e = &g_instants[(uint32_t)k & (MAX_INSTANTS - 1)];
-		if (e->t < t0) continue;
+		if (e->t < x.win) continue;
 		fprintf(f, ",\n{\"ph\":\"i\",\"s\":\"g\",\"pid\":1,\"tid\":%u,\"ts\":%.3f,\"cat\":\"%s\",\"name\":", e->tid,
-			us_of(e->t, t0), CAT_NAMES[e->cat % CAT_COUNT]);
+			us_of(e->t, x.base), CAT_NAMES[e->cat % CAT_COUNT]);
 		write_json_string(f, e->name);
 		if (e->detail[0]) { fputs(",\"args\":{\"detail\":", f); write_json_string(f, e->detail); fputc('}', f); }
 		fputc('}', f);
 	}
 	int nframes = 0;
-	if (use_capture && g_nsamples > 0) {
+	if (!rolling) {
 		nframes = g_nsamples;
-		for (int i = 0; i < g_nsamples; i++) write_sample_events(f, &g_samples[i], t0);
+		for (int i = 0; i < g_nsamples; i++) write_sample_events(f, &g_samples[i], x.base);
 	} else {
-		uint64_t nr = g_nroll < ROLLING_FRAMES ? g_nroll : ROLLING_FRAMES;
-		nframes = (int)nr;
-		for (uint64_t k = g_nroll - nr; k < g_nroll; k++) write_sample_events(f, &g_roll[k & (ROLLING_FRAMES - 1)], t0);
+		nframes = (int)nroll;
+		for (uint64_t k = g_nroll - nroll; k < g_nroll; k++) write_sample_events(f, &g_roll[k & (ROLLING_FRAMES - 1)], x.base);
 	}
-	write_other_data(f, zones, dropped, nframes, rolling, short_threads);
+	write_other_data(f, &x, nframes, rolling);
 	bool ok = fclose(f) == 0;
-	snprintf(summary, cap, "Trace: %llu zones, %d frames%s", zones, nframes, dropped ? " (oldest zones dropped)" : "");
+	snprintf(summary, cap, "Trace: %llu zones, %d frames, %llu slow zones kept%s", x.zones, nframes, x.kept,
+		x.dropped ? " (oldest zones dropped)" : "");
 	return ok;
 }
 

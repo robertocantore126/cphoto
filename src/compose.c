@@ -789,6 +789,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 		L = imax(c->bd_level, c->dense_from);
 	else if (c->dense_from > 0 && disp_L > c->dense_from)
 		L = disp_L;
+	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers, c->bd ? ", over a drag backdrop" : "");
 	ComposeJob job = { c, d, list, L };
 	par_for(count, compose_tile, &job);
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));

@@ -211,6 +211,7 @@ static void history_push_impl(Session *s, const char *label) {
 
 void history_push(Session *s, const char *label) {
 	PC_ZONE_BEGIN("history.push", CAT_CPU);
+	PC_ZONE_NOTE("%s (state %d)", label ? label : "", s->nhist);
 	history_push_impl(s, label);
 	PC_COUNT(C_HISTORY_PUSH, 1);
 	PC_ZONE_END();
@@ -218,6 +219,7 @@ void history_push(Session *s, const char *label) {
 
 static void restore(Session *s, int pos) {
 	PC_ZONE_BEGIN("history.restore", CAT_CPU);
+	PC_ZONE_NOTE("to state %d \"%s\" from %d, %d layers", pos, s->hist[pos].label, s->hist_pos, s->doc->nlayers);
 	Document *cur = s->doc;
 	Document *d = doc_clone(s->hist[pos].doc);
 	/* name and path belong to the file, not to the history state */
@@ -822,6 +824,8 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 
 void tool_down(Session *s, double x, double y, float pressure, int mods) {
 	PC_ZONE_BEGIN("tool.down", CAT_CPU);
+	if (s->doc) PC_ZONE_NOTE("%s on layer %d of %d, view level %d, at %.0f,%.0f", tool_name(s->tool), s->doc->active,
+		s->doc->nlayers, s->cache.preview_level, x, y);
 	tool_down_impl(s, x, y, pressure, mods);
 	PC_COUNT(C_INPUT_EVENTS, 1);
 	PC_ZONE_END();
@@ -836,6 +840,7 @@ void tool_move(Session *s, double x, double y, float pressure, int mods) {
 
 void tool_up(Session *s, double x, double y, int mods) {
 	PC_ZONE_BEGIN("tool.up", CAT_CPU);
+	if (s->doc) PC_ZONE_NOTE("%s on layer %d of %d", tool_name(s->drag_tool), s->doc->active, s->doc->nlayers);
 	tool_up_impl(s, x, y, mods);
 	PC_COUNT(C_INPUT_EVENTS, 1);
 	PC_ZONE_END();

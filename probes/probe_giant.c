@@ -57,6 +57,16 @@ static void line(const char *what, double ms) {
 }
 
 /* The canvas catching up, as the app's frames do: cache_update until nothing is left. */
+/* What app_render_canvas sets every frame, for the whole document fitted into a 1600x1000 canvas
+ * (how a document opens). Without a view the tiled display of a giant document composes nothing,
+ * and every composite would time as 0 ms. */
+static void fit_view(void) {
+	double zoom = fmin(1600.0 / g_s.doc->w, 1000.0 / g_s.doc->h);
+	g_s.cache.view_rect = rect_make(0, 0, g_s.doc->w, g_s.doc->h);
+	g_s.cache.preview_level = zoom < 1.0 ? iclamp((int)floor(log2(1.0 / zoom)), 0, g_s.cache.levels - 1) : 0;
+	printf("view: whole document at zoom %.3f, level %d\n", zoom, g_s.cache.preview_level);
+}
+
 static double settle(void) {
 	uint64_t t = plat_ticks();
 	while (!rect_is_empty(cache_update(&g_s.cache, g_s.doc))) {}
@@ -215,10 +225,47 @@ static void reopen(const wchar_t *path, const char *what) {
 	uint64_t t = plat_ticks();
 	bool ok = session_open_path(&g_s, path);
 	double open_ms = ms_since(t);
+	if (ok) fit_view();
 	char buf[128];
 	snprintf(buf, sizeof buf, "reopen %s %s, layers %d", what, ok ? "ok" : "FAILED", ok ? g_s.doc->nlayers : 0);
 	line(buf, open_ms);
 	if (ok) line("  ...first full composite", settle());
+}
+
+static void timed_suite(const wchar_t *pcc, const wchar_t *psb);
+
+/* --open file [limit_mb budget_mb out_dir]: the timed suite on a saved document, so a stress run
+ * needs no build step. Its own saves go to out_dir (default E:\cphoto-stress\resave), never over
+ * the file it opened. */
+static int open_and_time(int argc, char **argv) {
+	g_limit_mb = argc > 3 ? (uint64_t)atoll(argv[3]) : 7500;
+	int64_t budget_mb = argc > 4 ? atoll(argv[4]) : 2500;
+	const char *dir = argc > 5 ? argv[5] : "E:\\cphoto-stress\\resave";
+	par_init(); io_init(); trace_init(); trace_set_enabled(true);
+	CreateDirectoryW(L"E:\\cphoto-scratch", NULL);
+	CreateDirectoryA(dir, NULL);
+	if (budget_mb > 0) spill_configure(L"E:\\cphoto-scratch", budget_mb << 20);
+	session_init(&g_s, (Services){ 0 });
+	g_s.grad.non_destructive = false;
+	g_s.grad.dither = true;
+	wchar_t wp[300], wdir[300], pcc[300], psb[300];
+	MultiByteToWideChar(CP_UTF8, 0, argv[2], -1, wp, 300);
+	MultiByteToWideChar(CP_UTF8, 0, dir, -1, wdir, 300);
+	printf("probe_giant --open %s: limit %llu MB private, tile budget %lld MB, %d threads\n", argv[2],
+		(unsigned long long)g_limit_mb, (long long)budget_mb, par_threads());
+	uint64_t t = plat_ticks();
+	if (!session_open_path(&g_s, wp)) { printf("open failed: %s\n", g_s.status); return 1; }
+	line("open", ms_since(t));
+	printf("%dx%d, %d layers\n", g_s.doc->w, g_s.doc->h, g_s.doc->nlayers);
+	fit_view();
+	line("  ...first composite", settle());
+	guard("opening");
+	const wchar_t *base = wcsrchr(wp, L'\\');
+	base = base ? base + 1 : wp;
+	swprintf(pcc, 300, L"%s\\%s.pcc", wdir, base);
+	swprintf(psb, 300, L"%s\\%s.psb", wdir, base);
+	timed_suite(pcc, psb);
+	return 0;
 }
 
 int main(int argc, char **argv) {
@@ -233,13 +280,20 @@ int main(int argc, char **argv) {
 		uint64_t t0 = plat_ticks();
 		if (!session_open_path(&g_s, wp)) { printf("open failed\n"); return 1; }
 		line("open", ms_since(t0));
+		fit_view();
 		line("  ...first composite", settle());
 		g_s.cache.preview_level = atoi(argv[3]);
 		printf("preview level %d (the app sets floor(log2(1/zoom)), drags cap it at 6)\n", g_s.cache.preview_level);
 		move_drag(g_s.doc->nlayers / 2, g_s.doc->w);
 		return 0;
 	}
-	if (argc < 4) { printf("usage: probe_giant w h layers [limit_mb budget_mb out_dir] | --drag file.pcc level [budget_mb]\n"); return 2; }
+	if (argc >= 3 && !strcmp(argv[1], "--open")) return open_and_time(argc, argv);
+	if (argc < 4) {
+		printf("usage: probe_giant w h layers [limit_mb budget_mb out_dir]   build a document, time it, save it\n"
+			"       probe_giant --open file.pcc|psb [limit_mb budget_mb out_dir]   time a saved one (no build)\n"
+			"       probe_giant --drag file.pcc level [budget_mb]   one Move drag at a view level\n");
+		return 2;
+	}
 	int w = atoi(argv[1]), h = atoi(argv[2]), nl = atoi(argv[3]);
 	g_limit_mb = argc > 4 ? (uint64_t)atoll(argv[4]) : 7000;
 	int64_t budget_mb = argc > 5 ? atoll(argv[5]) : 2500;
@@ -258,6 +312,7 @@ int main(int argc, char **argv) {
 		(unsigned long long)g_limit_mb, (long long)budget_mb, par_threads());
 	uint64_t t = plat_ticks();
 	session_new_document(&g_s, w, h, 0, "giant");
+	fit_view();
 	line("new document", ms_since(t));
 	line("  ...first composite", settle());
 
@@ -292,7 +347,22 @@ int main(int argc, char **argv) {
 	cache_invalidate_all(&g_s.cache);
 	line("full recompose from scratch", settle() + ms_since(t) * 0);
 
-	int top = g_s.doc->nlayers - 1, bottom = 1, mid = g_s.doc->nlayers / 2;
+	wchar_t wdir[300];
+	MultiByteToWideChar(CP_UTF8, 0, dir, -1, wdir, 300);
+	wchar_t pcc[300], psb[300];
+	swprintf(pcc, 300, L"%s\\giant-%dx%d-%d.pcc", wdir, w, h, nl);
+	swprintf(psb, 300, L"%s\\giant-%dx%d-%d.psb", wdir, w, h, nl);
+	timed_suite(pcc, psb);
+	return 0;
+}
+
+/* The timed part, on whatever document g_s holds: strokes, drag, transforms, visibility, undo/redo,
+ * then save to both formats and reopen each. */
+static void timed_suite(const wchar_t *pcc, const wchar_t *psb) {
+	int w = g_s.doc->w, h = g_s.doc->h;
+	bool giant = (int64_t)w * h > 200000000;
+	uint64_t t;
+	int top = g_s.doc->nlayers - 1, bottom = g_s.doc->nlayers > 1 ? 1 : 0, mid = g_s.doc->nlayers / 2;
 	stroke("brush stroke on the top layer", top, w * 0.3, h * 0.4, w * 0.3, giant ? 400.0f : 120.0f);
 	stroke("brush stroke on the bottom layer", bottom, w * 0.3, h * 0.6, w * 0.3, giant ? 400.0f : 120.0f);
 	move_drag(mid, w);
@@ -310,15 +380,10 @@ int main(int argc, char **argv) {
 	u = history_redo(&g_s);
 	line(u ? "redo + composite" : "redo FAILED", ms_since(t) + settle());
 	printf("worst interactive frame: %.1f ms\n", g_worst_frame);
-
-	wchar_t pcc[300], psb[300];
-	swprintf(pcc, 300, L"%hs\\giant-%dx%d-%d.pcc", dir, w, h, nl);
-	swprintf(psb, 300, L"%hs\\giant-%dx%d-%d.psb", dir, w, h, nl);
 	save_reopen(pcc, ".pcc");
 	save_reopen(psb, ".psb");
 	reopen(pcc, ".pcc");
 	reopen(psb, ".psb");
 	session_close_document(&g_s);
 	line("done", 0);
-	return 0;
 }
