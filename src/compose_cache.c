@@ -504,15 +504,13 @@ void compose_blend_normal_sse(float *out, const float *src, int w, int h, float 
 	}
 }
 
-/* float straight RGBA of rect r (level 0) into lvl[0] as premultiplied RGBA8: the same rounding as
- * cache_compose_level_tile */
-static void store_level0(CompCache *c, Rect r, const float *buf) {
-	int w = rect_w(r);
+/* float straight RGBA into premultiplied RGBA8: the same rounding as scalar */
+void compose_store_premul_rgba8(uint8_t *base, int stride, int ox, int oy, int w, int h, const float *buf) {
 	__m128 v_zero = _mm_setzero_ps(), v_one = _mm_set1_ps(1.0f);
 	__m128 v_255 = _mm_set1_ps(255.0f), v_half = _mm_set1_ps(0.5f);
-	for (int y = r.y0; y < r.y1; y++) {
-		uint8_t *o = c->lvl[0] + ((size_t)y * c->lw[0] + r.x0) * 4;
-		const float *s = buf + (size_t)(y - r.y0) * w * 4;
+	for (int y = 0; y < h; y++) {
+		uint8_t *o = base + ((size_t)(oy + y) * stride + ox) * 4;
+		const float *s = buf + (size_t)y * w * 4;
 		for (int x = 0; x < w; x++, o += 4, s += 4) {
 			__m128 v = _mm_min_ps(_mm_max_ps(_mm_loadu_ps(s), v_zero), v_one);
 			__m128 v_aa1 = _mm_shuffle_ps(v, v_one, _MM_SHUFFLE(0, 0, 3, 3));
@@ -524,6 +522,10 @@ static void store_level0(CompCache *c, Rect r, const float *buf) {
 			*(uint32_t *)o = (uint32_t)_mm_cvtsi128_si32(vi);
 		}
 	}
+}
+
+static void store_level0(CompCache *c, Rect r, const float *buf) {
+	compose_store_premul_rgba8(c->lvl[0], c->lw[0], r.x0, r.y0, rect_w(r), rect_h(r), buf);
 }
 
 static void refine_band(void *ctx, int i) {

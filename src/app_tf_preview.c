@@ -171,6 +171,19 @@ static void tfp_warp_row(void *ctx, int y) {
 	}
 }
 
+static void tfp_zero_tiles(Surface *s) {
+	if (!s || !s->slots || s->count == 0) return;
+	size_t bpp = (size_t)pf_channels(s->fmt) * (s->fmt.sample == SAMPLE_U8 ? 1 : s->fmt.sample == SAMPLE_U16 ? 2 : 4);
+	size_t bytes = (size_t)TILE_SIZE * TILE_SIZE * bpp;
+	for (int i = 0; i < s->cap; i++) {
+		if (!s->slots[i].t) continue;
+		Tile *tt = surface_tile_mut(s, s->slots[i].x, s->slots[i].y);
+		uint8_t *p = tile_pin_mut(tt);
+		memset(p, 0, bytes);
+		tile_unpin_mut(tt);
+	}
+}
+
 /* Rebuild the preview pixels when the quad moved (or the view's level changed). */
 void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	if (!g.on) return;
@@ -212,10 +225,14 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
 		Layer *l = &d->layers[t->idx];
-		surface_free(&l->pixels);
-		surface_clone(&l->pixels, &t->base);
-		if (!buf) continue;
 		bool has_base = t->base.count > 0 || t->base.def[pf_channels(t->base.fmt) - 1] > 0.0f;
+		if (!has_base && buf && l->pixels.slots && l->pixels.slot_refs && *l->pixels.slot_refs == 1) {
+			tfp_zero_tiles(&l->pixels);
+		} else {
+			surface_free(&l->pixels);
+			surface_clone(&l->pixels, &t->base);
+		}
+		if (!buf) continue;
 		if (has_base) surface_read_rgba_step(&t->base, gx0, gy0, gw, gh, step, buf);
 		else memset(buf, 0, need * sizeof(float));
 		TfpWarpJob job = { t, buf, gx0, gy0, gw, step, fmax(rect_w(t->src), 1), fmax(rect_h(t->src), 1), front, inv, has_base };

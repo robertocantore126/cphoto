@@ -778,17 +778,7 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	uint8_t *base = dst ? dst : c->lvl[L];
 	int stride = dst ? dst_stride : c->lw[L];
 	int ox = dst ? 0 : r.x0, oy = dst ? 0 : r.y0;
-	for (int y = 0; y < h; y++) {
-		uint8_t *o = base + ((size_t)(oy + y) * stride + ox) * 4;
-		const float *s = buf + (size_t)y * w * 4;
-		for (int x = 0; x < w; x++, o += 4, s += 4) {
-			float a = fclamp(s[3], 0, 1);
-			o[0] = (uint8_t)(fclamp(s[0], 0, 1) * a * 255.0f + 0.5f);
-			o[1] = (uint8_t)(fclamp(s[1], 0, 1) * a * 255.0f + 0.5f);
-			o[2] = (uint8_t)(fclamp(s[2], 0, 1) * a * 255.0f + 0.5f);
-			o[3] = (uint8_t)(a * 255.0f + 0.5f);
-		}
-	}
+	compose_store_premul_rgba8(base, stride, ox, oy, w, h, buf);
 	PC_COUNT(C_TILES_COMPOSED, 1);
 	PC_ZONE_END();
 }
