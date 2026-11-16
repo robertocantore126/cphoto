@@ -265,7 +265,7 @@ static bool bevel_of(PsdBytes d, FxEffect *e) {
 	const char *tc = enum_key(d, "bvlT", "SfBL", tech, sizeof tech);
 	e->kind = FX_BEVEL;
 	e->bevel_style = !memcmp(st, "OtrB", 4) ? FX_BEVEL_OUTER : !memcmp(st, "Embs", 4) ? FX_BEVEL_EMBOSS
-		: !memcmp(st, "PlEb", 4) ? FX_BEVEL_PILLOW : FX_BEVEL_INNER;
+		: !memcmp(st, "PlEb", 4) ? FX_BEVEL_PILLOW : !strcmp(st, "strokeEmboss") ? FX_BEVEL_STROKE : FX_BEVEL_INNER;
 	e->tech = !memcmp(tc, "PrBL", 4) ? FX_TECH_CHISEL_HARD : !memcmp(tc, "Slmt", 4) ? FX_TECH_CHISEL_SOFT : FX_TECH_SMOOTH;
 	e->blend = BLEND_NORMAL;
 	e->opacity = 1.0f;

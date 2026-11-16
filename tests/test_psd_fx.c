@@ -265,6 +265,23 @@ static void live_style_ops(void) {
 	if (loaded) doc_free(loaded);
 	_wremove(tmp);
 
+	{
+		Fx bfx = { 0 };
+		FxEffect *bv = fx_ensure_kind(&bfx, FX_BEVEL);
+		bv->bevel_style = FX_BEVEL_STROKE;
+		FxEffect *st = fx_ensure_kind(&bfx, FX_STROKE);
+		st->size = 4.0f;
+		layer_fx_set(&s, 1, &bfx, true);
+		const wchar_t *psd_tmp = L"test_stroke_emboss.psd";
+		check(io_save(s.doc, psd_tmp, 90, err, sizeof err), ".psd saves a document with Stroke Emboss");
+		Document *psd_doc = io_open(psd_tmp, err, sizeof err);
+		int bidx = psd_doc && psd_doc->nlayers >= 2 && psd_doc->layers[1].fx ? fx_find_kind(psd_doc->layers[1].fx, FX_BEVEL) : -1;
+		check(bidx >= 0 && psd_doc->layers[1].fx->e[bidx].bevel_style == FX_BEVEL_STROKE,
+			".psd round-trip preserves FX_BEVEL_STROKE");
+		if (psd_doc) doc_free(psd_doc);
+		_wremove(psd_tmp);
+	}
+
 	layer_fx_clear(&s, 1);
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	check(!s.doc->layers[1].fx && s.cache.lvl[0][(32 * 64 + 32) * 4] == 0, "Clear Layer Style removes effects and updates canvas");

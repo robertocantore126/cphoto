@@ -141,7 +141,7 @@ static FxMap map_shadow(const Ctx *c, const FxEffect *e, bool inner) {
 	fxmap_dilate(&m, roundf(e->size * e->spread));
 	fxmap_tent(&m, e->size * (1.0f - e->spread));
 	lut_apply(&m, fx_contour_lut(&e->contour, lut), lut);
-	noise_apply(&m, fmaxf(e->noise, e->jitter * 0.5f), c->r.x0, c->r.y0);
+	noise_apply(&m, e->noise, c->r.x0, c->r.y0);
 	if (inner) for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] *= c->shape.v[i];
 	fxmap_free(&src);
 	return m;
@@ -172,7 +172,7 @@ static FxMap map_glow(const Ctx *c, const FxEffect *e, bool inner) {
 	has = fx_lut_ranged(&e->contour, e->range, lut);
 	lut_apply(&m, has, lut);
 	if (inner && e->from_center) for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] = 1.0f - m.v[i];
-	noise_apply(&m, fmaxf(e->noise, e->jitter * 0.5f), c->r.x0, c->r.y0);
+	noise_apply(&m, e->noise, c->r.x0, c->r.y0);
 	if (inner) for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] *= c->shape.v[i];
 	fxmap_free(&src);
 	return m;
@@ -484,7 +484,10 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
 						a *= rgba[3];
 					} else if (grad) {
-						fx_gradient_sample(grad, fx_gradient_t(grad, (float)x + 0.5f, (float)y + 0.5f, c->sb), rgba);
+						float t = (pat_fx && (pat_fx->kind == FX_OUTER_GLOW || pat_fx->kind == FX_INNER_GLOW))
+							? fclamp(1.0f - a + (pat_fx->jitter > 0.0f ? (fx_hash(x, y) - 0.5f) * pat_fx->jitter : 0.0f), 0.0f, 1.0f)
+							: fx_gradient_t(grad, (float)x + 0.5f, (float)y + 0.5f, c->sb);
+						fx_gradient_sample(grad, t, rgba);
 						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
 						a *= rgba[3];
 					}

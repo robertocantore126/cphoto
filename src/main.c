@@ -121,25 +121,41 @@ static void open_progress(void *ctx, float frac, const char *what) {
 	GetClientRect(g_hwnd, &cr);
 	Rect c = rect_is_empty(a->canvas_r) ? rect_make(cr.left, cr.top, cr.right, cr.bottom) : a->canvas_r;
 	int pw = imin(S(&a->ui, 360), rect_w(c) - 20), ph = S(&a->ui, 64);
-	RECT panel = { (c.x0 + c.x1 - pw) / 2, (c.y0 + c.y1 - ph) / 2, 0, 0 };
-	panel.right = panel.left + pw;
-	panel.bottom = panel.top + ph;
+	Rect panel = rect_xywh((c.x0 + c.x1 - pw) / 2, (c.y0 + c.y1 - ph) / 2, pw, ph);
+	int pad = S(&a->ui, 14);
+	Rect bar = rect_make(panel.x0 + pad, panel.y1 - pad - S(&a->ui, 8), panel.x1 - pad, panel.y1 - pad);
+	float f = fclamp(frac, 0.0f, 1.0f);
+	Rect done = rect_make(bar.x0, bar.y0, bar.x0 + (int)(rect_w(bar) * f), bar.y1);
+	Rect tr = rect_make(panel.x0 + pad, panel.y0 + pad - S(&a->ui, 2), panel.x1 - pad, bar.y0 - S(&a->ui, 4));
+	if (a->ui.fb.px && a->ui.fb.w > 0 && a->ui.fb.h > 0) {
+		char label[128];
+		snprintf(label, sizeof label, "%s...  %d%%", what, (int)(f * 100.0f + 0.5f));
+		fb_reset_clip(&a->ui.fb);
+		fill_rect(&a->ui.fb, panel, rgb(50, 50, 50));
+		fill_rect(&a->ui.fb, bar, rgb(30, 30, 30));
+		fill_rect(&a->ui.fb, done, rgb(64, 140, 230));
+		draw_text(&a->ui.fb, tr, label, FONT_BODY, rgb(230, 230, 230), ALIGN_LEFT);
+		if (plat_present_d3d11(g_hwnd, a->ui.fb.px, a->ui.fb.w, a->ui.fb.h)) return;
+		HDC dc = GetDC(g_hwnd);
+		BitBlt(dc, panel.x0, panel.y0, rect_w(panel), rect_h(panel), a->ui.fb.dc, panel.x0, panel.y0, SRCCOPY);
+		ReleaseDC(g_hwnd, dc);
+		return;
+	}
+	RECT rp = { panel.x0, panel.y0, panel.x1, panel.y1 };
+	RECT rb = { bar.x0, bar.y0, bar.x1, bar.y1 };
+	RECT rd = { done.x0, done.y0, done.x1, done.y1 };
+	RECT rt = { tr.x0, tr.y0, tr.x1, tr.y1 };
 	HDC dc = GetDC(g_hwnd);
 	HBRUSH bg = CreateSolidBrush(RGB(50, 50, 50)), track = CreateSolidBrush(RGB(30, 30, 30)), fill = CreateSolidBrush(RGB(64, 140, 230));
-	FillRect(dc, &panel, bg);
-	int pad = S(&a->ui, 14);
-	RECT bar = { panel.left + pad, panel.bottom - pad - S(&a->ui, 8), panel.right - pad, panel.bottom - pad };
-	FillRect(dc, &bar, track);
-	RECT done = bar;
-	done.right = bar.left + (int)((bar.right - bar.left) * fclamp(frac, 0.0f, 1.0f));
-	FillRect(dc, &done, fill);
+	FillRect(dc, &rp, bg);
+	FillRect(dc, &rb, track);
+	FillRect(dc, &rd, fill);
 	wchar_t label[128];
-	_snwprintf(label, 128, L"%hs...  %d%%", what, (int)(fclamp(frac, 0.0f, 1.0f) * 100.0f + 0.5f)); /* ASCII: cl reads the source as cp1252 */
-	RECT tr = { panel.left + pad, panel.top + pad - S(&a->ui, 2), panel.right - pad, bar.top - S(&a->ui, 4) };
+	_snwprintf(label, 128, L"%hs...  %d%%", what, (int)(f * 100.0f + 0.5f)); /* ASCII: cl reads the source as cp1252 */
 	SetBkMode(dc, TRANSPARENT);
 	SetTextColor(dc, RGB(230, 230, 230));
 	HGDIOBJ old = SelectObject(dc, GetStockObject(DEFAULT_GUI_FONT));
-	DrawTextW(dc, label, -1, &tr, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
+	DrawTextW(dc, label, -1, &rt, DT_LEFT | DT_SINGLELINE | DT_VCENTER);
 	SelectObject(dc, old);
 	DeleteObject(bg); DeleteObject(track); DeleteObject(fill);
 	ReleaseDC(g_hwnd, dc);

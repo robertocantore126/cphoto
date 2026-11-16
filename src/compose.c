@@ -603,7 +603,7 @@ static void backdrop_start(CompCache *c, const Document *d, int k, int top) {
 	c->bd_level = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
 	c->bd_tile_floats = BD_TILE_FLOATS >> (2 * c->bd_level);
 	if (c->bd_tile_floats < 64) c->bd_tile_floats = 64;
-	c->bd_cap = c->bd_level > 0 ? c->tw * c->th : imin(BD_MAX_TILES, c->tw * c->th);
+	c->bd_cap = (int)imin((size_t)c->tw * c->th, (size_t)BD_MAX_TILES << (2 * c->bd_level));
 	c->bd = pc_calloc((size_t)c->tw * c->th, sizeof(float *), MEM_CACHE);
 	c->bd_slab = pc_alloc((size_t)c->bd_cap * c->bd_tile_floats * sizeof(float), MEM_CACHE);
 	c->ab_from = flat_from(d, top);

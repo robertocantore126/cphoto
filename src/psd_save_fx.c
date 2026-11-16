@@ -205,7 +205,7 @@ static void write_one(PsdW *w, const FxEffect *e, const Document *d, const char 
 		contour(w, "MpgS", &e->contour);
 		break;
 	case FX_BEVEL: {
-		static const char *style[4] = { "InrB", "OtrB", "Embs", "PlEb" };
+		static const char *style[5] = { "InrB", "OtrB", "Embs", "PlEb", "strokeEmboss" };
 		static const char *tech[3] = { "SfBL", "PrBL", "Slmt" };
 		pw_bool(w, "enab", e->enabled);
 		pw_bool(w, "present", true);
@@ -217,7 +217,7 @@ static void write_one(PsdW *w, const FxEffect *e, const Document *d, const char 
 		rgb_obj(w, "sdwC", e->sh_rgb);
 		pw_unit(w, "sdwO", "#Prc", fclamp(e->sh_opacity, 0, 1) * 100.0);
 		pw_enum(w, "bvlT", "bvlT", tech[iclamp(e->tech, 0, 2)]);
-		pw_enum(w, "bvlS", "BESl", style[iclamp(e->bevel_style, 0, 3)]);
+		pw_enum(w, "bvlS", "BESl", style[iclamp(e->bevel_style, 0, 4)]);
 		pw_bool(w, "uglg", false);
 		pw_unit(w, "lagl", "#Ang", light_angle(e, d));
 		pw_unit(w, "Lald", "#Ang", (e->use_global_light && d && cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) ? d->global_light_altitude : e->altitude);

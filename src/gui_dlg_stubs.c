@@ -153,34 +153,34 @@ static void feather_dialog(App *a) {
 
 static uint8_t *g_cr_thumb;
 static int g_cr_tw, g_cr_th, g_cr_dw, g_cr_dh;
-static uint64_t g_cr_doc_id;
+static uint64_t g_cr_doc_id, g_cr_layer_id;
 static int g_cr_serial = -1;
 
 static void cr_ensure_thumb(App *a, int max_w, int max_h) {
-	const Document *d = a->s.doc;
+	Document *d = a->s.doc;
 	if (!d) return;
-	if (g_cr_thumb && g_cr_doc_id == d->id && g_cr_serial == a->s.edit_serial && g_cr_tw > 0) return;
 	double sc = fmin((double)max_w / imax(1, d->w), (double)max_h / imax(1, d->h));
 	int tw = imax(1, (int)(d->w * sc)), th = imax(1, (int)(d->h * sc));
+	const Layer *al = doc_active(d);
+	uint64_t al_id = al ? al->id : 0;
+	if (g_cr_thumb && g_cr_doc_id == d->id && g_cr_layer_id == al_id && g_cr_serial == a->s.edit_serial && g_cr_tw == tw && g_cr_th == th)
+		return;
 	xfree(g_cr_thumb);
 	g_cr_thumb = xmalloc((size_t)tw * th * 4);
 	g_cr_tw = tw; g_cr_th = th; g_cr_dw = d->w; g_cr_dh = d->h;
-	g_cr_doc_id = d->id; g_cr_serial = a->s.edit_serial;
-	const Layer *al = doc_active(d);
+	g_cr_doc_id = d->id; g_cr_layer_id = al_id; g_cr_serial = a->s.edit_serial;
+	bool use_layer = al && al->kind == LAYER_RASTER;
 	for (int y = 0; y < th; y++) {
 		int dy = iclamp((y * d->h) / th, 0, d->h - 1);
 		for (int x = 0; x < tw; x++) {
 			int dx = iclamp((x * d->w) / tw, 0, d->w - 1);
-			const uint8_t *px = al ? cache_px(&a->s.cache, 0, dx, dy) : cache_px(&a->s.cache, 0, dx, dy);
-			if (al && al->kind == LAYER_RASTER) {
-				float rgba_f[4];
+			float rgba_f[4];
+			if (use_layer)
 				surface_read_rgba_region(&al->pixels, rect_make(dx - al->ox, dy - al->oy, dx - al->ox + 1, dy - al->oy + 1), rgba_f);
-				uint8_t *o = g_cr_thumb + ((size_t)y * tw + x) * 4;
-				for (int k = 0; k < 4; k++) o[k] = (uint8_t)(fclamp(rgba_f[k], 0, 1) * 255 + 0.5f);
-			} else {
-				uint8_t *o = g_cr_thumb + ((size_t)y * tw + x) * 4;
-				o[0] = px[0]; o[1] = px[1]; o[2] = px[2]; o[3] = px[3];
-			}
+			else
+				compose_region(d, rect_make(dx, dy, dx + 1, dy + 1), rgba_f);
+			uint8_t *o = g_cr_thumb + ((size_t)y * tw + x) * 4;
+			for (int k = 0; k < 4; k++) o[k] = (uint8_t)(fclamp(rgba_f[k], 0, 1) * 255 + 0.5f);
 		}
 	}
 	if (g_cr.nsamples == 0) {
@@ -236,8 +236,10 @@ static void color_range_dialog(App *a) {
 			g_cr.fuzziness, g_cr.localized, g_cr.range, g_cr.invert, { { { 0 } } }, g_cr.nsamples };
 		for (int i = 0; i < imin(g_cr.nsamples, CR_MAX_SAMPLES); i++) opt.samples[i] = g_cr.samples[i];
 		int ox = prev.x0 + (rect_w(prev) - g_cr_tw) / 2, oy = prev.y0 + (rect_h(prev) - g_cr_th) / 2;
-		for (int py = 0; py < g_cr_th; py++) {
-			for (int px = 0; px < g_cr_tw; px++) {
+		int px0 = imax(0, imax(prev.x0, 0) - ox), px1 = imin(g_cr_tw, imin(prev.x1, u->fb.w) - ox);
+		int py0 = imax(0, imax(prev.y0, 0) - oy), py1 = imin(g_cr_th, imin(prev.y1, u->fb.h) - oy);
+		for (int py = py0; py < py1; py++) {
+			for (int px = px0; px < px1; px++) {
 				const uint8_t *sp = g_cr_thumb + ((size_t)py * g_cr_tw + px) * 4;
 				float dx = (px + 0.5f) * g_cr_dw / g_cr_tw, dy = (py + 0.5f) * g_cr_dh / g_cr_th;
 				uint8_t v = (uint8_t)(fclamp(op_color_range_pixel(sp, dx, dy, g_cr_dw, g_cr_dh, &opt), 0.0f, 1.0f) * 255.0f + 0.5f);

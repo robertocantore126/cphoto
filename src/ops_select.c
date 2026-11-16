@@ -439,7 +439,8 @@ Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, Sel
 	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
 	int w = d->w, h = d->h;
 	uint8_t *src = xmalloc((size_t)w * h * 4);
-	op_read_source_region_u8(d, l, doc_bounds(d), l == NULL, src);
+	const Layer *src_l = (l && l->kind == LAYER_RASTER) ? l : NULL;
+	op_read_source_region_u8(d, src_l, doc_bounds(d), src_l == NULL, src);
 	float *mask = xmalloc((size_t)w * h * sizeof(float));
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {

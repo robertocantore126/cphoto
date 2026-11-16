@@ -28,25 +28,29 @@ static uint8_t *g_fresh;
 
 static void settle(void) { while (!rect_is_empty(cache_update(&g_s.cache, g_s.doc))) {} }
 
-/* Bytes of the cached composite that differ from a from-scratch one. Leaves the cache as it was
- * (the fresh composite equals it when the gate passes, and is put back when it does not). */
+typedef struct { const Document *d; uint8_t *out; int tw; } RefJob;
+
+static void ref_tile_fn(void *ctx, int i) {
+	RefJob *j = ctx;
+	int tx = i % j->tw, ty = i / j->tw;
+	Rect r = rect_isect(tile_rect(tx, ty), rect_make(0, 0, j->d->w, j->d->h));
+	int w = rect_w(r), h = rect_h(r);
+	float *buf = compose_scratch((size_t)w * h * 4);
+	compose_region(j->d, r, buf);
+	compose_store_premul_rgba8(j->out, j->d->w, r.x0, r.y0, w, h, buf);
+}
+
+/* Bytes of the cached composite that differ from a from-scratch unindexed compose_region. */
 static long long stale_bytes(void) {
 	settle();
 	cache_refine_all(&g_s.cache, g_s.doc); /* progressive display: what the canvas ends up with */
-	bool prog = g_s.cache.progressive;
-	g_s.cache.progressive = false; /* the reference is composed whole at level 0 */
 	size_t n = (size_t)g_s.doc->w * g_s.doc->h * 4;
-	uint8_t *keep = xmalloc(n);
-	memcpy(keep, g_s.cache.lvl[0], n);
 	compose_set_cover_skip(false);
-	cache_invalidate_all(&g_s.cache);
-	settle();
+	RefJob job = { g_s.doc, g_fresh, g_s.cache.tw };
+	par_for(g_s.cache.tw * g_s.cache.th, ref_tile_fn, &job);
 	compose_set_cover_skip(true);
-	g_s.cache.progressive = prog;
 	long long diff = 0;
-	for (size_t i = 0; i < n; i++) diff += keep[i] != g_s.cache.lvl[0][i];
-	memcpy(g_fresh, g_s.cache.lvl[0], n);
-	xfree(keep);
+	for (size_t i = 0; i < n; i++) diff += g_s.cache.lvl[0][i] != g_fresh[i];
 	return diff;
 }
 
@@ -640,6 +644,36 @@ int main(void) {
 
 	progressive_checks();
 	stroke_backdrop_checks();
+
+	{
+		Session s = { 0 };
+		session_init(&s, (Services){ 0 });
+		session_new_document(&s, 1024, 1024, 0, "clipped-adj");
+		cmd_run(&s, "layer.new");
+		const float red[4] = { 1, 0, 0, 1 };
+		surface_fill_rect(&doc_active(s.doc)->pixels, rect_make(10, 10, 100, 100), red);
+		cmd_run(&s, "layer.adjustment.invert");
+		cmd_run(&s, "layer.clippingMask");
+		cache_invalidate_all(&s.cache);
+		while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+		size_t n = (size_t)1024 * 1024 * 4;
+		uint8_t *ref = xmalloc(n);
+		compose_set_cover_skip(false);
+		RefJob job = { s.doc, ref, s.cache.tw };
+		par_for(s.cache.tw * s.cache.th, ref_tile_fn, &job);
+		compose_set_cover_skip(true);
+		long long diff = 0;
+		for (size_t i = 0; i < n; i++) diff += s.cache.lvl[0][i] != ref[i];
+		const uint8_t *bg = cache_px(&s.cache, 0, 500, 500);
+		if (diff || bg[0] != 255 || bg[1] != 255 || bg[2] != 255) {
+			printf("  clipped adjustment on small layer: %lld bytes differ, bg=(%d,%d,%d)  FAIL\n",
+				diff, bg[0], bg[1], bg[2]);
+			g_fail++;
+		}
+		g_steps++;
+		xfree(ref);
+		session_close_document(&s);
+	}
 
 	xfree(g_fresh);
 	if (g_fail) { printf("test_compose_diff: %d failure(s) in %d steps\n", g_fail, g_steps); return 1; }

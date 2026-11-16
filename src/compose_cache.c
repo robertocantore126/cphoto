@@ -267,6 +267,7 @@ static bool idx_update_range(CompCache *c, const Document *d, int lo, int hi) {
 	for (int li = lo; li <= hi; li++) {
 		const Layer *l = &d->layers[li];
 		if (l->parent_id != 0 || l->clipped) return false;
+		if (li + 1 < d->nlayers && d->layers[li + 1].clipped && d->layers[li + 1].parent_id == 0) return false;
 		if (l->kind != LAYER_RASTER || layer_has_fx_idx(l) || l->pixels.def[pf_channels(l->pixels.fmt) - 1] != 0.0f)
 			return false;
 	}
@@ -310,7 +311,10 @@ static void ensure_layer_index(CompCache *c, const Document *d) {
 		c->idx_tiles = pc_alloc(ntiles * (size_t)words * sizeof(uint64_t), MEM_CACHE);
 	}
 	memset(c->idx_tiles, 0, ntiles * (size_t)words * sizeof(uint64_t));
-	uint64_t *global = pc_calloc((size_t)words, sizeof(uint64_t), MEM_CACHE);
+	uint64_t global_stack[16];
+	uint64_t *global = words <= 16
+		? (memset(global_stack, 0, (size_t)words * sizeof(uint64_t)), global_stack)
+		: pc_calloc((size_t)words, sizeof(uint64_t), MEM_CACHE);
 	bool base_vis = false;
 	int base_idx = -1;
 	for (int li = 0; li < d->nlayers; li++) {
@@ -322,7 +326,7 @@ static void ensure_layer_index(CompCache *c, const Document *d) {
 		bool local = (l->kind == LAYER_RASTER && !fx && l->pixels.def[pf_channels(l->pixels.fmt) - 1] == 0.0f);
 		if (!local) {
 			global[li >> 6] |= 1ULL << (li & 63);
-			if (l->clipped && base_idx >= 0 && l->kind != LAYER_ADJUSTMENT)
+			if (l->clipped && base_idx >= 0)
 				global[base_idx >> 6] |= 1ULL << (base_idx & 63);
 			continue;
 		}
@@ -347,7 +351,7 @@ static void ensure_layer_index(CompCache *c, const Document *d) {
 		uint64_t *dst = c->idx_tiles + t * words;
 		for (int w = 0; w < words; w++) dst[w] |= global[w];
 	}
-	xfree(global);
+	if (global != global_stack) xfree(global);
 	c->idx_nlayers = d->nlayers;
 	c->idx_tw = c->tw;
 	c->idx_th = c->th;

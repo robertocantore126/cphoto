@@ -330,7 +330,7 @@ static void read_band(void *ctx, int i) {
 	size_t n = (size_t)rect_w(b) * rect_h(b);
 	float *buf = xmalloc(n * 4 * sizeof(float));
 	if (j->all || !j->l) compose_region(j->d, b, buf);
-	else surface_read_rgba_region(&j->l->pixels, b, buf);
+	else surface_read_rgba_region(&j->l->pixels, rect_make(b.x0 - j->l->ox, b.y0 - j->l->oy, b.x1 - j->l->ox, b.y1 - j->l->oy), buf);
 	uint8_t *o = j->out + (size_t)(y0 - j->r.y0) * rect_w(j->r) * 4;
 	for (size_t k = 0; k < n * 4; k++) o[k] = (uint8_t)(fclamp(buf[k], 0, 1) * 255.0f + 0.5f);
 	xfree(buf);
