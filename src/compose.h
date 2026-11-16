@@ -21,6 +21,7 @@ float *compose_scratch(size_t nfloats);
 /* Skipping layers hidden under an opaque Normal layer at 100% (on by default). Off only for the
  * differential gate that compares both paths. */
 void compose_set_cover_skip(bool on);
+void compose_blend_normal_sse(float *out, const float *src, int w, int h, float opacity);
 
 #define MIP_MAX 16
 
@@ -69,6 +70,8 @@ typedef struct {
 	int idx_nlayers, idx_tw, idx_th, idx_words;
 	uint64_t *idx_tiles;
 	bool idx_dirty;
+	bool idx_bd_dirty;
+	int bd_lo, bd_hi;
 	float slice_ms;    /* if > 0, cache_update yields after this many ms and sets slice_pending */
 	bool slice_pending;
 } CompCache;

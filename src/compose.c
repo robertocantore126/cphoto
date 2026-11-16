@@ -109,6 +109,7 @@ static bool layer_touches(const Layer *l, Rect r) {
 
 static void blend_src(float *out, const float *src, int w, int h, Rect r, BlendMode mode, float opacity) {
 	if (mode == BLEND_PASS_THROUGH) mode = BLEND_NORMAL;
+	if (mode == BLEND_NORMAL) { compose_blend_normal_sse(out, src, w, h, opacity); return; }
 	for (int y = 0; y < h; y++) {
 		float *o = out + (size_t)y * w * 4;
 		const float *s = src + (size_t)y * w * 4;
@@ -120,8 +121,6 @@ static void blend_src(float *out, const float *src, int w, int h, Rect r, BlendM
 				float keep = dither_noise(r.x0 + x, r.y0 + y) < a ? 1.0f : 0.0f;
 				float s2[4] = { s[0], s[1], s[2], keep };
 				composite(BLEND_NORMAL, o, s2, 1.0f, o);
-			} else if (mode == BLEND_NORMAL && s[3] >= 1.0f && opacity >= 1.0f) {
-				o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = 1.0f;
 			} else {
 				composite(mode, o, s, opacity, o);
 			}
@@ -611,6 +610,9 @@ static void backdrop_start(CompCache *c, const Document *d, int k, int top) {
 	if (c->ab_from < d->nlayers)
 		c->ab_slab = pc_alloc((size_t)c->bd_cap * c->bd_tile_floats * sizeof(float), MEM_CACHE);
 	c->bd_layer = k;
+	c->bd_lo = k;
+	c->bd_hi = top;
+	c->idx_bd_dirty = false;
 	c->bd_id = d->layers[k].id;
 	c->bd_used = 0;
 	c->ab_tiles = 0;

@@ -2,6 +2,7 @@
 #include "compose.h"
 #include "plat.h"
 #include "trace/trace.h"
+#include <emmintrin.h>
 #include <string.h>
 
 #define COMP_LRU_CAP 512
@@ -210,7 +211,8 @@ void cache_free(CompCache *c) {
 void cache_invalidate(CompCache *c, Rect r) {
 	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
 	if (rect_is_empty(r)) return;
-	c->idx_dirty = true;
+	if (c->bd && c->idx_tiles && !c->idx_dirty) c->idx_bd_dirty = true;
+	else c->idx_dirty = true;
 	comp_tile_cache_inval(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
@@ -259,11 +261,49 @@ static bool idx_has_tile(const uint64_t *tiles, const uint64_t *global, int tw, 
 	return ((tiles[((size_t)ty * tw + tx) * words + (li >> 6)] | global[li >> 6]) & bit) != 0;
 }
 
+static bool idx_update_range(CompCache *c, const Document *d, int lo, int hi) {
+	int words = c->idx_words;
+	size_t ntiles = (size_t)c->tw * c->th;
+	for (int li = lo; li <= hi; li++) {
+		const Layer *l = &d->layers[li];
+		if (l->parent_id != 0 || l->clipped) return false;
+		if (l->kind != LAYER_RASTER || layer_has_fx_idx(l) || l->pixels.def[pf_channels(l->pixels.fmt) - 1] != 0.0f)
+			return false;
+	}
+	for (size_t t = 0; t < ntiles; t++) {
+		uint64_t *dst = c->idx_tiles + t * words;
+		for (int li = lo; li <= hi; li++) dst[li >> 6] &= ~(1ULL << (li & 63));
+	}
+	for (int li = lo; li <= hi; li++) {
+		const Layer *l = &d->layers[li];
+		if (!l->visible || !l->pixels.slots || l->pixels.count == 0) continue;
+		const Surface *s = &l->pixels;
+		for (int i = 0; i < s->cap; i++) {
+			if (!s->slots[i].t) continue;
+			int x0 = imax(0, s->slots[i].x * TILE_SIZE + l->ox);
+			int y0 = imax(0, s->slots[i].y * TILE_SIZE + l->oy);
+			int x1 = imin(c->w, s->slots[i].x * TILE_SIZE + l->ox + TILE_SIZE);
+			int y1 = imin(c->h, s->slots[i].y * TILE_SIZE + l->oy + TILE_SIZE);
+			if (x0 >= x1 || y0 >= y1) continue;
+			for (int ty = tile_of(y0); ty <= tile_of(y1 - 1); ty++)
+				for (int tx = tile_of(x0); tx <= tile_of(x1 - 1); tx++)
+					idx_set_tile(c->idx_tiles, c->tw, words, tx, ty, li);
+		}
+	}
+	return true;
+}
+
 static void ensure_layer_index(CompCache *c, const Document *d) {
 	if (!d || d->nlayers <= 0 || c->tw <= 0 || c->th <= 0) return;
 	int words = (d->nlayers + 63) >> 6;
-	if (!c->idx_dirty && c->idx_tiles && c->idx_nlayers == d->nlayers && c->idx_tw == c->tw && c->idx_th == c->th)
-		return;
+	if (!c->idx_dirty && c->idx_tiles && c->idx_nlayers == d->nlayers && c->idx_tw == c->tw && c->idx_th == c->th) {
+		if (!c->idx_bd_dirty) return;
+		if (c->bd && c->bd_lo >= 0 && c->bd_hi < d->nlayers && idx_update_range(c, d, c->bd_lo, c->bd_hi)) {
+			c->idx_bd_dirty = false;
+			return;
+		}
+	}
+	c->idx_bd_dirty = false;
 	size_t ntiles = (size_t)c->tw * c->th;
 	if (!c->idx_tiles || c->idx_words != words || c->idx_tw != c->tw || c->idx_th != c->th) {
 		xfree(c->idx_tiles);
@@ -442,19 +482,46 @@ bool cache_refine_pending(const CompCache *c) {
 	return false;
 }
 
+void compose_blend_normal_sse(float *out, const float *src, int w, int h, float opacity) {
+	__m128 v_one = _mm_set1_ps(1.0f);
+	for (int y = 0; y < h; y++) {
+		float *o = out + (size_t)y * w * 4;
+		const float *s = src + (size_t)y * w * 4;
+		for (int x = 0; x < w; x++, o += 4, s += 4) {
+			float as = s[3] * opacity;
+			if (as <= 0.0f) continue;
+			if (as >= 1.0f) { o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = 1.0f; continue; }
+			float ab = o[3];
+			if (ab <= 0.0f) { o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = as; continue; }
+			float ao = as + ab * (1.0f - as);
+			__m128 v_s = _mm_loadu_ps(s), v_o = _mm_loadu_ps(o);
+			__m128 v_as = _mm_set1_ps(as), v_ab = _mm_set1_ps(ab);
+			__m128 v_1mas = _mm_sub_ps(v_one, v_as);
+			__m128 v_num = _mm_add_ps(_mm_mul_ps(_mm_mul_ps(v_1mas, v_ab), v_o), _mm_mul_ps(v_as, v_s));
+			_mm_storeu_ps(o, _mm_mul_ps(v_num, _mm_set1_ps(1.0f / ao)));
+			o[3] = ao;
+		}
+	}
+}
+
 /* float straight RGBA of rect r (level 0) into lvl[0] as premultiplied RGBA8: the same rounding as
  * cache_compose_level_tile */
 static void store_level0(CompCache *c, Rect r, const float *buf) {
 	int w = rect_w(r);
+	__m128 v_zero = _mm_setzero_ps(), v_one = _mm_set1_ps(1.0f);
+	__m128 v_255 = _mm_set1_ps(255.0f), v_half = _mm_set1_ps(0.5f);
 	for (int y = r.y0; y < r.y1; y++) {
 		uint8_t *o = c->lvl[0] + ((size_t)y * c->lw[0] + r.x0) * 4;
 		const float *s = buf + (size_t)(y - r.y0) * w * 4;
 		for (int x = 0; x < w; x++, o += 4, s += 4) {
-			float a = fclamp(s[3], 0, 1);
-			o[0] = (uint8_t)(fclamp(s[0], 0, 1) * a * 255.0f + 0.5f);
-			o[1] = (uint8_t)(fclamp(s[1], 0, 1) * a * 255.0f + 0.5f);
-			o[2] = (uint8_t)(fclamp(s[2], 0, 1) * a * 255.0f + 0.5f);
-			o[3] = (uint8_t)(a * 255.0f + 0.5f);
+			__m128 v = _mm_min_ps(_mm_max_ps(_mm_loadu_ps(s), v_zero), v_one);
+			__m128 v_aa1 = _mm_shuffle_ps(v, v_one, _MM_SHUFFLE(0, 0, 3, 3));
+			__m128 v_scale_a = _mm_shuffle_ps(v_aa1, v_aa1, _MM_SHUFFLE(2, 0, 0, 0));
+			__m128 v_scaled = _mm_add_ps(_mm_mul_ps(_mm_mul_ps(v, v_scale_a), v_255), v_half);
+			__m128i vi = _mm_cvttps_epi32(v_scaled);
+			vi = _mm_packs_epi32(vi, vi);
+			vi = _mm_packus_epi16(vi, vi);
+			*(uint32_t *)o = (uint32_t)_mm_cvtsi128_si32(vi);
 		}
 	}
 }
