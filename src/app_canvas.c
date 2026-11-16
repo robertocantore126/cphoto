@@ -586,11 +586,38 @@ static void brush_cursor(App *a) {
 	g_hide_cursor = true;
 }
 
+static void draw_pixel_grid(App *a) {
+	if (!a->s.doc || a->zoom < 5.0 || view_is_rot(a)) return;
+	const Document *d = a->s.doc;
+	Rect cr = rect_isect(a->canvas_r, rect_make(0, 0, a->ui.fb.w, a->ui.fb.h));
+	if (rect_is_empty(cr)) return;
+	int dx0 = imax(0, (int)floor(app_to_doc_x(a, cr.x0)));
+	int dx1 = imin(d->w, (int)ceil(app_to_doc_x(a, cr.x1)));
+	int dy0 = imax(0, (int)floor(app_to_doc_y(a, cr.y0)));
+	int dy1 = imin(d->h, (int)ceil(app_to_doc_y(a, cr.y1)));
+	if (dx0 >= dx1 || dy0 >= dy1) return;
+	int sx0 = imax(cr.x0, (int)floor(app_to_scr_x(a, dx0)));
+	int sx1 = imin(cr.x1, (int)floor(app_to_scr_x(a, dx1)));
+	int sy0 = imax(cr.y0, (int)floor(app_to_scr_y(a, dy0)));
+	int sy1 = imin(cr.y1, (int)floor(app_to_scr_y(a, dy1)));
+	int alpha = iclamp((int)(48 + (a->zoom - 5.0) * 14.0), 48, 92);
+	Color col = rgba(128, 128, 128, alpha);
+	for (int dx = dx0; dx <= dx1; dx++) {
+		int sx = (int)floor(app_to_scr_x(a, dx));
+		if (sx >= cr.x0 && sx < cr.x1) fill_rect(&a->ui.fb, rect_make(sx, sy0, sx + 1, sy1), col);
+	}
+	for (int dy = dy0; dy <= dy1; dy++) {
+		int sy = (int)floor(app_to_scr_y(a, dy));
+		if (sy >= cr.y0 && sy < cr.y1) fill_rect(&a->ui.fb, rect_make(sx0, sy, sx1, sy + 1), col);
+	}
+}
+
 void app_draw_overlays(App *a) {
 	PC_ZONE_BEGIN("canvas.overlays", CAT_UI);
 	Session *s = &a->s;
 	Fb *fb = &a->ui.fb;
 	fb_set_clip(fb, a->canvas_r);
+	draw_pixel_grid(a);
 	selection_previews(a);
 	if (s->dragging && s->drag_tool == TOOL_GRADIENT) {
 		double x0, y0, x1, y1;
