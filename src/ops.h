@@ -125,7 +125,21 @@ bool op_define_pattern(const Document *d, const Layer *l, Rect area, PatternTile
 void pattern_tile_free(PatternTile *t);
 Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale, float angle_deg, BlendMode mode, float opacity, bool preserve_alpha);
 
+#define FX_GRAD_LUT_N 512
+typedef struct { float rgba[FX_GRAD_LUT_N][4]; } FxGradLut;
+
 void op_gradient_sample(const FxGradient *g, float t, float rgba[4]);
+void op_gradient_lut_build(const FxGradient *g, FxGradLut *lut);
+static inline void op_gradient_lut_sample(const FxGradLut *lut, float t, float rgba[4]) {
+	float x = fclamp(t, 0.0f, 1.0f) * (float)(FX_GRAD_LUT_N - 1);
+	int i = (int)x, j = i + 1 < FX_GRAD_LUT_N ? i + 1 : i;
+	float f = x - (float)i;
+	const float *a = lut->rgba[i], *b = lut->rgba[j];
+	rgba[0] = a[0] + (b[0] - a[0]) * f;
+	rgba[1] = a[1] + (b[1] - a[1]) * f;
+	rgba[2] = a[2] + (b[2] - a[2]) * f;
+	rgba[3] = a[3] + (b[3] - a[3]) * f;
+}
 float op_gradient_t(const FxGradient *g, float x, float y, Rect bounds);
 void op_gradient_init_preset(FxGradient *g, int preset, const float fg[4], const float bg[4]);
 void op_gradient_ensure_vec(FxGradient *g, Rect bounds);
@@ -135,6 +149,7 @@ int op_gradient_add_alpha_stop(FxGradient *g, float pos, float alpha);
 int op_gradient_del_alpha_stop(FxGradient *g, int idx);
 int op_gradient_sort_color_stops(FxGradient *g, int track_idx);
 int op_gradient_sort_alpha_stops(FxGradient *g, int track_idx);
+void op_gradient_resolve_fg_bg(FxGradient *g, const float fg[3], const float bg[3]);
 
 /* Destructive tone / color adjustments (ops_tone.c, FX9). */
 typedef struct {

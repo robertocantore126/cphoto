@@ -2,6 +2,7 @@
  * fields, the hex field, and Only Web Colors / Add to Swatches dead until cphoto has swatches. */
 #define PC_MEM_TAG MEM_UI
 #include "gui_dialog.h"
+#include "gui_dlg_gradient.h"
 #include <stdio.h>
 
 static void sync_hsv_dialog(App *a, float *c) {
@@ -135,10 +136,14 @@ void gui_dlg_color(App *a) {
 		/* over a Layer Style with Preview on, the canvas follows the colour */
 		if (a->dlg_color_return == DLG_FX && a->fx_preview && a->s.doc && a->fx_layer >= 0 && a->fx_layer < a->s.doc->nlayers)
 			session_refresh_layer_fx(&a->s, &a->s.doc->layers[a->fx_layer]);
+		else if (a->dlg_color_return == DLG_GRADIENT_EDITOR)
+			gui_gradient_editor_sync_live(a);
 	}
 	if (res < 0) { /* Cancel puts back what was there */
 		for (int i = 0; i < 3; i++) a->dlg_color_ptr[i] = a->dlg_color_saved[i];
 		a->dlg_color_dirty = true;
+		if (a->dlg_color_return == DLG_GRADIENT_EDITOR)
+			gui_gradient_editor_sync_live(a);
 	}
 	if ((res > 0 && res != 2) || res < 0) {
 		a->dialog = a->dlg_color_return;

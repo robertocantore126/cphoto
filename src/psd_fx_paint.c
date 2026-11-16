@@ -201,17 +201,40 @@ static void stroke_widths(const FxEffect *e, float *in_w, float *out_w) {
 	*out_w = e->stroke_pos == FX_STROKE_INSIDE ? 0.0f : e->stroke_pos == FX_STROKE_CENTER ? e->size * 0.5f : e->size;
 }
 
+/* Drop isolated faint alpha specks (< 2% with no >= 4% neighbour) so brush fringe noise does not
+ * grow into detached stroke dots. */
+static FxMap stroke_clean_shape(const FxMap *s) {
+	FxMap o = fxmap_new(s->w, s->h, 0.0f);
+	if (!o.v) return o;
+	for (int y = 0; y < s->h; y++)
+		for (int x = 0; x < s->w; x++) {
+			float a = fxmap_at(s, x, y);
+			if (a <= FX_EPS) continue;
+			if (a < 0.02f) {
+				float mx = 0.0f;
+				for (int dy = -1; dy <= 1; dy++)
+					for (int dx = -1; dx <= 1; dx++)
+						mx = fmaxf(mx, fxmap_at(s, x + dx, y + dy));
+				if (mx < 0.04f) continue;
+			}
+			o.v[(size_t)y * s->w + x] = a;
+		}
+	return o;
+}
+
 static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside) {
 	float in_w, out_w, width;
 	FxMap m = fxmap_new(c->w, c->h, 0.0f);
 	stroke_widths(e, &in_w, &out_w);
 	width = inside ? in_w : out_w;
 	if (width <= 0.0f) return m;
+	FxMap clean = stroke_clean_shape(&c->shape);
+	const FxMap *sh = clean.v ? &clean : &c->shape;
 	/* The inside part measures with the 5 x 5 chamfer, as Photoshop does; the outside part too while
 	 * it is narrower than 20 px, and with the exact transform beyond, where the chamfer's octagon
 	 * would bend a wide stroke's edge into facets (distance.rs stroke_outside_exact). */
-	FxMap d = inside ? fxmap_chamfer(&c->shape, true)
-		: (width >= 20.0f ? fxmap_dist(&c->shape, true) : fxmap_chamfer(&c->shape, false));
+	FxMap d = inside ? fxmap_chamfer(sh, true)
+		: (width >= 20.0f ? fxmap_dist(sh, true) : fxmap_chamfer(sh, false));
 	/* Under the shape the outside part shows through the layer's own transparency: Photoshop
 	 * combines them as content * a * fill + stroke * (1 - a) (measured on a blurred layer, fx.jsx
 	 * stroke-soft: at a = 136/255 the pixel is 53 % layer, 47 % stroke). The plane lies under the
@@ -219,7 +242,7 @@ static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside) {
 	 * the whole stroke under a soft edge at Fill 100 %, nothing under an opaque one at Fill 0 %. */
 	float fill = c->src ? fclamp(c->src->fill_opacity, 0.0f, 1.0f) : 1.0f;
 	for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
-		float a = c->shape.v[i];
+		float a = sh->v[i];
 		bool within = a > FX_EPS;
 		if (!inside && within) {
 			float den = 1.0f - fminf(a, 1.0f) * fill;
@@ -230,6 +253,7 @@ static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside) {
 		m.v[i] = fclamp(width + 0.5f - d.v[i], 0.0f, 1.0f);
 	}
 	fxmap_free(&d);
+	fxmap_free(&clean);
 	return m;
 }
 
@@ -446,6 +470,8 @@ static void sample_pat(const PatternTile *pt, float scale, float angle_deg, int 
 static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb[3], const FxGradient *grad, const FxEffect *pat_fx) {
 	float rgba[4];
 	PatternTile pt = { 0 };
+	FxGradLut glut;
+	if (grad) op_gradient_lut_build(grad, &glut);
 	bool use_pat = pat_fx && (pat_fx->kind == FX_PATTERN_OVERLAY || (pat_fx->kind == FX_STROKE && pat_fx->fill_type == 2)) && cphoto_env_on("CPHOTO_PATTERN_OVERLAY");
 	/* the document's own pattern (PSD import): sampled as Photoshop places it */
 	const DocPattern *dp = use_pat && pat_fx->pat_id[0] ? doc_pattern_find(c->d, pat_fx->pat_id) : NULL;
@@ -487,8 +513,9 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 						float t = (pat_fx && (pat_fx->kind == FX_OUTER_GLOW || pat_fx->kind == FX_INNER_GLOW))
 							? fclamp(1.0f - a + (pat_fx->jitter > 0.0f ? (fx_hash(x, y) - 0.5f) * pat_fx->jitter : 0.0f), 0.0f, 1.0f)
 							: fx_gradient_t(grad, (float)x + 0.5f, (float)y + 0.5f, c->sb);
-						fx_gradient_sample(grad, t, rgba);
-						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
+						op_gradient_lut_sample(&glut, t, rgba);
+						float dn = grad->dither ? (fx_hash(x, y) - 0.5f) / 255.0f : 0.0f;
+						col[0] = rgba[0] + dn; col[1] = rgba[1] + dn; col[2] = rgba[2] + dn;
 						a *= rgba[3];
 					}
 					o[0] = (uint8_t)(fclamp(col[0], 0.0f, 1.0f) * 255.0f + 0.5f);

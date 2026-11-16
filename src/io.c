@@ -32,7 +32,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC13" /* 13: FxGradient grew (midpoints, method, smoothness, dither, vector) */
+#define PCC_MAGIC "PCCDOC14" /* 14: FxGradient gained ckind (FG/BG/User stops) */
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -507,7 +507,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	bool known = rd(f, magic, 8) != 0;
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
-	bool okver = known && ver >= 1 && ver <= 13;
+	bool okver = known && ver >= 1 && ver <= 14;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);

@@ -322,11 +322,24 @@ FxMap fxmap_dist_exact(const FxMap *s, bool to_inside) {
 	if (!o.v) { xfree(seed); xfree(d2); xfree(near); return o; }
 	for (size_t i = 0; i < n; i++) seed[i] = to_inside ? s->v[i] > FX_EPS : s->v[i] <= FX_EPS;
 	edt_nearest(seed, w, h, d2, near);
-	for (size_t i = 0; i < n; i++) {
-		if (seed[i]) { o.v[i] = -0.5f; continue; }
-		o.v[i] = sqrtf(d2[i]) - 0.5f;
-		if (to_inside) o.v[i] += 1.0f - fminf(s->v[near[i]], 1.0f); /* the edge sits inside the covered pixel */
-	}
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			size_t i = (size_t)y * w + x;
+			if (seed[i]) { o.v[i] = -0.5f; continue; }
+			if (!to_inside) { o.v[i] = sqrtf(d2[i]) - 0.5f; continue; }
+			int qx = near[i] % w, qy = near[i] / w;
+			float best = sqrtf(d2[i]) + (1.0f - fminf(s->v[near[i]], 1.0f));
+			for (int dy = -1; dy <= 1; dy++)
+				for (int dx = -1; dx <= 1; dx++) {
+					int nx = qx + dx, ny = qy + dy;
+					if (nx < 0 || ny < 0 || nx >= w || ny >= h) continue;
+					size_t ni = (size_t)ny * w + nx;
+					if (!seed[ni]) continue;
+					float dd = hypotf((float)(x - nx), (float)(y - ny)) + (1.0f - fminf(s->v[ni], 1.0f));
+					if (dd < best) best = dd;
+				}
+			o.v[i] = best - 0.5f;
+		}
 	xfree(seed);
 	xfree(d2);
 	xfree(near);

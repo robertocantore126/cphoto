@@ -3,6 +3,8 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "gui_dialog.h"
+#include "gui_dlg_gradient.h"
+#include "gui_grad_presets.h"
 #include "ops.h"
 #include <stdio.h>
 #include <math.h>
@@ -315,48 +317,76 @@ void gui_panels_real_swatches(App *a, Rect body) {
 
 void gui_panels_real_gradients(App *a, Rect body) {
 	Ui *u = &a->ui;
-	static const struct { const char *n; uint32_t c0, c1; } GRADS[8] = {
-		{ "Foreground to Background", 0, 0 },
-		{ "Black to White", 0x000000, 0xFFFFFF },
-		{ "Warm Sunset", 0xFF512F, 0xF09819 },
-		{ "Ocean Blue", 0x1A2980, 0x26D0CE },
-		{ "Emerald Meadow", 0x11998E, 0x38EF7D },
-		{ "Royal Violet", 0x4776E6, 0x8E54E9 },
-		{ "Crimson Night", 0x33001B, 0xFF0084 },
-		{ "Neutral Metallic", 0x434343, 0xE8E8E8 },
-	};
-	int rh = S(u, 26), pad = S(u, 8);
-	for (int i = 0; i < 8; i++) {
+	grad_presets_init();
+	static int last_idx = -1, ctx_idx = -1, ren_idx = -1;
+	static double last_ms = 0;
+	static Rect ctx_r;
+	static char ren_buf[48];
+	int n = grad_presets_count(), rh = S(u, 26), pad = S(u, 8);
+	int foot_h = S(u, 30);
+	int list_y1 = body.y1 - foot_h;
+	for (int i = 0; i < n; i++) {
 		Rect row = rect_xywh(body.x0 + pad, body.y0 + pad + i * rh, rect_w(body) - pad * 2, rh - S(u, 4));
-		if (row.y1 > body.y1 - S(u, 4)) break;
-		uint32_t c0 = i == 0 ? ((uint32_t)(a->s.fg[0] * 255) << 16 | (uint32_t)(a->s.fg[1] * 255) << 8 | (uint32_t)(a->s.fg[2] * 255)) : GRADS[i].c0;
-		uint32_t c1 = i == 0 ? ((uint32_t)(a->s.bg[0] * 255) << 16 | (uint32_t)(a->s.bg[1] * 255) << 8 | (uint32_t)(a->s.bg[2] * 255)) : GRADS[i].c1;
-		int r0 = (c0 >> 16) & 255, g0 = (c0 >> 8) & 255, b0 = c0 & 255;
-		int r1 = (c1 >> 16) & 255, g1 = (c1 >> 8) & 255, b1 = c1 & 255;
-		int steps = imax(1, rect_w(row) - 2);
-		for (int x = 0; x < steps; x++) {
-			float t = (float)x / (float)imax(1, steps - 1);
-			fill_rect(&u->fb, rect_make(row.x0 + 1 + x, row.y0 + 1, row.x0 + 2 + x, row.y1 - 1),
-				rgb((int)(r0 + (r1 - r0) * t), (int)(g0 + (g1 - g0) * t), (int)(b0 + (b1 - b0) * t)));
+		if (row.y1 > list_y1) break;
+		const GradPreset *p = grad_presets_get(i);
+		if (ren_idx == i) {
+			bool comm = false;
+			ui_text_field(u, uid("gr.ren", i), row, ren_buf, (int)sizeof ren_buf, &comm);
+			if (comm || ui_key(u, VK_RETURN)) { grad_presets_rename(i, ren_buf); ren_idx = -1; }
+			else if (ui_key(u, VK_ESCAPE)) ren_idx = -1;
+			continue;
 		}
-		stroke_rrect(&u->fb, row, u->t.radius_sm, a->grad_preset == i ? 2.0f : 1.0f, a->grad_preset == i ? u->t.accent : u->t.field_border);
+		FxGradient pg;
+		grad_presets_resolve(a, i, &pg);
+		grad_draw_ramp_rect(u, row, &pg, a->grad_preset == i);
+		if (u->rpressed && !u->press_consumed && rect_contains(row, u->mx, u->my) && p && !p->builtin) {
+			u->press_consumed = true;
+			ctx_idx = i;
+			ctx_r = rect_xywh(u->mx, u->my, S(u, 90), S(u, 48));
+		}
 		if (ui_clicked(u, uid("gr.p", i), row)) {
-			a->grad_preset = i;
-			if (i > 0) {
-				a->s.fg[0] = r0 / 255.0f; a->s.fg[1] = g0 / 255.0f; a->s.fg[2] = b0 / 255.0f; a->s.fg[3] = 1.0f;
-				a->s.bg[0] = r1 / 255.0f; a->s.bg[1] = g1 / 255.0f; a->s.bg[2] = b1 / 255.0f; a->s.bg[3] = 1.0f;
-			}
-			Document *d = a->s.doc;
-			if (d && doc_active(d) && doc_active(d)->kind == LAYER_FILL && doc_active(d)->fill_kind == FILL_GRADIENT) {
-				Layer src = *doc_active(d);
-				src.fill_grad.nc = 2;
-				src.fill_grad.cat[0] = 0.0f; src.fill_grad.cat[1] = 1.0f;
-				memcpy(src.fill_grad.crgb[0], a->s.fg, 3 * sizeof(float));
-				memcpy(src.fill_grad.crgb[1], a->s.bg, 3 * sizeof(float));
-				layer_fill_set(&a->s, d->active, &src, true);
+			double now = (double)plat_ticks() * 1000.0 / (double)plat_tick_freq();
+			if (last_idx == i && (now - last_ms) < 420.0) {
+				last_idx = -1;
+				gui_open_gradient_editor(a, (p && !p->builtin) ? GRAD_TARGET_PRESET : GRAD_TARGET_TOOL,
+					NULL, -1, i, DLG_NONE, false);
 			} else {
-				session_set_tool(&a->s, TOOL_GRADIENT);
+				last_idx = i; last_ms = now;
+				a->grad_preset = i;
+				grad_apply_to_active_target(a, &pg, true);
 			}
+		}
+	}
+	Rect add_btn = rect_xywh(body.x0 + pad, body.y1 - S(u, 26), S(u, 24), S(u, 22));
+	if (ui_icon_button(u, uid("gr.add", 0), add_btn, "square-plus", false, n < GRAD_PRESET_MAX)) {
+		FxGradient cur = { 0 };
+		Document *d = a->s.doc;
+		Layer *l = d ? doc_active(d) : NULL;
+		if (l && l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_GRADIENT_MAP) grad_from_adjust(&l->adjust, &cur);
+		else if (l && l->kind == LAYER_FILL && l->fill_kind == FILL_GRADIENT) cur = l->fill_grad;
+		else if (a->s.grad.has_custom && a->s.grad.custom.nc >= 2) cur = a->s.grad.custom;
+		else grad_presets_resolve(a, iclamp(a->grad_preset, 0, n - 1), &cur);
+		char nm[48]; snprintf(nm, sizeof nm, "Preset %d", n + 1);
+		a->grad_preset = grad_presets_add(nm, &cur);
+	}
+	if (ctx_idx >= 0) {
+		fill_rrect(&u->fb, ctx_r, u->t.radius_sm, u->t.card);
+		stroke_rrect(&u->fb, ctx_r, u->t.radius_sm, 1.0f, u->t.field_border);
+		Rect r_ren = rect_xywh(ctx_r.x0 + 2, ctx_r.y0 + 2, rect_w(ctx_r) - 4, S(u, 21));
+		Rect r_del = rect_xywh(ctx_r.x0 + 2, ctx_r.y0 + S(u, 24), rect_w(ctx_r) - 4, S(u, 21));
+		if (ui_text_button(u, uid("gr.cren", 0), r_ren, "Rename", false, true)) {
+			const GradPreset *cp = grad_presets_get(ctx_idx);
+			snprintf(ren_buf, sizeof ren_buf, "%s", cp ? cp->name : "");
+			u->focus = uid("gr.ren", ctx_idx);
+			snprintf(u->edit, sizeof u->edit, "%s", ren_buf);
+			u->edit_fresh = true;
+			ren_idx = ctx_idx; ctx_idx = -1;
+		} else if (ui_text_button(u, uid("gr.cdel", 0), r_del, "Delete", false, true)) {
+			grad_presets_delete(ctx_idx);
+			if (a->grad_preset >= grad_presets_count()) a->grad_preset = grad_presets_count() - 1;
+			ctx_idx = -1;
+		} else if (u->pressed && !u->press_consumed && !rect_contains(ctx_r, u->mx, u->my)) {
+			ctx_idx = -1;
 		}
 	}
 }

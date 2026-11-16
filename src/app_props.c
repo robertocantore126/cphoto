@@ -7,6 +7,8 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "gui_dialog.h"
+#include "gui_dlg_gradient.h"
+#include "gui_grad_presets.h"
 #include "trace/trace.h"
 #include <stdio.h>
 
@@ -227,6 +229,8 @@ static void gradient_bar(App *a, Rect bar, Adjust *next, bool live, bool *change
 	if (!live) return;
 	Rect hit = rect_make(bar.x0, bar.y0, bar.x1, bar.y1 + S(u, 12));
 	if (u->pressed && !u->press_consumed && ui_hover(u, hit)) {
+		static int last_stop = -1;
+		static double last_ms = 0;
 		float t = fclamp((float)(u->mx - bar.x0) / (float)imax(1, bw - 1), 0.0f, 1.0f);
 		int best = -1;
 		float best_d = (float)S(u, 7);
@@ -236,7 +240,20 @@ static void gradient_bar(App *a, Rect bar, Adjust *next, bool live, bool *change
 			if (d <= best_d) { best_d = d; best = i; }
 		}
 		if (best >= 0) {
+			double now = (double)plat_ticks() * 1000.0 / (double)plat_tick_freq();
+			if (last_stop == best && (now - last_ms) < 420.0 && a->s.doc) {
+				last_stop = -1;
+				a->adj_grad_stop = best;
+				u->press_consumed = true;
+				app_open_color_for(a, a->s.doc->layers[a->s.doc->active].adjust.grad_stops[best], DLG_NONE);
+				return;
+			}
+			last_stop = best; last_ms = now;
 			a->adj_grad_stop = best; u->active = id; u->press_consumed = true;
+		} else if (rect_contains(bar, u->mx, u->my)) {
+			u->press_consumed = true;
+			gui_open_gradient_editor(a, GRAD_TARGET_MAP, NULL, a->s.doc ? a->s.doc->active : -1, -1, DLG_NONE, true);
+			return;
 		} else if (next->grad_n < ADJ_GRAD_MAX_STOPS) {
 			float rgb[3]; adj_grad_eval(next, t, rgb);
 			int k = next->grad_n++;
@@ -262,8 +279,33 @@ static void gradient_controls_ex(App *a, Rect body, Rect content, int *y, int pa
 	Ui *u = &a->ui;
 	grad_sync_stops(next);
 	a->adj_grad_stop = iclamp(a->adj_grad_stop, 0, next->grad_n - 1);
-	Rect bar = rect_make(body.x0 + pad, *y, body.x1 - pad, *y + S(u, 18));
-	gradient_bar(a, bar, next, *y >= content.y0 && *y + S(u, 30) <= content.y1, changed, commit);
+	int abw = S(u, 22);
+	Rect bar = rect_make(body.x0 + pad, *y, body.x1 - pad - abw - S(u, 4), *y + S(u, 18));
+	Rect abtn = rect_make(bar.x1 + S(u, 4), *y, body.x1 - pad, *y + S(u, 18));
+	bool vis = *y >= content.y0 && *y + S(u, 30) <= content.y1;
+	gradient_bar(a, bar, next, vis, changed, commit);
+	if (vis) {
+		static bool g_map_pre_open;
+		if (ui_text_button(u, uid("pp.gpre", 0), abtn, "v", false, true)) g_map_pre_open = !g_map_pre_open;
+		if (g_map_pre_open) {
+			int pn = grad_presets_count(), rh = S(u, 22), pw = rect_w(bar) + abw + S(u, 4);
+			Rect pop = rect_xywh(bar.x0, bar.y1 + S(u, 14), pw, imin(pn, 8) * rh + S(u, 6));
+			fill_rrect(&u->fb, pop, u->t.radius_sm, u->t.card);
+			stroke_rrect(&u->fb, pop, u->t.radius_sm, 1.0f, u->t.field_border);
+			for (int i = 0; i < pn && i < 8; i++) {
+				Rect row = rect_xywh(pop.x0 + S(u, 4), pop.y0 + S(u, 3) + i * rh, pw - S(u, 8), rh - S(u, 2));
+				FxGradient pg; grad_presets_resolve(a, i, &pg);
+				grad_draw_ramp_rect(u, row, &pg, false);
+				if (ui_clicked(u, uid("pp.gpi", i), row)) {
+					grad_to_adjust(&pg, next);
+					g_map_pre_open = false;
+					*changed = *commit = true;
+				}
+			}
+			if (u->pressed && !u->press_consumed && !rect_contains(pop, u->mx, u->my) && !rect_contains(abtn, u->mx, u->my))
+				g_map_pre_open = false;
+		}
+	}
 	*y += S(u, 32);
 	int idx = a->adj_grad_stop, bw = S(u, 28), gap = S(u, 4);
 	Rect sw = rect_xywh(body.x0 + pad, *y + S(u, 2), S(u, 38), fh - S(u, 4));

@@ -254,6 +254,11 @@ void op_gradient_sample(const FxGradient *g, float t, float rgba[4]) {
 	}
 }
 
+void op_gradient_lut_build(const FxGradient *g, FxGradLut *lut) {
+	for (int i = 0; i < FX_GRAD_LUT_N; i++)
+		op_gradient_sample(g, (float)i / (float)(FX_GRAD_LUT_N - 1), lut->rgba[i]);
+}
+
 float op_gradient_t(const FxGradient *g, float x, float y, Rect bounds) {
 	const float pi = 3.14159265358979323846f;
 	float t;
@@ -346,6 +351,7 @@ void op_gradient_init_preset(FxGradient *g, int preset, const float fg[4], const
 
 	if (preset == 1) { /* FG to Transparent */
 		g->nc = 2; g->cat[0] = 0.0f; g->cat[1] = 1.0f;
+		g->ckind[0] = GRAD_STOP_FG; g->ckind[1] = GRAD_STOP_FG;
 		memcpy(g->crgb[0], fg, 12); memcpy(g->crgb[1], fg, 12);
 		g->aalpha[0] = fg[3]; g->aalpha[1] = 0.0f;
 	} else if (preset == 2) { /* Black to White */
@@ -373,8 +379,17 @@ void op_gradient_init_preset(FxGradient *g, int preset, const float fg[4], const
 		g->cat[2] = 1.0f;  g->crgb[2][0] = 0.62f; g->crgb[2][1] = 0.94f; g->crgb[2][2] = 0.88f;
 	} else { /* FG to BG */
 		g->nc = 2; g->cat[0] = 0.0f; g->cat[1] = 1.0f;
+		g->ckind[0] = GRAD_STOP_FG; g->ckind[1] = GRAD_STOP_BG;
 		memcpy(g->crgb[0], fg, 12); memcpy(g->crgb[1], bg, 12);
 		g->aalpha[0] = fg[3]; g->aalpha[1] = bg[3];
+	}
+}
+
+void op_gradient_resolve_fg_bg(FxGradient *g, const float fg[3], const float bg[3]) {
+	if (!g) return;
+	for (int i = 0; i < g->nc && i < FX_MAX_STOPS; i++) {
+		if (g->ckind[i] == GRAD_STOP_FG) memcpy(g->crgb[i], fg, 12);
+		else if (g->ckind[i] == GRAD_STOP_BG) memcpy(g->crgb[i], bg, 12);
 	}
 }
 
@@ -384,10 +399,12 @@ int op_gradient_sort_color_stops(FxGradient *g, int track_idx) {
 	for (int i = 1; i < n; i++) {
 		float p = fclamp(g->cat[i], 0.0f, 1.0f), m = g->cmid[i];
 		float rgb[3] = { g->crgb[i][0], g->crgb[i][1], g->crgb[i][2] };
+		uint8_t ck = g->ckind[i];
 		int j = i - 1;
 		while (j >= 0 && g->cat[j] > p) {
 			g->cat[j + 1] = g->cat[j];
 			g->cmid[j + 1] = g->cmid[j];
+			g->ckind[j + 1] = g->ckind[j];
 			memcpy(g->crgb[j + 1], g->crgb[j], 12);
 			if (track_idx == j) track_idx = j + 1;
 			else if (track_idx == j + 1) track_idx = j;
@@ -395,6 +412,7 @@ int op_gradient_sort_color_stops(FxGradient *g, int track_idx) {
 		}
 		g->cat[j + 1] = p;
 		g->cmid[j + 1] = m;
+		g->ckind[j + 1] = ck;
 		memcpy(g->crgb[j + 1], rgb, 12);
 		if (track_idx == i) track_idx = j + 1;
 	}
@@ -429,6 +447,7 @@ int op_gradient_add_color_stop(FxGradient *g, float pos, const float rgb[3]) {
 	g->cat[k] = fclamp(pos, 0.0f, 1.0f);
 	memcpy(g->crgb[k], rgb, 12);
 	g->cmid[k] = 0.5f;
+	g->ckind[k] = GRAD_STOP_USER;
 	return op_gradient_sort_color_stops(g, k);
 }
 
@@ -437,6 +456,7 @@ int op_gradient_del_color_stop(FxGradient *g, int idx) {
 	for (int i = idx; i < g->nc - 1; i++) {
 		g->cat[i] = g->cat[i + 1];
 		g->cmid[i] = g->cmid[i + 1];
+		g->ckind[i] = g->ckind[i + 1];
 		memcpy(g->crgb[i], g->crgb[i + 1], 12);
 	}
 	g->nc--;

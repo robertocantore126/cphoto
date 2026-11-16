@@ -3,6 +3,8 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "gui_dialog.h"
+#include "gui_dlg_gradient.h"
+#include "gui_grad_presets.h"
 #include "filters.h"
 #include "io.h"
 #include "trace/trace.h"
@@ -109,6 +111,7 @@ void app_init(App *a, HWND hwnd, float scale) {
 	gui_opts_init();
 	app_set_scale(a, scale);
 	app_prefs_load(a);
+	grad_presets_init();
 }
 
 void app_after_document(App *a) {
@@ -150,6 +153,7 @@ static void draw_dialogs(App *a) {
 		break;
 	case DLG_LIQUIFY: gui_dlg_liquify(a); break;
 	case DLG_SELECT_MASK: gui_dlg_select_mask(a); break;
+	case DLG_GRADIENT_EDITOR: gui_dlg_gradient(a); break;
 	default: break;
 	}
 }

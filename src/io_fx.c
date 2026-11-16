@@ -219,6 +219,50 @@ typedef struct {
 	PathData *custom_path;
 } ShapeData12;
 
+typedef struct {
+	int nc, na;
+	float cat[FX_MAX_STOPS], crgb[FX_MAX_STOPS][3];
+	float aat[FX_MAX_STOPS], aalpha[FX_MAX_STOPS];
+	float cmid[FX_MAX_STOPS];
+	float amid[FX_MAX_STOPS];
+	int style;
+	int method;
+	float smoothness;
+	float angle, scale;
+	bool reverse, align;
+	bool dither;
+	bool has_vec;
+	float x0, y0, x1, y1;
+} FxGradient13;
+typedef struct {
+	volatile long refs;
+	ShapeKind kind;
+	float x, y, w, h;
+	int sides;
+	float corner_r, inner_ratio;
+	int fill_kind;
+	float fill_rgb[4];
+	FxGradient13 fill_grad;
+	int stroke_kind;
+	float stroke_rgb[4];
+	float stroke_width;
+	int stroke_align;
+	float line_x0, line_y0, line_x1, line_y1;
+	PathData *custom_path;
+} ShapeData13;
+
+static void grad_from13(FxGradient *g, const FxGradient13 *o) {
+	memset(g, 0, sizeof *g);
+	g->nc = o->nc; g->na = o->na;
+	memcpy(g->cat, o->cat, sizeof g->cat); memcpy(g->crgb, o->crgb, sizeof g->crgb);
+	memcpy(g->aat, o->aat, sizeof g->aat); memcpy(g->aalpha, o->aalpha, sizeof g->aalpha);
+	memcpy(g->cmid, o->cmid, sizeof g->cmid); memcpy(g->amid, o->amid, sizeof g->amid);
+	g->style = o->style; g->method = o->method; g->smoothness = o->smoothness;
+	g->angle = o->angle; g->scale = o->scale;
+	g->reverse = o->reverse; g->align = o->align; g->dither = o->dither;
+	g->has_vec = o->has_vec; g->x0 = o->x0; g->y0 = o->y0; g->x1 = o->x1; g->y1 = o->y1;
+}
+
 static void grad_from12(FxGradient *g, const FxGradient12 *o) {
 	memset(g, 0, sizeof *g);
 	g->nc = o->nc; g->na = o->na;
@@ -229,7 +273,13 @@ static void grad_from12(FxGradient *g, const FxGradient12 *o) {
 }
 
 bool pcc_rd_grad(FILE *f, int ver, FxGradient *g) {
-	if (ver >= 13) return rd(f, g, sizeof *g) != 0;
+	if (ver >= 14) return rd(f, g, sizeof *g) != 0;
+	if (ver == 13) {
+		FxGradient13 o;
+		if (!rd(f, &o, sizeof o)) return false;
+		grad_from13(g, &o);
+		return true;
+	}
 	FxGradient12 o;
 	if (!rd(f, &o, sizeof o)) return false;
 	grad_from12(g, &o);
@@ -237,7 +287,20 @@ bool pcc_rd_grad(FILE *f, int ver, FxGradient *g) {
 }
 
 bool pcc_rd_shape(FILE *f, int ver, ShapeData *sh) {
-	if (ver >= 13) return rd(f, sh, sizeof *sh) != 0;
+	if (ver >= 14) return rd(f, sh, sizeof *sh) != 0;
+	if (ver == 13) {
+		ShapeData13 o;
+		if (!rd(f, &o, sizeof o)) return false;
+		memset(sh, 0, sizeof *sh);
+		sh->kind = o.kind; sh->x = o.x; sh->y = o.y; sh->w = o.w; sh->h = o.h;
+		sh->sides = o.sides; sh->corner_r = o.corner_r; sh->inner_ratio = o.inner_ratio;
+		sh->fill_kind = o.fill_kind; memcpy(sh->fill_rgb, o.fill_rgb, sizeof sh->fill_rgb);
+		grad_from13(&sh->fill_grad, &o.fill_grad);
+		sh->stroke_kind = o.stroke_kind; memcpy(sh->stroke_rgb, o.stroke_rgb, sizeof sh->stroke_rgb);
+		sh->stroke_width = o.stroke_width; sh->stroke_align = o.stroke_align;
+		sh->line_x0 = o.line_x0; sh->line_y0 = o.line_y0; sh->line_x1 = o.line_x1; sh->line_y1 = o.line_y1;
+		return true;
+	}
 	ShapeData12 o;
 	if (!rd(f, &o, sizeof o)) return false;
 	memset(sh, 0, sizeof *sh);

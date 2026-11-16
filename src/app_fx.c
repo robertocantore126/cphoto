@@ -5,6 +5,7 @@
 #include "app.h"
 #include "psd_fx.h"
 #include "gui_dialog.h"
+#include "gui_dlg_gradient.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -461,8 +462,8 @@ bool app_fx_gradient_swatch_row(App *a, uint32_t id, const char *label, int x, i
 	}
 	stroke_rrect(&u->fb, sw, u->t.radius_sm, fmax2(1, u->sc), (g_fx_grad_open && g_fx_grad_target == g) ? u->t.accent : u->t.field_border);
 	if (ui_clicked(u, id, sw)) {
-		if (g_fx_grad_open && g_fx_grad_target == g) g_fx_grad_open = false;
-		else { g_fx_grad_open = true; g_fx_grad_target = g; g_fx_grad_anchor = sw; }
+		g_fx_grad_open = false;
+		gui_open_gradient_editor(a, GRAD_TARGET_FX, g, a->fx_layer, -1, DLG_FX, false);
 	}
 	*y += fh + S(u, 6);
 	return false;

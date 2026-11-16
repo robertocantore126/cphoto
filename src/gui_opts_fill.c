@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "gui_dialog.h"
+#include "gui_dlg_gradient.h"
 #include <stdio.h>
 
 static bool g_grad_pop;
@@ -391,7 +392,9 @@ void gui_opts_gradient(App *a, Rect bar) {
 	g_grad_anchor = sw;
 	if (ui_hover(u, sw) && u->pressed && !u->press_consumed) {
 		u->press_consumed = true;
-		g_grad_pop = !g_grad_pop;
+		g_grad_pop = false;
+		gui_open_gradient_editor(a, is_layer ? GRAD_TARGET_FILL : GRAD_TARGET_TOOL, NULL,
+			is_layer && a->s.doc ? a->s.doc->active : -1, -1, DLG_NONE, false);
 	}
 	x = sw.x1 + S(u, 10);
 	static const char *types[] = { "Linear", "Radial", "Angle", "Reflected", "Diamond" };
