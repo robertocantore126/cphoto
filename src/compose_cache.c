@@ -197,6 +197,7 @@ void cache_init(CompCache *c, int w, int h) {
 }
 
 void cache_free(CompCache *c) {
+	cache_async_stop(c);
 	cache_backdrop_end(c);
 	comp_tile_cache_free(c);
 	for (int k = 0; k < c->levels; k++) xfree(c->lvl[k]);
@@ -209,6 +210,7 @@ void cache_free(CompCache *c) {
 }
 
 void cache_invalidate(CompCache *c, Rect r) {
+	cache_async_wait(c);
 	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
 	if (rect_is_empty(r)) return;
 	if (c->bd && c->idx_tiles && !c->idx_dirty) c->idx_bd_dirty = true;
@@ -223,6 +225,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 }
 
 void cache_invalidate_all(CompCache *c) {
+	cache_async_wait(c);
 	c->idx_dirty = true;
 	comp_tile_cache_inval_all(c);
 	memset(c->dirty, 1, (size_t)c->tw * c->th);
@@ -631,6 +634,7 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 
 /* Everything pending, now (readers that need level 0 exact). */
 void cache_refine_all(CompCache *c, const Document *d) {
+	cache_async_wait(c);
 	while (cache_refine_step(c, d, 1e9)) {}
 }
 
@@ -671,6 +675,7 @@ static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
 }
 
 Rect cache_update(CompCache *c, const Document *d) {
+	cache_async_wait(c);
 	/* tiles cache_refine_step / cache_step_bg recomposed since the last update: the canvas redraws
 	 * only what this returns */
 	Rect extra = c->refined;

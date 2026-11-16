@@ -42,6 +42,7 @@ bool plat_thread_start(void (*fn)(void *), void *ctx, const char *name) {
 void *plat_event_create(void) { return CreateEventA(NULL, FALSE, FALSE, NULL); }
 void plat_event_set(void *ev) { SetEvent((HANDLE)ev); }
 void plat_event_wait(void *ev, uint32_t ms) { WaitForSingleObject((HANDLE)ev, ms); }
+void plat_event_destroy(void *ev) { if (ev) CloseHandle((HANDLE)ev); }
 void plat_sleep(uint32_t ms) { Sleep(ms); }
 
 uint64_t plat_disk_free(const wchar_t *dir) {

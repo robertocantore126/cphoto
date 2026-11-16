@@ -11,6 +11,7 @@ static void prepare(TileCodec *c, const Surface *s) {
 	size_t len = surface_tile_bytes(s), slot = lz4_bound(len);
 	c->len = len;
 	c->bpp = pf_bpp(s->fmt);
+	c->lazy = !cphoto_env_on("CPHOTO_NO_LAZY_TILES");
 	if (c->slot < slot) {
 		xfree(c->buf);
 		c->buf = xmalloc(slot * CODEC_BATCH);
@@ -78,6 +79,11 @@ static void decode_item(void *ctx, int i) {
 	const uint8_t *in = c->buf + (size_t)i * c->slot;
 	c->ok[i] = crc32_ieee(in, c->n[i]) == c->crc[i];
 	if (c->kind[i] == 1 || !c->ok[i]) return;
+	if (c->kind[i] == 2 && c->lazy) {
+		if (c->n[i] == 0) { c->ok[i] = false; return; }
+		c->tiles[i] = tile_new_packed(c->len, in, c->n[i]);
+		return;
+	}
 	uint8_t *d = tile_pin_mut(c->tiles[i]);
 	if (c->kind[i] == 0) {
 		memcpy(d, in, c->len);
@@ -107,6 +113,9 @@ bool pcc_read_tiles(FILE *f, Surface *s, int count, TileCodec *c, TileInterner *
 			if (c->kind[i] == 1) {
 				surface_put_tile(s, c->xy[i][0], c->xy[i][1], interner_tile(in, s, c->buf + (size_t)i * c->slot));
 				c->uniform++;
+			} else if (c->kind[i] == 2 && c->lazy) {
+				c->tiles[i] = NULL;
+				c->packed++;
 			} else {
 				c->tiles[i] = surface_tile_mut(s, c->xy[i][0], c->xy[i][1]);
 				if (c->kind[i] == 0) c->raw++;
@@ -115,7 +124,11 @@ bool pcc_read_tiles(FILE *f, Surface *s, int count, TileCodec *c, TileInterner *
 		}
 		if (!ok) break;
 		par_for(nb, decode_item, c);
-		for (int i = 0; i < nb; i++) ok = ok && c->ok[i];
+		for (int i = 0; i < nb; i++) {
+			ok = ok && c->ok[i];
+			if (c->kind[i] == 2 && c->lazy && c->tiles[i])
+				surface_put_tile(s, c->xy[i][0], c->xy[i][1], c->tiles[i]);
+		}
 		done += nb;
 	}
 	return ok;

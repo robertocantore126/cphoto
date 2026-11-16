@@ -205,17 +205,39 @@ static void maybe_evict(void) {
 	}
 }
 
+static volatile int64_t g_tile_seq = 1;
+
 Tile *tile_new(size_t len) {
 	uint8_t *data = pc_alloc(len, MEM_TILE);
 	Tile *t = reg_add();
 	t->len = (uint32_t)len;
 	t->data = data;
+	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1);
 	t->referenced = 1;
 	plat_barrier();
 	t->refs = 1; /* last: a sweep reading the registry skips a tile with no references */
 	PC_COUNT(C_TILE_CREATED, 1);
 	plat_add64(&g_live, 1);
 	resident_add((int64_t)len);
+	maybe_evict();
+	return t;
+}
+
+Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len) {
+	uint8_t *packed = pc_alloc(lz4_len, MEM_TILE);
+	memcpy(packed, lz4_bytes, lz4_len);
+	Tile *t = reg_add();
+	t->len = (uint32_t)len;
+	t->packed = packed;
+	t->packed_len = lz4_len;
+	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1);
+	t->referenced = 0;
+	plat_barrier();
+	t->refs = 1;
+	PC_COUNT(C_TILE_CREATED, 1);
+	plat_add64(&g_live, 1);
+	plat_add64(&g_packed, (int64_t)lz4_len);
+	resident_add((int64_t)lz4_len);
 	maybe_evict();
 	return t;
 }
@@ -327,6 +349,7 @@ uint8_t *tile_pin_mut(Tile *t) {
 		t->ext_alloc = 0;
 	}
 	if (was_spilled) maybe_evict(); /* t is locked, so only other tiles can go */
+	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1);
 	return t->data;
 }
 

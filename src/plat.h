@@ -38,6 +38,7 @@ bool plat_thread_start(void (*fn)(void *), void *ctx, const char *name);
 void *plat_event_create(void);
 void plat_event_set(void *ev);
 void plat_event_wait(void *ev, uint32_t ms);
+void plat_event_destroy(void *ev);
 void plat_sleep(uint32_t ms);
 
 /* Scratch file (plat_file_win32.c): created in dir, deleted when closed or when the process ends.
@@ -104,6 +105,8 @@ typedef struct {
 	float opacity;
 	float fill_opacity;
 	bool clipped;
+	uint64_t rgba_key;   /* 0 = uncached; non-zero = resident GPU atlas key */
+	uint64_t mask_key;   /* 0 = uncached; non-zero = resident GPU atlas key */
 } PlatGpuLayer;
 PlatGpu *plat_gpu_create(void);
 void plat_gpu_destroy(PlatGpu *g);

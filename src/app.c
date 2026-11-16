@@ -330,6 +330,7 @@ bool app_canvas_wants(App *a, int sx, int sy) {
 
 bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods, bool pen) {
 	if (!app_canvas_wants(a, sx, sy)) return false;
+	cache_async_wait(&a->s.cache);
 	if (app_transform_busy(a)) app_transform_wait(a); /* a stroke must not land on the preview */
 	Session *s = &a->s;
 	a->canvas_drag = true;
@@ -467,9 +468,13 @@ static bool ask_save(App *a, int action) {
 	return false;
 }
 
-bool app_wants_close(App *a) { return ask_save(a, 4); }
+bool app_wants_close(App *a) {
+	cache_async_wait(&a->s.cache);
+	return ask_save(a, 4);
+}
 
 void app_command(App *a, const char *raw) {
+	cache_async_wait(&a->s.cache);
 	a->dirty_chrome = true;
 	Session *s = &a->s;
 	Rect c = a->canvas_r;
@@ -662,11 +667,17 @@ void app_tick(App *a) {
 	 * a tick never becomes a hitch (a layer pyramid is no longer rebuilt here: 3-21 s per 30K layer
 	 * on the UI thread, thrown away by any edit) */
 	if (a->s.doc && !a->s.dragging) {
-		uint64_t t0 = plat_ticks(), budget = plat_tick_freq() * 12 / 1000;
-		while (cache_step_bg(&a->s.cache, a->s.doc, 2) && plat_ticks() - t0 < budget) {}
-		/* tiles an edit composed at the zoomed-out level, now at full resolution (out of sight until
-		 * all are done; keep within an 8 ms slice so app_tick stays under the 16 ms frame budget) */
-		double left = 8.0 - (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
-		if (left > 1.0) cache_refine_step(&a->s.cache, a->s.doc, left);
+		if (!cphoto_env_on("CPHOTO_SYNC_COMPOSE")) {
+			cache_async_poll(&a->s.cache);
+			if (cache_bg_pending(&a->s.cache) || cache_refine_pending(&a->s.cache))
+				cache_async_kick(&a->s.cache, a->s.doc);
+		} else {
+			uint64_t t0 = plat_ticks(), budget = plat_tick_freq() * 12 / 1000;
+			while (cache_step_bg(&a->s.cache, a->s.doc, 2) && plat_ticks() - t0 < budget) {}
+			/* tiles an edit composed at the zoomed-out level, now at full resolution (out of sight until
+			 * all are done; keep within an 8 ms slice so app_tick stays under the 16 ms frame budget) */
+			double left = 8.0 - (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
+			if (left > 1.0) cache_refine_step(&a->s.cache, a->s.doc, left);
+		}
 	}
 }

@@ -42,9 +42,11 @@ typedef struct Tile {
 	uint64_t ext_off;          /* disk copy matching data; ext_alloc == 0: none */
 	uint32_t ext_len, ext_alloc, ext_crc;
 	volatile long failed;      /* the disk copy could not be read back */
+	uint64_t seq;              /* unique content version (bumped on create and tile_pin_mut) */
 } Tile;
 
 Tile *tile_new(size_t len);   /* resident, contents undefined */
+Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len); /* cold LZ4-compressed tile; unpacks on first pin */
 void tile_retain(Tile *t);
 void tile_release(Tile *t);
 const uint8_t *tile_pin(Tile *t);  /* until tile_unpin; never NULL */

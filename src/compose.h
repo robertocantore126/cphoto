@@ -75,6 +75,7 @@ typedef struct {
 	int bd_lo, bd_hi;
 	float slice_ms;    /* if > 0, cache_update yields after this many ms and sets slice_pending */
 	bool slice_pending;
+	void *async;       /* CompAsync*: off-UI-thread background refinement worker */
 } CompCache;
 
 #define COMP_CACHE_MAX_BYTES (512ULL << 20)
@@ -87,6 +88,10 @@ bool cache_bg_pending(const CompCache *c); /* refinement left: the app keeps its
 bool cache_refine_pending(const CompCache *c);
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms);
 void cache_refine_all(CompCache *c, const Document *d);
+void cache_async_kick(CompCache *c, const Document *d);
+void cache_async_wait(CompCache *c);
+void cache_async_stop(CompCache *c);
+bool cache_async_poll(CompCache *c);
 void comp_tile_cache_free(CompCache *c);
 void comp_tile_cache_inval(CompCache *c, Rect r);
 void comp_tile_cache_inval_all(CompCache *c);

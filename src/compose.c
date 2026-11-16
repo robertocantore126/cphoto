@@ -506,65 +506,6 @@ void compose_region_bits(const Document *d, Rect r, float *out, const uint64_t *
 
 void compose_region(const Document *d, Rect r, float *out) { compose_region_bits(d, r, out, NULL, 0); }
 
-static bool gpu_can_compose_doc(const Document *d) {
-	if (!d || d->nlayers <= 0) return false;
-	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *l = &d->layers[i];
-		if (!l->visible) continue;
-		if (l->kind != LAYER_RASTER || l->parent_id != 0 || l->blend == BLEND_DISSOLVE) return false;
-		if (l->fx && (l->fx->on || l->fx->n > 0)) return false;
-		if (l->knockout != 0 || !layer_blend_if_is_default(l) || l->blend_interior) return false;
-	}
-	return true;
-}
-
-static PlatGpu *gpu_singleton(void) {
-	static PlatRw lock;
-	static PlatGpu *gpu;
-	static bool tried;
-	plat_rw_exclusive(&lock);
-	if (!tried) {
-		tried = true;
-		gpu = plat_gpu_create();
-	}
-	plat_rw_exclusive_done(&lock);
-	return gpu;
-}
-
-bool compose_region_gpu(const Document *d, Rect r, float *out) {
-	if (!gpu_can_compose_doc(d)) { compose_region(d, r, out); return false; }
-	PlatGpu *g = gpu_singleton();
-	if (!g) { compose_region(d, r, out); return false; }
-	int w = rect_w(r), h = rect_h(r);
-	size_t n = (size_t)w * (size_t)h;
-	PlatGpuLayer *gl = xcalloc((size_t)d->nlayers, sizeof *gl);
-	float **bufs = xcalloc((size_t)d->nlayers * 2, sizeof *bufs);
-	int ng = 0;
-	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *l = &d->layers[i];
-		if (!l->visible || l->opacity <= 0.0f) continue;
-		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
-		float *rgba = xmalloc(n * 4 * sizeof(float));
-		surface_read_rgba_region(&l->pixels, lr, rgba);
-		bufs[ng * 2] = rgba;
-		float *mask = NULL;
-		if (l->has_mask && l->mask_enabled) {
-			mask = xmalloc(n * sizeof(float));
-			surface_read_mask_region(&l->mask, lr, mask);
-			bufs[ng * 2 + 1] = mask;
-		}
-		gl[ng++] = (PlatGpuLayer){
-			rgba, mask, (int)l->blend, l->opacity, l->fill_opacity, l->clipped
-		};
-	}
-	bool ok = plat_gpu_compose_tile(g, w, h, gl, ng, out);
-	for (int i = 0; i < ng * 2; i++) xfree(bufs[i]);
-	xfree(bufs);
-	xfree(gl);
-	if (!ok) compose_region(d, r, out);
-	return ok;
-}
-
 /* ---- display cache ---- */
 
 /* ---- backdrop of an interactive move ---- */
@@ -661,6 +602,7 @@ void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi)
 }
 
 void cache_backdrop_end(CompCache *c) {
+	cache_async_wait(c);
 	/* tiles composed at a reduced level, or over a flattened top (within a level of exact): compose
 	 * them again whole, at full resolution */
 	bool defer = cphoto_env_on("CPHOTO_TILED_DISPLAY") && c->bg_dirty && !rect_is_empty(c->view_rect);

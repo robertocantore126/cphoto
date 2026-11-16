@@ -21,6 +21,7 @@ typedef struct {
 	uint8_t kind[CODEC_BATCH];
 	uint32_t n[CODEC_BATCH], crc[CODEC_BATCH];
 	bool ok[CODEC_BATCH];
+	bool lazy;                        /* defer LZ4 decompression until first tile_pin */
 	int64_t raw, uniform, packed;     /* tiles written or read per kind */
 } TileCodec;
 
