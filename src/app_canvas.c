@@ -448,14 +448,8 @@ void app_render_canvas(App *a) {
 		a->cbh = h;
 	}
 	CanvasJob j = { a, cr, cr, a->cbuf };
-	int *ints = xmalloc(sizeof(int) * (size_t)(w * 4 + h * 4));
-	j.ix = ints; j.x0 = ints + w; j.x1 = ints + 2 * w; j.fx = ints + 3 * w;
-	j.iy = ints + 4 * w; j.y0 = j.iy + h; j.y1 = j.iy + 2 * h; j.fy = j.iy + 3 * h;
-	uint8_t *par = xmalloc((size_t)w + h);
-	j.cx = par; j.cy = par + w;
 	j.level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, a->s.cache.levels - 1) : 0;
 	j.nearest = a->zoom >= 1.0;
-	build_tables(&j);
 	if (full) {
 		j.reg = cr;
 		PC_COUNT(C_CANVAS_FULL, 1);
@@ -467,9 +461,20 @@ void app_render_canvas(App *a) {
 	} else {
 		j.reg = rect_make(0, 0, 0, 0);
 	}
-	PC_ZONE_BEGIN_ID(px, "canvas.pixels", CAT_UI);
-	run_bands(&j);
-	PC_ZONE_END_ID(px);
+	bool need_tables = !rect_is_empty(j.reg) || full || a->s.sel_changed || !a->ants_valid;
+	int *ints = NULL;
+	uint8_t *par = NULL;
+	if (need_tables) {
+		ints = xmalloc(sizeof(int) * (size_t)(w * 4 + h * 4));
+		j.ix = ints; j.x0 = ints + w; j.x1 = ints + 2 * w; j.fx = ints + 3 * w;
+		j.iy = ints + 4 * w; j.y0 = j.iy + h; j.y1 = j.iy + 2 * h; j.fy = j.iy + 3 * h;
+		par = xmalloc((size_t)w + h);
+		j.cx = par; j.cy = par + w;
+		build_tables(&j);
+		PC_ZONE_BEGIN_ID(px, "canvas.pixels", CAT_UI);
+		run_bands(&j);
+		PC_ZONE_END_ID(px);
+	}
 	PC_COUNT(C_CANVAS_PIXELS, (int64_t)rect_w(j.reg) * rect_h(j.reg));
 	if (full) remember_view(a, cr);
 	if (a->verify_canvas && !full) verify(a, &j);

@@ -28,8 +28,8 @@ typedef struct {
 	uint8_t *mask;
 } GlyphEntry;
 
-#define TEXT_SLOTS 8192
-#define TEXT_MAX 4096
+#define TEXT_SLOTS 16384
+#define TEXT_MAX 8192
 static TextEntry g_entries[TEXT_MAX];
 static int g_ht[TEXT_SLOTS];
 static bool g_ht_init;

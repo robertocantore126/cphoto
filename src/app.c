@@ -364,6 +364,7 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 	double dx, dy;
 	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
 	tool_down(s, dx, dy, pressure, mods);
+	if (!s->dragging && !s->poly_active) a->canvas_drag = false;
 	return true;
 }
 
@@ -427,7 +428,7 @@ void app_canvas_release(App *a, int sx, int sy, int mods) {
 				snprintf(s->status, sizeof s->status, "Object Selection in progress...");
 			return;
 		}
-		tool_up(&a->s, dx, dy, mods);
+		if (a->s.dragging || a->s.poly_active) tool_up(&a->s, dx, dy, mods);
 	}
 }
 
@@ -660,8 +661,8 @@ void app_tick(App *a) {
 		uint64_t t0 = plat_ticks(), budget = plat_tick_freq() * 12 / 1000;
 		while (cache_step_bg(&a->s.cache, a->s.doc, 2) && plat_ticks() - t0 < budget) {}
 		/* tiles an edit composed at the zoomed-out level, now at full resolution (out of sight until
-		 * all are done, so a longer slice than the giant-document one: the timer runs every 120 ms) */
-		double left = 24.0 - (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
-		if (left > 2.0) cache_refine_step(&a->s.cache, a->s.doc, left);
+		 * all are done; keep within an 8 ms slice so app_tick stays under the 16 ms frame budget) */
+		double left = 8.0 - (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
+		if (left > 1.0) cache_refine_step(&a->s.cache, a->s.doc, left);
 	}
 }

@@ -95,6 +95,7 @@ static void message(void *app, const char *title, const char *text) {
 	wchar_t t[128], m[600];
 	MultiByteToWideChar(CP_UTF8, 0, title, -1, t, 128);
 	MultiByteToWideChar(CP_UTF8, 0, text, -1, m, 600);
+	if (GetCapture() == a->hwnd) ReleaseCapture();
 	MessageBoxW(a->hwnd, m, t, MB_OK | MB_ICONINFORMATION);
 }
 

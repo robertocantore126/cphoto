@@ -95,6 +95,7 @@ static void apply_knockout(float *out, const float *kb, const float *src, size_t
 
 static bool surface_touches(const Surface *s, Rect r) {
 	if (s->def[pf_channels(s->fmt) - 1] > 0) return true; /* non-transparent default */
+	if (s->count == 0) return false;
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++)
 			if (surface_has_tile(s, tx, ty)) return true;
@@ -360,23 +361,38 @@ static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rec
 		compose_fx_planes(l->fx_stack->over, l->fx_stack->nover, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, src, out);
 }
 
+static bool layer_has_fx(const Layer *l) {
+	return l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
+}
+
 static void compose_range(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r,
 	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
 	float *cov = scratch_get(3, n);
-	bool base_visible = false, base_loaded = false;
+	bool base_visible = false, base_loaded = false, base_zero = false;
 	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
 
 	for (int li = start_li; li < end_li; li++) {
 		const Layer *l = &d->layers[li];
 		if (l->parent_id != parent_id) continue;
-		Rect lr = layer_rect(r, l);
 		if (!l->clipped) {
 			base_visible = l->visible;
 			base_loaded = false;
+			base_zero = false;
 		}
 		if (!l->visible || (l->clipped && !base_visible)) continue;
+		Rect lr = layer_rect(r, l);
+		if (l->kind == LAYER_RASTER && !layer_has_fx(l) && ((l->clipped && base_zero) || !layer_touches(l, lr))) {
+			if (!l->clipped) { base_zero = true; base_loaded = false; }
+			continue;
+		}
+		if (l->kind == LAYER_ADJUSTMENT && l->clipped && base_zero) continue;
+		if (l->clipped && base_zero) {
+			memset(base_alpha, 0, n * sizeof(float));
+			base_loaded = true;
+			base_zero = false;
+		}
 		bool masked = l->has_mask && l->mask_enabled;
 		if (masked) {
 			read_mask(&l->mask, lr, w, h, cov);

@@ -415,12 +415,24 @@ void doc_move_layer(Document *d, int from, int to) {
 }
 
 void doc_unique_layer_name(const Document *d, const char *base, char *out, size_t cap) {
-	for (int n = 1;; n++) {
-		snprintf(out, cap, "%s %d", base, n);
-		bool used = false;
-		for (int i = 0; i < d->nlayers; i++) if (strcmp(d->layers[i].name, out) == 0) used = true;
-		if (!used) return;
+	size_t blen = strlen(base);
+	int lim = d->nlayers + 1;
+	uint8_t stack_seen[512];
+	uint8_t *seen = (size_t)lim + 1 <= sizeof stack_seen ? stack_seen : xcalloc((size_t)lim + 1, 1);
+	if (seen == stack_seen) memset(seen, 0, (size_t)lim + 1);
+	for (int i = 0; i < d->nlayers; i++) {
+		const char *nm = d->layers[i].name;
+		if (strncmp(nm, base, blen) != 0 || nm[blen] != ' ') continue;
+		const char *p = nm + blen + 1;
+		if (*p < '1' || *p > '9') continue;
+		long v = 0;
+		while (*p >= '0' && *p <= '9' && v <= lim) v = v * 10 + (*p++ - '0');
+		if (*p == '\0' && v >= 1 && v <= lim) seen[v] = 1;
 	}
+	int n = 1;
+	while (n <= lim && seen[n]) n++;
+	if (seen != stack_seen) xfree(seen);
+	snprintf(out, cap, "%s %d", base, n);
 }
 
 bool layer_pixels_locked(const Layer *l) { return l->locks.all || l->locks.pixels || l->kind != LAYER_RASTER; }
