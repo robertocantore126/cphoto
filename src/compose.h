@@ -63,6 +63,7 @@ size_t cache_budget_bytes(void);
 const uint8_t *cache_tile_ptr(const CompCache *c, int level, int tx, int ty);
 const uint8_t *cache_px(const CompCache *c, int level, int x, int y);
 bool cache_step_bg(CompCache *c, const Document *d, int max_tiles);
+bool cache_bg_pending(const CompCache *c); /* refinement left: the app keeps its timer running */
 void comp_tile_cache_free(CompCache *c);
 void comp_tile_cache_inval(CompCache *c, Rect r);
 void comp_tile_cache_inval_all(CompCache *c);

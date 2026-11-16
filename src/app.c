@@ -653,9 +653,11 @@ void app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
 	app_transform_poll(a);
 	app_ai_poll(a);
+	/* background refinement of a giant document's display levels: tiles until ~12 ms are spent, so
+	 * a tick never becomes a hitch (a layer pyramid is no longer rebuilt here: 3-21 s per 30K layer
+	 * on the UI thread, thrown away by any edit) */
 	if (a->s.doc && !a->s.dragging) {
-		cache_step_bg(&a->s.cache, a->s.doc, 8);
-		const Layer *al = doc_active(a->s.doc);
-		if (al && (a->s.doc->w >= 4096 || a->s.doc->h >= 4096)) surface_pyr_ensure(&al->pixels);
+		uint64_t t0 = plat_ticks(), budget = plat_tick_freq() * 12 / 1000;
+		while (cache_step_bg(&a->s.cache, a->s.doc, 2) && plat_ticks() - t0 < budget) {}
 	}
 }

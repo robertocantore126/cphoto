@@ -558,7 +558,7 @@ static void backdrop_start(CompCache *c, const Document *d, int k, int top) {
 	 * it), at most 64x down so a tile keeps 4x4 samples */
 	c->bd_level = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
 	c->lowres = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
-	if (c->bd_level >= 2 && cphoto_env_on("CPHOTO_LAYER_PYRAMID")) {
+	if (c->bd_level >= 2 && cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID")) {
 		for (int i = k; i <= top && i < d->nlayers; i++)
 			surface_pyr_ensure(&d->layers[i].pixels);
 	}
@@ -589,7 +589,7 @@ void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi)
 void cache_backdrop_end(CompCache *c) {
 	/* tiles composed at a reduced level, or over a flattened top (within a level of exact): compose
 	 * them again whole, at full resolution */
-	bool defer = cphoto_env_on("CPHOTO_LAYER_PYRAMID") && c->bg_dirty && !rect_is_empty(c->view_rect);
+	bool defer = cphoto_env_on("CPHOTO_TILED_DISPLAY") && c->bg_dirty && !rect_is_empty(c->view_rect);
 	for (int i = 0; c->bd && i < c->tw * c->th; i++) {
 		if ((c->lowres && c->lowres[i]) || (c->ab_slab && c->bd[i])) {
 			if (defer && rect_is_empty(rect_isect(tile_rect(i % c->tw, i / c->tw), c->view_rect)))
@@ -660,6 +660,34 @@ static Rect rect_at_level(Rect r, int L) {
 	return rect_make(r.x0 >> L, r.y0 >> L, (r.x1 + m) >> L, (r.y1 + m) >> L);
 }
 
+/* r at level L, composed at level L - 1 and averaged 2x2 in premultiplied form, written back as
+ * straight colour (what the caller expects from compose_list). */
+static void compose_supersampled(const Document *d, Rect r, int L, float *out) {
+	int w = rect_w(r), h = rect_h(r), w2 = w * 2, h2 = h * 2;
+	Rect r2 = rect_make(r.x0 * 2, r.y0 * 2, r.x0 * 2 + w2, r.y0 * 2 + h2);
+	size_t n2 = (size_t)w2 * h2;
+	float *fine = scratch_get(21, n2 * 4);
+	memset(fine, 0, n2 * 4 * sizeof(float));
+	float *base_alpha = scratch_get(2, n2);
+	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n2);
+	t_shift = L - 1;
+	compose_list(d, 0, first_layer(d, r2), r2, fine, NULL, NULL, base_alpha, 0);
+	t_shift = 0;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			float acc[4] = { 0, 0, 0, 0 };
+			for (int k = 0; k < 4; k++) {
+				const float *p = fine + ((size_t)(y * 2 + (k >> 1)) * w2 + (x * 2 + (k & 1))) * 4;
+				float a = fclamp(p[3], 0, 1);
+				acc[0] += fclamp(p[0], 0, 1) * a; acc[1] += fclamp(p[1], 0, 1) * a; acc[2] += fclamp(p[2], 0, 1) * a;
+				acc[3] += a;
+			}
+			float *o = out + ((size_t)y * w + x) * 4, a = acc[3] * 0.25f;
+			o[3] = a;
+			for (int ch = 0; ch < 3; ch++) o[ch] = a > 0.0f ? acc[ch] * 0.25f / a : 0.0f;
+		}
+}
+
 void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, int L, uint8_t *dst, int dst_stride) {
 	int t = ty * c->tw + tx;
 	Rect r = dst
@@ -669,6 +697,11 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	if (w <= 0 || h <= 0) return;
 	PC_ZONE_BEGIN("compose.tile", CAT_WORKER);
 	float *buf = compose_scratch((size_t)w * h * 4);
+	/* outside a drag, a level > 0 is averaged from twice its resolution, not point-sampled (the
+	 * dense levels of a giant document have no level 0 to be a mip of) */
+	if (L > 0 && !c->bd && cphoto_env_on("CPHOTO_TILED_DISPLAY") && (c->dense_from > 0 || dst)) {
+		compose_supersampled(d, r, L, buf);
+	} else {
 	t_shift = L;
 	if (dst || !compose_over_backdrop(c, d, t, r, buf)) {
 		int64_t n = (int64_t)w * h;
@@ -679,6 +712,7 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 		else compose_list(d, 0, first_layer(d, r), r, buf, NULL, NULL, base_alpha, 0);
 	}
 	t_shift = 0;
+	}
 	if (!dst && L > 0 && c->lowres) c->lowres[t] = 1;
 	uint8_t *base = dst ? dst : c->lvl[L];
 	int stride = dst ? dst_stride : c->lw[L];
@@ -705,42 +739,11 @@ static void compose_tile(void *ctx, int i) {
 	cache_compose_level_tile(c, j->d, t % c->tw, t / c->tw, j->level, NULL, 0);
 }
 
-typedef struct { CompCache *c; int k; Rect r; } MipJob;
-
-static void mip_rows(void *ctx, int i) {
-	MipJob *j = ctx;
-	CompCache *c = j->c;
-	int k = j->k;
-	int y = j->r.y0 + i;
-	const uint8_t *src = c->lvl[k - 1];
-	int sw = c->lw[k - 1], sh = c->lh[k - 1];
-	uint8_t *o = c->lvl[k] + ((size_t)y * c->lw[k] + j->r.x0) * 4;
-	int y0 = imin(2 * y, sh - 1), y1 = imin(2 * y + 1, sh - 1);
-	for (int x = j->r.x0; x < j->r.x1; x++, o += 4) {
-		int x0 = imin(2 * x, sw - 1), x1 = imin(2 * x + 1, sw - 1);
-		const uint8_t *a = src + ((size_t)y0 * sw + x0) * 4, *b = src + ((size_t)y0 * sw + x1) * 4;
-		const uint8_t *cc = src + ((size_t)y1 * sw + x0) * 4, *d = src + ((size_t)y1 * sw + x1) * 4;
-		for (int ch = 0; ch < 4; ch++) o[ch] = (uint8_t)((a[ch] + b[ch] + cc[ch] + d[ch] + 2) >> 2);
-	}
-}
-
-void cache_refresh_mips(CompCache *c, int L, Rect changed) {
-	PC_ZONE_BEGIN_ID(mip, "compose.mip", CAT_CPU);
-	Rect r = rect_isect(rect_at_level(changed, L), rect_make(0, 0, c->lw[L], c->lh[L]));
-	for (int k = L + 1; k < c->levels; k++) {
-		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
-		r = rect_isect(r, rect_make(0, 0, c->lw[k], c->lh[k]));
-		if (rect_is_empty(r)) break;
-		MipJob mj = { c, k, r };
-		par_for(rect_h(r), mip_rows, &mj);
-		PC_COUNT(C_MIP_TILES, ((int64_t)rect_w(r) * rect_h(r) + TILE_SIZE * TILE_SIZE - 1) / (TILE_SIZE * TILE_SIZE));
-	}
-	PC_ZONE_END_ID(mip);
-}
-
 static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
 	Rect vis = rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h));
-	if (rect_is_empty(vis)) vis = rect_make(0, 0, c->w, c->h);
+	/* nothing on screen (no view yet, headless): compose nothing; a whole giant document at a fine
+	 * level would only churn the LRU */
+	if (rect_is_empty(vis)) return vis;
 	Rect lr = rect_isect(rect_at_level(vis, L), rect_make(0, 0, c->lw[L], c->lh[L]));
 	if (rect_is_empty(lr)) return lr;
 	int tx0 = tile_of(lr.x0), tx1 = tile_of(lr.x1 - 1);

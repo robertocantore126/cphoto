@@ -184,36 +184,37 @@ Rect sel_invert(Document *d) {
 /* Applies f(row, coverage) over r, where coverage is the selection (or NULL for 1). */
 typedef void (*RowFn)(void *ctx, int x0, int y, int n, float *px, const float *cov);
 
+/* One band = one row of tiles (tile-aligned: a band starting mid-tile would put two tile rows in
+ * one band, and each worker only did its first). Each worker reads, maps and keeps one tile of the
+ * band in its slice of the band's buffers; the writes stay serial (surface tables are not
+ * thread-safe to grow or detach). */
 typedef struct {
 	const Document *d;
 	const Layer *l;
 	Rect band;
-	int tx0, ntx;
+	int tx0;
 	RowFn fn;
 	void *ctx;
-	float **out_bufs;
+	float *px, *sel; /* TILE_SIZE^2 x 4 (and x 1) floats per tile of the band */
 } MapBandCtx;
+
+static Rect map_tile_rect(const MapBandCtx *mc, int i) {
+	return rect_isect(tile_rect(mc->tx0 + i, tile_of(mc->band.y0)), mc->band);
+}
 
 static void map_tile_worker(void *p, int i) {
 	MapBandCtx *mc = p;
-	int tx = mc->tx0 + i;
-	Rect tb = rect_isect(tile_rect(tx, mc->band.y0 / TILE_SIZE), mc->band);
+	Rect tb = map_tile_rect(mc, i);
 	if (rect_is_empty(tb)) return;
-	int rw = rect_w(tb), rh = rect_h(tb);
-	size_t n = (size_t)rw * rh;
-	float *buf = xmalloc(n * 4 * sizeof(float));
-	float *sel = NULL;
+	int rw = rect_w(tb);
+	float *buf = mc->px + (size_t)i * TILE_SIZE * TILE_SIZE * 4;
+	float *sel = mc->sel ? mc->sel + (size_t)i * TILE_SIZE * TILE_SIZE : NULL;
 	surface_read_rgba_region(&mc->l->pixels, tb, buf);
-	if (mc->d->has_selection) {
-		sel = xmalloc(n * sizeof(float));
-		surface_read_mask_region(&mc->d->selection, tb, sel);
-	}
+	if (sel) surface_read_mask_region(&mc->d->selection, tb, sel);
 	for (int y = tb.y0; y < tb.y1; y++) {
 		size_t row_off = (size_t)(y - tb.y0) * rw;
 		mc->fn(mc->ctx, tb.x0, y, rw, buf + row_off * 4, sel ? sel + row_off : NULL);
 	}
-	xfree(sel);
-	mc->out_bufs[i] = buf;
 }
 
 static void map_pixels(Document *d, Layer *l, Rect r, RowFn fn, void *ctx) {
@@ -241,22 +242,22 @@ static void map_pixels(Document *d, Layer *l, Rect r, RowFn fn, void *ctx) {
 		}
 		return;
 	}
-	int tx0 = r.x0 / TILE_SIZE, tx1 = (r.x1 - 1) / TILE_SIZE, ntx = tx1 - tx0 + 1;
-	float **out_bufs = xcalloc((size_t)ntx, sizeof(float *));
-	for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
-		Rect band = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
-		MapBandCtx mc = { d, l, band, tx0, ntx, fn, ctx, out_bufs };
+	int tx0 = tile_of(r.x0), tx1 = tile_of(r.x1 - 1), ntx = tx1 - tx0 + 1;
+	size_t per = (size_t)TILE_SIZE * TILE_SIZE;
+	float *px = xmalloc((size_t)ntx * per * 4 * sizeof(float));
+	float *sel = d->has_selection ? xmalloc((size_t)ntx * per * sizeof(float)) : NULL;
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
+		Rect band = rect_isect(rect_make(r.x0, ty * TILE_SIZE, r.x1, (ty + 1) * TILE_SIZE), r);
+		MapBandCtx mc = { d, l, band, tx0, fn, ctx, px, sel };
 		if (ntx == 1) map_tile_worker(&mc, 0);
 		else par_for(ntx, map_tile_worker, &mc);
 		for (int i = 0; i < ntx; i++) {
-			if (!out_bufs[i]) continue;
-			Rect tb = rect_isect(tile_rect(tx0 + i, by / TILE_SIZE), band);
-			surface_write_rgba_region(&l->pixels, tb, out_bufs[i]);
-			xfree(out_bufs[i]);
-			out_bufs[i] = NULL;
+			Rect tb = map_tile_rect(&mc, i);
+			if (!rect_is_empty(tb)) surface_write_rgba_region(&l->pixels, tb, px + (size_t)i * per * 4);
 		}
 	}
-	xfree(out_bufs);
+	xfree(px);
+	xfree(sel);
 }
 
 typedef struct { float rgba[4]; BlendMode mode; float opacity; bool atop; } FillCtx;
@@ -482,15 +483,14 @@ void op_gradient_eval_preset(int preset, bool transparency, bool reverse, float 
 static void grad_row(void *ctx, int x0, int y, int n, float *px, const float *cov) {
 	const GradCtx *g = ctx;
 	float vy = (float)y + 0.5f - g->y0;
-	float vx = (float)x0 + 0.5f - g->x0;
 	float inv_l2 = g->len2 > 0.0f ? 1.0f / g->len2 : 0.0f;
-	float dt_x = g->dx * inv_l2, dt_y = -g->dy * inv_l2;
-	float t_lin = g->len2 > 0.0f ? (vx * g->dx + vy * g->dy) * inv_l2 : 1.0f;
-	float u_y = g->len2 > 0.0f ? (-vx * g->dy + vy * g->dx) * inv_l2 : 1.0f;
 	float dir_ang = g->o->type == GRAD_ANGLE ? atan2f(g->dy, g->dx) : 0.0f;
-	for (int i = 0; i < n; i++, px += 4, vx += 1.0f, t_lin += dt_x, u_y += dt_y) {
+	for (int i = 0; i < n; i++, px += 4) {
 		float c = cov ? cov[i] : 1.0f;
 		if (c <= 0.0f) continue;
+		float vx = (float)(x0 + i) + 0.5f - g->x0;
+		float t_lin = g->len2 > 0.0f ? (vx * g->dx + vy * g->dy) * inv_l2 : 1.0f;
+		float u_y = g->len2 > 0.0f ? (-vx * g->dy + vy * g->dx) * inv_l2 : 1.0f;
 		float t;
 		switch (g->o->type) {
 		case GRAD_RADIAL: t = g->len > 0.0f ? sqrtf(vx * vx + vy * vy) / g->len : 1.0f; break;

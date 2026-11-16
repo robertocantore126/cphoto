@@ -147,7 +147,8 @@ static void open_progress(void *ctx, float frac, const char *what) {
 static void update_ants_timer(void) {
 	Session *s = &g_app.s;
 	/* also while a toolbox button is held: its flyout opens after a long press with no input */
-	bool want = (s->doc && (s->doc->has_selection || s->dragging || s->poly_active)) || g_app.ui_hold || g_app.thumbs_pending;
+	bool want = (s->doc && (s->doc->has_selection || s->dragging || s->poly_active || cache_bg_pending(&s->cache))) ||
+		g_app.ui_hold || g_app.thumbs_pending; /* bg_pending: app_tick refines a giant document's display */
 	if (want != g_app.ants_timer) {
 		if (want) SetTimer(g_hwnd, ANTS_TIMER, 120, NULL);
 		else KillTimer(g_hwnd, ANTS_TIMER);

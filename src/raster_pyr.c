@@ -78,7 +78,7 @@ static void downsample_tile(const Surface *src, Tile *t, int tx, int ty, Surface
 }
 
 void surface_pyr_ensure(const Surface *s) {
-	if (!cphoto_env_on("CPHOTO_LAYER_PYRAMID") || !s || s->count <= 0) return;
+	if (!cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID") || !s || s->count <= 0) return;
 	if (s->pyr && s->pyr->built) return;
 	SurfacePyr *p = xcalloc(1, sizeof *p);
 	p->refs = 1;
@@ -97,11 +97,16 @@ void surface_pyr_ensure(const Surface *s) {
 }
 
 bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
-	if (!cphoto_env_on("CPHOTO_LAYER_PYRAMID") || step < 4 || !s || !s->pyr || !s->pyr->built) return false;
-	if (step >= 16) {
+	if (!cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID") || step < 4 || !s || !s->pyr || !s->pyr->built) return false;
+	/* the pyramid keeps every 4th / 16th pixel of the layer's own grid: it answers a stepped read
+	 * exactly only when the read starts on that grid and steps by its multiple; anything else
+	 * (a layer dragged by an odd offset) takes the full-resolution read, so a preview never shifts
+	 * pixels against their mask */
+	if (step >= 16 && (step & 15) == 0 && (x0 & 15) == 0 && (y0 & 15) == 0) {
 		surface_read_rgba_step(&s->pyr->lvl[1], floor_shr(x0, 4), floor_shr(y0, 4), w, h, step >> 4, out);
 		return true;
 	}
+	if ((step & 3) || (x0 & 3) || (y0 & 3)) return false;
 	surface_read_rgba_step(&s->pyr->lvl[0], floor_shr(x0, 2), floor_shr(y0, 2), w, h, step >> 2, out);
 	return true;
 }

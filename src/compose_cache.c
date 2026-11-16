@@ -76,25 +76,34 @@ void comp_tile_cache_inval(CompCache *c, Rect r) {
 	}
 }
 
+/* Linear probing with backward-shift deletion: no tombstones. With tombstones the empty slots ran
+ * out under churn and a lookup for a missing tile never returned (the 30K stress run hung). The
+ * table holds at most COMP_LRU_CAP entries in COMP_HASH_CAP slots, so a probe always ends. */
 static int tc_find_slot(const CompTileCache *tc, uint64_t key) {
 	uint32_t m = COMP_HASH_CAP - 1;
 	for (uint32_t s = hash_key(key) & m;; s = (s + 1) & m) {
 		int idx = tc->slots[s];
-		if (idx == -1) return -1;
-		if (idx >= 0 && tc->pool[idx].key == key) return idx;
+		if (idx < 0) return -1;
+		if (tc->pool[idx].key == key) return idx;
 	}
 }
 
 static void tc_hash_remove(CompTileCache *tc, uint64_t key) {
-	uint32_t m = COMP_HASH_CAP - 1;
-	for (uint32_t s = hash_key(key) & m;; s = (s + 1) & m) {
-		int idx = tc->slots[s];
-		if (idx == -1) return;
-		if (idx >= 0 && tc->pool[idx].key == key) {
-			tc->slots[s] = -2;
-			return;
-		}
+	uint32_t m = COMP_HASH_CAP - 1, i = hash_key(key) & m;
+	for (;; i = (i + 1) & m) {
+		if (tc->slots[i] < 0) return;
+		if (tc->pool[tc->slots[i]].key == key) break;
 	}
+	for (uint32_t j = i;;) {
+		j = (j + 1) & m;
+		if (tc->slots[j] < 0) break;
+		uint32_t home = hash_key(tc->pool[tc->slots[j]].key) & m;
+		bool stays = i <= j ? (home > i && home <= j) : (home > i || home <= j);
+		if (stays) continue;
+		tc->slots[i] = tc->slots[j];
+		i = j;
+	}
+	tc->slots[i] = -1;
 }
 
 static void tc_hash_insert(CompTileCache *tc, uint64_t key, int idx) {
@@ -225,6 +234,12 @@ void cache_count_visible(const CompCache *c, Rect r) {
 	PC_COUNT(C_COMP_CACHE_MISS, miss);
 }
 
+bool cache_bg_pending(const CompCache *c) {
+	if (!c->bg_dirty || c->dense_from <= 0) return false;
+	for (int i = 0; i < c->tw * c->th; i++) if (c->bg_dirty[i]) return true;
+	return false;
+}
+
 bool cache_step_bg(CompCache *c, const Document *d, int max_tiles) {
 	if (!c->bg_dirty || !d || c->dense_from <= 0 || max_tiles <= 0) return false;
 	int L = c->dense_from;
@@ -253,4 +268,43 @@ bool cache_step_bg(CompCache *c, const Document *d, int max_tiles) {
 	if (!rect_is_empty(changed)) cache_refresh_mips(c, L, changed);
 	c->generation++;
 	return true;
+}
+
+/* The mips below a level, rebuilt over what changed (moved from compose.c). */
+static Rect mip_rect_at_level(Rect r, int L) {
+	int m = (1 << L) - 1;
+	return rect_make(r.x0 >> L, r.y0 >> L, (r.x1 + m) >> L, (r.y1 + m) >> L);
+}
+
+typedef struct { CompCache *c; int k; Rect r; } MipJob;
+
+static void mip_rows(void *ctx, int i) {
+	MipJob *j = ctx;
+	CompCache *c = j->c;
+	int k = j->k;
+	int y = j->r.y0 + i;
+	const uint8_t *src = c->lvl[k - 1];
+	int sw = c->lw[k - 1], sh = c->lh[k - 1];
+	uint8_t *o = c->lvl[k] + ((size_t)y * c->lw[k] + j->r.x0) * 4;
+	int y0 = imin(2 * y, sh - 1), y1 = imin(2 * y + 1, sh - 1);
+	for (int x = j->r.x0; x < j->r.x1; x++, o += 4) {
+		int x0 = imin(2 * x, sw - 1), x1 = imin(2 * x + 1, sw - 1);
+		const uint8_t *a = src + ((size_t)y0 * sw + x0) * 4, *b = src + ((size_t)y0 * sw + x1) * 4;
+		const uint8_t *cc = src + ((size_t)y1 * sw + x0) * 4, *d = src + ((size_t)y1 * sw + x1) * 4;
+		for (int ch = 0; ch < 4; ch++) o[ch] = (uint8_t)((a[ch] + b[ch] + cc[ch] + d[ch] + 2) >> 2);
+	}
+}
+
+void cache_refresh_mips(CompCache *c, int L, Rect changed) {
+	PC_ZONE_BEGIN_ID(mip, "compose.mip", CAT_CPU);
+	Rect r = rect_isect(mip_rect_at_level(changed, L), rect_make(0, 0, c->lw[L], c->lh[L]));
+	for (int k = L + 1; k < c->levels; k++) {
+		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
+		r = rect_isect(r, rect_make(0, 0, c->lw[k], c->lh[k]));
+		if (rect_is_empty(r)) break;
+		MipJob mj = { c, k, r };
+		par_for(rect_h(r), mip_rows, &mj);
+		PC_COUNT(C_MIP_TILES, ((int64_t)rect_w(r) * rect_h(r) + TILE_SIZE * TILE_SIZE - 1) / (TILE_SIZE * TILE_SIZE));
+	}
+	PC_ZONE_END_ID(mip);
 }

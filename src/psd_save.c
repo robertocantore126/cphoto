@@ -354,7 +354,7 @@ static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, co
 		float *buf = xmalloc((size_t)w * BAND * 4 * sizeof(float));
 		size_t max_rle = (size_t)w + (size_t)w / 64 + 16;
 		bool par = cphoto_env_on("CPHOTO_PAR_PSD_SAVE");
-		uint8_t *row = par ? NULL : xmalloc((size_t)w);
+		uint8_t *row = xmalloc((size_t)w); /* also the serial path of a 1-row band when par */
 		uint8_t *rle = xmalloc(par ? (size_t)BAND * max_rle : max_rle);
 		size_t *rle_len = par ? xmalloc((size_t)BAND * sizeof(size_t)) : NULL;
 		for (int y0 = 0; ok && y0 < h; y0 += BAND) {
