@@ -491,13 +491,6 @@ bool compose_region_gpu(const Document *d, Rect r, float *out) {
 
 /* ---- display cache ---- */
 
-typedef struct {
-	CompCache *c;
-	const Document *d;
-	int *list;
-	int level; /* pyramid level the tiles are composed at (0 but in a drag preview) */
-} ComposeJob;
-
 /* ---- backdrop of an interactive move ---- */
 
 #define BD_MAX_TILES 192 /* 1 MB of floats each; tiles beyond it are composed whole */
@@ -730,71 +723,4 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	}
 	PC_COUNT(C_TILES_COMPOSED, 1);
 	PC_ZONE_END();
-}
-
-static void compose_tile(void *ctx, int i) {
-	ComposeJob *j = ctx;
-	CompCache *c = j->c;
-	int t = j->list[i];
-	cache_compose_level_tile(c, j->d, t % c->tw, t / c->tw, j->level, NULL, 0);
-}
-
-static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
-	Rect vis = rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h));
-	/* nothing on screen (no view yet, headless): compose nothing; a whole giant document at a fine
-	 * level would only churn the LRU */
-	if (rect_is_empty(vis)) return vis;
-	Rect lr = rect_isect(rect_at_level(vis, L), rect_make(0, 0, c->lw[L], c->lh[L]));
-	if (rect_is_empty(lr)) return lr;
-	int tx0 = tile_of(lr.x0), tx1 = tile_of(lr.x1 - 1);
-	int ty0 = tile_of(lr.y0), ty1 = tile_of(lr.y1 - 1);
-	Rect changed = { 0, 0, 0, 0 };
-	for (int ty = ty0; ty <= ty1; ty++) {
-		for (int tx = tx0; tx <= tx1; tx++) {
-			if (!cache_tile_ptr(c, L, tx, ty)) {
-				uint8_t *buf = comp_tile_cache_put(c, L, tx, ty);
-				cache_compose_level_tile(c, d, tx, ty, L, buf, TILE_SIZE);
-				changed = rect_union(changed, rect_make((tx * TILE_SIZE) << L, (ty * TILE_SIZE) << L,
-					((tx + 1) * TILE_SIZE) << L, ((ty + 1) * TILE_SIZE) << L));
-			}
-		}
-	}
-	int vx0 = tile_of(vis.x0), vx1 = tile_of(vis.x1 - 1);
-	int vy0 = tile_of(vis.y0), vy1 = tile_of(vis.y1 - 1);
-	for (int ty = vy0; ty <= vy1; ty++)
-		for (int tx = vx0; tx <= vx1; tx++)
-			c->dirty[ty * c->tw + tx] = 0;
-	if (!rect_is_empty(changed)) c->generation++;
-	return rect_isect(changed, rect_make(0, 0, c->w, c->h));
-}
-
-Rect cache_update(CompCache *c, const Document *d) {
-	int disp_L = iclamp(c->preview_level, 0, c->levels - 1);
-	if (c->dense_from > 0 && disp_L < c->dense_from) return update_tiled_view(c, d, disp_L);
-	int count = 0;
-	for (int i = 0; i < c->tw * c->th; i++) if (c->dirty[i]) count++;
-	if (!count) return rect_make(0, 0, 0, 0);
-	PC_ZONE_BEGIN("compose.update", CAT_CPU);
-	int *list = c->list;
-	Rect changed = { 0, 0, 0, 0 };
-	count = 0;
-	for (int i = 0; i < c->tw * c->th; i++) {
-		if (!c->dirty[i]) continue;
-		list[count++] = i;
-		c->dirty[i] = 0;
-		changed = rect_union(changed, tile_rect(i % c->tw, i / c->tw));
-	}
-	int L = c->dense_from;
-	if (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers && d->layers[c->bd_layer].id == c->bd_id)
-		L = imax(c->bd_level, c->dense_from);
-	else if (c->dense_from > 0 && disp_L > c->dense_from)
-		L = disp_L;
-	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers, c->bd ? ", over a drag backdrop" : "");
-	ComposeJob job = { c, d, list, L };
-	par_for(count, compose_tile, &job);
-	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
-	cache_refresh_mips(c, L, changed);
-	c->generation++;
-	PC_ZONE_END();
-	return changed;
 }

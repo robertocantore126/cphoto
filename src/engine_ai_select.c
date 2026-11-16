@@ -66,6 +66,7 @@ static bool render_composite_rgb(const Document *d, int dw, int dh, float *out_r
 
 static bool cache_is_clean(const CompCache *c) {
 	if (!c || c->levels <= 0 || !c->lvl[c->dense_from] || c->bd_layer != 0) return false;
+	if (cache_refine_pending(c)) return false; /* levels under a zoomed-out preview are not exact yet */
 	if (c->dirty) {
 		int ntiles = c->tw * c->th;
 		for (int i = 0; i < ntiles; i++) {

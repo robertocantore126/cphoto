@@ -55,6 +55,13 @@ typedef struct {
 	Rect view_rect;    /* last visible doc rect (for progressive priority) */
 	uint8_t *bg_dirty; /* per level-0 tile: 1 if dense_from needs background recompose */
 	void *tile_cache;  /* CompTileCache* for LRU tiles at levels 0..dense_from-1 */
+	/* progressive display: per tile, the level its pixels were composed at when coarser than 0
+	 * (refined later by cache_refine_step); the canvas turns it on each frame */
+	uint8_t *pending;
+	bool progressive;
+	float refine_ms;   /* measured wall time per refined tile */
+	Rect refined;      /* recomposed outside cache_update; the next update reports it */
+	Rect refine_area;  /* refined at level 0, its shown levels still the preview until all are done */
 } CompCache;
 
 #define COMP_CACHE_MAX_BYTES (512ULL << 20)
@@ -64,6 +71,9 @@ const uint8_t *cache_tile_ptr(const CompCache *c, int level, int tx, int ty);
 const uint8_t *cache_px(const CompCache *c, int level, int x, int y);
 bool cache_step_bg(CompCache *c, const Document *d, int max_tiles);
 bool cache_bg_pending(const CompCache *c); /* refinement left: the app keeps its timer running */
+bool cache_refine_pending(const CompCache *c);
+bool cache_refine_step(CompCache *c, const Document *d, double budget_ms);
+void cache_refine_all(CompCache *c, const Document *d);
 void comp_tile_cache_free(CompCache *c);
 void comp_tile_cache_inval(CompCache *c, Rect r);
 void comp_tile_cache_inval_all(CompCache *c);

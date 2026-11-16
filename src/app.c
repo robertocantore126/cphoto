@@ -659,5 +659,9 @@ void app_tick(App *a) {
 	if (a->s.doc && !a->s.dragging) {
 		uint64_t t0 = plat_ticks(), budget = plat_tick_freq() * 12 / 1000;
 		while (cache_step_bg(&a->s.cache, a->s.doc, 2) && plat_ticks() - t0 < budget) {}
+		/* tiles an edit composed at the zoomed-out level, now at full resolution (out of sight until
+		 * all are done, so a longer slice than the giant-document one: the timer runs every 120 ms) */
+		double left = 24.0 - (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
+		if (left > 2.0) cache_refine_step(&a->s.cache, a->s.doc, left);
 	}
 }

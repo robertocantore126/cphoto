@@ -525,6 +525,10 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		}
 		s->dragging = true;
 		s->drag_tool = s->tool;
+		/* only the active layer changes until release: over a deep stack, keep what lies below it
+		 * composed once (the Move tool's backdrop), so a dab composes the layer and those above, not
+		 * all of them; tool_up / tool_cancel end it */
+		if (d->active >= 16 && cphoto_env_on("CPHOTO_STROKE_BACKDROP")) cache_backdrop_begin(&s->cache, d, d->active);
 		if ((mods & KMOD_SHIFT) && s->has_last_paint) { /* Shift-click: straight line from the last stroke */
 			StrokePoint a = { s->last_paint_x, s->last_paint_y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
 			session_invalidate(s, stroke_add(&s->stroke, a, target));

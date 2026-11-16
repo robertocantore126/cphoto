@@ -32,6 +32,9 @@ static void settle(void) { while (!rect_is_empty(cache_update(&g_s.cache, g_s.do
  * (the fresh composite equals it when the gate passes, and is put back when it does not). */
 static long long stale_bytes(void) {
 	settle();
+	cache_refine_all(&g_s.cache, g_s.doc); /* progressive display: what the canvas ends up with */
+	bool prog = g_s.cache.progressive;
+	g_s.cache.progressive = false; /* the reference is composed whole at level 0 */
 	size_t n = (size_t)g_s.doc->w * g_s.doc->h * 4;
 	uint8_t *keep = xmalloc(n);
 	memcpy(keep, g_s.cache.lvl[0], n);
@@ -39,6 +42,7 @@ static long long stale_bytes(void) {
 	cache_invalidate_all(&g_s.cache);
 	settle();
 	compose_set_cover_skip(true);
+	g_s.cache.progressive = prog;
 	long long diff = 0;
 	for (size_t i = 0; i < n; i++) diff += keep[i] != g_s.cache.lvl[0][i];
 	memcpy(g_fresh, g_s.cache.lvl[0], n);
@@ -153,7 +157,11 @@ static long long drag_level_stale_bytes(int L) {
 	/* only the tiles the drag composed at the level hold samples; the rest hold the mip average */
 	uint8_t *lowres = xmalloc((size_t)c->tw * c->th);
 	bool low = false;
-	for (int i = 0; i < c->tw * c->th; i++) { lowres[i] = c->lowres ? c->lowres[i] : 0; low |= lowres[i] != 0; }
+	/* (and the tiles the progressive display composed at L: the same nearest samples) */
+	for (int i = 0; i < c->tw * c->th; i++) {
+		lowres[i] = (c->lowres && c->lowres[i]) || (c->progressive && c->pending && c->pending[i] == L);
+		low |= lowres[i] != 0;
+	}
 	int k = c->bd_layer, tol = c->ab_slab ? 1 : 0;
 	c->bd_layer = 0;
 	compose_set_cover_skip(false);
@@ -418,6 +426,87 @@ static int64_t composed_by_undo_of_corner_dab(void) {
 	return trace_counter_last(C_TILES_COMPOSED);
 }
 
+/* Progressive display (compose_cache.c): zoomed out (level 2), an edit composes its tiles at that
+ * level and marks them pending; once cache_refine_all has run, level 0 must be byte for byte the
+ * full composite. Pending tiles that come into view at level 0 are composed before they are shown. */
+static int pending_tiles(void) {
+	int n = 0;
+	for (int t = 0; t < g_s.cache.tw * g_s.cache.th; t++) n += g_s.cache.pending[t] != 0;
+	return n;
+}
+
+static void prog_step(const char *what, int *previewed) {
+	g_s.cache.progressive = true;
+	g_s.cache.preview_level = 2;
+	settle();
+	*previewed += pending_tiles();
+	cache_refine_all(&g_s.cache, g_s.doc);
+	if (pending_tiles()) { printf("  %-40s tiles still pending after refine_all  FAIL\n", what); g_fail++; }
+	g_s.cache.progressive = false;
+	g_s.cache.preview_level = 0;
+	step(what);
+}
+
+static void progressive_checks(void) {
+	int previewed = 0;
+	g_s.cache.view_rect = rect_make(0, 0, 0, 0); /* headless: every tile counts as in view */
+	const char *ids[] = { "layer.adjustment.invert", "layer.adjustment.threshold", "layer.adjustment.levels" };
+	for (size_t i = 0; i < sizeof ids / sizeof *ids; i++) {
+		if (!cmd_enabled(&g_s, ids[i])) continue;
+		cmd_run(&g_s, ids[i]);
+		prog_step(ids[i], &previewed);
+		cmd_run(&g_s, "edit.undo");
+		prog_step("  undo", &previewed);
+	}
+	layer_set_visible(&g_s, 1, false);
+	prog_step("progressive: hide layer 1", &previewed);
+	layer_set_visible(&g_s, 1, true);
+	prog_step("progressive: show layer 1", &previewed);
+	/* a drag previewed at level 2 ends into pending tiles, not a full recompose */
+	g_s.cache.progressive = true;
+	g_level = 2;
+	int li = g_s.doc->nlayers - 1; /* the top layer with pixels (the steps above left empty ones) */
+	while (li > 1 && (g_s.doc->layers[li].kind != LAYER_RASTER || g_s.doc->layers[li].pixels.count == 0)) li--;
+	drag_layer(li, "progressive: drag at level 2", false);
+	g_level = 0;
+	prog_step("progressive: after the drag", &previewed);
+	/* pending tiles brought into view at level 0 are composed at once, not shown stale */
+	cmd_run(&g_s, "layer.adjustment.invert");
+	g_s.cache.progressive = true;
+	g_s.cache.preview_level = 2;
+	settle();
+	g_s.cache.preview_level = 0;
+	settle(); /* the zoom-in frame: pending_to_dirty */
+	if (pending_tiles()) { printf("  zoom-in left %d tile(s) pending  FAIL\n", pending_tiles()); g_fail++; }
+	g_s.cache.progressive = false;
+	step("progressive: zoom in");
+	cmd_run(&g_s, "edit.undo");
+	step("  undo");
+	printf("  progressive: %d tile composes previewed at level 2 and refined\n", previewed);
+	if (previewed <= 0) { printf("  no edit took the preview path: it is not exercised  FAIL\n"); g_fail++; }
+}
+
+/* A stroke over a deep stack composes over a backdrop of the layers below (engine.c, tool_down):
+ * mid-stroke and after it, the composite is the full one. */
+static void stroke_backdrop_checks(void) {
+	while (g_s.doc->nlayers < 20) cmd_run(&g_s, "layer.new");
+	settle();
+	session_set_tool(&g_s, TOOL_BRUSH);
+	g_s.fg[0] = 0.3f; g_s.fg[1] = 0.9f; g_s.fg[2] = 0.6f; g_s.fg[3] = 1;
+	tool_down(&g_s, 300, 300, 1.0f, 0);
+	for (int i = 1; i <= 12; i++) tool_move(&g_s, 300 + i * 110, 300 + i * 60, 1.0f, 0);
+	settle();
+	bool used = g_s.cache.bd != NULL && g_s.cache.bd_used > 0;
+	long long d = drag_stale_bytes();
+	if (d) { printf("  stroke over a backdrop: %lld bytes differ mid-stroke  FAIL\n", d); g_fail++; }
+	tool_up(&g_s, 1620, 1020, 0);
+	step("stroke over a backdrop");
+	cmd_run(&g_s, "edit.undo");
+	step("  undo");
+	printf("  stroke on layer %d of %d %s a backdrop\n", g_s.doc->active, g_s.doc->nlayers, used ? "used" : "did not use");
+	if (!used) { printf("  a stroke over a deep stack did not use the backdrop  FAIL\n"); g_fail++; }
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -548,6 +637,9 @@ int main(void) {
 	int64_t corner = composed_by_undo_of_corner_dab();
 	printf("  undo of a corner dab composed %lld tile(s)\n", (long long)corner);
 	if (corner < 1 || corner > 4) { printf("  undo of a corner dab should compose 1 to 4 tiles  FAIL\n"); g_fail++; }
+
+	progressive_checks();
+	stroke_backdrop_checks();
 
 	xfree(g_fresh);
 	if (g_fail) { printf("test_compose_diff: %d failure(s) in %d steps\n", g_fail, g_steps); return 1; }
