@@ -434,7 +434,16 @@ void surface_read_mask_step(const Surface *s, int x0, int y0, int w, int h, int 
 	read_step(s, x0, y0, w, h, step, out, 1);
 }
 
-void surface_write_rgba_step(Surface *s, int x0, int y0, int w, int h, int step, const float *in) {
+static bool step_block_opaque(const float *in, int w, int i0, int i1, int j0, int j1) {
+	for (int j = j0; j < j1; j++) {
+		const float *src = in + ((size_t)j * w + i0) * 4;
+		for (int i = i0; i < i1; i++, src += 4)
+			if (src[3] > 0.0f) return true;
+	}
+	return false;
+}
+
+static void write_rgba_step_impl(Surface *s, int x0, int y0, int w, int h, int step, const float *in, bool skip_empty) {
 	int n = pf_channels(s->fmt);
 	int xl = x0 + (w - 1) * step, yl = y0 + (h - 1) * step;
 	for (int ty = tile_of(y0); ty <= tile_of(yl); ty++) {
@@ -445,6 +454,7 @@ void surface_write_rgba_step(Surface *s, int x0, int y0, int w, int h, int step,
 			int i0, i1;
 			step_span(x0, step, w, tx * TILE_SIZE, (tx + 1) * TILE_SIZE, &i0, &i1);
 			if (i0 >= i1) continue;
+			if (skip_empty && !step_block_opaque(in, w, i0, i1, j0, j1)) continue;
 			Tile *tt = surface_tile_mut(s, tx, ty);
 			uint8_t *t = tile_pin_mut(tt);
 			for (int j = j0; j < j1; j++) {
@@ -466,6 +476,14 @@ void surface_write_rgba_step(Surface *s, int x0, int y0, int w, int h, int step,
 			tile_unpin_mut(tt);
 		}
 	}
+}
+
+void surface_write_rgba_step(Surface *s, int x0, int y0, int w, int h, int step, const float *in) {
+	write_rgba_step_impl(s, x0, y0, w, h, step, in, false);
+}
+
+void surface_write_rgba_step_sparse(Surface *s, int x0, int y0, int w, int h, int step, const float *in) {
+	write_rgba_step_impl(s, x0, y0, w, h, step, in, true);
 }
 
 /* Puts t at (tx, ty), taking over the caller's reference and releasing the tile it replaces. */

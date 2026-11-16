@@ -8,6 +8,9 @@
 
 /* Straight RGBA f32 of the visible layer stack over transparency, rect_w*rect_h*4 floats. */
 void compose_region(const Document *d, Rect r, float *out);
+void compose_region_bits(const Document *d, Rect r, float *out, const uint64_t *bits, int words);
+void compose_range_bits(const Document *d, int start_li, int end_li, Rect r, float *out, float *base_alpha, const uint64_t *bits, int words);
+int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, int words);
 /* D3D11 GPU compositor (E5): composites r on GPU if eligible, else falls back to CPU. */
 bool compose_region_gpu(const Document *d, Rect r, float *out);
 /* A fill layer's straight RGBA over lr (layer space), before its mask and blend. */
@@ -38,6 +41,7 @@ typedef struct {
 	float **bd;        /* per tile, NULL until that tile is first composed */
 	float *bd_slab;    /* room for bd_cap tiles, allocated once when the drag begins */
 	int bd_cap;
+	size_t bd_tile_floats;
 	volatile long bd_used;
 	/* the layers from ab_from to the top flattened once per tile (same slots as bd_slab), when they
 	 * all blend with Normal; NULL when not. Within a level of exact: recomposed at the end. */
@@ -62,6 +66,9 @@ typedef struct {
 	float refine_ms;   /* measured wall time per refined tile */
 	Rect refined;      /* recomposed outside cache_update; the next update reports it */
 	Rect refine_area;  /* refined at level 0, its shown levels still the preview until all are done */
+	int idx_nlayers, idx_tw, idx_th, idx_words;
+	uint64_t *idx_tiles;
+	bool idx_dirty;
 } CompCache;
 
 #define COMP_CACHE_MAX_BYTES (512ULL << 20)
@@ -79,6 +86,7 @@ void comp_tile_cache_inval(CompCache *c, Rect r);
 void comp_tile_cache_inval_all(CompCache *c);
 uint8_t *comp_tile_cache_put(CompCache *c, int level, int tx, int ty);
 void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, int L, uint8_t *dst, int dst_stride);
+const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, int ty, int L, uint64_t *tmp, int tmp_words);
 void cache_refresh_mips(CompCache *c, int L, Rect changed);
 
 void cache_init(CompCache *c, int w, int h);

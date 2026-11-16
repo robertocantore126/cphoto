@@ -71,6 +71,7 @@ void surface_write_mask_region(Surface *s, Rect r, const float *in);
 void surface_read_rgba_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out);
 void surface_read_mask_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out);
 void surface_write_rgba_step(Surface *s, int x0, int y0, int w, int h, int step, const float *in);
+void surface_write_rgba_step_sparse(Surface *s, int x0, int y0, int w, int h, int step, const float *in);
 
 /* Fully covered tiles share one tile (photocraft-raster fill_rect): a solid fill costs one tile
  * however large r is, and copy-on-write splits a tile off when it is edited. */

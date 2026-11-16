@@ -191,6 +191,7 @@ void cache_init(CompCache *c, int w, int h) {
 	c->list = pc_alloc(sizeof(int) * (size_t)c->tw * c->th, MEM_CACHE);
 	c->pending = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
 	if (dense_from > 0) c->bg_dirty = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
+	c->idx_dirty = true;
 	cache_invalidate_all(c);
 }
 
@@ -202,12 +203,14 @@ void cache_free(CompCache *c) {
 	xfree(c->list);
 	xfree(c->pending);
 	xfree(c->bg_dirty);
+	xfree(c->idx_tiles);
 	memset(c, 0, sizeof *c);
 }
 
 void cache_invalidate(CompCache *c, Rect r) {
 	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
 	if (rect_is_empty(r)) return;
+	c->idx_dirty = true;
 	comp_tile_cache_inval(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
@@ -218,6 +221,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 }
 
 void cache_invalidate_all(CompCache *c) {
+	c->idx_dirty = true;
 	comp_tile_cache_inval_all(c);
 	memset(c->dirty, 1, (size_t)c->tw * c->th);
 	if (c->bg_dirty) memset(c->bg_dirty, 1, (size_t)c->tw * c->th);
@@ -242,8 +246,99 @@ bool cache_bg_pending(const CompCache *c) {
 	return false;
 }
 
+static bool layer_has_fx_idx(const Layer *l) {
+	return l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
+}
+
+static void idx_set_tile(uint64_t *tiles, int tw, int words, int tx, int ty, int li) {
+	tiles[((size_t)ty * tw + tx) * words + (li >> 6)] |= 1ULL << (li & 63);
+}
+
+static bool idx_has_tile(const uint64_t *tiles, const uint64_t *global, int tw, int words, int tx, int ty, int li) {
+	uint64_t bit = 1ULL << (li & 63);
+	return ((tiles[((size_t)ty * tw + tx) * words + (li >> 6)] | global[li >> 6]) & bit) != 0;
+}
+
+static void ensure_layer_index(CompCache *c, const Document *d) {
+	if (!d || d->nlayers <= 0 || c->tw <= 0 || c->th <= 0) return;
+	int words = (d->nlayers + 63) >> 6;
+	if (!c->idx_dirty && c->idx_tiles && c->idx_nlayers == d->nlayers && c->idx_tw == c->tw && c->idx_th == c->th)
+		return;
+	size_t ntiles = (size_t)c->tw * c->th;
+	if (!c->idx_tiles || c->idx_words != words || c->idx_tw != c->tw || c->idx_th != c->th) {
+		xfree(c->idx_tiles);
+		c->idx_tiles = pc_alloc(ntiles * (size_t)words * sizeof(uint64_t), MEM_CACHE);
+	}
+	memset(c->idx_tiles, 0, ntiles * (size_t)words * sizeof(uint64_t));
+	uint64_t *global = pc_calloc((size_t)words, sizeof(uint64_t), MEM_CACHE);
+	bool base_vis = false;
+	int base_idx = -1;
+	for (int li = 0; li < d->nlayers; li++) {
+		const Layer *l = &d->layers[li];
+		if (l->parent_id != 0) continue;
+		if (!l->clipped) { base_vis = l->visible; base_idx = li; }
+		if (!l->visible || (l->clipped && !base_vis)) continue;
+		bool fx = layer_has_fx_idx(l);
+		bool local = (l->kind == LAYER_RASTER && !fx && l->pixels.def[pf_channels(l->pixels.fmt) - 1] == 0.0f);
+		if (!local) {
+			global[li >> 6] |= 1ULL << (li & 63);
+			if (l->clipped && base_idx >= 0 && l->kind != LAYER_ADJUSTMENT)
+				global[base_idx >> 6] |= 1ULL << (base_idx & 63);
+			continue;
+		}
+		const Surface *s = &l->pixels;
+		if (!s->slots || s->count == 0) continue;
+		for (int i = 0; i < s->cap; i++) {
+			if (!s->slots[i].t) continue;
+			int x0 = imax(0, s->slots[i].x * TILE_SIZE + l->ox);
+			int y0 = imax(0, s->slots[i].y * TILE_SIZE + l->oy);
+			int x1 = imin(c->w, s->slots[i].x * TILE_SIZE + l->ox + TILE_SIZE);
+			int y1 = imin(c->h, s->slots[i].y * TILE_SIZE + l->oy + TILE_SIZE);
+			if (x0 >= x1 || y0 >= y1) continue;
+			for (int ty = tile_of(y0); ty <= tile_of(y1 - 1); ty++)
+				for (int tx = tile_of(x0); tx <= tile_of(x1 - 1); tx++) {
+					if (l->clipped && (base_idx < 0 || !idx_has_tile(c->idx_tiles, global, c->tw, words, tx, ty, base_idx)))
+						continue;
+					idx_set_tile(c->idx_tiles, c->tw, words, tx, ty, li);
+				}
+		}
+	}
+	for (size_t t = 0; t < ntiles; t++) {
+		uint64_t *dst = c->idx_tiles + t * words;
+		for (int w = 0; w < words; w++) dst[w] |= global[w];
+	}
+	xfree(global);
+	c->idx_nlayers = d->nlayers;
+	c->idx_tw = c->tw;
+	c->idx_th = c->th;
+	c->idx_words = words;
+	c->idx_dirty = false;
+}
+
+const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, int ty, int L, uint64_t *tmp, int tmp_words) {
+	if (!c || !d || !c->idx_tiles || c->idx_nlayers != d->nlayers || c->idx_tw != c->tw || c->idx_th != c->th)
+		return NULL;
+	int words = c->idx_words;
+	if (L == 0) {
+		if (tx < 0 || ty < 0 || tx >= c->tw || ty >= c->th) return NULL;
+		return c->idx_tiles + ((size_t)ty * c->tw + tx) * words;
+	}
+	if (!tmp || words > tmp_words) return NULL;
+	int tx0 = imax(0, tx << L), tx1 = imin(c->tw - 1, ((tx + 1) << L) - 1);
+	int ty0 = imax(0, ty << L), ty1 = imin(c->th - 1, ((ty + 1) << L) - 1);
+	if (tx0 > tx1 || ty0 > ty1) return NULL;
+	memset(tmp, 0, (size_t)words * sizeof(uint64_t));
+	for (int y = ty0; y <= ty1; y++)
+		for (int x = tx0; x <= tx1; x++) {
+			const uint64_t *src = c->idx_tiles + ((size_t)y * c->tw + x) * words;
+			for (int w = 0; w < words; w++) tmp[w] |= src[w];
+		}
+	return tmp;
+}
+
 bool cache_step_bg(CompCache *c, const Document *d, int max_tiles) {
 	if (!c->bg_dirty || !d || c->dense_from <= 0 || max_tiles <= 0) return false;
+	ensure_layer_index(c, d);
 	int L = c->dense_from;
 	int total = c->tw * c->th, n = 0;
 	Rect vis = rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h));
@@ -373,7 +468,8 @@ static void refine_band(void *ctx, int i) {
 	if (rect_is_empty(r)) return;
 	PC_ZONE_BEGIN("compose.refine", CAT_WORKER);
 	float *buf = compose_scratch((size_t)rect_w(r) * rect_h(r) * 4);
-	compose_region(j->d, r, buf);
+	const uint64_t *bits = cache_tile_bits(c, j->d, t % c->tw, t / c->tw, 0, NULL, 0);
+	compose_region_bits(j->d, r, buf, bits, c->idx_words);
 	store_level0(c, r, buf);
 	PC_ZONE_END();
 }
@@ -382,6 +478,7 @@ static void refine_band(void *ctx, int i) {
  * the measured cost per tile (at least one). Returns false when there was nothing to do. */
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 	if (!c->pending || !d || c->bd || c->dense_from > 0 || !c->lvl[0]) return false;
+	ensure_layer_index(c, d);
 	if (c->refine_ms <= 0.0f) c->refine_ms = 8.0f;
 	int want = iclamp((int)(budget_ms / c->refine_ms), 1, 64), n = 0, total = c->tw * c->th;
 	for (int pass = 0; pass < 2 && n < want; pass++)
@@ -464,19 +561,22 @@ Rect cache_update(CompCache *c, const Document *d) {
 	 * only what this returns */
 	Rect extra = c->refined;
 	c->refined = rect_make(0, 0, 0, 0);
+	ensure_layer_index(c, d);
 	int disp_L = iclamp(c->preview_level, 0, c->levels - 1);
 	if (c->dense_from > 0 && disp_L < c->dense_from) return rect_union(update_tiled_view(c, d, disp_L), extra);
 	bool prog = c->progressive && c->pending && c->dense_from == 0;
 	if (prog) pending_to_dirty(c, disp_L);
+	bool bd_vis_only = c->bd && !rect_is_empty(rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h)));
 	int count = 0;
-	for (int i = 0; i < c->tw * c->th; i++) if (c->dirty[i]) count++;
+	for (int i = 0; i < c->tw * c->th; i++)
+		if (c->dirty[i] && (!bd_vis_only || tile_in_view(c, i))) count++;
 	if (!count) return extra;
 	PC_ZONE_BEGIN("compose.update", CAT_CPU);
 	int *list = c->list;
 	Rect changed = { 0, 0, 0, 0 };
 	count = 0;
 	for (int i = 0; i < c->tw * c->th; i++) {
-		if (!c->dirty[i]) continue;
+		if (!c->dirty[i] || (bd_vis_only && !tile_in_view(c, i))) continue;
 		list[count++] = i;
 		c->dirty[i] = 0;
 		changed = rect_union(changed, tile_rect(i % c->tw, i / c->tw));

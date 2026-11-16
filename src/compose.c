@@ -2,6 +2,7 @@
 #include "compose.h"
 #include "ops.h"
 #include "trace/trace.h"
+#include <intrin.h>
 
 /* Per-worker scratch (docs/RULES.md 4.3: no allocation per item in a parallel loop). Slot 0 is
  * handed to callers through compose_scratch for compose_region's output; slots 1-2 are
@@ -149,9 +150,39 @@ void compose_set_cover_skip(bool on) { g_cover_skip = on; }
  * pixel layer, visible, unclipped, unmasked, Normal at full opacity and fill, opaque over all of r).
  * Its pixels are copied as they are (compose's fast path), so starting there gives the same bytes.
  * Clipped layers above it clip to it or to a layer above it, never to one below. */
-static int first_layer(const Document *d, Rect r) {
+static inline int next_bit(const uint64_t *bits, int li, int end_li) {
+	if (!bits) return li;
+	if (li >= end_li) return end_li;
+	int w = li >> 6, end_w = (end_li + 63) >> 6;
+	uint64_t word = bits[w] & (~0ULL << (li & 63));
+	while (!word) {
+		if (++w >= end_w) return end_li;
+		word = bits[w];
+	}
+	unsigned long bit;
+	_BitScanForward64(&bit, word);
+	int res = (w << 6) + (int)bit;
+	return res < end_li ? res : end_li;
+}
+
+static inline int prev_bit(const uint64_t *bits, int li) {
+	if (!bits) return li;
+	if (li <= 0) return 0;
+	int w = li >> 6;
+	uint64_t word = bits[w] & (~0ULL >> (63 - (li & 63)));
+	while (!word) {
+		if (--w < 0) return 0;
+		word = bits[w];
+	}
+	unsigned long bit;
+	_BitScanReverse64(&bit, word);
+	return (w << 6) + (int)bit;
+}
+
+int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, int words) {
+	(void)words;
 	if (!g_cover_skip) return 0;
-	for (int li = d->nlayers - 1; li > 0; li--) {
+	for (int li = prev_bit(bits, d->nlayers - 1); li > 0; li = prev_bit(bits, li - 1)) {
 		const Layer *l = &d->layers[li];
 		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->kind == LAYER_FILL || l->parent_id != 0) continue;
 		if (!layer_blend_if_is_default(l) || l->knockout != 0) continue;
@@ -166,6 +197,8 @@ static int first_layer(const Document *d, Rect r) {
 	}
 	return 0;
 }
+
+static int first_layer(const Document *d, Rect r) { return compose_first_layer_bits(d, r, NULL, 0); }
 
 static void compose_list(const Document *d, uint64_t parent_id, int start_li, Rect r,
 	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth);
@@ -365,15 +398,16 @@ static bool layer_has_fx(const Layer *l) {
 	return l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
 }
 
-static void compose_range(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r,
-	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
+static void compose_range_impl(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r,
+	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth, const uint64_t *bits) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
 	float *cov = scratch_get(3, n);
 	bool base_visible = false, base_loaded = false, base_zero = false;
 	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
+	const uint64_t *use_bits = (parent_id == 0) ? bits : NULL;
 
-	for (int li = start_li; li < end_li; li++) {
+	for (int li = next_bit(use_bits, start_li, end_li); li < end_li; li = next_bit(use_bits, li + 1, end_li)) {
 		const Layer *l = &d->layers[li];
 		if (l->parent_id != parent_id) continue;
 		if (!l->clipped) {
@@ -432,19 +466,31 @@ static void compose_range(const Document *d, uint64_t parent_id, int start_li, i
 	}
 }
 
+static void compose_range(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r,
+	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
+	compose_range_impl(d, parent_id, start_li, end_li, r, out, knock_shallow, knock_deep, base_alpha, depth, NULL);
+}
+
+void compose_range_bits(const Document *d, int start_li, int end_li, Rect r, float *out, float *base_alpha, const uint64_t *bits, int words) {
+	(void)words;
+	compose_range_impl(d, 0, start_li, end_li, r, out, NULL, NULL, base_alpha, 0, bits);
+}
+
 static void compose_list(const Document *d, uint64_t parent_id, int start_li, Rect r,
 	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
 	compose_range(d, parent_id, start_li, d->nlayers, r, out, knock_shallow, knock_deep, base_alpha, depth);
 }
 
-void compose_region(const Document *d, Rect r, float *out) {
+void compose_region_bits(const Document *d, Rect r, float *out, const uint64_t *bits, int words) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
 	memset(out, 0, n * 4 * sizeof(float));
 	float *base_alpha = scratch_get(2, n);
 	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n);
-	compose_list(d, 0, first_layer(d, r), r, out, NULL, NULL, base_alpha, 0);
+	compose_range_bits(d, compose_first_layer_bits(d, r, bits, words), d->nlayers, r, out, base_alpha, bits, words);
 }
+
+void compose_region(const Document *d, Rect r, float *out) { compose_region_bits(d, r, out, NULL, 0); }
 
 static bool gpu_can_compose_doc(const Document *d) {
 	if (!d || d->nlayers <= 0) return false;
@@ -553,19 +599,21 @@ static int flat_from(const Document *d, int li) {
  * layer (or group). A few allocations here and none per pointer step (RULES 4.3,
  * test_work_budget): the slabs' pages become resident only as tiles are first composed. */
 static void backdrop_start(CompCache *c, const Document *d, int k, int top) {
-	c->bd_cap = imin(BD_MAX_TILES, c->tw * c->th);
+	/* the drag composes at the level the canvas shows (fixed for the drag: the backdrop is kept at
+	 * it), at most 64x down so a tile keeps 4x4 samples */
+	c->bd_level = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
+	c->bd_tile_floats = BD_TILE_FLOATS >> (2 * c->bd_level);
+	if (c->bd_tile_floats < 64) c->bd_tile_floats = 64;
+	c->bd_cap = c->bd_level > 0 ? c->tw * c->th : imin(BD_MAX_TILES, c->tw * c->th);
 	c->bd = pc_calloc((size_t)c->tw * c->th, sizeof(float *), MEM_CACHE);
-	c->bd_slab = pc_alloc((size_t)c->bd_cap * BD_TILE_FLOATS * sizeof(float), MEM_CACHE);
+	c->bd_slab = pc_alloc((size_t)c->bd_cap * c->bd_tile_floats * sizeof(float), MEM_CACHE);
 	c->ab_from = flat_from(d, top);
 	if (c->ab_from < d->nlayers)
-		c->ab_slab = pc_alloc((size_t)c->bd_cap * BD_TILE_FLOATS * sizeof(float), MEM_CACHE);
+		c->ab_slab = pc_alloc((size_t)c->bd_cap * c->bd_tile_floats * sizeof(float), MEM_CACHE);
 	c->bd_layer = k;
 	c->bd_id = d->layers[k].id;
 	c->bd_used = 0;
 	c->ab_tiles = 0;
-	/* the drag composes at the level the canvas shows (fixed for the drag: the backdrop is kept at
-	 * it), at most 64x down so a tile keeps 4x4 samples */
-	c->bd_level = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
 	c->lowres = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
 	if (c->bd_level >= 2 && cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID")) {
 		for (int i = k; i <= top && i < d->nlayers; i++)
@@ -629,10 +677,10 @@ void cache_backdrop_end(CompCache *c) {
  * When the layers from ab_from up are all flat_ok they are also composed once, over transparency,
  * and laid over the result with Normal: "over" is associative, so this differs from the full loop
  * only by float rounding (within a level of 255); cache_backdrop_end recomposes those tiles. */
-static bool compose_over_backdrop(CompCache *c, const Document *d, int t, Rect r, float *out) {
+static bool compose_over_backdrop(CompCache *c, const Document *d, int t, Rect r, float *out, const uint64_t *bits, int words) {
 	int k = c->bd_layer;
 	if (k <= 0 || !c->bd || k >= d->nlayers || d->layers[k].id != c->bd_id) return false;
-	int start = first_layer(d, r);
+	int start = compose_first_layer_bits(d, r, bits, words);
 	if (start >= k) return false; /* the moving layer or one above it covers the tile */
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
@@ -641,23 +689,23 @@ static bool compose_over_backdrop(CompCache *c, const Document *d, int t, Rect r
 	if (!b) {
 		long slot = plat_inc(&c->bd_used) - 1;
 		if (slot >= c->bd_cap) return false;
-		b = c->bd_slab + (size_t)slot * BD_TILE_FLOATS;
+		b = c->bd_slab + (size_t)slot * c->bd_tile_floats;
 		memset(b, 0, n * 4 * sizeof(float));
-		compose_range(d, 0, start, k, r, b, NULL, NULL, base_alpha, 0);
+		compose_range_bits(d, start, k, r, b, base_alpha, bits, words);
 		if (c->ab_slab) {
-			float *a = c->ab_slab + (size_t)slot * BD_TILE_FLOATS;
+			float *a = c->ab_slab + (size_t)slot * c->bd_tile_floats;
 			memset(a, 0, n * 4 * sizeof(float));
-			compose_range(d, 0, c->ab_from, d->nlayers, r, a, NULL, NULL, base_alpha, 0);
+			compose_range_bits(d, c->ab_from, d->nlayers, r, a, base_alpha, bits, words);
 		}
 		c->bd[t] = b; /* each tile is composed by one worker at a time */
 	}
 	memcpy(out, b, n * 4 * sizeof(float));
 	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n);
 	if (!c->ab_slab) {
-		compose_range(d, 0, k, d->nlayers, r, out, NULL, NULL, base_alpha, 0);
+		compose_range_bits(d, k, d->nlayers, r, out, base_alpha, bits, words);
 		return true;
 	}
-	compose_range(d, 0, k, c->ab_from, r, out, NULL, NULL, base_alpha, 0);
+	compose_range_bits(d, k, c->ab_from, r, out, base_alpha, bits, words);
 	blend_src(out, c->ab_slab + (size_t)(b - c->bd_slab), w, h, r, BLEND_NORMAL, 1.0f);
 	plat_inc(&c->ab_tiles);
 	return true;
@@ -711,14 +759,16 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	if (L > 0 && !c->bd && cphoto_env_on("CPHOTO_TILED_DISPLAY") && (c->dense_from > 0 || dst)) {
 		compose_supersampled(d, r, L, buf);
 	} else {
+	uint64_t tmp_bits[256];
+	const uint64_t *bits = cache_tile_bits(c, d, tx, ty, dst ? L : 0, tmp_bits, 256);
 	t_shift = L;
-	if (dst || !compose_over_backdrop(c, d, t, r, buf)) {
+	if (dst || !compose_over_backdrop(c, d, t, r, buf, bits, c->idx_words)) {
 		int64_t n = (int64_t)w * h;
 		memset(buf, 0, (size_t)n * 4 * sizeof(float));
 		float *base_alpha = scratch_get(2, (size_t)n);
 		PC_COUNT(C_PIXELS_COMPOSED, n);
 		if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(d, r, buf);
-		else compose_list(d, 0, first_layer(d, r), r, buf, NULL, NULL, base_alpha, 0);
+		else compose_range_bits(d, compose_first_layer_bits(d, r, bits, c->idx_words), d->nlayers, r, buf, base_alpha, bits, c->idx_words);
 	}
 	t_shift = 0;
 	}

@@ -9,6 +9,8 @@
  * transform is applied (app_transform_commit) or on cancel. Effects are hidden while it is open. */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "plat.h"
+#include "trace/trace.h"
 #include <string.h>
 
 #define TEX_MAX 4096
@@ -31,6 +33,8 @@ static struct {
 	double quad[4][2];
 	Rect last;             /* where the preview drew last */
 	bool built;
+	float *buf;
+	size_t buf_cap;
 } g;
 
 /* The layer over its document rect sr into an RGBA8 texture of at most TEX_MAX a side, one source
@@ -62,21 +66,23 @@ static void build_tex(TfpLayer *t, const Surface *px, const Layer *mask, int ox,
 }
 
 /* Bilinear over premultiplied texels at texture position (fx, fy): straight RGBA in out. */
-static void tex_sample(const TfpLayer *t, double fx, double fy, float out[4]) {
-	int x0 = (int)floor(fx), y0 = (int)floor(fy);
-	double ax = fx - x0, ay = fy - y0;
-	double ws[4] = { (1 - ax) * (1 - ay), ax * (1 - ay), (1 - ax) * ay, ax * ay };
+static void tex_sample(const TfpLayer *t, float fx, float fy, float out[4]) {
+	int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+	float ax = fx - (float)x0, ay = fy - (float)y0;
+	float omx = 1.0f - ax, omy = 1.0f - ay;
+	float ws[4] = { omx * omy, ax * omy, omx * ay, ax * ay };
 	int xs[4] = { x0, x0 + 1, x0, x0 + 1 }, ys[4] = { y0, y0, y0 + 1, y0 + 1 };
-	double r = 0, gr = 0, b = 0, a = 0;
+	float r = 0.0f, gr = 0.0f, b = 0.0f, a = 0.0f;
 	for (int i = 0; i < 4; i++) {
 		if (xs[i] < 0 || ys[i] < 0 || xs[i] >= t->tw || ys[i] >= t->th) continue;
 		const uint8_t *p = t->tex + ((size_t)ys[i] * t->tw + xs[i]) * 4;
-		double w = ws[i] * p[3];
+		float w = ws[i] * (float)p[3];
 		r += p[0] * w; gr += p[1] * w; b += p[2] * w; a += w;
 	}
-	if (a <= 1e-9) { out[0] = out[1] = out[2] = out[3] = 0; return; }
-	out[0] = (float)(r / a / 255.0); out[1] = (float)(gr / a / 255.0); out[2] = (float)(b / a / 255.0);
-	out[3] = (float)(a / 255.0);
+	if (a <= 1e-6f) { out[0] = out[1] = out[2] = out[3] = 0.0f; return; }
+	float inv = 1.0f / (a * 255.0f);
+	out[0] = r * inv; out[1] = gr * inv; out[2] = b * inv;
+	out[3] = a / 255.0f;
 }
 
 bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
@@ -136,6 +142,35 @@ bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
 	return true;
 }
 
+typedef struct {
+	const TfpLayer *t;
+	float *buf;
+	int gx0, gy0, gw, step;
+	double sw, sh, front;
+	Homography inv;
+	bool has_base;
+} TfpWarpJob;
+
+static void tfp_warp_row(void *ctx, int y) {
+	const TfpWarpJob *j = ctx;
+	const TfpLayer *t = j->t;
+	double dy = j->gy0 + y * j->step + 0.5;
+	float *row = j->buf + (size_t)y * j->gw * 4;
+	for (int x = 0; x < j->gw; x++) {
+		double dx = j->gx0 + x * j->step + 0.5;
+		if (j->front * (j->inv.m[6] * dx + j->inv.m[7] * dy + j->inv.m[8]) <= 1e-9) continue;
+		double u, v;
+		homography_apply(&j->inv, dx, dy, &u, &v);
+		double fx = (u - t->src.x0) / j->sw * t->tw - 0.5, fy = (v - t->src.y0) / j->sh * t->th - 0.5;
+		if (fx < -1.0 || fy < -1.0 || fx > t->tw || fy > t->th) continue;
+		float sp[4], *o = row + (size_t)x * 4;
+		tex_sample(t, (float)fx, (float)fy, sp);
+		if (sp[3] <= 0.0f) continue;
+		if (j->has_base) composite(BLEND_NORMAL, o, sp, 1.0f, o);
+		else { o[0] = sp[0]; o[1] = sp[1]; o[2] = sp[2]; o[3] = sp[3]; }
+	}
+}
+
 /* Rebuild the preview pixels when the quad moved (or the view's level changed). */
 void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	if (!g.on) return;
@@ -144,6 +179,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	CompCache *c = &s->cache;
 	bool relevel = c->bd && c->preview_level != c->bd_level;
 	if (g.built && !relevel && !memcmp(g.quad, quad, sizeof g.quad)) return;
+	PC_ZONE_BEGIN("tf.preview", CAT_UI);
 	if (relevel) { /* zoomed while transforming: keep the backdrop at the new level */
 		int lo = d->nlayers, hi = -1;
 		for (int i = 0; i < g.n; i++) { lo = imin(lo, g.l[i].idx); hi = imax(hi, g.l[i].idx); }
@@ -152,7 +188,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	memcpy(g.quad, quad, sizeof g.quad);
 	g.built = true;
 	Homography h, inv;
-	if (!homography_rect_to_quad(rect, quad, &h) || !homography_inverse(&h, &inv)) return;
+	if (!homography_rect_to_quad(rect, quad, &h) || !homography_inverse(&h, &inv)) { PC_ZONE_END(); return; }
 	double minx = 1e18, miny = 1e18, maxx = -1e18, maxy = -1e18;
 	for (int i = 0; i < 4; i++) {
 		minx = fmin(minx, quad[i][0]); maxx = fmax(maxx, quad[i][0]);
@@ -166,36 +202,34 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	int gw = bb.x1 > gx0 ? (bb.x1 - 1 - gx0) / step + 1 : 0, gh = bb.y1 > gy0 ? (bb.y1 - 1 - gy0) / step + 1 : 0;
 	double cx = (quad[0][0] + quad[2][0]) * 0.5, cy = (quad[0][1] + quad[2][1]) * 0.5;
 	double front = (inv.m[6] * cx + inv.m[7] * cy + inv.m[8]) >= 0.0 ? 1.0 : -1.0;
-	float *buf = gw > 0 && gh > 0 ? xmalloc((size_t)gw * gh * 4 * sizeof(float)) : NULL;
+	size_t need = gw > 0 && gh > 0 ? (size_t)gw * gh * 4 : 0;
+	if (need > g.buf_cap) {
+		xfree(g.buf);
+		g.buf = xmalloc(need * sizeof(float));
+		g.buf_cap = need;
+	}
+	float *buf = need > 0 ? g.buf : NULL;
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
 		Layer *l = &d->layers[t->idx];
 		surface_free(&l->pixels);
 		surface_clone(&l->pixels, &t->base);
 		if (!buf) continue;
-		surface_read_rgba_step(&t->base, gx0, gy0, gw, gh, step, buf);
-		double sw = fmax(rect_w(t->src), 1), sh = fmax(rect_h(t->src), 1);
-		for (int y = 0; y < gh; y++)
-			for (int x = 0; x < gw; x++) {
-				double dx = gx0 + x * step + 0.5, dy = gy0 + y * step + 0.5;
-				if (front * (inv.m[6] * dx + inv.m[7] * dy + inv.m[8]) <= 1e-9) continue;
-				double u, v;
-				homography_apply(&inv, dx, dy, &u, &v);
-				double fx = (u - t->src.x0) / sw * t->tw - 0.5, fy = (v - t->src.y0) / sh * t->th - 0.5;
-				if (fx < -1.0 || fy < -1.0 || fx > t->tw || fy > t->th) continue;
-				float sp[4], *o = buf + ((size_t)y * gw + x) * 4;
-				tex_sample(t, fx, fy, sp);
-				if (sp[3] > 0.0f) composite(BLEND_NORMAL, o, sp, 1.0f, o);
-			}
-		surface_write_rgba_step(&l->pixels, gx0, gy0, gw, gh, step, buf);
+		bool has_base = t->base.count > 0 || t->base.def[pf_channels(t->base.fmt) - 1] > 0.0f;
+		if (has_base) surface_read_rgba_step(&t->base, gx0, gy0, gw, gh, step, buf);
+		else memset(buf, 0, need * sizeof(float));
+		TfpWarpJob job = { t, buf, gx0, gy0, gw, step, fmax(rect_w(t->src), 1), fmax(rect_h(t->src), 1), front, inv, has_base };
+		par_for(gh, tfp_warp_row, &job);
+		if (has_base) surface_write_rgba_step(&l->pixels, gx0, gy0, gw, gh, step, buf);
+		else surface_write_rgba_step_sparse(&l->pixels, gx0, gy0, gw, gh, step, buf);
 	}
-	xfree(buf);
 	session_invalidate(s, rect_union(g.last, bb));
 	g.last = bb;
+	PC_ZONE_END();
 }
 
 void tf_preview_end(App *a) {
-	if (!g.on) { xfree(g.l); g.l = NULL; g.n = 0; return; }
+	if (!g.on) { xfree(g.l); g.l = NULL; g.n = 0; xfree(g.buf); g.buf = NULL; g.buf_cap = 0; return; }
 	Session *s = &a->s;
 	Document *d = s->doc;
 	Rect area = g.last;
@@ -218,6 +252,9 @@ void tf_preview_end(App *a) {
 	g.l = NULL;
 	g.n = 0;
 	g.on = false;
+	xfree(g.buf);
+	g.buf = NULL;
+	g.buf_cap = 0;
 	if (d) {
 		cache_backdrop_end(&s->cache);
 		session_invalidate(s, rect_isect(area, doc_bounds(d)));
