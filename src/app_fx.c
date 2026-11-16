@@ -726,7 +726,8 @@ void app_draw_fx_dialog(App *a) {
 		if (a->fx_preview) session_refresh_layer_fx(&a->s, l);
 		else {
 			Rect old_b = layer_fx_bounds(l);
-			fx_stack_free(l->fx_stack);
+			fx_stack_release(l->fx_stack);
+			l->fx_stack = NULL;
 			if (a->fx_saved.on && a->fx_saved.n > 0) {
 				char ferr[64] = "";
 				psd_fx_build(l, &a->fx_saved, d, layer_fx_stack_mut(l), NULL, ferr, sizeof ferr);
@@ -740,7 +741,7 @@ void app_draw_fx_dialog(App *a) {
 	bool close = ui_text_button(u, uid("fx.cancel", 0), cancel, "Cancel", false, true) || (!pop_esc && u->focus == 0 && ui_key(u, VK_ESCAPE));
 	if (close || go) g_fx_grad_open = false;
 	if (close) {
-		if (a->fx_saved.on || a->fx_saved.n > 0) *layer_fx_mut(l) = a->fx_saved;
+		if (a->fx_saved.on || a->fx_saved.n > 0) layer_fx_assign(l, &a->fx_saved);
 		else layer_fx_drop(l);
 		fx_restore_state(a, l);
 		session_refresh_layer_fx(&a->s, l);

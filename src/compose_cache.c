@@ -294,6 +294,41 @@ static bool idx_update_range(CompCache *c, const Document *d, int lo, int hi) {
 	return true;
 }
 
+static bool idx_group_is_local(const Document *d, uint64_t gid, int depth) {
+	if (depth > 8) return false;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *ch = &d->layers[i];
+		if (ch->parent_id != gid || !ch->visible) continue;
+		if (layer_has_fx_idx(ch)) return false;
+		if (ch->kind == LAYER_GROUP) {
+			if (!idx_group_is_local(d, ch->id, depth + 1)) return false;
+		} else if (ch->kind != LAYER_RASTER || ch->pixels.def[pf_channels(ch->pixels.fmt) - 1] != 0.0f) {
+			return false;
+		}
+	}
+	return true;
+}
+
+static void idx_mark_group_tiles(CompCache *c, const Document *d, int group_li, uint64_t gid, int words, int depth) {
+	if (depth > 8) return;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *ch = &d->layers[i];
+		if (ch->parent_id != gid || !ch->visible) continue;
+		if (ch->kind == LAYER_GROUP) { idx_mark_group_tiles(c, d, group_li, ch->id, words, depth + 1); continue; }
+		const Surface *s = &ch->pixels;
+		if (!s->slots || s->count == 0) continue;
+		for (int k = 0; k < s->cap; k++) {
+			if (!s->slots[k].t) continue;
+			int x0 = imax(0, s->slots[k].x * TILE_SIZE + ch->ox), y0 = imax(0, s->slots[k].y * TILE_SIZE + ch->oy);
+			int x1 = imin(c->w, s->slots[k].x * TILE_SIZE + ch->ox + TILE_SIZE), y1 = imin(c->h, s->slots[k].y * TILE_SIZE + ch->oy + TILE_SIZE);
+			if (x0 >= x1 || y0 >= y1) continue;
+			for (int ty = tile_of(y0); ty <= tile_of(y1 - 1); ty++)
+				for (int tx = tile_of(x0); tx <= tile_of(x1 - 1); tx++)
+					idx_set_tile(c->idx_tiles, c->tw, words, tx, ty, group_li);
+		}
+	}
+}
+
 static void ensure_layer_index(CompCache *c, const Document *d) {
 	if (!d || d->nlayers <= 0 || c->tw <= 0 || c->th <= 0) return;
 	int words = (d->nlayers + 63) >> 6;
@@ -323,6 +358,12 @@ static void ensure_layer_index(CompCache *c, const Document *d) {
 		if (!l->clipped) { base_vis = l->visible; base_idx = li; }
 		if (!l->visible || (l->clipped && !base_vis)) continue;
 		bool fx = layer_has_fx_idx(l);
+		if (l->kind == LAYER_GROUP && !fx && !l->clipped &&
+			!(li + 1 < d->nlayers && d->layers[li + 1].clipped && d->layers[li + 1].parent_id == 0) &&
+			idx_group_is_local(d, l->id, 0)) {
+			idx_mark_group_tiles(c, d, li, l->id, words, 0);
+			continue;
+		}
 		bool local = (l->kind == LAYER_RASTER && !fx && l->pixels.def[pf_channels(l->pixels.fmt) - 1] == 0.0f);
 		if (!local) {
 			global[li >> 6] |= 1ULL << (li & 63);

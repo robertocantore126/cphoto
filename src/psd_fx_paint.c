@@ -745,21 +745,19 @@ void layer_rebuild_fx(const Document *d, Layer *l) {
 	bool fx_ok = l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"));
 	bool need = fx_ok && l->fx && l->fx->on && l->fx->n > 0;
 	if (!need || !l->visible || l->opacity <= 0.0f) {
-		if (l->fx_stack) {
-			fx_stack_free(l->fx_stack);
-			xfree(l->fx_stack);
-			l->fx_stack = NULL;
-		}
+		fx_stack_release(l->fx_stack);
+		l->fx_stack = NULL;
 		l->fx_dirty = need;
 		return;
 	}
 	l->fx_dirty = false;
-	if (l->fx_stack) fx_stack_free(l->fx_stack);
+	fx_stack_release(l->fx_stack);
+	l->fx_stack = NULL;
 	char err[64] = "";
 	FxStack *st = layer_fx_stack_mut(l);
 	psd_fx_build(l, l->fx, d, st, NULL, err, sizeof err);
 	if (st->next == 0 && st->nover == 0) {
-		xfree(l->fx_stack);
+		fx_stack_release(l->fx_stack);
 		l->fx_stack = NULL;
 	}
 }

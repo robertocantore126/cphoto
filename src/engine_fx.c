@@ -66,10 +66,10 @@ void layer_fx_set(Session *s, int i, const Fx *fx, bool commit) {
 	if (!fx_kind_supported(l)) return;
 	if (!fx_equal(l->fx, fx)) {
 		if (fx->n == 0 && !fx->on) {
-			if (l->fx) { xfree(l->fx); l->fx = NULL; }
+			fx_release(l->fx); l->fx = NULL;
 			l->fx_expanded = false;
 		} else {
-			*layer_fx_mut(l) = *fx;
+			layer_fx_assign(l, fx);
 			if (l->fx->n > 0) l->fx_expanded = true;
 		}
 		session_refresh_layer_fx(s, l);
@@ -94,9 +94,10 @@ void layer_fx_toggle_all(Session *s, int i) {
 	if (!d || i < 0 || i >= d->nlayers) return;
 	Layer *l = &d->layers[i];
 	if (!l->fx || l->fx->n == 0) return;
-	l->fx->on = !l->fx->on;
+	Fx *fx = layer_fx_mut(l);
+	fx->on = !fx->on;
 	session_refresh_layer_fx(s, l);
-	history_push(s, l->fx->on ? "Show Layer Effects" : "Hide Layer Effects");
+	history_push(s, fx->on ? "Show Layer Effects" : "Hide Layer Effects");
 }
 
 void layer_fx_toggle_one(Session *s, int i, int effect_index) {
@@ -104,10 +105,11 @@ void layer_fx_toggle_one(Session *s, int i, int effect_index) {
 	if (!d || i < 0 || i >= d->nlayers) return;
 	Layer *l = &d->layers[i];
 	if (!l->fx || effect_index < 0 || effect_index >= l->fx->n) return;
-	l->fx->e[effect_index].enabled = !l->fx->e[effect_index].enabled;
-	if (l->fx->e[effect_index].enabled) l->fx->on = true;
+	Fx *fx = layer_fx_mut(l);
+	fx->e[effect_index].enabled = !fx->e[effect_index].enabled;
+	if (fx->e[effect_index].enabled) fx->on = true;
 	session_refresh_layer_fx(s, l);
-	history_push(s, l->fx->e[effect_index].enabled ? "Show Layer Effect" : "Hide Layer Effect");
+	history_push(s, fx->e[effect_index].enabled ? "Show Layer Effect" : "Hide Layer Effect");
 }
 
 static void fx_pat_add(DocPattern *arr, int *n, const Document *d, const char *pid) {
@@ -166,7 +168,7 @@ bool layer_fx_paste(Session *s, int i) {
 	Layer *l = &d->layers[i];
 	if (!fx_kind_supported(l)) return false;
 	fx_pats_give(d, s->clip_fx_pats, s->n_clip_fx_pats);
-	*layer_fx_mut(l) = s->clip_fx;
+	layer_fx_assign(l, &s->clip_fx);
 	if (l->fx->n > 0) l->fx_expanded = true;
 	session_refresh_layer_fx(s, l);
 	history_push(s, "Paste Layer Style");
@@ -181,8 +183,9 @@ bool layer_fx_scale(Session *s, int i, float factor) {
 	Layer *l = &d->layers[i];
 	if (!l->fx || l->fx->n <= 0) return false;
 	float f = fclamp_fx(factor, 0.01f, 10.0f);
-	for (int k = 0; k < l->fx->n; k++) {
-		FxEffect *e = &l->fx->e[k];
+	Fx *fx = layer_fx_mut(l);
+	for (int k = 0; k < fx->n; k++) {
+		FxEffect *e = &fx->e[k];
 		e->size = fclamp_fx(e->size * f, 0.0f, 250.0f);
 		e->distance = fclamp_fx(e->distance * f, 0.0f, 30000.0f);
 		e->soften = fclamp_fx(e->soften * f, 0.0f, 250.0f);
@@ -207,7 +210,7 @@ bool layer_fx_create_layers(Session *s, int i) {
 	snprintf(base, sizeof base, "%s", l->name);
 	FxStack *st = l->fx_stack;
 	l->fx_stack = NULL;
-	if (l->fx) { xfree(l->fx); l->fx = NULL; }
+	fx_release(l->fx); l->fx = NULL;
 	l->fx_expanded = false;
 	bool was_active = (d->active == i);
 	int cur = i;
@@ -252,7 +255,7 @@ void doc_fx_hide_all(Session *s, bool hide) {
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = &d->layers[i];
 		if (!l->fx || l->fx->n <= 0 || l->fx->on == !hide) continue;
-		l->fx->on = !hide;
+		layer_fx_mut(l)->on = !hide;
 		session_refresh_layer_fx(s, l);
 		any = true;
 	}

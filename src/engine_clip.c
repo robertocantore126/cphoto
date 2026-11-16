@@ -102,7 +102,7 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 	surface_prune(&l.pixels);
 	if (s->has_clip_layer_fx && s->clip_seq == plat_clipboard_sequence()) {
 		fx_pats_give(d, s->clip_layer_fx_pats, s->n_clip_layer_fx_pats); /* from another document */
-		*layer_fx_mut(&l) = s->clip_layer_fx;
+		layer_fx_assign(&l, &s->clip_layer_fx);
 		if (l.fx->n > 0) l.fx_expanded = true;
 	}
 	d->active = doc_insert_layer(d, d->active + 1, &l);

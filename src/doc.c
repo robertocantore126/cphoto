@@ -52,27 +52,50 @@ void fx_stack_clone(FxStack *dst, const FxStack *src) {
 	for (int i = 0; i < src->nover; i++) surface_clone(&dst->over[i].pixels, &src->over[i].pixels);
 }
 
+static Fx *fx_retain(Fx *f) { if (f) plat_inc(&f->refs); return f; }
+void fx_release(Fx *f) { if (f && plat_dec(&f->refs) <= 0) xfree(f); }
+static FxStack *fx_stack_retain(FxStack *st) { if (st) plat_inc(&st->refs); return st; }
+void fx_stack_release(FxStack *st) {
+	if (!st || plat_dec(&st->refs) > 0) return;
+	fx_stack_free(st);
+	xfree(st);
+}
+
 Fx *layer_fx_mut(Layer *l) {
-	if (!l->fx) l->fx = xcalloc(1, sizeof *l->fx);
-	return l->fx;
+	if (!l->fx) { l->fx = xcalloc(1, sizeof *l->fx); l->fx->refs = 1; return l->fx; }
+	if (l->fx->refs <= 1) return l->fx;
+	Fx *n = xmalloc(sizeof *n);
+	*n = *l->fx;
+	n->refs = 1;
+	fx_release(l->fx);
+	l->fx = n;
+	return n;
+}
+
+void layer_fx_assign(Layer *l, const Fx *src) {
+	Fx *d = layer_fx_mut(l);
+	long r = d->refs;
+	*d = *src;
+	d->refs = r;
 }
 
 FxStack *layer_fx_stack_mut(Layer *l) {
-	if (!l->fx_stack) l->fx_stack = xcalloc(1, sizeof *l->fx_stack);
-	return l->fx_stack;
+	if (!l->fx_stack) { l->fx_stack = xcalloc(1, sizeof *l->fx_stack); l->fx_stack->refs = 1; return l->fx_stack; }
+	if (l->fx_stack->refs <= 1) return l->fx_stack;
+	FxStack *n = xcalloc(1, sizeof *n);
+	fx_stack_clone(n, l->fx_stack);
+	n->refs = 1;
+	fx_stack_release(l->fx_stack);
+	l->fx_stack = n;
+	return n;
 }
 
 void layer_fx_drop(Layer *l) {
 	if (!l) return;
-	if (l->fx_stack) {
-		fx_stack_free(l->fx_stack);
-		xfree(l->fx_stack);
-		l->fx_stack = NULL;
-	}
-	if (l->fx) {
-		xfree(l->fx);
-		l->fx = NULL;
-	}
+	fx_stack_release(l->fx_stack);
+	l->fx_stack = NULL;
+	fx_release(l->fx);
+	l->fx = NULL;
 }
 
 Rect layer_fx_bounds(const Layer *l) {
@@ -246,16 +269,8 @@ void layer_clone(Layer *dst, const Layer *src) {
 	dst->smart = smart_retain(src->smart);
 	dst->text = text_retain(src->text);
 	dst->shape = shape_retain(src->shape);
-	dst->fx = NULL;
-	dst->fx_stack = NULL;
-	if (src->fx && (src->fx->on || src->fx->n > 0)) {
-		dst->fx = xmalloc(sizeof *dst->fx);
-		*dst->fx = *src->fx;
-	}
-	if (src->fx_stack && (src->fx_stack->next > 0 || src->fx_stack->nover > 0)) {
-		dst->fx_stack = xmalloc(sizeof *dst->fx_stack);
-		fx_stack_clone(dst->fx_stack, src->fx_stack);
-	}
+	dst->fx = fx_retain(src->fx);
+	dst->fx_stack = fx_stack_retain(src->fx_stack);
 }
 
 static void doc_reserve(Document *d, int n) {

@@ -153,7 +153,7 @@ static void handle_fx_badge_drop(App *a, int dst) {
 	if (!d || src < 0 || src >= d->nlayers || dst < 0 || dst >= d->nlayers || src == dst) return;
 	if ((d->layers[dst].kind != LAYER_RASTER && !(d->layers[dst].kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))) ||
 		!d->layers[src].fx || d->layers[src].fx->n <= 0) return;
-	*layer_fx_mut(&d->layers[dst]) = *d->layers[src].fx;
+	layer_fx_assign(&d->layers[dst], d->layers[src].fx);
 	d->layers[dst].fx_expanded = true;
 	bool copy = (a->ui.mods & KMOD_ALT) != 0;
 	if (!copy) {

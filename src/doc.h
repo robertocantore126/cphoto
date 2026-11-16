@@ -206,6 +206,7 @@ typedef struct {
 } FxEffect;
 
 typedef struct {
+	volatile long refs;
 	bool on;            /* the master "Layer Effects" switch */
 	int n;
 	FxEffect e[FX_MAX_EFFECTS];
@@ -224,6 +225,7 @@ typedef struct {
 } FxPlane;
 
 typedef struct {
+	volatile long refs;
 	FxPlane ext[FX_MAX_LAYERS];
 	int next;
 	FxPlane over[FX_MAX_LAYERS];
@@ -331,8 +333,11 @@ void layer_clone(Layer *dst, const Layer *src);
 void fx_stack_free(FxStack *st);
 void fx_stack_clone(FxStack *dst, const FxStack *src);
 Fx *layer_fx_mut(Layer *l);
+void layer_fx_assign(Layer *l, const Fx *src);
 FxStack *layer_fx_stack_mut(Layer *l);
 void layer_fx_drop(Layer *l);
+void fx_release(Fx *fx);
+void fx_stack_release(FxStack *st);
 SmartData *smart_retain(SmartData *s);
 void smart_release(SmartData *s);
 SmartData *layer_smart_mut(Layer *l);

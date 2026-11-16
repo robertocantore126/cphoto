@@ -342,17 +342,16 @@ static void attach_psd_fx(const PsdLayer *pl, const Document *d, Layer *l, PsdRe
 		fx.has_ref = pl->has_fxrp;
 		fx.ref[0] = pl->fxrp[0];
 		fx.ref[1] = pl->fxrp[1];
-		*layer_fx_mut(l) = fx;
+		layer_fx_assign(l, &fx);
 		l->fx_expanded = l->fx->n > 0;
 		char ferr[128] = "";
 		FxStack *fst = layer_fx_stack_mut(l);
 		if (!psd_fx_build(l, l->fx, d, fst, &st, ferr, sizeof ferr)) {
 			fx_skipped_add(&st, ferr[0] ? ferr : "an effect that could not be built");
-			fx_stack_free(fst);
-			xfree(l->fx_stack);
+			fx_stack_release(l->fx_stack);
 			l->fx_stack = NULL;
 		} else if (fst->next == 0 && fst->nover == 0) {
-			xfree(l->fx_stack);
+			fx_stack_release(l->fx_stack);
 			l->fx_stack = NULL;
 		} else {
 			rep->fx_layers += fst->next + fst->nover;

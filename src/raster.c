@@ -2,6 +2,7 @@
 #include "raster.h"
 #include "plat.h"
 #include "trace/trace.h"
+#include <emmintrin.h>
 
 static inline uint32_t hash_xy(int x, int y) {
 	uint32_t h = (uint32_t)x * 0x9E3779B1u ^ ((uint32_t)y * 0x85EBCA77u + 0x632BE5ABu);
@@ -291,9 +292,16 @@ void surface_read_rgba_region(const Surface *s, Rect r, float *out) {
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
 				if (is_rgba8(s->fmt)) {
 					const uint8_t *p = t + base;
-					for (int x = tr.x0; x < tr.x1; x++, o += 4, p += 4) {
-						o[0] = p[0] * (1.0f / 255); o[1] = p[1] * (1.0f / 255); o[2] = p[2] * (1.0f / 255); o[3] = p[3] * (1.0f / 255);
+					int x = tr.x0, nx = tr.x1;
+					const __m128 inv = _mm_set1_ps(1.0f / 255); const __m128i z = _mm_setzero_si128();
+					for (; x + 4 <= nx; x += 4, o += 16, p += 16) {
+						__m128i raw = _mm_loadu_si128((const __m128i *)p), v16 = _mm_unpacklo_epi8(raw, z), v16h = _mm_unpackhi_epi8(raw, z);
+						_mm_storeu_ps(o, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(v16, z)), inv));
+						_mm_storeu_ps(o + 4, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(v16, z)), inv));
+						_mm_storeu_ps(o + 8, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(v16h, z)), inv));
+						_mm_storeu_ps(o + 12, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(v16h, z)), inv));
 					}
+					for (; x < nx; x++, o += 4, p += 4) { o[0] = p[0] * (1.0f / 255); o[1] = p[1] * (1.0f / 255); o[2] = p[2] * (1.0f / 255); o[3] = p[3] * (1.0f / 255); }
 				} else {
 					float px[MAX_CHANNELS];
 					for (int x = tr.x0; x < tr.x1; x++, o += 4, base += n) {
