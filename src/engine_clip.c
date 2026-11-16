@@ -5,13 +5,21 @@
 #include "trace/trace.h"
 #include <stdio.h>
 
-/* The region a copy takes: the selection's bounds, or the whole canvas (Photoshop copies the
- * canvas when nothing is selected). */
-static Rect copy_rect(Document *d) { return d->has_selection ? sel_bounds(d) : doc_bounds(d); }
+/* The region a copy takes: the selection's bounds, the whole canvas for Copy Merged, or the
+ * active layer's full content bounds (including pixels outside the canvas, as in Photoshop). */
+static Rect copy_rect(Document *d, bool merged) {
+	if (d->has_selection) return sel_bounds(d);
+	if (merged) return doc_bounds(d);
+	const Layer *al = doc_active(d);
+	Rect cb = al ? surface_content_bounds(&al->pixels) : rect_make(0, 0, 0, 0);
+	if (!rect_is_empty(cb)) return rect_make(cb.x0 + al->ox, cb.y0 + al->oy, cb.x1 + al->ox, cb.y1 + al->oy);
+	return doc_bounds(d);
+}
 
 /* Straight RGBA8 of r from the active layer (or the composite), cut to the selection. */
 static uint8_t *grab(Session *s, Rect r, bool merged) {
 	Document *d = s->doc;
+	const Layer *al = doc_active(d);
 	int w = rect_w(r), h = rect_h(r);
 	uint8_t *out = pc_alloc((size_t)w * h * 4, MEM_IO);
 	float *buf = xmalloc((size_t)w * 4 * sizeof(float));
@@ -19,7 +27,7 @@ static uint8_t *grab(Session *s, Rect r, bool merged) {
 	for (int y = r.y0; y < r.y1; y++) {
 		Rect row = rect_make(r.x0, y, r.x1, y + 1);
 		if (merged) compose_region(d, row, buf);
-		else surface_read_rgba_region(&doc_active(d)->pixels, row, buf);
+		else surface_read_rgba_region(&al->pixels, rect_make(r.x0 - al->ox, y - al->oy, r.x1 - al->ox, y - al->oy + 1), buf);
 		if (sel) surface_read_mask_region(&d->selection, row, sel);
 		uint8_t *o = out + (size_t)(y - r.y0) * w * 4;
 		for (int x = 0; x < w; x++) {
@@ -34,7 +42,7 @@ static uint8_t *grab(Session *s, Rect r, bool merged) {
 }
 
 static bool copy_to_clipboard(Session *s, bool merged) {
-	Rect r = copy_rect(s->doc);
+	Rect r = copy_rect(s->doc, merged);
 	if (rect_is_empty(r)) {
 		snprintf(s->status, sizeof s->status, "Could not copy: the selected area is empty.");
 		return false;
@@ -83,7 +91,7 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 	char name[96];
 	doc_unique_layer_name(d, "Layer", name, sizeof name);
 	layer_init(&l, d, name);
-	Rect r = rect_isect(rect_xywh(x, y, w, h), doc_bounds(d));
+	Rect r = rect_xywh(x, y, w, h);
 	float *row = xmalloc((size_t)imax(1, rect_w(r)) * 4 * sizeof(float));
 	for (int yy = r.y0; yy < r.y1; yy++) {
 		const uint8_t *src = px + ((size_t)(yy - y) * w + (r.x0 - x)) * 4;
@@ -103,7 +111,7 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 		s->sel_changed = true;
 	}
 	Layer *ins = doc_active(d);
-	Rect inv = (ins && ins->fx) ? rect_union(r, layer_fx_bounds(ins)) : r;
+	Rect inv = rect_isect((ins && ins->fx) ? rect_union(r, layer_fx_bounds(ins)) : r, doc_bounds(d));
 	session_invalidate(s, inv);
 	history_push(s, "Paste");
 	snprintf(s->status, sizeof s->status, "Pasted %d \xC3\x97 %d px as %s", w, h, name);
@@ -125,7 +133,7 @@ static void paste(Session *s, bool in_place) {
 	}
 	Document *d = s->doc;
 	int x, y;
-	if (in_place && s->clip_seq == plat_clipboard_sequence()) {
+	if ((in_place || !d->has_selection) && s->clip_seq == plat_clipboard_sequence()) {
 		x = s->clip_x;
 		y = s->clip_y;
 	} else if (d->has_selection) {

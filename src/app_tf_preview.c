@@ -113,7 +113,7 @@ bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
 			surface_free(&lifted);
 			t->base = rest;
 		} else {
-			Rect sr = rect_isect(engine_transform_bounds(d, l), doc_bounds(d));
+			Rect sr = engine_transform_bounds(d, l);
 			if (n > 1 || d->has_selection) { /* the whole layer */
 				Rect cb = surface_content_bounds(&l->pixels);
 				sr = rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy);
