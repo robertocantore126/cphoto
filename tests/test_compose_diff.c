@@ -666,7 +666,8 @@ int main(void) {
 		par_for(s.cache.tw * s.cache.th, ref_tile_fn, &job);
 		long long diff = 0;
 		for (size_t i = 0; i < n; i++) diff += s.cache.lvl[0][i] != ref[i];
-		const uint8_t *bg = cache_px(&s.cache, 0, 500, 500);
+		uint8_t bg[4];
+		cache_px_copy(&s.cache, 0, 500, 500, bg);
 		if (diff || bg[0] != 255 || bg[1] != 255 || bg[2] != 255) {
 			printf("  clipped adjustment on small layer: %lld bytes differ, bg=(%d,%d,%d)  FAIL\n",
 				diff, bg[0], bg[1], bg[2]);

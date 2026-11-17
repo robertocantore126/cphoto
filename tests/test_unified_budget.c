@@ -28,8 +28,10 @@ static void test_unified_budget_and_eviction(void) {
 
 	/* Put 8 display tiles (8 * 256 KB = 2 MB) into CompTileCache */
 	for (int i = 0; i < 8; i++) {
-		uint8_t *p = comp_tile_cache_put(&c, i == 0 ? 0 : 1, i, 0);
+		int slot = -1;
+		uint8_t *p = comp_tile_cache_put_pin(&c, i == 0 ? 0 : 1, i, 0, &slot);
 		memset(p, (uint8_t)(i + 1), (size_t)TILE_SIZE * TILE_SIZE * 4);
+		comp_tile_cache_unpin(&c, slot);
 	}
 	SpillStats s2;
 	spill_stats(&s2);
@@ -43,7 +45,7 @@ static void test_unified_budget_and_eviction(void) {
 	spill_stats(&s3);
 	check(s3.resident <= target, "spill_evict_to evicts CompTileCache down to target");
 	/* Level-0 tile (0,0) had higher rebuild cost (4 vs 1), so it should survive longer than level-1 tiles */
-	check(cache_tile_ptr(&c, 0, 0, 0) != NULL, "high-cost level-0 display tile retained over cheaper mip tiles");
+	check(cache_has_tile(&c, 0, 0, 0), "high-cost level-0 display tile retained over cheaper mip tiles");
 
 	cache_free(&c);
 	SpillStats s4;

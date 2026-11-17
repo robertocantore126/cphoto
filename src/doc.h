@@ -345,6 +345,7 @@ void doc_free_fields(Document *d);
 bool doc_pattern_add(Document *d, const char *id, const char *name, int w, int h, uint8_t *rgba);
 const DocPattern *doc_pattern_find(const Document *d, const char *id);
 void doc_set_icc(Document *d, const uint8_t *data, size_t len, const char *name);
+void doc_detach_lazy(Document *d);
 void doc_free(Document *d);
 
 void layer_init(Layer *l, const Document *d, const char *name);

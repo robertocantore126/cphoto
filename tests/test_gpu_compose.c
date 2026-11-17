@@ -144,6 +144,36 @@ int main(void) {
 		snprintf(msg, sizeof msg, "GPU view after layer move matches ref (diff %.6f)", mdiff);
 		check(rok && mdiff <= 2e-3f, msg);
 
+		/* 4096x4096 3-layer fit view (zoom = 0.25, mip_shift = 2): must not thrash atlas */
+		Document *big = doc_new(4096, 4096, MODE_RGB, SAMPLE_U8, NULL, "big4k");
+		float c0[4] = { 0.2f, 0.4f, 0.8f, 1.0f }, c1[4] = { 0.8f, 0.2f, 0.2f, 0.5f }, c2[4] = { 0.1f, 0.9f, 0.3f, 0.5f };
+		surface_fill_rect(&doc_layer_mut(big, 0)->pixels, rect_xywh(0, 0, 4096, 4096), c0);
+		for (int li = 1; li < 3; li++) {
+			Layer bl;
+			layer_init(&bl, big, li == 1 ? "L1" : "L2");
+			surface_fill_rect(&bl.pixels, rect_xywh(0, 0, 4096, 4096), li == 1 ? c1 : c2);
+			bl.opacity = 0.5f;
+			doc_insert_layer(big, big->nlayers, &bl);
+		}
+		Rect fit_cr = rect_make(0, 0, 1024, 1024);
+		float *fit_gpu = xmalloc((size_t)1024 * 1024 * 4 * sizeof(float));
+		bool fit_ok = compose_view_gpu(vg, big, fit_cr, 0.0, 0.0, 0.25, 0xFF000000u, 0);
+		bool fit_read = fit_ok && plat_gpu_read_view_rgba(vg, 1024, 1024, fit_gpu);
+		float corner_ref[4];
+		compose_ref_region(big, rect_xywh(4000, 4000, 1, 1), 0, corner_ref);
+		float corner_diff = 0.0f;
+		if (fit_read) {
+			size_t idx = ((size_t)1000 * 1024 + 1000) * 4;
+			for (int k = 0; k < 4; k++) {
+				float df = fabsf(fit_gpu[idx + k] - corner_ref[k]);
+				if (df > corner_diff) corner_diff = df;
+			}
+		}
+		snprintf(msg, sizeof msg, "4096x4096 3-layer fit view (zoom 0.25) matches ref (diff %.6f)", corner_diff);
+		check(fit_read && corner_diff <= 2e-3f, msg);
+		xfree(fit_gpu);
+		doc_free(big);
+
 		plat_gpu_destroy(vg);
 	}
 

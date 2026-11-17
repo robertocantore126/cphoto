@@ -138,7 +138,7 @@ static const char *HLSL_VIEW_CS =
 "    float v_pan_x, v_pan_y, v_inv_zoom;\n"
 "    uint v_nlayers;\n"
 "    float4 v_bg_col;\n"
-"    uint v_checker_sz, v_pad0, v_pad1, v_pad2;\n"
+"    uint v_checker_sz, v_mip_shift, v_pad1, v_pad2;\n"
 "};\n"
 "struct GpuViewLayer {\n"
 "    int ox, oy;\n"
@@ -164,12 +164,14 @@ static const char *HLSL_VIEW_CS =
 "        view_out[tid.xy] = v_bg_col;\n"
 "        return;\n"
 "    }\n"
+"    int mx = dx >> v_mip_shift;\n"
+"    int my = dy >> v_mip_shift;\n"
 "    float4 d = float4(0, 0, 0, 0);\n"
 "    float base_a = 0.0;\n"
 "    for (uint li = 0u; li < v_nlayers; li++) {\n"
 "        GpuViewLayer L = vlayers[li];\n"
-"        int lx = dx - L.ox;\n"
-"        int ly = dy - L.oy;\n"
+"        int lx = mx - (L.ox >> v_mip_shift);\n"
+"        int ly = my - (L.oy >> v_mip_shift);\n"
 "        int tx = lx >> 8;\n"
 "        int ty = ly >> 8;\n"
 "        float sa = 0.0;\n"
@@ -213,7 +215,7 @@ typedef struct {
 	float pan_x, pan_y, inv_zoom;
 	uint32_t nlayers;
 	float bg_col[4];
-	uint32_t checker_sz, pad0, pad1, pad2;
+	uint32_t checker_sz, mip_shift, pad1, pad2;
 } GpuViewParamsCB;
 typedef struct {
 	int32_t ox, oy;
@@ -224,10 +226,11 @@ typedef struct {
 	uint32_t rgba_off, mask_off, pad;
 } GpuViewLayerCB;
 
-#define GPU_TEX_SLOTS 256
+#define GPU_TEX_SLOTS 512
 typedef struct {
 	uint64_t key;
 	uint32_t last_use;
+	uint32_t last_frame;
 } GpuTexSlot;
 
 #define GPU_ATLAS_SLOTS 256
@@ -263,6 +266,7 @@ struct PlatGpu {
 	GpuTexSlot rgba_slots[GPU_TEX_SLOTS];
 	GpuTexSlot mask_slots[GPU_TEX_SLOTS];
 	uint32_t tex_clock;
+	uint32_t frame_id;
 	uint16_t *f16_scratch; /* 256*256*4 fp16 staging buffer */
 };
 
@@ -568,76 +572,80 @@ static bool ensure_tex_atlas(PlatGpu *g) {
 	return true;
 }
 
-static int32_t tex_atlas_find(GpuTexSlot *slots, uint32_t *clock, uint64_t key) {
+static int32_t tex_atlas_find(GpuTexSlot *slots, uint32_t *clock, uint32_t frame_id, uint64_t key) {
 	if (key == 0) return -1;
 	for (int i = 0; i < GPU_TEX_SLOTS; i++) {
 		if (slots[i].key == key) {
 			slots[i].last_use = ++(*clock);
+			slots[i].last_frame = frame_id;
 			return i;
 		}
 	}
 	return -1;
 }
 
-static int32_t tex_atlas_alloc(GpuTexSlot *slots, uint32_t *clock, uint64_t key) {
-	int victim = 0;
+static int32_t tex_atlas_alloc(GpuTexSlot *slots, uint32_t *clock, uint32_t frame_id, uint64_t key) {
+	int victim = -1;
 	uint32_t oldest = UINT32_MAX;
 	for (int i = 0; i < GPU_TEX_SLOTS; i++) {
-		if (slots[i].key == key) { slots[i].last_use = ++(*clock); return i; }
+		if (slots[i].key == key) {
+			slots[i].last_use = ++(*clock);
+			slots[i].last_frame = frame_id;
+			return i;
+		}
 		if (slots[i].key == 0 && oldest != 0) { victim = i; oldest = 0; }
-		else if (slots[i].key != 0 && slots[i].last_use < oldest) { victim = i; oldest = slots[i].last_use; }
+		else if (slots[i].key != 0 && slots[i].last_frame != frame_id && slots[i].last_use < oldest) {
+			victim = i; oldest = slots[i].last_use;
+		}
 	}
+	if (victim < 0) return -2; /* atlas full for this frame */
 	slots[victim].key = key;
 	slots[victim].last_use = ++(*clock);
+	slots[victim].last_frame = frame_id;
 	return victim;
 }
 
-int32_t plat_gpu_atlas_find_rgba(PlatGpu *g, uint64_t key) {
+void plat_gpu_begin_frame(PlatGpu *g) {
+	if (!g) return;
+	EnterCriticalSection(&g->lock);
+	g->frame_id++;
+	if (g->frame_id == 0) g->frame_id = 1;
+	LeaveCriticalSection(&g->lock);
+}
+
+static int32_t atlas_upload_common(PlatGpu *g, GpuTexSlot *slots, bool is_mask, uint64_t key, const float *data) {
+	if (!g || key == 0 || !data) return -1;
+	EnterCriticalSection(&g->lock);
+	if (!ensure_tex_atlas(g)) { LeaveCriticalSection(&g->lock); return -1; }
+	int32_t slot = tex_atlas_find(slots, &g->tex_clock, g->frame_id, key);
+	if (slot >= 0) { LeaveCriticalSection(&g->lock); return slot; }
+	slot = tex_atlas_alloc(slots, &g->tex_clock, g->frame_id, key);
+	if (slot < 0) { LeaveCriticalSection(&g->lock); return slot; }
+	int ch = is_mask ? 1 : 4;
+	ID3D11Texture2D *tex = is_mask ? g->tex_mask : g->tex_rgba;
+	size_t n = (size_t)TILE_SIZE * TILE_SIZE * (size_t)ch;
+	for (size_t i = 0; i < n; i++) g->f16_scratch[i] = f32_to_f16(data[i]);
+	ID3D11DeviceContext_UpdateSubresource(g->ctx, (ID3D11Resource *)tex, (UINT)slot, NULL,
+		g->f16_scratch, (UINT)(TILE_SIZE * ch * sizeof(uint16_t)), 0);
+	LeaveCriticalSection(&g->lock);
+	return slot;
+}
+
+static int32_t atlas_find_common(PlatGpu *g, GpuTexSlot *slots, uint64_t key) {
 	if (!g || key == 0) return -1;
 	EnterCriticalSection(&g->lock);
-	int32_t s = tex_atlas_find(g->rgba_slots, &g->tex_clock, key);
+	int32_t s = tex_atlas_find(slots, &g->tex_clock, g->frame_id, key);
 	LeaveCriticalSection(&g->lock);
 	return s;
 }
 
+int32_t plat_gpu_atlas_find_rgba(PlatGpu *g, uint64_t key) { return atlas_find_common(g, g->rgba_slots, key); }
 int32_t plat_gpu_atlas_upload_rgba(PlatGpu *g, uint64_t key, const float *rgba_256x256) {
-	if (!g || key == 0 || !rgba_256x256) return -1;
-	EnterCriticalSection(&g->lock);
-	if (!ensure_tex_atlas(g)) { LeaveCriticalSection(&g->lock); return -1; }
-	int32_t existing = tex_atlas_find(g->rgba_slots, &g->tex_clock, key);
-	if (existing >= 0) { LeaveCriticalSection(&g->lock); return existing; }
-	int32_t slot = tex_atlas_alloc(g->rgba_slots, &g->tex_clock, key);
-	size_t n = (size_t)TILE_SIZE * TILE_SIZE * 4;
-	for (size_t i = 0; i < n; i++) g->f16_scratch[i] = f32_to_f16(rgba_256x256[i]);
-	UINT sub = (UINT)slot;
-	ID3D11DeviceContext_UpdateSubresource(g->ctx, (ID3D11Resource *)g->tex_rgba, sub, NULL,
-		g->f16_scratch, TILE_SIZE * 4 * sizeof(uint16_t), 0);
-	LeaveCriticalSection(&g->lock);
-	return slot;
+	return atlas_upload_common(g, g->rgba_slots, false, key, rgba_256x256);
 }
-
-int32_t plat_gpu_atlas_find_mask(PlatGpu *g, uint64_t key) {
-	if (!g || key == 0) return -1;
-	EnterCriticalSection(&g->lock);
-	int32_t s = tex_atlas_find(g->mask_slots, &g->tex_clock, key);
-	LeaveCriticalSection(&g->lock);
-	return s;
-}
-
+int32_t plat_gpu_atlas_find_mask(PlatGpu *g, uint64_t key) { return atlas_find_common(g, g->mask_slots, key); }
 int32_t plat_gpu_atlas_upload_mask(PlatGpu *g, uint64_t key, const float *mask_256x256) {
-	if (!g || key == 0 || !mask_256x256) return -1;
-	EnterCriticalSection(&g->lock);
-	if (!ensure_tex_atlas(g)) { LeaveCriticalSection(&g->lock); return -1; }
-	int32_t existing = tex_atlas_find(g->mask_slots, &g->tex_clock, key);
-	if (existing >= 0) { LeaveCriticalSection(&g->lock); return existing; }
-	int32_t slot = tex_atlas_alloc(g->mask_slots, &g->tex_clock, key);
-	size_t n = (size_t)TILE_SIZE * TILE_SIZE;
-	for (size_t i = 0; i < n; i++) g->f16_scratch[i] = f32_to_f16(mask_256x256[i]);
-	UINT sub = (UINT)slot;
-	ID3D11DeviceContext_UpdateSubresource(g->ctx, (ID3D11Resource *)g->tex_mask, sub, NULL,
-		g->f16_scratch, TILE_SIZE * sizeof(uint16_t), 0);
-	LeaveCriticalSection(&g->lock);
-	return slot;
+	return atlas_upload_common(g, g->mask_slots, true, key, mask_256x256);
 }
 
 static bool ensure_view_target(PlatGpu *g, int w, int h) {
@@ -744,7 +752,7 @@ bool plat_gpu_render_view(PlatGpu *g, const PlatGpuViewParams *vp,
 		(float)vp->pan_x, (float)vp->pan_y, (float)vp->inv_zoom, (uint32_t)nlayers,
 		{ ((vp->bg_argb >> 16) & 0xFF) / 255.0f, ((vp->bg_argb >> 8) & 0xFF) / 255.0f,
 		  (vp->bg_argb & 0xFF) / 255.0f, 1.0f },
-		(uint32_t)vp->checker_sz, 0, 0, 0
+		(uint32_t)vp->checker_sz, (uint32_t)vp->mip_shift, 0, 0
 	};
 	ID3D11DeviceContext_UpdateSubresource(g->ctx, (ID3D11Resource *)g->view_cb, 0, NULL, &vcb, 0, 0);
 	ID3D11ShaderResourceView *srvs[4] = { g->srv_vlayers, g->srv_vslots, g->srv_tex_rgba, g->srv_tex_mask };

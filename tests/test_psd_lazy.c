@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_MISC
 #include "compose.h"
 #include "doc.h"
+#include "io.h"
 #include "psd.h"
 #include "psd_save.h"
 #include "raster.h"
@@ -68,6 +69,42 @@ int main(void) {
 	check(saved2, "second psd_save succeeds");
 	doc_free(d);
 	xfree(out);
+
+	/* Probe 2a: Duplicate hidden never-loaded layer -> original must NOT stay empty */
+	pf = psd_open(path1, err, sizeof err);
+	d = pf ? psd_to_document(pf, "lazy_dup", NULL, err, sizeof err) : NULL;
+	if (pf) psd_close(pf);
+	if (d && d->nlayers == 2) {
+		Layer *dup = layer_clone_new(d->layers[1]);
+		check(d->layers[1]->pixels.count > 0 && dup->pixels.count > 0,
+			"duplicating hidden lazy layer decodes original and clone");
+		layer_release(dup);
+	} else {
+		check(false, "reopen path1 for duplicate probe");
+	}
+	if (d) doc_free(d);
+
+	/* Probe 2b: Save freshly opened PSB to .pcc -> hidden layers must be preserved */
+	const wchar_t *pcc_path = L"obj\\tests\\lazy_test.pcc";
+	plat_file_delete(pcc_path);
+	pf = psd_open(path1, err, sizeof err);
+	d = pf ? psd_to_document(pf, "lazy_pcc", NULL, err, sizeof err) : NULL;
+	if (pf) psd_close(pf);
+	bool pcc_ok = d && io_save(d, pcc_path, 90, err, sizeof err);
+	if (d) doc_free(d);
+	Document *d_pcc = pcc_ok ? io_open(pcc_path, err, sizeof err) : NULL;
+	check(d_pcc && d_pcc->nlayers == 2 && d_pcc->layers[1]->pixels.count > 0,
+		"saving freshly opened PSB to .pcc preserves hidden layers");
+	if (d_pcc) doc_free(d_pcc);
+	plat_file_delete(pcc_path);
+
+	/* Probe 2c: Save over the open PSB itself (Ctrl+S) -> must succeed */
+	pf = psd_open(path1, err, sizeof err);
+	d = pf ? psd_to_document(pf, "lazy_overwrite", NULL, err, sizeof err) : NULL;
+	if (pf) psd_close(pf);
+	bool overwrite_ok = d && psd_save(d, path1, true, err, sizeof err);
+	check(overwrite_ok, "saving over the open PSB itself (Ctrl+S) succeeds");
+	if (d) doc_free(d);
 
 	plat_file_delete(path1);
 	plat_file_delete(path2);

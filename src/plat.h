@@ -137,8 +137,11 @@ typedef struct {
 	double inv_zoom;
 	uint32_t bg_argb;
 	int checker_sz;
+	int mip_shift;
 	bool nearest;
 } PlatGpuViewParams;
+
+void plat_gpu_begin_frame(PlatGpu *g);
 
 int32_t plat_gpu_atlas_find_rgba(PlatGpu *g, uint64_t key);
 int32_t plat_gpu_atlas_upload_rgba(PlatGpu *g, uint64_t key, const float *rgba_256x256);

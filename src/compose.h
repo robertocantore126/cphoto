@@ -79,8 +79,8 @@ typedef struct {
 #define COMP_CACHE_MAX_BYTES (512ULL << 20)
 #define COMP_DENSE_BUDGET    (384ULL << 20)
 size_t cache_budget_bytes(void);
-const uint8_t *cache_tile_ptr(const CompCache *c, int level, int tx, int ty);
-const uint8_t *cache_px(const CompCache *c, int level, int x, int y);
+bool cache_has_tile(const CompCache *c, int level, int tx, int ty);
+void cache_px_copy(const CompCache *c, int level, int x, int y, uint8_t out[4]);
 bool cache_step_bg(CompCache *c, const Document *d, int max_tiles);
 bool cache_bg_pending(const CompCache *c); /* refinement left: the app keeps its timer running */
 bool cache_refine_pending(const CompCache *c);
@@ -95,7 +95,8 @@ bool cache_async_cancelled(const CompCache *c);
 void comp_tile_cache_free(CompCache *c);
 void comp_tile_cache_inval(CompCache *c, Rect r);
 void comp_tile_cache_inval_all(CompCache *c);
-uint8_t *comp_tile_cache_put(CompCache *c, int level, int tx, int ty);
+uint8_t *comp_tile_cache_put_pin(CompCache *c, int level, int tx, int ty, int *slot_out);
+void comp_tile_cache_unpin(CompCache *c, int slot);
 void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, int L, uint8_t *dst, int dst_stride);
 const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, int ty, int L, uint64_t *tmp, int tmp_words);
 void cache_refresh_mips(CompCache *c, int L, Rect changed);

@@ -213,7 +213,8 @@ void gui_panels_real_info(App *a, Rect body) {
 		dy = (int)floor(fdy);
 		has_pt = true;
 		if (dx >= 0 && dy >= 0 && dx < d->w && dy < d->h && s->cache.levels > 0) {
-			const uint8_t *p = cache_px(&s->cache, 0, dx, dy);
+			uint8_t p[4];
+			cache_px_copy(&s->cache, 0, dx, dy, p);
 			if (p[3] > 0 && p[3] < 255) {
 				pr = (uint8_t)iclamp(p[0] * 255 / p[3], 0, 255);
 				pg = (uint8_t)iclamp(p[1] * 255 / p[3], 0, 255);

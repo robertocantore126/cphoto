@@ -641,9 +641,13 @@ static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
 	Rect changed = { 0, 0, 0, 0 };
 	for (int ty = ty0; ty <= ty1; ty++) {
 		for (int tx = tx0; tx <= tx1; tx++) {
-			if (!cache_tile_ptr(c, L, tx, ty)) {
-				uint8_t *buf = comp_tile_cache_put(c, L, tx, ty);
-				cache_compose_level_tile(c, d, tx, ty, L, buf, TILE_SIZE);
+			if (!cache_has_tile(c, L, tx, ty)) {
+				int slot = -1;
+				uint8_t *buf = comp_tile_cache_put_pin(c, L, tx, ty, &slot);
+				if (buf) {
+					cache_compose_level_tile(c, d, tx, ty, L, buf, TILE_SIZE);
+					comp_tile_cache_unpin(c, slot);
+				}
 				changed = rect_union(changed, rect_make((tx * TILE_SIZE) << L, (ty * TILE_SIZE) << L,
 					((tx + 1) * TILE_SIZE) << L, ((ty + 1) * TILE_SIZE) << L));
 			}

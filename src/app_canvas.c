@@ -177,10 +177,11 @@ static uint32_t sample_mip_bilerp(const CompCache *c, int level, double ls, doub
 	uint32_t gx = 256 - fx, gy = 256 - fy;
 	int x0 = iclamp(bx, 0, lw - 1), x1 = iclamp(bx + 1, 0, lw - 1);
 	int y0 = iclamp(by, 0, lh - 1), y1 = iclamp(by + 1, 0, lh - 1);
-	const uint8_t *p00 = L ? L + ((size_t)y0 * lw + x0) * 4 : cache_px(c, level, x0, y0);
-	const uint8_t *p10 = L ? L + ((size_t)y0 * lw + x1) * 4 : cache_px(c, level, x1, y0);
-	const uint8_t *p01 = L ? L + ((size_t)y1 * lw + x0) * 4 : cache_px(c, level, x0, y1);
-	const uint8_t *p11 = L ? L + ((size_t)y1 * lw + x1) * 4 : cache_px(c, level, x1, y1);
+	uint8_t b00[4], b10[4], b01[4], b11[4];
+	const uint8_t *p00 = L ? L + ((size_t)y0 * lw + x0) * 4 : (cache_px_copy(c, level, x0, y0, b00), b00);
+	const uint8_t *p10 = L ? L + ((size_t)y0 * lw + x1) * 4 : (cache_px_copy(c, level, x1, y0, b10), b10);
+	const uint8_t *p01 = L ? L + ((size_t)y1 * lw + x0) * 4 : (cache_px_copy(c, level, x0, y1, b01), b01);
+	const uint8_t *p11 = L ? L + ((size_t)y1 * lw + x1) * 4 : (cache_px_copy(c, level, x1, y1, b11), b11);
 	uint32_t v[4];
 	for (int k = 0; k < 4; k++) {
 		uint32_t top = p00[k] * gx + p10[k] * fx, bot = p01[k] * gx + p11[k] * fx;
@@ -212,7 +213,8 @@ static void canvas_band_rot(CanvasJob *j, int band) {
 			uint32_t chk = (j->cx[i] ^ cyp) ? 204u : 255u;
 			uint32_t px;
 			if (j->nearest) {
-				const uint8_t *p = L ? L + ((size_t)iy * lw + ix) * 4 : cache_px(c, j->level, ix, iy);
+				uint8_t pb[4];
+				const uint8_t *p = L ? L + ((size_t)iy * lw + ix) * 4 : (cache_px_copy(c, j->level, ix, iy, pb), pb);
 				px = over_checker(p[0], p[1], p[2], p[3], chk);
 			} else {
 				px = sample_mip_bilerp(c, j->level, ls, dx, dy, chk);
@@ -246,7 +248,8 @@ static void canvas_band(void *ctx, int band) {
 			for (int i = c0; i < c1; i++) {
 				int ix = j->ix[i];
 				if (ix < 0) { row[i] = bg; continue; }
-				const uint8_t *p = src ? src + (size_t)ix * 4 : cache_px(c, j->level, ix, iy);
+				uint8_t pb[4];
+				const uint8_t *p = src ? src + (size_t)ix * 4 : (cache_px_copy(c, j->level, ix, iy, pb), pb);
 				uint32_t px = over_checker(p[0], p[1], p[2], p[3], (j->cx[i] ^ cyp) ? 204 : 255);
 				row[i] = cmask != 7u ? apply_chan_view(doc, cmask, px, ix, iy) : px;
 			}
@@ -260,10 +263,11 @@ static void canvas_band(void *ctx, int band) {
 			int ix = j->ix[i];
 			if (ix < 0) { row[i] = bg; continue; }
 			int x0c = j->x0[i], x1c = j->x1[i];
-			const uint8_t *p00 = t0 ? t0 + x0c * 4 : cache_px(c, j->level, x0c, y0r);
-			const uint8_t *p10 = t0 ? t0 + x1c * 4 : cache_px(c, j->level, x1c, y0r);
-			const uint8_t *p01 = t1 ? t1 + x0c * 4 : cache_px(c, j->level, x0c, y1r);
-			const uint8_t *p11 = t1 ? t1 + x1c * 4 : cache_px(c, j->level, x1c, y1r);
+			uint8_t b00[4], b10[4], b01[4], b11[4];
+			const uint8_t *p00 = t0 ? t0 + x0c * 4 : (cache_px_copy(c, j->level, x0c, y0r, b00), b00);
+			const uint8_t *p10 = t0 ? t0 + x1c * 4 : (cache_px_copy(c, j->level, x1c, y0r, b10), b10);
+			const uint8_t *p01 = t1 ? t1 + x0c * 4 : (cache_px_copy(c, j->level, x0c, y1r, b01), b01);
+			const uint8_t *p11 = t1 ? t1 + x1c * 4 : (cache_px_copy(c, j->level, x1c, y1r, b11), b11);
 			uint32_t fx = (uint32_t)j->fx[i], gx = 256 - fx, v[4];
 			for (int k = 0; k < 4; k++) {
 				uint32_t top = p00[k] * gx + p10[k] * fx, bot = p01[k] * gx + p11[k] * fx;

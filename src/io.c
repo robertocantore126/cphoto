@@ -738,6 +738,7 @@ bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err
 	PC_ZONE_BEGIN("io.save", CAT_IO);
 	bool ok;
 	if (io_is_native(path)) {
+		for (int i = 0; i < d->nlayers; i++) layer_ensure_loaded(d->layers[i]);
 		ok = save_native(d, path);
 		if (!ok) snprintf(err, errcap, "Could not write the document.");
 	} else if (psd_is_path(path) && cphoto_env_on("CPHOTO_PSD_SAVE")) {

@@ -173,6 +173,9 @@ bool session_open_path(Session *s, const wchar_t *path) {
 bool session_save_path(Session *s, const wchar_t *path) {
 	char err[256];
 	if (!s->doc) return false;
+	cache_async_wait(&s->cache);
+	doc_detach_lazy(s->doc);
+	for (int i = 0; i < s->nhist; i++) doc_detach_lazy(&s->hist[i].doc);
 	if (!io_save(s->doc, path, s->jpeg_quality, err, sizeof err)) {
 		if (s->sv.message) s->sv.message(s->sv.app, "Save", err);
 		return false;

@@ -540,6 +540,7 @@ static bool write_resources(FILE *f, const Document *d) {
 
 bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_t errcap) {
 	if (!d || !path) return false;
+	doc_detach_lazy((Document *)d);
 	SpillStats ss;
 	spill_stats(&ss);
 	if (ss.failed) {

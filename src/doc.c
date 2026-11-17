@@ -289,6 +289,7 @@ void layer_ensure_loaded_slow(Layer *l) {
 }
 
 void layer_clone(Layer *dst, const Layer *src) {
+	layer_ensure_loaded(src);
 	*dst = *src;
 	dst->refs = 1;
 	surface_clone(&dst->pixels, &src->pixels);
@@ -298,7 +299,7 @@ void layer_clone(Layer *dst, const Layer *src) {
 	dst->shape = shape_retain(src->shape);
 	dst->fx = fx_retain(src->fx);
 	dst->fx_stack = fx_stack_retain(src->fx_stack);
-	dst->lazy = layer_lazy_retain(src->lazy);
+	dst->lazy = NULL;
 }
 
 Layer *layer_retain(Layer *l) {
@@ -474,6 +475,17 @@ Layer *doc_layer_mut(Document *d, int index) {
 		l = copy;
 	}
 	return l;
+}
+
+void doc_detach_lazy(Document *d) {
+	if (!d) return;
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = (Layer *)d->layers[i];
+		if (!l || !l->lazy) continue;
+		layer_ensure_loaded(l);
+		layer_lazy_release(l->lazy);
+		l->lazy = NULL;
+	}
 }
 
 Layer *doc_active_mut(Document *d) {
