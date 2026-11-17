@@ -22,6 +22,8 @@ Rect sel_bounds(const Document *d);
 void sel_normalize(Document *d); /* drops an empty selection */
 
 /* Paint rgba into the selection (or everywhere) with mode/opacity. */
+typedef void (*RowFn)(void *ctx, int x0, int y, int n, float *px, const float *cov);
+void ops_map_pixels(Document *d, Layer *l, Rect r, RowFn fn, void *ctx);
 Rect op_fill(Document *d, Layer *l, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha);
 /* Clear selected pixels (to transparent, or to bg on a Background layer). */
 Rect op_clear(Document *d, Layer *l, const float bg[4]);

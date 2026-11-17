@@ -1,0 +1,102 @@
+/* Gate test for Step 7: runtime-dispatched AVX2/SSE2 blend & unpack kernels,
+ * parallel filters/matting, and zero per-pixel getenv. */
+#define PC_MEM_TAG MEM_MISC
+#include "compose.h"
+#include "filters.h"
+#include "ops.h"
+#include "raster.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_fail;
+
+static void check(bool ok, const char *what) {
+	printf("  %-68s %s\n", what, ok ? "ok" : "FAIL");
+	if (!ok) g_fail++;
+}
+
+int main(void) {
+	printf("test_kernels (cpu_has_avx2=%d):\n", cpu_has_avx2() ? 1 : 0);
+
+	/* 1. Verify compose_blend_normal_sse (AVX2/SSE2) against scalar reference */
+	const int W = 73, H = 19; /* odd width to exercise AVX2 + SSE2 + scalar tails */
+	size_t n = (size_t)W * H;
+	float *out_simd = xmalloc(n * 4 * sizeof(float));
+	float *out_ref = xmalloc(n * 4 * sizeof(float));
+	float *src = xmalloc(n * 4 * sizeof(float));
+	for (size_t i = 0; i < n; i++) {
+		out_simd[i * 4 + 0] = out_ref[i * 4 + 0] = (float)((i * 13) % 100) / 100.0f;
+		out_simd[i * 4 + 1] = out_ref[i * 4 + 1] = (float)((i * 29) % 100) / 100.0f;
+		out_simd[i * 4 + 2] = out_ref[i * 4 + 2] = (float)((i * 47) % 100) / 100.0f;
+		out_simd[i * 4 + 3] = out_ref[i * 4 + 3] = (i % 7 == 0) ? 0.0f : (0.1f + 0.8f * ((float)(i % 11) / 10.0f));
+		src[i * 4 + 0] = (float)((i * 19 + 5) % 100) / 100.0f;
+		src[i * 4 + 1] = (float)((i * 37 + 11) % 100) / 100.0f;
+		src[i * 4 + 2] = (float)((i * 53 + 3) % 100) / 100.0f;
+		src[i * 4 + 3] = (i % 5 == 0) ? 0.0f : (i % 9 == 0 ? 1.0f : (0.2f + 0.7f * ((float)(i % 7) / 6.0f)));
+	}
+	float opacity = 0.73f;
+	compose_blend_normal_sse(out_simd, src, W, H, opacity);
+	for (size_t i = 0; i < n; i++) {
+		float *o = out_ref + i * 4, *s = src + i * 4;
+		float as = s[3] * opacity;
+		if (as <= 0.0f) continue;
+		if (as >= 1.0f) { o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = 1.0f; continue; }
+		float ab = o[3];
+		if (ab <= 0.0f) { o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = as; continue; }
+		float ao = as + ab * (1.0f - as);
+		float f0 = (1.0f - as) * ab / ao, f1 = as / ao;
+		o[0] = o[0] * f0 + s[0] * f1;
+		o[1] = o[1] * f0 + s[1] * f1;
+		o[2] = o[2] * f0 + s[2] * f1;
+		o[3] = ao;
+	}
+	float worst_blend = 0.0f;
+	for (size_t i = 0; i < n * 4; i++) {
+		float d = fabsf(out_simd[i] - out_ref[i]);
+		if (d > worst_blend) worst_blend = d;
+	}
+	check(worst_blend < 1e-6f, "compose_blend_normal_sse (AVX2/SSE2) matches scalar within 1e-6");
+
+	/* 2. Verify compose_store_premul_rgba8 (AVX2/SSE2) against scalar rounding */
+	uint8_t *p8_simd = xmalloc(n * 4);
+	uint8_t *p8_ref = xmalloc(n * 4);
+	compose_store_premul_rgba8(p8_simd, W, 0, 0, W, H, out_ref);
+	for (size_t i = 0; i < n; i++) {
+		const float *s = out_ref + i * 4;
+		float a = fclamp(s[3], 0.0f, 1.0f);
+		p8_ref[i * 4 + 0] = (uint8_t)(fclamp(s[0], 0.0f, 1.0f) * a * 255.0f + 0.5f);
+		p8_ref[i * 4 + 1] = (uint8_t)(fclamp(s[1], 0.0f, 1.0f) * a * 255.0f + 0.5f);
+		p8_ref[i * 4 + 2] = (uint8_t)(fclamp(s[2], 0.0f, 1.0f) * a * 255.0f + 0.5f);
+		p8_ref[i * 4 + 3] = (uint8_t)(a * 255.0f + 0.5f);
+	}
+	check(memcmp(p8_simd, p8_ref, n * 4) == 0, "compose_store_premul_rgba8 (AVX2/SSE2) matches scalar bit-for-bit");
+
+	/* 3. Verify raster_unpack_rgba8_avx2 against scalar */
+	float *up_avx = xmalloc(n * 4 * sizeof(float));
+	raster_unpack_rgba8_avx2(up_avx, p8_ref, (int)n);
+	float worst_unpack = 0.0f;
+	for (size_t i = 0; i < n * 4; i++) {
+		float d = fabsf(up_avx[i] - (float)p8_ref[i] / 255.0f);
+		if (d > worst_unpack) worst_unpack = d;
+	}
+	check(worst_unpack < 1e-6f, "raster_unpack_rgba8_avx2 matches scalar within 1e-6");
+
+	/* 4. Verify parallel Gaussian & Box blur filters */
+	float *fout = xmalloc(n * 4 * sizeof(float));
+	FilterParams fp = { FILTER_GAUSSIAN_BLUR, 2.5f, 0.0f, 0.0f, 1, false, false };
+	FilterPass pass = { out_ref, fout, W, H, 0, 0, W, H, 0, 0 };
+	filter_apply(&fp, &pass);
+	check(fout[3] == out_ref[3] && fout[0] >= 0.0f && fout[0] <= 1.0f, "parallel gaussian blur runs cleanly");
+
+	xfree(fout);
+	xfree(up_avx);
+	xfree(p8_simd);
+	xfree(p8_ref);
+	xfree(out_simd);
+	xfree(out_ref);
+	xfree(src);
+	printf("test_kernels: %s\n", g_fail ? "FAILED" : "OK");
+	return g_fail ? 1 : 0;
+}

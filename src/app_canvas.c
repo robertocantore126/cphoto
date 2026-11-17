@@ -431,7 +431,7 @@ void app_render_canvas(App *a) {
 	if (rect_is_empty(cr)) return;
 	PC_ZONE_BEGIN("canvas.render", CAT_UI);
 	int w = rect_w(cr), h = rect_h(cr);
-	if (!cphoto_env_on("CPHOTO_NO_GPU_DISPLAY") && !view_is_rot(a) &&
+	if (!cphoto_env_opt_in("CPHOTO_NO_GPU_DISPLAY") && !view_is_rot(a) &&
 		current_chan_mask(&a->s) == 7u && !a->verify_canvas && plat_present_gpu()) {
 		if (compose_view_gpu(plat_present_gpu(), d, cr, app_to_scr_x(a, 0.0), app_to_scr_y(a, 0.0),
 				a->zoom, a->ui.t.canvas | 0xFF000000u, 8)) {

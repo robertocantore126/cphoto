@@ -63,6 +63,7 @@ void surface_convert_format(Surface *dst, const Surface *src, PixelFormat fmt);
 
 /* Region transfer as straight RGBA f32, row-major, rect_w*rect_h*4 floats. */
 void surface_read_rgba_region(const Surface *s, Rect r, float *out);
+void raster_unpack_rgba8_avx2(float *o, const uint8_t *p, int n);
 void surface_write_rgba_region(Surface *s, Rect r, const float *in);
 /* First channel of a mask surface as f32, rect_w*rect_h floats. */
 void surface_read_mask_region(const Surface *s, Rect r, float *out);

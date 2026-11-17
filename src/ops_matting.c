@@ -6,27 +6,46 @@
 #include <stdlib.h>
 #include <string.h>
 
+typedef struct {
+	const float *src;
+	float *dst, *tmp;
+	int w, h, r;
+} MatBoxCtx;
+
+static void box_f_row(void *ctx, int y) {
+	MatBoxCtx *mc = (MatBoxCtx *)ctx;
+	int w = mc->w, r = mc->r;
+	float inv = 1.0f / (float)(2 * r + 1);
+	const float *row = mc->src + (size_t)y * w;
+	float *trow = mc->tmp + (size_t)y * w;
+	float acc = row[0] * (float)(r + 1);
+	for (int k = 1; k <= r; k++) acc += row[imin(k, w - 1)];
+	for (int x = 0; x < w; x++) {
+		trow[x] = acc * inv;
+		acc += row[imin(x + r + 1, w - 1)] - row[imax(x - r, 0)];
+	}
+}
+
+static void box_f_col_strip(void *ctx, int strip) {
+	MatBoxCtx *mc = (MatBoxCtx *)ctx;
+	int w = mc->w, h = mc->h, r = mc->r;
+	float inv = 1.0f / (float)(2 * r + 1);
+	int x0 = strip * 32, x1 = imin(x0 + 32, w);
+	for (int x = x0; x < x1; x++) {
+		float acc = mc->tmp[x] * (float)(r + 1);
+		for (int k = 1; k <= r; k++) acc += mc->tmp[(size_t)imin(k, h - 1) * w + x];
+		for (int y = 0; y < h; y++) {
+			mc->dst[(size_t)y * w + x] = acc * inv;
+			acc += mc->tmp[(size_t)imin(y + r + 1, h - 1) * w + x] - mc->tmp[(size_t)imax(y - r, 0) * w + x];
+		}
+	}
+}
+
 static void box_filter_f(const float *src, float *dst, float *tmp, int w, int h, int r) {
 	if (r <= 0) { memcpy(dst, src, (size_t)w * h * sizeof(float)); return; }
-	float inv = 1.0f / (float)(2 * r + 1);
-	for (int y = 0; y < h; y++) {
-		const float *row = src + (size_t)y * w;
-		float *trow = tmp + (size_t)y * w;
-		float acc = row[0] * (float)(r + 1);
-		for (int k = 1; k <= r; k++) acc += row[imin(k, w - 1)];
-		for (int x = 0; x < w; x++) {
-			trow[x] = acc * inv;
-			acc += row[imin(x + r + 1, w - 1)] - row[imax(x - r, 0)];
-		}
-	}
-	for (int x = 0; x < w; x++) {
-		float acc = tmp[x] * (float)(r + 1);
-		for (int k = 1; k <= r; k++) acc += tmp[(size_t)imin(k, h - 1) * w + x];
-		for (int y = 0; y < h; y++) {
-			dst[(size_t)y * w + x] = acc * inv;
-			acc += tmp[(size_t)imin(y + r + 1, h - 1) * w + x] - tmp[(size_t)imax(y - r, 0) * w + x];
-		}
-	}
+	MatBoxCtx mc = { src, dst, tmp, w, h, r };
+	par_for(h, box_f_row, &mc);
+	par_for((w + 31) / 32, box_f_col_strip, &mc);
 }
 
 static void gauss_blur_f(float *buf, float *tmp, int w, int h, float sigma) {

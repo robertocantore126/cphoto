@@ -289,6 +289,10 @@ void surface_read_rgba_region(const Surface *s, Rect r, float *out) {
 				if (is_rgba8(s->fmt)) {
 					const uint8_t *p = t + base;
 					int x = tr.x0, nx = tr.x1;
+					if (cpu_has_avx2() && nx - x >= 8) {
+						raster_unpack_rgba8_avx2(o, p, nx - x);
+						continue;
+					}
 					const __m128 inv = _mm_set1_ps(1.0f / 255); const __m128i z = _mm_setzero_si128();
 					for (; x + 4 <= nx; x += 4, o += 16, p += 16) {
 						__m128i raw = _mm_loadu_si128((const __m128i *)p), v16 = _mm_unpacklo_epi8(raw, z), v16h = _mm_unpackhi_epi8(raw, z);

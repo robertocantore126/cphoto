@@ -68,96 +68,122 @@ static int gauss_blur_taps(float radius, float *k) {
 /* A separable pass: element i of dst is the sum of src over i - r ..= i + r, the samples past an
  * edge repeating it (the source is the layer grown by the radius). Alpha is carried through, not
  * blurred. */
-static void pass_h(const float *src, float *dst, int w, int h, const float *k, int r) {
-	for (int y = 0; y < h; y++) {
-		const float *row = src + (size_t)y * (size_t)w * 4;
-		float *o = dst + (size_t)y * (size_t)w * 4;
-		for (int x = 0; x < w; x++) {
-			float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f;
-			for (int i = -r; i <= r; i++) {
-				int xx = x + i;
-				xx = xx < 0 ? 0 : xx >= w ? w - 1 : xx;
-				const float *p = row + (size_t)xx * 4;
-				float wgt = k[i + r];
-				a0 += p[0] * wgt;
-				a1 += p[1] * wgt;
-				a2 += p[2] * wgt;
-			}
-			float *d = o + (size_t)x * 4;
-			d[0] = a0;
-			d[1] = a1;
-			d[2] = a2;
-			d[3] = row[(size_t)x * 4 + 3];
+typedef struct {
+	const float *src, *k;
+	float *dst;
+	int w, h, x0, x1, r;
+} SepPassCtx;
+
+static void pass_h_row(void *ctx, int y) {
+	SepPassCtx *sp = (SepPassCtx *)ctx;
+	int w = sp->w, r = sp->r;
+	const float *k = sp->k;
+	const float *row = sp->src + (size_t)y * (size_t)w * 4;
+	float *o = sp->dst + (size_t)y * (size_t)w * 4;
+	for (int x = 0; x < w; x++) {
+		float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+		for (int i = -r; i <= r; i++) {
+			int xx = x + i;
+			xx = xx < 0 ? 0 : xx >= w ? w - 1 : xx;
+			const float *p = row + (size_t)xx * 4;
+			float wgt = k[i + r];
+			a0 += p[0] * wgt;
+			a1 += p[1] * wgt;
+			a2 += p[2] * wgt;
 		}
+		float *d = o + (size_t)x * 4;
+		d[0] = a0; d[1] = a1; d[2] = a2;
+		d[3] = row[(size_t)x * 4 + 3];
+	}
+}
+
+static void pass_h(const float *src, float *dst, int w, int h, const float *k, int r) {
+	SepPassCtx sp = { src, k, dst, w, h, 0, w, r };
+	par_for(h, pass_h_row, &sp);
+}
+
+static void pass_v_row(void *ctx, int y) {
+	SepPassCtx *sp = (SepPassCtx *)ctx;
+	int w = sp->w, h = sp->h, r = sp->r;
+	const float *k = sp->k;
+	size_t stride = (size_t)w * 4;
+	for (int x = sp->x0; x < sp->x1; x++) {
+		float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f;
+		for (int i = -r; i <= r; i++) {
+			int yy = y + i;
+			yy = yy < 0 ? 0 : yy >= h ? h - 1 : yy;
+			const float *p = sp->src + (size_t)yy * stride + (size_t)x * 4;
+			float wgt = k[i + r];
+			a0 += p[0] * wgt;
+			a1 += p[1] * wgt;
+			a2 += p[2] * wgt;
+		}
+		float *d = sp->dst + (size_t)y * stride + (size_t)x * 4;
+		const float *p = sp->src + (size_t)y * stride + (size_t)x * 4;
+		d[0] = a0; d[1] = a1; d[2] = a2; d[3] = p[3];
 	}
 }
 
 static void pass_v(const float *src, float *dst, int w, int h, int x0, int x1, const float *k, int r) {
-	size_t stride = (size_t)w * 4;
-	for (int y = 0; y < h; y++) {
-		for (int x = x0; x < x1; x++) {
-			float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f;
-			for (int i = -r; i <= r; i++) {
-				int yy = y + i;
-				yy = yy < 0 ? 0 : yy >= h ? h - 1 : yy;
-				const float *p = src + (size_t)yy * stride + (size_t)x * 4;
-				float wgt = k[i + r];
-				a0 += p[0] * wgt;
-				a1 += p[1] * wgt;
-				a2 += p[2] * wgt;
-			}
-			float *d = dst + (size_t)y * stride + (size_t)x * 4;
-			const float *p = src + (size_t)y * stride + (size_t)x * 4;
-			d[0] = a0;
-			d[1] = a1;
-			d[2] = a2;
-			d[3] = p[3];
-		}
-	}
+	SepPassCtx sp = { src, k, dst, w, h, x0, x1, r };
+	par_for(h, pass_v_row, &sp);
 }
 
 /* blur.rs box_pass as running sums: the mean of the samples over the clamped window, so a box of
  * any radius costs one add and one subtract per pixel. */
-static void box_h(const float *src, float *dst, int w, int h, int r) {
-	float *pre = xmalloc((size_t)(w + 1) * 3 * sizeof(float));
+static void box_h_row(void *ctx, int y) {
+	SepPassCtx *sp = (SepPassCtx *)ctx;
+	int w = sp->w, r = sp->r;
 	size_t stride = (size_t)w * 4;
-	for (int y = 0; y < h; y++) {
-		const float *row = src + (size_t)y * stride;
-		float *o = dst + (size_t)y * stride;
+	float *pre = xmalloc((size_t)(w + 1) * 3 * sizeof(float));
+	const float *row = sp->src + (size_t)y * stride;
+	float *o = sp->dst + (size_t)y * stride;
+	pre[0] = pre[1] = pre[2] = 0.0f;
+	for (int x = 0; x < w; x++)
+		for (int c = 0; c < 3; c++) pre[(size_t)(x + 1) * 3 + c] = pre[(size_t)x * 3 + c] + row[(size_t)x * 4 + c];
+	for (int x = 0; x < w; x++) {
+		int lo = imax(x - r, 0), hi = imin(x + r, w - 1);
+		float n = (float)(hi - lo + 1);
+		float *d = o + (size_t)x * 4;
+		for (int c = 0; c < 3; c++) d[c] = (pre[(size_t)(hi + 1) * 3 + c] - pre[(size_t)lo * 3 + c]) / n;
+		d[3] = row[(size_t)x * 4 + 3];
+	}
+	xfree(pre);
+}
+
+static void box_h(const float *src, float *dst, int w, int h, int r) {
+	SepPassCtx sp = { src, NULL, dst, w, h, 0, w, r };
+	par_for(h, box_h_row, &sp);
+}
+
+static void box_v_strip(void *ctx, int strip) {
+	SepPassCtx *sp = (SepPassCtx *)ctx;
+	int w = sp->w, h = sp->h, r = sp->r;
+	int sx0 = sp->x0 + strip * 32, sx1 = imin(sx0 + 32, sp->x1);
+	float *pre = xmalloc((size_t)(h + 1) * 3 * sizeof(float));
+	size_t stride = (size_t)w * 4;
+	for (int x = sx0; x < sx1; x++) {
 		pre[0] = pre[1] = pre[2] = 0.0f;
-		for (int x = 0; x < w; x++) {
-			for (int c = 0; c < 3; c++) pre[(size_t)(x + 1) * 3 + c] = pre[(size_t)x * 3 + c] + row[(size_t)x * 4 + c];
+		for (int y = 0; y < h; y++) {
+			const float *p = sp->src + (size_t)y * stride + (size_t)x * 4;
+			for (int c = 0; c < 3; c++) pre[(size_t)(y + 1) * 3 + c] = pre[(size_t)y * 3 + c] + p[c];
 		}
-		for (int x = 0; x < w; x++) {
-			int lo = imax(x - r, 0), hi = imin(x + r, w - 1);
+		for (int y = 0; y < h; y++) {
+			int lo = imax(y - r, 0), hi = imin(y + r, h - 1);
 			float n = (float)(hi - lo + 1);
-			float *d = o + (size_t)x * 4;
+			float *d = sp->dst + (size_t)y * stride + (size_t)x * 4;
+			const float *p = sp->src + (size_t)y * stride + (size_t)x * 4;
 			for (int c = 0; c < 3; c++) d[c] = (pre[(size_t)(hi + 1) * 3 + c] - pre[(size_t)lo * 3 + c]) / n;
-			d[3] = row[(size_t)x * 4 + 3];
+			d[3] = p[3];
 		}
 	}
 	xfree(pre);
 }
 
 static void box_v(const float *src, float *dst, int w, int h, int x0, int x1, int r) {
-	float *pre = xmalloc((size_t)(h + 1) * 3 * sizeof(float));
-	size_t stride = (size_t)w * 4;
-	for (int x = x0; x < x1; x++) {
-		pre[0] = pre[1] = pre[2] = 0.0f;
-		for (int y = 0; y < h; y++) {
-			const float *p = src + (size_t)y * stride + (size_t)x * 4;
-			for (int c = 0; c < 3; c++) pre[(size_t)(y + 1) * 3 + c] = pre[(size_t)y * 3 + c] + p[c];
-		}
-		for (int y = 0; y < h; y++) {
-			int lo = imax(y - r, 0), hi = imin(y + r, h - 1);
-			float n = (float)(hi - lo + 1);
-			float *d = dst + (size_t)y * stride + (size_t)x * 4;
-			const float *p = src + (size_t)y * stride + (size_t)x * 4;
-			for (int c = 0; c < 3; c++) d[c] = (pre[(size_t)(hi + 1) * 3 + c] - pre[(size_t)lo * 3 + c]) / n;
-			d[3] = p[3];
-		}
-	}
-	xfree(pre);
+	SepPassCtx sp = { src, NULL, dst, w, h, x0, x1, r };
+	int strips = (x1 - x0 + 31) / 32;
+	if (strips > 0) par_for(strips, box_v_strip, &sp);
 }
 
 /* noise.rs hash01: a deterministic hash of the document pixel, so the noise follows the pixel and

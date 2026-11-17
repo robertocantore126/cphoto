@@ -5,6 +5,7 @@
 #include "trace/trace.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <intrin.h>
 #include <psapi.h>
 #include <stdio.h>
 
@@ -21,6 +22,26 @@ uint64_t plat_tick_freq(void) {
 }
 
 double now_ms(void) { return (double)plat_ticks() * 1000.0 / (double)plat_tick_freq(); }
+
+bool cpu_has_avx2(void) {
+	static volatile long g_avx2 = -1;
+	long v = g_avx2;
+	if (v >= 0) return v != 0;
+	int info[4] = { 0 };
+	__cpuid(info, 0);
+	bool ok = false;
+	if (info[0] >= 7) {
+		__cpuid(info, 1);
+		bool osxsave = (info[2] & (1 << 27)) != 0;
+		bool avx = (info[2] & (1 << 28)) != 0;
+		if (osxsave && avx && ((_xgetbv(0) & 6) == 6)) {
+			__cpuidex(info, 7, 0);
+			ok = (info[1] & (1 << 5)) != 0;
+		}
+	}
+	InterlockedExchange(&g_avx2, ok ? 1 : 0);
+	return ok;
+}
 
 uint32_t plat_thread_id(void) { return GetCurrentThreadId(); }
 

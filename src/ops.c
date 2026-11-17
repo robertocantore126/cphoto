@@ -182,7 +182,7 @@ Rect sel_invert(Document *d) {
 /* ---------------- fills ---------------- */
 
 /* Applies f(row, coverage) over r, where coverage is the selection (or NULL for 1). */
-typedef void (*RowFn)(void *ctx, int x0, int y, int n, float *px, const float *cov);
+/* RowFn is declared in ops.h. */
 
 /* One band = one row of tiles (tile-aligned: a band starting mid-tile would put two tile rows in
  * one band, and each worker only did its first). Each worker reads, maps and keeps one tile of the
@@ -258,6 +258,10 @@ static void map_pixels(Document *d, Layer *l, Rect r, RowFn fn, void *ctx) {
 	}
 	xfree(px);
 	xfree(sel);
+}
+
+void ops_map_pixels(Document *d, Layer *l, Rect r, RowFn fn, void *ctx) {
+	map_pixels(d, l, r, fn, ctx);
 }
 
 typedef struct { float rgba[4]; BlendMode mode; float opacity; bool atop; } FillCtx;

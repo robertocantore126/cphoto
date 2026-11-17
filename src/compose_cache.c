@@ -2,7 +2,7 @@
 #include "compose.h"
 #include "plat.h"
 #include "trace/trace.h"
-#include <emmintrin.h>
+#include <immintrin.h>
 #include <string.h>
 
 void cache_init(CompCache *c, int w, int h) {
@@ -420,7 +420,61 @@ bool cache_refine_pending(const CompCache *c) {
 	return false;
 }
 
+static void compose_blend_normal_avx2(float *out, const float *src, int w, int h, float opacity) {
+	__m256 v_one = _mm256_set1_ps(1.0f);
+	for (int y = 0; y < h; y++) {
+		float *o = out + (size_t)y * w * 4;
+		const float *s = src + (size_t)y * w * 4;
+		int x = 0;
+		for (; x + 1 < w; x += 2, o += 8, s += 8) {
+			float as0 = s[3] * opacity, as1 = s[7] * opacity;
+			float ab0 = o[3], ab1 = o[7];
+			if (as0 > 0.0f && as0 < 1.0f && ab0 > 0.0f && as1 > 0.0f && as1 < 1.0f && ab1 > 0.0f) {
+				float ao0 = as0 + ab0 * (1.0f - as0);
+				float ao1 = as1 + ab1 * (1.0f - as1);
+				__m256 v_s = _mm256_loadu_ps(s), v_o = _mm256_loadu_ps(o);
+				__m256 v_as = _mm256_set_ps(as1, as1, as1, as1, as0, as0, as0, as0);
+				__m256 v_ab = _mm256_set_ps(ab1, ab1, ab1, ab1, ab0, ab0, ab0, ab0);
+				__m256 v_inv_ao = _mm256_set_ps(1.0f / ao1, 1.0f / ao1, 1.0f / ao1, 1.0f / ao1,
+					1.0f / ao0, 1.0f / ao0, 1.0f / ao0, 1.0f / ao0);
+				__m256 v_1mas = _mm256_sub_ps(v_one, v_as);
+				__m256 v_num = _mm256_add_ps(_mm256_mul_ps(_mm256_mul_ps(v_1mas, v_ab), v_o), _mm256_mul_ps(v_as, v_s));
+				_mm256_storeu_ps(o, _mm256_mul_ps(v_num, v_inv_ao));
+				o[3] = ao0;
+				o[7] = ao1;
+			} else {
+				for (int k = 0; k < 2; k++) {
+					float *ok = o + k * 4;
+					const float *sk = s + k * 4;
+					float as = sk[3] * opacity;
+					if (as <= 0.0f) continue;
+					if (as >= 1.0f) { ok[0] = sk[0]; ok[1] = sk[1]; ok[2] = sk[2]; ok[3] = 1.0f; continue; }
+					float ab = ok[3];
+					if (ab <= 0.0f) { ok[0] = sk[0]; ok[1] = sk[1]; ok[2] = sk[2]; ok[3] = as; continue; }
+					float ao = as + ab * (1.0f - as);
+					float f0 = (1.0f - as) * ab / ao, f1 = as / ao;
+					ok[0] = ok[0] * f0 + sk[0] * f1;
+					ok[1] = ok[1] * f0 + sk[1] * f1;
+					ok[2] = ok[2] * f0 + sk[2] * f1;
+					ok[3] = ao;
+				}
+			}
+		}
+		for (; x < w; x++, o += 4, s += 4) {
+			float as = s[3] * opacity;
+			if (as <= 0.0f) continue;
+			if (as >= 1.0f) { o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = 1.0f; continue; }
+			float ab = o[3];
+			if (ab <= 0.0f) { o[0] = s[0]; o[1] = s[1]; o[2] = s[2]; o[3] = as; continue; }
+			float ao = as + ab * (1.0f - as);
+			float f0 = (1.0f - as) * ab / ao, f1 = as / ao;
+			o[0] = o[0] * f0 + s[0] * f1; o[1] = o[1] * f0 + s[1] * f1; o[2] = o[2] * f0 + s[2] * f1; o[3] = ao;
+		}
+	}
+}
+
 void compose_blend_normal_sse(float *out, const float *src, int w, int h, float opacity) {
+	if (cpu_has_avx2()) { compose_blend_normal_avx2(out, src, w, h, opacity); return; }
 	__m128 v_one = _mm_set1_ps(1.0f);
 	for (int y = 0; y < h; y++) {
 		float *o = out + (size_t)y * w * 4;
@@ -442,8 +496,41 @@ void compose_blend_normal_sse(float *out, const float *src, int w, int h, float 
 	}
 }
 
+static void compose_store_premul_rgba8_avx2(uint8_t *base, int stride, int ox, int oy, int w, int h, const float *buf) {
+	__m256 v_zero = _mm256_setzero_ps(), v_one = _mm256_set1_ps(1.0f);
+	__m256 v_255 = _mm256_set1_ps(255.0f), v_half = _mm256_set1_ps(0.5f);
+	for (int y = 0; y < h; y++) {
+		uint8_t *o = base + ((size_t)(oy + y) * stride + ox) * 4;
+		const float *s = buf + (size_t)y * w * 4;
+		int x = 0;
+		for (; x + 1 < w; x += 2, o += 8, s += 8) {
+			__m256 v = _mm256_min_ps(_mm256_max_ps(_mm256_loadu_ps(s), v_zero), v_one);
+			__m256 v_aaaa = _mm256_shuffle_ps(v, v, _MM_SHUFFLE(3, 3, 3, 3));
+			__m256 v_scale_a = _mm256_blend_ps(v_aaaa, v_one, 0x88);
+			__m256 v_scaled = _mm256_add_ps(_mm256_mul_ps(_mm256_mul_ps(v, v_scale_a), v_255), v_half);
+			__m256i vi = _mm256_cvttps_epi32(v_scaled);
+			__m128i lo = _mm256_castsi256_si128(vi);
+			__m128i hi = _mm256_extracti128_si256(vi, 1);
+			__m128i p16 = _mm_packs_epi32(lo, hi);
+			__m128i p8 = _mm_packus_epi16(p16, p16);
+			_mm_storel_epi64((__m128i *)o, p8);
+		}
+		if (x < w) {
+			__m128 v = _mm_min_ps(_mm_max_ps(_mm_loadu_ps(s), _mm256_castps256_ps128(v_zero)), _mm256_castps256_ps128(v_one));
+			__m128 v_aa1 = _mm_shuffle_ps(v, _mm256_castps256_ps128(v_one), _MM_SHUFFLE(0, 0, 3, 3));
+			__m128 v_scale_a = _mm_shuffle_ps(v_aa1, v_aa1, _MM_SHUFFLE(2, 0, 0, 0));
+			__m128 v_scaled = _mm_add_ps(_mm_mul_ps(_mm_mul_ps(v, v_scale_a), _mm256_castps256_ps128(v_255)), _mm256_castps256_ps128(v_half));
+			__m128i vi = _mm_cvttps_epi32(v_scaled);
+			vi = _mm_packs_epi32(vi, vi);
+			vi = _mm_packus_epi16(vi, vi);
+			*(uint32_t *)o = (uint32_t)_mm_cvtsi128_si32(vi);
+		}
+	}
+}
+
 /* float straight RGBA into premultiplied RGBA8: the same rounding as scalar */
 void compose_store_premul_rgba8(uint8_t *base, int stride, int ox, int oy, int w, int h, const float *buf) {
+	if (cpu_has_avx2()) { compose_store_premul_rgba8_avx2(base, stride, ox, oy, w, h, buf); return; }
 	__m128 v_zero = _mm_setzero_ps(), v_one = _mm_set1_ps(1.0f);
 	__m128 v_255 = _mm_set1_ps(255.0f), v_half = _mm_set1_ps(0.5f);
 	for (int y = 0; y < h; y++) {

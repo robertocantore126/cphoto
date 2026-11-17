@@ -57,6 +57,7 @@ int par_threads(void);
 int par_worker_index(void);
 
 double now_ms(void);
+bool cpu_has_avx2(void);
 
 /* Per-pixel noise in [0,1) from a position hash (photocraft-color dither_noise): same bits. */
 static inline float dither_noise(int x, int y) {

@@ -1,7 +1,23 @@
 #define PC_MEM_TAG MEM_TILE
 #include "raster.h"
 #include "plat.h"
+#include <immintrin.h>
 #include <string.h>
+
+void raster_unpack_rgba8_avx2(float *o, const uint8_t *p, int n) {
+	const __m256 inv8 = _mm256_set1_ps(1.0f / 255.0f);
+	int x = 0;
+	for (; x + 8 <= n; x += 8, o += 32, p += 32) {
+		_mm256_storeu_ps(o, _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *)p))), inv8));
+		_mm256_storeu_ps(o + 8, _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *)(p + 8)))), inv8));
+		_mm256_storeu_ps(o + 16, _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *)(p + 16)))), inv8));
+		_mm256_storeu_ps(o + 24, _mm256_mul_ps(_mm256_cvtepi32_ps(_mm256_cvtepu8_epi32(_mm_loadl_epi64((const __m128i *)(p + 24)))), inv8));
+	}
+	for (; x < n; x++, o += 4, p += 4) {
+		o[0] = p[0] * (1.0f / 255.0f); o[1] = p[1] * (1.0f / 255.0f);
+		o[2] = p[2] * (1.0f / 255.0f); o[3] = p[3] * (1.0f / 255.0f);
+	}
+}
 
 struct SurfacePyr {
 	volatile long refs;
