@@ -255,7 +255,7 @@ static void move_drag(int layer, int w) {
 }
 
 static bool layer_frame(int layer, double r[4]) {
-	Rect b = engine_transform_bounds(g_s.doc, &g_s.doc->layers[layer]);
+	Rect b = engine_transform_bounds(g_s.doc, g_s.doc->layers[layer]);
 	if (rect_is_empty(b)) return false;
 	r[0] = b.x0; r[1] = b.y0; r[2] = b.x1; r[3] = b.y1;
 	return true;
@@ -416,7 +416,7 @@ static int extend_and_time(int argc, char **argv) {
 	}
 	int masks = 0, styled = 0, adjs = 0, clipped = 0, grp = 0;
 	for (int k = 0; k < g_s.doc->nlayers; k++) {
-		const Layer *l = &g_s.doc->layers[k];
+		const Layer *l = g_s.doc->layers[k];
 		masks += l->has_mask; styled += l->fx && l->fx->on; adjs += l->kind == LAYER_ADJUSTMENT;
 		clipped += l->clipped; grp += l->kind == LAYER_GROUP;
 	}
@@ -529,7 +529,7 @@ static void timed_suite(const wchar_t *pcc, const wchar_t *psb) {
 	bool giant = (int64_t)w * h > 200000000;
 	uint64_t t;
 	int top = g_s.doc->nlayers - 1, bottom = g_s.doc->nlayers > 1 ? 1 : 0, mid = g_s.doc->nlayers / 2;
-	while (top > 0 && g_s.doc->layers[top].kind != LAYER_RASTER) top--; /* not a group or an adjustment */
+	while (top > 0 && g_s.doc->layers[top]->kind != LAYER_RASTER) top--; /* not a group or an adjustment */
 	stroke("brush stroke on the top layer", top, w * 0.3, h * 0.4, w * 0.3, giant ? 400.0f : 120.0f);
 	stroke("brush stroke on the bottom layer", bottom, w * 0.3, h * 0.6, w * 0.3, giant ? 400.0f : 120.0f);
 	move_drag(mid, w);
