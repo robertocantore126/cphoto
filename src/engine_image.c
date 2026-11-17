@@ -49,7 +49,7 @@ void session_resize_cache(Session *s) {
 
 static void refresh_all_fx(Session *s) {
 	for (int i = 0; i < s->doc->nlayers; i++)
-		session_refresh_layer_fx(s, &s->doc->layers[i]);
+		session_refresh_layer_fx(s, doc_layer_mut(s->doc, i));
 }
 
 static void scale_fx_styles(Fx *fx, float k) {
@@ -83,7 +83,7 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 	float k = (float)((sx + sy) * 0.5);
 	Rect canvas = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
+		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(l);
 		if (l->kind == LAYER_RASTER) {
 			Surface scaled;
@@ -176,7 +176,7 @@ static void fill_bg_extension(Surface *surf, Rect canvas, Rect old, const float 
 static void translate_doc(Document *d, int dx, int dy) {
 	if (!dx && !dy) return;
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
+		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(l);
 		if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, dx, dy);
 		else if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
@@ -236,7 +236,7 @@ bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKin
 	ext_rgba(s, ext, rgba);
 	bool grew = nw > ow || nh > oh;
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
+		Layer *l = doc_layer_mut(d, i);
 		if (!l->is_background) continue;
 		if (ext == EXT_TRANSPARENT && grew) unlock_background_layer(l);
 		else if (rgba[3] > 0.0f && l->kind == LAYER_RASTER)
@@ -257,7 +257,7 @@ static bool apply_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_ba
 	int ow = d->w, oh = d->h;
 	bool extends = r.x0 < 0 || r.y0 < 0 || r.x1 > ow || r.y1 > oh;
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
+		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(l);
 		if (delete_pixels && l->kind == LAYER_RASTER) crop_surface_to(&l->pixels, r, !l->is_background);
 	}
@@ -267,7 +267,7 @@ static bool apply_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_ba
 	if (extends) {
 		float bg[4] = { s->bg[0], s->bg[1], s->bg[2], 1.0f };
 		for (int i = 0; i < d->nlayers; i++) {
-			Layer *l = &d->layers[i];
+			Layer *l = doc_layer_mut(d, i);
 			if (!l->is_background) continue;
 			if (!delete_pixels && !keep_background) unlock_background_layer(l);
 			else if (l->kind == LAYER_RASTER)
@@ -329,7 +329,7 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 	Document *d = s->doc;
 	int ow = d->w, oh = d->h;
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
+		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(l);
 		if (l->kind == LAYER_RASTER) rotate_surface_90(&l->pixels, ow, oh, turns, !l->is_background);
 		else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
@@ -400,7 +400,7 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 	Homography h = {{ cs, -sn, nx - (cs * cx - sn * cy), sn, cs, ny - (sn * cx + cs * cy), 0.0, 0.0, 1.0 }};
 	float bg[4] = { s->bg[0], s->bg[1], s->bg[2], 1.0f };
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
+		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(l);
 		if (l->kind == LAYER_RASTER) {
 			Rect sb = surface_content_bounds(&l->pixels);
@@ -446,7 +446,7 @@ bool engine_crop_with_angle(Session *s, Rect r, double frame_deg_cw, bool delete
 	if (fabs(frame_deg_cw) > 1e-4) {
 		if (!delete_pixels) {
 			for (int i = 0; i < d->nlayers; i++)
-				if (d->layers[i].is_background) unlock_background_layer(&d->layers[i]);
+				if (d->layers[i]->is_background) unlock_background_layer(doc_layer_mut(d, i));
 		}
 		Homography h;
 		if (rotate_doc_geom(s, -frame_deg_cw, interp, &h)) {
@@ -506,7 +506,7 @@ bool session_reveal_all(Session *s) {
 	Document *d = s->doc;
 	Rect b = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
+		Layer *l = doc_layer_mut(d, i);
 		if (l->kind != LAYER_RASTER && !(l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))) continue;
 		Rect cb = surface_content_bounds(&l->pixels);
 		if (rect_is_empty(cb)) continue;
@@ -539,7 +539,7 @@ bool session_convert_mode(Session *s, ColorMode mode) {
 	d->mode = mode;
 	PixelFormat dst = doc_layer_format(d);
 	for (int i = 0; i < d->nlayers; i++)
-		convert_layer_format(d, &d->layers[i], dst);
+		convert_layer_format(d, doc_layer_mut(d, i), dst);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, mode == MODE_GRAYSCALE ? "Grayscale" : "RGB Color");
@@ -553,7 +553,7 @@ bool session_convert_depth(Session *s, SampleType depth) {
 	d->depth = depth;
 	PixelFormat dst = doc_layer_format(d);
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
+		Layer *l = doc_layer_mut(d, i);
 		convert_layer_format(d, l, dst);
 		if (l->has_mask) {
 			Surface mconv;
@@ -619,7 +619,7 @@ static bool fill_equal(const Layer *a, const Layer *b) {
 void layer_fill_set(Session *s, int i, const Layer *src, bool commit) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || !src || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FILL_LAYERS")) return;
-	Layer *l = &d->layers[i];
+	Layer *l = doc_layer_mut(d, i);
 	if (l->kind != LAYER_FILL) return;
 	if (!fill_equal(l, src)) {
 		l->fill_kind = src->fill_kind;
@@ -637,7 +637,7 @@ void layer_fill_set(Session *s, int i, const Layer *src, bool commit) {
 
 bool session_tone_shadows_highlights(Session *s, const ShadowsHighlightsParams *p) {
 	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
 	Rect dm = op_shadows_highlights(s->doc, l, p);
 	if (rect_is_empty(dm)) return false;
@@ -649,7 +649,7 @@ bool session_tone_shadows_highlights(Session *s, const ShadowsHighlightsParams *
 
 bool session_tone_hdr_toning(Session *s, const HdrToningParams *p) {
 	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
 	Rect dm = op_hdr_toning(s->doc, p);
 	if (rect_is_empty(dm)) return false;
@@ -661,7 +661,7 @@ bool session_tone_hdr_toning(Session *s, const HdrToningParams *p) {
 
 bool session_tone_match_color(Session *s, const MatchColorParams *p) {
 	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
 	Rect dm = op_match_color(s->doc, l, p);
 	if (rect_is_empty(dm)) return false;
@@ -673,7 +673,7 @@ bool session_tone_match_color(Session *s, const MatchColorParams *p) {
 
 bool session_tone_replace_color(Session *s, const ReplaceColorParams *p) {
 	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
 	Rect dm = op_replace_color(s->doc, l, p);
 	if (rect_is_empty(dm)) return false;
@@ -685,7 +685,7 @@ bool session_tone_replace_color(Session *s, const ReplaceColorParams *p) {
 
 bool session_tone_equalize(Session *s) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
 	Rect dm = op_equalize(s->doc, l);
 	if (rect_is_empty(dm)) return false;

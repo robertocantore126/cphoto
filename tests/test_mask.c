@@ -80,7 +80,7 @@ static void test_neutral_and_hidden(void) {
 	float *plain = malloc(n * sizeof *plain);
 	composite(&g_s, plain);
 	cmd_run(&g_s, "layer.mask.revealAll");
-	Layer *l = doc_active(g_s.doc);
+	const Layer *l = doc_active(g_s.doc);
 	check(l->has_mask && l->mask_enabled, "Reveal All creates an enabled mask");
 	float *got = malloc(n * sizeof *got);
 	composite(&g_s, got);
@@ -89,7 +89,7 @@ static void test_neutral_and_hidden(void) {
 	if (d != 0.0f) printf("    max diff %.6f\n", d);
 	cmd_run(&g_s, "layer.mask.toggle"); /* disable: still nothing */
 	composite(&g_s, got);
-	check(max_diff(plain, got, n) == 0.0f && !l->mask_enabled, "disabling it changes nothing either");
+	check(max_diff(plain, got, n) == 0.0f && !doc_active(g_s.doc)->mask_enabled, "disabling it changes nothing either");
 	cmd_run(&g_s, "layer.mask.hideAll"); /* already has a mask: the command does nothing */
 	composite(&g_s, got);
 	check(max_diff(plain, got, n) == 0.0f, "Hide All on a layer that already has a mask is a no-op");
@@ -166,7 +166,7 @@ static void test_apply(void) {
 	composite(&g_s, masked);
 	Rect before = surface_tile_bounds(&doc_active(g_s.doc)->pixels);
 	cmd_run(&g_s, "layer.mask.apply");
-	Layer *l = doc_active(g_s.doc);
+	const Layer *l = doc_active(g_s.doc);
 	check(!l->has_mask, "Apply removes the mask");
 	composite(&g_s, got);
 	check(max_diff(masked, got, n) < 1.5f / 255.0f, "Apply bakes exactly the composite it produced");
@@ -207,7 +207,7 @@ static void test_roundtrip(void) {
 	check(session_save_path(&g_s, path), "the document with a mask saves");
 	uint64_t id = g_s.doc->id;
 	check(session_open_path(&g_s, path), "it opens again");
-	Layer *l = doc_active(g_s.doc);
+	const Layer *l = doc_active(g_s.doc);
 	check(g_s.doc->id != id && l && l->has_mask && l->mask_enabled, "the mask survives the round trip");
 	if (l && l->has_mask) {
 		float m0 = surface_sample0(&l->mask, 64, 40), m1 = surface_sample0(&l->mask, 4, 4);
@@ -224,7 +224,7 @@ static void test_commands_on_mask(void) {
 	size_t n = doc_floats(&g_s);
 	float *got = malloc(n * sizeof *got);
 	cmd_run(&g_s, "layer.mask.revealAll"); /* targets the mask, as clicking its thumbnail does */
-	Layer *l = doc_active(g_s.doc);
+	const Layer *l = doc_active(g_s.doc);
 	float before[4], after[4];
 	layer_px(l, 64, 48, before);
 	composite(&g_s, got);

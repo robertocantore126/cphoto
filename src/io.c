@@ -366,7 +366,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 			wr(f, p->rgba, (size_t)p->w * p->h * 4);
 	}
 	for (int i = 0; ok && i < d->nlayers; i++) {
-		const Layer *l = &d->layers[i];
+		const Layer *l = d->layers[i];
 		bool has_fx = l->fx && (l->fx->on || l->fx->n > 0);
 		uint8_t flags[8] = { (uint8_t)((l->visible ? 1 : 0) | (has_fx ? 2 : 0)), l->locks.transparent, l->locks.pixels, l->locks.position, l->locks.all, l->clipped, l->is_background, (uint8_t)l->kind };
 		int32_t blend = (int32_t)l->blend;
@@ -545,7 +545,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	}
 	if (ok && ver >= 9 && pidx) {
 		for (int i = 0; i < d->nlayers; i++)
-			if (pidx[i] >= 0 && pidx[i] < d->nlayers) d->layers[i].parent_id = d->layers[pidx[i]].id;
+			if (pidx[i] >= 0 && pidx[i] < d->nlayers) doc_layer_mut(d, i)->parent_id = d->layers[pidx[i]]->id;
 	}
 	xfree(pidx);
 	if (ok && ver >= 8) {
@@ -611,7 +611,7 @@ static Document *open_flat(const wchar_t *path, char *err, size_t errcap) {
 		doc_set_icc(d, icc, icc_len, pname);
 		xfree(icc);
 	}
-	Layer *l = &d->layers[0];
+	Layer *l = doc_layer_mut(d, 0);
 	snprintf(l->name, sizeof l->name, "Background");
 	bool opaque = true;
 	/* write straight into the U8 RGBA tiles */

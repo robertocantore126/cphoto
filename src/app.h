@@ -224,7 +224,7 @@ bool app_fx_can_style(const Session *s);
 void app_layer_row_clicks(App *a, int i, Layer *l, Rect th, Rect mth, Rect nr);
 int app_layer_fx_subrows(const Layer *l);
 void app_draw_layer_fx_badge(App *a, Rect row, int layer_index, Layer *l, int *right_x);
-int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_index, Layer *l);
+int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_index, const Layer *l);
 void app_draw_global_light_dialog(App *a);
 void app_draw_scale_fx_dialog(App *a);
 bool app_fx_draw_advanced_blending(App *a, Layer *l, int rx, int *ry, int rw);
@@ -246,7 +246,7 @@ void app_fx_open_instance(App *a, int layer_index, int fx_idx);
 
 /* app_smart.c: Smart Object dialogs & Layers panel Smart Filter rows (EN4) */
 int app_smart_filter_subrows(const Layer *l);
-int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int layer_index, Layer *l);
+int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int layer_index, const Layer *l);
 void app_open_smart_filter_blend(App *a, int layer_idx, int f_idx);
 void app_draw_smart_dialog(App *a);
 bool app_smart_command(App *a, const char *id);

@@ -361,7 +361,7 @@ void gui_panels_real_gradients(App *a, Rect body) {
 	if (ui_icon_button(u, uid("gr.add", 0), add_btn, "square-plus", false, n < GRAD_PRESET_MAX)) {
 		FxGradient cur = { 0 };
 		Document *d = a->s.doc;
-		Layer *l = d ? doc_active(d) : NULL;
+		const Layer *l = d ? doc_active(d) : NULL;
 		if (l && l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_GRADIENT_MAP) grad_from_adjust(&l->adjust, &cur);
 		else if (l && l->kind == LAYER_FILL && l->fill_kind == FILL_GRADIENT) cur = l->fill_grad;
 		else if (a->s.grad.has_custom && a->s.grad.custom.nc >= 2) cur = a->s.grad.custom;
@@ -488,7 +488,7 @@ void gui_panels_real_channels(App *a, Rect body) {
 	int rh = S(u, 28), ft_h = S(u, 32);
 	Rect list = rect_make(body.x0, body.y0, body.x1, body.y1 - ft_h);
 	if (ui_hover(u, list) && u->wheel != 0) { a->chan_scroll -= (int)(u->wheel * rh); u->wheel = 0; }
-	Layer *act = doc_active(d);
+	const Layer *act = doc_active(d);
 	int nrows = 4 + (act && act->has_mask ? 1 : 0) + d->nchannels;
 	a->chan_scroll = iclamp(a->chan_scroll, 0, imax(0, nrows * rh - rect_h(list)));
 	fb_set_clip(&u->fb, list);

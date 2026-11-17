@@ -87,7 +87,7 @@ static void build_mask(const Document *d, const Layer *l, Thumb *t) {
 static bool refresh(App *a, const Layer *l, Thumb *t) {
 	Session *s = &a->s;
 	Document *d = s->doc;
-	bool active = d->nlayers && &d->layers[d->active] == l;
+	bool active = d->nlayers && d->layers[d->active] == l;
 	bool mask_on = t->kind == 1 && l->mask_enabled;
 	bool fresh = t->valid && t->serial == s->edit_serial && t->mask_on == mask_on;
 	bool moving = fresh && active && t->gen != s->cache.generation; /* the active layer being edited */

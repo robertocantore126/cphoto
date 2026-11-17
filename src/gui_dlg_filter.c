@@ -23,7 +23,7 @@ static FilterParams filter_params(const App *a) {
 void gui_dlg_filter_apply(App *a) {
 	Session *s = &a->s;
 	Document *d = s->doc;
-	Layer *l = d ? doc_active(d) : NULL;
+	const Layer *l = d ? doc_active(d) : NULL;
 	if (!l) return;
 	bool masked = s->mask_edit && l->has_mask;
 	if (!l->visible || (masked ? l->locks.all : layer_pixels_locked(l))) {

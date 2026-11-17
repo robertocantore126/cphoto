@@ -245,7 +245,7 @@ void grad_to_adjust(const FxGradient *g, Adjust *adj) {
 void grad_apply_to_active_target(App *a, const FxGradient *src, bool commit) {
 	if (!a || !src) return;
 	Document *d = a->s.doc;
-	Layer *l = d ? doc_active(d) : NULL;
+	const Layer *l = d ? doc_active(d) : NULL;
 	if (l && l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_GRADIENT_MAP) {
 		Adjust next = l->adjust;
 		grad_to_adjust(src, &next);

@@ -135,7 +135,7 @@ void gui_dlg_color(App *a) {
 		a->dlg_color_dirty = true;
 		/* over a Layer Style with Preview on, the canvas follows the colour */
 		if (a->dlg_color_return == DLG_FX && a->fx_preview && a->s.doc && a->fx_layer >= 0 && a->fx_layer < a->s.doc->nlayers)
-			session_refresh_layer_fx(&a->s, &a->s.doc->layers[a->fx_layer]);
+			session_refresh_layer_fx(&a->s, doc_layer_mut(a->s.doc, a->fx_layer));
 		else if (a->dlg_color_return == DLG_GRADIENT_EDITOR)
 			gui_gradient_editor_sync_live(a);
 	}

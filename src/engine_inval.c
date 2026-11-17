@@ -33,7 +33,7 @@ void session_invalidate_layer(Session *s, const Layer *l) {
 	if (!s->doc) return;
 	if (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
 		for (int i = 0; i < s->doc->nlayers; i++)
-			if (s->doc->layers[i].parent_id == l->id) session_invalidate_layer(s, &s->doc->layers[i]);
+			if (s->doc->layers[i]->parent_id == l->id) session_invalidate_layer(s, s->doc->layers[i]);
 		if (!unbounded(l)) mark_surface(s, l, &l->mask);
 		return;
 	}
@@ -76,14 +76,14 @@ static bool same_props(const Layer *x, const Layer *y) {
 
 /* Id of the layer a clipped layer clips to (the nearest unclipped one below), 0 for none. */
 static uint64_t clip_base(const Document *d, int i) {
-	if (!d->layers[i].clipped) return 0;
-	for (int j = i - 1; j >= 0; j--) if (!d->layers[j].clipped) return d->layers[j].id;
+	if (!d->layers[i]->clipped) return 0;
+	for (int j = i - 1; j >= 0; j--) if (!d->layers[j]->clipped) return d->layers[j]->id;
 	return 0;
 }
 
 static int find_id(const Document *d, uint64_t id, int hint) {
-	if (hint >= 0 && hint < d->nlayers && d->layers[hint].id == id) return hint;
-	for (int i = 0; i < d->nlayers; i++) if (d->layers[i].id == id) return i;
+	if (hint >= 0 && hint < d->nlayers && d->layers[hint]->id == id) return hint;
+	for (int i = 0; i < d->nlayers; i++) if (d->layers[i]->id == id) return i;
 	return -1;
 }
 
@@ -107,20 +107,20 @@ void session_invalidate_diff(Session *s, const Document *a, const Document *b) {
 		rank = big;
 	}
 	int common = 0;
-	for (int i = 0; i < a->nlayers; i++) rank[i] = find_id(b, a->layers[i].id, i) >= 0 ? common++ : -1;
+	for (int i = 0; i < a->nlayers; i++) rank[i] = find_id(b, a->layers[i]->id, i) >= 0 ? common++ : -1;
 	int seen = 0;
 	for (int j = 0; j < b->nlayers; j++) {
-		const Layer *y = &b->layers[j];
+		const Layer *y = b->layers[j];
 		int i = find_id(a, y->id, j);
 		if (i < 0) { session_invalidate_layer(s, y); continue; } /* added */
-		const Layer *x = &a->layers[i];
+		const Layer *x = a->layers[i];
 		bool moved = rank[i] != seen++;
-		if (moved || !same_props(x, y) || clip_base(a, i) != clip_base(b, j)) {
+		if (moved || (x != y && !same_props(x, y)) || ((x->clipped || y->clipped) && clip_base(a, i) != clip_base(b, j))) {
 			session_invalidate_layer(s, x);
 			session_invalidate_layer(s, y);
 			continue;
 		}
-		if (!x->visible) continue; /* hidden in both, and so are the layers clipped to it */
+		if (x == y || !x->visible) continue; /* shared CoW layer or hidden in both */
 		mark_diff(s, y, &x->pixels, &y->pixels);
 		if (x->has_mask) mark_diff(s, y, &x->mask, &y->mask);
 		int xext = x->fx_stack ? x->fx_stack->next : 0, yext = y->fx_stack ? y->fx_stack->next : 0;
@@ -140,6 +140,6 @@ void session_invalidate_diff(Session *s, const Document *a, const Document *b) {
 			else if (sy) mark_surface(s, y, sy);
 		}
 	}
-	for (int i = 0; i < a->nlayers; i++) if (rank[i] < 0) session_invalidate_layer(s, &a->layers[i]); /* deleted */
+	for (int i = 0; i < a->nlayers; i++) if (rank[i] < 0) session_invalidate_layer(s, a->layers[i]); /* deleted */
 	PC_ZONE_END();
 }

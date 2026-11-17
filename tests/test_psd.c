@@ -80,8 +80,8 @@ static void fixture(const wchar_t *dir, const wchar_t *file, int maxd, double mi
 		snprintf(what, sizeof what, "the composite equals Photoshop's within %d level(s), %.1f%% exact", maxd, min_exact);
 		check(df.maxd <= maxd && df.exact >= min_exact, what);
 		int hide = s.doc->nlayers - 1;
-		while (hide > 0 && !s.doc->layers[hide].visible) hide--;
-		s.doc->layers[hide].visible = false;
+		while (hide > 0 && !s.doc->layers[hide]->visible) hide--;
+		doc_layer_mut(s.doc, hide)->visible = false;
 		Diff bad = compare(&s, ref);
 		check(bad.maxd > maxd || bad.exact < min_exact, "self-check: hiding the top layer fails the comparison");
 		session_close_document(&s);

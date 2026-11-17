@@ -87,7 +87,7 @@ static bool can_paste_fx(Session *s) {
 static bool doc_has_any_fx(Session *s) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
 	for (int i = 0; i < s->doc->nlayers; i++)
-		if (s->doc->layers[i].fx && s->doc->layers[i].fx->n > 0) return true;
+		if (s->doc->layers[i]->fx && s->doc->layers[i]->fx->n > 0) return true;
 	return false;
 }
 static void c_group_new_from(Session *s) { /* several selected: all of them, else the active layer */
@@ -102,7 +102,7 @@ static void c_fx_hide_all(Session *s) {
 	if (!s->doc) return;
 	bool any_on = false;
 	for (int i = 0; i < s->doc->nlayers && !any_on; i++)
-		if (s->doc->layers[i].fx && s->doc->layers[i].fx->on && s->doc->layers[i].fx->n > 0) any_on = true;
+		if (s->doc->layers[i]->fx && s->doc->layers[i]->fx->on && s->doc->layers[i]->fx->n > 0) any_on = true;
 	doc_fx_hide_all(s, any_on);
 }
 static void c_fx_rasterize(Session *s) { if (s->doc) layer_rasterize_style(s, s->doc->active); }
@@ -153,7 +153,7 @@ static void c_rasterize_layer(Session *s) {
 static void c_rasterize_all(Session *s) {
 	if (!s->doc) return;
 	for (int i = 0; i < s->doc->nlayers; i++) {
-		LayerKind k = s->doc->layers[i].kind;
+		LayerKind k = s->doc->layers[i]->kind;
 		if (k == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) layer_rasterize_smart(s, i);
 		else if (k == LAYER_TEXT && cphoto_env_on("CPHOTO_TYPE_TOOL")) layer_rasterize_text(s, i);
 		else if (k == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL")) layer_rasterize_shape(s, i);
@@ -180,7 +180,7 @@ static void c_convert_profile(Session *s) {
 	}
 	if (d->icc_data && d->icc_size > 0 && !strstr(d->icc_name, "sRGB")) {
 		for (int i = 0; i < d->nlayers; i++) {
-			Layer *l = &d->layers[i];
+			Layer *l = doc_layer_mut(d, i);
 			if (l->kind != LAYER_RASTER) continue;
 			Rect tb = surface_tile_bounds(&l->pixels);
 			if (rect_is_empty(tb)) continue;

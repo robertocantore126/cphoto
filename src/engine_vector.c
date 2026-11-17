@@ -38,7 +38,7 @@ bool layer_new_text(Session *s, const TextData *td) {
 	nt->refs = 1;
 	layer_text_rebuild(s, &l);
 	d->active = doc_insert_layer(d, d->active + 1, &l);
-	session_invalidate_layer(s, &d->layers[d->active]);
+	session_invalidate_layer(s, d->layers[d->active]);
 	history_push(s, "Type Layer");
 	return true;
 }
@@ -47,7 +47,7 @@ bool layer_text_set(Session *s, int idx, const TextData *td, bool commit) {
 	if (!s || !s->doc || !td || !cphoto_env_on("CPHOTO_TYPE_TOOL")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_TEXT) return false;
 	Rect old_b = layer_tile_bounds(l);
 	TextData *nt = layer_text_mut(l);
@@ -65,7 +65,7 @@ bool layer_rasterize_text(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_TYPE_TOOL")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_TEXT) return false;
 	engine_bake_offset(l);
 	text_release(l->text);
@@ -97,7 +97,7 @@ bool layer_new_shape(Session *s, const ShapeData *sd, const char *name) {
 	ns->custom_path = path_retain(sd->custom_path);
 	layer_shape_rebuild(d, &l);
 	d->active = doc_insert_layer(d, d->active + 1, &l);
-	session_invalidate_layer(s, &d->layers[d->active]);
+	session_invalidate_layer(s, d->layers[d->active]);
 	history_push(s, nm);
 	return true;
 }
@@ -106,7 +106,7 @@ bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit) {
 	if (!s || !s->doc || !sd || !cphoto_env_on("CPHOTO_SHAPES_TOOL")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SHAPE) return false;
 	Rect old_b = layer_tile_bounds(l);
 	ShapeData *ns = layer_shape_mut(l);
@@ -127,7 +127,7 @@ bool layer_rasterize_shape(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SHAPES_TOOL")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SHAPE) return false;
 	engine_bake_offset(l);
 	shape_release(l->shape);
@@ -246,7 +246,7 @@ bool path_to_selection(Session *s, int p_idx, SelOp op, bool aa) {
 bool path_fill(Session *s, int p_idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
+	Layer *l = doc_active_mut(d);
 	if (!l || layer_pixels_locked(l) || p_idx < 0 || p_idx >= d->npaths || !d->paths[p_idx]) return false;
 	op_rasterize_path_fill(d, d->paths[p_idx], &l->pixels, s->fg);
 	session_refresh_layer_fx(s, l);
@@ -258,7 +258,7 @@ bool path_fill(Session *s, int p_idx) {
 bool path_stroke(Session *s, int p_idx, float width) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
+	Layer *l = doc_active_mut(d);
 	if (!l || layer_pixels_locked(l) || p_idx < 0 || p_idx >= d->npaths || !d->paths[p_idx]) return false;
 	op_rasterize_path_stroke(d, d->paths[p_idx], &l->pixels, width > 0 ? width : 2.0f, s->fg);
 	session_refresh_layer_fx(s, l);

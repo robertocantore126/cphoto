@@ -27,11 +27,11 @@ static void ge_apply_live(App *a, bool commit) {
 	op_gradient_resolve_fg_bg(&g_ge.work, a->s.fg, a->s.bg);
 	Document *d = a->s.doc;
 	if (g_ge.target_kind == GRAD_TARGET_MAP && d && g_ge.layer_idx >= 0 && g_ge.layer_idx < d->nlayers) {
-		Adjust next = d->layers[g_ge.layer_idx].adjust;
+		Adjust next = d->layers[g_ge.layer_idx]->adjust;
 		grad_to_adjust(&g_ge.work, &next);
 		layer_adjust_set(&a->s, g_ge.layer_idx, &next, commit);
 	} else if (g_ge.target_kind == GRAD_TARGET_FILL && d && g_ge.layer_idx >= 0 && g_ge.layer_idx < d->nlayers) {
-		Layer next = d->layers[g_ge.layer_idx];
+		Layer next = *d->layers[g_ge.layer_idx];
 		next.fill_grad = g_ge.work;
 		layer_fill_set(&a->s, g_ge.layer_idx, &next, commit);
 		a->s.grad.custom = g_ge.work;
@@ -39,8 +39,8 @@ static void ge_apply_live(App *a, bool commit) {
 	} else if (g_ge.target_kind == GRAD_TARGET_FX && g_ge.fx_ptr) {
 		*g_ge.fx_ptr = g_ge.work;
 		if (d && a->fx_layer >= 0 && a->fx_layer < d->nlayers) {
-			Layer *l = &d->layers[a->fx_layer];
-			if (l->fx) l->fx->on = true;
+			Layer *l = doc_layer_mut(d, a->fx_layer);
+			if (l->fx) layer_fx_mut(l)->on = true;
 			session_refresh_layer_fx(&a->s, l);
 		}
 	} else if (g_ge.target_kind == GRAD_TARGET_PRESET) {
@@ -55,17 +55,17 @@ static void ge_restore(App *a) {
 	g_ge.work = g_ge.saved;
 	Document *d = a->s.doc;
 	if (g_ge.target_kind == GRAD_TARGET_MAP && d && g_ge.layer_idx >= 0 && g_ge.layer_idx < d->nlayers) {
-		Adjust next = d->layers[g_ge.layer_idx].adjust;
+		Adjust next = d->layers[g_ge.layer_idx]->adjust;
 		grad_to_adjust(&g_ge.saved, &next);
 		layer_adjust_set(&a->s, g_ge.layer_idx, &next, false);
 	} else if (g_ge.target_kind == GRAD_TARGET_FILL && d && g_ge.layer_idx >= 0 && g_ge.layer_idx < d->nlayers) {
-		Layer next = d->layers[g_ge.layer_idx];
+		Layer next = *d->layers[g_ge.layer_idx];
 		next.fill_grad = g_ge.saved;
 		layer_fill_set(&a->s, g_ge.layer_idx, &next, false);
 	} else if (g_ge.target_kind == GRAD_TARGET_FX && g_ge.fx_ptr) {
 		*g_ge.fx_ptr = g_ge.saved;
 		if (d && a->fx_layer >= 0 && a->fx_layer < d->nlayers)
-			session_refresh_layer_fx(&a->s, &d->layers[a->fx_layer]);
+			session_refresh_layer_fx(&a->s, doc_layer_mut(d, a->fx_layer));
 	} else if (g_ge.target_kind == GRAD_TARGET_TOOL) {
 		a->s.grad.custom = g_ge.saved;
 	}
@@ -93,9 +93,9 @@ void gui_open_gradient_editor(App *a, int target_kind, FxGradient *fx_grad, int 
 
 	Document *d = a->s.doc;
 	if (target_kind == GRAD_TARGET_MAP && d && layer_idx >= 0 && layer_idx < d->nlayers) {
-		grad_from_adjust(&d->layers[layer_idx].adjust, &g_ge.work);
+		grad_from_adjust(&d->layers[layer_idx]->adjust, &g_ge.work);
 	} else if (target_kind == GRAD_TARGET_FILL && d && layer_idx >= 0 && layer_idx < d->nlayers) {
-		g_ge.work = d->layers[layer_idx].fill_grad;
+		g_ge.work = d->layers[layer_idx]->fill_grad;
 	} else if (target_kind == GRAD_TARGET_FX && fx_grad) {
 		g_ge.work = *fx_grad;
 	} else if (target_kind == GRAD_TARGET_PRESET) {

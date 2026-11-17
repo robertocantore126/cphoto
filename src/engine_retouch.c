@@ -89,15 +89,23 @@ static void sample_doc_region(const Document *d, const Layer *active, int mode, 
 		return;
 	}
 	/* mode == 1: Current & Below — temporarily hide non-ancestor layers above active */
-	bool *vis = xmalloc((size_t)d->nlayers * sizeof(bool));
+	const Layer **tl = xmalloc((size_t)d->nlayers * sizeof(const Layer *));
+	Layer *copies = xmalloc((size_t)d->nlayers * sizeof(Layer));
+	int ncopies = 0;
 	for (int i = 0; i < d->nlayers; i++) {
-		vis[i] = d->layers[i].visible;
-		if (i > d->active && !doc_is_descendant(d, d->active, d->layers[i].id))
-			((Document *)d)->layers[i].visible = false;
+		if (i > d->active && d->layers[i]->visible && !doc_is_descendant(d, d->active, d->layers[i]->id)) {
+			copies[ncopies] = *d->layers[i];
+			copies[ncopies].visible = false;
+			tl[i] = &copies[ncopies++];
+		} else {
+			tl[i] = d->layers[i];
+		}
 	}
-	compose_region(d, r, out);
-	for (int i = 0; i < d->nlayers; i++) ((Document *)d)->layers[i].visible = vis[i];
-	xfree(vis);
+	Document tmp = *d;
+	tmp.layers = tl;
+	compose_region(&tmp, r, out);
+	xfree(copies);
+	xfree(tl);
 }
 
 static float *orig_cell_get(RetouchCtx *c, int cx, int cy) {
@@ -399,7 +407,7 @@ static void finish_healing(Session *s, RetouchCtx *c, Surface *target) {
 	float *healed = xmalloc(n * 4 * sizeof(float));
 	float *out = xmalloc(n * 4 * sizeof(float));
 	uint8_t *mask = xcalloc(n, 1);
-	Layer *active = doc_active(s->doc);
+	Layer *active = doc_active_mut(s->doc);
 	int mode = c->tool == TOOL_SPOT_HEALING ? (c->sample_all ? 2 : 0) : c->sample_mode;
 	sample_doc_region(s->doc, active, mode, g, dst);
 	for (int y = g.y0; y < g.y1; y++)
@@ -493,7 +501,7 @@ bool engine_retouch_down(Session *s, double x, double y, float pressure, int mod
 	}
 	if (!session_can_edit_pixels(s, tool_name(s->tool))) return true;
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
+	Layer *l = doc_active_mut(d);
 	bool mask = s->mask_edit && l->has_mask;
 	Surface *target = mask ? &l->mask : &l->pixels;
 	RetouchCtx *c = xcalloc(1, sizeof *c);
@@ -542,7 +550,7 @@ void engine_retouch_move(Session *s, double x, double y, float pressure, int mod
 	(void)mods;
 	RetouchCtx *c = s ? s->retouch_ctx : NULL;
 	if (!c || !s->doc) return;
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	Surface *target = c->mask_mode ? &l->mask : &l->pixels;
 	add_point(s, c, x, y, pressure, target);
 }
@@ -551,7 +559,7 @@ void engine_retouch_up(Session *s, double x, double y, int mods) {
 	(void)x; (void)y; (void)mods;
 	RetouchCtx *c = s ? s->retouch_ctx : NULL;
 	if (!c || !s->doc) return;
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	Surface *target = c->mask_mode ? &l->mask : &l->pixels;
 	if (c->tool == TOOL_HEALING || c->tool == TOOL_SPOT_HEALING) finish_healing(s, c, target);
 	if (c->ndabs > 0) {
@@ -565,7 +573,7 @@ void engine_retouch_up(Session *s, double x, double y, int mods) {
 void engine_retouch_cancel(Session *s) {
 	RetouchCtx *c = s ? s->retouch_ctx : NULL;
 	if (!c || !s->doc) return;
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	Surface *target = c->mask_mode ? &l->mask : &l->pixels;
 	session_invalidate(s, c->bounds);
 	surface_assign(target, &c->pre);

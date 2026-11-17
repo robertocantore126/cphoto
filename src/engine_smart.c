@@ -131,7 +131,7 @@ bool layer_convert_to_smart(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind == LAYER_SMART || (l->kind != LAYER_RASTER && l->kind != LAYER_FILL && l->kind != LAYER_TEXT && l->kind != LAYER_SHAPE)) return false;
 	if (l->locks.all) return false;
 	engine_bake_offset(l);
@@ -146,14 +146,14 @@ bool layer_new_smart_via_copy(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *src = &d->layers[idx];
+	Layer *src = doc_layer_mut(d, idx);
 	if (src->kind != LAYER_SMART || !src->smart) return false;
 	Layer copy; layer_clone(&copy, src);
 	copy.id = next_id();
 	snprintf(copy.name, sizeof copy.name, "%s copy", src->name);
 	layer_smart_mut(&copy); /* unlink refs so copy owns an independent SmartData */
 	d->active = doc_insert_layer(d, idx + 1, &copy);
-	session_invalidate_layer(s, &d->layers[d->active]);
+	session_invalidate_layer(s, d->layers[d->active]);
 	history_push(s, "New Smart Object via Copy");
 	return true;
 }
@@ -162,7 +162,7 @@ bool layer_smart_reset_transform(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || l->locks.all || l->locks.position) return false;
 	engine_bake_offset(l);
 	Rect old_b = layer_tile_bounds(l);
@@ -185,7 +185,7 @@ bool layer_rasterize_smart(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART) return false;
 	engine_bake_offset(l);
 	Rect old_b = layer_tile_bounds(l);
@@ -264,7 +264,7 @@ bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path) {
 	if (!s || !s->doc || !path || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart) return false;
 	SmartData *nsd = NULL;
 	if (!load_smart_image(path, d, &nsd)) return false;
@@ -294,7 +294,7 @@ bool layer_smart_export_contents(Session *s, int idx, const wchar_t *path) {
 	if (!s || !s->doc || !path || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	const Layer *l = &d->layers[idx];
+	const Layer *l = d->layers[idx];
 	if (l->kind != LAYER_SMART || !l->smart) return false;
 	const SmartData *sd = l->smart;
 	int w = sd->src_w, h = sd->src_h;
@@ -317,7 +317,7 @@ bool layer_smart_add_filter(Session *s, int idx, int kind, const char *name, con
 	if (!s || !s->doc || !params_ex || params_sz > SMART_PARAM_BYTES || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || l->smart->n_filters >= SMART_MAX_FILTERS) return false;
 	engine_bake_offset(l);
 	Rect old_b = layer_tile_bounds(l);
@@ -337,7 +337,7 @@ bool layer_smart_set_filter(Session *s, int idx, int f_idx, const void *params_e
 	if (!s || !s->doc || !params_ex || params_sz > SMART_PARAM_BYTES || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
 	engine_bake_offset(l);
 	Rect old_b = layer_tile_bounds(l);
@@ -352,7 +352,7 @@ bool layer_smart_set_filter_blend(Session *s, int idx, int f_idx, BlendMode blen
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
@@ -367,7 +367,7 @@ bool layer_smart_toggle_filter(Session *s, int idx, int f_idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
@@ -381,7 +381,7 @@ bool layer_smart_toggle_all_filters(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart) return false;
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
@@ -395,7 +395,7 @@ bool layer_smart_delete_filter(Session *s, int idx, int f_idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
@@ -410,7 +410,7 @@ bool layer_smart_clear_filters(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || l->smart->n_filters <= 0) return false;
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
@@ -424,7 +424,7 @@ bool layer_smart_delete_filter_mask(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || !l->smart->has_filter_mask) return false;
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
@@ -439,7 +439,7 @@ bool layer_smart_toggle_filter_mask(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || !l->smart->has_filter_mask) return false;
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
@@ -453,7 +453,7 @@ bool layer_smart_preview_filter(Session *s, int idx, int *f_idx_io, int kind, co
 	if (!s || !s->doc || !f_idx_io || !params_ex || params_sz > SMART_PARAM_BYTES || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart) return false;
 	engine_bake_offset(l);
 	Rect old_b = layer_tile_bounds(l);
@@ -478,7 +478,7 @@ bool layer_smart_preview_filter(Session *s, int idx, int *f_idx_io, int kind, co
 
 void layer_smart_preview_cancel(Session *s, int idx, int f_idx, bool is_new, const void *restore_params, size_t params_sz) {
 	if (!s || !s->doc || idx < 0 || idx >= s->doc->nlayers) return;
-	Layer *l = &s->doc->layers[idx];
+	Layer *l = doc_layer_mut(s->doc, idx);
 	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return;
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);

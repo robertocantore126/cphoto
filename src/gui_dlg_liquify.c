@@ -41,7 +41,7 @@ static void downsample_proxy(const float *full, int fw, int fh, float *proxy, in
 void gui_open_liquify_dialog(App *a) {
 	if (!a || !a->s.doc) return;
 	Document *d = a->s.doc;
-	Layer *l = doc_active(d);
+	const Layer *l = doc_active(d);
 	if (!l) return;
 	bool masked = a->s.mask_edit && l->has_mask;
 	if (!l->visible || (masked ? l->locks.all : layer_pixels_locked(l)) || (!masked && l->kind != LAYER_RASTER)) {
@@ -98,7 +98,7 @@ static void draw_proxy_canvas(Ui *u, Rect vp) {
 
 static void liq_commit(App *a) {
 	Document *d = a->s.doc;
-	Layer *l = d ? doc_active(d) : NULL;
+	const Layer *l = d ? doc_active(d) : NULL;
 	if (!d || !l || !g_liq.lf.d) return;
 	Rect r = g_liq.bounds;
 	Surface *sf = g_liq.masked ? &l->mask : &l->pixels;

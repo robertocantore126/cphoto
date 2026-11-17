@@ -30,7 +30,7 @@ void app_layer_context_menu(App *a, int layer_idx) {
 	Document *d = a->s.doc;
 	if (layer_idx < 0 || layer_idx >= d->nlayers) return;
 	Ui *u = &a->ui;
-	const Layer *l = &d->layers[layer_idx];
+	const Layer *l = d->layers[layer_idx];
 	g_ctx_mode = CTX_CMD_LIST;
 	g_ctx_n = 0;
 	ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(u->mx, u->my, 1, 1));
@@ -76,7 +76,7 @@ static void open_move_menu(App *a, int sx, int sy) {
 	ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(sx, sy, 1, 1));
 	if (px >= 0 && py >= 0 && px < d->w && py < d->h) {
 		for (int i = d->nlayers - 1; i >= 0 && g_ctx_n < POPUP_MAX - 2; i--) {
-			const Layer *l = &d->layers[i];
+			const Layer *l = d->layers[i];
 			if (!l->visible || !doc_layer_ancestors_visible(d, i) || l->kind != LAYER_RASTER) continue;
 			float c[4];
 			surface_read_rgba(&l->pixels, px, py, c);

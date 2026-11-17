@@ -96,7 +96,7 @@ bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
 	float zero[4] = { 0, 0, 0, 0 };
 	for (int i = 0; i < n; i++) {
 		TfpLayer *t = &g.l[i];
-		Layer *l = &d->layers[idx[i]];
+		Layer *l = doc_layer_mut(d, idx[i]);
 		t->idx = idx[i];
 		lo = imin(lo, idx[i]);
 		hi = imax(hi, idx[i]);
@@ -213,7 +213,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		bb = rect_isect(bb, vr);
 	}
 	int step = (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers &&
-	            d->layers[c->bd_layer].id == c->bd_id && c->bd_level > 0)
+	            d->layers[c->bd_layer]->id == c->bd_id && c->bd_level > 0)
 	         ? (1 << c->bd_level) : 1;
 	int gx0 = ((bb.x0 + step - 1) / step) * step, gy0 = ((bb.y0 + step - 1) / step) * step;
 	int gw = bb.x1 > gx0 ? (bb.x1 - 1 - gx0) / step + 1 : 0, gh = bb.y1 > gy0 ? (bb.y1 - 1 - gy0) / step + 1 : 0;
@@ -228,7 +228,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	float *buf = need > 0 ? g.buf : NULL;
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
-		Layer *l = &d->layers[t->idx];
+		Layer *l = doc_layer_mut(d, t->idx);
 		bool has_base = t->base.count > 0 || t->base.def[pf_channels(t->base.fmt) - 1] > 0.0f;
 		if (!has_base && buf && l->pixels.slots && l->pixels.slot_refs && *l->pixels.slot_refs == 1) {
 			tfp_zero_tiles(&l->pixels);
@@ -257,7 +257,7 @@ void tf_preview_end(App *a) {
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
 		if (d && t->idx < d->nlayers) {
-			Layer *l = &d->layers[t->idx];
+			Layer *l = doc_layer_mut(d, t->idx);
 			surface_free(&l->pixels);
 			l->pixels = t->saved_px;
 			l->mask = t->saved_mask;
@@ -289,7 +289,7 @@ void tf_preview_swap_saved(App *a, bool to_saved) {
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
 		if (t->idx < 0 || t->idx >= d->nlayers) continue;
-		Layer *l = &d->layers[t->idx];
+		Layer *l = doc_layer_mut(d, t->idx);
 		Surface spx = l->pixels; l->pixels = t->saved_px; t->saved_px = spx;
 		Surface sm = l->mask; l->mask = t->saved_mask; t->saved_mask = sm;
 		bool hm = l->has_mask; l->has_mask = t->saved_has_mask; t->saved_has_mask = hm;

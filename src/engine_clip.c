@@ -79,7 +79,7 @@ void cmd_copy_merged(Session *s) { copy_to_clipboard(s, true); }
 
 void cmd_cut(Session *s) {
 	if (!copy_to_clipboard(s, false)) return;
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	session_invalidate(s, op_clear(s->doc, l, s->bg));
 	history_push(s, "Cut");
 }
@@ -110,7 +110,7 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 		sel_none(d);
 		s->sel_changed = true;
 	}
-	Layer *ins = doc_active(d);
+	Layer *ins = doc_active_mut(d);
 	Rect inv = rect_isect((ins && ins->fx) ? rect_union(r, layer_fx_bounds(ins)) : r, doc_bounds(d));
 	session_invalidate(s, inv);
 	history_push(s, "Paste");
@@ -164,7 +164,7 @@ static void paste_special_masked(Session *s, bool outside) {
 	int x = (b.x0 + b.x1 - w) / 2, y = (b.y0 + b.y1 - h) / 2;
 	paste_layer(s, px, w, h, x, y);
 	pc_free(px);
-	Layer *l = doc_active(d);
+	Layer *l = doc_active_mut(d);
 	if (outside) {
 		Rect db = doc_bounds(d);
 		int dw = rect_w(db), dh = rect_h(db);

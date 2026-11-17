@@ -41,7 +41,7 @@ void gui_dlg_new_layer(App *a) {
 		Session *s = &a->s;
 		a->dialog = DLG_NONE;
 		if (cmd_run(s, "layer.new")) {
-			Layer *l = doc_active(s->doc);
+			const Layer *l = doc_active(s->doc);
 			if (l) {
 				layer_rename(s, s->doc->active, a->layer_name[0] ? a->layer_name : l->name);
 				layer_set_blend(s, s->doc->active, (BlendMode)a->layer_mode);

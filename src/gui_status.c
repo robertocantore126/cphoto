@@ -65,7 +65,7 @@ void gui_doc_tab(App *a, Rect r) {
 	Session *s = &a->s;
 	fill_rect(&u->fb, r, u->t.chrome);
 	if (!s->doc) return;
-	Layer *l = doc_active(s->doc);
+	const Layer *l = doc_active(s->doc);
 	char t[400];
 	snprintf(t, sizeof t, "%s @ %.3g%% (%s, %s/%d)%s", s->doc->name, a->zoom * 100, l ? l->name : "",
 		s->doc->mode == MODE_RGB ? "RGB" : mode_name(s->doc->mode),

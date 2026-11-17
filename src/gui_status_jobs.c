@@ -20,8 +20,8 @@ static void doc_sizes(const Document *d, int64_t *flat_out, int64_t *layered_out
 	int64_t flat = (int64_t)d->w * d->h * ch * bpc;
 	int64_t layered = 0;
 	for (int i = 0; i < d->nlayers; i++) {
-		if (d->layers[i].kind != LAYER_RASTER) continue;
-		Rect r = rect_isect(surface_tile_bounds(&d->layers[i].pixels), doc_bounds(d));
+		if (d->layers[i]->kind != LAYER_RASTER) continue;
+		Rect r = rect_isect(surface_tile_bounds(&d->layers[i]->pixels), doc_bounds(d));
 		layered += (int64_t)rect_w(r) * rect_h(r) * (ch + 1) * bpc;
 	}
 	*flat_out = flat;

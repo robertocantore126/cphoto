@@ -171,8 +171,10 @@ static void ref_compose_list(const Document *d, uint64_t parent_id, Rect r, int 
 	const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth);
 
 static bool ref_next_sibling_clipped(const Document *d, const Layer *l) {
-	for (const Layer *x = l + 1; x < d->layers + d->nlayers; x++)
-		if (x->parent_id == l->parent_id) return x->clipped;
+	int i = 0;
+	while (i < d->nlayers && d->layers[i] != l) i++;
+	for (i++; i < d->nlayers; i++)
+		if (d->layers[i]->parent_id == l->parent_id) return d->layers[i]->clipped;
 	return false;
 }
 
@@ -285,7 +287,7 @@ static void ref_compose_list(const Document *d, uint64_t parent_id, Rect r, int 
 	bool base_visible = false, base_loaded = false;
 	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
 	for (int li = 0; li < d->nlayers; li++) {
-		const Layer *l = &d->layers[li];
+		const Layer *l = d->layers[li];
 		if (l->parent_id != parent_id) continue;
 		if (!l->clipped) { base_visible = l->visible; base_loaded = false; }
 		if (!l->visible || (l->clipped && !base_visible)) continue;

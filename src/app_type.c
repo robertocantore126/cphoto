@@ -79,7 +79,7 @@ bool app_type_rasterize(void *app, const TextData *td, int doc_w, int doc_h, uin
 static void sync_active_text(App *a, bool commit) {
 	Document *d = a->s.doc;
 	if (!d || g_type.layer_idx < 0 || g_type.layer_idx >= d->nlayers) return;
-	if (d->layers[g_type.layer_idx].kind == LAYER_TEXT)
+	if (d->layers[g_type.layer_idx]->kind == LAYER_TEXT)
 		layer_text_set(&a->s, g_type.layer_idx, &g_type.cur, commit);
 }
 
@@ -113,7 +113,7 @@ bool app_type_press(App *a, int sx, int sy, int button, int mods) {
 	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
 	if (g_type.editing) commit_type(a);
 	Document *d = a->s.doc;
-	Layer *al = doc_active(d);
+	Layer *al = doc_active_mut(d);
 	if (al && al->kind == LAYER_TEXT && al->text) {
 		Rect b = surface_content_bounds(&al->pixels);
 		if (!rect_is_empty(b) && dx >= b.x0 && dx <= b.x1 && dy >= b.y0 && dy <= b.y1) {
@@ -206,7 +206,7 @@ bool app_type_options_bar(App *a, Rect bar, int x) {
 	if (!cphoto_env_on("CPHOTO_TYPE_TOOL") || (t != TOOL_TYPE && t != TOOL_TYPE_VERT && t != TOOL_TYPE_MASK)) return false;
 	init_type_defaults(a);
 	Document *d = a->s.doc;
-	Layer *al = d ? doc_active(d) : NULL;
+	Layer *al = d ? doc_active_mut(d) : NULL;
 	TextData *td = g_type.editing ? &g_type.cur : (al && al->kind == LAYER_TEXT && al->text ? al->text : &g_type.cur);
 	TextData copy = *td;
 	bool commit = false;
@@ -224,7 +224,7 @@ void app_type_panel_character(App *a, Rect body) {
 	Ui *u = &a->ui;
 	init_type_defaults(a);
 	Document *d = a->s.doc;
-	Layer *al = d ? doc_active(d) : NULL;
+	Layer *al = d ? doc_active_mut(d) : NULL;
 	TextData copy = g_type.editing ? g_type.cur : (al && al->kind == LAYER_TEXT && al->text ? *al->text : g_type.cur);
 	int pad = S(u, 10), fh = S(u, 24), y = body.y0 + pad, lw = S(u, 70);
 	bool ch = false, commit = false;
@@ -252,7 +252,7 @@ void app_type_panel_paragraph(App *a, Rect body) {
 	Ui *u = &a->ui;
 	init_type_defaults(a);
 	Document *d = a->s.doc;
-	Layer *al = d ? doc_active(d) : NULL;
+	Layer *al = d ? doc_active_mut(d) : NULL;
 	TextData copy = g_type.editing ? g_type.cur : (al && al->kind == LAYER_TEXT && al->text ? *al->text : g_type.cur);
 	int bx = body.x0 + S(u, 8), by = body.y0 + S(u, 8);
 	const char *icons[3] = { "align-left", "align-center", "align-right" };

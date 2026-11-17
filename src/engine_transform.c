@@ -24,7 +24,7 @@ Rect engine_transform_bounds(const Document *d, const Layer *l) {
 	if (l->kind == LAYER_GROUP) {
 		Rect gb = rect_make(0, 0, 0, 0);
 		for (int k = 0; k < d->nlayers; k++) {
-			const Layer *c = &d->layers[k];
+			const Layer *c = d->layers[k];
 			if (c->kind == LAYER_GROUP || !doc_is_descendant(d, k, l->id)) continue;
 			gb = rect_union(gb, engine_transform_bounds(d, c));
 		}
@@ -48,7 +48,7 @@ bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 		return false;
 	}
 	const Document *d = s->doc;
-	const Layer *l = (d->active >= 0 && d->active < d->nlayers) ? &d->layers[d->active] : NULL;
+	const Layer *l = (d->active >= 0 && d->active < d->nlayers) ? d->layers[d->active] : NULL;
 	if (!l) {
 		if (err && err_cap) snprintf(err, err_cap, "No active layer");
 		return false;
@@ -59,7 +59,7 @@ bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 	}
 	if (l->kind == LAYER_GROUP) {
 		for (int k = 0; k < d->nlayers; k++) {
-			const Layer *c = &d->layers[k];
+			const Layer *c = d->layers[k];
 			if (!doc_is_descendant(d, k, l->id)) continue;
 			if (c->locks.all || (!c->is_background && c->locks.position)) {
 				if (err && err_cap) snprintf(err, err_cap, "A layer in the group is locked");
@@ -229,7 +229,7 @@ struct TfChain {
 	uint32_t serial;        /* edit_serial right after the chain's last commit */
 	int n, *idx;
 	uint64_t *ids;
-	Layer *orig, *done;
+	Layer **orig, **done;
 	double rect[4], quad[4][2];
 };
 
@@ -237,7 +237,7 @@ static bool chain_matches(const Session *s, const int *idx, int n) {
 	const struct TfChain *c = s->tf_chain;
 	if (!c || !s->doc || c->doc_id != s->doc->id || c->serial != s->edit_serial || c->n != n) return false;
 	for (int i = 0; i < n; i++)
-		if (c->idx[i] != idx[i] || idx[i] < 0 || idx[i] >= s->doc->nlayers || s->doc->layers[idx[i]].id != c->ids[i]) return false;
+		if (c->idx[i] != idx[i] || idx[i] < 0 || idx[i] >= s->doc->nlayers || s->doc->layers[idx[i]]->id != c->ids[i]) return false;
 	return true;
 }
 
@@ -248,11 +248,17 @@ static Rect chain_unswap(Session *s, bool keep_done) {
 	struct TfChain *c = s->tf_chain;
 	Rect r = rect_make(0, 0, 0, 0);
 	for (int i = 0; i < c->n; i++) {
-		Layer *cur = &s->doc->layers[c->idx[i]];
-		r = rect_union(r, layer_doc_bounds(cur));
-		layer_free(cur);
-		if (keep_done) { *cur = c->done[i]; r = rect_union(r, layer_doc_bounds(cur)); }
-		else layer_free(&c->done[i]);
+		int k = c->idx[i];
+		r = rect_union(r, layer_doc_bounds(s->doc->layers[k]));
+		layer_release((Layer *)s->doc->layers[k]);
+		if (keep_done) {
+			s->doc->layers[k] = c->done[i];
+			r = rect_union(r, layer_doc_bounds(c->done[i]));
+		} else {
+			s->doc->layers[k] = NULL;
+			layer_release(c->done[i]);
+		}
+		c->done[i] = NULL;
 	}
 	c->resumed = false;
 	return r;
@@ -263,8 +269,11 @@ static Rect chain_drop_done(Session *s) {
 	struct TfChain *c = s->tf_chain;
 	Rect r = rect_make(0, 0, 0, 0);
 	for (int i = 0; i < c->n; i++) {
-		r = rect_union(r, layer_doc_bounds(&c->done[i]));
-		layer_free(&c->done[i]);
+		if (c->done[i]) {
+			r = rect_union(r, layer_doc_bounds(c->done[i]));
+			layer_release(c->done[i]);
+			c->done[i] = NULL;
+		}
 	}
 	c->resumed = false;
 	return r;
@@ -274,7 +283,7 @@ void engine_transform_chain_abort(Session *s) {
 	struct TfChain *c = s ? s->tf_chain : NULL;
 	if (!c || !c->resumed) return;
 	if (!s->doc || c->doc_id != s->doc->id) { /* the document went away: nothing to put back */
-		for (int i = 0; i < c->n; i++) layer_free(&c->done[i]);
+		for (int i = 0; i < c->n; i++) { layer_release(c->done[i]); c->done[i] = NULL; }
 		c->resumed = false;
 		engine_transform_chain_drop(s);
 		return;
@@ -286,7 +295,7 @@ void engine_transform_chain_drop(Session *s) {
 	struct TfChain *c = s ? s->tf_chain : NULL;
 	if (!c) return;
 	if (c->resumed) { engine_transform_chain_abort(s); c = s->tf_chain; if (!c) return; }
-	for (int i = 0; i < c->n; i++) layer_free(&c->orig[i]);
+	for (int i = 0; i < c->n; i++) layer_release(c->orig[i]);
 	xfree(c->idx); xfree(c->ids); xfree(c->orig); xfree(c->done);
 	xfree(c);
 	s->tf_chain = NULL;
@@ -301,11 +310,12 @@ bool engine_transform_chain_resume(Session *s, const int *idx, int n, double rec
 	}
 	Rect r = rect_make(0, 0, 0, 0);
 	for (int i = 0; i < n; i++) {
-		Layer *cur = &s->doc->layers[idx[i]];
+		const Layer *cur = s->doc->layers[idx[i]];
 		r = rect_union(r, layer_doc_bounds(cur));
-		c->done[i] = *cur;
-		layer_clone(cur, &c->orig[i]);
-		r = rect_union(r, layer_doc_bounds(cur));
+		c->done[i] = (Layer *)cur;
+		Layer *orig_copy = layer_clone_new(c->orig[i]);
+		s->doc->layers[idx[i]] = orig_copy;
+		r = rect_union(r, layer_doc_bounds(orig_copy));
 	}
 	c->resumed = true;
 	session_invalidate(s, rect_isect(r, doc_bounds(s->doc)));
@@ -322,12 +332,12 @@ static void chain_start(Session *s, const int *idx, int n, const double src_rect
 	c->n = n;
 	c->idx = xmalloc(sizeof(int) * (size_t)n);
 	c->ids = xmalloc(sizeof(uint64_t) * (size_t)n);
-	c->orig = xcalloc((size_t)n, sizeof(Layer));
-	c->done = xcalloc((size_t)n, sizeof(Layer));
+	c->orig = xcalloc((size_t)n, sizeof(Layer *));
+	c->done = xcalloc((size_t)n, sizeof(Layer *));
 	for (int i = 0; i < n; i++) {
 		c->idx[i] = idx[i];
-		c->ids[i] = s->doc->layers[idx[i]].id;
-		layer_clone(&c->orig[i], &s->doc->layers[idx[i]]);
+		c->ids[i] = s->doc->layers[idx[i]]->id;
+		c->orig[i] = layer_retain((Layer *)s->doc->layers[idx[i]]);
 	}
 	memcpy(c->rect, src_rect, sizeof c->rect);
 	s->tf_chain = c;
@@ -337,7 +347,7 @@ static void chain_start(Session *s, const int *idx, int n, const double src_rect
  * they only move (layer_commit_offset moves the data too). */
 static bool layers_have_vector(const Document *d, const int *idx, int n) {
 	for (int i = 0; i < n; i++) {
-		LayerKind k = d->layers[idx[i]].kind;
+		LayerKind k = d->layers[idx[i]]->kind;
 		if (k == LAYER_TEXT || k == LAYER_SHAPE) return true;
 	}
 	return false;
@@ -373,7 +383,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 	if (!cphoto_env_on("CPHOTO_TRANSFORM") || !s || !s->doc || n <= 0) return false;
 	Document *d = s->doc;
 	for (int i = 0; i < n; i++) {
-		const Layer *l = &d->layers[idx[i]];
+		const Layer *l = d->layers[idx[i]];
 		if (l->locks.all || (!l->is_background && l->locks.position)) {
 			snprintf(s->status, sizeof s->status, "Layer is locked");
 			return false;
@@ -403,13 +413,13 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 	double rq[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] }, { src_rect[2], src_rect[3] }, { src_rect[0], src_rect[3] } };
 	if (chained && !sel && quad_shift(c->quad, quad, &dx, &dy)) {
 		touched = chain_unswap(s, true); /* the committed result, moved */
-		for (int i = 0; i < n; i++) touched = rect_union(touched, shift_layer(s, &d->layers[idx[i]], dx, dy));
+		for (int i = 0; i < n; i++) touched = rect_union(touched, shift_layer(s, doc_layer_mut(d, idx[i]), dx, dy));
 		chain_area = touched; /* originals out, the moved result in: nothing else marked it */
 	} else {
 		if (chained) chain_area = chain_drop_done(s);
 		if (!sel && quad_shift(rq, quad, &dx, &dy)) {
 			for (int i = 0; i < n; i++) {
-				Layer *l = &d->layers[idx[i]];
+				Layer *l = doc_layer_mut(d, idx[i]);
 				session_invalidate_layer(s, l);
 				Rect tr = shift_layer(s, l, dx, dy);
 				session_invalidate_layer(s, l);
@@ -419,7 +429,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 			}
 		} else {
 			for (int i = 0; i < n; i++) {
-				Layer *l = &d->layers[idx[i]];
+				Layer *l = doc_layer_mut(d, idx[i]);
 				session_invalidate_layer(s, l);
 				Rect tr = warp_layer(s, d, l, &h, src_rect, quad, interp, sel);
 				session_invalidate_layer(s, l);
@@ -455,14 +465,14 @@ bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, do
 		return false;
 	}
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
+	const Layer *l = doc_active(d);
 	bool multi = layer_selected_count(d) > 1 || l->kind == LAYER_GROUP;
 	int *idx = NULL, n = 0;
 	Rect b = rect_make(0, 0, 0, 0);
 	if (multi) {
 		idx = xmalloc(sizeof(int) * (size_t)d->nlayers);
 		for (int k = 0; k < d->nlayers; k++) {
-			const Layer *m = &d->layers[k];
+			const Layer *m = d->layers[k];
 			if (!layer_in_move_set(d, k) || m->kind == LAYER_GROUP) continue;
 			Rect cb = surface_content_bounds(&m->pixels);
 			if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
@@ -504,7 +514,7 @@ struct TfBgWork {
 	int n;
 	int idx[TF_BG_MAX];
 	uint64_t ids[TF_BG_MAX];
-	Layer *layers;
+	Layer *layers[TF_BG_MAX];
 	Rect touched[TF_BG_MAX];
 	double src_rect[4];
 	double quad[4][2];
@@ -523,7 +533,7 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 	Document *d = s->doc;
 	for (int i = 0; i < n; i++) {
 		if (idx[i] < 0 || idx[i] >= d->nlayers) return NULL;
-		const Layer *l = &d->layers[idx[i]];
+		const Layer *l = d->layers[idx[i]];
 		if (l->locks.all || (!l->is_background && l->locks.position)) return NULL;
 		if (l->kind == LAYER_SMART) return NULL;
 	}
@@ -544,7 +554,6 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 	w->mode = d->mode;
 	w->depth = d->depth;
 	w->n = n;
-	w->layers = xcalloc((size_t)n, sizeof(Layer));
 	memcpy(w->src_rect, src_rect, sizeof w->src_rect);
 	memcpy(w->quad, quad, sizeof w->quad);
 	w->interp = interp;
@@ -554,8 +563,8 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 	snprintf(w->label, sizeof w->label, "%s", label ? label : "Free Transform");
 	for (int i = 0; i < n; i++) {
 		w->idx[i] = idx[i];
-		w->ids[i] = d->layers[idx[i]].id;
-		layer_clone(&w->layers[i], &d->layers[idx[i]]);
+		w->ids[i] = d->layers[idx[i]]->id;
+		w->layers[i] = layer_clone_new(d->layers[idx[i]]);
 	}
 	return w;
 }
@@ -571,7 +580,7 @@ void engine_transform_bg_run(TfBgWork *w) {
 	tmp_d.selection = w->sel;
 	for (int i = 0; i < w->n; i++) {
 		if (plat_cas(&w->cancel, 0, 0)) break;
-		w->touched[i] = warp_layer(NULL, &tmp_d, &w->layers[i], &w->h, w->src_rect, w->quad, w->interp, w->has_sel);
+		w->touched[i] = warp_layer(NULL, &tmp_d, w->layers[i], &w->h, w->src_rect, w->quad, w->interp, w->has_sel);
 		plat_inc(&w->step);
 	}
 	w->ok = !plat_cas(&w->cancel, 0, 0);
@@ -583,8 +592,8 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 	Document *d = s->doc;
 	for (int i = 0; i < w->n; i++) {
 		int k = w->idx[i];
-		if (k < 0 || k >= d->nlayers || d->layers[k].id != w->ids[i]) return false;
-		const Layer *l = &d->layers[k];
+		if (k < 0 || k >= d->nlayers || d->layers[k]->id != w->ids[i]) return false;
+		const Layer *l = d->layers[k];
 		if (l->locks.all || (!l->is_background && l->locks.position)) return false;
 	}
 	/* a reopened chain: the layers hold the originals the job warped, the previous result is
@@ -601,14 +610,15 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 	}
 	if (!rect_is_empty(chain_area)) session_invalidate(s, rect_isect(chain_area, doc_bounds(d)));
 	for (int i = 0; i < w->n; i++) {
-		Layer *l = &d->layers[w->idx[i]];
-		session_invalidate_layer(s, l);
-		Layer tmp = *l;
-		*l = w->layers[i];
-		w->layers[i] = tmp;
-		if (l->fx && l->fx->on) session_refresh_layer_fx(s, l);
-		session_invalidate_layer(s, l);
-		if ((l->fx && l->fx->on) || l->kind != LAYER_RASTER)
+		int k = w->idx[i];
+		session_invalidate_layer(s, d->layers[k]);
+		Layer *old = (Layer *)d->layers[k];
+		Layer *nl = w->layers[i];
+		d->layers[k] = nl;
+		w->layers[i] = old;
+		if (nl->fx && nl->fx->on) session_refresh_layer_fx(s, nl);
+		session_invalidate_layer(s, nl);
+		if ((nl->fx && nl->fx->on) || nl->kind != LAYER_RASTER)
 			session_invalidate(s, rect_isect(w->touched[i], doc_bounds(d)));
 	}
 	history_push(s, w->label[0] ? w->label : "Free Transform");
@@ -622,8 +632,7 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 void engine_transform_bg_free(TfBgWork *w) {
 	if (!w) return;
 	if (w->has_sel) surface_free(&w->sel);
-	for (int i = 0; i < w->n; i++) layer_free(&w->layers[i]);
-	xfree(w->layers);
+	for (int i = 0; i < w->n; i++) layer_release(w->layers[i]);
 	xfree(w);
 }
 

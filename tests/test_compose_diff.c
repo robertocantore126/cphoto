@@ -87,7 +87,7 @@ static void select_rect(double x0, double y0, double x1, double y1) {
 }
 
 static int top_pixel_layer(void) {
-	for (int i = g_s.doc->nlayers - 1; i > 0; i--) if (g_s.doc->layers[i].kind != LAYER_ADJUSTMENT) return i;
+	for (int i = g_s.doc->nlayers - 1; i > 0; i--) if (g_s.doc->layers[i]->kind != LAYER_ADJUSTMENT) return i;
 	return 0;
 }
 
@@ -228,7 +228,7 @@ static void group_checks(void) {
 	layer_select(&g_s, 5);
 	int gi = layer_new_group(&g_s, NULL, BLEND_PASS_THROUGH, 1.0f, true); /* Ctrl+G on the masked layer */
 	step("group from layer");
-	expect(gi > 0 && d->layers[gi].kind == LAYER_GROUP && d->layers[gi - 1].parent_id == d->layers[gi].id, "Ctrl+G puts the layer in a new group");
+	expect(gi > 0 && d->layers[gi]->kind == LAYER_GROUP && d->layers[gi - 1]->parent_id == d->layers[gi]->id, "Ctrl+G puts the layer in a new group");
 	d = g_s.doc;
 	{ /* a locked group: what is in it is clicked through too */
 		int px = -1, py = -1;
@@ -237,12 +237,12 @@ static void group_checks(void) {
 				if (layer_pick_at(d, x, y) == gi - 1) { px = x; py = y; break; }
 		expect(px >= 0, "a pixel of the grouped layer picks it");
 		if (px >= 0) {
-			d->layers[gi].locks.all = true;
+			doc_layer_mut(d, gi)->locks.all = true;
 			expect(layer_pick_at(d, px, py) != gi - 1, "a layer in a locked group is clicked through");
-			d->layers[gi].locks.all = false;
+			doc_layer_mut(d, gi)->locks.all = false;
 		}
 	}
-	Rect before = engine_transform_bounds(d, &d->layers[gi - 1]);
+	Rect before = engine_transform_bounds(d, d->layers[gi - 1]);
 	for (g_level = 0; g_level <= 2; g_level += 2) {
 		char what[64];
 		snprintf(what, sizeof what, "move group, level %d", g_level);
@@ -251,7 +251,7 @@ static void group_checks(void) {
 	g_level = 0;
 	g_s.cache.preview_level = 0;
 	d = g_s.doc;
-	expect(rect_eq(engine_transform_bounds(d, &d->layers[gi - 1]), before), "a cancelled group move leaves its layer in place");
+	expect(rect_eq(engine_transform_bounds(d, d->layers[gi - 1]), before), "a cancelled group move leaves its layer in place");
 	layer_select(&g_s, gi);
 	session_set_tool(&g_s, TOOL_MOVE);
 	tool_down(&g_s, 1000, 650, 1.0f, 0);
@@ -259,8 +259,8 @@ static void group_checks(void) {
 	tool_up(&g_s, 1040, 630, 0);
 	step("move group, released");
 	d = g_s.doc;
-	Rect after = engine_transform_bounds(d, &d->layers[gi - 1]);
-	expect(after.x0 == before.x0 + 40 && after.y0 == before.y0 - 20 && d->layers[gi - 1].ox == 0, "a group move translates the layer in it");
+	Rect after = engine_transform_bounds(d, d->layers[gi - 1]);
+	expect(after.x0 == before.x0 + 40 && after.y0 == before.y0 - 20 && d->layers[gi - 1]->ox == 0, "a group move translates the layer in it");
 	cmd_run(&g_s, "edit.undo");
 	step("  undo");
 
@@ -271,26 +271,26 @@ static void group_checks(void) {
 	d = g_s.doc;
 	int top = d->nlayers - 1;
 	gi = top - 1;
-	uint64_t gid = d->layers[gi].id, nid = d->layers[top].id;
+	uint64_t gid = d->layers[gi]->id, nid = d->layers[top]->id;
 	layer_reorder(&g_s, top, gi); /* lands at gi, the group's row right above it */
 	step("drop into open group");
 	d = g_s.doc;
 	int ni = doc_find_layer_by_id(d, nid);
-	expect(ni >= 0 && d->layers[ni].parent_id == gid, "a layer dropped under an open group's row joins it");
+	expect(ni >= 0 && d->layers[ni]->parent_id == gid, "a layer dropped under an open group's row joins it");
 	layer_reorder(&g_s, ni, d->nlayers - 1);
 	step("drag back out");
 	d = g_s.doc;
 	ni = doc_find_layer_by_id(d, nid);
-	expect(ni == d->nlayers - 1 && d->layers[ni].parent_id == 0, "dragged above the group it leaves it");
+	expect(ni == d->nlayers - 1 && d->layers[ni]->parent_id == 0, "dragged above the group it leaves it");
 	gi = doc_find_layer_by_id(d, gid);
-	d->layers[gi].expanded = false;
+	doc_layer_mut(d, gi)->expanded = false;
 	layer_reorder(&g_s, ni, gi); /* onto the closed group's row: lands below its contents */
 	step("drop on closed group");
 	d = g_s.doc;
 	ni = doc_find_layer_by_id(d, nid);
 	gi = doc_find_layer_by_id(d, gid);
-	expect(ni >= 0 && d->layers[ni].parent_id == 0 && ni < doc_group_span(d, gi), "a drop on a closed group goes below its contents, outside it");
-	d->layers[gi].expanded = true;
+	expect(ni >= 0 && d->layers[ni]->parent_id == 0 && ni < doc_group_span(d, gi), "a drop on a closed group goes below its contents, outside it");
+	doc_layer_mut(d, gi)->expanded = true;
 }
 
 /* Two top-level pixel layers with another layer between them, by index (bottom one first). */
@@ -298,7 +298,7 @@ static bool two_apart(int *a, int *b) {
 	Document *d = g_s.doc;
 	int found[8], n = 0;
 	for (int i = 1; i < d->nlayers && n < 8; i++) {
-		const Layer *l = &d->layers[i];
+		const Layer *l = d->layers[i];
 		if (l->parent_id == 0 && l->kind == LAYER_RASTER && !l->clipped && !l->is_background) found[n++] = i;
 	}
 	for (int x = 0; x < n; x++)
@@ -327,7 +327,7 @@ static void multi_checks(void) {
 		layer_select(&g_s, a);
 		layer_select_toggle(&g_s, b);
 		d = g_s.doc;
-		Rect ba = engine_transform_bounds(d, &d->layers[a]), bb = engine_transform_bounds(d, &d->layers[b]);
+		Rect ba = engine_transform_bounds(d, d->layers[a]), bb = engine_transform_bounds(d, d->layers[b]);
 		g_s.cache.preview_level = g_level;
 		session_set_tool(&g_s, TOOL_MOVE);
 		tool_down(&g_s, 1000, 650, 1.0f, 0);
@@ -340,7 +340,7 @@ static void multi_checks(void) {
 		tool_up(&g_s, 1060, 690, 0);
 		step("move two selected, released");
 		d = g_s.doc;
-		Rect na = engine_transform_bounds(d, &d->layers[a]), nb = engine_transform_bounds(d, &d->layers[b]);
+		Rect na = engine_transform_bounds(d, d->layers[a]), nb = engine_transform_bounds(d, d->layers[b]);
 		expect(na.x0 == ba.x0 + 60 && na.y0 == ba.y0 + 40 && nb.x0 == bb.x0 + 60 && nb.y0 == bb.y0 + 40, "both selected layers moved");
 		cmd_run(&g_s, "edit.undo");
 		step("  undo");
@@ -351,7 +351,7 @@ static void multi_checks(void) {
 	/* Free Transform on both: one quad, one history step */
 	d = g_s.doc;
 	{
-		Rect ba = engine_transform_bounds(d, &d->layers[a]), bb = engine_transform_bounds(d, &d->layers[b]);
+		Rect ba = engine_transform_bounds(d, d->layers[a]), bb = engine_transform_bounds(d, d->layers[b]);
 		Rect fr = rect_union(ba, bb);
 		double sr[4] = { fr.x0, fr.y0, fr.x1, fr.y1 };
 		double q[4][2] = { {fr.x0 + 30, fr.y0 + 20}, {fr.x1 + 30, fr.y0 + 20}, {fr.x1 + 30, fr.y1 + 20}, {fr.x0 + 30, fr.y1 + 20} };
@@ -359,7 +359,7 @@ static void multi_checks(void) {
 		expect(engine_transform_apply_quad_layers(&g_s, idx, 2, sr, q, INTERP_BILINEAR, "Free Transform"), "a transform of two layers applies");
 		step("transform two layers");
 		d = g_s.doc;
-		Rect na = engine_transform_bounds(d, &d->layers[a]), nb = engine_transform_bounds(d, &d->layers[b]);
+		Rect na = engine_transform_bounds(d, d->layers[a]), nb = engine_transform_bounds(d, d->layers[b]);
 		/* a resampled edge may gain a pixel of coverage: within one */
 		bool moved = abs(na.x0 - (ba.x0 + 30)) <= 1 && abs(na.y0 - (ba.y0 + 20)) <= 1 && abs(nb.x0 - (bb.x0 + 30)) <= 1 && abs(nb.y0 - (bb.y0 + 20)) <= 1;
 		if (!moved) printf("    a %d,%d -> %d,%d   b %d,%d -> %d,%d\n", ba.x0, ba.y0, na.x0, na.y0, bb.x0, bb.y0, nb.x0, nb.y0);
@@ -368,7 +368,7 @@ static void multi_checks(void) {
 		cmd_run(&g_s, "edit.undo");
 		step("  undo");
 		d = g_s.doc;
-		expect(engine_transform_bounds(d, &d->layers[a]).x0 == ba.x0 && engine_transform_bounds(d, &d->layers[b]).x0 == bb.x0, "one undo puts both back");
+		expect(engine_transform_bounds(d, d->layers[a]).x0 == ba.x0 && engine_transform_bounds(d, d->layers[b]).x0 == bb.x0, "one undo puts both back");
 	}
 
 	/* auto-select clicks through a locked layer, and through anything in a locked group */
@@ -378,30 +378,30 @@ static void multi_checks(void) {
 		for (int y = 5; y < d->h && k < 1; y += 17)
 			for (int x = 5; x < d->w; x += 17) {
 				int p = layer_pick_at(d, x, y);
-				if (p >= 1 && !d->layers[p].is_background) { px = x; py = y; k = p; break; }
+				if (p >= 1 && !d->layers[p]->is_background) { px = x; py = y; k = p; break; }
 			}
 		expect(k >= 1, "a pixel of a layer picks it");
 		if (k >= 1) {
-			d->layers[k].locks.all = true;
+			doc_layer_mut(d, k)->locks.all = true;
 			expect(layer_pick_at(d, px, py) != k, "a locked layer is clicked through");
-			d->layers[k].locks.all = false;
-			d->layers[k].visible = false;
+			doc_layer_mut(d, k)->locks.all = false;
+			doc_layer_mut(d, k)->visible = false;
 			expect(layer_pick_at(d, px, py) != k, "a hidden layer is clicked through");
-			d->layers[k].visible = true;
+			doc_layer_mut(d, k)->visible = true;
 		}
 	}
 
 	d = g_s.doc;
 	int n0 = d->nlayers;
-	uint64_t ida = d->layers[a].id, idb = d->layers[b].id;
+	uint64_t ida = d->layers[a]->id, idb = d->layers[b]->id;
 	layer_select(&g_s, a);
 	layer_select_toggle(&g_s, b);
 	cmd_run(&g_s, "layer.groupLayers");
 	step("group two selected");
 	d = g_s.doc;
 	int ga = doc_find_layer_by_id(d, ida), gb = doc_find_layer_by_id(d, idb), g = d->active;
-	expect(d->nlayers == n0 + 1 && d->layers[g].kind == LAYER_GROUP && ga >= 0 && gb >= 0 &&
-		d->layers[ga].parent_id == d->layers[g].id && d->layers[gb].parent_id == d->layers[g].id &&
+	expect(d->nlayers == n0 + 1 && d->layers[g]->kind == LAYER_GROUP && ga >= 0 && gb >= 0 &&
+		d->layers[ga]->parent_id == d->layers[g]->id && d->layers[gb]->parent_id == d->layers[g]->id &&
 		gb == g - 1 && ga == g - 2, "Ctrl+G gathers both, in order, under one new group");
 	cmd_run(&g_s, "edit.undo");
 	step("  undo");
@@ -473,7 +473,7 @@ static void progressive_checks(void) {
 	g_s.cache.progressive = true;
 	g_level = 2;
 	int li = g_s.doc->nlayers - 1; /* the top layer with pixels (the steps above left empty ones) */
-	while (li > 1 && (g_s.doc->layers[li].kind != LAYER_RASTER || g_s.doc->layers[li].pixels.count == 0)) li--;
+	while (li > 1 && (g_s.doc->layers[li]->kind != LAYER_RASTER || g_s.doc->layers[li]->pixels.count == 0)) li--;
 	drag_layer(li, "progressive: drag at level 2", false);
 	g_level = 0;
 	prog_step("progressive: after the drag", &previewed);
@@ -525,7 +525,7 @@ int main(void) {
 
 	/* self-check: a change the cache was not told about must be caught */
 	step("baseline");
-	Layer *l1 = &g_s.doc->layers[top_pixel_layer()];
+	Layer *l1 = doc_layer_mut(g_s.doc, top_pixel_layer());
 	float red[4] = { 1, 0, 0, 1 };
 	surface_fill_rect(&l1->pixels, rect_make(1500, 300, 1700, 500), red);
 	if (stale_bytes() == 0) { printf("  self-check: a pixel changed behind the cache's back was not caught  FAIL\n"); g_fail++; }
@@ -589,7 +589,7 @@ int main(void) {
 		tool_move(&g_s, 1040, 640, 1.0f, 0);
 		settle();
 		Rect red_r = rect_make(1200, 300, 1500, 600);
-		surface_fill_rect(&g_s.doc->layers[1].pixels, red_r, red);
+		surface_fill_rect(&doc_layer_mut(g_s.doc, 1)->pixels, red_r, red);
 		cache_invalidate(&g_s.cache, red_r);
 		if (drag_stale_bytes() == 0) { printf("  self-check: a stale backdrop was not caught  FAIL\n"); g_fail++; }
 		tool_cancel(&g_s);
@@ -609,7 +609,7 @@ int main(void) {
 
 	/* every condition of the skip, changed on the covering layer itself */
 	int c = 0;
-	while (g_s.doc->layers[c].id != g_cover_id) c++;
+	while (g_s.doc->layers[c]->id != g_cover_id) c++;
 	layer_set_opacity(&g_s, c, 0.5f, true); step("cover: opacity 50%"); cmd_run(&g_s, "edit.undo"); step("  undo");
 	layer_set_fill(&g_s, c, 0.5f, true); step("cover: fill 50%"); cmd_run(&g_s, "edit.undo"); step("  undo");
 	layer_set_blend(&g_s, c, BLEND_SCREEN); step("cover: screen"); cmd_run(&g_s, "edit.undo"); step("  undo");
@@ -654,7 +654,7 @@ int main(void) {
 		session_new_document(&s, 1024, 1024, 0, "clipped-adj");
 		cmd_run(&s, "layer.new");
 		const float red[4] = { 1, 0, 0, 1 };
-		surface_fill_rect(&doc_active(s.doc)->pixels, rect_make(10, 10, 100, 100), red);
+		surface_fill_rect(&doc_active_mut(s.doc)->pixels, rect_make(10, 10, 100, 100), red);
 		cmd_run(&s, "layer.adjustment.invert");
 		cmd_run(&s, "layer.clippingMask");
 		cache_invalidate_all(&s.cache);

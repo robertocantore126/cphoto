@@ -81,7 +81,7 @@ static bool same_doc(const Document *a, const Document *b) {
 	if (a->nlayers != b->nlayers) return false;
 	Rect r = doc_bounds(a);
 	for (int i = 0; i < a->nlayers; i++) {
-		const Layer *x = &a->layers[i], *y = &b->layers[i];
+		const Layer *x = a->layers[i], *y = b->layers[i];
 		if (x->has_mask != y->has_mask || x->opacity != y->opacity || x->blend != y->blend) return false;
 		if (!same_surface(&x->pixels, &y->pixels, r, false)) return false;
 		if (x->has_mask && !same_surface(&x->mask, &y->mask, r, true)) return false;
@@ -136,8 +136,8 @@ int main(void) {
 	g_s.mask_edit = false;
 
 	const Document *d = g_s.doc;
-	int bg = distinct_tiles(&d->layers[0].pixels), fl = distinct_tiles(&d->layers[1].pixels);
-	printf("  background %d distinct tiles of %d, fill layer %d of %d\n", bg, d->layers[0].pixels.count, fl, d->layers[1].pixels.count);
+	int bg = distinct_tiles(&d->layers[0]->pixels), fl = distinct_tiles(&d->layers[1]->pixels);
+	printf("  background %d distinct tiles of %d, fill layer %d of %d\n", bg, d->layers[0]->pixels.count, fl, d->layers[1]->pixels.count);
 	check(bg == partial_tiles(doc_bounds(d)) + 1, "the white background is its partial tiles plus one shared tile");
 	check(fl == partial_tiles(fill) + 1 || fl == 1, "the tile-aligned fill is one shared tile");
 
@@ -148,7 +148,7 @@ int main(void) {
 	uint8_t *before = snap_composite(&g_s);
 	check(session_save_path(&g_s, path), "the document saves as .pcc 06");
 	long long raw = 0;
-	for (int i = 0; i < d->nlayers; i++) raw += (long long)d->layers[i].pixels.count * (long long)surface_tile_bytes(&d->layers[i].pixels);
+	for (int i = 0; i < d->nlayers; i++) raw += (long long)d->layers[i]->pixels.count * (long long)surface_tile_bytes(&d->layers[i]->pixels);
 	long long size = file_size(path);
 	printf("  file %lld KB, raw tiles %lld KB\n", size >> 10, raw >> 10);
 	check(size > 0 && size * 2 < raw, "the file is under half the raw tile bytes");
@@ -161,10 +161,10 @@ int main(void) {
 		uint8_t *after = snap_composite(&r);
 		check(memcmp(before, after, (size_t)W * H * 4) == 0, "the composite is identical");
 		xfree(after);
-		check(distinct_tiles(&r.doc->layers[0].pixels) == bg, "the uniform background tiles come back shared");
+		check(distinct_tiles(&r.doc->layers[0]->pixels) == bg, "the uniform background tiles come back shared");
 		/* self-check: an edit after the save must be seen by the comparison */
 		float red[4] = { 1, 0, 0, 1 };
-		surface_fill_rect(&r.doc->layers[3].pixels, rect_make(10, 10, 20, 20), red);
+		surface_fill_rect(&doc_layer_mut(r.doc, 3)->pixels, rect_make(10, 10, 20, 20), red);
 		check(!same_doc(g_s.doc, r.doc), "self-check: the comparison catches an edited layer");
 		session_close_document(&r);
 	}

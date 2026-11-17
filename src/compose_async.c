@@ -145,7 +145,7 @@ bool cache_async_cancelled(const CompCache *c) {
 static bool gpu_can_compose_doc(const Document *d) {
 	if (!d || d->nlayers <= 0) return false;
 	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *l = &d->layers[i];
+		const Layer *l = d->layers[i];
 		if (!l->visible) continue;
 		if (l->kind != LAYER_RASTER || l->parent_id != 0 || l->blend == BLEND_DISSOLVE) return false;
 		if (l->fx && (l->fx->on || l->fx->n > 0)) return false;
@@ -195,7 +195,7 @@ bool compose_region_gpu(const Document *d, Rect r, float *out) {
 	float **bufs = xcalloc((size_t)d->nlayers * 2, sizeof *bufs);
 	int ng = 0;
 	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *l = &d->layers[i];
+		const Layer *l = d->layers[i];
 		if (!l->visible || l->opacity <= 0.0f) continue;
 		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
 		float *rgba = xmalloc(n * 4 * sizeof(float));

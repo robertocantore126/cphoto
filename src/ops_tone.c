@@ -234,7 +234,7 @@ Rect op_shadows_highlights(Document *d, Layer *l, const ShadowsHighlightsParams 
 
 Rect op_hdr_toning(Document *d, const HdrToningParams *p) {
 	if (!d || !p || d->nlayers <= 0) return rect_make(0, 0, 0, 0);
-	Layer *l = doc_active(d);
+	Layer *l = doc_active_mut(d);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return rect_make(0, 0, 0, 0);
 	Rect r = doc_bounds(d);
 	int w = rect_w(r), h = rect_h(r);
@@ -313,8 +313,8 @@ Rect op_match_color(Document *d, Layer *l, const MatchColorParams *p) {
 	float *orig = sel ? memcpy(xmalloc(n * 4 * sizeof(float)), px, n * 4 * sizeof(float)) : NULL;
 	LabStats dst = compute_lab_stats(px, p->use_sel_target ? sel : NULL, n);
 	LabStats src = dst;
-	if (p->source_layer >= 0 && p->source_layer < d->nlayers && d->layers[p->source_layer].kind == LAYER_RASTER) {
-		const Layer *sl = &d->layers[p->source_layer];
+	if (p->source_layer >= 0 && p->source_layer < d->nlayers && d->layers[p->source_layer]->kind == LAYER_RASTER) {
+		const Layer *sl = d->layers[p->source_layer];
 		float *spx = xmalloc(n * 4 * sizeof(float));
 		Rect sr = rect_make(r.x0 - sl->ox, r.y0 - sl->oy, r.x1 - sl->ox, r.y1 - sl->oy);
 		surface_read_rgba_region(&sl->pixels, sr, spx);

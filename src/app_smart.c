@@ -45,7 +45,7 @@ int app_smart_filter_subrows(const Layer *l) {
 void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx) {
 	Document *d = a ? a->s.doc : NULL;
 	if (!d || layer_idx < 0 || layer_idx >= d->nlayers) return;
-	Layer *l = &d->layers[layer_idx];
+	Layer *l = doc_layer_mut(d, layer_idx);
 	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return;
 	const SmartFilterEntry *fe = &l->smart->filters[f_idx];
 	layer_select(&a->s, layer_idx);
@@ -65,7 +65,7 @@ void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx) {
 void app_open_smart_filter_blend(App *a, int layer_idx, int f_idx) {
 	Document *d = a ? a->s.doc : NULL;
 	if (!d || layer_idx < 0 || layer_idx >= d->nlayers) return;
-	const Layer *l = &d->layers[layer_idx];
+	const Layer *l = d->layers[layer_idx];
 	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return;
 	g_sf.layer_idx = layer_idx;
 	g_sf.filter_idx = f_idx;
@@ -97,7 +97,7 @@ void app_draw_smart_dialog(App *a) {
 	}
 }
 
-int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int layer_index, Layer *l) {
+int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int layer_index, const Layer *l) {
 	if (!l || l->kind != LAYER_SMART || !l->smart || l->smart->n_filters <= 0) return 0;
 	if (!cphoto_env_on("CPHOTO_SMART_OBJECTS")) return 0;
 	Ui *u = &a->ui;
@@ -122,7 +122,7 @@ int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int laye
 		if (r < 0) {
 			Rect chev = rect_xywh(sr.x0 + S(u, 28), sr.y0 + (sh - S(u, 18)) / 2, S(u, 18), S(u, 18));
 			if (ui_icon_button(u, uid("lp.sfexp", (int)l->id), chev, sd->filters_expanded ? "chevron-down" : "chevron-right", false, true))
-				layer_smart_mut(l)->filters_expanded = !sd->filters_expanded;
+				layer_smart_mut(doc_layer_mut(s->doc, layer_index))->filters_expanded = !sd->filters_expanded;
 			Rect tr = rect_make(sr.x0 + S(u, 48), sr.y0, sr.x1 - S(u, 8), sr.y1);
 			draw_text(&u->fb, tr, "Smart Filters", FONT_MEDIUM, on ? u->t.text_dim : u->t.text_faint, ALIGN_LEFT);
 		} else {
@@ -176,7 +176,7 @@ bool app_smart_command(App *a, const char *id) {
 	if (!strcmp(id, "layer.smartFilter.blendingOptions")) {
 		Document *d = a->s.doc;
 		if (d && d->active >= 0 && d->active < d->nlayers) {
-			const Layer *l = &d->layers[d->active];
+			const Layer *l = d->layers[d->active];
 			if (l->kind == LAYER_SMART && l->smart && l->smart->n_filters > 0)
 				app_open_smart_filter_blend(a, d->active, l->smart->n_filters - 1);
 		}

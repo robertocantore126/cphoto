@@ -67,7 +67,7 @@ static void draw_grad_ramp_fx(Ui *u, Rect r, const FxGradient *g) {
 
 static FxGradient *grad_active_target(App *a, bool *is_layer, Layer *scratch) {
 	Document *d = a->s.doc;
-	Layer *l = d ? doc_active(d) : NULL;
+	const Layer *l = d ? doc_active(d) : NULL;
 	if (l && l->kind == LAYER_FILL && l->fill_kind == FILL_GRADIENT && cphoto_env_on("CPHOTO_FILL_LAYERS")) {
 		*is_layer = true;
 		*scratch = *l;

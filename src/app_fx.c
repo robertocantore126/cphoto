@@ -47,7 +47,7 @@ static bool app_fx_layer_has_styles(const Layer *l) {
 static void open_fx_internal(App *a, int layer_index, int page, int sel_idx) {
 	Document *d = a->s.doc;
 	if (!d || layer_index < 0 || layer_index >= d->nlayers) return;
-	Layer *l = &d->layers[layer_index];
+	Layer *l = doc_layer_mut(d, layer_index);
 	bool ok_grp = (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS"));
 	bool ok_px = app_fx_layer_has_styles(l);
 	if (!ok_px && !ok_grp) return;
@@ -86,7 +86,7 @@ void app_open_fx_dialog(App *a, int layer_index, int page) {
 void app_fx_open_instance(App *a, int layer_index, int fx_idx) {
 	Document *d = a->s.doc;
 	if (!d || layer_index < 0 || layer_index >= d->nlayers) return;
-	const Layer *l = &d->layers[layer_index];
+	const Layer *l = d->layers[layer_index];
 	int pg = (l->fx && fx_idx >= 0 && fx_idx < l->fx->n) ? (int)l->fx->e[fx_idx].kind : -1;
 	open_fx_internal(a, layer_index, pg, fx_idx);
 }
@@ -149,7 +149,7 @@ void app_layer_row_clicks(App *a, int i, Layer *l, Rect th, Rect mth, Rect nr) {
 void app_fx_menu_button(App *a, Rect r) {
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
-	Layer *al = d ? doc_active(d) : NULL;
+	const Layer *al = d ? doc_active(d) : NULL;
 	bool en = al && al->kind == LAYER_RASTER;
 	uint32_t id = uid("lp.fx", 0);
 	bool open = u->popup.kind == POPUP_MENU && u->popup.owner == id;
@@ -208,7 +208,7 @@ void app_draw_layer_fx_badge(App *a, Rect row, int layer_index, Layer *l, int *r
 	*right_x = badge.x0 - S(u, 4);
 }
 
-int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_index, Layer *l) {
+int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_index, const Layer *l) {
 	if (!l->fx || l->fx->n <= 0 || !l->fx_expanded) return 0;
 	Ui *u = &a->ui;
 	Session *s = &a->s;
@@ -667,7 +667,7 @@ void app_draw_fx_dialog(App *a) {
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
 	if (!d || a->fx_layer < 0 || a->fx_layer >= d->nlayers) { a->dialog = 0; return; }
-	Layer *l = &d->layers[a->fx_layer];
+	Layer *l = doc_layer_mut(d, a->fx_layer);
 	/* no dimming: the dialog moves (by its title) so the effect can be watched on the canvas */
 	int w = imin(S(u, 640), u->fb.w - S(u, 16)), h = imin(S(u, 590), u->fb.h - S(u, 16)), pad = S(u, 16);
 	Rect c = gui_dialog_place(a, w, h, pad + S(u, 30));

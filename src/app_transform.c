@@ -159,7 +159,7 @@ bool app_transform_active(const App *a) {
  * holding pixels among them, framed together (PhotoCraft transform_controls_layers). */
 static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
 	Document *d = a->s.doc;
-	Layer *l = doc_active(d);
+	const Layer *l = doc_active(d);
 	*use_sel = false;
 	if (layer_selected_count(d) <= 1 && l->kind != LAYER_GROUP) {
 		idx[0] = d->active;
@@ -170,7 +170,7 @@ static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
 	int n = 0;
 	*frame = rect_make(0, 0, 0, 0);
 	for (int k = 0; k < d->nlayers; k++) {
-		const Layer *m = &d->layers[k];
+		const Layer *m = d->layers[k];
 		if (!layer_in_move_set(d, k) || m->kind == LAYER_GROUP) continue;
 		Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL)
 		          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
@@ -204,7 +204,7 @@ bool app_transform_start(App *a, TransformMode mode) {
 		return false;
 	}
 	for (int i = 0; i < g_tf.n; i++) {
-		const Layer *m = &d->layers[g_tf.idx[i]];
+		const Layer *m = d->layers[g_tf.idx[i]];
 		if (m->locks.all || (!m->is_background && m->locks.position)) {
 			snprintf(a->s.status, sizeof a->s.status, "Could not transform because the layer is locked.");
 			return false;
@@ -610,7 +610,7 @@ static bool controls_frame(App *a, Rect *out) {
 	Document *d = s->doc;
 	if (!d || s->tool != TOOL_MOVE || !a->move_show_transform || app_transform_active(a) || app_transform_busy(a) ||
 		s->dragging || !cphoto_env_on("CPHOTO_TRANSFORM") || d->nlayers <= 0) return false;
-	Layer *l = doc_active(d);
+	const Layer *l = doc_active(d);
 	int nsel = layer_selected_count(d);
 	if (!l || (nsel == 1 && (l->is_background || l->kind == LAYER_ADJUSTMENT))) return false;
 	if (g_tc.doc_id != d->id || g_tc.layer_id != l->id || g_tc.serial != s->edit_serial || g_tc.nsel != nsel ||

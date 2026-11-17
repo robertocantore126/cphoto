@@ -25,7 +25,7 @@ static Document *build_test_doc(void) {
 	const int W = 128, H = 96;
 	Document *d = doc_new(W, H, MODE_RGB, SAMPLE_U8, NULL, "roundtrip");
 	float bg[4] = { 0.2f, 0.4f, 0.7f, 1.0f };
-	op_fill(d, &d->layers[0], bg, BLEND_NORMAL, 1.0f, false);
+	op_fill(d, doc_layer_mut(d, 0), bg, BLEND_NORMAL, 1.0f, false);
 
 	Layer grp;
 	layer_init(&grp, d, "Group 1");
@@ -33,7 +33,7 @@ static Document *build_test_doc(void) {
 	grp.blend = BLEND_PASS_THROUGH;
 	grp.expanded = true;
 	int gi = doc_insert_layer(d, d->nlayers, &grp);
-	uint64_t gid = d->layers[gi].id;
+	uint64_t gid = d->layers[gi]->id;
 
 	Layer ch;
 	layer_init(&ch, d, "Multiply Layer");
@@ -77,7 +77,7 @@ static Document *build_test_doc(void) {
 	top.fx->e[0].opacity = 0.5f;
 	top.fx->e[0].rgb[0] = 0.1f; top.fx->e[0].rgb[1] = 0.8f; top.fx->e[0].rgb[2] = 0.3f;
 	int ti = doc_insert_layer(d, d->nlayers, &top);
-	layer_rebuild_fx(d, &d->layers[ti]);
+	layer_rebuild_fx(d, doc_layer_mut(d, ti));
 	return d;
 }
 

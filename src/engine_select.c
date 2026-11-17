@@ -10,7 +10,7 @@ void engine_select_reselect(Session *s) {
 	const Surface *prev = d->has_prev_selection ? &d->prev_selection : NULL;
 	if (!prev) {
 		for (int i = s->hist_pos - 1; i >= 0; i--) {
-			const Document *hd = s->hist[i].doc;
+			const Document *hd = &s->hist[i].doc;
 			if (hd && hd->has_selection) { prev = &hd->selection; break; }
 		}
 	}
@@ -136,11 +136,11 @@ bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op) {
 	if (channel_idx >= 0 && channel_idx < d->nchannels) {
 		surface_read_mask_region(&d->channels[channel_idx].data, db, buf);
 	} else if (channel_idx == -2) {
-		Layer *l = doc_active(d);
+		Layer *l = doc_active_mut(d);
 		if (!l || !l->has_mask) { xfree(buf); return false; }
 		surface_read_mask_region(&l->mask, db, buf);
 	} else {
-		Layer *l = doc_active(d);
+		Layer *l = doc_active_mut(d);
 		if (!l) { xfree(buf); return false; }
 		float *rgba = xmalloc((size_t)np * 4 * sizeof(float));
 		surface_read_rgba_region(&l->pixels, db, rgba);
@@ -187,7 +187,7 @@ bool engine_select_refine(Session *s, const RefineParams *p, int output_mode) {
 		s->sel_changed = true;
 		history_push(s, "Select and Mask");
 	} else {
-		Layer *target = doc_active(d);
+		Layer *target = doc_active_mut(d);
 		if (output_mode == 2 && target) {
 			Layer cp;
 			layer_clone(&cp, target);
@@ -196,7 +196,7 @@ bool engine_select_refine(Session *s, const RefineParams *p, int output_mode) {
 			snprintf(cp.name, sizeof cp.name, "%.85s Masked", target->name);
 			int ins = d->active + 1;
 			d->active = doc_insert_layer(d, ins, &cp);
-			target = doc_active(d);
+			target = doc_active_mut(d);
 		}
 		if (target) {
 			/* the output replaces any mask: hidden everywhere but the refined area */

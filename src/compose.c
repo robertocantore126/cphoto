@@ -186,7 +186,7 @@ int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, in
 	(void)words;
 	if (!g_cover_skip) return 0;
 	for (int li = prev_bit(bits, d->nlayers - 1); li > 0; li = prev_bit(bits, li - 1)) {
-		const Layer *l = &d->layers[li];
+		const Layer *l = d->layers[li];
 		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->kind == LAYER_FILL || l->parent_id != 0) continue;
 		if (!layer_blend_if_is_default(l) || l->knockout != 0) continue;
 		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled)) continue;
@@ -208,8 +208,10 @@ static void compose_list(const Document *d, uint64_t parent_id, int start_li, Re
 
 /* Whether the next layer above l in its own list is clipped onto it. */
 static bool next_sibling_clipped(const Document *d, const Layer *l) {
-	for (const Layer *x = l + 1; x < d->layers + d->nlayers; x++)
-		if (x->parent_id == l->parent_id) return x->clipped;
+	int i = 0;
+	while (i < d->nlayers && d->layers[i] != l) i++;
+	for (i++; i < d->nlayers; i++)
+		if (d->layers[i]->parent_id == l->parent_id) return d->layers[i]->clipped;
 	return false;
 }
 
@@ -422,7 +424,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 	const uint64_t *use_bits = (parent_id == 0) ? bits : NULL;
 
 	for (int li = next_bit(use_bits, start_li, end_li); li < end_li; li = next_bit(use_bits, li + 1, end_li)) {
-		const Layer *l = &d->layers[li];
+		const Layer *l = d->layers[li];
 		if (l->parent_id != parent_id) continue;
 		if (!l->clipped) {
 			base_visible = l->visible;
@@ -531,7 +533,7 @@ static bool flat_ok(const Document *d, const Layer *l, int depth) {
 	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && !has_fx) {
 		if (depth > 8 || l->opacity * l->fill_opacity < 1.0f || (l->has_mask && l->mask_enabled)) return false;
 		for (int i = 0; i < d->nlayers; i++)
-			if (d->layers[i].parent_id == l->id && !flat_ok(d, &d->layers[i], depth + 1)) return false;
+			if (d->layers[i]->parent_id == l->id && !flat_ok(d, d->layers[i], depth + 1)) return false;
 		return true;
 	}
 	return l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH;
@@ -542,7 +544,7 @@ static bool flat_ok(const Document *d, const Layer *l, int depth) {
 static int flat_from(const Document *d, int li) {
 	int m = d->nlayers;
 	for (int i = d->nlayers - 1; i > li; i--) {
-		const Layer *l = &d->layers[i];
+		const Layer *l = d->layers[i];
 		if (l->parent_id != 0) continue;
 		if (!flat_ok(d, l, 0)) break;
 		if (!l->clipped) m = i;
@@ -569,13 +571,13 @@ static void backdrop_start(CompCache *c, const Document *d, int k, int top) {
 	c->bd_lo = k;
 	c->bd_hi = top;
 	c->idx_bd_dirty = false;
-	c->bd_id = d->layers[k].id;
+	c->bd_id = d->layers[k]->id;
 	c->bd_used = 0;
 	c->ab_tiles = 0;
 	c->lowres = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
 	if (c->bd_level >= 2 && cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID")) {
 		for (int i = k; i <= top && i < d->nlayers; i++)
-			surface_pyr_ensure(&d->layers[i].pixels);
+			surface_pyr_ensure((Surface *)&d->layers[i]->pixels);
 	}
 }
 
@@ -590,11 +592,11 @@ void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi)
 	cache_backdrop_end(c);
 	if (lo <= 0 || hi < lo || hi >= d->nlayers) return;
 	int first = lo;
-	while (first < d->nlayers && d->layers[first].parent_id != 0) first++;
-	if (first >= d->nlayers || d->layers[first].clipped) return;
+	while (first < d->nlayers && d->layers[first]->parent_id != 0) first++;
+	if (first >= d->nlayers || d->layers[first]->clipped) return;
 	int top = hi;
-	for (int guard = 0; d->layers[top].parent_id != 0 && guard < 32; guard++) {
-		int p = doc_find_layer_by_id(d, d->layers[top].parent_id);
+	for (int guard = 0; d->layers[top]->parent_id != 0 && guard < 32; guard++) {
+		int p = doc_find_layer_by_id(d, d->layers[top]->parent_id);
 		if (p < 0) return;
 		top = p;
 	}
@@ -638,7 +640,7 @@ void cache_backdrop_end(CompCache *c) {
  * only by float rounding (within a level of 255); cache_backdrop_end recomposes those tiles. */
 static bool compose_over_backdrop(CompCache *c, const Document *d, int t, Rect r, float *out, const uint64_t *bits, int words) {
 	int k = c->bd_layer;
-	if (k <= 0 || !c->bd || k >= d->nlayers || d->layers[k].id != c->bd_id) return false;
+	if (k <= 0 || !c->bd || k >= d->nlayers || d->layers[k]->id != c->bd_id) return false;
 	int start = compose_first_layer_bits(d, r, bits, words);
 	if (start >= k) return false; /* the moving layer or one above it covers the tile */
 	int w = rect_w(r), h = rect_h(r);

@@ -117,7 +117,7 @@ static bool render_active_layer_rgb(const Document *d, const Layer *l, int dw, i
 static bool render_composite_rgb_cached(const Document *d, const CompCache *c, bool all_layers, int dw, int dh, float *out_rgb3) {
 	if (!d || dw <= 0 || dh <= 0 || !out_rgb3) return false;
 	if (!all_layers) {
-		const Layer *al = (d->active >= 0 && d->active < d->nlayers) ? &d->layers[d->active] : NULL;
+		const Layer *al = (d->active >= 0 && d->active < d->nlayers) ? d->layers[d->active] : NULL;
 		if (al && al->kind != LAYER_GROUP && al->kind != LAYER_ADJUSTMENT && al->kind != LAYER_FILL)
 			return render_active_layer_rgb(d, al, dw, dh, out_rgb3);
 	}

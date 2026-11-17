@@ -15,7 +15,7 @@ static struct {
 static Layer *active_grad_layer(App *a) {
 	Document *d = a && a->s.doc ? a->s.doc : NULL;
 	if (!d || a->s.tool != TOOL_GRADIENT || !cphoto_env_on("CPHOTO_FILL_LAYERS")) return NULL;
-	Layer *l = doc_active(d);
+	const Layer *l = doc_active(d);
 	if (!l || l->kind != LAYER_FILL || l->fill_kind != FILL_GRADIENT) return NULL;
 	return l;
 }

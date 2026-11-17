@@ -96,7 +96,7 @@ static void test_identity(void) {
 	float *plain = malloc(n * sizeof *plain);
 	composite(&g_s, plain);
 	cmd_run(&g_s, "layer.adjustment.brightnessContrast");
-	Layer *l = doc_active(g_s.doc);
+	const Layer *l = doc_active(g_s.doc);
 	check(l && l->kind == LAYER_ADJUSTMENT, "a neutral Brightness/Contrast layer is created");
 	float *same = malloc(n * sizeof *same);
 	composite(&g_s, same);
@@ -174,7 +174,7 @@ static void test_levels(void) {
 	cmd_run(&g_s, "layer.adjustment.levels");
 	composite(&g_s, got);
 	check(max_diff(plain, got, n) == 0.0f, "a default Levels layer changes nothing");
-	Layer *l = doc_active(g_s.doc);
+	const Layer *l = doc_active(g_s.doc);
 	Adjust next = l->adjust;
 	next.levels[0].in_black = 44.0f / 255.0f;
 	next.levels[0].in_white = 214.0f / 255.0f;
@@ -191,7 +191,7 @@ static void test_hue_saturation(void) {
 	float *plain = malloc(n * sizeof *plain), *got = malloc(n * sizeof *got);
 	composite(&g_s, plain);
 	cmd_run(&g_s, "layer.adjustment.hueSaturation");
-	Layer *l = doc_active(g_s.doc);
+	const Layer *l = doc_active(g_s.doc);
 	Adjust next = l->adjust;
 	next.saturation = -100;
 	layer_adjust_set(&g_s, g_s.doc->active, &next, true);
@@ -251,7 +251,7 @@ static void test_roundtrip(void) {
 	Document *before = g_s.doc;
 	uint64_t id = before->id;
 	check(session_open_path(&g_s, path), "it opens again");
-	Layer *l = doc_active(g_s.doc);
+	const Layer *l = doc_active(g_s.doc);
 	check(g_s.doc->id != id && l && l->kind == LAYER_ADJUSTMENT, "the adjustment layer survives the round trip");
 	if (l) {
 		check(l->adjust.kind == next.kind && adjust_equal(&l->adjust, &next), "its parameters are identical");
@@ -404,17 +404,17 @@ static void test_roundtrip_v4(void) {
 	const char *kinds[] = { "layer.adjustment.exposure", "layer.adjustment.vibrance", "layer.adjustment.blackWhite",
 		"layer.adjustment.posterize", "layer.adjustment.threshold" };
 	for (int i = 0; i < 5; i++) check(cmd_run(&g_s, kinds[i]), kinds[i]);
-	Layer *bw = doc_active(g_s.doc) - 2; /* Black & White, under Posterize and Threshold */
-	Adjust bwa = bw->adjust;
+	int bwi = g_s.doc->active - 2; /* Black & White, under Posterize and Threshold */
+	Adjust bwa = g_s.doc->layers[bwi]->adjust;
 	bwa.bw[3] = 155;
-	layer_adjust_set(&g_s, (int)(bw - g_s.doc->layers), &bwa, true);
+	layer_adjust_set(&g_s, bwi, &bwa, true);
 	int n = g_s.doc->nlayers;
 	Adjust want[16];
-	for (int i = 0; i < n && i < 16; i++) want[i] = g_s.doc->layers[i].adjust;
+	for (int i = 0; i < n && i < 16; i++) want[i] = g_s.doc->layers[i]->adjust;
 	const wchar_t *path = L"obj\\test_adjust_v4.pcc";
 	check(session_save_path(&g_s, path) && session_open_path(&g_s, path), "a document with every new kind saves and opens");
 	bool same = g_s.doc->nlayers == n;
-	for (int i = 0; same && i < n; i++) same = adjust_equal(&g_s.doc->layers[i].adjust, &want[i]);
+	for (int i = 0; same && i < n; i++) same = adjust_equal(&g_s.doc->layers[i]->adjust, &want[i]);
 	check(same, "every parameter survives the round trip (Color Balance, Black & White edited)");
 }
 

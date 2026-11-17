@@ -94,7 +94,7 @@ static void snap_free(App *a) {
 
 static void snap_capture(App *a, Rect r, bool masked) {
 	snap_free(a);
-	Layer *l = doc_active(a->s.doc);
+	const Layer *l = doc_active(a->s.doc);
 	if (!masked && l && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) return;
 	Surface *sf = masked ? &l->mask : &l->pixels;
 	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
@@ -113,7 +113,7 @@ static void snap_restore(App *a) {
 		return;
 	}
 	if (!a->f_snap_active || !a->f_snap_buf || !a->s.doc) return;
-	Layer *l = doc_active(a->s.doc);
+	const Layer *l = doc_active(a->s.doc);
 	if (!l) return;
 	Surface *sf = a->f_snap_mask ? &l->mask : &l->pixels;
 	Rect r = rect_xywh(a->f_snap_x, a->f_snap_y, a->f_snap_w, a->f_snap_h);
@@ -132,7 +132,7 @@ static void apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist
 		return;
 	}
 	Document *d = a->s.doc;
-	Layer *l = doc_active(d);
+	const Layer *l = doc_active(d);
 	if (!masked && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
 		FilterExParams sp = *pin;
 		memcpy(sp.fg, a->s.fg, 16); memcpy(sp.bg, a->s.bg, 16);
@@ -421,7 +421,7 @@ void gui_dlg_filter_ex(App *a) {
 		filter_ex_defaults(k, &a->f_cur);
 		if (a->f_preview) apply_ex_on_target(a, &a->f_cur, false, true);
 	} else if (res > 0) {
-		Layer *al = a->s.doc ? doc_active(a->s.doc) : NULL;
+		const Layer *al = a->s.doc ? doc_active(a->s.doc) : NULL;
 		if (al && al->kind == LAYER_SMART && !a->s.mask_edit && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
 			if (a->f_smart_prev_active) {
 				if (a->f_smart_editing)

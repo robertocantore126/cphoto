@@ -233,6 +233,7 @@ typedef struct {
 } FxStack;
 
 typedef struct Layer {
+	volatile long refs;
 	uint64_t id;
 	char name[96];
 	bool visible;
@@ -291,7 +292,7 @@ typedef struct Document {
 	float dpi;
 	ColorMode mode;
 	SampleType depth;
-	Layer *layers; /* bottom-to-top */
+	const Layer **layers; /* bottom-to-top, refcounted CoW */
 	int nlayers, cap;
 	int active;
 	/* The id of the active layer the Layer.selected flags were set with: when anything makes another
@@ -320,6 +321,8 @@ Rect doc_bounds(const Document *d);
 
 Document *doc_new(int w, int h, ColorMode mode, SampleType depth, const float background_rgba[4], const char *name);
 Document *doc_clone(const Document *d);  /* snapshot: shares all tiles */
+void doc_clone_into(Document *dst, const Document *src);
+void doc_free_fields(Document *d);
 /* The pattern store: add takes ownership of rgba (w*h*4) and returns false when it is full or the
  * id is already there (the earlier one stays); find returns NULL for an unknown id. */
 bool doc_pattern_add(Document *d, const char *id, const char *name, int w, int h, uint8_t *rgba);
@@ -330,6 +333,11 @@ void doc_free(Document *d);
 void layer_init(Layer *l, const Document *d, const char *name);
 void layer_free(Layer *l);
 void layer_clone(Layer *dst, const Layer *src);
+Layer *layer_retain(Layer *l);
+void layer_release(Layer *l);
+Layer *layer_clone_new(const Layer *src);
+Layer *doc_layer_mut(Document *d, int index);
+Layer *doc_active_mut(Document *d);
 void fx_stack_free(FxStack *st);
 void fx_stack_clone(FxStack *dst, const FxStack *src);
 Fx *layer_fx_mut(Layer *l);
@@ -355,7 +363,7 @@ Rect layer_fx_bounds(const Layer *l);
 Rect layer_tile_bounds(const Layer *l);
 bool fx_equal(const Fx *a, const Fx *b);
 
-Layer *doc_active(Document *d);
+const Layer *doc_active(const Document *d);
 int doc_insert_layer(Document *d, int index, const Layer *l); /* takes ownership of l's contents */
 void doc_remove_layer(Document *d, int index);
 void doc_move_layer(Document *d, int from, int to);

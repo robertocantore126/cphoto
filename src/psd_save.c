@@ -149,7 +149,7 @@ typedef struct { const Layer *l; bool divider; } Rec;
 /* Children before their group's record, a divider before the children (bottom to top). */
 static void collect(const Document *d, uint64_t parent, Rec *out, int *n, int depth) {
 	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *l = &d->layers[i];
+		const Layer *l = d->layers[i];
 		if (l->parent_id != parent) continue;
 		if (l->kind == LAYER_GROUP && depth < 32) {
 			out[(*n)++] = (Rec){ l, true };

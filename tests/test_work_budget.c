@@ -106,7 +106,7 @@ static bool check_dab(double x, double y, bool mutate) {
 static bool check_move(uint8_t *snap, int mutate) {
 	settle();
 	session_set_tool(&g_s, TOOL_MOVE);
-	Layer *l = doc_active(g_s.doc);
+	Layer *l = doc_active_mut(g_s.doc);
 	Surface pre;
 	if (mutate == 1) surface_clone(&pre, &l->pixels);
 	tool_down(&g_s, 900, 600, 1.0f, 0);

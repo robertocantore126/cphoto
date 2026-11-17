@@ -48,9 +48,9 @@ void session_refresh_layer_fx(Session *s, Layer *l) {
 }
 
 static bool fx_unrecorded(const Session *s, const Layer *l) {
-	const Document *h = s->hist[s->hist_pos].doc;
+	const Document *h = &s->hist[s->hist_pos].doc;
 	for (int k = 0; h && k < h->nlayers; k++) {
-		const Layer *hl = &h->layers[k];
+		const Layer *hl = h->layers[k];
 		if (hl->id == l->id) {
 			return !fx_equal(hl->fx, l->fx) || hl->blend != l->blend ||
 				hl->opacity != l->opacity || hl->fill_opacity != l->fill_opacity;
@@ -62,7 +62,7 @@ static bool fx_unrecorded(const Session *s, const Layer *l) {
 void layer_fx_set(Session *s, int i, const Fx *fx, bool commit) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || !fx || i < 0 || i >= d->nlayers) return;
-	Layer *l = &d->layers[i];
+	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l)) return;
 	if (!fx_equal(l->fx, fx)) {
 		if (fx->n == 0 && !fx->on) {
@@ -80,7 +80,7 @@ void layer_fx_set(Session *s, int i, const Fx *fx, bool commit) {
 void layer_fx_clear(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers) return;
-	Layer *l = &d->layers[i];
+	Layer *l = doc_layer_mut(d, i);
 	if (!l->fx && !l->fx_stack) return;
 	Rect old_b = layer_fx_bounds(l);
 	layer_fx_drop(l);
@@ -92,7 +92,7 @@ void layer_fx_clear(Session *s, int i) {
 void layer_fx_toggle_all(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers) return;
-	Layer *l = &d->layers[i];
+	Layer *l = doc_layer_mut(d, i);
 	if (!l->fx || l->fx->n == 0) return;
 	Fx *fx = layer_fx_mut(l);
 	fx->on = !fx->on;
@@ -103,7 +103,7 @@ void layer_fx_toggle_all(Session *s, int i) {
 void layer_fx_toggle_one(Session *s, int i, int effect_index) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers) return;
-	Layer *l = &d->layers[i];
+	Layer *l = doc_layer_mut(d, i);
 	if (!l->fx || effect_index < 0 || effect_index >= l->fx->n) return;
 	Fx *fx = layer_fx_mut(l);
 	fx->e[effect_index].enabled = !fx->e[effect_index].enabled;
@@ -154,7 +154,7 @@ void fx_pats_give(Document *d, const DocPattern *arr, int n) {
 bool layer_fx_copy(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
-	const Layer *l = &d->layers[i];
+	const Layer *l = d->layers[i];
 	if (!l->fx || l->fx->n <= 0) return false;
 	s->clip_fx = *l->fx;
 	s->has_clip_fx = true;
@@ -165,7 +165,7 @@ bool layer_fx_copy(Session *s, int i) {
 bool layer_fx_paste(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers || !s->has_clip_fx || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
-	Layer *l = &d->layers[i];
+	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l)) return false;
 	fx_pats_give(d, s->clip_fx_pats, s->n_clip_fx_pats);
 	layer_fx_assign(l, &s->clip_fx);
@@ -180,7 +180,7 @@ static float fclamp_fx(float v, float lo, float hi) { return v < lo ? lo : (v > 
 bool layer_fx_scale(Session *s, int i, float factor) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers || factor <= 0.0f || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
-	Layer *l = &d->layers[i];
+	Layer *l = doc_layer_mut(d, i);
 	if (!l->fx || l->fx->n <= 0) return false;
 	float f = fclamp_fx(factor, 0.01f, 10.0f);
 	Fx *fx = layer_fx_mut(l);
@@ -198,7 +198,7 @@ bool layer_fx_scale(Session *s, int i, float factor) {
 bool layer_fx_create_layers(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
-	Layer *l = &d->layers[i];
+	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l) || !l->fx || l->fx->n <= 0) return false;
 	if (!l->fx->on) l->fx->on = true;
 	if (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0) layer_rebuild_fx(d, l);
@@ -253,7 +253,7 @@ void doc_fx_hide_all(Session *s, bool hide) {
 	if (!d || !cphoto_env_on("CPHOTO_FX_CMDS")) return;
 	bool any = false;
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
+		Layer *l = doc_layer_mut(d, i);
 		if (!l->fx || l->fx->n <= 0 || l->fx->on == !hide) continue;
 		layer_fx_mut(l)->on = !hide;
 		session_refresh_layer_fx(s, l);
@@ -271,7 +271,7 @@ void doc_set_global_light(Session *s, float angle, float altitude, bool commit) 
 	d->global_light_altitude = alt;
 	if (ch) {
 		for (int i = 0; i < d->nlayers; i++) {
-			Layer *l = &d->layers[i];
+			Layer *l = doc_layer_mut(d, i);
 			if (!l->fx || !l->fx->on) continue;
 			bool uses = false;
 			for (int k = 0; k < l->fx->n && !uses; k++)

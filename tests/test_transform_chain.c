@@ -34,7 +34,7 @@ static int setup(Session *s, bool with_sel) {
 	session_init(s, (Services){ 0 });
 	session_new_document(s, 512, 512, 2, "chain");
 	cmd_run(s, "layer.new");
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	for (int y = (int)R[1]; y < (int)R[3]; y++)
 		for (int x = (int)R[0]; x < (int)R[2]; x++) {
 			uint32_t h = (uint32_t)(x * 73856093u) ^ (uint32_t)(y * 19349663u);
@@ -53,7 +53,7 @@ static int setup(Session *s, bool with_sel) {
 
 /* The layer's pixels over a fixed doc rect, offsets applied. */
 static float *grab(const Session *s, int idx) {
-	const Layer *l = &s->doc->layers[idx];
+	const Layer *l = s->doc->layers[idx];
 	Rect r = rect_make(-l->ox, -l->oy, 512 - l->ox, 512 - l->oy);
 	float *buf = xmalloc((size_t)512 * 512 * 4 * sizeof(float));
 	surface_read_rgba_region(&l->pixels, r, buf);

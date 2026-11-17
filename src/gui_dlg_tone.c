@@ -144,8 +144,8 @@ static void draw_match_dlg(App *a) {
 	const Document *d = a->s.doc;
 	if (d) {
 		for (int i = 0; i < d->nlayers && nopt < 16; i++) {
-			if (d->layers[i].kind != LAYER_RASTER) continue;
-			opts[nopt] = d->layers[i].name;
+			if (d->layers[i]->kind != LAYER_RASTER) continue;
+			opts[nopt] = d->layers[i]->name;
 			if (g_t.mc.source_layer == i) sel = nopt;
 			nopt++;
 		}
@@ -155,7 +155,7 @@ static void draw_match_dlg(App *a) {
 		else if (d) {
 			int cur = 0;
 			for (int i = 0; i < d->nlayers; i++)
-				if (d->layers[i].kind == LAYER_RASTER && ++cur == sel) { g_t.mc.source_layer = i; break; }
+				if (d->layers[i]->kind == LAYER_RASTER && ++cur == sel) { g_t.mc.source_layer = i; break; }
 		}
 	}
 	int res = gui_dialog_buttons(a, c, uid("mc.btn", 0));

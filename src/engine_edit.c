@@ -31,7 +31,7 @@ void engine_fill_advanced(Session *s, int kind, const float color[4], float opac
 	}
 	session_edit_end(s, t);
 	session_invalidate(s, r);
-	session_refresh_layer_fx(s, doc_active(s->doc));
+	session_refresh_layer_fx(s, doc_active_mut(s->doc));
 	history_push(s, "Fill");
 }
 
@@ -46,7 +46,7 @@ void engine_stroke_selection(Session *s, float width, int position, const float 
 	Rect r = op_stroke_selection(s->doc, t, width, position, c, mode, opacity, preserve_alpha);
 	session_edit_end(s, t);
 	session_invalidate(s, r);
-	session_refresh_layer_fx(s, doc_active(s->doc));
+	session_refresh_layer_fx(s, doc_active_mut(s->doc));
 	history_push(s, "Stroke");
 }
 
@@ -72,17 +72,17 @@ bool engine_can_fade(const Session *s) {
 static const Surface *fade_doc_surface(const Document *hd, uint64_t id, bool is_mask) {
 	if (!hd) return NULL;
 	for (int i = 0; i < hd->nlayers; i++)
-		if (hd->layers[i].id == id)
-			return is_mask ? &hd->layers[i].mask : &hd->layers[i].pixels;
+		if (hd->layers[i]->id == id)
+			return is_mask ? &hd->layers[i]->mask : &hd->layers[i]->pixels;
 	return NULL;
 }
 
 static void fade_apply_surface(Session *s, float opacity, BlendMode mode) {
 	if (!engine_can_fade(s)) return;
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
-	const Surface *before_sf = fade_doc_surface(s->hist[s->hist_pos - 1].doc, s->fade_layer_id, s->fade_mask);
-	const Surface *after_sf = fade_doc_surface(s->hist[s->hist_pos].doc, s->fade_layer_id, s->fade_mask);
+	Layer *l = doc_active_mut(d);
+	const Surface *before_sf = fade_doc_surface(&s->hist[s->hist_pos - 1].doc, s->fade_layer_id, s->fade_mask);
+	const Surface *after_sf = fade_doc_surface(&s->hist[s->hist_pos].doc, s->fade_layer_id, s->fade_mask);
 	if (!before_sf || !after_sf) return;
 	Surface *dst_sf = s->fade_mask ? &l->mask : &l->pixels;
 	Rect r = rect_isect(rect_union(surface_tile_bounds(before_sf), surface_tile_bounds(after_sf)), doc_bounds(d));
@@ -125,8 +125,8 @@ void engine_fade_preview(Session *s, float opacity, BlendMode mode) {
 void engine_fade_cancel(Session *s) {
 	if (!engine_can_fade(s)) return;
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
-	const Surface *after_sf = fade_doc_surface(s->hist[s->hist_pos].doc, s->fade_layer_id, s->fade_mask);
+	Layer *l = doc_active_mut(d);
+	const Surface *after_sf = fade_doc_surface(&s->hist[s->hist_pos].doc, s->fade_layer_id, s->fade_mask);
 	if (!after_sf) return;
 	surface_assign(s->fade_mask ? &l->mask : &l->pixels, after_sf);
 	session_invalidate(s, doc_bounds(d));
@@ -135,7 +135,7 @@ void engine_fade_cancel(Session *s) {
 void engine_fade_commit(Session *s, float opacity, BlendMode mode) {
 	if (!cphoto_env_on("CPHOTO_EDIT_OPS") || !engine_can_fade(s)) return;
 	fade_apply_surface(s, opacity, mode);
-	session_refresh_layer_fx(s, doc_active(s->doc));
+	session_refresh_layer_fx(s, doc_active_mut(s->doc));
 	history_push(s, "Fade");
 	s->fade_eligible = false;
 }
@@ -148,10 +148,11 @@ void engine_purge(Session *s, int what) {
 	}
 	if (what == 0) {
 		if (s->nhist > 1) {
-			Document *cur = doc_clone(s->doc);
+			Document cur;
+			doc_clone_into(&cur, s->doc);
 			char lbl[64];
 			snprintf(lbl, sizeof lbl, "%s", s->hist[s->hist_pos].label);
-			for (int i = 0; i < s->nhist; i++) doc_free(s->hist[i].doc);
+			for (int i = 0; i < s->nhist; i++) doc_free_fields(&s->hist[i].doc);
 			s->hist[0].doc = cur;
 			snprintf(s->hist[0].label, sizeof s->hist[0].label, "%s", lbl);
 			s->nhist = 1;
@@ -159,8 +160,9 @@ void engine_purge(Session *s, int what) {
 		}
 		s->fade_eligible = false;
 	} else if (what == 2 || what == 3) {
-		Document *cur = doc_clone(s->doc);
-		for (int i = 0; i < s->nhist; i++) doc_free(s->hist[i].doc);
+		Document cur;
+		doc_clone_into(&cur, s->doc);
+		for (int i = 0; i < s->nhist; i++) doc_free_fields(&s->hist[i].doc);
 		s->hist[0].doc = cur;
 		snprintf(s->hist[0].label, sizeof s->hist[0].label, "Current");
 		s->nhist = 1;

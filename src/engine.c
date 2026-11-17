@@ -109,7 +109,7 @@ static void snapshots_clear(Session *s) {
 }
 
 static void history_clear(Session *s) {
-	for (int i = 0; i < s->nhist; i++) doc_free(s->hist[i].doc);
+	for (int i = 0; i < s->nhist; i++) doc_free_fields(&s->hist[i].doc);
 	s->nhist = s->hist_pos = 0;
 	snapshots_clear(s);
 }
@@ -132,7 +132,7 @@ void session_set_document(Session *s, Document *d, const char *label) {
 	session_close_document(s);
 	s->doc = d;
 	cache_init(&s->cache, d->w, d->h);
-	s->hist[0].doc = doc_clone(d);
+	doc_clone_into(&s->hist[0].doc, d);
 	snprintf(s->hist[0].label, sizeof s->hist[0].label, "%s", label);
 	s->nhist = 1;
 	s->hist_pos = 0;
@@ -194,14 +194,14 @@ static void history_push_impl(Session *s, const char *label) {
 	if (!s->doc) return;
 	s->fade_eligible = g_fade_arm;
 	g_fade_arm = false;
-	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free(s->hist[i].doc);
+	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free_fields(&s->hist[i].doc);
 	s->nhist = s->hist_pos + 1;
 	if (s->nhist == HISTORY_STATES) {
-		doc_free(s->hist[0].doc);
+		doc_free_fields(&s->hist[0].doc);
 		memmove(&s->hist[0], &s->hist[1], sizeof(HistState) * (HISTORY_STATES - 1));
 		s->nhist--;
 	}
-	s->hist[s->nhist].doc = doc_clone(s->doc);
+	doc_clone_into(&s->hist[s->nhist].doc, s->doc);
 	snprintf(s->hist[s->nhist].label, sizeof s->hist[s->nhist].label, "%s", label);
 	s->hist_pos = s->nhist;
 	s->nhist++;
@@ -222,16 +222,16 @@ static void restore(Session *s, int pos) {
 	PC_ZONE_BEGIN("history.restore", CAT_CPU);
 	PC_ZONE_NOTE("to state %d \"%s\" from %d, %d layers", pos, s->hist[pos].label, s->hist_pos, s->doc->nlayers);
 	Document *cur = s->doc;
-	Document *d = doc_clone(s->hist[pos].doc);
+	Document old = *cur;
+	doc_clone_into(cur, &s->hist[pos].doc);
 	/* name and path belong to the file, not to the history state */
-	memcpy(d->name, cur->name, sizeof d->name);
-	memcpy(d->path, cur->path, sizeof d->path);
-	s->doc = d;
-	if (cur->w != d->w || cur->h != d->h || cur->mode != d->mode || cur->depth != d->depth)
+	memcpy(cur->name, old.name, sizeof cur->name);
+	memcpy(cur->path, old.path, sizeof cur->path);
+	if (old.w != cur->w || old.h != cur->h || old.mode != cur->mode || old.depth != cur->depth)
 		session_resize_cache(s);
 	else
-		session_invalidate_diff(s, cur, d);
-	doc_free(cur);
+		session_invalidate_diff(s, &old, cur);
+	doc_free_fields(&old);
 	s->hist_pos = pos;
 	s->edit_serial++;
 	s->active_snap = -1;
@@ -359,7 +359,7 @@ static bool on_mask(const Session *s, const Layer *l) { return s->mask_edit && l
  * gradient to the mask). The stand-in is Background-like: no alpha, so Clear fills with the
  * background colour and a fill writes the colour's grey. edit_end hands the surface back. */
 static Layer *edit_begin(Session *s, Layer *stand) {
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	if (!on_mask(s, l)) {
 		session_record_fade(s, l, &l->pixels, false);
 		return l;
@@ -374,12 +374,12 @@ static Layer *edit_begin(Session *s, Layer *stand) {
 }
 
 static void edit_end(Session *s, const Layer *t) {
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	if (t != l) l->mask = t->pixels;
 }
 
 static bool can_edit_pixels(Session *s, const char *tool) {
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	char msg[200];
 	if (!l) return false;
 	if (!l->visible) {
@@ -454,7 +454,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 	if ((mods & KMOD_CTRL) || s->move_auto_select) { /* auto-select the topmost layer showing a pixel here */
 		int i = layer_pick_at(d, (int)floor(x), (int)floor(y)); /* locked and hidden ones are clicked through */
 		if (i >= 0 && !layer_is_selected(d, i)) layer_select(s, i); /* one of several selected keeps them */
-		l = doc_active(d);
+		l = doc_active_mut(d);
 	}
 	if (l->locks.position || l->locks.all) {
 		if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not complete the move because the layer is locked.");
@@ -469,7 +469,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 		s->move_n = 0;
 		for (int k = 0; k < d->nlayers; k++) {
 			if (!layer_in_move_set(d, k)) continue;
-			const Layer *m = &d->layers[k];
+			const Layer *m = d->layers[k];
 			if (m->is_background || m->locks.position || m->locks.all) {
 				if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not complete the move because the layer is locked.");
 				return;
@@ -497,7 +497,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 static void tool_down_impl(Session *s, double x, double y, float pressure, int mods) {
 	if (!s->doc || s->dragging) return;
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
+	const Layer *l = doc_active(d);
 	s->ax = s->px = x;
 	s->ay = s->py = y;
 	if (engine_retouch_down(s, x, y, pressure, mods)) return;
@@ -512,13 +512,14 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		if (!can_edit_pixels(s, s->tool == TOOL_ERASER ? "eraser" : s->tool == TOOL_PENCIL ? "pencil" : "brush")) return;
 		BrushSettings b = *session_brush(s);
 		memcpy(b.color, s->fg, sizeof b.color);
-		bool mask = on_mask(s, l);
-		Surface *target = mask ? &l->mask : &l->pixels;
+		Layer *ml = doc_active_mut(d);
+		bool mask = on_mask(s, ml);
+		Surface *target = mask ? &ml->mask : &ml->pixels;
 		if (mask) {
-			stroke_begin_mask(&s->stroke, &b, &l->mask, doc_bounds(d));
+			stroke_begin_mask(&s->stroke, &b, &ml->mask, doc_bounds(d));
 		} else {
-			stroke_begin(&s->stroke, &b, &l->pixels, d->has_selection ? &d->selection : NULL, doc_bounds(d), layer_alpha_locked(l) && !b.erase);
-			if (b.erase && l->is_background) {
+			stroke_begin(&s->stroke, &b, &ml->pixels, d->has_selection ? &d->selection : NULL, doc_bounds(d), layer_alpha_locked(ml) && !b.erase);
+			if (b.erase && ml->is_background) {
 				s->stroke.erase_to_color = true;
 				memcpy(s->stroke.erase_color, s->bg, sizeof s->bg);
 				s->stroke.erase_color[3] = 1;
@@ -539,7 +540,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		return;
 	}
 	case TOOL_MOVE:
-		move_down(s, d, l, x, y, mods);
+		move_down(s, d, doc_active_mut(d), x, y, mods);
 		return;
 	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_LASSO: case TOOL_OBJECT_SELECT: case TOOL_QUICK_SELECT:
 		s->dragging = true;
@@ -592,7 +593,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		edit_end(s, t);
 		if (!rect_is_empty(r)) {
 			session_invalidate(s, r);
-			session_refresh_layer_fx(s, doc_active(d));
+			session_refresh_layer_fx(s, doc_active_mut(d));
 			history_push(s, "Paint Bucket");
 		}
 		return;
@@ -630,11 +631,12 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 	}
 	if (!s->dragging) return;
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
+	const Layer *l = doc_active(d);
 	switch (s->drag_tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
+		Layer *ml = doc_active_mut(d);
 		StrokePoint p = { x, y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
-		session_invalidate(s, stroke_add(&s->stroke, p, s->stroke.mask_mode ? &l->mask : &l->pixels));
+		session_invalidate(s, stroke_add(&s->stroke, p, s->stroke.mask_mode ? &ml->mask : &ml->pixels));
 		break;
 	}
 	case TOOL_MOVE: {
@@ -646,13 +648,18 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 		s->move_dy = dy;
 		Rect r;
 		if (s->move_has_sel) {
-			r = op_move(&l->pixels, &s->move_pre, &s->move_sel_pre, dx, dy, doc_bounds(d));
+			Layer *ml = doc_active_mut(d);
+			r = op_move(&ml->pixels, &s->move_pre, &s->move_sel_pre, dx, dy, doc_bounds(d));
 		} else if (s->move_group) { /* a set: every layer in it shown shifted until release */
-			for (int k = 0; k < s->move_n; k++) { d->layers[s->move_idx[k]].ox = dx; d->layers[s->move_idx[k]].oy = dy; }
+			for (int k = 0; k < s->move_n; k++) {
+				Layer *ml = doc_layer_mut(d, s->move_idx[k]);
+				ml->ox = dx; ml->oy = dy;
+			}
 			r = rect_make(s->move_src.x0 + dx, s->move_src.y0 + dy, s->move_src.x1 + dx, s->move_src.y1 + dy);
 		} else { /* whole layer: shown shifted, no pixel touched until release (layer_commit_offset) */
-			l->ox = dx;
-			l->oy = dy;
+			Layer *ml = doc_active_mut(d);
+			ml->ox = dx;
+			ml->oy = dy;
 			r = rect_make(s->move_src.x0 + dx, s->move_src.y0 + dy, s->move_src.x1 + dx, s->move_src.y1 + dy);
 		}
 		session_invalidate(s, rect_union(r, s->move_last));
@@ -718,7 +725,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 	(void)mods; /* the release itself has no modifier behaviour yet */
 	if (!s->doc || !s->dragging) return;
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
+	const Layer *l = doc_active(d);
 	s->px = x;
 	s->py = y;
 	s->dragging = false;
@@ -733,18 +740,18 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		if (painted) session_record_fade(s, l, &s->stroke.pre, s->stroke.mask_mode);
 		stroke_end(&s->stroke);
 		if (painted) {
-			session_refresh_layer_fx(s, l);
+			session_refresh_layer_fx(s, doc_active_mut(d));
 			history_push(s, tool_name(t));
 		}
 		break;
 	}
 	case TOOL_MOVE:
 		if (s->move_group) { /* every layer of the set was shown shifted: translate each once */
-			for (int k = 0; k < s->move_n; k++) layer_commit_offset(s, &d->layers[s->move_idx[k]]);
+			for (int k = 0; k < s->move_n; k++) layer_commit_offset(s, doc_layer_mut(d, s->move_idx[k]));
 		} else if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
-			layer_commit_offset(s, l);
+			layer_commit_offset(s, doc_active_mut(d));
 		} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
-			session_refresh_layer_fx(s, l);
+			session_refresh_layer_fx(s, doc_active_mut(d));
 		}
 		surface_free(&s->move_pre);
 		if (s->move_has_sel) surface_free(&s->move_sel_pre);
@@ -802,7 +809,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 			g.has_vec = true;
 			g.x0 = (float)s->ax; g.y0 = (float)s->ay;
 			g.x1 = (float)x; g.y1 = (float)y;
-			Layer *cur = doc_active(d);
+			Layer *cur = doc_active_mut(d);
 			if (cur && cur->kind == LAYER_FILL && cur->fill_kind == FILL_GRADIENT) {
 				Layer next = *cur;
 				next.fill_grad = g;
@@ -816,7 +823,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		Rect r = op_gradient(d, t, (float)s->ax, (float)s->ay, (float)x, (float)y, s->fg, s->bg, &s->grad);
 		edit_end(s, t);
 		session_invalidate(s, r);
-		session_refresh_layer_fx(s, doc_active(d));
+		session_refresh_layer_fx(s, doc_active_mut(d));
 		history_push(s, "Gradient");
 		s->sel_changed = true;
 		break;
@@ -872,13 +879,14 @@ void tool_cancel(Session *s) {
 	if (s->poly_active) { s->poly_active = false; s->nlasso = 0; s->sel_changed = true; }
 	if (!s->dragging || !s->doc) { s->dragging = false; return; }
 	Document *d = s->doc;
-	Layer *l = doc_active(d);
+	const Layer *l = doc_active(d);
 	s->dragging = false;
 	cache_backdrop_end(&s->cache);
 	switch (s->drag_tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
+		Layer *ml = doc_active_mut(d);
 		session_invalidate(s, s->stroke.bounds);
-		Surface *target = s->stroke.mask_mode ? &l->mask : &l->pixels;
+		Surface *target = s->stroke.mask_mode ? &ml->mask : &ml->pixels;
 		surface_assign(target, &s->stroke.pre);
 		stroke_end(&s->stroke);
 		break;
@@ -886,10 +894,14 @@ void tool_cancel(Session *s) {
 	case TOOL_MOVE:
 		/* the original place too: move_last only holds the last step's area */
 		session_invalidate(s, rect_union(s->move_last, s->move_has_sel ? s->move_last : s->move_src));
-		for (int k = 0; s->move_group && k < s->move_n; k++) d->layers[s->move_idx[k]].ox = d->layers[s->move_idx[k]].oy = 0;
-		l->ox = l->oy = 0;
-		surface_free(&l->pixels);
-		l->pixels = s->move_pre;
+		for (int k = 0; s->move_group && k < s->move_n; k++) {
+			Layer *ml = doc_layer_mut(d, s->move_idx[k]);
+			ml->ox = ml->oy = 0;
+		}
+		Layer *ml = doc_active_mut(d);
+		ml->ox = ml->oy = 0;
+		surface_free(&ml->pixels);
+		ml->pixels = s->move_pre;
 		if (s->move_has_sel) { surface_free(&d->selection); d->selection = s->move_sel_pre; }
 		break;
 	default:
@@ -920,8 +932,8 @@ void default_colors(Session *s) {
 
 void layer_set_visible(Session *s, int i, bool v) {
 	cache_async_wait(&s->cache);
-	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i].visible == v) return;
-	Layer *l = &s->doc->layers[i];
+	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i]->visible == v) return;
+	Layer *l = doc_layer_mut(s->doc, i);
 	l->visible = v;
 	if (v && l->opacity > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
 	session_invalidate_layer(s, l);
@@ -932,8 +944,8 @@ void layer_set_opacity(Session *s, int i, float o, bool commit) {
 	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
 	o = fclamp(o, 0, 1);
-	Layer *l = &s->doc->layers[i];
-	if (l->opacity != o) {
+	if (s->doc->layers[i]->opacity != o) {
+		Layer *l = doc_layer_mut(s->doc, i);
 		l->opacity = o;
 		if (l->visible && o > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
 		session_invalidate_layer(s, l);
@@ -945,20 +957,22 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
 	o = fclamp(o, 0, 1);
-	if (s->doc->layers[i].fill_opacity != o) {
-		s->doc->layers[i].fill_opacity = o;
-		session_invalidate_layer(s, &s->doc->layers[i]);
+	if (s->doc->layers[i]->fill_opacity != o) {
+		Layer *l = doc_layer_mut(s->doc, i);
+		l->fill_opacity = o;
+		session_invalidate_layer(s, l);
 		/* an outside stroke's plane under the shape depends on Fill (psd_fx_paint.c map_stroke) */
-		if (fx_find_kind(s->doc->layers[i].fx, FX_STROKE) >= 0) session_refresh_layer_fx(s, &s->doc->layers[i]);
+		if (fx_find_kind(l->fx, FX_STROKE) >= 0) session_refresh_layer_fx(s, l);
 	}
 	if (commit) history_push(s, "Fill Opacity");
 }
 
 void layer_set_blend(Session *s, int i, BlendMode m) {
 	cache_async_wait(&s->cache);
-	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i].blend == m) return;
-	s->doc->layers[i].blend = m;
-	session_invalidate_layer(s, &s->doc->layers[i]);
+	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i]->blend == m) return;
+	Layer *l = doc_layer_mut(s->doc, i);
+	l->blend = m;
+	session_invalidate_layer(s, l);
 	history_push(s, "Blending Change");
 }
 
@@ -970,26 +984,26 @@ void layer_select(Session *s, int i) {
 }
 
 void layer_rename(Session *s, int i, const char *name) {
-	if (!s->doc || i < 0 || i >= s->doc->nlayers || !name[0] || strcmp(s->doc->layers[i].name, name) == 0) return;
-	snprintf(s->doc->layers[i].name, sizeof s->doc->layers[i].name, "%s", name);
+	if (!s->doc || i < 0 || i >= s->doc->nlayers || !name[0] || strcmp(s->doc->layers[i]->name, name) == 0) return;
+	snprintf(doc_layer_mut(s->doc, i)->name, sizeof s->doc->layers[i]->name, "%s", name);
 	history_push(s, "Rename Layer");
 }
 
 void layer_reorder(Session *s, int from, int to) {
 	Document *d = s->doc;
 	if (!d || from == to || from < 0 || from >= d->nlayers) return;
-	if (d->layers[from].kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+	if (d->layers[from]->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
 		layer_group_reorder(s, from, to);
 		return;
 	}
 	to = iclamp(to, 0, d->nlayers - 1);
-	if (d->layers[from].is_background || d->layers[to].is_background) return;
-	for (int i = imin(from, to); i <= imax(from, to); i++) session_invalidate_layer(s, &d->layers[i]);
+	if (d->layers[from]->is_background || d->layers[to]->is_background) return;
+	for (int i = imin(from, to); i <= imax(from, to); i++) session_invalidate_layer(s, d->layers[i]);
 	doc_move_layer(d, from, to);
 	d->active = to;
 	if (cphoto_env_on("CPHOTO_GROUPS")) { /* joins or leaves a group by where it landed */
 		d->active = layer_settle_parent(d, to);
-		session_invalidate_layer(s, &d->layers[d->active]);
+		session_invalidate_layer(s, d->layers[d->active]);
 	}
 	history_push(s, "Layer Order");
 }
@@ -1010,7 +1024,7 @@ static void mask_drop(Layer *l) {
 
 void layer_add_mask(Session *s, bool hide_all) {
 	Document *d = s->doc;
-	Layer *l = d ? doc_active(d) : NULL;
+	Layer *l = d ? doc_active_mut(d) : NULL;
 	if (!l || l->has_mask) return;
 	l->has_mask = true;
 	l->mask_enabled = true;
@@ -1038,7 +1052,7 @@ void layer_add_mask(Session *s, bool hide_all) {
 }
 
 void layer_delete_mask(Session *s) {
-	Layer *l = s->doc ? doc_active(s->doc) : NULL;
+	Layer *l = s->doc ? doc_active_mut(s->doc) : NULL;
 	if (!l || !l->has_mask) return;
 	mask_drop(l);
 	s->mask_edit = false;
@@ -1049,7 +1063,7 @@ void layer_delete_mask(Session *s) {
 
 void layer_apply_mask(Session *s) {
 	Document *d = s->doc;
-	Layer *l = d ? doc_active(d) : NULL;
+	Layer *l = d ? doc_active_mut(d) : NULL;
 	if (!l || !l->has_mask) return;
 	Rect r = rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(d));
 	if (!rect_is_empty(r) && l->kind == LAYER_RASTER) {
@@ -1071,7 +1085,7 @@ void layer_apply_mask(Session *s) {
 }
 
 void layer_toggle_mask(Session *s) {
-	Layer *l = s->doc ? doc_active(s->doc) : NULL;
+	Layer *l = s->doc ? doc_active_mut(s->doc) : NULL;
 	if (!l || !l->has_mask) return;
 	l->mask_enabled = !l->mask_enabled;
 	session_refresh_layer_fx(s, l);
@@ -1097,16 +1111,16 @@ void layer_new_adjustment(Session *s, AdjustKind kind) {
  * live without committing, so by the release the layer already holds the final value and only
  * the history knows where the edit started. */
 static bool adjust_unrecorded(const Session *s, const Layer *l) {
-	const Document *h = s->hist[s->hist_pos].doc;
+	const Document *h = &s->hist[s->hist_pos].doc;
 	for (int k = 0; h && k < h->nlayers; k++)
-		if (h->layers[k].id == l->id) return !adjust_equal(&h->layers[k].adjust, &l->adjust);
+		if (h->layers[k]->id == l->id) return !adjust_equal(&h->layers[k]->adjust, &l->adjust);
 	return true;
 }
 
 void layer_adjust_set(Session *s, int i, const Adjust *a, bool commit) {
 	Document *d = s->doc;
 	if (!d || i < 0 || i >= d->nlayers) return;
-	Layer *l = &d->layers[i];
+	Layer *l = doc_layer_mut(d, i);
 	if (l->kind != LAYER_ADJUSTMENT) return;
 	if (!adjust_equal(&l->adjust, a)) {
 		l->adjust = *a;
@@ -1122,8 +1136,8 @@ void layer_adjust_set(Session *s, int i, const Adjust *a, bool commit) {
 
 void layer_toggle_lock(Session *s, int i, int which) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
-	Locks *k = &s->doc->layers[i].locks;
-	if (s->doc->layers[i].is_background) return;
+	if (s->doc->layers[i]->is_background) return;
+	Locks *k = &doc_layer_mut(s->doc, i)->locks;
 	bool *f = which == 0 ? &k->transparent : which == 1 ? &k->pixels : which == 2 ? &k->position : &k->all;
 	*f = !*f;
 	history_push(s, "Lock Layer");
@@ -1137,12 +1151,12 @@ static bool can_undo(Session *s) { return has_doc(s) && s->hist_pos > 0; }
 static bool can_redo(Session *s) { return has_doc(s) && s->hist_pos < s->nhist - 1; }
 static bool layer_editable(Session *s) {
 	if (!has_doc(s)) return false;
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	if (l && on_mask(s, l)) return !l->locks.all; /* an adjustment layer's mask is editable too */
 	return l && !layer_pixels_locked(l);
 }
-static bool not_bottom(Session *s) { return has_doc(s) && s->doc->active > 0 && !s->doc->layers[s->doc->active].is_background; }
-static bool not_top(Session *s) { return has_doc(s) && s->doc->active < s->doc->nlayers - 1 && !s->doc->layers[s->doc->active].is_background; }
+static bool not_bottom(Session *s) { return has_doc(s) && s->doc->active > 0 && !s->doc->layers[s->doc->active]->is_background; }
+static bool not_top(Session *s) { return has_doc(s) && s->doc->active < s->doc->nlayers - 1 && !s->doc->layers[s->doc->active]->is_background; }
 static bool many_layers(Session *s) { return has_doc(s) && s->doc->nlayers > 1; }
 static bool active_is_bg(Session *s) { return has_doc(s) && doc_active(s->doc)->is_background; }
 
@@ -1180,7 +1194,7 @@ static void fill_with(Session *s, const float rgba[4]) {
 	Rect r = op_fill(s->doc, t, rgba, BLEND_NORMAL, 1.0f, false);
 	edit_end(s, t);
 	session_invalidate(s, r);
-	session_refresh_layer_fx(s, doc_active(s->doc));
+	session_refresh_layer_fx(s, doc_active_mut(s->doc));
 	history_push(s, "Fill");
 }
 static void c_fill_fg(Session *s) { fill_with(s, s->fg); }
@@ -1190,7 +1204,7 @@ static void c_clear(Session *s) {
 	Rect r = op_clear(s->doc, t, s->bg);
 	edit_end(s, t);
 	session_invalidate(s, r);
-	session_refresh_layer_fx(s, doc_active(s->doc));
+	session_refresh_layer_fx(s, doc_active_mut(s->doc));
 	history_push(s, "Clear");
 }
 
@@ -1209,7 +1223,7 @@ static void c_layer_new(Session *s) {
 }
 static void c_layer_dup(Session *s) {
 	Document *d = s->doc;
-	Layer *src = doc_active(d);
+	const Layer *src = doc_active(d);
 	if (src && src->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
 		layer_group_duplicate(s, d->active);
 		return;
@@ -1227,7 +1241,7 @@ static void c_layer_dup(Session *s) {
 static void c_layer_delete(Session *s) {
 	Document *d = s->doc;
 	if (d->nlayers <= 1 || layer_delete_selected(s)) return;
-	Layer *act = doc_active(d);
+	const Layer *act = doc_active(d);
 	if (act && act->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
 		layer_group_delete(s, d->active);
 		return;
@@ -1238,18 +1252,18 @@ static void c_layer_delete(Session *s) {
 }
 static void c_layer_up(Session *s) { layer_reorder(s, s->doc->active, s->doc->active + 1); }
 static void c_layer_down(Session *s) {
-	if (s->doc->active - 1 >= 0 && s->doc->layers[s->doc->active - 1].is_background) return;
+	if (s->doc->active - 1 >= 0 && s->doc->layers[s->doc->active - 1]->is_background) return;
 	layer_reorder(s, s->doc->active, s->doc->active - 1);
 }
 static void c_layer_clip(Session *s) {
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	if (s->doc->active == 0 || l->is_background) return;
 	l->clipped = !l->clipped;
 	session_invalidate_layer(s, l);
 	history_push(s, l->clipped ? "Create Clipping Mask" : "Release Clipping Mask");
 }
 static void c_from_bg(Session *s) {
-	Layer *l = doc_active(s->doc);
+	Layer *l = doc_active_mut(s->doc);
 	l->is_background = false;
 	memset(&l->locks, 0, sizeof l->locks);
 	snprintf(l->name, sizeof l->name, "Layer 0");
@@ -1260,23 +1274,23 @@ static void c_from_bg(Session *s) {
 static void c_merge_down(Session *s) {
 	Document *d = s->doc;
 	int i = d->active;
-	if (i >= 0 && i < d->nlayers && d->layers[i].kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+	if (i >= 0 && i < d->nlayers && d->layers[i]->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
 		layer_merge_group(s, i);
 		return;
 	}
 	if (i <= 0) return;
-	Layer *up = &d->layers[i], *lo = &d->layers[i - 1];
+	const Layer *up = d->layers[i];
+	Layer *lo = doc_layer_mut(d, i - 1);
 	if (up->visible) {
 		Rect r = rect_isect(layer_tile_bounds(up), doc_bounds(d));
 		if (!rect_is_empty(r)) {
 			/* a two-layer document with the lower layer as is, to reuse the compositor */
 			Document tmp = *d;
-			Layer pair[2];
-			pair[0] = *lo;
-			pair[0].blend = BLEND_NORMAL; pair[0].opacity = 1; pair[0].fill_opacity = 1; pair[0].clipped = false; pair[0].visible = true;
-			memset(&pair[0].fx, 0, sizeof pair[0].fx);
-			memset(&pair[0].fx_stack, 0, sizeof pair[0].fx_stack);
-			pair[1] = *up;
+			Layer p0 = *lo;
+			p0.blend = BLEND_NORMAL; p0.opacity = 1; p0.fill_opacity = 1; p0.clipped = false; p0.visible = true;
+			memset(&p0.fx, 0, sizeof p0.fx);
+			memset(&p0.fx_stack, 0, sizeof p0.fx_stack);
+			const Layer *pair[2] = { &p0, up };
 			tmp.layers = pair;
 			tmp.nlayers = 2;
 			size_t n = (size_t)rect_w(r) * rect_h(r);
@@ -1364,15 +1378,14 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 		edit_end(s, l);
 		session_invalidate(s, r);
 	}
-	session_refresh_layer_fx(s, doc_active(d));
+	session_refresh_layer_fx(s, doc_active_mut(d));
 	history_push(s, label);
 }
 static void c_invert(Session *s) { adjust_layer(s, 0, "Invert"); }
 static void c_desaturate(Session *s) { adjust_layer(s, 1, "Desaturate"); }
 
-static void flip_surface(Surface *sf, Rect db, bool horizontal, bool prune) {
+static void flip_surface(Surface *sf, Rect db, bool horizontal, bool prune, float *buf) {
 	int w = rect_w(db), h = rect_h(db);
-	float *buf = xmalloc((size_t)w * h * 4 * sizeof(float));
 	surface_read_rgba_region(sf, db, buf);
 	for (int y = 0; y < (horizontal ? h : h / 2); y++)
 		for (int x = 0; x < (horizontal ? w / 2 : w); x++) {
@@ -1384,27 +1397,32 @@ static void flip_surface(Surface *sf, Rect db, bool horizontal, bool prune) {
 	surface_clear(sf);
 	surface_write_rgba_region(sf, db, buf);
 	if (prune) surface_prune(sf);
-	xfree(buf);
 }
 
 static void c_flip(Session *s, bool horizontal) {
 	Document *d = s->doc;
 	Rect db = doc_bounds(d);
+	float *buf = xmalloc((size_t)rect_w(db) * rect_h(db) * 4 * sizeof(float));
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = &d->layers[i];
-		if (l->kind == LAYER_RASTER) flip_surface(&l->pixels, db, horizontal, !l->is_background);
-		else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		const Layer *ro = d->layers[i];
+		bool has_px = ro->kind == LAYER_RASTER && ro->pixels.count > 0;
+		bool has_smart = ro->kind == LAYER_SMART && ro->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS");
+		if (!has_px && !has_smart && !ro->has_mask) continue;
+		Layer *l = doc_layer_mut(d, i);
+		if (has_px) flip_surface(&l->pixels, db, horizontal, !l->is_background, buf);
+		else if (has_smart) {
 			SmartData *sd = layer_smart_mut(l);
 			for (int k = 0; k < 4; k++) {
 				if (horizontal) sd->quad[k][0] = (double)d->w - sd->quad[k][0];
 				else sd->quad[k][1] = (double)d->h - sd->quad[k][1];
 			}
-			if (sd->has_filter_mask) flip_surface(&sd->filter_mask, db, horizontal, false);
+			if (sd->has_filter_mask) flip_surface(&sd->filter_mask, db, horizontal, false, buf);
 			smart_rebuild_layer(d, l);
 		}
-		if (l->has_mask) flip_surface(&l->mask, db, horizontal, false); /* the mask follows its layer */
-		session_refresh_layer_fx(s, l);
+		if (l->has_mask) flip_surface(&l->mask, db, horizontal, false, buf); /* the mask follows its layer */
+		if (l->fx && l->fx->on) session_refresh_layer_fx(s, l);
 	}
+	xfree(buf);
 	sel_none(d);
 	session_invalidate(s, db);
 	history_push(s, horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical");

@@ -48,7 +48,7 @@ int main(void) {
 	float *gpu = xmalloc((size_t)W * H * 4 * sizeof(float));
 
 	Document *d = doc_new(W, H, MODE_RGB, SAMPLE_U8, NULL, "gpu");
-	fill_pattern_layer(&d->layers[0], W, H, 1);
+	fill_pattern_layer(doc_layer_mut(d, 0), W, H, 1);
 	Layer l1;
 	layer_init(&l1, d, "Top");
 	fill_pattern_layer(&l1, W, H, 2);
@@ -67,7 +67,7 @@ int main(void) {
 	float worst = 0.0f;
 	for (int m = BLEND_NORMAL; m < BLEND_COUNT; m++) {
 		if (m == BLEND_DISSOLVE) continue;
-		d->layers[1].blend = (BlendMode)m;
+		doc_layer_mut(d, 1)->blend = (BlendMode)m;
 		compose_ref_region(d, r, 0, cpu);
 		bool used_gpu = compose_region_gpu(d, r, gpu);
 		if (!used_gpu) {
@@ -93,7 +93,7 @@ int main(void) {
 	l2.clipped = true;
 	l2.blend = BLEND_MULTIPLY;
 	l2.opacity = 0.9f;
-	d->layers[1].blend = BLEND_NORMAL;
+	doc_layer_mut(d, 1)->blend = BLEND_NORMAL;
 	doc_insert_layer(d, d->nlayers, &l2);
 	compose_ref_region(d, r, 0, cpu);
 	bool used_gpu = compose_region_gpu(d, r, gpu);

@@ -245,7 +245,7 @@ static void gradient_bar(App *a, Rect bar, Adjust *next, bool live, bool *change
 				last_stop = -1;
 				a->adj_grad_stop = best;
 				u->press_consumed = true;
-				app_open_color_for(a, a->s.doc->layers[a->s.doc->active].adjust.grad_stops[best], DLG_NONE);
+				app_open_color_for(a, a->s.doc->layers[a->s.doc->active]->adjust.grad_stops[best], DLG_NONE);
 				return;
 			}
 			last_stop = best; last_ms = now;
@@ -718,7 +718,7 @@ void app_draw_properties_panel(App *a, Rect body) {
 	if (a->props_tab == 1) {
 		if (d) adjustments_grid(a, body);
 	} else {
-		Layer *l = d ? doc_active(d) : NULL;
+		Layer *l = d ? doc_active_mut(d) : NULL;
 		if (l && l->kind == LAYER_ADJUSTMENT) adjustment_properties(a, body, l);
 		else if (l && l->kind == LAYER_FILL && cphoto_env_on("CPHOTO_FILL_LAYERS")) fill_properties(a, body, l);
 		else if (l && l->kind == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL")) app_shapes_properties(a, body, l);

@@ -268,9 +268,9 @@ static bool idx_update_range(CompCache *c, const Document *d, int lo, int hi) {
 	int words = c->idx_words;
 	size_t ntiles = (size_t)c->tw * c->th;
 	for (int li = lo; li <= hi; li++) {
-		const Layer *l = &d->layers[li];
+		const Layer *l = d->layers[li];
 		if (l->parent_id != 0 || l->clipped) return false;
-		if (li + 1 < d->nlayers && d->layers[li + 1].clipped && d->layers[li + 1].parent_id == 0) return false;
+		if (li + 1 < d->nlayers && d->layers[li + 1]->clipped && d->layers[li + 1]->parent_id == 0) return false;
 		if (l->kind != LAYER_RASTER || layer_has_fx_idx(l) || l->pixels.def[pf_channels(l->pixels.fmt) - 1] != 0.0f)
 			return false;
 	}
@@ -279,7 +279,7 @@ static bool idx_update_range(CompCache *c, const Document *d, int lo, int hi) {
 		for (int li = lo; li <= hi; li++) dst[li >> 6] &= ~(1ULL << (li & 63));
 	}
 	for (int li = lo; li <= hi; li++) {
-		const Layer *l = &d->layers[li];
+		const Layer *l = d->layers[li];
 		if (!l->visible || !l->pixels.slots || l->pixels.count == 0) continue;
 		const Surface *s = &l->pixels;
 		for (int i = 0; i < s->cap; i++) {
@@ -300,7 +300,7 @@ static bool idx_update_range(CompCache *c, const Document *d, int lo, int hi) {
 static bool idx_group_is_local(const Document *d, uint64_t gid, int depth) {
 	if (depth > 8) return false;
 	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *ch = &d->layers[i];
+		const Layer *ch = d->layers[i];
 		if (ch->parent_id != gid || !ch->visible) continue;
 		if (layer_has_fx_idx(ch)) return false;
 		if (ch->kind == LAYER_GROUP) {
@@ -315,7 +315,7 @@ static bool idx_group_is_local(const Document *d, uint64_t gid, int depth) {
 static void idx_mark_group_tiles(CompCache *c, const Document *d, int group_li, uint64_t gid, int words, int depth) {
 	if (depth > 8) return;
 	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *ch = &d->layers[i];
+		const Layer *ch = d->layers[i];
 		if (ch->parent_id != gid || !ch->visible) continue;
 		if (ch->kind == LAYER_GROUP) { idx_mark_group_tiles(c, d, group_li, ch->id, words, depth + 1); continue; }
 		const Surface *s = &ch->pixels;
@@ -356,13 +356,13 @@ static void ensure_layer_index(CompCache *c, const Document *d) {
 	bool base_vis = false;
 	int base_idx = -1;
 	for (int li = 0; li < d->nlayers; li++) {
-		const Layer *l = &d->layers[li];
+		const Layer *l = d->layers[li];
 		if (l->parent_id != 0) continue;
 		if (!l->clipped) { base_vis = l->visible; base_idx = li; }
 		if (!l->visible || (l->clipped && !base_vis)) continue;
 		bool fx = layer_has_fx_idx(l);
 		if (l->kind == LAYER_GROUP && !fx && !l->clipped &&
-			!(li + 1 < d->nlayers && d->layers[li + 1].clipped && d->layers[li + 1].parent_id == 0) &&
+			!(li + 1 < d->nlayers && d->layers[li + 1]->clipped && d->layers[li + 1]->parent_id == 0) &&
 			idx_group_is_local(d, l->id, 0)) {
 			idx_mark_group_tiles(c, d, li, l->id, words, 0);
 			continue;
@@ -718,7 +718,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 		if (pass == 0) in_view_count = count;
 	}
 	int L = c->dense_from;
-	if (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers && d->layers[c->bd_layer].id == c->bd_id)
+	if (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers && d->layers[c->bd_layer]->id == c->bd_id)
 		L = imax(c->bd_level, c->dense_from);
 	else if (c->dense_from > 0 && disp_L > c->dense_from)
 		L = disp_L;

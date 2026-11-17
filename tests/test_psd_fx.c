@@ -113,8 +113,8 @@ static void fixture(const wchar_t *dir, const wchar_t *file, int maxd, double mi
 		snprintf(what, sizeof what, "the composite equals Photoshop's within %d level(s), %.1f%% exact", maxd, min_exact);
 		check(df.maxd <= maxd && df.exact >= min_exact, what);
 		int hide = s.doc->nlayers - 1;
-		while (hide > 0 && !s.doc->layers[hide].visible) hide--;
-		s.doc->layers[hide].visible = false;
+		while (hide > 0 && !s.doc->layers[hide]->visible) hide--;
+		doc_layer_mut(s.doc, hide)->visible = false;
 		Diff bad = compare(&s, ref);
 		check(bad.maxd > maxd || bad.exact < min_exact, "self-check: hiding the top layer fails the comparison");
 		session_close_document(&s);
@@ -224,7 +224,7 @@ static void live_style_ops(void) {
 	session_init(&s, (Services){ 0 });
 	session_new_document(&s, 64, 64, 0, "fx"); /* white background */
 	cmd_run(&s, "layer.new");
-	Layer *l = doc_active(s.doc);
+	const Layer *l = doc_active(s.doc);
 	float blue[4] = { 0.0f, 0.0f, 1.0f, 1.0f };
 	surface_fill_rect(&l->pixels, rect_make(20, 20, 44, 44), blue);
 	cache_invalidate_all(&s.cache);
@@ -260,7 +260,7 @@ static void live_style_ops(void) {
 	char err[128] = "";
 	check(io_save(s.doc, tmp, 90, err, sizeof err), ".pcc saves a document with layer effects");
 	Document *loaded = io_open(tmp, err, sizeof err);
-	check(loaded && loaded->nlayers == 2 && fx_equal(loaded->layers[1].fx, s.doc->layers[1].fx) && loaded->layers[1].fx_stack && loaded->layers[1].fx_stack->nover == 1,
+	check(loaded && loaded->nlayers == 2 && fx_equal(loaded->layers[1]->fx, s.doc->layers[1]->fx) && loaded->layers[1]->fx_stack && loaded->layers[1]->fx_stack->nover == 1,
 		".pcc round-trip preserves layer effects and rebuilds fx_stack");
 	if (loaded) doc_free(loaded);
 	_wremove(tmp);
@@ -275,8 +275,8 @@ static void live_style_ops(void) {
 		const wchar_t *psd_tmp = L"test_stroke_emboss.psd";
 		check(io_save(s.doc, psd_tmp, 90, err, sizeof err), ".psd saves a document with Stroke Emboss");
 		Document *psd_doc = io_open(psd_tmp, err, sizeof err);
-		int bidx = psd_doc && psd_doc->nlayers >= 2 && psd_doc->layers[1].fx ? fx_find_kind(psd_doc->layers[1].fx, FX_BEVEL) : -1;
-		check(bidx >= 0 && psd_doc->layers[1].fx->e[bidx].bevel_style == FX_BEVEL_STROKE,
+		int bidx = psd_doc && psd_doc->nlayers >= 2 && psd_doc->layers[1]->fx ? fx_find_kind(psd_doc->layers[1]->fx, FX_BEVEL) : -1;
+		check(bidx >= 0 && psd_doc->layers[1]->fx->e[bidx].bevel_style == FX_BEVEL_STROKE,
 			".psd round-trip preserves FX_BEVEL_STROKE");
 		if (psd_doc) doc_free(psd_doc);
 		_wremove(psd_tmp);
@@ -284,7 +284,7 @@ static void live_style_ops(void) {
 
 	layer_fx_clear(&s, 1);
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
-	check(!s.doc->layers[1].fx && s.cache.lvl[0][(32 * 64 + 32) * 4] == 0, "Clear Layer Style removes effects and updates canvas");
+	check(!s.doc->layers[1]->fx && s.cache.lvl[0][(32 * 64 + 32) * 4] == 0, "Clear Layer Style removes effects and updates canvas");
 	session_close_document(&s);
 }
 

@@ -29,7 +29,7 @@ static bool grad_is_old_default(const FxGradient *g) {
 }
 
 static Layer *find(Document *d, LayerKind k) {
-	for (int i = 0; i < d->nlayers; i++) if (d->layers[i].kind == k) return &d->layers[i];
+	for (int i = 0; i < d->nlayers; i++) if (d->layers[i]->kind == k) return (Layer *)d->layers[i];
 	return NULL;
 }
 
@@ -50,7 +50,7 @@ int main(void) {
 	check(sh && sh->stroke_width == 3 && sh->stroke_align == 2 && sh->stroke_rgb[0] == 0.5f && sh->line_x1 == 3 && sh->line_y1 == 4,
 		"  ...its fields after the gradient too");
 	check(sh && grad_is_fixture(&sh->fill_grad) && grad_is_old_default(&sh->fill_grad), "  ...and its gradient fill");
-	Layer *top = &d->layers[d->nlayers - 1];
+	const Layer *top = d->layers[d->nlayers - 1];
 	float px[4] = { 0 };
 	surface_read_rgba(&top->pixels, 15 - top->ox, 15 - top->oy, px);
 	check(!strcmp(top->name, "after") && px[0] == 1 && px[1] == 0 && px[3] == 1, "the layer after them is intact (name and pixels)");
@@ -71,7 +71,7 @@ int main(void) {
 	Document *e = io_open(tmp, err, sizeof err);
 	check(e != NULL, "and opens again");
 	if (e) {
-		Layer *fl2 = find(e, LAYER_FILL), *top2 = &e->layers[e->nlayers - 1];
+		const Layer *fl2 = find(e, LAYER_FILL), *top2 = e->layers[e->nlayers - 1];
 		check(fl2 && !memcmp(&fl2->fill_grad, &want_fill, sizeof want_fill), "the fill gradient's method, midpoints, smoothness and dither survive");
 		const FxGradient *g2 = top2->fx && top2->fx->n == 1 ? &top2->fx->e[0].grad : NULL;
 		check(g2 && g2->method == want_fx.method && g2->amid[0] == want_fx.amid[0] && g2->cmid[0] == want_fx.cmid[0] &&

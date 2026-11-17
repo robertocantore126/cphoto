@@ -7,8 +7,8 @@
 #include <string.h>
 
 int doc_group_span(const Document *d, int idx) {
-	if (!d || idx < 0 || idx >= d->nlayers || d->layers[idx].kind != LAYER_GROUP) return idx;
-	uint64_t gid = d->layers[idx].id;
+	if (!d || idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return idx;
+	uint64_t gid = d->layers[idx]->id;
 	int lo = idx;
 	while (lo > 0 && doc_is_descendant(d, lo - 1, gid)) lo--;
 	return lo;
@@ -16,7 +16,7 @@ int doc_group_span(const Document *d, int idx) {
 
 static bool group_has_doc_scope_fx_or_adj(const Document *d, int lo, int hi) {
 	for (int k = lo; k <= hi; k++) {
-		const Layer *l = &d->layers[k];
+		const Layer *l = d->layers[k];
 		if (l->kind == LAYER_ADJUSTMENT || (l->kind == LAYER_FILL && cphoto_env_on("CPHOTO_FILL_LAYERS")) || l->pixels.def[3] > 0.0f) return true;
 	}
 	return false;
@@ -26,7 +26,7 @@ static Rect group_union_bounds(const Document *d, int lo, int hi) {
 	if (group_has_doc_scope_fx_or_adj(d, lo, hi)) return doc_bounds(d);
 	Rect r = rect_make(0, 0, 0, 0);
 	for (int k = lo; k <= hi; k++) {
-		const Layer *l = &d->layers[k];
+		const Layer *l = d->layers[k];
 		if (l->kind == LAYER_GROUP) continue;
 		r = rect_union(r, layer_tile_bounds(l));
 		r = rect_union(r, layer_fx_bounds(l));
@@ -43,9 +43,9 @@ int layer_new_group(Session *s, const char *name, BlendMode blend, float opacity
 	float op = opacity < 0.0f ? 0.0f : (opacity > 1.0f ? 1.0f : opacity);
 	if (from_active) {
 		int act = d->active;
-		if (act < 0 || act >= d->nlayers || d->layers[act].is_background) return -1;
+		if (act < 0 || act >= d->nlayers || d->layers[act]->is_background) return -1;
 		int lo = doc_group_span(d, act);
-		uint64_t pid = d->layers[act].parent_id;
+		uint64_t pid = d->layers[act]->parent_id;
 		Layer g;
 		layer_init(&g, d, nm);
 		g.kind = LAYER_GROUP;
@@ -54,14 +54,14 @@ int layer_new_group(Session *s, const char *name, BlendMode blend, float opacity
 		g.expanded = true;
 		g.parent_id = pid;
 		for (int k = lo; k <= act; k++)
-			if (d->layers[k].parent_id == pid) d->layers[k].parent_id = g.id;
+			if (d->layers[k]->parent_id == pid) doc_layer_mut(d, k)->parent_id = g.id;
 		d->active = doc_insert_layer(d, act + 1, &g);
-		for (int k = lo; k <= d->active; k++) session_invalidate_layer(s, &d->layers[k]);
+		for (int k = lo; k <= d->active; k++) session_invalidate_layer(s, d->layers[k]);
 		history_push(s, "Group Layers");
 		return d->active;
 	}
 	int act = d->active;
-	uint64_t pid = (act >= 0 && act < d->nlayers) ? d->layers[act].parent_id : 0;
+	uint64_t pid = (act >= 0 && act < d->nlayers) ? d->layers[act]->parent_id : 0;
 	int ins = (act >= 0 && act < d->nlayers) ? act + 1 : d->nlayers;
 	Layer g;
 	layer_init(&g, d, nm);
@@ -78,16 +78,16 @@ int layer_new_group(Session *s, const char *name, BlendMode blend, float opacity
 bool layer_ungroup(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return false;
 	Document *d = s->doc;
-	if (idx < 0 || idx >= d->nlayers || d->layers[idx].kind != LAYER_GROUP) return false;
+	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	if (d->nlayers <= 1) return false;
-	const Layer *grp = &d->layers[idx];
+	const Layer *grp = d->layers[idx];
 	uint64_t gid = grp->id, pid = grp->parent_id;
 	bool full = grp->has_mask || (grp->fx && grp->fx->on && grp->fx->n > 0) ||
 		grp->opacity < 1.0f || grp->blend != BLEND_PASS_THROUGH || !layer_blend_if_is_default(grp);
 	if (full) session_invalidate(s, doc_bounds(d));
 	else session_invalidate_layer(s, grp);
 	for (int k = 0; k < idx; k++)
-		if (d->layers[k].parent_id == gid) d->layers[k].parent_id = pid;
+		if (d->layers[k]->parent_id == gid) doc_layer_mut(d, k)->parent_id = pid;
 	doc_remove_layer(d, idx);
 	d->active = iclamp(idx - 1, 0, d->nlayers - 1);
 	history_push(s, "Ungroup Layers");
@@ -97,23 +97,25 @@ bool layer_ungroup(Session *s, int idx) {
 bool layer_merge_group(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return false;
 	Document *d = s->doc;
-	if (idx < 0 || idx >= d->nlayers || d->layers[idx].kind != LAYER_GROUP) return false;
+	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
-	BlendMode orig_b = d->layers[idx].blend;
+	BlendMode orig_b = d->layers[idx]->blend;
 	Layer nl;
-	layer_init(&nl, d, d->layers[idx].name);
-	nl.parent_id = d->layers[idx].parent_id;
-	nl.visible = d->layers[idx].visible;
+	layer_init(&nl, d, d->layers[idx]->name);
+	nl.parent_id = d->layers[idx]->parent_id;
+	nl.visible = d->layers[idx]->visible;
 	nl.blend = (orig_b == BLEND_PASS_THROUGH) ? BLEND_NORMAL : orig_b;
 	nl.opacity = 1.0f;
 	if (lo < idx) {
 		Rect r = group_union_bounds(d, lo, idx);
 		if (!rect_is_empty(r)) {
-			Layer *tl = xcalloc((size_t)cnt, sizeof(Layer));
-			memcpy(tl, &d->layers[lo], (size_t)cnt * sizeof(Layer));
-			tl[cnt - 1].parent_id = 0;
-			tl[cnt - 1].visible = true;
-			tl[cnt - 1].blend = BLEND_NORMAL;
+			const Layer **tl = xmalloc((size_t)cnt * sizeof(const Layer *));
+			for (int k = 0; k < cnt - 1; k++) tl[k] = d->layers[lo + k];
+			Layer top = *d->layers[idx];
+			top.parent_id = 0;
+			top.visible = true;
+			top.blend = BLEND_NORMAL;
+			tl[cnt - 1] = &top;
 			Document tmp = *d;
 			tmp.layers = tl;
 			tmp.nlayers = cnt;
@@ -145,7 +147,7 @@ static void init_default_blend_if(uint8_t bi[4][8]) {
 bool layer_rasterize_style(Session *s, int idx) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || idx < 0 || idx >= d->nlayers || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
-	Layer *l = &d->layers[idx];
+	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_RASTER || !l->fx || l->fx->n <= 0) return false;
 	if (l->fx->on && (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0))
 		layer_rebuild_fx(d, l);
@@ -161,8 +163,9 @@ bool layer_rasterize_style(Session *s, int idx) {
 		one.opacity = 1.0f;
 		one.visible = true;
 		init_default_blend_if(one.blend_if);
+		const Layer *onep = &one;
 		Document tmp = *d;
-		tmp.layers = &one;
+		tmp.layers = &onep;
 		tmp.nlayers = 1;
 		for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
 			Rect b = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
@@ -188,29 +191,29 @@ bool layer_rasterize_style(Session *s, int idx) {
 bool layer_group_duplicate(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return false;
 	Document *d = s->doc;
-	if (idx < 0 || idx >= d->nlayers || d->layers[idx].kind != LAYER_GROUP) return false;
+	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
 	uint64_t *old_ids = xmalloc((size_t)cnt * sizeof(uint64_t));
 	uint64_t *new_ids = xmalloc((size_t)cnt * sizeof(uint64_t));
 	for (int k = 0; k < cnt; k++) {
-		old_ids[k] = d->layers[lo + k].id;
+		old_ids[k] = d->layers[lo + k]->id;
 		new_ids[k] = next_id();
 	}
 	for (int k = 0; k < cnt; k++) {
 		Layer cp;
-		layer_clone(&cp, &d->layers[lo + k]);
+		layer_clone(&cp, d->layers[lo + k]);
 		cp.id = new_ids[k];
 		cp.is_background = false;
 		memset(&cp.locks, 0, sizeof cp.locks);
 		for (int m = 0; m < cnt; m++)
 			if (cp.parent_id == old_ids[m]) { cp.parent_id = new_ids[m]; break; }
-		if (k == cnt - 1) snprintf(cp.name, sizeof cp.name, "%.85s copy", d->layers[idx].name);
+		if (k == cnt - 1) snprintf(cp.name, sizeof cp.name, "%.85s copy", d->layers[idx]->name);
 		doc_insert_layer(d, idx + 1 + k, &cp);
 	}
 	xfree(old_ids);
 	xfree(new_ids);
 	d->active = idx + cnt;
-	for (int k = idx + 1; k <= idx + cnt; k++) session_invalidate_layer(s, &d->layers[k]);
+	for (int k = idx + 1; k <= idx + cnt; k++) session_invalidate_layer(s, d->layers[k]);
 	history_push(s, "Duplicate Group");
 	return true;
 }
@@ -218,7 +221,7 @@ bool layer_group_duplicate(Session *s, int idx) {
 bool layer_group_delete(Session *s, int idx) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return false;
 	Document *d = s->doc;
-	if (idx < 0 || idx >= d->nlayers || d->layers[idx].kind != LAYER_GROUP) return false;
+	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
 	if (d->nlayers - cnt < 1) return false;
 	session_invalidate(s, doc_bounds(d));
@@ -231,28 +234,28 @@ bool layer_group_delete(Session *s, int idx) {
 bool layer_group_reorder(Session *s, int from, int to) {
 	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return false;
 	Document *d = s->doc;
-	if (from < 0 || from >= d->nlayers || d->layers[from].kind != LAYER_GROUP) return false;
+	if (from < 0 || from >= d->nlayers || d->layers[from]->kind != LAYER_GROUP) return false;
 	int lo = doc_group_span(d, from), cnt = from - lo + 1;
-	int min_i = d->layers[0].is_background ? 1 : 0;
+	int min_i = d->layers[0]->is_background ? 1 : 0;
 	to = iclamp(to, min_i, d->nlayers - 1);
 	if (to >= lo && to < from) to = lo - 1;
 	if (to < min_i || (to >= lo && to <= from)) return false;
-	if (to > from && to < d->nlayers - 1 && d->layers[to].kind != LAYER_GROUP && d->layers[to + 1].parent_id != 0) {
-		while (to < d->nlayers - 1 && d->layers[to].parent_id != 0 && d->layers[to + 1].kind != LAYER_GROUP) to++;
-		if (d->layers[to + 1].kind == LAYER_GROUP) to++;
+	if (to > from && to < d->nlayers - 1 && d->layers[to]->kind != LAYER_GROUP && d->layers[to + 1]->parent_id != 0) {
+		while (to < d->nlayers - 1 && d->layers[to]->parent_id != 0 && d->layers[to + 1]->kind != LAYER_GROUP) to++;
+		if (d->layers[to + 1]->kind == LAYER_GROUP) to++;
 	}
-	if (to < lo && d->layers[to].kind == LAYER_GROUP) to = doc_group_span(d, to);
-	Layer *blk = xmalloc((size_t)cnt * sizeof(Layer));
-	memcpy(blk, &d->layers[lo], (size_t)cnt * sizeof(Layer));
+	if (to < lo && d->layers[to]->kind == LAYER_GROUP) to = doc_group_span(d, to);
+	const Layer **blk = xmalloc((size_t)cnt * sizeof(const Layer *));
+	memcpy(blk, &d->layers[lo], (size_t)cnt * sizeof(const Layer *));
 	if (to > from) {
 		int shift = to - from;
-		memmove(&d->layers[lo], &d->layers[from + 1], (size_t)shift * sizeof(Layer));
-		memcpy(&d->layers[lo + shift], blk, (size_t)cnt * sizeof(Layer));
+		memmove(&d->layers[lo], &d->layers[from + 1], (size_t)shift * sizeof(const Layer *));
+		memcpy(&d->layers[lo + shift], blk, (size_t)cnt * sizeof(const Layer *));
 		d->active = lo + shift + cnt - 1;
 	} else {
 		int shift = lo - to;
-		memmove(&d->layers[to + cnt], &d->layers[to], (size_t)shift * sizeof(Layer));
-		memcpy(&d->layers[to], blk, (size_t)cnt * sizeof(Layer));
+		memmove(&d->layers[to + cnt], &d->layers[to], (size_t)shift * sizeof(const Layer *));
+		memcpy(&d->layers[to], blk, (size_t)cnt * sizeof(const Layer *));
 		d->active = to + cnt - 1;
 	}
 	xfree(blk);
@@ -300,7 +303,7 @@ void layer_commit_offset(Session *s, Layer *l) {
 int layer_pick_at(const Document *d, int px, int py) {
 	if (!d || px < 0 || py < 0 || px >= d->w || py >= d->h) return -1;
 	for (int i = d->nlayers - 1; i >= 0; i--) {
-		const Layer *l = &d->layers[i];
+		const Layer *l = d->layers[i];
 		if (!l->visible || l->locks.all || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT ||
 			l->kind == LAYER_FILL) continue;
 		bool through = false;
@@ -308,8 +311,8 @@ int layer_pick_at(const Document *d, int px, int py) {
 		for (int guard = 0; pid != 0 && guard < 32 && !through; guard++) {
 			int g = doc_find_layer_by_id(d, pid);
 			if (g < 0) break;
-			through = !d->layers[g].visible || d->layers[g].locks.all;
-			pid = d->layers[g].parent_id;
+			through = !d->layers[g]->visible || d->layers[g]->locks.all;
+			pid = d->layers[g]->parent_id;
 		}
 		if (through) continue;
 		float c[4];
@@ -324,12 +327,12 @@ int layer_pick_at(const Document *d, int px, int py) {
 /* ---- several selected layers (PhotoCraft selected_layers) ---- */
 
 static bool multi_live(const Document *d) {
-	return d->multi_owner != 0 && d->active >= 0 && d->active < d->nlayers && d->layers[d->active].id == d->multi_owner;
+	return d->multi_owner != 0 && d->active >= 0 && d->active < d->nlayers && d->layers[d->active]->id == d->multi_owner;
 }
 
 bool layer_is_selected(const Document *d, int i) {
 	if (!d || i < 0 || i >= d->nlayers) return false;
-	return i == d->active || (multi_live(d) && d->layers[i].selected);
+	return i == d->active || (multi_live(d) && d->layers[i]->selected);
 }
 
 int layer_selected_count(const Document *d) {
@@ -341,37 +344,41 @@ int layer_selected_count(const Document *d) {
 /* Make the flags say what is selected now (the active layer alone if they had lapsed). */
 static void multi_take(Document *d) {
 	if (!multi_live(d)) {
-		for (int k = 0; k < d->nlayers; k++) d->layers[k].selected = false;
-		d->layers[d->active].selected = true;
+		for (int k = 0; k < d->nlayers; k++)
+			if (d->layers[k]->selected) doc_layer_mut(d, k)->selected = false;
+		if (!d->layers[d->active]->selected) doc_layer_mut(d, d->active)->selected = true;
 	}
-	d->multi_owner = d->layers[d->active].id;
+	d->multi_owner = d->layers[d->active]->id;
 }
 
 static void multi_make_active(Session *s, int i) {
 	Document *d = s->doc;
 	if (d->active != i) s->mask_edit = false;
 	d->active = i;
-	d->layers[i].selected = true;
-	d->multi_owner = d->layers[i].id;
+	if (!d->layers[i]->selected) doc_layer_mut(d, i)->selected = true;
+	d->multi_owner = d->layers[i]->id;
 }
 
 void layer_select_toggle(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers) return;
 	multi_take(d);
-	if (!d->layers[i].selected) { multi_make_active(s, i); return; }
+	if (!d->layers[i]->selected) { multi_make_active(s, i); return; }
 	if (layer_selected_count(d) <= 1) return; /* one layer stays selected */
-	d->layers[i].selected = false;
+	doc_layer_mut(d, i)->selected = false;
 	if (i != d->active) return;
 	for (int k = d->nlayers - 1; k >= 0; k--)
-		if (d->layers[k].selected) { multi_make_active(s, k); return; }
+		if (d->layers[k]->selected) { multi_make_active(s, k); return; }
 }
 
 void layer_select_range(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers) return;
 	int a = d->active;
-	for (int k = 0; k < d->nlayers; k++) d->layers[k].selected = k >= imin(a, i) && k <= imax(a, i);
+	for (int k = 0; k < d->nlayers; k++) {
+		bool sel = k >= imin(a, i) && k <= imax(a, i);
+		if (d->layers[k]->selected != sel) doc_layer_mut(d, k)->selected = sel;
+	}
 	multi_make_active(s, i);
 }
 
@@ -386,12 +393,12 @@ void layer_select_keep(Session *s, int i) {
  * selected group. */
 bool layer_in_move_set(const Document *d, int k) {
 	if (layer_is_selected(d, k)) return true;
-	uint64_t pid = d->layers[k].parent_id;
+	uint64_t pid = d->layers[k]->parent_id;
 	for (int guard = 0; pid != 0 && guard < 32; guard++) {
 		int g = doc_find_layer_by_id(d, pid);
 		if (g < 0) return false;
 		if (layer_is_selected(d, g)) return true;
-		pid = d->layers[g].parent_id;
+		pid = d->layers[g]->parent_id;
 	}
 	return false;
 }
@@ -399,7 +406,7 @@ bool layer_in_move_set(const Document *d, int k) {
 Rect move_set_bounds(const Document *d, const int *idx, int n) {
 	Rect r = rect_make(0, 0, 0, 0);
 	for (int i = 0; i < n; i++) {
-		const Layer *l = &d->layers[idx[i]];
+		const Layer *l = d->layers[idx[i]];
 		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL || l->pixels.def[3] > 0.0f) return doc_bounds(d);
 		r = rect_union(r, layer_tile_bounds(l));
 		r = rect_union(r, layer_fx_bounds(l));
@@ -413,7 +420,7 @@ int layer_delete_selected(Session *s) {
 	bool *gone = xcalloc((size_t)d->nlayers, 1);
 	int cnt = 0, lowest = d->nlayers;
 	for (int k = 0; k < d->nlayers; k++)
-		if (layer_in_move_set(d, k) && !d->layers[k].is_background) { gone[k] = true; cnt++; lowest = imin(lowest, k); }
+		if (layer_in_move_set(d, k) && !d->layers[k]->is_background) { gone[k] = true; cnt++; lowest = imin(lowest, k); }
 	if (cnt == 0 || cnt >= d->nlayers) { xfree(gone); return 0; } /* one layer has to stay */
 	session_invalidate(s, doc_bounds(d));
 	for (int k = d->nlayers - 1; k >= 0; k--) if (gone[k]) doc_remove_layer(d, k);
@@ -432,21 +439,21 @@ int layer_group_selected(Session *s) {
 	int n = d->nlayers, top = -1, ns = 0;
 	bool *in = xcalloc((size_t)n, 1);
 	for (int k = 0; k < n; k++)
-		if (layer_in_move_set(d, k) && !d->layers[k].is_background) { in[k] = true; top = k; ns++; }
+		if (layer_in_move_set(d, k) && !d->layers[k]->is_background) { in[k] = true; top = k; ns++; }
 	if (ns < 1) { xfree(in); return -1; }
-	uint64_t pid = d->layers[top].parent_id;
+	uint64_t pid = d->layers[top]->parent_id;
 	while (pid != 0) { /* the group goes where the topmost one is, among its own siblings */
 		int p = doc_find_layer_by_id(d, pid);
 		if (p < 0 || !in[p]) break;
-		pid = d->layers[p].parent_id;
+		pid = d->layers[p]->parent_id;
 	}
-	Layer *tmp = xmalloc(sizeof(Layer) * (size_t)n);
+	const Layer **tmp = xmalloc(sizeof(const Layer *) * (size_t)n);
 	int o = 0;
 	for (int k = 0; k < n; k++) {
 		if (k == top) for (int j = 0; j < n; j++) if (in[j]) tmp[o++] = d->layers[j];
 		if (!in[k]) tmp[o++] = d->layers[k];
 	}
-	memcpy(d->layers, tmp, sizeof(Layer) * (size_t)n);
+	memcpy(d->layers, tmp, sizeof(const Layer *) * (size_t)n);
 	xfree(tmp);
 	int last = ns - 1; /* the gathered run starts after the layers that were under the topmost one */
 	for (int k = 0; k < top; k++) if (!in[k]) last++;
@@ -460,10 +467,10 @@ int layer_group_selected(Session *s) {
 	g.expanded = true;
 	g.parent_id = pid;
 	for (int k = last - ns + 1; k <= last; k++) {
-		uint64_t lp = d->layers[k].parent_id;
+		uint64_t lp = d->layers[k]->parent_id;
 		bool root = true;
-		for (int j = last - ns + 1; j <= last; j++) if (d->layers[j].id == lp) root = false;
-		if (root) d->layers[k].parent_id = g.id;
+		for (int j = last - ns + 1; j <= last; j++) if (d->layers[j]->id == lp) root = false;
+		if (root) doc_layer_mut(d, k)->parent_id = g.id;
 	}
 	xfree(in);
 	d->multi_owner = 0;
@@ -475,18 +482,24 @@ int layer_group_selected(Session *s) {
 
 int layer_settle_parent(Document *d, int i) {
 	if (i < 0 || i >= d->nlayers) return i;
-	if (i + 1 >= d->nlayers) { d->layers[i].parent_id = 0; return i; } /* the top of the list */
-	const Layer *above = &d->layers[i + 1];
-	if (above->kind == LAYER_GROUP && above->expanded) { d->layers[i].parent_id = above->id; return i; }
+	if (i + 1 >= d->nlayers) {
+		if (d->layers[i]->parent_id != 0) doc_layer_mut(d, i)->parent_id = 0;
+		return i;
+	}
+	const Layer *above = d->layers[i + 1];
+	if (above->kind == LAYER_GROUP && above->expanded) {
+		if (d->layers[i]->parent_id != above->id) doc_layer_mut(d, i)->parent_id = above->id;
+		return i;
+	}
 	if (above->kind == LAYER_GROUP) { /* a closed group: its contents are under it, so go below them */
 		uint64_t gid = above->id, pid = above->parent_id;
 		int lo = i;
 		while (lo > 0 && doc_is_descendant(d, lo - 1, gid)) lo--;
-		d->layers[i].parent_id = pid;
+		if (d->layers[i]->parent_id != pid) doc_layer_mut(d, i)->parent_id = pid;
 		if (lo < i) { doc_move_layer(d, i, lo); i = lo; }
 		return i;
 	}
-	d->layers[i].parent_id = above->parent_id;
+	if (d->layers[i]->parent_id != above->parent_id) doc_layer_mut(d, i)->parent_id = above->parent_id;
 	return i;
 }
 
@@ -496,7 +509,7 @@ void layer_reorder_selected(Session *s, int slot) {
 	int n = d->nlayers, cnt = 0, single = -1;
 	bool *in = xcalloc((size_t)n, 1);
 	for (int k = 0; k < n; k++) {
-		if (layer_in_move_set(d, k) && !d->layers[k].is_background) {
+		if (layer_in_move_set(d, k) && !d->layers[k]->is_background) {
 			in[k] = true;
 			single = k;
 			cnt++;
@@ -509,38 +522,38 @@ void layer_reorder_selected(Session *s, int slot) {
 		layer_reorder(s, single, to);
 		return;
 	}
-	int min_i = d->layers[0].is_background ? 1 : 0;
+	int min_i = d->layers[0]->is_background ? 1 : 0;
 	slot = iclamp(slot, min_i, n);
-	uint64_t active_id = (d->active >= 0 && d->active < n) ? d->layers[d->active].id : 0;
+	uint64_t active_id = (d->active >= 0 && d->active < n) ? d->layers[d->active]->id : 0;
 	uint64_t target_pid = 0;
 	if (cphoto_env_on("CPHOTO_GROUPS")) {
 		int ref = slot;
 		while (ref < n && in[ref]) ref++;
 		if (ref < n) {
-			const Layer *above = &d->layers[ref];
+			const Layer *above = d->layers[ref];
 			if (above->kind == LAYER_GROUP && above->expanded) target_pid = above->id;
 			else target_pid = above->parent_id;
 		}
 	}
-	Layer *tmp = xmalloc(sizeof(Layer) * (size_t)n);
+	const Layer **tmp = xmalloc(sizeof(const Layer *) * (size_t)n);
 	int o = 0;
 	for (int k = 0; k < slot; k++) if (!in[k]) tmp[o++] = d->layers[k];
 	int moved_start = o;
 	for (int k = 0; k < n; k++) if (in[k]) tmp[o++] = d->layers[k];
 	int moved_end = o;
 	for (int k = slot; k < n; k++) if (!in[k]) tmp[o++] = d->layers[k];
+	memcpy(d->layers, tmp, sizeof(const Layer *) * (size_t)n);
+	xfree(tmp);
 	if (cphoto_env_on("CPHOTO_GROUPS")) {
 		for (int k = moved_start; k < moved_end; k++) {
-			uint64_t lp = tmp[k].parent_id;
+			uint64_t lp = d->layers[k]->parent_id;
 			bool internal = false;
-			for (int j = moved_start; j < moved_end; j++) if (tmp[j].id == lp) { internal = true; break; }
-			if (!internal) tmp[k].parent_id = target_pid;
+			for (int j = moved_start; j < moved_end; j++) if (d->layers[j]->id == lp) { internal = true; break; }
+			if (!internal && lp != target_pid) doc_layer_mut(d, k)->parent_id = target_pid;
 		}
 	}
-	memcpy(d->layers, tmp, sizeof(Layer) * (size_t)n);
-	xfree(tmp);
 	xfree(in);
-	for (int k = 0; k < n; k++) if (d->layers[k].id == active_id) { d->active = k; break; }
+	for (int k = 0; k < n; k++) if (d->layers[k]->id == active_id) { d->active = k; break; }
 	session_invalidate(s, doc_bounds(d));
 	history_push(s, "Layer Order");
 }

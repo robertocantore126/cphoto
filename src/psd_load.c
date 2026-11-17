@@ -398,7 +398,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 			if (!ok) { layer_free(&l); break; }
 			attach_psd_fx(pl, d, &l, rep);
 			for (int k = start; k < d->nlayers; k++)
-				if (d->layers[k].parent_id == 0) d->layers[k].parent_id = l.id;
+				if (d->layers[k]->parent_id == 0) doc_layer_mut(d, k)->parent_id = l.id;
 			doc_insert_layer(d, d->nlayers, &l);
 			continue;
 		}
