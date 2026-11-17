@@ -455,7 +455,18 @@ void app_render_canvas(App *a) {
 				a->s.sel_changed = false;
 				a->ants_valid = false;
 			}
-			if (!a->ants_valid) rebuild_ants(a, &j);
+			if (!a->ants_valid) {
+				/* rebuild_ants reads the ix/iy pixel tables: the GPU path has none, so build them here */
+				int *ints = xmalloc(sizeof(int) * (size_t)(w * 4 + h * 4));
+				uint8_t *par = xmalloc((size_t)w + h);
+				j.ix = ints; j.x0 = ints + w; j.x1 = ints + 2 * w; j.fx = ints + 3 * w;
+				j.iy = ints + 4 * w; j.y0 = j.iy + h; j.y1 = j.iy + 2 * h; j.fy = j.iy + 3 * h;
+				j.cx = par; j.cy = par + w;
+				build_tables(&j);
+				rebuild_ants(a, &j);
+				xfree(ints);
+				xfree(par);
+			}
 			draw_ants(a);
 			PC_ZONE_END();
 			return;

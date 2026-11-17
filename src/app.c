@@ -8,6 +8,7 @@
 #include "gui_grad_presets.h"
 #include "filters.h"
 #include "io.h"
+#include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
 
@@ -173,6 +174,9 @@ static void app_ai_poll(App *a) {
 	engine_ai_bg_finish(&a->s, w);
 	engine_ai_bg_free(w);
 	app_job_end(a);
+	/* without ONNX Runtime the colour fallback answers silently: say so, it looks like a model bug */
+	if (!plat_ai_available())
+		snprintf(a->s.status, sizeof a->s.status, "AI models not found (onnxruntime.dll + models\\ beside cphoto.exe): colour fallback used");
 	a->dirty_chrome = true;
 }
 
