@@ -1,94 +1,82 @@
-/* Type tool & Character/Paragraph panels (TO7, CPHOTO_TYPE_TOOL). */
+/* Type tool lifecycle, mouse hit-testing/drag-select, and cursor/selection overlay (L6). */
 #define PC_MEM_TAG MEM_UI
-#include "app.h"
+#include "app_type.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-static struct {
-	bool editing;
-	int layer_idx;
-	TextData cur;
-	bool mask_mode;
-} g_type;
+TypeEditorState g_type;
 
-static void init_type_defaults(const App *a) {
+double type_now(void) { return (double)plat_ticks() / (double)plat_tick_freq(); }
+
+bool app_type_editing(void) { return g_type.editing; }
+
+void type_init_defaults(const App *a) {
 	if (g_type.cur.font_size > 0.0f) return;
-	memset(&g_type.cur, 0, sizeof g_type.cur);
-	g_type.cur.refs = 1;
-	snprintf(g_type.cur.font_family, sizeof g_type.cur.font_family, "Inter");
-	g_type.cur.font_size = 48.0f;
-	g_type.cur.leading = 1.2f;
+	text_data_init(&g_type.cur);
 	memcpy(g_type.cur.color, a->s.fg, 16);
+	text_run_from_defaults(&g_type.cur, &g_type.typing_style);
 }
 
-bool app_type_rasterize(void *app, const TextData *td, int doc_w, int doc_h, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y) {
+bool app_type_rasterize(void *app, const TextData *td, float doc_dpi, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y) {
 	(void)app;
-	if (!td || !td->content[0] || doc_w <= 0 || doc_h <= 0) return false;
-	wchar_t wfont[64] = L"Segoe UI";
-	MultiByteToWideChar(CP_UTF8, 0, td->font_family[0] ? td->font_family : "Segoe UI", -1, wfont, 64);
-	int px_sz = imax(6, (int)lroundf(td->font_size));
-	HFONT hf = CreateFontW(-px_sz, 0, 0, 0, td->bold ? FW_BOLD : FW_NORMAL, td->italic ? TRUE : FALSE,
-		td->underline ? TRUE : FALSE, td->strikethrough ? TRUE : FALSE, DEFAULT_CHARSET,
-		OUT_TT_PRECIS, CLIP_DEFAULT_PRECIS, ANTIALIASED_QUALITY, DEFAULT_PITCH, wfont);
-	if (!hf) return false;
-	HDC dc = CreateCompatibleDC(NULL);
-	HGDIOBJ oldf = SelectObject(dc, hf);
-	wchar_t wtxt[1024];
-	int wlen = MultiByteToWideChar(CP_UTF8, 0, td->content, -1, wtxt, 1024);
-	if (wlen <= 1) { SelectObject(dc, oldf); DeleteObject(hf); DeleteDC(dc); return false; }
-	RECT mr = { 0, 0, imax(doc_w, 2048), imax(doc_h, 2048) };
-	UINT dt_fmt = DT_NOPREFIX | (td->align == 1 ? DT_CENTER : td->align == 2 ? DT_RIGHT : DT_LEFT);
-	DrawTextW(dc, wtxt, wlen - 1, &mr, dt_fmt | DT_CALCRECT);
-	int rw = imax(1, mr.right - mr.left + 8), rh = imax(1, mr.bottom - mr.top + 8);
-	int ax = (int)llround(td->x), ay = (int)llround(td->y);
-	if (td->align == 1) ax -= rw / 2;
-	else if (td->align == 2) ax -= rw;
-	BITMAPINFO bi = { 0 };
-	bi.bmiHeader.biSize = sizeof bi.bmiHeader;
-	bi.bmiHeader.biWidth = rw;
-	bi.bmiHeader.biHeight = -rh;
-	bi.bmiHeader.biPlanes = 1;
-	bi.bmiHeader.biBitCount = 32;
-	uint8_t *bits = NULL;
-	HBITMAP bmp = CreateDIBSection(dc, &bi, DIB_RGB_COLORS, (void **)&bits, NULL, 0);
-	if (!bmp || !bits) { SelectObject(dc, oldf); DeleteObject(hf); DeleteDC(dc); return false; }
-	HGDIOBJ oldb = SelectObject(dc, bmp);
-	memset(bits, 0, (size_t)rw * rh * 4);
-	SetBkMode(dc, TRANSPARENT);
-	SetTextColor(dc, RGB(255, 255, 255));
-	RECT dr = { 2, 2, rw - 2, rh - 2 };
-	DrawTextW(dc, wtxt, wlen - 1, &dr, dt_fmt);
-	GdiFlush();
-	uint8_t *rgba = xmalloc((size_t)rw * rh * 4);
-	uint8_t cr = (uint8_t)iclamp((int)lroundf(td->color[0] * 255.0f), 0, 255);
-	uint8_t cg = (uint8_t)iclamp((int)lroundf(td->color[1] * 255.0f), 0, 255);
-	uint8_t cb = (uint8_t)iclamp((int)lroundf(td->color[2] * 255.0f), 0, 255);
-	float ca = fclamp(td->color[3], 0.0f, 1.0f);
-	for (int i = 0; i < rw * rh; i++) {
-		uint8_t cov = bits[i * 4 + 1];
-		rgba[i * 4 + 0] = cr; rgba[i * 4 + 1] = cg; rgba[i * 4 + 2] = cb;
-		rgba[i * 4 + 3] = (uint8_t)iclamp((int)lroundf(cov * ca), 0, 255);
+	return plat_text_rasterize(td, doc_dpi, out_rgba, out_w, out_h, out_x, out_y);
+}
+
+void type_sync_active(App *a, bool commit) {
+	Document *d = a->s.doc;
+	if (!d || !g_type.layer_id) return;
+	int idx = doc_find_layer_by_id(d, g_type.layer_id);
+	if (idx >= 0 && d->layers[idx]->kind == LAYER_TEXT)
+		layer_text_set(&a->s, idx, &g_type.cur, commit);
+}
+
+static void finish_edit_state(void) {
+	g_type.editing = false;
+	g_type.dragging_sel = false;
+	g_type.pending_hi = 0;
+	type_undo_clear();
+	text_data_free(&g_type.orig);
+}
+
+/* One UTF-16 unit from WM_CHAR to UTF-8. Characters outside the BMP (emoji) arrive as a high
+ * surrogate then a low one: hold the first, convert the pair. Returns 0 while waiting. */
+int type_wchar_to_utf8(wchar_t *pending_hi, wchar_t c, char out[8]) {
+	if (c >= 0xD800 && c <= 0xDBFF) { *pending_hi = c; return 0; }
+	wchar_t w[2] = { c, 0 };
+	int nw = 1;
+	if (c >= 0xDC00 && c <= 0xDFFF) {
+		if (!*pending_hi) return 0; /* a lone low surrogate: drop it */
+		w[0] = *pending_hi; w[1] = c; nw = 2;
 	}
-	SelectObject(dc, oldb); DeleteObject(bmp);
-	SelectObject(dc, oldf); DeleteObject(hf); DeleteDC(dc);
-	*out_rgba = rgba; *out_w = rw; *out_h = rh; *out_x = ax; *out_y = ay;
+	*pending_hi = 0;
+	int nb = WideCharToMultiByte(CP_UTF8, 0, w, nw, out, 8, NULL, NULL);
+	return nb > 0 ? nb : 0;
+}
+
+/* The edit belongs to one layer of one document under a Type tool. Choosing another tool commits
+ * it (Photoshop does the same); a closed/switched document or a layer removed by undo/delete
+ * ends it without touching anything, so keys stop going to a text nobody sees. */
+bool type_check_alive(App *a) {
+	if (!g_type.editing) return false;
+	Tool t = a->s.tool;
+	Document *d = a->s.doc;
+	if (!d || d->id != g_type.doc_id) { finish_edit_state(); return false; }
+	if (!g_type.mask_mode && doc_find_layer_by_id(d, g_type.layer_id) < 0) { finish_edit_state(); return false; }
+	if (t != TOOL_TYPE && t != TOOL_TYPE_VERT && t != TOOL_TYPE_MASK) { type_commit(a); return false; }
 	return true;
 }
 
-static void sync_active_text(App *a, bool commit) {
-	Document *d = a->s.doc;
-	if (!d || g_type.layer_idx < 0 || g_type.layer_idx >= d->nlayers) return;
-	if (d->layers[g_type.layer_idx]->kind == LAYER_TEXT)
-		layer_text_set(&a->s, g_type.layer_idx, &g_type.cur, commit);
-}
-
-static void commit_type(App *a) {
+void type_commit(App *a) {
 	if (!g_type.editing) return;
-	g_type.editing = false;
-	if (g_type.mask_mode && a->s.doc) {
+	bool was_new = g_type.created_new;
+	bool mask = g_type.mask_mode;
+	uint64_t lid = g_type.layer_id;
+	finish_edit_state();
+	if (mask && a->s.doc) {
 		uint8_t *rgba = NULL; int w = 0, h = 0, x = 0, y = 0;
-		if (app_type_rasterize(a, &g_type.cur, a->s.doc->w, a->s.doc->h, &rgba, &w, &h, &x, &y) && rgba) {
+		float dpi = a->s.doc->dpi > 0.0f ? a->s.doc->dpi : 72.0f;
+		if (g_type.cur.text_len > 0 && app_type_rasterize(a, &g_type.cur, dpi, &rgba, &w, &h, &x, &y) && rgba) {
 			sel_none(a->s.doc);
 			float *m = xmalloc((size_t)w * h * sizeof(float));
 			for (int i = 0; i < w * h; i++) m[i] = rgba[i * 4 + 3] / 255.0f;
@@ -98,171 +86,199 @@ static void commit_type(App *a) {
 			xfree(m); xfree(rgba);
 			history_push(&a->s, "Type Mask");
 		}
-	} else {
-		sync_active_text(a, true);
+		return;
+	}
+	if (g_type.cur.text_len == 0) {
+		layer_text_discard(&a->s, lid);
+		return;
+	}
+	if (a->s.doc && lid) {
+		int idx = doc_find_layer_by_id(a->s.doc, lid);
+		if (idx >= 0) {
+			layer_text_set(&a->s, idx, &g_type.cur, !was_new);
+			if (was_new) layer_text_commit(&a->s, lid, "Type Layer");
+		}
 	}
 }
 
+void type_cancel(App *a) {
+	if (!g_type.editing) return;
+	bool was_new = g_type.created_new;
+	bool mask = g_type.mask_mode;
+	uint64_t lid = g_type.layer_id;
+	TextData orig_copy = { 0 };
+	text_data_copy(&orig_copy, &g_type.orig);
+	finish_edit_state();
+	if (mask) { text_data_free(&orig_copy); return; }
+	if (was_new) {
+		layer_text_discard(&a->s, lid);
+	} else if (a->s.doc && lid) {
+		int idx = doc_find_layer_by_id(a->s.doc, lid);
+		if (idx >= 0) layer_text_set(&a->s, idx, &orig_copy, false);
+	}
+	text_data_free(&orig_copy);
+}
+
+static bool doc_to_local_text(const TextData *td, double dx, double dy, float *lx, float *ly) {
+	double a = td->mat[0], b = td->mat[1], c = td->mat[2], d = td->mat[3];
+	double det = a * d - b * c;
+	if (fabs(det) < 1e-9) return false;
+	double vx = dx - td->x, vy = dy - td->y;
+	*lx = (float)((d * vx - c * vy) / det);
+	*ly = (float)((-b * vx + a * vy) / det);
+	return true;
+}
+
+static void local_to_scr(const App *a, const TextData *td, float lx, float ly, double *sx, double *sy) {
+	double dx = td->x + td->mat[0] * lx + td->mat[2] * ly;
+	double dy = td->y + td->mat[1] * lx + td->mat[3] * ly;
+	app_doc_to_scr(a, dx, dy, sx, sy);
+}
+
 bool app_type_press(App *a, int sx, int sy, int button, int mods) {
-	(void)mods;
 	if (!cphoto_env_on("CPHOTO_TYPE_TOOL") || button != 0 || !a->s.doc) return false;
 	Tool t = a->s.tool;
-	if (t != TOOL_TYPE && t != TOOL_TYPE_VERT && t != TOOL_TYPE_MASK) return false;
-	init_type_defaults(a);
+	if (t != TOOL_TYPE && t != TOOL_TYPE_VERT && t != TOOL_TYPE_MASK) {
+		if (g_type.editing) type_commit(a);
+		return false;
+	}
+	type_init_defaults(a);
 	double dx, dy;
 	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
-	if (g_type.editing) commit_type(a);
+	float dpi = a->s.doc->dpi > 0.0f ? a->s.doc->dpi : 72.0f;
+
+	/* Click inside currently edited text: place cursor or drag-select */
+	type_check_alive(a);
+	if (g_type.editing && !g_type.mask_mode) {
+		int idx = doc_find_layer_by_id(a->s.doc, g_type.layer_id);
+		const Layer *al = idx >= 0 ? a->s.doc->layers[idx] : NULL;
+		Rect b = al ? surface_content_bounds(&al->pixels) : rect_make(0, 0, 0, 0);
+		float lx = 0, ly = 0;
+		if (!rect_is_empty(b) && dx >= b.x0 - 12 && dx <= b.x1 + 12 && dy >= b.y0 - 12 && dy <= b.y1 + 12 &&
+			doc_to_local_text(&g_type.cur, dx, dy, &lx, &ly)) {
+			size_t pos = g_type.cursor;
+			plat_text_hit_test(&g_type.cur, dpi, lx, ly, &pos);
+			double now = type_now();
+			g_type.click_count = (now - g_type.last_click_t < 0.4) ? g_type.click_count + 1 : 1;
+			g_type.last_click_t = now;
+			const char *txt = g_type.cur.text ? g_type.cur.text : "";
+			if (g_type.click_count >= 3) {
+				g_type.anchor = text_utf8_line_start(txt, pos);
+				g_type.cursor = text_utf8_line_end(txt, g_type.cur.text_len, pos);
+			} else if (g_type.click_count == 2) {
+				g_type.anchor = text_utf8_word_prev(txt, pos);
+				g_type.cursor = text_utf8_word_next(txt, g_type.cur.text_len, pos);
+			} else {
+				g_type.cursor = pos;
+				if (!(mods & KMOD_SHIFT)) g_type.anchor = pos;
+				g_type.dragging_sel = true;
+			}
+			g_type.preferred_x = -1.0f;
+			g_type.typing_run = false;
+			g_type.blink_t0 = now;
+			text_style_at(&g_type.cur, g_type.cursor, &g_type.typing_style);
+			return true;
+		}
+		type_commit(a);
+	}
+
 	Document *d = a->s.doc;
 	Layer *al = doc_active_mut(d);
 	if (al && al->kind == LAYER_TEXT && al->text) {
 		Rect b = surface_content_bounds(&al->pixels);
 		if (!rect_is_empty(b) && dx >= b.x0 && dx <= b.x1 && dy >= b.y0 && dy <= b.y1) {
-			g_type.cur = *al->text;
-			g_type.layer_idx = d->active;
+			text_data_copy(&g_type.cur, al->text);
+			text_data_copy(&g_type.orig, al->text);
+			g_type.layer_id = al->id;
+			g_type.created_new = false;
 			g_type.mask_mode = false;
 			g_type.editing = true;
+			g_type.doc_id = d->id;
+			float lx = 0, ly = 0;
+			g_type.cursor = g_type.cur.text_len;
+			if (doc_to_local_text(&g_type.cur, dx, dy, &lx, &ly))
+				plat_text_hit_test(&g_type.cur, dpi, lx, ly, &g_type.cursor);
+			g_type.anchor = g_type.cursor;
+			g_type.dragging_sel = true;
+			g_type.preferred_x = -1.0f;
+			g_type.typing_run = false;
+			g_type.blink_t0 = type_now();
+			text_style_at(&g_type.cur, g_type.cursor, &g_type.typing_style);
+			type_undo_clear();
+			type_undo_push();
 			return true;
 		}
 	}
-	g_type.cur.content[0] = 0;
+
+	text_set_plain(&g_type.cur, "");
 	g_type.cur.x = dx; g_type.cur.y = dy;
+	g_type.cur.mat[0] = 1.0; g_type.cur.mat[1] = 0.0;
+	g_type.cur.mat[2] = 0.0; g_type.cur.mat[3] = 1.0;
 	g_type.cur.vertical = (t == TOOL_TYPE_VERT);
 	memcpy(g_type.cur.color, a->s.fg, 16);
+	text_run_from_defaults(&g_type.cur, &g_type.typing_style);
+	text_data_copy(&g_type.orig, &g_type.cur);
 	g_type.mask_mode = (t == TOOL_TYPE_MASK);
-	if (!g_type.mask_mode) {
-		layer_new_text(&a->s, &g_type.cur);
-		g_type.layer_idx = d->active;
-	}
+	g_type.created_new = !g_type.mask_mode;
+	g_type.layer_id = g_type.mask_mode ? 0 : layer_text_begin(&a->s, &g_type.cur);
+	g_type.cursor = g_type.anchor = 0;
+	g_type.preferred_x = -1.0f;
+	g_type.typing_run = false;
+	g_type.blink_t0 = type_now();
 	g_type.editing = true;
+	g_type.doc_id = d->id;
+	type_undo_clear();
+	type_undo_push();
 	return true;
 }
 
-bool app_type_key(App *a, int vk, int mods) {
-	if (!g_type.editing) return false;
-	bool ctrl = (mods & KMOD_CTRL) != 0;
-	if (vk == VK_ESCAPE || (vk == VK_RETURN && ctrl)) {
-		commit_type(a);
-		return true;
+bool app_type_motion(App *a, double sx, double sy, int mods) {
+	(void)mods;
+	if (!g_type.editing || !g_type.dragging_sel || !a->s.doc) return false;
+	double dx, dy;
+	app_scr_to_doc(a, sx, sy, &dx, &dy);
+	float lx = 0, ly = 0;
+	float dpi = a->s.doc->dpi > 0.0f ? a->s.doc->dpi : 72.0f;
+	if (doc_to_local_text(&g_type.cur, dx, dy, &lx, &ly)) {
+		plat_text_hit_test(&g_type.cur, dpi, lx, ly, &g_type.cursor);
+		g_type.blink_t0 = type_now();
 	}
-	if (vk == VK_RETURN) {
-		size_t n = strlen(g_type.cur.content);
-		if (n + 2 < sizeof g_type.cur.content) { g_type.cur.content[n] = '\n'; g_type.cur.content[n + 1] = 0; }
-		if (!g_type.mask_mode) sync_active_text(a, false);
-		return true;
-	}
-	if (vk == VK_BACK) {
-		size_t n = strlen(g_type.cur.content);
-		while (n > 0 && (g_type.cur.content[n - 1] & 0xC0) == 0x80) n--;
-		if (n > 0) n--;
-		g_type.cur.content[n] = 0;
-		if (!g_type.mask_mode) sync_active_text(a, false);
-		return true;
-	}
-	return false;
+	return true;
 }
 
-bool app_type_char(App *a, wchar_t c) {
-	if (!g_type.editing || c < 32) return false;
-	char utf8[8];
-	int nb = WideCharToMultiByte(CP_UTF8, 0, &c, 1, utf8, sizeof utf8, NULL, NULL);
-	size_t cur = strlen(g_type.cur.content);
-	if (nb > 0 && cur + (size_t)nb + 1 < sizeof g_type.cur.content) {
-		memcpy(g_type.cur.content + cur, utf8, (size_t)nb);
-		g_type.cur.content[cur + nb] = 0;
-		if (!g_type.mask_mode) sync_active_text(a, false);
-	}
+bool app_type_release(App *a, int sx, int sy, int mods) {
+	(void)a; (void)sx; (void)sy; (void)mods;
+	if (!g_type.editing || !g_type.dragging_sel) return false;
+	g_type.dragging_sel = false;
 	return true;
 }
 
 void app_type_draw_overlay(App *a) {
-	if (!g_type.editing || !a->s.doc) return;
-	double sx, sy;
-	app_doc_to_scr(a, g_type.cur.x, g_type.cur.y, &sx, &sy);
-	int h = imax(14, (int)lround(g_type.cur.font_size * a->zoom));
-	fill_rect(&a->ui.fb, rect_xywh((int)sx, (int)sy, 2, h), a->ui.t.accent);
-}
-
-static bool draw_type_controls(App *a, Rect bar, int *x, TextData *td, bool *commit_out) {
-	Ui *u = &a->ui;
-	static const char *FONTS[5] = { "Inter", "Segoe UI", "Arial", "Consolas", "Georgia" };
-	int fi = 0;
-	for (int i = 0; i < 5; i++) if (!strcmp(td->font_family, FONTS[i])) fi = i;
-	bool ch = false;
-	*x = gui_label_at(a, *x, bar, "Font:");
-	if (ui_dropdown(u, uid("ty.font", 0), gui_field_at(a, x, bar, S(u, 110)), FONTS, 5, &fi, NULL)) {
-		snprintf(td->font_family, sizeof td->font_family, "%s", FONTS[fi]);
-		ch = *commit_out = true;
-	}
-	*x = gui_label_at(a, *x, bar, "Size:");
-	int rn = ui_number(u, uid("ty.sz", 0), gui_field_at(a, x, bar, S(u, 72)), &td->font_size, 6.0f, 500.0f, 1.0f, "pt", 0);
-	if (rn) { ch = true; if (rn == 2) *commit_out = true; }
-	if (ui_text_button(u, uid("ty.b", 0), gui_field_at(a, x, bar, S(u, 28)), "B", td->bold, true)) { td->bold = !td->bold; ch = *commit_out = true; }
-	if (ui_text_button(u, uid("ty.i", 0), gui_field_at(a, x, bar, S(u, 28)), "I", td->italic, true)) { td->italic = !td->italic; ch = *commit_out = true; }
-	return ch;
-}
-
-bool app_type_options_bar(App *a, Rect bar, int x) {
-	Tool t = a->s.tool;
-	if (!cphoto_env_on("CPHOTO_TYPE_TOOL") || (t != TOOL_TYPE && t != TOOL_TYPE_VERT && t != TOOL_TYPE_MASK)) return false;
-	init_type_defaults(a);
-	Document *d = a->s.doc;
-	Layer *al = d ? doc_active_mut(d) : NULL;
-	TextData *td = g_type.editing ? &g_type.cur : (al && al->kind == LAYER_TEXT && al->text ? al->text : &g_type.cur);
-	TextData copy = *td;
-	bool commit = false;
-	if (draw_type_controls(a, bar, &x, &copy, &commit)) {
-		if (g_type.editing) { g_type.cur = copy; sync_active_text(a, commit); }
-		else if (al && al->kind == LAYER_TEXT) layer_text_set(&a->s, d->active, &copy, commit);
-		else g_type.cur = copy;
-	}
-	if (g_type.editing && ui_text_button(&a->ui, uid("ty.ok", 0), gui_field_at(a, &x, bar, S(&a->ui, 60)), "Commit", false, true))
-		commit_type(a);
-	return true;
-}
-
-void app_type_panel_character(App *a, Rect body) {
-	Ui *u = &a->ui;
-	init_type_defaults(a);
-	Document *d = a->s.doc;
-	Layer *al = d ? doc_active_mut(d) : NULL;
-	TextData copy = g_type.editing ? g_type.cur : (al && al->kind == LAYER_TEXT && al->text ? *al->text : g_type.cur);
-	int pad = S(u, 10), fh = S(u, 24), y = body.y0 + pad, lw = S(u, 70);
-	bool ch = false, commit = false;
-	static const char *FONTS[5] = { "Inter", "Segoe UI", "Arial", "Consolas", "Georgia" };
-	int fi = 0; for (int i = 0; i < 5; i++) if (!strcmp(copy.font_family, FONTS[i])) fi = i;
-	draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Font:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	if (ui_dropdown(u, uid("ch.f", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), FONTS, 5, &fi, NULL)) {
-		snprintf(copy.font_family, sizeof copy.font_family, "%s", FONTS[fi]); ch = commit = true;
-	}
-	y += fh + S(u, 6);
-	draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Size:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	int rn = ui_number(u, uid("ch.s", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), &copy.font_size, 6, 500, 1, "pt", 0);
-	if (rn) { ch = true; if (rn == 2) commit = true; }
-	y += fh + S(u, 6);
-	if (ui_checkbox(u, uid("ch.b", 0), rect_xywh(body.x0 + pad, y, S(u, 80), fh), "Bold", &copy.bold)) ch = commit = true;
-	if (ui_checkbox(u, uid("ch.i", 0), rect_xywh(body.x0 + pad + S(u, 85), y, S(u, 80), fh), "Italic", &copy.italic)) ch = commit = true;
-	if (ch) {
-		if (g_type.editing) { g_type.cur = copy; sync_active_text(a, commit); }
-		else if (al && al->kind == LAYER_TEXT) layer_text_set(&a->s, d->active, &copy, commit);
-		else g_type.cur = copy;
-	}
-}
-
-void app_type_panel_paragraph(App *a, Rect body) {
-	Ui *u = &a->ui;
-	init_type_defaults(a);
-	Document *d = a->s.doc;
-	Layer *al = d ? doc_active_mut(d) : NULL;
-	TextData copy = g_type.editing ? g_type.cur : (al && al->kind == LAYER_TEXT && al->text ? *al->text : g_type.cur);
-	int bx = body.x0 + S(u, 8), by = body.y0 + S(u, 8);
-	const char *icons[3] = { "align-left", "align-center", "align-right" };
-	for (int i = 0; i < 3; i++) {
-		if (ui_icon_button(u, uid("pa.al", i), rect_xywh(bx, by, S(u, 26), S(u, 26)), icons[i], copy.align == i, true)) {
-			copy.align = i;
-			if (g_type.editing) { g_type.cur = copy; sync_active_text(a, true); }
-			else if (al && al->kind == LAYER_TEXT) layer_text_set(&a->s, d->active, &copy, true);
-			else g_type.cur = copy;
+	if (!type_check_alive(a)) return;
+	float dpi = a->s.doc->dpi > 0.0f ? a->s.doc->dpi : 72.0f;
+	size_t s = g_type.cursor < g_type.anchor ? g_type.cursor : g_type.anchor;
+	size_t e = g_type.cursor > g_type.anchor ? g_type.cursor : g_type.anchor;
+	if (s < e) {
+		PlatTextRect rects[64];
+		int n = 0;
+		if (plat_text_sel_rects(&g_type.cur, dpi, s, e, rects, 64, &n)) {
+			uint32_t hi = (a->ui.t.accent & 0x00FFFFFFu) | 0x55000000u;
+			for (int i = 0; i < n; i++) {
+				double x0, y0, x1, y1;
+				local_to_scr(a, &g_type.cur, rects[i].x, rects[i].y, &x0, &y0);
+				local_to_scr(a, &g_type.cur, rects[i].x + rects[i].w, rects[i].y + rects[i].h, &x1, &y1);
+				fill_rect(&a->ui.fb, rect_make((int)lround(fmin(x0, x1)), (int)lround(fmin(y0, y1)),
+					(int)lround(fmax(x0, x1)), (int)lround(fmax(y0, y1))), hi);
+			}
 		}
-		bx += S(u, 30);
+	}
+	double elapsed = type_now() - g_type.blink_t0;
+	if (((int)(elapsed * 2.0) & 1) == 0) {
+		float cx = 0, cy = 0, ch = 20.0f;
+		plat_text_cursor_rect(&g_type.cur, dpi, g_type.cursor, &cx, &cy, &ch);
+		double x0, y0, x1, y1;
+		local_to_scr(a, &g_type.cur, cx, cy, &x0, &y0);
+		local_to_scr(a, &g_type.cur, cx, cy + ch, &x1, &y1);
+		draw_line(&a->ui.fb, (float)x0, (float)y0, (float)x1, (float)y1, 1.5f, a->ui.t.accent);
 	}
 }

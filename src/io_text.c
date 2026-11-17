@@ -1,0 +1,143 @@
+/* Variable-length rich text .pcc serialization and v11-v14 backward compatibility (L4). */
+#define PC_MEM_TAG MEM_IO
+#include "io_text.h"
+#include <string.h>
+
+typedef struct {
+	volatile long refs;
+	char content[1024];
+	char font_family[64];
+	float font_size;
+	bool bold, italic, underline, strikethrough;
+	int align;
+	float tracking;
+	float leading;
+	float color[4];
+	double x, y;
+	bool vertical;
+} OldTextDataV11;
+
+static bool wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n; }
+static bool rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
+
+bool pcc_wr_text(FILE *f, const TextData *td) {
+	if (!td) return false;
+	uint32_t tlen = (uint32_t)td->text_len;
+	uint8_t flags[4] = {
+		td->bold ? 1 : 0, td->italic ? 1 : 0,
+		td->underline ? 1 : 0, td->strikethrough ? 1 : 0
+	};
+	uint8_t vert = td->vertical ? 1 : 0;
+	int32_t align = (int32_t)td->align;
+	float flts[3] = { td->font_size, td->tracking, td->leading };
+	double geom[7] = { td->x, td->y, (double)td->wrap_width, td->mat[0], td->mat[1], td->mat[2], td->mat[3] };
+	char font[64] = { 0 };
+	memcpy(font, td->font_family, sizeof font);
+	bool ok = wr(f, &tlen, 4) && (tlen == 0 || wr(f, td->text, tlen));
+	ok = ok && wr(f, font, 64) && wr(f, flts, sizeof flts) && wr(f, flags, 4) &&
+		wr(f, &align, 4) && wr(f, td->color, sizeof td->color) &&
+		wr(f, geom, sizeof geom) && wr(f, &vert, 1);
+	uint32_t nr = (uint32_t)td->nruns, np = (uint32_t)td->nparas;
+	ok = ok && wr(f, &nr, 4);
+	for (uint32_t i = 0; ok && i < nr; i++) {
+		const TextRun *r = &td->runs[i];
+		uint32_t se[2] = { r->start, r->end };
+		char rf[64] = { 0 };
+		memcpy(rf, r->font_family, sizeof rf);
+		uint8_t rfl[4] = { r->bold ? 1 : 0, r->italic ? 1 : 0, r->underline ? 1 : 0, r->strikethrough ? 1 : 0 };
+		float rsz[2] = { r->font_size, r->tracking };
+		ok = wr(f, se, 8) && wr(f, rf, 64) && wr(f, rsz, 8) && wr(f, rfl, 4) && wr(f, r->color, 16);
+	}
+	ok = ok && wr(f, &np, 4);
+	for (uint32_t i = 0; ok && i < np; i++) {
+		const TextPara *p = &td->paras[i];
+		uint32_t se[2] = { p->start, p->end };
+		int32_t pal = (int32_t)p->align;
+		float pfl[3] = { p->space_before, p->space_after, p->leading };
+		uint8_t bl = p->bullet_level;
+		ok = wr(f, se, 8) && wr(f, &pal, 4) && wr(f, pfl, 12) && wr(f, &bl, 1);
+	}
+	return ok;
+}
+
+static bool rd_text_v15(FILE *f, TextData *td) {
+	uint32_t tlen = 0;
+	if (!rd(f, &tlen, 4) || tlen > 16u * 1024u * 1024u) return false;
+	char *buf = xmalloc((size_t)tlen + 1);
+	if (tlen > 0 && !rd(f, buf, tlen)) { xfree(buf); return false; }
+	buf[tlen] = 0;
+	uint8_t flags[4], vert = 0;
+	int32_t align = 0;
+	float flts[3];
+	double geom[7];
+	char font[64];
+	bool ok = rd(f, font, 64) && rd(f, flts, sizeof flts) && rd(f, flags, 4) &&
+		rd(f, &align, 4) && rd(f, td->color, sizeof td->color) &&
+		rd(f, geom, sizeof geom) && rd(f, &vert, 1);
+	if (!ok) { xfree(buf); return false; }
+	font[63] = 0;
+	memcpy(td->font_family, font, 64);
+	td->font_size = flts[0]; td->tracking = flts[1]; td->leading = flts[2];
+	td->bold = flags[0] != 0; td->italic = flags[1] != 0;
+	td->underline = flags[2] != 0; td->strikethrough = flags[3] != 0;
+	td->align = align;
+	td->x = geom[0]; td->y = geom[1]; td->wrap_width = (float)geom[2];
+	td->mat[0] = geom[3]; td->mat[1] = geom[4]; td->mat[2] = geom[5]; td->mat[3] = geom[6];
+	td->vertical = vert != 0;
+	text_set_plain(td, buf);
+	xfree(buf);
+	uint32_t nr = 0, np = 0;
+	if (!rd(f, &nr, 4) || nr > (1u << 20)) return false;
+	if (nr > 0) {
+		xfree(td->runs);
+		td->runs = xcalloc(nr, sizeof(TextRun));
+		td->nruns = td->cap_runs = (int)nr;
+		for (uint32_t i = 0; i < nr; i++) {
+			TextRun *r = &td->runs[i];
+			uint32_t se[2]; uint8_t rfl[4]; float rsz[2];
+			if (!rd(f, se, 8) || !rd(f, r->font_family, 64) || !rd(f, rsz, 8) || !rd(f, rfl, 4) || !rd(f, r->color, 16))
+				return false;
+			r->font_family[63] = 0;
+			r->start = se[0] <= tlen ? se[0] : tlen;
+			r->end = se[1] <= tlen ? se[1] : tlen;
+			r->font_size = rsz[0]; r->tracking = rsz[1];
+			r->bold = rfl[0] != 0; r->italic = rfl[1] != 0;
+			r->underline = rfl[2] != 0; r->strikethrough = rfl[3] != 0;
+		}
+	}
+	if (!rd(f, &np, 4) || np > (1u << 20)) return false;
+	if (np > 0) {
+		xfree(td->paras);
+		td->paras = xcalloc(np, sizeof(TextPara));
+		td->nparas = td->cap_paras = (int)np;
+		for (uint32_t i = 0; i < np; i++) {
+			TextPara *p = &td->paras[i];
+			uint32_t se[2]; int32_t pal; float pfl[3]; uint8_t bl;
+			if (!rd(f, se, 8) || !rd(f, &pal, 4) || !rd(f, pfl, 12) || !rd(f, &bl, 1)) return false;
+			p->start = se[0] <= tlen ? se[0] : tlen;
+			p->end = se[1] <= tlen ? se[1] : tlen;
+			p->align = pal; p->space_before = pfl[0]; p->space_after = pfl[1]; p->leading = pfl[2];
+			p->bullet_level = bl;
+		}
+	}
+	return true;
+}
+
+bool pcc_rd_text(FILE *f, int ver, TextData *td) {
+	text_data_init(td);
+	if (ver >= 15) return rd_text_v15(f, td);
+	OldTextDataV11 old;
+	if (!rd(f, &old, sizeof old)) return false;
+	old.content[sizeof old.content - 1] = 0;
+	old.font_family[sizeof old.font_family - 1] = 0;
+	memcpy(td->font_family, old.font_family, 64);
+	td->font_size = old.font_size > 0.0f ? old.font_size : 48.0f;
+	td->bold = old.bold; td->italic = old.italic;
+	td->underline = old.underline; td->strikethrough = old.strikethrough;
+	td->align = old.align; td->tracking = old.tracking;
+	td->leading = old.leading > 0.0f ? old.leading : 1.2f;
+	memcpy(td->color, old.color, sizeof td->color);
+	td->x = old.x; td->y = old.y; td->vertical = old.vertical;
+	text_set_plain(td, old.content);
+	return true;
+}

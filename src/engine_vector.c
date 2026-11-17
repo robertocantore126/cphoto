@@ -1,46 +1,165 @@
 /* Engine operations for Type (TO7), Shapes (TO8), and Pen/Paths (TO9). */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "doc_text.h"
 #include "ops_vector.h"
 #include "psd_fx.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
 
-void layer_text_rebuild(Session *s, Layer *l) {
-	if (!s || !s->doc || !l || l->kind != LAYER_TEXT || !l->text) return;
-	surface_clear(&l->pixels);
-	if (s->sv.rasterize_text && l->text->content[0]) {
-		uint8_t *rgba = NULL;
-		int w = 0, h = 0, rx = 0, ry = 0;
-		if (s->sv.rasterize_text(s->sv.app, l->text, s->doc->w, s->doc->h, &rgba, &w, &h, &rx, &ry) && rgba && w > 0 && h > 0) {
-			float *fpx = xmalloc((size_t)w * h * 4 * sizeof(float));
-			for (size_t i = 0; i < (size_t)w * h * 4; i++) fpx[i] = rgba[i] / 255.0f;
-			surface_write_rgba_region(&l->pixels, rect_xywh(rx, ry, w, h), fpx);
-			xfree(fpx);
-			xfree(rgba);
-		}
+static void format_text_layer_name(const TextData *td, char *out, size_t cap) {
+	if (!td || !td->text || !td->text[0]) { snprintf(out, cap, "Text Layer"); return; }
+	size_t j = 0;
+	for (size_t i = 0; td->text[i] && j + 1 < cap && j < 48; i++) {
+		char c = td->text[i];
+		if (c == '\r' || c == '\n' || c == '\t') c = ' ';
+		out[j++] = c;
 	}
-	surface_prune(&l->pixels);
-	session_refresh_layer_fx(s, l);
+	out[j] = 0;
 }
 
-bool layer_new_text(Session *s, const TextData *td) {
-	if (!s || !s->doc || !td || !cphoto_env_on("CPHOTO_TYPE_TOOL")) return false;
+static bool bytes_zero(const uint8_t *p, size_t n) {
+	const uint64_t *q = (const uint64_t *)p;
+	for (size_t i = 0; i < n / 8; i++) if (q[i]) return false;
+	return true;
+}
+
+/* Writes an 8-bit straight RGBA render into an RGBA8 layer one tile at a time and touches only
+ * the tiles whose bytes differ: a keystroke changes a few lines, so the rest stay shared with
+ * history and need no recompose. Tiles the render no longer covers are dropped. Returns the
+ * changed area. (A full clear + float write cost ~48 ms per keystroke on a 200-line note.) */
+static Rect write_text_tiles(Surface *sf, const uint8_t *rgba, int w, int h, int rx, int ry) {
+	Rect nr = (rgba && w > 0 && h > 0) ? rect_xywh(rx, ry, w, h) : rect_make(0, 0, 0, 0);
+	Rect changed = rect_make(0, 0, 0, 0);
+	int ndrop = 0;
+	int (*drop)[2] = xmalloc(sizeof(int[2]) * (size_t)(sf->count + 1));
+	for (int i = 0; i < sf->cap; i++) {
+		if (!sf->slots[i].t) continue;
+		if (rect_is_empty(rect_isect(tile_rect(sf->slots[i].x, sf->slots[i].y), nr))) {
+			drop[ndrop][0] = sf->slots[i].x;
+			drop[ndrop][1] = sf->slots[i].y;
+			ndrop++;
+		}
+	}
+	for (int i = 0; i < ndrop; i++) {
+		surface_drop_tile(sf, drop[i][0], drop[i][1]);
+		changed = rect_union(changed, tile_rect(drop[i][0], drop[i][1]));
+	}
+	xfree(drop);
+	if (rect_is_empty(nr)) return changed;
+	const size_t tb = (size_t)TILE_SIZE * TILE_SIZE * 4;
+	uint8_t *buf = xmalloc(tb);
+	for (int ty = tile_of(nr.y0); ty <= tile_of(nr.y1 - 1); ty++) {
+		for (int tx = tile_of(nr.x0); tx <= tile_of(nr.x1 - 1); tx++) {
+			Rect tr = tile_rect(tx, ty), ir = rect_isect(tr, nr);
+			memset(buf, 0, tb);
+			for (int y = ir.y0; y < ir.y1; y++)
+				memcpy(buf + ((size_t)(y - tr.y0) * TILE_SIZE + (size_t)(ir.x0 - tr.x0)) * 4,
+					rgba + ((size_t)(y - ry) * (size_t)w + (size_t)(ir.x0 - rx)) * 4, (size_t)rect_w(ir) * 4);
+			bool empty = bytes_zero(buf, tb);
+			Tile *old = surface_tile_get(sf, tx, ty);
+			if (!old) {
+				if (empty) continue;
+			} else {
+				const uint8_t *p = tile_pin(old);
+				bool same = memcmp(p, buf, tb) == 0;
+				tile_unpin(old);
+				if (same) continue;
+				if (empty) {
+					surface_drop_tile(sf, tx, ty);
+					changed = rect_union(changed, tr);
+					continue;
+				}
+			}
+			Tile *t = surface_tile_mut(sf, tx, ty);
+			uint8_t *p = tile_pin_mut(t);
+			memcpy(p, buf, tb);
+			tile_unpin_mut(t);
+			changed = rect_union(changed, tr);
+		}
+	}
+	xfree(buf);
+	return changed;
+}
+
+Rect layer_text_rebuild(Session *s, Layer *l) {
+	if (!s || !s->doc || !l || l->kind != LAYER_TEXT || !l->text) return rect_make(0, 0, 0, 0);
+	uint8_t *rgba = NULL;
+	int w = 0, h = 0, rx = 0, ry = 0;
+	if (s->sv.rasterize_text && l->text->text && l->text->text[0]) {
+		float dpi = s->doc->dpi > 0.0f ? s->doc->dpi : 72.0f;
+		if (!s->sv.rasterize_text(s->sv.app, l->text, dpi, &rgba, &w, &h, &rx, &ry) || w <= 0 || h <= 0) {
+			xfree(rgba);
+			rgba = NULL;
+		}
+	}
+	Surface *sf = &l->pixels;
+	bool fast = sf->fmt.mode == MODE_RGB && sf->fmt.sample == SAMPLE_U8 && sf->fmt.alpha && bytes_zero(sf->defbytes, 8);
+	Rect changed;
+	if (fast) {
+		changed = write_text_tiles(sf, rgba, w, h, rx, ry);
+	} else {
+		changed = layer_tile_bounds(l);
+		surface_clear(sf);
+		if (rgba) {
+			float *fpx = xmalloc((size_t)w * h * 4 * sizeof(float));
+			for (size_t i = 0; i < (size_t)w * h * 4; i++) fpx[i] = rgba[i] / 255.0f;
+			surface_write_rgba_region(sf, rect_xywh(rx, ry, w, h), fpx);
+			xfree(fpx);
+		}
+		surface_prune(sf);
+		changed = rect_union(changed, layer_tile_bounds(l));
+	}
+	xfree(rgba);
+	session_refresh_layer_fx(s, l);
+	return changed;
+}
+
+static uint64_t insert_text_layer(Session *s, const TextData *td, bool push_hist) {
+	if (!s || !s->doc || !td || !cphoto_env_on("CPHOTO_TYPE_TOOL")) return 0;
 	Document *d = s->doc;
 	Layer l;
-	char nm[96] = "Text Layer";
-	if (td->content[0]) snprintf(nm, sizeof nm, "%.48s", td->content);
+	char nm[96];
+	format_text_layer_name(td, nm, sizeof nm);
 	layer_init(&l, d, nm);
 	l.kind = LAYER_TEXT;
 	TextData *nt = layer_text_mut(&l);
-	*nt = *td;
-	nt->refs = 1;
+	text_data_copy(nt, td);
 	layer_text_rebuild(s, &l);
 	d->active = doc_insert_layer(d, d->active + 1, &l);
+	uint64_t id = d->layers[d->active]->id;
 	session_invalidate_layer(s, d->layers[d->active]);
-	history_push(s, "Type Layer");
-	return true;
+	if (push_hist) history_push(s, "Type Layer");
+	return id;
+}
+
+bool layer_new_text(Session *s, const TextData *td) {
+	return insert_text_layer(s, td, true) != 0;
+}
+
+uint64_t layer_text_begin(Session *s, const TextData *td) {
+	return insert_text_layer(s, td, false);
+}
+
+void layer_text_discard(Session *s, uint64_t layer_id) {
+	if (!s || !s->doc || !layer_id) return;
+	int idx = doc_find_layer_by_id(s->doc, layer_id);
+	if (idx < 0) return;
+	Rect b = layer_tile_bounds(s->doc->layers[idx]);
+	doc_remove_layer(s->doc, idx);
+	session_invalidate(s, rect_isect(b, doc_bounds(s->doc)));
+}
+
+void layer_text_commit(Session *s, uint64_t layer_id, const char *label) {
+	if (!s || !s->doc || !layer_id) return;
+	int idx = doc_find_layer_by_id(s->doc, layer_id);
+	if (idx >= 0) {
+		Layer *l = doc_layer_mut(s->doc, idx);
+		if (l->kind == LAYER_TEXT && l->text && (!strcmp(l->name, "Text Layer") || !l->name[0]))
+			format_text_layer_name(l->text, l->name, sizeof l->name);
+	}
+	history_push(s, label ? label : "Type Layer");
 }
 
 bool layer_text_set(Session *s, int idx, const TextData *td, bool commit) {
@@ -50,13 +169,16 @@ bool layer_text_set(Session *s, int idx, const TextData *td, bool commit) {
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_TEXT) return false;
 	Rect old_b = layer_tile_bounds(l);
+	char auto_name[96];
+	format_text_layer_name(l->text, auto_name, sizeof auto_name); /* the name the old text gave */
+	bool named_by_text = !l->name[0] || !strcmp(l->name, "Text Layer") || !strcmp(l->name, auto_name);
 	TextData *nt = layer_text_mut(l);
-	*nt = *td;
-	nt->refs = 1;
-	if (td->content[0]) snprintf(l->name, sizeof l->name, "%.48s", td->content);
-	layer_text_rebuild(s, l);
-	Rect nb = layer_tile_bounds(l);
-	session_invalidate(s, rect_isect(rect_union(old_b, nb), doc_bounds(d)));
+	text_data_copy(nt, td);
+	/* like Photoshop, the name follows the text until the user renames the layer */
+	if (commit && named_by_text) format_text_layer_name(td, l->name, sizeof l->name);
+	Rect changed = layer_text_rebuild(s, l);
+	if (l->fx && l->fx->on) changed = rect_union(changed, rect_union(old_b, layer_tile_bounds(l))); /* effects spread */
+	session_invalidate(s, rect_isect(changed, doc_bounds(d)));
 	if (commit) history_push(s, "Edit Type");
 	return true;
 }

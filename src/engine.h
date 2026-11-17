@@ -44,7 +44,7 @@ typedef struct {
 	bool (*pick_save_path)(void *app, wchar_t *out, int cap, const char *suggested_name, bool flat);
 	void (*new_document_dialog)(void *app);
 	void (*message)(void *app, const char *title, const char *text);
-	bool (*rasterize_text)(void *app, const TextData *td, int doc_w, int doc_h, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y);
+	bool (*rasterize_text)(void *app, const TextData *td, float doc_dpi, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y);
 	void *app;
 } Services;
 
@@ -424,9 +424,12 @@ bool layer_smart_preview_filter(Session *s, int idx, int *f_idx_io, int kind, co
 void layer_smart_preview_cancel(Session *s, int idx, int f_idx, bool is_new, const void *restore_params, size_t params_sz);
 
 /* engine_vector.c (TO7 Type, TO8 Shapes, TO9 Pen + Paths) */
-void layer_text_rebuild(Session *s, Layer *l);
+Rect layer_text_rebuild(Session *s, Layer *l); /* returns the area whose pixels changed */
 bool layer_new_text(Session *s, const TextData *td);
 bool layer_text_set(Session *s, int idx, const TextData *td, bool commit);
+uint64_t layer_text_begin(Session *s, const TextData *td);
+void layer_text_discard(Session *s, uint64_t layer_id);
+void layer_text_commit(Session *s, uint64_t layer_id, const char *label);
 bool layer_rasterize_text(Session *s, int idx);
 void layer_shape_rebuild(const Document *d, Layer *l);
 bool layer_new_shape(Session *s, const ShapeData *sd, const char *name);

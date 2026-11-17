@@ -336,6 +336,8 @@ void app_extra_dialog(App *a) {
 }
 
 bool app_extra_key(App *a, int vk, int mods) {
+	if (app_type_editing() && app_type_key(a, vk, mods)) return true;
+	if (app_search_key(a, vk, mods)) return true;
 	bool ctrl = (mods & KMOD_CTRL) != 0, shift = (mods & KMOD_SHIFT) != 0, alt = (mods & KMOD_ALT) != 0;
 	if (app_shortcuts_dispatch(a, vk, mods)) return true;
 	if (ctrl && !shift && !alt && vk == 'R' && cphoto_env_on("CPHOTO_RULERS_GUIDES")) { app_command(a, "view.rulers"); return true; }
@@ -363,6 +365,7 @@ bool app_extra_key(App *a, int vk, int mods) {
 
 void app_extra_key_up(App *a, int vk) { (void)a; (void)vk; }
 bool app_extra_char(App *a, wchar_t c) {
+	if (app_search_char(a, c)) return true;
 	if (app_type_char(a, c)) return true;
 	return false;
 }
@@ -388,6 +391,7 @@ bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, 
 		app_canvas_context_menu(a, sx, sy);
 		return true;
 	}
+	if (app_search_press(a, sx, sy, button)) return true;
 	if (app_guides_press(a, sx, sy, button)) return true;
 	if (app_transform_press(a, sx, sy, button, mods)) return true;
 	if (app_transform_controls_press(a, sx, sy, button, mods)) return true;
@@ -404,6 +408,7 @@ bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int m
 	if (app_guides_motion(a, sx, sy)) return true;
 	if (app_transform_motion(a, sx, sy, mods)) return true;
 	if (app_crop_motion(a, sx, sy, mods)) return true;
+	if (app_type_motion(a, sx, sy, mods)) return true;
 	if (app_shapes_motion(a, sx, sy, mods)) return true;
 	if (app_pen_motion(a, sx, sy, mods)) return true;
 	if (app_gradient_motion(a, sx, sy, mods)) return true;
@@ -414,6 +419,7 @@ bool app_extra_canvas_release(App *a, int sx, int sy, int mods) {
 	if (app_guides_release(a, sx, sy)) return true;
 	if (app_transform_release(a, sx, sy, mods)) return true;
 	if (app_crop_release(a, sx, sy, mods)) return true;
+	if (app_type_release(a, sx, sy, mods)) return true;
 	if (app_shapes_release(a, sx, sy, mods)) return true;
 	if (app_pen_release(a, sx, sy, mods)) return true;
 	if (app_gradient_release(a, sx, sy, mods)) return true;
@@ -429,6 +435,7 @@ void app_extra_overlays(App *a) {
 	app_pen_draw_overlay(a);
 	app_gradient_draw_overlay(a);
 	app_guides_draw(a);
+	app_search_draw_overlay(a);
 }
 
 LPCWSTR app_extra_cursor(App *a, bool modal) {

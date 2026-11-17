@@ -215,6 +215,20 @@ static Rect warp_layer(Session *s, Document *d, Layer *l, const Homography *h, c
 		}
 	} else if (s && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
 		layer_smart_transform_quad(s, l, src_rect, quad);
+	} else if (s && l->kind == LAYER_TEXT && l->text && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
+		TextData *td = layer_text_mut(l);
+		double w = fabs(h->m[8]) > 1e-12 ? h->m[8] : 1.0;
+		double h00 = h->m[0] / w, h01 = h->m[1] / w, tx = h->m[2] / w;
+		double h10 = h->m[3] / w, h11 = h->m[4] / w, ty = h->m[5] / w;
+		double nx = h00 * td->x + h01 * td->y + tx;
+		double ny = h10 * td->x + h11 * td->y + ty;
+		double a = td->mat[0], b = td->mat[1], c = td->mat[2], d2 = td->mat[3];
+		td->x = nx; td->y = ny;
+		td->mat[0] = h00 * a + h01 * b;
+		td->mat[1] = h10 * a + h11 * b;
+		td->mat[2] = h00 * c + h01 * d2;
+		td->mat[3] = h10 * c + h11 * d2;
+		layer_text_rebuild(s, l);
 	}
 	if (l->has_mask) warp_gray_preserve(&l->mask, h, interp);
 	if (s) session_refresh_layer_fx(s, l);
@@ -343,12 +357,14 @@ static void chain_start(Session *s, const int *idx, int n, const double src_rect
 	s->tf_chain = c;
 }
 
-/* Text and shape layers are drawn from their data: a warp of their pixels would not last, so
- * they only move (layer_commit_offset moves the data too). */
-static bool layers_have_vector(const Document *d, const int *idx, int n) {
+/* Shape layers (and text layers under selection/perspective) cannot be warped directly. */
+static bool layers_have_unsupported_vector(const Document *d, const int *idx, int n, bool sel, const Homography *h) {
+	double w = fabs(h->m[8]) > 1e-12 ? h->m[8] : 1.0;
+	bool affine = fabs(h->m[6] / w) < 1e-5 && fabs(h->m[7] / w) < 1e-5;
 	for (int i = 0; i < n; i++) {
 		LayerKind k = d->layers[idx[i]]->kind;
-		if (k == LAYER_TEXT || k == LAYER_SHAPE) return true;
+		if (k == LAYER_SHAPE) return true;
+		if (k == LAYER_TEXT && (sel || !affine)) return true;
 	}
 	return false;
 }
@@ -400,8 +416,8 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 		return true;
 	}
 	double rq0[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] }, { src_rect[2], src_rect[3] }, { src_rect[0], src_rect[3] } };
-	if (layers_have_vector(d, idx, n) && (sel || !quad_shift(chained ? c->quad : rq0, quad, &dx, &dy))) {
-		snprintf(s->status, sizeof s->status, "Text and shape layers can only be moved: rasterize them to transform");
+	if (layers_have_unsupported_vector(d, idx, n, sel, &h) && (sel || !quad_shift(chained ? c->quad : rq0, quad, &dx, &dy))) {
+		snprintf(s->status, sizeof s->status, "Shape layers (or text with selection/perspective) can only be moved: rasterize to transform");
 		return false;
 	}
 	if (!chained) {
@@ -535,14 +551,13 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 		if (idx[i] < 0 || idx[i] >= d->nlayers) return NULL;
 		const Layer *l = d->layers[idx[i]];
 		if (l->locks.all || (!l->is_background && l->locks.position)) return NULL;
-		if (l->kind == LAYER_SMART) return NULL;
+		if (l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE) return NULL;
 	}
 	double rq[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] },
 	                    { src_rect[2], src_rect[3] }, { src_rect[0], src_rect[3] } };
 	bool sel = n == 1 && d->has_selection;
 	int dx = 0, dy = 0;
 	if (!sel && quad_shift(rq, quad, &dx, &dy)) return NULL;
-	if (layers_have_vector(d, idx, n)) return NULL;
 	const struct TfChain *rc = s->tf_chain;
 	if (rc && rc->resumed && !sel && quad_shift(rc->quad, quad, &dx, &dy)) return NULL; /* an offset, or unchanged */
 	Homography h;

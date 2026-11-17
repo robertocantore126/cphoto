@@ -129,8 +129,31 @@ typedef struct {
 } PathData;
 
 typedef struct {
+	uint32_t start, end; /* UTF-8 byte offsets into TextData.text */
+	char font_family[64];
+	float font_size;     /* pt */
+	bool bold, italic, underline, strikethrough;
+	float tracking;      /* 1/1000 em */
+	float color[4];
+} TextRun;
+
+typedef struct {
+	uint32_t start, end; /* UTF-8 byte offsets of paragraph (excluding '\n') */
+	int align;           /* 0=Left, 1=Center, 2=Right */
+	float space_before;  /* pt */
+	float space_after;   /* pt */
+	float leading;       /* 1.2 default multiplier */
+	uint8_t bullet_level;/* 0=none, 1..4=indent level */
+} TextPara;
+
+typedef struct {
 	volatile long refs;
-	char content[1024];
+	char *text;          /* heap UTF-8 plain text (NUL-terminated, never NULL after init) */
+	size_t text_len, text_cap;
+	TextRun *runs;
+	int nruns, cap_runs;
+	TextPara *paras;
+	int nparas, cap_paras;
 	char font_family[64];
 	float font_size;
 	bool bold, italic, underline, strikethrough;
@@ -139,7 +162,9 @@ typedef struct {
 	float leading;      /* 1.2 default */
 	float color[4];
 	double x, y;
+	float wrap_width;   /* 0=point text (auto width), >0=box wrap width in doc px */
 	bool vertical;
+	double mat[4];      /* 2x2 linear transform [a, b, c, d] around (x, y); identity {1,0,0,1} */
 } TextData;
 
 typedef enum {

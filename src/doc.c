@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_DOC
 #include "doc.h"
+#include "doc_text.h"
 #include "plat.h"
 #include <stdio.h>
 
@@ -173,6 +174,7 @@ TextData *text_retain(TextData *t) {
 
 void text_release(TextData *t) {
 	if (!t || plat_dec(&t->refs) > 0) return;
+	text_data_free(t);
 	xfree(t);
 }
 
@@ -180,17 +182,12 @@ TextData *layer_text_mut(Layer *l) {
 	if (!l) return NULL;
 	if (!l->text) {
 		l->text = xcalloc(1, sizeof *l->text);
-		l->text->refs = 1;
-		snprintf(l->text->font_family, sizeof l->text->font_family, "Inter");
-		l->text->font_size = 48.0f;
-		l->text->leading = 1.2f;
-		l->text->color[3] = 1.0f;
+		text_data_init(l->text);
 		return l->text;
 	}
 	if (l->text->refs == 1) return l->text;
-	TextData *n = xmalloc(sizeof *n);
-	*n = *l->text;
-	n->refs = 1;
+	TextData *n = xcalloc(1, sizeof *n);
+	text_data_copy(n, l->text);
 	text_release(l->text);
 	l->text = n;
 	return n;

@@ -561,13 +561,12 @@ void ui_popup_item(Ui *u, const char *label, const char *shortcut, bool enabled,
 	p->checked[p->n] = checked;
 	p->n++;
 	p->item_h = S(u, p->kind == POPUP_MENU ? 26 : (p->n > 15 ? 21 : 24));
-	int w = rect_w(p->anchor), h = S(u, 8), sh = popup_sep_h(u, p);
-	for (int i = 0; i < p->n; i++) {
-		int tw = text_width(FONT_BODY, p->label[i]) + S(u, 44);
-		if (p->shortcut[i] && p->shortcut[i][0]) tw += text_width(FONT_BODY, p->shortcut[i]) + S(u, 36);
-		if (tw > w) w = tw;
-		h += p->item_h + (p->sep_before[i] ? sh : 0);
-	}
+	int tw = text_width(FONT_BODY, label) + S(u, 44);
+	if (shortcut && shortcut[0]) tw += text_width(FONT_BODY, shortcut) + S(u, 36);
+	if (tw > p->max_tw) p->max_tw = tw;
+	if (sep_before) p->nsep++;
+	int sh = popup_sep_h(u, p);
+	int w = imax(rect_w(p->anchor), p->max_tw), h = S(u, 8) + p->n * p->item_h + p->nsep * sh;
 	if (p->kind == POPUP_MENU) w = imax(w, S(u, 220));
 	p->content_h = h;
 	int gap = p->kind == POPUP_DROPDOWN ? S(u, 2) : 0;

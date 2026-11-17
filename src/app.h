@@ -254,15 +254,22 @@ void app_draw_smart_dialog(App *a);
 bool app_smart_command(App *a, const char *id);
 void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx);
 
-/* app_type.c (TO7), app_shapes.c (TO8), app_pen.c (TO9) */
-bool app_type_rasterize(void *app, const TextData *td, int doc_w, int doc_h, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y);
+/* app_type.c / app_type_edit.c / app_type_panels.c (TO7), app_search.c, app_shapes.c (TO8), app_pen.c (TO9) */
+bool app_type_editing(void);
+bool app_type_rasterize(void *app, const TextData *td, float doc_dpi, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y);
 bool app_type_options_bar(App *a, Rect bar, int x);
 bool app_type_press(App *a, int sx, int sy, int button, int mods);
+bool app_type_motion(App *a, double sx, double sy, int mods);
+bool app_type_release(App *a, int sx, int sy, int mods);
 bool app_type_key(App *a, int vk, int mods);
 bool app_type_char(App *a, wchar_t c);
 void app_type_draw_overlay(App *a);
 void app_type_panel_character(App *a, Rect body);
 void app_type_panel_paragraph(App *a, Rect body);
+bool app_search_key(App *a, int vk, int mods);
+bool app_search_char(App *a, wchar_t c);
+bool app_search_press(App *a, int sx, int sy, int button);
+void app_search_draw_overlay(App *a);
 
 bool app_shapes_options_bar(App *a, Rect bar, int x);
 bool app_shapes_press(App *a, int sx, int sy, int button, int mods);

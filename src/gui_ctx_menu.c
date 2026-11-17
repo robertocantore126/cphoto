@@ -5,13 +5,14 @@
 #include <stdio.h>
 #include <string.h>
 
+#define CTX_MAX 48 /* menu rows, well under POPUP_MAX */
 enum { CTX_NONE, CTX_CMD_LIST, CTX_MOVE_HIT, CTX_PAINT_PRESETS };
 
 static int g_ctx_mode;
 static int g_ctx_n;
-static const char *g_ctx_cmds[POPUP_MAX];
-static int g_ctx_hits[POPUP_MAX];
-static char g_ctx_names[POPUP_MAX][96];
+static const char *g_ctx_cmds[CTX_MAX];
+static int g_ctx_hits[CTX_MAX];
+static char g_ctx_names[CTX_MAX][96];
 
 static BrushSettings *active_paint_brush(Session *s) {
 	if (s->tool == TOOL_PENCIL) return &s->pencil;
@@ -20,7 +21,7 @@ static BrushSettings *active_paint_brush(Session *s) {
 }
 
 static void add_cmd_item(App *a, const char *label, const char *cmd, bool enabled, bool sep, bool checked) {
-	if (g_ctx_n >= POPUP_MAX) return;
+	if (g_ctx_n >= CTX_MAX) return;
 	g_ctx_cmds[g_ctx_n++] = cmd;
 	ui_popup_item(&a->ui, label, NULL, enabled, sep, checked);
 }
@@ -75,7 +76,7 @@ static void open_move_menu(App *a, int sx, int sy) {
 	g_ctx_n = 0;
 	ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(sx, sy, 1, 1));
 	if (px >= 0 && py >= 0 && px < d->w && py < d->h) {
-		for (int i = d->nlayers - 1; i >= 0 && g_ctx_n < POPUP_MAX - 2; i--) {
+		for (int i = d->nlayers - 1; i >= 0 && g_ctx_n < CTX_MAX - 2; i--) {
 			const Layer *l = d->layers[i];
 			if (!l->visible || !doc_layer_ancestors_visible(d, i) || l->kind != LAYER_RASTER) continue;
 			float c[4];

@@ -78,6 +78,9 @@ void plat_process_memory(PlatMemory *m) {
 
 void plat_fatal(const char *msg) {
 	MessageBoxA(NULL, msg, "cphoto", MB_ICONERROR);
+	/* Fail fast instead of ExitProcess: Windows Error Reporting then writes a dump
+	 * (%LOCALAPPDATA%\CrashDumps) with the stack that hit the fatal error. */
+	RaiseFailFastException(NULL, NULL, 0);
 	ExitProcess(1);
 }
 

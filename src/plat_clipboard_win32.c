@@ -202,3 +202,84 @@ bool plat_clipboard_set_image(int w, int h, const uint8_t *rgba) {
 	PC_ZONE_END();
 	return ok;
 }
+
+static UINT html_format(void) {
+	static UINT f;
+	if (!f) f = RegisterClipboardFormatW(L"HTML Format");
+	return f;
+}
+
+bool plat_clipboard_set_text(const char *utf8, const char *html_fragment) {
+	if (!utf8) utf8 = "";
+	int wlen = MultiByteToWideChar(CP_UTF8, 0, utf8, -1, NULL, 0);
+	if (wlen <= 0) return false;
+	HGLOBAL hw = GlobalAlloc(GMEM_MOVEABLE, (size_t)wlen * sizeof(wchar_t));
+	if (!hw) return false;
+	wchar_t *wp = GlobalLock(hw);
+	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wp, wlen);
+	GlobalUnlock(hw);
+
+	HGLOBAL hh = NULL;
+	if (html_fragment && html_fragment[0]) {
+		const char *pre = "Version:0.9\r\nStartHTML:00000097\r\nEndHTML:%08zu\r\nStartFragment:00000131\r\nEndFragment:%08zu\r\n<html><body><!--StartFragment-->";
+		const char *post = "<!--EndFragment--></body></html>";
+		size_t flen = strlen(html_fragment);
+		size_t hdr_len = 131;
+		size_t end_frag = hdr_len + flen;
+		size_t end_html = end_frag + strlen(post);
+		char *buf = xmalloc(end_html + 1);
+		snprintf(buf, end_html + 1, pre, end_html, end_frag);
+		memcpy(buf + hdr_len, html_fragment, flen);
+		memcpy(buf + end_frag, post, strlen(post) + 1);
+		hh = global_copy(buf, end_html + 1);
+		xfree(buf);
+	}
+
+	bool ok = false;
+	if (OpenClipboard(NULL)) {
+		EmptyClipboard();
+		ok = SetClipboardData(CF_UNICODETEXT, hw) != NULL;
+		if (ok && hh) SetClipboardData(html_format(), hh);
+		CloseClipboard();
+	}
+	if (!ok) {
+		GlobalFree(hw);
+		if (hh) GlobalFree(hh);
+	}
+	return ok;
+}
+
+bool plat_clipboard_get_text(char **out_utf8, char **out_html) {
+	if (out_utf8) *out_utf8 = NULL;
+	if (out_html) *out_html = NULL;
+	if (!IsClipboardFormatAvailable(CF_UNICODETEXT) && !IsClipboardFormatAvailable(html_format())) return false;
+	if (!OpenClipboard(NULL)) return false;
+	bool got = false;
+	if (out_utf8 && IsClipboardFormatAvailable(CF_UNICODETEXT)) {
+		HANDLE h = GetClipboardData(CF_UNICODETEXT);
+		const wchar_t *ws = h ? (const wchar_t *)GlobalLock(h) : NULL;
+		if (ws) {
+			int n = WideCharToMultiByte(CP_UTF8, 0, ws, -1, NULL, 0, NULL, NULL);
+			if (n > 0) {
+				*out_utf8 = xmalloc((size_t)n);
+				WideCharToMultiByte(CP_UTF8, 0, ws, -1, *out_utf8, n, NULL, NULL);
+				got = true;
+			}
+			GlobalUnlock(h);
+		}
+	}
+	if (out_html && IsClipboardFormatAvailable(html_format())) {
+		HANDLE h = GetClipboardData(html_format());
+		const char *hs = h ? (const char *)GlobalLock(h) : NULL;
+		if (hs) {
+			SIZE_T sz = GlobalSize(h);
+			*out_html = xmalloc(sz + 1);
+			memcpy(*out_html, hs, sz);
+			(*out_html)[sz] = 0;
+			got = true;
+			GlobalUnlock(h);
+		}
+	}
+	CloseClipboard();
+	return got;
+}

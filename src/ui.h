@@ -16,7 +16,7 @@ enum { THEME_PRO_DARK, THEME_PRO_MEDIUM, THEME_COUNT };
 Tokens tokens_for(int theme);
 const char *theme_label(int theme);
 
-#define POPUP_MAX 48
+#define POPUP_MAX 1024 /* the font list holds every installed family; the popup scrolls */
 enum { POPUP_NONE, POPUP_MENU, POPUP_DROPDOWN };
 
 typedef struct {
@@ -24,6 +24,7 @@ typedef struct {
 	uint32_t owner;
 	Rect anchor, r;
 	int n;
+	int max_tw, nsep; /* widest item and separator count so far: adding an item is O(1) */
 	const char *label[POPUP_MAX];
 	const char *shortcut[POPUP_MAX];
 	bool enabled[POPUP_MAX];

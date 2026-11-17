@@ -100,6 +100,8 @@ bool plat_clipboard_has_image(void);
 bool plat_clipboard_get_image(int *w, int *h, uint8_t **rgba);
 bool plat_clipboard_set_image(int w, int h, const uint8_t *rgba);
 uint32_t plat_clipboard_sequence(void);
+bool plat_clipboard_set_text(const char *utf8, const char *html_fragment);
+bool plat_clipboard_get_text(char **out_utf8, char **out_html);
 
 /* D3D11 GPU compositor (plat_gpu_win32.c, E5): composites a tile of RGBA float layers
  * via an HLSL compute shader. Returns false if D3D11 is unavailable. */

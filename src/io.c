@@ -1,6 +1,7 @@
 #define PC_MEM_TAG MEM_IO
 #include "io.h"
 #include "io_tiles.h"
+#include "io_text.h"
 #include "psd.h"
 #include "psd_fx.h"
 #include "compose.h"
@@ -32,7 +33,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC14" /* 14: FxGradient gained ckind (FG/BG/User stops) */
+#define PCC_MAGIC "PCCDOC15" /* 15: variable-length rich text (runs, paragraphs, wrap_width, transform) */
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -252,27 +253,7 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 			ok = wr(f, &sm->filters[k], sizeof(SmartFilterEntry));
 		if (ok && sm->raw_len > 0 && sm->raw) ok = wr(f, sm->raw, sm->raw_len);
 	}
-	if (ok && l->text) {
-		const TextData *td = l->text;
-		/* Zero-padded copy so uninitialised struct padding is never written to disk. */
-		TextData td_clean;
-		memset(&td_clean, 0, sizeof td_clean);
-		memcpy(td_clean.content, td->content, sizeof td_clean.content);
-		memcpy(td_clean.font_family, td->font_family, sizeof td_clean.font_family);
-		td_clean.font_size = td->font_size;
-		td_clean.bold = td->bold;
-		td_clean.italic = td->italic;
-		td_clean.underline = td->underline;
-		td_clean.strikethrough = td->strikethrough;
-		td_clean.align = td->align;
-		td_clean.tracking = td->tracking;
-		td_clean.leading = td->leading;
-		memcpy(td_clean.color, td->color, sizeof td_clean.color);
-		td_clean.x = td->x;
-		td_clean.y = td->y;
-		td_clean.vertical = td->vertical;
-		ok = wr(f, &td_clean, sizeof td_clean);
-	}
+	if (ok && l->text) ok = pcc_wr_text(f, l->text);
 	if (ok && l->shape) {
 		const ShapeData *sh = l->shape;
 		/* Zero-padded copy with custom_path cleared so heap pointers/padding never leak to disk. */
@@ -329,7 +310,7 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileCodec *codec, TileI
 	}
 	if (ok && (kinds & 2)) {
 		TextData *td = xcalloc(1, sizeof *td);
-		ok = rd(f, td, sizeof *td);
+		ok = pcc_rd_text(f, ver, td);
 		td->refs = 1;
 		l->text = td;
 	}
@@ -507,7 +488,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	bool known = rd(f, magic, 8) != 0;
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
-	bool okver = known && ver >= 1 && ver <= 14;
+	bool okver = known && ver >= 1 && ver <= 15;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
 		fclose(f);
