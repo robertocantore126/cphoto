@@ -1,0 +1,309 @@
+#define PC_MEM_TAG MEM_CACHE
+#include "compose_tree.h"
+#include "trace/trace.h"
+#include <string.h>
+
+void tree_pack_premul_u16(uint16_t *dst, const float *src, size_t n) {
+	for (size_t i = 0; i < n; i++) {
+		const float *s = src + i * 4;
+		uint16_t *d = dst + i * 4;
+		float a = fclamp(s[3], 0.0f, 1.0f);
+		float a65 = a * 65535.0f;
+		d[0] = (uint16_t)(fclamp(s[0], 0.0f, 1.0f) * a65 + 0.5f);
+		d[1] = (uint16_t)(fclamp(s[1], 0.0f, 1.0f) * a65 + 0.5f);
+		d[2] = (uint16_t)(fclamp(s[2], 0.0f, 1.0f) * a65 + 0.5f);
+		d[3] = (uint16_t)(a65 + 0.5f);
+	}
+}
+
+void tree_unpack_premul_u16(float *dst, const uint16_t *src, size_t n) {
+	const float inv65 = 1.0f / 65535.0f;
+	for (size_t i = 0; i < n; i++) {
+		const uint16_t *s = src + i * 4;
+		float *d = dst + i * 4;
+		uint16_t au = s[3];
+		if (au == 0) {
+			d[0] = d[1] = d[2] = d[3] = 0.0f;
+		} else {
+			float inv_a = 1.0f / (float)au;
+			d[0] = fclamp((float)s[0] * inv_a, 0.0f, 1.0f);
+			d[1] = fclamp((float)s[1] * inv_a, 0.0f, 1.0f);
+			d[2] = fclamp((float)s[2] * inv_a, 0.0f, 1.0f);
+			d[3] = (float)au * inv65;
+		}
+	}
+}
+
+static uint64_t hash_key(uint64_t node_id, int tx, int ty, int level, uint8_t kind) {
+	uint64_t h = node_id ^ 0x9E3779B97F4A7C15ULL;
+	h = (h ^ (uint64_t)(uint32_t)tx) * 0xBF58476D1CE4E5B9ULL;
+	h = (h ^ (uint64_t)(uint32_t)ty) * 0x94D049BB133111EBULL;
+	h = (h ^ ((uint64_t)(uint8_t)level | ((uint64_t)kind << 8))) * 0x9E3779B97F4A7C15ULL;
+	return h ^ (h >> 30);
+}
+
+static void lru_unlink(TreeCache *tc, TreeTile *t) {
+	if (t->lru_prev) t->lru_prev->lru_next = t->lru_next;
+	else tc->lru_head = t->lru_next;
+	if (t->lru_next) t->lru_next->lru_prev = t->lru_prev;
+	else tc->lru_tail = t->lru_prev;
+	t->lru_prev = t->lru_next = NULL;
+}
+
+static void lru_push_front(TreeCache *tc, TreeTile *t) {
+	t->lru_prev = NULL;
+	t->lru_next = tc->lru_head;
+	if (tc->lru_head) tc->lru_head->lru_prev = t;
+	else tc->lru_tail = t;
+	tc->lru_head = t;
+}
+
+void tree_tile_release(TreeTile *t) {
+	if (!t || plat_dec(&t->refs) > 0) return;
+	xfree(t->px);
+	xfree(t);
+}
+
+static size_t tile_bytes(const TreeTile *t) {
+	return (size_t)t->w * (size_t)t->h * 4 * sizeof(uint16_t) + sizeof(TreeTile);
+}
+
+static void rehash(TreeCache *tc, int new_cap) {
+	TreeTile **ns = xcalloc((size_t)new_cap, sizeof(TreeTile *));
+	int mask = new_cap - 1;
+	for (int i = 0; i < tc->cap; i++) {
+		TreeTile *t = tc->slots[i];
+		if (!t || t == (TreeTile *)(uintptr_t)1) continue;
+		int idx = (int)(hash_key(t->node_id, t->tx, t->ty, t->level, t->kind) & (uint64_t)mask);
+		while (ns[idx]) idx = (idx + 1) & mask;
+		ns[idx] = t;
+	}
+	xfree(tc->slots);
+	tc->slots = ns;
+	tc->cap = new_cap;
+}
+
+static int find_slot(const TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind, int *first_tomb) {
+	int mask = tc->cap - 1;
+	int idx = (int)(hash_key(node_id, tx, ty, level, kind) & (uint64_t)mask);
+	int tomb = -1;
+	for (;;) {
+		TreeTile *t = tc->slots[idx];
+		if (!t) {
+			if (first_tomb) *first_tomb = tomb >= 0 ? tomb : idx;
+			return -1;
+		}
+		if (t == (TreeTile *)(uintptr_t)1) {
+			if (tomb < 0) tomb = idx;
+		} else if (t->node_id == node_id && t->tx == tx && t->ty == ty && t->level == level && t->kind == kind) {
+			return idx;
+		}
+		idx = (idx + 1) & mask;
+	}
+}
+
+static void evict_one(TreeCache *tc, TreeTile *t) {
+	int idx = find_slot(tc, t->node_id, t->tx, t->ty, t->level, t->kind, NULL);
+	if (idx >= 0) {
+		tc->slots[idx] = (TreeTile *)(uintptr_t)1;
+		tc->count--;
+	}
+	lru_unlink(tc, t);
+	tc->bytes -= tile_bytes(t);
+	if (plat_dec(&t->refs) <= 0) {
+		t->lru_next = tc->free_head;
+		tc->free_head = t;
+	}
+	plat_inc(&tc->evictions);
+}
+
+void tree_cache_init(TreeCache *tc, size_t budget_bytes) {
+	memset(tc, 0, sizeof *tc);
+	tc->cap = 256;
+	tc->slots = xcalloc((size_t)tc->cap, sizeof(TreeTile *));
+	tc->budget = budget_bytes > 0 ? budget_bytes : COMP_TREE_CACHE_MAX_BYTES;
+}
+
+void tree_cache_free(TreeCache *tc) {
+	if (!tc) return;
+	tree_cache_inval_all(tc);
+	plat_rw_exclusive(&tc->lock);
+	TreeTile *f = tc->free_head;
+	tc->free_head = NULL;
+	while (f) {
+		TreeTile *next = f->lru_next;
+		xfree(f->px);
+		xfree(f);
+		f = next;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+	xfree(tc->slots);
+	tc->slots = NULL;
+	tc->cap = 0;
+}
+
+void tree_cache_reserve(TreeCache *tc, int count, size_t tile_px_bytes) {
+	if (!tc || count <= 0 || tile_px_bytes == 0) return;
+	if (tile_px_bytes < 256) tile_px_bytes = 256;
+	plat_rw_exclusive(&tc->lock);
+	int have = 0;
+	for (TreeTile *f = tc->free_head; f; f = f->lru_next)
+		if (f->cap_bytes >= tile_px_bytes) have++;
+	while (have < count) {
+		TreeTile *t = xcalloc(1, sizeof *t);
+		t->cap_bytes = tile_px_bytes;
+		t->px = pc_alloc(tile_px_bytes, MEM_CACHE);
+		t->lru_next = tc->free_head;
+		tc->free_head = t;
+		have++;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+}
+
+void tree_cache_inval_all(TreeCache *tc) {
+	if (!tc || !tc->slots) return;
+	plat_rw_exclusive(&tc->lock);
+	for (int i = 0; i < tc->cap; i++) {
+		TreeTile *t = tc->slots[i];
+		if (t && t != (TreeTile *)(uintptr_t)1) tree_tile_release(t);
+		tc->slots[i] = NULL;
+	}
+	tc->count = 0;
+	tc->bytes = 0;
+	tc->lru_head = tc->lru_tail = NULL;
+	plat_rw_exclusive_done(&tc->lock);
+}
+
+void tree_cache_inval_node_rect(TreeCache *tc, uint64_t node_id, Rect r) {
+	if (!tc || !tc->slots || tc->count == 0 || rect_is_empty(r)) return;
+	int tx0 = tile_of(r.x0), tx1 = tile_of(r.x1 - 1);
+	int ty0 = tile_of(r.y0), ty1 = tile_of(r.y1 - 1);
+	plat_rw_exclusive(&tc->lock);
+	TreeTile *t = tc->lru_head;
+	while (t) {
+		TreeTile *next = t->lru_next;
+		if (t->node_id == node_id) {
+			int ltx0 = tx0 >> t->level, ltx1 = tx1 >> t->level;
+			int lty0 = ty0 >> t->level, lty1 = ty1 >> t->level;
+			if (t->tx >= ltx0 && t->tx <= ltx1 && t->ty >= lty0 && t->ty <= lty1)
+				evict_one(tc, t);
+		}
+		t = next;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+}
+
+void tree_cache_inval_rect(TreeCache *tc, Rect r, uint8_t kind) {
+	if (!tc || !tc->slots || tc->count == 0 || rect_is_empty(r)) return;
+	int tx0 = tile_of(r.x0), tx1 = tile_of(r.x1 - 1);
+	int ty0 = tile_of(r.y0), ty1 = tile_of(r.y1 - 1);
+	plat_rw_exclusive(&tc->lock);
+	TreeTile *t = tc->lru_head;
+	while (t) {
+		TreeTile *next = t->lru_next;
+		if (t->kind == kind) {
+			int ltx0 = tx0 >> t->level, ltx1 = tx1 >> t->level;
+			int lty0 = ty0 >> t->level, lty1 = ty1 >> t->level;
+			if (t->tx >= ltx0 && t->tx <= ltx1 && t->ty >= lty0 && t->ty <= lty1)
+				evict_one(tc, t);
+		}
+		t = next;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+}
+
+void tree_cache_inval_kind(TreeCache *tc, uint8_t kind) {
+	if (!tc || !tc->slots || tc->count == 0) return;
+	plat_rw_exclusive(&tc->lock);
+	TreeTile *t = tc->lru_head;
+	while (t) {
+		TreeTile *next = t->lru_next;
+		if (t->kind == kind) evict_one(tc, t);
+		t = next;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+}
+
+void tree_cache_inval_node_kind(TreeCache *tc, uint64_t node_id, uint8_t kind) {
+	if (!tc || !tc->slots || tc->count == 0) return;
+	plat_rw_exclusive(&tc->lock);
+	TreeTile *t = tc->lru_head;
+	while (t) {
+		TreeTile *next = t->lru_next;
+		if (t->node_id == node_id && t->kind == kind) evict_one(tc, t);
+		t = next;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+}
+
+TreeTile *tree_cache_get(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind) {
+	if (!tc || !tc->slots) return NULL;
+	plat_rw_exclusive(&tc->lock);
+	int idx = find_slot(tc, node_id, tx, ty, level, kind, NULL);
+	if (idx < 0) {
+		plat_rw_exclusive_done(&tc->lock);
+		plat_inc(&tc->misses);
+		return NULL;
+	}
+	TreeTile *t = tc->slots[idx];
+	t->stamp = ++tc->clock;
+	lru_unlink(tc, t);
+	lru_push_front(tc, t);
+	plat_inc(&t->refs);
+	plat_inc(&tc->hits);
+	if (kind == TREE_TILE_BELOW) plat_inc(&tc->below_hits);
+	else if (kind == TREE_TILE_ABOVE) plat_inc(&tc->above_hits);
+	plat_rw_exclusive_done(&tc->lock);
+	return t;
+}
+
+void tree_cache_put(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind,
+	int w, int h, const float *straight_rgba) {
+	if (!tc || !tc->slots || w <= 0 || h <= 0) return;
+	size_t npix = (size_t)w * (size_t)h;
+	size_t need = npix * 4 * sizeof(uint16_t);
+
+	plat_rw_exclusive(&tc->lock);
+	int ins = -1;
+	int idx = find_slot(tc, node_id, tx, ty, level, kind, &ins);
+	if (idx >= 0) {
+		evict_one(tc, tc->slots[idx]);
+		idx = find_slot(tc, node_id, tx, ty, level, kind, &ins);
+	}
+	TreeTile *nt = NULL, *prev = NULL;
+	for (TreeTile *f = tc->free_head; f; prev = f, f = f->lru_next) {
+		if (f->cap_bytes >= need) {
+			if (prev) prev->lru_next = f->lru_next;
+			else tc->free_head = f->lru_next;
+			nt = f;
+			break;
+		}
+	}
+	if (!nt) {
+		nt = xcalloc(1, sizeof *nt);
+		nt->cap_bytes = need;
+		nt->px = pc_alloc(need, MEM_CACHE);
+	}
+	nt->node_id = node_id;
+	nt->tx = tx; nt->ty = ty;
+	nt->level = (uint8_t)level;
+	nt->kind = kind;
+	nt->w = (uint16_t)w;
+	nt->h = (uint16_t)h;
+	nt->refs = 1;
+	nt->lru_prev = nt->lru_next = NULL;
+	tree_pack_premul_u16(nt->px, straight_rgba, npix);
+
+	if (tc->count * 2 >= tc->cap) {
+		rehash(tc, tc->cap * 2);
+		find_slot(tc, node_id, tx, ty, level, kind, &ins);
+	}
+	nt->stamp = ++tc->clock;
+	tc->slots[ins] = nt;
+	tc->count++;
+	tc->bytes += tile_bytes(nt);
+	lru_push_front(tc, nt);
+	while (tc->bytes > tc->budget && tc->lru_tail && tc->lru_tail != nt)
+		evict_one(tc, tc->lru_tail);
+	plat_rw_exclusive_done(&tc->lock);
+}

@@ -5,17 +5,17 @@
 #include "engine.h"
 #include "trace/trace.h"
 
-static void mark(Session *s, Rect r) {
+static void mark_for_layer(Session *s, const Layer *l, Rect r) {
 	r = rect_isect(r, doc_bounds(s->doc));
 	if (rect_is_empty(r)) return;
-	cache_invalidate(&s->cache, r);
+	cache_invalidate_layer(&s->cache, s->doc, l, r);
 	s->damage = rect_union(s->damage, r);
 }
 
 /* One stored tile of a layer surface, shown at the layer's offset: 1 to 4 composite tiles. */
 static void mark_tile(Session *s, const Layer *l, int tx, int ty) {
 	Rect r = tile_rect(tx, ty);
-	mark(s, rect_make(r.x0 + l->ox, r.y0 + l->oy, r.x1 + l->ox, r.y1 + l->oy));
+	mark_for_layer(s, l, rect_make(r.x0 + l->ox, r.y0 + l->oy, r.x1 + l->ox, r.y1 + l->oy));
 }
 
 static void mark_surface(Session *s, const Layer *l, const Surface *sf) {
@@ -37,10 +37,10 @@ void session_invalidate_layer(Session *s, const Layer *l) {
 		if (!unbounded(l)) mark_surface(s, l, &l->mask);
 		return;
 	}
-	if (unbounded(l)) { mark(s, doc_bounds(s->doc)); return; }
+	if (unbounded(l)) { mark_for_layer(s, l, doc_bounds(s->doc)); return; }
 	if (!cphoto_env_on("CPHOTO_TIGHT_INVAL")) {
 		Rect b = layer_tile_bounds(l);
-		mark(s, b);
+		mark_for_layer(s, l, b);
 		return;
 	}
 	mark_surface(s, l, &l->pixels);

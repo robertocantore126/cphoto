@@ -190,7 +190,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	Session *s = &a->s;
 	Document *d = s->doc;
 	CompCache *c = &s->cache;
-	bool relevel = c->bd && c->preview_level != c->bd_level;
+	bool relevel = c->edit_active && c->preview_level != c->edit_level;
 	if (g.built && !relevel && !memcmp(g.quad, quad, sizeof g.quad)) return;
 	PC_ZONE_BEGIN("tf.preview", CAT_UI);
 	if (relevel) { /* zoomed while transforming: keep the backdrop at the new level */
@@ -212,9 +212,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		Rect vr = rect_make(c->view_rect.x0 - 256, c->view_rect.y0 - 256, c->view_rect.x1 + 256, c->view_rect.y1 + 256);
 		bb = rect_isect(bb, vr);
 	}
-	int step = (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers &&
-	            d->layers[c->bd_layer]->id == c->bd_id && c->bd_level > 0)
-	         ? (1 << c->bd_level) : 1;
+	int step = (c->edit_active && c->edit_level > 0) ? (1 << c->edit_level) : 1;
 	int gx0 = ((bb.x0 + step - 1) / step) * step, gy0 = ((bb.y0 + step - 1) / step) * step;
 	int gw = bb.x1 > gx0 ? (bb.x1 - 1 - gx0) / step + 1 : 0, gh = bb.y1 > gy0 ? (bb.y1 - 1 - gy0) / step + 1 : 0;
 	double cx = (quad[0][0] + quad[2][0]) * 0.5, cy = (quad[0][1] + quad[2][1]) * 0.5;

@@ -132,7 +132,7 @@ static long long drag_stale_bytes(void) {
 	settle();
 	CompCache *c = &g_s.cache;
 	size_t n = (size_t)g_s.doc->w * g_s.doc->h * 4;
-	int tol = c->ab_slab ? 1 : 0;
+	int tol = c->edit_active ? 1 : 0;
 	RefJob job = { g_s.doc, g_fresh, c->tw };
 	par_for(c->tw * c->th, ref_tile_fn, &job);
 	long long diff = 0;
@@ -173,7 +173,7 @@ static long long drag_level_stale_bytes(int L) {
 		lowres[i] = (c->lowres && c->lowres[i]) || (c->progressive && c->pending && c->pending[i] == L);
 		low |= lowres[i] != 0;
 	}
-	int tol = c->ab_slab ? 1 : 0;
+	int tol = c->edit_active ? 1 : 0;
 	RefLvlJob job = { g_s.doc, ref, c->tw, lw, lh, L };
 	par_for(c->tw * c->th, ref_lvl_tile_fn, &job);
 	long long diff = low ? 0 : -1; /* -1: no tile was composed at the level */
@@ -198,17 +198,18 @@ static long drag_layer(int li, const char *what, bool cancel) {
 	tool_down(&g_s, 1000, 650, 1.0f, 0);
 	long used = 0;
 	for (int i = 1; i <= 6; i++) {
+		long b0 = g_s.cache.tree.below_hits, a0 = g_s.cache.tree.above_hits;
 		tool_move(&g_s, 1000 + i * 37, 650 - i * 23, 1.0f, 0);
 		long long d = g_level ? drag_level_stale_bytes(g_level) : drag_stale_bytes();
 		if (d < 0) { printf("  %-40s step %d: no tile was composed at level %d  FAIL\n", what, i, g_level); g_fail++; d = 0; }
 		g_steps++;
-		if (g_s.cache.bd_used > used) used = g_s.cache.bd_used;
-		if (g_s.cache.ab_tiles > g_flat) g_flat = g_s.cache.ab_tiles;
+		used += g_s.cache.tree.below_hits - b0;
+		g_flat += g_s.cache.tree.above_hits - a0;
 		if (d) { printf("  %-40s step %d: %lld bytes differ from a full composite  FAIL\n", what, i, d); g_fail++; }
 	}
 	if (cancel) tool_cancel(&g_s);
 	else tool_up(&g_s, 1000 + 6 * 37, 650 - 6 * 23, 0);
-	if (g_s.cache.bd) { printf("  %-40s the backdrop outlived the drag  FAIL\n", what); g_fail++; }
+	if (g_s.cache.edit_active) { printf("  %-40s the split cache outlived the drag  FAIL\n", what); g_fail++; }
 	step(what);
 	if (!cancel) { cmd_run(&g_s, "edit.undo"); step("  undo"); cmd_run(&g_s, "edit.redo"); step("  redo"); }
 	return used;
@@ -503,7 +504,7 @@ static void stroke_backdrop_checks(void) {
 	tool_down(&g_s, 300, 300, 1.0f, 0);
 	for (int i = 1; i <= 12; i++) tool_move(&g_s, 300 + i * 110, 300 + i * 60, 1.0f, 0);
 	settle();
-	bool used = g_s.cache.bd != NULL && g_s.cache.bd_used > 0;
+	bool used = g_s.cache.edit_active && g_s.cache.tree.below_hits > 0;
 	long long d = drag_stale_bytes();
 	if (d) { printf("  stroke over a backdrop: %lld bytes differ mid-stroke  FAIL\n", d); g_fail++; }
 	tool_up(&g_s, 1620, 1020, 0);

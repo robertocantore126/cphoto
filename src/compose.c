@@ -26,6 +26,9 @@ float *compose_scratch(size_t nfloats) { return scratch_get(0, nfloats); }
  * that level's pixels, and each one samples the document pixel at (x << t_shift, y << t_shift),
  * nearest, through the stepped reads. 0 everywhere else: every read is the plain region read. */
 static __declspec(thread) int t_shift;
+static __declspec(thread) CompCache *t_cache;
+static __declspec(thread) int t_tx = -1, t_ty = -1;
+static __declspec(thread) bool t_in_split;
 
 /* The document rect r covers, in l's own pixel space. */
 static Rect layer_rect(Rect r, const Layer *l) {
@@ -231,6 +234,17 @@ static void pass_group_base(const Document *d, const Layer *l, Rect r, bool mask
 	*base_loaded = true;
 }
 
+static bool group_is_ancestor(const Document *d, uint64_t anc_id, uint64_t gid) {
+	if (anc_id == 0) return true;
+	for (int guard = 0; gid != 0 && guard < 32; guard++) {
+		if (gid == anc_id) return true;
+		int p = doc_find_layer_by_id(d, gid);
+		if (p < 0) break;
+		gid = d->layers[p]->parent_id;
+	}
+	return false;
+}
+
 static void compose_group_layer(const Document *d, const Layer *l, Rect r, float *out,
 	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
 	bool clipped, float *base_alpha, bool *base_loaded, int depth) {
@@ -249,9 +263,18 @@ static void compose_group_layer(const Document *d, const Layer *l, Rect r, float
 	if (depth >= 9) return;
 	float *grp = scratch_get(4 + depth * 2, n * 4);
 	float *child_base = scratch_get(4 + depth * 2 + 1, n);
-	if (pass) memcpy(grp, out, n * 4 * sizeof(float));
-	else memset(grp, 0, n * 4 * sizeof(float));
-	compose_list(d, l->id, 0, r, grp, pass ? knock_shallow : out, knock_deep, child_base, depth + 1);
+	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 &&
+		(!t_cache->edit_active || !group_is_ancestor(d, l->id, t_cache->edit_group));
+	TreeTile *cached = can_tree ? tree_cache_get(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL) : NULL;
+	if (cached) {
+		tree_unpack_premul_u16(grp, cached->px, n);
+		tree_tile_release(cached);
+	} else {
+		if (pass) memcpy(grp, out, n * 4 * sizeof(float));
+		else memset(grp, 0, n * 4 * sizeof(float));
+		compose_list(d, l->id, 0, r, grp, pass ? knock_shallow : out, knock_deep, child_base, depth + 1);
+		if (can_tree) tree_cache_put(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL, w, h, grp);
+	}
 	if (pass) {
 		float op = l->opacity * l->fill_opacity;
 		for (size_t i = 0; i < n; i++) {
@@ -423,6 +446,38 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
 	const uint64_t *use_bits = (parent_id == 0) ? bits : NULL;
 
+	if (!t_in_split && t_cache && t_cache->edit_active && parent_id == t_cache->edit_group &&
+		t_tx >= 0 && start_li < t_cache->edit_lo && !d->layers[t_cache->edit_lo]->clipped) {
+		int lo = t_cache->edit_lo;
+		int ab = (t_cache->edit_ab_from > t_cache->edit_hi && t_cache->edit_ab_from < end_li) ? t_cache->edit_ab_from : end_li;
+		if (t_cache->lowres) t_cache->lowres[t_ty * t_cache->tw + t_tx] = 1;
+		t_in_split = true;
+		TreeTile *bt = tree_cache_get(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_BELOW);
+		if (bt) {
+			tree_unpack_premul_u16(out, bt->px, n);
+			tree_tile_release(bt);
+		} else {
+			compose_range_impl(d, parent_id, start_li, lo, r, out, knock_shallow, knock_deep, base_alpha, depth, bits);
+			tree_cache_put(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_BELOW, w, h, out);
+		}
+		if (lo < ab)
+			compose_range_impl(d, parent_id, lo, ab, r, out, knock_shallow, knock_deep, base_alpha, depth, bits);
+		if (ab < end_li) {
+			float *abuf = scratch_get(20, n * 4);
+			TreeTile *at = tree_cache_get(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_ABOVE);
+			if (at) {
+				tree_unpack_premul_u16(abuf, at->px, n);
+				tree_tile_release(at);
+			} else {
+				memset(abuf, 0, n * 4 * sizeof(float));
+				compose_range_impl(d, parent_id, ab, end_li, r, abuf, NULL, NULL, base_alpha, depth, bits);
+				tree_cache_put(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_ABOVE, w, h, abuf);
+			}
+			blend_src(out, abuf, w, h, r, BLEND_NORMAL, 1.0f);
+		}
+		t_in_split = false;
+		return;
+	}
 	for (int li = next_bit(use_bits, start_li, end_li); li < end_li; li = next_bit(use_bits, li + 1, end_li)) {
 		const Layer *l = d->layers[li];
 		if (l->parent_id != parent_id) continue;
@@ -512,18 +567,11 @@ void compose_region(const Document *d, Rect r, float *out) { compose_region_bits
 
 /* ---- backdrop of an interactive move ---- */
 
-#define BD_MAX_TILES 192 /* 1 MB of floats each; tiles beyond it are composed whole */
-#define BD_TILE_FLOATS ((size_t)TILE_SIZE * TILE_SIZE * 4)
-
 static bool planes_normal(const FxPlane *p, int n) {
 	for (int i = 0; i < n; i++) if (p[i].blend != BLEND_NORMAL) return false;
 	return true;
 }
 
-/* Whether a layer reaches the composite only through Normal "over" (associative), so the layers
- * from it up can be flattened once and laid over whatever is below them. Not: adjustments, other
- * blend modes (Dissolve included), effects that blend otherwise (a Multiply shadow), knockout,
- * Blend If, and pass-through groups that mix in straight alpha (opacity, mask) or hold such layers. */
 static bool flat_ok(const Document *d, const Layer *l, int depth) {
 	if (!l->visible) return true;
 	if (l->kind == LAYER_ADJUSTMENT || l->knockout != 0 || !layer_blend_if_is_default(l)) return false;
@@ -539,137 +587,100 @@ static bool flat_ok(const Document *d, const Layer *l, int depth) {
 	return l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH;
 }
 
-/* The lowest top-level, unclipped layer above li from which everything up to the top is flat_ok;
+/* The lowest unclipped sibling in gid above li from which everything up to the end of gid is flat_ok;
  * d->nlayers when there is none. Clipped layers above it clip to it or to a layer above it. */
-static int flat_from(const Document *d, int li) {
+static int flat_from_in(const Document *d, uint64_t gid, int li) {
 	int m = d->nlayers;
 	for (int i = d->nlayers - 1; i > li; i--) {
 		const Layer *l = d->layers[i];
-		if (l->parent_id != 0) continue;
+		if (l->parent_id != gid) continue;
 		if (!flat_ok(d, l, 0)) break;
 		if (!l->clipped) m = i;
 	}
 	return m;
 }
 
-/* Keep the composite of the top-level layers under index k; ab_from counts from top, the moving
- * layer (or group). A few allocations here and none per pointer step (RULES 4.3,
- * test_work_budget): the slabs' pages become resident only as tiles are first composed. */
-static void backdrop_start(CompCache *c, const Document *d, int k, int top) {
-	/* the drag composes at the level the canvas shows (fixed for the drag: the backdrop is kept at
-	 * it), at most 64x down so a tile keeps 4x4 samples */
-	c->bd_level = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
-	c->bd_tile_floats = BD_TILE_FLOATS >> (2 * c->bd_level);
-	if (c->bd_tile_floats < 64) c->bd_tile_floats = 64;
-	c->bd_cap = (int)imin((size_t)c->tw * c->th, (size_t)BD_MAX_TILES << (2 * c->bd_level));
-	c->bd = pc_calloc((size_t)c->tw * c->th, sizeof(float *), MEM_CACHE);
-	c->bd_slab = pc_alloc((size_t)c->bd_cap * c->bd_tile_floats * sizeof(float), MEM_CACHE);
-	c->ab_from = flat_from(d, top);
-	if (c->ab_from < d->nlayers)
-		c->ab_slab = pc_alloc((size_t)c->bd_cap * c->bd_tile_floats * sizeof(float), MEM_CACHE);
-	c->bd_layer = k;
-	c->bd_lo = k;
-	c->bd_hi = top;
-	c->idx_bd_dirty = false;
-	c->bd_id = d->layers[k]->id;
-	c->bd_used = 0;
-	c->ab_tiles = 0;
+/* Cached layer tree splitting points for an active edit/drag on layers lo..hi:
+ * keeps the composite below lo and the Normal-blended composite above edit_ab_from in premul u16
+ * tree tiles, so each frame composes only lo..edit_ab_from-1 inside the enclosing group and one
+ * blend per ancestor up to the root. */
+static void edit_split_start(CompCache *c, const Document *d, uint64_t gid, int lo, int hi) {
+	c->edit_level = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
+	c->edit_group = gid;
+	c->edit_lo = lo;
+	c->edit_hi = hi;
+	c->edit_ab_from = flat_from_in(d, gid, hi);
+	c->edit_id = d->layers[lo]->id;
+	c->edit_active = true;
+	c->idx_edit_dirty = false;
 	c->lowres = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
-	if (c->bd_level >= 2 && cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID")) {
-		for (int i = k; i <= top && i < d->nlayers; i++)
+	int split_tiles = c->tw * c->th * (c->edit_ab_from < d->nlayers ? 2 : 1);
+	if (split_tiles > 192) split_tiles = 192;
+	size_t tile_px_bytes = ((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(uint16_t)) >> (2 * c->edit_level);
+	tree_cache_reserve(&c->tree, split_tiles, tile_px_bytes);
+	if (c->edit_level >= 2 && cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID")) {
+		for (int i = lo; i <= hi && i < d->nlayers; i++)
 			surface_pyr_ensure((Surface *)&d->layers[i]->pixels);
 	}
 }
 
 void cache_backdrop_begin(CompCache *c, const Document *d, int li) { cache_backdrop_begin_range(c, d, li, li); }
 
-/* The layers lo..hi may change (a layer, a group's contents and the group, several selected).
- * Restarting the top-level list at lo is the full loop from there on when the first top-level layer
- * at or above lo is unclipped (it resets the clip base; a layer inside a group is composed when the
- * loop reaches its group, which sits above it). The flattened top starts above hi's top-level
- * ancestor, never inside a group that holds a moving layer. */
 void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi) {
 	cache_backdrop_end(c);
 	if (lo <= 0 || hi < lo || hi >= d->nlayers) return;
-	int first = lo;
-	while (first < d->nlayers && d->layers[first]->parent_id != 0) first++;
-	if (first >= d->nlayers || d->layers[first]->clipped) return;
-	int top = hi;
-	for (int guard = 0; d->layers[top]->parent_id != 0 && guard < 32; guard++) {
-		int p = doc_find_layer_by_id(d, d->layers[top]->parent_id);
-		if (p < 0) return;
-		top = p;
+	uint64_t gid = d->layers[lo]->parent_id;
+	bool same_group = true;
+	for (int i = lo + 1; i <= hi; i++)
+		if (d->layers[i]->parent_id != gid) { same_group = false; break; }
+	if (!same_group) gid = 0;
+	if (gid != 0) {
+		int gp = doc_find_layer_by_id(d, gid);
+		if (gp < 0) return;
+		/* Inside a pass-through group, splitting at the root is safe if needed, or at gid if isolated. */
+		const Layer *gl = d->layers[gp];
+		bool has_fx = gl->fx && gl->fx->on && gl->opacity > 0.0f && gl->fx_stack && (gl->fx_stack->next + gl->fx_stack->nover > 0);
+		if (gl->blend == BLEND_PASS_THROUGH && !has_fx) gid = 0;
 	}
-	backdrop_start(c, d, lo, top);
+	if (gid == 0) {
+		while (lo < d->nlayers && d->layers[lo]->parent_id != 0) lo++;
+		if (lo >= d->nlayers || d->layers[lo]->clipped) return;
+		int top = hi;
+		for (int guard = 0; d->layers[top]->parent_id != 0 && guard < 32; guard++) {
+			int p = doc_find_layer_by_id(d, d->layers[top]->parent_id);
+			if (p < 0) return;
+			top = p;
+		}
+		hi = top;
+	} else {
+		while (lo < d->nlayers && d->layers[lo]->parent_id != gid) lo++;
+		if (lo >= d->nlayers || d->layers[lo]->clipped) return;
+	}
+	edit_split_start(c, d, gid, lo, hi);
 }
 
 void cache_backdrop_end(CompCache *c) {
 	cache_async_wait(c);
-	/* tiles composed at a reduced level, or over a flattened top (within a level of exact): compose
-	 * them again whole, at full resolution */
 	bool defer = cphoto_env_on("CPHOTO_TILED_DISPLAY") && c->bg_dirty && !rect_is_empty(c->view_rect);
-	for (int i = 0; c->bd && i < c->tw * c->th; i++) {
-		if ((c->lowres && c->lowres[i]) || (c->ab_slab && c->bd[i])) {
+	for (int i = 0; c->edit_active && i < c->tw * c->th; i++) {
+		if (c->lowres && c->lowres[i]) {
 			if (defer && rect_is_empty(rect_isect(tile_rect(i % c->tw, i / c->tw), c->view_rect)))
 				c->bg_dirty[i] = 1;
 			else
 				c->dirty[i] = 1;
 		}
 	}
+	uint64_t eg = c->edit_group;
 	xfree(c->lowres);
 	c->lowres = NULL;
-	c->bd_level = 0;
-	xfree(c->bd);
-	xfree(c->bd_slab);
-	xfree(c->ab_slab);
-	c->bd = NULL;
-	c->bd_slab = c->ab_slab = NULL;
-	c->bd_cap = 0;
-	c->bd_layer = 0;
-	c->bd_id = 0;
-	c->bd_used = 0;
-	c->ab_from = 0;
-}
-
-/* Tile t over its kept backdrop: the layers below the moving one are composed once per tile and
- * the frame composes only from the moving layer up. compose_range restarted at an unclipped
- * top-level layer is the same loop from there on (it resets the clip base at that layer, and
- * layers above it clip to it or to a layer above it), so the bytes match compose_region's.
- * When the layers from ab_from up are all flat_ok they are also composed once, over transparency,
- * and laid over the result with Normal: "over" is associative, so this differs from the full loop
- * only by float rounding (within a level of 255); cache_backdrop_end recomposes those tiles. */
-static bool compose_over_backdrop(CompCache *c, const Document *d, int t, Rect r, float *out, const uint64_t *bits, int words) {
-	int k = c->bd_layer;
-	if (k <= 0 || !c->bd || k >= d->nlayers || d->layers[k]->id != c->bd_id) return false;
-	int start = compose_first_layer_bits(d, r, bits, words);
-	if (start >= k) return false; /* the moving layer or one above it covers the tile */
-	int w = rect_w(r), h = rect_h(r);
-	size_t n = (size_t)w * h;
-	float *base_alpha = scratch_get(2, n);
-	float *b = c->bd[t];
-	if (!b) {
-		long slot = plat_inc(&c->bd_used) - 1;
-		if (slot >= c->bd_cap) return false;
-		b = c->bd_slab + (size_t)slot * c->bd_tile_floats;
-		memset(b, 0, n * 4 * sizeof(float));
-		compose_range_bits(d, start, k, r, b, base_alpha, bits, words);
-		if (c->ab_slab) {
-			float *a = c->ab_slab + (size_t)slot * c->bd_tile_floats;
-			memset(a, 0, n * 4 * sizeof(float));
-			compose_range_bits(d, c->ab_from, d->nlayers, r, a, base_alpha, bits, words);
-		}
-		c->bd[t] = b; /* each tile is composed by one worker at a time */
-	}
-	memcpy(out, b, n * 4 * sizeof(float));
-	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n);
-	if (!c->ab_slab) {
-		compose_range_bits(d, k, d->nlayers, r, out, base_alpha, bits, words);
-		return true;
-	}
-	compose_range_bits(d, k, c->ab_from, r, out, base_alpha, bits, words);
-	blend_src(out, c->ab_slab + (size_t)(b - c->bd_slab), w, h, r, BLEND_NORMAL, 1.0f);
-	plat_inc(&c->ab_tiles);
-	return true;
+	c->edit_level = 0;
+	c->edit_active = false;
+	c->edit_group = 0;
+	c->edit_id = 0;
+	c->edit_lo = c->edit_hi = c->edit_ab_from = 0;
+	if (eg != 0) tree_cache_inval_node_kind(&c->tree, eg, TREE_TILE_FULL);
+	tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW);
+	tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE);
 }
 
 /* The document rect r at pyramid level L: the pixels whose samples (x << L, y << L) fall in it. */
@@ -717,20 +728,23 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	float *buf = compose_scratch((size_t)w * h * 4);
 	/* outside a drag, a level > 0 is averaged from twice its resolution, not point-sampled (the
 	 * dense levels of a giant document have no level 0 to be a mip of) */
-	if (L > 0 && !c->bd && cphoto_env_on("CPHOTO_TILED_DISPLAY") && (c->dense_from > 0 || dst)) {
+	if (L > 0 && !c->edit_active && cphoto_env_on("CPHOTO_TILED_DISPLAY") && (c->dense_from > 0 || dst)) {
 		compose_supersampled(d, r, L, buf);
 	} else {
 	uint64_t tmp_bits[256];
 	const uint64_t *bits = cache_tile_bits(c, d, tx, ty, dst ? L : 0, tmp_bits, 256);
 	t_shift = L;
-	if (dst || !compose_over_backdrop(c, d, t, r, buf, bits, c->idx_words)) {
-		int64_t n = (int64_t)w * h;
-		memset(buf, 0, (size_t)n * 4 * sizeof(float));
-		float *base_alpha = scratch_get(2, (size_t)n);
-		PC_COUNT(C_PIXELS_COMPOSED, n);
-		if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(d, r, buf);
-		else compose_range_bits(d, compose_first_layer_bits(d, r, bits, c->idx_words), d->nlayers, r, buf, base_alpha, bits, c->idx_words);
-	}
+	t_cache = dst ? NULL : c;
+	t_tx = tx;
+	t_ty = ty;
+	int64_t n = (int64_t)w * h;
+	memset(buf, 0, (size_t)n * 4 * sizeof(float));
+	float *base_alpha = scratch_get(2, (size_t)n);
+	PC_COUNT(C_PIXELS_COMPOSED, n);
+	if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(d, r, buf);
+	else compose_range_bits(d, compose_first_layer_bits(d, r, bits, c->idx_words), d->nlayers, r, buf, base_alpha, bits, c->idx_words);
+	t_cache = NULL;
+	t_tx = t_ty = -1;
 	t_shift = 0;
 	}
 	if (!dst && L > 0 && c->lowres) c->lowres[t] = 1;

@@ -1,0 +1,116 @@
+/* Gate for Step 2 (cached layer tree in premultiplied u16 RGBA):
+ * 1. Isolated groups cache their tile composites (TREE_TILE_FULL); editing outside a group
+ *    hits the group's cached tiles without recomposing its children.
+ * 2. Moving a layer inside an isolated group uses splitting points (TREE_TILE_BELOW / ABOVE)
+ *    and leaves unrelated sibling groups cached.
+ * 3. Every step matches the independent per-pixel reference (compose_ref_region) within 1/255. */
+#define PC_MEM_TAG MEM_MISC
+#include "engine.h"
+#include "compose_ref.h"
+#include "plat.h"
+#include "trace/trace.h"
+#include <stdio.h>
+#include <stdlib.h>
+
+static int g_fail;
+
+static void check(bool ok, const char *what) {
+	printf("  %-68s %s\n", what, ok ? "ok" : "FAIL");
+	if (!ok) g_fail++;
+}
+
+static void stroke(Session *s, double x0, double y0, double x1, double y1, float r, float g, float b) {
+	session_set_tool(s, TOOL_BRUSH);
+	s->fg[0] = r; s->fg[1] = g; s->fg[2] = b; s->fg[3] = 1.0f;
+	tool_down(s, x0, y0, 1.0f, 0);
+	for (int i = 1; i <= 8; i++)
+		tool_move(s, x0 + (x1 - x0) * i / 8.0, y0 + (y1 - y0) * i / 8.0, 1.0f, 0);
+	tool_up(s, x1, y1, 0);
+}
+
+static long long diff_vs_ref(const Session *s, int tol) {
+	const Document *d = s->doc;
+	float *buf = pc_alloc((size_t)d->w * d->h * 4 * sizeof(float), MEM_SCRATCH);
+	uint8_t *ref = pc_alloc((size_t)d->w * d->h * 4, MEM_SCRATCH);
+	compose_ref_region(d, rect_make(0, 0, d->w, d->h), 0, buf);
+	compose_store_premul_rgba8(ref, d->w, 0, 0, d->w, d->h, buf);
+	size_t n = (size_t)d->w * d->h * 4;
+	long long diff = 0;
+	for (size_t i = 0; i < n; i++)
+		diff += abs((int)s->cache.lvl[0][i] - (int)ref[i]) > tol;
+	pc_free(ref);
+	pc_free(buf);
+	return diff;
+}
+
+int main(void) {
+	par_init(); trace_init();
+	printf("test_tree_cache: cached layer tree & splitting points\n");
+
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 512, 512, 0, "tree-cache");
+	s.brush.size = 32;
+
+	/* Isolated group A (Normal blend, 2 layers inside) */
+	cmd_run(&s, "layer.new");
+	stroke(&s, 40, 40, 220, 220, 0.9f, 0.2f, 0.2f);
+	cmd_run(&s, "layer.new");
+	stroke(&s, 60, 200, 240, 60, 0.2f, 0.8f, 0.2f);
+	layer_select(&s, 1);
+	layer_select_toggle(&s, 2);
+	int gA = layer_group_selected(&s);
+	doc_layer_mut(s.doc, gA)->blend = BLEND_NORMAL;
+	doc_layer_mut(s.doc, gA)->opacity = 0.9f;
+
+	/* Isolated group B (Normal blend, 3 layers inside: bottom, mid, top) */
+	for (int k = 0; k < 3; k++) {
+		cmd_run(&s, "layer.new");
+		stroke(&s, 260, 60 + k * 40, 460, 240 + k * 40, 0.2f + 0.3f * k, 0.3f, 0.9f);
+	}
+	int b0 = s.doc->nlayers - 3;
+	layer_select(&s, b0);
+	layer_select_toggle(&s, b0 + 1);
+	layer_select_toggle(&s, b0 + 2);
+	int gB = layer_group_selected(&s);
+	doc_layer_mut(s.doc, gB)->blend = BLEND_NORMAL;
+	int mid_idx = gB - 2;
+
+	/* Top-level layer above both groups */
+	s.doc->active = s.doc->nlayers - 1;
+	cmd_run(&s, "layer.new");
+	stroke(&s, 20, 400, 480, 440, 0.1f, 0.1f, 0.8f);
+
+	cache_invalidate_all(&s.cache);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(diff_vs_ref(&s, 1) == 0, "initial composite with isolated groups matches reference");
+	check(s.cache.tree.misses > 0, "group tree tiles populated on initial compose");
+
+	/* Edit top-level layer: GroupA and GroupB must hit TREE_TILE_FULL! */
+	long h0 = s.cache.tree.hits;
+	stroke(&s, 40, 420, 460, 460, 0.8f, 0.8f, 0.1f);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	long hits_after_top = s.cache.tree.hits - h0;
+	check(hits_after_top > 0, "editing top-level layer hits cached group tiles");
+	check(diff_vs_ref(&s, 1) == 0, "composite after top-level edit matches reference");
+
+	/* Move middle layer inside GroupB: uses splitting points inside GroupB and hits GroupA! */
+	layer_select(&s, mid_idx);
+	session_set_tool(&s, TOOL_MOVE);
+	long bh0 = s.cache.tree.below_hits, ah0 = s.cache.tree.above_hits;
+	tool_down(&s, 350, 180, 1.0f, 0);
+	for (int step = 1; step <= 4; step++) {
+		tool_move(&s, 350 + step * 10, 180 + step * 5, 1.0f, 0);
+		while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+		check(diff_vs_ref(&s, 1) == 0, "mid-drag inside GroupB matches reference");
+	}
+	check(s.cache.tree.below_hits > bh0, "drag inside GroupB hit TREE_TILE_BELOW");
+	check(s.cache.tree.above_hits > ah0, "drag inside GroupB hit TREE_TILE_ABOVE");
+	tool_up(&s, 390, 200, 0);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(diff_vs_ref(&s, 1) == 0, "post-drag composite matches reference");
+
+	session_close_document(&s);
+	printf("test_tree_cache: %s\n", g_fail ? "FAILED" : "OK");
+	return g_fail ? 1 : 0;
+}

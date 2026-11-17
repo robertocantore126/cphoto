@@ -193,12 +193,14 @@ void cache_init(CompCache *c, int w, int h) {
 	c->pending = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
 	if (dense_from > 0) c->bg_dirty = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
 	c->idx_dirty = true;
+	tree_cache_init(&c->tree, COMP_TREE_CACHE_MAX_BYTES);
 	cache_invalidate_all(c);
 }
 
 void cache_free(CompCache *c) {
 	cache_async_stop(c);
 	cache_backdrop_end(c);
+	tree_cache_free(&c->tree);
 	comp_tile_cache_free(c);
 	for (int k = 0; k < c->levels; k++) xfree(c->lvl[k]);
 	xfree(c->dirty);
@@ -213,8 +215,9 @@ void cache_invalidate(CompCache *c, Rect r) {
 	cache_async_wait(c);
 	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
 	if (rect_is_empty(r)) return;
-	if (c->bd && c->idx_tiles && !c->idx_dirty) c->idx_bd_dirty = true;
+	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
 	else c->idx_dirty = true;
+	if (!c->edit_active) tree_cache_inval_rect(&c->tree, r, TREE_TILE_FULL);
 	comp_tile_cache_inval(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
@@ -224,9 +227,32 @@ void cache_invalidate(CompCache *c, Rect r) {
 		}
 }
 
+void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rect r) {
+	cache_async_wait(c);
+	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
+	if (rect_is_empty(r)) return;
+	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
+	else c->idx_dirty = true;
+	uint64_t pid = l ? l->parent_id : 0;
+	for (int guard = 0; pid != 0 && guard < 32; guard++) {
+		tree_cache_inval_node_rect(&c->tree, pid, r);
+		int g = doc_find_layer_by_id(d, pid);
+		if (g < 0) break;
+		pid = d->layers[g]->parent_id;
+	}
+	tree_cache_inval_node_rect(&c->tree, 0, r);
+	comp_tile_cache_inval(c, r);
+	int x0 = tile_of(r.x0), x1 = tile_of(r.x1 - 1);
+	int y0 = tile_of(r.y0), y1 = tile_of(r.y1 - 1);
+	for (int ty = y0; ty <= y1; ty++)
+		for (int tx = x0; tx <= x1; tx++)
+			c->dirty[ty * c->tw + tx] = 1;
+}
+
 void cache_invalidate_all(CompCache *c) {
 	cache_async_wait(c);
 	c->idx_dirty = true;
+	tree_cache_inval_all(&c->tree);
 	comp_tile_cache_inval_all(c);
 	memset(c->dirty, 1, (size_t)c->tw * c->th);
 	if (c->bg_dirty) memset(c->bg_dirty, 1, (size_t)c->tw * c->th);
@@ -336,13 +362,13 @@ static void ensure_layer_index(CompCache *c, const Document *d) {
 	if (!d || d->nlayers <= 0 || c->tw <= 0 || c->th <= 0) return;
 	int words = (d->nlayers + 63) >> 6;
 	if (!c->idx_dirty && c->idx_tiles && c->idx_nlayers == d->nlayers && c->idx_tw == c->tw && c->idx_th == c->th) {
-		if (!c->idx_bd_dirty) return;
-		if (c->bd && c->bd_lo >= 0 && c->bd_hi < d->nlayers && idx_update_range(c, d, c->bd_lo, c->bd_hi)) {
-			c->idx_bd_dirty = false;
+		if (!c->idx_edit_dirty) return;
+		if (c->edit_active && c->edit_lo >= 0 && c->edit_hi < d->nlayers && idx_update_range(c, d, c->edit_lo, c->edit_hi)) {
+			c->idx_edit_dirty = false;
 			return;
 		}
 	}
-	c->idx_bd_dirty = false;
+	c->idx_edit_dirty = false;
 	size_t ntiles = (size_t)c->tw * c->th;
 	if (!c->idx_tiles || c->idx_words != words || c->idx_tw != c->tw || c->idx_th != c->th) {
 		xfree(c->idx_tiles);
@@ -601,7 +627,7 @@ static void refine_band(void *ctx, int i) {
 /* Composes some pending tiles at full resolution, those in view first: as many as fit budget_ms by
  * the measured cost per tile (at least one). Returns false when there was nothing to do. */
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
-	if (!c->pending || !d || c->bd || c->dense_from > 0 || !c->lvl[0]) return false;
+	if (!c->pending || !d || c->edit_active || c->dense_from > 0 || !c->lvl[0]) return false;
 	ensure_layer_index(c, d);
 	if (c->refine_ms <= 0.0f) c->refine_ms = 8.0f;
 	int want = iclamp((int)(budget_ms / c->refine_ms), 1, 64), n = 0, total = c->tw * c->th;
@@ -700,7 +726,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 	if (c->dense_from > 0 && disp_L < c->dense_from) return rect_union(update_tiled_view(c, d, disp_L), extra);
 	bool prog = c->progressive && c->pending && c->dense_from == 0;
 	if (prog) pending_to_dirty(c, disp_L);
-	bool bd_vis_only = c->bd && !rect_is_empty(rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h)));
+	bool bd_vis_only = c->edit_active && !rect_is_empty(rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h)));
 	int count = 0;
 	for (int i = 0; i < c->tw * c->th; i++)
 		if (c->dirty[i] && (!bd_vis_only || tile_in_view(c, i))) count++;
@@ -718,17 +744,17 @@ Rect cache_update(CompCache *c, const Document *d) {
 		if (pass == 0) in_view_count = count;
 	}
 	int L = c->dense_from;
-	if (c->bd && c->bd_layer > 0 && c->bd_layer < d->nlayers && d->layers[c->bd_layer]->id == c->bd_id)
-		L = imax(c->bd_level, c->dense_from);
+	if (c->edit_active && c->edit_hi < d->nlayers)
+		L = imax(c->edit_level, c->dense_from);
 	else if (c->dense_from > 0 && disp_L > c->dense_from)
 		L = disp_L;
 	/* zoomed out, the canvas shows level disp_L only: compose the tiles there (1/4^L of the work)
 	 * and leave the full resolution to cache_refine_step */
-	bool fast = prog && !c->bd && L == 0 && disp_L >= 1;
+	bool fast = prog && !c->edit_active && L == 0 && disp_L >= 1;
 	if (fast) L = imin(disp_L, PROG_MAX_LEVEL);
 	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers,
-		c->bd ? ", over a drag backdrop" : fast ? ", preview (refined later)" : "");
-	if (!c->bd && c->slice_ms > 0.0f && count > in_view_count && count > 16) {
+		c->edit_active ? ", cached tree split" : fast ? ", preview (refined later)" : "");
+	if (!c->edit_active && c->slice_ms > 0.0f && count > in_view_count && count > 16) {
 		uint64_t t0 = plat_ticks(), budget = (uint64_t)(c->slice_ms * (double)plat_tick_freq() / 1000.0);
 		int done = 0;
 		while (done < count) {
@@ -751,7 +777,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 	for (int i = 0; i < count; i++) {
 		int idx = list[i];
 		changed = rect_union(changed, tile_rect(idx % c->tw, idx / c->tw));
-		if (prog && !c->bd) c->pending[idx] = (uint8_t)L; /* 0: exact */
+		if (prog && !c->edit_active) c->pending[idx] = (uint8_t)L; /* 0: exact */
 	}
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
 	cache_refresh_mips(c, L, changed);

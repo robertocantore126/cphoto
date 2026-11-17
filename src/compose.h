@@ -5,6 +5,7 @@
 #define PC_COMPOSE_H
 
 #include "doc.h"
+#include "compose_tree.h"
 
 /* Straight RGBA f32 of the visible layer stack over transparency, rect_w*rect_h*4 floats. */
 void compose_region(const Document *d, Rect r, float *out);
@@ -36,25 +37,18 @@ typedef struct {
 	int *list;         /* cache_update's work list, one slot per tile */
 	Rect mip_dirty;    /* level-0 region whose mips are stale */
 	int generation;    /* bumps on every update that changed pixels */
-	/* The backdrop of an interactive move (cache_backdrop_begin): per tile, the composite of the
-	 * layers below the moving one, kept in float so continuing from it gives the same bytes. */
-	int bd_layer;      /* index of the moving top-level layer; 0: off */
-	uint64_t bd_id;
-	float **bd;        /* per tile, NULL until that tile is first composed */
-	float *bd_slab;    /* room for bd_cap tiles, allocated once when the drag begins */
-	int bd_cap;
-	size_t bd_tile_floats;
-	volatile long bd_used;
-	/* the layers from ab_from to the top flattened once per tile (same slots as bd_slab), when they
-	 * all blend with Normal; NULL when not. Within a level of exact: recomposed at the end. */
-	int ab_from;
-	float *ab_slab;
-	volatile long ab_tiles; /* tile composes that used it (for the gate) */
+	/* Cached layer tree + splitting points (Step 2, premultiplied u16 RGBA). */
+	TreeCache tree;
+	bool edit_active;
+	uint64_t edit_group;
+	uint64_t edit_id;
+	int edit_lo, edit_hi;
+	int edit_ab_from;
 	/* The pyramid level the canvas shows (the app sets it every frame). A drag composes at it,
-	 * sampling each document pixel nearest, straight into lvl[bd_level]; those tiles are marked in
+	 * sampling each document pixel nearest, straight into lvl[edit_level]; those tiles are marked in
 	 * lowres and composed again at full resolution when the drag ends. */
 	int preview_level;
-	int bd_level;
+	int edit_level;
 	uint8_t *lowres;
 	/* D1: tiled display cache for giant documents (>512 MB mip pyramid). */
 	int dense_from;    /* finest level kept densely in lvl[] (0 when doc fits) */
@@ -71,8 +65,7 @@ typedef struct {
 	int idx_nlayers, idx_tw, idx_th, idx_words;
 	uint64_t *idx_tiles;
 	bool idx_dirty;
-	bool idx_bd_dirty;
-	int bd_lo, bd_hi;
+	bool idx_edit_dirty;
 	float slice_ms;    /* if > 0, cache_update yields after this many ms and sets slice_pending */
 	bool slice_pending;
 	void *async;       /* CompAsync*: off-UI-thread background refinement worker */
@@ -105,6 +98,7 @@ void cache_refresh_mips(CompCache *c, int L, Rect changed);
 void cache_init(CompCache *c, int w, int h);
 void cache_free(CompCache *c);
 void cache_invalidate(CompCache *c, Rect r);
+void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
 void cache_invalidate_all(CompCache *c);
 /* Recompose the dirty tiles (in parallel) and refresh their mips. Returns the document rect that
  * changed (empty if nothing did). */

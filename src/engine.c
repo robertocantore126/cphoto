@@ -533,10 +533,12 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		if (d->active >= 16 && cphoto_env_on("CPHOTO_STROKE_BACKDROP")) cache_backdrop_begin(&s->cache, d, d->active);
 		if ((mods & KMOD_SHIFT) && s->has_last_paint) { /* Shift-click: straight line from the last stroke */
 			StrokePoint a = { s->last_paint_x, s->last_paint_y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
-			session_invalidate(s, stroke_add(&s->stroke, a, target));
+			Rect sr = rect_isect(stroke_add(&s->stroke, a, target), doc_bounds(d));
+			if (!rect_is_empty(sr)) { cache_invalidate_layer(&s->cache, d, ml, sr); s->damage = rect_union(s->damage, sr); }
 		}
 		StrokePoint p = { x, y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
-		session_invalidate(s, stroke_add(&s->stroke, p, target));
+		Rect sr = rect_isect(stroke_add(&s->stroke, p, target), doc_bounds(d));
+		if (!rect_is_empty(sr)) { cache_invalidate_layer(&s->cache, d, ml, sr); s->damage = rect_union(s->damage, sr); }
 		return;
 	}
 	case TOOL_MOVE:
@@ -636,7 +638,8 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
 		Layer *ml = doc_active_mut(d);
 		StrokePoint p = { x, y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
-		session_invalidate(s, stroke_add(&s->stroke, p, s->stroke.mask_mode ? &ml->mask : &ml->pixels));
+		Rect sr = rect_isect(stroke_add(&s->stroke, p, s->stroke.mask_mode ? &ml->mask : &ml->pixels), doc_bounds(d));
+		if (!rect_is_empty(sr)) { cache_invalidate_layer(&s->cache, d, ml, sr); s->damage = rect_union(s->damage, sr); }
 		break;
 	}
 	case TOOL_MOVE: {
