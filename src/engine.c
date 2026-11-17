@@ -115,6 +115,7 @@ static void history_clear(Session *s) {
 }
 
 void session_close_document(Session *s) {
+	cache_async_stop(&s->cache);
 	tool_cancel(s);
 	history_clear(s);
 	s->fade_eligible = false;
@@ -827,6 +828,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 }
 
 void tool_down(Session *s, double x, double y, float pressure, int mods) {
+	cache_async_wait(&s->cache);
 	PC_ZONE_BEGIN("tool.down", CAT_CPU);
 	if (s->doc) PC_ZONE_NOTE("%s on layer %d of %d, view level %d, at %.0f,%.0f", tool_name(s->tool), s->doc->active,
 		s->doc->nlayers, s->cache.preview_level, x, y);
@@ -836,6 +838,7 @@ void tool_down(Session *s, double x, double y, float pressure, int mods) {
 }
 
 void tool_move(Session *s, double x, double y, float pressure, int mods) {
+	cache_async_wait(&s->cache);
 	PC_ZONE_BEGIN("tool.move", CAT_CPU);
 	tool_move_impl(s, x, y, pressure, mods);
 	PC_COUNT(C_INPUT_EVENTS, 1);
@@ -843,6 +846,7 @@ void tool_move(Session *s, double x, double y, float pressure, int mods) {
 }
 
 void tool_up(Session *s, double x, double y, int mods) {
+	cache_async_wait(&s->cache);
 	PC_ZONE_BEGIN("tool.up", CAT_CPU);
 	if (s->doc) PC_ZONE_NOTE("%s on layer %d of %d", tool_name(s->drag_tool), s->doc->active, s->doc->nlayers);
 	tool_up_impl(s, x, y, mods);
@@ -915,6 +919,7 @@ void default_colors(Session *s) {
 
 
 void layer_set_visible(Session *s, int i, bool v) {
+	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i].visible == v) return;
 	Layer *l = &s->doc->layers[i];
 	l->visible = v;
@@ -924,6 +929,7 @@ void layer_set_visible(Session *s, int i, bool v) {
 }
 
 void layer_set_opacity(Session *s, int i, float o, bool commit) {
+	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
 	o = fclamp(o, 0, 1);
 	Layer *l = &s->doc->layers[i];
@@ -936,6 +942,7 @@ void layer_set_opacity(Session *s, int i, float o, bool commit) {
 }
 
 void layer_set_fill(Session *s, int i, float o, bool commit) {
+	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
 	o = fclamp(o, 0, 1);
 	if (s->doc->layers[i].fill_opacity != o) {
@@ -948,6 +955,7 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 }
 
 void layer_set_blend(Session *s, int i, BlendMode m) {
+	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i].blend == m) return;
 	s->doc->layers[i].blend = m;
 	session_invalidate_layer(s, &s->doc->layers[i]);
@@ -1528,6 +1536,7 @@ bool cmd_enabled(Session *s, const char *id) {
 }
 
 bool cmd_run(Session *s, const char *id) {
+	cache_async_wait(&s->cache);
 	const Command *c = cmd_find(id);
 	if (!c || (c->enabled && !c->enabled(s))) return false;
 	if (s->dragging && s->drag_tool == TOOL_MOVE) return false; /* the moving layer is shown shifted until release */

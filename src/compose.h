@@ -92,6 +92,8 @@ void cache_async_kick(CompCache *c, const Document *d);
 void cache_async_wait(CompCache *c);
 void cache_async_stop(CompCache *c);
 bool cache_async_poll(CompCache *c);
+bool cache_async_busy(const CompCache *c);
+bool cache_async_cancelled(const CompCache *c);
 void comp_tile_cache_free(CompCache *c);
 void comp_tile_cache_inval(CompCache *c, Rect r);
 void comp_tile_cache_inval_all(CompCache *c);

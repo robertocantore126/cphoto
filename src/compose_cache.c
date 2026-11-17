@@ -444,11 +444,18 @@ bool cache_step_bg(CompCache *c, const Document *d, int max_tiles) {
 	}
 	if (!n) return false;
 	Rect changed = { 0, 0, 0, 0 };
+	int done = 0;
 	for (int i = 0; i < n; i++) {
+		if (cache_async_cancelled(c)) {
+			for (int j = i; j < n; j++) c->bg_dirty[c->list[j]] = 1;
+			break;
+		}
 		int t = c->list[i], tx = t % c->tw, ty = t / c->tw;
 		cache_compose_level_tile(c, d, tx, ty, L, NULL, 0);
 		changed = rect_union(changed, tile_rect(tx, ty));
+		done++;
 	}
+	if (!done) return false;
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
 	if (!rect_is_empty(changed)) cache_refresh_mips(c, L, changed);
 	c->refined = rect_union(c->refined, changed);
@@ -607,8 +614,15 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 	PC_ZONE_BEGIN("compose.refine_step", CAT_CPU);
 	PC_ZONE_NOTE("%d tiles, %d layers", n, d->nlayers);
 	uint64_t t0 = plat_ticks();
-	ComposeJob job = { c, d, c->list, 0 };
-	par_for(n * REFINE_BANDS, refine_band, &job);
+	int done = 0;
+	while (done < n && !cache_async_cancelled(c)) {
+		int batch = imin(4, n - done);
+		ComposeJob job = { c, d, c->list + done, 0 };
+		par_for(batch * REFINE_BANDS, refine_band, &job);
+		done += batch;
+	}
+	n = done;
+	if (!n) { PC_ZONE_END(); return false; }
 	/* each tile's levels under the one it was previewed at follow level 0 now; that level and the
 	 * ones above keep the preview until every pending tile is refined, then all change in one frame
 	 * (refreshed tile by tile, the canvas showed a patchwork of preview and refined tiles) */

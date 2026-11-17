@@ -669,7 +669,8 @@ void app_tick(App *a) {
 	if (a->s.doc && !a->s.dragging) {
 		if (!cphoto_env_on("CPHOTO_SYNC_COMPOSE")) {
 			cache_async_poll(&a->s.cache);
-			if (cache_bg_pending(&a->s.cache) || cache_refine_pending(&a->s.cache))
+			if (!cache_async_busy(&a->s.cache) &&
+				(cache_bg_pending(&a->s.cache) || cache_refine_pending(&a->s.cache)))
 				cache_async_kick(&a->s.cache, a->s.doc);
 		} else {
 			uint64_t t0 = plat_ticks(), budget = plat_tick_freq() * 12 / 1000;

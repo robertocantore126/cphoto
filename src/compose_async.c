@@ -10,6 +10,7 @@ typedef struct {
 	const Document *doc;
 	volatile long stop;
 	volatile long busy;
+	volatile long cancel;
 	volatile long pending_kick;
 	volatile long has_updates;
 	volatile long exited;
@@ -31,6 +32,7 @@ static void async_worker(void *ctx) {
 			}
 			const Document *d = a->doc;
 			a->pending_kick = 0;
+			a->cancel = 0;
 			a->busy = 1;
 			plat_rw_exclusive_done(&a->lock);
 
@@ -43,11 +45,11 @@ static void async_worker(void *ctx) {
 			plat_rw_exclusive(&a->lock);
 			a->busy = 0;
 			if (did) a->has_updates = 1;
-			if (!a->stop && did && (cache_bg_pending(a->cache) || cache_refine_pending(a->cache)))
+			if (!a->stop && !a->cancel && did && (cache_bg_pending(a->cache) || cache_refine_pending(a->cache)))
 				a->pending_kick = 1;
 			plat_event_set(a->done);
 			plat_rw_exclusive_done(&a->lock);
-			if (!did) break;
+			if (!did || a->cancel) break;
 		}
 	}
 exit_thread:
@@ -85,6 +87,7 @@ void cache_async_wait(CompCache *c) {
 	CompAsync *a = c ? (CompAsync *)c->async : NULL;
 	if (!a) return;
 	plat_rw_exclusive(&a->lock);
+	a->cancel = 1;
 	a->pending_kick = 0;
 	while (a->busy) {
 		plat_rw_exclusive_done(&a->lock);
@@ -99,6 +102,7 @@ void cache_async_stop(CompCache *c) {
 	if (!a) return;
 	plat_rw_exclusive(&a->lock);
 	a->stop = 1;
+	a->cancel = 1;
 	a->pending_kick = 0;
 	while (a->busy) {
 		plat_rw_exclusive_done(&a->lock);
@@ -122,6 +126,20 @@ bool cache_async_poll(CompCache *c) {
 	a->has_updates = 0;
 	plat_rw_exclusive_done(&a->lock);
 	return u;
+}
+
+bool cache_async_busy(const CompCache *c) {
+	CompAsync *a = c ? (CompAsync *)c->async : NULL;
+	if (!a) return false;
+	plat_rw_exclusive(&a->lock);
+	bool b = a->busy != 0 || a->pending_kick != 0;
+	plat_rw_exclusive_done(&a->lock);
+	return b;
+}
+
+bool cache_async_cancelled(const CompCache *c) {
+	CompAsync *a = c ? (CompAsync *)c->async : NULL;
+	return a && a->cancel != 0;
 }
 
 static bool gpu_can_compose_doc(const Document *d) {

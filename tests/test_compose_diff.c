@@ -11,6 +11,7 @@
  * Self-check (LEZIONI V3): a pixel changed behind the cache's back must make the comparison fail. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "compose_ref.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
@@ -35,20 +36,19 @@ static void ref_tile_fn(void *ctx, int i) {
 	int tx = i % j->tw, ty = i / j->tw;
 	Rect r = rect_isect(tile_rect(tx, ty), rect_make(0, 0, j->d->w, j->d->h));
 	int w = rect_w(r), h = rect_h(r);
-	float *buf = compose_scratch((size_t)w * h * 4);
-	compose_region(j->d, r, buf);
+	float *buf = pc_alloc((size_t)w * h * 4 * sizeof(float), MEM_SCRATCH);
+	compose_ref_region(j->d, r, 0, buf);
 	compose_store_premul_rgba8(j->out, j->d->w, r.x0, r.y0, w, h, buf);
+	pc_free(buf);
 }
 
-/* Bytes of the cached composite that differ from a from-scratch unindexed compose_region. */
+/* Bytes of the cached composite that differ from the independent per-pixel reference. */
 static long long stale_bytes(void) {
 	settle();
 	cache_refine_all(&g_s.cache, g_s.doc); /* progressive display: what the canvas ends up with */
 	size_t n = (size_t)g_s.doc->w * g_s.doc->h * 4;
-	compose_set_cover_skip(false);
 	RefJob job = { g_s.doc, g_fresh, g_s.cache.tw };
 	par_for(g_s.cache.tw * g_s.cache.th, ref_tile_fn, &job);
-	compose_set_cover_skip(true);
 	long long diff = 0;
 	for (size_t i = 0; i < n; i++) diff += g_s.cache.lvl[0][i] != g_fresh[i];
 	return diff;
@@ -132,57 +132,60 @@ static long long drag_stale_bytes(void) {
 	settle();
 	CompCache *c = &g_s.cache;
 	size_t n = (size_t)g_s.doc->w * g_s.doc->h * 4;
-	uint8_t *keep = xmalloc(n);
-	memcpy(keep, c->lvl[0], n);
-	int k = c->bd_layer;
 	int tol = c->ab_slab ? 1 : 0;
-	c->bd_layer = 0;
-	compose_set_cover_skip(false);
-	cache_invalidate_all(c);
-	settle();
-	compose_set_cover_skip(true);
-	c->bd_layer = k;
+	RefJob job = { g_s.doc, g_fresh, c->tw };
+	par_for(c->tw * c->th, ref_tile_fn, &job);
 	long long diff = 0;
-	for (size_t i = 0; i < n; i++) diff += abs((int)keep[i] - (int)c->lvl[0][i]) > tol;
-	xfree(keep);
+	for (size_t i = 0; i < n; i++) diff += abs((int)c->lvl[0][i] - (int)g_fresh[i]) > tol;
 	return diff;
 }
 
+typedef struct { const Document *d; uint8_t *out; int tw, lw, lh, level; } RefLvlJob;
+
+static void ref_lvl_tile_fn(void *ctx, int i) {
+	RefLvlJob *j = ctx;
+	int tx = i % j->tw, ty = i / j->tw;
+	int m = (1 << j->level) - 1;
+	Rect dr = rect_isect(tile_rect(tx, ty), rect_make(0, 0, j->d->w, j->d->h));
+	Rect lr = rect_make(dr.x0 >> j->level, dr.y0 >> j->level, (dr.x1 + m) >> j->level, (dr.y1 + m) >> j->level);
+	lr = rect_isect(lr, rect_make(0, 0, j->lw, j->lh));
+	int w = rect_w(lr), h = rect_h(lr);
+	if (w <= 0 || h <= 0) return;
+	float *buf = pc_alloc((size_t)w * h * 4 * sizeof(float), MEM_SCRATCH);
+	compose_ref_region(j->d, lr, j->level, buf);
+	compose_store_premul_rgba8(j->out, j->lw, lr.x0, lr.y0, w, h, buf);
+	pc_free(buf);
+}
+
 /* Mid-drag at pyramid level L (a zoomed-out view): each pixel of lvl[L] is the document pixel at
- * (x << L, y << L), nearest, so it must equal that pixel of a full composite made with the backdrop
- * off (one level off where the top was flattened). Returns the bytes outside that. */
+ * (x << L, y << L), nearest, so it must equal the independent per-pixel reference at level L
+ * (one level off where the top was flattened). Returns the bytes outside that. */
 static long long drag_level_stale_bytes(int L) {
 	settle();
 	CompCache *c = &g_s.cache;
 	int lw = c->lw[L], lh = c->lh[L];
 	size_t nl = (size_t)lw * lh * 4;
-	uint8_t *keep = xmalloc(nl);
-	memcpy(keep, c->lvl[L], nl);
-	/* only the tiles the drag composed at the level hold samples; the rest hold the mip average */
+	uint8_t *ref = xmalloc(nl);
+	memset(ref, 0, nl);
 	uint8_t *lowres = xmalloc((size_t)c->tw * c->th);
 	bool low = false;
-	/* (and the tiles the progressive display composed at L: the same nearest samples) */
 	for (int i = 0; i < c->tw * c->th; i++) {
 		lowres[i] = (c->lowres && c->lowres[i]) || (c->progressive && c->pending && c->pending[i] == L);
 		low |= lowres[i] != 0;
 	}
-	int k = c->bd_layer, tol = c->ab_slab ? 1 : 0;
-	c->bd_layer = 0;
-	compose_set_cover_skip(false);
-	cache_invalidate_all(c);
-	settle();
-	compose_set_cover_skip(true);
-	c->bd_layer = k;
+	int tol = c->ab_slab ? 1 : 0;
+	RefLvlJob job = { g_s.doc, ref, c->tw, lw, lh, L };
+	par_for(c->tw * c->th, ref_lvl_tile_fn, &job);
 	long long diff = low ? 0 : -1; /* -1: no tile was composed at the level */
 	for (int y = 0; y < lh && diff >= 0; y++)
 		for (int x = 0; x < lw; x++)
 			for (int ch = 0; ch < 4 && lowres[tile_of(y << L) * c->tw + tile_of(x << L)]; ch++) {
-				int a = keep[((size_t)y * lw + x) * 4 + ch];
-				int b = c->lvl[0][(((size_t)(y << L)) * c->w + ((size_t)x << L)) * 4 + ch];
+				int a = c->lvl[L][((size_t)y * lw + x) * 4 + ch];
+				int b = ref[((size_t)y * lw + x) * 4 + ch];
 				diff += abs(a - b) > tol;
 			}
 	xfree(lowres);
-	xfree(keep);
+	xfree(ref);
 	return diff;
 }
 
@@ -658,10 +661,8 @@ int main(void) {
 		while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 		size_t n = (size_t)1024 * 1024 * 4;
 		uint8_t *ref = xmalloc(n);
-		compose_set_cover_skip(false);
 		RefJob job = { s.doc, ref, s.cache.tw };
 		par_for(s.cache.tw * s.cache.th, ref_tile_fn, &job);
-		compose_set_cover_skip(true);
 		long long diff = 0;
 		for (size_t i = 0; i < n; i++) diff += s.cache.lvl[0][i] != ref[i];
 		const uint8_t *bg = cache_px(&s.cache, 0, 500, 500);

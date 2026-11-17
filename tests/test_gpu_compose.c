@@ -1,6 +1,7 @@
 /* Differential gate (E5): D3D11 GPU compositor vs CPU reference compose_region(). */
 #define PC_MEM_TAG MEM_MISC
 #include "compose.h"
+#include "compose_ref.h"
 #include "doc.h"
 #include "ops.h"
 #include "trace/trace.h"
@@ -67,7 +68,7 @@ int main(void) {
 	for (int m = BLEND_NORMAL; m < BLEND_COUNT; m++) {
 		if (m == BLEND_DISSOLVE) continue;
 		d->layers[1].blend = (BlendMode)m;
-		compose_region(d, r, cpu);
+		compose_ref_region(d, r, 0, cpu);
 		bool used_gpu = compose_region_gpu(d, r, gpu);
 		if (!used_gpu) {
 			check(false, "GPU compositor initialised and ran");
@@ -94,7 +95,7 @@ int main(void) {
 	l2.opacity = 0.9f;
 	d->layers[1].blend = BLEND_NORMAL;
 	doc_insert_layer(d, d->nlayers, &l2);
-	compose_region(d, r, cpu);
+	compose_ref_region(d, r, 0, cpu);
 	bool used_gpu = compose_region_gpu(d, r, gpu);
 	float clip_diff = max_diff(cpu, gpu, (size_t)W * H * 4);
 	snprintf(msg, sizeof msg, "clipping mask matches CPU (diff %.6f)", clip_diff);
@@ -107,9 +108,10 @@ int main(void) {
 	adj.adjust = adjust_default(ADJ_INVERT);
 	doc_insert_layer(d, d->nlayers, &adj);
 	used_gpu = compose_region_gpu(d, r, gpu);
-	compose_region(d, r, cpu);
-	check(!used_gpu && max_diff(cpu, gpu, (size_t)W * H * 4) == 0.0f,
-		"adjustment layer falls back cleanly to CPU");
+	compose_ref_region(d, r, 0, cpu);
+	float fb_diff = max_diff(cpu, gpu, (size_t)W * H * 4);
+	snprintf(msg, sizeof msg, "adjustment layer falls back cleanly to CPU (diff %.6f)", fb_diff);
+	check(!used_gpu && fb_diff <= 1e-6f, msg);
 
 	xfree(cpu);
 	xfree(gpu);

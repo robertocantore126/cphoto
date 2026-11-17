@@ -266,6 +266,7 @@ void app_transform_poll(App *a) {
 	}
 	TfBgWork *w = g_bg_tf;
 	g_bg_tf = NULL;
+	cache_async_wait(&a->s.cache);
 	tf_preview_end(a);
 	if (!engine_transform_bg_finish(&a->s, w))
 		engine_transform_chain_abort(&a->s);
