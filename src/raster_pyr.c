@@ -6,6 +6,8 @@
 struct SurfacePyr {
 	volatile long refs;
 	Surface lvl[2]; /* [0] = 1/4 res (shift 2), [1] = 1/16 res (shift 4), RGBA8 */
+	int *dirty_tx, *dirty_ty;
+	int ndirty, capdirty;
 	bool built;
 };
 
@@ -18,7 +20,48 @@ void surface_pyr_release(SurfacePyr *p) {
 	if (!p || plat_dec(&p->refs) > 0) return;
 	surface_free(&p->lvl[0]);
 	surface_free(&p->lvl[1]);
+	xfree(p->dirty_tx);
+	xfree(p->dirty_ty);
 	xfree(p);
+}
+
+void surface_pyr_inval_tile(Surface *s, int tx, int ty) {
+	if (!s || !s->pyr || !s->pyr->built) return;
+	SurfacePyr *p = s->pyr;
+	if (p->refs > 1) {
+		SurfacePyr *np = xcalloc(1, sizeof *np);
+		np->refs = 1;
+		surface_clone(&np->lvl[0], &p->lvl[0]);
+		surface_clone(&np->lvl[1], &p->lvl[1]);
+		np->built = p->built;
+		if (p->ndirty > 0) {
+			np->capdirty = p->ndirty + 8;
+			np->dirty_tx = xmalloc((size_t)np->capdirty * sizeof(int));
+			np->dirty_ty = xmalloc((size_t)np->capdirty * sizeof(int));
+			memcpy(np->dirty_tx, p->dirty_tx, (size_t)p->ndirty * sizeof(int));
+			memcpy(np->dirty_ty, p->dirty_ty, (size_t)p->ndirty * sizeof(int));
+			np->ndirty = p->ndirty;
+		}
+		surface_pyr_release(p);
+		s->pyr = np;
+		p = np;
+	}
+	for (int i = p->ndirty - 1; i >= 0 && i >= p->ndirty - 8; i--) {
+		if (p->dirty_tx[i] == tx && p->dirty_ty[i] == ty) return;
+	}
+	if (p->ndirty >= 256) {
+		p->built = false;
+		p->ndirty = 0;
+		return;
+	}
+	if (p->ndirty == p->capdirty) {
+		p->capdirty = p->capdirty ? p->capdirty * 2 : 16;
+		p->dirty_tx = xrealloc(p->dirty_tx, (size_t)p->capdirty * sizeof(int));
+		p->dirty_ty = xrealloc(p->dirty_ty, (size_t)p->capdirty * sizeof(int));
+	}
+	p->dirty_tx[p->ndirty] = tx;
+	p->dirty_ty[p->ndirty] = ty;
+	p->ndirty++;
 }
 
 static inline int floor_shr(int v, int s) {
@@ -79,7 +122,17 @@ static void downsample_tile(const Surface *src, Tile *t, int tx, int ty, Surface
 
 void surface_pyr_ensure(const Surface *s) {
 	if (!cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID") || !s || s->count <= 0) return;
-	if (s->pyr && s->pyr->built) return;
+	if (s->pyr && s->pyr->built) {
+		SurfacePyr *p = s->pyr;
+		if (p->ndirty == 0) return;
+		for (int i = 0; i < p->ndirty; i++) {
+			int tx = p->dirty_tx[i], ty = p->dirty_ty[i];
+			Tile *t = surface_tile_get(s, tx, ty);
+			if (t) downsample_tile(s, t, tx, ty, &p->lvl[0], &p->lvl[1]);
+		}
+		p->ndirty = 0;
+		return;
+	}
 	SurfacePyr *p = xcalloc(1, sizeof *p);
 	p->refs = 1;
 	float def_rgba[4];

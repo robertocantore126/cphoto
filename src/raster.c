@@ -182,12 +182,8 @@ static void fill_default(const Surface *s, uint8_t *data) {
 	for (size_t p = 0; p < n; p++) memcpy(data + p * bpp, s->defbytes, bpp);
 }
 
-static void surface_inval_pyr(Surface *s) {
-	if (s->pyr) { surface_pyr_release(s->pyr); s->pyr = NULL; }
-}
-
 Tile *surface_tile_mut(Surface *s, int tx, int ty) {
-	surface_inval_pyr(s);
+	surface_pyr_inval_tile(s, tx, ty);
 	surface_detach(s);
 	size_t bytes = surface_tile_bytes(s);
 	int i = find_slot(s, tx, ty);
@@ -213,7 +209,7 @@ Tile *surface_tile_mut(Surface *s, int tx, int ty) {
 }
 
 void surface_drop_tile(Surface *s, int tx, int ty) {
-	surface_inval_pyr(s);
+	if (s->pyr) { surface_pyr_release(s->pyr); s->pyr = NULL; }
 	surface_detach(s);
 	int i = find_slot(s, tx, ty);
 	if (i < 0) return;
@@ -496,7 +492,7 @@ void surface_write_rgba_step_sparse(Surface *s, int x0, int y0, int w, int h, in
 
 /* Puts t at (tx, ty), taking over the caller's reference and releasing the tile it replaces. */
 void surface_put_tile(Surface *s, int tx, int ty, Tile *t) {
-	surface_inval_pyr(s);
+	surface_pyr_inval_tile(s, tx, ty);
 	surface_detach(s);
 	int i = find_slot(s, tx, ty);
 	if (i >= 0) {

@@ -43,12 +43,14 @@ typedef struct Tile {
 	uint32_t ext_len, ext_alloc, ext_crc;
 	volatile long failed;      /* the disk copy could not be read back */
 	uint64_t seq;              /* unique content version (bumped on create and tile_pin_mut) */
+	uint8_t cost;              /* rebuild cost tier: 0 = default layer, 1 = cheap mip, 2+ = high */
 } Tile;
 
 Tile *tile_new(size_t len);   /* resident, contents undefined */
 Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len); /* cold LZ4-compressed tile; unpacks on first pin */
 void tile_retain(Tile *t);
 void tile_release(Tile *t);
+void tile_set_cost(Tile *t, uint8_t cost);
 const uint8_t *tile_pin(Tile *t);  /* until tile_unpin; never NULL */
 void tile_unpin(Tile *t);
 uint8_t *tile_pin_mut(Tile *t);    /* the caller must hold the only reference; until tile_unpin_mut */
@@ -75,5 +77,11 @@ void spill_stats(SpillStats *out);
 void spill_reset_peak(void);
 /* Evict down to target bytes now, on this thread (tests, and before a big allocation). */
 void spill_evict_to(int64_t target);
+
+/* Unified memory budget (Step 5): display cache & external pools report bytes and register evictors. */
+typedef int64_t (*SpillEvictCb)(int64_t need_bytes, void *ctx);
+void spill_account_external(int64_t delta_bytes);
+void spill_register_evictor(SpillEvictCb cb, void *ctx);
+void spill_unregister_evictor(SpillEvictCb cb, void *ctx);
 
 #endif

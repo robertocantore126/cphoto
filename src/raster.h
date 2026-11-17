@@ -28,6 +28,7 @@ typedef struct Surface {
 
 SurfacePyr *surface_pyr_retain(SurfacePyr *p);
 void surface_pyr_release(SurfacePyr *p);
+void surface_pyr_inval_tile(Surface *s, int tx, int ty);
 void surface_pyr_ensure(const Surface *s);
 bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out);
 

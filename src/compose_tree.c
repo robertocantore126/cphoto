@@ -1,5 +1,5 @@
 #define PC_MEM_TAG MEM_CACHE
-#include "compose_tree.h"
+#include "compose.h"
 #include "trace/trace.h"
 #include <string.h>
 
@@ -306,4 +306,218 @@ void tree_cache_put(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, 
 	while (tc->bytes > tc->budget && tc->lru_tail && tc->lru_tail != nt)
 		evict_one(tc, tc->lru_tail);
 	plat_rw_exclusive_done(&tc->lock);
+}
+
+#define COMP_LRU_CAP 512
+#define COMP_HASH_CAP 1024
+
+typedef struct {
+	uint64_t key;
+	uint64_t stamp;
+	uint8_t *rgba;
+	uint32_t cost;
+	bool valid;
+} CompTile;
+
+typedef struct {
+	PlatRw lock;
+	CompTile pool[COMP_LRU_CAP];
+	int16_t slots[COMP_HASH_CAP];
+	int used;
+	uint64_t clock;
+} CompTileCache;
+
+static inline uint64_t tile_key(int level, int tx, int ty) {
+	return ((uint64_t)(uint32_t)level << 48) | ((uint64_t)(uint32_t)ty << 24) | (uint64_t)(uint32_t)tx;
+}
+
+static inline uint32_t comp_hash_key(uint64_t k) {
+	k ^= k >> 33;
+	k *= 0xff51afd7ed558ccdULL;
+	k ^= k >> 33;
+	k *= 0xc4ceb9fe1a85ec53ULL;
+	return (uint32_t)(k ^ (k >> 33));
+}
+
+size_t cache_budget_bytes(void) {
+	return (size_t)COMP_CACHE_MAX_BYTES;
+}
+
+static int tc_find_slot(const CompTileCache *tc, uint64_t key);
+static void tc_hash_remove(CompTileCache *tc, uint64_t key);
+
+static int64_t comp_tile_spill_cb(int64_t need_bytes, void *ctx) {
+	CompTileCache *tc = (CompTileCache *)ctx;
+	if (!tc || need_bytes <= 0) return 0;
+	int64_t freed = 0;
+	size_t tile_bytes = (size_t)TILE_SIZE * TILE_SIZE * 4;
+	plat_rw_exclusive(&tc->lock);
+	while (freed < need_bytes) {
+		int victim = -1;
+		uint64_t best_score = UINT64_MAX;
+		for (int i = 0; i < tc->used; i++) {
+			if (!tc->pool[i].rgba) continue;
+			uint64_t score = tc->pool[i].valid ? (tc->pool[i].stamp + (uint64_t)tc->pool[i].cost * 32ULL) : 0ULL;
+			if (score < best_score) { best_score = score; victim = i; }
+		}
+		if (victim < 0) break;
+		if (tc->pool[victim].valid) tc_hash_remove(tc, tc->pool[victim].key);
+		xfree(tc->pool[victim].rgba);
+		tc->pool[victim].rgba = NULL;
+		tc->pool[victim].valid = false;
+		spill_account_external(-(int64_t)tile_bytes);
+		freed += (int64_t)tile_bytes;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+	return freed;
+}
+
+static CompTileCache *ensure_tc(CompCache *c) {
+	CompTileCache *tc = c->tile_cache;
+	if (tc) return tc;
+	tc = pc_calloc(1, sizeof *tc, MEM_CACHE);
+	for (int i = 0; i < COMP_HASH_CAP; i++) tc->slots[i] = -1;
+	spill_register_evictor(comp_tile_spill_cb, tc);
+	c->tile_cache = tc;
+	return tc;
+}
+
+void comp_tile_cache_free(CompCache *c) {
+	CompTileCache *tc = c->tile_cache;
+	if (!tc) return;
+	spill_unregister_evictor(comp_tile_spill_cb, tc);
+	size_t tile_bytes = (size_t)TILE_SIZE * TILE_SIZE * 4;
+	for (int i = 0; i < tc->used; i++) {
+		if (tc->pool[i].rgba) {
+			xfree(tc->pool[i].rgba);
+			spill_account_external(-(int64_t)tile_bytes);
+		}
+	}
+	xfree(tc);
+	c->tile_cache = NULL;
+}
+
+void comp_tile_cache_inval_all(CompCache *c) {
+	CompTileCache *tc = c->tile_cache;
+	if (!tc) return;
+	plat_rw_exclusive(&tc->lock);
+	for (int i = 0; i < tc->used; i++) tc->pool[i].valid = false;
+	plat_rw_exclusive_done(&tc->lock);
+}
+
+void comp_tile_cache_inval(CompCache *c, Rect r) {
+	CompTileCache *tc = c->tile_cache;
+	if (!tc) return;
+	plat_rw_exclusive(&tc->lock);
+	for (int i = 0; i < tc->used; i++) {
+		if (!tc->pool[i].valid) continue;
+		uint64_t k = tc->pool[i].key;
+		int L = (int)(k >> 48);
+		int ty = (int)((k >> 24) & 0xFFFFFFu);
+		int tx = (int)(k & 0xFFFFFFu);
+		int x0 = (tx * TILE_SIZE) << L, y0 = (ty * TILE_SIZE) << L;
+		int x1 = ((tx + 1) * TILE_SIZE) << L, y1 = ((ty + 1) * TILE_SIZE) << L;
+		if (!rect_is_empty(rect_isect(r, rect_make(x0, y0, x1, y1))))
+			tc->pool[i].valid = false;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+}
+
+static int tc_find_slot(const CompTileCache *tc, uint64_t key) {
+	uint32_t m = COMP_HASH_CAP - 1;
+	for (uint32_t s = comp_hash_key(key) & m;; s = (s + 1) & m) {
+		int idx = tc->slots[s];
+		if (idx < 0) return -1;
+		if (tc->pool[idx].key == key) return idx;
+	}
+}
+
+static void tc_hash_remove(CompTileCache *tc, uint64_t key) {
+	uint32_t m = COMP_HASH_CAP - 1, i = comp_hash_key(key) & m;
+	for (;; i = (i + 1) & m) {
+		if (tc->slots[i] < 0) return;
+		if (tc->pool[tc->slots[i]].key == key) break;
+	}
+	for (uint32_t j = i;;) {
+		j = (j + 1) & m;
+		if (tc->slots[j] < 0) break;
+		uint32_t home = comp_hash_key(tc->pool[tc->slots[j]].key) & m;
+		bool stays = i <= j ? (home > i && home <= j) : (home > i || home <= j);
+		if (stays) continue;
+		tc->slots[i] = tc->slots[j];
+		i = j;
+	}
+	tc->slots[i] = -1;
+}
+
+static void tc_hash_insert(CompTileCache *tc, uint64_t key, int idx) {
+	uint32_t m = COMP_HASH_CAP - 1;
+	for (uint32_t s = comp_hash_key(key) & m;; s = (s + 1) & m) {
+		if (tc->slots[s] < 0) { tc->slots[s] = (int16_t)idx; return; }
+	}
+}
+
+uint8_t *comp_tile_cache_put(CompCache *c, int level, int tx, int ty) {
+	CompTileCache *tc = ensure_tc(c);
+	uint64_t key = tile_key(level, tx, ty);
+	size_t tile_bytes = (size_t)TILE_SIZE * TILE_SIZE * 4;
+	plat_rw_exclusive(&tc->lock);
+	int idx = tc_find_slot(tc, key);
+	if (idx >= 0) {
+		tc->pool[idx].stamp = ++tc->clock;
+		tc->pool[idx].cost = level == 0 ? 4u : 1u;
+		tc->pool[idx].valid = true;
+		uint8_t *rgba = tc->pool[idx].rgba;
+		plat_rw_exclusive_done(&tc->lock);
+		return rgba;
+	}
+	idx = -1;
+	for (int i = 0; i < tc->used; i++) {
+		if (!tc->pool[i].rgba) { idx = i; break; }
+	}
+	if (idx >= 0) {
+		tc->pool[idx].rgba = pc_alloc(tile_bytes, MEM_CACHE);
+		spill_account_external((int64_t)tile_bytes);
+	} else if (tc->used < COMP_LRU_CAP) {
+		idx = tc->used++;
+		tc->pool[idx].rgba = pc_alloc(tile_bytes, MEM_CACHE);
+		spill_account_external((int64_t)tile_bytes);
+	} else {
+		idx = 0;
+		uint64_t best_score = UINT64_MAX;
+		for (int i = 0; i < COMP_LRU_CAP; i++) {
+			if (!tc->pool[i].valid) { idx = i; break; }
+			uint64_t score = tc->pool[i].stamp + (uint64_t)tc->pool[i].cost * 32ULL;
+			if (score < best_score) { best_score = score; idx = i; }
+		}
+		if (tc->pool[idx].valid) tc_hash_remove(tc, tc->pool[idx].key);
+	}
+	tc->pool[idx].key = key;
+	tc->pool[idx].stamp = ++tc->clock;
+	tc->pool[idx].cost = level == 0 ? 4u : 1u;
+	tc->pool[idx].valid = true;
+	tc_hash_insert(tc, key, idx);
+	uint8_t *rgba = tc->pool[idx].rgba;
+	plat_rw_exclusive_done(&tc->lock);
+	return rgba;
+}
+
+const uint8_t *cache_tile_ptr(const CompCache *c, int level, int tx, int ty) {
+	CompTileCache *tc = (CompTileCache *)c->tile_cache;
+	if (!tc) return NULL;
+	plat_rw_shared(&tc->lock);
+	int idx = tc_find_slot(tc, tile_key(level, tx, ty));
+	const uint8_t *rgba = (idx >= 0 && tc->pool[idx].valid) ? tc->pool[idx].rgba : NULL;
+	plat_rw_shared_done(&tc->lock);
+	return rgba;
+}
+
+const uint8_t *cache_px(const CompCache *c, int level, int x, int y) {
+	static const uint8_t zero[4] = { 0, 0, 0, 0 };
+	if (level < 0 || level >= c->levels) return zero;
+	if (x < 0 || y < 0 || x >= c->lw[level] || y >= c->lh[level]) return zero;
+	if (c->lvl[level]) return c->lvl[level] + ((size_t)y * c->lw[level] + x) * 4;
+	const uint8_t *t = cache_tile_ptr(c, level, x >> 8, y >> 8);
+	if (!t) return zero;
+	return t + ((((size_t)y & 255) << 8) | ((size_t)x & 255)) * 4;
 }

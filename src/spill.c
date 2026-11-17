@@ -26,6 +26,12 @@ static Tile **g_reg;
 static int g_nreg, g_capreg, g_hand;
 static PlatRw g_reg_lock;
 
+#define MAX_EXT_EVICTORS 16
+typedef struct { SpillEvictCb cb; void *ctx; } ExtEvictor;
+static ExtEvictor g_ext_evict[MAX_EXT_EVICTORS];
+static int g_n_ext_evict;
+static PlatRw g_ext_lock;
+
 /* configuration and the scratch file */
 static PlatRw g_cfg_lock;
 static PlatFile *g_file;
@@ -262,6 +268,47 @@ void tile_release(Tile *t) {
 	reg_remove(t); /* last: returns the header to the free list */
 }
 
+void tile_set_cost(Tile *t, uint8_t cost) {
+	if (t) t->cost = cost;
+}
+
+void spill_account_external(int64_t delta_bytes) {
+	if (delta_bytes == 0) return;
+	int64_t r = plat_add64(&g_resident, delta_bytes);
+	if (delta_bytes > 0) {
+		plat_max64(&g_peak, r);
+		if (g_active && r > g_active && g_wake) plat_event_set(g_wake);
+	}
+}
+
+void spill_register_evictor(SpillEvictCb cb, void *ctx) {
+	if (!cb) return;
+	plat_rw_exclusive(&g_ext_lock);
+	for (int i = 0; i < g_n_ext_evict; i++) {
+		if (g_ext_evict[i].cb == cb && g_ext_evict[i].ctx == ctx) {
+			plat_rw_exclusive_done(&g_ext_lock);
+			return;
+		}
+	}
+	if (g_n_ext_evict < MAX_EXT_EVICTORS) {
+		g_ext_evict[g_n_ext_evict].cb = cb;
+		g_ext_evict[g_n_ext_evict].ctx = ctx;
+		g_n_ext_evict++;
+	}
+	plat_rw_exclusive_done(&g_ext_lock);
+}
+
+void spill_unregister_evictor(SpillEvictCb cb, void *ctx) {
+	plat_rw_exclusive(&g_ext_lock);
+	for (int i = 0; i < g_n_ext_evict; i++) {
+		if (g_ext_evict[i].cb == cb && g_ext_evict[i].ctx == ctx) {
+			g_ext_evict[i] = g_ext_evict[--g_n_ext_evict];
+			break;
+		}
+	}
+	plat_rw_exclusive_done(&g_ext_lock);
+}
+
 /* Unpack t's in-memory copy (the caller holds t's lock exclusively). */
 static bool unpack(Tile *t) {
 	uint8_t *d = pc_alloc(t->len, MEM_TILE);
@@ -427,9 +474,19 @@ done:
 	return freed;
 }
 
-/* One bounded clock pass: evicts unreferenced resident tiles until resident <= target. */
+/* One bounded clock pass: evicts external caches (display tiles) first by rebuild cost,
+ * then unreferenced resident tiles until resident <= target. */
 static int64_t sweep(int64_t target, int64_t max_scan) {
 	int64_t freed = 0, scanned = 0;
+	if (g_resident > target) {
+		ExtEvictor cbs[MAX_EXT_EVICTORS];
+		plat_rw_exclusive(&g_ext_lock);
+		int nc = g_n_ext_evict;
+		for (int i = 0; i < nc; i++) cbs[i] = g_ext_evict[i];
+		plat_rw_exclusive_done(&g_ext_lock);
+		for (int i = 0; i < nc && g_resident > target; i++)
+			freed += cbs[i].cb(g_resident - target, cbs[i].ctx);
+	}
 	Tile *batch[32];
 	while (g_resident > target && scanned < max_scan && g_active) {
 		int nb = 0;
@@ -440,7 +497,8 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 			Tile *t = g_reg[g_hand++];
 			scanned++;
 			if (!t->data && !t->packed) continue;
-			if (t->referenced) { t->referenced = 0; continue; }
+			if (t->referenced > 0) { t->referenced--; continue; }
+			if (t->cost >= 2 && scanned < n) { t->cost--; continue; }
 			long r = t->refs;
 			if (r <= 0 || plat_cas(&t->refs, r + 1, r) != r) continue; /* dying, or raced */
 			batch[nb++] = t;
