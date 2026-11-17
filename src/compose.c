@@ -195,6 +195,7 @@ int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, in
 		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled)) continue;
 		if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) continue;
 		if (l->opacity * l->fill_opacity < 1.0f) continue;
+		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
 		if (surface_region_opaque(&l->pixels, lr)) {
 			PC_COUNT(C_LAYERS_COVERED, li);
@@ -487,6 +488,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			base_zero = false;
 		}
 		if (!l->visible || (l->clipped && !base_visible)) continue;
+		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
 		if (l->kind == LAYER_RASTER && !layer_has_fx(l) && ((l->clipped && base_zero) || !layer_touches(l, lr))) {
 			if (!l->clipped) { base_zero = true; base_loaded = false; }

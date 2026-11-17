@@ -160,7 +160,9 @@ static bool idx_update_range(CompCache *c, const Document *d, int lo, int hi) {
 	}
 	for (int li = lo; li <= hi; li++) {
 		const Layer *l = d->layers[li];
-		if (!l->visible || !l->pixels.slots || l->pixels.count == 0) continue;
+		if (!l->visible) continue;
+		layer_ensure_loaded(l);
+		if (!l->pixels.slots || l->pixels.count == 0) continue;
 		const Surface *s = &l->pixels;
 		for (int i = 0; i < s->cap; i++) {
 			if (!s->slots[i].t) continue;
@@ -240,6 +242,7 @@ static void ensure_layer_index(CompCache *c, const Document *d) {
 		if (l->parent_id != 0) continue;
 		if (!l->clipped) { base_vis = l->visible; base_idx = li; }
 		if (!l->visible || (l->clipped && !base_vis)) continue;
+		layer_ensure_loaded(l);
 		bool fx = layer_has_fx_idx(l);
 		if (l->kind == LAYER_GROUP && !fx && !l->clipped &&
 			!(li + 1 < d->nlayers && d->layers[li + 1]->clipped && d->layers[li + 1]->parent_id == 0) &&

@@ -261,6 +261,31 @@ void layer_free(Layer *l) {
 	l->text = NULL;
 	shape_release(l->shape);
 	l->shape = NULL;
+	layer_lazy_release(l->lazy);
+	l->lazy = NULL;
+}
+
+LayerLazy *layer_lazy_retain(LayerLazy *lz) {
+	if (lz) plat_inc(&lz->refs);
+	return lz;
+}
+
+void layer_lazy_release(LayerLazy *lz) {
+	if (!lz || plat_dec(&lz->refs) > 0) return;
+	if (lz->free_ctx && lz->ctx) lz->free_ctx(lz->ctx);
+	xfree(lz);
+}
+
+void layer_ensure_loaded_slow(Layer *l) {
+	if (!l || !l->lazy) return;
+	LayerLazy *lz = l->lazy;
+	if (plat_cas(&lz->state, 1, 0) == 0) {
+		if (lz->decode) lz->decode(l, lz->ctx);
+		plat_barrier();
+		plat_xchg(&lz->state, 2);
+		return;
+	}
+	while (plat_cas(&lz->state, 2, 2) != 2) plat_sleep(0);
 }
 
 void layer_clone(Layer *dst, const Layer *src) {
@@ -273,6 +298,7 @@ void layer_clone(Layer *dst, const Layer *src) {
 	dst->shape = shape_retain(src->shape);
 	dst->fx = fx_retain(src->fx);
 	dst->fx_stack = fx_stack_retain(src->fx_stack);
+	dst->lazy = layer_lazy_retain(src->lazy);
 }
 
 Layer *layer_retain(Layer *l) {
@@ -439,6 +465,7 @@ const Layer *doc_active(const Document *d) {
 
 Layer *doc_layer_mut(Document *d, int index) {
 	if (!d || index < 0 || index >= d->nlayers) return NULL;
+	layer_ensure_loaded(d->layers[index]);
 	Layer *l = (Layer *)d->layers[index];
 	if (l->refs > 1) {
 		Layer *copy = layer_clone_new(l);

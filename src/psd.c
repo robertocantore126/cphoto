@@ -243,6 +243,7 @@ PsdFile *psd_open(const wchar_t *path, char *err, size_t cap) {
 	setvbuf(f, NULL, _IOFBF, 1 << 20); /* Photoshop reads in 1 MB blocks too */
 	PsdFile *p = pc_calloc(1, sizeof *p, MEM_IO);
 	p->f = f;
+	p->mmap = plat_mmap_open(path);
 	Rd r = { f, true };
 	char sig[4];
 	rbytes(&r, sig, 4);
@@ -269,6 +270,7 @@ PsdFile *psd_open(const wchar_t *path, char *err, size_t cap) {
 
 void psd_close(PsdFile *p) {
 	if (!p) return;
+	if (p->mmap) plat_mmap_close(p->mmap);
 	if (p->f) fclose(p->f);
 	for (int i = 0; i < p->nlayers; i++) {
 		xfree(p->layers[i].fx);

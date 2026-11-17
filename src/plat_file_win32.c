@@ -200,3 +200,55 @@ void plat_atomic_abort_file(FILE *f, const wchar_t *tmp) {
 	if (f) fclose(f);
 	plat_file_delete(tmp);
 }
+
+struct PlatMmap {
+	HANDLE file;
+	HANDLE map;
+	const uint8_t *view;
+	uint64_t size;
+};
+
+PlatMmap *plat_mmap_open(const wchar_t *path) {
+	if (!path) return NULL;
+	HANDLE f = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f == INVALID_HANDLE_VALUE) return NULL;
+	LARGE_INTEGER sz;
+	if (!GetFileSizeEx(f, &sz) || sz.QuadPart <= 0) {
+		CloseHandle(f);
+		return NULL;
+	}
+	HANDLE m = CreateFileMappingW(f, NULL, PAGE_READONLY, 0, 0, NULL);
+	if (!m) {
+		CloseHandle(f);
+		return NULL;
+	}
+	const void *v = MapViewOfFile(m, FILE_MAP_READ, 0, 0, 0);
+	if (!v) {
+		CloseHandle(m);
+		CloseHandle(f);
+		return NULL;
+	}
+	PlatMmap *mm = xcalloc(1, sizeof *mm);
+	mm->file = f;
+	mm->map = m;
+	mm->view = (const uint8_t *)v;
+	mm->size = (uint64_t)sz.QuadPart;
+	return mm;
+}
+
+const uint8_t *plat_mmap_data(const PlatMmap *m, uint64_t *size_out) {
+	if (!m) {
+		if (size_out) *size_out = 0;
+		return NULL;
+	}
+	if (size_out) *size_out = m->size;
+	return m->view;
+}
+
+void plat_mmap_close(PlatMmap *m) {
+	if (!m) return;
+	if (m->view) UnmapViewOfFile(m->view);
+	if (m->map) CloseHandle(m->map);
+	if (m->file && m->file != INVALID_HANDLE_VALUE) CloseHandle(m->file);
+	xfree(m);
+}

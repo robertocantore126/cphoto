@@ -230,6 +230,7 @@ bool compose_region_gpu(const Document *d, Rect r, float *out) {
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->opacity <= 0.0f) continue;
+		layer_ensure_loaded(l);
 		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
 		float *rgba = xmalloc(n * 4 * sizeof(float));
 		surface_read_rgba_region(&l->pixels, lr, rgba);
@@ -388,6 +389,7 @@ bool compose_view_gpu(PlatGpu *g, const Document *d, Rect cr,
 		for (int i = last_cpu + 1; i < d->nlayers; i++) {
 			const Layer *l = d->layers[i];
 			if (!l->visible || l->opacity <= 0.0f) continue;
+			layer_ensure_loaded(l);
 			int tx0 = floor_div(dx0 - l->ox, TILE_SIZE), ty0 = floor_div(dy0 - l->oy, TILE_SIZE);
 			int tx1 = floor_div(dx1 - 1 - l->ox, TILE_SIZE), ty1 = floor_div(dy1 - 1 - l->oy, TILE_SIZE);
 			int tw = tx1 - tx0 + 1, th = ty1 - ty0 + 1;

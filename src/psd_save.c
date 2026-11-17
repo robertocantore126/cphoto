@@ -17,6 +17,7 @@
 #define PC_MEM_TAG MEM_IO
 #include "psd_save.h"
 #include "compose.h"
+#include "job.h"
 #include "ops.h"
 #include "trace/trace.h"
 #include <math.h>
@@ -251,6 +252,7 @@ static bool write_record(FILE *f, bool psb, const Rec *r, const Document *d, Rec
 	const Layer *l = r->l;
 	memset(ri, 0, sizeof *ri);
 	if (has_pixels(r)) {
+		layer_ensure_loaded(l);
 		ri->pixels_of_fill = l->kind == LAYER_FILL;
 		ri->bounds = ri->pixels_of_fill ? doc_bounds(d) : shift(surface_content_bounds(&l->pixels), l->ox, l->oy);
 	}
@@ -335,8 +337,37 @@ static void pack_chan_worker(void *p, int dy) {
 	xfree(row);
 }
 
-/* One channel of a record: PackBits rows over its bounds, read a band at a time. c: 0 alpha,
- * 1..3 red, green, blue, 4 the mask. */
+typedef struct {
+	FILE *f;
+	const uint8_t *rle;
+	const size_t *rle_len;
+	size_t max_rle;
+	int bh, y0;
+	bool psb;
+	size_t csz;
+	uint8_t *counts;
+	bool ok;
+} WriteBandCtx;
+
+static void write_band_job(void *ctx, int i) {
+	(void)i;
+	WriteBandCtx *wb = (WriteBandCtx *)ctx;
+	for (int dy = 0; wb->ok && dy < wb->bh; dy++) {
+		size_t n = wb->rle_len[dy];
+		if (!wb->psb && n > 0xFFFFu) { wb->ok = false; break; }
+		wb->ok = wr_b(wb->f, wb->rle + (size_t)dy * wb->max_rle, n);
+		size_t at = (size_t)(wb->y0 + dy) * wb->csz;
+		if (wb->psb) {
+			wb->counts[at] = (uint8_t)(n >> 24); wb->counts[at + 1] = (uint8_t)(n >> 16);
+			wb->counts[at + 2] = (uint8_t)(n >> 8); wb->counts[at + 3] = (uint8_t)n;
+		} else {
+			wb->counts[at] = (uint8_t)(n >> 8); wb->counts[at + 1] = (uint8_t)n;
+		}
+	}
+}
+
+/* One channel of a record: PackBits rows over its bounds, read a band at a time, pipelined
+ * with a dedicated writer job (Step 6). c: 0 alpha, 1..3 red, green, blue, 4 the mask. */
 static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, const RecInfo *ri, int c) {
 	const Layer *l = r->l;
 	Rect b = c == 4 ? ri->mbounds : ri->bounds;
@@ -353,47 +384,36 @@ static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, co
 		ok = ok && wr_b(f, counts, (size_t)h * csz);
 		float *buf = xmalloc((size_t)w * BAND * 4 * sizeof(float));
 		size_t max_rle = (size_t)w + (size_t)w / 64 + 16;
-		bool par = cphoto_env_on("CPHOTO_PAR_PSD_SAVE");
-		uint8_t *row = xmalloc((size_t)w); /* also the serial path of a 1-row band when par */
-		uint8_t *rle = xmalloc(par ? (size_t)BAND * max_rle : max_rle);
-		size_t *rle_len = par ? xmalloc((size_t)BAND * sizeof(size_t)) : NULL;
+		uint8_t *rle[2] = { xmalloc((size_t)BAND * max_rle), xmalloc((size_t)BAND * max_rle) };
+		size_t *rle_len[2] = { xmalloc((size_t)BAND * sizeof(size_t)), xmalloc((size_t)BAND * sizeof(size_t)) };
+		WriteBandCtx wb = { 0 };
+		wb.ok = true;
+		JobHandle wh = JOB_HANDLE_NONE;
+		int slot = 0;
 		for (int y0 = 0; ok && y0 < h; y0 += BAND) {
 			int bh = imin(BAND, h - y0);
 			Rect lr = rect_make(b.x0 - l->ox, b.y0 + y0 - l->oy, b.x1 - l->ox, b.y0 + y0 + bh - l->oy);
 			if (c == 4) surface_read_mask_region(&l->mask, lr, buf);
 			else if (ri->pixels_of_fill) compose_fill_layer(l, d, lr, buf);
 			else surface_read_rgba_region(&l->pixels, lr, buf);
-			if (par && bh > 1) {
-				PackChanCtx pc = { buf, w, c, c == 4, max_rle, rle, rle_len };
-				par_for(bh, pack_chan_worker, &pc);
-				for (int dy = 0; ok && dy < bh; dy++) {
-					size_t n = rle_len[dy];
-					if (!psb && n > 0xFFFFu) { ok = false; break; }
-					ok = wr_b(f, rle + (size_t)dy * max_rle, n);
-					size_t at = (size_t)(y0 + dy) * csz;
-					if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
-					else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
-				}
-			} else {
-				for (int dy = 0; ok && dy < bh; dy++) {
-					for (int x = 0; x < w; x++) {
-						float v = c == 4 ? buf[(size_t)dy * w + x] : buf[((size_t)dy * w + x) * 4 + (c == 0 ? 3 : c - 1)];
-						row[x] = (uint8_t)lroundf(fclamp(v, 0, 1) * 255.0f);
-					}
-					size_t n = packbits(row, w, rle);
-					if (!psb && n > 0xFFFFu) { ok = false; break; }
-					ok = wr_b(f, rle, n);
-					size_t at = (size_t)(y0 + dy) * csz;
-					if (psb) { counts[at] = (uint8_t)(n >> 24); counts[at + 1] = (uint8_t)(n >> 16); counts[at + 2] = (uint8_t)(n >> 8); counts[at + 3] = (uint8_t)n; }
-					else { counts[at] = (uint8_t)(n >> 8); counts[at + 1] = (uint8_t)n; }
-				}
-			}
+
+			PackChanCtx pc = { buf, w, c, c == 4, max_rle, rle[slot], rle_len[slot] };
+			par_for(bh, pack_chan_worker, &pc);
+
+			job_wait(wh);
+			if (!wb.ok) { ok = false; break; }
+			wb = (WriteBandCtx){ f, rle[slot], rle_len[slot], max_rle, bh, y0, psb, csz, counts, true };
+			JobDesc wd = { JOB_PRIO_COMMIT, 1, write_band_job, NULL, &wb, 0, NULL };
+			wh = job_submit(&wd);
+			slot ^= 1;
 		}
+		job_wait(wh);
+		if (!wb.ok) ok = false;
 		long long end = _ftelli64(f);
 		if (ok && (end < 0 || counts_at < 0 || _fseeki64(f, counts_at, SEEK_SET) != 0 ||
 			!wr_b(f, counts, (size_t)h * csz) || _fseeki64(f, end, SEEK_SET) != 0))
 			ok = false;
-		xfree(counts); xfree(buf); xfree(row); xfree(rle); xfree(rle_len);
+		xfree(counts); xfree(buf); xfree(rle[0]); xfree(rle[1]); xfree(rle_len[0]); xfree(rle_len[1]);
 	}
 	long long ch_end = _ftelli64(f);
 	if (ok && (start < 0 || ch_end < start || !patch_len(f, psb, ri->len_at[c], (uint64_t)(ch_end - start))))
@@ -439,8 +459,8 @@ static bool write_merged(FILE *f, bool psb, const Document *d, const wchar_t *pa
 	}
 	float *band = xmalloc((size_t)w * BAND * 4 * sizeof(float));
 	size_t max_rle = (size_t)w + (size_t)w / 64 + 16;
-	bool par = cphoto_env_on("CPHOTO_PAR_PSD_SAVE");
-	uint8_t *row = par ? NULL : xmalloc((size_t)w);
+	bool par = true;
+	uint8_t *row = NULL;
 	uint8_t *rle = xmalloc(par ? (size_t)BAND * 4 * max_rle : max_rle);
 	size_t *rle_len = par ? xmalloc((size_t)BAND * 4 * sizeof(size_t)) : NULL;
 	for (int y0 = 0; ok && y0 < h; y0 += BAND) {

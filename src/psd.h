@@ -54,6 +54,7 @@ typedef struct {
 
 typedef struct {
 	FILE *f;
+	struct PlatMmap *mmap;
 	bool psb;
 	int w, h, depth, mode, channels;
 	int nlayers;

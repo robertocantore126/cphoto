@@ -209,6 +209,91 @@ static bool load_layer(PsdFile *p, const PsdLayer *pl, Layer *l, LoadBuf *b, Til
 	return ok;
 }
 
+typedef struct {
+	volatile long refs;
+	PlatMmap *mmap;
+	const uint8_t *base;
+	uint64_t size;
+	bool psb;
+} PsdBacking;
+
+typedef struct {
+	PsdBacking *backing;
+	Rect lr, mr;
+	int nch;
+	PsdChannel ch[PSD_MAX_CHANNELS];
+	bool pixels;
+	bool has_mask;
+} LazyLayerCtx;
+
+static void backing_release(PsdBacking *b) {
+	if (!b || plat_dec(&b->refs) > 0) return;
+	plat_mmap_close(b->mmap);
+	xfree(b);
+}
+
+static void lazy_free_ctx(void *vctx) {
+	LazyLayerCtx *c = (LazyLayerCtx *)vctx;
+	if (!c) return;
+	backing_release(c->backing);
+	xfree(c);
+}
+
+static void lazy_decode_layer(Layer *l, void *vctx) {
+	LazyLayerCtx *c = (LazyLayerCtx *)vctx;
+	if (!c || !c->backing || !c->backing->base) return;
+	int maxh = imax(rect_h(c->lr), rect_h(c->mr)) + 1;
+	size_t *rows = xmalloc(sizeof(size_t) * (size_t)maxh * 5);
+	Plane pls[5];
+	Plane *rgba[4] = { NULL, NULL, NULL, NULL }, *mask = NULL;
+	int used = 0;
+	bool ok = true;
+	for (int i = 0; ok && i < c->nch; i++) {
+		int id = c->ch[i].id;
+		bool is_mask = id == -2;
+		if (!(is_mask || (id >= -1 && id <= 2))) continue;
+		if (!is_mask && !c->pixels) continue;
+		if (c->ch[i].off + c->ch[i].len > c->backing->size) { ok = false; break; }
+		Plane *q = &pls[used];
+		q->data = c->backing->base + c->ch[i].off;
+		q->len = (size_t)c->ch[i].len;
+		q->r = is_mask ? c->mr : c->lr;
+		q->row = rows + (size_t)used * maxh;
+		if (rect_is_empty(q->r)) continue;
+		ok = plane_rows(q, c->backing->psb);
+		used++;
+		if (is_mask) mask = q;
+		else rgba[id < 0 ? 3 : id] = q;
+	}
+	if (ok) {
+		TileInterner in = { 0 };
+		if (c->pixels && rgba[0] && rgba[1] && rgba[2]) fill_surface(&l->pixels, c->lr, rgba, 4, &in);
+		if (c->has_mask && mask) fill_surface(&l->mask, c->mr, &mask, 1, &in);
+		interner_free(&in);
+	}
+	for (int i = 0; i < used; i++) xfree(pls[i].zip_buf);
+	xfree(rows);
+}
+
+static void attach_lazy_layer(Layer *l, PsdBacking *backing, const PsdLayer *pl, bool pixels) {
+	LazyLayerCtx *c = xcalloc(1, sizeof *c);
+	plat_inc(&backing->refs);
+	c->backing = backing;
+	c->lr = rect_make(pl->left, pl->top, pl->right, pl->bottom);
+	c->mr = rect_make(pl->mleft, pl->mtop, pl->mright, pl->mbottom);
+	c->nch = pl->nch;
+	memcpy(c->ch, pl->ch, (size_t)pl->nch * sizeof(PsdChannel));
+	c->pixels = pixels;
+	c->has_mask = pl->has_mask;
+	LayerLazy *lz = xcalloc(1, sizeof *lz);
+	lz->refs = 1;
+	lz->state = 0;
+	lz->decode = lazy_decode_layer;
+	lz->free_ctx = lazy_free_ctx;
+	lz->ctx = c;
+	l->lazy = lz;
+}
+
 static BlendMode map_blend(const char k[4]) {
 	static const struct { const char *key; BlendMode m; } T[] = {
 		{ "pass", BLEND_PASS_THROUGH }, { "norm", BLEND_NORMAL }, { "diss", BLEND_DISSOLVE }, { "dark", BLEND_DARKEN },
@@ -375,6 +460,20 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	if (!real_groups) group_state(p, hidden, rep);
 	LoadBuf b = { 0 };
 	TileInterner in = { 0 };
+	PsdBacking *backing = NULL;
+	if (p->mmap && !cphoto_env_opt_in("CPHOTO_EAGER_PSD_OPEN")) {
+		uint64_t msz = 0;
+		const uint8_t *mbase = plat_mmap_data(p->mmap, &msz);
+		if (mbase && msz > 0) {
+			backing = xcalloc(1, sizeof *backing);
+			backing->refs = 1;
+			backing->mmap = p->mmap;
+			backing->base = mbase;
+			backing->size = msz;
+			backing->psb = p->psb;
+			p->mmap = NULL; /* PsdBacking now owns the mmap */
+		}
+	}
 	int grp_start[64];
 	int grp_depth = 0;
 	bool ok = true;
@@ -396,7 +495,8 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 			common(&l, pl, false, true);
 			ok = load_layer(p, pl, &l, &b, &in, false);
 			if (!ok) { layer_free(&l); break; }
-			attach_psd_fx(pl, d, &l, rep);
+			if ((pl->fx || pl->lrfx) && l.visible) layer_ensure_loaded(&l);
+		attach_psd_fx(pl, d, &l, rep);
 			for (int k = start; k < d->nlayers; k++)
 				if (d->layers[k]->parent_id == 0) doc_layer_mut(d, k)->parent_id = l.id;
 			doc_insert_layer(d, d->nlayers, &l);
@@ -421,15 +521,18 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 			rep->text += pl->text;
 			rep->fill_layers += pl->fill_layer;
 		}
-		ok = load_layer(p, pl, &l, &b, &in, pixels);
+		if (backing && pl->nch > 0) attach_lazy_layer(&l, backing, pl, pixels);
+		else ok = load_layer(p, pl, &l, &b, &in, pixels);
 		if (!ok) { snprintf(err, cap, "The pixels of layer %d (\"%s\") are damaged or use ZIP compression, which is not read yet.", i, pl->name); layer_free(&l); break; }
 		if (pl->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) doc_layer_init_smart(d, &l);
+		if ((pl->fx || pl->lrfx) && l.visible) layer_ensure_loaded(&l);
 		attach_psd_fx(pl, d, &l, rep);
 		doc_insert_layer(d, d->nlayers, &l);
 	}
 	xfree(b.buf);
 	xfree(b.rows);
 	xfree(hidden);
+	backing_release(backing);
 	if (ok && d->nlayers == 0) ok = flat_layer(p, d, &in, err, cap);
 	interner_free(&in);
 	note(rep, "groups flattened approximately", rep->approx_groups);

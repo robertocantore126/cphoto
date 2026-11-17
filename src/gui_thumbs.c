@@ -96,6 +96,7 @@ static bool refresh(App *a, const Layer *l, Thumb *t) {
 	if (moving && now - t->built_ms < ACTIVE_EVERY_MS) { a->thumbs_pending = true; return true; }
 	if (t->valid && g_spent >= BUDGET_MS) { a->thumbs_pending = true; return true; }
 	if (!t->valid && g_spent >= BUDGET_MS * 4) { a->thumbs_pending = true; return false; }
+	layer_ensure_loaded(l);
 	if (t->kind == 0) build_pixels(d, l, t);
 	else build_mask(d, l, t);
 	PC_COUNT(C_THUMB_PIXELS, (int64_t)t->tw * t->th);

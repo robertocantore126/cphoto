@@ -232,7 +232,16 @@ typedef struct {
 	int nover;
 } FxStack;
 
-typedef struct Layer {
+typedef struct Layer Layer;
+typedef struct LayerLazy {
+	volatile long refs;
+	volatile long state; /* 0 = unloaded, 1 = loading, 2 = loaded */
+	void (*decode)(Layer *l, void *ctx);
+	void (*free_ctx)(void *ctx);
+	void *ctx;
+} LayerLazy;
+
+struct Layer {
 	volatile long refs;
 	uint64_t id;
 	char name[96];
@@ -273,7 +282,15 @@ typedef struct Layer {
 	uint8_t blend_if[4][8]; /* [Gray,R,G,B][this b0,b1,w0,w1, under b0,b1,w0,w1] */
 	int ox, oy;         /* Move Tool drag in progress: pixels are shown shifted by (ox, oy) and
 	                     * translated for real on release. 0 at every other time. */
-} Layer;
+	LayerLazy *lazy;    /* Step 6: lazy PSB backing store decode (NULL when eager or decoded) */
+};
+
+LayerLazy *layer_lazy_retain(LayerLazy *lz);
+void layer_lazy_release(LayerLazy *lz);
+void layer_ensure_loaded_slow(Layer *l);
+static inline void layer_ensure_loaded(const Layer *l) {
+	if (l && l->lazy && l->lazy->state != 2) layer_ensure_loaded_slow((Layer *)l);
+}
 
 #define MAX_ALPHA_CHANNELS 16
 

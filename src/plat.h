@@ -63,6 +63,12 @@ void plat_atomic_abort_file(FILE *f, const wchar_t *tmp);
 bool plat_atomic_replace(const wchar_t *tmp, const wchar_t *dest);
 void plat_file_delete(const wchar_t *path);
 
+/* Read-only memory-mapped file (plat_file_win32.c, Step 6 lazy PSB backing store). */
+typedef struct PlatMmap PlatMmap;
+PlatMmap *plat_mmap_open(const wchar_t *path);
+const uint8_t *plat_mmap_data(const PlatMmap *m, uint64_t *size_out);
+void plat_mmap_close(PlatMmap *m);
+
 /* process */
 typedef struct {
 	uint64_t private_bytes, peak_private_bytes;
