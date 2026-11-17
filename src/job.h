@@ -1,0 +1,52 @@
+/* Unified priority job scheduler (L0): replaces ad-hoc thread pools and par_for.
+ * Supports 5 priority levels, generation-based cancellation, and zero-alloc par_for. */
+#ifndef PC_JOB_H
+#define PC_JOB_H
+
+#include "base.h"
+
+typedef enum {
+	JOB_PRIO_FRAME = 0,    /* visible tiles for current frame / par_for */
+	JOB_PRIO_COMMIT = 1,   /* background edit / transform / AI commit */
+	JOB_PRIO_REFINE = 2,   /* progressive cache refinement */
+	JOB_PRIO_PREFETCH = 3, /* background tile prefetch and mips */
+	JOB_PRIO_THUMB = 4,    /* layer/document thumbnails */
+	JOB_PRIO_COUNT = 5
+} JobPrio;
+
+typedef void (*JobFn)(void *ctx, int i);
+typedef void (*JobDoneFn)(void *ctx, bool cancelled);
+
+typedef struct {
+	uint32_t idx;
+	uint32_t seq;
+} JobHandle;
+
+#define JOB_HANDLE_NONE ((JobHandle){ 0, 0 })
+
+typedef struct {
+	JobPrio prio;
+	int n;                           /* number of items [0, n) */
+	JobFn fn;                        /* item callback: fn(ctx, i) */
+	JobDoneFn on_done;               /* optional completion callback: on_done(ctx, cancelled) */
+	void *ctx;
+	uint64_t gen;                    /* expected generation */
+	const volatile int64_t *gen_ptr; /* if non-NULL and *gen_ptr != (int64_t)gen, job is cancelled */
+} JobDesc;
+
+void job_init(void);
+int job_threads(void);
+
+/* Submit an async job. Returns JOB_HANDLE_NONE if n <= 0 or already cancelled. */
+JobHandle job_submit(const JobDesc *desc);
+
+/* Non-blocking check: true if handle is invalid, finished, or slot was reused. */
+bool job_done(JobHandle h);
+
+/* Block until the job completes (or if already done, returns immediately). */
+void job_wait(JobHandle h);
+
+/* Atomically increment *gen_ptr and return the new generation, cancelling stale jobs. */
+uint64_t job_bump_gen(volatile int64_t *gen_ptr);
+
+#endif

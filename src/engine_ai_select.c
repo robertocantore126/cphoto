@@ -2,6 +2,7 @@
  * colour-object segmentation fallback when ONNX Runtime or models are unavailable. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "job.h"
 #include "trace/alloc.h"
 #include "compose.h"
 #include "plat.h"
@@ -11,14 +12,17 @@
 
 static volatile long g_ai_prewarm_started = 0;
 
-static void ai_warmup_thread(void *ctx) {
+static void ai_warmup_job(void *ctx, int i) {
 	(void)ctx;
+	(void)i;
 	plat_ai_warmup();
 }
 
 void engine_ai_prewarm(void) {
-	if (plat_cas(&g_ai_prewarm_started, 1, 0) == 0)
-		plat_thread_start(ai_warmup_thread, NULL, "cphoto_ai_warmup");
+	if (plat_cas(&g_ai_prewarm_started, 1, 0) == 0) {
+		JobDesc desc = { JOB_PRIO_PREFETCH, 1, ai_warmup_job, NULL, NULL, 0, NULL };
+		job_submit(&desc);
+	}
 }
 
 static uint64_t hash_bytes(const void *data, size_t n, uint64_t seed) {

@@ -1,61 +1,83 @@
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "job.h"
 #include "plat.h"
 
 typedef struct {
 	PlatRw lock;
-	void *wake;
-	void *done;
 	CompCache *cache;
 	const Document *doc;
+	volatile int64_t gen;
+	JobHandle job;
 	volatile long stop;
-	volatile long busy;
 	volatile long cancel;
-	volatile long pending_kick;
+	volatile long active;
 	volatile long has_updates;
-	volatile long exited;
-	bool started;
+	bool last_did;
 } CompAsync;
 
-static void async_worker(void *ctx) {
+static void async_job_fn(void *ctx, int i);
+static void async_job_done(void *ctx, bool cancelled);
+
+static JobHandle submit_async_job(CompAsync *a, uint64_t gen) {
+	JobPrio prio = cache_bg_pending(a->cache) ? JOB_PRIO_PREFETCH : JOB_PRIO_REFINE;
+	JobDesc desc = {
+		prio,
+		1,
+		async_job_fn,
+		async_job_done,
+		a,
+		gen,
+		&a->gen
+	};
+	return job_submit(&desc);
+}
+
+static void async_job_fn(void *ctx, int i) {
+	(void)i;
 	CompAsync *a = ctx;
-	for (;;) {
-		plat_event_wait(a->wake, 250);
-		for (;;) {
-			plat_rw_exclusive(&a->lock);
-			if (a->stop || !a->pending_kick || !a->doc) {
-				bool stopping = a->stop != 0;
-				a->pending_kick = 0;
-				plat_rw_exclusive_done(&a->lock);
-				if (stopping) goto exit_thread;
-				break;
-			}
-			const Document *d = a->doc;
-			a->pending_kick = 0;
-			a->cancel = 0;
-			a->busy = 1;
-			plat_rw_exclusive_done(&a->lock);
-
-			bool did = false;
-			if (cache_bg_pending(a->cache))
-				did = cache_step_bg(a->cache, d, 4);
-			if (!did && cache_refine_pending(a->cache))
-				did = cache_refine_step(a->cache, d, 16.0);
-
-			plat_rw_exclusive(&a->lock);
-			a->busy = 0;
-			if (did) a->has_updates = 1;
-			if (!a->stop && !a->cancel && did && (cache_bg_pending(a->cache) || cache_refine_pending(a->cache)))
-				a->pending_kick = 1;
-			plat_event_set(a->done);
-			plat_rw_exclusive_done(&a->lock);
-			if (!did || a->cancel) break;
-		}
-	}
-exit_thread:
 	plat_rw_exclusive(&a->lock);
-	a->exited = 1;
-	plat_event_set(a->done);
+	if (a->stop || a->cancel || !a->doc) {
+		a->last_did = false;
+		plat_rw_exclusive_done(&a->lock);
+		return;
+	}
+	const Document *d = a->doc;
+	plat_rw_exclusive_done(&a->lock);
+
+	bool did = false;
+	if (cache_bg_pending(a->cache))
+		did = cache_step_bg(a->cache, d, 4);
+	if (!did && !a->cancel && cache_refine_pending(a->cache))
+		did = cache_refine_step(a->cache, d, 16.0);
+
+	plat_rw_exclusive(&a->lock);
+	a->last_did = did;
+	if (did) a->has_updates = 1;
+	plat_rw_exclusive_done(&a->lock);
+}
+
+static void async_job_done(void *ctx, bool cancelled) {
+	CompAsync *a = ctx;
+	plat_rw_exclusive(&a->lock);
+	bool more = !cancelled && !a->stop && !a->cancel && a->doc && a->last_did &&
+		(cache_bg_pending(a->cache) || cache_refine_pending(a->cache));
+	if (!more) {
+		a->active = 0;
+		a->job = JOB_HANDLE_NONE;
+		plat_rw_exclusive_done(&a->lock);
+		return;
+	}
+	uint64_t gen = (uint64_t)plat_add64(&a->gen, 0);
+	plat_rw_exclusive_done(&a->lock);
+
+	JobHandle next = submit_async_job(a, gen);
+	plat_rw_exclusive(&a->lock);
+	if (next.seq != 0) a->job = next;
+	else {
+		a->active = 0;
+		a->job = JOB_HANDLE_NONE;
+	}
 	plat_rw_exclusive_done(&a->lock);
 }
 
@@ -65,55 +87,66 @@ void cache_async_kick(CompCache *c, const Document *d) {
 	if (!a) {
 		a = xcalloc(1, sizeof *a);
 		a->cache = c;
-		a->wake = plat_event_create();
-		a->done = plat_event_create();
-		if (!a->wake || !a->done || !plat_thread_start(async_worker, a, "cphoto-compose")) {
-			plat_event_destroy(a->wake);
-			plat_event_destroy(a->done);
-			xfree(a);
-			return;
-		}
-		a->started = true;
+		a->job = JOB_HANDLE_NONE;
 		c->async = a;
 	}
 	plat_rw_exclusive(&a->lock);
+	if (a->stop) {
+		plat_rw_exclusive_done(&a->lock);
+		return;
+	}
 	a->doc = d;
-	a->pending_kick = 1;
+	a->cancel = 0;
+	if (a->active) {
+		plat_rw_exclusive_done(&a->lock);
+		return;
+	}
+	a->active = 1;
+	a->last_did = false;
+	uint64_t gen = (uint64_t)plat_add64(&a->gen, 0);
 	plat_rw_exclusive_done(&a->lock);
-	plat_event_set(a->wake);
+
+	JobHandle h = submit_async_job(a, gen);
+	plat_rw_exclusive(&a->lock);
+	if (h.seq != 0) a->job = h;
+	else {
+		a->active = 0;
+		a->job = JOB_HANDLE_NONE;
+	}
+	plat_rw_exclusive_done(&a->lock);
 }
 
 void cache_async_wait(CompCache *c) {
 	CompAsync *a = c ? (CompAsync *)c->async : NULL;
 	if (!a) return;
-	plat_rw_exclusive(&a->lock);
-	a->cancel = 1;
-	a->pending_kick = 0;
-	while (a->busy) {
-		plat_rw_exclusive_done(&a->lock);
-		plat_event_wait(a->done, 50);
+	for (;;) {
 		plat_rw_exclusive(&a->lock);
+		a->cancel = 1;
+		job_bump_gen(&a->gen);
+		JobHandle h = a->job;
+		bool active = a->active != 0;
+		plat_rw_exclusive_done(&a->lock);
+		if (!active) break;
+		if (h.seq != 0) job_wait(h);
+		else plat_sleep(1);
 	}
-	plat_rw_exclusive_done(&a->lock);
 }
 
 void cache_async_stop(CompCache *c) {
 	CompAsync *a = c ? (CompAsync *)c->async : NULL;
 	if (!a) return;
-	plat_rw_exclusive(&a->lock);
-	a->stop = 1;
-	a->cancel = 1;
-	a->pending_kick = 0;
-	while (a->busy) {
-		plat_rw_exclusive_done(&a->lock);
-		plat_event_wait(a->done, 50);
+	for (;;) {
 		plat_rw_exclusive(&a->lock);
+		a->stop = 1;
+		a->cancel = 1;
+		job_bump_gen(&a->gen);
+		JobHandle h = a->job;
+		bool active = a->active != 0;
+		plat_rw_exclusive_done(&a->lock);
+		if (!active) break;
+		if (h.seq != 0) job_wait(h);
+		else plat_sleep(1);
 	}
-	plat_rw_exclusive_done(&a->lock);
-	plat_event_set(a->wake);
-	while (!a->exited) plat_event_wait(a->done, 50);
-	plat_event_destroy(a->wake);
-	plat_event_destroy(a->done);
 	xfree(a);
 	c->async = NULL;
 }
@@ -132,7 +165,7 @@ bool cache_async_busy(const CompCache *c) {
 	CompAsync *a = c ? (CompAsync *)c->async : NULL;
 	if (!a) return false;
 	plat_rw_exclusive(&a->lock);
-	bool b = a->busy != 0 || a->pending_kick != 0;
+	bool b = a->active != 0;
 	plat_rw_exclusive_done(&a->lock);
 	return b;
 }

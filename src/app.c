@@ -2,6 +2,7 @@
  * Nothing here draws a menu, a toolbar, a panel or a dialog body: it only places them. */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "job.h"
 #include "gui_dialog.h"
 #include "gui_dlg_gradient.h"
 #include "gui_grad_presets.h"
@@ -160,7 +161,10 @@ static void draw_dialogs(App *a) {
 
 static AiBgWork *g_bg_ai;
 
-static void ai_bg_thread(void *ctx) { engine_ai_bg_run((AiBgWork *)ctx); }
+static void ai_bg_job(void *ctx, int i) {
+	(void)i;
+	engine_ai_bg_run((AiBgWork *)ctx);
+}
 
 static void app_ai_poll(App *a) {
 	if (!g_bg_ai || !engine_ai_bg_done(g_bg_ai)) return;
@@ -178,7 +182,9 @@ static bool app_ai_start(App *a, int kind, Rect box, int px, int py, SelOp op, c
 	if (!w) return false;
 	g_bg_ai = w;
 	app_job_begin(a, lbl);
-	if (!plat_thread_start(ai_bg_thread, w, "cphoto_ai_sel")) {
+	JobDesc desc = { JOB_PRIO_COMMIT, 1, ai_bg_job, NULL, w, 0, NULL };
+	JobHandle h = job_submit(&desc);
+	if (h.seq == 0 && !engine_ai_bg_done(w)) {
 		engine_ai_bg_run(w);
 		app_ai_poll(a);
 	}

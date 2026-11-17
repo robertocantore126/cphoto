@@ -1,6 +1,7 @@
 /* Interactive Free Transform UI & live projective preview (TO2, port of photocraft transform_tool/). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "job.h"
 #include <stdio.h>
 
 #ifndef M_PI
@@ -248,7 +249,8 @@ void app_transform_cancel(App *a) {
 
 static TfBgWork *g_bg_tf;
 
-static void tf_bg_thread(void *ctx) {
+static void tf_bg_job(void *ctx, int i) {
+	(void)i;
 	engine_transform_bg_run((TfBgWork *)ctx);
 }
 
@@ -299,7 +301,9 @@ void app_transform_commit(App *a) {
 		g_tf.dragging = false;
 		g_bg_tf = w;
 		app_job_begin(a, lbl);
-		if (!plat_thread_start(tf_bg_thread, w, "cphoto_tf_commit")) {
+		JobDesc desc = { JOB_PRIO_COMMIT, 1, tf_bg_job, NULL, w, 0, NULL };
+		JobHandle h = job_submit(&desc);
+		if (h.seq == 0 && !engine_transform_bg_done(w)) {
 			engine_transform_bg_run(w);
 			app_transform_poll(a);
 		}
