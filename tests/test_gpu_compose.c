@@ -40,6 +40,7 @@ static float max_diff(const float *a, const float *b, size_t n) {
 }
 
 int main(void) {
+	setbuf(stdout, NULL);
 	trace_init();
 	printf("test_gpu_compose: D3D11 GPU vs CPU differential\n");
 	const int W = 96, H = 96;
@@ -112,6 +113,39 @@ int main(void) {
 	float fb_diff = max_diff(cpu, gpu, (size_t)W * H * 4);
 	snprintf(msg, sizeof msg, "adjustment layer falls back cleanly to CPU (diff %.6f)", fb_diff);
 	check(!used_gpu && fb_diff <= 1e-6f, msg);
+
+	/* Step 4: Test zero-readback GPU view + per-subtree CPU fallback + layer move drag */
+	PlatGpu *vg = plat_gpu_create();
+	if (!vg) {
+		check(false, "plat_gpu_create for view test");
+	} else {
+		/* Add a raster layer above the adjustment layer to exercise hybrid CPU base + GPU top */
+		Layer top;
+		layer_init(&top, d, "AboveAdj");
+		fill_pattern_layer(&top, W, H, 7);
+		top.blend = BLEND_SCREEN;
+		top.opacity = 0.8f;
+		doc_insert_layer(d, d->nlayers, &top);
+
+		compose_ref_region(d, r, 0, cpu);
+		bool vok = compose_view_gpu(vg, d, r, 0.0, 0.0, 1.0, 0xFF000000u, 0);
+		bool rok = vok && plat_gpu_read_view_rgba(vg, W, H, gpu);
+		float vdiff = rok ? max_diff(cpu, gpu, (size_t)W * H * 4) : 1.0f;
+		snprintf(msg, sizeof msg, "GPU view hybrid CPU-subtree + GPU-top matches ref (diff %.6f)", vdiff);
+		check(rok && vdiff <= 2e-3f, msg);
+
+		/* Move the top raster layer (atlas hit, zero tile re-upload) */
+		doc_layer_mut(d, d->nlayers - 1)->ox = 17;
+		doc_layer_mut(d, d->nlayers - 1)->oy = -11;
+		compose_ref_region(d, r, 0, cpu);
+		vok = compose_view_gpu(vg, d, r, 0.0, 0.0, 1.0, 0xFF000000u, 0);
+		rok = vok && plat_gpu_read_view_rgba(vg, W, H, gpu);
+		float mdiff = rok ? max_diff(cpu, gpu, (size_t)W * H * 4) : 1.0f;
+		snprintf(msg, sizeof msg, "GPU view after layer move matches ref (diff %.6f)", mdiff);
+		check(rok && mdiff <= 2e-3f, msg);
+
+		plat_gpu_destroy(vg);
+	}
 
 	xfree(cpu);
 	xfree(gpu);

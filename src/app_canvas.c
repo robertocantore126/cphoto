@@ -426,10 +426,37 @@ static void verify(App *a, CanvasJob *j) {
 void app_render_canvas(App *a) {
 	Document *d = a->s.doc;
 	Fb *fb = &a->ui.fb;
+	a->gpu_canvas_active = false;
 	Rect cr = rect_isect(a->canvas_r, rect_make(0, 0, fb->w, fb->h));
 	if (rect_is_empty(cr)) return;
 	PC_ZONE_BEGIN("canvas.render", CAT_UI);
 	int w = rect_w(cr), h = rect_h(cr);
+	if (!cphoto_env_on("CPHOTO_NO_GPU_DISPLAY") && !view_is_rot(a) &&
+		current_chan_mask(&a->s) == 7u && !a->verify_canvas && plat_present_gpu()) {
+		if (compose_view_gpu(plat_present_gpu(), d, cr, app_to_scr_x(a, 0.0), app_to_scr_y(a, 0.0),
+				a->zoom, a->ui.t.canvas | 0xFF000000u, 8)) {
+			a->gpu_canvas_active = true;
+			a->gpu_canvas_rect = cr;
+			GdiFlush();
+			for (int y = cr.y0; y < cr.y1; y++) {
+				uint32_t *row = fb->px + (size_t)y * fb->w + cr.x0;
+				for (int x = 0; x < w; x++) row[x] = 0x011E1E1Eu;
+			}
+			CanvasJob j = { a, cr, cr, NULL };
+			j.level = 0;
+			j.nearest = true;
+			if (!same_view(a, cr)) { remember_view(a, cr); a->ants_valid = false; }
+			if (a->s.sel_changed) {
+				rebuild_selmask(a);
+				a->s.sel_changed = false;
+				a->ants_valid = false;
+			}
+			if (!a->ants_valid) rebuild_ants(a, &j);
+			draw_ants(a);
+			PC_ZONE_END();
+			return;
+		}
+	}
 	Rect vis = view_is_rot(a) ? rot_doc_vis(a, cr) :
 		rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
 			(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);

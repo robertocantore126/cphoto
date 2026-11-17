@@ -161,6 +161,8 @@ typedef struct App {
 	int nants, capants;
 	bool ants_valid;
 	bool verify_canvas;  /* --verify-canvas */
+	bool gpu_canvas_active;
+	Rect gpu_canvas_rect;
 
 	/* M3-C: real panels & status/jobs/toasts */
 	bool nav_drag;
@@ -463,6 +465,7 @@ bool app_wants_close(App *a);
 void app_after_document(App *a);
 bool app_cursor_hidden(void);
 bool plat_present_d3d11(void *hwnd, const uint32_t *px, int w, int h);
+bool plat_present_d3d11_view(void *hwnd, const uint32_t *ui_px, int w, int h, Rect canvas_rect, PlatGpu *g);
 void plat_present_shutdown(void);
 
 #endif

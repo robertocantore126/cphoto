@@ -112,6 +112,40 @@ PlatGpu *plat_gpu_create(void);
 void plat_gpu_destroy(PlatGpu *g);
 bool plat_gpu_compose_tile(PlatGpu *g, int w, int h, const PlatGpuLayer *layers, int nlayers, float *out_rgba);
 
+/* Zero-readback GPU tile atlas & view compositor (Step 4). */
+typedef struct {
+	int ox, oy;
+	int blend;                 /* BlendMode */
+	float opacity;
+	float fill_opacity;
+	bool clipped;
+	int tx0, ty0, tw, th;      /* visible tile grid in layer space */
+	const int32_t *rgba_slots; /* tw * th atlas slot indices (-1 = empty) */
+	const int32_t *mask_slots; /* NULL or tw * th atlas slot indices (-1 = opaque 1.0) */
+} PlatGpuViewLayer;
+
+typedef struct {
+	int dst_w, dst_h;
+	int doc_w, doc_h;
+	double pan_x, pan_y;
+	double inv_zoom;
+	uint32_t bg_argb;
+	int checker_sz;
+	bool nearest;
+} PlatGpuViewParams;
+
+int32_t plat_gpu_atlas_find_rgba(PlatGpu *g, uint64_t key);
+int32_t plat_gpu_atlas_upload_rgba(PlatGpu *g, uint64_t key, const float *rgba_256x256);
+int32_t plat_gpu_atlas_find_mask(PlatGpu *g, uint64_t key);
+int32_t plat_gpu_atlas_upload_mask(PlatGpu *g, uint64_t key, const float *mask_256x256);
+bool plat_gpu_render_view(PlatGpu *g, const PlatGpuViewParams *vp,
+                          const PlatGpuViewLayer *layers, int nlayers);
+bool plat_gpu_read_view_rgba(PlatGpu *g, int w, int h, float *out_rgba);
+
+PlatGpu *plat_gpu_create_on_device(void *d3d11_device, void *d3d11_context);
+void *plat_gpu_view_srv(PlatGpu *g);
+PlatGpu *plat_present_gpu(void);
+
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */
 bool plat_ai_available(void);

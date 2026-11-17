@@ -253,3 +253,170 @@ bool compose_region_gpu(const Document *d, Rect r, float *out) {
 	if (!ok) compose_region(d, r, out);
 	return ok;
 }
+
+static bool gpu_can_compose_layer(const Layer *l) {
+	if (!l->visible) return true;
+	if (l->kind != LAYER_RASTER || l->parent_id != 0 || l->blend == BLEND_DISSOLVE) return false;
+	if (l->fx && (l->fx->on || l->fx->n > 0)) return false;
+	if (l->knockout != 0 || !layer_blend_if_is_default(l) || l->blend_interior) return false;
+	return true;
+}
+
+static uint64_t fnv64(uint64_t h, uint64_t v) {
+	return (h ^ v) * 1099511628211ULL;
+}
+
+static uint64_t gpu_tile_seq_key(const Surface *s, const Tile *t, bool is_mask) {
+	if (!t) return 0;
+	uint64_t h = 14695981039346656037ULL;
+	h = fnv64(h, is_mask ? 0x4D41534BULL : 0x52474241ULL);
+	h = fnv64(h, (uint64_t)pf_bpp(s->fmt) | ((uint64_t)pf_channels(s->fmt) << 8));
+	h = fnv64(h, t->seq);
+	return h ? h : 1ULL;
+}
+
+static uint64_t gpu_cpu_base_key(const Document *d, int end_li, int tx, int ty) {
+	uint64_t h = 14695981039346656037ULL;
+	h = fnv64(h, d->id);
+	h = fnv64(h, (uint64_t)end_li);
+	h = fnv64(h, (uint64_t)(uint32_t)tx);
+	h = fnv64(h, (uint64_t)(uint32_t)ty);
+	Rect tr = rect_xywh(tx * TILE_SIZE, ty * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+	for (int i = 0; i < end_li; i++) {
+		const Layer *l = d->layers[i];
+		h = fnv64(h, l->id);
+		h = fnv64(h, (uint64_t)(l->visible ? 1 : 0) | ((uint64_t)l->blend << 1) | ((uint64_t)l->clipped << 8));
+		if (!l->visible) continue;
+		uint32_t op, fo;
+		memcpy(&op, &l->opacity, 4);
+		memcpy(&fo, &l->fill_opacity, 4);
+		h = fnv64(h, (uint64_t)(uint32_t)l->ox | ((uint64_t)(uint32_t)l->oy << 32));
+		h = fnv64(h, (uint64_t)op | ((uint64_t)fo << 32));
+		if (l->kind == LAYER_ADJUSTMENT) h = fnv64(h, (uint64_t)l->adjust.kind ^ 0xA000A000ULL);
+		Rect lr = rect_make(tr.x0 - l->ox, tr.y0 - l->oy, tr.x1 - l->ox, tr.y1 - l->oy);
+		int ltx0 = floor_div(lr.x0, TILE_SIZE), lty0 = floor_div(lr.y0, TILE_SIZE);
+		int ltx1 = floor_div(lr.x1 - 1, TILE_SIZE), lty1 = floor_div(lr.y1 - 1, TILE_SIZE);
+		for (int lty = lty0; lty <= lty1; lty++) {
+			for (int ltx = ltx0; ltx <= ltx1; ltx++) {
+				Tile *pt = surface_tile_get(&l->pixels, ltx, lty);
+				h = fnv64(h, pt ? pt->seq : 0ULL);
+				if (l->has_mask && l->mask_enabled) {
+					Tile *mt = surface_tile_get(&l->mask, ltx, lty);
+					h = fnv64(h, mt ? mt->seq : 0ULL);
+				}
+			}
+		}
+	}
+	return h ? h : 1ULL;
+}
+
+static int32_t ensure_rgba_tile(PlatGpu *g, const Surface *s, int tx, int ty, float *scratch) {
+	Tile *t = surface_tile_get(s, tx, ty);
+	if (!t) return -1;
+	uint64_t key = gpu_tile_seq_key(s, t, false);
+	int32_t slot = plat_gpu_atlas_find_rgba(g, key);
+	if (slot >= 0) return slot;
+	Rect tr = rect_xywh(tx * TILE_SIZE, ty * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+	surface_read_rgba_region(s, tr, scratch);
+	return plat_gpu_atlas_upload_rgba(g, key, scratch);
+}
+
+static int32_t ensure_mask_tile(PlatGpu *g, const Surface *s, int tx, int ty, float *scratch) {
+	Tile *t = surface_tile_get(s, tx, ty);
+	if (!t) return -1;
+	uint64_t key = gpu_tile_seq_key(s, t, true);
+	int32_t slot = plat_gpu_atlas_find_mask(g, key);
+	if (slot >= 0) return slot;
+	Rect tr = rect_xywh(tx * TILE_SIZE, ty * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+	surface_read_mask_region(s, tr, scratch);
+	return plat_gpu_atlas_upload_mask(g, key, scratch);
+}
+
+bool compose_view_gpu(PlatGpu *g, const Document *d, Rect cr,
+                      double pan_x, double pan_y, double zoom,
+                      uint32_t bg_argb, int checker_sz) {
+	if (!g || !d || rect_is_empty(cr) || zoom <= 0.0) return false;
+	int vw = rect_w(cr), vh = rect_h(cr);
+	double inv_zoom = 1.0 / zoom;
+	double lpx = pan_x - cr.x0, lpy = pan_y - cr.y0;
+	int dx0 = iclamp((int)floor((0.5 - lpx) * inv_zoom), 0, d->w);
+	int dy0 = iclamp((int)floor((0.5 - lpy) * inv_zoom), 0, d->h);
+	int dx1 = iclamp((int)floor(((double)vw - 0.5 - lpx) * inv_zoom) + 1, 0, d->w);
+	int dy1 = iclamp((int)floor(((double)vh - 0.5 - lpy) * inv_zoom) + 1, 0, d->h);
+
+	int last_cpu = -1;
+	for (int i = 0; i < d->nlayers; i++) {
+		if (!gpu_can_compose_layer(d->layers[i])) last_cpu = i;
+	}
+	/* If an adjustment/group/fx layer sits above a clipped chain, keep the clipped chain in the CPU base. */
+	if (last_cpu >= 0) {
+		while (last_cpu + 1 < d->nlayers && d->layers[last_cpu + 1]->clipped) last_cpu++;
+	}
+
+	int max_layers = d->nlayers + 1;
+	PlatGpuViewLayer *vlayers = xcalloc((size_t)max_layers, sizeof *vlayers);
+	int32_t **alloc_slots = xcalloc((size_t)max_layers * 2, sizeof *alloc_slots);
+	int nalloc = 0, nl = 0;
+	float *tile_buf = xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(float));
+	float *base_alpha = xmalloc((size_t)TILE_SIZE * TILE_SIZE * sizeof(float));
+
+	if (dx1 > dx0 && dy1 > dy0) {
+		if (last_cpu >= 0) {
+			int tx0 = floor_div(dx0, TILE_SIZE), ty0 = floor_div(dy0, TILE_SIZE);
+			int tx1 = floor_div(dx1 - 1, TILE_SIZE), ty1 = floor_div(dy1 - 1, TILE_SIZE);
+			int tw = tx1 - tx0 + 1, th = ty1 - ty0 + 1;
+			int32_t *rslots = xmalloc((size_t)tw * th * sizeof(int32_t));
+			alloc_slots[nalloc++] = rslots;
+			for (int ty = ty0; ty <= ty1; ty++) {
+				for (int tx = tx0; tx <= tx1; tx++) {
+					uint64_t key = gpu_cpu_base_key(d, last_cpu + 1, tx, ty);
+					int32_t slot = plat_gpu_atlas_find_rgba(g, key);
+					if (slot < 0) {
+						Rect tr = rect_xywh(tx * TILE_SIZE, ty * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+						memset(tile_buf, 0, (size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(float));
+						compose_range_bits(d, 0, last_cpu + 1, tr, tile_buf, base_alpha, NULL, 0);
+						slot = plat_gpu_atlas_upload_rgba(g, key, tile_buf);
+					}
+					rslots[(ty - ty0) * tw + (tx - tx0)] = slot;
+				}
+			}
+			vlayers[nl++] = (PlatGpuViewLayer){
+				0, 0, BLEND_NORMAL, 1.0f, 1.0f, false, tx0, ty0, tw, th, rslots, NULL
+			};
+		}
+
+		for (int i = last_cpu + 1; i < d->nlayers; i++) {
+			const Layer *l = d->layers[i];
+			if (!l->visible || l->opacity <= 0.0f) continue;
+			int tx0 = floor_div(dx0 - l->ox, TILE_SIZE), ty0 = floor_div(dy0 - l->oy, TILE_SIZE);
+			int tx1 = floor_div(dx1 - 1 - l->ox, TILE_SIZE), ty1 = floor_div(dy1 - 1 - l->oy, TILE_SIZE);
+			int tw = tx1 - tx0 + 1, th = ty1 - ty0 + 1;
+			int32_t *rslots = xmalloc((size_t)tw * th * sizeof(int32_t));
+			alloc_slots[nalloc++] = rslots;
+			bool has_mask = l->has_mask && l->mask_enabled;
+			int32_t *mslots = has_mask ? xmalloc((size_t)tw * th * sizeof(int32_t)) : NULL;
+			if (mslots) alloc_slots[nalloc++] = mslots;
+			for (int ty = ty0; ty <= ty1; ty++) {
+				for (int tx = tx0; tx <= tx1; tx++) {
+					int gi = (ty - ty0) * tw + (tx - tx0);
+					rslots[gi] = ensure_rgba_tile(g, &l->pixels, tx, ty, tile_buf);
+					if (mslots) mslots[gi] = ensure_mask_tile(g, &l->mask, tx, ty, tile_buf);
+				}
+			}
+			vlayers[nl++] = (PlatGpuViewLayer){
+				l->ox, l->oy, (int)l->blend, l->opacity, l->fill_opacity, l->clipped,
+				tx0, ty0, tw, th, rslots, mslots
+			};
+		}
+	}
+
+	PlatGpuViewParams vp = { vw, vh, d->w, d->h, lpx, lpy, inv_zoom, bg_argb, checker_sz, true };
+	bool ok = plat_gpu_render_view(g, &vp, vlayers, nl);
+
+	xfree(base_alpha);
+	xfree(tile_buf);
+	for (int i = 0; i < nalloc; i++) xfree(alloc_slots[i]);
+	xfree(alloc_slots);
+	xfree(vlayers);
+	return ok;
+}

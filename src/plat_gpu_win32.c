@@ -132,7 +132,103 @@ static const char *HLSL_COMPOSE =
 "    dst_buf[i] = float4(co, ao);\n"
 "}\n";
 
+static const char *HLSL_VIEW_CS =
+"cbuffer ViewParams : register(b1) {\n"
+"    uint v_dst_w, v_dst_h, v_doc_w, v_doc_h;\n"
+"    float v_pan_x, v_pan_y, v_inv_zoom;\n"
+"    uint v_nlayers;\n"
+"    float4 v_bg_col;\n"
+"    uint v_checker_sz, v_pad0, v_pad1, v_pad2;\n"
+"};\n"
+"struct GpuViewLayer {\n"
+"    int ox, oy;\n"
+"    uint blend;\n"
+"    float opacity;\n"
+"    uint flags;\n"
+"    int tx0, ty0, tw, th;\n"
+"    uint rgba_off;\n"
+"    uint mask_off;\n"
+"    uint pad;\n"
+"};\n"
+"StructuredBuffer<GpuViewLayer> vlayers : register(t2);\n"
+"StructuredBuffer<int> vslots : register(t3);\n"
+"Texture2DArray<float4> rgba_atlas : register(t4);\n"
+"Texture2DArray<float> mask_atlas : register(t5);\n"
+"RWTexture2D<float4> view_out : register(u2);\n"
+"[numthreads(8, 8, 1)]\n"
+"void CSViewMain(uint3 tid : SV_DispatchThreadID) {\n"
+"    if (tid.x >= v_dst_w || tid.y >= v_dst_h) return;\n"
+"    int dx = (int)floor(((float)tid.x + 0.5 - v_pan_x) * v_inv_zoom);\n"
+"    int dy = (int)floor(((float)tid.y + 0.5 - v_pan_y) * v_inv_zoom);\n"
+"    if (dx < 0 || dy < 0 || dx >= (int)v_doc_w || dy >= (int)v_doc_h) {\n"
+"        view_out[tid.xy] = v_bg_col;\n"
+"        return;\n"
+"    }\n"
+"    float4 d = float4(0, 0, 0, 0);\n"
+"    float base_a = 0.0;\n"
+"    for (uint li = 0u; li < v_nlayers; li++) {\n"
+"        GpuViewLayer L = vlayers[li];\n"
+"        int lx = dx - L.ox;\n"
+"        int ly = dy - L.oy;\n"
+"        int tx = lx >> 8;\n"
+"        int ty = ly >> 8;\n"
+"        float sa = 0.0;\n"
+"        float3 srgb = float3(0, 0, 0);\n"
+"        if (tx >= L.tx0 && tx < L.tx0 + L.tw && ty >= L.ty0 && ty < L.ty0 + L.th) {\n"
+"            uint gi = (uint)((ty - L.ty0) * L.tw + (tx - L.tx0));\n"
+"            int rslot = vslots[L.rgba_off + gi];\n"
+"            if (rslot >= 0) {\n"
+"                float4 s = rgba_atlas.Load(int4(lx & 255, ly & 255, rslot, 0));\n"
+"                srgb = s.rgb;\n"
+"                sa = s.a;\n"
+"                if ((L.flags & 1u) != 0u) {\n"
+"                    int mslot = vslots[L.mask_off + gi];\n"
+"                    if (mslot >= 0) sa *= mask_atlas.Load(int4(lx & 255, ly & 255, mslot, 0));\n"
+"                }\n"
+"            }\n"
+"        }\n"
+"        if ((L.flags & 2u) == 0u) base_a = sa;\n"
+"        else sa *= base_a;\n"
+"        float as_eff = sa * L.opacity;\n"
+"        if (as_eff <= 0.0) continue;\n"
+"        float ab = d.a;\n"
+"        float ao = as_eff + ab * (1.0 - as_eff);\n"
+"        if (ao <= 0.0) { d = float4(0, 0, 0, 0); continue; }\n"
+"        if (ab <= 0.0) { d = float4(srgb, ao); continue; }\n"
+"        float3 b = (L.blend <= 2u) ? srgb : blend_rgb3(L.blend, d.rgb, srgb);\n"
+"        float3 co = ((1.0 - as_eff) * ab * d.rgb + (1.0 - ab) * as_eff * srgb + as_eff * ab * b) / ao;\n"
+"        d = float4(co, ao);\n"
+"    }\n"
+"    if (v_checker_sz == 0u) { view_out[tid.xy] = d; return; }\n"
+"    uint cx = ((uint)dx / v_checker_sz) & 1u;\n"
+"    uint cy = ((uint)dy / v_checker_sz) & 1u;\n"
+"    float chk = (cx ^ cy) != 0u ? (204.0 / 255.0) : 1.0;\n"
+"    float3 out_rgb = d.rgb * d.a + chk * (1.0 - d.a);\n"
+"    view_out[tid.xy] = float4(out_rgb, 1.0);\n"
+"}\n";
+
 typedef struct { uint32_t npix, blend; float opacity; uint32_t flags; } GpuParams;
+typedef struct {
+	uint32_t dst_w, dst_h, doc_w, doc_h;
+	float pan_x, pan_y, inv_zoom;
+	uint32_t nlayers;
+	float bg_col[4];
+	uint32_t checker_sz, pad0, pad1, pad2;
+} GpuViewParamsCB;
+typedef struct {
+	int32_t ox, oy;
+	uint32_t blend;
+	float opacity;
+	uint32_t flags;
+	int32_t tx0, ty0, tw, th;
+	uint32_t rgba_off, mask_off, pad;
+} GpuViewLayerCB;
+
+#define GPU_TEX_SLOTS 256
+typedef struct {
+	uint64_t key;
+	uint32_t last_use;
+} GpuTexSlot;
 
 #define GPU_ATLAS_SLOTS 256
 typedef struct {
@@ -147,13 +243,27 @@ struct PlatGpu {
 	ID3D11Device *dev;
 	ID3D11DeviceContext *ctx;
 	ID3D11ComputeShader *cs;
+	ID3D11ComputeShader *cs_view;
 	ID3D11Buffer *cb;
+	ID3D11Buffer *view_cb;
 	ID3D11Buffer *src, *mask, *dst, *base_a, *staging;
 	ID3D11ShaderResourceView *srv_src, *srv_mask;
 	ID3D11UnorderedAccessView *uav_dst, *uav_base_a;
 	uint32_t cap_pix;
 	GpuAtlasSlot atlas[GPU_ATLAS_SLOTS];
 	uint32_t atlas_clock;
+	/* Texture2DArray tile atlas + zero-readback view target */
+	ID3D11Texture2D *tex_rgba, *tex_mask, *view_tex, *view_staging;
+	ID3D11ShaderResourceView *srv_tex_rgba, *srv_tex_mask, *srv_view;
+	ID3D11UnorderedAccessView *uav_view;
+	ID3D11Buffer *vlayers_buf, *vslots_buf;
+	ID3D11ShaderResourceView *srv_vlayers, *srv_vslots;
+	uint32_t cap_vlayers, cap_vslots;
+	int view_w, view_h;
+	GpuTexSlot rgba_slots[GPU_TEX_SLOTS];
+	GpuTexSlot mask_slots[GPU_TEX_SLOTS];
+	uint32_t tex_clock;
+	uint16_t *f16_scratch; /* 256*256*4 fp16 staging buffer */
 };
 
 static void release_atlas(PlatGpu *g) {
@@ -263,6 +373,73 @@ fail:
 	return false;
 }
 
+static void release_view_res(PlatGpu *g) {
+	if (g->srv_view) { ID3D11ShaderResourceView_Release(g->srv_view); g->srv_view = NULL; }
+	if (g->uav_view) { ID3D11UnorderedAccessView_Release(g->uav_view); g->uav_view = NULL; }
+	if (g->view_tex) { ID3D11Texture2D_Release(g->view_tex); g->view_tex = NULL; }
+	if (g->view_staging) { ID3D11Texture2D_Release(g->view_staging); g->view_staging = NULL; }
+	if (g->srv_tex_rgba) { ID3D11ShaderResourceView_Release(g->srv_tex_rgba); g->srv_tex_rgba = NULL; }
+	if (g->srv_tex_mask) { ID3D11ShaderResourceView_Release(g->srv_tex_mask); g->srv_tex_mask = NULL; }
+	if (g->tex_rgba) { ID3D11Texture2D_Release(g->tex_rgba); g->tex_rgba = NULL; }
+	if (g->tex_mask) { ID3D11Texture2D_Release(g->tex_mask); g->tex_mask = NULL; }
+	if (g->srv_vlayers) { ID3D11ShaderResourceView_Release(g->srv_vlayers); g->srv_vlayers = NULL; }
+	if (g->srv_vslots) { ID3D11ShaderResourceView_Release(g->srv_vslots); g->srv_vslots = NULL; }
+	if (g->vlayers_buf) { ID3D11Buffer_Release(g->vlayers_buf); g->vlayers_buf = NULL; }
+	if (g->vslots_buf) { ID3D11Buffer_Release(g->vslots_buf); g->vslots_buf = NULL; }
+	if (g->f16_scratch) { xfree(g->f16_scratch); g->f16_scratch = NULL; }
+	g->view_w = g->view_h = 0;
+	g->cap_vlayers = g->cap_vslots = 0;
+}
+
+static bool init_shaders(PlatGpu *g) {
+	ID3DBlob *blob = NULL, *err = NULL;
+	HRESULT hr = D3DCompile(HLSL_COMPOSE, strlen(HLSL_COMPOSE), "compose.hlsl", NULL, NULL,
+		"CSMain", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
+	if (FAILED(hr) || !blob) {
+		if (err) ID3D10Blob_Release(err);
+		if (blob) ID3D10Blob_Release(blob);
+		return false;
+	}
+	if (err) { ID3D10Blob_Release(err); err = NULL; }
+	hr = ID3D11Device_CreateComputeShader(g->dev, ID3D10Blob_GetBufferPointer(blob),
+		ID3D10Blob_GetBufferSize(blob), NULL, &g->cs);
+	ID3D10Blob_Release(blob);
+	blob = NULL;
+	if (FAILED(hr)) return false;
+
+	size_t n1 = strlen(HLSL_COMPOSE), n2 = strlen(HLSL_VIEW_CS);
+	char *src = xmalloc(n1 + n2 + 1);
+	memcpy(src, HLSL_COMPOSE, n1);
+	memcpy(src + n1, HLSL_VIEW_CS, n2 + 1);
+	hr = D3DCompile(src, n1 + n2, "view.hlsl", NULL, NULL,
+		"CSViewMain", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
+	xfree(src);
+	if (err) ID3D10Blob_Release(err);
+	if (SUCCEEDED(hr) && blob) {
+		ID3D11Device_CreateComputeShader(g->dev, ID3D10Blob_GetBufferPointer(blob),
+			ID3D10Blob_GetBufferSize(blob), NULL, &g->cs_view);
+	}
+	if (blob) ID3D10Blob_Release(blob);
+
+	D3D11_BUFFER_DESC cbd = { sizeof(GpuParams), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+	if (FAILED(ID3D11Device_CreateBuffer(g->dev, &cbd, NULL, &g->cb))) return false;
+	cbd.ByteWidth = sizeof(GpuViewParamsCB);
+	if (FAILED(ID3D11Device_CreateBuffer(g->dev, &cbd, NULL, &g->view_cb))) return false;
+	return true;
+}
+
+PlatGpu *plat_gpu_create_on_device(void *d3d11_device, void *d3d11_context) {
+	if (!d3d11_device || !d3d11_context) return NULL;
+	PlatGpu *g = xcalloc(1, sizeof *g);
+	InitializeCriticalSection(&g->lock);
+	g->dev = (ID3D11Device *)d3d11_device;
+	g->ctx = (ID3D11DeviceContext *)d3d11_context;
+	ID3D11Device_AddRef(g->dev);
+	ID3D11DeviceContext_AddRef(g->ctx);
+	if (!init_shaders(g)) { plat_gpu_destroy(g); return NULL; }
+	return g;
+}
+
 PlatGpu *plat_gpu_create(void) {
 	PlatGpu *g = xcalloc(1, sizeof *g);
 	InitializeCriticalSection(&g->lock);
@@ -273,31 +450,18 @@ PlatGpu *plat_gpu_create(void) {
 		hr = D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_WARP, NULL, 0, &fl, 1,
 			D3D11_SDK_VERSION, &g->dev, NULL, &g->ctx);
 	}
-	if (FAILED(hr)) { plat_gpu_destroy(g); return NULL; }
-	ID3DBlob *blob = NULL, *err = NULL;
-	hr = D3DCompile(HLSL_COMPOSE, strlen(HLSL_COMPOSE), "compose.hlsl", NULL, NULL,
-		"CSMain", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
-	if (FAILED(hr) || !blob) {
-		if (err) { OutputDebugStringA((const char *)ID3D10Blob_GetBufferPointer(err)); ID3D10Blob_Release(err); }
-		if (blob) ID3D10Blob_Release(blob);
-		plat_gpu_destroy(g);
-		return NULL;
-	}
-	if (err) ID3D10Blob_Release(err);
-	hr = ID3D11Device_CreateComputeShader(g->dev, ID3D10Blob_GetBufferPointer(blob),
-		ID3D10Blob_GetBufferSize(blob), NULL, &g->cs);
-	ID3D10Blob_Release(blob);
-	if (FAILED(hr)) { plat_gpu_destroy(g); return NULL; }
-	D3D11_BUFFER_DESC cbd = { sizeof(GpuParams), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
-	if (FAILED(ID3D11Device_CreateBuffer(g->dev, &cbd, NULL, &g->cb))) { plat_gpu_destroy(g); return NULL; }
+	if (FAILED(hr) || !init_shaders(g)) { plat_gpu_destroy(g); return NULL; }
 	return g;
 }
 
 void plat_gpu_destroy(PlatGpu *g) {
 	if (!g) return;
+	release_view_res(g);
 	release_atlas(g);
 	release_buffers(g);
+	if (g->view_cb) ID3D11Buffer_Release(g->view_cb);
 	if (g->cb) ID3D11Buffer_Release(g->cb);
+	if (g->cs_view) ID3D11ComputeShader_Release(g->cs_view);
 	if (g->cs) ID3D11ComputeShader_Release(g->cs);
 	if (g->ctx) ID3D11DeviceContext_Release(g->ctx);
 	if (g->dev) ID3D11Device_Release(g->dev);
@@ -361,6 +525,265 @@ bool plat_gpu_compose_tile(PlatGpu *g, int w, int h, const PlatGpuLayer *layers,
 		} else {
 			ok = false;
 		}
+	}
+	LeaveCriticalSection(&g->lock);
+	return ok;
+}
+
+static uint16_t f32_to_f16(float f) {
+	uint32_t x;
+	memcpy(&x, &f, 4);
+	uint32_t sign = (x >> 16) & 0x8000u;
+	int exp = (int)((x >> 23) & 0xFFu) - 127 + 15;
+	uint32_t mant = x & 0x7FFFFFu;
+	if (exp <= 0) return (uint16_t)sign;
+	if (exp >= 31) return (uint16_t)(sign | 0x7C00u);
+	return (uint16_t)(sign | ((uint32_t)exp << 10) | (mant >> 13));
+}
+
+static bool ensure_tex_atlas(PlatGpu *g) {
+	if (g->tex_rgba && g->tex_mask) return true;
+	D3D11_TEXTURE2D_DESC td = { 0 };
+	td.Width = TILE_SIZE;
+	td.Height = TILE_SIZE;
+	td.MipLevels = 1;
+	td.ArraySize = GPU_TEX_SLOTS;
+	td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
+	if (FAILED(ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->tex_rgba))) return false;
+	D3D11_SHADER_RESOURCE_VIEW_DESC srvd = { 0 };
+	srvd.Format = td.Format;
+	srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+	srvd.Texture2DArray.MipLevels = 1;
+	srvd.Texture2DArray.ArraySize = GPU_TEX_SLOTS;
+	if (FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->tex_rgba, &srvd, &g->srv_tex_rgba))) return false;
+
+	td.Format = DXGI_FORMAT_R16_FLOAT;
+	if (FAILED(ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->tex_mask))) return false;
+	srvd.Format = td.Format;
+	if (FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->tex_mask, &srvd, &g->srv_tex_mask))) return false;
+	if (!g->f16_scratch) g->f16_scratch = xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(uint16_t));
+	return true;
+}
+
+static int32_t tex_atlas_find(GpuTexSlot *slots, uint32_t *clock, uint64_t key) {
+	if (key == 0) return -1;
+	for (int i = 0; i < GPU_TEX_SLOTS; i++) {
+		if (slots[i].key == key) {
+			slots[i].last_use = ++(*clock);
+			return i;
+		}
+	}
+	return -1;
+}
+
+static int32_t tex_atlas_alloc(GpuTexSlot *slots, uint32_t *clock, uint64_t key) {
+	int victim = 0;
+	uint32_t oldest = UINT32_MAX;
+	for (int i = 0; i < GPU_TEX_SLOTS; i++) {
+		if (slots[i].key == key) { slots[i].last_use = ++(*clock); return i; }
+		if (slots[i].key == 0 && oldest != 0) { victim = i; oldest = 0; }
+		else if (slots[i].key != 0 && slots[i].last_use < oldest) { victim = i; oldest = slots[i].last_use; }
+	}
+	slots[victim].key = key;
+	slots[victim].last_use = ++(*clock);
+	return victim;
+}
+
+int32_t plat_gpu_atlas_find_rgba(PlatGpu *g, uint64_t key) {
+	if (!g || key == 0) return -1;
+	EnterCriticalSection(&g->lock);
+	int32_t s = tex_atlas_find(g->rgba_slots, &g->tex_clock, key);
+	LeaveCriticalSection(&g->lock);
+	return s;
+}
+
+int32_t plat_gpu_atlas_upload_rgba(PlatGpu *g, uint64_t key, const float *rgba_256x256) {
+	if (!g || key == 0 || !rgba_256x256) return -1;
+	EnterCriticalSection(&g->lock);
+	if (!ensure_tex_atlas(g)) { LeaveCriticalSection(&g->lock); return -1; }
+	int32_t existing = tex_atlas_find(g->rgba_slots, &g->tex_clock, key);
+	if (existing >= 0) { LeaveCriticalSection(&g->lock); return existing; }
+	int32_t slot = tex_atlas_alloc(g->rgba_slots, &g->tex_clock, key);
+	size_t n = (size_t)TILE_SIZE * TILE_SIZE * 4;
+	for (size_t i = 0; i < n; i++) g->f16_scratch[i] = f32_to_f16(rgba_256x256[i]);
+	UINT sub = (UINT)slot;
+	ID3D11DeviceContext_UpdateSubresource(g->ctx, (ID3D11Resource *)g->tex_rgba, sub, NULL,
+		g->f16_scratch, TILE_SIZE * 4 * sizeof(uint16_t), 0);
+	LeaveCriticalSection(&g->lock);
+	return slot;
+}
+
+int32_t plat_gpu_atlas_find_mask(PlatGpu *g, uint64_t key) {
+	if (!g || key == 0) return -1;
+	EnterCriticalSection(&g->lock);
+	int32_t s = tex_atlas_find(g->mask_slots, &g->tex_clock, key);
+	LeaveCriticalSection(&g->lock);
+	return s;
+}
+
+int32_t plat_gpu_atlas_upload_mask(PlatGpu *g, uint64_t key, const float *mask_256x256) {
+	if (!g || key == 0 || !mask_256x256) return -1;
+	EnterCriticalSection(&g->lock);
+	if (!ensure_tex_atlas(g)) { LeaveCriticalSection(&g->lock); return -1; }
+	int32_t existing = tex_atlas_find(g->mask_slots, &g->tex_clock, key);
+	if (existing >= 0) { LeaveCriticalSection(&g->lock); return existing; }
+	int32_t slot = tex_atlas_alloc(g->mask_slots, &g->tex_clock, key);
+	size_t n = (size_t)TILE_SIZE * TILE_SIZE;
+	for (size_t i = 0; i < n; i++) g->f16_scratch[i] = f32_to_f16(mask_256x256[i]);
+	UINT sub = (UINT)slot;
+	ID3D11DeviceContext_UpdateSubresource(g->ctx, (ID3D11Resource *)g->tex_mask, sub, NULL,
+		g->f16_scratch, TILE_SIZE * sizeof(uint16_t), 0);
+	LeaveCriticalSection(&g->lock);
+	return slot;
+}
+
+static bool ensure_view_target(PlatGpu *g, int w, int h) {
+	if (g->view_tex && g->view_w == w && g->view_h == h) return true;
+	if (g->srv_view) { ID3D11ShaderResourceView_Release(g->srv_view); g->srv_view = NULL; }
+	if (g->uav_view) { ID3D11UnorderedAccessView_Release(g->uav_view); g->uav_view = NULL; }
+	if (g->view_tex) { ID3D11Texture2D_Release(g->view_tex); g->view_tex = NULL; }
+	if (g->view_staging) { ID3D11Texture2D_Release(g->view_staging); g->view_staging = NULL; }
+	D3D11_TEXTURE2D_DESC td = { 0 };
+	td.Width = (UINT)w;
+	td.Height = (UINT)h;
+	td.MipLevels = 1;
+	td.ArraySize = 1;
+	td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+	td.SampleDesc.Count = 1;
+	td.Usage = D3D11_USAGE_DEFAULT;
+	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
+	if (FAILED(ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->view_tex))) return false;
+	if (FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->view_tex, NULL, &g->srv_view))) return false;
+	if (FAILED(ID3D11Device_CreateUnorderedAccessView(g->dev, (ID3D11Resource *)g->view_tex, NULL, &g->uav_view))) return false;
+	g->view_w = w;
+	g->view_h = h;
+	return true;
+}
+
+static bool ensure_view_buffers(PlatGpu *g, uint32_t nl, uint32_t ns) {
+	if (nl < 1) nl = 1;
+	if (ns < 1) ns = 1;
+	if (g->cap_vlayers < nl) {
+		if (g->srv_vlayers) { ID3D11ShaderResourceView_Release(g->srv_vlayers); g->srv_vlayers = NULL; }
+		if (g->vlayers_buf) { ID3D11Buffer_Release(g->vlayers_buf); g->vlayers_buf = NULL; }
+		D3D11_BUFFER_DESC bd = { nl * sizeof(GpuViewLayerCB), D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE,
+			0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(GpuViewLayerCB) };
+		if (FAILED(ID3D11Device_CreateBuffer(g->dev, &bd, NULL, &g->vlayers_buf))) return false;
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvd = { 0 };
+		srvd.Format = DXGI_FORMAT_UNKNOWN;
+		srvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srvd.Buffer.NumElements = nl;
+		if (FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->vlayers_buf, &srvd, &g->srv_vlayers))) return false;
+		g->cap_vlayers = nl;
+	}
+	if (g->cap_vslots < ns) {
+		if (g->srv_vslots) { ID3D11ShaderResourceView_Release(g->srv_vslots); g->srv_vslots = NULL; }
+		if (g->vslots_buf) { ID3D11Buffer_Release(g->vslots_buf); g->vslots_buf = NULL; }
+		D3D11_BUFFER_DESC bd = { ns * sizeof(int32_t), D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE,
+			0, D3D11_RESOURCE_MISC_BUFFER_STRUCTURED, sizeof(int32_t) };
+		if (FAILED(ID3D11Device_CreateBuffer(g->dev, &bd, NULL, &g->vslots_buf))) return false;
+		D3D11_SHADER_RESOURCE_VIEW_DESC srvd = { 0 };
+		srvd.Format = DXGI_FORMAT_UNKNOWN;
+		srvd.ViewDimension = D3D11_SRV_DIMENSION_BUFFER;
+		srvd.Buffer.NumElements = ns;
+		if (FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->vslots_buf, &srvd, &g->srv_vslots))) return false;
+		g->cap_vslots = ns;
+	}
+	return true;
+}
+
+bool plat_gpu_render_view(PlatGpu *g, const PlatGpuViewParams *vp,
+                          const PlatGpuViewLayer *layers, int nlayers) {
+	if (!g || !g->cs_view || !vp || vp->dst_w <= 0 || vp->dst_h <= 0 || nlayers < 0) return false;
+	EnterCriticalSection(&g->lock);
+	if (!ensure_tex_atlas(g) || !ensure_view_target(g, vp->dst_w, vp->dst_h)) {
+		LeaveCriticalSection(&g->lock);
+		return false;
+	}
+	uint32_t total_slots = 0;
+	for (int i = 0; i < nlayers; i++) {
+		int cnt = layers[i].tw * layers[i].th;
+		if (cnt > 0) total_slots += (uint32_t)cnt * (layers[i].mask_slots ? 2u : 1u);
+	}
+	if (!ensure_view_buffers(g, (uint32_t)nlayers, total_slots)) {
+		LeaveCriticalSection(&g->lock);
+		return false;
+	}
+	if (nlayers > 0) {
+		GpuViewLayerCB *cb_layers = xcalloc((size_t)nlayers, sizeof *cb_layers);
+		int32_t *slot_data = xmalloc((size_t)(total_slots ? total_slots : 1) * sizeof(int32_t));
+		uint32_t off = 0;
+		for (int i = 0; i < nlayers; i++) {
+			const PlatGpuViewLayer *l = &layers[i];
+			int cnt = l->tw * l->th;
+			cb_layers[i].ox = l->ox; cb_layers[i].oy = l->oy;
+			cb_layers[i].blend = (uint32_t)l->blend;
+			cb_layers[i].opacity = l->opacity * l->fill_opacity;
+			cb_layers[i].flags = (l->mask_slots ? 1u : 0u) | (l->clipped ? 2u : 0u);
+			cb_layers[i].tx0 = l->tx0; cb_layers[i].ty0 = l->ty0;
+			cb_layers[i].tw = l->tw; cb_layers[i].th = l->th;
+			cb_layers[i].rgba_off = off;
+			if (cnt > 0 && l->rgba_slots) { memcpy(slot_data + off, l->rgba_slots, (size_t)cnt * 4); off += (uint32_t)cnt; }
+			cb_layers[i].mask_off = off;
+			if (cnt > 0 && l->mask_slots) { memcpy(slot_data + off, l->mask_slots, (size_t)cnt * 4); off += (uint32_t)cnt; }
+		}
+		D3D11_BOX lbox = { 0, 0, 0, (UINT)nlayers * sizeof(GpuViewLayerCB), 1, 1 };
+		ID3D11DeviceContext_UpdateSubresource(g->ctx, (ID3D11Resource *)g->vlayers_buf, 0, &lbox, cb_layers, 0, 0);
+		if (off > 0) {
+			D3D11_BOX sbox = { 0, 0, 0, off * sizeof(int32_t), 1, 1 };
+			ID3D11DeviceContext_UpdateSubresource(g->ctx, (ID3D11Resource *)g->vslots_buf, 0, &sbox, slot_data, 0, 0);
+		}
+		xfree(slot_data);
+		xfree(cb_layers);
+	}
+	GpuViewParamsCB vcb = {
+		(uint32_t)vp->dst_w, (uint32_t)vp->dst_h, (uint32_t)vp->doc_w, (uint32_t)vp->doc_h,
+		(float)vp->pan_x, (float)vp->pan_y, (float)vp->inv_zoom, (uint32_t)nlayers,
+		{ ((vp->bg_argb >> 16) & 0xFF) / 255.0f, ((vp->bg_argb >> 8) & 0xFF) / 255.0f,
+		  (vp->bg_argb & 0xFF) / 255.0f, 1.0f },
+		(uint32_t)vp->checker_sz, 0, 0, 0
+	};
+	ID3D11DeviceContext_UpdateSubresource(g->ctx, (ID3D11Resource *)g->view_cb, 0, NULL, &vcb, 0, 0);
+	ID3D11ShaderResourceView *srvs[4] = { g->srv_vlayers, g->srv_vslots, g->srv_tex_rgba, g->srv_tex_mask };
+	ID3D11DeviceContext_CSSetShader(g->ctx, g->cs_view, NULL, 0);
+	ID3D11DeviceContext_CSSetConstantBuffers(g->ctx, 1, 1, &g->view_cb);
+	ID3D11DeviceContext_CSSetShaderResources(g->ctx, 2, 4, srvs);
+	ID3D11DeviceContext_CSSetUnorderedAccessViews(g->ctx, 2, 1, &g->uav_view, NULL);
+	ID3D11DeviceContext_Dispatch(g->ctx, ((uint32_t)vp->dst_w + 7u) / 8u, ((uint32_t)vp->dst_h + 7u) / 8u, 1);
+	ID3D11ShaderResourceView *null_srvs[4] = { NULL, NULL, NULL, NULL };
+	ID3D11UnorderedAccessView *null_uav = NULL;
+	ID3D11DeviceContext_CSSetShaderResources(g->ctx, 2, 4, null_srvs);
+	ID3D11DeviceContext_CSSetUnorderedAccessViews(g->ctx, 2, 1, &null_uav, NULL);
+	LeaveCriticalSection(&g->lock);
+	return true;
+}
+
+void *plat_gpu_view_srv(PlatGpu *g) {
+	return g ? (void *)g->srv_view : NULL;
+}
+
+bool plat_gpu_read_view_rgba(PlatGpu *g, int w, int h, float *out_rgba) {
+	if (!g || !g->view_tex || !out_rgba || w != g->view_w || h != g->view_h) return false;
+	EnterCriticalSection(&g->lock);
+	if (!g->view_staging) {
+		D3D11_TEXTURE2D_DESC td = { (UINT)w, (UINT)h, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT,
+			{ 1, 0 }, D3D11_USAGE_STAGING, 0, D3D11_CPU_ACCESS_READ, 0 };
+		if (FAILED(ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->view_staging))) {
+			LeaveCriticalSection(&g->lock);
+			return false;
+		}
+	}
+	ID3D11DeviceContext_CopyResource(g->ctx, (ID3D11Resource *)g->view_staging, (ID3D11Resource *)g->view_tex);
+	D3D11_MAPPED_SUBRESOURCE map;
+	bool ok = false;
+	if (SUCCEEDED(ID3D11DeviceContext_Map(g->ctx, (ID3D11Resource *)g->view_staging, 0, D3D11_MAP_READ, 0, &map))) {
+		for (int y = 0; y < h; y++)
+			memcpy(out_rgba + (size_t)y * w * 4, (const uint8_t *)map.pData + (size_t)y * map.RowPitch, (size_t)w * 16);
+		ID3D11DeviceContext_Unmap(g->ctx, (ID3D11Resource *)g->view_staging, 0);
+		ok = true;
 	}
 	LeaveCriticalSection(&g->lock);
 	return ok;

@@ -14,6 +14,11 @@ void compose_range_bits(const Document *d, int start_li, int end_li, Rect r, flo
 int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, int words);
 /* D3D11 GPU compositor (E5): composites r on GPU if eligible, else falls back to CPU. */
 bool compose_region_gpu(const Document *d, Rect r, float *out);
+/* Zero-readback GPU view compositor (Step 4): uploads only dirty tiles and renders cr into g's view texture. */
+struct PlatGpu;
+bool compose_view_gpu(struct PlatGpu *g, const Document *d, Rect cr,
+                      double pan_x, double pan_y, double zoom,
+                      uint32_t bg_argb, int checker_sz);
 /* A fill layer's straight RGBA over lr (layer space), before its mask and blend. */
 void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src);
 /* A per-worker buffer of at least nfloats floats for compose_region's output, reused across calls:

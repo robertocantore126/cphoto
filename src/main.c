@@ -289,7 +289,10 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		app_frame(a);
 		{
 			PC_ZONE_BEGIN("present", CAT_UI);
-			if (!plat_present_d3d11(hwnd, u->fb.px, u->fb.w, u->fb.h))
+			bool ok = a->gpu_canvas_active
+				? plat_present_d3d11_view(hwnd, u->fb.px, u->fb.w, u->fb.h, a->gpu_canvas_rect, plat_present_gpu())
+				: plat_present_d3d11(hwnd, u->fb.px, u->fb.w, u->fb.h);
+			if (!ok)
 				BitBlt(dc, 0, 0, u->fb.w, u->fb.h, u->fb.dc, 0, 0, SRCCOPY);
 			PC_ZONE_END();
 		}
