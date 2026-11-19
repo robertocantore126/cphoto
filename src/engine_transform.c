@@ -402,11 +402,15 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 		const Layer *l = d->layers[idx[i]];
 		if (l->locks.all || (!l->is_background && l->locks.position)) {
 			snprintf(s->status, sizeof s->status, "Layer is locked");
+			if (s->tf_chain && s->tf_chain->resumed) engine_transform_chain_abort(s);
 			return false;
 		}
 	}
 	Homography h;
-	if (!homography_rect_to_quad(src_rect, quad, &h)) return false;
+	if (!homography_rect_to_quad(src_rect, quad, &h)) {
+		if (s->tf_chain && s->tf_chain->resumed) engine_transform_chain_abort(s);
+		return false;
+	}
 	bool sel = n == 1 && d->has_selection;
 	struct TfChain *c = s->tf_chain;
 	bool chained = c && c->resumed && c->doc_id == d->id && c->n == n && memcmp(c->idx, idx, sizeof(int) * (size_t)n) == 0;
@@ -418,6 +422,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 	double rq0[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] }, { src_rect[2], src_rect[3] }, { src_rect[0], src_rect[3] } };
 	if (layers_have_unsupported_vector(d, idx, n, sel, &h) && (sel || !quad_shift(chained ? c->quad : rq0, quad, &dx, &dy))) {
 		snprintf(s->status, sizeof s->status, "Shape layers (or text with selection/perspective) can only be moved: rasterize to transform");
+		if (chained) engine_transform_chain_abort(s);
 		return false;
 	}
 	if (!chained) {

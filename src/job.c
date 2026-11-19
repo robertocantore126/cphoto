@@ -171,13 +171,20 @@ void job_init(void) {
 		int n = plat_cpu_count();
 		if (n < 1) n = 1;
 		if (n > PAR_MAX_THREADS) n = PAR_MAX_THREADS;
-		g_threads = n;
-		for (int i = 1; i < g_threads; i++) {
+		int started = 1;
+		for (int i = 1; i < n; i++) {
 			g_w_wake[i] = plat_event_create();
+			if (!g_w_wake[i]) break;
 			char name[32];
 			snprintf(name, sizeof name, "worker %d", i);
-			plat_thread_start(job_worker_main, (void *)(intptr_t)i, name);
+			if (!plat_thread_start(job_worker_main, (void *)(intptr_t)i, name)) {
+				plat_event_destroy(g_w_wake[i]);
+				g_w_wake[i] = NULL;
+				break;
+			}
+			started++;
 		}
+		g_threads = started;
 		plat_barrier();
 		plat_xchg(&g_init_state, 2);
 		return;

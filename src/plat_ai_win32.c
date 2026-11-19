@@ -189,11 +189,6 @@ static bool find_ort_dll(wchar_t *out, size_t cap) {
 		_snwprintf_s(out, cap, _TRUNCATE, L"%s\\cphoto\\models\\onnxruntime.dll", local);
 		if (file_exists_w(out)) return true;
 	}
-	wchar_t prof[MAX_PATH];
-	if (GetEnvironmentVariableW(L"USERPROFILE", prof, MAX_PATH) > 0) {
-		_snwprintf_s(out, cap, _TRUNCATE, L"%s\\Desktop\\lossy-layers\\src-tauri\\target\\debug\\onnxruntime.dll", prof);
-		if (file_exists_w(out)) return true;
-	}
 	return false;
 }
 
@@ -250,18 +245,24 @@ static void ai_ensure_init(void) {
 	g_ai.dll = LoadLibraryW(dll_path);
 	if (!g_ai.dll) return;
 	OrtGetApiBaseFn get_base = (OrtGetApiBaseFn)GetProcAddress(g_ai.dll, "OrtGetApiBase");
-	if (!get_base) return;
+	if (!get_base) goto fail;
 	const OrtApiBaseMin *base = get_base();
-	if (!base || !base->GetApi) return;
+	if (!base || !base->GetApi) goto fail;
 	g_ai.api = base->GetApi(ORT_API_VERSION_MIN);
-	if (!g_ai.api) return;
+	if (!g_ai.api) goto fail;
 	g_ai.append_dml = (OrtAppendDmlFn)GetProcAddress(g_ai.dll, "OrtSessionOptionsAppendExecutionProvider_DML");
-	if (!ort_ok(g_ai.api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "cphoto", &g_ai.env)) || !g_ai.env) return;
-	if (!ort_ok(g_ai.api->CreateCpuMemoryInfo(ORT_ARENA_ALLOCATOR, ORT_MEM_DEFAULT, &g_ai.mem)) || !g_ai.mem) return;
+	if (!ort_ok(g_ai.api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "cphoto", &g_ai.env)) || !g_ai.env) goto fail;
+	if (!ort_ok(g_ai.api->CreateCpuMemoryInfo(ORT_ARENA_ALLOCATOR, ORT_MEM_DEFAULT, &g_ai.mem)) || !g_ai.mem) goto fail;
 	g_ai.ready = true;
+	return;
+fail:
+	if (g_ai.env && g_ai.api) { g_ai.api->ReleaseEnv(g_ai.env); g_ai.env = NULL; }
+	if (g_ai.dll) { FreeLibrary(g_ai.dll); g_ai.dll = NULL; }
+	g_ai.api = NULL;
 }
 
 bool plat_ai_available(void) {
+	if (g_ai.inited) return g_ai.ready;
 	plat_rw_exclusive(&g_ai.lock);
 	ai_ensure_init();
 	bool ok = g_ai.ready;

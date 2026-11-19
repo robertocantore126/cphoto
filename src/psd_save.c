@@ -582,7 +582,7 @@ bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_
 		ok = false;
 	if (ok) { /* negative: the first alpha channel of the composite is its transparency */
 		long long cur = _ftelli64(f);
-		if (cur < 0 || count_at < 0 || _fseeki64(f, count_at, SEEK_SET) != 0 ||
+		if (written > 32767 || cur < 0 || count_at < 0 || _fseeki64(f, count_at, SEEK_SET) != 0 ||
 			!wr_u16(f, (uint16_t)(int16_t)-written) || _fseeki64(f, cur, SEEK_SET) != 0)
 			ok = false;
 	}

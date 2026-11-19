@@ -291,7 +291,8 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileCodec *codec, TileI
 			rd(f, sm->ext, sizeof sm->ext) && rd(f, &sc, 4);
 		sm->src_w = dims[0]; sm->src_h = dims[1];
 		sm->n_filters = iclamp(dims[2], 0, SMART_MAX_FILTERS);
-		sm->raw_len = dims[3] > 0 ? (size_t)dims[3] : 0;
+		sm->raw_len = (dims[3] > 0 && (size_t)dims[3] <= (256u << 20)) ? (size_t)dims[3] : 0;
+		sm->ext[sizeof sm->ext - 1] = 0;
 		sm->filters_enabled = sfl[0] != 0; sm->filters_expanded = sfl[1] != 0;
 		sm->has_filter_mask = sfl[2] != 0; sm->filter_mask_enabled = sfl[3] != 0;
 		surface_init(&sm->source, doc_layer_format(d), NULL);
@@ -490,7 +491,8 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
 	bool okver = known && ver >= 1 && ver <= 15;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
-		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000) {
+		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000 ||
+		hdr[2] < MODE_RGB || hdr[2] > MODE_LAB || hdr[3] < SAMPLE_U8 || hdr[3] > SAMPLE_F32) {
 		fclose(f);
 		snprintf(err, errcap, "Not a cphoto document.");
 		return NULL;

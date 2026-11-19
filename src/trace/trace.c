@@ -134,7 +134,8 @@ static ThreadRing *my_ring(void) {
 	ThreadRing *r = pc_calloc(1, sizeof *r, MEM_TRACE);
 	r->tid = plat_thread_id();
 	snprintf(r->name, sizeof r->name, "%s", t_name[0] ? t_name : "thread");
-	r->ev = pc_alloc(sizeof(ZoneEvent) * RING_SIZE, MEM_TRACE);
+	r->ev = pc_calloc(RING_SIZE, sizeof(ZoneEvent), MEM_TRACE);
+	plat_barrier();
 	g_rings[i] = r;
 	t_ring = r;
 	return r;
@@ -164,6 +165,7 @@ void trace_zone_end(ZoneSite *s, uint64_t t0) {
 			e->t0 = t0;
 			e->t1 = t1;
 			e->site = s;
+			plat_barrier();
 			r->written++;
 			if (slow && t_is_ui) keep_slow(r, t0);
 		}
@@ -379,10 +381,14 @@ static uint32_t note_hash(uint32_t tid, const ZoneSite *site, uint64_t t0) {
 
 static void build_note_table(void) {
 	for (int i = 0; i < NOTE_TABLE; i++) g_note_table[i] = -1;
-	long nn = g_nnotes < MAX_NOTES ? g_nnotes : MAX_NOTES;
-	for (long k = g_nnotes - nn; k < g_nnotes; k++) {
+	long total = g_nnotes;
+	plat_barrier();
+	if (total <= 0) return;
+	long nn = total < MAX_NOTES ? total : MAX_NOTES;
+	for (long k = total - nn; k < total; k++) {
 		int idx = (int)((uint32_t)k & (MAX_NOTES - 1));
 		const ZoneNote *n = &g_notes[idx];
+		if (!n->site) continue;
 		uint32_t h = note_hash(n->tid, n->site, n->t0);
 		while (g_note_table[h] >= 0) h = (h + 1) & (NOTE_TABLE - 1); /* at most half full */
 		g_note_table[h] = idx;
@@ -470,15 +476,17 @@ static void export_ring(Export *x, const ThreadRing *r) {
 	fprintf(x->f, ",\n{\"ph\":\"M\",\"name\":\"thread_name\",\"pid\":1,\"tid\":%u,\"args\":{\"name\":", r->tid);
 	write_json_string(x->f, r->name);
 	fprintf(x->f, "}}");
-	uint64_t start = x->capture ? r->base : 0, span = r->written - start;
+	uint64_t wr = r->written;
+	plat_barrier();
+	uint64_t start = x->capture ? r->base : 0, span = wr - start;
 	uint64_t n = span < RING_SIZE ? span : RING_SIZE;
 	if (span > RING_SIZE) {
 		x->dropped += span - RING_SIZE; /* overwritten, before or inside the window */
-		if (r->ev[(r->written - n) & (RING_SIZE - 1)].t0 > x->win) x->short_threads++; /* lost part of the window */
+		if (r->ev[(wr - n) & (RING_SIZE - 1)].t0 > x->win) x->short_threads++; /* lost part of the window */
 	}
-	for (uint64_t k = r->written - n; k < r->written; k++) {
+	for (uint64_t k = wr - n; k < wr; k++) {
 		const ZoneEvent *e = &r->ev[k & (RING_SIZE - 1)];
-		if (e->t0 < x->win) continue;
+		if (!e->site || e->t0 < x->win) continue;
 		write_zone(x->f, r->tid, e, x->base, false);
 		x->zones++;
 	}
@@ -518,15 +526,19 @@ static bool write_trace_file(const wchar_t *path, bool use_capture, char *summar
 	fprintf(f, "{\"ph\":\"M\",\"name\":\"process_name\",\"pid\":1,\"tid\":0,\"args\":{\"name\":\"cphoto\"}}");
 	for (long i = 0; i < nrings; i++) if (g_rings[i]) export_ring(&x, g_rings[i]);
 	export_kept(&x);
-	long ni = g_ninstants < MAX_INSTANTS ? g_ninstants : MAX_INSTANTS;
-	for (long k = g_ninstants - ni; k < g_ninstants; k++) {
-		const InstantEvent *e = &g_instants[(uint32_t)k & (MAX_INSTANTS - 1)];
-		if (e->t < x.win) continue;
-		fprintf(f, ",\n{\"ph\":\"i\",\"s\":\"g\",\"pid\":1,\"tid\":%u,\"ts\":%.3f,\"cat\":\"%s\",\"name\":", e->tid,
-			us_of(e->t, x.base), CAT_NAMES[e->cat % CAT_COUNT]);
-		write_json_string(f, e->name);
-		if (e->detail[0]) { fputs(",\"args\":{\"detail\":", f); write_json_string(f, e->detail); fputc('}', f); }
-		fputc('}', f);
+	long total_i = g_ninstants;
+	plat_barrier();
+	if (total_i > 0) {
+		long ni = total_i < MAX_INSTANTS ? total_i : MAX_INSTANTS;
+		for (long k = total_i - ni; k < total_i; k++) {
+			const InstantEvent *e = &g_instants[(uint32_t)k & (MAX_INSTANTS - 1)];
+			if (e->t < x.win) continue;
+			fprintf(f, ",\n{\"ph\":\"i\",\"s\":\"g\",\"pid\":1,\"tid\":%u,\"ts\":%.3f,\"cat\":\"%s\",\"name\":", e->tid,
+				us_of(e->t, x.base), CAT_NAMES[e->cat % CAT_COUNT]);
+			write_json_string(f, e->name);
+			if (e->detail[0]) { fputs(",\"args\":{\"detail\":", f); write_json_string(f, e->detail); fputc('}', f); }
+			fputc('}', f);
+		}
 	}
 	int nframes = 0;
 	if (!rolling) {

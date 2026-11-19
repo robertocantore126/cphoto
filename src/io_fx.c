@@ -181,7 +181,7 @@ bool pcc_rd_fx(FILE *f, Layer *l, int ver) {
 		if (!rd(f, &rec_len, 4)) return false;
 		size_t take = rec_len < sizeof w ? rec_len : sizeof w;
 		if (take && !rd(f, w, take)) return false;
-		if (rec_len > sizeof w && fseek(f, (long)(rec_len - sizeof w), SEEK_CUR) != 0) return false;
+		if (rec_len > sizeof w && _fseeki64(f, (long long)(rec_len - sizeof w), SEEK_CUR) != 0) return false;
 		unpack_fx_effect(w, &fx->e[i]);
 	}
 	if (ver >= 12) {
@@ -273,7 +273,12 @@ static void grad_from12(FxGradient *g, const FxGradient12 *o) {
 }
 
 bool pcc_rd_grad(FILE *f, int ver, FxGradient *g) {
-	if (ver >= 14) return rd(f, g, sizeof *g) != 0;
+	if (ver >= 14) {
+		if (!rd(f, g, sizeof *g)) return false;
+		g->nc = iclamp(g->nc, 0, (int)(sizeof g->cat / sizeof g->cat[0]));
+		g->na = iclamp(g->na, 0, (int)(sizeof g->aat / sizeof g->aat[0]));
+		return true;
+	}
 	if (ver == 13) {
 		FxGradient13 o;
 		if (!rd(f, &o, sizeof o)) return false;
@@ -287,7 +292,12 @@ bool pcc_rd_grad(FILE *f, int ver, FxGradient *g) {
 }
 
 bool pcc_rd_shape(FILE *f, int ver, ShapeData *sh) {
-	if (ver >= 14) return rd(f, sh, sizeof *sh) != 0;
+	if (ver >= 14) {
+		if (!rd(f, sh, sizeof *sh)) return false;
+		sh->fill_grad.nc = iclamp(sh->fill_grad.nc, 0, (int)(sizeof sh->fill_grad.cat / sizeof sh->fill_grad.cat[0]));
+		sh->fill_grad.na = iclamp(sh->fill_grad.na, 0, (int)(sizeof sh->fill_grad.aat / sizeof sh->fill_grad.aat[0]));
+		return true;
+	}
 	if (ver == 13) {
 		ShapeData13 o;
 		if (!rd(f, &o, sizeof o)) return false;

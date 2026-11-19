@@ -185,7 +185,7 @@ bool plat_atomic_commit_file(FILE *f, const wchar_t *tmp, const wchar_t *dest) {
 		int fd = _fileno(f);
 		if (fd >= 0) {
 			HANDLE h = (HANDLE)_get_osfhandle(fd);
-			if (h != INVALID_HANDLE_VALUE) FlushFileBuffers(h);
+			if (h != INVALID_HANDLE_VALUE && !FlushFileBuffers(h) && GetLastError() != ERROR_INVALID_FUNCTION) ok = false;
 		}
 	}
 	if (fclose(f) != 0) ok = false;

@@ -129,7 +129,8 @@ bool fx_equal(const Fx *a, const Fx *b) {
 	static const Fx zero = { 0 };
 	if (!a) a = &zero;
 	if (!b) b = &zero;
-	if (a->on != b->on || a->n != b->n) return false;
+	if (a->on != b->on || a->n != b->n || a->has_ref != b->has_ref) return false;
+	if (a->has_ref && (a->ref[0] != b->ref[0] || a->ref[1] != b->ref[1])) return false;
 	return a->n == 0 || memcmp(a->e, b->e, (size_t)a->n * sizeof(FxEffect)) == 0;
 }
 
@@ -477,9 +478,9 @@ Layer *doc_layer_mut(Document *d, int index) {
 void doc_detach_lazy(Document *d) {
 	if (!d) return;
 	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = (Layer *)d->layers[i];
+		if (!d->layers[i] || !d->layers[i]->lazy) continue;
+		Layer *l = doc_layer_mut(d, i);
 		if (!l || !l->lazy) continue;
-		layer_ensure_loaded(l);
 		layer_lazy_release(l->lazy);
 		l->lazy = NULL;
 	}

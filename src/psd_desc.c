@@ -37,9 +37,10 @@ static double be_double(const uint8_t *b) {
 	return d;
 }
 
-static bool skip_value(Cur *c, const char type[4]);
+static bool skip_value(Cur *c, const char type[4], int depth);
 
-static void skip_descriptor(Cur *c) {
+static void skip_descriptor(Cur *c, int depth) {
+	if (depth > 32) { c->ok = false; return; }
 	unicode(c);
 	char cls[64];
 	id(c, cls, sizeof cls);
@@ -50,7 +51,7 @@ static void skip_descriptor(Cur *c) {
 		if (!need(c, 4)) return;
 		memcpy(type, c->p + c->at, 4);
 		c->at += 4;
-		if (!skip_value(c, type)) c->ok = false;
+		if (!skip_value(c, type, depth + 1)) c->ok = false;
 	}
 }
 
@@ -79,9 +80,10 @@ static bool skip_reference(Cur *c) {
 	return c->ok;
 }
 
-static bool skip_value(Cur *c, const char t[4]) {
+static bool skip_value(Cur *c, const char t[4], int depth) {
+	if (depth > 32) return false;
 	char tmp[64];
-	if (!memcmp(t, "Objc", 4) || !memcmp(t, "GlbO", 4)) { skip_descriptor(c); return c->ok; }
+	if (!memcmp(t, "Objc", 4) || !memcmp(t, "GlbO", 4)) { skip_descriptor(c, depth + 1); return c->ok; }
 	if (!memcmp(t, "VlLs", 4)) {
 		uint32_t n = u32(c);
 		for (uint32_t i = 0; c->ok && i < n; i++) {
@@ -89,7 +91,7 @@ static bool skip_value(Cur *c, const char t[4]) {
 			if (!need(c, 4)) return false;
 			memcpy(it, c->p + c->at, 4);
 			c->at += 4;
-			if (!skip_value(c, it)) return false;
+			if (!skip_value(c, it, depth + 1)) return false;
 		}
 		return c->ok;
 	}
@@ -121,7 +123,7 @@ static bool find(PsdBytes d, const char *key, Cur *c, char type[4]) {
 		memcpy(type, c->p + c->at, 4);
 		c->at += 4;
 		if (strcmp(k, key) == 0) return true;
-		if (!skip_value(c, type)) return false;
+		if (!skip_value(c, type, 0)) return false;
 	}
 	return false;
 }
@@ -195,9 +197,9 @@ int psd_desc_list(PsdBytes d, const char *key, PsdBytes *items, int max) {
 		if (!memcmp(it, "Objc", 4) || !memcmp(it, "GlbO", 4)) {
 			if (k < max) { items[k].p = c.p + c.at; items[k].n = c.n - c.at; }
 			k++;
-			skip_descriptor(&c);
+			skip_descriptor(&c, 0);
 			if (!c.ok) return -1;
-		} else if (!skip_value(&c, it)) {
+		} else if (!skip_value(&c, it, 0)) {
 			return -1;
 		}
 	}

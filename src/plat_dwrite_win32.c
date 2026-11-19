@@ -186,6 +186,8 @@ static void apply_runs_to_layout(IDWTextLayout *lay, const TextData *td, uint32_
 	if (lay1) lay1->lpVtbl->Release((IDWTextLayout *)lay1);
 }
 
+static void free_para_layouts(ParaLayout *pl, int npl, IUnknown **brushes, int nb);
+
 static bool build_para_layouts(const TextData *td, float dpi, ID2DRenderTarget *rt,
 	ParaLayout **out_pl, int *out_npl, IUnknown ***out_brushes, int *out_nb,
 	float *out_min_x, float *out_min_y, float *out_max_x, float *out_max_y) {
@@ -213,7 +215,7 @@ static bool build_para_layouts(const TextData *td, float dpi, ID2DRenderTarget *
 		HRESULT hr = g_dw->lpVtbl->CreateTextFormat(g_dw, def_font, NULL,
 			td->bold ? DW_WEIGHT_BOLD : DW_WEIGHT_NORMAL, td->italic ? DW_STYLE_ITALIC : DW_STYLE_NORMAL,
 			DW_STRETCH_NORMAL, def_px, L"en-us", &fmt);
-		if (FAILED(hr) || !fmt) { PC_ZONE_END(); return false; }
+		if (FAILED(hr) || !fmt) { free_para_layouts(pl, np, NULL, 0); PC_ZONE_END(); return false; }
 		DW_TEXT_ALIGN da = p.align == 1 ? DW_ALIGN_CENTER : p.align == 2 ? DW_ALIGN_TRAILING : DW_ALIGN_LEADING;
 		fmt->lpVtbl->SetTextAlignment(fmt, da);
 		fmt->lpVtbl->SetWordWrapping(fmt, td->wrap_width > 0.0f ? DW_WRAP_WRAP : DW_WRAP_NO_WRAP);
@@ -227,7 +229,7 @@ static bool build_para_layouts(const TextData *td, float dpi, ID2DRenderTarget *
 		float max_w = td->wrap_width > 0.0f ? fmaxf(16.0f, td->wrap_width - indent) : 100000.0f;
 		hr = g_dw->lpVtbl->CreateTextLayout(g_dw, pl[i].map.wstr, pl[i].map.wlen, fmt, max_w, 100000.0f, &pl[i].layout);
 		fmt->lpVtbl->Release(fmt);
-		if (FAILED(hr) || !pl[i].layout) { PC_ZONE_END(); return false; }
+		if (FAILED(hr) || !pl[i].layout) { free_para_layouts(pl, np, NULL, 0); PC_ZONE_END(); return false; }
 
 		apply_runs_to_layout(pl[i].layout, td, p.start, p.end, &pl[i].map, dpi, rt, out_brushes, out_nb);
 		DW_TEXT_METRICS tm;
@@ -392,9 +394,10 @@ bool plat_text_cursor_rect(const TextData *td, float doc_dpi, size_t byte_pos, f
 	if (!build_para_layouts(td, doc_dpi, NULL, &pl, &npl, NULL, NULL, NULL, NULL, NULL, NULL)) {
 		free_para_layouts(pl, npl, NULL, 0); return false;
 	}
-	int pi = 0;
+	int pi = npl - 1;
 	for (int i = 0; i < npl; i++) if (byte_pos >= pl[i].start && byte_pos <= pl[i].end) { pi = i; break; }
-	UINT32 u16 = pl[pi].map.u8_to_u16[byte_pos - pl[pi].start];
+	size_t rel = byte_pos <= pl[pi].start ? 0 : (byte_pos >= pl[pi].end ? pl[pi].end - pl[pi].start : byte_pos - pl[pi].start);
+	UINT32 u16 = pl[pi].map.u8_to_u16[rel];
 	FLOAT cx = 0, cy = 0;
 	DW_HIT_TEST_METRICS hm = { 0 };
 	pl[pi].layout->lpVtbl->HitTestTextPosition(pl[pi].layout, u16, FALSE, &cx, &cy, &hm);
@@ -454,9 +457,10 @@ bool plat_text_move_line(const TextData *td, float doc_dpi, size_t byte_pos, int
 	if (!build_para_layouts(td, doc_dpi, NULL, &pl, &npl, NULL, NULL, NULL, NULL, NULL, NULL)) {
 		free_para_layouts(pl, npl, NULL, 0); return false;
 	}
-	int pi = 0;
+	int pi = npl - 1;
 	for (int i = 0; i < npl; i++) if (byte_pos >= pl[i].start && byte_pos <= pl[i].end) { pi = i; break; }
-	UINT32 u16 = pl[pi].map.u8_to_u16[byte_pos - pl[pi].start];
+	size_t rel = byte_pos <= pl[pi].start ? 0 : (byte_pos >= pl[pi].end ? pl[pi].end - pl[pi].start : byte_pos - pl[pi].start);
+	UINT32 u16 = pl[pi].map.u8_to_u16[rel];
 	FLOAT cx = 0, cy = 0;
 	DW_HIT_TEST_METRICS hm = { 0 };
 	pl[pi].layout->lpVtbl->HitTestTextPosition(pl[pi].layout, u16, FALSE, &cx, &cy, &hm);

@@ -166,7 +166,7 @@ static void update_ants_timer(void) {
 	/* also while a toolbox button is held: its flyout opens after a long press with no input */
 	bool want = (s->doc && (s->doc->has_selection || s->dragging || s->poly_active || cache_bg_pending(&s->cache) ||
 			cache_refine_pending(&s->cache))) ||
-		g_app.ui_hold || g_app.thumbs_pending || app_type_editing(); /* type: the caret blinks; bg_pending: app_tick refines a giant document's display */
+		g_app.ui_hold || g_app.thumbs_pending || g_app.job_active || app_transform_busy(&g_app) || app_type_editing();
 	if (want != g_app.ants_timer) {
 		if (want) SetTimer(g_hwnd, ANTS_TIMER, 120, NULL);
 		else KillTimer(g_hwnd, ANTS_TIMER);
@@ -298,7 +298,6 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		}
 		EndPaint(hwnd, &ps);
 		if (a->s.doc && a->s.cache.slice_pending) InvalidateRect(hwnd, NULL, FALSE);
-		update_ants_timer(); /* cheap when nothing changed; starts and stops it for a held tool button */
 		if (g_input_tick) {
 			trace_gauge(G_INPUT_LATENCY_MS, (double)(plat_ticks() - g_input_tick) * 1000.0 / (double)plat_tick_freq());
 			g_input_tick = 0;
@@ -316,12 +315,14 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		return 0;
 	case WM_GETMINMAXINFO: {
 		MINMAXINFO *mm = (MINMAXINFO *)lp;
-		mm->ptMinTrackSize.x = 900;
-		mm->ptMinTrackSize.y = 600;
+		float sc = a->ui.sc > 0.0f ? a->ui.sc : 1.0f;
+		mm->ptMinTrackSize.x = (LONG)(900 * sc);
+		mm->ptMinTrackSize.y = (LONG)(600 * sc);
 		return 0;
 	}
 	case WM_DPICHANGED: {
 		app_set_scale(a, HIWORD(wp) / 96.0f);
+		a->dirty_chrome = true;
 		RECT *r = (RECT *)lp;
 		SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
 		InvalidateRect(hwnd, NULL, FALSE);
@@ -394,6 +395,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 			/* capture lost mid-stroke (e.g. a dialog): finish the stroke where it is */
 			app_canvas_release(a, u->mx, u->my, 0);
 		}
+		if ((HWND)lp != hwnd) { u->down = false; u->active = 0; }
+		return 0;
+	case WM_KILLFOCUS:
+		a->space = false;
+		a->alt_eyedropper = false;
+		u->down = false;
+		u->active = 0;
 		return 0;
 	case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
 		POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };

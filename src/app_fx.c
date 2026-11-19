@@ -188,8 +188,10 @@ void app_draw_layer_fx_badge(App *a, Rect row, int layer_index, Layer *l, int *r
 	Ui *u = &a->ui;
 	int cy = (row.y0 + row.y1) / 2;
 	Rect chev = rect_xywh(*right_x - S(u, 20), cy - S(u, 10), S(u, 20), S(u, 20));
-	if (ui_icon_button(u, uid("lp.fxexp", (int)l->id), chev, l->fx_expanded ? "chevron-up" : "chevron-down", false, true))
-		l->fx_expanded = !l->fx_expanded;
+	if (ui_icon_button(u, uid("lp.fxexp", (int)l->id), chev, l->fx_expanded ? "chevron-up" : "chevron-down", false, true)) {
+		Layer *ml = doc_layer_mut(a->s.doc, layer_index);
+		if (ml) ml->fx_expanded = !ml->fx_expanded;
+	}
 	Rect badge = rect_xywh(chev.x0 - S(u, 24), cy - S(u, 9), S(u, 22), S(u, 18));
 	bool bhov = ui_hover(u, badge);
 	fill_rrect(&u->fb, badge, u->t.radius_sm, bhov ? u->t.hover : u->t.field);
@@ -447,12 +449,14 @@ bool app_fx_gradient_swatch_row(App *a, uint32_t id, const char *label, int x, i
 	int fh = S(u, 24);
 	draw_text(&u->fb, rect_xywh(x, *y, S(u, 100), fh), label, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 	Rect sw = rect_xywh(x + S(u, 105), *y + S(u, 2), S(u, 160), S(u, 20));
-	for (int px = sw.x0 + 1; px < sw.x1 - 1; px++) {
+	Rect cl = rect_isect(rect_make(sw.x0 + 1, sw.y0 + 1, sw.x1 - 1, sw.y1 - 1),
+		rect_isect(u->fb.clip, rect_make(0, 0, u->fb.w, u->fb.h)));
+	for (int px = cl.x0; px < cl.x1; px++) {
 		float t = (float)(px - sw.x0 - 1) / (float)imax(1, rect_w(sw) - 3);
 		float rgba_f[4];
 		op_gradient_sample(g, g->reverse ? 1.0f - t : t, rgba_f);
 		float al = rgba_f[3];
-		for (int py = sw.y0 + 1; py < sw.y1 - 1; py++) {
+		for (int py = cl.y0; py < cl.y1; py++) {
 			float bgv = (((px - sw.x0) / imax(1, S(u, 4)) + (py - sw.y0) / imax(1, S(u, 4))) & 1) ? 0.72f : 0.50f;
 			Color c = rgb((uint8_t)iclamp((int)((rgba_f[0] * al + bgv * (1.0f - al)) * 255 + 0.5f), 0, 255),
 			              (uint8_t)iclamp((int)((rgba_f[1] * al + bgv * (1.0f - al)) * 255 + 0.5f), 0, 255),

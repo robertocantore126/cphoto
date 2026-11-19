@@ -65,7 +65,8 @@ void tree_tile_release(TreeTile *t) {
 }
 
 static size_t tile_bytes(const TreeTile *t) {
-	return (size_t)t->w * (size_t)t->h * 4 * sizeof(uint16_t) + sizeof(TreeTile);
+	size_t px_bytes = t->cap_bytes > 0 ? t->cap_bytes : (size_t)t->w * (size_t)t->h * 4 * sizeof(uint16_t);
+	return px_bytes + sizeof(TreeTile);
 }
 
 static void rehash(TreeCache *tc, int new_cap) {
@@ -81,6 +82,7 @@ static void rehash(TreeCache *tc, int new_cap) {
 	xfree(tc->slots);
 	tc->slots = ns;
 	tc->cap = new_cap;
+	tc->tombstones = 0;
 }
 
 static int find_slot(const TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind, int *first_tomb) {
@@ -107,12 +109,19 @@ static void evict_one(TreeCache *tc, TreeTile *t) {
 	if (idx >= 0) {
 		tc->slots[idx] = (TreeTile *)(uintptr_t)1;
 		tc->count--;
+		tc->tombstones++;
 	}
 	lru_unlink(tc, t);
 	tc->bytes -= tile_bytes(t);
 	if (plat_dec(&t->refs) <= 0) {
-		t->lru_next = tc->free_head;
-		tc->free_head = t;
+		if (tc->free_count < 64) {
+			t->lru_next = tc->free_head;
+			tc->free_head = t;
+			tc->free_count++;
+		} else {
+			xfree(t->px);
+			xfree(t);
+		}
 	}
 	plat_inc(&tc->evictions);
 }
@@ -130,6 +139,7 @@ void tree_cache_free(TreeCache *tc) {
 	plat_rw_exclusive(&tc->lock);
 	TreeTile *f = tc->free_head;
 	tc->free_head = NULL;
+	tc->free_count = 0;
 	while (f) {
 		TreeTile *next = f->lru_next;
 		xfree(f->px);
@@ -155,6 +165,7 @@ void tree_cache_reserve(TreeCache *tc, int count, size_t tile_px_bytes) {
 		t->px = pc_alloc(tile_px_bytes, MEM_CACHE);
 		t->lru_next = tc->free_head;
 		tc->free_head = t;
+		tc->free_count++;
 		have++;
 	}
 	plat_rw_exclusive_done(&tc->lock);
@@ -169,6 +180,7 @@ void tree_cache_inval_all(TreeCache *tc) {
 		tc->slots[i] = NULL;
 	}
 	tc->count = 0;
+	tc->tombstones = 0;
 	tc->bytes = 0;
 	tc->lru_head = tc->lru_tail = NULL;
 	plat_rw_exclusive_done(&tc->lock);
@@ -183,9 +195,24 @@ void tree_cache_inval_node_rect(TreeCache *tc, uint64_t node_id, Rect r) {
 	while (t) {
 		TreeTile *next = t->lru_next;
 		if (t->node_id == node_id) {
-			int ltx0 = tx0 >> t->level, ltx1 = tx1 >> t->level;
-			int lty0 = ty0 >> t->level, lty1 = ty1 >> t->level;
-			if (t->tx >= ltx0 && t->tx <= ltx1 && t->ty >= lty0 && t->ty <= lty1)
+			if (t->tx >= tx0 && t->tx <= tx1 && t->ty >= ty0 && t->ty <= ty1)
+				evict_one(tc, t);
+		}
+		t = next;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+}
+
+void tree_cache_inval_node_rect_kind(TreeCache *tc, uint64_t node_id, Rect r, uint8_t kind) {
+	if (!tc || !tc->slots || tc->count == 0 || rect_is_empty(r)) return;
+	int tx0 = tile_of(r.x0), tx1 = tile_of(r.x1 - 1);
+	int ty0 = tile_of(r.y0), ty1 = tile_of(r.y1 - 1);
+	plat_rw_exclusive(&tc->lock);
+	TreeTile *t = tc->lru_head;
+	while (t) {
+		TreeTile *next = t->lru_next;
+		if (t->node_id == node_id && t->kind == kind) {
+			if (t->tx >= tx0 && t->tx <= tx1 && t->ty >= ty0 && t->ty <= ty1)
 				evict_one(tc, t);
 		}
 		t = next;
@@ -202,9 +229,7 @@ void tree_cache_inval_rect(TreeCache *tc, Rect r, uint8_t kind) {
 	while (t) {
 		TreeTile *next = t->lru_next;
 		if (t->kind == kind) {
-			int ltx0 = tx0 >> t->level, ltx1 = tx1 >> t->level;
-			int lty0 = ty0 >> t->level, lty1 = ty1 >> t->level;
-			if (t->tx >= ltx0 && t->tx <= ltx1 && t->ty >= lty0 && t->ty <= lty1)
+			if (t->tx >= tx0 && t->tx <= tx1 && t->ty >= ty0 && t->ty <= ty1)
 				evict_one(tc, t);
 		}
 		t = next;
@@ -264,21 +289,18 @@ void tree_cache_put(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, 
 	size_t need = npix * 4 * sizeof(uint16_t);
 
 	plat_rw_exclusive(&tc->lock);
-	int ins = -1;
-	int idx = find_slot(tc, node_id, tx, ty, level, kind, &ins);
-	if (idx >= 0) {
-		evict_one(tc, tc->slots[idx]);
-		idx = find_slot(tc, node_id, tx, ty, level, kind, &ins);
-	}
 	TreeTile *nt = NULL, *prev = NULL;
 	for (TreeTile *f = tc->free_head; f; prev = f, f = f->lru_next) {
 		if (f->cap_bytes >= need) {
 			if (prev) prev->lru_next = f->lru_next;
 			else tc->free_head = f->lru_next;
+			tc->free_count--;
 			nt = f;
 			break;
 		}
 	}
+	plat_rw_exclusive_done(&tc->lock);
+
 	if (!nt) {
 		nt = xcalloc(1, sizeof *nt);
 		nt->cap_bytes = need;
@@ -294,10 +316,19 @@ void tree_cache_put(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, 
 	nt->lru_prev = nt->lru_next = NULL;
 	tree_pack_premul_u16(nt->px, straight_rgba, npix);
 
-	if (tc->count * 2 >= tc->cap) {
-		rehash(tc, tc->cap * 2);
+	plat_rw_exclusive(&tc->lock);
+	int ins = -1;
+	int idx = find_slot(tc, node_id, tx, ty, level, kind, &ins);
+	if (idx >= 0) {
+		evict_one(tc, tc->slots[idx]);
+		idx = find_slot(tc, node_id, tx, ty, level, kind, &ins);
+	}
+	if ((tc->count + tc->tombstones) * 2 >= tc->cap) {
+		int new_cap = (tc->count * 4 < tc->cap) ? tc->cap : tc->cap * 2;
+		rehash(tc, new_cap);
 		find_slot(tc, node_id, tx, ty, level, kind, &ins);
 	}
+	if (tc->slots[ins] == (TreeTile *)(uintptr_t)1) tc->tombstones--;
 	nt->stamp = ++tc->clock;
 	tc->slots[ins] = nt;
 	tc->count++;
@@ -403,6 +434,7 @@ void comp_tile_cache_inval_all(CompCache *c) {
 	if (!tc) return;
 	plat_rw_exclusive(&tc->lock);
 	for (int i = 0; i < tc->used; i++) tc->pool[i].valid = false;
+	for (int i = 0; i < COMP_HASH_CAP; i++) tc->slots[i] = -1;
 	plat_rw_exclusive_done(&tc->lock);
 }
 
@@ -418,8 +450,10 @@ void comp_tile_cache_inval(CompCache *c, Rect r) {
 		int tx = (int)(k & 0xFFFFFFu);
 		int x0 = (tx * TILE_SIZE) << L, y0 = (ty * TILE_SIZE) << L;
 		int x1 = ((tx + 1) * TILE_SIZE) << L, y1 = ((ty + 1) * TILE_SIZE) << L;
-		if (!rect_is_empty(rect_isect(r, rect_make(x0, y0, x1, y1))))
+		if (!rect_is_empty(rect_isect(r, rect_make(x0, y0, x1, y1)))) {
 			tc->pool[i].valid = false;
+			tc_hash_remove(tc, k);
+		}
 	}
 	plat_rw_exclusive_done(&tc->lock);
 }
@@ -465,6 +499,10 @@ uint8_t *comp_tile_cache_put_pin(CompCache *c, int level, int tx, int ty, int *s
 	plat_rw_exclusive(&tc->lock);
 	int idx = tc_find_slot(tc, key);
 	if (idx >= 0) {
+		if (!tc->pool[idx].rgba) {
+			tc->pool[idx].rgba = pc_alloc(tile_bytes, MEM_CACHE);
+			spill_account_external((int64_t)tile_bytes);
+		}
 		tc->pool[idx].stamp = ++tc->clock;
 		tc->pool[idx].cost = level == 0 ? 4u : 1u;
 		tc->pool[idx].valid = true;
@@ -479,6 +517,10 @@ uint8_t *comp_tile_cache_put_pin(CompCache *c, int level, int tx, int ty, int *s
 		if (!tc->pool[i].rgba && tc->pool[i].pins == 0) { idx = i; break; }
 	}
 	if (idx >= 0) {
+		if (tc->pool[idx].valid) {
+			tc_hash_remove(tc, tc->pool[idx].key);
+			tc->pool[idx].valid = false;
+		}
 		tc->pool[idx].rgba = pc_alloc(tile_bytes, MEM_CACHE);
 		spill_account_external((int64_t)tile_bytes);
 	} else if (tc->used < COMP_LRU_CAP) {
@@ -500,6 +542,10 @@ uint8_t *comp_tile_cache_put_pin(CompCache *c, int level, int tx, int ty, int *s
 			return NULL;
 		}
 		if (tc->pool[idx].valid) tc_hash_remove(tc, tc->pool[idx].key);
+		if (!tc->pool[idx].rgba) {
+			tc->pool[idx].rgba = pc_alloc(tile_bytes, MEM_CACHE);
+			spill_account_external((int64_t)tile_bytes);
+		}
 	}
 	tc->pool[idx].key = key;
 	tc->pool[idx].stamp = ++tc->clock;

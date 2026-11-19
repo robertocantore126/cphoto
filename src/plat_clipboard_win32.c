@@ -46,13 +46,20 @@ static bool read_dib(UINT format, int *w, int *h, uint8_t **rgba) {
 	const BITMAPINFOHEADER *bi = (const BITMAPINFOHEADER *)p;
 	int bw = bi->biWidth, bh = bi->biHeight, bpp = bi->biBitCount;
 	bool top_down = bh < 0;
-	if (top_down) bh = -bh;
-	bool ok = bw > 0 && bh > 0 && (bpp == 24 || bpp == 32) && (bi->biCompression == BI_RGB || bi->biCompression == BI_BITFIELDS);
+	if (top_down) {
+		if (bh == INT_MIN) { GlobalUnlock(hd); return false; }
+		bh = -bh;
+	}
+	bool ok = bw > 0 && bh > 0 && bi->biSize >= sizeof(BITMAPINFOHEADER) && bi->biSize <= size &&
+		(bpp == 24 || bpp == 32) && (bi->biCompression == BI_RGB || bi->biCompression == BI_BITFIELDS);
 	if (!ok) { GlobalUnlock(hd); return false; }
 	uint32_t rm = 0x00FF0000, gm = 0x0000FF00, bm = 0x000000FF, am = 0;
 	size_t off = bi->biSize;
 	if (bi->biCompression == BI_BITFIELDS) {
-		const uint32_t *m = bi->biSize >= sizeof(BITMAPV4HEADER) ? (const uint32_t *)(p + 40) : (const uint32_t *)(p + bi->biSize);
+		size_t moff = bi->biSize >= sizeof(BITMAPV4HEADER) ? 40 : bi->biSize;
+		size_t mneed = bi->biSize >= sizeof(BITMAPV4HEADER) ? 16 : 12;
+		if (moff + mneed > size) { GlobalUnlock(hd); return false; }
+		const uint32_t *m = (const uint32_t *)(p + moff);
 		rm = m[0]; gm = m[1]; bm = m[2];
 		if (bi->biSize >= sizeof(BITMAPV4HEADER)) am = m[3];
 		if (bi->biSize == sizeof(BITMAPINFOHEADER)) off += 12;
@@ -190,12 +197,12 @@ bool plat_clipboard_set_image(int w, int h, const uint8_t *rgba) {
 		ok = true;
 		if (have_png) {
 			HGLOBAL g = global_copy(png, npng);
-			if (!g || !SetClipboardData(png_format(), g)) ok = false;
+			if (!g || !SetClipboardData(png_format(), g)) { if (g) GlobalFree(g); ok = false; }
 		}
 		HGLOBAL v5 = make_dibv5(w, h, rgba);
-		if (!v5 || !SetClipboardData(CF_DIBV5, v5)) ok = false;
+		if (!v5 || !SetClipboardData(CF_DIBV5, v5)) { if (v5) GlobalFree(v5); ok = false; }
 		HGLOBAL d24 = make_dib24(w, h, rgba);
-		if (!d24 || !SetClipboardData(CF_DIB, d24)) ok = false;
+		if (!d24 || !SetClipboardData(CF_DIB, d24)) { if (d24) GlobalFree(d24); ok = false; }
 		CloseClipboard();
 	}
 	xfree(png);
@@ -216,6 +223,7 @@ bool plat_clipboard_set_text(const char *utf8, const char *html_fragment) {
 	HGLOBAL hw = GlobalAlloc(GMEM_MOVEABLE, (size_t)wlen * sizeof(wchar_t));
 	if (!hw) return false;
 	wchar_t *wp = GlobalLock(hw);
+	if (!wp) { GlobalFree(hw); return false; }
 	MultiByteToWideChar(CP_UTF8, 0, utf8, -1, wp, wlen);
 	GlobalUnlock(hw);
 
@@ -239,7 +247,7 @@ bool plat_clipboard_set_text(const char *utf8, const char *html_fragment) {
 	if (OpenClipboard(NULL)) {
 		EmptyClipboard();
 		ok = SetClipboardData(CF_UNICODETEXT, hw) != NULL;
-		if (ok && hh) SetClipboardData(html_format(), hh);
+		if (ok && hh && !SetClipboardData(html_format(), hh)) { GlobalFree(hh); hh = NULL; }
 		CloseClipboard();
 	}
 	if (!ok) {

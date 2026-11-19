@@ -242,7 +242,7 @@ bool layer_group_reorder(Session *s, int from, int to) {
 	if (to < min_i || (to >= lo && to <= from)) return false;
 	if (to > from && to < d->nlayers - 1 && d->layers[to]->kind != LAYER_GROUP && d->layers[to + 1]->parent_id != 0) {
 		while (to < d->nlayers - 1 && d->layers[to]->parent_id != 0 && d->layers[to + 1]->kind != LAYER_GROUP) to++;
-		if (d->layers[to + 1]->kind == LAYER_GROUP) to++;
+		if (to < d->nlayers - 1 && d->layers[to + 1]->kind == LAYER_GROUP) to++;
 	}
 	if (to < lo && d->layers[to]->kind == LAYER_GROUP) to = doc_group_span(d, to);
 	const Layer **blk = xmalloc((size_t)cnt * sizeof(const Layer *));

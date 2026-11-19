@@ -61,7 +61,7 @@ static bool render_composite_rgb(const Document *d, Rect roi, int dw, int dh, fl
 				const float *px = row + (size_t)(roi_src(dx, dw, roi.x0, rw) - roi.x0) * 4;
 				float a = fclamp(px[3], 0.0f, 1.0f);
 				float *o = out_rgb3 + ((size_t)dy * (size_t)dw + (size_t)dx) * 3;
-				for (int k = 0; k < 3; k++) o[k] = fclamp(px[k] + (1.0f - a), 0.0f, 1.0f); /* premultiplied over white */
+				for (int k = 0; k < 3; k++) o[k] = fclamp(px[k] * a + (1.0f - a), 0.0f, 1.0f); /* straight RGBA over white */
 			}
 		}
 	}

@@ -1,6 +1,7 @@
 /* 3D LUT (Color Lookup) presets, .cube/.3dl file parser, and Equalize helper (FX9). */
 #define PC_MEM_TAG MEM_DOC
 #include "adjust.h"
+#include "plat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -25,6 +26,7 @@ typedef struct {
 
 static BuiltinLut g_builtin[BUILTIN_COUNT];
 static CustomLut g_custom[MAX_CUSTOM_LUTS];
+static PlatRw g_lut_lock;
 
 static float smoothstep01(float x) {
 	x = fclamp(x, 0.0f, 1.0f);
@@ -229,7 +231,10 @@ static const float *find_custom_table(const char *path, int *out_size) {
 bool adj_lut_load_file(const char *path) {
 	if (!path || !path[0]) return false;
 	int dummy;
-	if (find_custom_table(path, &dummy)) return true;
+	plat_rw_shared(&g_lut_lock);
+	bool found = find_custom_table(path, &dummy) != NULL;
+	plat_rw_shared_done(&g_lut_lock);
+	if (found) return true;
 	FILE *f = fopen(path, "rb");
 	if (!f) return false;
 	fseek(f, 0, SEEK_END);
@@ -247,6 +252,12 @@ bool adj_lut_load_file(const char *path) {
 	bool ok = is_3dl ? parse_3dl_text(buf, &n, &tab) : parse_cube_text(buf, &n, &tab);
 	xfree(buf);
 	if (!ok) return false;
+	plat_rw_exclusive(&g_lut_lock);
+	if (find_custom_table(path, &dummy)) {
+		plat_rw_exclusive_done(&g_lut_lock);
+		xfree(tab);
+		return true;
+	}
 	int slot = -1;
 	for (int i = 0; i < MAX_CUSTOM_LUTS; i++) if (!g_custom[i].data) { slot = i; break; }
 	if (slot < 0) { slot = 0; xfree(g_custom[0].data); }
@@ -254,6 +265,7 @@ bool adj_lut_load_file(const char *path) {
 	g_custom[slot].size = n;
 	memset(g_custom[slot].path, 0, sizeof g_custom[slot].path);
 	snprintf(g_custom[slot].path, sizeof g_custom[slot].path, "%s", path);
+	plat_rw_exclusive_done(&g_lut_lock);
 	return true;
 }
 
@@ -263,20 +275,25 @@ void adj_lut_prepare(const Adjust *a) {
 		int idx = a->lut_preset - 1;
 		BuiltinLut *bl = &g_builtin[idx];
 		if (!bl->ready) {
-			float *buf = xmalloc((size_t)BUILTIN_LEN * sizeof(float));
-			int n = BUILTIN_DIM;
-			for (int b = 0; b < n; b++)
-				for (int g = 0; g < n; g++)
-					for (int r = 0; r < n; r++) {
-						float in[3] = { r / (float)(n - 1), g / (float)(n - 1), b / (float)(n - 1) };
-						float out[3];
-						eval_builtin_look(idx, in, out);
-						size_t off = (((size_t)b * n + g) * n + r) * 3;
-						for (int k = 0; k < 3; k++) buf[off + k] = fclamp(out[k], 0.0f, 1.0f);
-					}
-			bl->size = n;
-			bl->data = buf;
-			bl->ready = true;
+			plat_rw_exclusive(&g_lut_lock);
+			if (!bl->ready) {
+				float *buf = xmalloc((size_t)BUILTIN_LEN * sizeof(float));
+				int n = BUILTIN_DIM;
+				for (int b = 0; b < n; b++)
+					for (int g = 0; g < n; g++)
+						for (int r = 0; r < n; r++) {
+							float in[3] = { r / (float)(n - 1), g / (float)(n - 1), b / (float)(n - 1) };
+							float out[3];
+							eval_builtin_look(idx, in, out);
+							size_t off = (((size_t)b * n + g) * n + r) * 3;
+							for (int k = 0; k < 3; k++) buf[off + k] = fclamp(out[k], 0.0f, 1.0f);
+						}
+				bl->size = n;
+				bl->data = buf;
+				plat_barrier();
+				bl->ready = true;
+			}
+			plat_rw_exclusive_done(&g_lut_lock);
 		}
 	} else if (a->lut_path[0]) {
 		adj_lut_load_file(a->lut_path);
@@ -350,12 +367,19 @@ void adj_lut3d_px(const Adjust *a, float c[3], float dither) {
 	const float *tab = NULL;
 	if (a->lut_preset >= 1 && a->lut_preset <= BUILTIN_COUNT) {
 		BuiltinLut *bl = &g_builtin[a->lut_preset - 1];
-		if (bl->ready) { tab = bl->data; n = bl->size; }
-		else eval_builtin_look(a->lut_preset - 1, c, o);
+		if (bl->ready) {
+			plat_barrier();
+			tab = bl->data; n = bl->size;
+			if (tab && n >= 2) lut3d_sample(tab, n, c, a->lut_tetrahedral, o);
+		} else {
+			eval_builtin_look(a->lut_preset - 1, c, o);
+		}
 	} else if (a->lut_path[0]) {
+		plat_rw_shared(&g_lut_lock);
 		tab = find_custom_table(a->lut_path, &n);
+		if (tab && n >= 2) lut3d_sample(tab, n, c, a->lut_tetrahedral, o);
+		plat_rw_shared_done(&g_lut_lock);
 	}
-	if (tab && n >= 2) lut3d_sample(tab, n, c, a->lut_tetrahedral, o);
 	float st = fclamp(a->lut_strength, 0.0f, 1.0f);
 	float dith = a->lut_dither ? dither : 0.0f;
 	for (int k = 0; k < 3; k++) {

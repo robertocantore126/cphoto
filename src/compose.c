@@ -282,7 +282,13 @@ static void compose_group_layer(const Document *d, const Layer *l, Rect r, float
 			float m = op * (masked ? cov[i] : 1.0f) * (clipped ? base_alpha[i] : 1.0f);
 			if (m <= 0.0f) continue;
 			float *o = out + i * 4, *g = grp + i * 4;
-			for (int c = 0; c < 4; c++) o[c] += (g[c] - o[c]) * m;
+			float oa = o[3], ga = g[3];
+			float na = oa + (ga - oa) * m;
+			if (na <= 0.0f) { o[0] = o[1] = o[2] = o[3] = 0.0f; continue; }
+			float inv_a = 1.0f / na;
+			for (int c = 0; c < 3; c++)
+				o[c] = fclamp((o[c] * oa + (g[c] * ga - o[c] * oa) * m) * inv_a, 0.0f, 1.0f);
+			o[3] = na;
 		}
 		/* grp (scratch 4 + depth * 2) is spent: the base may reuse it */
 		if (base_needed) pass_group_base(d, l, r, masked, cov, base_alpha, base_loaded, depth);
@@ -525,7 +531,10 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 				adjust_apply(adj, (int)n, &l->adjust, 1.0f, NULL, quantum);
 				for (size_t i = 0; i < n; i++) {
 					float a = opacity * (cover ? cover[i] : 1.0f);
-					if (a > 0.0f) composite(l->blend, out + i * 4, adj + i * 4, a, out + i * 4);
+					if (a > 0.0f) {
+						adj[i * 4 + 3] = 1.0f;
+						composite_atop(l->blend, out + i * 4, adj + i * 4, a, out + i * 4);
+					}
 				}
 			}
 			continue;

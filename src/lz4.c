@@ -90,6 +90,9 @@ size_t lz4_decompress(const uint8_t *src, size_t n, uint8_t *dst, size_t cap) {
 		mlen += MINMATCH;
 		if (mlen > (size_t)(oend - op)) return (size_t)-1;
 		const uint8_t *m = op - offset;
+		if (offset >= 8) {
+			while (mlen >= 8) { memcpy(op, m, 8); op += 8; m += 8; mlen -= 8; }
+		}
 		for (size_t i = 0; i < mlen; i++) op[i] = m[i]; /* overlapping copies repeat the pattern */
 		op += mlen;
 	}

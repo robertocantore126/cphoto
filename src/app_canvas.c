@@ -16,6 +16,7 @@ bool app_cursor_hidden(void) { return g_hide_cursor; }
 
 static void rebuild_selmask(App *a) {
 	Document *d = a->s.doc;
+	if (!d->has_selection) return;
 	if (a->selw != d->w || a->selh != d->h) {
 		xfree(a->selmask);
 		a->selmask = xmalloc((size_t)d->w * d->h);
@@ -23,7 +24,6 @@ static void rebuild_selmask(App *a) {
 		a->selh = d->h;
 	}
 	memset(a->selmask, 0, (size_t)d->w * d->h);
-	if (!d->has_selection) return;
 	const Surface *s = &d->selection;
 	for (int i = 0; i < s->cap; i++) {
 		const TileSlot *e = &s->slots[i];
@@ -399,7 +399,7 @@ static void draw_ants(App *a) {
 static bool same_view(App *a, Rect cr) {
 	CanvasView *v = &a->cview;
 	double ang = view_is_rot(a) ? a->view_angle : 0.0;
-	return a->cbuf && v->zoom == a->zoom && v->panx == a->panx && v->pany == a->pany && v->angle == ang &&
+	return v->doc_id != 0 && v->zoom == a->zoom && v->panx == a->panx && v->pany == a->pany && v->angle == ang &&
 		!memcmp(&v->cr, &cr, sizeof cr) && v->doc_id == a->s.doc->id && v->dw == a->s.doc->w && v->dh == a->s.doc->h &&
 		v->lvl0 == a->s.cache.lvl[0] && v->bg == a->ui.t.canvas && v->sc == a->ui.sc && v->chan_mask == current_chan_mask(&a->s);
 }
@@ -467,6 +467,10 @@ void app_render_canvas(App *a) {
 				xfree(ints);
 				xfree(par);
 			}
+			a->s.cache.view_rect = rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
+				(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);
+			if (a->s.cache.levels > 0)
+				a->s.cache.preview_level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, a->s.cache.levels - 1) : 0;
 			draw_ants(a);
 			PC_ZONE_END();
 			return;

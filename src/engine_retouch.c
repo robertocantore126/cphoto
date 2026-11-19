@@ -409,14 +409,16 @@ static void finish_healing(Session *s, RetouchCtx *c, Surface *target) {
 	uint8_t *mask = xcalloc(n, 1);
 	Layer *active = doc_active_mut(s->doc);
 	int mode = c->tool == TOOL_SPOT_HEALING ? (c->sample_all ? 2 : 0) : c->sample_mode;
-	sample_doc_region(s->doc, active, mode, g, dst);
+	if (mode == 0) surface_read_rgba_region(&c->pre, g, dst);
+	else sample_doc_region(s->doc, active, mode, g, dst);
 	for (int y = g.y0; y < g.y1; y++)
 		for (int x = g.x0; x < g.x1; x++)
 			if (rt_cov_get(c, x, y) > 0.0f) mask[(size_t)(y - g.y0) * w + (x - g.x0)] = 1;
 	if (c->tool == TOOL_HEALING) {
 		int ox = (int)llround(c->clone_dx), oy = (int)llround(c->clone_dy);
 		Rect sr = rect_make(g.x0 + ox, g.y0 + oy, g.x1 + ox, g.y1 + oy);
-		sample_doc_region(s->doc, active, c->sample_mode, sr, src);
+		if (c->sample_mode == 0) surface_read_rgba_region(&c->pre, sr, src);
+		else sample_doc_region(s->doc, active, c->sample_mode, sr, src);
 	} else {
 		/* Spot Healing: membrane fill in expanded mask + texture copy for Proximity Match */
 		poisson_membrane_fill(w, h, 4, dst, mask, src);

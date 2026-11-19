@@ -44,7 +44,8 @@ static bool adj_key(const char k[4]) {
 
 static void read_unicode_name(Rd *r, uint32_t len, char *out, size_t cap) {
 	uint32_t n = r32(r);
-	if (n * 2 + 4 > len) n = (len - 4) / 2;
+	if (len < 4) return;
+	if ((uint64_t)n * 2 + 4 > (uint64_t)len) n = (len - 4) / 2;
 	wchar_t w[96];
 	uint32_t k = 0;
 	for (uint32_t i = 0; i < n; i++) {
@@ -62,7 +63,9 @@ static void read_block(Rd *r, PsdLayer *l, bool psb, uint64_t end) {
 	rbytes(r, key, 4);
 	if (!r->ok || (!key_is(sig, "8BIM") && !key_is(sig, "8B64"))) { seek(r, end); return; }
 	uint64_t len = (psb && long_key(key)) ? r64(r) : r32(r);
-	uint64_t start = tell(r), next = start + len + (len & 1); /* layer blocks pad to even */
+	uint64_t start = tell(r);
+	uint64_t rem = start <= end ? end - start : 0;
+	uint64_t next = (len >= rem) ? end : start + len + (len & 1); /* layer blocks pad to even */
 	if (next > end) next = end;
 	if (key_is(key, "luni") && len >= 4) read_unicode_name(r, (uint32_t)len, l->name, sizeof l->name);
 	else if ((key_is(key, "lsct") || key_is(key, "lsdk")) && len >= 4) {
@@ -77,6 +80,7 @@ static void read_block(Rd *r, PsdLayer *l, bool psb, uint64_t end) {
 	else if (key_is(key, "lfx2") || key_is(key, "lmfx")) {
 		l->effects = true;
 		if (len <= (1u << 20)) { /* psd_fx.c reads it; a bigger block is not a real record */
+			xfree(l->fx);
 			l->fx = xmalloc((size_t)len);
 			rbytes(r, l->fx, (size_t)len);
 			l->fx_len = (uint32_t)len;
@@ -177,7 +181,7 @@ static void read_global_blocks(Rd *r, PsdFile *p, uint64_t li_end, uint64_t lm_e
 		rbytes(r, key, 4);
 		uint64_t len = (p->psb && long_key(key)) ? r64(r) : r32(r);
 		uint64_t start = tell(r);
-		if (!r->ok || start + len > lm_end) break;
+		if (!r->ok || start > lm_end || len > lm_end - start) break;
 		if (key_is(key, "Patt") && !p->patt && len > 0 && len <= (256u << 20)) {
 			p->patt = xmalloc((size_t)len);
 			rbytes(r, p->patt, (size_t)len);
@@ -185,8 +189,9 @@ static void read_global_blocks(Rd *r, PsdFile *p, uint64_t li_end, uint64_t lm_e
 		}
 		uint64_t next = start + len;
 		uint64_t pad4 = start + ((len + 3) & ~(uint64_t)3), pad2 = start + ((len + 1) & ~(uint64_t)1);
-		if (block_at(r, pad4, lm_end)) next = pad4;
-		else if (block_at(r, pad2, lm_end)) next = pad2;
+		if (pad4 >= start && block_at(r, pad4, lm_end)) next = pad4;
+		else if (pad2 >= start && block_at(r, pad2, lm_end)) next = pad2;
+		if (next <= pos) break;
 		pos = next;
 	}
 	r->ok = true; /* the layer structure is already read: a short tail is not an error */
@@ -202,14 +207,15 @@ static bool read_layers(Rd *r, PsdFile *p, char *err, size_t cap) {
 	p->nlayers = count < 0 ? -count : count;
 	p->layers = pc_calloc((size_t)imax(p->nlayers, 1), sizeof(PsdLayer), MEM_IO);
 	for (int i = 0; i < p->nlayers; i++) if (!read_record(r, &p->layers[i], p->psb, err, cap)) return false;
-	uint64_t off = tell(r); /* channel image data: every layer's channels, in record order */
+	uint64_t off = tell(r), limit = li_start + li_len + 8; /* channel image data: every layer's channels, in record order */
 	for (int i = 0; i < p->nlayers; i++)
 		for (int c = 0; c < p->layers[i].nch; c++) {
+			uint64_t clen = p->layers[i].ch[c].len;
+			if (off > limit || clen > limit - off) { snprintf(err, cap, "The channel data runs past its section."); return false; }
 			p->layers[i].ch[c].off = off;
-			off += p->layers[i].ch[c].len;
+			off += clen;
 		}
 	p->layer_bytes = off - tell(r);
-	if (off > li_start + li_len + 8) { snprintf(err, cap, "The channel data runs past its section."); return false; }
 	read_global_blocks(r, p, li_start + li_len, lm_start + lm_len);
 	return true;
 }

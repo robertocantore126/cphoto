@@ -269,6 +269,7 @@ float surface_sample0(const Surface *s, int x, int y) {
 static bool is_rgba8(PixelFormat f) { return f.mode == MODE_RGB && f.sample == SAMPLE_U8 && f.alpha; }
 
 void surface_read_rgba_region(const Surface *s, Rect r, float *out) {
+	if (rect_is_empty(r)) return;
 	int w = rect_w(r);
 	int n = pf_channels(s->fmt);
 	float defrgba[4];
@@ -616,7 +617,7 @@ int surface_share_uniform_in(Surface *s, Rect r, TileInterner *in) {
 }
 
 bool surface_region_opaque(const Surface *s, Rect r) {
-	if (!s->fmt.alpha) return true;
+	if (!s->fmt.alpha || rect_is_empty(r)) return true;
 	int n = pf_channels(s->fmt);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
@@ -685,7 +686,7 @@ void surface_prune(Surface *s) {
 		tile_unpin(s->slots[i].t);
 		if (uniform) {
 			surface_drop_tile(s, s->slots[i].x, s->slots[i].y);
-			i = -1; /* table was reshuffled: rescan (rare, only uniform tiles) */
+			if (s->slots && i < s->cap && s->slots[i].t) i--;
 		}
 	}
 }

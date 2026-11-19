@@ -54,12 +54,14 @@ static void fd_sample_bilin(const float *buf, int w, int h, float fx, float fy, 
 
 static void pix_mosaic(const FilterExParams *p, const FilterPass *f, int bx0, int by0) {
 	int cs = fd_clampi((int)lroundf(p->cell), 2, 200);
-	for (int y = 0; y < f->h; y += cs) {
+	for (int y = 0; y < f->h;) {
 		int y_doc = f->y0 + y, cy = (y_doc - by0) - fd_euclid(y_doc - by0, cs) + by0;
-		for (int x = 0; x < f->w; x += cs) {
+		int by = fd_clampi(cy - f->y0, 0, f->h - 1);
+		int ey = fd_clampi(cy + cs - f->y0, y + 1, f->h);
+		for (int x = 0; x < f->w;) {
 			int x_doc = f->x0 + x, cx = (x_doc - bx0) - fd_euclid(x_doc - bx0, cs) + bx0;
-			int bx = fd_clampi(cx - f->x0, 0, f->w - 1), by = fd_clampi(cy - f->y0, 0, f->h - 1);
-			int ex = fd_clampi(bx + cs, 0, f->w), ey = fd_clampi(by + cs, 0, f->h);
+			int bx = fd_clampi(cx - f->x0, 0, f->w - 1);
+			int ex = fd_clampi(cx + cs - f->x0, x + 1, f->w);
 			float acc[4] = { 0, 0, 0, 0 }; int cnt = 0;
 			for (int yy = by; yy < ey; yy++) {
 				for (int xx = bx; xx < ex; xx++) {
@@ -72,11 +74,12 @@ static void pix_mosaic(const FilterExParams *p, const FilterPass *f, int bx0, in
 				col[3] = acc[3] / (float)cnt;
 				if (acc[3] > 1e-6f) { col[0] = acc[0] / acc[3]; col[1] = acc[1] / acc[3]; col[2] = acc[2] / acc[3]; }
 			}
-			int wy0 = y, wy1 = fd_clampi(ey, y + 1, f->h), wx0 = x, wx1 = fd_clampi(ex, x + 1, f->w);
-			for (int yy = wy0; yy < wy1; yy++)
-				for (int xx = wx0; xx < wx1; xx++)
+			for (int yy = y; yy < ey; yy++)
+				for (int xx = x; xx < ex; xx++)
 					memcpy(f->out + ((size_t)yy * (size_t)f->w + (size_t)xx) * 4, col, 16);
+			x = ex;
 		}
+		y = ey;
 	}
 }
 

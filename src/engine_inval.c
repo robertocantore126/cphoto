@@ -71,7 +71,14 @@ static bool same_props(const Layer *x, const Layer *y) {
 		adjust_equal(&x->adjust, &y->adjust) && fx_equal(x->fx, y->fx) &&
 		x->has_mask == y->has_mask && x->mask_enabled == y->mask_enabled &&
 		memcmp(x->pixels.def, y->pixels.def, sizeof x->pixels.def) == 0 &&
-		memcmp(x->mask.def, y->mask.def, sizeof x->mask.def) == 0;
+		memcmp(x->mask.def, y->mask.def, sizeof x->mask.def) == 0 &&
+		(x->kind != LAYER_FILL || (x->fill_kind == y->fill_kind &&
+			memcmp(x->fill_rgb, y->fill_rgb, sizeof x->fill_rgb) == 0 &&
+			memcmp(&x->fill_grad, &y->fill_grad, sizeof x->fill_grad) == 0 &&
+			x->fill_pat_kind == y->fill_pat_kind && x->fill_pat_scale == y->fill_pat_scale &&
+			x->fill_pat_angle == y->fill_pat_angle &&
+			memcmp(x->fill_pat_fg, y->fill_pat_fg, sizeof x->fill_pat_fg) == 0 &&
+			memcmp(x->fill_pat_bg, y->fill_pat_bg, sizeof x->fill_pat_bg) == 0));
 }
 
 /* Id of the layer a clipped layer clips to (the nearest unclipped one below), 0 for none. */

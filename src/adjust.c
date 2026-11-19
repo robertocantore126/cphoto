@@ -518,14 +518,9 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 }
 
 uint64_t adjust_fingerprint(const Adjust *a) {
-	/* Every field the evaluation reads, and nothing else: the engine's change check and the LUT
-	 * memo both key on this (RULES 5.5). */
 	const uint32_t *w = (const uint32_t *)a;
 	uint64_t h = 1469598103934665603ull;
-	for (size_t i = 0; i < sizeof *a / sizeof *w; i++) {
-		h ^= w[i];
-		h *= 1099511628211ull;
-	}
+	for (size_t i = 0; i < sizeof *a / sizeof *w; i++) { h ^= w[i]; h *= 1099511628211ull; }
 	return h;
 }
 
@@ -537,7 +532,8 @@ bool adjust_lut_build(AdjustLut *t, const Adjust *a, int quantum) {
 	CurveSpline cs[4]; /* the spline solve once per channel, not once per sample */
 	if (a->kind == ADJ_CURVES) for (int i = 0; i < 4; i++) curve_spline_init(&cs[i], &a->curve[i]);
 	for (int ch = 0; ch < 3; ch++) {
-		BalanceCurve bc = balance_curve(a->balance, a->balance_preserve, ch);
+		BalanceCurve bc = { 0 };
+		if (a->kind == ADJ_COLOR_BALANCE) bc = balance_curve(a->balance, a->balance_preserve, ch);
 		for (int k = 0; k < ADJ_LUT_SIZE; k++) {
 			float v = (float)k / (float)(ADJ_LUT_SIZE - 1), o;
 			switch (a->kind) {
@@ -565,28 +561,35 @@ bool adjust_lut_build(AdjustLut *t, const Adjust *a, int quantum) {
 float adjust_lut_at(const AdjustLut *t, int channel, float v) {
 	float x = fclamp(v, 0, 1) * (float)(ADJ_LUT_SIZE - 1);
 	int i = (int)x, j = imin(i + 1, ADJ_LUT_SIZE - 1);
-	float f = x - (float)i;
-	return t->ch[channel][i] * (1.0f - f) + t->ch[channel][j] * f;
+	return t->ch[channel][i] * (1.0f - (x - (float)i)) + t->ch[channel][j] * (x - (float)i);
 }
 
 /* The curve tables, memoised per worker: a drag or a scroll recomposes tile after tile with the
  * same parameters, so the table is built once per change and worker, not once per tile. Keyed on
  * every field the table reads (RULES 5.4/5.5) and counted like every other cache (RULES 2.4). */
-typedef struct { uint64_t fp; int quantum; bool valid; AdjustLut lut; } AdjustMemo;
-static AdjustMemo g_memo[PAR_MAX_THREADS];
+#define ADJ_MEMO_SLOTS 8
+typedef struct { uint64_t fp; int quantum; uint32_t stamp; bool valid; AdjustLut lut; } AdjustMemo;
+static AdjustMemo g_memo[PAR_MAX_THREADS][ADJ_MEMO_SLOTS];
+static uint32_t g_memo_clock[PAR_MAX_THREADS];
 
 static const AdjustLut *lut_for(const Adjust *a, int quantum) {
-	int i = par_worker_index();
-	AdjustMemo *m = &g_memo[i >= 0 && i < PAR_MAX_THREADS ? i : 0];
+	int wi = par_worker_index();
+	int w = (wi >= 0 && wi < PAR_MAX_THREADS) ? wi : 0;
+	AdjustMemo *slots = g_memo[w];
 	uint64_t fp = adjust_fingerprint(a);
-	if (m->valid && m->fp == fp && m->quantum == quantum) {
-		PC_COUNT(C_ADJ_LUT_HIT, 1);
-		return &m->lut;
+	int victim = 0;
+	for (int s = 0; s < ADJ_MEMO_SLOTS; s++) {
+		if (slots[s].valid && slots[s].fp == fp && slots[s].quantum == quantum) {
+			slots[s].stamp = ++g_memo_clock[w];
+			PC_COUNT(C_ADJ_LUT_HIT, 1);
+			return &slots[s].lut;
+		}
+		if (!slots[s].valid || (slots[victim].valid && slots[s].stamp < slots[victim].stamp)) victim = s;
 	}
 	PC_COUNT(C_ADJ_LUT_MISS, 1);
+	AdjustMemo *m = &slots[victim];
 	m->valid = adjust_lut_build(&m->lut, a, quantum);
-	m->fp = fp;
-	m->quantum = quantum;
+	m->fp = fp; m->quantum = quantum; m->stamp = ++g_memo_clock[w];
 	return m->valid ? &m->lut : NULL;
 }
 

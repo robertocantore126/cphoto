@@ -60,7 +60,7 @@ static void build_pixels(const Document *d, const Layer *l, Thumb *t) {
 		for (int x = 0; x < t->tw; x++) {
 			int dx = (int)((x + 0.5) / sc), dy = (int)((y + 0.5) / sc);
 			float px[4];
-			surface_read_rgba(&l->pixels, imin(dx, d->w - 1), imin(dy, d->h - 1), px);
+			surface_read_rgba(&l->pixels, imin(dx, d->w - 1) - l->ox, imin(dy, d->h - 1) - l->oy, px);
 			int chk = ((x / 4 + y / 4) & 1) ? 204 : 255;
 			int out[3];
 			for (int k = 0; k < 3; k++) out[k] = (int)((fclamp(px[k], 0, 1) * px[3] + (1 - px[3]) * chk / 255.0f) * 255 + 0.5f);
@@ -122,7 +122,6 @@ bool gui_thumb_draw(App *a, Rect r, const Layer *l, int kind) {
 	Rect tr = rect_xywh(r.x0 + (rect_w(r) - t->tw) / 2, r.y0 + (rect_h(r) - t->th) / 2, t->tw, t->th);
 	Rect c = rect_isect(tr, u->fb.clip);
 	if (rect_is_empty(c)) return true;
-	GdiFlush();
 	for (int y = c.y0; y < c.y1; y++)
 		memcpy(u->fb.px + (size_t)y * u->fb.w + c.x0, t->px + (size_t)(y - tr.y0) * t->tw + (c.x0 - tr.x0), (size_t)rect_w(c) * 4);
 	return true;

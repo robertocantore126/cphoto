@@ -391,12 +391,12 @@ void gui_panel_layers(App *a, Rect body) {
 	int footer_h = S(u, 32);
 	Rect list = rect_make(body.x0, y, body.x1, body.y1 - footer_h);
 	int rh = S(u, LAYER_ROW_H), srh = S(u, LAYER_SUBROW_H);
+	layers_reveal_active(a, d, rect_h(list), rh, srh);
 	int total = 0;
 	for (int i = 0; i < d->nlayers; i++) {
 		if (!layer_row_visible(a, d, i)) continue;
 		total += rh + (app_layer_fx_subrows(d->layers[i]) + app_smart_filter_subrows(d->layers[i])) * srh;
 	}
-	layers_reveal_active(a, d, rect_h(list), rh, srh);
 	if (ui_hover(u, list) && u->wheel != 0) { a->layer_scroll -= (int)(u->wheel * rh); u->wheel = 0; }
 	a->layer_scroll = iclamp(a->layer_scroll, 0, imax(0, total - rect_h(list)));
 	fb_set_clip(&u->fb, list);

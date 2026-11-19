@@ -164,14 +164,14 @@ static const char *HLSL_VIEW_CS =
 "        view_out[tid.xy] = v_bg_col;\n"
 "        return;\n"
 "    }\n"
-"    int mx = dx >> v_mip_shift;\n"
-"    int my = dy >> v_mip_shift;\n"
+"    int dx_base = dx;\n"
+"    int dy_base = dy;\n"
 "    float4 d = float4(0, 0, 0, 0);\n"
 "    float base_a = 0.0;\n"
 "    for (uint li = 0u; li < v_nlayers; li++) {\n"
 "        GpuViewLayer L = vlayers[li];\n"
-"        int lx = mx - (L.ox >> v_mip_shift);\n"
-"        int ly = my - (L.oy >> v_mip_shift);\n"
+"        int lx = (dx_base - L.ox) >> v_mip_shift;\n"
+"        int ly = (dy_base - L.oy) >> v_mip_shift;\n"
 "        int tx = lx >> 8;\n"
 "        int ty = ly >> 8;\n"
 "        float sa = 0.0;\n"
@@ -546,30 +546,27 @@ static uint16_t f32_to_f16(float f) {
 }
 
 static bool ensure_tex_atlas(PlatGpu *g) {
-	if (g->tex_rgba && g->tex_mask) return true;
-	D3D11_TEXTURE2D_DESC td = { 0 };
-	td.Width = TILE_SIZE;
-	td.Height = TILE_SIZE;
-	td.MipLevels = 1;
-	td.ArraySize = GPU_TEX_SLOTS;
-	td.Format = DXGI_FORMAT_R16G16B16A16_FLOAT;
-	td.SampleDesc.Count = 1;
-	td.Usage = D3D11_USAGE_DEFAULT;
-	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-	if (FAILED(ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->tex_rgba))) return false;
+	if (g->tex_rgba && g->srv_tex_rgba && g->tex_mask && g->srv_tex_mask && g->f16_scratch) return true;
+	D3D11_TEXTURE2D_DESC td = { TILE_SIZE, TILE_SIZE, 1, GPU_TEX_SLOTS, DXGI_FORMAT_R16G16B16A16_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE, 0, 0 };
+	if (!g->tex_rgba && FAILED(ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->tex_rgba))) goto fail;
 	D3D11_SHADER_RESOURCE_VIEW_DESC srvd = { 0 };
 	srvd.Format = td.Format;
 	srvd.ViewDimension = D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
 	srvd.Texture2DArray.MipLevels = 1;
 	srvd.Texture2DArray.ArraySize = GPU_TEX_SLOTS;
-	if (FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->tex_rgba, &srvd, &g->srv_tex_rgba))) return false;
-
+	if (!g->srv_tex_rgba && FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->tex_rgba, &srvd, &g->srv_tex_rgba))) goto fail;
 	td.Format = DXGI_FORMAT_R16_FLOAT;
-	if (FAILED(ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->tex_mask))) return false;
+	if (!g->tex_mask && FAILED(ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->tex_mask))) goto fail;
 	srvd.Format = td.Format;
-	if (FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->tex_mask, &srvd, &g->srv_tex_mask))) return false;
+	if (!g->srv_tex_mask && FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->tex_mask, &srvd, &g->srv_tex_mask))) goto fail;
 	if (!g->f16_scratch) g->f16_scratch = xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(uint16_t));
 	return true;
+fail:
+	if (g->srv_tex_mask) { ID3D11ShaderResourceView_Release(g->srv_tex_mask); g->srv_tex_mask = NULL; }
+	if (g->tex_mask) { ID3D11Texture2D_Release(g->tex_mask); g->tex_mask = NULL; }
+	if (g->srv_tex_rgba) { ID3D11ShaderResourceView_Release(g->srv_tex_rgba); g->srv_tex_rgba = NULL; }
+	if (g->tex_rgba) { ID3D11Texture2D_Release(g->tex_rgba); g->tex_rgba = NULL; }
+	return false;
 }
 
 static int32_t tex_atlas_find(GpuTexSlot *slots, uint32_t *clock, uint32_t frame_id, uint64_t key) {
@@ -654,18 +651,16 @@ static bool ensure_view_target(PlatGpu *g, int w, int h) {
 	if (g->uav_view) { ID3D11UnorderedAccessView_Release(g->uav_view); g->uav_view = NULL; }
 	if (g->view_tex) { ID3D11Texture2D_Release(g->view_tex); g->view_tex = NULL; }
 	if (g->view_staging) { ID3D11Texture2D_Release(g->view_staging); g->view_staging = NULL; }
-	D3D11_TEXTURE2D_DESC td = { 0 };
-	td.Width = (UINT)w;
-	td.Height = (UINT)h;
-	td.MipLevels = 1;
-	td.ArraySize = 1;
-	td.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
-	td.SampleDesc.Count = 1;
-	td.Usage = D3D11_USAGE_DEFAULT;
-	td.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS;
-	if (FAILED(ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->view_tex))) return false;
-	if (FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->view_tex, NULL, &g->srv_view))) return false;
-	if (FAILED(ID3D11Device_CreateUnorderedAccessView(g->dev, (ID3D11Resource *)g->view_tex, NULL, &g->uav_view))) return false;
+	D3D11_TEXTURE2D_DESC td = { (UINT)w, (UINT)h, 1, 1, DXGI_FORMAT_R32G32B32A32_FLOAT, { 1, 0 }, D3D11_USAGE_DEFAULT, D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_UNORDERED_ACCESS, 0, 0 };
+	if (FAILED(ID3D11Device_CreateTexture2D(g->dev, &td, NULL, &g->view_tex)) ||
+		FAILED(ID3D11Device_CreateShaderResourceView(g->dev, (ID3D11Resource *)g->view_tex, NULL, &g->srv_view)) ||
+		FAILED(ID3D11Device_CreateUnorderedAccessView(g->dev, (ID3D11Resource *)g->view_tex, NULL, &g->uav_view))) {
+		if (g->uav_view) { ID3D11UnorderedAccessView_Release(g->uav_view); g->uav_view = NULL; }
+		if (g->srv_view) { ID3D11ShaderResourceView_Release(g->srv_view); g->srv_view = NULL; }
+		if (g->view_tex) { ID3D11Texture2D_Release(g->view_tex); g->view_tex = NULL; }
+		g->view_w = g->view_h = 0;
+		return false;
+	}
 	g->view_w = w;
 	g->view_h = h;
 	return true;

@@ -309,11 +309,16 @@ static void edit_keys(Ui *u, bool numeric) {
 		wchar_t c = u->chars[i];
 		if (c == 8) { /* backspace */
 			if (u->edit_fresh) { u->edit[0] = 0; len = 0; u->edit_fresh = false; }
-			else if (len) u->edit[--len] = 0;
+			else if (len) {
+				while (len > 0 && ((unsigned char)u->edit[len - 1] & 0xC0) == 0x80) len--;
+				if (len > 0) len--;
+				u->edit[len] = 0;
+			}
 			continue;
 		}
 		if (c < 32) continue;
-		if (numeric && !((c >= '0' && c <= '9') || c == '.' || c == '-' || c == ',')) continue;
+		if (numeric && !((c >= '0' && c <= '9') || c == '.' || c == '-' || c == ',' ||
+			(cphoto_env_on("CPHOTO_SCRUBBY_FIELDS") && (c == '+' || c == '*' || c == '/' || c == '(' || c == ')' || c == ' ')))) continue;
 		if (u->edit_fresh) { u->edit[0] = 0; len = 0; u->edit_fresh = false; }
 		if (c == ',') c = '.';
 		if (c < 128 && len + 1 < sizeof u->edit) { u->edit[len++] = (char)c; u->edit[len] = 0; }

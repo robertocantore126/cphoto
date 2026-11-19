@@ -28,13 +28,14 @@ typedef struct TreeTile {
 typedef struct TreeCache {
 	PlatRw lock;
 	TreeTile **slots;
-	int cap, count;
+	int cap, count, tombstones;
 	size_t bytes, budget;
 	uint64_t clock;
 	volatile long hits, misses, evictions;
 	volatile long below_hits, above_hits;
 	TreeTile *lru_head, *lru_tail;
 	TreeTile *free_head;
+	int free_count;
 } TreeCache;
 
 void tree_cache_init(TreeCache *tc, size_t budget_bytes);
@@ -42,6 +43,7 @@ void tree_cache_free(TreeCache *tc);
 void tree_cache_reserve(TreeCache *tc, int count, size_t tile_px_bytes);
 void tree_cache_inval_all(TreeCache *tc);
 void tree_cache_inval_node_rect(TreeCache *tc, uint64_t node_id, Rect r);
+void tree_cache_inval_node_rect_kind(TreeCache *tc, uint64_t node_id, Rect r, uint8_t kind);
 void tree_cache_inval_rect(TreeCache *tc, Rect r, uint8_t kind);
 void tree_cache_inval_kind(TreeCache *tc, uint8_t kind);
 void tree_cache_inval_node_kind(TreeCache *tc, uint64_t node_id, uint8_t kind);

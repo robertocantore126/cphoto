@@ -373,10 +373,11 @@ static void warp_tile_worker(void *ctx, int idx) {
 				for (int c = 0; c < n; c++) acc[c] *= cu * cv;
 			}
 			double al = acc[a] < 0.0 ? 0.0 : acc[a] > 1.0 ? 1.0 : acc[a];
-			if (al <= 0.0) continue;
+			if (al <= 1e-6) continue;
 			any = true;
 			size_t o = ((size_t)(y - t.y0) * tw + (x - t.x0)) * n;
-			for (int c = 0; c < a; c++) outp[o + c] = (float)(acc[c] / acc[a]);
+			double inv_a = 1.0 / acc[a];
+			for (int c = 0; c < a; c++) { double v = acc[c] * inv_a; outp[o + c] = (float)(v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v); }
 			outp[o + a] = (float)al;
 		}
 	}

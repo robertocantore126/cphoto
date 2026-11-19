@@ -91,6 +91,8 @@ void type_copy_sel(bool cut, App *a) {
 			r->font_family, r->font_size, cr, cg, cb,
 			r->bold ? "font-weight:bold;" : "", r->italic ? "font-style:italic;" : "",
 			r->underline ? "text-decoration:underline;" : "");
+		if (pn < 0) pn = 0;
+		if (pn >= (int)sizeof pre) pn = (int)sizeof pre - 1;
 		if (hlen + (size_t)pn + (re - rs) * 6 + 16 >= hcap) {
 			hcap = (hlen + (size_t)pn + (re - rs) * 6 + 64) * 2;
 			html = xrealloc(html, hcap);
@@ -128,11 +130,9 @@ static int hex_val(char c) {
 static void parse_css_color(const char *v, float out[4]) {
 	while (*v == ' ') v++;
 	if (v[0] == '#' && strlen(v) >= 7) {
-		int r = hex_val(v[1]) * 16 + hex_val(v[2]);
-		int g = hex_val(v[3]) * 16 + hex_val(v[4]);
-		int b = hex_val(v[5]) * 16 + hex_val(v[6]);
-		if (r >= 0 && g >= 0 && b >= 0) {
-			out[0] = r / 255.0f; out[1] = g / 255.0f; out[2] = b / 255.0f; out[3] = 1.0f;
+		int h0 = hex_val(v[1]), h1 = hex_val(v[2]), h2 = hex_val(v[3]), h3 = hex_val(v[4]), h4 = hex_val(v[5]), h5 = hex_val(v[6]);
+		if (h0 >= 0 && h1 >= 0 && h2 >= 0 && h3 >= 0 && h4 >= 0 && h5 >= 0) {
+			out[0] = (h0 * 16 + h1) / 255.0f; out[1] = (h2 * 16 + h3) / 255.0f; out[2] = (h4 * 16 + h5) / 255.0f; out[3] = 1.0f;
 		}
 	} else if (_strnicmp(v, "rgb(", 4) == 0) {
 		int r = 0, g = 0, b = 0;
@@ -222,7 +222,7 @@ static bool paste_html_rich(const char *html) {
 					memcpy(sbuf, vs, k); sbuf[k] = 0;
 					apply_inline_style(sbuf, &nxt);
 				}
-				if (tag[cp - 1] != '/' && sp < 15) stk[++sp] = nxt;
+				if (cp > 0 && tag[cp - 1] != '/' && sp < 15) stk[++sp] = nxt;
 			}
 			p = gt + 1;
 		} else {

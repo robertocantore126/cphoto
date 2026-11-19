@@ -180,9 +180,10 @@ static bool load_layer(PsdFile *p, const PsdLayer *pl, Layer *l, LoadBuf *b, Til
 	Rect lr = rect_make(pl->left, pl->top, pl->right, pl->bottom);
 	Rect mr = rect_make(pl->mleft, pl->mtop, pl->mright, pl->mbottom);
 	int maxh = imax(rect_h(lr), rect_h(mr)) + 1;
+	if (maxh <= 0 || maxh > 300001) return false;
 	size_t need = (size_t)maxh * 5;
 	if (b->rcap < need) { xfree(b->rows); b->rows = xmalloc(sizeof(size_t) * need); b->rcap = need; }
-	Plane pls[5];
+	Plane pls[5] = { 0 };
 	Plane *rgba[4] = { NULL, NULL, NULL, NULL }, *mask = NULL;
 	int used = 0;
 	bool ok = true;
@@ -191,6 +192,8 @@ static bool load_layer(PsdFile *p, const PsdLayer *pl, Layer *l, LoadBuf *b, Til
 		bool is_mask = id == -2;
 		if (!(is_mask || (id >= -1 && id <= 2))) continue;
 		if (!is_mask && !pixels) continue;
+		if (is_mask ? mask != NULL : rgba[id < 0 ? 3 : id] != NULL) continue;
+		if (used >= 5) { ok = false; break; }
 		Plane *q = &pls[used];
 		q->data = b->buf + (pl->ch[c].off - pl->ch[0].off);
 		q->len = (size_t)pl->ch[c].len;
@@ -202,8 +205,7 @@ static bool load_layer(PsdFile *p, const PsdLayer *pl, Layer *l, LoadBuf *b, Til
 		if (is_mask) mask = q;
 		else rgba[id < 0 ? 3 : id] = q;
 	}
-	if (!ok) return false;
-	if (pixels && rgba[0] && rgba[1] && rgba[2]) ok = fill_surface(&l->pixels, lr, rgba, 4, in);
+	if (ok && pixels && rgba[0] && rgba[1] && rgba[2]) ok = fill_surface(&l->pixels, lr, rgba, 4, in);
 	if (ok && mask && pl->has_mask) ok = fill_surface(&l->mask, mr, &mask, 1, in);
 	for (int i = 0; i < used; i++) xfree(pls[i].zip_buf);
 	return ok;
@@ -243,8 +245,9 @@ static void lazy_decode_layer(Layer *l, void *vctx) {
 	LazyLayerCtx *c = (LazyLayerCtx *)vctx;
 	if (!c || !c->backing || !c->backing->base) return;
 	int maxh = imax(rect_h(c->lr), rect_h(c->mr)) + 1;
+	if (maxh <= 0 || maxh > 300001) return;
 	size_t *rows = xmalloc(sizeof(size_t) * (size_t)maxh * 5);
-	Plane pls[5];
+	Plane pls[5] = { 0 };
 	Plane *rgba[4] = { NULL, NULL, NULL, NULL }, *mask = NULL;
 	int used = 0;
 	bool ok = true;
@@ -253,7 +256,9 @@ static void lazy_decode_layer(Layer *l, void *vctx) {
 		bool is_mask = id == -2;
 		if (!(is_mask || (id >= -1 && id <= 2))) continue;
 		if (!is_mask && !c->pixels) continue;
-		if (c->ch[i].off + c->ch[i].len > c->backing->size) { ok = false; break; }
+		if (is_mask ? mask != NULL : rgba[id < 0 ? 3 : id] != NULL) continue;
+		if (used >= 5) { ok = false; break; }
+		if (c->ch[i].off > c->backing->size || c->ch[i].len > c->backing->size - c->ch[i].off) { ok = false; break; }
 		Plane *q = &pls[used];
 		q->data = c->backing->base + c->ch[i].off;
 		q->len = (size_t)c->ch[i].len;
@@ -571,6 +576,11 @@ bool psd_read_merged(PsdFile *p, uint8_t *rgba, char *err, size_t cap) {
 	uint8_t cw[2] = { 0, 0 };
 	ok = ok && fread(cw, 1, 2, p->f) == 2;
 	int comp = cw[0] << 8 | cw[1];
+	if (p->channels <= 0 || p->channels > 64) {
+		snprintf(err, cap, "The composite image in the file could not be read.");
+		PC_ZONE_END();
+		return false;
+	}
 	size_t cs = p->psb ? 4 : 2, rows = (size_t)p->channels * h, srccap = (size_t)w * 2 + 16;
 	uint8_t *counts = NULL, *row = xmalloc((size_t)w), *src = xmalloc(srccap);
 	if (ok && (comp == 2 || comp == 3) && cphoto_env_on("CPHOTO_PSD_ZIP")) {

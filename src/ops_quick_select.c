@@ -109,44 +109,63 @@ static bool gf_bfs(GridFlow *g) {
 	return false;
 }
 
-static float gf_dfs(GridFlow *g, int u, float pushed) {
-	if (pushed <= 1e-6f) return 0.0f;
-	if (g->t_bg[u] > 1e-6f) {
-		float f = pushed < g->t_bg[u] ? pushed : g->t_bg[u];
-		g->t_bg[u] -= f;
-		return f;
-	}
-	int x = u % g->gw, y = u / g->gw, lu = g->level[u];
-	for (; g->iter[u] < 4; g->iter[u]++) {
-		int dir = g->iter[u], v = -1;
-		float *fwd = NULL, *rev = NULL;
-		if (dir == 0 && x + 1 < g->gw) { v = u + 1; fwd = &g->cap_r[u]; rev = &g->cap_l[v]; }
-		else if (dir == 1 && x > 0) { v = u - 1; fwd = &g->cap_l[u]; rev = &g->cap_r[v]; }
-		else if (dir == 2 && y + 1 < g->gh) { v = u + g->gw; fwd = &g->cap_d[u]; rev = &g->cap_u[v]; }
-		else if (dir == 3 && y > 0) { v = u - g->gw; fwd = &g->cap_u[u]; rev = &g->cap_d[v]; }
-		if (v < 0 || g->level[v] != lu + 1 || *fwd <= 1e-6f) continue;
-		float tr = gf_dfs(g, v, pushed < *fwd ? pushed : *fwd);
-		if (tr > 1e-6f) {
-			*fwd -= tr;
-			*rev += tr;
-			return tr;
+static float gf_dfs(GridFlow *g, int u0, float p0, int *stk_u, float *stk_p, float **stk_fwd, float **stk_rev) {
+	if (p0 <= 1e-6f) return 0.0f;
+	int sp = 0;
+	stk_u[sp] = u0; stk_p[sp] = p0; stk_fwd[sp] = NULL; stk_rev[sp] = NULL;
+	sp++;
+	while (sp > 0) {
+		int u = stk_u[sp - 1];
+		float pushed = stk_p[sp - 1];
+		if (g->t_bg[u] > 1e-6f) {
+			float f = pushed < g->t_bg[u] ? pushed : g->t_bg[u];
+			g->t_bg[u] -= f;
+			for (int k = sp - 1; k >= 1; k--) {
+				*stk_fwd[k] -= f;
+				*stk_rev[k] += f;
+			}
+			return f;
 		}
+		int x = u % g->gw, y = u / g->gw, lu = g->level[u];
+		bool advanced = false;
+		for (; g->iter[u] < 4; g->iter[u]++) {
+			int dir = g->iter[u], v = -1;
+			float *fwd = NULL, *rev = NULL;
+			if (dir == 0 && x + 1 < g->gw) { v = u + 1; fwd = &g->cap_r[u]; rev = &g->cap_l[v]; }
+			else if (dir == 1 && x > 0) { v = u - 1; fwd = &g->cap_l[u]; rev = &g->cap_r[v]; }
+			else if (dir == 2 && y + 1 < g->gh) { v = u + g->gw; fwd = &g->cap_d[u]; rev = &g->cap_u[v]; }
+			else if (dir == 3 && y > 0) { v = u - g->gw; fwd = &g->cap_u[u]; rev = &g->cap_d[v]; }
+			if (v < 0 || g->level[v] != lu + 1 || *fwd <= 1e-6f) continue;
+			stk_u[sp] = v;
+			stk_p[sp] = pushed < *fwd ? pushed : *fwd;
+			stk_fwd[sp] = fwd;
+			stk_rev[sp] = rev;
+			sp++;
+			advanced = true;
+			break;
+		}
+		if (!advanced) sp--;
 	}
 	return 0.0f;
 }
 
 static void gf_solve(GridFlow *g, uint8_t *out_fg) {
+	int *stk_u = xmalloc((size_t)g->n * sizeof(int));
+	float *stk_p = xmalloc((size_t)g->n * sizeof(float));
+	float **stk_fwd = xmalloc((size_t)g->n * sizeof(float *));
+	float **stk_rev = xmalloc((size_t)g->n * sizeof(float *));
 	int guard = 0;
 	while (guard++ < 256 && gf_bfs(g)) {
 		memset(g->iter, 0, (size_t)g->n * sizeof(int));
 		for (int i = 0; i < g->n; i++) {
 			while (g->t_fg[i] > 1e-6f) {
-				float tr = gf_dfs(g, i, g->t_fg[i]);
+				float tr = gf_dfs(g, i, g->t_fg[i], stk_u, stk_p, stk_fwd, stk_rev);
 				if (tr <= 1e-6f) break;
 				g->t_fg[i] -= tr;
 			}
 		}
 	}
+	xfree(stk_u); xfree(stk_p); xfree(stk_fwd); xfree(stk_rev);
 	memset(g->level, -1, (size_t)g->n * sizeof(int));
 	int qh = 0, qt = 0;
 	for (int i = 0; i < g->n; i++) {

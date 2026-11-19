@@ -77,6 +77,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			int idx = ty * c->tw + tx;
 			c->dirty[idx] = 1;
+			if (c->pending) c->pending[idx] = 0;
 			if (c->bg_dirty) c->bg_dirty[idx] = 1;
 		}
 }
@@ -87,7 +88,7 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 	if (rect_is_empty(r)) return;
 	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
 	else c->idx_dirty = true;
-	uint64_t pid = l ? l->parent_id : 0;
+	uint64_t pid = (l && l->kind == LAYER_GROUP) ? l->id : (l ? l->parent_id : 0);
 	for (int guard = 0; pid != 0 && guard < 32; guard++) {
 		tree_cache_inval_node_rect(&c->tree, pid, r);
 		int g = doc_find_layer_by_id(d, pid);
@@ -99,8 +100,12 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 	int x0 = tile_of(r.x0), x1 = tile_of(r.x1 - 1);
 	int y0 = tile_of(r.y0), y1 = tile_of(r.y1 - 1);
 	for (int ty = y0; ty <= y1; ty++)
-		for (int tx = x0; tx <= x1; tx++)
-			c->dirty[ty * c->tw + tx] = 1;
+		for (int tx = x0; tx <= x1; tx++) {
+			int idx = ty * c->tw + tx;
+			c->dirty[idx] = 1;
+			if (c->pending) c->pending[idx] = 0;
+			if (c->bg_dirty) c->bg_dirty[idx] = 1;
+		}
 }
 
 void cache_invalidate_all(CompCache *c) {
@@ -109,6 +114,7 @@ void cache_invalidate_all(CompCache *c) {
 	tree_cache_inval_all(&c->tree);
 	comp_tile_cache_inval_all(c);
 	memset(c->dirty, 1, (size_t)c->tw * c->th);
+	if (c->pending) memset(c->pending, 0, (size_t)c->tw * c->th);
 	if (c->bg_dirty) memset(c->bg_dirty, 1, (size_t)c->tw * c->th);
 }
 
@@ -200,6 +206,7 @@ static void idx_mark_group_tiles(CompCache *c, const Document *d, int group_li, 
 		const Layer *ch = d->layers[i];
 		if (ch->parent_id != gid || !ch->visible) continue;
 		if (ch->kind == LAYER_GROUP) { idx_mark_group_tiles(c, d, group_li, ch->id, words, depth + 1); continue; }
+		layer_ensure_loaded(ch);
 		const Surface *s = &ch->pixels;
 		if (!s->slots || s->count == 0) continue;
 		for (int k = 0; k < s->cap; k++) {

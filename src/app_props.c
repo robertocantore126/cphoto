@@ -245,7 +245,8 @@ static void gradient_bar(App *a, Rect bar, Adjust *next, bool live, bool *change
 				last_stop = -1;
 				a->adj_grad_stop = best;
 				u->press_consumed = true;
-				app_open_color_for(a, a->s.doc->layers[a->s.doc->active]->adjust.grad_stops[best], DLG_NONE);
+				Layer *ml = doc_active_mut(a->s.doc);
+				if (ml) app_open_color_for(a, ml->adjust.grad_stops[best], DLG_NONE);
 				return;
 			}
 			last_stop = best; last_ms = now;

@@ -42,7 +42,7 @@ static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surfa
 			size_t si = ((size_t)(fp.ry + y) * (size_t)fp.w + (size_t)(fp.rx + x)) * 4;
 			size_t di = ((size_t)y * rw + (size_t)x) * 4;
 			float cov = op * (fmask ? fclamp(fmask[(size_t)y * rw + (size_t)x], 0.0f, 1.0f) : 1.0f);
-			float src_px[4] = { out[si], out[si + 1], out[si + 2], (k == FILTER_CLOUDS || k == FILTER_FIBERS) ? out[si + 3] : in[si + 3] };
+			float src_px[4] = { out[si], out[si + 1], out[si + 2], out[si + 3] };
 			if (fe->blend == BLEND_NORMAL) {
 				for (int c = 0; c < 3; c++) wb[di + c] = in[si + c] + (src_px[c] - in[si + c]) * cov;
 				wb[di + 3] = in[si + 3] + (src_px[3] - in[si + 3]) * cov;
@@ -271,7 +271,9 @@ bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path) {
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *osd = l->smart;
 	/* keep filters, filter mask, and mapped position scaled to old bounding box */
-	double cx = 0, cy = 0, ow = fabs(osd->quad[1][0] - osd->quad[0][0]), oh = fabs(osd->quad[2][1] - osd->quad[0][1]);
+	double cx = 0, cy = 0;
+	double ow = hypot(osd->quad[1][0] - osd->quad[0][0], osd->quad[1][1] - osd->quad[0][1]);
+	double oh = hypot(osd->quad[3][0] - osd->quad[0][0], osd->quad[3][1] - osd->quad[0][1]);
 	for (int i = 0; i < 4; i++) { cx += osd->quad[i][0] * 0.25; cy += osd->quad[i][1] * 0.25; }
 	double nw = ow > 1.0 ? ow : nsd->src_w, nh = oh > 1.0 ? oh : nsd->src_h;
 	nsd->quad[0][0] = cx - nw * 0.5; nsd->quad[0][1] = cy - nh * 0.5;

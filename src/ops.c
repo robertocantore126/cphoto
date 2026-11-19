@@ -452,6 +452,8 @@ typedef struct {
 	float x0, y0, dx, dy, len2, len;
 	float fg[4], bg[4];
 	const GradientOptions *o;
+	bool has_lut;
+	FxGradLut lut;
 	bool atop;
 } GradCtx;
 
@@ -489,9 +491,6 @@ static void grad_row(void *ctx, int x0, int y, int n, float *px, const float *co
 	float vy = (float)y + 0.5f - g->y0;
 	float inv_l2 = g->len2 > 0.0f ? 1.0f / g->len2 : 0.0f;
 	float dir_ang = g->o->type == GRAD_ANGLE ? atan2f(g->dy, g->dx) : 0.0f;
-	FxGradLut lut;
-	bool has_lut = g->o->custom.nc >= 1;
-	if (has_lut) op_gradient_lut_build(&g->o->custom, &lut);
 	for (int i = 0; i < n; i++, px += 4) {
 		float c = cov ? cov[i] : 1.0f;
 		if (c <= 0.0f) continue;
@@ -512,10 +511,10 @@ static void grad_row(void *ctx, int x0, int y, int n, float *px, const float *co
 		default: t = t_lin; break;
 		}
 		float col[4];
-		if (has_lut) {
+		if (g->has_lut) {
 			float gt = fclamp(t, 0.0f, 1.0f);
 			if (g->o->reverse) gt = 1.0f - gt;
-			op_gradient_lut_sample(&lut, gt, col);
+			op_gradient_lut_sample(&g->lut, gt, col);
 			if (!g->o->transparency) col[3] = 1.0f;
 		} else {
 			op_gradient_eval_preset(g->o->preset, g->o->transparency, g->o->reverse, t, g->fg, g->bg, col);
@@ -540,6 +539,8 @@ static Rect op_gradient_impl(Document *d, Layer *l, float x0, float y0, float x1
 	memcpy(g.fg, fg, sizeof g.fg);
 	memcpy(g.bg, bg, sizeof g.bg);
 	g.o = o;
+	g.has_lut = o->custom.nc >= 1;
+	if (g.has_lut) op_gradient_lut_build(&o->custom, &g.lut);
 	g.atop = layer_alpha_locked(l);
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
 	map_pixels(d, l, r, grad_row, &g);

@@ -138,15 +138,31 @@ static void downsample_tile(const Surface *src, Tile *t, int tx, int ty, Surface
 
 void surface_pyr_ensure(const Surface *s) {
 	if (!cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID") || !s || s->count <= 0) return;
+	static PlatRw g_pyr_lock;
+	plat_rw_exclusive(&g_pyr_lock);
 	if (s->pyr && s->pyr->built) {
 		SurfacePyr *p = s->pyr;
-		if (p->ndirty == 0) return;
+		if (p->ndirty == 0) { plat_rw_exclusive_done(&g_pyr_lock); return; }
+		if (p->refs > 1) {
+			SurfacePyr *np = xcalloc(1, sizeof *np);
+			np->refs = 1;
+			surface_clone(&np->lvl[0], &p->lvl[0]);
+			surface_clone(&np->lvl[1], &p->lvl[1]);
+			np->ndirty = p->ndirty;
+			memcpy(np->dirty_tx, p->dirty_tx, (size_t)p->ndirty * sizeof(int32_t));
+			memcpy(np->dirty_ty, p->dirty_ty, (size_t)p->ndirty * sizeof(int32_t));
+			np->built = true;
+			surface_pyr_release(p);
+			((Surface *)s)->pyr = np;
+			p = np;
+		}
 		for (int i = 0; i < p->ndirty; i++) {
 			int tx = p->dirty_tx[i], ty = p->dirty_ty[i];
 			Tile *t = surface_tile_get(s, tx, ty);
 			if (t) downsample_tile(s, t, tx, ty, &p->lvl[0], &p->lvl[1]);
 		}
 		p->ndirty = 0;
+		plat_rw_exclusive_done(&g_pyr_lock);
 		return;
 	}
 	SurfacePyr *p = xcalloc(1, sizeof *p);
@@ -163,10 +179,11 @@ void surface_pyr_ensure(const Surface *s) {
 	p->built = true;
 	surface_pyr_release(s->pyr);
 	((Surface *)s)->pyr = p;
+	plat_rw_exclusive_done(&g_pyr_lock);
 }
 
 bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
-	if (!cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID") || step < 4 || !s || !s->pyr || !s->pyr->built) return false;
+	if (!cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID") || step < 4 || !s || !s->pyr || !s->pyr->built || s->pyr->ndirty > 0) return false;
 	/* the pyramid keeps every 4th / 16th pixel of the layer's own grid: it answers a stepped read
 	 * exactly only when the read starts on that grid and steps by its multiple; anything else
 	 * (a layer dragged by an odd offset) takes the full-resolution read, so a preview never shifts

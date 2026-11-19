@@ -46,7 +46,7 @@ static bool bitmap_to_rgba(void *bmp, int *w, int *h, uint8_t **rgba) {
 	if (iw == 0 || ih == 0 || GdipBitmapLockBits(bmp, &rc, 1 /* read */, PIXEL_FORMAT_32BPP_ARGB, &data) != 0) return false;
 	uint8_t *out = xmalloc((size_t)iw * ih * 4);
 	for (UINT y = 0; y < ih; y++) {
-		const uint8_t *s = (const uint8_t *)data.Scan0 + (size_t)y * data.Stride;
+		const uint8_t *s = (const uint8_t *)data.Scan0 + (ptrdiff_t)y * data.Stride;
 		uint8_t *o = out + (size_t)y * iw * 4;
 		for (UINT x = 0; x < iw; x++, s += 4, o += 4) { o[0] = s[2]; o[1] = s[1]; o[2] = s[0]; o[3] = s[3]; }
 	}
@@ -286,7 +286,7 @@ bool plat_icc_profile_name(const uint8_t *icc, size_t len, char *out, size_t cap
 		const uint8_t *d = icc + off;
 		if (memcmp(d, "desc", 4) == 0 && sz > 12) {
 			uint32_t slen = icc_be32(d + 8);
-			if (slen > 0 && 12 + slen <= sz) {
+			if (slen > 0 && (size_t)12 + slen <= sz) {
 				size_t copy = slen < cap - 1 ? slen : cap - 1;
 				memcpy(out, d + 12, copy);
 				out[copy] = 0;

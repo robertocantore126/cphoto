@@ -86,6 +86,7 @@ static bool rd_text_v15(FILE *f, TextData *td) {
 	td->vertical = vert != 0;
 	text_set_plain(td, buf);
 	xfree(buf);
+	uint32_t max_len = (uint32_t)(td->text_len >= 0 ? td->text_len : 0);
 	uint32_t nr = 0, np = 0;
 	if (!rd(f, &nr, 4) || nr > (1u << 20)) return false;
 	if (nr > 0) {
@@ -98,8 +99,8 @@ static bool rd_text_v15(FILE *f, TextData *td) {
 			if (!rd(f, se, 8) || !rd(f, r->font_family, 64) || !rd(f, rsz, 8) || !rd(f, rfl, 4) || !rd(f, r->color, 16))
 				return false;
 			r->font_family[63] = 0;
-			r->start = se[0] <= tlen ? se[0] : tlen;
-			r->end = se[1] <= tlen ? se[1] : tlen;
+			r->start = se[0] <= max_len ? se[0] : max_len;
+			r->end = se[1] <= max_len ? se[1] : max_len;
 			r->font_size = rsz[0]; r->tracking = rsz[1];
 			r->bold = rfl[0] != 0; r->italic = rfl[1] != 0;
 			r->underline = rfl[2] != 0; r->strikethrough = rfl[3] != 0;
@@ -114,8 +115,8 @@ static bool rd_text_v15(FILE *f, TextData *td) {
 			TextPara *p = &td->paras[i];
 			uint32_t se[2]; int32_t pal; float pfl[3]; uint8_t bl;
 			if (!rd(f, se, 8) || !rd(f, &pal, 4) || !rd(f, pfl, 12) || !rd(f, &bl, 1)) return false;
-			p->start = se[0] <= tlen ? se[0] : tlen;
-			p->end = se[1] <= tlen ? se[1] : tlen;
+			p->start = se[0] <= max_len ? se[0] : max_len;
+			p->end = se[1] <= max_len ? se[1] : max_len;
 			p->align = pal; p->space_before = pfl[0]; p->space_after = pfl[1]; p->leading = pfl[2];
 			p->bullet_level = bl;
 		}

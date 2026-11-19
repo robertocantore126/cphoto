@@ -31,6 +31,7 @@ typedef struct { SpillEvictCb cb; void *ctx; } ExtEvictor;
 static ExtEvictor g_ext_evict[MAX_EXT_EVICTORS];
 static int g_n_ext_evict;
 static PlatRw g_ext_lock;
+static PlatRw g_ext_exec_lock;
 
 /* configuration and the scratch file */
 static PlatRw g_cfg_lock;
@@ -307,6 +308,9 @@ void spill_unregister_evictor(SpillEvictCb cb, void *ctx) {
 		}
 	}
 	plat_rw_exclusive_done(&g_ext_lock);
+	/* Ensure any in-flight sweep() callback using ctx has returned before unregister returns. */
+	plat_rw_exclusive(&g_ext_exec_lock);
+	plat_rw_exclusive_done(&g_ext_exec_lock);
 }
 
 /* Unpack t's in-memory copy (the caller holds t's lock exclusively). */
@@ -362,15 +366,11 @@ static bool load(Tile *t) {
 }
 
 const uint8_t *tile_pin(Tile *t) {
-	bool loaded = false;
 	for (;;) {
 		if (!t->referenced) t->referenced = 1;
 		plat_rw_shared(&t->lock);
 		uint8_t *d = t->data;
-		if (d) {
-			if (loaded) maybe_evict(); /* this tile is pinned now, so it cannot be the one evicted */
-			return d;
-		}
+		if (d) return d;
 		plat_rw_shared_done(&t->lock);
 		PC_COUNT(C_SPILL_WAIT, 1);
 		plat_rw_exclusive(&t->lock);
@@ -380,7 +380,7 @@ const uint8_t *tile_pin(Tile *t) {
 			plat_rw_shared(&t->lock);
 			return t->data ? t->data : g_placeholder;
 		}
-		loaded = true;
+		maybe_evict();
 	}
 }
 
@@ -390,12 +390,18 @@ uint8_t *tile_pin_mut(Tile *t) {
 	if (!t->referenced) t->referenced = 1;
 	plat_rw_exclusive(&t->lock);
 	bool was_spilled = !t->data;
-	if (!load(t)) return g_sink; /* the only copy stays on disk; saving is refused (spill_stats.failed) */
+	if (was_spilled) {
+		if (!load(t)) return g_sink;
+		plat_rw_exclusive_done(&t->lock);
+		maybe_evict();
+		if (!t->referenced) t->referenced = 1;
+		plat_rw_exclusive(&t->lock);
+		if (!t->data && !load(t)) return g_sink;
+	}
 	if (t->ext_alloc) { /* the disk copy is about to stop matching */
 		extent_free(t->ext_off, t->ext_alloc);
 		t->ext_alloc = 0;
 	}
-	if (was_spilled) maybe_evict(); /* t is locked, so only other tiles can go */
 	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1);
 	return t->data;
 }
@@ -408,10 +414,11 @@ void tile_mark_cold(Tile *t) { t->referenced = 0; }
 static bool write_extent(Tile *t, const uint8_t *buf, size_t n, char *msg, size_t cap) {
 	uint32_t units = (uint32_t)((n + UNIT - 1) / UNIT);
 	if (units > NCLASS) { snprintf(msg, cap, "a tile is too large for the scratch file"); return false; }
-	if ((int64_t)g_end > (int64_t)g_next_check) {
-		g_next_check = g_end + SPACE_CHECK_EVERY;
-		if (!volume_has_room()) { snprintf(msg, cap, "the scratch volume has less than 1 GB free"); return false; }
-	}
+	plat_rw_exclusive(&g_alloc_lock);
+	bool check_room = (int64_t)g_end > (int64_t)g_next_check;
+	if (check_room) g_next_check = g_end + SPACE_CHECK_EVERY;
+	plat_rw_exclusive_done(&g_alloc_lock);
+	if (check_room && !volume_has_room()) { snprintf(msg, cap, "the scratch volume has less than 1 GB free"); return false; }
 	uint64_t off = extent_alloc((int)units);
 	if (!plat_file_write_at(g_file, off, buf, n, msg, cap)) {
 		extent_free(off, units * UNIT);
@@ -466,6 +473,8 @@ static int64_t evict(Tile *t) {
 		freed = t->packed_len;
 		plat_add64(&g_resident, -(int64_t)t->packed_len);
 		plat_add64(&g_packed, -(int64_t)t->packed_len);
+		plat_add64(&g_evictions, 1);
+		PC_COUNT(C_SPILL_EVICT, 1);
 		t->packed = NULL;
 		t->packed_len = 0;
 	}
@@ -480,12 +489,14 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 	int64_t freed = 0, scanned = 0;
 	if (g_resident > target) {
 		ExtEvictor cbs[MAX_EXT_EVICTORS];
+		plat_rw_exclusive(&g_ext_exec_lock);
 		plat_rw_exclusive(&g_ext_lock);
 		int nc = g_n_ext_evict;
 		for (int i = 0; i < nc; i++) cbs[i] = g_ext_evict[i];
 		plat_rw_exclusive_done(&g_ext_lock);
 		for (int i = 0; i < nc && g_resident > target; i++)
 			freed += cbs[i].cb(g_resident - target, cbs[i].ctx);
+		plat_rw_exclusive_done(&g_ext_exec_lock);
 	}
 	Tile *batch[32];
 	while (g_resident > target && scanned < max_scan && g_active) {

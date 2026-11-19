@@ -10,16 +10,16 @@
 29 200 stroke 120 120 2880 1880
 29 200 stroke 2880 120 120 1880
 96 2 cmd layer.duplicate
-0 55 select 600 400 2400 1600
+0 54 select 600 400 2400 1600
 48 53 cmd edit.clear
-0 3 cmd select.deselect
+0 2 cmd select.deselect
 96 103 cmd layer.mergeDown
 96 2 cmd layer.adjustment.levels
 96 25 cmd layer.mask.hideAll
 96 2 cmd layer.mask.toggle
 96 2 cmd layer.mask.delete
-96 2 cmd edit.undo
-96 2 cmd edit.undo
-0 2 cmd layer.mergeDown
+96 1 cmd edit.undo
+96 1 cmd edit.undo
+96 100 cmd layer.mergeDown
 96 199 cmd image.flipCanvasHorizontal
 96 109 cmd layer.flatten

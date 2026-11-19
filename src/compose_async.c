@@ -9,6 +9,7 @@ typedef struct {
 	Document *snap;
 	uint64_t snap_id;
 	volatile int64_t gen;
+	uint64_t job_seq;
 	JobHandle job;
 	volatile long stop;
 	volatile long cancel;
@@ -70,14 +71,18 @@ static void async_job_done(void *ctx, bool cancelled) {
 		return;
 	}
 	uint64_t gen = (uint64_t)plat_add64(&a->gen, 0);
+	uint64_t my_seq = ++a->job_seq;
+	a->job = JOB_HANDLE_NONE;
 	plat_rw_exclusive_done(&a->lock);
 
 	JobHandle next = submit_async_job(a, gen);
 	plat_rw_exclusive(&a->lock);
-	if (next.seq != 0) a->job = next;
-	else {
-		a->active = 0;
-		a->job = JOB_HANDLE_NONE;
+	if (a->job_seq == my_seq && a->active) {
+		if (next.seq != 0) a->job = next;
+		else {
+			a->active = 0;
+			a->job = JOB_HANDLE_NONE;
+		}
 	}
 	plat_rw_exclusive_done(&a->lock);
 }
@@ -103,15 +108,19 @@ void cache_async_kick(CompCache *c, const Document *d) {
 	a->active = 1;
 	a->last_did = false;
 	uint64_t gen = (uint64_t)plat_add64(&a->gen, 0);
+	uint64_t my_seq = ++a->job_seq;
+	a->job = JOB_HANDLE_NONE;
 	plat_rw_exclusive_done(&a->lock);
 	if (old_snap) doc_free(old_snap);
 
 	JobHandle h = submit_async_job(a, gen);
 	plat_rw_exclusive(&a->lock);
-	if (h.seq != 0) a->job = h;
-	else {
-		a->active = 0;
-		a->job = JOB_HANDLE_NONE;
+	if (a->job_seq == my_seq && a->active) {
+		if (h.seq != 0) a->job = h;
+		else {
+			a->active = 0;
+			a->job = JOB_HANDLE_NONE;
+		}
 	}
 	plat_rw_exclusive_done(&a->lock);
 }
@@ -287,14 +296,19 @@ static uint64_t gpu_cpu_base_key(const Document *d, int end_li, int tx, int ty) 
 	for (int i = 0; i < end_li; i++) {
 		const Layer *l = d->layers[i];
 		h = fnv64(h, l->id);
-		h = fnv64(h, (uint64_t)(l->visible ? 1 : 0) | ((uint64_t)l->blend << 1) | ((uint64_t)l->clipped << 8));
+		h = fnv64(h, (uint64_t)(l->visible ? 1 : 0) | ((uint64_t)l->blend << 1) |
+			((uint64_t)l->clipped << 8) | ((uint64_t)l->kind << 9) |
+			((uint64_t)(l->has_mask && l->mask_enabled) << 13) |
+			((uint64_t)l->knockout << 14) | ((uint64_t)l->blend_interior << 16));
 		if (!l->visible) continue;
 		uint32_t op, fo;
 		memcpy(&op, &l->opacity, 4);
 		memcpy(&fo, &l->fill_opacity, 4);
 		h = fnv64(h, (uint64_t)(uint32_t)l->ox | ((uint64_t)(uint32_t)l->oy << 32));
 		h = fnv64(h, (uint64_t)op | ((uint64_t)fo << 32));
-		if (l->kind == LAYER_ADJUSTMENT) h = fnv64(h, (uint64_t)l->adjust.kind ^ 0xA000A000ULL);
+		if (l->kind == LAYER_ADJUSTMENT) h = fnv64(h, adjust_fingerprint(&l->adjust) ^ 0xA000A000ULL);
+		else if (l->kind == LAYER_FILL) h = fnv64(h, (uint64_t)l->fill_kind ^ 0xF111F111ULL);
+		if (l->fx && l->fx->on) h = fnv64(h, (uint64_t)l->fx->n ^ 0xF00DF00DULL);
 		Rect lr = rect_make(tr.x0 - l->ox, tr.y0 - l->oy, tr.x1 - l->ox, tr.y1 - l->oy);
 		int ltx0 = floor_div(lr.x0, TILE_SIZE), lty0 = floor_div(lr.y0, TILE_SIZE);
 		int ltx1 = floor_div(lr.x1 - 1, TILE_SIZE), lty1 = floor_div(lr.y1 - 1, TILE_SIZE);
@@ -312,10 +326,35 @@ static uint64_t gpu_cpu_base_key(const Document *d, int end_li, int tx, int ty) 
 	return h ? h : 1ULL;
 }
 
+static int32_t ensure_default_rgba(PlatGpu *g, const Surface *s, float *scratch) {
+	if (s->def[pf_channels(s->fmt) - 1] <= 0.0f) return -1;
+	float def_rgba[4];
+	pf_to_rgba(s->fmt, s->def, def_rgba);
+	uint64_t dkey = 0x52444546ULL;
+	for (int c = 0; c < 4; c++) {
+		uint32_t u; memcpy(&u, &def_rgba[c], 4);
+		dkey = fnv64(dkey, u);
+	}
+	int32_t slot = plat_gpu_atlas_find_rgba(g, dkey);
+	if (slot >= 0) return slot;
+	for (size_t i = 0; i < (size_t)TILE_SIZE * TILE_SIZE; i++) memcpy(scratch + i * 4, def_rgba, 16);
+	return plat_gpu_atlas_upload_rgba(g, dkey, scratch);
+}
+
+static int32_t ensure_default_mask(PlatGpu *g, const Surface *s, float *scratch) {
+	if (s->def[0] >= 1.0f) return -1;
+	uint32_t du; memcpy(&du, &s->def[0], 4);
+	uint64_t dkey = fnv64(0x4D444546ULL, du);
+	int32_t slot = plat_gpu_atlas_find_mask(g, dkey);
+	if (slot >= 0) return slot;
+	for (size_t i = 0; i < (size_t)TILE_SIZE * TILE_SIZE; i++) scratch[i] = s->def[0];
+	return plat_gpu_atlas_upload_mask(g, dkey, scratch);
+}
+
 static int32_t ensure_rgba_tile(PlatGpu *g, const Surface *s, int tx, int ty, int mip_shift, float *scratch) {
 	if (mip_shift == 0) {
 		Tile *t = surface_tile_get(s, tx, ty);
-		if (!t) return -1;
+		if (!t) return ensure_default_rgba(g, s, scratch);
 		uint64_t key = gpu_tile_seq_key(s, t, false);
 		int32_t slot = plat_gpu_atlas_find_rgba(g, key);
 		if (slot >= 0) return slot;
@@ -335,7 +374,7 @@ static int32_t ensure_rgba_tile(PlatGpu *g, const Surface *s, int tx, int ty, in
 			else h = fnv64(h, 0);
 		}
 	}
-	if (!any) return -1;
+	if (!any) return ensure_default_rgba(g, s, scratch);
 	if (!h) h = 1;
 	int32_t slot = plat_gpu_atlas_find_rgba(g, h);
 	if (slot >= 0) return slot;
@@ -346,7 +385,7 @@ static int32_t ensure_rgba_tile(PlatGpu *g, const Surface *s, int tx, int ty, in
 static int32_t ensure_mask_tile(PlatGpu *g, const Surface *s, int tx, int ty, int mip_shift, float *scratch) {
 	if (mip_shift == 0) {
 		Tile *t = surface_tile_get(s, tx, ty);
-		if (!t) return -1;
+		if (!t) return ensure_default_mask(g, s, scratch);
 		uint64_t key = gpu_tile_seq_key(s, t, true);
 		int32_t slot = plat_gpu_atlas_find_mask(g, key);
 		if (slot >= 0) return slot;
@@ -365,7 +404,7 @@ static int32_t ensure_mask_tile(PlatGpu *g, const Surface *s, int tx, int ty, in
 			else h = fnv64(h, 0);
 		}
 	}
-	if (!any) return -1;
+	if (!any) return ensure_default_mask(g, s, scratch);
 	if (!h) h = 1;
 	int32_t slot = plat_gpu_atlas_find_mask(g, h);
 	if (slot >= 0) return slot;
@@ -432,8 +471,11 @@ bool compose_view_gpu(PlatGpu *g, const Document *d, Rect cr,
 		}
 
 		int step_shift = 8 + mip_shift;
+		bool base_vis = (last_cpu >= 0);
 		for (int i = last_cpu + 1; ok && i < d->nlayers; i++) {
 			const Layer *l = d->layers[i];
+			if (!l->clipped) base_vis = l->visible && l->opacity > 0.0f;
+			else if (!base_vis) continue;
 			if (!l->visible || l->opacity <= 0.0f) continue;
 			layer_ensure_loaded(l);
 			int tx0 = (dx0 - l->ox) >> step_shift, ty0 = (dy0 - l->oy) >> step_shift;

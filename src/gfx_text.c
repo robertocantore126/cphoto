@@ -123,14 +123,17 @@ static int to_wide(const char *s, wchar_t *out, int cap) {
 /* ---- rasterising a miss ---- */
 
 static HDC g_rdc;
-static HBITMAP g_rbmp;
+static HBITMAP g_rbmp, g_orig_bmp;
 static uint32_t *g_rbits;
 static int g_rw, g_rh;
 
 static void raster_target(int w, int h) {
 	if (g_rdc && w <= g_rw && h <= g_rh) return;
 	if (!g_rdc) g_rdc = CreateCompatibleDC(NULL);
-	if (g_rbmp) DeleteObject(g_rbmp);
+	if (g_rbmp) {
+		if (g_orig_bmp) SelectObject(g_rdc, g_orig_bmp);
+		DeleteObject(g_rbmp);
+	}
 	g_rw = imax(w, g_rw);
 	g_rh = imax(h, g_rh);
 	BITMAPINFO bi = { 0 };
@@ -142,7 +145,8 @@ static void raster_target(int w, int h) {
 	bi.bmiHeader.biCompression = BI_RGB;
 	void *bits = NULL;
 	g_rbmp = CreateDIBSection(g_rdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
-	SelectObject(g_rdc, g_rbmp);
+	HBITMAP prev = (HBITMAP)SelectObject(g_rdc, g_rbmp);
+	if (!g_orig_bmp) g_orig_bmp = prev;
 	g_rbits = bits;
 	SetBkMode(g_rdc, TRANSPARENT);
 	SetTextColor(g_rdc, RGB(255, 255, 255));

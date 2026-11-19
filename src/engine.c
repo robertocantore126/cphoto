@@ -117,6 +117,7 @@ static void history_clear(Session *s) {
 void session_close_document(Session *s) {
 	cache_async_stop(&s->cache);
 	tool_cancel(s);
+	engine_transform_chain_drop(s);
 	history_clear(s);
 	s->fade_eligible = false;
 	surface_free(&s->fade_orig);
@@ -290,6 +291,8 @@ void history_select_snapshot(Session *s, int idx) {
 		session_invalidate_diff(s, cur, d);
 	doc_free(cur);
 	s->active_snap = idx;
+	s->edit_serial++;
+	s->modified = true;
 	s->fade_eligible = false;
 	s->sel_changed = true;
 }
@@ -1253,6 +1256,8 @@ static void c_layer_delete(Session *s) {
 		return;
 	}
 	session_invalidate_layer(s, act);
+	for (int k = d->active + 1; k < d->nlayers && d->layers[k]->clipped; k++)
+		session_invalidate_layer(s, d->layers[k]);
 	doc_remove_layer(d, d->active);
 	history_push(s, "Delete Layer");
 }
@@ -1286,9 +1291,15 @@ static void c_merge_down(Session *s) {
 	}
 	if (i <= 0) return;
 	const Layer *up = d->layers[i];
+	const Layer *lo_c = d->layers[i - 1];
+	if (lo_c->locks.all || lo_c->kind != LAYER_RASTER) {
+		snprintf(s->status, sizeof s->status, "Lower layer is locked or not raster");
+		return;
+	}
 	Layer *lo = doc_layer_mut(d, i - 1);
 	if (up->visible) {
-		Rect r = rect_isect(layer_tile_bounds(up), doc_bounds(d));
+		Rect r = (up->kind == LAYER_ADJUSTMENT || up->kind == LAYER_FILL) ? doc_bounds(d) : rect_isect(layer_tile_bounds(up), doc_bounds(d));
+		if (lo->has_mask) r = rect_isect(rect_union(r, layer_tile_bounds(lo)), doc_bounds(d));
 		if (!rect_is_empty(r)) {
 			/* a two-layer document with the lower layer as is, to reuse the compositor */
 			Document tmp = *d;
