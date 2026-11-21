@@ -312,7 +312,37 @@ static void check_selection(Tool t, bool mask) {
 	if (outside_fp(id, mask) != before) fail(mask ? "changed the mask outside the selection" : "changed pixels outside the selection", who);
 }
 
-/* ---------------- 4. .pcc round trip ---------------- */
+/* ---------------- 4. filters ---------------- */
+
+static void check_filter(FilterKind k, bool mask) {
+	fixture(true);
+	g_s.mask_edit = mask;
+	uint64_t id = doc_active(g_s.doc)->id;
+	uint64_t before_doc = doc_fp(g_s.doc);
+	uint64_t before_out = outside_fp(id, mask);
+	int pos = g_s.hist_pos;
+	FilterExParams p;
+	filter_ex_defaults(k, &p);
+	char who[96], err[128] = { 0 };
+	snprintf(who, sizeof who, "filter %s%s", filter_ex_name(k), mask ? " (mask)" : "");
+	bool ok = engine_filter_apply(&g_s, &p, true, err, sizeof err);
+	g_checked++;
+	if (!ok) { fail(err[0] ? err : "engine_filter_apply returned false", who); return; }
+	if (outside_fp(id, mask) != before_out) {
+		fail(mask ? "changed the mask outside the selection" : "changed pixels outside the selection", who);
+		return;
+	}
+	if (g_s.hist_pos - pos != 1) {
+		char m[64];
+		snprintf(m, sizeof m, "pushed %d history steps (expected 1)", g_s.hist_pos - pos);
+		fail(m, who);
+		return;
+	}
+	history_undo(&g_s);
+	if (doc_fp(g_s.doc) != before_doc) fail("undo does not give back the document before it", who);
+}
+
+/* ---------------- 5. .pcc round trip ---------------- */
 
 static void rich_document(void) {
 	fixture(false);
@@ -443,6 +473,10 @@ int main(void) {
 		check_selection((Tool)t, true);
 	}
 	check_quick_select_flat();
+	for (int k = 0; k < FILTER_KIND_COUNT; k++) {
+		check_filter((FilterKind)k, false);
+		check_filter((FilterKind)k, true);
+	}
 	check_pcc_roundtrip();
 	session_close_document(&g_s);
 	g_checked++;

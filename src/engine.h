@@ -8,6 +8,7 @@
 #include "compose.h"
 #include "paint.h"
 #include "ops.h"
+#include "filters.h"
 
 typedef enum {
 	TOOL_MOVE,
@@ -396,6 +397,10 @@ bool engine_select_refine(Session *s, const RefineParams *p, int output_mode);
 void engine_fill_advanced(Session *s, int kind, const float color[4], float opacity, BlendMode mode, bool preserve_alpha, float pat_scale, float pat_angle);
 void engine_stroke_selection(Session *s, float width, int position, const float color[4], float opacity, BlendMode mode, bool preserve_alpha);
 void engine_define_pattern(Session *s);
+
+/* engine_filter.c */
+bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool *out_masked);
+bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, char *err, size_t err_cap);
 bool engine_can_fade(const Session *s);
 void engine_fade_preview(Session *s, float opacity, BlendMode mode);
 void engine_fade_commit(Session *s, float opacity, BlendMode mode);

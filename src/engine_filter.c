@@ -1,0 +1,89 @@
+/* Engine-side filter application on the active layer's pixels or mask (honouring the selection). */
+#define PC_MEM_TAG MEM_SCRATCH
+#include "engine.h"
+#include <stdio.h>
+#include <string.h>
+
+static const char FILTER_NO_TARGET[] =
+	"Could not apply the filter because the target is hidden, locked or empty.";
+
+bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool *out_masked) {
+	if (!s || !s->doc) return false;
+	const Document *d = s->doc;
+	const Layer *l = doc_active(d);
+	if (!l) return false;
+	bool masked = session_paints_mask(s, l);
+	bool is_smart = !masked && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS");
+	if (!l->visible || (masked ? l->locks.all : (!is_smart && layer_pixels_locked(l))) || (is_smart && l->locks.all))
+		return false;
+	if (!masked && l->kind != LAYER_RASTER && !is_smart) return false;
+	const Surface *sf = masked ? &l->mask : &l->pixels;
+	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
+	Rect extent = (masked || gen) ? doc_bounds(d) : surface_tile_bounds(sf);
+	Rect r = d->has_selection ? sel_bounds(d) : extent;
+	r = rect_isect(r, rect_isect(extent, doc_bounds(d)));
+	if (rect_is_empty(r)) return false;
+	if (out_r) *out_r = r;
+	if (out_masked) *out_masked = masked;
+	return true;
+}
+
+bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, char *err, size_t err_cap) {
+	if (err && err_cap > 0) err[0] = 0;
+	if (!s || !s->doc || !pin) return false;
+	Rect r;
+	bool masked = false;
+	FilterKind k = pin->base.kind;
+	if (!engine_filter_target_rect(s, k, &r, &masked)) {
+		if (err && err_cap > 0) snprintf(err, err_cap, "%s", FILTER_NO_TARGET);
+		return false;
+	}
+	Document *d = s->doc;
+	Layer *l = doc_active_mut(d);
+	if (!l) return false;
+	FilterExParams p = *pin;
+	memcpy(p.fg, s->fg, 16);
+	memcpy(p.bg, s->bg, 16);
+	if (!masked && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		if (push_hist) layer_smart_add_filter(s, d->active, (int)k, filter_ex_name(k), &p, sizeof p);
+		return true;
+	}
+	Surface *sf = masked ? &l->mask : &l->pixels;
+	bool full = filter_ex_needs_full(k);
+	int grow = filter_ex_halo(&p);
+	Rect dom = doc_bounds(d);
+	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
+	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g);
+	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
+	float *in = xmalloc_try(n * 4 * sizeof(float));
+	float *out = xmalloc_try(n * 4 * sizeof(float));
+	float *write_buf = xmalloc_try(m * 4 * sizeof(float));
+	float *sel = d->has_selection ? xmalloc_try(m * sizeof(float)) : NULL;
+	if (!in || !out || !write_buf || (d->has_selection && !sel)) {
+		xfree(in); xfree(out); xfree(write_buf); xfree(sel);
+		if (err && err_cap > 0) snprintf(err, err_cap, "Not enough memory to apply the filter to an area this large.");
+		return false;
+	}
+	surface_read_rgba_region(sf, g, in);
+	if (sel) surface_read_mask_region(&d->selection, r, sel);
+	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
+	filter_ex_apply(&p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
+	size_t rw = (size_t)rect_w(r);
+	for (int y = 0; y < rect_h(r); y++) {
+		for (int x = 0; x < rect_w(r); x++) {
+			size_t si = ((size_t)(fp.ry + y) * (size_t)fp.w + (size_t)(fp.rx + x)) * 4;
+			size_t di = ((size_t)y * rw + (size_t)x) * 4;
+			float cov = sel ? sel[(size_t)y * rw + (size_t)x] : 1.0f;
+			for (int c = 0; c < 3; c++) write_buf[di + c] = in[si + c] + (out[si + c] - in[si + c]) * cov;
+			write_buf[di + 3] = (k == FILTER_CLOUDS || k == FILTER_FIBERS) ? out[si + 3] : in[si + 3];
+			if (sel) write_buf[di + 3] = in[si + 3] + (write_buf[di + 3] - in[si + 3]) * cov;
+		}
+	}
+	surface_write_rgba_region(sf, r, write_buf);
+	surface_prune(sf);
+	session_invalidate(s, r);
+	session_refresh_layer_fx(s, l);
+	if (push_hist) history_push(s, filter_ex_name(k));
+	xfree(in); xfree(out); xfree(write_buf); xfree(sel);
+	return true;
+}

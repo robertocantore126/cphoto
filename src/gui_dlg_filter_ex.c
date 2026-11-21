@@ -68,6 +68,7 @@ static int filter_kind_from_id(const char *id) {
 }
 
 static bool filter_target_rect(const App *a, FilterKind k, Rect *out_r, bool *out_masked) {
+	if (cphoto_env_on("CPHOTO_ENGINE_FILTER")) return engine_filter_target_rect(&a->s, k, out_r, out_masked);
 	const Document *d = a->s.doc;
 	const Layer *l = d ? doc_active((Document *)d) : NULL;
 	if (!d || !l) return false;
@@ -153,6 +154,14 @@ static bool apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist
 			}
 		}
 		return true;
+	}
+	if (cphoto_env_on("CPHOTO_ENGINE_FILTER")) {
+		FilterExParams p = *pin;
+		p.map_rgba = a->f_displace_map; p.map_w = a->f_displace_w; p.map_h = a->f_displace_h;
+		char err[256] = { 0 };
+		bool ok = engine_filter_apply(&a->s, &p, push_hist, err, sizeof err);
+		if (!ok && err[0] && a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", err);
+		return ok;
 	}
 	Surface *sf = masked ? &l->mask : &l->pixels;
 	FilterExParams p = *pin;
