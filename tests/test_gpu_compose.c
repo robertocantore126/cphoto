@@ -8,6 +8,7 @@
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
 static int g_fail;
 
@@ -214,6 +215,25 @@ int main(void) {
 		check(g1_ok && g1_diff <= (1.0f / 255.0f), msg);
 		xfree(below_b); xfree(moved_b); xfree(above_b); xfree(drag_gpu); xfree(drag_cpu);
 		doc_free(gd);
+
+		/* G2: GPU display pyramid matches CPU mip_rows bit-for-bit (including odd dimensions) */
+		CompCache mc;
+		cache_init(&mc, 257, 193);
+		for (int i = 0; i < 257 * 193 * 4; i++) mc.lvl[0][i] = (uint8_t)((i * 37 + 13) & 255);
+		cache_refresh_mips(&mc, 0, rect_make(0, 0, 257, 193));
+		bool mip_exact = true;
+		uint8_t *prev_gpu = mc.lvl[0];
+		for (int k = 1; k < mc.levels; k++) {
+			size_t nb = (size_t)mc.lw[k] * mc.lh[k] * 4;
+			uint8_t *cur_gpu = xmalloc(nb);
+			bool ok_m = plat_gpu_mip_downsample(vg, prev_gpu, mc.lw[k - 1], mc.lh[k - 1], cur_gpu, mc.lw[k], mc.lh[k]);
+			if (!ok_m || memcmp(cur_gpu, mc.lvl[k], nb) != 0) mip_exact = false;
+			if (prev_gpu != mc.lvl[0]) xfree(prev_gpu);
+			prev_gpu = cur_gpu;
+		}
+		if (prev_gpu != mc.lvl[0]) xfree(prev_gpu);
+		check(mip_exact, "G2 GPU display mips match CPU mip_rows bit-for-bit across all levels (257x193)");
+		cache_free(&mc);
 
 		plat_gpu_destroy(vg);
 	}

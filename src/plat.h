@@ -175,6 +175,10 @@ bool plat_gpu_drag_compose(PlatGpu *g, const PlatGpuDragParams *dp,
                            const float *moved_mask, const float *above_rgba,
                            float *out_rgba);
 
+/* G2 (CPHOTO_GPU_MIPS): GPU box-filter display mip chain matching CPU mip_rows rounding exactly. */
+bool plat_gpu_mip_downsample(PlatGpu *g, const uint8_t *src_rgba8, int sw, int sh,
+                             uint8_t *dst_rgba8, int dw, int dh);
+
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */
 bool plat_ai_available(void);

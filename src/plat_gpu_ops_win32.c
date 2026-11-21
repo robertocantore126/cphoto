@@ -155,12 +155,16 @@ typedef struct {
 
 typedef struct {
 	ID3D11Device *dev;
-	ID3D11ComputeShader *cs_drag;
-	ID3D11Buffer *cb_drag;
+	ID3D11ComputeShader *cs_drag, *cs_mip;
+	ID3D11Buffer *cb_drag, *cb_mip;
 	ID3D11Buffer *b_below, *b_moved, *b_mask, *b_above, *b_out, *b_stg;
 	ID3D11ShaderResourceView *s_below, *s_moved, *s_mask, *s_above, *s_out;
 	ID3D11UnorderedAccessView *u_out;
 	size_t c_below, c_moved, c_mask, c_above, c_out, c_stg;
+	ID3D11Buffer *b_mip_in, *b_mip_out;
+	ID3D11ShaderResourceView *s_mip_in, *s_mip_out;
+	ID3D11UnorderedAccessView *u_mip_out;
+	size_t c_mip_in, c_mip_out;
 } GpuOpsState;
 
 static GpuOpsState g_ops;
@@ -170,7 +174,14 @@ static bool ops_ensure_dev(ID3D11Device *dev) {
 	if (g_ops.dev == dev) return true;
 	/* Device changed: reset cached shaders/buffers. */
 	if (g_ops.cs_drag) ID3D11ComputeShader_Release(g_ops.cs_drag);
+	if (g_ops.cs_mip) ID3D11ComputeShader_Release(g_ops.cs_mip);
 	if (g_ops.cb_drag) ID3D11Buffer_Release(g_ops.cb_drag);
+	if (g_ops.cb_mip) ID3D11Buffer_Release(g_ops.cb_mip);
+	if (g_ops.s_mip_in) ID3D11ShaderResourceView_Release(g_ops.s_mip_in);
+	if (g_ops.s_mip_out) ID3D11ShaderResourceView_Release(g_ops.s_mip_out);
+	if (g_ops.u_mip_out) ID3D11UnorderedAccessView_Release(g_ops.u_mip_out);
+	if (g_ops.b_mip_in) ID3D11Buffer_Release(g_ops.b_mip_in);
+	if (g_ops.b_mip_out) ID3D11Buffer_Release(g_ops.b_mip_out);
 	if (g_ops.s_below) ID3D11ShaderResourceView_Release(g_ops.s_below);
 	if (g_ops.s_moved) ID3D11ShaderResourceView_Release(g_ops.s_moved);
 	if (g_ops.s_mask) ID3D11ShaderResourceView_Release(g_ops.s_mask);
@@ -233,6 +244,61 @@ bool plat_gpu_drag_compose(PlatGpu *g, const PlatGpuDragParams *dp,
 	ID3D11DeviceContext_CSSetShaderResources(ctx, 0, 4, null_s);
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 1, &null_u, NULL);
 	ok = readback_sbuf(ctx, g_ops.b_out, g_ops.b_stg, out_rgba, npix * 16);
+	plat_rw_exclusive_done(&g_ops_lock);
+	return ok;
+}
+
+/* ---- G2: GPU display pyramid box filter matching CPU mip_rows rounding exactly ---- */
+
+static const char *HLSL_MIP_BOX =
+"cbuffer MipCB : register(b0) { uint sw, sh, dw, dh; };\n"
+"StructuredBuffer<uint> src_u8 : register(t0);\n"
+"RWStructuredBuffer<uint> dst_u8 : register(u0);\n"
+"[numthreads(8, 8, 1)]\n"
+"void main(uint3 dtid : SV_DispatchThreadID) {\n"
+"    if (dtid.x >= dw || dtid.y >= dh) return;\n"
+"    uint x0 = min(dtid.x * 2u, sw - 1u), x1 = min(dtid.x * 2u + 1u, sw - 1u);\n"
+"    uint y0 = min(dtid.y * 2u, sh - 1u), y1 = min(dtid.y * 2u + 1u, sh - 1u);\n"
+"    uint a = src_u8[y0 * sw + x0], b = src_u8[y0 * sw + x1];\n"
+"    uint c = src_u8[y1 * sw + x0], d = src_u8[y1 * sw + x1];\n"
+"    uint r = (((a & 255u) + (b & 255u) + (c & 255u) + (d & 255u) + 2u) >> 2);\n"
+"    uint g = ((((a >> 8) & 255u) + ((b >> 8) & 255u) + ((c >> 8) & 255u) + ((d >> 8) & 255u) + 2u) >> 2);\n"
+"    uint bl = ((((a >> 16) & 255u) + ((b >> 16) & 255u) + ((c >> 16) & 255u) + ((d >> 16) & 255u) + 2u) >> 2);\n"
+"    uint al = ((((a >> 24) & 255u) + ((b >> 24) & 255u) + ((c >> 24) & 255u) + ((d >> 24) & 255u) + 2u) >> 2);\n"
+"    dst_u8[dtid.y * dw + dtid.x] = r | (g << 8) | (bl << 16) | (al << 24);\n"
+"}\n";
+
+bool plat_gpu_mip_downsample(PlatGpu *g, const uint8_t *src_rgba8, int sw, int sh,
+	uint8_t *dst_rgba8, int dw, int dh) {
+	if (!cphoto_env_on("CPHOTO_GPU_MIPS") || !g || !src_rgba8 || !dst_rgba8 || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
+		return false;
+	void *vdev = NULL, *vctx = NULL;
+	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
+	ID3D11Device *dev = vdev;
+	ID3D11DeviceContext *ctx = vctx;
+	plat_rw_exclusive(&g_ops_lock);
+	ops_ensure_dev(dev);
+	if (!g_ops.cs_mip) g_ops.cs_mip = compile_cs(dev, HLSL_MIP_BOX, "main");
+	size_t sn = (size_t)sw * (size_t)sh;
+	size_t dn = (size_t)dw * (size_t)dh;
+	bool ok = g_ops.cs_mip && ensure_cb(dev, &g_ops.cb_mip, 16) &&
+		ensure_sbuf(dev, &g_ops.b_mip_in, &g_ops.s_mip_in, NULL, &g_ops.c_mip_in, sn, 4, false) &&
+		ensure_sbuf(dev, &g_ops.b_mip_out, &g_ops.s_mip_out, &g_ops.u_mip_out, &g_ops.c_mip_out, dn, 4, true) &&
+		ensure_staging(dev, &g_ops.b_stg, &g_ops.c_stg, dn * 4);
+	if (!ok) { plat_rw_exclusive_done(&g_ops_lock); return false; }
+	upload_sbuf(ctx, g_ops.b_mip_in, src_rgba8, sn * 4);
+	uint32_t cb[4] = { (uint32_t)sw, (uint32_t)sh, (uint32_t)dw, (uint32_t)dh };
+	ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_ops.cb_mip, 0, NULL, cb, 0, 0);
+	ID3D11DeviceContext_CSSetShader(ctx, g_ops.cs_mip, NULL, 0);
+	ID3D11DeviceContext_CSSetConstantBuffers(ctx, 0, 1, &g_ops.cb_mip);
+	ID3D11DeviceContext_CSSetShaderResources(ctx, 0, 1, &g_ops.s_mip_in);
+	ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 1, &g_ops.u_mip_out, NULL);
+	ID3D11DeviceContext_Dispatch(ctx, ((uint32_t)dw + 7u) / 8u, ((uint32_t)dh + 7u) / 8u, 1);
+	ID3D11ShaderResourceView *null_s = NULL;
+	ID3D11UnorderedAccessView *null_u = NULL;
+	ID3D11DeviceContext_CSSetShaderResources(ctx, 0, 1, &null_s);
+	ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 1, &null_u, NULL);
+	ok = readback_sbuf(ctx, g_ops.b_mip_out, g_ops.b_stg, dst_rgba8, dn * 4);
 	plat_rw_exclusive_done(&g_ops_lock);
 	return ok;
 }
