@@ -619,3 +619,15 @@ void cache_edit_mark_groups(CompCache *c, const Document *d, int raw_lo, int raw
 		}
 	}
 }
+
+/* What layers lo..hi cover: a drag's first frame composes under all of it. */
+Rect cache_edit_area(const Document *d, int lo, int hi) {
+	Rect area = rect_make(0, 0, 0, 0);
+	for (int i = lo; i <= hi && i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (l->kind == LAYER_GROUP) continue;
+		bool everywhere = l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL || l->pixels.def[3] > 0.0f;
+		area = rect_union(area, everywhere ? rect_make(0, 0, d->w, d->h) : layer_tile_bounds(l));
+	}
+	return area;
+}

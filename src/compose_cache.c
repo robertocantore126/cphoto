@@ -71,6 +71,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 	if (rect_is_empty(r)) return;
 	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
 	else c->idx_dirty = true;
+	c->coarse_kept = false; /* a real change: its tiles may not wait */
 	if (!c->edit_active) tree_cache_inval_rect(&c->tree, r, TREE_TILE_FULL);
 	comp_tile_cache_inval(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
@@ -88,6 +89,7 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 	if (rect_is_empty(r)) return;
 	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
 	else c->idx_dirty = true;
+	c->coarse_kept = false;
 	uint64_t pid = (l && l->kind == LAYER_GROUP) ? l->id : (l ? l->parent_id : 0);
 	for (int guard = 0; pid != 0 && guard < 32; guard++) {
 		tree_cache_inval_node_rect(&c->tree, pid, r);
@@ -623,6 +625,22 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 	return true;
 }
 
+/* The level a drag is previewed at: the canvas level, or up to two coarser when the measured cost of
+ * composing the view at it (about half a level coarser, measured: 1979, 1098, 541 ms at levels 1-3
+ * on 7900 layers) would make the first frame a hitch. */
+int cache_edit_level(const CompCache *c, Rect area) {
+	int L = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
+	if (c->tile_ms <= 0.0f || !cphoto_env_on("CPHOTO_ADAPTIVE_EDIT_LEVEL")) return L;
+	Rect vis = rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h));
+	Rect r = rect_isect(area, rect_is_empty(vis) ? rect_make(0, 0, c->w, c->h) : vis);
+	if (rect_is_empty(r)) return L;
+	int n = (tile_of(r.x1 - 1) - tile_of(r.x0) + 1) * (tile_of(r.y1 - 1) - tile_of(r.y0) + 1);
+	double ms = c->tile_ms * n * pow(0.5, L - c->tile_ms_level);
+	int cap = imin(imin(c->levels - 1, 6), L + 2);
+	while (ms > 250.0 && L < cap) { L++; ms *= 0.5; }
+	return L;
+}
+
 /* Everything pending, now (readers that need level 0 exact). */
 void cache_refine_all(CompCache *c, const Document *d) {
 	cache_async_wait(c);
@@ -684,7 +702,11 @@ Rect cache_update(CompCache *c, const Document *d) {
 	int disp_L = iclamp(c->preview_level, 0, c->levels - 1);
 	if (c->dense_from > 0 && disp_L < c->dense_from) return rect_union(update_tiled_view(c, d, disp_L), extra);
 	bool prog = c->progressive && c->pending && c->dense_from == 0;
-	if (prog) pending_to_dirty(c, disp_L);
+	/* after a drag previewed coarser than the canvas, its tiles stay coarse for the background refine
+	 * to bring (tile by tile, off the UI thread) instead of all being recomposed in this frame, until
+	 * a real change or a zoom */
+	if (c->coarse_kept && (c->edit_active || disp_L != c->coarse_kept_level)) c->coarse_kept = false;
+	if (prog && !c->coarse_kept) pending_to_dirty(c, disp_L);
 	bool bd_vis_only = c->edit_active && !rect_is_empty(rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h)));
 	int count = 0;
 	for (int i = 0; i < c->tw * c->th; i++)
@@ -729,8 +751,13 @@ Rect cache_update(CompCache *c, const Document *d) {
 			count = done;
 		}
 	} else {
+		uint64_t t0 = plat_ticks();
 		ComposeJob job = { c, d, list, L };
 		par_for(count, compose_tile, &job);
+		if (!c->edit_active && count >= 8) { /* cache_edit_level's cost model */
+			c->tile_ms = (float)((double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq() / count);
+			c->tile_ms_level = L;
+		}
 	}
 	Rect changed = { 0, 0, 0, 0 };
 	for (int i = 0; i < count; i++) {

@@ -567,11 +567,63 @@ void doc_remove_channel(Document *d, int idx) {
 	d->nchannels--;
 }
 
+/* id -> index, per thread for the last two documents. An entry is only a hint: it is used when the
+ * layer at that index still has that id, and the map is rebuilt otherwise, so no layer edit has to
+ * keep it in step. The linear scan made every parent walk O(n): 162 ms of a Move's mouse-down on
+ * 7900 layers went to layer_in_move_set alone. Per thread, so compose workers need no lock. */
+typedef struct { const Document *d; uint64_t *keys; int *vals; int cap; } IdMap;
+static __declspec(thread) IdMap t_idmap[2];
+static __declspec(thread) int t_idmap_next;
+
+static uint32_t idmap_hash(uint64_t id) { id *= 0x9e3779b97f4a7c15ULL; return (uint32_t)(id >> 32); }
+
+static void idmap_build(IdMap *m, const Document *d) {
+	int cap = 64;
+	while (cap < d->nlayers * 2) cap <<= 1;
+	if (cap > m->cap) {
+		pc_free(m->keys); pc_free(m->vals);
+		m->keys = pc_alloc(sizeof(uint64_t) * (size_t)cap, MEM_DOC);
+		m->vals = pc_alloc(sizeof(int) * (size_t)cap, MEM_DOC);
+		m->cap = cap;
+	}
+	memset(m->keys, 0, sizeof(uint64_t) * (size_t)m->cap);
+	for (int i = 0; i < d->nlayers; i++) {
+		uint64_t id = d->layers[i]->id;
+		if (!id) continue;
+		uint32_t h = idmap_hash(id) & (uint32_t)(m->cap - 1);
+		while (m->keys[h] && m->keys[h] != id) h = (h + 1) & (uint32_t)(m->cap - 1);
+		if (!m->keys[h]) { m->keys[h] = id; m->vals[h] = i; } /* a repeated id keeps its lowest index, as the scan did */
+	}
+	m->d = d;
+}
+
+static int idmap_get(const IdMap *m, uint64_t id) {
+	uint32_t h = idmap_hash(id) & (uint32_t)(m->cap - 1);
+	while (m->keys[h]) {
+		if (m->keys[h] == id) return m->vals[h];
+		h = (h + 1) & (uint32_t)(m->cap - 1);
+	}
+	return -1;
+}
+
 int doc_find_layer_by_id(const Document *d, uint64_t id) {
 	if (!d || id == 0) return -1;
-	for (int i = 0; i < d->nlayers; i++)
-		if (d->layers[i]->id == id) return i;
-	return -1;
+	if (d->nlayers < 64 || !cphoto_env_on("CPHOTO_ID_MAP")) {
+		for (int i = 0; i < d->nlayers; i++)
+			if (d->layers[i]->id == id) return i;
+		return -1;
+	}
+	IdMap *m = t_idmap[0].d == d ? &t_idmap[0] : t_idmap[1].d == d ? &t_idmap[1] : NULL;
+	if (m) {
+		int i = idmap_get(m, id);
+		if (i >= 0 && i < d->nlayers && d->layers[i]->id == id) return i;
+	} else {
+		m = &t_idmap[t_idmap_next];
+		t_idmap_next ^= 1;
+	}
+	idmap_build(m, d); /* stale, or another document: the layers say where everything is now */
+	int i = idmap_get(m, id);
+	return i >= 0 && i < d->nlayers && d->layers[i]->id == id ? i : -1;
 }
 
 int doc_layer_depth(const Document *d, int idx) {

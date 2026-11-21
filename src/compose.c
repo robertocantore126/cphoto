@@ -631,8 +631,8 @@ static int flat_from_in(const Document *d, uint64_t gid, int li) {
  * keeps the composite below lo and the Normal-blended composite above edit_ab_from in premul u16
  * tree tiles, so each frame composes only lo..edit_ab_from-1 inside the enclosing group and one
  * blend per ancestor up to the root. */
-static void edit_split_start(CompCache *c, const Document *d, uint64_t gid, int lo, int hi) {
-	c->edit_level = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
+static void edit_split_start(CompCache *c, const Document *d, uint64_t gid, int lo, int hi, Rect area) {
+	c->edit_level = cache_edit_level(c, area);
 	c->edit_group = gid;
 	c->edit_lo = lo;
 	c->edit_hi = hi;
@@ -657,6 +657,7 @@ void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi)
 	cache_backdrop_end(c);
 	if (lo <= 0 || hi < lo || hi >= d->nlayers) return;
 	int raw_lo = lo, raw_hi = hi;
+	Rect area = cache_edit_area(d, lo, hi);
 	uint64_t gid = d->layers[lo]->parent_id;
 	bool same_group = true;
 	for (int i = lo + 1; i <= hi; i++)
@@ -684,7 +685,7 @@ void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi)
 		while (lo < d->nlayers && d->layers[lo]->parent_id != gid) lo++;
 		if (lo >= d->nlayers || d->layers[lo]->clipped) return;
 	}
-	edit_split_start(c, d, gid, lo, hi);
+	edit_split_start(c, d, gid, lo, hi, area);
 	cache_edit_mark_groups(c, d, raw_lo, raw_hi);
 }
 
@@ -697,6 +698,7 @@ void cache_backdrop_end(CompCache *c) {
 	 * UI thread at release, the same picture again: 1.1-1.5 s per release on 7900 layers. */
 	bool keep = c->progressive && c->pending && c->dense_from == 0 && c->edit_level > 0 &&
 		cphoto_env_on("CPHOTO_KEEP_EDIT_TILES");
+	if (keep && c->edit_level > c->preview_level) { c->coarse_kept = true; c->coarse_kept_level = c->preview_level; }
 	for (int i = 0; c->edit_active && i < c->tw * c->th; i++) {
 		if (c->lowres && c->lowres[i]) {
 			if (defer && rect_is_empty(rect_isect(tile_rect(i % c->tw, i / c->tw), c->view_rect)))

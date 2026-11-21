@@ -79,6 +79,14 @@ typedef struct {
 	bool idx_edit_dirty;
 	float slice_ms;    /* if > 0, cache_update yields after this many ms and sets slice_pending */
 	bool slice_pending;
+	/* Wall ms per tile of the last whole-stack update (not in an edit), at tile_ms_level: a drag's
+	 * first frame composes everything under it, so this predicts it (cache_edit_level). */
+	float tile_ms;
+	int tile_ms_level;
+	/* The edit that just ended was shown coarser than the canvas (coarse_kept_level): its tiles are
+	 * left to the background refine; an invalidation, a new edit or a zoom ends it. */
+	bool coarse_kept;
+	int coarse_kept_level;
 	void *async;       /* CompAsync*: off-UI-thread background refinement worker */
 } CompCache;
 
@@ -86,6 +94,8 @@ typedef struct {
 #define COMP_DENSE_BUDGET    (384ULL << 20)
 size_t cache_budget_bytes(void);
 void cache_edit_mark_groups(CompCache *c, const Document *d, int raw_lo, int raw_hi); /* compose.h edit_anc */
+Rect cache_edit_area(const Document *d, int lo, int hi);
+int cache_edit_level(const CompCache *c, Rect area); /* the level a drag over area starting now is previewed at */
 bool cache_has_tile(const CompCache *c, int level, int tx, int ty);
 void cache_px_copy(const CompCache *c, int level, int x, int y, uint8_t out[4]);
 bool cache_step_bg(CompCache *c, const Document *d, int max_tiles);

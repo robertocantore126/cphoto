@@ -263,7 +263,9 @@ static void move_drag(int layer, int w) {
 	for (int k = 1; k <= 30; k++) {
 		t = plat_ticks();
 		tool_move(&g_s, x + d * k, y + d * 0.5 * k, 1.0f, 0);
-		frame_stats(ms_since(t) + settle(), &sum, &worst);
+		double fms = ms_since(t) + settle();
+		if (k <= 2) printf("  frame %d: %.1f ms\n", k, fms);
+		frame_stats(fms, &sum, &worst);
 	}
 	{
 		const TreeCache *tc = &g_s.cache.tree;
