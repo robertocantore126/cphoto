@@ -118,19 +118,22 @@ bool engine_save_selection(Session *s, const char *name, int channel_idx, int op
 		int idx = doc_add_channel(d, name, src);
 		if (idx < 0) return false;
 	} else {
-		Rect db = doc_bounds(d);
-		int np = rect_w(db) * rect_h(db);
-		float *cur = xmalloc((size_t)np * sizeof(float));
-		float *sel = xcalloc((size_t)np, sizeof(float));
-		surface_read_mask_region(&d->channels[channel_idx].data, db, cur);
-		if (src) surface_read_mask_region(src, db, sel);
-		for (int i = 0; i < np; i++) {
-			cur[i] = op == 1 ? fmax2(cur[i], sel[i])
-			       : op == 2 ? fmax2(0.0f, cur[i] - sel[i])
-			       : op == 3 ? fmin2(cur[i], sel[i])
-			       : sel[i];
+		float *cur = xmalloc((size_t)d->w * TILE_SIZE * sizeof(float));
+		float *sel = xmalloc((size_t)d->w * TILE_SIZE * sizeof(float));
+		for (int y0 = 0; y0 < d->h; y0 += TILE_SIZE) {
+			Rect band = rect_make(0, y0, d->w, imin(d->h, y0 + TILE_SIZE));
+			size_t bn = (size_t)rect_w(band) * rect_h(band);
+			surface_read_mask_region(&d->channels[channel_idx].data, band, cur);
+			if (src) surface_read_mask_region(src, band, sel);
+			else memset(sel, 0, bn * sizeof(float));
+			for (size_t i = 0; i < bn; i++) {
+				cur[i] = op == 1 ? fmax2(cur[i], sel[i])
+				       : op == 2 ? fmax2(0.0f, cur[i] - sel[i])
+				       : op == 3 ? fmin2(cur[i], sel[i])
+				       : sel[i];
+			}
+			surface_write_mask_region(&d->channels[channel_idx].data, band, cur);
 		}
-		surface_write_mask_region(&d->channels[channel_idx].data, db, cur);
 		xfree(sel); xfree(cur);
 	}
 	history_push(s, "Save Selection");
@@ -138,41 +141,42 @@ bool engine_save_selection(Session *s, const char *name, int channel_idx, int op
 }
 
 typedef struct {
-	int w, h;
-	float *buf;
+	const Surface *sf;
+	bool from_alpha;
+	bool invert;
 } ChanShapeCtx;
 
 static void chan_shape_fn(void *ctx, Rect r, float *out) {
 	const ChanShapeCtx *c = (const ChanShapeCtx *)ctx;
-	int rw = rect_w(r), rh = rect_h(r);
-	for (int y = 0; y < rh; y++)
-		memcpy(out + (size_t)y * rw, c->buf + (size_t)(r.y0 + y) * c->w + r.x0, (size_t)rw * sizeof(float));
+	size_t n = (size_t)rect_w(r) * rect_h(r);
+	if (c->from_alpha) {
+		float *rgba = xmalloc(n * 4 * sizeof(float));
+		surface_read_rgba_region(c->sf, r, rgba);
+		for (size_t i = 0; i < n; i++) out[i] = rgba[i * 4 + 3];
+		xfree(rgba);
+	} else {
+		surface_read_mask_region(c->sf, r, out);
+	}
+	if (c->invert) for (size_t i = 0; i < n; i++) out[i] = 1.0f - out[i];
 }
 
 bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
-	Rect db = doc_bounds(d);
-	int np = rect_w(db) * rect_h(db);
-	float *buf = xmalloc((size_t)np * sizeof(float));
+	ChanShapeCtx ctx = { NULL, false, invert };
 	if (channel_idx >= 0 && channel_idx < d->nchannels) {
-		surface_read_mask_region(&d->channels[channel_idx].data, db, buf);
+		ctx.sf = &d->channels[channel_idx].data;
 	} else if (channel_idx == -2) {
-		Layer *l = doc_active_mut(d);
-		if (!l || !l->has_mask) { xfree(buf); return false; }
-		surface_read_mask_region(&l->mask, db, buf);
+		const Layer *l = doc_active(d);
+		if (!l || !l->has_mask) return false;
+		ctx.sf = &l->mask;
 	} else {
-		Layer *l = doc_active_mut(d);
-		if (!l) { xfree(buf); return false; }
-		float *rgba = xmalloc((size_t)np * 4 * sizeof(float));
-		surface_read_rgba_region(&l->pixels, db, rgba);
-		for (int i = 0; i < np; i++) buf[i] = rgba[i * 4 + 3];
-		xfree(rgba);
+		const Layer *l = doc_active(d);
+		if (!l) return false;
+		ctx.sf = &l->pixels;
+		ctx.from_alpha = true;
 	}
-	if (invert) for (int i = 0; i < np; i++) buf[i] = 1.0f - buf[i];
-	ChanShapeCtx ctx = { d->w, d->h, buf };
-	sel_apply_shape(d, db, chan_shape_fn, &ctx, op);
-	xfree(buf);
+	sel_apply_shape(d, doc_bounds(d), chan_shape_fn, &ctx, op);
 	sel_push_if_changed(s, "Load Selection");
 	return true;
 }

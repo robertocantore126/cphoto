@@ -73,6 +73,20 @@ static bool word_call(const char *line, const char *word) {
 	return false;
 }
 
+static bool has_doc_dims(const char *code) {
+	if (strstr(code, "d->w") && strstr(code, "d->h")) return true;
+	if (strstr(code, "doc->w") && strstr(code, "doc->h")) return true;
+	if (strstr(code, "rect_w(db)") && strstr(code, "rect_h(db)")) return true;
+	return false;
+}
+
+static bool has_doc_wh(const char *code, bool has_alias_wh, bool has_alias_np) {
+	if (has_doc_dims(code)) return true;
+	if (has_alias_wh && (strstr(code, "w * h") || strstr(code, "w * (size_t)h") || strstr(code, "(size_t)w * h"))) return true;
+	if (has_alias_np && (strstr(code, "(size_t)np") || strstr(code, "(size_t)n ") || strstr(code, "(size_t)n)") || strstr(code, "(size_t)n *"))) return true;
+	return false;
+}
+
 static void check_file(const char *path) {
 	FILE *f = fopen(path, "rb");
 	if (!f) return;
@@ -83,6 +97,7 @@ static void check_file(const char *path) {
 	bool is_alloc = strstr(path, "src/trace/alloc.c") != NULL;
 	char line[4096];
 	int n = 0, fstart = 0, raw_allocs = 0;
+	bool func_has_db = false, func_has_db_np = false, func_flagged_doc_alloc = false;
 	char fname[128] = "";
 	bool in_block_comment = false;
 	while (fgets(line, sizeof line, f)) {
@@ -113,6 +128,9 @@ static void check_file(const char *path) {
 		if (!fstart && len && (isalpha((unsigned char)line[0]) || line[0] == '_') && strchr(line, '(') && line[len - 1] == '{' &&
 			strncmp(line, "typedef", 7) && strncmp(line, "struct", 6) && strncmp(line, "enum", 4)) {
 			fstart = n;
+			func_has_db = false;
+			func_has_db_np = false;
+			func_flagged_doc_alloc = false;
 			const char *paren = strchr(line, '(');
 			const char *e = paren;
 			while (e > line && (e[-1] == ' ')) e--;
@@ -127,6 +145,21 @@ static void check_file(const char *path) {
 				add("func-lines", path, fname, d);
 			}
 			fstart = 0;
+			func_has_db = false;
+			func_has_db_np = false;
+			func_flagged_doc_alloc = false;
+		}
+		if (fstart) {
+			if (has_doc_dims(code)) {
+				if (strstr(code, "w =") && strstr(code, "h =")) func_has_db = true;
+				if (strstr(code, "np =") || strstr(code, "n =")) func_has_db_np = true;
+			}
+			if (!func_flagged_doc_alloc &&
+				(word_call(code, "xmalloc") || word_call(code, "xcalloc") || word_call(code, "pc_alloc")) &&
+				has_doc_wh(code, func_has_db, func_has_db_np)) {
+				add("doc-alloc", path, fname, "document-sized allocation must use xmalloc_try or bands");
+				func_flagged_doc_alloc = true;
+			}
 		}
 		if (!is_alloc && (word_call(code, "malloc") || word_call(code, "calloc") || word_call(code, "realloc") || word_call(code, "free"))) raw_allocs++;
 		if (!strncmp(line, "#include", 8)) {
