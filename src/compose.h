@@ -152,6 +152,10 @@ void comp_tile_cache_inval_all(CompCache *c);
 uint8_t *comp_tile_cache_put_pin(CompCache *c, int level, int tx, int ty, int *slot_out);
 void comp_tile_cache_unpin(CompCache *c, int slot);
 void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, int L, uint8_t *dst, int dst_stride);
+void cache_compose_level_band(CompCache *c, const Document *d, int tx, int ty, int L, int band_y0, int band_h);
+void compose_set_band_ctx(CompCache *c, int tx, int ty, int shift, int band_y0, bool band_ro);
+void compose_set_tile_bands(bool on);
+bool compose_tile_bands_enabled(void);
 const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, int ty, int L, uint64_t *tmp, int tmp_words);
 void cache_refresh_mips(CompCache *c, int L, Rect changed);
 

@@ -28,13 +28,15 @@ float *compose_scratch(size_t nfloats) { return scratch_get(0, nfloats); }
 static __declspec(thread) int t_shift;
 static __declspec(thread) CompCache *t_cache;
 static __declspec(thread) int t_tx = -1, t_ty = -1;
-static __declspec(thread) bool t_in_split, t_in_chunk;
+static __declspec(thread) int t_band_y0;
+static __declspec(thread) bool t_in_split, t_in_chunk, t_band_ro;
 /* composing what a BELOW or ABOVE split tile will hold: the group tiles met on the way are not kept
  * (that tile covers them; on 7900 layers they filled the 256 MB tree cache every frame and evicted
  * the BELOW tiles themselves: 3 hits in a 30-frame drag, each frame the whole stack again) */
 static __declspec(thread) bool t_split_fill;
 static __declspec(thread) bool t_in_refine;
 void compose_set_in_refine(bool on) { t_in_refine = on; }
+void compose_set_band_ctx(CompCache *c, int tx, int ty, int shift, int band_y0, bool band_ro) { t_cache = c; t_tx = tx; t_ty = ty; t_shift = shift; t_band_y0 = band_y0; t_band_ro = band_ro; }
 
 static CounterId kind_tick_counter(LayerKind k) {
 	static const CounterId map[] = {
@@ -166,12 +168,9 @@ static void compose_fx_planes(const FxPlane *planes, int nplanes, Rect lr, Rect 
 	if (ft0) PC_COUNT(C_KIND_FX_TICKS, (int64_t)(plat_ticks() - ft0));
 }
 
-static bool g_cover_skip = true;
-void compose_set_cover_skip(bool on) { g_cover_skip = on; }
-static bool g_layer_subrect = true;
-void compose_set_layer_subrect(bool on) { g_layer_subrect = on; }
-static bool g_fast_normal = true;
-void compose_set_fast_normal(bool on) { g_fast_normal = on; }
+static bool g_cover_skip = true; void compose_set_cover_skip(bool on) { g_cover_skip = on; }
+static bool g_layer_subrect = true; void compose_set_layer_subrect(bool on) { g_layer_subrect = on; }
+static bool g_fast_normal = true; void compose_set_fast_normal(bool on) { g_fast_normal = on; }
 
 /* The lowest layer that matters in r: the topmost one that replaces everything below it there (a
  * pixel layer, visible, unclipped, unmasked, Normal at full opacity and fill, opaque over all of r).
@@ -308,14 +307,15 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 &&
 		(!t_cache->edit_active || (!group_is_ancestor(d, l->id, t_cache->edit_group) && !edit_touches_group(t_cache, l, li)));
 	TreeTile *cached = can_tree ? tree_cache_get(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL) : NULL;
-	if (cached) {
-		tree_unpack_premul_u16(grp, cached->px, n);
+	if (cached && cached->w == w && t_band_y0 + h <= cached->h) {
+		tree_unpack_premul_u16(grp, cached->px + (size_t)t_band_y0 * cached->w * 4, n);
 		tree_tile_release(cached);
 	} else {
+		if (cached) tree_tile_release(cached);
 		if (pass) memcpy(grp, out, n * 4 * sizeof(float));
 		else memset(grp, 0, n * 4 * sizeof(float));
 		compose_list(d, l->id, 0, r, grp, pass ? knock_shallow : out, knock_deep, child_base, depth + 1);
-		if (can_tree && !t_split_fill) tree_cache_put(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL, w, h, grp);
+		if (can_tree && !t_split_fill && !t_band_ro) tree_cache_put(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL, w, h, grp);
 	}
 	if (pass) {
 		float op = l->opacity * l->fill_opacity;
@@ -537,29 +537,31 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		if (t_cache->lowres) t_cache->lowres[t_ty * t_cache->tw + t_tx] = 1;
 		t_in_split = true;
 		TreeTile *bt = tree_cache_get(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_BELOW);
-		if (bt) {
-			tree_unpack_premul_u16(out, bt->px, n);
+		if (bt && bt->w == w && t_band_y0 + h <= bt->h) {
+			tree_unpack_premul_u16(out, bt->px + (size_t)t_band_y0 * bt->w * 4, n);
 			tree_tile_release(bt);
 		} else {
+			if (bt) tree_tile_release(bt);
 			t_split_fill = true;
 			compose_range_impl(d, parent_id, start_li, lo, r, out, knock_shallow, knock_deep, base_alpha, depth, bits);
 			t_split_fill = false;
-			tree_cache_put(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_BELOW, w, h, out);
+			if (!t_band_ro) tree_cache_put(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_BELOW, w, h, out);
 		}
 		if (lo < ab)
 			compose_range_impl(d, parent_id, lo, ab, r, out, knock_shallow, knock_deep, base_alpha, depth, bits);
 		if (ab < end_li) {
 			float *abuf = scratch_get(20, n * 4);
 			TreeTile *at = tree_cache_get(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_ABOVE);
-			if (at) {
-				tree_unpack_premul_u16(abuf, at->px, n);
+			if (at && at->w == w && t_band_y0 + h <= at->h) {
+				tree_unpack_premul_u16(abuf, at->px + (size_t)t_band_y0 * at->w * 4, n);
 				tree_tile_release(at);
 			} else {
+				if (at) tree_tile_release(at);
 				memset(abuf, 0, n * 4 * sizeof(float));
 				t_split_fill = true;
 				compose_range_impl(d, parent_id, ab, end_li, r, abuf, NULL, NULL, base_alpha, depth, bits);
 				t_split_fill = false;
-				tree_cache_put(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_ABOVE, w, h, abuf);
+				if (!t_band_ro) tree_cache_put(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_ABOVE, w, h, abuf);
 			}
 			blend_src(out, abuf, w, h, r, BLEND_NORMAL, 1.0f);
 		}
@@ -574,8 +576,8 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			if (t_cache->chunks[k].hi > end_li) continue;
 			had_cand = true;
 			TreeTile *ct = tree_cache_get(&t_cache->tree, t_cache->chunks[k].node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK);
-			if (ct) {
-				tree_unpack_premul_u16(out, ct->px, n);
+			if (ct && ct->w == w && t_band_y0 + h <= ct->h) {
+				tree_unpack_premul_u16(out, ct->px + (size_t)t_band_y0 * ct->w * 4, n);
 				tree_tile_release(ct);
 				cur = t_cache->chunks[k].hi;
 				start_k = k + 1;
@@ -583,6 +585,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 				PC_COUNT(C_CHUNK_HIT, 1);
 				break;
 			}
+			if (ct) tree_tile_release(ct);
 		}
 		if (had_cand && used_cp < 0) PC_COUNT(C_CHUNK_MISS, 1);
 		int after_cp = end_li - cur;
@@ -593,7 +596,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 				compose_range_impl(d, 0, cur, cp, r, out, NULL, NULL, base_alpha, 0, bits);
 				cur = cp;
 			}
-			if (!t_split_fill) {
+			if (!t_split_fill && !t_band_ro) {
 				tree_cache_put(&t_cache->tree, t_cache->chunks[k].node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK, w, h, out);
 				PC_COUNT(C_CHUNK_PUT, 1);
 			}

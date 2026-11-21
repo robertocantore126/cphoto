@@ -134,6 +134,14 @@ int main(void) {
 	check(s.cache.tree.chunk_hits > ch0, "toggling top layer hits cached chunks for lower layers");
 	check(diff_vs_ref(&s, 1) == 0, "post-toggle chunked composite matches reference");
 
+	/* L1: banded compose over cached checkpoints must match compose_ref_region */
+	compose_set_tile_bands(true);
+	long ch1 = s.cache.tree.chunk_hits;
+	layer_set_visible(&s, s.doc->nlayers - 1, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.tree.chunk_hits > ch1, "L1 banded compose hits cached checkpoints");
+	check(diff_vs_ref(&s, 1) == 0, "L1 banded compose over cached checkpoints matches reference");
+
 	session_close_document(&s);
 	printf("test_tree_cache: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

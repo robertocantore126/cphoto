@@ -365,47 +365,13 @@ bool cache_step_bg(CompCache *c, const Document *d, int max_tiles) {
 	return true;
 }
 
-/* The mips below a level, rebuilt over what changed (moved from compose.c). */
+/* mip_rows / refresh_mips_to / cache_refresh_mips live in compose_fast.c */
 static Rect mip_rect_at_level(Rect r, int L) {
 	int m = (1 << L) - 1;
 	return rect_make(r.x0 >> L, r.y0 >> L, (r.x1 + m) >> L, (r.y1 + m) >> L);
 }
-
-typedef struct { CompCache *c; int k; Rect r; } MipJob;
-
-static void mip_rows(void *ctx, int i) {
-	MipJob *j = ctx;
-	CompCache *c = j->c;
-	int k = j->k;
-	int y = j->r.y0 + i;
-	const uint8_t *src = c->lvl[k - 1];
-	int sw = c->lw[k - 1], sh = c->lh[k - 1];
-	uint8_t *o = c->lvl[k] + ((size_t)y * c->lw[k] + j->r.x0) * 4;
-	int y0 = imin(2 * y, sh - 1), y1 = imin(2 * y + 1, sh - 1);
-	for (int x = j->r.x0; x < j->r.x1; x++, o += 4) {
-		int x0 = imin(2 * x, sw - 1), x1 = imin(2 * x + 1, sw - 1);
-		const uint8_t *a = src + ((size_t)y0 * sw + x0) * 4, *b = src + ((size_t)y0 * sw + x1) * 4;
-		const uint8_t *cc = src + ((size_t)y1 * sw + x0) * 4, *d = src + ((size_t)y1 * sw + x1) * 4;
-		for (int ch = 0; ch < 4; ch++) o[ch] = (uint8_t)((a[ch] + b[ch] + cc[ch] + d[ch] + 2) >> 2);
-	}
-}
-
-/* levels L+1 .. top-1 over what changed at level L */
-static void refresh_mips_to(CompCache *c, int L, Rect changed, int top) {
-	PC_ZONE_BEGIN_ID(mip, "compose.mip", CAT_CPU);
-	Rect r = rect_isect(mip_rect_at_level(changed, L), rect_make(0, 0, c->lw[L], c->lh[L]));
-	for (int k = L + 1; k < top && k < c->levels; k++) {
-		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
-		r = rect_isect(r, rect_make(0, 0, c->lw[k], c->lh[k]));
-		if (rect_is_empty(r)) break;
-		MipJob mj = { c, k, r };
-		par_for(rect_h(r), mip_rows, &mj);
-		PC_COUNT(C_MIP_TILES, ((int64_t)rect_w(r) * rect_h(r) + TILE_SIZE * TILE_SIZE - 1) / (TILE_SIZE * TILE_SIZE));
-	}
-	PC_ZONE_END_ID(mip);
-}
-
-void cache_refresh_mips(CompCache *c, int L, Rect changed) { refresh_mips_to(c, L, changed, c->levels); }
+void cache_refresh_mips_to(CompCache *c, int L, Rect changed, int top);
+#define refresh_mips_to cache_refresh_mips_to
 
 /* ---- progressive display (CPHOTO_PROGRESSIVE_COMPOSE, set by the canvas each frame) ----
  * Zoomed out, an edit composes its tiles at the level the canvas shows; pending[t] keeps that
@@ -420,6 +386,7 @@ typedef struct {
 	const Document *d;
 	int *list;
 	int level; /* pyramid level the tiles are composed at (0 but in a preview) */
+	int bands; /* L1: horizontal bands per tile (>1 when count < threads) */
 } ComposeJob;
 
 static bool tile_in_view(const CompCache *c, int t) {
@@ -654,6 +621,15 @@ static void compose_tile(void *ctx, int i) {
 	cache_compose_level_tile(c, j->d, t % c->tw, t / c->tw, j->level, NULL, 0);
 }
 
+static void compose_tile_band(void *ctx, int i) {
+	ComposeJob *j = ctx;
+	CompCache *c = j->c;
+	int t = j->list[i / j->bands], b = i % j->bands;
+	int th = (TILE_SIZE + (1 << j->level) - 1) >> j->level;
+	int bh = (th + j->bands - 1) / j->bands;
+	cache_compose_level_band(c, j->d, t % c->tw, t / c->tw, j->level, b * bh, bh);
+}
+
 static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
 	Rect vis = rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h));
 	/* nothing on screen (no view yet, headless): compose nothing; a whole giant document at a fine
@@ -773,8 +749,16 @@ Rect cache_update(CompCache *c, const Document *d) {
 		}
 	} else {
 		uint64_t t0 = plat_ticks();
-		ComposeJob job = { c, d, list, L };
-		par_for(count, compose_tile, &job);
+		int bands = (!c->edit_active && L == 0 && count > 0 && count < par_threads() && d->nlayers >= 32 &&
+			(c->nchunks == 0 || c->tree.count > 0) && compose_tile_bands_enabled() && c->lvl[L])
+			? iclamp(par_threads() / count, 1, 16) : 1;
+		ComposeJob job = { c, d, list, L, bands };
+		if (bands > 1) {
+			par_for(count * bands, compose_tile_band, &job);
+			PC_COUNT(C_TILES_COMPOSED, count);
+		} else {
+			par_for(count, compose_tile, &job);
+		}
 		if (!c->edit_active && count >= 8) { /* cache_edit_level's cost model */
 			c->tile_ms = (float)((double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq() / count);
 			c->tile_ms_level = L;

@@ -12,6 +12,67 @@ bool compose_layer_batch_enabled(void) { return g_layer_batch && cphoto_env_on("
 static bool g_uniform_areas = true;
 void compose_set_uniform_areas(bool on) { g_uniform_areas = on; }
 
+static bool g_tile_bands = true;
+void compose_set_tile_bands(bool on) { g_tile_bands = on; }
+bool compose_tile_bands_enabled(void) { return g_tile_bands && cphoto_env_on("CPHOTO_TILE_BANDS"); }
+
+/* L1: compose a horizontal band [band_y0, band_y0 + band_h) of tile (tx, ty) at level L,
+ * reading cached tree/checkpoint tiles read-only by row offset and never putting partial tiles. */
+void cache_compose_level_band(CompCache *c, const Document *d, int tx, int ty, int L, int band_y0, int band_h) {
+	int m = (1 << L) - 1;
+	Rect tr0 = rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->w, c->h));
+	Rect tr = rect_make(tr0.x0 >> L, tr0.y0 >> L, (tr0.x1 + m) >> L, (tr0.y1 + m) >> L);
+	Rect r = rect_isect(rect_make(tr.x0, tr.y0 + band_y0, tr.x1, tr.y0 + band_y0 + band_h), tr);
+	int w = rect_w(r), h = rect_h(r);
+	if (w <= 0 || h <= 0) return;
+	PC_ZONE_BEGIN("compose.band", CAT_WORKER);
+	float *buf = compose_scratch((size_t)w * h * 4);
+	uint64_t tmp_bits[256];
+	const uint64_t *bits = cache_tile_bits(c, d, tx, ty, 0, tmp_bits, 256);
+	compose_set_band_ctx(c, tx, ty, L, band_y0, true);
+	compose_region_bits(d, r, buf, bits, c->idx_words);
+	compose_set_band_ctx(NULL, -1, -1, 0, 0, false);
+	compose_store_premul_rgba8(c->lvl[L], c->lw[L], r.x0, r.y0, w, h, buf);
+	PC_ZONE_END();
+}
+
+typedef struct { CompCache *c; int k; Rect r; } MipJob;
+
+static void mip_rows(void *ctx, int i) {
+	MipJob *j = ctx;
+	CompCache *c = j->c;
+	int k = j->k;
+	int y = j->r.y0 + i;
+	const uint8_t *src = c->lvl[k - 1];
+	int sw = c->lw[k - 1], sh = c->lh[k - 1];
+	uint8_t *o = c->lvl[k] + ((size_t)y * c->lw[k] + j->r.x0) * 4;
+	int y0 = imin(2 * y, sh - 1), y1 = imin(2 * y + 1, sh - 1);
+	for (int x = j->r.x0; x < j->r.x1; x++, o += 4) {
+		int x0 = imin(2 * x, sw - 1), x1 = imin(2 * x + 1, sw - 1);
+		const uint8_t *a = src + ((size_t)y0 * sw + x0) * 4, *b = src + ((size_t)y0 * sw + x1) * 4;
+		const uint8_t *cc = src + ((size_t)y1 * sw + x0) * 4, *d = src + ((size_t)y1 * sw + x1) * 4;
+		for (int ch = 0; ch < 4; ch++) o[ch] = (uint8_t)((a[ch] + b[ch] + cc[ch] + d[ch] + 2) >> 2);
+	}
+}
+
+void cache_refresh_mips_to(CompCache *c, int L, Rect changed, int top) {
+	PC_ZONE_BEGIN_ID(mip, "compose.mip", CAT_CPU);
+	int m = (1 << L) - 1;
+	Rect r = rect_isect(rect_make(changed.x0 >> L, changed.y0 >> L, (changed.x1 + m) >> L, (changed.y1 + m) >> L),
+		rect_make(0, 0, c->lw[L], c->lh[L]));
+	for (int k = L + 1; k < top && k < c->levels; k++) {
+		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
+		r = rect_isect(r, rect_make(0, 0, c->lw[k], c->lh[k]));
+		if (rect_is_empty(r)) break;
+		MipJob mj = { c, k, r };
+		par_for(rect_h(r), mip_rows, &mj);
+		PC_COUNT(C_MIP_TILES, ((int64_t)rect_w(r) * rect_h(r) + TILE_SIZE * TILE_SIZE - 1) / (TILE_SIZE * TILE_SIZE));
+	}
+	PC_ZONE_END_ID(mip);
+}
+
+void cache_refresh_mips(CompCache *c, int L, Rect changed) { cache_refresh_mips_to(c, L, changed, c->levels); }
+
 static bool surface_uniform_over(const Surface *s, Rect lr) {
 	int bpp = pf_bpp(s->fmt);
 	if (bpp <= 0 || bpp > 16) return false;
