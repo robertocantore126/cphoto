@@ -668,7 +668,7 @@ void app_tick(App *a) {
 	 * a tick never becomes a hitch (a layer pyramid is no longer rebuilt here: 3-21 s per 30K layer
 	 * on the UI thread, thrown away by any edit) */
 	if (a->s.doc && !a->s.dragging) {
-		if (!cphoto_env_on("CPHOTO_SYNC_COMPOSE")) {
+		if (!cphoto_env_opt_in("CPHOTO_SYNC_COMPOSE")) {
 			cache_async_poll(&a->s.cache);
 			if (!cache_async_busy(&a->s.cache) &&
 				(cache_bg_pending(&a->s.cache) || cache_refine_pending(&a->s.cache)))

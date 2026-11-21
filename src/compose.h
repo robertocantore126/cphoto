@@ -103,12 +103,14 @@ bool cache_bg_pending(const CompCache *c); /* refinement left: the app keeps its
 bool cache_refine_pending(const CompCache *c);
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms);
 void cache_refine_all(CompCache *c, const Document *d);
+void cache_ensure_index(CompCache *c, const Document *d);
 void cache_async_kick(CompCache *c, const Document *d);
 void cache_async_wait(CompCache *c);
 void cache_async_stop(CompCache *c);
 bool cache_async_poll(CompCache *c);
 bool cache_async_busy(const CompCache *c);
 bool cache_async_cancelled(const CompCache *c);
+Rect cache_async_take_refined(CompCache *c);
 void comp_tile_cache_free(CompCache *c);
 void comp_tile_cache_inval(CompCache *c, Rect r);
 void comp_tile_cache_inval_all(CompCache *c);

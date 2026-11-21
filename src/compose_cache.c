@@ -223,7 +223,7 @@ static void idx_mark_group_tiles(CompCache *c, const Document *d, int group_li, 
 	}
 }
 
-static void ensure_layer_index(CompCache *c, const Document *d) {
+void cache_ensure_index(CompCache *c, const Document *d) {
 	if (!d || d->nlayers <= 0 || c->tw <= 0 || c->th <= 0) return;
 	int words = (d->nlayers + 63) >> 6;
 	if (!c->idx_dirty && c->idx_tiles && c->idx_nlayers == d->nlayers && c->idx_tw == c->tw && c->idx_th == c->th) {
@@ -318,7 +318,7 @@ const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, i
 
 bool cache_step_bg(CompCache *c, const Document *d, int max_tiles) {
 	if (!c->bg_dirty || !d || c->dense_from <= 0 || max_tiles <= 0) return false;
-	ensure_layer_index(c, d);
+	cache_ensure_index(c, d);
 	int L = c->dense_from;
 	int total = c->tw * c->th, n = 0;
 	Rect vis = rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h));
@@ -565,6 +565,7 @@ static void store_level0(CompCache *c, Rect r, const float *buf) {
 static void refine_band(void *ctx, int i) {
 	ComposeJob *j = ctx;
 	CompCache *c = j->c;
+	if (cache_async_cancelled(c)) return;
 	int t = j->list[i / REFINE_BANDS], b = i % REFINE_BANDS, bh = TILE_SIZE / REFINE_BANDS;
 	Rect tr = rect_isect(tile_rect(t % c->tw, t / c->tw), rect_make(0, 0, c->w, c->h));
 	Rect r = rect_isect(rect_make(tr.x0, tr.y0 + b * bh, tr.x1, tr.y0 + (b + 1) * bh), tr);
@@ -581,7 +582,7 @@ static void refine_band(void *ctx, int i) {
  * the measured cost per tile (at least one). Returns false when there was nothing to do. */
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 	if (!c->pending || !d || c->edit_active || c->dense_from > 0 || !c->lvl[0]) return false;
-	ensure_layer_index(c, d);
+	cache_ensure_index(c, d);
 	if (c->refine_ms <= 0.0f) c->refine_ms = 8.0f;
 	int want = iclamp((int)(budget_ms / c->refine_ms), 1, 64), n = 0, total = c->tw * c->th;
 	for (int pass = 0; pass < 2 && n < want; pass++)
@@ -598,6 +599,7 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 		int batch = imin(4, n - done);
 		ComposeJob job = { c, d, c->list + done, 0 };
 		par_for(batch * REFINE_BANDS, refine_band, &job);
+		if (cache_async_cancelled(c)) break;
 		done += batch;
 	}
 	n = done;
@@ -609,6 +611,7 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 		int t = c->list[i];
 		Rect tr = rect_isect(tile_rect(t % c->tw, t / c->tw), rect_make(0, 0, c->w, c->h));
 		refresh_mips_to(c, 0, tr, c->pending[t]);
+		plat_barrier();
 		c->pending[t] = 0;
 		c->refine_area = rect_union(c->refine_area, tr);
 	}
@@ -692,23 +695,36 @@ static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
 }
 
 Rect cache_update(CompCache *c, const Document *d) {
-	cache_async_wait(c);
-	/* tiles cache_refine_step / cache_step_bg recomposed since the last update: the canvas redraws
-	 * only what this returns */
-	Rect extra = c->refined;
-	c->refined = rect_make(0, 0, 0, 0);
+	/* Harvest completed background refine rects without stalling the worker when no foreground work
+	 * is needed (WM_TIMER repaints every tick, so waiting unconditionally would block on the worker). */
+	Rect extra = cache_async_take_refined(c);
+	if (!cache_async_busy(c)) { extra = rect_union(extra, c->refined); c->refined = rect_make(0, 0, 0, 0); }
 	c->slice_pending = false;
-	ensure_layer_index(c, d);
 	int disp_L = iclamp(c->preview_level, 0, c->levels - 1);
-	if (c->dense_from > 0 && disp_L < c->dense_from) return rect_union(update_tiled_view(c, d, disp_L), extra);
+	if (c->dense_from > 0 && disp_L < c->dense_from) {
+		cache_async_wait(c);
+		extra = rect_union(extra, rect_union(cache_async_take_refined(c), c->refined));
+		c->refined = rect_make(0, 0, 0, 0);
+		cache_ensure_index(c, d);
+		return rect_union(update_tiled_view(c, d, disp_L), extra);
+	}
 	bool prog = c->progressive && c->pending && c->dense_from == 0;
-	/* after a drag previewed coarser than the canvas, its tiles stay coarse for the background refine
-	 * to bring (tile by tile, off the UI thread) instead of all being recomposed in this frame, until
-	 * a real change or a zoom */
 	if (c->coarse_kept && (c->edit_active || disp_L != c->coarse_kept_level)) c->coarse_kept = false;
-	if (prog && !c->coarse_kept) pending_to_dirty(c, disp_L);
+	bool need_pending = false;
+	if (prog && !c->coarse_kept)
+		for (int t = 0; t < c->tw * c->th; t++)
+			if (c->pending[t] > disp_L && tile_in_view(c, t)) { need_pending = true; break; }
 	bool bd_vis_only = c->edit_active && !rect_is_empty(rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h)));
 	int count = 0;
+	for (int i = 0; i < c->tw * c->th; i++)
+		if (c->dirty[i] && (!bd_vis_only || tile_in_view(c, i))) count++;
+	if (!count && !need_pending) return extra;
+	cache_async_wait(c);
+	extra = rect_union(extra, rect_union(cache_async_take_refined(c), c->refined));
+	c->refined = rect_make(0, 0, 0, 0);
+	cache_ensure_index(c, d);
+	if (prog && !c->coarse_kept) pending_to_dirty(c, disp_L);
+	count = 0;
 	for (int i = 0; i < c->tw * c->th; i++)
 		if (c->dirty[i] && (!bd_vis_only || tile_in_view(c, i))) count++;
 	if (!count) return extra;

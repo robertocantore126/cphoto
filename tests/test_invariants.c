@@ -543,6 +543,38 @@ static void check_psd_roundtrip(bool psb) {
 	doc_free(a); doc_free(b);
 }
 
+/* Async background refinement: kicking the worker, calling cache_update while it runs (as WM_TIMER
+ * repaints do) must not cancel it, must deliver the refined rect, and must match compose_ref_region. */
+static void check_async_refine(void) {
+	session_new_document(&g_s, 512, 512, 0, "async_refine");
+	cmd_run(&g_s, "layer.new");
+	g_s.fg[0] = 0.8f; g_s.fg[1] = 0.2f; g_s.fg[2] = 0.1f; g_s.fg[3] = 1.0f;
+	select_rect(20, 20, 480, 480);
+	cmd_run(&g_s, "edit.fillForeground");
+	cmd_run(&g_s, "select.deselect");
+	g_s.cache.progressive = true;
+	g_s.cache.preview_level = 2;
+	g_s.cache.view_rect = rect_make(0, 0, 512, 512);
+	cache_invalidate_all(&g_s.cache);
+	cache_update(&g_s.cache, g_s.doc);
+	g_checked++;
+	if (!cache_refine_pending(&g_s.cache)) { fail("expected pending tiles after zoomed-out compose", "async refine"); return; }
+	cache_async_kick(&g_s.cache, g_s.doc);
+	Rect got = rect_make(0, 0, 0, 0);
+	for (int iter = 0; iter < 500; iter++) {
+		got = rect_union(got, cache_update(&g_s.cache, g_s.doc));
+		if (!cache_async_busy(&g_s.cache) && !cache_refine_pending(&g_s.cache)) break;
+		if (!cache_async_busy(&g_s.cache) && cache_refine_pending(&g_s.cache))
+			cache_async_kick(&g_s.cache, g_s.doc);
+		plat_sleep(2);
+	}
+	got = rect_union(got, cache_update(&g_s.cache, g_s.doc));
+	if (cache_refine_pending(&g_s.cache)) { fail("async worker did not finish refining pending tiles", "async refine"); return; }
+	if (rect_is_empty(got)) { fail("cache_update never returned the refined rect", "async refine"); return; }
+	long long sb = stale_bytes();
+	if (sb) { char m[80]; snprintf(m, sizeof m, "async refined composite has %lld stale bytes", sb); fail(m, "async refine"); }
+}
+
 /* Quick Selection on a 512x512 flat two-colour image must finish quickly (< 2 s). */
 static void check_quick_select_flat(void) {
 	session_new_document(&g_s, 512, 512, 0, "qs_flat");
@@ -595,6 +627,7 @@ int main(void) {
 		}
 	}
 	check_quick_select_flat();
+	check_async_refine();
 	for (int k = 0; k < FILTER_KIND_COUNT; k++) {
 		check_filter((FilterKind)k, false);
 		check_filter((FilterKind)k, true);

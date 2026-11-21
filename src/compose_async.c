@@ -15,6 +15,7 @@ typedef struct {
 	volatile long cancel;
 	volatile long active;
 	volatile long has_updates;
+	Rect refined;
 	bool last_did;
 } CompAsync;
 
@@ -55,6 +56,10 @@ static void async_job_fn(void *ctx, int i) {
 
 	plat_rw_exclusive(&a->lock);
 	a->last_did = did;
+	if (!rect_is_empty(a->cache->refined)) {
+		a->refined = rect_union(a->refined, a->cache->refined);
+		a->cache->refined = rect_make(0, 0, 0, 0);
+	}
 	if (did) a->has_updates = 1;
 	plat_rw_exclusive_done(&a->lock);
 }
@@ -101,6 +106,7 @@ void cache_async_kick(CompCache *c, const Document *d) {
 		plat_rw_exclusive_done(&a->lock);
 		return;
 	}
+	cache_ensure_index(c, d);
 	Document *old_snap = a->snap;
 	a->snap = doc_clone(d);
 	a->snap_id = d->id;
@@ -186,6 +192,16 @@ bool cache_async_busy(const CompCache *c) {
 bool cache_async_cancelled(const CompCache *c) {
 	CompAsync *a = c ? (CompAsync *)c->async : NULL;
 	return a && a->cancel != 0;
+}
+
+Rect cache_async_take_refined(CompCache *c) {
+	CompAsync *a = c ? (CompAsync *)c->async : NULL;
+	if (!a) return rect_make(0, 0, 0, 0);
+	plat_rw_exclusive(&a->lock);
+	Rect r = a->refined;
+	a->refined = rect_make(0, 0, 0, 0);
+	plat_rw_exclusive_done(&a->lock);
+	return r;
 }
 
 static bool gpu_can_compose_doc(const Document *d) {
