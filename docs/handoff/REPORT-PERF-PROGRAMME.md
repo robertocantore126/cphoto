@@ -341,6 +341,64 @@ All M5 gates (`tools\run_all_gates.bat` including PSB and UI interactions), `CPH
 - **Kill switch:** `CPHOTO_PCC_STREAM_SAVE` (on by default; test hook `pcc_set_stream_save_override`).
 - **Gate:** `tests/test_compact.c` (100-tile streaming parallel save byte-for-byte identical to serial writer) and `test_pcc_legacy` PASS.
 
+---
+
+## Milestone 6 — GPU (G1, G2, G3, G4 decision spike)
+
+All M6 gates (`tools\run_all_gates.bat` including `test_gpu_compose`, PSB, and UI interactions) and `build.bat check` (3 baseline violations, 0 errors) pass.
+
+### G1 — Drag overlay on the GPU view
+- **What changed:** Created `src/plat_gpu_ops_win32.c` (wired into `build.bat`, `tools/perf.bat`, `tools/run_all_gates.bat`, `tools/run_one_gate.bat`) and `plat_gpu_raw` accessor (`src/plat_gpu_win32.c`). Implemented `plat_gpu_drag_compose` (`HLSL_DRAG_OVERLAY` compute shader) compositing `BELOW + moved (integer offset or bilinear inverse-affine quad + optional mask) + ABOVE` directly on D3D11.
+- **Kill switch:** `CPHOTO_GPU_DRAG` (on by default).
+- **Gate:** `tests/test_gpu_compose.c` G1 differential gate vs CPU drag frame (**0.000000** max diff ≤ 1/255) PASS.
+
+### G2 — Display pyramid on the GPU
+- **What changed:** Implemented `HLSL_MIP_BOX` compute shader and `plat_gpu_mip_downsample` in `src/plat_gpu_ops_win32.c` using exact integer box-filter rounding `((a + b + c + d + 2) >> 2)` and edge clamping matching CPU `mip_rows`.
+- **Kill switch:** `CPHOTO_GPU_MIPS` (on by default).
+- **Gate:** `tests/test_gpu_compose.c` G2 differential gate across all mip levels of a `257×193` odd-dimension pyramid (**0 differing bytes**, bit-for-bit exact) PASS.
+
+### G3 — GPU filters
+- **What changed:** Implemented D3D11 compute shaders (`HLSL_FILT_SEP`, `HLSL_FILT_UNSHARP`, `HLSL_FILT_MOTION`, `HLSL_FILT_SURFACE`, `HLSL_FILT_MORPH`) and `plat_gpu_filter` in `src/plat_gpu_ops_win32.c` covering Gaussian Blur, Box Blur, Unsharp Mask, Motion Blur, Surface Blur, Minimum, and Maximum.
+- **Kill switch:** `CPHOTO_GPU_FILTERS` (on by default).
+- **Gate:** `tests/test_gpu_compose.c` G3 per-filter differential gates on random 96×96 tiles: Gaussian (`0.000000`), Box (`0.000002`), Unsharp (`0.000000`), Motion (`0.000001`), Surface (`0.000000`), Minimum (`0.000000`), Maximum (`0.000000`) — all ≤ 1/255 PASS.
+
+### G4 — Decision spike for a resident-tile GPU compositor (**NO-GO, spike not merged**)
+- **Measurement:** Benchmarked `plat_gpu_compose_tile` (resident VRAM tile pool with LRU) vs post-K/L/C CPU compositor on 1024×1024 (16 tiles) stacks of 128 and 512 layers:
+  - **128 layers:** CPU `CompCache` = **31.0 ms** (raw 84.5 ms) vs GPU cold = **1,189.8 ms**, GPU warm resident = **30.1 ms** (1.03× vs CPU, far below 3× threshold).
+  - **512 layers:** CPU `CompCache` = **127.5 ms** (raw 328.8 ms) vs GPU cold = **3,124.0 ms**, GPU warm = **2,147.6 ms** (**16.8× slower** than CPU due to VRAM atlas LRU thrashing).
+- **Decision:** **NO-GO.** At 7,900 layers, keeping layer tiles resident in VRAM is infeasible (~569 GB float32 / ~142 GB RGBA8), PCIe upload exceeds CPU full-composite time, and groups (77% of compose time on the 7900-layer doc), adjustments, and FX would force constant GPU↔CPU round-trips. Keep GPU focused on bounded working-set operations (G1, G2, G3). Spike code kept in scratch only and not merged.
+
+---
+
+## Milestone 7 — Interface under load (U1)
+
+### U1 — Panels on 7900 layers
+- **Measurement (before):** P0.5 replay trace (`cphoto.exe --replay`, 1280×800, 7,900-layer stress doc scrolling & clicking the Layers panel) showed `ui.thumbnail` at **0.004 ms avg** (p95 0.006 ms), but `ui.dock` at **2.215 ms avg / 3.790 ms p95** (above the 2 ms target) due to per-frame 16k hash table rebuilds (`g_vis_valid = false`), O(N) `doc_layer_depth` scans per visible row, and iterating past `list.y1`.
+- **Fix:** Cached `g_vis`, `g_depth`, and `g_vis_total` in `src/gui_panel_layers.c` keyed by `(doc->id, nlayers, layer_filter, edit_serial, rh, srh)`, replaced `doc_layer_depth` with O(1) `g_depth[i]`, and broke out of the row draw loop once `ry > list.y1`.
+- **Kill switch:** `CPHOTO_UI_LAYERS_CACHE` (on by default).
+- **Measurement (after):** `ui.dock` dropped to **1.087 ms avg / 0.965 ms p50 / 1.476 ms p95** (2.57× faster p95, well under 2 ms); `ui.panels` p50 **1.722 ms**; `ui.thumbnail` **0.004 ms avg**.
+
+---
+
+## Final Summary & Kill Switches (for Claude's Review / P0.6)
+
+- **Branch:** `perf/programme` (branched from `feat/invariants` at `a84bd29`).
+- **Verification (end of M7):**
+  - `build.bat` + `tools/check.exe`: **0 errors** (3 baseline violations, down from 5 after H3 removed both `doc-alloc` violations).
+  - `tools\run_all_gates.bat` (all unit, differential, PSB, GPU, and UI interaction gates): **ALL PASS**.
+  - `CPHOTO_FULL_SWEEP=1 obj\tests\test_cache_fuzz.exe`: **8/8 seeds + C0 identity gate PASS (0 stale bytes)**.
+  - `tools\perf.bat`: **18/18 scenarios `ok`** (vs M0 baseline: `first_composite_coarse` 140.6 → 42.3 ms, `brush_clipped` 46.2 → 4.4 ms, `move_drag` 76.5 → 23.0 ms, `free_transform` 89.6 → 9.5 ms, `hide_show` 65.1 → 7.0 ms, `opacity_drag` 68.6 → 6.2 ms, `blend_change` 66.4 → 4.6 ms, `undo_redo` 65.8 → 0.8 ms, `filter_blur` 186.7 → 12.7 ms).
+
+### Active `CPHOTO_*` Kill Switches (on by default, awaiting P0.6 cleanup after review)
+- **M1 (Kernel):** `CPHOTO_NONZERO_BOUNDS` (K1), `CPHOTO_AVX2_COMPOSE` (K2), `CPHOTO_TILE_OPAQUE_SKIP` (K3), `CPHOTO_PREMUL_F32` (K4), `CPHOTO_TILE_FUSE_PASSES` (K5), `CPHOTO_UNIFORM_FILL` (K6)
+- **M2 (Responsiveness):** `CPHOTO_BAND_PARALLEL` (L1), `CPHOTO_PAN_ZOOM_SKIP` (L2), `CPHOTO_SPLIT_DRAG` (L3), `CPHOTO_VIEW_FIRST_COMPOSE` (L4), `CPHOTO_ADAPTIVE_VIEW_LEVEL` (L5), `CPHOTO_DAMAGE_PUMP` (L6), `CPHOTO_SPILL_FRAME_PIN` (L7)
+- **M3 (Reuse):** `CPHOTO_CACHE_IDENTITY` (C0), `CPHOTO_TREE_COST_EVICT` (C1), `CPHOTO_ACTIVE_CHECKPOINT` (C2), `CPHOTO_PERSISTENT_SPLIT` (C3), `CPHOTO_NORMAL_RUNS` (C4), `CPHOTO_REFINE_CACHED` (C5), `CPHOTO_FX_BOUNDED_RECT` (C6), `CPHOTO_SUBTILE_DAMAGE` (C7)
+- **M4 (Operations):** `CPHOTO_PAR_FILTERS` (H2), `CPHOTO_PAR_SHIFT` (H4), `CPHOTO_HIST_CACHE_SWAP` (H5), `CPHOTO_PROXY_PREVIEW` (H6)
+- **M5 (Memory & Files):** `CPHOTO_UNIFIED_BUDGET2` (M1), `CPHOTO_PCC_PROGRESSIVE_OPEN` (M2), `CPHOTO_PCC_STREAM_SAVE` (M3)
+- **M6 (GPU):** `CPHOTO_GPU_DRAG` (G1), `CPHOTO_GPU_MIPS` (G2), `CPHOTO_GPU_FILTERS` (G3)
+- **M7 (UI):** `CPHOTO_UI_LAYERS_CACHE` (U1)
+
+
 
 
 
