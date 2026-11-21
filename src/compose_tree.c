@@ -114,6 +114,7 @@ static void evict_one(TreeCache *tc, TreeTile *t) {
 	}
 	lru_unlink(tc, t);
 	tc->bytes -= tile_bytes(t);
+	uint8_t kind = t->kind;
 	if (plat_dec(&t->refs) <= 0) {
 		if (tc->free_count < 64) {
 			t->lru_next = tc->free_head;
@@ -125,6 +126,11 @@ static void evict_one(TreeCache *tc, TreeTile *t) {
 		}
 	}
 	plat_inc(&tc->evictions);
+	CounterId ec = kind == TREE_TILE_BELOW ? C_TREE_EVICT_BELOW
+		: kind == TREE_TILE_ABOVE ? C_TREE_EVICT_ABOVE
+		: kind == TREE_TILE_CHUNK ? C_TREE_EVICT_CHUNK : C_TREE_EVICT_FULL;
+	PC_COUNT(ec, 1);
+	trace_gauge(G_TREE_CACHE_BYTES, (double)tc->bytes);
 }
 
 void tree_cache_init(TreeCache *tc, size_t budget_bytes) {
@@ -338,6 +344,7 @@ void tree_cache_put(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, 
 	lru_push_front(tc, nt);
 	while (tc->bytes > tc->budget && tc->lru_tail && tc->lru_tail != nt)
 		evict_one(tc, tc->lru_tail);
+	trace_gauge(G_TREE_CACHE_BYTES, (double)tc->bytes);
 	plat_rw_exclusive_done(&tc->lock);
 }
 

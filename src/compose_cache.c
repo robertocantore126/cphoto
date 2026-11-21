@@ -574,9 +574,11 @@ static void refine_band(void *ctx, int i) {
 	Rect r = rect_isect(rect_make(tr.x0, tr.y0 + b * bh, tr.x1, tr.y0 + (b + 1) * bh), tr);
 	if (rect_is_empty(r)) return;
 	PC_ZONE_BEGIN("compose.refine", CAT_WORKER);
+	compose_set_in_refine(true);
 	float *buf = compose_scratch((size_t)rect_w(r) * rect_h(r) * 4);
 	const uint64_t *bits = cache_tile_bits(c, j->d, t % c->tw, t / c->tw, 0, NULL, 0);
 	compose_region_bits(j->d, r, buf, bits, c->idx_words);
+	compose_set_in_refine(false);
 	store_level0(c, r, buf);
 	PC_ZONE_END();
 }
@@ -619,6 +621,7 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 		c->refine_area = rect_union(c->refine_area, tr);
 	}
 	PC_COUNT(C_TILES_COMPOSED, n);
+	PC_COUNT(C_REFINE_TILES, n);
 	if (!cache_refine_pending(c)) {
 		cache_refresh_mips(c, 0, c->refine_area);
 		c->refined = rect_union(c->refined, c->refine_area);

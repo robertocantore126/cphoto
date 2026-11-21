@@ -537,3 +537,92 @@ cleanup:
 	xfree(vlayers);
 	return ok;
 }
+
+/* ---- backdrop of an interactive edit/drag ---- */
+
+static void edit_split_start(CompCache *c, const Document *d, uint64_t gid, int lo, int hi, Rect area) {
+	c->edit_level = cache_edit_level(c, area);
+	c->edit_group = gid;
+	c->edit_lo = lo;
+	c->edit_hi = hi;
+	c->edit_ab_from = compose_flat_from_in(d, gid, hi);
+	c->edit_id = d->layers[lo]->id;
+	c->edit_active = true;
+	c->idx_edit_dirty = false;
+	c->lowres = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
+	int split_tiles = c->tw * c->th * (c->edit_ab_from < d->nlayers ? 2 : 1);
+	if (split_tiles > 192) split_tiles = 192;
+	size_t tile_px_bytes = ((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(uint16_t)) >> (2 * c->edit_level);
+	tree_cache_reserve(&c->tree, split_tiles, tile_px_bytes);
+	if (c->edit_level >= 2 && cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID")) {
+		for (int i = lo; i <= hi && i < d->nlayers; i++)
+			surface_pyr_ensure((Surface *)&d->layers[i]->pixels);
+	}
+}
+
+void cache_backdrop_begin(CompCache *c, const Document *d, int li) { cache_backdrop_begin_range(c, d, li, li); }
+
+void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi) {
+	cache_backdrop_end(c);
+	if (lo <= 0 || hi < lo || hi >= d->nlayers) return;
+	int raw_lo = lo, raw_hi = hi;
+	Rect area = cache_edit_area(d, lo, hi);
+	uint64_t gid = d->layers[lo]->parent_id;
+	bool same_group = true;
+	for (int i = lo + 1; i <= hi; i++)
+		if (d->layers[i]->parent_id != gid) { same_group = false; break; }
+	if (!same_group) gid = 0;
+	if (gid != 0) {
+		int gp = doc_find_layer_by_id(d, gid);
+		if (gp < 0) return;
+		const Layer *gl = d->layers[gp];
+		bool has_fx = gl->fx && gl->fx->on && gl->opacity > 0.0f && gl->fx_stack && (gl->fx_stack->next + gl->fx_stack->nover > 0);
+		if (gl->blend == BLEND_PASS_THROUGH && !has_fx) gid = 0;
+	}
+	if (gid == 0) {
+		while (lo < d->nlayers && d->layers[lo]->parent_id != 0) lo++;
+		if (lo >= d->nlayers || d->layers[lo]->clipped) return;
+		int top = hi;
+		for (int guard = 0; d->layers[top]->parent_id != 0 && guard < 32; guard++) {
+			int p = doc_find_layer_by_id(d, d->layers[top]->parent_id);
+			if (p < 0) return;
+			top = p;
+		}
+		hi = top;
+	} else {
+		while (lo < d->nlayers && d->layers[lo]->parent_id != gid) lo++;
+		if (lo >= d->nlayers || d->layers[lo]->clipped) return;
+	}
+	edit_split_start(c, d, gid, lo, hi, area);
+	cache_edit_mark_groups(c, d, raw_lo, raw_hi);
+}
+
+void cache_backdrop_end(CompCache *c) {
+	cache_async_wait(c);
+	bool defer = cphoto_env_on("CPHOTO_TILED_DISPLAY") && c->bg_dirty && !rect_is_empty(c->view_rect);
+	bool keep = c->progressive && c->pending && c->dense_from == 0 && c->edit_level > 0 &&
+		cphoto_env_on("CPHOTO_KEEP_EDIT_TILES");
+	if (keep && c->edit_level > c->preview_level) { c->coarse_kept = true; c->coarse_kept_level = c->preview_level; }
+	for (int i = 0; c->edit_active && i < c->tw * c->th; i++) {
+		if (c->lowres && c->lowres[i]) {
+			if (defer && rect_is_empty(rect_isect(tile_rect(i % c->tw, i / c->tw), c->view_rect)))
+				c->bg_dirty[i] = 1;
+			else if (keep && !c->dirty[i])
+				c->pending[i] = (uint8_t)imax(c->pending[i], c->edit_level);
+			else
+				c->dirty[i] = 1;
+		}
+	}
+	uint64_t eg = c->edit_group;
+	xfree(c->lowres);
+	c->lowres = NULL;
+	c->edit_level = 0;
+	c->edit_active = false;
+	c->edit_group = 0;
+	c->edit_id = 0;
+	c->edit_lo = c->edit_hi = c->edit_ab_from = 0;
+	c->edit_raw_lo = 1; c->edit_raw_hi = 0; c->edit_nanc = 0;
+	if (eg != 0) tree_cache_inval_node_kind(&c->tree, eg, TREE_TILE_FULL);
+	tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW);
+	tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE);
+}

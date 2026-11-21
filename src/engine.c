@@ -754,45 +754,77 @@ static void quick_select_finish(Session *s) {
 	s->quick_npts = 0;
 }
 
+static void tool_up_paint(Session *s) {
+	Document *d = s->doc;
+	const Layer *l = doc_active(d);
+	PC_ZONE_BEGIN("tool.up.stroke_commit", CAT_CPU);
+	bool painted = s->stroke.ndabs > 0;
+	s->has_last_paint = true;
+	s->last_paint_x = s->stroke.last.x;
+	s->last_paint_y = s->stroke.last.y;
+	Tool t = s->drag_tool;
+	if (painted) {
+		PC_ZONE_BEGIN_ID(fd, "tool.up.fade", CAT_CPU);
+		session_record_fade(s, l, &s->stroke.pre, s->stroke.mask_mode);
+		PC_ZONE_END_ID(fd);
+	}
+	PC_ZONE_BEGIN_ID(se, "tool.up.stroke_end", CAT_CPU);
+	stroke_end(&s->stroke);
+	PC_ZONE_END_ID(se);
+	if (painted) {
+		PC_ZONE_BEGIN_ID(fx, "tool.up.fx_refresh", CAT_CPU);
+		session_refresh_layer_fx(s, doc_active_mut(d));
+		PC_ZONE_END_ID(fx);
+		PC_ZONE_BEGIN_ID(hp, "tool.up.history", CAT_CPU);
+		history_push(s, tool_name(t));
+		PC_ZONE_END_ID(hp);
+	}
+	PC_ZONE_END();
+}
+
+static void tool_up_move(Session *s) {
+	Document *d = s->doc;
+	const Layer *l = doc_active(d);
+	PC_ZONE_BEGIN("tool.up.move_commit", CAT_CPU);
+	if (s->move_group) { /* every layer of the set was shown shifted: translate each once */
+		for (int k = 0; k < s->move_n; k++) layer_commit_offset(s, doc_layer_mut(d, s->move_idx[k]));
+	} else if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
+		layer_commit_offset(s, doc_active_mut(d));
+	} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
+		session_refresh_layer_fx(s, doc_active_mut(d));
+	}
+	surface_free(&s->move_pre);
+	if (s->move_has_sel) surface_free(&s->move_sel_pre);
+	if (s->move_dx || s->move_dy) {
+		PC_ZONE_BEGIN_ID(hp, "tool.up.history", CAT_CPU);
+		history_push(s, "Move");
+		PC_ZONE_END_ID(hp);
+	}
+	PC_ZONE_END();
+}
+
 static void tool_up_impl(Session *s, double x, double y, int mods) {
 	(void)mods; /* the release itself has no modifier behaviour yet */
 	if (!s->doc || !s->dragging) return;
 	Document *d = s->doc;
-	const Layer *l = doc_active(d);
 	s->px = x;
 	s->py = y;
 	s->dragging = false;
 	if (s->cache.edit_active && cphoto_env_on("CPHOTO_FLUSH_SPLIT_ON_UP")) {
+		PC_ZONE_BEGIN("tool.up.flush", CAT_CPU);
 		Rect fl = cache_update(&s->cache, d);
 		if (!rect_is_empty(fl)) s->cache.refined = rect_union(s->cache.refined, fl);
+		PC_ZONE_END();
 	}
+	PC_ZONE_BEGIN_ID(bd, "tool.up.backdrop_end", CAT_CPU);
 	cache_backdrop_end(&s->cache);
+	PC_ZONE_END_ID(bd);
 	switch (s->drag_tool) {
-	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
-		bool painted = s->stroke.ndabs > 0;
-		s->has_last_paint = true;
-		s->last_paint_x = s->stroke.last.x;
-		s->last_paint_y = s->stroke.last.y;
-		Tool t = s->drag_tool;
-		if (painted) session_record_fade(s, l, &s->stroke.pre, s->stroke.mask_mode);
-		stroke_end(&s->stroke);
-		if (painted) {
-			session_refresh_layer_fx(s, doc_active_mut(d));
-			history_push(s, tool_name(t));
-		}
+	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
+		tool_up_paint(s);
 		break;
-	}
 	case TOOL_MOVE:
-		if (s->move_group) { /* every layer of the set was shown shifted: translate each once */
-			for (int k = 0; k < s->move_n; k++) layer_commit_offset(s, doc_layer_mut(d, s->move_idx[k]));
-		} else if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
-			layer_commit_offset(s, doc_active_mut(d));
-		} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
-			session_refresh_layer_fx(s, doc_active_mut(d));
-		}
-		surface_free(&s->move_pre);
-		if (s->move_has_sel) surface_free(&s->move_sel_pre);
-		if (s->move_dx || s->move_dy) history_push(s, "Move");
+		tool_up_move(s);
 		break;
 	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: {
 		Rect r = marquee_rect(s);

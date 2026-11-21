@@ -33,6 +33,16 @@ static __declspec(thread) bool t_in_split, t_in_chunk;
  * (that tile covers them; on 7900 layers they filled the 256 MB tree cache every frame and evicted
  * the BELOW tiles themselves: 3 hits in a 30-frame drag, each frame the whole stack again) */
 static __declspec(thread) bool t_split_fill;
+static __declspec(thread) bool t_in_refine;
+void compose_set_in_refine(bool on) { t_in_refine = on; }
+
+static CounterId kind_tick_counter(LayerKind k) {
+	static const CounterId map[] = {
+		C_KIND_RASTER_TICKS, C_KIND_GROUP_TICKS, C_KIND_ADJ_TICKS,
+		C_KIND_FILL_TICKS, C_KIND_TEXT_TICKS, C_KIND_SHAPE_TICKS, C_KIND_SMART_TICKS
+	};
+	return (unsigned)k < 7 ? map[k] : C_KIND_RASTER_TICKS;
+}
 
 /* The document rect r covers, in l's own pixel space. */
 static Rect layer_rect(Rect r, const Layer *l) {
@@ -108,6 +118,7 @@ static bool layer_touches(const Layer *l, Rect r) {
 }
 
 static void blend_src(float *out, const float *src, int w, int h, Rect r, BlendMode mode, float opacity) {
+	PC_COUNT(C_PIXELS_BLENDED, (int64_t)w * h);
 	if (mode == BLEND_PASS_THROUGH) mode = BLEND_NORMAL;
 	if (mode == BLEND_NORMAL) { compose_blend_normal_sse(out, src, w, h, opacity); return; }
 	for (int y = 0; y < h; y++) {
@@ -141,6 +152,7 @@ static void read_fx_plane(const FxPlane *p, Rect lr, int w, int h, float *dst) {
 
 static void compose_fx_planes(const FxPlane *planes, int nplanes, Rect lr, Rect r, int w, int h,
 	float layer_op, bool clipped, const float *base_alpha, bool mask_fx, const float *cov, float *src, float *out) {
+	uint64_t ft0 = g_trace_on ? plat_ticks() : 0;
 	size_t n = (size_t)w * h;
 	for (int k = 0; k < nplanes; k++) {
 		const FxPlane *p = &planes[k];
@@ -151,6 +163,7 @@ static void compose_fx_planes(const FxPlane *planes, int nplanes, Rect lr, Rect 
 		if (clipped) for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
 		blend_src(out, src, w, h, r, p->blend, op);
 	}
+	if (ft0) PC_COUNT(C_KIND_FX_TICKS, (int64_t)(plat_ticks() - ft0));
 }
 
 static bool g_cover_skip = true;
@@ -192,7 +205,10 @@ static inline int prev_bit(const uint64_t *bits, int li) {
 int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, int words) {
 	(void)words;
 	if (!g_cover_skip) return 0;
+	PC_ZONE_BEGIN("compose.first_layer", CAT_CPU);
+	int scanned = 0, res = 0;
 	for (int li = prev_bit(bits, d->nlayers - 1); li > 0; li = prev_bit(bits, li - 1)) {
+		scanned++;
 		const Layer *l = d->layers[li];
 		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->parent_id != 0) continue;
 		if (!layer_blend_if_is_default(l) || l->knockout != 0) continue;
@@ -200,17 +216,22 @@ int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, in
 		if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) continue;
 		if (l->opacity * l->fill_opacity < 1.0f) continue;
 		if (l->kind == LAYER_FILL) {
-			if (l->fill_kind == FILL_SOLID && l->fill_rgb[3] >= 1.0f && cphoto_env_on("CPHOTO_FILL_LAYERS")) { PC_COUNT(C_LAYERS_COVERED, li); return li; }
+			if (l->fill_kind == FILL_SOLID && l->fill_rgb[3] >= 1.0f && cphoto_env_on("CPHOTO_FILL_LAYERS")) {
+				PC_COUNT(C_LAYERS_COVERED, li); res = li; break;
+			}
 			continue;
 		}
 		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
 		if (surface_region_opaque(&l->pixels, lr)) {
 			PC_COUNT(C_LAYERS_COVERED, li);
-			return li;
+			res = li;
+			break;
 		}
 	}
-	return 0;
+	PC_ZONE_NOTE("scanned %d, first %d", scanned, res);
+	PC_ZONE_END();
+	return res;
 }
 
 static int first_layer(const Document *d, Rect r) { return compose_first_layer_bits(d, r, NULL, 0); }
@@ -403,6 +424,7 @@ static void compose_isolated(const Layer *l, Rect lr, Rect r, float *out, const 
 		src[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? fill : 0.0f;
 	}
 	const FxStack *st = l->fx_stack;
+	uint64_t ft0 = g_trace_on ? plat_ticks() : 0;
 	for (int k = 0; k < st->nover; k++) {
 		const FxPlane *p = &st->over[k];
 		float op = fclamp(p->opacity, 0.0f, 1.0f);
@@ -419,6 +441,7 @@ static void compose_isolated(const Layer *l, Rect lr, Rect r, float *out, const 
 		read_fx_plane(p, lr, w, h, pl);
 		blend_src(src, pl, w, h, r, p->blend, op);
 	}
+	if (ft0) PC_COUNT(C_KIND_FX_TICKS, (int64_t)(plat_ticks() - ft0));
 	for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= fminf(shape[i], 1.0f);
 	compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
 		l->opacity, shape);
@@ -506,18 +529,25 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		return;
 	}
 	if (!t_in_chunk && parent_id == 0 && start_li == 0 && t_cache && t_cache->nchunks > 0 && t_tx >= 0 && (!t_cache->edit_active || t_split_fill)) {
-		int cur = 0, start_k = 0;
+		PC_ZONE_BEGIN("compose.chunk", CAT_CPU);
+		int cur = 0, start_k = 0, used_cp = -1;
+		bool had_cand = false;
 		for (int k = t_cache->nchunks - 1; k >= 0; k--) {
 			if (t_cache->chunks[k].hi > end_li) continue;
+			had_cand = true;
 			TreeTile *ct = tree_cache_get(&t_cache->tree, t_cache->chunks[k].node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK);
 			if (ct) {
 				tree_unpack_premul_u16(out, ct->px, n);
 				tree_tile_release(ct);
 				cur = t_cache->chunks[k].hi;
 				start_k = k + 1;
+				used_cp = cur;
+				PC_COUNT(C_CHUNK_HIT, 1);
 				break;
 			}
 		}
+		if (had_cand && used_cp < 0) PC_COUNT(C_CHUNK_MISS, 1);
+		int after_cp = end_li - cur;
 		t_in_chunk = true;
 		for (int k = start_k; k < t_cache->nchunks && t_cache->chunks[k].hi <= end_li; k++) {
 			int cp = t_cache->chunks[k].hi;
@@ -525,11 +555,15 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 				compose_range_impl(d, 0, cur, cp, r, out, NULL, NULL, base_alpha, 0, bits);
 				cur = cp;
 			}
-			if (!t_split_fill)
+			if (!t_split_fill) {
 				tree_cache_put(&t_cache->tree, t_cache->chunks[k].node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK, w, h, out);
+				PC_COUNT(C_CHUNK_PUT, 1);
+			}
 		}
 		if (cur < end_li) compose_range_impl(d, 0, cur, end_li, r, out, NULL, NULL, base_alpha, 0, bits);
 		t_in_chunk = false;
+		PC_ZONE_NOTE("cp %d, layers %d", used_cp, after_cp);
+		PC_ZONE_END();
 		return;
 	}
 	for (int li = next_bit(use_bits, start_li, end_li); li < end_li; li = next_bit(use_bits, li + 1, end_li)) {
@@ -541,6 +575,9 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			base_zero = false;
 		}
 		if (!l->visible || (l->clipped && !base_visible)) continue;
+		PC_COUNT(C_LAYER_TILE_VISITS, 1);
+		if (t_in_refine) PC_COUNT(C_REFINE_LAYERS, 1);
+		uint64_t kt0 = g_trace_on ? plat_ticks() : 0;
 		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
 		if (l->kind == LAYER_RASTER && !layer_has_fx(l) && ((l->clipped && base_zero) || !layer_touches(l, lr))) {
@@ -570,6 +607,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 				}
 				cover = cov;
 			}
+			PC_COUNT(C_PIXELS_BLENDED, (int64_t)n);
 			if (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) {
 				adjust_apply(out, (int)n, &l->adjust, opacity, cover, quantum);
 			} else {
@@ -584,14 +622,17 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 					}
 				}
 			}
+			if (kt0) PC_COUNT(C_KIND_ADJ_TICKS, (int64_t)(plat_ticks() - kt0));
 			continue;
 		}
 		if (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
 			compose_group_layer(d, l, li, r, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded, depth);
+			if (kt0) PC_COUNT(C_KIND_GROUP_TICKS, (int64_t)(plat_ticks() - kt0));
 			continue;
 		}
 		if (l->kind == LAYER_FILL && !cphoto_env_on("CPHOTO_FILL_LAYERS")) continue;
 		compose_raster_layer(l, d, lr, r, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded);
+		if (kt0) PC_COUNT(kind_tick_counter(l->kind), (int64_t)(plat_ticks() - kt0));
 	}
 }
 
@@ -622,104 +663,7 @@ void compose_region_bits(const Document *d, Rect r, float *out, const uint64_t *
 void compose_region(const Document *d, Rect r, float *out) { compose_region_bits(d, r, out, NULL, 0); }
 
 /* ---- display cache ---- */
-
-/* ---- backdrop of an interactive move ---- */
-
-/* Cached layer tree splitting points for an active edit/drag on layers lo..hi:
- * keeps the composite below lo and the Normal-blended composite above edit_ab_from in premul u16
- * tree tiles, so each frame composes only lo..edit_ab_from-1 inside the enclosing group and one
- * blend per ancestor up to the root. */
-static void edit_split_start(CompCache *c, const Document *d, uint64_t gid, int lo, int hi, Rect area) {
-	c->edit_level = cache_edit_level(c, area);
-	c->edit_group = gid;
-	c->edit_lo = lo;
-	c->edit_hi = hi;
-	c->edit_ab_from = compose_flat_from_in(d, gid, hi);
-	c->edit_id = d->layers[lo]->id;
-	c->edit_active = true;
-	c->idx_edit_dirty = false;
-	c->lowres = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
-	int split_tiles = c->tw * c->th * (c->edit_ab_from < d->nlayers ? 2 : 1);
-	if (split_tiles > 192) split_tiles = 192;
-	size_t tile_px_bytes = ((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(uint16_t)) >> (2 * c->edit_level);
-	tree_cache_reserve(&c->tree, split_tiles, tile_px_bytes);
-	if (c->edit_level >= 2 && cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID")) {
-		for (int i = lo; i <= hi && i < d->nlayers; i++)
-			surface_pyr_ensure((Surface *)&d->layers[i]->pixels);
-	}
-}
-
-void cache_backdrop_begin(CompCache *c, const Document *d, int li) { cache_backdrop_begin_range(c, d, li, li); }
-
-void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi) {
-	cache_backdrop_end(c);
-	if (lo <= 0 || hi < lo || hi >= d->nlayers) return;
-	int raw_lo = lo, raw_hi = hi;
-	Rect area = cache_edit_area(d, lo, hi);
-	uint64_t gid = d->layers[lo]->parent_id;
-	bool same_group = true;
-	for (int i = lo + 1; i <= hi; i++)
-		if (d->layers[i]->parent_id != gid) { same_group = false; break; }
-	if (!same_group) gid = 0;
-	if (gid != 0) {
-		int gp = doc_find_layer_by_id(d, gid);
-		if (gp < 0) return;
-		/* Inside a pass-through group, splitting at the root is safe if needed, or at gid if isolated. */
-		const Layer *gl = d->layers[gp];
-		bool has_fx = gl->fx && gl->fx->on && gl->opacity > 0.0f && gl->fx_stack && (gl->fx_stack->next + gl->fx_stack->nover > 0);
-		if (gl->blend == BLEND_PASS_THROUGH && !has_fx) gid = 0;
-	}
-	if (gid == 0) {
-		while (lo < d->nlayers && d->layers[lo]->parent_id != 0) lo++;
-		if (lo >= d->nlayers || d->layers[lo]->clipped) return;
-		int top = hi;
-		for (int guard = 0; d->layers[top]->parent_id != 0 && guard < 32; guard++) {
-			int p = doc_find_layer_by_id(d, d->layers[top]->parent_id);
-			if (p < 0) return;
-			top = p;
-		}
-		hi = top;
-	} else {
-		while (lo < d->nlayers && d->layers[lo]->parent_id != gid) lo++;
-		if (lo >= d->nlayers || d->layers[lo]->clipped) return;
-	}
-	edit_split_start(c, d, gid, lo, hi, area);
-	cache_edit_mark_groups(c, d, raw_lo, raw_hi);
-}
-
-void cache_backdrop_end(CompCache *c) {
-	cache_async_wait(c);
-	bool defer = cphoto_env_on("CPHOTO_TILED_DISPLAY") && c->bg_dirty && !rect_is_empty(c->view_rect);
-	/* A tile the edit composed at its level already shows the final state there (a move commits
-	 * offsets the composite already showed): keep it as a preview and let the background refine
-	 * bring level 0, as for any zoomed-out edit. Marking it dirty recomposed every such tile on the
-	 * UI thread at release, the same picture again: 1.1-1.5 s per release on 7900 layers. */
-	bool keep = c->progressive && c->pending && c->dense_from == 0 && c->edit_level > 0 &&
-		cphoto_env_on("CPHOTO_KEEP_EDIT_TILES");
-	if (keep && c->edit_level > c->preview_level) { c->coarse_kept = true; c->coarse_kept_level = c->preview_level; }
-	for (int i = 0; c->edit_active && i < c->tw * c->th; i++) {
-		if (c->lowres && c->lowres[i]) {
-			if (defer && rect_is_empty(rect_isect(tile_rect(i % c->tw, i / c->tw), c->view_rect)))
-				c->bg_dirty[i] = 1;
-			else if (keep && !c->dirty[i])
-				c->pending[i] = (uint8_t)imax(c->pending[i], c->edit_level);
-			else
-				c->dirty[i] = 1;
-		}
-	}
-	uint64_t eg = c->edit_group;
-	xfree(c->lowres);
-	c->lowres = NULL;
-	c->edit_level = 0;
-	c->edit_active = false;
-	c->edit_group = 0;
-	c->edit_id = 0;
-	c->edit_lo = c->edit_hi = c->edit_ab_from = 0;
-	c->edit_raw_lo = 1; c->edit_raw_hi = 0; c->edit_nanc = 0;
-	if (eg != 0) tree_cache_inval_node_kind(&c->tree, eg, TREE_TILE_FULL);
-	tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW);
-	tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE);
-}
+/* ---- backdrop of an interactive move lives in compose_async.c ---- */
 
 /* The document rect r at pyramid level L: the pixels whose samples (x << L, y << L) fall in it. */
 static Rect rect_at_level(Rect r, int L) {

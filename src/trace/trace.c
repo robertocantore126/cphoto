@@ -185,6 +185,12 @@ static const char *COUNTER_NAMES[C_COUNT] = {
 	"dabs", "stroke pixels", "canvas pixels", "thumb pixels",
 	"text hit", "text miss", "text evict", "text fallback", "canvas full", "canvas partial", "canvas mismatch",
 	"allocs", "frees", "alloc bytes",
+	"layer-tile visits", "pixels blended",
+	"chunk hit", "chunk miss", "chunk put",
+	"tree evict full", "tree evict below", "tree evict above", "tree evict chunk",
+	"refine tiles", "refine layers",
+	"kind raster ticks", "kind fill ticks", "kind text ticks", "kind shape ticks",
+	"kind smart ticks", "kind adj ticks", "kind group ticks", "kind fx ticks",
 };
 
 void trace_count(CounterId c, int64_t n) { plat_add64(&g_count_frame[c], n); }
@@ -348,6 +354,10 @@ static void write_sample_events(FILE *f, const FrameSample *s, uint64_t t0) {
 		ts, s->counters[C_TEXT_HIT], s->counters[C_TEXT_MISS], s->counters[C_TEXT_EVICT], s->counters[C_TEXT_FALLBACK]);
 	fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"allocations\",\"ts\":%.3f,\"args\":{\"allocs\":%lld,\"frees\":%lld,\"bytes\":%lld}}",
 		ts, s->counters[C_ALLOCS], s->counters[C_FREES], s->counters[C_ALLOC_BYTES]);
+	fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"compose work\",\"ts\":%.3f,\"args\":{\"layer visits\":%lld,\"px blended\":%lld,\"chunk hit\":%lld,\"chunk miss\":%lld,\"chunk put\":%lld,\"refine tiles\":%lld,\"refine layers\":%lld}}",
+		ts, s->counters[C_LAYER_TILE_VISITS], s->counters[C_PIXELS_BLENDED], s->counters[C_CHUNK_HIT], s->counters[C_CHUNK_MISS], s->counters[C_CHUNK_PUT], s->counters[C_REFINE_TILES], s->counters[C_REFINE_LAYERS]);
+	fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"tree cache\",\"ts\":%.3f,\"args\":{\"bytes\":%.0f,\"evict full\":%lld,\"evict below\":%lld,\"evict above\":%lld,\"evict chunk\":%lld}}",
+		ts, s->gauges[G_TREE_CACHE_BYTES], s->counters[C_TREE_EVICT_FULL], s->counters[C_TREE_EVICT_BELOW], s->counters[C_TREE_EVICT_ABOVE], s->counters[C_TREE_EVICT_CHUNK]);
 	fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"memory MB\",\"ts\":%.3f,\"args\":{", ts);
 	for (int m = 0; m < MEM_COUNT; m++) fprintf(f, "\"%s\":%.2f,", mem_tag_name((MemTag)m), s->mem_live[m] / 1048576.0);
 	fprintf(f, "\"process private\":%.2f}}", s->process_private / 1048576.0);

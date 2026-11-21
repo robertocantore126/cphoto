@@ -27,6 +27,7 @@ float *compose_scratch(size_t nfloats);
 /* Skipping layers hidden under an opaque Normal layer at 100% (on by default). Off only for the
  * differential gate that compares both paths. */
 void compose_set_cover_skip(bool on);
+void compose_set_in_refine(bool on);
 void compose_blend_normal_sse(float *out, const float *src, int w, int h, float opacity);
 void compose_store_premul_rgba8(uint8_t *base, int stride, int ox, int oy, int w, int h, const float *buf);
 
