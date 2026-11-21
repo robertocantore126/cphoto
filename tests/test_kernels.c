@@ -115,6 +115,42 @@ int main(void) {
 		xfree(q_k2); xfree(q_gen); xfree(out_k2); xfree(out_gen); xfree(src8); xfree(mask8); xfree(src_f);
 	}
 
+	/* 4b. Verify K5 compose_blend_batch_rgba8_over_f32 (4 layers) vs one-by-one */
+	{
+		float *out_b = xmalloc(n * 4 * sizeof(float));
+		float *out_1 = xmalloc(n * 4 * sizeof(float));
+		uint8_t *sbuf[4];
+		BatchLayer bl[4];
+		Rect full = rect_make(0, 0, W, H);
+		for (size_t i = 0; i < n; i++) {
+			out_b[i * 4 + 0] = out_1[i * 4 + 0] = (float)((i * 11) % 100) / 100.0f;
+			out_b[i * 4 + 1] = out_1[i * 4 + 1] = (float)((i * 23) % 100) / 100.0f;
+			out_b[i * 4 + 2] = out_1[i * 4 + 2] = (float)((i * 37) % 100) / 100.0f;
+			out_b[i * 4 + 3] = out_1[i * 4 + 3] = (i % 5 == 0) ? 0.0f : 0.4f;
+		}
+		for (int k = 0; k < 4; k++) {
+			sbuf[k] = xmalloc(n * 4);
+			for (size_t i = 0; i < n; i++) {
+				sbuf[k][i * 4 + 0] = (uint8_t)((i * (17 + k * 7) + k * 19) & 255);
+				sbuf[k][i * 4 + 1] = (uint8_t)((i * (31 + k * 5) + k * 41) & 255);
+				sbuf[k][i * 4 + 2] = (uint8_t)((i * (53 + k * 3) + k * 67) & 255);
+				sbuf[k][i * 4 + 3] = ((i + k) % 4 == 0) ? 0 : (uint8_t)((i * 29 + k * 51) & 255);
+			}
+			Rect sr = rect_make(k * 5, k * 2, W - (3 - k) * 4, H - (3 - k) * 2);
+			float op = 0.45f + 0.15f * k;
+			bl[k] = (BatchLayer){ sbuf[k], W, 0, 0, sr, op * (1.0f / 255.0f) };
+			compose_blend_rgba8_over_f32(out_1 + ((size_t)sr.y0 * W + sr.x0) * 4, W,
+				sbuf[k] + ((size_t)sr.y0 * W + sr.x0) * 4, W, NULL, 0, rect_w(sr), rect_h(sr), op);
+		}
+		compose_blend_batch_rgba8_over_f32(out_b, W, full, bl, 4);
+		uint8_t *qb = xmalloc(n * 4), *q1 = xmalloc(n * 4);
+		compose_store_premul_rgba8(qb, W, 0, 0, W, H, out_b);
+		compose_store_premul_rgba8(q1, W, 0, 0, W, H, out_1);
+		check(memcmp(qb, q1, n * 4) == 0, "K5 compose_blend_batch_rgba8_over_f32 matches one-by-one 8-bit exact");
+		xfree(qb); xfree(q1); xfree(out_b); xfree(out_1);
+		for (int k = 0; k < 4; k++) xfree(sbuf[k]);
+	}
+
 	/* 5. Verify parallel Gaussian & Box blur filters */
 	float *fout = xmalloc(n * 4 * sizeof(float));
 	FilterParams fp = { FILTER_GAUSSIAN_BLUR, 2.5f, 0.0f, 0.0f, 1, false, false };

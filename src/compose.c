@@ -613,6 +613,10 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			base_zero = false;
 		}
 		if (!l->visible || (l->clipped && !base_visible)) continue;
+		if (!t_shift && !l->clipped) {
+			int batch_end = compose_try_batch_run(d, parent_id, li, end_li, r, out, t_in_refine);
+			if (batch_end >= li) { li = batch_end; base_visible = true; base_loaded = false; base_zero = false; continue; }
+		}
 		PC_COUNT(C_LAYER_TILE_VISITS, 1);
 		if (t_in_refine) PC_COUNT(C_REFINE_LAYERS, 1);
 		uint64_t kt0 = g_trace_on ? plat_ticks() : 0;
