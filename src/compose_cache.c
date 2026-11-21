@@ -48,6 +48,7 @@ void cache_init(CompCache *c, int w, int h) {
 
 void cache_free(CompCache *c) {
 	cache_async_stop(c);
+	cache_hist_free(c);
 	cache_backdrop_end(c);
 	tree_cache_free(&c->tree);
 	comp_tile_cache_free(c);
@@ -794,5 +795,6 @@ Rect cache_update(CompCache *c, const Document *d) {
 	}
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
 	cache_refresh_mips(c, L, changed); c->generation++; PC_ZONE_END();
+	if (L == 0 && !c->slice_pending && !c->edit_active && c->hist_cur_id) cache_hist_save(c, d, c->hist_cur_id);
 	return rect_union(changed, extra);
 }

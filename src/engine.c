@@ -206,9 +206,11 @@ static void history_push_impl(Session *s, const char *label) {
 		s->nhist--;
 	}
 	doc_clone_into(&s->hist[s->nhist].doc, s->doc);
+	s->hist[s->nhist].id = next_id();
 	snprintf(s->hist[s->nhist].label, sizeof s->hist[s->nhist].label, "%s", label);
 	s->hist_pos = s->nhist;
 	s->nhist++;
+	s->cache.hist_cur_id = s->hist[s->hist_pos].id;
 	s->active_snap = -1;
 	s->modified = true;
 	s->edit_serial++;
@@ -226,6 +228,8 @@ void history_amend(Session *s) {
 	if (!s->doc || s->nhist <= 0 || s->hist_pos != s->nhist - 1) return;
 	doc_free_fields(&s->hist[s->hist_pos].doc);
 	doc_clone_into(&s->hist[s->hist_pos].doc, s->doc);
+	s->hist[s->hist_pos].id = next_id();
+	s->cache.hist_cur_id = s->hist[s->hist_pos].id;
 	s->edit_serial++;
 }
 
@@ -233,6 +237,7 @@ static void restore(Session *s, int pos) {
 	PC_ZONE_BEGIN("history.restore", CAT_CPU);
 	PC_ZONE_NOTE("to state %d \"%s\" from %d, %d layers", pos, s->hist[pos].label, s->hist_pos, s->doc->nlayers);
 	Document *cur = s->doc;
+	if (s->hist_pos >= 0 && s->hist_pos < s->nhist) cache_hist_save(&s->cache, cur, s->hist[s->hist_pos].id);
 	Document old = *cur;
 	doc_clone_into(cur, &s->hist[pos].doc);
 	/* name and path belong to the file, not to the history state */
@@ -240,10 +245,11 @@ static void restore(Session *s, int pos) {
 	memcpy(cur->path, old.path, sizeof cur->path);
 	if (old.w != cur->w || old.h != cur->h || old.mode != cur->mode || old.depth != cur->depth)
 		session_resize_cache(s);
-	else
+	else if (!cache_hist_try_swap(&s->cache, cur, s->hist[pos].id))
 		session_invalidate_diff(s, &old, cur);
 	doc_free_fields(&old);
 	s->hist_pos = pos;
+	s->cache.hist_cur_id = s->hist[pos].id;
 	s->edit_serial++;
 	s->active_snap = -1;
 	s->sel_changed = true;

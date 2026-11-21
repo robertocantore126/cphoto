@@ -66,6 +66,14 @@ typedef struct {
 } CompRun;
 
 typedef struct {
+	uint64_t hist_id, doc_id;
+	int w, h;
+	uint8_t *lvl0;
+	size_t bytes;
+	bool valid;
+} HistCacheSlot;
+
+typedef struct {
 	const void *ptr;
 	uint64_t id, gen, px_ver, mask_ver, parent_id, meta_hash;
 	int ox, oy;
@@ -143,6 +151,10 @@ typedef struct {
 	uint64_t id_doc_id, id_inval_calls, id_last_inval_calls;
 	int id_w, id_h, id_mode, id_depth, id_nlayers, id_cap;
 	LayerIdent *id_snap;
+	/* H5: 2-slot history display cache swap ring */
+	HistCacheSlot hist_snap[2];
+	uint64_t hist_cur_id;
+	int hist_next;
 	void *async;       /* CompAsync*: off-UI-thread background refinement worker */
 } CompCache;
 
@@ -169,6 +181,10 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms);
 void cache_refine_all(CompCache *c, const Document *d);
 void cache_ensure_index(CompCache *c, const Document *d);
 void cache_validate_identity(CompCache *c, const Document *d);
+void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id);
+bool cache_hist_try_swap(CompCache *c, const Document *d, uint64_t hist_id);
+void cache_hist_free(CompCache *c);
+void cache_refresh_mips(CompCache *c, int from_level, Rect r);
 void cache_split_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
 void cache_set_skip_manual_inval(bool on);
 bool cache_skip_manual_inval(void);

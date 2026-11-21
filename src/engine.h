@@ -33,7 +33,7 @@ const char *tool_name(Tool t);
 const char *tool_icon(Tool t);   /* PhotoCraft icon id (assets/icons/<id>.svg) */
 const char *tool_key(Tool t);    /* shortcut letter */
 
-typedef struct { Document doc; char label[64]; } HistState;
+typedef struct { Document doc; uint64_t id; char label[64]; } HistState;
 typedef struct { Document *doc; char name[64]; } HistSnapshot;
 
 #define HISTORY_STATES 50

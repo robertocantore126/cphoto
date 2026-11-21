@@ -221,6 +221,26 @@ int main(void) {
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	check(diff_levels_vs_ref(&s) == 0, "C4 editing inside a run invalidates it (0 staleness)");
 
+	/* H5: undo/redo chains as cache swaps on 1200-layer fixture */
+	fixture_build_mixed(&s, 256, 512, 1200, 0x45001u);
+	s.cache.progressive = false;
+	cache_invalidate_all(&s.cache);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	int hli = find_unclipped_root_near(s.doc, 600);
+	layer_set_opacity(&s, hli, 0.4f, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	layer_set_visible(&s, hli, false);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	history_undo(&s);
+	check(rect_is_empty(cache_update(&s.cache, s.doc)), "H5 undo swaps cached display buffer with 0 tiles composed");
+	check(diff_levels_vs_ref(&s) == 0, "H5 post-undo composite matches reference (0 staleness)");
+	history_redo(&s);
+	check(rect_is_empty(cache_update(&s.cache, s.doc)), "H5 redo swaps cached display buffer with 0 tiles composed");
+	check(diff_levels_vs_ref(&s) == 0, "H5 post-redo composite matches reference (0 staleness)");
+	history_undo(&s); history_undo(&s);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(diff_levels_vs_ref(&s) == 0, "H5 multi-step undo chain matches reference (0 staleness)");
+
 	session_close_document(&s);
 	printf("test_chunks: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;
