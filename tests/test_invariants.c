@@ -175,8 +175,12 @@ static void check_command(const Command *c, bool with_sel) {
 
 static bool tool_is_view_only(Tool t) { return t == TOOL_HAND || t == TOOL_ZOOM || t == TOOL_ROTATE_VIEW; }
 
+/* Tools that commit immediately on mouse-down (as in Photoshop), so a cancel after the press cannot undo them. */
+static bool tool_acts_on_press(Tool t) { return t == TOOL_BUCKET || t == TOOL_WAND; }
+
 /* down, a few moves across the selection edge, then cancel: nothing may remain */
 static void check_cancel(Tool t) {
+	if (tool_acts_on_press(t)) return;
 	fixture(true);
 	char who[64];
 	snprintf(who, sizeof who, "tool %s", tool_name(t));
