@@ -14,6 +14,9 @@
 #include "io.h"
 #include "plat.h"
 #include "trace/trace.h"
+#include "doc_text.h"
+#include "filters.h"
+#include "plat_dwrite_win32.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <math.h>
@@ -24,6 +27,12 @@
 static Session g_s;
 static uint64_t g_limit_mb;
 static double g_worst_frame;
+
+/* text layers render through DirectWrite, as in the app (the engine asks Services for it) */
+static bool probe_rasterize(void *app, const TextData *td, float dpi, uint8_t **rgba, int *w, int *h, int *x, int *y) {
+	(void)app;
+	return plat_text_rasterize(td, dpi, rgba, w, h, x, y);
+}
 
 static double ms_since(uint64_t t0) { return (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq(); }
 
@@ -432,7 +441,310 @@ static int extend_and_time(int argc, char **argv) {
 	return 0;
 }
 
+/* ---- --mixed: every layer kind cphoto has, so a PSB of N items stresses the reader and writer ----
+ * Content goes into one of 64 cells (4 x 16 on a tall canvas, 8 x 8 on a square one). Kinds cycle:
+ * raster (all blend modes, opacity, fill, masks), text (point and box), shapes, solid/gradient/pattern
+ * fill layers, the 15 adjustments Photoshop also has (some masked by a selection, some clipped),
+ * layer styles of 1-3 effects (also on text and shapes), smart objects (some with a smart filter, some
+ * "via copy"), hidden, locked and clipped layers; every ~60 items a group (pass-through, normal at
+ * reduced opacity, multiply), every 4 groups a group of them. cphoto writes text, shapes, fills and
+ * smart objects to PSD as pixels; groups, masks, adjustments and effects as Photoshop's own records. */
+static int g_cw, g_ch, g_cols;
+
+static void cell_box(int n, double *x0, double *y0, double *bw, double *bh) {
+	int c = (n * 37) % 64;
+	double cx = (c % g_cols) * (double)g_cw, cy = (c / g_cols) * (double)g_ch;
+	*bw = g_cw * (0.15 + 0.45 * rnd()); *bh = g_ch * (0.15 + 0.45 * rnd());
+	*x0 = cx + rnd() * (g_cw - *bw); *y0 = cy + rnd() * (g_ch - *bh);
+}
+
+static void marquee(Tool t, double x0, double y0, double w, double h) {
+	session_set_tool(&g_s, t);
+	tool_down(&g_s, x0, y0, 1.0f, 0);
+	tool_move(&g_s, x0 + w, y0 + h, 1.0f, 0);
+	tool_up(&g_s, x0 + w, y0 + h, 0);
+}
+
+static void random_colors(void) {
+	for (int k = 0; k < 3; k++) { g_s.fg[k] = (float)rnd(); g_s.bg[k] = (float)rnd(); }
+	g_s.fg[3] = g_s.bg[3] = 1;
+}
+
+/* a raster layer: a dithered gradient in a box of its cell; returns its index */
+static int mixed_raster(int n) {
+	double x0, y0, w, h;
+	cell_box(n, &x0, &y0, &w, &h);
+	cmd_run(&g_s, "layer.new");
+	random_colors();
+	marquee(n % 3 == 1 ? TOOL_ELLIPSE_MARQUEE : TOOL_RECT_MARQUEE, x0, y0, w, h);
+	session_set_tool(&g_s, TOOL_GRADIENT);
+	g_s.grad.type = (GradientType)(n % 5);
+	g_s.grad.preset = n % 3 == 0 ? 1 : 0;
+	tool_down(&g_s, x0, y0, 1.0f, 0);
+	tool_up(&g_s, x0 + w, y0 + h, 0);
+	cmd_run(&g_s, "select.deselect");
+	g_s.grad.type = GRAD_LINEAR;
+	return g_s.doc->active;
+}
+
+static void mixed_mask(int n) {
+	double x0, y0, w, h;
+	cell_box(n, &x0, &y0, &w, &h);
+	marquee(TOOL_ELLIPSE_MARQUEE, x0, y0, w, h);
+	layer_add_mask(&g_s, false);
+	cmd_run(&g_s, "select.deselect");
+	g_s.mask_edit = false;
+}
+
+static void mixed_fx(int i, int n) {
+	static const FxKind fxk[] = { FX_DROP_SHADOW, FX_OUTER_GLOW, FX_STROKE, FX_BEVEL, FX_INNER_SHADOW, FX_SATIN,
+		FX_INNER_GLOW, FX_GRADIENT_OVERLAY, FX_COLOR_OVERLAY };
+	Fx fx;
+	memset(&fx, 0, sizeof fx);
+	for (int k = 0; k < 1 + n % 3; k++) {
+		FxEffect *e = fx_ensure_kind(&fx, fxk[(n + k * 4) % 9]);
+		if (!e) continue;
+		e->size = e->kind == FX_STROKE ? 2.0f + (float)rnd() * 4.0f : 4.0f + (float)rnd() * 12.0f;
+		e->distance = 2.0f + (float)rnd() * 10.0f;
+		e->rgb[0] = (float)rnd(); e->rgb[1] = (float)rnd(); e->rgb[2] = (float)rnd();
+	}
+	layer_fx_set(&g_s, i, &fx, true);
+}
+
+static void mixed_text(int n) {
+	double x0, y0, w, h;
+	cell_box(n, &x0, &y0, &w, &h);
+	TextData td;
+	text_data_init(&td);
+	td.x = (float)x0; td.y = (float)y0;
+	td.font_size = 10.0f + (float)(n % 15);
+	if (n % 3 == 0) td.wrap_width = (float)w;
+	char buf[96];
+	snprintf(buf, sizeof buf, n % 3 == 0 ? "Note %d: box text that wraps inside its width" : "Label %d", n);
+	text_set_plain(&td, buf);
+	layer_new_text(&g_s, &td);
+	text_data_free(&td);
+}
+
+static void mixed_shape(int n) {
+	static const ShapeKind kinds[] = { SHAPE_RECT, SHAPE_ELLIPSE, SHAPE_POLYGON, SHAPE_STAR, SHAPE_TRIANGLE };
+	double x0, y0, w, h;
+	cell_box(n, &x0, &y0, &w, &h);
+	ShapeData sd;
+	memset(&sd, 0, sizeof sd);
+	sd.kind = kinds[n % 5];
+	sd.x = (float)x0; sd.y = (float)y0; sd.w = (float)w; sd.h = (float)h;
+	sd.sides = 5 + n % 4; sd.inner_ratio = 0.5f; sd.corner_r = n % 2 ? 6.0f : 0.0f;
+	sd.fill_kind = 1;
+	sd.fill_rgb[0] = (float)rnd(); sd.fill_rgb[1] = (float)rnd(); sd.fill_rgb[2] = (float)rnd(); sd.fill_rgb[3] = 1;
+	if (n % 3 == 0) { sd.stroke_kind = 1; sd.stroke_width = 2; sd.stroke_rgb[3] = 1; }
+	layer_new_shape(&g_s, &sd, "shape");
+}
+
+static void mixed_fill(int n) {
+	double x0, y0, w, h;
+	cell_box(n, &x0, &y0, &w, &h);
+	marquee(n % 2 ? TOOL_ELLIPSE_MARQUEE : TOOL_RECT_MARQUEE, x0, y0, w, h);
+	float rgba[4] = { (float)rnd(), (float)rnd(), (float)rnd(), 1 };
+	layer_new_fill(&g_s, (FillKind)(n % 3), rgba, NULL, n % 4, 0.5f + (float)(n % 3) * 0.25f, (float)(n % 90));
+	cmd_run(&g_s, "select.deselect");
+}
+
+static const AdjustKind MIXED_ADJ[] = { ADJ_BRIGHTNESS_CONTRAST, ADJ_LEVELS, ADJ_CURVES, ADJ_EXPOSURE, ADJ_VIBRANCE,
+	ADJ_HUE_SATURATION, ADJ_COLOR_BALANCE, ADJ_BLACK_WHITE, ADJ_PHOTO_FILTER, ADJ_CHANNEL_MIXER, ADJ_INVERT,
+	ADJ_POSTERIZE, ADJ_THRESHOLD, ADJ_GRADIENT_MAP, ADJ_SELECTIVE_COLOR };
+
+static void mixed_adjustment(int n) {
+	if (n % 3 == 0) { double x0, y0, w, h; cell_box(n, &x0, &y0, &w, &h); marquee(TOOL_ELLIPSE_MARQUEE, x0, y0, w, h); }
+	layer_new_adjustment(&g_s, MIXED_ADJ[n % 15]);
+	cmd_run(&g_s, "select.deselect");
+	layer_set_opacity(&g_s, g_s.doc->active, 0.4f + 0.6f * (float)rnd(), true);
+}
+
+static void mixed_smart(int n, bool via_copy) {
+	int i = mixed_raster(n);
+	if (!layer_convert_to_smart(&g_s, i)) return;
+	if (n % 2 == 0) {
+		FilterExParams ep;
+		filter_ex_defaults(n % 4 ? FILTER_GAUSSIAN_BLUR : FILTER_ADD_NOISE, &ep);
+		ep.base.radius = 2.0f; ep.base.amount = 8.0f;
+		layer_smart_add_filter(&g_s, g_s.doc->active, (int)ep.base.kind, n % 4 ? "Gaussian Blur" : "Add Noise", &ep, sizeof ep);
+	}
+	if (via_copy) layer_new_smart_via_copy(&g_s, g_s.doc->active);
+}
+
+/* One item (or two: a clipped adjustment, a smart object via copy) of the cycle. `room` is how many
+ * layers may still be added, so the document lands on exactly the target. */
+static void mixed_item(int n, int room) {
+	static const BlendMode modes[] = { BLEND_NORMAL, BLEND_MULTIPLY, BLEND_SCREEN, BLEND_OVERLAY, BLEND_SOFT_LIGHT,
+		BLEND_HARD_LIGHT, BLEND_COLOR_DODGE, BLEND_COLOR_BURN, BLEND_LINEAR_BURN, BLEND_LINEAR_DODGE, BLEND_DARKEN,
+		BLEND_LIGHTEN, BLEND_DIFFERENCE, BLEND_EXCLUSION, BLEND_HUE, BLEND_SATURATION, BLEND_COLOR, BLEND_LUMINOSITY,
+		BLEND_VIVID_LIGHT, BLEND_LINEAR_LIGHT, BLEND_PIN_LIGHT, BLEND_HARD_MIX, BLEND_SUBTRACT, BLEND_DIVIDE,
+		BLEND_DARKER_COLOR, BLEND_LIGHTER_COLOR, BLEND_DISSOLVE };
+	int kind = room < 2 ? 0 : n % 20, i;
+	switch (kind) {
+	case 6: mixed_text(n); break;
+	case 7: mixed_shape(n); break;
+	case 8: mixed_fill(n); break;
+	case 9: mixed_adjustment(n); break;
+	case 10: mixed_raster(n); layer_new_adjustment(&g_s, MIXED_ADJ[(n / 20) % 15]); cmd_run(&g_s, "layer.clippingMask"); break;
+	case 11: i = mixed_raster(n); mixed_fx(i, n / 20); break;
+	case 12: mixed_smart(n, false); break;
+	case 13: if (room >= 3) mixed_smart(n, true); else mixed_smart(n, false); break;
+	case 14: i = mixed_raster(n); layer_set_visible(&g_s, i, false); break;
+	case 15: i = mixed_raster(n); doc_layer_mut(g_s.doc, i)->locks.pixels = n % 40 == 15; doc_layer_mut(g_s.doc, i)->locks.transparent = n % 40 != 15; break;
+	case 16: mixed_raster(n); cmd_run(&g_s, "layer.clippingMask"); break;
+	case 17: mixed_text(n); mixed_fx(g_s.doc->active, n / 20); break;
+	case 18: mixed_shape(n); mixed_fx(g_s.doc->active, n / 20 + 1); break;
+	default:
+		i = mixed_raster(n);
+		layer_set_blend(&g_s, i, modes[(n / 2) % 27]);
+		if (n % 3 == 2) layer_set_opacity(&g_s, i, 0.35f + 0.65f * (float)rnd(), true);
+		if (n % 4 == 0) layer_set_fill(&g_s, i, 0.6f, true);
+		if (n % 5 == 0) mixed_mask(n);
+		break;
+	}
+}
+
+/* Items until the document has `target` layers: a group every ~60, a group of the last 4 groups every 4th. */
+static void mixed_items(int target, int *n) {
+	int groups = 0, block_first = g_s.doc->nlayers, group4_first = block_first;
+	double slow = 0;
+	while (g_s.doc->nlayers < target) {
+		uint64_t t = plat_ticks();
+		mixed_item(*n, target - g_s.doc->nlayers);
+		(*n)++;
+		if (g_s.doc->nlayers - block_first >= 60 && g_s.doc->nlayers < target) {
+			if (groups % 4 == 0) group4_first = block_first;
+			group_block(block_first, g_s.doc->nlayers - 1, groups);
+			groups++;
+			if (groups % 4 == 0 && g_s.doc->nlayers < target) group_block(group4_first, g_s.doc->nlayers - 1, groups + 1000);
+			block_first = g_s.doc->nlayers;
+		}
+		double ms = ms_since(t);
+		if (ms > slow) slow = ms;
+		guard("building");
+	}
+	printf("  items made %d, slowest %.0f ms\n", *n, slow);
+}
+
+/* Each copy of the seed gets its locks back (duplicating clears them), its own group blend and
+ * opacity, a few repainted rasters and a few hidden or re-blended layers. */
+static void mixed_vary(int unit) {
+	(void)unit;
+	int tops[256], ntop = 0;
+	for (int i = 1; i < g_s.doc->nlayers && ntop < 256; i++) {
+		const Layer *l = g_s.doc->layers[i];
+		if (l->kind == LAYER_GROUP && l->parent_id == 0) tops[ntop++] = i;
+	}
+	if (ntop < 2) return;
+	int lo0 = doc_group_span(g_s.doc, tops[0]), cnt = tops[0] - lo0 + 1, painted = 0;
+	for (int u = 1; u < ntop; u++) {
+		int top = tops[u], lo = doc_group_span(g_s.doc, top);
+		if (top - lo + 1 != cnt) continue;
+		for (int k = 0; k < cnt; k++) {
+			Layer *l = doc_layer_mut(g_s.doc, lo + k);
+			if (l->kind != LAYER_RASTER || l->locks.pixels || l->locks.transparent || !l->visible || rnd() > 0.05) continue;
+			double x0, y0, w, h;
+			cell_box(u * 131 + k, &x0, &y0, &w, &h);
+			g_s.doc->active = lo + k;
+			layer_select(&g_s, lo + k);
+			random_colors();
+			marquee(TOOL_RECT_MARQUEE, x0, y0, w, h);
+			session_set_tool(&g_s, TOOL_GRADIENT);
+			g_s.grad.type = (GradientType)((u + k) % 5);
+			tool_down(&g_s, x0, y0, 1.0f, 0);
+			tool_up(&g_s, x0 + w, y0 + h, 0);
+			cmd_run(&g_s, "select.deselect");
+			painted++;
+		}
+		for (int k = 0; k < cnt; k++) {
+			const Layer *s = g_s.doc->layers[lo0 + k];
+			Layer *l = doc_layer_mut(g_s.doc, lo + k);
+			l->locks = s->locks;
+			if (l->kind != LAYER_GROUP && rnd() < 0.03) layer_set_visible(&g_s, lo + k, false);
+			else if (l->kind == LAYER_RASTER && rnd() < 0.05) layer_set_blend(&g_s, lo + k, (BlendMode)(1 + (u + k) % 20));
+		}
+		char name[64];
+		snprintf(name, sizeof name, "unit %d", u);
+		layer_rename(&g_s, top, name);
+		if (u % 3 == 1) { layer_set_blend(&g_s, top, BLEND_NORMAL); layer_set_opacity(&g_s, top, 0.5f + 0.5f * (float)rnd(), true); }
+		else if (u % 3 == 2) layer_set_blend(&g_s, top, (BlendMode)(1 + u % 20));
+		guard("varying");
+	}
+	g_s.grad.type = GRAD_LINEAR;
+	printf("  varied %d copies, %d rasters repainted\n", ntop - 1, painted);
+}
+
+/* --mixed w h n [limit_mb budget_mb out_dir]: builds n items (layers and groups, the Background
+ * counted), times them, saves .pcc and .psb and reopens both (timed_suite). */
+static int mixed_and_time(int argc, char **argv) {
+	int w = atoi(argv[2]), h = atoi(argv[3]), want = atoi(argv[4]);
+	g_limit_mb = argc > 5 ? (uint64_t)atoll(argv[5]) : 6500;
+	int64_t budget_mb = argc > 6 ? atoll(argv[6]) : 2000;
+	const char *dir = argc > 7 ? argv[7] : "E:\\cphoto-stress";
+	par_init(); io_init(); trace_init(); trace_set_enabled(true);
+	CreateDirectoryW(L"E:\\cphoto-scratch", NULL);
+	CreateDirectoryA(dir, NULL);
+	if (budget_mb > 0 && !spill_configure(L"E:\\cphoto-scratch", budget_mb << 20)) { SpillStats ss; spill_stats(&ss); printf("scratch: %s\n", ss.last_error); }
+	session_init(&g_s, (Services){ .rasterize_text = probe_rasterize });
+	g_s.grad.non_destructive = false;
+	g_s.grad.dither = true;
+	printf("probe_giant --mixed: %dx%d, %d items, limit %llu MB private, tile budget %lld MB, %d threads\n", w, h, want,
+		(unsigned long long)g_limit_mb, (long long)budget_mb, par_threads());
+	uint64_t t = plat_ticks();
+	session_new_document(&g_s, w, h, 0, "giant-mixed");
+	g_cols = h > w ? 4 : 8;
+	g_cw = w / g_cols; g_ch = h / (64 / g_cols);
+	fit_view();
+	line("new document", ms_since(t));
+	/* As in the Photoshop builder: one seed unit (a top group of every kind) made item by item, then
+	 * doubled by duplicating every top group (copies share tiles, so this is cheap), then each copy
+	 * varied so the units differ where it counts, then topped up item by item to the exact count. */
+	uint64_t t_all = plat_ticks();
+	int unit = (want - 1) / 64;
+	if (unit < 2) unit = want - 1;
+	int n = 0;
+	mixed_items(1 + unit - 1, &n);                          /* the seed's items; the last slot is its group */
+	group_block(1, g_s.doc->nlayers - 1, 1);
+	line("seed unit", ms_since(t_all));
+	int units = 1;
+	while (1 + 2 * units * (unit) <= want) {
+		t = plat_ticks();
+		for (int i = g_s.doc->nlayers - 1; i >= 1; i--) {
+			const Layer *l = g_s.doc->layers[i];
+			if (l->kind == LAYER_GROUP && l->parent_id == 0) { layer_group_duplicate(&g_s, i); i = doc_group_span(g_s.doc, i); }
+		}
+		units *= 2;
+		char buf[64];
+		snprintf(buf, sizeof buf, "double -> %d units, %d items", units, g_s.doc->nlayers);
+		line(buf, ms_since(t));
+		guard("doubling");
+	}
+	t = plat_ticks();
+	mixed_vary(unit);
+	line("vary copies", ms_since(t));
+	guard("varying");
+	t = plat_ticks();
+	mixed_items(want, &n);
+	line("top up", ms_since(t));
+	double build = ms_since(t_all);
+	int count[8] = { 0 };
+	for (int i = 0; i < g_s.doc->nlayers; i++) count[g_s.doc->layers[i]->kind]++;
+	printf("built %d items in %.1f s: raster %d, group %d, adjustment %d, fill %d, text %d, shape %d, smart %d\n",
+		g_s.doc->nlayers, build / 1000, count[LAYER_RASTER], count[LAYER_GROUP], count[LAYER_ADJUSTMENT],
+		count[LAYER_FILL], count[LAYER_TEXT], count[LAYER_SHAPE], count[LAYER_SMART]);
+	line("composite after building", settle());
+	wchar_t wdir[300], pcc[300], psb[300];
+	MultiByteToWideChar(CP_UTF8, 0, dir, -1, wdir, 300);
+	swprintf(pcc, 300, L"%s\\giant-mixed-%dx%d-%d.pcc", wdir, w, h, want);
+	swprintf(psb, 300, L"%s\\giant-mixed-%dx%d-%d.psb", wdir, w, h, want);
+	timed_suite(pcc, psb);
+	return 0;
+}
+
 int main(int argc, char **argv) {
+	if (argc >= 5 && !strcmp(argv[1], "--mixed")) return mixed_and_time(argc, argv);
 	if (argc >= 4 && !strcmp(argv[1], "--extend")) return extend_and_time(argc, argv);
 	if (argc >= 4 && !strcmp(argv[1], "--drag")) { /* --drag file level [budget_mb]: a Move drag as the app does it at that view level */
 		par_init(); io_init(); trace_init(); trace_set_enabled(true);
