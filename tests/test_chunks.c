@@ -175,6 +175,24 @@ int main(void) {
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	check(diff_levels_vs_ref(&s) == 0, "C3 post-drag 4 after edit above has 0 staleness");
 
+	/* C5: background refine through cached checkpoints on 1200-layer fixture */
+	fixture_build_mixed(&s, 256, 512, 1200, 0xC5001u);
+	s.cache.progressive = false;
+	cache_invalidate_all(&s.cache);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	/* Mark tiles pending at level 1 and kick async refine; must hit cached chunks and match ref */
+	long rch0 = s.cache.tree.chunk_hits;
+	if (s.cache.pending) {
+		s.cache.pending[0] = 1;
+		s.cache.pending[1] = 1;
+	}
+	cache_async_kick(&s.cache, s.doc);
+	for (int t = 0; t < 2000 && (cache_async_busy(&s.cache) || cache_refine_pending(&s.cache)); t++) plat_sleep(1);
+	cache_async_take_refined(&s.cache);
+	check(!cache_refine_pending(&s.cache) && s.cache.tree.chunk_hits > rch0,
+		"C5 async refine hits cached checkpoints on 1200-layer fixture");
+	check(diff_levels_vs_ref(&s) == 0, "C5 post-refine composite matches reference at levels 0 and 1");
+
 	session_close_document(&s);
 	printf("test_chunks: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

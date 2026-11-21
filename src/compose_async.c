@@ -612,6 +612,7 @@ void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi)
 
 void cache_backdrop_end(CompCache *c) {
 	cache_async_wait(c);
+	if (!cache_skip_manual_inval()) c->id_inval_calls++;
 	bool defer = cphoto_env_on("CPHOTO_TILED_DISPLAY") && c->bg_dirty && !rect_is_empty(c->view_rect);
 	bool keep = c->progressive && c->pending && c->dense_from == 0 && c->edit_level > 0 &&
 		cphoto_env_on("CPHOTO_KEEP_EDIT_TILES");

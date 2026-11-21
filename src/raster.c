@@ -675,7 +675,7 @@ Rect surface_content_bounds(const Surface *s) {
 }
 
 void surface_prune(Surface *s) {
-	int bpp = pf_bpp(s->fmt);
+	uint64_t saved_ver = s->ver; int bpp = pf_bpp(s->fmt);
 	size_t n = (size_t)TILE_SIZE * TILE_SIZE;
 	for (int i = 0; i < s->cap; i++) {
 		if (!s->slots[i].t) continue;
@@ -688,7 +688,7 @@ void surface_prune(Surface *s) {
 			if (s->slots && i < s->cap && s->slots[i].t) i--;
 		}
 	}
-}
+	s->ver = saved_ver; }
 
 void surface_translated(Surface *dst, const Surface *src, int dx, int dy) {
 	surface_init(dst, src->fmt, src->def);

@@ -493,9 +493,11 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 		const Layer *l = d->layers[i];
 		LayerIdent cur = layer_ident_of(l);
 		LayerIdent *old = &c->id_snap[i];
-		if (cur.ptr == old->ptr && cur.gen == old->gen && cur.px_ver == old->px_ver &&
-			cur.mask_ver == old->mask_ver && cur.ox == old->ox && cur.oy == old->oy &&
-			cur.meta_hash == old->meta_hash) continue;
+		if (cur.px_ver == old->px_ver && cur.mask_ver == old->mask_ver &&
+			cur.ox == old->ox && cur.oy == old->oy && cur.meta_hash == old->meta_hash) {
+			old->ptr = cur.ptr; old->gen = cur.gen;
+			continue;
+		}
 		if (!any_changed) cache_async_wait(c);
 		any_changed = true;
 		*old = cur;

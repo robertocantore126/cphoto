@@ -550,30 +550,32 @@ static void store_level0(CompCache *c, Rect r, const float *buf) {
 static bool refine_cancel_cb(void *ctx) { return cache_async_cancelled((const CompCache *)ctx); }
 
 static void refine_band(void *ctx, int i) {
-	ComposeJob *j = ctx;
-	CompCache *c = j->c;
+	ComposeJob *j = ctx; CompCache *c = j->c;
 	if (cache_async_cancelled(c)) return;
-	int t = j->list[i / REFINE_BANDS], b = i % REFINE_BANDS, bh = TILE_SIZE / REFINE_BANDS;
-	Rect tr = rect_isect(tile_rect(t % c->tw, t / c->tw), rect_make(0, 0, c->w, c->h));
-	Rect r = rect_isect(rect_make(tr.x0, tr.y0 + b * bh, tr.x1, tr.y0 + (b + 1) * bh), tr);
+	bool whole = (j->level != 0);
+	int t = whole ? j->list[i] : j->list[i / REFINE_BANDS];
+	int b = whole ? 0 : (i % REFINE_BANDS), bh = TILE_SIZE / REFINE_BANDS;
+	int tx = t % c->tw, ty = t / c->tw;
+	Rect tr = rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->w, c->h));
+	Rect r = whole ? tr : rect_isect(rect_make(tr.x0, tr.y0 + b * bh, tr.x1, tr.y0 + (b + 1) * bh), tr);
 	if (rect_is_empty(r)) return;
 	PC_ZONE_BEGIN("compose.refine", CAT_WORKER);
-	compose_set_in_refine(true);
-	compose_set_interrupt((Interrupt){ refine_cancel_cb, NULL, c });
+	compose_set_in_refine(true); compose_set_interrupt((Interrupt){ refine_cancel_cb, NULL, c });
+	bool cached = cphoto_env_on("CPHOTO_REFINE_CACHED");
+	if (cached) compose_set_band_ctx(c, tx, ty, 0, whole ? 0 : b * bh, !whole);
 	float *buf = compose_scratch((size_t)rect_w(r) * rect_h(r) * 4);
-	const uint64_t *bits = cache_tile_bits(c, j->d, t % c->tw, t / c->tw, 0, NULL, 0);
+	const uint64_t *bits = cache_tile_bits(c, j->d, tx, ty, 0, NULL, 0);
 	compose_region_bits(j->d, r, buf, bits, c->idx_words);
-	compose_set_interrupt(INTERRUPT_NONE);
-	compose_set_in_refine(false);
+	if (cached) compose_set_band_ctx(NULL, -1, -1, 0, 0, false);
+	compose_set_interrupt(INTERRUPT_NONE); compose_set_in_refine(false);
 	if (!cache_async_cancelled(c)) store_level0(c, r, buf);
 	PC_ZONE_END();
 }
 
-/* Composes some pending tiles at full resolution, those in view first: as many as fit budget_ms by
- * the measured cost per tile (at least one). Returns false when there was nothing to do. */
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 	if (!c->pending || !d || c->edit_active || c->dense_from > 0 || !c->lvl[0]) return false;
 	cache_ensure_index(c, d);
+	if (cphoto_env_on("CPHOTO_REFINE_CACHED")) cache_chunks_build(c, d);
 	if (c->refine_ms <= 0.0f) c->refine_ms = 8.0f;
 	int want = iclamp((int)(budget_ms / c->refine_ms), 1, 64), n = 0, total = c->tw * c->th;
 	for (int pass = 0; pass < 2 && n < want; pass++)
@@ -585,11 +587,12 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 	PC_ZONE_BEGIN("compose.refine_step", CAT_CPU);
 	PC_ZONE_NOTE("%d tiles, %d layers", n, d->nlayers);
 	uint64_t t0 = plat_ticks();
+	bool whole = cphoto_env_on("CPHOTO_REFINE_CACHED") && n >= par_threads();
 	int done = 0;
 	while (done < n && !cache_async_cancelled(c)) {
-		int batch = imin(4, n - done);
-		ComposeJob job = { c, d, c->list + done, 0 };
-		par_for(batch * REFINE_BANDS, refine_band, &job);
+		int batch = whole ? imin(par_threads(), n - done) : imin(4, n - done);
+		ComposeJob job = { c, d, c->list + done, whole ? 1 : 0 };
+		par_for(whole ? batch : batch * REFINE_BANDS, refine_band, &job);
 		if (cache_async_cancelled(c)) break;
 		done += batch;
 	}
