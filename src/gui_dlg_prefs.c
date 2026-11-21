@@ -11,12 +11,26 @@ typedef struct {
 	float ui_scale;     /* 75..200 (%) */
 	float history_states;
 	float cache_mb;
+	float mem_gb;       /* M1: unified Memory for documents (GB) */
+	bool mem_gb_custom;
 	float grid_spacing;
 	bool auto_update;
 } LivePrefs;
 
-static LivePrefs g_pr = { 0, 0, 100.0f, 50.0f, 512.0f, 32.0f, false };
+static LivePrefs g_pr = { 0, 0, 100.0f, 50.0f, 512.0f, 0.0f, false, 32.0f, false };
 static bool g_pr_loaded;
+
+static float prefs_max_mem_gb(void) {
+	uint64_t phys = plat_physical_memory();
+	float g = phys ? (float)((double)phys / (1024.0 * 1024.0 * 1024.0) * 0.85) : 16.0f;
+	return g < 2.0f ? 2.0f : g;
+}
+
+static float prefs_default_mem_gb(void) {
+	int64_t def = spill_default_budget();
+	float g = (float)((double)def / (1024.0 * 1024.0 * 1024.0));
+	return fclamp(g, 0.5f, prefs_max_mem_gb());
+}
 
 static void prefs_path(wchar_t *out, size_t cap) {
 	wchar_t dir[480];
@@ -33,6 +47,7 @@ static void prefs_path(wchar_t *out, size_t cap) {
 void app_prefs_load(App *a) {
 	if (!cphoto_env_on("CPHOTO_PREFS") || g_pr_loaded) return;
 	g_pr_loaded = true;
+	g_pr.mem_gb = prefs_default_mem_gb();
 	wchar_t p[520];
 	prefs_path(p, 520);
 	FILE *f = _wfopen(p, L"rb");
@@ -45,10 +60,13 @@ void app_prefs_load(App *a) {
 		else if (sscanf(line, "ui_scale=%f", &fv) == 1) g_pr.ui_scale = fclamp(fv, 75.0f, 200.0f);
 		else if (sscanf(line, "history_states=%f", &fv) == 1) g_pr.history_states = fclamp(fv, 10.0f, 200.0f);
 		else if (sscanf(line, "cache_mb=%f", &fv) == 1) g_pr.cache_mb = fclamp(fv, 64.0f, 4096.0f);
+		else if (sscanf(line, "mem_gb=%f", &fv) == 1) { g_pr.mem_gb = fclamp(fv, 0.5f, prefs_max_mem_gb()); g_pr.mem_gb_custom = true; }
 		else if (sscanf(line, "grid_spacing=%f", &fv) == 1) g_pr.grid_spacing = fclamp(fv, 8.0f, 256.0f);
 		else if (sscanf(line, "auto_update=%d", &iv) == 1) g_pr.auto_update = iv != 0;
 	}
 	fclose(f);
+	if (g_pr.mem_gb_custom && cphoto_env_on("CPHOTO_UNIFIED_BUDGET2"))
+		spill_set_budget((int64_t)((double)g_pr.mem_gb * 1024.0 * 1024.0 * 1024.0));
 	if (a) {
 		a->theme = g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
 		a->ui.t = tokens_for(a->theme);
@@ -61,8 +79,8 @@ static void prefs_save(void) {
 	if (!plat_atomic_temp_path(p, tmp, 600)) return;
 	FILE *f = _wfopen(tmp, L"wb");
 	if (!f) return;
-	bool ok = fprintf(f, "theme=%d\nui_scale=%.0f\nhistory_states=%.0f\ncache_mb=%.0f\ngrid_spacing=%.0f\nauto_update=%d\n",
-		g_pr.theme_idx, g_pr.ui_scale, g_pr.history_states, g_pr.cache_mb, g_pr.grid_spacing, g_pr.auto_update ? 1 : 0) >= 0;
+	bool ok = fprintf(f, "theme=%d\nui_scale=%.0f\nhistory_states=%.0f\ncache_mb=%.0f\nmem_gb=%.1f\ngrid_spacing=%.0f\nauto_update=%d\n",
+		g_pr.theme_idx, g_pr.ui_scale, g_pr.history_states, g_pr.cache_mb, g_pr.mem_gb, g_pr.grid_spacing, g_pr.auto_update ? 1 : 0) >= 0;
 	if (ok) plat_atomic_commit_file(f, tmp, p);
 	else plat_atomic_abort_file(f, tmp);
 }
@@ -114,8 +132,13 @@ bool gui_dlg_prefs_live(App *a) {
 		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "History States:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 		ui_number(u, uid("pr.hst", 0), rect_xywh(px0 + S(u, 120), py, S(u, 90), S(u, 24)), &g_pr.history_states, 10, 200, 1, "", 0);
 		py += S(u, 34);
-		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "Tile Cache:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		ui_number(u, uid("pr.mem", 0), rect_xywh(px0 + S(u, 120), py, S(u, 90), S(u, 24)), &g_pr.cache_mb, 64, 4096, 16, "MB", 0);
+		if (cphoto_env_on("CPHOTO_UNIFIED_BUDGET2")) {
+			draw_text(&u->fb, rect_xywh(px0, py, S(u, 145), S(u, 24)), "Memory for documents:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+			ui_number(u, uid("pr.mem", 0), rect_xywh(px0 + S(u, 150), py, S(u, 90), S(u, 24)), &g_pr.mem_gb, 0.5f, prefs_max_mem_gb(), 0.5f, "GB", 1);
+		} else {
+			draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "Tile Cache:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+			ui_number(u, uid("pr.mem", 0), rect_xywh(px0 + S(u, 120), py, S(u, 90), S(u, 24)), &g_pr.cache_mb, 64, 4096, 16, "MB", 0);
+		}
 	}
 	int bh = S(u, 30), bw = S(u, 88);
 	Rect cancel = rect_xywh(c.x1 - pad - bw, c.y1 - pad - bh, bw, bh);
@@ -125,6 +148,10 @@ bool gui_dlg_prefs_live(App *a) {
 	if (go_ok) {
 		a->theme = g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
 		u->t = tokens_for(a->theme);
+		if (cphoto_env_on("CPHOTO_UNIFIED_BUDGET2")) {
+			g_pr.mem_gb_custom = true;
+			spill_set_budget((int64_t)((double)g_pr.mem_gb * 1024.0 * 1024.0 * 1024.0));
+		}
 		prefs_save();
 		a->dialog = DLG_NONE;
 	} else if (go_can) {

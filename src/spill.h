@@ -80,10 +80,26 @@ void spill_reset_peak(void);
 void spill_evict_to(int64_t target);
 void spill_frame_begin(void); /* L7: advance frame epoch so clock evictor holds current-frame tiles */
 
-/* Unified memory budget (Step 5): display cache & external pools report bytes and register evictors. */
+/* Unified memory budget (Step 5 + M1): display cache, tree cache & scratch under one budget. */
 typedef int64_t (*SpillEvictCb)(int64_t need_bytes, void *ctx);
 void spill_account_external(int64_t delta_bytes);
 void spill_register_evictor(SpillEvictCb cb, void *ctx);
 void spill_unregister_evictor(SpillEvictCb cb, void *ctx);
+
+/* M1 (CPHOTO_UNIFIED_BUDGET2): process-wide memory budgets and working-set admission control
+ * (ported from PhotoCraft crates/raster/src/memory.rs). */
+typedef struct {
+	int64_t ceiling;          /* configured unified budget (or default half RAM - 512 MB) */
+	int64_t effective;        /* min(ceiling, rss + avail - headroom) */
+	int64_t tile_budget;      /* effective - untiled_rss - transient_budget */
+	int64_t transient_budget; /* clamp(effective / 8, 1 MB, 2 GB) for streaming workers */
+	int64_t reserved;         /* working-set bytes currently reserved by in-flight ops */
+} MemoryBudgets;
+
+int64_t spill_default_budget(void);
+void spill_memory_budgets(MemoryBudgets *out);
+bool spill_reserve(int64_t bytes, char *err, size_t err_cap);
+bool spill_reserve_op(int64_t bytes, char *err, size_t err_cap);
+void spill_release(int64_t bytes);
 
 #endif

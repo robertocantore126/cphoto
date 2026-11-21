@@ -80,6 +80,9 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 	}
 	double sx = (double)nw / (double)imax(d->w, 1);
 	double sy = (double)nh / (double)imax(d->h, 1);
+	int64_t ws_need = (int64_t)nw * (int64_t)nh * 16LL;
+	char err_buf[256] = "";
+	if (!spill_reserve_op(ws_need, err_buf, sizeof err_buf)) return false;
 	float k = (float)((sx + sy) * 0.5);
 	Rect canvas = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
@@ -122,6 +125,7 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, "Image Size");
+	spill_release(ws_need);
 	return true;
 }
 

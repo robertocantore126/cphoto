@@ -141,9 +141,42 @@ static void test_incremental_pyramid(void) {
 	surface_free(&s);
 }
 
+static void test_m1_admission_control(void) {
+	MemoryBudgets b;
+	spill_memory_budgets(&b);
+	check(b.ceiling >= (1LL << 20) && b.effective >= (1LL << 20) && b.transient_budget >= (1LL << 20),
+		"M1 spill_memory_budgets reports valid positive budgets");
+
+	char err[256] = "";
+	/* Normal streaming reservation succeeds and returns to 0 on release */
+	bool ok1 = spill_reserve(64 * 1024, err, sizeof err);
+	MemoryBudgets b1;
+	spill_memory_budgets(&b1);
+	check(ok1 && b1.reserved == b.reserved + 64 * 1024, "M1 spill_reserve accounts reserved bytes");
+	spill_release(64 * 1024);
+	spill_memory_budgets(&b1);
+	check(b1.reserved == b.reserved, "M1 spill_release restores reserved bytes");
+
+	/* Streaming reservation exceeding transient_budget is refused with actionable message */
+	err[0] = 0;
+	bool ok_big = spill_reserve(b.transient_budget + (16LL << 20), err, sizeof err);
+	check(!ok_big && err[0] != 0, "M1 spill_reserve refuses > transient_budget with message");
+
+	/* Whole-buffer op admission: normal fits, 1000 TB refused immediately */
+	err[0] = 0;
+	bool ok_op = spill_reserve_op(1024 * 1024, err, sizeof err);
+	check(ok_op, "M1 spill_reserve_op admits normal working set");
+	if (ok_op) spill_release(1024 * 1024);
+
+	err[0] = 0;
+	bool ok_huge = spill_reserve_op(1000LL << 40, err, sizeof err);
+	check(!ok_huge && strstr(err, "Preferences") != NULL, "M1 spill_reserve_op refuses impossible working set with actionable message");
+}
+
 int main(void) {
 	printf("test_unified_budget:\n");
 	test_unified_budget_and_eviction();
+	test_m1_admission_control();
 	test_incremental_pyramid();
 	printf("test_unified_budget: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

@@ -577,10 +577,14 @@ static void start_scratch(void) {
 		if (wcscmp(argv[i], L"--tile-budget-mb") == 0) { budget = _wtoi64(argv[i + 1]) << 20; explicit_budget = true; }
 	}
 	if (argv) LocalFree(argv);
-	if (!explicit_budget && cphoto_env_on("CPHOTO_TILED_DISPLAY")) {
-		int64_t cb = (int64_t)cache_budget_bytes();
-		if (budget > cb + (256LL << 20)) budget -= cb;
-		else if (budget > (256LL << 20)) budget = 256LL << 20;
+	if (!explicit_budget) {
+		if (cphoto_env_on("CPHOTO_UNIFIED_BUDGET2")) {
+			budget = spill_default_budget();
+		} else if (cphoto_env_on("CPHOTO_TILED_DISPLAY")) {
+			int64_t cb = (int64_t)cache_budget_bytes();
+			if (budget > cb + (256LL << 20)) budget -= cb;
+			else if (budget > (256LL << 20)) budget = 256LL << 20;
+		}
 	}
 	if (budget <= 0) return;
 	if (!dir[0]) {

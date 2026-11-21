@@ -61,6 +61,11 @@ uint64_t plat_physical_memory(void) {
 	return GlobalMemoryStatusEx(&ms) ? ms.ullTotalPhys : 0;
 }
 
+uint64_t plat_available_memory(void) {
+	MEMORYSTATUSEX ms = { sizeof ms };
+	return GlobalMemoryStatusEx(&ms) ? ms.ullAvailPhys : 0;
+}
+
 /* ---- scratch file ---- */
 
 #define READERS 16

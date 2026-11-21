@@ -55,12 +55,15 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
 	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g);
 	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
+	int64_t ws_need = (int64_t)(n * 8 * sizeof(float) + m * (d->has_selection ? 5 : 4) * sizeof(float));
+	if (!spill_reserve_op(ws_need, err, err_cap)) return false;
 	float *in = xmalloc_try(n * 4 * sizeof(float));
 	float *out = xmalloc_try(n * 4 * sizeof(float));
 	float *write_buf = xmalloc_try(m * 4 * sizeof(float));
 	float *sel = d->has_selection ? xmalloc_try(m * sizeof(float)) : NULL;
 	if (!in || !out || !write_buf || (d->has_selection && !sel)) {
 		xfree(in); xfree(out); xfree(write_buf); xfree(sel);
+		spill_release(ws_need);
 		if (err && err_cap > 0) snprintf(err, err_cap, "Not enough memory to apply the filter to an area this large.");
 		return false;
 	}
@@ -85,5 +88,6 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 	session_refresh_layer_fx(s, l);
 	if (push_hist) history_push(s, filter_ex_name(k));
 	xfree(in); xfree(out); xfree(write_buf); xfree(sel);
+	spill_release(ws_need);
 	return true;
 }

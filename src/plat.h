@@ -54,6 +54,7 @@ bool plat_file_truncate(PlatFile *f, uint64_t size);
 uint64_t plat_disk_free(const wchar_t *dir);
 bool plat_dir_exists(const wchar_t *dir);
 uint64_t plat_physical_memory(void);
+uint64_t plat_available_memory(void);
 
 /* Atomic file save helpers (plat_file_win32.c): write to a unique temp file in the same
  * directory as dest, flush to disk, and atomically replace dest on commit. */
