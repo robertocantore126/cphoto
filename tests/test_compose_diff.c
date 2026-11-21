@@ -549,12 +549,17 @@ int main(void) {
 	g_fresh = xmalloc((size_t)W * H * 4);
 	printf("test_compose_diff: narrowed composite vs full, %dx%d, %d layers\n", g_s.doc->w, g_s.doc->h, g_s.doc->nlayers);
 
-	/* self-check: a change the cache was not told about must be caught */
+	/* self-check: with C0 (CPHOTO_CACHE_IDENTITY) on, identity validation catches it (0 stale);
+	 * with C0 off, the stale-byte detector itself must catch it (> 0 stale). */
 	step("baseline");
 	Layer *l1 = doc_layer_mut(g_s.doc, top_pixel_layer());
 	float red[4] = { 1, 0, 0, 1 };
 	surface_fill_rect(&l1->pixels, rect_make(1500, 300, 1700, 500), red);
-	if (stale_bytes() == 0) { printf("  self-check: a pixel changed behind the cache's back was not caught  FAIL\n"); g_fail++; }
+	if (cphoto_env_on("CPHOTO_CACHE_IDENTITY")) {
+		if (stale_bytes() != 0) { printf("  self-check: C0 missed a pixel changed behind the cache's back  FAIL\n"); g_fail++; }
+	} else {
+		if (stale_bytes() == 0) { printf("  self-check: a pixel changed behind the cache's back was not caught  FAIL\n"); g_fail++; }
+	}
 	cmd_run(&g_s, "edit.undo"); /* the fill never went through history: restore the state before it */
 	cmd_run(&g_s, "edit.redo");
 	cache_invalidate_all(&g_s.cache);
@@ -617,7 +622,11 @@ int main(void) {
 		Rect red_r = rect_make(1200, 300, 1500, 600);
 		surface_fill_rect(&doc_layer_mut(g_s.doc, 1)->pixels, red_r, red);
 		cache_invalidate(&g_s.cache, red_r);
-		if (drag_stale_bytes() == 0) { printf("  self-check: a stale backdrop was not caught  FAIL\n"); g_fail++; }
+		if (cphoto_env_on("CPHOTO_CACHE_IDENTITY")) {
+			if (drag_stale_bytes() != 0) { printf("  self-check: C0 missed a mid-drag backdrop change  FAIL\n"); g_fail++; }
+		} else {
+			if (drag_stale_bytes() == 0) { printf("  self-check: a stale backdrop was not caught  FAIL\n"); g_fail++; }
+		}
 		tool_cancel(&g_s);
 		cmd_run(&g_s, "edit.undo");
 		cmd_run(&g_s, "edit.redo");

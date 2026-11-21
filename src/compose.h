@@ -74,6 +74,7 @@ typedef struct {
 	int tw, th;
 	uint8_t *dirty;    /* per tile of level 0 */
 	uint8_t *band_done;/* L2: per-tile completed band count during band-granular slicing */
+	uint16_t *cell_dirty; /* C7: 4x4 64px cell damage mask per level-0 tile */
 	int *list;         /* cache_update's work list, one slot per tile */
 	Rect mip_dirty;    /* level-0 region whose mips are stale */
 	int generation;    /* bumps on every update that changed pixels */
@@ -175,6 +176,9 @@ void comp_tile_cache_unpin(CompCache *c, int slot);
 void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, int L, uint8_t *dst, int dst_stride);
 void cache_compose_level_band(CompCache *c, const Document *d, int tx, int ty, int L, int band_y0, int band_h);
 void compose_set_band_ctx(CompCache *c, int tx, int ty, int shift, int band_y0, bool band_ro);
+void compose_set_subrect_ctx(CompCache *c, int tx, int ty, int shift, int x0, int y0, bool ro);
+void cache_mark_cell_dirty(CompCache *c, Rect r);
+bool cache_compose_tile_cells(CompCache *c, const Document *d, int tx, int ty, uint16_t mask);
 void compose_set_tile_bands(bool on);
 bool compose_tile_bands_enabled(void);
 int cache_slice_bands_run(CompCache *c, const Document *d, const int *list, int count, uint64_t t0, uint64_t budget);

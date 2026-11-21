@@ -60,5 +60,10 @@ void tree_tile_release(TreeTile *t);
 
 void tree_pack_premul_u16(uint16_t *dst, const float *src, size_t n);
 void tree_unpack_premul_u16(float *dst, const uint16_t *src, size_t n);
+static inline void tree_unpack_subrect(float *dst, const TreeTile *t, int x0, int y0, int w, int h) {
+	if (x0 == 0 && w == t->w) { tree_unpack_premul_u16(dst, t->px + (size_t)y0 * t->w * 4, (size_t)w * h); return; }
+	for (int dy = 0; dy < h; dy++)
+		tree_unpack_premul_u16(dst + (size_t)dy * w * 4, t->px + ((size_t)(y0 + dy) * t->w + x0) * 4, (size_t)w);
+}
 
 #endif

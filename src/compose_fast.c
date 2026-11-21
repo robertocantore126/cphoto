@@ -443,6 +443,7 @@ static void cache_mark_all_display_dirty(CompCache *c) {
 	size_t n = (size_t)c->tw * c->th;
 	if (!n) return;
 	if (c->dirty) memset(c->dirty, 1, n);
+	if (c->cell_dirty) memset(c->cell_dirty, 0xFF, n * sizeof(uint16_t));
 	if (c->band_done) memset(c->band_done, 0, n);
 	if (c->pending) memset(c->pending, 0, n);
 	if (c->bg_dirty) memset(c->bg_dirty, 1, n);
@@ -482,7 +483,7 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 			c->chunks_fp = 0;
 			c->edit_active = false;
 			c->split_valid = false;
-			cache_mark_all_display_dirty(c);
+			if (!manual_ran || g_skip_manual_inval) cache_mark_all_display_dirty(c);
 		}
 		c->id_last_inval_calls = c->id_inval_calls;
 		return;
@@ -634,4 +635,61 @@ void cache_split_inval_layer(CompCache *c, const Document *d, const Layer *l, Re
 	}
 	if (ri < c->split_lo) tree_cache_inval_rect(&c->tree, r, TREE_TILE_BELOW);
 	else if (ri > c->split_hi) tree_cache_inval_rect(&c->tree, r, TREE_TILE_ABOVE);
+}
+
+/* ---- C7: 64x64 sub-tile damage for painting ---- */
+
+void cache_mark_cell_dirty(CompCache *c, Rect r) {
+	if (!c || !c->cell_dirty || rect_is_empty(r)) return;
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
+		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
+			Rect tr = tile_rect(tx, ty);
+			Rect ir = rect_isect(r, tr);
+			if (rect_is_empty(ir)) continue;
+			int cx0 = (ir.x0 - tr.x0) >> 6, cx1 = (ir.x1 - 1 - tr.x0) >> 6;
+			int cy0 = (ir.y0 - tr.y0) >> 6, cy1 = (ir.y1 - 1 - tr.y0) >> 6;
+			uint16_t mask = 0;
+			for (int cy = cy0; cy <= cy1; cy++)
+				for (int cx = cx0; cx <= cx1; cx++) mask |= (uint16_t)(1u << (cy * 4 + cx));
+			c->cell_dirty[ty * c->tw + tx] |= mask;
+		}
+	}
+}
+
+bool cache_compose_tile_cells(CompCache *c, const Document *d, int tx, int ty, uint16_t mask) {
+	if (!c || !d || !c->lvl[0] || mask == 0 || mask == 0xFFFFu) return false;
+	if (c->edit_active && c->edit_lo > 0) {
+		TreeTile *bt = tree_cache_get(&c->tree, c->edit_group, tx, ty, 0, TREE_TILE_BELOW);
+		if (!bt) return false; /* populate BELOW on first dab */
+		tree_tile_release(bt);
+	} else if (c->nchunks > 0 && c->tree.count == 0) {
+		return false; /* warm checkpoints first */
+	}
+	Rect tr = rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->w, c->h));
+	if (rect_is_empty(tr)) return true;
+	const uint64_t *bits = (c->idx_tiles && c->idx_nlayers == d->nlayers && c->idx_tw == c->tw && c->idx_th == c->th)
+		? c->idx_tiles + (size_t)(ty * c->tw + tx) * c->idx_words : NULL;
+	int cx0 = 4, cx1 = -1, cy0 = 4, cy1 = -1;
+	for (int cy = 0; cy < 4; cy++) {
+		for (int cx = 0; cx < 4; cx++) {
+			if (!(mask & (1u << (cy * 4 + cx)))) continue;
+			if (cx < cx0) cx0 = cx;
+			if (cx > cx1) cx1 = cx;
+			if (cy < cy0) cy0 = cy;
+			if (cy > cy1) cy1 = cy;
+		}
+	}
+	if (cx1 < cx0 || cy1 < cy0) return true;
+	if (cx0 == 0 && cx1 == 3 && cy0 == 0 && cy1 == 3) return false;
+	Rect cr = rect_isect(rect_make(tx * TILE_SIZE + cx0 * 64, ty * TILE_SIZE + cy0 * 64,
+		tx * TILE_SIZE + (cx1 + 1) * 64, ty * TILE_SIZE + (cy1 + 1) * 64), tr);
+	if (rect_is_empty(cr)) return true;
+	int cw = rect_w(cr), ch = rect_h(cr);
+	float *buf = compose_scratch((size_t)cw * ch * 4);
+	compose_set_subrect_ctx(c, tx, ty, 0, cr.x0 - tx * TILE_SIZE, cr.y0 - ty * TILE_SIZE, true);
+	compose_region_bits(d, cr, buf, bits, c->idx_words);
+	compose_set_subrect_ctx(NULL, -1, -1, 0, 0, 0, false);
+	compose_store_premul_rgba8(c->lvl[0], c->lw[0], cr.x0, cr.y0, cw, ch, buf);
+	PC_COUNT(C_TILES_COMPOSED, 1);
+	return true;
 }

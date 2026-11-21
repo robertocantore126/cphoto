@@ -1310,6 +1310,7 @@ static void c_layer_new(Session *s) {
 	doc_unique_layer_name(d, "Layer", name, sizeof name);
 	layer_init(&l, d, name);
 	d->active = doc_insert_layer(d, d->active + 1, &l);
+	cache_invalidate(&s->cache, rect_make(0, 0, 0, 0));
 	history_push(s, "New Layer");
 }
 static void c_layer_dup(Session *s) {
@@ -1400,7 +1401,11 @@ static void c_merge_down(Session *s) {
 			if (lo->has_mask) mask_drop(lo); /* the composite already has both masks */
 			session_invalidate(s, r);
 			session_refresh_layer_fx(s, lo);
+		} else {
+			cache_invalidate(&s->cache, rect_make(0, 0, 0, 0));
 		}
+	} else {
+		cache_invalidate(&s->cache, rect_make(0, 0, 0, 0));
 	}
 	doc_remove_layer(d, i);
 	d->active = i - 1;

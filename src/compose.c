@@ -25,10 +25,8 @@ float *compose_scratch(size_t nfloats) { return scratch_get(0, nfloats); }
 /* Composing at pyramid level t_shift (a drag preview, compose_tile): the rect r handed down is in
  * that level's pixels, and each one samples the document pixel at (x << t_shift, y << t_shift),
  * nearest, through the stepped reads. 0 everywhere else: every read is the plain region read. */
-static __declspec(thread) int t_shift;
+static __declspec(thread) int t_shift, t_tx = -1, t_ty = -1, t_band_x0, t_band_y0;
 static __declspec(thread) CompCache *t_cache;
-static __declspec(thread) int t_tx = -1, t_ty = -1;
-static __declspec(thread) int t_band_y0;
 static __declspec(thread) bool t_in_split, t_in_chunk, t_band_ro;
 /* composing what a BELOW or ABOVE split tile will hold: the group tiles met on the way are not kept
  * (that tile covers them; on 7900 layers they filled the 256 MB tree cache every frame and evicted
@@ -38,7 +36,8 @@ static __declspec(thread) bool t_in_refine;
 static __declspec(thread) Interrupt t_interrupt;
 void compose_set_in_refine(bool on) { t_in_refine = on; }
 void compose_set_interrupt(Interrupt it) { t_interrupt = it; }
-void compose_set_band_ctx(CompCache *c, int tx, int ty, int shift, int band_y0, bool band_ro) { t_cache = c; t_tx = tx; t_ty = ty; t_shift = shift; t_band_y0 = band_y0; t_band_ro = band_ro; }
+void compose_set_band_ctx(CompCache *c, int tx, int ty, int shift, int band_y0, bool band_ro) { compose_set_subrect_ctx(c, tx, ty, shift, 0, band_y0, band_ro); }
+void compose_set_subrect_ctx(CompCache *c, int tx, int ty, int shift, int x0, int y0, bool ro) { t_cache = c; t_tx = tx; t_ty = ty; t_shift = shift; t_band_x0 = x0; t_band_y0 = y0; t_band_ro = ro; }
 
 static CounterId kind_tick_counter(LayerKind k) {
 	static const CounterId map[] = {
@@ -309,8 +308,8 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 &&
 		(!t_cache->edit_active || (!group_is_ancestor(d, l->id, t_cache->edit_group) && !edit_touches_group(t_cache, l, li)));
 	TreeTile *cached = can_tree ? tree_cache_get(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL) : NULL;
-	if (cached && cached->w == w && t_band_y0 + h <= cached->h) {
-		tree_unpack_premul_u16(grp, cached->px + (size_t)t_band_y0 * cached->w * 4, n);
+	if (cached && t_band_x0 + w <= cached->w && t_band_y0 + h <= cached->h) {
+		tree_unpack_subrect(grp, cached, t_band_x0, t_band_y0, w, h);
 		tree_tile_release(cached);
 	} else {
 		if (cached) tree_tile_release(cached);
@@ -541,8 +540,8 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		if (t_cache->lowres) t_cache->lowres[t_ty * t_cache->tw + t_tx] = 1;
 		t_in_split = true;
 		TreeTile *bt = tree_cache_get(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_BELOW);
-		if (bt && bt->w == w && t_band_y0 + h <= bt->h) {
-			tree_unpack_premul_u16(out, bt->px + (size_t)t_band_y0 * bt->w * 4, n);
+		if (bt && t_band_x0 + w <= bt->w && t_band_y0 + h <= bt->h) {
+			tree_unpack_subrect(out, bt, t_band_x0, t_band_y0, w, h);
 			tree_tile_release(bt);
 		} else {
 			if (bt) tree_tile_release(bt);
@@ -556,8 +555,8 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		if (ab < end_li) {
 			float *abuf = scratch_get(20, n * 4);
 			TreeTile *at = tree_cache_get(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_ABOVE);
-			if (at && at->w == w && t_band_y0 + h <= at->h) {
-				tree_unpack_premul_u16(abuf, at->px + (size_t)t_band_y0 * at->w * 4, n);
+			if (at && t_band_x0 + w <= at->w && t_band_y0 + h <= at->h) {
+				tree_unpack_subrect(abuf, at, t_band_x0, t_band_y0, w, h);
 				tree_tile_release(at);
 			} else {
 				if (at) tree_tile_release(at);
@@ -580,8 +579,8 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			if (t_cache->chunks[k].hi > end_li) continue;
 			had_cand = true;
 			TreeTile *ct = tree_cache_get(&t_cache->tree, t_cache->chunks[k].node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK);
-			if (ct && ct->w == w && t_band_y0 + h <= ct->h) {
-				tree_unpack_premul_u16(out, ct->px + (size_t)t_band_y0 * ct->w * 4, n);
+			if (ct && t_band_x0 + w <= ct->w && t_band_y0 + h <= ct->h) {
+				tree_unpack_subrect(out, ct, t_band_x0, t_band_y0, w, h);
 				tree_tile_release(ct);
 				cur = t_cache->chunks[k].hi;
 				start_k = k + 1;

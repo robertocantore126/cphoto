@@ -35,13 +35,12 @@ void cache_init(CompCache *c, int w, int h) {
 		c->lvl[k] = pc_calloc(1, sz, MEM_CACHE);
 		spill_account_external((int64_t)sz);
 	}
-	c->tw = (w + TILE_SIZE - 1) / TILE_SIZE;
-	c->th = (h + TILE_SIZE - 1) / TILE_SIZE;
-	c->dirty = pc_alloc((size_t)c->tw * c->th, MEM_CACHE);
-	c->band_done = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
-	c->list = pc_alloc(sizeof(int) * (size_t)c->tw * c->th, MEM_CACHE);
-	c->pending = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
-	if (dense_from > 0) c->bg_dirty = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
+	c->tw = (w + TILE_SIZE - 1) / TILE_SIZE; c->th = (h + TILE_SIZE - 1) / TILE_SIZE;
+	size_t nt = (size_t)c->tw * c->th;
+	c->dirty = pc_alloc(nt, MEM_CACHE); c->band_done = pc_calloc(nt, 1, MEM_CACHE);
+	c->cell_dirty = pc_calloc(nt, sizeof(uint16_t), MEM_CACHE);
+	c->list = pc_alloc(sizeof(int) * nt, MEM_CACHE); c->pending = pc_calloc(nt, 1, MEM_CACHE);
+	if (dense_from > 0) c->bg_dirty = pc_calloc(nt, 1, MEM_CACHE);
 	c->idx_dirty = true;
 	tree_cache_init(&c->tree, tree_cache_default_budget());
 	cache_invalidate_all(c);
@@ -58,12 +57,8 @@ void cache_free(CompCache *c) {
 			xfree(c->lvl[k]);
 		}
 	}
-	xfree(c->dirty);
-	xfree(c->band_done);
-	xfree(c->list);
-	xfree(c->pending);
-	xfree(c->bg_dirty);
-	xfree(c->idx_tiles);
+	xfree(c->dirty); xfree(c->band_done); xfree(c->cell_dirty);
+	xfree(c->list); xfree(c->pending); xfree(c->bg_dirty); xfree(c->idx_tiles);
 	xfree(c->chunks); xfree(c->id_snap);
 	memset(c, 0, sizeof *c);
 }
@@ -84,10 +79,10 @@ void cache_invalidate(CompCache *c, Rect r) {
 		tree_cache_inval_chunks_above(&c->tree, c->edit_lo, r);
 	}
 	comp_tile_cache_inval(c, r);
+	cache_mark_cell_dirty(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
-			int idx = ty * c->tw + tx;
-			c->dirty[idx] = 1;
+			int idx = ty * c->tw + tx; c->dirty[idx] = 1;
 			if (c->band_done) c->band_done[idx] = 0;
 			if (c->pending) c->pending[idx] = 0;
 			if (c->bg_dirty) c->bg_dirty[idx] = 1;
@@ -113,12 +108,10 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 	cache_chunks_inval_layer(c, d, l, r);
 	if (c->split_valid) cache_split_inval_layer(c, d, l, r);
 	comp_tile_cache_inval(c, r);
-	int x0 = tile_of(r.x0), x1 = tile_of(r.x1 - 1);
-	int y0 = tile_of(r.y0), y1 = tile_of(r.y1 - 1);
-	for (int ty = y0; ty <= y1; ty++)
-		for (int tx = x0; tx <= x1; tx++) {
-			int idx = ty * c->tw + tx;
-			c->dirty[idx] = 1;
+	cache_mark_cell_dirty(c, r);
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
+		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
+			int idx = ty * c->tw + tx; c->dirty[idx] = 1;
 			if (c->band_done) c->band_done[idx] = 0;
 			if (c->pending) c->pending[idx] = 0;
 			if (c->bg_dirty) c->bg_dirty[idx] = 1;
@@ -132,6 +125,7 @@ void cache_invalidate_all(CompCache *c) {
 	tree_cache_inval_all(&c->tree);
 	comp_tile_cache_inval_all(c);
 	memset(c->dirty, 1, (size_t)c->tw * c->th);
+	if (c->cell_dirty) memset(c->cell_dirty, 0xFF, (size_t)c->tw * c->th * sizeof(uint16_t));
 	if (c->band_done) memset(c->band_done, 0, (size_t)c->tw * c->th);
 	if (c->pending) memset(c->pending, 0, (size_t)c->tw * c->th);
 	if (c->bg_dirty) memset(c->bg_dirty, 1, (size_t)c->tw * c->th);
@@ -630,9 +624,14 @@ void cache_refine_all(CompCache *c, const Document *d) {
 }
 
 static void compose_tile(void *ctx, int i) {
-	ComposeJob *j = ctx;
-	CompCache *c = j->c;
+	ComposeJob *j = ctx; CompCache *c = j->c;
 	int t = j->list[i];
+	uint16_t mask = c->cell_dirty ? c->cell_dirty[t] : 0xFFFFu;
+	if (c->cell_dirty) c->cell_dirty[t] = 0;
+	if (j->level == 0 && c->lvl[0] && mask != 0 && mask != 0xFFFFu && (!c->pending || c->pending[t] == 0) &&
+		(!c->lowres || !c->lowres[t]) && cphoto_env_on("CPHOTO_SUBTILE_DAMAGE") &&
+		cache_compose_tile_cells(c, j->d, t % c->tw, t / c->tw, mask))
+		return;
 	cache_compose_level_tile(c, j->d, t % c->tw, t / c->tw, j->level, NULL, 0);
 }
 
@@ -771,17 +770,18 @@ Rect cache_update(CompCache *c, const Document *d) {
 		}
 	} else {
 		uint64_t t0 = plat_ticks();
-		int bands = (!c->edit_active && L == 0 && count > 0 && count <= 4 && count < par_threads() && d->nlayers >= 128 &&
+		bool any_cell = false;
+		if (L == 0 && c->cell_dirty && cphoto_env_on("CPHOTO_SUBTILE_DAMAGE"))
+			for (int k = 0; k < count; k++) if (c->cell_dirty[list[k]] && c->cell_dirty[list[k]] != 0xFFFFu) { any_cell = true; break; }
+		int bands = (!c->edit_active && !any_cell && L == 0 && count > 0 && count <= 4 && count < par_threads() && d->nlayers >= 128 &&
 			(c->nchunks == 0 || c->tree.count > 0) && compose_tile_bands_enabled() && c->lvl[L])
 			? iclamp(par_threads() / count, 1, 16) : 1;
 		ComposeJob job = { c, d, list, L, bands };
 		if (bands > 1) {
-			par_for(count * bands, compose_tile_band, &job);
-			PC_COUNT(C_TILES_COMPOSED, count);
-		} else {
-			par_for(count, compose_tile, &job);
-		}
-		if (!c->edit_active && count >= 8) { /* cache_edit_level's cost model */
+			if (c->cell_dirty) for (int k = 0; k < count; k++) c->cell_dirty[list[k]] = 0;
+			par_for(count * bands, compose_tile_band, &job); PC_COUNT(C_TILES_COMPOSED, count);
+		} else par_for(count, compose_tile, &job);
+		if (!c->edit_active && count >= 8) {
 			c->tile_ms = (float)((double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq() / count);
 			c->tile_ms_level = L;
 		}
@@ -790,11 +790,9 @@ Rect cache_update(CompCache *c, const Document *d) {
 	for (int i = 0; i < count; i++) {
 		int idx = list[i];
 		changed = rect_union(changed, tile_rect(idx % c->tw, idx / c->tw));
-		if (prog && !c->edit_active) c->pending[idx] = (uint8_t)L; /* 0: exact */
+		if (prog && !c->edit_active) c->pending[idx] = (uint8_t)L;
 	}
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
-	cache_refresh_mips(c, L, changed);
-	c->generation++;
-	PC_ZONE_END();
+	cache_refresh_mips(c, L, changed); c->generation++; PC_ZONE_END();
 	return rect_union(changed, extra);
 }
