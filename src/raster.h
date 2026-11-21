@@ -32,6 +32,9 @@ void surface_pyr_release(SurfacePyr *p);
 void surface_pyr_inval_tile(Surface *s, int tx, int ty);
 void surface_pyr_ensure(const Surface *s);
 bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out);
+void surface_pyr_build_lvl1(const Surface *s, Surface *out_lvl1);
+void surface_pyr_set_lvl1(Surface *s, Surface *lvl1_take);
+bool surface_pyr_has_lvl1(const Surface *s);
 
 void surface_init(Surface *s, PixelFormat fmt, const float *def);
 void surface_free(Surface *s);

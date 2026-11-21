@@ -26,6 +26,7 @@ struct SurfacePyr {
 	int *dirty_tx, *dirty_ty;
 	int ndirty, capdirty;
 	bool built;
+	bool has_lvl1;  /* M2: true when lvl[1] (1/16 embedded preview) is valid */
 };
 
 SurfacePyr *surface_pyr_retain(SurfacePyr *p) {
@@ -43,8 +44,12 @@ void surface_pyr_release(SurfacePyr *p) {
 }
 
 void surface_pyr_inval_tile(Surface *s, int tx, int ty) {
-	if (!s || !s->pyr || !s->pyr->built) return;
+	if (!s || !s->pyr) return;
 	SurfacePyr *p = s->pyr;
+	if (!p->built) {
+		if (p->has_lvl1) { surface_pyr_release(p); s->pyr = NULL; }
+		return;
+	}
 	if (p->refs > 1) {
 		SurfacePyr *np = xcalloc(1, sizeof *np);
 		np->refs = 1;
@@ -178,24 +183,61 @@ void surface_pyr_ensure(const Surface *s) {
 		downsample_tile(s, s->slots[i].t, s->slots[i].x, s->slots[i].y, &p->lvl[0], &p->lvl[1]);
 	}
 	p->built = true;
+	p->has_lvl1 = true;
 	surface_pyr_release(s->pyr);
 	((Surface *)s)->pyr = p;
 	plat_rw_exclusive_done(&g_pyr_lock);
 }
 
 bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
-	if (!cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID") || step < 4 || !s || !s->pyr || !s->pyr->built || s->pyr->ndirty > 0) return false;
-	/* the pyramid keeps every 4th / 16th pixel of the layer's own grid: it answers a stepped read
-	 * exactly only when the read starts on that grid and steps by its multiple; anything else
-	 * (a layer dragged by an odd offset) takes the full-resolution read, so a preview never shifts
-	 * pixels against their mask */
-	if (step >= 16 && (step & 15) == 0 && (x0 & 15) == 0 && (y0 & 15) == 0) {
+	if (!s || !s->pyr || s->pyr->ndirty > 0 || step < 4) return false;
+	/* M2: embedded 1/16 preview answers step >= 16 reads with zero full-res tile unpacks. */
+	if (step >= 16 && (step & 15) == 0 && (x0 & 15) == 0 && (y0 & 15) == 0 && s->pyr->has_lvl1 &&
+		(cphoto_env_on("CPHOTO_PCC_PROGRESSIVE_OPEN") || cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID"))) {
 		surface_read_rgba_step(&s->pyr->lvl[1], floor_shr(x0, 4), floor_shr(y0, 4), w, h, step >> 4, out);
 		return true;
 	}
+	if (!cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID") || !s->pyr->built) return false;
 	if ((step & 3) || (x0 & 3) || (y0 & 3)) return false;
 	surface_read_rgba_step(&s->pyr->lvl[0], floor_shr(x0, 2), floor_shr(y0, 2), w, h, step >> 2, out);
 	return true;
+}
+
+void surface_pyr_build_lvl1(const Surface *s, Surface *out_lvl1) {
+	float def_rgba[4];
+	pf_to_rgba(s->fmt, s->def, def_rgba);
+	PixelFormat fmt = pf_make(MODE_RGB, SAMPLE_U8, true);
+	if (s->pyr && s->pyr->has_lvl1 && s->pyr->ndirty == 0) {
+		surface_clone(out_lvl1, &s->pyr->lvl[1]);
+		return;
+	}
+	surface_init(out_lvl1, fmt, def_rgba);
+	Surface tmp0;
+	surface_init(&tmp0, fmt, def_rgba);
+	for (int i = 0; i < s->cap; i++) {
+		if (!s->slots[i].t) continue;
+		downsample_tile(s, s->slots[i].t, s->slots[i].x, s->slots[i].y, &tmp0, out_lvl1);
+	}
+	surface_free(&tmp0);
+}
+
+void surface_pyr_set_lvl1(Surface *s, Surface *lvl1_take) {
+	if (!s || !lvl1_take) return;
+	SurfacePyr *p = xcalloc(1, sizeof *p);
+	p->refs = 1;
+	float def_rgba[4];
+	pf_to_rgba(s->fmt, s->def, def_rgba);
+	surface_init(&p->lvl[0], pf_make(MODE_RGB, SAMPLE_U8, true), def_rgba);
+	p->lvl[1] = *lvl1_take;
+	memset(lvl1_take, 0, sizeof *lvl1_take);
+	p->built = false;
+	p->has_lvl1 = true;
+	surface_pyr_release(s->pyr);
+	s->pyr = p;
+}
+
+bool surface_pyr_has_lvl1(const Surface *s) {
+	return s && s->pyr && s->pyr->has_lvl1 && s->pyr->ndirty == 0;
 }
 
 /* ---- per-tile metadata cache keyed by Tile->seq (PhotoCraft bounds.rs / K1 / K3 / K6) ---- */

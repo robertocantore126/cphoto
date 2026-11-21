@@ -33,6 +33,9 @@ void codec_free(TileCodec *c);
 bool pcc_write_tiles(FILE *f, const Surface *s, TileCodec *c);
 /* Reads count records into s (fresh tiles; uniform ones shared through in). */
 bool pcc_read_tiles(FILE *f, Surface *s, int count, TileCodec *c, TileInterner *in);
+/* M2 (.pcc 17): embedded 1/16 RGBA8 layer preview so coarse open needs zero full-res tile unpacks. */
+bool pcc_write_preview(FILE *f, const Surface *s, TileCodec *c);
+bool pcc_read_preview(FILE *f, Surface *s, TileCodec *c, TileInterner *in);
 /* A fill or shape layer's raw FxGradient / ShapeData (io_fx.c): .pcc 12 and older hold the
  * shorter gradient layout, converted here. */
 bool pcc_rd_grad(FILE *f, int ver, FxGradient *g);

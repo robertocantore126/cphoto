@@ -76,6 +76,22 @@ int main(void) {
 		const FxGradient *g2 = top2->fx && top2->fx->n == 1 ? &top2->fx->e[0].grad : NULL;
 		check(g2 && g2->method == want_fx.method && g2->amid[0] == want_fx.amid[0] && g2->cmid[0] == want_fx.cmid[0] &&
 			g2->smoothness == want_fx.smoothness && g2->dither == want_fx.dither, "a Gradient Overlay keeps them too");
+		/* M2: verify v17 embedded 1/16 preview is present and matches full composite with 0 staleness */
+		check(top2 && surface_pyr_has_lvl1(&top2->pixels), "M2 v17 round-trip loads embedded 1/16 preview");
+		float px_full[4] = { 0 }, px_step[4] = { 0 };
+		surface_read_rgba(&top2->pixels, 0, 0, px_full);
+		bool used_pyr = surface_pyr_read_step(&top2->pixels, 0, 0, 1, 1, 16, px_step);
+		check(used_pyr && fabsf(px_full[0] - px_step[0]) <= 0.01f && fabsf(px_full[3] - px_step[3]) <= 0.01f,
+			"M2 embedded 1/16 preview serves step>=16 reads accurately");
+		/* Verify full composite equality between original d and reopened e */
+		float *a_rgba = xcalloc((size_t)d->w * d->h * 4, sizeof(float));
+		float *b_rgba = xcalloc((size_t)e->w * e->h * 4, sizeof(float));
+		compose_region(d, doc_bounds(d), a_rgba);
+		compose_region(e, doc_bounds(e), b_rgba);
+		check(memcmp(a_rgba, b_rgba, (size_t)d->w * d->h * 4 * sizeof(float)) == 0,
+			"M2 v17 reopened document composite is bit-equal to original");
+		xfree(a_rgba);
+		xfree(b_rgba);
 		doc_free(e);
 	}
 	_wremove(tmp);

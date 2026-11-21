@@ -133,3 +133,36 @@ bool pcc_read_tiles(FILE *f, Surface *s, int count, TileCodec *c, TileInterner *
 	}
 	return ok;
 }
+
+bool pcc_write_preview(FILE *f, const Surface *s, TileCodec *c) {
+	if (!s || s->count <= 0) {
+		uint8_t has = 0;
+		return wr(f, &has, 1);
+	}
+	Surface lvl1;
+	surface_pyr_build_lvl1(s, &lvl1);
+	uint8_t has = lvl1.count > 0 ? 1 : 0;
+	bool ok = wr(f, &has, 1);
+	if (ok && has) {
+		int32_t cnt = lvl1.count;
+		ok = wr(f, &cnt, 4) && pcc_write_tiles(f, &lvl1, c);
+	}
+	surface_free(&lvl1);
+	return ok;
+}
+
+bool pcc_read_preview(FILE *f, Surface *s, TileCodec *c, TileInterner *in) {
+	uint8_t has = 0;
+	if (!rd(f, &has, 1)) return false;
+	if (!has) return true;
+	int32_t cnt = 0;
+	if (!rd(f, &cnt, 4) || cnt < 0) return false;
+	float def_rgba[4];
+	pf_to_rgba(s->fmt, s->def, def_rgba);
+	Surface lvl1;
+	surface_init(&lvl1, pf_make(MODE_RGB, SAMPLE_U8, true), def_rgba);
+	bool ok = pcc_read_tiles(f, &lvl1, cnt, c, in);
+	if (ok && cphoto_env_on("CPHOTO_PCC_PROGRESSIVE_OPEN")) surface_pyr_set_lvl1(s, &lvl1);
+	else surface_free(&lvl1);
+	return ok;
+}

@@ -33,7 +33,8 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC16" /* 16: a mask's default (hidden-by-default masks); 15: variable-length rich text */
+#define PCC_MAGIC "PCCDOC17" /* 17: per-layer 1/16 embedded preview (M2); 16: mask default */
+#define PCC_MAGIC_V16 "PCCDOC16"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -334,8 +335,11 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	if (!plat_atomic_temp_path(path, tmp, 600)) return false;
 	FILE *f = _wfopen(tmp, L"wb");
 	if (!f) return false;
+	char *iobuf = xmalloc(4u << 20);
+	setvbuf(f, iobuf, _IOFBF, 4u << 20);
+	bool v17 = cphoto_env_on("CPHOTO_PCC_PROGRESSIVE_OPEN");
 	TileCodec codec = { 0 };
-	bool ok = wr(f, PCC_MAGIC, 8);
+	bool ok = wr(f, v17 ? PCC_MAGIC : PCC_MAGIC_V16, 8);
 	int32_t hdr[6] = { d->w, d->h, (int32_t)d->mode, (int32_t)d->depth, d->nlayers, d->active };
 	ok = ok && wr(f, hdr, sizeof hdr) && wr(f, &d->dpi, sizeof d->dpi);
 	/* 12: the patterns, before the layers, whose effects are rebuilt as they load */
@@ -376,6 +380,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 			wr(f, &l->fill_pat_scale, 4) && wr(f, &l->fill_pat_angle, 4) &&
 			wr(f, l->fill_pat_fg, sizeof l->fill_pat_fg) && wr(f, l->fill_pat_bg, sizeof l->fill_pat_bg) &&
 			wr(f, &l->fill_grad, sizeof l->fill_grad) && wr_v11_layer(f, l, &codec);
+		if (ok && v17) ok = pcc_write_preview(f, &l->pixels, &codec);
 	}
 	int32_t nch = d->nchannels;
 	ok = ok && wr(f, &nch, 4);
@@ -394,9 +399,12 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	codec_free(&codec);
 	if (!ok) {
 		plat_atomic_abort_file(f, tmp);
+		xfree(iobuf);
 		return false;
 	}
-	return plat_atomic_commit_file(f, tmp, path);
+	bool committed = plat_atomic_commit_file(f, tmp, path);
+	xfree(iobuf);
+	return committed;
 }
 
 static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, TileInterner *in, int32_t *out_pidx) {
@@ -484,6 +492,7 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, T
 		}
 	}
 	if (ok && ver >= 11) ok = rd_v11_layer(f, d, &l, codec, in, ver);
+	if (ok && ver >= 17) ok = pcc_read_preview(f, &l.pixels, codec, in);
 	doc_insert_layer(d, d->nlayers, &l);
 	return ok;
 }
@@ -491,17 +500,20 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, T
 static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	FILE *f = _wfopen(path, L"rb");
 	if (!f) { snprintf(err, errcap, "Could not open the file."); return NULL; }
+	char *iobuf = xmalloc(4u << 20);
+	setvbuf(f, iobuf, _IOFBF, 4u << 20);
 	char magic[8];
 	int32_t hdr[6];
 	float dpi;
 	bool known = rd(f, magic, 8) != 0;
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
-	bool okver = known && ver >= 1 && ver <= 16;
+	bool okver = known && ver >= 1 && ver <= 17;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000 ||
 		hdr[2] < MODE_RGB || hdr[2] > MODE_LAB || hdr[3] < SAMPLE_U8 || hdr[3] > SAMPLE_F32) {
 		fclose(f);
+		xfree(iobuf);
 		snprintf(err, errcap, "Not a cphoto document.");
 		return NULL;
 	}
@@ -573,6 +585,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	codec_free(&codec);
 	interner_free(&in);
 	fclose(f);
+	xfree(iobuf);
 	if (!ok || d->nlayers == 0) {
 		doc_free(d);
 		snprintf(err, errcap, "The document is damaged or truncated.");
