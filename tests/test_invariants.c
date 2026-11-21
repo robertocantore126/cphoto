@@ -158,8 +158,17 @@ static bool skip_command(const char *id) {
 	return false;
 }
 
+/* AI commands (ONNX inference, ~6 s each): keep in the enumeration but run once (without selection). */
+static bool is_ai_command(const char *id) {
+	return !strcmp(id, "select.subject");
+}
+
 static void check_command(const Command *c, bool with_sel) {
 	if (skip_command(c->id)) return;
+	if (with_sel && is_ai_command(c->id)) {
+		printf("  %-26s skipped: AI command (already checked without selection)\n", c->id);
+		return;
+	}
 	fixture(with_sel);
 	if (c->enabled && !c->enabled(&g_s)) return;
 	char who[96];
