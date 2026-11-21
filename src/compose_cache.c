@@ -93,12 +93,12 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 	c->coarse_kept = false;
 	uint64_t pid = (l && l->kind == LAYER_GROUP) ? l->id : (l ? l->parent_id : 0);
 	for (int guard = 0; pid != 0 && guard < 32; guard++) {
-		tree_cache_inval_node_rect(&c->tree, pid, r);
+		tree_cache_inval_node_rect_kind(&c->tree, pid, r, TREE_TILE_FULL);
 		int g = doc_find_layer_by_id(d, pid);
 		if (g < 0) break;
 		pid = d->layers[g]->parent_id;
 	}
-	tree_cache_inval_node_rect(&c->tree, 0, r);
+	tree_cache_inval_node_rect_kind(&c->tree, 0, r, TREE_TILE_FULL);
 	cache_chunks_inval_layer(c, d, l, r);
 	comp_tile_cache_inval(c, r);
 	int x0 = tile_of(r.x0), x1 = tile_of(r.x1 - 1);
@@ -736,10 +736,10 @@ Rect cache_update(CompCache *c, const Document *d) {
 	 * and leave the full resolution to cache_refine_step */
 	bool fast = prog && !c->edit_active && L == 0 && disp_L >= 1;
 	if (fast) L = imin(disp_L, PROG_MAX_LEVEL);
-	if (prog && !c->edit_active && c->tile_ms > 0.0f && in_view_count >= 8 && cphoto_env_on("CPHOTO_ADAPTIVE_VIEW_LEVEL")) {
+	if (prog && !c->edit_active && c->tile_ms > 0.0f && in_view_count >= 1 && cphoto_env_on("CPHOTO_ADAPTIVE_VIEW_LEVEL")) {
 		double est = c->tile_ms * in_view_count * pow(0.5, L - c->tile_ms_level);
 		int cap = imin(imin(c->levels - 1, PROG_MAX_LEVEL), disp_L + 2);
-		while (est > 250.0 && L < cap) { L++; est *= 0.5; fast = true; }
+		while (est > 100.0 && L < cap) { L++; est *= 0.5; fast = true; }
 		if (L > disp_L) { c->coarse_kept = true; c->coarse_kept_level = disp_L; }
 	}
 	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers,

@@ -505,32 +505,28 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		t_in_split = false;
 		return;
 	}
-	if (!t_in_chunk && parent_id == 0 && t_cache && t_cache->nchunks > 0 && t_tx >= 0 && (!t_cache->edit_active || t_split_fill) && end_li - start_li >= 64) {
-		float *cbuf = scratch_get(25, n * 4);
-		int cur = start_li;
-		t_in_chunk = true;
-		for (int k = 0; k < t_cache->nchunks && cur < end_li; k++) {
-			const CompChunk *ck = &t_cache->chunks[k];
-			if (ck->hi <= cur) continue;
-			if (ck->lo > cur) { compose_range_impl(d, 0, cur, imin(ck->lo, end_li), r, out, NULL, NULL, base_alpha, 0, bits); cur = imin(ck->lo, end_li); }
-			if (cur >= end_li) break;
-			if (ck->cacheable && ck->lo == cur && ck->hi <= end_li) {
-				if (chunk_has_bits(use_bits, ck->lo, ck->hi)) {
-					TreeTile *ct = tree_cache_get(&t_cache->tree, ck->node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK);
-					if (ct) { tree_unpack_premul_u16(cbuf, ct->px, n); tree_tile_release(ct); }
-					else {
-						memset(cbuf, 0, n * 4 * sizeof(float));
-						compose_range_impl(d, 0, ck->lo, ck->hi, r, cbuf, NULL, NULL, base_alpha, 0, bits);
-						if (!t_split_fill) tree_cache_put(&t_cache->tree, ck->node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK, w, h, cbuf);
-					}
-					blend_src(out, cbuf, w, h, r, BLEND_NORMAL, 1.0f);
-				}
-				cur = ck->hi;
-			} else {
-				int seg_hi = imin(ck->hi, end_li);
-				compose_range_impl(d, 0, cur, seg_hi, r, out, NULL, NULL, base_alpha, 0, bits);
-				cur = seg_hi;
+	if (!t_in_chunk && parent_id == 0 && start_li == 0 && t_cache && t_cache->nchunks > 0 && t_tx >= 0 && (!t_cache->edit_active || t_split_fill)) {
+		int cur = 0, start_k = 0;
+		for (int k = t_cache->nchunks - 1; k >= 0; k--) {
+			if (t_cache->chunks[k].hi > end_li) continue;
+			TreeTile *ct = tree_cache_get(&t_cache->tree, t_cache->chunks[k].node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK);
+			if (ct) {
+				tree_unpack_premul_u16(out, ct->px, n);
+				tree_tile_release(ct);
+				cur = t_cache->chunks[k].hi;
+				start_k = k + 1;
+				break;
 			}
+		}
+		t_in_chunk = true;
+		for (int k = start_k; k < t_cache->nchunks && t_cache->chunks[k].hi <= end_li; k++) {
+			int cp = t_cache->chunks[k].hi;
+			if (cp > cur) {
+				compose_range_impl(d, 0, cur, cp, r, out, NULL, NULL, base_alpha, 0, bits);
+				cur = cp;
+			}
+			if (!t_split_fill)
+				tree_cache_put(&t_cache->tree, t_cache->chunks[k].node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK, w, h, out);
 		}
 		if (cur < end_li) compose_range_impl(d, 0, cur, end_li, r, out, NULL, NULL, base_alpha, 0, bits);
 		t_in_chunk = false;

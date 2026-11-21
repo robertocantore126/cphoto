@@ -667,20 +667,6 @@ int compose_flat_from_in(const Document *d, uint64_t gid, int li) {
 	return m;
 }
 
-static bool chunk_layer_flat_always(const Document *d, const Layer *l, int depth) {
-	if (l->kind == LAYER_ADJUSTMENT || l->knockout != 0 || !layer_blend_if_is_default(l)) return false;
-	if (l->fx_stack && (!planes_normal(l->fx_stack->ext, l->fx_stack->next) || !planes_normal(l->fx_stack->over, l->fx_stack->nover)))
-		return false;
-	bool has_fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && !has_fx) {
-		if (depth > 8 || l->opacity * l->fill_opacity < 1.0f || (l->has_mask && l->mask_enabled)) return false;
-		for (int i = 0; i < d->nlayers; i++)
-			if (d->layers[i]->parent_id == l->id && !chunk_layer_flat_always(d, d->layers[i], depth + 1)) return false;
-		return true;
-	}
-	return l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH;
-}
-
 bool chunk_has_bits(const uint64_t *bits, int lo, int hi) {
 	if (!bits) return true;
 	if (lo >= hi) return false;
@@ -703,36 +689,31 @@ void cache_chunks_build(CompCache *c, const Document *d) {
 		}
 		return;
 	}
+	/* Prefix checkpoints every 512 layers (64 for 128..1023) at root unclipped boundaries:
+	 * caches the cumulative composite [0 .. hi) so ANY blend mode, adjustment or pass-through group
+	 * is exact. Editing layer li invalidates only checkpoints with hi > root(li). */
 	uint64_t fp = 0xcbf29ce484222325ULL ^ (uint64_t)d->nlayers;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^
-			((uint64_t)l->kind << 48) ^ ((uint64_t)l->blend << 52) ^ ((uint64_t)l->clipped << 60);
+		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->clipped << 60);
 		fp = (fp ^ v) * 0x100000001b3ULL;
 	}
 	if (c->chunks && c->nchunks > 0 && c->chunks_fp == fp) return;
 	tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
-	int cap = d->nlayers / CHUNK_TARGET + 8, nc = 0;
+	int step = d->nlayers >= 1024 ? 512 : 64;
+	int cap = d->nlayers / step + 8, nc = 0, next_cp = step;
 	CompChunk *arr = xmalloc((size_t)cap * sizeof(CompChunk));
-	int i = 0;
-	while (i < d->nlayers) {
-		int lo = i, roots = 0;
-		bool ok = !d->layers[lo]->clipped;
-		while (i < d->nlayers) {
-			const Layer *l = d->layers[i];
-			if (l->parent_id == 0) {
-				if (roots >= CHUNK_TARGET && !l->clipped) break;
-				roots++;
-				if (ok && !chunk_layer_flat_always(d, l, 0)) ok = false;
-			}
-			i++;
-		}
+	for (int i = 1; i < d->nlayers; i++) {
+		if (i < next_cp) continue;
+		const Layer *l = d->layers[i];
+		if (l->parent_id != 0 || l->clipped) continue;
 		if (nc == cap) { cap *= 2; arr = xrealloc(arr, (size_t)cap * sizeof(CompChunk)); }
-		arr[nc].lo = lo;
+		arr[nc].lo = 0;
 		arr[nc].hi = i;
-		arr[nc].node_id = 0xC400000000000000ULL | ((uint64_t)nc << 20) | (uint64_t)lo;
-		arr[nc].cacheable = ok && roots >= 4;
+		arr[nc].node_id = 0xC400000000000000ULL | (uint64_t)i;
+		arr[nc].cacheable = true;
 		nc++;
+		next_cp = i + step;
 	}
 	xfree(c->chunks);
 	c->chunks = arr;
@@ -742,18 +723,13 @@ void cache_chunks_build(CompCache *c, const Document *d) {
 
 void cache_chunks_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r) {
 	if (!c || !d || !l || c->nchunks <= 0) return;
-	uint64_t rid = l->id;
-	int ri = doc_find_layer_by_id(d, rid);
-	for (int guard = 0; ri >= 0 && d->layers[ri]->parent_id != 0 && guard < 32; guard++) {
-		rid = d->layers[ri]->parent_id;
-		ri = doc_find_layer_by_id(d, rid);
-	}
+	int ri = doc_find_layer_by_id(d, l->id);
+	for (int guard = 0; ri >= 0 && d->layers[ri]->parent_id != 0 && guard < 32; guard++)
+		ri = doc_find_layer_by_id(d, d->layers[ri]->parent_id);
 	if (ri < 0) { tree_cache_inval_rect(&c->tree, r, TREE_TILE_CHUNK); return; }
 	for (int k = 0; k < c->nchunks; k++) {
-		if (ri >= c->chunks[k].lo && ri < c->chunks[k].hi) {
+		if (c->chunks[k].hi > ri)
 			tree_cache_inval_node_rect_kind(&c->tree, c->chunks[k].node_id, r, TREE_TILE_CHUNK);
-			return;
-		}
 	}
 }
 

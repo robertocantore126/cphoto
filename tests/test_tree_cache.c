@@ -117,9 +117,12 @@ int main(void) {
 		char name[32];
 		snprintf(name, sizeof name, "L%d", k);
 		layer_init(&nl, s.doc, name);
+		if (k % 17 == 5) nl.blend = BLEND_MULTIPLY;
+		else if (k % 17 == 11) nl.blend = BLEND_SCREEN;
 		float col[4] = { (k % 7) / 7.0f, ((k * 3) % 7) / 7.0f, ((k * 5) % 7) / 7.0f, 0.25f };
 		surface_fill_rect(&nl.pixels, rect_make((k * 13) % 380, (k * 17) % 380, (k * 13) % 380 + 120, (k * 17) % 380 + 120), col);
 		doc_insert_layer(s.doc, s.doc->nlayers, &nl);
+		if (k == 80) layer_new_adjustment(&s, ADJ_INVERT);
 	}
 	cache_invalidate_all(&s.cache);
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
