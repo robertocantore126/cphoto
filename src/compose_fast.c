@@ -36,6 +36,61 @@ void cache_compose_level_band(CompCache *c, const Document *d, int tx, int ty, i
 	PC_ZONE_END();
 }
 
+/* L2: band-granular foreground slicing (CPHOTO_SLICE_BANDS). Processes tiles in `list` (in-view
+ * first) as SLICE_BANDS horizontal bands, checking `budget` after each band batch. Incomplete
+ * tiles stay dirty with their band_done progress preserved for the next frame. Returns how many
+ * leading tiles in `list` finished completely. */
+#define SLICE_BANDS 8
+typedef struct {
+	CompCache *c;
+	const Document *d;
+	int tile_idx[16];
+	int band_idx[16];
+} SliceBandJob;
+
+static void slice_band_fn(void *ctx, int i) {
+	SliceBandJob *j = ctx;
+	CompCache *c = j->c;
+	int t = j->tile_idx[i], b = j->band_idx[i];
+	int bh = TILE_SIZE / SLICE_BANDS;
+	cache_compose_level_band(c, j->d, t % c->tw, t / c->tw, 0, b * bh, bh);
+}
+
+int cache_slice_bands_run(CompCache *c, const Document *d, const int *list, int count, uint64_t t0, uint64_t budget) {
+	int done = 0;
+	int max_batch = iclamp(par_threads(), 1, 16);
+	while (done < count) {
+		SliceBandJob job;
+		job.c = c;
+		job.d = d;
+		int nb = 0;
+		int cur = done;
+		while (cur < count && nb < max_batch) {
+			int t = list[cur];
+			int b0 = c->band_done[t];
+			while (b0 < SLICE_BANDS && nb < max_batch) {
+				job.tile_idx[nb] = t;
+				job.band_idx[nb] = b0++;
+				nb++;
+			}
+			c->band_done[t] = (uint8_t)b0;
+			if (b0 >= SLICE_BANDS) {
+				c->band_done[t] = 0;
+				done++;
+				cur = done;
+			} else {
+				break;
+			}
+		}
+		if (nb <= 0) break;
+		par_for(nb, slice_band_fn, &job);
+		if (done < count && (plat_ticks() - t0) >= budget) break;
+	}
+	if (done > 0) PC_COUNT(C_TILES_COMPOSED, done);
+	for (int j = done; j < count; j++) c->dirty[list[j]] = 1;
+	return done;
+}
+
 typedef struct { CompCache *c; int k; Rect r; } MipJob;
 
 static void mip_rows(void *ctx, int i) {

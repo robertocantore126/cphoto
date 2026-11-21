@@ -66,6 +66,7 @@ typedef struct {
 	int lw[MIP_MAX], lh[MIP_MAX];
 	int tw, th;
 	uint8_t *dirty;    /* per tile of level 0 */
+	uint8_t *band_done;/* L2: per-tile completed band count during band-granular slicing */
 	int *list;         /* cache_update's work list, one slot per tile */
 	Rect mip_dirty;    /* level-0 region whose mips are stale */
 	int generation;    /* bumps on every update that changed pixels */
@@ -156,6 +157,7 @@ void cache_compose_level_band(CompCache *c, const Document *d, int tx, int ty, i
 void compose_set_band_ctx(CompCache *c, int tx, int ty, int shift, int band_y0, bool band_ro);
 void compose_set_tile_bands(bool on);
 bool compose_tile_bands_enabled(void);
+int cache_slice_bands_run(CompCache *c, const Document *d, const int *list, int count, uint64_t t0, uint64_t budget);
 const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, int ty, int L, uint64_t *tmp, int tmp_words);
 void cache_refresh_mips(CompCache *c, int L, Rect changed);
 

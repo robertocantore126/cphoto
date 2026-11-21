@@ -7,6 +7,7 @@
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "compose_ref.h"
+#include "fixture_large.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
@@ -141,6 +142,20 @@ int main(void) {
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	check(s.cache.tree.chunk_hits > ch1, "L1 banded compose hits cached checkpoints");
 	check(diff_vs_ref(&s, 1) == 0, "L1 banded compose over cached checkpoints matches reference");
+
+	/* L2: band-granular slicing on 1200-layer fixture with 1 ms budget */
+	fixture_build_mixed(&s, 256, 512, 1200, 0x1200u);
+	s.cache.progressive = false;
+	s.cache.slice_ms = 1.0f;
+	cache_invalidate_all(&s.cache);
+	int slices = 0;
+	do {
+		cache_update(&s.cache, s.doc);
+		slices++;
+	} while (s.cache.slice_pending && slices < 200);
+	s.cache.slice_ms = 0.0f;
+	check(!s.cache.slice_pending && slices >= 1, "L2 band-sliced 1200-layer compose completes within budget");
+	check(diff_vs_ref(&s, 1) == 0, "L2 band-sliced 1200-layer composite matches reference");
 
 	session_close_document(&s);
 	printf("test_tree_cache: %s\n", g_fail ? "FAILED" : "OK");

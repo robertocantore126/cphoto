@@ -38,6 +38,7 @@ void cache_init(CompCache *c, int w, int h) {
 	c->tw = (w + TILE_SIZE - 1) / TILE_SIZE;
 	c->th = (h + TILE_SIZE - 1) / TILE_SIZE;
 	c->dirty = pc_alloc((size_t)c->tw * c->th, MEM_CACHE);
+	c->band_done = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
 	c->list = pc_alloc(sizeof(int) * (size_t)c->tw * c->th, MEM_CACHE);
 	c->pending = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
 	if (dense_from > 0) c->bg_dirty = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
@@ -58,6 +59,7 @@ void cache_free(CompCache *c) {
 		}
 	}
 	xfree(c->dirty);
+	xfree(c->band_done);
 	xfree(c->list);
 	xfree(c->pending);
 	xfree(c->bg_dirty);
@@ -86,6 +88,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			int idx = ty * c->tw + tx;
 			c->dirty[idx] = 1;
+			if (c->band_done) c->band_done[idx] = 0;
 			if (c->pending) c->pending[idx] = 0;
 			if (c->bg_dirty) c->bg_dirty[idx] = 1;
 		}
@@ -114,6 +117,7 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 		for (int tx = x0; tx <= x1; tx++) {
 			int idx = ty * c->tw + tx;
 			c->dirty[idx] = 1;
+			if (c->band_done) c->band_done[idx] = 0;
 			if (c->pending) c->pending[idx] = 0;
 			if (c->bg_dirty) c->bg_dirty[idx] = 1;
 		}
@@ -125,6 +129,7 @@ void cache_invalidate_all(CompCache *c) {
 	tree_cache_inval_all(&c->tree);
 	comp_tile_cache_inval_all(c);
 	memset(c->dirty, 1, (size_t)c->tw * c->th);
+	if (c->band_done) memset(c->band_done, 0, (size_t)c->tw * c->th);
 	if (c->pending) memset(c->pending, 0, (size_t)c->tw * c->th);
 	if (c->bg_dirty) memset(c->bg_dirty, 1, (size_t)c->tw * c->th);
 }
@@ -730,7 +735,12 @@ Rect cache_update(CompCache *c, const Document *d) {
 	}
 	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers,
 		c->edit_active ? ", cached tree split" : fast ? ", preview (refined later)" : "");
-	if (!c->edit_active && c->slice_ms > 0.0f && count > 16 && (count > in_view_count || cphoto_env_on("CPHOTO_SLICE_INVIEW"))) {
+	if (!c->edit_active && c->slice_ms > 0.0f && L == 0 && c->band_done && c->lvl[0] &&
+		d->nlayers >= 32 && cphoto_env_on("CPHOTO_SLICE_BANDS")) {
+		uint64_t t0 = plat_ticks(), budget = (uint64_t)(c->slice_ms * (double)plat_tick_freq() / 1000.0);
+		int done = cache_slice_bands_run(c, d, list, count, t0, budget);
+		if (done < count) { c->slice_pending = true; count = done; }
+	} else if (!c->edit_active && c->slice_ms > 0.0f && count > 16 && (count > in_view_count || cphoto_env_on("CPHOTO_SLICE_INVIEW"))) {
 		uint64_t t0 = plat_ticks(), budget = (uint64_t)(c->slice_ms * (double)plat_tick_freq() / 1000.0);
 		uint64_t in_budget = (uint64_t)(fmax(32.0, c->slice_ms * 4.0) * (double)plat_tick_freq() / 1000.0);
 		int done = 0;
