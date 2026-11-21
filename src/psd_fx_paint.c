@@ -694,8 +694,7 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 	c.r = r;
 	/* the frame a Gradient Overlay spans: the layer's content, as PhotoCraft's effects_frame (the
 	 * tile bounds were up to 255 px wider a side and slid the gradient, weird-1 Layer 35) */
-	c.sb = surface_content_bounds(&src->pixels);
-	if (rect_is_empty(c.sb)) c.sb = surface_tile_bounds(&src->pixels);
+	c.sb = !rect_is_empty(sb) ? sb : surface_tile_bounds(&src->pixels);
 	c.w = rect_w(r);
 	c.h = rect_h(r);
 	c.shape = fxmap_new(c.w, c.h, 0.0f);

@@ -44,7 +44,11 @@ void session_refresh_layer_fx(Session *s, Layer *l) {
 	Rect old_b = layer_fx_bounds(l);
 	layer_rebuild_fx(s->doc, l);
 	Rect new_b = layer_fx_bounds(l);
-	session_invalidate(s, rect_union(old_b, new_b));
+	Rect u = rect_isect(rect_union(old_b, new_b), doc_bounds(s->doc));
+	if (!rect_is_empty(u)) {
+		cache_invalidate_layer(&s->cache, s->doc, l, u);
+		s->damage = rect_union(s->damage, u);
+	}
 }
 
 static bool fx_unrecorded(const Session *s, const Layer *l) {

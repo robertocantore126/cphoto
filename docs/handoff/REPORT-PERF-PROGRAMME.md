@@ -68,3 +68,36 @@ Key findings from P0.3:
 | `zoom_in_out` | 455.8 / 2377.9 | 617.3K / 793.7M | 24.6 / 3462 | 66.6 / 69.8 |
 | `filter_blur` | 194.2 / 194.2 | 117.6K / 16.0M | 147896 / 147896 | 139.7 / 139.7 |
 | `bit16_brush` | 1.9 / 3.1 | 21 / 1.4M | 2.2 / 4.1 | 2.3 / 3.7 |
+
+### P0.4 — Randomised differential fuzzer
+
+- **What changed:**
+  - Added `tests/test_cache_fuzz.c`: seeded fuzzer over 17 action kinds (brush, eraser, move, hide/show, opacity, blend, mask, clip, reorder, group/ungroup, duplicate/delete, adjustment, undo, redo, zoom, pan, Gaussian blur) with 0–11 ms async refine windows between steps, verifying levels 0 and 1 against `compose_ref_region`.
+  - Added delta-debugging shrinker (binary drop halves + single-step drops + drag simplification) and PhotoCraft `sweep.rs`-style UTC date-sliced long sweeps (`CPHOTO_FULL_SWEEP=1`, `CPHOTO_SWEEP_PART=<n>`).
+  - Added 3 cheaper properties on every run: `.pcc` round-trip composite equality, undo restores document hash, and tile-parallel compose + blur equals serial (via `par_set_serial` test hook in `src/job.c`).
+  - **Bug caught & fixed on first run:** Shrunk 20 steps → 2 steps (`adjust` + `move` on 200 layers, `doc_seed=0xc1002bde`): `cache_invalidate` skipped `TREE_TILE_CHUNK` invalidation while `c->edit_active == true`, leaving stale prefix checkpoints above `c->edit_lo` after a Move/Brush drag. Fixed in `src/compose_cache.c` to invalidate chunks with `hi > c->edit_lo` during `edit_active`, and added the 2-step case as a permanent regression in `test_cache_fuzz.c`. Pure bug fix (no kill switch).
+- **Files:** `src/job.h`, `src/job.c`, `src/compose_cache.c`, `tests/test_cache_fuzz.c`.
+- **Gate:** `test_cache_fuzz` PASS (all 3 properties + fixed regression + full 8-seed sweep including two 1200-layer seeds).
+
+### P0.5 — App input replay
+
+- **What changed:**
+  - Added `src/app_replay.h` / `src/app_replay.c` and CLI flags `--record <file>`, `--replay <file>`, `--replay-check <file>`, `--update-expected`, `--trace-out <file>` in `src/main.c`.
+  - Shipped 3 recordings for the 7900-layer document under `bench/replays/` (`7900-paint-low-high.rec`, `7900-move-drag.rec`, `7900-zoom-pan.rec`).
+  - Shipped 2 hidden-window UI interaction gates under `tests/interactions/` (`toolbox_and_brush.rec`, `flyout_marquee_transform_undo.rec` + `.expected`) and wired `tests\interactions\*.rec` into `tools/run_all_gates.bat`.
+- **Files:** `src/app_replay.h`, `src/app_replay.c`, `src/main.c`, `bench/replays/*.rec`, `tests/interactions/*.rec*`, `tools/run_all_gates.bat`.
+- **Kill switch:** none (CLI feature / gate).
+- **Gate:** `cphoto.exe --replay-check` PASS on both interaction recordings.
+
+### H1 — Name and fix the 57 ms `tool.up`
+
+- **Diagnosis (from `7900-paint-low-high.rec` trace with P0.1 zones):**
+  - `tool.up` peak = 37.68 ms: **`tool.up.fx_refresh` (`session_refresh_layer_fx`) = 33.78 ms (90%)**, `tool.up.flush` = 3.36 ms, `tool.up.backdrop_end` = 0.38 ms, `tool.up.history` = 0.16 ms, `tool.up.stroke_end` = 0.02 ms, `tool.up.fade` = 0.001 ms.
+  - Layer 7806 has a Layer Style (`Fx`); on `tool.up`, `psd_fx_build` synchronously rebuilds its distance fields/blurs on the UI thread, and `session_refresh_layer_fx` previously called `session_invalidate` (dropping all `TREE_TILE_FULL` and `TREE_TILE_CHUNK` below the layer).
+- **Local fixes applied:**
+  - Eliminated the duplicate `surface_content_bounds(&src->pixels)` scan in `psd_fx_build` (`src/psd_fx_paint.c`).
+  - Narrowed `session_refresh_layer_fx` (`src/engine_fx.c`) from `session_invalidate` to `cache_invalidate_layer`, preserving tree/chunk caches below the edited layer.
+  - Note: moving `psd_fx_build` itself off-UI-thread or into bounded-rect FX maps is deferred to C6 (`fx_cache.rs`).
+- **Files:** `src/psd_fx_paint.c`, `src/engine_fx.c`.
+- **Kill switch:** none (local bug/over-invalidation fix).
+
