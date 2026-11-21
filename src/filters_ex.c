@@ -196,9 +196,9 @@ static void blur_average(const FilterPass *f) {
 	}
 }
 
-static void blur_more_3x3(const FilterPass *f) {
+static void blur_more_3x3(const FilterPass *f, int y0, int y1) {
 	static const float K[9] = { 1, 2, 1, 2, 2, 2, 1, 2, 1 };
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		for (int x = 0; x < f->w; x++) {
 			float acc[4] = { 0, 0, 0, 0 };
 			for (int dy = -1; dy <= 1; dy++) {
@@ -237,13 +237,13 @@ static void sample_premul_clamped(const float *buf, int w, int h, float fx, floa
 	out[3] = a00 + a10 + a01 + a11;
 }
 
-static void blur_motion(const FilterExParams *p, const FilterPass *f) {
+static void blur_motion(const FilterExParams *p, const FilterPass *f, int y0, int y1) {
 	float dist = fex_clampf(p->distance, 0.0f, 500.0f);
-	if (dist < 0.5f) { memcpy(f->out, f->in, (size_t)f->w * (size_t)f->h * 4 * sizeof(float)); return; }
+	if (dist < 0.5f) { memcpy(f->out + (size_t)y0 * f->w * 4, f->in + (size_t)y0 * f->w * 4, (size_t)(y1 - y0) * f->w * 4 * sizeof(float)); return; }
 	float rad = -p->angle * (FEX_PI / 180.0f);
 	float cs = cosf(rad), sn = sinf(rad), half = dist * 0.5f;
 	int steps = fex_clampi((int)ceilf(dist) * 2 + 1, 3, 255);
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		for (int x = 0; x < f->w; x++) {
 			float acc[4] = { 0, 0, 0, 0 };
 			for (int i = 0; i < steps; i++) {
@@ -262,12 +262,12 @@ static void blur_motion(const FilterExParams *p, const FilterPass *f) {
 	}
 }
 
-static void blur_radial(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0) {
+static void blur_radial(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0, int y0, int y1) {
 	float amt = fex_clampf(p->base.amount, 0.0f, 100.0f);
 	float cx = (float)bx0 + (float)bw * p->cx - (float)f->x0;
 	float cy = (float)by0 + (float)bh * p->cy - (float)f->y0;
 	int max_n = p->quality == 0 ? 16 : p->quality == 2 ? 96 : 40;
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		for (int x = 0; x < f->w; x++) {
 			float fx = (float)x + 0.5f - cx, fy = (float)y + 0.5f - cy;
 			float r = sqrtf(fx * fx + fy * fy);
@@ -295,10 +295,10 @@ static void blur_radial(const FilterExParams *p, const FilterPass *f, int bw, in
 	}
 }
 
-static void blur_surface(float radius, float threshold, const FilterPass *f) {
+static void blur_surface(float radius, float threshold, const FilterPass *f, int ry0, int ry1) {
 	int r = fex_clampi((int)lroundf(radius), 1, 24);
 	float t = (fmaxf(threshold, 1.0f) / 255.0f) * 2.5f;
-	for (int y = 0; y < f->h; y++) {
+	for (int y = ry0; y < ry1; y++) {
 		for (int x = 0; x < f->w; x++) {
 			const float *me = f->in + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
 			float *d = f->out + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
@@ -345,14 +345,13 @@ static bool shape_hit(int shape, float u, float v) {
 	}
 }
 
-static void blur_shape_or_lens(const FilterExParams *p, const FilterPass *f, bool lens) {
+static void blur_shape_or_lens(const FilterExParams *p, const FilterPass *f, bool lens, int y0, int y1) {
 	int r = fex_clampi((int)ceilf(p->base.radius), 1, 20);
 	int blades = fex_clampi(p->blades, 3, 8);
 	float curv = fex_clampf(p->curvature / 100.0f, 0.0f, 1.0f);
 	float rot = p->angle * (FEX_PI / 180.0f) - FEX_PI * 0.5f;
 	float th_spec = p->base.threshold / 255.0f, boost = fex_clampf(p->scale / 100.0f, 0.0f, 1.0f) * 3.0f;
-	int *dx = xmalloc((size_t)(2 * r + 1) * (size_t)(2 * r + 1) * sizeof(int));
-	int *dy = xmalloc((size_t)(2 * r + 1) * (size_t)(2 * r + 1) * sizeof(int));
+	int dx[1681], dy[1681];
 	int nt = 0;
 	for (int iy = -r; iy <= r; iy++) {
 		for (int ix = -r; ix <= r; ix++) {
@@ -369,7 +368,7 @@ static void blur_shape_or_lens(const FilterExParams *p, const FilterPass *f, boo
 		}
 	}
 	if (nt == 0) { dx[0] = 0; dy[0] = 0; nt = 1; }
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		for (int x = 0; x < f->w; x++) {
 			float acc[4] = { 0, 0, 0, 0 };
 			for (int t = 0; t < nt; t++) {
@@ -390,14 +389,13 @@ static void blur_shape_or_lens(const FilterExParams *p, const FilterPass *f, boo
 			}
 		}
 	}
-	xfree(dx); xfree(dy);
 }
 
-static void blur_smart(const FilterExParams *p, const FilterPass *f) {
+static void blur_smart(const FilterExParams *p, const FilterPass *f, int y0, int y1) {
 	int r = fex_clampi((int)ceilf(p->base.radius), 1, 24);
 	int stride = imax(1, r / (p->quality == 0 ? 3 : p->quality == 2 ? 9 : 6));
 	float t = fmaxf(p->base.threshold, 0.1f) / 255.0f;
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		for (int x = 0; x < f->w; x++) {
 			const float *me = f->in + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
 			float *d = f->out + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
@@ -465,13 +463,12 @@ static int cmp_float(const void *a, const void *b) {
 	return (x > y) - (x < y);
 }
 
-static void noise_median(float radius, float threshold_255, bool has_thresh, const FilterPass *f) {
+static void noise_median(float radius, float threshold_255, bool has_thresh, const FilterPass *f, int y0, int y1) {
 	int r = fex_clampi((int)lroundf(radius), 0, 12);
-	size_t n = (size_t)f->w * (size_t)f->h;
-	if (r <= 0) { memcpy(f->out, f->in, n * 4 * sizeof(float)); return; }
+	if (r <= 0) { memcpy(f->out + (size_t)y0 * f->w * 4, f->in + (size_t)y0 * f->w * 4, (size_t)(y1 - y0) * f->w * 4 * sizeof(float)); return; }
 	float t = threshold_255 / 255.0f;
 	float vals[4][625];
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		for (int x = 0; x < f->w; x++) {
 			const float *me = f->in + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
 			float *d = f->out + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
@@ -575,6 +572,27 @@ static void noise_reduce(const FilterExParams *p, const FilterPass *f) {
 	xfree(y_in); xfree(cb); xfree(cr); xfree(y_clean); xfree(cb_out); xfree(cr_out);
 }
 
+typedef struct { const FilterExParams *p; const FilterPass *f; int bw, bh, bx0, by0; } ExRowJob;
+
+static void ex_row_worker(void *ctx, int y0, int y1) {
+	ExRowJob *j = ctx;
+	const FilterExParams *p = j->p;
+	const FilterPass *f = j->f;
+	switch (p->base.kind) {
+	case FILTER_BLUR_MORE: blur_more_3x3(f, y0, y1); break;
+	case FILTER_MOTION_BLUR: blur_motion(p, f, y0, y1); break;
+	case FILTER_RADIAL_BLUR: blur_radial(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
+	case FILTER_SURFACE_BLUR: blur_surface(p->base.radius, p->base.threshold, f, y0, y1); break;
+	case FILTER_LENS_BLUR: blur_shape_or_lens(p, f, true, y0, y1); break;
+	case FILTER_SHAPE_BLUR: blur_shape_or_lens(p, f, false, y0, y1); break;
+	case FILTER_SMART_BLUR: blur_smart(p, f, y0, y1); break;
+	case FILTER_DESPECKLE: blur_surface(2.0f, 12.0f, f, y0, y1); break;
+	case FILTER_MEDIAN: noise_median(p->base.radius, 0.0f, false, f, y0, y1); break;
+	case FILTER_DUST_SCRATCHES: noise_median(p->base.radius, p->base.threshold, true, f, y0, y1); break;
+	default: break;
+	}
+}
+
 void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0) {
 	if (!p || !f || !f->in || !f->out || f->w <= 0 || f->h <= 0) return;
 	if (!cphoto_env_on("CPHOTO_FILTERS_EX") && p->base.kind <= FILTER_ADD_NOISE) { filter_apply(&p->base, f); return; }
@@ -584,20 +602,17 @@ void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int b
 		filter_apply(&p->base, f); break;
 	case FILTER_AVERAGE: blur_average(f); break;
 	case FILTER_BLUR: preset = p->base; preset.kind = FILTER_GAUSSIAN_BLUR; preset.radius = 0.6f; filter_apply(&preset, f); break;
-	case FILTER_BLUR_MORE: blur_more_3x3(f); break;
-	case FILTER_MOTION_BLUR: blur_motion(p, f); break;
-	case FILTER_RADIAL_BLUR: blur_radial(p, f, bw, bh, bx0, by0); break;
-	case FILTER_SURFACE_BLUR: blur_surface(p->base.radius, p->base.threshold, f); break;
-	case FILTER_LENS_BLUR: blur_shape_or_lens(p, f, true); break;
-	case FILTER_SHAPE_BLUR: blur_shape_or_lens(p, f, false); break;
-	case FILTER_SMART_BLUR: blur_smart(p, f); break;
+	case FILTER_BLUR_MORE: case FILTER_MOTION_BLUR: case FILTER_RADIAL_BLUR: case FILTER_SURFACE_BLUR:
+	case FILTER_LENS_BLUR: case FILTER_SHAPE_BLUR: case FILTER_SMART_BLUR:
+	case FILTER_DESPECKLE: case FILTER_MEDIAN: case FILTER_DUST_SCRATCHES: {
+		ExRowJob job = { p, f, bw, bh, bx0, by0 };
+		filter_par_rows(f->h, ex_row_worker, &job);
+		break;
+	}
 	case FILTER_SHARPEN: preset = p->base; preset.kind = FILTER_UNSHARP_MASK; preset.amount = 60.0f; preset.radius = 0.5f; preset.threshold = 0.0f; filter_apply(&preset, f); break;
 	case FILTER_SHARPEN_MORE: preset = p->base; preset.kind = FILTER_UNSHARP_MASK; preset.amount = 150.0f; preset.radius = 0.6f; preset.threshold = 0.0f; filter_apply(&preset, f); break;
 	case FILTER_SHARPEN_EDGES: preset = p->base; preset.kind = FILTER_UNSHARP_MASK; preset.amount = 100.0f; preset.radius = 0.8f; preset.threshold = 6.0f; filter_apply(&preset, f); break;
 	case FILTER_SMART_SHARPEN: smart_sharpen_and_highpass(p, f, false); break;
-	case FILTER_DESPECKLE: blur_surface(2.0f, 12.0f, f); break;
-	case FILTER_MEDIAN: noise_median(p->base.radius, 0.0f, false, f); break;
-	case FILTER_DUST_SCRATCHES: noise_median(p->base.radius, p->base.threshold, true, f); break;
 	case FILTER_REDUCE_NOISE: noise_reduce(p, f); break;
 	case FILTER_HIGH_PASS: smart_sharpen_and_highpass(p, f, true); break;
 	default: filter_distort_apply(p, f, bw, bh, bx0, by0); break;

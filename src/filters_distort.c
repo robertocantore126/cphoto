@@ -52,12 +52,13 @@ static void fd_sample_bilin(const float *buf, int w, int h, float fx, float fy, 
 
 /* ---------------- Pixelate ---------------- */
 
-static void pix_mosaic(const FilterExParams *p, const FilterPass *f, int bx0, int by0) {
+static void pix_mosaic(const FilterExParams *p, const FilterPass *f, int bx0, int by0, int ry0, int ry1) {
 	int cs = fd_clampi((int)lroundf(p->cell), 2, 200);
-	for (int y = 0; y < f->h;) {
+	for (int y = ry0; y < ry1;) {
 		int y_doc = f->y0 + y, cy = (y_doc - by0) - fd_euclid(y_doc - by0, cs) + by0;
 		int by = fd_clampi(cy - f->y0, 0, f->h - 1);
 		int ey = fd_clampi(cy + cs - f->y0, y + 1, f->h);
+		int wy1 = imin(ey, ry1);
 		for (int x = 0; x < f->w;) {
 			int x_doc = f->x0 + x, cx = (x_doc - bx0) - fd_euclid(x_doc - bx0, cs) + bx0;
 			int bx = fd_clampi(cx - f->x0, 0, f->w - 1);
@@ -74,12 +75,12 @@ static void pix_mosaic(const FilterExParams *p, const FilterPass *f, int bx0, in
 				col[3] = acc[3] / (float)cnt;
 				if (acc[3] > 1e-6f) { col[0] = acc[0] / acc[3]; col[1] = acc[1] / acc[3]; col[2] = acc[2] / acc[3]; }
 			}
-			for (int yy = y; yy < ey; yy++)
+			for (int yy = y; yy < wy1; yy++)
 				for (int xx = x; xx < ex; xx++)
 					memcpy(f->out + ((size_t)yy * (size_t)f->w + (size_t)xx) * 4, col, 16);
 			x = ex;
 		}
-		y = ey;
+		y = wy1;
 	}
 }
 
@@ -88,9 +89,9 @@ static void cell_pt(int gx, int gy, float cell, unsigned seed, float ox, float o
 	*py = oy + ((float)gy + 0.1f + 0.8f * fd_hash01(gx, gy, 2, seed)) * cell;
 }
 
-static void pix_crystallize_or_pointillize(const FilterExParams *p, const FilterPass *f, int bx0, int by0, bool point) {
+static void pix_crystallize_or_pointillize(const FilterExParams *p, const FilterPass *f, int bx0, int by0, bool point, int y0, int y1) {
 	float cell = fmaxf(p->cell, 2.0f), ox = (float)bx0, oy = (float)by0;
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		float fy = (float)(f->y0 + y) + 0.5f;
 		int cy = (int)floorf((fy - oy) / cell);
 		for (int x = 0; x < f->w; x++) {
@@ -133,12 +134,12 @@ static void pix_crystallize_or_pointillize(const FilterExParams *p, const Filter
 	}
 }
 
-static void pix_color_halftone(const FilterExParams *p, const FilterPass *f, int bx0, int by0) {
+static void pix_color_halftone(const FilterExParams *p, const FilterPass *f, int bx0, int by0, int y0, int y1) {
 	float rmax = fmaxf(p->cell, 2.0f), cell = rmax * 1.41421356f;
 	const float deg[3] = { p->angle, p->angle + 30.0f, p->angle + 60.0f };
 	float sn[3], cs[3];
 	for (int c = 0; c < 3; c++) { sn[c] = sinf(deg[c] * FEX_PI / 180.0f); cs[c] = cosf(deg[c] * FEX_PI / 180.0f); }
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		float fy = (float)(f->y0 + y) + 0.5f - (float)by0;
 		for (int x = 0; x < f->w; x++) {
 			float fx = (float)(f->x0 + x) + 0.5f - (float)bx0;
@@ -169,9 +170,9 @@ static void pix_color_halftone(const FilterExParams *p, const FilterPass *f, int
 	}
 }
 
-static void pix_mezzotint(const FilterExParams *p, const FilterPass *f) {
+static void pix_mezzotint(const FilterExParams *p, const FilterPass *f, int y0, int y1) {
 	int kind = fd_clampi(p->mezzo, 0, 9);
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		int dy = f->y0 + y;
 		for (int x = 0; x < f->w; x++) {
 			int dx = f->x0 + x;
@@ -199,10 +200,10 @@ static void pix_mezzotint(const FilterExParams *p, const FilterPass *f) {
 	}
 }
 
-static void pix_facet_or_fragment(const FilterPass *f, bool frag) {
+static void pix_facet_or_fragment(const FilterPass *f, bool frag, int y0, int y1) {
 	static const int qx[4] = { -2, 0, -2, 0 }, qy[4] = { -2, -2, 0, 0 };
 	static const int fx[4] = { -4, 4, 0, 0 }, fy[4] = { 0, 0, -4, 4 };
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		for (int x = 0; x < f->w; x++) {
 			float *d = f->out + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
 			if (frag) {
@@ -248,7 +249,7 @@ static float shear_eval(const FilterExParams *p, float t) {
 	return 0.5f * ((2.0f * p1) + (-p0 + p2) * u + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * u2 + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * u3);
 }
 
-static void distort_run(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0) {
+static void distort_run(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0, int y0, int y1) {
 	float cx = (float)bx0 + (float)bw * 0.5f - (float)f->x0, cy = (float)by0 + (float)bh * 0.5f - (float)f->y0;
 	float hx = fmaxf((float)bw * 0.5f, 1.0f), hy = fmaxf((float)bh * 0.5f, 1.0f), rr = fminf(hx, hy);
 	int edge = (p->base.kind == FILTER_WAVE || p->base.kind == FILTER_SHEAR || p->base.kind == FILTER_DISPLACE) ? fd_clampi(p->edge, 0, 2) : 1;
@@ -262,7 +263,7 @@ static void distort_run(const FilterExParams *p, const FilterPass *f, int bw, in
 			wp2[i] = fd_hash01(i, 4, 7, p->base.seed) * FEX_TAU;
 		}
 	}
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		for (int x = 0; x < f->w; x++) {
 			float px = (float)x + 0.5f, py = (float)y + 0.5f, sx = px, sy = py;
 			if (p->base.kind == FILTER_TWIRL) {
@@ -364,12 +365,12 @@ static float fbm_cloud(float x, float y, float base, unsigned seed) {
 	return fd_clampf(0.5f + 0.5f * k / h * d / sqrtf(1.0f + d * d), 0.0f, 1.0f);
 }
 
-static void render_clouds_or_fibers(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0) {
+static void render_clouds_or_fibers(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0, int y0, int y1) {
 	bool diff = p->base.kind == FILTER_DIFF_CLOUDS, fib = p->base.kind == FILTER_FIBERS;
 	float base = fd_clampf(fmaxf((float)bw, (float)bh) * 0.25f, 16.0f, 512.0f);
 	float var = fd_clampf(p->wl_min, 1.0f, 64.0f), st = fd_clampf(p->base.amount, 1.0f, 64.0f);
 	float fx0 = 0.08f + var / 64.0f * 0.6f, fy0 = fx0 / (2.0f + st * 1.5f) * (0.5f + var / 32.0f);
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		float ly = (float)(f->y0 + y - by0);
 		for (int x = 0; x < f->w; x++) {
 			float lx = (float)(f->x0 + x - bx0), t;
@@ -391,7 +392,7 @@ static void render_clouds_or_fibers(const FilterExParams *p, const FilterPass *f
 	}
 }
 
-static void render_lens_flare(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0) {
+static void render_lens_flare(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0, int y0, int y1) {
 	float cx = (float)bx0 + p->cx * (float)bw, cy = (float)by0 + p->cy * (float)bh;
 	float mx = (float)bx0 + 0.5f * (float)bw, my = (float)by0 + 0.5f * (float)bh;
 	float ax = mx - cx, ay = my - cy, unit = fmaxf((float)bw / 800.0f, 1e-4f);
@@ -402,7 +403,7 @@ static void render_lens_flare(const FilterExParams *p, const FilterPass *f, int 
 		{0.35f,0.22f,0.12f}, {0.15f,0.32f,0.45f}, {0.18f,0.42f,0.22f}, {0.38f,0.26f,0.12f}, {0.16f,0.25f,0.40f}, {0.32f,0.18f,0.14f}
 	};
 	int rays = p->lens == 1 ? 16 : p->lens == 2 ? 12 : p->lens == 3 ? 6 : 24;
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		float dy = (float)(f->y0 + y) + 0.5f;
 		for (int x = 0; x < f->w; x++) {
 			float dx = (float)(f->x0 + x) + 0.5f, ux = (dx - cx) / unit, uy = (dy - cy) / unit, d = hypotf(ux, uy);
@@ -433,20 +434,22 @@ static void render_lens_flare(const FilterExParams *p, const FilterPass *f, int 
 	}
 }
 
-static void stylize_and_other(const FilterExParams *p, const FilterPass *f) {
+static void stylize_and_other(const FilterExParams *p, const FilterPass *f, int y0, int y1) {
 	FilterKind k = p->base.kind;
 	if (k == FILTER_SOLARIZE) {
-		size_t n = (size_t)f->w * (size_t)f->h;
-		for (size_t i = 0; i < n; i++) {
-			const float *s = f->in + i * 4; float *d = f->out + i * 4;
-			for (int c = 0; c < 3; c++) d[c] = s[c] > 0.5f ? 1.0f - s[c] : s[c];
-			d[3] = s[3];
+		for (int y = y0; y < y1; y++) {
+			for (int x = 0; x < f->w; x++) {
+				size_t i = (size_t)y * (size_t)f->w + (size_t)x;
+				const float *s = f->in + i * 4; float *d = f->out + i * 4;
+				for (int c = 0; c < 3; c++) d[c] = s[c] > 0.5f ? 1.0f - s[c] : s[c];
+				d[3] = s[3];
+			}
 		}
 		return;
 	}
 	if (k == FILTER_OFFSET) {
 		int ox = (int)lroundf(p->dx), oy = (int)lroundf(p->dy), edge = fd_clampi(p->edge, 0, 2);
-		for (int y = 0; y < f->h; y++)
+		for (int y = y0; y < y1; y++)
 			for (int x = 0; x < f->w; x++)
 				fd_get(f->in, f->w, f->h, x - ox, y - oy, edge, f->out + ((size_t)y * (size_t)f->w + (size_t)x) * 4);
 		return;
@@ -454,7 +457,7 @@ static void stylize_and_other(const FilterExParams *p, const FilterPass *f) {
 	if (k == FILTER_EMBOSS) {
 		float rad = p->angle * (FEX_PI / 180.0f), h = fmaxf(p->distance, 1.0f), amt = p->base.amount / 100.0f;
 		int dx = (int)lroundf(cosf(rad) * h), dy = (int)lroundf(-sinf(rad) * h);
-		for (int y = 0; y < f->h; y++) {
+		for (int y = y0; y < y1; y++) {
 			for (int x = 0; x < f->w; x++) {
 				float c0[4], c1[4], l0, l1, g;
 				fd_get(f->in, f->w, f->h, x + dx, y + dy, 1, c0);
@@ -469,7 +472,7 @@ static void stylize_and_other(const FilterExParams *p, const FilterPass *f) {
 		return;
 	}
 	if (k == FILTER_FIND_EDGES) {
-		for (int y = 0; y < f->h; y++) {
+		for (int y = y0; y < y1; y++) {
 			for (int x = 0; x < f->w; x++) {
 				float *d = f->out + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
 				float p00[4], p10[4], p20[4], p01[4], p21[4], p02[4], p12[4], p22[4];
@@ -488,7 +491,7 @@ static void stylize_and_other(const FilterExParams *p, const FilterPass *f) {
 	}
 	if (k == FILTER_CUSTOM) {
 		float sc = fabsf(p->scale) > 1e-6f ? p->scale : 1.0f, off = p->offset / 255.0f;
-		for (int y = 0; y < f->h; y++) {
+		for (int y = y0; y < y1; y++) {
 			for (int x = 0; x < f->w; x++) {
 				float acc[3] = { 0, 0, 0 }, nb[4];
 				for (int ky = -2; ky <= 2; ky++)
@@ -508,7 +511,7 @@ static void stylize_and_other(const FilterExParams *p, const FilterPass *f) {
 	/* Minimum / Maximum (squareness or roundness) */
 	bool is_max = k == FILTER_MAXIMUM, rnd = p->preserve != 0;
 	int r = fd_clampi((int)lroundf(p->base.radius), 0, 20);
-	for (int y = 0; y < f->h; y++) {
+	for (int y = y0; y < y1; y++) {
 		for (int x = 0; x < f->w; x++) {
 			float best[4] = { is_max ? -1e9f : 1e9f, is_max ? -1e9f : 1e9f, is_max ? -1e9f : 1e9f, f->in[((size_t)y * (size_t)f->w + (size_t)x) * 4 + 3] };
 			for (int dy = -r; dy <= r; dy++) {
@@ -524,21 +527,31 @@ static void stylize_and_other(const FilterExParams *p, const FilterPass *f) {
 	}
 }
 
-void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0) {
+typedef struct { const FilterExParams *p; const FilterPass *f; int bw, bh, bx0, by0; } DistortRowJob;
+
+static void distort_row_worker(void *ctx, int y0, int y1) {
+	DistortRowJob *j = ctx;
+	const FilterExParams *p = j->p;
+	const FilterPass *f = j->f;
 	switch (p->base.kind) {
-	case FILTER_MOSAIC: pix_mosaic(p, f, bx0, by0); break;
-	case FILTER_CRYSTALLIZE: pix_crystallize_or_pointillize(p, f, bx0, by0, false); break;
-	case FILTER_POINTILLIZE: pix_crystallize_or_pointillize(p, f, bx0, by0, true); break;
-	case FILTER_COLOR_HALFTONE: pix_color_halftone(p, f, bx0, by0); break;
-	case FILTER_MEZZOTINT: pix_mezzotint(p, f); break;
-	case FILTER_FACET: pix_facet_or_fragment(f, false); break;
-	case FILTER_FRAGMENT: pix_facet_or_fragment(f, true); break;
+	case FILTER_MOSAIC: pix_mosaic(p, f, j->bx0, j->by0, y0, y1); break;
+	case FILTER_CRYSTALLIZE: pix_crystallize_or_pointillize(p, f, j->bx0, j->by0, false, y0, y1); break;
+	case FILTER_POINTILLIZE: pix_crystallize_or_pointillize(p, f, j->bx0, j->by0, true, y0, y1); break;
+	case FILTER_COLOR_HALFTONE: pix_color_halftone(p, f, j->bx0, j->by0, y0, y1); break;
+	case FILTER_MEZZOTINT: pix_mezzotint(p, f, y0, y1); break;
+	case FILTER_FACET: pix_facet_or_fragment(f, false, y0, y1); break;
+	case FILTER_FRAGMENT: pix_facet_or_fragment(f, true, y0, y1); break;
 	case FILTER_DISPLACE: case FILTER_PINCH: case FILTER_POLAR: case FILTER_RIPPLE:
 	case FILTER_SHEAR: case FILTER_SPHERIZE: case FILTER_TWIRL: case FILTER_WAVE: case FILTER_ZIGZAG:
-		distort_run(p, f, bw, bh, bx0, by0); break;
+		distort_run(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
 	case FILTER_CLOUDS: case FILTER_DIFF_CLOUDS: case FILTER_FIBERS:
-		render_clouds_or_fibers(p, f, bw, bh, bx0, by0); break;
-	case FILTER_LENS_FLARE: render_lens_flare(p, f, bw, bh, bx0, by0); break;
-	default: stylize_and_other(p, f); break;
+		render_clouds_or_fibers(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
+	case FILTER_LENS_FLARE: render_lens_flare(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
+	default: stylize_and_other(p, f, y0, y1); break;
 	}
+}
+
+void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0) {
+	DistortRowJob job = { p, f, bw, bh, bx0, by0 };
+	filter_par_rows(f->h, distort_row_worker, &job);
 }

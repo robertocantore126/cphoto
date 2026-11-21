@@ -198,22 +198,30 @@ static void lf_sample_bilin_rgba(const float *in, int w, int h, float fx, float 
 	out[3] = a;
 }
 
-void liq_field_render_proxy(const LiqField *lf, const float *src, int sw, int sh,
-                            float *dst, int dw, int dh, bool show_mesh, bool show_mask) {
-	if (!lf || !src || !dst || dw <= 0 || dh <= 0) return;
-	double inv_c = 1.0 / fmax(lf->cell, 1e-4);
-	for (int y = 0; y < dh; y++) {
-		double dy = lf->by0 + ((double)y + 0.5) * (double)lf->bh / (double)dh;
-		for (int x = 0; x < dw; x++) {
-			double dx = lf->bx0 + ((double)x + 0.5) * (double)lf->bw / (double)dw;
-			double gx = (dx - lf->bx0) * inv_c, gy = (dy - lf->by0) * inv_c;
+typedef struct {
+	const LiqField *lf;
+	const float *src;
+	float *dst;
+	int sw, sh, dw, dh;
+	bool show_mesh, show_mask;
+	double inv_c;
+} LiqProxyJob;
+
+static void liq_proxy_rows(void *ctx, int y0, int y1) {
+	LiqProxyJob *j = ctx;
+	const LiqField *lf = j->lf;
+	for (int y = y0; y < y1; y++) {
+		double dy = lf->by0 + ((double)y + 0.5) * (double)lf->bh / (double)j->dh;
+		for (int x = 0; x < j->dw; x++) {
+			double dx = lf->bx0 + ((double)x + 0.5) * (double)lf->bw / (double)j->dw;
+			double gx = (dx - lf->bx0) * j->inv_c, gy = (dy - lf->by0) * j->inv_c;
 			double dxy[2] = { 0, 0 };
 			if (lf->d) lf_bilin_d(lf->d, lf->gw, lf->gh, gx, gy, dxy);
-			double sx = (dx + dxy[0] - lf->bx0) * (double)sw / (double)lf->bw;
-			double sy = (dy + dxy[1] - lf->by0) * (double)sh / (double)lf->bh;
-			float *o = dst + ((size_t)y * (size_t)dw + (size_t)x) * 4;
-			lf_sample_bilin_rgba(src, sw, sh, (float)sx, (float)sy, o);
-			if (show_mask && lf->freeze) {
+			double sx = (dx + dxy[0] - lf->bx0) * (double)j->sw / (double)lf->bw;
+			double sy = (dy + dxy[1] - lf->by0) * (double)j->sh / (double)lf->bh;
+			float *o = j->dst + ((size_t)y * (size_t)j->dw + (size_t)x) * 4;
+			lf_sample_bilin_rgba(j->src, j->sw, j->sh, (float)sx, (float)sy, o);
+			if (j->show_mask && lf->freeze) {
 				int ix = lf_clampi((int)lround(gx), 0, lf->gw - 1), iy = lf_clampi((int)lround(gy), 0, lf->gh - 1);
 				float fr = lf->freeze[(size_t)iy * (size_t)lf->gw + (size_t)ix];
 				if (fr > 0.02f) {
@@ -223,7 +231,7 @@ void liq_field_render_proxy(const LiqField *lf, const float *src, int sw, int sh
 					o[2] = o[2] * (1.0f - m) + 0.1f * m;
 				}
 			}
-			if (show_mesh && (((int)lround(dx) % 24 == 0) || ((int)lround(dy) % 24 == 0))) {
+			if (j->show_mesh && (((int)lround(dx) % 24 == 0) || ((int)lround(dy) % 24 == 0))) {
 				o[0] = o[0] * 0.7f + 0.3f * 0.4f;
 				o[1] = o[1] * 0.7f + 0.3f * 0.65f;
 				o[2] = o[2] * 0.7f + 0.3f * 1.0f;
@@ -232,15 +240,25 @@ void liq_field_render_proxy(const LiqField *lf, const float *src, int sw, int sh
 	}
 }
 
-void filter_liquify_apply(const LiqField *lf, const FilterPass *f) {
-	if (!lf || !lf->d || !f || !f->in || !f->out) return;
-	double inv_c = 1.0 / fmax(lf->cell, 1e-4);
-	for (int y = 0; y < f->h; y++) {
+void liq_field_render_proxy(const LiqField *lf, const float *src, int sw, int sh,
+                            float *dst, int dw, int dh, bool show_mesh, bool show_mask) {
+	if (!lf || !src || !dst || dw <= 0 || dh <= 0) return;
+	LiqProxyJob job = { lf, src, dst, sw, sh, dw, dh, show_mesh, show_mask, 1.0 / fmax(lf->cell, 1e-4) };
+	filter_par_rows(dh, liq_proxy_rows, &job);
+}
+
+typedef struct { const LiqField *lf; const FilterPass *f; double inv_c; } LiqApplyJob;
+
+static void liq_apply_rows(void *ctx, int y0, int y1) {
+	LiqApplyJob *j = ctx;
+	const LiqField *lf = j->lf;
+	const FilterPass *f = j->f;
+	for (int y = y0; y < y1; y++) {
 		double dy = (double)(f->y0 + y) + 0.5;
 		for (int x = 0; x < f->w; x++) {
 			double dx = (double)(f->x0 + x) + 0.5;
 			double dxy[2];
-			lf_bilin_d(lf->d, lf->gw, lf->gh, (dx - lf->bx0) * inv_c, (dy - lf->by0) * inv_c, dxy);
+			lf_bilin_d(lf->d, lf->gw, lf->gh, (dx - lf->bx0) * j->inv_c, (dy - lf->by0) * j->inv_c, dxy);
 			float *o = f->out + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
 			if (fabs(dxy[0]) < 1e-5 && fabs(dxy[1]) < 1e-5) {
 				memcpy(o, f->in + ((size_t)y * (size_t)f->w + (size_t)x) * 4, 16);
@@ -249,4 +267,10 @@ void filter_liquify_apply(const LiqField *lf, const FilterPass *f) {
 			}
 		}
 	}
+}
+
+void filter_liquify_apply(const LiqField *lf, const FilterPass *f) {
+	if (!lf || !lf->d || !f || !f->in || !f->out) return;
+	LiqApplyJob job = { lf, f, 1.0 / fmax(lf->cell, 1e-4) };
+	filter_par_rows(f->h, liq_apply_rows, &job);
 }

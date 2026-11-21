@@ -599,6 +599,48 @@ static int64_t live_doc_tile_bytes(void) {
 	return d.live + t.live;
 }
 
+static void check_filters_par_eq_serial(void) {
+	int w = 128, h = 96;
+	size_t n = (size_t)w * (size_t)h;
+	float *in = xmalloc(n * 4 * sizeof(float));
+	float *out_s = xmalloc(n * 4 * sizeof(float));
+	float *out_p = xmalloc(n * 4 * sizeof(float));
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			float *p = in + ((size_t)y * w + x) * 4;
+			p[0] = (float)((x * 7 + y * 3) & 255) / 255.0f;
+			p[1] = (float)((x * 5 + y * 11) & 255) / 255.0f;
+			p[2] = (float)((x * 13 + y * 2) & 255) / 255.0f;
+			p[3] = ((x + y) % 17 == 0) ? 0.5f : 1.0f;
+		}
+	FilterPass fs = { in, out_s, w, h, 0, 0, 0, 0, w, h };
+	FilterPass fp = { in, out_p, w, h, 0, 0, 0, 0, w, h };
+	for (int k = 0; k < FILTER_KIND_COUNT; k++) {
+		FilterExParams ep;
+		filter_ex_defaults((FilterKind)k, &ep);
+		filter_set_par_override(0);
+		filter_ex_apply(&ep, &fs, w, h, 0, 0);
+		filter_set_par_override(1);
+		filter_ex_apply(&ep, &fp, w, h, 0, 0);
+		g_checked++;
+		if (memcmp(out_s, out_p, n * 4 * sizeof(float)) != 0)
+			fail("parallel filter output differs from serial", filter_ex_name((FilterKind)k));
+	}
+	LiqField lf;
+	liq_field_init(&lf, 0, 0, w, h);
+	liq_field_dab(&lf, LIQ_FORWARD_WARP, 64, 48, 12, -8, 40, 50, 80, 50);
+	filter_set_par_override(0);
+	filter_liquify_apply(&lf, &fs);
+	filter_set_par_override(1);
+	filter_liquify_apply(&lf, &fp);
+	g_checked++;
+	if (memcmp(out_s, out_p, n * 4 * sizeof(float)) != 0)
+		fail("parallel liquify output differs from serial", "liquify");
+	liq_field_free(&lf);
+	filter_set_par_override(-1);
+	xfree(in); xfree(out_s); xfree(out_p);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -632,6 +674,7 @@ int main(void) {
 		check_filter((FilterKind)k, false);
 		check_filter((FilterKind)k, true);
 	}
+	check_filters_par_eq_serial();
 	check_pcc_roundtrip();
 	check_psd_roundtrip(false);
 	check_psd_roundtrip(true);

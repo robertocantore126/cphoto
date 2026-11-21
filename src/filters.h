@@ -84,6 +84,9 @@ bool filter_ex_has_dialog(FilterKind k);
 void filter_ex_defaults(FilterKind k, FilterExParams *p);
 void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
 void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
+void filter_set_par_override(int mode); /* H2 test hook: -1=env, 0=serial, 1=parallel */
+bool filter_par_enabled(void);
+void filter_par_rows(int h, void (*fn)(void *ctx, int y0, int y1), void *ctx);
 
 /* Liquify displacement field (FX8, filters_liquify.c). */
 typedef enum {

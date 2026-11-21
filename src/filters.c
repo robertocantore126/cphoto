@@ -97,9 +97,32 @@ static void pass_h_row(void *ctx, int y) {
 	}
 }
 
+static int g_filter_par_override = -1;
+void filter_set_par_override(int mode) { g_filter_par_override = mode; }
+bool filter_par_enabled(void) {
+	if (g_filter_par_override >= 0) return g_filter_par_override != 0;
+	return cphoto_env_on("CPHOTO_PAR_FILTERS");
+}
+typedef struct { void (*fn)(void *, int, int); void *ctx; int h, bh; } FilterRowJob;
+static void filter_row_worker(void *v, int b) {
+	FilterRowJob *j = v;
+	int y0 = b * j->bh, y1 = imin(j->h, y0 + j->bh);
+	if (y0 < y1) j->fn(j->ctx, y0, y1);
+}
+void filter_par_rows(int h, void (*fn)(void *ctx, int y0, int y1), void *ctx) {
+	if (h <= 0) return;
+	if (!filter_par_enabled() || h < 16 || par_threads() <= 1) { fn(ctx, 0, h); return; }
+	int nb = imin(h, imax(par_threads() * 4, 16));
+	int bh = (h + nb - 1) / nb;
+	nb = (h + bh - 1) / bh;
+	FilterRowJob j = { fn, ctx, h, bh };
+	par_for(nb, filter_row_worker, &j);
+}
+
 static void pass_h(const float *src, float *dst, int w, int h, const float *k, int r) {
 	SepPassCtx sp = { src, k, dst, w, h, 0, w, r };
-	par_for(h, pass_h_row, &sp);
+	if (filter_par_enabled()) par_for(h, pass_h_row, &sp);
+	else for (int y = 0; y < h; y++) pass_h_row(&sp, y);
 }
 
 static void pass_v_row(void *ctx, int y) {
@@ -126,7 +149,8 @@ static void pass_v_row(void *ctx, int y) {
 
 static void pass_v(const float *src, float *dst, int w, int h, int x0, int x1, const float *k, int r) {
 	SepPassCtx sp = { src, k, dst, w, h, x0, x1, r };
-	par_for(h, pass_v_row, &sp);
+	if (filter_par_enabled()) par_for(h, pass_v_row, &sp);
+	else for (int y = 0; y < h; y++) pass_v_row(&sp, y);
 }
 
 /* blur.rs box_pass as running sums: the mean of the samples over the clamped window, so a box of
