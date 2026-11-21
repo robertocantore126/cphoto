@@ -18,6 +18,7 @@
  * Exceptions are listed with their reason; the gate fails on anything else. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "compose_ref.h"
 #include "io.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -109,10 +110,35 @@ static void select_rect(double x0, double y0, double x1, double y1) {
 	session_set_tool(&g_s, t);
 }
 
+static void settle(void) {
+	if (!g_s.doc) return;
+	while (!rect_is_empty(cache_update(&g_s.cache, g_s.doc))) {}
+}
+
+/* Bytes of the cached composite that differ from an independent from-scratch composite. */
+static long long stale_bytes(void) {
+	if (!g_s.doc) return 0;
+	settle();
+	cache_refine_all(&g_s.cache, g_s.doc);
+	int w = g_s.doc->w, h = g_s.doc->h;
+	if (g_s.cache.w != w || g_s.cache.h != h || !g_s.cache.lvl[0]) return (long long)w * h * 4;
+	size_t n = (size_t)w * h * 4;
+	float *fbuf = xmalloc(n * sizeof(float));
+	uint8_t *fresh = xmalloc(n);
+	compose_ref_region(g_s.doc, rect_make(0, 0, w, h), 0, fbuf);
+	compose_store_premul_rgba8(fresh, w, 0, 0, w, h, fbuf);
+	long long diff = 0;
+	for (size_t i = 0; i < n; i++) diff += g_s.cache.lvl[0][i] != fresh[i];
+	xfree(fresh);
+	xfree(fbuf);
+	return diff;
+}
+
 static int g_fixture_n;
 
-/* A white background, a layer of two coloured blocks with a mask, an adjustment above. The layer
- * with the blocks is active. with_sel leaves the left half selected. */
+/* A white background, a pass-through group, a Normal group holding two coloured blocks (with mask)
+ * and a clipped layer above it, plus an adjustment layer on top. The blocks layer is active.
+ * with_sel leaves the left half selected. */
 static void fixture(bool with_sel) {
 	if (++g_fixture_n % 50 == 1 && getenv("INVARIANTS_TRACE")) {
 		MemStats tot = { 0 }, mdoc = { 0 }, mtile = { 0 };
@@ -127,6 +153,14 @@ static void fixture(bool with_sel) {
 		fflush(stdout);
 	}
 	session_new_document(&g_s, W, H, 0, "invariants");
+	/* pass-through group with a painted child */
+	cmd_run(&g_s, "layer.new");
+	g_s.fg[0] = 0.2f; g_s.fg[1] = 0.7f; g_s.fg[2] = 0.4f; g_s.fg[3] = 1;
+	select_rect(5, 70, 55, 115);
+	cmd_run(&g_s, "edit.fillForeground");
+	cmd_run(&g_s, "select.deselect");
+	layer_new_group(&g_s, "PT Group", BLEND_PASS_THROUGH, 1.0f, true);
+	/* Normal group with the active blocks layer (masked) and a clipped layer above it */
 	cmd_run(&g_s, "layer.new");
 	g_s.fg[0] = 0.8f; g_s.fg[1] = 0.2f; g_s.fg[2] = 0.1f; g_s.fg[3] = 1;
 	select_rect(10, 10, 110, 60); /* off centre: a flip or rotation must change something */
@@ -135,16 +169,30 @@ static void fixture(bool with_sel) {
 	select_rect(60, 50, 140, 100);
 	cmd_run(&g_s, "edit.fillForeground");
 	cmd_run(&g_s, "select.deselect");
-	int li = g_s.doc->active;
+	uint64_t blocks_id = doc_active(g_s.doc)->id;
 	layer_add_mask(&g_s, false);
 	g_s.mask_edit = false;
+	int gi = layer_new_group(&g_s, "Normal Group", BLEND_NORMAL, 0.85f, true);
+	if (gi >= 0) {
+		uint64_t gid = g_s.doc->layers[gi]->id;
+		cmd_run(&g_s, "layer.new");
+		g_s.fg[0] = 0.95f; g_s.fg[1] = 0.85f; g_s.fg[2] = 0.1f; g_s.fg[3] = 1;
+		select_rect(30, 25, 120, 45);
+		cmd_run(&g_s, "edit.fillForeground");
+		cmd_run(&g_s, "select.deselect");
+		doc_active_mut(g_s.doc)->parent_id = gid;
+		cmd_run(&g_s, "layer.clippingMask");
+	}
 	cmd_run(&g_s, "layer.adjustment.levels");
-	layer_select(&g_s, li);
+	int bi = doc_find_layer_by_id(g_s.doc, blocks_id);
+	if (bi >= 0) layer_select(&g_s, bi);
 	g_s.mask_edit = false;
 	g_s.fg[0] = 0.0f; g_s.fg[1] = 0.6f; g_s.fg[2] = 0.2f;
 	g_s.bg[0] = 1.0f; g_s.bg[1] = 1.0f; g_s.bg[2] = 0.0f; g_s.bg[3] = 1;
 	if (with_sel) select_rect(0, 0, W / 2, H);
 	history_push(&g_s, "fixture"); /* undo stops here */
+	settle();
+	cache_refine_all(&g_s.cache, g_s.doc);
 }
 
 /* ---------------- 1. commands and history ---------------- */
@@ -186,11 +234,17 @@ static void check_command(const Command *c, bool with_sel) {
 	if (after == before && pushes > 0) { fail("changed nothing but left a history step", who); return; }
 	if (pushes > 1) { char m[64]; snprintf(m, sizeof m, "left %d history steps for one command", pushes); fail(m, who); return; }
 	if (after != before && pushes == 0) { fail("changed the document with no history step (undo cannot reach it)", who); return; }
+	long long sb = stale_bytes();
+	if (sb) { char m[80]; snprintf(m, sizeof m, "cached composite has %lld stale bytes", sb); fail(m, who); return; }
 	if (pushes == 1) {
 		history_undo(&g_s);
 		if (doc_fp(g_s.doc) != before) { fail("undo does not give back the document before it", who); return; }
+		sb = stale_bytes();
+		if (sb) { char m[80]; snprintf(m, sizeof m, "after undo, cached composite has %lld stale bytes", sb); fail(m, who); return; }
 		history_redo(&g_s);
-		if (doc_fp(g_s.doc) != after) fail("redo does not give back the document after it", who);
+		if (doc_fp(g_s.doc) != after) { fail("redo does not give back the document after it", who); return; }
+		sb = stale_bytes();
+		if (sb) { char m[80]; snprintf(m, sizeof m, "after redo, cached composite has %lld stale bytes", sb); fail(m, who); return; }
 	}
 }
 
