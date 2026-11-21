@@ -640,6 +640,11 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			cov_ready = true;
 		}
 		if (l->kind == LAYER_ADJUSTMENT) {
+			if (masked && g_layer_subrect && cphoto_env_on("CPHOTO_LAYER_SUBRECT") &&
+				rect_is_empty(surface_nonzero_bounds_in(&l->mask, lr))) {
+				if (kt0) PC_COUNT(C_KIND_ADJ_TICKS, (int64_t)(plat_ticks() - kt0));
+				continue;
+			}
 			float opacity = l->opacity * l->fill_opacity;
 			bool clipped = l->clipped && base_loaded;
 			const float *cover = NULL;
