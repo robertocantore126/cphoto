@@ -77,9 +77,13 @@ static void draw_mask_thumb(App *a, Rect r, const Layer *l) {
  * Computed once per frame for all layers (it was a linear id lookup per parent, per layer, three
  * times a frame: quadratic in the layer count). g_vis_valid = false recomputes it. */
 static bool *g_vis;
+static uint8_t *g_depth;       /* U1: cached nesting depth per layer (avoids O(N) doc_layer_depth per row) */
 static int *g_hidx;            /* open-addressed id -> layer index, capacity g_hcap */
 static int g_vis_cap, g_hcap;
 static bool g_vis_valid;
+static uint64_t g_vis_doc_id;
+static int g_vis_nlayers, g_vis_filter, g_vis_rh, g_vis_srh, g_vis_total;
+static uint32_t g_vis_serial;
 
 static int hash_find(const Document *d, uint64_t id) {
 	for (uint32_t h = (uint32_t)(id * 0x9E3779B97F4A7C15ull >> 32) & (g_hcap - 1);; h = (h + 1) & (g_hcap - 1)) {
@@ -97,9 +101,13 @@ static bool row_passes_filter(const App *a, const Layer *l) {
 	return true;
 }
 
-static void vis_compute(const App *a, const Document *d) {
+static void vis_compute(const App *a, const Document *d, int rh, int srh) {
 	int n = d->nlayers;
-	if (n > g_vis_cap) { g_vis_cap = n * 2; g_vis = xrealloc(g_vis, (size_t)g_vis_cap); }
+	if (n > g_vis_cap) {
+		g_vis_cap = n * 2;
+		g_vis = xrealloc(g_vis, (size_t)g_vis_cap);
+		g_depth = xrealloc(g_depth, (size_t)g_vis_cap);
+	}
 	int cap = 16;
 	while (cap < n * 2) cap <<= 1;
 	if (cap != g_hcap) { g_hcap = cap; g_hidx = xrealloc(g_hidx, sizeof(int) * (size_t)cap); }
@@ -110,22 +118,34 @@ static void vis_compute(const App *a, const Document *d) {
 		g_hidx[h] = i;
 	}
 	bool groups = cphoto_env_on("CPHOTO_GROUPS");
+	int total = 0;
 	for (int i = 0; i < n; i++) {
 		bool v = row_passes_filter(a, d->layers[i]);
 		uint64_t pid = d->layers[i]->parent_id;
-		for (int guard = 0; v && groups && pid != 0 && guard < 32; guard++) {
+		int depth = 0;
+		for (int guard = 0; groups && pid != 0 && guard < 32; guard++) {
 			int g = hash_find(d, pid);
 			if (g < 0) break;
+			depth++;
 			if (!d->layers[g]->expanded) v = false;
 			pid = d->layers[g]->parent_id;
 		}
 		g_vis[i] = v;
+		g_depth[i] = (uint8_t)depth;
+		if (v) total += rh + (app_layer_fx_subrows(d->layers[i]) + app_smart_filter_subrows(d->layers[i])) * srh;
 	}
+	g_vis_doc_id = d->id;
+	g_vis_nlayers = n;
+	g_vis_filter = a->layer_filter;
+	g_vis_serial = a->s.edit_serial;
+	g_vis_rh = rh;
+	g_vis_srh = srh;
+	g_vis_total = total;
 	g_vis_valid = true;
 }
 
 static bool layer_row_visible(const App *a, const Document *d, int idx) {
-	if (!g_vis_valid) vis_compute(a, d);
+	if (!g_vis_valid) vis_compute(a, d, g_vis_rh > 0 ? g_vis_rh : LAYER_ROW_H, g_vis_srh > 0 ? g_vis_srh : LAYER_SUBROW_H);
 	return g_vis[idx];
 }
 
@@ -185,7 +205,7 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	}
 	Rect eye = rect_xywh(row.x0 + S(u, 6), row.y0 + (rh - S(u, 24)) / 2, S(u, 24), S(u, 24));
 	if (ui_icon_button(u, uid("lp.eye", (int)l->id), eye, l->visible ? "eye" : "eye-off", false, true)) toggle_eye_or_solo(a, i);
-	int depth_off = cphoto_env_on("CPHOTO_GROUPS") ? doc_layer_depth(d, i) * S(u, 14) : 0;
+	int depth_off = cphoto_env_on("CPHOTO_GROUPS") ? (g_vis_valid && cphoto_env_on("CPHOTO_UI_LAYERS_CACHE") ? (int)g_depth[i] : doc_layer_depth(d, i)) * S(u, 14) : 0;
 	int indent = depth_off + (l->clipped ? S(u, 14) : 0);
 	int xcur = eye.x1 + S(u, 6) + indent;
 	if (l->clipped) ui_icon(u, "clip-below", eye.x1 + S(u, 10) + depth_off, (row.y0 + row.y1) / 2, S(u, 12), u->t.text_dim);
@@ -343,8 +363,10 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 		int fw = (rect_w(body) - pad * 2 - S(u, 12)) / 4;
 		for (int f = 0; f < 4; f++) {
 			Rect fr = rect_xywh(body.x0 + pad + f * (fw + S(u, 4)), y, fw, S(u, 20));
-			if (ui_text_button(u, uid("lp.flt", f), fr, flbls[f], a->layer_filter == f, true))
+			if (ui_text_button(u, uid("lp.flt", f), fr, flbls[f], a->layer_filter == f, true)) {
 				a->layer_filter = f;
+				g_vis_valid = false;
+			}
 		}
 		y += S(u, 26);
 	}
@@ -384,19 +406,21 @@ void gui_panel_layers(App *a, Rect body) {
 	Session *s = &a->s;
 	Document *d = s->doc;
 	if (!d) return;
-	g_vis_valid = false; /* layers, filter or groups may have changed since the last frame */
 	int pad = S(u, 8), fh = S(u, 24);
 	layers_header(a, body, pad, fh);
 	int y = body.y0 + pad + 2 * (fh + S(u, 6)) + S(u, 2) + (cphoto_env_on("CPHOTO_LAYER_FILTER") ? S(u, 26) : 0);
 	int footer_h = S(u, 32);
 	Rect list = rect_make(body.x0, y, body.x1, body.y1 - footer_h);
 	int rh = S(u, LAYER_ROW_H), srh = S(u, LAYER_SUBROW_H);
-	layers_reveal_active(a, d, rect_h(list), rh, srh);
-	int total = 0;
-	for (int i = 0; i < d->nlayers; i++) {
-		if (!layer_row_visible(a, d, i)) continue;
-		total += rh + (app_layer_fx_subrows(d->layers[i]) + app_smart_filter_subrows(d->layers[i])) * srh;
+	if (!cphoto_env_on("CPHOTO_UI_LAYERS_CACHE") || !g_vis_valid ||
+		g_vis_doc_id != d->id || g_vis_nlayers != d->nlayers || g_vis_filter != a->layer_filter ||
+		g_vis_serial != s->edit_serial ||
+		g_vis_rh != rh || g_vis_srh != srh) {
+		vis_compute(a, d, rh, srh);
 	}
+	layers_reveal_active(a, d, rect_h(list), rh, srh);
+	if (!g_vis_valid) vis_compute(a, d, rh, srh);
+	int total = g_vis_total;
 	if (ui_hover(u, list) && u->wheel != 0) { a->layer_scroll -= (int)(u->wheel * rh); u->wheel = 0; }
 	a->layer_scroll = iclamp(a->layer_scroll, 0, imax(0, total - rect_h(list)));
 	fb_set_clip(&u->fb, list);
@@ -404,6 +428,7 @@ void gui_panel_layers(App *a, Rect body) {
 	for (int k = 0; k < d->nlayers; k++) {
 		int i = d->nlayers - 1 - k;
 		if (!layer_row_visible(a, d, i)) continue;
+		if (ry > list.y1) break;
 		Rect row = rect_xywh(list.x0, ry, rect_w(list), rh);
 		ry += rh;
 		if (row.y1 >= list.y0 && row.y0 <= list.y1) draw_layer_row(a, list, row, i, rh);
