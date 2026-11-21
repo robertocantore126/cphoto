@@ -179,6 +179,29 @@ bool plat_gpu_drag_compose(PlatGpu *g, const PlatGpuDragParams *dp,
 bool plat_gpu_mip_downsample(PlatGpu *g, const uint8_t *src_rgba8, int sw, int sh,
                              uint8_t *dst_rgba8, int dw, int dh);
 
+/* G3 (CPHOTO_GPU_FILTERS): D3D11 compute shaders for heavy neighbourhood filters. */
+typedef enum {
+	GPU_FILTER_GAUSSIAN = 0,
+	GPU_FILTER_BOX,
+	GPU_FILTER_UNSHARP,
+	GPU_FILTER_MOTION,
+	GPU_FILTER_SURFACE,
+	GPU_FILTER_MIN,
+	GPU_FILTER_MAX
+} PlatGpuFilterKind;
+
+typedef struct {
+	PlatGpuFilterKind kind;
+	int w, h;
+	int radius;
+	float param1;        /* amount (unsharp) | angle_deg (motion) | threshold (surface) */
+	float param2;        /* threshold (unsharp) | distance (motion) */
+	const float *kernel; /* 2*radius+1 weights for GAUSSIAN / UNSHARP */
+} PlatGpuFilterParams;
+
+bool plat_gpu_filter(PlatGpu *g, const PlatGpuFilterParams *fp,
+                     const float *in_rgba, float *out_rgba);
+
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */
 bool plat_ai_available(void);

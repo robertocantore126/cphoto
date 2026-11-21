@@ -3,6 +3,7 @@
 #include "compose.h"
 #include "compose_ref.h"
 #include "doc.h"
+#include "filters.h"
 #include "ops.h"
 #include "trace/trace.h"
 #include <math.h>
@@ -234,6 +235,92 @@ int main(void) {
 		if (prev_gpu != mc.lvl[0]) xfree(prev_gpu);
 		check(mip_exact, "G2 GPU display mips match CPU mip_rows bit-for-bit across all levels (257x193)");
 		cache_free(&mc);
+
+		/* G3: GPU filters vs CPU reference (within 1/255 on random 96x96 tile) */
+		const int FW = 96, FH = 96;
+		float *fin = xmalloc((size_t)FW * FH * 4 * sizeof(float));
+		float *fcpu = xmalloc((size_t)FW * FH * 4 * sizeof(float));
+		float *fgpu = xmalloc((size_t)FW * FH * 4 * sizeof(float));
+		uint32_t rng = 0x12345678u;
+		for (int i = 0; i < FW * FH * 4; i++) {
+			rng = rng * 1664525u + 1013904223u;
+			fin[i] = (float)(rng >> 24) / 255.0f;
+		}
+		FilterPass fp_cpu = { fin, fcpu, FW, FH, 0, 0, 0, 0, FW, FH };
+		/* Gaussian Blur (radius 3.0) */
+		float gkern[19], gsum = 0.0f;
+		for (int i = -9; i <= 9; i++) { gkern[i + 9] = expf(-(float)(i * i) / 18.0f); gsum += gkern[i + 9]; }
+		for (int i = 0; i < 19; i++) gkern[i] /= gsum;
+		FilterExParams ep;
+		filter_ex_defaults(FILTER_GAUSSIAN_BLUR, &ep);
+		ep.base.radius = 3.0f;
+		filter_ex_apply(&ep, &fp_cpu, FW, FH, 0, 0);
+		PlatGpuFilterParams gp = { GPU_FILTER_GAUSSIAN, FW, FH, 9, 0, 0, gkern };
+		bool ok_f = plat_gpu_filter(vg, &gp, fin, fgpu);
+		float df = max_diff(fcpu, fgpu, (size_t)FW * FH * 4);
+		snprintf(msg, sizeof msg, "G3 GPU Gaussian Blur matches CPU (diff %.6f <= 1/255)", df);
+		check(ok_f && df <= (1.0f / 255.0f), msg);
+
+		/* Box Blur (radius 4) */
+		filter_ex_defaults(FILTER_BOX_BLUR, &ep);
+		ep.base.radius = 4.0f;
+		filter_ex_apply(&ep, &fp_cpu, FW, FH, 0, 0);
+		gp = (PlatGpuFilterParams){ GPU_FILTER_BOX, FW, FH, 4, 0, 0, NULL };
+		ok_f = plat_gpu_filter(vg, &gp, fin, fgpu);
+		df = max_diff(fcpu, fgpu, (size_t)FW * FH * 4);
+		snprintf(msg, sizeof msg, "G3 GPU Box Blur matches CPU (diff %.6f <= 1/255)", df);
+		check(ok_f && df <= (1.0f / 255.0f), msg);
+
+		/* Unsharp Mask (radius 3, amount 120%, threshold 4) */
+		filter_ex_defaults(FILTER_UNSHARP_MASK, &ep);
+		ep.base.radius = 3.0f; ep.base.amount = 120.0f; ep.base.threshold = 4.0f;
+		filter_ex_apply(&ep, &fp_cpu, FW, FH, 0, 0);
+		gp = (PlatGpuFilterParams){ GPU_FILTER_UNSHARP, FW, FH, 9, 1.2f, 4.0f / 255.0f, gkern };
+		ok_f = plat_gpu_filter(vg, &gp, fin, fgpu);
+		df = max_diff(fcpu, fgpu, (size_t)FW * FH * 4);
+		snprintf(msg, sizeof msg, "G3 GPU Unsharp Mask matches CPU (diff %.6f <= 1/255)", df);
+		check(ok_f && df <= (1.0f / 255.0f), msg);
+
+		/* Motion Blur (angle 35, distance 12) */
+		filter_ex_defaults(FILTER_MOTION_BLUR, &ep);
+		ep.angle = 35.0f; ep.distance = 12.0f;
+		filter_ex_apply(&ep, &fp_cpu, FW, FH, 0, 0);
+		gp = (PlatGpuFilterParams){ GPU_FILTER_MOTION, FW, FH, 0, 35.0f, 12.0f, NULL };
+		ok_f = plat_gpu_filter(vg, &gp, fin, fgpu);
+		df = max_diff(fcpu, fgpu, (size_t)FW * FH * 4);
+		snprintf(msg, sizeof msg, "G3 GPU Motion Blur matches CPU (diff %.6f <= 1/255)", df);
+		check(ok_f && df <= (1.0f / 255.0f), msg);
+
+		/* Surface Blur (radius 4, threshold 25) */
+		filter_ex_defaults(FILTER_SURFACE_BLUR, &ep);
+		ep.base.radius = 4.0f; ep.base.threshold = 25.0f;
+		filter_ex_apply(&ep, &fp_cpu, FW, FH, 0, 0);
+		gp = (PlatGpuFilterParams){ GPU_FILTER_SURFACE, FW, FH, 4, 25.0f, 0, NULL };
+		ok_f = plat_gpu_filter(vg, &gp, fin, fgpu);
+		df = max_diff(fcpu, fgpu, (size_t)FW * FH * 4);
+		snprintf(msg, sizeof msg, "G3 GPU Surface Blur matches CPU (diff %.6f <= 1/255)", df);
+		check(ok_f && df <= (1.0f / 255.0f), msg);
+
+		/* Minimum & Maximum (radius 3) */
+		filter_ex_defaults(FILTER_MINIMUM, &ep);
+		ep.base.radius = 3.0f; ep.preserve = 0;
+		filter_ex_apply(&ep, &fp_cpu, FW, FH, 0, 0);
+		gp = (PlatGpuFilterParams){ GPU_FILTER_MIN, FW, FH, 3, 0, 0, NULL };
+		ok_f = plat_gpu_filter(vg, &gp, fin, fgpu);
+		df = max_diff(fcpu, fgpu, (size_t)FW * FH * 4);
+		snprintf(msg, sizeof msg, "G3 GPU Minimum matches CPU (diff %.6f <= 1/255)", df);
+		check(ok_f && df <= (1.0f / 255.0f), msg);
+
+		filter_ex_defaults(FILTER_MAXIMUM, &ep);
+		ep.base.radius = 3.0f; ep.preserve = 0;
+		filter_ex_apply(&ep, &fp_cpu, FW, FH, 0, 0);
+		gp = (PlatGpuFilterParams){ GPU_FILTER_MAX, FW, FH, 3, 0, 0, NULL };
+		ok_f = plat_gpu_filter(vg, &gp, fin, fgpu);
+		df = max_diff(fcpu, fgpu, (size_t)FW * FH * 4);
+		snprintf(msg, sizeof msg, "G3 GPU Maximum matches CPU (diff %.6f <= 1/255)", df);
+		check(ok_f && df <= (1.0f / 255.0f), msg);
+
+		xfree(fin); xfree(fcpu); xfree(fgpu);
 
 		plat_gpu_destroy(vg);
 	}
