@@ -2,6 +2,7 @@
 /* cphoto: Win32 entry point. Owns the window, turns mouse/pen/keyboard messages into
  * app calls, and provides the platform services (file dialogs, messages) the engine asks for. */
 #include "app.h"
+#include "app_replay.h"
 #include "bench.h"
 #include "io.h"
 #include "plat.h"
@@ -22,6 +23,7 @@ static void note_input(void) {
 
 static int key_mods(void) {
 	int m = 0;
+	if (app_replay_mods_active(&m)) return m;
 	if (GetKeyState(VK_SHIFT) & 0x8000) m |= KMOD_SHIFT;
 	if (GetKeyState(VK_CONTROL) & 0x8000) m |= KMOD_CTRL;
 	if (GetKeyState(VK_MENU) & 0x8000) m |= KMOD_ALT;
@@ -279,6 +281,7 @@ static LRESULT handle_pointer(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 /* ---- window procedure ---- */
 
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
+	app_replay_record_msg(msg, wp, lp, key_mods());
 	App *a = &g_app;
 	Ui *u = &a->ui;
 	switch (msg) {
@@ -632,8 +635,23 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	wc.lpszClassName = L"cphoto";
 	RegisterClassExW(&wc);
 
+	const wchar_t *rec_path = NULL, *rep_path = NULL, *trace_out = L"traces\\replay.json";
+	bool rep_check = false, rep_update = false;
+	int win_w = 1600, win_h = 1000;
+	for (int i = 1; argv && i < argc; i++) {
+		if (!wcscmp(argv[i], L"--record") && i + 1 < argc) rec_path = argv[++i];
+		else if (!wcscmp(argv[i], L"--replay") && i + 1 < argc) rep_path = argv[++i];
+		else if (!wcscmp(argv[i], L"--replay-check") && i + 1 < argc) { rep_path = argv[++i]; rep_check = true; }
+		else if (!wcscmp(argv[i], L"--update-expected")) rep_update = true;
+		else if (!wcscmp(argv[i], L"--trace-out") && i + 1 < argc) trace_out = argv[++i];
+	}
+	if (rep_path) {
+		app_replay_peek_window(rep_path, &win_w, &win_h);
+		if (rep_check) bench_console();
+	}
+
 	g_hwnd = CreateWindowExW(WS_EX_ACCEPTFILES, L"cphoto", L"cphoto", WS_OVERLAPPEDWINDOW,
-		CW_USEDEFAULT, CW_USEDEFAULT, 1600, 1000, NULL, NULL, inst, NULL);
+		CW_USEDEFAULT, CW_USEDEFAULT, win_w, win_h, NULL, NULL, inst, NULL);
 	BOOL dark = TRUE;
 	DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
 	float scale = GetDpiForWindow(g_hwnd) / 96.0f;
@@ -645,12 +663,34 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	io_set_progress(open_progress, &g_app);
 
 	/* the window first, so a file named on the command line opens with its loading bar showing */
-	ShowWindow(g_hwnd, show == SW_SHOWDEFAULT || show == SW_SHOWNORMAL ? SW_SHOWMAXIMIZED : show);
-	UpdateWindow(g_hwnd);
+	if (rep_check) {
+		ShowWindow(g_hwnd, SW_HIDE);
+	} else if (rep_path) {
+		ShowWindow(g_hwnd, SW_SHOWNORMAL);
+		UpdateWindow(g_hwnd);
+	} else {
+		ShowWindow(g_hwnd, show == SW_SHOWDEFAULT || show == SW_SHOWNORMAL ? SW_SHOWMAXIMIZED : show);
+		UpdateWindow(g_hwnd);
+	}
+	const wchar_t *opened_doc = NULL;
 	for (int i = 1; argv && i < argc; i++) {
-		if (wcscmp(argv[i], L"--trace") == 0) { g_app.hud = true; trace_set_enabled(true); continue; }
-		if (wcscmp(argv[i], L"--verify-canvas") == 0) { g_app.verify_canvas = true; continue; }
-		if (session_open_path(&g_app.s, argv[i])) app_after_document(&g_app);
+		if (!wcscmp(argv[i], L"--trace")) { g_app.hud = true; trace_set_enabled(true); continue; }
+		if (!wcscmp(argv[i], L"--verify-canvas")) { g_app.verify_canvas = true; continue; }
+		if (!wcscmp(argv[i], L"--record") || !wcscmp(argv[i], L"--replay") || !wcscmp(argv[i], L"--replay-check") ||
+			!wcscmp(argv[i], L"--trace-out") || !wcscmp(argv[i], L"--scratch") || !wcscmp(argv[i], L"--tile-budget-mb")) { i++; continue; }
+		if (!wcscmp(argv[i], L"--update-expected")) continue;
+		if (session_open_path(&g_app.s, argv[i])) { app_after_document(&g_app); opened_doc = argv[i]; }
+	}
+	if (rec_path) {
+		RECT wr; GetWindowRect(g_hwnd, &wr);
+		app_replay_record_start(rec_path, wr.right - wr.left, wr.bottom - wr.top, opened_doc);
+	}
+	if (rep_path) {
+		int rc = app_replay_run(&g_app, g_hwnd, rep_path, rep_check ? NULL : trace_out, rep_check, rep_update);
+		if (argv) LocalFree(argv);
+		session_close_document(&g_app.s);
+		plat_ai_shutdown();
+		return rc;
 	}
 	if (argv) LocalFree(argv);
 	InvalidateRect(g_hwnd, NULL, FALSE);
@@ -660,6 +700,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 		TranslateMessage(&m);
 		DispatchMessageW(&m);
 	}
+	app_replay_record_stop();
 	plat_ai_shutdown();
 	return 0;
 }

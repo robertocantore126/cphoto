@@ -1,0 +1,19 @@
+# cphoto replay v1 — interaction gate: toolbox clicks + brush stroke on 512x512 doc
+window 1280 800
+doc new 512 512
+# Click Move tool in toolbox (slot 0)
+0 move 20 100 0
+16 ldown 20 100 0
+32 lup 20 100 0
+# Click Brush shortcut (B) and draw a stroke across the canvas
+60 keydown 66 0 0
+76 keyup 66 0 0
+100 move 460 360 0
+116 ldown 460 360 0
+132 move 520 390 0
+148 move 580 420 0
+164 lup 580 420 0
+# Click Marquee tool in toolbox (slot 1)
+200 move 20 135 0
+216 ldown 20 135 0
+232 lup 20 135 0

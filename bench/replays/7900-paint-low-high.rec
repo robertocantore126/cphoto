@@ -1,0 +1,23 @@
+# cphoto replay v1 — 7900-layer doc: paint on a low layer and a high layer
+window 1280 800
+doc file E:\cphoto-stress\giant-mixed-1500x3000-7900.pcc
+# Select Brush tool (B) and paint on low layer (index 5)
+0 keydown 66 0 0
+10 keyup 66 0 0
+20 layer 5 0 0
+40 move 480 320 0
+50 ldown 480 320 0
+80 move 520 340 0
+110 move 560 360 0
+140 move 600 380 0
+170 move 640 400 0
+200 lup 640 400 0
+# Switch to high layer (index 7806) and paint
+400 layer 7806 0 0
+420 move 480 420 0
+430 ldown 480 420 0
+460 move 520 440 0
+490 move 560 460 0
+520 move 600 480 0
+550 move 640 500 0
+580 lup 640 500 0

@@ -1,0 +1,18 @@
+# cphoto replay v1 — 7900-layer doc: zoom and pan
+window 1280 800
+doc file E:\cphoto-stress\giant-mixed-1500x3000-7900.pcc
+# Alt + wheel zoom in/out
+0 move 560 400 0
+30 wheel 560 400 120 4
+80 wheel 560 400 120 4
+130 wheel 560 400 120 4
+# Middle-button pan
+180 mdown 560 400 0
+210 move 500 360 0
+240 move 440 320 0
+270 move 400 300 0
+300 mup 400 300 0
+# Zoom back out
+350 wheel 560 400 -120 4
+400 wheel 560 400 -120 4
+450 wheel 560 400 -120 4

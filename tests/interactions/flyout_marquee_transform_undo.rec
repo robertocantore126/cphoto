@@ -1,0 +1,30 @@
+# cphoto replay v1 — interaction gate: flyout, marquee, brush, Ctrl+T transform commit, undo
+window 1280 800
+doc new 512 512
+# Paint a brush stroke first so layer has content to transform
+0 keydown 66 0 0
+16 keyup 66 0 0
+32 move 480 350 0
+48 ldown 480 350 0
+64 move 560 430 0
+80 lup 560 430 0
+# Right-click toolbox slot 1 (Marquee) to open flyout, then click to close/select
+110 move 20 135 0
+126 rdown 20 135 0
+142 rup 20 135 0
+160 move 80 145 0
+176 ldown 80 145 0
+192 lup 80 145 0
+# Drag a marquee selection on canvas
+220 move 460 340 0
+236 ldown 460 340 0
+252 move 580 440 0
+268 lup 580 440 0
+# Ctrl+T (Free Transform) and Enter (commit)
+300 keydown 84 2 0
+316 keyup 84 0 0
+340 keydown 13 0 0
+356 keyup 13 0 0
+# Ctrl+Z (Undo)
+380 keydown 90 2 0
+396 keyup 90 0 0

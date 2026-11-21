@@ -1,0 +1,14 @@
+# cphoto replay v1 — 7900-layer doc: Move drag
+window 1280 800
+doc file E:\cphoto-stress\giant-mixed-1500x3000-7900.pcc
+0 keydown 86 0 0
+10 keyup 86 0 0
+20 layer 4000 0 0
+40 move 560 380 0
+50 ldown 560 380 0
+80 move 580 390 0
+110 move 600 400 0
+140 move 620 410 0
+170 move 640 420 0
+200 move 660 430 0
+230 lup 660 430 0
