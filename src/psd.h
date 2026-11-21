@@ -31,6 +31,7 @@ typedef struct {
 	PsdChannel ch[PSD_MAX_CHANNELS];
 	char blend[4];
 	uint8_t opacity, clipping, flags, fill;
+	uint32_t lspf;            /* lspf: layer protection flags (locks) */
 	bool has_mask;
 	int32_t mtop, mleft, mbottom, mright;
 	uint8_t mdefault, mflags;

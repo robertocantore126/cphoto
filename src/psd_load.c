@@ -344,6 +344,10 @@ static void common(Layer *l, const PsdLayer *pl, bool group_hidden, bool as_grou
 	l->opacity = pl->opacity / 255.0f;
 	l->fill_opacity = pl->fill / 255.0f;
 	l->clipped = pl->clipping != 0;
+	l->locks.transparent = (pl->lspf & 1u) != 0;
+	l->locks.pixels = (pl->lspf & 2u) != 0;
+	l->locks.position = (pl->lspf & 4u) != 0;
+	l->locks.all = (pl->lspf & 0x80000000u) != 0;
 	if (pl->has_mask) {
 		float def = pl->mdefault / 255.0f;
 		surface_free(&l->mask);

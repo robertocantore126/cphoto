@@ -20,6 +20,7 @@
 #include "engine.h"
 #include "compose_ref.h"
 #include "io.h"
+#include "psd.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
@@ -175,6 +176,8 @@ static void fixture(bool with_sel) {
 	int gi = layer_new_group(&g_s, "Normal Group", BLEND_NORMAL, 0.85f, true);
 	if (gi >= 0) {
 		uint64_t gid = g_s.doc->layers[gi]->id;
+		int bi0 = doc_find_layer_by_id(g_s.doc, blocks_id);
+		if (bi0 >= 0) layer_select(&g_s, bi0);
 		cmd_run(&g_s, "layer.new");
 		g_s.fg[0] = 0.95f; g_s.fg[1] = 0.85f; g_s.fg[2] = 0.1f; g_s.fg[3] = 1;
 		select_rect(30, 25, 120, 45);
@@ -182,6 +185,8 @@ static void fixture(bool with_sel) {
 		cmd_run(&g_s, "select.deselect");
 		doc_active_mut(g_s.doc)->parent_id = gid;
 		cmd_run(&g_s, "layer.clippingMask");
+		int gi2 = doc_find_layer_by_id(g_s.doc, gid);
+		if (gi2 >= 0) layer_select(&g_s, gi2);
 	}
 	cmd_run(&g_s, "layer.adjustment.levels");
 	int bi = doc_find_layer_by_id(g_s.doc, blocks_id);
@@ -355,6 +360,8 @@ static void rich_document(void) {
 	surface_fill_rect(&l->mask, rect_make(20, 20, 120, 100), shown);
 	layer_set_blend(&g_s, g_s.doc->active, BLEND_MULTIPLY);
 	layer_set_fill(&g_s, g_s.doc->active, 0.7f, true);
+	/* select top-level layer before adding more top-level layers and groups */
+	layer_select(&g_s, g_s.doc->nlayers - 1);
 	/* a clipped layer, in a Normal group at reduced opacity */
 	cmd_run(&g_s, "layer.new");
 	g_s.fg[0] = 0.9f; g_s.fg[1] = 0.9f; g_s.fg[2] = 0.1f;
@@ -428,6 +435,50 @@ static void check_pcc_roundtrip(void) {
 	doc_free(a); doc_free(b);
 }
 
+static void check_psd_roundtrip(bool psb) {
+	const char *ext = psb ? ".psb" : ".psd";
+	const wchar_t *path = psb ? L"obj\\test_invariants.psb" : L"obj\\test_invariants.psd";
+	rich_document();
+	Document *a = doc_clone(g_s.doc);
+	char err[256];
+	if (!psd_save(a, path, psb, err, sizeof err)) { fail(err, ext); doc_free(a); return; }
+	Document *b = io_open(path, err, sizeof err);
+	if (!b) { fail(err, ext); doc_free(a); return; }
+	if (b->nlayers != a->nlayers) { fail("the layer count changed", ext); doc_free(a); doc_free(b); return; }
+	size_t n = (size_t)W * H * 4;
+	float *ca = xmalloc(n * sizeof(float)), *cb = xmalloc(n * sizeof(float));
+	for (int i = 0; i < a->nlayers; i++) {
+		const Layer *x = a->layers[i], *y = b->layers[i];
+		char who[96];
+		snprintf(who, sizeof who, "%s layer %d \"%s\"", ext, i, x->name);
+		g_checked++;
+		bool rasterized_in_psd = (x->kind == LAYER_TEXT || x->kind == LAYER_SHAPE ||
+			x->kind == LAYER_FILL || x->kind == LAYER_SMART);
+		int px = doc_find_layer_by_id(a, x->parent_id), py = doc_find_layer_by_id(b, y->parent_id);
+		if (strcmp(x->name, y->name) || (!rasterized_in_psd && x->kind != y->kind) ||
+			x->blend != y->blend || fabsf(x->opacity - y->opacity) > 1.5f / 255.0f ||
+			fabsf(x->fill_opacity - y->fill_opacity) > 1.5f / 255.0f || x->visible != y->visible ||
+			memcmp(&x->locks, &y->locks, sizeof x->locks) || x->clipped != y->clipped ||
+			x->has_mask != y->has_mask || x->mask_enabled != y->mask_enabled || px != py ||
+			(x->has_mask && x->mask.defbytes[0] != y->mask.defbytes[0])) {
+			char m[160];
+			snprintf(m, sizeof m, "property mismatch (kind %d/%d blend %d/%d op %.2f/%.2f fill %.2f/%.2f vis %d/%d clip %d/%d mask %d/%d/%d/%d parent %d/%d)",
+				x->kind, y->kind, x->blend, y->blend, x->opacity, y->opacity, x->fill_opacity, y->fill_opacity,
+				x->visible, y->visible, x->clipped, y->clipped, x->has_mask, y->has_mask,
+				x->has_mask ? x->mask.defbytes[0] : -1, y->has_mask ? y->mask.defbytes[0] : -1, px, py);
+			fail(m, who);
+			continue;
+		}
+		solo(a, i, ca);
+		solo(b, i, cb);
+		float worst = 0;
+		for (size_t k = 0; k < n; k++) worst = fmax2(worst, fabsf(ca[k] - cb[k]));
+		if (worst > 1.5f / 255.0f) { char m[80]; snprintf(m, sizeof m, "shown alone it composes differently (%.3f)", worst); fail(m, who); }
+	}
+	xfree(ca); xfree(cb);
+	doc_free(a); doc_free(b);
+}
+
 /* Quick Selection on a 512x512 flat two-colour image must finish quickly (< 2 s). */
 static void check_quick_select_flat(void) {
 	session_new_document(&g_s, 512, 512, 0, "qs_flat");
@@ -478,6 +529,8 @@ int main(void) {
 		check_filter((FilterKind)k, true);
 	}
 	check_pcc_roundtrip();
+	check_psd_roundtrip(false);
+	check_psd_roundtrip(true);
 	session_close_document(&g_s);
 	g_checked++;
 	int64_t end_mem = live_doc_tile_bytes();

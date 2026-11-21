@@ -77,6 +77,7 @@ static void read_block(Rd *r, PsdLayer *l, bool psb, uint64_t end) {
 		}
 	}
 	else if (key_is(key, "iOpa") && len >= 1) l->fill = r8(r);
+	else if (key_is(key, "lspf") && len >= 4) l->lspf = r32(r);
 	else if (key_is(key, "lfx2") || key_is(key, "lmfx")) {
 		l->effects = true;
 		if (len <= (1u << 20)) { /* psd_fx.c reads it; a bigger block is not a real record */
