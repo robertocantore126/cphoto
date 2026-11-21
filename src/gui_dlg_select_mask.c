@@ -12,6 +12,7 @@ static int g_sm_output = 0; /* 0: Selection, 1: Layer Mask, 2: New Layer with La
 static struct {
 	uint64_t doc_id;
 	int pw, ph;
+	int fw;          /* the document's width: the proxy is pw / fw of it */
 	uint8_t *rgb;
 	float *orig_alpha;
 	float *ref_alpha;
@@ -39,27 +40,36 @@ static void sm_build_preview_src(Session *s) {
 	sm_reset_preview();
 	g_sm_prev.doc_id = d->id;
 	g_sm_prev.pw = pw;
+	g_sm_prev.fw = d->w;
 	g_sm_prev.ph = ph;
 	g_sm_prev.rgb = xmalloc((size_t)pw * ph * 4);
 	g_sm_prev.orig_alpha = xmalloc((size_t)pw * ph * sizeof(float));
 	g_sm_prev.ref_alpha = xmalloc((size_t)pw * ph * sizeof(float));
 	g_sm_prev.prev_rgba = xmalloc((size_t)pw * ph * 4);
-	Rect db = doc_bounds(d);
-	uint8_t *full_rgb = xmalloc((size_t)d->w * d->h * 4);
-	float *full_a = xmalloc((size_t)d->w * d->h * sizeof(float));
-	op_read_source_region_u8(d, doc_active(d), db, true, full_rgb);
-	surface_read_mask_region(&d->selection, db, full_a);
-	for (int y = 0; y < ph; y++) {
+	/* a band of tile rows at a time, sampling the proxy rows that fall in it (the whole document in
+	 * u8 + float was 8 B a pixel for a 220 x 180 preview) */
+	uint8_t *band_rgb = xmalloc((size_t)d->w * TILE_SIZE * 4);
+	float *band_a = xmalloc((size_t)d->w * TILE_SIZE * sizeof(float));
+	int y = 0;
+	for (int y0 = 0; y0 < d->h && y < ph; y0 += TILE_SIZE) {
+		Rect band = rect_make(0, y0, d->w, imin(d->h, y0 + TILE_SIZE));
 		int sy = imin(d->h - 1, (int)((long long)y * d->h / ph));
-		for (int x = 0; x < pw; x++) {
-			int sx = imin(d->w - 1, (int)((long long)x * d->w / pw));
-			size_t di = (size_t)y * pw + x, si = (size_t)sy * d->w + sx;
-			memcpy(g_sm_prev.rgb + di * 4, full_rgb + si * 4, 4);
-			g_sm_prev.orig_alpha[di] = full_a[si];
+		if (sy >= band.y1) continue;
+		op_read_source_region_u8(d, doc_active(d), band, true, band_rgb);
+		surface_read_mask_region(&d->selection, band, band_a);
+		for (; y < ph; y++) {
+			sy = imin(d->h - 1, (int)((long long)y * d->h / ph));
+			if (sy >= band.y1) break;
+			for (int x = 0; x < pw; x++) {
+				int sx = imin(d->w - 1, (int)((long long)x * d->w / pw));
+				size_t di = (size_t)y * pw + x, si = (size_t)(sy - y0) * d->w + sx;
+				memcpy(g_sm_prev.rgb + di * 4, band_rgb + si * 4, 4);
+				g_sm_prev.orig_alpha[di] = band_a[si];
+			}
 		}
 	}
-	xfree(full_rgb);
-	xfree(full_a);
+	xfree(band_rgb);
+	xfree(band_a);
 	g_sm_prev.dirty = true;
 }
 
@@ -67,7 +77,11 @@ static void sm_update_preview(void) {
 	if (!g_sm_prev.rgb || !g_sm_prev.orig_alpha) return;
 	size_t n = (size_t)g_sm_prev.pw * g_sm_prev.ph;
 	memcpy(g_sm_prev.ref_alpha, g_sm_prev.orig_alpha, n * sizeof(float));
+	/* radius and feather are document pixels: on the proxy they shrink with it */
 	RefineParams scaled = g_sm_p;
+	float k = g_sm_prev.fw > 0 ? (float)g_sm_prev.pw / (float)g_sm_prev.fw : 1.0f;
+	scaled.radius *= k;
+	scaled.feather *= k;
 	ops_refine_mask(g_sm_prev.rgb, g_sm_prev.ref_alpha, g_sm_prev.pw, g_sm_prev.ph, &scaled);
 	for (size_t i = 0; i < n; i++) {
 		float a = g_sm_prev.ref_alpha[i];

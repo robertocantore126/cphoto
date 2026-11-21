@@ -99,8 +99,8 @@ void stroke_begin(StrokeRenderer *s, const BrushSettings *b, const Surface *laye
 	s->cov = xcalloc((size_t)s->ctw * s->cth, sizeof(float *));
 }
 
-void stroke_begin_mask(StrokeRenderer *s, const BrushSettings *b, const Surface *mask, Rect clip) {
-	stroke_begin(s, b, mask, NULL, clip, false);
+void stroke_begin_mask(StrokeRenderer *s, const BrushSettings *b, const Surface *mask, const Surface *sel, Rect clip) {
+	stroke_begin(s, b, mask, sel, clip, false);
 	s->mask_mode = true;
 }
 
@@ -233,12 +233,18 @@ static void apply_mask(StrokeRenderer *s, Rect r, Surface *target) {
 	PC_COUNT(C_STROKE_PIXELS, (int64_t)n);
 	float *buf = xmalloc(n * sizeof(float));
 	surface_read_mask_region(&s->pre, r, buf);
+	float *sel = NULL; /* the selection limits mask painting as it does pixel painting */
+	if (s->sel) {
+		sel = xmalloc(n * sizeof(float));
+		surface_read_mask_region(s->sel, r, sel);
+	}
 	float op = fclamp(s->b.opacity, 0.0f, 1.0f);
 	float ink = 0.299f * s->b.color[0] + 0.587f * s->b.color[1] + 0.114f * s->b.color[2];
 	for (int y = 0; y < h; y++) {
 		for (int x = 0; x < w; x++) {
 			size_t i = (size_t)y * w + x;
 			float c = cov_get(s, r.x0 + x - s->clip.x0, r.y0 + y - s->clip.y0);
+			if (sel) c *= sel[i];
 			if (c <= 0.0f) continue;
 			float a = c * op;
 			float to = s->b.erase ? 1.0f : ink;
@@ -247,6 +253,7 @@ static void apply_mask(StrokeRenderer *s, Rect r, Surface *target) {
 	}
 	surface_write_mask_region(target, r, buf);
 	xfree(buf);
+	xfree(sel);
 	PC_ZONE_END();
 }
 

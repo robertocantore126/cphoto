@@ -262,6 +262,77 @@ static void test_commands_on_mask(void) {
 	free(got);
 }
 
+static float alpha_at(const Layer *l, int x, int y) { float p[4]; layer_px(l, x, y, p); return p[3]; }
+
+/* The 2026-11-21 review: each check fails on the code before its fix. */
+static void test_review_fixes(void) {
+	/* a flip works a band of tile rows at a time now: more than one band, a height that is not a
+	 * multiple of the tile, and a block that straddles a band edge */
+	session_new_document(&g_s, 300, 600, 0, "flip-bands");
+	cmd_run(&g_s, "layer.new");
+	g_s.fg[0] = 1; g_s.fg[1] = 0; g_s.fg[2] = 0; g_s.fg[3] = 1;
+	select_rect(40, 30, 60, 50);
+	cmd_run(&g_s, "edit.fillForeground");
+	select_rect(10, 250, 20, 262);
+	cmd_run(&g_s, "edit.fillForeground");
+	cmd_run(&g_s, "select.deselect");
+	cmd_run(&g_s, "image.flipCanvasVertical");
+	const Layer *l = doc_active(g_s.doc);
+	check(alpha_at(l, 50, 599 - 40) > 0.99f && alpha_at(l, 50, 40) < 0.01f, "a vertical flip mirrors rows across bands");
+	check(alpha_at(l, 15, 599 - 255) > 0.99f && alpha_at(l, 15, 599 - 263) < 0.01f && alpha_at(l, 15, 599 - 249) < 0.01f,
+		"...a block across a band edge lands whole and in place");
+	cmd_run(&g_s, "image.flipCanvasHorizontal");
+	l = doc_active(g_s.doc);
+	check(alpha_at(l, 299 - 50, 599 - 40) > 0.99f && alpha_at(l, 50, 599 - 40) < 0.01f, "a horizontal flip mirrors columns");
+
+	/* a mask hidden where it has no tiles (Select and Mask's output) keeps that through .pcc */
+	fixture();
+	Layer *ml = doc_active_mut(g_s.doc);
+	float hidden[1] = { 0 }, shown[1] = { 1 };
+	surface_free(&ml->mask);
+	surface_init(&ml->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), hidden);
+	surface_fill_rect(&ml->mask, rect_make(20, 16, 60, 50), shown);
+	ml->has_mask = ml->mask_enabled = true;
+	const wchar_t *path = L"obj\\test_mask_default.pcc";
+	check(session_save_path(&g_s, path) && session_open_path(&g_s, path), "a hidden-by-default mask saves and opens");
+	l = doc_active(g_s.doc);
+	check(l && l->has_mask && surface_sample0(&l->mask, 100, 80) < 0.01f && surface_sample0(&l->mask, 30, 30) > 0.99f,
+		"...still hidden outside its tiles and shown inside");
+
+	/* Opacity: a commit pushes one step when the value moved, none when it did not */
+	fixture();
+	int i = g_s.doc->active, pos = g_s.hist_pos;
+	layer_set_opacity(&g_s, i, g_s.doc->layers[i]->opacity, true);
+	check(g_s.hist_pos == pos, "an unchanged opacity commit adds no history step");
+	layer_set_opacity(&g_s, i, 0.5f, false);
+	layer_set_opacity(&g_s, i, 0.5f, true);
+	check(g_s.hist_pos == pos + 1, "a slider drag's closing commit adds exactly one");
+
+	/* Esc on the first dab over a fill layer takes away the layer that dab made */
+	fixture();
+	float red[4] = { 1, 0, 0, 1 };
+	layer_new_fill(&g_s, FILL_SOLID, red, NULL, 0, 1.0f, 0.0f);
+	int n = g_s.doc->nlayers;
+	session_set_tool(&g_s, TOOL_BRUSH);
+	tool_down(&g_s, 30, 30, 1.0f, 0);
+	check(g_s.doc->nlayers == n + 1, "a dab on a fill layer paints on a new layer (the check can fail)");
+	tool_cancel(&g_s);
+	check(g_s.doc->nlayers == n && g_s.doc->layers[g_s.doc->active]->kind == LAYER_FILL, "...which a cancel removes");
+
+	/* painting a mask stays inside the selection */
+	fixture();
+	cmd_run(&g_s, "layer.mask.revealAll");
+	select_rect(0, 0, 64, 96);
+	g_s.mask_edit = true;
+	g_s.brush.size = 30;
+	stroke(4, 48, 124, 48, 0.0f);
+	g_s.mask_edit = false;
+	l = doc_active(g_s.doc);
+	check(surface_sample0(&l->mask, 30, 48) < 0.05f, "a mask stroke paints inside the selection (the check can fail)");
+	check(surface_sample0(&l->mask, 100, 48) > 0.99f, "...and not outside it");
+	cmd_run(&g_s, "select.deselect");
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -277,6 +348,7 @@ int main(void) {
 	test_adjustment_mask();
 	test_commands_on_mask();
 	test_roundtrip();
+	test_review_fixes();
 	session_close_document(&g_s);
 	printf("test_mask: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

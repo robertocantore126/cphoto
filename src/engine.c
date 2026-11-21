@@ -127,6 +127,8 @@ void session_close_document(Session *s) {
 	}
 	s->doc = NULL;
 	s->modified = false;
+	s->mask_edit = false;   /* a wish about this document's layer, not the next one's */
+	s->auto_layer_id = 0;
 }
 
 void session_set_document(Session *s, Document *d, const char *label) {
@@ -218,6 +220,13 @@ void history_push(Session *s, const char *label) {
 	history_push_impl(s, label);
 	PC_COUNT(C_HISTORY_PUSH, 1);
 	PC_ZONE_END();
+}
+
+void history_amend(Session *s) {
+	if (!s->doc || s->nhist <= 0 || s->hist_pos != s->nhist - 1) return;
+	doc_free_fields(&s->hist[s->hist_pos].doc);
+	doc_clone_into(&s->hist[s->hist_pos].doc, s->doc);
+	s->edit_serial++;
 }
 
 static void restore(Session *s, int pos) {
@@ -415,6 +424,7 @@ static bool can_edit_pixels(Session *s, const char *tool) {
 		doc_unique_layer_name(s->doc, "Layer", name, sizeof name);
 		layer_init(&nl, s->doc, name);
 		nl.parent_id = l->parent_id;
+		s->auto_layer_id = nl.id;
 		s->doc->active = doc_insert_layer(s->doc, s->doc->active + 1, &nl);
 		return true;
 	}
@@ -542,7 +552,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		bool mask = session_paints_mask(s, ml);
 		Surface *target = mask ? &ml->mask : &ml->pixels;
 		if (mask) {
-			stroke_begin_mask(&s->stroke, &b, &ml->mask, doc_bounds(d));
+			stroke_begin_mask(&s->stroke, &b, &ml->mask, d->has_selection ? &d->selection : NULL, doc_bounds(d));
 		} else {
 			stroke_begin(&s->stroke, &b, &ml->pixels, d->has_selection ? &d->selection : NULL, doc_bounds(d), layer_alpha_locked(ml) && !b.erase);
 			if (b.erase && ml->is_background) {
@@ -868,6 +878,7 @@ void tool_down(Session *s, double x, double y, float pressure, int mods) {
 	PC_ZONE_BEGIN("tool.down", CAT_CPU);
 	if (s->doc) PC_ZONE_NOTE("%s on layer %d of %d, view level %d, at %.0f,%.0f", tool_name(s->tool), s->doc->active,
 		s->doc->nlayers, s->cache.preview_level, x, y);
+	s->auto_layer_id = 0;
 	tool_down_impl(s, x, y, pressure, mods);
 	PC_COUNT(C_INPUT_EVENTS, 1);
 	PC_ZONE_END();
@@ -886,6 +897,7 @@ void tool_up(Session *s, double x, double y, int mods) {
 	PC_ZONE_BEGIN("tool.up", CAT_CPU);
 	if (s->doc) PC_ZONE_NOTE("%s on layer %d of %d", tool_name(s->drag_tool), s->doc->active, s->doc->nlayers);
 	tool_up_impl(s, x, y, mods);
+	s->auto_layer_id = 0; /* the stroke's undo step owns the layer now */
 	PC_COUNT(C_INPUT_EVENTS, 1);
 	PC_ZONE_END();
 }
@@ -937,6 +949,14 @@ void tool_cancel(Session *s) {
 		if (engine_is_retouch_tool(s->drag_tool)) engine_retouch_cancel(s);
 		break;
 	}
+	/* the layer the first dab made to paint on goes with the stroke (it was never in history) */
+	if (s->auto_layer_id && d->nlayers > 1 && doc_active(d) && doc_active(d)->id == s->auto_layer_id) {
+		int i = d->active;
+		session_invalidate_layer(s, d->layers[i]);
+		doc_remove_layer(d, i);
+		d->active = iclamp(i - 1, 0, d->nlayers - 1);
+	}
+	s->auto_layer_id = 0;
 	s->nlasso = 0;
 	s->sel_changed = true;
 }
@@ -969,6 +989,16 @@ void layer_set_visible(Session *s, int i, bool v) {
 	history_push(s, v ? "Show Layer" : "Hide Layer");
 }
 
+/* The layer as the current history state holds it (NULL when it is not there): a commit pushes a
+ * step only when the value differs from it. Comparing with the value before the call would drop the
+ * commit that ends a slider drag, whose live updates (commit false) already set the value. */
+static const Layer *hist_layer(const Session *s, uint64_t id) {
+	if (s->hist_pos < 0 || s->hist_pos >= s->nhist) return NULL;
+	const Document *h = &s->hist[s->hist_pos].doc;
+	int k = doc_find_layer_by_id(h, id);
+	return k >= 0 ? h->layers[k] : NULL;
+}
+
 void layer_set_opacity(Session *s, int i, float o, bool commit) {
 	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers) return;
@@ -979,7 +1009,8 @@ void layer_set_opacity(Session *s, int i, float o, bool commit) {
 		if (l->visible && o > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
 		session_invalidate_layer(s, l);
 	}
-	if (commit) history_push(s, "Layer Opacity");
+	const Layer *was = commit ? hist_layer(s, s->doc->layers[i]->id) : NULL;
+	if (commit && (!was || was->opacity != s->doc->layers[i]->opacity)) history_push(s, "Layer Opacity");
 }
 
 void layer_set_fill(Session *s, int i, float o, bool commit) {
@@ -993,7 +1024,8 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 		/* an outside stroke's plane under the shape depends on Fill (psd_fx_paint.c map_stroke) */
 		if (fx_find_kind(l->fx, FX_STROKE) >= 0) session_refresh_layer_fx(s, l);
 	}
-	if (commit) history_push(s, "Fill Opacity");
+	const Layer *was = commit ? hist_layer(s, s->doc->layers[i]->id) : NULL;
+	if (commit && (!was || was->fill_opacity != s->doc->layers[i]->fill_opacity)) history_push(s, "Fill Opacity");
 }
 
 void layer_set_blend(Session *s, int i, BlendMode m) {
@@ -1421,25 +1453,36 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 static void c_invert(Session *s) { adjust_layer(s, 0, "Invert"); }
 static void c_desaturate(Session *s) { adjust_layer(s, 1, "Desaturate"); }
 
+/* One band of TILE_SIZE rows at a time into a new surface (buf holds w x TILE_SIZE pixels): a whole
+ * document in floats was 16 B a pixel, 4 GB at 16K x 16K, and a failed allocation ended the process. */
 static void flip_surface(Surface *sf, Rect db, bool horizontal, bool prune, float *buf) {
 	int w = rect_w(db), h = rect_h(db);
-	surface_read_rgba_region(sf, db, buf);
-	for (int y = 0; y < (horizontal ? h : h / 2); y++)
-		for (int x = 0; x < (horizontal ? w / 2 : w); x++) {
-			float *a = buf + ((size_t)y * w + x) * 4;
-			float *b = horizontal ? buf + ((size_t)y * w + (w - 1 - x)) * 4 : buf + ((size_t)(h - 1 - y) * w + x) * 4;
-			float t[4];
-			memcpy(t, a, 16); memcpy(a, b, 16); memcpy(b, t, 16);
-		}
-	surface_clear(sf);
-	surface_write_rgba_region(sf, db, buf);
+	Surface out;
+	surface_init(&out, sf->fmt, sf->def);
+	for (int y0 = 0; y0 < h; y0 += TILE_SIZE) {
+		int y1 = imin(h, y0 + TILE_SIZE), bh = y1 - y0;
+		surface_read_rgba_region(sf, rect_make(db.x0, db.y0 + y0, db.x1, db.y0 + y1), buf);
+		for (int y = 0; y < (horizontal ? bh : bh / 2); y++)
+			for (int x = 0; x < (horizontal ? w / 2 : w); x++) {
+				float *a = buf + ((size_t)y * w + x) * 4;
+				float *b = horizontal ? buf + ((size_t)y * w + (w - 1 - x)) * 4 : buf + ((size_t)(bh - 1 - y) * w + x) * 4;
+				float t[4];
+				memcpy(t, a, 16); memcpy(a, b, 16); memcpy(b, t, 16);
+			}
+		/* a vertical flip reversed the band's rows: it lands mirrored */
+		int dy0 = horizontal ? y0 : h - y1;
+		surface_write_rgba_region(&out, rect_make(db.x0, db.y0 + dy0, db.x1, db.y0 + dy0 + bh), buf);
+	}
+	surface_free(sf);
+	*sf = out;
 	if (prune) surface_prune(sf);
 }
 
 static void c_flip(Session *s, bool horizontal) {
 	Document *d = s->doc;
 	Rect db = doc_bounds(d);
-	float *buf = xmalloc((size_t)rect_w(db) * rect_h(db) * 4 * sizeof(float));
+	float *buf = xmalloc_try((size_t)rect_w(db) * TILE_SIZE * 4 * sizeof(float));
+	if (!buf) { status(s, "%s", "Not enough memory to flip the image"); return; }
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *ro = d->layers[i];
 		bool has_px = ro->kind == LAYER_RASTER && ro->pixels.count > 0;

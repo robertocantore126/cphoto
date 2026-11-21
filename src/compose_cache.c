@@ -646,6 +646,7 @@ static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
 	int tx0 = tile_of(lr.x0), tx1 = tile_of(lr.x1 - 1);
 	int ty0 = tile_of(lr.y0), ty1 = tile_of(lr.y1 - 1);
 	Rect changed = { 0, 0, 0, 0 };
+	bool missed = false;
 	for (int ty = ty0; ty <= ty1; ty++) {
 		for (int tx = tx0; tx <= tx1; tx++) {
 			if (!cache_has_tile(c, L, tx, ty)) {
@@ -654,6 +655,8 @@ static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
 				if (buf) {
 					cache_compose_level_tile(c, d, tx, ty, L, buf, TILE_SIZE);
 					comp_tile_cache_unpin(c, slot);
+				} else {
+					missed = true; /* every slot pinned: this tile is not composed */
 				}
 				changed = rect_union(changed, rect_make((tx * TILE_SIZE) << L, (ty * TILE_SIZE) << L,
 					((tx + 1) * TILE_SIZE) << L, ((ty + 1) * TILE_SIZE) << L));
@@ -662,7 +665,8 @@ static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
 	}
 	int vx0 = tile_of(vis.x0), vx1 = tile_of(vis.x1 - 1);
 	int vy0 = tile_of(vis.y0), vy1 = tile_of(vis.y1 - 1);
-	for (int ty = vy0; ty <= vy1; ty++)
+	/* a tile that found no slot stays dirty, so the next update composes it */
+	for (int ty = vy0; ty <= vy1 && !missed; ty++)
 		for (int tx = vx0; tx <= vx1; tx++)
 			c->dirty[ty * c->tw + tx] = 0;
 	if (!rect_is_empty(changed)) c->generation++;

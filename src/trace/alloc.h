@@ -23,6 +23,9 @@ typedef enum {
 } MemTag;
 
 void *pc_alloc(size_t n, MemTag tag);
+/* NULL instead of plat_fatal: for buffers sized by the document, where running out is a message,
+ * not a crash */
+void *pc_try_alloc(size_t n, MemTag tag);
 void *pc_calloc(size_t n, size_t size, MemTag tag);
 void *pc_realloc(void *p, size_t n, MemTag tag);
 void pc_free(void *p);
@@ -44,5 +47,6 @@ const char *mem_tag_name(MemTag tag);
 #define xrealloc(p, n) pc_realloc((p), (n), PC_MEM_TAG)
 #define xstrdup(s) pc_strdup((s), PC_MEM_TAG)
 #define xfree(p) pc_free(p)
+#define xmalloc_try(n) pc_try_alloc((n), PC_MEM_TAG)
 
 #endif

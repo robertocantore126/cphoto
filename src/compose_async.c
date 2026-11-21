@@ -134,6 +134,9 @@ void cache_async_wait(CompCache *c) {
 		job_bump_gen(&a->gen);
 		JobHandle h = a->job;
 		bool active = a->active != 0;
+		/* the job is over: the cancel was for it, not for whoever refines next (left set, every
+		 * cache_refine_step after a wait stopped before its first tile) */
+		if (!active) a->cancel = 0;
 		plat_rw_exclusive_done(&a->lock);
 		if (!active) break;
 		if (h.seq != 0) job_wait(h);

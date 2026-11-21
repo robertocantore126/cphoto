@@ -40,13 +40,14 @@ void gui_dlg_new_layer(App *a) {
 	if (res > 0) {
 		Session *s = &a->s;
 		a->dialog = DLG_NONE;
-		if (cmd_run(s, "layer.new")) {
-			const Layer *l = doc_active(s->doc);
-			if (l) {
-				layer_rename(s, s->doc->active, a->layer_name[0] ? a->layer_name : l->name);
-				layer_set_blend(s, s->doc->active, (BlendMode)a->layer_mode);
-				layer_set_opacity(s, s->doc->active, a->layer_opacity / 100.0f, true);
-			}
+		if (cmd_run(s, "layer.new") && doc_active(s->doc)) {
+			/* the dialog's name, mode and opacity belong to the New Layer step, not three more */
+			Layer *l = doc_active_mut(s->doc);
+			if (a->layer_name[0]) snprintf(l->name, sizeof l->name, "%s", a->layer_name);
+			l->blend = (BlendMode)a->layer_mode;
+			l->opacity = fclamp(a->layer_opacity / 100.0f, 0.0f, 1.0f);
+			session_invalidate_layer(s, l);
+			history_amend(s);
 		}
 	} else if (res < 0) {
 		a->dialog = DLG_NONE;

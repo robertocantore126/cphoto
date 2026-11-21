@@ -33,7 +33,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC15" /* 15: variable-length rich text (runs, paragraphs, wrap_width, transform) */
+#define PCC_MAGIC "PCCDOC16" /* 16: a mask's default (hidden-by-default masks); 15: variable-length rich text */
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
 #define PCC_MAGIC_V1 "PCCDOC01"
@@ -358,7 +358,8 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		/* the layer mask, after the pixels so a 02 file keeps its layout */
 		uint8_t mask_flags[2] = { l->has_mask, l->mask_enabled };
 		int32_t mcount = l->has_mask ? l->mask.count : 0;
-		ok = ok && wr(f, mask_flags, 2) && wr(f, &mcount, 4);
+		uint8_t mask_def = l->mask.defbytes[0]; /* where the mask has no tile: 255 shows, 0 hides */
+		ok = ok && wr(f, mask_flags, 2) && wr(f, &mcount, 4) && wr(f, &mask_def, 1);
 		if (l->has_mask) ok = ok && pcc_write_tiles(f, &l->mask, &codec);
 		if (has_fx) ok = ok && pcc_wr_fx(f, l);
 		int32_t pidx = (int32_t)doc_find_layer_by_id(d, l->parent_id);
@@ -427,6 +428,13 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, T
 		ok = rd(f, mask_flags, 2) && rd(f, &mcount, 4) && mcount >= 0;
 		l.has_mask = ok && mask_flags[0] != 0;
 		l.mask_enabled = ok && mask_flags[1] != 0;
+		uint8_t mask_def = 255;
+		if (ok && ver >= 16) ok = rd(f, &mask_def, 1);
+		if (ok && mask_def != 255) {
+			float def[1] = { mask_def / 255.0f };
+			surface_free(&l.mask);
+			surface_init(&l.mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), def);
+		}
 		size_t mb = surface_tile_bytes(&l.mask);
 		if (ok && ver >= 6) ok = pcc_read_tiles(f, &l.mask, mcount, codec, in);
 		for (int t = 0; ok && ver < 6 && t < mcount; t++) {
@@ -489,7 +497,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	bool known = rd(f, magic, 8) != 0;
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
-	bool okver = known && ver >= 1 && ver <= 15;
+	bool okver = known && ver >= 1 && ver <= 16;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000 ||
 		hdr[2] < MODE_RGB || hdr[2] > MODE_LAB || hdr[3] < SAMPLE_U8 || hdr[3] > SAMPLE_F32) {

@@ -94,6 +94,7 @@ typedef struct Session {
 	Rect damage;            /* union since the UI last looked; for overlay redraws */
 	bool sel_changed;
 	bool mask_edit;         /* painting goes to the active layer's mask instead of its pixels */
+	uint64_t auto_layer_id; /* the layer this drag made to paint on (can_edit_pixels); a cancel removes it */
 
 	/* clipboard (engine_clip.c) */
 	double paste_cx, paste_cy; /* where a paste centres when there is no selection: the app sets the view centre */
@@ -171,6 +172,7 @@ bool session_open_path(Session *s, const wchar_t *path);
 bool session_save_path(Session *s, const wchar_t *path);
 
 void history_push(Session *s, const char *label);
+void history_amend(Session *s); /* the newest step takes the document as it is now (one action, one step) */
 bool history_undo(Session *s);
 bool history_redo(Session *s);
 void history_jump(Session *s, int pos);

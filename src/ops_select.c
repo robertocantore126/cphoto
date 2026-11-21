@@ -34,9 +34,12 @@ Rect op_magic_wand(Document *d, const Layer *l, int sx, int sy, const WandOption
 	if (!d || !o || sx < 0 || sy < 0 || sx >= d->w || sy >= d->h) return rect_make(0, 0, 0, 0);
 	if (!cphoto_env_on("CPHOTO_WAND")) return rect_make(0, 0, 0, 0);
 	int w = d->w, h = d->h;
-	uint8_t *src = xmalloc((size_t)w * h * 4);
+	uint8_t *src = xmalloc_try((size_t)w * h * 4); /* document-sized: out of memory does nothing */
+	if (!src) return rect_make(0, 0, 0, 0);
 	op_read_source_region_u8(d, l, doc_bounds(d), o->all_layers, src);
-	float *mask = xcalloc((size_t)w * h, sizeof(float));
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) { xfree(src); return rect_make(0, 0, 0, 0); }
+	memset(mask, 0, (size_t)w * h * sizeof(float));
 	uint8_t seed[4];
 	memcpy(seed, src + ((size_t)sy * w + sx) * 4, 4);
 	float tol = fclamp(o->tolerance, 0.0f, 255.0f);
@@ -138,7 +141,8 @@ Rect op_select_expand(Document *d, float radius) {
 	Rect r = sel_work_rect(d, pad);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);
-	float *mask = xmalloc((size_t)w * h * sizeof(float));
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) return rect_make(0, 0, 0, 0);
 	float *dt = xmalloc((size_t)w * h * sizeof(float));
 	surface_read_mask_region(&d->selection, r, mask);
 	for (int i = 0; i < w * h; i++) dt[i] = mask[i] >= 0.5f ? 0.0f : 1e20f;
@@ -161,7 +165,8 @@ Rect op_select_contract(Document *d, float radius, bool canvas_bounds) {
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);
 	int pw = w + 2, ph = h + 2;
-	float *mask = xmalloc((size_t)w * h * sizeof(float));
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) return rect_make(0, 0, 0, 0);
 	float *dt = xmalloc((size_t)pw * ph * sizeof(float));
 	surface_read_mask_region(&d->selection, r, mask);
 	for (int i = 0; i < pw * ph; i++) dt[i] = 1e20f;
@@ -199,7 +204,8 @@ Rect op_select_border(Document *d, float width) {
 	Rect r = sel_work_rect(d, pad);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);
-	float *mask = xmalloc((size_t)w * h * sizeof(float));
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) return rect_make(0, 0, 0, 0);
 	float *d_in = xmalloc((size_t)w * h * sizeof(float));
 	float *d_out = xmalloc((size_t)w * h * sizeof(float));
 	surface_read_mask_region(&d->selection, r, mask);
@@ -283,7 +289,8 @@ Rect op_select_smooth(Document *d, float radius) {
 	Rect r = sel_work_rect(d, pad);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);
-	float *mask = xmalloc((size_t)w * h * sizeof(float));
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) return rect_make(0, 0, 0, 0);
 	surface_read_mask_region(&d->selection, r, mask);
 	blur_mask_buf(mask, w, h, radius, true);
 	for (int i = 0; i < w * h; i++) mask[i] = fclamp((mask[i] - 0.5f) * 8.0f + 0.5f, 0.0f, 1.0f);
@@ -300,7 +307,8 @@ Rect op_select_feather(Document *d, float radius, bool canvas_bounds) {
 	Rect r = sel_work_rect(d, pad);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);
-	float *mask = xmalloc((size_t)w * h * sizeof(float));
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) return rect_make(0, 0, 0, 0);
 	surface_read_mask_region(&d->selection, r, mask);
 	blur_mask_buf(mask, w, h, radius, canvas_bounds);
 	surface_write_mask_region(&d->selection, r, mask);
@@ -327,9 +335,11 @@ Rect op_select_grow(Document *d, const Layer *l, float tolerance, bool all_layer
 	if (!d || !d->has_selection) return rect_make(0, 0, 0, 0);
 	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
 	int w = d->w, h = d->h;
-	uint8_t *src = xmalloc((size_t)w * h * 4);
+	uint8_t *src = xmalloc_try((size_t)w * h * 4); /* document-sized: out of memory does nothing */
+	if (!src) return rect_make(0, 0, 0, 0);
 	op_read_source_region_u8(d, l, doc_bounds(d), all_layers, src);
-	float *mask = xmalloc((size_t)w * h * sizeof(float));
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) { xfree(src); return rect_make(0, 0, 0, 0); }
 	surface_read_mask_region(&d->selection, doc_bounds(d), mask);
 	uint8_t mean[4];
 	if (!sel_mean_color(d, src, mask, mean)) { xfree(src); xfree(mask); return rect_make(0, 0, 0, 0); }
@@ -365,9 +375,11 @@ Rect op_select_similar(Document *d, const Layer *l, float tolerance, bool all_la
 	if (!d || !d->has_selection) return rect_make(0, 0, 0, 0);
 	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
 	int w = d->w, h = d->h;
-	uint8_t *src = xmalloc((size_t)w * h * 4);
+	uint8_t *src = xmalloc_try((size_t)w * h * 4); /* document-sized: out of memory does nothing */
+	if (!src) return rect_make(0, 0, 0, 0);
 	op_read_source_region_u8(d, l, doc_bounds(d), all_layers, src);
-	float *mask = xmalloc((size_t)w * h * sizeof(float));
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) { xfree(src); return rect_make(0, 0, 0, 0); }
 	surface_read_mask_region(&d->selection, doc_bounds(d), mask);
 	uint8_t mean[4];
 	if (!sel_mean_color(d, src, mask, mean)) { xfree(src); xfree(mask); return rect_make(0, 0, 0, 0); }
@@ -438,10 +450,12 @@ Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, Sel
 	if (!d || !o) return rect_make(0, 0, 0, 0);
 	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
 	int w = d->w, h = d->h;
-	uint8_t *src = xmalloc((size_t)w * h * 4);
+	uint8_t *src = xmalloc_try((size_t)w * h * 4); /* document-sized: out of memory does nothing */
+	if (!src) return rect_make(0, 0, 0, 0);
 	const Layer *src_l = (l && l->kind == LAYER_RASTER) ? l : NULL;
 	op_read_source_region_u8(d, src_l, doc_bounds(d), src_l == NULL, src);
-	float *mask = xmalloc((size_t)w * h * sizeof(float));
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) { xfree(src); return rect_make(0, 0, 0, 0); }
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
 			size_t i = (size_t)y * w + x;
@@ -460,7 +474,8 @@ Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const
 	Rect r = sel_work_rect(d, pad);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);
-	float *mask = xmalloc((size_t)w * h * sizeof(float));
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) return rect_make(0, 0, 0, 0);
 	float *d_in = xmalloc((size_t)w * h * sizeof(float));
 	float *d_out = xmalloc((size_t)w * h * sizeof(float));
 	float *dst = xmalloc((size_t)w * h * 4 * sizeof(float));

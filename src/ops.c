@@ -170,10 +170,16 @@ Rect sel_invert(Document *d) {
 	Rect db = doc_bounds(d);
 	size_t n = (size_t)d->w * d->h;
 	if (!d->has_selection) return sel_all(d);
-	float *m = xmalloc(n * sizeof(float));
-	surface_read_mask_region(&d->selection, db, m);
-	for (size_t i = 0; i < n; i++) m[i] = 1.0f - m[i];
-	surface_write_mask_region(&d->selection, db, m);
+	/* a band of tile rows at a time: the whole document in floats could end the process */
+	(void)n;
+	float *m = xmalloc((size_t)d->w * TILE_SIZE * sizeof(float));
+	for (int y0 = 0; y0 < d->h; y0 += TILE_SIZE) {
+		Rect band = rect_make(0, y0, d->w, imin(d->h, y0 + TILE_SIZE));
+		size_t bn = (size_t)rect_w(band) * rect_h(band);
+		surface_read_mask_region(&d->selection, band, m);
+		for (size_t i = 0; i < bn; i++) m[i] = 1.0f - m[i];
+		surface_write_mask_region(&d->selection, band, m);
+	}
 	xfree(m);
 	sel_normalize(d);
 	return db;
@@ -349,9 +355,12 @@ void op_read_source_region_u8(const Document *d, const Layer *l, Rect r, bool al
 static Rect op_bucket_impl(Document *d, Layer *l, int sx, int sy, const float rgba[4], const BucketOptions *o) {
 	if (sx < 0 || sy < 0 || sx >= d->w || sy >= d->h) return rect_make(0, 0, 0, 0);
 	int w = d->w, h = d->h;
-	uint8_t *src = xmalloc((size_t)w * h * 4);
+	uint8_t *src = xmalloc_try((size_t)w * h * 4); /* document-sized: out of memory does nothing */
+	if (!src) return rect_make(0, 0, 0, 0);
 	op_read_source_region_u8(d, l, doc_bounds(d), o->all_layers, src);
-	uint8_t *mask = xcalloc((size_t)w * h, 1);
+	uint8_t *mask = xmalloc_try((size_t)w * h);
+	if (!mask) { xfree(src); return rect_make(0, 0, 0, 0); }
+	memset(mask, 0, (size_t)w * h);
 	const uint8_t *seed = src + ((size_t)sy * w + sx) * 4;
 	int tol = (int)(o->tolerance + 0.5f);
 	uint8_t s0 = seed[0], s1 = seed[1], s2 = seed[2], s3 = seed[3];

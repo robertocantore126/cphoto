@@ -52,6 +52,13 @@ static void *finish(Header *h, size_t n, MemTag tag) {
 	return h + 1;
 }
 
+void *pc_try_alloc(size_t n, MemTag tag) {
+	if (n > SIZE_MAX - sizeof(Header)) return NULL;
+	if ((unsigned)tag >= MEM_COUNT) tag = MEM_MISC;
+	Header *h = malloc(sizeof(Header) + (n ? n : 1));
+	return h ? finish(h, n, tag) : NULL;
+}
+
 void *pc_alloc(size_t n, MemTag tag) {
 	if (n > SIZE_MAX - sizeof(Header)) plat_fatal("Allocation too large");
 	if ((unsigned)tag >= MEM_COUNT) tag = MEM_MISC;

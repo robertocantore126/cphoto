@@ -37,6 +37,14 @@ static bool read_png(int *w, int *h, uint8_t **rgba) {
 
 static uint32_t mask_shift(uint32_t m) { uint32_t s = 0; while (m && !(m & 1)) { m >>= 1; s++; } return s; }
 
+/* A bitfield channel scaled to 0..255: a 10-bit (10:10:10:2) or 5-bit field shifted down alone
+ * wraps or comes out dark. */
+static uint8_t mask_channel(uint32_t v, uint32_t m) {
+	if (!m) return 0;
+	uint32_t sh = mask_shift(m), top = m >> sh, f = (v & m) >> sh;
+	return top == 255 ? (uint8_t)f : (uint8_t)(((uint64_t)f * 255 + top / 2) / top);
+}
+
 static bool read_dib(UINT format, int *w, int *h, uint8_t **rgba) {
 	HANDLE hd = GetClipboardData(format);
 	if (!hd) return false;
@@ -81,11 +89,11 @@ static bool read_dib(UINT format, int *w, int *h, uint8_t **rgba) {
 				continue;
 			}
 			uint32_t v = ((const uint32_t *)row)[x];
-			o[0] = (uint8_t)((v & rm) >> mask_shift(rm));
-			o[1] = (uint8_t)((v & gm) >> mask_shift(gm));
-			o[2] = (uint8_t)((v & bm) >> mask_shift(bm));
+			o[0] = mask_channel(v, rm);
+			o[1] = mask_channel(v, gm);
+			o[2] = mask_channel(v, bm);
 			/* 32-bit BI_RGB keeps alpha in the top byte by convention; many writers leave it 0 */
-			o[3] = (uint8_t)(am ? (v & am) >> mask_shift(am) : v >> 24);
+			o[3] = am ? mask_channel(v, am) : (uint8_t)(v >> 24);
 			if (o[3]) any_alpha = true;
 		}
 	}
@@ -229,10 +237,10 @@ bool plat_clipboard_set_text(const char *utf8, const char *html_fragment) {
 
 	HGLOBAL hh = NULL;
 	if (html_fragment && html_fragment[0]) {
-		const char *pre = "Version:0.9\r\nStartHTML:00000097\r\nEndHTML:%08zu\r\nStartFragment:00000131\r\nEndFragment:%08zu\r\n<html><body><!--StartFragment-->";
+		const char *pre = "Version:0.9\r\nStartHTML:00000097\r\nEndHTML:%08zu\r\nStartFragment:00000129\r\nEndFragment:%08zu\r\n<html><body><!--StartFragment-->";
 		const char *post = "<!--EndFragment--></body></html>";
 		size_t flen = strlen(html_fragment);
-		size_t hdr_len = 131;
+		size_t hdr_len = 129; /* the header up to and including <!--StartFragment--> */
 		size_t end_frag = hdr_len + flen;
 		size_t end_html = end_frag + strlen(post);
 		char *buf = xmalloc(end_html + 1);

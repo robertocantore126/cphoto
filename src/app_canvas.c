@@ -19,10 +19,11 @@ static void rebuild_selmask(App *a) {
 	if (!d->has_selection) return;
 	if (a->selw != d->w || a->selh != d->h) {
 		xfree(a->selmask);
-		a->selmask = xmalloc((size_t)d->w * d->h);
-		a->selw = d->w;
-		a->selh = d->h;
+		a->selmask = xmalloc_try((size_t)d->w * d->h);
+		a->selw = a->selmask ? d->w : 0; /* no memory: no marching ants, rather than no process */
+		a->selh = a->selmask ? d->h : 0;
 	}
+	if (!a->selmask) return;
 	memset(a->selmask, 0, (size_t)d->w * d->h);
 	const Surface *s = &d->selection;
 	for (int i = 0; i < s->cap; i++) {

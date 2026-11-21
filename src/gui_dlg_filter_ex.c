@@ -122,14 +122,17 @@ static void snap_restore(App *a) {
 	session_refresh_layer_fx(&a->s, l);
 }
 
-static void apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist, bool restore_snap) {
-	if (!a->s.doc) return;
+static const char NO_TARGET[] = "Could not apply the filter because the target is hidden, locked or empty.";
+
+/* false when nothing was applied (no document, or no target: then it says why) */
+static bool apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist, bool restore_snap) {
+	if (!a->s.doc) return false;
 	if (restore_snap) snap_restore(a);
 	Rect r; bool masked;
 	FilterKind k = pin->base.kind;
 	if (!filter_target_rect(a, k, &r, &masked)) {
-		if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", "Could not apply the filter because the target is hidden, locked or empty.");
-		return;
+		if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", NO_TARGET);
+		return false;
 	}
 	Document *d = a->s.doc;
 	const Layer *l = doc_active(d);
@@ -149,7 +152,7 @@ static void apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist
 				a->f_smart_prev_active = true;
 			}
 		}
-		return;
+		return true;
 	}
 	Surface *sf = masked ? &l->mask : &l->pixels;
 	FilterExParams p = *pin;
@@ -160,13 +163,18 @@ static void apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist
 	Rect dom = doc_bounds(d);
 	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
 	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g), m = (size_t)rect_w(r) * (size_t)rect_h(r);
-	float *in = xmalloc(n * 4 * sizeof(float)), *out = xmalloc(n * 4 * sizeof(float));
-	float *sel = d->has_selection ? xmalloc(m * sizeof(float)) : NULL;
+	float *in = xmalloc_try(n * 4 * sizeof(float)), *out = xmalloc_try(n * 4 * sizeof(float));
+	float *write_buf = xmalloc_try(m * 4 * sizeof(float));
+	float *sel = d->has_selection ? xmalloc_try(m * sizeof(float)) : NULL;
+	if (!in || !out || !write_buf || (d->has_selection && !sel)) {
+		xfree(in); xfree(out); xfree(write_buf); xfree(sel);
+		if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", "Not enough memory to apply the filter to an area this large.");
+		return false;
+	}
 	surface_read_rgba_region(sf, g, in);
 	if (sel) surface_read_mask_region(&d->selection, r, sel);
 	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
 	filter_ex_apply(&p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
-	float *write_buf = xmalloc(m * 4 * sizeof(float));
 	size_t rw = (size_t)rect_w(r);
 	for (int y = 0; y < rect_h(r); y++) {
 		for (int x = 0; x < rect_w(r); x++) {
@@ -183,6 +191,7 @@ static void apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist
 	session_refresh_layer_fx(&a->s, l);
 	if (push_hist) history_push(&a->s, filter_ex_name(k));
 	xfree(in); xfree(out); xfree(write_buf); xfree(sel);
+	return true;
 }
 
 static bool pick_displace_map(App *a) {
@@ -394,10 +403,13 @@ bool gui_filter_handle_command(App *a, const char *id) {
 	a->f_smart_prev_idx = -1;
 	a->f_preview = true;
 	Rect r; bool masked;
-	if (filter_target_rect(a, k, &r, &masked)) {
-		snap_capture(a, r, masked);
-		apply_ex_on_target(a, &a->f_cur, false, false);
+	if (!filter_target_rect(a, k, &r, &masked)) {
+		/* say so now, not after the user set the dialog up for nothing */
+		if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", NO_TARGET);
+		return true;
 	}
+	snap_capture(a, r, masked);
+	apply_ex_on_target(a, &a->f_cur, false, false);
 	a->dialog = DLG_FILTER; a->dlg_readonly = false; a->ui.focus = 0;
 	return true;
 }
@@ -435,8 +447,8 @@ void gui_dlg_filter_ex(App *a) {
 			a->f_smart_prev_active = false;
 			a->f_smart_prev_idx = -1;
 		} else {
-			if (!a->f_preview || !a->f_snap_active) apply_ex_on_target(a, &a->f_cur, false, false);
-			history_push(&a->s, filter_ex_name(k));
+			bool applied = (a->f_preview && a->f_snap_active) || apply_ex_on_target(a, &a->f_cur, false, false);
+			if (applied) history_push(&a->s, filter_ex_name(k));
 		}
 		a->f_mem[k] = a->f_cur;
 		a->last_filter_kind = (int)k; a->last_filter_params = a->f_cur; a->has_last_filter = true;

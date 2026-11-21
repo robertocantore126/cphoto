@@ -147,7 +147,7 @@ void fx_pats_give(Document *d, const DocPattern *arr, int n) {
 		size_t nb = (size_t)cp->w * (size_t)cp->h * 4;
 		uint8_t *copy = xmalloc(nb);
 		memcpy(copy, cp->rgba, nb);
-		if (!doc_pattern_add(d, cp->id, cp->name, cp->w, cp->h, copy)) xfree(copy);
+		doc_pattern_add(d, cp->id, cp->name, cp->w, cp->h, copy); /* takes copy, success or not */
 	}
 }
 

@@ -57,7 +57,8 @@ void gui_open_liquify_dialog(App *a) {
 	g_liq.pw = bw >= bh ? imin(bw, maxs) : imax(1, (bw * maxs) / bh);
 	g_liq.ph = bh > bw ? imin(bh, maxs) : imax(1, (bh * maxs) / bw);
 	size_t full_n = (size_t)bw * (size_t)bh, prox_n = (size_t)g_liq.pw * (size_t)g_liq.ph;
-	float *full = xmalloc(full_n * 4 * sizeof(float));
+	float *full = xmalloc_try(full_n * 4 * sizeof(float));
+	if (!full) { liq_free_all(); if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", "Not enough memory for Liquify on a document this large."); return; }
 	surface_read_rgba_region(masked ? &l->mask : &l->pixels, b, full);
 	g_liq.proxy_src = xmalloc(prox_n * 4 * sizeof(float));
 	g_liq.proxy_dst = xmalloc(prox_n * 4 * sizeof(float));
@@ -103,7 +104,8 @@ static void liq_commit(App *a) {
 	Rect r = g_liq.bounds;
 	Surface *sf = g_liq.masked ? &l->mask : &l->pixels;
 	size_t n = (size_t)rect_w(r) * (size_t)rect_h(r);
-	float *in = xmalloc(n * 4 * sizeof(float)), *out = xmalloc(n * 4 * sizeof(float));
+	float *in = xmalloc_try(n * 4 * sizeof(float)), *out = in ? xmalloc_try(n * 4 * sizeof(float)) : NULL;
+	if (!out) { xfree(in); if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", "Not enough memory for Liquify on a document this large."); return; }
 	surface_read_rgba_region(sf, r, in);
 	FilterPass fp = { in, out, rect_w(r), rect_h(r), r.x0, r.y0, 0, 0, rect_w(r), rect_h(r) };
 	filter_liquify_apply(&g_liq.lf, &fp);

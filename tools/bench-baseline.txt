@@ -21,5 +21,6 @@
 96 1 cmd edit.undo
 96 1 cmd edit.undo
 96 100 cmd layer.mergeDown
-96 199 cmd image.flipCanvasHorizontal
+# raised 199 -> 203 on 2026-11-21: the flip works in bands into a new surface (no whole-document float buffer)
+96 203 cmd image.flipCanvasHorizontal
 96 109 cmd layer.flatten

@@ -152,9 +152,28 @@ static void collect(const Document *d, uint64_t parent, Rec *out, int *n, int de
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (l->parent_id != parent) continue;
-		if (l->kind == LAYER_GROUP && depth < 32) {
+		/* the depth only stops a parent_id cycle; a group that deep is still written whole (before,
+		 * its children were left out and the group went out as a plain layer) */
+		bool open = l->kind == LAYER_GROUP && depth < 1000;
+		if (open) {
 			out[(*n)++] = (Rec){ l, true };
 			collect(d, l->id, out, n, depth + 1);
+		}
+		out[(*n)++] = (Rec){ l, false };
+	}
+}
+
+/* Layers whose parent_id names no group in d (collect never reaches them) go out at the top level:
+ * a save drops nothing. */
+static void collect_orphans(const Document *d, Rec *out, int *n) {
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (!l->parent_id) continue;
+		int p = doc_find_layer_by_id(d, l->parent_id);
+		if (p >= 0 && d->layers[p]->kind == LAYER_GROUP) continue;
+		if (l->kind == LAYER_GROUP) {
+			out[(*n)++] = (Rec){ l, true };
+			collect(d, l->id, out, n, 1);
 		}
 		out[(*n)++] = (Rec){ l, false };
 	}
@@ -558,6 +577,7 @@ bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_
 	Rec *recs = xcalloc((size_t)imax(d->nlayers * 2, 1), sizeof *recs);
 	int nrec = 0;
 	collect(d, 0, recs, &nrec, 0);
+	collect_orphans(d, recs, &nrec);
 	bool ok = wr_b(f, "8BPS", 4) && wr_u16(f, psb ? 2 : 1) && wr_u32(f, 0) && wr_u16(f, 0) &&
 		wr_u16(f, 4) && wr_u32(f, (uint32_t)d->h) && wr_u32(f, (uint32_t)d->w) && wr_u16(f, 8) && wr_u16(f, 3);
 	ok = ok && wr_u32(f, 0) && write_resources(f, d); /* no colour mode data */
