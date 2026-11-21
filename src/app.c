@@ -660,26 +660,29 @@ void app_key_up(App *a, int vk) {
 	app_extra_key_up(a, vk);
 }
 
-void app_tick(App *a) {
+bool app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
 	app_transform_poll(a);
 	app_ai_poll(a);
-	/* background refinement of a giant document's display levels: tiles until ~12 ms are spent, so
-	 * a tick never becomes a hitch (a layer pyramid is no longer rebuilt here: 3-21 s per 30K layer
-	 * on the UI thread, thrown away by any edit) */
+	bool refined = false;
 	if (a->s.doc && !a->s.dragging) {
+		int gen0 = a->s.cache.generation;
 		if (!cphoto_env_opt_in("CPHOTO_SYNC_COMPOSE")) {
-			cache_async_poll(&a->s.cache);
+			if (cache_async_poll(&a->s.cache)) refined = true;
 			if (!cache_async_busy(&a->s.cache) &&
 				(cache_bg_pending(&a->s.cache) || cache_refine_pending(&a->s.cache)))
 				cache_async_kick(&a->s.cache, a->s.doc);
 		} else {
 			uint64_t t0 = plat_ticks(), budget = plat_tick_freq() * 12 / 1000;
 			while (cache_step_bg(&a->s.cache, a->s.doc, 2) && plat_ticks() - t0 < budget) {}
-			/* tiles an edit composed at the zoomed-out level, now at full resolution (out of sight until
-			 * all are done; keep within an 8 ms slice so app_tick stays under the 16 ms frame budget) */
 			double left = 8.0 - (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
 			if (left > 1.0) cache_refine_step(&a->s.cache, a->s.doc, left);
 		}
+		if (a->s.cache.generation != gen0) refined = true;
 	}
+	if (!cphoto_env_on("CPHOTO_DAMAGE_PUMP")) return true;
+	if (refined) return true;
+	Session *s = &a->s;
+	if (s->doc && (s->doc->has_selection || s->dragging || s->poly_active)) return true;
+	return a->ui_hold || a->thumbs_pending || a->job_active || app_transform_busy(a) || app_type_editing();
 }

@@ -499,7 +499,7 @@ void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal);
 bool app_key(App *a, int vk, int mods);   /* global shortcuts; true if handled */
 void app_key_up(App *a, int vk);
 bool app_char(App *a, wchar_t c);
-void app_tick(App *a);                    /* marching ants */
+bool app_tick(App *a);                    /* marching ants */
 void app_fit(App *a);
 void app_zoom_at(App *a, double factor_or_level, int sx, int sy, bool absolute);
 void app_command(App *a, const char *id);

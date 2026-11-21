@@ -333,10 +333,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	case WM_POINTERDOWN: case WM_POINTERUPDATE: case WM_POINTERUP:
 		return handle_pointer(hwnd, msg, wp, lp);
 	case WM_MOUSEMOVE: {
-		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+		int x = (short)LOWORD(lp), y = (short)HIWORD(lp), mods = key_mods();
+		if (cphoto_env_on("CPHOTO_DAMAGE_PUMP") && x == u->mx && y == u->my && mods == u->mods && a->gesture == GESTURE_NONE)
+			return 0;
 		u->mx = x;
 		u->my = y;
-		u->mods = key_mods();
+		u->mods = mods;
 		if (a->gesture != GESTURE_NONE && !a->pen_active) app_canvas_motion(a, x, y, 1.0f, u->mods);
 		note_input();
 		InvalidateRect(hwnd, NULL, FALSE);
@@ -448,8 +450,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		return 0;
 	case WM_TIMER:
 		if (wp == ANTS_TIMER) {
-			app_tick(a);
-			InvalidateRect(hwnd, NULL, FALSE);
+			if (app_tick(a)) InvalidateRect(hwnd, NULL, FALSE);
+			update_ants_timer();
 		}
 		return 0;
 	case WM_SETCURSOR:
