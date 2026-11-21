@@ -212,11 +212,11 @@ typedef struct {
 
 typedef struct {
 	PlatRw lock;
-	MetaEntry *entries; /* META_SETS * META_WAYS, allocated lazily */
 	uint32_t hand;
 } MetaShard;
 
 static MetaShard g_meta_shards[META_SHARDS];
+static MetaEntry g_meta_entries[META_SHARDS][META_SETS * META_WAYS];
 
 static uint32_t meta_fmt_tag(PixelFormat fmt, const uint8_t defbytes[20]) {
 	uint32_t h = (uint32_t)fmt.mode | ((uint32_t)fmt.sample << 4) | ((uint32_t)fmt.alpha << 7);
@@ -331,18 +331,18 @@ void tile_meta_get(const Surface *s, Tile *t, TileMeta *out) {
 	uint64_t seq = t->seq;
 	uint32_t tag = meta_fmt_tag(s->fmt, s->defbytes);
 	uint64_t h = (seq ^ (seq >> 30)) * 0xbf58476d1ce4e5b9ULL;
-	MetaShard *sh = &g_meta_shards[h & (META_SHARDS - 1)];
+	int shard_idx = (int)(h & (META_SHARDS - 1));
+	MetaShard *sh = &g_meta_shards[shard_idx];
+	MetaEntry *entries = g_meta_entries[shard_idx];
 	int set_base = (int)((h >> 4) & (META_SETS - 1)) * META_WAYS;
 
 	plat_rw_shared(&sh->lock);
-	if (sh->entries) {
-		for (int w = 0; w < META_WAYS; w++) {
-			const MetaEntry *e = &sh->entries[set_base + w];
-			if (e->seq == seq && e->tag == tag && memcmp(e->def, s->defbytes, 4) == 0) {
-				*out = e->meta;
-				plat_rw_shared_done(&sh->lock);
-				return;
-			}
+	for (int w = 0; w < META_WAYS; w++) {
+		const MetaEntry *e = &entries[set_base + w];
+		if (e->seq == seq && e->tag == tag && memcmp(e->def, s->defbytes, 4) == 0) {
+			*out = e->meta;
+			plat_rw_shared_done(&sh->lock);
+			return;
 		}
 	}
 	plat_rw_shared_done(&sh->lock);
@@ -361,13 +361,12 @@ void tile_meta_get(const Surface *s, Tile *t, TileMeta *out) {
 
 	if (t->failed) return;
 	plat_rw_exclusive(&sh->lock);
-	if (!sh->entries) sh->entries = pc_calloc(META_SETS * META_WAYS, sizeof(MetaEntry), MEM_CACHE);
 	int slot = -1;
 	for (int w = 0; w < META_WAYS; w++) {
-		if (sh->entries[set_base + w].seq == 0 || sh->entries[set_base + w].seq == seq) { slot = w; break; }
+		if (entries[set_base + w].seq == 0 || entries[set_base + w].seq == seq) { slot = w; break; }
 	}
 	if (slot < 0) slot = (int)(sh->hand++ & (META_WAYS - 1));
-	MetaEntry *e = &sh->entries[set_base + slot];
+	MetaEntry *e = &entries[set_base + slot];
 	e->seq = seq;
 	e->tag = tag;
 	memcpy(e->def, s->defbytes, 4);

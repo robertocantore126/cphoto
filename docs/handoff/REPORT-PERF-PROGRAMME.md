@@ -101,3 +101,66 @@ Key findings from P0.3:
 - **Files:** `src/psd_fx_paint.c`, `src/engine_fx.c`.
 - **Kill switch:** none (local bug/over-invalidation fix).
 
+---
+
+## Milestone M1 — Cheaper kernel
+
+### K1 — Blend only where the layer has pixels
+
+- **What changed:**
+  - Ported PhotoCraft's tile-identity bounds cache (`crates/compose/src/bounds.rs`) to `src/raster_pyr.c` (`tile_meta_get`, `surface_nonzero_bounds_in`), keyed by `(Tile->seq, fmt, defbytes)` in a static 16-shard × 1024-set × 4-way cache (zero heap allocs, zero staleness because `Tile->seq` is globally unique and bumped on every create/`tile_pin_mut`). Unlike PhotoCraft's `Weak<Tile>` map with sweep-on-double, cphoto uses `Tile->seq` in a bounded 4-way set-associative table so dead tiles drop automatically with O(1) lookup.
+  - Restricted non-FX, non-knockout layers (including masked `LAYER_FILL` layers!) to `sr = r ∩ content_bbox ∩ mask_bbox` in `compose_raster_layer` (`src/compose.c`), deferring `read_mask` until `sr` is known.
+  - Cut `pixels_blended` in `test_perf_counters` by 55%–71% across all 1200-layer scenarios and tightened `tools/perf-counters-baseline.txt`.
+- **Files:** `src/raster.h`, `src/raster_pyr.c`, `src/compose.h`, `src/compose.c`, `src/compose_async.c`, `tools/perf-counters-baseline.txt`.
+- **Kill switch:** `CPHOTO_LAYER_SUBRECT` (on by default; test hook `compose_set_layer_subrect`).
+- **Gate:** `test_compose_diff`, `test_tree_cache` (on & off), `test_perf_counters`, `test_cache_fuzz`, PSB gate PASS.
+
+### K2 — Premultiplied fast path for Normal layers
+
+- **What changed:**
+  - Added `compose_blend_rgba8_over_f32` and `compose_fast_normal_tiles` (`src/compose_async.c`, `src/compose.c`): blends directly from pinned RGBA8 pixel & Gray8 mask tiles into the float accumulator with AVX2 32-byte transparency skip, avoiding float unpack and gather/scatter copies.
+  - K2b (16-bit fast path) skipped: `bit16_brush` (3.85 ms p50) does not lag 8-bit by > 2×.
+- **Files:** `src/compose.h`, `src/compose.c`, `src/compose_async.c`, `tests/test_kernels.c`.
+- **Kill switch:** `CPHOTO_FAST_NORMAL` (on by default; test hook `compose_set_fast_normal`).
+- **Gate:** `test_kernels` (masked RGBA8 fast path vs generic path, 8-bit exact), `test_cache_fuzz` (on & off) PASS.
+
+### K5 — Several layers per pass
+
+- **What changed:**
+  - Ported PhotoCraft's `batch.rs` concept to CPU in `src/compose_fast.c` (`compose_blend_batch_rgba8_over_f32`, `compose_try_batch_run`): blends runs of 2–4 consecutive plain Normal RGBA8 layers in one pass while keeping the accumulator pixel in registers (bounded by `end_li` so runs stay consistent with checkpoints).
+- **Files:** `src/compose_fast.c`, `src/compose.h`, `src/compose.c`, `tests/test_kernels.c`, `build.bat`, `tools/run_all_gates.bat`, `tools/run_one_gate.bat`, `tools/perf.bat`.
+- **Kill switch:** `CPHOTO_LAYER_BATCH` (on by default; test hook `compose_set_layer_batch`).
+- **Gate:** `test_kernels` (4-layer batched blend vs one-by-one, 8-bit exact), `test_cache_fuzz` PASS.
+
+### K6 — One-colour areas
+
+- **What changed:**
+  - Ported PhotoCraft's `uniform.rs` to `src/compose_fast.c` (`compose_area_is_uniform`, `compose_try_uniform_fill`), backed by `TileMeta.uniform` / `uniform_px` from K1 and counter `C_UNIFORM_TILES`. When every touching visible layer is per-pixel and uniform over a tile/region, composites 1 pixel and fills the region.
+- **Files:** `src/trace/trace.h`, `src/trace/trace.c`, `src/compose.h`, `src/compose_fast.c`, `src/compose.c`, `tests/test_kernels.c`.
+- **Kill switch:** `CPHOTO_UNIFORM_AREAS` (on by default; test hook `compose_set_uniform_areas`).
+- **Gate:** `test_kernels` (uniform on vs off bit-for-bit identical + `C_UNIFORM_TILES > 0`), `test_cache_fuzz` PASS.
+
+### (K3) & (K4) — Measurement-gated decisions
+
+- **(K3) Skipped:** `compose.first_layer` measured **4.50 ms** out of **11,572 ms** `compose.tile` (**0.039%**, well below the 5% threshold). `TileMeta.opaque` is already populated in `tile_meta_get`.
+- **(K4) Partial:** Masked adjustments now skip empty mask tiles (`src/compose.c`). Vectorising `adjust_lut.c` was **skipped**: adjustments measured **70.4 ms** (< **0.1%** of compose time, well below the 10% threshold).
+
+### M1 Benchmark Summary (7900 mixed, 30K, 4K×4096)
+
+| Scenario | 7900 M0 → M1 p50/max (ms) | 30K M0 → M1 p50/max (ms) | 4K M0 → M1 p50/max (ms) |
+|---|---|---|---|
+| `first_composite_coarse` | 1821 → **675** (**2.7×**) | 7637 → **6247** | 217 → 377 |
+| `first_composite_sharp` | 8629 → **1659** (**5.2×**) | 0 → 0 | 162 → **148** |
+| `brush_top` | 5.9/327 → **1.8/37.7** (**8.7× max**) | 10.9/14.0 → 15.0/22.3 | 1.3/3.9 → 1.6/3.5 |
+| `brush_group` | 69.1/337 → **12.3/93.1** (**5.6× p50**) | 7.5/10.9 → 11.3/14.4 | 1.1/4.5 → 1.5/3.3 |
+| `brush_clipped` | 68.7/375 → **9.9/18.7** (**20× max**) | 7.7/11.4 → 8.4/19.7 | 1.0/4.7 → 1.3/3.6 |
+| `move_drag` | 13.0/527 → **6.9/82.6** (**6.4× max**) | 1470/7820 → 1553/8279 | 9.8/12.9 → **5.6/10.0** |
+| `free_transform` | 293 → **23.9** (**12.3×**) | 22774 → 24151 | 30.3 → 30.9 |
+| `hide_show` | 9.7/975 → **9.4/83.2** (**11.7× max**) | 1021/1396 → 1109/1217 | 14.0/16.3 → **9.4/11.8** |
+| `opacity_drag` | 43.6/44.7 → **9.2/9.9** (**4.5×**) | 1257/1312 → 1272/1366 | 16.0/20.8 → **10.2/10.6** |
+| `undo_redo` | 43.2/45.1 → **9.4/10.3** (**4.4×**) | 760/1242 → 785/1214 | 16.6/16.6 → **9.9/10.3** |
+| Per-kind `fill` sum (7900) | 131,791 ms → **4,169 ms** (**31.6×**) | — | — |
+
+All gates (including PSB, `test_bench`, UI interaction gates, and full 8-seed `test_cache_fuzz` sweep) GREEN.
+
+

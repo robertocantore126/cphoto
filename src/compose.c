@@ -439,9 +439,9 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 	int ox = sr.x0 - r.x0, oy = sr.y0 - r.y0;
 	size_t n = (size_t)w * h, sn = (size_t)sw * sh;
 	Rect sub_lr = layer_rect(sr, l);
-	float *sub_out = scratch_get(25, sn * 4);
-	float *sub_base = scratch_get(26, sn);
-	float *sub_cov = masked ? scratch_get(27, sn) : NULL;
+	float *sub_out = scratch_get(22, sn * 4);
+	float *sub_base = scratch_get(23, sn);
+	float *sub_cov = masked ? scratch_get(24, sn) : NULL;
 	for (int y = 0; y < sh; y++)
 		memcpy(sub_out + (size_t)y * sw * 4, out + ((size_t)(oy + y) * w + ox) * 4, (size_t)sw * 4 * sizeof(float));
 	if (clipped) {
