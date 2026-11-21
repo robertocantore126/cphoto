@@ -1,0 +1,70 @@
+# cphoto — Performance Programme Report
+
+Branch: `perf/programme` (branched from `feat/invariants` at `a84bd29`).
+Machine: Windows 11, 12 threads, 15.8 GB RAM, `E:\cphoto-scratch` / `E:\cphoto-stress`.
+
+---
+
+## Milestone M0 — See
+
+### P0.1 — Zones and counters
+
+- **What changed:**
+  - Added zones in `tool_up_impl` (`tool.up.flush`, `tool.up.backdrop_end`, `tool.up.stroke_commit`, `tool.up.fade`, `tool.up.stroke_end`, `tool.up.fx_refresh`, `tool.up.move_commit`, `tool.up.history`), `compose.first_layer` (note: layers scanned, first layer), and `compose.chunk` (note: checkpoint used, layers composed after it).
+  - Added P0.1 counters in `src/trace/trace.h` / `trace.c`: `C_LAYER_TILE_VISITS`, `C_PIXELS_BLENDED`, `C_CHUNK_HIT`, `C_CHUNK_MISS`, `C_CHUNK_PUT`, `C_TREE_EVICT_FULL/BELOW/ABOVE/CHUNK`, `C_REFINE_TILES`, `C_REFINE_LAYERS`, per-kind summed compose tick counters (`C_KIND_RASTER/FILL/TEXT/SHAPE/SMART/ADJ/GROUP/FX_TICKS`), and gauge `G_TREE_CACHE_BYTES`.
+  - Moved `edit_split_start` and `cache_backdrop_*` from `src/compose.c` to `src/compose_async.c` and extracted `tool_up_paint` / `tool_up_move` in `src/engine.c` to stay within `tools/check.exe` 800/120 line limits.
+- **Files:** `src/trace/trace.h`, `src/trace/trace.c`, `src/engine.c`, `src/compose.h`, `src/compose.c`, `src/compose_async.c`, `src/compose_cache.c`, `src/compose_tree.c`.
+- **Kill switch:** none (pure instrumentation; zero QPC overhead when `g_trace_on == 0`).
+- **Gate:** `test_work_budget` PASS (28 commands, 3 dabs, move within budget, 6 injected bugs caught); `tools/check.exe` 0 errors.
+
+### P0.2 — Scenario bench with counter ratchets
+
+- **What changed:**
+  - Added shared deterministic 1200-layer mixed fixture + 16-bit fixture in `tests/fixture_large.h` (ported from `probes/probe_giant.c --mixed`).
+  - Added `probes/bench_scenarios.c`: runs 19 named scenarios (open, coarse/sharp first composite, brush top/mid/bot/group/clipped, eraser, move drag, Free Transform, hide/show, opacity drag, blend change, undo/redo, zoom in/out, pan, Gaussian blur, 16-bit brush), reporting p50/p95/max ms, P0.1 counters, per-kind compose ms, peak working set (4 ms sampler thread), and page faults (`PlatMemory.page_faults`).
+  - Added `tests/test_perf_counters.c` + shrink-only `tools/perf-counters-baseline.txt` (13 scenarios on 1200-layer mixed + 16-bit, pinned `progressive=false, tile_ms=0` for 100% deterministic counter ceilings).
+  - Added PhotoCraft-style wall-clock budget/baseline harness (`perf/budgets.txt`, `perf/baseline.txt`, `tools/perf_check.py`, `tools/perf.bat`): 5-run median + noise ceiling, busy-CPU refusal, >15% & >1 ms regression rule.
+- **Files:** `src/plat.h`, `src/plat_win32.c`, `tests/fixture_large.h`, `tests/test_perf_counters.c`, `tools/perf-counters-baseline.txt`, `probes/bench_scenarios.c`, `perf/budgets.txt`, `perf/baseline.txt`, `tools/perf_check.py`, `tools/perf.bat`.
+- **Kill switch:** none (tooling/gate).
+- **Gate:** `test_perf_counters` PASS (13 scenarios).
+
+### P0.3 — Census and re-baseline
+
+- **What changed:** Added `probes/probe_census.c` and ran census + `bench_scenarios.exe` on all three stress documents.
+- **Files:** `probes/probe_census.c`, `docs/handoff/REPORT-PERF-PROGRAMME.md`.
+
+#### Census (M0 baseline)
+
+| Document | Size (tiles) | Layers (vis / roots / depth) | Kinds (R/G/A/F/T/S/Sm) | FX (ext/over) | Masks / Clipped | Normal runs >= 8 (C4) | Touching layers/tile (min/med/max) | Stored tiles: mean/med bbox cov (K1), opaque (K3), uniform (K6) |
+|---|---|---|---|---|---|---|---|---|
+| `giant-mixed-1500x3000-7900.pcc` | 1500×3000 (72) | 7900 (7380 / 92 / 2) | 4240 / 192 / 707 / 385 / 706 / 706 / 964 | 313 (250 / 377) | 1155 / 643 | 0 runs (0.0%, max 3) | 1070 / 1203 / 1383 | 11533 tiles: **8.1% / 6.0%** cov, 0.4% opaque, 0.4% uniform |
+| `giant-30000x30000-5.pcc` | 30000×30000 (13924) | 6 (6 / 6 / 0) | 6 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | 0 runs (max 6) | 2 / 3 / 6 | 46983 tiles: 96.5% / 100.0% cov, **84.6% opaque**, **31.0% uniform** |
+| `giant-4096x4096-4096.pcc` | 4096×4096 (256) | 4097 (4097 / 4097 / 0) | 4097 / 0 / 0 / 0 / 0 / 0 / 0 | 0 | 0 / 0 | **307 runs (2764 layers, 67.5%, max 10)** | 15 / 115 / 159 | 26531 tiles: **37.0% / 28.3%** cov, 5.2% opaque, 3.5% uniform |
+
+Key findings from P0.3:
+- **7900 mixed:** Mean tile content bbox is **8.1%** (median **6.0%**) → K1 sub-rect compositing has massive upside. Per-kind compose time across the bench shows **fill layers take 131.8 s** (94% of leaf compose time, vs raster 4.0 s, smart 1.1 s, text 0.88 s, shape 0.66 s, fx 0.62 s, adj 0.07 s) because gradient/pattern fills evaluate every pixel of every tile without mask/sub-rect restriction. Adjustments (<0.1%) and FX (<0.5%) are negligible on this doc.
+- **30K:** 84.6% opaque tiles and 31.0% uniform tiles → K3/K6 apply strongly; Gaussian blur hit 147.9 s and 11.8 GB peak WS.
+- **4K×4096:** 67.5% of root layers fall in Normal runs >= 8 (307 runs) → C4 applies strongly here.
+
+#### Scenario bench baseline (M0)
+
+| Scenario | 7900 p50 / max (ms) | 7900 visits / px_blend | 30K p50 / max (ms) | 4K×4096 p50 / max (ms) |
+|---|---|---|---|---|
+| `open` | 4444 / 4444 | 0 / 0 | 27237 / 27237 | 6445 / 6445 |
+| `first_composite_coarse` | 1821 / 1821 | 529K / 1.09B | 7637 / 7637 | 217 / 217 |
+| `first_composite_sharp` | 8629 / 8629 | 8.29M / 4.38B (`ref_ly` 8.29M) | 0 / 0 | 162 / 162 (`ref_ly` 90K) |
+| `brush_top` | 5.9 / 327.3 | 23.4K / 47.9M | 10.9 / 14.0 | 1.3 / 3.9 |
+| `brush_mid` | 12.4 / 329.1 | 23.6K / 49.1M | 10.3 / 23.4 | 1.4 / 4.7 |
+| `brush_bot` | 4.4 / 67.1 | 31.1K / 4.2M | 12.4 / 22.2 | 3.2 / 10.9 |
+| `brush_group` | 69.1 / 336.9 | 120.1K / 112.6M | 7.5 / 10.9 | 1.1 / 4.5 |
+| `brush_clipped` | 68.7 / 375.4 | 47.8K / 105.6M | 7.7 / 11.4 | 1.0 / 4.7 |
+| `eraser_top` | 2.3 / 111.4 | 23.2K / 12.6M | 6.9 / 13.1 | 0.9 / 4.5 |
+| `move_drag` | 13.0 / 527.3 | 256.2K / 139.3M | 1470 / 7820 | 9.8 / 12.9 |
+| `free_transform` | 293.2 / 293.2 | 20.6K / 44.2M | 22774 / 22774 | 30.3 / 30.3 |
+| `hide_show` | 9.7 / 975.1 | 222.9K / 255.1M | 1021 / 1396 | 14.0 / 16.3 |
+| `opacity_drag` | 43.6 / 44.7 | 28.7K / 69.8M | 1257 / 1312 | 16.0 / 20.8 |
+| `blend_change` | 41.7 / 42.8 | 9.6K / 23.3M | 799 / 1224 | 14.4 / 15.5 |
+| `undo_redo` | 43.2 / 45.1 | 9.6K / 23.3M | 760 / 1242 | 16.6 / 16.6 |
+| `zoom_in_out` | 455.8 / 2377.9 | 617.3K / 793.7M | 24.6 / 3462 | 66.6 / 69.8 |
+| `filter_blur` | 194.2 / 194.2 | 117.6K / 16.0M | 147896 / 147896 | 139.7 / 139.7 |
+| `bit16_brush` | 1.9 / 3.1 | 21 / 1.4M | 2.2 / 4.1 | 2.3 / 3.7 |
