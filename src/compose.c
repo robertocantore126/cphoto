@@ -194,11 +194,15 @@ int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, in
 	if (!g_cover_skip) return 0;
 	for (int li = prev_bit(bits, d->nlayers - 1); li > 0; li = prev_bit(bits, li - 1)) {
 		const Layer *l = d->layers[li];
-		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->kind == LAYER_FILL || l->parent_id != 0) continue;
+		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->parent_id != 0) continue;
 		if (!layer_blend_if_is_default(l) || l->knockout != 0) continue;
 		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled)) continue;
 		if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) continue;
 		if (l->opacity * l->fill_opacity < 1.0f) continue;
+		if (l->kind == LAYER_FILL) {
+			if (l->fill_kind == FILL_SOLID && l->fill_rgb[3] >= 1.0f && cphoto_env_on("CPHOTO_FILL_LAYERS")) { PC_COUNT(C_LAYERS_COVERED, li); return li; }
+			continue;
+		}
 		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
 		if (surface_region_opaque(&l->pixels, lr)) {

@@ -631,23 +631,6 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 	return true;
 }
 
-/* The level a drag is previewed at: the canvas level, or up to two coarser when the measured cost of
- * composing the view at it (about half a level coarser, measured: 1979, 1098, 541 ms at levels 1-3
- * on 7900 layers) would make the first frame a hitch. */
-int cache_edit_level(const CompCache *c, Rect area) {
-	int L = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
-	if (c->tile_ms <= 0.0f || !cphoto_env_on("CPHOTO_ADAPTIVE_EDIT_LEVEL")) return L;
-	Rect doc = rect_make(0, 0, c->w, c->h), vis = rect_isect(c->view_rect, doc);
-	if (rect_is_empty(vis)) vis = doc;
-	Rect r = rect_is_empty(area) ? vis : rect_isect(area, vis);
-	if (rect_is_empty(r)) return L;
-	int n = (tile_of(r.x1 - 1) - tile_of(r.x0) + 1) * (tile_of(r.y1 - 1) - tile_of(r.y0) + 1);
-	double ms = c->tile_ms * n * pow(0.5, L - c->tile_ms_level);
-	int cap = imin(imin(c->levels - 1, 6), L + 2);
-	while (ms > 250.0 && L < cap) { L++; ms *= 0.5; }
-	return L;
-}
-
 /* Everything pending, now (readers that need level 0 exact). */
 void cache_refine_all(CompCache *c, const Document *d) {
 	cache_async_wait(c);
@@ -761,16 +744,18 @@ Rect cache_update(CompCache *c, const Document *d) {
 	}
 	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers,
 		c->edit_active ? ", cached tree split" : fast ? ", preview (refined later)" : "");
-	if (!c->edit_active && c->slice_ms > 0.0f && count > in_view_count && count > 16) {
+	if (!c->edit_active && c->slice_ms > 0.0f && count > 16 && (count > in_view_count || cphoto_env_on("CPHOTO_SLICE_INVIEW"))) {
 		uint64_t t0 = plat_ticks(), budget = (uint64_t)(c->slice_ms * (double)plat_tick_freq() / 1000.0);
+		uint64_t in_budget = (uint64_t)(fmax(32.0, c->slice_ms * 4.0) * (double)plat_tick_freq() / 1000.0);
 		int done = 0;
 		while (done < count) {
 			int batch = imin(16, count - done);
 			ComposeJob job = { c, d, list + done, L };
 			par_for(batch, compose_tile, &job);
 			done += batch;
-			if (done >= in_view_count && done < count && plat_ticks() - t0 >= budget) break;
+			if (done < count && plat_ticks() - t0 >= (done >= in_view_count ? budget : in_budget)) break;
 		}
+		if (done >= 8) { c->tile_ms = (float)((double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq() / done); c->tile_ms_level = L; }
 		if (done < count) {
 			for (int j = done; j < count; j++) c->dirty[list[j]] = 1;
 			c->slice_pending = true;

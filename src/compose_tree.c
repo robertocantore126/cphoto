@@ -1,6 +1,7 @@
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
 #include "trace/trace.h"
+#include <math.h>
 #include <string.h>
 
 void tree_pack_premul_u16(uint16_t *dst, const float *src, size_t n) {
@@ -754,4 +755,21 @@ void cache_chunks_inval_layer(CompCache *c, const Document *d, const Layer *l, R
 			return;
 		}
 	}
+}
+
+/* The level a drag is previewed at: the canvas level, or up to two coarser when the measured cost of
+ * composing the view at it (about half a level coarser, measured: 1979, 1098, 541 ms at levels 1-3
+ * on 7900 layers) would make the first frame a hitch. */
+int cache_edit_level(const CompCache *c, Rect area) {
+	int L = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
+	if (c->tile_ms <= 0.0f || !cphoto_env_on("CPHOTO_ADAPTIVE_EDIT_LEVEL")) return L;
+	Rect doc = rect_make(0, 0, c->w, c->h), vis = rect_isect(c->view_rect, doc);
+	if (rect_is_empty(vis)) vis = doc;
+	Rect r = rect_is_empty(area) ? vis : rect_isect(area, vis);
+	if (rect_is_empty(r)) return L;
+	int n = (tile_of(r.x1 - 1) - tile_of(r.x0) + 1) * (tile_of(r.y1 - 1) - tile_of(r.y0) + 1);
+	double ms = c->tile_ms * n * pow(0.5, L - c->tile_ms_level);
+	int cap = imin(imin(c->levels - 1, 6), L + 2);
+	while (ms > 250.0 && L < cap) { L++; ms *= 0.5; }
+	return L;
 }
