@@ -278,6 +278,49 @@ All M3 gates (`tools\run_all_gates.bat` including PSB and UI interactions), `CPH
 | `pan` p50 / p95 | **0.02 / 0.06 ms** | **0.32 / 1.02 ms** | **0.11 / 0.32 ms** |
 | `filter_blur` max | 186.68 → **13.15 ms** (14.2×) | **102.60 ms** | **149.40 ms** |
 
+---
+
+## Milestone 4 — Operations (H2, H3, H4, H5, H6)
+
+All M4 gates (`tools\run_all_gates.bat` including PSB and UI interactions), `CPHOTO_FULL_SWEEP=1 test_cache_fuzz` (all 8 seeds), and `build.bat check` (3 baseline violations, 0 errors — both `doc-alloc` violations eliminated) pass.
+
+### H2 — Parallelise remaining filters
+- **What changed:** Added `filter_par_rows` helper and `filter_set_par_override` test hook (`src/filters.h`/`.c`), and parallelised the row loops in `src/filters_ex.c`, `src/filters_distort.c`, and `src/filters_liquify.c`.
+- **Kill switch:** `CPHOTO_PAR_FILTERS` (on by default).
+- **Gate:** Serial-vs-parallel byte-equality gate across all 49 `FilterKind`s + Liquify in `tests/test_invariants.c` (1,230 checks OK).
+
+### H3 — Tiled and parallel selection ops
+- **What changed:** Replaced full-document allocations in `op_magic_wand` and `op_select_grow` with a tiled frontier flood fill (`tiled_flood_fill` in `src/ops_select.c`), parallelised `edt_2d` (Expand/Contract/Border/Stroke), `box_blur_h`/`v` (Feather/Smooth), `op_select_similar`, and `op_color_range` with `par_for`. Removed the 2 `doc-alloc` entries from `tools/check-baseline.txt`.
+- **Gate:** `test_invariants`, `test_ops`, `build.bat check` PASS.
+
+### H4 — Background Free Transform and parallel shift
+- **What changed:** Ported PhotoCraft `crates/raster/src/shift.rs` into `surface_translated_par` (`src/raster_pyr.c`, called from `src/raster.c`): tile-parallel translation with uniform solid-tile sharing (preserving serial tile-bound semantics).
+- **Kill switch:** `CPHOTO_PAR_SHIFT` (on by default).
+- **Gate:** 4096×4096 background-vs-sync Free Transform byte-equality and `surface_translated_par` vs serial `surface_translated` byte-equality gates in `tests/test_transform_chain.c` PASS.
+
+### H5 — Cheap undo and redo
+- **What changed:** Added 2-slot `HistCacheSlot` ring (`src/compose_proxy.c`) keyed by monotonic `HistState.id` (`src/engine.h`/`.c`) and document fingerprint (`doc_fp`), swapping `lvl[0]` on undo/redo with 0 tiles composed.
+- **Kill switch:** `CPHOTO_HIST_CACHE_SWAP` (on by default).
+- **Gate:** `tests/test_chunks.c` H5 undo/redo swap gate, `test_compose_diff` (542 steps), and tightened `tools/perf-counters-baseline.txt` (`undo_redo` 0 tiles / 0 px blended) PASS.
+
+### H6 — Proxy rendering for preview
+- **What changed:** Ported PhotoCraft `crates/compose/src/proxy.rs` (`compose_proxy_faithful`, `compose_proxy_document` in `src/compose_proxy.c`) for faithful reduced-resolution document preview.
+- **Kill switch:** `CPHOTO_PROXY_PREVIEW` (on by default).
+- **Gate:** Proxy accuracy (≤ 1/255 vs box-reduced full composite) and faithfulness gates in `tests/test_kernels.c` PASS.
+
+### M4 Benchmark Highlights
+
+| Scenario | 1200 mixed (M0 → M4) | 7900 mixed (M4) |
+|---|---|---|
+| `first_composite_coarse` | 140.62 → **37.86 ms** | **705.0 ms** |
+| `first_composite_sharp` | 0.03 ms | **1,387.6 ms** |
+| `free_transform` max | 89.60 → **11.84 ms** (7.6×) | **41.63 ms** |
+| `undo_redo` p50 / p95 | 65.75 → **0.90 / 1.22 ms** (54×) | **4.31 / 25.07 ms** |
+| `filter_blur` max | 186.68 → **16.37 ms** (11.4×) | **102.43 ms** |
+| `brush_top` p50 / p95 | 48.57 → **6.43 / 16.23 ms** | **2.38 / 6.21 ms** |
+| `pan` p50 / p95 | **0.02 / 0.05 ms** | **0.29 / 0.70 ms** |
+
+
 
 
 

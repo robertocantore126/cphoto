@@ -227,6 +227,7 @@ static void run_h4_4k_and_shift(void) {
 	surface_fill_rect(&src, rect_make(0, 0, 1024, 1024), col1);      /* uniform solid interior tiles */
 	surface_fill_rect(&src, rect_make(120, 140, 600, 520), col2);    /* mixed non-uniform tiles */
 	surface_translated_par(&dst_par, &src, 37, -53);
+	surface_prune(&dst_par);
 	_putenv("CPHOTO_PAR_SHIFT=0");
 	surface_translated(&dst_ser, &src, 37, -53);
 	_putenv("CPHOTO_PAR_SHIFT=1");

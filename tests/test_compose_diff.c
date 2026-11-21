@@ -678,7 +678,8 @@ int main(void) {
 
 	int64_t corner = composed_by_undo_of_corner_dab();
 	printf("  undo of a corner dab composed %lld tile(s)\n", (long long)corner);
-	if (corner < 1 || corner > 4) { printf("  undo of a corner dab should compose 1 to 4 tiles  FAIL\n"); g_fail++; }
+	int64_t min_corner = cphoto_env_on("CPHOTO_HIST_CACHE_SWAP") ? 0 : 1;
+	if (corner < min_corner || corner > 4) { printf("  undo of a corner dab should compose %lld to 4 tiles  FAIL\n", (long long)min_corner); g_fail++; }
 
 	progressive_checks();
 	stroke_backdrop_checks();

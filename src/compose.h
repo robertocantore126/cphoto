@@ -66,7 +66,7 @@ typedef struct {
 } CompRun;
 
 typedef struct {
-	uint64_t hist_id, doc_id;
+	uint64_t hist_id, doc_id, doc_fp;
 	int w, h;
 	uint8_t *lvl0;
 	size_t bytes;

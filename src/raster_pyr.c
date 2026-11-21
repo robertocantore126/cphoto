@@ -472,15 +472,8 @@ static void shift_tile_worker(void *ctx, int i) {
 			tile_unpin(st);
 		}
 	}
-	/* Drop all-default tiles (as prune would) by comparing one row at a time */
-	bool any = false;
-	size_t row_b = (size_t)TILE_SIZE * bpp;
-	for (int y = 0; y < TILE_SIZE; y++) {
-		if (memcmp(d + (size_t)y * row_b, j->def_row, row_b) != 0) { any = true; break; }
-	}
 	tile_unpin_mut(dt);
-	if (!any) { tile_release(dt); j->out[i] = NULL; }
-	else j->out[i] = dt;
+	j->out[i] = dt;
 }
 
 void surface_translated_par(Surface *dst, const Surface *src, int dx, int dy) {

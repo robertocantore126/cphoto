@@ -16,6 +16,23 @@ void cache_hist_free(CompCache *c) {
 	c->hist_next = 0;
 }
 
+static uint64_t hist_doc_fp(const Document *d) {
+	uint64_t h = 0xcbf29ce484222325ULL ^ d->id ^ ((uint64_t)d->w << 16) ^ ((uint64_t)d->h << 32) ^
+		((uint64_t)d->nlayers << 48) ^ ((uint64_t)d->mode << 4) ^ (uint64_t)d->depth;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		uint32_t op_bits, fop_bits;
+		memcpy(&op_bits, &l->opacity, 4);
+		memcpy(&fop_bits, &l->fill_opacity, 4);
+		uint64_t v = l->id ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ (l->pixels.ver * 0xBF58476D1CE4E5B9ULL) ^
+			(l->mask.ver * 0x94D049BB133111EBULL) ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy ^
+			((uint64_t)op_bits << 24) ^ (uint64_t)fop_bits ^ ((uint64_t)(uintptr_t)l->fx_stack * 0x517cc1b727220a95ULL) ^
+			((uint64_t)l->visible << 60) ^ ((uint64_t)l->clipped << 61) ^ ((uint64_t)l->has_mask << 62) ^ ((uint64_t)l->blend << 52);
+		h = (h ^ v) * 0x100000001b3ULL;
+	}
+	return h;
+}
+
 void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id) {
 	if (!c || !d || hist_id == 0 || !cphoto_env_on("CPHOTO_HIST_CACHE_SWAP")) return;
 	if (c->dense_from > 0 || !c->lvl[0] || c->edit_active || cache_refine_pending(c)) return;
@@ -41,6 +58,7 @@ void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id) {
 	memcpy(sl->lvl0, c->lvl[0], bytes);
 	sl->hist_id = hist_id;
 	sl->doc_id = d->id;
+	sl->doc_fp = hist_doc_fp(d);
 	sl->w = c->w;
 	sl->h = c->h;
 	sl->valid = true;
@@ -49,10 +67,11 @@ void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id) {
 bool cache_hist_try_swap(CompCache *c, const Document *d, uint64_t hist_id) {
 	if (!c || !d || hist_id == 0 || cache_skip_manual_inval() || !cphoto_env_on("CPHOTO_HIST_CACHE_SWAP")) return false;
 	if (c->dense_from > 0 || !c->lvl[0]) return false;
+	uint64_t fp = hist_doc_fp(d);
 	int slot_i = -1;
 	for (int i = 0; i < 2; i++) {
 		const HistCacheSlot *sl = &c->hist_snap[i];
-		if (sl->valid && sl->hist_id == hist_id && sl->doc_id == d->id && sl->w == c->w && sl->h == c->h && sl->lvl0) {
+		if (sl->valid && sl->hist_id == hist_id && sl->doc_id == d->id && sl->doc_fp == fp && sl->w == c->w && sl->h == c->h && sl->lvl0) {
 			slot_i = i;
 			break;
 		}
