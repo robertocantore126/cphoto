@@ -1,0 +1,21 @@
+# Wall-clock baseline for tools/perf.bat (median p50_ms, noise_ceiling_ms).
+# Built from 5 runs (machine CPU 5.7%).
+open 76.231 78.400
+first_composite_coarse 140.625 145.813
+first_composite_sharp 0.000 0.001
+brush_top 48.574 51.027
+brush_mid 49.383 49.941
+brush_bot 49.488 50.852
+brush_group 63.679 64.299
+brush_clipped 46.242 48.106
+eraser_top 47.817 48.828
+move_drag 76.499 79.574
+free_transform 89.597 92.486
+hide_show 65.111 70.009
+opacity_drag 68.644 71.227
+blend_change 66.414 79.675
+undo_redo 65.745 67.863
+zoom_in_out 29.875 31.987
+pan 0.000 0.000
+filter_blur 186.676 192.873
+bit16_brush 1.996 2.186

@@ -73,6 +73,7 @@ void plat_mmap_close(PlatMmap *m);
 typedef struct {
 	uint64_t private_bytes, peak_private_bytes;
 	uint64_t working_set, peak_working_set;
+	uint64_t page_faults;
 } PlatMemory;
 void plat_process_memory(PlatMemory *m);
 void plat_fatal(const char *msg);

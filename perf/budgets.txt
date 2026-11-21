@@ -1,0 +1,25 @@
+# Performance budgets for tools/perf.bat (M0 P0.2, ported from PhotoCraft perf/budgets.toml).
+# Format: <scenario> <metric:p50|p95|max> <budget_ms> <enforce:true|false> [# note]
+# Or:     <scenario> not_measurable <reason>
+#
+# Regression rule (tools/perf_check.py): p50 > baseline * 1.15 AND p50 > baseline + 1.0 ms.
+# Flip enforce from false -> true in the commit that meets the budget.
+
+first_composite_coarse max 1500.0 false # target <= 1.5 s on giant doc
+first_composite_sharp  max 3000.0 false
+brush_top              p95   50.0 false # target <= 50 ms worst, <= 16 ms median
+brush_mid              p95   50.0 false
+brush_bot              p95   50.0 false
+brush_group            p95   50.0 false
+brush_clipped          p95   50.0 false
+eraser_top             p95   50.0 false
+move_drag              p95   50.0 false
+free_transform         max 1500.0 false
+hide_show              p95  300.0 false # target <= 300 ms
+opacity_drag           p95   50.0 false
+blend_change           p95  300.0 false
+undo_redo              p95  300.0 false
+zoom_in_out            p95   50.0 false
+pan                    p95   50.0 false
+filter_blur            max 3000.0 false
+bit16_brush            p95   50.0 false # K2b decision: add 16-bit fast path if >2x slower than 8-bit

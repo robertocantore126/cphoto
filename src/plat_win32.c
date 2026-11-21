@@ -73,6 +73,7 @@ void plat_process_memory(PlatMemory *m) {
 		m->peak_private_bytes = pmc.PeakPagefileUsage;
 		m->working_set = pmc.WorkingSetSize;
 		m->peak_working_set = pmc.PeakWorkingSetSize;
+		m->page_faults = pmc.PageFaultCount;
 	}
 }
 
