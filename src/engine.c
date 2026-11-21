@@ -612,11 +612,8 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		lasso_add(s, x, y); /* the rubber-band point follows the pointer */
 		return;
 	case TOOL_WAND: {
-		Rect r = op_magic_wand(d, doc_active(d), (int)floor(x), (int)floor(y), &s->wand, sel_op_for_mods(s, mods));
-		if (!rect_is_empty(r) || d->has_selection) {
-			s->sel_changed = true;
-			history_push(s, "Magic Wand");
-		}
+		op_magic_wand(d, doc_active(d), (int)floor(x), (int)floor(y), &s->wand, sel_op_for_mods(s, mods));
+		sel_push_if_changed(s, "Magic Wand");
 		return;
 	}
 	case TOOL_GRADIENT:
@@ -751,11 +748,8 @@ static void quick_select_finish(Session *s) {
 	Document *d = s->doc;
 	if (s->quick_npts > 0) {
 		SelOp qop = (s->drag_op == SEL_NEW && d->has_selection) ? SEL_ADD : s->drag_op;
-		Rect res = op_quick_select(d, doc_active(d), s->quick_pts, s->quick_npts, s->quick_size, s->quick_sample_all, qop);
-		if (!rect_is_empty(res)) {
-			s->sel_changed = true;
-			history_push(s, "Quick Selection");
-		}
+		op_quick_select(d, doc_active(d), s->quick_pts, s->quick_npts, s->quick_size, s->quick_sample_all, qop);
+		sel_push_if_changed(s, "Quick Selection");
 	}
 	s->quick_npts = 0;
 }

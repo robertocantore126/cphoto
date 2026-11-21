@@ -1,8 +1,43 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+static bool sel_same_as_hist(const Session *s) {
+	if (!s || !s->doc || s->hist_pos < 0 || s->hist_pos >= s->nhist) return false;
+	const Document *cur = s->doc;
+	const Document *hd = &s->hist[s->hist_pos].doc;
+	if (cur->has_selection != hd->has_selection) return false;
+	if (!cur->has_selection) return true;
+	const Surface *a = &cur->selection, *b = &hd->selection;
+	if (a->slots == b->slots && a->defbytes[0] == b->defbytes[0]) return true;
+	if (cur->w != hd->w || cur->h != hd->h) return false;
+	float *ba = xmalloc((size_t)cur->w * TILE_SIZE * sizeof(float));
+	float *bb = xmalloc((size_t)cur->w * TILE_SIZE * sizeof(float));
+	bool same = true;
+	for (int y0 = 0; y0 < cur->h && same; y0 += TILE_SIZE) {
+		Rect band = rect_make(0, y0, cur->w, imin(cur->h, y0 + TILE_SIZE));
+		size_t bn = (size_t)rect_w(band) * rect_h(band);
+		surface_read_mask_region(a, band, ba);
+		surface_read_mask_region(b, band, bb);
+		for (size_t i = 0; i < bn; i++) {
+			if (fabsf(ba[i] - bb[i]) > 1e-4f) { same = false; break; }
+		}
+	}
+	xfree(ba);
+	xfree(bb);
+	return same;
+}
+
+bool sel_push_if_changed(Session *s, const char *label) {
+	if (!s || !s->doc) return false;
+	if (sel_same_as_hist(s)) return false;
+	s->sel_changed = true;
+	history_push(s, label);
+	return true;
+}
 
 void engine_select_reselect(Session *s) {
 	if (!s || !s->doc || s->doc->has_selection) return;
@@ -18,74 +53,61 @@ void engine_select_reselect(Session *s) {
 	surface_assign(&d->selection, prev);
 	d->has_selection = true;
 	sel_normalize(d);
-	s->sel_changed = true;
-	history_push(s, "Reselect");
+	sel_push_if_changed(s, "Reselect");
 }
 
 void engine_select_expand(Session *s, float radius) {
 	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
 	op_select_expand(s->doc, radius);
-	s->sel_changed = true;
-	history_push(s, "Expand Selection");
+	sel_push_if_changed(s, "Expand Selection");
 }
 
 void engine_select_contract(Session *s, float radius, bool canvas_bounds) {
 	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
 	op_select_contract(s->doc, radius, canvas_bounds);
-	s->sel_changed = true;
-	history_push(s, "Contract Selection");
+	sel_push_if_changed(s, "Contract Selection");
 }
 
 void engine_select_border(Session *s, float width) {
 	if (!s || !s->doc || !s->doc->has_selection || width <= 0.0f) return;
 	op_select_border(s->doc, width);
-	s->sel_changed = true;
-	history_push(s, "Border Selection");
+	sel_push_if_changed(s, "Border Selection");
 }
 
 void engine_select_smooth(Session *s, float radius) {
 	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
 	op_select_smooth(s->doc, radius);
-	s->sel_changed = true;
-	history_push(s, "Smooth Selection");
+	sel_push_if_changed(s, "Smooth Selection");
 }
 
 void engine_select_feather(Session *s, float radius, bool canvas_bounds) {
 	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
 	op_select_feather(s->doc, radius, canvas_bounds);
-	s->sel_changed = true;
-	history_push(s, "Feather Selection");
+	sel_push_if_changed(s, "Feather Selection");
 }
 
 void engine_select_grow(Session *s, float tolerance) {
 	if (!s || !s->doc || !s->doc->has_selection) return;
 	op_select_grow(s->doc, doc_active(s->doc), tolerance, s->sample_all);
-	s->sel_changed = true;
-	history_push(s, "Grow Selection");
+	sel_push_if_changed(s, "Grow Selection");
 }
 
 void engine_select_similar(Session *s, float tolerance) {
 	if (!s || !s->doc || !s->doc->has_selection) return;
 	op_select_similar(s->doc, doc_active(s->doc), tolerance, s->sample_all);
-	s->sel_changed = true;
-	history_push(s, "Similar Selection");
+	sel_push_if_changed(s, "Similar Selection");
 }
 
 void engine_select_color_range(Session *s, const ColorRangeOptions *o) {
 	if (!s || !s->doc || !o) return;
 	op_color_range(s->doc, doc_active(s->doc), o, SEL_NEW);
-	s->sel_changed = true;
-	history_push(s, "Color Range");
+	sel_push_if_changed(s, "Color Range");
 }
 
 void engine_select_subject(Session *s) {
 	if (!s || !s->doc) return;
-	bool had_sel = s->doc->has_selection;
-	Rect r = op_select_subject_cached(s->doc, &s->cache, s->ai_sample_all, s->sel_op, s->sel_aa);
-	if (!rect_is_empty(r) || (had_sel && !s->doc->has_selection)) {
-		s->sel_changed = true;
-		history_push(s, "Select Subject");
-	}
+	op_select_subject_cached(s->doc, &s->cache, s->ai_sample_all, s->sel_op, s->sel_aa);
+	sel_push_if_changed(s, "Select Subject");
 }
 
 bool engine_save_selection(Session *s, const char *name, int channel_idx, int op) {
@@ -151,8 +173,7 @@ bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op) {
 	ChanShapeCtx ctx = { d->w, d->h, buf };
 	sel_apply_shape(d, db, chan_shape_fn, &ctx, op);
 	xfree(buf);
-	s->sel_changed = true;
-	history_push(s, "Load Selection");
+	sel_push_if_changed(s, "Load Selection");
 	return true;
 }
 
@@ -184,8 +205,7 @@ bool engine_select_refine(Session *s, const RefineParams *p, int output_mode) {
 	RefineShapeCtx ctx = { wr, alpha };
 	if (output_mode == 0) {
 		sel_apply_shape(d, wr, refine_shape_fn, &ctx, SEL_NEW);
-		s->sel_changed = true;
-		history_push(s, "Select and Mask");
+		sel_push_if_changed(s, "Select and Mask");
 	} else {
 		Layer *target = doc_active_mut(d);
 		if (output_mode == 2 && target) {

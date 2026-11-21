@@ -363,6 +363,7 @@ void cmd_paste_into(Session *s);
 void cmd_paste_outside(Session *s);
 
 /* engine_select.c */
+bool sel_push_if_changed(Session *s, const char *label);
 void engine_select_reselect(Session *s);
 void engine_select_expand(Session *s, float radius);
 void engine_select_contract(Session *s, float radius, bool canvas_bounds);

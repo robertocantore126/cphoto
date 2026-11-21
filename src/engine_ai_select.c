@@ -610,13 +610,8 @@ static Rect ai_apply(Document *d, const AiBgWork *w) {
 bool engine_ai_bg_finish(Session *s, AiBgWork *w) {
 	if (!w || !s || !s->doc || s->doc->id != w->doc_id || s->doc->w != w->doc_w || s->doc->h != w->doc_h ||
 		!w->ok || !w->mask) return false;
-	Document *d = s->doc;
-	bool had_sel = d->has_selection;
-	Rect res = ai_apply(d, w);
-	if (!rect_is_empty(res) || (had_sel && !d->has_selection)) {
-		s->sel_changed = true;
-		history_push(s, w->kind == 0 ? "Select Subject" : "Object Selection");
-	}
+	ai_apply(s->doc, w);
+	sel_push_if_changed(s, w->kind == 0 ? "Select Subject" : "Object Selection");
 	return true;
 }
 
