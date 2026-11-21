@@ -109,9 +109,23 @@ static void select_rect(double x0, double y0, double x1, double y1) {
 	session_set_tool(&g_s, t);
 }
 
+static int g_fixture_n;
+
 /* A white background, a layer of two coloured blocks with a mask, an adjustment above. The layer
  * with the blocks is active. with_sel leaves the left half selected. */
 static void fixture(bool with_sel) {
+	if (++g_fixture_n % 50 == 1 && getenv("INVARIANTS_TRACE")) {
+		MemStats tot = { 0 }, mdoc = { 0 }, mtile = { 0 };
+		PlatMemory pm = { 0 };
+		pc_mem_total(&tot);
+		pc_mem_stats(MEM_DOC, &mdoc);
+		pc_mem_stats(MEM_TILE, &mtile);
+		plat_process_memory(&pm);
+		printf("  [mem #%d] live=%.1f MB (doc+tile=%.1f MB) private=%.1f MB peak=%.1f MB\n",
+			g_fixture_n, tot.live / 1048576.0, (mdoc.live + mtile.live) / 1048576.0,
+			pm.private_bytes / 1048576.0, pm.peak_private_bytes / 1048576.0);
+		fflush(stdout);
+	}
 	session_new_document(&g_s, W, H, 0, "invariants");
 	cmd_run(&g_s, "layer.new");
 	g_s.fg[0] = 0.8f; g_s.fg[1] = 0.2f; g_s.fg[2] = 0.1f; g_s.fg[3] = 1;
@@ -338,11 +352,21 @@ static void check_quick_select_flat(void) {
 	}
 }
 
+static int64_t live_doc_tile_bytes(void) {
+	MemStats d = { 0 }, t = { 0 };
+	pc_mem_stats(MEM_DOC, &d);
+	pc_mem_stats(MEM_TILE, &t);
+	return d.live + t.live;
+}
+
 int main(void) {
 	par_init();
 	trace_init();
 	_wsystem(L"mkdir obj 2>nul");
 	session_init(&g_s, (Services){ 0 });
+	fixture(false);
+	session_close_document(&g_s);
+	int64_t base_mem = live_doc_tile_bytes();
 	printf("test_invariants: every command, every tool, the .pcc format\n");
 	for (int pass = 0; pass < 2; pass++) {
 		for (int i = 0; i < COMMAND_COUNT; i++) check_command(&COMMANDS[i], pass == 1);
@@ -358,6 +382,14 @@ int main(void) {
 	check_quick_select_flat();
 	check_pcc_roundtrip();
 	session_close_document(&g_s);
+	g_checked++;
+	int64_t end_mem = live_doc_tile_bytes();
+	if (end_mem > base_mem + 1024 * 1024) {
+		char m[96];
+		snprintf(m, sizeof m, "MEM_DOC+MEM_TILE grew from %lld to %lld bytes", (long long)base_mem, (long long)end_mem);
+		fail(m, "document close leak");
+	}
+	plat_ai_shutdown();
 	printf("test_invariants: %s, %d checks\n", g_fail ? "FAILED" : "OK", g_checked);
 	return g_fail ? 1 : 0;
 }

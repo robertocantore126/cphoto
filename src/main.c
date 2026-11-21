@@ -660,5 +660,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 		TranslateMessage(&m);
 		DispatchMessageW(&m);
 	}
+	plat_ai_shutdown();
 	return 0;
 }

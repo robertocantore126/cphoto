@@ -418,3 +418,23 @@ bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h,
 	plat_rw_exclusive_done(&g_ai.lock);
 	return ok;
 }
+
+void plat_ai_shutdown(void) {
+	plat_rw_exclusive(&g_ai.lock);
+	if (g_ai.api) {
+		if (g_ai.birefnet) { g_ai.api->ReleaseSession(g_ai.birefnet); g_ai.birefnet = NULL; }
+		if (g_ai.sam_enc)  { g_ai.api->ReleaseSession(g_ai.sam_enc);  g_ai.sam_enc = NULL; }
+		if (g_ai.sam_dec)  { g_ai.api->ReleaseSession(g_ai.sam_dec);  g_ai.sam_dec = NULL; }
+		if (g_ai.mem)      { g_ai.api->ReleaseMemoryInfo(g_ai.mem);   g_ai.mem = NULL; }
+		if (g_ai.env)      { g_ai.api->ReleaseEnv(g_ai.env);          g_ai.env = NULL; }
+	}
+	if (g_ai.cached_emb) { xfree(g_ai.cached_emb); g_ai.cached_emb = NULL; }
+	g_ai.cached_key = 0;
+	g_ai.cached_w = g_ai.cached_h = 0;
+	if (g_ai.dll) { FreeLibrary(g_ai.dll); g_ai.dll = NULL; }
+	g_ai.api = NULL;
+	g_ai.append_dml = NULL;
+	g_ai.ready = false;
+	g_ai.inited = false;
+	plat_rw_exclusive_done(&g_ai.lock);
+}

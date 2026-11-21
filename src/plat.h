@@ -161,6 +161,7 @@ PlatGpu *plat_present_gpu(void);
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */
 bool plat_ai_available(void);
 void plat_ai_warmup(void);
+void plat_ai_shutdown(void);
 bool plat_ai_subject(const float *nchw_rgb, int w, int h, float *out_logits);
 bool plat_ai_sam_encode(uint64_t image_key, const float *nchw_rgb, int w, int h);
 bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h,
