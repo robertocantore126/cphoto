@@ -19,6 +19,7 @@ typedef struct TreeTile {
 	uint8_t level;
 	uint8_t kind;
 	uint16_t w, h;
+	uint32_t cost_us, nlayers; /* C1: work saved by this tile for cost-per-byte eviction */
 	volatile long refs;
 	uint64_t stamp;
 	size_t cap_bytes;
@@ -39,6 +40,7 @@ typedef struct TreeCache {
 	int free_count;
 } TreeCache;
 
+size_t tree_cache_default_budget(void);
 void tree_cache_init(TreeCache *tc, size_t budget_bytes);
 void tree_cache_free(TreeCache *tc);
 void tree_cache_reserve(TreeCache *tc, int count, size_t tile_px_bytes);
@@ -49,6 +51,8 @@ void tree_cache_inval_rect(TreeCache *tc, Rect r, uint8_t kind);
 void tree_cache_inval_kind(TreeCache *tc, uint8_t kind);
 void tree_cache_inval_node_kind(TreeCache *tc, uint64_t node_id, uint8_t kind);
 TreeTile *tree_cache_get(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind);
+void tree_cache_put_cost(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind,
+	int w, int h, const float *straight_rgba, uint32_t cost_us, uint32_t nlayers);
 void tree_cache_put(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind,
 	int w, int h, const float *straight_rgba);
 void tree_tile_release(TreeTile *t);

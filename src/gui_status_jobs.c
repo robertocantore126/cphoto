@@ -33,10 +33,11 @@ static void draw_job_strip(App *a, Rect jobs) {
 	if (!a->job_active) {
 		SpillStats ss;
 		spill_stats(&ss);
-		char sb[64], rb[24], db[24];
+		char sb[96], rb[24], cb[24], db[24];
 		fmt_bytes(rb, sizeof rb, ss.resident + ss.packed_bytes);
+		fmt_bytes(cb, sizeof cb, (int64_t)a->s.cache.tree.bytes);
 		fmt_bytes(db, sizeof db, ss.scratch_used);
-		snprintf(sb, sizeof sb, "RAM %s  Disk %s", rb, db);
+		snprintf(sb, sizeof sb, "RAM %s  Cache %s  Disk %s", rb, cb, db);
 		draw_text(&u->fb, rect_make(jobs.x0, jobs.y0, jobs.x1 - S(u, 4), jobs.y1), sb, FONT_SMALL,
 			(ss.paused || ss.failed) ? rgb(250, 120, 100) : u->t.text_dim, ALIGN_RIGHT);
 		return;
@@ -82,11 +83,12 @@ void gui_status_bar_real(App *a, Rect r) {
 	} else if (a->status_mode == 2) {
 		SpillStats ss;
 		spill_stats(&ss);
-		char br[24], bp[24], bd[24];
+		char br[24], bc[24], bp[24], bd[24];
 		fmt_bytes(br, sizeof br, ss.resident + ss.packed_bytes);
+		fmt_bytes(bc, sizeof bc, (int64_t)a->s.cache.tree.bytes);
 		fmt_bytes(bp, sizeof bp, ss.peak_resident);
 		fmt_bytes(bd, sizeof bd, ss.scratch_used);
-		snprintf(buf, sizeof buf, "Scratch: %s (peak %s, disk %s)", br, bp, bd);
+		snprintf(buf, sizeof buf, "Scratch: %s (cache %s, peak %s, disk %s)", br, bc, bp, bd);
 	} else {
 		snprintf(buf, sizeof buf, "%d \xC3\x97 %d px \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 %dL",
 			s->doc->w, s->doc->h, mode_name(s->doc->mode), sample_name(s->doc->depth), s->doc->nlayers);

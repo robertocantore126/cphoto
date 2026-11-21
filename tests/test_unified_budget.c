@@ -47,6 +47,24 @@ static void test_unified_budget_and_eviction(void) {
 	/* Level-0 tile (0,0) had higher rebuild cost (4 vs 1), so it should survive longer than level-1 tiles */
 	check(cache_has_tile(&c, 0, 0, 0), "high-cost level-0 display tile retained over cheaper mip tiles");
 
+	/* C1: TreeCache bytes are accounted in unified spill_stats.resident and evicted by spill_evict_to */
+	SpillStats st0;
+	spill_stats(&st0);
+	float *tbuf = xcalloc(256 * 256 * 4, sizeof(float));
+	tree_cache_put_cost(&c.tree, 10, 0, 0, 0, TREE_TILE_FULL, 256, 256, tbuf, 20, 1);
+	tree_cache_put_cost(&c.tree, 11, 0, 0, 0, TREE_TILE_CHUNK, 256, 256, tbuf, 40000, 512);
+	SpillStats st1;
+	spill_stats(&st1);
+	check(st1.resident >= st0.resident + (int64_t)c.tree.bytes && c.tree.bytes > 0,
+		"C1 TreeCache tiles accounted in unified spill_stats.resident");
+	spill_evict_to(st0.resident + (int64_t)(c.tree.bytes / 2 + 1024));
+	TreeTile *tc_cheap = tree_cache_get(&c.tree, 10, 0, 0, 0, TREE_TILE_FULL);
+	TreeTile *tc_exp = tree_cache_get(&c.tree, 11, 0, 0, 0, TREE_TILE_CHUNK);
+	check(tc_cheap == NULL && tc_exp != NULL, "C1 spill_evict_to evicts cheap TreeTile first, keeps expensive checkpoint");
+	if (tc_cheap) tree_tile_release(tc_cheap);
+	if (tc_exp) tree_tile_release(tc_exp);
+	xfree(tbuf);
+
 	cache_free(&c);
 	SpillStats s4;
 	spill_stats(&s4);

@@ -43,7 +43,7 @@ void cache_init(CompCache *c, int w, int h) {
 	c->pending = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
 	if (dense_from > 0) c->bg_dirty = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
 	c->idx_dirty = true;
-	tree_cache_init(&c->tree, COMP_TREE_CACHE_MAX_BYTES);
+	tree_cache_init(&c->tree, tree_cache_default_budget());
 	cache_invalidate_all(c);
 }
 

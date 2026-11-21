@@ -157,6 +157,26 @@ int main(void) {
 	check(!s.cache.slice_pending && slices >= 1, "L2 band-sliced 1200-layer compose completes within budget");
 	check(diff_vs_ref(&s, 1) == 0, "L2 band-sliced 1200-layer composite matches reference");
 
+	/* C1: cost-per-byte eviction retains expensive checkpoint over MRU cheap group tile */
+	{
+		TreeCache tc;
+		size_t one = (size_t)256 * 256 * 4 * sizeof(uint16_t) + sizeof(TreeTile);
+		tree_cache_init(&tc, one * 2 + 1024);
+		float *buf = xcalloc(256 * 256 * 4, sizeof(float));
+		tree_cache_put_cost(&tc, 1, 0, 0, 0, TREE_TILE_FULL, 256, 256, buf, 50, 1);
+		tree_cache_put_cost(&tc, 2, 0, 0, 0, TREE_TILE_CHUNK, 256, 256, buf, 50000, 512);
+		TreeTile *touch = tree_cache_get(&tc, 1, 0, 0, 0, TREE_TILE_FULL);
+		if (touch) tree_tile_release(touch); /* cheap tile is now MRU, expensive is LRU */
+		tree_cache_put_cost(&tc, 3, 0, 0, 0, TREE_TILE_CHUNK, 256, 256, buf, 1000, 64);
+		TreeTile *cheap = tree_cache_get(&tc, 1, 0, 0, 0, TREE_TILE_FULL);
+		TreeTile *exp = tree_cache_get(&tc, 2, 0, 0, 0, TREE_TILE_CHUNK);
+		check(cheap == NULL && exp != NULL, "C1 cost-per-byte eviction drops cheap MRU tile, keeps expensive checkpoint");
+		if (cheap) tree_tile_release(cheap);
+		if (exp) tree_tile_release(exp);
+		xfree(buf);
+		tree_cache_free(&tc);
+	}
+
 	session_close_document(&s);
 	printf("test_tree_cache: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

@@ -103,8 +103,9 @@ void app_draw_hud(App *a) {
 	y = hud_line(a, p, y, t, lo);
 	SpillStats ss;
 	spill_stats(&ss);
-	snprintf(t, sizeof t, "tiles %.0f / %.0f MB budget (peak %.0f)   scratch %.0f MB%s", mb(ss.resident), mb(ss.budget),
-		mb(ss.peak_resident), mb(ss.scratch_used), ss.active ? "" : ss.paused ? "   PAUSED" : "   off");
+	snprintf(t, sizeof t, "tiles %.0f / %.0f MB budget (peak %.0f)   tree %.1f / %.0f MB   scratch %.0f MB%s", mb(ss.resident), mb(ss.budget),
+		mb(ss.peak_resident), mb((int64_t)a->s.cache.tree.bytes), mb((int64_t)a->s.cache.tree.budget),
+		mb(ss.scratch_used), ss.active ? "" : ss.paused ? "   PAUSED" : "   off");
 	y = hud_line(a, p, y, t, ss.paused || ss.failed ? rgb(250, 120, 100) : hi);
 	snprintf(t, sizeof t, "packed in RAM %.0f MB (%lld packed, %lld unpacked)", mb(ss.packed_bytes), ss.packs, ss.unpacks);
 	y = hud_line(a, p, y, t, lo);

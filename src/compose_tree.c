@@ -113,7 +113,9 @@ static void evict_one(TreeCache *tc, TreeTile *t) {
 		tc->tombstones++;
 	}
 	lru_unlink(tc, t);
-	tc->bytes -= tile_bytes(t);
+	size_t tb = tile_bytes(t);
+	tc->bytes -= tb;
+	spill_account_external(-(int64_t)tb);
 	uint8_t kind = t->kind;
 	if (plat_dec(&t->refs) <= 0) {
 		if (tc->free_count < 64) {
@@ -133,30 +135,60 @@ static void evict_one(TreeCache *tc, TreeTile *t) {
 	trace_gauge(G_TREE_CACHE_BYTES, (double)tc->bytes);
 }
 
+static TreeTile *tree_cache_pick_victim(TreeCache *tc, const TreeTile *exclude) {
+	if (!cphoto_env_on("CPHOTO_TREE_COST_EVICT")) {
+		for (TreeTile *t = tc->lru_tail; t; t = t->lru_prev) if (t != exclude) return t;
+		return NULL;
+	}
+	TreeTile *best = NULL; size_t best_b = 1; uint64_t best_c = UINT64_MAX;
+	for (TreeTile *t = tc->lru_tail; t; t = t->lru_prev) {
+		if (t == exclude) continue;
+		size_t tb = tile_bytes(t); uint64_t c = (uint64_t)t->cost_us;
+		if (!best || c * best_b < best_c * tb) { best = t; best_c = c; best_b = tb; if (c == 0) break; }
+	}
+	return best;
+}
+
+static int64_t tree_cache_spill_cb(int64_t need_bytes, void *ctx) {
+	TreeCache *tc = (TreeCache *)ctx;
+	if (!tc || !tc->slots || need_bytes <= 0) return 0;
+	int64_t freed = 0;
+	plat_rw_exclusive(&tc->lock);
+	while (freed < need_bytes) {
+		TreeTile *v = tree_cache_pick_victim(tc, NULL);
+		if (!v) break;
+		size_t tb = tile_bytes(v); evict_one(tc, v); freed += (int64_t)tb;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+	return freed;
+}
+
+size_t tree_cache_default_budget(void) {
+	if (!cphoto_env_on("CPHOTO_TREE_COST_EVICT")) return COMP_TREE_CACHE_MAX_BYTES;
+	SpillStats ss; spill_stats(&ss);
+	if (ss.budget <= 0) return COMP_TREE_CACHE_MAX_BYTES;
+	size_t q = (size_t)(ss.budget / 4), cap = (size_t)(2ULL << 30);
+	if (q > cap) q = cap;
+	return q < (64ULL << 20) ? (64ULL << 20) : q;
+}
+
 void tree_cache_init(TreeCache *tc, size_t budget_bytes) {
 	memset(tc, 0, sizeof *tc);
 	tc->cap = 256;
 	tc->slots = xcalloc((size_t)tc->cap, sizeof(TreeTile *));
 	tc->budget = budget_bytes > 0 ? budget_bytes : COMP_TREE_CACHE_MAX_BYTES;
+	spill_register_evictor(tree_cache_spill_cb, tc);
 }
 
 void tree_cache_free(TreeCache *tc) {
 	if (!tc) return;
+	spill_unregister_evictor(tree_cache_spill_cb, tc);
 	tree_cache_inval_all(tc);
 	plat_rw_exclusive(&tc->lock);
-	TreeTile *f = tc->free_head;
-	tc->free_head = NULL;
-	tc->free_count = 0;
-	while (f) {
-		TreeTile *next = f->lru_next;
-		xfree(f->px);
-		xfree(f);
-		f = next;
-	}
+	TreeTile *f = tc->free_head; tc->free_head = NULL; tc->free_count = 0;
+	while (f) { TreeTile *next = f->lru_next; xfree(f->px); xfree(f); f = next; }
 	plat_rw_exclusive_done(&tc->lock);
-	xfree(tc->slots);
-	tc->slots = NULL;
-	tc->cap = 0;
+	xfree(tc->slots); tc->slots = NULL; tc->cap = 0;
 }
 
 void tree_cache_reserve(TreeCache *tc, int count, size_t tile_px_bytes) {
@@ -186,10 +218,10 @@ void tree_cache_inval_all(TreeCache *tc) {
 		if (t && t != (TreeTile *)(uintptr_t)1) tree_tile_release(t);
 		tc->slots[i] = NULL;
 	}
-	tc->count = 0;
-	tc->tombstones = 0;
-	tc->bytes = 0;
-	tc->lru_head = tc->lru_tail = NULL;
+	tc->count = 0; tc->tombstones = 0;
+	if (tc->bytes > 0) spill_account_external(-(int64_t)tc->bytes);
+	tc->bytes = 0; tc->lru_head = tc->lru_tail = NULL;
+	trace_gauge(G_TREE_CACHE_BYTES, 0.0);
 	plat_rw_exclusive_done(&tc->lock);
 }
 
@@ -290,8 +322,8 @@ TreeTile *tree_cache_get(TreeCache *tc, uint64_t node_id, int tx, int ty, int le
 	return t;
 }
 
-void tree_cache_put(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind,
-	int w, int h, const float *straight_rgba) {
+void tree_cache_put_cost(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind,
+	int w, int h, const float *straight_rgba, uint32_t cost_us, uint32_t nlayers) {
 	if (!tc || !tc->slots || w <= 0 || h <= 0) return;
 	size_t npix = (size_t)w * (size_t)h;
 	size_t need = npix * 4 * sizeof(uint16_t);
@@ -314,14 +346,11 @@ void tree_cache_put(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, 
 		nt->cap_bytes = need;
 		nt->px = pc_alloc(need, MEM_CACHE);
 	}
-	nt->node_id = node_id;
-	nt->tx = tx; nt->ty = ty;
-	nt->level = (uint8_t)level;
-	nt->kind = kind;
-	nt->w = (uint16_t)w;
-	nt->h = (uint16_t)h;
-	nt->refs = 1;
-	nt->lru_prev = nt->lru_next = NULL;
+	nt->node_id = node_id; nt->tx = tx; nt->ty = ty;
+	nt->level = (uint8_t)level; nt->kind = kind;
+	nt->w = (uint16_t)w; nt->h = (uint16_t)h;
+	nt->cost_us = cost_us; nt->nlayers = nlayers;
+	nt->refs = 1; nt->lru_prev = nt->lru_next = NULL;
 	tree_pack_premul_u16(nt->px, straight_rgba, npix);
 
 	plat_rw_exclusive(&tc->lock);
@@ -338,14 +367,23 @@ void tree_cache_put(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, 
 	}
 	if (tc->slots[ins] == (TreeTile *)(uintptr_t)1) tc->tombstones--;
 	nt->stamp = ++tc->clock;
-	tc->slots[ins] = nt;
-	tc->count++;
-	tc->bytes += tile_bytes(nt);
+	tc->slots[ins] = nt; tc->count++;
+	size_t tb = tile_bytes(nt);
+	tc->bytes += tb;
+	spill_account_external((int64_t)tb);
 	lru_push_front(tc, nt);
-	while (tc->bytes > tc->budget && tc->lru_tail && tc->lru_tail != nt)
-		evict_one(tc, tc->lru_tail);
+	while (tc->bytes > tc->budget) {
+		TreeTile *v = tree_cache_pick_victim(tc, nt);
+		if (!v) break;
+		evict_one(tc, v);
+	}
 	trace_gauge(G_TREE_CACHE_BYTES, (double)tc->bytes);
 	plat_rw_exclusive_done(&tc->lock);
+}
+
+void tree_cache_put(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind,
+	int w, int h, const float *straight_rgba) {
+	tree_cache_put_cost(tc, node_id, tx, ty, level, kind, w, h, straight_rgba, 0, 0);
 }
 
 #define COMP_LRU_CAP 512
