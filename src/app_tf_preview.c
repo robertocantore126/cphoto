@@ -33,6 +33,7 @@ static struct {
 	double quad[4][2];
 	Rect last;             /* where the preview drew last */
 	bool built;
+	int last_preview_level;
 	float *buf;
 	size_t buf_cap;
 } g;
@@ -136,6 +137,7 @@ bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
 	}
 	g.on = true;
 	g.built = false;
+	g.last_preview_level = s->cache.preview_level;
 	g.last = rect_isect(area, doc_bounds(d));
 	session_invalidate(s, g.last);
 	cache_backdrop_begin_range(&s->cache, d, lo, hi);
@@ -190,13 +192,14 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	Session *s = &a->s;
 	Document *d = s->doc;
 	CompCache *c = &s->cache;
-	bool relevel = c->edit_active && c->preview_level != c->edit_level;
+	bool relevel = c->edit_active && c->preview_level != g.last_preview_level;
 	if (g.built && !relevel && !memcmp(g.quad, quad, sizeof g.quad)) return;
 	PC_ZONE_BEGIN("tf.preview", CAT_UI);
 	if (relevel) { /* zoomed while transforming: keep the backdrop at the new level */
 		int lo = d->nlayers, hi = -1;
 		for (int i = 0; i < g.n; i++) { lo = imin(lo, g.l[i].idx); hi = imax(hi, g.l[i].idx); }
 		cache_backdrop_begin_range(c, d, lo, hi);
+		g.last_preview_level = c->preview_level;
 	}
 	memcpy(g.quad, quad, sizeof g.quad);
 	g.built = true;

@@ -762,6 +762,10 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 	s->px = x;
 	s->py = y;
 	s->dragging = false;
+	if (s->cache.edit_active && cphoto_env_on("CPHOTO_FLUSH_SPLIT_ON_UP")) {
+		Rect fl = cache_update(&s->cache, d);
+		if (!rect_is_empty(fl)) s->cache.refined = rect_union(s->cache.refined, fl);
+	}
 	cache_backdrop_end(&s->cache);
 	switch (s->drag_tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {

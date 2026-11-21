@@ -634,8 +634,9 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 int cache_edit_level(const CompCache *c, Rect area) {
 	int L = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
 	if (c->tile_ms <= 0.0f || !cphoto_env_on("CPHOTO_ADAPTIVE_EDIT_LEVEL")) return L;
-	Rect vis = rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h));
-	Rect r = rect_isect(area, rect_is_empty(vis) ? rect_make(0, 0, c->w, c->h) : vis);
+	Rect doc = rect_make(0, 0, c->w, c->h), vis = rect_isect(c->view_rect, doc);
+	if (rect_is_empty(vis)) vis = doc;
+	Rect r = rect_is_empty(area) ? vis : rect_isect(area, vis);
 	if (rect_is_empty(r)) return L;
 	int n = (tile_of(r.x1 - 1) - tile_of(r.x0) + 1) * (tile_of(r.y1 - 1) - tile_of(r.y0) + 1);
 	double ms = c->tile_ms * n * pow(0.5, L - c->tile_ms_level);
@@ -749,6 +750,12 @@ Rect cache_update(CompCache *c, const Document *d) {
 	 * and leave the full resolution to cache_refine_step */
 	bool fast = prog && !c->edit_active && L == 0 && disp_L >= 1;
 	if (fast) L = imin(disp_L, PROG_MAX_LEVEL);
+	if (prog && !c->edit_active && c->tile_ms > 0.0f && in_view_count >= 8 && cphoto_env_on("CPHOTO_ADAPTIVE_VIEW_LEVEL")) {
+		double est = c->tile_ms * in_view_count * pow(0.5, L - c->tile_ms_level);
+		int cap = imin(imin(c->levels - 1, PROG_MAX_LEVEL), disp_L + 2);
+		while (est > 250.0 && L < cap) { L++; est *= 0.5; fast = true; }
+		if (L > disp_L) { c->coarse_kept = true; c->coarse_kept_level = disp_L; }
+	}
 	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers,
 		c->edit_active ? ", cached tree split" : fast ? ", preview (refined later)" : "");
 	if (!c->edit_active && c->slice_ms > 0.0f && count > in_view_count && count > 16) {
