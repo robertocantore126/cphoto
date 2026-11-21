@@ -14,6 +14,7 @@ void layer_init(Layer *l, const Document *d, const char *name) {
 	memset(l, 0, sizeof *l);
 	l->refs = 1;
 	l->id = next_id();
+	l->gen = next_id();
 	snprintf(l->name, sizeof l->name, "%s", name);
 	l->visible = true;
 	l->blend = BLEND_NORMAL;
@@ -472,6 +473,7 @@ Layer *doc_layer_mut(Document *d, int index) {
 		d->layers[index] = copy;
 		l = copy;
 	}
+	l->gen = next_id();
 	return l;
 }
 
@@ -499,6 +501,7 @@ int doc_insert_layer(Document *d, int index, const Layer *l) {
 	Layer *lp = xmalloc(sizeof *lp);
 	*lp = *l;
 	lp->refs = 1;
+	lp->gen = next_id();
 	d->layers[index] = lp;
 	d->nlayers++;
 	return index;

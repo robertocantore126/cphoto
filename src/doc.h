@@ -269,6 +269,7 @@ typedef struct LayerLazy {
 struct Layer {
 	volatile long refs;
 	uint64_t id;
+	uint64_t gen;       /* C0: bumped on init, doc_layer_mut, and doc_insert_layer */
 	char name[96];
 	bool visible;
 	Locks locks;

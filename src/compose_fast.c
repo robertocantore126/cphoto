@@ -397,3 +397,129 @@ void compose_reduced_provisional(const Document *d, Rect doc_rect, int k, float 
 	}
 	pc_free(row);
 }
+
+/* ---- C0: input-identity cache validation ---- */
+
+static bool g_skip_manual_inval = false;
+void cache_set_skip_manual_inval(bool on) { g_skip_manual_inval = on; }
+bool cache_skip_manual_inval(void) { return g_skip_manual_inval; }
+
+static inline uint64_t fnv_bytes(uint64_t h, const void *p, size_t n) {
+	const uint8_t *b = (const uint8_t *)p;
+	for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 1099511628211ULL; }
+	return h;
+}
+
+static LayerIdent layer_ident_of(const Layer *l) {
+	LayerIdent id;
+	id.ptr = l;
+	id.id = l->id;
+	id.gen = l->gen;
+	id.px_ver = l->pixels.ver;
+	id.mask_ver = l->mask.ver;
+	id.parent_id = l->parent_id;
+	id.ox = l->ox;
+	id.oy = l->oy;
+	uint64_t h = 14695981039346656037ULL;
+	uint32_t flags = (uint32_t)l->visible | ((uint32_t)l->clipped << 1) | ((uint32_t)l->has_mask << 2) |
+		((uint32_t)l->mask_enabled << 3) | ((uint32_t)l->blend_interior << 4) | ((uint32_t)l->blend_clipped << 5) |
+		((uint32_t)l->trans_shapes << 6) | ((uint32_t)l->mask_hides_fx << 7) | ((uint32_t)l->kind << 8) |
+		((uint32_t)l->blend << 16) | ((uint32_t)l->knockout << 24);
+	h = fnv_bytes(h, &flags, sizeof flags);
+	h = fnv_bytes(h, &l->opacity, sizeof l->opacity);
+	h = fnv_bytes(h, &l->fill_opacity, sizeof l->fill_opacity);
+	h = fnv_bytes(h, &l->adjust, sizeof l->adjust);
+	h = fnv_bytes(h, &l->fill_kind, sizeof l->fill_kind);
+	h = fnv_bytes(h, l->fill_rgb, sizeof l->fill_rgb);
+	h = fnv_bytes(h, l->blend_if, sizeof l->blend_if);
+	uintptr_t fx_ptrs[2] = { (uintptr_t)l->fx, (uintptr_t)l->fx_stack };
+	h = fnv_bytes(h, fx_ptrs, sizeof fx_ptrs);
+	if (l->fx) h = fnv_bytes(h, l->fx, sizeof *l->fx);
+	id.meta_hash = h;
+	return id;
+}
+
+static void cache_mark_all_display_dirty(CompCache *c) {
+	size_t n = (size_t)c->tw * c->th;
+	if (!n) return;
+	if (c->dirty) memset(c->dirty, 1, n);
+	if (c->band_done) memset(c->band_done, 0, n);
+	if (c->pending) memset(c->pending, 0, n);
+	if (c->bg_dirty) memset(c->bg_dirty, 1, n);
+	c->coarse_kept = false;
+}
+
+void cache_validate_identity(CompCache *c, const Document *d) {
+	if (!c || !d) return;
+	if (!g_skip_manual_inval && !cphoto_env_on("CPHOTO_CACHE_IDENTITY")) return;
+	bool manual_ran = (c->id_inval_calls != c->id_last_inval_calls);
+	bool struct_changed = (!c->id_snap || c->id_doc_id != d->id || c->id_w != d->w || c->id_h != d->h ||
+		c->id_mode != (int)d->mode || c->id_depth != (int)d->depth || c->id_nlayers != d->nlayers);
+	if (!struct_changed) {
+		for (int i = 0; i < d->nlayers; i++) {
+			const Layer *l = d->layers[i];
+			if (c->id_snap[i].id != l->id || c->id_snap[i].parent_id != l->parent_id) {
+				struct_changed = true;
+				break;
+			}
+		}
+	}
+	if (struct_changed) {
+		bool first = (c->id_snap == NULL);
+		if (d->nlayers > c->id_cap) {
+			xfree(c->id_snap);
+			c->id_cap = imax(d->nlayers, 64);
+			c->id_snap = pc_alloc((size_t)c->id_cap * sizeof(LayerIdent), MEM_CACHE);
+		}
+		for (int i = 0; i < d->nlayers; i++) c->id_snap[i] = layer_ident_of(d->layers[i]);
+		c->id_doc_id = d->id; c->id_w = d->w; c->id_h = d->h;
+		c->id_mode = (int)d->mode; c->id_depth = (int)d->depth; c->id_nlayers = d->nlayers;
+		if (!first) {
+			cache_async_wait(c);
+			c->idx_dirty = true;
+			tree_cache_inval_all(&c->tree);
+			comp_tile_cache_inval_all(c);
+			c->chunks_fp = 0;
+			c->edit_active = false;
+			cache_mark_all_display_dirty(c);
+		}
+		c->id_last_inval_calls = c->id_inval_calls;
+		return;
+	}
+	Rect full = rect_make(0, 0, c->w, c->h);
+	bool any_changed = false;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		LayerIdent cur = layer_ident_of(l);
+		LayerIdent *old = &c->id_snap[i];
+		if (cur.ptr == old->ptr && cur.gen == old->gen && cur.px_ver == old->px_ver &&
+			cur.mask_ver == old->mask_ver && cur.ox == old->ox && cur.oy == old->oy &&
+			cur.meta_hash == old->meta_hash) continue;
+		if (!any_changed) cache_async_wait(c);
+		any_changed = true;
+		*old = cur;
+		if (!manual_ran || g_skip_manual_inval) {
+			uint64_t pid = (l->kind == LAYER_GROUP) ? l->id : l->parent_id;
+			for (int guard = 0; pid != 0 && guard < 32; guard++) {
+				tree_cache_inval_node_kind(&c->tree, pid, TREE_TILE_FULL);
+				int g = doc_find_layer_by_id(d, pid);
+				if (g < 0) break;
+				pid = d->layers[g]->parent_id;
+			}
+			tree_cache_inval_node_kind(&c->tree, 0, TREE_TILE_FULL);
+			cache_chunks_inval_layer(c, d, l, full);
+		}
+		if (c->edit_active) {
+			if (i < c->edit_lo) { tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW); c->idx_dirty = true; }
+			else if (i > c->edit_hi) { tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE); c->idx_dirty = true; }
+			else if (c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
+		} else {
+			c->idx_dirty = true;
+		}
+	}
+	if (any_changed && (!manual_ran || g_skip_manual_inval)) {
+		comp_tile_cache_inval_all(c);
+		cache_mark_all_display_dirty(c);
+	}
+	c->id_last_inval_calls = c->id_inval_calls;
+}

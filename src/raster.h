@@ -23,6 +23,7 @@ typedef struct Surface {
 	TileSlot *slots;                  /* open addressing, linear probing; t == NULL is empty */
 	volatile long *slot_refs;         /* CoW refcount for slots table (NULL when slots == NULL) */
 	SurfacePyr *pyr;                  /* D5: optional 1/4 + 1/16 RGBA8 pyramid (refcounted) */
+	uint64_t ver;                     /* C0: bumped on every surface mutation (tile_mut/clear/assign) */
 	int cap, count;
 } Surface;
 

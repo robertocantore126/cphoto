@@ -61,6 +61,12 @@ typedef struct {
 } CompChunk;
 
 typedef struct {
+	const void *ptr;
+	uint64_t id, gen, px_ver, mask_ver, parent_id, meta_hash;
+	int ox, oy;
+} LayerIdent;
+
+typedef struct {
 	int w, h;          /* document size */
 	int levels;
 	uint8_t *lvl[MIP_MAX]; /* premultiplied RGBA8, row-major */
@@ -119,6 +125,10 @@ typedef struct {
 	CompChunk *chunks; /* implicit root-layer chunks (~64 layers each) cached in TreeCache */
 	int nchunks;
 	uint64_t chunks_fp;
+	/* C0: input-identity snapshot validating TreeCache, chunks, splits and display tiles. */
+	uint64_t id_doc_id, id_inval_calls, id_last_inval_calls;
+	int id_w, id_h, id_mode, id_depth, id_nlayers, id_cap;
+	LayerIdent *id_snap;
 	void *async;       /* CompAsync*: off-UI-thread background refinement worker */
 } CompCache;
 
@@ -141,6 +151,9 @@ bool cache_refine_pending(const CompCache *c);
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms);
 void cache_refine_all(CompCache *c, const Document *d);
 void cache_ensure_index(CompCache *c, const Document *d);
+void cache_validate_identity(CompCache *c, const Document *d);
+void cache_set_skip_manual_inval(bool on);
+bool cache_skip_manual_inval(void);
 void cache_async_kick(CompCache *c, const Document *d);
 void cache_async_wait(CompCache *c);
 void cache_async_stop(CompCache *c);

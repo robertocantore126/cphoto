@@ -466,6 +466,23 @@ int main(int argc, char **argv) {
 		if (bad) fail++;
 	}
 
+	/* C0 gate: with all manual invalidation disabled, identity validation alone keeps 0 stale bytes. */
+	{
+		FuzzStep seq[24];
+		uint32_t rng = 0xC01DE001u;
+		for (int k = 0; k < 20; k++) seq[k] = gen_step(&rng, 256, 512);
+		cache_set_skip_manual_inval(true);
+		bool bad = replay_fails(256, 512, 200, 0xC01DE001u, seq, 20, 5);
+		cache_set_skip_manual_inval(false);
+		printf("  %-58s %s\n", "C0: identity check with manual invalidation disabled", bad ? "FAIL" : "ok");
+		if (bad) {
+			cache_set_skip_manual_inval(true);
+			shrink_and_report(256, 512, 200, 0xC01DE001u, seq, 20);
+			cache_set_skip_manual_inval(false);
+			fail++;
+		}
+	}
+
 	Sweep sw = (force_seed >= 0 || argc > 1) ? (Sweep){ 0, 1 } : sweep_new(4);
 	int ran = 0;
 	for (int s_idx = 0; s_idx < nseeds; s_idx++) {

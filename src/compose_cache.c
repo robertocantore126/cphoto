@@ -64,12 +64,13 @@ void cache_free(CompCache *c) {
 	xfree(c->pending);
 	xfree(c->bg_dirty);
 	xfree(c->idx_tiles);
-	xfree(c->chunks);
+	xfree(c->chunks); xfree(c->id_snap);
 	memset(c, 0, sizeof *c);
 }
 
 void cache_invalidate(CompCache *c, Rect r) {
 	cache_async_wait(c);
+	if (cache_skip_manual_inval()) return; else c->id_inval_calls++;
 	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
 	if (rect_is_empty(r)) return;
 	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
@@ -96,6 +97,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 
 void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rect r) {
 	cache_async_wait(c);
+	if (cache_skip_manual_inval()) return; else c->id_inval_calls++;
 	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
 	if (rect_is_empty(r)) return;
 	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
@@ -125,6 +127,7 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 
 void cache_invalidate_all(CompCache *c) {
 	cache_async_wait(c);
+	if (cache_skip_manual_inval()) return; else c->id_inval_calls++;
 	c->idx_dirty = true;
 	tree_cache_inval_all(&c->tree);
 	comp_tile_cache_inval_all(c);
@@ -677,6 +680,7 @@ static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
 }
 
 Rect cache_update(CompCache *c, const Document *d) {
+	cache_validate_identity(c, d);
 	/* Harvest completed background refine rects without stalling the worker when no foreground work
 	 * is needed (WM_TIMER repaints every tick, so waiting unconditionally would block on the worker). */
 	Rect extra = cache_async_take_refined(c);

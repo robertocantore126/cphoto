@@ -21,9 +21,13 @@ static inline Pin pin_at(const Surface *s, int tx, int ty) {
 }
 static inline void unpin(Pin p) { if (p.t) tile_unpin(p.t); }
 
+static volatile int64_t g_surface_ver = 1;
+static uint64_t next_surface_ver(void) { return (uint64_t)plat_add64(&g_surface_ver, 1); }
+
 void surface_init(Surface *s, PixelFormat fmt, const float *def) {
 	memset(s, 0, sizeof *s);
 	s->fmt = fmt;
+	s->ver = next_surface_ver();
 	int n = pf_channels(fmt);
 	for (int c = 0; c < n; c++) {
 		s->def[c] = def ? def[c] : 0.0f;
@@ -47,16 +51,12 @@ static void slots_free(TileSlot *slots) {
 
 static void surface_drop_slots(Surface *s) {
 	if (s->slot_refs && plat_dec(s->slot_refs) > 0) {
-		s->slots = NULL;
-		s->slot_refs = NULL;
-		s->cap = s->count = 0;
+		s->slots = NULL; s->slot_refs = NULL; s->cap = s->count = 0;
 		return;
 	}
 	for (int i = 0; i < s->cap; i++) if (s->slots[i].t) tile_release(s->slots[i].t);
 	slots_free(s->slots);
-	s->slots = NULL;
-	s->slot_refs = NULL;
-	s->cap = s->count = 0;
+	s->slots = NULL; s->slot_refs = NULL; s->cap = s->count = 0;
 }
 
 static void surface_detach(Surface *s) {
@@ -74,21 +74,18 @@ static void surface_detach(Surface *s) {
 }
 
 void surface_free(Surface *s) {
-	surface_pyr_release(s->pyr);
-	s->pyr = NULL;
+	surface_pyr_release(s->pyr); s->pyr = NULL;
 	surface_drop_slots(s);
 }
 
 void surface_clear(Surface *s) {
-	surface_pyr_release(s->pyr);
-	s->pyr = NULL;
+	s->ver = next_surface_ver();
+	surface_pyr_release(s->pyr); s->pyr = NULL;
 	if (s->slot_refs && *s->slot_refs > 1) {
-		/* shared with history: leave that table to it, and keep the size here (a cleared surface
-		 * is usually refilled at once; dropping to no table made the refill grow it again) */
+		/* shared with history: leave that table to it, and keep the size here */
 		int cap = s->cap;
 		surface_drop_slots(s);
-		s->slots = slots_alloc(cap, true, &s->slot_refs);
-		s->cap = cap;
+		s->slots = slots_alloc(cap, true, &s->slot_refs); s->cap = cap;
 		return;
 	}
 	for (int i = 0; i < s->cap; i++) if (s->slots[i].t) { tile_release(s->slots[i].t); s->slots[i].t = NULL; }
@@ -183,6 +180,7 @@ static void fill_default(const Surface *s, uint8_t *data) {
 }
 
 Tile *surface_tile_mut(Surface *s, int tx, int ty) {
+	s->ver = next_surface_ver();
 	surface_pyr_inval_tile(s, tx, ty);
 	surface_detach(s);
 	size_t bytes = surface_tile_bytes(s);
@@ -209,6 +207,7 @@ Tile *surface_tile_mut(Surface *s, int tx, int ty) {
 }
 
 void surface_drop_tile(Surface *s, int tx, int ty) {
+	s->ver = next_surface_ver();
 	if (s->pyr) { surface_pyr_release(s->pyr); s->pyr = NULL; }
 	surface_detach(s);
 	int i = find_slot(s, tx, ty);
