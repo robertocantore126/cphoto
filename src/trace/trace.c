@@ -191,6 +191,7 @@ static const char *COUNTER_NAMES[C_COUNT] = {
 	"refine tiles", "refine layers",
 	"kind raster ticks", "kind fill ticks", "kind text ticks", "kind shape ticks",
 	"kind smart ticks", "kind adj ticks", "kind group ticks", "kind fx ticks",
+	"uniform tiles",
 };
 
 void trace_count(CounterId c, int64_t n) { plat_add64(&g_count_frame[c], n); }

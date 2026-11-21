@@ -696,8 +696,8 @@ static void compose_list(const Document *d, uint64_t parent_id, int start_li, Re
 }
 
 void compose_region_bits(const Document *d, Rect r, float *out, const uint64_t *bits, int words) {
-	int w = rect_w(r), h = rect_h(r);
-	size_t n = (size_t)w * h;
+	if (compose_try_uniform_fill(d, r, 0, bits, words, out)) return;
+	size_t n = (size_t)rect_w(r) * (size_t)rect_h(r);
 	memset(out, 0, n * 4 * sizeof(float));
 	float *base_alpha = scratch_get(2, n);
 	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n);
@@ -764,11 +764,17 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	t_tx = tx;
 	t_ty = ty;
 	int64_t n = (int64_t)w * h;
-	memset(buf, 0, (size_t)n * 4 * sizeof(float));
-	float *base_alpha = scratch_get(2, (size_t)n);
-	PC_COUNT(C_PIXELS_COMPOSED, n);
-	if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(d, r, buf);
-	else compose_range_bits(d, compose_first_layer_bits(d, r, bits, c->idx_words), d->nlayers, r, buf, base_alpha, bits, c->idx_words);
+	CompCache *saved_c = t_cache;
+	if (!c->edit_active && (t_cache = NULL, compose_try_uniform_fill(d, r, L, bits, c->idx_words, buf))) {
+		t_cache = saved_c;
+	} else {
+		t_cache = saved_c;
+		memset(buf, 0, (size_t)n * 4 * sizeof(float));
+		float *base_alpha = scratch_get(2, (size_t)n);
+		PC_COUNT(C_PIXELS_COMPOSED, n);
+		if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(d, r, buf);
+		else compose_range_bits(d, compose_first_layer_bits(d, r, bits, c->idx_words), d->nlayers, r, buf, base_alpha, bits, c->idx_words);
+	}
 	t_cache = NULL;
 	t_tx = t_ty = -1;
 	t_shift = 0;

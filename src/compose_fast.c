@@ -9,6 +9,66 @@ static bool g_layer_batch = true;
 void compose_set_layer_batch(bool on) { g_layer_batch = on; }
 bool compose_layer_batch_enabled(void) { return g_layer_batch && cphoto_env_on("CPHOTO_LAYER_BATCH"); }
 
+static bool g_uniform_areas = true;
+void compose_set_uniform_areas(bool on) { g_uniform_areas = on; }
+
+static bool surface_uniform_over(const Surface *s, Rect lr) {
+	int bpp = pf_bpp(s->fmt);
+	if (bpp <= 0 || bpp > 16) return false;
+	if (s->count == 0) return true;
+	bool have = false;
+	uint8_t val[16] = { 0 };
+	for (int ty = tile_of(lr.y0); ty <= tile_of(lr.y1 - 1); ty++) {
+		for (int tx = tile_of(lr.x0); tx <= tile_of(lr.x1 - 1); tx++) {
+			Tile *t = surface_tile_get(s, tx, ty);
+			const uint8_t *px;
+			TileMeta m;
+			if (!t) {
+				px = s->defbytes;
+			} else {
+				tile_meta_get(s, t, &m);
+				if (!m.uniform) return false;
+				px = m.uniform_px;
+			}
+			if (!have) { memcpy(val, px, (size_t)bpp); have = true; }
+			else if (memcmp(val, px, (size_t)bpp) != 0) return false;
+		}
+	}
+	return true;
+}
+
+/* K6 (PhotoCraft uniform.rs): returns true if every visible layer affecting r is strictly
+ * per-pixel and holds a single constant colour/mask over r, so compositing 1 pixel suffices. */
+bool compose_area_is_uniform(const Document *d, Rect r, int shift, const uint64_t *bits) {
+	if (!g_uniform_areas || !cphoto_env_on("CPHOTO_UNIFORM_AREAS")) return false;
+	if (rect_w(r) * rect_h(r) <= 1) return false;
+	for (int li = 0; li < d->nlayers; li++) {
+		if (bits && d->layers[li]->parent_id == 0 && !(bits[li >> 6] & (1ULL << (li & 63)))) continue;
+		const Layer *l = d->layers[li];
+		if (!l->visible) continue;
+		if (l->blend == BLEND_DISSOLVE) return false;
+		if (l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return false;
+		if (l->kind == LAYER_FILL && l->fill_kind != FILL_SOLID) return false;
+		Rect lr = rect_make((r.x0 << shift) - l->ox, (r.y0 << shift) - l->oy, (r.x1 << shift) - l->ox, (r.y1 << shift) - l->oy);
+		if (l->has_mask && l->mask_enabled && !surface_uniform_over(&l->mask, lr)) return false;
+		if (l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) continue;
+		layer_ensure_loaded(l);
+		if (!surface_uniform_over(&l->pixels, lr)) return false;
+	}
+	return true;
+}
+
+bool compose_try_uniform_fill(const Document *d, Rect r, int shift, const uint64_t *bits, int words, float *out) {
+	size_t n = (size_t)rect_w(r) * (size_t)rect_h(r);
+	if (n <= 1 || !compose_area_is_uniform(d, r, shift, bits)) return false;
+	float px[4] = { 0, 0, 0, 0 }, ba = 0.0f;
+	Rect p1 = rect_make(r.x0, r.y0, r.x0 + 1, r.y0 + 1);
+	compose_range_bits(d, compose_first_layer_bits(d, p1, bits, words), d->nlayers, p1, px, &ba, bits, words);
+	for (size_t i = 0; i < n; i++) memcpy(out + i * 4, px, 4 * sizeof(float));
+	PC_COUNT(C_UNIFORM_TILES, 1);
+	return true;
+}
+
 /* Blend up to 4 plain RGBA8 layers into straight-float RGBA `out` in one pass, keeping each pixel
  * of the accumulator in registers across all layers of the run (K5, PhotoCraft batch.rs). */
 void compose_blend_batch_rgba8_over_f32(float *out, int out_stride, Rect r,

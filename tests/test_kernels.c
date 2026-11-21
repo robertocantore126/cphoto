@@ -2,9 +2,11 @@
  * parallel filters/matting, and zero per-pixel getenv. */
 #define PC_MEM_TAG MEM_MISC
 #include "compose.h"
+#include "engine.h"
 #include "filters.h"
 #include "ops.h"
 #include "raster.h"
+#include "trace/trace.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -151,7 +153,41 @@ int main(void) {
 		for (int k = 0; k < 4; k++) xfree(sbuf[k]);
 	}
 
-	/* 5. Verify parallel Gaussian & Box blur filters */
+	/* 5. Verify K6 one-colour uniform areas vs per-pixel reference */
+	{
+		trace_init();
+		trace_set_enabled(true);
+		Session su;
+		session_init(&su, (Services){ 0 });
+		session_new_document(&su, 512, 512, 0, "k6-uniform");
+		cmd_run(&su, "layer.new");
+		su.fg[0] = 0.2f; su.fg[1] = 0.6f; su.fg[2] = 0.8f; su.fg[3] = 1.0f;
+		session_set_tool(&su, TOOL_BRUSH);
+		su.brush.size = 24.0f;
+		tool_down(&su, 60, 60, 1.0f, 0);
+		tool_up(&su, 80, 80, 0);
+		layer_new_adjustment(&su, ADJ_INVERT);
+		trace_frame_end();
+		int64_t u0 = trace_counter_total(C_UNIFORM_TILES);
+		compose_set_uniform_areas(true);
+		cache_invalidate_all(&su.cache);
+		while (!rect_is_empty(cache_update(&su.cache, su.doc))) {}
+		trace_frame_end();
+		int64_t u1 = trace_counter_total(C_UNIFORM_TILES);
+		size_t bytes = (size_t)512 * 512 * 4;
+		uint8_t *got = xmalloc(bytes);
+		memcpy(got, su.cache.lvl[0], bytes);
+		compose_set_uniform_areas(false);
+		cache_invalidate_all(&su.cache);
+		while (!rect_is_empty(cache_update(&su.cache, su.doc))) {}
+		compose_set_uniform_areas(true);
+		check(u1 - u0 >= 3, "K6 uniform areas skipped per-pixel compose on sparse tiles (counter > 0)");
+		check(memcmp(got, su.cache.lvl[0], bytes) == 0, "K6 uniform areas matches per-pixel reference bit-for-bit");
+		xfree(got);
+		session_close_document(&su);
+	}
+
+	/* 6. Verify parallel Gaussian & Box blur filters */
 	float *fout = xmalloc(n * 4 * sizeof(float));
 	FilterParams fp = { FILTER_GAUSSIAN_BLUR, 2.5f, 0.0f, 0.0f, 1, false, false };
 	FilterPass pass = { out_ref, fout, W, H, 0, 0, W, H, 0, 0 };
