@@ -170,6 +170,8 @@ static bool g_cover_skip = true;
 void compose_set_cover_skip(bool on) { g_cover_skip = on; }
 static bool g_layer_subrect = true;
 void compose_set_layer_subrect(bool on) { g_layer_subrect = on; }
+static bool g_fast_normal = true;
+void compose_set_fast_normal(bool on) { g_fast_normal = on; }
 
 /* The lowest layer that matters in r: the topmost one that replaces everything below it there (a
  * pixel layer, visible, unclipped, unmasked, Normal at full opacity and fill, opaque over all of r).
@@ -465,6 +467,8 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 	}
 }
 
+/* compose_fast_normal_tiles lives in compose_async.c */
+
 static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rect r, float *out,
 	const float *knock_shallow, const float *knock_deep, bool masked, float *cov, bool cov_ready,
 	bool clipped, float *base_alpha, bool *base_loaded) {
@@ -473,16 +477,23 @@ static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rec
 	float *src = scratch_get(1, n * 4);
 	bool mask_fx = l->mask_hides_fx && cphoto_env_on("CPHOTO_BLEND_OPTIONS");
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
-	if (!has_fx && l->knockout == 0 && g_layer_subrect && cphoto_env_on("CPHOTO_LAYER_SUBRECT")) {
-		Rect sr = layer_subrect(l, r, lr, masked);
-		if (rect_is_empty(sr)) {
-			if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }
-			return;
-		}
-		if (rect_w(sr) < w || rect_h(sr) < h) {
-			compose_raster_subrect(l, d, sr, r, out, masked, clipped, base_alpha, base_loaded, src);
-			return;
-		}
+	bool use_sub = !has_fx && l->knockout == 0 && g_layer_subrect && cphoto_env_on("CPHOTO_LAYER_SUBRECT");
+	Rect sr = use_sub ? layer_subrect(l, r, lr, masked) : r;
+	if (use_sub && rect_is_empty(sr)) {
+		if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }
+		return;
+	}
+	if (!has_fx && !t_shift && d->depth == SAMPLE_U8 && l->knockout == 0 && !clipped && !l->clipped &&
+		l->kind != LAYER_FILL && (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) &&
+		l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha && l->pixels.def[3] <= 0.0f &&
+		(!masked || (l->mask.fmt.mode == MODE_GRAYSCALE && l->mask.fmt.sample == SAMPLE_U8 && !l->mask.fmt.alpha)) &&
+		layer_blend_if_is_default(l) && g_fast_normal && cphoto_env_on("CPHOTO_FAST_NORMAL") && !next_sibling_clipped(d, l)) {
+		compose_fast_normal_tiles(l, sr, r, out, masked);
+		return;
+	}
+	if (use_sub && (rect_w(sr) < w || rect_h(sr) < h)) {
+		compose_raster_subrect(l, d, sr, r, out, masked, clipped, base_alpha, base_loaded, src);
+		return;
 	}
 	if (masked && !cov_ready) { read_mask(&l->mask, lr, w, h, cov); PC_COUNT(C_MASKED_PIXELS, (int64_t)n); }
 	if (has_fx && l->fx_stack->next > 0)

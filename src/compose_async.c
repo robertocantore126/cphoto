@@ -3,6 +3,8 @@
 #include "ops.h"
 #include "job.h"
 #include "plat.h"
+#include "trace/trace.h"
+#include <immintrin.h>
 
 typedef struct {
 	PlatRw lock;
@@ -666,4 +668,97 @@ void compose_fill_layer_step(const Layer *l, const Document *d, int x0, int y0, 
 
 void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src) {
 	compose_fill_layer_step(l, d, lr.x0, lr.y0, rect_w(lr), rect_h(lr), 1, src);
+}
+
+/* K2: blend straight RGBA8 tile bytes (plus optional 8-bit mask) directly into straight float
+ * RGBA accumulator with AVX2 32-byte transparency skip, avoiding float unpack & scatter copies. */
+void compose_blend_rgba8_over_f32(float *out, int out_stride, const uint8_t *src_rgba8, int src_stride,
+	const uint8_t *mask_g8, int mask_stride, int w, int h, float opacity) {
+	const float inv255 = 1.0f / 255.0f;
+	const float op_scale = opacity * inv255;
+	const float op_mask_scale = opacity * inv255 * inv255;
+	bool avx2 = cpu_has_avx2();
+	__m256i v_amask = avx2 ? _mm256_set1_epi32((int)0xFF000000u) : _mm256_setzero_si256();
+	for (int y = 0; y < h; y++) {
+		float *o = out + (size_t)y * out_stride * 4;
+		const uint8_t *s = src_rgba8 + (size_t)y * src_stride * 4;
+		const uint8_t *m = mask_g8 ? mask_g8 + (size_t)y * mask_stride : NULL;
+		int x = 0;
+		while (x < w) {
+			if (avx2 && x + 8 <= w) {
+				__m256i px8 = _mm256_loadu_si256((const __m256i *)(s + x * 4));
+				if (_mm256_testz_si256(px8, v_amask)) { x += 8; continue; }
+				int end = x + 8;
+				for (; x < end; x++) {
+					uint8_t sa = s[x * 4 + 3];
+					if (!sa) continue;
+					float as = m ? (float)sa * (float)m[x] * op_mask_scale : (float)sa * op_scale;
+					if (as <= 0.0f) continue;
+					float *ox = o + x * 4;
+					float sr = s[x * 4 + 0] * inv255, sg = s[x * 4 + 1] * inv255, sb = s[x * 4 + 2] * inv255;
+					if (as >= 1.0f) { ox[0] = sr; ox[1] = sg; ox[2] = sb; ox[3] = 1.0f; continue; }
+					float ab = ox[3];
+					if (ab <= 0.0f) { ox[0] = sr; ox[1] = sg; ox[2] = sb; ox[3] = as; continue; }
+					float ao = as + ab * (1.0f - as);
+					float inv = 1.0f / ao, f0 = (1.0f - as) * ab * inv, f1 = as * inv;
+					ox[0] = ox[0] * f0 + sr * f1;
+					ox[1] = ox[1] * f0 + sg * f1;
+					ox[2] = ox[2] * f0 + sb * f1;
+					ox[3] = ao;
+				}
+				continue;
+			}
+			uint8_t sa = s[x * 4 + 3];
+			if (sa) {
+				float as = m ? (float)sa * (float)m[x] * op_mask_scale : (float)sa * op_scale;
+				if (as > 0.0f) {
+					float *ox = o + x * 4;
+					float sr = s[x * 4 + 0] * inv255, sg = s[x * 4 + 1] * inv255, sb = s[x * 4 + 2] * inv255;
+					if (as >= 1.0f) { ox[0] = sr; ox[1] = sg; ox[2] = sb; ox[3] = 1.0f; }
+					else if (ox[3] <= 0.0f) { ox[0] = sr; ox[1] = sg; ox[2] = sb; ox[3] = as; }
+					else {
+						float ab = ox[3], ao = as + ab * (1.0f - as);
+						float inv = 1.0f / ao, f0 = (1.0f - as) * ab * inv, f1 = as * inv;
+						ox[0] = ox[0] * f0 + sr * f1;
+						ox[1] = ox[1] * f0 + sg * f1;
+						ox[2] = ox[2] * f0 + sb * f1;
+						ox[3] = ao;
+					}
+				}
+			}
+			x++;
+		}
+	}
+}
+
+void compose_fast_normal_tiles(const Layer *l, Rect sr, Rect r, float *out, bool masked) {
+	int w = rect_w(r);
+	Rect slr = rect_make(sr.x0 - l->ox, sr.y0 - l->oy, sr.x1 - l->ox, sr.y1 - l->oy);
+	float op = l->opacity * l->fill_opacity;
+	if (op <= 0.0f) return;
+	for (int ty = tile_of(slr.y0); ty <= tile_of(slr.y1 - 1); ty++) {
+		for (int tx = tile_of(slr.x0); tx <= tile_of(slr.x1 - 1); tx++) {
+			Tile *pt = surface_tile_get(&l->pixels, tx, ty);
+			if (!pt) continue;
+			Rect hit = rect_isect(tile_rect(tx, ty), slr);
+			int hw = rect_w(hit), hh = rect_h(hit);
+			if (hw <= 0 || hh <= 0) continue;
+			Tile *mt = masked ? surface_tile_get(&l->mask, tx, ty) : NULL;
+			float tile_op = op;
+			if (masked && !mt) {
+				if (l->mask.def[0] <= 0.0f) continue;
+				tile_op *= l->mask.def[0];
+			}
+			const uint8_t *ppx = tile_pin(pt);
+			const uint8_t *mpx = mt ? tile_pin(mt) : NULL;
+			int lx = hit.x0 - tx * TILE_SIZE, ly = hit.y0 - ty * TILE_SIZE;
+			int ox = hit.x0 + l->ox - r.x0, oy = hit.y0 + l->oy - r.y0;
+			compose_blend_rgba8_over_f32(out + ((size_t)oy * w + ox) * 4, w,
+				ppx + ((size_t)ly * TILE_SIZE + lx) * 4, TILE_SIZE,
+				mpx ? mpx + (size_t)ly * TILE_SIZE + lx : NULL, TILE_SIZE, hw, hh, tile_op);
+			if (mt) tile_unpin(mt);
+			tile_unpin(pt);
+			PC_COUNT(C_PIXELS_BLENDED, (int64_t)hw * hh);
+		}
+	}
 }

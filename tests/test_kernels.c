@@ -83,7 +83,39 @@ int main(void) {
 	}
 	check(worst_unpack < 1e-6f, "raster_unpack_rgba8_avx2 matches scalar within 1e-6");
 
-	/* 4. Verify parallel Gaussian & Box blur filters */
+	/* 4. Verify K2 compose_blend_rgba8_over_f32 (with and without 8-bit mask) vs generic float path */
+	{
+		float *out_k2 = xmalloc(n * 4 * sizeof(float));
+		float *out_gen = xmalloc(n * 4 * sizeof(float));
+		uint8_t *src8 = xmalloc(n * 4);
+		uint8_t *mask8 = xmalloc(n);
+		float *src_f = xmalloc(n * 4 * sizeof(float));
+		for (size_t i = 0; i < n; i++) {
+			out_k2[i * 4 + 0] = out_gen[i * 4 + 0] = (float)((i * 17) % 100) / 100.0f;
+			out_k2[i * 4 + 1] = out_gen[i * 4 + 1] = (float)((i * 31) % 100) / 100.0f;
+			out_k2[i * 4 + 2] = out_gen[i * 4 + 2] = (float)((i * 43) % 100) / 100.0f;
+			out_k2[i * 4 + 3] = out_gen[i * 4 + 3] = (i % 7 == 0) ? 0.0f : 0.6f;
+			bool blank_row = ((i / W) % 4 == 0);
+			src8[i * 4 + 0] = (uint8_t)((i * 23 + 7) & 255);
+			src8[i * 4 + 1] = (uint8_t)((i * 59 + 3) & 255);
+			src8[i * 4 + 2] = (uint8_t)((i * 97 + 11) & 255);
+			src8[i * 4 + 3] = blank_row ? 0 : (uint8_t)((i * 41) & 255);
+			mask8[i] = (uint8_t)((i * 67 + 13) & 255);
+			src_f[i * 4 + 0] = src8[i * 4 + 0] / 255.0f;
+			src_f[i * 4 + 1] = src8[i * 4 + 1] / 255.0f;
+			src_f[i * 4 + 2] = src8[i * 4 + 2] / 255.0f;
+			src_f[i * 4 + 3] = (src8[i * 4 + 3] / 255.0f) * (mask8[i] / 255.0f);
+		}
+		compose_blend_rgba8_over_f32(out_k2, W, src8, W, mask8, W, W, H, 0.73f);
+		compose_blend_normal_sse(out_gen, src_f, W, H, 0.73f);
+		uint8_t *q_k2 = xmalloc(n * 4), *q_gen = xmalloc(n * 4);
+		compose_store_premul_rgba8(q_k2, W, 0, 0, W, H, out_k2);
+		compose_store_premul_rgba8(q_gen, W, 0, 0, W, H, out_gen);
+		check(memcmp(q_k2, q_gen, n * 4) == 0, "K2 compose_blend_rgba8_over_f32 (masked) matches generic 8-bit exact");
+		xfree(q_k2); xfree(q_gen); xfree(out_k2); xfree(out_gen); xfree(src8); xfree(mask8); xfree(src_f);
+	}
+
+	/* 5. Verify parallel Gaussian & Box blur filters */
 	float *fout = xmalloc(n * 4 * sizeof(float));
 	FilterParams fp = { FILTER_GAUSSIAN_BLUR, 2.5f, 0.0f, 0.0f, 1, false, false };
 	FilterPass pass = { out_ref, fout, W, H, 0, 0, W, H, 0, 0 };

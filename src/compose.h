@@ -29,8 +29,12 @@ float *compose_scratch(size_t nfloats);
  * differential gate that compares both paths. */
 void compose_set_cover_skip(bool on);
 void compose_set_layer_subrect(bool on);
+void compose_set_fast_normal(bool on);
 void compose_set_in_refine(bool on);
 void compose_blend_normal_sse(float *out, const float *src, int w, int h, float opacity);
+void compose_blend_rgba8_over_f32(float *out, int out_stride, const uint8_t *src_rgba8, int src_stride,
+	const uint8_t *mask_g8, int mask_stride, int w, int h, float opacity);
+void compose_fast_normal_tiles(const Layer *l, Rect sr, Rect r, float *out, bool masked);
 void compose_store_premul_rgba8(uint8_t *base, int stride, int ox, int oy, int w, int h, const float *buf);
 
 #define MIP_MAX 16
