@@ -791,3 +791,10 @@ bool plat_gpu_read_view_rgba(PlatGpu *g, int w, int h, float *out_rgba) {
 	LeaveCriticalSection(&g->lock);
 	return ok;
 }
+
+bool plat_gpu_raw(PlatGpu *g, void **out_dev, void **out_ctx) {
+	if (!g || !g->dev || !g->ctx) return false;
+	if (out_dev) *out_dev = (void *)g->dev;
+	if (out_ctx) *out_ctx = (void *)g->ctx;
+	return true;
+}

@@ -158,6 +158,22 @@ bool plat_gpu_read_view_rgba(PlatGpu *g, int w, int h, float *out_rgba);
 PlatGpu *plat_gpu_create_on_device(void *d3d11_device, void *d3d11_context);
 void *plat_gpu_view_srv(PlatGpu *g);
 PlatGpu *plat_present_gpu(void);
+bool plat_gpu_raw(PlatGpu *g, void **out_dev, void **out_ctx);
+
+/* G1 (CPHOTO_GPU_DRAG): GPU drag overlay (BELOW + moved(offset/quad) + ABOVE). */
+typedef struct {
+	int w, h;
+	int mov_w, mov_h;
+	float inv_mat[6];  /* dst (x,y) -> moved (u,v): u = m[0]*x + m[1]*y + m[2], v = m[3]*x + m[4]*y + m[5] */
+	float opacity;
+	bool has_above;
+	bool has_mask;
+	bool bilinear;
+} PlatGpuDragParams;
+bool plat_gpu_drag_compose(PlatGpu *g, const PlatGpuDragParams *dp,
+                           const float *below_rgba, const float *moved_rgba,
+                           const float *moved_mask, const float *above_rgba,
+                           float *out_rgba);
 
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */

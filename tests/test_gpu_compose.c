@@ -174,6 +174,47 @@ int main(void) {
 		xfree(fit_gpu);
 		doc_free(big);
 
+		/* G1: GPU drag overlay (BELOW + moved(offset) + ABOVE) vs CPU drag frame */
+		Document *gd = doc_new(W, H, MODE_RGB, SAMPLE_U8, NULL, "g1");
+		fill_pattern_layer(doc_layer_mut(gd, 0), W, H, 10);
+		Layer gmov, gabv;
+		layer_init(&gmov, gd, "Moved");
+		fill_pattern_layer(&gmov, W, H, 20);
+		gmov.opacity = 0.7f;
+		doc_insert_layer(gd, gd->nlayers, &gmov);
+		layer_init(&gabv, gd, "Above");
+		fill_pattern_layer(&gabv, W, H, 30);
+		gabv.opacity = 0.5f;
+		doc_insert_layer(gd, gd->nlayers, &gabv);
+
+		float *below_b = xcalloc((size_t)W * H * 4, sizeof(float));
+		float *moved_b = xcalloc((size_t)W * H * 4, sizeof(float));
+		float *above_b = xcalloc((size_t)W * H * 4, sizeof(float));
+		float *drag_gpu = xcalloc((size_t)W * H * 4, sizeof(float));
+		float *drag_cpu = xcalloc((size_t)W * H * 4, sizeof(float));
+		surface_read_rgba_region(&gd->layers[0]->pixels, r, below_b);
+		surface_read_rgba_region(&gd->layers[1]->pixels, r, moved_b);
+		surface_read_rgba_region(&gd->layers[2]->pixels, r, above_b);
+		for (int i = 0; i < W * H; i++) above_b[i * 4 + 3] *= gd->layers[2]->opacity;
+
+		int dx = 13, dy = -7;
+		doc_layer_mut(gd, 1)->ox = dx;
+		doc_layer_mut(gd, 1)->oy = dy;
+		compose_ref_region(gd, r, 0, drag_cpu);
+
+		PlatGpuDragParams dp = { 0 };
+		dp.w = W; dp.h = H; dp.mov_w = W; dp.mov_h = H;
+		dp.inv_mat[0] = 1.0f; dp.inv_mat[1] = 0.0f; dp.inv_mat[2] = (float)(-dx);
+		dp.inv_mat[3] = 0.0f; dp.inv_mat[4] = 1.0f; dp.inv_mat[5] = (float)(-dy);
+		dp.opacity = gd->layers[1]->opacity;
+		dp.has_above = true;
+		bool g1_ok = plat_gpu_drag_compose(vg, &dp, below_b, moved_b, NULL, above_b, drag_gpu);
+		float g1_diff = max_diff(drag_cpu, drag_gpu, (size_t)W * H * 4);
+		snprintf(msg, sizeof msg, "G1 GPU drag overlay matches CPU drag frame (diff %.6f <= 1/255)", g1_diff);
+		check(g1_ok && g1_diff <= (1.0f / 255.0f), msg);
+		xfree(below_b); xfree(moved_b); xfree(above_b); xfree(drag_gpu); xfree(drag_cpu);
+		doc_free(gd);
+
 		plat_gpu_destroy(vg);
 	}
 
