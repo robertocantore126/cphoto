@@ -38,7 +38,7 @@ static int sorted_zones(ZoneSite **out, int cap) {
 void app_draw_hud(App *a) {
 	Ui *u = &a->ui;
 	Fb *fb = &u->fb;
-	int w = S(u, 520), h = S(u, 645);
+	int w = S(u, 520), h = S(u, 665);
 	Rect p = rect_xywh(a->canvas_r.x1 - w - S(u, 10), a->canvas_r.y0 + S(u, 10), w, h);
 	fb_set_clip(fb, a->canvas_r);
 	fill_rrect(fb, p, u->t.radius * 2, rgba(20, 20, 20, 225));
@@ -48,6 +48,8 @@ void app_draw_hud(App *a) {
 	snprintf(t, sizeof t, "frame %.2f ms   input latency %.2f ms   %s", a->frame_ms, trace_gauge_last(G_INPUT_LATENCY_MS),
 		trace_capture_active() ? "\xE2\x97\x8F REC" : "");
 	y = hud_line(a, p, y, t, hi);
+	app_state_describe(a, t, sizeof t); /* overlay, gesture, edit mode, ticks (app_state.c) */
+	y = hud_line(a, p, y, t, lo);
 
 	y = hud_line(a, p, y + S(u, 4), "ZONES (last frame)          ms    calls     max    avg    peak", head);
 	ZoneSite *z[HUD_ZONES];

@@ -382,12 +382,12 @@ bool app_extra_options_bar(App *a, Rect bar, int x) {
 bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods) {
 	(void)pressure;
 	if (button == 2 && (mods & KMOD_CTRL)) {
-		a->canvas_drag = false;
+		a->gesture = GESTURE_NONE;
 		app_command(a, "edit.freeTransform");
 		return true;
 	}
 	if (button == 2 && cphoto_env_on("CPHOTO_CONTEXT_MENU")) {
-		a->canvas_drag = false;
+		a->gesture = GESTURE_NONE;
 		app_canvas_context_menu(a, sx, sy);
 		return true;
 	}
@@ -446,7 +446,3 @@ LPCWSTR app_extra_cursor(App *a, bool modal) {
 	return app_crop_cursor(a);
 }
 
-void app_extra_frame_sync(App *a) {
-	app_transform_sync(a);
-	app_crop_sync(a);
-}

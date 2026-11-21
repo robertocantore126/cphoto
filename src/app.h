@@ -34,6 +34,15 @@ typedef struct {
 #define LAYER_ROW_H 32
 #define LAYER_SUBROW_H 20
 
+/* What a press on the canvas is doing until its release (app_state.c, docs/STATE-MACHINES.md).
+ * TOOL covers the active tool and the canvas extras (transform, crop, type, guides, shapes, pen,
+ * gradient), and stays set between clicks of a polygonal lasso. One value, so two gestures can
+ * never both be live. */
+typedef enum { GESTURE_NONE, GESTURE_TOOL, GESTURE_PAN, GESTURE_ROTATE, GESTURE_ZOOM, GESTURE_COUNT } CanvasGesture;
+
+/* The modal edit sitting over the document, derived from each mode's state (app_edit_mode). */
+typedef enum { EDIT_NONE, EDIT_TRANSFORM, EDIT_CROP, EDIT_TYPE, EDIT_COUNT } EditMode;
+
 typedef struct App {
 	Ui ui;
 	Session s;
@@ -45,9 +54,8 @@ typedef struct App {
 	bool view_fitted;
 	Rect canvas_r;
 
-	/* canvas pointer */
-	bool canvas_drag;
-	bool hand_drag, zoom_drag;
+	/* canvas pointer: set only in app_canvas_press / app_canvas_release / app_canvas_gesture_end */
+	CanvasGesture gesture;
 	double hand_sx, hand_sy, pan0x, pan0y;
 	bool space;
 	bool pen_active;
@@ -183,7 +191,6 @@ typedef struct App {
 
 	/* M3-D: rotated canvas navigation & Windows Ink pen */
 	double view_angle;
-	bool rot_drag;
 
 	/* PF2.1: dirty-chrome tracking for partial UI redraw */
 	bool dirty_chrome, chrome_valid, chrome_overlay_prev;
@@ -268,6 +275,8 @@ void app_type_panel_paragraph(App *a, Rect body);
 bool app_search_key(App *a, int vk, int mods);
 bool app_search_char(App *a, wchar_t c);
 bool app_search_press(App *a, int sx, int sy, int button);
+bool app_search_is_open(const App *a);
+bool app_search_at(const App *a, int sx, int sy);
 void app_search_draw_overlay(App *a);
 
 bool app_shapes_options_bar(App *a, Rect bar, int x);
@@ -322,7 +331,6 @@ bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int m
 bool app_extra_canvas_release(App *a, int sx, int sy, int mods);
 void app_extra_overlays(App *a);
 LPCWSTR app_extra_cursor(App *a, bool modal);
-void app_extra_frame_sync(App *a);
 
 bool app_crop_pending(const App *a);
 void app_crop_cancel(App *a);
@@ -383,10 +391,13 @@ void gui_opts_init(void);
 void gui_options_bar(App *a, Rect bar);
 void gui_opts_overlay(App *a);
 bool gui_opts_takes_press(App *a);
+bool gui_opts_popover_open(App *a);
 bool gui_opts_popover_at(App *a, int x, int y);
 void gui_opts_paint_overlay(App *a);
+bool gui_opts_paint_popover_open(App *a);
 bool gui_opts_paint_popover_at(App *a, int x, int y);
 void gui_opts_grad_overlay(App *a);
+bool gui_opts_grad_popover_open(App *a);
 bool gui_opts_grad_popover_at(App *a, int x, int y);
 int gui_grad_editor(App *a, uint32_t id_base, Rect r, FxGradient *g, bool *changed, bool *commit);
 void app_open_color_for(App *a, float *rgb, int return_dialog);
@@ -462,9 +473,21 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 void app_canvas_motion(App *a, double sx, double sy, float pressure, int mods);
 void app_canvas_release(App *a, int sx, int sy, int mods);
 bool app_canvas_wants(App *a, int sx, int sy);
-/* The canvas is what the pointer is over: no dialog, popup, menu or options popover covers it.
- * The brush outline, the OS cursor, the wheel and canvas presses all ask this one question. */
+void app_canvas_gesture_end(App *a);      /* drop the gesture without a release (document switch) */
+
+/* app_state.c: the interaction state in one place (docs/STATE-MACHINES.md) */
+/* The canvas is what the pointer is over: no overlay covers it. The brush outline, the OS cursor,
+ * the wheel and canvas presses all ask this one question. */
 bool app_canvas_hover(App *a, int sx, int sy);
+const char *app_overlay_at(App *a, int x, int y); /* the overlay owning the point, or NULL */
+const char *app_overlay_open(App *a);             /* the first overlay open, or NULL */
+bool app_overlay_needs_chrome(App *a);            /* one drawn over the chrome is open */
+const char *app_gesture_name(CanvasGesture g);
+EditMode app_edit_mode(App *a);
+const char *app_edit_mode_name(EditMode m);
+void app_edit_sync(App *a);                       /* each frame: modes end when their doc/layer/tool goes */
+bool app_wants_ticks(App *a);                     /* keep the 120 ms frame timer running */
+void app_state_describe(App *a, char *buf, size_t cap);
 void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal);
 bool app_key(App *a, int vk, int mods);   /* global shortcuts; true if handled */
 void app_key_up(App *a, int vk);

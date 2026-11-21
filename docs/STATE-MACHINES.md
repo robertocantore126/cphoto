@@ -35,17 +35,20 @@ cursor over them, and a click on a preset or a flyout row painted a dab on the c
 The flyout is drawn by the chrome pass, which was skipped while the mouse was over the canvas,
 so the canvas repainted over it. It now counts in `need_chrome` / `chrome_overlay_prev`.
 
-**Still implicit:** a new overlay still has to be added by hand to `app_canvas_hover`,
-`need_chrome`, `chrome_overlay_prev` and the Esc chain. See recommendation R2.
+**Status (R2 done, branch `dev`):** the overlays are one table, `OVERLAYS[]` in `src/app_state.c`.
+Each row has a name, `open(a)`, `at(a, x, y)` (NULL = modal, owns the whole window) and whether
+it is drawn over the chrome. `app_canvas_hover`, `need_chrome` and `chrome_overlay_prev` all read
+that table, so **a new overlay is one row there.** The Find box joined it: before, its `<` `>` `x`
+buttons could never be clicked because the canvas took the press and `app_search_press`
+swallowed it. Esc is still handled by each overlay itself, because the order of those handlers
+is part of the behaviour.
 
 ## B. Canvas gesture: what a press-drag on the canvas is doing
 
 | Field | Where | Meaning |
 |---|---|---|
-| `App.canvas_drag` | app.c, app_crop.c, app_image.c, app_transform.c | the canvas owns the capture; cleared at 12 sites in 4 files |
-| `App.hand_drag`, `space` | app.c | panning (Hand tool or Space held) |
-| `App.zoom_drag`, `scrubby_zoom`, `zoom_moved` | app.c | Zoom tool drag vs click |
-| `App.rot_drag` | app.c | Rotate View |
+| `App.gesture` (`CanvasGesture`: NONE, TOOL, PAN, ROTATE, ZOOM) | app.c only | the canvas owns the capture, and for what. Replaced `canvas_drag`, `hand_drag`, `zoom_drag`, `rot_drag` (R3) |
+| `App.space`, `scrubby_zoom`, `zoom_moved` | app.c | Space held; Zoom tool drag vs click |
 | `App.nav_drag` | Navigator panel | panning from the panel |
 | `App.alt_eyedropper`, `alt_prev_tool` | app.c, main.c | temporary eyedropper while Alt is held |
 | `App.pen_active`, `pen_eraser_active`, `pen_prev_tool`; `main.c g_pen_ui` | main.c | pen contact, eraser end swaps the tool, pen started on UI |
@@ -56,8 +59,11 @@ so the canvas repainted over it. It now counts in `need_chrome` / `chrome_overla
 | crop `drag` (`CropDragKind`) | app_crop.c | the only gesture with an enum |
 | type `dragging_sel` | app_type.h | text selection drag |
 
-**Invariant:** at most one of these is set, and `canvas_drag` is true iff one is. Nothing
-asserts it. The 2026-11-20 "tools not selectable" bug was this machine (`Ui.active` cleared by
+**Invariant:** at most one gesture is live. Since R3 the App-level ones are one enum, so the
+compiler enforces it; it is written only in `app_canvas_press`, `app_canvas_release` and
+`app_canvas_gesture_end` (the old flag was written at 12 sites in 4 files). The engine-level and
+mode-level drags below it (`Session.dragging`, `g_tf.dragging`, crop `drag`, type
+`dragging_sel`) only happen inside a TOOL gesture. The 2026-11-20 "tools not selectable" bug was this machine (`Ui.active` cleared by
 WM_CAPTURECHANGED during our own release).
 
 ## C. Edit sessions: modes that sit over the document until committed
@@ -75,13 +81,18 @@ WM_CAPTURECHANGED during our own release).
 | Filter preview | `f_preview`, `f_snap_active/buf/mask` | the dialog closing |
 | Colour picker round trip | `dlg_color_ptr`, `dlg_color_return`, `dlg_color_dirty` | OK/Cancel returns to `dlg_color_return` |
 | Fade | `Session.fade_eligible`, `fade_layer_id`; `engine.c g_fade_arm` | the next edit |
-| Move set | `Session.move_group`, `move_page_only`, `move_idx/move_n` | tool up |
+| Move set | `Session.move_group`, `move_idx/move_n` | tool up |
 | Layer multi-select | `Document.multi_owner` == active layer id | any code that changes `d->active` (ownership by id equality) |
 
-**Invariant:** at most one modal edit session (transform, crop, type) is live, and each one ends
-when its document, layer or tool goes away. Each mode checks this differently (`doc_id`
-compare, `type_check_alive`, `tool_at_open`, history serial). Nothing guarantees that a new entry
-point, such as a menu command, a slide switch or a file open, ends all of them.
+**Invariant:** each modal edit (transform, crop, type) ends when its document, layer or tool goes
+away.
+
+**Status (R4 done):** `app_edit_mode(a)` names the live one (`EditMode`). It is derived from each
+mode's own state, never stored, so there is no copy to drift. `app_edit_sync(a)` runs once per
+frame and lets every mode check itself. Type editing joined it: before, it checked only on its
+next key or click, so after a tool switch or a closed document it stayed live, with its caret
+timer running, until then. It now commits or drops on the next frame. The other modes in the
+table are dialog-scoped or single-gesture and need no slot.
 
 ## D. Background lifecycles
 
@@ -93,8 +104,10 @@ point, such as a menu command, a slide switch or a file open, ends all of them.
 | Spill/scratch | `SpillStats.active/paused`, `spill.c g_backoff_ms`, `g_thread` |
 | Frame pump | `App.ants_timer`: `app_tick` runs only while it is on, so any background work that needs ticks must keep it on (selection, drag, thumbs, ui_hold) |
 
-**Invariant:** something keeps frames coming while any background result is pending. Today
-that is an OR spread over `update_ants_timer()` callers.
+**Invariant:** something keeps frames coming while any background result is pending.
+
+**Status (R5 done):** `app_wants_ticks(a)` in app_state.c is that list. main.c's timer only asks it,
+so work that waits on a tick adds one term there.
 
 ## E. Frame/redraw validity
 
@@ -116,20 +129,18 @@ Deleted 2026-11-21 so nobody sets it expecting an effect.
 
 ---
 
-## Recommendations, in order of value per risk
+## Where the state is now (branch `dev`)
 
-- **R1 (done).** `app_canvas_hover`: one answer to "does the canvas own the pointer here".
-- **R2. Overlay registry.** Each overlay registers `{ is_open, covers(x,y), close }`, and one table
-  drives `app_canvas_hover`, `need_chrome`, `chrome_overlay_prev` and Esc. Adding an overlay then
-  means one line, not four places to remember. This removes the bug class from section A.
-- **R3. `CanvasGesture` enum** in App (`NONE, TOOL, HAND, ZOOM, ROTATE, NAV, TRANSFORM, CROP,
-  TYPE_SELECT`) with `gesture_begin/end`, replacing the drag booleans. Set `canvas_drag` in one
-  place and assert one gesture at a time in debug builds.
-- **R4. One edit-session slot** (`EDIT_NONE, TRANSFORM, CROP, TYPE`) with `app_end_edit(reason)`
-  called from command dispatch, document switch, slide switch and tool switch. Each mode keeps
-  its own data; only "which mode is live, and end it" is centralised.
-- **R5. Explicit frame pump:** `app_wants_ticks(a)` returns the OR that `update_ants_timer`
-  computes today, in one function that background features add to.
+| Question | Answer in | Notes |
+|---|---|---|
+| Does the canvas own the pointer at (x, y)? | `app_canvas_hover` | R1 (on main) |
+| Which overlay is open, or under (x, y)? | `app_overlay_open`, `app_overlay_at`, `OVERLAYS[]` | R2: add a row for a new overlay |
+| What is the press on the canvas doing? | `App.gesture`, `app_gesture_name` | R3 |
+| Which modal edit is live? | `app_edit_mode`, `app_edit_sync` | R4 |
+| Does anything need ticks? | `app_wants_ticks` | R5 |
+| All of the above, as one line | `app_state_describe`, shown in the F12 HUD | for screenshots, traces and agents |
 
-R2 to R5 touch main.c and the input path, which no gate covers ("Gates don't cover main.c").
-Each should land on its own and be checked in the running app.
+Not done, on purpose: a shared Esc chain (handler order is part of the behaviour) and a debug
+assertion that an engine drag only happens inside a TOOL gesture (cheap; add it if a bug shows up
+there). Gates link only the engine, so none of this is covered by a gate. Each change has to be
+checked in the running app.

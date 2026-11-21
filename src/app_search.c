@@ -154,11 +154,18 @@ static Rect search_box_rect(const App *a) {
 	return rect_xywh(x1 - w, y0, w, h);
 }
 
-bool app_search_press(App *a, int sx, int sy, int button) {
-	if (!g_search.open || button != 0) return false;
+bool app_search_is_open(const App *a) { return g_search.open && a->s.doc; }
+
+/* The box is an overlay (app_state.c): over it the canvas does not take the press, so its
+ * < > x buttons get it. app_search_press stays as a backstop for any other route in. */
+bool app_search_at(const App *a, int sx, int sy) {
+	if (!app_search_is_open(a)) return false;
 	Rect r = search_box_rect(a);
-	if (sx < r.x0 || sx > r.x1 || sy < r.y0 || sy > r.y1) return false;
-	return true;
+	return sx >= r.x0 && sx <= r.x1 && sy >= r.y0 && sy <= r.y1;
+}
+
+bool app_search_press(App *a, int sx, int sy, int button) {
+	return button == 0 && app_search_at(a, sx, sy);
 }
 
 static void stroke_box(Fb *fb, Rect r, Color c) {

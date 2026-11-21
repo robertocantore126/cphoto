@@ -595,7 +595,7 @@ static void brush_cursor(App *a) {
 	Session *s = &a->s;
 	Fb *fb = &a->ui.fb;
 	BrushSettings *b = session_brush(s);
-	bool painting_tool = b && !a->space && !a->hand_drag && !(a->ui.mods & KMOD_ALT && s->tool != TOOL_ERASER);
+	bool painting_tool = b && !a->space && a->gesture != GESTURE_PAN && !(a->ui.mods & KMOD_ALT && s->tool != TOOL_ERASER);
 	if (!painting_tool || !app_canvas_hover(a, a->ui.mx, a->ui.my)) return;
 	/* PhotoCraft cursor_outline: black 160 outside, white 235 inside */
 	float r = (float)(b->size * a->zoom * 0.5);

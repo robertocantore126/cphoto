@@ -534,7 +534,6 @@ bool app_transform_press(App *a, int sx, int sy, int button, int mods) {
 	g_tf.drag_start[0] = dx; g_tf.drag_start[1] = dy;
 	memcpy(g_tf.quad0, g_tf.quad, sizeof g_tf.quad0);
 	memcpy(g_tf.pivot0, g_tf.pivot, sizeof g_tf.pivot0);
-	a->canvas_drag = true;
 	return true;
 }
 
@@ -553,7 +552,6 @@ bool app_transform_release(App *a, int sx, int sy, int mods) {
 	TfHitKind hk = g_tf.drag_hit.kind;
 	bool moved = g_tf.drag_moved;
 	g_tf.dragging = false;
-	a->canvas_drag = false;
 	if ((moved && hk != TF_HIT_PIVOT) || (hk == TF_HIT_OUTSIDE && !moved))
 		app_transform_commit(a);
 	return true;

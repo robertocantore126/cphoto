@@ -119,8 +119,7 @@ void app_init(App *a, HWND hwnd, float scale) {
 void app_after_document(App *a) {
 	a->view_fitted = false;
 	a->view_angle = 0.0;
-	a->rot_drag = false;
-	a->zoom_drag = false;
+	if (a->gesture == GESTURE_ROTATE || a->gesture == GESTURE_ZOOM) app_canvas_gesture_end(a);
 	a->zoom_moved = false;
 	a->fx_drag_src = -1;
 	a->last_reveal_doc_id = 0;
@@ -270,14 +269,14 @@ void app_frame(App *a) {
 	uint64_t cur_doc = a->s.doc ? a->s.doc->id : 0;
 	bool need_chrome = !a->chrome_valid || a->dirty_chrome || a->chrome_overlay_prev ||
 		W != a->chrome_w || H != a->chrome_h || a->theme != a->chrome_theme ||
-		modal || ui_popup_open(u) || gui_menu_open() || gui_tools_flyout_open() || a->hud || a->job_active || a->thumbs_pending ||
+		modal || app_overlay_needs_chrome(a) || a->hud || a->job_active || a->thumbs_pending ||
 		u->pressed || u->released || u->down || u->active != 0 || u->wheel != 0.0f || u->nkeys > 0 || u->nchars > 0 || u->focus != 0 ||
 		cur_doc != a->chrome_doc_id || a->s.edit_serial != a->chrome_serial || a->s.tool != a->chrome_tool ||
 		(!rect_contains(a->canvas_r, u->mx, u->my) && u->mx > -5000);
 
 	fb_set_clip(fb, a->canvas_r);
+	app_edit_sync(a);
 	if (a->s.doc) {
-		app_extra_frame_sync(a);
 		if (!a->view_fitted) app_fit(a);
 		app_render_canvas(a);
 		app_draw_overlays(a);
@@ -302,7 +301,7 @@ void app_frame(App *a) {
 		app_context_menu_poll(a);
 		ui_draw_popup(u);
 	}
-	a->chrome_overlay_prev = modal || ui_popup_open(u) || gui_menu_open() || gui_tools_flyout_open() || a->hud;
+	a->chrome_overlay_prev = modal || app_overlay_needs_chrome(a) || a->hud;
 	if (modal) {
 		u->pressed = sv_pressed; u->released = sv_released; u->dbl = sv_dbl;
 		u->wheel = sv_wheel; u->nkeys = sv_nkeys; u->nchars = sv_nchars;
@@ -317,7 +316,7 @@ void app_frame(App *a) {
 		if (xc) u->cursor = xc;
 		else if (!modal && app_canvas_hover(a, u->mx, u->my)) {
 			Tool t = a->s.tool;
-			if (a->space || a->hand_drag || t == TOOL_HAND) u->cursor = IDC_SIZEALL;
+			if (a->space || a->gesture == GESTURE_PAN || t == TOOL_HAND) u->cursor = IDC_SIZEALL;
 			else if (t == TOOL_MOVE || (t == TOOL_ROTATE_VIEW && cphoto_env_on("CPHOTO_VIEW_NAV"))) u->cursor = IDC_SIZEALL;
 			else if (t == TOOL_EYEDROPPER || t == TOOL_BUCKET || t == TOOL_GRADIENT || t == TOOL_RECT_MARQUEE ||
 				t == TOOL_ELLIPSE_MARQUEE || t == TOOL_LASSO || t == TOOL_POLY_LASSO ||
@@ -334,11 +333,6 @@ void app_frame(App *a) {
 
 /* ---------------- input ---------------- */
 
-bool app_canvas_hover(App *a, int sx, int sy) {
-	return a->s.doc && !a->dialog && !ui_popup_open(&a->ui) && !gui_menu_open() &&
-		rect_contains(a->canvas_r, sx, sy) && !gui_opts_popover_at(a, sx, sy) && !gui_tools_flyout_at(sx, sy);
-}
-
 bool app_canvas_wants(App *a, int sx, int sy) {
 	return app_canvas_hover(a, sx, sy) && a->ui.focus == 0;
 }
@@ -348,10 +342,10 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 	cache_async_wait(&a->s.cache);
 	if (app_transform_busy(a)) app_transform_wait(a); /* a stroke must not land on the preview */
 	Session *s = &a->s;
-	a->canvas_drag = true;
+	a->gesture = GESTURE_TOOL; /* narrowed below; NONE again if the press finished at once */
 	a->pen_active = pen;
 	if (button == 1 || a->space || s->tool == TOOL_HAND) { /* middle button, Space or Hand: pan */
-		a->hand_drag = true;
+		a->gesture = GESTURE_PAN;
 		a->hand_sx = sx;
 		a->hand_sy = sy;
 		a->pan0x = a->panx;
@@ -360,14 +354,14 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 	}
 	if (s->tool == TOOL_ROTATE_VIEW && button == 0 && cphoto_env_on("CPHOTO_VIEW_NAV")) {
 		double cx = (a->canvas_r.x0 + a->canvas_r.x1) * 0.5, cy = (a->canvas_r.y0 + a->canvas_r.y1) * 0.5;
-		a->rot_drag = true;
+		a->gesture = GESTURE_ROTATE;
 		a->rot_start_mouse_ang = atan2(sy - cy, sx - cx);
 		a->rot_start_view_ang = a->view_angle;
 		return true;
 	}
 	if (s->tool == TOOL_ZOOM) {
 		if (button == 0 && a->scrubby_zoom && cphoto_env_on("CPHOTO_VIEW_NAV")) {
-			a->zoom_drag = true;
+			a->gesture = GESTURE_ZOOM;
 			a->zoom_moved = false;
 			a->zoom_sx = sx;
 			a->zoom_sy = sy;
@@ -376,21 +370,26 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 		}
 		if (mods & KMOD_ALT) zoom_step(a, -1, sx, sy);
 		else zoom_step(a, 1, sx, sy);
-		a->canvas_drag = false;
+		a->gesture = GESTURE_NONE;
 		return true;
 	}
 	if (app_extra_canvas_press(a, sx, sy, button, pressure, mods)) return true;
-	if (button != 0) { a->canvas_drag = false; return true; }
+	if (button != 0) { a->gesture = GESTURE_NONE; return true; }
 	double dx, dy;
 	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
 	tool_down(s, dx, dy, pressure, mods);
-	if (!s->dragging && !s->poly_active) a->canvas_drag = false;
+	if (!s->dragging && !s->poly_active) a->gesture = GESTURE_NONE;
 	return true;
+}
+
+void app_canvas_gesture_end(App *a) {
+	a->gesture = GESTURE_NONE;
+	a->zoom_moved = false;
 }
 
 void app_canvas_motion(App *a, double sx, double sy, float pressure, int mods) {
 	if (!a->s.doc) return;
-	if (a->hand_drag) {
+	if (a->gesture == GESTURE_PAN) {
 		double dsx = sx - a->hand_sx, dsy = sy - a->hand_sy;
 		if (a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV")) {
 			double c = cos(a->view_angle), s = sin(a->view_angle);
@@ -401,7 +400,7 @@ void app_canvas_motion(App *a, double sx, double sy, float pressure, int mods) {
 		a->pany = a->pan0y - dsy / a->zoom;
 		return;
 	}
-	if (a->rot_drag) {
+	if (a->gesture == GESTURE_ROTATE) {
 		double cx = (a->canvas_r.x0 + a->canvas_r.x1) * 0.5, cy = (a->canvas_r.y0 + a->canvas_r.y1) * 0.5;
 		double ang = a->rot_start_view_ang + (atan2(sy - cy, sx - cx) - a->rot_start_mouse_ang);
 		const double pi = 3.14159265358979323846;
@@ -411,7 +410,7 @@ void app_canvas_motion(App *a, double sx, double sy, float pressure, int mods) {
 		a->view_angle = ang;
 		return;
 	}
-	if (a->zoom_drag) {
+	if (a->gesture == GESTURE_ZOOM) {
 		if (!a->zoom_moved && (fabs(sx - a->zoom_sx) + fabs(sy - a->zoom_sy)) > 3.0) a->zoom_moved = true;
 		if (a->zoom_moved) {
 			double factor = exp((sx - a->zoom_sx) * 0.008);
@@ -426,14 +425,11 @@ void app_canvas_motion(App *a, double sx, double sy, float pressure, int mods) {
 }
 
 void app_canvas_release(App *a, int sx, int sy, int mods) {
-	if (a->hand_drag) { a->hand_drag = false; a->canvas_drag = false; return; }
-	if (a->rot_drag) { a->rot_drag = false; a->canvas_drag = false; return; }
-	if (a->zoom_drag) {
-		if (!a->zoom_moved) zoom_step(a, (mods & KMOD_ALT) ? -1 : 1, a->zoom_sx, a->zoom_sy);
-		a->zoom_drag = false; a->zoom_moved = false; a->canvas_drag = false; return;
-	}
-	if (!a->canvas_drag) return;
-	a->canvas_drag = false;
+	CanvasGesture g = a->gesture;
+	if (g == GESTURE_NONE) return;
+	if (g == GESTURE_ZOOM && !a->zoom_moved) zoom_step(a, (mods & KMOD_ALT) ? -1 : 1, a->zoom_sx, a->zoom_sy);
+	app_canvas_gesture_end(a);
+	if (g != GESTURE_TOOL) return;
 	if (app_extra_canvas_release(a, sx, sy, mods)) return;
 	if (a->s.doc) {
 		double dx, dy;
@@ -617,7 +613,7 @@ bool app_key(App *a, int vk, int mods) {
 		return false;
 	}
 	if (alt && vk == VK_BACK) { app_command(a, "edit.fillForeground"); return true; }
-	if (vk == VK_MENU && !ctrl && !shift && !a->canvas_drag && !a->alt_eyedropper && cphoto_env_on("CPHOTO_ALT_EYEDROP") &&
+	if (vk == VK_MENU && !ctrl && !shift && a->gesture == GESTURE_NONE && !a->alt_eyedropper && cphoto_env_on("CPHOTO_ALT_EYEDROP") &&
 		(s->tool == TOOL_BRUSH || s->tool == TOOL_PENCIL || s->tool == TOOL_ERASER || s->tool == TOOL_BUCKET || s->tool == TOOL_GRADIENT)) {
 		a->alt_prev_tool = s->tool;
 		a->alt_eyedropper = true;

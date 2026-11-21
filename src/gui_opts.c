@@ -23,7 +23,9 @@ void gui_opts_overlay(App *a) {
 }
 
 /* The options-bar popovers (brush presets, gradient picker) hang below the bar over the canvas
- * but are not ui popups: every canvas check must ask this too (see app_canvas_hover). */
+ * but are not ui popups: they are listed in app_state.c's overlay table. */
+bool gui_opts_popover_open(App *a) { return gui_opts_paint_popover_open(a) || gui_opts_grad_popover_open(a); }
+
 bool gui_opts_popover_at(App *a, int x, int y) {
 	return gui_opts_paint_popover_at(a, x, y) || gui_opts_grad_popover_at(a, x, y);
 }

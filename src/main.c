@@ -171,11 +171,7 @@ static void open_progress(void *ctx, float frac, const char *what) {
 }
 
 static void update_ants_timer(void) {
-	Session *s = &g_app.s;
-	/* also while a toolbox button is held: its flyout opens after a long press with no input */
-	bool want = (s->doc && (s->doc->has_selection || s->dragging || s->poly_active || cache_bg_pending(&s->cache) ||
-			cache_refine_pending(&s->cache))) ||
-		g_app.ui_hold || g_app.thumbs_pending || g_app.job_active || app_transform_busy(&g_app) || app_type_editing();
+	bool want = app_wants_ticks(&g_app); /* what needs ticks is listed there (app_state.c) */
 	if (want != g_app.ants_timer) {
 		if (want) SetTimer(g_hwnd, ANTS_TIMER, 120, NULL);
 		else KillTimer(g_hwnd, ANTS_TIMER);
@@ -256,7 +252,7 @@ static LRESULT handle_pointer(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		return DefWindowProcW(hwnd, msg, wp, lp);
 	}
 	if (msg == WM_POINTERUPDATE) {
-		if (g_pen_ui || !g_app.canvas_drag) return DefWindowProcW(hwnd, msg, wp, lp);
+		if (g_pen_ui || g_app.gesture == GESTURE_NONE) return DefWindowProcW(hwnd, msg, wp, lp);
 		UINT32 count = 0;
 		POINTER_PEN_INFO hist[64];
 		count = 64;
@@ -344,7 +340,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		u->mx = x;
 		u->my = y;
 		u->mods = key_mods();
-		if (a->canvas_drag && !a->pen_active) app_canvas_motion(a, x, y, 1.0f, u->mods);
+		if (a->gesture != GESTURE_NONE && !a->pen_active) app_canvas_motion(a, x, y, 1.0f, u->mods);
 		note_input();
 		InvalidateRect(hwnd, NULL, FALSE);
 		return 0;
@@ -390,7 +386,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		u->mx = x;
 		u->my = y;
 		u->mods = key_mods();
-		if (a->canvas_drag || a->hand_drag) {
+		if (a->gesture != GESTURE_NONE) {
 			app_canvas_release(a, x, y, u->mods);
 		} else if (msg == WM_LBUTTONUP) {
 			u->down = false;
@@ -404,7 +400,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		/* our own release on button-up: the up handler finishes the click; resetting here would
 		 * forget which button was pressed, and no toolbox or panel button could ever fire */
 		if (g_own_release) return 0;
-		if (a->canvas_drag && (HWND)lp != hwnd) {
+		if (a->gesture != GESTURE_NONE && (HWND)lp != hwnd) {
 			/* capture lost mid-stroke (e.g. a dialog): finish the stroke where it is */
 			app_canvas_release(a, u->mx, u->my, 0);
 		}

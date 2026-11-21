@@ -354,7 +354,6 @@ bool app_crop_motion(App *a, double sx, double sy, int mods) {
 bool app_crop_release(App *a, int sx, int sy, int mods) {
 	if (a->s.tool != TOOL_CROP || g_crop.drag == CROP_DRAG_NONE) return false;
 	app_crop_motion(a, sx + 0.5, sy + 0.5, mods);
-	a->canvas_drag = false;
 	if (g_crop.drag == CROP_DRAG_STRAIGHTEN) {
 		double vx = g_crop.ruler_b[0] - g_crop.ruler_a[0], vy = g_crop.ruler_b[1] - g_crop.ruler_a[1];
 		if (hypot(vx, vy) * a->zoom >= 8.0) {
