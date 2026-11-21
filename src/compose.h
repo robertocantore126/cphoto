@@ -33,6 +33,7 @@ void compose_set_fast_normal(bool on);
 void compose_set_layer_batch(bool on);
 void compose_set_uniform_areas(bool on);
 void compose_set_in_refine(bool on);
+void compose_set_interrupt(Interrupt it);
 bool compose_area_is_uniform(const Document *d, Rect r, int shift, const uint64_t *bits);
 bool compose_try_uniform_fill(const Document *d, Rect r, int shift, const uint64_t *bits, int words, float *out);
 void compose_blend_normal_sse(float *out, const float *src, int w, int h, float opacity);

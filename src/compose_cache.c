@@ -544,6 +544,8 @@ static void store_level0(CompCache *c, Rect r, const float *buf) {
 	compose_store_premul_rgba8(c->lvl[0], c->lw[0], r.x0, r.y0, rect_w(r), rect_h(r), buf);
 }
 
+static bool refine_cancel_cb(void *ctx) { return cache_async_cancelled((const CompCache *)ctx); }
+
 static void refine_band(void *ctx, int i) {
 	ComposeJob *j = ctx;
 	CompCache *c = j->c;
@@ -554,11 +556,13 @@ static void refine_band(void *ctx, int i) {
 	if (rect_is_empty(r)) return;
 	PC_ZONE_BEGIN("compose.refine", CAT_WORKER);
 	compose_set_in_refine(true);
+	compose_set_interrupt((Interrupt){ refine_cancel_cb, NULL, c });
 	float *buf = compose_scratch((size_t)rect_w(r) * rect_h(r) * 4);
 	const uint64_t *bits = cache_tile_bits(c, j->d, t % c->tw, t / c->tw, 0, NULL, 0);
 	compose_region_bits(j->d, r, buf, bits, c->idx_words);
+	compose_set_interrupt(INTERRUPT_NONE);
 	compose_set_in_refine(false);
-	store_level0(c, r, buf);
+	if (!cache_async_cancelled(c)) store_level0(c, r, buf);
 	PC_ZONE_END();
 }
 

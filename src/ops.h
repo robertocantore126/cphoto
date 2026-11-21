@@ -6,6 +6,9 @@
 
 #include "doc.h"
 
+void ops_set_interrupt(Interrupt it);
+Interrupt ops_get_interrupt(void);
+
 typedef enum { SEL_NEW, SEL_ADD, SEL_SUB, SEL_INTERSECT } SelOp;
 
 /* Shape coverage over r into mask (rect_w*rect_h floats). */

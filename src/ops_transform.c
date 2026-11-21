@@ -233,6 +233,10 @@ static void bicubic_weights(double t, double w[4]) {
 	w[3] = A * (x3 * x3 * x3 - 5.0 * x3 * x3 + 8.0 * x3 - 4.0);
 }
 
+static __declspec(thread) Interrupt t_ops_intr;
+void ops_set_interrupt(Interrupt it) { t_ops_intr = it; }
+Interrupt ops_get_interrupt(void) { return t_ops_intr; }
+
 typedef struct { Rect r; float *buf; } WarpTileOut;
 
 typedef struct {
@@ -245,6 +249,7 @@ typedef struct {
 	int n, a, b0;
 	const Rect *tiles;
 	WarpTileOut *out;
+	Interrupt intr;
 } WarpJob;
 
 static int clip_tile_poly(const Homography *inv, Rect t, double s, double w_lo, double fp[6][2]) {
@@ -268,7 +273,7 @@ static int clip_tile_poly(const Homography *inv, Rect t, double s, double w_lo, 
 static void warp_tile_worker(void *ctx, int idx) {
 	WarpJob *j = ctx;
 	Rect t = j->tiles[j->b0 + idx];
-	j->out[idx] = (WarpTileOut){ t, NULL };
+	j->out[idx] = (WarpTileOut){ t, NULL }; if (interrupt_cancelled(j->intr)) return;
 	Rect foot = j->src_rect;
 	if (j->has_side) {
 		double poly[6][2];
@@ -504,16 +509,19 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 	int n = pf_channels(fmt), a = n - 1;
 	int group = imax(par_threads() * 2, 1);
 	WarpTileOut *chunk = xmalloc((size_t)group * sizeof(WarpTileOut));
+	Interrupt intr = t_ops_intr;
 	for (int b0 = 0; b0 < nt; b0 += group) {
+		if (interrupt_cancelled(intr)) break;
 		int cnt = imin(group, nt - b0);
-		WarpJob job = { cur, src_rect, inv, interp, has_side, has_front, side, w_lo, front, n, a, b0, tiles, chunk };
+		WarpJob job = { cur, src_rect, inv, interp, has_side, has_front, side, w_lo, front, n, a, b0, tiles, chunk, intr };
 		par_for(cnt, warp_tile_worker, &job);
 		for (int i = 0; i < cnt; i++) {
 			if (chunk[i].buf) {
-				surface_write_region(dst, chunk[i].r, chunk[i].buf);
+				if (!interrupt_cancelled(intr)) surface_write_region(dst, chunk[i].r, chunk[i].buf);
 				xfree(chunk[i].buf);
 			}
 		}
+		interrupt_progress(intr, (float)(b0 + cnt) / (float)nt);
 	}
 	xfree(chunk);
 	xfree(tiles);

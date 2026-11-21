@@ -73,4 +73,25 @@ bool cphoto_env_on_cached(const char *name);
 bool cphoto_env_opt_in(const char *name);
 static inline bool cphoto_env_on(const char *name) { return cphoto_env_on_cached(name); }
 
+/* Cooperative cancellation and progress sink (L4, PhotoCraft crates/raster/src/interrupt.rs). */
+typedef struct Interrupt {
+	bool (*cancel)(void *ctx);
+	void (*progress)(void *ctx, float frac);
+	void *ctx;
+} Interrupt;
+
+#define INTERRUPT_NONE ((Interrupt){ NULL, NULL, NULL })
+
+static inline bool interrupt_cancelled(Interrupt it) {
+	return it.cancel && it.cancel(it.ctx);
+}
+
+static inline void interrupt_progress(Interrupt it, float frac) {
+	if (it.progress && isfinite(frac)) {
+		if (frac < 0.0f) frac = 0.0f;
+		if (frac > 1.0f) frac = 1.0f;
+		it.progress(it.ctx, frac);
+	}
+}
+
 #endif

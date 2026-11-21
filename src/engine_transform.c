@@ -589,6 +589,11 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 	return w;
 }
 
+static bool tf_bg_cancel_cb(void *ctx) {
+	TfBgWork *w = ctx;
+	return plat_cas(&w->cancel, 0, 0) != 0;
+}
+
 void engine_transform_bg_run(TfBgWork *w) {
 	if (!w) return;
 	Document tmp_d = { 0 };
@@ -598,11 +603,13 @@ void engine_transform_bg_run(TfBgWork *w) {
 	tmp_d.depth = w->depth;
 	tmp_d.has_selection = w->has_sel;
 	tmp_d.selection = w->sel;
+	ops_set_interrupt((Interrupt){ tf_bg_cancel_cb, NULL, w });
 	for (int i = 0; i < w->n; i++) {
 		if (plat_cas(&w->cancel, 0, 0)) break;
 		w->touched[i] = warp_layer(NULL, &tmp_d, w->layers[i], &w->h, w->src_rect, w->quad, w->interp, w->has_sel);
 		plat_inc(&w->step);
 	}
+	ops_set_interrupt(INTERRUPT_NONE);
 	w->ok = !plat_cas(&w->cancel, 0, 0);
 	plat_xchg(&w->done, 1);
 }

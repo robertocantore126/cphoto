@@ -35,7 +35,9 @@ static __declspec(thread) bool t_in_split, t_in_chunk, t_band_ro;
  * the BELOW tiles themselves: 3 hits in a 30-frame drag, each frame the whole stack again) */
 static __declspec(thread) bool t_split_fill;
 static __declspec(thread) bool t_in_refine;
+static __declspec(thread) Interrupt t_interrupt;
 void compose_set_in_refine(bool on) { t_in_refine = on; }
+void compose_set_interrupt(Interrupt it) { t_interrupt = it; }
 void compose_set_band_ctx(CompCache *c, int tx, int ty, int shift, int band_y0, bool band_ro) { t_cache = c; t_tx = tx; t_ty = ty; t_shift = shift; t_band_y0 = band_y0; t_band_ro = band_ro; }
 
 static CounterId kind_tick_counter(LayerKind k) {
@@ -608,6 +610,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		return;
 	}
 	for (int li = next_bit(use_bits, start_li, end_li); li < end_li; li = next_bit(use_bits, li + 1, end_li)) {
+		if ((li & 63) == 0 && interrupt_cancelled(t_interrupt)) return;
 		const Layer *l = d->layers[li];
 		if (l->parent_id != parent_id) continue;
 		if (!l->clipped) {

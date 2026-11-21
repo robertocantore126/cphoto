@@ -378,10 +378,11 @@ static void pass_state_free(PassState *st) {
 }
 
 typedef struct { Rect r; float *buf; } BandOut;
-typedef struct { const PassState *st; int b0; BandOut *out; } BandJob;
+typedef struct { const PassState *st; int b0; BandOut *out; Interrupt intr; } BandJob;
 
 static void compute_band(void *ctx, int idx) {
 	BandJob *job = ctx;
+	if (interrupt_cancelled(job->intr)) { job->out[idx] = (BandOut){ {0,0,0,0}, NULL }; return; }
 	const PassState *st = job->st;
 	int b = job->b0 + idx, n = st->n, dw = rect_w(st->dst);
 	int r0 = b * RESAMPLE_BAND, r1 = imin((b + 1) * RESAMPLE_BAND, st->vy.count);
@@ -461,13 +462,17 @@ static void resize_pass(Surface *out, const Surface *s, PassSpec pass, const Rec
 	int nbands = (st.vy.count + RESAMPLE_BAND - 1) / RESAMPLE_BAND;
 	int group = imax(par_threads() * 2, 1);
 	BandOut *chunk = xmalloc((size_t)group * sizeof(BandOut));
+	Interrupt intr = ops_get_interrupt();
 	for (int b0 = 0; b0 < nbands; b0 += group) {
+		if (interrupt_cancelled(intr)) break;
 		int cnt = imin(group, nbands - b0);
-		BandJob job = { &st, b0, chunk };
+		BandJob job = { &st, b0, chunk, intr };
 		par_for(cnt, compute_band, &job);
 		for (int i = 0; i < cnt; i++) {
-			surface_write_region(out, chunk[i].r, chunk[i].buf);
-			xfree(chunk[i].buf);
+			if (chunk[i].buf) {
+				if (!interrupt_cancelled(intr)) surface_write_region(out, chunk[i].r, chunk[i].buf);
+				xfree(chunk[i].buf);
+			}
 		}
 	}
 	xfree(chunk);
