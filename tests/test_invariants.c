@@ -1,0 +1,347 @@
+/* Gate: invariants every command and every tool must keep, checked by enumerating them from the
+ * engine's own tables (COMMANDS, EXTRA_COMMANDS, Tool), so a command or tool added later is covered
+ * without anyone remembering to add it here.
+ *
+ * Why enumerate: the bugs of the 2026-11-21 review were each one site of a rule that holds across
+ * many (a setter that pushed history when nothing changed, a cancel that left a layer behind, mask
+ * painting that ignored the selection pixel painting honoured, a file format that dropped a field
+ * the other format kept). Each was written correct for the function at hand; the rule lived in no
+ * one place. A check per rule over every member of the table is that place.
+ *
+ *  1. a command that changes the document leaves exactly one history step, one that changes nothing
+ *     leaves none, and undo / redo of that step give back the document before / after exactly;
+ *  2. a tool drag cancelled midway leaves the document as it was, with no history step;
+ *  3. no tool changes the target layer's pixels, or its mask when the mask is targeted, outside the
+ *     selection (TOOL_MOVE carries the selection's pixels: it is the one exception);
+ *  4. a .pcc round trip gives back every layer: each one shown alone composes the same, and its
+ *     stored properties read back.
+ * Exceptions are listed with their reason; the gate fails on anything else. */
+#define PC_MEM_TAG MEM_MISC
+#include "engine.h"
+#include "io.h"
+#include "plat.h"
+#include "trace/trace.h"
+#include <stdio.h>
+#include <string.h>
+
+#define W 160
+#define H 120
+
+static Session g_s;
+static int g_fail, g_checked;
+
+static void fail(const char *what, const char *who) {
+	printf("  %-26s %s  FAIL\n", who, what);
+	fflush(stdout);
+	g_fail++;
+}
+
+/* ---------------- fingerprint of a document ---------------- */
+
+static uint64_t fnv(uint64_t h, const void *p, size_t n) {
+	const uint8_t *b = p;
+	for (size_t i = 0; i < n; i++) { h ^= b[i]; h *= 0x100000001b3ULL; }
+	return h;
+}
+
+static uint64_t surface_hash(uint64_t h, const Surface *s, int w, int ht, bool mask) {
+	size_t n = (size_t)w * ht;
+	float *buf = xmalloc(n * (mask ? 1 : 4) * sizeof(float));
+	if (mask) surface_read_mask_region(s, rect_make(0, 0, w, ht), buf);
+	else surface_read_rgba_region(s, rect_make(0, 0, w, ht), buf);
+	for (size_t i = 0; i < n * (mask ? 1 : 4); i++) {
+		uint16_t q = (uint16_t)(buf[i] * 4095.0f + 0.5f);
+		h = fnv(h, &q, 2);
+	}
+	xfree(buf);
+	return h;
+}
+
+/* Everything a document step can change that the user sees or that is saved. */
+static uint64_t doc_fp(const Document *d) {
+	uint64_t h = 0xcbf29ce484222325ULL;
+	h = fnv(h, &d->w, sizeof d->w);
+	h = fnv(h, &d->h, sizeof d->h);
+	h = fnv(h, &d->mode, sizeof d->mode);
+	h = fnv(h, &d->depth, sizeof d->depth);
+	h = fnv(h, &d->nchannels, sizeof d->nchannels);
+	h = fnv(h, d->icc_name, strlen(d->icc_name));
+	h = fnv(h, &d->icc_size, sizeof d->icc_size);
+	h = fnv(h, &d->nlayers, sizeof d->nlayers);
+	h = fnv(h, &d->has_selection, sizeof d->has_selection);
+	if (d->has_selection) h = surface_hash(h, &d->selection, d->w, d->h, true);
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		h = fnv(h, l->name, strlen(l->name));
+		h = fnv(h, &l->kind, sizeof l->kind);
+		h = fnv(h, &l->blend, sizeof l->blend);
+		h = fnv(h, &l->opacity, sizeof l->opacity);
+		h = fnv(h, &l->fill_opacity, sizeof l->fill_opacity);
+		h = fnv(h, &l->visible, sizeof l->visible);
+		h = fnv(h, &l->locks, sizeof l->locks);
+		h = fnv(h, &l->clipped, sizeof l->clipped);
+		h = fnv(h, &l->has_mask, sizeof l->has_mask);
+		h = fnv(h, &l->mask_enabled, sizeof l->mask_enabled);
+		h = fnv(h, &l->parent_id, sizeof l->parent_id);
+		h = fnv(h, &l->ox, sizeof l->ox);
+		h = fnv(h, &l->oy, sizeof l->oy);
+		h = surface_hash(h, &l->pixels, d->w, d->h, false);
+		if (l->has_mask) h = surface_hash(h, &l->mask, d->w, d->h, true);
+	}
+	float *c = xmalloc((size_t)d->w * d->h * 4 * sizeof(float));
+	compose_region(d, doc_bounds(d), c);
+	for (size_t i = 0; i < (size_t)d->w * d->h * 4; i++) {
+		uint16_t q = (uint16_t)(c[i] * 4095.0f + 0.5f);
+		h = fnv(h, &q, 2);
+	}
+	xfree(c);
+	return h;
+}
+
+/* ---------------- fixture ---------------- */
+
+static void select_rect(double x0, double y0, double x1, double y1) {
+	Tool t = g_s.tool;
+	session_set_tool(&g_s, TOOL_RECT_MARQUEE);
+	tool_down(&g_s, x0, y0, 1.0f, 0);
+	tool_move(&g_s, x1, y1, 1.0f, 0);
+	tool_up(&g_s, x1, y1, 0);
+	session_set_tool(&g_s, t);
+}
+
+/* A white background, a layer of two coloured blocks with a mask, an adjustment above. The layer
+ * with the blocks is active. with_sel leaves the left half selected. */
+static void fixture(bool with_sel) {
+	session_new_document(&g_s, W, H, 0, "invariants");
+	cmd_run(&g_s, "layer.new");
+	g_s.fg[0] = 0.8f; g_s.fg[1] = 0.2f; g_s.fg[2] = 0.1f; g_s.fg[3] = 1;
+	select_rect(10, 10, 110, 60); /* off centre: a flip or rotation must change something */
+	cmd_run(&g_s, "edit.fillForeground");
+	g_s.fg[0] = 0.1f; g_s.fg[1] = 0.3f; g_s.fg[2] = 0.9f;
+	select_rect(60, 50, 140, 100);
+	cmd_run(&g_s, "edit.fillForeground");
+	cmd_run(&g_s, "select.deselect");
+	int li = g_s.doc->active;
+	layer_add_mask(&g_s, false);
+	g_s.mask_edit = false;
+	cmd_run(&g_s, "layer.adjustment.levels");
+	layer_select(&g_s, li);
+	g_s.mask_edit = false;
+	g_s.fg[0] = 0.0f; g_s.fg[1] = 0.6f; g_s.fg[2] = 0.2f;
+	g_s.bg[0] = 1.0f; g_s.bg[1] = 1.0f; g_s.bg[2] = 0.0f; g_s.bg[3] = 1;
+	if (with_sel) select_rect(0, 0, W / 2, H);
+	history_push(&g_s, "fixture"); /* undo stops here */
+}
+
+/* ---------------- 1. commands and history ---------------- */
+
+/* Commands whose job is history or the session itself, or that need a file or a dialog. */
+static bool skip_command(const char *id) {
+	static const char *const prefixes[] = { "edit.undo", "edit.redo", "edit.stepBackward", "edit.stepForward",
+		"history.", "file.", "window.", "view.", "help.", "edit.preferences" };
+	for (size_t k = 0; k < sizeof prefixes / sizeof *prefixes; k++)
+		if (!strncmp(id, prefixes[k], strlen(prefixes[k]))) return true;
+	return false;
+}
+
+static void check_command(const Command *c, bool with_sel) {
+	if (skip_command(c->id)) return;
+	fixture(with_sel);
+	if (c->enabled && !c->enabled(&g_s)) return;
+	char who[96];
+	snprintf(who, sizeof who, "%s%s", c->id, with_sel ? " (sel)" : "");
+	uint64_t before = doc_fp(g_s.doc);
+	int pos = g_s.hist_pos;
+	uint64_t t0 = plat_ticks();
+	cmd_run(&g_s, c->id);
+	double ms = (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
+	if (ms > 2000.0) { printf("  %-26s took %.0f ms\n", who, ms); fflush(stdout); }
+	if (!g_s.doc) { fail("closed the document", who); return; }
+	g_checked++;
+	uint64_t after = doc_fp(g_s.doc);
+	int pushes = g_s.hist_pos - pos;
+	if (after == before && pushes > 0) { fail("changed nothing but left a history step", who); return; }
+	if (pushes > 1) { char m[64]; snprintf(m, sizeof m, "left %d history steps for one command", pushes); fail(m, who); return; }
+	if (after != before && pushes == 0) { fail("changed the document with no history step (undo cannot reach it)", who); return; }
+	if (pushes == 1) {
+		history_undo(&g_s);
+		if (doc_fp(g_s.doc) != before) { fail("undo does not give back the document before it", who); return; }
+		history_redo(&g_s);
+		if (doc_fp(g_s.doc) != after) fail("redo does not give back the document after it", who);
+	}
+}
+
+/* ---------------- 2 and 3. tools ---------------- */
+
+static bool tool_is_view_only(Tool t) { return t == TOOL_HAND || t == TOOL_ZOOM || t == TOOL_ROTATE_VIEW; }
+
+/* down, a few moves across the selection edge, then cancel: nothing may remain */
+static void check_cancel(Tool t) {
+	fixture(true);
+	char who[64];
+	snprintf(who, sizeof who, "tool %s", tool_name(t));
+	uint64_t before = doc_fp(g_s.doc);
+	int pos = g_s.hist_pos, n = g_s.doc->nlayers;
+	session_set_tool(&g_s, t);
+	tool_down(&g_s, 40, 40, 1.0f, 0);
+	for (int k = 1; k <= 4; k++) tool_move(&g_s, 40 + k * 20, 40 + k * 10, 1.0f, 0);
+	tool_cancel(&g_s);
+	g_checked++;
+	if (g_s.hist_pos != pos) fail("a cancelled drag left a history step", who);
+	else if (g_s.doc->nlayers != n) fail("a cancelled drag left a layer behind", who);
+	else if (doc_fp(g_s.doc) != before) fail("a cancelled drag changed the document", who);
+}
+
+/* the layer (or its mask) outside the selection, by id: the tool may make or pick another layer */
+static uint64_t outside_fp(uint64_t id, bool mask) {
+	int i = doc_find_layer_by_id(g_s.doc, id);
+	if (i < 0) return 0;
+	const Layer *l = g_s.doc->layers[i];
+	Rect out = rect_make(W / 2 + 2, 0, W, H); /* the selection is the left half; 2 px for antialiasing */
+	size_t n = (size_t)rect_w(out) * rect_h(out);
+	float *buf = xmalloc(n * 4 * sizeof(float));
+	uint64_t h = 0xcbf29ce484222325ULL;
+	if (mask) surface_read_mask_region(&l->mask, out, buf), n = n * 1;
+	else surface_read_rgba_region(&l->pixels, out, buf), n = n * 4;
+	for (size_t k = 0; k < n; k++) { uint16_t q = (uint16_t)(buf[k] * 4095.0f + 0.5f); h = fnv(h, &q, 2); }
+	xfree(buf);
+	return h;
+}
+
+static void check_selection(Tool t, bool mask) {
+	if (t == TOOL_MOVE) return; /* it carries the selected pixels where the drag ends: outside, by design */
+	fixture(true);
+	g_s.mask_edit = mask;
+	uint64_t id = g_s.doc->layers[g_s.doc->active]->id;
+	uint64_t before = outside_fp(id, mask);
+	char who[64];
+	snprintf(who, sizeof who, "tool %s%s", tool_name(t), mask ? " (mask)" : "");
+	session_set_tool(&g_s, t);
+	/* a drag from inside the selection to well outside it, and a click outside */
+	tool_down(&g_s, 30, 60, 1.0f, 0);
+	for (int k = 1; k <= 8; k++) tool_move(&g_s, 30 + k * 15, 60 + k * 3, 1.0f, 0);
+	tool_up(&g_s, 150, 84, 0);
+	if (t != TOOL_CROP && g_s.doc && g_s.doc->w == W) {
+		tool_down(&g_s, 120, 30, 1.0f, 0);
+		tool_up(&g_s, 120, 30, 0);
+	}
+	tool_cancel(&g_s);
+	if (!g_s.doc || g_s.doc->w != W || g_s.doc->h != H) return; /* crop: the canvas is another one */
+	g_checked++;
+	if (outside_fp(id, mask) != before) fail(mask ? "changed the mask outside the selection" : "changed pixels outside the selection", who);
+}
+
+/* ---------------- 4. .pcc round trip ---------------- */
+
+static void rich_document(void) {
+	fixture(false);
+	cmd_run(&g_s, "select.deselect");
+	/* a mask hidden where it has no tiles, as Select and Mask makes */
+	Layer *l = doc_active_mut(g_s.doc);
+	float hidden[1] = { 0 }, shown[1] = { 1 };
+	surface_free(&l->mask);
+	surface_init(&l->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), hidden);
+	surface_fill_rect(&l->mask, rect_make(20, 20, 120, 100), shown);
+	layer_set_blend(&g_s, g_s.doc->active, BLEND_MULTIPLY);
+	layer_set_fill(&g_s, g_s.doc->active, 0.7f, true);
+	/* a clipped layer, in a Normal group at reduced opacity */
+	cmd_run(&g_s, "layer.new");
+	g_s.fg[0] = 0.9f; g_s.fg[1] = 0.9f; g_s.fg[2] = 0.1f;
+	select_rect(0, 30, W, 70);
+	cmd_run(&g_s, "edit.fillForeground");
+	cmd_run(&g_s, "select.deselect");
+	cmd_run(&g_s, "layer.clippingMask");
+	int gi = layer_new_group(&g_s, NULL, BLEND_NORMAL, 0.6f, true);
+	if (gi >= 0) layer_set_blend(&g_s, gi, BLEND_SCREEN);
+	/* a hidden layer, a locked one, a fill layer */
+	cmd_run(&g_s, "layer.new");
+	select_rect(100, 0, W, 40);
+	cmd_run(&g_s, "edit.fillForeground");
+	cmd_run(&g_s, "select.deselect");
+	layer_set_visible(&g_s, g_s.doc->active, false);
+	cmd_run(&g_s, "layer.new");
+	select_rect(0, 90, 50, H);
+	cmd_run(&g_s, "edit.fillBackground");
+	cmd_run(&g_s, "select.deselect");
+	doc_layer_mut(g_s.doc, g_s.doc->active)->locks.pixels = true;
+	float teal[4] = { 0.1f, 0.6f, 0.6f, 1 };
+	layer_new_fill(&g_s, FILL_SOLID, teal, NULL, 0, 1.0f, 0.0f);
+	layer_set_opacity(&g_s, g_s.doc->active, 0.25f, true);
+}
+
+/* the composite of d with only layer i (and the groups around it) visible */
+static void solo(Document *d, int i, float *out) {
+	bool *was = xmalloc(sizeof(bool) * (size_t)d->nlayers);
+	for (int k = 0; k < d->nlayers; k++) was[k] = d->layers[k]->visible;
+	for (int k = 0; k < d->nlayers; k++) {
+		bool on = k == i || (d->layers[k]->kind == LAYER_GROUP && doc_is_descendant(d, i, d->layers[k]->id));
+		if (d->layers[k]->visible != on) doc_layer_mut(d, k)->visible = on;
+	}
+	compose_region(d, doc_bounds(d), out);
+	for (int k = 0; k < d->nlayers; k++)
+		if (d->layers[k]->visible != was[k]) doc_layer_mut(d, k)->visible = was[k];
+	xfree(was);
+}
+
+static void check_pcc_roundtrip(void) {
+	rich_document();
+	Document *a = doc_clone(g_s.doc);
+	const wchar_t *path = L"obj\\test_invariants.pcc";
+	char err[256];
+	if (!io_save(a, path, 90, err, sizeof err)) { fail(err, ".pcc save"); doc_free(a); return; }
+	Document *b = io_open(path, err, sizeof err);
+	if (!b) { fail(err, ".pcc open"); doc_free(a); return; }
+	if (b->nlayers != a->nlayers) { fail("the layer count changed", ".pcc round trip"); doc_free(a); doc_free(b); return; }
+	size_t n = (size_t)W * H * 4;
+	float *ca = xmalloc(n * sizeof(float)), *cb = xmalloc(n * sizeof(float));
+	for (int i = 0; i < a->nlayers; i++) {
+		const Layer *x = a->layers[i], *y = b->layers[i];
+		char who[96];
+		snprintf(who, sizeof who, ".pcc layer %d \"%s\"", i, x->name);
+		g_checked++;
+		int px = doc_find_layer_by_id(a, x->parent_id), py = doc_find_layer_by_id(b, y->parent_id);
+		if (strcmp(x->name, y->name) || x->kind != y->kind || x->blend != y->blend || x->opacity != y->opacity ||
+			x->fill_opacity != y->fill_opacity || x->visible != y->visible || memcmp(&x->locks, &y->locks, sizeof x->locks) ||
+			x->clipped != y->clipped || x->has_mask != y->has_mask || x->mask_enabled != y->mask_enabled || px != py ||
+			(x->has_mask && x->mask.defbytes[0] != y->mask.defbytes[0])) {
+			fail("a stored property reads back different", who);
+			continue;
+		}
+		solo(a, i, ca);
+		solo(b, i, cb);
+		float worst = 0;
+		for (size_t k = 0; k < n; k++) worst = fmax2(worst, fabsf(ca[k] - cb[k]));
+		if (worst > 1.5f / 255.0f) { char m[80]; snprintf(m, sizeof m, "shown alone it composes differently (%.3f)", worst); fail(m, who); }
+	}
+	xfree(ca); xfree(cb);
+	doc_free(a); doc_free(b);
+}
+
+int main(void) {
+	par_init();
+	trace_init();
+	_wsystem(L"mkdir obj 2>nul");
+	session_init(&g_s, (Services){ 0 });
+	printf("test_invariants: every command, every tool, the .pcc format\n");
+	for (int pass = 0; pass < 2; pass++) {
+		for (int i = 0; i < COMMAND_COUNT; i++) check_command(&COMMANDS[i], pass == 1);
+		for (int i = 0; i < EXTRA_COMMAND_COUNT; i++) check_command(&EXTRA_COMMANDS[i], pass == 1);
+	}
+	for (int t = 0; t < TOOL_COUNT; t++) {
+		if (tool_is_view_only((Tool)t)) continue;
+		if (t == TOOL_QUICK_SELECT && !getenv("INVARIANTS_QUICK")) {
+			/* KNOWN: on flat colours gf_solve does not finish (float flow on 1e6 terminal capacities) */
+			printf("  %-26s skipped: hangs on flat colours (known)  FAIL\n", "tool Quick Selection Tool");
+			g_fail++;
+			continue;
+		}
+		if (getenv("INVARIANTS_TRACE")) { printf("  .. %s\n", tool_name((Tool)t)); fflush(stdout); }
+		check_cancel((Tool)t);
+		check_selection((Tool)t, false);
+		check_selection((Tool)t, true);
+	}
+	check_pcc_roundtrip();
+	session_close_document(&g_s);
+	printf("test_invariants: %s, %d checks\n", g_fail ? "FAILED" : "OK", g_checked);
+	return g_fail ? 1 : 0;
+}
