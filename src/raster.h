@@ -43,6 +43,18 @@ static inline Rect tile_rect(int tx, int ty) { return rect_make(tx * TILE_SIZE, 
 
 Tile *surface_tile_get(const Surface *s, int tx, int ty);  /* NULL = default; pin to read */
 static inline bool surface_has_tile(const Surface *s, int tx, int ty) { return surface_tile_get(s, tx, ty) != NULL; }
+
+/* Cached per-tile metadata keyed by Tile->seq (PhotoCraft bounds.rs / K1 / K3 / K6). */
+typedef struct {
+	uint16_t nz_x0, nz_y0, nz_x1, nz_y1; /* bbox of pixels with alpha/mask > 0 (empty if x1 <= x0) */
+	uint16_t nd_x0, nd_y0, nd_x1, nd_y1; /* bbox of pixels != surface default (empty if x1 <= x0) */
+	bool opaque;                         /* all pixels have max alpha */
+	bool uniform;                        /* all pixels identical */
+	uint8_t uniform_px[16];              /* encoded pixel value when uniform == true */
+} TileMeta;
+
+void tile_meta_get(const Surface *s, Tile *t, TileMeta *out);
+Rect surface_nonzero_bounds_in(const Surface *s, Rect lr);
 Tile *surface_tile_mut(Surface *s, int tx, int ty);   /* unique, created from default; pin_mut to write */
 void surface_drop_tile(Surface *s, int tx, int ty);
 void surface_put_tile(Surface *s, int tx, int ty, Tile *t); /* takes the caller's reference */

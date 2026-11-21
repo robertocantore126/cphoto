@@ -21,12 +21,14 @@ bool compose_view_gpu(struct PlatGpu *g, const Document *d, Rect cr,
                       uint32_t bg_argb, int checker_sz);
 /* A fill layer's straight RGBA over lr (layer space), before its mask and blend. */
 void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src);
+void compose_fill_layer_step(const Layer *l, const Document *d, int x0, int y0, int w, int h, int step, float *src);
 /* A per-worker buffer of at least nfloats floats for compose_region's output, reused across calls:
  * valid until the same thread asks for it again. */
 float *compose_scratch(size_t nfloats);
 /* Skipping layers hidden under an opaque Normal layer at 100% (on by default). Off only for the
  * differential gate that compares both paths. */
 void compose_set_cover_skip(bool on);
+void compose_set_layer_subrect(bool on);
 void compose_set_in_refine(bool on);
 void compose_blend_normal_sse(float *out, const float *src, int w, int h, float opacity);
 void compose_store_premul_rgba8(uint8_t *base, int stride, int ox, int oy, int w, int h, const float *buf);

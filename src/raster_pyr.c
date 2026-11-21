@@ -196,3 +196,209 @@ bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int s
 	surface_read_rgba_step(&s->pyr->lvl[0], floor_shr(x0, 2), floor_shr(y0, 2), w, h, step >> 2, out);
 	return true;
 }
+
+/* ---- per-tile metadata cache keyed by Tile->seq (PhotoCraft bounds.rs / K1 / K3 / K6) ---- */
+
+#define META_SHARDS 16
+#define META_SETS   1024
+#define META_WAYS   4
+
+typedef struct {
+	uint64_t seq;       /* 0 = empty */
+	uint32_t tag;       /* packed fmt + def hash */
+	uint8_t def[4];     /* first 4 bytes of defbytes */
+	TileMeta meta;
+} MetaEntry;
+
+typedef struct {
+	PlatRw lock;
+	MetaEntry *entries; /* META_SETS * META_WAYS, allocated lazily */
+	uint32_t hand;
+} MetaShard;
+
+static MetaShard g_meta_shards[META_SHARDS];
+
+static uint32_t meta_fmt_tag(PixelFormat fmt, const uint8_t defbytes[20]) {
+	uint32_t h = (uint32_t)fmt.mode | ((uint32_t)fmt.sample << 4) | ((uint32_t)fmt.alpha << 7);
+	int bpp = pf_bpp(fmt);
+	for (int i = 0; i < bpp && i < 16; i++) h = h * 33u ^ defbytes[i];
+	return h;
+}
+
+static void compute_tile_meta_rgba8(const uint8_t *px, const uint8_t defbytes[4], TileMeta *m) {
+	const uint32_t *p = (const uint32_t *)px;
+	uint32_t def_v;
+	memcpy(&def_v, defbytes, 4);
+	uint32_t first = p[0];
+	int nx0 = TILE_SIZE, ny0 = TILE_SIZE, nx1 = -1, ny1 = -1;
+	int dx0 = TILE_SIZE, dy0 = TILE_SIZE, dx1 = -1, dy1 = -1;
+	bool opaque = true, uniform = true;
+	for (int y = 0; y < TILE_SIZE; y++) {
+		const uint32_t *row = p + (size_t)y * TILE_SIZE;
+		for (int x = 0; x < TILE_SIZE; x++) {
+			uint32_t v = row[x];
+			if (v != first) uniform = false;
+			if ((v & 0xFF000000u) != 0xFF000000u) opaque = false;
+			if ((v & 0xFF000000u) != 0u) {
+				if (x < nx0) nx0 = x;
+				if (x > nx1) nx1 = x;
+				if (y < ny0) ny0 = y;
+				if (y > ny1) ny1 = y;
+			}
+			if (v != def_v) {
+				if (x < dx0) dx0 = x;
+				if (x > dx1) dx1 = x;
+				if (y < dy0) dy0 = y;
+				if (y > dy1) dy1 = y;
+			}
+		}
+	}
+	m->nz_x0 = nx1 >= nx0 ? (uint16_t)nx0 : 0; m->nz_x1 = nx1 >= nx0 ? (uint16_t)(nx1 + 1) : 0;
+	m->nz_y0 = ny1 >= ny0 ? (uint16_t)ny0 : 0; m->nz_y1 = ny1 >= ny0 ? (uint16_t)(ny1 + 1) : 0;
+	m->nd_x0 = dx1 >= dx0 ? (uint16_t)dx0 : 0; m->nd_x1 = dx1 >= dx0 ? (uint16_t)(dx1 + 1) : 0;
+	m->nd_y0 = dy1 >= dy0 ? (uint16_t)dy0 : 0; m->nd_y1 = dy1 >= dy0 ? (uint16_t)(dy1 + 1) : 0;
+	m->opaque = opaque;
+	m->uniform = uniform;
+	if (uniform) memcpy(m->uniform_px, &first, 4);
+}
+
+static void compute_tile_meta_gray8(const uint8_t *px, uint8_t def0, TileMeta *m) {
+	uint8_t first = px[0];
+	int nx0 = TILE_SIZE, ny0 = TILE_SIZE, nx1 = -1, ny1 = -1;
+	int dx0 = TILE_SIZE, dy0 = TILE_SIZE, dx1 = -1, dy1 = -1;
+	bool opaque = true, uniform = true;
+	for (int y = 0; y < TILE_SIZE; y++) {
+		const uint8_t *row = px + (size_t)y * TILE_SIZE;
+		for (int x = 0; x < TILE_SIZE; x++) {
+			uint8_t v = row[x];
+			if (v != first) uniform = false;
+			if (v != 255) opaque = false;
+			if (v != 0) {
+				if (x < nx0) nx0 = x;
+				if (x > nx1) nx1 = x;
+				if (y < ny0) ny0 = y;
+				if (y > ny1) ny1 = y;
+			}
+			if (v != def0) {
+				if (x < dx0) dx0 = x;
+				if (x > dx1) dx1 = x;
+				if (y < dy0) dy0 = y;
+				if (y > dy1) dy1 = y;
+			}
+		}
+	}
+	m->nz_x0 = nx1 >= nx0 ? (uint16_t)nx0 : 0; m->nz_x1 = nx1 >= nx0 ? (uint16_t)(nx1 + 1) : 0;
+	m->nz_y0 = ny1 >= ny0 ? (uint16_t)ny0 : 0; m->nz_y1 = ny1 >= ny0 ? (uint16_t)(ny1 + 1) : 0;
+	m->nd_x0 = dx1 >= dx0 ? (uint16_t)dx0 : 0; m->nd_x1 = dx1 >= dx0 ? (uint16_t)(dx1 + 1) : 0;
+	m->nd_y0 = dy1 >= dy0 ? (uint16_t)dy0 : 0; m->nd_y1 = dy1 >= dy0 ? (uint16_t)(dy1 + 1) : 0;
+	m->opaque = opaque;
+	m->uniform = uniform;
+	if (uniform) m->uniform_px[0] = first;
+}
+
+static void compute_tile_meta_generic(const Surface *s, const uint8_t *px, TileMeta *m) {
+	int bpp = pf_bpp(s->fmt);
+	bool uniform = true;
+	int dx0 = TILE_SIZE, dy0 = TILE_SIZE, dx1 = -1, dy1 = -1;
+	for (int y = 0; y < TILE_SIZE; y++) {
+		const uint8_t *row = px + (size_t)y * TILE_SIZE * bpp;
+		for (int x = 0; x < TILE_SIZE; x++) {
+			const uint8_t *p = row + (size_t)x * bpp;
+			if (memcmp(p, px, (size_t)bpp) != 0) uniform = false;
+			if (memcmp(p, s->defbytes, (size_t)bpp) != 0) {
+				if (x < dx0) dx0 = x;
+				if (x > dx1) dx1 = x;
+				if (y < dy0) dy0 = y;
+				if (y > dy1) dy1 = y;
+			}
+		}
+	}
+	m->nd_x0 = dx1 >= dx0 ? (uint16_t)dx0 : 0; m->nd_x1 = dx1 >= dx0 ? (uint16_t)(dx1 + 1) : 0;
+	m->nd_y0 = dy1 >= dy0 ? (uint16_t)dy0 : 0; m->nd_y1 = dy1 >= dy0 ? (uint16_t)(dy1 + 1) : 0;
+	/* For generic formats with transparent default, non-default == non-transparent; else full tile. */
+	bool def_trans = s->fmt.alpha && s->def[pf_channels(s->fmt) - 1] <= 0.0f;
+	if (def_trans) {
+		m->nz_x0 = m->nd_x0; m->nz_x1 = m->nd_x1; m->nz_y0 = m->nd_y0; m->nz_y1 = m->nd_y1;
+	} else {
+		m->nz_x0 = 0; m->nz_y0 = 0; m->nz_x1 = TILE_SIZE; m->nz_y1 = TILE_SIZE;
+	}
+	m->opaque = false;
+	m->uniform = uniform;
+	if (uniform && bpp <= 16) memcpy(m->uniform_px, px, (size_t)bpp);
+}
+
+void tile_meta_get(const Surface *s, Tile *t, TileMeta *out) {
+	uint64_t seq = t->seq;
+	uint32_t tag = meta_fmt_tag(s->fmt, s->defbytes);
+	uint64_t h = (seq ^ (seq >> 30)) * 0xbf58476d1ce4e5b9ULL;
+	MetaShard *sh = &g_meta_shards[h & (META_SHARDS - 1)];
+	int set_base = (int)((h >> 4) & (META_SETS - 1)) * META_WAYS;
+
+	plat_rw_shared(&sh->lock);
+	if (sh->entries) {
+		for (int w = 0; w < META_WAYS; w++) {
+			const MetaEntry *e = &sh->entries[set_base + w];
+			if (e->seq == seq && e->tag == tag && memcmp(e->def, s->defbytes, 4) == 0) {
+				*out = e->meta;
+				plat_rw_shared_done(&sh->lock);
+				return;
+			}
+		}
+	}
+	plat_rw_shared_done(&sh->lock);
+
+	TileMeta m;
+	memset(&m, 0, sizeof m);
+	const uint8_t *px = tile_pin(t);
+	if (s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha)
+		compute_tile_meta_rgba8(px, s->defbytes, &m);
+	else if (s->fmt.mode == MODE_GRAYSCALE && s->fmt.sample == SAMPLE_U8 && !s->fmt.alpha)
+		compute_tile_meta_gray8(px, s->defbytes[0], &m);
+	else
+		compute_tile_meta_generic(s, px, &m);
+	tile_unpin(t);
+	*out = m;
+
+	if (t->failed) return;
+	plat_rw_exclusive(&sh->lock);
+	if (!sh->entries) sh->entries = pc_calloc(META_SETS * META_WAYS, sizeof(MetaEntry), MEM_CACHE);
+	int slot = -1;
+	for (int w = 0; w < META_WAYS; w++) {
+		if (sh->entries[set_base + w].seq == 0 || sh->entries[set_base + w].seq == seq) { slot = w; break; }
+	}
+	if (slot < 0) slot = (int)(sh->hand++ & (META_WAYS - 1));
+	MetaEntry *e = &sh->entries[set_base + slot];
+	e->seq = seq;
+	e->tag = tag;
+	memcpy(e->def, s->defbytes, 4);
+	e->meta = m;
+	plat_rw_exclusive_done(&sh->lock);
+}
+
+Rect surface_nonzero_bounds_in(const Surface *s, Rect lr) {
+	if (rect_is_empty(lr)) return rect_make(0, 0, 0, 0);
+	bool def_nz = s->fmt.alpha ? (s->def[pf_channels(s->fmt) - 1] > 0.0f) : (s->def[0] > 0.0f);
+	if (s->count == 0) return def_nz ? lr : rect_make(0, 0, 0, 0);
+	Rect out = rect_make(0, 0, 0, 0);
+	int tx0 = tile_of(lr.x0), tx1 = tile_of(lr.x1 - 1);
+	int ty0 = tile_of(lr.y0), ty1 = tile_of(lr.y1 - 1);
+	for (int ty = ty0; ty <= ty1; ty++) {
+		for (int tx = tx0; tx <= tx1; tx++) {
+			Tile *t = surface_tile_get(s, tx, ty);
+			Rect tr;
+			if (!t) {
+				if (!def_nz) continue;
+				tr = tile_rect(tx, ty);
+			} else {
+				TileMeta m;
+				tile_meta_get(s, t, &m);
+				if (m.nz_x1 <= m.nz_x0 || m.nz_y1 <= m.nz_y0) continue;
+				tr = rect_make(tx * TILE_SIZE + m.nz_x0, ty * TILE_SIZE + m.nz_y0,
+					tx * TILE_SIZE + m.nz_x1, ty * TILE_SIZE + m.nz_y1);
+			}
+			tr = rect_isect(tr, lr);
+			if (!rect_is_empty(tr)) out = rect_is_empty(out) ? tr : rect_union(out, tr);
+		}
+	}
+	return out;
+}

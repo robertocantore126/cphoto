@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "ops.h"
 #include "job.h"
 #include "plat.h"
 
@@ -625,4 +626,44 @@ void cache_backdrop_end(CompCache *c) {
 	if (eg != 0) tree_cache_inval_node_kind(&c->tree, eg, TREE_TILE_FULL);
 	tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW);
 	tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE);
+}
+
+void compose_fill_layer_step(const Layer *l, const Document *d, int x0, int y0, int w, int h, int step, float *src) {
+	size_t n = (size_t)w * h;
+	if (l->fill_kind == FILL_SOLID) {
+		float c[4] = { l->fill_rgb[0], l->fill_rgb[1], l->fill_rgb[2], fclamp(l->fill_rgb[3], 0.0f, 1.0f) };
+		for (size_t i = 0; i < n; i++) memcpy(src + i * 4, c, 4 * sizeof(float));
+		return;
+	}
+	if (l->fill_kind == FILL_GRADIENT) {
+		Rect b = doc_bounds(d);
+		FxGradLut lut;
+		op_gradient_lut_build(&l->fill_grad, &lut);
+		for (int y = 0; y < h; y++)
+			for (int x = 0; x < w; x++) {
+				int px = x0 + x * step, py = y0 + y * step;
+				float t = op_gradient_t(&l->fill_grad, (float)px + 0.5f, (float)py + 0.5f, b);
+				float *dst = src + ((size_t)y * w + x) * 4;
+				op_gradient_lut_sample(&lut, t, dst);
+				if (l->fill_grad.dither) {
+					float nv = (dither_noise(px, py) - 0.5f) / 255.0f;
+					for (int c = 0; c < 3; c++) dst[c] = fclamp(dst[c] + nv, 0.0f, 1.0f);
+				}
+			}
+		return;
+	}
+	uint8_t pbuf[32 * 16 * 4];
+	PatternTile pat = { 0, 0, pbuf };
+	op_pattern_builtin_tile((PatternKind)l->fill_pat_kind, l->fill_pat_fg, l->fill_pat_bg, pbuf, &pat.w, &pat.h);
+	float inv_s = 1.0f / fmax2(l->fill_pat_scale, 0.05f);
+	float rad = -l->fill_pat_angle * 0.0174532925f, cs = cosf(rad), sn = sinf(rad);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			float sx = (float)(x0 + x * step), sy = (float)(y0 + y * step);
+			op_pattern_sample(&pat, (sx * cs - sy * sn) * inv_s, (sx * sn + sy * cs) * inv_s, src + ((size_t)y * w + x) * 4);
+		}
+}
+
+void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src) {
+	compose_fill_layer_step(l, d, lr.x0, lr.y0, rect_w(lr), rect_h(lr), 1, src);
 }

@@ -7,7 +7,7 @@
 /* Per-worker scratch (docs/RULES.md 4.3: no allocation per item in a parallel loop). Slot 0 is
  * handed to callers through compose_scratch for compose_region's output; slots 1-2 are
  * compose_region's own. Buffers grow and are kept. */
-typedef struct { float *buf[26]; size_t cap[26]; } Scratch;
+typedef struct { float *buf[28]; size_t cap[28]; } Scratch;
 static Scratch g_scratch[PAR_MAX_THREADS];
 
 static float *scratch_get(int slot, size_t nfloats) {
@@ -168,6 +168,8 @@ static void compose_fx_planes(const FxPlane *planes, int nplanes, Rect lr, Rect 
 
 static bool g_cover_skip = true;
 void compose_set_cover_skip(bool on) { g_cover_skip = on; }
+static bool g_layer_subrect = true;
+void compose_set_layer_subrect(bool on) { g_layer_subrect = on; }
 
 /* The lowest layer that matters in r: the topmost one that replaces everything below it there (a
  * pixel layer, visible, unclipped, unmasked, Normal at full opacity and fill, opaque over all of r).
@@ -365,46 +367,7 @@ static void compose_source_finish(const Layer *l, int w, int h, Rect r, float *o
 	}
 }
 
-/* w x h samples at (x0 + x*step, y0 + y*step) in layer space. */
-static void fill_layer_at(const Layer *l, const Document *d, int x0, int y0, int w, int h, int step, float *src) {
-	size_t n = (size_t)w * h;
-	if (l->fill_kind == FILL_SOLID) {
-		float c[4] = { l->fill_rgb[0], l->fill_rgb[1], l->fill_rgb[2], fclamp(l->fill_rgb[3], 0.0f, 1.0f) };
-		for (size_t i = 0; i < n; i++) memcpy(src + i * 4, c, 4 * sizeof(float));
-		return;
-	}
-	if (l->fill_kind == FILL_GRADIENT) {
-		Rect b = doc_bounds(d);
-		FxGradLut lut;
-		op_gradient_lut_build(&l->fill_grad, &lut);
-		for (int y = 0; y < h; y++)
-			for (int x = 0; x < w; x++) {
-				int px = x0 + x * step, py = y0 + y * step;
-				float t = op_gradient_t(&l->fill_grad, (float)px + 0.5f, (float)py + 0.5f, b);
-				float *dst = src + ((size_t)y * w + x) * 4;
-				op_gradient_lut_sample(&lut, t, dst);
-				if (l->fill_grad.dither) {
-					float n = (dither_noise(px, py) - 0.5f) / 255.0f;
-					for (int c = 0; c < 3; c++) dst[c] = fclamp(dst[c] + n, 0.0f, 1.0f);
-				}
-			}
-		return;
-	}
-	uint8_t pbuf[32 * 16 * 4];
-	PatternTile pat = { 0, 0, pbuf };
-	op_pattern_builtin_tile((PatternKind)l->fill_pat_kind, l->fill_pat_fg, l->fill_pat_bg, pbuf, &pat.w, &pat.h);
-	float inv_s = 1.0f / fmax2(l->fill_pat_scale, 0.05f);
-	float rad = -l->fill_pat_angle * 0.0174532925f, cs = cosf(rad), sn = sinf(rad);
-	for (int y = 0; y < h; y++)
-		for (int x = 0; x < w; x++) {
-			float sx = (float)(x0 + x * step), sy = (float)(y0 + y * step);
-			op_pattern_sample(&pat, (sx * cs - sy * sn) * inv_s, (sx * sn + sy * cs) * inv_s, src + ((size_t)y * w + x) * 4);
-		}
-}
-
-void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src) {
-	fill_layer_at(l, d, lr.x0, lr.y0, rect_w(lr), rect_h(lr), 1, src);
-}
+/* fill_layer_at / compose_fill_layer live in compose_async.c */
 
 /* A Normal layer with interior effects (overlays, satin, inner glow and shadow, inner bevel), as
  * PhotoCraft composes it (effects/composite.rs): in a buffer of its own the content keeps its colour
@@ -450,18 +413,82 @@ static void compose_isolated(const Layer *l, Rect lr, Rect r, float *out, const 
 			compose_fx_planes(&st->over[k], 1, lr, r, w, h, l->opacity, clipped, base_alpha, false, masked ? cov : NULL, pl, out);
 }
 
+static Rect project_to_r(Rect lb, const Layer *l, int shift) {
+	if (rect_is_empty(lb)) return rect_make(0, 0, 0, 0);
+	int dx0 = lb.x0 + l->ox, dy0 = lb.y0 + l->oy;
+	int dx1 = lb.x1 + l->ox, dy1 = lb.y1 + l->oy;
+	if (!shift) return rect_make(dx0, dy0, dx1, dy1);
+	return rect_make(dx0 >> shift, dy0 >> shift, ((dx1 - 1) >> shift) + 1, ((dy1 - 1) >> shift) + 1);
+}
+
+static Rect layer_subrect(const Layer *l, Rect r, Rect lr, bool masked) {
+	Rect sr = r;
+	if (l->kind != LAYER_FILL) {
+		sr = rect_isect(sr, project_to_r(surface_nonzero_bounds_in(&l->pixels, lr), l, t_shift));
+		if (rect_is_empty(sr)) return sr;
+	}
+	if (masked) sr = rect_isect(sr, project_to_r(surface_nonzero_bounds_in(&l->mask, lr), l, t_shift));
+	return sr;
+}
+
+static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, Rect r, float *out,
+	bool masked, bool clipped, float *base_alpha, bool *base_loaded, float *src) {
+	int w = rect_w(r), h = rect_h(r), sw = rect_w(sr), sh = rect_h(sr);
+	int ox = sr.x0 - r.x0, oy = sr.y0 - r.y0;
+	size_t n = (size_t)w * h, sn = (size_t)sw * sh;
+	Rect sub_lr = layer_rect(sr, l);
+	float *sub_out = scratch_get(25, sn * 4);
+	float *sub_base = scratch_get(26, sn);
+	float *sub_cov = masked ? scratch_get(27, sn) : NULL;
+	for (int y = 0; y < sh; y++)
+		memcpy(sub_out + (size_t)y * sw * 4, out + ((size_t)(oy + y) * w + ox) * 4, (size_t)sw * 4 * sizeof(float));
+	if (clipped) {
+		for (int y = 0; y < sh; y++)
+			memcpy(sub_base + (size_t)y * sw, base_alpha + (size_t)(oy + y) * w + ox, (size_t)sw * sizeof(float));
+	}
+	if (masked) {
+		read_mask(&l->mask, sub_lr, sw, sh, sub_cov);
+		PC_COUNT(C_MASKED_PIXELS, (int64_t)sn);
+	}
+	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sub_lr.x0, sub_lr.y0, sw, sh, 1 << t_shift, src);
+	else read_rgba(&l->pixels, sub_lr, sw, sh, src);
+	bool sb_loaded = clipped;
+	compose_source_finish(l, sw, sh, sr, sub_out, src, NULL, NULL, masked, sub_cov, clipped, sub_base, &sb_loaded,
+		l->opacity * l->fill_opacity, NULL);
+	for (int y = 0; y < sh; y++)
+		memcpy(out + ((size_t)(oy + y) * w + ox) * 4, sub_out + (size_t)y * sw * 4, (size_t)sw * 4 * sizeof(float));
+	if (!l->clipped) {
+		memset(base_alpha, 0, n * sizeof(float));
+		for (int y = 0; y < sh; y++)
+			memcpy(base_alpha + (size_t)(oy + y) * w + ox, sub_base + (size_t)y * sw, (size_t)sw * sizeof(float));
+		*base_loaded = true;
+	}
+}
+
 static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rect r, float *out,
-	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
+	const float *knock_shallow, const float *knock_deep, bool masked, float *cov, bool cov_ready,
 	bool clipped, float *base_alpha, bool *base_loaded) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
 	float *src = scratch_get(1, n * 4);
 	bool mask_fx = l->mask_hides_fx && cphoto_env_on("CPHOTO_BLEND_OPTIONS");
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
+	if (!has_fx && l->knockout == 0 && g_layer_subrect && cphoto_env_on("CPHOTO_LAYER_SUBRECT")) {
+		Rect sr = layer_subrect(l, r, lr, masked);
+		if (rect_is_empty(sr)) {
+			if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }
+			return;
+		}
+		if (rect_w(sr) < w || rect_h(sr) < h) {
+			compose_raster_subrect(l, d, sr, r, out, masked, clipped, base_alpha, base_loaded, src);
+			return;
+		}
+	}
+	if (masked && !cov_ready) { read_mask(&l->mask, lr, w, h, cov); PC_COUNT(C_MASKED_PIXELS, (int64_t)n); }
 	if (has_fx && l->fx_stack->next > 0)
 		compose_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, src, out);
 	if (l->kind == LAYER_FILL) {
-		fill_layer_at(l, d, lr.x0, lr.y0, w, h, 1 << t_shift, src);
+		compose_fill_layer_step(l, d, lr.x0, lr.y0, w, h, 1 << t_shift, src);
 		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
 			l->opacity * l->fill_opacity, NULL);
 	} else if (!layer_touches(l, lr)) {
@@ -591,9 +618,11 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			base_zero = false;
 		}
 		bool masked = l->has_mask && l->mask_enabled;
-		if (masked) {
+		bool cov_ready = false;
+		if (masked && (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || layer_has_fx(l))) {
 			read_mask(&l->mask, lr, w, h, cov);
 			PC_COUNT(C_MASKED_PIXELS, (int64_t)n);
+			cov_ready = true;
 		}
 		if (l->kind == LAYER_ADJUSTMENT) {
 			float opacity = l->opacity * l->fill_opacity;
@@ -631,7 +660,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			continue;
 		}
 		if (l->kind == LAYER_FILL && !cphoto_env_on("CPHOTO_FILL_LAYERS")) continue;
-		compose_raster_layer(l, d, lr, r, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded);
+		compose_raster_layer(l, d, lr, r, out, knock_shallow, knock_deep, masked, cov, cov_ready, l->clipped && base_loaded, base_alpha, &base_loaded);
 		if (kt0) PC_COUNT(kind_tick_counter(l->kind), (int64_t)(plat_ticks() - kt0));
 	}
 }

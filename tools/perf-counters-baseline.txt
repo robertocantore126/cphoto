@@ -1,16 +1,16 @@
 # Deterministic counter ceilings for tests/test_perf_counters.c (1200-layer mixed + 16-bit).
 # Format: <name> <tiles> <visits> <px_blended> <refine_layers>
 # Shrink-only ratchet: regenerate with test_perf_counters.exe --write-baseline.
-first_composite 8 8914 121503744 0
-brush_top 8 3122 41025536 0
-brush_mid 8 3122 41025536 0
-brush_bot 8 3150 41811968 0
-brush_group 8 3449 45678592 0
-brush_clipped 6 2082 24903680 0
-eraser_top 8 3122 41287680 0
-move_drag 30 11721 167313408 0
-hide_show 10 4317 62324736 0
-opacity_drag 10 4322 62652416 0
-undo_redo 10 4317 62324736 0
-refine_2tiles 2 35664 28573696 35664
+first_composite 8 8914 42782900 0
+brush_top 8 3122 18329175 0
+brush_mid 8 3122 18342768 0
+brush_bot 8 3150 18771399 0
+brush_group 8 3449 19927276 0
+brush_clipped 6 2082 10062011 0
+eraser_top 8 3122 18498728 0
+move_drag 30 11721 63164823 0
+hide_show 10 4317 24673834 0
+opacity_drag 10 4322 24679628 0
+undo_redo 10 4317 24673834 0
+refine_2tiles 2 35664 8388767 35664
 bit16_brush 8 12 786432 0
