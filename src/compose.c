@@ -28,7 +28,7 @@ float *compose_scratch(size_t nfloats) { return scratch_get(0, nfloats); }
 static __declspec(thread) int t_shift;
 static __declspec(thread) CompCache *t_cache;
 static __declspec(thread) int t_tx = -1, t_ty = -1;
-static __declspec(thread) bool t_in_split;
+static __declspec(thread) bool t_in_split, t_in_chunk;
 /* composing what a BELOW or ABOVE split tile will hold: the group tiles met on the way are not kept
  * (that tile covers them; on 7900 layers they filled the 256 MB tree cache every frame and evicted
  * the BELOW tiles themselves: 3 hits in a 30-frame drag, each frame the whole stack again) */
@@ -505,10 +505,10 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		t_in_split = false;
 		return;
 	}
-	if (!t_in_split && parent_id == 0 && t_cache && t_cache->nchunks > 0 && t_tx >= 0 && !t_cache->edit_active && end_li - start_li >= 64) {
+	if (!t_in_chunk && parent_id == 0 && t_cache && t_cache->nchunks > 0 && t_tx >= 0 && (!t_cache->edit_active || t_split_fill) && end_li - start_li >= 64) {
 		float *cbuf = scratch_get(25, n * 4);
 		int cur = start_li;
-		t_in_split = true;
+		t_in_chunk = true;
 		for (int k = 0; k < t_cache->nchunks && cur < end_li; k++) {
 			const CompChunk *ck = &t_cache->chunks[k];
 			if (ck->hi <= cur) continue;
@@ -533,7 +533,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			}
 		}
 		if (cur < end_li) compose_range_impl(d, 0, cur, end_li, r, out, NULL, NULL, base_alpha, 0, bits);
-		t_in_split = false;
+		t_in_chunk = false;
 		return;
 	}
 	for (int li = next_bit(use_bits, start_li, end_li); li < end_li; li = next_bit(use_bits, li + 1, end_li)) {
