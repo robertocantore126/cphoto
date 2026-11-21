@@ -18,10 +18,12 @@
  * Exceptions are listed with their reason; the gate fails on anything else. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "doc_text.h"
 #include "compose_ref.h"
 #include "io.h"
 #include "psd.h"
 #include "plat.h"
+#include "plat_dwrite_win32.h"
 #include "trace/trace.h"
 #include <stdio.h>
 #include <string.h>
@@ -260,12 +262,74 @@ static bool tool_is_view_only(Tool t) { return t == TOOL_HAND || t == TOOL_ZOOM 
 /* Tools that commit immediately on mouse-down (as in Photoshop), so a cancel after the press cannot undo them. */
 static bool tool_acts_on_press(Tool t) { return t == TOOL_BUCKET || t == TOOL_WAND; }
 
+static bool test_rasterize(void *app, const TextData *td, float doc_dpi,
+	uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y) {
+	(void)app;
+	return plat_text_rasterize(td, doc_dpi, out_rgba, out_w, out_h, out_x, out_y);
+}
+
+static const char *layer_kind_name(LayerKind k) {
+	switch (k) {
+	case LAYER_RASTER:     return "raster";
+	case LAYER_GROUP:      return "group";
+	case LAYER_ADJUSTMENT: return "adjustment";
+	case LAYER_FILL:       return "fill";
+	case LAYER_TEXT:       return "text";
+	case LAYER_SHAPE:      return "shape";
+	case LAYER_SMART:      return "smart";
+	default:               return "?";
+	}
+}
+
+/* Fixture with the active layer being of LayerKind k (with a mask so mask_edit can be tested). */
+static void fixture_kind(LayerKind k, bool with_sel) {
+	fixture(false);
+	if (k == LAYER_GROUP) {
+		for (int i = 0; i < g_s.doc->nlayers; i++)
+			if (g_s.doc->layers[i]->kind == LAYER_GROUP) { layer_select(&g_s, i); break; }
+		if (!doc_active(g_s.doc)->has_mask) layer_add_mask(&g_s, false);
+	} else if (k == LAYER_ADJUSTMENT) {
+		for (int i = 0; i < g_s.doc->nlayers; i++)
+			if (g_s.doc->layers[i]->kind == LAYER_ADJUSTMENT) { layer_select(&g_s, i); break; }
+		if (!doc_active(g_s.doc)->has_mask) layer_add_mask(&g_s, false);
+	} else if (k == LAYER_FILL) {
+		layer_select(&g_s, g_s.doc->nlayers - 1);
+		float teal[4] = { 0.1f, 0.6f, 0.6f, 1.0f };
+		layer_new_fill(&g_s, FILL_SOLID, teal, NULL, 0, 1.0f, 0.0f);
+		if (!doc_active(g_s.doc)->has_mask) layer_add_mask(&g_s, false);
+	} else if (k == LAYER_TEXT) {
+		layer_select(&g_s, g_s.doc->nlayers - 1);
+		TextData td;
+		text_data_init(&td);
+		text_set_plain(&td, "Hi");
+		td.x = 20.0f; td.y = 20.0f;
+		layer_new_text(&g_s, &td);
+		text_data_free(&td);
+		if (!doc_active(g_s.doc)->has_mask) layer_add_mask(&g_s, false);
+	} else if (k == LAYER_SHAPE) {
+		layer_select(&g_s, g_s.doc->nlayers - 1);
+		ShapeData sd = { 0 };
+		sd.kind = SHAPE_RECT; sd.x = 20.0f; sd.y = 20.0f; sd.w = 100.0f; sd.h = 60.0f;
+		sd.fill_kind = 1; sd.fill_rgb[0] = 0.2f; sd.fill_rgb[1] = 0.8f; sd.fill_rgb[2] = 0.3f; sd.fill_rgb[3] = 1.0f;
+		layer_new_shape(&g_s, &sd, "Shape");
+		if (!doc_active(g_s.doc)->has_mask) layer_add_mask(&g_s, false);
+	} else if (k == LAYER_SMART) {
+		layer_convert_to_smart(&g_s, g_s.doc->active);
+		if (!doc_active(g_s.doc)->has_mask) layer_add_mask(&g_s, false);
+	}
+	g_s.mask_edit = false;
+	if (with_sel) select_rect(0, 0, W / 2, H);
+	history_push(&g_s, "fixture");
+	settle();
+	cache_refine_all(&g_s.cache, g_s.doc);
+}
+
 /* down, a few moves across the selection edge, then cancel: nothing may remain */
-static void check_cancel(Tool t) {
+static void check_cancel(Tool t, LayerKind lk) {
 	if (tool_acts_on_press(t)) return;
-	fixture(true);
-	char who[64];
-	snprintf(who, sizeof who, "tool %s", tool_name(t));
+	fixture_kind(lk, true);
+	char who[96];
+	snprintf(who, sizeof who, "tool %s [%s]", tool_name(t), layer_kind_name(lk));
 	uint64_t before = doc_fp(g_s.doc);
 	int pos = g_s.hist_pos, n = g_s.doc->nlayers;
 	session_set_tool(&g_s, t);
@@ -294,14 +358,14 @@ static uint64_t outside_fp(uint64_t id, bool mask) {
 	return h;
 }
 
-static void check_selection(Tool t, bool mask) {
+static void check_selection(Tool t, LayerKind lk, bool mask) {
 	if (t == TOOL_MOVE) return; /* it carries the selected pixels where the drag ends: outside, by design */
-	fixture(true);
+	fixture_kind(lk, true);
 	g_s.mask_edit = mask;
 	uint64_t id = g_s.doc->layers[g_s.doc->active]->id;
 	uint64_t before = outside_fp(id, mask);
-	char who[64];
-	snprintf(who, sizeof who, "tool %s%s", tool_name(t), mask ? " (mask)" : "");
+	char who[96];
+	snprintf(who, sizeof who, "tool %s [%s]%s", tool_name(t), layer_kind_name(lk), mask ? " (mask)" : "");
 	session_set_tool(&g_s, t);
 	/* a drag from inside the selection to well outside it, and a click outside */
 	tool_down(&g_s, 30, 60, 1.0f, 0);
@@ -507,21 +571,28 @@ int main(void) {
 	par_init();
 	trace_init();
 	_wsystem(L"mkdir obj 2>nul");
-	session_init(&g_s, (Services){ 0 });
+	Services sv = { 0 };
+	sv.rasterize_text = test_rasterize;
+	session_init(&g_s, sv);
 	fixture(false);
 	session_close_document(&g_s);
 	int64_t base_mem = live_doc_tile_bytes();
-	printf("test_invariants: every command, every tool, the .pcc format\n");
+	printf("test_invariants: every command, every tool (all layer kinds), every filter, .pcc/.psd/.psb\n");
 	for (int pass = 0; pass < 2; pass++) {
 		for (int i = 0; i < COMMAND_COUNT; i++) check_command(&COMMANDS[i], pass == 1);
 		for (int i = 0; i < EXTRA_COMMAND_COUNT; i++) check_command(&EXTRA_COMMANDS[i], pass == 1);
 	}
-	for (int t = 0; t < TOOL_COUNT; t++) {
-		if (tool_is_view_only((Tool)t)) continue;
-		if (getenv("INVARIANTS_TRACE")) { printf("  .. %s\n", tool_name((Tool)t)); fflush(stdout); }
-		check_cancel((Tool)t);
-		check_selection((Tool)t, false);
-		check_selection((Tool)t, true);
+	static const LayerKind kinds[] = {
+		LAYER_RASTER, LAYER_TEXT, LAYER_SHAPE, LAYER_FILL, LAYER_ADJUSTMENT, LAYER_SMART, LAYER_GROUP
+	};
+	for (size_t ki = 0; ki < sizeof kinds / sizeof *kinds; ki++) {
+		for (int t = 0; t < TOOL_COUNT; t++) {
+			if (tool_is_view_only((Tool)t)) continue;
+			if (getenv("INVARIANTS_TRACE")) { printf("  .. %s [%s]\n", tool_name((Tool)t), layer_kind_name(kinds[ki])); fflush(stdout); }
+			check_cancel((Tool)t, kinds[ki]);
+			check_selection((Tool)t, kinds[ki], false);
+			check_selection((Tool)t, kinds[ki], true);
+		}
 	}
 	check_quick_select_flat();
 	for (int k = 0; k < FILTER_KIND_COUNT; k++) {
