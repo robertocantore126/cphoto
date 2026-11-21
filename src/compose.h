@@ -33,6 +33,12 @@ void compose_store_premul_rgba8(uint8_t *base, int stride, int ox, int oy, int w
 #define MIP_MAX 16
 
 typedef struct {
+	int lo, hi;
+	uint64_t node_id;
+	bool cacheable;
+} CompChunk;
+
+typedef struct {
 	int w, h;          /* document size */
 	int levels;
 	uint8_t *lvl[MIP_MAX]; /* premultiplied RGBA8, row-major */
@@ -87,6 +93,9 @@ typedef struct {
 	 * left to the background refine; an invalidation, a new edit or a zoom ends it. */
 	bool coarse_kept;
 	int coarse_kept_level;
+	CompChunk *chunks; /* implicit root-layer chunks (~64 layers each) cached in TreeCache */
+	int nchunks;
+	uint64_t chunks_fp;
 	void *async;       /* CompAsync*: off-UI-thread background refinement worker */
 } CompCache;
 
@@ -94,6 +103,11 @@ typedef struct {
 #define COMP_DENSE_BUDGET    (384ULL << 20)
 size_t cache_budget_bytes(void);
 void cache_edit_mark_groups(CompCache *c, const Document *d, int raw_lo, int raw_hi); /* compose.h edit_anc */
+bool compose_layer_flat_ok(const Document *d, const Layer *l, int depth);
+int compose_flat_from_in(const Document *d, uint64_t gid, int li);
+void cache_chunks_build(CompCache *c, const Document *d);
+void cache_chunks_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
+bool chunk_has_bits(const uint64_t *bits, int lo, int hi);
 Rect cache_edit_area(const Document *d, int lo, int hi);
 int cache_edit_level(const CompCache *c, Rect area); /* the level a drag over area starting now is previewed at */
 bool cache_has_tile(const CompCache *c, int level, int tx, int ty);

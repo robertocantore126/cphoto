@@ -110,6 +110,27 @@ int main(void) {
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	check(diff_vs_ref(&s, 1) == 0, "post-drag composite matches reference");
 
+	/* Implicit chunk cache (>= 128 layers): editing 1 layer must hit cached chunks for all others */
+	session_new_document(&s, 512, 512, 0, "chunks");
+	for (int k = 0; k < 192; k++) {
+		Layer nl;
+		char name[32];
+		snprintf(name, sizeof name, "L%d", k);
+		layer_init(&nl, s.doc, name);
+		float col[4] = { (k % 7) / 7.0f, ((k * 3) % 7) / 7.0f, ((k * 5) % 7) / 7.0f, 0.25f };
+		surface_fill_rect(&nl.pixels, rect_make((k * 13) % 380, (k * 17) % 380, (k * 13) % 380 + 120, (k * 17) % 380 + 120), col);
+		doc_insert_layer(s.doc, s.doc->nlayers, &nl);
+	}
+	cache_invalidate_all(&s.cache);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.nchunks >= 3, "chunk table built for 193-layer document");
+	check(diff_vs_ref(&s, 1) == 0, "initial chunked composite matches reference");
+	long ch0 = s.cache.tree.chunk_hits;
+	layer_set_visible(&s, s.doc->nlayers - 1, false);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.tree.chunk_hits > ch0, "toggling top layer hits cached chunks for lower layers");
+	check(diff_vs_ref(&s, 1) == 0, "post-toggle chunked composite matches reference");
+
 	session_close_document(&s);
 	printf("test_tree_cache: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

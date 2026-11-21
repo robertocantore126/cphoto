@@ -62,6 +62,7 @@ void cache_free(CompCache *c) {
 	xfree(c->pending);
 	xfree(c->bg_dirty);
 	xfree(c->idx_tiles);
+	xfree(c->chunks);
 	memset(c, 0, sizeof *c);
 }
 
@@ -72,7 +73,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
 	else c->idx_dirty = true;
 	c->coarse_kept = false; /* a real change: its tiles may not wait */
-	if (!c->edit_active) tree_cache_inval_rect(&c->tree, r, TREE_TILE_FULL);
+	if (!c->edit_active) { tree_cache_inval_rect(&c->tree, r, TREE_TILE_FULL); tree_cache_inval_rect(&c->tree, r, TREE_TILE_CHUNK); }
 	comp_tile_cache_inval(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
@@ -98,6 +99,7 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 		pid = d->layers[g]->parent_id;
 	}
 	tree_cache_inval_node_rect(&c->tree, 0, r);
+	cache_chunks_inval_layer(c, d, l, r);
 	comp_tile_cache_inval(c, r);
 	int x0 = tile_of(r.x0), x1 = tile_of(r.x1 - 1);
 	int y0 = tile_of(r.y0), y1 = tile_of(r.y1 - 1);
@@ -293,6 +295,7 @@ void cache_ensure_index(CompCache *c, const Document *d) {
 	c->idx_th = c->th;
 	c->idx_words = words;
 	c->idx_dirty = false;
+	cache_chunks_build(c, d);
 }
 
 const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, int ty, int L, uint64_t *tmp, int tmp_words) {

@@ -278,6 +278,7 @@ TreeTile *tree_cache_get(TreeCache *tc, uint64_t node_id, int tx, int ty, int le
 	plat_inc(&tc->hits);
 	if (kind == TREE_TILE_BELOW) plat_inc(&tc->below_hits);
 	else if (kind == TREE_TILE_ABOVE) plat_inc(&tc->above_hits);
+	else if (kind == TREE_TILE_CHUNK) plat_inc(&tc->chunk_hits);
 	plat_rw_exclusive_done(&tc->lock);
 	return t;
 }
@@ -630,4 +631,127 @@ Rect cache_edit_area(const Document *d, int lo, int hi) {
 		area = rect_union(area, everywhere ? rect_make(0, 0, d->w, d->h) : layer_tile_bounds(l));
 	}
 	return area;
+}
+
+static bool planes_normal(const FxPlane *p, int n) {
+	for (int i = 0; i < n; i++) if (p[i].blend != BLEND_NORMAL) return false;
+	return true;
+}
+
+bool compose_layer_flat_ok(const Document *d, const Layer *l, int depth) {
+	if (!l->visible) return true;
+	if (l->kind == LAYER_ADJUSTMENT || l->knockout != 0 || !layer_blend_if_is_default(l)) return false;
+	if (l->fx_stack && (!planes_normal(l->fx_stack->ext, l->fx_stack->next) || !planes_normal(l->fx_stack->over, l->fx_stack->nover)))
+		return false;
+	bool has_fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && !has_fx) {
+		if (depth > 8 || l->opacity * l->fill_opacity < 1.0f || (l->has_mask && l->mask_enabled)) return false;
+		for (int i = 0; i < d->nlayers; i++)
+			if (d->layers[i]->parent_id == l->id && !compose_layer_flat_ok(d, d->layers[i], depth + 1)) return false;
+		return true;
+	}
+	return l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH;
+}
+
+/* The lowest unclipped sibling in gid above li from which everything up to the end of gid is flat_ok;
+ * d->nlayers when there is none. Clipped layers above it clip to it or to a layer above it. */
+int compose_flat_from_in(const Document *d, uint64_t gid, int li) {
+	int m = d->nlayers;
+	for (int i = d->nlayers - 1; i > li; i--) {
+		const Layer *l = d->layers[i];
+		if (l->parent_id != gid) continue;
+		if (!compose_layer_flat_ok(d, l, 0)) break;
+		if (!l->clipped) m = i;
+	}
+	return m;
+}
+
+static bool chunk_layer_flat_always(const Document *d, const Layer *l, int depth) {
+	if (l->kind == LAYER_ADJUSTMENT || l->knockout != 0 || !layer_blend_if_is_default(l)) return false;
+	if (l->fx_stack && (!planes_normal(l->fx_stack->ext, l->fx_stack->next) || !planes_normal(l->fx_stack->over, l->fx_stack->nover)))
+		return false;
+	bool has_fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && !has_fx) {
+		if (depth > 8 || l->opacity * l->fill_opacity < 1.0f || (l->has_mask && l->mask_enabled)) return false;
+		for (int i = 0; i < d->nlayers; i++)
+			if (d->layers[i]->parent_id == l->id && !chunk_layer_flat_always(d, d->layers[i], depth + 1)) return false;
+		return true;
+	}
+	return l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH;
+}
+
+bool chunk_has_bits(const uint64_t *bits, int lo, int hi) {
+	if (!bits) return true;
+	if (lo >= hi) return false;
+	int w0 = lo >> 6, w1 = (hi - 1) >> 6;
+	uint64_t m0 = ~0ULL << (lo & 63);
+	uint64_t m1 = ((hi & 63) == 0) ? ~0ULL : ((1ULL << (hi & 63)) - 1ULL);
+	if (w0 == w1) return (bits[w0] & m0 & m1) != 0;
+	if (bits[w0] & m0) return true;
+	for (int w = w0 + 1; w < w1; w++) if (bits[w]) return true;
+	return (bits[w1] & m1) != 0;
+}
+
+#define CHUNK_TARGET 64
+
+void cache_chunks_build(CompCache *c, const Document *d) {
+	if (!c || !d || d->nlayers < 128 || !cphoto_env_on("CPHOTO_CHUNK_CACHE")) {
+		if (c && c->nchunks > 0) {
+			tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
+			xfree(c->chunks); c->chunks = NULL; c->nchunks = 0; c->chunks_fp = 0;
+		}
+		return;
+	}
+	uint64_t fp = 0xcbf29ce484222325ULL ^ (uint64_t)d->nlayers;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^
+			((uint64_t)l->kind << 48) ^ ((uint64_t)l->blend << 52) ^ ((uint64_t)l->clipped << 60);
+		fp = (fp ^ v) * 0x100000001b3ULL;
+	}
+	if (c->chunks && c->nchunks > 0 && c->chunks_fp == fp) return;
+	tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
+	int cap = d->nlayers / CHUNK_TARGET + 8, nc = 0;
+	CompChunk *arr = xmalloc((size_t)cap * sizeof(CompChunk));
+	int i = 0;
+	while (i < d->nlayers) {
+		int lo = i, roots = 0;
+		bool ok = !d->layers[lo]->clipped;
+		while (i < d->nlayers) {
+			const Layer *l = d->layers[i];
+			if (l->parent_id == 0) {
+				if (roots >= CHUNK_TARGET && !l->clipped) break;
+				roots++;
+				if (ok && !chunk_layer_flat_always(d, l, 0)) ok = false;
+			}
+			i++;
+		}
+		if (nc == cap) { cap *= 2; arr = xrealloc(arr, (size_t)cap * sizeof(CompChunk)); }
+		arr[nc].lo = lo;
+		arr[nc].hi = i;
+		arr[nc].node_id = 0xC400000000000000ULL | ((uint64_t)nc << 20) | (uint64_t)lo;
+		arr[nc].cacheable = ok && roots >= 4;
+		nc++;
+	}
+	xfree(c->chunks);
+	c->chunks = arr;
+	c->nchunks = nc;
+	c->chunks_fp = fp;
+}
+
+void cache_chunks_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r) {
+	if (!c || !d || !l || c->nchunks <= 0) return;
+	uint64_t rid = l->id;
+	int ri = doc_find_layer_by_id(d, rid);
+	for (int guard = 0; ri >= 0 && d->layers[ri]->parent_id != 0 && guard < 32; guard++) {
+		rid = d->layers[ri]->parent_id;
+		ri = doc_find_layer_by_id(d, rid);
+	}
+	if (ri < 0) { tree_cache_inval_rect(&c->tree, r, TREE_TILE_CHUNK); return; }
+	for (int k = 0; k < c->nchunks; k++) {
+		if (ri >= c->chunks[k].lo && ri < c->chunks[k].hi) {
+			tree_cache_inval_node_rect_kind(&c->tree, c->chunks[k].node_id, r, TREE_TILE_CHUNK);
+			return;
+		}
+	}
 }

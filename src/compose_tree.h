@@ -9,6 +9,7 @@
 #define TREE_TILE_FULL  0
 #define TREE_TILE_BELOW 1
 #define TREE_TILE_ABOVE 2
+#define TREE_TILE_CHUNK 3
 
 #define COMP_TREE_CACHE_MAX_BYTES (256ULL << 20)
 
@@ -32,7 +33,7 @@ typedef struct TreeCache {
 	size_t bytes, budget;
 	uint64_t clock;
 	volatile long hits, misses, evictions;
-	volatile long below_hits, above_hits;
+	volatile long below_hits, above_hits, chunk_hits;
 	TreeTile *lru_head, *lru_tail;
 	TreeTile *free_head;
 	int free_count;

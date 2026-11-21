@@ -7,7 +7,7 @@
 /* Per-worker scratch (docs/RULES.md 4.3: no allocation per item in a parallel loop). Slot 0 is
  * handed to callers through compose_scratch for compose_region's output; slots 1-2 are
  * compose_region's own. Buffers grow and are kept. */
-typedef struct { float *buf[25]; size_t cap[25]; } Scratch;
+typedef struct { float *buf[26]; size_t cap[26]; } Scratch;
 static Scratch g_scratch[PAR_MAX_THREADS];
 
 static float *scratch_get(int slot, size_t nfloats) {
@@ -501,6 +501,37 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		t_in_split = false;
 		return;
 	}
+	if (!t_in_split && parent_id == 0 && t_cache && t_cache->nchunks > 0 && t_tx >= 0 && !t_cache->edit_active && end_li - start_li >= 64) {
+		float *cbuf = scratch_get(25, n * 4);
+		int cur = start_li;
+		t_in_split = true;
+		for (int k = 0; k < t_cache->nchunks && cur < end_li; k++) {
+			const CompChunk *ck = &t_cache->chunks[k];
+			if (ck->hi <= cur) continue;
+			if (ck->lo > cur) { compose_range_impl(d, 0, cur, imin(ck->lo, end_li), r, out, NULL, NULL, base_alpha, 0, bits); cur = imin(ck->lo, end_li); }
+			if (cur >= end_li) break;
+			if (ck->cacheable && ck->lo == cur && ck->hi <= end_li) {
+				if (chunk_has_bits(use_bits, ck->lo, ck->hi)) {
+					TreeTile *ct = tree_cache_get(&t_cache->tree, ck->node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK);
+					if (ct) { tree_unpack_premul_u16(cbuf, ct->px, n); tree_tile_release(ct); }
+					else {
+						memset(cbuf, 0, n * 4 * sizeof(float));
+						compose_range_impl(d, 0, ck->lo, ck->hi, r, cbuf, NULL, NULL, base_alpha, 0, bits);
+						if (!t_split_fill) tree_cache_put(&t_cache->tree, ck->node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK, w, h, cbuf);
+					}
+					blend_src(out, cbuf, w, h, r, BLEND_NORMAL, 1.0f);
+				}
+				cur = ck->hi;
+			} else {
+				int seg_hi = imin(ck->hi, end_li);
+				compose_range_impl(d, 0, cur, seg_hi, r, out, NULL, NULL, base_alpha, 0, bits);
+				cur = seg_hi;
+			}
+		}
+		if (cur < end_li) compose_range_impl(d, 0, cur, end_li, r, out, NULL, NULL, base_alpha, 0, bits);
+		t_in_split = false;
+		return;
+	}
 	for (int li = next_bit(use_bits, start_li, end_li); li < end_li; li = next_bit(use_bits, li + 1, end_li)) {
 		const Layer *l = d->layers[li];
 		if (l->parent_id != parent_id) continue;
@@ -594,39 +625,6 @@ void compose_region(const Document *d, Rect r, float *out) { compose_region_bits
 
 /* ---- backdrop of an interactive move ---- */
 
-static bool planes_normal(const FxPlane *p, int n) {
-	for (int i = 0; i < n; i++) if (p[i].blend != BLEND_NORMAL) return false;
-	return true;
-}
-
-static bool flat_ok(const Document *d, const Layer *l, int depth) {
-	if (!l->visible) return true;
-	if (l->kind == LAYER_ADJUSTMENT || l->knockout != 0 || !layer_blend_if_is_default(l)) return false;
-	if (l->fx_stack && (!planes_normal(l->fx_stack->ext, l->fx_stack->next) || !planes_normal(l->fx_stack->over, l->fx_stack->nover)))
-		return false;
-	bool has_fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && !has_fx) {
-		if (depth > 8 || l->opacity * l->fill_opacity < 1.0f || (l->has_mask && l->mask_enabled)) return false;
-		for (int i = 0; i < d->nlayers; i++)
-			if (d->layers[i]->parent_id == l->id && !flat_ok(d, d->layers[i], depth + 1)) return false;
-		return true;
-	}
-	return l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH;
-}
-
-/* The lowest unclipped sibling in gid above li from which everything up to the end of gid is flat_ok;
- * d->nlayers when there is none. Clipped layers above it clip to it or to a layer above it. */
-static int flat_from_in(const Document *d, uint64_t gid, int li) {
-	int m = d->nlayers;
-	for (int i = d->nlayers - 1; i > li; i--) {
-		const Layer *l = d->layers[i];
-		if (l->parent_id != gid) continue;
-		if (!flat_ok(d, l, 0)) break;
-		if (!l->clipped) m = i;
-	}
-	return m;
-}
-
 /* Cached layer tree splitting points for an active edit/drag on layers lo..hi:
  * keeps the composite below lo and the Normal-blended composite above edit_ab_from in premul u16
  * tree tiles, so each frame composes only lo..edit_ab_from-1 inside the enclosing group and one
@@ -636,7 +634,7 @@ static void edit_split_start(CompCache *c, const Document *d, uint64_t gid, int 
 	c->edit_group = gid;
 	c->edit_lo = lo;
 	c->edit_hi = hi;
-	c->edit_ab_from = flat_from_in(d, gid, hi);
+	c->edit_ab_from = compose_flat_from_in(d, gid, hi);
 	c->edit_id = d->layers[lo]->id;
 	c->edit_active = true;
 	c->idx_edit_dirty = false;
