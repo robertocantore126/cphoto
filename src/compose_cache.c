@@ -556,7 +556,7 @@ static void refine_band(void *ctx, int i) {
 	if (rect_is_empty(r)) return;
 	PC_ZONE_BEGIN("compose.refine", CAT_WORKER);
 	compose_set_in_refine(true); compose_set_interrupt((Interrupt){ refine_cancel_cb, NULL, c });
-	bool cached = cphoto_env_on("CPHOTO_REFINE_CACHED");
+	bool cached = c->refine_cached;
 	if (cached) compose_set_band_ctx(c, tx, ty, 0, whole ? 0 : b * bh, !whole);
 	float *buf = compose_scratch((size_t)rect_w(r) * rect_h(r) * 4);
 	const uint64_t *bits = cache_tile_bits(c, j->d, tx, ty, 0, NULL, 0);
@@ -570,7 +570,8 @@ static void refine_band(void *ctx, int i) {
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 	if (!c->pending || !d || c->edit_active || c->dense_from > 0 || !c->lvl[0]) return false;
 	cache_ensure_index(c, d);
-	if (cphoto_env_on("CPHOTO_REFINE_CACHED")) cache_chunks_build(c, d);
+	c->refine_cached /* C5 per document: only when the checkpoints stay cached */ = cphoto_env_on("CPHOTO_REFINE_CACHED") && cache_checkpoints_fit(c, imax(1, d->nlayers / (d->nlayers >= 1024 ? 512 : 64)) + c->nruns);
+	if (c->refine_cached) cache_chunks_build(c, d);
 	if (c->refine_ms <= 0.0f) c->refine_ms = 8.0f;
 	int want = iclamp((int)(budget_ms / c->refine_ms), 1, 64), n = 0, total = c->tw * c->th;
 	for (int pass = 0; pass < 2 && n < want; pass++)
@@ -582,7 +583,7 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 	PC_ZONE_BEGIN("compose.refine_step", CAT_CPU);
 	PC_ZONE_NOTE("%d tiles, %d layers", n, d->nlayers);
 	uint64_t t0 = plat_ticks();
-	bool whole = cphoto_env_on("CPHOTO_REFINE_CACHED") && n >= par_threads();
+	bool whole = c->refine_cached && n >= par_threads();
 	int done = 0;
 	while (done < n && !cache_async_cancelled(c)) {
 		int batch = whole ? imin(par_threads(), n - done) : imin(4, n - done);
@@ -795,6 +796,5 @@ Rect cache_update(CompCache *c, const Document *d) {
 	}
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
 	cache_refresh_mips(c, L, changed); c->generation++; PC_ZONE_END();
-	if (L == 0 && !c->slice_pending && !c->edit_active && c->hist_cur_id) cache_hist_save(c, d, c->hist_cur_id);
 	return rect_union(changed, extra);
 }

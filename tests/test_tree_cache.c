@@ -177,6 +177,22 @@ int main(void) {
 		tree_cache_free(&tc);
 	}
 
+	/* per-document cache decisions (C2 fine checkpoints, C4 runs, C5 cached refine): they are used
+	 * only when what they keep fits in three quarters of the tree cache. A 4096x4096 document (256
+	 * tiles) with a 1 GB cache holds ~4 tiles per tile position, not the 25 checkpoints or 300
+	 * runs of the 4K stress doc; a 64-tile document holds them. */
+	{
+		CompCache fc;
+		memset(&fc, 0, sizeof fc);
+		fc.tree.budget = 1ULL << 30;
+		fc.tw = 16; fc.th = 16;
+		check(cache_checkpoints_fit(&fc, 4), "fit: 4 cached tiles per position fit 1 GB on 4096x4096");
+		check(!cache_checkpoints_fit(&fc, 25), "fit: 25 checkpoints per position do not (C5 off there)");
+		check(!cache_checkpoints_fit(&fc, 300), "fit: 300 runs per position do not (C4 trimmed there)");
+		fc.tw = 4; fc.th = 4;
+		check(cache_checkpoints_fit(&fc, 25), "fit: 25 checkpoints fit on a 1024x1024 document");
+	}
+
 	session_close_document(&s);
 	printf("test_tree_cache: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

@@ -3,6 +3,7 @@
 #define PC_MEM_TAG MEM_SCRATCH
 #include "compose.h"
 #include "trace/trace.h"
+#include <stdlib.h>
 #include <string.h>
 
 static bool g_layer_batch = true;
@@ -569,7 +570,9 @@ void cache_chunks_build(CompCache *c, const Document *d) {
 		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->clipped << 60);
 		fp = (fp ^ v) * 0x100000001b3ULL;
 	}
-	bool use_fine = cphoto_env_on("CPHOTO_ACTIVE_CHECKPOINT");
+	int step0 = d->nlayers >= 1024 ? 512 : 64;
+	bool use_fine = cphoto_env_on("CPHOTO_ACTIVE_CHECKPOINT") &&
+		cache_checkpoints_fit(c, d->nlayers / step0 + 1 + step0 / 32);
 	int aroot = use_fine ? active_root_unclipped(d) : -1;
 	if (c->chunks && c->nchunks > 0 && c->chunks_fp == fp && c->chunks_active_root == aroot) { cache_runs_build(c, d); return; }
 	if (c->chunks_fp != fp) tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
@@ -712,6 +715,19 @@ static bool run_layer_safe(const Document *d, int i) {
 	return true;
 }
 
+bool cache_checkpoints_fit(const CompCache *c, int per_tile) {
+	if (!cphoto_env_on("CPHOTO_CACHE_FIT")) return true;
+	if (per_tile <= 0) return true;
+	uint64_t tile = (uint64_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(uint16_t);
+	uint64_t need = (uint64_t)per_tile * (uint64_t)(c->tw * c->th) * tile * 4 / 3;
+	return need <= (uint64_t)tree_cache_limit(&c->tree) / 4 * 3;
+}
+
+static int run_len_desc(const void *a, const void *b) {
+	return (((const CompRun *)b)->hi - ((const CompRun *)b)->lo) - (((const CompRun *)a)->hi - ((const CompRun *)a)->lo);
+}
+static int run_lo_asc(const void *a, const void *b) { return ((const CompRun *)a)->lo - ((const CompRun *)b)->lo; }
+
 void cache_runs_build(CompCache *c, const Document *d) {
 	if (!c || !d || d->nlayers < 8 || !cphoto_env_on("CPHOTO_NORMAL_RUNS")) {
 		if (c && c->nruns > 0) {
@@ -744,8 +760,17 @@ void cache_runs_build(CompCache *c, const Document *d) {
 			nr++;
 		}
 	}
+	/* keep the longest runs whose cached tiles fit (each saves (length - 1) blends per tile) */
+	if (nr > 0 && !cache_checkpoints_fit(c, nr + c->nchunks)) {
+		qsort(arr, (size_t)nr, sizeof *arr, run_len_desc);
+		int keep = 0;
+		while (keep < nr && cache_checkpoints_fit(c, keep + 1 + c->nchunks)) keep++;
+		nr = keep;
+		if (nr > 1) qsort(arr, (size_t)nr, sizeof *arr, run_lo_asc);
+	}
 	xfree(c->runs);
-	c->runs = arr;
+	c->runs = nr > 0 ? arr : NULL;
+	if (nr == 0) xfree(arr);
 	c->nruns = nr; c->runs_fp = fp;
 }
 

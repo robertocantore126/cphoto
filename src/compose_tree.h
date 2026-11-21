@@ -42,6 +42,8 @@ typedef struct TreeCache {
 } TreeCache;
 
 size_t tree_cache_default_budget(void);
+size_t tree_cache_limit(const TreeCache *tc);
+void tree_cache_set_floor(size_t bytes); /* test hook; default 64 MB: the evictor never takes the cache below it */ /* cap now: own budget within what the tiles leave over */
 void tree_cache_init(TreeCache *tc, size_t budget_bytes);
 void tree_cache_free(TreeCache *tc);
 void tree_cache_reserve(TreeCache *tc, int count, size_t tile_px_bytes);

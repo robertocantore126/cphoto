@@ -146,6 +146,7 @@ typedef struct {
 	uint64_t chunks_fp;
 	CompRun *runs;     /* C4: cached maximal root Normal runs (>= 8 layers) */
 	int nruns;
+	bool refine_cached; /* C5 decided per document in cache_refine_step (cache_checkpoints_fit) */
 	uint64_t runs_fp;
 	/* C0: input-identity snapshot validating TreeCache, chunks, splits and display tiles. */
 	uint64_t id_doc_id, id_inval_calls, id_last_inval_calls;
@@ -167,6 +168,11 @@ int compose_flat_from_in(const Document *d, uint64_t gid, int li);
 void cache_chunks_build(CompCache *c, const Document *d);
 void cache_chunks_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
 void cache_runs_build(CompCache *c, const Document *d);
+/* True when per_tile cached tiles for every level-0 tile (and their mips) fit in three quarters of
+ * what the tree cache may hold now. C2 fine checkpoints, C4 runs and C5's cached refine only pay
+ * when what they keep stays cached; on a document whose tiles fill the budget they only evict each
+ * other (CPHOTO_CACHE_FIT, on by default). */
+bool cache_checkpoints_fit(const CompCache *c, int per_tile);
 void cache_runs_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
 const CompRun *cache_find_run(const CompCache *c, int li, int start_li, int end_li);
 bool chunk_has_bits(const uint64_t *bits, int lo, int hi);
@@ -181,7 +187,17 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms);
 void cache_refine_all(CompCache *c, const Document *d);
 void cache_ensure_index(CompCache *c, const Document *d);
 void cache_validate_identity(CompCache *c, const Document *d);
-void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id);
+/* H5: keeps the level-0 display of d as history state hist_id, only when d is that state (same
+ * fingerprint as state); called by history restore, never per frame */
+void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id, const Document *state);
+/* H5 per edit: lvl[0] still shows a finished picture (nothing dirty or pending), checked before a
+ * restore marks tiles dirty */
+bool cache_hist_clean(const CompCache *c);
+/* H5 per edit: whether keeping the state just left is cheaper than recomposing it on the way back:
+ * the tiles now dirty times the measured cost of a tile against two copies of lvl[0] */
+bool cache_hist_worth(const CompCache *c, bool swapped);
+void cache_hist_set_cost_gate(int mode); /* test hook: -1 env (CPHOTO_HIST_COST_GATE), 0 off (always keep), 1 on */
+bool cache_hist_has(const CompCache *c, const Document *d, uint64_t hist_id); /* a kept picture matches d */
 bool cache_hist_try_swap(CompCache *c, const Document *d, uint64_t hist_id);
 void cache_hist_free(CompCache *c);
 void cache_refresh_mips(CompCache *c, int from_level, Rect r);

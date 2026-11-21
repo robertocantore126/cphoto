@@ -390,17 +390,49 @@ All M6 gates (`tools\run_all_gates.bat` including `test_gpu_compose`, PSB, and U
   - `tools\perf.bat`: **18/18 scenarios `ok`** (vs M0 baseline: `first_composite_coarse` 140.6 → 42.3 ms, `brush_clipped` 46.2 → 4.4 ms, `move_drag` 76.5 → 23.0 ms, `free_transform` 89.6 → 9.5 ms, `hide_show` 65.1 → 7.0 ms, `opacity_drag` 68.6 → 6.2 ms, `blend_change` 66.4 → 4.6 ms, `undo_redo` 65.8 → 0.8 ms, `filter_blur` 186.7 → 12.7 ms).
 
 ### Active `CPHOTO_*` Kill Switches (on by default, awaiting P0.6 cleanup after review)
-- **M1 (Kernel):** `CPHOTO_NONZERO_BOUNDS` (K1), `CPHOTO_AVX2_COMPOSE` (K2), `CPHOTO_TILE_OPAQUE_SKIP` (K3), `CPHOTO_PREMUL_F32` (K4), `CPHOTO_TILE_FUSE_PASSES` (K5), `CPHOTO_UNIFORM_FILL` (K6)
-- **M2 (Responsiveness):** `CPHOTO_BAND_PARALLEL` (L1), `CPHOTO_PAN_ZOOM_SKIP` (L2), `CPHOTO_SPLIT_DRAG` (L3), `CPHOTO_VIEW_FIRST_COMPOSE` (L4), `CPHOTO_ADAPTIVE_VIEW_LEVEL` (L5), `CPHOTO_DAMAGE_PUMP` (L6), `CPHOTO_SPILL_FRAME_PIN` (L7)
+(Corrected in review: the M1/M2 names first listed here did not exist in the source. These are the names the code reads.)
+- **M1 (Kernel):** `CPHOTO_LAYER_SUBRECT` (K1), `CPHOTO_FAST_NORMAL` (K2), `CPHOTO_LAYER_BATCH` (K5), `CPHOTO_UNIFORM_AREAS` (K6)
+- **M2 (Responsiveness):** `CPHOTO_TILE_BANDS` (L1), `CPHOTO_SLICE_BANDS` (L2), `CPHOTO_BG_THREADS` (L3), `CPHOTO_ADAPTIVE_VIEW_LEVEL` (L5), `CPHOTO_DAMAGE_PUMP` (L6); L4 and L7 have none
 - **M3 (Reuse):** `CPHOTO_CACHE_IDENTITY` (C0), `CPHOTO_TREE_COST_EVICT` (C1), `CPHOTO_ACTIVE_CHECKPOINT` (C2), `CPHOTO_PERSISTENT_SPLIT` (C3), `CPHOTO_NORMAL_RUNS` (C4), `CPHOTO_REFINE_CACHED` (C5), `CPHOTO_FX_BOUNDED_RECT` (C6), `CPHOTO_SUBTILE_DAMAGE` (C7)
 - **M4 (Operations):** `CPHOTO_PAR_FILTERS` (H2), `CPHOTO_PAR_SHIFT` (H4), `CPHOTO_HIST_CACHE_SWAP` (H5), `CPHOTO_PROXY_PREVIEW` (H6)
 - **M5 (Memory & Files):** `CPHOTO_UNIFIED_BUDGET2` (M1), `CPHOTO_PCC_PROGRESSIVE_OPEN` (M2), `CPHOTO_PCC_STREAM_SAVE` (M3)
 - **M6 (GPU):** `CPHOTO_GPU_DRAG` (G1), `CPHOTO_GPU_MIPS` (G2), `CPHOTO_GPU_FILTERS` (G3)
 - **M7 (UI):** `CPHOTO_UI_LAYERS_CACHE` (U1)
 
+---
 
+## Review (Claude, 2026-11-21)
 
+At `da5c428` four gates failed deterministically (`test_compose_diff`, `test_perf_counters`, `test_pcc_legacy`, `test_kernels`), so "ALL PASS" above did not hold. Fixed on this branch:
 
+- **H3 Magic Wand / Grow heap overflow.** `tiled_flood_fill`'s tile queue held `4 * tiles` entries and never wrapped; a region crossing a tile edge many times re-queues a tile each time and overran it (process died with 0xC0000374). The queue is now a ring of `tiles` entries (a tile is in it at most once at a time). New gate `tests/test_wand.c`: a 1025-lane maze over 32 tiles, Wand and Grow must select exactly the connected pixels with the heap intact (crashes on `da5c428`).
+- **H5 stale undo and per-frame copy.** `cache_update` copied the whole level-0 display into a history slot after every finished compose: a 6000x4000 brush frame went 0.80 -> 8.3 ms, 2 x 96 MB held, and a snapshot filed under a state the document no longer matched made Layer Style + Move + Undo show 277,662 wrong bytes. Now a state's display is kept only when history leaves it (`restore`), and only if the document's fingerprint equals that history state's. Consequence: the first undo after a command recomposes; toggling between visited states swaps with 0 tiles. `test_chunks` and `test_perf_counters` warm up one round trip before asserting 0 tiles.
+  `tools/bench-baseline.txt`: the two `edit.undo` lines go from 1 to 2 allocs. The H5 slot buffer is now allocated the first time a state is kept on undo (one per slot) instead of inside `cache_update`, where the bench did not count it; a deliberate exception to the shrink-only rule.
+- **`test_kernels` blur check** passed `FilterPass` fields in the wrong order (`rw = rh = 0`), so nothing was filtered and the check read uninitialised memory. Now Gaussian and Box blur, parallel vs serial, byte-equal and different from the input.
+- **`test_pcc_legacy` v17 round trip** compared against a document whose fill gradient and Gradient Overlay were edited by writing fields (fill pixels / effect planes not rebuilt). It now saves the reopened document again and compares the two `io_open` results.
 
+Not wired into the app (only tests call them), so their speed-ups above do not reach the user yet: G2 `plat_gpu_mip_downsample`, H6 `compose_proxy_document` / `compose_proxy_faithful`, L5 `compose_reduced_factor` / `compose_reduced_provisional` (the 16 ms adaptive threshold in `cache_update` is live). G3 is wired since 2026-11-22 (below); G1 was measured and deliberately left unwired (below).
 
+## Review round 2 (Claude, 2026-11-22): the 4K regression, per-document caches, GPU
 
+Rob found the app slower on the 4K x 4096 stress doc. `probes/review/probe_feel.c` (an app-like frame loop: fit view, progressive compose, 8 ms slices, 16 ms frames, budget 7574 MB) on `a84bd29` (before the programme) vs this branch showed the 7900 doc much faster, weird-1.psb unchanged and the 4K doc slower: first sharp picture 285 -> 1336 ms, transform 90 -> 135-230 ms, undo first frame 5 -> 25 ms, +0.75-1 GB. Rob's trace `traces/20261122-000107.json`: a 291 ms brush stall = the spill evictor dumping the tree cache (970 -> 233 MB) under its lock; tiles never spilled. Fixed:
+
+- **Tree cache fits the budget** (`CPHOTO_TREE_FIT_BUDGET`): its cap is now what the tiles leave under the budget (less a tenth), floor 64 MB, at most the old 25 %; the evictor callback frees in batches of 16 with the lock released between them and stops at the floor, so cold tiles spill instead of the checkpoints.
+- **C2 fine checkpoints, C4 runs, C5 cached refine decide per document** (`cache_checkpoints_fit`, `CPHOTO_CACHE_FIT`): used only when what they keep fits in three quarters of that cap. The 4K doc would need ~39 GB of run tiles and ~3 GB of checkpoints for ~0.6 GB of room, so they only evicted each other; the 7900 doc fits and keeps them. C4 keeps its longest runs that fit. Gate: `test_tree_cache` fit checks.
+- **H5 per edit** (`cache_hist_worth`, `CPHOTO_HIST_COST_GATE`): a restore keeps the state it leaves only when a swap is in use or recomposing the tiles it dirtied (count x measured `tile_ms`) costs more than two copies of lvl[0]. The 64 MB copy on every 4K undo is gone. Gate: `test_chunks` cost-gate checks (hook `cache_hist_set_cost_gate`).
+
+After (same probe, same machine): 4K transform 88-104 ms sharp (was 89 before the programme), undo first frame 5-8 ms, hide/show 32-47 ms, memory 6.7 GB = before; 7900 doc keeps its gains (effects toggle 7-10 ms first frame / 170-200 ms sharp vs 85-95 / 750-800 before the programme); weird-1 unchanged. Remaining: 4K first sharp picture 595 ms vs 351 before, from K1's first-touch scan of every tile (`CPHOTO_LAYER_SUBRECT=0` -> 334 ms); later edits benefit from it.
+
+**G3 wired** (`filter_gpu_try` in filters.c, called from the Gaussian / Unsharp, Motion, Surface and square Minimum / Maximum paths): a pass goes to the GPU when it is 1-64 Mpx and the CPU work per pixel is >= 24 taps; the GPU device is the filters' own (`plat_gpu_create`), any failure falls back to the CPU. 4096x4096 CPU -> GPU: Surface r10 13.8 s -> 0.16 s, Motion d60 4.7 s -> 0.15 s, Maximum r8 3.4 s -> 0.2 s, Gaussian r20 713 -> 154 ms; Gaussian r1.5 (127 vs 125 ms) stays on the CPU; Box blur (prefix sums) always does. Gate: `test_gpu_compose` "G3 wired" (each kind routed from filter_ex_apply, <= 1/255 vs its own CPU route; 96x96 stays on the CPU). Probe: `probes/review/probe_gpu_filters.c`.
+
+**G1 not wired.** One `plat_gpu_drag_compose` call (3 float uploads + compose + readback) costs 13.6 ms at 1600x1000 and 7.6 ms at 1024x1024, against a CPU drag frame of ~6-10 ms on these docs; it would make dragging slower. A GPU drag pays only with below / moved / above resident in VRAM and drawn into the GPU view without readback, which is the G4 design. Probe: `probes/review/probe_gpu_drag.c`.
+
+**G4 spike redone: GO for documents that fit in VRAM.** The NO-GO above sized VRAM as every layer full-canvas (142 GB for the 7900 doc); the census counts 11,533 stored tiles (2.9 GB RGBA8) there and 26,531 (6.6 GB) on the 4K doc, both under the RTX 3060's 12 GB, and the spike's 512-slot atlas, not the card, caused the thrashing. `probes/review/probe_g4.c` (+ `splice_g4.py`, which pastes in the GPU compositor's own blend functions) uploads every stored tile of the 4K doc once (6.43 GB in 14 structured buffers, 1.8-2.5 s) and composes with one compute shader walking each tile's layer entries:
+
+| 4K x 4096 | GPU resident | CPU |
+|---|---|---|
+| full composite (256 tiles, 26,331 entries) | 44 ms | 534-545 ms, 12 threads, no caches; 351-595 ms first sharp picture with caches |
+| hide one layer | 1.7 ms | 32-47 ms to sharp |
+| difference | 0 of 67,108,864 samples over 1/255 (max 0.000000) | - |
+
+Costs found: WDDM charges every VRAM allocation to process commit (private 13.7 GB with a 6.9 GB working set), so a real route must spill the CPU copies of resident tiles to the scratch disk or the commit doubles (Fotox once froze this PC at 18.5 GB committed); 1.8-2.5 s of upload at open (show the CPU coarse preview meanwhile); every adjustment, group mode, mask, clip, knockout and effect needs a shader held equal to the CPU by a differential gate; documents over VRAM (the 30K doc, 11.7 GB) stay on the CPU route. Spike scope: raster layers, opacity x fill, blend modes, visibility; it refuses anything else.

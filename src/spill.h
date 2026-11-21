@@ -83,6 +83,10 @@ void spill_frame_begin(void); /* L7: advance frame epoch so clock evictor holds 
 /* Unified memory budget (Step 5 + M1): display cache, tree cache & scratch under one budget. */
 typedef int64_t (*SpillEvictCb)(int64_t need_bytes, void *ctx);
 void spill_account_external(int64_t delta_bytes);
+/* Bytes left under the active budget (budget - resident, may be negative); INT64_MAX when no budget
+ * is active. Lets a cache that is accounted here stay inside what the tiles leave over. */
+int64_t spill_room(void);
+int64_t spill_active_budget(void); /* 0 when eviction is off */
 void spill_register_evictor(SpillEvictCb cb, void *ctx);
 void spill_unregister_evictor(SpillEvictCb cb, void *ctx);
 

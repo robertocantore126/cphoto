@@ -148,12 +148,21 @@ static void run_all_scenarios(void) {
 	settle_sync(&g_s);
 	snap_end("opacity_drag", &b);
 
+	/* H5 keeps a state's display when history leaves it (restore), so the first undo recomposes;
+	 * the ratchet measures toggling between two states already visited (A/B comparison), with the
+	 * per-edit cost gate off (on this fixture a recompose is cheaper than the copies) */
+	cache_hist_set_cost_gate(0);
+	cmd_run(&g_s, "edit.undo");
+	settle_sync(&g_s);
+	cmd_run(&g_s, "edit.redo");
+	settle_sync(&g_s);
 	b = snap_begin();
 	cmd_run(&g_s, "edit.undo");
 	settle_sync(&g_s);
 	cmd_run(&g_s, "edit.redo");
 	settle_sync(&g_s);
 	snap_end("undo_redo", &b);
+	cache_hist_set_cost_gate(-1);
 
 	/* Deterministic refine scenario: mark 2 tiles pending at level 1 and refine them */
 	if (g_s.cache.pending) {

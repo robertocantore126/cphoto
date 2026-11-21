@@ -221,7 +221,32 @@ int main(void) {
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	check(diff_levels_vs_ref(&s) == 0, "C4 editing inside a run invalidates it (0 staleness)");
 
-	/* H5: undo/redo chains as cache swaps on 1200-layer fixture */
+	/* H5: undo/redo chains as cache swaps on 1200-layer fixture. The per-edit cost gate keeps a
+	 * state only when recomposing its dirty tiles costs more than two copies of lvl[0]; first the
+	 * gate's decision on a cheap edit, then the swap mechanism with the gate off. */
+	fixture_build_mixed(&s, 256, 512, 1200, 0x45001u);
+	s.cache.progressive = false;
+	cache_invalidate_all(&s.cache);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	{
+		int cl = find_unclipped_root_near(s.doc, 600);
+		cache_hist_set_cost_gate(1);
+		s.cache.tile_ms = 0.001f; /* a cheap document: one tile recomposes in 1 us */
+		layer_set_opacity(&s, cl, 0.6f, true);
+		while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+		s.cache.tile_ms = 0.001f;
+		history_undo(&s);
+		bool kept = s.cache.hist_snap[0].valid || s.cache.hist_snap[1].valid;
+		check(!kept, "H5 cost gate: a cheap undo keeps no copy of the display");
+		while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+		check(diff_levels_vs_ref(&s) == 0, "H5 cost gate: the recomposed undo matches reference");
+		s.cache.tile_ms = 1000.0f; /* an expensive one: recomposing any tile costs 1 s */
+		history_redo(&s);
+		kept = s.cache.hist_snap[0].valid || s.cache.hist_snap[1].valid;
+		check(kept, "H5 cost gate: an expensive redo keeps the state it left");
+		while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+		cache_hist_set_cost_gate(0);
+	}
 	fixture_build_mixed(&s, 256, 512, 1200, 0x45001u);
 	s.cache.progressive = false;
 	cache_invalidate_all(&s.cache);
@@ -230,6 +255,13 @@ int main(void) {
 	layer_set_opacity(&s, hli, 0.4f, true);
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	layer_set_visible(&s, hli, false);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	/* the first undo recomposes (a state's display is kept when history leaves it); after one
+	 * round trip both states are kept */
+	history_undo(&s);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(diff_levels_vs_ref(&s) == 0, "H5 first undo (recomposed) matches reference");
+	history_redo(&s);
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	history_undo(&s);
 	check(rect_is_empty(cache_update(&s.cache, s.doc)), "H5 undo swaps cached display buffer with 0 tiles composed");
@@ -241,6 +273,7 @@ int main(void) {
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	check(diff_levels_vs_ref(&s) == 0, "H5 multi-step undo chain matches reference (0 staleness)");
 
+	cache_hist_set_cost_gate(-1);
 	session_close_document(&s);
 	printf("test_chunks: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

@@ -83,15 +83,26 @@ int main(void) {
 		bool used_pyr = surface_pyr_read_step(&top2->pixels, 0, 0, 1, 1, 16, px_step);
 		check(used_pyr && fabsf(px_full[0] - px_step[0]) <= 0.01f && fabsf(px_full[3] - px_step[3]) <= 0.01f,
 			"M2 embedded 1/16 preview serves step>=16 reads accurately");
-		/* Verify full composite equality between original d and reopened e */
-		float *a_rgba = xcalloc((size_t)d->w * d->h * 4, sizeof(float));
-		float *b_rgba = xcalloc((size_t)e->w * e->h * 4, sizeof(float));
-		compose_region(d, doc_bounds(d), a_rgba);
-		compose_region(e, doc_bounds(e), b_rgba);
-		check(memcmp(a_rgba, b_rgba, (size_t)d->w * d->h * 4 * sizeof(float)) == 0,
-			"M2 v17 reopened document composite is bit-equal to original");
-		xfree(a_rgba);
-		xfree(b_rgba);
+		/* Full composite equality across a v17 round trip. d itself can't be the reference: its fill
+		 * gradient and Gradient Overlay were edited above by writing the fields, so its fill pixels and
+		 * effect planes are still the old ones. e came in through io_open, so save e and compare it
+		 * with what reopens (both carry embedded previews). */
+		const wchar_t *tmp2 = L"E:\\cphoto-test-pcc17b.pcc";
+		check(io_save(e, tmp2, 90, err, sizeof err), "M2 the reopened document saves again as v17");
+		Document *f = io_open(tmp2, err, sizeof err);
+		check(f != NULL && f->w == e->w && f->h == e->h, "  ...and opens again");
+		if (f && f->w == e->w && f->h == e->h) {
+			float *a_rgba = xcalloc((size_t)e->w * e->h * 4, sizeof(float));
+			float *b_rgba = xcalloc((size_t)f->w * f->h * 4, sizeof(float));
+			compose_region(e, doc_bounds(e), a_rgba);
+			compose_region(f, doc_bounds(f), b_rgba);
+			check(memcmp(a_rgba, b_rgba, (size_t)e->w * e->h * 4 * sizeof(float)) == 0,
+				"M2 v17 reopened document composite is bit-equal to the one saved");
+			xfree(a_rgba);
+			xfree(b_rgba);
+		}
+		if (f) doc_free(f);
+		_wremove(tmp2);
 		doc_free(e);
 	}
 	_wremove(tmp);

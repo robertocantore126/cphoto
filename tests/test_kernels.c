@@ -244,12 +244,25 @@ int main(void) {
 		session_close_document(&sr);
 	}
 
-	/* 6. Verify parallel Gaussian & Box blur filters */
-	float *fout = xmalloc(n * 4 * sizeof(float));
-	FilterParams fp = { FILTER_GAUSSIAN_BLUR, 2.5f, 0.0f, 0.0f, 1, false, false };
-	FilterPass pass = { out_ref, fout, W, H, 0, 0, W, H, 0, 0 };
-	filter_apply(&fp, &pass);
-	check(fout[3] == out_ref[3] && fout[0] >= 0.0f && fout[0] <= 1.0f, "parallel gaussian blur runs cleanly");
+	/* 6. Parallel Gaussian & Box blur (H2) byte-equal to serial, and the blur changed the image
+	 * (FilterPass is { in, out, w, h, x0, y0, rx, ry, rw, rh }: the whole buffer is written) */
+	float *fout = xmalloc(n * 4 * sizeof(float)), *fser = xmalloc(n * 4 * sizeof(float));
+	FilterKind blur_kinds[2] = { FILTER_GAUSSIAN_BLUR, FILTER_BOX_BLUR };
+	for (int bk = 0; bk < 2; bk++) {
+		FilterParams fp = { blur_kinds[bk], 2.5f, 0.0f, 0.0f, false, false, 1 };
+		FilterPass pass = { out_ref, fser, W, H, 0, 0, 0, 0, W, H };
+		memset(fser, 0xFF, n * 4 * sizeof(float));
+		memset(fout, 0xFF, n * 4 * sizeof(float));
+		filter_set_par_override(0);
+		filter_apply(&fp, &pass);
+		pass.out = fout;
+		filter_set_par_override(1);
+		filter_apply(&fp, &pass);
+		filter_set_par_override(-1);
+		check(memcmp(fout, fser, n * 4 * sizeof(float)) == 0 && memcmp(fout, out_ref, n * 4 * sizeof(float)) != 0,
+			bk == 0 ? "H2 parallel Gaussian blur byte-equal to serial (and blurred)" : "H2 parallel Box blur byte-equal to serial (and blurred)");
+	}
+	xfree(fser);
 
 	/* 7. H6 (PhotoCraft proxy.rs): proxy document composite matches full composite box-reduced by k */
 	{

@@ -149,17 +149,41 @@ static TreeTile *tree_cache_pick_victim(TreeCache *tc, const TreeTile *exclude) 
 	return best;
 }
 
+/* What the cache may hold now: its own cap, but no more than the tile budget leaves over (less a
+ * tenth, so the cache alone never wakes the evictor), and never under TREE_CACHE_FLOOR. A document
+ * whose tiles fill the budget keeps a small cache instead of a large one the evictor throws away
+ * (the 4K x 4096 stress doc: 970 -> 233 MB in one 291 ms sweep, tiles never spilled). */
+static size_t g_tree_floor = 64ULL << 20;
+#define TREE_CACHE_FLOOR g_tree_floor
+void tree_cache_set_floor(size_t bytes) { g_tree_floor = bytes; }
+size_t tree_cache_limit(const TreeCache *tc) {
+	if (!cphoto_env_on("CPHOTO_TREE_FIT_BUDGET")) return tc->budget;
+	int64_t b = spill_active_budget();
+	if (b <= 0) return tc->budget;
+	int64_t allowed = (int64_t)tc->bytes + spill_room() - b / 10;
+	if (allowed < (int64_t)TREE_CACHE_FLOOR) allowed = (int64_t)TREE_CACHE_FLOOR;
+	return (size_t)allowed < tc->budget ? (size_t)allowed : tc->budget;
+}
+
+/* The spill evictor's call: frees up to need_bytes in batches of 16, dropping the lock between
+ * batches (the UI thread composes through this cache), and stops at TREE_CACHE_FLOOR: past it the
+ * tiles go to disk instead of the checkpoints that make every edit cheap. */
 static int64_t tree_cache_spill_cb(int64_t need_bytes, void *ctx) {
 	TreeCache *tc = (TreeCache *)ctx;
 	if (!tc || !tc->slots || need_bytes <= 0) return 0;
+	bool bounded = cphoto_env_on("CPHOTO_TREE_FIT_BUDGET");
 	int64_t freed = 0;
-	plat_rw_exclusive(&tc->lock);
-	while (freed < need_bytes) {
-		TreeTile *v = tree_cache_pick_victim(tc, NULL);
-		if (!v) break;
-		size_t tb = tile_bytes(v); evict_one(tc, v); freed += (int64_t)tb;
+	for (;;) {
+		int n = 0;
+		plat_rw_exclusive(&tc->lock);
+		while (freed < need_bytes && (!bounded || n < 16) && (!bounded || tc->bytes > TREE_CACHE_FLOOR)) {
+			TreeTile *v = tree_cache_pick_victim(tc, NULL);
+			if (!v) break;
+			size_t tb = tile_bytes(v); evict_one(tc, v); freed += (int64_t)tb; n++;
+		}
+		plat_rw_exclusive_done(&tc->lock);
+		if (!n || freed >= need_bytes || !bounded) break;
 	}
-	plat_rw_exclusive_done(&tc->lock);
 	return freed;
 }
 
@@ -388,7 +412,8 @@ void tree_cache_put_cost(TreeCache *tc, uint64_t node_id, int tx, int ty, int le
 	tc->bytes += tb;
 	spill_account_external((int64_t)tb);
 	lru_push_front(tc, nt);
-	while (tc->bytes > tc->budget) {
+	size_t limit = tree_cache_limit(tc);
+	while (tc->bytes > limit) {
 		TreeTile *v = tree_cache_pick_victim(tc, nt);
 		if (!v) break;
 		evict_one(tc, v);

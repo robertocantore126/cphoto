@@ -33,13 +33,15 @@ static uint64_t hist_doc_fp(const Document *d) {
 	return h;
 }
 
-void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id) {
-	if (!c || !d || hist_id == 0 || !cphoto_env_on("CPHOTO_HIST_CACHE_SWAP")) return;
-	if (c->dense_from > 0 || !c->lvl[0] || c->edit_active || cache_refine_pending(c)) return;
+void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id, const Document *state) {
+	if (!c || !d || !state || hist_id == 0 || !cphoto_env_on("CPHOTO_HIST_CACHE_SWAP")) return;
+	if (c->dense_from > 0 || !c->lvl[0] || c->edit_active) return;
 	uint64_t npix = (uint64_t)c->lw[0] * (uint64_t)c->lh[0];
 	if (npix == 0 || npix > HIST_SWAP_MAX_PIXELS) return;
-	int nt = c->tw * c->th;
-	for (int i = 0; i < nt; i++) if (c->dirty[i]) return;
+	/* an edit that bypassed history (or one not pushed yet) makes the display something else than
+	 * the state it would be filed under */
+	uint64_t fp = hist_doc_fp(d);
+	if (fp != hist_doc_fp(state)) return;
 
 	int slot_i = -1;
 	for (int i = 0; i < 2; i++)
@@ -58,10 +60,45 @@ void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id) {
 	memcpy(sl->lvl0, c->lvl[0], bytes);
 	sl->hist_id = hist_id;
 	sl->doc_id = d->id;
-	sl->doc_fp = hist_doc_fp(d);
+	sl->doc_fp = fp;
 	sl->w = c->w;
 	sl->h = c->h;
 	sl->valid = true;
+}
+
+bool cache_hist_has(const CompCache *c, const Document *d, uint64_t hist_id) {
+	if (!c || !d || hist_id == 0 || !c->lvl[0] || c->dense_from > 0) return false;
+	uint64_t fp = 0;
+	bool fp_done = false;
+	for (int i = 0; i < 2; i++) {
+		const HistCacheSlot *sl = &c->hist_snap[i];
+		if (!sl->valid || sl->hist_id != hist_id || sl->doc_id != d->id || sl->w != c->w || sl->h != c->h || !sl->lvl0) continue;
+		if (!fp_done) { fp = hist_doc_fp(d); fp_done = true; }
+		if (sl->doc_fp == fp) return true;
+	}
+	return false;
+}
+
+bool cache_hist_clean(const CompCache *c) {
+	if (!c || !c->lvl[0] || c->dense_from > 0 || c->edit_active || cache_refine_pending(c)) return false;
+	int nt = c->tw * c->th;
+	for (int i = 0; i < nt; i++) if (c->dirty[i]) return false;
+	return true;
+}
+
+static int g_hist_cost_gate = -1;
+void cache_hist_set_cost_gate(int mode) { g_hist_cost_gate = mode; }
+
+bool cache_hist_worth(const CompCache *c, bool swapped) {
+	if (!c || !cphoto_env_on("CPHOTO_HIST_CACHE_SWAP")) return false;
+	bool gate = g_hist_cost_gate >= 0 ? g_hist_cost_gate != 0 : cphoto_env_on("CPHOTO_HIST_COST_GATE");
+	if (swapped || !gate) return true; /* flipping between kept states */
+	if (c->tile_ms <= 0.0f) return false;                               /* no measured cost yet */
+	int nt = c->tw * c->th, k = 0;
+	for (int i = 0; i < nt; i++) k += c->dirty[i] != 0;
+	double recompose_ms = (double)k * c->tile_ms;
+	double copy_ms = 2.0 * (double)c->lw[0] * c->lh[0] * 4.0 / 8.0e6; /* ~8 GB/s memcpy, save + swap */
+	return recompose_ms > copy_ms;
 }
 
 bool cache_hist_try_swap(CompCache *c, const Document *d, uint64_t hist_id) {

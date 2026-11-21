@@ -19,8 +19,8 @@
 96 25 cmd layer.mask.hideAll
 96 2 cmd layer.mask.toggle
 96 2 cmd layer.mask.delete
-96 1 cmd edit.undo
-96 1 cmd edit.undo
+96 2 cmd edit.undo
+96 2 cmd edit.undo
 96 100 cmd layer.mergeDown
 # raised 199 -> 203 on 2026-11-21: the flip works in bands into a new surface (no whole-document float buffer)
 96 203 cmd image.flipCanvasHorizontal

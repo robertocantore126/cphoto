@@ -57,10 +57,18 @@ static void test_unified_budget_and_eviction(void) {
 	spill_stats(&st1);
 	check(st1.resident >= st0.resident + (int64_t)c.tree.bytes && c.tree.bytes > 0,
 		"C1 TreeCache tiles accounted in unified spill_stats.resident");
+	tree_cache_set_floor(0); /* the eviction order itself, with no floor */
 	spill_evict_to(st0.resident + (int64_t)(c.tree.bytes / 2 + 1024));
+	tree_cache_set_floor(64ULL << 20);
 	TreeTile *tc_cheap = tree_cache_get(&c.tree, 10, 0, 0, 0, TREE_TILE_FULL);
 	TreeTile *tc_exp = tree_cache_get(&c.tree, 11, 0, 0, 0, TREE_TILE_CHUNK);
 	check(tc_cheap == NULL && tc_exp != NULL, "C1 spill_evict_to evicts cheap TreeTile first, keeps expensive checkpoint");
+	/* with the default 64 MB floor even the hardest squeeze leaves a smaller tree cache alone
+	 * (cold tiles go to disk instead of the checkpoints) */
+	tree_cache_put_cost(&c.tree, 12, 0, 0, 0, TREE_TILE_FULL, 256, 256, tbuf, 20, 1);
+	size_t before_floor = c.tree.bytes;
+	spill_evict_to(0);
+	check(before_floor > 0 && c.tree.bytes == before_floor, "C1 the evictor never takes the tree cache under its floor");
 	if (tc_cheap) tree_tile_release(tc_cheap);
 	if (tc_exp) tree_tile_release(tc_exp);
 	xfree(tbuf);

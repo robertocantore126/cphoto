@@ -30,7 +30,10 @@ static void tseed_push(TileSeeds *ts, int lx, int ly) {
 
 static Rect tiled_flood_fill(const Document *d, const Layer *l, bool all_layers, const uint8_t target[4],
 	float tol, bool aa, Surface *out_mask, TileSeeds *seeds, int tw, int th, int *tq, int *tq_tail) {
-	int w = d->w, h = d->h, tq_head = 0;
+	/* tq is a ring of tw * th entries: a tile is queued at most once at a time (TileSeeds.queued),
+	 * but it can come back any number of times (a region winding across a tile edge), so the
+	 * head and tail only grow and index the ring modulo its size */
+	int w = d->w, h = d->h, tq_head = 0, nt = tw * th;
 	Surface vis;
 	float zero[1] = { 0.0f };
 	surface_init(&vis, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), zero);
@@ -40,7 +43,7 @@ static Rect tiled_flood_fill(const Document *d, const Layer *l, bool all_layers,
 	static const int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
 
 	while (tq_head < *tq_tail) {
-		int ti = tq[tq_head++];
+		int ti = tq[tq_head++ % nt];
 		int tx = ti % tw, ty = ti / tw;
 		TileSeeds *ts = &seeds[ti];
 		ts->queued = false;
@@ -78,7 +81,7 @@ static Rect tiled_flood_fill(const Document *d, const Layer *l, bool all_layers,
 					if (gx < 0 || gy < 0 || gx >= w || gy >= h) continue;
 					int ntx = tile_of(gx), nty = tile_of(gy), nti = nty * tw + ntx;
 					tseed_push(&seeds[nti], gx - ntx * TILE_SIZE, gy - nty * TILE_SIZE);
-					if (!seeds[nti].queued) { seeds[nti].queued = true; tq[(*tq_tail)++] = nti; }
+					if (!seeds[nti].queued) { seeds[nti].queued = true; tq[(*tq_tail)++ % nt] = nti; }
 					continue;
 				}
 				int nidx = ny * TILE_SIZE + nx;
@@ -119,7 +122,7 @@ Rect op_magic_wand(Document *d, const Layer *l, int sx, int sy, const WandOption
 	if (o->contiguous) {
 		int nt = tw * th;
 		TileSeeds *seeds = xcalloc((size_t)nt, sizeof(TileSeeds));
-		int *tq = xmalloc((size_t)nt * 4 * sizeof(int));
+		int *tq = xmalloc((size_t)nt * sizeof(int));
 		int tq_tail = 0, stx = tile_of(sx), sty = tile_of(sy), sti = sty * tw + stx;
 		tseed_push(&seeds[sti], sx - stx * TILE_SIZE, sy - sty * TILE_SIZE);
 		seeds[sti].queued = true; tq[tq_tail++] = sti;
@@ -441,7 +444,7 @@ Rect op_select_grow(Document *d, const Layer *l, float tolerance, bool all_layer
 	if (!sel_mean_color_tiled(d, l, all_layers, mean)) return rect_make(0, 0, 0, 0);
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
 	TileSeeds *seeds = xcalloc((size_t)nt, sizeof(TileSeeds));
-	int *tq = xmalloc((size_t)nt * 4 * sizeof(int));
+	int *tq = xmalloc((size_t)nt * sizeof(int));
 	int tq_tail = 0;
 	Rect sb = rect_isect(surface_tile_bounds(&d->selection), doc_bounds(d));
 	for (int ty = tile_of(sb.y0); ty <= tile_of(sb.y1 - 1); ty++) {

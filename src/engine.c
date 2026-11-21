@@ -237,7 +237,9 @@ static void restore(Session *s, int pos) {
 	PC_ZONE_BEGIN("history.restore", CAT_CPU);
 	PC_ZONE_NOTE("to state %d \"%s\" from %d, %d layers", pos, s->hist[pos].label, s->hist_pos, s->doc->nlayers);
 	Document *cur = s->doc;
-	if (s->hist_pos >= 0 && s->hist_pos < s->nhist) cache_hist_save(&s->cache, cur, s->hist[s->hist_pos].id);
+	/* H5: the picture of the state being left, while lvl[0] still shows it (saved below if worth it) */
+	bool was_clean = s->hist_pos >= 0 && s->hist_pos < s->nhist && cache_hist_clean(&s->cache);
+	int left_pos = s->hist_pos;
 	Document old = *cur;
 	doc_clone_into(cur, &s->hist[pos].doc);
 	/* name and path belong to the file, not to the history state */
@@ -245,8 +247,22 @@ static void restore(Session *s, int pos) {
 	memcpy(cur->path, old.path, sizeof cur->path);
 	if (old.w != cur->w || old.h != cur->h || old.mode != cur->mode || old.depth != cur->depth)
 		session_resize_cache(s);
-	else if (!cache_hist_try_swap(&s->cache, cur, s->hist[pos].id))
-		session_invalidate_diff(s, &old, cur);
+	else {
+		/* lvl[0] keeps the old picture until the next compose: try the swap into a scratch-free
+		 * decision first, then file the left state's picture if coming back would cost more */
+		bool swapped = false;
+		if (was_clean && cache_hist_worth(&s->cache, true)) {
+			/* the swap overwrites lvl[0]; keep the left picture first when a swap is possible */
+			if (cache_hist_has(&s->cache, cur, s->hist[pos].id))
+				cache_hist_save(&s->cache, &old, s->hist[left_pos].id, &s->hist[left_pos].doc);
+			swapped = cache_hist_try_swap(&s->cache, cur, s->hist[pos].id);
+		}
+		if (!swapped) {
+			session_invalidate_diff(s, &old, cur);
+			if (was_clean && cache_hist_worth(&s->cache, false))
+				cache_hist_save(&s->cache, &old, s->hist[left_pos].id, &s->hist[left_pos].doc);
+		}
+	}
 	doc_free_fields(&old);
 	s->hist_pos = pos;
 	s->cache.hist_cur_id = s->hist[pos].id;

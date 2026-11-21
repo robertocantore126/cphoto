@@ -2,6 +2,7 @@
  * Port of photocraft-algo's pixelate.rs, distort.rs, distort2.rs, render.rs, stylize.rs, other.rs. */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "filters.h"
+#include "plat.h"
 #include <math.h>
 #include <string.h>
 
@@ -552,6 +553,13 @@ static void distort_row_worker(void *ctx, int y0, int y1) {
 }
 
 void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0) {
+	/* G3: square Minimum / Maximum on the GPU (roundness stays on the CPU) */
+	if ((p->base.kind == FILTER_MINIMUM || p->base.kind == FILTER_MAXIMUM) && p->preserve == 0) {
+		int r = fd_clampi((int)lroundf(p->base.radius), 0, 20);
+		if (r > 0 && filter_gpu_try(p->base.kind == FILTER_MAXIMUM ? GPU_FILTER_MAX : GPU_FILTER_MIN, f, r, NULL, 0.0f, 0.0f,
+				(2 * r + 1) * (2 * r + 1)))
+			return;
+	}
 	DistortRowJob job = { p, f, bw, bh, bx0, by0 };
 	filter_par_rows(f->h, distort_row_worker, &job);
 }

@@ -320,6 +320,44 @@ int main(void) {
 		snprintf(msg, sizeof msg, "G3 GPU Maximum matches CPU (diff %.6f <= 1/255)", df);
 		check(ok_f && df <= (1.0f / 255.0f), msg);
 
+		/* G3 wired: filter_ex_apply itself takes the GPU route (forced past the size rule) for the
+		 * kinds it hands over, and its result matches its own CPU route within 1/255 */
+		{
+			struct { FilterKind k; float radius, amount, threshold, angle, distance; const char *name; } wk[] = {
+				{ FILTER_GAUSSIAN_BLUR, 6.0f, 0, 0, 0, 0, "Gaussian Blur" },
+				{ FILTER_UNSHARP_MASK, 4.0f, 150.0f, 3.0f, 0, 0, "Unsharp Mask" },
+				{ FILTER_MOTION_BLUR, 0, 0, 0, 20.0f, 15.0f, "Motion Blur" },
+				{ FILTER_SURFACE_BLUR, 5.0f, 0, 20.0f, 0, 0, "Surface Blur" },
+				{ FILTER_MINIMUM, 3.0f, 0, 0, 0, 0, "Minimum" },
+				{ FILTER_MAXIMUM, 4.0f, 0, 0, 0, 0, "Maximum" },
+			};
+			FilterPass fp_w = { fin, fcpu, FW, FH, 0, 0, 0, 0, FW, FH };
+			for (int i = 0; i < (int)(sizeof wk / sizeof wk[0]); i++) {
+				filter_ex_defaults(wk[i].k, &ep);
+				ep.base.radius = wk[i].radius; ep.base.amount = wk[i].amount; ep.base.threshold = wk[i].threshold;
+				ep.angle = wk[i].angle; ep.distance = wk[i].distance; ep.preserve = 0;
+				filter_gpu_set_override(0);
+				fp_w.out = fcpu;
+				filter_ex_apply(&ep, &fp_w, FW, FH, 0, 0);
+				filter_gpu_set_override(1);
+				long t0 = filter_gpu_taken();
+				fp_w.out = fgpu;
+				filter_ex_apply(&ep, &fp_w, FW, FH, 0, 0);
+				bool took = filter_gpu_taken() == t0 + 1;
+				filter_gpu_set_override(-1);
+				df = max_diff(fcpu, fgpu, (size_t)FW * FH * 4);
+				snprintf(msg, sizeof msg, "G3 wired: %s runs on the GPU from filter_ex_apply (diff %.6f)", wk[i].name, df);
+				check(took && df <= (1.0f / 255.0f), msg);
+			}
+			/* the size rule keeps a small buffer on the CPU */
+			long t0 = filter_gpu_taken();
+			filter_ex_defaults(FILTER_GAUSSIAN_BLUR, &ep);
+			ep.base.radius = 6.0f;
+			fp_w.out = fgpu;
+			filter_ex_apply(&ep, &fp_w, FW, FH, 0, 0);
+			check(filter_gpu_taken() == t0, "G3 wired: a 96x96 pass stays on the CPU (under 1 Mpx)");
+		}
+
 		xfree(fin); xfree(fcpu); xfree(fgpu);
 
 		plat_gpu_destroy(vg);

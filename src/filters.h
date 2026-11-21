@@ -85,6 +85,15 @@ void filter_ex_defaults(FilterKind k, FilterExParams *p);
 void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
 void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
 void filter_set_par_override(int mode); /* H2 test hook: -1=env, 0=serial, 1=parallel */
+
+/* G3: runs a neighbourhood filter on the GPU (plat_gpu_filter, CPHOTO_GPU_FILTERS) over the whole
+ * pass buffer when it is worth it: at least 1 Mpx, at most 64 Mpx, and cpu_taps (the CPU's work
+ * per pixel) at least GPU_FILTER_MIN_TAPS. False = not taken (CPU path runs). kind is a
+ * PlatGpuFilterKind; k / r are the CPU's own taps for the Gaussian kinds. */
+#define GPU_FILTER_MIN_TAPS 24
+bool filter_gpu_try(int kind, const FilterPass *f, int r, const float *k, float p1, float p2, int cpu_taps);
+long filter_gpu_taken(void);           /* how many filter passes ran on the GPU (gate) */
+void filter_gpu_set_override(int mode); /* test hook: -1 = size/work rule, 0 = never, 1 = always */
 bool filter_par_enabled(void);
 void filter_par_rows(int h, void (*fn)(void *ctx, int y0, int y1), void *ctx);
 

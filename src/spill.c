@@ -282,6 +282,9 @@ void spill_account_external(int64_t delta_bytes) {
 	}
 }
 
+int64_t spill_room(void) { int64_t b = g_active; return b ? b - g_resident : INT64_MAX; }
+int64_t spill_active_budget(void) { return g_active; }
+
 void spill_register_evictor(SpillEvictCb cb, void *ctx) {
 	if (!cb) return;
 	plat_rw_exclusive(&g_ext_lock);

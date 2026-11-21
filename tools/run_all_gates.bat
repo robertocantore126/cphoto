@@ -14,7 +14,7 @@ for %%f in (tests\test_*.c) do (
 )
 if exist cphoto.exe (
 	for %%r in (tests\interactions\*.rec) do (
-		cphoto.exe --replay-check "%%r" >> obj\gates_all.log 2>&1 || echo GATE_FAIL %%~nr >> obj\gates_all.log
+		.\cphoto.exe --replay-check "%%r" >> obj\gates_all.log 2>&1 || echo GATE_FAIL %%~nr >> obj\gates_all.log
 	)
 )
 echo ALL_DONE >> obj\gates_all.log

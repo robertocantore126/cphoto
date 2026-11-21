@@ -2,6 +2,7 @@
  * Port of photocraft-algo's blur.rs, blur2.rs, sharpen.rs, noise.rs and denoise.rs. */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "filters.h"
+#include "plat.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
@@ -605,6 +606,15 @@ void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int b
 	case FILTER_BLUR_MORE: case FILTER_MOTION_BLUR: case FILTER_RADIAL_BLUR: case FILTER_SURFACE_BLUR:
 	case FILTER_LENS_BLUR: case FILTER_SHAPE_BLUR: case FILTER_SMART_BLUR:
 	case FILTER_DESPECKLE: case FILTER_MEDIAN: case FILTER_DUST_SCRATCHES: {
+		if (p->base.kind == FILTER_MOTION_BLUR && p->distance >= 0.5f) {
+			int steps = (int)ceilf(fminf(p->distance, 500.0f)) * 2 + 1;
+			if (filter_gpu_try(GPU_FILTER_MOTION, f, 0, NULL, p->angle, p->distance, 4 * steps)) break;
+		}
+		if (p->base.kind == FILTER_SURFACE_BLUR) {
+			int sr = (int)lroundf(p->base.radius);
+			sr = sr < 1 ? 1 : sr > 24 ? 24 : sr;
+			if (filter_gpu_try(GPU_FILTER_SURFACE, f, sr, NULL, p->base.threshold, 0.0f, (2 * sr + 1) * (2 * sr + 1))) break;
+		}
 		ExRowJob job = { p, f, bw, bh, bx0, by0 };
 		filter_par_rows(f->h, ex_row_worker, &job);
 		break;
