@@ -251,6 +251,45 @@ int main(void) {
 	filter_apply(&fp, &pass);
 	check(fout[3] == out_ref[3] && fout[0] >= 0.0f && fout[0] <= 1.0f, "parallel gaussian blur runs cleanly");
 
+	/* 7. H6 (PhotoCraft proxy.rs): proxy document composite matches full composite box-reduced by k */
+	{
+		Session sp;
+		session_init(&sp, (Services){ 0 });
+		session_new_document(&sp, 256, 256, 0, "h6_proxy");
+		Layer l1;
+		layer_init(&l1, sp.doc, "Block");
+		float red[4] = { 0.85f, 0.25f, 0.15f, 0.6f };
+		surface_fill_rect(&l1.pixels, rect_make(32, 32, 224, 224), red);
+		doc_insert_layer(sp.doc, 1, &l1);
+		check(compose_proxy_faithful(sp.doc), "H6 proxy_faithful accepts clean multi-layer document");
+
+		const int K = 4, OW = 64, OH = 64;
+		Document *px = compose_proxy_document(sp.doc, K);
+		check(px && px->w == OW && px->h == OH && px->layers[1]->id == sp.doc->layers[1]->id,
+			"H6 proxy document scales dimensions and preserves layer ids");
+		float *pbuf = xcalloc((size_t)OW * OH * 4, sizeof(float));
+		float *rbuf = xcalloc((size_t)OW * OH * 4, sizeof(float));
+		compose_region(px, rect_make(0, 0, OW, OH), pbuf);
+		compose_reduced_factor(sp.doc, rect_make(0, 0, 256, 256), K, NULL, rbuf, OW, INTERRUPT_NONE);
+		uint8_t *qp = xmalloc((size_t)OW * OH * 4), *qr = xmalloc((size_t)OW * OH * 4);
+		compose_store_premul_rgba8(qp, OW, 0, 0, OW, OH, pbuf);
+		compose_store_premul_rgba8(qr, OW, 0, 0, OW, OH, rbuf);
+		int maxd = 0;
+		for (int i = 0; i < OW * OH * 4; i++) { int d = abs((int)qp[i] - (int)qr[i]); if (d > maxd) maxd = d; }
+		check(maxd <= 1, "H6 proxy composite matches full composite box-reduced by k within 1/255");
+		xfree(qp); xfree(qr); xfree(pbuf); xfree(rbuf);
+		doc_free(px);
+
+		/* Faithfulness check must refuse visible layer effects, and accept when hidden */
+		Fx fx; memset(&fx, 0, sizeof fx);
+		fx_ensure_kind(&fx, FX_DROP_SHADOW);
+		layer_fx_set(&sp, 1, &fx, true);
+		check(!compose_proxy_faithful(sp.doc), "H6 proxy_faithful refuses document with visible layer effects");
+		layer_set_visible(&sp, 1, false);
+		check(compose_proxy_faithful(sp.doc), "H6 proxy_faithful accepts document when styled layer is hidden");
+		session_close_document(&sp);
+	}
+
 	xfree(fout);
 	xfree(up_avx);
 	xfree(p8_simd);

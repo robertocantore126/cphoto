@@ -185,6 +185,9 @@ void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id);
 bool cache_hist_try_swap(CompCache *c, const Document *d, uint64_t hist_id);
 void cache_hist_free(CompCache *c);
 void cache_refresh_mips(CompCache *c, int from_level, Rect r);
+/* H6 (PhotoCraft proxy.rs): reduced-resolution proxy document for fast previews */
+bool compose_proxy_faithful(const Document *d);
+Document *compose_proxy_document(const Document *d, int k);
 void cache_split_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
 void cache_set_skip_manual_inval(bool on);
 bool cache_skip_manual_inval(void);
