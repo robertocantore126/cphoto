@@ -398,6 +398,9 @@ static void print_table(void) {
 	for (int i = 0; i < g_nrows; i++) for (int k = 0; k < 8; k++) ks[k] += g_rows[i].kind_ms[k];
 	printf("\nPer-kind compose time (sum across scenarios): raster %.1f ms, fill %.1f, text %.1f, shape %.1f, smart %.1f, adj %.1f, group %.1f, fx %.1f\n",
 		ks[0], ks[1], ks[2], ks[3], ks[4], ks[5], ks[6], ks[7]);
+	int64_t se = 0, sr = 0, sw = 0;
+	for (int i = 0; i < g_nrows; i++) { se += g_rows[i].spill_evict; sr += g_rows[i].spill_reload; sw += g_rows[i].spill_wait; }
+	if (se || sr || sw) printf("Spill totals: evict %lld, reload %lld, wait %lld\n", (long long)se, (long long)sr, (long long)sw);
 }
 
 static bool write_json(const char *path, const char *doc_label, int w, int h, int nlayers) {

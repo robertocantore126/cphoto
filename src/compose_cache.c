@@ -711,6 +711,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 		if (c->dirty[i] && (!bd_vis_only || tile_in_view(c, i))) count++;
 	if (!count) return extra;
 	PC_ZONE_BEGIN("compose.update", CAT_CPU);
+	spill_frame_begin();
 	int *list = c->list;
 	int in_view_count = 0;
 	count = 0;

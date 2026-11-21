@@ -365,9 +365,13 @@ static bool load(Tile *t) {
 	return true;
 }
 
+static volatile long g_spill_frame = 1;
+void spill_frame_begin(void) { plat_inc(&g_spill_frame); }
+
 const uint8_t *tile_pin(Tile *t) {
 	for (;;) {
 		if (!t->referenced) t->referenced = 1;
+		t->frame_gen = (uint32_t)g_spill_frame;
 		plat_rw_shared(&t->lock);
 		uint8_t *d = t->data;
 		if (d) return d;
@@ -388,6 +392,7 @@ void tile_unpin(Tile *t) { plat_rw_shared_done(&t->lock); }
 
 uint8_t *tile_pin_mut(Tile *t) {
 	if (!t->referenced) t->referenced = 1;
+	t->frame_gen = (uint32_t)g_spill_frame;
 	plat_rw_exclusive(&t->lock);
 	bool was_spilled = !t->data;
 	if (was_spilled) {
@@ -508,6 +513,7 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 			Tile *t = g_reg[g_hand++];
 			scanned++;
 			if (!t->data && !t->packed) continue;
+			if (t->frame_gen == (uint32_t)g_spill_frame && scanned < n) continue;
 			if (t->referenced > 0) { t->referenced--; continue; }
 			if (t->cost >= 2 && scanned < n) { t->cost--; continue; }
 			long r = t->refs;

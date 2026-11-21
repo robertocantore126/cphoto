@@ -163,4 +163,56 @@ Key findings from P0.3:
 
 All gates (including PSB, `test_bench`, UI interaction gates, and full 8-seed `test_cache_fuzz` sweep) GREEN.
 
+---
+
+## Milestone M2 — Never block
+
+### L1 — Intra-tile parallelism for foreground composes
+
+- **What changed:** Added `cache_compose_level_band` (`src/compose_fast.c`), row-offset read-only tree/checkpoint unpacking (`t_band_y0`, `t_band_ro` in `src/compose.c`), and banded foreground dispatch in `cache_update` (`src/compose_cache.c`) when `count < par_threads()` and checkpoints are warm (`c->nchunks == 0 || c->tree.count > 0`).
+- **Files:** `src/compose.h`, `src/compose.c`, `src/compose_cache.c`, `src/compose_fast.c`, `tests/test_tree_cache.c`.
+- **Kill switch:** `CPHOTO_TILE_BANDS` (on by default; test hook `compose_set_tile_bands`).
+- **Gate:** `test_tree_cache` (on & off, banded compose over cached checkpoints matches `compose_ref_region`), `test_compose_diff` PASS.
+
+### L2 — Slices at band granularity
+
+- **What changed:** Added per-tile band progress (`CompCache.band_done`) and `cache_slice_bands_run` (`src/compose_fast.c`) checking the slice budget after each band batch (8 bands/tile, in-view tiles first).
+- **Files:** `src/compose.h`, `src/compose_cache.c`, `src/compose_fast.c`, `tests/test_tree_cache.c`.
+- **Kill switch:** `CPHOTO_SLICE_BANDS` (on by default).
+- **Gate:** `test_tree_cache` (1200-layer fixture, 1 ms budget, `cache_update` until `!slice_pending`, matches `compose_ref_region`) PASS.
+
+### L3 — Background work never takes the cores the frame needs
+
+- **What changed:** Tracked thread-local `t_job_prio` in `src/job.c`; `par_for` called from `JOB_PRIO_REFINE`/`PREFETCH`/`THUMB` now queues on its own priority (not `JOB_PRIO_FRAME`), caps active workers to `threads - 2`, and yields when `g_frame_pending > 0`.
+- **Files:** `src/job.h`, `src/job.c`, `tests/test_job_scheduler.c`.
+- **Kill switch:** `CPHOTO_BG_THREADS` (on by default).
+- **Gate:** `test_job_scheduler` (`L3 bg_yields_to_frame`: FRAME `par_for` completed in **0.01 ms** while REFINE `par_for` was running) PASS.
+
+### L4 — Cancellation latency
+
+- **What changed:** Ported PhotoCraft's `Interrupt` struct (`crates/raster/src/interrupt.rs`) to `src/base.h` (`Interrupt`, `INTERRUPT_NONE`, `interrupt_cancelled`, `interrupt_progress`), wired into `compose_range_impl` (every 64 layers), `refine_band`, `op_transform_quad`, `op_resize_surface`, and `engine_transform_bg_run`. Added `probes/probe_cancel.c`.
+- **Probe numbers:** async refine cancel wait = **0.09 ms** (target <= 20 ms); background Free Transform (4096×4096 bicubic) cancel wait dropped from **470.18 ms → 33.09 ms**.
+- **Files:** `src/base.h`, `src/compose.h`, `src/compose.c`, `src/compose_cache.c`, `src/ops.h`, `src/ops_transform.c`, `src/ops_resample.c`, `src/engine_transform.c`, `probes/probe_cancel.c`.
+- **Kill switch:** none (`INTERRUPT_NONE` preserves synchronous behaviour).
+
+### L5 — Coarse first, everywhere
+
+- **What changed:** Tightened `cache_update` adaptive view-level threshold from 100 ms to **16 ms**. Ported PhotoCraft's `crates/compose/src/reduced.rs` (`compose_reduced_factor`, `compose_reduced_provisional` in `src/compose_fast.c`): globally aligned premultiplied area-averaged reduction in bands, damage-limited updates, and fast provisional reduction.
+- **Files:** `src/compose.h`, `src/compose_cache.c`, `src/compose_fast.c`, `tests/test_kernels.c`.
+- **Kill switch:** `CPHOTO_ADAPTIVE_VIEW_LEVEL` (existing, on by default).
+- **Gate:** `test_kernels` (area-averaged vs full+box-filter exact; damage-limited vs whole bit-for-bit identical; provisional valid) PASS.
+
+### L6 — Idle means idle
+
+- **What changed:** `app_tick` (`src/app.c`) returns `bool` indicating whether a repaint is actually needed (selection ants, active drag/animation, or refined generation bump); `WM_TIMER` in `src/main.c` only invalidates when `app_tick` returns true, and `WM_MOUSEMOVE` suppresses spurious same-coordinate messages.
+- **Files:** `src/app.h`, `src/app.c`, `src/main.c`.
+- **Kill switch:** `CPHOTO_DAMAGE_PUMP` (on by default).
+
+### L7 — Low-memory behaviour
+
+- **What changed:** Added frame-epoch protection (`spill_frame_begin()`, `Tile.frame_gen` in `src/spill.h`/`spill.c`) so the clock evictor holds the current frame's pinned tiles on its first pass, preventing producer/consumer spill livelock. Added spill totals printing to `probes/bench_scenarios.c`.
+- **1 GB budget bench (`giant-mixed-1500x3000-7900.pcc`, `--budget-mb 1024`):** peak WS **1489–1642 MB** (vs 4.2 GB at 4 GB budget), `first_composite_coarse` 2237 ms, `brush_top` p50 1.37 ms / max 135.6 ms, `brush_mid` p50 4.27 ms / max 30.7 ms, `hide_show` p50 7.41 ms / max 271.3 ms; no livelock.
+- **Files:** `src/spill.h`, `src/spill.c`, `src/compose_cache.c`, `probes/bench_scenarios.c`, `docs/handoff/REPORT-PERF-PROGRAMME.md`.
+
+
 

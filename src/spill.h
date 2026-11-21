@@ -43,6 +43,7 @@ typedef struct Tile {
 	uint32_t ext_len, ext_alloc, ext_crc;
 	volatile long failed;      /* the disk copy could not be read back */
 	uint64_t seq;              /* unique content version (bumped on create and tile_pin_mut) */
+	uint32_t frame_gen;        /* L7: frame epoch when tile was last pinned (held by clock evictor) */
 	uint8_t cost;              /* rebuild cost tier: 0 = default layer, 1 = cheap mip, 2+ = high */
 } Tile;
 
@@ -77,6 +78,7 @@ void spill_stats(SpillStats *out);
 void spill_reset_peak(void);
 /* Evict down to target bytes now, on this thread (tests, and before a big allocation). */
 void spill_evict_to(int64_t target);
+void spill_frame_begin(void); /* L7: advance frame epoch so clock evictor holds current-frame tiles */
 
 /* Unified memory budget (Step 5): display cache & external pools report bytes and register evictors. */
 typedef int64_t (*SpillEvictCb)(int64_t need_bytes, void *ctx);
