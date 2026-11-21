@@ -187,6 +187,63 @@ int main(void) {
 		session_close_document(&su);
 	}
 
+	/* 5b. Verify L5 area-averaged reduction vs full composite + box filter, and damage-limited == whole */
+	{
+		Session sr;
+		session_init(&sr, (Services){ 0 });
+		session_new_document(&sr, 256, 256, 0, "l5-reduced");
+		cmd_run(&sr, "layer.new");
+		sr.fg[0] = 0.9f; sr.fg[1] = 0.2f; sr.fg[2] = 0.3f; sr.fg[3] = 1.0f;
+		session_set_tool(&sr, TOOL_BRUSH);
+		sr.brush.size = 40.0f;
+		tool_down(&sr, 30, 30, 1.0f, 0);
+		tool_move(&sr, 120, 100, 1.0f, 0);
+		tool_up(&sr, 120, 100, 0);
+
+		const int K = 4, OW = 64, OH = 64;
+		float *red = xcalloc((size_t)OW * OH * 4, sizeof(float));
+		float *ref_full = xmalloc((size_t)256 * 256 * 4 * sizeof(float));
+		float *ref_box = xcalloc((size_t)OW * OH * 4, sizeof(float));
+		compose_reduced_factor(sr.doc, rect_make(0, 0, 256, 256), K, NULL, red, OW, INTERRUPT_NONE);
+		compose_region(sr.doc, rect_make(0, 0, 256, 256), ref_full);
+		for (int oy = 0; oy < OH; oy++) {
+			for (int ox = 0; ox < OW; ox++) {
+				float acc[4] = { 0 };
+				for (int dy = 0; dy < K; dy++)
+					for (int dx = 0; dx < K; dx++) {
+						const float *p = ref_full + ((size_t)(oy * K + dy) * 256 + (ox * K + dx)) * 4;
+						float a = fclamp(p[3], 0.0f, 1.0f);
+						acc[0] += fclamp(p[0], 0.0f, 1.0f) * a; acc[1] += fclamp(p[1], 0.0f, 1.0f) * a;
+						acc[2] += fclamp(p[2], 0.0f, 1.0f) * a; acc[3] += a;
+					}
+				float *o = ref_box + ((size_t)oy * OW + ox) * 4;
+				o[3] = acc[3] / 16.0f;
+				if (o[3] > 0.0f) { o[0] = acc[0] / (16.0f * o[3]); o[1] = acc[1] / (16.0f * o[3]); o[2] = acc[2] / (16.0f * o[3]); }
+			}
+		}
+		uint8_t *qred = xmalloc((size_t)OW * OH * 4), *qref = xmalloc((size_t)OW * OH * 4);
+		compose_store_premul_rgba8(qred, OW, 0, 0, OW, OH, red);
+		compose_store_premul_rgba8(qref, OW, 0, 0, OW, OH, ref_box);
+		check(memcmp(qred, qref, (size_t)OW * OH * 4) == 0, "L5 area-averaged reduction matches full+box-filter exact");
+
+		/* Paint a second dab and compare damage-limited update vs fresh whole reduction */
+		sr.fg[0] = 0.1f; sr.fg[1] = 0.8f; sr.fg[2] = 0.2f;
+		tool_down(&sr, 180, 180, 1.0f, 0);
+		tool_up(&sr, 180, 180, 0);
+		Rect dmg = rect_make(140, 140, 220, 220);
+		compose_reduced_factor(sr.doc, rect_make(0, 0, 256, 256), K, &dmg, red, OW, INTERRUPT_NONE);
+		float *whole = xcalloc((size_t)OW * OH * 4, sizeof(float));
+		compose_reduced_factor(sr.doc, rect_make(0, 0, 256, 256), K, NULL, whole, OW, INTERRUPT_NONE);
+		check(memcmp(red, whole, (size_t)OW * OH * 4 * sizeof(float)) == 0, "L5 damage-limited reduction matches whole reduction bit-for-bit");
+
+		float *prov = xcalloc((size_t)OW * OH * 4, sizeof(float));
+		compose_reduced_provisional(sr.doc, rect_make(0, 0, 256, 256), K, prov, OW);
+		check(prov[3] > 0.0f, "L5 provisional reduction produces valid preview");
+
+		xfree(prov); xfree(whole); xfree(qred); xfree(qref); xfree(ref_box); xfree(ref_full); xfree(red);
+		session_close_document(&sr);
+	}
+
 	/* 6. Verify parallel Gaussian & Box blur filters */
 	float *fout = xmalloc(n * 4 * sizeof(float));
 	FilterParams fp = { FILTER_GAUSSIAN_BLUR, 2.5f, 0.0f, 0.0f, 1, false, false };

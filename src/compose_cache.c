@@ -734,7 +734,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 	if (prog && !c->edit_active && c->tile_ms > 0.0f && in_view_count >= 1 && cphoto_env_on("CPHOTO_ADAPTIVE_VIEW_LEVEL")) {
 		double est = c->tile_ms * in_view_count * pow(0.5, L - c->tile_ms_level);
 		int cap = imin(imin(c->levels - 1, PROG_MAX_LEVEL), disp_L + 2);
-		while (est > 100.0 && L < cap) { L++; est *= 0.5; fast = true; }
+		while (est > 16.0 && L < cap) { L++; est *= 0.5; fast = true; }
 		if (L > disp_L) { c->coarse_kept = true; c->coarse_kept_level = disp_L; }
 	}
 	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers,
