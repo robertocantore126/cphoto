@@ -84,8 +84,9 @@ void cmd_cut(Session *s) {
 	history_push(s, "Cut");
 }
 
-/* A new layer above the active one holding the image with its top-left at (x, y). */
-static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int y) {
+/* A new layer above the active one holding the image with its top-left at (x, y).
+ * If label is NULL, the caller is responsible for pushing the history step. */
+static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int y, const char *label) {
 	Document *d = s->doc;
 	Layer l;
 	char name[96];
@@ -113,7 +114,7 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 	Layer *ins = doc_active_mut(d);
 	Rect inv = rect_isect((ins && ins->fx) ? rect_union(r, layer_fx_bounds(ins)) : r, doc_bounds(d));
 	session_invalidate(s, inv);
-	history_push(s, "Paste");
+	if (label) history_push(s, label);
 	snprintf(s->status, sizeof s->status, "Pasted %d \xC3\x97 %d px as %s", w, h, name);
 }
 
@@ -144,7 +145,7 @@ static void paste(Session *s, bool in_place) {
 		x = (int)floor(s->paste_cx - w / 2.0);
 		y = (int)floor(s->paste_cy - h / 2.0);
 	}
-	paste_layer(s, px, w, h, x, y);
+	paste_layer(s, px, w, h, x, y, "Paste");
 	pc_free(px);
 	PC_ZONE_END();
 }
@@ -162,16 +163,18 @@ static void paste_special_masked(Session *s, bool outside) {
 	surface_clone(&sm, &d->selection);
 	Rect b = sel_bounds(d);
 	int x = (b.x0 + b.x1 - w) / 2, y = (b.y0 + b.y1 - h) / 2;
-	paste_layer(s, px, w, h, x, y);
+	paste_layer(s, px, w, h, x, y, NULL);
 	pc_free(px);
 	Layer *l = doc_active_mut(d);
 	if (outside) {
-		Rect db = doc_bounds(d);
-		int dw = rect_w(db), dh = rect_h(db);
-		float *buf = xmalloc((size_t)dw * dh * sizeof(float));
-		surface_read_mask_region(&sm, db, buf);
-		for (int i = 0; i < dw * dh; i++) buf[i] = 1.0f - buf[i];
-		surface_write_mask_region(&l->mask, db, buf);
+		float *buf = xmalloc((size_t)d->w * TILE_SIZE * sizeof(float));
+		for (int y0 = 0; y0 < d->h; y0 += TILE_SIZE) {
+			Rect band = rect_make(0, y0, d->w, imin(d->h, y0 + TILE_SIZE));
+			size_t bn = (size_t)rect_w(band) * rect_h(band);
+			surface_read_mask_region(&sm, band, buf);
+			for (size_t i = 0; i < bn; i++) buf[i] = 1.0f - buf[i];
+			surface_write_mask_region(&l->mask, band, buf);
+		}
 		xfree(buf);
 	} else {
 		surface_assign(&l->mask, &sm);
