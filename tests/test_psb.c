@@ -14,6 +14,7 @@
  * %CPHOTO_PSB_BUDGET_MB% budget (default 4096), the way probes/probe_psd.c does. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "io.h"
 #include "psd.h"
 #include "spill.h"
 #include "plat.h"
