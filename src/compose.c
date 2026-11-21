@@ -29,6 +29,10 @@ static __declspec(thread) int t_shift;
 static __declspec(thread) CompCache *t_cache;
 static __declspec(thread) int t_tx = -1, t_ty = -1;
 static __declspec(thread) bool t_in_split;
+/* composing what a BELOW or ABOVE split tile will hold: the group tiles met on the way are not kept
+ * (that tile covers them; on 7900 layers they filled the 256 MB tree cache every frame and evicted
+ * the BELOW tiles themselves: 3 hits in a 30-frame drag, each frame the whole stack again) */
+static __declspec(thread) bool t_split_fill;
 
 /* The document rect r covers, in l's own pixel space. */
 static Rect layer_rect(Rect r, const Layer *l) {
@@ -246,7 +250,15 @@ static bool group_is_ancestor(const Document *d, uint64_t anc_id, uint64_t gid) 
 	return false;
 }
 
-static void compose_group_layer(const Document *d, const Layer *l, Rect r, float *out,
+/* The group at li holds, or is, something the edit in progress changes (compose.h edit_anc). */
+static bool edit_touches_group(const CompCache *c, const Layer *l, int li) {
+	if (!c->edit_active) return false;
+	if (li >= c->edit_raw_lo && li <= c->edit_raw_hi) return true;
+	for (int k = 0; k < c->edit_nanc; k++) if (c->edit_anc[k] == l->id) return true;
+	return false;
+}
+
+static void compose_group_layer(const Document *d, const Layer *l, int li, Rect r, float *out,
 	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
 	bool clipped, float *base_alpha, bool *base_loaded, int depth) {
 	int w = rect_w(r), h = rect_h(r);
@@ -265,7 +277,7 @@ static void compose_group_layer(const Document *d, const Layer *l, Rect r, float
 	float *grp = scratch_get(4 + depth * 2, n * 4);
 	float *child_base = scratch_get(4 + depth * 2 + 1, n);
 	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 &&
-		(!t_cache->edit_active || !group_is_ancestor(d, l->id, t_cache->edit_group));
+		(!t_cache->edit_active || (!group_is_ancestor(d, l->id, t_cache->edit_group) && !edit_touches_group(t_cache, l, li)));
 	TreeTile *cached = can_tree ? tree_cache_get(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL) : NULL;
 	if (cached) {
 		tree_unpack_premul_u16(grp, cached->px, n);
@@ -274,7 +286,7 @@ static void compose_group_layer(const Document *d, const Layer *l, Rect r, float
 		if (pass) memcpy(grp, out, n * 4 * sizeof(float));
 		else memset(grp, 0, n * 4 * sizeof(float));
 		compose_list(d, l->id, 0, r, grp, pass ? knock_shallow : out, knock_deep, child_base, depth + 1);
-		if (can_tree) tree_cache_put(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL, w, h, grp);
+		if (can_tree && !t_split_fill) tree_cache_put(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL, w, h, grp);
 	}
 	if (pass) {
 		float op = l->opacity * l->fill_opacity;
@@ -464,7 +476,9 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			tree_unpack_premul_u16(out, bt->px, n);
 			tree_tile_release(bt);
 		} else {
+			t_split_fill = true;
 			compose_range_impl(d, parent_id, start_li, lo, r, out, knock_shallow, knock_deep, base_alpha, depth, bits);
+			t_split_fill = false;
 			tree_cache_put(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_BELOW, w, h, out);
 		}
 		if (lo < ab)
@@ -477,7 +491,9 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 				tree_tile_release(at);
 			} else {
 				memset(abuf, 0, n * 4 * sizeof(float));
+				t_split_fill = true;
 				compose_range_impl(d, parent_id, ab, end_li, r, abuf, NULL, NULL, base_alpha, depth, bits);
+				t_split_fill = false;
 				tree_cache_put(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_ABOVE, w, h, abuf);
 			}
 			blend_src(out, abuf, w, h, r, BLEND_NORMAL, 1.0f);
@@ -540,7 +556,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			continue;
 		}
 		if (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
-			compose_group_layer(d, l, r, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded, depth);
+			compose_group_layer(d, l, li, r, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded, depth);
 			continue;
 		}
 		if (l->kind == LAYER_FILL && !cphoto_env_on("CPHOTO_FILL_LAYERS")) continue;
@@ -640,6 +656,7 @@ void cache_backdrop_begin(CompCache *c, const Document *d, int li) { cache_backd
 void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi) {
 	cache_backdrop_end(c);
 	if (lo <= 0 || hi < lo || hi >= d->nlayers) return;
+	int raw_lo = lo, raw_hi = hi;
 	uint64_t gid = d->layers[lo]->parent_id;
 	bool same_group = true;
 	for (int i = lo + 1; i <= hi; i++)
@@ -668,15 +685,24 @@ void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi)
 		if (lo >= d->nlayers || d->layers[lo]->clipped) return;
 	}
 	edit_split_start(c, d, gid, lo, hi);
+	cache_edit_mark_groups(c, d, raw_lo, raw_hi);
 }
 
 void cache_backdrop_end(CompCache *c) {
 	cache_async_wait(c);
 	bool defer = cphoto_env_on("CPHOTO_TILED_DISPLAY") && c->bg_dirty && !rect_is_empty(c->view_rect);
+	/* A tile the edit composed at its level already shows the final state there (a move commits
+	 * offsets the composite already showed): keep it as a preview and let the background refine
+	 * bring level 0, as for any zoomed-out edit. Marking it dirty recomposed every such tile on the
+	 * UI thread at release, the same picture again: 1.1-1.5 s per release on 7900 layers. */
+	bool keep = c->progressive && c->pending && c->dense_from == 0 && c->edit_level > 0 &&
+		cphoto_env_on("CPHOTO_KEEP_EDIT_TILES");
 	for (int i = 0; c->edit_active && i < c->tw * c->th; i++) {
 		if (c->lowres && c->lowres[i]) {
 			if (defer && rect_is_empty(rect_isect(tile_rect(i % c->tw, i / c->tw), c->view_rect)))
 				c->bg_dirty[i] = 1;
+			else if (keep && !c->dirty[i])
+				c->pending[i] = (uint8_t)imax(c->pending[i], c->edit_level);
 			else
 				c->dirty[i] = 1;
 		}
@@ -689,6 +715,7 @@ void cache_backdrop_end(CompCache *c) {
 	c->edit_group = 0;
 	c->edit_id = 0;
 	c->edit_lo = c->edit_hi = c->edit_ab_from = 0;
+	c->edit_raw_lo = 1; c->edit_raw_hi = 0; c->edit_nanc = 0;
 	if (eg != 0) tree_cache_inval_node_kind(&c->tree, eg, TREE_TILE_FULL);
 	tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW);
 	tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE);

@@ -75,6 +75,7 @@ static void line(const char *what, double ms) {
 static void fit_view(void) {
 	double zoom = fmin(1600.0 / g_s.doc->w, 1000.0 / g_s.doc->h);
 	g_s.cache.view_rect = rect_make(0, 0, g_s.doc->w, g_s.doc->h);
+	g_s.cache.progressive = cphoto_env_on("CPHOTO_PROGRESSIVE_COMPOSE"); /* as app_canvas sets it each frame */
 	g_s.cache.preview_level = zoom < 1.0 ? iclamp((int)floor(log2(1.0 / zoom)), 0, g_s.cache.levels - 1) : 0;
 	printf("view: whole document at zoom %.3f, level %d\n", zoom, g_s.cache.preview_level);
 }
@@ -247,13 +248,27 @@ static void move_drag(int layer, int w) {
 	g_s.move_auto_select = false;
 	session_set_tool(&g_s, TOOL_MOVE);
 	double sum = 0, worst = 0, x = w * 0.5, y = w * 0.5, d = w * 0.002 + 1;
+	const char *tdir = getenv("PROBE_TRACE_DIR"); /* a capture of the drag, for tools/trace_summary.py */
+	if (tdir) trace_capture_start();
 	uint64_t t = plat_ticks();
 	tool_down(&g_s, x, y, 1.0f, 0);
+	{
+		const CompCache *c = &g_s.cache;
+		const Layer *L = g_s.doc->layers[layer];
+		printf("  split: active %d group %llu lo %d hi %d above_from %d level %d | layer kind %d blend %d parent %llu\n",
+			c->edit_active, (unsigned long long)c->edit_group, c->edit_lo, c->edit_hi, c->edit_ab_from, c->edit_level,
+			L->kind, L->blend, (unsigned long long)L->parent_id);
+	}
 	frame_stats(ms_since(t) + settle(), &sum, &worst);
 	for (int k = 1; k <= 30; k++) {
 		t = plat_ticks();
 		tool_move(&g_s, x + d * k, y + d * 0.5 * k, 1.0f, 0);
 		frame_stats(ms_since(t) + settle(), &sum, &worst);
+	}
+	{
+		const TreeCache *tc = &g_s.cache.tree;
+		printf("  tree cache: hits %ld (below %ld, above %ld) misses %ld evictions %ld, %zu of %zu MB\n", tc->hits, tc->below_hits,
+			tc->above_hits, tc->misses, tc->evictions, tc->bytes >> 20, tc->budget >> 20);
 	}
 	t = plat_ticks();
 	tool_up(&g_s, x + d * 30, y + d * 15, 0);
@@ -261,6 +276,12 @@ static void move_drag(int layer, int w) {
 	char buf[128];
 	snprintf(buf, sizeof buf, "move drag L%d: frame avg %.1f worst %.1f, up", layer, sum / 31, worst);
 	line(buf, up);
+	if (tdir) {
+		wchar_t path[300];
+		char summary[256];
+		swprintf(path, 300, L"%hs\\drag-L%d.json", tdir, layer);
+		trace_capture_stop(path, summary, sizeof summary);
+	}
 }
 
 static bool layer_frame(int layer, double r[4]) {
@@ -762,6 +783,9 @@ int main(int argc, char **argv) {
 		g_s.cache.preview_level = atoi(argv[3]);
 		printf("preview level %d (the app sets floor(log2(1/zoom)), drags cap it at 6)\n", g_s.cache.preview_level);
 		move_drag(g_s.doc->nlayers / 2, g_s.doc->w);
+		/* the topmost top-level group, as a Move with auto-select picks it in the app */
+		for (int i = g_s.doc->nlayers - 1; i > 0; i--)
+			if (g_s.doc->layers[i]->kind == LAYER_GROUP && g_s.doc->layers[i]->parent_id == 0) { move_drag(i, g_s.doc->w); break; }
 		return 0;
 	}
 	if (argc >= 3 && !strcmp(argv[1], "--open")) return open_and_time(argc, argv);

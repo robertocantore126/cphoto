@@ -49,6 +49,12 @@ typedef struct {
 	uint64_t edit_id;
 	int edit_lo, edit_hi;
 	int edit_ab_from;
+	/* Groups whose content the edit changes: those inside the edited layers' own range and those
+	 * around them. Their composed tiles (TREE_TILE_FULL) are dropped when the edit starts and not
+	 * kept while it lasts: one taken before or during the drag shows the group as it was. */
+	int edit_raw_lo, edit_raw_hi;
+	uint64_t edit_anc[64];
+	int edit_nanc;
 	/* The pyramid level the canvas shows (the app sets it every frame). A drag composes at it,
 	 * sampling each document pixel nearest, straight into lvl[edit_level]; those tiles are marked in
 	 * lowres and composed again at full resolution when the drag ends. */
@@ -79,6 +85,7 @@ typedef struct {
 #define COMP_CACHE_MAX_BYTES (512ULL << 20)
 #define COMP_DENSE_BUDGET    (384ULL << 20)
 size_t cache_budget_bytes(void);
+void cache_edit_mark_groups(CompCache *c, const Document *d, int raw_lo, int raw_hi); /* compose.h edit_anc */
 bool cache_has_tile(const CompCache *c, int level, int tx, int ty);
 void cache_px_copy(const CompCache *c, int level, int x, int y, uint8_t out[4]);
 bool cache_step_bg(CompCache *c, const Document *d, int max_tiles);

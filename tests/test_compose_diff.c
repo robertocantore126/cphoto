@@ -292,6 +292,29 @@ static void group_checks(void) {
 	gi = doc_find_layer_by_id(d, gid);
 	expect(ni >= 0 && d->layers[ni]->parent_id == 0 && ni < doc_group_span(d, gi), "a drop on a closed group goes below its contents, outside it");
 	doc_layer_mut(d, gi)->expanded = true;
+
+	/* An isolated (Normal) group keeps a composed tile of itself in the tree cache. Dragging it,
+	 * or a pass-through group around it, shifts what is in it: the cached tile must not be shown
+	 * (2026-11-21: it was, wherever the cache had not evicted it, and after release too). */
+	d = g_s.doc;
+	gi = doc_find_layer_by_id(d, gid);
+	layer_select(&g_s, gi);
+	layer_set_blend(&g_s, gi, BLEND_NORMAL);
+	layer_set_opacity(&g_s, gi, 0.8f, true);
+	step("group made Normal");
+	for (g_level = 0; g_level <= 2; g_level += 2) {
+		char what[64];
+		snprintf(what, sizeof what, "move Normal group, level %d", g_level);
+		drag_layer(doc_find_layer_by_id(g_s.doc, gid), what, false);
+	}
+	g_level = 0;
+	g_s.cache.preview_level = 0;
+	d = g_s.doc;
+	gi = doc_find_layer_by_id(d, gid);
+	layer_select(&g_s, gi);
+	int outer = layer_new_group(&g_s, NULL, BLEND_PASS_THROUGH, 1.0f, true); /* a pass-through group around it */
+	step("pass-through around the Normal group");
+	if (outer > 0) drag_layer(outer, "move pass-through holding a Normal group", false);
 }
 
 /* Two top-level pixel layers with another layer between them, by index (bottom one first). */
@@ -497,7 +520,9 @@ static void progressive_checks(void) {
 /* A stroke over a deep stack composes over a backdrop of the layers below (engine.c, tool_down):
  * mid-stroke and after it, the composite is the full one. */
 static void stroke_backdrop_checks(void) {
-	while (g_s.doc->nlayers < 20) cmd_run(&g_s, "layer.new");
+	/* a new top-level layer at the top of at least 20: the stroke backdrop starts at index 16 */
+	layer_select(&g_s, g_s.doc->nlayers - 1);
+	do cmd_run(&g_s, "layer.new"); while (g_s.doc->nlayers < 20);
 	settle();
 	session_set_tool(&g_s, TOOL_BRUSH);
 	g_s.fg[0] = 0.3f; g_s.fg[1] = 0.9f; g_s.fg[2] = 0.6f; g_s.fg[3] = 1;

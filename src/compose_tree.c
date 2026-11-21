@@ -595,3 +595,27 @@ void cache_px_copy(const CompCache *c, int level, int x, int y, uint8_t out[4]) 
 	}
 	plat_rw_shared_done(&tc->lock);
 }
+
+/* compose.h edit_anc: the groups the edit of raw_lo..raw_hi changes, their tiles dropped now */
+void cache_edit_mark_groups(CompCache *c, const Document *d, int raw_lo, int raw_hi) {
+	c->edit_raw_lo = raw_lo;
+	c->edit_raw_hi = raw_hi;
+	c->edit_nanc = 0;
+	for (int i = raw_lo; i <= raw_hi && i < d->nlayers; i++)
+		if (d->layers[i]->kind == LAYER_GROUP) tree_cache_inval_node_kind(&c->tree, d->layers[i]->id, TREE_TILE_FULL);
+	int ends[2] = { raw_lo, raw_hi };
+	for (int e = 0; e < 2; e++) {
+		uint64_t pid = d->layers[ends[e]]->parent_id;
+		for (int guard = 0; pid != 0 && guard < 32; guard++) {
+			bool have = false;
+			for (int k = 0; k < c->edit_nanc; k++) have |= c->edit_anc[k] == pid;
+			if (!have && c->edit_nanc < 64) {
+				c->edit_anc[c->edit_nanc++] = pid;
+				tree_cache_inval_node_kind(&c->tree, pid, TREE_TILE_FULL);
+			}
+			int p = doc_find_layer_by_id(d, pid);
+			if (p < 0) break;
+			pid = d->layers[p]->parent_id;
+		}
+	}
+}
