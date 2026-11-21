@@ -690,39 +690,31 @@ void surface_prune(Surface *s) {
 	}
 	s->ver = saved_ver; }
 
+void surface_insert_tile_raw(Surface *s, int tx, int ty, Tile *t) { insert_tile(s, tx, ty, t); }
+
 void surface_translated(Surface *dst, const Surface *src, int dx, int dy) {
+	if (cphoto_env_on("CPHOTO_PAR_SHIFT") && src->count >= 4 && ((dx & (TILE_SIZE - 1)) != 0 || (dy & (TILE_SIZE - 1)) != 0)) { surface_translated_par(dst, src, dx, dy); return; }
 	surface_init(dst, src->fmt, src->def);
 	if ((dx & (TILE_SIZE - 1)) == 0 && (dy & (TILE_SIZE - 1)) == 0) {
-		for (int i = 0; i < src->cap; i++) {
-			Tile *t = src->slots[i].t;
-			if (!t) continue;
-			tile_retain(t);
-			insert_tile(dst, src->slots[i].x + dx / TILE_SIZE, src->slots[i].y + dy / TILE_SIZE, t);
-		}
+		for (int i = 0; i < src->cap; i++) if (src->slots[i].t) { tile_retain(src->slots[i].t); insert_tile(dst, src->slots[i].x + dx / TILE_SIZE, src->slots[i].y + dy / TILE_SIZE, src->slots[i].t); }
 		return;
 	}
 	int bpp = pf_bpp(src->fmt);
 	for (int i = 0; i < src->cap; i++) {
 		Tile *t = src->slots[i].t;
 		if (!t) continue;
-		Rect sr = tile_rect(src->slots[i].x, src->slots[i].y);
-		Rect dr = rect_make(sr.x0 + dx, sr.y0 + dy, sr.x1 + dx, sr.y1 + dy);
+		Rect sr = tile_rect(src->slots[i].x, src->slots[i].y), dr = rect_make(sr.x0 + dx, sr.y0 + dy, sr.x1 + dx, sr.y1 + dy);
 		const uint8_t *td = tile_pin(t);
-		for (int ty = tile_of(dr.y0); ty <= tile_of(dr.y1 - 1); ty++) {
+		for (int ty = tile_of(dr.y0); ty <= tile_of(dr.y1 - 1); ty++)
 			for (int tx = tile_of(dr.x0); tx <= tile_of(dr.x1 - 1); tx++) {
 				Rect part = rect_isect(tile_rect(tx, ty), dr);
 				if (rect_is_empty(part)) continue;
-				Tile *dt = surface_tile_mut(dst, tx, ty);
-				uint8_t *d = tile_pin_mut(dt);
-				int w = rect_w(part);
-				for (int y = part.y0; y < part.y1; y++) {
-					const uint8_t *sp = td + ((size_t)((y - dy) & (TILE_SIZE - 1)) * TILE_SIZE + ((part.x0 - dx) & (TILE_SIZE - 1))) * bpp;
-					uint8_t *dp = d + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (part.x0 & (TILE_SIZE - 1))) * bpp;
-					memcpy(dp, sp, (size_t)w * bpp);
-				}
+				Tile *dt = surface_tile_mut(dst, tx, ty); uint8_t *d = tile_pin_mut(dt); int w = rect_w(part);
+				for (int y = part.y0; y < part.y1; y++)
+					memcpy(d + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (part.x0 & (TILE_SIZE - 1))) * bpp,
+						td + ((size_t)((y - dy) & (TILE_SIZE - 1)) * TILE_SIZE + ((part.x0 - dx) & (TILE_SIZE - 1))) * bpp, (size_t)w * bpp);
 				tile_unpin_mut(dt);
 			}
-		}
 		tile_unpin(t);
 	}
 }

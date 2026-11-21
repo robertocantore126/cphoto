@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_TILE
 #include "raster.h"
+#include "job.h"
 #include "plat.h"
 #include <immintrin.h>
 #include <string.h>
@@ -400,4 +401,124 @@ Rect surface_nonzero_bounds_in(const Surface *s, Rect lr) {
 		}
 	}
 	return out;
+}
+
+/* ---- H4 (PhotoCraft shift.rs): tile-parallel Surface::translated with uniform tile sharing ---- */
+
+typedef struct {
+	const Surface *src;
+	int dx, dy, bpp;
+	size_t tile_bytes;
+	int *dtx, *dty;
+	Tile **out;
+	uint8_t def_row[TILE_SIZE * 16];
+	bool def_zero;
+} ShiftParJob;
+
+static void shift_tile_worker(void *ctx, int i) {
+	ShiftParJob *j = ctx;
+	int tx = j->dtx[i], ty = j->dty[i], dx = j->dx, dy = j->dy, bpp = j->bpp;
+	Rect dr = tile_rect(tx, ty);
+	Rect sr = rect_make(dr.x0 - dx, dr.y0 - dy, dr.x1 - dx, dr.y1 - dy);
+	int stx0 = tile_of(sr.x0), stx1 = tile_of(sr.x1 - 1);
+	int sty0 = tile_of(sr.y0), sty1 = tile_of(sr.y1 - 1);
+
+	/* Fast path (PhotoCraft shift.rs): if all 1..4 source tiles under sr exist and share one
+	 * uniform RGBA8 value, retain one source tile directly without allocating or copying! */
+	if (j->src->fmt.sample == SAMPLE_U8 && j->src->fmt.mode == MODE_RGB && j->src->fmt.alpha) {
+		Tile *first_t = NULL;
+		uint8_t uval[4] = { 0 };
+		bool all_same = true;
+		for (int sy = sty0; sy <= sty1 && all_same; sy++) {
+			for (int sx = stx0; sx <= stx1 && all_same; sx++) {
+				Tile *st = surface_tile_get(j->src, sx, sy);
+				if (!st) { all_same = false; break; }
+				TileMeta m;
+				tile_meta_get(j->src, st, &m);
+				if (!m.uniform) { all_same = false; break; }
+				if (!first_t) { first_t = st; memcpy(uval, m.uniform_px, 4); }
+				else if (memcmp(uval, m.uniform_px, 4) != 0) all_same = false;
+			}
+		}
+		if (all_same && first_t) {
+			if (memcmp(uval, j->src->defbytes, 4) == 0) { j->out[i] = NULL; return; }
+			tile_retain(first_t);
+			j->out[i] = first_t;
+			return;
+		}
+	}
+
+	Tile *dt = tile_new(j->tile_bytes);
+	uint8_t *d = tile_pin_mut(dt);
+	if (j->def_zero) memset(d, 0, j->tile_bytes);
+	else {
+		size_t row_b = (size_t)TILE_SIZE * bpp;
+		for (int y = 0; y < TILE_SIZE; y++) memcpy(d + (size_t)y * row_b, j->def_row, row_b);
+	}
+	for (int sy = sty0; sy <= sty1; sy++) {
+		for (int sx = stx0; sx <= stx1; sx++) {
+			Tile *st = surface_tile_get(j->src, sx, sy);
+			if (!st) continue;
+			Rect sdr = rect_make(sx * TILE_SIZE + dx, sy * TILE_SIZE + dy, (sx + 1) * TILE_SIZE + dx, (sy + 1) * TILE_SIZE + dy);
+			Rect part = rect_isect(dr, sdr);
+			if (rect_is_empty(part)) continue;
+			const uint8_t *td = tile_pin(st);
+			int w = rect_w(part);
+			for (int y = part.y0; y < part.y1; y++) {
+				const uint8_t *sp = td + ((size_t)((y - dy) & (TILE_SIZE - 1)) * TILE_SIZE + ((part.x0 - dx) & (TILE_SIZE - 1))) * bpp;
+				uint8_t *dp = d + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (part.x0 & (TILE_SIZE - 1))) * bpp;
+				memcpy(dp, sp, (size_t)w * bpp);
+			}
+			tile_unpin(st);
+		}
+	}
+	/* Drop all-default tiles (as prune would) by comparing one row at a time */
+	bool any = false;
+	size_t row_b = (size_t)TILE_SIZE * bpp;
+	for (int y = 0; y < TILE_SIZE; y++) {
+		if (memcmp(d + (size_t)y * row_b, j->def_row, row_b) != 0) { any = true; break; }
+	}
+	tile_unpin_mut(dt);
+	if (!any) { tile_release(dt); j->out[i] = NULL; }
+	else j->out[i] = dt;
+}
+
+void surface_translated_par(Surface *dst, const Surface *src, int dx, int dy) {
+	surface_init(dst, src->fmt, src->def);
+	if (src->count == 0) return;
+	/* Collect unique target tile coords using an open-addressed hash set */
+	int cap = 64;
+	while (cap < src->count * 8) cap *= 2;
+	uint64_t *set = xmalloc((size_t)cap * sizeof(uint64_t));
+	memset(set, 0xFF, (size_t)cap * sizeof(uint64_t)); /* UINT64_MAX = empty */
+	int *dtx = xmalloc((size_t)src->count * 4 * sizeof(int));
+	int *dty = xmalloc((size_t)src->count * 4 * sizeof(int));
+	int nt = 0, mask = cap - 1;
+	for (int i = 0; i < src->cap; i++) {
+		if (!src->slots[i].t) continue;
+		Rect sr = tile_rect(src->slots[i].x, src->slots[i].y);
+		Rect dr = rect_make(sr.x0 + dx, sr.y0 + dy, sr.x1 + dx, sr.y1 + dy);
+		for (int ty = tile_of(dr.y0); ty <= tile_of(dr.y1 - 1); ty++) {
+			for (int tx = tile_of(dr.x0); tx <= tile_of(dr.x1 - 1); tx++) {
+				uint64_t key = ((uint64_t)(uint32_t)tx << 32) | (uint32_t)ty;
+				if (key == UINT64_MAX) key = 0xFFFFFFFEFFFFFFFFULL;
+				uint32_t h = (uint32_t)((key ^ (key >> 33)) * 0x9E3779B1u) & (uint32_t)mask;
+				while (set[h] != UINT64_MAX && set[h] != key) h = (h + 1) & (uint32_t)mask;
+				if (set[h] == UINT64_MAX) { set[h] = key; dtx[nt] = tx; dty[nt] = ty; nt++; }
+			}
+		}
+	}
+	xfree(set);
+	Tile **out = xcalloc((size_t)nt, sizeof(Tile *));
+	ShiftParJob job;
+	memset(&job, 0, sizeof job);
+	job.src = src; job.dx = dx; job.dy = dy; job.bpp = pf_bpp(src->fmt);
+	job.tile_bytes = (size_t)TILE_SIZE * TILE_SIZE * job.bpp;
+	job.dtx = dtx; job.dty = dty; job.out = out;
+	job.def_zero = true;
+	for (int k = 0; k < job.bpp; k++) if (src->defbytes[k]) job.def_zero = false;
+	for (int x = 0; x < TILE_SIZE; x++) memcpy(job.def_row + (size_t)x * job.bpp, src->defbytes, job.bpp);
+	par_for(nt, shift_tile_worker, &job);
+	for (int i = 0; i < nt; i++) if (out[i]) surface_insert_tile_raw(dst, dtx[i], dty[i], out[i]);
+	xfree(out); xfree(dtx); xfree(dty);
 }

@@ -187,6 +187,64 @@ static void run_bg(void) {
 	engine_transform_chain_drop(&r);
 }
 
+static void run_h4_4k_and_shift(void) {
+	/* H4 gate 1: 4096x4096 background Free Transform commit == synchronous commit byte-for-byte */
+	static Session sa, sb;
+	session_init(&sa, (Services){ 0 });
+	session_init(&sb, (Services){ 0 });
+	session_new_document(&sa, 4096, 4096, 2, "h4_4k_bg");
+	session_new_document(&sb, 4096, 4096, 2, "h4_4k_sync");
+	float col1[4] = { 0.8f, 0.2f, 0.3f, 1.0f }, col2[4] = { 0.2f, 0.7f, 0.9f, 0.8f };
+	surface_fill_rect(&doc_layer_mut(sa.doc, 0)->pixels, rect_make(500, 500, 3500, 3500), col1);
+	surface_fill_rect(&doc_layer_mut(sa.doc, 0)->pixels, rect_make(1200, 1200, 2600, 2600), col2);
+	surface_fill_rect(&doc_layer_mut(sb.doc, 0)->pixels, rect_make(500, 500, 3500, 3500), col1);
+	surface_fill_rect(&doc_layer_mut(sb.doc, 0)->pixels, rect_make(1200, 1200, 2600, 2600), col2);
+	double sr[4] = { 500, 500, 3000, 3000 };
+	double q[4][2] = { { 620, 480 }, { 3420, 610 }, { 3310, 3490 }, { 540, 3380 } };
+	int idx = 0;
+	check(bg_commit(&sa, &idx, sr, q), "H4: 4096x4096 background Free Transform commits");
+	check(engine_transform_apply_quad_layers(&sb, &idx, 1, sr, q, INTERP_BICUBIC, "Free Transform"),
+		"H4: 4096x4096 synchronous Free Transform commits");
+	long diffs = 0;
+	const Surface *pa = &sa.doc->layers[0]->pixels, *pb = &sb.doc->layers[0]->pixels;
+	for (int ty = 0; ty < 16; ty++)
+		for (int tx = 0; tx < 16; tx++) {
+			Tile *ta = surface_tile_get(pa, tx, ty), *tb = surface_tile_get(pb, tx, ty);
+			if (!ta && !tb) continue;
+			if (!ta || !tb) { diffs++; continue; }
+			const uint8_t *ba = tile_pin(ta), *bb = tile_pin(tb);
+			if (memcmp(ba, bb, (size_t)TILE_SIZE * TILE_SIZE * 4) != 0) diffs++;
+			tile_unpin(ta); tile_unpin(tb);
+		}
+	check(diffs == 0, "H4: 4096x4096 background vs synchronous Free Transform byte-equal");
+	session_close_document(&sa);
+	session_close_document(&sb);
+
+	/* H4 gate 2: PhotoCraft shift.rs tile-parallel surface_translated_par == serial byte-for-byte */
+	Surface src, dst_par, dst_ser;
+	float zero[4] = { 0, 0, 0, 0 };
+	surface_init(&src, pf_make(MODE_RGB, SAMPLE_U8, true), zero);
+	surface_fill_rect(&src, rect_make(0, 0, 1024, 1024), col1);      /* uniform solid interior tiles */
+	surface_fill_rect(&src, rect_make(120, 140, 600, 520), col2);    /* mixed non-uniform tiles */
+	surface_translated_par(&dst_par, &src, 37, -53);
+	_putenv("CPHOTO_PAR_SHIFT=0");
+	surface_translated(&dst_ser, &src, 37, -53);
+	_putenv("CPHOTO_PAR_SHIFT=1");
+	surface_prune(&dst_ser);
+	long sdiff = 0;
+	for (int ty = -1; ty <= 5; ty++)
+		for (int tx = -1; tx <= 5; tx++) {
+			Tile *ta = surface_tile_get(&dst_par, tx, ty), *tb = surface_tile_get(&dst_ser, tx, ty);
+			if (!ta && !tb) continue;
+			if (!ta || !tb) { sdiff++; continue; }
+			const uint8_t *ba = tile_pin(ta), *bb = tile_pin(tb);
+			if (memcmp(ba, bb, (size_t)TILE_SIZE * TILE_SIZE * 4) != 0) sdiff++;
+			tile_unpin(ta); tile_unpin(tb);
+		}
+	check(sdiff == 0, "H4: tile-parallel shift.rs surface_translated_par == serial byte-equal");
+	surface_free(&src); surface_free(&dst_par); surface_free(&dst_ser);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -195,6 +253,7 @@ int main(void) {
 	run(false);
 	run(true);
 	run_bg();
+	run_h4_4k_and_shift();
 	printf("test_transform_chain: %s\n", g_fail ? "FAIL" : "OK");
 	return g_fail ? 1 : 0;
 }

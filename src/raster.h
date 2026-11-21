@@ -116,6 +116,8 @@ Rect surface_content_bounds(const Surface *s); /* pixels that differ from the de
 void surface_prune(Surface *s);                /* drop tiles equal to the default pixel */
 /* A copy of src moved by (dx, dy). dst must be uninitialised. */
 void surface_translated(Surface *dst, const Surface *src, int dx, int dy);
+void surface_translated_par(Surface *dst, const Surface *src, int dx, int dy);
+void surface_insert_tile_raw(Surface *s, int tx, int ty, Tile *t);
 
 /* Iterate stored tiles: for (int i = 0; i < s->cap; i++) if (s->slots[i].t) ... */
 
