@@ -341,6 +341,9 @@ static bool try_claim_stack_job(JobNode *node, int *out_item) {
 	return false;
 }
 
+static volatile long g_par_serial;
+void par_set_serial(bool on) { g_par_serial = on ? 1 : 0; }
+
 void par_for(int n, ParFn fn, void *ctx) {
 	if (n <= 0) return;
 	if (n == 1) {
@@ -348,7 +351,7 @@ void par_for(int n, ParFn fn, void *ctx) {
 		return;
 	}
 	job_init();
-	if (g_threads <= 1) {
+	if (g_threads <= 1 || g_par_serial) {
 		for (int i = 0; i < n; i++) fn(ctx, i);
 		return;
 	}

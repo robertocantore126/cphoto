@@ -73,7 +73,14 @@ void cache_invalidate(CompCache *c, Rect r) {
 	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
 	else c->idx_dirty = true;
 	c->coarse_kept = false; /* a real change: its tiles may not wait */
-	if (!c->edit_active) { tree_cache_inval_rect(&c->tree, r, TREE_TILE_FULL); tree_cache_inval_rect(&c->tree, r, TREE_TILE_CHUNK); }
+	if (!c->edit_active) {
+		tree_cache_inval_rect(&c->tree, r, TREE_TILE_FULL);
+		tree_cache_inval_rect(&c->tree, r, TREE_TILE_CHUNK);
+	} else {
+		for (int k = 0; k < c->nchunks; k++)
+			if (c->chunks[k].hi > c->edit_lo)
+				tree_cache_inval_node_rect_kind(&c->tree, c->chunks[k].node_id, r, TREE_TILE_CHUNK);
+	}
 	comp_tile_cache_inval(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
