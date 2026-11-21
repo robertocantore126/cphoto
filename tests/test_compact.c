@@ -11,6 +11,7 @@
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "io.h"
+#include "io_tiles.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
@@ -183,6 +184,41 @@ int main(void) {
 	_wremove(bad);
 	_wremove(path);
 	xfree(before);
+
+	/* M3 gate: streaming parallel save (>64 tiles) is byte-for-byte identical to serial save */
+	wchar_t p_ser[300], p_par[300];
+	swprintf(p_ser, 300, L"%s\\test_compact_ser.pcc", dir);
+	swprintf(p_par, 300, L"%s\\test_compact_par.pcc", dir);
+	Document *big = doc_new(2560, 2560, MODE_RGB, SAMPLE_U8, NULL, "m3"); /* 10x10 = 100 tiles > CODEC_BATCH */
+	Layer *bl = doc_layer_mut(big, 0);
+	for (int ty = 0; ty < 10; ty++)
+		for (int tx = 0; tx < 10; tx++) {
+			float c[4] = { (tx * 0.09f), (ty * 0.09f), ((tx + ty) & 1) ? 0.8f : 0.2f, 1.0f };
+			surface_fill_rect(&bl->pixels, rect_make(tx * 256, ty * 256, tx * 256 + 64, ty * 256 + 64), c);
+		}
+	char serr[128] = "";
+	pcc_set_stream_save_override(0);
+	bool ok_ser = io_save(big, p_ser, 90, serr, sizeof serr);
+	pcc_set_stream_save_override(1);
+	bool ok_par = io_save(big, p_par, 90, serr, sizeof serr);
+	pcc_set_stream_save_override(-1);
+	long long sz_ser = file_size(p_ser), sz_par = file_size(p_par);
+	bool eq = ok_ser && ok_par && sz_ser > 0 && sz_ser == sz_par;
+	if (eq) {
+		uint8_t *ba = xmalloc((size_t)sz_ser), *bb = xmalloc((size_t)sz_par);
+		FILE *fa = _wfopen(p_ser, L"rb"), *fb = _wfopen(p_par, L"rb");
+		eq = fa && fb && fread(ba, 1, (size_t)sz_ser, fa) == (size_t)sz_ser &&
+			fread(bb, 1, (size_t)sz_par, fb) == (size_t)sz_par && memcmp(ba, bb, (size_t)sz_ser) == 0;
+		if (fa) fclose(fa);
+		if (fb) fclose(fb);
+		xfree(ba);
+		xfree(bb);
+	}
+	check(eq, "M3 streaming parallel .pcc save is byte-equal to serial writer (100 tiles)");
+	_wremove(p_ser);
+	_wremove(p_par);
+	doc_free(big);
+
 	if (g_fail) { printf("test_compact: %d failure(s)\n", g_fail); return 1; }
 	printf("test_compact: OK\n");
 	return 0;

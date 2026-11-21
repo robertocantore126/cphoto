@@ -47,20 +47,140 @@ static void encode_item(void *ctx, int i) {
 	c->crc[i] = crc32_ieee(out, c->n[i]);
 }
 
-static bool flush_write(FILE *f, TileCodec *c, int nb) {
-	par_for(nb, encode_item, c);
+static int g_stream_save_override = -1;
+void pcc_set_stream_save_override(int mode) { g_stream_save_override = mode; }
+
+static bool stream_save_on(void) {
+	if (g_stream_save_override >= 0) return g_stream_save_override != 0;
+	return cphoto_env_on("CPHOTO_PCC_STREAM_SAVE");
+}
+
+static bool write_batch(FILE *f, const TileCodec *c, const uint8_t *buf, const int32_t (*xy)[2],
+	const uint8_t *kind, const uint32_t *n, const uint32_t *crc, int nb, TileCodec *stats) {
 	bool ok = true;
 	for (int i = 0; ok && i < nb; i++) {
-		ok = wr(f, c->xy[i], 8) && wr(f, &c->kind[i], 1) && wr(f, &c->n[i], 4) && wr(f, &c->crc[i], 4) && wr(f, c->buf + (size_t)i * c->slot, c->n[i]);
-		if (c->kind[i] == 0) c->raw++;
-		else if (c->kind[i] == 1) c->uniform++;
-		else c->packed++;
+		ok = wr(f, xy[i], 8) && wr(f, &kind[i], 1) && wr(f, &n[i], 4) && wr(f, &crc[i], 4) && wr(f, buf + (size_t)i * c->slot, n[i]);
+		if (kind[i] == 0) stats->raw++;
+		else if (kind[i] == 1) stats->uniform++;
+		else stats->packed++;
 	}
 	return ok;
 }
 
+static bool flush_write(FILE *f, TileCodec *c, int nb, bool par) {
+	if (par) par_for(nb, encode_item, c);
+	else for (int i = 0; i < nb; i++) encode_item(c, i);
+	return write_batch(f, c, c->buf, c->xy, c->kind, c->n, c->crc, nb, c);
+}
+
+typedef struct {
+	uint8_t *buf;
+	int32_t xy[CODEC_BATCH][2];
+	uint8_t kind[CODEC_BATCH];
+	uint32_t n[CODEC_BATCH], crc[CODEC_BATCH];
+	int nb;
+} StreamSlot;
+
+typedef struct {
+	FILE *f;
+	TileCodec *c;
+	StreamSlot slots[2];
+	void *ev_ready[2], *ev_free[2], *ev_exit;
+	volatile long stop;
+	bool ok;
+} StreamWriter;
+
+static void stream_writer_fn(void *ctx) {
+	StreamWriter *sw = ctx;
+	int idx = 0;
+	for (;;) {
+		plat_event_wait(sw->ev_ready[idx], 0xFFFFFFFFu);
+		if (sw->slots[idx].nb < 0) break;
+		if (sw->ok && sw->slots[idx].nb > 0)
+			sw->ok = write_batch(sw->f, sw->c, sw->slots[idx].buf, sw->slots[idx].xy,
+				sw->slots[idx].kind, sw->slots[idx].n, sw->slots[idx].crc, sw->slots[idx].nb, sw->c);
+		plat_event_set(sw->ev_free[idx]);
+		idx ^= 1;
+	}
+	plat_event_set(sw->ev_exit);
+}
+
+static bool pcc_write_tiles_stream(FILE *f, const Surface *s, TileCodec *c) {
+	StreamWriter sw;
+	memset(&sw, 0, sizeof sw);
+	sw.f = f;
+	sw.c = c;
+	sw.ok = true;
+	sw.slots[0].buf = c->buf;
+	sw.slots[1].buf = xmalloc(c->slot * CODEC_BATCH);
+	for (int j = 0; j < 2; j++) {
+		sw.ev_ready[j] = plat_event_create();
+		sw.ev_free[j] = plat_event_create();
+		plat_event_set(sw.ev_free[j]);
+	}
+	sw.ev_exit = plat_event_create();
+	bool started = sw.ev_exit && sw.ev_ready[0] && sw.ev_ready[1] && sw.ev_free[0] && sw.ev_free[1] &&
+		plat_thread_start(stream_writer_fn, &sw, "pcc_save");
+	if (!started) {
+		xfree(sw.slots[1].buf);
+		for (int j = 0; j < 2; j++) {
+			if (sw.ev_ready[j]) plat_event_destroy(sw.ev_ready[j]);
+			if (sw.ev_free[j]) plat_event_destroy(sw.ev_free[j]);
+		}
+		if (sw.ev_exit) plat_event_destroy(sw.ev_exit);
+		return false;
+	}
+	int idx = 0, nb = 0;
+	uint8_t *orig_buf = c->buf;
+	plat_event_wait(sw.ev_free[idx], 0xFFFFFFFFu);
+	c->buf = sw.slots[idx].buf;
+	for (int k = 0; k < s->cap; k++) {
+		if (!s->slots[k].t) continue;
+		c->tiles[nb] = s->slots[k].t;
+		c->xy[nb][0] = s->slots[k].x;
+		c->xy[nb][1] = s->slots[k].y;
+		if (++nb == CODEC_BATCH) {
+			par_for(nb, encode_item, c);
+			memcpy(sw.slots[idx].xy, c->xy, (size_t)nb * sizeof(c->xy[0]));
+			memcpy(sw.slots[idx].kind, c->kind, (size_t)nb);
+			memcpy(sw.slots[idx].n, c->n, (size_t)nb * sizeof(uint32_t));
+			memcpy(sw.slots[idx].crc, c->crc, (size_t)nb * sizeof(uint32_t));
+			sw.slots[idx].nb = nb;
+			plat_event_set(sw.ev_ready[idx]);
+			idx ^= 1;
+			nb = 0;
+			plat_event_wait(sw.ev_free[idx], 0xFFFFFFFFu);
+			c->buf = sw.slots[idx].buf;
+		}
+	}
+	if (nb > 0) {
+		par_for(nb, encode_item, c);
+		memcpy(sw.slots[idx].xy, c->xy, (size_t)nb * sizeof(c->xy[0]));
+		memcpy(sw.slots[idx].kind, c->kind, (size_t)nb);
+		memcpy(sw.slots[idx].n, c->n, (size_t)nb * sizeof(uint32_t));
+		memcpy(sw.slots[idx].crc, c->crc, (size_t)nb * sizeof(uint32_t));
+		sw.slots[idx].nb = nb;
+		plat_event_set(sw.ev_ready[idx]);
+		idx ^= 1;
+		plat_event_wait(sw.ev_free[idx], 0xFFFFFFFFu);
+	}
+	sw.slots[idx].nb = -1;
+	plat_event_set(sw.ev_ready[idx]);
+	plat_event_wait(sw.ev_exit, 0xFFFFFFFFu);
+	c->buf = orig_buf;
+	xfree(sw.slots[1].buf);
+	for (int j = 0; j < 2; j++) {
+		plat_event_destroy(sw.ev_ready[j]);
+		plat_event_destroy(sw.ev_free[j]);
+	}
+	plat_event_destroy(sw.ev_exit);
+	return sw.ok;
+}
+
 bool pcc_write_tiles(FILE *f, const Surface *s, TileCodec *c) {
 	prepare(c, s);
+	bool stream = stream_save_on();
+	if (stream && s->count > CODEC_BATCH) return pcc_write_tiles_stream(f, s, c);
 	int nb = 0;
 	bool ok = true;
 	for (int k = 0; ok && k < s->cap; k++) {
@@ -68,9 +188,9 @@ bool pcc_write_tiles(FILE *f, const Surface *s, TileCodec *c) {
 		c->tiles[nb] = s->slots[k].t;
 		c->xy[nb][0] = s->slots[k].x;
 		c->xy[nb][1] = s->slots[k].y;
-		if (++nb == CODEC_BATCH) { ok = flush_write(f, c, nb); nb = 0; }
+		if (++nb == CODEC_BATCH) { ok = flush_write(f, c, nb, stream); nb = 0; }
 	}
-	if (ok && nb) ok = flush_write(f, c, nb);
+	if (ok && nb) ok = flush_write(f, c, nb, stream);
 	return ok;
 }
 
