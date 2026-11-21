@@ -317,6 +317,23 @@ static void check_pcc_roundtrip(void) {
 	doc_free(a); doc_free(b);
 }
 
+/* Quick Selection on a 512x512 flat two-colour image must finish quickly (< 2 s). */
+static void check_quick_select_flat(void) {
+	session_new_document(&g_s, 512, 512, 0, "qs_flat");
+	float blue[4] = { 0.1f, 0.3f, 0.8f, 1.0f };
+	surface_fill_rect(&doc_active_mut(g_s.doc)->pixels, rect_make(0, 0, 256, 512), blue);
+	float pts[4] = { 100.0f, 200.0f, 160.0f, 260.0f };
+	uint64_t t0 = plat_ticks();
+	op_quick_select(g_s.doc, g_s.doc->layers[g_s.doc->active], pts, 2, 24.0f, false, SEL_NEW);
+	double ms = (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
+	g_checked++;
+	if (ms > 2000.0) {
+		char m[64];
+		snprintf(m, sizeof m, "took %.0f ms (> 2000 ms)", ms);
+		fail(m, "quick_select flat 512x512");
+	}
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -329,17 +346,12 @@ int main(void) {
 	}
 	for (int t = 0; t < TOOL_COUNT; t++) {
 		if (tool_is_view_only((Tool)t)) continue;
-		if (t == TOOL_QUICK_SELECT && !getenv("INVARIANTS_QUICK")) {
-			/* KNOWN: on flat colours gf_solve does not finish (float flow on 1e6 terminal capacities) */
-			printf("  %-26s skipped: hangs on flat colours (known)  FAIL\n", "tool Quick Selection Tool");
-			g_fail++;
-			continue;
-		}
 		if (getenv("INVARIANTS_TRACE")) { printf("  .. %s\n", tool_name((Tool)t)); fflush(stdout); }
 		check_cancel((Tool)t);
 		check_selection((Tool)t, false);
 		check_selection((Tool)t, true);
 	}
+	check_quick_select_flat();
 	check_pcc_roundtrip();
 	session_close_document(&g_s);
 	printf("test_invariants: %s, %d checks\n", g_fail ? "FAILED" : "OK", g_checked);

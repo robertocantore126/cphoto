@@ -83,15 +83,17 @@ static void qs_build_footprint(const float *pts, int npts, Rect roi, int step, f
 /* Grid max-flow (Dinic): cap arrays are [N] for R/L/D/U/T (source flow pushes through T_FG into grid). */
 typedef struct {
 	int n, gw, gh;
-	float *cap_r, *cap_l, *cap_d, *cap_u, *t_fg, *t_bg;
+	double *cap_r, *cap_l, *cap_d, *cap_u, *t_fg, *t_bg;
 	int *level, *iter, *q;
 } GridFlow;
+
+#define GF_EPS 1e-6
 
 static bool gf_bfs(GridFlow *g) {
 	memset(g->level, -1, (size_t)g->n * sizeof(int));
 	int qh = 0, qt = 0;
 	for (int i = 0; i < g->n; i++) {
-		if (g->t_fg[i] > 1e-6f) {
+		if (g->t_fg[i] > GF_EPS) {
 			g->level[i] = 0;
 			g->q[qt++] = i;
 		}
@@ -99,26 +101,28 @@ static bool gf_bfs(GridFlow *g) {
 	while (qh < qt) {
 		int u = g->q[qh++];
 		int x = u % g->gw, y = u / g->gw, nl = g->level[u] + 1;
-		if (x + 1 < g->gw && g->cap_r[u] > 1e-6f && g->level[u + 1] < 0) { g->level[u + 1] = nl; g->q[qt++] = u + 1; }
-		if (x > 0 && g->cap_l[u] > 1e-6f && g->level[u - 1] < 0) { g->level[u - 1] = nl; g->q[qt++] = u - 1; }
-		if (y + 1 < g->gh && g->cap_d[u] > 1e-6f && g->level[u + g->gw] < 0) { g->level[u + g->gw] = nl; g->q[qt++] = u + g->gw; }
-		if (y > 0 && g->cap_u[u] > 1e-6f && g->level[u - g->gw] < 0) { g->level[u - g->gw] = nl; g->q[qt++] = u - g->gw; }
+		if (x + 1 < g->gw && g->cap_r[u] > GF_EPS && g->level[u + 1] < 0) { g->level[u + 1] = nl; g->q[qt++] = u + 1; }
+		if (x > 0 && g->cap_l[u] > GF_EPS && g->level[u - 1] < 0) { g->level[u - 1] = nl; g->q[qt++] = u - 1; }
+		if (y + 1 < g->gh && g->cap_d[u] > GF_EPS && g->level[u + g->gw] < 0) { g->level[u + g->gw] = nl; g->q[qt++] = u + g->gw; }
+		if (y > 0 && g->cap_u[u] > GF_EPS && g->level[u - g->gw] < 0) { g->level[u - g->gw] = nl; g->q[qt++] = u - g->gw; }
 	}
 	for (int i = 0; i < g->n; i++)
-		if (g->level[i] >= 0 && g->t_bg[i] > 1e-6f) return true;
+		if (g->level[i] >= 0 && g->t_bg[i] > GF_EPS) return true;
 	return false;
 }
 
-static float gf_dfs(GridFlow *g, int u0, float p0, int *stk_u, float *stk_p, float **stk_fwd, float **stk_rev) {
-	if (p0 <= 1e-6f) return 0.0f;
+static double gf_dfs(GridFlow *g, int u0, double p0, int *stk_u, double *stk_p, double **stk_fwd, double **stk_rev,
+	int64_t *steps, int64_t step_limit, bool prune_dead) {
+	if (p0 <= GF_EPS) return 0.0;
 	int sp = 0;
 	stk_u[sp] = u0; stk_p[sp] = p0; stk_fwd[sp] = NULL; stk_rev[sp] = NULL;
 	sp++;
 	while (sp > 0) {
+		if (step_limit > 0 && ++(*steps) >= step_limit) return 0.0;
 		int u = stk_u[sp - 1];
-		float pushed = stk_p[sp - 1];
-		if (g->t_bg[u] > 1e-6f) {
-			float f = pushed < g->t_bg[u] ? pushed : g->t_bg[u];
+		double pushed = stk_p[sp - 1];
+		if (g->t_bg[u] > GF_EPS) {
+			double f = pushed < g->t_bg[u] ? pushed : g->t_bg[u];
 			g->t_bg[u] -= f;
 			for (int k = sp - 1; k >= 1; k--) {
 				*stk_fwd[k] -= f;
@@ -130,12 +134,12 @@ static float gf_dfs(GridFlow *g, int u0, float p0, int *stk_u, float *stk_p, flo
 		bool advanced = false;
 		for (; g->iter[u] < 4; g->iter[u]++) {
 			int dir = g->iter[u], v = -1;
-			float *fwd = NULL, *rev = NULL;
+			double *fwd = NULL, *rev = NULL;
 			if (dir == 0 && x + 1 < g->gw) { v = u + 1; fwd = &g->cap_r[u]; rev = &g->cap_l[v]; }
 			else if (dir == 1 && x > 0) { v = u - 1; fwd = &g->cap_l[u]; rev = &g->cap_r[v]; }
 			else if (dir == 2 && y + 1 < g->gh) { v = u + g->gw; fwd = &g->cap_d[u]; rev = &g->cap_u[v]; }
 			else if (dir == 3 && y > 0) { v = u - g->gw; fwd = &g->cap_u[u]; rev = &g->cap_d[v]; }
-			if (v < 0 || g->level[v] != lu + 1 || *fwd <= 1e-6f) continue;
+			if (v < 0 || g->level[v] != lu + 1 || *fwd <= GF_EPS) continue;
 			stk_u[sp] = v;
 			stk_p[sp] = pushed < *fwd ? pushed : *fwd;
 			stk_fwd[sp] = fwd;
@@ -144,32 +148,39 @@ static float gf_dfs(GridFlow *g, int u0, float p0, int *stk_u, float *stk_p, flo
 			advanced = true;
 			break;
 		}
-		if (!advanced) sp--;
+		if (!advanced) {
+			if (prune_dead) g->level[u] = -1;
+			sp--;
+		}
 	}
-	return 0.0f;
+	return 0.0;
 }
 
-static void gf_solve(GridFlow *g, uint8_t *out_fg) {
+static void gf_solve(GridFlow *g, uint8_t *out_fg, bool finite_flow) {
 	int *stk_u = xmalloc((size_t)g->n * sizeof(int));
-	float *stk_p = xmalloc((size_t)g->n * sizeof(float));
-	float **stk_fwd = xmalloc((size_t)g->n * sizeof(float *));
-	float **stk_rev = xmalloc((size_t)g->n * sizeof(float *));
+	double *stk_p = xmalloc((size_t)g->n * sizeof(double));
+	double **stk_fwd = xmalloc((size_t)g->n * sizeof(double *));
+	double **stk_rev = xmalloc((size_t)g->n * sizeof(double *));
+	int64_t steps = 0;
+	int64_t step_limit = finite_flow ? (int64_t)g->n * 64 : 0;
 	int guard = 0;
 	while (guard++ < 256 && gf_bfs(g)) {
 		memset(g->iter, 0, (size_t)g->n * sizeof(int));
 		for (int i = 0; i < g->n; i++) {
-			while (g->t_fg[i] > 1e-6f) {
-				float tr = gf_dfs(g, i, g->t_fg[i], stk_u, stk_p, stk_fwd, stk_rev);
-				if (tr <= 1e-6f) break;
+			while (g->t_fg[i] > GF_EPS) {
+				double tr = gf_dfs(g, i, g->t_fg[i], stk_u, stk_p, stk_fwd, stk_rev, &steps, step_limit, finite_flow);
+				if (tr <= GF_EPS) break;
 				g->t_fg[i] -= tr;
 			}
+			if (step_limit > 0 && steps >= step_limit) break;
 		}
+		if (step_limit > 0 && steps >= step_limit) break;
 	}
 	xfree(stk_u); xfree(stk_p); xfree(stk_fwd); xfree(stk_rev);
 	memset(g->level, -1, (size_t)g->n * sizeof(int));
 	int qh = 0, qt = 0;
 	for (int i = 0; i < g->n; i++) {
-		if (g->t_fg[i] > 1e-6f) {
+		if (g->t_fg[i] > GF_EPS) {
 			g->level[i] = 0;
 			g->q[qt++] = i;
 		}
@@ -177,10 +188,10 @@ static void gf_solve(GridFlow *g, uint8_t *out_fg) {
 	while (qh < qt) {
 		int u = g->q[qh++];
 		int x = u % g->gw, y = u / g->gw;
-		if (x + 1 < g->gw && g->cap_r[u] > 1e-6f && g->level[u + 1] < 0) { g->level[u + 1] = 0; g->q[qt++] = u + 1; }
-		if (x > 0 && g->cap_l[u] > 1e-6f && g->level[u - 1] < 0) { g->level[u - 1] = 0; g->q[qt++] = u - 1; }
-		if (y + 1 < g->gh && g->cap_d[u] > 1e-6f && g->level[u + g->gw] < 0) { g->level[u + g->gw] = 0; g->q[qt++] = u + g->gw; }
-		if (y > 0 && g->cap_u[u] > 1e-6f && g->level[u - g->gw] < 0) { g->level[u - g->gw] = 0; g->q[qt++] = u - g->gw; }
+		if (x + 1 < g->gw && g->cap_r[u] > GF_EPS && g->level[u + 1] < 0) { g->level[u + 1] = 0; g->q[qt++] = u + 1; }
+		if (x > 0 && g->cap_l[u] > GF_EPS && g->level[u - 1] < 0) { g->level[u - 1] = 0; g->q[qt++] = u - 1; }
+		if (y + 1 < g->gh && g->cap_d[u] > GF_EPS && g->level[u + g->gw] < 0) { g->level[u + g->gw] = 0; g->q[qt++] = u + g->gw; }
+		if (y > 0 && g->cap_u[u] > GF_EPS && g->level[u - g->gw] < 0) { g->level[u - g->gw] = 0; g->q[qt++] = u - g->gw; }
 	}
 	for (int i = 0; i < g->n; i++) out_fg[i] = (g->level[i] >= 0) ? 1 : 0;
 }
@@ -222,14 +233,15 @@ Rect op_quick_select(Document *d, const Layer *l, const float *pts, int npts, fl
 	float r_grow = rad + (1.69371f + 0.103003f * (rad / (float)step)) * (float)step;
 	qs_build_footprint(pts, npts, roi, step, r_grow, gw, gh, fg, dist, q);
 
+	bool finite_flow = cphoto_env_on("CPHOTO_QS_FINITE_FLOW");
 	GridFlow g = {
 		.n = gn, .gw = gw, .gh = gh,
-		.cap_r = xcalloc((size_t)gn, sizeof(float)),
-		.cap_l = xcalloc((size_t)gn, sizeof(float)),
-		.cap_d = xcalloc((size_t)gn, sizeof(float)),
-		.cap_u = xcalloc((size_t)gn, sizeof(float)),
-		.t_fg  = xcalloc((size_t)gn, sizeof(float)),
-		.t_bg  = xcalloc((size_t)gn, sizeof(float)),
+		.cap_r = xcalloc((size_t)gn, sizeof(double)),
+		.cap_l = xcalloc((size_t)gn, sizeof(double)),
+		.cap_d = xcalloc((size_t)gn, sizeof(double)),
+		.cap_u = xcalloc((size_t)gn, sizeof(double)),
+		.t_fg  = xcalloc((size_t)gn, sizeof(double)),
+		.t_bg  = xcalloc((size_t)gn, sizeof(double)),
 		.level = xmalloc((size_t)gn * sizeof(int)),
 		.iter  = xmalloc((size_t)gn * sizeof(int)),
 		.q     = q,
@@ -239,20 +251,21 @@ Rect op_quick_select(Document *d, const Layer *l, const float *pts, int npts, fl
 		for (int x = 0; x < gw; x++) {
 			int sx = imin(x * step, rw - 1), i = y * gw + x;
 			const uint8_t *p = src + ((size_t)sy * rw + sx) * 4;
-			if (fg[i]) g.t_fg[i] = 1e6f;
-			else if (x == 0 || y == 0 || x == gw - 1 || y == gh - 1) g.t_bg[i] = 1e4f;
-			else g.t_bg[i] = 0.004079f * (1.0f + 0.002651f * powf((float)dist[i], 0.98885f));
 			if (x + 1 < gw) {
-				float w = edge_weight(p, src + ((size_t)sy * rw + imin((x + 1) * step, rw - 1)) * 4);
+				double w = (double)edge_weight(p, src + ((size_t)sy * rw + imin((x + 1) * step, rw - 1)) * 4);
 				g.cap_r[i] = g.cap_l[i + 1] = w;
 			}
 			if (y + 1 < gh) {
-				float w = edge_weight(p, src + ((size_t)imin((y + 1) * step, rh - 1) * rw + sx) * 4);
+				double w = (double)edge_weight(p, src + ((size_t)imin((y + 1) * step, rh - 1) * rw + sx) * 4);
 				g.cap_d[i] = g.cap_u[i + gw] = w;
 			}
+			double sum = g.cap_r[i] + g.cap_l[i] + g.cap_d[i] + g.cap_u[i];
+			if (fg[i]) g.t_fg[i] = finite_flow ? (sum + 1.0) : 1e6;
+			else if (x == 0 || y == 0 || x == gw - 1 || y == gh - 1) g.t_bg[i] = finite_flow ? (sum + 1.0) : 1e4;
+			else g.t_bg[i] = 0.004079 * (1.0 + 0.002651 * pow((double)dist[i], 0.98885));
 		}
 	}
-	gf_solve(&g, fg);
+	gf_solve(&g, fg, finite_flow);
 	xfree(g.cap_r); xfree(g.cap_l); xfree(g.cap_d); xfree(g.cap_u);
 	xfree(g.t_fg); xfree(g.t_bg); xfree(g.level); xfree(g.iter);
 	xfree(dist); xfree(q); xfree(src);
