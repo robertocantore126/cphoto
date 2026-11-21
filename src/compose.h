@@ -90,6 +90,10 @@ typedef struct {
 	int edit_raw_lo, edit_raw_hi;
 	uint64_t edit_anc[64];
 	int edit_nanc;
+	/* C3: persistent split metadata so BELOW/ABOVE survive across drags on the same layer. */
+	bool split_valid;
+	uint64_t split_id, split_group;
+	int split_lo, split_hi, split_ab_from;
 	/* The pyramid level the canvas shows (the app sets it every frame). A drag composes at it,
 	 * sampling each document pixel nearest, straight into lvl[edit_level]; those tiles are marked in
 	 * lowres and composed again at full resolution when the drag ends. */
@@ -153,6 +157,7 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms);
 void cache_refine_all(CompCache *c, const Document *d);
 void cache_ensure_index(CompCache *c, const Document *d);
 void cache_validate_identity(CompCache *c, const Document *d);
+void cache_split_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
 void cache_set_skip_manual_inval(bool on);
 bool cache_skip_manual_inval(void);
 void cache_async_kick(CompCache *c, const Document *d);

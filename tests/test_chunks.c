@@ -116,6 +116,65 @@ int main(void) {
 	check(diff_levels_vs_ref(&s) == 0,
 		"C2 returning to ~750 after edit below has 0 staleness at levels 0 and 1");
 
+	/* C3: persistent BELOW/ABOVE splits across consecutive drags on the same layer */
+	session_new_document(&s, 256, 256, 0, "c3_split");
+	for (int k = 0; k < 10; k++) {
+		Layer nl; char name[16];
+		snprintf(name, sizeof name, "L%d", k);
+		layer_init(&nl, s.doc, name);
+		float col[4] = { (k % 3) * 0.35f + 0.1f, ((k + 1) % 3) * 0.35f + 0.1f, 0.4f, 0.6f };
+		surface_fill_rect(&nl.pixels, rect_make(20 + k * 8, 20 + k * 8, 160 + k * 6, 160 + k * 6), col);
+		doc_insert_layer(s.doc, s.doc->nlayers, &nl);
+	}
+	s.cache.progressive = false;
+	s.doc->active = 5;
+	s.tool = TOOL_MOVE;
+	cache_invalidate_all(&s.cache);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+
+	/* Drag 1 on layer 5: populates BELOW and ABOVE */
+	tool_down(&s, 100, 100, 1.0f, 0);
+	tool_move(&s, 115, 108, 1.0f, 0);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	tool_up(&s, 115, 108, 0);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(diff_levels_vs_ref(&s) == 0, "C3 post-drag 1 matches reference");
+
+	/* Drag 2 on layer 5: MUST reuse BELOW and ABOVE on its very first frame */
+	long bh0 = s.cache.tree.below_hits, ah0 = s.cache.tree.above_hits;
+	tool_down(&s, 115, 108, 1.0f, 0);
+	tool_move(&s, 128, 118, 1.0f, 0);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.tree.below_hits > bh0 && s.cache.tree.above_hits > ah0,
+		"C3 consecutive drag on same layer reuses persistent BELOW and ABOVE");
+	tool_up(&s, 128, 118, 0);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(diff_levels_vs_ref(&s) == 0, "C3 post-drag 2 matches reference");
+
+	/* Edit below (layer 2): invalidates BELOW, keeps ABOVE; drag 3 must still match ref and hit ABOVE */
+	layer_set_opacity(&s, 2, 0.25f, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	long ah1 = s.cache.tree.above_hits;
+	tool_down(&s, 128, 118, 1.0f, 0);
+	tool_move(&s, 138, 124, 1.0f, 0);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.tree.above_hits > ah1, "C3 edit below preserves ABOVE across drag 3");
+	tool_up(&s, 138, 124, 0);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(diff_levels_vs_ref(&s) == 0, "C3 post-drag 3 after edit below has 0 staleness");
+
+	/* Edit above (layer 8): invalidates ABOVE, keeps BELOW; drag 4 must still match ref and hit BELOW */
+	layer_set_opacity(&s, 8, 0.25f, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	long bh2 = s.cache.tree.below_hits;
+	tool_down(&s, 138, 124, 1.0f, 0);
+	tool_move(&s, 146, 130, 1.0f, 0);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.tree.below_hits > bh2, "C3 edit above preserves BELOW across drag 4");
+	tool_up(&s, 146, 130, 0);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(diff_levels_vs_ref(&s) == 0, "C3 post-drag 4 after edit above has 0 staleness");
+
 	session_close_document(&s);
 	printf("test_chunks: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

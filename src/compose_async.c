@@ -550,6 +550,16 @@ static void edit_split_start(CompCache *c, const Document *d, uint64_t gid, int 
 	c->edit_hi = hi;
 	c->edit_ab_from = compose_flat_from_in(d, gid, hi);
 	c->edit_id = d->layers[lo]->id;
+	bool persist = cphoto_env_on("CPHOTO_PERSISTENT_SPLIT");
+	bool reuse = persist && c->split_valid && c->split_id == c->edit_id && c->split_group == gid &&
+		c->split_lo == lo && c->split_hi == hi && c->split_ab_from == c->edit_ab_from;
+	if (!reuse) {
+		tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW);
+		tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE);
+		c->split_valid = persist;
+		c->split_id = c->edit_id; c->split_group = gid;
+		c->split_lo = lo; c->split_hi = hi; c->split_ab_from = c->edit_ab_from;
+	}
 	c->edit_active = true;
 	c->idx_edit_dirty = false;
 	c->lowres = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);
@@ -626,8 +636,11 @@ void cache_backdrop_end(CompCache *c) {
 	c->edit_lo = c->edit_hi = c->edit_ab_from = 0;
 	c->edit_raw_lo = 1; c->edit_raw_hi = 0; c->edit_nanc = 0;
 	if (eg != 0) tree_cache_inval_node_kind(&c->tree, eg, TREE_TILE_FULL);
-	tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW);
-	tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE);
+	if (!cphoto_env_on("CPHOTO_PERSISTENT_SPLIT")) {
+		c->split_valid = false;
+		tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW);
+		tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE);
+	}
 }
 
 void compose_fill_layer_step(const Layer *l, const Document *d, int x0, int y0, int w, int h, int step, float *src) {

@@ -481,6 +481,7 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 			comp_tile_cache_inval_all(c);
 			c->chunks_fp = 0;
 			c->edit_active = false;
+			c->split_valid = false;
 			cache_mark_all_display_dirty(c);
 		}
 		c->id_last_inval_calls = c->id_inval_calls;
@@ -514,6 +515,7 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 			else if (i > c->edit_hi) { tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE); c->idx_dirty = true; }
 			else if (c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
 		} else {
+			if (c->split_valid) cache_split_inval_layer(c, d, l, full);
 			c->idx_dirty = true;
 		}
 	}
@@ -599,4 +601,35 @@ void cache_chunks_build(CompCache *c, const Document *d) {
 	c->nchunks = nc;
 	c->chunks_fp = fp;
 	c->chunks_active_root = aroot;
+}
+
+/* ---- C3: persistent split invalidation ---- */
+
+void cache_split_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r) {
+	if (!c || !d || !c->split_valid) return;
+	if (!l) {
+		tree_cache_inval_rect(&c->tree, r, TREE_TILE_BELOW);
+		tree_cache_inval_rect(&c->tree, r, TREE_TILE_ABOVE);
+		return;
+	}
+	int ri = doc_find_layer_by_id(d, l->id);
+	if (ri < 0) {
+		tree_cache_inval_rect(&c->tree, r, TREE_TILE_BELOW);
+		tree_cache_inval_rect(&c->tree, r, TREE_TILE_ABOVE);
+		c->split_valid = false;
+		return;
+	}
+	for (int guard = 0; ri >= 0 && d->layers[ri]->parent_id != c->split_group && d->layers[ri]->parent_id != 0 && guard < 32; guard++)
+		ri = doc_find_layer_by_id(d, d->layers[ri]->parent_id);
+	if (ri < 0 || d->layers[ri]->parent_id != c->split_group) {
+		/* Layer outside split_group: if split_group != 0, it doesn't affect inside split_group;
+		 * unless it's an ancestor, which is conservative to ignore or drop. Drop safely if uncertain. */
+		if (c->split_group == 0) {
+			tree_cache_inval_rect(&c->tree, r, TREE_TILE_BELOW);
+			tree_cache_inval_rect(&c->tree, r, TREE_TILE_ABOVE);
+		}
+		return;
+	}
+	if (ri < c->split_lo) tree_cache_inval_rect(&c->tree, r, TREE_TILE_BELOW);
+	else if (ri > c->split_hi) tree_cache_inval_rect(&c->tree, r, TREE_TILE_ABOVE);
 }
