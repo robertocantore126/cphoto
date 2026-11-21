@@ -10,6 +10,7 @@
 #define TREE_TILE_BELOW 1
 #define TREE_TILE_ABOVE 2
 #define TREE_TILE_CHUNK 3
+#define TREE_TILE_RUN   4
 
 #define COMP_TREE_CACHE_MAX_BYTES (256ULL << 20)
 

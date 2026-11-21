@@ -27,7 +27,7 @@ float *compose_scratch(size_t nfloats) { return scratch_get(0, nfloats); }
  * nearest, through the stepped reads. 0 everywhere else: every read is the plain region read. */
 static __declspec(thread) int t_shift, t_tx = -1, t_ty = -1, t_band_x0, t_band_y0;
 static __declspec(thread) CompCache *t_cache;
-static __declspec(thread) bool t_in_split, t_in_chunk, t_band_ro;
+static __declspec(thread) bool t_in_split, t_in_chunk, t_in_run, t_band_ro;
 /* composing what a BELOW or ABOVE split tile will hold: the group tiles met on the way are not kept
  * (that tile covers them; on 7900 layers they filled the 256 MB tree cache every frame and evicted
  * the BELOW tiles themselves: 3 hits in a 30-frame drag, each frame the whole stack again) */
@@ -525,9 +525,28 @@ static bool layer_has_fx(const Layer *l) {
 }
 
 static void compose_range_impl(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r,
+	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth, const uint64_t *bits);
+
+static bool compose_apply_run(const Document *d, const CompRun *run, Rect r, int w, int h, float *out, float *base_alpha, const uint64_t *bits) {
+	if (!run || (t_cache->edit_active && !t_split_fill && run->lo <= t_cache->edit_hi && run->hi > t_cache->edit_lo)) return false;
+	float *rbuf = scratch_get(21, (size_t)w * h * 4);
+	TreeTile *rt = tree_cache_get(&t_cache->tree, run->node_id, t_tx, t_ty, t_shift, TREE_TILE_RUN);
+	if (rt && t_band_x0 + w <= rt->w && t_band_y0 + h <= rt->h) { tree_unpack_subrect(rbuf, rt, t_band_x0, t_band_y0, w, h); tree_tile_release(rt); }
+	else {
+		if (rt) tree_tile_release(rt);
+		memset(rbuf, 0, (size_t)w * h * 4 * sizeof(float));
+		uint64_t rt0 = plat_ticks(); t_in_run = true;
+		compose_range_impl(d, 0, run->lo, run->hi, r, rbuf, NULL, NULL, base_alpha, 0, bits);
+		t_in_run = false;
+		if (!t_band_ro) tree_cache_put_cost(&t_cache->tree, run->node_id, t_tx, t_ty, t_shift, TREE_TILE_RUN, w, h, rbuf, (uint32_t)imax(1, (int)(trace_ticks_ms(plat_ticks() - rt0) * 1000.0)), (uint32_t)(run->hi - run->lo));
+	}
+	blend_src(out, rbuf, w, h, r, BLEND_NORMAL, 1.0f);
+	return true;
+}
+
+static void compose_range_impl(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r,
 	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth, const uint64_t *bits) {
-	int w = rect_w(r), h = rect_h(r);
-	size_t n = (size_t)w * h;
+	int w = rect_w(r), h = rect_h(r); size_t n = (size_t)w * h;
 	float *cov = scratch_get(3, n);
 	bool base_visible = false, base_loaded = false, base_zero = false;
 	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
@@ -618,6 +637,10 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			base_zero = false;
 		}
 		if (!l->visible || (l->clipped && !base_visible)) continue;
+		if (parent_id == 0 && t_cache && t_cache->nruns > 0 && t_tx >= 0 && !t_in_run && !l->clipped) {
+			const CompRun *run = cache_find_run(t_cache, li, start_li, end_li);
+			if (run && compose_apply_run(d, run, r, w, h, out, base_alpha, bits)) { li = run->hi - 1; base_visible = true; base_loaded = false; base_zero = false; continue; }
+		}
 		if (!t_shift && !l->clipped) {
 			int batch_end = compose_try_batch_run(d, parent_id, li, end_li, r, out, t_in_refine);
 			if (batch_end >= li) { li = batch_end; base_visible = true; base_loaded = false; base_zero = false; continue; }
@@ -719,81 +742,53 @@ void compose_region(const Document *d, Rect r, float *out) { compose_region_bits
 /* ---- display cache ---- */
 /* ---- backdrop of an interactive move lives in compose_async.c ---- */
 
-/* The document rect r at pyramid level L: the pixels whose samples (x << L, y << L) fall in it. */
-static Rect rect_at_level(Rect r, int L) {
-	int m = (1 << L) - 1;
-	return rect_make(r.x0 >> L, r.y0 >> L, (r.x1 + m) >> L, (r.y1 + m) >> L);
-}
+static Rect rect_at_level(Rect r, int L) { int m = (1 << L) - 1; return rect_make(r.x0 >> L, r.y0 >> L, (r.x1 + m) >> L, (r.y1 + m) >> L); }
 
-/* r at level L, composed at level L - 1 and averaged 2x2 in premultiplied form, written back as
- * straight colour (what the caller expects from compose_list). */
 static void compose_supersampled(const Document *d, Rect r, int L, float *out) {
 	int w = rect_w(r), h = rect_h(r), w2 = w * 2, h2 = h * 2;
 	Rect r2 = rect_make(r.x0 * 2, r.y0 * 2, r.x0 * 2 + w2, r.y0 * 2 + h2);
 	size_t n2 = (size_t)w2 * h2;
-	float *fine = scratch_get(21, n2 * 4);
-	memset(fine, 0, n2 * 4 * sizeof(float));
-	float *base_alpha = scratch_get(2, n2);
-	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n2);
-	t_shift = L - 1;
-	compose_list(d, 0, first_layer(d, r2), r2, fine, NULL, NULL, base_alpha, 0);
-	t_shift = 0;
-	for (int y = 0; y < h; y++)
-		for (int x = 0; x < w; x++) {
-			float acc[4] = { 0, 0, 0, 0 };
-			for (int k = 0; k < 4; k++) {
-				const float *p = fine + ((size_t)(y * 2 + (k >> 1)) * w2 + (x * 2 + (k & 1))) * 4;
-				float a = fclamp(p[3], 0, 1);
-				acc[0] += fclamp(p[0], 0, 1) * a; acc[1] += fclamp(p[1], 0, 1) * a; acc[2] += fclamp(p[2], 0, 1) * a;
-				acc[3] += a;
-			}
-			float *o = out + ((size_t)y * w + x) * 4, a = acc[3] * 0.25f;
-			o[3] = a;
-			for (int ch = 0; ch < 3; ch++) o[ch] = a > 0.0f ? acc[ch] * 0.25f / a : 0.0f;
+	float *fine = scratch_get(21, n2 * 4), *base_alpha = scratch_get(2, n2);
+	memset(fine, 0, n2 * 4 * sizeof(float)); PC_COUNT(C_PIXELS_COMPOSED, (int64_t)n2);
+	t_shift = L - 1; compose_list(d, 0, first_layer(d, r2), r2, fine, NULL, NULL, base_alpha, 0); t_shift = 0;
+	for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+		float acc[4] = { 0, 0, 0, 0 };
+		for (int k = 0; k < 4; k++) {
+			const float *p = fine + ((size_t)(y * 2 + (k >> 1)) * w2 + (x * 2 + (k & 1))) * 4;
+			float a = fclamp(p[3], 0, 1);
+			acc[0] += fclamp(p[0], 0, 1) * a; acc[1] += fclamp(p[1], 0, 1) * a; acc[2] += fclamp(p[2], 0, 1) * a; acc[3] += a;
 		}
+		float *o = out + ((size_t)y * w + x) * 4, a = acc[3] * 0.25f;
+		o[3] = a; for (int ch = 0; ch < 3; ch++) o[ch] = a > 0.0f ? acc[ch] * 0.25f / a : 0.0f;
+	}
 }
 
 void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, int L, uint8_t *dst, int dst_stride) {
 	int t = ty * c->tw + tx;
-	Rect r = dst
-		? rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->lw[L], c->lh[L]))
+	Rect r = dst ? rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->lw[L], c->lh[L]))
 		: rect_at_level(rect_isect(tile_rect(tx, ty), rect_make(0, 0, c->w, c->h)), L);
 	int w = rect_w(r), h = rect_h(r);
 	if (w <= 0 || h <= 0) return;
 	PC_ZONE_BEGIN("compose.tile", CAT_WORKER);
 	float *buf = compose_scratch((size_t)w * h * 4);
-	/* outside a drag, a level > 0 is averaged from twice its resolution, not point-sampled (the
-	 * dense levels of a giant document have no level 0 to be a mip of) */
 	if (L > 0 && !c->edit_active && cphoto_env_on("CPHOTO_TILED_DISPLAY") && (c->dense_from > 0 || dst)) {
 		compose_supersampled(d, r, L, buf);
 	} else {
-	uint64_t tmp_bits[256];
-	const uint64_t *bits = cache_tile_bits(c, d, tx, ty, dst ? L : 0, tmp_bits, 256);
-	t_shift = L;
-	t_cache = dst ? NULL : c;
-	t_tx = tx;
-	t_ty = ty;
-	int64_t n = (int64_t)w * h;
-	CompCache *saved_c = t_cache;
-	if (!c->edit_active && (t_cache = NULL, compose_try_uniform_fill(d, r, L, bits, c->idx_words, buf))) {
-		t_cache = saved_c;
-	} else {
-		t_cache = saved_c;
-		memset(buf, 0, (size_t)n * 4 * sizeof(float));
-		float *base_alpha = scratch_get(2, (size_t)n);
-		PC_COUNT(C_PIXELS_COMPOSED, n);
-		if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(d, r, buf);
-		else compose_range_bits(d, compose_first_layer_bits(d, r, bits, c->idx_words), d->nlayers, r, buf, base_alpha, bits, c->idx_words);
-	}
-	t_cache = NULL;
-	t_tx = t_ty = -1;
-	t_shift = 0;
+		uint64_t tmp_bits[256];
+		const uint64_t *bits = cache_tile_bits(c, d, tx, ty, dst ? L : 0, tmp_bits, 256);
+		t_shift = L; t_cache = dst ? NULL : c; t_tx = tx; t_ty = ty;
+		int64_t n = (int64_t)w * h; CompCache *saved_c = t_cache;
+		if (!c->edit_active && (t_cache = NULL, compose_try_uniform_fill(d, r, L, bits, c->idx_words, buf))) {
+			t_cache = saved_c;
+		} else {
+			t_cache = saved_c; memset(buf, 0, (size_t)n * 4 * sizeof(float));
+			float *base_alpha = scratch_get(2, (size_t)n); PC_COUNT(C_PIXELS_COMPOSED, n);
+			if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(d, r, buf);
+			else compose_range_bits(d, compose_first_layer_bits(d, r, bits, c->idx_words), d->nlayers, r, buf, base_alpha, bits, c->idx_words);
+		}
+		t_cache = NULL; t_tx = t_ty = -1; t_shift = 0;
 	}
 	if (!dst && L > 0 && c->lowres) c->lowres[t] = 1;
-	uint8_t *base = dst ? dst : c->lvl[L];
-	int stride = dst ? dst_stride : c->lw[L];
-	int ox = dst ? 0 : r.x0, oy = dst ? 0 : r.y0;
-	compose_store_premul_rgba8(base, stride, ox, oy, w, h, buf);
-	PC_COUNT(C_TILES_COMPOSED, 1);
-	PC_ZONE_END();
+	compose_store_premul_rgba8(dst ? dst : c->lvl[L], dst ? dst_stride : c->lw[L], dst ? 0 : r.x0, dst ? 0 : r.y0, w, h, buf);
+	PC_COUNT(C_TILES_COMPOSED, 1); PC_ZONE_END();
 }

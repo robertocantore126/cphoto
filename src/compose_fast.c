@@ -480,7 +480,7 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 			c->idx_dirty = true;
 			tree_cache_inval_all(&c->tree);
 			comp_tile_cache_inval_all(c);
-			c->chunks_fp = 0;
+			c->chunks_fp = 0; c->runs_fp = 0;
 			c->edit_active = false;
 			c->split_valid = false;
 			if (!manual_ran || g_skip_manual_inval) cache_mark_all_display_dirty(c);
@@ -513,6 +513,7 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 			tree_cache_inval_node_kind(&c->tree, 0, TREE_TILE_FULL);
 			cache_chunks_inval_layer(c, d, l, full);
 		}
+		if (c->nruns > 0) cache_runs_inval_layer(c, d, l, full);
 		if (c->edit_active) {
 			if (i < c->edit_lo) { tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW); c->idx_dirty = true; }
 			else if (i > c->edit_hi) { tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE); c->idx_dirty = true; }
@@ -557,6 +558,7 @@ void cache_chunks_build(CompCache *c, const Document *d) {
 			tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
 			xfree(c->chunks); c->chunks = NULL; c->nchunks = 0; c->chunks_fp = 0; c->chunks_active_root = -1;
 		}
+		cache_runs_build(c, d);
 		return;
 	}
 	uint64_t fp = 0xcbf29ce484222325ULL ^ (uint64_t)d->nlayers;
@@ -567,7 +569,7 @@ void cache_chunks_build(CompCache *c, const Document *d) {
 	}
 	bool use_fine = cphoto_env_on("CPHOTO_ACTIVE_CHECKPOINT");
 	int aroot = use_fine ? active_root_unclipped(d) : -1;
-	if (c->chunks && c->nchunks > 0 && c->chunks_fp == fp && c->chunks_active_root == aroot) return;
+	if (c->chunks && c->nchunks > 0 && c->chunks_fp == fp && c->chunks_active_root == aroot) { cache_runs_build(c, d); return; }
 	if (c->chunks_fp != fp) tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
 
 	int step = d->nlayers >= 1024 ? 512 : 64;
@@ -604,6 +606,7 @@ void cache_chunks_build(CompCache *c, const Document *d) {
 	c->nchunks = nc;
 	c->chunks_fp = fp;
 	c->chunks_active_root = aroot;
+	cache_runs_build(c, d);
 }
 
 /* ---- C3: persistent split invalidation ---- */
@@ -692,4 +695,79 @@ bool cache_compose_tile_cells(CompCache *c, const Document *d, int tx, int ty, u
 	compose_store_premul_rgba8(c->lvl[0], c->lw[0], cr.x0, cr.y0, cw, ch, buf);
 	PC_COUNT(C_TILES_COMPOSED, 1);
 	return true;
+}
+
+/* ---- C4: cached maximal root Normal runs (>= 8 layers) ---- */
+
+static bool run_layer_safe(const Document *d, int i) {
+	const Layer *l = d->layers[i];
+	if (l->parent_id != 0 || !l->visible || l->clipped || l->knockout != 0) return false;
+	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->blend != BLEND_NORMAL) return false;
+	if (!layer_blend_if_is_default(l)) return false;
+	if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return false;
+	for (int j = i + 1; j < d->nlayers; j++)
+		if (d->layers[j]->parent_id == 0) return !d->layers[j]->clipped;
+	return true;
+}
+
+void cache_runs_build(CompCache *c, const Document *d) {
+	if (!c || !d || d->nlayers < 8 || !cphoto_env_on("CPHOTO_NORMAL_RUNS")) {
+		if (c && c->nruns > 0) {
+			tree_cache_inval_kind(&c->tree, TREE_TILE_RUN);
+			xfree(c->runs); c->runs = NULL; c->nruns = 0; c->runs_fp = 0;
+		}
+		return;
+	}
+	uint64_t fp = 0x52554E5F46500001ULL ^ (uint64_t)d->nlayers;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		bool fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^
+			((uint64_t)l->visible << 56) ^ ((uint64_t)l->clipped << 57) ^ ((uint64_t)fx << 58) ^
+			((uint64_t)(l->blend & 31) << 51) ^ ((uint64_t)(l->kind & 7) << 48) ^ ((uint64_t)(l->knockout & 3) << 46);
+		fp = (fp ^ v) * 0x100000001b3ULL;
+	}
+	if (c->runs_fp == fp) return;
+	tree_cache_inval_kind(&c->tree, TREE_TILE_RUN);
+	int cap = 16, nr = 0;
+	CompRun *arr = xmalloc((size_t)cap * sizeof(CompRun));
+	for (int i = 0; i < d->nlayers; ) {
+		if (!run_layer_safe(d, i)) { i++; continue; }
+		int lo = i;
+		while (i < d->nlayers && run_layer_safe(d, i)) i++;
+		if (i - lo >= 8) {
+			if (nr == cap) { cap *= 2; arr = xrealloc(arr, (size_t)cap * sizeof(CompRun)); }
+			arr[nr].lo = lo; arr[nr].hi = i;
+			arr[nr].node_id = 0x52554E0000000000ULL ^ ((d->layers[lo]->id & 0xFFFFFULL) << 20) ^ (d->layers[i - 1]->id & 0xFFFFFULL);
+			nr++;
+		}
+	}
+	xfree(c->runs);
+	c->runs = nr > 0 ? arr : (xfree(arr), NULL);
+	c->nruns = nr; c->runs_fp = fp;
+}
+
+void cache_runs_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r) {
+	if (!c || !d || !l || c->nruns <= 0) return;
+	int ri = doc_find_layer_by_id(d, l->id);
+	if (ri < 0) { tree_cache_inval_rect(&c->tree, r, TREE_TILE_RUN); return; }
+	for (int k = 0; k < c->nruns; k++)
+		if (ri >= c->runs[k].lo && ri < c->runs[k].hi)
+			tree_cache_inval_node_rect_kind(&c->tree, c->runs[k].node_id, r, TREE_TILE_RUN);
+}
+
+const CompRun *cache_find_run(const CompCache *c, int li, int start_li, int end_li) {
+	if (!c || c->nruns <= 0) return NULL;
+	int lo = 0, hi = c->nruns - 1;
+	while (lo <= hi) {
+		int mid = (lo + hi) >> 1;
+		if (li < c->runs[mid].lo) hi = mid - 1;
+		else if (li >= c->runs[mid].hi) lo = mid + 1;
+		else {
+			const CompRun *run = &c->runs[mid];
+			if (run->lo >= start_li && run->hi <= end_li) return run;
+			return NULL;
+		}
+	}
+	return NULL;
 }

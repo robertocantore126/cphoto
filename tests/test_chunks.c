@@ -193,6 +193,34 @@ int main(void) {
 		"C5 async refine hits cached checkpoints on 1200-layer fixture");
 	check(diff_levels_vs_ref(&s) == 0, "C5 post-refine composite matches reference at levels 0 and 1");
 
+	/* C4: cached Normal runs (>= 8 layers) bordered by hidden, clipped-into, masked and Multiply layers */
+	session_new_document(&s, 256, 256, 0, "c4_runs");
+	for (int k = 0; k < 28; k++) {
+		Layer nl; char name[16];
+		snprintf(name, sizeof name, "R%d", k);
+		layer_init(&nl, s.doc, name);
+		float col[4] = { ((k * 5) % 9) / 9.0f, ((k * 3) % 7) / 7.0f, 0.4f, 0.35f };
+		surface_fill_rect(&nl.pixels, rect_make(10 + k * 4, 10 + k * 4, 200, 200), col);
+		if (k == 1) nl.visible = false;           /* hidden border */
+		if (k == 12) nl.blend = BLEND_MULTIPLY;   /* Multiply border */
+		if (k == 14) nl.clipped = true;           /* clips into 13 (clipped-into border!) */
+		if (k == 25) { nl.has_mask = true; nl.mask_enabled = true; } /* masked inside run */
+		doc_insert_layer(s.doc, s.doc->nlayers, &nl);
+	}
+	s.cache.progressive = false;
+	cache_invalidate_all(&s.cache);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.nruns >= 2, "C4 partitioned >= 2 Normal runs around hidden/Multiply/clipped borders");
+	check(diff_levels_vs_ref(&s) == 0, "C4 initial composite with Normal runs matches reference");
+	long th0 = s.cache.tree.hits;
+	layer_set_opacity(&s, 0, 0.5f, true); /* edit bottom layer: must hit cached Normal runs above! */
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(s.cache.tree.hits > th0, "C4 editing bottom layer hits cached Normal runs above");
+	check(diff_levels_vs_ref(&s) == 0, "C4 post-bottom-edit matches reference (0 staleness)");
+	layer_set_opacity(&s, 5, 0.8f, true); /* edit inside run 0: must invalidate run 0 only */
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	check(diff_levels_vs_ref(&s) == 0, "C4 editing inside a run invalidates it (0 staleness)");
+
 	session_close_document(&s);
 	printf("test_chunks: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

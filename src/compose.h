@@ -61,6 +61,11 @@ typedef struct {
 } CompChunk;
 
 typedef struct {
+	int lo, hi;        /* C4: maximal root Normal run [lo, hi), hi - lo >= 8 */
+	uint64_t node_id;
+} CompRun;
+
+typedef struct {
 	const void *ptr;
 	uint64_t id, gen, px_ver, mask_ver, parent_id, meta_hash;
 	int ox, oy;
@@ -131,6 +136,9 @@ typedef struct {
 	int nchunks;
 	int chunks_active_root;
 	uint64_t chunks_fp;
+	CompRun *runs;     /* C4: cached maximal root Normal runs (>= 8 layers) */
+	int nruns;
+	uint64_t runs_fp;
 	/* C0: input-identity snapshot validating TreeCache, chunks, splits and display tiles. */
 	uint64_t id_doc_id, id_inval_calls, id_last_inval_calls;
 	int id_w, id_h, id_mode, id_depth, id_nlayers, id_cap;
@@ -146,6 +154,9 @@ bool compose_layer_flat_ok(const Document *d, const Layer *l, int depth);
 int compose_flat_from_in(const Document *d, uint64_t gid, int li);
 void cache_chunks_build(CompCache *c, const Document *d);
 void cache_chunks_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
+void cache_runs_build(CompCache *c, const Document *d);
+void cache_runs_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
+const CompRun *cache_find_run(const CompCache *c, int li, int start_li, int end_li);
 bool chunk_has_bits(const uint64_t *bits, int lo, int hi);
 Rect cache_edit_area(const Document *d, int lo, int hi);
 int cache_edit_level(const CompCache *c, Rect area); /* the level a drag over area starting now is previewed at */

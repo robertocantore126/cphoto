@@ -59,7 +59,7 @@ void cache_free(CompCache *c) {
 	}
 	xfree(c->dirty); xfree(c->band_done); xfree(c->cell_dirty);
 	xfree(c->list); xfree(c->pending); xfree(c->bg_dirty); xfree(c->idx_tiles);
-	xfree(c->chunks); xfree(c->id_snap);
+	xfree(c->chunks); xfree(c->runs); xfree(c->id_snap);
 	memset(c, 0, sizeof *c);
 }
 
@@ -74,10 +74,9 @@ void cache_invalidate(CompCache *c, Rect r) {
 	if (!c->edit_active) {
 		tree_cache_inval_rect(&c->tree, r, TREE_TILE_FULL);
 		tree_cache_inval_rect(&c->tree, r, TREE_TILE_CHUNK);
+		if (c->nruns > 0) tree_cache_inval_rect(&c->tree, r, TREE_TILE_RUN);
 		if (c->split_valid) { tree_cache_inval_rect(&c->tree, r, TREE_TILE_BELOW); tree_cache_inval_rect(&c->tree, r, TREE_TILE_ABOVE); }
-	} else {
-		tree_cache_inval_chunks_above(&c->tree, c->edit_lo, r);
-	}
+	} else { tree_cache_inval_chunks_above(&c->tree, c->edit_lo, r); if (c->nruns > 0) tree_cache_inval_rect(&c->tree, r, TREE_TILE_RUN); }
 	comp_tile_cache_inval(c, r);
 	cache_mark_cell_dirty(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
@@ -106,6 +105,7 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 	}
 	tree_cache_inval_node_rect_kind(&c->tree, 0, r, TREE_TILE_FULL);
 	cache_chunks_inval_layer(c, d, l, r);
+	if (c->nruns > 0) cache_runs_inval_layer(c, d, l, r);
 	if (c->split_valid) cache_split_inval_layer(c, d, l, r);
 	comp_tile_cache_inval(c, r);
 	cache_mark_cell_dirty(c, r);
