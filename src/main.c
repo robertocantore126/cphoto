@@ -209,14 +209,8 @@ static void pen_point(HWND hwnd, const POINTER_PEN_INFO *pi, double *x, double *
 static void pen_sync_eraser(const POINTER_PEN_INFO *pi) {
 	if (!cphoto_env_on("CPHOTO_PEN_INK")) return;
 	bool eraser = (pi->penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER)) != 0;
-	if (eraser && !g_app.pen_eraser_active) {
-		g_app.pen_prev_tool = g_app.s.tool;
-		g_app.pen_eraser_active = true;
-		if (g_app.s.tool != TOOL_ERASER) session_set_tool(&g_app.s, TOOL_ERASER);
-	} else if (!eraser && g_app.pen_eraser_active) {
-		g_app.pen_eraser_active = false;
-		if (g_app.s.tool == TOOL_ERASER) session_set_tool(&g_app.s, g_app.pen_prev_tool);
-	}
+	if (eraser) app_tool_swap_begin(&g_app, TOOL_SWAP_PEN_ERASER, TOOL_ERASER);
+	else app_tool_swap_end(&g_app, TOOL_SWAP_PEN_ERASER);
 }
 
 static LRESULT handle_pointer(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -347,10 +341,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	}
 	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-		if (a->pen_eraser_active && cphoto_env_on("CPHOTO_PEN_INK")) {
-			a->pen_eraser_active = false;
-			if (a->s.tool == TOOL_ERASER) session_set_tool(&a->s, a->pen_prev_tool);
-		}
+		app_tool_swap_end(a, TOOL_SWAP_PEN_ERASER); /* the mouse is back: the pen's eraser end let go */
 		u->mx = x;
 		u->my = y;
 		u->mods = key_mods();
@@ -408,7 +399,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		return 0;
 	case WM_KILLFOCUS:
 		a->space = false;
-		a->alt_eyedropper = false;
+		app_tool_swap_end(a, a->tool_swap); /* Alt+Tab: the key-up never comes, give the tool back now */
 		u->down = false;
 		u->active = 0;
 		return 0;

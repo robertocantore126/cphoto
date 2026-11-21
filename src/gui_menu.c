@@ -209,7 +209,7 @@ static bool row_ok(App *a, const char *id) {
 		if (!base && !cphoto_env_on("CPHOTO_FILTERS_EX")) return false;
 		if (!strcmp(real, "filter.lastFilter") && !a->has_last_filter) return false;
 		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
-		return l && (l->kind == LAYER_RASTER || (a->s.mask_edit && l->has_mask));
+		return l && (l->kind == LAYER_RASTER || session_paints_mask(&a->s, l));
 	}
 	return true;
 }

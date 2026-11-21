@@ -504,7 +504,7 @@ bool engine_retouch_down(Session *s, double x, double y, float pressure, int mod
 	if (!session_can_edit_pixels(s, tool_name(s->tool))) return true;
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
-	bool mask = s->mask_edit && l->has_mask;
+	bool mask = session_paints_mask(s, l);
 	Surface *target = mask ? &l->mask : &l->pixels;
 	RetouchCtx *c = xcalloc(1, sizeof *c);
 	c->tool = s->tool;

@@ -266,13 +266,8 @@ void app_frame(App *a) {
 	Rect tab = rect_make(tools.x1, opt.y1, strip.x0, opt.y1 + S(u, TAB_H));
 	a->canvas_r = rect_make(tools.x1, tab.y1, strip.x0, status.y0);
 
-	uint64_t cur_doc = a->s.doc ? a->s.doc->id : 0;
-	bool need_chrome = !a->chrome_valid || a->dirty_chrome || a->chrome_overlay_prev ||
-		W != a->chrome_w || H != a->chrome_h || a->theme != a->chrome_theme ||
-		modal || app_overlay_needs_chrome(a) || a->hud || a->job_active || a->thumbs_pending ||
-		u->pressed || u->released || u->down || u->active != 0 || u->wheel != 0.0f || u->nkeys > 0 || u->nchars > 0 || u->focus != 0 ||
-		cur_doc != a->chrome_doc_id || a->s.edit_serial != a->chrome_serial || a->s.tool != a->chrome_tool ||
-		(!rect_contains(a->canvas_r, u->mx, u->my) && u->mx > -5000);
+	a->chrome_reason = app_chrome_redraw_reason(a, W, H);
+	bool need_chrome = a->chrome_reason != NULL;
 
 	fb_set_clip(fb, a->canvas_r);
 	app_edit_sync(a);
@@ -613,11 +608,9 @@ bool app_key(App *a, int vk, int mods) {
 		return false;
 	}
 	if (alt && vk == VK_BACK) { app_command(a, "edit.fillForeground"); return true; }
-	if (vk == VK_MENU && !ctrl && !shift && a->gesture == GESTURE_NONE && !a->alt_eyedropper && cphoto_env_on("CPHOTO_ALT_EYEDROP") &&
+	if (vk == VK_MENU && !ctrl && !shift && a->gesture == GESTURE_NONE && a->tool_swap == TOOL_SWAP_NONE && cphoto_env_on("CPHOTO_ALT_EYEDROP") &&
 		(s->tool == TOOL_BRUSH || s->tool == TOOL_PENCIL || s->tool == TOOL_ERASER || s->tool == TOOL_BUCKET || s->tool == TOOL_GRADIENT)) {
-		a->alt_prev_tool = s->tool;
-		a->alt_eyedropper = true;
-		session_set_tool(s, TOOL_EYEDROPPER);
+		app_tool_swap_begin(a, TOOL_SWAP_ALT_EYEDROPPER, TOOL_EYEDROPPER);
 		return true;
 	}
 	if (!alt && gui_tool_key(a, vk, mods)) return true;
@@ -663,10 +656,7 @@ bool app_char(App *a, wchar_t c) {
 
 void app_key_up(App *a, int vk) {
 	if (vk == VK_SPACE) a->space = false;
-	if (vk == VK_MENU && a->alt_eyedropper) {
-		a->alt_eyedropper = false;
-		if (a->s.tool == TOOL_EYEDROPPER) session_set_tool(&a->s, a->alt_prev_tool);
-	}
+	if (vk == VK_MENU) app_tool_swap_end(a, TOOL_SWAP_ALT_EYEDROPPER);
 	app_extra_key_up(a, vk);
 }
 

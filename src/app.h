@@ -43,6 +43,11 @@ typedef enum { GESTURE_NONE, GESTURE_TOOL, GESTURE_PAN, GESTURE_ROTATE, GESTURE_
 /* The modal edit sitting over the document, derived from each mode's state (app_edit_mode). */
 typedef enum { EDIT_NONE, EDIT_TRANSFORM, EDIT_CROP, EDIT_TYPE, EDIT_COUNT } EditMode;
 
+/* A tool chosen for as long as something is held, then given back (app_state.c): Alt on a painting
+ * tool picks colour, the pen's eraser end erases. One at a time, so the tool given back is always
+ * the one the user chose. */
+typedef enum { TOOL_SWAP_NONE, TOOL_SWAP_ALT_EYEDROPPER, TOOL_SWAP_PEN_ERASER, TOOL_SWAP_COUNT } ToolSwap;
+
 typedef struct App {
 	Ui ui;
 	Session s;
@@ -148,8 +153,8 @@ typedef struct App {
 	bool curve_drag;     /* Curves: a point is being dragged */
 	int adj_grad_stop;   /* Gradient Map: selected stop index (EN5) */
 	int preview_tool;    /* preview mode: the dead toolbox slot whose bar is shown (-1 none) */
-	bool alt_eyedropper; /* temporary Alt eyedropper while painting */
-	Tool alt_prev_tool;
+	ToolSwap tool_swap;  /* a held key or pen end has the tool (app_tool_swap_begin/end) */
+	Tool tool_swap_prev, tool_swap_to;
 
 	/* selection outline cache (doc-sized, 1 = inside) */
 	uint8_t *selmask;
@@ -194,6 +199,7 @@ typedef struct App {
 
 	/* PF2.1: dirty-chrome tracking for partial UI redraw */
 	bool dirty_chrome, chrome_valid, chrome_overlay_prev;
+	const char *chrome_reason; /* why this frame redraws the chrome, NULL if it does not (app_state.c) */
 	int chrome_w, chrome_h, chrome_theme, chrome_tool;
 	uint64_t chrome_serial, chrome_doc_id;
 	double chrome_zoom;
@@ -202,8 +208,6 @@ typedef struct App {
 	int zoom_sx, zoom_sy;
 	double zoom_start;
 	float pen_tilt_x, pen_tilt_y, pen_rotation;
-	bool pen_eraser_active;
-	Tool pen_prev_tool;
 } App;
 
 void app_scr_to_doc(const App *a, double sx, double sy, double *dx, double *dy);
@@ -486,7 +490,10 @@ const char *app_gesture_name(CanvasGesture g);
 EditMode app_edit_mode(App *a);
 const char *app_edit_mode_name(EditMode m);
 void app_edit_sync(App *a);                       /* each frame: modes end when their doc/layer/tool goes */
-bool app_wants_ticks(App *a);                     /* keep the 120 ms frame timer running */
+bool app_wants_ticks(App *a);
+const char *app_chrome_redraw_reason(App *a, int w, int h); /* NULL: the chrome can stay as drawn */                     /* keep the 120 ms frame timer running */
+bool app_tool_swap_begin(App *a, ToolSwap kind, Tool t); /* false: another swap holds the tool */
+void app_tool_swap_end(App *a, ToolSwap kind);          /* gives the tool back unless the user changed it */
 void app_state_describe(App *a, char *buf, size_t cap);
 void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal);
 bool app_key(App *a, int vk, int mods);   /* global shortcuts; true if handled */

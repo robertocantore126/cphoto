@@ -119,7 +119,7 @@ void session_close_document(Session *s) {
 	tool_cancel(s);
 	engine_transform_chain_drop(s);
 	history_clear(s);
-	s->fade_eligible = false;
+	s->fade_eligible = s->fade_arm = false;
 	surface_free(&s->fade_orig);
 	if (s->doc) {
 		doc_free(s->doc);
@@ -192,12 +192,10 @@ bool session_save_path(Session *s, const wchar_t *path) {
 	return true;
 }
 
-static bool g_fade_arm;
-
 static void history_push_impl(Session *s, const char *label) {
 	if (!s->doc) return;
-	s->fade_eligible = g_fade_arm;
-	g_fade_arm = false;
+	s->fade_eligible = s->fade_arm; /* only the step right after the recording can be faded */
+	s->fade_arm = false;
 	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free_fields(&s->hist[i].doc);
 	s->nhist = s->hist_pos + 1;
 	if (s->nhist == HISTORY_STATES) {
@@ -246,7 +244,7 @@ static void restore(Session *s, int pos) {
 
 bool history_undo(Session *s) {
 	if (!s->doc || s->dragging || s->hist_pos <= 0) return false;
-	s->fade_eligible = false;
+	s->fade_eligible = s->fade_arm = false;
 	status(s, "Undo %s", s->hist[s->hist_pos].label);
 	restore(s, s->hist_pos - 1);
 	return true;
@@ -254,7 +252,7 @@ bool history_undo(Session *s) {
 
 bool history_redo(Session *s) {
 	if (!s->doc || s->dragging || s->hist_pos >= s->nhist - 1) return false;
-	s->fade_eligible = false;
+	s->fade_eligible = s->fade_arm = false;
 	restore(s, s->hist_pos + 1);
 	status(s, "Redo %s", s->hist[s->hist_pos].label);
 	return true;
@@ -263,7 +261,7 @@ bool history_redo(Session *s) {
 void history_jump(Session *s, int pos) {
 	if (!s->doc || s->dragging || pos < 0 || pos >= s->nhist) return;
 	if (pos == s->hist_pos && s->active_snap < 0) return;
-	s->fade_eligible = false;
+	s->fade_eligible = s->fade_arm = false;
 	restore(s, pos);
 	s->active_snap = -1;
 }
@@ -293,7 +291,7 @@ void history_select_snapshot(Session *s, int idx) {
 	s->active_snap = idx;
 	s->edit_serial++;
 	s->modified = true;
-	s->fade_eligible = false;
+	s->fade_eligible = s->fade_arm = false;
 	s->sel_changed = true;
 }
 
@@ -344,7 +342,7 @@ void session_record_fade(Session *s, const Layer *l, const Surface *orig, bool i
 	if (!s || !l) return;
 	s->fade_layer_id = l->id;
 	s->fade_mask = is_mask;
-	g_fade_arm = true;
+	s->fade_arm = true;
 }
 
 static Layer *edit_begin(Session *s, Layer *stand);
@@ -358,7 +356,17 @@ void session_edit_end(Session *s, const Layer *t) { edit_end(s, t); }
 void session_status(Session *s, const char *fmt, const char *arg) { status(s, fmt, arg); }
 
 /* The layer mask is being painted instead of the pixels (Photoshop's mask thumbnail). */
-static bool on_mask(const Session *s, const Layer *l) { return s->mask_edit && l->has_mask; }
+/* Painting, fills and filters go to the layer's mask: the one test for it (docs/STATE-MACHINES.md) */
+bool session_paints_mask(const Session *s, const Layer *l) { return s->mask_edit && l && l->has_mask; }
+
+int session_active_channel(const Session *s) {
+	int c = s->active_channel;
+	const Document *d = s->doc;
+	if (!d) return -1;
+	if (c == -2) { const Layer *l = doc_active(d); return l && l->has_mask ? -2 : -1; }
+	if (c >= 100) return c - 100 < d->nchannels ? c : -1;
+	return c;
+}
 
 /* What a pixel command or tool writes to: the active layer, or with its mask targeted a stand-in
  * layer whose pixels are the mask (Photoshop sends Fill, Clear, Invert, the bucket and the
@@ -366,7 +374,7 @@ static bool on_mask(const Session *s, const Layer *l) { return s->mask_edit && l
  * background colour and a fill writes the colour's grey. edit_end hands the surface back. */
 static Layer *edit_begin(Session *s, Layer *stand) {
 	Layer *l = doc_active_mut(s->doc);
-	if (!on_mask(s, l)) {
+	if (!session_paints_mask(s, l)) {
 		session_record_fade(s, l, &l->pixels, false);
 		return l;
 	}
@@ -395,7 +403,7 @@ static bool can_edit_pixels(Session *s, const char *tool) {
 	}
 	/* a mask belongs to its layer, so an adjustment layer's mask is editable even though its
 	 * content is not */
-	if (on_mask(s, l)) {
+	if (session_paints_mask(s, l)) {
 		if (!l->locks.all) return true;
 	} else if (!layer_pixels_locked(l)) {
 		return true;
@@ -531,7 +539,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		BrushSettings b = *session_brush(s);
 		memcpy(b.color, s->fg, sizeof b.color);
 		Layer *ml = doc_active_mut(d);
-		bool mask = on_mask(s, ml);
+		bool mask = session_paints_mask(s, ml);
 		Surface *target = mask ? &ml->mask : &ml->pixels;
 		if (mask) {
 			stroke_begin_mask(&s->stroke, &b, &ml->mask, doc_bounds(d));
@@ -1173,7 +1181,7 @@ static bool can_redo(Session *s) { return has_doc(s) && s->hist_pos < s->nhist -
 static bool layer_editable(Session *s) {
 	if (!has_doc(s)) return false;
 	Layer *l = doc_active_mut(s->doc);
-	if (l && on_mask(s, l)) return !l->locks.all; /* an adjustment layer's mask is editable too */
+	if (l && session_paints_mask(s, l)) return !l->locks.all; /* an adjustment layer's mask is editable too */
 	return l && !layer_pixels_locked(l);
 }
 static bool not_bottom(Session *s) { return has_doc(s) && s->doc->active > 0 && !s->doc->layers[s->doc->active]->is_background; }

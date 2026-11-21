@@ -71,7 +71,7 @@ static bool filter_target_rect(const App *a, FilterKind k, Rect *out_r, bool *ou
 	const Document *d = a->s.doc;
 	const Layer *l = d ? doc_active((Document *)d) : NULL;
 	if (!d || !l) return false;
-	bool masked = a->s.mask_edit && l->has_mask;
+	bool masked = session_paints_mask(&a->s, l);
 	bool is_smart = !masked && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS");
 	if (!l->visible || (masked ? l->locks.all : (!is_smart && layer_pixels_locked(l))) || (is_smart && l->locks.all)) return false;
 	if (!masked && l->kind != LAYER_RASTER && !is_smart) return false;

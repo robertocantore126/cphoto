@@ -429,7 +429,7 @@ void gui_panels_real_patterns(App *a, Rect body) {
 static bool draw_chan_row(App *a, Rect row, int ch_id, const char *label, bool eye_on, bool *eye_clicked, const Surface *thumb_sf) {
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
-	bool sel = (a->s.active_channel == ch_id);
+	bool sel = (session_active_channel(&a->s) == ch_id);
 	if (sel) fill_rect(&u->fb, row, u->t.row_selected);
 	else if (ui_hover(u, row)) fill_rect(&u->fb, row, u->t.hover);
 	Rect er = rect_xywh(row.x0 + S(u, 4), row.y0 + (rect_h(row) - S(u, 20)) / 2, S(u, 22), S(u, 20));
@@ -477,7 +477,7 @@ static void chan_footer(App *a, Rect ft, int sel_alpha) {
 	if (ui_icon_button(u, uid("ch.sav", 0), rect_xywh(bx, by, bw, bw), "circle-dot", false, d && d->has_selection && d->nchannels < MAX_ALPHA_CHANNELS))
 		engine_save_selection(s, NULL, -1, 0);
 	bx -= S(u, 28);
-	if (ui_icon_button(u, uid("ch.load", 0), rect_xywh(bx, by, bw, bw), "square-dashed", false, sel_alpha >= 0 || s->active_channel == -2))
+	if (ui_icon_button(u, uid("ch.load", 0), rect_xywh(bx, by, bw, bw), "square-dashed", false, sel_alpha >= 0 || session_active_channel(s) == -2))
 		engine_load_selection(s, sel_alpha >= 0 ? sel_alpha : -2, false, SEL_NEW);
 }
 
@@ -531,7 +531,7 @@ void gui_panels_real_channels(App *a, Rect body) {
 		y += rh;
 	}
 	fb_reset_clip(&u->fb);
-	int sel_alpha = (s->active_channel >= 100 && s->active_channel - 100 < d->nchannels) ? s->active_channel - 100 : -1;
+	int ach = session_active_channel(s), sel_alpha = ach >= 100 ? ach - 100 : -1;
 	chan_footer(a, rect_make(body.x0, body.y1 - ft_h, body.x1, body.y1), sel_alpha);
 }
 

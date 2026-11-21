@@ -14,7 +14,7 @@ static bool can_edit_px(Session *s) {
 	if (!has_doc(s)) return false;
 	const Layer *l = doc_active(s->doc);
 	if (!l) return false;
-	return (s->mask_edit && l->has_mask) ? !l->locks.all : !layer_pixels_locked(l);
+	return session_paints_mask(s, l) ? !l->locks.all : !layer_pixels_locked(l);
 }
 static bool can_stroke(Session *s) { return can_edit_px(s) && has_sel(s); }
 

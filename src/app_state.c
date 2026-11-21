@@ -108,11 +108,62 @@ bool app_wants_ticks(App *a) {
 	return a->ui_hold || a->thumbs_pending || a->job_active || app_transform_busy(a) || app_type_editing();
 }
 
+/* ---------------- chrome redraw ---------------- */
+
+/* The panels, toolbox, bars and menus are drawn only when something can have changed them (PF2.1);
+ * otherwise the frame redraws just the canvas. A missing reason here is UI that never gets drawn,
+ * as the flyout was. The first reason is returned so the HUD can say why a frame was not cheap. */
+const char *app_chrome_redraw_reason(App *a, int w, int h) {
+	Ui *u = &a->ui;
+	uint64_t doc = a->s.doc ? a->s.doc->id : 0;
+	if (!a->chrome_valid) return "first";
+	if (a->dirty_chrome) return "dirty";
+	if (a->chrome_overlay_prev) return "overlay-closed";
+	if (w != a->chrome_w || h != a->chrome_h || a->theme != a->chrome_theme) return "window";
+	if (a->dialog || app_overlay_needs_chrome(a)) return "overlay";
+	if (a->hud) return "hud";
+	if (a->job_active) return "job";
+	if (a->thumbs_pending) return "thumbs";
+	if (u->pressed || u->released || u->down || u->active != 0 || u->wheel != 0.0f) return "pointer";
+	if (u->nkeys > 0 || u->nchars > 0 || u->focus != 0) return "keys";
+	if (doc != a->chrome_doc_id || a->s.edit_serial != a->chrome_serial) return "document";
+	if (a->s.tool != a->chrome_tool) return "tool";
+	if (!rect_contains(a->canvas_r, u->mx, u->my) && u->mx > -5000) return "hover";
+	return NULL;
+}
+
+/* ---------------- temporary tool ---------------- */
+
+/* Before, Alt and the pen's eraser end each kept their own "previous tool", so one could hand back
+ * the other's temporary tool, and losing focus with Alt held (Alt+Tab) dropped the flag without
+ * giving the tool back: the app came back on the Eyedropper. */
+bool app_tool_swap_begin(App *a, ToolSwap kind, Tool t) {
+	if (kind == TOOL_SWAP_NONE) return false;
+	if (a->tool_swap != TOOL_SWAP_NONE) return a->tool_swap == kind;
+	a->tool_swap = kind;
+	a->tool_swap_prev = a->s.tool;
+	a->tool_swap_to = t;
+	if (a->s.tool != t) session_set_tool(&a->s, t);
+	return true;
+}
+
+void app_tool_swap_end(App *a, ToolSwap kind) {
+	if (kind == TOOL_SWAP_NONE || a->tool_swap != kind) return;
+	a->tool_swap = TOOL_SWAP_NONE;
+	/* the user picked another tool meanwhile: that choice stays */
+	if (a->s.tool == a->tool_swap_to) session_set_tool(&a->s, a->tool_swap_prev);
+}
+
+static const char *tool_swap_name(ToolSwap k) {
+	static const char *names[TOOL_SWAP_COUNT] = { "none", "alt-eyedropper", "pen-eraser" };
+	return (unsigned)k < TOOL_SWAP_COUNT ? names[k] : "?";
+}
+
 /* ---------------- one line for humans and agents ---------------- */
 
 void app_state_describe(App *a, char *buf, size_t cap) {
 	const char *ov = app_overlay_open(a);
-	snprintf(buf, cap, "overlay %s  gesture %s  edit %s  ticks %s",
+	snprintf(buf, cap, "overlay %s  gesture %s  edit %s  swap %s  ticks %s  chrome %s",
 		ov ? ov : "none", app_gesture_name(a->gesture), app_edit_mode_name(app_edit_mode(a)),
-		app_wants_ticks(a) ? "on" : "off");
+		tool_swap_name(a->tool_swap), app_wants_ticks(a) ? "on" : "off", a->chrome_reason ? a->chrome_reason : "kept");
 }

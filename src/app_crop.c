@@ -16,8 +16,15 @@ typedef enum {
 	CROP_DRAG_STRAIGHTEN
 } CropDragKind;
 
+/* The crop frame. DEFAULT is the untouched frame the tool shows on entry (the selection or the
+ * whole document): leaving the tool drops it. EDITED is a frame the user changed: leaving the tool
+ * commits it, Esc drops it. It used to be two flags, `active` and `default_frame`, whose fourth
+ * combination (not active but default) the code could reach and nothing read. */
+typedef enum { CROP_FRAME_NONE, CROP_FRAME_DEFAULT, CROP_FRAME_EDITED } CropFrame;
+
 static struct {
-	bool active, default_frame, drag_moved, delete_pixels, straighten_armed;
+	CropFrame frame;
+	bool drag_moved, delete_pixels, straighten_armed;
 	uint64_t doc_id, dismissed_doc_id;
 	int doc_w, doc_h;
 	double rect[4], angle;
@@ -33,6 +40,10 @@ static struct {
 	.custom_w = 4.0f,
 	.custom_h = 5.0f
 };
+
+static bool frame_shown(void) { return g_crop.frame != CROP_FRAME_NONE; }
+/* the user changed the frame: from now on leaving the tool commits it */
+static void frame_edited(void) { if (frame_shown()) g_crop.frame = CROP_FRAME_EDITED; }
 
 static double norm_angle(double deg) {
 	if (!isfinite(deg)) return 0.0;
@@ -92,8 +103,7 @@ static void init_default_frame(const Document *d) {
 	g_crop.rect[0] = b.x0; g_crop.rect[1] = b.y0;
 	g_crop.rect[2] = b.x1; g_crop.rect[3] = b.y1;
 	g_crop.angle = 0.0;
-	g_crop.active = true;
-	g_crop.default_frame = true;
+	g_crop.frame = CROP_FRAME_DEFAULT;
 	g_crop.doc_id = d->id;
 	g_crop.doc_w = d->w;
 	g_crop.doc_h = d->h;
@@ -181,28 +191,26 @@ static void fit_straightened_frame(double w, double h, double cw, double ch, dou
 }
 
 bool app_crop_pending(const App *a) {
-	return cphoto_env_on("CPHOTO_CROP") && a->s.tool == TOOL_CROP && a->s.doc && g_crop.active && !g_crop.default_frame && g_crop.doc_id == a->s.doc->id;
+	return cphoto_env_on("CPHOTO_CROP") && a->s.tool == TOOL_CROP && a->s.doc && g_crop.frame == CROP_FRAME_EDITED && g_crop.doc_id == a->s.doc->id;
 }
 
 void app_crop_cancel(App *a) {
 	if (a && a->s.doc) g_crop.dismissed_doc_id = a->s.doc->id;
-	g_crop.active = false;
-	g_crop.default_frame = false;
+	g_crop.frame = CROP_FRAME_NONE;
 	g_crop.drag = CROP_DRAG_NONE;
 	g_crop.straighten_armed = false;
 	g_crop.angle = 0.0;
 }
 
 bool app_crop_commit(App *a) {
-	if (!a || !a->s.doc || !g_crop.active || !cphoto_env_on("CPHOTO_CROP")) return false;
+	if (!a || !a->s.doc || !frame_shown() || !cphoto_env_on("CPHOTO_CROP")) return false;
 	int x0 = (int)llround(g_crop.rect[0]), y0 = (int)llround(g_crop.rect[1]);
 	int x1 = (int)llround(g_crop.rect[2]), y1 = (int)llround(g_crop.rect[3]);
 	if (x1 <= x0 || y1 <= y0) return false;
 	Rect r = rect_make(x0, y0, x1, y1);
 	double deg = g_crop.angle;
 	g_crop.dismissed_doc_id = a->s.doc->id;
-	g_crop.active = false;
-	g_crop.default_frame = false;
+	g_crop.frame = CROP_FRAME_NONE;
 	g_crop.drag = CROP_DRAG_NONE;
 	g_crop.angle = 0.0;
 	bool ok = engine_crop_with_angle(&a->s, r, deg, g_crop.delete_pixels, INTERP_BICUBIC);
@@ -215,18 +223,18 @@ bool app_crop_commit(App *a) {
 }
 
 void app_crop_sync(App *a) {
-	if (!cphoto_env_on("CPHOTO_CROP") || !a->s.doc) { g_crop.active = false; return; }
+	if (!cphoto_env_on("CPHOTO_CROP") || !a->s.doc) { g_crop.frame = CROP_FRAME_NONE; return; }
 	if (a->s.tool != TOOL_CROP) {
-		if (g_crop.active && !g_crop.default_frame && g_crop.doc_id == a->s.doc->id) app_crop_commit(a);
-		else { g_crop.active = false; g_crop.default_frame = false; }
+		if (g_crop.frame == CROP_FRAME_EDITED && g_crop.doc_id == a->s.doc->id) app_crop_commit(a);
+		else g_crop.frame = CROP_FRAME_NONE;
 		g_crop.dismissed_doc_id = 0;
 		return;
 	}
-	if (g_crop.active && (g_crop.doc_id != a->s.doc->id || g_crop.doc_w != a->s.doc->w || g_crop.doc_h != a->s.doc->h)) {
-		if (g_crop.default_frame) g_crop.active = false;
+	if (frame_shown() && (g_crop.doc_id != a->s.doc->id || g_crop.doc_w != a->s.doc->w || g_crop.doc_h != a->s.doc->h)) {
+		if (g_crop.frame == CROP_FRAME_DEFAULT) g_crop.frame = CROP_FRAME_NONE;
 		else app_crop_cancel(a);
 	}
-	if (!g_crop.active && g_crop.dismissed_doc_id != a->s.doc->id) init_default_frame(a->s.doc);
+	if (!frame_shown() && g_crop.dismissed_doc_id != a->s.doc->id) init_default_frame(a->s.doc);
 }
 
 bool app_crop_options_bar(App *a, Rect bar, int x) {
@@ -237,23 +245,23 @@ bool app_crop_options_bar(App *a, Rect bar, int x) {
 	static const char *ratios[] = { "Ratio", "Original Ratio", "1 : 1 (Square)", "4 : 5 (8 : 10)", "5 : 7", "2 : 3 (4 : 6)", "16 : 9", "W : H" };
 	int prev = g_crop.ratio_preset;
 	if (ui_dropdown(u, uid("crop.rat", 0), rect_xywh(x, cy, S(u, 124), bh), ratios, 8, &g_crop.ratio_preset, NULL) && d) {
-		if (!g_crop.active) init_default_frame(d);
+		if (!frame_shown()) init_default_frame(d);
 		double r = current_ratio(d);
-		if (r > 0.0) { fit_ratio_center(g_crop.rect, r); if (g_crop.ratio_preset != prev) g_crop.default_frame = false; }
+		if (r > 0.0) { fit_ratio_center(g_crop.rect, r); if (g_crop.ratio_preset != prev) frame_edited(); }
 	}
 	x += S(u, 130);
 	if (g_crop.ratio_preset == 7) {
-		if (ui_number(u, uid("crop.rw", 0), rect_xywh(x, cy, S(u, 50), bh), &g_crop.custom_w, 0.01f, 10000, 0.1f, NULL, 2) && d && g_crop.active) {
-			fit_ratio_center(g_crop.rect, current_ratio(d)); g_crop.default_frame = false;
+		if (ui_number(u, uid("crop.rw", 0), rect_xywh(x, cy, S(u, 50), bh), &g_crop.custom_w, 0.01f, 10000, 0.1f, NULL, 2) && d && frame_shown()) {
+			fit_ratio_center(g_crop.rect, current_ratio(d)); frame_edited();
 		}
 		x += S(u, 54);
 		if (ui_icon_button(u, uid("crop.sw", 0), rect_xywh(x, cy, bh, bh), "arrow-left-right", false, true)) {
 			float tmp = g_crop.custom_w; g_crop.custom_w = g_crop.custom_h; g_crop.custom_h = tmp;
-			if (d && g_crop.active) { fit_ratio_center(g_crop.rect, current_ratio(d)); g_crop.default_frame = false; }
+			if (d && frame_shown()) { fit_ratio_center(g_crop.rect, current_ratio(d)); frame_edited(); }
 		}
 		x += bh + S(u, 4);
-		if (ui_number(u, uid("crop.rh", 0), rect_xywh(x, cy, S(u, 50), bh), &g_crop.custom_h, 0.01f, 10000, 0.1f, NULL, 2) && d && g_crop.active) {
-			fit_ratio_center(g_crop.rect, current_ratio(d)); g_crop.default_frame = false;
+		if (ui_number(u, uid("crop.rh", 0), rect_xywh(x, cy, S(u, 50), bh), &g_crop.custom_h, 0.01f, 10000, 0.1f, NULL, 2) && d && frame_shown()) {
+			fit_ratio_center(g_crop.rect, current_ratio(d)); frame_edited();
 		}
 		x += S(u, 56);
 	}
@@ -265,13 +273,13 @@ bool app_crop_options_bar(App *a, Rect bar, int x) {
 	x += S(u, 114);
 	ui_checkbox(u, uid("crop.del", 0), rect_xywh(x, bar.y0, S(u, 146), rect_h(bar)), "Delete Cropped Pixels", &g_crop.delete_pixels);
 	x += S(u, 152);
-	if (ui_text_button(u, uid("crop.rst", 0), rect_xywh(x, cy, S(u, 58), bh), "Reset", false, d != NULL && g_crop.active))
+	if (ui_text_button(u, uid("crop.rst", 0), rect_xywh(x, cy, S(u, 58), bh), "Reset", false, d != NULL && frame_shown()))
 		init_default_frame(d);
 	int rx = bar.x1 - S(u, 10) - bh;
-	if (ui_icon_button(u, uid("crop.ok", 0), rect_xywh(rx, cy, bh, bh), "check", true, d != NULL && g_crop.active))
+	if (ui_icon_button(u, uid("crop.ok", 0), rect_xywh(rx, cy, bh, bh), "check", true, d != NULL && frame_shown()))
 		app_crop_commit(a);
 	rx -= bh + S(u, 4);
-	if (ui_icon_button(u, uid("crop.no", 0), rect_xywh(rx, cy, bh, bh), "x", false, d != NULL && g_crop.active))
+	if (ui_icon_button(u, uid("crop.no", 0), rect_xywh(rx, cy, bh, bh), "x", false, d != NULL && frame_shown()))
 		app_crop_cancel(a);
 	return true;
 }
@@ -281,7 +289,7 @@ bool app_crop_press(App *a, int sx, int sy, int button, int mods) {
 	double dx, dy;
 	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
 	g_crop.dismissed_doc_id = 0;
-	if (!g_crop.active) init_default_frame(a->s.doc);
+	if (!frame_shown()) init_default_frame(a->s.doc);
 	if (g_crop.straighten_armed || (mods & KMOD_CTRL)) {
 		g_crop.drag = CROP_DRAG_STRAIGHTEN;
 		g_crop.ruler_a[0] = g_crop.ruler_b[0] = dx;
@@ -296,7 +304,7 @@ bool app_crop_press(App *a, int sx, int sy, int button, int mods) {
 	memcpy(g_crop.rect0, g_crop.rect, sizeof g_crop.rect);
 	g_crop.angle0 = g_crop.angle;
 	if (z == 1) { g_crop.drag = CROP_DRAG_RESIZE; g_crop.hx = hx; g_crop.hy = hy; }
-	else if (z == 2 && !g_crop.default_frame) { g_crop.drag = CROP_DRAG_MOVE; }
+	else if (z == 2 && g_crop.frame != CROP_FRAME_DEFAULT) { g_crop.drag = CROP_DRAG_MOVE; }
 	else if (z == 0) {
 		rect_center(g_crop.rect, &g_crop.center[0], &g_crop.center[1]);
 		g_crop.grab = atan2(dy - g_crop.center[1], dx - g_crop.center[0]);
@@ -365,7 +373,7 @@ bool app_crop_release(App *a, int sx, int sy, int mods) {
 				double w = g_crop.rect[2] - g_crop.rect[0], h = g_crop.rect[3] - g_crop.rect[1];
 				fit_straightened_frame(w, h, a->s.doc->w, a->s.doc->h, g_crop.angle, g_crop.rect);
 			}
-			g_crop.default_frame = false;
+			frame_edited();
 		}
 		g_crop.straighten_armed = false;
 		g_crop.drag = CROP_DRAG_NONE;
@@ -376,7 +384,7 @@ bool app_crop_release(App *a, int sx, int sy, int mods) {
 		memcpy(g_crop.rect, g_crop.rect0, sizeof g_crop.rect);
 		g_crop.angle = g_crop.angle0;
 	} else if (g_crop.drag_moved) {
-		g_crop.default_frame = false;
+		frame_edited();
 	}
 	return true;
 }
@@ -438,7 +446,7 @@ static void draw_crop_guides(Fb *fb, const double sq[4][2], float sc) {
 }
 
 void app_crop_draw(App *a) {
-	if (a->s.tool != TOOL_CROP || !a->s.doc || !g_crop.active || !cphoto_env_on("CPHOTO_CROP")) return;
+	if (a->s.tool != TOOL_CROP || !a->s.doc || !frame_shown() || !cphoto_env_on("CPHOTO_CROP")) return;
 	Fb *fb = &a->ui.fb;
 	float sc = a->ui.sc;
 	double q[4][2], sq[4][2], cx, cy, scx, scy;
@@ -469,15 +477,15 @@ void app_crop_draw(App *a) {
 
 bool app_crop_key(App *a, int vk, int mods) {
 	if (a->s.tool != TOOL_CROP || !a->s.doc || !cphoto_env_on("CPHOTO_CROP")) return false;
-	if (vk == VK_RETURN && g_crop.active) { app_crop_commit(a); return true; }
-	if (vk == VK_ESCAPE && g_crop.active) { app_crop_cancel(a); return true; }
-	if ((mods & (KMOD_CTRL | KMOD_ALT)) || !g_crop.active) return false;
+	if (vk == VK_RETURN && frame_shown()) { app_crop_commit(a); return true; }
+	if (vk == VK_ESCAPE && frame_shown()) { app_crop_cancel(a); return true; }
+	if ((mods & (KMOD_CTRL | KMOD_ALT)) || !frame_shown()) return false;
 	if (vk == 'X') {
 		double cx, cy, hw = (g_crop.rect[2] - g_crop.rect[0]) * 0.5, hh = (g_crop.rect[3] - g_crop.rect[1]) * 0.5;
 		rect_center(g_crop.rect, &cx, &cy);
 		g_crop.rect[0] = cx - hh; g_crop.rect[2] = cx + hh;
 		g_crop.rect[1] = cy - hw; g_crop.rect[3] = cy + hw;
-		g_crop.default_frame = false;
+		frame_edited();
 		return true;
 	}
 	if (vk == 'O') { g_crop.overlay = (g_crop.overlay + 1) % 5; return true; }
@@ -486,18 +494,18 @@ bool app_crop_key(App *a, int vk, int mods) {
 	else if (vk == VK_UP) dy = -step; else if (vk == VK_DOWN) dy = step;
 	else return false;
 	g_crop.rect[0] += dx; g_crop.rect[2] += dx; g_crop.rect[1] += dy; g_crop.rect[3] += dy;
-	g_crop.default_frame = false;
+	frame_edited();
 	return true;
 }
 
 LPCWSTR app_crop_cursor(App *a) {
-	if (a->s.tool != TOOL_CROP || !g_crop.active || !cphoto_env_on("CPHOTO_CROP")) return NULL;
+	if (a->s.tool != TOOL_CROP || !frame_shown() || !cphoto_env_on("CPHOTO_CROP")) return NULL;
 	if (g_crop.straighten_armed || (a->ui.mods & KMOD_CTRL)) return IDC_CROSS;
 	int hx = 0, hy = 0;
 	double mx, my;
 	app_scr_to_doc(a, a->ui.mx + 0.5, a->ui.my + 0.5, &mx, &my);
 	int z = crop_hit_test(a, mx, my, &hx, &hy);
-	if (z == 2) return g_crop.default_frame ? IDC_CROSS : IDC_SIZEALL;
+	if (z == 2) return g_crop.frame == CROP_FRAME_DEFAULT ? IDC_CROSS : IDC_SIZEALL;
 	if (z == 1) {
 		double vx, vy;
 		turn_pt((double)hx, (double)hy, 0, 0, g_crop.angle, &vx, &vy);

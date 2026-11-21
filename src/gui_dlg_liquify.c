@@ -43,7 +43,7 @@ void gui_open_liquify_dialog(App *a) {
 	Document *d = a->s.doc;
 	const Layer *l = doc_active(d);
 	if (!l) return;
-	bool masked = a->s.mask_edit && l->has_mask;
+	bool masked = session_paints_mask(&a->s, l);
 	if (!l->visible || (masked ? l->locks.all : layer_pixels_locked(l)) || (!masked && l->kind != LAYER_RASTER)) {
 		if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", "Could not open Liquify on a hidden, locked, or non-raster layer.");
 		return;

@@ -25,7 +25,7 @@ void gui_dlg_filter_apply(App *a) {
 	Document *d = s->doc;
 	const Layer *l = d ? doc_active(d) : NULL;
 	if (!l) return;
-	bool masked = s->mask_edit && l->has_mask;
+	bool masked = session_paints_mask(s, l);
 	if (!l->visible || (masked ? l->locks.all : layer_pixels_locked(l))) {
 		if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not apply the filter because the target layer is hidden or locked.");
 		return;

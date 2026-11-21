@@ -113,7 +113,8 @@ typedef struct Session {
 	float last_stroke_width, last_stroke_opacity;
 	int last_stroke_pos;
 	BlendMode last_stroke_mode;
-	bool fade_eligible;
+	bool fade_eligible;      /* Edit > Fade applies to the last history step */
+	bool fade_arm;           /* an op recorded a fade source: the next history push becomes eligible */
 	Surface fade_orig;
 	uint64_t fade_layer_id;
 	bool fade_mask;
@@ -271,6 +272,11 @@ void layer_set_opacity(Session *s, int index, float opacity, bool commit);
 void layer_set_fill(Session *s, int index, float fill, bool commit);
 void layer_set_blend(Session *s, int index, BlendMode m);
 void layer_select(Session *s, int index);
+/* Painting, fills and filters go to l's mask (mask_edit is only a wish: the layer may have none). */
+bool session_paints_mask(const Session *s, const Layer *l);
+/* The Channels panel's selected row, with a stale choice dropped: the mask row (-2) only while the
+ * active layer has a mask, an alpha row (100+i) only while channel i exists; else -1 (RGB). */
+int session_active_channel(const Session *s);
 void layer_rename(Session *s, int index, const char *name);
 void layer_reorder(Session *s, int from, int to);
 void layer_reorder_selected(Session *s, int slot);
