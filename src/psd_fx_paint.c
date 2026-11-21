@@ -682,10 +682,16 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 	if (rect_is_empty(r)) return true;
 	float grow = fx_reach(fx);
 	r = rect_make((int)floorf((float)r.x0 - grow), (int)floorf((float)r.y0 - grow), (int)ceilf((float)r.x1 + grow), (int)ceilf((float)r.y1 + grow));
-	/* Deliberately not clipped to the canvas: a layer that runs past the edge still has its full shape
-	 * there, and clipping the map would put a false shape edge where the canvas ends, which the bevel
-	 * reads as the real one (its band lands `size` pixels inside the canvas instead of outside it).
-	 * The composite clips; the maps must see the whole layer. */
+	/* C6 (PhotoCraft fx_cache.rs #1909): bound maps to canvas padded by 2*reach (preserving exact
+	 * off-canvas bevel/shadow edges) and cap per-layer map build memory on giant documents. */
+	if (d && cphoto_env_on("CPHOTO_FX_BOUNDED_RECT")) {
+		int pad = (int)ceilf(grow * 2.0f);
+		Rect lim = rect_make(-pad, -pad, d->w + pad, d->h + pad);
+		r = rect_isect(r, lim);
+		if (rect_is_empty(r)) return true;
+		uint64_t rpx = (uint64_t)rect_w(r) * (uint64_t)rect_h(r);
+		if (((uint64_t)fx->n + 2ULL) * rpx * 4ULL > (1ULL << 30)) return true;
+	}
 	if (rect_is_empty(r)) return true;
 	Ctx c;
 	memset(&c, 0, sizeof c);
@@ -699,17 +705,22 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 	c.h = rect_h(r);
 	c.shape = fxmap_new(c.w, c.h, 0.0f);
 	{
-		size_t n = (size_t)c.w * c.h;
-		float *rgba = xmalloc(sizeof(float) * 4 * n);
-		surface_read_rgba_region(&src->pixels, r, rgba);
-		for (size_t i = 0; i < n; i++) c.shape.v[i] = rgba[i * 4 + 3];
-		xfree(rgba);
-		if (src->has_mask && src->mask_enabled) {
-			float *cov = xmalloc(sizeof(float) * n);
-			surface_read_mask_region(&src->mask, r, cov);
-			for (size_t i = 0; i < n; i++) c.shape.v[i] *= cov[i];
-			xfree(cov);
+		int sh = imin(c.h, 256);
+		float *rgba = xmalloc(sizeof(float) * 4 * (size_t)c.w * sh);
+		float *cov = (src->has_mask && src->mask_enabled) ? xmalloc(sizeof(float) * (size_t)c.w * sh) : NULL;
+		for (int y0 = 0; y0 < c.h; y0 += sh) {
+			int bh = imin(sh, c.h - y0);
+			Rect sr = rect_make(r.x0, r.y0 + y0, r.x1, r.y0 + y0 + bh);
+			surface_read_rgba_region(&src->pixels, sr, rgba);
+			size_t bn = (size_t)c.w * bh, off = (size_t)y0 * c.w;
+			for (size_t i = 0; i < bn; i++) c.shape.v[off + i] = rgba[i * 4 + 3];
+			if (cov) {
+				surface_read_mask_region(&src->mask, sr, cov);
+				for (size_t i = 0; i < bn; i++) c.shape.v[off + i] *= cov[i];
+			}
 		}
+		xfree(cov);
+		xfree(rgba);
 	}
 	bool any = false;
 	int sx0 = c.w, sy0 = c.h;
