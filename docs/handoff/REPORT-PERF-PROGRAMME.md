@@ -214,5 +214,70 @@ All gates (including PSB, `test_bench`, UI interaction gates, and full 8-seed `t
 - **1 GB budget bench (`giant-mixed-1500x3000-7900.pcc`, `--budget-mb 1024`):** peak WS **1489–1642 MB** (vs 4.2 GB at 4 GB budget), `first_composite_coarse` 2237 ms, `brush_top` p50 1.37 ms / max 135.6 ms, `brush_mid` p50 4.27 ms / max 30.7 ms, `hide_show` p50 7.41 ms / max 271.3 ms; no livelock.
 - **Files:** `src/spill.h`, `src/spill.c`, `src/compose_cache.c`, `probes/bench_scenarios.c`, `docs/handoff/REPORT-PERF-PROGRAMME.md`.
 
+---
+
+## Milestone 3 — Reuse (C0, C1, C2, C3, C5, C7, C4, C6)
+
+All M3 gates (`tools\run_all_gates.bat` including PSB and UI interactions), `CPHOTO_FULL_SWEEP=1 test_cache_fuzz` (all 8 seeds + C0 gate), and `tools\perf.bat` (all 18 scenarios `ok`) pass.
+
+### C0 — Caches validated by their inputs
+- **What changed:** Added `Surface.ver` (`src/raster.h`/`.c`), `Layer.gen` (`src/doc.h`/`.c`), and per-layer `LayerIdent` snapshots on `CompCache` validated in `cache_validate_identity` (`src/compose_fast.c`) with an O(1)-per-layer fast path when `(ptr, gen, px_ver, mask_ver, ox, oy)` are unchanged.
+- **Kill switch:** `CPHOTO_CACHE_IDENTITY` (on by default; test hook `cache_set_skip_manual_inval`).
+- **Gate:** `test_cache_fuzz` C0 gate with all manual invalidation disabled passes with **0 stale bytes**; `test_work_budget` (28 commands) and `test_compose_diff` (542 steps) PASS.
+
+### C1 — One cache budget, evicting by work saved
+- **What changed:** Sized `TreeCache` from the unified spill budget (`min(25% tile budget, 2 GB)`), registered `tree_cache_spill_cb` with `spill_register_evictor`, accounted `TreeCache.bytes` in `spill_account_external`, recorded `cost_us` and `nlayers` per `TreeTile`, and evicted lowest `cost_us/byte` (LRU tie-break). Added tree-cache byte readout to the status bar (`src/gui_status_jobs.c`) and HUD (`src/app_hud.c`).
+- **Kill switch:** `CPHOTO_TREE_COST_EVICT` (on by default).
+- **Gate:** `test_tree_cache` C1 eviction case and `test_unified_budget` PASS.
+
+### C2 — Checkpoints that follow the work
+- **What changed:** Two-level checkpoints in `cache_chunks_build` (`src/compose_fast.c`): coarse every 512 layers + fine every 32 inside the active root's 512-block + exact checkpoint at `root(active)`. Existing checkpoints are preserved across active-layer changes; `tree_cache_inval_chunks_above` (`src/compose_tree.c`) invalidates even orphaned fine checkpoints when a lower layer is edited.
+- **Kill switch:** `CPHOTO_ACTIVE_CHECKPOINT` (on by default).
+- **Gate:** `tests/test_chunks.c` (new, 1200-layer fixture, levels 0 and 1 vs reference, hit counts asserted) PASS.
+
+### C3 — The drag split outlives the drag
+- **What changed:** Persisted `TREE_TILE_BELOW` and `TREE_TILE_ABOVE` keyed by `(split_id, split_group, split_lo, split_hi, split_ab_from)` across drags (`src/compose_async.c`), with selective invalidation (`cache_split_inval_layer` in `src/compose_fast.c`) when another layer is edited between drags.
+- **Kill switch:** `CPHOTO_PERSISTENT_SPLIT` (on by default).
+- **Gate:** `tests/test_chunks.c` (consecutive drags reuse `BELOW`/`ABOVE`, edits below/above selectively invalidate with 0 staleness) PASS.
+
+### C5 — Background refine through the caches
+- **What changed:** Gave `refine_band` (`src/compose_cache.c`) tile context (`t_cache`, `t_tx`, `t_ty`, `t_shift=0`, `t_band_ro=true`) and switched to whole-tile refine with `put` when `pending >= par_threads()`.
+- **Kill switch:** `CPHOTO_REFINE_CACHED` (on by default).
+- **Gate:** `tests/test_chunks.c` C5 async refine asserts chunk hits and 0 staleness; `test_perf_counters` `refine_2tiles` visits dropped **16.2×** (`35,664 → 2,208`) and `tools/perf-counters-baseline.txt` tightened.
+
+### C7 — Sub-tile damage for painting
+- **What changed:** Added 4×4 64px `cell_dirty` masks per level-0 tile (`CompCache.cell_dirty`), `cache_mark_cell_dirty`, `cache_compose_tile_cells` (`src/compose_fast.c`), and `tree_unpack_subrect` (`src/compose_tree.h`, `src/compose.c`). Composes only the tight cell-aligned bounding rect while unpacking cached `BELOW`/`ABOVE`/checkpoint/group tiles by sub-rect.
+- **Kill switch:** `CPHOTO_SUBTILE_DAMAGE` (on by default).
+- **Gate:** `test_compose_diff`, `test_work_budget`, `test_perf_counters` (`brush_clipped` px blended down **6.2×**, `brush_mid` down **26%**) PASS.
+
+### (C4) — Cached Normal runs
+- **What changed:** Census proved 67.5% of `4K×4096` roots are in Normal runs ≥ 8. Partitioned root layers into maximal run-safe Normal runs (`TREE_TILE_RUN`) in `cache_runs_build` (`src/compose_fast.c`), applied via `compose_apply_run` (`src/compose.c`).
+- **Kill switch:** `CPHOTO_NORMAL_RUNS` (on by default).
+- **Gate:** `tests/test_chunks.c` (runs bordered by hidden, Multiply, clipped-into, and masked layers; 0 staleness) PASS.
+
+### (C6) — Bounded-rect FX maps (effective-layer tiles skipped)
+- **Decision:** P0.3 census showed FX is `< 0.5%` of compose time on the 7900-layer doc (below the 5% threshold), so full effective-layer tile caching was skipped.
+- **What changed:** Independently implemented PhotoCraft's `fx_cache.rs` bounded-rect protection in `psd_fx_build` (`src/psd_fx_paint.c`): clip maps to canvas padded by `2 * reach`, cap per-layer build at 1 GB, and read source/mask alpha in 256-row strips (4× lower peak temp memory).
+- **Kill switch:** `CPHOTO_FX_BOUNDED_RECT` (on by default).
+- **Gate:** `test_psd_fx` and PSB gate PASS.
+
+### M3 Stress-Document Benchmarks
+
+| Scenario | 1200 mixed (M0 → M3) | 7900 mixed (M3) | 4K×4096 (M3) |
+|---|---|---|---|
+| `first_composite_coarse` | 140.62 → **33.67 ms** (4.2×) | **627.1 ms** (vs 2,780 ms M0) | **344.2 ms** |
+| `first_composite_sharp` | 0.06 ms | **1,198.9 ms** (vs 8,630 ms M0, 7.2×) | **2,937.0 ms** |
+| `brush_top` p50 / p95 | 48.57 → **5.60 / 11.54 ms** | **2.77 / 5.80 ms** | **1.90 / 7.11 ms** |
+| `brush_mid` p50 / p95 | 49.38 → **6.39 / 11.80 ms** | **10.34 / 18.13 ms** | **2.02 / 8.01 ms** |
+| `brush_bot` p50 / p95 | 49.49 → **6.54 / 11.90 ms** | **7.32 / 9.08 ms** | **4.10 / 15.78 ms** |
+| `brush_clipped` p50 / p95 | 46.24 → **1.85 / 4.60 ms** (10.1×) | **15.19 / 27.69 ms** | **1.81 / 8.39 ms** |
+| `move_drag` p50 / p95 | 76.50 → **13.66 / 18.40 ms** | **6.94 / 95.37 ms** | **33.09 / 66.40 ms** |
+| `hide_show` p50 / p95 | 65.11 → **4.10 / 4.13 ms** (15.8×) | **9.54 / 94.45 ms** | **27.25 / 34.41 ms** |
+| `opacity_drag` p50 / p95 | 68.64 → **4.20 / 4.95 ms** (13.9×) | **19.20 / 22.84 ms** | **29.45 / 36.46 ms** |
+| `undo_redo` p50 / p95 | 65.75 → **3.46 / 4.19 ms** (15.7×) | **18.75 / 19.01 ms** | **24.29 / 27.87 ms** |
+| `pan` p50 / p95 | **0.02 / 0.06 ms** | **0.32 / 1.02 ms** | **0.11 / 0.32 ms** |
+| `filter_blur` max | 186.68 → **13.15 ms** (14.2×) | **102.60 ms** | **149.40 ms** |
+
+
 
 

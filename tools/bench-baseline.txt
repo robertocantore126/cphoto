@@ -9,8 +9,8 @@
 96 120 cmd edit.fillForeground
 1 10 dab 1400 900
 29 233 stroke 120 120 2880 1880
-29 200 stroke 2880 120 120 1880
-96 2 cmd layer.duplicate
+29 212 stroke 2880 120 120 1880
+96 8 cmd layer.duplicate
 0 54 select 600 400 2400 1600
 48 53 cmd edit.clear
 0 2 cmd select.deselect

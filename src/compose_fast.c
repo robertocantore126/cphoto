@@ -492,8 +492,10 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 	bool any_changed = false;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		LayerIdent cur = layer_ident_of(l);
 		LayerIdent *old = &c->id_snap[i];
+		if (l == old->ptr && l->gen == old->gen && l->pixels.ver == old->px_ver &&
+			l->mask.ver == old->mask_ver && l->ox == old->ox && l->oy == old->oy) continue;
+		LayerIdent cur = layer_ident_of(l);
 		if (cur.px_ver == old->px_ver && cur.mask_ver == old->mask_ver &&
 			cur.ox == old->ox && cur.oy == old->oy && cur.meta_hash == old->meta_hash) {
 			old->ptr = cur.ptr; old->gen = cur.gen;
@@ -729,21 +731,21 @@ void cache_runs_build(CompCache *c, const Document *d) {
 	}
 	if (c->runs_fp == fp) return;
 	tree_cache_inval_kind(&c->tree, TREE_TILE_RUN);
-	int cap = 16, nr = 0;
-	CompRun *arr = xmalloc((size_t)cap * sizeof(CompRun));
+	int cap = 0, nr = 0;
+	CompRun *arr = NULL;
 	for (int i = 0; i < d->nlayers; ) {
 		if (!run_layer_safe(d, i)) { i++; continue; }
 		int lo = i;
 		while (i < d->nlayers && run_layer_safe(d, i)) i++;
 		if (i - lo >= 8) {
-			if (nr == cap) { cap *= 2; arr = xrealloc(arr, (size_t)cap * sizeof(CompRun)); }
+			if (nr == cap) { cap = cap ? cap * 2 : 16; arr = xrealloc(arr, (size_t)cap * sizeof(CompRun)); }
 			arr[nr].lo = lo; arr[nr].hi = i;
 			arr[nr].node_id = 0x52554E0000000000ULL ^ ((d->layers[lo]->id & 0xFFFFFULL) << 20) ^ (d->layers[i - 1]->id & 0xFFFFFULL);
 			nr++;
 		}
 	}
 	xfree(c->runs);
-	c->runs = nr > 0 ? arr : (xfree(arr), NULL);
+	c->runs = arr;
 	c->nruns = nr; c->runs_fp = fp;
 }
 
