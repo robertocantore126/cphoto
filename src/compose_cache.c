@@ -80,9 +80,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 		tree_cache_inval_rect(&c->tree, r, TREE_TILE_FULL);
 		tree_cache_inval_rect(&c->tree, r, TREE_TILE_CHUNK);
 	} else {
-		for (int k = 0; k < c->nchunks; k++)
-			if (c->chunks[k].hi > c->edit_lo)
-				tree_cache_inval_node_rect_kind(&c->tree, c->chunks[k].node_id, r, TREE_TILE_CHUNK);
+		tree_cache_inval_chunks_above(&c->tree, c->edit_lo, r);
 	}
 	comp_tile_cache_inval(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)

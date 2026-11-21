@@ -122,8 +122,9 @@ typedef struct {
 	 * left to the background refine; an invalidation, a new edit or a zoom ends it. */
 	bool coarse_kept;
 	int coarse_kept_level;
-	CompChunk *chunks; /* implicit root-layer chunks (~64 layers each) cached in TreeCache */
+	CompChunk *chunks; /* implicit root-layer chunks (~512 coarse + 32 fine in active block) */
 	int nchunks;
+	int chunks_active_root;
 	uint64_t chunks_fp;
 	/* C0: input-identity snapshot validating TreeCache, chunks, splits and display tiles. */
 	uint64_t id_doc_id, id_inval_calls, id_last_inval_calls;

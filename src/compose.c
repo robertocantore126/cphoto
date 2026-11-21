@@ -598,7 +598,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		for (int k = start_k; k < t_cache->nchunks && t_cache->chunks[k].hi <= end_li; k++) {
 			int cp = t_cache->chunks[k].hi;
 			if (cp > cur) { compose_range_impl(d, 0, cur, cp, r, out, NULL, NULL, base_alpha, 0, bits); cur = cp; }
-			if (!t_split_fill && !t_band_ro) {
+			if (!t_band_ro) {
 				tree_cache_put_cost(&t_cache->tree, t_cache->chunks[k].node_id, t_tx, t_ty, t_shift, TREE_TILE_CHUNK, w, h, out, (uint32_t)imax(1, (int)(trace_ticks_ms(plat_ticks() - ct0) * 1000.0)), (uint32_t)cp);
 				PC_COUNT(C_CHUNK_PUT, 1);
 			}

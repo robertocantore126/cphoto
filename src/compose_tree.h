@@ -50,6 +50,7 @@ void tree_cache_inval_node_rect_kind(TreeCache *tc, uint64_t node_id, Rect r, ui
 void tree_cache_inval_rect(TreeCache *tc, Rect r, uint8_t kind);
 void tree_cache_inval_kind(TreeCache *tc, uint8_t kind);
 void tree_cache_inval_node_kind(TreeCache *tc, uint64_t node_id, uint8_t kind);
+void tree_cache_inval_chunks_above(TreeCache *tc, int ri, Rect r);
 TreeTile *tree_cache_get(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind);
 void tree_cache_put_cost(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind,
 	int w, int h, const float *straight_rgba, uint32_t cost_us, uint32_t nlayers);

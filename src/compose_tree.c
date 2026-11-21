@@ -300,6 +300,22 @@ void tree_cache_inval_node_kind(TreeCache *tc, uint64_t node_id, uint8_t kind) {
 	plat_rw_exclusive_done(&tc->lock);
 }
 
+void tree_cache_inval_chunks_above(TreeCache *tc, int ri, Rect r) {
+	if (!tc || !tc->slots || tc->count == 0 || rect_is_empty(r)) return;
+	int tx0 = tile_of(r.x0), tx1 = tile_of(r.x1 - 1);
+	int ty0 = tile_of(r.y0), ty1 = tile_of(r.y1 - 1);
+	plat_rw_exclusive(&tc->lock);
+	TreeTile *t = tc->lru_head;
+	while (t) {
+		TreeTile *next = t->lru_next;
+		if (t->kind == TREE_TILE_CHUNK && (int)(t->node_id & 0xFFFFFFFFULL) > ri &&
+			t->tx >= tx0 && t->tx <= tx1 && t->ty >= ty0 && t->ty <= ty1)
+			evict_one(tc, t);
+		t = next;
+	}
+	plat_rw_exclusive_done(&tc->lock);
+}
+
 TreeTile *tree_cache_get(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind) {
 	if (!tc || !tc->slots) return NULL;
 	plat_rw_exclusive(&tc->lock);
@@ -724,47 +740,7 @@ bool chunk_has_bits(const uint64_t *bits, int lo, int hi) {
 	return (bits[w1] & m1) != 0;
 }
 
-#define CHUNK_TARGET 64
-
-void cache_chunks_build(CompCache *c, const Document *d) {
-	if (!c || !d || d->nlayers < 128 || !cphoto_env_on("CPHOTO_CHUNK_CACHE")) {
-		if (c && c->nchunks > 0) {
-			tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
-			xfree(c->chunks); c->chunks = NULL; c->nchunks = 0; c->chunks_fp = 0;
-		}
-		return;
-	}
-	/* Prefix checkpoints every 512 layers (64 for 128..1023) at root unclipped boundaries:
-	 * caches the cumulative composite [0 .. hi) so ANY blend mode, adjustment or pass-through group
-	 * is exact. Editing layer li invalidates only checkpoints with hi > root(li). */
-	uint64_t fp = 0xcbf29ce484222325ULL ^ (uint64_t)d->nlayers;
-	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *l = d->layers[i];
-		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->clipped << 60);
-		fp = (fp ^ v) * 0x100000001b3ULL;
-	}
-	if (c->chunks && c->nchunks > 0 && c->chunks_fp == fp) return;
-	tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
-	int step = d->nlayers >= 1024 ? 512 : 64;
-	int cap = d->nlayers / step + 8, nc = 0, next_cp = step;
-	CompChunk *arr = xmalloc((size_t)cap * sizeof(CompChunk));
-	for (int i = 1; i < d->nlayers; i++) {
-		if (i < next_cp) continue;
-		const Layer *l = d->layers[i];
-		if (l->parent_id != 0 || l->clipped) continue;
-		if (nc == cap) { cap *= 2; arr = xrealloc(arr, (size_t)cap * sizeof(CompChunk)); }
-		arr[nc].lo = 0;
-		arr[nc].hi = i;
-		arr[nc].node_id = 0xC400000000000000ULL | (uint64_t)i;
-		arr[nc].cacheable = true;
-		nc++;
-		next_cp = i + step;
-	}
-	xfree(c->chunks);
-	c->chunks = arr;
-	c->nchunks = nc;
-	c->chunks_fp = fp;
-}
+/* cache_chunks_build moved to compose_fast.c (C2: two-level coarse + active-block fine checkpoints). */
 
 void cache_chunks_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r) {
 	if (!c || !d || !l || c->nchunks <= 0) return;
@@ -772,10 +748,7 @@ void cache_chunks_inval_layer(CompCache *c, const Document *d, const Layer *l, R
 	for (int guard = 0; ri >= 0 && d->layers[ri]->parent_id != 0 && guard < 32; guard++)
 		ri = doc_find_layer_by_id(d, d->layers[ri]->parent_id);
 	if (ri < 0) { tree_cache_inval_rect(&c->tree, r, TREE_TILE_CHUNK); return; }
-	for (int k = 0; k < c->nchunks; k++) {
-		if (c->chunks[k].hi > ri)
-			tree_cache_inval_node_rect_kind(&c->tree, c->chunks[k].node_id, r, TREE_TILE_CHUNK);
-	}
+	tree_cache_inval_chunks_above(&c->tree, ri, r);
 }
 
 /* The level a drag is previewed at: the canvas level, or up to two coarser when the measured cost of

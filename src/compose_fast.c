@@ -523,3 +523,80 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 	}
 	c->id_last_inval_calls = c->id_inval_calls;
 }
+
+/* ---- C2: two-level coarse + active-block fine checkpoints ---- */
+
+static int active_root_unclipped(const Document *d) {
+	if (!d || d->active < 0 || d->active >= d->nlayers) return -1;
+	int ri = d->active;
+	for (int guard = 0; ri >= 0 && d->layers[ri]->parent_id != 0 && guard < 32; guard++)
+		ri = doc_find_layer_by_id(d, d->layers[ri]->parent_id);
+	while (ri > 0 && (d->layers[ri]->parent_id != 0 || d->layers[ri]->clipped)) ri--;
+	return (ri > 0 && d->layers[ri]->parent_id == 0 && !d->layers[ri]->clipped) ? ri : 0;
+}
+
+static void chunk_push(CompChunk **arr, int *nc, int *cap, int hi) {
+	if (hi <= 0) return;
+	if (*nc > 0 && (*arr)[*nc - 1].hi >= hi) return;
+	if (*nc == *cap) { *cap = *cap ? *cap * 2 : 16; *arr = xrealloc(*arr, (size_t)*cap * sizeof(CompChunk)); }
+	(*arr)[*nc].lo = 0;
+	(*arr)[*nc].hi = hi;
+	(*arr)[*nc].node_id = 0xC400000000000000ULL | (uint64_t)hi;
+	(*arr)[*nc].cacheable = true;
+	(*nc)++;
+}
+
+void cache_chunks_build(CompCache *c, const Document *d) {
+	if (!c || !d || d->nlayers < 128 || !cphoto_env_on("CPHOTO_CHUNK_CACHE")) {
+		if (c && c->nchunks > 0) {
+			tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
+			xfree(c->chunks); c->chunks = NULL; c->nchunks = 0; c->chunks_fp = 0; c->chunks_active_root = -1;
+		}
+		return;
+	}
+	uint64_t fp = 0xcbf29ce484222325ULL ^ (uint64_t)d->nlayers;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->clipped << 60);
+		fp = (fp ^ v) * 0x100000001b3ULL;
+	}
+	bool use_fine = cphoto_env_on("CPHOTO_ACTIVE_CHECKPOINT");
+	int aroot = use_fine ? active_root_unclipped(d) : -1;
+	if (c->chunks && c->nchunks > 0 && c->chunks_fp == fp && c->chunks_active_root == aroot) return;
+	if (c->chunks_fp != fp) tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
+
+	int step = d->nlayers >= 1024 ? 512 : 64;
+	int fine_step = 32;
+	int blk_lo = 0, blk_hi = d->nlayers;
+	if (use_fine && aroot > 0) {
+		int next_c = step;
+		for (int i = 1; i < d->nlayers; i++) {
+			if (i < next_c) continue;
+			if (d->layers[i]->parent_id != 0 || d->layers[i]->clipped) continue;
+			if (i <= aroot) blk_lo = i;
+			else { blk_hi = i; break; }
+			next_c = i + step;
+		}
+	}
+	int cap = d->nlayers / step + 32, nc = 0;
+	CompChunk *arr = xmalloc((size_t)cap * sizeof(CompChunk));
+	int next_coarse = step, next_fine = blk_lo + fine_step;
+	for (int i = 1; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (l->parent_id != 0 || l->clipped) continue;
+		bool is_coarse = (i >= next_coarse);
+		bool in_blk = use_fine && aroot > 0 && i > blk_lo && i < blk_hi;
+		bool is_fine = in_blk && (i >= next_fine);
+		bool is_exact = use_fine && (i == aroot);
+		if (is_coarse || is_fine || is_exact) {
+			chunk_push(&arr, &nc, &cap, i);
+			if (is_coarse) next_coarse = i + step;
+			if (is_fine) next_fine = i + fine_step;
+		}
+	}
+	xfree(c->chunks);
+	c->chunks = arr;
+	c->nchunks = nc;
+	c->chunks_fp = fp;
+	c->chunks_active_root = aroot;
+}
