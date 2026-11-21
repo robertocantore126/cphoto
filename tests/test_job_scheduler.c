@@ -180,12 +180,55 @@ static void test_no_lost_wakeups(void) {
 	printf("  no lost wakeups: OK (%d jobs, %ld items)\n", N, total);
 }
 
+typedef struct {
+	volatile long started;
+	volatile long done;
+} BgCtx;
+
+static void bg_band_fn(void *ctx, int i) {
+	(void)i;
+	BgCtx *bc = ctx;
+	plat_inc(&bc->started);
+	plat_sleep(20);
+	plat_inc(&bc->done);
+}
+
+static void bg_refine_par_job(void *ctx, int i) {
+	(void)i;
+	par_for(32, bg_band_fn, ctx);
+}
+
+static void frame_item_fn(void *ctx, int i) {
+	(void)i;
+	volatile int64_t *first_tick = ctx;
+	uint64_t now = plat_ticks();
+	if (*first_tick == 0) plat_add64(first_tick, (int64_t)now);
+}
+
+static void test_bg_yields_to_frame(void) {
+	BgCtx bc = { 0, 0 };
+	JobDesc rd = { JOB_PRIO_REFINE, 1, bg_refine_par_job, NULL, &bc, 0, NULL };
+	JobHandle rh = job_submit(&rd);
+	while (bc.started == 0) plat_sleep(1);
+	uint64_t t0 = plat_ticks();
+	volatile int64_t first = 0;
+	par_for(8, frame_item_fn, (void *)&first);
+	double ms = (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
+	job_wait(rh);
+	if (ms > 45.0) {
+		fprintf(stderr, "FAIL L3 bg_yields_to_frame: FRAME par_for took %.1f ms (expected < 45 ms)\n", ms);
+		exit(1);
+	}
+	printf("  L3 bg_yields_to_frame: OK (FRAME par_for completed in %.2f ms while REFINE par_for ran)\n", ms);
+}
+
 int main(void) {
 	printf("test_job_scheduler:\n");
 	test_priority_ordering();
 	test_generation_cancel();
 	test_nested_par_for();
 	test_no_lost_wakeups();
+	test_bg_yields_to_frame();
 	printf("test_job_scheduler: ALL OK\n");
 	return 0;
 }

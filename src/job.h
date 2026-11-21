@@ -36,6 +36,7 @@ typedef struct {
 
 void job_init(void);
 int job_threads(void);
+bool job_frame_pending(void); /* L3: true when a FRAME job/par_for is queued or running */
 void par_set_serial(bool on); /* test hook: force par_for to execute serially on caller thread */
 
 /* Submit an async job. Returns JOB_HANDLE_NONE if n <= 0 or already cancelled. */

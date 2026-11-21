@@ -23,6 +23,8 @@ struct JobNode {
 	bool is_slot;
 	bool cancelled;
 	uint32_t slot_idx;
+	int max_workers;          /* L3: worker cap for REFINE/PREFETCH/THUMB par_for (0 = uncapped) */
+	volatile long active_w;   /* L3: workers currently executing items of this node */
 };
 
 typedef struct {
@@ -51,10 +53,15 @@ static bool g_w_sleeping[PAR_MAX_THREADS];
 static void *g_par_evs[PAR_EV_POOL];
 static uint32_t g_par_ev_used; /* bitmask of in-use events from g_par_evs */
 
+static volatile long g_frame_pending;
+bool job_frame_pending(void) { return g_frame_pending > 0; }
+
 #ifdef _MSC_VER
 static __declspec(thread) int t_worker_index = 0;
+static __declspec(thread) JobPrio t_job_prio = JOB_PRIO_FRAME;
 #else
 static _Thread_local int t_worker_index = 0;
+static _Thread_local JobPrio t_job_prio = JOB_PRIO_FRAME;
 #endif
 
 static bool job_is_cancelled(const JobNode *node) {
@@ -123,8 +130,14 @@ static JobNode *dequeue_next_locked(int *out_item, bool *out_finish_cancelled) {
 				cur = next;
 				continue;
 			}
+			if (cur->max_workers > 0 && cur->active_w >= cur->max_workers) {
+				prev = cur;
+				cur = cur->q_next;
+				continue;
+			}
 			long idx = plat_inc(&cur->next) - 1;
 			if (idx < cur->n) {
+				if (cur->max_workers > 0) plat_inc(&cur->active_w);
 				if (idx + 1 >= cur->n) queue_remove_locked((JobPrio)p, prev, cur);
 				*out_item = (int)idx;
 				return cur;
@@ -159,9 +172,13 @@ static void job_worker_main(void *arg) {
 			continue;
 		}
 
+		JobPrio saved_prio = t_job_prio;
+		t_job_prio = job->prio;
 		if (job_is_cancelled(job)) job->cancelled = true;
 		else job->fn(job->ctx, item);
+		t_job_prio = saved_prio;
 
+		if (job->max_workers > 0) plat_dec(&job->active_w);
 		if (plat_add64(&job->left, -1) == 0) finalize_job(job);
 	}
 }
@@ -255,6 +272,8 @@ JobHandle job_submit(const JobDesc *desc) {
 	node->is_slot = true;
 	node->cancelled = false;
 	node->slot_idx = (uint32_t)free_idx;
+	node->max_workers = 0;
+	node->active_w = 0;
 
 	queue_push_locked(prio, node);
 	wake_workers_locked(desc->n);
@@ -321,12 +340,12 @@ static bool try_claim_stack_job(JobNode *node, int *out_item) {
 	long idx = plat_inc(&node->next) - 1;
 	if (idx < node->n) {
 		if (idx + 1 >= node->n) {
-			/* Find and unlink node from JOB_PRIO_FRAME if still linked. */
+			/* Find and unlink node from node->prio if still linked. */
 			JobNode *prev = NULL;
-			JobNode *cur = g_queues[JOB_PRIO_FRAME].head;
+			JobNode *cur = g_queues[node->prio].head;
 			while (cur) {
 				if (cur == node) {
-					queue_remove_locked(JOB_PRIO_FRAME, prev, cur);
+					queue_remove_locked(node->prio, prev, cur);
 					break;
 				}
 				prev = cur;
@@ -356,17 +375,22 @@ void par_for(int n, ParFn fn, void *ctx) {
 		return;
 	}
 
+	bool bg = cphoto_env_on("CPHOTO_BG_THREADS") && t_job_prio >= JOB_PRIO_REFINE;
+	JobPrio prio = bg ? t_job_prio : JOB_PRIO_FRAME;
+	if (!bg) plat_inc(&g_frame_pending);
+
 	void *ev = NULL;
 	plat_rw_exclusive(&g_q_lock);
 	int ev_idx = acquire_par_ev_locked(&ev);
 	if (ev_idx < 0) {
 		plat_rw_exclusive_done(&g_q_lock);
 		for (int i = 0; i < n; i++) fn(ctx, i);
+		if (!bg) plat_dec(&g_frame_pending);
 		return;
 	}
 
 	JobNode node = { 0 };
-	node.prio = JOB_PRIO_FRAME;
+	node.prio = prio;
 	node.n = n;
 	node.next = 0;
 	node.left = n;
@@ -374,14 +398,17 @@ void par_for(int n, ParFn fn, void *ctx) {
 	node.ctx = ctx;
 	node.done_ev = ev;
 	node.is_slot = false;
+	node.max_workers = bg ? imax(1, g_threads - 2) : 0;
+	node.active_w = 0;
 
-	queue_push_locked(JOB_PRIO_FRAME, &node);
-	wake_workers_locked(n - 1);
+	queue_push_locked(prio, &node);
+	wake_workers_locked(bg ? imin(n - 1, imax(1, g_threads - 3)) : (n - 1));
 	plat_rw_exclusive_done(&g_q_lock);
 
 	bool caller_finished = false;
 	int item = 0;
 	while (try_claim_stack_job(&node, &item)) {
+		if (bg && g_frame_pending > 0) plat_sleep(1);
 		fn(ctx, item);
 		if (plat_add64(&node.left, -1) == 0) {
 			caller_finished = true;
@@ -393,4 +420,5 @@ void par_for(int n, ParFn fn, void *ctx) {
 	plat_rw_exclusive(&g_q_lock);
 	release_par_ev_locked(ev_idx);
 	plat_rw_exclusive_done(&g_q_lock);
+	if (!bg) plat_dec(&g_frame_pending);
 }
