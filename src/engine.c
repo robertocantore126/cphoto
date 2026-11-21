@@ -395,12 +395,24 @@ static bool can_edit_pixels(Session *s, const char *tool) {
 	}
 	/* a mask belongs to its layer, so an adjustment layer's mask is editable even though its
 	 * content is not */
-	if (on_mask(s, l) ? l->locks.all : layer_pixels_locked(l)) {
-		snprintf(msg, sizeof msg, "Could not use the %s because the layer is locked.", tool);
-		if (s->sv.message) s->sv.message(s->sv.app, "cphoto", msg);
-		return false;
+	if (on_mask(s, l)) {
+		if (!l->locks.all) return true;
+	} else if (!layer_pixels_locked(l)) {
+		return true;
+	} else if (!l->locks.all && !l->locks.pixels && l->kind != LAYER_GROUP) {
+		/* text, shapes, fills, adjustments and smart objects hold no paintable pixels: paint on a
+		 * new layer just above, as notes expect (the stroke's undo step takes the layer away too) */
+		Layer nl;
+		char name[96];
+		doc_unique_layer_name(s->doc, "Layer", name, sizeof name);
+		layer_init(&nl, s->doc, name);
+		nl.parent_id = l->parent_id;
+		s->doc->active = doc_insert_layer(s->doc, s->doc->active + 1, &nl);
+		return true;
 	}
-	return true;
+	/* a layer the user locked: say so in the status bar, never in a dialog */
+	snprintf(s->status, sizeof s->status, "The %s cannot paint on a locked layer", tool);
+	return false;
 }
 
 static void lasso_snap(const Session *s, double x, double y, double *ox, double *oy) {
@@ -463,7 +475,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 		l = doc_active_mut(d);
 	}
 	if (l->locks.position || l->locks.all) {
-		if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not complete the move because the layer is locked.");
+		snprintf(s->status, sizeof s->status, "The layer is locked: it cannot move");
 		return;
 	}
 	/* several selected layers, or a group, move as a set (PhotoCraft, Photoshop), never through a selection */
@@ -477,7 +489,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 			if (!layer_in_move_set(d, k)) continue;
 			const Layer *m = d->layers[k];
 			if (m->is_background || m->locks.position || m->locks.all) {
-				if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not complete the move because the layer is locked.");
+				snprintf(s->status, sizeof s->status, "A selected layer is locked: they cannot move");
 				return;
 			}
 			lo = imin(lo, k);

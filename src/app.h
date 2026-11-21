@@ -53,8 +53,7 @@ typedef struct App {
 	bool pen_active;
 	float pressure;
 
-	/* menus */
-	bool menu_open;
+	/* menus (open state lives in gui_menu.c: gui_menu_open()) */
 	Rect menu_bar;
 
 	/* dock: which groups are open and which tab each group shows */
@@ -376,16 +375,19 @@ bool gui_menu_key(App *a, int vk, int mods);
 void gui_toolbox(App *a, Rect r);
 bool gui_tool_key(App *a, int vk, int mods);
 bool gui_tool_live(int index);
+bool gui_tools_flyout_open(void);
+bool gui_tools_flyout_at(int x, int y);
 
 /* gui_opts*.c */
 void gui_opts_init(void);
 void gui_options_bar(App *a, Rect bar);
 void gui_opts_overlay(App *a);
 bool gui_opts_takes_press(App *a);
+bool gui_opts_popover_at(App *a, int x, int y);
 void gui_opts_paint_overlay(App *a);
-bool gui_opts_paint_takes_press(App *a);
+bool gui_opts_paint_popover_at(App *a, int x, int y);
 void gui_opts_grad_overlay(App *a);
-bool gui_opts_grad_takes_press(App *a);
+bool gui_opts_grad_popover_at(App *a, int x, int y);
 int gui_grad_editor(App *a, uint32_t id_base, Rect r, FxGradient *g, bool *changed, bool *commit);
 void app_open_color_for(App *a, float *rgb, int return_dialog);
 bool app_gradient_press(App *a, int sx, int sy, int button, int mods);
@@ -460,6 +462,9 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 void app_canvas_motion(App *a, double sx, double sy, float pressure, int mods);
 void app_canvas_release(App *a, int sx, int sy, int mods);
 bool app_canvas_wants(App *a, int sx, int sy);
+/* The canvas is what the pointer is over: no dialog, popup, menu or options popover covers it.
+ * The brush outline, the OS cursor, the wheel and canvas presses all ask this one question. */
+bool app_canvas_hover(App *a, int sx, int sy);
 void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal);
 bool app_key(App *a, int vk, int mods);   /* global shortcuts; true if handled */
 void app_key_up(App *a, int vk);

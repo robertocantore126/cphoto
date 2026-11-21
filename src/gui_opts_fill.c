@@ -451,9 +451,9 @@ static Rect grad_pop_rect(Ui *u) {
 	return rect_xywh(px, py, pw, ph);
 }
 
-bool gui_opts_grad_takes_press(App *a) {
+bool gui_opts_grad_popover_at(App *a, int x, int y) {
 	if (!g_grad_pop || a->s.tool != TOOL_GRADIENT) return false;
-	return rect_contains(grad_pop_rect(&a->ui), a->ui.mx, a->ui.my);
+	return rect_contains(grad_pop_rect(&a->ui), x, y);
 }
 
 void gui_opts_grad_overlay(App *a) {

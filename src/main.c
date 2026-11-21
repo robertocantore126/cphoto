@@ -90,6 +90,15 @@ static void new_dialog(void *app) {
 	a->dialog = 1;
 }
 
+/* Button-up releases the capture before it handles the release: WM_CAPTURECHANGED (sent during
+ * ReleaseCapture) must not treat that as capture lost to someone else. */
+static bool g_own_release;
+static void release_own_capture(void) {
+	g_own_release = true;
+	ReleaseCapture();
+	g_own_release = false;
+}
+
 static void message(void *app, const char *title, const char *text) {
 	App *a = app;
 	wchar_t t[128], m[600];
@@ -268,7 +277,7 @@ static LRESULT handle_pointer(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	}
 	if (msg == WM_POINTERUP) {
 		if (g_pen_ui) { g_pen_ui = false; return DefWindowProcW(hwnd, msg, wp, lp); }
-		ReleaseCapture();
+		release_own_capture();
 		app_canvas_release(&g_app, (int)x, (int)y, key_mods());
 		update_ants_timer();
 		paint_now(hwnd);
@@ -372,11 +381,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 			u->rpressed = true;
 		}
 		paint_now(hwnd);
+		update_ants_timer(); /* a held toolbox button (ui_hold, set by that frame) opens its flyout on the timer */
 		return 0;
 	}
 	case WM_LBUTTONUP: case WM_MBUTTONUP: case WM_RBUTTONUP: {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-		ReleaseCapture();
+		release_own_capture();
 		u->mx = x;
 		u->my = y;
 		u->mods = key_mods();
@@ -391,6 +401,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		return 0;
 	}
 	case WM_CAPTURECHANGED:
+		/* our own release on button-up: the up handler finishes the click; resetting here would
+		 * forget which button was pressed, and no toolbox or panel button could ever fire */
+		if (g_own_release) return 0;
 		if (a->canvas_drag && (HWND)lp != hwnd) {
 			/* capture lost mid-stroke (e.g. a dialog): finish the stroke where it is */
 			app_canvas_release(a, u->mx, u->my, 0);

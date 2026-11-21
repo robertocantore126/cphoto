@@ -427,6 +427,25 @@ static void verify(App *a, CanvasJob *j) {
 	xfree(full);
 }
 
+static void render_ants_standalone(App *a, Rect cr) {
+	int w = rect_w(cr), h = rect_h(cr);
+	if (!same_view(a, cr)) { remember_view(a, cr); a->ants_valid = false; }
+	if (a->s.sel_changed) { rebuild_selmask(a); a->s.sel_changed = false; a->ants_valid = false; }
+	if (!a->ants_valid && a->s.doc->has_selection) {
+		CanvasJob j = { a, cr, cr, NULL };
+		j.level = 0; j.nearest = true;
+		int *ints = xmalloc(sizeof(int) * (size_t)(w * 4 + h * 4));
+		uint8_t *par = xmalloc((size_t)w + h);
+		j.ix = ints; j.x0 = ints + w; j.x1 = ints + 2 * w; j.fx = ints + 3 * w;
+		j.iy = ints + 4 * w; j.y0 = j.iy + h; j.y1 = j.iy + 2 * h; j.fy = j.iy + 3 * h;
+		j.cx = par; j.cy = par + w;
+		build_tables(&j);
+		rebuild_ants(a, &j);
+		xfree(ints); xfree(par);
+	}
+	if (a->s.doc->has_selection) draw_ants(a);
+}
+
 void app_render_canvas(App *a) {
 	Document *d = a->s.doc;
 	Fb *fb = &a->ui.fb;
@@ -446,32 +465,11 @@ void app_render_canvas(App *a) {
 				uint32_t *row = fb->px + (size_t)y * fb->w + cr.x0;
 				for (int x = 0; x < w; x++) row[x] = 0x011E1E1Eu;
 			}
-			CanvasJob j = { a, cr, cr, NULL };
-			j.level = 0;
-			j.nearest = true;
-			if (!same_view(a, cr)) { remember_view(a, cr); a->ants_valid = false; }
-			if (a->s.sel_changed) {
-				rebuild_selmask(a);
-				a->s.sel_changed = false;
-				a->ants_valid = false;
-			}
-			if (!a->ants_valid) {
-				/* rebuild_ants reads the ix/iy pixel tables: the GPU path has none, so build them here */
-				int *ints = xmalloc(sizeof(int) * (size_t)(w * 4 + h * 4));
-				uint8_t *par = xmalloc((size_t)w + h);
-				j.ix = ints; j.x0 = ints + w; j.x1 = ints + 2 * w; j.fx = ints + 3 * w;
-				j.iy = ints + 4 * w; j.y0 = j.iy + h; j.y1 = j.iy + 2 * h; j.fy = j.iy + 3 * h;
-				j.cx = par; j.cy = par + w;
-				build_tables(&j);
-				rebuild_ants(a, &j);
-				xfree(ints);
-				xfree(par);
-			}
 			a->s.cache.view_rect = rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
 				(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);
 			if (a->s.cache.levels > 0)
 				a->s.cache.preview_level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, a->s.cache.levels - 1) : 0;
-			draw_ants(a);
+			render_ants_standalone(a, cr);
 			PC_ZONE_END();
 			return;
 		}
@@ -598,7 +596,7 @@ static void brush_cursor(App *a) {
 	Fb *fb = &a->ui.fb;
 	BrushSettings *b = session_brush(s);
 	bool painting_tool = b && !a->space && !a->hand_drag && !(a->ui.mods & KMOD_ALT && s->tool != TOOL_ERASER);
-	if (!painting_tool || !rect_contains(a->canvas_r, a->ui.mx, a->ui.my) || ui_popup_open(&a->ui) || a->dialog) return;
+	if (!painting_tool || !app_canvas_hover(a, a->ui.mx, a->ui.my)) return;
 	/* PhotoCraft cursor_outline: black 160 outside, white 235 inside */
 	float r = (float)(b->size * a->zoom * 0.5);
 	float cx = (float)a->ui.mx + 0.5f, cy = (float)a->ui.my + 0.5f;

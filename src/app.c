@@ -270,7 +270,7 @@ void app_frame(App *a) {
 	uint64_t cur_doc = a->s.doc ? a->s.doc->id : 0;
 	bool need_chrome = !a->chrome_valid || a->dirty_chrome || a->chrome_overlay_prev ||
 		W != a->chrome_w || H != a->chrome_h || a->theme != a->chrome_theme ||
-		modal || ui_popup_open(u) || gui_menu_open() || a->hud || a->job_active || a->thumbs_pending ||
+		modal || ui_popup_open(u) || gui_menu_open() || gui_tools_flyout_open() || a->hud || a->job_active || a->thumbs_pending ||
 		u->pressed || u->released || u->down || u->active != 0 || u->wheel != 0.0f || u->nkeys > 0 || u->nchars > 0 || u->focus != 0 ||
 		cur_doc != a->chrome_doc_id || a->s.edit_serial != a->chrome_serial || a->s.tool != a->chrome_tool ||
 		(!rect_contains(a->canvas_r, u->mx, u->my) && u->mx > -5000);
@@ -302,7 +302,7 @@ void app_frame(App *a) {
 		app_context_menu_poll(a);
 		ui_draw_popup(u);
 	}
-	a->chrome_overlay_prev = modal || ui_popup_open(u) || gui_menu_open() || a->hud;
+	a->chrome_overlay_prev = modal || ui_popup_open(u) || gui_menu_open() || gui_tools_flyout_open() || a->hud;
 	if (modal) {
 		u->pressed = sv_pressed; u->released = sv_released; u->dbl = sv_dbl;
 		u->wheel = sv_wheel; u->nkeys = sv_nkeys; u->nchars = sv_nchars;
@@ -315,7 +315,7 @@ void app_frame(App *a) {
 	if (!u->cursor) {
 		LPCWSTR xc = app_extra_cursor(a, modal);
 		if (xc) u->cursor = xc;
-		else if (rect_contains(a->canvas_r, u->mx, u->my) && a->s.doc && !modal && !ui_popup_open(u)) {
+		else if (!modal && app_canvas_hover(a, u->mx, u->my)) {
 			Tool t = a->s.tool;
 			if (a->space || a->hand_drag || t == TOOL_HAND) u->cursor = IDC_SIZEALL;
 			else if (t == TOOL_MOVE || (t == TOOL_ROTATE_VIEW && cphoto_env_on("CPHOTO_VIEW_NAV"))) u->cursor = IDC_SIZEALL;
@@ -334,8 +334,13 @@ void app_frame(App *a) {
 
 /* ---------------- input ---------------- */
 
+bool app_canvas_hover(App *a, int sx, int sy) {
+	return a->s.doc && !a->dialog && !ui_popup_open(&a->ui) && !gui_menu_open() &&
+		rect_contains(a->canvas_r, sx, sy) && !gui_opts_popover_at(a, sx, sy) && !gui_tools_flyout_at(sx, sy);
+}
+
 bool app_canvas_wants(App *a, int sx, int sy) {
-	return a->s.doc && !a->dialog && !ui_popup_open(&a->ui) && !gui_menu_open() && rect_contains(a->canvas_r, sx, sy) && a->ui.focus == 0;
+	return app_canvas_hover(a, sx, sy) && a->ui.focus == 0;
 }
 
 bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods, bool pen) {
@@ -448,7 +453,7 @@ void app_canvas_release(App *a, int sx, int sy, int mods) {
 }
 
 void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal) {
-	if (!a->s.doc || !rect_contains(a->canvas_r, sx, sy) || a->dialog || ui_popup_open(&a->ui) || gui_menu_open()) {
+	if (!app_canvas_hover(a, sx, sy)) {
 		a->ui.wheel += delta;
 		return;
 	}

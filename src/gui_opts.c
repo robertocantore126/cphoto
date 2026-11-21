@@ -22,9 +22,13 @@ void gui_opts_overlay(App *a) {
 	gui_opts_grad_overlay(a);
 }
 
-bool gui_opts_takes_press(App *a) {
-	return gui_opts_paint_takes_press(a) || gui_opts_grad_takes_press(a);
+/* The options-bar popovers (brush presets, gradient picker) hang below the bar over the canvas
+ * but are not ui popups: every canvas check must ask this too (see app_canvas_hover). */
+bool gui_opts_popover_at(App *a, int x, int y) {
+	return gui_opts_paint_popover_at(a, x, y) || gui_opts_grad_popover_at(a, x, y);
 }
+
+bool gui_opts_takes_press(App *a) { return gui_opts_popover_at(a, a->ui.mx, a->ui.my); }
 
 int gui_label_at(App *a, int x, Rect bar, const char *label) {
 	Ui *u = &a->ui;

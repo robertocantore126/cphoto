@@ -252,9 +252,9 @@ static void brush_dyn_row(Ui *u, uint32_t id, int x, int y, int w, const char *l
 		*v = pct / (max_v == 100.0f ? 100.0f : 1.0f);
 }
 
-bool gui_opts_paint_takes_press(App *a) {
+bool gui_opts_paint_popover_at(App *a, int x, int y) {
 	if (!g_brush_pop || !active_brush_for_bar(a)) return false;
-	return rect_contains(brush_pop_rect(&a->ui), a->ui.mx, a->ui.my);
+	return rect_contains(brush_pop_rect(&a->ui), x, y);
 }
 
 void gui_opts_paint_overlay(App *a) {

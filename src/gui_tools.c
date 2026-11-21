@@ -96,8 +96,18 @@ static int g_shown[NSLOTS];      /* the tool each slot shows: the last one used 
 static int g_flyout = -1;        /* slot whose flyout is open */
 static int g_hold_slot = -1;     /* slot pressed and still held: a long press opens its flyout */
 static unsigned long long g_hold_t;
-static Rect g_flyout_r;
+static Rect g_flyout_r;           /* where the open flyout was last drawn; empty until its first frame */
 static bool g_double = true;
+
+/* The flyout hangs to the right of the toolbox, over the canvas: the canvas must not take the
+ * pointer there (app_canvas_hover) and the chrome pass that draws it must run every frame. */
+bool gui_tools_flyout_open(void) { return g_flyout >= 0; }
+bool gui_tools_flyout_at(int x, int y) { return g_flyout >= 0 && rect_contains(g_flyout_r, x, y); }
+
+static void open_flyout(int slot) {
+	if (g_flyout != slot) g_flyout_r = rect_make(0, 0, 0, 0);
+	g_flyout = slot;
+}
 
 bool gui_tool_live(int idx) {
 	if (idx < 0 || idx >= NTOOLS || TOOLS[idx].engine < 0) return false;
@@ -257,7 +267,7 @@ void gui_toolbox(App *a, Rect r) {
 		}
 		int list[8], n = tools_in_slot(slot, list, 8);
 		if (n > 1) {
-			if (u->rpressed && rect_contains(br, u->mx, u->my)) g_flyout = slot;
+			if (u->rpressed && rect_contains(br, u->mx, u->my)) open_flyout(slot);
 			/* PhotoCraft toolbar.rs: right-click, a long press, or a press dragged off the button
 			 * opens the flyout; holding selects the tool shown, as a click does */
 			if (u->pressed && !(u->mods & KMOD_ALT) && rect_contains(br, u->mx, u->my)) {
@@ -267,7 +277,7 @@ void gui_toolbox(App *a, Rect r) {
 			if (g_hold_slot == slot && u->down) {
 				bool away = !rect_contains(br, u->mx, u->my);
 				if (away || GetTickCount64() - g_hold_t >= 400) {
-					g_flyout = slot;
+					open_flyout(slot);
 					g_hold_slot = -1;
 				}
 			}
