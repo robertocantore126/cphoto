@@ -320,6 +320,28 @@ All M4 gates (`tools\run_all_gates.bat` including PSB and UI interactions), `CPH
 | `brush_top` p50 / p95 | 48.57 → **6.43 / 16.23 ms** | **2.38 / 6.21 ms** |
 | `pan` p50 / p95 | **0.02 / 0.05 ms** | **0.29 / 0.70 ms** |
 
+---
+
+## Milestone 5 — Memory and files (M1, M2, M3)
+
+All M5 gates (`tools\run_all_gates.bat` including PSB and UI interactions), `CPHOTO_FULL_SWEEP=1 test_cache_fuzz` (all 8 seeds), `tools\perf.bat` (all 18 scenarios `ok`), and `build.bat check` (3 baseline violations, 0 errors) pass.
+
+### M1 — One memory budget for everything
+- **What changed:** Ported PhotoCraft's `crates/raster/src/memory.rs` into `src/spill.h`/`.c` (`spill_default_budget`, `spill_memory_budgets`, `spill_reserve`, `spill_reserve_op`, `spill_release`) backed by `plat_available_memory()` (`src/plat_file_win32.c`). Hooked `spill_reserve_op` into whole-buffer operations (`engine_filter_apply`, `session_image_size`) to refuse impossible allocations with an actionable message instead of paging. Replaced the Preferences "Tile Cache (MB)" field with unified **"Memory for documents (GB)"** (`src/gui_dlg_prefs.c`), defaulting to half RAM − 512 MB and wired to `spill_set_budget`.
+- **Kill switch:** `CPHOTO_UNIFIED_BUDGET2` (on by default).
+- **Gate:** `tests/test_unified_budget.c` (extended with M1 budget + admission control checks) and `test_spill` PASS.
+
+### M2 — `.pcc` open to a first picture fast
+- **What changed:** Added `.pcc` format v17 (`PCCDOC17`, legacy v1–v16 reader preserved) storing a compact 1/16 RGBA8 preview per layer (`pcc_write_preview` / `pcc_read_preview` in `src/io_tiles.c`). Attached loaded 1/16 previews via `surface_pyr_set_lvl1` (`src/raster_pyr.c`) so coarse stepped reads (`step >= 16`) serve immediately with zero full-res tile unpacks. Added 4 MB `setvbuf` I/O buffering on native open and save (`src/io.c`).
+- **Kill switch:** `CPHOTO_PCC_PROGRESSIVE_OPEN` (on by default).
+- **Gate:** `tests/test_pcc_legacy.c` (v12 legacy + v17 round-trip, embedded 1/16 preview accuracy, and bit-equal full composite) PASS.
+
+### M3 — `.pcc` save in parallel and streaming
+- **What changed:** Added a bounded 2-slot double-buffered streaming writer thread in `src/io_tiles.c` (`pcc_write_tiles_stream`) overlapping `par_for` LZ4 compression with in-order `fwrite` for large layers (`> CODEC_BATCH` tiles), never materialising a whole layer and preserving atomic save. Optimised `surface_pyr_build_lvl1` to sample 1/16 directly without an intermediate 1/4 surface.
+- **Kill switch:** `CPHOTO_PCC_STREAM_SAVE` (on by default; test hook `pcc_set_stream_save_override`).
+- **Gate:** `tests/test_compact.c` (100-tile streaming parallel save byte-for-byte identical to serial writer) and `test_pcc_legacy` PASS.
+
+
 
 
 

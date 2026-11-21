@@ -205,20 +205,22 @@ bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int s
 
 static void downsample_tile_lvl1_only(const Surface *src, Tile *t, int tx, int ty, Surface *p1) {
 	const uint8_t *d = tile_pin(t);
-	int bpp = pf_bpp(src->fmt);
+	int n = pf_channels(src->fmt);
+	bool rgba8 = src->fmt.mode == MODE_RGB && src->fmt.sample == SAMPLE_U8 && src->fmt.alpha;
 	int p1_tx = floor_shr(tx, 4), p1_ty = floor_shr(ty, 4);
-	int p1_ox = (tx - (p1_tx << 4)) << 4, p1_oy = (ty - (p1_ty << 4)) << 4;
+	int p1_ox = (tx & 15) * 16, p1_oy = (ty & 15) * 16;
 	Tile *dst1 = surface_tile_mut(p1, p1_tx, p1_ty);
 	uint8_t *o1 = tile_pin_mut(dst1);
 	for (int y = 0; y < 16; y++) {
 		uint8_t *dr = o1 + ((size_t)(p1_oy + y) * TILE_SIZE + p1_ox) * 4;
 		for (int x = 0; x < 16; x++) {
-			const uint8_t *sp = d + ((size_t)(y * 16) * TILE_SIZE + (size_t)(x * 16)) * (size_t)bpp;
-			if (src->fmt.mode == MODE_RGB && src->fmt.sample == SAMPLE_U8 && src->fmt.alpha) {
-				memcpy(dr + x * 4, sp, 4);
+			size_t idx = ((size_t)(y * 16) * TILE_SIZE + (size_t)(x * 16)) * (size_t)n;
+			if (rgba8) {
+				memcpy(dr + x * 4, d + idx, 4);
 			} else {
-				float c[4];
-				pf_to_rgba(src->fmt, sp, c);
+				float px[MAX_CHANNELS] = { 0 }, c[4];
+				for (int ch = 0; ch < n; ch++) px[ch] = read_sample(d, src->fmt.sample, idx + (size_t)ch);
+				pf_to_rgba(src->fmt, px, c);
 				for (int k = 0; k < 4; k++) dr[x * 4 + k] = (uint8_t)(fclamp(c[k], 0.0f, 1.0f) * 255.0f + 0.5f);
 			}
 		}
