@@ -764,7 +764,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 		}
 	} else {
 		uint64_t t0 = plat_ticks();
-		int bands = (!c->edit_active && L == 0 && count > 0 && count < par_threads() && d->nlayers >= 32 &&
+		int bands = (!c->edit_active && L == 0 && count > 0 && count <= 4 && count < par_threads() && d->nlayers >= 128 &&
 			(c->nchunks == 0 || c->tree.count > 0) && compose_tile_bands_enabled() && c->lvl[L])
 			? iclamp(par_threads() / count, 1, 16) : 1;
 		ComposeJob job = { c, d, list, L, bands };

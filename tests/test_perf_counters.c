@@ -229,6 +229,7 @@ static int check_baseline(const char *path) {
 int main(int argc, char **argv) {
 	bool write_mode = argc > 1 && !strcmp(argv[1], "--write-baseline");
 	par_init(); io_init(); trace_init(); trace_set_enabled(true);
+	compose_set_tile_bands(false); /* keep layer-tile visit counters independent of core count */
 	run_all_scenarios();
 	const char *path = "tools/perf-counters-baseline.txt";
 	if (write_mode) {

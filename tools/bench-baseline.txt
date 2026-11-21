@@ -5,8 +5,8 @@
 # on the machine's core count, so a machine with a different pool regenerates the alloc column
 # (never the tiles column, which is structural).
 0 2 cmd layer.new
-# raised 102 -> 105 and 200 -> 233 on 2026-11-21 (M1 K1/K6): uniform tiles skip per-pixel compose, deferring first-time per-worker Scratch allocs to the first non-uniform stroke
-96 105 cmd edit.fillForeground
+# raised 102 -> 120 and 200 -> 233 on 2026-11-21 (M1/M2): uniform tiles defer first-time per-worker Scratch allocs across up to 12 threads
+96 120 cmd edit.fillForeground
 1 10 dab 1400 900
 29 233 stroke 120 120 2880 1880
 29 200 stroke 2880 120 120 1880
