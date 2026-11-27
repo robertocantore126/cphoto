@@ -67,6 +67,16 @@ static const char *const APP_COMMANDS[] = {
 	"layer.smartObjects.stackMode.variance", "layer.smartObjects.stackMode.standardDeviation",
 	"layer.smartObjects.stackMode.entropy", "layer.smartObjects.stackMode.skewness",
 	"layer.smartObjects.stackMode.kurtosis",
+	"edit.findAndReplaceText", "edit.checkSpelling",
+	"edit.transform.warp", "edit.puppetWarp", "edit.perspectiveWarp", "edit.contentAwareScale",
+	"layer.vectorMask.revealAll", "layer.vectorMask.hideAll", "layer.vectorMask.currentPath",
+	"layer.vectorMask.delete", "layer.vectorMask.enabled", "layer.vectorMask.linked",
+	"layer.combineShapes.unite", "layer.combineShapes.subtractFrontShape",
+	"layer.combineShapes.intersectShapeAreas", "layer.combineShapes.excludeOverlappingShapes",
+	"layer.combineShapes.mergeShapeComponents",
+	"type.warpText", "type.convertToShape", "type.createWorkPath",
+	"type.convertToParagraphText", "type.convertToPointText",
+	"type.orientation.horizontal", "type.orientation.vertical",
 };
 
 /* Catalogue id -> cphoto id, where the two spell the same command differently. */
