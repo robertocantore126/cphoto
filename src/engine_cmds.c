@@ -70,22 +70,22 @@ static void c_purge_all(Session *s) { engine_purge(s, 3); }
 
 static bool active_not_bg(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
-	return l && !l->is_background && cphoto_env_on("CPHOTO_GROUPS");
+	return l && !l->is_background;
 }
 static bool active_is_group(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
-	return l && l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS");
+	return l && l->kind == LAYER_GROUP;
 }
 static bool active_can_fx(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
-	return l && l->kind == LAYER_RASTER && l->fx && l->fx->n > 0 && cphoto_env_on("CPHOTO_FX_CMDS");
+	return l && l->kind == LAYER_RASTER && l->fx && l->fx->n > 0;
 }
 static bool can_paste_fx(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
-	return l && l->kind == LAYER_RASTER && s->has_clip_fx && cphoto_env_on("CPHOTO_FX_CMDS");
+	return l && l->kind == LAYER_RASTER && s->has_clip_fx;
 }
 static bool doc_has_any_fx(Session *s) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	if (!s || !s->doc) return false;
 	for (int i = 0; i < s->doc->nlayers; i++)
 		if (s->doc->layers[i]->fx && s->doc->layers[i]->fx->n > 0) return true;
 	return false;
@@ -111,7 +111,7 @@ static bool tone_ex_ok(Session *s) { return can_edit_px(s); }
 static void c_adj_color_lookup(Session *s) { layer_new_adjustment(s, ADJ_COLOR_LOOKUP); }
 static void c_tone_equalize(Session *s) { session_tone_equalize(s); }
 
-static bool smart_ok(Session *s) { return has_doc(s) && cphoto_env_on("CPHOTO_SMART_OBJECTS"); }
+static bool smart_ok(Session *s) { return has_doc(s); }
 static bool active_is_smart(Session *s) {
 	const Layer *l = smart_ok(s) ? doc_active(s->doc) : NULL;
 	return l && l->kind == LAYER_SMART;
@@ -128,13 +128,13 @@ static bool active_smart_has_fmask(Session *s) {
 	return active_is_smart(s) && doc_active(s->doc)->smart && doc_active(s->doc)->smart->has_filter_mask;
 }
 static bool active_is_text(Session *s) {
-	return s->doc && cphoto_env_on("CPHOTO_TYPE_TOOL") && doc_active(s->doc)->kind == LAYER_TEXT;
+	return s->doc && doc_active(s->doc)->kind == LAYER_TEXT;
 }
 static bool active_is_shape(Session *s) {
-	return s->doc && cphoto_env_on("CPHOTO_SHAPES_TOOL") && doc_active(s->doc)->kind == LAYER_SHAPE;
+	return s->doc && doc_active(s->doc)->kind == LAYER_SHAPE;
 }
 static bool rasterize_any_ok(Session *s) {
-	return s->doc && (cphoto_env_on("CPHOTO_SMART_OBJECTS") || cphoto_env_on("CPHOTO_TYPE_TOOL") || cphoto_env_on("CPHOTO_SHAPES_TOOL"));
+	return s->doc && (true || true || true);
 }
 static void c_text_rasterize(Session *s) { if (s->doc) layer_rasterize_text(s, s->doc->active); }
 static void c_shape_rasterize(Session *s) { if (s->doc) layer_rasterize_shape(s, s->doc->active); }
@@ -154,9 +154,9 @@ static void c_rasterize_all(Session *s) {
 	if (!s->doc) return;
 	for (int i = 0; i < s->doc->nlayers; i++) {
 		LayerKind k = s->doc->layers[i]->kind;
-		if (k == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) layer_rasterize_smart(s, i);
-		else if (k == LAYER_TEXT && cphoto_env_on("CPHOTO_TYPE_TOOL")) layer_rasterize_text(s, i);
-		else if (k == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL")) layer_rasterize_shape(s, i);
+		if (k == LAYER_SMART) layer_rasterize_smart(s, i);
+		else if (k == LAYER_TEXT) layer_rasterize_text(s, i);
+		else if (k == LAYER_SHAPE) layer_rasterize_shape(s, i);
 	}
 }
 static void c_sf_toggle_all(Session *s) { if (s->doc) layer_smart_toggle_all_filters(s, s->doc->active); }

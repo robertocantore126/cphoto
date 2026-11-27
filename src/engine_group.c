@@ -17,7 +17,7 @@ int doc_group_span(const Document *d, int idx) {
 static bool group_has_doc_scope_fx_or_adj(const Document *d, int lo, int hi) {
 	for (int k = lo; k <= hi; k++) {
 		const Layer *l = d->layers[k];
-		if (l->kind == LAYER_ADJUSTMENT || (l->kind == LAYER_FILL && cphoto_env_on("CPHOTO_FILL_LAYERS")) || l->pixels.def[3] > 0.0f) return true;
+		if (l->kind == LAYER_ADJUSTMENT || (l->kind == LAYER_FILL) || l->pixels.def[3] > 0.0f) return true;
 	}
 	return false;
 }
@@ -35,7 +35,7 @@ static Rect group_union_bounds(const Document *d, int lo, int hi) {
 }
 
 int layer_new_group(Session *s, const char *name, BlendMode blend, float opacity, bool from_active) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return -1;
+	if (!s || !s->doc) return -1;
 	Document *d = s->doc;
 	char nm[96];
 	if (name && name[0]) snprintf(nm, sizeof nm, "%s", name);
@@ -76,7 +76,7 @@ int layer_new_group(Session *s, const char *name, BlendMode blend, float opacity
 }
 
 bool layer_ungroup(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	if (d->nlayers <= 1) return false;
@@ -95,7 +95,7 @@ bool layer_ungroup(Session *s, int idx) {
 }
 
 bool layer_merge_group(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
@@ -146,7 +146,7 @@ static void init_default_blend_if(uint8_t bi[4][8]) {
 
 bool layer_rasterize_style(Session *s, int idx) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || idx < 0 || idx >= d->nlayers || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	if (!d || idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_RASTER || !l->fx || l->fx->n <= 0) return false;
 	if (l->fx->on && (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0))
@@ -189,7 +189,7 @@ bool layer_rasterize_style(Session *s, int idx) {
 }
 
 bool layer_group_duplicate(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
@@ -219,7 +219,7 @@ bool layer_group_duplicate(Session *s, int idx) {
 }
 
 bool layer_group_delete(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
@@ -232,7 +232,7 @@ bool layer_group_delete(Session *s, int idx) {
 }
 
 bool layer_group_reorder(Session *s, int from, int to) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_GROUPS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (from < 0 || from >= d->nlayers || d->layers[from]->kind != LAYER_GROUP) return false;
 	int lo = doc_group_span(d, from), cnt = from - lo + 1;
@@ -282,12 +282,12 @@ void layer_commit_offset(Session *s, Layer *l) {
 		for (int k = 0; k < l->fx_stack->next; k++) translate_surface(&l->fx_stack->ext[k].pixels, dx, dy);
 		for (int k = 0; k < l->fx_stack->nover; k++) translate_surface(&l->fx_stack->over[k].pixels, dx, dy);
 	}
-	if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) layer_smart_offset(l, dx, dy);
-	if (l->kind == LAYER_TEXT && l->text && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
+	if (l->kind == LAYER_SMART) layer_smart_offset(l, dx, dy);
+	if (l->kind == LAYER_TEXT && l->text) {
 		TextData *td = layer_text_mut(l);
 		td->x += dx; td->y += dy;
 	}
-	if (l->kind == LAYER_SHAPE && l->shape && cphoto_env_on("CPHOTO_SHAPES_TOOL")) {
+	if (l->kind == LAYER_SHAPE && l->shape) {
 		ShapeData *sd = layer_shape_mut(l);
 		sd->x += dx; sd->y += dy;
 		sd->line_x0 += dx; sd->line_y0 += dy;
@@ -434,7 +434,7 @@ int layer_delete_selected(Session *s) {
  * in their order, where the topmost of them was, under one new group there. */
 int layer_group_selected(Session *s) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || layer_selected_count(d) < 2 || !cphoto_env_on("CPHOTO_GROUPS")) return -1;
+	if (!d || layer_selected_count(d) < 2) return -1;
 	int n = d->nlayers, top = -1, ns = 0;
 	bool *in = xcalloc((size_t)n, 1);
 	for (int k = 0; k < n; k++)
@@ -525,7 +525,7 @@ void layer_reorder_selected(Session *s, int slot) {
 	slot = iclamp(slot, min_i, n);
 	uint64_t active_id = (d->active >= 0 && d->active < n) ? d->layers[d->active]->id : 0;
 	uint64_t target_pid = 0;
-	if (cphoto_env_on("CPHOTO_GROUPS")) {
+	{
 		int ref = slot;
 		while (ref < n && in[ref]) ref++;
 		if (ref < n) {
@@ -543,7 +543,7 @@ void layer_reorder_selected(Session *s, int slot) {
 	for (int k = slot; k < n; k++) if (!in[k]) tmp[o++] = d->layers[k];
 	memcpy(d->layers, tmp, sizeof(const Layer *) * (size_t)n);
 	xfree(tmp);
-	if (cphoto_env_on("CPHOTO_GROUPS")) {
+	{
 		for (int k = moved_start; k < moved_end; k++) {
 			uint64_t lp = d->layers[k]->parent_id;
 			bool internal = false;

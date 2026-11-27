@@ -56,7 +56,7 @@ void gui_dlg_prefs_ok(App *a, const PrefsParams *p) {
 }
 
 void gui_dlg_new_group_ok(App *a, const GroupParams *p) {
-	if (!a || !p || !cphoto_env_on("CPHOTO_GROUPS")) return;
+	if (!a || !p) return;
 	layer_new_group(&a->s, p->name, (BlendMode)p->mode, p->opacity * 0.01f, false);
 }
 
@@ -65,12 +65,12 @@ static PatternParams g_pat = { 100, 0, 100, BLEND_NORMAL, "" };
 static int g_pat_kind = 0;
 
 void gui_dlg_solid_ok(App *a, const SolidParams *p) {
-	if (!a || !p || !cphoto_env_on("CPHOTO_FILL_LAYERS")) return;
+	if (!a || !p) return;
 	layer_new_fill(&a->s, FILL_SOLID, p->color, NULL, 0, 1.0f, 0.0f);
 }
 
 void gui_dlg_pattern_ok(App *a, const PatternParams *p) {
-	if (!a || !p || !cphoto_env_on("CPHOTO_FILL_LAYERS")) return;
+	if (!a || !p) return;
 	layer_new_fill(&a->s, FILL_PATTERN, NULL, NULL, g_pat_kind, fmaxf(p->scale * 0.01f, 0.05f), p->angle);
 }
 
@@ -320,7 +320,7 @@ static void group_dialog(App *a) {
 	Ui *u = &a->ui;
 	int w = S(u, 400), h = S(u, 240), y = 0;
 	Rect c = gui_dialog_begin(a, "New Group", w, h, &y);
-	bool live = cphoto_env_on("CPHOTO_GROUPS");
+	bool live = true;
 	ui_disabled_push(u, !live);
 	Rect nf = gui_dialog_field(a, c, &y, "Name:", S(u, 180));
 	bool committed = false;
@@ -343,7 +343,7 @@ static void solid_dialog(App *a) {
 	Ui *u = &a->ui;
 	int w = S(u, 400), h = S(u, 260), y = 0;
 	Rect c = gui_dialog_begin(a, "New Fill Layer: Solid Color", w, h, &y);
-	bool live = cphoto_env_on("CPHOTO_FILL_LAYERS");
+	bool live = true;
 	ui_disabled_push(u, !live);
 	Rect row = gui_dialog_row(a, c, &y, S(u, 46));
 	Rect sw = rect_xywh(row.x0, row.y0, S(u, 46), S(u, 46));
@@ -365,7 +365,7 @@ static void pattern_dialog(App *a) {
 	Ui *u = &a->ui;
 	int w = S(u, 420), h = S(u, 280), y = 0;
 	Rect c = gui_dialog_begin(a, "New Fill Layer: Pattern", w, h, &y);
-	bool live = cphoto_env_on("CPHOTO_FILL_LAYERS");
+	bool live = true;
 	ui_disabled_push(u, !live);
 	static const char *pnames[] = { "Checkerboard", "Diagonal Stripes", "Dots", "Crosshatch", "Brick", "Hex Grid" };
 	Rect pf = gui_dialog_field(a, c, &y, "Pattern:", S(u, 170));

@@ -142,7 +142,7 @@ void session_set_document(Session *s, Document *d, const char *label) {
 	s->chan_rgb_vis[0] = s->chan_rgb_vis[1] = s->chan_rgb_vis[2] = true;
 	s->active_channel = -1;
 	s->active_snap = -1;
-	if (cphoto_env_on("CPHOTO_PANELS_REAL")) {
+	{
 		s->snaps[0].doc = doc_clone(d);
 		snprintf(s->snaps[0].name, sizeof s->snaps[0].name, "%s", label && label[0] ? label : "Open");
 		s->nsnaps = 1;
@@ -519,7 +519,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 		return;
 	}
 	/* several selected layers, or a group, move as a set (PhotoCraft, Photoshop), never through a selection */
-	s->move_group = layer_selected_count(d) > 1 || (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS"));
+	s->move_group = layer_selected_count(d) > 1 || (l->kind == LAYER_GROUP);
 	int lo = d->active, hi = d->active;
 	if (s->move_group) {
 		xfree(s->move_idx);
@@ -539,9 +539,9 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 		if (s->move_n == 0) return; /* an empty group: nothing to move */
 	}
 	surface_clone(&s->move_pre, &l->pixels);
-	s->move_has_sel = !s->move_group && d->has_selection && !(l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) &&
-		!(l->kind == LAYER_TEXT && cphoto_env_on("CPHOTO_TYPE_TOOL")) &&
-		!(l->kind == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL"));
+	s->move_has_sel = !s->move_group && d->has_selection && !(l->kind == LAYER_SMART) &&
+		!(l->kind == LAYER_TEXT) &&
+		!(l->kind == LAYER_SHAPE);
 	if (s->move_has_sel) surface_clone(&s->move_sel_pre, &d->selection);
 	s->move_dx = s->move_dy = 0;
 	s->move_last = rect_make(0, 0, 0, 0);
@@ -892,7 +892,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		if (fabs(x - s->ax) + fabs(y - s->ay) < 1.0) break;
 		/* an unedited preset follows the current Foreground/Background colours */
 		if (!s->grad.has_custom || s->grad.custom.nc <= 0) op_gradient_init_preset(&s->grad.custom, s->grad.preset, s->fg, s->bg);
-		if (s->grad.non_destructive && cphoto_env_on("CPHOTO_FILL_LAYERS")) {
+		if (s->grad.non_destructive) {
 			FxGradient g = s->grad.custom;
 			g.style = (int)s->grad.type;
 			g.reverse = s->grad.reverse;
@@ -1105,7 +1105,7 @@ void layer_rename(Session *s, int i, const char *name) {
 void layer_reorder(Session *s, int from, int to) {
 	Document *d = s->doc;
 	if (!d || from == to || from < 0 || from >= d->nlayers) return;
-	if (d->layers[from]->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+	if (d->layers[from]->kind == LAYER_GROUP) {
 		layer_group_reorder(s, from, to);
 		return;
 	}
@@ -1114,7 +1114,7 @@ void layer_reorder(Session *s, int from, int to) {
 	for (int i = imin(from, to); i <= imax(from, to); i++) session_invalidate_layer(s, d->layers[i]);
 	doc_move_layer(d, from, to);
 	d->active = to;
-	if (cphoto_env_on("CPHOTO_GROUPS")) { /* joins or leaves a group by where it landed */
+	{ /* joins or leaves a group by where it landed */
 		d->active = layer_settle_parent(d, to);
 		session_invalidate_layer(s, d->layers[d->active]);
 	}
@@ -1338,7 +1338,7 @@ static void c_layer_new(Session *s) {
 static void c_layer_dup(Session *s) {
 	Document *d = s->doc;
 	const Layer *src = doc_active(d);
-	if (src && src->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+	if (src && src->kind == LAYER_GROUP) {
 		layer_group_duplicate(s, d->active);
 		return;
 	}
@@ -1356,7 +1356,7 @@ static void c_layer_delete(Session *s) {
 	Document *d = s->doc;
 	if (d->nlayers <= 1 || layer_delete_selected(s)) return;
 	const Layer *act = doc_active(d);
-	if (act && act->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+	if (act && act->kind == LAYER_GROUP) {
 		layer_group_delete(s, d->active);
 		return;
 	}
@@ -1390,7 +1390,7 @@ static void c_from_bg(Session *s) {
 static void c_merge_down(Session *s) {
 	Document *d = s->doc;
 	int i = d->active;
-	if (i >= 0 && i < d->nlayers && d->layers[i]->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+	if (i >= 0 && i < d->nlayers && d->layers[i]->kind == LAYER_GROUP) {
 		layer_merge_group(s, i);
 		return;
 	}
@@ -1543,7 +1543,7 @@ static void c_flip(Session *s, bool horizontal) {
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *ro = d->layers[i];
 		bool has_px = ro->kind == LAYER_RASTER && ro->pixels.count > 0;
-		bool has_smart = ro->kind == LAYER_SMART && ro->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS");
+		bool has_smart = ro->kind == LAYER_SMART && ro->smart;
 		if (!has_px && !has_smart && !ro->has_mask) continue;
 		Layer *l = doc_layer_mut(d, i);
 		if (has_px) flip_surface(&l->pixels, db, horizontal, !l->is_background, buf);

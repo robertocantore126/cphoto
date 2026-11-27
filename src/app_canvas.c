@@ -89,7 +89,7 @@ static void build_tables(CanvasJob *j) {
 }
 
 static uint32_t current_chan_mask(const Session *s) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PANELS_REAL")) return 7u;
+	if (!s || !s->doc) return 7u;
 	uint32_t m = (s->chan_rgb_vis[0] ? 1u : 0u) | (s->chan_rgb_vis[1] ? 2u : 0u) | (s->chan_rgb_vis[2] ? 4u : 0u);
 	for (int i = 0; i < s->doc->nchannels && i < 16; i++)
 		if (s->doc->channels[i].visible) m |= 1u << (3 + i);
@@ -129,7 +129,7 @@ static uint32_t apply_chan_view(const Document *d, uint32_t vis, uint32_t px, in
 }
 
 static bool view_is_rot(const App *a) {
-	return a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV");
+	return a->view_angle != 0.0;
 }
 
 void app_scr_to_doc(const App *a, double sx, double sy, double *dx, double *dy) {

@@ -318,7 +318,7 @@ static void edit_keys(Ui *u, bool numeric) {
 		}
 		if (c < 32) continue;
 		if (numeric && !((c >= '0' && c <= '9') || c == '.' || c == '-' || c == ',' ||
-			(cphoto_env_on("CPHOTO_SCRUBBY_FIELDS") && (c == '+' || c == '*' || c == '/' || c == '(' || c == ')' || c == ' ')))) continue;
+			((c == '+' || c == '*' || c == '/' || c == '(' || c == ')' || c == ' ')))) continue;
 		if (u->edit_fresh) { u->edit[0] = 0; len = 0; u->edit_fresh = false; }
 		if (c == ',') c = '.';
 		if (c < 128 && len + 1 < sizeof u->edit) { u->edit[len++] = (char)c; u->edit[len] = 0; }
@@ -408,7 +408,7 @@ int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float pe
 		int dx = u->mx - u->press_x;
 		if (abs(dx) > S(u, 3)) u->dragged = true;
 		if (u->dragged) {
-			float mul = (u->mods & KMOD_SHIFT) ? 10.0f : ((cphoto_env_on("CPHOTO_SCRUBBY_FIELDS") && (u->mods & KMOD_ALT)) ? 0.1f : 1.0f);
+			float mul = (u->mods & KMOD_SHIFT) ? 10.0f : (((u->mods & KMOD_ALT)) ? 0.1f : 1.0f);
 			float step = per_px * mul;
 			float nv = fclamp(u->drag_v0 + dx * step, lo, hi);
 			if (decimals <= 0 && mul >= 1.0f) nv = roundf(nv);
@@ -439,7 +439,7 @@ int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float pe
 		else if (u->edit_commit) {
 			if (u->edit[0]) {
 				const char *ep = u->edit;
-				double val = cphoto_env_on("CPHOTO_SCRUBBY_FIELDS") ? eval_expr_add(&ep) : atof(u->edit);
+				double val = true ? eval_expr_add(&ep) : atof(u->edit);
 				float nv = fclamp((float)val, lo, hi);
 				if (decimals <= 0) nv = roundf(nv);
 				*v = nv;

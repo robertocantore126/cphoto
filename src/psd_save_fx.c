@@ -129,7 +129,7 @@ static void placement(PsdW *w, float angle, bool link, const float phase[2]) {
 }
 
 static float light_angle(const FxEffect *e, const Document *d) {
-	return (e->use_global_light && d && cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) ? d->global_light_angle : e->angle;
+	return (e->use_global_light && d) ? d->global_light_angle : e->angle;
 }
 
 static void write_one(PsdW *w, const FxEffect *e, const Document *d, const char *const *ids) {
@@ -220,7 +220,7 @@ static void write_one(PsdW *w, const FxEffect *e, const Document *d, const char 
 		pw_enum(w, "bvlS", "BESl", style[iclamp(e->bevel_style, 0, 4)]);
 		pw_bool(w, "uglg", false);
 		pw_unit(w, "lagl", "#Ang", light_angle(e, d));
-		pw_unit(w, "Lald", "#Ang", (e->use_global_light && d && cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) ? d->global_light_altitude : e->altitude);
+		pw_unit(w, "Lald", "#Ang", (e->use_global_light && d) ? d->global_light_altitude : e->altitude);
 		pw_unit(w, "srgR", "#Prc", e->depth * 100.0);
 		pw_unit(w, "blur", "#Pxl", e->size);
 		pw_enum(w, "bvlD", "BESs", e->bevel_up ? "In  " : "Out ");

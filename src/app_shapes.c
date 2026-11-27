@@ -34,7 +34,7 @@ static ShapeKind tool_to_shape_kind(Tool t) {
 
 bool app_shapes_press(App *a, int sx, int sy, int button, int mods) {
 	(void)mods;
-	if (!cphoto_env_on("CPHOTO_SHAPES_TOOL") || button != 0 || !a->s.doc || !is_shape_tool(a->s.tool)) return false;
+	if (button != 0 || !a->s.doc || !is_shape_tool(a->s.tool)) return false;
 	init_shape_def(a);
 	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &g_sh.x0, &g_sh.y0);
 	g_sh.x1 = g_sh.x0; g_sh.y1 = g_sh.y0;
@@ -82,7 +82,7 @@ void app_shapes_draw_overlay(App *a) {
 }
 
 bool app_shapes_options_bar(App *a, Rect bar, int x) {
-	if (!cphoto_env_on("CPHOTO_SHAPES_TOOL") || !is_shape_tool(a->s.tool)) return false;
+	if (!is_shape_tool(a->s.tool)) return false;
 	init_shape_def(a);
 	Ui *u = &a->ui;
 	bool fill_on = g_sh.def.fill_kind > 0;

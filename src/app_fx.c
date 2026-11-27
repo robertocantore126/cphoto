@@ -41,14 +41,14 @@ static void fx_restore_state(const App *a, Layer *l) {
 }
 
 static bool app_fx_layer_has_styles(const Layer *l) {
-	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")));
+	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_SMART));
 }
 
 static void open_fx_internal(App *a, int layer_index, int page, int sel_idx) {
 	Document *d = a->s.doc;
 	if (!d || layer_index < 0 || layer_index >= d->nlayers) return;
 	Layer *l = doc_layer_mut(d, layer_index);
-	bool ok_grp = (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS"));
+	bool ok_grp = (l->kind == LAYER_GROUP);
 	bool ok_px = app_fx_layer_has_styles(l);
 	if (!ok_px && !ok_grp) return;
 	if (ok_grp) page = -1;
@@ -93,7 +93,7 @@ void app_fx_open_instance(App *a, int layer_index, int fx_idx) {
 
 bool app_fx_can_style(const Session *s) {
 	const Layer *l = s && s->doc ? doc_active((Document *)s->doc) : NULL;
-	return app_fx_layer_has_styles(l) || (l && l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS"));
+	return app_fx_layer_has_styles(l) || (l && l->kind == LAYER_GROUP);
 }
 
 /* Handles thumbnail, mask, and row double-click in the Layers panel so app.c stays concise. */
@@ -107,7 +107,7 @@ static SelOp thumb_sel_op(int mods) {
 void app_layer_row_clicks(App *a, int i, Layer *l, Rect th, Rect mth, Rect nr) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
-	if (u->pressed && !u->press_consumed && (u->mods & KMOD_CTRL) && cphoto_env_on("CPHOTO_THUMB_SELECT") &&
+	if (u->pressed && !u->press_consumed && (u->mods & KMOD_CTRL) &&
 		((l->has_mask && ui_hover(u, mth)) || ui_hover(u, th))) {
 		int saved = s->doc->active;
 		s->doc->active = i;
@@ -197,7 +197,7 @@ void app_draw_layer_fx_badge(App *a, Rect row, int layer_index, Layer *l, int *r
 	fill_rrect(&u->fb, badge, u->t.radius_sm, bhov ? u->t.hover : u->t.field);
 	stroke_rrect(&u->fb, badge, u->t.radius_sm, 1.0f, u->t.field_border);
 	draw_text(&u->fb, badge, "fx", FONT_SMALL, l->fx->on ? u->t.text : u->t.text_faint, ALIGN_CENTER);
-	if (cphoto_env_on("CPHOTO_FX_CMDS") && u->pressed && !u->press_consumed && bhov) {
+	if (u->pressed && !u->press_consumed && bhov) {
 		a->fx_drag_src = layer_index;
 		u->active = uid("lp.fxbdg", (int)l->id);
 		u->press_consumed = true;
@@ -332,10 +332,10 @@ static bool draw_fx_shadow_page(App *a, FxEffect *e, int x, int *y, int w, bool 
 	ch |= fx_color_row(a, uid("fx.sh.col", inner), "Color", x, y, w, e->rgb);
 	ch |= fx_pct_row(u, uid("fx.sh.op", inner), "Opacity", x, y, w, &e->opacity, 75.0f);
 	ch |= app_fx_draw_global_light_chk(a, e, x, y, w);
-	if (e->use_global_light && cphoto_env_on("CPHOTO_GLOBAL_LIGHT") && a->s.doc)
+	if (e->use_global_light && a->s.doc)
 		e->angle = a->s.doc->global_light_angle;
 	bool ach = fx_slider_row(u, uid("fx.sh.ang", inner), "Angle", x, y, w, &e->angle, -180.0f, 180.0f, 120.0f, "\xC2\xB0", 0);
-	if (ach && e->use_global_light && cphoto_env_on("CPHOTO_GLOBAL_LIGHT") && a->s.doc)
+	if (ach && e->use_global_light && a->s.doc)
 		doc_set_global_light(&a->s, e->angle, a->s.doc->global_light_altitude, false);
 	ch |= ach;
 	ch |= fx_slider_row(u, uid("fx.sh.dst", inner), "Distance", x, y, w, &e->distance, 0.0f, 250.0f, 5.0f, "px", 0);
@@ -422,13 +422,13 @@ static bool draw_fx_bevel_page(App *a, FxEffect *e, int x, int *y, int w) {
 	ch |= fx_slider_row(u, uid("fx.bv.sz", 0), "Size", x, y, w, &e->size, 0.0f, 250.0f, 5.0f, "px", 0);
 	ch |= fx_slider_row(u, uid("fx.bv.sf", 0), "Soften", x, y, w, &e->soften, 0.0f, 20.0f, 0.0f, "px", 0);
 	ch |= app_fx_draw_global_light_chk(a, e, x, y, w);
-	if (e->use_global_light && cphoto_env_on("CPHOTO_GLOBAL_LIGHT") && a->s.doc) {
+	if (e->use_global_light && a->s.doc) {
 		e->angle = a->s.doc->global_light_angle;
 		e->altitude = a->s.doc->global_light_altitude;
 	}
 	bool lch = fx_slider_row(u, uid("fx.bv.an", 0), "Angle", x, y, w, &e->angle, -180.0f, 180.0f, 120.0f, "\xC2\xB0", 0);
 	lch |= fx_slider_row(u, uid("fx.bv.al", 0), "Altitude", x, y, w, &e->altitude, 0.0f, 90.0f, 30.0f, "\xC2\xB0", 0);
-	if (lch && e->use_global_light && cphoto_env_on("CPHOTO_GLOBAL_LIGHT") && a->s.doc)
+	if (lch && e->use_global_light && a->s.doc)
 		doc_set_global_light(&a->s, e->angle, e->altitude, false);
 	ch |= lch;
 	ch |= fx_mode_color_row(a, uid("fx.bv.hbm", 0), "Highlight Mode", x, y, &e->hi_blend, e->hi_rgb);
@@ -599,7 +599,7 @@ static bool draw_fx_sidebar(App *a, Layer *l, Rect side) {
 			ui_close_popup(u);
 			ch = true;
 		}
-		bool has_add = cphoto_env_on("CPHOTO_MULTI_FX") && fx_is_multi_kind(k) && idx >= 0 && l->fx && l->fx->n < FX_MAX_EFFECTS;
+		bool has_add = fx_is_multi_kind(k) && idx >= 0 && l->fx && l->fx->n < FX_MAX_EFFECTS;
 		int right_pad = has_add ? S(u, 26) : S(u, 4);
 		Rect lr = rect_make(cb.x1 + S(u, 2), r.y0, r.x1 - right_pad, r.y1);
 		draw_text(&u->fb, lr, fx_kind_label(k), FONT_BODY, en ? u->t.text : u->t.text_dim, ALIGN_LEFT);
@@ -638,7 +638,7 @@ static FxEffect *resolve_fx_instance(App *a, Fx *fx, FxKind kind) {
 }
 
 static bool draw_fx_instance_tabs(App *a, Fx *fx, FxKind kind, int rx, int *ry, int rw) {
-	if (!cphoto_env_on("CPHOTO_MULTI_FX") || !fx_is_multi_kind(kind)) return false;
+	if (!fx_is_multi_kind(kind)) return false;
 	int ids[FX_MAX_EFFECTS], cnt = 0;
 	for (int i = 0; i < fx->n; i++)
 		if (fx->e[i].kind == kind) ids[cnt++] = i;

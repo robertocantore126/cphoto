@@ -30,7 +30,7 @@ Rect engine_transform_bounds(const Document *d, const Layer *l) {
 		}
 		return gb;
 	}
-	bool is_smart = l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS");
+	bool is_smart = l->kind == LAYER_SMART;
 	bool has_px = l->kind == LAYER_RASTER || is_smart || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE;
 	Rect b = has_px         ? surface_content_bounds(&l->pixels)
 	         : l->has_mask  ? surface_content_bounds(&l->mask)
@@ -213,9 +213,9 @@ static Rect warp_layer(Session *s, Document *d, Layer *l, const Homography *h, c
 			surface_free(&l->pixels);
 			l->pixels = moved;
 		}
-	} else if (s && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+	} else if (s && l->kind == LAYER_SMART) {
 		layer_smart_transform_quad(s, l, src_rect, quad);
-	} else if (s && l->kind == LAYER_TEXT && l->text && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
+	} else if (s && l->kind == LAYER_TEXT && l->text) {
 		TextData *td = layer_text_mut(l);
 		double w = fabs(h->m[8]) > 1e-12 ? h->m[8] : 1.0;
 		double h00 = h->m[0] / w, h01 = h->m[1] / w, tx = h->m[2] / w;

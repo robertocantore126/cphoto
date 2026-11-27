@@ -103,11 +103,11 @@ static void pat_sample(const DocPattern *t, const PatPlace *p, int x, int y, flo
 }
 
 static float fx_angle_of(const Ctx *c, const FxEffect *e) {
-	return (e->use_global_light && c->d && cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) ? c->d->global_light_angle : e->angle;
+	return (e->use_global_light && c->d) ? c->d->global_light_angle : e->angle;
 }
 
 static float fx_alt_of(const Ctx *c, const FxEffect *e) {
-	return (e->use_global_light && c->d && cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) ? c->d->global_light_altitude : e->altitude;
+	return (e->use_global_light && c->d) ? c->d->global_light_altitude : e->altitude;
 }
 
 typedef struct { int paint; float width, depth; bool pillow; } BevelGeom; /* paint: 0 in, 1 out, 2 both */
@@ -397,7 +397,7 @@ static bool apply_doc_tex(FxMap *h, const Ctx *c, const FxEffect *e, const Bevel
 }
 
 static void apply_bevel_tex(FxMap *h, const Ctx *c, const FxEffect *e, const BevelGeom *g, float depth) {
-	if (!e->bevel_tex || !cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return;
+	if (!e->bevel_tex) return;
 	if (e->tex_id[0]) { apply_doc_tex(h, c, e, g, depth); return; }
 	float fg[4] = { 1, 1, 1, 1 }, bg[4] = { 0, 0, 0, 1 };
 	PatternTile pt;
@@ -482,7 +482,7 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 	PatternTile pt = { 0 };
 	FxGradLut glut;
 	if (grad) op_gradient_lut_build(grad, &glut);
-	bool use_pat = pat_fx && (pat_fx->kind == FX_PATTERN_OVERLAY || (pat_fx->kind == FX_STROKE && pat_fx->fill_type == 2)) && cphoto_env_on("CPHOTO_PATTERN_OVERLAY");
+	bool use_pat = pat_fx && (pat_fx->kind == FX_PATTERN_OVERLAY || (pat_fx->kind == FX_STROKE && pat_fx->fill_type == 2));
 	/* the document's own pattern (PSD import): sampled as Photoshop places it */
 	const DocPattern *dp = use_pat && pat_fx->pat_id[0] ? doc_pattern_find(c->d, pat_fx->pat_id) : NULL;
 	PatPlace place;
@@ -752,7 +752,7 @@ void psd_fx_stack_free(FxStack *st) {
 
 void layer_rebuild_fx(const Document *d, Layer *l) {
 	if (!d || !l) return;
-	bool fx_ok = l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"));
+	bool fx_ok = l->kind == LAYER_RASTER || (l->kind == LAYER_SMART);
 	bool need = fx_ok && l->fx && l->fx->on && l->fx->n > 0;
 	if (!need || !l->visible || l->opacity <= 0.0f) {
 		fx_stack_release(l->fx_stack);

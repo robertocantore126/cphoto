@@ -33,7 +33,7 @@ void fx_remove_kind(Fx *fx, FxKind kind) {
 }
 
 static bool fx_kind_supported(const Layer *l) {
-	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")));
+	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_SMART));
 }
 
 void session_refresh_layer_fx(Session *s, Layer *l) {
@@ -157,7 +157,7 @@ void fx_pats_give(Document *d, const DocPattern *arr, int n) {
 
 bool layer_fx_copy(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	if (!d || i < 0 || i >= d->nlayers) return false;
 	const Layer *l = d->layers[i];
 	if (!l->fx || l->fx->n <= 0) return false;
 	s->clip_fx = *l->fx;
@@ -168,7 +168,7 @@ bool layer_fx_copy(Session *s, int i) {
 
 bool layer_fx_paste(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || i < 0 || i >= d->nlayers || !s->has_clip_fx || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	if (!d || i < 0 || i >= d->nlayers || !s->has_clip_fx) return false;
 	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l)) return false;
 	fx_pats_give(d, s->clip_fx_pats, s->n_clip_fx_pats);
@@ -183,7 +183,7 @@ static float fclamp_fx(float v, float lo, float hi) { return v < lo ? lo : (v > 
 
 bool layer_fx_scale(Session *s, int i, float factor) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || i < 0 || i >= d->nlayers || factor <= 0.0f || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	if (!d || i < 0 || i >= d->nlayers || factor <= 0.0f) return false;
 	Layer *l = doc_layer_mut(d, i);
 	if (!l->fx || l->fx->n <= 0) return false;
 	float f = fclamp_fx(factor, 0.01f, 10.0f);
@@ -201,7 +201,7 @@ bool layer_fx_scale(Session *s, int i, float factor) {
 
 bool layer_fx_create_layers(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FX_CMDS")) return false;
+	if (!d || i < 0 || i >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l) || !l->fx || l->fx->n <= 0) return false;
 	if (!l->fx->on) l->fx->on = true;
@@ -254,7 +254,7 @@ bool layer_fx_create_layers(Session *s, int i) {
 
 void doc_fx_hide_all(Session *s, bool hide) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || !cphoto_env_on("CPHOTO_FX_CMDS")) return;
+	if (!d) return;
 	bool any = false;
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
@@ -268,7 +268,7 @@ void doc_fx_hide_all(Session *s, bool hide) {
 
 void doc_set_global_light(Session *s, float angle, float altitude, bool commit) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || !cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) return;
+	if (!d) return;
 	float alt = fclamp_fx(altitude, 0.0f, 90.0f);
 	bool ch = d->global_light_angle != angle || d->global_light_altitude != alt;
 	d->global_light_angle = angle;

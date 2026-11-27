@@ -19,14 +19,14 @@ static void translate_inplace(Surface *sf, int dx, int dy) {
 void engine_bake_offset(Layer *l) {
 	if (!l || (!l->ox && !l->oy)) return;
 	if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, l->ox, l->oy);
-	else if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+	else if (l->kind == LAYER_SMART) {
 		translate_inplace(&l->pixels, l->ox, l->oy);
 		layer_smart_offset(l, l->ox, l->oy);
-	} else if (l->kind == LAYER_TEXT && l->text && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
+	} else if (l->kind == LAYER_TEXT && l->text) {
 		translate_inplace(&l->pixels, l->ox, l->oy);
 		TextData *td = layer_text_mut(l);
 		td->x += l->ox; td->y += l->oy;
-	} else if (l->kind == LAYER_SHAPE && l->shape && cphoto_env_on("CPHOTO_SHAPES_TOOL")) {
+	} else if (l->kind == LAYER_SHAPE && l->shape) {
 		translate_inplace(&l->pixels, l->ox, l->oy);
 		ShapeData *sd = layer_shape_mut(l);
 		sd->x += l->ox; sd->y += l->oy;
@@ -93,7 +93,7 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 			op_resize_surface_in_canvas(&scaled, &l->pixels, sx, sy, mode, canvas);
 			surface_free(&l->pixels);
 			l->pixels = scaled;
-		} else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		} else if (l->kind == LAYER_SMART && l->smart) {
 			SmartData *sd = layer_smart_mut(l);
 			for (int q = 0; q < 4; q++) { sd->quad[q][0] *= sx; sd->quad[q][1] *= sy; }
 			if (sd->has_filter_mask) {
@@ -183,7 +183,7 @@ static void translate_doc(Document *d, int dx, int dy) {
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(l);
 		if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, dx, dy);
-		else if (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		else if (l->kind == LAYER_SMART) {
 			translate_inplace(&l->pixels, dx, dy);
 			layer_smart_offset(l, dx, dy);
 		}
@@ -336,7 +336,7 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(l);
 		if (l->kind == LAYER_RASTER) rotate_surface_90(&l->pixels, ow, oh, turns, !l->is_background);
-		else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		else if (l->kind == LAYER_SMART && l->smart) {
 			SmartData *sd = layer_smart_mut(l);
 			for (int q = 0; q < 4; q++) {
 				double x = sd->quad[q][0], y = sd->quad[q][1];
@@ -413,7 +413,7 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 			if (l->is_background) fill_bg_extension(&rot, rect_make(0, 0, nw, nh), rect_make(0, 0, 0, 0), bg);
 			surface_free(&l->pixels);
 			l->pixels = rot;
-		} else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+		} else if (l->kind == LAYER_SMART && l->smart) {
 			SmartData *sd = layer_smart_mut(l);
 			for (int q = 0; q < 4; q++) {
 				double nx = sd->quad[q][0], ny = sd->quad[q][1];
@@ -444,7 +444,7 @@ bool session_rotate_canvas_arbitrary(Session *s, double deg_cw, InterpMode inter
 }
 
 bool engine_crop_with_angle(Session *s, Rect r, double frame_deg_cw, bool delete_pixels, InterpMode interp) {
-	if (!s || !s->doc || rect_is_empty(r) || !cphoto_env_on("CPHOTO_CROP")) return false;
+	if (!s || !s->doc || rect_is_empty(r)) return false;
 	Document *d = s->doc;
 	double cw = rect_w(r), ch = rect_h(r);
 	if (fabs(frame_deg_cw) > 1e-4) {
@@ -511,7 +511,7 @@ bool session_reveal_all(Session *s) {
 	Rect b = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
-		if (l->kind != LAYER_RASTER && !(l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))) continue;
+		if (l->kind != LAYER_RASTER && !(l->kind == LAYER_SMART)) continue;
 		Rect cb = surface_content_bounds(&l->pixels);
 		if (rect_is_empty(cb)) continue;
 		b = rect_union(b, rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy));
@@ -526,7 +526,7 @@ static void convert_layer_format(const Document *d, Layer *l, PixelFormat dst) {
 		surface_convert_format(&conv, &l->pixels, dst);
 		surface_free(&l->pixels);
 		l->pixels = conv;
-	} else if (l->kind == LAYER_SMART && l->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+	} else if (l->kind == LAYER_SMART && l->smart) {
 		SmartData *sd = layer_smart_mut(l);
 		Surface conv;
 		surface_convert_format(&conv, &sd->source, dst);
@@ -574,7 +574,7 @@ bool session_convert_depth(Session *s, SampleType depth) {
 
 void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGradient *grad, int pat_kind, float pat_scale, float pat_angle) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || !cphoto_env_on("CPHOTO_FILL_LAYERS")) return;
+	if (!d) return;
 	const char *base = kind == FILL_GRADIENT ? "Gradient Fill" : kind == FILL_PATTERN ? "Pattern Fill" : "Color Fill";
 	char name[96];
 	doc_unique_layer_name(d, base, name, sizeof name);
@@ -622,7 +622,7 @@ static bool fill_equal(const Layer *a, const Layer *b) {
 
 void layer_fill_set(Session *s, int i, const Layer *src, bool commit) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || !src || i < 0 || i >= d->nlayers || !cphoto_env_on("CPHOTO_FILL_LAYERS")) return;
+	if (!d || !src || i < 0 || i >= d->nlayers) return;
 	Layer *l = doc_layer_mut(d, i);
 	if (l->kind != LAYER_FILL) return;
 	if (!fill_equal(l, src)) {

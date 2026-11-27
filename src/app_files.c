@@ -60,7 +60,7 @@ static void recent_save(void) {
 }
 
 void app_files_add(const wchar_t *path) {
-	if (!cphoto_env_on("CPHOTO_UX_FILES") || !path || !path[0]) return;
+	if (!path || !path[0]) return;
 	recent_load();
 	int found = -1;
 	for (int i = 0; i < g_nrec; i++)
@@ -84,7 +84,6 @@ void app_files_clear(void) {
 }
 
 void app_files_draw_recent(App *a, Rect r) {
-	if (!cphoto_env_on("CPHOTO_UX_FILES")) return;
 	recent_load();
 	if (g_nrec <= 0) return;
 	Ui *u = &a->ui;

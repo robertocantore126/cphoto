@@ -13,7 +13,7 @@ bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool
 	const Layer *l = doc_active(d);
 	if (!l) return false;
 	bool masked = session_paints_mask(s, l);
-	bool is_smart = !masked && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS");
+	bool is_smart = !masked && l->kind == LAYER_SMART;
 	if (!l->visible || (masked ? l->locks.all : (!is_smart && layer_pixels_locked(l))) || (is_smart && l->locks.all))
 		return false;
 	if (!masked && l->kind != LAYER_RASTER && !is_smart) return false;
@@ -44,7 +44,7 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 	FilterExParams p = *pin;
 	memcpy(p.fg, s->fg, 16);
 	memcpy(p.bg, s->bg, 16);
-	if (!masked && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+	if (!masked && l->kind == LAYER_SMART) {
 		if (push_hist) layer_smart_add_filter(s, d->active, (int)k, filter_ex_name(k), &p, sizeof p);
 		return true;
 	}

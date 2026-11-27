@@ -117,7 +117,7 @@ Rect layer_text_rebuild(Session *s, Layer *l) {
 }
 
 static uint64_t insert_text_layer(Session *s, const TextData *td, bool push_hist) {
-	if (!s || !s->doc || !td || !cphoto_env_on("CPHOTO_TYPE_TOOL")) return 0;
+	if (!s || !s->doc || !td) return 0;
 	Document *d = s->doc;
 	Layer l;
 	char nm[96];
@@ -163,7 +163,7 @@ void layer_text_commit(Session *s, uint64_t layer_id, const char *label) {
 }
 
 bool layer_text_set(Session *s, int idx, const TextData *td, bool commit) {
-	if (!s || !s->doc || !td || !cphoto_env_on("CPHOTO_TYPE_TOOL")) return false;
+	if (!s || !s->doc || !td) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -184,7 +184,7 @@ bool layer_text_set(Session *s, int idx, const TextData *td, bool commit) {
 }
 
 bool layer_rasterize_text(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_TYPE_TOOL")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -205,7 +205,7 @@ void layer_shape_rebuild(const Document *d, Layer *l) {
 }
 
 bool layer_new_shape(Session *s, const ShapeData *sd, const char *name) {
-	if (!s || !s->doc || !sd || !cphoto_env_on("CPHOTO_SHAPES_TOOL")) return false;
+	if (!s || !s->doc || !sd) return false;
 	Document *d = s->doc;
 	Layer l;
 	char nm[96];
@@ -225,7 +225,7 @@ bool layer_new_shape(Session *s, const ShapeData *sd, const char *name) {
 }
 
 bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit) {
-	if (!s || !s->doc || !sd || !cphoto_env_on("CPHOTO_SHAPES_TOOL")) return false;
+	if (!s || !s->doc || !sd) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -246,7 +246,7 @@ bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit) {
 }
 
 bool layer_rasterize_shape(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SHAPES_TOOL")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -261,7 +261,7 @@ bool layer_rasterize_shape(Session *s, int idx) {
 }
 
 int doc_add_path(Session *s, const char *name) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return -1;
+	if (!s || !s->doc) return -1;
 	Document *d = s->doc;
 	if (d->npaths >= DOC_MAX_PATHS) return -1;
 	PathData *p = xcalloc(1, sizeof *p);
@@ -275,7 +275,7 @@ int doc_add_path(Session *s, const char *name) {
 }
 
 bool doc_delete_path(Session *s, int p_idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (p_idx < 0 || p_idx >= d->npaths) return false;
 	path_release(d->paths[p_idx]);
@@ -287,7 +287,7 @@ bool doc_delete_path(Session *s, int p_idx) {
 }
 
 bool path_add_anchor(Session *s, int p_idx, float ax, float ay, float ix, float iy, float ox, float oy, bool has_handles, bool smooth) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (p_idx < 0 || p_idx >= d->npaths) return false;
 	PathData *pd = doc_path_mut(d, p_idx);
@@ -309,7 +309,7 @@ bool path_add_anchor(Session *s, int p_idx, float ax, float ay, float ix, float 
 }
 
 bool path_close_subpath(Session *s, int p_idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
+	if (!s || !s->doc) return false;
 	PathData *pd = doc_path_mut(s->doc, p_idx);
 	if (!pd || pd->nsub <= 0) return false;
 	PathSubpath *sp = &pd->subs[pd->nsub - 1];
@@ -320,7 +320,7 @@ bool path_close_subpath(Session *s, int p_idx) {
 }
 
 bool path_move_anchor(Session *s, int p_idx, int sub, int pt, float ax, float ay, int handle_mode) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
+	if (!s || !s->doc) return false;
 	PathData *pd = doc_path_mut(s->doc, p_idx);
 	if (!pd || sub < 0 || sub >= pd->nsub) return false;
 	PathSubpath *sp = &pd->subs[sub];
@@ -342,7 +342,7 @@ bool path_move_anchor(Session *s, int p_idx, int sub, int pt, float ax, float ay
 }
 
 bool path_delete_anchor(Session *s, int p_idx, int sub, int pt) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
+	if (!s || !s->doc) return false;
 	PathData *pd = doc_path_mut(s->doc, p_idx);
 	if (!pd || sub < 0 || sub >= pd->nsub) return false;
 	PathSubpath *sp = &pd->subs[sub];
@@ -355,7 +355,7 @@ bool path_delete_anchor(Session *s, int p_idx, int sub, int pt) {
 }
 
 bool path_to_selection(Session *s, int p_idx, SelOp op, bool aa) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (p_idx < 0 || p_idx >= d->npaths || !d->paths[p_idx]) return false;
 	op_path_to_selection(d, d->paths[p_idx], op, aa);
@@ -366,7 +366,7 @@ bool path_to_selection(Session *s, int p_idx, SelOp op, bool aa) {
 }
 
 bool path_fill(Session *s, int p_idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
 	if (!l || layer_pixels_locked(l) || p_idx < 0 || p_idx >= d->npaths || !d->paths[p_idx]) return false;
@@ -378,7 +378,7 @@ bool path_fill(Session *s, int p_idx) {
 }
 
 bool path_stroke(Session *s, int p_idx, float width) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
 	if (!l || layer_pixels_locked(l) || p_idx < 0 || p_idx >= d->npaths || !d->paths[p_idx]) return false;

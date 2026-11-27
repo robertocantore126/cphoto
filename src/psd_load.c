@@ -464,7 +464,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	Document *d = doc_new(p->w, p->h, MODE_RGB, SAMPLE_U8, NULL, name);
 	doc_remove_layer(d, 0);
 	if (p->patt) psd_patterns_load(p->patt, p->patt_len, d); /* before any layer: effects paint with them */
-	bool real_groups = cphoto_env_on("CPHOTO_GROUPS");
+	bool real_groups = true;
 	bool *hidden = xcalloc((size_t)imax(p->nlayers, 1), sizeof(bool));
 	if (!real_groups) group_state(p, hidden, rep);
 	LoadBuf b = { 0 };
@@ -533,7 +533,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 		if (backing && pl->nch > 0) attach_lazy_layer(&l, backing, pl, pixels);
 		else ok = load_layer(p, pl, &l, &b, &in, pixels);
 		if (!ok) { snprintf(err, cap, "The pixels of layer %d (\"%s\") are damaged or use ZIP compression, which is not read yet.", i, pl->name); layer_free(&l); break; }
-		if (pl->smart && cphoto_env_on("CPHOTO_SMART_OBJECTS")) doc_layer_init_smart(d, &l);
+		if (pl->smart) doc_layer_init_smart(d, &l);
 		if ((pl->fx || pl->lrfx) && l.visible) layer_ensure_loaded(&l);
 		attach_psd_fx(pl, d, &l, rep);
 		doc_insert_layer(d, d->nlayers, &l);

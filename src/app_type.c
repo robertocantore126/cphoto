@@ -136,7 +136,7 @@ static void local_to_scr(const App *a, const TextData *td, float lx, float ly, d
 }
 
 bool app_type_press(App *a, int sx, int sy, int button, int mods) {
-	if (!cphoto_env_on("CPHOTO_TYPE_TOOL") || button != 0 || !a->s.doc) return false;
+	if (button != 0 || !a->s.doc) return false;
 	Tool t = a->s.tool;
 	if (t != TOOL_TYPE && t != TOOL_TYPE_VERT && t != TOOL_TYPE_MASK) {
 		if (g_type.editing) type_commit(a);

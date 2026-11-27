@@ -38,7 +38,7 @@ static bool hit_anchor(const App *a, const PathData *pd, double dx, double dy, i
 
 bool app_pen_press(App *a, int sx, int sy, int button, int mods) {
 	(void)mods;
-	if (!cphoto_env_on("CPHOTO_PEN_PATHS") || button != 0 || !a->s.doc || !is_pen_tool(a->s.tool)) return false;
+	if (button != 0 || !a->s.doc || !is_pen_tool(a->s.tool)) return false;
 	double dx, dy;
 	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
 	int pi = ensure_active_path(a);
@@ -134,7 +134,7 @@ static void draw_line_fb(Fb *fb, double x0, double y0, double x1, double y1, Col
 }
 
 void app_pen_draw_overlay(App *a) {
-	if (!cphoto_env_on("CPHOTO_PEN_PATHS") || !a->s.doc || a->s.doc->npaths <= 0) return;
+	if (!a->s.doc || a->s.doc->npaths <= 0) return;
 	if (!is_pen_tool(a->s.tool)) return;
 	int pi = iclamp(a->s.doc->active_path, 0, a->s.doc->npaths - 1);
 	const PathData *pd = a->s.doc->paths[pi];
@@ -171,7 +171,7 @@ void app_pen_draw_overlay(App *a) {
 }
 
 bool app_pen_options_bar(App *a, Rect bar, int x) {
-	if (!cphoto_env_on("CPHOTO_PEN_PATHS") || !is_pen_tool(a->s.tool)) return false;
+	if (!is_pen_tool(a->s.tool)) return false;
 	Ui *u = &a->ui;
 	int pi = a->s.doc && a->s.doc->npaths > 0 ? iclamp(a->s.doc->active_path, 0, a->s.doc->npaths - 1) : -1;
 	if (ui_text_button(u, uid("pn.sel", 0), gui_field_at(a, &x, bar, S(u, 96)), "Selection", false, pi >= 0))

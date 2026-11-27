@@ -45,7 +45,7 @@ static void prefs_path(wchar_t *out, size_t cap) {
 }
 
 void app_prefs_load(App *a) {
-	if (!cphoto_env_on("CPHOTO_PREFS") || g_pr_loaded) return;
+	if (g_pr_loaded) return;
 	g_pr_loaded = true;
 	g_pr.mem_gb = prefs_default_mem_gb();
 	wchar_t p[520];
@@ -94,7 +94,6 @@ void app_prefs_open(App *a, int tab) {
 }
 
 bool gui_dlg_prefs_live(App *a) {
-	if (!cphoto_env_on("CPHOTO_PREFS")) return false;
 	app_prefs_load(a);
 	Ui *u = &a->ui;
 	int w = S(u, 480), h = S(u, 280), y = 0;

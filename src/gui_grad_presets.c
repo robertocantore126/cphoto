@@ -252,7 +252,7 @@ void grad_apply_to_active_target(App *a, const FxGradient *src, bool commit) {
 		layer_adjust_set(&a->s, d->active, &next, commit);
 		return;
 	}
-	if (l && l->kind == LAYER_FILL && l->fill_kind == FILL_GRADIENT && cphoto_env_on("CPHOTO_FILL_LAYERS")) {
+	if (l && l->kind == LAYER_FILL && l->fill_kind == FILL_GRADIENT) {
 		Layer next = *l;
 		FxGradient *dst = &next.fill_grad;
 		int style = dst->style;

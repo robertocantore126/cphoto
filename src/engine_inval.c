@@ -25,13 +25,13 @@ static void mark_surface(Session *s, const Layer *l, const Surface *sf) {
 /* A layer whose effect is not bounded by its tiles: an adjustment edits everything below it, and a
  * pixel layer with a non-transparent default pixel covers the whole plane. */
 static bool unbounded(const Layer *l) {
-	return l->kind == LAYER_ADJUSTMENT || (l->kind == LAYER_FILL && cphoto_env_on("CPHOTO_FILL_LAYERS")) ||
+	return l->kind == LAYER_ADJUSTMENT || (l->kind == LAYER_FILL) ||
 		l->pixels.def[pf_channels(l->pixels.fmt) - 1] > 0;
 }
 
 void session_invalidate_layer(Session *s, const Layer *l) {
 	if (!s->doc) return;
-	if (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+	if (l->kind == LAYER_GROUP) {
 		for (int i = 0; i < s->doc->nlayers; i++)
 			if (s->doc->layers[i]->parent_id == l->id) session_invalidate_layer(s, s->doc->layers[i]);
 		if (!unbounded(l)) mark_surface(s, l, &l->mask);

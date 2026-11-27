@@ -180,7 +180,7 @@ static void hand_zoom_bar(App *a, Rect bar, const char *icon) {
 	if (ui_text_button(u, uid("opt.fit", 0), rect_xywh(x, (bar.y0 + bar.y1 - h) / 2, bw, h), "Fit Screen", false, a->s.doc != NULL))
 		app_command(a, "view.fit");
 	x += bw + S(u, 10);
-	bool nav = cphoto_env_on("CPHOTO_VIEW_NAV");
+	bool nav = true;
 	bool dummy = false, fill = false;
 	ui_disabled_push(u, !nav);
 	ui_checkbox(u, uid("opt.scrubby", 0), rect_xywh(x, bar.y0, S(u, 120), rect_h(bar)), "Scrubby Zoom", nav ? &a->scrubby_zoom : &dummy);
@@ -277,7 +277,7 @@ void gui_options_bar(App *a, Rect bar) {
 		hand_zoom_bar(a, bar, "hand");
 		break;
 	case TOOL_ROTATE_VIEW:
-		if (cphoto_env_on("CPHOTO_VIEW_NAV")) rotate_view_bar(a, bar);
+		if (true) rotate_view_bar(a, bar);
 		else preview_bar(a, bar, 4);
 		break;
 	case TOOL_ZOOM:

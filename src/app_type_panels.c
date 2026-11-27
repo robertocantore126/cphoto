@@ -90,7 +90,7 @@ static void commit_para_edit(App *a, const TextPara *pa, uint32_t mask, bool ver
 
 bool app_type_options_bar(App *a, Rect bar, int x) {
 	Tool t = a->s.tool;
-	if (!cphoto_env_on("CPHOTO_TYPE_TOOL") || (t != TOOL_TYPE && t != TOOL_TYPE_VERT && t != TOOL_TYPE_MASK)) return false;
+	if ((t != TOOL_TYPE && t != TOOL_TYPE_VERT && t != TOOL_TYPE_MASK)) return false;
 	type_init_defaults(a);
 	Ui *u = &a->ui;
 	TextRun st; TextPara pa; TextData td;

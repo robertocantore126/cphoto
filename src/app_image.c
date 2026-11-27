@@ -281,27 +281,27 @@ bool app_extra_command(App *a, const char *id) {
 		return true;
 	}
 	if (!strcmp(id, "layer.new.group")) {
-		if (a->s.doc && cphoto_env_on("CPHOTO_GROUPS")) { a->dialog = 18; a->dlg_readonly = false; a->ui.focus = 0; }
+		if (a->s.doc) { a->dialog = 18; a->dlg_readonly = false; a->ui.focus = 0; }
 		return true;
 	}
 	if (!strcmp(id, "layer.layerStyle.globalLight")) {
-		if (a->s.doc && cphoto_env_on("CPHOTO_GLOBAL_LIGHT")) { a->dialog = 21; a->dlg_readonly = false; a->ui.focus = 0; }
+		if (a->s.doc) { a->dialog = 21; a->dlg_readonly = false; a->ui.focus = 0; }
 		return true;
 	}
 	if (!strcmp(id, "layer.layerStyle.scaleEffects")) {
-		if (a->s.doc && cphoto_env_on("CPHOTO_FX_CMDS")) { a->dialog = 22; a->dlg_readonly = false; a->ui.focus = 0; }
+		if (a->s.doc) { a->dialog = 22; a->dlg_readonly = false; a->ui.focus = 0; }
 		return true;
 	}
 	if (!strcmp(id, "layer.newFillLayer.solidColor")) {
-		if (a->s.doc && cphoto_env_on("CPHOTO_FILL_LAYERS")) { a->dialog = 19; a->dlg_readonly = false; a->ui.focus = 0; }
+		if (a->s.doc) { a->dialog = 19; a->dlg_readonly = false; a->ui.focus = 0; }
 		return true;
 	}
 	if (!strcmp(id, "layer.newFillLayer.gradient")) {
-		if (a->s.doc && cphoto_env_on("CPHOTO_FILL_LAYERS")) app_open_tone_dialog(a, 23);
+		if (a->s.doc) app_open_tone_dialog(a, 23);
 		return true;
 	}
 	if (!strcmp(id, "layer.newFillLayer.pattern")) {
-		if (a->s.doc && cphoto_env_on("CPHOTO_FILL_LAYERS")) { a->dialog = 20; a->dlg_readonly = false; a->ui.focus = 0; }
+		if (a->s.doc) { a->dialog = 20; a->dlg_readonly = false; a->ui.focus = 0; }
 		return true;
 	}
 	if (!strcmp(id, "image.adjustments.shadowsHighlights")) { app_open_tone_dialog(a, 24); return true; }
@@ -310,8 +310,8 @@ bool app_extra_command(App *a, const char *id) {
 	if (!strcmp(id, "image.adjustments.replaceColor")) { app_open_tone_dialog(a, 27); return true; }
 	if (app_smart_command(a, id)) return true;
 	if (app_guides_command(a, id)) return true;
-	if (!strcmp(id, "edit.keyboardShortcuts") && cphoto_env_on("CPHOTO_SHORTCUTS")) { app_shortcuts_open(a); return true; }
-	if (!strncmp(id, "edit.preferences.", 17) && cphoto_env_on("CPHOTO_PREFS")) {
+	if (!strcmp(id, "edit.keyboardShortcuts")) { app_shortcuts_open(a); return true; }
+	if (!strncmp(id, "edit.preferences.", 17)) {
 		int tab = !strcmp(id, "edit.preferences.interface") ? 1 : (!strcmp(id, "edit.preferences.performance") ? 2 : 0);
 		app_prefs_open(a, tab);
 		return true;
@@ -340,9 +340,9 @@ bool app_extra_key(App *a, int vk, int mods) {
 	if (app_search_key(a, vk, mods)) return true;
 	bool ctrl = (mods & KMOD_CTRL) != 0, shift = (mods & KMOD_SHIFT) != 0, alt = (mods & KMOD_ALT) != 0;
 	if (app_shortcuts_dispatch(a, vk, mods)) return true;
-	if (ctrl && !shift && !alt && vk == 'R' && cphoto_env_on("CPHOTO_RULERS_GUIDES")) { app_command(a, "view.rulers"); return true; }
-	if (ctrl && !shift && !alt && vk == 'K' && cphoto_env_on("CPHOTO_PREFS")) { app_command(a, "edit.preferences.general"); return true; }
-	if (ctrl && shift && alt && vk == 'K' && cphoto_env_on("CPHOTO_SHORTCUTS")) { app_command(a, "edit.keyboardShortcuts"); return true; }
+	if (ctrl && !shift && !alt && vk == 'R') { app_command(a, "view.rulers"); return true; }
+	if (ctrl && !shift && !alt && vk == 'K') { app_command(a, "edit.preferences.general"); return true; }
+	if (ctrl && shift && alt && vk == 'K') { app_command(a, "edit.keyboardShortcuts"); return true; }
 	if (app_transform_key(a, vk, mods)) return true;
 	if (app_crop_key(a, vk, mods)) return true;
 	if (ctrl && !shift && !alt && vk == 'G') { app_command(a, "layer.groupLayers"); return true; }
@@ -384,7 +384,7 @@ bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, 
 		app_command(a, "edit.freeTransform");
 		return true;
 	}
-	if (button == 2 && cphoto_env_on("CPHOTO_CONTEXT_MENU")) {
+	if (button == 2) {
 		a->gesture = GESTURE_NONE;
 		app_canvas_context_menu(a, sx, sy);
 		return true;

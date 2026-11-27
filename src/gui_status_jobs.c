@@ -110,7 +110,7 @@ void gui_status_bar_real(App *a, Rect r) {
 }
 
 void app_post_toast(App *a, const char *title, const char *body, bool error) {
-	if (!a || !cphoto_env_on("CPHOTO_STATUS_JOBS")) return;
+	if (!a) return;
 	for (int i = 0; i < 3; i++) {
 		if (!a->toasts[i].active) {
 			AppToast *t = &a->toasts[i];
@@ -133,7 +133,6 @@ void app_post_toast(App *a, const char *title, const char *body, bool error) {
 }
 
 void app_draw_toasts(App *a) {
-	if (!cphoto_env_on("CPHOTO_STATUS_JOBS")) return;
 	Ui *u = &a->ui;
 	double tnow = now_ms();
 	int tw = S(u, 280), th = S(u, 52), gap = S(u, 8);

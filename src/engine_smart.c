@@ -107,7 +107,7 @@ void layer_smart_offset(Layer *l, int dx, int dy) {
 }
 
 bool layer_smart_transform_quad(Session *s, Layer *l, const double src_rect[4], const double quad[4][2]) {
-	if (!s || !s->doc || !l || l->kind != LAYER_SMART || !l->smart || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc || !l || l->kind != LAYER_SMART || !l->smart) return false;
 	Homography h;
 	if (!homography_rect_to_quad(src_rect, quad, &h)) return false;
 	SmartData *sd = layer_smart_mut(l);
@@ -128,7 +128,7 @@ static void refresh_and_inval(Session *s, Layer *l, Rect old_b, const char *hist
 }
 
 bool layer_convert_to_smart(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -143,7 +143,7 @@ bool layer_convert_to_smart(Session *s, int idx) {
 }
 
 bool layer_new_smart_via_copy(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *src = doc_layer_mut(d, idx);
@@ -159,7 +159,7 @@ bool layer_new_smart_via_copy(Session *s, int idx) {
 }
 
 bool layer_smart_reset_transform(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -182,7 +182,7 @@ bool layer_smart_reset_transform(Session *s, int idx) {
 }
 
 bool layer_rasterize_smart(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -242,7 +242,7 @@ static bool load_smart_image(const wchar_t *path, const Document *ref_doc, Smart
 }
 
 bool session_open_as_smart_object(Session *s, const wchar_t *path) {
-	if (!s || !path || !path[0] || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !path || !path[0]) return false;
 	SmartData *sd = NULL;
 	if (!load_smart_image(path, NULL, &sd)) return false;
 	char name[96] = "Smart Object";
@@ -261,7 +261,7 @@ bool session_open_as_smart_object(Session *s, const wchar_t *path) {
 }
 
 bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path) {
-	if (!s || !s->doc || !path || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc || !path) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -293,7 +293,7 @@ bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path) {
 }
 
 bool layer_smart_export_contents(Session *s, int idx, const wchar_t *path) {
-	if (!s || !s->doc || !path || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc || !path) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	const Layer *l = d->layers[idx];
@@ -316,7 +316,7 @@ bool layer_smart_export_contents(Session *s, int idx, const wchar_t *path) {
 }
 
 bool layer_smart_add_filter(Session *s, int idx, int kind, const char *name, const void *params_ex, size_t params_sz) {
-	if (!s || !s->doc || !params_ex || params_sz > SMART_PARAM_BYTES || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc || !params_ex || params_sz > SMART_PARAM_BYTES) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -336,7 +336,7 @@ bool layer_smart_add_filter(Session *s, int idx, int kind, const char *name, con
 }
 
 bool layer_smart_set_filter(Session *s, int idx, int f_idx, const void *params_ex, size_t params_sz) {
-	if (!s || !s->doc || !params_ex || params_sz > SMART_PARAM_BYTES || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc || !params_ex || params_sz > SMART_PARAM_BYTES) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -351,7 +351,7 @@ bool layer_smart_set_filter(Session *s, int idx, int f_idx, const void *params_e
 }
 
 bool layer_smart_set_filter_blend(Session *s, int idx, int f_idx, BlendMode blend, float opacity) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -366,7 +366,7 @@ bool layer_smart_set_filter_blend(Session *s, int idx, int f_idx, BlendMode blen
 }
 
 bool layer_smart_toggle_filter(Session *s, int idx, int f_idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -380,7 +380,7 @@ bool layer_smart_toggle_filter(Session *s, int idx, int f_idx) {
 }
 
 bool layer_smart_toggle_all_filters(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -394,7 +394,7 @@ bool layer_smart_toggle_all_filters(Session *s, int idx) {
 }
 
 bool layer_smart_delete_filter(Session *s, int idx, int f_idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -409,7 +409,7 @@ bool layer_smart_delete_filter(Session *s, int idx, int f_idx) {
 }
 
 bool layer_smart_clear_filters(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -423,7 +423,7 @@ bool layer_smart_clear_filters(Session *s, int idx) {
 }
 
 bool layer_smart_delete_filter_mask(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -438,7 +438,7 @@ bool layer_smart_delete_filter_mask(Session *s, int idx) {
 }
 
 bool layer_smart_toggle_filter_mask(Session *s, int idx) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
@@ -452,7 +452,7 @@ bool layer_smart_toggle_filter_mask(Session *s, int idx) {
 }
 
 bool layer_smart_preview_filter(Session *s, int idx, int *f_idx_io, int kind, const char *name, const void *params_ex, size_t params_sz) {
-	if (!s || !s->doc || !f_idx_io || !params_ex || params_sz > SMART_PARAM_BYTES || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!s || !s->doc || !f_idx_io || !params_ex || params_sz > SMART_PARAM_BYTES) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);

@@ -198,7 +198,7 @@ static void pen_point(HWND hwnd, const POINTER_PEN_INFO *pi, double *x, double *
 	*x = p.x;
 	*y = p.y;
 	*pressure = (pi->penMask & PEN_MASK_PRESSURE) ? pi->pressure / 1024.0f : 1.0f;
-	if (cphoto_env_on("CPHOTO_PEN_INK")) {
+	{
 		g_app.pen_tilt_x = (pi->penMask & PEN_MASK_TILT_X) ? (float)pi->tiltX / 90.0f : 0.0f;
 		g_app.pen_tilt_y = (pi->penMask & PEN_MASK_TILT_Y) ? (float)pi->tiltY / 90.0f : 0.0f;
 		g_app.pen_rotation = (pi->penMask & PEN_MASK_ROTATION) ? (float)pi->rotation : 0.0f;
@@ -209,7 +209,6 @@ static void pen_point(HWND hwnd, const POINTER_PEN_INFO *pi, double *x, double *
 }
 
 static void pen_sync_eraser(const POINTER_PEN_INFO *pi) {
-	if (!cphoto_env_on("CPHOTO_PEN_INK")) return;
 	bool eraser = (pi->penFlags & (PEN_FLAG_INVERTED | PEN_FLAG_ERASER)) != 0;
 	if (eraser) app_tool_swap_begin(&g_app, TOOL_SWAP_PEN_ERASER, TOOL_ERASER);
 	else app_tool_swap_end(&g_app, TOOL_SWAP_PEN_ERASER);
@@ -230,7 +229,7 @@ static LRESULT handle_pointer(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	u->my = (int)y;
 	if (msg == WM_POINTERDOWN) {
 		bool barrel = (pi.penFlags & PEN_FLAG_BARREL) != 0;
-		if (barrel && cphoto_env_on("CPHOTO_PEN_INK")) {
+		if (barrel) {
 			if (app_canvas_press(&g_app, (int)x, (int)y, 2, pr, key_mods(), true)) {
 				g_pen_ui = true;
 				paint_now(hwnd);

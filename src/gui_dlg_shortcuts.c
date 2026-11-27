@@ -91,7 +91,6 @@ static void fmt_key(int vk, int mods, char *out, size_t cap) {
 }
 
 bool app_shortcuts_dispatch(App *a, int vk, int mods) {
-	if (!cphoto_env_on("CPHOTO_SHORTCUTS")) return false;
 	sc_load();
 	if (g_sc_rec && a->dialog == 29) {
 		if (vk != VK_CONTROL && vk != VK_SHIFT && vk != VK_MENU) {

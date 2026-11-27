@@ -38,7 +38,6 @@ static bool pick_export_smart_path(App *a, wchar_t *out, size_t cap) {
 
 int app_smart_filter_subrows(const Layer *l) {
 	if (!l || l->kind != LAYER_SMART || !l->smart || l->smart->n_filters <= 0) return 0;
-	if (!cphoto_env_on("CPHOTO_SMART_OBJECTS")) return 0;
 	return 1 + (l->smart->filters_expanded ? l->smart->n_filters : 0);
 }
 
@@ -99,7 +98,6 @@ void app_draw_smart_dialog(App *a) {
 
 int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int layer_index, const Layer *l) {
 	if (!l || l->kind != LAYER_SMART || !l->smart || l->smart->n_filters <= 0) return 0;
-	if (!cphoto_env_on("CPHOTO_SMART_OBJECTS")) return 0;
 	Ui *u = &a->ui;
 	Session *s = &a->s;
 	int sh = S(u, LAYER_SUBROW_H), total_h = 0;
@@ -148,7 +146,7 @@ int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int laye
 }
 
 bool app_smart_command(App *a, const char *id) {
-	if (!a || !id || !cphoto_env_on("CPHOTO_SMART_OBJECTS")) return false;
+	if (!a || !id) return false;
 	if (!strcmp(id, "file.openAsSmartObject")) {
 		wchar_t path[MAX_PATH];
 		if (pick_open_smart_path(a, path, MAX_PATH) && session_open_as_smart_object(&a->s, path))

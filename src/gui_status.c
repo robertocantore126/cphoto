@@ -8,7 +8,7 @@
 #define TO_DOC_Y app_to_doc_y
 
 void gui_status_bar(App *a, Rect r) {
-	if (cphoto_env_on("CPHOTO_STATUS_JOBS")) { gui_status_bar_real(a, r); return; }
+	{ gui_status_bar_real(a, r); return; }
 	Ui *u = &a->ui;
 	Session *s = &a->s;
 	fill_rect(&u->fb, r, u->t.chrome);

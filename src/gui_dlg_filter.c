@@ -31,7 +31,7 @@ void gui_dlg_filter_apply(App *a) {
 		return;
 	}
 	Surface *sf = masked ? &l->mask : &l->pixels;
-	if (!masked && l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS")) {
+	if (!masked && l->kind == LAYER_SMART) {
 		FilterExParams ep;
 		filter_ex_defaults((FilterKind)a->filter, &ep);
 		ep.base = filter_params(a);

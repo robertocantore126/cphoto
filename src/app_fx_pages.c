@@ -75,7 +75,6 @@ static bool blend_if_range_row(Ui *u, uint32_t id, const char *label, int x, int
 }
 
 bool app_fx_draw_advanced_blending(App *a, Layer *l, int rx, int *ry, int rw) {
-	if (!cphoto_env_on("CPHOTO_BLEND_OPTIONS")) return false;
 	Ui *u = &a->ui;
 	bool ch = false;
 	static const char *ko_items[] = { "None", "Shallow", "Deep" };
@@ -97,7 +96,7 @@ bool app_fx_draw_advanced_blending(App *a, Layer *l, int rx, int *ry, int rw) {
 
 bool app_fx_draw_pattern_overlay(App *a, FxEffect *e, int x, int *y, int w) {
 	Ui *u = &a->ui;
-	if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) {
+	if (false) {
 		draw_text(&u->fb, rect_xywh(x, *y, w, S(u, 24)), "Pattern Overlay off (CPHOTO_PATTERN_OVERLAY=0).", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 		return false;
 	}
@@ -119,7 +118,7 @@ bool app_fx_draw_pattern_overlay(App *a, FxEffect *e, int x, int *y, int w) {
 bool app_fx_draw_stroke_fill(App *a, FxEffect *e, int x, int *y, int w) {
 	Ui *u = &a->ui;
 	bool ch = false;
-	if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) {
+	if (false) {
 		if (app_fx_color_row(a, uid("fx.st.cl", 0), "Color", x, y, w, e->rgb)) { e->has_grad = false; e->fill_type = 0; ch = true; }
 		return ch;
 	}
@@ -191,7 +190,6 @@ bool app_fx_contour_row(Ui *u, uint32_t id, const char *label, int x, int *y, Fx
 }
 
 bool app_fx_draw_bevel_extra(App *a, FxEffect *e, int x, int *y, int w) {
-	if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return false;
 	Ui *u = &a->ui;
 	bool ch = false;
 	ch |= app_fx_contour_row(u, uid("fx.bv.cnt", 0), "Gloss Contour", x, y, &e->gloss);
@@ -220,7 +218,7 @@ bool app_fx_draw_bevel_extra(App *a, FxEffect *e, int x, int *y, int w) {
 }
 
 bool app_fx_draw_global_light_chk(App *a, FxEffect *e, int x, int *y, int w) {
-	if (!cphoto_env_on("CPHOTO_GLOBAL_LIGHT") || !a->s.doc) return false;
+	if (!a->s.doc) return false;
 	Ui *u = &a->ui;
 	int fh = S(u, 22);
 	bool ch = ui_checkbox(u, uid("fx.gl.use", e->kind), rect_xywh(x, *y, w, fh), "Use Global Light", &e->use_global_light);

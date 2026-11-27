@@ -73,7 +73,7 @@ static float blend_if_ramp(float v, uint8_t b0, uint8_t b1, uint8_t w0, uint8_t 
 }
 
 static void apply_blend_if(const Layer *l, const float *dst, float *src, size_t n) {
-	if (layer_blend_if_is_default(l) || !cphoto_env_on("CPHOTO_BLEND_OPTIONS")) return;
+	if (layer_blend_if_is_default(l)) return;
 	for (size_t i = 0; i < n; i++) {
 		float *s = src + i * 4;
 		if (s[3] <= 0.0f) continue;
@@ -220,7 +220,7 @@ int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, in
 		if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) continue;
 		if (l->opacity * l->fill_opacity < 1.0f) continue;
 		if (l->kind == LAYER_FILL) {
-			if (l->fill_kind == FILL_SOLID && l->fill_rgb[3] >= 1.0f && cphoto_env_on("CPHOTO_FILL_LAYERS")) {
+			if (l->fill_kind == FILL_SOLID && l->fill_rgb[3] >= 1.0f) {
 				PC_COUNT(C_LAYERS_COVERED, li); res = li; break;
 			}
 			continue;
@@ -345,7 +345,7 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	} else if (clipped) {
 		for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= base_alpha[i];
 	}
-	if (l->knockout != 0 && cphoto_env_on("CPHOTO_BLEND_OPTIONS"))
+	if (l->knockout != 0)
 		apply_knockout(out, l->knockout == 1 ? knock_shallow : knock_deep, grp, n, l->opacity);
 	apply_blend_if(l, out, grp, n);
 	blend_src(out, grp, w, h, r, l->blend, l->opacity * l->fill_opacity);
@@ -364,7 +364,7 @@ static void compose_source_finish(const Layer *l, int w, int h, Rect r, float *o
 	} else if (clipped) {
 		for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
 	}
-	if (l->knockout != 0 && cphoto_env_on("CPHOTO_BLEND_OPTIONS"))
+	if (l->knockout != 0)
 		apply_knockout(out, l->knockout == 1 ? knock_shallow : knock_deep, src, n, l->opacity);
 	if (opacity > 0.0f) {
 		apply_blend_if(l, out, src, n);
@@ -478,7 +478,7 @@ static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rec
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
 	float *src = scratch_get(1, n * 4);
-	bool mask_fx = l->mask_hides_fx && cphoto_env_on("CPHOTO_BLEND_OPTIONS");
+	bool mask_fx = l->mask_hides_fx;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
 	bool use_sub = !has_fx && l->knockout == 0 && g_layer_subrect;
 	Rect sr = use_sub ? layer_subrect(l, r, lr, masked) : r;
@@ -702,12 +702,12 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			if (kt0) PC_COUNT(C_KIND_ADJ_TICKS, (int64_t)(plat_ticks() - kt0));
 			continue;
 		}
-		if (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+		if (l->kind == LAYER_GROUP) {
 			compose_group_layer(d, l, li, r, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded, depth);
 			if (kt0) PC_COUNT(C_KIND_GROUP_TICKS, (int64_t)(plat_ticks() - kt0));
 			continue;
 		}
-		if (l->kind == LAYER_FILL && !cphoto_env_on("CPHOTO_FILL_LAYERS")) continue;
+		if (l->kind == LAYER_FILL && false) continue;
 		compose_raster_layer(l, d, lr, r, out, knock_shallow, knock_deep, masked, cov, cov_ready, l->clipped && base_loaded, base_alpha, &base_loaded);
 		if (kt0) PC_COUNT(kind_tick_counter(l->kind), (int64_t)(plat_ticks() - kt0));
 	}

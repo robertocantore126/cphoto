@@ -5,7 +5,7 @@
 static int g_hist_scroll;
 
 void gui_panel_history(App *a, Rect body) {
-	if (cphoto_env_on("CPHOTO_PANELS_REAL")) { gui_panels_real_history(a, body); return; }
+	{ gui_panels_real_history(a, body); return; }
 	Ui *u = &a->ui;
 	Session *s = &a->s;
 	if (!s->doc) return;

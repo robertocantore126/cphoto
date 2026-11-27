@@ -48,7 +48,7 @@ static float ref_blend_if_ramp(float v, uint8_t b0, uint8_t b1, uint8_t w0, uint
 }
 
 static void ref_apply_blend_if(const Layer *l, const float *dst, float *src, size_t n) {
-	if (layer_blend_if_is_default(l) || !cphoto_env_on("CPHOTO_BLEND_OPTIONS")) return;
+	if (layer_blend_if_is_default(l)) return;
 	for (size_t i = 0; i < n; i++) {
 		float *s = src + i * 4;
 		if (s[3] <= 0.0f) continue;
@@ -159,7 +159,7 @@ static void ref_source_finish(const Layer *l, int w, int h, Rect r, float *out, 
 	} else if (clipped) {
 		for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= base_alpha[i];
 	}
-	if (l->knockout != 0 && cphoto_env_on("CPHOTO_BLEND_OPTIONS"))
+	if (l->knockout != 0)
 		ref_apply_knockout(out, l->knockout == 1 ? knock_shallow : knock_deep, src, n, l->opacity);
 	if (opacity > 0.0f) {
 		ref_apply_blend_if(l, out, src, n);
@@ -215,7 +215,7 @@ static void ref_compose_group(const Document *d, const Layer *l, Rect r, int lev
 	} else if (clipped) {
 		for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= base_alpha[i];
 	}
-	if (l->knockout != 0 && cphoto_env_on("CPHOTO_BLEND_OPTIONS"))
+	if (l->knockout != 0)
 		ref_apply_knockout(out, l->knockout == 1 ? knock_shallow : knock_deep, grp, n, l->opacity);
 	ref_apply_blend_if(l, out, grp, n);
 	ref_blend_buf(out, grp, w, h, r, l->blend, l->opacity * l->fill_opacity);
@@ -228,7 +228,7 @@ static void ref_compose_raster(const Layer *l, const Document *d, Rect lr, Rect 
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
 	float *src = pc_alloc(n * 4 * sizeof(float), MEM_SCRATCH);
-	bool mask_fx = l->mask_hides_fx && cphoto_env_on("CPHOTO_BLEND_OPTIONS");
+	bool mask_fx = l->mask_hides_fx;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
 	if (has_fx && l->fx_stack->next > 0)
 		ref_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, level, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, out);
@@ -317,11 +317,11 @@ static void ref_compose_list(const Document *d, uint64_t parent_id, Rect r, int 
 			}
 			continue;
 		}
-		if (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+		if (l->kind == LAYER_GROUP) {
 			ref_compose_group(d, l, r, level, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded, depth);
 			continue;
 		}
-		if (l->kind == LAYER_FILL && !cphoto_env_on("CPHOTO_FILL_LAYERS")) continue;
+		if (l->kind == LAYER_FILL && false) continue;
 		ref_compose_raster(l, d, lr, r, level, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded);
 	}
 	pc_free(cov);

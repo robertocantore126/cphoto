@@ -191,7 +191,7 @@ static void fit_straightened_frame(double w, double h, double cw, double ch, dou
 }
 
 bool app_crop_pending(const App *a) {
-	return cphoto_env_on("CPHOTO_CROP") && a->s.tool == TOOL_CROP && a->s.doc && g_crop.frame == CROP_FRAME_EDITED && g_crop.doc_id == a->s.doc->id;
+	return a->s.tool == TOOL_CROP && a->s.doc && g_crop.frame == CROP_FRAME_EDITED && g_crop.doc_id == a->s.doc->id;
 }
 
 void app_crop_cancel(App *a) {
@@ -203,7 +203,7 @@ void app_crop_cancel(App *a) {
 }
 
 bool app_crop_commit(App *a) {
-	if (!a || !a->s.doc || !frame_shown() || !cphoto_env_on("CPHOTO_CROP")) return false;
+	if (!a || !a->s.doc || !frame_shown()) return false;
 	int x0 = (int)llround(g_crop.rect[0]), y0 = (int)llround(g_crop.rect[1]);
 	int x1 = (int)llround(g_crop.rect[2]), y1 = (int)llround(g_crop.rect[3]);
 	if (x1 <= x0 || y1 <= y0) return false;
@@ -223,7 +223,7 @@ bool app_crop_commit(App *a) {
 }
 
 void app_crop_sync(App *a) {
-	if (!cphoto_env_on("CPHOTO_CROP") || !a->s.doc) { g_crop.frame = CROP_FRAME_NONE; return; }
+	if (!a->s.doc) { g_crop.frame = CROP_FRAME_NONE; return; }
 	if (a->s.tool != TOOL_CROP) {
 		if (g_crop.frame == CROP_FRAME_EDITED && g_crop.doc_id == a->s.doc->id) app_crop_commit(a);
 		else g_crop.frame = CROP_FRAME_NONE;
@@ -238,7 +238,7 @@ void app_crop_sync(App *a) {
 }
 
 bool app_crop_options_bar(App *a, Rect bar, int x) {
-	if (a->s.tool != TOOL_CROP || !cphoto_env_on("CPHOTO_CROP")) return false;
+	if (a->s.tool != TOOL_CROP) return false;
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
 	int bh = S(u, 26), cy = (bar.y0 + bar.y1 - bh) / 2;
@@ -285,7 +285,7 @@ bool app_crop_options_bar(App *a, Rect bar, int x) {
 }
 
 bool app_crop_press(App *a, int sx, int sy, int button, int mods) {
-	if (a->s.tool != TOOL_CROP || !a->s.doc || button != 0 || !cphoto_env_on("CPHOTO_CROP")) return false;
+	if (a->s.tool != TOOL_CROP || !a->s.doc || button != 0) return false;
 	double dx, dy;
 	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
 	g_crop.dismissed_doc_id = 0;
@@ -446,7 +446,7 @@ static void draw_crop_guides(Fb *fb, const double sq[4][2], float sc) {
 }
 
 void app_crop_draw(App *a) {
-	if (a->s.tool != TOOL_CROP || !a->s.doc || !frame_shown() || !cphoto_env_on("CPHOTO_CROP")) return;
+	if (a->s.tool != TOOL_CROP || !a->s.doc || !frame_shown()) return;
 	Fb *fb = &a->ui.fb;
 	float sc = a->ui.sc;
 	double q[4][2], sq[4][2], cx, cy, scx, scy;
@@ -454,7 +454,7 @@ void app_crop_draw(App *a) {
 	rect_center(g_crop.rect, &cx, &cy);
 	for (int i = 0; i < 4; i++) app_doc_to_scr(a, q[i][0], q[i][1], &sq[i][0], &sq[i][1]);
 	app_doc_to_scr(a, cx, cy, &scx, &scy);
-	double va = cphoto_env_on("CPHOTO_VIEW_NAV") ? a->view_angle * (180.0 / M_PI) : 0.0;
+	double va = true ? a->view_angle * (180.0 / M_PI) : 0.0;
 	dim_outside_quad(fb, rect_isect(a->canvas_r, rect_make(0, 0, fb->w, fb->h)),
 		scx, scy, (g_crop.rect[2] - g_crop.rect[0]) * 0.5 * a->zoom,
 		(g_crop.rect[3] - g_crop.rect[1]) * 0.5 * a->zoom, g_crop.angle + va);
@@ -476,7 +476,7 @@ void app_crop_draw(App *a) {
 }
 
 bool app_crop_key(App *a, int vk, int mods) {
-	if (a->s.tool != TOOL_CROP || !a->s.doc || !cphoto_env_on("CPHOTO_CROP")) return false;
+	if (a->s.tool != TOOL_CROP || !a->s.doc) return false;
 	if (vk == VK_RETURN && frame_shown()) { app_crop_commit(a); return true; }
 	if (vk == VK_ESCAPE && frame_shown()) { app_crop_cancel(a); return true; }
 	if ((mods & (KMOD_CTRL | KMOD_ALT)) || !frame_shown()) return false;
@@ -499,7 +499,7 @@ bool app_crop_key(App *a, int vk, int mods) {
 }
 
 LPCWSTR app_crop_cursor(App *a) {
-	if (a->s.tool != TOOL_CROP || !frame_shown() || !cphoto_env_on("CPHOTO_CROP")) return NULL;
+	if (a->s.tool != TOOL_CROP || !frame_shown()) return NULL;
 	if (g_crop.straighten_armed || (a->ui.mods & KMOD_CTRL)) return IDC_CROSS;
 	int hx = 0, hy = 0;
 	double mx, my;

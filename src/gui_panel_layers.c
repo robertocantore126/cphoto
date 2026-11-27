@@ -31,15 +31,15 @@ static void draw_thumb(App *a, Rect r, const Layer *l) {
 		PC_ZONE_END();
 		return;
 	}
-	if (l->kind == LAYER_TEXT && cphoto_env_on("CPHOTO_TYPE_TOOL")) {
+	if (l->kind == LAYER_TEXT) {
 		fill_rect(&u->fb, r, u->t.field);
 		stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);
 		ui_icon(u, "type", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, imin(rect_w(r), rect_h(r)) * 2 / 3, u->t.text);
 		PC_ZONE_END();
 		return;
 	}
-	bool is_smart = l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS");
-	bool is_shape = l->kind == LAYER_SHAPE && cphoto_env_on("CPHOTO_SHAPES_TOOL");
+	bool is_smart = l->kind == LAYER_SMART;
+	bool is_shape = l->kind == LAYER_SHAPE;
 	if (l->kind != LAYER_RASTER && !is_smart && !is_shape) { /* an adjustment layer has no pixels to show, only its kind */
 		fill_rect(&u->fb, r, u->t.field);
 		stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);
@@ -93,8 +93,8 @@ static int hash_find(const Document *d, uint64_t id) {
 }
 
 static bool row_passes_filter(const App *a, const Layer *l) {
-	if (a->layer_filter == 0 || !cphoto_env_on("CPHOTO_LAYER_FILTER")) return true;
-	bool is_px = l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"));
+	if (a->layer_filter == 0) return true;
+	bool is_px = l->kind == LAYER_RASTER || (l->kind == LAYER_SMART);
 	if (a->layer_filter == 1 && !is_px) return false;
 	if (a->layer_filter == 2 && l->kind != LAYER_ADJUSTMENT) return false;
 	if (a->layer_filter == 3 && l->kind != LAYER_GROUP) return false;
@@ -117,7 +117,7 @@ static void vis_compute(const App *a, const Document *d, int rh, int srh) {
 		while (g_hidx[h] >= 0) h = (h + 1) & (g_hcap - 1);
 		g_hidx[h] = i;
 	}
-	bool groups = cphoto_env_on("CPHOTO_GROUPS");
+	bool groups = true;
 	int total = 0;
 	for (int i = 0; i < n; i++) {
 		bool v = row_passes_filter(a, d->layers[i]);
@@ -153,7 +153,7 @@ static void toggle_eye_or_solo(App *a, int i) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
 	Document *d = s->doc;
-	if ((u->mods & KMOD_ALT) && cphoto_env_on("CPHOTO_LAYER_SOLO")) {
+	if ((u->mods & KMOD_ALT)) {
 		bool other_vis = false;
 		for (int k = 0; k < d->nlayers; k++)
 			if (k != i && d->layers[k]->visible) { other_vis = true; break; }
@@ -173,7 +173,7 @@ static void handle_fx_badge_drop(App *a, int dst) {
 	int src = a->fx_drag_src;
 	a->fx_drag_src = -1;
 	if (!d || src < 0 || src >= d->nlayers || dst < 0 || dst >= d->nlayers || src == dst) return;
-	if ((d->layers[dst]->kind != LAYER_RASTER && !(d->layers[dst]->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))) ||
+	if ((d->layers[dst]->kind != LAYER_RASTER && !(d->layers[dst]->kind == LAYER_SMART)) ||
 		!d->layers[src]->fx || d->layers[src]->fx->n <= 0) return;
 	Layer *dl = doc_layer_mut(d, dst);
 	layer_fx_assign(dl, d->layers[src]->fx);
@@ -198,20 +198,20 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	if (layer_is_selected(d, i)) fill_rect(&u->fb, row, u->t.row_selected);
 	else if (hov) fill_rect(&u->fb, row, u->t.hover);
 	if (a->fx_drag_src >= 0 && hov && i != a->fx_drag_src &&
-		(l->kind == LAYER_RASTER || (l->kind == LAYER_SMART && cphoto_env_on("CPHOTO_SMART_OBJECTS"))) &&
-		cphoto_env_on("CPHOTO_FX_CMDS")) {
+		(l->kind == LAYER_RASTER || (l->kind == LAYER_SMART)) &&
+		true) {
 		stroke_rrect(&u->fb, row, 0, 1.5f, u->t.accent);
 		if (u->released) handle_fx_badge_drop(a, i);
 	}
 	Rect eye = rect_xywh(row.x0 + S(u, 6), row.y0 + (rh - S(u, 24)) / 2, S(u, 24), S(u, 24));
 	if (ui_icon_button(u, uid("lp.eye", (int)l->id), eye, l->visible ? "eye" : "eye-off", false, true)) toggle_eye_or_solo(a, i);
-	int depth_off = cphoto_env_on("CPHOTO_GROUPS") ? (g_vis_valid && cphoto_env_on("CPHOTO_UI_LAYERS_CACHE") ? (int)g_depth[i] : doc_layer_depth(d, i)) * S(u, 14) : 0;
+	int depth_off = true ? (g_vis_valid ? (int)g_depth[i] : doc_layer_depth(d, i)) * S(u, 14) : 0;
 	int indent = depth_off + (l->clipped ? S(u, 14) : 0);
 	int xcur = eye.x1 + S(u, 6) + indent;
 	if (l->clipped) ui_icon(u, "clip-below", eye.x1 + S(u, 10) + depth_off, (row.y0 + row.y1) / 2, S(u, 12), u->t.text_dim);
 	Rect chev = rect_xywh(xcur, row.y0 + (rh - S(u, 20)) / 2, S(u, 18), S(u, 20));
 	bool over_chev = false;
-	if (l->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS")) {
+	if (l->kind == LAYER_GROUP) {
 		over_chev = ui_hover(u, chev);
 		if (ui_icon_button(u, uid("lp.exp", (int)l->id), chev, l->expanded ? "chevron-down" : "chevron-right", false, true))
 			{ Layer *ml = doc_layer_mut(d, i); ml->expanded = !ml->expanded; l = ml; g_vis_valid = false; }
@@ -242,7 +242,7 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 		draw_text(&u->fb, nr, l->name, FONT_BODY, u->t.text, ALIGN_LEFT);
 	}
 	app_layer_row_clicks(a, i, l, th, mth, nr);
-	if (u->rpressed && hov && cphoto_env_on("CPHOTO_CONTEXT_MENU")) {
+	if (u->rpressed && hov) {
 		layer_select_keep(s, i); /* a right-click inside several selected keeps them for the menu */
 		app_layer_context_menu(a, i);
 	}
@@ -294,13 +294,13 @@ static void layers_drag(App *a, Rect list, int rh, int srh) {
 }
 
 static void layers_reveal_active(App *a, Document *d, int list_h, int rh, int srh) {
-	if (!cphoto_env_on("CPHOTO_LAYER_REVEAL") || !d || d->nlayers <= 0) return;
+	if (!d || d->nlayers <= 0) return;
 	uint64_t aid = (d->active >= 0 && d->active < d->nlayers) ? d->layers[d->active]->id : 0;
 	if (d->id == a->last_reveal_doc_id && aid == a->last_reveal_layer_id) return;
 	a->last_reveal_doc_id = d->id;
 	a->last_reveal_layer_id = aid;
 	if (aid == 0) return;
-	if (cphoto_env_on("CPHOTO_GROUPS")) {
+	{
 		uint64_t pid = d->layers[d->active]->parent_id;
 		for (int guard = 0; pid != 0 && guard < 32; guard++) {
 			int g = doc_find_layer_by_id(d, pid);
@@ -332,7 +332,7 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 	int y = body.y0 + pad;
 	Rect bm = rect_xywh(body.x0 + pad, y, S(u, 140), fh);
 	BlendMode nb = al->blend;
-	bool bch = (al->kind == LAYER_GROUP && cphoto_env_on("CPHOTO_GROUPS"))
+	bool bch = (al->kind == LAYER_GROUP)
 		? gui_blend_dropdown_group(a, uid("lp.blend", 0), bm, &nb)
 		: gui_blend_dropdown(a, uid("lp.blend", 0), bm, &nb);
 	if (bch) layer_set_blend(s, d->active, nb);
@@ -358,7 +358,7 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 	res = ui_number(u, uid("lp.fill", 0), ff, &fl, 0, 100, 0.5f, "%", 0);
 	if (res) layer_set_fill(s, d->active, fl / 100, res == 2 || !u->down);
 	y += fh + S(u, 8);
-	if (cphoto_env_on("CPHOTO_LAYER_FILTER")) {
+	{
 		static const char *flbls[4] = { "All", "Px", "Adj", "Grp" };
 		int fw = (rect_w(body) - pad * 2 - S(u, 12)) / 4;
 		for (int f = 0; f < 4; f++) {
@@ -382,7 +382,7 @@ static void layers_footer(App *a, Rect ft, int footer_h) {
 		{ "clip-below", "layer.clippingMask" }, { "folder-plus", "layer.new.group" },
 		{ "copy", "layer.duplicate" }, { "square-plus", "layer.new" }, { "trash", "layer.delete" },
 	};
-	bool has_grp = cphoto_env_on("CPHOTO_GROUPS");
+	bool has_grp = true;
 	int step = has_grp ? S(u, 27) : S(u, 30);
 	int bx = ft.x1 - S(u, 6);
 	for (int i = (int)(sizeof btns / sizeof btns[0]) - 1; i >= 0; i--) {
@@ -408,11 +408,11 @@ void gui_panel_layers(App *a, Rect body) {
 	if (!d) return;
 	int pad = S(u, 8), fh = S(u, 24);
 	layers_header(a, body, pad, fh);
-	int y = body.y0 + pad + 2 * (fh + S(u, 6)) + S(u, 2) + (cphoto_env_on("CPHOTO_LAYER_FILTER") ? S(u, 26) : 0);
+	int y = body.y0 + pad + 2 * (fh + S(u, 6)) + S(u, 2) + (true ? S(u, 26) : 0);
 	int footer_h = S(u, 32);
 	Rect list = rect_make(body.x0, y, body.x1, body.y1 - footer_h);
 	int rh = S(u, LAYER_ROW_H), srh = S(u, LAYER_SUBROW_H);
-	if (!cphoto_env_on("CPHOTO_UI_LAYERS_CACHE") || !g_vis_valid ||
+	if (!g_vis_valid ||
 		g_vis_doc_id != d->id || g_vis_nlayers != d->nlayers || g_vis_filter != a->layer_filter ||
 		g_vis_serial != s->edit_serial ||
 		g_vis_rh != rh || g_vis_srh != srh) {

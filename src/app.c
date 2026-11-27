@@ -51,7 +51,7 @@ void app_zoom_at(App *a, double v, int sx, int sy, bool absolute) {
 	double dx, dy;
 	app_scr_to_doc(a, sx, sy, &dx, &dy);
 	double ux = sx, uy = sy;
-	if (a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV")) {
+	if (a->view_angle != 0.0) {
 		double cx = (a->canvas_r.x0 + a->canvas_r.x1) * 0.5;
 		double cy = (a->canvas_r.y0 + a->canvas_r.y1) * 0.5;
 		double c = cos(a->view_angle), s = sin(a->view_angle);
@@ -312,7 +312,7 @@ void app_frame(App *a) {
 		else if (!modal && app_canvas_hover(a, u->mx, u->my)) {
 			Tool t = a->s.tool;
 			if (a->space || a->gesture == GESTURE_PAN || t == TOOL_HAND) u->cursor = IDC_SIZEALL;
-			else if (t == TOOL_MOVE || (t == TOOL_ROTATE_VIEW && cphoto_env_on("CPHOTO_VIEW_NAV"))) u->cursor = IDC_SIZEALL;
+			else if (t == TOOL_MOVE || (t == TOOL_ROTATE_VIEW)) u->cursor = IDC_SIZEALL;
 			else if (t == TOOL_EYEDROPPER || t == TOOL_BUCKET || t == TOOL_GRADIENT || t == TOOL_RECT_MARQUEE ||
 				t == TOOL_ELLIPSE_MARQUEE || t == TOOL_LASSO || t == TOOL_POLY_LASSO ||
 				t == TOOL_WAND || t == TOOL_MAG_LASSO || t == TOOL_OBJECT_SELECT || t == TOOL_QUICK_SELECT || t == TOOL_ZOOM) u->cursor = IDC_CROSS;
@@ -347,7 +347,7 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 		a->pan0y = a->pany;
 		return true;
 	}
-	if (s->tool == TOOL_ROTATE_VIEW && button == 0 && cphoto_env_on("CPHOTO_VIEW_NAV")) {
+	if (s->tool == TOOL_ROTATE_VIEW && button == 0) {
 		double cx = (a->canvas_r.x0 + a->canvas_r.x1) * 0.5, cy = (a->canvas_r.y0 + a->canvas_r.y1) * 0.5;
 		a->gesture = GESTURE_ROTATE;
 		a->rot_start_mouse_ang = atan2(sy - cy, sx - cx);
@@ -355,7 +355,7 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 		return true;
 	}
 	if (s->tool == TOOL_ZOOM) {
-		if (button == 0 && a->scrubby_zoom && cphoto_env_on("CPHOTO_VIEW_NAV")) {
+		if (button == 0 && a->scrubby_zoom) {
 			a->gesture = GESTURE_ZOOM;
 			a->zoom_moved = false;
 			a->zoom_sx = sx;
@@ -386,7 +386,7 @@ void app_canvas_motion(App *a, double sx, double sy, float pressure, int mods) {
 	if (!a->s.doc) return;
 	if (a->gesture == GESTURE_PAN) {
 		double dsx = sx - a->hand_sx, dsy = sy - a->hand_sy;
-		if (a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV")) {
+		if (a->view_angle != 0.0) {
 			double c = cos(a->view_angle), s = sin(a->view_angle);
 			double ux = dsx * c + dsy * s, uy = -dsx * s + dsy * c;
 			dsx = ux; dsy = uy;
@@ -455,7 +455,7 @@ void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal) {
 	double step = 60.0 * a->ui.sc / a->zoom * (delta > 0 ? -1 : 1);
 	double vx = (horizontal || (mods & KMOD_SHIFT)) ? (horizontal ? -step : step) : 0.0;
 	double vy = (horizontal || (mods & KMOD_SHIFT)) ? 0.0 : step;
-	if (a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV")) {
+	if (a->view_angle != 0.0) {
 		double c = cos(a->view_angle), s = sin(a->view_angle);
 		a->panx += vx * c + vy * s;
 		a->pany += -vx * s + vy * c;
@@ -599,7 +599,7 @@ bool app_key(App *a, int vk, int mods) {
 		case 'G': if (alt) { app_command(a, "layer.clippingMask"); return true; } break;
 		case VK_OEM_6: app_command(a, "layer.bringForward"); return true;
 		case VK_OEM_4: app_command(a, "layer.sendBackward"); return true;
-		case '0': app_command(a, (alt && cphoto_env_on("CPHOTO_VIEW_NAV")) ? "view.actual" : "view.fit"); return true;
+		case '0': app_command(a, (alt) ? "view.actual" : "view.fit"); return true;
 		case '1': app_command(a, "view.actual"); return true;
 		case VK_OEM_PLUS: case VK_ADD: app_command(a, "view.zoomIn"); return true;
 		case VK_OEM_MINUS: case VK_SUBTRACT: app_command(a, "view.zoomOut"); return true;
@@ -608,7 +608,7 @@ bool app_key(App *a, int vk, int mods) {
 		return false;
 	}
 	if (alt && vk == VK_BACK) { app_command(a, "edit.fillForeground"); return true; }
-	if (vk == VK_MENU && !ctrl && !shift && a->gesture == GESTURE_NONE && a->tool_swap == TOOL_SWAP_NONE && cphoto_env_on("CPHOTO_ALT_EYEDROP") &&
+	if (vk == VK_MENU && !ctrl && !shift && a->gesture == GESTURE_NONE && a->tool_swap == TOOL_SWAP_NONE &&
 		(s->tool == TOOL_BRUSH || s->tool == TOOL_PENCIL || s->tool == TOOL_ERASER || s->tool == TOOL_BUCKET || s->tool == TOOL_GRADIENT)) {
 		app_tool_swap_begin(a, TOOL_SWAP_ALT_EYEDROPPER, TOOL_EYEDROPPER);
 		return true;
@@ -617,8 +617,8 @@ bool app_key(App *a, int vk, int mods) {
 	switch (vk) {
 	case VK_SPACE: a->space = true; return true;
 	case VK_ESCAPE:
-		if (a->job_active && cphoto_env_on("CPHOTO_STATUS_JOBS")) { a->job_cancel_req = true; return true; }
-		if (s->tool == TOOL_ROTATE_VIEW && a->view_angle != 0.0 && cphoto_env_on("CPHOTO_VIEW_NAV")) { a->view_angle = 0.0; return true; }
+		if (a->job_active) { a->job_cancel_req = true; return true; }
+		if (s->tool == TOOL_ROTATE_VIEW && a->view_angle != 0.0) { a->view_angle = 0.0; return true; }
 		tool_cancel(s);
 		return true;
 	case VK_RETURN: if (s->poly_active) { tool_double_click(s, 0, 0); return true; } return false;
@@ -630,7 +630,7 @@ bool app_key(App *a, int vk, int mods) {
 		BrushSettings *b = session_brush(s);
 		if (!b) return false;
 		float v = vk == '0' ? 1.0f : (vk - '0') / 10.0f;
-		if (shift && cphoto_env_on("CPHOTO_NUM_FLOW")) b->flow = v;
+		if (shift) b->flow = v;
 		else b->opacity = v;
 		return true;
 	}

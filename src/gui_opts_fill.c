@@ -68,7 +68,7 @@ static void draw_grad_ramp_fx(Ui *u, Rect r, const FxGradient *g) {
 static FxGradient *grad_active_target(App *a, bool *is_layer, Layer *scratch) {
 	Document *d = a->s.doc;
 	const Layer *l = d ? doc_active(d) : NULL;
-	if (l && l->kind == LAYER_FILL && l->fill_kind == FILL_GRADIENT && cphoto_env_on("CPHOTO_FILL_LAYERS")) {
+	if (l && l->kind == LAYER_FILL && l->fill_kind == FILL_GRADIENT) {
 		*is_layer = true;
 		*scratch = *l;
 		return &scratch->fill_grad;
@@ -437,7 +437,7 @@ void gui_opts_gradient(App *a, Rect bar) {
 		if (is_layer) { ag->dither = dith; layer_fill_set(s, s->doc->active, &scratch, true); }
 	}
 	x += S(u, 72);
-	if (cphoto_env_on("CPHOTO_FILL_LAYERS")) {
+	{
 		ui_checkbox(u, uid("opt.gnd", 0), rect_xywh(x, bar.y0, S(u, 118), rect_h(bar)), "Non-Destructive", &s->grad.non_destructive);
 		x += S(u, 122);
 	}

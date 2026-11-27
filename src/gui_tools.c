@@ -112,10 +112,10 @@ static void open_flyout(int slot) {
 bool gui_tool_live(int idx) {
 	if (idx < 0 || idx >= NTOOLS || TOOLS[idx].engine < 0) return false;
 	int e = TOOLS[idx].engine;
-	if (e == TOOL_ROTATE_VIEW && !cphoto_env_on("CPHOTO_VIEW_NAV")) return false;
-	if (e >= TOOL_TYPE && e <= TOOL_TYPE_MASK && !cphoto_env_on("CPHOTO_TYPE_TOOL")) return false;
-	if (e >= TOOL_SHAPE_RECT && e <= TOOL_SHAPE_CUSTOM && !cphoto_env_on("CPHOTO_SHAPES_TOOL")) return false;
-	if (e >= TOOL_PEN && e <= TOOL_DIRECT_SEL && !cphoto_env_on("CPHOTO_PEN_PATHS")) return false;
+	if (e == TOOL_ROTATE_VIEW && false) return false;
+	if (e >= TOOL_TYPE && e <= TOOL_TYPE_MASK && false) return false;
+	if (e >= TOOL_SHAPE_RECT && e <= TOOL_SHAPE_CUSTOM && false) return false;
+	if (e >= TOOL_PEN && e <= TOOL_DIRECT_SEL && false) return false;
 	return true;
 }
 
@@ -289,7 +289,7 @@ void gui_toolbox(App *a, Rect r) {
 		if (u->dbl && rect_contains(br, u->mx, u->my)) {
 			if (TOOLS[idx].engine == TOOL_HAND) app_command(a, "view.fit");
 			else if (TOOLS[idx].engine == TOOL_ZOOM) app_command(a, "view.actual");
-			else if (TOOLS[idx].engine == TOOL_ROTATE_VIEW && cphoto_env_on("CPHOTO_VIEW_NAV")) a->view_angle = 0.0;
+			else if (TOOLS[idx].engine == TOOL_ROTATE_VIEW) a->view_angle = 0.0;
 		}
 		if (g_flyout == slot) draw_flyout(a, slot, br);
 		col++;

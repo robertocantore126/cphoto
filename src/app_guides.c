@@ -22,7 +22,7 @@ static struct {
 } g_ux = { false, true, false, true, true, true, true, 32.0f, 4, {{0}}, 0, -1, false };
 
 static int ruler_w(App *a) {
-	return (cphoto_env_on("CPHOTO_RULERS_GUIDES") && g_ux.show_rulers) ? S(&a->ui, RULER_PX) : 0;
+	return (g_ux.show_rulers) ? S(&a->ui, RULER_PX) : 0;
 }
 
 static void draw_rulers(App *a) {
@@ -62,7 +62,7 @@ static void draw_rulers(App *a) {
 }
 
 void app_guides_draw(App *a) {
-	if (!cphoto_env_on("CPHOTO_RULERS_GUIDES") || !a->s.doc) return;
+	if (!a->s.doc) return;
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
 	Rect cr = a->canvas_r;
@@ -101,7 +101,7 @@ void app_guides_draw(App *a) {
 }
 
 bool app_guides_press(App *a, int sx, int sy, int button) {
-	if (!cphoto_env_on("CPHOTO_RULERS_GUIDES") || !a->s.doc || button != 0) return false;
+	if (!a->s.doc || button != 0) return false;
 	int rw = ruler_w(a);
 	Rect cr = a->canvas_r;
 	if (rw > 0 && sx >= cr.x0 + rw && sy >= cr.y0 && sy < cr.y0 + rw) {
@@ -148,7 +148,6 @@ bool app_guides_release(App *a, int sx, int sy) {
 }
 
 bool app_guides_command(App *a, const char *id) {
-	if (!cphoto_env_on("CPHOTO_RULERS_GUIDES")) return false;
 	if (!strcmp(id, "view.rulers")) { g_ux.show_rulers = !g_ux.show_rulers; return true; }
 	if (!strcmp(id, "view.show.guides")) { g_ux.show_guides = !g_ux.show_guides; return true; }
 	if (!strcmp(id, "view.show.grid")) { g_ux.show_grid = !g_ux.show_grid; return true; }
@@ -163,7 +162,6 @@ bool app_guides_command(App *a, const char *id) {
 }
 
 bool app_guides_checked(const char *id) {
-	if (!cphoto_env_on("CPHOTO_RULERS_GUIDES")) return false;
 	if (!strcmp(id, "view.rulers")) return g_ux.show_rulers;
 	if (!strcmp(id, "view.show.guides")) return g_ux.show_guides;
 	if (!strcmp(id, "view.show.grid")) return g_ux.show_grid;

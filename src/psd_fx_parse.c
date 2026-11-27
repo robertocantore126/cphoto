@@ -213,7 +213,6 @@ static bool stroke_of(PsdBytes d, FxEffect *e) {
 		e->fill_type = 1;
 		gradient_of(d, &e->grad);
 	} else if (!memcmp(paint, "Ptrn", 4)) {
-		if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return false;
 		e->fill_type = 2;
 		e->pat_kind = 0;
 		e->pat_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.01f, 10.0f);
@@ -284,7 +283,6 @@ static bool bevel_of(PsdBytes d, FxEffect *e) {
 	contour_of(d, "TrnS", &e->gloss);
 	e->bevel_tex = flag(d, "useTexture", false);
 	if (e->bevel_tex) {
-		if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) return false;
 		e->tex_pat = 0;
 		e->tex_scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.01f, 10.0f);
 		e->tex_depth = fclamp(num(d, "textureDepth", 100.0f) / 100.0f, -10.0f, 10.0f);
@@ -322,7 +320,6 @@ static bool parse_one(const char *key, PsdBytes d, Fx *fx, FxStats *st) {
 	} else if (!strcmp(key, "SoFi")) overlay_of(d, false, &e);
 	else if (!strcmp(key, "GrFl")) overlay_of(d, true, &e);
 	else if (!strcmp(key, "patternFill")) {
-		if (!cphoto_env_on("CPHOTO_PATTERN_OVERLAY")) { fx_skipped_add(st, "a pattern overlay"); return false; }
 		pattern_of(d, &e);
 	} else if (!strcmp(key, "ChFX")) satin_of(d, &e);
 	else if (!strcmp(key, "ebbl")) {
