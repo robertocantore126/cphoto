@@ -11,7 +11,6 @@ static inline uint32_t hash_xy(int x, int y) {
 	h ^= h >> 15;
 	return h;
 }
-
 /* A pinned view of one tile for reading: NULL bytes = the default pixel. */
 typedef struct { Tile *t; const uint8_t *p; } Pin;
 static inline Pin pin_at(const Surface *s, int tx, int ty) {
@@ -34,7 +33,6 @@ void surface_init(Surface *s, PixelFormat fmt, const float *def) {
 		write_sample(s->defbytes, fmt.sample, c, s->def[c]);
 	}
 }
-
 /* A slot table and its copy-on-write refcount are one allocation: the count lives in a header slot
  * before the table (a separate 8-byte block per surface was one more allocation for every layer a
  * command builds). slot_refs always points into the block that s->slots belongs to. */
@@ -44,7 +42,6 @@ static TileSlot *slots_alloc(int cap, bool zero, volatile long **refs) {
 	**refs = 1;
 	return b + 1;
 }
-
 static void slots_free(TileSlot *slots) {
 	if (slots) xfree(slots - 1);
 }
@@ -339,7 +336,7 @@ void surface_write_rgba_region(Surface *s, Rect r, const float *in) {
 					}
 				}
 			}
-			tile_unpin_mut(tt);
+			tile_unpin_mut(tt); tile_expand_rect_nz(tt, tr);
 		}
 	}
 }
@@ -378,7 +375,7 @@ void surface_write_mask_region(Surface *s, Rect r, const float *in) {
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
 				for (int x = tr.x0; x < tr.x1; x++, base += n) write_sample(t, s->fmt.sample, base, *i++);
 			}
-			tile_unpin_mut(tt);
+			tile_unpin_mut(tt); tile_expand_rect_nz(tt, tr);
 		}
 	}
 }
@@ -529,7 +526,7 @@ void surface_fill_rect(Surface *s, Rect r, const float *px) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
 			if (rect_is_empty(tr)) continue;
 			if (rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) {
-				if (!full) full = filled_tile(s, bytes);
+				if (!full) { full = filled_tile(s, bytes); tile_expand_nz(full, 0, 0, TILE_SIZE, TILE_SIZE); }
 				tile_retain(full);
 				surface_put_tile(s, tx, ty, full);
 				continue;
@@ -540,7 +537,7 @@ void surface_fill_rect(Surface *s, Rect r, const float *px) {
 				uint8_t *p = t + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * bpp;
 				for (int x = tr.x0; x < tr.x1; x++, p += bpp) memcpy(p, bytes, bpp);
 			}
-			tile_unpin_mut(tt);
+			tile_unpin_mut(tt); tile_expand_rect_nz(tt, tr);
 		}
 	}
 	if (full) tile_release(full);

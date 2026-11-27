@@ -45,7 +45,28 @@ typedef struct Tile {
 	uint64_t seq;              /* unique content version (bumped on create and tile_pin_mut) */
 	uint32_t frame_gen;        /* L7: frame epoch when tile was last pinned (held by clock evictor) */
 	uint8_t cost;              /* rebuild cost tier: 0 = default layer, 1 = cheap mip, 2+ = high */
+	uint8_t nz_x0, nz_y0, nz_x1_m1, nz_y1_m1; /* A5: inclusive content rect in [0..255] when nz_valid */
+	uint8_t nz_valid;
 } Tile;
+
+static inline void tile_expand_nz(Tile *t, int x0, int y0, int x1, int y1) {
+	if (!t || x0 >= x1 || y0 >= y1) return;
+	uint8_t ax0 = (uint8_t)(x0 < 0 ? 0 : x0), ay0 = (uint8_t)(y0 < 0 ? 0 : y0);
+	uint8_t ax1 = (uint8_t)(x1 > 256 ? 255 : x1 - 1), ay1 = (uint8_t)(y1 > 256 ? 255 : y1 - 1);
+	if (!t->nz_valid) {
+		t->nz_x0 = ax0; t->nz_y0 = ay0; t->nz_x1_m1 = ax1; t->nz_y1_m1 = ay1;
+		t->nz_valid = 1;
+	} else {
+		if (ax0 < t->nz_x0) t->nz_x0 = ax0;
+		if (ay0 < t->nz_y0) t->nz_y0 = ay0;
+		if (ax1 > t->nz_x1_m1) t->nz_x1_m1 = ax1;
+		if (ay1 > t->nz_y1_m1) t->nz_y1_m1 = ay1;
+	}
+}
+
+static inline void tile_expand_rect_nz(Tile *t, Rect tr) {
+	tile_expand_nz(t, tr.x0 & 255, tr.y0 & 255, ((tr.x1 - 1) & 255) + 1, ((tr.y1 - 1) & 255) + 1);
+}
 
 Tile *tile_new(size_t len);   /* resident, contents undefined */
 Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len); /* cold LZ4-compressed tile; unpacks on first pin */

@@ -407,10 +407,22 @@ void tile_meta_get(const Surface *s, Tile *t, TileMeta *out) {
 		if (e->seq == seq && e->tag == tag && memcmp(e->def, s->defbytes, 4) == 0) {
 			*out = e->meta;
 			plat_rw_shared_done(&sh->lock);
+	if (t->nz_valid && s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha && s->def[3] == 0.0f) {
+		memset(out, 0, sizeof *out);
+		out->nz_x0 = t->nz_x0; out->nz_y0 = t->nz_y0;
+		out->nz_x1 = (int)t->nz_x1_m1 + 1; out->nz_y1 = (int)t->nz_y1_m1 + 1;
+		return;
+	}
 			return;
 		}
 	}
 	plat_rw_shared_done(&sh->lock);
+	if (t->nz_valid && s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha && s->def[3] == 0.0f) {
+		memset(out, 0, sizeof *out);
+		out->nz_x0 = t->nz_x0; out->nz_y0 = t->nz_y0;
+		out->nz_x1 = (int)t->nz_x1_m1 + 1; out->nz_y1 = (int)t->nz_y1_m1 + 1;
+		return;
+	}
 
 	TileMeta m;
 	memset(&m, 0, sizeof m);
