@@ -136,10 +136,6 @@ static void evict_one(TreeCache *tc, TreeTile *t) {
 }
 
 static TreeTile *tree_cache_pick_victim(TreeCache *tc, const TreeTile *exclude) {
-	if (!cphoto_env_on("CPHOTO_TREE_COST_EVICT")) {
-		for (TreeTile *t = tc->lru_tail; t; t = t->lru_prev) if (t != exclude) return t;
-		return NULL;
-	}
 	TreeTile *best = NULL; size_t best_b = 1; uint64_t best_c = UINT64_MAX;
 	for (TreeTile *t = tc->lru_tail; t; t = t->lru_prev) {
 		if (t == exclude) continue;
@@ -188,7 +184,6 @@ static int64_t tree_cache_spill_cb(int64_t need_bytes, void *ctx) {
 }
 
 size_t tree_cache_default_budget(void) {
-	if (!cphoto_env_on("CPHOTO_TREE_COST_EVICT")) return COMP_TREE_CACHE_MAX_BYTES;
 	SpillStats ss; spill_stats(&ss);
 	if (ss.budget <= 0) return COMP_TREE_CACHE_MAX_BYTES;
 	size_t q = (size_t)(ss.budget / 4), cap = (size_t)(2ULL << 30);
@@ -781,7 +776,7 @@ void cache_chunks_inval_layer(CompCache *c, const Document *d, const Layer *l, R
  * on 7900 layers) would make the first frame a hitch. */
 int cache_edit_level(const CompCache *c, Rect area) {
 	int L = iclamp(c->preview_level, 0, imin(c->levels - 1, 6));
-	if (c->tile_ms <= 0.0f || !cphoto_env_on("CPHOTO_ADAPTIVE_EDIT_LEVEL")) return L;
+	if (c->tile_ms <= 0.0f) return L;
 	Rect doc = rect_make(0, 0, c->w, c->h), vis = rect_isect(c->view_rect, doc);
 	if (rect_is_empty(vis)) vis = doc;
 	Rect r = rect_is_empty(area) ? vis : rect_isect(area, vis);

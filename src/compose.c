@@ -480,7 +480,7 @@ static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rec
 	float *src = scratch_get(1, n * 4);
 	bool mask_fx = l->mask_hides_fx && cphoto_env_on("CPHOTO_BLEND_OPTIONS");
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
-	bool use_sub = !has_fx && l->knockout == 0 && g_layer_subrect && cphoto_env_on("CPHOTO_LAYER_SUBRECT");
+	bool use_sub = !has_fx && l->knockout == 0 && g_layer_subrect;
 	Rect sr = use_sub ? layer_subrect(l, r, lr, masked) : r;
 	if (use_sub && rect_is_empty(sr)) {
 		if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }
@@ -490,7 +490,7 @@ static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rec
 		l->kind != LAYER_FILL && (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) &&
 		l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha && l->pixels.def[3] <= 0.0f &&
 		(!masked || (l->mask.fmt.mode == MODE_GRAYSCALE && l->mask.fmt.sample == SAMPLE_U8 && !l->mask.fmt.alpha)) &&
-		layer_blend_if_is_default(l) && g_fast_normal && cphoto_env_on("CPHOTO_FAST_NORMAL") && !next_sibling_clipped(d, l)) {
+		layer_blend_if_is_default(l) && g_fast_normal && !next_sibling_clipped(d, l)) {
 		compose_fast_normal_tiles(l, sr, r, out, masked);
 		return;
 	}
@@ -668,7 +668,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			cov_ready = true;
 		}
 		if (l->kind == LAYER_ADJUSTMENT) {
-			if (masked && g_layer_subrect && cphoto_env_on("CPHOTO_LAYER_SUBRECT") &&
+			if (masked && g_layer_subrect &&
 				rect_is_empty(surface_nonzero_bounds_in(&l->mask, lr))) {
 				if (kt0) PC_COUNT(C_KIND_ADJ_TICKS, (int64_t)(plat_ticks() - kt0));
 				continue;

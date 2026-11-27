@@ -555,11 +555,7 @@ int main(void) {
 	Layer *l1 = doc_layer_mut(g_s.doc, top_pixel_layer());
 	float red[4] = { 1, 0, 0, 1 };
 	surface_fill_rect(&l1->pixels, rect_make(1500, 300, 1700, 500), red);
-	if (cphoto_env_on("CPHOTO_CACHE_IDENTITY")) {
-		if (stale_bytes() != 0) { printf("  self-check: C0 missed a pixel changed behind the cache's back  FAIL\n"); g_fail++; }
-	} else {
-		if (stale_bytes() == 0) { printf("  self-check: a pixel changed behind the cache's back was not caught  FAIL\n"); g_fail++; }
-	}
+	if (stale_bytes() != 0) { printf("  self-check: C0 missed a pixel changed behind the cache's back  FAIL\n"); g_fail++; }
 	cmd_run(&g_s, "edit.undo"); /* the fill never went through history: restore the state before it */
 	cmd_run(&g_s, "edit.redo");
 	cache_invalidate_all(&g_s.cache);
@@ -622,11 +618,7 @@ int main(void) {
 		Rect red_r = rect_make(1200, 300, 1500, 600);
 		surface_fill_rect(&doc_layer_mut(g_s.doc, 1)->pixels, red_r, red);
 		cache_invalidate(&g_s.cache, red_r);
-		if (cphoto_env_on("CPHOTO_CACHE_IDENTITY")) {
-			if (drag_stale_bytes() != 0) { printf("  self-check: C0 missed a mid-drag backdrop change  FAIL\n"); g_fail++; }
-		} else {
-			if (drag_stale_bytes() == 0) { printf("  self-check: a stale backdrop was not caught  FAIL\n"); g_fail++; }
-		}
+		if (drag_stale_bytes() != 0) { printf("  self-check: C0 missed a mid-drag backdrop change  FAIL\n"); g_fail++; }
 		tool_cancel(&g_s);
 		cmd_run(&g_s, "edit.undo");
 		cmd_run(&g_s, "edit.redo");
@@ -678,7 +670,7 @@ int main(void) {
 
 	int64_t corner = composed_by_undo_of_corner_dab();
 	printf("  undo of a corner dab composed %lld tile(s)\n", (long long)corner);
-	int64_t min_corner = cphoto_env_on("CPHOTO_HIST_CACHE_SWAP") ? 0 : 1;
+	int64_t min_corner = 0;
 	if (corner < min_corner || corner > 4) { printf("  undo of a corner dab should compose %lld to 4 tiles  FAIL\n", (long long)min_corner); g_fail++; }
 
 	progressive_checks();

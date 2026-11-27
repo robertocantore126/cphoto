@@ -278,7 +278,7 @@ void layer_commit_offset(Session *s, Layer *l) {
 	if (!dx && !dy) return;
 	translate_surface(&l->pixels, dx, dy);
 	if (l->has_mask) translate_surface(&l->mask, dx, dy); /* the mask travels with the layer it masks */
-	if (l->fx_stack && cphoto_env_on("CPHOTO_FX_CACHE")) {
+	if (l->fx_stack) {
 		for (int k = 0; k < l->fx_stack->next; k++) translate_surface(&l->fx_stack->ext[k].pixels, dx, dy);
 		for (int k = 0; k < l->fx_stack->nover; k++) translate_surface(&l->fx_stack->over[k].pixels, dx, dy);
 	}
@@ -294,7 +294,6 @@ void layer_commit_offset(Session *s, Layer *l) {
 		sd->line_x1 += dx; sd->line_y1 += dy;
 	}
 	l->ox = l->oy = 0;
-	if (!cphoto_env_on("CPHOTO_FX_CACHE")) session_refresh_layer_fx(s, l);
 }
 
 /* Move > Auto-Select: the topmost layer showing a pixel at (px, py). Hidden layers, fully locked

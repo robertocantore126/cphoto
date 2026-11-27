@@ -34,7 +34,7 @@ static uint64_t hist_doc_fp(const Document *d) {
 }
 
 void cache_hist_save(CompCache *c, const Document *d, uint64_t hist_id, const Document *state) {
-	if (!c || !d || !state || hist_id == 0 || !cphoto_env_on("CPHOTO_HIST_CACHE_SWAP")) return;
+	if (!c || !d || !state || hist_id == 0) return;
 	if (c->dense_from > 0 || !c->lvl[0] || c->edit_active) return;
 	uint64_t npix = (uint64_t)c->lw[0] * (uint64_t)c->lh[0];
 	if (npix == 0 || npix > HIST_SWAP_MAX_PIXELS) return;
@@ -90,7 +90,7 @@ static int g_hist_cost_gate = -1;
 void cache_hist_set_cost_gate(int mode) { g_hist_cost_gate = mode; }
 
 bool cache_hist_worth(const CompCache *c, bool swapped) {
-	if (!c || !cphoto_env_on("CPHOTO_HIST_CACHE_SWAP")) return false;
+	if (!c) return false;
 	bool gate = g_hist_cost_gate >= 0 ? g_hist_cost_gate != 0 : cphoto_env_on("CPHOTO_HIST_COST_GATE");
 	if (swapped || !gate) return true; /* flipping between kept states */
 	if (c->tile_ms <= 0.0f) return false;                               /* no measured cost yet */
@@ -102,7 +102,7 @@ bool cache_hist_worth(const CompCache *c, bool swapped) {
 }
 
 bool cache_hist_try_swap(CompCache *c, const Document *d, uint64_t hist_id) {
-	if (!c || !d || hist_id == 0 || cache_skip_manual_inval() || !cphoto_env_on("CPHOTO_HIST_CACHE_SWAP")) return false;
+	if (!c || !d || hist_id == 0 || cache_skip_manual_inval()) return false;
 	if (c->dense_from > 0 || !c->lvl[0]) return false;
 	uint64_t fp = hist_doc_fp(d);
 	int slot_i = -1;
@@ -148,7 +148,7 @@ static bool layer_effectively_visible(const Document *d, const Layer *l) {
 }
 
 bool compose_proxy_faithful(const Document *d) {
-	if (!d || !cphoto_env_on("CPHOTO_PROXY_PREVIEW")) return false;
+	if (!d) return false;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!layer_effectively_visible(d, l)) continue;
@@ -217,7 +217,7 @@ static void downsample_surface_box(Surface *dst, const Surface *src, int k, bool
 Document *compose_proxy_document(const Document *d, int k) {
 	if (!d) return NULL;
 	Document *p = doc_clone(d);
-	if (k <= 1 || !cphoto_env_on("CPHOTO_PROXY_PREVIEW")) return p;
+	if (k <= 1) return p;
 	p->w = imax(1, (d->w + k - 1) / k);
 	p->h = imax(1, (d->h + k - 1) / k);
 	for (int i = 0; i < p->nlayers; i++) {

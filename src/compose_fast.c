@@ -8,14 +8,14 @@
 
 static bool g_layer_batch = true;
 void compose_set_layer_batch(bool on) { g_layer_batch = on; }
-bool compose_layer_batch_enabled(void) { return g_layer_batch && cphoto_env_on("CPHOTO_LAYER_BATCH"); }
+bool compose_layer_batch_enabled(void) { return g_layer_batch; }
 
 static bool g_uniform_areas = true;
 void compose_set_uniform_areas(bool on) { g_uniform_areas = on; }
 
 static bool g_tile_bands = true;
 void compose_set_tile_bands(bool on) { g_tile_bands = on; }
-bool compose_tile_bands_enabled(void) { return g_tile_bands && cphoto_env_on("CPHOTO_TILE_BANDS"); }
+bool compose_tile_bands_enabled(void) { return g_tile_bands; }
 
 /* L1: compose a horizontal band [band_y0, band_y0 + band_h) of tile (tx, ty) at level L,
  * reading cached tree/checkpoint tiles read-only by row offset and never putting partial tiles. */
@@ -157,7 +157,7 @@ static bool surface_uniform_over(const Surface *s, Rect lr) {
 /* K6 (PhotoCraft uniform.rs): returns true if every visible layer affecting r is strictly
  * per-pixel and holds a single constant colour/mask over r, so compositing 1 pixel suffices. */
 bool compose_area_is_uniform(const Document *d, Rect r, int shift, const uint64_t *bits) {
-	if (!g_uniform_areas || !cphoto_env_on("CPHOTO_UNIFORM_AREAS")) return false;
+	if (!g_uniform_areas) return false;
 	if (rect_w(r) * rect_h(r) <= 1) return false;
 	for (int li = 0; li < d->nlayers; li++) {
 		if (bits && d->layers[li]->parent_id == 0 && !(bits[li >> 6] & (1ULL << (li & 63)))) continue;
@@ -284,7 +284,7 @@ int compose_try_batch_run(const Document *d, uint64_t parent_id, int li, int end
 		Tile *t = surface_tile_get(&l->pixels, tx, ty);
 		if (!t) continue;
 		Rect sr = r;
-		if (cphoto_env_on("CPHOTO_LAYER_SUBRECT")) {
+		{
 			TileMeta m;
 			tile_meta_get(&l->pixels, t, &m);
 			if (m.nz_x1 <= m.nz_x0 || m.nz_y1 <= m.nz_y0) continue;
@@ -453,7 +453,6 @@ static void cache_mark_all_display_dirty(CompCache *c) {
 
 void cache_validate_identity(CompCache *c, const Document *d) {
 	if (!c || !d) return;
-	if (!g_skip_manual_inval && !cphoto_env_on("CPHOTO_CACHE_IDENTITY")) return;
 	bool manual_ran = (c->id_inval_calls != c->id_last_inval_calls);
 	bool struct_changed = (!c->id_snap || c->id_doc_id != d->id || c->id_w != d->w || c->id_h != d->h ||
 		c->id_mode != (int)d->mode || c->id_depth != (int)d->depth || c->id_nlayers != d->nlayers);
@@ -556,7 +555,7 @@ static void chunk_push(CompChunk **arr, int *nc, int *cap, int hi) {
 }
 
 void cache_chunks_build(CompCache *c, const Document *d) {
-	if (!c || !d || d->nlayers < 128 || !cphoto_env_on("CPHOTO_CHUNK_CACHE")) {
+	if (!c || !d || d->nlayers < 128) {
 		if (c && c->nchunks > 0) {
 			tree_cache_inval_kind(&c->tree, TREE_TILE_CHUNK);
 			xfree(c->chunks); c->chunks = NULL; c->nchunks = 0; c->chunks_fp = 0; c->chunks_active_root = -1;
@@ -571,7 +570,7 @@ void cache_chunks_build(CompCache *c, const Document *d) {
 		fp = (fp ^ v) * 0x100000001b3ULL;
 	}
 	int step0 = d->nlayers >= 1024 ? 512 : 64;
-	bool use_fine = cphoto_env_on("CPHOTO_ACTIVE_CHECKPOINT") &&
+	bool use_fine =
 		cache_checkpoints_fit(c, d->nlayers / step0 + 1 + step0 / 32);
 	int aroot = use_fine ? active_root_unclipped(d) : -1;
 	if (c->chunks && c->nchunks > 0 && c->chunks_fp == fp && c->chunks_active_root == aroot) { cache_runs_build(c, d); return; }
@@ -729,7 +728,7 @@ static int run_len_desc(const void *a, const void *b) {
 static int run_lo_asc(const void *a, const void *b) { return ((const CompRun *)a)->lo - ((const CompRun *)b)->lo; }
 
 void cache_runs_build(CompCache *c, const Document *d) {
-	if (!c || !d || d->nlayers < 8 || !cphoto_env_on("CPHOTO_NORMAL_RUNS")) {
+	if (!c || !d || d->nlayers < 8) {
 		if (c && c->nruns > 0) {
 			tree_cache_inval_kind(&c->tree, TREE_TILE_RUN);
 			xfree(c->runs); c->runs = NULL; c->nruns = 0; c->runs_fp = 0;

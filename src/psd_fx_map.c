@@ -131,7 +131,7 @@ void fxmap_tent(FxMap *m, float width) {
 	box_geom(width, &r, &f, &norm);
 	if (r == 0) return;
 	size_t stride = (size_t)size * 2 + (size_t)(size + 2 * r);
-	if ((size_t)m->w * m->h >= 16384 && cphoto_env_on("CPHOTO_FX_CACHE")) {
+	if ((size_t)m->w * m->h >= 16384) {
 		float *scratch = xmalloc(sizeof(float) * PAR_MAX_THREADS * stride);
 		TentJob j = { m, r, f, norm, scratch, stride };
 		par_for(m->h, tent_row_job, &j);

@@ -684,7 +684,7 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 	r = rect_make((int)floorf((float)r.x0 - grow), (int)floorf((float)r.y0 - grow), (int)ceilf((float)r.x1 + grow), (int)ceilf((float)r.y1 + grow));
 	/* C6 (PhotoCraft fx_cache.rs #1909): bound maps to canvas padded by 2*reach (preserving exact
 	 * off-canvas bevel/shadow edges) and cap per-layer map build memory on giant documents. */
-	if (d && cphoto_env_on("CPHOTO_FX_BOUNDED_RECT")) {
+	if (d) {
 		int pad = (int)ceilf(grow * 2.0f);
 		Rect lim = rect_make(-pad, -pad, d->w + pad, d->h + pad);
 		r = rect_isect(r, lim);
