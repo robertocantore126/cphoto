@@ -5,6 +5,7 @@
 #include "job.h"
 #include "trace/alloc.h"
 #include "compose.h"
+#include "ops.h"
 #include "plat.h"
 #include <math.h>
 #include <stdlib.h>
@@ -597,14 +598,67 @@ bool engine_ai_bg_done(const AiBgWork *w) {
 	return w && plat_cas((volatile long *)&w->done, 0, 0) != 0;
 }
 
+static void fill_holes_in_mask(float *mask, int w, int h) {
+	if (!mask || w <= 2 || h <= 2) return;
+	size_t n = (size_t)w * (size_t)h;
+	uint8_t *vis = (uint8_t *)xcalloc(n, 1);
+	int *stk = (int *)xmalloc(n * sizeof(int));
+	if (!vis || !stk) { xfree(vis); xfree(stk); return; }
+	int sp = 0;
+	for (int x = 0; x < w; x++) {
+		if (mask[x] < 0.5f) { vis[x] = 1; stk[sp++] = x; }
+		int b = (h - 1) * w + x;
+		if (mask[b] < 0.5f && !vis[b]) { vis[b] = 1; stk[sp++] = b; }
+	}
+	for (int y = 1; y < h - 1; y++) {
+		int l = y * w, r = y * w + (w - 1);
+		if (mask[l] < 0.5f && !vis[l]) { vis[l] = 1; stk[sp++] = l; }
+		if (mask[r] < 0.5f && !vis[r]) { vis[r] = 1; stk[sp++] = r; }
+	}
+	while (sp > 0) {
+		int idx = stk[--sp], x = idx % w, y = idx / w;
+		const int dx[4] = { -1, 1, 0, 0 }, dy[4] = { 0, 0, -1, 1 };
+		for (int k = 0; k < 4; k++) {
+			int nx = x + dx[k], ny = y + dy[k];
+			if ((unsigned)nx >= (unsigned)w || (unsigned)ny >= (unsigned)h) continue;
+			int ni = ny * w + nx;
+			if (!vis[ni] && mask[ni] < 0.5f) { vis[ni] = 1; stk[sp++] = ni; }
+		}
+	}
+	for (size_t i = 0; i < n; i++) {
+		if (!vis[i] && mask[i] < 0.5f) mask[i] = 1.0f;
+	}
+	xfree(stk);
+	xfree(vis);
+}
+
 static Rect ai_apply(Document *d, const AiBgWork *w) {
 	Rect sb = rect_isect(w->sb, w->roi);
 	if (rect_is_empty(sb)) {
 		if (w->op == SEL_NEW) sel_none(d);
 		return rect_make(0, 0, 0, 0);
 	}
+	fill_holes_in_mask(w->mask, w->ew, w->eh);
 	AiMaskCtx ctx = { w->mask, w->cw, w->ch, w->ew, w->roi, w->aa };
-	return sel_apply_shape(d, sb, ai_mask_fn, &ctx, w->op);
+	Rect out = sel_apply_shape(d, sb, ai_mask_fn, &ctx, w->op);
+	int rw = rect_w(sb), rh = rect_h(sb);
+	if (rw > 4 && rh > 4 && (int64_t)rw * rh <= 4000000) {
+		size_t np = (size_t)rw * rh;
+		float *sel = xmalloc(np * sizeof(float));
+		float *cf = xmalloc(np * 4 * sizeof(float));
+		uint8_t *guide = xmalloc(np * 4);
+		if (sel && cf && guide) {
+			surface_read_mask_region(&d->selection, sb, sel);
+			compose_region(d, sb, cf);
+			for (size_t i = 0; i < np * 4; i++)
+				guide[i] = (uint8_t)iclamp((int)(cf[i] * 255.0f + 0.5f), 0, 255);
+			RefineParams rp = { .radius = 3.0f, .smart_radius = true, .smooth = 1.0f, .contrast = 10.0f };
+			ops_refine_mask(guide, sel, rw, rh, &rp);
+			surface_write_mask_region(&d->selection, sb, sel);
+		}
+		xfree(guide); xfree(cf); xfree(sel);
+	}
+	return out;
 }
 
 bool engine_ai_bg_finish(Session *s, AiBgWork *w) {

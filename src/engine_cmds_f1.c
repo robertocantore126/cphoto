@@ -301,6 +301,25 @@ static void c_sel_desel_layers(Session *s) {
 	if (!f1_has_doc(s)) return;
 	for (int i = 0; i < s->doc->nlayers; i++) doc_layer_mut(s->doc, i)->selected = false;
 }
+static void c_matting_decontam(Session *s) {
+	if (!f1_can_edit(s)) return;
+	Layer *l = doc_active_mut(s->doc);
+	Rect b = rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(s->doc));
+	if (rect_is_empty(b) || !l->has_mask) return;
+	int w = rect_w(b), h = rect_h(b);
+	size_t np = (size_t)w * h;
+	float *px = xmalloc(np * 4 * sizeof(float)), *mk = xmalloc(np * sizeof(float));
+	uint8_t *u = xmalloc(np * 4);
+	surface_read_rgba_region(&l->pixels, b, px);
+	surface_read_mask_region(&l->mask, b, mk);
+	for (size_t i = 0; i < np * 4; i++) u[i] = (uint8_t)iclamp((int)(px[i] * 255.0f + 0.5f), 0, 255);
+	ops_decontaminate_rgba(u, mk, w, h, 100.0f);
+	for (size_t i = 0; i < np * 4; i++) px[i] = u[i] * (1.0f / 255.0f);
+	surface_write_rgba_region(&l->pixels, b, px);
+	xfree(u); xfree(mk); xfree(px);
+	session_invalidate_layer(s, l);
+	history_push(s, "Color Decontaminate");
+}
 static void c_noop_doc(Session *s) { (void)s; }
 
 const Command F1_COMMANDS[] = {
@@ -372,5 +391,11 @@ const Command F1_COMMANDS[] = {
 	{ "select.findLayers", "Find Layers", "", c_noop_doc, f1_has_doc },
 	{ "select.transformSelection", "Transform Selection", "", c_noop_doc, f1_has_sel },
 	{ "select.editInQuickMaskMode", "Edit in Quick Mask Mode", "Q", c_noop_doc, f1_has_doc },
+	{ "select.sky", "Sky", "", c_noop_doc, f1_has_doc },
+	{ "select.focusArea", "Focus Area...", "", c_noop_doc, f1_has_doc },
+	{ "layer.matting.colorDecontaminate", "Color Decontaminate", "", c_matting_decontam, f1_can_edit },
+	{ "layer.matting.defringe", "Defringe...", "", c_matting_decontam, f1_can_edit },
+	{ "layer.matting.removeBlackMatte", "Remove Black Matte", "", c_matting_decontam, f1_can_edit },
+	{ "layer.matting.removeWhiteMatte", "Remove White Matte", "", c_matting_decontam, f1_can_edit },
 };
 const int F1_COMMAND_COUNT = (int)(sizeof F1_COMMANDS / sizeof F1_COMMANDS[0]);
