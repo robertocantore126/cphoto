@@ -1,0 +1,9 @@
+# id canvas_w canvas_h layers shape
+P1 8000 11000 300 poster
+P2 12000 8000 1500 composite
+P3 6000 4000 7900 mixed
+P4 20000 20000 120 huge_canvas
+P5 30000 30000 5 over_ram
+P6 4096 4096 4096 dense_paint
+P7 10000 7000 800 effects_heavy
+P8 9000 6000 2000 passthrough_adj
