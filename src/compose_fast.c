@@ -120,11 +120,35 @@ void cache_refresh_mips_to(CompCache *c, int L, Rect changed, int top) {
 		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
 		r = rect_isect(r, rect_make(0, 0, c->lw[k], c->lh[k]));
 		if (rect_is_empty(r)) break;
+		PlatGpu *gpu = cphoto_env_on("CPHOTO_GPU_MIPS") ? plat_present_gpu() : NULL;
+		if (gpu && r.x0 == 0 && r.y0 == 0 && rect_w(r) == c->lw[k] && rect_h(r) == c->lh[k] &&
+			(size_t)c->lw[k] * c->lh[k] >= 65536u &&
+			plat_gpu_mip_downsample(gpu, c->lvl[k - 1], c->lw[k - 1], c->lh[k - 1], c->lvl[k], c->lw[k], c->lh[k])) {
+			PC_COUNT(C_MIP_TILES, ((int64_t)rect_w(r) * rect_h(r) + TILE_SIZE * TILE_SIZE - 1) / (TILE_SIZE * TILE_SIZE));
+			continue;
+		}
 		MipJob mj = { c, k, r };
 		par_for(rect_h(r), mip_rows, &mj);
 		PC_COUNT(C_MIP_TILES, ((int64_t)rect_w(r) * rect_h(r) + TILE_SIZE * TILE_SIZE - 1) / (TILE_SIZE * TILE_SIZE));
 	}
 	PC_ZONE_END_ID(mip);
+}
+
+int cache_prefetch_pan_ring(CompCache *c, int max_n) {
+	if (!c->bg_dirty || rect_is_empty(c->view_rect)) return 0;
+	int n = 0, total = c->tw * c->th;
+	Rect ring = rect_make(c->view_rect.x0 - TILE_SIZE, c->view_rect.y0 - TILE_SIZE,
+	                      c->view_rect.x1 + TILE_SIZE, c->view_rect.y1 + TILE_SIZE);
+	for (int t = 0; t < total && n < max_n; t++) {
+		if (!c->bg_dirty[t] || c->dirty[t]) continue;
+		Rect tr = tile_rect(t % c->tw, t / c->tw);
+		if (!rect_is_empty(rect_isect(tr, ring))) {
+			c->bg_dirty[t] = 0;
+			c->pending[t] = 1;
+			c->list[n++] = t;
+		}
+	}
+	return n;
 }
 
 void cache_refresh_mips(CompCache *c, int L, Rect changed) { cache_refresh_mips_to(c, L, changed, c->levels); }

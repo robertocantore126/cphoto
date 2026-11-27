@@ -225,6 +225,7 @@ bool cache_compose_tile_cells(CompCache *c, const Document *d, int tx, int ty, u
 void compose_set_tile_bands(bool on);
 bool compose_tile_bands_enabled(void);
 int cache_slice_bands_run(CompCache *c, const Document *d, const int *list, int count, uint64_t t0, uint64_t budget);
+int cache_prefetch_pan_ring(CompCache *c, int max_n);
 
 const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, int ty, int L, uint64_t *tmp, int tmp_words);
 void cache_refresh_mips(CompCache *c, int L, Rect changed);

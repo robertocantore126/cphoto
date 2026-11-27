@@ -4,7 +4,6 @@
 #include "trace/trace.h"
 #include <immintrin.h>
 #include <string.h>
-
 void cache_init(CompCache *c, int w, int h) {
 	memset(c, 0, sizeof *c);
 	c->w = w;
@@ -579,6 +578,7 @@ bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 			if (!c->pending[t] || c->dirty[t] || tile_in_view(c, t) != (pass == 0)) continue;
 			c->list[n++] = t;
 		}
+	if (n == 0) n = cache_prefetch_pan_ring(c, 4);
 	if (!n) return false;
 	PC_ZONE_BEGIN("compose.refine_step", CAT_CPU);
 	PC_ZONE_NOTE("%d tiles, %d layers", n, d->nlayers);

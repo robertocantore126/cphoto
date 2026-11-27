@@ -456,6 +456,7 @@ bool compose_view_gpu(PlatGpu *g, const Document *d, Rect cr,
 	}
 
 	plat_gpu_begin_frame(g);
+	uint64_t t0 = plat_ticks(), upload_budget = (uint64_t)(plat_tick_freq() * 8 / 1000);
 	int max_layers = d->nlayers + 1;
 	PlatGpuViewLayer *vlayers = xcalloc((size_t)max_layers, sizeof *vlayers);
 	int32_t **alloc_slots = xcalloc((size_t)max_layers * 2, sizeof *alloc_slots);
@@ -477,6 +478,7 @@ bool compose_view_gpu(PlatGpu *g, const Document *d, Rect cr,
 					uint64_t key = gpu_cpu_base_key(d, last_cpu + 1, tx, ty);
 					int32_t slot = plat_gpu_atlas_find_rgba(g, key);
 					if (slot < 0) {
+						if (plat_ticks() - t0 >= upload_budget) { ok = false; break; }
 						Rect tr = rect_xywh(tx * TILE_SIZE, ty * TILE_SIZE, TILE_SIZE, TILE_SIZE);
 						memset(tile_buf, 0, (size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(float));
 						compose_range_bits(d, 0, last_cpu + 1, tr, tile_buf, base_alpha, NULL, 0);
@@ -510,6 +512,7 @@ bool compose_view_gpu(PlatGpu *g, const Document *d, Rect cr,
 			if (mslots) alloc_slots[nalloc++] = mslots;
 			for (int ty = ty0; ok && ty <= ty1; ty++) {
 				for (int tx = tx0; tx <= tx1; tx++) {
+					if (plat_ticks() - t0 >= upload_budget) { ok = false; break; }
 					int gi = (ty - ty0) * tw + (tx - tx0);
 					int32_t rs = ensure_rgba_tile(g, &l->pixels, tx, ty, mip_shift, tile_buf);
 					if (rs == -2) { ok = false; break; }
