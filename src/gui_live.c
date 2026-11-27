@@ -51,6 +51,9 @@ static const char *const APP_COMMANDS[] = {
 	"view.show.canvasGuides", "view.show.all", "view.snapTo.layers",
 	"view.lockGuides", "view.clearCanvasGuides", "view.newGuide", "view.newGuideLayout",
 	"view.newGuidesFromShape", "view.flipHorizontal",
+	"edit.colorSettings", "view.proofColors", "view.gamutWarning",
+	"view.proofSetup.custom", "view.proofSetup.workingCmyk", "view.proofSetup.monitorRgb",
+	"view.proofSetup.internetStandardRgb",
 };
 
 /* Catalogue id -> cphoto id, where the two spell the same command differently. */

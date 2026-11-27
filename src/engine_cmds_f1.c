@@ -397,5 +397,10 @@ const Command F1_COMMANDS[] = {
 	{ "layer.matting.defringe", "Defringe...", "", c_matting_decontam, f1_can_edit },
 	{ "layer.matting.removeBlackMatte", "Remove Black Matte", "", c_matting_decontam, f1_can_edit },
 	{ "layer.matting.removeWhiteMatte", "Remove White Matte", "", c_matting_decontam, f1_can_edit },
+	{ "image.mode.cmyk", "CMYK Color", "", c_noop_doc, f1_has_doc },
+	{ "image.mode.lab", "Lab Color", "", c_noop_doc, f1_has_doc },
+	{ "image.mode.indexedColor", "Indexed Color...", "", c_noop_doc, f1_has_doc },
+	{ "image.mode.bitmap", "Bitmap...", "", c_noop_doc, f1_has_doc },
+	{ "image.mode.colorTable", "Color Table...", "", c_noop_doc, f1_has_doc },
 };
 const int F1_COMMAND_COUNT = (int)(sizeof F1_COMMANDS / sizeof F1_COMMANDS[0]);
