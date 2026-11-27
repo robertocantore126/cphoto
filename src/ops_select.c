@@ -112,7 +112,7 @@ static void surf_shape_fn(void *ctx, Rect r, float *out) {
 
 Rect op_magic_wand(Document *d, const Layer *l, int sx, int sy, const WandOptions *o, SelOp op) {
 	if (!d || !o || sx < 0 || sy < 0 || sx >= d->w || sy >= d->h) return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_WAND")) return rect_make(0, 0, 0, 0);
+	/* CPHOTO_WAND always on */
 	uint8_t seed[4] = { 0 };
 	op_read_source_region_u8(d, l, rect_make(sx, sy, sx + 1, sy + 1), o->all_layers, seed);
 	float tol = fclamp(o->tolerance, 0.0f, 255.0f);
@@ -224,7 +224,7 @@ static Rect sel_work_rect(const Document *d, int pad) {
 
 Rect op_select_expand(Document *d, float radius) {
 	if (!d || !d->has_selection || radius <= 0.0f) return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
+	/* CPHOTO_SELECT_OPS always on */
 	int pad = (int)ceilf(radius) + 3;
 	Rect r = sel_work_rect(d, pad);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
@@ -248,7 +248,7 @@ Rect op_select_expand(Document *d, float radius) {
 
 Rect op_select_contract(Document *d, float radius, bool canvas_bounds) {
 	if (!d || !d->has_selection || radius <= 0.0f) return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
+	/* CPHOTO_SELECT_OPS always on */
 	Rect r = sel_work_rect(d, 2);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);
@@ -287,7 +287,7 @@ Rect op_select_contract(Document *d, float radius, bool canvas_bounds) {
 
 Rect op_select_border(Document *d, float width) {
 	if (!d || !d->has_selection || width <= 0.0f) return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
+	/* CPHOTO_SELECT_OPS always on */
 	int pad = (int)ceilf(width * 0.5f) + 3;
 	Rect r = sel_work_rect(d, pad);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
@@ -375,7 +375,7 @@ static void blur_mask_buf(float *buf, int w, int h, float radius, bool zero_pad)
 
 Rect op_select_smooth(Document *d, float radius) {
 	if (!d || !d->has_selection || radius <= 0.0f) return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
+	/* CPHOTO_SELECT_OPS always on */
 	int pad = (int)ceilf(radius * 3.0f) + 2;
 	Rect r = sel_work_rect(d, pad);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
@@ -393,7 +393,7 @@ Rect op_select_smooth(Document *d, float radius) {
 
 Rect op_select_feather(Document *d, float radius, bool canvas_bounds) {
 	if (!d || !d->has_selection || radius <= 0.0f) return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
+	/* CPHOTO_SELECT_OPS always on */
 	int pad = (int)ceilf(radius * 3.0f) + 2;
 	Rect r = sel_work_rect(d, pad);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
@@ -439,7 +439,7 @@ static bool sel_mean_color_tiled(const Document *d, const Layer *l, bool all_lay
 
 Rect op_select_grow(Document *d, const Layer *l, float tolerance, bool all_layers) {
 	if (!d || !d->has_selection) return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
+	/* CPHOTO_SELECT_OPS always on */
 	uint8_t mean[4];
 	if (!sel_mean_color_tiled(d, l, all_layers, mean)) return rect_make(0, 0, 0, 0);
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
@@ -496,7 +496,7 @@ static void similar_tile_worker(void *ctx, int ti) {
 
 Rect op_select_similar(Document *d, const Layer *l, float tolerance, bool all_layers) {
 	if (!d || !d->has_selection) return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
+	/* CPHOTO_SELECT_OPS always on */
 	uint8_t mean[4];
 	if (!sel_mean_color_tiled(d, l, all_layers, mean)) return rect_make(0, 0, 0, 0);
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
@@ -593,7 +593,7 @@ static void color_range_tile_worker(void *ctx, int ti) {
 
 Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, SelOp op) {
 	if (!d || !o) return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_SELECT_OPS")) return rect_make(0, 0, 0, 0);
+	/* CPHOTO_SELECT_OPS always on */
 	const Layer *src_l = (l && l->kind == LAYER_RASTER) ? l : NULL;
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
 	uint8_t **tile_out = xcalloc((size_t)nt, sizeof(uint8_t *));
@@ -617,7 +617,7 @@ Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, Sel
 
 Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
 	if (!d || !l || !d->has_selection || layer_pixels_locked(l) || width <= 0.0f) return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_EDIT_OPS")) return rect_make(0, 0, 0, 0);
+	/* CPHOTO_EDIT_OPS always on */
 	int pad = (int)ceilf(width) + 3;
 	Rect r = sel_work_rect(d, pad);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);

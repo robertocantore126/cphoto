@@ -596,7 +596,7 @@ static void ex_row_worker(void *ctx, int y0, int y1) {
 
 void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0) {
 	if (!p || !f || !f->in || !f->out || f->w <= 0 || f->h <= 0) return;
-	if (!cphoto_env_on("CPHOTO_FILTERS_EX") && p->base.kind <= FILTER_ADD_NOISE) { filter_apply(&p->base, f); return; }
+	(void)0;
 	FilterParams preset;
 	switch (p->base.kind) {
 	case FILTER_GAUSSIAN_BLUR: case FILTER_BOX_BLUR: case FILTER_UNSHARP_MASK: case FILTER_ADD_NOISE:

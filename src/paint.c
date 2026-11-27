@@ -139,7 +139,7 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, flo
 	float diameter = dab_diameter(s, pressure);
 	float ceil_ = s->b.pressure_opacity ? fclamp(pressure, 0.0f, 1.0f) : 1.0f;
 	float flow = fclamp(s->b.flow, 0.0f, 1.0f);
-	bool dyn = cphoto_env_on("CPHOTO_PAINT_DYNAMICS");
+	bool dyn = true;
 	float roundness = s->b.roundness > 0.0f ? fclamp(s->b.roundness, 0.01f, 1.0f) : 1.0f;
 	float angle = s->b.angle;
 	if (dyn) {
@@ -301,7 +301,7 @@ static void apply(StrokeRenderer *s, Rect r, Surface *target) {
 }
 
 static Rect stroke_add_impl(StrokeRenderer *s, StrokePoint p, Surface *target) {
-	if (cphoto_env_on("CPHOTO_PAINT_DYNAMICS") && s->b.smoothing > 0.0f) {
+	if (s->b.smoothing > 0.0f) {
 		if (!s->has_smooth) {
 			s->smooth_x = p.x; s->smooth_y = p.y; s->smooth_pr = p.pressure; s->has_smooth = true;
 		} else {

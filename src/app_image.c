@@ -356,10 +356,8 @@ bool app_extra_key(App *a, int vk, int mods) {
 	if (ctrl && alt && vk == 'I') { app_command(a, "image.imageSize"); return true; }
 	if (ctrl && alt && vk == 'C') { app_command(a, "image.canvasSize"); return true; }
 	if (app_type_key(a, vk, mods)) return true;
-	if (cphoto_env_on("CPHOTO_FILTERS_EX")) {
-		if (ctrl && alt && !shift && vk == 'F') { app_command(a, "filter.lastFilter"); return true; }
-		if (ctrl && shift && !alt && vk == 'X') { app_command(a, "filter.liquify"); return true; }
-	}
+	if (ctrl && alt && !shift && vk == 'F') { app_command(a, "filter.lastFilter"); return true; }
+	if (ctrl && shift && !alt && vk == 'X') { app_command(a, "filter.liquify"); return true; }
 	return false;
 }
 

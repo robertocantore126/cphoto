@@ -62,7 +62,7 @@ static void scale_fx_styles(Fx *fx, float k) {
 }
 
 bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, ResampleMode mode, bool scale_styles) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_IMAGE_SIZE")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	nw = iclamp(nw, 1, 300000);
 	nh = iclamp(nh, 1, 300000);
@@ -223,7 +223,7 @@ static void unlock_background_layer(Layer *bg) {
 }
 
 bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKind ext) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_CANVAS_SIZE")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	nw = iclamp(nw, 1, 300000);
 	nh = iclamp(nh, 1, 300000);
@@ -327,7 +327,7 @@ static void rotate_surface_90(Surface *sf, int ow, int oh, int turns, bool prune
 }
 
 bool session_rotate_canvas_90(Session *s, int turns_cw) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_ROTATE_CANVAS")) return false;
+	if (!s || !s->doc) return false;
 	int turns = ((turns_cw % 4) + 4) % 4;
 	if (turns == 0) return false;
 	Document *d = s->doc;
@@ -436,7 +436,7 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 }
 
 bool session_rotate_canvas_arbitrary(Session *s, double deg_cw, InterpMode interp) {
-	if (!cphoto_env_on("CPHOTO_ROTATE_CANVAS") || !rotate_doc_geom(s, deg_cw, interp, NULL)) return false;
+	if (!rotate_doc_geom(s, deg_cw, interp, NULL)) return false;
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, "Rotate Canvas");
@@ -466,7 +466,7 @@ bool engine_crop_with_angle(Session *s, Rect r, double frame_deg_cw, bool delete
 }
 
 bool session_trim(Session *s, TrimBasedOn based, bool top, bool bottom, bool left, bool right) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_TRIM")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	int w = d->w, h = d->h;
 	float ref[4] = { 0 };
@@ -506,7 +506,7 @@ bool session_trim(Session *s, TrimBasedOn based, bool top, bool bottom, bool lef
 }
 
 bool session_reveal_all(Session *s) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_TRIM")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	Rect b = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
@@ -537,7 +537,7 @@ static void convert_layer_format(const Document *d, Layer *l, PixelFormat dst) {
 }
 
 bool session_convert_mode(Session *s, ColorMode mode) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_COLOR_MODE")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (d->mode == mode) return false;
 	d->mode = mode;
@@ -551,7 +551,7 @@ bool session_convert_mode(Session *s, ColorMode mode) {
 }
 
 bool session_convert_depth(Session *s, SampleType depth) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_COLOR_MODE")) return false;
+	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (d->depth == depth) return false;
 	d->depth = depth;

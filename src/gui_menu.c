@@ -206,7 +206,7 @@ static bool row_ok(App *a, const char *id) {
 	if (!strncmp(real, "filter.", 7)) { /* a filter needs pixels: the layer, or its targeted mask */
 		bool base = !strcmp(real, "filter.gaussianBlur") || !strcmp(real, "filter.boxBlur") ||
 			!strcmp(real, "filter.unsharpMask") || !strcmp(real, "filter.addNoise");
-		if (!base && !cphoto_env_on("CPHOTO_FILTERS_EX")) return false;
+		(void)base;
 		if (!strcmp(real, "filter.lastFilter") && !a->has_last_filter) return false;
 		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
 		return l && (l->kind == LAYER_RASTER || session_paints_mask(&a->s, l));

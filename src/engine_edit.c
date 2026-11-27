@@ -118,7 +118,7 @@ static void fade_apply_surface(Session *s, float opacity, BlendMode mode) {
 }
 
 void engine_fade_preview(Session *s, float opacity, BlendMode mode) {
-	if (!cphoto_env_on("CPHOTO_EDIT_OPS")) return;
+	if (false) return;
 	fade_apply_surface(s, opacity, mode);
 }
 
@@ -133,7 +133,7 @@ void engine_fade_cancel(Session *s) {
 }
 
 void engine_fade_commit(Session *s, float opacity, BlendMode mode) {
-	if (!cphoto_env_on("CPHOTO_EDIT_OPS") || !engine_can_fade(s)) return;
+	if (!engine_can_fade(s)) return;
 	fade_apply_surface(s, opacity, mode);
 	session_refresh_layer_fx(s, doc_active_mut(s->doc));
 	history_push(s, "Fade");

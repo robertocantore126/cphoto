@@ -487,8 +487,7 @@ static void ctx_free(Session *s, RetouchCtx *c) {
 bool engine_retouch_down(Session *s, double x, double y, float pressure, int mods) {
 	if (!s || !s->doc || !engine_is_retouch_tool(s->tool)) return false;
 	bool is_to5 = (s->tool == TOOL_SPOT_HEALING || s->tool == TOOL_HEALING || s->tool == TOOL_CLONE_STAMP);
-	if (is_to5 && !cphoto_env_on("CPHOTO_CLONE_HEAL")) return false;
-	if (!is_to5 && !cphoto_env_on("CPHOTO_RETOUCH_TOOLS")) return false;
+	(void)is_to5;
 	if ((s->tool == TOOL_CLONE_STAMP || s->tool == TOOL_HEALING) && (mods & KMOD_ALT)) {
 		s->has_clone_src = true;
 		s->clone_src_x = x; s->clone_src_y = y;

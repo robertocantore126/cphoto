@@ -185,7 +185,7 @@ static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
 }
 
 bool app_transform_start(App *a, TransformMode mode) {
-	if (!cphoto_env_on("CPHOTO_TRANSFORM") || !a || !a->s.doc) return false;
+	if (!a || !a->s.doc) return false;
 	if (app_transform_busy(a)) app_transform_wait(a); /* the previous commit lands first */
 	if (app_transform_active(a)) { g_tf.mode = mode; return true; }
 	Document *d = a->s.doc;
@@ -611,7 +611,7 @@ static bool controls_frame(App *a, Rect *out) {
 	Session *s = &a->s;
 	Document *d = s->doc;
 	if (!d || s->tool != TOOL_MOVE || !a->move_show_transform || app_transform_active(a) || app_transform_busy(a) ||
-		s->dragging || !cphoto_env_on("CPHOTO_TRANSFORM") || d->nlayers <= 0) return false;
+		s->dragging || d->nlayers <= 0) return false;
 	const Layer *l = doc_active(d);
 	int nsel = layer_selected_count(d);
 	if (!l || (nsel == 1 && (l->is_background || l->kind == LAYER_ADJUSTMENT))) return false;

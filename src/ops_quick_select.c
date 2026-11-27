@@ -233,7 +233,7 @@ Rect op_quick_select(Document *d, const Layer *l, const float *pts, int npts, fl
 	float r_grow = rad + (1.69371f + 0.103003f * (rad / (float)step)) * (float)step;
 	qs_build_footprint(pts, npts, roi, step, r_grow, gw, gh, fg, dist, q);
 
-	bool finite_flow = cphoto_env_on("CPHOTO_QS_FINITE_FLOW");
+	bool finite_flow = true;
 	GridFlow g = {
 		.n = gn, .gw = gw, .gh = gh,
 		.cap_r = xcalloc((size_t)gn, sizeof(double)),

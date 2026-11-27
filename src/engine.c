@@ -457,7 +457,7 @@ static bool can_edit_pixels(Session *s, const char *tool) {
 
 static void lasso_snap(const Session *s, double x, double y, double *ox, double *oy) {
 	*ox = x; *oy = y;
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_MAG_LASSO")) return;
+	if (!s || !s->doc) return;
 	const Document *d = s->doc;
 	const Layer *l = doc_active((Document *)d);
 	int cx = (int)floor(x), cy = (int)floor(y);

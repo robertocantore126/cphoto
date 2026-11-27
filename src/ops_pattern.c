@@ -486,10 +486,6 @@ int op_gradient_del_alpha_stop(FxGradient *g, int idx) {
 Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale, float angle_deg, BlendMode mode, float opacity, bool preserve_alpha) {
 	if (!d || !l || layer_pixels_locked(l) || !pat || !pat->rgba || pat->w <= 0 || pat->h <= 0)
 		return rect_make(0, 0, 0, 0);
-	if (!cphoto_env_on("CPHOTO_PATTERNS")) {
-		float c[4] = { pat->rgba[0] / 255.0f, pat->rgba[1] / 255.0f, pat->rgba[2] / 255.0f, pat->rgba[3] / 255.0f };
-		return op_fill(d, l, c, mode, opacity, preserve_alpha);
-	}
 	Rect r = d->has_selection ? rect_isect(sel_bounds(d), doc_bounds(d)) : doc_bounds(d);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);

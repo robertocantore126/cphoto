@@ -26,7 +26,7 @@ static bool test_rasterize(void *app, const TextData *td, float doc_dpi, uint8_t
 int main(void) {
 	trace_init();
 	_putenv("CPHOTO_TYPE_TOOL=1");
-	_putenv("CPHOTO_TRANSFORM=1");
+	/* CPHOTO_TRANSFORM and CPHOTO_TYPE_TOOL always on */
 	printf("test_text: rich text model, DirectWrite, .pcc v15, live transform\n");
 
 	/* 1. Rich text model (> 1024 bytes, runs, paragraphs) */

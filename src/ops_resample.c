@@ -61,10 +61,6 @@ static int plan_passes(ResampleMode filter, double sx, double sy, PassSpec out[2
 	KernelSpec nearest = { K_NEAREST, 0.0, 1.0 };
 	KernelSpec bilinear = { K_BILINEAR, 0.0, 1.0 };
 	KernelSpec lanczos = { K_LANCZOS, 0.0, 1.0 };
-	if (!cphoto_env_on("CPHOTO_RESAMPLE")) {
-		out[0] = (PassSpec){ sx, sy, filter == RESAMPLE_NEAREST ? nearest : bilinear, filter == RESAMPLE_NEAREST ? nearest : bilinear };
-		return 1;
-	}
 	if (filter == RESAMPLE_NEAREST) { out[0] = (PassSpec){ sx, sy, nearest, nearest }; return 1; }
 	if (filter == RESAMPLE_BILINEAR) { out[0] = (PassSpec){ sx, sy, bilinear, bilinear }; return 1; }
 	if (filter == RESAMPLE_LANCZOS || (filter == RESAMPLE_PRESERVE_DETAILS && (sx > 1.0 || sy > 1.0))) {
@@ -148,7 +144,7 @@ static double *compute_weights(int o, double scale, KernelSpec k, bool has_edge,
 		w[0] = 1.0;
 		return w;
 	}
-	if (k.kind == K_BILINEAR && scale < 0.5 && cphoto_env_on("CPHOTO_RESAMPLE")) {
+	if (k.kind == K_BILINEAR && scale < 0.5) {
 		int a, b;
 		cover_span(o, scale, &a, &b);
 		int64_t lo = (int64_t)a < ka ? ka : (int64_t)a > kb ? kb : (int64_t)a;
@@ -527,7 +523,7 @@ static void resize_impl(Surface *dst, const Surface *src, double sx, double sy, 
 		if (has_canvas) cbox = op_scaled_rect(cbox, passes[i].sx, passes[i].sy);
 	}
 	if (!has_cur) surface_clone(&cur, src);
-	if (cphoto_env_on("CPHOTO_RESAMPLE") && mode == RESAMPLE_PRESERVE_DETAILS && (sx > 1.0 || sy > 1.0))
+	if (mode == RESAMPLE_PRESERVE_DETAILS && (sx > 1.0 || sy > 1.0))
 		apply_preserve_details(&cur, sx, sy);
 	surface_prune(&cur);
 	*dst = cur;

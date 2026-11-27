@@ -437,7 +437,7 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 		PC_ZONE_END();
 		return;
 	}
-	bool use_new = cphoto_env_on("CPHOTO_RESAMPLE");
+	bool use_new = true;
 	if (!use_new && interp == INTERP_BICUBIC) interp = INTERP_BILINEAR;
 	Homography h = *h_in;
 	double cx = clip ? 0.0 : (src_rect.x0 + src_rect.x1) * 0.5;

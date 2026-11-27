@@ -532,7 +532,7 @@ void app_command(App *a, const char *raw) {
 	else if (!strncmp(id, "filter.", 7)) {
 		/* Photoshop's Filter menu opens a modal dialog and applies on OK */
 		if (!s->doc) return;
-		if (cphoto_env_on("CPHOTO_FILTERS_EX") && gui_filter_handle_command(a, id)) return;
+		if (gui_filter_handle_command(a, id)) return;
 		a->filter = !strcmp(id, "filter.boxBlur") ? FILTER_BOX_BLUR : !strcmp(id, "filter.unsharpMask") ? FILTER_UNSHARP_MASK :
 			!strcmp(id, "filter.addNoise") ? FILTER_ADD_NOISE : FILTER_GAUSSIAN_BLUR;
 		/* Photoshop's starting values, once per filter; after that the dialog remembers */

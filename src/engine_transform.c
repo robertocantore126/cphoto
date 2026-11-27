@@ -396,7 +396,7 @@ static Rect shift_layer(Session *s, Layer *l, int dx, int dy) {
  * pixels only shifts the layers, so dragging the box commits without resampling. */
 bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const double src_rect[4], const double quad[4][2],
 	InterpMode interp, const char *label) {
-	if (!cphoto_env_on("CPHOTO_TRANSFORM") || !s || !s->doc || n <= 0) return false;
+	if (!s || !s->doc || n <= 0) return false;
 	Document *d = s->doc;
 	for (int i = 0; i < n; i++) {
 		const Layer *l = d->layers[idx[i]];
@@ -468,7 +468,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 }
 
 bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label) {
-	if (!cphoto_env_on("CPHOTO_TRANSFORM")) return false;
+	/* CPHOTO_TRANSFORM always on */
 	char err[128];
 	if (!engine_transform_can_start(s, err, sizeof err)) {
 		if (s) snprintf(s->status, sizeof s->status, "%s", err);
@@ -479,7 +479,7 @@ bool engine_transform_apply_quad(Session *s, const double src_rect[4], const dou
 }
 
 bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, double rot_deg_cw, const char *label) {
-	if (!cphoto_env_on("CPHOTO_TRANSFORM")) return false;
+	/* CPHOTO_TRANSFORM always on */
 	char err[128];
 	if (!engine_transform_can_start(s, err, sizeof err)) {
 		if (s) snprintf(s->status, sizeof s->status, "%s", err);
@@ -550,7 +550,7 @@ struct TfBgWork {
 
 TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const double src_rect[4],
 	const double quad[4][2], InterpMode interp, const char *label) {
-	if (!cphoto_env_on("CPHOTO_TRANSFORM") || !s || !s->doc || n <= 0 || n > TF_BG_MAX) return NULL;
+	if (!s || !s->doc || n <= 0 || n > TF_BG_MAX) return NULL;
 	Document *d = s->doc;
 	for (int i = 0; i < n; i++) {
 		if (idx[i] < 0 || idx[i] >= d->nlayers) return NULL;
