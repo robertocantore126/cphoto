@@ -44,6 +44,13 @@ static const char *const APP_COMMANDS[] = {
 	"select.selectAndMask",
 	"view.rulers", "view.show.guides", "view.show.grid", "view.snap",
 	"view.snapTo.guides", "view.snapTo.grid", "view.snapTo.documentBounds", "view.snapTo.all", "view.clearGuides",
+	"file.closeAll", "file.closeOthers", "file.revert", "file.saveACopy", "file.export.layersToFiles",
+	"view.twoHundredPercent", "view.fitLayersOnScreen", "view.screenMode.standard",
+	"view.screenMode.fullScreenWithMenuBar", "view.screenMode.fullScreen",
+	"view.show.layerEdges", "view.show.selectionEdges", "view.show.pixelGrid",
+	"view.show.canvasGuides", "view.show.all", "view.snapTo.layers",
+	"view.lockGuides", "view.clearCanvasGuides", "view.newGuide", "view.newGuideLayout",
+	"view.newGuidesFromShape", "view.flipHorizontal",
 };
 
 /* Catalogue id -> cphoto id, where the two spell the same command differently. */

@@ -1680,8 +1680,11 @@ const Command COMMANDS[] = {
 const int COMMAND_COUNT = sizeof COMMANDS / sizeof COMMANDS[0];
 
 const Command *cmd_find(const char *id) {
+	extern const Command F1_COMMANDS[];
+	extern const int F1_COMMAND_COUNT;
 	for (int i = 0; i < COMMAND_COUNT; i++) if (strcmp(COMMANDS[i].id, id) == 0) return &COMMANDS[i];
 	for (int i = 0; i < EXTRA_COMMAND_COUNT; i++) if (strcmp(EXTRA_COMMANDS[i].id, id) == 0) return &EXTRA_COMMANDS[i];
+	for (int i = 0; i < F1_COMMAND_COUNT; i++) if (strcmp(F1_COMMANDS[i].id, id) == 0) return &F1_COMMANDS[i];
 	return NULL;
 }
 
@@ -1695,11 +1698,13 @@ bool cmd_run(Session *s, const char *id) {
 	const Command *c = cmd_find(id);
 	if (!c || (c->enabled && !c->enabled(s))) return false;
 	if (s->dragging && s->drag_tool == TOOL_MOVE) return false; /* the moving layer is shown shifted until release */
-	static ZoneSite sites[256];
+	static ZoneSite sites[512];
 	int idx = (c >= COMMANDS && c < COMMANDS + COMMAND_COUNT)
 		? (int)(c - COMMANDS)
-		: COMMAND_COUNT + (int)(c - EXTRA_COMMANDS);
-	ZoneSite *site = idx < 256 ? &sites[idx] : NULL;
+		: (c >= EXTRA_COMMANDS && c < EXTRA_COMMANDS + EXTRA_COMMAND_COUNT)
+			? COMMAND_COUNT + (int)(c - EXTRA_COMMANDS)
+			: COMMAND_COUNT + EXTRA_COMMAND_COUNT + 1;
+	ZoneSite *site = idx < 512 ? &sites[idx] : NULL;
 	if (site && !site->name) { site->name = c->id; site->cat = CAT_CPU; }
 	uint64_t t0 = site ? trace_zone_begin(site) : 0;
 	c->run(s);

@@ -111,6 +111,9 @@ static void mip_rows(void *ctx, int i) {
 	}
 }
 
+static PlatGpu *g_mip_gpu = NULL;
+void compose_set_mip_gpu(PlatGpu *g) { g_mip_gpu = g; }
+
 void cache_refresh_mips_to(CompCache *c, int L, Rect changed, int top) {
 	PC_ZONE_BEGIN_ID(mip, "compose.mip", CAT_CPU);
 	int m = (1 << L) - 1;
@@ -120,7 +123,7 @@ void cache_refresh_mips_to(CompCache *c, int L, Rect changed, int top) {
 		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
 		r = rect_isect(r, rect_make(0, 0, c->lw[k], c->lh[k]));
 		if (rect_is_empty(r)) break;
-		PlatGpu *gpu = cphoto_env_on("CPHOTO_GPU_MIPS") ? plat_present_gpu() : NULL;
+		PlatGpu *gpu = cphoto_env_on("CPHOTO_GPU_MIPS") ? g_mip_gpu : NULL;
 		if (gpu && r.x0 == 0 && r.y0 == 0 && rect_w(r) == c->lw[k] && rect_h(r) == c->lh[k] &&
 			(size_t)c->lw[k] * c->lh[k] >= 65536u &&
 			plat_gpu_mip_downsample(gpu, c->lvl[k - 1], c->lw[k - 1], c->lh[k - 1], c->lvl[k], c->lw[k], c->lh[k])) {

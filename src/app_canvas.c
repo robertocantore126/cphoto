@@ -448,6 +448,8 @@ static void render_ants_standalone(App *a, Rect cr) {
 }
 
 static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int h) {
+	void compose_set_mip_gpu(PlatGpu *g);
+	compose_set_mip_gpu(plat_present_gpu());
 	if (!cphoto_env_on("CPHOTO_GPU_RESIDENT")) return false;
 	PlatGpuViewParams gvp = {
 		.dst_w = w, .dst_h = h, .doc_w = d->w, .doc_h = d->h,
