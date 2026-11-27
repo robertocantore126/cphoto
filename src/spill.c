@@ -662,12 +662,6 @@ static bool reserve_try_add(int64_t bytes, int64_t limit) {
 
 bool spill_reserve(int64_t bytes, char *err, size_t err_cap) {
 	if (bytes <= 0) return true;
-	if (!cphoto_env_on("CPHOTO_UNIFIED_BUDGET2")) {
-		plat_rw_exclusive(&g_res_lock);
-		g_reserved += bytes;
-		plat_rw_exclusive_done(&g_res_lock);
-		return true;
-	}
 	MemoryBudgets b;
 	spill_memory_budgets(&b);
 	if (reserve_try_add(bytes, b.transient_budget)) return true;
@@ -679,12 +673,6 @@ bool spill_reserve(int64_t bytes, char *err, size_t err_cap) {
 
 bool spill_reserve_op(int64_t bytes, char *err, size_t err_cap) {
 	if (bytes <= 0) return true;
-	if (!cphoto_env_on("CPHOTO_UNIFIED_BUDGET2")) {
-		plat_rw_exclusive(&g_res_lock);
-		g_reserved += bytes;
-		plat_rw_exclusive_done(&g_res_lock);
-		return true;
-	}
 	MemoryBudgets b;
 	spill_memory_budgets(&b);
 	PlatMemory pm;

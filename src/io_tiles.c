@@ -52,7 +52,7 @@ void pcc_set_stream_save_override(int mode) { g_stream_save_override = mode; }
 
 static bool stream_save_on(void) {
 	if (g_stream_save_override >= 0) return g_stream_save_override != 0;
-	return cphoto_env_on("CPHOTO_PCC_STREAM_SAVE");
+	return true;
 }
 
 static bool write_batch(FILE *f, const TileCodec *c, const uint8_t *buf, const int32_t (*xy)[2],
@@ -282,7 +282,7 @@ bool pcc_read_preview(FILE *f, Surface *s, TileCodec *c, TileInterner *in) {
 	Surface lvl1;
 	surface_init(&lvl1, pf_make(MODE_RGB, SAMPLE_U8, true), def_rgba);
 	bool ok = pcc_read_tiles(f, &lvl1, cnt, c, in);
-	if (ok && cphoto_env_on("CPHOTO_PCC_PROGRESSIVE_OPEN")) surface_pyr_set_lvl1(s, &lvl1);
+	if (ok) surface_pyr_set_lvl1(s, &lvl1);
 	else surface_free(&lvl1);
 	return ok;
 }

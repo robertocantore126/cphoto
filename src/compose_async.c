@@ -567,10 +567,6 @@ static void edit_split_start(CompCache *c, const Document *d, uint64_t gid, int 
 	if (split_tiles > 192) split_tiles = 192;
 	size_t tile_px_bytes = ((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(uint16_t)) >> (2 * c->edit_level);
 	tree_cache_reserve(&c->tree, split_tiles, tile_px_bytes);
-	if (c->edit_level >= 2 && cphoto_env_opt_in("CPHOTO_LAYER_PYRAMID")) {
-		for (int i = lo; i <= hi && i < d->nlayers; i++)
-			surface_pyr_ensure((Surface *)&d->layers[i]->pixels);
-	}
 }
 
 void cache_backdrop_begin(CompCache *c, const Document *d, int li) { cache_backdrop_begin_range(c, d, li, li); }

@@ -80,7 +80,6 @@ static void test_unified_budget_and_eviction(void) {
 }
 
 static void test_incremental_pyramid(void) {
-	_putenv("CPHOTO_LAYER_PYRAMID=1");
 	PixelFormat fmt = pf_make(MODE_RGB, SAMPLE_U8, true);
 	float zero[4] = { 0, 0, 0, 0 };
 	Surface s, ref;

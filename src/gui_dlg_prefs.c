@@ -65,7 +65,7 @@ void app_prefs_load(App *a) {
 		else if (sscanf(line, "auto_update=%d", &iv) == 1) g_pr.auto_update = iv != 0;
 	}
 	fclose(f);
-	if (g_pr.mem_gb_custom && cphoto_env_on("CPHOTO_UNIFIED_BUDGET2"))
+	if (g_pr.mem_gb_custom)
 		spill_set_budget((int64_t)((double)g_pr.mem_gb * 1024.0 * 1024.0 * 1024.0));
 	if (a) {
 		a->theme = g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
@@ -132,13 +132,8 @@ bool gui_dlg_prefs_live(App *a) {
 		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "History States:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 		ui_number(u, uid("pr.hst", 0), rect_xywh(px0 + S(u, 120), py, S(u, 90), S(u, 24)), &g_pr.history_states, 10, 200, 1, "", 0);
 		py += S(u, 34);
-		if (cphoto_env_on("CPHOTO_UNIFIED_BUDGET2")) {
-			draw_text(&u->fb, rect_xywh(px0, py, S(u, 145), S(u, 24)), "Memory for documents:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-			ui_number(u, uid("pr.mem", 0), rect_xywh(px0 + S(u, 150), py, S(u, 90), S(u, 24)), &g_pr.mem_gb, 0.5f, prefs_max_mem_gb(), 0.5f, "GB", 1);
-		} else {
-			draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "Tile Cache:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-			ui_number(u, uid("pr.mem", 0), rect_xywh(px0 + S(u, 120), py, S(u, 90), S(u, 24)), &g_pr.cache_mb, 64, 4096, 16, "MB", 0);
-		}
+		draw_text(&u->fb, rect_xywh(px0, py, S(u, 145), S(u, 24)), "Memory for documents:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		ui_number(u, uid("pr.mem", 0), rect_xywh(px0 + S(u, 150), py, S(u, 90), S(u, 24)), &g_pr.mem_gb, 0.5f, prefs_max_mem_gb(), 0.5f, "GB", 1);
 	}
 	int bh = S(u, 30), bw = S(u, 88);
 	Rect cancel = rect_xywh(c.x1 - pad - bw, c.y1 - pad - bh, bw, bh);
@@ -148,10 +143,8 @@ bool gui_dlg_prefs_live(App *a) {
 	if (go_ok) {
 		a->theme = g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
 		u->t = tokens_for(a->theme);
-		if (cphoto_env_on("CPHOTO_UNIFIED_BUDGET2")) {
-			g_pr.mem_gb_custom = true;
-			spill_set_budget((int64_t)((double)g_pr.mem_gb * 1024.0 * 1024.0 * 1024.0));
-		}
+		g_pr.mem_gb_custom = true;
+		spill_set_budget((int64_t)((double)g_pr.mem_gb * 1024.0 * 1024.0 * 1024.0));
 		prefs_save();
 		a->dialog = DLG_NONE;
 	} else if (go_can) {

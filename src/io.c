@@ -337,7 +337,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	if (!f) return false;
 	char *iobuf = xmalloc(4u << 20);
 	setvbuf(f, iobuf, _IOFBF, 4u << 20);
-	bool v17 = cphoto_env_on("CPHOTO_PCC_PROGRESSIVE_OPEN");
+	bool v17 = true;
 	TileCodec codec = { 0 };
 	bool ok = wr(f, v17 ? PCC_MAGIC : PCC_MAGIC_V16, 8);
 	int32_t hdr[6] = { d->w, d->h, (int32_t)d->mode, (int32_t)d->depth, d->nlayers, d->active };

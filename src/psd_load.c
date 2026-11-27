@@ -113,7 +113,7 @@ static bool plane_rows(Plane *p, bool psb) {
 		return true;
 	}
 	p->zip_buf = NULL;
-	if ((p->comp == 2 || p->comp == 3) && cphoto_env_on("CPHOTO_PSD_ZIP")) {
+	if (p->comp == 2 || p->comp == 3) {
 		size_t total = (size_t)w * h;
 		if (total > ((size_t)1 << 30)) return false;
 		p->zip_buf = xmalloc(total ? total : 1);
@@ -587,7 +587,7 @@ bool psd_read_merged(PsdFile *p, uint8_t *rgba, char *err, size_t cap) {
 	}
 	size_t cs = p->psb ? 4 : 2, rows = (size_t)p->channels * h, srccap = (size_t)w * 2 + 16;
 	uint8_t *counts = NULL, *row = xmalloc((size_t)w), *src = xmalloc(srccap);
-	if (ok && (comp == 2 || comp == 3) && cphoto_env_on("CPHOTO_PSD_ZIP")) {
+	if (ok && (comp == 2 || comp == 3)) {
 		long long cur = _ftelli64(p->f);
 		_fseeki64(p->f, 0, SEEK_END);
 		long long end = _ftelli64(p->f);
