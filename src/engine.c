@@ -588,7 +588,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		/* only the active layer changes until release: over a deep stack, keep what lies below it
 		 * composed once (the Move tool's backdrop), so a dab composes the layer and those above, not
 		 * all of them; tool_up / tool_cancel end it */
-		if (d->active >= 16 && cphoto_env_on("CPHOTO_STROKE_BACKDROP")) cache_backdrop_begin(&s->cache, d, d->active);
+		if (d->active >= 16) cache_backdrop_begin(&s->cache, d, d->active);
 		if ((mods & KMOD_SHIFT) && s->has_last_paint) { /* Shift-click: straight line from the last stroke */
 			StrokePoint a = { s->last_paint_x, s->last_paint_y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
 			Rect sr = rect_isect(stroke_add(&s->stroke, a, target), doc_bounds(d));
@@ -832,7 +832,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 	s->px = x;
 	s->py = y;
 	s->dragging = false;
-	if (s->cache.edit_active && cphoto_env_on("CPHOTO_FLUSH_SPLIT_ON_UP")) {
+	if (s->cache.edit_active) {
 		PC_ZONE_BEGIN("tool.up.flush", CAT_CPU);
 		Rect fl = cache_update(&s->cache, d);
 		if (!rect_is_empty(fl)) s->cache.refined = rect_union(s->cache.refined, fl);
@@ -1487,7 +1487,7 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 	Rect extent = l == &stand ? doc_bounds(d) : surface_tile_bounds(&l->pixels);
 	Rect r = d->has_selection ? sel_bounds(d) : rect_isect(extent, doc_bounds(d));
 	if (rect_is_empty(r)) { edit_end(s, l); return; }
-	if (!d->has_selection && l != &stand && l->pixels.def[3] == 0.0f && cphoto_env_on("CPHOTO_TIGHT_INVAL")) {
+	if (!d->has_selection && l != &stand && l->pixels.def[3] == 0.0f) {
 		Rect db = doc_bounds(d);
 		int cap = l->pixels.cap, ntiles = 0;
 		TileSlot *slots = l->pixels.slots;

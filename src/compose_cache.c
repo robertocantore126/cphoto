@@ -19,7 +19,7 @@ void cache_init(CompCache *c, int w, int h) {
 		lh = imax(1, (lh + 1) / 2);
 	}
 	int dense_from = 0;
-	if (cphoto_env_on("CPHOTO_TILED_DISPLAY")) {
+	{
 		size_t used = 0;
 		dense_from = c->levels - 1;
 		for (int k = c->levels - 1; k >= 0; k--) {
@@ -570,7 +570,7 @@ static void refine_band(void *ctx, int i) {
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms) {
 	if (!c->pending || !d || c->edit_active || c->dense_from > 0 || !c->lvl[0]) return false;
 	cache_ensure_index(c, d);
-	c->refine_cached /* C5 per document: only when the checkpoints stay cached */ = cphoto_env_on("CPHOTO_REFINE_CACHED") && cache_checkpoints_fit(c, imax(1, d->nlayers / (d->nlayers >= 1024 ? 512 : 64)) + c->nruns);
+	c->refine_cached /* C5 per document: only when the checkpoints stay cached */ = cache_checkpoints_fit(c, imax(1, d->nlayers / (d->nlayers >= 1024 ? 512 : 64)) + c->nruns);
 	if (c->refine_cached) cache_chunks_build(c, d);
 	if (c->refine_ms <= 0.0f) c->refine_ms = 8.0f;
 	int want = iclamp((int)(budget_ms / c->refine_ms), 1, 64), n = 0, total = c->tw * c->th;
@@ -631,7 +631,7 @@ static void compose_tile(void *ctx, int i) {
 	uint16_t mask = c->cell_dirty ? c->cell_dirty[t] : 0xFFFFu;
 	if (c->cell_dirty) c->cell_dirty[t] = 0;
 	if (j->level == 0 && c->lvl[0] && mask != 0 && mask != 0xFFFFu && (!c->pending || c->pending[t] == 0) &&
-		(!c->lowres || !c->lowres[t]) && cphoto_env_on("CPHOTO_SUBTILE_DAMAGE") &&
+		(!c->lowres || !c->lowres[t]) &&
 		cache_compose_tile_cells(c, j->d, t % c->tw, t / c->tw, mask))
 		return;
 	cache_compose_level_tile(c, j->d, t % c->tw, t / c->tw, j->level, NULL, 0);
@@ -740,7 +740,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 	 * and leave the full resolution to cache_refine_step */
 	bool fast = prog && !c->edit_active && L == 0 && disp_L >= 1;
 	if (fast) L = imin(disp_L, PROG_MAX_LEVEL);
-	if (prog && !c->edit_active && c->tile_ms > 0.0f && in_view_count >= 1 && cphoto_env_on("CPHOTO_ADAPTIVE_VIEW_LEVEL")) {
+	if (prog && !c->edit_active && c->tile_ms > 0.0f && in_view_count >= 1) {
 		double est = c->tile_ms * in_view_count * pow(0.5, L - c->tile_ms_level);
 		int cap = imin(imin(c->levels - 1, PROG_MAX_LEVEL), disp_L + 2);
 		while (est > 16.0 && L < cap) { L++; est *= 0.5; fast = true; }
@@ -749,11 +749,11 @@ Rect cache_update(CompCache *c, const Document *d) {
 	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers,
 		c->edit_active ? ", cached tree split" : fast ? ", preview (refined later)" : "");
 	if (!c->edit_active && c->slice_ms > 0.0f && L == 0 && c->band_done && c->lvl[0] &&
-		d->nlayers >= 32 && cphoto_env_on("CPHOTO_SLICE_BANDS")) {
+		d->nlayers >= 32) {
 		uint64_t t0 = plat_ticks(), budget = (uint64_t)(c->slice_ms * (double)plat_tick_freq() / 1000.0);
 		int done = cache_slice_bands_run(c, d, list, count, t0, budget);
 		if (done < count) { c->slice_pending = true; count = done; }
-	} else if (!c->edit_active && c->slice_ms > 0.0f && count > 16 && (count > in_view_count || cphoto_env_on("CPHOTO_SLICE_INVIEW"))) {
+	} else if (!c->edit_active && c->slice_ms > 0.0f && count > 16) {
 		uint64_t t0 = plat_ticks(), budget = (uint64_t)(c->slice_ms * (double)plat_tick_freq() / 1000.0);
 		uint64_t in_budget = (uint64_t)(fmax(32.0, c->slice_ms * 4.0) * (double)plat_tick_freq() / 1000.0);
 		int done = 0;
@@ -773,7 +773,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 	} else {
 		uint64_t t0 = plat_ticks();
 		bool any_cell = false;
-		if (L == 0 && c->cell_dirty && cphoto_env_on("CPHOTO_SUBTILE_DAMAGE"))
+		if (L == 0 && c->cell_dirty)
 			for (int k = 0; k < count; k++) if (c->cell_dirty[list[k]] && c->cell_dirty[list[k]] != 0xFFFFu) { any_cell = true; break; }
 		int bands = (!c->edit_active && !any_cell && L == 0 && count > 0 && count <= 4 && count < par_threads() && d->nlayers >= 128 &&
 			(c->nchunks == 0 || c->tree.count > 0) && compose_tile_bands_enabled() && c->lvl[L])

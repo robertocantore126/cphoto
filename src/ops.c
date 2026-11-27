@@ -226,28 +226,6 @@ static void map_tile_worker(void *p, int i) {
 static void map_pixels(Document *d, Layer *l, Rect r, RowFn fn, void *ctx) {
 	r = rect_isect(r, doc_bounds(d));
 	if (rect_is_empty(r)) return;
-	if (!cphoto_env_on("CPHOTO_PAR_FILL")) {
-		for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
-			Rect b = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
-			int rw = rect_w(b), rh = rect_h(b);
-			size_t n = (size_t)rw * rh;
-			float *buf = xmalloc(n * 4 * sizeof(float));
-			float *sel = NULL;
-			surface_read_rgba_region(&l->pixels, b, buf);
-			if (d->has_selection) {
-				sel = xmalloc(n * sizeof(float));
-				surface_read_mask_region(&d->selection, b, sel);
-			}
-			for (int y = b.y0; y < b.y1; y++) {
-				size_t row_off = (size_t)(y - b.y0) * rw;
-				fn(ctx, b.x0, y, rw, buf + row_off * 4, sel ? sel + row_off : NULL);
-			}
-			surface_write_rgba_region(&l->pixels, b, buf);
-			xfree(buf);
-			xfree(sel);
-		}
-		return;
-	}
 	int tx0 = tile_of(r.x0), tx1 = tile_of(r.x1 - 1), ntx = tx1 - tx0 + 1;
 	size_t per = (size_t)TILE_SIZE * TILE_SIZE;
 	float *px = xmalloc((size_t)ntx * per * 4 * sizeof(float));

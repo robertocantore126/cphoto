@@ -334,7 +334,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		return handle_pointer(hwnd, msg, wp, lp);
 	case WM_MOUSEMOVE: {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp), mods = key_mods();
-		if (cphoto_env_on("CPHOTO_DAMAGE_PUMP") && x == u->mx && y == u->my && mods == u->mods && a->gesture == GESTURE_NONE)
+		if (x == u->mx && y == u->my && mods == u->mods && a->gesture == GESTURE_NONE)
 			return 0;
 		u->mx = x;
 		u->my = y;
@@ -580,7 +580,7 @@ static void start_scratch(void) {
 	if (!explicit_budget) {
 		if (cphoto_env_on("CPHOTO_UNIFIED_BUDGET2")) {
 			budget = spill_default_budget();
-		} else if (cphoto_env_on("CPHOTO_TILED_DISPLAY")) {
+		} else {
 			int64_t cb = (int64_t)cache_budget_bytes();
 			if (budget > cb + (256LL << 20)) budget -= cb;
 			else if (budget > (256LL << 20)) budget = 256LL << 20;

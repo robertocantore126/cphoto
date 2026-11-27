@@ -680,7 +680,7 @@ bool app_tick(App *a) {
 		}
 		if (a->s.cache.generation != gen0) refined = true;
 	}
-	if (!cphoto_env_on("CPHOTO_DAMAGE_PUMP")) return true;
+	/* always pump damage */
 	if (refined) return true;
 	Session *s = &a->s;
 	if (s->doc && (s->doc->has_selection || s->dragging || s->poly_active)) return true;

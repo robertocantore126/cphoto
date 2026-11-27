@@ -139,7 +139,7 @@ static int g_filter_par_override = -1;
 void filter_set_par_override(int mode) { g_filter_par_override = mode; }
 bool filter_par_enabled(void) {
 	if (g_filter_par_override >= 0) return g_filter_par_override != 0;
-	return cphoto_env_on("CPHOTO_PAR_FILTERS");
+	return true;
 }
 typedef struct { void (*fn)(void *, int, int); void *ctx; int h, bh; } FilterRowJob;
 static void filter_row_worker(void *v, int b) {

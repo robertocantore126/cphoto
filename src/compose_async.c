@@ -550,7 +550,7 @@ static void edit_split_start(CompCache *c, const Document *d, uint64_t gid, int 
 	c->edit_hi = hi;
 	c->edit_ab_from = compose_flat_from_in(d, gid, hi);
 	c->edit_id = d->layers[lo]->id;
-	bool persist = cphoto_env_on("CPHOTO_PERSISTENT_SPLIT");
+	bool persist = true;
 	bool reuse = persist && c->split_valid && c->split_id == c->edit_id && c->split_group == gid &&
 		c->split_lo == lo && c->split_hi == hi && c->split_ab_from == c->edit_ab_from;
 	if (!reuse) {
@@ -613,9 +613,8 @@ void cache_backdrop_begin_range(CompCache *c, const Document *d, int lo, int hi)
 void cache_backdrop_end(CompCache *c) {
 	cache_async_wait(c);
 	if (!cache_skip_manual_inval()) c->id_inval_calls++;
-	bool defer = cphoto_env_on("CPHOTO_TILED_DISPLAY") && c->bg_dirty && !rect_is_empty(c->view_rect);
-	bool keep = c->progressive && c->pending && c->dense_from == 0 && c->edit_level > 0 &&
-		cphoto_env_on("CPHOTO_KEEP_EDIT_TILES");
+	bool defer = c->bg_dirty && !rect_is_empty(c->view_rect);
+	bool keep = c->progressive && c->pending && c->dense_from == 0 && c->edit_level > 0;
 	if (keep && c->edit_level > c->preview_level) { c->coarse_kept = true; c->coarse_kept_level = c->preview_level; }
 	for (int i = 0; c->edit_active && i < c->tw * c->th; i++) {
 		if (c->lowres && c->lowres[i]) {
@@ -637,11 +636,6 @@ void cache_backdrop_end(CompCache *c) {
 	c->edit_lo = c->edit_hi = c->edit_ab_from = 0;
 	c->edit_raw_lo = 1; c->edit_raw_hi = 0; c->edit_nanc = 0;
 	if (eg != 0) tree_cache_inval_node_kind(&c->tree, eg, TREE_TILE_FULL);
-	if (!cphoto_env_on("CPHOTO_PERSISTENT_SPLIT")) {
-		c->split_valid = false;
-		tree_cache_inval_kind(&c->tree, TREE_TILE_BELOW);
-		tree_cache_inval_kind(&c->tree, TREE_TILE_ABOVE);
-	}
 }
 
 void compose_fill_layer_step(const Layer *l, const Document *d, int x0, int y0, int w, int h, int step, float *src) {

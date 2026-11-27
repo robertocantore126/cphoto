@@ -38,11 +38,6 @@ void session_invalidate_layer(Session *s, const Layer *l) {
 		return;
 	}
 	if (unbounded(l)) { mark_for_layer(s, l, doc_bounds(s->doc)); return; }
-	if (!cphoto_env_on("CPHOTO_TIGHT_INVAL")) {
-		Rect b = layer_tile_bounds(l);
-		mark_for_layer(s, l, b);
-		return;
-	}
 	mark_surface(s, l, &l->pixels);
 	if (l->fx_stack) {
 		for (int k = 0; k < l->fx_stack->next; k++) mark_surface(s, l, &l->fx_stack->ext[k].pixels);

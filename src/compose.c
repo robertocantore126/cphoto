@@ -771,7 +771,7 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	if (w <= 0 || h <= 0) return;
 	PC_ZONE_BEGIN("compose.tile", CAT_WORKER);
 	float *buf = compose_scratch((size_t)w * h * 4);
-	if (L > 0 && !c->edit_active && cphoto_env_on("CPHOTO_TILED_DISPLAY") && (c->dense_from > 0 || dst)) {
+	if (L > 0 && !c->edit_active && (c->dense_from > 0 || dst)) {
 		compose_supersampled(d, r, L, buf);
 	} else {
 		uint64_t tmp_bits[256];

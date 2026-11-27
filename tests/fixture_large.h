@@ -270,7 +270,7 @@ static void fixture_build_mixed(Session *s, int w, int h, int want, uint32_t see
 		fix_items(&g, want, &n);
 	}
 	s->cache.view_rect = rect_make(0, 0, w, h);
-	s->cache.progressive = cphoto_env_on("CPHOTO_PROGRESSIVE_COMPOSE");
+	s->cache.progressive = true;
 	s->cache.preview_level = 0;
 }
 
@@ -287,7 +287,7 @@ static void fixture_build_16bit(Session *s, int w, int h, int nlayers, uint32_t 
 		if (n % 3 == 2) layer_set_opacity(s, i, 0.5f + 0.5f * (float)fix_rnd(&g), true);
 	}
 	s->cache.view_rect = rect_make(0, 0, w, h);
-	s->cache.progressive = cphoto_env_on("CPHOTO_PROGRESSIVE_COMPOSE");
+	s->cache.progressive = true;
 	s->cache.preview_level = 0;
 }
 
