@@ -201,9 +201,6 @@ bool cache_hist_has(const CompCache *c, const Document *d, uint64_t hist_id); /*
 bool cache_hist_try_swap(CompCache *c, const Document *d, uint64_t hist_id);
 void cache_hist_free(CompCache *c);
 void cache_refresh_mips(CompCache *c, int from_level, Rect r);
-/* H6 (PhotoCraft proxy.rs): reduced-resolution proxy document for fast previews */
-bool compose_proxy_faithful(const Document *d);
-Document *compose_proxy_document(const Document *d, int k);
 void cache_split_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
 void cache_set_skip_manual_inval(bool on);
 bool cache_skip_manual_inval(void);
@@ -229,11 +226,6 @@ void compose_set_tile_bands(bool on);
 bool compose_tile_bands_enabled(void);
 int cache_slice_bands_run(CompCache *c, const Document *d, const int *list, int count, uint64_t t0, uint64_t budget);
 
-/* L5 (PhotoCraft reduced.rs): globally aligned area-averaged reduction by integer factor k,
- * rendered in bands, with optional damage-limited update and fast provisional mode. */
-void compose_reduced_factor(const Document *d, Rect doc_rect, int k, const Rect *damage,
-	float *out, int out_stride, Interrupt intr);
-void compose_reduced_provisional(const Document *d, Rect doc_rect, int k, float *out, int out_stride);
 const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, int ty, int L, uint64_t *tmp, int tmp_words);
 void cache_refresh_mips(CompCache *c, int L, Rect changed);
 
