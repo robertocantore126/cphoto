@@ -174,6 +174,19 @@ static bool read_channels(PsdFile *p, const PsdLayer *pl, LoadBuf *b) {
 	return _fseeki64(p->f, (long long)pl->ch[0].off, SEEK_SET) == 0 && fread(b->buf, 1, (size_t)n, p->f) == n;
 }
 
+typedef struct { Plane *pls; bool psb; volatile long bad; } PlaneDecJob;
+static void decode_plane_item(void *v, int i) {
+	PlaneDecJob *j = (PlaneDecJob *)v;
+	if (!plane_rows(&j->pls[i], j->psb)) plat_inc(&j->bad);
+}
+static bool decode_planes_par(Plane *pls, int used, bool psb) {
+	if (used <= 0) return true;
+	if (used == 1) return plane_rows(&pls[0], psb);
+	PlaneDecJob j = { pls, psb, 0 };
+	par_for(used, decode_plane_item, &j);
+	return j.bad == 0;
+}
+
 /* The pixels (channels 0, 1, 2, -1) and the user mask (-2) of one layer. */
 static bool load_layer(PsdFile *p, const PsdLayer *pl, Layer *l, LoadBuf *b, TileInterner *in, bool pixels) {
 	if (!read_channels(p, pl, b)) return false;
@@ -200,11 +213,11 @@ static bool load_layer(PsdFile *p, const PsdLayer *pl, Layer *l, LoadBuf *b, Til
 		q->r = is_mask ? mr : lr;
 		q->row = b->rows + (size_t)used * maxh;
 		if (rect_is_empty(q->r)) continue;
-		ok = plane_rows(q, p->psb);
 		used++;
 		if (is_mask) mask = q;
 		else rgba[id < 0 ? 3 : id] = q;
 	}
+	if (ok) ok = decode_planes_par(pls, used, p->psb);
 	if (ok && pixels && rgba[0] && rgba[1] && rgba[2]) ok = fill_surface(&l->pixels, lr, rgba, 4, in);
 	if (ok && mask && pl->has_mask) ok = fill_surface(&l->mask, mr, &mask, 1, in);
 	for (int i = 0; i < used; i++) xfree(pls[i].zip_buf);
@@ -265,11 +278,11 @@ static void lazy_decode_layer(Layer *l, void *vctx) {
 		q->r = is_mask ? c->mr : c->lr;
 		q->row = rows + (size_t)used * maxh;
 		if (rect_is_empty(q->r)) continue;
-		ok = plane_rows(q, c->backing->psb);
 		used++;
 		if (is_mask) mask = q;
 		else rgba[id < 0 ? 3 : id] = q;
 	}
+	if (ok) ok = decode_planes_par(pls, used, c->backing->psb);
 	if (ok) {
 		TileInterner in = { 0 };
 		if (c->pixels && rgba[0] && rgba[1] && rgba[2]) fill_surface(&l->pixels, c->lr, rgba, 4, &in);
