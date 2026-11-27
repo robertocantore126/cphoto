@@ -41,6 +41,7 @@ static const char *const APP_COMMANDS[] = {
 	"edit.preferences.general", "edit.preferences.interface", "edit.preferences.performance",
 	"edit.preferences.unitsAndRulers", "edit.preferences.guidesGridAndSlices",
 	"edit.keyboardShortcuts",
+	"select.selectAndMask",
 	"view.rulers", "view.show.guides", "view.show.grid", "view.snap",
 	"view.snapTo.guides", "view.snapTo.grid", "view.snapTo.documentBounds", "view.snapTo.all", "view.clearGuides",
 };
