@@ -447,6 +447,16 @@ static void render_ants_standalone(App *a, Rect cr) {
 	if (a->s.doc->has_selection) draw_ants(a);
 }
 
+static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int h) {
+	if (!cphoto_env_on("CPHOTO_GPU_RESIDENT")) return false;
+	PlatGpuViewParams gvp = {
+		.dst_w = w, .dst_h = h, .doc_w = d->w, .doc_h = d->h,
+		.pan_x = app_to_doc_x(a, cr.x0), .pan_y = app_to_doc_y(a, cr.y0),
+		.inv_zoom = 1.0 / a->zoom, .bg_argb = a->ui.t.canvas | 0xFF000000u, .checker_sz = 8
+	};
+	return compose_gpu_view_frame(plat_present_gpu(), &a->s.cache, d, &gvp);
+}
+
 void app_render_canvas(App *a) {
 	Document *d = a->s.doc;
 	Fb *fb = &a->ui.fb;
@@ -457,7 +467,7 @@ void app_render_canvas(App *a) {
 	int w = rect_w(cr), h = rect_h(cr);
 	if (!cphoto_env_opt_in("CPHOTO_NO_GPU_DISPLAY") && !view_is_rot(a) &&
 		current_chan_mask(&a->s) == 7u && !a->verify_canvas && plat_present_gpu()) {
-		if (compose_view_gpu(plat_present_gpu(), d, cr, app_to_scr_x(a, 0.0), app_to_scr_y(a, 0.0),
+		if (try_gpu_resident_view(a, d, cr, w, h) || compose_view_gpu(plat_present_gpu(), d, cr, app_to_scr_x(a, 0.0), app_to_scr_y(a, 0.0),
 				a->zoom, a->ui.t.canvas | 0xFF000000u, 8)) {
 			a->gpu_canvas_active = true;
 			a->gpu_canvas_rect = cr;

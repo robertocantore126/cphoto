@@ -202,6 +202,54 @@ typedef struct {
 bool plat_gpu_filter(PlatGpu *g, const PlatGpuFilterParams *fp,
                      const float *in_rgba, float *out_rgba);
 
+/* A3: Resident-tile GPU compositor (plat_gpu_res_win32.c). */
+typedef struct PlatGpuRes PlatGpuRes;
+
+typedef enum {
+	GPU_OP_RASTER = 0,
+	GPU_OP_FILL_SOLID = 1,
+	GPU_OP_GROUP_BEGIN = 2,
+	GPU_OP_GROUP_END = 3,
+	GPU_OP_ADJUST_1D = 4,
+	GPU_OP_ADJUST_3D = 5
+} GpuResOpKind;
+
+typedef struct {
+	uint32_t op;
+	uint32_t buf;       /* resident buffer index, or packed RGBA8 for FILL_SOLID */
+	uint32_t slot;      /* tile slot inside buffer */
+	uint32_t blend;     /* BlendMode */
+	float opacity;      /* opacity * fill */
+	uint32_t flags;     /* bit0: has_mask, bit1: clipped, bit2: passthrough_group */
+	uint32_t mask_buf;
+	uint32_t mask_slot;
+	uint32_t lut_idx;   /* 1D or 3D LUT index */
+	uint32_t pad[3];
+} GpuResEntry;
+
+typedef struct {
+	uint32_t start;
+	uint32_t count;
+} GpuResRange;
+
+uint64_t plat_gpu_vram_bytes(PlatGpu *g);
+PlatGpuRes *plat_gpu_res_create(PlatGpu *g);
+void plat_gpu_res_destroy(PlatGpuRes *r);
+bool plat_gpu_res_alloc_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_slot);
+void plat_gpu_res_free_slot(PlatGpuRes *r, uint32_t buf, uint32_t slot);
+void plat_gpu_res_upload_tile(PlatGpuRes *r, uint32_t buf, uint32_t slot, const uint8_t *rgba8_256x256);
+bool plat_gpu_res_upload_lut1d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *rgb256_x3);
+bool plat_gpu_res_upload_lut3d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *rgb17_cube_x4);
+bool plat_gpu_res_ensure_target(PlatGpuRes *r, int doc_w, int doc_h);
+bool plat_gpu_res_compose(PlatGpuRes *r, int doc_w, int doc_h,
+                          const GpuResEntry *entries, int nentries,
+                          const GpuResRange *ranges, int nranges,
+                          const uint32_t *tlist, int ntlist);
+bool plat_gpu_res_read_tile(PlatGpuRes *r, uint32_t tile_idx, uint8_t *out_rgba8_256x256);
+bool plat_gpu_res_present_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp);
+bool plat_gpu_res_drag_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp,
+                            uint32_t mov_buf, uint32_t mov_slot, const float inv_mat[6], float opacity);
+
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */
 bool plat_ai_available(void);

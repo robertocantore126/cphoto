@@ -230,6 +230,25 @@ const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, i
 void cache_refresh_mips(CompCache *c, int L, Rect changed);
 
 void cache_init(CompCache *c, int w, int h);
+
+/* A3: Resident-tile GPU compositor (compose_gpu.c). */
+typedef enum {
+	GPU_ROUTE_CPU = 0,
+	GPU_ROUTE_PARTIAL = 1,
+	GPU_ROUTE_FULL = 2
+} GpuRoute;
+
+typedef struct CompGpu CompGpu;
+
+size_t compose_gpu_census(const Document *d, int *out_unique_tiles);
+GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *out_prefix_end);
+CompGpu *compose_gpu_create(PlatGpu *g);
+void compose_gpu_destroy(CompGpu *cg);
+GpuRoute compose_gpu_route(const CompGpu *cg);
+bool compose_gpu_sync(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty);
+bool compose_gpu_read_rect(CompGpu *cg, const Document *d, Rect r, uint8_t *out_rgba8, int out_stride_px);
+bool compose_gpu_present(CompGpu *cg, PlatGpu *g, const PlatGpuViewParams *vp);
+bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp);
 void cache_free(CompCache *c);
 void cache_invalidate(CompCache *c, Rect r);
 void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
