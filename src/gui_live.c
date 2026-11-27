@@ -54,6 +54,12 @@ static const char *const APP_COMMANDS[] = {
 	"edit.colorSettings", "view.proofColors", "view.gamutWarning",
 	"view.proofSetup.custom", "view.proofSetup.workingCmyk", "view.proofSetup.monitorRgb",
 	"view.proofSetup.internetStandardRgb",
+	"filter.cameraRawFilter", "filter.lensCorrection", "filter.filterGallery",
+	"filter.blurGallery.fieldBlur", "filter.blurGallery.irisBlur", "filter.blurGallery.tiltShift",
+	"filter.blurGallery.pathBlur", "filter.blurGallery.spinBlur",
+	"filter.stylize.oilPaint", "filter.stylize.diffuse", "filter.stylize.extrude",
+	"filter.stylize.tiles", "filter.stylize.traceContour", "filter.stylize.wind",
+	"filter.render.lightingEffects", "filter.other.hsbHsl",
 };
 
 /* Catalogue id -> cphoto id, where the two spell the same command differently. */
