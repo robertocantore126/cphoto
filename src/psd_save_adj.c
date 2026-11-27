@@ -64,7 +64,7 @@ static void hue_sat(PsdW *w, float hue, float sat, float light, bool colorize, c
 }
 
 static void gradient_map(PsdW *w, const Adjust *a) {
-	bool multi = cphoto_env_on("CPHOTO_GRAD_STOPS") && a->grad_n >= 2;
+	bool multi = a->grad_n >= 2;
 	const char *code = NULL;
 	if (multi) {
 		if (a->grad_method == GRAD_M_PERCEPTUAL) code = "Perc";

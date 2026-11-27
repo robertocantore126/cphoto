@@ -611,7 +611,7 @@ static int idmap_get(const IdMap *m, uint64_t id) {
 
 int doc_find_layer_by_id(const Document *d, uint64_t id) {
 	if (!d || id == 0) return -1;
-	if (d->nlayers < 64 || !cphoto_env_on("CPHOTO_ID_MAP")) {
+	if (d->nlayers < 64) {
 		for (int i = 0; i < d->nlayers; i++)
 			if (d->layers[i]->id == id) return i;
 		return -1;

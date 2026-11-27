@@ -375,7 +375,7 @@ void par_for(int n, ParFn fn, void *ctx) {
 		return;
 	}
 
-	bool bg = cphoto_env_on("CPHOTO_BG_THREADS") && t_job_prio >= JOB_PRIO_REFINE;
+	bool bg = t_job_prio >= JOB_PRIO_REFINE;
 	JobPrio prio = bg ? t_job_prio : JOB_PRIO_FRAME;
 	if (!bg) plat_inc(&g_frame_pending);
 

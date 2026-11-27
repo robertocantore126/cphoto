@@ -100,7 +100,7 @@ void surface_clone(Surface *dst, const Surface *src) {
 		dst->slot_refs = NULL;
 		return;
 	}
-	if (src->slot_refs && cphoto_env_on("CPHOTO_HIST_SHARE")) {
+	if (src->slot_refs) {
 		plat_inc(src->slot_refs);
 		return;
 	}
@@ -692,8 +692,7 @@ void surface_prune(Surface *s) {
 
 void surface_insert_tile_raw(Surface *s, int tx, int ty, Tile *t) { insert_tile(s, tx, ty, t); }
 
-void surface_translated(Surface *dst, const Surface *src, int dx, int dy) {
-	if (cphoto_env_on("CPHOTO_PAR_SHIFT") && src->count >= 4 && ((dx & (TILE_SIZE - 1)) != 0 || (dy & (TILE_SIZE - 1)) != 0)) { surface_translated_par(dst, src, dx, dy); return; }
+static void surface_translated_serial(Surface *dst, const Surface *src, int dx, int dy) {
 	surface_init(dst, src->fmt, src->def);
 	if ((dx & (TILE_SIZE - 1)) == 0 && (dy & (TILE_SIZE - 1)) == 0) {
 		for (int i = 0; i < src->cap; i++) if (src->slots[i].t) { tile_retain(src->slots[i].t); insert_tile(dst, src->slots[i].x + dx / TILE_SIZE, src->slots[i].y + dy / TILE_SIZE, src->slots[i].t); }
@@ -717,6 +716,15 @@ void surface_translated(Surface *dst, const Surface *src, int dx, int dy) {
 			}
 		tile_unpin(t);
 	}
+}
+
+void surface_translated(Surface *dst, const Surface *src, int dx, int dy) {
+	if (src->count >= 4 && ((dx & (TILE_SIZE - 1)) != 0 || (dy & (TILE_SIZE - 1)) != 0)) { surface_translated_par(dst, src, dx, dy); return; }
+	surface_translated_serial(dst, src, dx, dy);
+}
+
+void surface_translated_serial_for_test(Surface *dst, const Surface *src, int dx, int dy) {
+	surface_translated_serial(dst, src, dx, dy);
 }
 
 bool surface_has_tiles_in(const Surface *s, Rect r) {

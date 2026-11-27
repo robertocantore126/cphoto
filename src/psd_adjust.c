@@ -164,7 +164,7 @@ static bool gradient_map_ex(const uint8_t *d, uint32_t n, Adjust *a, const char 
 }
 
 static bool gradient_map(const uint8_t *d, uint32_t n, Adjust *a, const char **why) {
-	if (cphoto_env_on("CPHOTO_GRAD_STOPS")) return gradient_map_ex(d, n, a, why);
+	return gradient_map_ex(d, n, a, why);
 	if (!has(d, n, 0, 8)) return false;
 	uint16_t ver = be16(d);
 	uint32_t at = ver == 1 ? 4 : ver == 3 ? 8 : 0;

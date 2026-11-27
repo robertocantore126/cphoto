@@ -359,25 +359,8 @@ static void gradient_controls_ex(App *a, Rect body, Rect content, int *y, int pa
 	*y += fh + S(u, 8);
 }
 
-/* Gradient Map: N-stop editor when CPHOTO_GRAD_STOPS is on, else two legacy stops. */
 static void gradient_header(App *a, Rect body, Rect content, int *y, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
-	if (cphoto_env_on("CPHOTO_GRAD_STOPS")) { gradient_controls_ex(a, body, content, y, pad, fh, next, changed, commit); return; }
-	Ui *u = &a->ui;
-	bool live = *y >= content.y0 && *y + fh <= content.y1;
-	int sw = S(u, 44), sh = fh - S(u, 6);
-	Rect r0 = rect_xywh(body.x0 + pad, *y + S(u, 3), sw, sh), r1 = rect_xywh(r0.x1 + S(u, 4), *y + S(u, 3), sw, sh);
-	draw_text(&u->fb, rect_make(r1.x1 + S(u, 8), *y, body.x1 - pad, *y + fh), "Stops", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	if (color_swatch(a, uid("pp.grad0", 0), r0, next->grad_stop[0], live) |
-		color_swatch(a, uid("pp.grad1", 0), r1, next->grad_stop[1], live)) /* both, always */
-		*changed = *commit = true;
-	*y += fh + S(u, 8);
-	Rect btn = rect_make(body.x0 + pad, *y, body.x1 - pad, *y + fh);
-	if (live && ui_text_button(u, uid("pp.gradfg", 0), btn, "Use Foreground to Background", false, true)) {
-		memcpy(next->grad_stop[0], a->s.fg, 3 * sizeof(float));
-		memcpy(next->grad_stop[1], a->s.bg, 3 * sizeof(float));
-		*changed = *commit = true;
-	}
-	*y += fh + S(u, 8);
+	gradient_controls_ex(a, body, content, y, pad, fh, next, changed, commit);
 }
 
 /* The filter dropdown and the colour swatch, which takes the foreground colour when clicked. */

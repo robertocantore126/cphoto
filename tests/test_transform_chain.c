@@ -228,9 +228,8 @@ static void run_h4_4k_and_shift(void) {
 	surface_fill_rect(&src, rect_make(120, 140, 600, 520), col2);    /* mixed non-uniform tiles */
 	surface_translated_par(&dst_par, &src, 37, -53);
 	surface_prune(&dst_par);
-	_putenv("CPHOTO_PAR_SHIFT=0");
-	surface_translated(&dst_ser, &src, 37, -53);
-	_putenv("CPHOTO_PAR_SHIFT=1");
+	void surface_translated_serial_for_test(Surface *dst, const Surface *src, int dx, int dy);
+	surface_translated_serial_for_test(&dst_ser, &src, 37, -53);
 	surface_prune(&dst_ser);
 	long sdiff = 0;
 	for (int ty = -1; ty <= 5; ty++)

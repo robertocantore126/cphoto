@@ -106,8 +106,8 @@ static void c_fx_hide_all(Session *s) {
 	doc_fx_hide_all(s, any_on);
 }
 static void c_fx_rasterize(Session *s) { if (s->doc) layer_rasterize_style(s, s->doc->active); }
-static bool adj_ex_ok(Session *s) { return has_doc(s) && cphoto_env_on("CPHOTO_ADJUST_EX"); }
-static bool tone_ex_ok(Session *s) { return can_edit_px(s) && cphoto_env_on("CPHOTO_ADJUST_EX"); }
+static bool adj_ex_ok(Session *s) { return has_doc(s); }
+static bool tone_ex_ok(Session *s) { return can_edit_px(s); }
 static void c_adj_color_lookup(Session *s) { layer_new_adjustment(s, ADJ_COLOR_LOOKUP); }
 static void c_tone_equalize(Session *s) { session_tone_equalize(s); }
 

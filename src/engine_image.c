@@ -640,7 +640,7 @@ void layer_fill_set(Session *s, int i, const Layer *src, bool commit) {
 }
 
 bool session_tone_shadows_highlights(Session *s, const ShadowsHighlightsParams *p) {
-	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
+	if (!s || !s->doc || !p) return false;
 	Layer *l = doc_active_mut(s->doc);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
 	Rect dm = op_shadows_highlights(s->doc, l, p);
@@ -652,7 +652,7 @@ bool session_tone_shadows_highlights(Session *s, const ShadowsHighlightsParams *
 }
 
 bool session_tone_hdr_toning(Session *s, const HdrToningParams *p) {
-	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
+	if (!s || !s->doc || !p) return false;
 	Layer *l = doc_active_mut(s->doc);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
 	Rect dm = op_hdr_toning(s->doc, p);
@@ -664,7 +664,7 @@ bool session_tone_hdr_toning(Session *s, const HdrToningParams *p) {
 }
 
 bool session_tone_match_color(Session *s, const MatchColorParams *p) {
-	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
+	if (!s || !s->doc || !p) return false;
 	Layer *l = doc_active_mut(s->doc);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
 	Rect dm = op_match_color(s->doc, l, p);
@@ -676,7 +676,7 @@ bool session_tone_match_color(Session *s, const MatchColorParams *p) {
 }
 
 bool session_tone_replace_color(Session *s, const ReplaceColorParams *p) {
-	if (!s || !s->doc || !p || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
+	if (!s || !s->doc || !p) return false;
 	Layer *l = doc_active_mut(s->doc);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
 	Rect dm = op_replace_color(s->doc, l, p);
@@ -688,7 +688,7 @@ bool session_tone_replace_color(Session *s, const ReplaceColorParams *p) {
 }
 
 bool session_tone_equalize(Session *s) {
-	if (!s || !s->doc || !cphoto_env_on("CPHOTO_ADJUST_EX")) return false;
+	if (!s || !s->doc) return false;
 	Layer *l = doc_active_mut(s->doc);
 	if (!l || l->kind != LAYER_RASTER || layer_pixels_locked(l)) return false;
 	Rect dm = op_equalize(s->doc, l);

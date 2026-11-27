@@ -477,10 +477,10 @@ bool adjust_is_identity(const Adjust *a) {
 		 * that reads the pixel back unchanged counts as identity */
 		return false;
 	case ADJ_COLOR_LOOKUP:
-		if (!cphoto_env_on("CPHOTO_ADJUST_EX") || a->lut_strength <= 0.0f) return true;
+		if (a->lut_strength <= 0.0f) return true;
 		return a->lut_preset <= 0 && !a->lut_path[0];
 	case ADJ_EQUALIZE:
-		return !cphoto_env_on("CPHOTO_ADJUST_EX");
+		return false;
 	default: return false; /* Black & White, Posterize, Threshold always change something */
 	}
 }
@@ -604,8 +604,8 @@ static void gradient_map_px(const PixelCtx *c, float px[3], float dith);
 
 static void pixel_ctx_init(PixelCtx *c, const Adjust *a, int quantum) {
 	c->a = a; c->quantum = quantum;
-	c->grad_ex = a->kind == ADJ_GRADIENT_MAP && cphoto_env_on("CPHOTO_GRAD_STOPS");
-	c->lut_ex = a->kind == ADJ_COLOR_LOOKUP && cphoto_env_on("CPHOTO_ADJUST_EX"); /* once per buffer, not per pixel */
+	c->grad_ex = a->kind == ADJ_GRADIENT_MAP;
+	c->lut_ex = a->kind == ADJ_COLOR_LOOKUP; /* once per buffer, not per pixel */
 	if (a->kind == ADJ_PHOTO_FILTER)
 		photo_filter_matrix(a->filter_color, a->filter_density, a->filter_preserve && is_hdr(quantum), c->photo);
 	if (a->kind == ADJ_CHANNEL_MIXER)

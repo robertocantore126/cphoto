@@ -198,7 +198,7 @@ static bool row_ok(App *a, const char *id) {
 	if (!strcmp(real, "image.adjustments.shadowsHighlights") || !strcmp(real, "image.adjustments.hdrToning") ||
 	    !strcmp(real, "image.adjustments.matchColor") || !strcmp(real, "image.adjustments.replaceColor")) {
 		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
-		return l && l->kind == LAYER_RASTER && !layer_pixels_locked(l) && cphoto_env_on("CPHOTO_ADJUST_EX");
+		return l && l->kind == LAYER_RASTER && !layer_pixels_locked(l);
 	}
 	if (!strncmp(real, "view.", 5)) return a->s.doc != NULL;
 	if (!strcmp(real, "image.imageSize") || !strcmp(real, "image.canvasSize")) return a->s.doc != NULL;
