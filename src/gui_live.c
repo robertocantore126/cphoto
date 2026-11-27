@@ -60,6 +60,13 @@ static const char *const APP_COMMANDS[] = {
 	"filter.stylize.oilPaint", "filter.stylize.diffuse", "filter.stylize.extrude",
 	"filter.stylize.tiles", "filter.stylize.traceContour", "filter.stylize.wind",
 	"filter.render.lightingEffects", "filter.other.hsbHsl",
+	"file.placeEmbedded", "file.export.exportPreferences", "layer.smartObjects.editContents",
+	"layer.smartObjects.stackMode.mean", "layer.smartObjects.stackMode.median",
+	"layer.smartObjects.stackMode.minimum", "layer.smartObjects.stackMode.maximum",
+	"layer.smartObjects.stackMode.range", "layer.smartObjects.stackMode.summation",
+	"layer.smartObjects.stackMode.variance", "layer.smartObjects.stackMode.standardDeviation",
+	"layer.smartObjects.stackMode.entropy", "layer.smartObjects.stackMode.skewness",
+	"layer.smartObjects.stackMode.kurtosis",
 };
 
 /* Catalogue id -> cphoto id, where the two spell the same command differently. */
