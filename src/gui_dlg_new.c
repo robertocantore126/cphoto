@@ -198,7 +198,15 @@ static void draw_right_form(App *a, Rect right, int *action) {
 	int num_w = fw - S(u, 30.0f);
 
 	draw_text(&u->fb, rect_xywh(right.x0, y, lw, rh), "Name:", FONT_BODY, t->text_dim, ALIGN_LEFT);
-	ui_text_field(u, uid("new.name", 0), rect_xywh(right.x0 + lw, y, fw, rh), g_name, sizeof g_name, NULL);
+	Rect name_r = rect_xywh(right.x0 + lw, y, fw, rh);
+	uint32_t name_id = uid("new.name", 0);
+	if (u->focus != name_id && ui_clicked(u, name_id, name_r)) {
+		u->focus = name_id;
+		snprintf(u->edit, sizeof u->edit, "%s", g_name);
+		u->edit_fresh = true;
+	}
+	bool name_commit = false;
+	ui_text_field(u, name_id, name_r, g_name, sizeof g_name, &name_commit);
 	y += step;
 
 	draw_text(&u->fb, rect_xywh(right.x0, y, lw, rh), "Width:", FONT_BODY, t->text_dim, ALIGN_LEFT);

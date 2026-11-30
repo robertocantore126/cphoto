@@ -524,7 +524,8 @@ int ui_slider(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float re
 }
 
 bool ui_text_field(Ui *u, uint32_t id, Rect r, char *buf, int cap, bool *committed) {
-	*committed = false;
+	if (committed) *committed = false;
+	bool done = false;
 	bool hov = ui_hover(u, r);
 	if (hov) u->cursor = IDC_IBEAM;
 	if (u->focus != id) {
@@ -539,10 +540,11 @@ bool ui_text_field(Ui *u, uint32_t id, Rect r, char *buf, int cap, bool *committ
 		snprintf(buf, cap, "%s", u->edit);
 		u->focus = 0;
 		u->edit_commit = false;
-		*committed = true;
+		done = true;
 	}
 	draw_field(u, r, u->focus == id ? u->edit : buf, u->focus == id, u->edit_fresh, NULL, u->disabled != 0);
-	return *committed;
+	if (committed) *committed = done;
+	return done;
 }
 
 bool ui_dropdown(Ui *u, uint32_t id, Rect r, const char **items, int n, int *sel, const bool *sep) {
