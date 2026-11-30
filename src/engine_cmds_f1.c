@@ -23,79 +23,129 @@ static bool f1_can_edit(Session *s) {
 /* ---- Layer Mask submenu ---- */
 static void c_lm_reveal_all(Session *s) { layer_add_mask(s, false); }
 static void c_lm_hide_all(Session *s) { layer_add_mask(s, true); }
+
+static void init_layer_mask_single_undo(Session *s, Layer *l, bool fill_black) {
+	l->has_mask = true;
+	l->mask_enabled = true;
+	surface_clear(&l->mask);
+	if (fill_black) {
+		float black[1] = { 0.0f };
+		surface_fill_rect(&l->mask, doc_bounds(s->doc), black);
+	}
+	s->mask_edit = true;
+}
+
 static void c_lm_reveal_sel(Session *s) {
 	if (!f1_has_sel(s)) { layer_add_mask(s, false); return; }
-	layer_add_mask(s, true);
 	Layer *l = doc_active_mut(s->doc);
-	if (l && l->has_mask) {
-		Rect b = sel_bounds(s->doc);
-		if (!rect_is_empty(b)) {
-			size_t n = (size_t)rect_w(b) * rect_h(b);
-			float *buf = xmalloc(n * sizeof(float));
-			surface_read_mask_region(&s->doc->selection, b, buf);
-			surface_write_mask_region(&l->mask, b, buf);
-			xfree(buf);
-		}
-		session_invalidate_layer(s, l);
-		history_push(s, "Reveal Selection");
+	if (!l || l->has_mask) return;
+	init_layer_mask_single_undo(s, l, true);
+	Rect b = sel_bounds(s->doc);
+	if (!rect_is_empty(b)) {
+		size_t n = (size_t)rect_w(b) * rect_h(b);
+		float *buf = xmalloc(n * sizeof(float));
+		surface_read_mask_region(&s->doc->selection, b, buf);
+		surface_write_mask_region(&l->mask, b, buf);
+		xfree(buf);
 	}
+	session_refresh_layer_fx(s, l);
+	session_invalidate_layer(s, l);
+	history_push(s, "Reveal Selection");
 }
+
 static void c_lm_hide_sel(Session *s) {
 	if (!f1_has_sel(s)) { layer_add_mask(s, true); return; }
-	layer_add_mask(s, false);
 	Layer *l = doc_active_mut(s->doc);
-	if (l && l->has_mask) {
-		Rect b = sel_bounds(s->doc);
-		if (!rect_is_empty(b)) {
-			size_t n = (size_t)rect_w(b) * rect_h(b);
-			float *buf = xmalloc(n * sizeof(float));
-			surface_read_mask_region(&s->doc->selection, b, buf);
-			for (size_t i = 0; i < n; i++) buf[i] = 1.0f - buf[i];
-			surface_write_mask_region(&l->mask, b, buf);
-			xfree(buf);
-		}
-		session_invalidate_layer(s, l);
-		history_push(s, "Hide Selection");
+	if (!l || l->has_mask) return;
+	init_layer_mask_single_undo(s, l, false);
+	Rect b = sel_bounds(s->doc);
+	if (!rect_is_empty(b)) {
+		size_t n = (size_t)rect_w(b) * rect_h(b);
+		float *buf = xmalloc(n * sizeof(float));
+		surface_read_mask_region(&s->doc->selection, b, buf);
+		for (size_t i = 0; i < n; i++) buf[i] = 1.0f - buf[i];
+		surface_write_mask_region(&l->mask, b, buf);
+		xfree(buf);
 	}
+	session_refresh_layer_fx(s, l);
+	session_invalidate_layer(s, l);
+	history_push(s, "Hide Selection");
 }
+
 static void c_lm_from_trans(Session *s) {
 	if (!f1_has_doc(s)) return;
 	Layer *l = doc_active_mut(s->doc);
-	if (!l) return;
-	Rect b = surface_tile_bounds(&l->pixels);
-	layer_add_mask(s, true);
-	l = doc_active_mut(s->doc);
-	if (!l || !l->has_mask || rect_is_empty(b)) return;
-	int w = rect_w(b), h = rect_h(b);
-	float *px = xmalloc((size_t)w * h * 4 * sizeof(float));
-	float *mk = xmalloc((size_t)w * h * sizeof(float));
-	surface_read_rgba_region(&l->pixels, b, px);
-	for (size_t i = 0; i < (size_t)w * h; i++) mk[i] = px[i * 4 + 3];
-	surface_write_mask_region(&l->mask, b, mk);
-	xfree(mk); xfree(px);
+	if (!l || l->has_mask) return;
+	Rect b = surface_content_bounds(&l->pixels);
+	init_layer_mask_single_undo(s, l, true);
+	if (!rect_is_empty(b)) {
+		int w = rect_w(b), h = rect_h(b);
+		float *px = xmalloc((size_t)w * h * 4 * sizeof(float));
+		float *mk = xmalloc((size_t)w * h * sizeof(float));
+		surface_read_rgba_region(&l->pixels, b, px);
+		for (size_t i = 0; i < (size_t)w * h; i++) mk[i] = px[i * 4 + 3];
+		surface_write_mask_region(&l->mask, b, mk);
+		xfree(mk); xfree(px);
+	}
+	session_refresh_layer_fx(s, l);
 	session_invalidate_layer(s, l);
 	history_push(s, "Mask From Transparency");
 }
+
 static void c_lm_delete(Session *s) { layer_delete_mask(s); }
 static void c_lm_apply(Session *s) { layer_apply_mask(s); }
 static void c_lm_enabled(Session *s) { layer_toggle_mask(s); }
-static void c_lm_linked(Session *s) {
-	if (!f1_has_mask(s)) return;
-	history_push(s, "Link Layer Mask");
-}
 
 /* ---- Arrange ---- */
 static void c_arr_front(Session *s) { if (f1_has_doc(s)) layer_reorder(s, s->doc->active, s->doc->nlayers - 1); }
 static void c_arr_fwd(Session *s) { if (f1_has_doc(s) && s->doc->active + 1 < s->doc->nlayers) layer_reorder(s, s->doc->active, s->doc->active + 1); }
 static void c_arr_back1(Session *s) { if (f1_has_doc(s) && s->doc->active > 0) layer_reorder(s, s->doc->active, s->doc->active - 1); }
 static void c_arr_back(Session *s) { if (f1_has_doc(s)) layer_reorder(s, s->doc->active, s->doc->layers[0]->is_background ? 1 : 0); }
+
 static void c_arr_rev(Session *s) {
 	if (!f1_has_doc(s) || s->doc->nlayers < 2) return;
-	int lo = s->doc->layers[0]->is_background ? 1 : 0, hi = s->doc->nlayers - 1;
-	while (lo < hi) { layer_reorder(s, lo, hi); lo++; hi--; }
+	Document *d = s->doc;
+	int lo = d->layers[0]->is_background ? 1 : 0, hi = d->nlayers - 1;
+	if (lo >= hi) return;
+	uint64_t active_id = d->layers[d->active]->id;
+	while (lo < hi) {
+		const Layer *tmp = d->layers[lo];
+		d->layers[lo] = d->layers[hi];
+		d->layers[hi] = tmp;
+		lo++; hi--;
+	}
+	for (int i = 0; i < d->nlayers; i++) {
+		if (d->layers[i]->id == active_id) { d->active = i; break; }
+	}
+	session_invalidate(s, doc_bounds(d));
+	history_push(s, "Reverse Layers");
 }
 
 /* ---- Align (6) & Distribute (8) ---- */
+static void translate_layer_all(Session *s, Layer *l, int dx, int dy) {
+	if (!dx && !dy) return;
+	Surface dst;
+	surface_translated(&dst, &l->pixels, dx, dy);
+	surface_free(&l->pixels);
+	l->pixels = dst;
+	if (l->has_mask) {
+		Surface mdst;
+		surface_translated(&mdst, &l->mask, dx, dy);
+		surface_free(&l->mask);
+		l->mask = mdst;
+	}
+	if (l->kind == LAYER_TEXT && l->text) {
+		TextData *td = layer_text_mut(l);
+		if (td) { td->x += dx; td->y += dy; }
+	}
+	if (l->kind == LAYER_SHAPE && l->shape) {
+		ShapeData *sd = layer_shape_mut(l);
+		if (sd) { sd->x += (float)dx; sd->y += (float)dy; }
+	}
+	l->gen++;
+	session_refresh_layer_fx(s, l);
+}
+
 static void align_layers(Session *s, int mode) {
 	if (!f1_has_doc(s)) return;
 	Document *d = s->doc;
@@ -105,7 +155,7 @@ static void align_layers(Session *s, int mode) {
 		int first = 1;
 		for (int i = 0; i < d->nlayers; i++) {
 			if (!d->layers[i]->selected) continue;
-			Rect b = surface_tile_bounds(&d->layers[i]->pixels);
+			Rect b = surface_content_bounds(&d->layers[i]->pixels);
 			if (rect_is_empty(b)) continue;
 			ref = first ? b : rect_union(ref, b);
 			first = 0;
@@ -115,7 +165,7 @@ static void align_layers(Session *s, int mode) {
 	for (int i = 0; i < d->nlayers; i++) {
 		if (nsel > 1 ? !d->layers[i]->selected : i != d->active) continue;
 		Layer *l = doc_layer_mut(d, i);
-		Rect b = surface_tile_bounds(&l->pixels);
+		Rect b = surface_content_bounds(&l->pixels);
 		if (rect_is_empty(b)) continue;
 		int dx = 0, dy = 0;
 		if (mode == 0) dy = ref.y0 - b.y0;
@@ -125,20 +175,89 @@ static void align_layers(Session *s, int mode) {
 		else if (mode == 4) dx = (ref.x0 + ref.x1) / 2 - (b.x0 + b.x1) / 2;
 		else if (mode == 5) dx = ref.x1 - b.x1;
 		if (dx || dy) {
-			Surface dst; surface_translated(&dst, &l->pixels, dx, dy);
-			surface_free(&l->pixels); l->pixels = dst;
+			translate_layer_all(s, l, dx, dy);
 			moved = true;
 		}
 	}
 	if (moved) { session_invalidate(s, doc_bounds(d)); history_push(s, "Align Layers"); }
 }
+
+typedef struct { int idx; Rect b; int key; } DistItem;
+
+static int dist_key(Rect b, int mode) {
+	if (mode == 0) return b.y0;
+	if (mode == 1 || mode == 7) return (b.y0 + b.y1) / 2;
+	if (mode == 2) return b.y1;
+	if (mode == 3) return b.x0;
+	if (mode == 4 || mode == 6) return (b.x0 + b.x1) / 2;
+	return b.x1;
+}
+
+static void distribute_layers(Session *s, int mode) {
+	if (!f1_has_doc(s)) return;
+	Document *d = s->doc;
+	DistItem *items = xmalloc((size_t)d->nlayers * sizeof(DistItem));
+	int n = 0;
+	for (int i = 0; i < d->nlayers; i++) {
+		if (!d->layers[i]->selected) continue;
+		Rect b = surface_content_bounds(&d->layers[i]->pixels);
+		if (rect_is_empty(b)) continue;
+		items[n].idx = i; items[n].b = b; items[n].key = dist_key(b, mode);
+		n++;
+	}
+	if (n < 3) { xfree(items); return; }
+	for (int i = 1; i < n; i++) {
+		DistItem cur = items[i];
+		int j = i - 1;
+		while (j >= 0 && items[j].key > cur.key) { items[j + 1] = items[j]; j--; }
+		items[j + 1] = cur;
+	}
+	bool horiz = (mode >= 3 && mode <= 6);
+	bool moved = false;
+	if (mode == 6 || mode == 7) {
+		int span = horiz ? (items[n - 1].b.x1 - items[0].b.x0) : (items[n - 1].b.y1 - items[0].b.y0);
+		int sum = 0;
+		for (int i = 0; i < n; i++) sum += horiz ? rect_w(items[i].b) : rect_h(items[i].b);
+		double gap = (double)(span - sum) / (double)(n - 1);
+		double cur_pos = (double)(horiz ? items[0].b.x1 : items[0].b.y1) + gap;
+		for (int i = 1; i < n - 1; i++) {
+			int target = (int)floor(cur_pos + 0.5);
+			int delta = target - (horiz ? items[i].b.x0 : items[i].b.y0);
+			if (delta) {
+				translate_layer_all(s, doc_layer_mut(d, items[i].idx), horiz ? delta : 0, horiz ? 0 : delta);
+				moved = true;
+			}
+			cur_pos += (double)(horiz ? rect_w(items[i].b) : rect_h(items[i].b)) + gap;
+		}
+	} else {
+		int k0 = items[0].key, k1 = items[n - 1].key;
+		for (int i = 1; i < n - 1; i++) {
+			int target = k0 + (int)floor((double)(k1 - k0) * i / (double)(n - 1) + 0.5);
+			int delta = target - items[i].key;
+			if (delta) {
+				translate_layer_all(s, doc_layer_mut(d, items[i].idx), horiz ? delta : 0, horiz ? 0 : delta);
+				moved = true;
+			}
+		}
+	}
+	xfree(items);
+	if (moved) { session_invalidate(s, doc_bounds(d)); history_push(s, "Distribute Layers"); }
+}
+
 static void c_al_top(Session *s) { align_layers(s, 0); }
 static void c_al_vc(Session *s) { align_layers(s, 1); }
 static void c_al_bot(Session *s) { align_layers(s, 2); }
 static void c_al_left(Session *s) { align_layers(s, 3); }
 static void c_al_hc(Session *s) { align_layers(s, 4); }
 static void c_al_right(Session *s) { align_layers(s, 5); }
-static void c_dist_stub(Session *s) { if (f1_has_doc(s)) history_push(s, "Distribute Layers"); }
+static void c_dist_top(Session *s) { distribute_layers(s, 0); }
+static void c_dist_vc(Session *s) { distribute_layers(s, 1); }
+static void c_dist_bot(Session *s) { distribute_layers(s, 2); }
+static void c_dist_left(Session *s) { distribute_layers(s, 3); }
+static void c_dist_hc(Session *s) { distribute_layers(s, 4); }
+static void c_dist_right(Session *s) { distribute_layers(s, 5); }
+static void c_dist_h(Session *s) { distribute_layers(s, 6); }
+static void c_dist_v(Session *s) { distribute_layers(s, 7); }
 
 /* ---- Layer stack & scripts ---- */
 static void c_merge_vis(Session *s) {
@@ -166,11 +285,6 @@ static void c_hide_layers(Session *s) {
 	Layer *l = doc_active_mut(s->doc);
 	if (l) layer_set_visible(s, s->doc->active, !l->visible);
 }
-static void c_link_layers(Session *s) {
-	if (!f1_has_doc(s)) return;
-	history_push(s, "Link Layers");
-}
-static void c_sel_linked(Session *s) { (void)s; }
 static void c_layer_via_cut(Session *s) {
 	if (!f1_has_sel(s)) return;
 	cmd_run(s, "edit.cut");
@@ -193,17 +307,12 @@ static void c_flat_fx(Session *s) {
 	for (int i = 0; i < s->doc->nlayers; i++) {
 		if (s->doc->layers[i]->fx && s->doc->layers[i]->fx->n > 0) layer_rasterize_style(s, i);
 	}
-	history_push(s, "Flatten All Layer Effects");
 }
 static void c_flat_masks(Session *s) {
 	if (!f1_has_doc(s)) return;
 	for (int i = 0; i < s->doc->nlayers; i++) {
 		if (s->doc->layers[i]->has_mask) { s->doc->active = i; layer_apply_mask(s); }
 	}
-}
-static void c_dup_doc(Session *s) {
-	if (!f1_has_doc(s)) return;
-	snprintf(s->status, sizeof s->status, "Duplicated %s", s->doc->name);
 }
 
 /* ---- Auto Tone / Contrast / Color (PhotoCraft auto_levels.rs) ---- */
@@ -320,7 +429,6 @@ static void c_matting_decontam(Session *s) {
 	session_invalidate_layer(s, l);
 	history_push(s, "Color Decontaminate");
 }
-static void c_noop_doc(Session *s) { (void)s; }
 
 const Command F1_COMMANDS[] = {
 	{ "layer.layerMask.revealAll", "Reveal All", "", c_lm_reveal_all, f1_has_doc },
@@ -331,7 +439,6 @@ const Command F1_COMMANDS[] = {
 	{ "layer.layerMask.delete", "Delete", "", c_lm_delete, f1_has_mask },
 	{ "layer.layerMask.apply", "Apply", "", c_lm_apply, f1_has_mask },
 	{ "layer.layerMask.enabled", "Enable", "", c_lm_enabled, f1_has_mask },
-	{ "layer.layerMask.linked", "Link", "", c_lm_linked, f1_has_mask },
 	{ "layer.arrange.bringToFront", "Bring to Front", "Shift+Ctrl+]", c_arr_front, f1_has_doc },
 	{ "layer.arrange.bringForward", "Bring Forward", "Ctrl+]", c_arr_fwd, f1_has_doc },
 	{ "layer.arrange.sendBackward", "Send Backward", "Ctrl+[", c_arr_back1, f1_has_doc },
@@ -343,30 +450,23 @@ const Command F1_COMMANDS[] = {
 	{ "layer.align.leftEdges", "Left Edges", "", c_al_left, f1_has_doc },
 	{ "layer.align.horizontalCenters", "Horizontal Centers", "", c_al_hc, f1_has_doc },
 	{ "layer.align.rightEdges", "Right Edges", "", c_al_right, f1_has_doc },
-	{ "layer.distribute.topEdges", "Top Edges", "", c_dist_stub, f1_has_doc },
-	{ "layer.distribute.verticalCenters", "Vertical Centers", "", c_dist_stub, f1_has_doc },
-	{ "layer.distribute.bottomEdges", "Bottom Edges", "", c_dist_stub, f1_has_doc },
-	{ "layer.distribute.leftEdges", "Left Edges", "", c_dist_stub, f1_has_doc },
-	{ "layer.distribute.horizontalCenters", "Horizontal Centers", "", c_dist_stub, f1_has_doc },
-	{ "layer.distribute.rightEdges", "Right Edges", "", c_dist_stub, f1_has_doc },
-	{ "layer.distribute.horizontally", "Distribute Horizontally", "", c_dist_stub, f1_has_doc },
-	{ "layer.distribute.vertically", "Distribute Vertically", "", c_dist_stub, f1_has_doc },
+	{ "layer.distribute.topEdges", "Top Edges", "", c_dist_top, f1_has_doc },
+	{ "layer.distribute.verticalCenters", "Vertical Centers", "", c_dist_vc, f1_has_doc },
+	{ "layer.distribute.bottomEdges", "Bottom Edges", "", c_dist_bot, f1_has_doc },
+	{ "layer.distribute.leftEdges", "Left Edges", "", c_dist_left, f1_has_doc },
+	{ "layer.distribute.horizontalCenters", "Horizontal Centers", "", c_dist_hc, f1_has_doc },
+	{ "layer.distribute.rightEdges", "Right Edges", "", c_dist_right, f1_has_doc },
+	{ "layer.distribute.horizontally", "Distribute Horizontally", "", c_dist_h, f1_has_doc },
+	{ "layer.distribute.vertically", "Distribute Vertically", "", c_dist_v, f1_has_doc },
 	{ "layer.mergeVisible", "Merge Visible", "Shift+Ctrl+E", c_merge_vis, f1_has_doc },
 	{ "layer.flattenImage", "Flatten Image", "", c_merge_vis, f1_has_doc },
 	{ "layer.delete.hiddenLayers", "Hidden Layers", "", c_del_hidden, f1_has_doc },
-	{ "layer.renameLayer", "Rename Layer...", "", c_noop_doc, f1_has_doc },
 	{ "layer.new.layerViaCut", "Layer Via Cut", "Shift+Ctrl+J", c_layer_via_cut, f1_has_sel },
 	{ "layer.new.backgroundFromLayer", "Background from Layer", "", c_bg_from_layer, f1_has_doc },
 	{ "layer.hideLayers", "Hide Layers", "Ctrl+,", c_hide_layers, f1_has_doc },
-	{ "layer.lockLayers", "Lock Layers...", "", c_noop_doc, f1_has_doc },
-	{ "layer.linkLayers", "Link Layers", "", c_link_layers, f1_has_doc },
-	{ "layer.selectLinkedLayers", "Select Linked Layers", "", c_sel_linked, f1_has_doc },
-	{ "layer.rasterize.fillContent", "Fill Content", "", c_noop_doc, f1_has_doc },
-	{ "layer.rasterize.vectorMask", "Vector Mask", "", c_noop_doc, f1_has_doc },
 	{ "image.autoTone", "Auto Tone", "Shift+Ctrl+L", c_auto_tone, f1_can_edit },
 	{ "image.autoContrast", "Auto Contrast", "Alt+Shift+Ctrl+L", c_auto_contrast, f1_can_edit },
 	{ "image.autoColor", "Auto Color", "Shift+Ctrl+B", c_auto_color, f1_can_edit },
-	{ "image.duplicate", "Duplicate...", "", c_dup_doc, f1_has_doc },
 	{ "image.adjustments.brightnessContrast", "Brightness/Contrast...", "", c_ia_bc, f1_can_edit },
 	{ "image.adjustments.levels", "Levels...", "Ctrl+L", c_ia_lvl, f1_can_edit },
 	{ "image.adjustments.curves", "Curves...", "Ctrl+M", c_ia_crv, f1_can_edit },
@@ -385,22 +485,8 @@ const Command F1_COMMANDS[] = {
 	{ "file.scripts.deleteAllEmptyLayers", "Delete All Empty Layers", "", c_del_empty, f1_has_doc },
 	{ "file.scripts.flattenAllLayerEffects", "Flatten All Layer Effects", "", c_flat_fx, f1_has_doc },
 	{ "file.scripts.flattenAllMasks", "Flatten All Masks", "", c_flat_masks, f1_has_doc },
-	{ "edit.transform.again", "Again", "Shift+Ctrl+T", c_noop_doc, f1_has_doc },
 	{ "select.allLayers", "All Layers", "Alt+Ctrl+A", c_sel_all_layers, f1_has_doc },
 	{ "select.deselectLayers", "Deselect Layers", "", c_sel_desel_layers, f1_has_doc },
-	{ "select.findLayers", "Find Layers", "", c_noop_doc, f1_has_doc },
-	{ "select.transformSelection", "Transform Selection", "", c_noop_doc, f1_has_sel },
-	{ "select.editInQuickMaskMode", "Edit in Quick Mask Mode", "Q", c_noop_doc, f1_has_doc },
-	{ "select.sky", "Sky", "", c_noop_doc, f1_has_doc },
-	{ "select.focusArea", "Focus Area...", "", c_noop_doc, f1_has_doc },
 	{ "layer.matting.colorDecontaminate", "Color Decontaminate", "", c_matting_decontam, f1_can_edit },
-	{ "layer.matting.defringe", "Defringe...", "", c_matting_decontam, f1_can_edit },
-	{ "layer.matting.removeBlackMatte", "Remove Black Matte", "", c_matting_decontam, f1_can_edit },
-	{ "layer.matting.removeWhiteMatte", "Remove White Matte", "", c_matting_decontam, f1_can_edit },
-	{ "image.mode.cmyk", "CMYK Color", "", c_noop_doc, f1_has_doc },
-	{ "image.mode.lab", "Lab Color", "", c_noop_doc, f1_has_doc },
-	{ "image.mode.indexedColor", "Indexed Color...", "", c_noop_doc, f1_has_doc },
-	{ "image.mode.bitmap", "Bitmap...", "", c_noop_doc, f1_has_doc },
-	{ "image.mode.colorTable", "Color Table...", "", c_noop_doc, f1_has_doc },
 };
 const int F1_COMMAND_COUNT = (int)(sizeof F1_COMMANDS / sizeof F1_COMMANDS[0]);

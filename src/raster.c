@@ -336,7 +336,7 @@ void surface_write_rgba_region(Surface *s, Rect r, const float *in) {
 					}
 				}
 			}
-			tile_unpin_mut(tt); tile_expand_rect_nz(tt, tr);
+			tile_unpin_mut(tt);
 		}
 	}
 }
@@ -375,7 +375,7 @@ void surface_write_mask_region(Surface *s, Rect r, const float *in) {
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
 				for (int x = tr.x0; x < tr.x1; x++, base += n) write_sample(t, s->fmt.sample, base, *i++);
 			}
-			tile_unpin_mut(tt); tile_expand_rect_nz(tt, tr);
+			tile_unpin_mut(tt);
 		}
 	}
 }
@@ -526,7 +526,7 @@ void surface_fill_rect(Surface *s, Rect r, const float *px) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
 			if (rect_is_empty(tr)) continue;
 			if (rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) {
-				if (!full) { full = filled_tile(s, bytes); tile_expand_nz(full, 0, 0, TILE_SIZE, TILE_SIZE); }
+				if (!full) full = filled_tile(s, bytes);
 				tile_retain(full);
 				surface_put_tile(s, tx, ty, full);
 				continue;
@@ -537,7 +537,7 @@ void surface_fill_rect(Surface *s, Rect r, const float *px) {
 				uint8_t *p = t + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * bpp;
 				for (int x = tr.x0; x < tr.x1; x++, p += bpp) memcpy(p, bytes, bpp);
 			}
-			tile_unpin_mut(tt); tile_expand_rect_nz(tt, tr);
+			tile_unpin_mut(tt);
 		}
 	}
 	if (full) tile_release(full);

@@ -79,72 +79,14 @@ static void test_unified_budget_and_eviction(void) {
 	check(s4.resident == base_res, "cache_free returns unified resident accounting to baseline");
 }
 
-static void test_incremental_pyramid(void) {
+static void test_pyramid_disabled(void) {
 	PixelFormat fmt = pf_make(MODE_RGB, SAMPLE_U8, true);
-	float zero[4] = { 0, 0, 0, 0 };
-	Surface s, ref;
+	float zero[4] = { 0, 0, 0, 0 }, red[4] = { 1, 0, 0, 1 };
+	Surface s;
 	surface_init(&s, fmt, zero);
-	surface_init(&ref, fmt, zero);
-
-	/* Populate a 1024x1024 (4x4 tiles) surface */
-	for (int y = 0; y < 1024; y += 4) {
-		for (int x = 0; x < 1024; x += 4) {
-			float px[4] = {
-				(float)((x * 7 + y * 3) & 255) / 255.0f,
-				(float)((x * 5 + y * 11) & 255) / 255.0f,
-				(float)((x * 13 + y * 2) & 255) / 255.0f,
-				1.0f
-			};
-			surface_write_pixel(&s, x, y, px);
-			surface_write_pixel(&ref, x, y, px);
-		}
-	}
+	surface_fill_rect(&s, rect_make(0, 0, 256, 256), red);
 	surface_pyr_ensure(&s);
-	SurfacePyr *orig_pyr = s.pyr;
-	check(orig_pyr != NULL, "initial pyramid built");
-
-	/* Clone before single-tile edit to test CoW pyramid isolation */
-	Surface clone;
-	surface_clone(&clone, &s);
-
-	/* Single-tile write on s at tile (2, 3) -> pixel (528, 784) */
-	float red[4] = { 1.0f, 0.0f, 0.0f, 1.0f };
-	surface_write_pixel(&s, 528, 784, red);
-	surface_write_pixel(&ref, 528, 784, red);
-
-	surface_pyr_ensure(&s);
-	check(s.pyr != NULL, "pyramid remains valid after incremental single-tile update");
-
-	/* Build fresh reference pyramid and compare 1/4 and 1/16 reads */
-	surface_pyr_ensure(&ref);
-	float *out_s = xmalloc(64 * 64 * 4 * sizeof(float));
-	float *out_r = xmalloc(64 * 64 * 4 * sizeof(float));
-
-	bool ok4 = surface_pyr_read_step(&s, 0, 0, 64, 64, 4, out_s);
-	bool ok4r = surface_pyr_read_step(&ref, 0, 0, 64, 64, 4, out_r);
-	check(ok4 && ok4r && memcmp(out_s, out_r, 64 * 64 * 4 * sizeof(float)) == 0,
-		"incremental 1/4 pyramid matches full rebuild bit-for-bit (0..256)");
-
-	/* Check the edited region around (528, 784) at 1/4 and 1/16 */
-	ok4 = surface_pyr_read_step(&s, 512, 768, 64, 64, 4, out_s);
-	ok4r = surface_pyr_read_step(&ref, 512, 768, 64, 64, 4, out_r);
-	check(ok4 && ok4r && memcmp(out_s, out_r, 64 * 64 * 4 * sizeof(float)) == 0,
-		"incremental 1/4 pyramid matches full rebuild at edited tile");
-
-	bool ok16 = surface_pyr_read_step(&s, 0, 0, 64, 64, 16, out_s);
-	bool ok16r = surface_pyr_read_step(&ref, 0, 0, 64, 64, 16, out_r);
-	check(ok16 && ok16r && memcmp(out_s, out_r, 64 * 64 * 4 * sizeof(float)) == 0,
-		"incremental 1/16 pyramid matches full rebuild bit-for-bit");
-
-	/* Verify CoW clone was unaffected by edit on s */
-	float px_clone[4] = { 0 };
-	surface_pyr_read_step(&clone, 528, 784, 1, 1, 16, px_clone);
-	check(px_clone[0] < 0.99f || px_clone[1] > 0.01f, "CoW clone pyramid untouched by edit on s");
-
-	xfree(out_s);
-	xfree(out_r);
-	surface_free(&clone);
-	surface_free(&ref);
+	check(s.pyr == NULL, "on-demand layer pyramid stays disabled (no UI-thread build)");
 	surface_free(&s);
 }
 
@@ -184,7 +126,7 @@ int main(void) {
 	printf("test_unified_budget:\n");
 	test_unified_budget_and_eviction();
 	test_m1_admission_control();
-	test_incremental_pyramid();
+	test_pyramid_disabled();
 	printf("test_unified_budget: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;
 }

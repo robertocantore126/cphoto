@@ -91,115 +91,20 @@ static inline int floor_shr(int v, int s) {
 	return v >= 0 ? (v >> s) : -((-v + mask) >> s);
 }
 
-static void downsample_tile(const Surface *src, Tile *t, int tx, int ty, Surface *p0, Surface *p1) {
-	const uint8_t *d = tile_pin(t);
-	int n = pf_channels(src->fmt);
-	bool rgba8 = src->fmt.mode == MODE_RGB && src->fmt.sample == SAMPLE_U8 && src->fmt.alpha;
-
-	int t0x = floor_shr(tx, 2), t0y = floor_shr(ty, 2);
-	int ox0 = (tx & 3) * 64, oy0 = (ty & 3) * 64;
-	Tile *dst0 = surface_tile_mut(p0, t0x, t0y);
-	uint8_t *b0 = tile_pin_mut(dst0);
-	for (int sy = 0; sy < 64; sy++) {
-		uint8_t *out = b0 + ((size_t)(oy0 + sy) * TILE_SIZE + ox0) * 4;
-		int y = sy * 4;
-		for (int sx = 0; sx < 64; sx++, out += 4) {
-			int x = sx * 4;
-			size_t idx = ((size_t)y * TILE_SIZE + x) * n;
-			if (rgba8) {
-				memcpy(out, d + idx, 4);
-			} else {
-				float px[MAX_CHANNELS] = { 0 }, rgba[4];
-				for (int c = 0; c < n; c++) px[c] = read_sample(d, src->fmt.sample, idx + c);
-				pf_to_rgba(src->fmt, px, rgba);
-				for (int c = 0; c < 4; c++) out[c] = (uint8_t)(fclamp(rgba[c], 0, 1) * 255.0f + 0.5f);
-			}
-		}
-	}
-	tile_unpin_mut(dst0);
-
-	int t1x = floor_shr(tx, 4), t1y = floor_shr(ty, 4);
-	int ox1 = (tx & 15) * 16, oy1 = (ty & 15) * 16;
-	Tile *dst1 = surface_tile_mut(p1, t1x, t1y);
-	uint8_t *b1 = tile_pin_mut(dst1);
-	for (int sy = 0; sy < 16; sy++) {
-		uint8_t *out = b1 + ((size_t)(oy1 + sy) * TILE_SIZE + ox1) * 4;
-		int y = sy * 16;
-		for (int sx = 0; sx < 16; sx++, out += 4) {
-			int x = sx * 16;
-			size_t idx = ((size_t)y * TILE_SIZE + x) * n;
-			if (rgba8) {
-				memcpy(out, d + idx, 4);
-			} else {
-				float px[MAX_CHANNELS] = { 0 }, rgba[4];
-				for (int c = 0; c < n; c++) px[c] = read_sample(d, src->fmt.sample, idx + c);
-				pf_to_rgba(src->fmt, px, rgba);
-				for (int c = 0; c < 4; c++) out[c] = (uint8_t)(fclamp(rgba[c], 0, 1) * 255.0f + 0.5f);
-			}
-		}
-	}
-	tile_unpin_mut(dst1);
-	tile_unpin(t);
-}
-
+/* On-demand layer pyramid was removed (it was opt-in and stalled the UI thread).
+ * Only the embedded 1/16 preview (has_lvl1, loaded from PCC) is served by surface_pyr_read_step. */
 void surface_pyr_ensure(const Surface *s) {
-	if (!s || s->count <= 0) return;
-	static PlatRw g_pyr_lock;
-	plat_rw_exclusive(&g_pyr_lock);
-	if (s->pyr && s->pyr->built) {
-		SurfacePyr *p = s->pyr;
-		if (p->ndirty == 0) { plat_rw_exclusive_done(&g_pyr_lock); return; }
-		if (p->refs > 1) {
-			SurfacePyr *np = xcalloc(1, sizeof *np);
-			np->refs = 1;
-			surface_clone(&np->lvl[0], &p->lvl[0]);
-			surface_clone(&np->lvl[1], &p->lvl[1]);
-			np->ndirty = p->ndirty;
-			memcpy(np->dirty_tx, p->dirty_tx, (size_t)p->ndirty * sizeof(int32_t));
-			memcpy(np->dirty_ty, p->dirty_ty, (size_t)p->ndirty * sizeof(int32_t));
-			np->built = true;
-			surface_pyr_release(p);
-			((Surface *)s)->pyr = np;
-			p = np;
-		}
-		for (int i = 0; i < p->ndirty; i++) {
-			int tx = p->dirty_tx[i], ty = p->dirty_ty[i];
-			Tile *t = surface_tile_get(s, tx, ty);
-			if (t) downsample_tile(s, t, tx, ty, &p->lvl[0], &p->lvl[1]);
-		}
-		p->ndirty = 0;
-		plat_rw_exclusive_done(&g_pyr_lock);
-		return;
-	}
-	SurfacePyr *p = xcalloc(1, sizeof *p);
-	p->refs = 1;
-	float def_rgba[4];
-	pf_to_rgba(s->fmt, s->def, def_rgba);
-	PixelFormat fmt = pf_make(MODE_RGB, SAMPLE_U8, true);
-	surface_init(&p->lvl[0], fmt, def_rgba);
-	surface_init(&p->lvl[1], fmt, def_rgba);
-	for (int i = 0; i < s->cap; i++) {
-		if (!s->slots[i].t) continue;
-		downsample_tile(s, s->slots[i].t, s->slots[i].x, s->slots[i].y, &p->lvl[0], &p->lvl[1]);
-	}
-	p->built = true;
-	p->has_lvl1 = true;
-	surface_pyr_release(s->pyr);
-	((Surface *)s)->pyr = p;
-	plat_rw_exclusive_done(&g_pyr_lock);
+	(void)s;
 }
 
 bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
-	if (!s || !s->pyr || s->pyr->ndirty > 0 || step < 4) return false;
+	if (!s || !s->pyr || s->pyr->ndirty > 0 || step < 16) return false;
 	/* M2: embedded 1/16 preview answers step >= 16 reads with zero full-res tile unpacks. */
-	if (step >= 16 && (step & 15) == 0 && (x0 & 15) == 0 && (y0 & 15) == 0 && s->pyr->has_lvl1) {
+	if ((step & 15) == 0 && (x0 & 15) == 0 && (y0 & 15) == 0 && s->pyr->has_lvl1) {
 		surface_read_rgba_step(&s->pyr->lvl[1], floor_shr(x0, 4), floor_shr(y0, 4), w, h, step >> 4, out);
 		return true;
 	}
-	if (!s->pyr->built) return false;
-	if ((step & 3) || (x0 & 3) || (y0 & 3)) return false;
-	surface_read_rgba_step(&s->pyr->lvl[0], floor_shr(x0, 2), floor_shr(y0, 2), w, h, step >> 2, out);
-	return true;
+	return false;
 }
 
 static void downsample_tile_lvl1_only(const Surface *src, Tile *t, int tx, int ty, Surface *p1) {
@@ -407,22 +312,10 @@ void tile_meta_get(const Surface *s, Tile *t, TileMeta *out) {
 		if (e->seq == seq && e->tag == tag && memcmp(e->def, s->defbytes, 4) == 0) {
 			*out = e->meta;
 			plat_rw_shared_done(&sh->lock);
-	if (t->nz_valid && s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha && s->def[3] == 0.0f) {
-		memset(out, 0, sizeof *out);
-		out->nz_x0 = t->nz_x0; out->nz_y0 = t->nz_y0;
-		out->nz_x1 = (int)t->nz_x1_m1 + 1; out->nz_y1 = (int)t->nz_y1_m1 + 1;
-		return;
-	}
 			return;
 		}
 	}
 	plat_rw_shared_done(&sh->lock);
-	if (t->nz_valid && s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha && s->def[3] == 0.0f) {
-		memset(out, 0, sizeof *out);
-		out->nz_x0 = t->nz_x0; out->nz_y0 = t->nz_y0;
-		out->nz_x1 = (int)t->nz_x1_m1 + 1; out->nz_y1 = (int)t->nz_y1_m1 + 1;
-		return;
-	}
 
 	TileMeta m;
 	memset(&m, 0, sizeof m);

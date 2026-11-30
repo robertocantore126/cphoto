@@ -197,7 +197,14 @@ static void ref_compose_group(const Document *d, const Layer *l, Rect r, int lev
 		for (size_t i = 0; i < n; i++) {
 			float m = op * (masked ? cov[i] : 1.0f) * (clipped ? base_alpha[i] : 1.0f);
 			if (m <= 0.0f) continue;
-			for (int c = 0; c < 4; c++) out[i * 4 + c] += (grp[i * 4 + c] - out[i * 4 + c]) * m;
+			/* premultiplied mix: a straight-colour lerp darkens the result over a transparent backdrop
+			 * (inside an isolated group, or an empty canvas) */
+			float *o = out + i * 4;
+			const float *g = grp + i * 4;
+			float oa = o[3], na = oa + (g[3] - oa) * m;
+			if (na <= 0.0f) { o[0] = o[1] = o[2] = o[3] = 0.0f; continue; }
+			for (int c = 0; c < 3; c++) o[c] = fclamp((o[c] * oa + (g[c] * g[3] - o[c] * oa) * m) / na, 0.0f, 1.0f);
+			o[3] = na;
 		}
 		if (base_needed) {
 			memset(grp, 0, n * 4 * sizeof(float));
