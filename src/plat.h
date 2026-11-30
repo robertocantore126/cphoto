@@ -157,6 +157,10 @@ bool plat_gpu_read_view_rgba(PlatGpu *g, int w, int h, float *out_rgba);
 
 PlatGpu *plat_gpu_create_on_device(void *d3d11_device, void *d3d11_context);
 void *plat_gpu_view_srv(PlatGpu *g);
+void *plat_gpu_view_target_begin(PlatGpu *g, int w, int h); /* presenter's view texture UAV, lock held */
+void plat_gpu_view_target_end(PlatGpu *g);
+void plat_gpu_lock(PlatGpu *g);
+void plat_gpu_unlock(PlatGpu *g);
 PlatGpu *plat_present_gpu(void);
 bool plat_gpu_raw(PlatGpu *g, void **out_dev, void **out_ctx);
 
@@ -211,7 +215,11 @@ typedef enum {
 	GPU_OP_GROUP_BEGIN = 2,
 	GPU_OP_GROUP_END = 3,
 	GPU_OP_ADJUST_1D = 4,
-	GPU_OP_ADJUST_3D = 5
+	GPU_OP_ADJUST_3D = 5,
+	GPU_OP_ADJUST_THRESHOLD = 6,
+	GPU_OP_INTERIOR_BEGIN = 7, /* layer colour at fill opacity (pad[0] = fill bits) inside its shape */
+	GPU_OP_INTERIOR_PLANE = 8, /* an interior effect plane over it (pad[1] != 0: alpha = the shape) */
+	GPU_OP_INTERIOR_END = 9    /* clip to the shape, mask, clip base, compose at the layer's opacity */
 } GpuResOpKind;
 
 typedef struct {
@@ -220,7 +228,7 @@ typedef struct {
 	uint32_t slot;      /* tile slot inside buffer */
 	uint32_t blend;     /* BlendMode */
 	float opacity;      /* opacity * fill */
-	uint32_t flags;     /* bit0: has_mask, bit1: clipped, bit2: passthrough_group */
+	uint32_t flags;     /* bit0 has_mask, bit1 clipped, bit2 pass-through group, bit3 solid (buf = RGBA), bit4 effect plane */
 	uint32_t mask_buf;
 	uint32_t mask_slot;
 	uint32_t lut_idx;   /* 1D or 3D LUT index */

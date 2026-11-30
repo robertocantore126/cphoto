@@ -763,11 +763,11 @@ bool plat_gpu_render_view(PlatGpu *g, const PlatGpuViewParams *vp,
 	LeaveCriticalSection(&g->lock);
 	return true;
 }
-
-void *plat_gpu_view_srv(PlatGpu *g) {
-	return g ? (void *)g->srv_view : NULL;
-}
-
+void *plat_gpu_view_srv(PlatGpu *g) { return g ? (void *)g->srv_view : NULL; }
+void *plat_gpu_view_target_begin(PlatGpu *g, int w, int h) { if (!g) return NULL; EnterCriticalSection(&g->lock); if (ensure_view_target(g, w, h)) return (void *)g->uav_view; LeaveCriticalSection(&g->lock); return NULL; } /* presenter's view texture as UAV, lock held */
+void plat_gpu_view_target_end(PlatGpu *g) { if (g) LeaveCriticalSection(&g->lock); }
+void plat_gpu_lock(PlatGpu *g) { if (g) EnterCriticalSection(&g->lock); }
+void plat_gpu_unlock(PlatGpu *g) { if (g) LeaveCriticalSection(&g->lock); }
 bool plat_gpu_read_view_rgba(PlatGpu *g, int w, int h, float *out_rgba) {
 	if (!g || !g->view_tex || !out_rgba || w != g->view_w || h != g->view_h) return false;
 	EnterCriticalSection(&g->lock);

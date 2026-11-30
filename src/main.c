@@ -287,6 +287,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	case WM_PAINT: {
 		PAINTSTRUCT ps;
 		HDC dc = BeginPaint(hwnd, &ps);
+		if (u->fb.w > 0 && u->fb.h > 0) plat_present_ensure(hwnd, u->fb.w, u->fb.h);
 		app_frame(a);
 		{
 			PC_ZONE_BEGIN("present", CAT_UI);
@@ -298,7 +299,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 			PC_ZONE_END();
 		}
 		EndPaint(hwnd, &ps);
-		if (a->s.doc && a->s.cache.slice_pending) InvalidateRect(hwnd, NULL, FALSE);
+		if (a->s.doc && (a->s.cache.slice_pending || compose_gpu_view_pending(&a->s.cache))) InvalidateRect(hwnd, NULL, FALSE);
 		if (g_input_tick) {
 			trace_gauge(G_INPUT_LATENCY_MS, (double)(plat_ticks() - g_input_tick) * 1000.0 / (double)plat_tick_freq());
 			g_input_tick = 0;

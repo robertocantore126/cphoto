@@ -86,6 +86,9 @@ typedef struct {
 	int lw[MIP_MAX], lh[MIP_MAX];
 	int tw, th;
 	uint8_t *dirty;    /* per tile of level 0 */
+	uint8_t *gpu_dirty;/* per tile: content changed since the resident GPU compositor last composed it.
+	                    * Set wherever a content change sets dirty; only the GPU view clears it, so
+	                    * the CPU's own dirty flags survive for cache_update's lazy callers. */
 	uint8_t *band_done;/* L2: per-tile completed band count during band-granular slicing */
 	uint16_t *cell_dirty; /* C7: 4x4 64px cell damage mask per level-0 tile */
 	int *list;         /* cache_update's work list, one slot per tile */
@@ -246,10 +249,12 @@ GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *o
 CompGpu *compose_gpu_create(PlatGpu *g);
 void compose_gpu_destroy(CompGpu *cg);
 GpuRoute compose_gpu_route(const CompGpu *cg);
+void compose_gpu_set_vram_for_test(CompGpu *cg, uint64_t bytes);
 bool compose_gpu_sync(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty);
 bool compose_gpu_read_rect(CompGpu *cg, const Document *d, Rect r, uint8_t *out_rgba8, int out_stride_px);
 bool compose_gpu_present(CompGpu *cg, PlatGpu *g, const PlatGpuViewParams *vp);
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp);
+bool compose_gpu_view_pending(const CompCache *c);
 void cache_free(CompCache *c);
 void cache_invalidate(CompCache *c, Rect r);
 void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rect r);

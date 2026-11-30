@@ -506,6 +506,7 @@ void app_command(App *a, const char *id);
 bool app_wants_close(App *a);
 void app_after_document(App *a);
 bool app_cursor_hidden(void);
+void plat_present_ensure(void *hwnd, int w, int h);
 bool plat_present_d3d11(void *hwnd, const uint32_t *px, int w, int h);
 bool plat_present_d3d11_view(void *hwnd, const uint32_t *ui_px, int w, int h, Rect canvas_rect, PlatGpu *g);
 void plat_present_shutdown(void);

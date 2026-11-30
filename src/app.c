@@ -665,7 +665,7 @@ bool app_tick(App *a) {
 	app_transform_poll(a);
 	app_ai_poll(a);
 	bool refined = false;
-	if (a->s.doc && !a->s.dragging) {
+	if (a->s.doc && !a->s.dragging && !a->gpu_canvas_active) {
 		int gen0 = a->s.cache.generation;
 		if (!cphoto_env_opt_in("CPHOTO_SYNC_COMPOSE")) {
 			if (cache_async_poll(&a->s.cache)) refined = true;
@@ -682,6 +682,7 @@ bool app_tick(App *a) {
 	}
 	/* always pump damage */
 	if (refined) return true;
+	if (compose_gpu_view_pending(&a->s.cache)) return true; /* the resident GPU view is catching up */
 	Session *s = &a->s;
 	if (s->doc && (s->doc->has_selection || s->dragging || s->poly_active)) return true;
 	return a->ui_hold || a->thumbs_pending || a->job_active || app_transform_busy(a) || app_type_editing();

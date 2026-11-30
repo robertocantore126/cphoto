@@ -467,10 +467,20 @@ void app_render_canvas(App *a) {
 	if (rect_is_empty(cr)) return;
 	PC_ZONE_BEGIN("canvas.render", CAT_UI);
 	int w = rect_w(cr), h = rect_h(cr);
+	Rect vis = view_is_rot(a) ? rot_doc_vis(a, cr) :
+		rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
+			(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);
+	a->s.cache.view_rect = vis;
+	if (a->s.cache.levels > 0)
+		a->s.cache.preview_level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, a->s.cache.levels - 1) : 0;
 	if (!cphoto_env_opt_in("CPHOTO_NO_GPU_DISPLAY") && !view_is_rot(a) &&
 		current_chan_mask(&a->s) == 7u && !a->verify_canvas && plat_present_gpu()) {
-		if (try_gpu_resident_view(a, d, cr, w, h) || compose_view_gpu(plat_present_gpu(), d, cr, app_to_scr_x(a, 0.0), app_to_scr_y(a, 0.0),
-				a->zoom, a->ui.t.canvas | 0xFF000000u, 8)) {
+		bool use_res = cphoto_env_on("CPHOTO_GPU_RESIDENT");
+		bool gpu_ok = use_res
+			? try_gpu_resident_view(a, d, cr, w, h)
+			: compose_view_gpu(plat_present_gpu(), d, cr, app_to_scr_x(a, 0.0), app_to_scr_y(a, 0.0),
+				a->zoom, a->ui.t.canvas | 0xFF000000u, 8);
+		if (gpu_ok) {
 			a->gpu_canvas_active = true;
 			a->gpu_canvas_rect = cr;
 			GdiFlush();
@@ -478,22 +488,12 @@ void app_render_canvas(App *a) {
 				uint32_t *row = fb->px + (size_t)y * fb->w + cr.x0;
 				for (int x = 0; x < w; x++) row[x] = 0x011E1E1Eu;
 			}
-			a->s.cache.view_rect = rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
-				(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);
-			if (a->s.cache.levels > 0)
-				a->s.cache.preview_level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, a->s.cache.levels - 1) : 0;
 			render_ants_standalone(a, cr);
 			PC_ZONE_END();
 			return;
 		}
 	}
-	Rect vis = view_is_rot(a) ? rot_doc_vis(a, cr) :
-		rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
-			(int)ceil(app_to_doc_x(a, cr.x1)) + 1, (int)ceil(app_to_doc_y(a, cr.y1)) + 1);
 	cache_count_visible(&a->s.cache, vis);
-	/* the level this view samples (as j.level below): a drag preview composes at it (compose.c) */
-	a->s.cache.view_rect = vis;
-	a->s.cache.preview_level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, a->s.cache.levels - 1) : 0;
 	/* zoomed out, edits compose at this level first and are refined in app_tick (compose_cache.c) */
 	a->s.cache.progressive = true;
 	a->s.cache.slice_ms = 8.0f;

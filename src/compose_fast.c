@@ -384,6 +384,7 @@ static void cache_mark_all_display_dirty(CompCache *c) {
 	size_t n = (size_t)c->tw * c->th;
 	if (!n) return;
 	if (c->dirty) memset(c->dirty, 1, n);
+	if (c->gpu_dirty) memset(c->gpu_dirty, 1, n);
 	if (c->cell_dirty) memset(c->cell_dirty, 0xFF, n * sizeof(uint16_t));
 	if (c->band_done) memset(c->band_done, 0, n);
 	if (c->pending) memset(c->pending, 0, n);

@@ -623,6 +623,7 @@ void cache_backdrop_end(CompCache *c) {
 				c->pending[i] = (uint8_t)imax(c->pending[i], c->edit_level);
 			else
 				c->dirty[i] = 1;
+			if (c->gpu_dirty) c->gpu_dirty[i] = 1;
 		}
 	}
 	uint64_t eg = c->edit_group;

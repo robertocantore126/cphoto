@@ -148,6 +148,10 @@ PlatGpu *plat_present_gpu(void) {
 	return g_p.ok ? g_p.gpu : NULL;
 }
 
+void plat_present_ensure(void *hwnd_ptr, int w, int h) {
+	if (!g_p.tried && hwnd_ptr && w >= 1 && h >= 1) init_swapchain((HWND)hwnd_ptr, w, h);
+}
+
 bool plat_present_d3d11(void *hwnd_ptr, const uint32_t *px, int w, int h) {
 	HWND hwnd = (HWND)hwnd_ptr;
 	if (!hwnd || !px || w < 1 || h < 1) return false;

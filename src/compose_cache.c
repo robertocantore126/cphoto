@@ -36,7 +36,7 @@ void cache_init(CompCache *c, int w, int h) {
 	}
 	c->tw = (w + TILE_SIZE - 1) / TILE_SIZE; c->th = (h + TILE_SIZE - 1) / TILE_SIZE;
 	size_t nt = (size_t)c->tw * c->th;
-	c->dirty = pc_alloc(nt, MEM_CACHE); c->band_done = pc_calloc(nt, 1, MEM_CACHE);
+	c->dirty = pc_alloc(nt, MEM_CACHE); c->gpu_dirty = pc_alloc(nt, MEM_CACHE); c->band_done = pc_calloc(nt, 1, MEM_CACHE);
 	c->cell_dirty = pc_calloc(nt, sizeof(uint16_t), MEM_CACHE);
 	c->list = pc_alloc(sizeof(int) * nt, MEM_CACHE); c->pending = pc_calloc(nt, 1, MEM_CACHE);
 	if (dense_from > 0) c->bg_dirty = pc_calloc(nt, 1, MEM_CACHE);
@@ -57,7 +57,7 @@ void cache_free(CompCache *c) {
 			xfree(c->lvl[k]);
 		}
 	}
-	xfree(c->dirty); xfree(c->band_done); xfree(c->cell_dirty);
+	xfree(c->dirty); xfree(c->gpu_dirty); xfree(c->band_done); xfree(c->cell_dirty);
 	xfree(c->list); xfree(c->pending); xfree(c->bg_dirty); xfree(c->idx_tiles);
 	xfree(c->chunks); xfree(c->runs); xfree(c->id_snap);
 	memset(c, 0, sizeof *c);
@@ -81,7 +81,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 	cache_mark_cell_dirty(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
-			int idx = ty * c->tw + tx; c->dirty[idx] = 1;
+			int idx = ty * c->tw + tx; c->dirty[idx] = 1; c->gpu_dirty[idx] = 1;
 			if (c->band_done) c->band_done[idx] = 0;
 			if (c->pending) c->pending[idx] = 0;
 			if (c->bg_dirty) c->bg_dirty[idx] = 1;
@@ -111,7 +111,7 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 	cache_mark_cell_dirty(c, r);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
-			int idx = ty * c->tw + tx; c->dirty[idx] = 1;
+			int idx = ty * c->tw + tx; c->dirty[idx] = 1; c->gpu_dirty[idx] = 1;
 			if (c->band_done) c->band_done[idx] = 0;
 			if (c->pending) c->pending[idx] = 0;
 			if (c->bg_dirty) c->bg_dirty[idx] = 1;
@@ -124,7 +124,7 @@ void cache_invalidate_all(CompCache *c) {
 	c->idx_dirty = true; c->split_valid = false;
 	tree_cache_inval_all(&c->tree);
 	comp_tile_cache_inval_all(c);
-	memset(c->dirty, 1, (size_t)c->tw * c->th);
+	memset(c->dirty, 1, (size_t)c->tw * c->th); memset(c->gpu_dirty, 1, (size_t)c->tw * c->th);
 	if (c->cell_dirty) memset(c->cell_dirty, 0xFF, (size_t)c->tw * c->th * sizeof(uint16_t));
 	if (c->band_done) memset(c->band_done, 0, (size_t)c->tw * c->th);
 	if (c->pending) memset(c->pending, 0, (size_t)c->tw * c->th);
