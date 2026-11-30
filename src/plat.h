@@ -249,6 +249,9 @@ void plat_gpu_res_upload_tile(PlatGpuRes *r, uint32_t buf, uint32_t slot, const 
 bool plat_gpu_res_upload_lut1d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *rgb256_x3);
 bool plat_gpu_res_upload_lut3d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *rgb17_cube_x4);
 bool plat_gpu_res_ensure_target(PlatGpuRes *r, int doc_w, int doc_h);
+void plat_gpu_res_clear_target(PlatGpuRes *r);
+void plat_gpu_res_upload_out_tile(PlatGpuRes *r, uint32_t tile_idx, const uint8_t *rgba8_256x256);
+bool plat_gpu_res_copy_out_to_pool(PlatGpuRes *r, uint32_t tile_idx, uint32_t dst_buf, uint32_t dst_slot);
 bool plat_gpu_res_compose(PlatGpuRes *r, int doc_w, int doc_h,
                           const GpuResEntry *entries, int nentries,
                           const GpuResRange *ranges, int nranges,

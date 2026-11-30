@@ -119,13 +119,21 @@ static const char *HLSL_RES_BLEND =
 "}\n";
 
 static const char *HLSL_RES_MAIN =
-"float4 over_blend(float4 d, float4 s, uint blend, float as_eff) {\n"
+"float dissolve_noise(uint x, uint y) {\n"
+"    uint h = (x * 0x9E3779B1u) ^ (y * 0x85EBCA77u);\n"
+"    h ^= h >> 15; h *= 0x2C1B3C6Du; h ^= h >> 12;\n"
+"    return float(h & 0xFFFFu) / 65535.0;\n"
+"}\n"
+"float4 over_blend(float4 d, float4 s, uint blend, float as_eff, uint X, uint Y, bool atop) {\n"
 "    if (as_eff <= 0.0) return d;\n"
-"    float ab = d.a; float ao = as_eff + ab * (1.0 - as_eff);\n"
+"    [branch] if (blend == 2u) { as_eff = dissolve_noise(X, Y) < as_eff ? 1.0 : 0.0; if (as_eff <= 0.0) return d; }\n"
+"    float ab = d.a;\n"
+"    float3 b = s.rgb;\n"
+"    [branch] if (blend > 2u && (atop || ab > 0.0)) b = blend_rgb3(blend, d.rgb, s.rgb);\n"
+"    if (atop) return float4(lerp(d.rgb, b, as_eff), ab);\n"
+"    float ao = as_eff + ab * (1.0 - as_eff);\n"
 "    if (ao <= 0.0) return float4(0, 0, 0, 0);\n"
 "    if (ab <= 0.0) return float4(s.rgb, ao);\n"
-"    float3 b = s.rgb;\n"
-"    [branch] if (blend > 2u) b = blend_rgb3(blend, d.rgb, s.rgb);\n"
 "    float3 co = ((1.0 - as_eff) * ab * d.rgb + (1.0 - ab) * as_eff * s.rgb + as_eff * ab * b) / ao;\n"
 "    return float4(co, ao);\n"
 "}\n"
@@ -193,7 +201,7 @@ static const char *HLSL_RES_MAIN =
 "            } else {\n"
 "                adj = (en.op == 4u) ? sample_lut1d(en.lut_idx, d.rgb) : sample_lut3d(en.lut_idx, d.rgb);\n"
 "            }\n"
-"            d.rgb = lerp(d.rgb, adj, w);\n"
+"            d = over_blend(d, float4(adj, 1.0), en.blend, w, X, Y, true);\n"
 "            continue;\n"
 "        }\n"
 "        float4 b_dst = d; float4 b_src = float4(0, 0, 0, 0); float b_as = 0.0; bool to_isrc = false;\n"
@@ -235,7 +243,7 @@ static const char *HLSL_RES_MAIN =
 "                b_src = s; b_as = sa * en.opacity;\n"
 "            }\n"
 "        }\n"
-"        float4 res_px = over_blend(b_dst, b_src, en.blend, b_as);\n"
+"        float4 res_px = over_blend(b_dst, b_src, en.blend, b_as, X, Y, false);\n"
 "        if (to_isrc) isrc = res_px; else d = res_px;\n"
 "    }\n"
 "    uint packed = pack_rgba(d);\n"
@@ -572,6 +580,34 @@ bool plat_gpu_res_ensure_target(PlatGpuRes *r, int doc_w, int doc_h) {
 	r->out_buf = res_sbuf(r->dev, 4, nt * RES_TILE_UINTS, true, &r->out_srv, &r->out_uav);
 	if (!r->out_buf) { r->out_tiles_cap = 0; return false; }
 	r->out_tiles_cap = nt;
+	return true;
+}
+
+void plat_gpu_res_clear_target(PlatGpuRes *r) {
+	if (!r || !r->out_uav) return;
+	UINT z[4] = { 0, 0, 0, 0 };
+	plat_gpu_lock(r->gpu);
+	ID3D11DeviceContext_ClearUnorderedAccessViewUint(r->ctx, r->out_uav, z);
+	plat_gpu_unlock(r->gpu);
+}
+
+void plat_gpu_res_upload_out_tile(PlatGpuRes *r, uint32_t tile_idx, const uint8_t *rgba8_256x256) {
+	if (!r || !r->out_buf || tile_idx >= r->out_tiles_cap || !rgba8_256x256) return;
+	uint32_t off = tile_idx * RES_TILE_UINTS * 4u;
+	D3D11_BOX box = { off, 0, 0, off + RES_TILE_UINTS * 4u, 1, 1 };
+	plat_gpu_lock(r->gpu);
+	ID3D11DeviceContext_UpdateSubresource(r->ctx, (ID3D11Resource *)r->out_buf, 0, &box, rgba8_256x256, 0, 0);
+	plat_gpu_unlock(r->gpu);
+}
+
+bool plat_gpu_res_copy_out_to_pool(PlatGpuRes *r, uint32_t tile_idx, uint32_t dst_buf, uint32_t dst_slot) {
+	if (!r || !r->out_buf || tile_idx >= r->out_tiles_cap || dst_buf >= r->nbufs || !r->pool[dst_buf].buf || dst_slot >= r->pool[dst_buf].cap)
+		return false;
+	uint32_t tb = RES_TILE_UINTS * 4u, soff = tile_idx * tb, doff = dst_slot * tb;
+	D3D11_BOX box = { soff, 0, 0, soff + tb, 1, 1 };
+	plat_gpu_lock(r->gpu);
+	ID3D11DeviceContext_CopySubresourceRegion(r->ctx, (ID3D11Resource *)r->pool[dst_buf].buf, 0, doff, 0, 0, (ID3D11Resource *)r->out_buf, 0, &box);
+	plat_gpu_unlock(r->gpu);
 	return true;
 }
 

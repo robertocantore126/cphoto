@@ -244,14 +244,36 @@ typedef enum {
 } GpuRoute;
 
 typedef struct CompGpu CompGpu;
+struct PlatGpuRes;
+#define CG_LUT_SLOTS 1024u /* = RES_MAX_LUTS: 707+ adjustment layers */
+typedef struct { uint64_t hash, sync_gen; Adjust adj; uint32_t lut_idx; bool is_3d, used; } GpuLutSlot;
+typedef struct { int tx, ty, start_li, end_li, step; uint32_t tile_idx; bool is_full; } GpuCpuJob;
+typedef struct {
+	uint8_t *need_base;
+	int *kid_start, *kid_list, tree_cap;
+	int *cpu_layers, ncpu_layers, cpu_layers_cap;
+	uint64_t *layer_mask, tree_fp; int layer_mask_cap;
+	int16_t *tile_bit; int tile_bit_cap;
+} GpuTreeState;
+
+void compose_gpu_tree_free(GpuTreeState *ts);
+void compose_gpu_build_tree(GpuTreeState *ts, const Document *d);
+void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th);
+void compose_gpu_prebake_luts(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
+                              const Document *d, const uint64_t *layer_mask);
+uint32_t compose_gpu_ensure_lut(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
+                                const Layer *l, bool *out_3d, bool *out_miss);
+void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba);
 
 size_t compose_gpu_census(const Document *d, int *out_unique_tiles);
 GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *out_prefix_end);
 CompGpu *compose_gpu_create(PlatGpu *g);
 void compose_gpu_destroy(CompGpu *cg);
+void compose_gpu_reset_doc(CompGpu *cg);
 GpuRoute compose_gpu_route(const CompGpu *cg);
 void compose_gpu_set_vram_for_test(CompGpu *cg, uint64_t bytes);
 bool compose_gpu_sync(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty);
+bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const uint32_t *dirty_tiles, int ndirty, int step);
 bool compose_gpu_read_rect(CompGpu *cg, const Document *d, Rect r, uint8_t *out_rgba8, int out_stride_px);
 bool compose_gpu_present(CompGpu *cg, PlatGpu *g, const PlatGpuViewParams *vp);
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp);

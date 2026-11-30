@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
 #include "plat.h"
+#include <math.h>
 #include <string.h>
 
 #define HIST_SWAP_MAX_PIXELS (32ULL << 20)
@@ -146,4 +147,509 @@ static bool layer_effectively_visible(const Document *d, const Layer *l) {
 		pid = d->layers[p]->parent_id;
 	}
 	return true;
+}
+
+/* ---------------- resident GPU progressive view driver ---------------- */
+
+static bool g_view_working, g_view_has_more;
+static uint64_t g_view_synced_gen;
+
+static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
+                             const uint32_t *batch, int nb, int step) {
+	if (nb <= 0) return true;
+	if (!compose_gpu_sync_view(cg, c, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) return false;
+	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; ever_step[batch[k]] = (uint8_t)step; }
+	return true;
+}
+
+static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step, int tw,
+                          int tx0, int ty0, int tx1, int ty1, int pass_ring,
+                          int vtx0, int vty0, int vtx1, int vty1, int step, uint64_t t0, uint64_t budget) {
+	uint32_t batch[64];
+	int nb = 0;
+	bool has_cold = false;
+	for (int ty = ty0; ty <= ty1; ty++) {
+		for (int tx = tx0; tx <= tx1; tx++) {
+			if (pass_ring && tx >= vtx0 && tx <= vtx1 && ty >= vty0 && ty <= vty1) continue;
+			int idx = ty * tw + tx;
+			if (!c->gpu_dirty[idx] && ever_step[idx] != 0 && ever_step[idx] <= (uint8_t)step) continue;
+			if (ever_step[idx] == 0) has_cold = true;
+			batch[nb++] = (uint32_t)idx;
+			int limit = has_cold ? 16 : 64;
+			if (nb >= limit) {
+				if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step)) return false;
+				nb = 0;
+				has_cold = false;
+				if (plat_ticks() - t0 >= budget) return true;
+			}
+		}
+	}
+	return flush_sync_batch(cg, c, d, ever_step, batch, nb, step);
+}
+
+bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp) {
+	if (!g || !c || !d || !vp) return false;
+	static CompGpu *s_cg = NULL;
+	static PlatGpu *s_g = NULL;
+	if (s_g != g) { if (s_cg) compose_gpu_destroy(s_cg); s_cg = compose_gpu_create(g); s_g = g; }
+	if (!s_cg || !c->gpu_dirty) return false;
+	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
+	if (nt != c->tw * c->th) return false;
+	static uint8_t *s_ever_step = NULL;
+	static uint64_t s_doc = 0;
+	static int s_w = 0, s_h = 0, s_nt = 0;
+	if (s_doc != d->id || s_w != d->w || s_h != d->h || s_nt != nt) {
+		xfree(s_ever_step); s_ever_step = (uint8_t *)xcalloc((size_t)nt, 1);
+		s_doc = d->id; s_w = d->w; s_h = d->h; s_nt = nt;
+		memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
+		compose_gpu_reset_doc(s_cg);
+	}
+	g_view_synced_gen = c->gpu_dirty_gen;
+	int cur_step = compose_gpu_view_step(vp->inv_zoom);
+	int vx0 = iclamp((int)floor(vp->pan_x), 0, d->w), vy0 = iclamp((int)floor(vp->pan_y), 0, d->h);
+	int vx1 = iclamp((int)ceil(vp->pan_x + vp->dst_w * vp->inv_zoom), 0, d->w);
+	int vy1 = iclamp((int)ceil(vp->pan_y + vp->dst_h * vp->inv_zoom), 0, d->h);
+	int vtx0 = 0, vty0 = 0, vtx1 = -1, vty1 = -1;
+	if (vx0 < vx1 && vy0 < vy1) { vtx0 = vx0 >> 8; vty0 = vy0 >> 8; vtx1 = (vx1 - 1) >> 8; vty1 = (vy1 - 1) >> 8; }
+	int rtx0 = vtx1 >= vtx0 ? imax(0, vtx0 - 1) : 0, rty0 = vty1 >= vty0 ? imax(0, vty0 - 1) : 0;
+	int rtx1 = vtx1 >= vtx0 ? imin(tw - 1, vtx1 + 1) : -1, rty1 = vty1 >= vty0 ? imin(th - 1, vty1 + 1) : -1;
+	uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
+	bool ok = sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, cur_step, t0, (freq * 14ULL) / 1000ULL);
+	bool vis_dirty = false;
+	for (int ty = vty0; ty <= vty1; ty++) for (int tx = vtx0; tx <= vtx1; tx++) {
+		int idx = ty * tw + tx;
+		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || s_ever_step[idx] > (uint8_t)cur_step) vis_dirty = true;
+	}
+	uint64_t ring_budget = (freq * 4ULL) / 1000ULL;
+	if (ok && !vis_dirty && plat_ticks() - t0 < ring_budget)
+		ok = sync_tile_box(s_cg, c, d, s_ever_step, tw, rtx0, rty0, rtx1, rty1, 1, vtx0, vty0, vtx1, vty1, cur_step, t0, ring_budget);
+	bool more = false;
+	for (int ty = rty0; !more && ty <= rty1; ty++) for (int tx = rtx0; tx <= rtx1; tx++) {
+		int idx = ty * tw + tx;
+		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || s_ever_step[idx] > (uint8_t)cur_step) { more = true; break; }
+	}
+	g_view_has_more = more; g_view_working = ok;
+	if (!ok) return false;
+	PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step;
+	return compose_gpu_present(s_cg, g, &pvp);
+}
+
+bool compose_gpu_view_pending(const CompCache *c) {
+	return g_view_working && c && c->gpu_dirty && (g_view_has_more || c->gpu_dirty_gen != g_view_synced_gen);
+}
+
+bool compose_gpu_view_active(void) { return g_view_working; }
+
+/* ---------------- LUT dedup, parallel 3D baking, and hybrid CPU tile fallback ---------------- */
+
+#define CG_LUT3D_SZ 33u
+
+static bool adjust_uses_3d(AdjustKind k) {
+	return k == ADJ_HUE_SATURATION || k == ADJ_VIBRANCE || k == ADJ_COLOR_BALANCE ||
+		k == ADJ_BLACK_WHITE || k == ADJ_PHOTO_FILTER || k == ADJ_CHANNEL_MIXER ||
+		k == ADJ_COLOR_LOOKUP || k == ADJ_GRADIENT_MAP || k == ADJ_SELECTIVE_COLOR || k == ADJ_DESATURATE;
+}
+
+static bool probe_lut_slot(GpuLutSlot *luts, uint64_t gen, const Adjust *norm, uint64_t h, bool is_3d,
+                           uint32_t *out_idx, bool *out_hit) {
+	uint32_t s0 = (uint32_t)((h * 0x9E3779B97F4A7C15ULL) >> 40) & (CG_LUT_SLOTS - 1u);
+	uint32_t free_idx = UINT32_MAX;
+	for (uint32_t k = 0; k < CG_LUT_SLOTS; k++) {
+		uint32_t i = (s0 + k) & (CG_LUT_SLOTS - 1u);
+		GpuLutSlot *e = &luts[i];
+		if (e->used && e->is_3d == is_3d && e->hash == h && adjust_equal(&e->adj, norm)) {
+			e->sync_gen = gen;
+			*out_idx = e->lut_idx;
+			*out_hit = true;
+			return true;
+		}
+		if (free_idx == UINT32_MAX && (!e->used || e->sync_gen != gen)) free_idx = i;
+	}
+	*out_idx = free_idx;
+	*out_hit = false;
+	return free_idx != UINT32_MAX;
+}
+
+typedef struct {
+	const GpuLutSlot *luts;
+	const uint32_t *miss_slots;
+	float *fpx_pool;
+	uint8_t *cubes;
+} BakeLutCtx;
+
+static void bake_lut3d_job(void *ctx, int k) {
+	BakeLutCtx *bc = (BakeLutCtx *)ctx;
+	const int N = (int)CG_LUT3D_SZ, total = N * N * N;
+	const float inv = 1.0f / (float)(N - 1);
+	float *fpx = bc->fpx_pool + (size_t)par_worker_index() * (size_t)total * 4u;
+	uint8_t *cube = bc->cubes + (size_t)k * (size_t)total * 4u;
+	for (int b = 0, o = 0; b < N; b++) for (int g = 0; g < N; g++) for (int r = 0; r < N; r++, o += 4)
+		{ fpx[o] = r * inv; fpx[o + 1] = g * inv; fpx[o + 2] = b * inv; fpx[o + 3] = 1.0f; }
+	adjust_apply(fpx, total, &bc->luts[bc->miss_slots[k]].adj, 1.0f, NULL, 8);
+	for (int i = 0; i < total; i++) {
+		size_t o = (size_t)i * 4u;
+		cube[o] = (uint8_t)iclamp((int)(fpx[o] * 255.0f + 0.5f), 0, 255);
+		cube[o + 1] = (uint8_t)iclamp((int)(fpx[o + 1] * 255.0f + 0.5f), 0, 255);
+		cube[o + 2] = (uint8_t)iclamp((int)(fpx[o + 2] * 255.0f + 0.5f), 0, 255);
+		cube[o + 3] = 255;
+	}
+}
+
+void compose_gpu_prebake_luts(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
+                              const Document *d, const uint64_t *layer_mask) {
+	if (!res || !luts || !d || !layer_mask) return;
+	uint32_t miss_slots[CG_LUT_SLOTS];
+	int nmiss = 0;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (!l->visible || l->kind != LAYER_ADJUSTMENT || layer_mask[i] == 0ULL) continue;
+		if (l->adjust.kind == ADJ_THRESHOLD || l->adjust.kind == ADJ_EQUALIZE || !adjust_uses_3d(l->adjust.kind)) continue;
+		Adjust norm = l->adjust;
+		norm.grad_dither = false;
+		uint64_t h = adjust_fingerprint(&norm);
+		uint32_t idx = 0; bool hit = false;
+		if (!probe_lut_slot(luts, gen, &norm, h, true, &idx, &hit) || hit) continue;
+		luts[idx] = (GpuLutSlot){ h, gen, norm, idx, true, true };
+		miss_slots[nmiss++] = idx;
+	}
+	if (nmiss <= 0) return;
+	size_t total = (size_t)CG_LUT3D_SZ * CG_LUT3D_SZ * CG_LUT3D_SZ;
+	float *fpx_pool = (float *)pc_alloc((size_t)PAR_MAX_THREADS * total * 4u * sizeof(float), MEM_SCRATCH);
+	uint8_t *cubes = (uint8_t *)pc_alloc((size_t)nmiss * total * 4u, MEM_SCRATCH);
+	BakeLutCtx ctx = { luts, miss_slots, fpx_pool, cubes };
+	par_for(nmiss, bake_lut3d_job, &ctx);
+	for (int k = 0; k < nmiss; k++) plat_gpu_res_upload_lut3d(res, miss_slots[k], cubes + (size_t)k * total * 4u);
+	pc_free(cubes);
+	pc_free(fpx_pool);
+}
+
+uint32_t compose_gpu_ensure_lut(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
+                                const Layer *l, bool *out_3d, bool *out_miss) {
+	bool is_3d = adjust_uses_3d(l->adjust.kind);
+	*out_3d = is_3d;
+	Adjust norm = l->adjust;
+	if (is_3d) norm.grad_dither = false;
+	uint64_t h = adjust_fingerprint(&norm);
+	uint32_t idx = 0; bool hit = false;
+	if (!probe_lut_slot(luts, gen, &norm, h, is_3d, &idx, &hit)) { if (out_miss) *out_miss = true; return 0; }
+	if (hit) return idx;
+	luts[idx] = (GpuLutSlot){ h, gen, norm, idx, is_3d, true };
+	if (is_3d) {
+		size_t total = (size_t)CG_LUT3D_SZ * CG_LUT3D_SZ * CG_LUT3D_SZ;
+		float *fpx = (float *)pc_alloc(total * 4u * sizeof(float), MEM_SCRATCH);
+		uint8_t *cube = (uint8_t *)pc_alloc(total * 4u, MEM_SCRATCH);
+		BakeLutCtx ctx = { luts, &idx, fpx, cube };
+		bake_lut3d_job(&ctx, 0);
+		plat_gpu_res_upload_lut3d(res, idx, cube);
+		pc_free(cube); pc_free(fpx);
+	} else {
+		float fpx[256 * 4]; uint8_t lut[256 * 3];
+		for (int i = 0; i < 256; i++) { fpx[i * 4] = fpx[i * 4 + 1] = fpx[i * 4 + 2] = i / 255.0f; fpx[i * 4 + 3] = 1.0f; }
+		adjust_apply(fpx, 256, &norm, 1.0f, NULL, 8);
+		for (int i = 0; i < 256; i++) for (int ch = 0; ch < 3; ch++)
+			lut[i * 3 + ch] = (uint8_t)iclamp((int)(fpx[i * 4 + ch] * 255.0f + 0.5f), 0, 255);
+		plat_gpu_res_upload_lut1d(res, idx, lut);
+	}
+	return idx;
+}
+
+typedef struct {
+	CompCache *c;
+	const Document *d;
+	const GpuCpuJob *jobs;
+	uint8_t *out_rgba;
+} CpuBatchCtx;
+
+static void cpu_tile_job(void *ctx, int k) {
+	CpuBatchCtx *bc = (CpuBatchCtx *)ctx;
+	const GpuCpuJob *j = &bc->jobs[k];
+	const Document *d = bc->d;
+	CompCache *c = bc->c;
+	int st = j->step > 1 ? j->step : 1;
+	int L = (st >= 8) ? 3 : (st >= 4) ? 2 : (st >= 2) ? 1 : 0;
+	Rect tr = rect_isect(tile_rect(j->tx, j->ty), rect_make(0, 0, d->w, d->h));
+	uint8_t *dst = bc->out_rgba + (size_t)k * TILE_SIZE * TILE_SIZE * 4u;
+	memset(dst, 0, (size_t)TILE_SIZE * TILE_SIZE * 4u);
+	if (rect_is_empty(tr)) return;
+	int m = (1 << L) - 1;
+	Rect r = rect_make(tr.x0 >> L, tr.y0 >> L, (tr.x1 + m) >> L, (tr.y1 + m) >> L);
+	int w = rect_w(r), h = rect_h(r);
+	if (w <= 0 || h <= 0) return;
+	size_t n = (size_t)w * (size_t)h;
+	float *scratch = compose_scratch(n * 5u), *fbuf = scratch, *base_alpha = scratch + n * 4u;
+	memset(fbuf, 0, n * 4u * sizeof(float));
+	uint64_t tmp_bits[256];
+	const uint64_t *bits = c ? cache_tile_bits(c, d, j->tx, j->ty, 0, tmp_bits, 256) : NULL;
+	int words = c ? c->idx_words : 0;
+	int start_li = (j->start_li == 0 && j->is_full) ? compose_first_layer_bits(d, r, bits, words) : j->start_li;
+	if (c) compose_set_band_ctx(c, j->tx, j->ty, L, 0, false);
+	compose_range_bits(d, start_li, j->end_li, r, fbuf, base_alpha, bits, words);
+	if (c) compose_set_band_ctx(NULL, -1, -1, 0, 0, false);
+	for (int y = 0; y < h; y++) {
+		int ly0 = (r.y0 + y) * st - j->ty * TILE_SIZE, ly1 = imin(ly0 + st, TILE_SIZE);
+		if (ly1 <= 0 || ly0 >= TILE_SIZE) continue;
+		ly0 = imax(0, ly0);
+		for (int x = 0; x < w; x++) {
+			const float *p = fbuf + ((size_t)y * w + x) * 4u;
+			uint32_t px = (uint32_t)iclamp((int)(fclamp(p[0], 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255) |
+				((uint32_t)iclamp((int)(fclamp(p[1], 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255) << 8) |
+				((uint32_t)iclamp((int)(fclamp(p[2], 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255) << 16) |
+				((uint32_t)iclamp((int)(fclamp(p[3], 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255) << 24);
+			int lx0 = imax(0, (r.x0 + x) * st - j->tx * TILE_SIZE), lx1 = imin(lx0 + st, TILE_SIZE);
+			for (int yy = ly0; yy < ly1; yy++) {
+				uint32_t *row = (uint32_t *)(dst + ((size_t)yy * TILE_SIZE + lx0) * 4u);
+				for (int xx = lx0; xx < lx1; xx++) row[xx - lx0] = px;
+			}
+		}
+	}
+}
+
+void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba) {
+	if (!d || !jobs || njobs <= 0 || !out_rgba) return;
+	if (c) { cache_validate_identity(c, d); cache_ensure_index(c, d); }
+	CpuBatchCtx ctx = { c, d, jobs, out_rgba };
+	par_for(njobs, cpu_tile_job, &ctx);
+}
+
+/* ---------------- GPU census, route planner, tree & spatial dirty masks ---------------- */
+
+typedef struct { uint64_t id; int pslot; } GpuIdMap;
+
+static inline uint32_t ptr_hash_p(const void *p) {
+	uint64_t x = (uint64_t)(uintptr_t)p;
+	x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33; x *= 0xc4ceb9fe1a85ec53ULL;
+	return (uint32_t)(x ^ (x >> 33));
+}
+
+static void count_surface_tiles(const Surface *s, const Tile **seen, uint32_t cap, int *n_uniq) {
+	if (!s || !s->slots) return;
+	for (int i = 0; i < s->cap; i++) {
+		const Tile *t = s->slots[i].t;
+		if (!t) continue;
+		uint32_t h = ptr_hash_p(t) & (cap - 1);
+		while (seen[h] && seen[h] != t) h = (h + 1) & (cap - 1);
+		if (!seen[h]) { seen[h] = t; (*n_uniq)++; }
+	}
+}
+
+size_t compose_gpu_census(const Document *d, int *out_unique_tiles) {
+	if (out_unique_tiles) *out_unique_tiles = 0;
+	if (!d) return 0;
+	uint32_t cap = 65536u;
+	int total = 0;
+	for (int i = 0; i < d->nlayers; i++)
+		total += d->layers[i]->pixels.count + (d->layers[i]->has_mask ? d->layers[i]->mask.count : 0);
+	while (cap < (uint32_t)total * 2u) cap *= 2u;
+	const Tile **seen = (const Tile **)pc_calloc(cap, sizeof(Tile *), MEM_SCRATCH);
+	int uniq = 0;
+	for (int i = 0; i < d->nlayers; i++) {
+		count_surface_tiles(&d->layers[i]->pixels, seen, cap, &uniq);
+		if (d->layers[i]->has_mask) count_surface_tiles(&d->layers[i]->mask, seen, cap, &uniq);
+	}
+	pc_free((void *)seen);
+	if (out_unique_tiles) *out_unique_tiles = uniq;
+	return (size_t)uniq * (size_t)TILE_SIZE * (size_t)TILE_SIZE * 4u;
+}
+
+GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *out_prefix_end) {
+	if (out_prefix_end) *out_prefix_end = 0;
+	if (!d || vram_bytes == 0) return GPU_ROUTE_CPU;
+	uint64_t budget = (vram_bytes * 70ULL) / 100ULL, raw_tiles = 0;
+	for (int i = 0; i < d->nlayers; i++)
+		raw_tiles += (uint64_t)(d->layers[i]->pixels.count + (d->layers[i]->has_mask ? d->layers[i]->mask.count : 0));
+	if (raw_tiles * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL <= budget) return GPU_ROUTE_FULL;
+	int uniq = 0;
+	if ((uint64_t)compose_gpu_census(d, &uniq) <= budget) return GPU_ROUTE_FULL;
+	int prefix = 0; size_t acc = 0;
+	for (int i = d->nlayers - 1; i >= 0; i--) {
+		const Layer *l = d->layers[i];
+		size_t lb = (size_t)(l->pixels.count + (l->has_mask ? l->mask.count : 0)) * (size_t)TILE_SIZE * TILE_SIZE * 4u;
+		if ((uint64_t)(acc + lb) > budget / 2ULL) { prefix = i + 1; break; }
+		acc += lb;
+	}
+	while (prefix > 0 && prefix < d->nlayers) {
+		int top = prefix;
+		while (top < d->nlayers && d->layers[top]->parent_id != 0) top++;
+		if (d->layers[prefix - 1]->parent_id == 0 && top < d->nlayers && !d->layers[top]->clipped) break;
+		prefix--;
+	}
+	if (out_prefix_end) *out_prefix_end = prefix;
+	return GPU_ROUTE_PARTIAL;
+}
+
+void compose_gpu_tree_free(GpuTreeState *ts) {
+	if (!ts) return;
+	pc_free(ts->need_base); pc_free(ts->kid_start); pc_free(ts->kid_list);
+	pc_free(ts->cpu_layers); pc_free(ts->layer_mask); pc_free(ts->tile_bit);
+	memset(ts, 0, sizeof *ts);
+}
+
+static bool gpu_layer_needs_cpu(const GpuTreeState *ts, const Document *d, int i) {
+	const Layer *l = d->layers[i];
+	if (!l->visible) return false;
+	if (l->knockout != 0 || !layer_blend_if_is_default(l)) return true;
+	if (l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_EQUALIZE) return true;
+	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH) return ts->need_base && ts->need_base[i] != 0;
+	return false;
+}
+
+void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
+	int n = d->nlayers;
+	uint64_t fp = 0x5452454500000001ULL ^ d->id ^ ((uint64_t)n << 32);
+	for (int i = 0; i < n; i++) {
+		const Layer *l = d->layers[i];
+		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->visible << 56) ^
+			((uint64_t)l->clipped << 57) ^ ((uint64_t)(l->blend & 31) << 51) ^ ((uint64_t)(l->kind & 7) << 48) ^
+			((uint64_t)(l->knockout & 3) << 46) ^ ((uint64_t)layer_blend_if_is_default(l) << 45) ^ (uint64_t)l->adjust.kind;
+		fp = (fp ^ v) * 0x100000001b3ULL;
+	}
+	if (fp == ts->tree_fp) return;
+	ts->tree_fp = fp;
+	if (n + 2 > ts->tree_cap) {
+		int nc = (n + 2) < 64 ? 64 : (n + 2) * 2;
+		pc_free(ts->need_base); pc_free(ts->kid_start); pc_free(ts->kid_list);
+		ts->need_base = (uint8_t *)pc_alloc((size_t)nc, MEM_CACHE);
+		ts->kid_start = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE);
+		ts->kid_list = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE);
+		ts->tree_cap = nc;
+	}
+	memset(ts->need_base, 0, (size_t)n + 1);
+	memset(ts->kid_start, 0, ((size_t)n + 2) * sizeof(int));
+	uint32_t ht_cap = 16u;
+	while (ht_cap < (uint32_t)(n + 1) * 2u) ht_cap *= 2u;
+	GpuIdMap *ht = (GpuIdMap *)pc_calloc(ht_cap, sizeof(GpuIdMap), MEM_SCRATCH);
+	for (int i = 0; i < n; i++) {
+		uint64_t id = d->layers[i]->id;
+		uint32_t h = (uint32_t)((id * 0x9E3779B97F4A7C15ull) >> 32) & (ht_cap - 1);
+		while (ht[h].id != 0) h = (h + 1) & (ht_cap - 1);
+		ht[h] = (GpuIdMap){ id, i + 1 };
+	}
+	int *pslot = (int *)pc_alloc(((size_t)n + 1) * sizeof(int), MEM_SCRATCH);
+	int8_t *last = (int8_t *)pc_calloc((size_t)n + 1, 1, MEM_SCRATCH);
+	for (int i = 0; i < n; i++) {
+		uint64_t pid = d->layers[i]->parent_id; int p = 0;
+		if (pid != 0) {
+			uint32_t h = (uint32_t)((pid * 0x9E3779B97F4A7C15ull) >> 32) & (ht_cap - 1); p = -1;
+			while (ht[h].id != 0) { if (ht[h].id == pid) { p = ht[h].pslot; break; } h = (h + 1) & (ht_cap - 1); }
+		}
+		pslot[i] = p;
+		if (p >= 0) ts->kid_start[p + 1]++;
+	}
+	pc_free(ht);
+	for (int p = 0; p <= n; p++) ts->kid_start[p + 1] += ts->kid_start[p];
+	int *fill = (int *)pc_alloc(((size_t)n + 1) * sizeof(int), MEM_SCRATCH);
+	memcpy(fill, ts->kid_start, ((size_t)n + 1) * sizeof(int));
+	for (int i = 0; i < n; i++) if (pslot[i] >= 0) ts->kid_list[fill[pslot[i]]++] = i;
+	for (int i = n - 1; i >= 0; i--) if (pslot[i] >= 0) { ts->need_base[i] = (uint8_t)(last[pslot[i]] == 1); last[pslot[i]] = d->layers[i]->clipped ? 1 : 0; }
+	pc_free(fill); pc_free(last); pc_free(pslot);
+	if (n > ts->cpu_layers_cap) {
+		int nc = ts->cpu_layers_cap < 64 ? 64 : ts->cpu_layers_cap * 2;
+		while (nc < n) nc *= 2;
+		pc_free(ts->cpu_layers); ts->cpu_layers = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE); ts->cpu_layers_cap = nc;
+	}
+	ts->ncpu_layers = 0;
+	for (int i = 0; i < n; i++) if (gpu_layer_needs_cpu(ts, d, i) && doc_layer_ancestors_visible(d, i)) ts->cpu_layers[ts->ncpu_layers++] = i;
+}
+
+static uint64_t surface_dirty_bits(const GpuTreeState *ts, const Surface *s, int ox, int oy,
+                                   const uint32_t *dirty_tiles, int ndirty, int tw, int th) {
+	if (!s || s->count <= 0 || !s->slots) return 0ULL;
+	uint64_t m = 0ULL;
+	if (s->count < ndirty * 2) {
+		for (int j = 0; j < s->cap; j++) if (s->slots[j].t) {
+			int x0 = imax(0, s->slots[j].x * TILE_SIZE + ox), y0 = imax(0, s->slots[j].y * TILE_SIZE + oy);
+			int x1 = imin(tw * TILE_SIZE, (s->slots[j].x + 1) * TILE_SIZE + ox);
+			int y1 = imin(th * TILE_SIZE, (s->slots[j].y + 1) * TILE_SIZE + oy);
+			if (x0 >= x1 || y0 >= y1) continue;
+			for (int ty = y0 >> 8; ty <= (y1 - 1) >> 8; ty++) for (int tx = x0 >> 8; tx <= (x1 - 1) >> 8; tx++) {
+				int16_t b = ts->tile_bit[ty * tw + tx];
+				if (b >= 0) m |= 1ULL << b;
+			}
+		}
+		return m;
+	}
+	for (int k = 0; k < ndirty; k++) {
+		int tx = (int)(dirty_tiles[k] % (uint32_t)tw), ty = (int)(dirty_tiles[k] / (uint32_t)tw);
+		bool hit = (ox == 0 && oy == 0) ? (surface_tile_get(s, tx, ty) != NULL)
+			: surface_has_tiles_in(s, rect_make(tx * TILE_SIZE - ox, ty * TILE_SIZE - oy, (tx + 1) * TILE_SIZE - ox, (ty + 1) * TILE_SIZE - oy));
+		if (hit) m |= 1ULL << k;
+	}
+	return m;
+}
+
+static uint64_t fx_dirty_bits(const GpuTreeState *ts, const Layer *l, uint64_t all_bits,
+                              const uint32_t *dirty_tiles, int ndirty, int tw, int th) {
+	uint64_t m = 0ULL;
+	for (int f = 0; f < l->fx_stack->next; f++) {
+		const FxPlane *p = &l->fx_stack->ext[f];
+		if (!p->no_pixels) m |= (p->pixels.def[p->is_solid ? 0 : 3] > 0.0f) ? all_bits : surface_dirty_bits(ts, &p->pixels, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+	}
+	for (int f = 0; f < l->fx_stack->nover; f++) {
+		const FxPlane *p = &l->fx_stack->over[f];
+		if (!p->no_pixels) m |= (p->pixels.def[p->is_solid ? 0 : 3] > 0.0f) ? all_bits : surface_dirty_bits(ts, &p->pixels, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+	}
+	return m;
+}
+
+static uint64_t propagate_masks(GpuTreeState *ts, const Document *d, int pslot, uint64_t all_bits,
+                                const uint32_t *dirty_tiles, int ndirty, int tw, int th) {
+	uint64_t m = 0ULL, base_mask = 0ULL;
+	bool base_vis = false;
+	for (int k = ts->kid_start[pslot]; k < ts->kid_start[pslot + 1]; k++) {
+		int i = ts->kid_list[k];
+		const Layer *l = d->layers[i];
+		if (!l->clipped) { base_vis = l->visible; base_mask = 0ULL; }
+		if (!l->visible || (l->clipped && !base_vis)) { ts->layer_mask[i] = 0ULL; continue; }
+		if (l->kind == LAYER_GROUP) {
+			bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+			uint64_t cm = propagate_masks(ts, d, i + 1, all_bits, dirty_tiles, ndirty, tw, th);
+			if (has_fx) cm |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
+			if (l->has_mask && l->mask_enabled && l->mask.def[0] <= 0.0f && (!has_fx || l->mask_hides_fx)) {
+				layer_ensure_loaded(l);
+				cm &= surface_dirty_bits(ts, &l->mask, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+			}
+			ts->layer_mask[i] = cm;
+		}
+		if (l->clipped) ts->layer_mask[i] &= base_mask;
+		else base_mask = (l->kind == LAYER_ADJUSTMENT) ? all_bits : ts->layer_mask[i];
+		m |= ts->layer_mask[i];
+	}
+	return m;
+}
+
+void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th) {
+	int n = d->nlayers, nt = tw * th;
+	if (n + 1 > ts->layer_mask_cap) {
+		int nc = ts->layer_mask_cap < 64 ? 64 : ts->layer_mask_cap * 2;
+		while (nc < n + 1) nc *= 2;
+		pc_free(ts->layer_mask); ts->layer_mask = (uint64_t *)pc_alloc((size_t)nc * sizeof(uint64_t), MEM_CACHE); ts->layer_mask_cap = nc;
+	}
+	if (ndirty > 64) { for (int i = 0; i < n; i++) ts->layer_mask[i] = ~0ULL; return; }
+	if (nt > ts->tile_bit_cap) {
+		pc_free(ts->tile_bit);
+		ts->tile_bit = (int16_t *)pc_alloc((size_t)nt * sizeof(int16_t), MEM_CACHE);
+		memset(ts->tile_bit, 0xFF, (size_t)nt * sizeof(int16_t));
+		ts->tile_bit_cap = nt;
+	}
+	for (int k = 0; k < ndirty; k++) if ((int)dirty_tiles[k] < nt) ts->tile_bit[dirty_tiles[k]] = (int16_t)k;
+	uint64_t all_bits = (ndirty == 64) ? ~0ULL : ((1ULL << ndirty) - 1ULL);
+	for (int i = 0; i < n; i++) {
+		const Layer *l = d->layers[i];
+		if (!l->visible || (l->opacity <= 0.0f && !ts->need_base[i]) || l->kind == LAYER_GROUP) { ts->layer_mask[i] = 0ULL; continue; }
+		layer_ensure_loaded(l);
+		bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+		bool has_mask = l->has_mask && l->mask_enabled;
+		if (has_mask && l->mask.def[0] > 0.0f && l->mask.def[0] < 1.0f) { ts->layer_mask[i] = all_bits; continue; }
+		uint64_t mm = all_bits;
+		if (has_mask && l->mask.def[0] <= 0.0f && (!has_fx || l->mask_hides_fx)) {
+			mm = surface_dirty_bits(ts, &l->mask, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+			if (mm == 0ULL) { ts->layer_mask[i] = 0ULL; continue; }
+		}
+		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) { ts->layer_mask[i] = mm; continue; }
+		uint64_t m = (l->pixels.def[3] > 0.0f) ? all_bits : surface_dirty_bits(ts, &l->pixels, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+		if (has_fx && m != all_bits) m |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
+		ts->layer_mask[i] = m & mm;
+	}
+	for (int k = 0; k < ndirty; k++) if ((int)dirty_tiles[k] < nt) ts->tile_bit[dirty_tiles[k]] = -1;
+	propagate_masks(ts, d, 0, all_bits, dirty_tiles, ndirty, tw, th);
 }
