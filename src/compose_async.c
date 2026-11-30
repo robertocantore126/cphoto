@@ -615,6 +615,7 @@ void cache_backdrop_end(CompCache *c) {
 	bool defer = c->bg_dirty && !rect_is_empty(c->view_rect);
 	bool keep = c->progressive && c->pending && c->dense_from == 0 && c->edit_level > 0;
 	if (keep && c->edit_level > c->preview_level) { c->coarse_kept = true; c->coarse_kept_level = c->preview_level; }
+	bool any_gpu = false;
 	for (int i = 0; c->edit_active && i < c->tw * c->th; i++) {
 		if (c->lowres && c->lowres[i]) {
 			if (defer && rect_is_empty(rect_isect(tile_rect(i % c->tw, i / c->tw), c->view_rect)))
@@ -623,9 +624,10 @@ void cache_backdrop_end(CompCache *c) {
 				c->pending[i] = (uint8_t)imax(c->pending[i], c->edit_level);
 			else
 				c->dirty[i] = 1;
-			if (c->gpu_dirty) c->gpu_dirty[i] = 1;
+			if (c->gpu_dirty) { c->gpu_dirty[i] = 1; any_gpu = true; }
 		}
 	}
+	if (any_gpu) c->gpu_dirty_gen++;
 	uint64_t eg = c->edit_group;
 	xfree(c->lowres);
 	c->lowres = NULL;

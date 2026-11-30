@@ -253,6 +253,10 @@ bool plat_gpu_res_compose(PlatGpuRes *r, int doc_w, int doc_h,
                           const GpuResEntry *entries, int nentries,
                           const GpuResRange *ranges, int nranges,
                           const uint32_t *tlist, int ntlist);
+bool plat_gpu_res_compose_step(PlatGpuRes *r, int doc_w, int doc_h,
+                               const GpuResEntry *entries, int nentries,
+                               const GpuResRange *ranges, int nranges,
+                               const uint32_t *tlist, int ntlist, int step);
 bool plat_gpu_res_read_tile(PlatGpuRes *r, uint32_t tile_idx, uint8_t *out_rgba8_256x256);
 bool plat_gpu_res_present_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp);
 bool plat_gpu_res_drag_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp,

@@ -78,7 +78,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 		if (c->split_valid) { tree_cache_inval_rect(&c->tree, r, TREE_TILE_BELOW); tree_cache_inval_rect(&c->tree, r, TREE_TILE_ABOVE); }
 	} else { tree_cache_inval_chunks_above(&c->tree, c->edit_lo, r); if (c->nruns > 0) tree_cache_inval_rect(&c->tree, r, TREE_TILE_RUN); }
 	comp_tile_cache_inval(c, r);
-	cache_mark_cell_dirty(c, r);
+	cache_mark_cell_dirty(c, r); c->gpu_dirty_gen++;
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			int idx = ty * c->tw + tx; c->dirty[idx] = 1; c->gpu_dirty[idx] = 1;
@@ -108,7 +108,7 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 	if (c->nruns > 0) cache_runs_inval_layer(c, d, l, r);
 	if (c->split_valid) cache_split_inval_layer(c, d, l, r);
 	comp_tile_cache_inval(c, r);
-	cache_mark_cell_dirty(c, r);
+	cache_mark_cell_dirty(c, r); c->gpu_dirty_gen++;
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			int idx = ty * c->tw + tx; c->dirty[idx] = 1; c->gpu_dirty[idx] = 1;
@@ -124,7 +124,7 @@ void cache_invalidate_all(CompCache *c) {
 	c->idx_dirty = true; c->split_valid = false;
 	tree_cache_inval_all(&c->tree);
 	comp_tile_cache_inval_all(c);
-	memset(c->dirty, 1, (size_t)c->tw * c->th); memset(c->gpu_dirty, 1, (size_t)c->tw * c->th);
+	memset(c->dirty, 1, (size_t)c->tw * c->th); memset(c->gpu_dirty, 1, (size_t)c->tw * c->th); c->gpu_dirty_gen++;
 	if (c->cell_dirty) memset(c->cell_dirty, 0xFF, (size_t)c->tw * c->th * sizeof(uint16_t));
 	if (c->band_done) memset(c->band_done, 0, (size_t)c->tw * c->th);
 	if (c->pending) memset(c->pending, 0, (size_t)c->tw * c->th);

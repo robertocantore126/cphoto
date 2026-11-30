@@ -122,7 +122,7 @@ bool cache_hist_try_swap(CompCache *c, const Document *d, uint64_t hist_id) {
 	memcpy(c->lvl[0], sl->lvl0, sl->bytes);
 	size_t nt = (size_t)c->tw * c->th;
 	memset(c->dirty, 0, nt);
-	if (c->gpu_dirty) memset(c->gpu_dirty, 1, nt);
+	if (c->gpu_dirty) { memset(c->gpu_dirty, 1, nt); c->gpu_dirty_gen++; }
 	if (c->band_done) memset(c->band_done, 0, nt);
 	if (c->pending) memset(c->pending, 0, nt);
 	if (c->cell_dirty) memset(c->cell_dirty, 0, nt * sizeof(uint16_t));

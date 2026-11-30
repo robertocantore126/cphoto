@@ -137,10 +137,10 @@ bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
 	}
 	g.on = true;
 	g.built = false;
-	g.last_preview_level = s->cache.preview_level;
+	g.last_preview_level = a->gpu_canvas_active ? compose_gpu_view_step(1.0 / a->zoom) : s->cache.preview_level;
 	g.last = rect_isect(area, doc_bounds(d));
 	session_invalidate(s, g.last);
-	cache_backdrop_begin_range(&s->cache, d, lo, hi);
+	if (!a->gpu_canvas_active) cache_backdrop_begin_range(&s->cache, d, lo, hi);
 	return true;
 }
 
@@ -192,14 +192,17 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	Session *s = &a->s;
 	Document *d = s->doc;
 	CompCache *c = &s->cache;
-	bool relevel = c->edit_active && c->preview_level != g.last_preview_level;
+	int cur_lvl = a->gpu_canvas_active ? compose_gpu_view_step(1.0 / a->zoom) : c->preview_level;
+	bool relevel = (a->gpu_canvas_active || c->edit_active) && cur_lvl != g.last_preview_level;
 	if (g.built && !relevel && !memcmp(g.quad, quad, sizeof g.quad)) return;
 	PC_ZONE_BEGIN("tf.preview", CAT_UI);
 	if (relevel) { /* zoomed while transforming: keep the backdrop at the new level */
-		int lo = d->nlayers, hi = -1;
-		for (int i = 0; i < g.n; i++) { lo = imin(lo, g.l[i].idx); hi = imax(hi, g.l[i].idx); }
-		cache_backdrop_begin_range(c, d, lo, hi);
-		g.last_preview_level = c->preview_level;
+		if (!a->gpu_canvas_active) {
+			int lo = d->nlayers, hi = -1;
+			for (int i = 0; i < g.n; i++) { lo = imin(lo, g.l[i].idx); hi = imax(hi, g.l[i].idx); }
+			cache_backdrop_begin_range(c, d, lo, hi);
+		}
+		g.last_preview_level = cur_lvl;
 	}
 	memcpy(g.quad, quad, sizeof g.quad);
 	g.built = true;
@@ -215,7 +218,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		Rect vr = rect_make(c->view_rect.x0 - 256, c->view_rect.y0 - 256, c->view_rect.x1 + 256, c->view_rect.y1 + 256);
 		bb = rect_isect(bb, vr);
 	}
-	int step = (!a->gpu_canvas_active && c->edit_active && c->edit_level > 0) ? (1 << c->edit_level) : 1;
+	int step = a->gpu_canvas_active ? cur_lvl : ((c->edit_active && c->edit_level > 0) ? (1 << c->edit_level) : 1);
 	int gx0 = ((bb.x0 + step - 1) / step) * step, gy0 = ((bb.y0 + step - 1) / step) * step;
 	int gw = bb.x1 > gx0 ? (bb.x1 - 1 - gx0) / step + 1 : 0, gh = bb.y1 > gy0 ? (bb.y1 - 1 - gy0) / step + 1 : 0;
 	double cx = (quad[0][0] + quad[2][0]) * 0.5, cy = (quad[0][1] + quad[2][1]) * 0.5;

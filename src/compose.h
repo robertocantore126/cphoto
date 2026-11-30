@@ -89,6 +89,7 @@ typedef struct {
 	uint8_t *gpu_dirty;/* per tile: content changed since the resident GPU compositor last composed it.
 	                    * Set wherever a content change sets dirty; only the GPU view clears it, so
 	                    * the CPU's own dirty flags survive for cache_update's lazy callers. */
+	uint64_t gpu_dirty_gen;
 	uint8_t *band_done;/* L2: per-tile completed band count during band-granular slicing */
 	uint16_t *cell_dirty; /* C7: 4x4 64px cell damage mask per level-0 tile */
 	int *list;         /* cache_update's work list, one slot per tile */
@@ -255,6 +256,10 @@ bool compose_gpu_read_rect(CompGpu *cg, const Document *d, Rect r, uint8_t *out_
 bool compose_gpu_present(CompGpu *cg, PlatGpu *g, const PlatGpuViewParams *vp);
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp);
 bool compose_gpu_view_pending(const CompCache *c);
+bool compose_gpu_view_active(void);
+static inline int compose_gpu_view_step(double inv_zoom) {
+	return inv_zoom >= 6.0 ? 8 : inv_zoom >= 3.0 ? 4 : inv_zoom >= 1.5 ? 2 : 1;
+}
 void cache_free(CompCache *c);
 void cache_invalidate(CompCache *c, Rect r);
 void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rect r);

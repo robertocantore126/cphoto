@@ -549,7 +549,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 	s->dragging = true;
 	s->drag_tool = TOOL_MOVE;
 	/* only these layers change until release: keep what lies below them (compose.c backdrop) */
-	cache_backdrop_begin_range(&s->cache, d, lo, hi);
+	if (!compose_gpu_view_active()) cache_backdrop_begin_range(&s->cache, d, lo, hi);
 }
 
 static void tool_down_impl(Session *s, double x, double y, float pressure, int mods) {
@@ -588,7 +588,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		/* only the active layer changes until release: over a deep stack, keep what lies below it
 		 * composed once (the Move tool's backdrop), so a dab composes the layer and those above, not
 		 * all of them; tool_up / tool_cancel end it */
-		if (d->active >= 16) cache_backdrop_begin(&s->cache, d, d->active);
+		if (d->active >= 16 && !compose_gpu_view_active()) cache_backdrop_begin(&s->cache, d, d->active);
 		if ((mods & KMOD_SHIFT) && s->has_last_paint) { /* Shift-click: straight line from the last stroke */
 			StrokePoint a = { s->last_paint_x, s->last_paint_y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
 			Rect sr = rect_isect(stroke_add(&s->stroke, a, target), doc_bounds(d));
@@ -832,7 +832,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 	s->px = x;
 	s->py = y;
 	s->dragging = false;
-	if (s->cache.edit_active) {
+	if (s->cache.edit_active && !compose_gpu_view_active()) {
 		PC_ZONE_BEGIN("tool.up.flush", CAT_CPU);
 		Rect fl = cache_update(&s->cache, d);
 		if (!rect_is_empty(fl)) s->cache.refined = rect_union(s->cache.refined, fl);
@@ -1679,9 +1679,10 @@ const Command COMMANDS[] = {
 };
 const int COMMAND_COUNT = sizeof COMMANDS / sizeof COMMANDS[0];
 
+extern const Command F1_COMMANDS[];
+extern const int F1_COMMAND_COUNT;
+
 const Command *cmd_find(const char *id) {
-	extern const Command F1_COMMANDS[];
-	extern const int F1_COMMAND_COUNT;
 	for (int i = 0; i < COMMAND_COUNT; i++) if (strcmp(COMMANDS[i].id, id) == 0) return &COMMANDS[i];
 	for (int i = 0; i < EXTRA_COMMAND_COUNT; i++) if (strcmp(EXTRA_COMMANDS[i].id, id) == 0) return &EXTRA_COMMANDS[i];
 	for (int i = 0; i < F1_COMMAND_COUNT; i++) if (strcmp(F1_COMMANDS[i].id, id) == 0) return &F1_COMMANDS[i];
@@ -1703,7 +1704,7 @@ bool cmd_run(Session *s, const char *id) {
 		? (int)(c - COMMANDS)
 		: (c >= EXTRA_COMMANDS && c < EXTRA_COMMANDS + EXTRA_COMMAND_COUNT)
 			? COMMAND_COUNT + (int)(c - EXTRA_COMMANDS)
-			: COMMAND_COUNT + EXTRA_COMMAND_COUNT + 1;
+			: COMMAND_COUNT + EXTRA_COMMAND_COUNT + (int)(c - F1_COMMANDS);
 	ZoneSite *site = idx < 512 ? &sites[idx] : NULL;
 	if (site && !site->name) { site->name = c->id; site->cat = CAT_CPU; }
 	uint64_t t0 = site ? trace_zone_begin(site) : 0;

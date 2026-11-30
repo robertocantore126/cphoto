@@ -13,7 +13,7 @@
 #include <stdio.h>
 #include <string.h>
 
-#define RES_TPB 2000u
+#define RES_TPB 2560u
 #define RES_MAX_BUFS 16u
 #define RES_TILE_UINTS (256u * 256u)
 #define RES_MAX_LUTS 1024u /* = CG_LUT_SLOTS in compose_gpu.c */
@@ -21,7 +21,7 @@
 
 static const char *HLSL_RES_HEAD =
 "cbuffer ResParams : register(b0) {\n"
-"    uint tiles_x; uint doc_w; uint doc_h; uint ntl;\n"
+"    uint tiles_x; uint doc_w; uint doc_h; uint step;\n"
 "};\n"
 "struct GpuResEntry {\n"
 "    uint op; uint buf; uint slot; uint blend;\n"
@@ -157,7 +157,9 @@ static const char *HLSL_RES_MAIN =
 "[numthreads(16, 16, 1)]\n"
 "void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {\n"
 "    uint t = tlist[gid.z];\n"
-"    uint lx = gid.x * 16u + tid.x, ly = gid.y * 16u + tid.y;\n"
+"    uint st = max(step, 1u);\n"
+"    uint lx = (gid.x * 16u + tid.x) * st, ly = (gid.y * 16u + tid.y) * st;\n"
+"    if (lx >= 256u || ly >= 256u) return;\n"
 "    uint X = (t % tiles_x) * 256u + lx, Y = (t / tiles_x) * 256u + ly;\n"
 "    if (X >= doc_w || Y >= doc_h) return;\n"
 /* base_a < 0 means "no clipping base loaded" (compose_ref.h base_loaded == false): a layer clipped
@@ -236,7 +238,15 @@ static const char *HLSL_RES_MAIN =
 "        float4 res_px = over_blend(b_dst, b_src, en.blend, b_as);\n"
 "        if (to_isrc) isrc = res_px; else d = res_px;\n"
 "    }\n"
-"    out_tiles[t * 65536u + pix] = pack_rgba(d);\n"
+"    uint packed = pack_rgba(d);\n"
+"    [branch] if (st == 1u) {\n"
+"        out_tiles[t * 65536u + pix] = packed;\n"
+"    } else {\n"
+"        uint y1 = min(ly + st, 256u), x1 = min(lx + st, 256u), tbase = t * 65536u;\n"
+"        for (uint yy = ly; yy < y1; yy++)\n"
+"            for (uint xx = lx; xx < x1; xx++)\n"
+"                out_tiles[tbase + yy * 256u + xx] = packed;\n"
+"    }\n"
 "}\n";
 
 static const char *HLSL_RES_VIEW =
@@ -265,10 +275,11 @@ static const char *HLSL_RES_VIEW =
 "    }\n"
 "    float4 pm;\n"
 "    [branch] if (v_inv_zoom > 1.0) {\n"
-"        float fx = max(dx - 0.5, 0.0), fy = max(dy - 0.5, 0.0);\n"
-"        uint x0 = min((uint)fx, v_doc_w - 1u), y0 = min((uint)fy, v_doc_h - 1u);\n"
-"        uint x1 = min(x0 + 1u, v_doc_w - 1u), y1 = min(y0 + 1u, v_doc_h - 1u);\n"
-"        float tx = frac(fx), ty = frac(fy);\n"
+"        uint st = max(v_p0, 1u); float fs = float(st);\n"
+"        float gx = max(dx - 0.5 * fs, 0.0) / fs, gy = max(dy - 0.5 * fs, 0.0) / fs;\n"
+"        uint x0 = min((uint)gx * st, v_doc_w - 1u), y0 = min((uint)gy * st, v_doc_h - 1u);\n"
+"        uint x1 = min(x0 + st, v_doc_w - 1u), y1 = min(y0 + st, v_doc_h - 1u);\n"
+"        float tx = frac(gx), ty = frac(gy);\n"
 "        float4 p00 = sample_pm(x0, y0), p10 = sample_pm(x1, y0);\n"
 "        float4 p01 = sample_pm(x0, y1), p11 = sample_pm(x1, y1);\n"
 "        pm = lerp(lerp(p00, p10, tx), lerp(p01, p11, tx), ty);\n"
@@ -289,8 +300,8 @@ typedef struct {
 } ResPoolBuf;
 
 static const uint32_t POOL_CAPS[RES_MAX_BUFS] = {
-	256, 512, 1024, 2000, 2000, 2000, 2000, 2000,
-	2000, 2000, 2000, 2000, 2000, 2000, 2000, 2000
+	256, 512, 1024, 2560, 2560, 2560, 2560, 2560,
+	2560, 2560, 2560, 2560, 2560, 2560, 2560, 2560
 };
 
 struct PlatGpuRes {
@@ -584,11 +595,12 @@ static bool ensure_dyn_sbuf(PlatGpuRes *r, ID3D11Buffer **buf, ID3D11ShaderResou
 	return true;
 }
 
-bool plat_gpu_res_compose(PlatGpuRes *r, int doc_w, int doc_h,
-                          const GpuResEntry *entries, int nentries,
-                          const GpuResRange *ranges, int nranges,
-                          const uint32_t *tlist, int ntlist) {
+bool plat_gpu_res_compose_step(PlatGpuRes *r, int doc_w, int doc_h,
+                               const GpuResEntry *entries, int nentries,
+                               const GpuResRange *ranges, int nranges,
+                               const uint32_t *tlist, int ntlist, int step) {
 	if (!r || ntlist <= 0) return false;
+	if (step != 1 && step != 2 && step != 4 && step != 8) step = 1;
 	plat_gpu_lock(r->gpu);
 	if (!plat_gpu_res_ensure_target(r, doc_w, doc_h) ||
 		!ensure_dyn_sbuf(r, &r->entries_buf, &r->entries_srv, &r->entries_cap, sizeof(GpuResEntry), (uint32_t)nentries, entries) ||
@@ -601,7 +613,7 @@ bool plat_gpu_res_compose(PlatGpuRes *r, int doc_w, int doc_h,
 	D3D11_MAPPED_SUBRESOURCE m;
 	if (SUCCEEDED(ID3D11DeviceContext_Map(r->ctx, (ID3D11Resource *)r->cb_comp, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
 		uint32_t *p = (uint32_t *)m.pData;
-		p[0] = (uint32_t)((doc_w + 255) / 256); p[1] = (uint32_t)doc_w; p[2] = (uint32_t)doc_h; p[3] = (uint32_t)ntlist;
+		p[0] = (uint32_t)((doc_w + 255) / 256); p[1] = (uint32_t)doc_w; p[2] = (uint32_t)doc_h; p[3] = (uint32_t)step;
 		ID3D11DeviceContext_Unmap(r->ctx, (ID3D11Resource *)r->cb_comp, 0);
 	}
 	ID3D11ShaderResourceView *srvs[21] = { 0 };
@@ -612,7 +624,7 @@ bool plat_gpu_res_compose(PlatGpuRes *r, int doc_w, int doc_h,
 	ID3D11DeviceContext_CSSetConstantBuffers(r->ctx, 0, 1, &r->cb_comp);
 	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 21, srvs);
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(r->ctx, 0, 1, &r->out_uav, NULL);
-	ID3D11DeviceContext_Dispatch(r->ctx, 16, 16, (UINT)ntlist);
+	ID3D11DeviceContext_Dispatch(r->ctx, (UINT)(16 / step), (UINT)(16 / step), (UINT)ntlist);
 
 	ID3D11UnorderedAccessView *nu = NULL;
 	ID3D11ShaderResourceView *ns[21] = { 0 };
@@ -620,6 +632,13 @@ bool plat_gpu_res_compose(PlatGpuRes *r, int doc_w, int doc_h,
 	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 21, ns);
 	plat_gpu_unlock(r->gpu);
 	return true;
+}
+
+bool plat_gpu_res_compose(PlatGpuRes *r, int doc_w, int doc_h,
+                          const GpuResEntry *entries, int nentries,
+                          const GpuResRange *ranges, int nranges,
+                          const uint32_t *tlist, int ntlist) {
+	return plat_gpu_res_compose_step(r, doc_w, doc_h, entries, nentries, ranges, nranges, tlist, ntlist, 1);
 }
 
 bool plat_gpu_res_read_tile(PlatGpuRes *r, uint32_t tile_idx, uint8_t *out_rgba8_256x256) {
@@ -661,6 +680,8 @@ bool plat_gpu_res_present_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParam
 		cb->bg[2] = (vp->bg_argb & 255) / 255.0f;
 		cb->bg[3] = 1.0f;
 		cb->chk = (uint32_t)(vp->checker_sz > 0 ? vp->checker_sz : 8);
+		cb->p0 = (uint32_t)(vp->mip_shift > 0 ? vp->mip_shift : 1);
+		cb->p1 = cb->p2 = 0;
 		ID3D11DeviceContext_Unmap(r->ctx, (ID3D11Resource *)r->cb_view, 0);
 	}
 	ID3D11DeviceContext_CSSetShader(r->ctx, r->cs_view, NULL, 0);
