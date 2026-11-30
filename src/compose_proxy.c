@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
 #include "plat.h"
+#include "trace/trace.h"
 #include <math.h>
 #include <string.h>
 
@@ -173,9 +174,9 @@ static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t 
 			if (pass_ring && tx >= vtx0 && tx <= vtx1 && ty >= vty0 && ty <= vty1) continue;
 			int idx = ty * tw + tx;
 			if (!c->gpu_dirty[idx] && ever_step[idx] != 0 && ever_step[idx] <= (uint8_t)step) continue;
-			if (ever_step[idx] == 0) has_cold = true;
+			if (ever_step[idx] == 0 || ever_step[idx] > (uint8_t)step) has_cold = true;
 			batch[nb++] = (uint32_t)idx;
-			int limit = has_cold ? 16 : 64;
+			int limit = (d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64);
 			if (nb >= limit) {
 				if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step)) return false;
 				nb = 0;
@@ -189,12 +190,13 @@ static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t 
 
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp) {
 	if (!g || !c || !d || !vp) return false;
+	PC_ZONE_BEGIN("gpu.view_frame", CAT_UI);
 	static CompGpu *s_cg = NULL;
 	static PlatGpu *s_g = NULL;
 	if (s_g != g) { if (s_cg) compose_gpu_destroy(s_cg); s_cg = compose_gpu_create(g); s_g = g; }
-	if (!s_cg || !c->gpu_dirty) return false;
+	if (!s_cg || !c->gpu_dirty) { PC_ZONE_END(); return false; }
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
-	if (nt != c->tw * c->th) return false;
+	if (nt != c->tw * c->th) { PC_ZONE_END(); return false; }
 	static uint8_t *s_ever_step = NULL;
 	static uint64_t s_doc = 0;
 	static int s_w = 0, s_h = 0, s_nt = 0;
@@ -229,9 +231,13 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || s_ever_step[idx] > (uint8_t)cur_step) { more = true; break; }
 	}
 	g_view_has_more = more; g_view_working = ok;
-	if (!ok) return false;
+	if (!ok) { PC_ZONE_END(); return false; }
 	PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step;
-	return compose_gpu_present(s_cg, g, &pvp);
+	PC_ZONE_BEGIN_ID(zp, "gpu.present", CAT_UI);
+	bool pres = compose_gpu_present(s_cg, g, &pvp);
+	PC_ZONE_END_ID(zp);
+	PC_ZONE_END();
+	return pres;
 }
 
 bool compose_gpu_view_pending(const CompCache *c) {

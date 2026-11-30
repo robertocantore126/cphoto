@@ -6,6 +6,7 @@
 #define WIN32_LEAN_AND_MEAN
 #include "plat.h"
 #include "base.h"
+#include "trace/trace.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -49,6 +50,10 @@ static const char *HLSL_RES_HEAD =
 "    case 8: return B8[o];   case 9: return B9[o];   case 10: return B10[o]; case 11: return B11[o];\n"
 "    case 12: return B12[o]; case 13: return B13[o]; case 14: return B14[o]; default: return B15[o];\n"
 "    }\n"
+"}\n"
+"float fetch_g8(uint b, uint ps, uint pix) {\n"
+"    uint v = fetch(b, (ps >> 2) * 65536u + (ps & 3u) * 16384u + (pix >> 2));\n"
+"    return float((v >> ((pix & 3u) * 8u)) & 255u) / 255.0;\n"
 "}\n"
 "float4 unpack_rgba(uint v) { return float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0; }\n"
 "uint pack_rgba(float4 c) {\n"
@@ -180,7 +185,8 @@ static const char *HLSL_RES_MAIN =
 "    uint2 rg = ranges[gid.z];\n"
 "    for (uint e = rg.x; e < rg.x + rg.y; e++) {\n"
 "        GpuResEntry en = entries[e];\n"
-"        float m = (en.flags & 1u) != 0u ? float(fetch(en.mask_buf, en.mask_slot * 65536u + pix) >> 24) / 255.0 : 1.0;\n"
+"        float m = (en.flags & 1u) != 0u ? ((en.flags & 32u) != 0u ? fetch_g8(en.mask_buf, en.mask_slot, pix)\n"
+"            : float(fetch(en.mask_buf, en.mask_slot * 65536u + pix) >> 24) / 255.0) : 1.0;\n"
 "        bool clipped = (en.flags & 2u) != 0u && base_a >= 0.0;\n"
 "        if (en.op == 2u) {\n"
 "            if (sp < 9) { stk_d[sp] = d; stk_ba[sp] = base_a; sp++; }\n"
@@ -227,7 +233,9 @@ static const char *HLSL_RES_MAIN =
 "            if ((en.flags & 2u) == 0u) base_a = ishape * m; else if (clipped) b_as *= base_a;\n"
 "            b_as *= en.opacity;\n"
 "        } else {\n"
-"            float4 s = ((en.flags & 8u) != 0u) ? unpack_rgba(en.buf) : unpack_rgba(fetch(en.buf, en.slot * 65536u + pix));\n"
+"            float4 s = ((en.flags & 8u) != 0u) ? unpack_rgba(en.buf)\n"
+"                : ((en.flags & 64u) != 0u) ? float4(unpack_rgba(en.p2).rgb, fetch_g8(en.buf, en.slot, pix))\n"
+"                : unpack_rgba(fetch(en.buf, en.slot * 65536u + pix));\n"
 "            if (en.op == 7u) {\n"
 "                ishape = s.a;\n"
 "                isrc = float4(s.rgb, ishape > 0.5 / 255.0 ? asfloat(en.p0) : 0.0);\n"
@@ -303,7 +311,7 @@ static const char *HLSL_RES_VIEW =
 typedef struct {
 	ID3D11Buffer *buf;
 	ID3D11ShaderResourceView *srv;
-	uint8_t used[RES_TPB];
+	uint8_t used[RES_TPB], g8_mask[RES_TPB];
 	uint32_t count, cap, next_hint;
 } ResPoolBuf;
 
@@ -519,20 +527,55 @@ bool plat_gpu_res_alloc_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_slo
 void plat_gpu_res_free_slot(PlatGpuRes *r, uint32_t buf, uint32_t slot) {
 	if (!r || buf >= r->nbufs || slot >= r->pool[buf].cap || !r->pool[buf].used[slot]) return;
 	r->pool[buf].used[slot] = 0;
+	r->pool[buf].g8_mask[slot] = 0;
 	r->pool[buf].count--;
 }
 
-void plat_gpu_res_upload_tile(PlatGpuRes *r, uint32_t buf, uint32_t slot, const uint8_t *rgba8_256x256) {
-	if (!r || buf >= r->nbufs || slot >= r->pool[buf].cap || !rgba8_256x256) return;
+bool plat_gpu_res_alloc_gray_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_packed_slot) {
+	if (!r) return false;
+	for (uint32_t b = 0; b < r->nbufs; b++) {
+		uint32_t cap = r->pool[b].cap;
+		for (uint32_t s = 0; s < cap; s++) if (r->pool[b].used[s] == 2 && r->pool[b].g8_mask[s] != 0x0Fu) {
+			for (uint32_t sub = 0; sub < 4u; sub++) if (!(r->pool[b].g8_mask[s] & (1u << sub))) {
+				r->pool[b].g8_mask[s] |= (uint8_t)(1u << sub);
+				*out_buf = b; *out_packed_slot = (s << 2) | sub;
+				return true;
+			}
+		}
+	}
+	uint32_t b = 0, s = 0;
+	if (!plat_gpu_res_alloc_slot(r, &b, &s)) return false;
+	r->pool[b].used[s] = 2; r->pool[b].g8_mask[s] = 1u;
+	*out_buf = b; *out_packed_slot = (s << 2);
+	return true;
+}
+
+void plat_gpu_res_free_gray_slot(PlatGpuRes *r, uint32_t buf, uint32_t packed_slot) {
+	uint32_t s = packed_slot >> 2, sub = packed_slot & 3u;
+	if (!r || buf >= r->nbufs || s >= r->pool[buf].cap || r->pool[buf].used[s] != 2) return;
+	r->pool[buf].g8_mask[s] &= (uint8_t)~(1u << sub);
+	if (r->pool[buf].g8_mask[s] == 0) plat_gpu_res_free_slot(r, buf, s);
+}
+
+uint32_t plat_gpu_res_used_slots(const PlatGpuRes *r) {
+	uint32_t sum = 0;
+	for (uint32_t b = 0; r && b < r->nbufs; b++) sum += r->pool[b].count;
+	return sum;
+}
+
+uint32_t plat_gpu_res_max_slots(void) {
+	uint32_t sum = 0;
+	for (uint32_t b = 0; b < RES_MAX_BUFS; b++) sum += POOL_CAPS[b];
+	return sum;
+}
+
+static void upload_pool_bytes(PlatGpuRes *r, uint32_t buf, uint32_t off, uint32_t bytes, const void *src) {
 	plat_gpu_lock(r->gpu);
-	uint32_t off = slot * RES_TILE_UINTS * 4u;
-	D3D11_BOX box = { off, 0, 0, off + RES_TILE_UINTS * 4u, 1, 1 };
-	ID3D11DeviceContext_UpdateSubresource(r->ctx, (ID3D11Resource *)r->pool[buf].buf, 0, &box, rgba8_256x256, 0, 0);
-	/* UpdateSubresource copies the data into driver memory until the GPU executes the copy: never
-	 * waiting let a first residency queue the whole document in RAM (2.9 GB of tiles took the process
-	 * to 6.5 GB and the PC to 1 GB free). Every 128 MB, wait for the GPU to catch up. */
-	r->upload_pending += (uint64_t)RES_TILE_UINTS * 4u;
+	D3D11_BOX box = { off, 0, 0, off + bytes, 1, 1 };
+	ID3D11DeviceContext_UpdateSubresource(r->ctx, (ID3D11Resource *)r->pool[buf].buf, 0, &box, src, 0, 0);
+	r->upload_pending += bytes;
 	if (r->upload_pending >= (128ull << 20)) {
+		PC_ZONE_BEGIN("gpu.upload_wait", CAT_UI);
 		D3D11_QUERY_DESC qd = { D3D11_QUERY_EVENT, 0 };
 		if (r->upload_done || SUCCEEDED(ID3D11Device_CreateQuery(r->dev, &qd, &r->upload_done))) {
 			ID3D11DeviceContext_End(r->ctx, (ID3D11Asynchronous *)r->upload_done);
@@ -540,8 +583,20 @@ void plat_gpu_res_upload_tile(PlatGpuRes *r, uint32_t buf, uint32_t slot, const 
 			while (ID3D11DeviceContext_GetData(r->ctx, (ID3D11Asynchronous *)r->upload_done, NULL, 0, 0) == S_FALSE) SwitchToThread();
 		}
 		r->upload_pending = 0;
+		PC_ZONE_END();
 	}
 	plat_gpu_unlock(r->gpu);
+}
+
+void plat_gpu_res_upload_tile(PlatGpuRes *r, uint32_t buf, uint32_t slot, const uint8_t *rgba8_256x256) {
+	if (!r || buf >= r->nbufs || slot >= r->pool[buf].cap || !rgba8_256x256) return;
+	upload_pool_bytes(r, buf, slot * RES_TILE_UINTS * 4u, RES_TILE_UINTS * 4u, rgba8_256x256);
+}
+
+void plat_gpu_res_upload_gray_tile(PlatGpuRes *r, uint32_t buf, uint32_t packed_slot, const uint8_t *g8_256x256) {
+	uint32_t s = packed_slot >> 2, sub = packed_slot & 3u;
+	if (!r || buf >= r->nbufs || s >= r->pool[buf].cap || !g8_256x256) return;
+	upload_pool_bytes(r, buf, s * RES_TILE_UINTS * 4u + sub * RES_TILE_UINTS, RES_TILE_UINTS, g8_256x256);
 }
 
 bool plat_gpu_res_upload_lut1d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *rgb256_x3) {
