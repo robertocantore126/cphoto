@@ -265,7 +265,7 @@ static void fill_row(void *ctx, int x0, int y, int n, float *px, const float *co
 
 static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
-	FillCtx f = { { rgba[0], rgba[1], rgba[2], rgba[3] }, mode, opacity, preserve_alpha || layer_alpha_locked(l) };
+	FillCtx f = { { rgba[0], rgba[1], rgba[2], rgba[3] }, mode, opacity, preserve_alpha || doc_ptr_alpha_locked(d, l) };
 	map_pixels(d, l, r, fill_row, &f);
 	TileInterner in = { 0 }; /* a solid fill costs one tile per value (E2) */
 	surface_share_uniform_in(&l->pixels, r, &in);
@@ -273,7 +273,7 @@ static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode m
 	return r;
 }
 
-typedef struct { const float *bg; bool to_bg; } ClearCtx;
+typedef struct { const float *bg; bool to_bg; bool atop; } ClearCtx;
 
 static void clear_row(void *ctx, int x0, int y, int n, float *px, const float *cov) {
 	const ClearCtx *k = ctx;
@@ -281,20 +281,23 @@ static void clear_row(void *ctx, int x0, int y, int n, float *px, const float *c
 	for (int i = 0; i < n; i++, px += 4) {
 		float c = cov ? cov[i] : 1.0f;
 		if (c <= 0.0f) continue;
-		if (k->to_bg) composite(BLEND_NORMAL, px, k->bg, c, px);
-		else px[3] *= 1.0f - c;
+		if (k->to_bg) {
+			if (k->atop) composite_atop(BLEND_NORMAL, px, k->bg, c, px);
+			else composite(BLEND_NORMAL, px, k->bg, c, px);
+		} else px[3] *= 1.0f - c;
 	}
 }
 
 Rect op_clear(Document *d, Layer *l, const float bg[4]) {
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
-	ClearCtx k = { bg, l->is_background };
-	if (!d->has_selection && !l->is_background) {
+	bool alpha_locked = doc_ptr_alpha_locked(d, l);
+	ClearCtx k = { bg, l->is_background || alpha_locked, alpha_locked && !l->is_background };
+	if (!d->has_selection && !l->is_background && !alpha_locked) {
 		surface_clear(&l->pixels);
 		return r;
 	}
 	map_pixels(d, l, r, clear_row, &k);
-	if (!l->is_background) surface_prune(&l->pixels);
+	if (!l->is_background && !alpha_locked) surface_prune(&l->pixels);
 	return r;
 }
 
@@ -400,7 +403,7 @@ static Rect op_bucket_impl(Document *d, Layer *l, int sx, int sy, const float rg
 		float *sel = NULL;
 		surface_read_rgba_region(&l->pixels, r, buf);
 		if (d->has_selection) { sel = xmalloc(n * sizeof(float)); surface_read_mask_region(&d->selection, r, sel); }
-		bool atop = layer_alpha_locked(l);
+		bool atop = doc_ptr_alpha_locked(d, l);
 		for (int y = r.y0; y < r.y1; y++) {
 			for (int x = r.x0; x < r.x1; x++) {
 				float c = mask[(size_t)y * w + x];
@@ -528,7 +531,7 @@ static Rect op_gradient_impl(Document *d, Layer *l, float x0, float y0, float x1
 	g.o = o;
 	g.has_lut = o->custom.nc >= 1;
 	if (g.has_lut) op_gradient_lut_build(&o->custom, &g.lut);
-	g.atop = layer_alpha_locked(l);
+	g.atop = doc_ptr_alpha_locked(d, l);
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
 	map_pixels(d, l, r, grad_row, &g);
 	return r;

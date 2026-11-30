@@ -172,8 +172,8 @@ static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
 	*frame = rect_make(0, 0, 0, 0);
 	for (int k = 0; k < d->nlayers; k++) {
 		const Layer *m = d->layers[k];
-		if (!layer_in_move_set(d, k) || m->kind == LAYER_GROUP) continue;
-		Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL)
+		if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;
+		Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
 		          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
 		          : surface_content_bounds(&m->pixels);
 		if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
@@ -205,8 +205,7 @@ bool app_transform_start(App *a, TransformMode mode) {
 		return false;
 	}
 	for (int i = 0; i < g_tf.n; i++) {
-		const Layer *m = d->layers[g_tf.idx[i]];
-		if (m->locks.all || (!m->is_background && m->locks.position)) {
+		if (engine_transform_layer_locked(d, g_tf.idx[i])) {
 			snprintf(a->s.status, sizeof a->s.status, "Could not transform because the layer is locked.");
 			return false;
 		}

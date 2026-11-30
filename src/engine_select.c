@@ -218,8 +218,8 @@ bool engine_select_refine(Session *s, const RefineParams *p, int output_mode) {
 			cp.id = next_id();
 			cp.is_background = false;
 			snprintf(cp.name, sizeof cp.name, "%.85s Masked", target->name);
-			int ins = d->active + 1;
-			d->active = doc_insert_layer(d, ins, &cp);
+			memset(&cp.locks, 0, sizeof cp.locks);
+			d->active = doc_insert_above_active(d, &cp);
 			target = doc_active_mut(d);
 		}
 		if (target) {

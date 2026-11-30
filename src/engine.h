@@ -70,6 +70,7 @@ typedef struct Session {
 	bool sel_aa;
 	bool sample_all;        /* eyedropper: All Layers */
 	bool move_auto_select;
+	bool move_auto_select_group; /* Move > Auto-Select: false = Layer, true = Group */
 	int jpeg_quality;
 
 	char status[256];
@@ -245,6 +246,7 @@ bool session_convert_depth(Session *s, SampleType depth);
 typedef enum { TF_FREE, TF_SCALE, TF_ROTATE, TF_SKEW, TF_DISTORT, TF_PERSPECTIVE } TransformMode;
 
 bool engine_transform_can_start(const Session *s, char *err, size_t err_cap);
+bool engine_transform_layer_locked(const Document *d, int idx);
 Rect engine_transform_bounds(const Document *d, const Layer *l);
 void engine_transform_split_selected(const Surface *src, const Surface *sel, Surface *lifted, Surface *rest);
 bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label);
@@ -284,6 +286,7 @@ void layer_rename(Session *s, int index, const char *name);
 void layer_reorder(Session *s, int from, int to);
 void layer_reorder_selected(Session *s, int slot);
 void layer_toggle_lock(Session *s, int index, int which /* 0 transparent, 1 pixels, 2 position, 3 all */);
+void layer_unlock_all(Session *s, int index);
 
 /* Layer masks: grayscale coverage in the layer's pixel space, 1 = shown. */
 void layer_add_mask(Session *s, bool hide_all);
@@ -324,6 +327,8 @@ bool layer_rasterize_style(Session *s, int idx);
 bool layer_group_duplicate(Session *s, int idx);
 bool layer_group_delete(Session *s, int idx);
 bool layer_group_reorder(Session *s, int from, int to);
+bool layer_move_into_group(Session *s, int from, int group_idx);
+void layer_move_selected_into_group(Session *s, int group_idx);
 /* Move tool (engine_group.c): a layer shown shifted by (ox, oy) gets its pixels, mask, effect planes
  * and vector origin translated once and the offset cleared; a group's layers all take one offset;
  * what a group's move can change. */

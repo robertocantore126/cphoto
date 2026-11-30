@@ -65,7 +65,7 @@ static bool fx_unrecorded(const Session *s, const Layer *l) {
 
 void layer_fx_set(Session *s, int i, const Fx *fx, bool commit) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || !fx || i < 0 || i >= d->nlayers) return;
+	if (!d || !fx || i < 0 || i >= d->nlayers || doc_layer_locked_all(d, i)) return;
 	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l)) return;
 	if (!fx_equal(l->fx, fx)) {
@@ -83,7 +83,7 @@ void layer_fx_set(Session *s, int i, const Fx *fx, bool commit) {
 
 void layer_fx_clear(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || i < 0 || i >= d->nlayers) return;
+	if (!d || i < 0 || i >= d->nlayers || doc_layer_locked_all(d, i)) return;
 	Layer *l = doc_layer_mut(d, i);
 	if (!l->fx && !l->fx_stack) return;
 	Rect old_b = layer_fx_bounds(l);
@@ -95,7 +95,7 @@ void layer_fx_clear(Session *s, int i) {
 
 void layer_fx_toggle_all(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || i < 0 || i >= d->nlayers) return;
+	if (!d || i < 0 || i >= d->nlayers || doc_layer_locked_all(d, i)) return;
 	Layer *l = doc_layer_mut(d, i);
 	if (!l->fx || l->fx->n == 0) return;
 	Fx *fx = layer_fx_mut(l);
@@ -106,7 +106,7 @@ void layer_fx_toggle_all(Session *s, int i) {
 
 void layer_fx_toggle_one(Session *s, int i, int effect_index) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || i < 0 || i >= d->nlayers) return;
+	if (!d || i < 0 || i >= d->nlayers || doc_layer_locked_all(d, i)) return;
 	Layer *l = doc_layer_mut(d, i);
 	if (!l->fx || effect_index < 0 || effect_index >= l->fx->n) return;
 	Fx *fx = layer_fx_mut(l);
@@ -168,7 +168,7 @@ bool layer_fx_copy(Session *s, int i) {
 
 bool layer_fx_paste(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || i < 0 || i >= d->nlayers || !s->has_clip_fx) return false;
+	if (!d || i < 0 || i >= d->nlayers || !s->has_clip_fx || doc_layer_locked_all(d, i)) return false;
 	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l)) return false;
 	fx_pats_give(d, s->clip_fx_pats, s->n_clip_fx_pats);

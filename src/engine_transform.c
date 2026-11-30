@@ -28,6 +28,14 @@ Rect engine_transform_bounds(const Document *d, const Layer *l) {
 			if (c->kind == LAYER_GROUP || !doc_is_descendant(d, k, l->id)) continue;
 			gb = rect_union(gb, engine_transform_bounds(d, c));
 		}
+		if (l->has_mask) {
+			Rect mb = surface_content_bounds(&l->mask);
+			if (!rect_is_empty(mb)) {
+				mb = rect_make(mb.x0 + l->ox, mb.y0 + l->oy, mb.x1 + l->ox, mb.y1 + l->oy);
+				if (d->has_selection) mb = rect_isect(mb, sel_bounds(d));
+				gb = rect_union(gb, mb);
+			}
+		}
 		return gb;
 	}
 	bool is_smart = l->kind == LAYER_SMART;
@@ -42,6 +50,17 @@ Rect engine_transform_bounds(const Document *d, const Layer *l) {
 	return b;
 }
 
+bool engine_transform_layer_locked(const Document *d, int idx) {
+	if (!d || idx < 0 || idx >= d->nlayers) return true;
+	const Layer *l = d->layers[idx];
+	if (doc_layer_locked_all(d, idx)) return true;
+	if (l->is_background) return false;
+	if (doc_layer_locked_position(d, idx)) return true;
+	bool has_px = (l->kind == LAYER_RASTER || l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE);
+	if (has_px && doc_layer_locked_pixels(d, idx)) return true;
+	return false;
+}
+
 bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 	if (!s || !s->doc) {
 		if (err && err_cap) snprintf(err, err_cap, "No document open");
@@ -53,15 +72,14 @@ bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 		if (err && err_cap) snprintf(err, err_cap, "No active layer");
 		return false;
 	}
-	if (l->locks.all || (!l->is_background && l->locks.position)) {
+	if (engine_transform_layer_locked(d, d->active)) {
 		if (err && err_cap) snprintf(err, err_cap, "Layer is locked");
 		return false;
 	}
 	if (l->kind == LAYER_GROUP) {
 		for (int k = 0; k < d->nlayers; k++) {
-			const Layer *c = d->layers[k];
 			if (!doc_is_descendant(d, k, l->id)) continue;
-			if (c->locks.all || (!c->is_background && c->locks.position)) {
+			if (engine_transform_layer_locked(d, k)) {
 				if (err && err_cap) snprintf(err, err_cap, "A layer in the group is locked");
 				return false;
 			}
@@ -399,8 +417,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 	if (!s || !s->doc || n <= 0) return false;
 	Document *d = s->doc;
 	for (int i = 0; i < n; i++) {
-		const Layer *l = d->layers[idx[i]];
-		if (l->locks.all || (!l->is_background && l->locks.position)) {
+		if (engine_transform_layer_locked(d, idx[i])) {
 			snprintf(s->status, sizeof s->status, "Layer is locked");
 			if (s->tf_chain && s->tf_chain->resumed) engine_transform_chain_abort(s);
 			return false;
@@ -445,7 +462,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 				Rect tr = shift_layer(s, l, dx, dy);
 				session_invalidate_layer(s, l);
 				if ((l->fx && l->fx->on) || l->kind != LAYER_RASTER)
-					session_invalidate(s, rect_isect(tr, doc_bounds(d)));
+					session_invalidate(s, l->kind == LAYER_GROUP ? doc_bounds(d) : rect_isect(tr, doc_bounds(d)));
 				touched = rect_union(touched, tr);
 			}
 		} else {
@@ -455,7 +472,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 				Rect tr = warp_layer(s, d, l, &h, src_rect, quad, interp, sel);
 				session_invalidate_layer(s, l);
 				if ((l->fx && l->fx->on) || l->kind != LAYER_RASTER)
-					session_invalidate(s, rect_isect(tr, doc_bounds(d)));
+					session_invalidate(s, l->kind == LAYER_GROUP ? doc_bounds(d) : rect_isect(tr, doc_bounds(d)));
 				touched = rect_union(touched, tr);
 			}
 		}
@@ -494,8 +511,8 @@ bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, do
 		idx = xmalloc(sizeof(int) * (size_t)d->nlayers);
 		for (int k = 0; k < d->nlayers; k++) {
 			const Layer *m = d->layers[k];
-			if (!layer_in_move_set(d, k) || m->kind == LAYER_GROUP) continue;
-			Rect cb = surface_content_bounds(&m->pixels);
+			if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;
+			Rect cb = (m->kind == LAYER_GROUP) ? surface_content_bounds(&m->mask) : surface_content_bounds(&m->pixels);
 			if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
 			if (rect_is_empty(cb)) continue;
 			idx[n++] = k;
@@ -555,7 +572,7 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 	for (int i = 0; i < n; i++) {
 		if (idx[i] < 0 || idx[i] >= d->nlayers) return NULL;
 		const Layer *l = d->layers[idx[i]];
-		if (l->locks.all || (!l->is_background && l->locks.position)) return NULL;
+		if (engine_transform_layer_locked(d, idx[i])) return NULL;
 		if (l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE) return NULL;
 	}
 	double rq[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] },

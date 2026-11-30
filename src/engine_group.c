@@ -43,8 +43,9 @@ int layer_new_group(Session *s, const char *name, BlendMode blend, float opacity
 	float op = opacity < 0.0f ? 0.0f : (opacity > 1.0f ? 1.0f : opacity);
 	if (from_active) {
 		int act = d->active;
-		if (act < 0 || act >= d->nlayers || d->layers[act]->is_background) return -1;
+		if (act < 0 || act >= d->nlayers || d->layers[act]->is_background || doc_layer_locked_all(d, act)) return -1;
 		int lo = doc_group_span(d, act);
+		if (d->layers[act]->kind == LAYER_GROUP && doc_layer_has_locked_descendant(d, act, false, false, true)) return -1;
 		uint64_t pid = d->layers[act]->parent_id;
 		Layer g;
 		layer_init(&g, d, nm);
@@ -60,17 +61,13 @@ int layer_new_group(Session *s, const char *name, BlendMode blend, float opacity
 		history_push(s, "Group Layers");
 		return d->active;
 	}
-	int act = d->active;
-	uint64_t pid = (act >= 0 && act < d->nlayers) ? d->layers[act]->parent_id : 0;
-	int ins = (act >= 0 && act < d->nlayers) ? act + 1 : d->nlayers;
 	Layer g;
 	layer_init(&g, d, nm);
 	g.kind = LAYER_GROUP;
 	g.blend = blend;
 	g.opacity = op;
 	g.expanded = true;
-	g.parent_id = pid;
-	d->active = doc_insert_layer(d, ins, &g);
+	d->active = doc_insert_above_active(d, &g);
 	history_push(s, "New Group");
 	return d->active;
 }
@@ -79,7 +76,7 @@ bool layer_ungroup(Session *s, int idx) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
-	if (d->nlayers <= 1) return false;
+	if (d->nlayers <= 1 || doc_layer_locked_all(d, idx)) return false;
 	const Layer *grp = d->layers[idx];
 	uint64_t gid = grp->id, pid = grp->parent_id;
 	bool full = grp->has_mask || (grp->fx && grp->fx->on && grp->fx->n > 0) ||
@@ -98,12 +95,17 @@ bool layer_merge_group(Session *s, int idx) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
+	if (doc_layer_locked_all(d, idx) || doc_layer_has_locked_descendant(d, idx, false, false, true)) {
+		snprintf(s->status, sizeof s->status, "Group or a layer inside it is locked");
+		return false;
+	}
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
 	BlendMode orig_b = d->layers[idx]->blend;
 	Layer nl;
 	layer_init(&nl, d, d->layers[idx]->name);
 	nl.parent_id = d->layers[idx]->parent_id;
 	nl.visible = d->layers[idx]->visible;
+	nl.clipped = d->layers[idx]->clipped;
 	nl.blend = (orig_b == BLEND_PASS_THROUGH) ? BLEND_NORMAL : orig_b;
 	nl.opacity = 1.0f;
 	if (lo < idx) {
@@ -193,6 +195,14 @@ bool layer_group_duplicate(Session *s, int idx) {
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
+	int ins_base = idx + 1;
+	uint64_t out_pid = d->layers[idx]->parent_id;
+	while (out_pid != 0) {
+		int pg = doc_find_layer_by_id(d, out_pid);
+		if (pg < 0 || !doc_layer_locked_all(d, pg)) break;
+		ins_base = pg + 1;
+		out_pid = d->layers[pg]->parent_id;
+	}
 	uint64_t *old_ids = xmalloc((size_t)cnt * sizeof(uint64_t));
 	uint64_t *new_ids = xmalloc((size_t)cnt * sizeof(uint64_t));
 	for (int k = 0; k < cnt; k++) {
@@ -205,15 +215,17 @@ bool layer_group_duplicate(Session *s, int idx) {
 		cp.id = new_ids[k];
 		cp.is_background = false;
 		memset(&cp.locks, 0, sizeof cp.locks);
+		bool remapped = false;
 		for (int m = 0; m < cnt; m++)
-			if (cp.parent_id == old_ids[m]) { cp.parent_id = new_ids[m]; break; }
+			if (cp.parent_id == old_ids[m]) { cp.parent_id = new_ids[m]; remapped = true; break; }
+		if (!remapped && k == cnt - 1) cp.parent_id = out_pid;
 		if (k == cnt - 1) snprintf(cp.name, sizeof cp.name, "%.85s copy", d->layers[idx]->name);
-		doc_insert_layer(d, idx + 1 + k, &cp);
+		doc_insert_layer(d, ins_base + k, &cp);
 	}
 	xfree(old_ids);
 	xfree(new_ids);
-	d->active = idx + cnt;
-	for (int k = idx + 1; k <= idx + cnt; k++) session_invalidate_layer(s, d->layers[k]);
+	d->active = ins_base + cnt - 1;
+	for (int k = ins_base; k < ins_base + cnt; k++) session_invalidate_layer(s, d->layers[k]);
 	history_push(s, "Duplicate Group");
 	return true;
 }
@@ -222,6 +234,10 @@ bool layer_group_delete(Session *s, int idx) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
+	if (doc_layer_locked_all(d, idx) || doc_layer_has_locked_descendant(d, idx, false, false, true)) {
+		snprintf(s->status, sizeof s->status, "Group or a layer inside it is locked");
+		return false;
+	}
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
 	if (d->nlayers - cnt < 1) return false;
 	session_invalidate(s, doc_bounds(d));
@@ -231,34 +247,108 @@ bool layer_group_delete(Session *s, int idx) {
 	return true;
 }
 
+static void resolve_drop_slot(const Document *d, const bool *skip, int min_i, int *slot_io, uint64_t *pid_out) {
+	int n = d->nlayers, slot = iclamp(*slot_io, min_i, n);
+	int ref = slot;
+	while (ref < n && skip && skip[ref]) ref++;
+	uint64_t pid = 0;
+	if (ref < n) {
+		int top_col = -1;
+		uint64_t p = d->layers[ref]->parent_id;
+		for (int guard = 0; p != 0 && guard < 32; guard++) {
+			int pg = doc_find_layer_by_id(d, p);
+			if (pg < 0) break;
+			if (!d->layers[pg]->expanded) top_col = pg;
+			p = d->layers[pg]->parent_id;
+		}
+		if (top_col >= 0) {
+			int span_lo = doc_group_span(d, top_col);
+			if (slot > span_lo) slot = iclamp(span_lo, min_i, n);
+			pid = d->layers[top_col]->parent_id;
+		} else if (d->layers[ref]->kind == LAYER_GROUP && d->layers[ref]->expanded) {
+			pid = d->layers[ref]->id;
+		} else {
+			pid = d->layers[ref]->parent_id;
+		}
+	}
+	*slot_io = slot;
+	*pid_out = pid;
+}
+
+static void partition_layers_to_slot(Document *d, const bool *in, int slot, uint64_t target_pid) {
+	int n = d->nlayers;
+	const Layer **tmp = xmalloc(sizeof(const Layer *) * (size_t)n);
+	int o = 0;
+	for (int k = 0; k < slot; k++) if (!in[k]) tmp[o++] = d->layers[k];
+	int moved_start = o;
+	for (int k = 0; k < n; k++) if (in[k]) tmp[o++] = d->layers[k];
+	int moved_end = o;
+	for (int k = slot; k < n; k++) if (!in[k]) tmp[o++] = d->layers[k];
+	memcpy(d->layers, tmp, sizeof(const Layer *) * (size_t)n);
+	xfree(tmp);
+	for (int k = moved_start; k < moved_end; k++) {
+		uint64_t lp = d->layers[k]->parent_id;
+		bool internal = false;
+		for (int j = moved_start; j < moved_end; j++)
+			if (d->layers[j]->id == lp) { internal = true; break; }
+		if (!internal && lp != target_pid) doc_layer_mut(d, k)->parent_id = target_pid;
+	}
+}
+
 bool layer_group_reorder(Session *s, int from, int to) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (from < 0 || from >= d->nlayers || d->layers[from]->kind != LAYER_GROUP) return false;
-	int lo = doc_group_span(d, from), cnt = from - lo + 1;
+	if (doc_layer_locked_all(d, from) || doc_layer_has_locked_descendant(d, from, false, false, true)) {
+		snprintf(s->status, sizeof s->status, "Group or a layer inside it is locked");
+		return false;
+	}
+	int lo = doc_group_span(d, from), n = d->nlayers;
 	int min_i = d->layers[0]->is_background ? 1 : 0;
-	to = iclamp(to, min_i, d->nlayers - 1);
-	if (to >= lo && to < from) to = lo - 1;
-	if (to < min_i || (to >= lo && to <= from)) return false;
-	if (to > from && to < d->nlayers - 1 && d->layers[to]->kind != LAYER_GROUP && d->layers[to + 1]->parent_id != 0) {
-		while (to < d->nlayers - 1 && d->layers[to]->parent_id != 0 && d->layers[to + 1]->kind != LAYER_GROUP) to++;
-		if (to < d->nlayers - 1 && d->layers[to + 1]->kind == LAYER_GROUP) to++;
+	to = iclamp(to, min_i, n - 1);
+	if (to >= lo && to <= from) return false;
+	int slot = (to > from) ? (to + 1) : to;
+	if (slot > lo && slot <= from) return false;
+	bool *in = xcalloc((size_t)n, 1);
+	for (int k = lo; k <= from; k++) in[k] = true;
+	uint64_t new_pid = 0;
+	resolve_drop_slot(d, in, min_i, &slot, &new_pid);
+	int pg = new_pid ? doc_find_layer_by_id(d, new_pid) : -1;
+	if (pg >= 0 && doc_layer_locked_all(d, pg)) {
+		xfree(in);
+		snprintf(s->status, sizeof s->status, "Cannot move into a locked group");
+		return false;
 	}
-	if (to < lo && d->layers[to]->kind == LAYER_GROUP) to = doc_group_span(d, to);
-	const Layer **blk = xmalloc((size_t)cnt * sizeof(const Layer *));
-	memcpy(blk, &d->layers[lo], (size_t)cnt * sizeof(const Layer *));
-	if (to > from) {
-		int shift = to - from;
-		memmove(&d->layers[lo], &d->layers[from + 1], (size_t)shift * sizeof(const Layer *));
-		memcpy(&d->layers[lo + shift], blk, (size_t)cnt * sizeof(const Layer *));
-		d->active = lo + shift + cnt - 1;
-	} else {
-		int shift = lo - to;
-		memmove(&d->layers[to + cnt], &d->layers[to], (size_t)shift * sizeof(const Layer *));
-		memcpy(&d->layers[to], blk, (size_t)cnt * sizeof(const Layer *));
-		d->active = to + cnt - 1;
+	uint64_t gid = d->layers[from]->id;
+	partition_layers_to_slot(d, in, slot, new_pid);
+	xfree(in);
+	d->active = iclamp(doc_find_layer_by_id(d, gid), 0, n - 1);
+	session_invalidate(s, doc_bounds(d));
+	history_push(s, "Layer Order");
+	return true;
+}
+
+bool layer_move_into_group(Session *s, int from, int group_idx) {
+	if (!s || !s->doc) return false;
+	Document *d = s->doc;
+	if (from < 0 || from >= d->nlayers || group_idx < 0 || group_idx >= d->nlayers) return false;
+	if (d->layers[group_idx]->kind != LAYER_GROUP || from == group_idx || d->layers[from]->is_background) return false;
+	if (doc_layer_locked_all(d, from) || doc_layer_locked_all(d, group_idx)) {
+		snprintf(s->status, sizeof s->status, "Layer or target group is locked");
+		return false;
 	}
-	xfree(blk);
+	if (d->layers[from]->kind == LAYER_GROUP) {
+		if (doc_layer_has_locked_descendant(d, from, false, false, true) ||
+			doc_is_descendant(d, group_idx, d->layers[from]->id)) return false;
+	}
+	int lo = (d->layers[from]->kind == LAYER_GROUP) ? doc_group_span(d, from) : from;
+	bool *in = xcalloc((size_t)d->nlayers, 1);
+	for (int k = lo; k <= from; k++) in[k] = true;
+	uint64_t active_id = d->layers[from]->id, gid = d->layers[group_idx]->id;
+	partition_layers_to_slot(d, in, group_idx, gid);
+	xfree(in);
+	int na = doc_find_layer_by_id(d, active_id);
+	if (na >= 0) d->active = na;
 	session_invalidate(s, doc_bounds(d));
 	history_push(s, "Layer Order");
 	return true;
@@ -303,20 +393,25 @@ int layer_pick_at(const Document *d, int px, int py) {
 	if (!d || px < 0 || py < 0 || px >= d->w || py >= d->h) return -1;
 	for (int i = d->nlayers - 1; i >= 0; i--) {
 		const Layer *l = d->layers[i];
-		if (!l->visible || l->locks.all || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT ||
-			l->kind == LAYER_FILL) continue;
+		if (!l->visible || l->locks.all || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT)
+			continue;
 		bool through = false;
 		uint64_t pid = l->parent_id;
 		for (int guard = 0; pid != 0 && guard < 32 && !through; guard++) {
 			int g = doc_find_layer_by_id(d, pid);
 			if (g < 0) break;
-			through = !d->layers[g]->visible || d->layers[g]->locks.all;
-			pid = d->layers[g]->parent_id;
+			const Layer *gl = d->layers[g];
+			through = !gl->visible || gl->locks.all || gl->opacity <= 0.0f ||
+				(gl->has_mask && gl->mask_enabled && surface_sample0(&gl->mask, px - gl->ox, py - gl->oy) <= 0.5f / 255.0f);
+			pid = gl->parent_id;
 		}
 		if (through) continue;
-		float c[4];
-		surface_read_rgba(&l->pixels, px - l->ox, py - l->oy, c);
-		float al = c[3];
+		float al = 1.0f;
+		if (l->kind != LAYER_FILL) {
+			float c[4];
+			surface_read_rgba(&l->pixels, px - l->ox, py - l->oy, c);
+			al = c[3];
+		}
 		if (l->has_mask && l->mask_enabled) al *= surface_sample0(&l->mask, px - l->ox, py - l->oy);
 		if (al > 0.5f / 255.0f) return i;
 	}
@@ -406,6 +501,11 @@ Rect move_set_bounds(const Document *d, const int *idx, int n) {
 	Rect r = rect_make(0, 0, 0, 0);
 	for (int i = 0; i < n; i++) {
 		const Layer *l = d->layers[idx[i]];
+		if (l->kind == LAYER_GROUP) {
+			if (l->has_mask) r = rect_union(r, surface_tile_bounds(&l->mask));
+			r = rect_union(r, layer_fx_bounds(l));
+			continue;
+		}
 		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL || l->pixels.def[3] > 0.0f) return doc_bounds(d);
 		r = rect_union(r, layer_tile_bounds(l));
 		r = rect_union(r, layer_fx_bounds(l));
@@ -418,8 +518,15 @@ int layer_delete_selected(Session *s) {
 	if (!d || layer_selected_count(d) < 2) return 0;
 	bool *gone = xcalloc((size_t)d->nlayers, 1);
 	int cnt = 0, lowest = d->nlayers;
-	for (int k = 0; k < d->nlayers; k++)
-		if (layer_in_move_set(d, k) && !d->layers[k]->is_background) { gone[k] = true; cnt++; lowest = imin(lowest, k); }
+	for (int k = 0; k < d->nlayers; k++) {
+		if (!layer_in_move_set(d, k) || d->layers[k]->is_background) continue;
+		if (doc_layer_locked_all(d, k)) {
+			xfree(gone);
+			snprintf(s->status, sizeof s->status, "A selected layer is locked: cannot delete");
+			return 0;
+		}
+		gone[k] = true; cnt++; lowest = imin(lowest, k);
+	}
 	if (cnt == 0 || cnt >= d->nlayers) { xfree(gone); return 0; } /* one layer has to stay */
 	session_invalidate(s, doc_bounds(d));
 	for (int k = d->nlayers - 1; k >= 0; k--) if (gone[k]) doc_remove_layer(d, k);
@@ -437,8 +544,15 @@ int layer_group_selected(Session *s) {
 	if (!d || layer_selected_count(d) < 2) return -1;
 	int n = d->nlayers, top = -1, ns = 0;
 	bool *in = xcalloc((size_t)n, 1);
-	for (int k = 0; k < n; k++)
-		if (layer_in_move_set(d, k) && !d->layers[k]->is_background) { in[k] = true; top = k; ns++; }
+	for (int k = 0; k < n; k++) {
+		if (!layer_in_move_set(d, k) || d->layers[k]->is_background) continue;
+		if (doc_layer_locked_all(d, k)) {
+			xfree(in);
+			snprintf(s->status, sizeof s->status, "Cannot group locked layers");
+			return -1;
+		}
+		in[k] = true; top = k; ns++;
+	}
 	if (ns < 1) { xfree(in); return -1; }
 	uint64_t pid = d->layers[top]->parent_id;
 	while (pid != 0) { /* the group goes where the topmost one is, among its own siblings */
@@ -508,11 +622,13 @@ void layer_reorder_selected(Session *s, int slot) {
 	int n = d->nlayers, cnt = 0, single = -1;
 	bool *in = xcalloc((size_t)n, 1);
 	for (int k = 0; k < n; k++) {
-		if (layer_in_move_set(d, k) && !d->layers[k]->is_background) {
-			in[k] = true;
-			single = k;
-			cnt++;
+		if (!layer_in_move_set(d, k) || d->layers[k]->is_background) continue;
+		if (doc_layer_locked_all(d, k)) {
+			xfree(in);
+			snprintf(s->status, sizeof s->status, "A selected layer is locked: cannot reorder");
+			return;
 		}
+		in[k] = true; single = k; cnt++;
 	}
 	if (cnt == 0) { xfree(in); return; }
 	if (cnt == 1) {
@@ -525,32 +641,41 @@ void layer_reorder_selected(Session *s, int slot) {
 	slot = iclamp(slot, min_i, n);
 	uint64_t active_id = (d->active >= 0 && d->active < n) ? d->layers[d->active]->id : 0;
 	uint64_t target_pid = 0;
-	{
-		int ref = slot;
-		while (ref < n && in[ref]) ref++;
-		if (ref < n) {
-			const Layer *above = d->layers[ref];
-			if (above->kind == LAYER_GROUP && above->expanded) target_pid = above->id;
-			else target_pid = above->parent_id;
-		}
+	resolve_drop_slot(d, in, min_i, &slot, &target_pid);
+	int pg = target_pid ? doc_find_layer_by_id(d, target_pid) : -1;
+	if (pg >= 0 && doc_layer_locked_all(d, pg)) {
+		xfree(in);
+		snprintf(s->status, sizeof s->status, "Cannot move into a locked group");
+		return;
 	}
-	const Layer **tmp = xmalloc(sizeof(const Layer *) * (size_t)n);
-	int o = 0;
-	for (int k = 0; k < slot; k++) if (!in[k]) tmp[o++] = d->layers[k];
-	int moved_start = o;
-	for (int k = 0; k < n; k++) if (in[k]) tmp[o++] = d->layers[k];
-	int moved_end = o;
-	for (int k = slot; k < n; k++) if (!in[k]) tmp[o++] = d->layers[k];
-	memcpy(d->layers, tmp, sizeof(const Layer *) * (size_t)n);
-	xfree(tmp);
-	{
-		for (int k = moved_start; k < moved_end; k++) {
-			uint64_t lp = d->layers[k]->parent_id;
-			bool internal = false;
-			for (int j = moved_start; j < moved_end; j++) if (d->layers[j]->id == lp) { internal = true; break; }
-			if (!internal && lp != target_pid) doc_layer_mut(d, k)->parent_id = target_pid;
-		}
+	partition_layers_to_slot(d, in, slot, target_pid);
+	xfree(in);
+	for (int k = 0; k < n; k++) if (d->layers[k]->id == active_id) { d->active = k; break; }
+	session_invalidate(s, doc_bounds(d));
+	history_push(s, "Layer Order");
+}
+
+void layer_move_selected_into_group(Session *s, int group_idx) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || d->nlayers < 2 || group_idx < 0 || group_idx >= d->nlayers) return;
+	if (d->layers[group_idx]->kind != LAYER_GROUP || doc_layer_locked_all(d, group_idx)) {
+		snprintf(s->status, sizeof s->status, "Target group is locked");
+		return;
 	}
+	int n = d->nlayers, cnt = 0;
+	bool *in = xcalloc((size_t)n, 1);
+	for (int k = 0; k < n; k++) {
+		if (!layer_in_move_set(d, k) || d->layers[k]->is_background) continue;
+		if (doc_layer_locked_all(d, k)) {
+			xfree(in);
+			snprintf(s->status, sizeof s->status, "A selected layer is locked: cannot move");
+			return;
+		}
+		in[k] = true; cnt++;
+	}
+	if (cnt == 0 || in[group_idx]) { xfree(in); return; }
+	uint64_t active_id = (d->active >= 0 && d->active < n) ? d->layers[d->active]->id : 0;
+	partition_layers_to_slot(d, in, group_idx, d->layers[group_idx]->id);
 	xfree(in);
 	for (int k = 0; k < n; k++) if (d->layers[k]->id == active_id) { d->active = k; break; }
 	session_invalidate(s, doc_bounds(d));

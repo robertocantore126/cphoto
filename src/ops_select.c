@@ -616,7 +616,7 @@ Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, Sel
 }
 
 Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
-	if (!d || !l || !d->has_selection || layer_pixels_locked(l) || width <= 0.0f) return rect_make(0, 0, 0, 0);
+	if (!d || !l || !d->has_selection || doc_ptr_pixels_locked(d, l) || width <= 0.0f) return rect_make(0, 0, 0, 0);
 	/* CPHOTO_EDIT_OPS always on */
 	int pad = (int)ceilf(width) + 3;
 	Rect r = sel_work_rect(d, pad);
@@ -635,7 +635,7 @@ Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const
 	edt_2d(d_in, w, h);
 	edt_2d(d_out, w, h);
 	surface_read_rgba_region(&l->pixels, r, dst);
-	bool atop = preserve_alpha || layer_alpha_locked(l);
+	bool atop = preserve_alpha || doc_ptr_alpha_locked(d, l);
 	float hw = width * 0.5f;
 	for (int i = 0; i < w * h; i++) {
 		float sd = d_in[i] > 0.0f ? d_in[i] - 0.5f : 0.5f - d_out[i];

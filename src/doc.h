@@ -415,6 +415,15 @@ void doc_unique_layer_name(const Document *d, const char *base, char *out, size_
 
 bool layer_pixels_locked(const Layer *l);
 bool layer_alpha_locked(const Layer *l);
+Locks doc_layer_effective_locks(const Document *d, int idx);
+bool doc_layer_locked_all(const Document *d, int idx);
+bool doc_layer_locked_pixels(const Document *d, int idx);
+bool doc_layer_locked_position(const Document *d, int idx);
+bool doc_layer_locked_transparent(const Document *d, int idx);
+bool doc_ptr_pixels_locked(const Document *d, const Layer *l);
+bool doc_ptr_alpha_locked(const Document *d, const Layer *l);
+bool doc_layer_has_locked_descendant(const Document *d, int idx, bool check_pos, bool check_px, bool check_all);
+int doc_insert_above_active(Document *d, Layer *l); /* sets parent_id and preserves group span */
 
 int doc_add_channel(Document *d, const char *name, const Surface *src);
 void doc_remove_channel(Document *d, int idx);

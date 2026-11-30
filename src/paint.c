@@ -340,7 +340,12 @@ static void apply_tile_rgba8(void *ctx, int idx) {
 					continue;
 				}
 				float px[4] = { p8[0] * (1.0f / 255.0f), p8[1] * (1.0f / 255.0f), p8[2] * (1.0f / 255.0f), p8[3] * (1.0f / 255.0f) };
-				if (s->b.erase) { if (s->erase_to_color) composite(BLEND_NORMAL, px, s->erase_color, a, px); else px[3] *= 1.0f - a; }
+				if (s->b.erase) {
+					if (s->erase_to_color) {
+						if (s->lock_alpha) composite_atop(BLEND_NORMAL, px, s->erase_color, a, px);
+						else composite(BLEND_NORMAL, px, s->erase_color, a, px);
+					} else px[3] *= 1.0f - a;
+				}
 				else if (s->lock_alpha) composite_atop(s->b.mode, px, src, a, px);
 				else if (s->b.mode == BLEND_DISSOLVE) composite(BLEND_NORMAL, px, src, dither_noise(sr.x0 + x, py) < a ? 1.0f : 0.0f, px);
 				else composite(s->b.mode, px, src, a, px);
@@ -420,7 +425,12 @@ static void apply(StrokeRenderer *s, Rect r, Surface *target) {
 		if (sel) c *= sel[i];
 		if (c <= 0.0f) continue;
 		float a = c * op, *px = buf + i * 4;
-		if (s->b.erase) { if (s->erase_to_color) composite(BLEND_NORMAL, px, s->erase_color, a, px); else px[3] *= 1.0f - a; }
+		if (s->b.erase) {
+			if (s->erase_to_color) {
+				if (s->lock_alpha) composite_atop(BLEND_NORMAL, px, s->erase_color, a, px);
+				else composite(BLEND_NORMAL, px, s->erase_color, a, px);
+			} else px[3] *= 1.0f - a;
+		}
 		else if (s->lock_alpha) composite_atop(s->b.mode, px, src, a, px);
 		else if (s->b.mode == BLEND_DISSOLVE) composite(BLEND_NORMAL, px, src, dither_noise(r.x0 + x, r.y0 + y) < a ? 1.0f : 0.0f, px);
 		else composite(s->b.mode, px, src, a, px);

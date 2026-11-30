@@ -134,10 +134,16 @@ static void move_bar(App *a, Rect bar) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
 	int x = gui_bar_icon(a, bar, "move");
-	ui_checkbox(u, uid("opt.auto", 0), rect_xywh(x, bar.y0, S(u, 110), rect_h(bar)), "Auto-Select", &s->move_auto_select);
-	x += S(u, 120);
-	ui_checkbox(u, uid("opt.transform", 0), rect_xywh(x, bar.y0, S(u, 160), rect_h(bar)), "Show Transform Controls", &a->move_show_transform);
-	x += S(u, 172);
+	ui_checkbox(u, uid("opt.auto", 0), rect_xywh(x, bar.y0, S(u, 102), rect_h(bar)), "Auto-Select", &s->move_auto_select);
+	x += S(u, 106);
+	{
+		static const char *as_modes[] = { "Layer", "Group" };
+		int asm_idx = s->move_auto_select_group ? 1 : 0;
+		if (ui_dropdown(u, uid("opt.automode", 0), gui_field_at(a, &x, bar, S(u, 76)), as_modes, 2, &asm_idx, NULL))
+			s->move_auto_select_group = (asm_idx == 1);
+	}
+	ui_checkbox(u, uid("opt.transform", 0), rect_xywh(x, bar.y0, S(u, 156), rect_h(bar)), "Show Transform Controls", &a->move_show_transform);
+	x += S(u, 166);
 	ui_disabled_push(u, true);
 	for (int i = 0; i < 4; i++) {
 		Rect r = rect_xywh(x, (bar.y0 + bar.y1 - S(u, 28)) / 2, S(u, 28), S(u, 28));

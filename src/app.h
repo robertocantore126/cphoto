@@ -82,7 +82,7 @@ typedef struct App {
 	/* layers */
 	int rename_index;
 	char rename_buf[96];
-	int drag_layer, drag_target;
+	int drag_layer, drag_target, drag_into_group;
 	bool layer_dragging;
 	int layer_scroll;
 	float opacity_live, fill_live;

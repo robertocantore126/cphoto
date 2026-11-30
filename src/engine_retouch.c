@@ -514,7 +514,7 @@ bool engine_retouch_down(Session *s, double x, double y, float pressure, int mod
 	c->clip = doc_bounds(d);
 	c->sel = d->has_selection ? &d->selection : NULL;
 	c->mask_mode = mask;
-	c->lock_alpha = !mask && layer_alpha_locked(l);
+	c->lock_alpha = !mask && doc_layer_locked_transparent(d, d->active);
 	c->sample_all = s->retouch_sample_all && !mask;
 	c->sample_mode = mask ? 0 : s->clone_sample_mode;
 	c->spot_type = s->spot_type;

@@ -14,7 +14,9 @@ bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool
 	if (!l) return false;
 	bool masked = session_paints_mask(s, l);
 	bool is_smart = !masked && l->kind == LAYER_SMART;
-	if (!l->visible || (masked ? l->locks.all : (!is_smart && layer_pixels_locked(l))) || (is_smart && l->locks.all))
+	if (!l->visible || !doc_layer_ancestors_visible(d, d->active) ||
+		(masked ? doc_layer_locked_all(d, d->active) : (!is_smart && doc_layer_locked_pixels(d, d->active))) ||
+		(is_smart && doc_layer_locked_all(d, d->active)))
 		return false;
 	if (!masked && l->kind != LAYER_RASTER && !is_smart) return false;
 	const Surface *sf = masked ? &l->mask : &l->pixels;

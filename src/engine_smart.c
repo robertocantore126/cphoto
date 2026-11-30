@@ -133,7 +133,7 @@ bool layer_convert_to_smart(Session *s, int idx) {
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind == LAYER_SMART || (l->kind != LAYER_RASTER && l->kind != LAYER_FILL && l->kind != LAYER_TEXT && l->kind != LAYER_SHAPE)) return false;
-	if (l->locks.all) return false;
+	if (l->locks.all || doc_layer_locked_all(d, idx)) return false;
 	engine_bake_offset(l);
 	Rect old_b = layer_tile_bounds(l);
 	if (!doc_layer_init_smart(d, l)) return false;
@@ -152,7 +152,15 @@ bool layer_new_smart_via_copy(Session *s, int idx) {
 	copy.id = next_id();
 	snprintf(copy.name, sizeof copy.name, "%s copy", src->name);
 	layer_smart_mut(&copy); /* unlink refs so copy owns an independent SmartData */
-	d->active = doc_insert_layer(d, idx + 1, &copy);
+	int ins = idx + 1;
+	while (copy.parent_id != 0) {
+		int pg = doc_find_layer_by_id(d, copy.parent_id);
+		if (pg < 0 || !doc_layer_locked_all(d, pg)) break;
+		ins = pg + 1;
+		copy.parent_id = d->layers[pg]->parent_id;
+	}
+	memset(&copy.locks, 0, sizeof copy.locks);
+	d->active = doc_insert_layer(d, ins, &copy);
 	session_invalidate_layer(s, d->layers[d->active]);
 	history_push(s, "New Smart Object via Copy");
 	return true;
@@ -163,7 +171,7 @@ bool layer_smart_reset_transform(Session *s, int idx) {
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
-	if (l->kind != LAYER_SMART || !l->smart || l->locks.all || l->locks.position) return false;
+	if (l->kind != LAYER_SMART || !l->smart || doc_layer_locked_position(d, idx)) return false;
 	engine_bake_offset(l);
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);

@@ -77,6 +77,8 @@ static void draw_mask_thumb(App *a, Rect r, const Layer *l) {
  * Computed once per frame for all layers (it was a linear id lookup per parent, per layer, three
  * times a frame: quadratic in the layer count). g_vis_valid = false recomputes it. */
 static bool *g_vis;
+static bool *g_anc_vis;        /* true when every ancestor group is visible */
+static uint8_t *g_anc_lock;    /* ancestor locks bitmask: 0 transparent, 1 pixels, 2 position, 3 all */
 static uint8_t *g_depth;       /* U1: cached nesting depth per layer (avoids O(N) doc_layer_depth per row) */
 static int *g_hidx;            /* open-addressed id -> layer index, capacity g_hcap */
 static int g_vis_cap, g_hcap;
@@ -106,6 +108,8 @@ static void vis_compute(const App *a, const Document *d, int rh, int srh) {
 	if (n > g_vis_cap) {
 		g_vis_cap = n * 2;
 		g_vis = xrealloc(g_vis, (size_t)g_vis_cap);
+		g_anc_vis = xrealloc(g_anc_vis, (size_t)g_vis_cap);
+		g_anc_lock = xrealloc(g_anc_lock, (size_t)g_vis_cap);
 		g_depth = xrealloc(g_depth, (size_t)g_vis_cap);
 	}
 	int cap = 16;
@@ -121,16 +125,24 @@ static void vis_compute(const App *a, const Document *d, int rh, int srh) {
 	int total = 0;
 	for (int i = 0; i < n; i++) {
 		bool v = row_passes_filter(a, d->layers[i]);
+		bool avis = true;
+		uint8_t alock = 0;
 		uint64_t pid = d->layers[i]->parent_id;
 		int depth = 0;
 		for (int guard = 0; groups && pid != 0 && guard < 32; guard++) {
 			int g = hash_find(d, pid);
 			if (g < 0) break;
+			const Layer *gl = d->layers[g];
 			depth++;
-			if (!d->layers[g]->expanded) v = false;
-			pid = d->layers[g]->parent_id;
+			if (!gl->expanded) v = false;
+			if (!gl->visible) avis = false;
+			alock |= (uint8_t)((gl->locks.transparent ? 1 : 0) | (gl->locks.pixels ? 2 : 0) |
+				(gl->locks.position ? 4 : 0) | (gl->locks.all ? 8 : 0));
+			pid = gl->parent_id;
 		}
 		g_vis[i] = v;
+		g_anc_vis[i] = avis;
+		g_anc_lock[i] = alock;
 		g_depth[i] = (uint8_t)depth;
 		if (v) total += rh + (app_layer_fx_subrows(d->layers[i]) + app_smart_filter_subrows(d->layers[i])) * srh;
 	}
@@ -154,17 +166,33 @@ static void toggle_eye_or_solo(App *a, int i) {
 	Session *s = &a->s;
 	Document *d = s->doc;
 	if ((u->mods & KMOD_ALT)) {
+		bool *keep = xcalloc((size_t)d->nlayers, 1);
+		keep[i] = true;
+		uint64_t pid = d->layers[i]->parent_id;
+		for (int guard = 0; pid != 0 && guard < 32; guard++) {
+			int pg = doc_find_layer_by_id(d, pid);
+			if (pg < 0) break;
+			keep[pg] = true;
+			pid = d->layers[pg]->parent_id;
+		}
+		if (d->layers[i]->kind == LAYER_GROUP) {
+			for (int k = i - 1; k >= 0 && doc_is_descendant(d, k, d->layers[i]->id); k--)
+				keep[k] = true;
+		}
 		bool other_vis = false;
 		for (int k = 0; k < d->nlayers; k++)
-			if (k != i && d->layers[k]->visible) { other_vis = true; break; }
+			if (!keep[k] && d->layers[k]->visible) { other_vis = true; break; }
 		for (int k = 0; k < d->nlayers; k++) {
-			bool vis = (k == i) ? true : !other_vis;
+			bool vis = other_vis ? ((k == i || (keep[k] && k > i)) ? true : (keep[k] ? d->layers[k]->visible : false)) : true;
 			if (d->layers[k]->visible != vis) doc_layer_mut(d, k)->visible = vis;
 		}
+		xfree(keep);
+		g_vis_valid = false;
 		session_invalidate(s, doc_bounds(d));
 		history_push(s, "Toggle Solo Layer");
 	} else {
 		layer_set_visible(s, i, !d->layers[i]->visible);
+		g_vis_valid = false;
 	}
 }
 
@@ -173,12 +201,14 @@ static void handle_fx_badge_drop(App *a, int dst) {
 	int src = a->fx_drag_src;
 	a->fx_drag_src = -1;
 	if (!d || src < 0 || src >= d->nlayers || dst < 0 || dst >= d->nlayers || src == dst) return;
+	if (doc_layer_locked_all(d, dst)) return;
+	bool copy = (a->ui.mods & KMOD_ALT) != 0;
+	if (!copy && doc_layer_locked_all(d, src)) return;
 	if ((d->layers[dst]->kind != LAYER_RASTER && !(d->layers[dst]->kind == LAYER_SMART)) ||
 		!d->layers[src]->fx || d->layers[src]->fx->n <= 0) return;
 	Layer *dl = doc_layer_mut(d, dst);
 	layer_fx_assign(dl, d->layers[src]->fx);
 	dl->fx_expanded = true;
-	bool copy = (a->ui.mods & KMOD_ALT) != 0;
 	if (!copy) {
 		Layer *sl = doc_layer_mut(d, src);
 		layer_fx_drop(sl);
@@ -189,23 +219,54 @@ static void handle_fx_badge_drop(App *a, int dst) {
 	history_push(&a->s, copy ? "Copy Layer Style" : "Move Layer Style");
 }
 
+static bool draw_row_lock(App *a, Rect row, int i, int rh, const Layer *l, int *right_x) {
+	Ui *u = &a->ui;
+	bool own_full = l->locks.all || l->is_background;
+	bool own_part = !own_full && (l->locks.pixels || l->locks.position || l->locks.transparent);
+	bool anc_any = (g_anc_lock && g_anc_lock[i] != 0);
+	if (!own_full && !own_part && !anc_any) return false;
+	Rect lr = rect_xywh(row.x1 - S(u, 24), row.y0 + (rh - S(u, 22)) / 2, S(u, 22), S(u, 22));
+	*right_x = lr.x0 - S(u, 2);
+	bool hov = ui_hover(u, lr);
+	if (own_full || own_part) {
+		if (hov) {
+			fill_rrect(&u->fb, lr, u->t.radius, u->t.hover);
+			snprintf(a->s.status, sizeof a->s.status, "%s",
+				l->is_background ? "Click to unlock Background layer" : "Click to unlock layer");
+		}
+		if (ui_clicked(u, uid("lp.lockr", (int)l->id), lr)) {
+			layer_unlock_all(&a->s, i);
+			return true;
+		}
+		ui_icon(u, "lock", (lr.x0 + lr.x1) / 2, (lr.y0 + lr.y1) / 2, S(u, 13), own_full ? u->t.text : u->t.accent);
+		return hov;
+	}
+	if (hov) snprintf(a->s.status, sizeof a->s.status, "Locked by parent group");
+	ui_icon(u, "lock", (lr.x0 + lr.x1) / 2, (lr.y0 + lr.y1) / 2, S(u, 13), u->t.text_faint);
+	return false;
+}
+
 static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
 	Document *d = s->doc;
 	const Layer *l = d->layers[i];
 	bool hov = ui_hover(u, row) && rect_contains(list, u->mx, u->my);
+	bool anc_vis = g_anc_vis ? g_anc_vis[i] : true;
 	if (layer_is_selected(d, i)) fill_rect(&u->fb, row, u->t.row_selected);
 	else if (hov) fill_rect(&u->fb, row, u->t.hover);
 	if (a->fx_drag_src >= 0 && hov && i != a->fx_drag_src &&
-		(l->kind == LAYER_RASTER || (l->kind == LAYER_SMART)) &&
-		true) {
+		(l->kind == LAYER_RASTER || (l->kind == LAYER_SMART)) && !doc_layer_locked_all(d, i)) {
 		stroke_rrect(&u->fb, row, 0, 1.5f, u->t.accent);
 		if (u->released) handle_fx_badge_drop(a, i);
 	}
 	Rect eye = rect_xywh(row.x0 + S(u, 6), row.y0 + (rh - S(u, 24)) / 2, S(u, 24), S(u, 24));
-	if (ui_icon_button(u, uid("lp.eye", (int)l->id), eye, l->visible ? "eye" : "eye-off", false, true)) toggle_eye_or_solo(a, i);
-	int depth_off = true ? (g_vis_valid ? (int)g_depth[i] : doc_layer_depth(d, i)) * S(u, 14) : 0;
+	uint32_t eye_id = uid("lp.eye", (int)l->id);
+	if (ui_clicked(u, eye_id, eye)) toggle_eye_or_solo(a, i);
+	if (ui_hover(u, eye)) fill_rrect(&u->fb, eye, u->t.radius, u->active == eye_id ? u->t.pressed : u->t.hover);
+	ui_icon(u, l->visible ? "eye" : "eye-off", (eye.x0 + eye.x1) / 2, (eye.y0 + eye.y1) / 2, S(u, 16),
+		(l->visible && anc_vis) ? u->t.icon : u->t.text_faint);
+	int depth_off = (g_vis_valid ? (int)g_depth[i] : doc_layer_depth(d, i)) * S(u, 14);
 	int indent = depth_off + (l->clipped ? S(u, 14) : 0);
 	int xcur = eye.x1 + S(u, 6) + indent;
 	if (l->clipped) ui_icon(u, "clip-below", eye.x1 + S(u, 10) + depth_off, (row.y0 + row.y1) / 2, S(u, 12), u->t.text_dim);
@@ -227,10 +288,8 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 		draw_mask_thumb(a, mth, l);
 	}
 	int right_x = row.x1 - S(u, 6);
-	if (l->locks.all || l->locks.pixels || l->locks.position || l->locks.transparent || l->is_background) {
-		ui_icon(u, "lock", row.x1 - S(u, 16), (row.y0 + row.y1) / 2, S(u, 13), u->t.text_dim);
-		right_x = row.x1 - S(u, 26);
-	}
+	bool over_lock = draw_row_lock(a, row, i, rh, l, &right_x);
+	l = d->layers[i];
 	app_draw_layer_fx_badge(a, row, i, l, &right_x);
 	Rect nr = rect_make(mth.x1 + S(u, 10), row.y0, right_x, row.y1);
 	if (a->rename_index == i && u->focus == uid("lp.rename", 0)) {
@@ -239,14 +298,14 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 		ui_text_field(u, uid("lp.rename", 0), er, a->rename_buf, sizeof a->rename_buf, &done);
 		if (done) layer_rename(s, i, a->rename_buf);
 	} else {
-		draw_text(&u->fb, nr, l->name, FONT_BODY, u->t.text, ALIGN_LEFT);
+		draw_text(&u->fb, nr, l->name, FONT_BODY, (l->visible && anc_vis) ? u->t.text : u->t.text_dim, ALIGN_LEFT);
 	}
-	app_layer_row_clicks(a, i, l, th, mth, nr);
+	app_layer_row_clicks(a, i, (Layer *)l, th, mth, nr);
 	if (u->rpressed && hov) {
 		layer_select_keep(s, i); /* a right-click inside several selected keeps them for the menu */
 		app_layer_context_menu(a, i);
 	}
-	if (u->pressed && !u->press_consumed && hov && !ui_hover(u, eye) && !over_chev && a->fx_drag_src < 0) {
+	if (u->pressed && !u->press_consumed && hov && !ui_hover(u, eye) && !over_chev && !over_lock && a->fx_drag_src < 0) {
 		/* PhotoCraft/Photoshop: Ctrl-click adds or removes a layer, Shift-click selects the run from
 		 * the active one; a plain press on one of several keeps them (to drag), and selects it alone
 		 * when released without a drag (layers_drag) */
@@ -254,12 +313,13 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 		if (u->mods & KMOD_SHIFT) { layer_select_range(s, i); u->press_consumed = true; return; }
 		layer_select_keep(s, i);
 		a->drag_layer = i;
+		a->drag_into_group = -1;
 		a->layer_dragging = false;
 		u->active = uid("lp.row", 0);
 	}
 }
 
-/* Dragging a row reorders the layer: the insertion line follows the pointer. */
+/* Dragging a row reorders the layer: the insertion line follows the pointer, or drops inside a group. */
 static void layers_drag(App *a, Rect list, int rh, int srh) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
@@ -267,22 +327,37 @@ static void layers_drag(App *a, Rect list, int rh, int srh) {
 	if (u->active == uid("lp.row", 0) && u->down) {
 		if (abs(u->my - u->press_y) > S(u, 6)) a->layer_dragging = true;
 		if (a->layer_dragging) {
+			a->drag_into_group = -1;
 			int ry = list.y0 - a->layer_scroll, best_y = ry, best_to = d->nlayers;
+			bool multi = layer_selected_count(d) > 1;
 			for (int k = 0; k < d->nlayers; k++) {
 				int i = d->nlayers - 1 - k;
 				if (!layer_row_visible(a, d, i)) continue;
+				if (d->layers[i]->kind == LAYER_GROUP && u->my >= ry + rh / 4 && u->my <= ry + (rh * 3) / 4) {
+					bool ok = i != a->drag_layer && !doc_layer_locked_all(d, i) &&
+						!doc_is_descendant(d, i, d->layers[a->drag_layer]->id) && (!multi || !layer_in_move_set(d, i));
+					if (ok) {
+						a->drag_into_group = i;
+						stroke_rrect(&u->fb, rect_xywh(list.x0 + S(u, 2), ry + 1, rect_w(list) - S(u, 4), rh - 2),
+							u->t.radius, 2.0f, u->t.accent);
+					}
+				}
 				if (abs(u->my - ry) < abs(u->my - best_y)) { best_y = ry; best_to = i + 1; }
 				ry += rh + (app_layer_fx_subrows(d->layers[i]) + app_smart_filter_subrows(d->layers[i])) * srh;
 			}
 			if (abs(u->my - ry) < abs(u->my - best_y)) { best_y = ry; best_to = 0; }
-			fill_rect(&u->fb, rect_make(list.x0, best_y - S(u, 1), list.x1, best_y + S(u, 1)), u->t.accent);
+			if (a->drag_into_group < 0)
+				fill_rect(&u->fb, rect_make(list.x0, best_y - S(u, 1), list.x1, best_y + S(u, 1)), u->t.accent);
 			a->drag_target = best_to;
 		}
 	}
 	if (u->released && u->active == uid("lp.row", 0) && !a->layer_dragging && layer_selected_count(d) > 1)
 		layer_select(s, a->drag_layer); /* a click, not a drag, on one of several: that one alone */
 	if (u->released && u->active == uid("lp.row", 0) && a->layer_dragging) {
-		if (layer_selected_count(d) > 1) {
+		if (a->drag_into_group >= 0) {
+			if (layer_selected_count(d) > 1) layer_move_selected_into_group(s, a->drag_into_group);
+			else layer_move_into_group(s, a->drag_layer, a->drag_into_group);
+		} else if (layer_selected_count(d) > 1) {
 			layer_reorder_selected(s, a->drag_target);
 		} else {
 			int from = a->drag_layer, to = a->drag_target;
@@ -290,6 +365,7 @@ static void layers_drag(App *a, Rect list, int rh, int srh) {
 			layer_reorder(s, from, to);
 		}
 		a->layer_dragging = false;
+		a->drag_into_group = -1;
 	}
 }
 
@@ -329,7 +405,9 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 	Session *s = &a->s;
 	Document *d = s->doc;
 	const Layer *al = doc_active(d);
+	bool locked_all = doc_layer_locked_all(d, d->active);
 	int y = body.y0 + pad;
+	ui_disabled_push(u, locked_all);
 	Rect bm = rect_xywh(body.x0 + pad, y, S(u, 140), fh);
 	BlendMode nb = al->blend;
 	bool bch = (al->kind == LAYER_GROUP)
@@ -342,21 +420,30 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 	float op = al->opacity * 100;
 	int res = ui_number(u, uid("lp.op", 0), of, &op, 0, 100, 0.5f, "%", 0);
 	if (res) layer_set_opacity(s, d->active, op / 100, res == 2 || !u->down);
+	ui_disabled_pop(u);
 	y += fh + S(u, 6);
 	draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 40), y + fh), "Lock:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 	const char *lock_icons[4] = { "grid-2x2", "brush", "move", "lock" };
+	static const char *const lock_tips[4] = { "Lock transparent pixels", "Lock image pixels", "Lock position", "Lock all" };
 	bool lock_state[4] = { al->locks.transparent, al->locks.pixels, al->locks.position, al->locks.all };
+	bool anc_all = locked_all && !al->locks.all;
 	int lx = body.x0 + pad + S(u, 40);
 	for (int i = 0; i < 4; i++) {
 		Rect lr = rect_xywh(lx, y, fh, fh);
-		if (ui_icon_button(u, uid("lp.lock", i), lr, lock_icons[i], lock_state[i], !al->is_background)) layer_toggle_lock(s, d->active, i);
+		bool en = !al->is_background && !anc_all &&
+			!(al->kind == LAYER_GROUP && (i == 0 || i == 1)) &&
+			!(al->locks.all && i != 3);
+		if (ui_hover(u, lr)) snprintf(s->status, sizeof s->status, "%s", lock_tips[i]);
+		if (ui_icon_button(u, uid("lp.lock", i), lr, lock_icons[i], lock_state[i], en)) layer_toggle_lock(s, d->active, i);
 		lx += fh + S(u, 2);
 	}
+	ui_disabled_push(u, locked_all);
 	draw_text(&u->fb, rect_make(of.x0 - S(u, 40), y, of.x0 - S(u, 4), y + fh), "Fill:", FONT_BODY, u->t.text_dim, ALIGN_RIGHT);
 	Rect ff = rect_make(of.x0, y, of.x1, y + fh);
 	float fl = al->fill_opacity * 100;
 	res = ui_number(u, uid("lp.fill", 0), ff, &fl, 0, 100, 0.5f, "%", 0);
 	if (res) layer_set_fill(s, d->active, fl / 100, res == 2 || !u->down);
+	ui_disabled_pop(u);
 	y += fh + S(u, 8);
 	{
 		static const char *flbls[4] = { "All", "Px", "Adj", "Grp" };

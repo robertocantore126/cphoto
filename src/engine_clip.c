@@ -71,7 +71,7 @@ static bool copy_to_clipboard(Session *s, bool merged) {
 }
 
 bool cmd_can_copy(Session *s) { return s->doc && !s->dragging && (!s->doc->has_selection || !rect_is_empty(sel_bounds(s->doc))); }
-bool cmd_can_cut(Session *s) { return cmd_can_copy(s) && !layer_pixels_locked(doc_active(s->doc)); }
+bool cmd_can_cut(Session *s) { return cmd_can_copy(s) && !doc_layer_locked_pixels(s->doc, s->doc->active); }
 bool cmd_can_paste(Session *s) { return !s->dragging && plat_clipboard_has_image(); }
 
 void cmd_copy(Session *s) { copy_to_clipboard(s, false); }
@@ -106,7 +106,7 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 		layer_fx_assign(&l, &s->clip_layer_fx);
 		if (l.fx->n > 0) l.fx_expanded = true;
 	}
-	d->active = doc_insert_layer(d, d->active + 1, &l);
+	d->active = doc_insert_above_active(d, &l);
 	if (d->has_selection) { /* the pasted layer is what is selected now, as in Photoshop */
 		sel_none(d);
 		s->sel_changed = true;

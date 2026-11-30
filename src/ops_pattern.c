@@ -484,7 +484,7 @@ int op_gradient_del_alpha_stop(FxGradient *g, int idx) {
 }
 
 Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale, float angle_deg, BlendMode mode, float opacity, bool preserve_alpha) {
-	if (!d || !l || layer_pixels_locked(l) || !pat || !pat->rgba || pat->w <= 0 || pat->h <= 0)
+	if (!d || !l || doc_ptr_pixels_locked(d, l) || !pat || !pat->rgba || pat->w <= 0 || pat->h <= 0)
 		return rect_make(0, 0, 0, 0);
 	Rect r = d->has_selection ? rect_isect(sel_bounds(d), doc_bounds(d)) : doc_bounds(d);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
@@ -492,7 +492,7 @@ Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale,
 	float inv_s = 1.0f / fmax2(scale, 0.05f);
 	float rad = -angle_deg * 0.0174532925f;
 	float cs = cosf(rad), sn = sinf(rad);
-	bool atop = preserve_alpha || layer_alpha_locked(l);
+	bool atop = preserve_alpha || doc_ptr_alpha_locked(d, l);
 	float *dst = xmalloc((size_t)w * h * 4 * sizeof(float));
 	surface_read_rgba_region(&l->pixels, r, dst);
 	float *sel = NULL;

@@ -549,6 +549,87 @@ void doc_unique_layer_name(const Document *d, const char *base, char *out, size_
 bool layer_pixels_locked(const Layer *l) { return l->locks.all || l->locks.pixels || l->kind != LAYER_RASTER; }
 bool layer_alpha_locked(const Layer *l) { return l->locks.transparent || l->locks.all; }
 
+Locks doc_layer_effective_locks(const Document *d, int idx) {
+	Locks k = { 0 };
+	if (!d || idx < 0 || idx >= d->nlayers) return k;
+	k = d->layers[idx]->locks;
+	uint64_t pid = d->layers[idx]->parent_id;
+	for (int hop = 0; hop < 32 && pid != 0; hop++) {
+		int p = doc_find_layer_by_id(d, pid);
+		if (p < 0) break;
+		const Locks *pl = &d->layers[p]->locks;
+		k.transparent |= pl->transparent;
+		k.pixels |= pl->pixels;
+		k.position |= pl->position;
+		k.all |= pl->all;
+		pid = d->layers[p]->parent_id;
+	}
+	return k;
+}
+
+bool doc_layer_locked_all(const Document *d, int idx) { return doc_layer_effective_locks(d, idx).all; }
+
+bool doc_layer_locked_pixels(const Document *d, int idx) {
+	if (!d || idx < 0 || idx >= d->nlayers) return true;
+	Locks k = doc_layer_effective_locks(d, idx);
+	return k.all || k.pixels || d->layers[idx]->kind != LAYER_RASTER;
+}
+
+bool doc_layer_locked_position(const Document *d, int idx) {
+	if (!d || idx < 0 || idx >= d->nlayers) return true;
+	Locks k = doc_layer_effective_locks(d, idx);
+	return k.all || k.position || d->layers[idx]->is_background;
+}
+
+bool doc_layer_locked_transparent(const Document *d, int idx) {
+	Locks k = doc_layer_effective_locks(d, idx);
+	return k.all || k.transparent;
+}
+
+bool doc_ptr_pixels_locked(const Document *d, const Layer *l) {
+	if (!d || !l) return true;
+	int idx = doc_find_layer_by_id(d, l->id);
+	if (idx >= 0) return (d->layers[idx] == l) ? doc_layer_locked_pixels(d, idx) : doc_layer_locked_all(d, idx);
+	return layer_pixels_locked(l);
+}
+
+bool doc_ptr_alpha_locked(const Document *d, const Layer *l) {
+	if (!d || !l) return false;
+	int idx = doc_find_layer_by_id(d, l->id);
+	if (idx >= 0) return (d->layers[idx] == l) ? doc_layer_locked_transparent(d, idx) : false;
+	return layer_alpha_locked(l);
+}
+
+bool doc_layer_has_locked_descendant(const Document *d, int idx, bool check_pos, bool check_px, bool check_all) {
+	if (!d || idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
+	uint64_t gid = d->layers[idx]->id;
+	for (int k = idx - 1; k >= 0 && doc_is_descendant(d, k, gid); k--) {
+		const Layer *m = d->layers[k];
+		if ((check_all && (m->locks.all || m->is_background)) ||
+			(check_pos && (m->locks.all || m->locks.position || m->is_background)) ||
+			(check_px && (m->locks.all || m->locks.pixels)))
+			return true;
+	}
+	return false;
+}
+
+int doc_insert_above_active(Document *d, Layer *l) {
+	if (!d || !l) return 0;
+	if (d->nlayers <= 0) { l->parent_id = 0; return doc_insert_layer(d, 0, l); }
+	int act = iclamp(d->active, 0, d->nlayers - 1);
+	const Layer *al = d->layers[act];
+	uint64_t pid = (al->kind == LAYER_GROUP && al->expanded) ? al->id : al->parent_id;
+	int ins = (al->kind == LAYER_GROUP && al->expanded) ? act : act + 1;
+	for (int hop = 0; hop < 32 && pid != 0; hop++) {
+		int pg = doc_find_layer_by_id(d, pid);
+		if (pg < 0 || !doc_layer_locked_all(d, pg)) break;
+		ins = pg + 1;
+		pid = d->layers[pg]->parent_id;
+	}
+	l->parent_id = pid;
+	return doc_insert_layer(d, ins, l);
+}
+
 int doc_add_channel(Document *d, const char *name, const Surface *src) {
 	if (!d || d->nchannels >= MAX_ALPHA_CHANNELS) return -1;
 	int idx = d->nchannels++;

@@ -13,8 +13,8 @@ static bool can_load_sel(Session *s) { return has_doc(s) && (s->doc->nchannels >
 static bool can_edit_px(Session *s) {
 	if (!has_doc(s)) return false;
 	const Layer *l = doc_active(s->doc);
-	if (!l) return false;
-	return session_paints_mask(s, l) ? !l->locks.all : !layer_pixels_locked(l);
+	if (!l || !l->visible || !doc_layer_ancestors_visible(s->doc, s->doc->active)) return false;
+	return session_paints_mask(s, l) ? !doc_layer_locked_all(s->doc, s->doc->active) : !doc_layer_locked_pixels(s->doc, s->doc->active);
 }
 static bool can_stroke(Session *s) { return can_edit_px(s) && has_sel(s); }
 
@@ -70,11 +70,11 @@ static void c_purge_all(Session *s) { engine_purge(s, 3); }
 
 static bool active_not_bg(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
-	return l && !l->is_background;
+	return l && !l->is_background && !doc_layer_locked_all(s->doc, s->doc->active);
 }
 static bool active_is_group(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
-	return l && l->kind == LAYER_GROUP;
+	return l && l->kind == LAYER_GROUP && !doc_layer_locked_all(s->doc, s->doc->active);
 }
 static bool active_can_fx(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
@@ -118,7 +118,7 @@ static bool active_is_smart(Session *s) {
 }
 static bool active_can_smart(Session *s) {
 	const Layer *l = smart_ok(s) ? doc_active(s->doc) : NULL;
-	return l && l->kind != LAYER_SMART && !l->locks.all &&
+	return l && l->kind != LAYER_SMART && !doc_layer_locked_all(s->doc, s->doc->active) &&
 		(l->kind == LAYER_RASTER || l->kind == LAYER_FILL || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE);
 }
 static bool active_smart_has_filters(Session *s) {
