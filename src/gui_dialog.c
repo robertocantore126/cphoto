@@ -34,7 +34,8 @@ Rect gui_dialog_place(App *a, int w, int h, int grip_h) {
 Rect gui_dialog_begin(App *a, const char *title, int w, int h, int *y) {
 	Ui *u = &a->ui;
 	Rect all = rect_make(0, 0, u->fb.w, u->fb.h);
-	fill_rect(&u->fb, all, rgba(0, 0, 0, 110));
+	/* a light scrim: the document must stay readable behind the dialog (UX audit, UX-020) */
+	fill_rect(&u->fb, all, rgba(0, 0, 0, 60));
 	Rect c = gui_dialog_place(a, w, h, S(u, DLG_PAD) + S(u, 30));
 	fill_rrect(&u->fb, rect_make(c.x0 + S(u, 3), c.y0 + S(u, 4), c.x1 + S(u, 3), c.y1 + S(u, 4)), u->t.radius * 2, rgba(0, 0, 0, 100));
 	fill_rrect(&u->fb, c, u->t.radius * 2, u->t.card);

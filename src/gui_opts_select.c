@@ -20,7 +20,7 @@ void gui_opts_select(App *a, Rect bar) {
 	x = gui_label_at(a, x, bar, "Feather:");
 	ui_disabled_push(u, true);
 	float feather = 0;
-	ui_number(u, uid("opt.feather", 0), gui_field_at(a, &x, bar, S(u, 50)), &feather, 0, 1000, 0.5f, "px", 0);
+	ui_number(u, uid("opt.feather", 0), gui_field_at(a, &x, bar, gui_field_w(a, "100", "px")), &feather, 0, 1000, 0.5f, "px", 0);
 	ui_disabled_pop(u);
 	ui_checkbox(u, uid("opt.aa", 0), rect_xywh(x, bar.y0, S(u, 90), rect_h(bar)), "Anti-alias", &s->sel_aa);
 	x += S(u, 100);
@@ -45,7 +45,7 @@ void gui_opts_select(App *a, Rect bar) {
 	x += S(u, 152);
 	if (s->tool == TOOL_QUICK_SELECT) {
 		x = gui_label_at(a, x, bar, "Size:");
-		ui_number(u, uid("opt.qsize", 0), gui_field_at(a, &x, bar, S(u, 52)), &s->quick_size, 1, 500, 1.0f, "px", 0);
+		ui_number(u, uid("opt.qsize", 0), gui_field_at(a, &x, bar, gui_field_w(a, "100", "px")), &s->quick_size, 1, 500, 1.0f, "px", 0);
 		ui_checkbox(u, uid("opt.qall", 0), rect_xywh(x, bar.y0, S(u, 132), rect_h(bar)), "Sample All Layers", &s->quick_sample_all);
 		x += S(u, 138);
 	}

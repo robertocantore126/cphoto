@@ -97,7 +97,7 @@ static int g_flyout = -1;        /* slot whose flyout is open */
 static int g_hold_slot = -1;     /* slot pressed and still held: a long press opens its flyout */
 static unsigned long long g_hold_t;
 static Rect g_flyout_r;           /* where the open flyout was last drawn; empty until its first frame */
-static bool g_double = true;
+static bool g_double = false; /* the reference toolbox is one column of 26 px tiles, 33 px pitch */
 
 /* The flyout hangs to the right of the toolbox, over the canvas: the canvas must not take the
  * pointer there (app_canvas_hover) and the chrome pass that draws it must run every frame. */
@@ -202,25 +202,39 @@ static void draw_flyout(App *a, int slot, Rect beside) {
 
 /* ---------------- toolbar ---------------- */
 
-static void draw_chips(App *a, Rect r, int x0, int y) {
+int gui_toolbox_width(const App *a) {
+	return S((Ui *)&a->ui, g_double ? 66.0f : 34.0f);
+}
+
+static void draw_chips(App *a, Rect r, int y) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
-	int cs = S(u, 26);
-	Rect bg = rect_xywh(x0 + S(u, 16), y + S(u, 14), cs, cs);
-	Rect fg = rect_xywh(x0 + S(u, 2), y, cs, cs);
+	int rw = rect_w(r);
+	int cs = S(u, g_double ? 24.0f : 17.0f);
+	int ox = S(u, g_double ? 14.0f : 9.0f), oy = S(u, g_double ? 14.0f : 9.0f);
+	int x0 = r.x0 + (rw - (cs + ox)) / 2;
+	Rect fg = rect_xywh(x0, y, cs, cs);
+	Rect bg = rect_xywh(x0 + ox, y + oy, cs, cs);
 	fill_rect(&u->fb, bg, color_f(s->bg));
 	stroke_rrect(&u->fb, bg, 0, 1, u->t.field_border);
 	fill_rect(&u->fb, fg, color_f(s->fg));
 	stroke_rrect(&u->fb, rect_make(fg.x0 - 1, fg.y0 - 1, fg.x1 + 1, fg.y1 + 1), 0, 1, a->color_target == 0 ? u->t.text : u->t.field_border);
+	if (ui_hover(u, fg)) ui_tip(u, true, uid("chip.fg", 0), fg, "Foreground Color");
+	else if (ui_hover(u, bg)) ui_tip(u, true, uid("chip.bg", 0), bg, "Background Color");
 	if (ui_clicked(u, uid("chip.fg", 0), fg)) a->color_target = 0;
 	else if (ui_clicked(u, uid("chip.bg", 0), bg)) a->color_target = 1;
 	if (u->pressed && !u->press_consumed && ui_hover(u, fg)) app_open_color_dialog(a, 0);
 	else if (u->pressed && !u->press_consumed && ui_hover(u, bg)) app_open_color_dialog(a, 1);
-	int ys = bg.y1 + S(u, 8);
-	Rect sw = rect_xywh(x0, ys, S(u, 24), S(u, 22)), df = rect_xywh(x0 + S(u, 30), ys, S(u, 24), S(u, 22));
+	int ys = bg.y1 + S(u, g_double ? 6.0f : 4.0f);
+	int bw = g_double ? S(u, 24.0f) : (rw - S(u, 4.0f)) / 2;
+	int bh = S(u, g_double ? 22.0f : 15.0f);
+	int bx0 = r.x0 + (rw - bw * 2 - (g_double ? S(u, 2.0f) : 0)) / 2;
+	Rect sw = rect_xywh(bx0, ys, bw, bh);
+	Rect df = rect_xywh(sw.x1 + (g_double ? S(u, 2.0f) : 0), ys, bw, bh);
 	if (ui_icon_button(u, uid("chip.swap", 0), sw, "arrow-left-right", false, true)) swap_colors(s);
 	if (ui_icon_button(u, uid("chip.def", 0), df, "contrast", false, true)) default_colors(s);
-	(void)r;
+	ui_tip(u, ui_hover(u, sw), uid("chip.swap", 0), sw, "Swap Colors (X)");
+	ui_tip(u, ui_hover(u, df), uid("chip.def", 0), df, "Default Colors (D)");
 }
 
 void gui_toolbox(App *a, Rect r) {
@@ -231,59 +245,55 @@ void gui_toolbox(App *a, Rect r) {
 	if (!u->down && !u->pressed) g_hold_slot = -1;
 	a->ui_hold = g_hold_slot >= 0;
 	int cols = g_double ? 2 : 1;
-	int bs = S(u, cols == 2 ? 28 : 30), gap = S(u, 3);
+	int bs = S(u, cols == 2 ? 26.0f : 25.0f), gap = S(u, cols == 2 ? 4.0f : 2.0f);
 	int grid_w = cols * bs + (cols - 1) * gap;
-	int x0 = r.x0 + (rect_w(r) - grid_w) / 2, y = r.y0 + S(u, 6);
-	/* the header's chevron: one or two columns */
+	int x0 = r.x0 + (rect_w(r) - grid_w) / 2, y = r.y0 + S(u, 4);
 	Rect ch = rect_xywh(r.x0 + (rect_w(r) - S(u, 16)) / 2, y, S(u, 16), S(u, 14));
-	if (ui_icon_button(u, uid("tb.cols", 0), ch, g_double ? "chevrons-left" : "chevrons-right", false, true)) g_double = !g_double;
-	y += S(u, 20);
+	if (ui_icon_button(u, uid("tb.cols", 0), ch, g_double ? "chevrons-left" : "chevrons-right", false, true))
+		{ g_double = !g_double; a->dirty_chrome = true; }
+	ui_tip(u, ui_hover(u, ch), uid("tb.cols", 0), ch, g_double ? "Single Column" : "Double Column");
+	y += S(u, 18);
 	int col = 0, last_section = 0;
 	for (int slot = 0; slot < NSLOTS; slot++) {
 		int idx = slot_shown(a, slot);
-		if (TOOLS[idx].section != last_section && col != 0) { y += bs + gap; col = 0; }
+		if (TOOLS[idx].section != last_section) {
+			if (col != 0) { y += bs + gap; col = 0; }
+			if (!g_double) {
+				fill_rect(&u->fb, rect_make(r.x0 + S(u, 5), y + S(u, 2), r.x1 - S(u, 5), y + S(u, 3)), u->t.separator);
+				y += S(u, 6);
+			}
+		}
 		last_section = TOOLS[idx].section;
 		Rect br = rect_xywh(x0 + col * (bs + gap), y, bs, bs);
 		bool live = gui_tool_live(idx);
 		bool selected = TOOLS[idx].engine == (int)s->tool;
 		if (ui_icon_button(u, uid("tool", slot), br, TOOLS[idx].icon, selected, live || gui_preview())) {
 			if (live) { gui_tool_select(a, idx); a->preview_tool = -1; }
-			else a->preview_tool = idx; /* preview: its bar shows as a shell, the tool never changes */
+			else a->preview_tool = idx;
 		}
-		if (!live && ui_hover(u, br)) {
-			/* a dead slot still names itself, greyed, so the workspace reads */
-			fill_rrect(&u->fb, br, u->t.radius, rgba(0, 0, 0, 60));
+		if (selected) stroke_rrect(&u->fb, br, u->t.radius, 1.0f, u->t.separator);
+		if (!live && ui_hover(u, br)) fill_rrect(&u->fb, br, u->t.radius, rgba(0, 0, 0, 60));
+		if (ui_hover(u, br)) {
+			char tip[80];
+			if (TOOLS[idx].key) snprintf(tip, sizeof tip, "%s (%c)", TOOLS[idx].name, TOOLS[idx].key);
+			else snprintf(tip, sizeof tip, "%s", TOOLS[idx].name);
+			ui_tip(u, true, uid("tool", slot), br, tip);
+			snprintf(s->status, sizeof s->status, "%s%s", tip, live ? "" : "  \xE2\x80\x94 not available yet");
 		}
 		if (TOOLS[idx].slot == slot && tools_in_slot(slot, (int[8]){0}, 8) > 1) {
-			/* the corner triangle marks a flyout */
-			int cx = br.x1 - S(u, 4), cy = br.y1 - S(u, 3);
-			draw_line(&u->fb, cx - S(u, 4), cy, cx, cy, fmax2(1.0f, u->sc), u->t.text_faint);
-			draw_line(&u->fb, cx, cy, cx, cy - S(u, 4), fmax2(1.0f, u->sc), u->t.text_faint);
-		}
-		if (ui_hover(u, br) || ui_hover(u, br)) {
-			if (TOOLS[idx].key) snprintf(s->status, sizeof s->status, "%s (%c)%s", TOOLS[idx].name, TOOLS[idx].key,
-				live ? "" : "  \xE2\x80\x94 not available yet");
-			else snprintf(s->status, sizeof s->status, "%s%s", TOOLS[idx].name, live ? "" : "  \xE2\x80\x94 not available yet");
+			int cx = br.x1 - S(u, 3), cy = br.y1 - S(u, 3);
+			draw_line(&u->fb, cx - S(u, 3), cy, cx, cy, fmax2(1.0f, u->sc), u->t.text_faint);
+			draw_line(&u->fb, cx, cy, cx, cy - S(u, 3), fmax2(1.0f, u->sc), u->t.text_faint);
 		}
 		int list[8], n = tools_in_slot(slot, list, 8);
 		if (n > 1) {
 			if (u->rpressed && rect_contains(br, u->mx, u->my)) open_flyout(slot);
-			/* PhotoCraft toolbar.rs: right-click, a long press, or a press dragged off the button
-			 * opens the flyout; holding selects the tool shown, as a click does */
-			if (u->pressed && !(u->mods & KMOD_ALT) && rect_contains(br, u->mx, u->my)) {
-				g_hold_slot = slot;
-				g_hold_t = GetTickCount64();
-			}
-			if (g_hold_slot == slot && u->down) {
-				bool away = !rect_contains(br, u->mx, u->my);
-				if (away || GetTickCount64() - g_hold_t >= 400) {
-					open_flyout(slot);
-					g_hold_slot = -1;
-				}
+			if (u->pressed && !(u->mods & KMOD_ALT) && rect_contains(br, u->mx, u->my)) { g_hold_slot = slot; g_hold_t = GetTickCount64(); }
+			if (g_hold_slot == slot && u->down && (!rect_contains(br, u->mx, u->my) || GetTickCount64() - g_hold_t >= 400)) {
+				open_flyout(slot); g_hold_slot = -1;
 			}
 			if (u->pressed && !u->press_consumed && (u->mods & KMOD_ALT) && rect_contains(br, u->mx, u->my)) {
-				gui_tool_select(a, next_live_in_slot(slot, idx));
-				u->press_consumed = true;
+				gui_tool_select(a, next_live_in_slot(slot, idx)); u->press_consumed = true;
 			}
 		}
 		if (u->dbl && rect_contains(br, u->mx, u->my)) {
@@ -296,10 +306,10 @@ void gui_toolbox(App *a, Rect r) {
 		if (col >= cols) { col = 0; y += bs + gap; }
 	}
 	if (col) y += bs + gap;
-	/* the "..." slot: Edit Toolbar, dead like PhotoCraft's before the dialog exists */
-	Rect more = rect_xywh(x0, y + S(u, 4), bs, bs);
+	Rect more = rect_xywh(x0, y + S(u, 2), bs, bs);
 	if (ui_icon_button(u, uid("tb.more", 0), more, "ellipsis", false, true)) app_command(a, "edit.toolbar");
-	draw_chips(a, r, x0, more.y1 + S(u, 14));
+	ui_tip(u, ui_hover(u, more), uid("tb.more", 0), more, "Edit Toolbar...");
+	draw_chips(a, r, more.y1 + S(u, 8));
 }
 
 /* Shift+letter cycles the group in flyout order, skipping dead tools; a dead tool's letter does

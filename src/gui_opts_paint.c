@@ -50,11 +50,11 @@ void gui_opts_paint(App *a, Rect bar) {
 	if (!b) return;
 	gui_opts_brush_pill(a, bar, &x, b);
 	x = gui_label_at(a, x, bar, "Size:");
-	ui_number(u, uid("opt.size", s->tool), gui_field_at(a, &x, bar, S(u, 56)), &b->size, 1, 5000, 0.5f, "px", 0);
+	ui_number(u, uid("opt.size", s->tool), gui_field_at(a, &x, bar, gui_field_w(a, "100", "px")), &b->size, 1, 5000, 0.5f, "px", 0);
 	if (s->tool != TOOL_PENCIL) {
 		float h = b->hardness * 100.0f;
 		x = gui_label_at(a, x, bar, "Hard:");
-		if (ui_number(u, uid("opt.hard", s->tool), gui_field_at(a, &x, bar, S(u, 50)), &h, 0, 100, 0.5f, "%", 0))
+		if (ui_number(u, uid("opt.hard", s->tool), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &h, 0, 100, 0.5f, "%", 0))
 			b->hardness = h / 100.0f;
 	}
 	ui_separator_v(u, x - S(u, 4), bar.y0 + S(u, 8), bar.y1 - S(u, 8));
@@ -63,15 +63,15 @@ void gui_opts_paint(App *a, Rect bar) {
 		static const char *emodes[] = { "Brush", "Pencil" };
 		int em = b->aliased ? 1 : 0;
 		x = gui_label_at(a, x, bar, "Mode:");
-		if (ui_dropdown(u, uid("opt.emode", 0), gui_field_at(a, &x, bar, S(u, 82)), emodes, 2, &em, NULL))
+		if (ui_dropdown(u, uid("opt.emode", 0), gui_field_at(a, &x, bar, S(u, OPT_MENU_W)), emodes, 2, &em, NULL))
 			b->aliased = (em == 1);
 	} else {
 		x = gui_label_at(a, x, bar, "Mode:");
-		gui_blend_dropdown(a, uid("opt.mode", s->tool), gui_field_at(a, &x, bar, S(u, 118)), &b->mode);
+		gui_blend_dropdown(a, uid("opt.mode", s->tool), gui_field_at(a, &x, bar, S(u, OPT_MENU_W)), &b->mode);
 	}
 	float op = b->opacity * 100.0f;
 	x = gui_label_at(a, x, bar, "Opacity:");
-	if (ui_number(u, uid("opt.op", s->tool), gui_field_at(a, &x, bar, S(u, 50)), &op, 1, 100, 0.5f, "%", 0))
+	if (ui_number(u, uid("opt.op", s->tool), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &op, 1, 100, 0.5f, "%", 0))
 		b->opacity = op / 100.0f;
 	Rect opsl = rect_xywh(x - S(u, 6), (bar.y0 + bar.y1 - S(u, 22)) / 2, S(u, 68), S(u, 22));
 	if (ui_slider(u, uid("opt.opsl", s->tool), opsl, &op, 1, 100, 100, 0)) b->opacity = op / 100.0f;
@@ -83,7 +83,7 @@ void gui_opts_paint(App *a, Rect bar) {
 	if (s->tool != TOOL_PENCIL) {
 		float fl = b->flow * 100.0f;
 		x = gui_label_at(a, x, bar, "Flow:");
-		if (ui_number(u, uid("opt.flow", s->tool), gui_field_at(a, &x, bar, S(u, 50)), &fl, 1, 100, 0.5f, "%", 0))
+		if (ui_number(u, uid("opt.flow", s->tool), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &fl, 1, 100, 0.5f, "%", 0))
 			b->flow = fl / 100.0f;
 		Rect flsl = rect_xywh(x - S(u, 6), (bar.y0 + bar.y1 - S(u, 22)) / 2, S(u, 64), S(u, 22));
 		if (ui_slider(u, uid("opt.flsl", s->tool), flsl, &fl, 1, 100, 100, 0)) b->flow = fl / 100.0f;
@@ -95,7 +95,7 @@ void gui_opts_paint(App *a, Rect bar) {
 	x = ps.x1 + S(u, 10);
 	float smooth = b->smoothing * 100.0f;
 	x = gui_label_at(a, x, bar, "Smooth:");
-	if (ui_number(u, uid("opt.smooth", s->tool), gui_field_at(a, &x, bar, S(u, 50)), &smooth, 0, 100, 0.5f, "%", 0))
+	if (ui_number(u, uid("opt.smooth", s->tool), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &smooth, 0, 100, 0.5f, "%", 0))
 		b->smoothing = smooth / 100.0f;
 }
 

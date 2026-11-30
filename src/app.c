@@ -12,12 +12,13 @@
 #include "trace/trace.h"
 #include <stdio.h>
 
-/* Layout in logical pixels (scaled by DPI). */
-#define MENU_H 30
-#define OPT_H 40
+/* Layout in logical pixels (scaled by DPI), 1:1 with the reference editor: menu 32 + options 32
+ * = 63 px of top chrome, a 34 px single-column tool strip with a 33 px tile pitch, a 300 px dock. */
+#define MENU_H 32
+#define OPT_H 32
 #define STATUS_H 24
-#define TOOLBAR_W 72
-#define STRIP_W 40
+#define TOOLBAR_W 34
+#define STRIP_W 24
 #define DOCK_W 300
 #define TAB_H 30
 
@@ -84,7 +85,7 @@ void app_set_scale(App *a, float scale) {
 
 void app_init(App *a, HWND hwnd, float scale) {
 	a->hwnd = hwnd;
-	a->theme = THEME_PRO_MEDIUM;
+	a->theme = THEME_PHOTOPEA;
 	a->ui.t = tokens_for(a->theme);
 	a->zoom = 1;
 	a->rename_index = -1;
@@ -216,6 +217,20 @@ static void app_draw_chrome(App *a, Rect tab, Rect tools, Rect strip, Rect dock,
 	a->chrome_zoom = a->zoom;
 }
 
+/* The document's frame: the reference editor surrounds the page with a 1 px edge so it reads as a
+ * sheet lying on the workspace instead of bleeding into it. */
+static void app_draw_doc_border(App *a) {
+	Document *d = a->s.doc;
+	Ui *u = &a->ui;
+	if (!d || a->view_angle != 0.0 || rect_is_empty(a->canvas_r)) return; /* a rotated view has no axis-aligned page frame */
+	Rect r = rect_make((int)floor(app_to_scr_x(a, 0.0)) - 1, (int)floor(app_to_scr_y(a, 0.0)) - 1,
+		(int)ceil(app_to_scr_x(a, (double)d->w)) + 1, (int)ceil(app_to_scr_y(a, (double)d->h)) + 1);
+	if (rect_is_empty(rect_isect(r, a->canvas_r))) return;
+	fb_set_clip(&u->fb, a->canvas_r);
+	stroke_rrect(&u->fb, r, 0, fmax2(1.0f, u->sc), u->t.separator);
+	fb_reset_clip(&u->fb);
+}
+
 void app_frame(App *a) {
 	PC_ZONE_BEGIN("ui.frame", CAT_UI);
 	double t0 = now_ms();
@@ -260,7 +275,7 @@ void app_frame(App *a) {
 	a->menu_bar = rect_make(0, 0, W, S(u, MENU_H));
 	Rect opt = rect_make(0, a->menu_bar.y1, W, a->menu_bar.y1 + S(u, OPT_H));
 	Rect status = rect_make(0, H - S(u, STATUS_H), W, H);
-	Rect tools = rect_make(0, opt.y1, S(u, TOOLBAR_W), status.y0);
+	Rect tools = rect_make(0, opt.y1, gui_toolbox_width(a), status.y0);
 	Rect dock = rect_make(W - S(u, DOCK_W), opt.y1, W, status.y0);
 	Rect strip = rect_make(dock.x0 - S(u, STRIP_W), opt.y1, dock.x0, status.y0);
 	Rect tab = rect_make(tools.x1, opt.y1, strip.x0, opt.y1 + S(u, TAB_H));
@@ -274,6 +289,7 @@ void app_frame(App *a) {
 	if (a->s.doc) {
 		if (!a->view_fitted) app_fit(a);
 		app_render_canvas(a);
+		app_draw_doc_border(a);
 		app_draw_overlays(a);
 	} else {
 		gui_start_screen(a, a->canvas_r);
@@ -296,7 +312,10 @@ void app_frame(App *a) {
 		app_context_menu_poll(a);
 		ui_draw_popup(u);
 	}
-	a->chrome_overlay_prev = modal || app_overlay_needs_chrome(a) || a->hud;
+	/* Tooltip sits over chrome and under modal dialogs; timer ticks reveal it without busy spinning. */
+	if (modal) u->tip_live = 0;
+	if (ui_draw_tip(u)) a->dirty_chrome = true;
+	a->chrome_overlay_prev = modal || app_overlay_needs_chrome(a) || a->hud || (u->tip_shown != 0);
 	if (modal) {
 		u->pressed = sv_pressed; u->released = sv_released; u->dbl = sv_dbl;
 		u->wheel = sv_wheel; u->nkeys = sv_nkeys; u->nchars = sv_nchars;
@@ -502,6 +521,7 @@ void app_command(App *a, const char *raw) {
 	else if (!strcmp(id, "view.actual")) app_zoom_at(a, 1.0, (c.x0 + c.x1) / 2, (c.y0 + c.y1) / 2, true);
 	else if (!strcmp(id, "window.theme.pro")) a->theme = THEME_PRO_DARK;
 	else if (!strcmp(id, "window.theme.proMedium")) a->theme = THEME_PRO_MEDIUM;
+	else if (!strcmp(id, "window.theme.photo")) a->theme = THEME_PHOTOPEA;
 	else if (!strncmp(id, "window.", 7)) gui_dock_command(a, id);
 	else if (!strcmp(id, "help.about"))
 		MessageBoxW(a->hwnd, L"cphoto\n\nA port of PhotoCraft's engine (tiled copy-on-write surfaces, W3C blend modes, "
@@ -685,5 +705,6 @@ bool app_tick(App *a) {
 	if (compose_gpu_view_pending(&a->s.cache)) return true; /* the resident GPU view is catching up */
 	Session *s = &a->s;
 	if (s->doc && (s->doc->has_selection || s->dragging || s->poly_active)) return true;
-	return a->ui_hold || a->thumbs_pending || a->job_active || app_transform_busy(a) || app_type_editing();
+	return a->ui_hold || a->thumbs_pending || a->job_active || app_transform_busy(a) || app_type_editing() ||
+		(a->ui.tip_live && a->ui.tip_shown != a->ui.tip_cand);
 }

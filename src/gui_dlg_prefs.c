@@ -7,7 +7,7 @@
 
 typedef struct {
 	int tab;            /* 0=General, 1=Interface, 2=Performance */
-	int theme_idx;      /* 0=Pro Dark, 1=Pro Medium */
+	int theme_idx;      /* 0=Pro Dark, 1=Pro Medium, 2=Photo */
 	float ui_scale;     /* 75..200 (%) */
 	float history_states;
 	float cache_mb;
@@ -17,7 +17,7 @@ typedef struct {
 	bool auto_update;
 } LivePrefs;
 
-static LivePrefs g_pr = { 0, 0, 100.0f, 50.0f, 512.0f, 0.0f, false, 32.0f, false };
+static LivePrefs g_pr = { 0, 2, 100.0f, 50.0f, 512.0f, 0.0f, false, 32.0f, false };
 static bool g_pr_loaded;
 
 static float prefs_max_mem_gb(void) {
@@ -56,7 +56,7 @@ void app_prefs_load(App *a) {
 	while (fgets(line, sizeof line, f)) {
 		int iv = 0;
 		float fv = 0.0f;
-		if (sscanf(line, "theme=%d", &iv) == 1) g_pr.theme_idx = iclamp(iv, 0, 1);
+		if (sscanf(line, "theme=%d", &iv) == 1) g_pr.theme_idx = iclamp(iv, 0, 2);
 		else if (sscanf(line, "ui_scale=%f", &fv) == 1) g_pr.ui_scale = fclamp(fv, 75.0f, 200.0f);
 		else if (sscanf(line, "history_states=%f", &fv) == 1) g_pr.history_states = fclamp(fv, 10.0f, 200.0f);
 		else if (sscanf(line, "cache_mb=%f", &fv) == 1) g_pr.cache_mb = fclamp(fv, 64.0f, 4096.0f);
@@ -68,7 +68,7 @@ void app_prefs_load(App *a) {
 	if (g_pr.mem_gb_custom)
 		spill_set_budget((int64_t)((double)g_pr.mem_gb * 1024.0 * 1024.0 * 1024.0));
 	if (a) {
-		a->theme = g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
+		a->theme = g_pr.theme_idx == 2 ? THEME_PHOTOPEA : g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
 		a->ui.t = tokens_for(a->theme);
 	}
 }
@@ -87,6 +87,7 @@ static void prefs_save(void) {
 
 void app_prefs_open(App *a, int tab) {
 	app_prefs_load(a);
+	if (a) g_pr.theme_idx = a->theme == THEME_PHOTOPEA ? 2 : (a->theme == THEME_PRO_MEDIUM ? 1 : 0);
 	g_pr.tab = iclamp(tab, 0, 2);
 	a->dialog = DLG_PREFS;
 	a->dlg_readonly = false;
@@ -118,10 +119,10 @@ bool gui_dlg_prefs_live(App *a) {
 		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "Grid Spacing:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 		ui_number(u, uid("pr.grid", 0), rect_xywh(px0 + S(u, 120), py, S(u, 90), S(u, 24)), &g_pr.grid_spacing, 8, 256, 1, "px", 0);
 	} else if (g_pr.tab == 1) {
-		static const char *themes[] = { "Pro Dark", "Pro Medium" };
+		static const char *themes[] = { "Pro Dark", "Pro Medium", "Photo" };
 		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "Color Theme:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		if (ui_dropdown(u, uid("pr.thm", 0), rect_xywh(px0 + S(u, 120), py, S(u, 150), S(u, 24)), themes, 2, &g_pr.theme_idx, NULL)) {
-			a->theme = g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
+		if (ui_dropdown(u, uid("pr.thm", 0), rect_xywh(px0 + S(u, 120), py, S(u, 150), S(u, 24)), themes, 3, &g_pr.theme_idx, NULL)) {
+			a->theme = g_pr.theme_idx == 2 ? THEME_PHOTOPEA : g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
 			u->t = tokens_for(a->theme);
 		}
 		py += S(u, 34);
@@ -140,7 +141,7 @@ bool gui_dlg_prefs_live(App *a) {
 	bool go_ok = ui_text_button(u, uid("pr.ok", 0), okb, "OK", true, true) || (u->focus == 0 && ui_key(u, VK_RETURN));
 	bool go_can = ui_text_button(u, uid("pr.can", 0), cancel, "Cancel", false, true) || (u->focus == 0 && ui_key(u, VK_ESCAPE));
 	if (go_ok) {
-		a->theme = g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
+		a->theme = g_pr.theme_idx == 2 ? THEME_PHOTOPEA : g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
 		u->t = tokens_for(a->theme);
 		g_pr.mem_gb_custom = true;
 		spill_set_budget((int64_t)((double)g_pr.mem_gb * 1024.0 * 1024.0 * 1024.0));

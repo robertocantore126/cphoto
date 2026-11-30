@@ -39,11 +39,27 @@ int gui_label_at(App *a, int x, Rect bar, const char *label) {
 	return x + w + S(u, 6);
 }
 
+/* Option-bar control sizes, measured on the reference at 100 % and a 13 px font
+ * (obj/ux-audit/raw/pp_live_bar.png): its numeric boxes are 43 px wide whatever the value
+ * (Opacity 350..392, Flow 456..498, Smooth 581..623) and its blend-mode dropdown 109 px
+ * (174..282). Photopea measures its boxes from the rendered value, so do we: a numeric field is
+ * exactly as wide as its widest sample plus draw_field's own paddings (6 px each side, 6 px
+ * before the unit), never a hand-picked constant that clips "100 %" or leaves dead space. */
+int gui_field_w(App *a, const char *sample, const char *unit) {
+	Ui *u = &a->ui;
+	int w = S(u, 6) + text_width(FONT_BODY, sample) + S(u, 6);
+	if (unit) w += S(u, 6) + text_width(FONT_SMALL, unit);
+	return w + S(u, 6);
+}
+
 Rect gui_field_at(App *a, int *x, Rect bar, int w) {
 	Ui *u = &a->ui;
-	int h = S(u, 24);
+	/* the reference's option-bar controls are 26 px tall inside its 32 px bar (measured on
+	 * pp_workspace_wide.png: the control box runs y 34..59); its neighbours sit tighter than
+	 * our old 12 px, so the gap is 8 */
+	int h = S(u, 26);
 	Rect r = rect_xywh(*x, (bar.y0 + bar.y1 - h) / 2, w, h);
-	*x += w + S(u, 12);
+	*x += w + S(u, 8);
 	return r;
 }
 
@@ -143,7 +159,9 @@ static void move_bar(App *a, Rect bar) {
 			s->move_auto_select_group = (asm_idx == 1);
 	}
 	ui_checkbox(u, uid("opt.transform", 0), rect_xywh(x, bar.y0, S(u, 156), rect_h(bar)), "Show Transform Controls", &a->move_show_transform);
-	x += S(u, 166);
+	x += S(u, 162);
+	ui_separator_v(u, x, bar.y0 + S(u, 8), bar.y1 - S(u, 8));
+	x += S(u, 8);
 	ui_disabled_push(u, true);
 	for (int i = 0; i < 4; i++) {
 		Rect r = rect_xywh(x, (bar.y0 + bar.y1 - S(u, 28)) / 2, S(u, 28), S(u, 28));

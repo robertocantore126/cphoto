@@ -31,7 +31,7 @@ typedef struct {
 
 /* Layers panel rows, unscaled px: a layer, and an effect or smart filter under it (Rob: compact,
  * as Photopea's, so more layers show) */
-#define LAYER_ROW_H 32
+#define LAYER_ROW_H 26
 #define LAYER_SUBROW_H 20
 
 /* What a press on the canvas is doing until its release (app_state.c, docs/STATE-MACHINES.md).
@@ -384,6 +384,7 @@ bool gui_menu_open(void);
 bool gui_menu_key(App *a, int vk, int mods);
 
 /* gui_tools.c */
+int gui_toolbox_width(const App *a);
 void gui_toolbox(App *a, Rect r);
 bool gui_tool_key(App *a, int vk, int mods);
 bool gui_tool_live(int index);
@@ -413,6 +414,10 @@ void gui_opts_brush_pill(App *a, Rect bar, int *x, const BrushSettings *b);
 bool gui_blend_dropdown(App *a, uint32_t id, Rect r, BlendMode *mode);
 bool gui_blend_dropdown_group(App *a, uint32_t id, Rect r, BlendMode *mode);
 int gui_label_at(App *a, int x, Rect bar, const char *label);
+/* Option-bar control widths in logical px, from the reference at 100 % (see gui_opts.c). */
+#define OPT_MENU_W 109
+/* Width that fits a sample value + unit exactly as draw_field renders it. */
+int gui_field_w(App *a, const char *sample, const char *unit);
 Rect gui_field_at(App *a, int *x, Rect bar, int w);
 int gui_bar_icon(App *a, Rect bar, const char *icon);
 void gui_opts_paint(App *a, Rect bar);

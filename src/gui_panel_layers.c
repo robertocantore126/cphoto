@@ -229,10 +229,11 @@ static bool draw_row_lock(App *a, Rect row, int i, int rh, const Layer *l, int *
 	*right_x = lr.x0 - S(u, 2);
 	bool hov = ui_hover(u, lr);
 	if (own_full || own_part) {
+		const char *tip = l->is_background ? "Click to unlock Background layer" : "Click to unlock layer";
 		if (hov) {
 			fill_rrect(&u->fb, lr, u->t.radius, u->t.hover);
-			snprintf(a->s.status, sizeof a->s.status, "%s",
-				l->is_background ? "Click to unlock Background layer" : "Click to unlock layer");
+			snprintf(a->s.status, sizeof a->s.status, "%s", tip);
+			ui_tip(u, true, uid("lp.lockr", (int)l->id), lr, tip);
 		}
 		if (ui_clicked(u, uid("lp.lockr", (int)l->id), lr)) {
 			layer_unlock_all(&a->s, i);
@@ -241,7 +242,10 @@ static bool draw_row_lock(App *a, Rect row, int i, int rh, const Layer *l, int *
 		ui_icon(u, "lock", (lr.x0 + lr.x1) / 2, (lr.y0 + lr.y1) / 2, S(u, 13), own_full ? u->t.text : u->t.accent);
 		return hov;
 	}
-	if (hov) snprintf(a->s.status, sizeof a->s.status, "Locked by parent group");
+	if (hov) {
+		snprintf(a->s.status, sizeof a->s.status, "Locked by parent group");
+		ui_tip(u, true, uid("lp.lockr", (int)l->id), lr, "Locked by parent group");
+	}
 	ui_icon(u, "lock", (lr.x0 + lr.x1) / 2, (lr.y0 + lr.y1) / 2, S(u, 13), u->t.text_faint);
 	return false;
 }
@@ -253,8 +257,13 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	const Layer *l = d->layers[i];
 	bool hov = ui_hover(u, row) && rect_contains(list, u->mx, u->my);
 	bool anc_vis = g_anc_vis ? g_anc_vis[i] : true;
-	if (layer_is_selected(d, i)) fill_rect(&u->fb, row, u->t.row_selected);
-	else if (hov) fill_rect(&u->fb, row, u->t.hover);
+	bool sel = layer_is_selected(d, i);
+	if (sel) {
+		fill_rect(&u->fb, row, u->t.row_selected);
+		fill_rect(&u->fb, rect_make(row.x0, row.y0, row.x0 + imax(2, S(u, 2)), row.y1), u->t.accent);
+	} else if (hov) {
+		fill_rect(&u->fb, row, u->t.hover);
+	}
 	if (a->fx_drag_src >= 0 && hov && i != a->fx_drag_src &&
 		(l->kind == LAYER_RASTER || (l->kind == LAYER_SMART)) && !doc_layer_locked_all(d, i)) {
 		stroke_rrect(&u->fb, row, 0, 1.5f, u->t.accent);
@@ -298,7 +307,7 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 		ui_text_field(u, uid("lp.rename", 0), er, a->rename_buf, sizeof a->rename_buf, &done);
 		if (done) layer_rename(s, i, a->rename_buf);
 	} else {
-		draw_text(&u->fb, nr, l->name, FONT_BODY, (l->visible && anc_vis) ? u->t.text : u->t.text_dim, ALIGN_LEFT);
+		draw_text(&u->fb, nr, l->name, sel ? FONT_MEDIUM : FONT_BODY, (l->visible && anc_vis) ? u->t.text : u->t.text_dim, ALIGN_LEFT);
 	}
 	app_layer_row_clicks(a, i, (Layer *)l, th, mth, nr);
 	if (u->rpressed && hov) {
@@ -433,7 +442,10 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 		bool en = !al->is_background && !anc_all &&
 			!(al->kind == LAYER_GROUP && (i == 0 || i == 1)) &&
 			!(al->locks.all && i != 3);
-		if (ui_hover(u, lr)) snprintf(s->status, sizeof s->status, "%s", lock_tips[i]);
+		if (ui_hover(u, lr)) {
+			snprintf(s->status, sizeof s->status, "%s", lock_tips[i]);
+			ui_tip(u, true, uid("lp.lock", i), lr, lock_tips[i]);
+		}
 		if (ui_icon_button(u, uid("lp.lock", i), lr, lock_icons[i], lock_state[i], en)) layer_toggle_lock(s, d->active, i);
 		lx += fh + S(u, 2);
 	}
@@ -446,11 +458,18 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 	ui_disabled_pop(u);
 	y += fh + S(u, 8);
 	{
-		static const char *flbls[4] = { "All", "Px", "Adj", "Grp" };
+		static const char *const flbls[4] = { "All", "Px", "Adj", "Grp" };
+		static const char *const ftips[4] = { "Show all layers", "Filter pixel layers", "Filter adjustment layers", "Filter groups" };
 		int fw = (rect_w(body) - pad * 2 - S(u, 12)) / 4;
 		for (int f = 0; f < 4; f++) {
 			Rect fr = rect_xywh(body.x0 + pad + f * (fw + S(u, 4)), y, fw, S(u, 20));
-			if (ui_text_button(u, uid("lp.flt", f), fr, flbls[f], a->layer_filter == f, true)) {
+			bool active_f = a->layer_filter == f, fhov = ui_hover(u, fr);
+			uint32_t fid = uid("lp.flt", f);
+			fill_rrect(&u->fb, fr, u->t.radius_sm, active_f ? u->t.row_selected : (fhov ? u->t.hover : u->t.field));
+			stroke_rrect(&u->fb, fr, u->t.radius_sm, 1.0f, active_f ? u->t.field_border : u->t.card_border);
+			draw_text(&u->fb, fr, flbls[f], active_f ? FONT_MEDIUM : FONT_BODY, active_f ? u->t.text : u->t.text_dim, ALIGN_CENTER);
+			ui_tip(u, fhov, fid, fr, ftips[f]);
+			if (ui_clicked(u, fid, fr)) {
 				a->layer_filter = f;
 				g_vis_valid = false;
 			}
@@ -465,9 +484,12 @@ static void layers_footer(App *a, Rect ft, int footer_h) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
 	fill_rect(&u->fb, rect_make(ft.x0, ft.y0, ft.x1, ft.y0 + 1), u->t.separator);
-	struct { const char *icon, *cmd; } btns[] = {
-		{ "clip-below", "layer.clippingMask" }, { "folder-plus", "layer.new.group" },
-		{ "copy", "layer.duplicate" }, { "square-plus", "layer.new" }, { "trash", "layer.delete" },
+	struct { const char *icon, *cmd, *tip; } btns[] = {
+		{ "clip-below", "layer.clippingMask", "Clipping Mask" },
+		{ "folder-plus", "layer.new.group", "New Group" },
+		{ "copy", "layer.duplicate", "Duplicate Layer (Ctrl+J)" },
+		{ "square-plus", "layer.new", "New Layer (Shift+Ctrl+N)" },
+		{ "trash", "layer.delete", "Delete Layer" },
 	};
 	bool has_grp = true;
 	int step = has_grp ? S(u, 27) : S(u, 30);
@@ -476,16 +498,23 @@ static void layers_footer(App *a, Rect ft, int footer_h) {
 		if (i == 1 && !has_grp) continue;
 		Rect br = rect_xywh(bx - S(u, 24), ft.y0 + (footer_h - S(u, 24)) / 2, S(u, 24), S(u, 24));
 		bool en = (i == 1) ? (s->doc != NULL) : cmd_enabled(s, btns[i].cmd);
+		ui_tip(u, ui_hover(u, br), uid("lp.foot", i), br, btns[i].tip);
 		if (ui_icon_button(u, uid("lp.foot", i), br, btns[i].icon, false, en)) app_command(a, btns[i].cmd);
 		bx -= step;
 	}
 	int by = ft.y0 + (footer_h - S(u, 24)) / 2;
-	app_adjustment_menu_button(a, rect_xywh(bx - S(u, 24), by, S(u, 24), S(u, 24)));
+	Rect adj_r = rect_xywh(bx - S(u, 24), by, S(u, 24), S(u, 24));
+	ui_tip(u, ui_hover(u, adj_r), uid("lp.adjbtn", 0), adj_r, "New Adjustment or Fill Layer");
+	app_adjustment_menu_button(a, adj_r);
 	bx -= step;
-	if (ui_icon_button(u, uid("lp.mask", 0), rect_xywh(bx - S(u, 24), by, S(u, 24), S(u, 24)), "layer-mask", false, cmd_enabled(s, "layer.mask.revealAll")))
+	Rect mr = rect_xywh(bx - S(u, 24), by, S(u, 24), S(u, 24));
+	ui_tip(u, ui_hover(u, mr), uid("lp.mask", 0), mr, "Add Layer Mask");
+	if (ui_icon_button(u, uid("lp.mask", 0), mr, "layer-mask", false, cmd_enabled(s, "layer.mask.revealAll")))
 		app_command(a, "layer.mask.revealAll");
 	bx -= step;
-	app_fx_menu_button(a, rect_xywh(bx - S(u, 24), by, S(u, 24), S(u, 24)));
+	Rect fx_r = rect_xywh(bx - S(u, 24), by, S(u, 24), S(u, 24));
+	ui_tip(u, ui_hover(u, fx_r), uid("lp.fxbtn", 0), fx_r, "Add Layer Style");
+	app_fx_menu_button(a, fx_r);
 }
 
 void gui_panel_layers(App *a, Rect body) {

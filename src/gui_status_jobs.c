@@ -31,6 +31,8 @@ static void doc_sizes(const Document *d, int64_t *flat_out, int64_t *layered_out
 static void draw_job_strip(App *a, Rect jobs) {
 	Ui *u = &a->ui;
 	if (!a->job_active) {
+		/* the memory line is tracer output: with the HUD (F12) only, never in the shipping chrome */
+		if (!a->hud) return;
 		SpillStats ss;
 		spill_stats(&ss);
 		char sb[96], rb[24], cb[24], db[24];
@@ -56,13 +58,19 @@ void gui_status_bar_real(App *a, Rect r) {
 	Session *s = &a->s;
 	fill_rect(&u->fb, r, u->t.chrome);
 	fill_rect(&u->fb, rect_make(r.x0, r.y0, r.x1, r.y0 + imax(1, S(u, 1))), u->t.separator);
-	int jobs_w = S(u, 190);
-	Rect jobs = rect_make(r.x1 - jobs_w, r.y0, r.x1 - S(u, 8), r.y1);
-	draw_job_strip(a, jobs);
-	Rect tb = rect_xywh(jobs.x0 - S(u, 80), (r.y0 + r.y1 - S(u, 18)) / 2, S(u, 74), S(u, 18));
-	if (ui_text_button(u, uid("st.tracejson", 0), tb, "Trace JSON", trace_capture_active(), true))
-		app_download_trace_json(a);
-	int right_end = tb.x0 - S(u, 8);
+	int right_end = r.x1 - S(u, 8);
+	if (a->job_active || a->hud) {
+		int jobs_w = S(u, 190);
+		Rect jobs = rect_make(r.x1 - jobs_w, r.y0, r.x1 - S(u, 8), r.y1);
+		draw_job_strip(a, jobs);
+		right_end = jobs.x0 - S(u, 8);
+		if (a->hud) { /* the trace export is tracer UI (F12), not part of the status bar */
+			Rect tb = rect_xywh(jobs.x0 - S(u, 80), (r.y0 + r.y1 - S(u, 18)) / 2, S(u, 74), S(u, 18));
+			if (ui_text_button(u, uid("st.tracejson", 0), tb, "Trace JSON", trace_capture_active(), true))
+				app_download_trace_json(a);
+			right_end = tb.x0 - S(u, 8);
+		}
+	}
 	if (!s->doc) {
 		draw_text(&u->fb, rect_make(r.x0 + S(u, 12), r.y0, right_end, r.y1), s->status, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
 		return;
@@ -72,6 +80,7 @@ void gui_status_bar_real(App *a, Rect r) {
 	Rect zf = rect_xywh(x, r.y0 + S(u, 2), S(u, 64), rect_h(r) - S(u, 4));
 	if (ui_number(u, uid("st.zoom", 0), zf, &zp, 1.0f, 6400.0f, 0.5f, "%", 1) == 2)
 		app_zoom_at(a, zp / 100.0, (a->canvas_r.x0 + a->canvas_r.x1) / 2, (a->canvas_r.y0 + a->canvas_r.y1) / 2, true);
+	ui_tip(u, ui_hover(u, zf), uid("st.zoom", 0), zf, "Zoom — drag, scroll, or click to type");
 	x = zf.x1 + S(u, 14);
 	char buf[160];
 	if (a->status_mode == 1) {
@@ -90,12 +99,14 @@ void gui_status_bar_real(App *a, Rect r) {
 		fmt_bytes(bd, sizeof bd, ss.scratch_used);
 		snprintf(buf, sizeof buf, "Scratch: %s (cache %s, peak %s, disk %s)", br, bc, bp, bd);
 	} else {
-		snprintf(buf, sizeof buf, "%d \xC3\x97 %d px \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 %dL",
-			s->doc->w, s->doc->h, mode_name(s->doc->mode), sample_name(s->doc->depth), s->doc->nlayers);
+		snprintf(buf, sizeof buf, "%d \xC3\x97 %d px \xC2\xB7 %s \xC2\xB7 %s \xC2\xB7 %d layer%s",
+			s->doc->w, s->doc->h, mode_name(s->doc->mode), sample_name(s->doc->depth),
+			s->doc->nlayers, s->doc->nlayers == 1 ? "" : "s");
 	}
 	int w = text_width(FONT_SMALL, buf);
 	Rect mr = rect_make(x, r.y0, x + w + S(u, 12), r.y1);
 	draw_text(&u->fb, mr, buf, FONT_SMALL, ui_hover(u, mr) ? u->t.text : u->t.text_dim, ALIGN_LEFT);
+	ui_tip(u, ui_hover(u, mr), uid("st.mode", 0), mr, "Click to cycle: Dimensions / Doc Size / Scratch");
 	if (ui_clicked(u, uid("st.mode", 0), mr)) a->status_mode = (a->status_mode + 1) % 3;
 	x = mr.x1 + S(u, 14);
 	if (rect_contains(a->canvas_r, u->mx, u->my)) {

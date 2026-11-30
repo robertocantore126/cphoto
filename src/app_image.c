@@ -51,7 +51,7 @@ static void open_canvas_size(App *a) {
 
 static Rect begin_modal_card(Ui *u, int w, int h, const char *title, int *y_out) {
 	Rect all = rect_make(0, 0, u->fb.w, u->fb.h);
-	fill_rect(&u->fb, all, rgba(0, 0, 0, 110));
+	fill_rect(&u->fb, all, rgba(0, 0, 0, 60)); /* light scrim: keep the document readable */
 	Rect c = rect_xywh((all.x1 - w) / 2, (all.y1 - h) / 2, w, h);
 	fill_rrect(&u->fb, rect_make(c.x0 + S(u, 3), c.y0 + S(u, 4), c.x1 + S(u, 3), c.y1 + S(u, 4)), u->t.radius * 2, rgba(0, 0, 0, 100));
 	fill_rrect(&u->fb, c, u->t.radius * 2, u->t.card);

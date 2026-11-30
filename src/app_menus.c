@@ -79,7 +79,7 @@ static const Menu MENUS[] = {
 		{ "Unsharp Mask...", "filter.unsharpMask", true }, { "Add Noise...", "filter.addNoise", true } } },
 	{ "View", { { "Zoom In", "view.zoomIn" }, { "Zoom Out", "view.zoomOut" }, { "Fit on Screen", "view.fit", true }, { "100%", "view.actual" } } },
 	{ "Window", { { "Color", "window.color" }, { "History", "window.history" }, { "Layers", "window.layers" }, { "Properties", "window.properties" },
-		{ "Pro (Dark)", "window.theme.pro", true }, { "Pro (Medium Gray)", "window.theme.proMedium" } } },
+		{ "Photo", "window.theme.photo", true }, { "Pro (Dark)", "window.theme.pro", true }, { "Pro (Medium Gray)", "window.theme.proMedium" } } },
 	{ "Help", { { "About cphoto", "help.about" } } },
 };
 

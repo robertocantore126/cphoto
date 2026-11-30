@@ -47,10 +47,37 @@ Tokens tokens_for(int theme) {
 		t.tab_strip = rgb(74, 74, 74);
 		t.row_selected = rgb(107, 107, 107);
 	}
+	if (theme == THEME_PHOTOPEA) {
+		/* Sampled from Photopea: bars and toolbar strip are #474747, canvas surround and dock
+		 * background #252525, panel bodies and dialogs #444444, inset input wells #252525,
+		 * active tool tile pressed dark #2C2C2C, active panel tab connected to #444444 body. */
+		t.chrome = rgb(71, 71, 71);
+		t.canvas = rgb(37, 37, 37);
+		t.dock = rgb(37, 37, 37);
+		t.card = rgb(68, 68, 68);
+		t.card_border = rgb(32, 32, 32);
+		t.field = rgb(37, 37, 37);
+		t.field_border = rgb(88, 88, 88);
+		t.hover = rgb(88, 88, 88);
+		t.pressed = rgb(51, 51, 51);
+		t.text = rgb(232, 232, 232);
+		t.text_dim = rgb(190, 190, 190);
+		t.text_faint = rgb(146, 146, 146);
+		t.icon = rgb(208, 208, 208);
+		t.accent = rgb(115, 92, 255);
+		t.accent_soft = rgb(44, 44, 44);
+		t.separator = rgb(28, 28, 28);
+		t.tab_strip = rgb(37, 37, 37);
+		t.row_selected = rgb(94, 94, 94);
+	}
 	return t;
 }
 
-const char *theme_label(int theme) { return theme == THEME_PRO_DARK ? "Pro (Dark)" : "Pro (Medium Gray)"; }
+const char *theme_label(int theme) {
+	if (theme == THEME_PRO_DARK) return "Pro (Dark)";
+	if (theme == THEME_PHOTOPEA) return "Photo";
+	return "Pro (Medium Gray)";
+}
 
 uint32_t uid(const char *s, int i) {
 	uint32_t h = 2166136261u;
@@ -156,6 +183,7 @@ void ui_begin(Ui *u) {
 	u->hot = 0;
 	u->cursor = NULL;
 	u->press_consumed = false;
+	u->tip_live = 0;
 	if (u->popup.kind != POPUP_NONE) popup_handle_input(u, &u->popup);
 }
 
@@ -481,11 +509,13 @@ int ui_slider(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float re
 	if (u->active == id && u->released) result = 2;
 	float cy = (r.y0 + r.y1) * 0.5f;
 	float kx = tx0 + fclamp((*v - lo) / (hi - lo), 0, 1) * (tx1 - tx0);
-	int th = imax(2, S(u, 3));
+	int th = imax(3, S(u, 4));
 	Rect track = rect_make((int)tx0, (int)(cy - th * 0.5f), (int)tx1, (int)(cy - th * 0.5f) + th);
 	bool off = u->disabled != 0;
-	fill_rrect(&u->fb, track, 2.0f * u->sc, u->t.field_border);
-	fill_rrect(&u->fb, rect_make(track.x0, track.y0, (int)kx, track.y1), 2.0f * u->sc, off ? u->t.field_border : u->t.text_dim);
+	fill_rrect(&u->fb, track, 2.0f * u->sc, u->t.field);
+	stroke_rrect(&u->fb, track, 2.0f * u->sc, 1.0f, u->t.separator);
+	if ((int)kx > track.x0 + 1)
+		fill_rrect(&u->fb, rect_make(track.x0, track.y0, (int)kx, track.y1), 2.0f * u->sc, off ? u->t.field_border : u->t.accent);
 	float kr = 6.0f * u->sc;
 	fill_circle(&u->fb, kx, cy + u->sc, kr + 0.5f * u->sc, rgba(0, 0, 0, 90));
 	fill_circle(&u->fb, kx, cy, kr, off ? u->t.text_faint : rgb(236, 236, 236));
@@ -535,9 +565,42 @@ bool ui_dropdown(Ui *u, uint32_t id, Rect r, const char **items, int n, int *sel
 
 void ui_tab(Ui *u, Rect r, const char *label, bool selected) {
 	Tokens *t = &u->t;
+	/* Selected tab matches the panel card fill so it connects seamlessly into the body below. */
 	if (selected) fill_rect(&u->fb, r, t->card);
 	if (u->disabled) { draw_text(&u->fb, r, label, FONT_BODY, t->text_faint, ALIGN_CENTER); return; }
 	draw_text(&u->fb, r, label, selected ? FONT_MEDIUM : FONT_BODY, selected ? t->text : t->text_faint, ALIGN_CENTER);
+}
+
+/* ---- tooltips: the delayed label the reference editor shows on hover ---- */
+
+void ui_tip(Ui *u, bool hovered, uint32_t id, Rect anchor, const char *text) {
+	if (!hovered || !id || !text || !text[0]) return;
+	u->tip_live = 1;
+	if (u->tip_cand != id) {
+		u->tip_cand = id;
+		u->tip_since = now_ms();
+		snprintf(u->tip_text, sizeof u->tip_text, "%s", text);
+	}
+	u->tip_anchor = anchor;
+}
+
+bool ui_draw_tip(Ui *u) {
+	uint32_t was = u->tip_shown;
+	if (!u->tip_live) { u->tip_cand = 0; u->tip_shown = 0; return was != 0; }
+	if (!u->tip_shown && u->tip_cand && now_ms() - u->tip_since >= UI_TIP_DELAY_MS) u->tip_shown = u->tip_cand;
+	if (!u->tip_shown) return false;
+	int tw = text_width(FONT_BODY, u->tip_text) + S(u, 16), th = S(u, 22);
+	int x = u->tip_anchor.x0, y = u->tip_anchor.y1 + S(u, 6);
+	if (x + tw > u->fb.w - S(u, 4)) x = u->fb.w - S(u, 4) - tw;
+	if (x < S(u, 4)) x = S(u, 4);
+	if (y + th > u->fb.h - S(u, 4)) y = u->tip_anchor.y0 - S(u, 6) - th;
+	if (y < S(u, 4)) y = S(u, 4);
+	Rect r = rect_xywh(x, y, tw, th);
+	fill_rrect(&u->fb, rect_make(r.x0 + 1, r.y0 + 2, r.x1 + 2, r.y1 + 3), u->t.radius_sm, rgba(0, 0, 0, 90));
+	fill_rrect(&u->fb, r, u->t.radius_sm, u->t.tab_strip);
+	stroke_rrect(&u->fb, r, u->t.radius_sm, fmax2(1.0f, u->sc), u->t.field_border);
+	draw_text(&u->fb, r, u->tip_text, FONT_BODY, u->t.text, ALIGN_CENTER);
+	return was != u->tip_shown;
 }
 
 void ui_separator_v(Ui *u, int x, int y0, int y1) {

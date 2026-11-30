@@ -8,15 +8,17 @@
 
 enum { G_COLOR, G_PROPS, G_CHARACTER, G_NAVIGATOR, G_HISTORY, G_LAYERS, G_BRUSHES, G_COUNT };
 
-typedef struct { const char *id, *label; } DockTab;
+typedef struct { const char *id, *label, *icon; } DockTab;
+/* `icon` names a Lucide glyph: the collapsed panel header shows it before the label, as the
+ * reference editor's do. */
 static const DockTab TABS[] = {
-	{ "color", "Color" }, { "swatches", "Swatches" }, { "gradients", "Gradients" }, { "patterns", "Patterns" },
-	{ "properties", "Properties" }, { "adjustments", "Adjustments" },
-	{ "character", "Character" }, { "paragraph", "Paragraph" },
-	{ "navigator", "Navigator" }, { "histogram", "Histogram" }, { "info", "Info" },
-	{ "history", "History" }, { "actions", "Actions" }, { "layerComps", "Layer Comps" },
-	{ "layers", "Layers" }, { "channels", "Channels" }, { "paths", "Paths" },
-	{ "brushes", "Brushes" },
+	{ "color", "Color", "palette" }, { "swatches", "Swatches", "swatch-book" }, { "gradients", "Gradients", "gradient" }, { "patterns", "Patterns", "grid-3x3" },
+	{ "properties", "Properties", "sliders-horizontal" }, { "adjustments", "Adjustments", "adjustment-layer" },
+	{ "character", "Character", "type" }, { "paragraph", "Paragraph", "align-left" },
+	{ "navigator", "Navigator", "compass" }, { "histogram", "Histogram", "gauge" }, { "info", "Info", "info" },
+	{ "history", "History", "clock" }, { "actions", "Actions", "play" }, { "layerComps", "Layer Comps", "layers" },
+	{ "layers", "Layers", "layers" }, { "channels", "Channels", "circle-dot" }, { "paths", "Paths", "pen-tool" },
+	{ "brushes", "Brushes", "brush" },
 };
 #define NTABS ((int)(sizeof TABS / sizeof TABS[0]))
 
@@ -33,6 +35,7 @@ static const DockGroup GROUPS[] = {
 
 static int g_h[G_COUNT];
 static int g_resize = -1;
+static int g_resize_h0;
 static uint32_t g_edge_id;
 
 static bool *group_flag(App *a, int g) {
@@ -90,19 +93,26 @@ static int group_tab(App *a, int g) {
 /* The group's header: its tabs, the panel menu, and the collapse chevron. */
 static Rect draw_header(App *a, Rect r, int g) {
 	Ui *u = &a->ui;
-	Rect h = rect_make(r.x0, r.y0, r.x1, r.y0 + S(u, 28));
+	Rect h = rect_make(r.x0, r.y0, r.x1, r.y0 + S(u, 26)); /* 26 px: the reference panel header */
 	fill_rect(&u->fb, h, u->t.tab_strip);
+	Rect menu = rect_xywh(h.x1 - S(u, 44), h.y0 + S(u, 6), S(u, 16), S(u, 14));
+	Rect chev = rect_xywh(h.x1 - S(u, 24), h.y0 + S(u, 6), S(u, 14), S(u, 14));
+	Rect tab_clip = rect_make(h.x0, h.y0, menu.x0 - S(u, 2), h.y1);
+	fb_set_clip(&u->fb, tab_clip);
 	int x = h.x0;
 	int *sel = group_sel(a, g);
 	for (int i = 0; i < GROUPS[g].count; i++) {
 		int tab = GROUPS[g].first + i;
-		int w = text_width(FONT_MEDIUM, TABS[tab].label) + S(u, 24);
-		ui_tab(u, rect_make(x, h.y0, x + w, h.y1), TABS[tab].label, i == *sel);
-		if (ui_clicked(u, uid("docktab", tab), rect_make(x, h.y0, x + w, h.y1))) *sel = i;
+		int w = text_width(FONT_MEDIUM, TABS[tab].label) + S(u, 14);
+		Rect tr = rect_make(x, h.y0, x + w, h.y1);
+		ui_tab(u, tr, TABS[tab].label, i == *sel);
+		if (rect_contains(tab_clip, u->mx, u->my)) {
+			if (ui_clicked(u, uid("docktab", tab), tr)) *sel = i;
+			if (ui_hover(u, tr)) ui_tip(u, true, uid("docktab", tab), tr, TABS[tab].label);
+		}
 		x += w;
 	}
-	Rect menu = rect_xywh(h.x1 - S(u, 44), h.y0 + S(u, 7), S(u, 16), S(u, 14));
-	Rect chev = rect_xywh(h.x1 - S(u, 24), h.y0 + S(u, 7), S(u, 14), S(u, 14));
+	fb_reset_clip(&u->fb);
 	ui_icon(u, "ellipsis", (menu.x0 + menu.x1) / 2, (menu.y0 + menu.y1) / 2, S(u, 14), u->t.text_faint);
 	if (u->pressed && !u->press_consumed && rect_contains(menu, u->mx, u->my)) {
 		ui_open_popup(u, POPUP_DROPDOWN, uid("dockmenu", g), menu);
@@ -119,7 +129,7 @@ static Rect draw_header(App *a, Rect r, int g) {
 /* The height of a group, and the border under it that resizes it. */
 static int group_height(App *a, int g, int y, int bottom) {
 	Ui *u = &a->ui;
-	if (!*group_flag(a, g)) return S(u, 28);
+	if (!*group_flag(a, g)) return S(u, 26);
 	int h = imax(S(u, 60), g_h[g]);
 	if (y + h > bottom) h = imax(S(u, 60), bottom - y);
 	return h;
@@ -131,10 +141,11 @@ static void group_resize_edge(App *a, int g, int x0, int x1, int y, int h) {
 	Rect edge = rect_make(x0, y + h - S(u, 2), x1, y + h + S(u, 3));
 	if (u->pressed && !u->press_consumed && rect_contains(edge, u->mx, u->my)) {
 		g_resize = g;
+		g_resize_h0 = h;
 		g_edge_id = id;
 		u->press_consumed = true;
 	}
-	if (g_resize == g && u->down) g_h[g] = imax(S(u, 60), y + (u->my - u->press_y) + h - y);
+	if (g_resize == g && u->down) g_h[g] = imax(S(u, 60), g_resize_h0 + (u->my - u->press_y));
 	if (g_resize == g && u->released) g_resize = -1;
 	if (ui_hover(u, edge)) u->cursor = IDC_SIZENS;
 }
@@ -142,19 +153,22 @@ static void group_resize_edge(App *a, int g, int x0, int x1, int y, int h) {
 /* The rail: six buttons in dock.rs order, each toggling its group. */
 static void draw_rail(App *a, Rect strip) {
 	Ui *u = &a->ui;
-	fill_rect(&u->fb, strip, u->t.chrome);
+	fill_rect(&u->fb, strip, u->t.dock);
 	fill_rect(&u->fb, rect_make(strip.x0, strip.y0, strip.x0 + imax(1, S(u, 1)), strip.y1), u->t.separator);
 	int order[] = { G_PROPS, G_NAVIGATOR, G_COLOR, G_LAYERS, G_HISTORY, G_BRUSHES };
-	int y = strip.y0 + S(u, 8);
+	int bw = S(u, 22);
+	int y = strip.y0 + S(u, 6);
 	for (int i = 0; i < 6; i++) {
 		int g = order[i];
-		Rect r = rect_xywh(strip.x0 + (rect_w(strip) - S(u, 30)) / 2, y, S(u, 30), S(u, 30));
-		/* a rail button's "on" is a quiet fill, as rail_button in icons.rs */
+		Rect r = rect_xywh(strip.x0 + (rect_w(strip) - bw) / 2, y, bw, bw);
 		bool on = *group_flag(a, g);
-		if (on) { fill_rrect(&u->fb, r, u->t.radius_sm, u->t.card); stroke_rrect(&u->fb, r, u->t.radius_sm, 1, u->t.card_border); }
+		if (on) fill_rrect(&u->fb, r, u->t.radius_sm, u->t.card);
 		if (ui_icon_button(u, uid("strip", g), r, GROUPS[g].rail, false, true)) *group_flag(a, g) = !*group_flag(a, g);
-		if (ui_hover(u, r)) snprintf(a->s.status, sizeof a->s.status, "%s", GROUPS[g].tip);
-		y += S(u, 36);
+		if (ui_hover(u, r)) {
+			snprintf(a->s.status, sizeof a->s.status, "%s", GROUPS[g].tip);
+			ui_tip(u, true, uid("strip", g), r, GROUPS[g].tip);
+		}
+		y += S(u, 34);
 	}
 }
 
@@ -170,10 +184,10 @@ void gui_dock(App *a, Rect strip, Rect dock) {
 	int y = dock.y0, gap = S(u, 2);
 	for (int g = 0; g < G_COUNT; g++) {
 		bool open = *group_flag(a, g);
-		int h = open ? group_height(a, g, y, dock.y1) : S(u, 28);
+		int h = open ? group_height(a, g, y, dock.y1) : S(u, 26);
 		if (open && g == G_LAYERS) { /* Layers takes what the groups under it leave, as Photoshop's does */
 			int below = 0;
-			for (int k = g + 1; k < G_COUNT; k++) below += (*group_flag(a, k) ? imax(S(u, 60), g_h[k]) : S(u, 28)) + gap;
+			for (int k = g + 1; k < G_COUNT; k++) below += (*group_flag(a, k) ? imax(S(u, 60), g_h[k]) : S(u, 26)) + gap;
 			h = imax(h, dock.y1 - y - below);
 		}
 		if (y + h > dock.y1) h = dock.y1 - y;
@@ -183,15 +197,23 @@ void gui_dock(App *a, Rect strip, Rect dock) {
 		if (open) {
 			fill_rect(&u->fb, r, u->t.card);
 			Rect body = draw_header(a, r, g);
-			draw_body(a, group_tab(a, g), body);
+			if (rect_h(body) > S(u, 4)) {
+				fb_set_clip(&u->fb, body);
+				draw_body(a, group_tab(a, g), body);
+				fb_reset_clip(&u->fb);
+			}
 			stroke_rrect(&u->fb, r, 0, 1, u->t.card_border);
 		} else {
-			fill_rect(&u->fb, r, u->t.card);
-			Rect h2 = rect_make(r.x0, r.y0, r.x1, r.y1);
-			draw_text(&u->fb, rect_make(h2.x0 + S(u, 10), h2.y0, h2.x1 - S(u, 40), h2.y1), TABS[group_tab(a, g)].label,
-				FONT_MEDIUM, u->t.text_dim, ALIGN_LEFT);
-			if (ui_icon_button(u, uid("dockchev", g), rect_xywh(h2.x1 - S(u, 24), h2.y0 + S(u, 7), S(u, 14), S(u, 14)),
-				"chevron-right", false, true)) *group_flag(a, g) = true;
+			bool hov = ui_hover(u, r);
+			fill_rect(&u->fb, r, hov ? u->t.hover : u->t.tab_strip);
+			const char *ic = TABS[group_tab(a, g)].icon;
+			if (ic) ui_icon(u, ic, r.x0 + S(u, 15), (r.y0 + r.y1) / 2, S(u, 13), u->t.icon);
+			draw_text(&u->fb, rect_make(r.x0 + S(u, 28), r.y0, r.x1 - S(u, 36), r.y1), TABS[group_tab(a, g)].label,
+				FONT_MEDIUM, hov ? u->t.text : u->t.text_dim, ALIGN_LEFT);
+			ui_icon(u, "chevron-right", r.x1 - S(u, 17), (r.y0 + r.y1) / 2, S(u, 13), u->t.text_dim);
+			if (hov) ui_tip(u, true, uid("dockgroup", g), r, TABS[group_tab(a, g)].label);
+			if (ui_clicked(u, uid("dockhdr", g), r)) *group_flag(a, g) = true;
+			stroke_rrect(&u->fb, r, 0, 1, u->t.card_border);
 		}
 		y += h + gap;
 	}
@@ -201,7 +223,7 @@ void gui_dock(App *a, Rect strip, Rect dock) {
 bool gui_dock_command(App *a, const char *id) {
 	if (strncmp(id, "window.", 7) != 0) return false;
 	const char *name = id + 7;
-	if (!strcmp(name, "theme.pro") || !strcmp(name, "theme.proMedium")) return false;
+	if (!strcmp(name, "theme.photo") || !strcmp(name, "theme.pro") || !strcmp(name, "theme.proMedium")) return false;
 	const char *gname[] = { "color", "properties", "character", "navigator", "history", "layers", "brushes" };
 	for (int g = 0; g < G_COUNT; g++)
 		if (!strcmp(name, gname[g])) {

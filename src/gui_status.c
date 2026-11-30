@@ -63,7 +63,8 @@ void gui_status_bar(App *a, Rect r) {
 void gui_doc_tab(App *a, Rect r) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
-	fill_rect(&u->fb, r, u->t.chrome);
+	/* 1:1 reference: the tab strip is dark and only the tab chip is light */
+	fill_rect(&u->fb, r, u->t.tab_strip);
 	if (!s->doc) return;
 	const Layer *l = doc_active(s->doc);
 	char t[400];
@@ -72,10 +73,11 @@ void gui_doc_tab(App *a, Rect r) {
 		s->doc->depth == SAMPLE_U8 ? 8 : s->doc->depth == SAMPLE_U16 ? 16 : 32, s->modified ? "*" : "");
 	int w = imin(text_width(FONT_BODY, t) + S(u, 46), rect_w(r));
 	Rect tab = rect_make(r.x0, r.y0, r.x0 + w, r.y1);
-	fill_rect(&u->fb, tab, u->t.canvas);
-	Rect x = rect_xywh(tab.x0 + S(u, 6), tab.y0 + (rect_h(tab) - S(u, 20)) / 2, S(u, 20), S(u, 20));
+	fill_rect(&u->fb, tab, u->t.chrome);
+	Rect x = rect_xywh(tab.x1 - S(u, 24), tab.y0 + (rect_h(tab) - S(u, 18)) / 2, S(u, 18), S(u, 18));
 	if (ui_icon_button(u, uid("tab.close", 0), x, "x", false, true)) app_command(a, "file.close");
-	draw_text(&u->fb, rect_make(x.x1 + S(u, 6), tab.y0, tab.x1 - S(u, 8), tab.y1), t, FONT_BODY, u->t.text, ALIGN_LEFT);
+	ui_tip(u, ui_hover(u, x), uid("tab.close", 0), x, "Close (Ctrl+W)");
+	draw_text(&u->fb, rect_make(tab.x0 + S(u, 10), tab.y0, x.x0 - S(u, 4), tab.y1), t, FONT_BODY, u->t.text, ALIGN_LEFT);
 }
 
 void gui_start_screen(App *a, Rect r) {

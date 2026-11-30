@@ -12,7 +12,7 @@ typedef struct {
 	float radius_sm, radius;
 } Tokens;
 
-enum { THEME_PRO_DARK, THEME_PRO_MEDIUM, THEME_COUNT };
+enum { THEME_PRO_DARK, THEME_PRO_MEDIUM, THEME_PHOTOPEA, THEME_COUNT };
 Tokens tokens_for(int theme);
 const char *theme_label(int theme);
 
@@ -67,7 +67,21 @@ typedef struct {
 	int off_depth;
 	wchar_t asset_dir[MAX_PATH];
 	LPCWSTR cursor;
+	/* tooltips: the label a control shows once the pointer rests on it */
+	uint32_t tip_cand, tip_shown;
+	Rect tip_anchor;
+	char tip_text[96];
+	double tip_since;
+	int tip_live;      /* some control asked for a tip this frame */
 } Ui;
+
+/* A control's tooltip: hovered, the control's id (so moving between controls restarts the delay),
+ * the rect the label hangs from, and its text. The label appears after UI_TIP_DELAY_MS, as the
+ * reference editor's do. */
+#define UI_TIP_DELAY_MS 450.0
+void ui_tip(Ui *u, bool hovered, uint32_t id, Rect anchor, const char *text);
+/* Draws the pending label; true when what is on screen changed, so the caller repaints the chrome. */
+bool ui_draw_tip(Ui *u);
 
 static inline int S(Ui *u, float v) { return (int)lroundf(v * u->sc); }
 uint32_t uid(const char *s, int i);

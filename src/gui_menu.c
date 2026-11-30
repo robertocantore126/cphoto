@@ -25,6 +25,7 @@ static const char *const MENU_TITLES[] = { "File", "Edit", "Image", "Layer", "Ty
 /* Entries PhotoCraft adds outside its catalogue: cphoto's themes, the panels the dock gained, Help. */
 typedef struct { const char *path, *label, *shortcut, *id; } MenuExtra;
 static const MenuExtra MENU_EXTRA[] = {
+	{ "Window", "Photo", "", "window.theme.photo" },
 	{ "Window", "Pro (Dark)", "", "window.theme.pro" },
 	{ "Window", "Pro (Medium Gray)", "", "window.theme.proMedium" },
 	{ "Window", "Character", "", "window.character" },
@@ -236,6 +237,7 @@ static bool row_enabled(App *a, const MenuRow *r, const char *parent) {
 
 static bool menu_checked(App *a, const char *id) {
 	const char *real = gui_alias(id ? id : "");
+	if (!strcmp(real, "window.theme.photo")) return a->theme == THEME_PHOTOPEA;
 	if (!strcmp(real, "window.theme.pro")) return a->theme == THEME_PRO_DARK;
 	if (!strcmp(real, "window.theme.proMedium")) return a->theme == THEME_PRO_MEDIUM;
 	if (!strcmp(real, "window.color")) return a->show_color;

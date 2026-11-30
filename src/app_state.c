@@ -106,7 +106,8 @@ bool app_wants_ticks(App *a) {
 	if (s->doc && (s->doc->has_selection || s->dragging || s->poly_active ||
 		(!a->gpu_canvas_active && (cache_bg_pending(&s->cache) || cache_refine_pending(&s->cache))) ||
 		compose_gpu_view_pending(&s->cache))) return true;
-	return a->ui_hold || a->thumbs_pending || a->job_active || app_transform_busy(a) || app_type_editing();
+	return a->ui_hold || a->thumbs_pending || a->job_active || app_transform_busy(a) || app_type_editing() ||
+		(a->ui.tip_live && a->ui.tip_shown != a->ui.tip_cand);
 }
 
 /* ---------------- chrome redraw ---------------- */
