@@ -251,7 +251,17 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, flo
 	if (rect_is_empty(job.r)) return job.r;
 	int ctx0 = (job.r.x0 - s->clip.x0) / COV_TILE, cty0 = (job.r.y0 - s->clip.y0) / COV_TILE;
 	int ctx1 = (job.r.x1 - 1 - s->clip.x0) / COV_TILE, cty1 = (job.r.y1 - 1 - s->clip.y0) / COV_TILE;
-	for (int ty = cty0; ty <= cty1; ty++) for (int tx = ctx0; tx <= ctx1; tx++) cov_tile(s, tx, ty, true);
+	/* only the coverage tiles the dab's disc reaches (an ellipse lies inside it too, 4x4 subsamples
+	 * within 0.53 px of it): the corners of a big round dab's square cover none */
+	float lim = job.prof.reach + 1.5f;
+	for (int ty = cty0; ty <= cty1; ty++) for (int tx = ctx0; tx <= ctx1; tx++) {
+		if (!job.aliased) {
+			float bx0 = (float)(s->clip.x0 + tx * COV_TILE), by0 = (float)(s->clip.y0 + ty * COV_TILE);
+			float nx = fclamp(job.cx, bx0, bx0 + COV_TILE) - job.cx, ny = fclamp(job.cy, by0, by0 + COV_TILE) - job.cy;
+			if (nx * nx + ny * ny > lim * lim) continue;
+		}
+		cov_tile(s, tx, ty, true);
+	}
 	int nb = (rect_h(job.r) + DAB_BAND - 1) / DAB_BAND;
 	if (rect_h(job.r) >= 48) par_for(nb, dab_rows_worker, &job);
 	else for (int b = 0; b < nb; b++) dab_rows_worker(&job, b);

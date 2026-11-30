@@ -627,6 +627,10 @@ int doc_insert_above_active(Document *d, Layer *l) {
 		pid = d->layers[pg]->parent_id;
 	}
 	l->parent_id = pid;
+	/* Photoshop: a layer made inside a clipping group (under a clipped layer) joins it; unclipped it
+	 * would become the base of the layers above and hide them */
+	if (l->kind != LAYER_GROUP && ins < d->nlayers && d->layers[ins]->clipped && d->layers[ins]->parent_id == pid)
+		l->clipped = true;
 	return doc_insert_layer(d, ins, l);
 }
 

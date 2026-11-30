@@ -56,9 +56,11 @@ bool engine_transform_layer_locked(const Document *d, int idx) {
 	if (doc_layer_locked_all(d, idx)) return true;
 	if (l->is_background) return false;
 	if (doc_layer_locked_position(d, idx)) return true;
+	/* only a pixel lock the user set (on the layer or a group above it) stops a transform:
+	 * doc_layer_locked_pixels also counts text, shapes and smart objects as unpaintable, and
+	 * those are exactly the layers a transform keeps editable */
 	bool has_px = (l->kind == LAYER_RASTER || l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE);
-	if (has_px && doc_layer_locked_pixels(d, idx)) return true;
-	return false;
+	return has_px && doc_layer_effective_locks(d, idx).pixels;
 }
 
 bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {

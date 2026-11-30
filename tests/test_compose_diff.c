@@ -268,10 +268,12 @@ static void group_checks(void) {
 	/* the list: a new top layer dropped right under the open group's row joins it */
 	d = g_s.doc;
 	layer_select(&g_s, d->nlayers - 1);
+	doc_layer_mut(d, d->nlayers - 1)->expanded = false; /* an open group would take the new layer in */
 	cmd_run(&g_s, "layer.new");
 	d = g_s.doc;
 	int top = d->nlayers - 1;
 	gi = top - 1;
+	doc_layer_mut(d, gi)->expanded = true;
 	uint64_t gid = d->layers[gi]->id, nid = d->layers[top]->id;
 	layer_reorder(&g_s, top, gi); /* lands at gi, the group's row right above it */
 	step("drop into open group");
@@ -522,6 +524,7 @@ static void progressive_checks(void) {
 static void stroke_backdrop_checks(void) {
 	/* a new top-level layer at the top of at least 20: the stroke backdrop starts at index 16 */
 	layer_select(&g_s, g_s.doc->nlayers - 1);
+	doc_layer_mut(g_s.doc, g_s.doc->nlayers - 1)->expanded = false; /* an open group would take them in */
 	do cmd_run(&g_s, "layer.new"); while (g_s.doc->nlayers < 20);
 	settle();
 	session_set_tool(&g_s, TOOL_BRUSH);

@@ -165,6 +165,8 @@ static void fix_group_block(Session *s, int first, int last, int g) {
 	int gi = layer_group_selected(s);
 	if (gi < 0) return;
 	if (g % 3 == 2) { layer_set_blend(s, gi, BLEND_NORMAL); layer_set_opacity(s, gi, 0.8f, true); }
+	/* closed, so the next items go above the group, not into it (a new layer joins an open group) */
+	doc_layer_mut(s->doc, gi)->expanded = false;
 	layer_select(s, gi);
 }
 

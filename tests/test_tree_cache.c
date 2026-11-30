@@ -63,6 +63,7 @@ int main(void) {
 	int gA = layer_group_selected(&s);
 	doc_layer_mut(s.doc, gA)->blend = BLEND_NORMAL;
 	doc_layer_mut(s.doc, gA)->opacity = 0.9f;
+	doc_layer_mut(s.doc, gA)->expanded = false; /* the next layers go above it, not into it */
 
 	/* Isolated group B (Normal blend, 3 layers inside: bottom, mid, top) */
 	for (int k = 0; k < 3; k++) {
@@ -79,6 +80,7 @@ int main(void) {
 
 	/* Top-level layer above both groups */
 	s.doc->active = s.doc->nlayers - 1;
+	doc_layer_mut(s.doc, s.doc->active)->expanded = false; /* an open group would take the new layer in */
 	cmd_run(&s, "layer.new");
 	stroke(&s, 20, 400, 480, 440, 0.1f, 0.1f, 0.8f);
 

@@ -77,8 +77,8 @@ static void remember_recent(int w, int h, int dpi) {
 }
 
 static void create_doc_now(App *a) {
-	int w = (int)fmaxf(1.0f, fminf(16384.0f, a->new_w));
-	int h = (int)fmaxf(1.0f, fminf(16384.0f, a->new_h));
+	int w = (int)fmaxf(1.0f, fminf(30000.0f, a->new_w));
+	int h = (int)fmaxf(1.0f, fminf(30000.0f, a->new_h));
 	int dpi = (int)(a->new_dpi > 0.0f ? a->new_dpi : 72.0f);
 	remember_recent(w, h, dpi);
 	const char *doc_name = g_name[0] ? g_name : "New Project";
@@ -210,7 +210,7 @@ static void draw_right_form(App *a, Rect right, int *action) {
 	y += step;
 
 	draw_text(&u->fb, rect_xywh(right.x0, y, lw, rh), "Width:", FONT_BODY, t->text_dim, ALIGN_LEFT);
-	ui_number(u, uid("new.w", 0), rect_xywh(right.x0 + lw, y, num_w, rh), &a->new_w, 1, 16384, 4, " px", 0);
+	ui_number(u, uid("new.w", 0), rect_xywh(right.x0 + lw, y, num_w, rh), &a->new_w, 1, 30000, 4, " px", 0);
 	Rect swap_r = rect_xywh(right.x1 - rh, y, rh, rh);
 	if (ui_icon_button(u, uid("new.swap", 0), swap_r, "arrow-left-right", false, true)) {
 		float tmp = a->new_w; a->new_w = a->new_h; a->new_h = tmp;
@@ -219,7 +219,7 @@ static void draw_right_form(App *a, Rect right, int *action) {
 	y += step;
 
 	draw_text(&u->fb, rect_xywh(right.x0, y, lw, rh), "Height:", FONT_BODY, t->text_dim, ALIGN_LEFT);
-	ui_number(u, uid("new.h", 0), rect_xywh(right.x0 + lw, y, num_w, rh), &a->new_h, 1, 16384, 4, " px", 0);
+	ui_number(u, uid("new.h", 0), rect_xywh(right.x0 + lw, y, num_w, rh), &a->new_h, 1, 30000, 4, " px", 0);
 	y += step;
 
 	draw_text(&u->fb, rect_xywh(right.x0, y, lw, rh), "DPI:", FONT_BODY, t->text_dim, ALIGN_LEFT);

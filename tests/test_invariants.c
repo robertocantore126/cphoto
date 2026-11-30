@@ -25,7 +25,9 @@
 #include "plat.h"
 #include "plat_dwrite_win32.h"
 #include "trace/trace.h"
+#include <math.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #define W 160
@@ -131,7 +133,14 @@ static long long stale_bytes(void) {
 	compose_ref_region(g_s.doc, rect_make(0, 0, w, h), 0, fbuf);
 	compose_store_premul_rgba8(fresh, w, 0, 0, w, h, fbuf);
 	long long diff = 0;
-	for (size_t i = 0; i < n; i++) diff += g_s.cache.lvl[0][i] != fresh[i];
+	for (size_t i = 0; i < n; i++) {
+		if (g_s.cache.lvl[0][i] == fresh[i]) continue;
+		/* a rounding tie is no staleness: the reference landing on k + 0.5 (59.500004 for blue over
+		 * white in a 0.85 group) rounds either way by float order alone; anything else counts */
+		float a = fclamp(fbuf[i | 3], 0.0f, 1.0f), v = fclamp(fbuf[i], 0.0f, 1.0f) * ((i & 3) == 3 ? 1.0f : a) * 255.0f;
+		bool tie = abs((int)g_s.cache.lvl[0][i] - (int)fresh[i]) == 1 && fabsf(v - floorf(v) - 0.5f) < 1e-3f;
+		diff += !tie;
+	}
 	xfree(fresh);
 	xfree(fbuf);
 	return diff;
