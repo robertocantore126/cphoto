@@ -529,12 +529,7 @@ void app_command(App *a, const char *raw) {
 			L"About cphoto", MB_OK | MB_ICONINFORMATION);
 	else if (!strcmp(id, "file.exit")) PostMessageW(a->hwnd, WM_CLOSE, 0, 0);
 	else if (!strcmp(id, "layer.new")) {
-		if (s->doc) {
-			a->dialog = DLG_NEW_LAYER;
-			a->dlg_readonly = false;
-			snprintf(a->layer_name, sizeof a->layer_name, "Layer %d", s->doc->nlayers + 1);
-			a->ui.focus = 0;
-		}
+		if (s->doc) cmd_run(s, "layer.new");
 	}
 	else if (!strcmp(id, "layer.style.blending")) {
 		if (s->doc) app_open_fx_dialog(a, s->doc->active, -1);

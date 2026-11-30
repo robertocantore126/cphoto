@@ -258,12 +258,8 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	bool hov = ui_hover(u, row) && rect_contains(list, u->mx, u->my);
 	bool anc_vis = g_anc_vis ? g_anc_vis[i] : true;
 	bool sel = layer_is_selected(d, i);
-	if (sel) {
-		fill_rect(&u->fb, row, u->t.row_selected);
-		fill_rect(&u->fb, rect_make(row.x0, row.y0, row.x0 + imax(2, S(u, 2)), row.y1), u->t.accent);
-	} else if (hov) {
-		fill_rect(&u->fb, row, u->t.hover);
-	}
+	if (sel) fill_rect(&u->fb, row, u->t.row_selected);
+	else if (hov) fill_rect(&u->fb, row, u->t.hover);
 	if (a->fx_drag_src >= 0 && hov && i != a->fx_drag_src &&
 		(l->kind == LAYER_RASTER || (l->kind == LAYER_SMART)) && !doc_layer_locked_all(d, i)) {
 		stroke_rrect(&u->fb, row, 0, 1.5f, u->t.accent);
@@ -457,25 +453,6 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 	if (res) layer_set_fill(s, d->active, fl / 100, res == 2 || !u->down);
 	ui_disabled_pop(u);
 	y += fh + S(u, 8);
-	{
-		static const char *const flbls[4] = { "All", "Px", "Adj", "Grp" };
-		static const char *const ftips[4] = { "Show all layers", "Filter pixel layers", "Filter adjustment layers", "Filter groups" };
-		int fw = (rect_w(body) - pad * 2 - S(u, 12)) / 4;
-		for (int f = 0; f < 4; f++) {
-			Rect fr = rect_xywh(body.x0 + pad + f * (fw + S(u, 4)), y, fw, S(u, 20));
-			bool active_f = a->layer_filter == f, fhov = ui_hover(u, fr);
-			uint32_t fid = uid("lp.flt", f);
-			fill_rrect(&u->fb, fr, u->t.radius_sm, active_f ? u->t.row_selected : (fhov ? u->t.hover : u->t.field));
-			stroke_rrect(&u->fb, fr, u->t.radius_sm, 1.0f, active_f ? u->t.field_border : u->t.card_border);
-			draw_text(&u->fb, fr, flbls[f], active_f ? FONT_MEDIUM : FONT_BODY, active_f ? u->t.text : u->t.text_dim, ALIGN_CENTER);
-			ui_tip(u, fhov, fid, fr, ftips[f]);
-			if (ui_clicked(u, fid, fr)) {
-				a->layer_filter = f;
-				g_vis_valid = false;
-			}
-		}
-		y += S(u, 26);
-	}
 	fill_rect(&u->fb, rect_make(body.x0, y - 1, body.x1, y), u->t.separator);
 }
 
@@ -487,7 +464,6 @@ static void layers_footer(App *a, Rect ft, int footer_h) {
 	struct { const char *icon, *cmd, *tip; } btns[] = {
 		{ "clip-below", "layer.clippingMask", "Clipping Mask" },
 		{ "folder-plus", "layer.new.group", "New Group" },
-		{ "copy", "layer.duplicate", "Duplicate Layer (Ctrl+J)" },
 		{ "square-plus", "layer.new", "New Layer (Shift+Ctrl+N)" },
 		{ "trash", "layer.delete", "Delete Layer" },
 	};
@@ -523,8 +499,9 @@ void gui_panel_layers(App *a, Rect body) {
 	Document *d = s->doc;
 	if (!d) return;
 	int pad = S(u, 8), fh = S(u, 24);
+	a->layer_filter = 0;
 	layers_header(a, body, pad, fh);
-	int y = body.y0 + pad + 2 * (fh + S(u, 6)) + S(u, 2) + (true ? S(u, 26) : 0);
+	int y = body.y0 + pad + 2 * (fh + S(u, 6)) + S(u, 2);
 	int footer_h = S(u, 32);
 	Rect list = rect_make(body.x0, y, body.x1, body.y1 - footer_h);
 	int rh = S(u, LAYER_ROW_H), srh = S(u, LAYER_SUBROW_H);

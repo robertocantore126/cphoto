@@ -281,7 +281,7 @@ bool app_extra_command(App *a, const char *id) {
 		return true;
 	}
 	if (!strcmp(id, "layer.new.group")) {
-		if (a->s.doc) { a->dialog = 18; a->dlg_readonly = false; a->ui.focus = 0; }
+		if (a->s.doc) layer_new_group(&a->s, NULL, BLEND_PASS_THROUGH, 1.0f, false);
 		return true;
 	}
 	if (!strcmp(id, "layer.layerStyle.globalLight")) {
@@ -293,15 +293,24 @@ bool app_extra_command(App *a, const char *id) {
 		return true;
 	}
 	if (!strcmp(id, "layer.newFillLayer.solidColor")) {
-		if (a->s.doc) { a->dialog = 19; a->dlg_readonly = false; a->ui.focus = 0; }
+		if (a->s.doc) {
+			layer_new_fill(&a->s, FILL_SOLID, a->s.fg, NULL, 0, 1.0f, 0.0f);
+			a->show_props = true; a->props_tab = 0; a->props_scroll = 0;
+		}
 		return true;
 	}
 	if (!strcmp(id, "layer.newFillLayer.gradient")) {
-		if (a->s.doc) app_open_tone_dialog(a, 23);
+		if (a->s.doc) {
+			layer_new_fill(&a->s, FILL_GRADIENT, a->s.fg, NULL, 0, 1.0f, 0.0f);
+			a->show_props = true; a->props_tab = 0; a->props_scroll = 0;
+		}
 		return true;
 	}
 	if (!strcmp(id, "layer.newFillLayer.pattern")) {
-		if (a->s.doc) { a->dialog = 20; a->dlg_readonly = false; a->ui.focus = 0; }
+		if (a->s.doc) {
+			layer_new_fill(&a->s, FILL_PATTERN, a->s.fg, NULL, 0, 1.0f, 0.0f);
+			a->show_props = true; a->props_tab = 0; a->props_scroll = 0;
+		}
 		return true;
 	}
 	if (!strcmp(id, "image.adjustments.shadowsHighlights")) { app_open_tone_dialog(a, 24); return true; }

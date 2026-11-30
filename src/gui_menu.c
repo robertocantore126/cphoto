@@ -50,7 +50,7 @@ static char g_arena[MENU_ARENA];
 static size_t g_arena_used;
 
 static int row_sep_h(Ui *u) { return S(u, 7); }
-static int row_h(Ui *u) { return S(u, 26); }
+static int row_h(Ui *u) { return S(u, 23); }
 
 /* ---------------- rows ---------------- */
 

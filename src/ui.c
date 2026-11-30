@@ -293,13 +293,14 @@ bool ui_text_button(Ui *u, uint32_t id, Rect r, const char *label, bool primary,
 	bool hov = enabled && ui_hover(u, r);
 	bool click = enabled && ui_clicked(u, id, r);
 	Tokens *t = &u->t;
-	float rad = rect_h(r) * 0.5f; /* Pro: pill buttons */
+	float rad = t->radius_sm;
 	if (primary) {
-		fill_rrect(&u->fb, r, rad, hov ? rgb(75, 156, 245) : t->accent);
+		fill_rrect(&u->fb, r, rad, t->accent);
+		if (hov) fill_rrect(&u->fb, r, rad, rgba(255, 255, 255, 28));
 		draw_text(&u->fb, r, label, FONT_MEDIUM, rgb(255, 255, 255), ALIGN_CENTER);
 	} else {
-		if (hov) fill_rrect(&u->fb, r, rad, t->hover);
-		stroke_rrect(&u->fb, r, rad, fmax2(1.0f, u->sc * 1.5f), enabled ? t->text_dim : t->text_faint);
+		fill_rrect(&u->fb, r, rad, hov ? t->hover : t->field);
+		stroke_rrect(&u->fb, r, rad, 1.0f, enabled ? t->field_border : t->card_border);
 		draw_text(&u->fb, r, label, FONT_MEDIUM, enabled ? t->text : t->text_faint, ALIGN_CENTER);
 	}
 	return click;
