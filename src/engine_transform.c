@@ -208,13 +208,17 @@ static void warp_gray_preserve(Surface *sf, const Homography *h, InterpMode inte
 	*sf = out;
 }
 
+void engine_warp_mask_preserve(Surface *sf, const Homography *h, InterpMode interp) {
+	warp_gray_preserve(sf, h, interp);
+}
+
 /* One layer through h: its pixels (only the selected ones when sel), mask, smart object, effects.
  * Returns the area it covered before and after. */
 static Rect warp_layer(Session *s, Document *d, Layer *l, const Homography *h, const double src_rect[4], const double quad[4][2],
 	InterpMode interp, bool sel) {
 	Rect old_b = layer_tile_bounds(l);
 	ensure_alpha_layer(d, l);
-	engine_bake_offset(l);
+	engine_bake_offset(d, l);
 	if (l->kind == LAYER_RASTER) {
 		if (sel) {
 			Surface lifted, rest, moved;
@@ -234,7 +238,7 @@ static Rect warp_layer(Session *s, Document *d, Layer *l, const Homography *h, c
 			l->pixels = moved;
 		}
 	} else if (s && l->kind == LAYER_SMART) {
-		layer_smart_transform_quad(s, l, src_rect, quad);
+		layer_smart_transform_quad_ex(s, l, src_rect, quad, interp);
 	} else if (s && l->kind == LAYER_TEXT && l->text) {
 		TextData *td = layer_text_mut(l);
 		double w = fabs(h->m[8]) > 1e-12 ? h->m[8] : 1.0;
@@ -403,7 +407,7 @@ static bool quad_shift(const double a[4][2], const double b[4][2], int *dx, int 
 static Rect shift_layer(Session *s, Layer *l, int dx, int dy) {
 	Rect old_b = layer_doc_bounds(l);
 	ensure_alpha_layer(s->doc, l);
-	engine_bake_offset(l);
+	engine_bake_offset(s->doc, l);
 	l->ox = dx;
 	l->oy = dy;
 	layer_commit_offset(s, l);

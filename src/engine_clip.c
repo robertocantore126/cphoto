@@ -1,6 +1,7 @@
 /* Edit > Cut / Copy / Copy Merged / Paste / Paste in Place, through the platform clipboard. */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "engine.h"
+#include "psd_fx.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
@@ -105,6 +106,7 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 		fx_pats_give(d, s->clip_layer_fx_pats, s->n_clip_layer_fx_pats); /* from another document */
 		layer_fx_assign(&l, &s->clip_layer_fx);
 		if (l.fx->n > 0) l.fx_expanded = true;
+		layer_rebuild_fx(d, &l);
 	}
 	d->active = doc_insert_above_active(d, &l);
 	if (d->has_selection) { /* the pasted layer is what is selected now, as in Photoshop */

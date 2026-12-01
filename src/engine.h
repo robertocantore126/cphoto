@@ -229,7 +229,7 @@ bool cmd_run(Session *s, const char *id);
 typedef enum { EXT_BACKGROUND, EXT_FOREGROUND, EXT_WHITE, EXT_BLACK, EXT_GRAY, EXT_TRANSPARENT } ExtColorKind;
 typedef enum { TRIM_TRANSPARENT, TRIM_TOP_LEFT, TRIM_BOTTOM_RIGHT } TrimBasedOn;
 
-void engine_bake_offset(Layer *l);
+void engine_bake_offset(const Document *d, Layer *l);
 void session_resize_cache(Session *s);
 bool session_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_background, const char *label);
 bool engine_crop_with_angle(Session *s, Rect r, double frame_deg_cw, bool delete_pixels, InterpMode interp);
@@ -247,6 +247,7 @@ typedef enum { TF_FREE, TF_SCALE, TF_ROTATE, TF_SKEW, TF_DISTORT, TF_PERSPECTIVE
 
 bool engine_transform_can_start(const Session *s, char *err, size_t err_cap);
 bool engine_transform_layer_locked(const Document *d, int idx);
+void engine_warp_mask_preserve(Surface *sf, const Homography *h, InterpMode interp);
 Rect engine_transform_bounds(const Document *d, const Layer *l);
 void engine_transform_split_selected(const Surface *src, const Surface *sel, Surface *lifted, Surface *rest);
 bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label);
@@ -307,6 +308,7 @@ bool session_tone_equalize(Session *s);
 
 /* Layer effects (engine_fx.c): edited live and rebuilt when the layer's shape or style changes. */
 void session_refresh_layer_fx(Session *s, Layer *l);
+bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l);
 void layer_fx_set(Session *s, int index, const Fx *fx, bool commit);
 void layer_fx_clear(Session *s, int index);
 void layer_fx_toggle_all(Session *s, int index);
@@ -422,7 +424,9 @@ void engine_retouch_cancel(Session *s);
 /* engine_smart.c (EN4 Smart Objects & Smart Filters) */
 void smart_rebuild_layer(const Document *d, Layer *l);
 void layer_smart_offset(Layer *l, int dx, int dy);
+bool layer_smart_after_move(const Document *d, Layer *l);
 bool layer_smart_transform_quad(Session *s, Layer *l, const double src_rect[4], const double quad[4][2]);
+bool layer_smart_transform_quad_ex(Session *s, Layer *l, const double src_rect[4], const double quad[4][2], InterpMode interp);
 bool layer_convert_to_smart(Session *s, int idx);
 bool layer_new_smart_via_copy(Session *s, int idx);
 bool layer_smart_reset_transform(Session *s, int idx);

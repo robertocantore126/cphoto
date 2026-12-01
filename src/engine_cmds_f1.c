@@ -134,6 +134,10 @@ static void translate_layer_all(Session *s, Layer *l, int dx, int dy) {
 		surface_free(&l->mask);
 		l->mask = mdst;
 	}
+	if (l->kind == LAYER_SMART) {
+		layer_smart_offset(l, dx, dy);
+		layer_smart_after_move(s->doc, l);
+	}
 	if (l->kind == LAYER_TEXT && l->text) {
 		TextData *td = layer_text_mut(l);
 		if (td) { td->x += dx; td->y += dy; }
@@ -141,6 +145,11 @@ static void translate_layer_all(Session *s, Layer *l, int dx, int dy) {
 	if (l->kind == LAYER_SHAPE && l->shape) {
 		ShapeData *sd = layer_shape_mut(l);
 		if (sd) { sd->x += (float)dx; sd->y += (float)dy; }
+	}
+	if (l->fx && l->fx->has_ref) {
+		Fx *fx = layer_fx_mut(l);
+		fx->ref[0] += dx;
+		fx->ref[1] += dy;
 	}
 	l->gen++;
 	session_refresh_layer_fx(s, l);

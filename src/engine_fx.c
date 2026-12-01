@@ -2,6 +2,8 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include "psd_fx.h"
+#include <math.h>
+#include <stdio.h>
 
 int fx_find_kind(const Fx *fx, FxKind kind) {
 	if (!fx) return -1;
@@ -36,13 +38,48 @@ static bool fx_kind_supported(const Layer *l) {
 	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_SMART));
 }
 
+static float fx_reach_of(const Fx *fx) {
+	float m = 0.0f;
+	for (int i = 0; i < fx->n; i++) {
+		const FxEffect *e = &fx->e[i];
+		if (!e->enabled) continue;
+		float r = 0.0f;
+		switch (e->kind) {
+		case FX_DROP_SHADOW: case FX_INNER_SHADOW: r = fabsf(e->distance) + e->size; break;
+		case FX_OUTER_GLOW: case FX_INNER_GLOW: case FX_STROKE: r = e->size; break;
+		case FX_SATIN: r = fmaxf(e->distance, 1.0f) + e->size; break;
+		case FX_BEVEL: r = e->size + e->soften; break;
+		default: break;
+		}
+		if (isfinite(r)) m = fmaxf(m, r);
+	}
+	return fmin2(ceilf(m) + 2.0f, FX_REACH_MAX + 2.0f);
+}
+
+bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l) {
+	if (!d || !l || !l->fx || !l->fx->on || l->fx->n == 0 || !l->visible || l->opacity <= 0.0f) return false;
+	if (!l->fx_stack || l->fx_stack->clipped || l->fx_dirty) return true;
+	float grow = fx_reach_of(l->fx);
+	int pad = (int)ceilf(grow * 2.0f);
+	Rect lim = rect_make(-pad, -pad, d->w + pad, d->h + pad);
+	Rect sb = surface_content_bounds(&l->pixels);
+	Rect mb = (l->has_mask && l->mask_enabled) ? surface_content_bounds(&l->mask) : rect_make(0, 0, 0, 0);
+	Rect r = rect_isect(rect_is_empty(sb) ? mb : (rect_is_empty(mb) ? sb : rect_union(sb, mb)),
+		rect_union(surface_tile_bounds(&l->pixels), surface_tile_bounds(&l->mask)));
+	if (rect_is_empty(r)) return false;
+	int g = (int)ceilf(grow);
+	return r.x0 - g < lim.x0 || r.y0 - g < lim.y0 || r.x1 + g > lim.x1 || r.y1 + g > lim.y1;
+}
+
 void session_refresh_layer_fx(Session *s, Layer *l) {
 	if (!s || !s->doc || !fx_kind_supported(l)) return;
 	bool has_spec = l->fx && l->fx->on && l->fx->n > 0;
 	bool has_stack = l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
 	if (!has_spec && !has_stack) return;
 	Rect old_b = layer_fx_bounds(l);
-	layer_rebuild_fx(s->doc, l);
+	char err[128] = "";
+	if (!layer_rebuild_fx_err(s->doc, l, err, sizeof err) && err[0])
+		snprintf(s->status, sizeof s->status, "%s", err);
 	Rect new_b = layer_fx_bounds(l);
 	Rect u = rect_isect(rect_union(old_b, new_b), doc_bounds(s->doc));
 	if (!rect_is_empty(u)) {

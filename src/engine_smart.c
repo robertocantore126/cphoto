@@ -12,7 +12,7 @@
 
 _Static_assert(sizeof(FilterExParams) <= SMART_PARAM_BYTES, "SMART_PARAM_BYTES must hold FilterExParams");
 
-static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surface *res, const SmartFilterEntry *fe) {
+static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surface *res, const SmartFilterEntry *fe, bool *out_clipped) {
 	FilterExParams p;
 	memcpy(&p, fe->params, sizeof p);
 	p.map_rgba = NULL; p.map_w = p.map_h = 0;
@@ -24,9 +24,13 @@ static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surfa
 	Rect content = surface_content_bounds(res);
 	if (rect_is_empty(content)) content = dom;
 	int pad = imin(grow, 64);
-	Rect r = full ? dom : rect_isect(rect_make(content.x0 - pad, content.y0 - pad, content.x1 + pad, content.y1 + pad), dom);
+	Rect ur = full ? dom : rect_make(content.x0 - pad, content.y0 - pad, content.x1 + pad, content.y1 + pad);
+	Rect r = full ? dom : rect_isect(ur, dom);
+	if (full || r.x0 != ur.x0 || r.y0 != ur.y0 || r.x1 != ur.x1 || r.y1 != ur.y1) *out_clipped = true;
 	if (rect_is_empty(r)) return;
-	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
+	Rect ug = full ? dom : rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow);
+	Rect g = full ? dom : rect_isect(ug, dom);
+	if (g.x0 != ug.x0 || g.y0 != ug.y0 || g.x1 != ug.x1 || g.y1 != ug.y1) *out_clipped = true;
 	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g), m = (size_t)rect_w(r) * (size_t)rect_h(r);
 	float *in = xmalloc(n * 4 * sizeof(float)), *out = xmalloc(n * 4 * sizeof(float));
 	float *wb = xmalloc(m * 4 * sizeof(float));
@@ -85,12 +89,15 @@ void smart_rebuild_layer(const Document *d, Layer *l) {
 		else
 			surface_init(&res, doc_layer_format(d), NULL);
 	}
+	bool clipped = false;
 	if (sd->filters_enabled && sd->n_filters > 0) {
 		for (int i = 0; i < sd->n_filters; i++) {
 			if (sd->filters[i].enabled && sd->filters[i].opacity > 0.0f)
-				apply_one_smart_filter(d, sd, &res, &sd->filters[i]);
+				apply_one_smart_filter(d, sd, &res, &sd->filters[i], &clipped);
 		}
 	}
+	if (l->smart->filters_clipped != clipped)
+		layer_smart_mut(l)->filters_clipped = clipped;
 	surface_prune(&res);
 	surface_free(&l->pixels);
 	l->pixels = res;
@@ -106,7 +113,39 @@ void layer_smart_offset(Layer *l, int dx, int dy) {
 	}
 }
 
-bool layer_smart_transform_quad(Session *s, Layer *l, const double src_rect[4], const double quad[4][2]) {
+bool layer_smart_after_move(const Document *d, Layer *l) {
+	if (!d || !l || l->kind != LAYER_SMART || !l->smart) return false;
+	const SmartData *sd = l->smart;
+	if (!sd->filters_enabled || sd->n_filters <= 0) return false;
+	bool any = false, any_full = false;
+	int max_reach = 0;
+	for (int i = 0; i < sd->n_filters; i++) {
+		const SmartFilterEntry *fe = &sd->filters[i];
+		if (!fe->enabled || fe->opacity <= 0.0f) continue;
+		any = true;
+		FilterKind k = (FilterKind)fe->kind;
+		if (filter_ex_needs_full(k)) any_full = true;
+		FilterExParams p;
+		memcpy(&p, fe->params, sizeof p);
+		p.base.kind = k;
+		int grow = filter_ex_halo(&p);
+		max_reach = imax(max_reach, imin(grow, 64) + grow);
+	}
+	if (!any) return false;
+	if (sd->filters_clipped || any_full) {
+		smart_rebuild_layer(d, l);
+		return true;
+	}
+	Rect dom = doc_bounds(d), content = surface_content_bounds(&l->pixels);
+	if (!rect_is_empty(content)) {
+		if (content.x0 - max_reach < dom.x0 || content.y0 - max_reach < dom.y0 ||
+			content.x1 + max_reach > dom.x1 || content.y1 + max_reach > dom.y1)
+			layer_smart_mut(l)->filters_clipped = true;
+	}
+	return false;
+}
+
+bool layer_smart_transform_quad_ex(Session *s, Layer *l, const double src_rect[4], const double quad[4][2], InterpMode interp) {
 	if (!s || !s->doc || !l || l->kind != LAYER_SMART || !l->smart) return false;
 	Homography h;
 	if (!homography_rect_to_quad(src_rect, quad, &h)) return false;
@@ -116,8 +155,13 @@ bool layer_smart_transform_quad(Session *s, Layer *l, const double src_rect[4], 
 		homography_apply(&h, sd->quad[i][0], sd->quad[i][1], &nx, &ny);
 		sd->quad[i][0] = nx; sd->quad[i][1] = ny;
 	}
+	if (sd->has_filter_mask) engine_warp_mask_preserve(&sd->filter_mask, &h, interp);
 	smart_rebuild_layer(s->doc, l);
 	return true;
+}
+
+bool layer_smart_transform_quad(Session *s, Layer *l, const double src_rect[4], const double quad[4][2]) {
+	return layer_smart_transform_quad_ex(s, l, src_rect, quad, INTERP_BICUBIC);
 }
 
 static void refresh_and_inval(Session *s, Layer *l, Rect old_b, const char *hist) {
@@ -134,7 +178,7 @@ bool layer_convert_to_smart(Session *s, int idx) {
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind == LAYER_SMART || (l->kind != LAYER_RASTER && l->kind != LAYER_FILL && l->kind != LAYER_TEXT && l->kind != LAYER_SHAPE)) return false;
 	if (l->locks.all || doc_layer_locked_all(d, idx)) return false;
-	engine_bake_offset(l);
+	engine_bake_offset(d, l);
 	Rect old_b = layer_tile_bounds(l);
 	if (!doc_layer_init_smart(d, l)) return false;
 	s->mask_edit = false;
@@ -172,7 +216,7 @@ bool layer_smart_reset_transform(Session *s, int idx) {
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || doc_layer_locked_position(d, idx)) return false;
-	engine_bake_offset(l);
+	engine_bake_offset(d, l);
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
 	double cx = 0.0, cy = 0.0;
@@ -180,10 +224,16 @@ bool layer_smart_reset_transform(Session *s, int idx) {
 	cx *= 0.25; cy *= 0.25;
 	double x0 = floor(cx - sd->src_w * 0.5 + 0.5), y0 = floor(cy - sd->src_h * 0.5 + 0.5);
 	double x1 = x0 + sd->src_w, y1 = y0 + sd->src_h;
-	sd->quad[0][0] = x0; sd->quad[0][1] = y0;
-	sd->quad[1][0] = x1; sd->quad[1][1] = y0;
-	sd->quad[2][0] = x1; sd->quad[2][1] = y1;
-	sd->quad[3][0] = x0; sd->quad[3][1] = y1;
+	double nq[4][2] = { { x0, y0 }, { x1, y0 }, { x1, y1 }, { x0, y1 } };
+	if (sd->has_filter_mask && sd->src_w > 0 && sd->src_h > 0) {
+		double sr[4] = { 0.0, 0.0, (double)sd->src_w, (double)sd->src_h };
+		Homography q2s, s2n;
+		if (homography_quad_to_rect(sd->quad, sd->src_w, sd->src_h, &q2s) && homography_rect_to_quad(sr, nq, &s2n)) {
+			Homography delta = homography_mul(&s2n, &q2s);
+			engine_warp_mask_preserve(&sd->filter_mask, &delta, INTERP_BILINEAR);
+		}
+	}
+	memcpy(sd->quad, nq, sizeof sd->quad);
 	smart_rebuild_layer(d, l);
 	refresh_and_inval(s, l, old_b, "Reset Smart Object Transform");
 	return true;
@@ -195,7 +245,7 @@ bool layer_rasterize_smart(Session *s, int idx) {
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART) return false;
-	engine_bake_offset(l);
+	engine_bake_offset(d, l);
 	Rect old_b = layer_tile_bounds(l);
 	smart_release(l->smart);
 	l->smart = NULL;
@@ -329,7 +379,7 @@ bool layer_smart_add_filter(Session *s, int idx, int kind, const char *name, con
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || l->smart->n_filters >= SMART_MAX_FILTERS) return false;
-	engine_bake_offset(l);
+	engine_bake_offset(d, l);
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
 	SmartFilterEntry *fe = &sd->filters[sd->n_filters++];
@@ -349,7 +399,7 @@ bool layer_smart_set_filter(Session *s, int idx, int f_idx, const void *params_e
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
-	engine_bake_offset(l);
+	engine_bake_offset(d, l);
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
 	memcpy(sd->filters[f_idx].params, params_ex, params_sz);
@@ -465,7 +515,7 @@ bool layer_smart_preview_filter(Session *s, int idx, int *f_idx_io, int kind, co
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART || !l->smart) return false;
-	engine_bake_offset(l);
+	engine_bake_offset(d, l);
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
 	int fi = *f_idx_io;

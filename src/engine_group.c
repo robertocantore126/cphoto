@@ -366,12 +366,9 @@ static void translate_surface(Surface *sf, int dx, int dy) {
 void layer_commit_offset(Session *s, Layer *l) {
 	int dx = l->ox, dy = l->oy;
 	if (!dx && !dy) return;
+	Rect old_b = layer_tile_bounds(l);
 	translate_surface(&l->pixels, dx, dy);
 	if (l->has_mask) translate_surface(&l->mask, dx, dy); /* the mask travels with the layer it masks */
-	if (l->fx_stack) {
-		for (int k = 0; k < l->fx_stack->next; k++) translate_surface(&l->fx_stack->ext[k].pixels, dx, dy);
-		for (int k = 0; k < l->fx_stack->nover; k++) translate_surface(&l->fx_stack->over[k].pixels, dx, dy);
-	}
 	if (l->kind == LAYER_SMART) layer_smart_offset(l, dx, dy);
 	if (l->kind == LAYER_TEXT && l->text) {
 		TextData *td = layer_text_mut(l);
@@ -383,7 +380,29 @@ void layer_commit_offset(Session *s, Layer *l) {
 		sd->line_x0 += dx; sd->line_y0 += dy;
 		sd->line_x1 += dx; sd->line_y1 += dy;
 	}
+	if (l->fx && l->fx->has_ref) {
+		Fx *fx = layer_fx_mut(l);
+		fx->ref[0] += dx;
+		fx->ref[1] += dy;
+	}
 	l->ox = l->oy = 0;
+	bool sm_rebuilt = (l->kind == LAYER_SMART) ? layer_smart_after_move(s->doc, l) : false;
+	bool fx_rebuilt = false;
+	if (sm_rebuilt || layer_fx_needs_rebuild_on_move(s->doc, l)) {
+		layer_rebuild_fx(s->doc, l);
+		fx_rebuilt = true;
+	} else if (l->fx_stack) {
+		FxStack *st = layer_fx_stack_mut(l);
+		for (int k = 0; k < st->next; k++) translate_surface(&st->ext[k].pixels, dx, dy);
+		for (int k = 0; k < st->nover; k++) translate_surface(&st->over[k].pixels, dx, dy);
+	}
+	if (sm_rebuilt || fx_rebuilt) {
+		Rect u = rect_isect(rect_union(old_b, layer_tile_bounds(l)), doc_bounds(s->doc));
+		if (!rect_is_empty(u)) {
+			cache_invalidate_layer(&s->cache, s->doc, l, u);
+			s->damage = rect_union(s->damage, u);
+		}
+	}
 }
 
 /* Move > Auto-Select: the topmost layer showing a pixel at (px, py). Hidden layers, fully locked

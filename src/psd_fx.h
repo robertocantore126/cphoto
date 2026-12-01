@@ -12,6 +12,8 @@
 #include "doc.h"
 #include "psd.h"
 
+#define FX_REACH_MAX 512.0f
+
 typedef struct {
 	int applied;        /* effects turned into planes */
 	int skipped;        /* effects cphoto cannot reproduce */
@@ -33,5 +35,6 @@ const char *fx_kind_label(FxKind kind);
 bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st, FxStats *stats, char *err, size_t cap);
 void psd_fx_stack_free(FxStack *st);
 void layer_rebuild_fx(const Document *d, Layer *l);
+bool layer_rebuild_fx_err(const Document *d, Layer *l, char *err, size_t cap);
 
 #endif

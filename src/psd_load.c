@@ -454,6 +454,7 @@ static void attach_psd_fx(const PsdLayer *pl, const Document *d, Layer *l, PsdRe
 		char ferr[128] = "";
 		FxStack *fst = layer_fx_stack_mut(l);
 		if (!psd_fx_build(l, l->fx, d, fst, &st, ferr, sizeof ferr)) {
+			l->fx_skipped = true;
 			fx_skipped_add(&st, ferr[0] ? ferr : "an effect that could not be built");
 			fx_stack_release(l->fx_stack);
 			l->fx_stack = NULL;

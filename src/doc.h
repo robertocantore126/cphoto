@@ -71,6 +71,7 @@ typedef struct {
 	SmartFilterEntry filters[SMART_MAX_FILTERS];
 	bool filters_enabled;
 	bool filters_expanded;
+	bool filters_clipped; /* runtime: last build clipped at canvas edge or used a full-canvas filter */
 	Surface filter_mask;
 	bool has_filter_mask;
 	bool filter_mask_enabled;
@@ -255,6 +256,7 @@ typedef struct {
 	int next;
 	FxPlane over[FX_MAX_LAYERS];
 	int nover;
+	bool clipped; /* runtime: built planes clipped at canvas+margin or used canvas-anchored pattern/gradient */
 } FxStack;
 
 typedef struct Layer Layer;
@@ -289,6 +291,7 @@ struct Layer {
 	Fx *fx;             /* layer style parameters (NULL when the layer has no style) */
 	bool fx_expanded;   /* whether the layer's Effects sub-rows are expanded in the Layers panel */
 	bool fx_dirty;      /* true when FX rebuild was deferred because layer was hidden or 0% opacity */
+	bool fx_skipped;    /* true when FX build was skipped (e.g. >1 GB working buffer cap) */
 	FxStack *fx_stack;  /* prebuilt effect surfaces behind/over the layer's pixels (NULL when none) */
 	SmartData *smart;   /* EN4: refcounted CoW Smart Object data (NULL unless LAYER_SMART) */
 	TextData *text;     /* TO7: refcounted CoW Type data (NULL unless LAYER_TEXT) */

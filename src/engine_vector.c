@@ -189,7 +189,7 @@ bool layer_rasterize_text(Session *s, int idx) {
 	if (idx < 0 || idx >= d->nlayers || doc_layer_locked_all(d, idx)) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_TEXT) return false;
-	engine_bake_offset(l);
+	engine_bake_offset(d, l);
 	text_release(l->text);
 	l->text = NULL;
 	l->kind = LAYER_RASTER;
@@ -251,7 +251,7 @@ bool layer_rasterize_shape(Session *s, int idx) {
 	if (idx < 0 || idx >= d->nlayers || doc_layer_locked_all(d, idx)) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SHAPE) return false;
-	engine_bake_offset(l);
+	engine_bake_offset(d, l);
 	shape_release(l->shape);
 	l->shape = NULL;
 	l->kind = LAYER_RASTER;

@@ -566,6 +566,19 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 	s->move_dx = s->move_dy = 0;
 	s->move_last = rect_make(0, 0, 0, 0);
 	s->move_src = s->move_group ? move_set_bounds(d, s->move_idx, s->move_n) : layer_tile_bounds(l);
+	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL ||
+		l->pixels.def[pf_channels(l->pixels.fmt) - 1] > 0)
+		s->move_src = doc_bounds(d);
+	else if (s->move_group) {
+		for (int k = 0; k < s->move_n; k++) {
+			const Layer *ml = d->layers[s->move_idx[k]];
+			if (ml->kind == LAYER_ADJUSTMENT || ml->kind == LAYER_FILL ||
+				ml->pixels.def[pf_channels(ml->pixels.fmt) - 1] > 0) {
+				s->move_src = doc_bounds(d);
+				break;
+			}
+		}
+	}
 	s->dragging = true;
 	s->drag_tool = TOOL_MOVE;
 	/* only these layers change until release: keep what lies below them (compose.c backdrop) */
@@ -1107,6 +1120,7 @@ void layer_set_blend(Session *s, int i, BlendMode m) {
 	Layer *l = doc_layer_mut(s->doc, i);
 	l->blend = m;
 	session_invalidate_layer(s, l);
+	if (l->fx && l->fx->on) session_refresh_layer_fx(s, l);
 	history_push(s, "Blending Change");
 }
 

@@ -16,29 +16,39 @@ static void translate_inplace(Surface *sf, int dx, int dy) {
 	*sf = moved;
 }
 
-void engine_bake_offset(Layer *l) {
+void engine_bake_offset(const Document *d, Layer *l) {
 	if (!l || (!l->ox && !l->oy)) return;
-	if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, l->ox, l->oy);
+	int dx = l->ox, dy = l->oy;
+	if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, dx, dy);
 	else if (l->kind == LAYER_SMART) {
-		translate_inplace(&l->pixels, l->ox, l->oy);
-		layer_smart_offset(l, l->ox, l->oy);
+		translate_inplace(&l->pixels, dx, dy);
+		layer_smart_offset(l, dx, dy);
 	} else if (l->kind == LAYER_TEXT && l->text) {
-		translate_inplace(&l->pixels, l->ox, l->oy);
+		translate_inplace(&l->pixels, dx, dy);
 		TextData *td = layer_text_mut(l);
-		td->x += l->ox; td->y += l->oy;
+		td->x += dx; td->y += dy;
 	} else if (l->kind == LAYER_SHAPE && l->shape) {
-		translate_inplace(&l->pixels, l->ox, l->oy);
+		translate_inplace(&l->pixels, dx, dy);
 		ShapeData *sd = layer_shape_mut(l);
-		sd->x += l->ox; sd->y += l->oy;
-		sd->line_x0 += l->ox; sd->line_y0 += l->oy;
-		sd->line_x1 += l->ox; sd->line_y1 += l->oy;
+		sd->x += dx; sd->y += dy;
+		sd->line_x0 += dx; sd->line_y0 += dy;
+		sd->line_x1 += dx; sd->line_y1 += dy;
 	}
-	if (l->has_mask) translate_inplace(&l->mask, l->ox, l->oy);
-	if (l->fx_stack) {
-		for (int i = 0; i < l->fx_stack->next; i++) translate_inplace(&l->fx_stack->ext[i].pixels, l->ox, l->oy);
-		for (int i = 0; i < l->fx_stack->nover; i++) translate_inplace(&l->fx_stack->over[i].pixels, l->ox, l->oy);
+	if (l->has_mask) translate_inplace(&l->mask, dx, dy);
+	if (l->fx && l->fx->has_ref) {
+		Fx *fx = layer_fx_mut(l);
+		fx->ref[0] += dx;
+		fx->ref[1] += dy;
 	}
 	l->ox = l->oy = 0;
+	bool sm_rebuilt = (d && l->kind == LAYER_SMART) ? layer_smart_after_move(d, l) : false;
+	if (d && (sm_rebuilt || layer_fx_needs_rebuild_on_move(d, l))) {
+		layer_rebuild_fx(d, l);
+	} else if (l->fx_stack) {
+		FxStack *st = layer_fx_stack_mut(l);
+		for (int i = 0; i < st->next; i++) translate_inplace(&st->ext[i].pixels, dx, dy);
+		for (int i = 0; i < st->nover; i++) translate_inplace(&st->over[i].pixels, dx, dy);
+	}
 }
 
 void session_resize_cache(Session *s) {
@@ -87,7 +97,7 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 	Rect canvas = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
-		engine_bake_offset(l);
+		engine_bake_offset(d, l);
 		if (l->kind == LAYER_RASTER) {
 			Surface scaled;
 			op_resize_surface_in_canvas(&scaled, &l->pixels, sx, sy, mode, canvas);
@@ -102,7 +112,6 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 				surface_free(&sd->filter_mask);
 				sd->filter_mask = ms;
 			}
-			smart_rebuild_layer(d, l);
 		}
 		if (l->has_mask) {
 			Surface scaled;
@@ -110,7 +119,7 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 			surface_free(&l->mask);
 			l->mask = scaled;
 		}
-		if (scale_styles && l->fx) scale_fx_styles(l->fx, k);
+		if (scale_styles && l->fx) scale_fx_styles(layer_fx_mut(l), k);
 	}
 	if (d->has_selection) {
 		Surface scaled;
@@ -122,6 +131,10 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 	}
 	d->w = nw;
 	d->h = nh;
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = doc_layer_mut(d, i);
+		if (l->kind == LAYER_SMART && l->smart) smart_rebuild_layer(d, l);
+	}
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, "Image Size");
@@ -177,17 +190,29 @@ static void fill_bg_extension(Surface *surf, Rect canvas, Rect old, const float 
 	}
 }
 
+static void rebuild_all_smart(Document *d) {
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = doc_layer_mut(d, i);
+		if (l->kind == LAYER_SMART && l->smart) smart_rebuild_layer(d, l);
+	}
+}
+
 static void translate_doc(Document *d, int dx, int dy) {
 	if (!dx && !dy) return;
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
-		engine_bake_offset(l);
+		engine_bake_offset(d, l);
 		if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, dx, dy);
 		else if (l->kind == LAYER_SMART) {
 			translate_inplace(&l->pixels, dx, dy);
 			layer_smart_offset(l, dx, dy);
 		}
 		if (l->has_mask) translate_inplace(&l->mask, dx, dy);
+		if (l->fx && l->fx->has_ref) {
+			Fx *fx = layer_fx_mut(l);
+			fx->ref[0] += dx;
+			fx->ref[1] += dy;
+		}
 	}
 	if (d->has_selection) translate_inplace(&d->selection, dx, dy);
 }
@@ -249,6 +274,7 @@ bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKin
 	}
 	sel_normalize(d);
 	s->sel_changed = true;
+	rebuild_all_smart(d);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, "Canvas Size");
@@ -262,7 +288,7 @@ static bool apply_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_ba
 	bool extends = r.x0 < 0 || r.y0 < 0 || r.x1 > ow || r.y1 > oh;
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
-		engine_bake_offset(l);
+		engine_bake_offset(d, l);
 		if (delete_pixels && l->kind == LAYER_RASTER) crop_surface_to(&l->pixels, r, !l->is_background);
 	}
 	translate_doc(d, -r.x0, -r.y0);
@@ -281,6 +307,7 @@ static bool apply_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_ba
 	}
 	sel_none(d);
 	s->sel_changed = true;
+	rebuild_all_smart(d);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	return true;
@@ -334,7 +361,7 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 	int ow = d->w, oh = d->h;
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
-		engine_bake_offset(l);
+		engine_bake_offset(d, l);
 		if (l->kind == LAYER_RASTER) rotate_surface_90(&l->pixels, ow, oh, turns, !l->is_background);
 		else if (l->kind == LAYER_SMART && l->smart) {
 			SmartData *sd = layer_smart_mut(l);
@@ -345,7 +372,6 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 				else { sd->quad[q][0] = y; sd->quad[q][1] = (double)ow - x; }
 			}
 			if (sd->has_filter_mask) rotate_surface_90(&sd->filter_mask, ow, oh, turns, false);
-			smart_rebuild_layer(d, l);
 		}
 		if (l->has_mask) rotate_surface_90(&l->mask, ow, oh, turns, false);
 	}
@@ -355,6 +381,7 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 		s->sel_changed = true;
 	}
 	if (turns & 1) { d->w = oh; d->h = ow; }
+	rebuild_all_smart(d);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, turns == 1 ? "Rotate Canvas 90 CW" : turns == 2 ? "Rotate Canvas 180" : "Rotate Canvas 90 CCW");
@@ -405,7 +432,7 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 	float bg[4] = { s->bg[0], s->bg[1], s->bg[2], 1.0f };
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
-		engine_bake_offset(l);
+		engine_bake_offset(d, l);
 		if (l->kind == LAYER_RASTER) {
 			Rect sb = surface_content_bounds(&l->pixels);
 			Surface rot;
@@ -420,7 +447,6 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 				homography_apply(&h, nx, ny, &sd->quad[q][0], &sd->quad[q][1]);
 			}
 			if (sd->has_filter_mask) warp_mask_preserve_def(&sd->filter_mask, &h, interp);
-			smart_rebuild_layer(d, l);
 		}
 		if (l->has_mask) warp_mask_preserve_def(&l->mask, &h, interp);
 	}
@@ -431,6 +457,7 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 	}
 	d->w = nw;
 	d->h = nh;
+	rebuild_all_smart(d);
 	if (out_h) *out_h = h;
 	return true;
 }

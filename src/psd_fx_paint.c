@@ -12,7 +12,6 @@
 #include <stdio.h>
 
 #define FX_EPS (0.5f / 255.0f)
-#define FX_REACH_MAX 512.0f
 
 typedef struct {
 	const Layer *src;
@@ -672,8 +671,6 @@ static float fx_reach(const Fx *fx) {
 }
 
 bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st, FxStats *stats, char *err, size_t cap) {
-	(void)err;
-	(void)cap;
 	if (!fx->on || fx->n == 0) return true;
 	Rect sb = surface_content_bounds(&src->pixels);
 	Rect mb = (src->has_mask && src->mask_enabled) ? surface_content_bounds(&src->mask) : rect_make(0, 0, 0, 0);
@@ -684,15 +681,30 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 	r = rect_make((int)floorf((float)r.x0 - grow), (int)floorf((float)r.y0 - grow), (int)ceilf((float)r.x1 + grow), (int)ceilf((float)r.y1 + grow));
 	/* C6 (PhotoCraft fx_cache.rs #1909): bound maps to canvas padded by 2*reach (preserving exact
 	 * off-canvas bevel/shadow edges) and cap per-layer map build memory on giant documents. */
+	bool was_clipped = false;
 	if (d) {
 		int pad = (int)ceilf(grow * 2.0f);
 		Rect lim = rect_make(-pad, -pad, d->w + pad, d->h + pad);
+		Rect unclipped = r;
 		r = rect_isect(r, lim);
-		if (rect_is_empty(r)) return true;
+		was_clipped = r.x0 != unclipped.x0 || r.y0 != unclipped.y0 || r.x1 != unclipped.x1 || r.y1 != unclipped.y1;
+		if (rect_is_empty(r)) { st->clipped = was_clipped; return true; }
 		uint64_t rpx = (uint64_t)rect_w(r) * (uint64_t)rect_h(r);
-		if (((uint64_t)fx->n + 2ULL) * rpx * 4ULL > (1ULL << 30)) return true;
+		if (5ULL * rpx * 4ULL > (1ULL << 30)) {
+			if (err && cap) snprintf(err, cap, "Layer effects skipped: layer exceeds 1 GB effect buffer limit");
+			if (stats) fx_skipped_add(stats, "exceeds 1 GB effect buffer limit");
+			return false;
+		}
 	}
 	if (rect_is_empty(r)) return true;
+	bool unlinked = false;
+	for (int i = 0; i < fx->n && !unlinked; i++) {
+		const FxEffect *e = &fx->e[i];
+		if (!e->enabled) continue;
+		if ((e->kind == FX_PATTERN_OVERLAY && !e->pat_link) || (e->kind == FX_GRADIENT_OVERLAY && !e->grad.align) ||
+			(e->kind == FX_BEVEL && e->bevel_tex && !e->tex_link)) unlinked = true;
+	}
+	st->clipped = was_clipped || unlinked;
 	Ctx c;
 	memset(&c, 0, sizeof c);
 	c.src = src;
@@ -750,24 +762,30 @@ void psd_fx_stack_free(FxStack *st) {
 	fx_stack_free(st);
 }
 
-void layer_rebuild_fx(const Document *d, Layer *l) {
-	if (!d || !l) return;
+bool layer_rebuild_fx_err(const Document *d, Layer *l, char *err, size_t cap) {
+	if (!d || !l) return true;
+	l->fx_skipped = false;
 	bool fx_ok = l->kind == LAYER_RASTER || (l->kind == LAYER_SMART);
 	bool need = fx_ok && l->fx && l->fx->on && l->fx->n > 0;
 	if (!need || !l->visible || l->opacity <= 0.0f) {
 		fx_stack_release(l->fx_stack);
 		l->fx_stack = NULL;
 		l->fx_dirty = need;
-		return;
+		return true;
 	}
 	l->fx_dirty = false;
 	fx_stack_release(l->fx_stack);
 	l->fx_stack = NULL;
-	char err[64] = "";
 	FxStack *st = layer_fx_stack_mut(l);
-	psd_fx_build(l, l->fx, d, st, NULL, err, sizeof err);
-	if (st->next == 0 && st->nover == 0) {
+	bool ok = psd_fx_build(l, l->fx, d, st, NULL, err, cap);
+	if (!ok || (st->next == 0 && st->nover == 0)) {
 		fx_stack_release(l->fx_stack);
 		l->fx_stack = NULL;
 	}
+	if (!ok) l->fx_skipped = true;
+	return ok;
+}
+
+void layer_rebuild_fx(const Document *d, Layer *l) {
+	layer_rebuild_fx_err(d, l, NULL, 0);
 }

@@ -299,9 +299,11 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileCodec *codec, TileI
 		surface_init(&sm->source, doc_layer_format(d), NULL);
 		if (ok) ok = pcc_read_tiles(f, &sm->source, sc, codec, in) && rd(f, &mc, 4);
 		if (sm->has_filter_mask) {
-			surface_init(&sm->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
+			float one = 1.0f;
+			surface_init(&sm->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), &one);
 			if (ok) ok = pcc_read_tiles(f, &sm->filter_mask, mc, codec, in);
 		}
+		sm->filters_clipped = sm->filters_enabled && sm->n_filters > 0;
 		for (int k = 0; ok && k < sm->n_filters; k++)
 			ok = rd(f, &sm->filters[k], sizeof(SmartFilterEntry));
 		if (ok && sm->raw_len > 0) {
