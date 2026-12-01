@@ -255,6 +255,9 @@ bool app_fx_gradient_swatch_row(App *a, uint32_t id, const char *label, int x, i
 bool app_fx_blend_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, int *mode);
 bool app_fx_drop_row(Ui *u, uint32_t id, const char *label, int x, int *y, const char **items, int n, int *sel);
 void app_fx_open_instance(App *a, int layer_index, int fx_idx);
+FxEffect app_fx_initial_effect(const Document *d, FxKind kind);
+FxEffect *app_fx_ensure_kind(const Document *d, Fx *fx, FxKind kind);
+void app_fx_remember_fx(const Fx *fx);
 
 /* app_smart.c: Smart Object dialogs & Layers panel Smart Filter rows (EN4) */
 int app_smart_filter_subrows(const Layer *l);

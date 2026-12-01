@@ -65,6 +65,36 @@ int main(void) {
 	check(cmd_run(&s, "image.autoColor"), "F1: image.autoColor");
 	check(cmd_run(&s, "layer.arrange.sendToBack"), "F1: layer.arrange.sendToBack");
 
+	/* Multi-layer Ctrl+click selection + Group Layers puts all selected layers inside the group. */
+	session_close_document(&s);
+	session_new_document(&s, 128, 128, 0, "group-multi");
+	cmd_run(&s, "layer.new"); /* idx 1 */
+	cmd_run(&s, "layer.new"); /* idx 2 */
+	cmd_run(&s, "layer.new"); /* idx 3 */
+	uint64_t g1 = s.doc->layers[1]->id, g2 = s.doc->layers[2]->id, g3 = s.doc->layers[3]->id;
+	layer_select(&s, 1);
+	layer_select_toggle(&s, 3); /* non-contiguous Ctrl+click: 1 and 3 selected, 2 unselected */
+	check(layer_selected_count(s.doc) == 2 && layer_is_selected(s.doc, 1) && layer_is_selected(s.doc, 3),
+		"ctrl+click toggle selects non-contiguous layers 1 and 3");
+	check(cmd_run(&s, "layer.groupLayers"), "layer.groupLayers groups selected layers");
+	const Layer *grp = doc_active(s.doc);
+	check(grp && grp->kind == LAYER_GROUP, "active layer after groupLayers is the new group");
+	int i1 = doc_find_layer_by_id(s.doc, g1), i2 = doc_find_layer_by_id(s.doc, g2), i3 = doc_find_layer_by_id(s.doc, g3);
+	check(i1 >= 0 && s.doc->layers[i1]->parent_id == grp->id &&
+		i3 >= 0 && s.doc->layers[i3]->parent_id == grp->id &&
+		i2 >= 0 && s.doc->layers[i2]->parent_id == 0,
+		"new group contains both selected layers and leaves unselected layer outside");
+
+	/* Ctrl+click including Background layer + non-bg layer groups the non-bg layer cleanly. */
+	layer_select(&s, 0);
+	layer_select_toggle(&s, i2);
+	check(cmd_run(&s, "layer.groupLayers"), "layer.groupLayers enabled with bg + regular layer selected");
+	const Layer *grp2 = doc_active(s.doc);
+	int i2_new = doc_find_layer_by_id(s.doc, g2);
+	check(grp2 && grp2->kind == LAYER_GROUP && i2_new >= 0 && s.doc->layers[i2_new]->parent_id == grp2->id &&
+		s.doc->layers[0]->parent_id == 0,
+		"bg stays ungrouped while selected regular layer moves into group");
+
 	session_close_document(&s);
 	printf("test_f1_cmds: %s\n", g_fail ? "FAILED" : "OK");
 	return g_fail ? 1 : 0;

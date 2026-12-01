@@ -329,6 +329,25 @@ static void group_fx_psd_test(void) {
 	session_close_document(&s);
 }
 
+static void default_fx_values_test(void) {
+	FxEffect og = fx_effect_default(FX_OUTER_GLOW);
+	check(og.blend == BLEND_NORMAL && fabsf(og.opacity - 0.68f) < 1e-4f, "outer glow default blend=Normal opacity=68%");
+	check(!og.has_grad && !og.precise, "outer glow default fill=Color technique=Softer");
+	check(fabsf(og.rgb[0] - 178.0f / 255.0f) < 1e-4f && fabsf(og.rgb[1] - 3.0f / 255.0f) < 1e-4f &&
+		fabsf(og.rgb[2] - 108.0f / 255.0f) < 1e-4f, "outer glow default color=#B2036C");
+	check(fabsf(og.spread - 0.22f) < 1e-4f && fabsf(og.size - 31.0f) < 1e-4f &&
+		fabsf(og.range - 0.5f) < 1e-4f && og.noise == 0.0f && og.jitter == 0.0f,
+		"outer glow default spread=22% size=31px range=50% noise=0 jitter=0");
+
+	FxEffect ds = fx_effect_default(FX_DROP_SHADOW);
+	check(ds.blend == BLEND_MULTIPLY && fabsf(ds.opacity - 0.75f) < 1e-4f, "drop shadow default blend=Multiply opacity=75%");
+	check(ds.rgb[0] == 0.0f && ds.rgb[1] == 0.0f && ds.rgb[2] == 0.0f && ds.use_global_light,
+		"drop shadow default color=#000000 global_light=true");
+	check(fabsf(ds.angle - 120.0f) < 1e-4f && fabsf(ds.distance - 26.0f) < 1e-4f &&
+		fabsf(ds.spread - 0.14f) < 1e-4f && fabsf(ds.size - 33.0f) < 1e-4f && ds.noise == 0.0f,
+		"drop shadow default angle=120 distance=26px spread=14% size=33px noise=0");
+}
+
 int main(void) {
 	par_init();
 	io_init();
@@ -373,6 +392,7 @@ int main(void) {
 	distance_seed();
 	legacy_effects();
 	live_style_ops();
+	default_fx_values_test();
 	group_fx_psd_test();
 	for (size_t i = 0; i < sizeof FX / sizeof *FX; i++) fixture(dir, FX[i].file, FX[i].maxd, FX[i].exact);
 	if (g_fail) { printf("test_psd_fx: %d failure(s)\n", g_fail); return 1; }

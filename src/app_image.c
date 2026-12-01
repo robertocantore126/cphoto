@@ -281,7 +281,10 @@ bool app_extra_command(App *a, const char *id) {
 		return true;
 	}
 	if (!strcmp(id, "layer.new.group")) {
-		if (a->s.doc) layer_new_group(&a->s, NULL, BLEND_PASS_THROUGH, 1.0f, false);
+		if (a->s.doc) {
+			if (layer_selected_count(a->s.doc) > 1) layer_group_selected(&a->s);
+			else layer_new_group(&a->s, NULL, BLEND_PASS_THROUGH, 1.0f, false);
+		}
 		return true;
 	}
 	if (!strcmp(id, "layer.layerStyle.globalLight")) {

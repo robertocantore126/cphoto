@@ -10,7 +10,7 @@
 static struct {
 	FxGradient work, saved;
 	FxGradient *fx_ptr;
-	int target_kind, layer_idx, preset_idx, return_dialog;
+	int target_kind, layer_idx, fx_idx, preset_idx, return_dialog;
 	bool hide_opacity;
 	char name[48];
 	int sel_kind, sel_idx; /* 0=color, 1=alpha, 2=cmid, 3=amid */
@@ -21,7 +21,7 @@ static struct {
 	bool picking;
 	int pick_idx;
 	int active_preset;
-} g_ge = { .last_idx = -1, .active_preset = -1 };
+} g_ge = { .fx_idx = -1, .last_idx = -1, .active_preset = -1 };
 
 static void ge_apply_live(App *a, bool commit) {
 	op_gradient_resolve_fg_bg(&g_ge.work, a->s.fg, a->s.bg);
@@ -36,13 +36,19 @@ static void ge_apply_live(App *a, bool commit) {
 		layer_fill_set(&a->s, g_ge.layer_idx, &next, commit);
 		a->s.grad.custom = g_ge.work;
 		a->s.grad.has_custom = true;
-	} else if (g_ge.target_kind == GRAD_TARGET_FX && g_ge.fx_ptr) {
-		*g_ge.fx_ptr = g_ge.work;
-		if (d && a->fx_layer >= 0 && a->fx_layer < d->nlayers) {
-			Layer *l = doc_layer_mut(d, a->fx_layer);
-			if (l->fx) layer_fx_mut(l)->on = true;
-			session_refresh_layer_fx(&a->s, l);
+	} else if (g_ge.target_kind == GRAD_TARGET_FX && d && g_ge.layer_idx >= 0 && g_ge.layer_idx < d->nlayers) {
+		Layer *l = doc_layer_mut(d, g_ge.layer_idx);
+		Fx *fx = layer_fx_mut(l);
+		if (g_ge.fx_idx >= 0 && g_ge.fx_idx < fx->n) {
+			fx->e[g_ge.fx_idx].grad = g_ge.work;
+			fx->e[g_ge.fx_idx].has_grad = true;
+			fx->e[g_ge.fx_idx].enabled = true;
+			g_ge.fx_ptr = &fx->e[g_ge.fx_idx].grad;
+		} else if (g_ge.fx_ptr) {
+			*g_ge.fx_ptr = g_ge.work;
 		}
+		fx->on = true;
+		if (a->fx_preview) session_refresh_layer_fx(&a->s, l);
 	} else if (g_ge.target_kind == GRAD_TARGET_PRESET) {
 		if (commit && g_ge.preset_idx >= 0) grad_presets_update(g_ge.preset_idx, &g_ge.work);
 	} else {
@@ -62,10 +68,16 @@ static void ge_restore(App *a) {
 		Layer next = *d->layers[g_ge.layer_idx];
 		next.fill_grad = g_ge.saved;
 		layer_fill_set(&a->s, g_ge.layer_idx, &next, false);
-	} else if (g_ge.target_kind == GRAD_TARGET_FX && g_ge.fx_ptr) {
-		*g_ge.fx_ptr = g_ge.saved;
-		if (d && a->fx_layer >= 0 && a->fx_layer < d->nlayers)
-			session_refresh_layer_fx(&a->s, doc_layer_mut(d, a->fx_layer));
+	} else if (g_ge.target_kind == GRAD_TARGET_FX && d && g_ge.layer_idx >= 0 && g_ge.layer_idx < d->nlayers) {
+		Layer *l = doc_layer_mut(d, g_ge.layer_idx);
+		Fx *fx = layer_fx_mut(l);
+		if (g_ge.fx_idx >= 0 && g_ge.fx_idx < fx->n) {
+			fx->e[g_ge.fx_idx].grad = g_ge.saved;
+			g_ge.fx_ptr = &fx->e[g_ge.fx_idx].grad;
+		} else if (g_ge.fx_ptr) {
+			*g_ge.fx_ptr = g_ge.saved;
+		}
+		if (a->fx_preview) session_refresh_layer_fx(&a->s, l);
 	} else if (g_ge.target_kind == GRAD_TARGET_TOOL) {
 		a->s.grad.custom = g_ge.saved;
 	}
@@ -84,6 +96,7 @@ void gui_open_gradient_editor(App *a, int target_kind, FxGradient *fx_grad, int 
 	g_ge.target_kind = target_kind;
 	g_ge.fx_ptr = fx_grad;
 	g_ge.layer_idx = layer_idx;
+	g_ge.fx_idx = -1;
 	g_ge.preset_idx = preset_idx;
 	g_ge.return_dialog = return_dialog;
 	g_ge.hide_opacity = hide_opacity;
@@ -98,6 +111,14 @@ void gui_open_gradient_editor(App *a, int target_kind, FxGradient *fx_grad, int 
 		g_ge.work = d->layers[layer_idx]->fill_grad;
 	} else if (target_kind == GRAD_TARGET_FX && fx_grad) {
 		g_ge.work = *fx_grad;
+		if (d && layer_idx >= 0 && layer_idx < d->nlayers && d->layers[layer_idx]->fx) {
+			const Fx *fx = d->layers[layer_idx]->fx;
+			for (int i = 0; i < fx->n; i++) {
+				if (&fx->e[i].grad == fx_grad) { g_ge.fx_idx = i; break; }
+			}
+			if (g_ge.fx_idx < 0 && a->fx_sel_idx >= 0 && a->fx_sel_idx < fx->n)
+				g_ge.fx_idx = a->fx_sel_idx;
+		}
 	} else if (target_kind == GRAD_TARGET_PRESET) {
 		const GradPreset *p = grad_presets_get(preset_idx);
 		if (p) {
@@ -158,10 +179,12 @@ static void ge_preset_grid(App *a, Rect c, int *y) {
 			int st = g_ge.work.style;
 			float ang = g_ge.work.angle, sc = g_ge.work.scale;
 			bool al = g_ge.work.align, hv = g_ge.work.has_vec;
+			bool rev = g_ge.work.reverse, dith = g_ge.work.dither;
 			float x0 = g_ge.work.x0, y0 = g_ge.work.y0, x1 = g_ge.work.x1, y1 = g_ge.work.y1;
 			g_ge.work = pg;
 			g_ge.work.style = st; g_ge.work.angle = ang; g_ge.work.scale = sc;
 			g_ge.work.align = al; g_ge.work.has_vec = hv;
+			g_ge.work.reverse = rev; g_ge.work.dither = dith;
 			g_ge.work.x0 = x0; g_ge.work.y0 = y0; g_ge.work.x1 = x1; g_ge.work.y1 = y1;
 			if (p) snprintf(g_ge.name, sizeof g_ge.name, "%s", p->name);
 			g_ge.sel_kind = 0; g_ge.sel_idx = 0;
@@ -332,67 +355,15 @@ static bool ge_stops_section(App *a, Rect c, int *y) {
 	return ch;
 }
 
-void gui_dlg_gradient(App *a) {
+static bool ge_draw_ramp_section(App *a, Rect inner, int *y) {
 	Ui *u = &a->ui;
-	if (g_ge.picking) {
-		g_ge.picking = false;
-		if (a->dlg_color_dirty && g_ge.pick_idx >= 0 && g_ge.pick_idx < g_ge.work.nc) {
-			g_ge.work.ckind[g_ge.pick_idx] = GRAD_STOP_USER;
-			ge_apply_live(a, false);
-		}
-	}
-	int w = S(u, 520), h = S(u, g_ge.hide_opacity ? 450 : 480), y = 0;
-	Rect c = gui_dialog_begin(a, "Gradient Editor", w, h, &y);
-	Rect card = gui_dialog_place(a, w, h, S(u, 32));
-	if (u->pressed && !u->press_consumed && !rect_contains(card, u->mx, u->my) &&
-		rect_contains(a->canvas_r, u->mx, u->my) && a->s.doc && g_ge.sel_kind == 0) {
-		double dx = 0, dy = 0;
-		app_scr_to_doc(a, u->mx + 0.5, u->my + 0.5, &dx, &dy);
-		float rgba[4] = { 0 };
-		op_sample(a->s.doc, NULL, (int)floor(dx), (int)floor(dy), true, rgba);
-		int idx = iclamp(g_ge.sel_idx, 0, g_ge.work.nc - 1);
-		memcpy(g_ge.work.crgb[idx], rgba, 12);
-		g_ge.work.ckind[idx] = GRAD_STOP_USER;
-		ge_apply_live(a, false);
-		u->press_consumed = true;
-	}
-	ge_preset_grid(a, c, &y);
-	int fh = S(u, 24);
-	draw_text(&u->fb, rect_xywh(c.x0, y, S(u, 46), fh), "Name:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	Rect nr = rect_xywh(c.x0 + S(u, 48), y, rect_w(c) - S(u, 118), fh);
-	if (u->pressed && !u->press_consumed && rect_contains(nr, u->mx, u->my) && u->focus != uid("ge.name", 0)) {
-		u->focus = uid("ge.name", 0);
-		snprintf(u->edit, sizeof u->edit, "%s", g_ge.name);
-		u->edit_fresh = true;
-		u->press_consumed = true;
-	}
-	bool name_comm = false;
-	ui_text_field(u, uid("ge.name", 0), nr, g_ge.name, (int)sizeof g_ge.name, &name_comm);
-	if (ui_text_button(u, uid("ge.new", 0), rect_xywh(c.x1 - S(u, 64), y, S(u, 64), fh), "New", false, true)) {
-		g_ge.active_preset = grad_presets_add(g_ge.name, &g_ge.work);
-	}
-	y += fh + S(u, 6);
-	bool ch = false;
-	static const char *methods[3] = { "Classic", "Perceptual", "Linear" };
-	int m = iclamp(g_ge.work.method, 0, 2);
-	draw_text(&u->fb, rect_xywh(c.x0, y, S(u, 52), fh), "Method:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	if (ui_dropdown(u, uid("ge.meth", 0), rect_xywh(c.x0 + S(u, 54), y, S(u, 100), fh), methods, 3, &m, NULL) && m != g_ge.work.method) {
-		g_ge.work.method = m; ch = true;
-	}
-	float sm = fclamp(g_ge.work.smoothness, 0, 1) * 100.0f;
-	draw_text(&u->fb, rect_xywh(c.x0 + S(u, 168), y, S(u, 78), fh), "Smoothness:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	if (ui_number(u, uid("ge.sm", 0), rect_xywh(c.x0 + S(u, 248), y, S(u, 58), fh), &sm, 0, 100, 1, "%", 0)) {
-		g_ge.work.smoothness = fclamp(sm * 0.01f, 0, 1); ch = true;
-	}
-	y += fh + S(u, 8);
-
 	int tr_h = S(u, 14), ramp_h = S(u, 36);
-	Rect top_tr = rect_xywh(c.x0, y, rect_w(c), g_ge.hide_opacity ? 0 : tr_h);
-	if (!g_ge.hide_opacity) y += tr_h + S(u, 2);
-	Rect ramp = rect_xywh(c.x0, y, rect_w(c), ramp_h);
-	y += ramp_h + S(u, 2);
-	Rect bot_tr = rect_xywh(c.x0, y, rect_w(c), tr_h);
-	y += tr_h + S(u, 8);
+	Rect top_tr = rect_xywh(inner.x0, *y, rect_w(inner), g_ge.hide_opacity ? 0 : tr_h);
+	if (!g_ge.hide_opacity) *y += tr_h + S(u, 2);
+	Rect ramp = rect_xywh(inner.x0, *y, rect_w(inner), ramp_h);
+	*y += ramp_h + S(u, 2);
+	Rect bot_tr = rect_xywh(inner.x0, *y, rect_w(inner), tr_h);
+	*y += tr_h + S(u, 8);
 	grad_draw_ramp_rect(u, ramp, &g_ge.work, false);
 	int tx0 = ramp.x0, tw = imax(rect_w(ramp), 24);
 	if (!g_ge.hide_opacity) {
@@ -420,8 +391,67 @@ void gui_dlg_gradient(App *a) {
 			draw_mid(&u->fb, mx, (bot_tr.y0 + bot_tr.y1) / 2, S(u, 4), rgb(210, 210, 210), g_ge.sel_kind == 2 && g_ge.sel_idx == i);
 		}
 	}
-	ch |= ge_handle_strip(a, top_tr, bot_tr);
-	ch |= ge_stops_section(a, c, &y);
+	return ge_handle_strip(a, top_tr, bot_tr);
+}
+
+void gui_dlg_gradient(App *a) {
+	Ui *u = &a->ui;
+	if (g_ge.picking) {
+		g_ge.picking = false;
+		if (a->dlg_color_dirty && g_ge.pick_idx >= 0 && g_ge.pick_idx < g_ge.work.nc) {
+			g_ge.work.ckind[g_ge.pick_idx] = GRAD_STOP_USER;
+			ge_apply_live(a, false);
+		}
+	}
+	int w = S(u, 520), h = S(u, g_ge.hide_opacity ? 450 : 480), y = 0;
+	Rect c = gui_dialog_begin_nodim(a, "Gradient Editor", w, h, &y);
+	int pad = S(u, 16);
+	Rect inner = rect_make(c.x0 + pad, y, c.x1 - pad, c.y1 - pad);
+	if (!rect_contains(c, u->mx, u->my) && rect_contains(a->canvas_r, u->mx, u->my) && a->s.doc && g_ge.sel_kind == 0) {
+		u->cursor = IDC_CROSS;
+		if (u->pressed && !u->press_consumed) {
+			double dx = 0, dy = 0;
+			app_scr_to_doc(a, u->mx + 0.5, u->my + 0.5, &dx, &dy);
+			float rgba[4] = { 0 };
+			op_sample(a->s.doc, NULL, (int)floor(dx), (int)floor(dy), true, rgba);
+			int idx = iclamp(g_ge.sel_idx, 0, g_ge.work.nc - 1);
+			memcpy(g_ge.work.crgb[idx], rgba, 12);
+			g_ge.work.ckind[idx] = GRAD_STOP_USER;
+			ge_apply_live(a, false);
+			u->press_consumed = true;
+		}
+	}
+	ge_preset_grid(a, inner, &y);
+	int fh = S(u, 24);
+	draw_text(&u->fb, rect_xywh(inner.x0, y, S(u, 46), fh), "Name:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+	Rect nr = rect_xywh(inner.x0 + S(u, 48), y, rect_w(inner) - S(u, 118), fh);
+	if (u->pressed && !u->press_consumed && rect_contains(nr, u->mx, u->my) && u->focus != uid("ge.name", 0)) {
+		u->focus = uid("ge.name", 0);
+		snprintf(u->edit, sizeof u->edit, "%s", g_ge.name);
+		u->edit_fresh = true;
+		u->press_consumed = true;
+	}
+	bool name_comm = false;
+	ui_text_field(u, uid("ge.name", 0), nr, g_ge.name, (int)sizeof g_ge.name, &name_comm);
+	if (ui_text_button(u, uid("ge.new", 0), rect_xywh(inner.x1 - S(u, 64), y, S(u, 64), fh), "New", false, true)) {
+		g_ge.active_preset = grad_presets_add(g_ge.name, &g_ge.work);
+	}
+	y += fh + S(u, 6);
+	bool ch = false;
+	static const char *methods[3] = { "Classic", "Perceptual", "Linear" };
+	int m = iclamp(g_ge.work.method, 0, 2);
+	draw_text(&u->fb, rect_xywh(inner.x0, y, S(u, 52), fh), "Method:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+	if (ui_dropdown(u, uid("ge.meth", 0), rect_xywh(inner.x0 + S(u, 54), y, S(u, 100), fh), methods, 3, &m, NULL) && m != g_ge.work.method) {
+		g_ge.work.method = m; ch = true;
+	}
+	float sm = fclamp(g_ge.work.smoothness, 0, 1) * 100.0f;
+	draw_text(&u->fb, rect_xywh(inner.x0 + S(u, 168), y, S(u, 78), fh), "Smoothness:", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+	if (ui_number(u, uid("ge.sm", 0), rect_xywh(inner.x0 + S(u, 248), y, S(u, 58), fh), &sm, 0, 100, 1, "%", 0)) {
+		g_ge.work.smoothness = fclamp(sm * 0.01f, 0, 1); ch = true;
+	}
+	y += fh + S(u, 8);
+	ch |= ge_draw_ramp_section(a, inner, &y);
+	ch |= ge_stops_section(a, inner, &y);
 	if (ch) ge_apply_live(a, false);
 
 	int btn = gui_dialog_buttons(a, c, uid("ge.btn", 0));

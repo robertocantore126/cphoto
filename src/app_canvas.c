@@ -7,6 +7,7 @@
  * (docs/RULES.md 5.3: a narrowed invalidation is checked against the full one). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "gui_dialog.h"
 #include "trace/trace.h"
 
 static bool g_hide_cursor;
@@ -444,7 +445,7 @@ static void render_ants_standalone(App *a, Rect cr) {
 		rebuild_ants(a, &j);
 		xfree(ints); xfree(par);
 	}
-	if (a->s.doc->has_selection) draw_ants(a);
+	if (a->s.doc->has_selection && a->dialog != DLG_COLOR_RANGE) draw_ants(a);
 }
 
 static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int h) {
@@ -548,7 +549,7 @@ void app_render_canvas(App *a) {
 	PC_ZONE_BEGIN_ID(cp, "canvas.copy", CAT_UI);
 	for (int y = 0; y < h; y++) memcpy(fb->px + (size_t)(cr.y0 + y) * fb->w + cr.x0, a->cbuf + (size_t)y * w, (size_t)w * 4);
 	PC_ZONE_END_ID(cp);
-	draw_ants(a);
+	if (a->dialog != DLG_COLOR_RANGE) draw_ants(a);
 	xfree(ints);
 	xfree(par);
 	PC_ZONE_END();

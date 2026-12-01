@@ -321,7 +321,9 @@ void app_frame(App *a) {
 		u->wheel = sv_wheel; u->nkeys = sv_nkeys; u->nchars = sv_nchars;
 		u->mx = sv_mx; u->my = sv_my;
 		ui_begin(u);
+		uint64_t dg0 = a->s.doc ? a->s.cache.gpu_dirty_gen : 0;
 		draw_dialogs(a);
+		if (a->s.doc && a->s.cache.gpu_dirty_gen != dg0) InvalidateRect(a->hwnd, NULL, FALSE);
 		ui_draw_popup(u);
 	}
 	/* cursor */

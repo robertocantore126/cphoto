@@ -44,21 +44,49 @@ int main(void) {
 
 	op_object_select_box(d, rect_make(30, 30, 98, 98), SEL_NEW, true);
 	check(d->has_selection, "object_select_box creates a selection");
-	check(sel_at(d, 64, 64) > 0.5f, "object_select_box selects object center");
-	check(sel_at(d, 10, 10) < 0.1f, "object_select_box excludes background");
+	check(sel_at(d, 64, 64) > 0.99f, "object_select_box selects solid object center");
+	check(sel_at(d, 10, 10) == 0.0f, "object_select_box has zero background outside boundary");
+	check(sel_at(d, 35, 35) == 0.0f, "object_select_box has no ghost contour outside shape");
+
+	sel_none(d);
+	op_object_select_box(d, rect_make(38, 38, 91, 91), SEL_NEW, true);
+	check(d->has_selection && sel_at(d, 64, 64) > 0.99f, "tight box selects solid object center");
+	check(sel_at(d, 10, 10) == 0.0f, "tight box has zero background");
 
 	sel_none(d);
 	op_object_select_point(d, 64, 64, SEL_NEW, true);
 	check(d->has_selection, "object_select_point creates a selection");
-	check(sel_at(d, 64, 64) > 0.5f, "object_select_point selects object center");
-	check(sel_at(d, 10, 10) < 0.1f, "object_select_point excludes background");
+	check(sel_at(d, 64, 64) > 0.99f, "object_select_point selects solid object center");
+	check(sel_at(d, 10, 10) == 0.0f, "object_select_point excludes background cleanly");
 
 	sel_none(d);
 	op_select_subject(d, SEL_NEW, true);
 	float sc = sel_at(d, 64, 64), sb = sel_at(d, 10, 10);
 	printf("  (select_subject center=%.3f bg=%.3f)\n", sc, sb);
 	check(d->has_selection, "select_subject creates a selection");
-	check(sc > 0.05f && sc > sb, "select_subject selects salient object");
+	check(sc > 0.99f && sb == 0.0f, "select_subject selects solid object and zero bg");
+
+	/* Two disconnected parts inside one box: both parts must be selected. */
+	Document *d2 = doc_new(128, 128, MODE_RGB, SAMPLE_U8, NULL, "two-parts");
+	Layer *l2 = doc_active_mut(d2);
+	for (int y = 0; y < 128; y++) {
+		for (int x = 0; x < 128; x++) {
+			float d_a = (float)((x - 40) * (x - 40) + (y - 64) * (y - 64));
+			float d_b = (float)((x - 88) * (x - 88) + (y - 64) * (y - 64));
+			if (d_a <= 14.0f * 14.0f || d_b <= 14.0f * 14.0f) {
+				float fg[4] = { 0.95f, 0.25f, 0.15f, 1.0f };
+				surface_write_pixel(&l2->pixels, x, y, fg);
+			} else {
+				float bg[4] = { 0.06f, 0.12f, 0.35f, 1.0f };
+				surface_write_pixel(&l2->pixels, x, y, bg);
+			}
+		}
+	}
+	op_object_select_box(d2, rect_make(20, 44, 108, 84), SEL_NEW, true);
+	check(sel_at(d2, 40, 64) > 0.99f && sel_at(d2, 88, 64) > 0.99f,
+		"two-part box selects both disconnected parts");
+	check(sel_at(d2, 64, 64) == 0.0f, "two-part box leaves gap between parts unselected");
+	doc_free(d2);
 
 	doc_free(d);
 	printf("test_ai_select: %s\n", g_fail ? "FAIL" : "OK");

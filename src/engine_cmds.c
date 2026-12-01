@@ -72,6 +72,16 @@ static bool active_not_bg(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
 	return l && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_DELETE, false);
 }
+static bool can_group_layers(Session *s) {
+	if (active_not_bg(s)) return true;
+	if (!s || !s->doc || layer_selected_count(s->doc) < 2) return false;
+	for (int i = 0; i < s->doc->nlayers; i++) {
+		if (layer_is_selected(s->doc, i) && !s->doc->layers[i]->is_background &&
+			doc_layer_can(s->doc, i, LOCK_ACT_STYLE, false))
+			return true;
+	}
+	return false;
+}
 static bool active_is_group(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
 	return l && l->kind == LAYER_GROUP && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_STYLE, false);
@@ -91,7 +101,9 @@ static bool doc_has_any_fx(Session *s) {
 	return false;
 }
 static void c_group_new_from(Session *s) { /* several selected: all of them, else the active layer */
-	if (s->doc && layer_group_selected(s) < 0) layer_new_group(s, NULL, BLEND_PASS_THROUGH, 1.0f, true);
+	if (!s->doc) return;
+	if (layer_selected_count(s->doc) > 1) layer_group_selected(s);
+	else layer_new_group(s, NULL, BLEND_PASS_THROUGH, 1.0f, true);
 }
 static void c_ungroup(Session *s) { if (s->doc) layer_ungroup(s, s->doc->active); }
 static void c_merge_group(Session *s) { if (s->doc) layer_merge_group(s, s->doc->active); }
@@ -261,8 +273,8 @@ const Command EXTRA_COMMANDS[] = {
 	{ "select.similar", "Similar", "", c_similar, has_sel },
 	{ "select.saveSelection", "Save Selection...", "", c_save_sel, has_doc },
 	{ "select.loadSelection", "Load Selection...", "", c_load_sel, can_load_sel },
-	{ "layer.new.groupFromLayers", "Group from Layers...", "", c_group_new_from, active_not_bg },
-	{ "layer.groupLayers", "Group Layers", "Ctrl+G", c_group_new_from, active_not_bg },
+	{ "layer.new.groupFromLayers", "Group from Layers...", "", c_group_new_from, can_group_layers },
+	{ "layer.groupLayers", "Group Layers", "Ctrl+G", c_group_new_from, can_group_layers },
 	{ "layer.ungroupLayers", "Ungroup Layers", "Shift+Ctrl+G", c_ungroup, active_is_group },
 	{ "layer.mergeGroup", "Merge Group", "", c_merge_group, active_is_group },
 	{ "layer.layerStyle.copyLayerStyle", "Copy Layer Style", "", c_fx_copy, active_can_fx },

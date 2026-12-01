@@ -20,6 +20,8 @@ enum {
 
 /* The card; *y receives the first row's top. */
 Rect gui_dialog_begin(App *a, const char *title, int w, int h, int *y);
+/* Same card without the backdrop scrim, so the full canvas stays clear behind it. */
+Rect gui_dialog_begin_nodim(App *a, const char *title, int w, int h, int *y);
 /* Where a w x h dialog sits: centred plus where its title strip (grip_h tall) was dragged to. */
 Rect gui_dialog_place(App *a, int w, int h, int grip_h);
 /* 1 OK, -1 Cancel, 2 Reset (Alt+Cancel); 0 while the dialog is open. */

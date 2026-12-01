@@ -61,7 +61,7 @@ static void open_fx_internal(App *a, int layer_index, int page, int sel_idx) {
 			fx->on = true;
 			fx->e[sel_idx].enabled = true;
 			a->fx_sel_idx = sel_idx;
-		} else if (fx_ensure_kind(fx, (FxKind)page)) {
+		} else if (app_fx_ensure_kind(d, fx, (FxKind)page)) {
 			a->fx_sel_idx = fx_find_kind(fx, (FxKind)page);
 		} else {
 			a->fx_sel_idx = -1;
@@ -339,9 +339,9 @@ static bool draw_fx_shadow_page(App *a, FxEffect *e, int x, int *y, int w, bool 
 	if (ach && e->use_global_light && a->s.doc)
 		doc_set_global_light(&a->s, e->angle, a->s.doc->global_light_altitude, false);
 	ch |= ach;
-	ch |= fx_slider_row(u, uid("fx.sh.dst", inner), "Distance", x, y, w, &e->distance, 0.0f, 250.0f, 5.0f, "px", 0);
-	ch |= fx_pct_row(u, uid("fx.sh.spr", inner), inner ? "Choke" : "Spread", x, y, w, &e->spread, 0.0f);
-	ch |= fx_slider_row(u, uid("fx.sh.sz", inner), "Size", x, y, w, &e->size, 0.0f, 250.0f, 5.0f, "px", 0);
+	ch |= fx_slider_row(u, uid("fx.sh.dst", inner), "Distance", x, y, w, &e->distance, 0.0f, 250.0f, inner ? 5.0f : 26.0f, "px", 0);
+	ch |= fx_pct_row(u, uid("fx.sh.spr", inner), inner ? "Choke" : "Spread", x, y, w, &e->spread, inner ? 0.0f : 14.0f);
+	ch |= fx_slider_row(u, uid("fx.sh.sz", inner), "Size", x, y, w, &e->size, 0.0f, 250.0f, inner ? 5.0f : 33.0f, "px", 0);
 	ch |= app_fx_contour_row(u, uid("fx.sh.cnt", inner), "Contour", x, y, &e->contour);
 	ch |= fx_pct_row(u, uid("fx.sh.ns", inner), "Noise", x, y, w, &e->noise, 0.0f);
 	return ch;
@@ -354,7 +354,7 @@ static bool draw_fx_glow_page(App *a, FxEffect *e, int x, int *y, int w, bool in
 	static const char *srcs[] = { "Edge", "Center" };
 	static const char *fills[] = { "Color", "Gradient" };
 	ch |= fx_blend_row(u, uid("fx.gl.bm", inner), "Blend Mode", x, y, w, &e->blend);
-	ch |= fx_pct_row(u, uid("fx.gl.op", inner), "Opacity", x, y, w, &e->opacity, 75.0f);
+	ch |= fx_pct_row(u, uid("fx.gl.op", inner), "Opacity", x, y, w, &e->opacity, inner ? 75.0f : 68.0f);
 	int ft = e->has_grad ? 1 : 0;
 	if (fx_drop_row(u, uid("fx.gl.ft", inner), "Fill Type", x, y, fills, 2, &ft)) {
 		e->has_grad = (ft == 1);
@@ -369,8 +369,8 @@ static bool draw_fx_glow_page(App *a, FxEffect *e, int x, int *y, int w, bool in
 		int src = e->from_center ? 1 : 0;
 		if (fx_drop_row(u, uid("fx.gl.src", 0), "Source", x, y, srcs, 2, &src)) { e->from_center = src == 1; ch = true; }
 	}
-	ch |= fx_pct_row(u, uid("fx.gl.spr", inner), inner ? "Choke" : "Spread", x, y, w, &e->spread, 0.0f);
-	ch |= fx_slider_row(u, uid("fx.gl.sz", inner), "Size", x, y, w, &e->size, 0.0f, 250.0f, 5.0f, "px", 0);
+	ch |= fx_pct_row(u, uid("fx.gl.spr", inner), inner ? "Choke" : "Spread", x, y, w, &e->spread, inner ? 0.0f : 22.0f);
+	ch |= fx_slider_row(u, uid("fx.gl.sz", inner), "Size", x, y, w, &e->size, 0.0f, 250.0f, inner ? 5.0f : 31.0f, "px", 0);
 	ch |= app_fx_contour_row(u, uid("fx.gl.cnt", inner), "Contour", x, y, &e->contour);
 	float rng = fclamp(e->range * 100.0f, 1.0f, 100.0f);
 	if (fx_slider_row(u, uid("fx.gl.rng", inner), "Range", x, y, w, &rng, 1.0f, 100.0f, 50.0f, "%", 0)) {
@@ -592,7 +592,7 @@ static bool draw_fx_sidebar(App *a, Layer *l, Rect side) {
 		bool cb_val = en;
 		if (ui_checkbox(u, uid("fx.sb.cb", i), cb, NULL, &cb_val)) {
 			if (cb_val) {
-				if (fx_ensure_kind(layer_fx_mut(l), k)) { a->fx_page = (int)k; a->fx_sel_idx = fx_find_kind(l->fx, k); }
+				if (app_fx_ensure_kind(a->s.doc, layer_fx_mut(l), k)) { a->fx_page = (int)k; a->fx_sel_idx = fx_find_kind(l->fx, k); }
 			} else if (idx >= 0) {
 				l->fx->e[idx].enabled = false;
 			}
@@ -606,7 +606,7 @@ static bool draw_fx_sidebar(App *a, Layer *l, Rect side) {
 		draw_text(&u->fb, lr, fx_kind_label(k), FONT_BODY, en ? u->t.text : u->t.text_dim, ALIGN_LEFT);
 		if (has_add && ui_icon_button(u, uid("fx.sb.add", i), rect_xywh(r.x1 - S(u, 24), r.y0 + S(u, 3), S(u, 22), rh - S(u, 6)), "plus", false, true)) {
 			Fx *fx = layer_fx_mut(l);
-			fx->e[fx->n] = fx_effect_default(k);
+			fx->e[fx->n] = app_fx_initial_effect(a->s.doc, k);
 			fx->on = true;
 			a->fx_sel_idx = fx->n++;
 			a->fx_page = (int)k;
@@ -618,7 +618,7 @@ static bool draw_fx_sidebar(App *a, Layer *l, Rect side) {
 			u->focus = 0;
 			ui_close_popup(u);
 			if (idx < 0 || !l->fx->e[idx].enabled) {
-				fx_ensure_kind(layer_fx_mut(l), k);
+				app_fx_ensure_kind(a->s.doc, layer_fx_mut(l), k);
 				ch = true;
 			}
 			a->fx_sel_idx = fx_find_kind(l->fx, k);
@@ -633,7 +633,7 @@ static FxEffect *resolve_fx_instance(App *a, Fx *fx, FxKind kind) {
 		return &fx->e[a->fx_sel_idx];
 	int idx = fx_find_kind(fx, kind);
 	if (idx >= 0) { a->fx_sel_idx = idx; return &fx->e[idx]; }
-	FxEffect *e = fx_ensure_kind(fx, kind);
+	FxEffect *e = app_fx_ensure_kind(a->s.doc, fx, kind);
 	a->fx_sel_idx = e ? fx_find_kind(fx, kind) : -1;
 	return e;
 }
@@ -766,6 +766,7 @@ void app_draw_fx_dialog(App *a) {
 			memcmp(l->blend_if, a->fx_saved_b_if, sizeof l->blend_if) != 0;
 		Fx empty = { 0 };
 		bool fx_changed = !fx_equal(&a->fx_saved, fx ? fx : &empty);
+		if (fx) app_fx_remember_fx(fx);
 		layer_fx_set(&a->s, a->fx_layer, fx ? fx : &empty, fx_changed);
 		if (!fx_changed && adv) history_push(&a->s, "Blending Options");
 		a->dialog = 0;

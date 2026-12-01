@@ -57,6 +57,17 @@ void gui_dlg_prefs_ok(App *a, const PrefsParams *p) {
 
 void gui_dlg_new_group_ok(App *a, const GroupParams *p) {
 	if (!a || !p) return;
+	if (a->s.doc && layer_selected_count(a->s.doc) > 1) {
+		int gi = layer_group_selected(&a->s);
+		if (gi >= 0 && gi < a->s.doc->nlayers) {
+			Layer *gl = doc_layer_mut(a->s.doc, gi);
+			if (p->name[0]) snprintf(gl->name, sizeof gl->name, "%s", p->name);
+			gl->blend = (BlendMode)p->mode;
+			gl->opacity = fclamp(p->opacity * 0.01f, 0.0f, 1.0f);
+			session_invalidate(&a->s, doc_bounds(a->s.doc));
+		}
+		return;
+	}
 	layer_new_group(&a->s, p->name, (BlendMode)p->mode, p->opacity * 0.01f, false);
 }
 
@@ -152,9 +163,23 @@ static void feather_dialog(App *a) {
 }
 
 static uint8_t *g_cr_thumb;
+static uint8_t *g_cr_mask;
 static int g_cr_tw, g_cr_th, g_cr_dw, g_cr_dh;
 static uint64_t g_cr_doc_id, g_cr_layer_id;
 static int g_cr_serial = -1;
+static ColorRangeParams g_cr_last_params;
+static bool g_cr_mask_valid;
+
+static bool cr_cache_clean(const CompCache *c, const Document *d) {
+	if (!c || c->levels <= 0 || c->w != d->w || c->h != d->h || !c->lvl[c->dense_from] ||
+		c->edit_active || cache_refine_pending(c))
+		return false;
+	if (c->dirty) {
+		int nt = c->tw * c->th;
+		for (int i = 0; i < nt; i++) if (c->dirty[i]) return false;
+	}
+	return true;
+}
 
 static void cr_ensure_thumb(App *a, int max_w, int max_h) {
 	Document *d = a->s.doc;
@@ -163,24 +188,56 @@ static void cr_ensure_thumb(App *a, int max_w, int max_h) {
 	int tw = imax(1, (int)(d->w * sc)), th = imax(1, (int)(d->h * sc));
 	const Layer *al = doc_active(d);
 	uint64_t al_id = al ? al->id : 0;
-	if (g_cr_thumb && g_cr_doc_id == d->id && g_cr_layer_id == al_id && g_cr_serial == a->s.edit_serial && g_cr_tw == tw && g_cr_th == th)
+	if (g_cr_thumb && g_cr_mask && g_cr_doc_id == d->id && g_cr_layer_id == al_id &&
+		g_cr_serial == a->s.edit_serial && g_cr_tw == tw && g_cr_th == th)
 		return;
-	xfree(g_cr_thumb);
-	g_cr_thumb = xmalloc((size_t)tw * th * 4);
+	g_cr_thumb = xrealloc(g_cr_thumb, (size_t)tw * th * 4);
+	g_cr_mask = xrealloc(g_cr_mask, (size_t)tw * th);
 	g_cr_tw = tw; g_cr_th = th; g_cr_dw = d->w; g_cr_dh = d->h;
 	g_cr_doc_id = d->id; g_cr_layer_id = al_id; g_cr_serial = a->s.edit_serial;
+	g_cr_mask_valid = false;
 	bool use_layer = al && al->kind == LAYER_RASTER;
-	for (int y = 0; y < th; y++) {
-		int dy = iclamp((y * d->h) / th, 0, d->h - 1);
-		for (int x = 0; x < tw; x++) {
-			int dx = iclamp((x * d->w) / tw, 0, d->w - 1);
-			float rgba_f[4];
-			if (use_layer)
-				surface_read_rgba_region(&al->pixels, rect_make(dx - al->ox, dy - al->oy, dx - al->ox + 1, dy - al->oy + 1), rgba_f);
-			else
-				compose_region(d, rect_make(dx, dy, dx + 1, dy + 1), rgba_f);
-			uint8_t *o = g_cr_thumb + ((size_t)y * tw + x) * 4;
-			for (int k = 0; k < 4; k++) o[k] = (uint8_t)(fclamp(rgba_f[k], 0, 1) * 255 + 0.5f);
+	const CompCache *cc = &a->s.cache;
+	if (!use_layer && cr_cache_clean(cc, d)) {
+		int k = cc->dense_from;
+		if (rect_is_empty(cc->mip_dirty)) {
+			for (int i = cc->dense_from + 1; i < cc->levels; i++) {
+				if (cc->lvl[i] && cc->lw[i] >= tw && cc->lh[i] >= th) k = i;
+				else break;
+			}
+		}
+		const uint8_t *src = cc->lvl[k];
+		int sw = cc->lw[k], sh = cc->lh[k];
+		for (int y = 0; y < th; y++) {
+			int sy = iclamp((y * sh) / th, 0, sh - 1);
+			for (int x = 0; x < tw; x++) {
+				int sx = iclamp((x * sw) / tw, 0, sw - 1);
+				const uint8_t *p = src + ((size_t)sy * sw + sx) * 4;
+				uint8_t *o = g_cr_thumb + ((size_t)y * tw + x) * 4;
+				uint8_t alv = p[3];
+				if (alv > 0) {
+					o[0] = (uint8_t)imin(255, ((int)p[0] * 255 + alv / 2) / alv);
+					o[1] = (uint8_t)imin(255, ((int)p[1] * 255 + alv / 2) / alv);
+					o[2] = (uint8_t)imin(255, ((int)p[2] * 255 + alv / 2) / alv);
+				} else {
+					o[0] = o[1] = o[2] = 0;
+				}
+				o[3] = alv;
+			}
+		}
+	} else {
+		for (int y = 0; y < th; y++) {
+			int dy = iclamp((y * d->h) / th, 0, d->h - 1);
+			for (int x = 0; x < tw; x++) {
+				int dx = iclamp((x * d->w) / tw, 0, d->w - 1);
+				float rgba_f[4];
+				if (use_layer)
+					surface_read_rgba_region(&al->pixels, rect_make(dx - al->ox, dy - al->oy, dx - al->ox + 1, dy - al->oy + 1), rgba_f);
+				else
+					compose_region(d, rect_make(dx, dy, dx + 1, dy + 1), rgba_f);
+				uint8_t *o = g_cr_thumb + ((size_t)y * tw + x) * 4;
+				for (int k = 0; k < 4; k++) o[k] = (uint8_t)(fclamp(rgba_f[k], 0, 1) * 255 + 0.5f);
+			}
 		}
 	}
 	if (g_cr.nsamples == 0) {
@@ -191,10 +248,26 @@ static void cr_ensure_thumb(App *a, int max_w, int max_h) {
 	}
 }
 
-static void cr_sample_at(int tx, int ty, int mods) {
-	if (!g_cr_thumb || tx < 0 || ty < 0 || tx >= g_cr_tw || ty >= g_cr_th) return;
-	const uint8_t *p = g_cr_thumb + ((size_t)ty * g_cr_tw + tx) * 4;
-	float dx = (tx + 0.5f) * g_cr_dw / g_cr_tw, dy = (ty + 0.5f) * g_cr_dh / g_cr_th;
+static void cr_update_mask(void) {
+	if (!g_cr_thumb || !g_cr_mask || g_cr_tw <= 0 || g_cr_th <= 0) return;
+	if (g_cr_mask_valid && memcmp(&g_cr, &g_cr_last_params, sizeof g_cr) == 0) return;
+	ColorRangeOptions opt = { (ColorRangeKind)g_cr.select_kind, { g_cr.color[0], g_cr.color[1], g_cr.color[2] },
+		g_cr.fuzziness, g_cr.localized, g_cr.range, g_cr.invert, { { { 0 } } }, g_cr.nsamples };
+	for (int i = 0; i < imin(g_cr.nsamples, CR_MAX_SAMPLES); i++) opt.samples[i] = g_cr.samples[i];
+	for (int py = 0; py < g_cr_th; py++) {
+		float dy = (py + 0.5f) * g_cr_dh / g_cr_th;
+		for (int px = 0; px < g_cr_tw; px++) {
+			const uint8_t *sp = g_cr_thumb + ((size_t)py * g_cr_tw + px) * 4;
+			float dx = (px + 0.5f) * g_cr_dw / g_cr_tw;
+			g_cr_mask[(size_t)py * g_cr_tw + px] =
+				(uint8_t)(fclamp(op_color_range_pixel(sp, dx, dy, g_cr_dw, g_cr_dh, &opt), 0.0f, 1.0f) * 255.0f + 0.5f);
+		}
+	}
+	g_cr_last_params = g_cr;
+	g_cr_mask_valid = true;
+}
+
+static void cr_push_sample(const float rgb[3], float dx, float dy, int mods) {
 	if (mods & KMOD_ALT) {
 		if (g_cr.nsamples <= 1) return;
 		int best = 0; float best_d = 1e30f;
@@ -204,18 +277,113 @@ static void cr_sample_at(int tx, int ty, int mods) {
 		}
 		for (int i = best; i + 1 < g_cr.nsamples; i++) g_cr.samples[i] = g_cr.samples[i + 1];
 		g_cr.nsamples--;
+		g_cr_mask_valid = false;
 		return;
 	}
-	ColorRangeSample s = { { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f }, dx, dy };
+	ColorRangeSample s = { { rgb[0], rgb[1], rgb[2] }, dx, dy };
 	if ((mods & KMOD_SHIFT) && g_cr.nsamples < CR_MAX_SAMPLES) g_cr.samples[g_cr.nsamples++] = s;
 	else { g_cr.samples[0] = s; g_cr.nsamples = 1; }
 	memcpy(g_cr.color, s.rgb, 3 * sizeof(float));
+	g_cr.select_kind = CR_SAMPLED;
+	g_cr_mask_valid = false;
+}
+
+static void cr_sample_at(int tx, int ty, int mods) {
+	if (!g_cr_thumb || tx < 0 || ty < 0 || tx >= g_cr_tw || ty >= g_cr_th) return;
+	const uint8_t *p = g_cr_thumb + ((size_t)ty * g_cr_tw + tx) * 4;
+	float rgb[3] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f };
+	float dx = (tx + 0.5f) * g_cr_dw / g_cr_tw, dy = (ty + 0.5f) * g_cr_dh / g_cr_th;
+	cr_push_sample(rgb, dx, dy, mods);
+}
+
+static void cr_sample_doc(App *a, float dx, float dy, int mods) {
+	Document *d = a->s.doc;
+	if (!d) return;
+	int ix = iclamp((int)floorf(dx), 0, d->w - 1);
+	int iy = iclamp((int)floorf(dy), 0, d->h - 1);
+	const Layer *al = doc_active(d);
+	float rgba_f[4] = { 0 };
+	if (al && al->kind == LAYER_RASTER)
+		surface_read_rgba_region(&al->pixels, rect_make(ix - al->ox, iy - al->oy, ix - al->ox + 1, iy - al->oy + 1), rgba_f);
+	else
+		compose_region(d, rect_make(ix, iy, ix + 1, iy + 1), rgba_f);
+	cr_push_sample(rgba_f, (float)ix + 0.5f, (float)iy + 0.5f, mods);
+}
+
+static int cr_mask_at_scr(const App *a, int sx, int sy) {
+	const Document *d = a->s.doc;
+	double dx = 0.0, dy = 0.0;
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
+	int ix = (int)floor(dx), iy = (int)floor(dy);
+	if (ix < 0 || iy < 0 || ix >= d->w || iy >= d->h) return -1;
+	int tx = iclamp((ix * g_cr_tw) / d->w, 0, g_cr_tw - 1);
+	int ty = iclamp((iy * g_cr_th) / d->h, 0, g_cr_th - 1);
+	return g_cr_mask[(size_t)ty * g_cr_tw + tx] >= 128 ? 1 : 0;
+}
+
+static void cr_draw_canvas_ants(App *a) {
+	const Document *d = a->s.doc;
+	Fb *fb = &a->ui.fb;
+	if (!d || d->w <= 0 || d->h <= 0 || !g_cr_mask || g_cr_tw <= 0 || g_cr_th <= 0) return;
+	Rect cr = rect_isect(a->canvas_r, rect_make(0, 0, fb->w, fb->h));
+	if (rect_is_empty(cr)) return;
+	Rect sr = cr;
+	if (a->view_angle == 0.0) {
+		Rect ds = rect_make((int)floor(app_to_scr_x(a, 0.0)) - 1, (int)floor(app_to_scr_y(a, 0.0)) - 1,
+			(int)ceil(app_to_scr_x(a, (double)d->w)) + 1, (int)ceil(app_to_scr_y(a, (double)d->h)) + 1);
+		sr = rect_isect(cr, ds);
+		if (rect_is_empty(sr)) return;
+	}
+	int w = rect_w(sr), h = rect_h(sr);
+	int *row_prv = xmalloc((size_t)w * sizeof(int));
+	int *row_cur = xmalloc((size_t)w * sizeof(int));
+	int *row_nxt = xmalloc((size_t)w * sizeof(int));
+	for (int x = 0; x < w; x++) {
+		row_prv[x] = (sr.y0 > cr.y0) ? cr_mask_at_scr(a, sr.x0 + x, sr.y0 - 1) : -1;
+		row_cur[x] = cr_mask_at_scr(a, sr.x0 + x, sr.y0);
+	}
+	for (int y = 0; y < h; y++) {
+		int sy = sr.y0 + y;
+		int left_in = sr.x0 > cr.x0 ? cr_mask_at_scr(a, sr.x0 - 1, sy) : -1;
+		int right_end = sr.x1 < cr.x1 ? cr_mask_at_scr(a, sr.x1, sy) : -1;
+		for (int x = 0; x < w; x++)
+			row_nxt[x] = (sy + 1 < cr.y1) ? cr_mask_at_scr(a, sr.x0 + x, sy + 1) : -1;
+		uint32_t *dst = fb->px + (size_t)sy * fb->w;
+		for (int x = 0; x < w; x++) {
+			int in = row_cur[x];
+			if (in < 0) continue;
+			int sx = sr.x0 + x;
+			int r = (x + 1 < w) ? row_cur[x + 1] : right_end;
+			int dn = row_nxt[x];
+			int l = (x > 0) ? row_cur[x - 1] : left_in;
+			int up = row_prv[x];
+			bool edge = (r < 0 ? in : (r != in)) || (dn < 0 ? in : (dn != in)) || (in && (l < 0 || up < 0));
+			if (edge) dst[sx] = (((sx + sy + a->ants_phase) >> 2) & 1) ? 0xFF000000u : 0xFFFFFFFFu;
+		}
+		int *tmp = row_prv; row_prv = row_cur; row_cur = row_nxt; row_nxt = tmp;
+	}
+	xfree(row_prv);
+	xfree(row_cur);
+	xfree(row_nxt);
 }
 
 static void color_range_dialog(App *a) {
 	Ui *u = &a->ui;
 	int w = S(u, 480), h = S(u, 380), y = 0;
-	Rect c = gui_dialog_begin(a, "Color Range", w, h, &y);
+	int max_pw = w - S(u, 38), max_ph = S(u, 180);
+	cr_ensure_thumb(a, imax(16, max_pw), imax(16, max_ph));
+	cr_update_mask();
+	cr_draw_canvas_ants(a);
+	Rect c = gui_dialog_begin_nodim(a, "Color Range", w, h, &y);
+	if (!rect_contains(c, u->mx, u->my) && rect_contains(a->canvas_r, u->mx, u->my) && a->s.doc) {
+		u->cursor = IDC_CROSS;
+		if (u->pressed && !u->press_consumed) {
+			double dx = 0, dy = 0;
+			app_scr_to_doc(a, u->mx + 0.5, u->my + 0.5, &dx, &dy);
+			cr_sample_doc(a, (float)dx, (float)dy, u->mods);
+			u->press_consumed = true;
+		}
+	}
 	static const char *sels[] = { "Sampled Colors", "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas", "Highlights", "Midtones", "Shadows" };
 	Rect sf = gui_dialog_field(a, c, &y, "Select:", S(u, 150));
 	ui_dropdown(u, uid("cr.sel", 0), sf, sels, 10, &g_cr.select_kind, NULL);
@@ -231,18 +399,14 @@ static void color_range_dialog(App *a) {
 	Rect prev = rect_xywh(c.x0 + S(u, 18), y, rect_w(c) - S(u, 36), c.y1 - y - S(u, 54));
 	fill_rect(&u->fb, prev, rgb(0, 0, 0));
 	cr_ensure_thumb(a, imax(16, rect_w(prev) - 2), imax(16, rect_h(prev) - 2));
-	if (g_cr_thumb && g_cr_tw > 0 && g_cr_th > 0) {
-		ColorRangeOptions opt = { (ColorRangeKind)g_cr.select_kind, { g_cr.color[0], g_cr.color[1], g_cr.color[2] },
-			g_cr.fuzziness, g_cr.localized, g_cr.range, g_cr.invert, { { { 0 } } }, g_cr.nsamples };
-		for (int i = 0; i < imin(g_cr.nsamples, CR_MAX_SAMPLES); i++) opt.samples[i] = g_cr.samples[i];
+	cr_update_mask();
+	if (g_cr_mask && g_cr_tw > 0 && g_cr_th > 0) {
 		int ox = prev.x0 + (rect_w(prev) - g_cr_tw) / 2, oy = prev.y0 + (rect_h(prev) - g_cr_th) / 2;
 		int px0 = imax(0, imax(prev.x0, 0) - ox), px1 = imin(g_cr_tw, imin(prev.x1, u->fb.w) - ox);
 		int py0 = imax(0, imax(prev.y0, 0) - oy), py1 = imin(g_cr_th, imin(prev.y1, u->fb.h) - oy);
 		for (int py = py0; py < py1; py++) {
 			for (int px = px0; px < px1; px++) {
-				const uint8_t *sp = g_cr_thumb + ((size_t)py * g_cr_tw + px) * 4;
-				float dx = (px + 0.5f) * g_cr_dw / g_cr_tw, dy = (py + 0.5f) * g_cr_dh / g_cr_th;
-				uint8_t v = (uint8_t)(fclamp(op_color_range_pixel(sp, dx, dy, g_cr_dw, g_cr_dh, &opt), 0.0f, 1.0f) * 255.0f + 0.5f);
+				uint8_t v = g_cr_mask[(size_t)py * g_cr_tw + px];
 				u->fb.px[(size_t)(oy + py) * u->fb.w + (ox + px)] = rgb(v, v, v);
 			}
 		}
@@ -386,6 +550,15 @@ void gui_dlg_stub(App *a) {
 		memcpy(g_stroke.color, a->s.fg, sizeof g_stroke.color);
 		memcpy(g_cr.color, a->s.fg, sizeof g_cr.color);
 		memcpy(g_solid.color, a->s.fg, 3 * sizeof(float)); g_solid.color[3] = 1.0f;
+		if (a->dialog == DLG_COLOR_RANGE) {
+			g_cr_mask_valid = false;
+			if (g_cr.nsamples == 0 && a->s.doc) {
+				memcpy(g_cr.samples[0].rgb, a->s.fg, 3 * sizeof(float));
+				g_cr.samples[0].x = a->s.doc->w * 0.5f;
+				g_cr.samples[0].y = a->s.doc->h * 0.5f;
+				g_cr.nsamples = 1;
+			}
+		}
 		if (a->dialog == DLG_NEW_GROUP && a->s.doc) {
 			doc_unique_layer_name(a->s.doc, "Group", g_grp.name, sizeof g_grp.name);
 			g_grp.mode = BLEND_PASS_THROUGH;

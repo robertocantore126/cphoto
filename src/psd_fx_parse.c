@@ -499,6 +499,14 @@ FxEffect fx_effect_default(FxKind kind) {
 	e.tex_depth = 1.0f;
 	switch (kind) {
 	case FX_DROP_SHADOW:
+		e.blend = BLEND_MULTIPLY;
+		e.opacity = 0.75f;
+		e.angle = 120.0f;
+		e.distance = 26.0f;
+		e.spread = 0.14f;
+		e.size = 33.0f;
+		e.use_global_light = true;
+		break;
 	case FX_INNER_SHADOW:
 		e.blend = BLEND_MULTIPLY;
 		e.opacity = 0.75f;
@@ -508,6 +516,15 @@ FxEffect fx_effect_default(FxKind kind) {
 		e.use_global_light = true;
 		break;
 	case FX_OUTER_GLOW:
+		e.blend = BLEND_NORMAL;
+		e.opacity = 0.68f;
+		e.rgb[0] = 178.0f / 255.0f;
+		e.rgb[1] = 3.0f / 255.0f;
+		e.rgb[2] = 108.0f / 255.0f;
+		e.spread = 0.22f;
+		e.size = 31.0f;
+		e.range = 0.5f;
+		break;
 	case FX_INNER_GLOW:
 		e.blend = BLEND_SCREEN;
 		e.opacity = 0.75f;

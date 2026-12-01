@@ -25,9 +25,13 @@ static const char *HLSL_BLIT =
 "    int sx = (int)i.pos.x, sy = (int)i.pos.y;\n"
 "    float4 u = ui_tex.Load(int3(sx, sy, 0));\n"
 "    float3 sent = float3(30.0 / 255.0, 30.0 / 255.0, 30.0 / 255.0);\n"
-"    if (any(abs(u.rgb - sent) > 0.002) || abs(u.a - 1.0 / 255.0) > 0.002)\n"
-"        return float4(u.rgb, 1.0);\n"
-"    return float4(canvas_tex.Load(int3(sx - cr_x0, sy - cr_y0, 0)).rgb, 1.0);\n"
+"    if (all(abs(u.rgb - sent) <= 0.002)) {\n"
+"        if (abs(u.a - 1.0 / 255.0) <= 0.002)\n"
+"            return float4(canvas_tex.Load(int3(sx - cr_x0, sy - cr_y0, 0)).rgb, 1.0);\n"
+"        if (abs(u.a - 2.0 / 255.0) <= 0.002)\n"
+"            return float4(canvas_tex.Load(int3(sx - cr_x0, sy - cr_y0, 0)).rgb * (195.0 / 255.0), 1.0);\n"
+"    }\n"
+"    return float4(u.rgb, 1.0);\n"
 "}\n";
 
 static struct {

@@ -5,6 +5,7 @@
 #include "gui_dialog.h"
 #include "psd_fx.h"
 #include "ops.h"
+#include <shlobj.h>
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -265,4 +266,113 @@ void app_draw_scale_fx_dialog(App *a) {
 	int res = gui_dialog_buttons(a, c, uid("sfx.btn", 0));
 	if (res > 0) { layer_fx_scale(&a->s, a->s.doc->active, pct * 0.01f); a->dialog = 0; prev_dlg = 0; }
 	else if (res < 0) { a->dialog = 0; prev_dlg = 0; }
+}
+
+/* ---- Remembered last-used FX defaults (persisted across sessions) ---- */
+
+#define FX_LAST_MAGIC 0x58465043u
+#define FX_LAST_VER   1u
+
+typedef struct {
+	uint32_t magic, version, elem_size, count;
+} FxLastHeader;
+
+static FxEffect g_fx_last[FX_KIND_COUNT];
+static bool g_fx_has_last[FX_KIND_COUNT];
+static bool g_fx_last_loaded;
+
+static void fx_last_path(wchar_t *out, size_t cap) {
+	wchar_t dir[480];
+	if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, dir))) {
+		_snwprintf(out, cap, L"%s\\cphoto", dir);
+		CreateDirectoryW(out, NULL);
+		_snwprintf(out, cap, L"%s\\cphoto\\fx_last.bin", dir);
+	} else {
+		wcsncpy(out, L"cphoto_fx_last.bin", cap - 1);
+		out[cap - 1] = 0;
+	}
+}
+
+static void fx_last_load(void) {
+	if (g_fx_last_loaded) return;
+	g_fx_last_loaded = true;
+	wchar_t p[520];
+	fx_last_path(p, 520);
+	FILE *f = _wfopen(p, L"rb");
+	if (!f) return;
+	FxLastHeader hdr = { 0 };
+	uint8_t has[FX_KIND_COUNT] = { 0 };
+	FxEffect eff[FX_KIND_COUNT];
+	bool ok = fread(&hdr, sizeof hdr, 1, f) == 1 &&
+		hdr.magic == FX_LAST_MAGIC && hdr.version == FX_LAST_VER &&
+		hdr.elem_size == (uint32_t)sizeof(FxEffect) && hdr.count == (uint32_t)FX_KIND_COUNT &&
+		fread(has, sizeof has, 1, f) == 1 &&
+		fread(eff, sizeof eff, 1, f) == 1;
+	fclose(f);
+	if (!ok) return;
+	for (int k = 0; k < FX_KIND_COUNT; k++) {
+		if (has[k]) {
+			g_fx_has_last[k] = true;
+			g_fx_last[k] = eff[k];
+		}
+	}
+}
+
+static void fx_last_save(void) {
+	wchar_t p[520], tmp[600];
+	fx_last_path(p, 520);
+	if (!plat_atomic_temp_path(p, tmp, 600)) return;
+	FILE *f = _wfopen(tmp, L"wb");
+	if (!f) return;
+	FxLastHeader hdr = { FX_LAST_MAGIC, FX_LAST_VER, (uint32_t)sizeof(FxEffect), (uint32_t)FX_KIND_COUNT };
+	uint8_t has[FX_KIND_COUNT] = { 0 };
+	for (int k = 0; k < FX_KIND_COUNT; k++) has[k] = g_fx_has_last[k] ? 1 : 0;
+	bool ok = fwrite(&hdr, sizeof hdr, 1, f) == 1 &&
+		fwrite(has, sizeof has, 1, f) == 1 &&
+		fwrite(g_fx_last, sizeof g_fx_last, 1, f) == 1;
+	if (ok) plat_atomic_commit_file(f, tmp, p);
+	else plat_atomic_abort_file(f, tmp);
+}
+
+FxEffect app_fx_initial_effect(const Document *d, FxKind kind) {
+	fx_last_load();
+	if (kind >= 0 && kind < FX_KIND_COUNT && g_fx_has_last[kind]) {
+		FxEffect e = g_fx_last[kind];
+		e.kind = kind;
+		e.enabled = true;
+		if (e.pat_id[0] && (!d || !doc_pattern_find(d, e.pat_id))) e.pat_id[0] = 0;
+		if (e.tex_id[0] && (!d || !doc_pattern_find(d, e.tex_id))) e.tex_id[0] = 0;
+		return e;
+	}
+	return fx_effect_default(kind);
+}
+
+FxEffect *app_fx_ensure_kind(const Document *d, Fx *fx, FxKind kind) {
+	if (!fx) return NULL;
+	fx->on = true;
+	int idx = fx_find_kind(fx, kind);
+	if (idx >= 0) {
+		fx->e[idx].enabled = true;
+		return &fx->e[idx];
+	}
+	if (fx->n >= FX_MAX_EFFECTS) return NULL;
+	fx->e[fx->n] = app_fx_initial_effect(d, kind);
+	return &fx->e[fx->n++];
+}
+
+void app_fx_remember_fx(const Fx *fx) {
+	if (!fx || fx->n <= 0) return;
+	fx_last_load();
+	bool dirty = false;
+	for (int i = 0; i < fx->n; i++) {
+		const FxEffect *e = &fx->e[i];
+		if (!e->enabled || e->kind < 0 || e->kind >= FX_KIND_COUNT) continue;
+		int k = (int)e->kind;
+		if (!g_fx_has_last[k] || memcmp(&g_fx_last[k], e, sizeof *e) != 0) {
+			g_fx_last[k] = *e;
+			g_fx_has_last[k] = true;
+			dirty = true;
+		}
+	}
+	if (dirty) fx_last_save();
 }

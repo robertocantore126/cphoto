@@ -75,7 +75,7 @@ static void draw_picker_fields(App *a, int rx, int y, float *col) {
 void gui_dlg_color(App *a) {
 	Ui *u = &a->ui;
 	int w = S(u, 456), h = S(u, 376), y = 0;
-	Rect c = gui_dialog_begin(a, "Color Picker", w, h, &y);
+	Rect c = gui_dialog_begin_nodim(a, "Color Picker", w, h, &y);
 	if (!a->dlg_color_ptr) { a->dialog = DLG_NONE; return; }
 	float *col = a->dlg_color_work; /* edited here, written to the target live below */
 	sync_hsv_dialog(a, col);

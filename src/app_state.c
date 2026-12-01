@@ -9,6 +9,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "app_type.h"
+#include "gui_dialog.h"
 #include <stdio.h>
 
 /* ---------------- overlays ---------------- */
@@ -103,6 +104,7 @@ void app_edit_sync(App *a) {
  * background transform commit, the text caret. Anything new that waits on a tick goes here. */
 bool app_wants_ticks(App *a) {
 	Session *s = &a->s;
+	if (a->dialog == DLG_COLOR_RANGE) return true;
 	if (s->doc && (s->doc->has_selection || s->dragging || s->poly_active ||
 		(!a->gpu_canvas_active && (cache_bg_pending(&s->cache) || cache_refine_pending(&s->cache))) ||
 		compose_gpu_view_pending(&s->cache))) return true;

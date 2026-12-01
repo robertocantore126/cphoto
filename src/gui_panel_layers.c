@@ -473,7 +473,8 @@ static void layers_footer(App *a, Rect ft, int footer_h) {
 		if (i == 1 && !has_grp) continue;
 		Rect br = rect_xywh(bx - S(u, 24), ft.y0 + (footer_h - S(u, 24)) / 2, S(u, 24), S(u, 24));
 		bool en = (i == 1) ? (s->doc != NULL) : cmd_enabled(s, btns[i].cmd);
-		ui_tip(u, ui_hover(u, br), uid("lp.foot", i), br, btns[i].tip);
+		const char *tip = (i == 1 && s->doc && layer_selected_count(s->doc) > 1) ? "Group Selected Layers" : btns[i].tip;
+		ui_tip(u, ui_hover(u, br), uid("lp.foot", i), br, tip);
 		if (ui_icon_button(u, uid("lp.foot", i), br, btns[i].icon, false, en)) app_command(a, btns[i].cmd);
 		bx -= step;
 	}
