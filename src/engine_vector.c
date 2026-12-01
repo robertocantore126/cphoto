@@ -83,6 +83,44 @@ static Rect write_text_tiles(Surface *sf, const uint8_t *rgba, int w, int h, int
 	return changed;
 }
 
+void text_translate(TextData *td, double dx, double dy) {
+	if (!td || (dx == 0.0 && dy == 0.0)) return;
+	if (!td->has_persp) {
+		td->x += dx;
+		td->y += dy;
+		return;
+	}
+	for (int c = 0; c < 3; c++) {
+		td->persp[c] += dx * td->persp[6 + c];
+		td->persp[3 + c] += dy * td->persp[6 + c];
+	}
+}
+
+void text_apply_homography(TextData *td, const Homography *h) {
+	if (!td || !h) return;
+	double w = fabs(h->m[8]) > 1e-12 ? h->m[8] : 1.0;
+	bool affine = fabs(h->m[6] / w) < 1e-6 && fabs(h->m[7] / w) < 1e-6;
+	if (affine && !td->has_persp) {
+		double h00 = h->m[0] / w, h01 = h->m[1] / w, tx = h->m[2] / w;
+		double h10 = h->m[3] / w, h11 = h->m[4] / w, ty = h->m[5] / w;
+		double nx = h00 * td->x + h01 * td->y + tx;
+		double ny = h10 * td->x + h11 * td->y + ty;
+		double a = td->mat[0], b = td->mat[1], c = td->mat[2], d2 = td->mat[3];
+		td->x = nx; td->y = ny;
+		td->mat[0] = h00 * a + h01 * b;
+		td->mat[1] = h10 * a + h11 * b;
+		td->mat[2] = h00 * c + h01 * d2;
+		td->mat[3] = h10 * c + h11 * d2;
+		return;
+	}
+	Homography cur;
+	memcpy(cur.m, td->persp, sizeof cur.m);
+	Homography nxt = homography_mul(h, &cur);
+	double nw = fabs(nxt.m[8]) > 1e-12 ? nxt.m[8] : 1.0;
+	for (int i = 0; i < 9; i++) td->persp[i] = nxt.m[i] / nw;
+	td->has_persp = true;
+}
+
 Rect layer_text_rebuild(Session *s, Layer *l) {
 	if (!s || !s->doc || !l || l->kind != LAYER_TEXT || !l->text) return rect_make(0, 0, 0, 0);
 	uint8_t *rgba = NULL;
@@ -97,7 +135,30 @@ Rect layer_text_rebuild(Session *s, Layer *l) {
 	Surface *sf = &l->pixels;
 	bool fast = sf->fmt.mode == MODE_RGB && sf->fmt.sample == SAMPLE_U8 && sf->fmt.alpha && bytes_zero(sf->defbytes, 8);
 	Rect changed;
-	if (fast) {
+	if (l->text->has_persp) {
+		changed = layer_tile_bounds(l);
+		surface_clear(sf);
+		if (rgba) {
+			Surface tmp;
+			surface_init(&tmp, sf->fmt, NULL);
+			if (fast) write_text_tiles(&tmp, rgba, w, h, rx, ry);
+			else {
+				float *fpx = xmalloc((size_t)w * h * 4 * sizeof(float));
+				for (size_t i = 0; i < (size_t)w * h * 4; i++) fpx[i] = rgba[i] / 255.0f;
+				surface_write_rgba_region(&tmp, rect_xywh(rx, ry, w, h), fpx);
+				xfree(fpx);
+			}
+			Homography ph;
+			memcpy(ph.m, l->text->persp, sizeof ph.m);
+			Surface warped;
+			op_warp_surface(&warped, &tmp, rect_xywh(rx, ry, w, h), &ph, INTERP_BICUBIC);
+			surface_free(&tmp);
+			surface_prune(&warped);
+			surface_free(sf);
+			*sf = warped;
+		}
+		changed = rect_union(changed, layer_tile_bounds(l));
+	} else if (fast) {
 		changed = write_text_tiles(sf, rgba, w, h, rx, ry);
 	} else {
 		changed = layer_tile_bounds(l);

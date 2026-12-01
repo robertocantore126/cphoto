@@ -4,6 +4,7 @@
 #include "engine.h"
 #include "adjust.h"
 #include "ops.h"
+#include "ops_vector.h"
 #include "raster.h"
 #include <math.h>
 #include <stdio.h>
@@ -138,14 +139,8 @@ static void translate_layer_all(Session *s, Layer *l, int dx, int dy) {
 		layer_smart_offset(l, dx, dy);
 		layer_smart_after_move(s->doc, l);
 	}
-	if (l->kind == LAYER_TEXT && l->text) {
-		TextData *td = layer_text_mut(l);
-		if (td) { td->x += dx; td->y += dy; }
-	}
-	if (l->kind == LAYER_SHAPE && l->shape) {
-		ShapeData *sd = layer_shape_mut(l);
-		if (sd) { sd->x += (float)dx; sd->y += (float)dy; }
-	}
+	if (l->kind == LAYER_TEXT && l->text) text_translate(layer_text_mut(l), (double)dx, (double)dy);
+	if (l->kind == LAYER_SHAPE && l->shape) shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
 	if (l->fx && l->fx->has_ref) {
 		Fx *fx = layer_fx_mut(l);
 		fx->ref[0] += dx;

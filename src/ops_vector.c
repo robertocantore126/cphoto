@@ -325,3 +325,117 @@ Rect op_path_to_selection(Document *d, const PathData *pd, SelOp op, bool aa) {
 	free_polys(polys, np);
 	return dmg;
 }
+
+PathData *shape_custom_path_mut(ShapeData *sd) {
+	if (!sd) return NULL;
+	if (!sd->custom_path) {
+		sd->custom_path = xcalloc(1, sizeof *sd->custom_path);
+		sd->custom_path->refs = 1;
+		return sd->custom_path;
+	}
+	if (sd->custom_path->refs <= 1) return sd->custom_path;
+	PathData *n = xmalloc(sizeof *n);
+	*n = *sd->custom_path;
+	n->refs = 1;
+	path_release(sd->custom_path);
+	sd->custom_path = n;
+	return n;
+}
+
+static void shape_recompute_bounds(ShapeData *sd, const PathData *pd) {
+	if (!pd || pd->nsub <= 0) return;
+	float minx = 1e30f, miny = 1e30f, maxx = -1e30f, maxy = -1e30f;
+	bool any = false;
+	for (int s = 0; s < pd->nsub; s++) {
+		const PathSubpath *sp = &pd->subs[s];
+		for (int i = 0; i < sp->n; i++) {
+			const PathAnchor *a = &sp->pts[i];
+			float xs[3] = { a->ax, a->has_in ? a->ix : a->ax, a->has_out ? a->ox : a->ax };
+			float ys[3] = { a->ay, a->has_in ? a->iy : a->ay, a->has_out ? a->oy : a->ay };
+			for (int k = 0; k < 3; k++) {
+				if (xs[k] < minx) minx = xs[k];
+				if (ys[k] < miny) miny = ys[k];
+				if (xs[k] > maxx) maxx = xs[k];
+				if (ys[k] > maxy) maxy = ys[k];
+				any = true;
+			}
+		}
+	}
+	if (any) {
+		sd->x = minx; sd->y = miny;
+		sd->w = maxx - minx; sd->h = maxy - miny;
+	}
+}
+
+void shape_translate(ShapeData *sd, float dx, float dy) {
+	if (!sd || (dx == 0.0f && dy == 0.0f)) return;
+	sd->x += dx; sd->y += dy;
+	sd->line_x0 += dx; sd->line_y0 += dy;
+	sd->line_x1 += dx; sd->line_y1 += dy;
+	if (sd->kind == SHAPE_CUSTOM && sd->custom_path) {
+		PathData *pd = shape_custom_path_mut(sd);
+		for (int s = 0; s < pd->nsub; s++) {
+			for (int i = 0; i < pd->subs[s].n; i++) {
+				PathAnchor *a = &pd->subs[s].pts[i];
+				a->ax += dx; a->ay += dy;
+				a->ix += dx; a->iy += dy;
+				a->ox += dx; a->oy += dy;
+			}
+		}
+	}
+}
+
+void shape_transform(ShapeData *sd, const Homography *h, bool scale_stroke) {
+	if (!sd || !h) return;
+	double w = fabs(h->m[8]) > 1e-12 ? h->m[8] : 1.0;
+	double h00 = h->m[0] / w, h01 = h->m[1] / w, tx = h->m[2] / w;
+	double h10 = h->m[3] / w, h11 = h->m[4] / w, ty = h->m[5] / w;
+	double p0 = h->m[6] / w, p1 = h->m[7] / w;
+	double cx = sd->kind == SHAPE_LINE ? 0.5 * (sd->line_x0 + sd->line_x1) : (double)sd->x + 0.5 * (double)sd->w;
+	double cy = sd->kind == SHAPE_LINE ? 0.5 * (sd->line_y0 + sd->line_y1) : (double)sd->y + 0.5 * (double)sd->h;
+	bool axis_pos = fabs(h01) < 1e-6 && fabs(h10) < 1e-6 && fabs(p0) < 1e-7 && fabs(p1) < 1e-7 && h00 > 0.0 && h11 > 0.0;
+	if (axis_pos && sd->kind != SHAPE_CUSTOM) {
+		if (sd->kind == SHAPE_LINE) {
+			sd->line_x0 = (float)(h00 * sd->line_x0 + tx);
+			sd->line_y0 = (float)(h11 * sd->line_y0 + ty);
+			sd->line_x1 = (float)(h00 * sd->line_x1 + tx);
+			sd->line_y1 = (float)(h11 * sd->line_y1 + ty);
+			sd->x = fminf(sd->line_x0, sd->line_x1);
+			sd->y = fminf(sd->line_y0, sd->line_y1);
+			sd->w = fabsf(sd->line_x1 - sd->line_x0);
+			sd->h = fabsf(sd->line_y1 - sd->line_y0);
+		} else {
+			sd->x = (float)(h00 * sd->x + tx);
+			sd->y = (float)(h11 * sd->y + ty);
+			sd->w = (float)(h00 * sd->w);
+			sd->h = (float)(h11 * sd->h);
+			sd->corner_r = fclamp(sd->corner_r * (float)sqrt(h00 * h11), 0.0f, 0.5f * fminf(fabsf(sd->w), fabsf(sd->h)));
+		}
+	} else {
+		if (sd->kind != SHAPE_CUSTOM) {
+			PathData pd;
+			op_shape_to_path(sd, &pd);
+			PathData *np = xmalloc(sizeof *np);
+			*np = pd;
+			np->refs = 1;
+			path_release(sd->custom_path);
+			sd->custom_path = np;
+			sd->kind = SHAPE_CUSTOM;
+		}
+		PathData *pd = shape_custom_path_mut(sd);
+		for (int s = 0; s < pd->nsub; s++) {
+			for (int i = 0; i < pd->subs[s].n; i++) {
+				PathAnchor *a = &pd->subs[s].pts[i];
+				double ox, oy;
+				homography_apply(h, a->ax, a->ay, &ox, &oy); a->ax = (float)ox; a->ay = (float)oy;
+				homography_apply(h, a->ix, a->iy, &ox, &oy); a->ix = (float)ox; a->iy = (float)oy;
+				homography_apply(h, a->ox, a->oy, &ox, &oy); a->ox = (float)ox; a->oy = (float)oy;
+			}
+		}
+		shape_recompute_bounds(sd, pd);
+	}
+	if (scale_stroke && sd->stroke_width > 0.0f) {
+		double sc = homography_local_scale(h, cx, cy);
+		if (isfinite(sc) && sc > 0.0) sd->stroke_width = fmaxf(0.1f, sd->stroke_width * (float)sc);
+	}
+}

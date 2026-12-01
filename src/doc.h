@@ -166,6 +166,8 @@ typedef struct {
 	float wrap_width;   /* 0=point text (auto width), >0=box wrap width in doc px */
 	bool vertical;
 	double mat[4];      /* 2x2 linear transform [a, b, c, d] around (x, y); identity {1,0,0,1} */
+	bool has_persp;     /* true when projective warp persp[9] is active over rasterized text */
+	double persp[9];
 } TextData;
 
 typedef enum {

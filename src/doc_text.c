@@ -79,6 +79,8 @@ void text_data_init(TextData *td) {
 	td->color[3] = 1.0f;
 	td->mat[0] = 1.0; td->mat[1] = 0.0;
 	td->mat[2] = 0.0; td->mat[3] = 1.0;
+	td->has_persp = false;
+	td->persp[0] = 1.0; td->persp[4] = 1.0; td->persp[8] = 1.0;
 	text_sync_paras(td);
 }
 

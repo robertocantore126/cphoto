@@ -447,6 +447,8 @@ bool layer_smart_preview_filter(Session *s, int idx, int *f_idx_io, int kind, co
 void layer_smart_preview_cancel(Session *s, int idx, int f_idx, bool is_new, const void *restore_params, size_t params_sz);
 
 /* engine_vector.c (TO7 Type, TO8 Shapes, TO9 Pen + Paths) */
+void text_translate(TextData *td, double dx, double dy);
+void text_apply_homography(TextData *td, const Homography *h);
 Rect layer_text_rebuild(Session *s, Layer *l); /* returns the area whose pixels changed */
 bool layer_new_text(Session *s, const TextData *td);
 bool layer_text_set(Session *s, int idx, const TextData *td, bool commit);

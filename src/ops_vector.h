@@ -5,6 +5,9 @@
 #include "ops.h"
 
 void op_shape_to_path(const ShapeData *sd, PathData *out);
+PathData *shape_custom_path_mut(ShapeData *sd);
+void shape_translate(ShapeData *sd, float dx, float dy);
+void shape_transform(ShapeData *sd, const Homography *h, bool scale_stroke);
 Rect op_path_bounds(const PathData *pd);
 void op_rasterize_shape_surface(const Document *d, const ShapeData *sd, Surface *dst);
 void op_rasterize_path_fill(const Document *d, const PathData *pd, Surface *dst, const float rgba[4]);

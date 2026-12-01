@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "ops_vector.h"
 #include "io.h"
 #include <stdio.h>
 #include <wchar.h>
@@ -1621,11 +1622,16 @@ static void c_flip(Session *s, bool horizontal) {
 	Rect db = doc_bounds(d);
 	float *buf = xmalloc_try((size_t)rect_w(db) * TILE_SIZE * 4 * sizeof(float));
 	if (!buf) { status(s, "%s", "Not enough memory to flip the image"); return; }
+	Homography fh = horizontal
+		? (Homography){{ -1.0, 0.0, (double)d->w, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 }}
+		: (Homography){{ 1.0, 0.0, 0.0, 0.0, -1.0, (double)d->h, 0.0, 0.0, 1.0 }};
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *ro = d->layers[i];
 		bool has_px = ro->kind == LAYER_RASTER && ro->pixels.count > 0;
 		bool has_smart = ro->kind == LAYER_SMART && ro->smart;
-		if (!has_px && !has_smart && !ro->has_mask) continue;
+		bool has_text = ro->kind == LAYER_TEXT && ro->text;
+		bool has_shape = ro->kind == LAYER_SHAPE && ro->shape;
+		if (!has_px && !has_smart && !has_text && !has_shape && !ro->has_mask) continue;
 		Layer *l = doc_layer_mut(d, i);
 		if (has_px) flip_surface(&l->pixels, db, horizontal, !l->is_background, buf);
 		else if (has_smart) {
@@ -1636,6 +1642,12 @@ static void c_flip(Session *s, bool horizontal) {
 			}
 			if (sd->has_filter_mask) flip_surface(&sd->filter_mask, db, horizontal, false, buf);
 			smart_rebuild_layer(d, l);
+		} else if (has_text) {
+			text_apply_homography(layer_text_mut(l), &fh);
+			layer_text_rebuild(s, l);
+		} else if (has_shape) {
+			shape_transform(layer_shape_mut(l), &fh, false);
+			layer_shape_rebuild(d, l);
 		}
 		if (l->has_mask) flip_surface(&l->mask, db, horizontal, false, buf); /* the mask follows its layer */
 		if (l->fx && l->fx->on) session_refresh_layer_fx(s, l);

@@ -57,10 +57,15 @@ bool pcc_wr_text(FILE *f, const TextData *td) {
 		uint8_t bl = p->bullet_level;
 		ok = wr(f, se, 8) && wr(f, &pal, 4) && wr(f, pfl, 12) && wr(f, &bl, 1);
 	}
+	if (ok) {
+		uint8_t hp = td->has_persp ? 1 : 0;
+		ok = wr(f, &hp, 1);
+		if (ok && hp) ok = wr(f, td->persp, sizeof td->persp);
+	}
 	return ok;
 }
 
-static bool rd_text_v15(FILE *f, TextData *td) {
+static bool rd_text_v15(FILE *f, int ver, TextData *td) {
 	uint32_t tlen = 0;
 	if (!rd(f, &tlen, 4) || tlen > 16u * 1024u * 1024u) return false;
 	char *buf = xmalloc((size_t)tlen + 1);
@@ -121,12 +126,18 @@ static bool rd_text_v15(FILE *f, TextData *td) {
 			p->bullet_level = bl;
 		}
 	}
+	if (ver >= 18) {
+		uint8_t hp = 0;
+		if (!rd(f, &hp, 1)) return false;
+		td->has_persp = hp != 0;
+		if (td->has_persp && !rd(f, td->persp, sizeof td->persp)) return false;
+	}
 	return true;
 }
 
 bool pcc_rd_text(FILE *f, int ver, TextData *td) {
 	text_data_init(td);
-	if (ver >= 15) return rd_text_v15(f, td);
+	if (ver >= 15) return rd_text_v15(f, ver, td);
 	OldTextDataV11 old;
 	if (!rd(f, &old, sizeof old)) return false;
 	old.content[sizeof old.content - 1] = 0;

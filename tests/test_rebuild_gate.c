@@ -17,7 +17,7 @@
 #include <string.h>
 
 #ifndef GATE_PHASE
-#define GATE_PHASE 2
+#define GATE_PHASE 3
 #endif
 
 static int g_fail = 0, g_checks = 0;
@@ -455,13 +455,13 @@ int main(void) {
 	run_ops_for(LAYER_TEXT, "text", false, false, false);
 	run_ops_for(LAYER_SHAPE, "shape_rect", false, false, false);
 	run_ops_for(LAYER_SHAPE, "shape_custom", false, true, false);
+	run_ops_for(LAYER_GROUP, "group", false, false, false);
 #endif
 
 #if GATE_PHASE >= 4
 	run_ops_for(LAYER_TEXT, "text_fx", true, false, true);
 	run_ops_for(LAYER_SHAPE, "shape_rect_fx", true, false, true);
 	run_ops_for(LAYER_SHAPE, "shape_custom_fx", false, true, true);
-	run_ops_for(LAYER_GROUP, "group", false, false, false);
 	run_ops_for(LAYER_GROUP, "group_fx", false, false, true);
 #else
 	(void)run_ops_for;

@@ -1,6 +1,7 @@
 /* Image menu operations (UX1, port of photocraft-engine image_cmds.rs & mode_cmds.rs). */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "ops_vector.h"
 #include "psd_fx.h"
 #include <stdio.h>
 
@@ -25,14 +26,10 @@ void engine_bake_offset(const Document *d, Layer *l) {
 		layer_smart_offset(l, dx, dy);
 	} else if (l->kind == LAYER_TEXT && l->text) {
 		translate_inplace(&l->pixels, dx, dy);
-		TextData *td = layer_text_mut(l);
-		td->x += dx; td->y += dy;
+		text_translate(layer_text_mut(l), (double)dx, (double)dy);
 	} else if (l->kind == LAYER_SHAPE && l->shape) {
 		translate_inplace(&l->pixels, dx, dy);
-		ShapeData *sd = layer_shape_mut(l);
-		sd->x += dx; sd->y += dy;
-		sd->line_x0 += dx; sd->line_y0 += dy;
-		sd->line_x1 += dx; sd->line_y1 += dy;
+		shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
 	}
 	if (l->has_mask) translate_inplace(&l->mask, dx, dy);
 	if (l->fx && l->fx->has_ref) {
@@ -62,6 +59,16 @@ static void refresh_all_fx(Session *s) {
 		session_refresh_layer_fx(s, doc_layer_mut(s->doc, i));
 }
 
+static void rebuild_all_smart(Session *s) {
+	Document *d = s->doc;
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = doc_layer_mut(d, i);
+		if (l->kind == LAYER_SMART && l->smart) smart_rebuild_layer(d, l);
+		else if (l->kind == LAYER_TEXT && l->text) layer_text_rebuild(s, l);
+		else if (l->kind == LAYER_SHAPE && l->shape) layer_shape_rebuild(d, l);
+	}
+}
+
 static void scale_fx_styles(Fx *fx, float k) {
 	if (!fx || k == 1.0f || k <= 0.0f) return;
 	for (int i = 0; i < fx->n; i++) {
@@ -77,19 +84,42 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 	nw = iclamp(nw, 1, 300000);
 	nh = iclamp(nh, 1, 300000);
 	dpi = fclamp(dpi, 1.0f, 10000.0f);
+	float old_dpi = d->dpi > 0.0f ? d->dpi : 72.0f;
 	if (!resample) {
 		if (fabsf(d->dpi - dpi) < 1e-4f) return false;
 		d->dpi = dpi;
+		double ds = (double)old_dpi / (double)dpi;
+		for (int i = 0; i < d->nlayers; i++) {
+			Layer *l = doc_layer_mut(d, i);
+			if (l->kind == LAYER_TEXT && l->text) {
+				TextData *td = layer_text_mut(l);
+				for (int m = 0; m < 4; m++) td->mat[m] *= ds;
+				layer_text_rebuild(s, l);
+			}
+		}
 		history_push(s, "Image Size");
 		return true;
 	}
 	d->dpi = dpi;
 	if (nw == d->w && nh == d->h) {
+		double ds = (double)old_dpi / (double)dpi;
+		if (fabs(ds - 1.0) > 1e-5) {
+			for (int i = 0; i < d->nlayers; i++) {
+				Layer *l = doc_layer_mut(d, i);
+				if (l->kind == LAYER_TEXT && l->text) {
+					TextData *td = layer_text_mut(l);
+					for (int m = 0; m < 4; m++) td->mat[m] *= ds;
+					layer_text_rebuild(s, l);
+				}
+			}
+		}
 		history_push(s, "Image Size");
 		return true;
 	}
 	double sx = (double)nw / (double)imax(d->w, 1);
 	double sy = (double)nh / (double)imax(d->h, 1);
+	double dpi_scale = (double)old_dpi / (double)dpi;
+	Homography hs = {{ sx, 0.0, 0.0, 0.0, sy, 0.0, 0.0, 0.0, 1.0 }};
 	int64_t ws_need = (int64_t)nw * (int64_t)nh * 16LL;
 	char err_buf[256] = "";
 	if (!spill_reserve_op(ws_need, err_buf, sizeof err_buf)) return false;
@@ -112,6 +142,18 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 				surface_free(&sd->filter_mask);
 				sd->filter_mask = ms;
 			}
+		} else if (l->kind == LAYER_TEXT && l->text) {
+			TextData *td = layer_text_mut(l);
+			if (!td->has_persp) {
+				td->x *= sx; td->y *= sy;
+				td->mat[0] *= sx * dpi_scale; td->mat[2] *= sx * dpi_scale;
+				td->mat[1] *= sy * dpi_scale; td->mat[3] *= sy * dpi_scale;
+			} else {
+				for (int m = 0; m < 4; m++) td->mat[m] *= dpi_scale;
+				text_apply_homography(td, &hs);
+			}
+		} else if (l->kind == LAYER_SHAPE && l->shape) {
+			shape_transform(layer_shape_mut(l), &hs, true);
 		}
 		if (l->has_mask) {
 			Surface scaled;
@@ -131,10 +173,7 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 	}
 	d->w = nw;
 	d->h = nh;
-	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = doc_layer_mut(d, i);
-		if (l->kind == LAYER_SMART && l->smart) smart_rebuild_layer(d, l);
-	}
+	rebuild_all_smart(s);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, "Image Size");
@@ -190,13 +229,6 @@ static void fill_bg_extension(Surface *surf, Rect canvas, Rect old, const float 
 	}
 }
 
-static void rebuild_all_smart(Document *d) {
-	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = doc_layer_mut(d, i);
-		if (l->kind == LAYER_SMART && l->smart) smart_rebuild_layer(d, l);
-	}
-}
-
 static void translate_doc(Document *d, int dx, int dy) {
 	if (!dx && !dy) return;
 	for (int i = 0; i < d->nlayers; i++) {
@@ -206,6 +238,12 @@ static void translate_doc(Document *d, int dx, int dy) {
 		else if (l->kind == LAYER_SMART) {
 			translate_inplace(&l->pixels, dx, dy);
 			layer_smart_offset(l, dx, dy);
+		} else if (l->kind == LAYER_TEXT && l->text) {
+			translate_inplace(&l->pixels, dx, dy);
+			text_translate(layer_text_mut(l), (double)dx, (double)dy);
+		} else if (l->kind == LAYER_SHAPE && l->shape) {
+			translate_inplace(&l->pixels, dx, dy);
+			shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
 		}
 		if (l->has_mask) translate_inplace(&l->mask, dx, dy);
 		if (l->fx && l->fx->has_ref) {
@@ -274,7 +312,7 @@ bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKin
 	}
 	sel_normalize(d);
 	s->sel_changed = true;
-	rebuild_all_smart(d);
+	rebuild_all_smart(s);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, "Canvas Size");
@@ -307,7 +345,7 @@ static bool apply_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_ba
 	}
 	sel_none(d);
 	s->sel_changed = true;
-	rebuild_all_smart(d);
+	rebuild_all_smart(s);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	return true;
@@ -359,6 +397,11 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 	if (turns == 0) return false;
 	Document *d = s->doc;
 	int ow = d->w, oh = d->h;
+	Homography rh = turns == 1
+		? (Homography){{ 0.0, -1.0, (double)oh, 1.0, 0.0, 0.0, 0.0, 0.0, 1.0 }}
+		: (turns == 2
+			? (Homography){{ -1.0, 0.0, (double)ow, 0.0, -1.0, (double)oh, 0.0, 0.0, 1.0 }}
+			: (Homography){{ 0.0, 1.0, 0.0, -1.0, 0.0, (double)ow, 0.0, 0.0, 1.0 }});
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
@@ -372,6 +415,10 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 				else { sd->quad[q][0] = y; sd->quad[q][1] = (double)ow - x; }
 			}
 			if (sd->has_filter_mask) rotate_surface_90(&sd->filter_mask, ow, oh, turns, false);
+		} else if (l->kind == LAYER_TEXT && l->text) {
+			text_apply_homography(layer_text_mut(l), &rh);
+		} else if (l->kind == LAYER_SHAPE && l->shape) {
+			shape_transform(layer_shape_mut(l), &rh, false);
 		}
 		if (l->has_mask) rotate_surface_90(&l->mask, ow, oh, turns, false);
 	}
@@ -381,40 +428,11 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 		s->sel_changed = true;
 	}
 	if (turns & 1) { d->w = oh; d->h = ow; }
-	rebuild_all_smart(d);
+	rebuild_all_smart(s);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, turns == 1 ? "Rotate Canvas 90 CW" : turns == 2 ? "Rotate Canvas 180" : "Rotate Canvas 90 CCW");
 	return true;
-}
-
-static void warp_mask_preserve_def(Surface *sf, const Homography *h, InterpMode interp) {
-	Rect b = surface_tile_bounds(sf);
-	if (rect_is_empty(b)) return;
-	Surface warped;
-	op_warp_surface(&warped, sf, b, h, interp);
-	Surface out;
-	surface_init(&out, sf->fmt, sf->def);
-	Rect wb = surface_tile_bounds(&warped);
-	if (!rect_is_empty(wb)) {
-		float *buf = xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(float));
-		float *m = xmalloc((size_t)TILE_SIZE * TILE_SIZE * sizeof(float));
-		for (int ty = tile_of(wb.y0); ty <= tile_of(wb.y1 - 1); ty++) {
-			for (int tx = tile_of(wb.x0); tx <= tile_of(wb.x1 - 1); tx++) {
-				Rect tr = rect_isect(tile_rect(tx, ty), wb);
-				if (rect_is_empty(tr)) continue;
-				surface_read_rgba_region(&warped, tr, buf);
-				int np = rect_w(tr) * rect_h(tr);
-				for (int i = 0; i < np; i++) m[i] = buf[i * 4] * buf[i * 4 + 3] + sf->def[0] * (1.0f - buf[i * 4 + 3]);
-				surface_write_mask_region(&out, tr, m);
-			}
-		}
-		xfree(m); xfree(buf);
-	}
-	surface_free(&warped);
-	surface_prune(&out);
-	surface_free(sf);
-	*sf = out;
 }
 
 static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homography *out_h) {
@@ -446,18 +464,22 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 				double nx = sd->quad[q][0], ny = sd->quad[q][1];
 				homography_apply(&h, nx, ny, &sd->quad[q][0], &sd->quad[q][1]);
 			}
-			if (sd->has_filter_mask) warp_mask_preserve_def(&sd->filter_mask, &h, interp);
+			if (sd->has_filter_mask) engine_warp_mask_preserve(&sd->filter_mask, &h, interp);
+		} else if (l->kind == LAYER_TEXT && l->text) {
+			text_apply_homography(layer_text_mut(l), &h);
+		} else if (l->kind == LAYER_SHAPE && l->shape) {
+			shape_transform(layer_shape_mut(l), &h, false);
 		}
-		if (l->has_mask) warp_mask_preserve_def(&l->mask, &h, interp);
+		if (l->has_mask) engine_warp_mask_preserve(&l->mask, &h, interp);
 	}
 	if (d->has_selection) {
-		warp_mask_preserve_def(&d->selection, &h, INTERP_BILINEAR);
+		engine_warp_mask_preserve(&d->selection, &h, INTERP_BILINEAR);
 		sel_normalize(d);
 		s->sel_changed = true;
 	}
 	d->w = nw;
 	d->h = nh;
-	rebuild_all_smart(d);
+	rebuild_all_smart(s);
 	if (out_h) *out_h = h;
 	return true;
 }

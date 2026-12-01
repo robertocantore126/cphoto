@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include "compose.h"
+#include "ops_vector.h"
 #include "psd_fx.h"
 #include <stdio.h>
 #include <string.h>
@@ -370,16 +371,8 @@ void layer_commit_offset(Session *s, Layer *l) {
 	translate_surface(&l->pixels, dx, dy);
 	if (l->has_mask) translate_surface(&l->mask, dx, dy); /* the mask travels with the layer it masks */
 	if (l->kind == LAYER_SMART) layer_smart_offset(l, dx, dy);
-	if (l->kind == LAYER_TEXT && l->text) {
-		TextData *td = layer_text_mut(l);
-		td->x += dx; td->y += dy;
-	}
-	if (l->kind == LAYER_SHAPE && l->shape) {
-		ShapeData *sd = layer_shape_mut(l);
-		sd->x += dx; sd->y += dy;
-		sd->line_x0 += dx; sd->line_y0 += dy;
-		sd->line_x1 += dx; sd->line_y1 += dy;
-	}
+	if (l->kind == LAYER_TEXT && l->text) text_translate(layer_text_mut(l), (double)dx, (double)dy);
+	if (l->kind == LAYER_SHAPE && l->shape) shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
 	if (l->fx && l->fx->has_ref) {
 		Fx *fx = layer_fx_mut(l);
 		fx->ref[0] += dx;

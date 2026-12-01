@@ -1,6 +1,7 @@
 /* Free Transform & Edit > Transform engine operations (TO2). */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "ops_vector.h"
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
@@ -240,19 +241,11 @@ static Rect warp_layer(Session *s, Document *d, Layer *l, const Homography *h, c
 	} else if (s && l->kind == LAYER_SMART) {
 		layer_smart_transform_quad_ex(s, l, src_rect, quad, interp);
 	} else if (s && l->kind == LAYER_TEXT && l->text) {
-		TextData *td = layer_text_mut(l);
-		double w = fabs(h->m[8]) > 1e-12 ? h->m[8] : 1.0;
-		double h00 = h->m[0] / w, h01 = h->m[1] / w, tx = h->m[2] / w;
-		double h10 = h->m[3] / w, h11 = h->m[4] / w, ty = h->m[5] / w;
-		double nx = h00 * td->x + h01 * td->y + tx;
-		double ny = h10 * td->x + h11 * td->y + ty;
-		double a = td->mat[0], b = td->mat[1], c = td->mat[2], d2 = td->mat[3];
-		td->x = nx; td->y = ny;
-		td->mat[0] = h00 * a + h01 * b;
-		td->mat[1] = h10 * a + h11 * b;
-		td->mat[2] = h00 * c + h01 * d2;
-		td->mat[3] = h10 * c + h11 * d2;
+		text_apply_homography(layer_text_mut(l), h);
 		layer_text_rebuild(s, l);
+	} else if (l->kind == LAYER_SHAPE && l->shape) {
+		shape_transform(layer_shape_mut(l), h, true);
+		layer_shape_rebuild(d, l);
 	}
 	if (l->has_mask) warp_gray_preserve(&l->mask, h, interp);
 	if (s) session_refresh_layer_fx(s, l);
@@ -381,14 +374,13 @@ static void chain_start(Session *s, const int *idx, int n, const double src_rect
 	s->tf_chain = c;
 }
 
-/* Shape layers (and text layers under selection/perspective) cannot be warped directly. */
+/* Vector/text layers cannot be lifted by a partial marquee selection; full-layer affine & perspective warp are supported. */
 static bool layers_have_unsupported_vector(const Document *d, const int *idx, int n, bool sel, const Homography *h) {
-	double w = fabs(h->m[8]) > 1e-12 ? h->m[8] : 1.0;
-	bool affine = fabs(h->m[6] / w) < 1e-5 && fabs(h->m[7] / w) < 1e-5;
+	(void)h;
+	if (!sel) return false;
 	for (int i = 0; i < n; i++) {
 		LayerKind k = d->layers[idx[i]]->kind;
-		if (k == LAYER_SHAPE) return true;
-		if (k == LAYER_TEXT && (sel || !affine)) return true;
+		if (k == LAYER_SHAPE || k == LAYER_TEXT) return true;
 	}
 	return false;
 }
@@ -444,7 +436,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 	}
 	double rq0[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] }, { src_rect[2], src_rect[3] }, { src_rect[0], src_rect[3] } };
 	if (layers_have_unsupported_vector(d, idx, n, sel, &h) && (sel || !quad_shift(chained ? c->quad : rq0, quad, &dx, &dy))) {
-		snprintf(s->status, sizeof s->status, "Shape layers (or text with selection/perspective) can only be moved: rasterize to transform");
+		snprintf(s->status, sizeof s->status, "Text/shape layers cannot be transformed with an active selection");
 		if (chained) engine_transform_chain_abort(s);
 		return false;
 	}
