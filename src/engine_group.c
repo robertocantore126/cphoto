@@ -59,6 +59,7 @@ int layer_new_group(Session *s, const char *name, BlendMode blend, float opacity
 			if (d->layers[k]->parent_id == pid) doc_layer_mut(d, k)->parent_id = g.id;
 		d->active = doc_insert_layer(d, act + 1, &g);
 		for (int k = lo; k <= d->active; k++) session_invalidate_layer(s, d->layers[k]);
+		session_refresh_ancestor_group_fx(s, pid);
 		history_push(s, "Group Layers");
 		return d->active;
 	}
@@ -88,6 +89,7 @@ bool layer_ungroup(Session *s, int idx) {
 		if (d->layers[k]->parent_id == gid) doc_layer_mut(d, k)->parent_id = pid;
 	doc_remove_layer(d, idx);
 	d->active = iclamp(idx - 1, 0, d->nlayers - 1);
+	session_refresh_ancestor_group_fx(s, pid);
 	history_push(s, "Ungroup Layers");
 	return true;
 }
@@ -136,6 +138,7 @@ bool layer_merge_group(Session *s, int idx) {
 	for (int k = idx; k >= lo; k--) doc_remove_layer(d, k);
 	d->active = doc_insert_layer(d, lo, &nl);
 	session_invalidate(s, doc_bounds(d));
+	session_refresh_ancestor_group_fx(s, nl.parent_id);
 	history_push(s, "Merge Group");
 	return true;
 }
@@ -151,10 +154,12 @@ bool layer_rasterize_style(Session *s, int idx) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
-	if (l->kind != LAYER_RASTER || !l->fx || l->fx->n <= 0) return false;
+	bool ok_kind = l->kind == LAYER_RASTER || l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE;
+	if (!ok_kind || !l->fx || l->fx->n <= 0) return false;
 	if (l->fx->on && (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0))
 		layer_rebuild_fx(d, l);
 	Rect r = rect_isect(rect_union(layer_tile_bounds(l), layer_fx_bounds(l)), doc_bounds(d));
+	uint64_t pid = l->parent_id;
 	Surface ns;
 	surface_init(&ns, l->pixels.fmt, l->pixels.def);
 	if (!rect_is_empty(r) && l->fx->on) {
@@ -187,6 +192,7 @@ bool layer_rasterize_style(Session *s, int idx) {
 	layer_fx_drop(l);
 	l->fx_expanded = false;
 	session_invalidate(s, r);
+	session_refresh_ancestor_group_fx(s, pid);
 	history_push(s, "Rasterize Layer Style");
 	return true;
 }
@@ -227,6 +233,7 @@ bool layer_group_duplicate(Session *s, int idx) {
 	xfree(new_ids);
 	d->active = ins_base + cnt - 1;
 	for (int k = ins_base; k < ins_base + cnt; k++) session_invalidate_layer(s, d->layers[k]);
+	session_refresh_ancestor_group_fx(s, out_pid);
 	history_push(s, "Duplicate Group");
 	return true;
 }
@@ -241,9 +248,11 @@ bool layer_group_delete(Session *s, int idx) {
 	}
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
 	if (d->nlayers - cnt < 1) return false;
+	uint64_t pid = d->layers[idx]->parent_id;
 	session_invalidate(s, doc_bounds(d));
 	for (int k = idx; k >= lo; k--) doc_remove_layer(d, k);
 	d->active = iclamp(lo - 1, 0, d->nlayers - 1);
+	session_refresh_ancestor_group_fx(s, pid);
 	history_push(s, "Delete Group");
 	return true;
 }
@@ -320,11 +329,13 @@ bool layer_group_reorder(Session *s, int from, int to) {
 		snprintf(s->status, sizeof s->status, "Cannot move into a locked group");
 		return false;
 	}
-	uint64_t gid = d->layers[from]->id;
+	uint64_t gid = d->layers[from]->id, old_pid = d->layers[from]->parent_id;
 	partition_layers_to_slot(d, in, slot, new_pid);
 	xfree(in);
 	d->active = iclamp(doc_find_layer_by_id(d, gid), 0, n - 1);
 	session_invalidate(s, doc_bounds(d));
+	session_refresh_ancestor_group_fx(s, old_pid);
+	if (new_pid != old_pid) session_refresh_ancestor_group_fx(s, new_pid);
 	history_push(s, "Layer Order");
 	return true;
 }
@@ -346,11 +357,14 @@ bool layer_move_into_group(Session *s, int from, int group_idx) {
 	bool *in = xcalloc((size_t)d->nlayers, 1);
 	for (int k = lo; k <= from; k++) in[k] = true;
 	uint64_t active_id = d->layers[from]->id, gid = d->layers[group_idx]->id;
+	uint64_t old_pid = d->layers[from]->parent_id;
 	partition_layers_to_slot(d, in, group_idx, gid);
 	xfree(in);
 	int na = doc_find_layer_by_id(d, active_id);
 	if (na >= 0) d->active = na;
 	session_invalidate(s, doc_bounds(d));
+	session_refresh_ancestor_group_fx(s, old_pid);
+	if (gid != old_pid) session_refresh_ancestor_group_fx(s, gid);
 	history_push(s, "Layer Order");
 	return true;
 }
@@ -379,10 +393,17 @@ void layer_commit_offset(Session *s, Layer *l) {
 		fx->ref[1] += dy;
 	}
 	l->ox = l->oy = 0;
-	bool sm_rebuilt = (l->kind == LAYER_SMART) ? layer_smart_after_move(s->doc, l) : false;
+	bool sm_rebuilt = false;
+	if (l->kind == LAYER_SMART) sm_rebuilt = layer_smart_after_move(s->doc, l);
+	else if (l->kind == LAYER_SHAPE && l->shape) sm_rebuilt = layer_shape_after_move(s->doc, l, dx, dy);
 	bool fx_rebuilt = false;
 	if (sm_rebuilt || layer_fx_needs_rebuild_on_move(s->doc, l)) {
+		if (l->kind == LAYER_GROUP) {
+			tree_cache_inval_node_kind(&s->cache.tree, l->id, TREE_TILE_FULL);
+			compose_fx_set_tree(&s->cache.tree);
+		}
 		layer_rebuild_fx(s->doc, l);
+		if (l->kind == LAYER_GROUP) compose_fx_set_tree(NULL);
 		fx_rebuilt = true;
 	} else if (l->fx_stack) {
 		FxStack *st = layer_fx_stack_mut(l);
@@ -525,6 +546,18 @@ Rect move_set_bounds(const Document *d, const int *idx, int n) {
 	return rect_isect(r, doc_bounds(d));
 }
 
+static void refresh_all_group_fx(Session *s) {
+	Document *d = s ? s->doc : NULL;
+	if (!d) return;
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = doc_layer_mut(d, i);
+		if (l->kind != LAYER_GROUP) continue;
+		bool has_fx = (l->fx && l->fx->on && l->fx->n > 0) ||
+			(l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0));
+		if (has_fx) session_refresh_layer_fx(s, l);
+	}
+}
+
 int layer_delete_selected(Session *s) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || layer_selected_count(d) < 2) return 0;
@@ -545,6 +578,7 @@ int layer_delete_selected(Session *s) {
 	xfree(gone);
 	d->multi_owner = 0;
 	d->active = iclamp(lowest - 1, 0, d->nlayers - 1);
+	refresh_all_group_fx(s);
 	history_push(s, "Delete Layers");
 	return cnt;
 }
@@ -601,6 +635,7 @@ int layer_group_selected(Session *s) {
 	d->multi_owner = 0;
 	d->active = doc_insert_layer(d, last + 1, &g);
 	session_invalidate(s, doc_bounds(d));
+	refresh_all_group_fx(s);
 	history_push(s, "Group Layers");
 	return d->active;
 }
@@ -664,6 +699,7 @@ void layer_reorder_selected(Session *s, int slot) {
 	xfree(in);
 	for (int k = 0; k < n; k++) if (d->layers[k]->id == active_id) { d->active = k; break; }
 	session_invalidate(s, doc_bounds(d));
+	refresh_all_group_fx(s);
 	history_push(s, "Layer Order");
 }
 
@@ -691,5 +727,6 @@ void layer_move_selected_into_group(Session *s, int group_idx) {
 	xfree(in);
 	for (int k = 0; k < n; k++) if (d->layers[k]->id == active_id) { d->active = k; break; }
 	session_invalidate(s, doc_bounds(d));
+	refresh_all_group_fx(s);
 	history_push(s, "Layer Order");
 }

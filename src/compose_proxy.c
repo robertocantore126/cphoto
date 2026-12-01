@@ -495,6 +495,7 @@ static bool gpu_layer_needs_cpu(const GpuTreeState *ts, const Document *d, int i
 	if (!l->visible) return false;
 	if (l->knockout != 0 || !layer_blend_if_is_default(l)) return true;
 	if (l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_EQUALIZE) return true;
+	if (l->kind == LAYER_GROUP && l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return true;
 	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH) return ts->need_base && ts->need_base[i] != 0;
 	return false;
 }

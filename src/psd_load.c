@@ -451,6 +451,11 @@ static void attach_psd_fx(const PsdLayer *pl, const Document *d, Layer *l, PsdRe
 		fx.ref[1] = pl->fxrp[1];
 		layer_fx_assign(l, &fx);
 		l->fx_expanded = l->fx->n > 0;
+		if (!l->visible || l->opacity <= 0.0f) {
+			l->fx_dirty = l->fx->on && l->fx->n > 0;
+			merge_fx(rep, &st);
+			return;
+		}
 		char ferr[128] = "";
 		FxStack *fst = layer_fx_stack_mut(l);
 		if (!psd_fx_build(l, l->fx, d, fst, &st, ferr, sizeof ferr)) {
@@ -518,11 +523,15 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 			common(&l, pl, false, true);
 			ok = load_layer(p, pl, &l, &b, &in, false);
 			if (!ok) { layer_free(&l); break; }
-			if ((pl->fx || pl->lrfx) && l.visible) layer_ensure_loaded(&l);
-		attach_psd_fx(pl, d, &l, rep);
-			for (int k = start; k < d->nlayers; k++)
-				if (d->layers[k]->parent_id == 0) doc_layer_mut(d, k)->parent_id = l.id;
-			doc_insert_layer(d, d->nlayers, &l);
+			int gidx = doc_insert_layer(d, d->nlayers, &l);
+			for (int k = start; k < gidx; k++)
+				if (d->layers[k]->parent_id == 0) doc_layer_mut(d, k)->parent_id = d->layers[gidx]->id;
+			if ((pl->fx || pl->lrfx) && d->layers[gidx]->visible && d->layers[gidx]->opacity > 0.0f) {
+				for (int k = start; k < gidx; k++)
+					if (d->layers[k]->visible && d->layers[k]->opacity > 0.0f)
+						layer_ensure_loaded(doc_layer_mut(d, k));
+			}
+			attach_psd_fx(pl, d, doc_layer_mut(d, gidx), rep);
 			continue;
 		}
 		if (pl->section != 0) continue;

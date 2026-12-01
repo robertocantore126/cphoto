@@ -288,6 +288,47 @@ static void live_style_ops(void) {
 	session_close_document(&s);
 }
 
+static void group_fx_psd_test(void) {
+	Session s;
+	Services sv = { 0 };
+	session_init(&s, sv);
+	session_new_document(&s, 64, 64, 2, "group_fx_test");
+	cmd_run(&s, "layer.new");
+	Layer *c = doc_layer_mut(s.doc, 1);
+	float col[4] = { 0.8f, 0.2f, 0.1f, 1.0f };
+	surface_fill_rect(&c->pixels, rect_make(16, 16, 40, 40), col);
+	session_invalidate_layer(&s, c);
+	history_push(&s, "Paint");
+	int gidx = layer_new_group(&s, "FXGroup", BLEND_PASS_THROUGH, 1.0f, true);
+	check(gidx >= 0 && s.doc->layers[gidx]->kind == LAYER_GROUP, "created group over child");
+	Fx fx = { 0 };
+	fx.refs = 1; fx.on = true;
+	FxEffect *ds = fx_ensure_kind(&fx, FX_DROP_SHADOW);
+	ds->rgb[0] = 0.0f; ds->rgb[1] = 0.0f; ds->rgb[2] = 0.0f;
+	ds->opacity = 1.0f; ds->distance = 6.0f; ds->angle = 135.0f; ds->size = 4.0f; ds->use_global_light = false;
+	layer_fx_set(&s, gidx, &fx, true);
+	check(s.doc->layers[gidx]->fx_stack && s.doc->layers[gidx]->fx_stack->next > 0,
+		"group fx builds non-empty external shadow stack from group composite");
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	/* Shadow cast down-right (+4,+4) from 40x40 leaves non-zero alpha outside [16,40) at (43,43) */
+	check(s.cache.lvl[0][(43 * 64 + 43) * 4 + 3] > 0, "group drop shadow renders around child shape");
+
+	char err[128] = "";
+	const wchar_t *psd_tmp = L"test_group_fx.psd";
+	check(io_save(s.doc, psd_tmp, 90, err, sizeof err), ".psd saves a group with effects");
+	Document *psd_doc = io_open(psd_tmp, err, sizeof err);
+	int rgi = -1;
+	if (psd_doc) {
+		for (int i = 0; i < psd_doc->nlayers; i++)
+			if (psd_doc->layers[i]->kind == LAYER_GROUP) { rgi = i; break; }
+	}
+	check(rgi >= 0 && psd_doc->layers[rgi]->fx && psd_doc->layers[rgi]->fx_stack &&
+		psd_doc->layers[rgi]->fx_stack->next > 0, ".psd load builds non-empty group fx_stack");
+	if (psd_doc) doc_free(psd_doc);
+	_wremove(psd_tmp);
+	session_close_document(&s);
+}
+
 int main(void) {
 	par_init();
 	io_init();
@@ -332,6 +373,7 @@ int main(void) {
 	distance_seed();
 	legacy_effects();
 	live_style_ops();
+	group_fx_psd_test();
 	for (size_t i = 0; i < sizeof FX / sizeof *FX; i++) fixture(dir, FX[i].file, FX[i].maxd, FX[i].exact);
 	if (g_fail) { printf("test_psd_fx: %d failure(s)\n", g_fail); return 1; }
 	printf("test_psd_fx: OK\n");

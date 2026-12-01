@@ -21,6 +21,7 @@ static float *scratch_get(int slot, size_t nfloats) {
 }
 
 float *compose_scratch(size_t nfloats) { return scratch_get(0, nfloats); }
+float *compose_scratch_slot(int slot, size_t nfloats) { return scratch_get(slot, nfloats); }
 
 /* Composing at pyramid level t_shift (a drag preview, compose_tile): the rect r handed down is in
  * that level's pixels, and each one samples the document pixel at (x << t_shift, y << t_shift),
@@ -338,17 +339,8 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 		if (base_needed) pass_group_base(d, l, r, masked, cov, base_alpha, base_loaded, depth);
 		return;
 	}
-	if (masked) for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= cov[i];
-	if (!l->clipped) {
-		for (size_t i = 0; i < n; i++) base_alpha[i] = grp[i * 4 + 3];
-		*base_loaded = true;
-	} else if (clipped) {
-		for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= base_alpha[i];
-	}
-	if (l->knockout != 0)
-		apply_knockout(out, l->knockout == 1 ? knock_shallow : knock_deep, grp, n, l->opacity);
-	apply_blend_if(l, out, grp, n);
-	blend_src(out, grp, w, h, r, l->blend, l->opacity * l->fill_opacity);
+	if (has_fx) compose_group_apply_fx(l, r, w, h, t_shift, out, grp, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded);
+	else compose_source_finish_buf(l, w, h, r, out, grp, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded, l->opacity * l->fill_opacity, NULL);
 }
 
 /* shape: the layer's own alpha when src already carries its interior effects (compose_isolated),
@@ -792,3 +784,10 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	compose_store_premul_rgba8(dst ? dst : c->lvl[L], dst ? dst_stride : c->lw[L], dst ? 0 : r.x0, dst ? 0 : r.y0, w, h, buf);
 	PC_COUNT(C_TILES_COMPOSED, 1); PC_ZONE_END();
 }
+
+void compose_blend_src_buf(float *o, const float *s, int w, int h, Rect r, BlendMode m, float op) { blend_src(o, s, w, h, r, m, op); }
+void compose_read_fx_plane_buf(const FxPlane *p, Rect lr, int w, int h, float *d) { read_fx_plane(p, lr, w, h, d); }
+bool compose_surface_touches_rect(const Surface *s, Rect r) { return surface_touches(s, r); }
+void compose_fx_planes_buf(const FxPlane *pl, int np, Rect lr, Rect r, int w, int h, float lo, bool cl, const float *ba, bool mf, const float *cov, float *s, float *o) { compose_fx_planes(pl, np, lr, r, w, h, lo, cl, ba, mf, cov, s, o); }
+void compose_source_finish_buf(const Layer *l, int w, int h, Rect r, float *o, float *s, const float *ks, const float *kd, bool m, float *c, bool cl, float *ba, bool *bl, float op, const float *sh) { compose_source_finish(l, w, h, r, o, s, ks, kd, m, c, cl, ba, bl, op, sh); }
+void compose_group_tile_isolated(const Document *d, const Layer *g, Rect r, float *o) { size_t n = (size_t)rect_w(r) * (size_t)rect_h(r); memset(o, 0, n * 16); compose_list(d, g->id, 0, r, o, NULL, NULL, scratch_get(2, n), 1); }

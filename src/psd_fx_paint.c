@@ -8,6 +8,7 @@
 #include "psd_fx.h"
 #include "psd_fx_dist.h"
 #include "psd_fx_map.h"
+#include "compose.h"
 #include "ops.h"
 #include <stdio.h>
 
@@ -672,10 +673,12 @@ static float fx_reach(const Fx *fx) {
 
 bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st, FxStats *stats, char *err, size_t cap) {
 	if (!fx->on || fx->n == 0) return true;
-	Rect sb = surface_content_bounds(&src->pixels);
+	bool is_grp = src->kind == LAYER_GROUP;
+	Rect sb = is_grp ? compose_group_bounds(d, src) : surface_content_bounds(&src->pixels);
+	Rect tb = is_grp ? sb : surface_tile_bounds(&src->pixels);
 	Rect mb = (src->has_mask && src->mask_enabled) ? surface_content_bounds(&src->mask) : rect_make(0, 0, 0, 0);
 	Rect r = rect_isect(rect_is_empty(sb) ? mb : (rect_is_empty(mb) ? sb : rect_union(sb, mb)),
-		rect_union(surface_tile_bounds(&src->pixels), surface_tile_bounds(&src->mask)));
+		rect_union(tb, surface_tile_bounds(&src->mask)));
 	if (rect_is_empty(r)) return true;
 	float grow = fx_reach(fx);
 	r = rect_make((int)floorf((float)r.x0 - grow), (int)floorf((float)r.y0 - grow), (int)ceilf((float)r.x1 + grow), (int)ceilf((float)r.y1 + grow));
@@ -712,7 +715,7 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 	c.r = r;
 	/* the frame a Gradient Overlay spans: the layer's content, as PhotoCraft's effects_frame (the
 	 * tile bounds were up to 255 px wider a side and slid the gradient, weird-1 Layer 35) */
-	c.sb = !rect_is_empty(sb) ? sb : surface_tile_bounds(&src->pixels);
+	c.sb = !rect_is_empty(sb) ? sb : tb;
 	c.w = rect_w(r);
 	c.h = rect_h(r);
 	c.shape = fxmap_new(c.w, c.h, 0.0f);
@@ -723,7 +726,8 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 		for (int y0 = 0; y0 < c.h; y0 += sh) {
 			int bh = imin(sh, c.h - y0);
 			Rect sr = rect_make(r.x0, r.y0 + y0, r.x1, r.y0 + y0 + bh);
-			surface_read_rgba_region(&src->pixels, sr, rgba);
+			if (is_grp) compose_group_content(d, src, sr, rgba, NULL);
+			else surface_read_rgba_region(&src->pixels, sr, rgba);
 			size_t bn = (size_t)c.w * bh, off = (size_t)y0 * c.w;
 			for (size_t i = 0; i < bn; i++) c.shape.v[off + i] = rgba[i * 4 + 3];
 			if (cov) {
@@ -765,7 +769,7 @@ void psd_fx_stack_free(FxStack *st) {
 bool layer_rebuild_fx_err(const Document *d, Layer *l, char *err, size_t cap) {
 	if (!d || !l) return true;
 	l->fx_skipped = false;
-	bool fx_ok = l->kind == LAYER_RASTER || (l->kind == LAYER_SMART);
+	bool fx_ok = layer_supports_fx(l);
 	bool need = fx_ok && l->fx && l->fx->on && l->fx->n > 0;
 	if (!need || !l->visible || l->opacity <= 0.0f) {
 		fx_stack_release(l->fx_stack);

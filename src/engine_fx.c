@@ -1,6 +1,7 @@
 /* Layer style operations (engine.h): live editing, toggling and rebuilding of a layer's effects. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "compose.h"
 #include "psd_fx.h"
 #include <math.h>
 #include <stdio.h>
@@ -35,7 +36,7 @@ void fx_remove_kind(Fx *fx, FxKind kind) {
 }
 
 static bool fx_kind_supported(const Layer *l) {
-	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_SMART));
+	return layer_supports_fx(l);
 }
 
 static float fx_reach_of(const Fx *fx) {
@@ -62,30 +63,70 @@ bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l) {
 	float grow = fx_reach_of(l->fx);
 	int pad = (int)ceilf(grow * 2.0f);
 	Rect lim = rect_make(-pad, -pad, d->w + pad, d->h + pad);
-	Rect sb = surface_content_bounds(&l->pixels);
-	Rect mb = (l->has_mask && l->mask_enabled) ? surface_content_bounds(&l->mask) : rect_make(0, 0, 0, 0);
-	Rect r = rect_isect(rect_is_empty(sb) ? mb : (rect_is_empty(mb) ? sb : rect_union(sb, mb)),
-		rect_union(surface_tile_bounds(&l->pixels), surface_tile_bounds(&l->mask)));
+	Rect r = rect_make(0, 0, 0, 0);
+	if (l->kind == LAYER_GROUP) {
+		r = compose_group_bounds(d, l);
+	} else {
+		Rect sb = surface_content_bounds(&l->pixels);
+		Rect mb = (l->has_mask && l->mask_enabled) ? surface_content_bounds(&l->mask) : rect_make(0, 0, 0, 0);
+		r = rect_isect(rect_is_empty(sb) ? mb : (rect_is_empty(mb) ? sb : rect_union(sb, mb)),
+			rect_union(surface_tile_bounds(&l->pixels), surface_tile_bounds(&l->mask)));
+	}
 	if (rect_is_empty(r)) return false;
 	int g = (int)ceilf(grow);
 	return r.x0 - g < lim.x0 || r.y0 - g < lim.y0 || r.x1 + g > lim.x1 || r.y1 + g > lim.y1;
 }
 
-void session_refresh_layer_fx(Session *s, Layer *l) {
+static void refresh_one_fx_only(Session *s, Layer *l) {
 	if (!s || !s->doc || !fx_kind_supported(l)) return;
 	bool has_spec = l->fx && l->fx->on && l->fx->n > 0;
 	bool has_stack = l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
 	if (!has_spec && !has_stack) return;
 	Rect old_b = layer_fx_bounds(l);
 	char err[128] = "";
+	if (l->kind == LAYER_GROUP) {
+		tree_cache_inval_kind(&s->cache.tree, TREE_TILE_FULL);
+		compose_fx_set_tree(&s->cache.tree);
+	}
 	if (!layer_rebuild_fx_err(s->doc, l, err, sizeof err) && err[0])
 		snprintf(s->status, sizeof s->status, "%s", err);
+	if (l->kind == LAYER_GROUP) compose_fx_set_tree(NULL);
 	Rect new_b = layer_fx_bounds(l);
 	Rect u = rect_isect(rect_union(old_b, new_b), doc_bounds(s->doc));
 	if (!rect_is_empty(u)) {
 		cache_invalidate_layer(&s->cache, s->doc, l, u);
 		s->damage = rect_union(s->damage, u);
 	}
+}
+
+void session_refresh_ancestor_group_fx(Session *s, uint64_t pid) {
+	if (!s || !s->doc) return;
+	for (int guard = 0; pid != 0 && guard < 32; guard++) {
+		int gi = doc_find_layer_by_id(s->doc, pid);
+		if (gi < 0) break;
+		uint64_t next_pid = s->doc->layers[gi]->parent_id;
+		const Layer *gc = s->doc->layers[gi];
+		bool has_fx = (gc->fx && gc->fx->on && gc->fx->n > 0) ||
+			(gc->fx_stack && (gc->fx_stack->next > 0 || gc->fx_stack->nover > 0));
+		if (gc->kind == LAYER_GROUP && has_fx) refresh_one_fx_only(s, doc_layer_mut(s->doc, gi));
+		pid = next_pid;
+	}
+}
+
+void session_refresh_all_fx(Session *s) {
+	if (!s || !s->doc) return;
+	tree_cache_inval_kind(&s->cache.tree, TREE_TILE_FULL);
+	compose_fx_set_tree(&s->cache.tree);
+	for (int i = 0; i < s->doc->nlayers; i++)
+		refresh_one_fx_only(s, doc_layer_mut(s->doc, i));
+	compose_fx_set_tree(NULL);
+}
+
+void session_refresh_layer_fx(Session *s, Layer *l) {
+	if (!s || !s->doc || !l) return;
+	uint64_t pid = l->parent_id;
+	refresh_one_fx_only(s, l);
+	session_refresh_ancestor_group_fx(s, pid);
 }
 
 static bool fx_unrecorded(const Session *s, const Layer *l) {
@@ -124,9 +165,11 @@ void layer_fx_clear(Session *s, int i) {
 	Layer *l = doc_layer_mut(d, i);
 	if (!l->fx && !l->fx_stack) return;
 	Rect old_b = layer_fx_bounds(l);
+	uint64_t pid = l->parent_id;
 	layer_fx_drop(l);
 	l->fx_expanded = false;
 	session_invalidate(s, old_b);
+	session_refresh_ancestor_group_fx(s, pid);
 	history_push(s, "Clear Layer Style");
 }
 

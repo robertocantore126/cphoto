@@ -389,6 +389,10 @@ Layer *doc_layer_mut(Document *d, int index);
 Layer *doc_active_mut(Document *d);
 void fx_stack_free(FxStack *st);
 void fx_stack_clone(FxStack *dst, const FxStack *src);
+static inline bool layer_supports_fx(const Layer *l) {
+	return l && (l->kind == LAYER_RASTER || l->kind == LAYER_SMART ||
+		l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE || l->kind == LAYER_GROUP);
+}
 Fx *layer_fx_mut(Layer *l);
 void layer_fx_assign(Layer *l, const Fx *src);
 FxStack *layer_fx_stack_mut(Layer *l);

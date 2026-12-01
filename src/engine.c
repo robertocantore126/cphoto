@@ -554,7 +554,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 			}
 			lo = imin(lo, k);
 			hi = imax(hi, k);
-			if (m->kind != LAYER_GROUP || m->has_mask || m->fx_stack != NULL)
+			if (m->kind != LAYER_GROUP || m->has_mask || m->fx_stack != NULL || (m->fx && m->fx->on && m->fx->n > 0))
 				s->move_idx[s->move_n++] = k;
 		}
 		if (s->move_n == 0) return; /* an empty group: nothing to move */
@@ -845,8 +845,22 @@ static void tool_up_move(Session *s) {
 	PC_ZONE_BEGIN("tool.up.move_commit", CAT_CPU);
 	if (s->move_group) { /* every layer of the set was shown shifted: translate each once */
 		for (int k = 0; k < s->move_n; k++) layer_commit_offset(s, doc_layer_mut(d, s->move_idx[k]));
+		if (s->move_dx || s->move_dy) {
+			uint64_t done_pid = 0;
+			for (int k = 0; k < s->move_n; k++) {
+				uint64_t pid = d->layers[s->move_idx[k]]->parent_id;
+				if (!pid || pid == done_pid) continue;
+				int pg = doc_find_layer_by_id(d, pid);
+				if (pg >= 0 && !layer_in_move_set(d, pg)) {
+					session_refresh_ancestor_group_fx(s, pid);
+					done_pid = pid;
+				}
+			}
+		}
 	} else if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
+		uint64_t pid = l->parent_id;
 		layer_commit_offset(s, doc_active_mut(d));
+		session_refresh_ancestor_group_fx(s, pid);
 	} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
 		session_refresh_layer_fx(s, doc_active_mut(d));
 	}
@@ -1071,8 +1085,9 @@ void layer_set_visible(Session *s, int i, bool v) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i]->visible == v) return;
 	Layer *l = doc_layer_mut(s->doc, i);
 	l->visible = v;
-	if (v && l->opacity > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
 	session_invalidate_layer(s, l);
+	if (v && l->opacity > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
+	else session_refresh_ancestor_group_fx(s, l->parent_id);
 	history_push(s, v ? "Show Layer" : "Hide Layer");
 }
 
@@ -1093,8 +1108,9 @@ void layer_set_opacity(Session *s, int i, float o, bool commit) {
 	if (s->doc->layers[i]->opacity != o) {
 		Layer *l = doc_layer_mut(s->doc, i);
 		l->opacity = o;
-		if (l->visible && o > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
 		session_invalidate_layer(s, l);
+		if (l->visible && o > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
+		else session_refresh_ancestor_group_fx(s, l->parent_id);
 	}
 	const Layer *was = commit ? hist_layer(s, s->doc->layers[i]->id) : NULL;
 	if (commit && (!was || was->opacity != s->doc->layers[i]->opacity)) history_push(s, "Layer Opacity");
@@ -1110,6 +1126,7 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 		session_invalidate_layer(s, l);
 		/* an outside stroke's plane under the shape depends on Fill (psd_fx_paint.c map_stroke) */
 		if (fx_find_kind(l->fx, FX_STROKE) >= 0) session_refresh_layer_fx(s, l);
+		else session_refresh_ancestor_group_fx(s, l->parent_id);
 	}
 	const Layer *was = commit ? hist_layer(s, s->doc->layers[i]->id) : NULL;
 	if (commit && (!was || was->fill_opacity != s->doc->layers[i]->fill_opacity)) history_push(s, "Fill Opacity");
@@ -1122,6 +1139,7 @@ void layer_set_blend(Session *s, int i, BlendMode m) {
 	l->blend = m;
 	session_invalidate_layer(s, l);
 	if (l->fx && l->fx->on) session_refresh_layer_fx(s, l);
+	else session_refresh_ancestor_group_fx(s, l->parent_id);
 	history_push(s, "Blending Change");
 }
 
@@ -1158,6 +1176,7 @@ void layer_reorder(Session *s, int from, int to) {
 			return;
 		}
 	}
+	uint64_t old_pid = d->layers[from]->parent_id;
 	for (int i = imin(from, to); i <= imax(from, to); i++) session_invalidate_layer(s, d->layers[i]);
 	doc_move_layer(d, from, to);
 	d->active = to;
@@ -1165,6 +1184,9 @@ void layer_reorder(Session *s, int from, int to) {
 		d->active = layer_settle_parent(d, to);
 		session_invalidate_layer(s, d->layers[d->active]);
 	}
+	session_refresh_ancestor_group_fx(s, old_pid);
+	if (d->layers[d->active]->parent_id != old_pid)
+		session_refresh_ancestor_group_fx(s, d->layers[d->active]->parent_id);
 	history_push(s, "Layer Order");
 }
 
@@ -1423,6 +1445,7 @@ static void c_layer_dup(Session *s) {
 	snprintf(l.name, sizeof l.name, "%.85s copy", src->name);
 	d->active = doc_insert_above_active(d, &l);
 	session_invalidate_layer(s, &l);
+	session_refresh_ancestor_group_fx(s, d->layers[d->active]->parent_id);
 	history_push(s, "Duplicate Layer");
 }
 static void c_layer_delete(Session *s) {
@@ -1438,10 +1461,12 @@ static void c_layer_delete(Session *s) {
 		layer_group_delete(s, d->active);
 		return;
 	}
+	uint64_t pid = act->parent_id;
 	session_invalidate_layer(s, act);
 	for (int k = d->active + 1; k < d->nlayers && d->layers[k]->clipped; k++)
 		session_invalidate_layer(s, d->layers[k]);
 	doc_remove_layer(d, d->active);
+	session_refresh_ancestor_group_fx(s, pid);
 	history_push(s, "Delete Layer");
 }
 static void c_layer_up(Session *s) { layer_reorder(s, s->doc->active, s->doc->active + 1); }
@@ -1458,6 +1483,7 @@ static void c_layer_clip(Session *s) {
 	Layer *l = doc_active_mut(d);
 	l->clipped = !l->clipped;
 	session_invalidate_layer(s, l);
+	session_refresh_ancestor_group_fx(s, l->parent_id);
 	history_push(s, l->clipped ? "Create Clipping Mask" : "Release Clipping Mask");
 }
 static void c_from_bg(Session *s) {
@@ -1511,8 +1537,10 @@ static void c_merge_down(Session *s) {
 	} else {
 		cache_invalidate(&s->cache, rect_make(0, 0, 0, 0));
 	}
+	uint64_t pid = lo_c->parent_id;
 	doc_remove_layer(d, i);
 	d->active = i - 1;
+	session_refresh_ancestor_group_fx(s, pid);
 	history_push(s, "Merge Down");
 }
 
@@ -1650,11 +1678,11 @@ static void c_flip(Session *s, bool horizontal) {
 			layer_shape_rebuild(d, l);
 		}
 		if (l->has_mask) flip_surface(&l->mask, db, horizontal, false, buf); /* the mask follows its layer */
-		if (l->fx && l->fx->on) session_refresh_layer_fx(s, l);
 	}
 	xfree(buf);
 	sel_none(d);
 	session_invalidate(s, db);
+	session_refresh_all_fx(s);
 	history_push(s, horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical");
 }
 static bool active_has_fx(Session *s) { const Layer *l = has_doc(s) ? doc_active(s->doc) : NULL; return l && l->fx && l->fx->n > 0 && !doc_layer_locked_all(s->doc, s->doc->active); }

@@ -204,8 +204,7 @@ static void handle_fx_badge_drop(App *a, int dst) {
 	if (doc_layer_locked_all(d, dst)) return;
 	bool copy = (a->ui.mods & KMOD_ALT) != 0;
 	if (!copy && doc_layer_locked_all(d, src)) return;
-	if ((d->layers[dst]->kind != LAYER_RASTER && !(d->layers[dst]->kind == LAYER_SMART)) ||
-		!d->layers[src]->fx || d->layers[src]->fx->n <= 0) return;
+	if (!layer_supports_fx(d->layers[dst]) || !d->layers[src]->fx || d->layers[src]->fx->n <= 0) return;
 	Layer *dl = doc_layer_mut(d, dst);
 	layer_fx_assign(dl, d->layers[src]->fx);
 	dl->fx_expanded = true;
@@ -261,7 +260,7 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	if (sel) fill_rect(&u->fb, row, u->t.row_selected);
 	else if (hov) fill_rect(&u->fb, row, u->t.hover);
 	if (a->fx_drag_src >= 0 && hov && i != a->fx_drag_src &&
-		(l->kind == LAYER_RASTER || (l->kind == LAYER_SMART)) && !doc_layer_locked_all(d, i)) {
+		layer_supports_fx(l) && !doc_layer_locked_all(d, i)) {
 		stroke_rrect(&u->fb, row, 0, 1.5f, u->t.accent);
 		if (u->released) handle_fx_badge_drop(a, i);
 	}

@@ -265,6 +265,21 @@ void layer_shape_rebuild(const Document *d, Layer *l) {
 	surface_prune(&l->pixels);
 }
 
+bool layer_shape_after_move(const Document *d, Layer *l, int dx, int dy) {
+	if (!d || !l || l->kind != LAYER_SHAPE || !l->shape) return false;
+	const ShapeData *sd = l->shape;
+	float pad = sd->stroke_width + 4.0f;
+	float nx0 = sd->x - pad, ny0 = sd->y - pad;
+	float nx1 = sd->x + sd->w + pad, ny1 = sd->y + sd->h + pad;
+	float ox0 = nx0 - (float)dx, oy0 = ny0 - (float)dy;
+	float ox1 = nx1 - (float)dx, oy1 = ny1 - (float)dy;
+	bool old_clipped = ox0 < 0.0f || oy0 < 0.0f || ox1 > (float)d->w || oy1 > (float)d->h;
+	bool new_clipped = nx0 < 0.0f || ny0 < 0.0f || nx1 > (float)d->w || ny1 > (float)d->h;
+	if (!old_clipped && !new_clipped) return false;
+	layer_shape_rebuild(d, l);
+	return true;
+}
+
 bool layer_new_shape(Session *s, const ShapeData *sd, const char *name) {
 	if (!s || !s->doc || !sd) return false;
 	Document *d = s->doc;

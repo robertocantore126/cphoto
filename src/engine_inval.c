@@ -35,6 +35,10 @@ void session_invalidate_layer(Session *s, const Layer *l) {
 		for (int i = 0; i < s->doc->nlayers; i++)
 			if (s->doc->layers[i]->parent_id == l->id) session_invalidate_layer(s, s->doc->layers[i]);
 		if (!unbounded(l)) mark_surface(s, l, &l->mask);
+		if (l->fx_stack) {
+			for (int k = 0; k < l->fx_stack->next; k++) mark_surface(s, l, &l->fx_stack->ext[k].pixels);
+			for (int k = 0; k < l->fx_stack->nover; k++) mark_surface(s, l, &l->fx_stack->over[k].pixels);
+		}
 		return;
 	}
 	if (unbounded(l)) { mark_for_layer(s, l, doc_bounds(s->doc)); return; }

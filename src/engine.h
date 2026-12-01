@@ -308,6 +308,8 @@ bool session_tone_equalize(Session *s);
 
 /* Layer effects (engine_fx.c): edited live and rebuilt when the layer's shape or style changes. */
 void session_refresh_layer_fx(Session *s, Layer *l);
+void session_refresh_ancestor_group_fx(Session *s, uint64_t parent_id);
+void session_refresh_all_fx(Session *s);
 bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l);
 void layer_fx_set(Session *s, int index, const Fx *fx, bool commit);
 void layer_fx_clear(Session *s, int index);
@@ -457,6 +459,7 @@ void layer_text_discard(Session *s, uint64_t layer_id);
 void layer_text_commit(Session *s, uint64_t layer_id, const char *label);
 bool layer_rasterize_text(Session *s, int idx);
 void layer_shape_rebuild(const Document *d, Layer *l);
+bool layer_shape_after_move(const Document *d, Layer *l, int dx, int dy);
 bool layer_new_shape(Session *s, const ShapeData *sd, const char *name);
 bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit);
 bool layer_rasterize_shape(Session *s, int idx);

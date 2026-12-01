@@ -78,11 +78,11 @@ static bool active_is_group(Session *s) {
 }
 static bool active_can_fx(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
-	return l && l->kind == LAYER_RASTER && l->fx && l->fx->n > 0;
+	return layer_supports_fx(l) && l->fx && l->fx->n > 0;
 }
 static bool can_paste_fx(Session *s) {
 	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
-	return l && l->kind == LAYER_RASTER && s->has_clip_fx;
+	return layer_supports_fx(l) && s->has_clip_fx;
 }
 static bool doc_has_any_fx(Session *s) {
 	if (!s || !s->doc) return false;

@@ -264,7 +264,7 @@ static void extra_blocks(PsdW *x, const Rec *r, const Document *d, SavePatterns 
 	pw_block(x, "lspf", lb, 4, 2);
 	if (l->kind == LAYER_ADJUSTMENT && !psd_save_adjust(x, &l->adjust)) { notes->adjust_left_out++; *drop = true; return; }
 	if (l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE || l->kind == LAYER_SMART || l->kind == LAYER_FILL) notes->as_pixels++;
-	if (l->kind != LAYER_GROUP && l->kind != LAYER_ADJUSTMENT) psd_save_fx(x, l, d, sp);
+	if (l->kind != LAYER_ADJUSTMENT) psd_save_fx(x, l, d, sp);
 }
 
 static bool write_record(FILE *f, bool psb, const Rec *r, const Document *d, RecInfo *ri, SavePatterns *sp, SaveNotes *notes, bool *drop) {

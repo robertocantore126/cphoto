@@ -25,6 +25,24 @@ void compose_fill_layer_step(const Layer *l, const Document *d, int x0, int y0, 
 /* A per-worker buffer of at least nfloats floats for compose_region's output, reused across calls:
  * valid until the same thread asks for it again. */
 float *compose_scratch(size_t nfloats);
+float *compose_scratch_slot(int slot, size_t nfloats);
+void compose_group_tile_isolated(const Document *d, const Layer *g, Rect r, float *out);
+void compose_blend_src_buf(float *out, const float *src, int w, int h, Rect r, BlendMode mode, float opacity);
+void compose_read_fx_plane_buf(const FxPlane *p, Rect lr, int w, int h, float *dst);
+bool compose_surface_touches_rect(const Surface *s, Rect r);
+void compose_fx_planes_buf(const FxPlane *planes, int nplanes, Rect lr, Rect r, int w, int h,
+	float layer_op, bool clipped, const float *base_alpha, bool mask_fx, const float *cov, float *src, float *out);
+void compose_source_finish_buf(const Layer *l, int w, int h, Rect r, float *out, float *src,
+	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
+	bool clipped, float *base_alpha, bool *base_loaded, float opacity, const float *shape);
+/* compose_fx.c: group FX bounds, isolated group composite via TreeCache, and group FX blending */
+void compose_fx_set_tree(TreeCache *tc);
+TreeCache *compose_fx_get_tree(void);
+Rect compose_group_bounds(const Document *d, const Layer *g);
+void compose_group_content(const Document *d, const Layer *g, Rect r, float *out, TreeCache *tree);
+void compose_group_apply_fx(const Layer *l, Rect r, int w, int h, int shift, float *out, float *grp,
+	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
+	bool clipped, float *base_alpha, bool *base_loaded);
 /* Skipping layers hidden under an opaque Normal layer at 100% (on by default). Off only for the
  * differential gate that compares both paths. */
 void compose_set_cover_skip(bool on);

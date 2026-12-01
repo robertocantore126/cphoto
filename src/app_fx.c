@@ -41,17 +41,15 @@ static void fx_restore_state(const App *a, Layer *l) {
 }
 
 static bool app_fx_layer_has_styles(const Layer *l) {
-	return l && (l->kind == LAYER_RASTER || (l->kind == LAYER_SMART));
+	return layer_supports_fx(l);
 }
 
 static void open_fx_internal(App *a, int layer_index, int page, int sel_idx) {
 	Document *d = a->s.doc;
 	if (!d || layer_index < 0 || layer_index >= d->nlayers) return;
 	Layer *l = doc_layer_mut(d, layer_index);
-	bool ok_grp = (l->kind == LAYER_GROUP);
 	bool ok_px = app_fx_layer_has_styles(l);
-	if (!ok_px && !ok_grp) return;
-	if (ok_grp) page = -1;
+	if (!ok_px) return;
 	layer_select(&a->s, layer_index);
 	a->fx_layer = layer_index;
 	a->fx_page = page;
@@ -132,7 +130,7 @@ void app_layer_row_clicks(App *a, int i, Layer *l, Rect th, Rect mth, Rect nr) {
 			layer_select(s, i);
 			a->show_props = true;
 			a->props_tab = 0;
-		} else if (l->kind == LAYER_RASTER && ui_hover(u, th)) {
+		} else if (layer_supports_fx(l) && ui_hover(u, th)) {
 			app_open_fx_dialog(a, i, (l->fx && l->fx->n > 0) ? (int)l->fx->e[0].kind : -1);
 		} else {
 			a->rename_index = i;
@@ -150,7 +148,7 @@ void app_fx_menu_button(App *a, Rect r) {
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
 	const Layer *al = d ? doc_active(d) : NULL;
-	bool en = al && al->kind == LAYER_RASTER && !doc_layer_locked_all(d, d->active);
+	bool en = layer_supports_fx(al) && !doc_layer_locked_all(d, d->active);
 	uint32_t id = uid("lp.fx", 0);
 	bool open = u->popup.kind == POPUP_MENU && u->popup.owner == id;
 	bool hov = en && ui_hover(u, r);

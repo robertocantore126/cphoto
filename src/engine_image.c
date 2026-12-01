@@ -38,7 +38,9 @@ void engine_bake_offset(const Document *d, Layer *l) {
 		fx->ref[1] += dy;
 	}
 	l->ox = l->oy = 0;
-	bool sm_rebuilt = (d && l->kind == LAYER_SMART) ? layer_smart_after_move(d, l) : false;
+	bool sm_rebuilt = false;
+	if (d && l->kind == LAYER_SMART) sm_rebuilt = layer_smart_after_move(d, l);
+	else if (d && l->kind == LAYER_SHAPE && l->shape) sm_rebuilt = layer_shape_after_move(d, l, dx, dy);
 	if (d && (sm_rebuilt || layer_fx_needs_rebuild_on_move(d, l))) {
 		layer_rebuild_fx(d, l);
 	} else if (l->fx_stack) {
@@ -55,8 +57,7 @@ void session_resize_cache(Session *s) {
 }
 
 static void refresh_all_fx(Session *s) {
-	for (int i = 0; i < s->doc->nlayers; i++)
-		session_refresh_layer_fx(s, doc_layer_mut(s->doc, i));
+	session_refresh_all_fx(s);
 }
 
 static void rebuild_all_smart(Session *s) {

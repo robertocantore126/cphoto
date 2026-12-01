@@ -183,6 +183,7 @@ static void ref_compose_group(const Document *d, const Layer *l, Rect r, int lev
 	bool clipped, float *base_alpha, bool *base_loaded, int depth) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
+	Rect lr = rect_make((r.x0 << level) - l->ox, (r.y0 << level) - l->oy, (r.x1 << level) - l->ox, (r.y1 << level) - l->oy);
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	bool pass = (l->blend == BLEND_PASS_THROUGH) && !has_fx;
 	bool base_needed = !l->clipped && depth < 9 && ref_next_sibling_clipped(d, l);
@@ -215,17 +216,60 @@ static void ref_compose_group(const Document *d, const Layer *l, Rect r, int lev
 		pc_free(cbase); pc_free(grp);
 		return;
 	}
-	if (masked) for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= cov[i];
-	if (!l->clipped) {
-		for (size_t i = 0; i < n; i++) base_alpha[i] = grp[i * 4 + 3];
-		*base_loaded = true;
-	} else if (clipped) {
-		for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= base_alpha[i];
+	if (!has_fx) {
+		if (masked) for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= cov[i];
+		if (!l->clipped) {
+			for (size_t i = 0; i < n; i++) base_alpha[i] = grp[i * 4 + 3];
+			*base_loaded = true;
+		} else if (clipped) {
+			for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= base_alpha[i];
+		}
+		if (l->knockout != 0)
+			ref_apply_knockout(out, l->knockout == 1 ? knock_shallow : knock_deep, grp, n, l->opacity);
+		ref_apply_blend_if(l, out, grp, n);
+		ref_blend_buf(out, grp, w, h, r, l->blend, l->opacity * l->fill_opacity);
+	} else {
+		bool mask_fx = l->mask_hides_fx;
+		if (l->fx_stack->next > 0)
+			ref_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, level, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, out);
+		if (l->fx_stack->nover > 0 && !mask_fx && l->knockout == 0 &&
+			(l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH)) {
+			float *shape = pc_alloc(n * sizeof(float), MEM_SCRATCH);
+			float *pl = pc_alloc(n * 4 * sizeof(float), MEM_SCRATCH);
+			float fill = fclamp(l->fill_opacity, 0.0f, 1.0f);
+			for (size_t i = 0; i < n; i++) {
+				shape[i] = grp[i * 4 + 3];
+				grp[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? fill : 0.0f;
+			}
+			for (int k = 0; k < l->fx_stack->nover; k++) {
+				const FxPlane *p = &l->fx_stack->over[k];
+				float op = fclamp(p->opacity, 0.0f, 1.0f);
+				if (p->shades_composite || op <= 0.0f) continue;
+				if (p->no_pixels) {
+					for (size_t i = 0; i < n; i++) {
+						pl[i * 4] = p->solid_rgb[0]; pl[i * 4 + 1] = p->solid_rgb[1];
+						pl[i * 4 + 2] = p->solid_rgb[2]; pl[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? 1.0f : 0.0f;
+					}
+					ref_blend_buf(grp, pl, w, h, r, p->blend, op);
+					continue;
+				}
+				ref_read_fx_plane(p, lr, w, h, level, pl);
+				ref_blend_buf(grp, pl, w, h, r, p->blend, op);
+			}
+			for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= fminf(shape[i], 1.0f);
+			ref_source_finish(l, w, h, r, out, grp, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
+				l->opacity, shape);
+			for (int k = 0; k < l->fx_stack->nover; k++)
+				if (l->fx_stack->over[k].shades_composite)
+					ref_fx_planes(&l->fx_stack->over[k], 1, lr, r, w, h, level, l->opacity, clipped, base_alpha, false, masked ? cov : NULL, out);
+			pc_free(pl); pc_free(shape);
+		} else {
+			ref_source_finish(l, w, h, r, out, grp, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
+				l->opacity * l->fill_opacity, NULL);
+			if (l->fx_stack->nover > 0)
+				ref_fx_planes(l->fx_stack->over, l->fx_stack->nover, lr, r, w, h, level, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, out);
+		}
 	}
-	if (l->knockout != 0)
-		ref_apply_knockout(out, l->knockout == 1 ? knock_shallow : knock_deep, grp, n, l->opacity);
-	ref_apply_blend_if(l, out, grp, n);
-	ref_blend_buf(out, grp, w, h, r, l->blend, l->opacity * l->fill_opacity);
 	pc_free(cbase); pc_free(grp);
 }
 

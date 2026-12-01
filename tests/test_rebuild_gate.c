@@ -17,7 +17,7 @@
 #include <string.h>
 
 #ifndef GATE_PHASE
-#define GATE_PHASE 3
+#define GATE_PHASE 4
 #endif
 
 static int g_fail = 0, g_checks = 0;
@@ -434,6 +434,47 @@ static void test_fx_1gb_cap_non_silent(void) {
 	session_close_document(&s);
 }
 
+static void test_group_fx_child_edits(void) {
+#if GATE_PHASE >= 4
+	Session s;
+	init_session(&s, 240, 180);
+	add_kind_layer(&s, LAYER_GROUP, false, false, true);
+	assert_oracle(&s, "group_fx_child initial");
+
+	/* Paint onto child raster layer inside FX group */
+	int r_idx = -1;
+	for (int i = 0; i < s.doc->nlayers; i++)
+		if (s.doc->layers[i]->kind == LAYER_RASTER && s.doc->layers[i]->parent_id != 0) { r_idx = i; break; }
+	if (r_idx >= 0) {
+		layer_select(&s, r_idx);
+		float blue[4] = { 0.1f, 0.2f, 0.9f, 1.0f };
+		Layer *cl = doc_layer_mut(s.doc, r_idx);
+		surface_fill_rect(&cl->pixels, rect_make(120, 90, 175, 130), blue);
+		session_invalidate_layer(&s, cl);
+		session_refresh_layer_fx(&s, cl);
+		history_push(&s, "Paint Child");
+		assert_oracle(&s, "group_fx_child paint");
+
+		/* Toggle child visibility off & back on */
+		layer_set_visible(&s, r_idx, false);
+		assert_oracle(&s, "group_fx_child hide");
+		layer_set_visible(&s, r_idx, true);
+		assert_oracle(&s, "group_fx_child show");
+
+		/* Move child via Move tool */
+		op_move_drag(&s, 20, -10);
+		assert_oracle(&s, "group_fx_child move");
+		cmd_run(&s, "edit.undo");
+		assert_oracle(&s, "group_fx_child move undo");
+
+		/* Undo paint */
+		cmd_run(&s, "edit.undo");
+		assert_oracle(&s, "group_fx_child paint undo");
+	}
+	session_close_document(&s);
+#endif
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -463,6 +504,7 @@ int main(void) {
 	run_ops_for(LAYER_SHAPE, "shape_rect_fx", true, false, true);
 	run_ops_for(LAYER_SHAPE, "shape_custom_fx", false, true, true);
 	run_ops_for(LAYER_GROUP, "group_fx", false, false, true);
+	test_group_fx_child_edits();
 #else
 	(void)run_ops_for;
 #endif
