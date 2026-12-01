@@ -8,6 +8,7 @@
 #define PC_IO_TILES_H
 
 #include "doc.h"
+#include "job.h"
 #include <stdio.h>
 
 #define CODEC_BATCH 64
@@ -24,6 +25,44 @@ typedef struct {
 	bool lazy;                        /* defer LZ4 decompression until first tile_pin */
 	int64_t raw, uniform, packed;     /* tiles written or read per kind */
 } TileCodec;
+
+#define IO_DECODE_BATCH 256
+
+typedef struct {
+	Surface *s;
+	Tile *tile;
+	int32_t x, y;
+	uint8_t kind;
+	uint32_t n, crc;
+	size_t len, off;
+} TileDecodeItem;
+
+typedef struct {
+	TileDecodeItem items[IO_DECODE_BATCH];
+	int count;
+	uint8_t *buf;
+	size_t buf_used, buf_cap;
+	JobHandle jh;
+	volatile long failed;
+	bool lazy;
+} TileDecodeChunk;
+
+typedef struct {
+	TileDecodeChunk chunks[2];
+	int cur;
+	bool lazy;
+	int64_t raw, uniform, packed;
+} TileReadBatch;
+
+void pcc_batch_init(TileReadBatch *b);
+bool pcc_batch_read_tiles(FILE *f, Surface *s, int count, TileReadBatch *b, TileInterner *in);
+bool pcc_batch_read_preview(FILE *f, Surface *s, TileReadBatch *b, TileInterner *in);
+bool pcc_batch_flush(TileReadBatch *b);
+void pcc_batch_free(TileReadBatch *b);
+
+void doc_rebuild_all_fx_par(Document *d);
+bool pcc_write_doc_preview(FILE *f, const Document *d);
+bool pcc_read_doc_preview(FILE *f, Document *d);
 
 /* A layer's effects record (io_fx.c), written when the layer has effects. */
 bool pcc_wr_fx(FILE *f, const Layer *l);

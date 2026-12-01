@@ -491,19 +491,14 @@ void surface_write_rgba_step_sparse(Surface *s, int x0, int y0, int w, int h, in
 	write_rgba_step_impl(s, x0, y0, w, h, step, in, true);
 }
 
-/* Puts t at (tx, ty), taking over the caller's reference and releasing the tile it replaces. */
-void surface_put_tile(Surface *s, int tx, int ty, Tile *t) {
-	surface_pyr_inval_tile(s, tx, ty);
+static void put_tile_no_inval(Surface *s, int tx, int ty, Tile *t) {
 	surface_detach(s);
 	int i = find_slot(s, tx, ty);
-	if (i >= 0) {
-		Tile *old = s->slots[i].t;
-		s->slots[i].t = t;
-		tile_release(old);
-		return;
-	}
+	if (i >= 0) { Tile *old = s->slots[i].t; s->slots[i].t = t; tile_release(old); return; }
 	insert_tile(s, tx, ty, t);
 }
+void surface_put_tile_raw(Surface *s, int tx, int ty, Tile *t) { put_tile_no_inval(s, tx, ty, t); }
+void surface_put_tile(Surface *s, int tx, int ty, Tile *t) { surface_pyr_inval_tile(s, tx, ty); put_tile_no_inval(s, tx, ty, t); }
 
 static Tile *filled_tile(const Surface *s, const uint8_t *px) {
 	size_t bytes = surface_tile_bytes(s);

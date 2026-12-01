@@ -9,6 +9,7 @@
 
 /* Straight RGBA f32 of the visible layer stack over transparency, rect_w*rect_h*4 floats. */
 void compose_region(const Document *d, Rect r, float *out);
+void compose_region_shift(const Document *d, Rect r, int shift, float *out);
 void compose_region_bits(const Document *d, Rect r, float *out, const uint64_t *bits, int words);
 void compose_range_bits(const Document *d, int start_li, int end_li, Rect r, float *out, float *base_alpha, const uint64_t *bits, int words);
 int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, int words);
@@ -43,6 +44,7 @@ void compose_group_content(const Document *d, const Layer *g, Rect r, float *out
 void compose_group_apply_fx(const Layer *l, Rect r, int w, int h, int shift, float *out, float *grp,
 	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
 	bool clipped, float *base_alpha, bool *base_loaded);
+void compose_make_doc_preview(const Document *d, int shift, int pw, int ph, uint8_t *out_rgba);
 /* Skipping layers hidden under an opaque Normal layer at 100% (on by default). Off only for the
  * differential gate that compares both paths. */
 void compose_set_cover_skip(bool on);
@@ -154,6 +156,7 @@ typedef struct {
 	bool idx_edit_dirty;
 	float slice_ms;    /* if > 0, cache_update yields after this many ms and sets slice_pending */
 	bool slice_pending;
+	bool preview_seeded;
 	/* Wall ms per tile of the last whole-stack update (not in an edit), at tile_ms_level: a drag's
 	 * first frame composes everything under it, so this predicts it (cache_edit_level). */
 	float tile_ms;
@@ -307,6 +310,7 @@ void cache_invalidate_all(CompCache *c);
 /* Recompose the dirty tiles (in parallel) and refresh their mips. Returns the document rect that
  * changed (empty if nothing did). */
 Rect cache_update(CompCache *c, const Document *d);
+void cache_seed_preview(CompCache *c, const Document *d);
 /* While only layer li changes (a Move drag), compose each tile from li up over a kept composite of
  * the layers below it. Off when li is in a group, clipped, or 0. End it before anything else edits
  * the document; cache_free ends it too. */

@@ -281,4 +281,7 @@ bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h,
                         const float *pt_coords, const float *pt_labels, int npts,
                         float *out_masks_3hw, float *out_ious_3);
 
+bool plat_gpu_dxbc_load(const char *src, size_t len, const char *entry, const char *target, void **out_data, size_t *out_len);
+void plat_gpu_dxbc_save(const char *src, size_t len, const char *entry, const char *target, const void *data, size_t data_len);
+
 #endif

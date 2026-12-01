@@ -286,3 +286,149 @@ bool pcc_read_preview(FILE *f, Surface *s, TileCodec *c, TileInterner *in) {
 	else surface_free(&lvl1);
 	return ok;
 }
+
+static void batch_decode_worker(void *ctx, int i) {
+	PC_ZONE_BEGIN("io.pcc.decode_batch", CAT_WORKER);
+	TileDecodeChunk *ch = (TileDecodeChunk *)ctx;
+	TileDecodeItem *it = &ch->items[i];
+	const uint8_t *in = ch->buf + it->off;
+	if (crc32_ieee(in, it->n) != it->crc) {
+		plat_xchg(&ch->failed, 1);
+		PC_ZONE_END();
+		return;
+	}
+	if (it->kind == 2 && ch->lazy) {
+		if (it->n == 0) plat_xchg(&ch->failed, 1);
+		else it->tile = tile_new_packed(it->len, in, it->n);
+		PC_ZONE_END();
+		return;
+	}
+	Tile *t = tile_new(it->len);
+	uint8_t *d = tile_pin_mut(t);
+	bool ok = (it->kind == 0) ? (memcpy(d, in, it->len), true) : (lz4_decompress(in, it->n, d, it->len) == it->len);
+	tile_unpin_mut(t);
+	if (ok) it->tile = t;
+	else {
+		tile_release(t);
+		plat_xchg(&ch->failed, 1);
+	}
+	PC_ZONE_END();
+}
+
+static bool finish_chunk(TileReadBatch *b, int slot) {
+	TileDecodeChunk *ch = &b->chunks[slot];
+	job_wait(ch->jh);
+	ch->jh = JOB_HANDLE_NONE;
+	bool ok = ch->failed == 0;
+	for (int i = 0; i < ch->count; i++) {
+		TileDecodeItem *it = &ch->items[i];
+		if (ok && it->tile) surface_put_tile_raw(it->s, it->x, it->y, it->tile);
+		else if (it->tile) tile_release(it->tile);
+		it->tile = NULL;
+	}
+	ch->count = 0;
+	ch->buf_used = 0;
+	ch->failed = 0;
+	return ok;
+}
+
+static bool submit_chunk(TileReadBatch *b) {
+	TileDecodeChunk *ch = &b->chunks[b->cur];
+	if (ch->count == 0) return true;
+	int next = b->cur ^ 1;
+	if (!finish_chunk(b, next)) return false;
+	ch->lazy = b->lazy;
+	ch->failed = 0;
+	PC_COUNT(C_IO_DECODE_BATCHES, 1);
+	JobDesc jd = { JOB_PRIO_COMMIT, ch->count, batch_decode_worker, NULL, ch, 0, NULL };
+	ch->jh = job_submit(&jd);
+	b->cur = next;
+	return true;
+}
+
+void pcc_batch_init(TileReadBatch *b) {
+	memset(b, 0, sizeof *b);
+	b->lazy = !cphoto_env_on("CPHOTO_NO_LAZY_TILES");
+}
+
+bool pcc_batch_flush(TileReadBatch *b) {
+	if (!b) return true;
+	bool ok0 = finish_chunk(b, b->cur ^ 1);
+	if (!ok0) { finish_chunk(b, b->cur); return false; }
+	if (!submit_chunk(b)) return false;
+	return finish_chunk(b, b->cur ^ 1);
+}
+
+static void abort_chunk(TileReadBatch *b, int slot) {
+	TileDecodeChunk *ch = &b->chunks[slot];
+	job_wait(ch->jh);
+	ch->jh = JOB_HANDLE_NONE;
+	for (int i = 0; i < ch->count; i++) {
+		if (ch->items[i].tile) tile_release(ch->items[i].tile);
+		ch->items[i].tile = NULL;
+	}
+	ch->count = 0;
+	ch->buf_used = 0;
+	ch->failed = 0;
+}
+
+void pcc_batch_free(TileReadBatch *b) {
+	if (!b) return;
+	for (int k = 0; k < 2; k++) {
+		abort_chunk(b, k);
+		xfree(b->chunks[k].buf);
+	}
+	memset(b, 0, sizeof *b);
+}
+
+bool pcc_batch_read_tiles(FILE *f, Surface *s, int count, TileReadBatch *b, TileInterner *in) {
+	if (count < 0) return false;
+	if (count == 0) return true;
+	PC_ZONE_BEGIN("io.pcc.read_tiles", CAT_IO);
+	size_t len = surface_tile_bytes(s), slot_max = lz4_bound(len);
+	int bpp = pf_bpp(s->fmt);
+	bool ok = true;
+	for (int t = 0; ok && t < count; t++) {
+		int32_t xy[2];
+		uint8_t kind = 0;
+		uint32_t n = 0, crc = 0;
+		ok = rd(f, xy, 8) && rd(f, &kind, 1) && rd(f, &n, 4) && rd(f, &crc, 4);
+		if (!ok) break;
+		bool fits = (kind == 0 && n == len) || (kind == 1 && n == (uint32_t)bpp) || (kind == 2 && n > 0 && n <= slot_max);
+		if (!fits) { ok = false; break; }
+		if (kind == 1) {
+			uint8_t px[16] = { 0 };
+			if (!rd(f, px, n) || crc32_ieee(px, n) != crc) { ok = false; break; }
+			surface_put_tile(s, xy[0], xy[1], interner_tile(in, s, px));
+			b->uniform++;
+			continue;
+		}
+		TileDecodeChunk *ch = &b->chunks[b->cur];
+		if (ch->buf_used + n > ch->buf_cap) {
+			size_t nc = ch->buf_cap ? ch->buf_cap * 2 : ((size_t)IO_DECODE_BATCH * (64u << 10));
+			while (nc < ch->buf_used + n) nc *= 2;
+			ch->buf = xrealloc(ch->buf, nc);
+			ch->buf_cap = nc;
+		}
+		if (!rd(f, ch->buf + ch->buf_used, n)) { ok = false; break; }
+		TileDecodeItem *it = &ch->items[ch->count++];
+		it->s = s; it->tile = NULL; it->x = xy[0]; it->y = xy[1];
+		it->kind = kind; it->n = n; it->crc = crc; it->len = len; it->off = ch->buf_used;
+		ch->buf_used += n;
+		if (kind == 0) b->raw++;
+		else b->packed++;
+		if (ch->count == IO_DECODE_BATCH && !submit_chunk(b)) ok = false;
+	}
+	PC_ZONE_END();
+	return ok;
+}
+
+bool pcc_batch_read_preview(FILE *f, Surface *s, TileReadBatch *b, TileInterner *in) {
+	uint8_t has = 0;
+	if (!rd(f, &has, 1)) return false;
+	if (!has) return true;
+	int32_t cnt = 0;
+	if (!rd(f, &cnt, 4) || cnt < 0) return false;
+	Surface *lvl1 = surface_pyr_alloc_lvl1(s);
+	return pcc_batch_read_tiles(f, lvl1, cnt, b, in);
+}

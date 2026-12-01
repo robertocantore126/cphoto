@@ -381,7 +381,11 @@ void doc_clone_into(Document *d, const Document *s) {
 		memcpy(d->icc_data, s->icc_data, s->icc_size);
 		d->icc_size = s->icc_size;
 	}
+	d->preview = doc_preview_retain(s->preview);
 }
+
+DocPreview *doc_preview_retain(DocPreview *p) { if (p) plat_inc(&p->refs); return p; }
+void doc_preview_release(DocPreview *p) { if (p && plat_dec(&p->refs) <= 0) { xfree(p->rgba); xfree(p); } }
 
 Document *doc_clone(const Document *s) {
 	Document *d = xmalloc(sizeof *d);
@@ -406,9 +410,7 @@ bool doc_pattern_add(Document *d, const char *id, const char *name, int w, int h
 	p->refs = 1;
 	snprintf(p->id, sizeof p->id, "%s", id);
 	snprintf(p->name, sizeof p->name, "%s", name ? name : "");
-	p->w = w;
-	p->h = h;
-	p->rgba = rgba;
+	p->w = w; p->h = h; p->rgba = rgba;
 	DocPattern **grown = xmalloc(sizeof *grown * (size_t)(d->npatterns + 1));
 	if (d->npatterns) memcpy(grown, d->patterns, sizeof *grown * (size_t)d->npatterns);
 	grown[d->npatterns++] = p;
@@ -419,16 +421,14 @@ bool doc_pattern_add(Document *d, const char *id, const char *name, int w, int h
 
 const DocPattern *doc_pattern_find(const Document *d, const char *id) {
 	if (!d || !id || !id[0]) return NULL;
-	for (int i = 0; i < d->npatterns; i++)
-		if (!strcmp(d->patterns[i]->id, id)) return d->patterns[i];
+	for (int i = 0; i < d->npatterns; i++) if (!strcmp(d->patterns[i]->id, id)) return d->patterns[i];
 	return NULL;
 }
 
 void doc_set_icc(Document *d, const uint8_t *data, size_t len, const char *name) {
 	if (!d) return;
 	xfree(d->icc_data);
-	d->icc_data = NULL;
-	d->icc_size = 0;
+	d->icc_data = NULL; d->icc_size = 0;
 	if (data && len > 0) {
 		d->icc_data = xmalloc(len);
 		memcpy(d->icc_data, data, len);
@@ -448,6 +448,7 @@ void doc_free_fields(Document *d) {
 	for (int i = 0; i < d->npatterns; i++) pattern_release(d->patterns[i]);
 	xfree(d->patterns);
 	xfree(d->icc_data);
+	doc_preview_release(d->preview);
 	memset(d, 0, sizeof *d);
 }
 

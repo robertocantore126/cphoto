@@ -332,6 +332,15 @@ typedef struct {
 	Surface data; /* Gray U8 */
 } AlphaChannel;
 
+typedef struct {
+	volatile long refs;
+	int w, h;
+	uint8_t *rgba; /* premultiplied RGBA8 flattened preview */
+} DocPreview;
+
+DocPreview *doc_preview_retain(DocPreview *p);
+void doc_preview_release(DocPreview *p);
+
 typedef struct Document {
 	uint64_t id;
 	char name[260];
@@ -361,6 +370,7 @@ typedef struct Document {
 	uint8_t *icc_data;
 	size_t icc_size;
 	char icc_name[64];
+	DocPreview *preview;
 } Document;
 
 uint64_t next_id(void);

@@ -746,10 +746,9 @@ Rect cache_update(CompCache *c, const Document *d) {
 		while (est > 16.0 && L < cap) { L++; est *= 0.5; fast = true; }
 		if (L > disp_L) { c->coarse_kept = true; c->coarse_kept_level = disp_L; }
 	}
-	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers,
-		c->edit_active ? ", cached tree split" : fast ? ", preview (refined later)" : "");
-	if (!c->edit_active && c->slice_ms > 0.0f && L == 0 && c->band_done && c->lvl[0] &&
-		d->nlayers >= 32) {
+	PC_ZONE_NOTE("%d dirty tiles at level %d, %d layers%s", count, L, d->nlayers, c->edit_active ? ", cached tree split" : fast ? ", preview (refined later)" : "");
+	if (!c->preview_seeded && !c->edit_active && c->slice_ms > 0.0f && count == c->tw * c->th) { cache_seed_preview(c, d); if (c->preview_seeded) extra = rect_make(0, 0, c->w, c->h); }
+	if (!c->edit_active && c->slice_ms > 0.0f && L == 0 && c->band_done && c->lvl[0] && d->nlayers >= 32) {
 		uint64_t t0 = plat_ticks(), budget = (uint64_t)(c->slice_ms * (double)plat_tick_freq() / 1000.0);
 		int done = cache_slice_bands_run(c, d, list, count, t0, budget);
 		if (done < count) { c->slice_pending = true; count = done; }

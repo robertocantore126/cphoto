@@ -381,33 +381,31 @@ static ID3D11Buffer *res_dyn_sbuf(ID3D11Device *dev, UINT stride, UINT count, ID
  * (*cache), so later instances only create the shader object. */
 static ID3D11ComputeShader *compile_cs(ID3D11Device *dev, const char *src, size_t len, ID3DBlob **cache) {
 	if (!*cache) {
-		ID3DBlob *blob = NULL, *err = NULL;
-		if (FAILED(D3DCompile(src, len, NULL, NULL, NULL, "main", "cs_5_0", 0, 0, &blob, &err))) {
-			if (err) {
-				fprintf(stderr, "plat_gpu_res: shader compile failed: %s\n", (const char *)ID3D10Blob_GetBufferPointer(err));
-				ID3D10Blob_Release(err);
-			}
-			return NULL;
+		void *cached = NULL; size_t cached_len = 0; ID3DBlob *blob = NULL, *err = NULL;
+		if (plat_gpu_dxbc_load(src, len, "main", "cs_5_0", &cached, &cached_len)) {
+			if (SUCCEEDED(D3DCreateBlob(cached_len, &blob))) memcpy(ID3D10Blob_GetBufferPointer(blob), cached, cached_len);
+			xfree(cached);
 		}
-		*cache = blob; /* kept for the process lifetime */
+		if (!blob) {
+			if (FAILED(D3DCompile(src, len, NULL, NULL, NULL, "main", "cs_5_0", 0, 0, &blob, &err))) {
+				if (err) { fprintf(stderr, "plat_gpu_res: shader compile failed: %s\n", (const char *)ID3D10Blob_GetBufferPointer(err)); ID3D10Blob_Release(err); }
+				return NULL;
+			}
+			plat_gpu_dxbc_save(src, len, "main", "cs_5_0", ID3D10Blob_GetBufferPointer(blob), ID3D10Blob_GetBufferSize(blob));
+		}
+		*cache = blob;
 	}
 	ID3D11ComputeShader *cs = NULL;
 	ID3D11Device_CreateComputeShader(dev, ID3D10Blob_GetBufferPointer(*cache), ID3D10Blob_GetBufferSize(*cache), NULL, &cs);
 	return cs;
 }
-
 uint64_t plat_gpu_vram_bytes(PlatGpu *g) {
-	void *dv = NULL, *cv = NULL;
-	if (!plat_gpu_raw(g, &dv, &cv) || !dv) return 4ULL << 30;
-	ID3D11Device *dev = (ID3D11Device *)dv;
-	IDXGIDevice *dxgi = NULL;
-	uint64_t vram = 4ULL << 30;
+	void *dv = NULL, *cv = NULL; if (!plat_gpu_raw(g, &dv, &cv) || !dv) return 4ULL << 30;
+	ID3D11Device *dev = (ID3D11Device *)dv; IDXGIDevice *dxgi = NULL; uint64_t vram = 4ULL << 30;
 	if (SUCCEEDED(ID3D11Device_QueryInterface(dev, &IID_IDXGIDevice, (void **)&dxgi))) {
 		IDXGIAdapter *ad = NULL;
 		if (SUCCEEDED(IDXGIDevice_GetAdapter(dxgi, &ad))) {
-			DXGI_ADAPTER_DESC desc;
-			if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &desc)) && desc.DedicatedVideoMemory > 0)
-				vram = (uint64_t)desc.DedicatedVideoMemory;
+			DXGI_ADAPTER_DESC desc; if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &desc)) && desc.DedicatedVideoMemory > 0) vram = (uint64_t)desc.DedicatedVideoMemory;
 			IDXGIAdapter_Release(ad);
 		}
 		IDXGIDevice_Release(dxgi);

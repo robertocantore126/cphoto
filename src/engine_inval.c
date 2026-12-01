@@ -31,6 +31,7 @@ static bool unbounded(const Layer *l) {
 
 void session_invalidate_layer(Session *s, const Layer *l) {
 	if (!s->doc) return;
+	if (s->doc->preview) { doc_preview_release(s->doc->preview); s->doc->preview = NULL; }
 	if (l->kind == LAYER_GROUP) {
 		for (int i = 0; i < s->doc->nlayers; i++)
 			if (s->doc->layers[i]->parent_id == l->id) session_invalidate_layer(s, s->doc->layers[i]);
@@ -98,6 +99,7 @@ static int find_id(const Document *d, uint64_t id, int hint) {
  * layer's tiles (and those of the layers it changed places with), not every layer's. */
 void session_invalidate_diff(Session *s, const Document *a, const Document *b) {
 	PC_ZONE_BEGIN("history.diff", CAT_CPU);
+	if (s->doc && s->doc->preview) { doc_preview_release(s->doc->preview); s->doc->preview = NULL; }
 	/* a index -> rank among common layers: on the stack up to 1024 layers, else a buffer kept
 	 * between calls (history runs on one thread), so an undo allocates nothing */
 	int small[1024];

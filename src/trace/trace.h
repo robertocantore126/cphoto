@@ -120,6 +120,7 @@ typedef enum {
 	C_KIND_GROUP_TICKS,
 	C_KIND_FX_TICKS,
 	C_UNIFORM_TILES,
+	C_IO_DECODE_BATCHES,
 	C_COUNT
 } CounterId;
 

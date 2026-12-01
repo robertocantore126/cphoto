@@ -34,6 +34,7 @@ void surface_pyr_ensure(const Surface *s);
 bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out);
 void surface_pyr_build_lvl1(const Surface *s, Surface *out_lvl1);
 void surface_pyr_set_lvl1(Surface *s, Surface *lvl1_take);
+Surface *surface_pyr_alloc_lvl1(Surface *s);
 bool surface_pyr_has_lvl1(const Surface *s);
 
 void surface_init(Surface *s, PixelFormat fmt, const float *def);
@@ -62,6 +63,7 @@ Rect surface_nonzero_bounds_in(const Surface *s, Rect lr);
 Tile *surface_tile_mut(Surface *s, int tx, int ty);   /* unique, created from default; pin_mut to write */
 void surface_drop_tile(Surface *s, int tx, int ty);
 void surface_put_tile(Surface *s, int tx, int ty, Tile *t); /* takes the caller's reference */
+void surface_put_tile_raw(Surface *s, int tx, int ty, Tile *t); /* initial load: preserves pyr */
 bool surface_tile_shared(const Surface *a, const Surface *b, int tx, int ty); /* same tile object */
 
 void surface_read_pixel(const Surface *s, int x, int y, float *px);

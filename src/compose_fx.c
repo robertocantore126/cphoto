@@ -1,6 +1,7 @@
 /* Group layer effects: bounds, TreeCache-backed isolated content, and group FX compositing (L3). */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "job.h"
 #include "trace/trace.h"
 #include <math.h>
 #include <string.h>
@@ -135,4 +136,75 @@ void compose_group_apply_fx(const Layer *l, Rect r, int w, int h, int shift, flo
 		if (st->nover > 0)
 			compose_fx_planes_buf(st->over, st->nover, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, pl, out);
 	}
+}
+
+typedef struct {
+	const Document *d;
+	int shift, pw, ph;
+	uint8_t *out;
+} PreviewBandCtx;
+
+static void preview_band_worker(void *ctx, int i) {
+	const PreviewBandCtx *p = (const PreviewBandCtx *)ctx;
+	int y0 = i * 16, y1 = imin(p->ph, y0 + 16), bh = y1 - y0;
+	if (bh <= 0) return;
+	float *fbuf = compose_scratch((size_t)p->pw * (size_t)bh * 4);
+	compose_region_shift(p->d, rect_make(0, y0, p->pw, y1), p->shift, fbuf);
+	compose_store_premul_rgba8(p->out, p->pw, 0, y0, p->pw, bh, fbuf);
+}
+
+void compose_make_doc_preview(const Document *d, int shift, int pw, int ph, uint8_t *out_rgba) {
+	if (!d || pw <= 0 || ph <= 0 || !out_rgba) return;
+	int nbands = (ph + 15) / 16;
+	PreviewBandCtx ctx = { d, shift, pw, ph, out_rgba };
+	par_for(nbands, preview_band_worker, &ctx);
+}
+
+static void upsample_preview_level(const uint8_t *src, int sw, int sh, uint8_t *dst, int dw, int dh) {
+	for (int y = 0; y < dh; y++) {
+		float fy = sh > 1 ? ((float)y + 0.5f) * (float)sh / (float)dh - 0.5f : 0.0f;
+		int y0 = iclamp((int)floorf(fy), 0, sh - 1), y1 = iclamp(y0 + 1, 0, sh - 1);
+		float ty = fclamp(fy - (float)y0, 0.0f, 1.0f), ity = 1.0f - ty;
+		const uint8_t *r0 = src + (size_t)y0 * (size_t)sw * 4;
+		const uint8_t *r1 = src + (size_t)y1 * (size_t)sw * 4;
+		uint8_t *dr = dst + (size_t)y * (size_t)dw * 4;
+		for (int x = 0; x < dw; x++) {
+			float fx = sw > 1 ? ((float)x + 0.5f) * (float)sw / (float)dw - 0.5f : 0.0f;
+			int x0 = iclamp((int)floorf(fx), 0, sw - 1), x1 = iclamp(x0 + 1, 0, sw - 1);
+			float tx = fclamp(fx - (float)x0, 0.0f, 1.0f), itx = 1.0f - tx;
+			float w00 = itx * ity, w10 = tx * ity, w01 = itx * ty, w11 = tx * ty;
+			const uint8_t *p00 = r0 + (size_t)x0 * 4, *p10 = r0 + (size_t)x1 * 4;
+			const uint8_t *p01 = r1 + (size_t)x0 * 4, *p11 = r1 + (size_t)x1 * 4;
+			for (int ch = 0; ch < 4; ch++)
+				dr[x * 4 + ch] = (uint8_t)(p00[ch] * w00 + p10[ch] * w10 + p01[ch] * w01 + p11[ch] * w11 + 0.5f);
+		}
+	}
+}
+
+void cache_seed_preview(CompCache *c, const Document *d) {
+	if (!c || !d || c->preview_seeded || !c->lvl[0]) return;
+	const uint8_t *src = NULL;
+	int sw = 0, sh = 0;
+	uint8_t *tmp = NULL;
+	if (d->preview && d->preview->rgba && d->preview->w > 0 && d->preview->h > 0) {
+		src = d->preview->rgba;
+		sw = d->preview->w;
+		sh = d->preview->h;
+	} else if (c->slice_ms > 0.0f && (c->tw * c->th > 16 || d->nlayers >= 32)) {
+		int shift = (imax(d->w, d->h) >= 1024) ? 4 : 2;
+		while (shift > 0 && ((d->w >> shift) < 1 || (d->h >> shift) < 1)) shift--;
+		sw = imax(1, (d->w + (1 << shift) - 1) >> shift);
+		sh = imax(1, (d->h + (1 << shift) - 1) >> shift);
+		tmp = pc_alloc((size_t)sw * (size_t)sh * 4, MEM_SCRATCH);
+		compose_make_doc_preview(d, shift, sw, sh, tmp);
+		src = tmp;
+	}
+	if (!src) return;
+	for (int k = 0; k < c->levels; k++) {
+		if (!c->lvl[k] || c->lw[k] <= 0 || c->lh[k] <= 0) continue;
+		upsample_preview_level(src, sw, sh, c->lvl[k], c->lw[k], c->lh[k]);
+	}
+	pc_free(tmp);
+	c->preview_seeded = true;
+	c->generation++;
 }

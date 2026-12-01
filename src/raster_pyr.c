@@ -163,6 +163,22 @@ void surface_pyr_set_lvl1(Surface *s, Surface *lvl1_take) {
 	s->pyr = p;
 }
 
+Surface *surface_pyr_alloc_lvl1(Surface *s) {
+	if (!s) return NULL;
+	SurfacePyr *p = xcalloc(1, sizeof *p);
+	p->refs = 1;
+	float def_rgba[4];
+	pf_to_rgba(s->fmt, s->def, def_rgba);
+	PixelFormat fmt = pf_make(MODE_RGB, SAMPLE_U8, true);
+	surface_init(&p->lvl[0], fmt, def_rgba);
+	surface_init(&p->lvl[1], fmt, def_rgba);
+	p->built = false;
+	p->has_lvl1 = true;
+	surface_pyr_release(s->pyr);
+	s->pyr = p;
+	return &p->lvl[1];
+}
+
 bool surface_pyr_has_lvl1(const Surface *s) {
 	return s && s->pyr && s->pyr->has_lvl1 && s->pyr->ndirty == 0;
 }

@@ -136,6 +136,7 @@ void session_set_document(Session *s, Document *d, const char *label) {
 	session_close_document(s);
 	s->doc = d;
 	cache_init(&s->cache, d->w, d->h);
+	if (d->preview) cache_seed_preview(&s->cache, d);
 	doc_clone_into(&s->hist[0].doc, d);
 	snprintf(s->hist[0].label, sizeof s->hist[0].label, "%s", label);
 	s->nhist = 1;
@@ -339,6 +340,7 @@ void history_delete_snapshot(Session *s, int idx) {
 
 void session_invalidate(Session *s, Rect r) {
 	if (!s->doc || rect_is_empty(r)) return;
+	if (s->doc->preview) { doc_preview_release(s->doc->preview); s->doc->preview = NULL; }
 	cache_invalidate(&s->cache, r);
 	s->damage = rect_union(s->damage, r);
 }
@@ -1091,9 +1093,20 @@ void default_colors(Session *s) {
 void layer_set_visible(Session *s, int i, bool v) {
 	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i]->visible == v) return;
+	uint64_t gid = s->doc->layers[i]->id;
+	bool is_group = s->doc->layers[i]->kind == LAYER_GROUP;
 	Layer *l = doc_layer_mut(s->doc, i);
 	l->visible = v;
 	session_invalidate_layer(s, l);
+	if (v && is_group) {
+		for (int k = 0; k < s->doc->nlayers; k++) {
+			const Layer *ck = s->doc->layers[k];
+			if (k != i && doc_is_descendant(s->doc, k, gid) && ck->fx_dirty &&
+				ck->visible && ck->opacity > 0.0f && doc_layer_ancestors_visible(s->doc, k))
+				session_refresh_layer_fx(s, doc_layer_mut(s->doc, k));
+		}
+		l = doc_layer_mut(s->doc, i);
+	}
 	if (v && l->opacity > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
 	else session_refresh_ancestor_group_fx(s, l->parent_id);
 	history_push(s, v ? "Show Layer" : "Hide Layer");

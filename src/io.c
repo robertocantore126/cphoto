@@ -33,7 +33,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC18" /* 18: text persp[9]; 17: per-layer 1/16 embedded preview (M2); 16: mask default */
+#define PCC_MAGIC "PCCDOC19" /* 19: v18 + flattened DocPreview + filter_mask def */
 #define PCC_MAGIC_V16 "PCCDOC16"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
@@ -249,7 +249,10 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 		ok = wr(f, dims, sizeof dims) && wr(f, sfl, 4) && wr(f, sm->quad, sizeof sm->quad) &&
 			wr(f, sm->ext, sizeof sm->ext) && wr(f, &sc, 4) && pcc_write_tiles(f, &sm->source, codec) &&
 			wr(f, &mc, 4);
-		if (ok && sm->has_filter_mask) ok = pcc_write_tiles(f, &sm->filter_mask, codec);
+		if (ok && sm->has_filter_mask) {
+			uint8_t fmdef = sm->filter_mask.defbytes[0];
+			ok = wr(f, &fmdef, 1) && pcc_write_tiles(f, &sm->filter_mask, codec);
+		}
 		for (int k = 0; ok && k < sm->n_filters && k < SMART_MAX_FILTERS; k++)
 			ok = wr(f, &sm->filters[k], sizeof(SmartFilterEntry));
 		if (ok && sm->raw_len > 0 && sm->raw) ok = wr(f, sm->raw, sm->raw_len);
@@ -279,7 +282,7 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 	return ok;
 }
 
-static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileCodec *codec, TileInterner *in, int ver) {
+static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, TileInterner *in, int ver) {
 	uint8_t kinds = 0;
 	if (!rd(f, &kinds, 1)) return false;
 	bool ok = true;
@@ -297,11 +300,13 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileCodec *codec, TileI
 		sm->filters_enabled = sfl[0] != 0; sm->filters_expanded = sfl[1] != 0;
 		sm->has_filter_mask = sfl[2] != 0; sm->filter_mask_enabled = sfl[3] != 0;
 		surface_init(&sm->source, doc_layer_format(d), NULL);
-		if (ok) ok = pcc_read_tiles(f, &sm->source, sc, codec, in) && rd(f, &mc, 4);
-		if (sm->has_filter_mask) {
-			float one = 1.0f;
-			surface_init(&sm->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), &one);
-			if (ok) ok = pcc_read_tiles(f, &sm->filter_mask, mc, codec, in);
+		if (ok) ok = pcc_batch_read_tiles(f, &sm->source, sc, batch, in) && rd(f, &mc, 4);
+		if (ok && sm->has_filter_mask) {
+			uint8_t fmdef = 255;
+			if (ver >= 19) ok = rd(f, &fmdef, 1);
+			float fv = fmdef / 255.0f;
+			surface_init(&sm->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), &fv);
+			if (ok) ok = pcc_batch_read_tiles(f, &sm->filter_mask, mc, batch, in);
 		}
 		sm->filters_clipped = sm->filters_enabled && sm->n_filters > 0;
 		for (int k = 0; ok && k < sm->n_filters; k++)
@@ -344,6 +349,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	bool ok = wr(f, v17 ? PCC_MAGIC : PCC_MAGIC_V16, 8);
 	int32_t hdr[6] = { d->w, d->h, (int32_t)d->mode, (int32_t)d->depth, d->nlayers, d->active };
 	ok = ok && wr(f, hdr, sizeof hdr) && wr(f, &d->dpi, sizeof d->dpi);
+	if (ok && v17) ok = pcc_write_doc_preview(f, d);
 	/* 12: the patterns, before the layers, whose effects are rebuilt as they load */
 	int32_t npat = d->npatterns;
 	ok = ok && wr(f, &npat, 4);
@@ -409,7 +415,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	return committed;
 }
 
-static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, TileInterner *in, int32_t *out_pidx) {
+static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batch, TileInterner *in, int32_t *out_pidx) {
 	Layer l;
 	layer_init(&l, d, "");
 	uint8_t flags[8];
@@ -421,13 +427,15 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, T
 	l.locks.transparent = flags[1]; l.locks.pixels = flags[2]; l.locks.position = flags[3];
 	l.locks.all = flags[4]; l.clipped = flags[5]; l.is_background = flags[6]; l.kind = (LayerKind)flags[7];
 	l.blend = (blend >= 0 && blend < BLEND_COUNT) ? (BlendMode)blend : BLEND_NORMAL;
-	size_t tb = surface_tile_bytes(&l.pixels);
-	if (ok && ver >= 6) ok = pcc_read_tiles(f, &l.pixels, count, codec, in);
+	int lidx = doc_insert_layer(d, d->nlayers, &l);
+	Layer *dl = (Layer *)d->layers[lidx];
+	size_t tb = surface_tile_bytes(&dl->pixels);
+	if (ok && ver >= 6) ok = pcc_batch_read_tiles(f, &dl->pixels, count, batch, in);
 	for (int t = 0; ok && ver < 6 && t < count; t++) {
 		int32_t xy[2];
 		ok = rd(f, xy, 8);
 		if (ok) {
-			Tile *tt = surface_tile_mut(&l.pixels, xy[0], xy[1]);
+			Tile *tt = surface_tile_mut(&dl->pixels, xy[0], xy[1]);
 			ok = rd(f, tile_pin_mut(tt), tb);
 			tile_unpin_mut(tt);
 		}
@@ -436,66 +444,59 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileCodec *codec, T
 		uint8_t mask_flags[2];
 		int32_t mcount = 0;
 		ok = rd(f, mask_flags, 2) && rd(f, &mcount, 4) && mcount >= 0;
-		l.has_mask = ok && mask_flags[0] != 0;
-		l.mask_enabled = ok && mask_flags[1] != 0;
+		dl->has_mask = ok && mask_flags[0] != 0;
+		dl->mask_enabled = ok && mask_flags[1] != 0;
 		uint8_t mask_def = 255;
 		if (ok && ver >= 16) ok = rd(f, &mask_def, 1);
 		if (ok && mask_def != 255) {
 			float def[1] = { mask_def / 255.0f };
-			surface_free(&l.mask);
-			surface_init(&l.mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), def);
+			surface_free(&dl->mask);
+			surface_init(&dl->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), def);
 		}
-		size_t mb = surface_tile_bytes(&l.mask);
-		if (ok && ver >= 6) ok = pcc_read_tiles(f, &l.mask, mcount, codec, in);
+		size_t mb = surface_tile_bytes(&dl->mask);
+		if (ok && ver >= 6) ok = pcc_batch_read_tiles(f, &dl->mask, mcount, batch, in);
 		for (int t = 0; ok && ver < 6 && t < mcount; t++) {
 			int32_t xy[2];
 			ok = rd(f, xy, 8);
 			if (ok) {
-				Tile *tt = surface_tile_mut(&l.mask, xy[0], xy[1]);
+				Tile *tt = surface_tile_mut(&dl->mask, xy[0], xy[1]);
 				ok = rd(f, tile_pin_mut(tt), mb);
 				tile_unpin_mut(tt);
 			}
 		}
 	}
-	if (ver < 6) {
-		surface_share_uniform(&l.pixels, in);
-		surface_share_uniform(&l.mask, in);
-	}
-	if (ok && ver >= 7 && (flags[0] & 2)) {
-		ok = pcc_rd_fx(f, &l, ver);
-		if (ok) layer_rebuild_fx(d, &l);
-	}
+	if (ver < 6) { surface_share_uniform(&dl->pixels, in); surface_share_uniform(&dl->mask, in); }
+	if (ok && ver >= 7 && (flags[0] & 2)) ok = pcc_rd_fx(f, dl, ver);
 	if (ok && ver >= 9 && out_pidx) {
 		uint8_t adv[6];
-		ok = rd(f, out_pidx, 4) && rd(f, adv, 6) && rd(f, l.blend_if, sizeof l.blend_if);
+		ok = rd(f, out_pidx, 4) && rd(f, adv, 6) && rd(f, dl->blend_if, sizeof dl->blend_if);
 		if (ok) {
-			l.expanded = adv[0] != 0; l.knockout = iclamp(adv[1], 0, 2);
-			l.blend_interior = adv[2] != 0; l.blend_clipped = adv[3] != 0;
-			l.trans_shapes = adv[4] != 0; l.mask_hides_fx = adv[5] != 0;
+			dl->expanded = adv[0] != 0; dl->knockout = iclamp(adv[1], 0, 2);
+			dl->blend_interior = adv[2] != 0; dl->blend_clipped = adv[3] != 0;
+			dl->trans_shapes = adv[4] != 0; dl->mask_hides_fx = adv[5] != 0;
 		}
 	}
 	if (ok && ver >= 10) {
 		uint32_t lut_i[3], fhdr[3];
-		ok = rd(f, lut_i, sizeof lut_i) && rd(f, &l.adjust.lut_strength, 4) && rd(f, l.adjust.lut_path, sizeof l.adjust.lut_path);
+		ok = rd(f, lut_i, sizeof lut_i) && rd(f, &dl->adjust.lut_strength, 4) && rd(f, dl->adjust.lut_path, sizeof dl->adjust.lut_path);
 		if (ok) {
-			l.adjust.lut_preset = (int)lut_i[0];
-			l.adjust.lut_tetrahedral = lut_i[1] != 0;
-			l.adjust.lut_dither = lut_i[2] != 0;
-			l.adjust.lut_path[sizeof l.adjust.lut_path - 1] = 0;
-			adj_lut_prepare(&l.adjust);
+			dl->adjust.lut_preset = (int)lut_i[0];
+			dl->adjust.lut_tetrahedral = lut_i[1] != 0;
+			dl->adjust.lut_dither = lut_i[2] != 0;
+			dl->adjust.lut_path[sizeof dl->adjust.lut_path - 1] = 0;
+			adj_lut_prepare(&dl->adjust);
 		}
-		ok = ok && rd(f, fhdr, sizeof fhdr) && rd(f, l.fill_rgb, sizeof l.fill_rgb) &&
-			rd(f, &l.fill_pat_scale, 4) && rd(f, &l.fill_pat_angle, 4) &&
-			rd(f, l.fill_pat_fg, sizeof l.fill_pat_fg) && rd(f, l.fill_pat_bg, sizeof l.fill_pat_bg) &&
-			pcc_rd_grad(f, ver, &l.fill_grad);
+		ok = ok && rd(f, fhdr, sizeof fhdr) && rd(f, dl->fill_rgb, sizeof dl->fill_rgb) &&
+			rd(f, &dl->fill_pat_scale, 4) && rd(f, &dl->fill_pat_angle, 4) &&
+			rd(f, dl->fill_pat_fg, sizeof dl->fill_pat_fg) && rd(f, dl->fill_pat_bg, sizeof dl->fill_pat_bg) &&
+			pcc_rd_grad(f, ver, &dl->fill_grad);
 		if (ok) {
-			l.fill_kind = (fhdr[0] <= FILL_PATTERN) ? (FillKind)fhdr[0] : FILL_SOLID;
-			l.fill_pat_kind = (int)fhdr[1];
+			dl->fill_kind = (fhdr[0] <= FILL_PATTERN) ? (FillKind)fhdr[0] : FILL_SOLID;
+			dl->fill_pat_kind = (int)fhdr[1];
 		}
 	}
-	if (ok && ver >= 11) ok = rd_v11_layer(f, d, &l, codec, in, ver);
-	if (ok && ver >= 17) ok = pcc_read_preview(f, &l.pixels, codec, in);
-	doc_insert_layer(d, d->nlayers, &l);
+	if (ok && ver >= 11) ok = rd_v11_layer(f, d, dl, batch, in, ver);
+	if (ok && ver >= 17) ok = pcc_batch_read_preview(f, &dl->pixels, batch, in);
 	return ok;
 }
 
@@ -510,7 +511,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	bool known = rd(f, magic, 8) != 0;
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
-	bool okver = known && ver >= 1 && ver <= 18;
+	bool okver = known && ver >= 1 && ver <= 19;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000 ||
 		hdr[2] < MODE_RGB || hdr[2] > MODE_LAB || hdr[3] < SAMPLE_U8 || hdr[3] > SAMPLE_F32) {
@@ -525,7 +526,8 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	doc_remove_layer(d, 0);
 	d->dpi = dpi;
 	bool ok = true;
-	if (ver >= 12) {
+	if (ok && ver >= 19) ok = pcc_read_doc_preview(f, d);
+	if (ok && ver >= 12) {
 		int32_t npat = 0;
 		ok = rd(f, &npat, 4) && npat >= 0 && npat <= 256;
 		for (int i = 0; ok && i < npat; i++) {
@@ -541,12 +543,13 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 			else xfree(rgba);
 		}
 	}
-	TileCodec codec = { 0 };
+	TileReadBatch batch;
+	pcc_batch_init(&batch);
 	TileInterner in = { 0 };
 	int32_t *pidx = (ver >= 9 && hdr[4] > 0) ? xmalloc(sizeof(int32_t) * (size_t)hdr[4]) : NULL;
 	for (int i = 0; ok && i < hdr[4]; i++) {
 		io_progress((float)i / (float)imax(1, hdr[4]), "Reading layers");
-		ok = open_native_layer(f, d, ver, &codec, &in, pidx ? &pidx[i] : NULL);
+		ok = open_native_layer(f, d, ver, &batch, &in, pidx ? &pidx[i] : NULL);
 	}
 	if (ok && ver >= 9 && pidx) {
 		for (int i = 0; i < d->nlayers; i++)
@@ -557,16 +560,16 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		int32_t nch = 0;
 		if (rd(f, &nch, 4) && nch >= 0 && nch <= MAX_ALPHA_CHANNELS) {
 			for (int i = 0; ok && i < nch; i++) {
-				AlphaChannel ch = { 0 };
+				if (d->nchannels >= MAX_ALPHA_CHANNELS) { ok = false; break; }
+				AlphaChannel *ch = &d->channels[d->nchannels++];
+				memset(ch, 0, sizeof *ch);
 				uint8_t vis = 0;
 				int32_t ccount = 0;
-				ok = rd(f, ch.name, sizeof ch.name) && rd(f, &vis, 1) && rd(f, ch.color, sizeof ch.color) && rd(f, &ccount, 4) && ccount >= 0;
-				ch.name[sizeof ch.name - 1] = 0;
-				ch.visible = vis != 0;
-				surface_init(&ch.data, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
-				if (ok) ok = pcc_read_tiles(f, &ch.data, ccount, &codec, &in);
-				if (ok && d->nchannels < MAX_ALPHA_CHANNELS) d->channels[d->nchannels++] = ch;
-				else surface_free(&ch.data);
+				ok = rd(f, ch->name, sizeof ch->name) && rd(f, &vis, 1) && rd(f, ch->color, sizeof ch->color) && rd(f, &ccount, 4) && ccount >= 0;
+				ch->name[sizeof ch->name - 1] = 0;
+				ch->visible = vis != 0;
+				surface_init(&ch->data, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
+				if (ok) ok = pcc_batch_read_tiles(f, &ch->data, ccount, &batch, &in);
 			}
 		} else {
 			ok = false;
@@ -584,10 +587,12 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		d->active_path = ok ? np[1] : -1;
 		for (int i = 0; ok && i < d->npaths; i++) ok = rd_path_data(f, &d->paths[i]);
 	}
-	codec_free(&codec);
+	if (ok) ok = pcc_batch_flush(&batch);
+	pcc_batch_free(&batch);
 	interner_free(&in);
 	fclose(f);
 	xfree(iobuf);
+	if (ok) doc_rebuild_all_fx_par(d);
 	if (!ok || d->nlayers == 0) {
 		doc_free(d);
 		snprintf(err, errcap, "The document is damaged or truncated.");

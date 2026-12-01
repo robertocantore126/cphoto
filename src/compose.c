@@ -721,7 +721,7 @@ static void compose_list(const Document *d, uint64_t parent_id, int start_li, Re
 }
 
 void compose_region_bits(const Document *d, Rect r, float *out, const uint64_t *bits, int words) {
-	if (compose_try_uniform_fill(d, r, 0, bits, words, out)) return;
+	if (compose_try_uniform_fill(d, r, t_shift, bits, words, out)) return;
 	size_t n = (size_t)rect_w(r) * (size_t)rect_h(r);
 	memset(out, 0, n * 4 * sizeof(float));
 	float *base_alpha = scratch_get(2, n);
@@ -791,3 +791,4 @@ bool compose_surface_touches_rect(const Surface *s, Rect r) { return surface_tou
 void compose_fx_planes_buf(const FxPlane *pl, int np, Rect lr, Rect r, int w, int h, float lo, bool cl, const float *ba, bool mf, const float *cov, float *s, float *o) { compose_fx_planes(pl, np, lr, r, w, h, lo, cl, ba, mf, cov, s, o); }
 void compose_source_finish_buf(const Layer *l, int w, int h, Rect r, float *o, float *s, const float *ks, const float *kd, bool m, float *c, bool cl, float *ba, bool *bl, float op, const float *sh) { compose_source_finish(l, w, h, r, o, s, ks, kd, m, c, cl, ba, bl, op, sh); }
 void compose_group_tile_isolated(const Document *d, const Layer *g, Rect r, float *o) { size_t n = (size_t)rect_w(r) * (size_t)rect_h(r); memset(o, 0, n * 16); compose_list(d, g->id, 0, r, o, NULL, NULL, scratch_get(2, n), 1); }
+void compose_region_shift(const Document *d, Rect r, int shift, float *o) { t_shift = shift; compose_region_bits(d, r, o, NULL, 0); t_shift = 0; }
