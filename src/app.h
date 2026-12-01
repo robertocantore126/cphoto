@@ -262,6 +262,9 @@ int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int laye
 void app_open_smart_filter_blend(App *a, int layer_idx, int f_idx);
 void app_draw_smart_dialog(App *a);
 bool app_smart_command(App *a, const char *id);
+void app_smart_edit_contents(App *a, int idx); /* Edit Contents: another window, saves come back */
+bool app_smart_watching(const App *a);
+bool app_smart_poll(App *a, bool now);
 void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx);
 
 /* app_type.c / app_type_edit.c / app_type_panels.c (TO7), app_search.c, app_shapes.c (TO8), app_pen.c (TO9) */

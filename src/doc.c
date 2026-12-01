@@ -572,7 +572,7 @@ static bool lock_check_single(const Layer *l, Locks k, LayerLockAction act, bool
 	case LOCK_ACT_PAINT: return on_mask ? true : (!k.pixels && l->kind == LAYER_RASTER);
 	case LOCK_ACT_MOVE: return !l->is_background && !k.position;
 	case LOCK_ACT_TRANSFORM: {
-		if (l->is_background) return true;
+		if (l->is_background) return !k.pixels; /* its built-in position lock does not stop Free Transform (it becomes Layer 0); a pixel lock does */
 		if (k.position) return false;
 		bool has_px = (l->kind == LAYER_RASTER || l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE);
 		return !(has_px && k.pixels);

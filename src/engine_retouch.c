@@ -500,7 +500,9 @@ bool engine_retouch_down(Session *s, double x, double y, float pressure, int mod
 			"Alt-click to define a clone source point before painting.");
 		return true;
 	}
-	if (!session_can_edit_pixels(s, tool_name(s->tool))) return true;
+	/* only the Clone Stamp adds pixels of its own; the others change what the layer holds */
+	bool adds = s->tool == TOOL_CLONE_STAMP;
+	if (!(adds ? session_can_edit_pixels(s, tool_name(s->tool)) : session_can_edit_existing_pixels(s, tool_name(s->tool)))) return true;
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
 	bool mask = session_paints_mask(s, l);

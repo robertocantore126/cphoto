@@ -63,6 +63,8 @@ bool plat_atomic_commit_file(FILE *f, const wchar_t *tmp, const wchar_t *dest);
 void plat_atomic_abort_file(FILE *f, const wchar_t *tmp);
 bool plat_atomic_replace(const wchar_t *tmp, const wchar_t *dest);
 void plat_file_delete(const wchar_t *path);
+/* The user's temp folder with sub made inside it (no trailing separator). */
+bool plat_temp_dir(const wchar_t *sub, wchar_t *out, size_t cap);
 
 /* Read-only memory-mapped file (plat_file_win32.c, Step 6 lazy PSB backing store). */
 typedef struct PlatMmap PlatMmap;

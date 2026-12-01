@@ -112,6 +112,65 @@ static void assert_oracle(Session *s, const char *label) {
 	}
 }
 
+/* The oracle rebuilds from whatever the operation left in the document, so an operation that does
+ * the wrong thing (a group transform that moves nothing, an Image Size that leaves text at its old
+ * size) still agrees with it. These check the effect itself on the live picture: the "ink" is every
+ * pixel visibly away from the white backdrop. */
+static uint8_t *snap_live(Session *s) {
+	settle(s);
+	size_t nb = (size_t)s->doc->w * s->doc->h * 4;
+	uint8_t *p = xmalloc(nb);
+	memcpy(p, s->cache.lvl[0], nb);
+	return p;
+}
+
+static Rect ink_bounds(Session *s) {
+	settle(s);
+	int w = s->doc->w, h = s->doc->h;
+	const uint8_t *px = s->cache.lvl[0];
+	int x0 = w, y0 = h, x1 = 0, y1 = 0;
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			const uint8_t *p = px + ((size_t)y * w + x) * 4;
+			if (p[0] > 240 && p[1] > 240 && p[2] > 240) continue;
+			if (x < x0) x0 = x;
+			if (y < y0) y0 = y;
+			if (x + 1 > x1) x1 = x + 1;
+			if (y + 1 > y1) y1 = y + 1;
+		}
+	return x1 > x0 ? rect_make(x0, y0, x1, y1) : rect_make(0, 0, 0, 0);
+}
+
+static void assert_changed(Session *s, const uint8_t *before, const char *label) {
+	g_checks++;
+	settle(s);
+	size_t np = (size_t)s->doc->w * s->doc->h;
+	long long changed = 0;
+	for (size_t i = 0; i < np; i++)
+		for (int c = 0; c < 4; c++)
+			if (abs((int)s->cache.lvl[0][i * 4 + c] - (int)before[i * 4 + c]) > 8) { changed++; break; }
+	if (changed < 50) {
+		printf("  FAIL %-56s only %lld px changed: the operation did nothing visible\n", label, changed);
+		g_fail++;
+	} else {
+		printf("  ok   %s (%lld px changed)\n", label, changed);
+	}
+}
+
+static void assert_scaled(Rect before, Rect after, double k, int tol, const char *label) {
+	g_checks++;
+	double e[4] = { after.x0 - before.x0 * k, after.y0 - before.y0 * k, after.x1 - before.x1 * k, after.y1 - before.y1 * k };
+	double worst = 0.0;
+	for (int i = 0; i < 4; i++) worst = fmax(worst, fabs(e[i]));
+	if (rect_is_empty(before) || rect_is_empty(after) || worst > tol) {
+		printf("  FAIL %-56s ink %d,%d..%d,%d -> %d,%d..%d,%d (x%.2f off by %.1f px)\n", label, before.x0, before.y0, before.x1,
+			before.y1, after.x0, after.y0, after.x1, after.y1, k, worst);
+		g_fail++;
+	} else {
+		printf("  ok   %s (ink box scaled within %.1f px)\n", label, worst);
+	}
+}
+
 static Fx make_test_fx(void) {
 	Fx fx;
 	memset(&fx, 0, sizeof fx);
@@ -259,9 +318,15 @@ static void run_ops_for(LayerKind kind, const char *kname, bool off_canvas, bool
 
 	/* 1. Move drag (bring off-canvas layer inward!) */
 	int mdx = off_canvas ? 140 : 24;
+	uint8_t *before_move = snap_live(&s);
 	op_move_drag(&s, mdx, 15);
 	snprintf(label, sizeof label, "%s fx=%d move_drag", kname, with_fx ? 1 : 0);
 	assert_oracle(&s, label);
+	if (kind != LAYER_ADJUSTMENT) { /* an unmasked area of an adjustment moves nothing */
+		snprintf(label, sizeof label, "%s fx=%d move_drag moved the content", kname, with_fx ? 1 : 0);
+		assert_changed(&s, before_move, label);
+	}
+	xfree(before_move);
 	cmd_run(&s, "edit.undo");
 	snprintf(label, sizeof label, "%s fx=%d move_drag undo", kname, with_fx ? 1 : 0);
 	assert_oracle(&s, label);
@@ -273,40 +338,70 @@ static void run_ops_for(LayerKind kind, const char *kname, bool off_canvas, bool
 	cmd_run(&s, "edit.undo");
 
 	/* Bring inward for remaining ops if off_canvas */
-	if (off_canvas) op_move_drag(&s, 140, 0);
+	if (off_canvas) {
+		uint8_t *before_in = snap_live(&s);
+		op_move_drag(&s, 140, 0);
+		snprintf(label, sizeof label, "%s fx=%d brought on canvas", kname, with_fx ? 1 : 0);
+		assert_changed(&s, before_in, label);
+		xfree(before_in);
+	}
 
 #if GATE_PHASE >= 3
 	/* 3. Scale + Rotate Free Transform (includes groups containing shapes & text!) */
 	if (kind != LAYER_ADJUSTMENT) {
+		uint8_t *before = snap_live(&s);
 		op_tf_scale_rot(&s);
 		snprintf(label, sizeof label, "%s fx=%d tf_scale_rot", kname, with_fx ? 1 : 0);
 		assert_oracle(&s, label);
+		snprintf(label, sizeof label, "%s fx=%d tf_scale_rot moved the content", kname, with_fx ? 1 : 0);
+		assert_changed(&s, before, label);
+		xfree(before);
 		cmd_run(&s, "edit.undo");
 		snprintf(label, sizeof label, "%s fx=%d tf_scale_rot undo", kname, with_fx ? 1 : 0);
 		assert_oracle(&s, label);
 	}
 	/* Perspective on group with shape + text, and on shape/text individually */
 	if (kind == LAYER_GROUP || kind == LAYER_SHAPE || kind == LAYER_TEXT || kind == LAYER_SMART || kind == LAYER_RASTER) {
+		uint8_t *before = snap_live(&s);
 		op_tf_persp(&s);
 		snprintf(label, sizeof label, "%s fx=%d tf_persp", kname, with_fx ? 1 : 0);
 		assert_oracle(&s, label);
+		snprintf(label, sizeof label, "%s fx=%d tf_persp moved the content", kname, with_fx ? 1 : 0);
+		assert_changed(&s, before, label);
+		xfree(before);
 		cmd_run(&s, "edit.undo");
 	}
 	/* 4. Flip canvas horizontal + layer flip horizontal */
+	uint8_t *before_flip = snap_live(&s);
 	cmd_run(&s, "image.flipCanvasHorizontal");
 	snprintf(label, sizeof label, "%s fx=%d flip_canvas_h", kname, with_fx ? 1 : 0);
 	assert_oracle(&s, label);
+	snprintf(label, sizeof label, "%s fx=%d flip_canvas_h flipped the content", kname, with_fx ? 1 : 0);
+	assert_changed(&s, before_flip, label);
 	cmd_run(&s, "edit.undo");
 	if (kind != LAYER_ADJUSTMENT) {
 		engine_transform_flip_rotate_layer(&s, true, false, 0.0, "Flip Layer H");
 		snprintf(label, sizeof label, "%s fx=%d flip_layer_h", kname, with_fx ? 1 : 0);
 		assert_oracle(&s, label);
 		cmd_run(&s, "edit.undo");
+		/* a solid rectangle flipped about its own centre (or a square turned by 90) looks the same:
+		 * whether the layer rotate path moves anything is checked on a 30 degree turn */
+		bool rot_ok = engine_transform_flip_rotate_layer(&s, false, false, 30.0, "Rotate Layer 30");
+		if (!rot_ok) printf("  (rotate refused: %s)\n", s.status);
+		snprintf(label, sizeof label, "%s fx=%d rotate_layer_30", kname, with_fx ? 1 : 0);
+		assert_oracle(&s, label);
+		snprintf(label, sizeof label, "%s fx=%d rotate_layer_30 turned the content", kname, with_fx ? 1 : 0);
+		assert_changed(&s, before_flip, label);
+		cmd_run(&s, "edit.undo");
 	}
+	xfree(before_flip);
 	/* 5. Image Size (0.5x and 1.5x) */
+	Rect ink0 = ink_bounds(&s);
 	session_image_size(&s, 120, 90, 72.0f, true, RESAMPLE_BILINEAR, true);
 	snprintf(label, sizeof label, "%s fx=%d image_size_0.5x", kname, with_fx ? 1 : 0);
 	assert_oracle(&s, label);
+	snprintf(label, sizeof label, "%s fx=%d image_size_0.5x scaled the content", kname, with_fx ? 1 : 0);
+	assert_scaled(ink0, ink_bounds(&s), 0.5, 3, label);
 	cmd_run(&s, "edit.undo");
 	snprintf(label, sizeof label, "%s fx=%d image_size undo", kname, with_fx ? 1 : 0);
 	assert_oracle(&s, label);
@@ -314,6 +409,8 @@ static void run_ops_for(LayerKind kind, const char *kname, bool off_canvas, bool
 	session_image_size(&s, 300, 225, 72.0f, true, RESAMPLE_BICUBIC, true);
 	snprintf(label, sizeof label, "%s fx=%d image_size_1.25x", kname, with_fx ? 1 : 0);
 	assert_oracle(&s, label);
+	snprintf(label, sizeof label, "%s fx=%d image_size_1.25x scaled the content", kname, with_fx ? 1 : 0);
+	assert_scaled(ink0, ink_bounds(&s), 1.25, 3, label);
 	cmd_run(&s, "edit.undo");
 #else
 	(void)op_tf_scale_rot;

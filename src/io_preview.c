@@ -15,7 +15,9 @@ typedef struct {
 
 static void fx_rebuild_worker(void *p, int i) {
 	FxRebuildCtx *c = (FxRebuildCtx *)p;
+	par_serial_nested_begin(); /* the layers are the parallel unit: their filters run inline */
 	layer_rebuild_fx(c->d, c->layers[i]);
+	par_serial_nested_end();
 }
 
 static bool layer_needs_fx_on_open(const Document *d, int i) {

@@ -151,7 +151,12 @@ static JobNode *dequeue_next_locked(int *out_item, bool *out_finish_cancelled) {
 	return NULL;
 }
 
+/* > 0 while a par_serial_nested_begin scope is open on this thread: par_for then runs its items
+ * inline. Only the open-time effects rebuild uses it (each item builds effects whose filters call
+ * par_for again); compose, transform and filter jobs keep their parallel loops. */
 static __declspec(thread) int t_par_depth;
+void par_serial_nested_begin(void) { t_par_depth++; }
+void par_serial_nested_end(void) { t_par_depth--; }
 
 static void job_worker_main(void *arg) {
 	int w = (int)(intptr_t)arg;
@@ -176,10 +181,8 @@ static void job_worker_main(void *arg) {
 
 		JobPrio saved_prio = t_job_prio;
 		t_job_prio = job->prio;
-		t_par_depth++;
 		if (job_is_cancelled(job)) job->cancelled = true;
 		else job->fn(job->ctx, item);
-		t_par_depth--;
 		t_job_prio = saved_prio;
 
 		if (job->max_workers > 0) plat_dec(&job->active_w);
@@ -370,16 +373,12 @@ void par_set_serial(bool on) { g_par_serial = on ? 1 : 0; }
 void par_for(int n, ParFn fn, void *ctx) {
 	if (n <= 0) return;
 	if (n == 1) {
-		t_par_depth++;
 		fn(ctx, 0);
-		t_par_depth--;
 		return;
 	}
 	job_init();
 	if (g_threads <= 1 || g_par_serial || t_par_depth > 0) {
-		t_par_depth++;
 		for (int i = 0; i < n; i++) fn(ctx, i);
-		t_par_depth--;
 		return;
 	}
 
@@ -417,9 +416,7 @@ void par_for(int n, ParFn fn, void *ctx) {
 	int item = 0;
 	while (try_claim_stack_job(&node, &item)) {
 		if (bg && g_frame_pending > 0) plat_sleep(1);
-		t_par_depth++;
 		fn(ctx, item);
-		t_par_depth--;
 		if (plat_add64(&node.left, -1) == 0) {
 			caller_finished = true;
 			break;

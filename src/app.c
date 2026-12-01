@@ -679,7 +679,7 @@ bool app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
 	app_transform_poll(a);
 	app_ai_poll(a);
-	bool refined = false;
+	bool refined = app_smart_poll(a, false); /* an edited Smart Object's contents were saved */
 	if (a->s.doc && !a->s.dragging && !a->gpu_canvas_active) {
 		int gen0 = a->s.cache.generation;
 		if (!cphoto_env_opt_in("CPHOTO_SYNC_COMPOSE")) {

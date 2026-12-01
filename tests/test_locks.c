@@ -49,19 +49,25 @@ static Locks make_lock(int lock_idx) {
 	return k;
 }
 
-static bool expected_can(const KindSpec *ks, Locks eff, LayerLockAction act, bool on_mask) {
-	if (eff.all) return false;
-	switch (act) {
-	case LOCK_ACT_STYLE: return true;
-	case LOCK_ACT_PAINT: return on_mask ? true : (!eff.pixels && ks->kind == LAYER_RASTER);
-	case LOCK_ACT_MOVE: return !ks->is_bg && !eff.position;
-	case LOCK_ACT_TRANSFORM:
-		if (ks->is_bg) return true;
-		if (eff.position) return false;
-		return !(ks->has_px && eff.pixels);
-	case LOCK_ACT_DELETE: return !ks->is_bg;
-	default: return false;
-	}
+/* What each action may do, written out as data (not as the rule's own logic, which would agree with
+ * itself whatever it says). Rows follow KINDS, columns the lock (none, transparent, pixels,
+ * position, all), each string the actions paint/move/transform/style/delete, 1 = allowed. A
+ * group's lock reaches its raster child, so a pixel-locked group cannot transform. Painting a mask
+ * is allowed under every lock but "all" (checked apart). */
+static const char *EXPECT[7][5] = {
+	/*               none     trans    pixels   pos      all   */
+	/* bg     */ { "10110", "10110", "00010", "10110", "00000" },
+	/* raster */ { "11111", "11111", "01011", "10011", "00000" },
+	/* smart  */ { "01111", "01111", "01011", "00011", "00000" },
+	/* text   */ { "01111", "01111", "01011", "00011", "00000" },
+	/* shape  */ { "01111", "01111", "01011", "00011", "00000" },
+	/* adjust */ { "01111", "01111", "01111", "00011", "00000" },
+	/* group  */ { "01111", "01111", "01011", "00011", "00000" },
+};
+
+static bool expected_can(const KindSpec *ks, int lock_idx, LayerLockAction act, bool on_mask) {
+	if (on_mask && act == LOCK_ACT_PAINT) return lock_idx != 4;
+	return EXPECT[ks - KINDS][lock_idx][(int)act] == '1';
 }
 
 static void add_subject_layer(Document *d, const KindSpec *ks, uint64_t parent_id, int *out_idx) {
@@ -110,7 +116,7 @@ static void test_lock_matrix(void) {
 
 				for (int ai = 0; ai < 5; ai++) {
 					for (int om = 0; om < 2; om++) {
-						bool exp = expected_can(ks, eff, ACTS[ai], om != 0);
+						bool exp = expected_can(ks, lk, ACTS[ai], om != 0);
 						bool got = doc_layer_can(d, subj_i, ACTS[ai], om != 0);
 						snprintf(msg, sizeof msg, "%s %s %s act=%s mask=%d",
 							ks->name, LOC_NAMES[loc], LOCK_NAMES[lk], ACT_NAMES[ai], om);

@@ -17,7 +17,7 @@ static bool pick_open_smart_path(App *a, wchar_t *out, size_t cap) {
 	out[0] = 0;
 	OPENFILENAMEW ofn = { sizeof ofn };
 	ofn.hwndOwner = a->hwnd;
-	ofn.lpstrFilter = L"Images & PSD (*.png;*.jpg;*.bmp;*.psd;*.psb)\0*.png;*.jpg;*.jpeg;*.bmp;*.psd;*.psb\0All Files\0*.*\0";
+	ofn.lpstrFilter = L"Images, PSD & cphoto (*.png;*.jpg;*.bmp;*.psd;*.psb;*.pcc)\0*.png;*.jpg;*.jpeg;*.bmp;*.psd;*.psb;*.pcc\0All Files\0*.*\0";
 	ofn.lpstrFile = out;
 	ofn.nMaxFile = (DWORD)cap;
 	ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
@@ -145,8 +145,104 @@ int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int laye
 	return total_h;
 }
 
+/* ---------------- Edit Contents ----------------
+ * The contents go to a layered .pcc in the temp folder, opened in another cphoto window; each save
+ * there updates the Smart Object here, as Photoshop does with its temporary file. A watch lasts
+ * while this document is open and the layer exists. */
+#define SMART_WATCH_MAX 16
+static struct {
+	uint64_t doc_id, layer_id;
+	wchar_t path[MAX_PATH + 64];
+	FILETIME t;
+} g_watch[SMART_WATCH_MAX];
+static int g_nwatch;
+static ULONGLONG g_watch_last;
+
+static bool file_time(const wchar_t *p, FILETIME *t) {
+	WIN32_FILE_ATTRIBUTE_DATA fa;
+	if (!GetFileAttributesExW(p, GetFileExInfoStandard, &fa)) return false;
+	*t = fa.ftLastWriteTime;
+	return true;
+}
+
+static void watch_drop(int i) {
+	g_watch[i] = g_watch[--g_nwatch];
+}
+
+void app_smart_edit_contents(App *a, int idx) {
+	Session *s = &a->s;
+	if (!s->doc || idx < 0 || idx >= s->doc->nlayers || s->doc->layers[idx]->kind != LAYER_SMART) return;
+	wchar_t path[MAX_PATH + 64];
+	if (!layer_smart_write_edit_file(s, idx, path, sizeof path / sizeof *path)) {
+		snprintf(s->status, sizeof s->status, "Could not write the Smart Object's contents to edit them");
+		return;
+	}
+	wchar_t exe[MAX_PATH], cmd[2 * MAX_PATH + 160];
+	GetModuleFileNameW(NULL, exe, MAX_PATH);
+	_snwprintf(cmd, sizeof cmd / sizeof *cmd, L"\"%s\" \"%s\"", exe, path);
+	STARTUPINFOW si = { sizeof si };
+	PROCESS_INFORMATION pi;
+	if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+		snprintf(s->status, sizeof s->status, "Could not open a window for the Smart Object's contents");
+		return;
+	}
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
+	uint64_t lid = s->doc->layers[idx]->id;
+	int w = 0;
+	while (w < g_nwatch && g_watch[w].layer_id != lid) w++;
+	if (w == g_nwatch) {
+		if (g_nwatch == SMART_WATCH_MAX) watch_drop(0);
+		w = g_nwatch++;
+	}
+	g_watch[w].doc_id = s->doc->id;
+	g_watch[w].layer_id = lid;
+	wcscpy_s(g_watch[w].path, sizeof g_watch[w].path / sizeof *g_watch[w].path, path);
+	file_time(path, &g_watch[w].t);
+	snprintf(s->status, sizeof s->status, "Editing the contents in a new window: save there (Ctrl+S) to update this Smart Object");
+}
+
+bool app_smart_watching(const App *a) {
+	for (int i = 0; i < g_nwatch; i++)
+		if (a->s.doc && g_watch[i].doc_id == a->s.doc->id) return true;
+	return false;
+}
+
+/* A saved contents file updates its Smart Object (one history step). Returns true when one did. */
+bool app_smart_poll(App *a, bool now) {
+	if (g_nwatch == 0) return false;
+	ULONGLONG t = GetTickCount64();
+	if (!now && t - g_watch_last < 400) return false;
+	g_watch_last = t;
+	Session *s = &a->s;
+	bool updated = false;
+	for (int i = g_nwatch - 1; i >= 0; i--) {
+		if (!s->doc || g_watch[i].doc_id != s->doc->id || doc_find_layer_by_id(s->doc, g_watch[i].layer_id) < 0) {
+			watch_drop(i);
+			continue;
+		}
+		if (s->dragging) continue;
+		FILETIME ft;
+		if (!file_time(g_watch[i].path, &ft) || CompareFileTime(&ft, &g_watch[i].t) == 0) continue;
+		g_watch[i].t = ft;
+		if (layer_smart_update_from_file(s, g_watch[i].layer_id, g_watch[i].path)) {
+			snprintf(s->status, sizeof s->status, "Smart Object updated from its edited contents");
+			updated = true;
+		}
+	}
+	return updated;
+}
+
 bool app_smart_command(App *a, const char *id) {
 	if (!a || !id) return false;
+	if (!strcmp(id, "layer.smartObjects.editContents")) {
+		if (a->s.doc) app_smart_edit_contents(a, a->s.doc->active);
+		return true;
+	}
+	if (!strcmp(id, "layer.smartObjects.updateModifiedContent") || !strcmp(id, "layer.smartObjects.updateAllModifiedContent")) {
+		if (!app_smart_poll(a, true)) snprintf(a->s.status, sizeof a->s.status, "No edited contents to update");
+		return true;
+	}
 	if (!strcmp(id, "file.openAsSmartObject")) {
 		wchar_t path[MAX_PATH];
 		if (pick_open_smart_path(a, path, MAX_PATH) && session_open_as_smart_object(&a->s, path))

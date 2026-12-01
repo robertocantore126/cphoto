@@ -307,6 +307,10 @@ bool session_tone_equalize(Session *s);
 
 /* Layer effects (engine_fx.c): edited live and rebuilt when the layer's shape or style changes. */
 void session_refresh_layer_fx(Session *s, Layer *l);
+/* the layer's own effects only, not its parent groups' (a caller moving several layers refreshes
+ * those once, with session_refresh_parents_fx) */
+void session_refresh_layer_fx_own(Session *s, Layer *l);
+void session_refresh_parents_fx(Session *s, const int *idx, int n);
 void session_refresh_ancestor_group_fx(Session *s, uint64_t parent_id);
 void session_refresh_all_fx(Session *s);
 bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l);
@@ -362,6 +366,9 @@ void default_colors(Session *s);
 
 bool session_has_doc(const Session *s);
 bool session_can_edit_pixels(Session *s, const char *what);
+/* as session_can_edit_pixels, but for a tool that changes pixels already there (eraser, retouch):
+ * on a layer without paintable pixels it refuses instead of painting on a new layer above */
+bool session_can_edit_existing_pixels(Session *s, const char *what);
 Layer *session_edit_begin(Session *s, Layer *stand);
 void session_edit_end(Session *s, const Layer *t);
 void session_status(Session *s, const char *fmt, const char *arg);
@@ -433,7 +440,15 @@ bool layer_new_smart_via_copy(Session *s, int idx);
 bool layer_smart_reset_transform(Session *s, int idx);
 bool layer_rasterize_smart(Session *s, int idx);
 bool session_open_as_smart_object(Session *s, const wchar_t *path);
-bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path);
+bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path); /* keeps transform, filters, filter mask */
+bool smart_load_image(const wchar_t *path, const Document *ref_doc, SmartData **out_sd);
+/* engine_smart_contents.c: layered contents, Edit Contents */
+bool smart_load_contents(const wchar_t *path, const Document *ref, SmartData **out);
+bool layer_smart_update_from_file(Session *s, uint64_t layer_id, const wchar_t *path);
+bool layer_smart_write_edit_file(Session *s, int idx, wchar_t *path, size_t cap);
+bool layer_convert_selection_to_smart(Session *s); /* a group or several layers, kept as layers inside */
+bool layer_smart_convert_to_layers(Session *s, int idx);
+void engine_doc_translate(Document *d, int dx, int dy); /* every layer, mask and the selection (engine_image.c) */
 bool layer_smart_export_contents(Session *s, int idx, const wchar_t *path);
 bool layer_smart_add_filter(Session *s, int idx, int kind, const char *name, const void *params_ex, size_t params_sz);
 bool layer_smart_set_filter(Session *s, int idx, int f_idx, const void *params_ex, size_t params_sz);

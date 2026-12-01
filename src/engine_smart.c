@@ -254,7 +254,7 @@ bool layer_rasterize_smart(Session *s, int idx) {
 	return true;
 }
 
-static bool load_smart_image(const wchar_t *path, const Document *ref_doc, SmartData **out_sd) {
+bool smart_load_image(const wchar_t *path, const Document *ref_doc, SmartData **out_sd) {
 	int w = 0, h = 0; uint8_t *rgba = NULL;
 	char psd_err[256] = "";
 	if (psd_is_path(path)) {
@@ -302,7 +302,7 @@ static bool load_smart_image(const wchar_t *path, const Document *ref_doc, Smart
 bool session_open_as_smart_object(Session *s, const wchar_t *path) {
 	if (!s || !path || !path[0]) return false;
 	SmartData *sd = NULL;
-	if (!load_smart_image(path, NULL, &sd)) return false;
+	if (!smart_load_contents(path, NULL, &sd)) return false;
 	char name[96] = "Smart Object";
 	const wchar_t *sl = wcsrchr(path, L'\\');
 	plat_utf16_to_utf8(sl ? sl + 1 : path, name, sizeof name);
@@ -318,37 +318,7 @@ bool session_open_as_smart_object(Session *s, const wchar_t *path) {
 	return true;
 }
 
-bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path) {
-	if (!s || !s->doc || !path) return false;
-	Document *d = s->doc;
-	if (idx < 0 || idx >= d->nlayers) return false;
-	Layer *l = doc_layer_mut(d, idx);
-	if (l->kind != LAYER_SMART || !l->smart) return false;
-	SmartData *nsd = NULL;
-	if (!load_smart_image(path, d, &nsd)) return false;
-	Rect old_b = layer_tile_bounds(l);
-	SmartData *osd = l->smart;
-	/* keep filters, filter mask, and mapped position scaled to old bounding box */
-	double cx = 0, cy = 0;
-	double ow = hypot(osd->quad[1][0] - osd->quad[0][0], osd->quad[1][1] - osd->quad[0][1]);
-	double oh = hypot(osd->quad[3][0] - osd->quad[0][0], osd->quad[3][1] - osd->quad[0][1]);
-	for (int i = 0; i < 4; i++) { cx += osd->quad[i][0] * 0.25; cy += osd->quad[i][1] * 0.25; }
-	double nw = ow > 1.0 ? ow : nsd->src_w, nh = oh > 1.0 ? oh : nsd->src_h;
-	nsd->quad[0][0] = cx - nw * 0.5; nsd->quad[0][1] = cy - nh * 0.5;
-	nsd->quad[1][0] = cx + nw * 0.5; nsd->quad[1][1] = cy - nh * 0.5;
-	nsd->quad[2][0] = cx + nw * 0.5; nsd->quad[2][1] = cy + nh * 0.5;
-	nsd->quad[3][0] = cx - nw * 0.5; nsd->quad[3][1] = cy + nh * 0.5;
-	nsd->n_filters = osd->n_filters;
-	memcpy(nsd->filters, osd->filters, sizeof osd->filters);
-	nsd->filters_enabled = osd->filters_enabled; nsd->filters_expanded = osd->filters_expanded;
-	nsd->has_filter_mask = osd->has_filter_mask; nsd->filter_mask_enabled = osd->filter_mask_enabled;
-	surface_free(&nsd->filter_mask); surface_clone(&nsd->filter_mask, &osd->filter_mask);
-	smart_release(osd);
-	l->smart = nsd;
-	smart_rebuild_layer(d, l);
-	refresh_and_inval(s, l, old_b, "Replace Contents");
-	return true;
-}
+/* layer_smart_replace_contents: engine_smart_contents.c (it keeps the transform) */
 
 bool layer_smart_export_contents(Session *s, int idx, const wchar_t *path) {
 	if (!s || !s->doc || !path) return false;

@@ -381,10 +381,12 @@ void session_record_fade(Session *s, const Layer *l, const Surface *orig, bool i
 
 static Layer *edit_begin(Session *s, Layer *stand);
 static void edit_end(Session *s, const Layer *t);
-static bool can_edit_pixels(Session *s, const char *tool);
+static bool can_edit_pixels_ex(Session *s, const char *tool, bool new_layer_ok);
+static bool can_edit_pixels(Session *s, const char *tool) { return can_edit_pixels_ex(s, tool, true); }
 
 bool session_has_doc(const Session *s) { return s && s->doc != NULL && !s->dragging; }
 bool session_can_edit_pixels(Session *s, const char *what) { return can_edit_pixels(s, what); }
+bool session_can_edit_existing_pixels(Session *s, const char *what) { return can_edit_pixels_ex(s, what, false); }
 Layer *session_edit_begin(Session *s, Layer *stand) { return edit_begin(s, stand); }
 void session_edit_end(Session *s, const Layer *t) { edit_end(s, t); }
 void session_status(Session *s, const char *fmt, const char *arg) { status(s, fmt, arg); }
@@ -437,7 +439,18 @@ static bool ancestors_lock_pixels(const Document *d, const Layer *l) {
 	return false;
 }
 
-static bool can_edit_pixels(Session *s, const char *tool) {
+/* Why a tool that changes existing pixels refuses on a layer that has none to change. */
+static void refuse_no_pixels(Session *s, const Layer *l, const char *tool) {
+	if (l->kind == LAYER_SMART)
+		snprintf(s->status, sizeof s->status, "The %s cannot change a Smart Object: paint on its layer mask, edit its contents, or rasterize it", tool);
+	else if (l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE)
+		snprintf(s->status, sizeof s->status, "The %s cannot change a %s layer: paint on its layer mask or rasterize it", tool,
+			l->kind == LAYER_TEXT ? "type" : "shape");
+	else
+		snprintf(s->status, sizeof s->status, "The %s has no pixels to change on this layer: paint on its mask instead", tool);
+}
+
+static bool can_edit_pixels_ex(Session *s, const char *tool, bool new_layer_ok) {
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
 	char msg[200];
@@ -459,6 +472,7 @@ static bool can_edit_pixels(Session *s, const char *tool) {
 	} else if (doc_layer_can(d, d->active, LOCK_ACT_PAINT, false)) {
 		return true;
 	} else if (doc_layer_can(d, d->active, LOCK_ACT_STYLE, false) && !l->locks.pixels && !ancestors_lock_pixels(d, l)) {
+		if (!new_layer_ok) { refuse_no_pixels(s, l, tool); return false; }
 		/* text, shapes, fills, adjustments and smart objects hold no paintable pixels: paint on a
 		 * new layer just above, as notes expect (the stroke's undo step takes the layer away too) */
 		Layer nl;
@@ -611,7 +625,10 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 			s->drag_tool = TOOL_EYEDROPPER;
 			return;
 		}
-		if (!can_edit_pixels(s, s->tool == TOOL_ERASER ? "eraser" : s->tool == TOOL_PENCIL ? "pencil" : "brush")) return;
+		/* the eraser removes what is there: on a layer without paintable pixels it refuses rather
+		 * than erase an empty new layer */
+		if (!can_edit_pixels_ex(s, s->tool == TOOL_ERASER ? "eraser" : s->tool == TOOL_PENCIL ? "pencil" : "brush",
+			s->tool != TOOL_ERASER)) return;
 		BrushSettings b = *session_brush(s);
 		memcpy(b.color, s->fg, sizeof b.color);
 		Layer *ml = doc_active_mut(d);
@@ -1126,31 +1143,41 @@ void layer_set_opacity(Session *s, int i, float o, bool commit) {
 	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || !doc_layer_can(s->doc, i, LOCK_ACT_STYLE, false)) return;
 	o = fclamp(o, 0, 1);
+	/* a slider drag (commit false) leaves a parent group's effects as they were: rebuilding them
+	 * from the whole group costs ~250 ms per tick on a 40-layer group; the release rebuilds them */
+	bool grp_done = false;
 	if (s->doc->layers[i]->opacity != o) {
 		Layer *l = doc_layer_mut(s->doc, i);
 		l->opacity = o;
 		session_invalidate_layer(s, l);
-		if (l->visible && o > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
-		else session_refresh_ancestor_group_fx(s, l->parent_id);
+		if (l->visible && o > 0.0f && l->fx_dirty) { session_refresh_layer_fx(s, l); grp_done = true; }
+		else if (commit) { session_refresh_ancestor_group_fx(s, l->parent_id); grp_done = true; }
 	}
 	const Layer *was = commit ? hist_layer(s, s->doc->layers[i]->id) : NULL;
-	if (commit && (!was || was->opacity != s->doc->layers[i]->opacity)) history_push(s, "Layer Opacity");
+	if (commit && (!was || was->opacity != s->doc->layers[i]->opacity)) {
+		if (!grp_done) session_refresh_ancestor_group_fx(s, s->doc->layers[i]->parent_id);
+		history_push(s, "Layer Opacity");
+	}
 }
 
 void layer_set_fill(Session *s, int i, float o, bool commit) {
 	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || !doc_layer_can(s->doc, i, LOCK_ACT_STYLE, false)) return;
 	o = fclamp(o, 0, 1);
+	bool grp_done = false; /* as in layer_set_opacity */
 	if (s->doc->layers[i]->fill_opacity != o) {
 		Layer *l = doc_layer_mut(s->doc, i);
 		l->fill_opacity = o;
 		session_invalidate_layer(s, l);
 		/* an outside stroke's plane under the shape depends on Fill (psd_fx_paint.c map_stroke) */
-		if (fx_find_kind(l->fx, FX_STROKE) >= 0) session_refresh_layer_fx(s, l);
-		else session_refresh_ancestor_group_fx(s, l->parent_id);
+		if (fx_find_kind(l->fx, FX_STROKE) >= 0) { session_refresh_layer_fx(s, l); grp_done = true; }
+		else if (commit) { session_refresh_ancestor_group_fx(s, l->parent_id); grp_done = true; }
 	}
 	const Layer *was = commit ? hist_layer(s, s->doc->layers[i]->id) : NULL;
-	if (commit && (!was || was->fill_opacity != s->doc->layers[i]->fill_opacity)) history_push(s, "Fill Opacity");
+	if (commit && (!was || was->fill_opacity != s->doc->layers[i]->fill_opacity)) {
+		if (!grp_done) session_refresh_ancestor_group_fx(s, s->doc->layers[i]->parent_id);
+		history_push(s, "Fill Opacity");
+	}
 }
 
 void layer_set_blend(Session *s, int i, BlendMode m) {

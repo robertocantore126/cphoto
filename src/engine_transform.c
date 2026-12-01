@@ -226,7 +226,7 @@ static Rect warp_layer(Session *s, Document *d, Layer *l, const Homography *h, c
 		layer_shape_rebuild(d, l);
 	}
 	if (l->has_mask) warp_gray_preserve(&l->mask, h, interp);
-	if (s) session_refresh_layer_fx(s, l);
+	if (s) session_refresh_layer_fx_own(s, l); /* parent groups: once, by the caller */
 	return rect_union(old_b, layer_tile_bounds(l));
 }
 
@@ -454,10 +454,28 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 		}
 	}
 	if (!rect_is_empty(chain_area)) session_invalidate(s, rect_isect(chain_area, doc_bounds(d)));
+	session_refresh_parents_fx(s, idx, n);
 	history_push(s, label ? label : "Free Transform");
 	c->serial = s->edit_serial;
 	memcpy(c->quad, quad, sizeof c->quad);
 	return true;
+}
+
+/* The layers a group or multi-layer transform warps (the move set, minus groups without a mask and
+ * empty layers) and the frame around them. Returns how many. */
+static int transform_move_set(const Document *d, int *idx, Rect *frame) {
+	int n = 0;
+	*frame = rect_make(0, 0, 0, 0);
+	for (int k = 0; k < d->nlayers; k++) {
+		const Layer *m = d->layers[k];
+		if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;
+		Rect cb = (m->kind == LAYER_GROUP) ? surface_content_bounds(&m->mask) : surface_content_bounds(&m->pixels);
+		if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+		if (rect_is_empty(cb)) continue;
+		idx[n++] = k;
+		*frame = rect_union(*frame, rect_make(cb.x0 + m->ox, cb.y0 + m->oy, cb.x1 + m->ox, cb.y1 + m->oy));
+	}
+	return n;
 }
 
 bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label) {
@@ -467,7 +485,18 @@ bool engine_transform_apply_quad(Session *s, const double src_rect[4], const dou
 		if (s) snprintf(s->status, sizeof s->status, "%s", err);
 		return false;
 	}
-	int one = s->doc->active;
+	Document *d = s->doc;
+	if (layer_selected_count(d) > 1 || doc_active(d)->kind == LAYER_GROUP) {
+		/* a group (or several layers) transforms the layers holding pixels in it, as the app's
+		 * Free Transform does: warping the group layer alone moves only its mask */
+		int *idx = xmalloc(sizeof(int) * (size_t)d->nlayers);
+		Rect b;
+		int n = transform_move_set(d, idx, &b);
+		bool ok = n > 0 && engine_transform_apply_quad_layers(s, idx, n, src_rect, quad, interp, label);
+		xfree(idx);
+		return ok;
+	}
+	int one = d->active;
 	return engine_transform_apply_quad_layers(s, &one, 1, src_rect, quad, interp, label);
 }
 
@@ -485,15 +514,7 @@ bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, do
 	Rect b = rect_make(0, 0, 0, 0);
 	if (multi) {
 		idx = xmalloc(sizeof(int) * (size_t)d->nlayers);
-		for (int k = 0; k < d->nlayers; k++) {
-			const Layer *m = d->layers[k];
-			if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;
-			Rect cb = (m->kind == LAYER_GROUP) ? surface_content_bounds(&m->mask) : surface_content_bounds(&m->pixels);
-			if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
-			if (rect_is_empty(cb)) continue;
-			idx[n++] = k;
-			b = rect_union(b, rect_make(cb.x0 + m->ox, cb.y0 + m->oy, cb.x1 + m->ox, cb.y1 + m->oy));
-		}
+		n = transform_move_set(d, idx, &b);
 		if (n == 0 || rect_is_empty(b)) { xfree(idx); return false; }
 	} else {
 		b = engine_transform_bounds(d, l);
@@ -635,11 +656,12 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 		Layer *nl = w->layers[i];
 		d->layers[k] = nl;
 		w->layers[i] = old;
-		if (nl->fx && nl->fx->on) session_refresh_layer_fx(s, nl);
+		if (nl->fx && nl->fx->on) session_refresh_layer_fx_own(s, nl);
 		session_invalidate_layer(s, nl);
 		if ((nl->fx && nl->fx->on) || nl->kind != LAYER_RASTER)
 			session_invalidate(s, rect_isect(w->touched[i], doc_bounds(d)));
 	}
+	session_refresh_parents_fx(s, w->idx, w->n);
 	history_push(s, w->label[0] ? w->label : "Free Transform");
 	if (c) {
 		c->serial = s->edit_serial;

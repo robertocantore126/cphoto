@@ -130,6 +130,9 @@ void app_layer_row_clicks(App *a, int i, Layer *l, Rect th, Rect mth, Rect nr) {
 			layer_select(s, i);
 			a->show_props = true;
 			a->props_tab = 0;
+		} else if (l->kind == LAYER_SMART && ui_hover(u, th)) {
+			layer_select(s, i);
+			app_smart_edit_contents(a, i); /* Photoshop: the thumbnail opens the contents */
 		} else if (layer_supports_fx(l) && ui_hover(u, th)) {
 			app_open_fx_dialog(a, i, (l->fx && l->fx->n > 0) ? (int)l->fx->e[0].kind : -1);
 		} else {

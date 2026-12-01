@@ -77,6 +77,9 @@ bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l) {
 	return r.x0 - g < lim.x0 || r.y0 - g < lim.y0 || r.x1 + g > lim.x1 || r.y1 + g > lim.y1;
 }
 
+static void refresh_one_fx_only(Session *s, Layer *l);
+void session_refresh_layer_fx_own(Session *s, Layer *l) { refresh_one_fx_only(s, l); }
+
 static void refresh_one_fx_only(Session *s, Layer *l) {
 	if (!s || !s->doc || !fx_kind_supported(l)) return;
 	bool has_spec = l->fx && l->fx->on && l->fx->n > 0;
@@ -111,6 +114,34 @@ void session_refresh_ancestor_group_fx(Session *s, uint64_t pid) {
 		if (gc->kind == LAYER_GROUP && has_fx) refresh_one_fx_only(s, doc_layer_mut(s->doc, gi));
 		pid = next_pid;
 	}
+}
+
+/* After several layers changed at once (a transform of a group or of several layers): every group
+ * with effects that holds one of them, or is one of them, rebuilt once. A group sits above its
+ * layers in the stack, so going up by index rebuilds inner groups before the groups around them. */
+void session_refresh_parents_fx(Session *s, const int *idx, int n) {
+	if (!s || !s->doc || !idx || n <= 0) return;
+	Document *d = s->doc;
+	bool *mark = xcalloc((size_t)d->nlayers, sizeof(bool));
+	for (int i = 0; i < n; i++) {
+		if (idx[i] < 0 || idx[i] >= d->nlayers) continue;
+		if (d->layers[idx[i]]->kind == LAYER_GROUP) mark[idx[i]] = true;
+		uint64_t pid = d->layers[idx[i]]->parent_id;
+		for (int hop = 0; hop < 32 && pid != 0; hop++) {
+			int gi = doc_find_layer_by_id(d, pid);
+			if (gi < 0 || mark[gi]) break;
+			mark[gi] = true;
+			pid = d->layers[gi]->parent_id;
+		}
+	}
+	for (int gi = 0; gi < d->nlayers; gi++) {
+		const Layer *gc = d->layers[gi];
+		if (!mark[gi] || gc->kind != LAYER_GROUP) continue;
+		bool has_fx = (gc->fx && gc->fx->on && gc->fx->n > 0) ||
+			(gc->fx_stack && (gc->fx_stack->next > 0 || gc->fx_stack->nover > 0));
+		if (has_fx) refresh_one_fx_only(s, doc_layer_mut(d, gi));
+	}
+	xfree(mark);
 }
 
 void session_refresh_all_fx(Session *s) {

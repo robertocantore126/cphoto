@@ -183,6 +183,16 @@ void plat_file_delete(const wchar_t *path) {
 	if (path && path[0]) DeleteFileW(path);
 }
 
+bool plat_temp_dir(const wchar_t *sub, wchar_t *out, size_t cap) {
+	wchar_t dir[MAX_PATH];
+	DWORD n = GetTempPathW(MAX_PATH, dir);
+	if (n == 0 || n >= MAX_PATH) return false;
+	int w = _snwprintf(out, cap, L"%s%s", dir, sub ? sub : L"");
+	if (w <= 0 || (size_t)w >= cap) return false;
+	CreateDirectoryW(out, NULL);
+	return plat_dir_exists(out);
+}
+
 bool plat_atomic_commit_file(FILE *f, const wchar_t *tmp, const wchar_t *dest) {
 	if (!f) { plat_file_delete(tmp); return false; }
 	bool ok = fflush(f) == 0;

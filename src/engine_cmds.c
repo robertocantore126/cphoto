@@ -118,7 +118,9 @@ static bool active_is_smart(Session *s) {
 }
 static bool active_can_smart(Session *s) {
 	const Layer *l = smart_ok(s) ? doc_active(s->doc) : NULL;
-	return l && l->kind != LAYER_SMART && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_STYLE, false) &&
+	if (!l || !doc_layer_can(s->doc, s->doc->active, LOCK_ACT_STYLE, false)) return false;
+	if (l->kind == LAYER_GROUP || layer_selected_count(s->doc) > 1) return true; /* kept as layers inside */
+	return l->kind != LAYER_SMART &&
 		(l->kind == LAYER_RASTER || l->kind == LAYER_FILL || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE);
 }
 static bool active_smart_has_filters(Session *s) {
@@ -138,7 +140,12 @@ static bool rasterize_any_ok(Session *s) {
 }
 static void c_text_rasterize(Session *s) { if (s->doc) layer_rasterize_text(s, s->doc->active); }
 static void c_shape_rasterize(Session *s) { if (s->doc) layer_rasterize_shape(s, s->doc->active); }
-static void c_smart_convert(Session *s) { if (s->doc) layer_convert_to_smart(s, s->doc->active); }
+static void c_smart_convert(Session *s) {
+	if (!s->doc) return;
+	if (doc_active(s->doc)->kind == LAYER_GROUP || layer_selected_count(s->doc) > 1) layer_convert_selection_to_smart(s);
+	else layer_convert_to_smart(s, s->doc->active);
+}
+static void c_smart_to_layers(Session *s) { if (s->doc) layer_smart_convert_to_layers(s, s->doc->active); }
 static void c_smart_via_copy(Session *s) { if (s->doc) layer_new_smart_via_copy(s, s->doc->active); }
 static void c_smart_reset_tf(Session *s) { if (s->doc) layer_smart_reset_transform(s, s->doc->active); }
 static void c_smart_rasterize(Session *s) { if (s->doc) layer_rasterize_smart(s, s->doc->active); }
@@ -269,7 +276,7 @@ const Command EXTRA_COMMANDS[] = {
 	{ "layer.smartObjects.convertToSmartObject", "Convert to Smart Object", "", c_smart_convert, active_can_smart },
 	{ "layer.smartObjects.newSmartObjectViaCopy", "New Smart Object via Copy", "", c_smart_via_copy, active_is_smart },
 	{ "layer.smartObjects.resetTransform", "Reset Transform", "", c_smart_reset_tf, active_is_smart },
-	{ "layer.smartObjects.convertToLayers", "Convert to Layers", "", c_smart_rasterize, active_is_smart },
+	{ "layer.smartObjects.convertToLayers", "Convert to Layers", "", c_smart_to_layers, active_is_smart },
 	{ "layer.smartObjects.rasterize", "Rasterize", "", c_smart_rasterize, active_is_smart },
 	{ "layer.rasterize.type", "Type", "", c_text_rasterize, active_is_text },
 	{ "type.rasterizeTypeLayer", "Rasterize Type Layer", "", c_text_rasterize, active_is_text },

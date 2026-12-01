@@ -256,6 +256,8 @@ static void translate_doc(Document *d, int dx, int dy) {
 	if (d->has_selection) translate_inplace(&d->selection, dx, dy);
 }
 
+void engine_doc_translate(Document *d, int dx, int dy) { translate_doc(d, dx, dy); }
+
 static void crop_surface_to(Surface *sf, Rect r, bool prune) {
 	Rect cr = rect_isect(surface_tile_bounds(sf), r);
 	Surface out;
