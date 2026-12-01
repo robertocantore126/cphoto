@@ -226,7 +226,7 @@ void layer_text_commit(Session *s, uint64_t layer_id, const char *label) {
 bool layer_text_set(Session *s, int idx, const TextData *td, bool commit) {
 	if (!s || !s->doc || !td) return false;
 	Document *d = s->doc;
-	if (idx < 0 || idx >= d->nlayers || doc_layer_locked_all(d, idx)) return false;
+	if (idx < 0 || idx >= d->nlayers || !doc_layer_can(d, idx, LOCK_ACT_STYLE, false)) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_TEXT) return false;
 	Rect old_b = layer_tile_bounds(l);
@@ -247,7 +247,7 @@ bool layer_text_set(Session *s, int idx, const TextData *td, bool commit) {
 bool layer_rasterize_text(Session *s, int idx) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
-	if (idx < 0 || idx >= d->nlayers || doc_layer_locked_all(d, idx)) return false;
+	if (idx < 0 || idx >= d->nlayers || !doc_layer_can(d, idx, LOCK_ACT_STYLE, false)) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_TEXT) return false;
 	engine_bake_offset(d, l);
@@ -303,7 +303,7 @@ bool layer_new_shape(Session *s, const ShapeData *sd, const char *name) {
 bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit) {
 	if (!s || !s->doc || !sd) return false;
 	Document *d = s->doc;
-	if (idx < 0 || idx >= d->nlayers || doc_layer_locked_all(d, idx)) return false;
+	if (idx < 0 || idx >= d->nlayers || !doc_layer_can(d, idx, LOCK_ACT_STYLE, false)) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SHAPE) return false;
 	Rect old_b = layer_tile_bounds(l);
@@ -324,7 +324,7 @@ bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit) {
 bool layer_rasterize_shape(Session *s, int idx) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
-	if (idx < 0 || idx >= d->nlayers || doc_layer_locked_all(d, idx)) return false;
+	if (idx < 0 || idx >= d->nlayers || !doc_layer_can(d, idx, LOCK_ACT_STYLE, false)) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SHAPE) return false;
 	engine_bake_offset(d, l);
@@ -445,7 +445,7 @@ bool path_fill(Session *s, int p_idx) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
-	if (!l || doc_layer_locked_pixels(d, d->active) || p_idx < 0 || p_idx >= d->npaths || !d->paths[p_idx]) return false;
+	if (!l || !doc_layer_can(d, d->active, LOCK_ACT_PAINT, false) || p_idx < 0 || p_idx >= d->npaths || !d->paths[p_idx]) return false;
 	op_rasterize_path_fill(d, d->paths[p_idx], &l->pixels, s->fg);
 	session_refresh_layer_fx(s, l);
 	session_invalidate(s, rect_isect(op_path_bounds(d->paths[p_idx]), doc_bounds(d)));
@@ -457,7 +457,7 @@ bool path_stroke(Session *s, int p_idx, float width) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
-	if (!l || doc_layer_locked_pixels(d, d->active) || p_idx < 0 || p_idx >= d->npaths || !d->paths[p_idx]) return false;
+	if (!l || !doc_layer_can(d, d->active, LOCK_ACT_PAINT, false) || p_idx < 0 || p_idx >= d->npaths || !d->paths[p_idx]) return false;
 	op_rasterize_path_stroke(d, d->paths[p_idx], &l->pixels, width > 0 ? width : 2.0f, s->fg);
 	session_refresh_layer_fx(s, l);
 	session_invalidate(s, doc_bounds(d));

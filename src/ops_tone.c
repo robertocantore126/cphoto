@@ -191,7 +191,7 @@ static void sh_clip_levels(float *luma, size_t n, float black_clip, float white_
 }
 
 Rect op_shadows_highlights(Document *d, Layer *l, const ShadowsHighlightsParams *p) {
-	if (!d || !l || !p || l->kind != LAYER_RASTER || doc_ptr_pixels_locked(d, l)) return rect_make(0, 0, 0, 0);
+	if (!d || !l || !p || l->kind != LAYER_RASTER || !doc_ptr_can(d, l, LOCK_ACT_PAINT)) return rect_make(0, 0, 0, 0);
 	Rect r; float *px = NULL, *sel = NULL;
 	if (!read_layer_region_and_mask(d, l, &r, &px, &sel)) return r;
 	int w = rect_w(r), h = rect_h(r);
@@ -235,7 +235,7 @@ Rect op_shadows_highlights(Document *d, Layer *l, const ShadowsHighlightsParams 
 Rect op_hdr_toning(Document *d, const HdrToningParams *p) {
 	if (!d || !p || d->nlayers <= 0) return rect_make(0, 0, 0, 0);
 	Layer *l = doc_active_mut(d);
-	if (!l || l->kind != LAYER_RASTER || doc_ptr_pixels_locked(d, l)) return rect_make(0, 0, 0, 0);
+	if (!l || l->kind != LAYER_RASTER || !doc_ptr_can(d, l, LOCK_ACT_PAINT)) return rect_make(0, 0, 0, 0);
 	Rect r = doc_bounds(d);
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
@@ -305,7 +305,7 @@ static LabStats compute_lab_stats(const float *px, const float *mask, size_t n) 
 }
 
 Rect op_match_color(Document *d, Layer *l, const MatchColorParams *p) {
-	if (!d || !l || !p || l->kind != LAYER_RASTER || doc_ptr_pixels_locked(d, l)) return rect_make(0, 0, 0, 0);
+	if (!d || !l || !p || l->kind != LAYER_RASTER || !doc_ptr_can(d, l, LOCK_ACT_PAINT)) return rect_make(0, 0, 0, 0);
 	Rect r; float *px = NULL, *sel = NULL;
 	if (!read_layer_region_and_mask(d, l, &r, &px, &sel)) return r;
 	int w = rect_w(r), h = rect_h(r);
@@ -345,7 +345,7 @@ Rect op_match_color(Document *d, Layer *l, const MatchColorParams *p) {
 }
 
 Rect op_replace_color(Document *d, Layer *l, const ReplaceColorParams *p) {
-	if (!d || !l || !p || l->kind != LAYER_RASTER || doc_ptr_pixels_locked(d, l)) return rect_make(0, 0, 0, 0);
+	if (!d || !l || !p || l->kind != LAYER_RASTER || !doc_ptr_can(d, l, LOCK_ACT_PAINT)) return rect_make(0, 0, 0, 0);
 	Rect r; float *px = NULL, *sel = NULL;
 	if (!read_layer_region_and_mask(d, l, &r, &px, &sel)) return r;
 	int w = rect_w(r), h = rect_h(r);
@@ -381,7 +381,7 @@ Rect op_replace_color(Document *d, Layer *l, const ReplaceColorParams *p) {
 }
 
 Rect op_equalize(Document *d, Layer *l) {
-	if (!d || !l || l->kind != LAYER_RASTER || doc_ptr_pixels_locked(d, l)) return rect_make(0, 0, 0, 0);
+	if (!d || !l || l->kind != LAYER_RASTER || !doc_ptr_can(d, l, LOCK_ACT_PAINT)) return rect_make(0, 0, 0, 0);
 	Rect r; float *px = NULL, *sel = NULL;
 	if (!read_layer_region_and_mask(d, l, &r, &px, &sel)) return r;
 	int w = rect_w(r), h = rect_h(r);

@@ -199,7 +199,7 @@ static bool row_ok(App *a, const char *id) {
 	if (!strcmp(real, "image.adjustments.shadowsHighlights") || !strcmp(real, "image.adjustments.hdrToning") ||
 	    !strcmp(real, "image.adjustments.matchColor") || !strcmp(real, "image.adjustments.replaceColor")) {
 		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
-		return l && l->kind == LAYER_RASTER && !doc_layer_locked_pixels(a->s.doc, a->s.doc->active);
+		return l && doc_layer_can(a->s.doc, a->s.doc->active, LOCK_ACT_PAINT, false);
 	}
 	if (!strncmp(real, "view.", 5)) return a->s.doc != NULL;
 	if (!strcmp(real, "image.imageSize") || !strcmp(real, "image.canvasSize")) return a->s.doc != NULL;

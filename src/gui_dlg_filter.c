@@ -27,7 +27,7 @@ void gui_dlg_filter_apply(App *a) {
 	if (!l) return;
 	bool masked = session_paints_mask(s, l);
 	if (!l->visible || !doc_layer_ancestors_visible(d, d->active) ||
-		(masked ? doc_layer_locked_all(d, d->active) : doc_layer_locked_pixels(d, d->active))) {
+		!doc_layer_can(d, d->active, (!masked && l->kind == LAYER_SMART) ? LOCK_ACT_STYLE : LOCK_ACT_PAINT, masked)) {
 		if (s->sv.message) s->sv.message(s->sv.app, "cphoto", "Could not apply the filter because the target layer is hidden or locked.");
 		return;
 	}

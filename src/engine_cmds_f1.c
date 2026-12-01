@@ -17,8 +17,7 @@ static bool f1_has_mask(Session *s) {
 	return l && l->has_mask;
 }
 static bool f1_can_edit(Session *s) {
-	const Layer *l = f1_has_doc(s) ? doc_active(s->doc) : NULL;
-	return l && l->kind == LAYER_RASTER && !layer_pixels_locked(l);
+	return f1_has_doc(s) && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, false);
 }
 
 /* ---- Layer Mask submenu ---- */
@@ -285,7 +284,12 @@ static void c_del_hidden(Session *s) {
 static void c_bg_from_layer(Session *s) {
 	if (!f1_has_doc(s)) return;
 	Layer *l = doc_layer_mut(s->doc, 0);
-	if (l) { l->is_background = true; snprintf(l->name, sizeof l->name, "Background"); history_push(s, "Background from Layer"); }
+	if (l) {
+		l->is_background = true;
+		l->locks.position = l->locks.transparent = true;
+		snprintf(l->name, sizeof l->name, "Background");
+		history_push(s, "Background from Layer");
+	}
 }
 static void c_hide_layers(Session *s) {
 	if (!f1_has_doc(s)) return;

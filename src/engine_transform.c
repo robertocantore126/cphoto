@@ -51,19 +51,6 @@ Rect engine_transform_bounds(const Document *d, const Layer *l) {
 	return b;
 }
 
-bool engine_transform_layer_locked(const Document *d, int idx) {
-	if (!d || idx < 0 || idx >= d->nlayers) return true;
-	const Layer *l = d->layers[idx];
-	if (doc_layer_locked_all(d, idx)) return true;
-	if (l->is_background) return false;
-	if (doc_layer_locked_position(d, idx)) return true;
-	/* only a pixel lock the user set (on the layer or a group above it) stops a transform:
-	 * doc_layer_locked_pixels also counts text, shapes and smart objects as unpaintable, and
-	 * those are exactly the layers a transform keeps editable */
-	bool has_px = (l->kind == LAYER_RASTER || l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE);
-	return has_px && doc_layer_effective_locks(d, idx).pixels;
-}
-
 bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 	if (!s || !s->doc) {
 		if (err && err_cap) snprintf(err, err_cap, "No document open");
@@ -75,18 +62,9 @@ bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 		if (err && err_cap) snprintf(err, err_cap, "No active layer");
 		return false;
 	}
-	if (engine_transform_layer_locked(d, d->active)) {
-		if (err && err_cap) snprintf(err, err_cap, "Layer is locked");
+	if (!doc_layer_can(d, d->active, LOCK_ACT_TRANSFORM, false)) {
+		if (err && err_cap) snprintf(err, err_cap, l->kind == LAYER_GROUP ? "Group or a layer in it is locked" : "Layer is locked");
 		return false;
-	}
-	if (l->kind == LAYER_GROUP) {
-		for (int k = 0; k < d->nlayers; k++) {
-			if (!doc_is_descendant(d, k, l->id)) continue;
-			if (engine_transform_layer_locked(d, k)) {
-				if (err && err_cap) snprintf(err, err_cap, "A layer in the group is locked");
-				return false;
-			}
-		}
 	}
 	if (l->kind == LAYER_ADJUSTMENT && !l->has_mask) {
 		if (err && err_cap) snprintf(err, err_cap, "Adjustment layers have nothing to transform");
@@ -415,7 +393,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 	if (!s || !s->doc || n <= 0) return false;
 	Document *d = s->doc;
 	for (int i = 0; i < n; i++) {
-		if (engine_transform_layer_locked(d, idx[i])) {
+		if (!doc_layer_can(d, idx[i], LOCK_ACT_TRANSFORM, false)) {
 			snprintf(s->status, sizeof s->status, "Layer is locked");
 			if (s->tf_chain && s->tf_chain->resumed) engine_transform_chain_abort(s);
 			return false;
@@ -570,7 +548,7 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 	for (int i = 0; i < n; i++) {
 		if (idx[i] < 0 || idx[i] >= d->nlayers) return NULL;
 		const Layer *l = d->layers[idx[i]];
-		if (engine_transform_layer_locked(d, idx[i])) return NULL;
+		if (!doc_layer_can(d, idx[i], LOCK_ACT_TRANSFORM, false)) return NULL;
 		if (l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE) return NULL;
 	}
 	double rq[4][2] = { { src_rect[0], src_rect[1] }, { src_rect[2], src_rect[1] },
@@ -635,8 +613,7 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 	for (int i = 0; i < w->n; i++) {
 		int k = w->idx[i];
 		if (k < 0 || k >= d->nlayers || d->layers[k]->id != w->ids[i]) return false;
-		const Layer *l = d->layers[k];
-		if (l->locks.all || (!l->is_background && l->locks.position)) return false;
+		if (!doc_layer_can(d, k, LOCK_ACT_TRANSFORM, false)) return false;
 	}
 	/* a reopened chain: the layers hold the originals the job warped, the previous result is
 	 * dropped (history has it), exactly as engine_transform_apply_quad_layers does */

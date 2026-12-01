@@ -546,10 +546,7 @@ void doc_unique_layer_name(const Document *d, const char *base, char *out, size_
 	snprintf(out, cap, "%s %d", base, n);
 }
 
-bool layer_pixels_locked(const Layer *l) { return l->locks.all || l->locks.pixels || l->kind != LAYER_RASTER; }
-bool layer_alpha_locked(const Layer *l) { return l->locks.transparent || l->locks.all; }
-
-Locks doc_layer_effective_locks(const Document *d, int idx) {
+static Locks effective_locks(const Document *d, int idx) {
 	Locks k = { 0 };
 	if (!d || idx < 0 || idx >= d->nlayers) return k;
 	k = d->layers[idx]->locks;
@@ -567,50 +564,54 @@ Locks doc_layer_effective_locks(const Document *d, int idx) {
 	return k;
 }
 
-bool doc_layer_locked_all(const Document *d, int idx) { return doc_layer_effective_locks(d, idx).all; }
-
-bool doc_layer_locked_pixels(const Document *d, int idx) {
-	if (!d || idx < 0 || idx >= d->nlayers) return true;
-	Locks k = doc_layer_effective_locks(d, idx);
-	return k.all || k.pixels || d->layers[idx]->kind != LAYER_RASTER;
+static bool lock_check_single(const Layer *l, Locks k, LayerLockAction act, bool on_mask) {
+	if (!l || k.all) return false;
+	switch (act) {
+	case LOCK_ACT_STYLE: return true;
+	case LOCK_ACT_PAINT: return on_mask ? true : (!k.pixels && l->kind == LAYER_RASTER);
+	case LOCK_ACT_MOVE: return !l->is_background && !k.position;
+	case LOCK_ACT_TRANSFORM: {
+		if (l->is_background) return true;
+		if (k.position) return false;
+		bool has_px = (l->kind == LAYER_RASTER || l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE);
+		return !(has_px && k.pixels);
+	}
+	case LOCK_ACT_DELETE: return !l->is_background;
+	default: return false;
+	}
 }
 
-bool doc_layer_locked_position(const Document *d, int idx) {
-	if (!d || idx < 0 || idx >= d->nlayers) return true;
-	Locks k = doc_layer_effective_locks(d, idx);
-	return k.all || k.position || d->layers[idx]->is_background;
+bool doc_layer_can(const Document *d, int idx, LayerLockAction act, bool on_mask) {
+	if (!d || idx < 0 || idx >= d->nlayers) return false;
+	const Layer *l = d->layers[idx];
+	Locks k = effective_locks(d, idx);
+	if (!lock_check_single(l, k, act, on_mask)) return false;
+	if (l->kind == LAYER_GROUP && (act == LOCK_ACT_MOVE || act == LOCK_ACT_TRANSFORM || act == LOCK_ACT_DELETE)) {
+		uint64_t gid = l->id;
+		for (int i = idx - 1; i >= 0 && doc_is_descendant(d, i, gid); i--) {
+			if (!doc_layer_can(d, i, act, false)) return false;
+		}
+	}
+	return true;
 }
 
-bool doc_layer_locked_transparent(const Document *d, int idx) {
-	Locks k = doc_layer_effective_locks(d, idx);
+bool doc_layer_alpha_locked(const Document *d, int idx) {
+	Locks k = effective_locks(d, idx);
 	return k.all || k.transparent;
 }
 
-bool doc_ptr_pixels_locked(const Document *d, const Layer *l) {
-	if (!d || !l) return true;
+bool doc_ptr_can(const Document *d, const Layer *l, LayerLockAction act) {
+	if (!d || !l) return false;
 	int idx = doc_find_layer_by_id(d, l->id);
-	if (idx >= 0) return (d->layers[idx] == l) ? doc_layer_locked_pixels(d, idx) : doc_layer_locked_all(d, idx);
-	return layer_pixels_locked(l);
+	if (idx >= 0) return doc_layer_can(d, idx, act, d->layers[idx] != l);
+	return lock_check_single(l, l->locks, act, false);
 }
 
 bool doc_ptr_alpha_locked(const Document *d, const Layer *l) {
 	if (!d || !l) return false;
 	int idx = doc_find_layer_by_id(d, l->id);
-	if (idx >= 0) return (d->layers[idx] == l) ? doc_layer_locked_transparent(d, idx) : false;
-	return layer_alpha_locked(l);
-}
-
-bool doc_layer_has_locked_descendant(const Document *d, int idx, bool check_pos, bool check_px, bool check_all) {
-	if (!d || idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
-	uint64_t gid = d->layers[idx]->id;
-	for (int k = idx - 1; k >= 0 && doc_is_descendant(d, k, gid); k--) {
-		const Layer *m = d->layers[k];
-		if ((check_all && (m->locks.all || m->is_background)) ||
-			(check_pos && (m->locks.all || m->locks.position || m->is_background)) ||
-			(check_px && (m->locks.all || m->locks.pixels)))
-			return true;
-	}
-	return false;
+	if (idx >= 0) return (d->layers[idx] == l) ? doc_layer_alpha_locked(d, idx) : false;
+	return l->locks.all || l->locks.transparent;
 }
 
 int doc_insert_above_active(Document *d, Layer *l) {
@@ -622,7 +623,7 @@ int doc_insert_above_active(Document *d, Layer *l) {
 	int ins = (al->kind == LAYER_GROUP && al->expanded) ? act : act + 1;
 	for (int hop = 0; hop < 32 && pid != 0; hop++) {
 		int pg = doc_find_layer_by_id(d, pid);
-		if (pg < 0 || !doc_layer_locked_all(d, pg)) break;
+		if (pg < 0 || doc_layer_can(d, pg, LOCK_ACT_STYLE, false)) break;
 		ins = pg + 1;
 		pid = d->layers[pg]->parent_id;
 	}

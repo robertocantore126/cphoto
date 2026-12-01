@@ -424,6 +424,17 @@ static void edit_end(Session *s, const Layer *t) {
 	if (t != l) l->mask = t->pixels;
 }
 
+static bool ancestors_lock_pixels(const Document *d, const Layer *l) {
+	uint64_t pid = l->parent_id;
+	for (int hop = 0; hop < 32 && pid != 0; hop++) {
+		int p = doc_find_layer_by_id(d, pid);
+		if (p < 0) break;
+		if (d->layers[p]->locks.pixels) return true;
+		pid = d->layers[p]->parent_id;
+	}
+	return false;
+}
+
 static bool can_edit_pixels(Session *s, const char *tool) {
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
@@ -439,25 +450,22 @@ static bool can_edit_pixels(Session *s, const char *tool) {
 	 * content is not */
 	bool mask = session_paints_mask(s, l);
 	if (mask) {
-		if (!doc_layer_locked_all(d, d->active)) return true;
+		if (doc_layer_can(d, d->active, LOCK_ACT_PAINT, true)) return true;
 	} else if (l->kind == LAYER_GROUP) {
 		snprintf(s->status, sizeof s->status, "Could not use the %s because a layer group is selected.", tool);
 		return false;
-	} else if (!doc_layer_locked_pixels(d, d->active)) {
+	} else if (doc_layer_can(d, d->active, LOCK_ACT_PAINT, false)) {
 		return true;
-	} else {
-		Locks eff = doc_layer_effective_locks(d, d->active);
-		if (!eff.all && !eff.pixels) {
-			/* text, shapes, fills, adjustments and smart objects hold no paintable pixels: paint on a
-			 * new layer just above, as notes expect (the stroke's undo step takes the layer away too) */
-			Layer nl;
-			char name[96];
-			doc_unique_layer_name(d, "Layer", name, sizeof name);
-			layer_init(&nl, d, name);
-			s->auto_layer_id = nl.id;
-			d->active = doc_insert_above_active(d, &nl);
-			return true;
-		}
+	} else if (doc_layer_can(d, d->active, LOCK_ACT_STYLE, false) && !l->locks.pixels && !ancestors_lock_pixels(d, l)) {
+		/* text, shapes, fills, adjustments and smart objects hold no paintable pixels: paint on a
+		 * new layer just above, as notes expect (the stroke's undo step takes the layer away too) */
+		Layer nl;
+		char name[96];
+		doc_unique_layer_name(d, "Layer", name, sizeof name);
+		layer_init(&nl, d, name);
+		s->auto_layer_id = nl.id;
+		d->active = doc_insert_above_active(d, &nl);
+		return true;
 	}
 	/* a layer the user locked: say so clearly in the status bar, never in a dialog */
 	bool own_locked = l->locks.all || (!mask && l->locks.pixels);
@@ -534,7 +542,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 		if (i >= 0 && !layer_is_selected(d, i)) layer_select(s, i); /* one of several selected keeps them */
 		l = doc_active_mut(d);
 	}
-	if (doc_layer_locked_position(d, d->active)) {
+	if (!doc_layer_can(d, d->active, LOCK_ACT_MOVE, false)) {
 		snprintf(s->status, sizeof s->status, "The layer is locked: it cannot move");
 		return;
 	}
@@ -548,7 +556,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 		for (int k = 0; k < d->nlayers; k++) {
 			if (!layer_in_move_set(d, k)) continue;
 			const Layer *m = d->layers[k];
-			if (doc_layer_locked_position(d, k)) {
+			if (!doc_layer_can(d, k, LOCK_ACT_MOVE, false)) {
 				snprintf(s->status, sizeof s->status, "A selected layer is locked: they cannot move");
 				return;
 			}
@@ -610,7 +618,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		if (mask) {
 			stroke_begin_mask(&s->stroke, &b, &ml->mask, d->has_selection ? &d->selection : NULL, doc_bounds(d));
 		} else {
-			bool alpha_lock = doc_layer_locked_transparent(d, d->active);
+			bool alpha_lock = doc_layer_alpha_locked(d, d->active);
 			stroke_begin(&s->stroke, &b, &ml->pixels, d->has_selection ? &d->selection : NULL, doc_bounds(d), alpha_lock);
 			if (b.erase && (ml->is_background || alpha_lock)) {
 				s->stroke.erase_to_color = true;
@@ -1103,7 +1111,7 @@ static const Layer *hist_layer(const Session *s, uint64_t id) {
 
 void layer_set_opacity(Session *s, int i, float o, bool commit) {
 	cache_async_wait(&s->cache);
-	if (!s->doc || i < 0 || i >= s->doc->nlayers || doc_layer_locked_all(s->doc, i)) return;
+	if (!s->doc || i < 0 || i >= s->doc->nlayers || !doc_layer_can(s->doc, i, LOCK_ACT_STYLE, false)) return;
 	o = fclamp(o, 0, 1);
 	if (s->doc->layers[i]->opacity != o) {
 		Layer *l = doc_layer_mut(s->doc, i);
@@ -1118,7 +1126,7 @@ void layer_set_opacity(Session *s, int i, float o, bool commit) {
 
 void layer_set_fill(Session *s, int i, float o, bool commit) {
 	cache_async_wait(&s->cache);
-	if (!s->doc || i < 0 || i >= s->doc->nlayers || doc_layer_locked_all(s->doc, i)) return;
+	if (!s->doc || i < 0 || i >= s->doc->nlayers || !doc_layer_can(s->doc, i, LOCK_ACT_STYLE, false)) return;
 	o = fclamp(o, 0, 1);
 	if (s->doc->layers[i]->fill_opacity != o) {
 		Layer *l = doc_layer_mut(s->doc, i);
@@ -1134,7 +1142,7 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 
 void layer_set_blend(Session *s, int i, BlendMode m) {
 	cache_async_wait(&s->cache);
-	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i]->blend == m || doc_layer_locked_all(s->doc, i)) return;
+	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i]->blend == m || !doc_layer_can(s->doc, i, LOCK_ACT_STYLE, false)) return;
 	Layer *l = doc_layer_mut(s->doc, i);
 	l->blend = m;
 	session_invalidate_layer(s, l);
@@ -1152,7 +1160,7 @@ void layer_select(Session *s, int i) {
 
 void layer_rename(Session *s, int i, const char *name) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || !name[0] || strcmp(s->doc->layers[i]->name, name) == 0 ||
-		doc_layer_locked_all(s->doc, i)) return;
+		!doc_layer_can(s->doc, i, LOCK_ACT_STYLE, false)) return;
 	snprintf(doc_layer_mut(s->doc, i)->name, sizeof s->doc->layers[i]->name, "%s", name);
 	history_push(s, "Rename Layer");
 }
@@ -1165,13 +1173,13 @@ void layer_reorder(Session *s, int from, int to) {
 		return;
 	}
 	to = iclamp(to, 0, d->nlayers - 1);
-	if (d->layers[from]->is_background || d->layers[to]->is_background || doc_layer_locked_all(d, from)) return;
+	if (d->layers[to]->is_background || !doc_layer_can(d, from, LOCK_ACT_DELETE, false)) return;
 	int above_orig = (to > from) ? (to + 1) : to;
 	if (above_orig < d->nlayers) {
 		const Layer *ab = d->layers[above_orig];
 		uint64_t tpid = (ab->kind == LAYER_GROUP && ab->expanded) ? ab->id : ab->parent_id;
 		int pg = tpid ? doc_find_layer_by_id(d, tpid) : -1;
-		if (pg >= 0 && doc_layer_locked_all(d, pg)) {
+		if (pg >= 0 && !doc_layer_can(d, pg, LOCK_ACT_STYLE, false)) {
 			snprintf(s->status, sizeof s->status, "Cannot move into a locked group");
 			return;
 		}
@@ -1207,7 +1215,7 @@ static void mask_drop(Layer *l) {
 void layer_add_mask(Session *s, bool hide_all) {
 	Document *d = s->doc;
 	Layer *l = d ? doc_active_mut(d) : NULL;
-	if (!l || l->has_mask || doc_layer_locked_all(d, d->active)) return;
+	if (!l || l->has_mask || !doc_layer_can(d, d->active, LOCK_ACT_STYLE, false)) return;
 	l->has_mask = true;
 	l->mask_enabled = true;
 	surface_clear(&l->mask); /* an empty mask reads as white: reveal all */
@@ -1235,7 +1243,7 @@ void layer_add_mask(Session *s, bool hide_all) {
 
 void layer_delete_mask(Session *s) {
 	Layer *l = s->doc ? doc_active_mut(s->doc) : NULL;
-	if (!l || !l->has_mask || doc_layer_locked_all(s->doc, s->doc->active)) return;
+	if (!l || !l->has_mask || !doc_layer_can(s->doc, s->doc->active, LOCK_ACT_STYLE, false)) return;
 	mask_drop(l);
 	s->mask_edit = false;
 	session_refresh_layer_fx(s, l);
@@ -1246,7 +1254,7 @@ void layer_delete_mask(Session *s) {
 void layer_apply_mask(Session *s) {
 	Document *d = s->doc;
 	Layer *l = d ? doc_active_mut(d) : NULL;
-	if (!l || !l->has_mask || doc_layer_locked_pixels(d, d->active)) return;
+	if (!l || !l->has_mask || !doc_layer_can(d, d->active, LOCK_ACT_PAINT, false)) return;
 	Rect r = rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(d));
 	if (!rect_is_empty(r) && l->kind == LAYER_RASTER) {
 		size_t n = (size_t)rect_w(r) * rect_h(r);
@@ -1268,7 +1276,7 @@ void layer_apply_mask(Session *s) {
 
 void layer_toggle_mask(Session *s) {
 	Layer *l = s->doc ? doc_active_mut(s->doc) : NULL;
-	if (!l || !l->has_mask || doc_layer_locked_all(s->doc, s->doc->active)) return;
+	if (!l || !l->has_mask || !doc_layer_can(s->doc, s->doc->active, LOCK_ACT_STYLE, false)) return;
 	l->mask_enabled = !l->mask_enabled;
 	session_refresh_layer_fx(s, l);
 	mask_invalidate(s);
@@ -1301,7 +1309,7 @@ static bool adjust_unrecorded(const Session *s, const Layer *l) {
 
 void layer_adjust_set(Session *s, int i, const Adjust *a, bool commit) {
 	Document *d = s->doc;
-	if (!d || i < 0 || i >= d->nlayers || doc_layer_locked_all(d, i)) return;
+	if (!d || i < 0 || i >= d->nlayers || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) return;
 	Layer *l = doc_layer_mut(d, i);
 	if (l->kind != LAYER_ADJUSTMENT) return;
 	if (!adjust_equal(&l->adjust, a)) {
@@ -1360,12 +1368,11 @@ static bool layer_editable(Session *s) {
 	if (!has_doc(s)) return false;
 	const Layer *l = doc_active(s->doc);
 	if (!l || !l->visible || !doc_layer_ancestors_visible(s->doc, s->doc->active)) return false;
-	if (session_paints_mask(s, l)) return !doc_layer_locked_all(s->doc, s->doc->active);
-	return !doc_layer_locked_pixels(s->doc, s->doc->active);
+	return doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, session_paints_mask(s, l));
 }
-static bool not_bottom(Session *s) { return has_doc(s) && s->doc->active > 0 && !s->doc->layers[s->doc->active]->is_background && !doc_layer_locked_all(s->doc, s->doc->active); }
-static bool not_top(Session *s) { return has_doc(s) && s->doc->active < s->doc->nlayers - 1 && !s->doc->layers[s->doc->active]->is_background && !doc_layer_locked_all(s->doc, s->doc->active); }
-static bool many_layers(Session *s) { return has_doc(s) && s->doc->nlayers > 1 && !doc_layer_locked_all(s->doc, s->doc->active); }
+static bool not_bottom(Session *s) { return has_doc(s) && s->doc->active > 0 && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_DELETE, false); }
+static bool not_top(Session *s) { return has_doc(s) && s->doc->active < s->doc->nlayers - 1 && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_DELETE, false); }
+static bool many_layers(Session *s) { return has_doc(s) && s->doc->nlayers > 1 && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_STYLE, false); }
 static bool active_is_bg(Session *s) { return has_doc(s) && doc_active(s->doc)->is_background; }
 
 static void c_new(Session *s) { if (s->sv.new_document_dialog) s->sv.new_document_dialog(s->sv.app); }
@@ -1453,7 +1460,7 @@ static void c_layer_delete(Session *s) {
 	if (d->nlayers <= 1) return;
 	if (layer_selected_count(d) > 1) { layer_delete_selected(s); return; }
 	const Layer *act = doc_active(d);
-	if (!act || act->is_background || doc_layer_locked_all(d, d->active)) {
+	if (!act || !doc_layer_can(d, d->active, LOCK_ACT_DELETE, false)) {
 		snprintf(s->status, sizeof s->status, "Layer is locked: it cannot be deleted");
 		return;
 	}
@@ -1479,7 +1486,7 @@ static void c_layer_down(Session *s) {
 }
 static void c_layer_clip(Session *s) {
 	Document *d = s->doc;
-	if (d->active == 0 || d->layers[d->active]->is_background || doc_layer_locked_all(d, d->active)) return;
+	if (d->active == 0 || d->layers[d->active]->is_background || !doc_layer_can(d, d->active, LOCK_ACT_STYLE, false)) return;
 	Layer *l = doc_active_mut(d);
 	l->clipped = !l->clipped;
 	session_invalidate_layer(s, l);
@@ -1505,7 +1512,7 @@ static void c_merge_down(Session *s) {
 	if (i <= 0) return;
 	const Layer *up = d->layers[i];
 	const Layer *lo_c = d->layers[i - 1];
-	if (doc_layer_locked_all(d, i) || doc_layer_locked_pixels(d, i - 1) || lo_c->kind != LAYER_RASTER) {
+	if (!doc_layer_can(d, i, LOCK_ACT_DELETE, false) || !doc_layer_can(d, i - 1, LOCK_ACT_PAINT, false)) {
 		snprintf(s->status, sizeof s->status, "Layer or lower layer is locked or not raster");
 		return;
 	}
@@ -1685,17 +1692,17 @@ static void c_flip(Session *s, bool horizontal) {
 	session_refresh_all_fx(s);
 	history_push(s, horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical");
 }
-static bool active_has_fx(Session *s) { const Layer *l = has_doc(s) ? doc_active(s->doc) : NULL; return l && l->fx && l->fx->n > 0 && !doc_layer_locked_all(s->doc, s->doc->active); }
+static bool active_has_fx(Session *s) { const Layer *l = has_doc(s) ? doc_active(s->doc) : NULL; return l && l->fx && l->fx->n > 0 && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_STYLE, false); }
 static void c_fx_clear(Session *s) { if (s->doc) layer_fx_clear(s, s->doc->active); }
-static bool active_has_mask(Session *s) { return has_doc(s) && doc_active(s->doc)->has_mask && !doc_layer_locked_all(s->doc, s->doc->active); }
+static bool active_has_mask(Session *s) { return has_doc(s) && doc_active(s->doc)->has_mask && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_STYLE, false); }
 /* Photoshop: the Background takes no mask, and a layer has one layer mask at most. */
 static bool can_add_mask(Session *s) {
 	if (!has_doc(s)) return false;
 	const Layer *l = doc_active(s->doc);
-	return !l->has_mask && !l->is_background && !doc_layer_locked_all(s->doc, s->doc->active);
+	return !l->has_mask && !l->is_background && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_STYLE, false);
 }
 /* Apply bakes the mask into pixels; an adjustment layer has none to bake into. */
-static bool can_apply_mask(Session *s) { return active_has_mask(s) && doc_active(s->doc)->kind == LAYER_RASTER && !doc_layer_locked_pixels(s->doc, s->doc->active); }
+static bool can_apply_mask(Session *s) { return active_has_mask(s) && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, false); }
 static void c_mask_reveal(Session *s) { layer_add_mask(s, false); }
 static void c_mask_hide(Session *s) { layer_add_mask(s, true); }
 static void c_mask_delete(Session *s) { layer_delete_mask(s); }

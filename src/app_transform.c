@@ -205,7 +205,7 @@ bool app_transform_start(App *a, TransformMode mode) {
 		return false;
 	}
 	for (int i = 0; i < g_tf.n; i++) {
-		if (engine_transform_layer_locked(d, g_tf.idx[i])) {
+		if (!doc_layer_can(d, g_tf.idx[i], LOCK_ACT_TRANSFORM, false)) {
 			snprintf(a->s.status, sizeof a->s.status, "Could not transform because the layer is locked.");
 			return false;
 		}

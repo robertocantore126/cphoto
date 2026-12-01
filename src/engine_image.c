@@ -672,7 +672,7 @@ static bool fill_equal(const Layer *a, const Layer *b) {
 
 void layer_fill_set(Session *s, int i, const Layer *src, bool commit) {
 	Document *d = s ? s->doc : NULL;
-	if (!d || !src || i < 0 || i >= d->nlayers || doc_layer_locked_all(d, i)) return;
+	if (!d || !src || i < 0 || i >= d->nlayers || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) return;
 	Layer *l = doc_layer_mut(d, i);
 	if (l->kind != LAYER_FILL) return;
 	if (!fill_equal(l, src)) {
@@ -692,7 +692,7 @@ void layer_fill_set(Session *s, int i, const Layer *src, bool commit) {
 bool session_tone_shadows_highlights(Session *s, const ShadowsHighlightsParams *p) {
 	if (!s || !s->doc || !p) return false;
 	Layer *l = doc_active_mut(s->doc);
-	if (!l || l->kind != LAYER_RASTER || doc_layer_locked_pixels(s->doc, s->doc->active)) return false;
+	if (!l || !doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, false)) return false;
 	Rect dm = op_shadows_highlights(s->doc, l, p);
 	if (rect_is_empty(dm)) return false;
 	session_refresh_layer_fx(s, l);
@@ -704,7 +704,7 @@ bool session_tone_shadows_highlights(Session *s, const ShadowsHighlightsParams *
 bool session_tone_hdr_toning(Session *s, const HdrToningParams *p) {
 	if (!s || !s->doc || !p) return false;
 	Layer *l = doc_active_mut(s->doc);
-	if (!l || l->kind != LAYER_RASTER || doc_layer_locked_pixels(s->doc, s->doc->active)) return false;
+	if (!l || !doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, false)) return false;
 	Rect dm = op_hdr_toning(s->doc, p);
 	if (rect_is_empty(dm)) return false;
 	session_refresh_layer_fx(s, l);
@@ -716,7 +716,7 @@ bool session_tone_hdr_toning(Session *s, const HdrToningParams *p) {
 bool session_tone_match_color(Session *s, const MatchColorParams *p) {
 	if (!s || !s->doc || !p) return false;
 	Layer *l = doc_active_mut(s->doc);
-	if (!l || l->kind != LAYER_RASTER || doc_layer_locked_pixels(s->doc, s->doc->active)) return false;
+	if (!l || !doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, false)) return false;
 	Rect dm = op_match_color(s->doc, l, p);
 	if (rect_is_empty(dm)) return false;
 	session_refresh_layer_fx(s, l);
@@ -728,7 +728,7 @@ bool session_tone_match_color(Session *s, const MatchColorParams *p) {
 bool session_tone_replace_color(Session *s, const ReplaceColorParams *p) {
 	if (!s || !s->doc || !p) return false;
 	Layer *l = doc_active_mut(s->doc);
-	if (!l || l->kind != LAYER_RASTER || doc_layer_locked_pixels(s->doc, s->doc->active)) return false;
+	if (!l || !doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, false)) return false;
 	Rect dm = op_replace_color(s->doc, l, p);
 	if (rect_is_empty(dm)) return false;
 	session_refresh_layer_fx(s, l);
@@ -740,7 +740,7 @@ bool session_tone_replace_color(Session *s, const ReplaceColorParams *p) {
 bool session_tone_equalize(Session *s) {
 	if (!s || !s->doc) return false;
 	Layer *l = doc_active_mut(s->doc);
-	if (!l || l->kind != LAYER_RASTER || doc_layer_locked_pixels(s->doc, s->doc->active)) return false;
+	if (!l || !doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, false)) return false;
 	Rect dm = op_equalize(s->doc, l);
 	if (rect_is_empty(dm)) return false;
 	session_refresh_layer_fx(s, l);

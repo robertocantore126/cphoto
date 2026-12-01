@@ -422,16 +422,18 @@ void doc_remove_layer(Document *d, int index);
 void doc_move_layer(Document *d, int from, int to);
 void doc_unique_layer_name(const Document *d, const char *base, char *out, size_t cap);
 
-bool layer_pixels_locked(const Layer *l);
-bool layer_alpha_locked(const Layer *l);
-Locks doc_layer_effective_locks(const Document *d, int idx);
-bool doc_layer_locked_all(const Document *d, int idx);
-bool doc_layer_locked_pixels(const Document *d, int idx);
-bool doc_layer_locked_position(const Document *d, int idx);
-bool doc_layer_locked_transparent(const Document *d, int idx);
-bool doc_ptr_pixels_locked(const Document *d, const Layer *l);
+typedef enum {
+	LOCK_ACT_PAINT,
+	LOCK_ACT_MOVE,
+	LOCK_ACT_TRANSFORM,
+	LOCK_ACT_STYLE,
+	LOCK_ACT_DELETE,
+} LayerLockAction;
+
+bool doc_layer_can(const Document *d, int idx, LayerLockAction act, bool on_mask);
+bool doc_layer_alpha_locked(const Document *d, int idx);
+bool doc_ptr_can(const Document *d, const Layer *l, LayerLockAction act);
 bool doc_ptr_alpha_locked(const Document *d, const Layer *l);
-bool doc_layer_has_locked_descendant(const Document *d, int idx, bool check_pos, bool check_px, bool check_all);
 int doc_insert_above_active(Document *d, Layer *l); /* sets parent_id and preserves group span */
 
 int doc_add_channel(Document *d, const char *name, const Surface *src);

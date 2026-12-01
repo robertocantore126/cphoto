@@ -125,7 +125,7 @@ void app_layer_row_clicks(App *a, int i, Layer *l, Rect th, Rect mth, Rect nr) {
 		u->press_consumed = true;
 	}
 	if (!(a->rename_index == i && u->focus == uid("lp.rename", 0)) &&
-		u->dbl && !u->press_consumed && (ui_hover(u, nr) || ui_hover(u, th)) && !l->is_background && !doc_layer_locked_all(s->doc, i)) {
+		u->dbl && !u->press_consumed && (ui_hover(u, nr) || ui_hover(u, th)) && !l->is_background && doc_layer_can(s->doc, i, LOCK_ACT_STYLE, false)) {
 		if (l->kind == LAYER_ADJUSTMENT && ui_hover(u, th)) {
 			layer_select(s, i);
 			a->show_props = true;
@@ -148,7 +148,7 @@ void app_fx_menu_button(App *a, Rect r) {
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
 	const Layer *al = d ? doc_active(d) : NULL;
-	bool en = layer_supports_fx(al) && !doc_layer_locked_all(d, d->active);
+	bool en = layer_supports_fx(al) && doc_layer_can(d, d->active, LOCK_ACT_STYLE, false);
 	uint32_t id = uid("lp.fx", 0);
 	bool open = u->popup.kind == POPUP_MENU && u->popup.owner == id;
 	bool hov = en && ui_hover(u, r);

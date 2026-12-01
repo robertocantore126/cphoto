@@ -246,7 +246,6 @@ bool session_convert_depth(Session *s, SampleType depth);
 typedef enum { TF_FREE, TF_SCALE, TF_ROTATE, TF_SKEW, TF_DISTORT, TF_PERSPECTIVE } TransformMode;
 
 bool engine_transform_can_start(const Session *s, char *err, size_t err_cap);
-bool engine_transform_layer_locked(const Document *d, int idx);
 void engine_warp_mask_preserve(Surface *sf, const Homography *h, InterpMode interp);
 Rect engine_transform_bounds(const Document *d, const Layer *l);
 void engine_transform_split_selected(const Surface *src, const Surface *sel, Surface *lifted, Surface *rest);

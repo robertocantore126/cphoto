@@ -72,7 +72,7 @@ static bool copy_to_clipboard(Session *s, bool merged) {
 }
 
 bool cmd_can_copy(Session *s) { return s->doc && !s->dragging && (!s->doc->has_selection || !rect_is_empty(sel_bounds(s->doc))); }
-bool cmd_can_cut(Session *s) { return cmd_can_copy(s) && !doc_layer_locked_pixels(s->doc, s->doc->active); }
+bool cmd_can_cut(Session *s) { return cmd_can_copy(s) && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, false); }
 bool cmd_can_paste(Session *s) { return !s->dragging && plat_clipboard_has_image(); }
 
 void cmd_copy(Session *s) { copy_to_clipboard(s, false); }

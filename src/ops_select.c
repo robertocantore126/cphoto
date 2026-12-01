@@ -616,7 +616,7 @@ Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, Sel
 }
 
 Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
-	if (!d || !l || !d->has_selection || doc_ptr_pixels_locked(d, l) || width <= 0.0f) return rect_make(0, 0, 0, 0);
+	if (!d || !l || !d->has_selection || !doc_ptr_can(d, l, LOCK_ACT_PAINT) || width <= 0.0f) return rect_make(0, 0, 0, 0);
 	/* CPHOTO_EDIT_OPS always on */
 	int pad = (int)ceilf(width) + 3;
 	Rect r = sel_work_rect(d, pad);

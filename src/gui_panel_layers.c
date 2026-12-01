@@ -201,9 +201,9 @@ static void handle_fx_badge_drop(App *a, int dst) {
 	int src = a->fx_drag_src;
 	a->fx_drag_src = -1;
 	if (!d || src < 0 || src >= d->nlayers || dst < 0 || dst >= d->nlayers || src == dst) return;
-	if (doc_layer_locked_all(d, dst)) return;
+	if (!doc_layer_can(d, dst, LOCK_ACT_STYLE, false)) return;
 	bool copy = (a->ui.mods & KMOD_ALT) != 0;
-	if (!copy && doc_layer_locked_all(d, src)) return;
+	if (!copy && !doc_layer_can(d, src, LOCK_ACT_STYLE, false)) return;
 	if (!layer_supports_fx(d->layers[dst]) || !d->layers[src]->fx || d->layers[src]->fx->n <= 0) return;
 	Layer *dl = doc_layer_mut(d, dst);
 	layer_fx_assign(dl, d->layers[src]->fx);
@@ -260,7 +260,7 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	if (sel) fill_rect(&u->fb, row, u->t.row_selected);
 	else if (hov) fill_rect(&u->fb, row, u->t.hover);
 	if (a->fx_drag_src >= 0 && hov && i != a->fx_drag_src &&
-		layer_supports_fx(l) && !doc_layer_locked_all(d, i)) {
+		layer_supports_fx(l) && doc_layer_can(d, i, LOCK_ACT_STYLE, false)) {
 		stroke_rrect(&u->fb, row, 0, 1.5f, u->t.accent);
 		if (u->released) handle_fx_badge_drop(a, i);
 	}
@@ -338,7 +338,7 @@ static void layers_drag(App *a, Rect list, int rh, int srh) {
 				int i = d->nlayers - 1 - k;
 				if (!layer_row_visible(a, d, i)) continue;
 				if (d->layers[i]->kind == LAYER_GROUP && u->my >= ry + rh / 4 && u->my <= ry + (rh * 3) / 4) {
-					bool ok = i != a->drag_layer && !doc_layer_locked_all(d, i) &&
+					bool ok = i != a->drag_layer && doc_layer_can(d, i, LOCK_ACT_STYLE, false) &&
 						!doc_is_descendant(d, i, d->layers[a->drag_layer]->id) && (!multi || !layer_in_move_set(d, i));
 					if (ok) {
 						a->drag_into_group = i;
@@ -409,7 +409,7 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 	Session *s = &a->s;
 	Document *d = s->doc;
 	const Layer *al = doc_active(d);
-	bool locked_all = doc_layer_locked_all(d, d->active);
+	bool locked_all = !doc_layer_can(d, d->active, LOCK_ACT_STYLE, false);
 	int y = body.y0 + pad;
 	ui_disabled_push(u, locked_all);
 	Rect bm = rect_xywh(body.x0 + pad, y, S(u, 140), fh);

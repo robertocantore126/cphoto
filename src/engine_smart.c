@@ -177,7 +177,7 @@ bool layer_convert_to_smart(Session *s, int idx) {
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind == LAYER_SMART || (l->kind != LAYER_RASTER && l->kind != LAYER_FILL && l->kind != LAYER_TEXT && l->kind != LAYER_SHAPE)) return false;
-	if (l->locks.all || doc_layer_locked_all(d, idx)) return false;
+	if (!doc_layer_can(d, idx, LOCK_ACT_STYLE, false)) return false;
 	engine_bake_offset(d, l);
 	Rect old_b = layer_tile_bounds(l);
 	if (!doc_layer_init_smart(d, l)) return false;
@@ -199,7 +199,7 @@ bool layer_new_smart_via_copy(Session *s, int idx) {
 	int ins = idx + 1;
 	while (copy.parent_id != 0) {
 		int pg = doc_find_layer_by_id(d, copy.parent_id);
-		if (pg < 0 || !doc_layer_locked_all(d, pg)) break;
+		if (pg < 0 || doc_layer_can(d, pg, LOCK_ACT_STYLE, false)) break;
 		ins = pg + 1;
 		copy.parent_id = d->layers[pg]->parent_id;
 	}
@@ -215,7 +215,7 @@ bool layer_smart_reset_transform(Session *s, int idx) {
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
-	if (l->kind != LAYER_SMART || !l->smart || doc_layer_locked_position(d, idx)) return false;
+	if (l->kind != LAYER_SMART || !l->smart || !doc_layer_can(d, idx, LOCK_ACT_MOVE, false)) return false;
 	engine_bake_offset(d, l);
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);

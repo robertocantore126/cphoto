@@ -69,24 +69,6 @@ static int filter_kind_from_id(const char *id) {
 
 static bool filter_target_rect(const App *a, FilterKind k, Rect *out_r, bool *out_masked) {
 	return engine_filter_target_rect(&a->s, k, out_r, out_masked);
-	const Document *d = a->s.doc;
-	const Layer *l = d ? doc_active((Document *)d) : NULL;
-	if (!d || !l) return false;
-	bool masked = session_paints_mask(&a->s, l);
-	bool is_smart = !masked && l->kind == LAYER_SMART;
-	if (!l->visible || !doc_layer_ancestors_visible(d, d->active) ||
-		(masked ? doc_layer_locked_all(d, d->active) : (!is_smart && doc_layer_locked_pixels(d, d->active))) ||
-		(is_smart && doc_layer_locked_all(d, d->active))) return false;
-	if (!masked && l->kind != LAYER_RASTER && !is_smart) return false;
-	const Surface *sf = masked ? &l->mask : &l->pixels;
-	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
-	Rect extent = (masked || gen) ? doc_bounds(d) : surface_tile_bounds(sf);
-	Rect r = d->has_selection ? sel_bounds(d) : extent;
-	r = rect_isect(r, rect_isect(extent, doc_bounds(d)));
-	if (rect_is_empty(r)) return false;
-	*out_r = r;
-	*out_masked = masked;
-	return true;
 }
 
 static void snap_free(App *a) {
