@@ -73,6 +73,44 @@ Commit: **View: 200 %, Fit Layers, pixel grid, Extras and screen modes**
 - **1.3 `view.show.layerEdges`**: cphoto draws no layer edges today; a new overlay is needed.
 - M2, M3, M4, M5: not started.
 
+## M4.1 — Photo filters wired (commit `f1e58b1`)
+
+`filter.cameraRaw`, `filter.lensCorrection`, `filter.stylize.wind` and `filter.other.hsbHsl`
+were dead rows over code that already existed in `src/filters_photo.c`.
+
+- `filters.h` now declares the four entry points; `filter_camera_raw10` passes the ten Camera Raw
+  values in order, so `CameraRawParams` stays private to `filters_photo.c` (and to its test).
+- `filters_ex.c`: the four kinds get a name, defaults (Camera Raw all zero = untouched image),
+  and an apply branch. Lens Correction and Wind are `filter_ex_needs_full` (radial about the
+  layer centre, and a horizontal read that would show a seam at a band edge); Camera Raw and
+  HSB/HSL are per pixel.
+- `gui_dlg_filter_ex.c`: the four ids map to their kinds, Camera Raw gets ten sliders in
+  Photoshop's order, Lens Correction two, Wind strength and direction, HSB/HSL one dropdown.
+
+Not verified on screen: the sliders, the live preview and the result of each filter.
+
+## M2.4 / M3.6 — a few document commands (same commit series)
+
+- `type.updateAllTextLayers`: rebuilds every text layer, one history step.
+- `file.saveACopy`: writes a chosen file and keeps the document's path, name and dirty flag.
+- `file.closeAll`: closes the one document cphoto has (it opens one at a time).
+- `file.revert`: asks the unsaved-changes prompt first (Save keeps the file, then reopens it),
+  then reads the file again. Reopening replaces the history, so Undo does **not** bring the
+  edits back — that is how `session_open_path` works.
+- `layer.renameLayer`: starts the rename the Layers panel already has on the active row.
+- `file.closeOthers` stays dead: one document is open at a time, so the row would do nothing.
+
+Menu coverage: dead rows 353 → 344.
+
+## Not done (M2, most of M3, M4.2–M4.4, M5)
+
+The rest is not started and every one of those rows is still dead: point vs paragraph text, text
+to vectors, Warp Text, Lorem Ipsum, text orientation, Find and Replace; Place Embedded/Linked,
+stack modes, Combine Shapes, lock/defringe/matte commands, export-as commands, Duplicate;
+Oil Paint, Diffuse, Extrude, Tiles, Trace Contour; the Blur Gallery and Lighting Effects; and
+content-aware fill and the Remove tool. They need new behaviour (canvas overlays, `.pcc 20`
+fields, geometry booleans, ports from PhotoCraft), not wiring, and each is large.
+
 ## Switches and data
 
 - No new environment switch: every new id is a purely new command, so none is needed.

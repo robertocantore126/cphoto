@@ -51,6 +51,7 @@ static const char *const APP_COMMANDS[] = {
 	"view.snapTo.guides", "view.snapTo.grid", "view.snapTo.documentBounds", "view.snapTo.all", "view.clearGuides",
 	"view.twoHundredPercent", "view.fitLayersOnScreen", "view.show.pixelGrid", "view.show.selectionEdges",
 	"view.extras", "view.screenMode.standard", "view.screenMode.fullScreenWithMenuBar", "view.screenMode.fullScreen",
+	"layer.renameLayer",
 };
 
 /* Catalogue id -> cphoto id, where the two spell the same command differently. */

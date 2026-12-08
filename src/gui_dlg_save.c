@@ -41,5 +41,6 @@ void gui_dlg_save_prompt(App *a) {
 	else if (act == 2) cmd_run(&self->s, "file.open");
 	else if (act == 3) cmd_run(&self->s, "file.close");
 	else if (act == 4) PostMessageW(self->hwnd, WM_CLOSE, 0, 0);
+	else if (act == 5) cmd_run(&self->s, "file.revert");
 	(void)action;
 }

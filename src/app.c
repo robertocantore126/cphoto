@@ -567,6 +567,10 @@ void app_command(App *a, const char *raw) {
 		gui_filter_handle_command(a, id);
 	}
 	else if (!strcmp(id, "file.new")) { if (ask_save(a, 1)) { a->dialog = DLG_NEW; a->dlg_readonly = false; a->ui.focus = 0; } }
+	else if (!strcmp(id, "file.revert")) {
+		/* Photoshop asks first: Save keeps the file and then reverts to it */
+		if (a->s.doc && ask_save(a, 5)) cmd_run(s, "file.revert");
+	}
 	else if (!strcmp(id, "file.open") || !strcmp(id, "file.close")) {
 		if (ask_save(a, !strcmp(id, "file.open") ? 2 : 3)) {
 			uint64_t before = s->doc ? s->doc->id : 0;

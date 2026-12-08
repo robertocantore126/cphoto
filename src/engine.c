@@ -1474,6 +1474,43 @@ static void c_export(Session *s) {
 	if (dot) *dot = 0;
 	if (s->sv.pick_save_path && s->sv.pick_save_path(s->sv.app, p, 520, name, true)) session_save_path(s, p);
 }
+/* File > Save a Copy: writes the file and keeps the document's own path, name and dirty flag. */
+static void c_save_a_copy(Session *s) {
+	wchar_t p[520];
+	char name[260], err[256];
+	snprintf(name, sizeof name, "%s", s->doc->name);
+	char *dot = strrchr(name, '.');
+	if (dot) *dot = 0;
+	if (!s->sv.pick_save_path || !s->sv.pick_save_path(s->sv.app, p, 520, name, false)) return;
+	cache_async_wait(&s->cache);
+	doc_detach_lazy(s->doc);
+	for (int i = 0; i < s->nhist; i++) doc_detach_lazy(&s->hist[i].doc);
+	if (!io_save(s->doc, p, s->jpeg_quality, err, sizeof err)) {
+		if (s->sv.message) s->sv.message(s->sv.app, "Save a Copy", err);
+		return;
+	}
+	status(s, "%s", "Saved a copy");
+}
+
+/* File > Revert: reads the file again, so the edits are gone (the shell asks first). */
+static void c_revert(Session *s) {
+	if (!s->doc->path[0] || !io_is_native(s->doc->path)) { status(s, "%s", "Revert needs a document saved to a file"); return; }
+	if (!session_open_path(s, s->doc->path)) status(s, "%s", "Could not reopen the file");
+}
+
+/* Type > Update All Text Layers: rebuilds every text layer's pixels from its runs. */
+static void c_update_all_text(Session *s) {
+	int n = 0;
+	for (int i = 0; i < s->doc->nlayers; i++) {
+		Layer *l = doc_layer_mut(s->doc, i);
+		if (l->kind == LAYER_TEXT && l->text) { layer_text_rebuild(s, l); n++; }
+	}
+	if (!n) { status(s, "%s", "No text layers to update"); return; }
+	session_invalidate(s, doc_bounds(s->doc));
+	session_refresh_layer_fx(s, doc_active_mut(s->doc));
+	history_push(s, "Update All Text Layers");
+}
+
 static void c_close(Session *s) { session_close_document(s); }
 static void c_undo(Session *s) { history_undo(s); }
 static void c_redo(Session *s) { history_redo(s); }
@@ -1825,6 +1862,9 @@ const Command COMMANDS[] = {
 	{ "file.new", "New...", "Ctrl+N", c_new, always },
 	{ "file.open", "Open...", "Ctrl+O", c_open, always },
 	{ "file.close", "Close", "Ctrl+W", c_close, has_doc },
+	{ "file.closeAll", "Close All", "Ctrl+Alt+W", c_close, has_doc },
+	{ "file.saveACopy", "Save a Copy...", "Ctrl+Alt+S", c_save_a_copy, has_doc },
+	{ "file.revert", "Revert", "F12", c_revert, has_doc },
 	{ "file.save", "Save", "Ctrl+S", c_save, has_doc },
 	{ "file.saveAs", "Save As...", "Shift+Ctrl+S", c_save_as, has_doc },
 	{ "file.export", "Export As PNG/JPEG...", "Alt+Shift+Ctrl+W", c_export, has_doc },
@@ -1843,6 +1883,7 @@ const Command COMMANDS[] = {
 	{ "image.flipCanvasHorizontal", "Flip Canvas Horizontal", "", c_flip_h, has_doc },
 	{ "image.flipCanvasVertical", "Flip Canvas Vertical", "", c_flip_v, has_doc },
 	{ "layer.new", "New Layer", "Shift+Ctrl+N", c_layer_new, has_doc },
+	{ "type.updateAllTextLayers", "Update All Text Layers", "", c_update_all_text, has_doc },
 	{ "layer.duplicate", "Duplicate Layer", "Ctrl+J", c_layer_dup, has_doc },
 	{ "layer.delete", "Delete Layer", "", c_layer_delete, many_layers },
 	{ "layer.fromBackground", "Layer from Background", "", c_from_bg, active_is_bg },

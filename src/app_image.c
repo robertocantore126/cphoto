@@ -324,6 +324,16 @@ bool app_extra_command(App *a, const char *id) {
 	if (app_smart_command(a, id)) return true;
 	if (app_guides_command(a, id)) return true;
 	if (app_view_command(a, id)) return true;
+	if (!strcmp(id, "layer.renameLayer")) {
+		/* starts the rename the Layers panel already has on the active row */
+		Document *d = a->s.doc;
+		if (d && d->active >= 0 && d->active < d->nlayers) {
+			a->show_layers = true;
+			a->rename_index = d->active;
+			a->ui.focus = uid("lp.rename", 0);
+		}
+		return true;
+	}
 	if (!strcmp(id, "edit.keyboardShortcuts")) { app_shortcuts_open(a); return true; }
 	if (!strncmp(id, "edit.preferences.", 17)) {
 		int tab = !strcmp(id, "edit.preferences.interface") ? 1 : (!strcmp(id, "edit.preferences.performance") ? 2 : 0);
