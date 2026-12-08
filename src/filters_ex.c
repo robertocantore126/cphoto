@@ -77,6 +77,8 @@ const char *filter_ex_name(FilterKind k) {
 	case FILTER_MAXIMUM: return "Maximum";
 	case FILTER_OFFSET: return "Offset";
 	case FILTER_CUSTOM: return "Custom";
+	case FILTER_DEINTERLACE: return "De-Interlace";
+	case FILTER_NTSC: return "NTSC Colors";
 	default: return filter_name(k);
 	}
 }
@@ -87,7 +89,7 @@ bool filter_ex_has_dialog(FilterKind k) {
 	case FILTER_SHARPEN: case FILTER_SHARPEN_MORE: case FILTER_SHARPEN_EDGES:
 	case FILTER_DESPECKLE: case FILTER_FACET: case FILTER_FRAGMENT:
 	case FILTER_CLOUDS: case FILTER_DIFF_CLOUDS:
-	case FILTER_FIND_EDGES: case FILTER_SOLARIZE:
+	case FILTER_FIND_EDGES: case FILTER_SOLARIZE: case FILTER_NTSC:
 		return false;
 	default:
 		return true;
@@ -126,6 +128,7 @@ int filter_ex_halo(const FilterExParams *p) {
 	case FILTER_EMBOSS: return fex_clampi((int)ceilf(p->distance) + 1, 1, 32);
 	case FILTER_REDUCE_NOISE: return 34;
 	case FILTER_CUSTOM: return 2;
+	case FILTER_DEINTERLACE: return 1;
 	default: return 0;
 	}
 }
@@ -167,6 +170,7 @@ void filter_ex_defaults(FilterKind k, FilterExParams *p) {
 	case FILTER_HIGH_PASS: p->base.radius = 10.0f; break;
 	case FILTER_MINIMUM: case FILTER_MAXIMUM: p->base.radius = 2.0f; break;
 	case FILTER_OFFSET: p->dx = 32.0f; p->dy = 32.0f; break;
+	case FILTER_DEINTERLACE: p->mode = 0; p->quality = 1; break; /* Photoshop: odd fields, by interpolation */
 	case FILTER_CUSTOM:
 		memset(p->kernel, 0, sizeof p->kernel);
 		p->kernel[7] = -1.0f; p->kernel[11] = -1.0f; p->kernel[12] = 5.0f; p->kernel[13] = -1.0f; p->kernel[17] = -1.0f;

@@ -286,6 +286,11 @@ static void compute_tile_meta_generic(const Surface *s, const uint8_t *px, TileM
 	int bpp = pf_bpp(s->fmt);
 	bool uniform = true;
 	int dx0 = TILE_SIZE, dy0 = TILE_SIZE, dx1 = -1, dy1 = -1;
+	int zx0 = TILE_SIZE, zy0 = TILE_SIZE, zx1 = -1, zy1 = -1;
+	/* With a transparent default, covered means alpha > 0: a clear pixel that stores a colour
+	 * differs from the default bytes but covers nothing (resample bounds, #10639). */
+	int ac = pf_channels(s->fmt) - 1;
+	bool def_trans = s->fmt.alpha && s->def[ac] <= 0.0f;
 	for (int y = 0; y < TILE_SIZE; y++) {
 		const uint8_t *row = px + (size_t)y * TILE_SIZE * bpp;
 		for (int x = 0; x < TILE_SIZE; x++) {
@@ -296,15 +301,20 @@ static void compute_tile_meta_generic(const Surface *s, const uint8_t *px, TileM
 				if (x > dx1) dx1 = x;
 				if (y < dy0) dy0 = y;
 				if (y > dy1) dy1 = y;
+				if (def_trans && read_sample(p, s->fmt.sample, (size_t)ac) > 0.0f) {
+					if (x < zx0) zx0 = x;
+					if (x > zx1) zx1 = x;
+					if (y < zy0) zy0 = y;
+					if (y > zy1) zy1 = y;
+				}
 			}
 		}
 	}
 	m->nd_x0 = dx1 >= dx0 ? (uint16_t)dx0 : 0; m->nd_x1 = dx1 >= dx0 ? (uint16_t)(dx1 + 1) : 0;
 	m->nd_y0 = dy1 >= dy0 ? (uint16_t)dy0 : 0; m->nd_y1 = dy1 >= dy0 ? (uint16_t)(dy1 + 1) : 0;
-	/* For generic formats with transparent default, non-default == non-transparent; else full tile. */
-	bool def_trans = s->fmt.alpha && s->def[pf_channels(s->fmt) - 1] <= 0.0f;
 	if (def_trans) {
-		m->nz_x0 = m->nd_x0; m->nz_x1 = m->nd_x1; m->nz_y0 = m->nd_y0; m->nz_y1 = m->nd_y1;
+		m->nz_x0 = zx1 >= zx0 ? (uint16_t)zx0 : 0; m->nz_x1 = zx1 >= zx0 ? (uint16_t)(zx1 + 1) : 0;
+		m->nz_y0 = zy1 >= zy0 ? (uint16_t)zy0 : 0; m->nz_y1 = zy1 >= zy0 ? (uint16_t)(zy1 + 1) : 0;
 	} else {
 		m->nz_x0 = 0; m->nz_y0 = 0; m->nz_x1 = TILE_SIZE; m->nz_y1 = TILE_SIZE;
 	}

@@ -435,6 +435,63 @@ static void render_lens_flare(const FilterExParams *p, const FilterPass *f, int 
 	}
 }
 
+/* Filter > Video (ported from PhotoCraft crates/algo/src/video.rs). De-Interlace removes one field
+ * (odd = lines 1, 3, 5... counted from the bounds' top) and rebuilds it from the kept lines around
+ * it, by duplication or premultiplied interpolation. */
+static void video_deinterlace(const FilterExParams *p, const FilterPass *f, int by0, int bh, int y0, int y1) {
+	bool eliminate_even = p->mode == 1, interpolate = p->quality == 1;
+	for (int y = y0; y < y1; y++) {
+		int yd = f->y0 + y;
+		memcpy(f->out + (size_t)y * f->w * 4, f->in + (size_t)y * f->w * 4, (size_t)f->w * 4 * sizeof(float));
+		if (yd < by0 || yd >= by0 + bh) continue;
+		bool odd_line = (yd - by0) % 2 == 0;
+		if (odd_line == eliminate_even) continue;
+		bool up = yd > by0 && y > 0, dn = yd + 1 < by0 + bh && y + 1 < f->h;
+		int rows[2], cnt = 0;
+		if (interpolate && up && dn) { rows[0] = y - 1; rows[1] = y + 1; cnt = 2; }
+		else if (up) { rows[0] = y - 1; cnt = 1; }
+		else if (dn) { rows[0] = y + 1; cnt = 1; }
+		if (cnt == 0) continue;
+		for (int x = 0; x < f->w; x++) {
+			float acc[4] = { 0, 0, 0, 0 };
+			for (int r = 0; r < cnt; r++) {
+				const float *s = f->in + ((size_t)rows[r] * f->w + x) * 4;
+				for (int c = 0; c < 3; c++) acc[c] += s[c] * s[3] / (float)cnt;
+				acc[3] += s[3] / (float)cnt;
+			}
+			float *d = f->out + ((size_t)y * f->w + x) * 4;
+			for (int c = 0; c < 3; c++) d[c] = acc[3] > 0.0f ? acc[c] / acc[3] : 0.0f;
+			d[3] = acc[3];
+		}
+	}
+}
+
+/* NTSC Colors: scales chroma (in YIQ) so the composite signal Y +- C stays within broadcast limits
+ * (-20..120 IRE over the 7.5..100 IRE luma range); hue and luma are kept. */
+static void video_ntsc(const FilterPass *f, int y0, int y1) {
+	const float hi_lim = (120.0f - 7.5f) / 92.5f, lo_lim = (-20.0f - 7.5f) / 92.5f;
+	for (int y = y0; y < y1; y++) {
+		for (int x = 0; x < f->w; x++) {
+			size_t i = ((size_t)y * f->w + x) * 4;
+			const float *s = f->in + i;
+			float *d = f->out + i;
+			memcpy(d, s, 4 * sizeof(float));
+			float yy = 0.299f * s[0] + 0.587f * s[1] + 0.114f * s[2];
+			float ii = 0.595716f * s[0] - 0.274453f * s[1] - 0.321263f * s[2];
+			float qq = 0.211456f * s[0] - 0.522591f * s[1] + 0.311135f * s[2];
+			float chroma = sqrtf(ii * ii + qq * qq), k = 1.0f;
+			if (chroma <= 1e-7f) continue;
+			if (yy + chroma > hi_lim) k = fminf(k, fmaxf((hi_lim - yy) / chroma, 0.0f));
+			if (yy - chroma < lo_lim) k = fminf(k, fmaxf((yy - lo_lim) / chroma, 0.0f));
+			if (k >= 1.0f) continue;
+			ii *= k; qq *= k;
+			d[0] = yy + 0.9563f * ii + 0.6210f * qq;
+			d[1] = yy - 0.2721f * ii - 0.6474f * qq;
+			d[2] = yy - 1.1070f * ii + 1.7046f * qq;
+		}
+	}
+}
+
 static void stylize_and_other(const FilterExParams *p, const FilterPass *f, int y0, int y1) {
 	FilterKind k = p->base.kind;
 	if (k == FILTER_SOLARIZE) {
@@ -548,6 +605,8 @@ static void distort_row_worker(void *ctx, int y0, int y1) {
 	case FILTER_CLOUDS: case FILTER_DIFF_CLOUDS: case FILTER_FIBERS:
 		render_clouds_or_fibers(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
 	case FILTER_LENS_FLARE: render_lens_flare(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
+	case FILTER_DEINTERLACE: video_deinterlace(p, f, j->by0, j->bh, y0, y1); break;
+	case FILTER_NTSC: video_ntsc(f, y0, y1); break;
 	default: stylize_and_other(p, f, y0, y1); break;
 	}
 }

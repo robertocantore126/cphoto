@@ -60,6 +60,8 @@ static int filter_kind_from_id(const char *id) {
 		{ "filter.other.maximum", FILTER_MAXIMUM },
 		{ "filter.other.offset", FILTER_OFFSET },
 		{ "filter.other.custom", FILTER_CUSTOM },
+		{ "filter.video.deInterlace", FILTER_DEINTERLACE },
+		{ "filter.video.ntscColors", FILTER_NTSC },
 	};
 	const char *real = gui_alias(id);
 	for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
@@ -347,6 +349,10 @@ static bool draw_filter_controls(App *a, Rect c, int *y, FilterExParams *p) {
 		if (row_num(a, c, y, "Horizontal:", uid("fe.ofx", 0), &p->dx, -2000.0f, 2000.0f, 1.0f, "px", 0)) ch = true;
 		if (row_num(a, c, y, "Vertical:", uid("fe.ofy", 0), &p->dy, -2000.0f, 2000.0f, 1.0f, "px", 0)) ch = true;
 		if (ui_dropdown(u, uid("fe.ofe", 0), gui_dialog_field(a, c, y, "Undefined:", S(u, 160)), e_names, 3, &p->edge, NULL)) ch = true;
+	} else if (k == FILTER_DEINTERLACE) {
+		static const char *fields[2] = { "Odd Fields", "Even Fields" }, *by[2] = { "Duplication", "Interpolation" };
+		if (ui_dropdown(u, uid("fe.dif", 0), gui_dialog_field(a, c, y, "Eliminate:", S(u, 140)), fields, 2, &p->mode, NULL)) ch = true;
+		if (ui_dropdown(u, uid("fe.dib", 0), gui_dialog_field(a, c, y, "Create New Fields by:", S(u, 140)), by, 2, &p->quality, NULL)) ch = true;
 	} else if (k == FILTER_CUSTOM) {
 		for (int kr = 0; kr < 5; kr++) {
 			Rect row = gui_dialog_row(a, c, y, S(u, 24));
