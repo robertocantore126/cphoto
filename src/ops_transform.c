@@ -405,8 +405,19 @@ static void warp_tile_worker(void *ctx, int idx) {
 				crop_samples += plan.samples;
 				if (crop_samples > (1u << 26)) { xfree(px); xfree(outp); return; }
 				op_crop_bilinear_sample(&plan, j->src, foot, px, dense, n, a, acc);
-			} else {
+			} else if (dense) {
 				warp_sample_direct(j, foot, px, fw, u, v, foot_u, foot_v, acc);
+			} else {
+				/* no dense copy of a huge footprint (bilinear only): read the 2x2 the sample needs */
+				int ix = (int)floor(u), iy = (int)floor(v);
+				Rect nb = rect_isect(rect_make(ix, iy, ix + 2, iy + 2), foot);
+				float nbpx[4 * MAX_CHANNELS];
+				if (!rect_is_empty(nb)) {
+					surface_read_region(j->src, nb, nbpx);
+					for (int i = 0; i < rect_w(nb) * rect_h(nb); i++)
+						for (int c = 0; c < a; c++) nbpx[i * n + c] *= nbpx[i * n + a];
+					warp_sample_direct(j, nb, nbpx, rect_w(nb), u, v, foot_u, foot_v, acc);
+				}
 			}
 			double al = acc[a] < 0.0 ? 0.0 : acc[a] > 1.0 ? 1.0 : acc[a];
 			if (al <= 1e-6) continue;

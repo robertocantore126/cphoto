@@ -273,6 +273,12 @@ bool engine_perspective_crop(Session *s, const double corners[4][2], double opt_
 	double aff[6];
 	nearest_affine(corners, (double)nw, (double)nh, aff);
 	transform_paths_affine(d, aff);
+	for (int i = 0; i < d->nchannels; i++) { /* saved channels follow the pixels */
+		Surface wc;
+		warp_gray_clipped(&d->channels[i].data, &map, interp, clip, &wc);
+		surface_free(&d->channels[i].data);
+		d->channels[i].data = wc;
+	}
 	sel_none(d);
 	s->sel_changed = true;
 	d->w = nw;

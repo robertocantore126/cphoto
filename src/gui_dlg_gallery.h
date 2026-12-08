@@ -13,6 +13,8 @@ typedef struct {
 	bool active, dirty, fit_mode, panning;
 	GalleryStack stack, orig_stack;
 	int sel_idx;
+	float stack_scroll; /* the Effect Layers list, px */
+	int stack_shown_sel; /* the selection last scrolled into view */
 	bool cat_open[FG_CAT_COUNT];
 	float zoom, pan_x, pan_y;
 	int pan_start_mx, pan_start_my;

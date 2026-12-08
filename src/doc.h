@@ -95,8 +95,8 @@ typedef struct {
 	int nc, na;
 	float cat[FX_MAX_STOPS], crgb[FX_MAX_STOPS][3];
 	float aat[FX_MAX_STOPS], aalpha[FX_MAX_STOPS];
-	float cmid[FX_MAX_STOPS]; /* 0.13..0.87 (0 -> default 0.50) between color stop i and i+1 */
-	float amid[FX_MAX_STOPS]; /* 0.13..0.87 (0 -> default 0.50) between opacity stop i and i+1 */
+	float cmid[FX_MAX_STOPS]; /* 0.05..0.95, Photoshop's range (0 -> default 0.50) between color stop i and i+1 */
+	float amid[FX_MAX_STOPS]; /* 0.05..0.95, Photoshop's range (0 -> default 0.50) between opacity stop i and i+1 */
 	uint8_t ckind[FX_MAX_STOPS]; /* GRAD_STOP_USER / FG / BG */
 	int style;
 	int method;               /* GradMethod: 0=Classic sRGB, 1=Perceptual/Oklab, 2=Linear */

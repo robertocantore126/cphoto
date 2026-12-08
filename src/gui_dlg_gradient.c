@@ -252,6 +252,16 @@ static void ge_presets_section(App *a, Rect inner, int *y) {
 		}
 	}
 	*y += rows * (ch + gap) + S(u, 4);
+	int pages = (cnt + 11) / 12;
+	if (pages > 1) { /* more than one page of 12: step through them */
+		int bs = S(u, 22);
+		if (ui_icon_button(u, uid("ge.pgp", 0), rect_xywh(inner.x0, *y, bs, bs), "chevron-left", false, g_ge.page > 0)) g_ge.page--;
+		if (ui_icon_button(u, uid("ge.pgn", 0), rect_xywh(inner.x0 + bs + S(u, 4), *y, bs, bs), "chevron-right", false, g_ge.page + 1 < pages)) g_ge.page++;
+		char pl[32];
+		snprintf(pl, sizeof pl, "Page %d of %d", g_ge.page + 1, pages);
+		draw_text(&u->fb, rect_xywh(inner.x0 + 2 * bs + S(u, 12), *y, S(u, 120), bs), pl, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+		*y += bs + S(u, 4);
+	}
 }
 
 static bool ge_handle_strip(App *a, Rect top_tr, Rect ramp, Rect bot_tr) {
@@ -359,6 +369,10 @@ static bool ge_handle_strip(App *a, Rect top_tr, Rect ramp, Rect bot_tr) {
 static bool ge_strip_keys(Ui *u) {
 	if (u->focus != 0) return false;
 	FxGradient *g = &g_ge.work;
+	/* the gradient can be replaced (restore, reopen) under a selected stop: keep it in range */
+	int lim = g_ge.sel_kind == 0 ? g->nc : g_ge.sel_kind == 1 ? g->na : g_ge.sel_kind == 2 ? g->nc - 1 : g->na - 1;
+	if (g_ge.sel_idx >= lim) g_ge.sel_idx = imax(0, lim - 1);
+	if (g_ge.sel_idx < 0) g_ge.sel_idx = 0;
 	if ((ui_key(u, VK_DELETE) || ui_key(u, VK_BACK)) && (g_ge.sel_kind == 0 || g_ge.sel_kind == 1)) {
 		if (g_ge.sel_kind == 0 && g->nc > 2) { g_ge.sel_idx = op_gradient_del_color_stop(g, g_ge.sel_idx); return true; }
 		if (g_ge.sel_kind == 1 && g->na > 2) { g_ge.sel_idx = op_gradient_del_alpha_stop(g, g_ge.sel_idx); return true; }

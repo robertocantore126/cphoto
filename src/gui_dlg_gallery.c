@@ -141,6 +141,8 @@ static void init_dialog_session(App *a, const GalleryStack *initial, int smart_l
 	g_gal.panning = false;
 	g_gal.smart_layer = smart_layer;
 	g_gal.smart_idx = smart_idx;
+	g_gal.stack_scroll = 0.0f;
+	g_gal.stack_shown_sel = -1;
 	g_gal.masked = masked;
 	g_gal.target_rect = r;
 	g_gal.doc_rect = doc_bounds(d);
@@ -225,6 +227,10 @@ void gui_gallery_commit(App *a) {
 	if (any) {
 		char err[256] = {0};
 		bool ok = true;
+		const Layer *al = doc_active(a->s.doc);
+		bool smart = g_gal.smart_layer >= 0 || (!g_gal.masked && al && al->kind == LAYER_SMART);
+		if (smart && g_gal.stack.n_effects > FG_SMART_MAX_EFFECTS && a->s.sv.message) /* fg_smart_pack keeps the first ones */
+			a->s.sv.message(a->s.sv.app, "cphoto", "A Smart Filter keeps up to 9 Filter Gallery effects: the ones after the 9th were not kept.");
 		if (g_gal.smart_layer >= 0 && g_gal.smart_idx >= 0) {
 			SmartGalleryBlob blob;
 			fg_smart_pack(&g_gal.stack, &blob);

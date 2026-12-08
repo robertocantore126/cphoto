@@ -339,6 +339,9 @@ void gui_panels_real_gradients(App *a, Rect body) {
 
 	int cy = body.y0 + pad - scroll;
 	prev_g = "";
+	/* rows scrolled past either edge are cut, and take clicks only where they are drawn */
+	Rect list = rect_make(body.x0, body.y0, body.x1, list_y1), outer_clip = u->fb.clip;
+	fb_set_clip(&u->fb, rect_isect(list, outer_clip));
 	for (int i = 0; i < n; i++) {
 		const GradPreset *p = grad_presets_get(i);
 		if (p && strcmp(p->group, prev_g) != 0) {
@@ -352,6 +355,7 @@ void gui_panels_real_gradients(App *a, Rect body) {
 		cy += rh;
 		if (row.y1 <= body.y0) continue;
 		if (row.y0 >= list_y1) break;
+		Rect hit = rect_isect(row, list);
 		if (ren_idx == i) {
 			bool comm = false;
 			ui_text_field(u, uid("gr.ren", i), row, ren_buf, (int)sizeof ren_buf, &comm);
@@ -362,13 +366,13 @@ void gui_panels_real_gradients(App *a, Rect body) {
 		FxGradient pg;
 		grad_presets_resolve(a, i, &pg);
 		grad_draw_ramp_rect(u, row, &pg, a->grad_preset == i);
-		if (p) ui_tip(u, ui_hover(u, row), uid("gr.tip", i), row, p->name);
-		if (u->rpressed && !u->press_consumed && rect_contains(row, u->mx, u->my) && p && !p->builtin) {
+		if (p) ui_tip(u, ui_hover(u, hit), uid("gr.tip", i), hit, p->name);
+		if (u->rpressed && !u->press_consumed && rect_contains(hit, u->mx, u->my) && p && !p->builtin) {
 			u->press_consumed = true;
 			ctx_idx = i;
 			ctx_r = rect_xywh(u->mx, u->my, S(u, 90), S(u, 48));
 		}
-		if (ui_clicked(u, uid("gr.p", i), row)) {
+		if (ui_clicked(u, uid("gr.p", i), hit)) {
 			double now = (double)plat_ticks() * 1000.0 / (double)plat_tick_freq();
 			if (last_idx == i && (now - last_ms) < 420.0) {
 				last_idx = -1;
@@ -381,6 +385,7 @@ void gui_panels_real_gradients(App *a, Rect body) {
 			}
 		}
 	}
+	fb_set_clip(&u->fb, outer_clip);
 	fill_rect(&u->fb, rect_make(body.x0, list_y1, body.x1, body.y1), u->t.dock);
 	Rect add_btn = rect_xywh(body.x0 + pad, body.y1 - S(u, 26), S(u, 24), S(u, 22));
 	if (ui_icon_button(u, uid("gr.add", 0), add_btn, "square-plus", false, n < GRAD_PRESET_MAX)) {

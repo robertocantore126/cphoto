@@ -407,6 +407,10 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 		op_pattern_generate((PatternKind)pk, NULL, fg, bg, &pt);
 	}
 	Rect grad_sb = c->sb;
+	/* Align with Layer off: Photoshop spans the gradient over the canvas, so it slides under a
+	 * moved layer instead of travelling with it */
+	if (grad && pat_fx && pat_fx->kind == FX_GRADIENT_OVERLAY && !pat_fx->grad.align && c->d)
+		grad_sb = rect_make(0, 0, c->d->w, c->d->h);
 	float glow_gain = 1.0f, in_w = 0.0f, out_w = 0.0f;
 	bool is_glow = pat_fx && (pat_fx->kind == FX_OUTER_GLOW || pat_fx->kind == FX_INNER_GLOW);
 	bool is_burst = grad && pat_fx && pat_fx->kind == FX_STROKE && grad->style == FX_GRAD_SHAPE_BURST && c->stroke_d && c->stroke_d->v;

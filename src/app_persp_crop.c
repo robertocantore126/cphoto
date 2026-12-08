@@ -49,6 +49,12 @@ void app_persp_crop_cancel(App *a) {
 	g_pc.drag = PCROP_DRAG_NONE;
 }
 
+static bool is_blank(const char *s) {
+	if (!s) return true;
+	while (*s && isspace((unsigned char)*s)) s++;
+	return !*s;
+}
+
 static bool parse_dim_px(const char *s, double dpi, double *out_px) {
 	if (!s) return false;
 	while (*s && isspace((unsigned char)*s)) s++;
@@ -83,8 +89,15 @@ bool app_persp_crop_commit(App *a) {
 	double opt_dpi = parse_res_dpi(g_pc.res_str, d);
 	double conv_dpi = opt_dpi > 0.0 ? opt_dpi : (d->dpi > 0.0f ? (double)d->dpi : 72.0);
 	double ow = 0.0, oh = 0.0;
-	parse_dim_px(g_pc.w_str, conv_dpi, &ow);
-	parse_dim_px(g_pc.h_str, conv_dpi, &oh);
+	/* blank = size from the quad; text that is not a positive size stops the crop and says so */
+	bool w_ok = parse_dim_px(g_pc.w_str, conv_dpi, &ow) || is_blank(g_pc.w_str);
+	bool h_ok = parse_dim_px(g_pc.h_str, conv_dpi, &oh) || is_blank(g_pc.h_str);
+	if (!w_ok || !h_ok) {
+		snprintf(a->s.status, sizeof a->s.status, "Perspective Crop: %s must be a positive size (px, in, cm or mm) or empty",
+			!w_ok ? "Width" : "Height");
+		if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", a->s.status);
+		return false;
+	}
 	char err[256] = { 0 };
 	if (!engine_perspective_crop(&a->s, g_pc.quad, ow, oh, (float)opt_dpi, INTERP_BICUBIC, err, sizeof err)) {
 		if (err[0]) {
@@ -287,7 +300,7 @@ bool app_persp_crop_motion(App *a, double sx, double sy, int mods) {
 
 bool app_persp_crop_release(App *a, int sx, int sy, int mods) {
 	if (a->s.tool != TOOL_PERSPECTIVE_CROP || g_pc.drag == PCROP_DRAG_NONE) return false;
-	app_persp_crop_motion(a, sx + 0.5, sy + 0.5, mods);
+	app_persp_crop_motion(a, sx, sy, mods); /* motion adds the half-pixel centre itself */
 	int prev_drag = g_pc.drag;
 	g_pc.drag = PCROP_DRAG_NONE;
 	if (prev_drag == PCROP_DRAG_BOX) {

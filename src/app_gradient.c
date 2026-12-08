@@ -73,7 +73,7 @@ bool app_gradient_press(App *a, int sx, int sy, int button, int mods) {
 		}
 	}
 	for (int i = 0; i < g->nc - 1; i++) {
-		float m = g->cmid[i] > 0.0f ? fclamp(g->cmid[i], 0.13f, 0.87f) : 0.5f;
+		float m = g->cmid[i] > 0.0f ? fclamp(g->cmid[i], 0.05f, 0.95f) : 0.5f;
 		double mt = g->cat[i] + (g->cat[i + 1] - g->cat[i]) * m;
 		if (g->reverse) mt = 1.0 - mt;
 		double px = x0 + (x1 - x0) * mt, py = y0 + (y1 - y0) * mt;
@@ -161,7 +161,7 @@ bool app_gradient_motion(App *a, double sx, double sy, int mods) {
 		float gt = fclamp((float)(g->reverse ? 1.0 - u : u), 0.0f, 1.0f);
 		float span = g->cat[g_gd.idx + 1] - g->cat[g_gd.idx];
 		if (span > 1e-4f) {
-			g->cmid[g_gd.idx] = fclamp((gt - g->cat[g_gd.idx]) / span, 0.13f, 0.87f);
+			g->cmid[g_gd.idx] = fclamp((gt - g->cat[g_gd.idx]) / span, 0.05f, 0.95f);
 			layer_fill_set(&a->s, a->s.doc->active, &next, false);
 			a->s.grad.custom = next.fill_grad;
 		}
@@ -197,7 +197,7 @@ void app_gradient_draw_overlay(App *a) {
 	const FxGradient *g = &l->fill_grad;
 	/* Midpoint diamonds along line */
 	for (int i = 0; i < g->nc - 1; i++) {
-		float m = g->cmid[i] > 0.0f ? fclamp(g->cmid[i], 0.13f, 0.87f) : 0.5f;
+		float m = g->cmid[i] > 0.0f ? fclamp(g->cmid[i], 0.05f, 0.95f) : 0.5f;
 		double mt = g->cat[i] + (g->cat[i + 1] - g->cat[i]) * m;
 		if (g->reverse) mt = 1.0 - mt;
 		float mx = (float)(x0 + (x1 - x0) * mt), my = (float)(y0 + (y1 - y0) * mt);

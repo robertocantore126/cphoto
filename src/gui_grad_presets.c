@@ -269,10 +269,12 @@ void grad_draw_ramp_rect_ex(Ui *u, Rect r, const FxGradient *g, bool selected, b
 	op_gradient_lut_build(g, &lut);
 	int chk = imax(1, S(u, 4));
 	bool rev = show_reverse && g->reverse;
-	for (int y = r.y0 + 1; y < r.y1 - 1; y++) {
+	/* direct pixel writes: stay inside the clip (and so the framebuffer) like the fb_ calls do */
+	Rect wr = rect_isect(rect_make(r.x0 + 1, r.y0 + 1, r.x1 - 1, r.y1 - 1), u->fb.clip);
+	for (int y = wr.y0; y < wr.y1; y++) {
 		int cy = (y - r.y0) / chk;
 		uint32_t *row = u->fb.px + (size_t)y * u->fb.w;
-		for (int x = r.x0 + 1; x < r.x1 - 1; x++) {
+		for (int x = wr.x0; x < wr.x1; x++) {
 			float t = (float)(x - r.x0 - 1) / (float)imax(1, w - 3);
 			float col[4];
 			op_gradient_lut_sample(&lut, rev ? 1.0f - t : t, col);

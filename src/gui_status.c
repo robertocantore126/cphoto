@@ -8,56 +8,7 @@
 #define TO_DOC_Y app_to_doc_y
 
 void gui_status_bar(App *a, Rect r) {
-	{ gui_status_bar_real(a, r); return; }
-	Ui *u = &a->ui;
-	Session *s = &a->s;
-	fill_rect(&u->fb, r, u->t.chrome);
-	fill_rect(&u->fb, rect_make(r.x0, r.y0, r.x1, r.y0 + imax(1, S(u, 1))), u->t.separator);
-	/* the background jobs' progress takes the right end, as jobs_ui::status_progress does */
-	int jobs_w = S(u, 130);
-	Rect jobs = rect_make(r.x1 - jobs_w, r.y0, r.x1 - S(u, 8), r.y1);
-	Rect tb = rect_xywh(jobs.x0 - S(u, 80), (r.y0 + r.y1 - S(u, 18)) / 2, S(u, 74), S(u, 18));
-	if (ui_text_button(u, uid("st.tracejson", 0), tb, "Trace JSON", trace_capture_active(), true))
-		app_download_trace_json(a);
-	ui_disabled_push(u, true);
-	draw_text(&u->fb, rect_make(jobs.x0, jobs.y0, jobs.x1 - S(u, 70), jobs.y1), "No jobs", FONT_SMALL, u->t.text_faint, ALIGN_RIGHT);
-	ui_text_button(u, uid("st.cancel", 0), rect_xywh(jobs.x1 - S(u, 62), (jobs.y0 + jobs.y1 - S(u, 18)) / 2, S(u, 62), S(u, 18)),
-		"Cancel", false, true);
-	ui_disabled_pop(u);
-	if (!s->doc) {
-		draw_text(&u->fb, rect_make(r.x0 + S(u, 12), r.y0, r.x1 - jobs_w, r.y1), s->status, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-		return;
-	}
-	int x = r.x0 + S(u, 8);
-	float zp = (float)(a->zoom * 100);
-	Rect zf = rect_xywh(x, r.y0 + S(u, 2), S(u, 64), rect_h(r) - S(u, 4));
-	if (ui_number(u, uid("st.zoom", 0), zf, &zp, 1, 6400, 0.5f, "%", 1) == 2)
-		app_zoom_at(a, zp / 100.0, (a->canvas_r.x0 + a->canvas_r.x1) / 2, (a->canvas_r.y0 + a->canvas_r.y1) / 2, true);
-	x = zf.x1 + S(u, 14);
-	char buf[300];
-	snprintf(buf, sizeof buf, "%s \xC2\xB7 %s", mode_name(s->doc->mode), sample_name(s->doc->depth));
-	int w = text_width(FONT_SMALL, buf);
-	draw_text(&u->fb, rect_make(x, r.y0, x + w + 4, r.y1), buf, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	x += w + S(u, 20);
-	snprintf(buf, sizeof buf, "%d \xC3\x97 %d px", s->doc->w, s->doc->h);
-	w = text_width(FONT_SMALL, buf);
-	draw_text(&u->fb, rect_make(x, r.y0, x + w + 4, r.y1), buf, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	x += w + S(u, 20);
-	snprintf(buf, sizeof buf, "%d layer%s", s->doc->nlayers, s->doc->nlayers == 1 ? "" : "s");
-	w = text_width(FONT_SMALL, buf);
-	draw_text(&u->fb, rect_make(x, r.y0, x + w + 4, r.y1), buf, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	x += w + S(u, 20);
-	if (rect_contains(a->canvas_r, u->mx, u->my)) {
-		snprintf(buf, sizeof buf, "X %d  Y %d", (int)floor(TO_DOC_X(a, u->mx + 0.5)), (int)floor(TO_DOC_Y(a, u->my + 0.5)));
-		w = text_width(FONT_SMALL, buf);
-		draw_text(&u->fb, rect_make(x, r.y0, x + w + 4, r.y1), buf, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-		x += w + S(u, 20);
-	}
-	draw_text(&u->fb, rect_make(x, r.y0, jobs.x0 - S(u, 8), r.y1), s->status, FONT_SMALL, u->t.text_faint, ALIGN_LEFT);
-	if (a->hud) { /* the frame time is the tracer's readout, shown only with the HUD (F12) */
-		snprintf(buf, sizeof buf, "frame %.1f ms", a->frame_ms);
-		draw_text(&u->fb, rect_make(jobs.x0 - S(u, 110), r.y0, jobs.x0, r.y1), buf, FONT_SMALL, u->t.text_faint, ALIGN_RIGHT);
-	}
+	gui_status_bar_real(a, r); /* the live status bar (gui_status_jobs.c) */
 }
 
 void gui_doc_tab(App *a, Rect r) {

@@ -254,6 +254,8 @@ static void translate_doc(Document *d, int dx, int dy) {
 		}
 	}
 	if (d->has_selection) translate_inplace(&d->selection, dx, dy);
+	/* saved alpha channels are document pixels too: Load Selection reads them in place */
+	for (int i = 0; i < d->nchannels; i++) translate_inplace(&d->channels[i].data, dx, dy);
 }
 
 void engine_doc_translate(Document *d, int dx, int dy) { translate_doc(d, dx, dy); }
@@ -332,6 +334,8 @@ static bool apply_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_ba
 		engine_bake_offset(d, l);
 		if (delete_pixels && l->kind == LAYER_RASTER) crop_surface_to(&l->pixels, r, !l->is_background);
 	}
+	if (delete_pixels)
+		for (int i = 0; i < d->nchannels; i++) crop_surface_to(&d->channels[i].data, r, true);
 	translate_doc(d, -r.x0, -r.y0);
 	d->w = rect_w(r);
 	d->h = rect_h(r);

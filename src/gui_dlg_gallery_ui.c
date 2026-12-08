@@ -121,12 +121,12 @@ static void draw_browser_pane(App *a, Rect pane) {
 	for (int cat = 0; cat < FG_CAT_COUNT; cat++) {
 		Rect hr = rect_xywh(clip.x0 + S(u, 6), y, cw, hdr_h);
 		if (hr.y1 >= clip.y0 && hr.y0 <= clip.y1) {
-			bool hov = ui_hover(u, hr);
+			bool hov = ui_hover(u, rect_isect(hr, clip));
 			fill_rrect(&u->fb, hr, 3.0f, hov ? u->t.hover : u->t.tab_strip);
 			ui_icon(u, g_gal.cat_open[cat] ? "chevron-down" : "chevron-right", hr.x0 + S(u, 12), (hr.y0 + hr.y1) / 2, S(u, 12), u->t.icon);
 			draw_text(&u->fb, rect_make(hr.x0 + S(u, 24), hr.y0, hr.x1 - S(u, 4), hr.y1), fg_category_name((GalleryCategory)cat), FONT_SEMIBOLD, u->t.text, ALIGN_LEFT);
 		}
-		if (ui_clicked(u, uid("fg.cat", cat), hr)) g_gal.cat_open[cat] = !g_gal.cat_open[cat];
+		if (ui_clicked(u, uid("fg.cat", cat), rect_isect(hr, clip))) /* the visible part only */ g_gal.cat_open[cat] = !g_gal.cat_open[cat];
 		y += hdr_h + S(u, 4);
 		if (!g_gal.cat_open[cat]) continue;
 		int col = 0;
@@ -136,14 +136,14 @@ static void draw_browser_pane(App *a, Rect pane) {
 			Rect tr = rect_xywh(clip.x0 + S(u, 6) + col * (col_w + S(u, 6)), y, col_w, tile_h);
 			bool active = cur->filter == (GalleryFilterKind)fk;
 			if (tr.y1 >= clip.y0 && tr.y0 <= clip.y1) {
-				bool hov = ui_hover(u, tr);
+				bool hov = ui_hover(u, rect_isect(tr, clip));
 				fill_rrect(&u->fb, tr, 3.0f, active ? u->t.row_selected : (hov ? u->t.hover : u->t.card));
 				stroke_rrect(&u->fb, tr, 3.0f, 1.0f, active ? u->t.accent : u->t.field_border);
 				Rect imr = rect_xywh(tr.x0 + (col_w - tw) / 2, tr.y0 + S(u, 4), tw, th);
 				blit_thumb_u32(&u->fb, imr, gui_gallery_get_thumb((GalleryFilterKind)fk), FG_THUMB_W, FG_THUMB_H);
 				draw_text(&u->fb, rect_make(tr.x0 + 2, imr.y1 + S(u, 2), tr.x1 - 2, tr.y1 - S(u, 2)), def->name, FONT_SMALL, active ? u->t.text : u->t.text_dim, ALIGN_CENTER);
 			}
-			if (ui_clicked(u, uid("fg.th", fk), tr)) {
+			if (ui_clicked(u, uid("fg.th", fk), rect_isect(tr, clip))) {
 				fg_effect_default(cur, (GalleryFilterKind)fk);
 				gui_gallery_apply_colors(cur);
 				g_gal.dirty = true;
@@ -234,23 +234,37 @@ static void draw_stack_pane(App *a, Rect area) {
 	Rect box = rect_make(area.x0, area.y0 + hdr_h + S(u, 2), area.x1, area.y1 - bar_h - S(u, 4));
 	fill_rrect(&u->fb, box, 4.0f, u->t.dock);
 	stroke_rrect(&u->fb, box, 4.0f, 1.0f, u->t.field_border);
-	fb_set_clip(&u->fb, rect_make(box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1));
-	int rh = S(u, 24), ry = box.y0 + S(u, 2);
-	for (int i = g_gal.stack.n_effects - 1; i >= 0; i--) {
+	Rect inner = rect_make(box.x0 + 1, box.y0 + 1, box.x1 - 1, box.y1 - 1);
+	int rh = S(u, 24), n = g_gal.stack.n_effects;
+	/* the list scrolls: the wheel, and the selection kept in view when it changes */
+	int max_scroll = imax(0, n * rh + S(u, 4) - rect_h(inner));
+	if (rect_contains(inner, u->mx, u->my) && u->wheel != 0.0f && !ui_popup_open(u))
+		g_gal.stack_scroll -= u->wheel * (float)rh;
+	if (g_gal.sel_idx != g_gal.stack_shown_sel) {
+		int sy = S(u, 2) + (n - 1 - g_gal.sel_idx) * rh;
+		if (sy < (int)g_gal.stack_scroll) g_gal.stack_scroll = (float)sy;
+		else if (sy + rh > (int)g_gal.stack_scroll + rect_h(inner)) g_gal.stack_scroll = (float)(sy + rh - rect_h(inner));
+		g_gal.stack_shown_sel = g_gal.sel_idx;
+	}
+	g_gal.stack_scroll = fminf(fmaxf(g_gal.stack_scroll, 0.0f), (float)max_scroll);
+	fb_set_clip(&u->fb, inner);
+	int ry = box.y0 + S(u, 2) - (int)lroundf(g_gal.stack_scroll);
+	for (int i = n - 1; i >= 0; i--, ry += rh) {
 		Rect row = rect_xywh(box.x0 + S(u, 2), ry, rect_w(box) - S(u, 4), rh);
-		if (row.y0 > box.y1) break;
+		Rect vis = rect_isect(row, inner); /* clicks only where the row is drawn */
+		if (rect_is_empty(vis)) continue;
 		bool sel = (i == g_gal.sel_idx);
-		fill_rect(&u->fb, row, sel ? u->t.row_selected : (ui_hover(u, row) ? u->t.hover : u->t.dock));
+		fill_rect(&u->fb, row, sel ? u->t.row_selected : (ui_hover(u, vis) ? u->t.hover : u->t.dock));
 		Rect eye = rect_xywh(row.x0 + S(u, 4), row.y0 + (rh - S(u, 18)) / 2, S(u, 18), S(u, 18));
-		if (ui_icon_button(u, uid("fg.eye", i), eye, g_gal.stack.effects[i].visible ? "eye" : "eye-off", false, true)) {
+		bool eye_in = eye.y0 >= inner.y0 && eye.y1 <= inner.y1; /* a cut eye is not a button */
+		if (eye_in && ui_icon_button(u, uid("fg.eye", i), eye, g_gal.stack.effects[i].visible ? "eye" : "eye-off", false, true)) {
 			g_gal.stack.effects[i].visible = !g_gal.stack.effects[i].visible;
 			g_gal.dirty = true;
 		}
 		const char *nm = fg_filter_def(g_gal.stack.effects[i].filter)->name;
 		draw_text(&u->fb, rect_make(eye.x1 + S(u, 4), row.y0, row.x1 - S(u, 4), row.y1), nm, FONT_SMALL, g_gal.stack.effects[i].visible ? u->t.text : u->t.text_faint, ALIGN_LEFT);
-		if (ui_clicked(u, uid("fg.row", i), rect_make(eye.x1 + S(u, 2), row.y0, row.x1, row.y1)))
+		if (ui_clicked(u, uid("fg.row", i), rect_isect(rect_make(eye.x1 + S(u, 2), row.y0, row.x1, row.y1), inner)))
 			g_gal.sel_idx = i;
-		ry += rh;
 	}
 	fb_reset_clip(&u->fb);
 	int bx = area.x1 - S(u, 26), by = area.y1 - bar_h, bs = S(u, 24);
@@ -263,7 +277,10 @@ static void draw_stack_pane(App *a, Rect area) {
 		g_gal.dirty = true;
 	}
 	bx -= bs + S(u, 4);
-	bool can_add = g_gal.stack.n_effects < FG_MAX_EFFECTS;
+	/* a Smart Filter stores at most FG_SMART_MAX_EFFECTS (its parameter slot is fixed): stop there */
+	const Layer *al = a->s.doc ? doc_active(a->s.doc) : NULL;
+	bool smart = g_gal.smart_layer >= 0 || (!g_gal.masked && al && al->kind == LAYER_SMART);
+	bool can_add = g_gal.stack.n_effects < (smart ? FG_SMART_MAX_EFFECTS : FG_MAX_EFFECTS);
 	if (ui_icon_button(u, uid("fg.add", 0), rect_xywh(bx, by, bs, bar_h), "plus", false, can_add)) {
 		int n = g_gal.stack.n_effects;
 		g_gal.stack.effects[n] = g_gal.stack.effects[g_gal.sel_idx];

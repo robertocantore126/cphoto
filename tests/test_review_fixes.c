@@ -1,0 +1,123 @@
+/* Gate: the 2026-12-08 review of the Filter Gallery / Perspective Crop / gradients round.
+ *   B1 a bilinear crop warp whose tile footprint is too big for a dense copy still samples the
+ *      pixels that map about 1:1 (it read a NULL buffer)
+ *   B2 Gradient Overlay with Align with Layer off spans the canvas, not the layer
+ *   B3 a gradient midpoint at Photoshop's 5 % is drawn at 5 % (render clamped it to 13 %)
+ *   B4 crop moves saved alpha channels with the pixels
+ * Each check fails without its fix. */
+#define PC_MEM_TAG MEM_MISC
+#include "engine.h"
+#include "ops.h"
+#include "plat.h"
+#include "trace/trace.h"
+#include <math.h>
+#include <stdio.h>
+#include <string.h>
+
+static int g_fail;
+
+static void check(bool ok, const char *what) {
+	printf("  %-74s %s\n", what, ok ? "ok" : "FAIL");
+	if (!ok) g_fail++;
+}
+
+static void settle(Session *s) { while (!rect_is_empty(cache_update(&s->cache, s->doc))) {} }
+
+static void b1_sparse_bilinear_warp(void) {
+	Surface src, out;
+	float clear[4] = { 0, 0, 0, 0 }, col[4] = { 0.2f, 0.4f, 0.6f, 1.0f };
+	surface_init(&src, pf_make(MODE_RGB, SAMPLE_F32, true), clear);
+	surface_fill_rect(&src, rect_make(0, 0, 512, 512), col);
+	/* output -> source: u = x / (1 - y/260), v = y / (1 - y/260): row 0 is 1:1, row 239 spans 13 px
+	 * of source per output pixel, so the tile's footprint (clipped to the 4096 source rect) is far
+	 * past the dense limit of 16.7M floats */
+	Homography inv = { { 1, 0, 0, 0, 1, 0, 0, -1.0 / 260.0, 1 } }, fwd;
+	homography_inverse(&inv, &fwd);
+	op_warp_surface_clipped_for_crop(&out, &src, rect_make(0, 0, 4096, 4096), &fwd, INTERP_BILINEAR, rect_make(0, 0, 256, 240));
+	float px[4] = { 0 };
+	surface_read_rgba_region(&out, rect_make(10, 10, 11, 11), px);
+	printf("    warped (10,10): %.3f %.3f %.3f %.3f\n", px[0], px[1], px[2], px[3]);
+	check(fabsf(px[0] - 0.2f) < 0.01f && fabsf(px[2] - 0.6f) < 0.01f && px[3] > 0.99f,
+		"B1 sparse bilinear crop warp samples the 1:1 pixels (no NULL read)");
+	surface_free(&src); surface_free(&out);
+}
+
+/* a layer filling x 100..200 of a 200x40 canvas, black -> white Gradient Overlay left to right */
+static int b2_value_at(bool align, int x) {
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 200, 40, 0, "grad");
+	cmd_run(&s, "layer.new");
+	const Layer *l = doc_active(s.doc);
+	float red[4] = { 1, 0, 0, 1 };
+	surface_fill_rect(&l->pixels, rect_make(100, 0, 200, 40), red);
+	Fx fx = { 0 };
+	FxEffect *g = fx_ensure_kind(&fx, FX_GRADIENT_OVERLAY);
+	g->opacity = 1.0f;
+	FxGradient *gr = &g->grad;
+	gr->nc = 2; gr->na = 2;
+	gr->cat[0] = 0; gr->cat[1] = 1; gr->aat[0] = 0; gr->aat[1] = 1;
+	gr->aalpha[0] = gr->aalpha[1] = 1;
+	for (int k = 0; k < 3; k++) { gr->crgb[0][k] = 0; gr->crgb[1][k] = 1; }
+	gr->cmid[0] = gr->amid[0] = 0.5f;
+	gr->ckind[0] = gr->ckind[1] = GRAD_STOP_USER;
+	gr->style = FX_GRAD_LINEAR; gr->angle = 0.0f; gr->scale = 1.0f; gr->method = GRAD_METHOD_CLASSIC;
+	gr->align = align; gr->reverse = false; gr->dither = false; gr->has_vec = false;
+	layer_fx_set(&s, 1, &fx, true);
+	settle(&s);
+	int v = s.cache.lvl[0][(20 * 200 + x) * 4 + 1];
+	return v;
+}
+
+static void b2_align_with_layer(void) {
+	int on = b2_value_at(true, 110), off = b2_value_at(false, 110);
+	printf("    green at x=110: aligned %d, canvas %d\n", on, off);
+	check(on < 60, "B2 aligned: the gradient starts at the layer's left edge (x=100)");
+	check(off > 110, "B2 Align with Layer off: the gradient spans the canvas (x=110 is past its middle)");
+}
+
+static void b3_midpoint_range(void) {
+	FxGradient g;
+	memset(&g, 0, sizeof g);
+	g.nc = 2; g.na = 2;
+	g.cat[0] = 0; g.cat[1] = 1; g.aat[0] = 0; g.aat[1] = 1; g.aalpha[0] = g.aalpha[1] = 1;
+	for (int k = 0; k < 3; k++) { g.crgb[0][k] = 0; g.crgb[1][k] = 1; }
+	g.method = GRAD_METHOD_CLASSIC;
+	float mid_half[4], mid_tight[4];
+	g.cmid[0] = 0.5f;
+	op_gradient_sample(&g, 0.5f, mid_half);
+	g.cmid[0] = 0.05f;
+	op_gradient_sample(&g, 0.05f, mid_tight);
+	printf("    50%% mix: at a 50%% midpoint %.3f, at a 5%% midpoint %.3f\n", mid_half[0], mid_tight[0]);
+	check(fabsf(mid_tight[0] - mid_half[0]) < 0.01f, "B3 a 5 % midpoint puts the 50 % mix at 5 % (Photoshop's 5..95 %)");
+}
+
+static void b4_crop_moves_channels(void) {
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 64, 64, 0, "chan");
+	Surface m;
+	float zero = 0.0f, one = 1.0f;
+	surface_init(&m, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), &zero);
+	surface_fill_rect(&m, rect_make(10, 10, 20, 20), &one);
+	int ci = doc_add_channel(s.doc, "Alpha 1", &m);
+	surface_free(&m);
+	check(ci >= 0, "B4 a saved channel is added");
+	session_crop_rect(&s, rect_make(5, 5, 40, 40), true, false, "Crop");
+	const Surface *c = &s.doc->channels[ci].data;
+	float in_v = surface_sample0(c, 6, 6), old_v = surface_sample0(c, 16, 16), out_v = surface_sample0(c, 4, 4);
+	printf("    channel after crop: (6,6) %.2f  (16,16) %.2f  (4,4) %.2f\n", in_v, old_v, out_v);
+	check(in_v > 0.99f && old_v < 0.01f && out_v < 0.01f, "B4 the crop moves the channel with the pixels (10,10 -> 5,5)");
+}
+
+int main(void) {
+	par_init();
+	trace_init();
+	printf("test_review_fixes: review round of 2026-12-08\n");
+	b1_sparse_bilinear_warp();
+	b2_align_with_layer();
+	b3_midpoint_range();
+	b4_crop_moves_channels();
+	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
+	return g_fail ? 1 : 0;
+}

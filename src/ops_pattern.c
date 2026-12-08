@@ -200,7 +200,7 @@ static void grad_from_oklab(const float p[3], float rgb[3]) {
 
 static float grad_bias(float u, float mid, float smooth) {
 	u = fclamp(u, 0.0f, 1.0f);
-	float m = (mid > 0.0f) ? fclamp(mid, 0.13f, 0.87f) : 0.5f;
+	float m = (mid > 0.0f) ? fclamp(mid, 0.05f, 0.95f) : 0.5f;
 	float w = (u <= m) ? (0.5f * u / m) : (0.5f + 0.5f * (u - m) / (1.0f - m));
 	float sm = fclamp(smooth, 0.0f, 1.0f);
 	if (sm > 1e-4f) {
