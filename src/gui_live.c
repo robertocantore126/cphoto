@@ -38,6 +38,8 @@ static const char *const APP_COMMANDS[] = {
 	"filter.stylize.emboss", "filter.stylize.findEdges", "filter.stylize.solarize", "filter.stylize.visualKeiPoster",
 	"filter.other.highPass", "filter.other.minimum", "filter.other.maximum", "filter.other.offset", "filter.other.custom",
 	"file.openAsSmartObject", "layer.smartObjects.replaceContents", "layer.smartObjects.exportContents",
+	"layer.smartObjects.editContents", "layer.smartObjects.updateModifiedContent",
+	"layer.smartObjects.updateAllModifiedContent",
 	"layer.smartFilter.blendingOptions",
 	"edit.preferences.general", "edit.preferences.interface", "edit.preferences.performance",
 	"edit.preferences.unitsAndRulers", "edit.preferences.guidesGridAndSlices",
