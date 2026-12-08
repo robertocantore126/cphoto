@@ -62,6 +62,7 @@ static int filter_kind_from_id(const char *id) {
 		{ "filter.other.custom", FILTER_CUSTOM },
 		{ "filter.video.deInterlace", FILTER_DEINTERLACE },
 		{ "filter.video.ntscColors", FILTER_NTSC },
+		{ "filter.stylize.visualKeiPoster", FILTER_VKEI },
 	};
 	const char *real = gui_alias(id);
 	for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
@@ -353,6 +354,16 @@ static bool draw_filter_controls(App *a, Rect c, int *y, FilterExParams *p) {
 		static const char *fields[2] = { "Odd Fields", "Even Fields" }, *by[2] = { "Duplication", "Interpolation" };
 		if (ui_dropdown(u, uid("fe.dif", 0), gui_dialog_field(a, c, y, "Eliminate:", S(u, 140)), fields, 2, &p->mode, NULL)) ch = true;
 		if (ui_dropdown(u, uid("fe.dib", 0), gui_dialog_field(a, c, y, "New Fields:", S(u, 140)), by, 2, &p->quality, NULL)) ch = true;
+	} else if (k == FILTER_VKEI) {
+		static const char *tints[2] = { "Mint", "Ice Blue" };
+		if (ui_dropdown(u, uid("fe.vkt", 0), gui_dialog_field(a, c, y, "Skin Tint:", S(u, 120)), tints, 2, &p->mode, NULL)) ch = true;
+		if (row_num(a, c, y, "Strength:", uid("fe.vks", 0), &p->base.amount, 0.0f, 100.0f, 1.0f, "%", 0)) ch = true;
+		if (row_num(a, c, y, "Pale Skin:", uid("fe.vkp", 0), &p->wl_min, 0.0f, 200.0f, 1.0f, "%", 0)) ch = true;
+		if (row_num(a, c, y, "Reds:", uid("fe.vkr", 0), &p->wl_max, 0.0f, 200.0f, 1.0f, "%", 0)) ch = true;
+		if (row_num(a, c, y, "Contrast:", uid("fe.vkc", 0), &p->amp_min, 0.0f, 150.0f, 1.0f, "%", 0)) ch = true;
+		if (row_num(a, c, y, "Glow:", uid("fe.vkg", 0), &p->amp_max, 0.0f, 200.0f, 1.0f, "%", 0)) ch = true;
+		if (row_num(a, c, y, "Glow Size:", uid("fe.vkz", 0), &p->base.radius, 1.0f, 100.0f, 0.5f, "px", 0)) ch = true;
+		if (row_num(a, c, y, "Grain:", uid("fe.vkn", 0), &p->noise, 0.0f, 200.0f, 1.0f, "%", 0)) ch = true;
 	} else if (k == FILTER_CUSTOM) {
 		for (int kr = 0; kr < 5; kr++) {
 			Rect row = gui_dialog_row(a, c, y, S(u, 24));

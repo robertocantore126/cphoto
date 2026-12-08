@@ -80,6 +80,7 @@ const char *filter_ex_name(FilterKind k) {
 	case FILTER_DEINTERLACE: return "De-Interlace";
 	case FILTER_NTSC: return "NTSC Colors";
 	case FILTER_GALLERY: return "Filter Gallery";
+	case FILTER_VKEI: return "Visual Kei Poster";
 	default: return filter_name(k);
 	}
 }
@@ -130,6 +131,7 @@ int filter_ex_halo(const FilterExParams *p) {
 	case FILTER_REDUCE_NOISE: return 34;
 	case FILTER_CUSTOM: return 2;
 	case FILTER_DEINTERLACE: return 1;
+	case FILTER_VKEI: return filter_vkei_halo(p);
 	default: return 0;
 	}
 }
@@ -172,6 +174,9 @@ void filter_ex_defaults(FilterKind k, FilterExParams *p) {
 	case FILTER_MINIMUM: case FILTER_MAXIMUM: p->base.radius = 2.0f; break;
 	case FILTER_OFFSET: p->dx = 32.0f; p->dy = 32.0f; break;
 	case FILTER_DEINTERLACE: p->mode = 0; p->quality = 1; break; /* Photoshop: odd fields, by interpolation */
+	case FILTER_VKEI: /* Strength, Pale Skin, Reds, Contrast, Glow, Grain; mint tint */
+		p->base.amount = 100.0f; p->wl_min = 100.0f; p->wl_max = 100.0f; p->amp_min = 60.0f; p->amp_max = 35.0f;
+		p->base.radius = 8.0f; p->noise = 25.0f; p->mode = 0; break;
 	case FILTER_CUSTOM:
 		memset(p->kernel, 0, sizeof p->kernel);
 		p->kernel[7] = -1.0f; p->kernel[11] = -1.0f; p->kernel[12] = 5.0f; p->kernel[13] = -1.0f; p->kernel[17] = -1.0f;
@@ -630,6 +635,7 @@ void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int b
 	case FILTER_SMART_SHARPEN: smart_sharpen_and_highpass(p, f, false); break;
 	case FILTER_REDUCE_NOISE: noise_reduce(p, f); break;
 	case FILTER_HIGH_PASS: smart_sharpen_and_highpass(p, f, true); break;
+	case FILTER_VKEI: filter_vkei_apply(p, f); break;
 	default: filter_distort_apply(p, f, bw, bh, bx0, by0); break;
 	}
 }

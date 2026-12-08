@@ -35,6 +35,7 @@ typedef enum {
 	/* Video (PhotoCraft video.rs); appended so stored kinds keep their numbers */
 	FILTER_DEINTERLACE, FILTER_NTSC,
 	FILTER_GALLERY,
+	FILTER_VKEI, /* Stylize > Visual Kei Poster (filters_vkei.c) */
 	FILTER_KIND_COUNT
 } FilterKind;
 
@@ -92,6 +93,8 @@ bool filter_ex_has_dialog(FilterKind k);
 void filter_ex_defaults(FilterKind k, FilterExParams *p);
 void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
 void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
+void filter_vkei_apply(const FilterExParams *p, const FilterPass *f);
+int filter_vkei_halo(const FilterExParams *p);
 void filter_set_par_override(int mode); /* H2 test hook: -1=env, 0=serial, 1=parallel */
 
 /* G3: runs a neighbourhood filter on the GPU (plat_gpu_filter, CPHOTO_GPU_FILTERS) over the whole
