@@ -63,6 +63,10 @@ static int filter_kind_from_id(const char *id) {
 		{ "filter.video.deInterlace", FILTER_DEINTERLACE },
 		{ "filter.video.ntscColors", FILTER_NTSC },
 		{ "filter.stylize.visualKeiPoster", FILTER_VKEI },
+		{ "filter.cameraRaw", FILTER_CAMERA_RAW },
+		{ "filter.lensCorrection", FILTER_LENS_CORRECTION },
+		{ "filter.stylize.wind", FILTER_WIND },
+		{ "filter.other.hsbHsl", FILTER_HSB_HSL },
 	};
 	const char *real = gui_alias(id);
 	for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
@@ -207,6 +211,43 @@ static bool pick_displace_map(App *a) {
 	a->f_displace_w = w; a->f_displace_h = h;
 	xfree(raw);
 	return true;
+}
+
+static bool row_num(App *a, Rect c, int *y, const char *lbl, uint32_t id, float *v, float lo, float hi, float step, const char *suf, int dec);
+
+/* The F4 photo filters: Camera Raw, Lens Correction, Wind, HSB/HSL. */
+static bool is_photo_kind(FilterKind k) {
+	return k == FILTER_CAMERA_RAW || k == FILTER_LENS_CORRECTION || k == FILTER_WIND || k == FILTER_HSB_HSL;
+}
+
+static bool draw_filter_controls_photo(App *a, Rect c, int *y, FilterExParams *p) {
+	Ui *u = &a->ui;
+	bool ch = false;
+	FilterKind k = p->base.kind;
+	if (k == FILTER_CAMERA_RAW) {
+		/* the ten Camera Raw controls, in Photoshop's order and units */
+		if (row_num(a, c, y, "Temperature:", uid("fe.crt", 0), &p->dx, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+		if (row_num(a, c, y, "Tint:", uid("fe.cri", 0), &p->dy, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+		if (row_num(a, c, y, "Exposure:", uid("fe.cre", 0), &p->base.amount, -5.0f, 5.0f, 0.05f, "st", 2)) ch = true;
+		if (row_num(a, c, y, "Contrast:", uid("fe.crc", 0), &p->base.threshold, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+		if (row_num(a, c, y, "Highlights:", uid("fe.crh", 0), &p->wl_min, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+		if (row_num(a, c, y, "Shadows:", uid("fe.crs", 0), &p->wl_max, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+		if (row_num(a, c, y, "Whites:", uid("fe.crw", 0), &p->amp_min, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+		if (row_num(a, c, y, "Blacks:", uid("fe.crb", 0), &p->amp_max, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+		if (row_num(a, c, y, "Vibrance:", uid("fe.crv", 0), &p->noise, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+		if (row_num(a, c, y, "Saturation:", uid("fe.cra", 0), &p->sharpen, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+	} else if (k == FILTER_LENS_CORRECTION) {
+		if (row_num(a, c, y, "Remove Distortion:", uid("fe.lcd", 0), &p->base.amount, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+		if (row_num(a, c, y, "Vignette:", uid("fe.lcv", 0), &p->base.threshold, -100.0f, 100.0f, 1.0f, "", 0)) ch = true;
+	} else if (k == FILTER_WIND) {
+		static const char *wd[2] = { "From the Right", "From the Left" };
+		if (row_num(a, c, y, "Strength:", uid("fe.wis", 0), &p->base.amount, 1.0f, 100.0f, 1.0f, "", 0)) ch = true;
+		if (ui_dropdown(u, uid("fe.wid", 0), gui_dialog_field(a, c, y, "Direction:", S(u, 150)), wd, 2, &p->mode, NULL)) ch = true;
+	} else if (k == FILTER_HSB_HSL) {
+		static const char *hm[2] = { "HSL", "HSB" };
+		if (ui_dropdown(u, uid("fe.hsm", 0), gui_dialog_field(a, c, y, "Output:", S(u, 120)), hm, 2, &p->mode, NULL)) ch = true;
+	}
+	return ch;
 }
 
 static bool row_num(App *a, Rect c, int *y, const char *lbl, uint32_t id, float *v, float lo, float hi, float step, const char *suf, int dec) {
@@ -364,6 +405,8 @@ static bool draw_filter_controls(App *a, Rect c, int *y, FilterExParams *p) {
 		if (row_num(a, c, y, "Glow:", uid("fe.vkg", 0), &p->amp_max, 0.0f, 200.0f, 1.0f, "%", 0)) ch = true;
 		if (row_num(a, c, y, "Glow Size:", uid("fe.vkz", 0), &p->base.radius, 1.0f, 100.0f, 0.5f, "px", 0)) ch = true;
 		if (row_num(a, c, y, "Grain:", uid("fe.vkn", 0), &p->noise, 0.0f, 200.0f, 1.0f, "%", 0)) ch = true;
+	} else if (is_photo_kind(k)) {
+		if (draw_filter_controls_photo(a, c, y, p)) ch = true;
 	} else if (k == FILTER_CUSTOM) {
 		for (int kr = 0; kr < 5; kr++) {
 			Rect row = gui_dialog_row(a, c, y, S(u, 24));
@@ -437,7 +480,7 @@ bool gui_filter_handle_command(App *a, const char *id) {
 void gui_dlg_filter_ex(App *a) {
 	Ui *u = &a->ui;
 	FilterKind k = (FilterKind)a->filter;
-	int rows = (k == FILTER_CUSTOM) ? 8 : (k == FILTER_LENS_BLUR || k == FILTER_WAVE) ? 6 : 4;
+	int rows = (k == FILTER_CAMERA_RAW) ? 11 : (k == FILTER_CUSTOM) ? 8 : (k == FILTER_LENS_BLUR || k == FILTER_WAVE) ? 6 : 4;
 	int w = S(u, k == FILTER_CUSTOM ? 460.0f : 420.0f), h = S(u, 118) + rows * S(u, 32), y = 0;
 	Rect c = gui_dialog_begin(a, filter_ex_name(k), w, h, &y);
 	ui_disabled_push(u, a->dlg_readonly);

@@ -28,6 +28,7 @@ static const char *const APP_COMMANDS[] = {
 	"edit.freeTransform", "edit.transform.scale", "edit.transform.rotate", "edit.transform.skew", "edit.transform.distort", "edit.transform.perspective",
 	"filter.gaussianBlur", "filter.boxBlur", "filter.unsharpMask", "filter.addNoise",
 	"filter.lastFilter", "filter.liquify", "filter.filterGallery",
+	"filter.cameraRaw", "filter.lensCorrection", "filter.stylize.wind", "filter.other.hsbHsl",
 	"filter.video.deInterlace", "filter.video.ntscColors",
 	"filter.blur.average", "filter.blur.blur", "filter.blur.blurMore", "filter.blur.motionBlur", "filter.blur.radialBlur", "filter.blur.surfaceBlur", "filter.blur.lensBlur", "filter.blur.shapeBlur", "filter.blur.smartBlur",
 	"filter.sharpen.sharpen", "filter.sharpen.sharpenMore", "filter.sharpen.sharpenEdges", "filter.sharpen.smartSharpen",

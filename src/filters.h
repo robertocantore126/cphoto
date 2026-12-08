@@ -61,6 +61,15 @@ typedef struct {
 
 const char *filter_name(FilterKind k);
 
+/* F4 photo filters (filters_photo.c), reachable from the Filter menu as filter.cameraRaw,
+ * filter.lensCorrection, filter.stylize.wind and filter.other.hsbHsl. Camera Raw takes its ten
+ * values in order: temp, tint, exposure, contrast, highlights, shadows, whites, blacks,
+ * vibrance, saturation (0 = unchanged; exposure in stops, the rest in Photoshop's slider units). */
+void filter_camera_raw10(const float *in, float *out, int w, int h, const float v[10]);
+void filter_lens_correction_rgba(const float *in, float *out, int w, int h, float distort, float vignette);
+void filter_stylize_wind_rgba(const float *in, float *out, int w, int h, int strength, bool from_right);
+void filter_hsb_hsl_rgba(const float *in, float *out, int w, int h, bool to_hsl);
+
 /* How far outside the rectangle a filter reads (its kernel's radius), or 0. */
 int filter_halo(const FilterParams *p);
 

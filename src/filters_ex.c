@@ -81,6 +81,10 @@ const char *filter_ex_name(FilterKind k) {
 	case FILTER_NTSC: return "NTSC Colors";
 	case FILTER_GALLERY: return "Filter Gallery";
 	case FILTER_VKEI: return "Visual Kei Poster";
+	case FILTER_CAMERA_RAW: return "Camera Raw Filter";
+	case FILTER_LENS_CORRECTION: return "Lens Correction";
+	case FILTER_WIND: return "Wind";
+	case FILTER_HSB_HSL: return "HSB/HSL";
 	default: return filter_name(k);
 	}
 }
@@ -105,6 +109,8 @@ bool filter_ex_needs_full(FilterKind k) {
 	case FILTER_DISPLACE: case FILTER_PINCH: case FILTER_POLAR: case FILTER_RIPPLE:
 	case FILTER_SHEAR: case FILTER_SPHERIZE: case FILTER_TWIRL: case FILTER_WAVE: case FILTER_ZIGZAG:
 	case FILTER_OFFSET: case FILTER_LENS_FLARE:
+	case FILTER_LENS_CORRECTION: /* distortion is radial about the layer's centre */
+	case FILTER_WIND:             /* reads along the row, so a band edge would show a seam */
 		return true;
 	default:
 		return false;
@@ -174,6 +180,13 @@ void filter_ex_defaults(FilterKind k, FilterExParams *p) {
 	case FILTER_MINIMUM: case FILTER_MAXIMUM: p->base.radius = 2.0f; break;
 	case FILTER_OFFSET: p->dx = 32.0f; p->dy = 32.0f; break;
 	case FILTER_DEINTERLACE: p->mode = 0; p->quality = 1; break; /* Photoshop: odd fields, by interpolation */
+	case FILTER_CAMERA_RAW: /* all zero = the untouched image */
+		p->dx = 0.0f; p->dy = 0.0f; p->base.amount = 0.0f; p->base.threshold = 0.0f;
+		p->wl_min = 0.0f; p->wl_max = 0.0f; p->amp_min = 0.0f; p->amp_max = 0.0f;
+		p->noise = 0.0f; p->sharpen = 0.0f; break;
+	case FILTER_LENS_CORRECTION: p->base.amount = 0.0f; p->base.threshold = 0.0f; break;
+	case FILTER_WIND: p->base.amount = 50.0f; p->mode = 0; break; /* From the Right */
+	case FILTER_HSB_HSL: p->mode = 0; break;                    /* HSL */
 	case FILTER_VKEI: /* Strength, Pale Skin, Reds, Contrast, Glow, Grain; mint tint */
 		p->base.amount = 100.0f; p->wl_min = 100.0f; p->wl_max = 100.0f; p->amp_min = 60.0f; p->amp_max = 35.0f;
 		p->base.radius = 8.0f; p->noise = 25.0f; p->mode = 0; break;
@@ -636,6 +649,19 @@ void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int b
 	case FILTER_REDUCE_NOISE: noise_reduce(p, f); break;
 	case FILTER_HIGH_PASS: smart_sharpen_and_highpass(p, f, true); break;
 	case FILTER_VKEI: filter_vkei_apply(p, f); break;
+	/* F4 photo filters: the values live in the extended parameters (see filter_ex_defaults) */
+	case FILTER_CAMERA_RAW: {
+		float v[10] = { p->dx, p->dy, p->base.amount, p->base.threshold, p->wl_min, p->wl_max,
+			p->amp_min, p->amp_max, p->noise, p->sharpen };
+		filter_camera_raw10(f->in, f->out, f->w, f->h, v);
+		break;
+	}
+	case FILTER_LENS_CORRECTION:
+		filter_lens_correction_rgba(f->in, f->out, f->w, f->h, p->base.amount, p->base.threshold); break;
+	case FILTER_WIND:
+		filter_stylize_wind_rgba(f->in, f->out, f->w, f->h, (int)lroundf(p->base.amount), p->mode != 0); break;
+	case FILTER_HSB_HSL:
+		filter_hsb_hsl_rgba(f->in, f->out, f->w, f->h, p->mode == 0); break;
 	default: filter_distort_apply(p, f, bw, bh, bx0, by0); break;
 	}
 }

@@ -42,6 +42,12 @@ void filter_camera_raw_rgba(const float *in, float *out, int w, int h, const Cam
 	}
 }
 
+/* The Filter menu's entry: the same function, taking its ten values in order (filters.h). */
+void filter_camera_raw10(const float *in, float *out, int w, int h, const float v[10]) {
+	CameraRawParams p = { v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7], v[8], v[9] };
+	filter_camera_raw_rgba(in, out, w, h, &p);
+}
+
 void filter_lens_correction_rgba(const float *in, float *out, int w, int h, float distort, float vignette) {
 	if (!in || !out || w <= 0 || h <= 0) return;
 	float cx = (w - 1) * 0.5f, cy = (h - 1) * 0.5f;
