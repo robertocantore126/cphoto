@@ -100,6 +100,8 @@ void app_init(App *a, HWND hwnd, float scale) {
 	a->show_character = false;
 	a->show_navigator = false;
 	a->show_brushes = false;
+	a->show_options = true;
+	a->show_toolbox = true;
 	/* each group opens on its first tab: dock_tab is a position inside the group (gui_dock.c) */
 	for (int g = 0; g < 7; g++) a->dock_tab[g] = 0;
 	a->preview_tool = -1;
@@ -202,9 +204,9 @@ static void app_draw_chrome(App *a, Rect tab, Rect tools, Rect strip, Rect dock,
 	Ui *u = &a->ui;
 	PC_ZONE_BEGIN_ID(panels, "ui.panels", CAT_UI);
 	{ PC_ZONE_BEGIN("ui.tab", CAT_UI); gui_doc_tab(a, tab); PC_ZONE_END(); }
-	{ PC_ZONE_BEGIN("ui.toolbar", CAT_UI); gui_toolbox(a, tools); PC_ZONE_END(); }
+	if (rect_w(tools) > 0) { PC_ZONE_BEGIN("ui.toolbar", CAT_UI); gui_toolbox(a, tools); PC_ZONE_END(); }
 	{ PC_ZONE_BEGIN("ui.dock", CAT_UI); gui_dock(a, strip, dock); PC_ZONE_END(); }
-	{ PC_ZONE_BEGIN("ui.options", CAT_UI); gui_options_bar(a, opt); PC_ZONE_END(); }
+	if (rect_h(opt) > 0) { PC_ZONE_BEGIN("ui.options", CAT_UI); gui_options_bar(a, opt); PC_ZONE_END(); }
 	{ PC_ZONE_BEGIN("ui.status", CAT_UI); gui_status_bar(a, status); PC_ZONE_END(); }
 	PC_ZONE_END_ID(panels);
 	if (menu_owns_press) u->press_consumed = false;
@@ -278,9 +280,11 @@ void app_frame(App *a) {
 
 	int W = fb->w, H = fb->h;
 	a->menu_bar = rect_make(0, 0, W, S(u, MENU_H));
-	Rect opt = rect_make(0, a->menu_bar.y1, W, a->menu_bar.y1 + S(u, OPT_H));
+	/* Window > Options and Window > Tools hide the two bars: their rects go empty, so the canvas
+	 * takes the space and nothing of the hidden bar draws or takes a press */
+	Rect opt = rect_make(0, a->menu_bar.y1, W, a->menu_bar.y1 + (a->show_options ? S(u, OPT_H) : 0));
 	Rect status = rect_make(0, H - S(u, STATUS_H), W, H);
-	Rect tools = rect_make(0, opt.y1, gui_toolbox_width(a), status.y0);
+	Rect tools = rect_make(0, opt.y1, a->show_toolbox ? gui_toolbox_width(a) : 0, status.y0);
 	Rect dock = rect_make(W - S(u, DOCK_W), opt.y1, W, status.y0);
 	Rect strip = rect_make(dock.x0 - S(u, STRIP_W), opt.y1, dock.x0, status.y0);
 	Rect tab = rect_make(tools.x1, opt.y1, strip.x0, opt.y1 + S(u, TAB_H));

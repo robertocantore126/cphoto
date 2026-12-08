@@ -72,6 +72,8 @@ typedef struct App {
 	/* dock: which groups are open and which tab each group shows */
 	bool show_color, show_history, show_layers;
 	bool show_props, show_character, show_navigator, show_brushes;
+	/* Window > Options / Tools (panel toggles): hide the options bar and the toolbox */
+	bool show_options, show_toolbox;
 	int dock_tab[7];
 
 	/* color panel */

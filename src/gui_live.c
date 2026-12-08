@@ -40,6 +40,7 @@ static const char *const APP_COMMANDS[] = {
 	"file.openAsSmartObject", "layer.smartObjects.replaceContents", "layer.smartObjects.exportContents",
 	"layer.smartObjects.editContents", "layer.smartObjects.updateModifiedContent",
 	"layer.smartObjects.updateAllModifiedContent",
+	"window.panel.options", "window.panel.tools",
 	"layer.smartFilter.blendingOptions",
 	"edit.preferences.general", "edit.preferences.interface", "edit.preferences.performance",
 	"edit.preferences.unitsAndRulers", "edit.preferences.guidesGridAndSlices",
@@ -85,6 +86,9 @@ static const struct { const char *from, *to; } CMD_ALIASES[] = {
 	{ "window.panel.channels", "window.channels" },
 	{ "window.panel.paths", "window.paths" },
 	{ "window.panel.brushes", "window.brushes" },
+	/* Type > Panels shows the same panels the Window menu opens */
+	{ "type.panels.character", "window.character" },
+	{ "type.panels.paragraph", "window.paragraph" },
 };
 
 const char *gui_alias(const char *id) {

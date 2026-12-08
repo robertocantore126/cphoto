@@ -260,6 +260,8 @@ static bool menu_checked(App *a, const char *id) {
 	if (!strcmp(real, "window.properties")) return a->show_props && a->props_tab == 0;
 	if (!strcmp(real, "window.adjustments")) return a->show_props && a->props_tab == 1;
 	if (!strcmp(real, "window.character") || !strcmp(real, "window.navigator") || !strcmp(real, "window.brushes")) return true;
+	if (!strcmp(real, "window.panel.options")) return a->show_options;
+	if (!strcmp(real, "window.panel.tools")) return a->show_toolbox;
 	return app_extra_menu_checked(a, real);
 }
 

@@ -224,6 +224,9 @@ bool gui_dock_command(App *a, const char *id) {
 	if (strncmp(id, "window.", 7) != 0) return false;
 	const char *name = id + 7;
 	if (!strcmp(name, "theme.photo") || !strcmp(name, "theme.pro") || !strcmp(name, "theme.proMedium")) return false;
+	/* the two bars are not dock groups: they hide on their own */
+	if (!strcmp(name, "panel.options")) { a->show_options = !a->show_options; a->dirty_chrome = true; return true; }
+	if (!strcmp(name, "panel.tools")) { a->show_toolbox = !a->show_toolbox; a->dirty_chrome = true; return true; }
 	const char *gname[] = { "color", "properties", "character", "navigator", "history", "layers", "brushes" };
 	for (int g = 0; g < G_COUNT; g++)
 		if (!strcmp(name, gname[g])) {
