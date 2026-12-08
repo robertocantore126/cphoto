@@ -235,8 +235,20 @@ typedef struct {
 	bool invert;
 	ColorRangeSample samples[CR_MAX_SAMPLES];
 	int nsamples;
+	/* Photoshop's model (ported from PhotoCraft, ops_select.c): the sampled colours span a box in
+	 * CIE Lab D50 (L 0..100, a/b about -128..127); inside it a pixel is fully selected, outside it
+	 * fades over Fuzziness. The dialog keeps the box (Shift grows it, Alt reshapes it with
+	 * op_color_range_subtract); without one it is the samples' min/max. */
+	bool has_box;
+	float box_lo[3], box_hi[3];
+	bool prepared; /* op_color_range_prepare filled sample_lab (and the box when !has_box) */
+	float sample_lab[CR_MAX_SAMPLES][3];
 } ColorRangeOptions;
 
+void op_color_range_lab(const float rgb[3], float lab[3]);
+void op_color_range_prepare(ColorRangeOptions *o);
+void op_color_range_subtract(float lo[3], float hi[3], const float lab[3], float fuzziness);
+float op_color_range_coverage(const float lab[3], const float lo[3], const float hi[3], float fuzziness); /* 8-bit Lab grid */
 float op_color_range_pixel(const uint8_t p[4], float px, float py, int w, int h, const ColorRangeOptions *o);
 Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, SelOp op);
 Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha);

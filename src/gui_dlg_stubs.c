@@ -31,10 +31,13 @@ void gui_dlg_feather_ok(App *a, const FeatherParams *p) {
 	else engine_select_feather(&a->s, p->radius, p->canvas_bounds);
 }
 
+/* The Select list's rows: the ColorRangeKind order, then Skin Tones (Out of Gamut is not offered). */
+static ColorRangeKind cr_kind(int row) { return row == 10 ? CR_SKIN_TONES : (ColorRangeKind)row; }
+
 void gui_dlg_color_range_ok(App *a, const ColorRangeParams *p) {
 	if (!a || !p) return;
 	ColorRangeOptions o = { 0 };
-	o.kind = (ColorRangeKind)p->select_kind;
+	o.kind = cr_kind(p->select_kind);
 	o.sampled_rgb[0] = p->color[0];
 	o.sampled_rgb[1] = p->color[1];
 	o.sampled_rgb[2] = p->color[2];
@@ -44,6 +47,10 @@ void gui_dlg_color_range_ok(App *a, const ColorRangeParams *p) {
 	o.invert = p->invert;
 	o.nsamples = imin(p->nsamples, CR_MAX_SAMPLES);
 	for (int i = 0; i < o.nsamples; i++) o.samples[i] = p->samples[i];
+	o.has_box = p->has_box;
+	memcpy(o.box_lo, p->box_lo, sizeof o.box_lo);
+	memcpy(o.box_hi, p->box_hi, sizeof o.box_hi);
+	op_color_range_prepare(&o);
 	engine_select_color_range(&a->s, &o);
 }
 
@@ -92,7 +99,8 @@ static const char *g_stub_prev_var = NULL;
 static FillParams g_fill = { 0, 100.0f, 0.0f, 100.0f, BLEND_NORMAL, false, { 0, 0, 0, 1 } };
 static StrokeParams g_stroke = { 3.0f, 100.0f, 0, BLEND_NORMAL, { 0, 0, 0, 1 } };
 static FeatherParams g_feather = { 1.0f, false };
-static ColorRangeParams g_cr = { 0, 0, 40.0f, 50.0f, false, false, { 1, 1, 1, 1 }, { { { 0 } } }, 0 };
+static ColorRangeParams g_cr = { 0, 0, 40.0f, 50.0f, false, false, { 1, 1, 1, 1 }, { { { 0 } } }, 0, false, { 0 }, { 0 } };
+static int g_cr_tool; /* the dialog's eyedroppers: 0 sample, 1 add (Shift), 2 subtract (Alt) */
 static GroupParams g_grp = { "Group 1", BLEND_PASS_THROUGH, 0, 100.0f };
 
 static void blend_and_opacity(App *a, Rect c, int *y, BlendMode *mode, float *opacity) {
@@ -244,6 +252,7 @@ static void cr_ensure_thumb(App *a, int max_w, int max_h) {
 		g_cr.samples[0].rgb[0] = a->s.fg[0]; g_cr.samples[0].rgb[1] = a->s.fg[1]; g_cr.samples[0].rgb[2] = a->s.fg[2];
 		g_cr.samples[0].x = d->w * 0.5f; g_cr.samples[0].y = d->h * 0.5f;
 		g_cr.nsamples = 1;
+		g_cr.has_box = false;
 		memcpy(g_cr.color, a->s.fg, 3 * sizeof(float));
 	}
 }
@@ -251,9 +260,13 @@ static void cr_ensure_thumb(App *a, int max_w, int max_h) {
 static void cr_update_mask(void) {
 	if (!g_cr_thumb || !g_cr_mask || g_cr_tw <= 0 || g_cr_th <= 0) return;
 	if (g_cr_mask_valid && memcmp(&g_cr, &g_cr_last_params, sizeof g_cr) == 0) return;
-	ColorRangeOptions opt = { (ColorRangeKind)g_cr.select_kind, { g_cr.color[0], g_cr.color[1], g_cr.color[2] },
+	ColorRangeOptions opt = { cr_kind(g_cr.select_kind), { g_cr.color[0], g_cr.color[1], g_cr.color[2] },
 		g_cr.fuzziness, g_cr.localized, g_cr.range, g_cr.invert, { { { 0 } } }, g_cr.nsamples };
 	for (int i = 0; i < imin(g_cr.nsamples, CR_MAX_SAMPLES); i++) opt.samples[i] = g_cr.samples[i];
+	opt.has_box = g_cr.has_box;
+	memcpy(opt.box_lo, g_cr.box_lo, sizeof opt.box_lo);
+	memcpy(opt.box_hi, g_cr.box_hi, sizeof opt.box_hi);
+	op_color_range_prepare(&opt);
 	for (int py = 0; py < g_cr_th; py++) {
 		float dy = (py + 0.5f) * g_cr_dh / g_cr_th;
 		for (int px = 0; px < g_cr_tw; px++) {
@@ -268,8 +281,28 @@ static void cr_update_mask(void) {
 }
 
 static void cr_push_sample(const float rgb[3], float dx, float dy, int mods) {
+	if (g_cr_tool == 1) mods |= KMOD_SHIFT;
+	if (g_cr_tool == 2) mods |= KMOD_ALT;
+	float lab[3];
+	op_color_range_lab(rgb, lab);
 	if (mods & KMOD_ALT) {
-		if (g_cr.nsamples <= 1) return;
+		if (!g_cr.localized) {
+			if (!g_cr.has_box) { /* materialise the box the samples span */
+				ColorRangeOptions t = { 0 };
+				t.nsamples = g_cr.nsamples;
+				for (int i = 0; i < imin(t.nsamples, CR_MAX_SAMPLES); i++) t.samples[i] = g_cr.samples[i];
+				memcpy(t.sampled_rgb, g_cr.color, sizeof t.sampled_rgb);
+				op_color_range_prepare(&t);
+				memcpy(g_cr.box_lo, t.box_lo, sizeof g_cr.box_lo);
+				memcpy(g_cr.box_hi, t.box_hi, sizeof g_cr.box_hi);
+				g_cr.has_box = true;
+			}
+			op_color_range_subtract(g_cr.box_lo, g_cr.box_hi, lab, g_cr.fuzziness);
+			g_cr.select_kind = CR_SAMPLED;
+			g_cr_mask_valid = false;
+			return;
+		}
+		if (g_cr.nsamples <= 1) return; /* Localized: the minus eyedropper drops the nearest sample */
 		int best = 0; float best_d = 1e30f;
 		for (int i = 0; i < g_cr.nsamples; i++) {
 			float dd = hypotf(dx - g_cr.samples[i].x, dy - g_cr.samples[i].y);
@@ -281,8 +314,16 @@ static void cr_push_sample(const float rgb[3], float dx, float dy, int mods) {
 		return;
 	}
 	ColorRangeSample s = { { rgb[0], rgb[1], rgb[2] }, dx, dy };
-	if ((mods & KMOD_SHIFT) && g_cr.nsamples < CR_MAX_SAMPLES) g_cr.samples[g_cr.nsamples++] = s;
-	else { g_cr.samples[0] = s; g_cr.nsamples = 1; }
+	if (mods & KMOD_SHIFT) {
+		if (g_cr.nsamples < CR_MAX_SAMPLES) g_cr.samples[g_cr.nsamples++] = s;
+		else g_cr.samples[CR_MAX_SAMPLES - 1] = s;
+		if (g_cr.has_box)
+			for (int c = 0; c < 3; c++) { g_cr.box_lo[c] = fminf(g_cr.box_lo[c], lab[c]); g_cr.box_hi[c] = fmaxf(g_cr.box_hi[c], lab[c]); }
+	} else {
+		g_cr.samples[0] = s;
+		g_cr.nsamples = 1;
+		g_cr.has_box = false;
+	}
 	memcpy(g_cr.color, s.rgb, 3 * sizeof(float));
 	g_cr.select_kind = CR_SAMPLED;
 	g_cr_mask_valid = false;
@@ -384,9 +425,21 @@ static void color_range_dialog(App *a) {
 			u->press_consumed = true;
 		}
 	}
-	static const char *sels[] = { "Sampled Colors", "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas", "Highlights", "Midtones", "Shadows" };
+	static const char *sels[] = { "Sampled Colors", "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas", "Highlights", "Midtones", "Shadows", "Skin Tones" };
 	Rect sf = gui_dialog_field(a, c, &y, "Select:", S(u, 150));
-	ui_dropdown(u, uid("cr.sel", 0), sf, sels, 10, &g_cr.select_kind, NULL);
+	ui_dropdown(u, uid("cr.sel", 0), sf, sels, 11, &g_cr.select_kind, NULL);
+	{ /* Photoshop's eyedroppers: sample, add to sample (Shift), subtract from sample (Alt) */
+		static const char *const tips[3] = { "Eyedropper", "Add to Sample (Shift)", "Subtract from Sample (Alt)" };
+		int bw = S(u, 26);
+		int bx = c.x1 - S(u, 18) - 3 * (bw + S(u, 4));
+		for (int k = 0; k < 3; k++) {
+			Rect br = rect_xywh(bx + k * (bw + S(u, 4)), sf.y0 + (rect_h(sf) - bw) / 2, bw, bw);
+			int eff = (u->mods & KMOD_ALT) ? 2 : (u->mods & KMOD_SHIFT) ? 1 : g_cr_tool;
+			if (ui_icon_button(u, uid("cr.tool", k), br, "pipette", eff == k, true)) g_cr_tool = k;
+			if (k > 0) ui_icon(u, k == 1 ? "plus" : "minus", br.x1 - S(u, 6), br.y1 - S(u, 6), S(u, 9), u->t.text);
+			ui_tip(u, ui_hover(u, br), uid("cr.tool", k), br, tips[k]);
+		}
+	}
 	Rect ff = gui_dialog_field(a, c, &y, "Fuzziness:", S(u, 150));
 	ui_slider(u, uid("cr.fuzz", 0), ff, &g_cr.fuzziness, 0, 200, 40, 0);
 	Rect pr = gui_dialog_row(a, c, &y, S(u, 24));

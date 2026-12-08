@@ -100,7 +100,8 @@ void engine_select_similar(Session *s, float tolerance) {
 
 void engine_select_color_range(Session *s, const ColorRangeOptions *o) {
 	if (!s || !s->doc || !o) return;
-	op_color_range(s->doc, doc_active(s->doc), o, SEL_NEW);
+	/* Photoshop: with a selection active, Color Range looks only inside it */
+	op_color_range(s->doc, doc_active(s->doc), o, s->doc->has_selection ? SEL_INTERSECT : SEL_NEW);
 	sel_push_if_changed(s, "Color Range");
 }
 

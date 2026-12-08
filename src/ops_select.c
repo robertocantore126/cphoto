@@ -516,53 +516,151 @@ Rect op_select_similar(Document *d, const Layer *l, float tolerance, bool all_la
 	return doc_bounds(d);
 }
 
-static float cr_sampled_score(const float rgb[3], float px, float py, int w, int h, float fuzz, const ColorRangeOptions *o) {
-	float t_full = fuzz;
-	float t_edge = fminf(1.0f, fuzz + fmaxf(0.06f, fuzz * 0.25f));
-	float span = fmax2(t_edge - t_full, 1e-4f);
-	float range_px = o->localized ? fmaxf(1.0f, (fclamp(o->range, 1.0f, 100.0f) / 100.0f) * hypotf((float)w, (float)h) * 0.5f) : 0.0f;
-	int n = o->nsamples > 0 ? imin(o->nsamples, CR_MAX_SAMPLES) : 1;
-	float best = 0.0f;
-	for (int i = 0; i < n; i++) {
-		const float *sr = o->nsamples > 0 ? o->samples[i].rgb : o->sampled_rgb;
-		float d = fmax2(fabsf(rgb[0] - sr[0]), fmax2(fabsf(rgb[1] - sr[1]), fabsf(rgb[2] - sr[2])));
-		float a_col = d <= t_full ? 1.0f : d >= t_edge ? 0.0f : (t_edge - d) / span;
-		if (a_col <= 0.0f) continue;
-		if (o->localized && o->nsamples > 0) {
-			float sd = hypotf(px - o->samples[i].x, py - o->samples[i].y);
-			if (sd >= range_px) continue;
-			float a_sp = sd <= range_px * 0.5f ? 1.0f : 1.0f - (sd - range_px * 0.5f) / (range_px * 0.5f);
-			a_col *= fclamp(a_sp, 0.0f, 1.0f);
-		}
-		if (a_col > best) best = a_col;
+/* Color Range, ported from PhotoCraft (crates/algo/src/selection.rs, storytold/photocraft
+ * d185a08b5, MIT/Apache-2.0), which reconstructed Photoshop's by observation: on an 8-bit sRGB
+ * photo its Sampled Colors mask matches Photoshop 2024 to about half a level on average.
+ * Lab is CIE D50 (the ICC connection space): L 0..100, a and b about -128..127. */
+static float g_cr_lin[256];
+static volatile bool g_cr_lin_ready;
+
+static float cr_srgb_lin(float c) { return c <= 0.04045f ? c / 12.92f : powf((c + 0.055f) / 1.055f, 2.4f); }
+static float cr_lab_f(float t) { return t > 216.0f / 24389.0f ? cbrtf(t) : (24389.0f / 27.0f * t + 16.0f) / 116.0f; }
+
+static void cr_lab_from_lin(const float lin[3], float lab[3]) { /* sRGB, Bradford-adapted to D50 */
+	float x = (0.4360747f * lin[0] + 0.3850649f * lin[1] + 0.1430804f * lin[2]) / 0.9642f;
+	float y = 0.2225045f * lin[0] + 0.7168786f * lin[1] + 0.0606169f * lin[2];
+	float z = (0.0139322f * lin[0] + 0.0971045f * lin[1] + 0.7141733f * lin[2]) / 0.8249f;
+	float fx = cr_lab_f(x), fy = cr_lab_f(y), fz = cr_lab_f(z);
+	lab[0] = 116.0f * fy - 16.0f;
+	lab[1] = 500.0f * (fx - fy);
+	lab[2] = 200.0f * (fy - fz);
+}
+
+/* Photoshop compares 8-bit documents on the 8-bit Lab grid: L in 1/2.55 steps, a and b whole units. */
+static void cr_quantize_lab8(float lab[3]) {
+	lab[0] = roundf(lab[0] * 2.55f) / 2.55f;
+	lab[1] = roundf(lab[1]);
+	lab[2] = roundf(lab[2]);
+}
+
+void op_color_range_lab(const float rgb[3], float lab[3]) {
+	float lin[3] = { cr_srgb_lin(fclamp(rgb[0], 0, 1)), cr_srgb_lin(fclamp(rgb[1], 0, 1)), cr_srgb_lin(fclamp(rgb[2], 0, 1)) };
+	cr_lab_from_lin(lin, lab);
+	cr_quantize_lab8(lab); /* cphoto's Color Range reads 8-bit pixels (op_read_source_region_u8) */
+}
+
+static void cr_lab8(const uint8_t p[4], float lab[3]) {
+	if (!g_cr_lin_ready) { /* idempotent: a race only writes the same values twice */
+		for (int i = 0; i < 256; i++) g_cr_lin[i] = cr_srgb_lin(i / 255.0f);
+		g_cr_lin_ready = true;
 	}
-	return best;
+	float lin[3] = { g_cr_lin[p[0]], g_cr_lin[p[1]], g_cr_lin[p[2]] };
+	cr_lab_from_lin(lin, lab);
+	cr_quantize_lab8(lab);
+}
+
+void op_color_range_prepare(ColorRangeOptions *o) {
+	int n = imin(o->nsamples, CR_MAX_SAMPLES);
+	for (int i = 0; i < n; i++) op_color_range_lab(o->samples[i].rgb, o->sample_lab[i]);
+	if (!o->has_box) { /* the box the samples span ("Add to Sample" grows it) */
+		float lab[3];
+		if (n <= 0) op_color_range_lab(o->sampled_rgb, lab);
+		for (int c = 0; c < 3; c++) {
+			o->box_lo[c] = o->box_hi[c] = n > 0 ? o->sample_lab[0][c] : lab[c];
+			for (int i = 1; i < n; i++) {
+				o->box_lo[c] = fminf(o->box_lo[c], o->sample_lab[i][c]);
+				o->box_hi[c] = fmaxf(o->box_hi[c], o->sample_lab[i][c]);
+			}
+		}
+	}
+	o->prepared = true;
+}
+
+/* "Subtract from Sample" as Photoshop does it: each Lab axis on its own, w the axis's width at
+ * this Fuzziness (L: fuzz/2.55, a and b: a third of fuzz*256/255) and q = w/5. Inside the box the
+ * nearer edge moves onto the value (the upper one on a tie); on an edge or within w outside it,
+ * that edge moves in to the first of m+q .. m+5q beyond it; further out nothing changes. */
+void op_color_range_subtract(float lo[3], float hi[3], const float lab[3], float fuzziness) {
+	float fz = fmaxf(fuzziness, 0.0f);
+	for (int k = 0; k < 3; k++) {
+		float m = lab[k], w = k == 0 ? fz / 2.55f : fz * 256.0f / 255.0f / 3.0f;
+		if (m > lo[k] && m < hi[k]) {
+			if (m - lo[k] < hi[k] - m) lo[k] = m;
+			else hi[k] = m;
+			continue;
+		}
+		float q = w / 5.0f;
+		if (q <= 0.0f) continue;
+		float d = m <= lo[k] ? lo[k] - m : m - hi[k];
+		float n = floorf(d / q) + 1.0f;
+		if (n > 5.0f) continue;
+		if (m <= lo[k]) lo[k] = fminf(m + n * q, hi[k]);
+		else hi[k] = fmaxf(m - n * q, lo[k]);
+	}
+}
+
+static float cr_outside(float v, float lo, float hi) { return fmaxf(fmaxf(lo - v, v - hi), 0.0f); }
+
+/* On the 8-bit grid a and b steps are uneven: above the range half a unit more, below it half less. */
+static float cr_ab8(float v, float lo, float hi) { return v > hi ? v - hi + 0.5f : v < lo ? fmaxf(lo - v - 0.5f, 0.0f) : 0.0f; }
+
+/* How much a Lab colour belongs to the box: per axis the distance outside it in 8-bit Lab units
+ * (L*2.55, a and b weighted x3), the largest of the three through a quadratic B-spline of width
+ * fuzz*256/255 (full at the box, half at half the width), quantised to 256 levels. */
+float op_color_range_coverage(const float lab[3], const float lo[3], const float hi[3], float fuzz) {
+	if (fuzz <= 0.0f) {
+		float d = fmaxf(cr_outside(lab[0], lo[0], hi[0]) * 2.55f, fmaxf(cr_outside(lab[1], lo[1], hi[1]), cr_outside(lab[2], lo[2], hi[2])));
+		return d < 0.5f ? 1.0f : 0.0f;
+	}
+	float dl = cr_outside(lab[0], lo[0], hi[0]) * 2.55f;
+	float da = 3.0f * cr_ab8(lab[1], lo[1], hi[1]), db = 3.0f * cr_ab8(lab[2], lo[2], hi[2]);
+	float t = fmaxf(dl, fmaxf(da, db)) / (fuzz * 256.0f / 255.0f);
+	float v = t <= 0.5f ? 1.0f - 2.0f * t * t : t < 1.0f ? 2.0f * (1.0f - t) * (1.0f - t) : 0.0f;
+	return fclamp(floorf(v * 256.0f), 0.0f, 255.0f) / 255.0f;
 }
 
 float op_color_range_pixel(const uint8_t p[4], float px, float py, int w, int h, const ColorRangeOptions *o) {
-	float rgb[3] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f };
-	float a = p[3] / 255.0f;
-	float fuzz = fclamp(o->fuzziness, 0.0f, 200.0f) / 200.0f;
 	float score = 0.0f;
+	if (p[3] == 0) return o->invert ? 1.0f : 0.0f;
+	float rgb[3] = { p[0] / 255.0f, p[1] / 255.0f, p[2] / 255.0f };
+	float fuzz = fclamp(o->fuzziness, 0.0f, 200.0f);
 	if (o->kind == CR_SAMPLED) {
-		score = cr_sampled_score(rgb, px, py, w, h, fuzz, o) * a;
+		float lab[3];
+		cr_lab8(p, lab);
+		score = op_color_range_coverage(lab, o->box_lo, o->box_hi, fuzz);
+		if (o->localized && o->nsamples > 0 && score > 0.0f) { /* Range: % of the longer side, to the nearest sample */
+			float radius = fmaxf(1.0f, fclamp(o->range, 0.0f, 100.0f) / 100.0f * (float)imax(w, h)), near = 0.0f;
+			for (int i = 0; i < imin(o->nsamples, CR_MAX_SAMPLES); i++)
+				near = fmaxf(near, fclamp(1.0f - hypotf(px - o->samples[i].x, py - o->samples[i].y) / radius, 0.0f, 1.0f));
+			score *= near;
+		}
 	} else if (o->kind >= CR_REDS && o->kind <= CR_MAGENTAS) {
-		float hsv[3];
-		rgb_to_hsv(rgb, hsv);
-		static const float tgt[6] = { 0.0f, 60.0f, 120.0f, 180.0f, 240.0f, 300.0f };
-		float diff = fabsf(hsv[0] - tgt[o->kind - CR_REDS]);
-		if (diff > 180.0f) diff = 360.0f - diff;
-		float rad = 30.0f + fuzz * 60.0f;
-		score = fclamp(1.0f - diff / rad, 0.0f, 1.0f) * fclamp(hsv[1] * 2.0f, 0.0f, 1.0f) * a;
-	} else if (o->kind == CR_SKIN_TONES) {
-		float mx = fmax2(rgb[0], fmax2(rgb[1], rgb[2])), mn = fmin2(rgb[0], fmin2(rgb[1], rgb[2]));
-		bool ok = rgb[0] > 0.37f && rgb[1] > 0.15f && rgb[2] > 0.08f && rgb[0] > rgb[1] && rgb[0] > rgb[2] && (mx - mn) > 0.06f && fabsf(rgb[0] - rgb[1]) > 0.06f;
-		score = ok ? a : 0.0f;
-	} else {
-		float lum = 0.2126f * rgb[0] + 0.7152f * rgb[1] + 0.0722f * rgb[2];
-		if (o->kind == CR_HIGHLIGHTS) score = fclamp((lum - 0.5f) / fmax2(0.15f, 0.5f - fuzz * 0.3f), 0.0f, 1.0f) * a;
-		else if (o->kind == CR_SHADOWS) score = fclamp((0.5f - lum) / fmax2(0.15f, 0.5f - fuzz * 0.3f), 0.0f, 1.0f) * a;
-		else if (o->kind == CR_MIDTONES) score = fclamp(1.0f - fabsf(lum - 0.5f) * (2.5f - fuzz), 0.0f, 1.0f) * a;
+		/* full at the family's hue, none 60 degrees away, times chroma, darker weighing more by
+		 * 2 - max: within one level of Photoshop 2025 on 126 colours each (PhotoCraft #5243) */
+		float mx = fmaxf(rgb[0], fmaxf(rgb[1], rgb[2])), mn = fminf(rgb[0], fminf(rgb[1], rgb[2])), c = mx - mn;
+		if (c > 0.0f) {
+			float hh = mx == rgb[0] ? fmodf((rgb[1] - rgb[2]) / c + 6.0f, 6.0f) : mx == rgb[1] ? (rgb[2] - rgb[0]) / c + 2.0f : (rgb[0] - rgb[1]) / c + 4.0f;
+			float dh = fmodf(hh * 60.0f - 60.0f * (float)(o->kind - CR_REDS) + 720.0f, 360.0f);
+			dh = fminf(dh, 360.0f - dh);
+			score = fclamp(fclamp(1.0f - dh / 60.0f, 0.0f, 1.0f) * c * (2.0f - mx), 0.0f, 1.0f);
+		}
+	} else if (o->kind == CR_SKIN_TONES) { /* an ellipse in the YCbCr chroma plane (Chai & Ngan 1999) */
+		float r = rgb[0] * 255.0f, g = rgb[1] * 255.0f, b = rgb[2] * 255.0f;
+		float y = 0.299f * r + 0.587f * g + 0.114f * b;
+		float cb = 128.0f - 0.168736f * r - 0.331264f * g + 0.5f * b - 104.0f;
+		float cr = 128.0f + 0.5f * r - 0.418688f * g - 0.081312f * b - 158.0f;
+		float sn = -0.6427876f, cs = 0.7660444f; /* -40 degrees */
+		float d = hypotf((cs * cb + sn * cr) / 22.0f, (cs * cr - sn * cb) / 14.0f);
+		score = fclamp(1.0f - (d - 1.0f) / fmaxf(fuzz / 100.0f, 1e-3f), 0.0f, 1.0f) *
+			fclamp((y - 25.0f) / 30.0f, 0.0f, 1.0f) * fclamp((250.0f - y) / 20.0f, 0.0f, 1.0f);
+	} else if (o->kind == CR_HIGHLIGHTS || o->kind == CR_MIDTONES || o->kind == CR_SHADOWS) {
+		/* Rec. 601 luma levels: shadows 0..65, midtones 105..150, highlights 190..255, falling off
+		 * over Fuzziness read as a percentage (Photoshop's tone Fuzziness is 0..100 %, default 20) */
+		float lo = o->kind == CR_SHADOWS ? 0.0f : o->kind == CR_MIDTONES ? 105.0f : 190.0f;
+		float hi = o->kind == CR_SHADOWS ? 65.0f : o->kind == CR_MIDTONES ? 150.0f : 255.0f;
+		float l = fclamp(0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2], 0.0f, 1.0f) * 255.0f;
+		float out = l < lo ? lo - l : l > hi ? l - hi : 0.0f;
+		score = fclamp(1.0f - out / fmaxf(fminf(fuzz, 100.0f) / 100.0f * 255.0f, 1e-3f), 0.0f, 1.0f);
 	}
 	return o->invert ? 1.0f - score : score;
 }
@@ -597,7 +695,9 @@ Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, Sel
 	const Layer *src_l = (l && l->kind == LAYER_RASTER) ? l : NULL;
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
 	uint8_t **tile_out = xcalloc((size_t)nt, sizeof(uint8_t *));
-	ColorRangeJob job = { d, src_l, o, tw, th, tile_out };
+	ColorRangeOptions oc = *o;
+	if (!oc.prepared) op_color_range_prepare(&oc);
+	ColorRangeJob job = { d, src_l, &oc, tw, th, tile_out };
 	par_for(nt, color_range_tile_worker, &job);
 	Surface mask; float zero[1] = { 0.0f };
 	surface_init(&mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), zero);

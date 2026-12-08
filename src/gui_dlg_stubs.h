@@ -16,6 +16,8 @@ typedef struct {
 	float color[4];
 	ColorRangeSample samples[CR_MAX_SAMPLES];
 	int nsamples;
+	bool has_box;              /* the Lab box the samples span (ColorRangeOptions) */
+	float box_lo[3], box_hi[3];
 } ColorRangeParams;
 typedef struct { int format, quality, scale; float width, height; } ExportParams;
 typedef struct { int tab, language, ui_scale; bool auto_update; } PrefsParams;
