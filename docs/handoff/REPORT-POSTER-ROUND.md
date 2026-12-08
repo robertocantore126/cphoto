@@ -85,11 +85,11 @@ Commit `f1e58b1`: `filter.cameraRaw`, `filter.lensCorrection`, `filter.stylize.w
          glyph path direct: ok=1 contours=4
     PASS  Create Work Path builds real glyph outlines        paths 0 -> 1, contours=4, anchors=41
 
-**Convert to Shape is not yet proven.** The probe stops after Create Work Path: the run prints
-nine lines and then does not return, so the Convert to Shape check never reports. The command
-itself builds and its code mirrors Create Work Path plus an in-place layer change, but it is
-**unverified**, and something in that step (the probe shows no output and no error) still needs
-finding. Treat the row as not yet done.
+All ten checks pass. Convert to Shape reported
+`layer kind=5 (shape), contours=4, pixels 138x113 (text was 138x114)`: the text layer became a
+shape layer with the same four outlines and the same pixels, one history step. Its first run
+hung the probe; the cause was a use-after-free (`path_retain` counts on the same pointer, then the
+code freed it). That is fixed, and the probe finishes with `M2 EVIDENCE OK (0 failures)`.
 
 ## Not done
 

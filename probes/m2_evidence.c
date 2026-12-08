@@ -148,7 +148,7 @@ int main(void) {
 	bool toshape = cmd_run(&s, "type.convertToShape");
 	const Layer *sl = s.doc->layers[gi2];
 	Rect sb1 = surface_content_bounds(&sl->pixels);
-	snprintf(line, sizeof line, "layer kind=%d (8=shape), contours=%d, pixels %dx%d (text was %dx%d)",
+	snprintf(line, sizeof line, "layer kind=%d (5=shape), contours=%d, pixels %dx%d (text was %dx%d)",
 		(int)sl->kind, sl->shape && sl->shape->custom_path ? sl->shape->custom_path->nsub : -1,
 		rect_w(sb1), rect_h(sb1), rect_w(sb0), rect_h(sb0));
 	ok(toshape && sl->kind == LAYER_SHAPE && sl->shape && sl->shape->custom_path &&

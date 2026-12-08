@@ -98,9 +98,8 @@ bool text_to_shape(Session *s) {
 	if (!doc_layer_can(d, d->active, LOCK_ACT_STYLE, false)) return report(s, "The layer is locked");
 	PathData *pd = xcalloc(1, sizeof *pd);
 	if (!glyph_path(s, l, pd) || pd->nsub <= 0) { xfree(pd); return report(s, "Could not read the font's outlines"); }
-	PathData *tmp = path_retain(pd);
-	xfree(pd); /* the shape keeps its own retained copy */
-	pd = tmp;
+	/* our reference goes to the shape: path_retain/path_release count on the same pointer */
+	pd->refs = 1;
 	ShapeData sd;
 	memset(&sd, 0, sizeof sd);
 	sd.kind = SHAPE_CUSTOM;
@@ -122,7 +121,6 @@ bool text_to_shape(Session *s) {
 	session_invalidate(s, rect_isect(rect_union(old_b, layer_tile_bounds(l)), doc_bounds(d)));
 	session_refresh_layer_fx(s, l);
 	history_push(s, "Convert to Shape");
-	path_release(pd);
 	return true;
 }
 
