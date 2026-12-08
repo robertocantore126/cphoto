@@ -193,11 +193,13 @@ void app_draw_layer_fx_badge(App *a, Rect row, int layer_index, Layer *l, int *r
 		Layer *ml = doc_layer_mut(a->s.doc, layer_index);
 		if (ml) ml->fx_expanded = !ml->fx_expanded;
 	}
-	Rect badge = rect_xywh(chev.x0 - S(u, 24), cy - S(u, 9), S(u, 22), S(u, 18));
+	Rect badge = rect_xywh(chev.x0 - S(u, 22), cy - S(u, 9), S(u, 22), S(u, 18));
 	bool bhov = ui_hover(u, badge);
-	fill_rrect(&u->fb, badge, u->t.radius_sm, bhov ? u->t.hover : u->t.field);
-	stroke_rrect(&u->fb, badge, u->t.radius_sm, 1.0f, u->t.field_border);
-	draw_text(&u->fb, badge, "fx", FONT_SMALL, l->fx->on ? u->t.text : u->t.text_faint, ALIGN_CENTER);
+	if (bhov) { /* Photoshop/Photopea: a bare "fx" mark, boxed only under the pointer */
+		fill_rrect(&u->fb, badge, u->t.radius_sm, u->t.hover);
+		stroke_rrect(&u->fb, badge, u->t.radius_sm, 1.0f, u->t.field_border);
+	}
+	draw_text(&u->fb, badge, "fx", FONT_MEDIUM, l->fx->on ? u->t.text : u->t.text_faint, ALIGN_CENTER);
 	if (u->pressed && !u->press_consumed && bhov) {
 		a->fx_drag_src = layer_index;
 		u->active = uid("lp.fxbdg", (int)l->id);
@@ -216,24 +218,27 @@ int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_in
 	Ui *u = &a->ui;
 	Session *s = &a->s;
 	int sh = S(u, LAYER_SUBROW_H), total_h = 0;
+	int tx = gui_layer_thumb_x(a, x0, layer_index);
 	for (int r = -1; r < l->fx->n; r++) {
 		Rect sr = rect_xywh(x0, y + total_h, w, sh);
 		total_h += sh;
 		if (sr.y1 < list.y0 || sr.y0 > list.y1) continue;
 		bool hov = ui_hover(u, sr) && rect_contains(list, u->mx, u->my);
+		/* Photoshop: the effects sit under their layer on the panel's own background, their eyes in
+		 * the layers' eye column and their names indented from the thumbnail, so they read as part
+		 * of the layer above and not as layers of their own; Rob: on a darker band than the layers */
 		fill_rect(&u->fb, sr, hov ? u->t.hover : u->t.tab_strip);
-		Rect eye = rect_xywh(sr.x0 + S(u, 6), sr.y0 + (sh - S(u, 20)) / 2, S(u, 20), S(u, 20));
+		Rect eye = rect_xywh(sr.x0 + S(u, 8), sr.y0 + (sh - S(u, 20)) / 2, S(u, 20), S(u, 20));
 		bool on = r < 0 ? l->fx->on : (l->fx->on && l->fx->e[r].enabled);
 		uint32_t eid = uid(r < 0 ? "lp.fxe.all" : "lp.fxe.one", (int)l->id * 32 + (r + 1));
 		if (ui_icon_button(u, eid, eye, on ? "eye" : "eye-off", false, true)) {
 			if (r < 0) layer_fx_toggle_all(s, layer_index);
 			else layer_fx_toggle_one(s, layer_index, r);
 		}
-		int indent = r < 0 ? S(u, 38) : S(u, 52);
 		const char *txt = r < 0 ? "Effects" : fx_kind_label(l->fx->e[r].kind);
-		Color tc = on ? (r < 0 ? u->t.text_dim : u->t.text) : u->t.text_faint;
-		Rect tr = rect_make(sr.x0 + indent, sr.y0, sr.x1 - S(u, 8), sr.y1);
-		draw_text(&u->fb, tr, txt, r < 0 ? FONT_MEDIUM : FONT_SMALL, tc, ALIGN_LEFT);
+		Color tc = on ? u->t.text_dim : u->t.text_faint;
+		Rect tr = rect_make(r < 0 ? tx : tx + S(u, 16), sr.y0, sr.x1 - S(u, 8), sr.y1);
+		draw_text(&u->fb, tr, txt, FONT_SMALL, tc, ALIGN_LEFT);
 		uint32_t rid = uid("lp.fxrow", (int)l->id * 32 + (r + 1));
 		if ((ui_clicked(u, rid, tr) || (u->dbl && hov && !ui_hover(u, eye))) && !l->is_background) {
 			u->press_consumed = true;

@@ -31,7 +31,7 @@ typedef struct {
 
 /* Layers panel rows, unscaled px: a layer, and an effect or smart filter under it (Rob: compact,
  * as Photopea's, so more layers show) */
-#define LAYER_ROW_H 26
+#define LAYER_ROW_H 34 /* Photoshop/Photopea-sized rows: a thumbnail that shows something */
 #define LAYER_SUBROW_H 20
 
 /* What a press on the canvas is doing until its release (app_state.c, docs/STATE-MACHINES.md).
@@ -202,6 +202,8 @@ typedef struct App {
 	const char *chrome_reason; /* why this frame redraws the chrome, NULL if it does not (app_state.c) */
 	int chrome_w, chrome_h, chrome_theme, chrome_tool;
 	uint64_t chrome_serial, chrome_doc_id;
+	uint64_t chrome_active_id; /* the active layer and selection the panels were drawn with */
+	int chrome_nsel;
 	double chrome_zoom;
 	double rot_start_mouse_ang, rot_start_view_ang;
 	bool scrubby_zoom, zoom_moved;
@@ -235,6 +237,7 @@ void app_draw_fx_dialog(App *a);
 bool app_fx_can_style(const Session *s);
 void app_layer_row_clicks(App *a, int i, Layer *l, Rect th, Rect mth, Rect nr);
 int app_layer_fx_subrows(const Layer *l);
+int gui_layer_thumb_x(App *a, int x0, int layer_index); /* where a layer row's thumbnail starts (sub-rows indent from it) */
 void app_draw_layer_fx_badge(App *a, Rect row, int layer_index, Layer *l, int *right_x);
 int app_draw_layer_fx_rows(App *a, Rect list, int x0, int y, int w, int layer_index, const Layer *l);
 void app_draw_global_light_dialog(App *a);
@@ -502,6 +505,7 @@ EditMode app_edit_mode(App *a);
 const char *app_edit_mode_name(EditMode m);
 void app_edit_sync(App *a);                       /* each frame: modes end when their doc/layer/tool goes */
 bool app_wants_ticks(App *a);
+uint64_t app_chrome_active_id(const App *a);
 const char *app_chrome_redraw_reason(App *a, int w, int h); /* NULL: the chrome can stay as drawn */                     /* keep the 120 ms frame timer running */
 bool app_tool_swap_begin(App *a, ToolSwap kind, Tool t); /* false: another swap holds the tool */
 void app_tool_swap_end(App *a, ToolSwap kind);          /* gives the tool back unless the user changed it */

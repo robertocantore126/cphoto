@@ -546,7 +546,10 @@ static Rect marquee_rect(Session *s) {
 }
 
 static void move_down(Session *s, Document *d, Layer *l, double x, double y, int mods) {
-	if ((mods & KMOD_CTRL) || s->move_auto_select) { /* auto-select the topmost layer showing a pixel here */
+	/* Photoshop: Ctrl inverts Auto-Select for this drag. With Auto-Select on (cphoto's default),
+	 * Ctrl+drag moves the selected layer even where another layer covers it or it has no pixel. */
+	bool pick = s->move_auto_select != ((mods & KMOD_CTRL) != 0);
+	if (pick) { /* auto-select the topmost layer showing a pixel here */
 		int i = layer_pick_at(d, (int)floor(x), (int)floor(y)); /* locked and hidden ones are clicked through */
 		if (i >= 0 && s->move_auto_select_group) {
 			for (int guard = 0; guard < 32 && d->layers[i]->parent_id != 0; guard++) {

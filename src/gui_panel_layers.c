@@ -249,6 +249,23 @@ static bool draw_row_lock(App *a, Rect row, int i, int rh, const Layer *l, int *
 	return false;
 }
 
+static Color mix_color(Color a, Color b, int t) { /* t/256 of the way from a to b */
+	int r = (int)((a >> 16) & 255) + ((((int)((b >> 16) & 255) - (int)((a >> 16) & 255)) * t) >> 8);
+	int g = (int)((a >> 8) & 255) + ((((int)((b >> 8) & 255) - (int)((a >> 8) & 255)) * t) >> 8);
+	int bl = (int)(a & 255) + ((((int)(b & 255) - (int)(a & 255)) * t) >> 8);
+	return rgb(r, g, bl);
+}
+
+int gui_layer_thumb_x(App *a, int x0, int i) {
+	Ui *u = &a->ui;
+	const Document *d = a->s.doc;
+	if (!d || i < 0 || i >= d->nlayers) return x0;
+	const Layer *l = d->layers[i];
+	int depth = (g_vis_valid && i < g_vis_nlayers) ? (int)g_depth[i] : doc_layer_depth(d, i);
+	int x = x0 + S(u, 6) + S(u, 24) + S(u, 6) + depth * S(u, 14) + (l->clipped ? S(u, 14) : 0);
+	return x + (l->kind == LAYER_GROUP ? S(u, 20) : S(u, 2)); /* draw_layer_row: the group's chevron */
+}
+
 static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
@@ -257,8 +274,11 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	bool hov = ui_hover(u, row) && rect_contains(list, u->mx, u->my);
 	bool anc_vis = g_anc_vis ? g_anc_vis[i] : true;
 	bool sel = layer_is_selected(d, i);
-	if (sel) fill_rect(&u->fb, row, u->t.row_selected);
+	/* Rob: the selected layer must stand out more than the theme's list highlight; the active one
+	 * also gets the accent edge, so among several selected it is clear which one tools act on */
+	if (sel) fill_rect(&u->fb, row, mix_color(u->t.row_selected, u->t.text, 40));
 	else if (hov) fill_rect(&u->fb, row, u->t.hover);
+	if (i == d->active) fill_rect(&u->fb, rect_make(row.x0, row.y0, row.x0 + S(u, 3), row.y1), u->t.accent);
 	if (a->fx_drag_src >= 0 && hov && i != a->fx_drag_src &&
 		layer_supports_fx(l) && doc_layer_can(d, i, LOCK_ACT_STYLE, false)) {
 		stroke_rrect(&u->fb, row, 0, 1.5f, u->t.accent);
@@ -390,13 +410,16 @@ static void layers_reveal_active(App *a, Document *d, int list_h, int rh, int sr
 			pid = d->layers[g]->parent_id;
 		}
 	}
+	if (!g_vis_valid) vis_compute(a, d, rh, srh);
 	int ry = 0;
 	for (int k = 0; k < d->nlayers; k++) {
 		int i = d->nlayers - 1 - k;
 		if (!layer_row_visible(a, d, i)) continue;
 		if (i == d->active) {
-			if (ry < a->layer_scroll) a->layer_scroll = ry;
-			else if (ry + rh > a->layer_scroll + list_h) a->layer_scroll = ry + rh - list_h;
+			/* out of view (picked on the canvas, Alt+[ ], a new document): jump straight to it and
+			 * centre it, as Photoshop does; a row already in view does not move */
+			if (ry < a->layer_scroll || ry + rh > a->layer_scroll + list_h)
+				a->layer_scroll = imax(0, ry - (list_h - rh) / 2);
 			break;
 		}
 		ry += rh + (app_layer_fx_subrows(d->layers[i]) + app_smart_filter_subrows(d->layers[i])) * srh;
@@ -527,6 +550,9 @@ void gui_panel_layers(App *a, Rect body) {
 		if (row.y1 >= list.y0 && row.y0 <= list.y1) draw_layer_row(a, list, row, i, rh);
 		ry += app_draw_layer_fx_rows(a, list, list.x0, ry, rect_w(list), i, d->layers[i]);
 		ry += app_draw_smart_filter_rows(a, list, list.x0, ry, rect_w(list), i, d->layers[i]);
+		/* Photoshop: a hairline under each layer (and its effects) separates the blocks */
+		if (ry - 1 >= list.y0 && ry - 1 < list.y1)
+			fill_rect(&u->fb, rect_make(list.x0, ry - 1, list.x1, ry), mix_color(u->t.card, u->t.separator, 160));
 	}
 	layers_drag(a, list, rh, srh);
 	if (!u->down) a->fx_drag_src = -1;

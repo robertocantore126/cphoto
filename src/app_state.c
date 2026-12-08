@@ -118,6 +118,11 @@ bool app_wants_ticks(App *a) {
 /* The panels, toolbox, bars and menus are drawn only when something can have changed them (PF2.1);
  * otherwise the frame redraws just the canvas. A missing reason here is UI that never gets drawn,
  * as the flyout was. The first reason is returned so the HUD can say why a frame was not cheap. */
+uint64_t app_chrome_active_id(const App *a) {
+	const Document *d = a->s.doc;
+	return (d && d->active >= 0 && d->active < d->nlayers) ? d->layers[d->active]->id : 0;
+}
+
 const char *app_chrome_redraw_reason(App *a, int w, int h) {
 	Ui *u = &a->ui;
 	uint64_t doc = a->s.doc ? a->s.doc->id : 0;
@@ -133,6 +138,11 @@ const char *app_chrome_redraw_reason(App *a, int w, int h) {
 	if (u->nkeys > 0 || u->nchars > 0 || u->focus != 0) return "keys";
 	if (doc != a->chrome_doc_id || a->s.edit_serial != a->chrome_serial) return "document";
 	if (a->s.tool != a->chrome_tool) return "tool";
+	/* a canvas click (Move Auto-Select, Ctrl+click) changes the layer without touching the panel's
+	 * input or the document's serial: without this the Layers panel waited for the pointer to
+	 * leave the canvas before it showed (and scrolled to) the new layer */
+	if (app_chrome_active_id(a) != a->chrome_active_id ||
+		(a->s.doc ? layer_selected_count(a->s.doc) : 0) != a->chrome_nsel) return "layer";
 	if (!rect_contains(a->canvas_r, u->mx, u->my) && u->mx > -5000) return "hover";
 	return NULL;
 }

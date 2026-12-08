@@ -214,6 +214,8 @@ static void app_draw_chrome(App *a, Rect tab, Rect tools, Rect strip, Rect dock,
 	a->chrome_doc_id = a->s.doc ? a->s.doc->id : 0;
 	a->chrome_serial = a->s.edit_serial;
 	a->chrome_tool = a->s.tool;
+	a->chrome_active_id = app_chrome_active_id(a);
+	a->chrome_nsel = a->s.doc ? layer_selected_count(a->s.doc) : 0;
 	a->chrome_zoom = a->zoom;
 }
 

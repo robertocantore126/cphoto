@@ -103,13 +103,14 @@ int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int laye
 	int sh = S(u, LAYER_SUBROW_H), total_h = 0;
 	const SmartData *sd = l->smart;
 	int max_r = sd->filters_expanded ? sd->n_filters : 0;
+	int tx = gui_layer_thumb_x(a, x0, layer_index);
 	for (int r = -1; r < max_r; r++) {
 		Rect sr = rect_xywh(x0, y + total_h, w, sh);
 		total_h += sh;
 		if (sr.y1 < list.y0 || sr.y0 > list.y1) continue;
 		bool hov = ui_hover(u, sr) && rect_contains(list, u->mx, u->my);
-		fill_rect(&u->fb, sr, hov ? u->t.hover : u->t.tab_strip);
-		Rect eye = rect_xywh(sr.x0 + S(u, 6), sr.y0 + (sh - S(u, 20)) / 2, S(u, 20), S(u, 20));
+		fill_rect(&u->fb, sr, hov ? u->t.hover : u->t.tab_strip); /* the darker band, as the effects (app_fx.c) */
+		Rect eye = rect_xywh(sr.x0 + S(u, 8), sr.y0 + (sh - S(u, 20)) / 2, S(u, 20), S(u, 20));
 		bool on = r < 0 ? sd->filters_enabled : (sd->filters_enabled && sd->filters[r].enabled);
 		uint32_t eid = uid(r < 0 ? "lp.sfe.all" : "lp.sfe.one", (int)l->id * 32 + (r + 1));
 		if (ui_icon_button(u, eid, eye, on ? "eye" : "eye-off", false, true)) {
@@ -118,11 +119,11 @@ int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int laye
 			continue;
 		}
 		if (r < 0) {
-			Rect chev = rect_xywh(sr.x0 + S(u, 28), sr.y0 + (sh - S(u, 18)) / 2, S(u, 18), S(u, 18));
+			Rect chev = rect_xywh(tx - S(u, 2), sr.y0 + (sh - S(u, 18)) / 2, S(u, 18), S(u, 18));
 			if (ui_icon_button(u, uid("lp.sfexp", (int)l->id), chev, sd->filters_expanded ? "chevron-down" : "chevron-right", false, true))
 				layer_smart_mut(doc_layer_mut(s->doc, layer_index))->filters_expanded = !sd->filters_expanded;
-			Rect tr = rect_make(sr.x0 + S(u, 48), sr.y0, sr.x1 - S(u, 8), sr.y1);
-			draw_text(&u->fb, tr, "Smart Filters", FONT_MEDIUM, on ? u->t.text_dim : u->t.text_faint, ALIGN_LEFT);
+			Rect tr = rect_make(chev.x1 + S(u, 2), sr.y0, sr.x1 - S(u, 8), sr.y1);
+			draw_text(&u->fb, tr, "Smart Filters", FONT_SMALL, on ? u->t.text_dim : u->t.text_faint, ALIGN_LEFT);
 		} else {
 			Rect del = rect_xywh(sr.x1 - S(u, 24), sr.y0 + (sh - S(u, 18)) / 2, S(u, 18), S(u, 18));
 			Rect bld = rect_xywh(del.x0 - S(u, 20), sr.y0 + (sh - S(u, 18)) / 2, S(u, 18), S(u, 18));
@@ -134,7 +135,7 @@ int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int laye
 				app_open_smart_filter_blend(a, layer_index, r);
 				continue;
 			}
-			Rect tr = rect_make(sr.x0 + S(u, 52), sr.y0, bld.x0 - S(u, 4), sr.y1);
+			Rect tr = rect_make(tx + S(u, 18), sr.y0, bld.x0 - S(u, 4), sr.y1);
 			draw_text(&u->fb, tr, sd->filters[r].name, FONT_SMALL, on ? u->t.text : u->t.text_faint, ALIGN_LEFT);
 			if (u->dbl && hov && !ui_hover(u, eye) && !ui_hover(u, del) && !ui_hover(u, bld)) {
 				u->press_consumed = true;
