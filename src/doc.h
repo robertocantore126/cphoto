@@ -108,8 +108,8 @@ typedef struct {
 	float x0, y0, x1, y1;
 } FxGradient;
 
-#define PATH_MAX_ANCHORS 64
-#define PATH_MAX_SUBPATHS 8
+#define PATH_MAX_ANCHORS 192 /* a glyph contour runs 20-40 anchors: Type > Create Work Path needs room */
+#define PATH_MAX_SUBPATHS 48
 #define DOC_MAX_PATHS 16
 
 typedef struct {
@@ -168,6 +168,10 @@ typedef struct {
 	double x, y;
 	float wrap_width;   /* 0=point text (auto width), >0=box wrap width in doc px */
 	bool vertical;
+	/* Warp Text: 0 = none, else the WarpKind in ops.h plus one (ops_warp.c presets). The text stays
+	 * editable; layer_text_rebuild warps the rasterised glyphs. */
+	int warp_style;
+	float warp_bend, warp_h, warp_v;
 	double mat[4];      /* 2x2 linear transform [a, b, c, d] around (x, y); identity {1,0,0,1} */
 	bool has_persp;     /* true when projective warp persp[9] is active over rasterized text */
 	double persp[9];

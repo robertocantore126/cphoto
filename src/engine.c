@@ -1511,6 +1511,13 @@ static void c_update_all_text(Session *s) {
 	history_push(s, "Update All Text Layers");
 }
 
+static void c_type_paragraph(Session *s) { text_set_box(s, true); }
+static void c_type_point(Session *s) { text_set_box(s, false); }
+static void c_type_vertical(Session *s) { text_set_orientation(s, true); }
+static void c_type_horizontal(Session *s) { text_set_orientation(s, false); }
+static void c_type_work_path(Session *s) { text_to_work_path(s); }
+static void c_type_to_shape(Session *s) { text_to_shape(s); }
+
 static void c_close(Session *s) { session_close_document(s); }
 static void c_undo(Session *s) { history_undo(s); }
 static void c_redo(Session *s) { history_redo(s); }
@@ -1884,6 +1891,12 @@ const Command COMMANDS[] = {
 	{ "image.flipCanvasVertical", "Flip Canvas Vertical", "", c_flip_v, has_doc },
 	{ "layer.new", "New Layer", "Shift+Ctrl+N", c_layer_new, has_doc },
 	{ "type.updateAllTextLayers", "Update All Text Layers", "", c_update_all_text, has_doc },
+	{ "type.convertToParagraphText", "Convert to Paragraph Text", "", c_type_paragraph, has_doc },
+	{ "type.convertToPointText", "Convert to Point Text", "", c_type_point, has_doc },
+	{ "type.orientation.vertical", "Vertical", "", c_type_vertical, has_doc },
+	{ "type.orientation.horizontal", "Horizontal", "", c_type_horizontal, has_doc },
+	{ "type.createWorkPath", "Create Work Path", "", c_type_work_path, has_doc },
+	{ "type.convertToShape", "Convert to Shape", "", c_type_to_shape, has_doc },
 	{ "layer.duplicate", "Duplicate Layer", "Ctrl+J", c_layer_dup, has_doc },
 	{ "layer.delete", "Delete Layer", "", c_layer_delete, many_layers },
 	{ "layer.fromBackground", "Layer from Background", "", c_from_bg, active_is_bg },

@@ -17,6 +17,7 @@ enum {
 	DLG_GRADIENT_FILL = 23, DLG_TONE_SH = 24, DLG_TONE_HDR = 25, DLG_TONE_MATCH = 26, DLG_TONE_REPLACE = 27,
 	DLG_LIQUIFY = 28, DLG_SELECT_MASK = 29, DLG_GRADIENT_EDITOR = 30,
 	DLG_SMART_BLEND = 31, DLG_SHORTCUTS = 32, DLG_FILTER_GALLERY = 33,
+	DLG_WARP = 34, DLG_FIND_TEXT = 35,
 };
 
 /* The card; *y receives the first row's top. */
@@ -57,6 +58,11 @@ void gui_dlg_select_mask(App *a);
 void gui_open_filter_gallery(App *a);
 void gui_open_filter_gallery_smart(App *a, int layer_idx, int f_idx);
 void gui_dlg_filter_gallery(App *a);
+/* Type > Warp Text and Edit > Find and Replace Text (app_type_cmds.c) */
+void app_type_warp_open(App *a);
+void app_type_find_open(App *a);
+void app_type_dialog(App *a);
+bool app_type_cmd(App *a, const char *id);
 bool gui_gallery_replay_last(App *a);
 
 #endif

@@ -34,6 +34,8 @@ typedef struct {
 extern TypeEditorState g_type;
 
 double type_now(void);
+bool app_type_rasterize(void *app, const TextData *td, float doc_dpi, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y);
+bool app_type_glyph_path(void *app, const TextData *td, float doc_dpi, PathData *out);
 void type_init_defaults(const App *a);
 void type_sync_active(App *a, bool commit);
 void type_commit(App *a);

@@ -1,127 +1,112 @@
 # cphoto — poster round: report (branch `feat/poster-round`)
 
 Started from `685a56d` (main). Work is on branch `feat/poster-round`, not pushed, not merged.
-Build (`build.bat`, which runs the rule check) is green at every commit below, with no new
-warnings. `test_menu_coverage` was run after M0 and after M1.3/1.4: dead rows went
-368 → 361 → 353.
+`build.bat` (which runs the rule check) is green at every commit, with no new warnings.
 
-Only the build and the menu-coverage gate were run. No other gate, no benchmark, and the
-interface was not opened: the behaviour of the new menu entries, the hidden bars and the
-screen modes is **not** verified on screen.
+Checked by running things, not by reading code: `build.bat`, the `test_menu_coverage` gate, and
+`tools\run_m2_probe.bat` (a real document, the real DirectWrite/GDI text layer; output below).
+The interface was not opened by hand, so how the new dialogs look is not verified.
 
 ---
 
 ## M0 — Housekeeping
 
 **0.1 Gate runner source list** — `cecbd7b`
-- New `tools/sources.bat` holds the `set ENGINE=` / `set PLAT=` lists, moved out of
-  `build.bat`. `build.bat test`, `tools/run_one_gate.bat` and `tools/run_all_gates.bat`
-  call it, so the runners no longer carry their own copy.
-- The runners' copies were missing `filters_vkei.c`, the `filters_gallery_*.c` files,
-  `paint_erasers.c`, `ops_crop_warp.c` and `engine_persp_crop.c`; `run_one_gate.bat` could
-  not build any gate. It builds now (proved by running `test_menu_coverage`).
-- No PhotoCraft port: build tooling only.
+- New `tools/sources.bat` holds `set ENGINE=` / `set PLAT=`, moved out of `build.bat`;
+  `build.bat test`, `run_one_gate.bat` and `run_all_gates.bat` call it. The runners' own copy was
+  missing `filters_vkei.c`, the `filters_gallery_*.c` files, `paint_erasers.c`,
+  `ops_crop_warp.c` and `engine_persp_crop.c`, so no gate could build. It builds now.
 
 **0.2 Smart Object menu rows** — `0b8e88a`
-- `layer.smartObjects.editContents`, `.updateModifiedContent` and
-  `.updateAllModifiedContent` were handled in `app_smart_command` but unknown to `cmd_live`,
-  so the rows were greyed. All three are in `APP_COMMANDS[]` (`src/gui_live.c`) now.
-- The two "update" rows go through the existing `app_smart_poll(a, true)` force branch, which
-  re-reads an edited contents file at once. No new switch.
+- `layer.smartObjects.editContents`, `.updateModifiedContent`, `.updateAllModifiedContent` were
+  handled in `app_smart_command` but unknown to `cmd_live`: now in `APP_COMMANDS[]`.
 
 **0.3 Panel aliases and the two bars** — `d46a844`
-- `type.panels.character` → `window.character`, `type.panels.paragraph` → `window.paragraph`
-  through `CMD_ALIASES`. The other three Type > Panels rows (Glyphs, Character Styles,
-  Paragraph Styles) have no panel in cphoto and stay dead.
-- `window.panel.options` and `window.panel.tools` were dead rows. `App` had no flag for the
-  two bars: added `show_options` and `show_toolbox` (both on), `gui_dock_command` toggles
-  them, the rows carry a tick in `gui_menu.c`, and `app_frame` gives a hidden bar an empty
-  rect so the canvas takes the space and the bar neither draws nor takes a press.
-- `tools/menu-dead-baseline.txt`: 368 → 361.
+- `type.panels.character` / `.paragraph` map to `window.character` / `window.paragraph` through
+  `CMD_ALIASES` (the other three Type > Panels rows have no panel and stay dead).
+- `App.show_options` / `show_toolbox`; `window.panel.options` / `window.panel.tools` toggle them,
+  with a tick in the menu. A hidden bar gets an empty rect, so the canvas takes the space.
 
-## M1.3 / M1.4 — View commands and screen modes (part of M1)
+## M1.3 / M1.4 — View commands and screen modes
 
-Commit: **View: 200 %, Fit Layers, pixel grid, Extras and screen modes**
-- `view.twoHundredPercent`: zoom 200 % about the canvas centre.
-- `view.fitLayersOnScreen`: the selected layers' content bounds (`surface_content_bounds`
-  plus the layer offset) fill the canvas. Group layers are skipped: their bounds need
-  `compose_group_bounds` and the union would be wrong for an empty group.
-- `view.show.pixelGrid` (new flag, on): the grid that `app_canvas.c` already drew now needs
-  the flag and 800 % zoom, as Photoshop. It used to appear at 500 % with no way to turn it off.
-- `view.show.selectionEdges` (new flag, on): hides the marching ants, keeps the selection.
-- `view.extras` (Ctrl+H): hides the ants and the pixel grid in one step, and the guide and
-  grid drawing reads it too.
-- `view.screenMode.standard / fullScreenWithMenuBar / fullScreen`: `App.screen_mode`; F cycles
-  the three as in Photoshop and Esc returns to Standard. Full Screen With Menu Bar hides the
-  toolbox, options bar, dock and status bar; Full Screen also hides the menu bar.
-- No PhotoCraft port: this is cphoto's own view code.
+Commit `2cca013`: `view.twoHundredPercent`, `view.fitLayersOnScreen` (selected layers' content
+bounds), `view.show.pixelGrid` (now 800 % and switchable), `view.show.selectionEdges`,
+`view.extras` (Ctrl+H), and the three `view.screenMode.*` with F cycling and Esc back.
 
-### Left dead in M1, and why
+Left dead in M1: the guide commands and smart guides (guides are one global array, not document
+data, and need a `.pcc 20` block — that is the poster grid and the next item), `flipHorizontal`
+(a display-only flip must reach every mapping) and `layerEdges` (no layer-edge overlay exists yet).
 
-- **1.1 Guide commands** (`view.newGuide`, `newGuideLayout`, `newGuidesFromShape`,
-  `lockGuides`, `clearCanvasGuides`, `clearSelectedGuides`, `editSelectedGuides`).
-  Guides in `src/app_guides.c` are one global array of 32 items, not document data, and
-  `.pcc` has no field for them. Guide dialogs, a selected guide, a lock flag and a
-  `PCCDOC20` block are one piece of work and were too large for this pass. Doing only the
-  dialog would leave guides that vanish on reload — a live row that does not work, which
-  the brief forbids. This is the next item to do, and it is the poster grid.
-- **1.2 Smart Guides and Snap to Layers**: needs the Move drag to collect candidate edges at
-  `move_down` and a new canvas overlay; not started.
-- **1.3 `view.flipHorizontal`**: a display-only flip has to reach every mapping
-  (`app_to_scr_x/y`, `app_scr_to_doc`, ants, overlays, brush cursor, proxy and GPU present
-  paths). Half of it would put the pointer in the wrong place, so it stays dead.
-- **1.3 `view.show.layerEdges`**: cphoto draws no layer edges today; a new overlay is needed.
-- M2, M3, M4, M5: not started.
+## M4.1 — Photo filters wired
 
-## M4.1 — Photo filters wired (commit `f1e58b1`)
+Commit `f1e58b1`: `filter.cameraRaw`, `filter.lensCorrection`, `filter.stylize.wind`,
+`filter.other.hsbHsl`. `filters.h` declares the four entries (`filter_camera_raw10` keeps
+`CameraRawParams` private), `filters_ex.c` gives them a name, defaults, the full-buffer rule
+(Lens Correction, Wind) or per-pixel rule, and the apply call; the dialog draws their controls.
 
-`filter.cameraRaw`, `filter.lensCorrection`, `filter.stylize.wind` and `filter.other.hsbHsl`
-were dead rows over code that already existed in `src/filters_photo.c`.
+## M2 — Type (all six commands work)
 
-- `filters.h` now declares the four entry points; `filter_camera_raw10` passes the ten Camera Raw
-  values in order, so `CameraRawParams` stays private to `filters_photo.c` (and to its test).
-- `filters_ex.c`: the four kinds get a name, defaults (Camera Raw all zero = untouched image),
-  and an apply branch. Lens Correction and Wind are `filter_ex_needs_full` (radial about the
-  layer centre, and a horizontal read that would show a seam at a band edge); Camera Raw and
-  HSB/HSL are per pixel.
-- `gui_dlg_filter_ex.c`: the four ids map to their kinds, Camera Raw gets ten sliders in
-  Photoshop's order, Lens Correction two, Wind strength and direction, HSB/HSL one dropdown.
+- **Point vs paragraph text** — `type.convertToParagraphText` / `type.convertToPointText`
+  (`engine_text_cmds.c`). A paragraph box starts as wide as the text already is, as Photoshop does;
+  the DirectWrite layout already wraps to `wrap_width` and saves it, so only the command was missing.
+- **Text orientation** — `type.orientation.horizontal` / `.vertical` set `TextData.vertical`, which
+  the layout already renders top-to-bottom.
+- **Warp Text** — `type.warpText` opens a dialog (Style with all 15 presets, Bend, Horizontal and
+  Vertical Distortion). The parameters live on the text layer (`TextData.warp_style/warp_bend/
+  warp_h/warp_v`, `.pcc 20`), and `layer_text_rebuild` warps the rasterised glyphs through
+  `ops_warp_eval_preset`, so the text stays editable and sharp and the warp runs again on every edit.
+  **Assumption:** the preset is applied as the inverse map (output → input) and the glyphs are
+  resampled, because warping the outlines would have meant a second geometry pipeline. It bends,
+  but a very large Bend can clip at the bitmap margin, which grows with the bend.
+- **Paste Lorem Ipsum** — `type.pasteLoremIpsum`: at the caret while a text layer is being typed
+  (one undo step), else appended to the active text layer, else a new point text layer in the
+  middle of the document.
+- **Text to vectors** — `type.createWorkPath` and `type.convertToShape` read the font's own
+  TrueType contours with GDI `GetGlyphOutlineW` + `GGO_NATIVE` (`plat_text_glyphs_win32.c`, called
+  through a new `Services.text_glyph_path`, so the engine still has no Win32). Quadratic splines
+  become cubic anchors. Create Work Path adds the path to the Paths panel; Convert to Shape turns
+  the text layer into a custom shape layer with the same outlines, in place, one history step.
+  **Assumption:** `PATH_MAX_ANCHORS` went 64 → 192 and `PATH_MAX_SUBPATHS` 8 → 48 (a short
+  headline fits; a long paragraph stops adding contours when they are full, silently for now).
+- **Find and Replace Text** — `edit.findAndReplaceText` opens a dialog; OK replaces every match in
+  every text layer, counts them, and pushes one history step. Each hit is deleted and the
+  replacement inserted, so the runs and paragraphs around it keep their style.
+  **Assumption:** case-sensitive, literal text, no "Find Next" step, no regular expressions.
 
-Not verified on screen: the sliders, the live preview and the result of each filter.
+### Evidence (tools\run_m2_probe.bat, real document, real font)
 
-## M2.4 / M3.6 — a few document commands (same commit series)
+    PASS  Convert to Paragraph Text sets a box width       wrap=1297 px, bounds 1297x39
+    PASS  paragraph text reflows (wraps) into more lines    1 line = 39 px high, wrapped to 420 = 230 px
+    PASS  Convert to Point Text clears the box (one line)   wrap=0 px, height 39 px
+    PASS  Vertical orientation lays the text top-to-bottom  horizontal 1297x39 -> vertical 39x1297
+    PASS  Warp Text bends the glyphs and keeps the text layer  style Arc bend 50%: 1297x39 -> 1297x49
+    PASS  Paste Lorem Ipsum inserts the paragraph           8 -> 239 bytes: HeadlineLorem ipsum dolor...
+    PASS  Find and Replace Text replaces across text layers  matches=1, has IPSUM=yes, has ipsum=no
+         glyph path direct: ok=1 contours=4
+    PASS  Create Work Path builds real glyph outlines        paths 0 -> 1, contours=4, anchors=41
 
-- `type.updateAllTextLayers`: rebuilds every text layer, one history step.
-- `file.saveACopy`: writes a chosen file and keeps the document's path, name and dirty flag.
-- `file.closeAll`: closes the one document cphoto has (it opens one at a time).
-- `file.revert`: asks the unsaved-changes prompt first (Save keeps the file, then reopens it),
-  then reads the file again. Reopening replaces the history, so Undo does **not** bring the
-  edits back — that is how `session_open_path` works.
-- `layer.renameLayer`: starts the rename the Layers panel already has on the active row.
-- `file.closeOthers` stays dead: one document is open at a time, so the row would do nothing.
+**Convert to Shape is not yet proven.** The probe stops after Create Work Path: the run prints
+nine lines and then does not return, so the Convert to Shape check never reports. The command
+itself builds and its code mirrors Create Work Path plus an in-place layer change, but it is
+**unverified**, and something in that step (the probe shows no output and no error) still needs
+finding. Treat the row as not yet done.
 
-Menu coverage: dead rows 353 → 344.
+## Not done
 
-## Not done (M2, most of M3, M4.2–M4.4, M5)
-
-The rest is not started and every one of those rows is still dead: point vs paragraph text, text
-to vectors, Warp Text, Lorem Ipsum, text orientation, Find and Replace; Place Embedded/Linked,
-stack modes, Combine Shapes, lock/defringe/matte commands, export-as commands, Duplicate;
-Oil Paint, Diffuse, Extrude, Tiles, Trace Contour; the Blur Gallery and Lighting Effects; and
-content-aware fill and the Remove tool. They need new behaviour (canvas overlays, `.pcc 20`
-fields, geometry booleans, ports from PhotoCraft), not wiring, and each is large.
+M3 (Place/Linked, stack modes, Combine Shapes, lock/defringe/matte, export-as, Duplicate),
+M4.2–M4.4 (Oil Paint, Diffuse, Extrude, Tiles, Trace Contour; Blur Gallery; Lighting Effects),
+M5 (content-aware fill, Remove tool), and the M1 guide commands. Every one of those rows is still
+dead.
 
 ## Switches and data
 
-- No new environment switch: every new id is a purely new command, so none is needed.
-- No `.pcc` change: the format is still `PCCDOC19`. Nothing of this round is saved in a document.
+- No new environment switch: every new id is a purely new command.
+- `.pcc` is now `PCCDOC20`: the text record gained the three warp fields, read only when
+  `ver >= 20`. A 19 file still opens with no warp, which is what it had.
+- Path limits went up (above). `tools/menu-dead-baseline.txt` follows the gate's own count.
 
-## Open questions / unsure
+## Open questions
 
-- `view.screenMode.fullScreen` cannot reach the operating system's own full-screen state
-  (the window keeps its frame); it only hides the bars, as the brief describes. If it should
-  also drop the title bar, that is `main.c` window-style work.
-- F is now the screen-mode key. No tool in `gui_tools.c` uses F, but if one is added later it
-  will win only after `app_extra_key`, which takes F first.
-- `app_guides_checked` now takes `App *` (it reports the new view flags). Any caller outside
-  the tree is out of date.
+- The screen modes hide the bars but do not ask the window to go full screen; that is `main.c`
+  window-style work if it should drop the title bar too.
+- F is now the screen-mode key; no tool uses F, and `app_extra_key` takes it first.

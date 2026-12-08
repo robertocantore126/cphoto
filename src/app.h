@@ -169,6 +169,12 @@ typedef struct App {
 	int ants_phase;
 	bool ants_timer;
 
+	/* Type > Warp Text and Edit > Find and Replace Text (app_type_cmds.c): the dialog's own values,
+	 * in percent as the dialog shows them */
+	int warp_style;
+	float warp_bend, warp_h, warp_v;
+	char find_buf[128], repl_buf[128];
+
 	double frame_ms;
 	bool hud;            /* F12: the tracer's live readout */
 
@@ -285,6 +291,7 @@ void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx);
 /* app_type.c / app_type_edit.c / app_type_panels.c (TO7), app_search.c, app_shapes.c (TO8), app_pen.c (TO9) */
 bool app_type_editing(void);
 bool app_type_rasterize(void *app, const TextData *td, float doc_dpi, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y);
+bool app_type_glyph_path(void *app, const TextData *td, float doc_dpi, PathData *out);
 bool app_type_options_bar(App *a, Rect bar, int x);
 bool app_type_press(App *a, int sx, int sy, int button, int mods);
 bool app_type_motion(App *a, double sx, double sy, int mods);

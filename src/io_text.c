@@ -62,6 +62,12 @@ bool pcc_wr_text(FILE *f, const TextData *td) {
 		ok = wr(f, &hp, 1);
 		if (ok && hp) ok = wr(f, td->persp, sizeof td->persp);
 	}
+	/* 20: Warp Text on the layer */
+	if (ok) {
+		int32_t ws = (int32_t)td->warp_style;
+		float wf[3] = { td->warp_bend, td->warp_h, td->warp_v };
+		ok = wr(f, &ws, 4) && wr(f, wf, sizeof wf);
+	}
 	return ok;
 }
 
@@ -131,6 +137,13 @@ static bool rd_text_v15(FILE *f, int ver, TextData *td) {
 		if (!rd(f, &hp, 1)) return false;
 		td->has_persp = hp != 0;
 		if (td->has_persp && !rd(f, td->persp, sizeof td->persp)) return false;
+	}
+	if (ver >= 20) {
+		int32_t ws = 0;
+		float wf[3];
+		if (!rd(f, &ws, 4) || !rd(f, wf, sizeof wf)) return false;
+		td->warp_style = ws >= 0 ? ws : 0;
+		td->warp_bend = wf[0]; td->warp_h = wf[1]; td->warp_v = wf[2];
 	}
 	return true;
 }

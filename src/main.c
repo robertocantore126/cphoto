@@ -654,7 +654,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	DwmSetWindowAttribute(g_hwnd, 20 /* DWMWA_USE_IMMERSIVE_DARK_MODE */, &dark, sizeof dark);
 	float scale = GetDpiForWindow(g_hwnd) / 96.0f;
 	app_init(&g_app, g_hwnd, scale);
-	Services sv = { pick_open, pick_save, new_dialog, message, app_type_rasterize, &g_app };
+	Services sv = { pick_open, pick_save, new_dialog, message, app_type_rasterize, app_type_glyph_path, &g_app };
 	session_init(&g_app.s, sv);
 	g_app.s.move_auto_select = true; /* Rob: the Move tool picks the layer under the pointer by default */
 	snprintf(g_app.s.status, sizeof g_app.s.status, "Ready");

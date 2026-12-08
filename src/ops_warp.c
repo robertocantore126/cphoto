@@ -6,13 +6,7 @@
 #include <math.h>
 #include <string.h>
 
-typedef enum {
-	WARP_NONE = 0, WARP_ARC, WARP_ARC_LOWER, WARP_ARC_UPPER, WARP_ARCH, WARP_BULGE,
-	WARP_SHELL_LOWER, WARP_SHELL_UPPER, WARP_FLAG, WARP_WAVE, WARP_FISH,
-	WARP_RISE, WARP_FISHEYE, WARP_INFLATE, WARP_SQUEEZE, WARP_TWIST
-} WarpKind;
-
-/* Maps normalized (u, v) in [-1, 1] through Photoshop-style Warp preset. */
+/* Maps normalized (u, v) in [-1, 1] through Photoshop-style Warp preset (ops.h: WarpKind). */
 void ops_warp_eval_preset(WarpKind kind, float bend, float h_dist, float v_dist, float u, float v, float *out_u, float *out_v) {
 	float b = bend * 0.5f;
 	float du = u, dv = v;

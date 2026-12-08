@@ -324,6 +324,7 @@ bool app_extra_command(App *a, const char *id) {
 	if (app_smart_command(a, id)) return true;
 	if (app_guides_command(a, id)) return true;
 	if (app_view_command(a, id)) return true;
+	if (app_type_cmd(a, id)) return true;
 	if (!strcmp(id, "layer.renameLayer")) {
 		/* starts the rename the Layers panel already has on the active row */
 		Document *d = a->s.doc;

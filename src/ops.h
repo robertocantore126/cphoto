@@ -104,6 +104,18 @@ void warp_quad_free_size(const double q[4][2], double cx, double cy, double *ow,
 bool warp_output_bounds(Rect src_rect, const Homography *h, Rect *out);
 bool warp_output_clipped(Rect src_rect, const Homography *h);
 
+/* Warp Text presets (ops_warp.c), Photoshop's list in its order; NONE = 0 so a zeroed
+ * TextData is unwarped. */
+typedef enum {
+	WARP_NONE = 0, WARP_ARC, WARP_ARC_LOWER, WARP_ARC_UPPER, WARP_ARCH, WARP_BULGE,
+	WARP_SHELL_LOWER, WARP_SHELL_UPPER, WARP_FLAG, WARP_WAVE, WARP_FISH,
+	WARP_RISE, WARP_FISHEYE, WARP_INFLATE, WARP_SQUEEZE, WARP_TWIST
+} WarpKind;
+
+/* Maps normalized (u, v) in [-1, 1] through the preset: Photoshop's Style plus Bend and the
+ * horizontal / vertical distortion. */
+void ops_warp_eval_preset(WarpKind kind, float bend, float h_dist, float v_dist, float u, float v, float *out_u, float *out_v);
+
 /* dst must be uninitialised or freed. clip == NULL skips clipping. */
 void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp);
 void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip);

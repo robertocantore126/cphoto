@@ -165,6 +165,7 @@ static void draw_dialogs(App *a) {
 	case DLG_SMART_BLEND: app_draw_smart_dialog(a); break;
 	case DLG_SHORTCUTS: gui_dlg_shortcuts(a); break;
 	case DLG_FILTER_GALLERY: gui_dlg_filter_gallery(a); break;
+	case DLG_WARP: case DLG_FIND_TEXT: app_type_dialog(a); break;
 	default: break;
 	}
 }

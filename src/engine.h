@@ -52,6 +52,8 @@ typedef struct {
 	void (*new_document_dialog)(void *app);
 	void (*message)(void *app, const char *title, const char *text);
 	bool (*rasterize_text)(void *app, const TextData *td, float doc_dpi, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y);
+	/* The font's glyph outlines as a path (plat_text_glyphs_win32.c), for Text to Vectors. */
+	bool (*text_glyph_path)(void *app, const TextData *td, float doc_dpi, PathData *out);
 	void *app;
 } Services;
 
@@ -477,6 +479,16 @@ void layer_smart_preview_cancel(Session *s, int idx, int f_idx, bool is_new, con
 void text_translate(TextData *td, double dx, double dy);
 void text_apply_homography(TextData *td, const Homography *h);
 Rect layer_text_rebuild(Session *s, Layer *l); /* returns the area whose pixels changed */
+
+/* M2 Type commands (engine_text_cmds.c): each changes the active text layer in one history step. */
+bool text_set_box(Session *s, bool paragraph);
+bool text_set_orientation(Session *s, bool vertical);
+bool text_set_warp(Session *s, int style, float bend, float h_dist, float v_dist);
+bool text_insert_lorem(Session *s, size_t at, bool have_at);
+int text_find_replace_all(Session *s, const char *find, const char *repl, int *out_count);
+const char *text_lorem(void);
+bool text_to_work_path(Session *s);
+bool text_to_shape(Session *s);
 bool layer_new_text(Session *s, const TextData *td);
 bool layer_text_set(Session *s, int idx, const TextData *td, bool commit);
 uint64_t layer_text_begin(Session *s, const TextData *td);

@@ -23,6 +23,11 @@ bool app_type_rasterize(void *app, const TextData *td, float doc_dpi, uint8_t **
 	return plat_text_rasterize(td, doc_dpi, out_rgba, out_w, out_h, out_x, out_y);
 }
 
+bool app_type_glyph_path(void *app, const TextData *td, float doc_dpi, PathData *out) {
+	(void)app;
+	return plat_text_glyph_path(td, doc_dpi, out);
+}
+
 void type_sync_active(App *a, bool commit) {
 	Document *d = a->s.doc;
 	if (!d || !g_type.layer_id) return;

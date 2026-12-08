@@ -121,6 +121,52 @@ void text_apply_homography(TextData *td, const Homography *h) {
 	td->has_persp = true;
 }
 
+/* Warp Text (ops_warp.c): the rasterised glyphs are resampled through the preset, so the text stays
+ * editable and the warp runs again on every rebuild. The preset maps output to input here, the way
+ * a filter's inverse map does, and the margins keep a bent line inside the bitmap. */
+static void warp_text_bitmap(const TextData *td, uint8_t **rgba, int *w, int *h, int *rx, int *ry) {
+	if (!rgba || !*rgba || td->warp_style <= 0 || *w <= 0 || *h <= 0) return;
+	if (fabsf(td->warp_bend) < 1e-3f && fabsf(td->warp_h) < 1e-3f && fabsf(td->warp_v) < 1e-3f) return;
+	WarpKind kind = (WarpKind)(td->warp_style - 1);
+	int W = *w, H = *h;
+	int m = (int)ceilf(fabsf(td->warp_bend) * 0.5f * (float)H) + 2;
+	int DW = W + 2 * m, DH = H + 2 * m;
+	uint8_t *dst = xcalloc((size_t)DW * (size_t)DH, 4);
+	for (int y = 0; y < DH; y++) {
+		float v = H > 1 ? ((float)(y - m) / (float)(H - 1)) * 2.0f - 1.0f : 0.0f;
+		for (int x = 0; x < DW; x++) {
+			float u = W > 1 ? ((float)(x - m) / (float)(W - 1)) * 2.0f - 1.0f : 0.0f;
+			float su = u, sv = v;
+			ops_warp_eval_preset(kind, td->warp_bend, td->warp_h, td->warp_v, u, v, &su, &sv);
+			float sx = (su + 1.0f) * 0.5f * (float)(W - 1);
+			float sy = (sv + 1.0f) * 0.5f * (float)(H - 1);
+			int sx0 = (int)floorf(sx), sy0 = (int)floorf(sy);
+			float fx = sx - (float)sx0, fy = sy - (float)sy0;
+			float acc[4] = { 0, 0, 0, 0 };
+			for (int dy = 0; dy <= 1; dy++) {
+				int yy = iclamp(sy0 + dy, 0, H - 1);
+				for (int dx = 0; dx <= 1; dx++) {
+					int xx = iclamp(sx0 + dx, 0, W - 1);
+					float wt = (dx ? fx : 1.0f - fx) * (dy ? fy : 1.0f - fy);
+					const uint8_t *p = *rgba + ((size_t)yy * (size_t)W + (size_t)xx) * 4;
+					float a = (float)p[3] / 255.0f;
+					acc[0] += (float)p[0] * a * wt; acc[1] += (float)p[1] * a * wt;
+					acc[2] += (float)p[2] * a * wt; acc[3] += a * wt;
+				}
+			}
+			uint8_t *d = dst + ((size_t)y * (size_t)DW + (size_t)x) * 4;
+			if (acc[3] > 1e-6f) {
+				d[0] = (uint8_t)iclamp((int)lroundf(acc[0] / acc[3]), 0, 255);
+				d[1] = (uint8_t)iclamp((int)lroundf(acc[1] / acc[3]), 0, 255);
+				d[2] = (uint8_t)iclamp((int)lroundf(acc[2] / acc[3]), 0, 255);
+			}
+			d[3] = (uint8_t)iclamp((int)lroundf(acc[3] * 255.0f), 0, 255);
+		}
+	}
+	xfree(*rgba);
+	*rgba = dst; *w = DW; *h = DH; *rx -= m; *ry -= m;
+}
+
 Rect layer_text_rebuild(Session *s, Layer *l) {
 	if (!s || !s->doc || !l || l->kind != LAYER_TEXT || !l->text) return rect_make(0, 0, 0, 0);
 	uint8_t *rgba = NULL;
@@ -131,6 +177,7 @@ Rect layer_text_rebuild(Session *s, Layer *l) {
 			xfree(rgba);
 			rgba = NULL;
 		}
+		warp_text_bitmap(l->text, &rgba, &w, &h, &rx, &ry);
 	}
 	Surface *sf = &l->pixels;
 	bool fast = sf->fmt.mode == MODE_RGB && sf->fmt.sample == SAMPLE_U8 && sf->fmt.alpha && bytes_zero(sf->defbytes, 8);
