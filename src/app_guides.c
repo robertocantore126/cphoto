@@ -147,6 +147,60 @@ bool app_guides_release(App *a, int sx, int sy) {
 	return true;
 }
 
+/* The selected layers' content bounds in document space, union of the pixels that differ from
+ * the default and of the offset the layer is placed at. */
+static Rect selected_bounds(App *a) {
+	Document *d = a->s.doc;
+	Rect u = rect_make(0, 0, 0, 0);
+	if (!d) return u;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (!layer_is_selected(d, i) || l->kind == LAYER_GROUP) continue;
+		Rect b = surface_content_bounds(&l->pixels);
+		if (rect_is_empty(b)) continue;
+		int ox = (int)lroundf((float)l->ox), oy = (int)lroundf((float)l->oy);
+		b = rect_make(b.x0 + ox, b.y0 + oy, b.x1 + ox, b.y1 + oy);
+		u = rect_is_empty(u) ? b : rect_make(imin(u.x0, b.x0), imin(u.y0, b.y0), imax(u.x1, b.x1), imax(u.y1, b.y1));
+	}
+	return u;
+}
+
+/* View > Fit Layer(s) on Screen: the selected layers' bounds fill the canvas. */
+static void fit_layers(App *a) {
+	Rect cr = a->canvas_r, b = selected_bounds(a);
+	if (rect_is_empty(b) || rect_is_empty(cr)) return;
+	double bw = rect_w(b), bh = rect_h(b);
+	double z = fmin((rect_w(cr) - S(&a->ui, 40)) / bw, (rect_h(cr) - S(&a->ui, 40)) / bh);
+	z = fmin(fmax(z, 0.01), 64.0);
+	a->zoom = z;
+	a->panx = (b.x0 + b.x1) / 2.0 - rect_w(cr) / 2.0 / z;
+	a->pany = (b.y0 + b.y1) / 2.0 - rect_h(cr) / 2.0 / z;
+	a->view_fitted = false;
+}
+
+/* View > 200%, Show > Pixel Grid / Selection Edges, Extras (Ctrl+H) and Screen Mode. */
+bool app_view_command(App *a, const char *id) {
+	if (!strcmp(id, "view.twoHundredPercent")) {
+		if (!a->s.doc) return true;
+		double sx = (a->canvas_r.x0 + a->canvas_r.x1) / 2.0, sy = (a->canvas_r.y0 + a->canvas_r.y1) / 2.0;
+		app_zoom_at(a, 2.0, (int)sx, (int)sy, true);
+		return true;
+	}
+	if (!strcmp(id, "view.fitLayersOnScreen")) { fit_layers(a); return true; }
+	if (!strcmp(id, "view.show.pixelGrid")) { a->show_pixel_grid = !a->show_pixel_grid; a->dirty_chrome = true; return true; }
+	if (!strcmp(id, "view.show.selectionEdges")) { a->show_selection_edges = !a->show_selection_edges; a->dirty_chrome = true; return true; }
+	if (!strcmp(id, "view.extras")) { a->show_extras = !a->show_extras; a->dirty_chrome = true; return true; }
+	if (!strncmp(id, "view.screenMode.", 16)) {
+		if (!strcmp(id, "view.screenMode.standard")) a->screen_mode = 0;
+		else if (!strcmp(id, "view.screenMode.fullScreenWithMenuBar")) a->screen_mode = 1;
+		else if (!strcmp(id, "view.screenMode.fullScreen")) a->screen_mode = 2;
+		else return false;
+		a->dirty_chrome = true;
+		return true;
+	}
+	return false;
+}
+
 bool app_guides_command(App *a, const char *id) {
 	if (!strcmp(id, "view.rulers")) { g_ux.show_rulers = !g_ux.show_rulers; return true; }
 	if (!strcmp(id, "view.show.guides")) { g_ux.show_guides = !g_ux.show_guides; return true; }
@@ -161,7 +215,7 @@ bool app_guides_command(App *a, const char *id) {
 	return false;
 }
 
-bool app_guides_checked(const char *id) {
+bool app_guides_checked(const App *a, const char *id) {
 	if (!strcmp(id, "view.rulers")) return g_ux.show_rulers;
 	if (!strcmp(id, "view.show.guides")) return g_ux.show_guides;
 	if (!strcmp(id, "view.show.grid")) return g_ux.show_grid;
@@ -169,5 +223,11 @@ bool app_guides_checked(const char *id) {
 	if (!strcmp(id, "view.snapTo.guides")) return g_ux.snap_guides;
 	if (!strcmp(id, "view.snapTo.grid")) return g_ux.snap_grid;
 	if (!strcmp(id, "view.snapTo.documentBounds")) return g_ux.snap_bounds;
+	if (!strcmp(id, "view.show.pixelGrid")) return a->show_pixel_grid;
+	if (!strcmp(id, "view.show.selectionEdges")) return a->show_selection_edges;
+	if (!strcmp(id, "view.extras")) return a->show_extras;
+	if (!strcmp(id, "view.screenMode.standard")) return a->screen_mode == 0;
+	if (!strcmp(id, "view.screenMode.fullScreenWithMenuBar")) return a->screen_mode == 1;
+	if (!strcmp(id, "view.screenMode.fullScreen")) return a->screen_mode == 2;
 	return false;
 }

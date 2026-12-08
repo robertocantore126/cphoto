@@ -323,6 +323,7 @@ bool app_extra_command(App *a, const char *id) {
 	if (!strcmp(id, "image.adjustments.replaceColor")) { app_open_tone_dialog(a, 27); return true; }
 	if (app_smart_command(a, id)) return true;
 	if (app_guides_command(a, id)) return true;
+	if (app_view_command(a, id)) return true;
 	if (!strcmp(id, "edit.keyboardShortcuts")) { app_shortcuts_open(a); return true; }
 	if (!strncmp(id, "edit.preferences.", 17)) {
 		int tab = !strcmp(id, "edit.preferences.interface") ? 1 : (!strcmp(id, "edit.preferences.performance") ? 2 : 0);
@@ -352,6 +353,13 @@ bool app_extra_key(App *a, int vk, int mods) {
 	bool ctrl = (mods & KMOD_CTRL) != 0, shift = (mods & KMOD_SHIFT) != 0, alt = (mods & KMOD_ALT) != 0;
 	if (app_shortcuts_dispatch(a, vk, mods)) return true;
 	if (ctrl && !shift && !alt && vk == 'R') { app_command(a, "view.rulers"); return true; }
+	if (ctrl && !shift && !alt && vk == 'H') { app_command(a, "view.extras"); return true; }
+	/* F cycles the screen modes as in Photoshop; Esc leaves them (app.c's VK_ESCAPE) */
+	if (!ctrl && !shift && !alt && vk == 'F') {
+		app_command(a, a->screen_mode >= 2 ? "view.screenMode.standard" :
+			(a->screen_mode == 1 ? "view.screenMode.fullScreen" : "view.screenMode.fullScreenWithMenuBar"));
+		return true;
+	}
 	if (ctrl && !shift && !alt && vk == 'K') { app_command(a, "edit.preferences.general"); return true; }
 	if (ctrl && shift && alt && vk == 'K') { app_command(a, "edit.keyboardShortcuts"); return true; }
 	if (app_transform_key(a, vk, mods)) return true;

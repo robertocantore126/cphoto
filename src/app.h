@@ -74,6 +74,10 @@ typedef struct App {
 	bool show_props, show_character, show_navigator, show_brushes;
 	/* Window > Options / Tools (panel toggles): hide the options bar and the toolbox */
 	bool show_options, show_toolbox;
+	/* View menu: the pixel grid, the selection outline, and Ctrl+H's Extras (all of them at once) */
+	bool show_pixel_grid, show_selection_edges, show_extras;
+	/* View > Screen Mode: 0 standard, 1 full screen with menu bar, 2 full screen (F cycles) */
+	int screen_mode;
 	int dock_tab[7];
 
 	/* color panel */
@@ -323,7 +327,8 @@ bool app_guides_press(App *a, int sx, int sy, int button);
 bool app_guides_motion(App *a, double sx, double sy);
 bool app_guides_release(App *a, int sx, int sy);
 bool app_guides_command(App *a, const char *id);
-bool app_guides_checked(const char *id);
+bool app_guides_checked(const App *a, const char *id);
+bool app_view_command(App *a, const char *id);
 bool app_shortcuts_dispatch(App *a, int vk, int mods);
 void app_shortcuts_open(App *a);
 void gui_dlg_shortcuts(App *a);

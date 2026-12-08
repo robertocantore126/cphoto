@@ -445,7 +445,7 @@ static void render_ants_standalone(App *a, Rect cr) {
 		rebuild_ants(a, &j);
 		xfree(ints); xfree(par);
 	}
-	if (a->s.doc->has_selection && a->dialog != DLG_COLOR_RANGE) draw_ants(a);
+	if (a->s.doc->has_selection && a->dialog != DLG_COLOR_RANGE && a->show_selection_edges && a->show_extras) draw_ants(a);
 }
 
 static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int h) {
@@ -549,7 +549,7 @@ void app_render_canvas(App *a) {
 	PC_ZONE_BEGIN_ID(cp, "canvas.copy", CAT_UI);
 	for (int y = 0; y < h; y++) memcpy(fb->px + (size_t)(cr.y0 + y) * fb->w + cr.x0, a->cbuf + (size_t)y * w, (size_t)w * 4);
 	PC_ZONE_END_ID(cp);
-	if (a->dialog != DLG_COLOR_RANGE) draw_ants(a);
+	if (a->dialog != DLG_COLOR_RANGE && a->show_selection_edges && a->show_extras) draw_ants(a);
 	xfree(ints);
 	xfree(par);
 	PC_ZONE_END();
@@ -652,7 +652,7 @@ static void brush_cursor(App *a) {
 }
 
 static void draw_pixel_grid(App *a) {
-	if (!a->s.doc || a->zoom < 5.0 || view_is_rot(a)) return;
+	if (!a->s.doc || !a->show_pixel_grid || !a->show_extras || a->zoom < 8.0 || view_is_rot(a)) return;
 	const Document *d = a->s.doc;
 	Rect cr = rect_isect(a->canvas_r, rect_make(0, 0, a->ui.fb.w, a->ui.fb.h));
 	if (rect_is_empty(cr)) return;
