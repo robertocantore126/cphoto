@@ -609,7 +609,7 @@ static void brush_cursor(App *a) {
 	Session *s = &a->s;
 	Fb *fb = &a->ui.fb;
 	BrushSettings *b = session_brush(s);
-	bool painting_tool = b && !a->space && a->gesture != GESTURE_PAN && !(a->ui.mods & KMOD_ALT && s->tool != TOOL_ERASER);
+	bool painting_tool = b && !a->space && a->gesture != GESTURE_PAN && !(a->ui.mods & KMOD_ALT && !tool_is_eraser(s->tool));
 	if (!painting_tool || !app_canvas_hover(a, a->ui.mx, a->ui.my)) return;
 	/* PhotoCraft cursor_outline: black 160 outside, white 235 inside */
 	float r = (float)(b->size * a->zoom * 0.5);
@@ -634,6 +634,13 @@ static void brush_cursor(App *a) {
 	if (r >= 3) {
 		stroke_circle(fb, cx, cy, r + 0.5f, 1.0f, rgba(0, 0, 0, 160));
 		stroke_circle(fb, cx, cy, r - 0.5f, 1.0f, rgba(255, 255, 255, 235));
+	}
+	if (s->tool == TOOL_FEATHER_ERASER && b->feather > 0.0f) {
+		float ro = (float)((b->size * 0.5 + b->feather) * a->zoom);
+		if (ro >= r + 3.0f && ro < 4000.0f) {
+			stroke_circle(fb, cx, cy, ro + 0.5f, 1.0f, rgba(0, 0, 0, 90));
+			stroke_circle(fb, cx, cy, ro - 0.5f, 1.0f, rgba(255, 255, 255, 130));
+		}
 	}
 	if (r < 6) { /* small tips also get a crosshair */
 		float k = 6 * a->ui.sc;

@@ -319,17 +319,39 @@ void gui_panels_real_swatches(App *a, Rect body) {
 void gui_panels_real_gradients(App *a, Rect body) {
 	Ui *u = &a->ui;
 	grad_presets_init();
-	static int last_idx = -1, ctx_idx = -1, ren_idx = -1;
+	static int last_idx = -1, ctx_idx = -1, ren_idx = -1, scroll = 0;
 	static double last_ms = 0;
 	static Rect ctx_r;
 	static char ren_buf[48];
-	int n = grad_presets_count(), rh = S(u, 26), pad = S(u, 8);
-	int foot_h = S(u, 30);
-	int list_y1 = body.y1 - foot_h;
+	int n = grad_presets_count(), rh = S(u, 26), hh = S(u, 18), pad = S(u, 8);
+	int foot_h = S(u, 30), list_y1 = body.y1 - foot_h;
+	const char *prev_g = "";
+	int total_h = pad;
 	for (int i = 0; i < n; i++) {
-		Rect row = rect_xywh(body.x0 + pad, body.y0 + pad + i * rh, rect_w(body) - pad * 2, rh - S(u, 4));
-		if (row.y1 > list_y1) break;
 		const GradPreset *p = grad_presets_get(i);
+		if (p && strcmp(p->group, prev_g) != 0) { total_h += hh; prev_g = p->group; }
+		total_h += rh;
+	}
+	int view_h = imax(1, list_y1 - body.y0);
+	if (ui_hover(u, rect_make(body.x0, body.y0, body.x1, list_y1)) && u->wheel != 0.0f)
+		scroll -= (int)lroundf(u->wheel * (float)rh * 2.0f);
+	scroll = iclamp(scroll, 0, imax(0, total_h - view_h));
+
+	int cy = body.y0 + pad - scroll;
+	prev_g = "";
+	for (int i = 0; i < n; i++) {
+		const GradPreset *p = grad_presets_get(i);
+		if (p && strcmp(p->group, prev_g) != 0) {
+			Rect hdr = rect_xywh(body.x0 + pad, cy, rect_w(body) - pad * 2, hh);
+			if (hdr.y1 > body.y0 && hdr.y0 < list_y1)
+				draw_text(&u->fb, hdr, p->group, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+			cy += hh;
+			prev_g = p->group;
+		}
+		Rect row = rect_xywh(body.x0 + pad, cy, rect_w(body) - pad * 2, rh - S(u, 4));
+		cy += rh;
+		if (row.y1 <= body.y0) continue;
+		if (row.y0 >= list_y1) break;
 		if (ren_idx == i) {
 			bool comm = false;
 			ui_text_field(u, uid("gr.ren", i), row, ren_buf, (int)sizeof ren_buf, &comm);
@@ -340,6 +362,7 @@ void gui_panels_real_gradients(App *a, Rect body) {
 		FxGradient pg;
 		grad_presets_resolve(a, i, &pg);
 		grad_draw_ramp_rect(u, row, &pg, a->grad_preset == i);
+		if (p) ui_tip(u, ui_hover(u, row), uid("gr.tip", i), row, p->name);
 		if (u->rpressed && !u->press_consumed && rect_contains(row, u->mx, u->my) && p && !p->builtin) {
 			u->press_consumed = true;
 			ctx_idx = i;
@@ -358,6 +381,7 @@ void gui_panels_real_gradients(App *a, Rect body) {
 			}
 		}
 	}
+	fill_rect(&u->fb, rect_make(body.x0, list_y1, body.x1, body.y1), u->t.dock);
 	Rect add_btn = rect_xywh(body.x0 + pad, body.y1 - S(u, 26), S(u, 24), S(u, 22));
 	if (ui_icon_button(u, uid("gr.add", 0), add_btn, "square-plus", false, n < GRAD_PRESET_MAX)) {
 		FxGradient cur = { 0 };

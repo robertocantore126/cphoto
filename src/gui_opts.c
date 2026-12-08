@@ -266,6 +266,7 @@ void gui_options_bar(App *a, Rect bar) {
 	}
 	switch (s->tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
+	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER:
 		gui_opts_paint(a, bar);
 		break;
 	case TOOL_SPOT_HEALING: case TOOL_HEALING: case TOOL_CLONE_STAMP:
@@ -282,6 +283,11 @@ void gui_options_bar(App *a, Rect bar) {
 		break;
 	case TOOL_CROP: {
 		int x = gui_bar_icon(a, bar, tool_icon(TOOL_CROP));
+		if (!app_extra_options_bar(a, bar, x)) preview_bar(a, bar, 4);
+		break;
+	}
+	case TOOL_PERSPECTIVE_CROP: {
+		int x = gui_bar_icon(a, bar, tool_icon(TOOL_PERSPECTIVE_CROP));
 		if (!app_extra_options_bar(a, bar, x)) preview_bar(a, bar, 4);
 		break;
 	}

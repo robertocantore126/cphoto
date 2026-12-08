@@ -193,6 +193,9 @@ static const char *COUNTER_NAMES[C_COUNT] = {
 	"kind smart ticks", "kind adj ticks", "kind group ticks", "kind fx ticks",
 	"uniform tiles",
 	"io decode batches",
+	"gallery thumb hit",
+	"gallery thumb miss",
+	"gallery thumb evict",
 };
 
 void trace_count(CounterId c, int64_t n) { plat_add64(&g_count_frame[c], n); }

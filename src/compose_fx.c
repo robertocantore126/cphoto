@@ -90,6 +90,27 @@ void compose_group_content(const Document *d, const Layer *g, Rect r, float *out
 	}
 }
 
+void compose_fx_iso_pass(const FxStack *st, Rect lr, int w, int h, Rect r, float *dst, float *pl, const float *shape, bool want_grp, bool grp_filter) {
+	size_t n = (size_t)w * h;
+	for (int k = 0; k < st->nover; k++) {
+		const FxPlane *p = &st->over[k];
+		float op = fclamp(p->opacity, 0.0f, 1.0f);
+		if (p->shades_composite || op <= 0.0f) continue;
+		if (grp_filter && p->in_interior_group != want_grp) continue;
+		if (p->no_pixels) {
+			for (size_t i = 0; i < n; i++) {
+				pl[i * 4] = p->solid_rgb[0]; pl[i * 4 + 1] = p->solid_rgb[1];
+				pl[i * 4 + 2] = p->solid_rgb[2]; pl[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? 1.0f : 0.0f;
+			}
+			compose_blend_src_buf(dst, pl, w, h, r, p->blend, op);
+			continue;
+		}
+		if (!compose_surface_touches_rect(&p->pixels, lr)) continue;
+		compose_read_fx_plane_buf(p, lr, w, h, pl);
+		compose_blend_src_buf(dst, pl, w, h, r, p->blend, op);
+	}
+}
+
 void compose_group_apply_fx(const Layer *l, Rect r, int w, int h, int shift, float *out, float *grp,
 	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
 	bool clipped, float *base_alpha, bool *base_loaded) {
@@ -101,28 +122,21 @@ void compose_group_apply_fx(const Layer *l, Rect r, int w, int h, int shift, flo
 	float *pl = compose_scratch_slot(22, n * 4);
 	if (st->next > 0)
 		compose_fx_planes_buf(st->ext, st->next, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, pl, out);
-	if (st->nover > 0 && !mask_fx && l->knockout == 0 && (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH)) {
+	if (compose_fx_use_isolated(l)) {
 		float *shape = compose_scratch_slot(23, n);
 		float fill = fclamp(l->fill_opacity, 0.0f, 1.0f);
+		bool grp_fill = l->blend_interior && fill < 1.0f;
+		float init_fill = grp_fill ? 1.0f : fill;
 		for (size_t i = 0; i < n; i++) {
 			shape[i] = grp[i * 4 + 3];
-			grp[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? fill : 0.0f;
+			grp[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? init_fill : 0.0f;
 		}
-		for (int k = 0; k < st->nover; k++) {
-			const FxPlane *p = &st->over[k];
-			float op = fclamp(p->opacity, 0.0f, 1.0f);
-			if (p->shades_composite || op <= 0.0f) continue;
-			if (p->no_pixels) {
-				for (size_t i = 0; i < n; i++) {
-					pl[i * 4] = p->solid_rgb[0]; pl[i * 4 + 1] = p->solid_rgb[1];
-					pl[i * 4 + 2] = p->solid_rgb[2]; pl[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? 1.0f : 0.0f;
-				}
-				compose_blend_src_buf(grp, pl, w, h, r, p->blend, op);
-				continue;
-			}
-			if (!compose_surface_touches_rect(&p->pixels, lr)) continue;
-			compose_read_fx_plane_buf(p, lr, w, h, pl);
-			compose_blend_src_buf(grp, pl, w, h, r, p->blend, op);
+		if (grp_fill) {
+			compose_fx_iso_pass(st, lr, w, h, r, grp, pl, shape, true, true);
+			for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= fill;
+			compose_fx_iso_pass(st, lr, w, h, r, grp, pl, shape, false, true);
+		} else {
+			compose_fx_iso_pass(st, lr, w, h, r, grp, pl, shape, false, false);
 		}
 		for (size_t i = 0; i < n; i++) grp[i * 4 + 3] *= fminf(shape[i], 1.0f);
 		compose_source_finish_buf(l, w, h, r, out, grp, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,

@@ -79,6 +79,7 @@ const char *filter_ex_name(FilterKind k) {
 	case FILTER_CUSTOM: return "Custom";
 	case FILTER_DEINTERLACE: return "De-Interlace";
 	case FILTER_NTSC: return "NTSC Colors";
+	case FILTER_GALLERY: return "Filter Gallery";
 	default: return filter_name(k);
 	}
 }

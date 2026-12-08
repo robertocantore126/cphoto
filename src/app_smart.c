@@ -47,6 +47,10 @@ void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx) {
 	Layer *l = doc_layer_mut(d, layer_idx);
 	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return;
 	const SmartFilterEntry *fe = &l->smart->filters[f_idx];
+	if (fe->kind == FILTER_GALLERY) {
+		gui_open_filter_gallery_smart(a, layer_idx, f_idx);
+		return;
+	}
 	layer_select(&a->s, layer_idx);
 	a->filter = fe->kind;
 	memcpy(&a->f_cur, fe->params, sizeof a->f_cur);
@@ -70,13 +74,13 @@ void app_open_smart_filter_blend(App *a, int layer_idx, int f_idx) {
 	g_sf.filter_idx = f_idx;
 	g_sf.blend = (int)l->smart->filters[f_idx].blend;
 	g_sf.opacity_pct = fclamp(l->smart->filters[f_idx].opacity * 100.0f, 0.0f, 100.0f);
-	a->dialog = 28;
+	a->dialog = DLG_SMART_BLEND;
 	a->dlg_readonly = false;
 	a->ui.focus = 0;
 }
 
 void app_draw_smart_dialog(App *a) {
-	if (a->dialog != 28) return;
+	if (a->dialog != DLG_SMART_BLEND) return;
 	Ui *u = &a->ui;
 	int w = S(u, 340), h = S(u, 175), y = 0;
 	Rect c = gui_dialog_begin(a, "Smart Filter Blending Options", w, h, &y);

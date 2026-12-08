@@ -98,6 +98,7 @@ bool homography_quad_to_rect(const double quad[4][2], double w, double h, Homogr
 double homography_local_scale(const Homography *h, double x, double y);
 
 bool warp_convex_quad(const double q[4][2]);
+bool warp_convex_quad_any_winding(const double q[4][2]);
 void warp_quad_size(const double q[4][2], double *ow, double *oh);
 void warp_quad_free_size(const double q[4][2], double cx, double cy, double *ow, double *oh);
 bool warp_output_bounds(Rect src_rect, const Homography *h, Rect *out);
@@ -106,6 +107,22 @@ bool warp_output_clipped(Rect src_rect, const Homography *h);
 /* dst must be uninitialised or freed. clip == NULL skips clipping. */
 void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp);
 void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip);
+void op_warp_surface_clipped_for_crop(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip);
+void op_warp_surface_clipped_for_crop_in_canvas(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip, Rect canvas);
+
+typedef struct {
+	double points[4][2];
+	double planes[4][3];
+	Rect bounds;
+	double lo[2], hi[2];
+	double inverse_area;
+	bool axis_aligned;
+	size_t samples;
+} CropBilinearPlan;
+
+int op_crop_bilinear_plan(const Homography *inv, int x, int y, Rect src, CropBilinearPlan *plan);
+bool op_crop_bilinear_sample(const CropBilinearPlan *plan, const Surface *src, Rect foot, const float *px,
+	bool dense, int n, int a, double acc[MAX_CHANNELS]);
 
 typedef enum {
 	PAT_CHECKER = 0,

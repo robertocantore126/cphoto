@@ -352,7 +352,7 @@ static bool draw_filter_controls(App *a, Rect c, int *y, FilterExParams *p) {
 	} else if (k == FILTER_DEINTERLACE) {
 		static const char *fields[2] = { "Odd Fields", "Even Fields" }, *by[2] = { "Duplication", "Interpolation" };
 		if (ui_dropdown(u, uid("fe.dif", 0), gui_dialog_field(a, c, y, "Eliminate:", S(u, 140)), fields, 2, &p->mode, NULL)) ch = true;
-		if (ui_dropdown(u, uid("fe.dib", 0), gui_dialog_field(a, c, y, "Create New Fields by:", S(u, 140)), by, 2, &p->quality, NULL)) ch = true;
+		if (ui_dropdown(u, uid("fe.dib", 0), gui_dialog_field(a, c, y, "New Fields:", S(u, 140)), by, 2, &p->quality, NULL)) ch = true;
 	} else if (k == FILTER_CUSTOM) {
 		for (int kr = 0; kr < 5; kr++) {
 			Rect row = gui_dialog_row(a, c, y, S(u, 24));
@@ -372,9 +372,17 @@ bool gui_filter_handle_command(App *a, const char *id) {
 	const char *real = gui_alias(id);
 	if (!strcmp(real, "filter.lastFilter")) {
 		if (!a->has_last_filter || !a->s.doc) return true;
+		if (a->last_filter_is_gallery) {
+			gui_gallery_replay_last(a);
+			return true;
+		}
 		FilterExParams p = a->last_filter_params;
 		if (p.base.kind == FILTER_CLOUDS || p.base.kind == FILTER_DIFF_CLOUDS || p.base.kind == FILTER_FIBERS) p.base.seed += 17u;
 		apply_ex_on_target(a, &p, true, false);
+		return true;
+	}
+	if (!strcmp(real, "filter.filterGallery")) {
+		gui_open_filter_gallery(a);
 		return true;
 	}
 	if (!strcmp(real, "filter.liquify")) {
@@ -389,12 +397,14 @@ bool gui_filter_handle_command(App *a, const char *id) {
 		filter_ex_defaults(k, &p);
 		if (k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS) p.base.seed = a->f_mem[k].base.seed + 1u;
 		a->f_mem[k] = p;
-		a->last_filter_kind = (int)k; a->last_filter_params = p; a->has_last_filter = true;
+		a->last_filter_kind = (int)k; a->last_filter_params = p; a->has_last_filter = true; a->last_filter_is_gallery = false;
 		apply_ex_on_target(a, &p, true, false);
 		return true;
 	}
-	uint64_t bit = (k < 64) ? (1ULL << k) : 0ULL;
-	if (!(a->f_seen64 & bit)) { a->f_seen64 |= bit; filter_ex_defaults(k, &a->f_mem[k]); }
+	if (k >= 0 && k < FILTER_KIND_COUNT && !a->f_seen_ex[k]) {
+		a->f_seen_ex[k] = true;
+		filter_ex_defaults(k, &a->f_mem[k]);
+	}
 	a->filter = (int)k;
 	a->f_cur = a->f_mem[k];
 	a->f_smart_editing = false;
@@ -450,7 +460,7 @@ void gui_dlg_filter_ex(App *a) {
 			if (applied) history_push(&a->s, filter_ex_name(k));
 		}
 		a->f_mem[k] = a->f_cur;
-		a->last_filter_kind = (int)k; a->last_filter_params = a->f_cur; a->has_last_filter = true;
+		a->last_filter_kind = (int)k; a->last_filter_params = a->f_cur; a->has_last_filter = true; a->last_filter_is_gallery = false;
 		snap_free(a);
 		a->dialog = DLG_NONE;
 	} else if (res < 0) {

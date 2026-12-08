@@ -117,10 +117,11 @@ typedef struct App {
 	float f_radius, f_amount, f_threshold;
 	int f_gauss, f_mono, f_seed;
 	int f_seen;          /* a bit per filter: its defaults have been put in place */
-	uint64_t f_seen64;
+	bool f_seen_ex[FILTER_KIND_COUNT];
 	FilterExParams f_mem[FILTER_KIND_COUNT];
 	FilterExParams f_cur;
 	bool has_last_filter;
+	bool last_filter_is_gallery;
 	int last_filter_kind;
 	FilterExParams last_filter_params;
 	bool f_preview, f_snap_active, f_snap_mask;
@@ -247,6 +248,8 @@ bool app_fx_draw_pattern_overlay(App *a, FxEffect *e, int x, int *y, int w);
 bool app_fx_draw_stroke_fill(App *a, FxEffect *e, int x, int *y, int w);
 bool app_fx_draw_bevel_extra(App *a, FxEffect *e, int x, int *y, int w);
 bool app_fx_contour_row(Ui *u, uint32_t id, const char *label, int x, int *y, FxContour *c);
+bool app_fx_contour_aa_row(Ui *u, uint32_t id, const char *label, int x, int *y, FxContour *c, bool *aa);
+bool app_fx_draw_shadow_tail(Ui *u, FxEffect *e, int x, int *y, int w, bool inner);
 bool app_fx_draw_global_light_chk(App *a, FxEffect *e, int x, int *y, int w);
 void app_layer_context_menu(App *a, int layer_idx);
 void app_canvas_context_menu(App *a, int sx, int sy);
@@ -356,6 +359,20 @@ bool app_crop_release(App *a, int sx, int sy, int mods);
 void app_crop_draw(App *a);
 bool app_crop_key(App *a, int vk, int mods);
 LPCWSTR app_crop_cursor(App *a);
+
+bool app_persp_crop_pending(const App *a);
+bool app_persp_crop_has_quad(const App *a);
+bool app_persp_crop_blocks_menu(const App *a, const char *id);
+void app_persp_crop_cancel(App *a);
+bool app_persp_crop_commit(App *a);
+void app_persp_crop_sync(App *a);
+bool app_persp_crop_options_bar(App *a, Rect bar, int x);
+bool app_persp_crop_press(App *a, int sx, int sy, int button, int mods);
+bool app_persp_crop_motion(App *a, double sx, double sy, int mods);
+bool app_persp_crop_release(App *a, int sx, int sy, int mods);
+void app_persp_crop_draw(App *a);
+bool app_persp_crop_key(App *a, int vk, int mods);
+LPCWSTR app_persp_crop_cursor(App *a);
 
 bool app_transform_active(const App *a);
 bool app_transform_start(App *a, TransformMode mode);

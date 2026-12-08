@@ -34,6 +34,7 @@ typedef enum {
 	FILTER_LIGHTING_EFFECTS, FILTER_HSB_HSL,
 	/* Video (PhotoCraft video.rs); appended so stored kinds keep their numbers */
 	FILTER_DEINTERLACE, FILTER_NTSC,
+	FILTER_GALLERY,
 	FILTER_KIND_COUNT
 } FilterKind;
 

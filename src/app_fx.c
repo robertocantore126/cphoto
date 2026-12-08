@@ -347,8 +347,7 @@ static bool draw_fx_shadow_page(App *a, FxEffect *e, int x, int *y, int w, bool 
 	ch |= fx_slider_row(u, uid("fx.sh.dst", inner), "Distance", x, y, w, &e->distance, 0.0f, 250.0f, inner ? 5.0f : 26.0f, "px", 0);
 	ch |= fx_pct_row(u, uid("fx.sh.spr", inner), inner ? "Choke" : "Spread", x, y, w, &e->spread, inner ? 0.0f : 14.0f);
 	ch |= fx_slider_row(u, uid("fx.sh.sz", inner), "Size", x, y, w, &e->size, 0.0f, 250.0f, inner ? 5.0f : 33.0f, "px", 0);
-	ch |= app_fx_contour_row(u, uid("fx.sh.cnt", inner), "Contour", x, y, &e->contour);
-	ch |= fx_pct_row(u, uid("fx.sh.ns", inner), "Noise", x, y, w, &e->noise, 0.0f);
+	ch |= app_fx_draw_shadow_tail(u, e, x, y, w, inner);
 	return ch;
 }
 
@@ -376,7 +375,7 @@ static bool draw_fx_glow_page(App *a, FxEffect *e, int x, int *y, int w, bool in
 	}
 	ch |= fx_pct_row(u, uid("fx.gl.spr", inner), inner ? "Choke" : "Spread", x, y, w, &e->spread, inner ? 0.0f : 22.0f);
 	ch |= fx_slider_row(u, uid("fx.gl.sz", inner), "Size", x, y, w, &e->size, 0.0f, 250.0f, inner ? 5.0f : 31.0f, "px", 0);
-	ch |= app_fx_contour_row(u, uid("fx.gl.cnt", inner), "Contour", x, y, &e->contour);
+	ch |= app_fx_contour_aa_row(u, uid("fx.gl.cnt", inner), "Contour", x, y, &e->contour, &e->anti_alias);
 	float rng = fclamp(e->range * 100.0f, 1.0f, 100.0f);
 	if (fx_slider_row(u, uid("fx.gl.rng", inner), "Range", x, y, w, &rng, 1.0f, 100.0f, 50.0f, "%", 0)) {
 		e->range = rng / 100.0f;
@@ -553,7 +552,7 @@ static bool draw_fx_other_page(App *a, FxEffect *e, int x, int *y, int w) {
 		ch |= fx_slider_row(u, uid("fx.sa.an", 0), "Angle", x, y, w, &e->angle, -180.0f, 180.0f, 19.0f, "\xC2\xB0", 0);
 		ch |= fx_slider_row(u, uid("fx.sa.ds", 0), "Distance", x, y, w, &e->distance, 1.0f, 250.0f, 11.0f, "px", 0);
 		ch |= fx_slider_row(u, uid("fx.sa.sz", 0), "Size", x, y, w, &e->size, 0.0f, 250.0f, 14.0f, "px", 0);
-		ch |= app_fx_contour_row(u, uid("fx.sa.cnt", 0), "Contour", x, y, &e->contour);
+		ch |= app_fx_contour_aa_row(u, uid("fx.sa.cnt", 0), "Contour", x, y, &e->contour, &e->anti_alias);
 		ch |= ui_checkbox(u, uid("fx.sa.iv", 0), rect_xywh(x, *y, w, fh), "Invert", &e->invert);
 		*y += fh + S(u, 6);
 	} else if (e->kind == FX_COLOR_OVERLAY) {

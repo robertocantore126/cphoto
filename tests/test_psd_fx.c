@@ -348,6 +348,124 @@ static void default_fx_values_test(void) {
 		"drop shadow default angle=120 distance=26px spread=14% size=33px noise=0");
 }
 
+static void imported_fx_parity_test(void) {
+	/* 1. Spline contour smoothness & Satin invert order */
+	FxContour smooth = { 3, { 0.0f, 0.5f, 1.0f }, { 0.0f, 0.8f, 1.0f }, { 0, 0, 0 }, "Custom" };
+	float *lut = xmalloc(sizeof(float) * FX_LUT_LEN);
+	check(fx_contour_lut(&smooth, lut) == 1 && fabsf(fx_lut(lut, 0.5f) - 0.8f) < 0.01f && fx_lut(lut, 0.25f) > 0.44f,
+		"natural spline contour curves smoothly between points");
+	xfree(lut);
+
+	/* 2. Noise dropout + Shape Burst monotonicity */
+	FxMap nm = fxmap_new(64, 4, 0.45f);
+	fxmap_noise(&nm, 0.5f, 0, 0);
+	int zeros = 0, highs = 0;
+	for (size_t i = 0; i < (size_t)nm.w * nm.h; i++) { if (nm.v[i] == 0.0f) zeros++; if (nm.v[i] > 0.55f) highs++; }
+	check(zeros > 0 && highs > 0, "effect noise produces probabilistic dropouts and boosts on falloff");
+	fxmap_free(&nm);
+	check(fx_shape_burst_t(0.5f, 20.0f, false) < 0.01f && fx_shape_burst_t(19.5f, 20.0f, false) > 0.90f,
+		"shape_burst_t ramps from outer border inward");
+
+	/* 3. Flat contour on Outer Glow clamps zero outside reach + box_line resets drift */
+	FxEffect og = fx_effect_default(FX_OUTER_GLOW);
+	og.spread = 0.0f; og.size = 10.0f; og.range = 0.5f;
+	og.contour = (FxContour){ 2, { 0.0f, 1.0f }, { 1.0f, 1.0f }, { 0, 0 }, "Flat" };
+	float *glut = xmalloc(sizeof(float) * FX_LUT_LEN);
+	check(fx_lut_glow(&og, false, glut) == 1 && glut[0] == 0.0f && glut[FX_LUT_LEN - 1] > 0.99f,
+		"outer glow flat contour zeros unreachable pixels via reach-edge cap");
+	xfree(glut);
+
+	/* 4. Satin invert order, Size=1 falloff, Knockout & Blend Interior, Gradient Glow, Shape Burst PSD */
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 64, 64, 0, "fx_parity");
+	uint8_t mid = 128;
+	Surface *bg = &doc_layer_mut(s.doc, 0)->pixels;
+	float g50[4] = { mid / 255.0f, mid / 255.0f, mid / 255.0f, 1.0f };
+	surface_fill_rect(bg, doc_bounds(s.doc), g50);
+	cmd_run(&s, "layer.new");
+	float col[4] = { 0.8f, 0.4f, 0.2f, 1.0f };
+	surface_fill_rect(&doc_layer_mut(s.doc, 1)->pixels, rect_make(20, 20, 44, 44), col);
+	history_push(&s, "Paint");
+
+	/* Blend Interior off vs on with Soft Light Color Overlay at Fill 0% */
+	Fx fx = { 0 };
+	FxEffect *co = fx_ensure_kind(&fx, FX_COLOR_OVERLAY);
+	co->blend = BLEND_SOFT_LIGHT; co->rgb[0] = 1.0f; co->rgb[1] = 1.0f; co->rgb[2] = 1.0f; co->opacity = 1.0f;
+	doc_layer_mut(s.doc, 1)->fill_opacity = 0.0f;
+	doc_layer_mut(s.doc, 1)->blend_interior = false;
+	layer_fx_set(&s, 1, &fx, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	uint8_t soft_px = s.cache.lvl[0][(32 * 64 + 32) * 4];
+	doc_layer_mut(s.doc, 1)->blend_interior = true;
+	session_invalidate_layer(&s, doc_layer_mut(s.doc, 1));
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	uint8_t grouped_px = s.cache.lvl[0][(32 * 64 + 32) * 4];
+	check(soft_px > mid + 15 && abs((int)grouped_px - mid) <= 1,
+		"blend_interior=false blends Soft Light overlay into backdrop; true hides at Fill 0%");
+
+	/* Drop Shadow Layer Knocks Out Drop Shadow at Fill 0% */
+	doc_layer_mut(s.doc, 1)->blend_interior = false;
+	fx.n = 0;
+	FxEffect *ds = fx_ensure_kind(&fx, FX_DROP_SHADOW);
+	ds->distance = 0.0f; ds->spread = 0.0f; ds->size = 4.0f; ds->opacity = 1.0f; ds->knocks_out = true;
+	layer_fx_set(&s, 1, &fx, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	uint8_t ko_in = s.cache.lvl[0][(32 * 64 + 32) * 4], ko_edge = s.cache.lvl[0][(32 * 64 + 19) * 4];
+	ds = fx_ensure_kind(&fx, FX_DROP_SHADOW); ds->knocks_out = false;
+	layer_fx_set(&s, 1, &fx, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	uint8_t noko_in = s.cache.lvl[0][(32 * 64 + 32) * 4];
+	check(abs((int)ko_in - mid) <= 1 && ko_edge < mid - 10 && noko_in < 20,
+		"Drop Shadow knocks_out hides inside Fill 0% layer while showing outside");
+
+	/* Size=1 Inner Shadow & Satin Invert on solid 1.0 fill */
+	doc_layer_mut(s.doc, 1)->fill_opacity = 1.0f;
+	fx.n = 0;
+	FxEffect *ish = fx_ensure_kind(&fx, FX_INNER_SHADOW);
+	ish->distance = 0.0f; ish->size = 1.0f; ish->spread = 0.0f; ish->opacity = 1.0f;
+	ish->rgb[0] = 0.0f; ish->rgb[1] = 0.0f; ish->rgb[2] = 0.0f; ish->blend = BLEND_NORMAL;
+	layer_fx_set(&s, 1, &fx, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	uint8_t edge_r = s.cache.lvl[0][(20 * 64 + 32) * 4];
+	check(edge_r < (uint8_t)(0.8f * 255.0f * 0.85f), "Size=1 Inner Shadow renders 1 px inward edge falloff");
+
+	/* Satin Invert order */
+	fx.n = 0;
+	FxEffect *sa = fx_ensure_kind(&fx, FX_SATIN);
+	sa->distance = 2.0f; sa->size = 3.0f; sa->opacity = 1.0f; sa->blend = BLEND_NORMAL;
+	sa->rgb[0] = sa->rgb[1] = sa->rgb[2] = 1.0f; sa->invert = false;
+	layer_fx_set(&s, 1, &fx, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	uint8_t s0 = s.cache.lvl[0][(32 * 64 + 32) * 4], sout0 = s.cache.lvl[0][(32 * 64 + 10) * 4];
+	sa = fx_ensure_kind(&fx, FX_SATIN); sa->invert = true;
+	layer_fx_set(&s, 1, &fx, true);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	uint8_t s1 = s.cache.lvl[0][(32 * 64 + 32) * 4], sout1 = s.cache.lvl[0][(32 * 64 + 10) * 4];
+	check(sout0 == mid && sout1 == mid && s0 < 210 && s1 > 245,
+		"Satin Invert flips after contour lookup and stays clipped to shape");
+
+	/* Gradient Outer Glow & Shape Burst Stroke round-trip through PSD */
+	fx.n = 0;
+	FxEffect *gg = fx_ensure_kind(&fx, FX_OUTER_GLOW);
+	gg->has_grad = true; gg->grad = fx_effect_default(FX_GRADIENT_OVERLAY).grad; gg->size = 4.0f; gg->range = 0.5f;
+	FxEffect *sb = fx_ensure_kind(&fx, FX_STROKE);
+	sb->has_grad = true; sb->fill_type = 1; sb->grad = fx_effect_default(FX_GRADIENT_OVERLAY).grad;
+	sb->grad.style = FX_GRAD_SHAPE_BURST; sb->size = 6.0f;
+	layer_fx_set(&s, 1, &fx, true);
+	char err[128] = "";
+	const wchar_t *psd_tmp = L"test_fx_parity.psd";
+	check(io_save(s.doc, psd_tmp, 90, err, sizeof err), ".psd saves gradient glow and Shape Burst stroke");
+	Document *pd = io_open(psd_tmp, err, sizeof err);
+	int gi = pd && pd->nlayers >= 2 && pd->layers[1]->fx ? fx_find_kind(pd->layers[1]->fx, FX_OUTER_GLOW) : -1;
+	int si = pd && pd->nlayers >= 2 && pd->layers[1]->fx ? fx_find_kind(pd->layers[1]->fx, FX_STROKE) : -1;
+	check(gi >= 0 && pd->layers[1]->fx->e[gi].has_grad && si >= 0 && pd->layers[1]->fx->e[si].grad.style == FX_GRAD_SHAPE_BURST,
+		".psd round-trip preserves Gradient Outer Glow and Shape Burst Stroke");
+	if (pd) doc_free(pd);
+	_wremove(psd_tmp);
+	session_close_document(&s);
+}
+
 int main(void) {
 	par_init();
 	io_init();
@@ -394,6 +512,7 @@ int main(void) {
 	live_style_ops();
 	default_fx_values_test();
 	group_fx_psd_test();
+	imported_fx_parity_test();
 	for (size_t i = 0; i < sizeof FX / sizeof *FX; i++) fixture(dir, FX[i].file, FX[i].maxd, FX[i].exact);
 	if (g_fail) { printf("test_psd_fx: %d failure(s)\n", g_fail); return 1; }
 	printf("test_psd_fx: OK\n");

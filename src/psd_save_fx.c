@@ -50,7 +50,7 @@ static void rgb_obj(PsdW *w, const char *key, const float c[3]) {
 
 static void contour(PsdW *w, const char *key, const FxContour *c) {
 	pw_obj(w, key, "ShpC");
-	pw_text(w, "Nm  ", c->n >= 2 ? "Custom" : "Linear");
+	pw_text(w, "Nm  ", c->name[0] ? c->name : (c->n >= 2 ? "Custom" : "Linear"));
 	pw_list(w, "Crv ");
 	int n = c->n >= 2 ? c->n : 2;
 	for (int i = 0; i < n; i++) {
@@ -58,6 +58,7 @@ static void contour(PsdW *w, const char *key, const FxContour *c) {
 		pw_obj(w, NULL, "CrPt");
 		pw_doub(w, "Hrzn", fclamp(in, 0, 1) * 255.0);
 		pw_doub(w, "Vrtc", fclamp(out, 0, 1) * 255.0);
+		if (c->n >= 2 && c->corner[i]) pw_bool(w, "Cnty", false);
 		pw_end(w);
 	}
 	pw_end(w);
@@ -73,7 +74,7 @@ static void common(PsdW *w, const FxEffect *e) {
 }
 
 static void gradient_keys(PsdW *w, const FxGradient *g) {
-	static const char *styles[5] = { "Lnr ", "Rdl ", "Angl", "Rflc", "Dmnd" };
+	static const char *styles[6] = { "Lnr ", "Rdl ", "Angl", "Rflc", "Dmnd", "ShpB" };
 	static const char *methods[3] = { "Gcls", "Perc", "Lnr " }; /* GRAD_METHOD_* order */
 	pw_obj(w, "Grad", "Grdn");
 	pw_text(w, "Nm  ", "Custom");
@@ -104,7 +105,7 @@ static void gradient_keys(PsdW *w, const FxGradient *g) {
 	pw_end(w);
 	pw_unit(w, "Angl", "#Ang", g->angle);
 	pw_enum(w, "gradientsInterpolationMethod", "gradientInterpolationMethodType", methods[iclamp(g->method, 0, 2)]);
-	pw_enum(w, "Type", "GrdT", styles[iclamp(g->style, 0, 4)]);
+	pw_enum(w, "Type", "GrdT", styles[iclamp(g->style, 0, 5)]);
 	pw_bool(w, "Rvrs", g->reverse);
 	pw_bool(w, "Algn", g->align);
 	pw_bool(w, "Dthr", g->dither);
@@ -143,19 +144,20 @@ static void write_one(PsdW *w, const FxEffect *e, const Document *d, const char 
 		pw_unit(w, "Ckmt", "#Pxl", e->spread * 100.0);
 		pw_unit(w, "blur", "#Pxl", e->size);
 		pw_unit(w, "Nose", "#Prc", e->noise * 100.0);
-		pw_bool(w, "AntA", false);
+		pw_bool(w, "AntA", e->anti_alias);
 		contour(w, "TrnS", &e->contour);
-		if (e->kind == FX_DROP_SHADOW) pw_bool(w, "layerConceals", true);
+		if (e->kind == FX_DROP_SHADOW) pw_bool(w, "layerConceals", e->knocks_out);
 		break;
 	case FX_OUTER_GLOW: case FX_INNER_GLOW:
 		common(w, e);
-		rgb_obj(w, "Clr ", e->rgb);
+		if (e->has_grad) gradient_keys(w, &e->grad);
+		else rgb_obj(w, "Clr ", e->rgb);
 		pw_enum(w, "GlwT", "BETE", e->precise ? "PrBL" : "SfBL");
 		pw_unit(w, "Ckmt", "#Pxl", e->spread * 100.0);
 		pw_unit(w, "blur", "#Pxl", e->size);
 		pw_unit(w, "Nose", "#Prc", e->noise * 100.0);
 		pw_unit(w, "ShdN", "#Prc", e->jitter * 100.0);
-		pw_bool(w, "AntA", false);
+		pw_bool(w, "AntA", e->anti_alias);
 		contour(w, "TrnS", &e->contour);
 		pw_unit(w, "Inpr", "#Prc", e->range * 100.0);
 		if (e->kind == FX_INNER_GLOW) pw_enum(w, "glwS", "IGSr", e->from_center ? "SrcC" : "SrcE");
@@ -197,7 +199,7 @@ static void write_one(PsdW *w, const FxEffect *e, const Document *d, const char 
 	case FX_SATIN:
 		common(w, e);
 		rgb_obj(w, "Clr ", e->rgb);
-		pw_bool(w, "AntA", false);
+		pw_bool(w, "AntA", e->anti_alias);
 		pw_bool(w, "Invr", e->invert);
 		pw_unit(w, "lagl", "#Ang", e->angle);
 		pw_unit(w, "Dstn", "#Pxl", e->distance);

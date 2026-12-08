@@ -9,11 +9,12 @@
 #include "paint.h"
 #include "ops.h"
 #include "filters.h"
+#include "filters_gallery.h"
 
 typedef enum {
 	TOOL_MOVE,
 	TOOL_RECT_MARQUEE, TOOL_ELLIPSE_MARQUEE, TOOL_LASSO, TOOL_POLY_LASSO,
-	TOOL_CROP,
+	TOOL_CROP, TOOL_PERSPECTIVE_CROP,
 	TOOL_BRUSH, TOOL_PENCIL, TOOL_ERASER,
 	TOOL_GRADIENT, TOOL_BUCKET,
 	TOOL_EYEDROPPER,
@@ -26,8 +27,13 @@ typedef enum {
 	TOOL_TYPE, TOOL_TYPE_VERT, TOOL_TYPE_MASK,
 	TOOL_SHAPE_RECT, TOOL_SHAPE_ELLIPSE, TOOL_SHAPE_TRIANGLE, TOOL_SHAPE_POLYGON, TOOL_SHAPE_STAR, TOOL_SHAPE_LINE, TOOL_SHAPE_CUSTOM,
 	TOOL_PEN, TOOL_PEN_FREEFORM, TOOL_PEN_ADD, TOOL_PEN_DEL, TOOL_PEN_CONVERT, TOOL_PATH_SEL, TOOL_DIRECT_SEL,
+	TOOL_FEATHER_ERASER, TOOL_BLEND_ERASER,
 	TOOL_COUNT
 } Tool;
+
+static inline bool tool_is_eraser(Tool t) {
+	return t == TOOL_ERASER || t == TOOL_FEATHER_ERASER || t == TOOL_BLEND_ERASER;
+}
 
 const char *tool_name(Tool t);
 const char *tool_icon(Tool t);   /* PhotoCraft icon id (assets/icons/<id>.svg) */
@@ -64,6 +70,7 @@ typedef struct Session {
 	float fg[4], bg[4];
 	Tool tool;
 	BrushSettings brush, pencil, eraser;
+	BrushSettings feather_eraser, blend_eraser;
 	BucketOptions bucket;
 	GradientOptions grad;
 	SelOp sel_op;
@@ -233,6 +240,8 @@ void engine_bake_offset(const Document *d, Layer *l);
 void session_resize_cache(Session *s);
 bool session_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_background, const char *label);
 bool engine_crop_with_angle(Session *s, Rect r, double frame_deg_cw, bool delete_pixels, InterpMode interp);
+const char *engine_persp_crop_refusal(const Document *d);
+bool engine_perspective_crop(Session *s, const double corners[4][2], double opt_w, double opt_h, float opt_dpi, InterpMode interp, char *err, size_t err_cap);
 bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, ResampleMode mode, bool scale_styles);
 bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKind ext);
 bool session_rotate_canvas_90(Session *s, int turns_cw);
@@ -416,6 +425,7 @@ void engine_define_pattern(Session *s);
 /* engine_filter.c */
 bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool *out_masked);
 bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, char *err, size_t err_cap);
+bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_hist, char *err, size_t err_cap);
 bool engine_can_fade(const Session *s);
 void engine_fade_preview(Session *s, float opacity, BlendMode mode);
 void engine_fade_commit(Session *s, float opacity, BlendMode mode);
@@ -431,6 +441,7 @@ void engine_retouch_cancel(Session *s);
 
 /* engine_smart.c (EN4 Smart Objects & Smart Filters) */
 void smart_rebuild_layer(const Document *d, Layer *l);
+bool smart_render_below_filter(const Document *d, const Layer *l, int f_idx, Surface *out);
 void layer_smart_offset(Layer *l, int dx, int dy);
 bool layer_smart_after_move(const Document *d, Layer *l);
 bool layer_smart_transform_quad(Session *s, Layer *l, const double src_rect[4], const double quad[4][2]);

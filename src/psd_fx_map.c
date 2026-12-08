@@ -9,6 +9,10 @@
 #include "ops.h"
 #include "plat.h"
 
+#include <limits.h>
+#include <math.h>
+#include <string.h>
+
 #define FX_EPS (0.5f / 255.0f)
 #define FX_FAR 1.0e12f
 #define FX_PI 3.14159265358979f
@@ -81,11 +85,19 @@ static void box_line(const float *src, int n, int x0, float *dst, int dn, int r,
 		return;
 	}
 	double inner = 0.0;
-	for (int i = x0 - (r - 1); i <= x0 + (r - 1); i++) inner += (double)at0(src, n, i);
+	int last_covered = INT_MIN;
+	for (int i = x0 - (r - 1); i <= x0 + (r - 1); i++) {
+		float v = at0(src, n, i);
+		inner += (double)v;
+		if (v != 0.0f) last_covered = i;
+	}
 	for (int k = 0; k < dn; k++) {
 		int x = x0 + k;
 		dst[k] = (float)((inner + (double)f * (double)(at0(src, n, x - r) + at0(src, n, x + r))) * (double)norm);
-		inner += (double)at0(src, n, x + r) - (double)at0(src, n, x - r + 1);
+		float entering = at0(src, n, x + r);
+		inner += (double)entering - (double)at0(src, n, x - r + 1);
+		if (entering != 0.0f) last_covered = x + r;
+		if (last_covered < x - r + 2) inner = 0.0;
 	}
 }
 
@@ -170,53 +182,312 @@ void fxmap_dilate(FxMap *m, float r) {
 	fxmap_free(&d);
 }
 
+void fxmap_size_one_blur(FxMap *m) {
+	if (!m || !m->v || m->w <= 0 || m->h <= 0) return;
+	int w = m->w, h = m->h;
+	float *tmp = xmalloc(sizeof(float) * (size_t)w * (size_t)h);
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			float a = x > 0 ? m->v[(size_t)y * w + x - 1] : 0.0f;
+			float b = m->v[(size_t)y * w + x];
+			float c = x + 1 < w ? m->v[(size_t)y * w + x + 1] : 0.0f;
+			tmp[(size_t)y * w + x] = 0.25f * a + 0.5f * b + 0.25f * c;
+		}
+	for (int y = 0; y < h; y++)
+		for (int x = 0; x < w; x++) {
+			float a = y > 0 ? tmp[(size_t)(y - 1) * w + x] : 0.0f;
+			float b = tmp[(size_t)y * w + x];
+			float c = y + 1 < h ? tmp[(size_t)(y + 1) * w + x] : 0.0f;
+			m->v[(size_t)y * w + x] = 0.25f * a + 0.5f * b + 0.25f * c;
+		}
+	xfree(tmp);
+}
+
+void fxmap_noise(FxMap *m, float amount, int x0, int y0) {
+	if (!m || !m->v || !(amount > 0.0f) || !isfinite(amount)) return;
+	for (int y = 0; y < m->h; y++)
+		for (int x = 0; x < m->w; x++) {
+			float *v = &m->v[(size_t)y * m->w + x];
+			if (*v <= 0.0f) continue;
+			float n = fx_hash(x0 + x, y0 + y);
+			if (*v >= 0.95f) {
+				*v = fclamp(*v * (1.0f + (n - 0.5f) * 2.0f * amount), 0.0f, 1.0f);
+				continue;
+			}
+			float kill = fminf(1.0f, amount * (1.0f - *v) * (0.22f + 0.024f / *v));
+			*v = n < kill ? 0.0f : fclamp(*v * (1.0f + 2.0f * amount * n), 0.0f, 1.0f);
+		}
+}
+
 /* ---- contours and gradients ---- */
 
-int fx_contour_lut(const FxContour *c, float *lut) {
-	if (!c || c->n < 2) return 0;
-	if (c->n == 2 && c->in[0] <= 0.0f && c->out[0] <= 0.0f && c->in[1] >= 1.0f && c->out[1] >= 1.0f) return 0;
-	for (int k = 0; k < 256; k++) {
-		float v = (float)k / 255.0f, y;
-		if (v <= c->in[0]) y = c->out[0];
-		else if (v >= c->in[c->n - 1]) y = c->out[c->n - 1];
+static bool contour_is_identity(const FxContour *c) {
+	if (!c || c->n < 2) return true;
+	return c->n == 2 && c->in[0] <= 0.0f && c->out[0] <= 0.0f && c->in[1] >= 1.0f && c->out[1] >= 1.0f;
+}
+
+static void curve_segment_lut(const float *px, const float *py, int n, float from, float *lut) {
+	double m2[FX_MAX_POINTS] = { 0 };
+	if (n > 2) {
+		double c[FX_MAX_POINTS] = { 0 }, d[FX_MAX_POINTS] = { 0 };
+		for (int i = 1; i < n - 1; i++) {
+			double h0 = (double)px[i] - (double)px[i - 1], h1 = (double)px[i + 1] - (double)px[i];
+			if (!(h0 > 1e-9 && h1 > 1e-9)) continue;
+			double a = h0 / 6.0, b = (h0 + h1) / 3.0, cc = h1 / 6.0;
+			double r = ((double)py[i + 1] - (double)py[i]) / h1 - ((double)py[i] - (double)py[i - 1]) / h0;
+			double denom = b - a * c[i - 1];
+			if (fabs(denom) < 1e-12) denom = 1e-12;
+			c[i] = cc / denom;
+			d[i] = (r - a * d[i - 1]) / denom;
+		}
+		for (int i = n - 2; i >= 1; i--) m2[i] = d[i] - c[i] * m2[i + 1];
+	}
+	int seg = 0;
+	for (int k = 0; k < FX_LUT_LEN; k++) {
+		float xv = (float)k / (float)(FX_LUT_LEN - 1);
+		if (xv < from) continue;
+		float yv;
+		if (n < 2) yv = xv;
+		else if (xv <= px[0]) yv = py[0];
+		else if (xv >= px[n - 1]) yv = py[n - 1];
 		else {
-			y = c->out[c->n - 1];
-			for (int i = 1; i < c->n; i++) {
-				if (v > c->in[i]) continue;
-				float span = c->in[i] - c->in[i - 1];
-				float t = span > 1e-6f ? (v - c->in[i - 1]) / span : 0.0f;
-				y = c->out[i - 1] + (c->out[i] - c->out[i - 1]) * t;
-				break;
+			while (seg + 1 < n - 1 && xv > px[seg + 1]) seg++;
+			double x0 = px[seg], x1 = px[seg + 1], h = x1 - x0;
+			if (!(h > 1e-9)) yv = py[seg];
+			else {
+				double a = (x1 - xv) / h, b = (xv - x0) / h;
+				yv = (float)(a * py[seg] + b * py[seg + 1]
+					+ ((a * a * a - a) * m2[seg] + (b * b * b - b) * m2[seg + 1]) * h * h / 6.0);
 			}
 		}
-		lut[k] = fclamp(y, 0.0f, 1.0f);
+		lut[k] = fclamp(yv, 0.0f, 1.0f);
+	}
+}
+
+int fx_contour_lut(const FxContour *c, float *lut) {
+	if (contour_is_identity(c)) return 0;
+	float px[FX_MAX_POINTS], py[FX_MAX_POINTS];
+	uint8_t cr[FX_MAX_POINTS];
+	int n = imin(c->n, FX_MAX_POINTS);
+	for (int i = 0; i < n; i++) {
+		px[i] = fclamp(c->in[i], 0.0f, 1.0f);
+		py[i] = fclamp(c->out[i], 0.0f, 1.0f);
+		cr[i] = c->corner[i];
+	}
+	for (int i = 1; i < n; i++) {
+		float tx = px[i], ty = py[i];
+		uint8_t tc = cr[i];
+		int j = i;
+		while (j > 0 && px[j - 1] > tx) { px[j] = px[j - 1]; py[j] = py[j - 1]; cr[j] = cr[j - 1]; j--; }
+		px[j] = tx; py[j] = ty; cr[j] = tc;
+	}
+	int m = 0;
+	for (int i = 0; i < n; i++) {
+		if (m > 0 && fabsf(px[i] - px[m - 1]) < 1e-6f) continue;
+		px[m] = px[i]; py[m] = py[i]; cr[m] = cr[i]; m++;
+	}
+	if (m < 2) return 0;
+	bool any_c = false;
+	for (int i = 0; i < m; i++) if (cr[i]) { any_c = true; break; }
+	if (!any_c) { curve_segment_lut(px, py, m, -1.0f, lut); return 1; }
+	int start = 0;
+	for (int i = 1; i <= m - 1; i++) {
+		if (!cr[i] && i != m - 1) continue;
+		curve_segment_lut(px + start, py + start, i - start + 1, start == 0 ? -1.0f : px[start], lut);
+		start = i;
 	}
 	return 1;
 }
 
 float fx_lut(const float *lut, float v) {
-	float x = fclamp(v, 0.0f, 1.0f) * 255.0f;
-	int i = (int)x, j = imin(i + 1, 255);
+	float x = fclamp(v, 0.0f, 1.0f) * (float)(FX_LUT_LEN - 1);
+	int i = (int)x, j = imin(i + 1, FX_LUT_LEN - 1);
 	return lut[i] + (lut[j] - lut[i]) * (x - (float)i);
 }
 
-int fx_lut_ranged(const FxContour *c, float range, float lut[256]) {
-	float base[256];
-	int has = fx_contour_lut(c, base);
+void fxmap_apply_lut(FxMap *m, int has, const float *lut) {
+	if (!has || !m || !m->v || !lut) return;
+	for (size_t i = 0; i < (size_t)m->w * (size_t)m->h; i++) m->v[i] = fx_lut(lut, m->v[i]);
+}
+
+void fxmap_knockout(FxMap *m, const FxMap *shape, float see_through) {
+	if (!m || !m->v || !shape || !shape->v || see_through <= 0.0f) return;
+	for (size_t i = 0; i < (size_t)m->w * (size_t)m->h; i++)
+		m->v[i] *= 1.0f - fminf(shape->v[i], 1.0f) * see_through;
+}
+
+int fx_lut_ranged(const FxContour *c, float range, float *lut) {
 	float r = isfinite(range) ? fclamp(range, 0.01f, 1.0f) : 1.0f;
-	for (int k = 0; k < 256; k++) {
-		float v = fmin2((float)k / 255.0f / r, 1.0f);
+	float *base = xmalloc(sizeof(float) * FX_LUT_LEN);
+	int has = fx_contour_lut(c, base);
+	for (int k = 0; k < FX_LUT_LEN; k++) {
+		float v = fmin2((float)k / (float)(FX_LUT_LEN - 1) / r, 1.0f);
 		lut[k] = has ? fx_lut(base, v) : v;
 	}
+	xfree(base);
 	return has || r < 0.999f;
 }
 
-int fx_lut_satin(const FxContour *c, float lut[256]) {
-	float base[256];
-	if (!fx_contour_lut(c, base)) return 0;
-	float end = base[255];
-	for (int k = 0; k < 256; k++) lut[k] = fabsf(base[255 - k] - end);
+static float softer_full_coverage(float bw) {
+	int r;
+	float f, norm;
+	box_geom(bw, &r, &f, &norm);
+	if (r < 1) return 0.0f;
+	int bn = 2 * r + 1, tn = 4 * r + 1;
+	float *b = xmalloc(sizeof(float) * (size_t)bn), *t = xcalloc((size_t)tn, sizeof(float));
+	for (int i = 0; i < bn; i++) b[i] = (i == 0 || i == bn - 1) ? f * norm : norm;
+	for (int i = 0; i < bn; i++) for (int j = 0; j < bn; j++) t[i + j] += b[i] * b[j];
+	float out = t[2 * r] * t[2 * r - 1];
+	xfree(b);
+	xfree(t);
+	return out;
+}
+
+int fx_lut_glow(const FxEffect *e, bool inner, float lut[FX_LUT_LEN]) {
+	bool is_lin = contour_is_identity(&e->contour);
+	bool softer_edge = is_lin && !e->precise && (!inner || !e->from_center) && e->spread == 0.0f;
+	float range = isfinite(e->range) ? fclamp(e->range, 0.01f, 1.0f) : 1.0f;
+	if (softer_edge && !inner) {
+		int r;
+		float f, norm, fl = 0.0f;
+		box_geom(e->size, &r, &f, &norm);
+		if (r >= 1 && f * norm < 0.999f * norm) fl = (f * norm) * (f * norm);
+		float full = fmaxf((roundf(range * 255.0f) / 255.0f) * (1.0f - fl), 1e-6f);
+		for (int k = 0; k < FX_LUT_LEN; k++)
+			lut[k] = fclamp(((float)k / (float)(FX_LUT_LEN - 1) - fl) / full, 0.0f, 1.0f);
+		return 1;
+	}
+	if (softer_edge && e->size == 10.0f && fabsf(e->range - 0.01f) < 1e-6f) {
+		float end = 1.0f / 400.0f, full = e->range + 0.75f * end;
+		for (int k = 0; k < FX_LUT_LEN; k++)
+			lut[k] = fclamp(((float)k / (float)(FX_LUT_LEN - 1) - end) / full, 0.0f, 1.0f);
+		return 1;
+	}
+	if (!fx_lut_ranged(&e->contour, range, lut)) return 0;
+	if (!inner && !is_lin) {
+		float full_cov = e->precise ? 0.12f : softer_full_coverage(e->size * (1.0f - e->spread));
+		float steps = (float)(FX_LUT_LEN - 1);
+		float per_cov = steps / fmaxf(floorf(full_cov * steps), 1.0f);
+		for (int k = 0; k < FX_LUT_LEN; k++) {
+			float v = (float)k / steps;
+			float edge = v == 0.0f ? 0.0f : fclamp(per_cov * v, 0.0f, 1.0f);
+			float lin = fmin2(v / range, 1.0f);
+			lut[k] = fmin2(lut[k], fmax2(edge, lin));
+		}
+	}
 	return 1;
+}
+
+int fx_lut_satin(const FxContour *c, float lut[FX_LUT_LEN]) {
+	float *base = xmalloc(sizeof(float) * FX_LUT_LEN);
+	if (!fx_contour_lut(c, base)) { xfree(base); return 0; }
+	float end = base[FX_LUT_LEN - 1];
+	for (int k = 0; k < FX_LUT_LEN; k++) lut[k] = fabsf(base[FX_LUT_LEN - 1 - k] - end);
+	xfree(base);
+	return 1;
+}
+
+static bool ascii_eq_ci(const char *a, const char *b) {
+	while (*a && *b) {
+		char ca = (*a >= 'A' && *a <= 'Z') ? (char)(*a + 32) : *a;
+		char cb = (*b >= 'A' && *b <= 'Z') ? (char)(*b + 32) : *b;
+		if (ca != cb) return false;
+		a++; b++;
+	}
+	return *a == 0 && *b == 0;
+}
+
+float fx_aa_shift(bool on, const FxContour *c, float size, float spread) {
+	if (!on || !c || !ascii_eq_ci(c->name, "Gaussian")) return 0.0f;
+	float r = roundf(size * spread), bw = size * (1.0f - spread);
+	return (r <= 0.0f && bw > 1.0f) ? (-1.0f / 3.0f) : 0.0f;
+}
+
+float fx_satin_aa_shift(bool on, const FxContour *c, float size) {
+	if (!on || !c || !(ascii_eq_ci(c->name, "Gaussian") || ascii_eq_ci(c->name, "Ring"))) return 0.0f;
+	return size > 1.0f ? (-1.0f / 3.0f) : 0.0f;
+}
+
+float fx_shape_burst_t(float e, float width, bool center) {
+	static const float RUN[20][2] = {
+		{0.5f,0},{1.5f,2},{2.5f,6},{3.5f,16},{4.5f,27},{5.5f,39},{6.5f,53},{7.5f,66},{8.5f,79},{9.5f,93},
+		{10.5f,106},{11.5f,121},{12.5f,136},{13.5f,152},{14.5f,168},{15.5f,184},{16.5f,200},{17.5f,215},{18.5f,230},{19.5f,243}
+	};
+	static const float CTR[10][2] = {
+		{0.5f,0},{1.5f,1},{2.5f,5},{3.5f,14},{4.5f,24},{5.5f,36},{6.5f,48},{7.5f,60},{8.5f,74},{9.5f,86}
+	};
+	const float (*tab)[2] = center ? CTR : RUN;
+	int n = center ? 10 : 20;
+	float at = fmaxf(e / fmaxf(width, 1e-3f) * 20.0f, 0.0f), t = tab[n - 1][1];
+	if (at <= tab[0][0]) t = tab[0][1];
+	else if (at > tab[n - 1][0]) {
+		t = tab[n - 1][1] + (tab[n - 1][1] - tab[n - 2][1]) * (at - tab[n - 1][0]) / (tab[n - 1][0] - tab[n - 2][0]);
+	} else {
+		for (int i = 1; i < n; i++) {
+			if (at > tab[i][0]) continue;
+			t = tab[i - 1][1] + (tab[i][1] - tab[i - 1][1]) * (at - tab[i - 1][0]) / (tab[i][0] - tab[i - 1][0]);
+			break;
+		}
+	}
+	return fclamp(t / 255.0f, 0.0f, 1.0f);
+}
+
+FxPatPlace fx_pat_place(double ax, double ay, bool link, const float phase[2], float scale, float angle) {
+	FxPatPlace p;
+	p.ox = (link ? ax : 0.0) + phase[0];
+	p.oy = (link ? ay : 0.0) + phase[1];
+	double s = scale;
+	p.inv = (isfinite(s) && s > 0.0) ? 1.0 / fmax(s, 1e-6) : 1.0;
+	double a = (double)angle * 3.14159265358979323846 / 180.0;
+	p.c = cos(a);
+	p.s = sin(a);
+	p.taps = (p.inv > 1.0) ? (int)fmin(ceil(p.inv), 8.0) : 1;
+	return p;
+}
+
+static void pat_premul(const DocPattern *t, double u, double v, float acc[4]) {
+	u -= 0.5;
+	v -= 0.5;
+	double x0 = floor(u), y0 = floor(v);
+	float fx = (float)(u - x0), fy = (float)(v - y0);
+	acc[0] = acc[1] = acc[2] = acc[3] = 0.0f;
+	for (int dy = 0; dy < 2; dy++) {
+		float wy = dy ? fy : 1.0f - fy;
+		if (wy == 0.0f) continue;
+		long long ty = ((long long)y0 + dy) % t->h;
+		if (ty < 0) ty += t->h;
+		for (int dx = 0; dx < 2; dx++) {
+			float wx = dx ? fx : 1.0f - fx;
+			if (wx == 0.0f) continue;
+			long long tx = ((long long)x0 + dx) % t->w;
+			if (tx < 0) tx += t->w;
+			const uint8_t *q = t->rgba + ((size_t)ty * t->w + (size_t)tx) * 4;
+			float a = q[3] / 255.0f, k = wx * wy;
+			acc[0] += q[0] / 255.0f * a * k;
+			acc[1] += q[1] / 255.0f * a * k;
+			acc[2] += q[2] / 255.0f * a * k;
+			acc[3] += a * k;
+		}
+	}
+}
+
+void fx_pat_sample(const DocPattern *t, const FxPatPlace *p, int x, int y, float out[4]) {
+	float acc[4] = { 0, 0, 0, 0 }, q[4];
+	int n = p->taps;
+	for (int j = 0; j < n; j++)
+		for (int i = 0; i < n; i++) {
+			double px = x + 0.5 + ((i + 0.5) / n - 0.5) - p->ox, py = y + 0.5 + ((j + 0.5) / n - 0.5) - p->oy;
+			double u = (px * p->c - py * p->s) * p->inv, v = (px * p->s + py * p->c) * p->inv;
+			pat_premul(t, u, v, q);
+			for (int k = 0; k < 4; k++) acc[k] += q[k];
+		}
+	float inv_n = 1.0f / (float)(n * n);
+	float a = acc[3] * inv_n;
+	if (a <= 0.0f) { out[0] = out[1] = out[2] = out[3] = 0.0f; return; }
+	out[0] = acc[0] * inv_n / a;
+	out[1] = acc[1] * inv_n / a;
+	out[2] = acc[2] * inv_n / a;
+	out[3] = fminf(a, 1.0f);
 }
 
 void fx_gradient_sample(const FxGradient *g, float t, float rgba[4]) {

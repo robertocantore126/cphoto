@@ -76,7 +76,7 @@ const char *app_gesture_name(CanvasGesture g) {
 /* Derived from each mode's own state, never stored: there is no copy to fall out of step. */
 EditMode app_edit_mode(App *a) {
 	if (app_transform_active(a)) return EDIT_TRANSFORM;
-	if (app_crop_pending(a)) return EDIT_CROP;
+	if (app_crop_pending(a) || app_persp_crop_pending(a)) return EDIT_CROP;
 	if (app_type_editing()) return EDIT_TYPE;
 	return EDIT_NONE;
 }
@@ -93,6 +93,7 @@ void app_edit_sync(App *a) {
 	if (a->s.doc) {
 		app_transform_sync(a);
 		app_crop_sync(a);
+		app_persp_crop_sync(a);
 	}
 	if (app_type_editing()) type_check_alive(a);
 }

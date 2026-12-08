@@ -42,12 +42,97 @@ void gui_opts_brush_pill(App *a, Rect bar, int *x, const BrushSettings *b) {
 	}
 }
 
+static void opts_feather_eraser(App *a, Rect bar, BrushSettings *b, int x) {
+	Ui *u = &a->ui;
+	x = gui_label_at(a, x, bar, "Size:");
+	ui_number(u, uid("opt.size", TOOL_FEATHER_ERASER), gui_field_at(a, &x, bar, gui_field_w(a, "150", "px")), &b->size, 1, 5000, 0.5f, "px", 0);
+	x = gui_label_at(a, x, bar, "Feather:");
+	ui_number(u, uid("opt.fth", 0), gui_field_at(a, &x, bar, gui_field_w(a, "2500", "px")), &b->feather, 0, 2500, 1.0f, "px", 0);
+	ui_separator_v(u, x - S(u, 4), bar.y0 + S(u, 8), bar.y1 - S(u, 8));
+	x += S(u, 8);
+	float op = b->opacity * 100.0f;
+	x = gui_label_at(a, x, bar, "Opacity:");
+	if (ui_number(u, uid("opt.op", TOOL_FEATHER_ERASER), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &op, 1, 100, 0.5f, "%", 0))
+		b->opacity = op / 100.0f;
+	Rect opsl = rect_xywh(x - S(u, 6), (bar.y0 + bar.y1 - S(u, 22)) / 2, S(u, 56), S(u, 22));
+	if (ui_slider(u, uid("opt.opsl", TOOL_FEATHER_ERASER), opsl, &op, 1, 100, 100, 0)) b->opacity = op / 100.0f;
+	x = opsl.x1 + S(u, 4);
+	Rect pr = rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 26), S(u, 26));
+	if (ui_icon_button(u, uid("opt.po", TOOL_FEATHER_ERASER), pr, "gauge", b->pressure_opacity, true))
+		b->pressure_opacity = !b->pressure_opacity;
+	x = pr.x1 + S(u, 6);
+	float fl = b->flow * 100.0f;
+	x = gui_label_at(a, x, bar, "Flow:");
+	if (ui_number(u, uid("opt.flow", TOOL_FEATHER_ERASER), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &fl, 1, 100, 0.5f, "%", 0))
+		b->flow = fl / 100.0f;
+	Rect flsl = rect_xywh(x - S(u, 6), (bar.y0 + bar.y1 - S(u, 22)) / 2, S(u, 56), S(u, 22));
+	if (ui_slider(u, uid("opt.flsl", TOOL_FEATHER_ERASER), flsl, &fl, 1, 100, 60, 0)) b->flow = fl / 100.0f;
+	x = flsl.x1 + S(u, 4);
+	Rect ps = rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 26), S(u, 26));
+	if (ui_icon_button(u, uid("opt.ps", TOOL_FEATHER_ERASER), ps, "circle-dot", b->pressure_size, true))
+		b->pressure_size = !b->pressure_size;
+	x = ps.x1 + S(u, 8);
+	x = gui_label_at(a, x, bar, "Breakup:");
+	ui_number(u, uid("opt.brk", 0), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &b->breakup, 0, 100, 0.5f, "%", 0);
+	Rect brsl = rect_xywh(x - S(u, 6), (bar.y0 + bar.y1 - S(u, 22)) / 2, S(u, 56), S(u, 22));
+	ui_slider(u, uid("opt.brksl", 0), brsl, &b->breakup, 0, 100, 0, 0);
+	x = brsl.x1 + S(u, 8);
+	float smooth = b->smoothing * 100.0f;
+	x = gui_label_at(a, x, bar, "Smooth:");
+	if (ui_number(u, uid("opt.smooth", TOOL_FEATHER_ERASER), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &smooth, 0, 100, 0.5f, "%", 0))
+		b->smoothing = smooth / 100.0f;
+}
+
+static void opts_blend_eraser(App *a, Rect bar, BrushSettings *b, int x) {
+	Ui *u = &a->ui;
+	gui_opts_brush_pill(a, bar, &x, b);
+	x = gui_label_at(a, x, bar, "Size:");
+	ui_number(u, uid("opt.size", TOOL_BLEND_ERASER), gui_field_at(a, &x, bar, gui_field_w(a, "300", "px")), &b->size, 1, 5000, 0.5f, "px", 0);
+	float h = b->hardness * 100.0f;
+	x = gui_label_at(a, x, bar, "Hard:");
+	if (ui_number(u, uid("opt.hard", TOOL_BLEND_ERASER), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &h, 0, 100, 0.5f, "%", 0))
+		b->hardness = h / 100.0f;
+	ui_separator_v(u, x - S(u, 4), bar.y0 + S(u, 8), bar.y1 - S(u, 8));
+	x += S(u, 8);
+	static const char *tones[] = { "Shadows First", "Highlights First", "Off" };
+	int tn = (int)b->blend_tone;
+	x = gui_label_at(a, x, bar, "Tone:");
+	if (ui_dropdown(u, uid("opt.btone", 0), gui_field_at(a, &x, bar, S(u, 118)), tones, 3, &tn, NULL))
+		b->blend_tone = (uint8_t)tn;
+	x = gui_label_at(a, x, bar, "Soft:");
+	ui_number(u, uid("opt.bsoft", 0), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &b->blend_softness, 2, 100, 0.5f, "%", 0);
+	x = gui_label_at(a, x, bar, "Grain:");
+	ui_number(u, uid("opt.bgrn", 0), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &b->blend_grain, 0, 100, 0.5f, "%", 0);
+	float op = b->opacity * 100.0f;
+	x = gui_label_at(a, x, bar, "Opacity:");
+	if (ui_number(u, uid("opt.op", TOOL_BLEND_ERASER), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &op, 1, 100, 0.5f, "%", 0))
+		b->opacity = op / 100.0f;
+	Rect pr = rect_xywh(x - S(u, 4), (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 26), S(u, 26));
+	if (ui_icon_button(u, uid("opt.po", TOOL_BLEND_ERASER), pr, "gauge", b->pressure_opacity, true))
+		b->pressure_opacity = !b->pressure_opacity;
+	x = pr.x1 + S(u, 6);
+	float fl = b->flow * 100.0f;
+	x = gui_label_at(a, x, bar, "Flow:");
+	if (ui_number(u, uid("opt.flow", TOOL_BLEND_ERASER), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &fl, 1, 100, 0.5f, "%", 0))
+		b->flow = fl / 100.0f;
+	Rect ps = rect_xywh(x - S(u, 4), (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 26), S(u, 26));
+	if (ui_icon_button(u, uid("opt.ps", TOOL_BLEND_ERASER), ps, "circle-dot", b->pressure_size, true))
+		b->pressure_size = !b->pressure_size;
+	x = ps.x1 + S(u, 6);
+	float smooth = b->smoothing * 100.0f;
+	x = gui_label_at(a, x, bar, "Smooth:");
+	if (ui_number(u, uid("opt.smooth", TOOL_BLEND_ERASER), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &smooth, 0, 100, 0.5f, "%", 0))
+		b->smoothing = smooth / 100.0f;
+}
+
 void gui_opts_paint(App *a, Rect bar) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
 	int x = gui_bar_icon(a, bar, tool_icon(s->tool));
 	BrushSettings *b = session_brush(s);
 	if (!b) return;
+	if (s->tool == TOOL_FEATHER_ERASER) { opts_feather_eraser(a, bar, b, x); return; }
+	if (s->tool == TOOL_BLEND_ERASER) { opts_blend_eraser(a, bar, b, x); return; }
 	gui_opts_brush_pill(a, bar, &x, b);
 	x = gui_label_at(a, x, bar, "Size:");
 	ui_number(u, uid("opt.size", s->tool), gui_field_at(a, &x, bar, gui_field_w(a, "100", "px")), &b->size, 1, 5000, 0.5f, "px", 0);
@@ -252,7 +337,9 @@ static void brush_dyn_row(Ui *u, uint32_t id, int x, int y, int w, const char *l
 		*v = pct / (max_v == 100.0f ? 100.0f : 1.0f);
 }
 
-bool gui_opts_paint_popover_open(App *a) { return g_brush_pop && active_brush_for_bar(a); }
+bool gui_opts_paint_popover_open(App *a) {
+	return g_brush_pop && a->s.tool != TOOL_FEATHER_ERASER && active_brush_for_bar(a);
+}
 
 bool gui_opts_paint_popover_at(App *a, int x, int y) {
 	return gui_opts_paint_popover_open(a) && rect_contains(brush_pop_rect(&a->ui), x, y);
@@ -261,7 +348,7 @@ bool gui_opts_paint_popover_at(App *a, int x, int y) {
 void gui_opts_paint_overlay(App *a) {
 	if (!g_brush_pop) return;
 	BrushSettings *b = active_brush_for_bar(a);
-	if (!b) { g_brush_pop = false; return; }
+	if (!b || a->s.tool == TOOL_FEATHER_ERASER) { g_brush_pop = false; return; }
 	Ui *u = &a->ui;
 	Rect pop = brush_pop_rect(u);
 	if (ui_key(u, VK_ESCAPE) || (u->pressed && !u->press_consumed && !rect_contains(pop, u->mx, u->my) && !rect_contains(g_brush_anchor, u->mx, u->my))) {

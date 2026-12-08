@@ -8,6 +8,9 @@
 
 #include "doc.h"
 
+typedef enum { ERASE_CLASSIC = 0, ERASE_FEATHER = 1, ERASE_BLEND = 2 } EraserKind;
+typedef enum { BLEND_TONE_SHADOWS = 0, BLEND_TONE_HIGHLIGHTS = 1, BLEND_TONE_OFF = 2 } BlendEraseTone;
+
 typedef struct {
 	float size;      /* diameter in pixels */
 	float hardness;  /* 0 soft .. 1 hard */
@@ -31,6 +34,12 @@ typedef struct {
 	bool rot_angle;
 	float scatter;     /* 0..10 diameters */
 	float smoothing;   /* 0..1 EMA pull-string */
+	uint8_t eraser_kind;   /* EraserKind: 0 classic, 1 feather, 2 blend */
+	uint8_t blend_tone;    /* BlendEraseTone: 0 shadows first, 1 highlights first, 2 off */
+	float feather;         /* Feather Eraser: px each side (0..2500) */
+	float breakup;         /* Feather Eraser: cloud noise on fade band (0..100%) */
+	float blend_softness;  /* Blend Eraser: luminance transition softness (2..100%) */
+	float blend_grain;     /* Blend Eraser: per-pixel threshold jitter (0..100%) */
 } BrushSettings;
 
 void brush_default(BrushSettings *b);
@@ -88,5 +97,15 @@ void retouch_local_sharpen(const float *data, int w, int h, int x0, int y0, int 
 float paint_dab_reach(float diameter, float hardness);
 float paint_dab_coverage(float dx, float dy, float diameter, float hardness, float roundness, float cos_a, float sin_a, bool ellip);
 void paint_mix_premul(float *dst, const float *src, float k);
+
+/* Fotox erasers (src/paint_erasers.c) */
+float *paint_cov_tile(StrokeRenderer *s, int tx, int ty, bool create);
+float paint_fotox_noise(int x, int y, uint32_t seed);
+float paint_feather_tip(float d, float core_r, float soft_w, float eff_r, float eff_hard);
+float paint_feather_reach(float core_d, float feather);
+float paint_feather_erased(float k, float breakup_pct, float feather_px, int x, int y);
+float paint_blend_erased(float k, float luma, uint8_t tone, float softness_pct, float grain_pct, int x, int y);
+float paint_eraser_eval(const BrushSettings *b, float k, const float *rgb, float mask_v, bool is_mask, int x, int y);
+Rect paint_feather_sweep_segment(StrokeRenderer *s, StrokePoint a, StrokePoint b);
 
 #endif

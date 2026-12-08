@@ -92,3 +92,70 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 	spill_release(ws_need);
 	return true;
 }
+
+bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_hist, char *err, size_t err_cap) {
+	if (err && err_cap > 0) err[0] = 0;
+	if (!s || !s->doc || !st) return false;
+	Rect r;
+	bool masked = false;
+	if (!engine_filter_target_rect(s, FILTER_GALLERY, &r, &masked)) {
+		if (err && err_cap > 0) snprintf(err, err_cap, "%s", FILTER_NO_TARGET);
+		return false;
+	}
+	Document *d = s->doc;
+	Layer *l = doc_active_mut(d);
+	if (!l) return false;
+	if (!masked && l->kind == LAYER_SMART) {
+		SmartGalleryBlob blob;
+		fg_smart_pack(st, &blob);
+		if (push_hist) layer_smart_add_filter(s, d->active, (int)FILTER_GALLERY, "Filter Gallery", &blob, sizeof blob);
+		return true;
+	}
+	Surface *sf = masked ? &l->mask : &l->pixels;
+	bool full = fg_stack_is_global(st);
+	int grow = fg_stack_reach(st);
+	Rect dom = doc_bounds(d);
+	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
+	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g);
+	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
+	int64_t ws_need = (int64_t)(n * 8 * sizeof(float) + m * (d->has_selection ? 5 : 4) * sizeof(float));
+	if (!spill_reserve_op(ws_need, err, err_cap)) return false;
+	float *in = xmalloc_try(n * 4 * sizeof(float));
+	float *out = xmalloc_try(n * 4 * sizeof(float));
+	float *write_buf = xmalloc_try(m * 4 * sizeof(float));
+	float *sel = d->has_selection ? xmalloc_try(m * sizeof(float)) : NULL;
+	if (!in || !out || !write_buf || (d->has_selection && !sel)) {
+		xfree(in); xfree(out); xfree(write_buf); xfree(sel);
+		spill_release(ws_need);
+		if (err && err_cap > 0) snprintf(err, err_cap, "Not enough memory to apply the filter to an area this large.");
+		return false;
+	}
+	surface_read_rgba_region(sf, g, in);
+	if (sel) surface_read_mask_region(&d->selection, r, sel);
+	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
+	bool ok = fg_apply_stack(st, &fp, dom.x0, dom.y0, rect_w(dom), rect_h(dom));
+	if (!ok) {
+		xfree(in); xfree(out); xfree(write_buf); xfree(sel);
+		spill_release(ws_need);
+		if (err && err_cap > 0) snprintf(err, err_cap, "Not enough memory to apply Filter Gallery.");
+		return false;
+	}
+	size_t rw = (size_t)rect_w(r);
+	for (int y = 0; y < rect_h(r); y++) {
+		for (int x = 0; x < rect_w(r); x++) {
+			size_t si = ((size_t)(fp.ry + y) * (size_t)fp.w + (size_t)(fp.rx + x)) * 4;
+			size_t di = ((size_t)y * rw + (size_t)x) * 4;
+			float cov = sel ? sel[(size_t)y * rw + (size_t)x] : 1.0f;
+			for (int c = 0; c < 3; c++) write_buf[di + c] = in[si + c] + (out[si + c] - in[si + c]) * cov;
+			write_buf[di + 3] = in[si + 3];
+		}
+	}
+	surface_write_rgba_region(sf, r, write_buf);
+	surface_prune(sf);
+	session_invalidate(s, r);
+	session_refresh_layer_fx(s, l);
+	if (push_hist) history_push(s, "Filter Gallery");
+	xfree(in); xfree(out); xfree(write_buf); xfree(sel);
+	spill_release(ws_need);
+	return true;
+}

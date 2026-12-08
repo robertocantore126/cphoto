@@ -378,28 +378,20 @@ static void compose_isolated(const Layer *l, Rect lr, Rect r, float *out, const 
 	size_t n = (size_t)w * h;
 	float *shape = scratch_get(23, n), *pl = scratch_get(22, n * 4);
 	float fill = fclamp(l->fill_opacity, 0.0f, 1.0f);
+	bool grp_fill = l->blend_interior && fill < 1.0f;
 	read_rgba(&l->pixels, lr, w, h, src);
 	for (size_t i = 0; i < n; i++) {
 		shape[i] = src[i * 4 + 3];
-		src[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? fill : 0.0f;
+		src[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? (grp_fill ? 1.0f : fill) : 0.0f;
 	}
 	const FxStack *st = l->fx_stack;
 	uint64_t ft0 = g_trace_on ? plat_ticks() : 0;
-	for (int k = 0; k < st->nover; k++) {
-		const FxPlane *p = &st->over[k];
-		float op = fclamp(p->opacity, 0.0f, 1.0f);
-		if (p->shades_composite || op <= 0.0f) continue;
-		if (p->no_pixels) {
-			for (size_t i = 0; i < n; i++) {
-				pl[i * 4] = p->solid_rgb[0]; pl[i * 4 + 1] = p->solid_rgb[1];
-				pl[i * 4 + 2] = p->solid_rgb[2]; pl[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? 1.0f : 0.0f;
-			}
-			blend_src(src, pl, w, h, r, p->blend, op);
-			continue;
-		}
-		if (!surface_touches(&p->pixels, lr)) continue;
-		read_fx_plane(p, lr, w, h, pl);
-		blend_src(src, pl, w, h, r, p->blend, op);
+	if (grp_fill) {
+		compose_fx_iso_pass(st, lr, w, h, r, src, pl, shape, true, true);
+		for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= fill;
+		compose_fx_iso_pass(st, lr, w, h, r, src, pl, shape, false, true);
+	} else {
+		compose_fx_iso_pass(st, lr, w, h, r, src, pl, shape, false, false);
 	}
 	if (ft0) PC_COUNT(C_KIND_FX_TICKS, (int64_t)(plat_ticks() - ft0));
 	for (size_t i = 0; i < n; i++) src[i * 4 + 3] *= fminf(shape[i], 1.0f);
@@ -499,8 +491,7 @@ static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rec
 			l->opacity * l->fill_opacity, NULL);
 	} else if (!layer_touches(l, lr)) {
 		if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }
-	} else if (has_fx && l->fx_stack->nover > 0 && !mask_fx && l->knockout == 0 &&
-		(l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH)) {
+	} else if (has_fx && compose_fx_use_isolated(l)) {
 		compose_isolated(l, lr, r, out, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded, src);
 		return; /* the interior planes are in it */
 	} else {

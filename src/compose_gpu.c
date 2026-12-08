@@ -413,8 +413,7 @@ static void append_layer_entry(CompGpu *cg, const Document *d, const Layer *l, i
 	uint32_t fx_flags = (l->clipped ? CG_FLAG_CLIP : 0u) | (l->mask_hides_fx ? (flags & (CG_FLAG_MASK | CG_FLAG_MASK_G8)) : 0u);
 	if (has_fx && l->fx_stack->next > 0)
 		append_fx_planes(cg, l->fx_stack->ext, l->fx_stack->next, l->opacity, l->ox, l->oy, fx_flags, mbuf, mslot, tx, ty, nentries, false);
-	if (has_fx && l->kind != LAYER_FILL && l->kind != LAYER_ADJUSTMENT && l->fx_stack->nover > 0 &&
-		!l->mask_hides_fx && l->knockout == 0 && (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH)) {
+	if (has_fx && l->kind != LAYER_FILL && l->kind != LAYER_ADJUSTMENT && !l->blend_interior && compose_fx_use_isolated(l)) {
 		append_interior(cg, l, flags, mbuf, mslot, tx, ty, nentries);
 		return;
 	}

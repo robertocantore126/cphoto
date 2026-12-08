@@ -494,6 +494,7 @@ static bool gpu_layer_needs_cpu(const GpuTreeState *ts, const Document *d, int i
 	const Layer *l = d->layers[i];
 	if (!l->visible) return false;
 	if (l->knockout != 0 || !layer_blend_if_is_default(l)) return true;
+	if (l->blend_interior && l->fx && l->fx->on && l->fx_stack && l->fx_stack->nover > 0) return true;
 	if (l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_EQUALIZE) return true;
 	if (l->kind == LAYER_GROUP && l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return true;
 	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH) return ts->need_base && ts->need_base[i] != 0;
@@ -507,7 +508,7 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 		const Layer *l = d->layers[i];
 		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->visible << 56) ^
 			((uint64_t)l->clipped << 57) ^ ((uint64_t)(l->blend & 31) << 51) ^ ((uint64_t)(l->kind & 7) << 48) ^
-			((uint64_t)(l->knockout & 3) << 46) ^ ((uint64_t)layer_blend_if_is_default(l) << 45) ^ (uint64_t)l->adjust.kind;
+			((uint64_t)(l->knockout & 3) << 46) ^ ((uint64_t)layer_blend_if_is_default(l) << 45) ^ ((uint64_t)l->blend_interior << 44) ^ (uint64_t)l->adjust.kind;
 		fp = (fp ^ v) * 0x100000001b3ULL;
 	}
 	if (fp == ts->tree_fp) return;

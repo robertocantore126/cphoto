@@ -156,6 +156,9 @@ static void draw_dialogs(App *a) {
 	case DLG_LIQUIFY: gui_dlg_liquify(a); break;
 	case DLG_SELECT_MASK: gui_dlg_select_mask(a); break;
 	case DLG_GRADIENT_EDITOR: gui_dlg_gradient(a); break;
+	case DLG_SMART_BLEND: app_draw_smart_dialog(a); break;
+	case DLG_SHORTCUTS: gui_dlg_shortcuts(a); break;
+	case DLG_FILTER_GALLERY: gui_dlg_filter_gallery(a); break;
 	default: break;
 	}
 }
@@ -508,6 +511,7 @@ void app_command(App *a, const char *raw) {
 	Session *s = &a->s;
 	Rect c = a->canvas_r;
 	const char *id = gui_alias(raw);
+	if (app_persp_crop_blocks_menu(a, id)) return;
 	/* an open transform shows its layers swapped for a preview (app_tf_preview.c): no command may
 	 * see that. Undo cancels it; anything else but the view and the transform's own applies it. */
 	if (app_transform_busy(a) && strncmp(id, "view.", 5) && strncmp(id, "window.", 7) && strncmp(id, "help.", 5)) {
@@ -548,25 +552,10 @@ void app_command(App *a, const char *raw) {
 			a->adj_channel = !strcmp(id, "layer.adjustment.colorBalance") ? 1 : 0;
 		}
 	}
-	else if (!strncmp(id, "filter.", 7)) {
+	else if (!strncmp(id, "filter.", 7) && !cmd_find(id)) {
 		/* Photoshop's Filter menu opens a modal dialog and applies on OK */
 		if (!s->doc) return;
-		if (gui_filter_handle_command(a, id)) return;
-		a->filter = !strcmp(id, "filter.boxBlur") ? FILTER_BOX_BLUR : !strcmp(id, "filter.unsharpMask") ? FILTER_UNSHARP_MASK :
-			!strcmp(id, "filter.addNoise") ? FILTER_ADD_NOISE : FILTER_GAUSSIAN_BLUR;
-		/* Photoshop's starting values, once per filter; after that the dialog remembers */
-		if (!(a->f_seen & (1 << a->filter))) {
-			a->f_seen |= 1 << a->filter;
-			a->f_radius = 4.0f;
-			switch (a->filter) {
-			case FILTER_UNSHARP_MASK: a->f_amount = 100.0f; a->f_radius = 1.0f; a->f_threshold = 0.0f; break;
-			case FILTER_ADD_NOISE: a->f_amount = 12.5f; a->f_gauss = 0; a->f_mono = 0; a->f_seed = 1; break;
-			default: break;
-			}
-		}
-		a->dialog = DLG_FILTER;
-		a->dlg_readonly = false;
-		a->ui.focus = 0;
+		gui_filter_handle_command(a, id);
 	}
 	else if (!strcmp(id, "file.new")) { if (ask_save(a, 1)) { a->dialog = DLG_NEW; a->dlg_readonly = false; a->ui.focus = 0; } }
 	else if (!strcmp(id, "file.open") || !strcmp(id, "file.close")) {
@@ -628,7 +617,7 @@ bool app_key(App *a, int vk, int mods) {
 	}
 	if (alt && vk == VK_BACK) { app_command(a, "edit.fillForeground"); return true; }
 	if (vk == VK_MENU && !ctrl && !shift && a->gesture == GESTURE_NONE && a->tool_swap == TOOL_SWAP_NONE &&
-		(s->tool == TOOL_BRUSH || s->tool == TOOL_PENCIL || s->tool == TOOL_ERASER || s->tool == TOOL_BUCKET || s->tool == TOOL_GRADIENT)) {
+		(s->tool == TOOL_BRUSH || s->tool == TOOL_PENCIL || tool_is_eraser(s->tool) || s->tool == TOOL_BUCKET || s->tool == TOOL_GRADIENT)) {
 		app_tool_swap_begin(a, TOOL_SWAP_ALT_EYEDROPPER, TOOL_EYEDROPPER);
 		return true;
 	}
@@ -663,8 +652,13 @@ bool app_char(App *a, wchar_t c) {
 	if (app_extra_char(a, c)) return true;
 	BrushSettings *b = session_brush(&a->s);
 	if (!b || (c != '[' && c != ']' && c != '{' && c != '}')) return false;
-	if (c == '{' || c == '}') { /* Shift+[ ]: hardness */
-		b->hardness = fclamp(b->hardness + (c == '}' ? 0.25f : -0.25f), 0, 1);
+	if (c == '{' || c == '}') { /* Shift+[ ]: hardness (or feather for Feather Eraser) */
+		if (a->s.tool == TOOL_FEATHER_ERASER) {
+			float step = b->feather < 50 ? 10.0f : b->feather < 200 ? 25.0f : 50.0f;
+			b->feather = fclamp(b->feather + (c == '}' ? step : -step), 0.0f, 2500.0f);
+		} else {
+			b->hardness = fclamp(b->hardness + (c == '}' ? 0.25f : -0.25f), 0, 1);
+		}
 		return true;
 	}
 	float sz = b->size, step = sz < 10 ? 1 : sz < 50 ? 5 : sz < 100 ? 10 : sz < 300 ? 25 : 50;

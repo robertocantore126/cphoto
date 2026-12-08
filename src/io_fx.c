@@ -15,7 +15,9 @@ static bool rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
 /* 13: the gradient's method, smoothness, dither and midpoints (zero in older records: Classic,
  * midpoints at 50 %, no smoothing, as those drew) */
 #define FX_GRAD2_WORDS (3 + FX_MAX_STOPS * 2)
-#define FX_EFF_WORDS (13 + 22 + FX_CONTOUR_WORDS * 2 + FX_GRAD_WORDS + 10 + FX_PAT_WORDS + FX_GRAD2_WORDS)
+/* knocks_out, anti_alias, 2 corner masks, contour/gloss names (8 words each) */
+#define FX_EXT2_WORDS (2 + 2 + 16)
+#define FX_EFF_WORDS (13 + 22 + FX_CONTOUR_WORDS * 2 + FX_GRAD_WORDS + 10 + FX_PAT_WORDS + FX_GRAD2_WORDS + FX_EXT2_WORDS)
 
 static void pack_f(uint32_t *dst, float v) { memcpy(dst, &v, 4); }
 static float unpack_f(const uint32_t *src) { float v; memcpy(&v, src, 4); return v; }
@@ -90,9 +92,20 @@ static void pack_fx_effect(const FxEffect *e, uint32_t *w) {
 	pack_f(w + p++, e->grad.smoothness);
 	w[p++] = e->grad.dither ? 1u : 0u;
 	for (int i = 0; i < FX_MAX_STOPS; i++) { pack_f(w + p++, e->grad.cmid[i]); pack_f(w + p++, e->grad.amid[i]); }
+	w[p++] = e->knocks_out ? 1u : 0u;
+	w[p++] = e->anti_alias ? 1u : 0u;
+	uint32_t cm = 0, gm = 0;
+	for (int i = 0; i < FX_MAX_POINTS; i++) {
+		if (e->contour.corner[i]) cm |= 1u << i;
+		if (e->gloss.corner[i]) gm |= 1u << i;
+	}
+	w[p++] = cm;
+	w[p++] = gm;
+	memcpy(w + p, e->contour.name, 32); p += 8;
+	memcpy(w + p, e->gloss.name, 32); p += 8;
 }
 
-static void unpack_fx_effect(const uint32_t *w, FxEffect *e) {
+static void unpack_fx_effect(const uint32_t *w, size_t nwords, FxEffect *e) {
 	memset(e, 0, sizeof *e);
 	int p = 0;
 	int32_t k = (int32_t)w[p++];
@@ -150,6 +163,19 @@ static void unpack_fx_effect(const uint32_t *w, FxEffect *e) {
 	e->grad.smoothness = fclamp(unpack_f(w + p++), 0.0f, 1.0f);
 	e->grad.dither = w[p++] != 0;
 	for (int i = 0; i < FX_MAX_STOPS; i++) { e->grad.cmid[i] = unpack_f(w + p++); e->grad.amid[i] = unpack_f(w + p++); }
+	if ((size_t)p + FX_EXT2_WORDS <= nwords) {
+		e->knocks_out = w[p++] != 0;
+		e->anti_alias = w[p++] != 0;
+		uint32_t cm = w[p++], gm = w[p++];
+		for (int i = 0; i < FX_MAX_POINTS; i++) {
+			e->contour.corner[i] = (uint8_t)((cm >> i) & 1u);
+			e->gloss.corner[i] = (uint8_t)((gm >> i) & 1u);
+		}
+		memcpy(e->contour.name, w + p, 32); e->contour.name[31] = 0; p += 8;
+		memcpy(e->gloss.name, w + p, 32); e->gloss.name[31] = 0; p += 8;
+	} else {
+		e->knocks_out = (e->kind == FX_DROP_SHADOW);
+	}
 }
 
 bool pcc_wr_fx(FILE *f, const Layer *l) {
@@ -182,7 +208,7 @@ bool pcc_rd_fx(FILE *f, Layer *l, int ver) {
 		size_t take = rec_len < sizeof w ? rec_len : sizeof w;
 		if (take && !rd(f, w, take)) return false;
 		if (rec_len > sizeof w && _fseeki64(f, (long long)(rec_len - sizeof w), SEEK_CUR) != 0) return false;
-		unpack_fx_effect(w, &fx->e[i]);
+		unpack_fx_effect(w, take / 4u, &fx->e[i]);
 	}
 	if (ver >= 12) {
 		uint8_t has_ref = 0;

@@ -92,7 +92,7 @@ static void fmt_key(int vk, int mods, char *out, size_t cap) {
 
 bool app_shortcuts_dispatch(App *a, int vk, int mods) {
 	sc_load();
-	if (g_sc_rec && a->dialog == 29) {
+	if (g_sc_rec && a->dialog == DLG_SHORTCUTS) {
 		if (vk != VK_CONTROL && vk != VK_SHIFT && vk != VK_MENU) {
 			if (vk == VK_ESCAPE && mods == 0) { g_sc_rec = false; return true; }
 			g_sc[g_sc_sel].vk = vk;
@@ -115,7 +115,7 @@ bool app_shortcuts_dispatch(App *a, int vk, int mods) {
 void app_shortcuts_open(App *a) {
 	sc_load();
 	g_sc_rec = false;
-	a->dialog = 29;
+	a->dialog = DLG_SHORTCUTS;
 	a->dlg_readonly = false;
 	a->ui.focus = 0;
 }

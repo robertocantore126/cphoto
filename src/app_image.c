@@ -240,6 +240,7 @@ bool app_extra_command(App *a, const char *id) {
 	if (!strcmp(id, "edit.transform.distort")) { app_transform_start(a, TF_DISTORT); return true; }
 	if (!strcmp(id, "edit.transform.perspective")) { app_transform_start(a, TF_PERSPECTIVE); return true; }
 	if (!strcmp(id, "image.crop") && app_crop_pending(a)) { app_crop_commit(a); return true; }
+	if (!strcmp(id, "image.crop") && app_persp_crop_has_quad(a)) { app_persp_crop_commit(a); return true; }
 	if (!strcmp(id, "image.imageSize")) { open_image_size(a); return true; }
 	if (!strcmp(id, "image.canvasSize")) { open_canvas_size(a); return true; }
 	if (!strcmp(id, "image.rotation.arbitrary")) {
@@ -343,8 +344,6 @@ void app_extra_dialog(App *a) {
 	else if (a->dialog == 7) draw_trim_dialog(a);
 	else if (a->dialog == 21) app_draw_global_light_dialog(a);
 	else if (a->dialog == 22) app_draw_scale_fx_dialog(a);
-	else if (a->dialog == 28) app_draw_smart_dialog(a);
-	else if (a->dialog == 29) gui_dlg_shortcuts(a);
 }
 
 bool app_extra_key(App *a, int vk, int mods) {
@@ -357,6 +356,7 @@ bool app_extra_key(App *a, int vk, int mods) {
 	if (ctrl && shift && alt && vk == 'K') { app_command(a, "edit.keyboardShortcuts"); return true; }
 	if (app_transform_key(a, vk, mods)) return true;
 	if (app_crop_key(a, vk, mods)) return true;
+	if (app_persp_crop_key(a, vk, mods)) return true;
 	if (ctrl && !shift && !alt && vk == 'G') { app_command(a, "layer.groupLayers"); return true; }
 	if (ctrl && shift && !alt && vk == 'G') { app_command(a, "layer.ungroupLayers"); return true; }
 	if (!ctrl && shift && !alt && vk == VK_F5) { app_command(a, "edit.fill"); return true; }
@@ -383,6 +383,7 @@ bool app_extra_char(App *a, wchar_t c) {
 bool app_extra_options_bar(App *a, Rect bar, int x) {
 	if (app_transform_options_bar(a, bar, x)) return true;
 	if (app_crop_options_bar(a, bar, x)) return true;
+	if (app_persp_crop_options_bar(a, bar, x)) return true;
 	if (app_type_options_bar(a, bar, x)) return true;
 	if (app_shapes_options_bar(a, bar, x)) return true;
 	if (app_pen_options_bar(a, bar, x)) return true;
@@ -406,6 +407,7 @@ bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, 
 	if (app_transform_press(a, sx, sy, button, mods)) return true;
 	if (app_transform_controls_press(a, sx, sy, button, mods)) return true;
 	if (app_crop_press(a, sx, sy, button, mods)) return true;
+	if (app_persp_crop_press(a, sx, sy, button, mods)) return true;
 	if (app_type_press(a, sx, sy, button, mods)) return true;
 	if (app_shapes_press(a, sx, sy, button, mods)) return true;
 	if (app_pen_press(a, sx, sy, button, mods)) return true;
@@ -418,6 +420,7 @@ bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int m
 	if (app_guides_motion(a, sx, sy)) return true;
 	if (app_transform_motion(a, sx, sy, mods)) return true;
 	if (app_crop_motion(a, sx, sy, mods)) return true;
+	if (app_persp_crop_motion(a, sx, sy, mods)) return true;
 	if (app_type_motion(a, sx, sy, mods)) return true;
 	if (app_shapes_motion(a, sx, sy, mods)) return true;
 	if (app_pen_motion(a, sx, sy, mods)) return true;
@@ -429,6 +432,7 @@ bool app_extra_canvas_release(App *a, int sx, int sy, int mods) {
 	if (app_guides_release(a, sx, sy)) return true;
 	if (app_transform_release(a, sx, sy, mods)) return true;
 	if (app_crop_release(a, sx, sy, mods)) return true;
+	if (app_persp_crop_release(a, sx, sy, mods)) return true;
 	if (app_type_release(a, sx, sy, mods)) return true;
 	if (app_shapes_release(a, sx, sy, mods)) return true;
 	if (app_pen_release(a, sx, sy, mods)) return true;
@@ -438,6 +442,7 @@ bool app_extra_canvas_release(App *a, int sx, int sy, int mods) {
 
 void app_extra_overlays(App *a) {
 	app_crop_draw(a);
+	app_persp_crop_draw(a);
 	app_transform_draw(a);
 	app_transform_controls_draw(a);
 	app_type_draw_overlay(a);
@@ -453,6 +458,7 @@ LPCWSTR app_extra_cursor(App *a, bool modal) {
 	LPCWSTR c = app_transform_cursor(a);
 	if (c) return c;
 	if ((c = app_transform_controls_cursor(a)) != NULL) return c;
-	return app_crop_cursor(a);
+	if ((c = app_crop_cursor(a)) != NULL) return c;
+	return app_persp_crop_cursor(a);
 }
 

@@ -14,6 +14,7 @@ static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_LASSO] = { "Lasso Tool", "lasso", "L" },
 	[TOOL_POLY_LASSO] = { "Polygonal Lasso Tool", "pentagon", "L" },
 	[TOOL_CROP] = { "Crop Tool", "crop", "C" },
+	[TOOL_PERSPECTIVE_CROP] = { "Perspective Crop Tool", "perspective-crop", "C" },
 	[TOOL_BRUSH] = { "Brush Tool", "brush", "B" },
 	[TOOL_PENCIL] = { "Pencil Tool", "pencil", "B" },
 	[TOOL_ERASER] = { "Eraser Tool", "eraser", "E" },
@@ -53,6 +54,8 @@ static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_PEN_CONVERT] = { "Convert Point Tool", "convert-point", "" },
 	[TOOL_PATH_SEL] = { "Path Selection Tool", "mouse-pointer-2", "A" },
 	[TOOL_DIRECT_SEL] = { "Direct Selection Tool", "direct-select", "A" },
+	[TOOL_FEATHER_ERASER] = { "Feather Eraser Tool", "eraser", "E" },
+	[TOOL_BLEND_ERASER] = { "Blend Eraser Tool", "blend", "E" },
 };
 const char *tool_name(Tool t) { return TOOLS[t].name; }
 const char *tool_icon(Tool t) { return TOOLS[t].icon; }
@@ -73,6 +76,28 @@ void session_init(Session *s, Services sv) {
 	brush_default(&s->eraser);
 	s->eraser.erase = true;
 	s->eraser.hardness = 1.0f;
+	brush_default(&s->feather_eraser);
+	s->feather_eraser.erase = true;
+	s->feather_eraser.eraser_kind = ERASE_FEATHER;
+	s->feather_eraser.size = 150.0f;
+	s->feather_eraser.feather = 300.0f;
+	s->feather_eraser.opacity = 1.0f;
+	s->feather_eraser.flow = 0.60f;
+	s->feather_eraser.spacing = 0.20f;
+	s->feather_eraser.smoothing = 0.25f;
+	s->feather_eraser.breakup = 0.0f;
+	brush_default(&s->blend_eraser);
+	s->blend_eraser.erase = true;
+	s->blend_eraser.eraser_kind = ERASE_BLEND;
+	s->blend_eraser.size = 300.0f;
+	s->blend_eraser.hardness = 0.0f;
+	s->blend_eraser.opacity = 1.0f;
+	s->blend_eraser.flow = 0.25f;
+	s->blend_eraser.spacing = 0.10f;
+	s->blend_eraser.smoothing = 0.10f;
+	s->blend_eraser.blend_tone = BLEND_TONE_SHADOWS;
+	s->blend_eraser.blend_softness = 40.0f;
+	s->blend_eraser.blend_grain = 0.0f;
 	s->bucket = (BucketOptions){ 32.0f, true, true, false, BLEND_NORMAL, 1.0f };
 	s->grad = (GradientOptions){ GRAD_LINEAR, false, true, BLEND_NORMAL, 1.0f, true, 0, true, false, { 0 } }; /* has_custom: only once the stops are edited */
 	op_gradient_init_preset(&s->grad.custom, 0, s->fg, s->bg);
@@ -359,6 +384,8 @@ BrushSettings *session_brush(Session *s) {
 	case TOOL_BRUSH: return &s->brush;
 	case TOOL_PENCIL: return &s->pencil;
 	case TOOL_ERASER: return &s->eraser;
+	case TOOL_FEATHER_ERASER: return &s->feather_eraser;
+	case TOOL_BLEND_ERASER: return &s->blend_eraser;
 	default: return engine_is_retouch_tool(s->tool) ? &s->retouch_brush : NULL;
 	}
 }
@@ -621,8 +648,9 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 	s->ay = s->py = y;
 	if (engine_retouch_down(s, x, y, pressure, mods)) return;
 	switch (s->tool) {
-	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
-		if ((mods & KMOD_ALT) && s->tool != TOOL_ERASER) { /* Alt: eyedropper while painting */
+	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
+	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER: {
+		if ((mods & KMOD_ALT) && !tool_is_eraser(s->tool)) { /* Alt: eyedropper while painting */
 			sample_color(s, x, y, false);
 			s->dragging = true;
 			s->drag_tool = TOOL_EYEDROPPER;
@@ -630,8 +658,8 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		}
 		/* the eraser removes what is there: on a layer without paintable pixels it refuses rather
 		 * than erase an empty new layer */
-		if (!can_edit_pixels_ex(s, s->tool == TOOL_ERASER ? "eraser" : s->tool == TOOL_PENCIL ? "pencil" : "brush",
-			s->tool != TOOL_ERASER)) return;
+		if (!can_edit_pixels_ex(s, tool_is_eraser(s->tool) ? "eraser" : s->tool == TOOL_PENCIL ? "pencil" : "brush",
+			!tool_is_eraser(s->tool))) return;
 		BrushSettings b = *session_brush(s);
 		memcpy(b.color, s->fg, sizeof b.color);
 		Layer *ml = doc_active_mut(d);
@@ -755,7 +783,8 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 	Document *d = s->doc;
 	const Layer *l = doc_active(d);
 	switch (s->drag_tool) {
-	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
+	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
+	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER: {
 		Layer *ml = doc_active_mut(d);
 		StrokePoint p = { x, y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
 		Rect sr = rect_isect(stroke_add(&s->stroke, p, s->stroke.mask_mode ? &ml->mask : &ml->pixels), doc_bounds(d));
@@ -922,6 +951,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 	PC_ZONE_END_ID(bd);
 	switch (s->drag_tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
+	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER:
 		tool_up_paint(s);
 		break;
 	case TOOL_MOVE:
@@ -1055,7 +1085,8 @@ void tool_cancel(Session *s) {
 	s->dragging = false;
 	cache_backdrop_end(&s->cache);
 	switch (s->drag_tool) {
-	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER: {
+	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
+	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER: {
 		Layer *ml = doc_active_mut(d);
 		session_invalidate(s, s->stroke.bounds);
 		Surface *target = s->stroke.mask_mode ? &ml->mask : &ml->pixels;
@@ -1172,8 +1203,8 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 		Layer *l = doc_layer_mut(s->doc, i);
 		l->fill_opacity = o;
 		session_invalidate_layer(s, l);
-		/* an outside stroke's plane under the shape depends on Fill (psd_fx_paint.c map_stroke) */
-		if (fx_find_kind(l->fx, FX_STROKE) >= 0) { session_refresh_layer_fx(s, l); grp_done = true; }
+		/* Drop Shadow / Outer Glow knockout and Outside Stroke planes depend on Fill */
+		if (l->fx && l->fx->on && l->fx->n > 0) { session_refresh_layer_fx(s, l); grp_done = true; }
 		else if (commit) { session_refresh_ancestor_group_fx(s, l->parent_id); grp_done = true; }
 	}
 	const Layer *was = commit ? hist_layer(s, s->doc->layers[i]->id) : NULL;

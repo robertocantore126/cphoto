@@ -131,7 +131,7 @@ bool app_fx_draw_stroke_fill(App *a, FxEffect *e, int x, int *y, int w) {
 		ch = true;
 	}
 	if (e->fill_type == 1) {
-		static const char *gstyles[] = { "Linear", "Radial", "Angle", "Reflected", "Diamond" };
+		static const char *gstyles[] = { "Linear", "Radial", "Angle", "Reflected", "Diamond", "Shape Burst" };
 		if (e->grad.nc < 2) {
 			FxEffect def = fx_effect_default(FX_GRADIENT_OVERLAY);
 			e->grad = def.grad;
@@ -141,7 +141,7 @@ bool app_fx_draw_stroke_fill(App *a, FxEffect *e, int x, int *y, int w) {
 		ch |= ui_checkbox(u, uid("fx.st.grv", 0), rect_xywh(x + S(u, 105), *y, S(u, 90), S(u, 24)), "Reverse", &e->grad.reverse);
 		ch |= ui_checkbox(u, uid("fx.st.gdt", 0), rect_xywh(x + S(u, 200), *y, S(u, 90), S(u, 24)), "Dither", &e->grad.dither);
 		*y += S(u, 30);
-		ch |= app_fx_drop_row(u, uid("fx.st.gs", 0), "Style", x, y, gstyles, 5, &e->grad.style);
+		ch |= app_fx_drop_row(u, uid("fx.st.gs", 0), "Style", x, y, gstyles, 6, &e->grad.style);
 		ch |= app_fx_slider_row(u, uid("fx.st.ga", 0), "Angle", x, y, w, &e->grad.angle, -180.0f, 180.0f, 90.0f, "\xC2\xB0", 0);
 	} else if (e->fill_type == 2) {
 		e->has_grad = false;
@@ -160,6 +160,7 @@ bool app_fx_draw_stroke_fill(App *a, FxEffect *e, int x, int *y, int w) {
 }
 
 static void apply_contour_preset(FxContour *c, int preset) {
+	static const char *NAMES[5] = { "Linear", "Cone", "Gaussian", "Ring", "Double Ring" };
 	static const int NP[5] = { 2, 3, 5, 5, 7 };
 	static const float PI[5][7] = {
 		{ 0, 255 },
@@ -175,19 +176,50 @@ static void apply_contour_preset(FxContour *c, int preset) {
 		{ 0, 255, 0, 255, 0 },
 		{ 0, 255, 0, 255, 0, 255, 0 },
 	};
+	static const uint8_t PC[5][7] = {
+		{ 0, 0 },
+		{ 0, 1, 0 },
+		{ 0, 0, 0, 0, 0 },
+		{ 0, 1, 1, 1, 0 },
+		{ 0, 1, 1, 1, 1, 1, 0 },
+	};
 	int p = iclamp(preset, 0, 4);
+	memset(c, 0, sizeof *c);
 	c->n = NP[p];
-	for (int i = 0; i < c->n; i++) { c->in[i] = PI[p][i]; c->out[i] = PO[p][i]; }
+	snprintf(c->name, sizeof c->name, "%s", NAMES[p]);
+	for (int i = 0; i < c->n; i++) {
+		c->in[i] = PI[p][i] / 255.0f;
+		c->out[i] = PO[p][i] / 255.0f;
+		c->corner[i] = PC[p][i];
+	}
 }
 
 bool app_fx_contour_row(Ui *u, uint32_t id, const char *label, int x, int *y, FxContour *c) {
 	static const char *contours[] = { "Linear", "Cone", "Gaussian", "Ring", "Double Ring" };
-	int cs = c->n == 3 ? 1 : (c->n == 5 ? (c->out[1] > 180 ? 3 : 2) : (c->n >= 7 ? 4 : 0));
+	int cs = c->n == 3 ? 1 : (c->n == 5 ? (c->out[1] > 0.7f ? 3 : 2) : (c->n >= 7 ? 4 : 0));
 	if (app_fx_drop_row(u, id, label, x, y, contours, 5, &cs)) {
 		apply_contour_preset(c, cs);
 		return true;
 	}
 	return false;
+}
+
+bool app_fx_contour_aa_row(Ui *u, uint32_t id, const char *label, int x, int *y, FxContour *c, bool *aa) {
+	int row_y = *y;
+	bool ch = app_fx_contour_row(u, id, label, x, y, c);
+	if (aa) ch |= ui_checkbox(u, id ^ 0x4444u, rect_xywh(x + S(u, 274), row_y, S(u, 110), S(u, 24)), "Anti-aliased", aa);
+	return ch;
+}
+
+bool app_fx_draw_shadow_tail(Ui *u, FxEffect *e, int x, int *y, int w, bool inner) {
+	bool ch = app_fx_contour_aa_row(u, uid("fx.sh.cnt", inner), "Contour", x, y, &e->contour, &e->anti_alias);
+	ch |= app_fx_pct_row(u, uid("fx.sh.ns", inner), "Noise", x, y, w, &e->noise, 0.0f);
+	if (!inner) {
+		int fh = S(u, 24);
+		ch |= ui_checkbox(u, uid("fx.sh.ko", 0), rect_xywh(x, *y, w, fh), "Layer Knocks Out Drop Shadow", &e->knocks_out);
+		*y += fh + S(u, 6);
+	}
+	return ch;
 }
 
 bool app_fx_draw_bevel_extra(App *a, FxEffect *e, int x, int *y, int w) {

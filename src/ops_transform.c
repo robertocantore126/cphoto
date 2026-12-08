@@ -96,7 +96,7 @@ bool homography_rect_to_quad(const double r[4], const double quad[4][2], Homogra
 }
 
 bool homography_quad_to_rect(const double quad[4][2], double w, double h, Homography *out) {
-	if (!warp_convex_quad(quad) || !isfinite(w) || !isfinite(h) || w <= 0.0 || h <= 0.0) return false;
+	if (!warp_convex_quad_any_winding(quad) || !isfinite(w) || !isfinite(h) || w <= 0.0 || h <= 0.0) return false;
 	double r[4] = { 0.0, 0.0, w, h };
 	Homography fw;
 	if (!homography_rect_to_quad(r, quad, &fw)) return false;
@@ -125,6 +125,11 @@ bool warp_convex_quad(const double q[4][2]) {
 		area2 += a[0] * b[1] - b[0] * a[1];
 	}
 	return isfinite(area2) && area2 >= 2.0;
+}
+
+bool warp_convex_quad_any_winding(const double q[4][2]) {
+	double flipped[4][2] = { { q[0][0], q[0][1] }, { q[3][0], q[3][1] }, { q[2][0], q[2][1] }, { q[1][0], q[1][1] } };
+	return warp_convex_quad(q) || warp_convex_quad(flipped);
 }
 
 void warp_quad_size(const double q[4][2], double *ow, double *oh) {
@@ -244,7 +249,7 @@ typedef struct {
 	Rect src_rect;
 	Homography inv;
 	InterpMode interp;
-	bool has_side, has_front;
+	bool has_side, has_front, crop_bilinear;
 	double side, w_lo, front;
 	int n, a, b0;
 	const Rect *tiles;
@@ -270,15 +275,12 @@ static int clip_tile_poly(const Homography *inv, Rect t, double s, double w_lo, 
 	return np;
 }
 
-static void warp_tile_worker(void *ctx, int idx) {
-	WarpJob *j = ctx;
-	Rect t = j->tiles[j->b0 + idx];
-	j->out[idx] = (WarpTileOut){ t, NULL }; if (interrupt_cancelled(j->intr)) return;
+static Rect warp_tile_footprint(const WarpJob *j, Rect t) {
 	Rect foot = j->src_rect;
 	if (j->has_side) {
 		double poly[6][2];
 		int np = clip_tile_poly(&j->inv, t, j->side, j->w_lo, poly);
-		if (np == 0) return;
+		if (np == 0) return rect_make(0, 0, 0, 0);
 		double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
 		for (int i = 0; i < np; i++) {
 			double u, v;
@@ -286,33 +288,96 @@ static void warp_tile_worker(void *ctx, int idx) {
 			if (u < x0) x0 = u; if (v < y0) y0 = v;
 			if (u > x1) x1 = u; if (v > y1) y1 = v;
 		}
+		return rect_isect(rect_make((int)floor(x0) - 3, (int)floor(y0) - 3, (int)ceil(x1) + 3, (int)ceil(y1) + 3), j->src_rect);
+	}
+	double wc[4] = {
+		homography_w(&j->inv, t.x0, t.y0), homography_w(&j->inv, t.x1, t.y0),
+		homography_w(&j->inv, t.x1, t.y1), homography_w(&j->inv, t.x0, t.y1)
+	};
+	bool any_le = false, any_ge = false;
+	for (int i = 0; i < 4; i++) { if (wc[i] <= 0.0) any_le = true; if (wc[i] >= 0.0) any_ge = true; }
+	if (!(any_le && any_ge)) {
+		double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+		int xs[4] = { t.x0, t.x1, t.x1, t.x0 }, ys[4] = { t.y0, t.y0, t.y1, t.y1 };
+		for (int i = 0; i < 4; i++) {
+			double u, v;
+			homography_apply(&j->inv, (double)xs[i], (double)ys[i], &u, &v);
+			if (u < x0) x0 = u; if (v < y0) y0 = v;
+			if (u > x1) x1 = u; if (v > y1) y1 = v;
+		}
 		foot = rect_isect(rect_make((int)floor(x0) - 3, (int)floor(y0) - 3, (int)ceil(x1) + 3, (int)ceil(y1) + 3), j->src_rect);
-	} else {
-		double wc[4] = {
-			homography_w(&j->inv, t.x0, t.y0), homography_w(&j->inv, t.x1, t.y0),
-			homography_w(&j->inv, t.x1, t.y1), homography_w(&j->inv, t.x0, t.y1)
-		};
-		bool any_le = false, any_ge = false;
-		for (int i = 0; i < 4; i++) { if (wc[i] <= 0.0) any_le = true; if (wc[i] >= 0.0) any_ge = true; }
-		if (!(any_le && any_ge)) {
-			double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
-			int xs[4] = { t.x0, t.x1, t.x1, t.x0 }, ys[4] = { t.y0, t.y0, t.y1, t.y1 };
-			for (int i = 0; i < 4; i++) {
-				double u, v;
-				homography_apply(&j->inv, (double)xs[i], (double)ys[i], &u, &v);
-				if (u < x0) x0 = u; if (v < y0) y0 = v;
-				if (u > x1) x1 = u; if (v > y1) y1 = v;
+	}
+	return foot;
+}
+
+static void warp_sample_direct(const WarpJob *j, Rect foot, const float *px, int fw, double u, double v,
+	double foot_u, double foot_v, double acc[MAX_CHANNELS]) {
+	int n = j->n;
+	if (j->interp == INTERP_NEAREST) {
+		int ix = (int)floor(u + 0.5), iy = (int)floor(v + 0.5);
+		if (ix >= foot.x0 && iy >= foot.y0 && ix < foot.x1 && iy < foot.y1) {
+			const float *sp = px + ((size_t)(iy - foot.y0) * fw + (ix - foot.x0)) * n;
+			for (int c = 0; c < n; c++) acc[c] = sp[c];
+		}
+		return;
+	}
+	if (j->interp == INTERP_BILINEAR) {
+		int ix = (int)floor(u), iy = (int)floor(v);
+		double fx = u - ix, fy = v - iy;
+		for (int dy = 0; dy <= 1; dy++) {
+			double wy = dy == 0 ? 1.0 - fy : fy;
+			int cy = iclamp(iy + dy, j->src_rect.y0, j->src_rect.y1 - 1);
+			if (cy < foot.y0 || cy >= foot.y1) continue;
+			for (int dx = 0; dx <= 1; dx++) {
+				int cx = iclamp(ix + dx, j->src_rect.x0, j->src_rect.x1 - 1);
+				if (cx < foot.x0 || cx >= foot.x1) continue;
+				double k = (dx == 0 ? 1.0 - fx : fx) * wy;
+				const float *sp = px + ((size_t)(cy - foot.y0) * fw + (cx - foot.x0)) * n;
+				for (int c = 0; c < n; c++) acc[c] += sp[c] * k;
 			}
-			foot = rect_isect(rect_make((int)floor(x0) - 3, (int)floor(y0) - 3, (int)ceil(x1) + 3, (int)ceil(y1) + 3), j->src_rect);
+		}
+	} else {
+		int ix = (int)floor(u), iy = (int)floor(v);
+		double wx[4], wy[4];
+		bicubic_weights(u - ix, wx); bicubic_weights(v - iy, wy);
+		for (int jj = 0; jj < 4; jj++) {
+			int cy = iclamp(iy - 1 + jj, j->src_rect.y0, j->src_rect.y1 - 1);
+			if (cy < foot.y0 || cy >= foot.y1) continue;
+			for (int ii = 0; ii < 4; ii++) {
+				int cx = iclamp(ix - 1 + ii, j->src_rect.x0, j->src_rect.x1 - 1);
+				if (cx < foot.x0 || cx >= foot.x1) continue;
+				double k = wx[ii] * wy[jj];
+				const float *sp = px + ((size_t)(cy - foot.y0) * fw + (cx - foot.x0)) * n;
+				for (int c = 0; c < n; c++) acc[c] += sp[c] * k;
+			}
 		}
 	}
+	double uc = u + 0.5, vc = v + 0.5;
+	double cu = fmin(uc - j->src_rect.x0, j->src_rect.x1 - uc) / foot_u + 0.5;
+	double cv = fmin(vc - j->src_rect.y0, j->src_rect.y1 - vc) / foot_v + 0.5;
+	cu = cu < 0.0 ? 0.0 : cu > 1.0 ? 1.0 : cu;
+	cv = cv < 0.0 ? 0.0 : cv > 1.0 ? 1.0 : cv;
+	for (int c = 0; c < n; c++) acc[c] *= cu * cv;
+}
+
+static void warp_tile_worker(void *ctx, int idx) {
+	WarpJob *j = ctx;
+	Rect t = j->tiles[j->b0 + idx];
+	j->out[idx] = (WarpTileOut){ t, NULL };
+	if (interrupt_cancelled(j->intr)) return;
+	Rect foot = warp_tile_footprint(j, t);
 	if (rect_is_empty(foot) || !surface_has_tiles_in(j->src, foot)) return;
 	int n = j->n, a = j->a, fw = rect_w(foot), fh = rect_h(foot);
-	float *px = xmalloc((size_t)fw * fh * n * sizeof(float));
-	surface_read_region(j->src, foot, px);
-	for (size_t i = 0; i < (size_t)fw * fh; i++) {
-		float al = px[i * n + a];
-		for (int c = 0; c < a; c++) px[i * n + c] *= al;
+	bool use_crop_bi = j->crop_bilinear && j->interp == INTERP_BILINEAR;
+	bool dense = !use_crop_bi || ((uint64_t)fw * (uint64_t)fh * (uint64_t)n <= (1ULL << 24));
+	float *px = dense ? xmalloc_try((size_t)fw * fh * n * sizeof(float)) : NULL;
+	if (dense) {
+		if (!px) return;
+		surface_read_region(j->src, foot, px);
+		for (size_t i = 0; i < (size_t)fw * fh; i++) {
+			float al = px[i * n + a];
+			for (int c = 0; c < a; c++) px[i * n + c] *= al;
+		}
 	}
 	double mx = (t.x0 + t.x1) * 0.5, my = (t.y0 + t.y1) * 0.5, ox, oy, dx0, dx1, dy0, dy1;
 	homography_apply(&j->inv, mx, my, &ox, &oy);
@@ -324,65 +389,31 @@ static void warp_tile_worker(void *ctx, int idx) {
 	int tw = rect_w(t), th = rect_h(t);
 	float *outp = xcalloc((size_t)tw * th * n, sizeof(float));
 	bool any = false;
+	size_t crop_samples = 0;
 	for (int y = t.y0; y < t.y1; y++) {
 		for (int x = t.x0; x < t.x1; x++) {
 			if (j->has_front && j->front * homography_w(&j->inv, x + 0.5, y + 0.5) <= 0.0) continue;
 			double u, v;
 			homography_apply(&j->inv, x + 0.5, y + 0.5, &u, &v);
 			u -= 0.5; v -= 0.5;
-			if (u < j->src_rect.x0 - 1.0 || v < j->src_rect.y0 - 1.0 || u > j->src_rect.x1 || v > j->src_rect.y1) continue;
+			CropBilinearPlan plan;
+			int plan_res = use_crop_bi ? op_crop_bilinear_plan(&j->inv, x, y, j->src_rect, &plan) : 0;
+			if (plan_res < 0) continue;
+			if (plan_res == 0 && (u < j->src_rect.x0 - 1.0 || v < j->src_rect.y0 - 1.0 || u > j->src_rect.x1 || v > j->src_rect.y1)) continue;
 			double acc[MAX_CHANNELS] = { 0 };
-			if (j->interp == INTERP_NEAREST) {
-				int ix = (int)floor(u + 0.5), iy = (int)floor(v + 0.5);
-				if (ix >= foot.x0 && iy >= foot.y0 && ix < foot.x1 && iy < foot.y1) {
-					const float *sp = px + ((size_t)(iy - foot.y0) * fw + (ix - foot.x0)) * n;
-					for (int c = 0; c < n; c++) acc[c] = sp[c];
-				}
-			} else if (j->interp == INTERP_BILINEAR) {
-				int ix = (int)floor(u), iy = (int)floor(v);
-				double fx = u - ix, fy = v - iy;
-				for (int dy = 0; dy <= 1; dy++) {
-					double wy = dy == 0 ? 1.0 - fy : fy;
-					int cy = iclamp(iy + dy, j->src_rect.y0, j->src_rect.y1 - 1);
-					if (cy < foot.y0 || cy >= foot.y1) continue;
-					for (int dx = 0; dx <= 1; dx++) {
-						int cx = iclamp(ix + dx, j->src_rect.x0, j->src_rect.x1 - 1);
-						if (cx < foot.x0 || cx >= foot.x1) continue;
-						double k = (dx == 0 ? 1.0 - fx : fx) * wy;
-						const float *sp = px + ((size_t)(cy - foot.y0) * fw + (cx - foot.x0)) * n;
-						for (int c = 0; c < n; c++) acc[c] += sp[c] * k;
-					}
-				}
+			if (plan_res > 0) {
+				crop_samples += plan.samples;
+				if (crop_samples > (1u << 26)) { xfree(px); xfree(outp); return; }
+				op_crop_bilinear_sample(&plan, j->src, foot, px, dense, n, a, acc);
 			} else {
-				int ix = (int)floor(u), iy = (int)floor(v);
-				double wx[4], wy[4];
-				bicubic_weights(u - ix, wx); bicubic_weights(v - iy, wy);
-				for (int jj = 0; jj < 4; jj++) {
-					int cy = iclamp(iy - 1 + jj, j->src_rect.y0, j->src_rect.y1 - 1);
-					if (cy < foot.y0 || cy >= foot.y1) continue;
-					for (int ii = 0; ii < 4; ii++) {
-						int cx = iclamp(ix - 1 + ii, j->src_rect.x0, j->src_rect.x1 - 1);
-						if (cx < foot.x0 || cx >= foot.x1) continue;
-						double k = wx[ii] * wy[jj];
-						const float *sp = px + ((size_t)(cy - foot.y0) * fw + (cx - foot.x0)) * n;
-						for (int c = 0; c < n; c++) acc[c] += sp[c] * k;
-					}
-				}
-			}
-			if (j->interp != INTERP_NEAREST) {
-				double uc = u + 0.5, vc = v + 0.5;
-				double cu = fmin(uc - j->src_rect.x0, j->src_rect.x1 - uc) / foot_u + 0.5;
-				double cv = fmin(vc - j->src_rect.y0, j->src_rect.y1 - vc) / foot_v + 0.5;
-				cu = cu < 0.0 ? 0.0 : cu > 1.0 ? 1.0 : cu;
-				cv = cv < 0.0 ? 0.0 : cv > 1.0 ? 1.0 : cv;
-				for (int c = 0; c < n; c++) acc[c] *= cu * cv;
+				warp_sample_direct(j, foot, px, fw, u, v, foot_u, foot_v, acc);
 			}
 			double al = acc[a] < 0.0 ? 0.0 : acc[a] > 1.0 ? 1.0 : acc[a];
 			if (al <= 1e-6) continue;
 			any = true;
 			size_t o = ((size_t)(y - t.y0) * tw + (x - t.x0)) * n;
 			double inv_a = 1.0 / acc[a];
-			for (int c = 0; c < a; c++) { double v = acc[c] * inv_a; outp[o + c] = (float)(v < 0.0 ? 0.0 : v > 1.0 ? 1.0 : v); }
+			for (int c = 0; c < a; c++) { double val = acc[c] * inv_a; outp[o + c] = (float)(val < 0.0 ? 0.0 : val > 1.0 ? 1.0 : val); }
 			outp[o + a] = (float)al;
 		}
 	}
@@ -418,7 +449,33 @@ static bool crop_surface_for_resize(const Surface *cur, Rect src_rect, Surface *
 	return true;
 }
 
-static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Homography *h_in, InterpMode interp, const Rect *clip) {
+static bool warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, InterpMode interp,
+	const Rect *clip, const Rect *canvas, Surface *reduced) {
+	double cx = clip ? 0.0 : (src_rect->x0 + src_rect->x1) * 0.5;
+	double cy = clip ? 0.0 : (src_rect->y0 + src_rect->y1) * 0.5;
+	Homography inv0;
+	if (clip && homography_inverse(h, &inv0))
+		homography_apply(&inv0, (clip->x0 + clip->x1) * 0.5, (clip->y0 + clip->y1) * 0.5, &cx, &cy);
+	double scale = homography_local_scale(h, cx, cy);
+	if (interp != INTERP_BICUBIC || scale >= 0.999 || scale <= 0.0) return false;
+	double f = fmax(scale, 1.0 / 64.0);
+	if (canvas) {
+		op_resize_surface_in_canvas(reduced, *cur, f, f, RESAMPLE_BICUBIC, *canvas);
+	} else {
+		Surface cropped;
+		bool has_crop = crop_surface_for_resize(*cur, *src_rect, &cropped);
+		op_resize_surface(reduced, has_crop ? &cropped : *cur, f, f, RESAMPLE_BICUBIC);
+		if (has_crop) surface_free(&cropped);
+	}
+	*cur = reduced;
+	Homography hs = {{ 1.0 / f, 0, 0, 0, 1.0 / f, 0, 0, 0, 1.0 }};
+	*h = homography_mul(h, &hs);
+	*src_rect = op_scaled_rect(*src_rect, f, f);
+	return true;
+}
+
+static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Homography *h_in, InterpMode interp,
+	const Rect *clip, bool crop_bilinear, const Rect *canvas) {
 	PC_ZONE_BEGIN("ops.transform", CAT_CPU);
 	PixelFormat fmt = src->fmt;
 	Surface converted = { 0 }, reduced = { 0 };
@@ -437,26 +494,8 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 		PC_ZONE_END();
 		return;
 	}
-	bool use_new = true;
-	if (!use_new && interp == INTERP_BICUBIC) interp = INTERP_BILINEAR;
 	Homography h = *h_in;
-	double cx = clip ? 0.0 : (src_rect.x0 + src_rect.x1) * 0.5;
-	double cy = clip ? 0.0 : (src_rect.y0 + src_rect.y1) * 0.5;
-	Homography inv0;
-	if (clip && homography_inverse(&h, &inv0)) homography_apply(&inv0, (clip->x0 + clip->x1) * 0.5, (clip->y0 + clip->y1) * 0.5, &cx, &cy);
-	double scale = homography_local_scale(&h, cx, cy);
-	if (use_new && interp == INTERP_BICUBIC && scale < 0.999 && scale > 0.0) {
-		double f = fmax(scale, 1.0 / 64.0);
-		Surface cropped;
-		bool has_crop = crop_surface_for_resize(cur, src_rect, &cropped);
-		op_resize_surface(&reduced, has_crop ? &cropped : cur, f, f, RESAMPLE_BICUBIC);
-		if (has_crop) surface_free(&cropped);
-		cur = &reduced;
-		has_red = true;
-		Homography hs = {{ 1.0 / f, 0, 0, 0, 1.0 / f, 0, 0, 0, 1.0 }};
-		h = homography_mul(&h, &hs);
-		src_rect = op_scaled_rect(src_rect, f, f);
-	}
+	has_red = warp_prereduce(&cur, &src_rect, &h, interp, clip, canvas, &reduced);
 	Homography inv;
 	if (!homography_inverse(&h, &inv)) goto done;
 	double corners[4][2];
@@ -465,13 +504,13 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 	for (int i = 0; i < 4; i++) homography_apply(&h, (double)sxs[i], (double)sys[i], &corners[i][0], &corners[i][1]);
 	double pxs[4] = { src_rect.x0 - 1.0, src_rect.x1 + 1.0, src_rect.x1 + 1.0, src_rect.x0 - 1.0 };
 	double pys[4] = { src_rect.y0 - 1.0, src_rect.y0 - 1.0, src_rect.y1 + 1.0, src_rect.y1 + 1.0 };
-	double fw[4], max_fw = 0.0;
+	double max_fw = 0.0;
 	bool all_pos = true, all_neg = true;
 	for (int i = 0; i < 4; i++) {
-		fw[i] = homography_w(&h, pxs[i], pys[i]);
-		if (fw[i] <= 0.0) all_pos = false;
-		if (fw[i] >= 0.0) all_neg = false;
-		if (fabs(fw[i]) > max_fw) max_fw = fabs(fw[i]);
+		double fw = homography_w(&h, pxs[i], pys[i]);
+		if (fw <= 0.0) all_pos = false;
+		if (fw >= 0.0) all_neg = false;
+		if (fabs(fw) > max_fw) max_fw = fabs(fw);
 	}
 	bool has_side = all_pos || all_neg;
 	double side = all_pos ? 1.0 : -1.0, w_lo = max_fw > 0.0 ? 1.0 / max_fw : 0.0;
@@ -513,7 +552,7 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 	for (int b0 = 0; b0 < nt; b0 += group) {
 		if (interrupt_cancelled(intr)) break;
 		int cnt = imin(group, nt - b0);
-		WarpJob job = { cur, src_rect, inv, interp, has_side, has_front, side, w_lo, front, n, a, b0, tiles, chunk, intr };
+		WarpJob job = { cur, src_rect, inv, interp, has_side, has_front, crop_bilinear, side, w_lo, front, n, a, b0, tiles, chunk, intr };
 		par_for(cnt, warp_tile_worker, &job);
 		for (int i = 0; i < cnt; i++) {
 			if (chunk[i].buf) {
@@ -533,9 +572,17 @@ done:
 }
 
 void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp) {
-	warp_impl(dst, src, src_rect, h, interp, NULL);
+	warp_impl(dst, src, src_rect, h, interp, NULL, false, NULL);
 }
 
 void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip) {
-	warp_impl(dst, src, src_rect, h, interp, &clip);
+	warp_impl(dst, src, src_rect, h, interp, &clip, false, NULL);
+}
+
+void op_warp_surface_clipped_for_crop(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip) {
+	warp_impl(dst, src, src_rect, h, interp, &clip, true, NULL);
+}
+
+void op_warp_surface_clipped_for_crop_in_canvas(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip, Rect canvas) {
+	warp_impl(dst, src, src_rect, h, interp, &clip, true, &canvas);
 }

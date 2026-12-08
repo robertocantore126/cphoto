@@ -8,6 +8,7 @@ void brush_default(BrushSettings *b) {
 	b->size = 20.0f; b->hardness = 1.0f; b->spacing = 0.1f;
 	b->opacity = 1.0f; b->flow = 1.0f; b->color[3] = 1.0f;
 	b->mode = BLEND_NORMAL; b->roundness = 1.0f;
+	b->blend_softness = 40.0f;
 }
 
 static const float TIP_SHAPE[11][2] = {
@@ -65,7 +66,7 @@ void grid_center(double x, double y, float diameter, float *cx, float *cy) {
 	else { *cx = (float)round(x); *cy = (float)round(y); }
 }
 
-static float *cov_tile(StrokeRenderer *s, int tx, int ty, bool create) {
+float *paint_cov_tile(StrokeRenderer *s, int tx, int ty, bool create) {
 	int i = ty * s->ctw + tx;
 	if (!s->cov[i] && create) s->cov[i] = xcalloc(COV_TILE * COV_TILE, sizeof(float));
 	return s->cov[i];
@@ -260,7 +261,7 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, flo
 			float nx = fclamp(job.cx, bx0, bx0 + COV_TILE) - job.cx, ny = fclamp(job.cy, by0, by0 + COV_TILE) - job.cy;
 			if (nx * nx + ny * ny > lim * lim) continue;
 		}
-		cov_tile(s, tx, ty, true);
+		paint_cov_tile(s, tx, ty, true);
 	}
 	int nb = (rect_h(job.r) + DAB_BAND - 1) / DAB_BAND;
 	if (rect_h(job.r) >= 48) par_for(nb, dab_rows_worker, &job);
@@ -300,7 +301,8 @@ static void apply_mask_tile_g8(void *ctx, int idx) {
 				float c = crow[x]; if (srow) c *= srow[x];
 				if (c <= 0.0f) continue;
 				float p = (pre ? pre[toff + x] : def_g) * (1.0f / 255.0f);
-				dst[toff + x] = (uint8_t)iclamp((int)((p + (to - p) * (c * op)) * 255.0f + 0.5f), 0, 255);
+				float a = s->b.erase ? paint_eraser_eval(&s->b, c * op, NULL, p, true, sr.x0 + x, py) : (c * op);
+				dst[toff + x] = (uint8_t)iclamp((int)((p + (to - p) * a) * 255.0f + 0.5f), 0, 255);
 			}
 		}
 	}
@@ -351,10 +353,11 @@ static void apply_tile_rgba8(void *ctx, int idx) {
 				}
 				float px[4] = { p8[0] * (1.0f / 255.0f), p8[1] * (1.0f / 255.0f), p8[2] * (1.0f / 255.0f), p8[3] * (1.0f / 255.0f) };
 				if (s->b.erase) {
+					float e = paint_eraser_eval(&s->b, a, px, 0.0f, false, sr.x0 + x, py);
 					if (s->erase_to_color) {
-						if (s->lock_alpha) composite_atop(BLEND_NORMAL, px, s->erase_color, a, px);
-						else composite(BLEND_NORMAL, px, s->erase_color, a, px);
-					} else px[3] *= 1.0f - a;
+						if (s->lock_alpha) composite_atop(BLEND_NORMAL, px, s->erase_color, e, px);
+						else composite(BLEND_NORMAL, px, s->erase_color, e, px);
+					} else px[3] *= 1.0f - e;
 				}
 				else if (s->lock_alpha) composite_atop(s->b.mode, px, src, a, px);
 				else if (s->b.mode == BLEND_DISSOLVE) composite(BLEND_NORMAL, px, src, dither_noise(sr.x0 + x, py) < a ? 1.0f : 0.0f, px);
@@ -406,7 +409,10 @@ static void apply_mask(StrokeRenderer *s, Rect r, Surface *target) {
 		size_t i = (size_t)y * w + x;
 		float c = cov_get(s, r.x0 + x - s->clip.x0, r.y0 + y - s->clip.y0);
 		if (sel) c *= sel[i];
-		if (c > 0.0f) buf[i] += (to - buf[i]) * (c * op);
+		if (c > 0.0f) {
+			float a = s->b.erase ? paint_eraser_eval(&s->b, c * op, NULL, buf[i], true, r.x0 + x, r.y0 + y) : (c * op);
+			buf[i] += (to - buf[i]) * a;
+		}
 	}
 	surface_write_mask_region(target, r, buf);
 	xfree(buf); xfree(sel);
@@ -436,10 +442,11 @@ static void apply(StrokeRenderer *s, Rect r, Surface *target) {
 		if (c <= 0.0f) continue;
 		float a = c * op, *px = buf + i * 4;
 		if (s->b.erase) {
+			float e = paint_eraser_eval(&s->b, a, px, 0.0f, false, r.x0 + x, r.y0 + y);
 			if (s->erase_to_color) {
-				if (s->lock_alpha) composite_atop(BLEND_NORMAL, px, s->erase_color, a, px);
-				else composite(BLEND_NORMAL, px, s->erase_color, a, px);
-			} else px[3] *= 1.0f - a;
+				if (s->lock_alpha) composite_atop(BLEND_NORMAL, px, s->erase_color, e, px);
+				else composite(BLEND_NORMAL, px, s->erase_color, e, px);
+			} else px[3] *= 1.0f - e;
 		}
 		else if (s->lock_alpha) composite_atop(s->b.mode, px, src, a, px);
 		else if (s->b.mode == BLEND_DISSOLVE) composite(BLEND_NORMAL, px, src, dither_noise(r.x0 + x, r.y0 + y) < a ? 1.0f : 0.0f, px);
@@ -461,7 +468,11 @@ static Rect stroke_add_impl(StrokeRenderer *s, StrokePoint p, Surface *target) {
 		}
 	}
 	Rect dmg = { 0, 0, 0, 0 };
-	if (!s->has_last) {
+	if (s->b.erase && s->b.eraser_kind == ERASE_FEATHER) {
+		StrokePoint prev = s->has_last ? s->last : p;
+		dmg = paint_feather_sweep_segment(s, prev, p);
+		s->last = p; s->has_last = true;
+	} else if (!s->has_last) {
 		dmg = place_dab(s, p.x, p.y, p.pressure, p.tilt_x, p.tilt_y, p.rotation);
 		s->last = p; s->has_last = true; s->carry = dab_interval(s, p.pressure);
 	} else {

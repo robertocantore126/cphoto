@@ -15,9 +15,8 @@ static int g_ctx_hits[CTX_MAX];
 static char g_ctx_names[CTX_MAX][96];
 
 static BrushSettings *active_paint_brush(Session *s) {
-	if (s->tool == TOOL_PENCIL) return &s->pencil;
-	if (s->tool == TOOL_ERASER) return &s->eraser;
-	return &s->brush;
+	BrushSettings *b = session_brush(s);
+	return b ? b : &s->brush;
 }
 
 static void add_cmd_item(App *a, const char *label, const char *cmd, bool enabled, bool sep, bool checked) {
@@ -103,8 +102,9 @@ void app_canvas_context_menu(App *a, int sx, int sy) {
 	Ui *u = &a->ui;
 	Tool t = a->s.tool;
 	if (t == TOOL_MOVE) { open_move_menu(a, sx, sy); return; }
-	if (t == TOOL_BRUSH || t == TOOL_PENCIL || t == TOOL_ERASER) {
+	if (t == TOOL_BRUSH || t == TOOL_PENCIL || tool_is_eraser(t)) {
 		const BrushSettings *b = active_paint_brush(&a->s);
+		bool has_hard = t != TOOL_PENCIL && t != TOOL_FEATHER_ERASER;
 		g_ctx_mode = CTX_PAINT_PRESETS;
 		g_ctx_n = 0;
 		ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(sx, sy, 1, 1));
@@ -116,9 +116,9 @@ void app_canvas_context_menu(App *a, int sx, int sy) {
 		static const float sz[] = { 5, 15, 30, 60, 120 };
 		for (int i = 0; i < 5; i++)
 			ui_popup_item(u, lbls[i], NULL, true, false, fabsf(b->size - sz[i]) < 0.5f);
-		ui_popup_item(u, lbls[5], NULL, t != TOOL_PENCIL, true, fabsf(b->hardness - 0.0f) < 0.05f);
-		ui_popup_item(u, lbls[6], NULL, t != TOOL_PENCIL, false, fabsf(b->hardness - 0.5f) < 0.05f);
-		ui_popup_item(u, lbls[7], NULL, t != TOOL_PENCIL, false, fabsf(b->hardness - 1.0f) < 0.05f);
+		ui_popup_item(u, lbls[5], NULL, has_hard, true, fabsf(b->hardness - 0.0f) < 0.05f);
+		ui_popup_item(u, lbls[6], NULL, has_hard, false, fabsf(b->hardness - 0.5f) < 0.05f);
+		ui_popup_item(u, lbls[7], NULL, has_hard, false, fabsf(b->hardness - 1.0f) < 0.05f);
 		ui_popup_item(u, lbls[8], NULL, true, true, fabsf(b->opacity - 0.25f) < 0.05f);
 		ui_popup_item(u, lbls[9], NULL, true, false, fabsf(b->opacity - 0.50f) < 0.05f);
 		ui_popup_item(u, lbls[10], NULL, true, false, fabsf(b->opacity - 1.00f) < 0.05f);

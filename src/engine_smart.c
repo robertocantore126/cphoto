@@ -11,15 +11,27 @@
 #include <string.h>
 
 _Static_assert(sizeof(FilterExParams) <= SMART_PARAM_BYTES, "SMART_PARAM_BYTES must hold FilterExParams");
+_Static_assert(sizeof(SmartGalleryBlob) <= SMART_PARAM_BYTES, "SMART_PARAM_BYTES must hold SmartGalleryBlob");
 
 static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surface *res, const SmartFilterEntry *fe, bool *out_clipped) {
-	FilterExParams p;
-	memcpy(&p, fe->params, sizeof p);
-	p.map_rgba = NULL; p.map_w = p.map_h = 0;
 	FilterKind k = (FilterKind)fe->kind;
-	p.base.kind = k;
-	bool full = filter_ex_needs_full(k);
-	int grow = filter_ex_halo(&p);
+	FilterExParams p;
+	GalleryStack gst;
+	bool full = false;
+	int grow = 0;
+	if (k == FILTER_GALLERY) {
+		SmartGalleryBlob blob;
+		memcpy(&blob, fe->params, sizeof blob);
+		fg_smart_unpack(&blob, &gst);
+		full = fg_stack_is_global(&gst);
+		grow = fg_stack_reach(&gst);
+	} else {
+		memcpy(&p, fe->params, sizeof p);
+		p.map_rgba = NULL; p.map_w = p.map_h = 0;
+		p.base.kind = k;
+		full = filter_ex_needs_full(k);
+		grow = filter_ex_halo(&p);
+	}
 	Rect dom = doc_bounds(d);
 	Rect content = surface_content_bounds(res);
 	if (rect_is_empty(content)) content = dom;
@@ -38,7 +50,8 @@ static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surfa
 	surface_read_rgba_region(res, g, in);
 	if (fmask) surface_read_mask_region(&sd->filter_mask, r, fmask);
 	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
-	filter_ex_apply(&p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
+	if (k == FILTER_GALLERY) fg_apply_stack(&gst, &fp, dom.x0, dom.y0, rect_w(dom), rect_h(dom));
+	else filter_ex_apply(&p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
 	size_t rw = (size_t)rect_w(r);
 	float op = fclamp(fe->opacity, 0.0f, 1.0f);
 	for (int y = 0; y < rect_h(r); y++) {
@@ -72,23 +85,27 @@ static bool smart_quad_is_translation(const SmartData *sd, int *dx, int *dy) {
 	return true;
 }
 
-void smart_rebuild_layer(const Document *d, Layer *l) {
-	if (!d || !l || l->kind != LAYER_SMART || !l->smart) return;
-	const SmartData *sd = l->smart;
-	Surface res;
+static void smart_warp_source(const Document *d, const SmartData *sd, Surface *res) {
 	int idx = 0, idy = 0;
 	if (sd->src_w <= 0 || sd->src_h <= 0) {
-		surface_init(&res, doc_layer_format(d), NULL);
+		surface_init(res, doc_layer_format(d), NULL);
 	} else if (smart_quad_is_translation(sd, &idx, &idy)) {
-		surface_translated(&res, &sd->source, idx, idy);
+		surface_translated(res, &sd->source, idx, idy);
 	} else {
 		double sr[4] = { 0.0, 0.0, (double)sd->src_w, (double)sd->src_h };
 		Homography h;
 		if (homography_rect_to_quad(sr, sd->quad, &h))
-			op_warp_surface(&res, &sd->source, rect_make(0, 0, sd->src_w, sd->src_h), &h, INTERP_BICUBIC);
+			op_warp_surface(res, &sd->source, rect_make(0, 0, sd->src_w, sd->src_h), &h, INTERP_BICUBIC);
 		else
-			surface_init(&res, doc_layer_format(d), NULL);
+			surface_init(res, doc_layer_format(d), NULL);
 	}
+}
+
+void smart_rebuild_layer(const Document *d, Layer *l) {
+	if (!d || !l || l->kind != LAYER_SMART || !l->smart) return;
+	const SmartData *sd = l->smart;
+	Surface res;
+	smart_warp_source(d, sd, &res);
 	bool clipped = false;
 	if (sd->filters_enabled && sd->n_filters > 0) {
 		for (int i = 0; i < sd->n_filters; i++) {
@@ -101,6 +118,21 @@ void smart_rebuild_layer(const Document *d, Layer *l) {
 	surface_prune(&res);
 	surface_free(&l->pixels);
 	l->pixels = res;
+}
+
+bool smart_render_below_filter(const Document *d, const Layer *l, int f_idx, Surface *out) {
+	if (!d || !l || l->kind != LAYER_SMART || !l->smart || !out) return false;
+	const SmartData *sd = l->smart;
+	smart_warp_source(d, sd, out);
+	bool clipped = false;
+	if (sd->filters_enabled && f_idx > 0) {
+		int lim = f_idx < sd->n_filters ? f_idx : sd->n_filters;
+		for (int i = 0; i < lim; i++) {
+			if (sd->filters[i].enabled && sd->filters[i].opacity > 0.0f)
+				apply_one_smart_filter(d, sd, out, &sd->filters[i], &clipped);
+		}
+	}
+	return true;
 }
 
 void layer_smart_offset(Layer *l, int dx, int dy) {
@@ -124,11 +156,20 @@ bool layer_smart_after_move(const Document *d, Layer *l) {
 		if (!fe->enabled || fe->opacity <= 0.0f) continue;
 		any = true;
 		FilterKind k = (FilterKind)fe->kind;
-		if (filter_ex_needs_full(k)) any_full = true;
-		FilterExParams p;
-		memcpy(&p, fe->params, sizeof p);
-		p.base.kind = k;
-		int grow = filter_ex_halo(&p);
+		int grow = 0;
+		if (k == FILTER_GALLERY) {
+			SmartGalleryBlob blob; GalleryStack gst;
+			memcpy(&blob, fe->params, sizeof blob);
+			fg_smart_unpack(&blob, &gst);
+			if (fg_stack_is_global(&gst)) any_full = true;
+			grow = fg_stack_reach(&gst);
+		} else {
+			if (filter_ex_needs_full(k)) any_full = true;
+			FilterExParams p;
+			memcpy(&p, fe->params, sizeof p);
+			p.base.kind = k;
+			grow = filter_ex_halo(&p);
+		}
 		max_reach = imax(max_reach, imin(grow, 64) + grow);
 	}
 	if (!any) return false;

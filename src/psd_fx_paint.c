@@ -23,6 +23,8 @@ typedef struct {
 	FxMap shape;
 	FxMap dist_in, dist_out;
 	bool has_dist_in, has_dist_out;
+	const FxMap *stroke_d;
+	bool stroke_in;
 	double ax, ay; /* where linked patterns tile from: fxrp, else the shape's top-left */
 } Ctx;
 
@@ -33,73 +35,6 @@ static const FxMap *ctx_dist(Ctx *c, bool to_inside) {
 	}
 	if (!c->has_dist_out) { c->dist_out = fxmap_dist(&c->shape, false); c->has_dist_out = true; }
 	return &c->dist_out;
-}
-
-/* ---- patterns (photocraft-compose pattern.rs: Placement and Tile::sample_area) ---- */
-
-typedef struct { double ox, oy, c, s, inv; int taps; } PatPlace;
-
-/* Document point -> tile: from the anchor (when linked, else the canvas origin) plus the phase,
- * scaled, and rotated counter-clockwise by angle degrees. */
-static PatPlace pat_place(const Ctx *c, bool link, const float phase[2], float scale, float angle) {
-	PatPlace p;
-	p.ox = (link ? c->ax : 0.0) + phase[0];
-	p.oy = (link ? c->ay : 0.0) + phase[1];
-	double s = scale;
-	p.inv = (isfinite(s) && s > 0.0) ? 1.0 / fmax(s, 1e-6) : 1.0;
-	double a = (double)angle * 3.14159265358979323846 / 180.0;
-	p.c = cos(a);
-	p.s = sin(a);
-	/* below 100 % a pixel covers inv tile pixels: that many taps per axis (at most 8) box-filter it */
-	p.taps = (p.inv > 1.0) ? (int)fmin(ceil(p.inv), 8.0) : 1;
-	return p;
-}
-
-/* Bilinear, wrapping, premultiplied. */
-static void pat_premul(const DocPattern *t, double u, double v, float acc[4]) {
-	u -= 0.5;
-	v -= 0.5;
-	double x0 = floor(u), y0 = floor(v);
-	float fx = (float)(u - x0), fy = (float)(v - y0);
-	acc[0] = acc[1] = acc[2] = acc[3] = 0.0f;
-	for (int dy = 0; dy < 2; dy++) {
-		float wy = dy ? fy : 1.0f - fy;
-		if (wy == 0.0f) continue;
-		long long ty = ((long long)y0 + dy) % t->h;
-		if (ty < 0) ty += t->h;
-		for (int dx = 0; dx < 2; dx++) {
-			float wx = dx ? fx : 1.0f - fx;
-			if (wx == 0.0f) continue;
-			long long tx = ((long long)x0 + dx) % t->w;
-			if (tx < 0) tx += t->w;
-			const uint8_t *q = t->rgba + ((size_t)ty * t->w + (size_t)tx) * 4;
-			float a = q[3] / 255.0f, k = wx * wy;
-			acc[0] += q[0] / 255.0f * a * k;
-			acc[1] += q[1] / 255.0f * a * k;
-			acc[2] += q[2] / 255.0f * a * k;
-			acc[3] += a * k;
-		}
-	}
-}
-
-/* The pattern at the centre of document pixel (x, y), straight alpha. */
-static void pat_sample(const DocPattern *t, const PatPlace *p, int x, int y, float out[4]) {
-	float acc[4] = { 0, 0, 0, 0 }, q[4];
-	int n = p->taps;
-	for (int j = 0; j < n; j++)
-		for (int i = 0; i < n; i++) {
-			double px = x + 0.5 + ((i + 0.5) / n - 0.5) - p->ox, py = y + 0.5 + ((j + 0.5) / n - 0.5) - p->oy;
-			double u = (px * p->c - py * p->s) * p->inv, v = (px * p->s + py * p->c) * p->inv;
-			pat_premul(t, u, v, q);
-			for (int k = 0; k < 4; k++) acc[k] += q[k];
-		}
-	float inv_n = 1.0f / (float)(n * n);
-	float a = acc[3] * inv_n;
-	if (a <= 0.0f) { out[0] = out[1] = out[2] = out[3] = 0.0f; return; }
-	out[0] = acc[0] * inv_n / a;
-	out[1] = acc[1] * inv_n / a;
-	out[2] = acc[2] * inv_n / a;
-	out[3] = fminf(a, 1.0f);
 }
 
 static float fx_angle_of(const Ctx *c, const FxEffect *e) {
@@ -125,49 +60,31 @@ static void offset_of(float angle, float distance, float *dx, float *dy) {
 	*dy = roundf(sinf(a) * distance);
 }
 
-static void lut_apply(FxMap *m, int has, const float lut[256]) {
-	if (!has) return;
-	for (size_t i = 0; i < (size_t)m->w * (size_t)m->h; i++) m->v[i] = fx_lut(lut, m->v[i]);
-}
-
-static void noise_apply(FxMap *m, float amount, int x0, int y0) {
-	if (!(amount > 0.0f) || !isfinite(amount)) return;
-	for (int y = 0; y < m->h; y++)
-		for (int x = 0; x < m->w; x++) {
-			float *v = &m->v[(size_t)y * m->w + x];
-			if (*v <= 0.0f) continue;
-			float n = fx_hash(x0 + x, y0 + y);
-			*v = fclamp(*v * (1.0f + (n - 0.5f) * 2.0f * amount), 0.0f, 1.0f);
-		}
-}
-
 static FxMap map_shadow(const Ctx *c, const FxEffect *e, bool inner) {
-	FxMap src = fxmap_new(c->w, c->h, 0.0f);
-	FxMap m = fxmap_new(c->w, c->h, 0.0f);
+	FxMap src = fxmap_new(c->w, c->h, 0.0f), m = fxmap_new(c->w, c->h, 0.0f);
 	if (inner) for (size_t i = 0; i < (size_t)c->w * c->h; i++) src.v[i] = 1.0f - c->shape.v[i];
 	else fxmap_copy(&src, &c->shape);
-	float dx, dy, lut[256];
+	float dx, dy, aa = fx_aa_shift(e->anti_alias, &e->contour, e->size, e->spread);
+	float *lut = xmalloc(sizeof(float) * FX_LUT_LEN);
 	offset_of(fx_angle_of(c, e), e->distance, &dx, &dy);
-	fxmap_shift(&m, &src, dx, dy, inner ? 1.0f : 0.0f);
+	fxmap_shift(&m, &src, dx + aa, dy + aa, inner ? 1.0f : 0.0f);
 	fxmap_dilate(&m, roundf(e->size * e->spread));
-	fxmap_tent(&m, e->size * (1.0f - e->spread));
-	lut_apply(&m, fx_contour_lut(&e->contour, lut), lut);
-	noise_apply(&m, e->noise, c->r.x0, c->r.y0);
+	if (inner && e->size == 1.0f && e->spread == 0.0f) fxmap_size_one_blur(&m);
+	else fxmap_tent(&m, e->size * (1.0f - e->spread));
+	fxmap_apply_lut(&m, fx_contour_lut(&e->contour, lut), lut);
+	xfree(lut);
+	fxmap_noise(&m, e->noise, c->r.x0, c->r.y0);
 	if (inner) for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] *= c->shape.v[i];
 	fxmap_free(&src);
 	return m;
 }
 
 static FxMap map_glow(Ctx *c, const FxEffect *e, bool inner) {
-	FxMap src = fxmap_new(c->w, c->h, 0.0f);
-	FxMap m = fxmap_new(c->w, c->h, 0.0f);
-	float lut[256];
-	int has;
+	FxMap src = fxmap_new(c->w, c->h, 0.0f), m = fxmap_new(c->w, c->h, 0.0f);
+	float *lut = xmalloc(sizeof(float) * FX_LUT_LEN);
 	if (inner) for (size_t i = 0; i < (size_t)c->w * c->h; i++) src.v[i] = 1.0f - c->shape.v[i];
 	else fxmap_copy(&src, &c->shape);
 	if (e->precise) {
-		/* Precise: coverage falls linearly from 0.5 at the edge to 0 at size + 1 px, solid within
-		 * the spread (paint.rs glow_map, measured against Photoshop 27). */
 		float solid = e->size * e->spread, soft = fmaxf(e->size + 1.0f - solid, 1e-3f);
 		const FxMap *d = ctx_dist(c, !inner);
 		for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
@@ -177,12 +94,14 @@ static FxMap map_glow(Ctx *c, const FxEffect *e, bool inner) {
 	} else {
 		fxmap_copy(&m, &src);
 		fxmap_dilate(&m, roundf(e->size * e->spread));
-		fxmap_tent(&m, e->size * (1.0f - e->spread));
+		if (e->size == 1.0f && e->spread == 0.0f && (!inner || !e->from_center)) fxmap_size_one_blur(&m);
+		else fxmap_tent(&m, e->size * (1.0f - e->spread));
 	}
-	has = fx_lut_ranged(&e->contour, e->range, lut);
-	lut_apply(&m, has, lut);
+	fxmap_apply_lut(&m, fx_lut_glow(e, inner, lut), lut);
+	xfree(lut);
 	if (inner && e->from_center) for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] = 1.0f - m.v[i];
-	noise_apply(&m, e->noise, c->r.x0, c->r.y0);
+	float na = (inner && !e->precise && !e->from_center && e->noise > 0.0f) ? sqrtf(e->noise) : e->noise;
+	fxmap_noise(&m, na, c->r.x0, c->r.y0);
 	if (inner) for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] *= c->shape.v[i];
 	fxmap_free(&src);
 	return m;
@@ -190,17 +109,18 @@ static FxMap map_glow(Ctx *c, const FxEffect *e, bool inner) {
 
 static FxMap map_satin(const Ctx *c, const FxEffect *e) {
 	FxMap a = fxmap_new(c->w, c->h, 0.0f), b = fxmap_new(c->w, c->h, 0.0f), m = fxmap_new(c->w, c->h, 0.0f);
-	float dx, dy, lut[256];
+	float dx, dy, aa = fx_satin_aa_shift(e->anti_alias, &e->contour, e->size);
+	float *lut = xmalloc(sizeof(float) * FX_LUT_LEN);
 	offset_of(e->angle, fmaxf(e->distance, 1.0f), &dx, &dy);
-	fxmap_shift(&a, &c->shape, dx, dy, 0.0f);
-	fxmap_shift(&b, &c->shape, -dx, -dy, 0.0f);
-	fxmap_tent(&a, e->size);
-	fxmap_tent(&b, e->size);
-	for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
-		float v = fabsf(a.v[i] - b.v[i]);
-		m.v[i] = (e->invert ? 1.0f - v : v) * c->shape.v[i];
-	}
-	lut_apply(&m, fx_lut_satin(&e->contour, lut), lut);
+	fxmap_shift(&a, &c->shape, dx + aa, dy + aa, 0.0f);
+	fxmap_shift(&b, &c->shape, -dx + aa, -dy + aa, 0.0f);
+	if (e->size == 1.0f) { fxmap_size_one_blur(&a); fxmap_size_one_blur(&b); }
+	else { fxmap_tent(&a, e->size); fxmap_tent(&b, e->size); }
+	for (size_t i = 0; i < (size_t)c->w * c->h; i++) m.v[i] = fabsf(a.v[i] - b.v[i]);
+	fxmap_apply_lut(&m, fx_lut_satin(&e->contour, lut), lut);
+	xfree(lut);
+	for (size_t i = 0; i < (size_t)c->w * c->h; i++)
+		m.v[i] = (e->invert ? 1.0f - m.v[i] : m.v[i]) * c->shape.v[i];
 	fxmap_free(&a);
 	fxmap_free(&b);
 	return m;
@@ -232,7 +152,7 @@ static FxMap stroke_clean_shape(const FxMap *s) {
 	return o;
 }
 
-static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside) {
+static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside, FxMap *out_d) {
 	float in_w, out_w, width;
 	FxMap m = fxmap_new(c->w, c->h, 0.0f);
 	stroke_widths(e, &in_w, &out_w);
@@ -240,16 +160,8 @@ static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside) {
 	if (width <= 0.0f) return m;
 	FxMap clean = stroke_clean_shape(&c->shape);
 	const FxMap *sh = clean.v ? &clean : &c->shape;
-	/* The inside part measures with the 5 x 5 chamfer, as Photoshop does; the outside part too while
-	 * it is narrower than 20 px, and with the exact transform beyond, where the chamfer's octagon
-	 * would bend a wide stroke's edge into facets (distance.rs stroke_outside_exact). */
 	FxMap d = inside ? fxmap_chamfer(sh, true)
 		: (width >= 20.0f ? fxmap_dist(sh, true) : fxmap_chamfer(sh, false));
-	/* Under the shape the outside part shows through the layer's own transparency: Photoshop
-	 * combines them as content * a * fill + stroke * (1 - a) (measured on a blurred layer, fx.jsx
-	 * stroke-soft: at a = 136/255 the pixel is 53 % layer, 47 % stroke). The plane lies under the
-	 * content, which covers it with a * fill, so its coverage there is (1 - a) / (1 - a * fill):
-	 * the whole stroke under a soft edge at Fill 100 %, nothing under an opaque one at Fill 0 %. */
 	float fill = c->src ? fclamp(c->src->fill_opacity, 0.0f, 1.0f) : 1.0f;
 	for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
 		float a = sh->v[i];
@@ -262,7 +174,8 @@ static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside) {
 		if (within != inside) continue;
 		m.v[i] = fclamp(width + 0.5f - d.v[i], 0.0f, 1.0f);
 	}
-	fxmap_free(&d);
+	if (out_d) *out_d = d;
+	else fxmap_free(&d);
 	fxmap_free(&clean);
 	return m;
 }
@@ -304,8 +217,9 @@ static float chisel_h(int paint, float size, float din, float dout, bool soft) {
 
 /* The height profile through the bevel's Contour element, before any soften. */
 static void bevel_contour(FxMap *h, const FxEffect *e) {
-	float lut[256];
-	if (fx_contour_lut(&e->contour, lut)) lut_apply(h, 1, lut);
+	float *lut = xmalloc(sizeof(float) * FX_LUT_LEN);
+	fxmap_apply_lut(h, fx_contour_lut(&e->contour, lut), lut);
+	xfree(lut);
 }
 
 static FxMap bevel_height(const Ctx *c, const FxEffect *e, const BevelGeom *g) {
@@ -355,12 +269,9 @@ static bool on_bevel(const FxMap *h, int x, int y, bool reach_past) {
 
 /* One shading pass: 0 paints the shape (times its alpha), 1 the band just outside it. */
 static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float depth, int region, bool reach_past, FxMap *hi, FxMap *sh) {
-	float light[3], se, gloss[256];
+	float light[3], se, *gloss = xmalloc(sizeof(float) * FX_LUT_LEN);
 	int has_gloss = fx_contour_lut(&e->gloss, gloss);
 	float a = fx_angle_of(c, e) * 3.14159265f / 180.0f, al = fx_alt_of(c, e) * 3.14159265f / 180.0f;
-	/* `lagl` is where the light sits: at 120deg it comes from up and to the left, on screen
-	 * coordinates (y down), so the vector points at it and the facets facing it are the lit ones.
-	 * The effect fixtures keep `useGlobalLight` off, so this is the angle that rendered. */
 	light[0] = cosf(a) * cosf(al);
 	light[1] = -sinf(a) * cosf(al);
 	light[2] = se = sinf(al);
@@ -372,10 +283,11 @@ static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float d
 			float len = sqrtf(gx * gx + gy * gy + 1.0f);
 			float shade = (-gx * light[0] - gy * light[1] + light[2]) / len;
 			float cover = region == 0 ? c->shape.v[i] : (c->shape.v[i] < 1.0f - FX_EPS && on_bevel(h, x, y, reach_past) ? 1.0f : 0.0f);
-			float k = has_gloss ? fx_lut(gloss, shade) - fx_lut(gloss, se) : shade - se;
+			float k = (has_gloss ? fx_lut(gloss, shade) : shade) - se;
 			if (k > 0.0f) hi->v[i] = fclamp(k / fmaxf(1.0f - se, 1e-3f), 0.0f, 1.0f) * cover;
 			else sh->v[i] = fclamp(-k / fmaxf(se, 1e-3f), 0.0f, 1.0f) * cover;
 		}
+	xfree(gloss);
 }
 
 /* Texture element (bevel.rs bevel_height): the pattern's luminance x alpha as extra height,
@@ -385,11 +297,11 @@ static bool apply_doc_tex(FxMap *h, const Ctx *c, const FxEffect *e, const Bevel
 	if (!t) return false;
 	float unit = fabsf(e->depth) > 1e-6f ? fmaxf(fabsf(depth / e->depth), 1e-3f) : fmaxf(g->width, 1.0f);
 	float k = e->tex_depth / unit;
-	PatPlace p = pat_place(c, e->tex_link, e->tex_phase, e->tex_scale, 0.0f);
+	FxPatPlace p = fx_pat_place(c->ax, c->ay, e->tex_link, e->tex_phase, e->tex_scale, 0.0f);
 	float q[4];
 	for (int y = 0; y < c->h; y++)
 		for (int x = 0; x < c->w; x++) {
-			pat_sample(t, &p, c->r.x0 + x, c->r.y0 + y, q);
+			fx_pat_sample(t, &p, c->r.x0 + x, c->r.y0 + y, q);
 			float l = (0.299f * q[0] + 0.587f * q[1] + 0.114f * q[2]) * q[3];
 			h->v[(size_t)y * c->w + x] += k * (e->tex_invert ? 1.0f - l : l);
 		}
@@ -485,14 +397,26 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 	bool use_pat = pat_fx && (pat_fx->kind == FX_PATTERN_OVERLAY || (pat_fx->kind == FX_STROKE && pat_fx->fill_type == 2));
 	/* the document's own pattern (PSD import): sampled as Photoshop places it */
 	const DocPattern *dp = use_pat && pat_fx->pat_id[0] ? doc_pattern_find(c->d, pat_fx->pat_id) : NULL;
-	PatPlace place;
-	if (dp) place = pat_place(c, pat_fx->pat_link, pat_fx->pat_phase, pat_fx->pat_scale, pat_fx->pat_angle);
+	FxPatPlace place;
+	if (dp) place = fx_pat_place(c->ax, c->ay, pat_fx->pat_link, pat_fx->pat_phase, pat_fx->pat_scale, pat_fx->pat_angle);
 	else if (use_pat && pat_fx->pat_id[0]) return; /* its pattern is gone: an empty plane, never a stand-in */
 	if (use_pat && !dp) {
 		float fg[4] = { pat_fx->rgb[0], pat_fx->rgb[1], pat_fx->rgb[2], 1.0f };
 		float bg[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
 		int pk = (pat_fx->pat_kind >= 0 && pat_fx->pat_kind < PAT_CUSTOM) ? pat_fx->pat_kind : 0;
 		op_pattern_generate((PatternKind)pk, NULL, fg, bg, &pt);
+	}
+	Rect grad_sb = c->sb;
+	float glow_gain = 1.0f, in_w = 0.0f, out_w = 0.0f;
+	bool is_glow = pat_fx && (pat_fx->kind == FX_OUTER_GLOW || pat_fx->kind == FX_INNER_GLOW);
+	bool is_burst = grad && pat_fx && pat_fx->kind == FX_STROKE && grad->style == FX_GRAD_SHAPE_BURST && c->stroke_d && c->stroke_d->v;
+	if (is_glow) {
+		float r = isfinite(pat_fx->range) ? fclamp(pat_fx->range, 0.01f, 1.0f) : 1.0f;
+		glow_gain = 1.0f / (r * r);
+	} else if (pat_fx && pat_fx->kind == FX_STROKE) {
+		stroke_widths(pat_fx, &in_w, &out_w);
+		int g = imax(0, (int)ceilf(fminf(out_w, FX_REACH_MAX)) - 1);
+		grad_sb = rect_make(c->sb.x0 - g, c->sb.y0 - g, c->sb.x1 + g, c->sb.y1 + g);
 	}
 	bool solid_only = !use_pat && !grad;
 	if (solid_only) {
@@ -523,7 +447,7 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 					if (a <= 0.0f) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
 					float col[3] = { rgb[0], rgb[1], rgb[2] };
 					if (dp) {
-						pat_sample(dp, &place, x, y, rgba);
+						fx_pat_sample(dp, &place, x, y, rgba);
 						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
 						a *= rgba[3];
 					} else if (use_pat && pt.rgba) {
@@ -531,9 +455,18 @@ static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb
 						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
 						a *= rgba[3];
 					} else if (grad) {
-						float t = (pat_fx && (pat_fx->kind == FX_OUTER_GLOW || pat_fx->kind == FX_INNER_GLOW))
-							? fclamp(1.0f - a + (pat_fx->jitter > 0.0f ? (fx_hash(x, y) - 0.5f) * pat_fx->jitter : 0.0f), 0.0f, 1.0f)
-							: fx_gradient_t(grad, (float)x + 0.5f, (float)y + 0.5f, c->sb);
+						float t;
+						if (is_glow) {
+							t = fclamp(1.0f - a + (pat_fx->jitter > 0.0f ? (fx_hash(x, y) - 0.5f) * pat_fx->jitter : 0.0f), 0.0f, 1.0f);
+							a = fmin2(a * glow_gain, 1.0f);
+						} else if (is_burst) {
+							bool ctr = pat_fx->stroke_pos == FX_STROKE_CENTER;
+							float dv = c->stroke_d->v[at];
+							t = fx_shape_burst_t(c->stroke_in ? (ctr ? in_w - dv : dv) : (out_w - dv), pat_fx->size, ctr);
+							if (grad->reverse) t = 1.0f - t;
+						} else {
+							t = fx_gradient_t(grad, (float)x + 0.5f, (float)y + 0.5f, grad_sb);
+						}
 						op_gradient_lut_sample(&glut, t, rgba);
 						float dn = grad->dither ? (fx_hash(x, y) - 0.5f) / 255.0f : 0.0f;
 						col[0] = rgba[0] + dn; col[1] = rgba[1] + dn; col[2] = rgba[2] + dn;
@@ -558,7 +491,8 @@ static void add_map(FxStack *st, const Ctx *c, const FxEffect *e, const FxMap *m
 	if (!any) return; /* an empty half of a stroke is not a plane */
 	FxPlane *p = slot(st, over, blend, opacity);
 	if (!p) return;
-	if (e && e->kind == FX_COLOR_OVERLAY && !e->has_grad && c->src &&
+	if (e && e->kind == FX_COLOR_OVERLAY && !e->has_grad && e->blend == BLEND_NORMAL && c->src &&
+		!c->src->blend_interior && c->src->fill_opacity >= 1.0f &&
 		(c->src->blend == BLEND_NORMAL || c->src->blend == BLEND_PASS_THROUGH) &&
 		!c->src->mask_hides_fx && c->src->knockout == 0) {
 		p->is_solid = true;
@@ -578,14 +512,26 @@ static void build_ext(Ctx *c, const Fx *fx, FxStack *st) {
 			const FxEffect *e = &fx->e[j];
 			if (!e->enabled || e->kind != KINDS[k]) continue;
 			FxMap m = KINDS[k] == FX_DROP_SHADOW ? map_shadow(c, e, false) : map_glow(c, e, false);
+			if (KINDS[k] == FX_DROP_SHADOW && e->knocks_out && c->src) {
+				float see = (c->src->blend == BLEND_NORMAL || c->src->blend == BLEND_DISSOLVE || c->src->blend == BLEND_PASS_THROUGH)
+					? (1.0f - fclamp(c->src->fill_opacity, 0.0f, 1.0f)) : 1.0f;
+				fxmap_knockout(&m, &c->shape, see);
+			} else if (KINDS[k] == FX_OUTER_GLOW && c->src) {
+				fxmap_knockout(&m, &c->shape, 1.0f - fclamp(c->src->fill_opacity, 0.0f, 1.0f));
+			}
 			add_map(st, c, e, &m, false, e->rgb, (KINDS[k] == FX_OUTER_GLOW && e->has_grad) ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, KINDS[k] == FX_DROP_SHADOW ? "Drop Shadow" : "Outer Glow");
 			fxmap_free(&m);
 		}
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
 		if (!e->enabled || e->kind != FX_STROKE) continue;
-		FxMap m = map_stroke(c, e, false);
+		FxMap ds = { 0 };
+		FxMap m = map_stroke(c, e, false, (e->has_grad && e->grad.style == FX_GRAD_SHAPE_BURST) ? &ds : NULL);
+		c->stroke_d = ds.v ? &ds : NULL;
+		c->stroke_in = false;
 		add_map(st, c, e, &m, false, e->rgb, e->has_grad ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, "Stroke");
+		c->stroke_d = NULL;
+		fxmap_free(&ds);
 		fxmap_free(&m);
 	}
 	for (int j = fx->n - 1; j >= 0; j--) {
@@ -608,44 +554,62 @@ static void build_over(Ctx *c, const Fx *fx, FxStack *st) {
 			if (!e->enabled || e->kind != KINDS[k]) continue;
 			FxMap m = KINDS[k] == FX_INNER_GLOW ? map_glow(c, e, true) : KINDS[k] == FX_INNER_SHADOW ? map_shadow(c, e, true)
 				: KINDS[k] == FX_SATIN ? map_satin(c, e) : map_full(c);
-			const char *what = KINDS[k] == FX_SATIN ? "Satin" : KINDS[k] == FX_INNER_GLOW ? "Inner Glow"
-				: KINDS[k] == FX_INNER_SHADOW ? "Inner Shadow" : KINDS[k] == FX_COLOR_OVERLAY ? "Color Overlay"
-				: KINDS[k] == FX_PATTERN_OVERLAY ? "Pattern Overlay" : "Gradient Overlay";
-			add_map(st, c, e, &m, true, e->rgb, e->has_grad ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, what);
+			int prev = st->nover;
+			add_map(st, c, e, &m, true, e->rgb, e->has_grad ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, "");
+			if (st->nover > prev && KINDS[k] != FX_INNER_SHADOW) st->over[prev].in_interior_group = true;
 			fxmap_free(&m);
 		}
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
 		if (!e->enabled || e->kind != FX_STROKE) continue;
-		FxMap m = map_stroke(c, e, true);
+		FxMap ds = { 0 };
+		FxMap m = map_stroke(c, e, true, (e->has_grad && e->grad.style == FX_GRAD_SHAPE_BURST) ? &ds : NULL);
+		c->stroke_d = ds.v ? &ds : NULL;
+		c->stroke_in = true;
 		add_map(st, c, e, &m, true, e->rgb, e->has_grad ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, "Stroke");
+		c->stroke_d = NULL;
+		fxmap_free(&ds);
 		fxmap_free(&m);
 	}
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
 		if (!e->enabled || e->kind != FX_BEVEL || e->bevel_style == FX_BEVEL_OUTER) continue;
 		FxMap hi = fxmap_new(c->w, c->h, 0.0f), sh = fxmap_new(c->w, c->h, 0.0f);
+		bool shades = e->bevel_style == FX_BEVEL_EMBOSS || e->bevel_style == FX_BEVEL_PILLOW;
 		if (e->bevel_style == FX_BEVEL_STROKE) {
-			const FxEffect *se = NULL;
-			for (int si = fx->n - 1; si >= 0 && !se; si--)
-				if (fx->e[si].enabled && fx->e[si].kind == FX_STROKE) se = &fx->e[si];
-			if (!se) { fxmap_free(&hi); fxmap_free(&sh); continue; }
-			FxMap sin = map_stroke(c, se, true), sout = map_stroke(c, se, false), saved = c->shape;
-			for (size_t i = 0; i < (size_t)c->w * c->h; i++) sin.v[i] = fclamp(sin.v[i] + sout.v[i], 0.0f, 1.0f);
-			c->shape = sin;
-			bevel_maps(c, e, &hi, &sh);
-			c->shape = saved;
-			fxmap_free(&sin);
-			fxmap_free(&sout);
+			FxMap band = fxmap_new(c->w, c->h, 0.0f);
+			bool any_stroke = false, any_out = false;
+			for (int si = fx->n - 1; si >= 0; si--) {
+				const FxEffect *se = &fx->e[si];
+				if (!se->enabled || se->kind != FX_STROKE) continue;
+				any_stroke = true;
+				float in_w, out_w; stroke_widths(se, &in_w, &out_w);
+				if (out_w > 0.0f) any_out = true;
+				FxMap sin = map_stroke(c, se, true, NULL), sout = map_stroke(c, se, false, NULL);
+				for (size_t i = 0; i < (size_t)c->w * c->h; i++)
+					band.v[i] = fmaxf(band.v[i], fclamp(sin.v[i] + sout.v[i], 0.0f, 1.0f));
+				fxmap_free(&sin); fxmap_free(&sout);
+			}
+			if (any_stroke) {
+				FxMap outline = fxmap_new(c->w, c->h, 0.0f), saved = c->shape;
+				for (size_t i = 0; i < (size_t)c->w * c->h; i++)
+					outline.v[i] = c->shape.v[i] > FX_EPS ? c->shape.v[i] : fmaxf(c->shape.v[i], band.v[i]);
+				FxEffect ib = *e; ib.bevel_style = FX_BEVEL_INNER;
+				c->shape = outline;
+				bevel_maps(c, &ib, &hi, &sh);
+				c->shape = saved;
+				for (size_t i = 0; i < (size_t)c->w * c->h; i++) { hi.v[i] *= band.v[i]; sh.v[i] *= band.v[i]; }
+				fxmap_free(&outline);
+				shades = any_out;
+			}
+			fxmap_free(&band);
 		} else {
 			bevel_maps(c, e, &hi, &sh);
 		}
 		int from = st->nover;
 		add_map(st, c, e, &hi, true, e->hi_rgb, NULL, (BlendMode)e->hi_blend, e->hi_opacity, "Bevel Highlight");
 		add_map(st, c, e, &sh, true, e->sh_rgb, NULL, (BlendMode)e->sh_blend, e->sh_opacity, "Bevel Shadow");
-		/* PhotoCraft: Emboss styles shade the composited layer, their maps cover inside and out */
-		for (int k = from; k < st->nover; k++)
-			st->over[k].shades_composite = e->bevel_style == FX_BEVEL_EMBOSS || e->bevel_style == FX_BEVEL_PILLOW || e->bevel_style == FX_BEVEL_STROKE;
+		for (int k = from; k < st->nover; k++) st->over[k].shades_composite = shades;
 		fxmap_free(&hi);
 		fxmap_free(&sh);
 	}

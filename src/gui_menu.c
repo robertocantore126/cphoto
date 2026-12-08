@@ -41,6 +41,7 @@ static Rect g_rect[MENU_LEVELS];
 static int g_aim_x[MENU_LEVELS];
 static int g_aim_y[MENU_LEVELS];
 static int g_aim_frames[MENU_LEVELS];
+static bool g_sub_open[MENU_LEVELS];
 static Rect g_titles[MENU_MAX_TITLES];
 static int g_ntitles;
 static MenuRow g_rows[MENU_LEVELS][MENU_MAX_ROWS];
@@ -183,6 +184,9 @@ static int level_rows(int level, MenuRow *rows) {
 static bool row_ok(App *a, const char *id) {
 	if (!id || !cmd_live(id)) return false;
 	const char *real = gui_alias(id);
+	if (app_persp_crop_blocks_menu(a, real)) return false;
+	if (!strcmp(real, "image.crop"))
+		return app_crop_pending(a) || app_persp_crop_has_quad(a) || cmd_enabled(&a->s, real);
 	const Command *c = cmd_find(real);
 	if (c) return cmd_enabled(&a->s, real);
 	if (!strcmp(real, "layer.style.blending")) return app_fx_can_style(&a->s);
@@ -204,13 +208,23 @@ static bool row_ok(App *a, const char *id) {
 	if (!strncmp(real, "view.", 5)) return a->s.doc != NULL;
 	if (!strcmp(real, "image.imageSize") || !strcmp(real, "image.canvasSize")) return a->s.doc != NULL;
 	if (!strcmp(real, "image.rotation.arbitrary") || !strcmp(real, "image.trim")) return a->s.doc != NULL;
-	if (!strncmp(real, "filter.", 7)) { /* a filter needs pixels: the layer, or its targeted mask */
-		bool base = !strcmp(real, "filter.gaussianBlur") || !strcmp(real, "filter.boxBlur") ||
-			!strcmp(real, "filter.unsharpMask") || !strcmp(real, "filter.addNoise");
-		(void)base;
+	if (!strcmp(real, "edit.freeTransform") || !strncmp(real, "edit.transform.", 15))
+		return engine_transform_can_start(&a->s, NULL, 0);
+	if (!strcmp(real, "select.selectAndMask")) return a->s.doc && a->s.doc->has_selection;
+	if (!strcmp(real, "layer.smartObjects.replaceContents") || !strcmp(real, "layer.smartObjects.exportContents")) {
+		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
+		return l && l->kind == LAYER_SMART;
+	}
+	if (!strcmp(real, "layer.smartFilter.blendingOptions")) {
+		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
+		return l && l->kind == LAYER_SMART && l->smart && l->smart->n_filters > 0;
+	}
+	if (!strncmp(real, "filter.", 7)) { /* a filter needs pixels: the layer, smart object, or targeted mask */
 		if (!strcmp(real, "filter.lastFilter") && !a->has_last_filter) return false;
 		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
-		return l && (l->kind == LAYER_RASTER || session_paints_mask(&a->s, l));
+		if (!l) return false;
+		if (!strcmp(real, "filter.liquify")) return l->kind == LAYER_RASTER || session_paints_mask(&a->s, l);
+		return l->kind == LAYER_RASTER || l->kind == LAYER_SMART || session_paints_mask(&a->s, l);
 	}
 	return true;
 }
@@ -246,14 +260,14 @@ static bool menu_checked(App *a, const char *id) {
 	if (!strcmp(real, "window.properties")) return a->show_props && a->props_tab == 0;
 	if (!strcmp(real, "window.adjustments")) return a->show_props && a->props_tab == 1;
 	if (!strcmp(real, "window.character") || !strcmp(real, "window.navigator") || !strcmp(real, "window.brushes")) return true;
-	return false;
+	return app_extra_menu_checked(a, real);
 }
 
 /* ---------------- geometry and drawing ---------------- */
 
 static int popup_height(Ui *u, const MenuRow *rows, int n) {
 	int h = S(u, 8);
-	for (int i = 0; i < n; i++) h += row_h(u) + (rows[i].sep ? row_sep_h(u) : 0);
+	for (int i = 0; i < n; i++) h += rows[i].sep ? row_sep_h(u) : row_h(u);
 	return h;
 }
 
@@ -272,8 +286,7 @@ static int popup_width(Ui *u, const MenuRow *rows, int n) {
 /* Top of row `idx` inside a popup of `n` rows, in popup coordinates (before the scroll). */
 static int row_y(Ui *u, const MenuRow *rows, int idx) {
 	int y = S(u, 4);
-	for (int i = 0; i < idx && i < MENU_MAX_ROWS; i++) y += row_h(u) + (rows[i].sep ? row_sep_h(u) : 0);
-	if (idx >= 0 && idx < MENU_MAX_ROWS && rows[idx].sep) y += row_sep_h(u);
+	for (int i = 0; i < idx && i < MENU_MAX_ROWS; i++) y += rows[i].sep ? row_sep_h(u) : row_h(u);
 	return y;
 }
 
@@ -332,15 +345,20 @@ static Rect place_popup(App *a, int level, Rect parent, Rect parent_row, int w, 
 	if (level == 0) {
 		r = rect_xywh(parent.x0, a->menu_bar.y1, w, h);
 	} else {
-		int x = parent.x1;
-		if (x + w > u->fb.w - S(u, 4)) x = parent.x0 - w;
+		int x = parent.x1 - S(u, 2);
+		if (x + w > u->fb.w - S(u, 4)) x = parent.x0 - w + S(u, 2);
 		r = rect_xywh(x, parent_row.y0 - S(u, 4), w, h);
 	}
 	if (r.x0 < S(u, 4)) r.x0 = S(u, 4);
 	if (r.x0 + w > u->fb.w - S(u, 4)) r.x0 = u->fb.w - S(u, 4) - w;
 	r.x1 = r.x0 + w;
+	if (level > 0 && r.y0 + h > u->fb.h - S(u, 4))
+		r.y0 = imax(S(u, 4), u->fb.h - h - S(u, 4));
 	int vis = imin(h, u->fb.h - r.y0 - S(u, 4));
-	if (vis < S(u, 80)) { r.y0 = imax(S(u, 4), u->fb.h - h - S(u, 4)); vis = imin(h, u->fb.h - r.y0 - S(u, 4)); }
+	if (level == 0 && vis < S(u, 80)) {
+		r.y0 = imax(S(u, 4), u->fb.h - h - S(u, 4));
+		vis = imin(h, u->fb.h - r.y0 - S(u, 4));
+	}
 	r.y1 = r.y0 + imax(S(u, 60), vis);
 	return r;
 }
@@ -362,6 +380,8 @@ static void clear_from(int start) {
 		g_scroll[i] = 0;
 		g_rect[i] = rect_make(0, 0, 0, 0);
 		g_aim_frames[i] = 0;
+		g_sub_open[i] = false;
+		g_key[i][0] = 0;
 	}
 }
 
@@ -380,7 +400,7 @@ static void run_row(App *a, const MenuRow *r) {
 static bool point_aim_tri(Ui *u, int ax, int ay, Rect to, int mx, int my) {
 	/* Triangle from last cursor position inside parent row to the open submenu's near edge. */
 	if (rect_is_empty(to)) return false;
-	int pad = S(u, 4);
+	int pad = S(u, 8);
 	if (to.x0 >= ax) {
 		if (mx <= ax || mx >= to.x0) return false;
 		float f = (float)(mx - ax) / (float)imax(1, to.x0 - ax);
@@ -439,9 +459,10 @@ static void menu_overlay(App *a) {
 			g_aim_x[level] = u->mx;
 			g_aim_y[level] = u->my;
 			g_aim_frames[level] = 0;
+			if (g_rows[level][hov].sub) g_sub_open[level] = true;
 		}
 		bool aiming = (level + 1 < MENU_LEVELS && g_sel[level] >= 0 && g_rows[level][g_sel[level]].sub &&
-			g_aim_frames[level] < 18 &&
+			g_aim_frames[level] < 45 &&
 			point_aim_tri(u, g_aim_x[level], g_aim_y[level], g_rect[level + 1], u->mx, u->my));
 		if (aiming) g_aim_frames[level]++;
 		if (hov >= 0 && hov != g_sel[level] && (!aiming || pressed_here)) {
@@ -450,6 +471,7 @@ static void menu_overlay(App *a) {
 			g_aim_y[level] = u->my;
 			g_aim_frames[level] = 0;
 			clear_from(level + 1);
+			g_sub_open[level] = g_rows[level][hov].sub != NULL;
 		}
 		draw_popup(a, r, g_rows[level], n, g_sel[level], g_scroll[level], key);
 		if (g_scroll[level] > 0)
@@ -463,6 +485,7 @@ static void menu_overlay(App *a) {
 		if (pressed_here) {
 			u->press_consumed = true;
 			if (row && row->sub) {
+				g_sub_open[level] = true;
 				if (level + 1 < MENU_LEVELS) g_sel[level + 1] = 0;
 			} else {
 				if (row) run_row(a, row);
@@ -471,11 +494,12 @@ static void menu_overlay(App *a) {
 			}
 		}
 		if (!row || !row->sub) {
+			g_sub_open[level] = false;
 			clear_from(level + 1);
 			return;
 		}
 		if (level + 1 >= MENU_LEVELS) return;
-		bool child_active = (g_sel[level + 1] >= 0) ||
+		bool child_active = g_sub_open[level] || (g_sel[level + 1] >= 0) ||
 			(!rect_is_empty(g_rect[level + 1]) && rect_contains(g_rect[level + 1], u->mx, u->my)) ||
 			aiming || (hov == g_sel[level]);
 		if (child_active) {
@@ -559,17 +583,19 @@ bool gui_menu_key(App *a, int vk, int mods) {
 			strstr(g_key[i], g_rows[i - 1][g_sel[i - 1]].sub)) deepest = i;
 	if (vk == VK_ESCAPE) {
 		clear_from(deepest);
-		if (deepest == 0) close_all();
+		if (deepest > 0) g_sub_open[deepest - 1] = false;
+		else close_all();
 		return true;
 	}
 	if (vk == VK_LEFT) {
-		if (deepest > 0) clear_from(deepest);
+		if (deepest > 0) { clear_from(deepest); g_sub_open[deepest - 1] = false; }
 		else { g_open = (g_open + NTITLES - 1) % NTITLES; clear_from(0); }
 		return true;
 	}
 	if (vk == VK_RIGHT) {
 		MenuRow *row = g_sel[deepest] >= 0 ? &g_rows[deepest][g_sel[deepest]] : NULL;
 		if (row && row->sub && deepest + 1 < MENU_LEVELS) {
+			g_sub_open[deepest] = true;
 			g_sel[deepest + 1] = 0;
 		} else {
 			g_open = (g_open + 1) % NTITLES;
@@ -583,7 +609,12 @@ bool gui_menu_key(App *a, int vk, int mods) {
 		for (int step = 0; step < n; step++) {
 			from = (from + dir + n) % n;
 			const char *key = deepest == 0 ? MENU_TITLES[g_open] : g_key[deepest];
-			if (row_enabled(a, &g_rows[deepest][from], key)) { g_sel[deepest] = from; return true; }
+			if (row_enabled(a, &g_rows[deepest][from], key)) {
+				g_sel[deepest] = from;
+				g_sub_open[deepest] = false;
+				clear_from(deepest + 1);
+				return true;
+			}
 		}
 		return true;
 	}
@@ -594,6 +625,7 @@ bool gui_menu_key(App *a, int vk, int mods) {
 		if (g_sel[deepest] < 0) return true;
 		MenuRow *row = &g_rows[deepest][g_sel[deepest]];
 		if (row->sub && deepest + 1 < MENU_LEVELS) {
+			g_sub_open[deepest] = true;
 			g_sel[deepest + 1] = 0;
 		} else {
 			run_row(a, row);

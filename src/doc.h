@@ -29,7 +29,7 @@ typedef enum {
 typedef enum { FX_STROKE_OUTSIDE, FX_STROKE_INSIDE, FX_STROKE_CENTER } FxStrokePos;
 typedef enum { FX_BEVEL_INNER, FX_BEVEL_OUTER, FX_BEVEL_EMBOSS, FX_BEVEL_PILLOW, FX_BEVEL_STROKE } FxBevelStyle;
 typedef enum { FX_TECH_SMOOTH, FX_TECH_CHISEL_HARD, FX_TECH_CHISEL_SOFT } FxBevelTech;
-typedef enum { FX_GRAD_LINEAR, FX_GRAD_RADIAL, FX_GRAD_ANGLE, FX_GRAD_REFLECTED, FX_GRAD_DIAMOND } FxGradStyle;
+typedef enum { FX_GRAD_LINEAR, FX_GRAD_RADIAL, FX_GRAD_ANGLE, FX_GRAD_REFLECTED, FX_GRAD_DIAMOND, FX_GRAD_SHAPE_BURST } FxGradStyle;
 
 #define FX_MAX_EFFECTS 16
 #define FX_MAX_STOPS 8
@@ -50,7 +50,10 @@ typedef struct {
 #define SMART_PARAM_BYTES 384
 
 typedef struct {
-	int n; float in[FX_MAX_POINTS], out[FX_MAX_POINTS];
+	int n;
+	float in[FX_MAX_POINTS], out[FX_MAX_POINTS];
+	uint8_t corner[FX_MAX_POINTS]; /* 1 = sharp corner (PSD Cnty=false) */
+	char name[32];                 /* preset name, e.g. "Gaussian", "Ring" */
 } FxContour;
 
 typedef struct {
@@ -231,6 +234,8 @@ typedef struct {
 	char tex_id[FX_PAT_ID];
 	bool tex_link;
 	float tex_phase[2];
+	bool knocks_out;    /* Drop Shadow: Layer Knocks Out Drop Shadow (PSD layerConceals) */
+	bool anti_alias;    /* Shadow / Glow / Satin: Anti-aliased contour (PSD AntA) */
 } FxEffect;
 
 typedef struct {
@@ -249,6 +254,7 @@ typedef struct {
 	bool shades_composite; /* Emboss / Pillow Emboss: shades the composited layer, in and out of its shape */
 	bool is_solid;      /* pixels holds 1-channel PF_GRAY8 coverage; colour is solid_rgb */
 	bool no_pixels;     /* Color Overlay on Normal layer: no tiles allocated, uses solid_rgb over shape */
+	bool in_interior_group; /* Overlays, Satin, Inner Glow (affected by blend_interior + fill) */
 	float solid_rgb[3];
 } FxPlane;
 

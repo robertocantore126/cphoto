@@ -44,6 +44,19 @@ void compose_group_content(const Document *d, const Layer *g, Rect r, float *out
 void compose_group_apply_fx(const Layer *l, Rect r, int w, int h, int shift, float *out, float *grp,
 	const float *knock_shallow, const float *knock_deep, bool masked, float *cov,
 	bool clipped, float *base_alpha, bool *base_loaded);
+void compose_fx_iso_pass(const FxStack *st, Rect lr, int w, int h, Rect r, float *dst, float *pl, const float *shape, bool want_grp, bool grp_filter);
+static inline bool compose_fx_blends_inside(const FxStack *st) {
+	if (!st) return false;
+	for (int k = 0; k < st->nover; k++)
+		if (!st->over[k].shades_composite && st->over[k].blend != BLEND_NORMAL) return true;
+	return false;
+}
+static inline bool compose_fx_use_isolated(const Layer *l) {
+	if (!l || !l->fx_stack || l->fx_stack->nover == 0 || l->mask_hides_fx || l->knockout != 0) return false;
+	if (l->blend_interior) return l->blend != BLEND_PASS_THROUGH && l->blend != BLEND_DISSOLVE;
+	return (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) &&
+		!(l->fill_opacity < 1.0f && compose_fx_blends_inside(l->fx_stack));
+}
 void compose_make_doc_preview(const Document *d, int shift, int pw, int ph, uint8_t *out_rgba);
 /* Skipping layers hidden under an opaque Normal layer at 100% (on by default). Off only for the
  * differential gate that compares both paths. */

@@ -80,18 +80,21 @@ static bool color_of(PsdBytes d, const char *key, float rgb[3]) {
 	return false;
 }
 
-/* A contour (class ShpC): its curve's (input, output) points in 0..255, kept as a piecewise-linear
- * profile. Photoshop's spline smoothing between the points is not reproduced yet. */
+/* A contour (class ShpC): its curve points in 0..255, optional sharp-corner flags (Cnty=false),
+ * and preset name (e.g. "Gaussian", "Ring"). */
 static void contour_of(PsdBytes d, const char *key, FxContour *c) {
 	PsdBytes obj, items[FX_MAX_POINTS];
-	c->n = 0;
+	memset(c, 0, sizeof *c);
 	if (!psd_desc_object(d, key, &obj)) return;
+	psd_desc_text(obj, "Nm  ", c->name, sizeof c->name);
 	int n = psd_desc_list(obj, "Crv ", items, FX_MAX_POINTS);
 	for (int i = 0; i < n && i < FX_MAX_POINTS; i++) {
 		double in, out;
+		bool cnty = true;
 		if (!psd_desc_number(items[i], "Hrzn", &in) || !psd_desc_number(items[i], "Vrtc", &out)) continue;
 		c->in[c->n] = fclamp((float)in / 255.0f, 0.0f, 1.0f);
 		c->out[c->n] = fclamp((float)out / 255.0f, 0.0f, 1.0f);
+		if (psd_desc_bool(items[i], "Cnty", &cnty) && !cnty) c->corner[c->n] = 1;
 		c->n++;
 	}
 }
@@ -134,7 +137,8 @@ static void gradient_of(PsdBytes d, FxGradient *g) {
 	}
 	const char *style = enum_key(d, "Type", "Lnr ", buf, sizeof buf);
 	g->style = !memcmp(style, "Rdl", 3) ? FX_GRAD_RADIAL : !memcmp(style, "Ang", 3) ? FX_GRAD_ANGLE
-		: !memcmp(style, "Rfl", 3) ? FX_GRAD_REFLECTED : !memcmp(style, "Dmnd", 4) ? FX_GRAD_DIAMOND : FX_GRAD_LINEAR;
+		: !memcmp(style, "Rfl", 3) ? FX_GRAD_REFLECTED : !memcmp(style, "Dmnd", 4) ? FX_GRAD_DIAMOND
+		: !memcmp(style, "ShpB", 4) ? FX_GRAD_SHAPE_BURST : FX_GRAD_LINEAR;
 	g->angle = num(d, "Angl", 90.0f);
 	g->scale = fclamp(num(d, "Scl ", 100.0f) / 100.0f, 0.01f, 10.0f);
 	g->reverse = flag(d, "Rvrs", false);
@@ -156,18 +160,22 @@ static void shadow_of(PsdBytes d, bool inner, FxEffect *e) {
 	e->spread = fclamp(num(d, "Ckmt", 0.0f) / 100.0f, 0.0f, 1.0f);
 	e->size = fmaxf(num(d, "blur", 5.0f), 0.0f);
 	e->noise = fclamp(num(d, "Nose", 0.0f) / 100.0f, 0.0f, 1.0f);
+	e->knocks_out = inner ? false : flag(d, "layerConceals", true);
+	e->anti_alias = flag(d, "AntA", false);
 	contour_of(d, "TrnS", &e->contour);
 }
 
-/* A glow painted with a gradient is not drawn yet: its strength is the gradient's own parameter,
- * not a colour, and it is reported instead of shown wrong. */
 static bool glow_of(PsdBytes d, bool inner, FxEffect *e) {
 	char buf[64];
 	PsdBytes grad;
 	e->kind = inner ? FX_INNER_GLOW : FX_OUTER_GLOW;
 	common_of(d, BLEND_SCREEN, 0.75f, e);
-	if (psd_desc_object(d, "Grad", &grad)) return false;
-	color_of(d, "Clr ", e->rgb);
+	if (psd_desc_object(d, "Grad", &grad)) {
+		e->has_grad = true;
+		gradient_of(d, &e->grad);
+	} else {
+		color_of(d, "Clr ", e->rgb);
+	}
 	e->from_center = inner && !memcmp(enum_key(d, "glwS", "SrcE", buf, sizeof buf), "SrcC", 4);
 	e->precise = !memcmp(enum_key(d, "GlwT", "SfBL", buf, sizeof buf), "PrBL", 4);
 	e->spread = fclamp(num(d, "Ckmt", 0.0f) / 100.0f, 0.0f, 1.0f);
@@ -175,6 +183,7 @@ static bool glow_of(PsdBytes d, bool inner, FxEffect *e) {
 	e->range = fclamp(num(d, "Inpr", 50.0f) / 100.0f, 0.01f, 1.0f);
 	e->noise = fclamp(num(d, "Nose", 0.0f) / 100.0f, 0.0f, 1.0f);
 	e->jitter = fclamp(num(d, "ShdN", 0.0f) / 100.0f, 0.0f, 1.0f);
+	e->anti_alias = flag(d, "AntA", false);
 	contour_of(d, "TrnS", &e->contour);
 	return true;
 }
@@ -200,13 +209,13 @@ static void pattern_place(PsdBytes d, bool *link, float phase[2]) {
 
 /* false for a pattern stroke when patterns are switched off (CPHOTO_PATTERN_OVERLAY=0). */
 static bool stroke_of(PsdBytes d, FxEffect *e) {
-	char buf[64];
-	const char *paint = enum_key(d, "PntT", "SClr", buf, sizeof buf);
+	char pbuf[64], sbuf[64];
+	const char *paint = enum_key(d, "PntT", "SClr", pbuf, sizeof pbuf);
 	const char *styl;
 	e->kind = FX_STROKE;
 	common_of(d, BLEND_NORMAL, 1.0f, e);
 	e->size = fmaxf(num(d, "Sz  ", 3.0f), 0.0f);
-	styl = enum_key(d, "Styl", "OutF", buf, sizeof buf);
+	styl = enum_key(d, "Styl", "OutF", sbuf, sizeof sbuf);
 	e->stroke_pos = !memcmp(styl, "Ins", 3) ? FX_STROKE_INSIDE : !memcmp(styl, "Ctr", 3) ? FX_STROKE_CENTER : FX_STROKE_OUTSIDE;
 	if (!memcmp(paint, "GrFl", 4)) {
 		e->has_grad = true;
@@ -254,6 +263,7 @@ static void satin_of(PsdBytes d, FxEffect *e) {
 	e->distance = num(d, "Dstn", 11.0f);
 	e->size = fmaxf(num(d, "blur", 14.0f), 0.0f);
 	e->invert = flag(d, "Invr", false);
+	e->anti_alias = flag(d, "AntA", false);
 	contour_of(d, "MpgS", &e->contour);
 }
 
@@ -414,6 +424,7 @@ static bool legacy_one(const uint8_t *d, uint32_t len, const char *key, Fx *fx, 
 	e.enabled = true;
 	if (shadow) {
 		e.kind = key[0] == 'd' ? FX_DROP_SHADOW : FX_INNER_SHADOW;
+		e.knocks_out = e.kind == FX_DROP_SHADOW;
 		e.size = be_fixed(d + 4);
 		e.angle = be_fixed(d + 12);
 		e.distance = be_fixed(d + 16);
@@ -506,6 +517,7 @@ FxEffect fx_effect_default(FxKind kind) {
 		e.spread = 0.14f;
 		e.size = 33.0f;
 		e.use_global_light = true;
+		e.knocks_out = true;
 		break;
 	case FX_INNER_SHADOW:
 		e.blend = BLEND_MULTIPLY;
@@ -540,9 +552,12 @@ FxEffect fx_effect_default(FxKind kind) {
 		e.grad.nc = 2;
 		e.grad.cat[0] = 0.0f; e.grad.cat[1] = 1.0f;
 		e.grad.crgb[1][0] = e.grad.crgb[1][1] = e.grad.crgb[1][2] = 1.0f;
+		e.grad.cmid[0] = 0.5f;
 		e.grad.na = 2;
 		e.grad.aat[0] = 0.0f; e.grad.aat[1] = 1.0f;
 		e.grad.aalpha[0] = e.grad.aalpha[1] = 1.0f;
+		e.grad.amid[0] = 0.5f;
+		e.grad.smoothness = 1.0f;
 		e.grad.style = FX_GRAD_LINEAR;
 		e.grad.angle = 90.0f;
 		e.grad.scale = 1.0f;
