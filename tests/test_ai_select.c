@@ -88,6 +88,22 @@ int main(void) {
 	check(sel_at(d2, 64, 64) == 0.0f, "two-part box leaves gap between parts unselected");
 	doc_free(d2);
 
+	/* Hollow ring on white background: ring must be selected and interior white hole excluded. */
+	Document *d3 = doc_new(128, 128, MODE_RGB, SAMPLE_U8, NULL, "hollow-ring");
+	Layer *l3 = doc_active_mut(d3);
+	for (int y = 0; y < 128; y++) {
+		for (int x = 0; x < 128; x++) {
+			float r2 = (float)((x - 64) * (x - 64) + (y - 64) * (y - 64));
+			float v = (r2 <= 36.0f * 36.0f && r2 >= 18.0f * 18.0f) ? 0.08f : 1.0f;
+			float c[4] = { v, v, v, 1.0f };
+			surface_write_pixel(&l3->pixels, x, y, c);
+		}
+	}
+	op_object_select_box(d3, rect_make(20, 20, 108, 108), SEL_NEW, true);
+	check(sel_at(d3, 64, 37) > 0.99f, "hollow ring selects dark ring wall");
+	check(sel_at(d3, 64, 64) == 0.0f, "hollow ring excludes empty white interior hole");
+	doc_free(d3);
+
 	doc_free(d);
 	printf("test_ai_select: %s\n", g_fail ? "FAIL" : "OK");
 	return g_fail ? 1 : 0;

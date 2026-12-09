@@ -95,18 +95,25 @@ int cache_slice_bands_run(CompCache *c, const Document *d, const int *list, int 
 typedef struct { CompCache *c; int k; Rect r; } MipJob;
 
 static void mip_rows(void *ctx, int i) {
-	MipJob *j = ctx;
-	CompCache *c = j->c;
-	int k = j->k;
-	int y = j->r.y0 + i;
+	MipJob *j = ctx; CompCache *c = j->c; int k = j->k;
+	int y = j->r.y0 + i, sw = c->lw[k - 1], sh = c->lh[k - 1];
 	const uint8_t *src = c->lvl[k - 1];
-	int sw = c->lw[k - 1], sh = c->lh[k - 1];
 	uint8_t *o = c->lvl[k] + ((size_t)y * c->lw[k] + j->r.x0) * 4;
-	int y0 = imin(2 * y, sh - 1), y1 = imin(2 * y + 1, sh - 1);
-	for (int x = j->r.x0; x < j->r.x1; x++, o += 4) {
+	const uint8_t *r0 = src + (size_t)imin(2 * y, sh - 1) * sw * 4;
+	const uint8_t *r1 = src + (size_t)imin(2 * y + 1, sh - 1) * sw * 4;
+	int x_fast = imin(j->r.x1, sw / 2);
+	int x = j->r.x0;
+	const uint8_t *p0 = r0 + (size_t)x * 8, *p1 = r1 + (size_t)x * 8;
+	for (; x < x_fast; x++, o += 4, p0 += 8, p1 += 8) {
+		o[0] = (uint8_t)((p0[0] + p0[4] + p1[0] + p1[4] + 2) >> 2);
+		o[1] = (uint8_t)((p0[1] + p0[5] + p1[1] + p1[5] + 2) >> 2);
+		o[2] = (uint8_t)((p0[2] + p0[6] + p1[2] + p1[6] + 2) >> 2);
+		o[3] = (uint8_t)((p0[3] + p0[7] + p1[3] + p1[7] + 2) >> 2);
+	}
+	for (; x < j->r.x1; x++, o += 4) {
 		int x0 = imin(2 * x, sw - 1), x1 = imin(2 * x + 1, sw - 1);
-		const uint8_t *a = src + ((size_t)y0 * sw + x0) * 4, *b = src + ((size_t)y0 * sw + x1) * 4;
-		const uint8_t *cc = src + ((size_t)y1 * sw + x0) * 4, *d = src + ((size_t)y1 * sw + x1) * 4;
+		const uint8_t *a = r0 + (size_t)x0 * 4, *b = r0 + (size_t)x1 * 4;
+		const uint8_t *cc = r1 + (size_t)x0 * 4, *d = r1 + (size_t)x1 * 4;
 		for (int ch = 0; ch < 4; ch++) o[ch] = (uint8_t)((a[ch] + b[ch] + cc[ch] + d[ch] + 2) >> 2);
 	}
 }
@@ -131,7 +138,9 @@ void cache_refresh_mips_to(CompCache *c, int L, Rect changed, int top) {
 			continue;
 		}
 		MipJob mj = { c, k, r };
-		par_for(rect_h(r), mip_rows, &mj);
+		int rh = rect_h(r);
+		if (rh < 32 || (int64_t)rect_w(r) * rh < 16384) { for (int y = 0; y < rh; y++) mip_rows(&mj, y); }
+		else par_for(rh, mip_rows, &mj);
 		PC_COUNT(C_MIP_TILES, ((int64_t)rect_w(r) * rect_h(r) + TILE_SIZE * TILE_SIZE - 1) / (TILE_SIZE * TILE_SIZE));
 	}
 	PC_ZONE_END_ID(mip);

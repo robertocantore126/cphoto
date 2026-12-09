@@ -22,7 +22,7 @@ typedef struct {
 	Rect src;
 	Surface base;          /* what stays where the layer was: nothing, or the unselected rest */
 	Surface saved_px, saved_mask;
-	bool saved_has_mask, saved_fx_on;
+	bool saved_has_mask, saved_fx_on, is_group;
 	int sox, soy;
 } TfpLayer;
 
@@ -101,6 +101,15 @@ bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
 		t->idx = idx[i];
 		lo = imin(lo, idx[i]);
 		hi = imax(hi, idx[i]);
+		if (l->kind == LAYER_GROUP) {
+			t->is_group = true;
+			t->saved_px = l->pixels;
+			t->saved_mask = l->mask;
+			t->saved_has_mask = l->has_mask;
+			t->saved_fx_on = l->fx && l->fx->on;
+			t->sox = l->ox; t->soy = l->oy;
+			continue;
+		}
 		const Layer *mask = l->has_mask && l->mask_enabled ? l : NULL;
 		if (use_sel && l->kind == LAYER_RASTER) { /* the selected pixels move, the rest stays */
 			Surface lifted, rest;
@@ -232,6 +241,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	float *buf = need > 0 ? g.buf : NULL;
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
+		if (t->is_group) continue;
 		Layer *l = doc_layer_mut(d, t->idx);
 		bool has_base = t->base.count > 0 || t->base.def[pf_channels(t->base.fmt) - 1] > 0.0f;
 		if (!has_base && buf && l->pixels.slots && l->pixels.slot_refs && *l->pixels.slot_refs == 1) {
@@ -241,12 +251,29 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 			surface_clone(&l->pixels, &t->base);
 		}
 		if (!buf) continue;
-		if (has_base) surface_read_rgba_step(&t->base, gx0, gy0, gw, gh, step, buf);
-		else memset(buf, 0, need * sizeof(float));
-		TfpWarpJob job = { t, buf, gx0, gy0, gw, step, fmax(rect_w(t->src), 1), fmax(rect_h(t->src), 1), front, inv, has_base };
-		par_for(gh, tfp_warp_row, &job);
-		if (has_base) surface_write_rgba_step(&l->pixels, gx0, gy0, gw, gh, step, buf);
-		else surface_write_rgba_step_sparse(&l->pixels, gx0, gy0, gw, gh, step, buf);
+		/* Tighten destination rect to this layer's own transformed source bounds (huge win for many layers). */
+		Rect lbb = bb;
+		if (g.n > 1 && !has_base && !rect_is_empty(t->src)) {
+			double lx0 = 1e18, ly0 = 1e18, lx1 = -1e18, ly1 = -1e18;
+			double cs[4][2] = { { t->src.x0, t->src.y0 }, { t->src.x1, t->src.y0 }, { t->src.x1, t->src.y1 }, { t->src.x0, t->src.y1 } };
+			for (int c_i = 0; c_i < 4; c_i++) {
+				double wx, wy;
+				homography_apply(&h, cs[c_i][0], cs[c_i][1], &wx, &wy);
+				lx0 = fmin(lx0, wx); ly0 = fmin(ly0, wy); lx1 = fmax(lx1, wx); ly1 = fmax(ly1, wy);
+			}
+			lbb = rect_isect(rect_make((int)floor(lx0) - 2, (int)floor(ly0) - 2, (int)ceil(lx1) + 2, (int)ceil(ly1) + 2), bb);
+		}
+		int lgx0 = ((lbb.x0 + step - 1) / step) * step, lgy0 = ((lbb.y0 + step - 1) / step) * step;
+		int lgw = lbb.x1 > lgx0 ? (lbb.x1 - 1 - lgx0) / step + 1 : 0;
+		int lgh = lbb.y1 > lgy0 ? (lbb.y1 - 1 - lgy0) / step + 1 : 0;
+		if (lgw <= 0 || lgh <= 0) continue;
+		size_t lneed = (size_t)lgw * lgh * 4;
+		if (has_base) surface_read_rgba_step(&t->base, lgx0, lgy0, lgw, lgh, step, buf);
+		else memset(buf, 0, lneed * sizeof(float));
+		TfpWarpJob job = { t, buf, lgx0, lgy0, lgw, step, fmax(rect_w(t->src), 1), fmax(rect_h(t->src), 1), front, inv, has_base };
+		par_for(lgh, tfp_warp_row, &job);
+		if (has_base) surface_write_rgba_step(&l->pixels, lgx0, lgy0, lgw, lgh, step, buf);
+		else surface_write_rgba_step_sparse(&l->pixels, lgx0, lgy0, lgw, lgh, step, buf);
 	}
 	session_invalidate(s, rect_union(g.last, bb));
 	g.last = bb;
@@ -260,7 +287,7 @@ void tf_preview_end(App *a) {
 	Rect area = g.last;
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
-		if (d && t->idx < d->nlayers) {
+		if (!t->is_group && d && t->idx < d->nlayers) {
 			Layer *l = doc_layer_mut(d, t->idx);
 			surface_free(&l->pixels);
 			l->pixels = t->saved_px;
@@ -292,7 +319,7 @@ void tf_preview_swap_saved(App *a, bool to_saved) {
 	(void)to_saved;
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
-		if (t->idx < 0 || t->idx >= d->nlayers) continue;
+		if (t->is_group || t->idx < 0 || t->idx >= d->nlayers) continue;
 		Layer *l = doc_layer_mut(d, t->idx);
 		Surface spx = l->pixels; l->pixels = t->saved_px; t->saved_px = spx;
 		Surface sm = l->mask; l->mask = t->saved_mask; t->saved_mask = sm;

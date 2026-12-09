@@ -374,7 +374,8 @@ void spill_frame_begin(void) { plat_inc(&g_spill_frame); }
 const uint8_t *tile_pin(Tile *t) {
 	for (;;) {
 		if (!t->referenced) t->referenced = 1;
-		t->frame_gen = (uint32_t)g_spill_frame;
+		uint32_t fg = (uint32_t)g_spill_frame;
+		if (t->frame_gen != fg) t->frame_gen = fg;
 		plat_rw_shared(&t->lock);
 		uint8_t *d = t->data;
 		if (d) return d;
@@ -395,7 +396,8 @@ void tile_unpin(Tile *t) { plat_rw_shared_done(&t->lock); }
 
 uint8_t *tile_pin_mut(Tile *t) {
 	if (!t->referenced) t->referenced = 1;
-	t->frame_gen = (uint32_t)g_spill_frame;
+	uint32_t fg = (uint32_t)g_spill_frame;
+	if (t->frame_gen != fg) t->frame_gen = fg;
 	plat_rw_exclusive(&t->lock);
 	bool was_spilled = !t->data;
 	if (was_spilled) {

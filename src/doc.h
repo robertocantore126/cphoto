@@ -278,6 +278,8 @@ typedef struct LayerLazy {
 	void (*decode)(Layer *l, void *ctx);
 	void (*free_ctx)(void *ctx);
 	void *ctx;
+	Rect bounds;
+	bool has_bounds;
 } LayerLazy;
 
 struct Layer {

@@ -56,13 +56,14 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
 	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g);
 	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
-	int64_t ws_need = (int64_t)(n * 8 * sizeof(float) + m * (d->has_selection ? 5 : 4) * sizeof(float));
+	bool direct_out = !d->has_selection && g.x0 == r.x0 && g.y0 == r.y0 && g.x1 == r.x1 && g.y1 == r.y1;
+	int64_t ws_need = (int64_t)(n * 8 * sizeof(float) + (direct_out ? 0 : m * (d->has_selection ? 5 : 4) * sizeof(float)));
 	if (!spill_reserve_op(ws_need, err, err_cap)) return false;
 	float *in = xmalloc_try(n * 4 * sizeof(float));
 	float *out = xmalloc_try(n * 4 * sizeof(float));
-	float *write_buf = xmalloc_try(m * 4 * sizeof(float));
+	float *write_buf = direct_out ? NULL : xmalloc_try(m * 4 * sizeof(float));
 	float *sel = d->has_selection ? xmalloc_try(m * sizeof(float)) : NULL;
-	if (!in || !out || !write_buf || (d->has_selection && !sel)) {
+	if (!in || !out || (!direct_out && !write_buf) || (d->has_selection && !sel)) {
 		xfree(in); xfree(out); xfree(write_buf); xfree(sel);
 		spill_release(ws_need);
 		if (err && err_cap > 0) snprintf(err, err_cap, "Not enough memory to apply the filter to an area this large.");
@@ -72,18 +73,24 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 	if (sel) surface_read_mask_region(&d->selection, r, sel);
 	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
 	filter_ex_apply(&p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
-	size_t rw = (size_t)rect_w(r);
-	for (int y = 0; y < rect_h(r); y++) {
-		for (int x = 0; x < rect_w(r); x++) {
-			size_t si = ((size_t)(fp.ry + y) * (size_t)fp.w + (size_t)(fp.rx + x)) * 4;
-			size_t di = ((size_t)y * rw + (size_t)x) * 4;
-			float cov = sel ? sel[(size_t)y * rw + (size_t)x] : 1.0f;
-			for (int c = 0; c < 3; c++) write_buf[di + c] = in[si + c] + (out[si + c] - in[si + c]) * cov;
-			write_buf[di + 3] = (k == FILTER_CLOUDS || k == FILTER_FIBERS) ? out[si + 3] : in[si + 3];
-			if (sel) write_buf[di + 3] = in[si + 3] + (write_buf[di + 3] - in[si + 3]) * cov;
+	if (direct_out) {
+		if (k != FILTER_CLOUDS && k != FILTER_FIBERS)
+			for (size_t i = 0; i < n; i++) out[i * 4 + 3] = in[i * 4 + 3];
+		surface_write_rgba_region(sf, r, out);
+	} else {
+		size_t rw = (size_t)rect_w(r);
+		for (int y = 0; y < rect_h(r); y++) {
+			for (int x = 0; x < rect_w(r); x++) {
+				size_t si = ((size_t)(fp.ry + y) * (size_t)fp.w + (size_t)(fp.rx + x)) * 4;
+				size_t di = ((size_t)y * rw + (size_t)x) * 4;
+				float cov = sel ? sel[(size_t)y * rw + (size_t)x] : 1.0f;
+				for (int c = 0; c < 3; c++) write_buf[di + c] = in[si + c] + (out[si + c] - in[si + c]) * cov;
+				write_buf[di + 3] = (k == FILTER_CLOUDS || k == FILTER_FIBERS) ? out[si + 3] : in[si + 3];
+				if (sel) write_buf[di + 3] = in[si + 3] + (write_buf[di + 3] - in[si + 3]) * cov;
+			}
 		}
+		surface_write_rgba_region(sf, r, write_buf);
 	}
-	surface_write_rgba_region(sf, r, write_buf);
 	surface_prune(sf);
 	session_invalidate(s, r);
 	session_refresh_layer_fx(s, l);

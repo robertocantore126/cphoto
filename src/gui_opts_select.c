@@ -57,7 +57,10 @@ void gui_opts_select(App *a, Rect bar) {
 		app_command(a, "select.subject");
 	x += S(u, 122);
 	if (s->doc && s->doc->has_selection) {
-		if (ui_text_button(u, uid("opt.desel", 0), rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 90), S(u, 26)), "Deselect", false, true))
+		if (ui_text_button(u, uid("opt.vec", 0), rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 118), S(u, 26)), "To Vector Shape", false, true))
+			app_command(a, "select.convertToShape");
+		x += S(u, 124);
+		if (ui_text_button(u, uid("opt.desel", 0), rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 84), S(u, 26)), "Deselect", false, true))
 			app_command(a, "select.deselect");
 	}
 }

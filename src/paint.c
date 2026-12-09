@@ -199,12 +199,14 @@ static void dab_rows_worker(void *ctx, int band) {
 				v = 0;
 				for (int sy = 0; sy < 4; sy++) for (int sx = 0; sx < 4; sx++) {
 					float ddx = dx + SUBPIXEL[sx], ddy = dy + SUBPIXEL[sy];
-					float dist = j->ellip ? hypotf(ddx * j->ca - ddy * j->sa, (ddx * j->sa + ddy * j->ca) * j->inv_rnd) : sqrtf(ddx * ddx + ddy * ddy);
-					v += profile_coverage(j->prof, dist);
+					float ex = j->ellip ? ddx * j->ca - ddy * j->sa : ddx;
+					float ey = j->ellip ? (ddx * j->sa + ddy * j->ca) * j->inv_rnd : ddy;
+					v += profile_coverage(j->prof, sqrtf(ex * ex + ey * ey));
 				}
 				v *= 1.0f / 16.0f;
 			} else {
-				v = profile_coverage(j->prof, hypotf(dx * j->ca - dy * j->sa, (dx * j->sa + dy * j->ca) * j->inv_rnd));
+				float ex = dx * j->ca - dy * j->sa, ey = (dx * j->sa + dy * j->ca) * j->inv_rnd;
+				v = profile_coverage(j->prof, sqrtf(ex * ex + ey * ey));
 			}
 			if (v <= 0.0f) continue;
 			int lx = px - s->clip.x0;
@@ -264,7 +266,7 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, flo
 		paint_cov_tile(s, tx, ty, true);
 	}
 	int nb = (rect_h(job.r) + DAB_BAND - 1) / DAB_BAND;
-	if (rect_h(job.r) >= 48) par_for(nb, dab_rows_worker, &job);
+	if (nb >= 4 && (int64_t)rect_w(job.r) * rect_h(job.r) >= 16384) par_for(nb, dab_rows_worker, &job);
 	else for (int b = 0; b < nb; b++) dab_rows_worker(&job, b);
 	s->ndabs++;
 	PC_COUNT(C_DABS, 1);

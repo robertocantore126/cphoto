@@ -115,8 +115,10 @@ static void flatten_subpath(const PathSubpath *sp, Poly *pl) {
 		float p1x = a->has_out ? a->ox : a->ax, p1y = a->has_out ? a->oy : a->ay;
 		float p2x = b->has_in ? b->ix : b->ax, p2y = b->has_in ? b->iy : b->ay;
 		float p3x = b->ax, p3y = b->ay;
-		for (int s = 1; s <= 16; s++) {
-			float t = (float)s / 16.0f, u = 1.0f - t;
+		float cplen = hypotf(p1x - p0x, p1y - p0y) + hypotf(p2x - p1x, p2y - p1y) + hypotf(p3x - p2x, p3y - p2y);
+		int steps = iclamp((int)(cplen * 0.25f), 8, 64);
+		for (int s = 1; s <= steps; s++) {
+			float t = (float)s / (float)steps, u = 1.0f - t;
 			float x = u*u*u*p0x + 3*u*u*t*p1x + 3*u*t*t*p2x + t*t*t*p3x;
 			float y = u*u*u*p0y + 3*u*u*t*p1y + 3*u*t*t*p2y + t*t*t*p3y;
 			poly_push(pl, x, y);
@@ -179,14 +181,76 @@ static void free_polys(Poly *polys, int np) {
 	for (int i = 0; i < np; i++) xfree(polys[i].pts);
 }
 
+typedef struct { float x0, y0, y1, inv_slope; } ScanEdge;
+
+static ScanEdge *collect_scan_edges(const Poly *polys, int np, int *out_n) {
+	int cap = 0;
+	for (int k = 0; k < np; k++)
+		if (polys[k].closed && polys[k].n >= 3) cap += polys[k].n;
+	if (cap <= 0) { *out_n = 0; return NULL; }
+	ScanEdge *edges = xmalloc((size_t)cap * sizeof *edges);
+	int ne = 0;
+	for (int k = 0; k < np; k++) {
+		const Poly *pl = &polys[k];
+		if (!pl->closed || pl->n < 3) continue;
+		for (int i = 0, j = pl->n - 1; i < pl->n; j = i++) {
+			float x0 = pl->pts[j].x, y0 = pl->pts[j].y;
+			float x1 = pl->pts[i].x, y1 = pl->pts[i].y;
+			if (fabsf(y1 - y0) < 1e-6f) continue;
+			if (y0 > y1) { float tx = x0, ty = y0; x0 = x1; y0 = y1; x1 = tx; y1 = ty; }
+			edges[ne++] = (ScanEdge){ x0, y0, y1, (x1 - x0) / (y1 - y0) };
+		}
+	}
+	*out_n = ne;
+	return edges;
+}
+
+static void scanline_row_cov(const ScanEdge *edges, int ne, int rx0, int rw, float fy, float *xs, int xs_cap, uint8_t *row_cov) {
+	memset(row_cov, 0, (size_t)rw);
+	for (int sy = 0; sy < 4; sy++) {
+		float py = fy + (sy + 0.5f) * 0.25f;
+		int nx = 0;
+		for (int e = 0; e < ne; e++) {
+			if (py >= edges[e].y0 && py < edges[e].y1 && nx < xs_cap)
+				xs[nx++] = edges[e].x0 + (py - edges[e].y0) * edges[e].inv_slope;
+		}
+		for (int i = 1; i < nx; i++) {
+			float v = xs[i]; int j = i - 1;
+			while (j >= 0 && xs[j] > v) { xs[j + 1] = xs[j]; j--; }
+			xs[j + 1] = v;
+		}
+		for (int i = 0; i + 1 < nx; i += 2) {
+			float xa = xs[i], xb = xs[i + 1];
+			if (xb <= (float)rx0 || xa >= (float)(rx0 + rw)) continue;
+			int px0 = iclamp((int)floorf(xa) - rx0, 0, rw - 1);
+			int px1 = iclamp((int)floorf(xb) - rx0, 0, rw - 1);
+			if (px1 - px0 >= 2) {
+				for (int px = px0 + 1; px < px1; px++) row_cov[px] += 4;
+			}
+			for (int sx = 0; sx < 4; sx++) {
+				float sxp = (float)(rx0 + px0) + (sx + 0.5f) * 0.25f;
+				if (sxp >= xa && sxp < xb) row_cov[px0]++;
+			}
+			if (px1 > px0) {
+				for (int sx = 0; sx < 4; sx++) {
+					float sxp = (float)(rx0 + px1) + (sx + 0.5f) * 0.25f;
+					if (sxp >= xa && sxp < xb) row_cov[px1]++;
+				}
+			}
+		}
+	}
+}
+
 static float stroke_cov_at(const Poly *polys, int np, float px, float py, float half_w) {
-	float md = 1e9f;
+	float md = 1e9f, lim = half_w + 1.0f;
 	for (int k = 0; k < np; k++) {
 		const Poly *pl = &polys[k];
 		if (pl->n < 2) continue;
 		int segs = pl->closed ? pl->n : pl->n - 1;
 		for (int i = 0; i < segs; i++) {
 			const VPt *a = &pl->pts[i], *b = &pl->pts[(i + 1) % pl->n];
+			if (px < fminf(a->x, b->x) - lim || px > fmaxf(a->x, b->x) + lim ||
+				py < fminf(a->y, b->y) - lim || py > fmaxf(a->y, b->y) + lim) continue;
 			float d = dist_seg(px, py, a->x, a->y, b->x, b->y);
 			if (d < md) md = d;
 		}
@@ -204,6 +268,12 @@ static void blend_over_px(float dst[4], const float src[4], float cov) {
 	dst[3] = oa;
 }
 
+static float grad_dither_noise(int x, int y) {
+	uint32_t h = (uint32_t)(x * 374761393u + y * 668265263u);
+	h = (h ^ (h >> 13)) * 1274126177u;
+	return ((float)((h ^ (h >> 16)) & 0xFFFFu) / 65535.0f - 0.5f) / 255.0f;
+}
+
 void op_rasterize_shape_surface(const Document *d, const ShapeData *sd, Surface *dst) {
 	if (!d || !sd || !dst) return;
 	PathData pd;
@@ -218,28 +288,50 @@ void op_rasterize_shape_surface(const Document *d, const ShapeData *sd, Surface 
 	build_polys(&pd, polys, &np);
 	int rw = rect_w(r), rh = rect_h(r);
 	float *buf = xcalloc((size_t)rw * rh * 4, sizeof(float));
+	int ne = 0;
+	ScanEdge *edges = collect_scan_edges(polys, np, &ne);
+	int xs_cap = imax(64, ne);
+	float *xs = xmalloc((size_t)xs_cap * sizeof(float));
+	uint8_t *row_cov = xmalloc((size_t)rw);
+	bool do_fill = sd->fill_kind > 0 && sd->kind != SHAPE_LINE;
+	bool do_grad = do_fill && sd->fill_kind == 2 && sd->fill_grad.nc >= 2;
+	bool do_stroke = sd->stroke_kind > 0 && sd->stroke_width > 0.0f;
+	FxGradLut glut;
+	Rect gb = rect_make(b.x0 + 2, b.y0 + 2, b.x1 - 2, b.y1 - 2);
+	if (rect_is_empty(gb)) gb = b;
+	if (do_grad) op_gradient_lut_build(&sd->fill_grad, &glut);
 	float hw = sd->stroke_width * 0.5f;
 	for (int y = 0; y < rh; y++) {
+		float fy = (float)(r.y0 + y);
+		if (do_fill || (do_stroke && sd->stroke_align != 0))
+			scanline_row_cov(edges, ne, r.x0, rw, fy, xs, xs_cap, row_cov);
+		else
+			memset(row_cov, 0, (size_t)rw);
 		for (int x = 0; x < rw; x++) {
-			float fx = (float)(r.x0 + x), fy = (float)(r.y0 + y);
 			float *px = buf + ((size_t)y * rw + x) * 4;
-			if (sd->fill_kind > 0 && sd->kind != SHAPE_LINE) {
-				int hits = 0;
-				for (int sy = 0; sy < 4; sy++)
-					for (int sx = 0; sx < 4; sx++)
-						if (point_in_polys(polys, np, fx + (sx + 0.5f) * 0.25f, fy + (sy + 0.5f) * 0.25f)) hits++;
-				if (hits > 0) {
-					float fc[4] = { sd->fill_rgb[0], sd->fill_rgb[1], sd->fill_rgb[2], sd->fill_rgb[3] };
-					blend_over_px(px, fc, hits / 16.0f);
+			if (do_fill && row_cov[x] > 0) {
+				float fc[4];
+				if (do_grad) {
+					float t = op_gradient_t(&sd->fill_grad, (float)(r.x0 + x) + 0.5f, fy + 0.5f, gb);
+					if (sd->fill_grad.dither) t = fclamp(t + grad_dither_noise(r.x0 + x, r.y0 + y), 0.0f, 1.0f);
+					op_gradient_lut_sample(&glut, t, fc);
+				} else {
+					memcpy(fc, sd->fill_rgb, sizeof fc);
 				}
+				blend_over_px(px, fc, row_cov[x] / 16.0f);
 			}
-			if (sd->stroke_kind > 0 && sd->stroke_width > 0.0f) {
-				float sc = stroke_cov_at(polys, np, fx + 0.5f, fy + 0.5f, hw);
+			if (do_stroke) {
+				float sc = stroke_cov_at(polys, np, (float)(r.x0 + x) + 0.5f, fy + 0.5f, sd->stroke_align == 0 ? hw : sd->stroke_width);
+				if (sd->stroke_align == 1) sc *= row_cov[x] / 16.0f;
+				else if (sd->stroke_align == 2) sc *= 1.0f - row_cov[x] / 16.0f;
 				if (sc > 0.0f) blend_over_px(px, sd->stroke_rgb, sc);
 			}
 		}
 	}
 	surface_write_rgba_region(dst, r, buf);
+	xfree(row_cov);
+	xfree(xs);
+	xfree(edges);
 	xfree(buf);
 	free_polys(polys, np);
 }
@@ -254,17 +346,20 @@ void op_rasterize_path_fill(const Document *d, const PathData *pd, Surface *dst,
 	int rw = rect_w(r), rh = rect_h(r);
 	float *buf = xmalloc((size_t)rw * rh * 4 * sizeof(float));
 	surface_read_rgba_region(dst, r, buf);
+	int ne = 0;
+	ScanEdge *edges = collect_scan_edges(polys, np, &ne);
+	int xs_cap = imax(64, ne);
+	float *xs = xmalloc((size_t)xs_cap * sizeof(float));
+	uint8_t *row_cov = xmalloc((size_t)rw);
 	for (int y = 0; y < rh; y++) {
-		for (int x = 0; x < rw; x++) {
-			float fx = (float)(r.x0 + x), fy = (float)(r.y0 + y);
-			int hits = 0;
-			for (int sy = 0; sy < 4; sy++)
-				for (int sx = 0; sx < 4; sx++)
-					if (point_in_polys(polys, np, fx + (sx + 0.5f) * 0.25f, fy + (sy + 0.5f) * 0.25f)) hits++;
-			if (hits > 0) blend_over_px(buf + ((size_t)y * rw + x) * 4, rgba, hits / 16.0f);
-		}
+		scanline_row_cov(edges, ne, r.x0, rw, (float)(r.y0 + y), xs, xs_cap, row_cov);
+		for (int x = 0; x < rw; x++)
+			if (row_cov[x] > 0) blend_over_px(buf + ((size_t)y * rw + x) * 4, rgba, row_cov[x] / 16.0f);
 	}
 	surface_write_rgba_region(dst, r, buf);
+	xfree(row_cov);
+	xfree(xs);
+	xfree(edges);
 	xfree(buf);
 	free_polys(polys, np);
 }
@@ -372,6 +467,10 @@ void shape_translate(ShapeData *sd, float dx, float dy) {
 	sd->x += dx; sd->y += dy;
 	sd->line_x0 += dx; sd->line_y0 += dy;
 	sd->line_x1 += dx; sd->line_y1 += dy;
+	if (sd->fill_grad.has_vec) {
+		sd->fill_grad.x0 += dx; sd->fill_grad.y0 += dy;
+		sd->fill_grad.x1 += dx; sd->fill_grad.y1 += dy;
+	}
 	if (sd->kind == SHAPE_CUSTOM && sd->custom_path) {
 		PathData *pd = shape_custom_path_mut(sd);
 		for (int s = 0; s < pd->nsub; s++) {
@@ -433,6 +532,13 @@ void shape_transform(ShapeData *sd, const Homography *h, bool scale_stroke) {
 			}
 		}
 		shape_recompute_bounds(sd, pd);
+	}
+	if (sd->fill_grad.has_vec) {
+		double gx0, gy0, gx1, gy1;
+		homography_apply(h, sd->fill_grad.x0, sd->fill_grad.y0, &gx0, &gy0);
+		homography_apply(h, sd->fill_grad.x1, sd->fill_grad.y1, &gx1, &gy1);
+		sd->fill_grad.x0 = (float)gx0; sd->fill_grad.y0 = (float)gy0;
+		sd->fill_grad.x1 = (float)gx1; sd->fill_grad.y1 = (float)gy1;
 	}
 	if (scale_stroke && sd->stroke_width > 0.0f) {
 		double sc = homography_local_scale(h, cx, cy);

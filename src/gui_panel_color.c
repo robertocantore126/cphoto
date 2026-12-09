@@ -36,18 +36,27 @@ void gui_panel_color(App *a, Rect body) {
 	Rect sq = rect_make(sx0, body.y0 + pad, body.x1 - pad - hue_w - S(u, 8), body.y1 - pad - S(u, 30));
 	Rect hue = rect_make(sq.x1 + S(u, 8), sq.y0, sq.x1 + S(u, 8) + hue_w, sq.y1);
 	if (rect_w(sq) < 10 || rect_h(sq) < 10) return;
-	float base[3], hh[3] = { a->hsv[0], 1, 1 };
-	hsv_to_rgb(hh, base);
-	GdiFlush();
-	for (int y = sq.y0; y < sq.y1; y++) {
-		float v = 1.0f - (float)(y - sq.y0) / (rect_h(sq) - 1);
-		uint32_t *row = u->fb.px + (size_t)y * u->fb.w;
-		for (int x = sq.x0; x < sq.x1; x++) {
-			float sat = (float)(x - sq.x0) / (rect_w(sq) - 1);
-			float rr = v * (1 - sat + sat * base[0]), gg = v * (1 - sat + sat * base[1]), bb = v * (1 - sat + sat * base[2]);
-			row[x] = rgb((int)(rr * 255 + 0.5f), (int)(gg * 255 + 0.5f), (int)(bb * 255 + 0.5f));
+	static uint32_t *sv_cache = NULL;
+	static int sv_w = 0, sv_h = 0;
+	static float sv_hue = -1.0f;
+	int sw = rect_w(sq), sh = rect_h(sq);
+	if (!sv_cache || sv_w != sw || sv_h != sh || sv_hue != a->hsv[0]) {
+		if (sv_w != sw || sv_h != sh) { xfree(sv_cache); sv_cache = xmalloc((size_t)sw * sh * sizeof(uint32_t)); sv_w = sw; sv_h = sh; }
+		sv_hue = a->hsv[0];
+		float base[3], hh[3] = { a->hsv[0], 1, 1 };
+		hsv_to_rgb(hh, base);
+		for (int y = 0; y < sh; y++) {
+			float v = 1.0f - (float)y / (sh - 1);
+			uint32_t *row = sv_cache + (size_t)y * sw;
+			for (int x = 0; x < sw; x++) {
+				float sat = (float)x / (sw - 1);
+				float rr = v * (1 - sat + sat * base[0]), gg = v * (1 - sat + sat * base[1]), bb = v * (1 - sat + sat * base[2]);
+				row[x] = rgb((int)(rr * 255 + 0.5f), (int)(gg * 255 + 0.5f), (int)(bb * 255 + 0.5f));
+			}
 		}
 	}
+	for (int y = 0; y < sh; y++)
+		memcpy(u->fb.px + (size_t)(sq.y0 + y) * u->fb.w + sq.x0, sv_cache + (size_t)y * sw, (size_t)sw * sizeof(uint32_t));
 	for (int y = hue.y0; y < hue.y1; y++) {
 		float hv[3] = { 1.0f - (float)(y - hue.y0) / rect_h(hue), 1, 1 }, cc[3];
 		hsv_to_rgb(hv, cc);

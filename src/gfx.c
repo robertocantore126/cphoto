@@ -129,6 +129,15 @@ void fill_rrect(Fb *fb, Rect r, float rad, Color c) {
 
 void stroke_rrect(Fb *fb, Rect r, float rad, float width, Color c) {
 	PC_ZONE_BEGIN("gfx.stroke_rrect", CAT_UI);
+	if (rad <= 0.0f && width >= 1.0f && width == (float)(int)width) {
+		int w = (int)width;
+		fill_rect(fb, rect_make(r.x0, r.y0, r.x1, r.y0 + w), c);
+		fill_rect(fb, rect_make(r.x0, r.y1 - w, r.x1, r.y1), c);
+		fill_rect(fb, rect_make(r.x0, r.y0 + w, r.x0 + w, r.y1 - w), c);
+		fill_rect(fb, rect_make(r.x1 - w, r.y0 + w, r.x1, r.y1 - w), c);
+		PC_ZONE_END();
+		return;
+	}
 	rad = fmin2(rad, fmin2(rect_w(r), rect_h(r)) * 0.5f);
 	Rect b = rect_isect(r, fb->clip);
 	float inset = width * 0.5f;

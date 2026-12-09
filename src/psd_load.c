@@ -309,6 +309,8 @@ static void attach_lazy_layer(Layer *l, PsdBacking *backing, const PsdLayer *pl,
 	lz->decode = lazy_decode_layer;
 	lz->free_ctx = lazy_free_ctx;
 	lz->ctx = c;
+	lz->bounds = pl->has_mask ? rect_union(c->lr, c->mr) : c->lr;
+	lz->has_bounds = true;
 	l->lazy = lz;
 }
 

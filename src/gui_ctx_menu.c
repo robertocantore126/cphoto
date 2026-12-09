@@ -132,6 +132,8 @@ void app_canvas_context_menu(App *a, int sx, int sy) {
 		add_cmd_item(a, "Deselect", "select.deselect", cmd_enabled(&a->s, "select.deselect"), false, false);
 		add_cmd_item(a, "Select Inverse", "select.inverse", cmd_enabled(&a->s, "select.inverse"), false, false);
 		add_cmd_item(a, "Feather...", "select.modify.feather", cmd_enabled(&a->s, "select.modify.feather"), true, false);
+		add_cmd_item(a, "Make Work Path", "select.makeWorkPath", cmd_enabled(&a->s, "select.makeWorkPath"), true, false);
+		add_cmd_item(a, "Convert to Vector Shape", "select.convertToShape", cmd_enabled(&a->s, "select.convertToShape"), false, false);
 		add_cmd_item(a, "Fill...", "edit.fill", true, true, false);
 		add_cmd_item(a, "Stroke...", "edit.stroke", a->s.doc->has_selection, false, false);
 		add_cmd_item(a, "Free Transform", "edit.freeTransform", engine_transform_can_start(&a->s, NULL, 0), true, false);

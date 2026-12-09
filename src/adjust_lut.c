@@ -388,6 +388,38 @@ void adj_lut3d_px(const Adjust *a, float c[3], float dither) {
 	}
 }
 
+void adj_lut3d_buf(float *rgba, int n, const Adjust *a, float mix, const float *coverage) {
+	int sz = 0;
+	const float *tab = NULL;
+	bool locked = false, builtin_fb = false;
+	if (a->lut_preset >= 1 && a->lut_preset <= BUILTIN_COUNT) {
+		BuiltinLut *bl = &g_builtin[a->lut_preset - 1];
+		if (bl->ready) { plat_barrier(); tab = bl->data; sz = bl->size; }
+		else builtin_fb = true;
+	} else if (a->lut_path[0]) {
+		plat_rw_shared(&g_lut_lock);
+		locked = true;
+		tab = find_custom_table(a->lut_path, &sz);
+	}
+	float st = fclamp(a->lut_strength, 0.0f, 1.0f);
+	bool tet = a->lut_tetrahedral;
+	for (int i = 0; i < n; i++) {
+		float *p = rgba + (size_t)i * 4;
+		if (p[3] <= 0.0f) continue;
+		float m = coverage ? mix * coverage[i] : mix;
+		if (m <= 0.0f) continue;
+		float o[3] = { p[0], p[1], p[2] };
+		if (tab && sz >= 2) lut3d_sample(tab, sz, p, tet, o);
+		else if (builtin_fb) eval_builtin_look(a->lut_preset - 1, p, o);
+		float d = a->lut_dither ? (float)((((i & 3) * 5 + ((i >> 2) & 3) * 3) & 15) - 7.5f) / (16.0f * 255.0f) : 0.0f;
+		for (int k = 0; k < 3; k++) {
+			float v = p[k] + (fclamp(o[k] + d, 0.0f, 1.0f) - p[k]) * st;
+			p[k] += (v - p[k]) * m;
+		}
+	}
+	if (locked) plat_rw_shared_done(&g_lut_lock);
+}
+
 void adj_equalize_buf(float *rgba, int n, float mix, const float *coverage) {
 	uint32_t hist[256] = { 0 };
 	for (int i = 0; i < n; i++) {

@@ -511,3 +511,108 @@ bool path_stroke(Session *s, int p_idx, float width) {
 	history_push(s, "Stroke Path");
 	return true;
 }
+
+static void shape_init_from_session(const Session *s, ShapeData *sd, const PathData *pd, int fill_kind) {
+	memset(sd, 0, sizeof *sd);
+	sd->refs = 1;
+	sd->kind = SHAPE_CUSTOM;
+	sd->sides = 5;
+	sd->inner_ratio = 0.45f;
+	sd->fill_kind = iclamp(fill_kind, 0, 2);
+	memcpy(sd->fill_rgb, s->fg, sizeof sd->fill_rgb);
+	if (s->grad.has_custom && s->grad.custom.nc >= 2) sd->fill_grad = s->grad.custom;
+	else op_gradient_init_preset(&sd->fill_grad, s->grad.preset, s->fg, s->bg);
+	sd->fill_grad.has_vec = false;
+	sd->stroke_kind = 0;
+	memcpy(sd->stroke_rgb, s->bg, sizeof sd->stroke_rgb);
+	sd->stroke_width = 2.0f;
+	if (pd) {
+		Rect b = op_path_bounds(pd);
+		sd->x = (float)b.x0; sd->y = (float)b.y0;
+		sd->w = (float)imax(1, rect_w(b)); sd->h = (float)imax(1, rect_h(b));
+	}
+}
+
+bool selection_to_path(Session *s, float tolerance) {
+	if (!s || !s->doc || !s->doc->has_selection) return false;
+	Document *d = s->doc;
+	PathData *pd = xcalloc(1, sizeof *pd);
+	if (!op_selection_to_path(d, pd, tolerance > 0.0f ? tolerance : 1.25f)) {
+		xfree(pd);
+		return false;
+	}
+	int idx = -1;
+	for (int i = 0; i < d->npaths; i++)
+		if (d->paths[i] && strcmp(d->paths[i]->name, "Work Path") == 0) { idx = i; break; }
+	if (idx >= 0) {
+		path_release(d->paths[idx]);
+		d->paths[idx] = pd;
+	} else if (d->npaths < DOC_MAX_PATHS) {
+		idx = d->npaths++;
+		d->paths[idx] = pd;
+	} else {
+		idx = d->npaths - 1;
+		path_release(d->paths[idx]);
+		d->paths[idx] = pd;
+	}
+	d->active_path = idx;
+	history_push(s, "Make Work Path");
+	return true;
+}
+
+bool path_to_shape_layer(Session *s, int p_idx, int fill_kind, const char *name) {
+	if (!s || !s->doc) return false;
+	Document *d = s->doc;
+	if (p_idx < 0 || p_idx >= d->npaths || !d->paths[p_idx] || d->paths[p_idx]->nsub <= 0) return false;
+	PathData *copy = xmalloc(sizeof *copy);
+	*copy = *d->paths[p_idx];
+	copy->refs = 1;
+	ShapeData sd;
+	shape_init_from_session(s, &sd, copy, fill_kind);
+	sd.custom_path = copy;
+	char nm[96];
+	if (name && name[0]) snprintf(nm, sizeof nm, "%s", name);
+	else doc_unique_layer_name(d, "Vector Shape", nm, sizeof nm);
+	bool ok = layer_new_shape(s, &sd, nm);
+	path_release(copy);
+	return ok;
+}
+
+bool selection_to_shape_layer(Session *s, float tolerance) {
+	if (!s || !s->doc || !s->doc->has_selection) return false;
+	Document *d = s->doc;
+	PathData *pd = xcalloc(1, sizeof *pd);
+	if (!op_selection_to_path(d, pd, tolerance > 0.0f ? tolerance : 1.25f)) {
+		xfree(pd);
+		return false;
+	}
+	ShapeData sd;
+	shape_init_from_session(s, &sd, pd, 1);
+	sd.custom_path = pd;
+	char nm[96];
+	doc_unique_layer_name(d, "Vector Shape", nm, sizeof nm);
+	bool ok = layer_new_shape(s, &sd, nm);
+	path_release(pd);
+	return ok;
+}
+
+bool shape_sync_from_path(Session *s, int layer_idx, int p_idx, bool commit) {
+	if (!s || !s->doc) return false;
+	Document *d = s->doc;
+	if (layer_idx < 0 || layer_idx >= d->nlayers || p_idx < 0 || p_idx >= d->npaths) return false;
+	const Layer *l = d->layers[layer_idx];
+	const PathData *src = d->paths[p_idx];
+	if (!l || l->kind != LAYER_SHAPE || !l->shape || !src) return false;
+	ShapeData sd = *l->shape;
+	sd.kind = SHAPE_CUSTOM;
+	PathData *copy = xmalloc(sizeof *copy);
+	*copy = *src;
+	copy->refs = 1;
+	sd.custom_path = copy;
+	Rect b = op_path_bounds(copy);
+	sd.x = (float)b.x0; sd.y = (float)b.y0;
+	sd.w = (float)imax(1, rect_w(b)); sd.h = (float)imax(1, rect_h(b));
+	bool ok = layer_shape_set(s, layer_idx, &sd, commit);
+	path_release(copy);
+	return ok;
+}

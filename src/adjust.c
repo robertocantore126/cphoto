@@ -396,7 +396,7 @@ bool adjust_has_params(AdjustKind k) {
 /* Per-channel tone curves go through the memoised table; Posterize and Threshold stay per pixel
  * because a table interpolated between entries would blur their steps. */
 bool adjust_needs_lut(AdjustKind k) {
-	return k == ADJ_INVERT || k == ADJ_BRIGHTNESS_CONTRAST || k == ADJ_LEVELS || k == ADJ_COLOR_BALANCE || k == ADJ_CURVES;
+	return k == ADJ_INVERT || k == ADJ_BRIGHTNESS_CONTRAST || k == ADJ_LEVELS || k == ADJ_COLOR_BALANCE || k == ADJ_CURVES || k == ADJ_EXPOSURE;
 }
 
 static LevelsChannel levels_identity(void) {
@@ -538,6 +538,7 @@ bool adjust_lut_build(AdjustLut *t, const Adjust *a, int quantum) {
 			float v = (float)k / (float)(ADJ_LUT_SIZE - 1), o;
 			switch (a->kind) {
 			case ADJ_INVERT: o = 1.0f - v; break;
+			case ADJ_EXPOSURE: o = exposure_eval(v, a, quantum); break;
 			case ADJ_COLOR_BALANCE: o = balance_eval(&bc, v); break;
 			case ADJ_BRIGHTNESS_CONTRAST:
 				o = a->brightness == 0.0f ? v : brightness_eval(&br, v);
@@ -564,10 +565,8 @@ float adjust_lut_at(const AdjustLut *t, int channel, float v) {
 	return t->ch[channel][i] * (1.0f - (x - (float)i)) + t->ch[channel][j] * (x - (float)i);
 }
 
-/* The curve tables, memoised per worker: a drag or a scroll recomposes tile after tile with the
- * same parameters, so the table is built once per change and worker, not once per tile. Keyed on
- * every field the table reads (RULES 5.4/5.5) and counted like every other cache (RULES 2.4). */
-#define ADJ_MEMO_SLOTS 8
+/* The curve tables, memoised per worker (keyed on every field the table reads). */
+#define ADJ_MEMO_SLOTS 32
 typedef struct { uint64_t fp; int quantum; uint32_t stamp; bool valid; AdjustLut lut; } AdjustMemo;
 static AdjustMemo g_memo[PAR_MAX_THREADS][ADJ_MEMO_SLOTS];
 static uint32_t g_memo_clock[PAR_MAX_THREADS];
@@ -766,34 +765,33 @@ static void gradient_map_px(const PixelCtx *ctx, float c[3], float dith) {
  * for the document's depth by pixel_ctx_init. */
 static void channel_mixer_px(const PixelCtx *c, float px[3]) {
 	float out[3];
-	for (int ch = 0; ch < 3; ch++) {
-		const float *m = c->mixer[ch];
-		out[ch] = m[0] * px[0] + m[1] * px[1] + m[2] * px[2] + m[3];
-		if (!is_hdr(c->quantum)) out[ch] = fclamp(out[ch], 0, 1);
-	}
+	for (int ch = 0; ch < 3; ch++) { const float *m = c->mixer[ch]; out[ch] = m[0] * px[0] + m[1] * px[1] + m[2] * px[2] + m[3]; if (!is_hdr(c->quantum)) out[ch] = fclamp(out[ch], 0, 1); }
 	for (int ch = 0; ch < 3; ch++) px[ch] = out[ch];
 }
-
 void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *coverage, int quantum) {
 	if (!a || a->kind == ADJ_NONE || mix <= 0.0f || adjust_is_identity(a)) return;
 	if (a->kind == ADJ_EQUALIZE) { adj_equalize_buf(rgba, n, mix, coverage); return; }
-	const AdjustLut *lut = adjust_needs_lut(a->kind) ? lut_for(a, quantum) : NULL;
-	PixelCtx ctx;
-	pixel_ctx_init(&ctx, a, quantum);
-	for (int i = 0; i < n; i++) {
-		float *p = rgba + (size_t)i * 4;
-		if (p[3] <= 0.0f) continue;
-		float m = coverage ? mix * coverage[i] : mix;
-		if (m <= 0.0f) continue;
-		if (lut) {
-			for (int c = 0; c < 3; c++) p[c] += (adjust_lut_at(lut, c, p[c]) - p[c]) * m;
-		} else {
-			float o[4] = { p[0], p[1], p[2], p[3] };
-			/* Gradient Map dithers on the pixel's place in the 4x4 tile: the buffer comes
-			 * from compose.c without its origin, so its index stands in for the position. */
-			float dith = a->kind == ADJ_GRADIENT_MAP && a->grad_dither ? bayer4(i & 3, (i >> 2) & 3) / 255.0f : 0.0f;
-			adjust_pixel(o, &ctx, dith);
-			for (int c = 0; c < 3; c++) p[c] += (o[c] - p[c]) * m;
+	if (a->kind == ADJ_COLOR_LOOKUP) { adj_lut3d_buf(rgba, n, a, mix, coverage); PC_COUNT(C_ADJUST_PIXELS, n); return; }
+	const AdjustLut *lut = (adjust_needs_lut(a->kind) && !(a->kind == ADJ_EXPOSURE && is_hdr(quantum))) ? lut_for(a, quantum) : NULL;
+	if (lut) {
+		for (int i = 0; i < n; i++) {
+			float *p = rgba + (size_t)i * 4;
+			if (p[3] <= 0.0f) continue;
+			float m = coverage ? mix * coverage[i] : mix;
+			if (m > 0.0f) for (int c = 0; c < 3; c++) p[c] += (adjust_lut_at(lut, c, p[c]) - p[c]) * m;
+		}
+	} else {
+		PixelCtx ctx; pixel_ctx_init(&ctx, a, quantum);
+		for (int i = 0; i < n; i++) {
+			float *p = rgba + (size_t)i * 4;
+			if (p[3] <= 0.0f) continue;
+			float m = coverage ? mix * coverage[i] : mix;
+			if (m > 0.0f) {
+				float o[4] = { p[0], p[1], p[2], p[3] };
+				float dith = a->kind == ADJ_GRADIENT_MAP && a->grad_dither ? bayer4(i & 3, (i >> 2) & 3) / 255.0f : 0.0f;
+				adjust_pixel(o, &ctx, dith);
+				for (int c = 0; c < 3; c++) p[c] += (o[c] - p[c]) * m;
+			}
 		}
 	}
 	PC_COUNT(C_ADJUST_PIXELS, n);

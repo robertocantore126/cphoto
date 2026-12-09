@@ -484,7 +484,6 @@ void app_render_canvas(App *a) {
 		if (gpu_ok) {
 			a->gpu_canvas_active = true;
 			a->gpu_canvas_rect = cr;
-			GdiFlush();
 			for (int y = cr.y0; y < cr.y1; y++) {
 				uint32_t *row = fb->px + (size_t)y * fb->w + cr.x0;
 				for (int x = 0; x < w; x++) row[x] = 0x011E1E1Eu;
@@ -571,10 +570,12 @@ static void ants_line(App *a, float x0, float y0, float x1, float y1) {
 
 static void selection_previews(App *a) {
 	Session *s = &a->s;
-	if (s->dragging && (s->drag_tool == TOOL_RECT_MARQUEE || s->drag_tool == TOOL_ELLIPSE_MARQUEE || s->drag_tool == TOOL_OBJECT_SELECT)) {
+	if (s->dragging && (s->drag_tool == TOOL_RECT_MARQUEE || s->drag_tool == TOOL_ELLIPSE_MARQUEE ||
+		s->drag_tool == TOOL_OBJECT_SELECT || (s->drag_tool == TOOL_MOVE && s->move_marquee))) {
 		double dx0 = fmin(s->ax, s->px), dy0 = fmin(s->ay, s->py);
 		double dx1 = fmax(s->ax, s->px), dy1 = fmax(s->ay, s->py);
-		if (s->drag_tool == TOOL_RECT_MARQUEE || s->drag_tool == TOOL_OBJECT_SELECT) {
+		if (s->drag_tool == TOOL_RECT_MARQUEE || s->drag_tool == TOOL_OBJECT_SELECT ||
+			(s->drag_tool == TOOL_MOVE && s->move_marquee)) {
 			double x00, y00, x10, y10, x11, y11, x01, y01;
 			app_doc_to_scr(a, dx0, dy0, &x00, &y00); app_doc_to_scr(a, dx1, dy0, &x10, &y10);
 			app_doc_to_scr(a, dx1, dy1, &x11, &y11); app_doc_to_scr(a, dx0, dy1, &x01, &y01);

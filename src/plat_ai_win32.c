@@ -6,6 +6,7 @@
 #include "trace/alloc.h"
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -156,9 +157,12 @@ static struct {
 	OrtSession *birefnet;
 	OrtSession *sam_enc;
 	OrtSession *sam_dec;
+	bool sam2;
 	uint64_t cached_key;
 	int cached_w, cached_h;
 	float *cached_emb; /* [1 * 256 * 64 * 64] = 1,048,576 floats */
+	float *cached_hr0; /* SAM 2.1: [1 * 32 * 256 * 256] = 2,097,152 floats */
+	float *cached_hr1; /* SAM 2.1: [1 * 64 * 128 * 128] = 1,048,576 floats */
 	PlatRw lock;
 } g_ai;
 
@@ -193,13 +197,6 @@ static bool find_ort_dll(wchar_t *out, size_t cap) {
 }
 
 static bool find_model_file(const wchar_t *rel, wchar_t *out, size_t cap) {
-	wchar_t local[MAX_PATH];
-	if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH) > 0) {
-		_snwprintf_s(out, cap, _TRUNCATE, L"%s\\cphoto\\models\\%s", local, rel);
-		if (file_exists_w(out)) return true;
-		_snwprintf_s(out, cap, _TRUNCATE, L"%s\\Fotox\\models\\%s", local, rel);
-		if (file_exists_w(out)) return true;
-	}
 	wchar_t exe[MAX_PATH];
 	if (GetModuleFileNameW(NULL, exe, MAX_PATH) > 0) {
 		wchar_t *sl = wcsrchr(exe, L'\\');
@@ -208,6 +205,15 @@ static bool find_model_file(const wchar_t *rel, wchar_t *out, size_t cap) {
 			_snwprintf_s(out, cap, _TRUNCATE, L"%smodels\\%s", exe, rel);
 			if (file_exists_w(out)) return true;
 		}
+	}
+	_snwprintf_s(out, cap, _TRUNCATE, L"models\\%s", rel);
+	if (file_exists_w(out)) return true;
+	wchar_t local[MAX_PATH];
+	if (GetEnvironmentVariableW(L"LOCALAPPDATA", local, MAX_PATH) > 0) {
+		_snwprintf_s(out, cap, _TRUNCATE, L"%s\\cphoto\\models\\%s", local, rel);
+		if (file_exists_w(out)) return true;
+		_snwprintf_s(out, cap, _TRUNCATE, L"%s\\Fotox\\models\\%s", local, rel);
+		if (file_exists_w(out)) return true;
 	}
 	return false;
 }
@@ -270,15 +276,34 @@ bool plat_ai_available(void) {
 	return ok;
 }
 
+static OrtSession *load_birefnet(bool dml) {
+	OrtSession *s = load_session(L"birefnet-lite\\model_fp16.onnx", dml, dml ? ORT_ENABLE_BASIC : ORT_ENABLE_BASIC);
+	if (s) return s;
+	return load_session(L"birefnet-lite\\BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx", dml, dml ? ORT_DISABLE_ALL : ORT_ENABLE_BASIC);
+}
+
+static bool ensure_sam_sessions(bool need_dec) {
+	if (!g_ai.sam_enc) {
+		g_ai.sam_enc = load_session(L"sam2.1-hiera-small\\vision_encoder_fp16.onnx", true, ORT_ENABLE_ALL);
+		if (g_ai.sam_enc) {
+			g_ai.sam2 = true;
+		} else {
+			g_ai.sam2 = false;
+			g_ai.sam_enc = load_session(L"efficientsam-vitt\\efficient_sam_vitt_encoder.onnx", true, ORT_ENABLE_ALL);
+		}
+	}
+	if (need_dec && !g_ai.sam_dec && g_ai.sam_enc) {
+		g_ai.sam_dec = g_ai.sam2
+			? load_session(L"sam2.1-hiera-small\\prompt_encoder_mask_decoder.onnx", false, ORT_ENABLE_ALL)
+			: load_session(L"efficientsam-vitt\\efficient_sam_vitt_decoder.onnx", false, ORT_ENABLE_ALL);
+	}
+	return g_ai.sam_enc != NULL && (!need_dec || g_ai.sam_dec != NULL);
+}
+
 void plat_ai_warmup(void) {
 	plat_rw_exclusive(&g_ai.lock);
 	ai_ensure_init();
-	if (g_ai.ready) {
-		if (!g_ai.sam_enc)
-			g_ai.sam_enc = load_session(L"efficientsam-vitt\\efficient_sam_vitt_encoder.onnx", true, ORT_ENABLE_ALL);
-		if (!g_ai.sam_dec)
-			g_ai.sam_dec = load_session(L"efficientsam-vitt\\efficient_sam_vitt_decoder.onnx", false, ORT_ENABLE_ALL);
-	}
+	if (g_ai.ready) ensure_sam_sessions(true);
 	plat_rw_exclusive_done(&g_ai.lock);
 }
 
@@ -287,8 +312,7 @@ bool plat_ai_subject(const float *nchw_rgb, int w, int h, float *out_logits) {
 	plat_rw_exclusive(&g_ai.lock);
 	ai_ensure_init();
 	if (!g_ai.ready) { plat_rw_exclusive_done(&g_ai.lock); return false; }
-	if (!g_ai.birefnet)
-		g_ai.birefnet = load_session(L"birefnet-lite\\BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx", true, ORT_DISABLE_ALL);
+	if (!g_ai.birefnet) g_ai.birefnet = load_birefnet(true);
 	if (!g_ai.birefnet) { plat_rw_exclusive_done(&g_ai.lock); return false; }
 
 	int64_t shape[4] = { 1, 3, h, w };
@@ -301,10 +325,10 @@ bool plat_ai_subject(const float *nchw_rgb, int w, int h, float *out_logits) {
 		const char *out_names[1] = { "output_image" };
 		if (!ort_ok(g_ai.api->Run(g_ai.birefnet, NULL, in_names, (const OrtValue *const *)&in_val, 1,
 		                          out_names, 1, &out_val)) || !out_val) {
-			/* DML can hit OOM (8007000E) on 1024x1024 BiRefNet; fall back to CPU session. */
+			/* DML can hit OOM on 1024x1024 BiRefNet; fall back to CPU session. */
 			if (out_val) { g_ai.api->ReleaseValue(out_val); out_val = NULL; }
 			g_ai.api->ReleaseSession(g_ai.birefnet);
-			g_ai.birefnet = load_session(L"birefnet-lite\\BiRefNet-general-bb_swin_v1_tiny-epoch_232.onnx", false, ORT_ENABLE_BASIC);
+			g_ai.birefnet = load_birefnet(false);
 			if (g_ai.birefnet &&
 			    !ort_ok(g_ai.api->Run(g_ai.birefnet, NULL, in_names, (const OrtValue *const *)&in_val, 1,
 			                          out_names, 1, &out_val))) {
@@ -325,7 +349,109 @@ bool plat_ai_subject(const float *nchw_rgb, int w, int h, float *out_logits) {
 	return ok;
 }
 
-#define SAM_EMB_FLOATS (256 * 64 * 64)
+#define SAM_EMB_FLOATS  (256 * 64 * 64)
+#define SAM2_HR0_FLOATS (32 * 256 * 256)
+#define SAM2_HR1_FLOATS (64 * 128 * 128)
+
+static bool sam2_encode_locked(uint64_t image_key, const float *nchw_rgb, int w, int h) {
+	if (!g_ai.cached_hr0) g_ai.cached_hr0 = (float *)xmalloc((size_t)SAM2_HR0_FLOATS * sizeof(float));
+	if (!g_ai.cached_hr1) g_ai.cached_hr1 = (float *)xmalloc((size_t)SAM2_HR1_FLOATS * sizeof(float));
+	if (!g_ai.cached_hr0 || !g_ai.cached_hr1) return false;
+	size_t npix = (size_t)w * (size_t)h;
+	float *norm = (float *)xmalloc(npix * 3 * sizeof(float));
+	if (!norm) return false;
+	const float mean[3] = { 0.485f, 0.456f, 0.406f }, inv_std[3] = { 1.0f / 0.229f, 1.0f / 0.224f, 1.0f / 0.225f };
+	for (int c = 0; c < 3; c++) {
+		const float *s = nchw_rgb + (size_t)c * npix;
+		float *d = norm + (size_t)c * npix;
+		for (size_t i = 0; i < npix; i++) d[i] = (s[i] - mean[c]) * inv_std[c];
+	}
+	int64_t shape[4] = { 1, 3, h, w };
+	OrtValue *in_val = NULL, *out_vals[3] = { NULL, NULL, NULL };
+	bool ok = false;
+	if (ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, norm, npix * 3 * sizeof(float), shape, 4,
+	                                                     ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_val))) {
+		const char *in_names[1] = { "pixel_values" };
+		const char *out_names[3] = { "image_embeddings.0", "image_embeddings.1", "image_embeddings.2" };
+		if (ort_ok(g_ai.api->Run(g_ai.sam_enc, NULL, in_names, (const OrtValue *const *)&in_val, 1,
+		                         out_names, 3, out_vals)) && out_vals[0] && out_vals[1] && out_vals[2]) {
+			float *p0 = NULL, *p1 = NULL, *p2 = NULL;
+			if (ort_ok(g_ai.api->GetTensorMutableData(out_vals[0], (void **)&p0)) &&
+			    ort_ok(g_ai.api->GetTensorMutableData(out_vals[1], (void **)&p1)) &&
+			    ort_ok(g_ai.api->GetTensorMutableData(out_vals[2], (void **)&p2)) && p0 && p1 && p2) {
+				memcpy(g_ai.cached_hr0, p0, (size_t)SAM2_HR0_FLOATS * sizeof(float));
+				memcpy(g_ai.cached_hr1, p1, (size_t)SAM2_HR1_FLOATS * sizeof(float));
+				memcpy(g_ai.cached_emb, p2, (size_t)SAM_EMB_FLOATS * sizeof(float));
+				g_ai.cached_key = image_key; g_ai.cached_w = w; g_ai.cached_h = h;
+				ok = true;
+			}
+		}
+	}
+	if (in_val) g_ai.api->ReleaseValue(in_val);
+	for (int i = 0; i < 3; i++) if (out_vals[i]) g_ai.api->ReleaseValue(out_vals[i]);
+	xfree(norm);
+	return ok;
+}
+
+static void upsample_logits_256(const float *src3, int dw, int dh, float *dst3) {
+	const int sw = 256, sh = 256;
+	float sx = (float)sw / (float)dw, sy = (float)sh / (float)dh;
+	for (int k = 0; k < 3; k++) {
+		const float *s = src3 + (size_t)k * sw * sh;
+		float *d = dst3 + (size_t)k * (size_t)dw * (size_t)dh;
+		for (int y = 0; y < dh; y++) {
+			float fy = ((float)y + 0.5f) * sy - 0.5f;
+			int y0 = iclamp((int)floorf(fy), 0, sh - 1), y1 = imin(y0 + 1, sh - 1);
+			float wy = fclamp(fy - (float)y0, 0.0f, 1.0f);
+			const float *r0 = s + (size_t)y0 * sw, *r1 = s + (size_t)y1 * sw;
+			float *dr = d + (size_t)y * dw;
+			for (int x = 0; x < dw; x++) {
+				float fx = ((float)x + 0.5f) * sx - 0.5f;
+				int x0 = iclamp((int)floorf(fx), 0, sw - 1), x1 = imin(x0 + 1, sw - 1);
+				float wx = fclamp(fx - (float)x0, 0.0f, 1.0f);
+				float t0 = r0[x0] + (r0[x1] - r0[x0]) * wx;
+				float t1 = r1[x0] + (r1[x1] - r1[x0]) * wx;
+				dr[x] = t0 + (t1 - t0) * wy;
+			}
+		}
+	}
+}
+
+static bool sam2_decode_locked(int enc_w, int enc_h, const float *pt_coords, const float *pt_labels, int npts,
+                               float *out_masks_3hw, float *out_ious_3) {
+	bool is_box = npts == 2 && pt_labels[0] == 2.0f && pt_labels[1] == 3.0f;
+	float box_buf[4] = { 0 }, dummy_pt[2] = { 0 };
+	int64_t lbl_buf[32] = { 0 };
+	int np = is_box ? 0 : imin(npts, 32), nb = is_box ? 1 : 0;
+	if (is_box) memcpy(box_buf, pt_coords, sizeof box_buf);
+	else for (int i = 0; i < np; i++) lbl_buf[i] = (int64_t)pt_labels[i];
+
+	int64_t pts_sh[4] = { 1, 1, np, 2 }, lbl_sh[3] = { 1, 1, np }, box_sh[3] = { 1, nb, 4 };
+	int64_t hr0_sh[4] = { 1, 32, 256, 256 }, hr1_sh[4] = { 1, 64, 128, 128 }, emb_sh[4] = { 1, 256, 64, 64 };
+	OrtValue *in_vals[6] = { 0 }, *out_vals[2] = { 0 };
+	bool ok = false;
+	if (ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, np ? (void *)pt_coords : (void *)dummy_pt, (size_t)np * 2 * sizeof(float), pts_sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[0])) &&
+	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, lbl_buf, (size_t)np * sizeof(int64_t), lbl_sh, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &in_vals[1])) &&
+	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, box_buf, (size_t)nb * 4 * sizeof(float), box_sh, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[2])) &&
+	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, g_ai.cached_hr0, (size_t)SAM2_HR0_FLOATS * sizeof(float), hr0_sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[3])) &&
+	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, g_ai.cached_hr1, (size_t)SAM2_HR1_FLOATS * sizeof(float), hr1_sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[4])) &&
+	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, g_ai.cached_emb, (size_t)SAM_EMB_FLOATS * sizeof(float), emb_sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[5]))) {
+		const char *in_names[6] = { "input_points", "input_labels", "input_boxes", "image_embeddings.0", "image_embeddings.1", "image_embeddings.2" };
+		const char *out_names[2] = { "pred_masks", "iou_scores" };
+		if (ort_ok(g_ai.api->Run(g_ai.sam_dec, NULL, in_names, (const OrtValue *const *)in_vals, 6, out_names, 2, out_vals)) && out_vals[0] && out_vals[1]) {
+			float *mptr = NULL, *iptr = NULL;
+			if (ort_ok(g_ai.api->GetTensorMutableData(out_vals[0], (void **)&mptr)) &&
+			    ort_ok(g_ai.api->GetTensorMutableData(out_vals[1], (void **)&iptr)) && mptr && iptr) {
+				upsample_logits_256(mptr, enc_w, enc_h, out_masks_3hw);
+				memcpy(out_ious_3, iptr, 3 * sizeof(float));
+				ok = true;
+			}
+		}
+	}
+	for (int i = 0; i < 6; i++) if (in_vals[i]) g_ai.api->ReleaseValue(in_vals[i]);
+	for (int i = 0; i < 2; i++) if (out_vals[i]) g_ai.api->ReleaseValue(out_vals[i]);
+	return ok;
+}
 
 bool plat_ai_sam_encode(uint64_t image_key, const float *nchw_rgb, int w, int h) {
 	if (!nchw_rgb || w <= 0 || h <= 0) return false;
@@ -336,12 +462,15 @@ bool plat_ai_sam_encode(uint64_t image_key, const float *nchw_rgb, int w, int h)
 		plat_rw_exclusive_done(&g_ai.lock);
 		return true;
 	}
-	if (!g_ai.sam_enc)
-		g_ai.sam_enc = load_session(L"efficientsam-vitt\\efficient_sam_vitt_encoder.onnx", true, ORT_ENABLE_ALL);
-	if (!g_ai.sam_enc) { plat_rw_exclusive_done(&g_ai.lock); return false; }
+	if (!ensure_sam_sessions(false)) { plat_rw_exclusive_done(&g_ai.lock); return false; }
 	if (!g_ai.cached_emb) {
 		g_ai.cached_emb = (float *)xmalloc((size_t)SAM_EMB_FLOATS * sizeof(float));
 		if (!g_ai.cached_emb) { plat_rw_exclusive_done(&g_ai.lock); return false; }
+	}
+	if (g_ai.sam2) {
+		bool ok = sam2_encode_locked(image_key, nchw_rgb, w, h);
+		plat_rw_exclusive_done(&g_ai.lock);
+		return ok;
 	}
 	int64_t shape[4] = { 1, 3, h, w };
 	size_t bytes = (size_t)3 * (size_t)w * (size_t)h * sizeof(float);
@@ -356,9 +485,7 @@ bool plat_ai_sam_encode(uint64_t image_key, const float *nchw_rgb, int w, int h)
 			float *ptr = NULL;
 			if (ort_ok(g_ai.api->GetTensorMutableData(out_val, (void **)&ptr)) && ptr) {
 				memcpy(g_ai.cached_emb, ptr, (size_t)SAM_EMB_FLOATS * sizeof(float));
-				g_ai.cached_key = image_key;
-				g_ai.cached_w = w;
-				g_ai.cached_h = h;
+				g_ai.cached_key = image_key; g_ai.cached_w = w; g_ai.cached_h = h;
 				ok = true;
 			}
 		}
@@ -379,9 +506,12 @@ bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h,
 		plat_rw_exclusive_done(&g_ai.lock);
 		return false;
 	}
-	if (!g_ai.sam_dec)
-		g_ai.sam_dec = load_session(L"efficientsam-vitt\\efficient_sam_vitt_decoder.onnx", false, ORT_ENABLE_ALL);
-	if (!g_ai.sam_dec) { plat_rw_exclusive_done(&g_ai.lock); return false; }
+	if (!ensure_sam_sessions(true)) { plat_rw_exclusive_done(&g_ai.lock); return false; }
+	if (g_ai.sam2) {
+		bool ok = sam2_decode_locked(enc_w, enc_h, pt_coords, pt_labels, npts, out_masks_3hw, out_ious_3);
+		plat_rw_exclusive_done(&g_ai.lock);
+		return ok;
+	}
 
 	int64_t emb_shape[4] = { 1, 256, 64, 64 };
 	int64_t pts_shape[4] = { 1, 1, npts, 2 };
@@ -429,6 +559,9 @@ void plat_ai_shutdown(void) {
 		if (g_ai.env)      { g_ai.api->ReleaseEnv(g_ai.env);          g_ai.env = NULL; }
 	}
 	if (g_ai.cached_emb) { xfree(g_ai.cached_emb); g_ai.cached_emb = NULL; }
+	if (g_ai.cached_hr0) { xfree(g_ai.cached_hr0); g_ai.cached_hr0 = NULL; }
+	if (g_ai.cached_hr1) { xfree(g_ai.cached_hr1); g_ai.cached_hr1 = NULL; }
+	g_ai.sam2 = false;
 	g_ai.cached_key = 0;
 	g_ai.cached_w = g_ai.cached_h = 0;
 	if (g_ai.dll) { FreeLibrary(g_ai.dll); g_ai.dll = NULL; }

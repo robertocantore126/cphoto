@@ -512,9 +512,20 @@ static void smart_sharpen_and_highpass(const FilterExParams *p, const FilterPass
 	xfree(blur);
 }
 
-static int cmp_float(const void *a, const void *b) {
-	float x = *(const float *)a, y = *(const float *)b;
-	return (x > y) - (x < y);
+static float quickselect_median(float *a, int n) {
+	int lo = 0, hi = n - 1, mid = n >> 1;
+	while (lo < hi) {
+		float piv = a[(lo + hi) >> 1];
+		int i = lo, j = hi;
+		while (i <= j) {
+			while (a[i] < piv) i++;
+			while (a[j] > piv) j--;
+			if (i <= j) { float t = a[i]; a[i] = a[j]; a[j] = t; i++; j--; }
+		}
+		if (j < mid) lo = i;
+		if (mid < i) hi = j;
+	}
+	return a[mid];
 }
 
 static void noise_median(float radius, float threshold_255, bool has_thresh, const FilterPass *f, int y0, int y1) {
@@ -537,10 +548,31 @@ static void noise_median(float radius, float threshold_255, bool has_thresh, con
 				}
 			}
 			for (int c = 0; c < 4; c++) {
-				qsort(vals[c], (size_t)cnt, sizeof(float), cmp_float);
-				float med = vals[c][cnt / 2];
+				float med = quickselect_median(vals[c], cnt);
 				d[c] = (!has_thresh || fabsf(me[c] - med) > t) ? med : me[c];
 			}
+		}
+	}
+}
+
+static void box_mean_plane(const float *src, float *tmp, float *dst, int w, int h, int r) {
+	float inv = 1.0f / (float)(2 * r + 1);
+	for (int y = 0; y < h; y++) {
+		const float *sr = src + (size_t)y * w;
+		float *tr = tmp + (size_t)y * w;
+		double s = (double)sr[0] * (r + 1);
+		for (int dx = 1; dx <= r; dx++) s += sr[fex_clampi(dx, 0, w - 1)];
+		for (int x = 0; x < w; x++) {
+			tr[x] = (float)(s * inv);
+			s += sr[fex_clampi(x + r + 1, 0, w - 1)] - sr[fex_clampi(x - r, 0, w - 1)];
+		}
+	}
+	for (int x = 0; x < w; x++) {
+		double s = (double)tmp[x] * (r + 1);
+		for (int dy = 1; dy <= r; dy++) s += tmp[(size_t)fex_clampi(dy, 0, h - 1) * w + x];
+		for (int y = 0; y < h; y++) {
+			dst[(size_t)y * w + x] = (float)(s * inv);
+			s += tmp[(size_t)fex_clampi(y + r + 1, 0, h - 1) * w + x] - tmp[(size_t)fex_clampi(y - r, 0, h - 1) * w + x];
 		}
 	}
 }
@@ -549,45 +581,25 @@ static void guided_plane(const float *g, const float *p, float *dst, int w, int 
 	size_t n = (size_t)w * (size_t)h;
 	float *mg = xmalloc(n * sizeof(float)), *mp = xmalloc(n * sizeof(float));
 	float *mgg = xmalloc(n * sizeof(float)), *mgp = xmalloc(n * sizeof(float));
-	float *a = xmalloc(n * sizeof(float)), *b = xmalloc(n * sizeof(float));
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			double sg = 0, sp = 0, sgg = 0, sgp = 0; int cnt = 0;
-			for (int dy = -r; dy <= r; dy++) {
-				int yy = fex_clampi(y + dy, 0, h - 1);
-				for (int dx = -r; dx <= r; dx++) {
-					int xx = fex_clampi(x + dx, 0, w - 1);
-					size_t idx = (size_t)yy * (size_t)w + (size_t)xx;
-					float gv = g[idx], pv = p[idx];
-					sg += gv; sp += pv; sgg += gv * gv; sgp += gv * pv; cnt++;
-				}
-			}
-			size_t i = (size_t)y * (size_t)w + (size_t)x;
-			mg[i] = (float)(sg / cnt); mp[i] = (float)(sp / cnt);
-			mgg[i] = (float)(sgg / cnt); mgp[i] = (float)(sgp / cnt);
-			float var = fmaxf(0.0f, mgg[i] - mg[i] * mg[i]);
-			float cov = mgp[i] - mg[i] * mp[i];
-			a[i] = cov / (var + eps);
-			b[i] = mp[i] - a[i] * mg[i];
-		}
+	float *a = xmalloc(n * sizeof(float)), *b = xmalloc(n * sizeof(float)), *tmp = xmalloc(n * sizeof(float));
+	for (size_t i = 0; i < n; i++) { a[i] = g[i] * g[i]; b[i] = g[i] * p[i]; }
+	box_mean_plane(g, tmp, mg, w, h, r);
+	box_mean_plane(p, tmp, mp, w, h, r);
+	box_mean_plane(a, tmp, mgg, w, h, r);
+	box_mean_plane(b, tmp, mgp, w, h, r);
+	for (size_t i = 0; i < n; i++) {
+		float var = fmaxf(0.0f, mgg[i] - mg[i] * mg[i]);
+		float cov = mgp[i] - mg[i] * mp[i];
+		a[i] = cov / (var + eps);
+		b[i] = mp[i] - a[i] * mg[i];
 	}
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			double sa = 0, sb = 0; int cnt = 0;
-			for (int dy = -r; dy <= r; dy++) {
-				int yy = fex_clampi(y + dy, 0, h - 1);
-				for (int dx = -r; dx <= r; dx++) {
-					int xx = fex_clampi(x + dx, 0, w - 1);
-					size_t idx = (size_t)yy * (size_t)w + (size_t)xx;
-					sa += a[idx]; sb += b[idx]; cnt++;
-				}
-			}
-			size_t i = (size_t)y * (size_t)w + (size_t)x;
-			float filt = (float)(sa / cnt) * g[i] + (float)(sb / cnt);
-			dst[i] = p[i] + (filt - p[i]) * amount;
-		}
+	box_mean_plane(a, tmp, mg, w, h, r);
+	box_mean_plane(b, tmp, mp, w, h, r);
+	for (size_t i = 0; i < n; i++) {
+		float filt = mg[i] * g[i] + mp[i];
+		dst[i] = p[i] + (filt - p[i]) * amount;
 	}
-	xfree(mg); xfree(mp); xfree(mgg); xfree(mgp); xfree(a); xfree(b);
+	xfree(tmp); xfree(mg); xfree(mp); xfree(mgg); xfree(mgp); xfree(a); xfree(b);
 }
 
 static void noise_reduce(const FilterExParams *p, const FilterPass *f) {

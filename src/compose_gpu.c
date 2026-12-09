@@ -50,6 +50,8 @@ struct CompGpu {
 	uint64_t *prefix_fp, *prev_root_fp; int prefix_fp_cap, prev_root_cap, prev_nroots;
 	TileSyncState *tstate; uint8_t *late_cpu; int sync_cap;
 	GpuCpuJob *cpu_jobs;
+	uint64_t batch_dirty_gen; int batch_nlayers;
+	uint64_t *lut_id, *lut_gen; uint32_t *lut_idx; uint8_t *lut_3d; int lut_cap;
 	bool miss, cur_need_base, in_sync;
 };
 
@@ -118,6 +120,7 @@ void compose_gpu_destroy(CompGpu *cg) {
 	pc_free(cg->slots); pc_free(cg->luts); pc_free(cg->cp_tiles);
 	pc_free(cg->entries); pc_free(cg->ranges); pc_free(cg->tlist_tmp); pc_free(cg->temps);
 	pc_free(cg->prefix_fp); pc_free(cg->prev_root_fp);
+	pc_free(cg->lut_id); pc_free(cg->lut_gen); pc_free(cg->lut_idx); pc_free(cg->lut_3d);
 	pc_free(cg->tstate); pc_free(cg->late_cpu); pc_free(cg->cpu_jobs);
 	pc_free(cg->tile_scratch); pc_free(cg->fbuf_scratch);
 	pc_free(cg);
@@ -420,7 +423,19 @@ static void append_layer_entry(CompGpu *cg, const Document *d, const Layer *l, i
 	GpuResEntry e = { 0, 0, 0, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } };
 	if (l->kind == LAYER_ADJUSTMENT) {
 		if (l->adjust.kind == ADJ_THRESHOLD) { e.op = GPU_OP_ADJUST_THRESHOLD; e.pad[0] = (uint32_t)iclamp((int)floorf(l->adjust.threshold * 255.0f + 0.5f), 0, 255); }
-		else { bool is_3d = false; e.lut_idx = compose_gpu_ensure_lut(cg->res, cg->luts, cg->gen, l, &is_3d, &cg->miss); e.op = is_3d ? GPU_OP_ADJUST_3D : GPU_OP_ADJUST_1D; }
+		else {
+			uint32_t idx = 0; bool is_3d = false, hit = false;
+			int slot_i = (int)(l->id & 1023u);
+			if (cg->lut_cap > slot_i && cg->lut_id[slot_i] == l->id && cg->lut_gen[slot_i] == l->gen) {
+				idx = cg->lut_idx[slot_i]; is_3d = cg->lut_3d[slot_i] != 0;
+				if (idx < CG_LUT_SLOTS && cg->luts[idx].used && cg->luts[idx].is_3d == is_3d) { cg->luts[idx].sync_gen = cg->gen; hit = true; }
+			}
+			if (!hit) {
+				idx = compose_gpu_ensure_lut(cg->res, cg->luts, cg->gen, l, &is_3d, &cg->miss);
+				if (!cg->miss && cg->lut_cap > slot_i) { cg->lut_id[slot_i] = l->id; cg->lut_gen[slot_i] = l->gen; cg->lut_idx[slot_i] = idx; cg->lut_3d[slot_i] = is_3d ? 1 : 0; }
+			}
+			e.lut_idx = idx; e.op = is_3d ? GPU_OP_ADJUST_3D : GPU_OP_ADJUST_1D;
+		}
 		push_entry(cg, nentries, &e);
 	} else if (l->kind == LAYER_FILL) {
 		if (l->fill_kind == FILL_SOLID) { e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pack_rgba_f(l->fill_rgb); push_entry(cg, nentries, &e); }
@@ -707,16 +722,22 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	cg->in_sync = true;
 	if (cg->doc_id != d->id || cg->doc_w != d->w || cg->doc_h != d->h) {
 		compose_gpu_reset_doc(cg); cg->doc_id = d->id; cg->doc_w = d->w; cg->doc_h = d->h;
+		cg->batch_dirty_gen = 0; cg->batch_nlayers = -1;
+	}
+	if (cg->lut_cap < 1024) {
+		cg->lut_id = (uint64_t *)pc_calloc(1024, sizeof(uint64_t), MEM_CACHE); cg->lut_gen = (uint64_t *)pc_calloc(1024, sizeof(uint64_t), MEM_CACHE);
+		cg->lut_idx = (uint32_t *)pc_calloc(1024, sizeof(uint32_t), MEM_CACHE); cg->lut_3d = (uint8_t *)pc_calloc(1024, 1, MEM_CACHE); cg->lut_cap = 1024;
 	}
 	cg->gen++;
-	choose_route_cached(cg, d);
+	bool same_frame = c != NULL && c->gpu_dirty_gen != 0 && c->gpu_dirty_gen == cg->batch_dirty_gen && d->nlayers == cg->batch_nlayers;
+	if (!same_frame) choose_route_cached(cg, d);
 	if (cg->route == GPU_ROUTE_CPU || !plat_gpu_res_ensure_target(cg->res, d->w, d->h)) { cg->in_sync = false; PC_ZONE_END(); return false; }
-	PC_ZONE_BEGIN_ID(zt, "gpu.tree", CAT_UI); compose_gpu_build_tree(&cg->tree, d); PC_ZONE_END_ID(zt);
+	if (!same_frame) { PC_ZONE_BEGIN_ID(zt, "gpu.tree", CAT_UI); compose_gpu_build_tree(&cg->tree, d); PC_ZONE_END_ID(zt); }
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
 	PC_ZONE_BEGIN_ID(zm, "gpu.masks", CAT_UI); compose_gpu_build_masks(&cg->tree, d, dirty_tiles, ndirty, tw, th); PC_ZONE_END_ID(zm);
 	PC_ZONE_BEGIN_ID(zl, "gpu.luts", CAT_UI); compose_gpu_prebake_luts(cg->res, cg->luts, cg->gen, d, cg->tree.layer_mask); PC_ZONE_END_ID(zl);
 	int from = cg->route == GPU_ROUTE_PARTIAL ? cg->prefix_end : 0;
-	plan_checkpoints(cg, d, from, nt);
+	if (!same_frame) { plan_checkpoints(cg, d, from, nt); if (c) { cg->batch_dirty_gen = c->gpu_dirty_gen; cg->batch_nlayers = d->nlayers; } }
 	PC_ZONE_NOTE("%d tiles step=%d route=%d slots=%u cps=%d dyn=%d", ndirty, step, (int)cg->route, plat_gpu_res_used_slots(cg->res), cg->ncps, cg->dyn_hi);
 	if (ndirty > cg->sync_cap) {
 		int nc = ndirty < 64 ? 64 : ndirty * 2;

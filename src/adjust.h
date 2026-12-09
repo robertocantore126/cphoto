@@ -303,4 +303,6 @@ static inline void range_lightness(float c[3], float l) {
 	for (int i = 0; i < 3; i++) c[i] += (target - c[i]) * fabsf(l);
 }
 
+void adj_lut3d_buf(float *rgba, int n, const Adjust *a, float mix, const float *coverage);
+
 #endif

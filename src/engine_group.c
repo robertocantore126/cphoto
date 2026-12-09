@@ -512,6 +512,73 @@ void layer_select_keep(Session *s, int i) {
 	else layer_select(s, i);
 }
 
+static bool layer_ancestors_pickable(const Document *d, const Layer *l) {
+	uint64_t pid = l->parent_id;
+	for (int guard = 0; pid != 0 && guard < 32; guard++) {
+		int g = doc_find_layer_by_id(d, pid);
+		if (g < 0) break;
+		const Layer *gl = d->layers[g];
+		if (!gl->visible || gl->locks.all || gl->opacity <= 0.0f) return false;
+		pid = gl->parent_id;
+	}
+	return true;
+}
+
+static Rect layer_pick_bounds(const Document *d, const Layer *l) {
+	Rect b;
+	if (l->kind == LAYER_FILL) {
+		b = doc_bounds(d);
+	} else {
+		b = surface_content_bounds(&l->pixels);
+		if (rect_is_empty(b)) return b;
+		b = rect_make(b.x0 + l->ox, b.y0 + l->oy, b.x1 + l->ox, b.y1 + l->oy);
+	}
+	if (l->has_mask && l->mask_enabled && l->mask.def[0] <= 0.5f / 255.0f) {
+		Rect mb = surface_content_bounds(&l->mask);
+		if (rect_is_empty(mb)) return mb;
+		mb = rect_make(mb.x0 + l->ox, mb.y0 + l->oy, mb.x1 + l->ox, mb.y1 + l->oy);
+		b = rect_isect(b, mb);
+	}
+	return b;
+}
+
+int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || rect_is_empty(box)) return 0;
+	bool *hit = xcalloc((size_t)d->nlayers, 1);
+	int nhit = 0, top = -1;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (!l->visible || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
+		if (!doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) continue;
+		if (!layer_ancestors_pickable(d, l)) continue;
+		if (l->kind != LAYER_FILL && rect_is_empty(rect_isect(layer_tile_bounds(l), box))) continue;
+		Rect b = layer_pick_bounds(d, l);
+		if (rect_is_empty(rect_isect(b, box))) continue;
+		int target = i;
+		if (pick_group) {
+			for (int guard = 0; guard < 32 && d->layers[target]->parent_id != 0; guard++) {
+				int g = doc_find_layer_by_id(d, d->layers[target]->parent_id);
+				if (g < 0) break;
+				target = g;
+			}
+			if (!doc_layer_can(d, target, LOCK_ACT_MOVE, false)) continue;
+		}
+		if (!hit[target]) { hit[target] = true; nhit++; }
+		if (target > top) top = target;
+	}
+	if (nhit > 0) {
+		if (add) multi_take(d);
+		else for (int k = 0; k < d->nlayers; k++)
+			if (d->layers[k]->selected) doc_layer_mut(d, k)->selected = false;
+		for (int k = 0; k < d->nlayers; k++)
+			if (hit[k] && !d->layers[k]->selected) doc_layer_mut(d, k)->selected = true;
+		multi_make_active(s, top);
+	}
+	xfree(hit);
+	return nhit;
+}
+
 /* What a Move drag or a multi-layer command acts on: the selected layers and everything inside a
  * selected group. */
 bool layer_in_move_set(const Document *d, int k) {

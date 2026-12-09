@@ -42,13 +42,139 @@ static uint8_t *grab(Session *s, Rect r, bool merged) {
 	return out;
 }
 
+static void clip_layers_clear(Session *s) {
+	if (!s || !s->clip_layers) return;
+	for (int i = 0; i < s->clip_nlayers; i++) layer_free(&s->clip_layers[i]);
+	xfree(s->clip_layers);
+	s->clip_layers = NULL;
+	s->clip_nlayers = 0;
+}
+
+static int find_paste_slot(const Document *d, uint64_t *out_pid) {
+	int ins_base = d->active + 1;
+	uint64_t pid = d->layers[d->active]->parent_id;
+	while (pid != 0) {
+		int pg = doc_find_layer_by_id(d, pid);
+		if (pg < 0 || doc_layer_can(d, pg, LOCK_ACT_STYLE, false)) break;
+		ins_base = pg + 1;
+		pid = d->layers[pg]->parent_id;
+	}
+	*out_pid = pid;
+	return ins_base;
+}
+
+static bool insert_cloned_layers(Session *s, const Layer *src, int n, bool rename_top, const char *hist_label) {
+	if (!s || !s->doc || !src || n <= 0) return false;
+	Document *d = s->doc;
+	uint64_t out_pid = 0;
+	int ins_base = find_paste_slot(d, &out_pid);
+	uint64_t *old_ids = xmalloc((size_t)n * sizeof(uint64_t));
+	uint64_t *new_ids = xmalloc((size_t)n * sizeof(uint64_t));
+	bool *is_top = xcalloc((size_t)n, 1);
+	for (int k = 0; k < n; k++) {
+		old_ids[k] = src[k].id;
+		new_ids[k] = next_id();
+	}
+	for (int k = 0; k < d->nlayers; k++)
+		if (d->layers[k]->selected) doc_layer_mut(d, k)->selected = false;
+	int top_sel = ins_base;
+	for (int k = 0; k < n; k++) {
+		Layer cp;
+		layer_clone(&cp, &src[k]);
+		cp.id = new_ids[k];
+		cp.is_background = false;
+		memset(&cp.locks, 0, sizeof cp.locks);
+		bool remapped = false;
+		for (int m = 0; m < n; m++)
+			if (cp.parent_id == old_ids[m]) { cp.parent_id = new_ids[m]; remapped = true; break; }
+		if (!remapped) {
+			cp.parent_id = out_pid;
+			is_top[k] = true;
+			if (rename_top) snprintf(cp.name, sizeof cp.name, "%.85s copy", src[k].name);
+		}
+		cp.selected = is_top[k];
+		doc_insert_layer(d, ins_base + k, &cp);
+		if (is_top[k]) top_sel = ins_base + k;
+	}
+	d->active = top_sel;
+	d->multi_owner = d->layers[top_sel]->id;
+	if (d->has_selection) { sel_none(d); s->sel_changed = true; }
+	for (int k = ins_base; k < ins_base + n; k++) {
+		Layer *ml = doc_layer_mut(d, k);
+		if (ml->fx && ml->fx->on && ml->fx->n > 0) layer_rebuild_fx(d, ml);
+		session_invalidate_layer(s, ml);
+	}
+	session_refresh_ancestor_group_fx(s, out_pid);
+	xfree(is_top);
+	xfree(new_ids);
+	xfree(old_ids);
+	if (hist_label) history_push(s, hist_label);
+	return true;
+}
+
+bool layer_duplicate_selected(Session *s) {
+	if (!s || !s->doc) return false;
+	Document *d = s->doc;
+	int n = 0;
+	for (int k = 0; k < d->nlayers; k++) if (layer_in_move_set(d, k)) n++;
+	if (n <= 0) return false;
+	Layer *tmp = xcalloc((size_t)n, sizeof *tmp);
+	int j = 0;
+	for (int k = 0; k < d->nlayers; k++)
+		if (layer_in_move_set(d, k)) layer_clone(&tmp[j++], d->layers[k]);
+	bool ok = insert_cloned_layers(s, tmp, n, true, "Duplicate Layers");
+	for (int k = 0; k < n; k++) layer_free(&tmp[k]);
+	xfree(tmp);
+	return ok;
+}
+
+static bool copy_layers_to_clipboard(Session *s) {
+	Document *d = s->doc;
+	int n = 0;
+	for (int k = 0; k < d->nlayers; k++) if (layer_in_move_set(d, k)) n++;
+	if (n <= 0) return false;
+	clip_layers_clear(s);
+	s->clip_layers = xcalloc((size_t)n, sizeof *s->clip_layers);
+	int j = 0;
+	Rect r = rect_make(0, 0, 0, 0);
+	for (int k = 0; k < d->nlayers; k++) {
+		if (!layer_in_move_set(d, k)) continue;
+		const Layer *ml = d->layers[k];
+		layer_clone(&s->clip_layers[j++], ml);
+		if (ml->kind != LAYER_GROUP) {
+			Rect cb = surface_content_bounds(&ml->pixels);
+			if (!rect_is_empty(cb)) r = rect_union(r, rect_make(cb.x0 + ml->ox, cb.y0 + ml->oy, cb.x1 + ml->ox, cb.y1 + ml->oy));
+		}
+	}
+	s->clip_nlayers = n;
+	r = rect_isect(r, doc_bounds(d));
+	if (!rect_is_empty(r)) {
+		uint8_t *px = grab(s, r, true);
+		plat_clipboard_set_image(rect_w(r), rect_h(r), px);
+		xfree(px);
+		s->clip_x = r.x0; s->clip_y = r.y0;
+	}
+	s->clip_seq = plat_clipboard_sequence();
+	s->has_clip_layer_fx = false;
+	const Layer *al = doc_active(d);
+	if (al && al->kind == LAYER_GROUP && layer_selected_count(d) <= 1)
+		snprintf(s->status, sizeof s->status, "Copied group \"%s\" (%d layers)", al->name, n);
+	else
+		snprintf(s->status, sizeof s->status, "Copied %d layer%s", n, n == 1 ? "" : "s");
+	return true;
+}
+
 static bool copy_to_clipboard(Session *s, bool merged) {
-	Rect r = copy_rect(s->doc, merged);
+	if (!merged && !s->doc->has_selection) return copy_layers_to_clipboard(s);
+	clip_layers_clear(s);
+	const Layer *al = doc_active(s->doc);
+	bool eff_merged = merged || (al && al->kind == LAYER_GROUP);
+	Rect r = copy_rect(s->doc, eff_merged);
 	if (rect_is_empty(r)) {
 		snprintf(s->status, sizeof s->status, "Could not copy: the selected area is empty.");
 		return false;
 	}
-	uint8_t *px = grab(s, r, merged);
+	uint8_t *px = grab(s, r, eff_merged);
 	bool ok = plat_clipboard_set_image(rect_w(r), rect_h(r), px);
 	xfree(px);
 	if (!ok) {
@@ -58,8 +184,7 @@ static bool copy_to_clipboard(Session *s, bool merged) {
 	s->clip_seq = plat_clipboard_sequence();
 	s->clip_x = r.x0;
 	s->clip_y = r.y0;
-	const Layer *al = doc_active(s->doc);
-	if (!merged && al && al->fx && al->fx->n > 0) {
+	if (!eff_merged && al && al->fx && al->fx->n > 0) {
 		s->clip_layer_fx = *al->fx;
 		s->has_clip_layer_fx = true;
 		fx_pats_keep(s->doc, al->fx, s->clip_layer_fx_pats, &s->n_clip_layer_fx_pats);
@@ -67,21 +192,39 @@ static bool copy_to_clipboard(Session *s, bool merged) {
 		s->has_clip_layer_fx = false;
 		fx_pats_keep(NULL, NULL, s->clip_layer_fx_pats, &s->n_clip_layer_fx_pats);
 	}
-	snprintf(s->status, sizeof s->status, "Copied %d \xC3\x97 %d px%s", rect_w(r), rect_h(r), merged ? " (merged)" : "");
+	snprintf(s->status, sizeof s->status, "Copied %d \xC3\x97 %d px%s", rect_w(r), rect_h(r), eff_merged ? " (merged)" : "");
 	return true;
 }
 
 bool cmd_can_copy(Session *s) { return s->doc && !s->dragging && (!s->doc->has_selection || !rect_is_empty(sel_bounds(s->doc))); }
-bool cmd_can_cut(Session *s) { return cmd_can_copy(s) && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, false); }
-bool cmd_can_paste(Session *s) { return !s->dragging && plat_clipboard_has_image(); }
+bool cmd_can_cut(Session *s) {
+	if (!cmd_can_copy(s)) return false;
+	const Layer *al = doc_active(s->doc);
+	if (!s->doc->has_selection && (layer_selected_count(s->doc) > 1 || (al && al->kind == LAYER_GROUP)))
+		return s->doc->nlayers > 1 && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_DELETE, false);
+	return doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, false);
+}
+bool cmd_can_paste(Session *s) {
+	if (s->dragging) return false;
+	if (s->doc && s->clip_nlayers > 0 && s->clip_seq == plat_clipboard_sequence()) return true;
+	return plat_clipboard_has_image();
+}
 
 void cmd_copy(Session *s) { copy_to_clipboard(s, false); }
 void cmd_copy_merged(Session *s) { copy_to_clipboard(s, true); }
 
 void cmd_cut(Session *s) {
 	if (!copy_to_clipboard(s, false)) return;
-	Layer *l = doc_active_mut(s->doc);
-	session_invalidate(s, op_clear(s->doc, l, s->bg));
+	Document *d = s->doc;
+	const Layer *al = doc_active(d);
+	if (!d->has_selection && (layer_selected_count(d) > 1 || (al && al->kind == LAYER_GROUP))) {
+		if (d->nlayers <= 1) return;
+		if (layer_selected_count(d) > 1) layer_delete_selected(s);
+		else layer_group_delete(s, d->active);
+		return;
+	}
+	Layer *l = doc_active_mut(d);
+	session_invalidate(s, op_clear(d, l, s->bg));
 	history_push(s, "Cut");
 }
 
@@ -122,6 +265,13 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 
 static void paste(Session *s, bool in_place) {
 	PC_ZONE_BEGIN("edit.paste_image", CAT_CPU);
+	if (s->doc && s->clip_nlayers > 0 && s->clip_seq == plat_clipboard_sequence()) {
+		if (insert_cloned_layers(s, s->clip_layers, s->clip_nlayers, true, "Paste")) {
+			snprintf(s->status, sizeof s->status, "Pasted %d layer%s", s->clip_nlayers, s->clip_nlayers == 1 ? "" : "s");
+			PC_ZONE_END();
+			return;
+		}
+	}
 	int w = 0, h = 0;
 	uint8_t *px = NULL;
 	if (!plat_clipboard_get_image(&w, &h, &px)) {

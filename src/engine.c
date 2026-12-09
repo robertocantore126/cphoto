@@ -597,16 +597,28 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 	/* Photoshop: Ctrl inverts Auto-Select for this drag. With Auto-Select on (cphoto's default),
 	 * Ctrl+drag moves the selected layer even where another layer covers it or it has no pixel. */
 	bool pick = s->move_auto_select != ((mods & KMOD_CTRL) != 0);
-	if (pick) { /* auto-select the topmost layer showing a pixel here */
+	s->move_marquee = false;
+	if (pick) { /* auto-select the topmost layer showing a pixel here; empty canvas starts a marquee */
 		int i = layer_pick_at(d, (int)floor(x), (int)floor(y)); /* locked and hidden ones are clicked through */
-		if (i >= 0 && s->move_auto_select_group) {
+		if (i < 0) {
+			s->move_marquee = true;
+			s->move_marquee_add = (mods & KMOD_SHIFT) != 0;
+			s->dragging = true;
+			s->drag_tool = TOOL_MOVE;
+			return;
+		}
+		if (s->move_auto_select_group) {
 			for (int guard = 0; guard < 32 && d->layers[i]->parent_id != 0; guard++) {
 				int g = doc_find_layer_by_id(d, d->layers[i]->parent_id);
 				if (g < 0) break;
 				i = g;
 			}
 		}
-		if (i >= 0 && !layer_is_selected(d, i)) layer_select(s, i); /* one of several selected keeps them */
+		if (mods & KMOD_SHIFT) {
+			if (!layer_is_selected(d, i)) layer_select_toggle(s, i);
+		} else if (!layer_is_selected(d, i)) {
+			layer_select(s, i); /* one of several selected keeps them */
+		}
 		l = doc_active_mut(d);
 	}
 	if (!doc_layer_can(d, d->active, LOCK_ACT_MOVE, false)) {
@@ -813,6 +825,7 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 		break;
 	}
 	case TOOL_MOVE: {
+		if (s->move_marquee) break;
 		double dxf = x - s->ax, dyf = y - s->ay;
 		if (mods & KMOD_SHIFT) { if (fabs(dxf) > fabs(dyf)) dyf = 0; else dxf = 0; }
 		int dx = (int)lround(dxf), dy = (int)lround(dyf);
@@ -824,11 +837,17 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 			Layer *ml = doc_active_mut(d);
 			r = op_move(&ml->pixels, &s->move_pre, &s->move_sel_pre, dx, dy, doc_bounds(d));
 		} else if (s->move_group) { /* a set: every layer in it shown shifted until release */
+			Rect db = doc_bounds(d);
+			bool full_doc = s->move_src.x0 == db.x0 && s->move_src.y0 == db.y0 && s->move_src.x1 == db.x1 && s->move_src.y1 == db.y1;
+			bool per_layer = s->move_n <= 64 && !full_doc;
 			for (int k = 0; k < s->move_n; k++) {
 				Layer *ml = doc_layer_mut(d, s->move_idx[k]);
+				if (per_layer) session_invalidate_layer(s, ml);
 				ml->ox = dx; ml->oy = dy;
+				if (per_layer) session_invalidate_layer(s, ml);
 			}
 			r = rect_make(s->move_src.x0 + dx, s->move_src.y0 + dy, s->move_src.x1 + dx, s->move_src.y1 + dy);
+			if (per_layer) { s->move_last = r; break; }
 		} else { /* whole layer: shown shifted, no pixel touched until release (layer_commit_offset) */
 			Layer *ml = doc_active_mut(d);
 			ml->ox = dx;
@@ -920,6 +939,13 @@ static void tool_up_paint(Session *s) {
 }
 
 static void tool_up_move(Session *s) {
+	if (s->move_marquee) {
+		s->move_marquee = false;
+		Rect box = marquee_rect(s);
+		if (rect_w(box) >= 2 || rect_h(box) >= 2)
+			layer_select_in_rect(s, box, s->move_marquee_add, s->move_auto_select_group);
+		return;
+	}
 	Document *d = s->doc;
 	const Layer *l = doc_active(d);
 	PC_ZONE_BEGIN("tool.up.move_commit", CAT_CPU);
@@ -1226,8 +1252,10 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 		Layer *l = doc_layer_mut(s->doc, i);
 		l->fill_opacity = o;
 		session_invalidate_layer(s, l);
-		/* Drop Shadow / Outer Glow knockout and Outside Stroke planes depend on Fill */
-		if (l->fx && l->fx->on && l->fx->n > 0) { session_refresh_layer_fx(s, l); grp_done = true; }
+		/* Drop Shadow / Outer Glow knockout and Outside Stroke planes depend on Fill;
+		 * defer full FX rebuild during live slider drags (commit == false) as in layer_set_opacity */
+		if (commit && l->fx && l->fx->on && l->fx->n > 0) { session_refresh_layer_fx(s, l); grp_done = true; }
+		else if (l->visible && o > 0.0f && l->fx_dirty) { session_refresh_layer_fx(s, l); grp_done = true; }
 		else if (commit) { session_refresh_ancestor_group_fx(s, l->parent_id); grp_done = true; }
 	}
 	const Layer *was = commit ? hist_layer(s, s->doc->layers[i]->id) : NULL;
@@ -1580,6 +1608,10 @@ static void c_layer_new(Session *s) {
 }
 static void c_layer_dup(Session *s) {
 	Document *d = s->doc;
+	if (layer_selected_count(d) > 1) {
+		layer_duplicate_selected(s);
+		return;
+	}
 	const Layer *src = doc_active(d);
 	if (src && src->kind == LAYER_GROUP) {
 		layer_group_duplicate(s, d->active);

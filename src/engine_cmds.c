@@ -152,6 +152,10 @@ static bool rasterize_any_ok(Session *s) {
 }
 static void c_text_rasterize(Session *s) { if (s->doc) layer_rasterize_text(s, s->doc->active); }
 static void c_shape_rasterize(Session *s) { if (s->doc) layer_rasterize_shape(s, s->doc->active); }
+static void c_sel_to_shape(Session *s) { selection_to_shape_layer(s, 1.25f); }
+static void c_sel_to_path(Session *s) { selection_to_path(s, 1.25f); }
+static bool has_path(Session *s) { return s->doc && s->doc->npaths > 0; }
+static void c_path_to_shape(Session *s) { if (s->doc && s->doc->npaths > 0) path_to_shape_layer(s, s->doc->active_path, 1, NULL); }
 static void c_smart_convert(Session *s) {
 	if (!s->doc) return;
 	if (doc_active(s->doc)->kind == LAYER_GROUP || layer_selected_count(s->doc) > 1) layer_convert_selection_to_smart(s);
@@ -262,6 +266,9 @@ const Command EXTRA_COMMANDS[] = {
 	{ "edit.purge.histories", "Histories", "", c_purge_hist, has_doc },
 	{ "edit.purge.all", "All", "", c_purge_all, has_doc },
 	{ "select.reselect", "Reselect", "Ctrl+Shift+D", c_reselect, can_reselect },
+	{ "select.convertToShape", "Convert to Shape", "", c_sel_to_shape, has_sel },
+	{ "select.makeWorkPath", "Make Work Path from Selection", "", c_sel_to_path, has_sel },
+	{ "path.toShape", "Create Vector Shape from Path", "", c_path_to_shape, has_path },
 	{ "select.colorRange", "Color Range...", "", c_color_range, has_doc },
 	{ "select.subject", "Subject", "", c_subject, has_doc },
 	{ "select.modify.border", "Border...", "", c_border, has_sel },

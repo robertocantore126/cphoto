@@ -390,12 +390,21 @@ static void warp_tile_worker(void *ctx, int idx) {
 	float *outp = xcalloc((size_t)tw * th * n, sizeof(float));
 	bool any = false;
 	size_t crop_samples = 0;
+	bool affine = !j->has_front && fabs(j->inv.m[6]) < 1e-12 && fabs(j->inv.m[7]) < 1e-12 && fabs(j->inv.m[8] - 1.0) < 1e-12;
+	double m0 = j->inv.m[0], m1 = j->inv.m[1], m2 = j->inv.m[2];
+	double m3 = j->inv.m[3], m4 = j->inv.m[4], m5 = j->inv.m[5];
 	for (int y = t.y0; y < t.y1; y++) {
-		for (int x = t.x0; x < t.x1; x++) {
-			if (j->has_front && j->front * homography_w(&j->inv, x + 0.5, y + 0.5) <= 0.0) continue;
+		double row_u = m0 * (t.x0 + 0.5) + m1 * (y + 0.5) + m2 - 0.5;
+		double row_v = m3 * (t.x0 + 0.5) + m4 * (y + 0.5) + m5 - 0.5;
+		for (int x = t.x0; x < t.x1; x++, row_u += m0, row_v += m3) {
 			double u, v;
-			homography_apply(&j->inv, x + 0.5, y + 0.5, &u, &v);
-			u -= 0.5; v -= 0.5;
+			if (affine) {
+				u = row_u; v = row_v;
+			} else {
+				if (j->has_front && j->front * homography_w(&j->inv, x + 0.5, y + 0.5) <= 0.0) continue;
+				homography_apply(&j->inv, x + 0.5, y + 0.5, &u, &v);
+				u -= 0.5; v -= 0.5;
+			}
 			CropBilinearPlan plan;
 			int plan_res = use_crop_bi ? op_crop_bilinear_plan(&j->inv, x, y, j->src_rect, &plan) : 0;
 			if (plan_res < 0) continue;
@@ -468,7 +477,9 @@ static bool warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, I
 	if (clip && homography_inverse(h, &inv0))
 		homography_apply(&inv0, (clip->x0 + clip->x1) * 0.5, (clip->y0 + clip->y1) * 0.5, &cx, &cy);
 	double scale = homography_local_scale(h, cx, cy);
-	if (interp != INTERP_BICUBIC || scale >= 0.999 || scale <= 0.0) return false;
+	/* 4-tap Keys bicubic (A=-0.75) handles scales >= 0.5 cleanly in one pass; pre-reducing above 0.5
+	 * caused a double bicubic resample + U8 quantization that softened mild downscales and rotations. */
+	if (interp != INTERP_BICUBIC || scale >= 0.5 || scale <= 0.0) return false;
 	double f = fmax(scale, 1.0 / 64.0);
 	if (canvas) {
 		op_resize_surface_in_canvas(reduced, *cur, f, f, RESAMPLE_BICUBIC, *canvas);

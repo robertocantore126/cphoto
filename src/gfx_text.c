@@ -199,7 +199,7 @@ static void ht_remove(uint32_t h, int idx) {
 static void raster_mask(FontId f, const wchar_t *w, int n, int gw, int gh, uint8_t *mask) {
 	if (gw <= 0 || gh <= 0 || n <= 0) return;
 	raster_target(gw, gh);
-	memset(g_rbits, 0, (size_t)g_rw * g_rh * 4);
+	for (int y = 0; y < gh; y++) memset(g_rbits + (size_t)y * g_rw, 0, (size_t)gw * 4);
 	HGDIOBJ o2 = SelectObject(g_rdc, g_fonts[f]);
 	TextOutW(g_rdc, 0, 0, w, n);
 	SelectObject(g_rdc, o2);
@@ -263,14 +263,16 @@ static const TextEntry *lookup(FontId f, const char *s) {
 }
 
 static bool is_num_char(uint8_t c) {
-	return (c >= '0' && c <= '9') || c == '.' || c == '-' || c == '+' || c == '%' ||
+	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') ||
+	       c == 'X' || c == 'Y' || c == 'R' || c == 'G' || c == 'W' || c == 'H' || c == 'K' || c == 'M' ||
+	       c == '.' || c == '-' || c == '+' || c == '%' || c == '#' ||
 	       c == 'p' || c == 'x' || c == ' ' || c == ':' || c == ',' || c == '/';
 }
 
 static bool is_num_str(const char *s) {
 	int len = 0;
 	for (; s[len]; len++) {
-		if (!is_num_char((uint8_t)s[len]) || len >= 32) return false;
+		if (!is_num_char((uint8_t)s[len]) || len >= 48) return false;
 	}
 	return len > 0;
 }

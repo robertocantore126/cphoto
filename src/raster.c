@@ -614,19 +614,26 @@ bool surface_region_opaque(const Surface *s, Rect r) {
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
 			if (rect_is_empty(tr)) continue;
-			Pin pin = pin_at(s, tx, ty);
+			Tile *t = surface_tile_get(s, tx, ty);
+			if (!t) { if (s->def[n - 1] < 1.0f) return false; continue; }
+			if (is_rgba8(s->fmt)) {
+				TileMeta tm;
+				tile_meta_get(s, t, &tm);
+				if (tm.opaque) continue;
+				if (tm.nz_x1 <= tm.nz_x0) return false;
+			}
+			const uint8_t *tp = tile_pin(t);
 			bool ok = true;
-			if (!pin.p) ok = s->def[n - 1] >= 1.0f;
 			for (int y = tr.y0; ok && y < tr.y1; y++) {
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n + n - 1;
 				if (is_rgba8(s->fmt)) {
-					const uint8_t *p = pin.p + base;
+					const uint8_t *p = tp + base;
 					for (int x = tr.x0; x < tr.x1; x++, p += 4) if (*p != 255) { ok = false; break; }
 				} else {
-					for (int x = tr.x0; x < tr.x1; x++, base += n) if (!(read_sample(pin.p, s->fmt.sample, base) >= 1.0f)) { ok = false; break; }
+					for (int x = tr.x0; x < tr.x1; x++, base += n) if (!(read_sample(tp, s->fmt.sample, base) >= 1.0f)) { ok = false; break; }
 				}
 			}
-			unpin(pin);
+			tile_unpin(t);
 			if (!ok) return false;
 		}
 	}

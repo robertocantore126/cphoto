@@ -340,8 +340,8 @@ struct PlatGpuRes {
 	ID3D11Texture2D *view_tex;
 	ID3D11UnorderedAccessView *view_uav;
 	int view_w, view_h;
-	uint64_t upload_pending;  /* bytes handed to UpdateSubresource since the GPU last caught up */
-	ID3D11Query *upload_done; /* event query used to wait for it */
+	ID3D11Buffer *upload_buf; /* 16 MB ring-buffered dynamic upload buffer (no Flush/spin-wait) */
+	uint32_t upload_off;
 };
 
 static ID3D11Buffer *res_sbuf_ex(ID3D11Device *dev, UINT stride, UINT count, bool uav, bool dyn,
@@ -437,7 +437,8 @@ PlatGpuRes *plat_gpu_res_create(PlatGpu *g) {
 	ID3D11Device_CreateBuffer(r->dev, &cbd, NULL, &r->cb_view);
 
 	r->luts1d_buf = res_sbuf(r->dev, 4, RES_MAX_LUTS * 256u, false, &r->luts1d_srv, NULL);
-	r->luts3d_buf = res_sbuf(r->dev, 4, RES_MAX_LUTS * RES_LUT3D_SZ * RES_LUT3D_SZ * RES_LUT3D_SZ, false, &r->luts3d_srv, NULL);
+	D3D11_BUFFER_DESC ubd = { 16u << 20, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+	ID3D11Device_CreateBuffer(r->dev, &ubd, NULL, &r->upload_buf);
 
 	D3D11_BUFFER_DESC sbd = { 0 };
 	sbd.ByteWidth = RES_TILE_UINTS * 4u; sbd.Usage = D3D11_USAGE_STAGING; sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -480,12 +481,9 @@ void plat_gpu_res_destroy(PlatGpuRes *r) {
 	if (r->stg_tile) ID3D11Buffer_Release(r->stg_tile);
 	if (r->view_uav) ID3D11UnorderedAccessView_Release(r->view_uav);
 	if (r->view_tex) ID3D11Texture2D_Release(r->view_tex);
-	if (r->cb_comp) ID3D11Buffer_Release(r->cb_comp);
-	if (r->cb_view) ID3D11Buffer_Release(r->cb_view);
-	if (r->cs_comp) ID3D11ComputeShader_Release(r->cs_comp);
-	if (r->cs_view) ID3D11ComputeShader_Release(r->cs_view);
-	if (r->upload_done) ID3D11Query_Release(r->upload_done);
-	if (r->ctx) ID3D11DeviceContext_Flush(r->ctx);
+	if (r->cb_comp) ID3D11Buffer_Release(r->cb_comp); if (r->cb_view) ID3D11Buffer_Release(r->cb_view);
+	if (r->cs_comp) ID3D11ComputeShader_Release(r->cs_comp); if (r->cs_view) ID3D11ComputeShader_Release(r->cs_view);
+	if (r->upload_buf) ID3D11Buffer_Release(r->upload_buf); if (r->ctx) ID3D11DeviceContext_Flush(r->ctx);
 	plat_gpu_unlock(r->gpu);
 	pc_free(r);
 }
@@ -524,9 +522,16 @@ bool plat_gpu_res_alloc_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_slo
 
 void plat_gpu_res_free_slot(PlatGpuRes *r, uint32_t buf, uint32_t slot) {
 	if (!r || buf >= r->nbufs || slot >= r->pool[buf].cap || !r->pool[buf].used[slot]) return;
-	r->pool[buf].used[slot] = 0;
-	r->pool[buf].g8_mask[slot] = 0;
-	r->pool[buf].count--;
+	r->pool[buf].used[slot] = 0; r->pool[buf].g8_mask[slot] = 0; r->pool[buf].count--;
+	while (r->nbufs > 1 && r->pool[r->nbufs - 1].count == 0) {
+		uint32_t last = r->nbufs - 1; ID3D11ShaderResourceView *ns = NULL;
+		plat_gpu_lock(r->gpu);
+		ID3D11DeviceContext_CSSetShaderResources(r->ctx, last, 1, &ns);
+		if (r->pool[last].srv) { ID3D11ShaderResourceView_Release(r->pool[last].srv); r->pool[last].srv = NULL; }
+		if (r->pool[last].buf) { ID3D11Buffer_Release(r->pool[last].buf); r->pool[last].buf = NULL; }
+		plat_gpu_unlock(r->gpu);
+		r->pool[last].cap = 0; r->nbufs--;
+	}
 }
 
 bool plat_gpu_res_alloc_gray_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_packed_slot) {
@@ -568,21 +573,21 @@ uint32_t plat_gpu_res_max_slots(void) {
 }
 
 static void upload_pool_bytes(PlatGpuRes *r, uint32_t buf, uint32_t off, uint32_t bytes, const void *src) {
+	const uint32_t RING = 16u << 20;
 	plat_gpu_lock(r->gpu);
+	if (r->upload_buf && bytes <= RING) {
+		D3D11_MAP mode = (r->upload_off + bytes > RING) ? (r->upload_off = 0, D3D11_MAP_WRITE_DISCARD) : D3D11_MAP_WRITE_NO_OVERWRITE;
+		D3D11_MAPPED_SUBRESOURCE ms;
+		if (SUCCEEDED(ID3D11DeviceContext_Map(r->ctx, (ID3D11Resource *)r->upload_buf, 0, mode, 0, &ms))) {
+			memcpy((uint8_t *)ms.pData + r->upload_off, src, bytes);
+			ID3D11DeviceContext_Unmap(r->ctx, (ID3D11Resource *)r->upload_buf, 0);
+			D3D11_BOX sbox = { r->upload_off, 0, 0, r->upload_off + bytes, 1, 1 };
+			ID3D11DeviceContext_CopySubresourceRegion(r->ctx, (ID3D11Resource *)r->pool[buf].buf, 0, off, 0, 0, (ID3D11Resource *)r->upload_buf, 0, &sbox);
+			r->upload_off += bytes; plat_gpu_unlock(r->gpu); return;
+		}
+	}
 	D3D11_BOX box = { off, 0, 0, off + bytes, 1, 1 };
 	ID3D11DeviceContext_UpdateSubresource(r->ctx, (ID3D11Resource *)r->pool[buf].buf, 0, &box, src, 0, 0);
-	r->upload_pending += bytes;
-	if (r->upload_pending >= (128ull << 20)) {
-		PC_ZONE_BEGIN("gpu.upload_wait", CAT_UI);
-		D3D11_QUERY_DESC qd = { D3D11_QUERY_EVENT, 0 };
-		if (r->upload_done || SUCCEEDED(ID3D11Device_CreateQuery(r->dev, &qd, &r->upload_done))) {
-			ID3D11DeviceContext_End(r->ctx, (ID3D11Asynchronous *)r->upload_done);
-			ID3D11DeviceContext_Flush(r->ctx);
-			while (ID3D11DeviceContext_GetData(r->ctx, (ID3D11Asynchronous *)r->upload_done, NULL, 0, 0) == S_FALSE) SwitchToThread();
-		}
-		r->upload_pending = 0;
-		PC_ZONE_END();
-	}
 	plat_gpu_unlock(r->gpu);
 }
 
@@ -613,9 +618,12 @@ bool plat_gpu_res_upload_lut1d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *r
 bool plat_gpu_res_upload_lut3d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *rgb17_cube_x4) {
 	if (!r || lut_idx >= RES_MAX_LUTS || !rgb17_cube_x4) return false;
 	uint32_t n = RES_LUT3D_SZ * RES_LUT3D_SZ * RES_LUT3D_SZ;
+	plat_gpu_lock(r->gpu);
+	if (!r->luts3d_buf)
+		r->luts3d_buf = res_sbuf(r->dev, 4, RES_MAX_LUTS * n, false, &r->luts3d_srv, NULL);
+	if (!r->luts3d_buf) { plat_gpu_unlock(r->gpu); return false; }
 	uint32_t off = lut_idx * n * 4u;
 	D3D11_BOX box = { off, 0, 0, off + n * 4u, 1, 1 };
-	plat_gpu_lock(r->gpu);
 	ID3D11DeviceContext_UpdateSubresource(r->ctx, (ID3D11Resource *)r->luts3d_buf, 0, &box, rgb17_cube_x4, 0, 0);
 	plat_gpu_unlock(r->gpu);
 	return true;

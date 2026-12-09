@@ -337,23 +337,20 @@ void tree_cache_inval_chunks_above(TreeCache *tc, int ri, Rect r) {
 
 TreeTile *tree_cache_get(TreeCache *tc, uint64_t node_id, int tx, int ty, int level, uint8_t kind) {
 	if (!tc || !tc->slots) return NULL;
-	plat_rw_exclusive(&tc->lock);
+	plat_rw_shared(&tc->lock);
 	int idx = find_slot(tc, node_id, tx, ty, level, kind, NULL);
 	if (idx < 0) {
-		plat_rw_exclusive_done(&tc->lock);
+		plat_rw_shared_done(&tc->lock);
 		plat_inc(&tc->misses);
 		return NULL;
 	}
 	TreeTile *t = tc->slots[idx];
-	t->stamp = ++tc->clock;
-	lru_unlink(tc, t);
-	lru_push_front(tc, t);
 	plat_inc(&t->refs);
 	plat_inc(&tc->hits);
 	if (kind == TREE_TILE_BELOW) plat_inc(&tc->below_hits);
 	else if (kind == TREE_TILE_ABOVE) plat_inc(&tc->above_hits);
 	else if (kind == TREE_TILE_CHUNK) plat_inc(&tc->chunk_hits);
-	plat_rw_exclusive_done(&tc->lock);
+	plat_rw_shared_done(&tc->lock);
 	return t;
 }
 

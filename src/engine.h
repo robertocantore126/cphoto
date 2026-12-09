@@ -92,6 +92,8 @@ typedef struct Session {
 	Surface move_pre, move_sel_pre;
 	bool move_has_sel;
 	bool move_group;        /* the Move drag moves a set: several selected layers or a group's */
+	bool move_marquee;      /* Move drag on empty space draws a marquee to multi-select layers */
+	bool move_marquee_add;  /* Shift held when starting Move marquee: add to current selection */
 	int *move_idx, move_n;  /* that set's layers holding content, by index (fixed during the drag) */
 	int move_dx, move_dy;
 	Rect move_src;          /* tile bounds of the moving layer at press (no-selection move) */
@@ -138,6 +140,8 @@ typedef struct Session {
 	int n_clip_fx_pats;
 	DocPattern clip_layer_fx_pats[FX_CLIP_PATS]; /* the patterns clip_layer_fx paints */
 	int n_clip_layer_fx_pats;
+	Layer *clip_layers;      /* CoW layer/group clipboard for Ctrl+C / Ctrl+V */
+	int clip_nlayers;
 
 	/* M3 retouch & view state */
 	BrushSettings retouch_brush;
@@ -363,6 +367,7 @@ void layer_select_range(Session *s, int i);
 void layer_select_keep(Session *s, int i);   /* a press on a row already among several keeps them */
 bool layer_in_move_set(const Document *d, int k); /* selected, or inside a selected group */
 int layer_pick_at(const Document *d, int px, int py); /* auto-select: locked/hidden clicked through */
+int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group);
 Rect move_set_bounds(const Document *d, const int *idx, int n);
 int layer_delete_selected(Session *s);       /* layers deleted; 0: not several selected */
 int layer_group_selected(Session *s);        /* the new group's index; -1: not several selected */
@@ -390,6 +395,7 @@ void session_record_fade(Session *s, const Layer *l, const Surface *orig, bool i
 /* engine_clip.c */
 void cmd_paste_into(Session *s);
 void cmd_paste_outside(Session *s);
+bool layer_duplicate_selected(Session *s);
 
 /* engine_select.c */
 bool sel_push_if_changed(Session *s, const char *label);
@@ -519,6 +525,10 @@ bool path_delete_anchor(Session *s, int p_idx, int sub, int pt);
 bool path_to_selection(Session *s, int p_idx, SelOp op, bool aa);
 bool path_fill(Session *s, int p_idx);
 bool path_stroke(Session *s, int p_idx, float width);
+bool selection_to_path(Session *s, float tolerance);
+bool path_to_shape_layer(Session *s, int p_idx, int fill_kind, const char *name);
+bool selection_to_shape_layer(Session *s, float tolerance);
+bool shape_sync_from_path(Session *s, int layer_idx, int p_idx, bool commit);
 
 /* M3 (engine_m3.c): Place/Linked, stack modes, Combine Shapes, locks, matting, duplicate, export. */
 bool m3_place(Session *s, const wchar_t *path, bool linked);

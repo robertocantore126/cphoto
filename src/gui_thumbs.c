@@ -18,7 +18,7 @@ typedef struct {
 	uint64_t doc_id, layer_id;
 	int kind;        /* 0 the layer's pixels, 1 its mask */
 	int rw, rh;      /* the rect it was built for */
-	uint32_t serial; /* s->edit_serial when built */
+	uint64_t serial; /* layer version when built */
 	int gen;         /* s->cache.generation when built */
 	bool mask_on;
 	bool valid;
@@ -89,7 +89,10 @@ static bool refresh(App *a, const Layer *l, Thumb *t) {
 	Document *d = s->doc;
 	bool active = d->nlayers && d->layers[d->active] == l;
 	bool mask_on = t->kind == 1 && l->mask_enabled;
-	bool fresh = t->valid && t->serial == s->edit_serial && t->mask_on == mask_on;
+	uint64_t lver = (t->kind == 0)
+		? (l->pixels.ver ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy)
+		: (l->mask.ver ^ (l->gen * 0x9E3779B97F4A7C15ULL));
+	bool fresh = t->valid && t->serial == lver && t->mask_on == mask_on;
 	bool moving = fresh && active && t->gen != s->cache.generation; /* the active layer being edited */
 	if (fresh && !moving) return true;
 	double now = now_ms();
@@ -103,7 +106,7 @@ static bool refresh(App *a, const Layer *l, Thumb *t) {
 	double after = now_ms();
 	g_spent += after - now;
 	t->built_ms = after;
-	t->serial = s->edit_serial;
+	t->serial = lver;
 	t->gen = s->cache.generation;
 	t->mask_on = mask_on;
 	t->valid = true;

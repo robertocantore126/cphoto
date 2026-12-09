@@ -395,41 +395,36 @@ static void release_view_res(PlatGpu *g) {
 	g->cap_vlayers = g->cap_vslots = 0;
 }
 
-static bool init_shaders(PlatGpu *g) {
-	ID3DBlob *blob = NULL, *err = NULL;
-	HRESULT hr = D3DCompile(HLSL_COMPOSE, strlen(HLSL_COMPOSE), "compose.hlsl", NULL, NULL,
-		"CSMain", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
-	if (FAILED(hr) || !blob) {
-		if (err) ID3D10Blob_Release(err);
-		if (blob) ID3D10Blob_Release(blob);
-		return false;
+static ID3D11ComputeShader *compile_cs_cached(ID3D11Device *dev, const char *src, size_t len, const char *name, const char *entry) {
+	void *cached = NULL; size_t cached_len = 0; ID3D11ComputeShader *cs = NULL;
+	if (plat_gpu_dxbc_load(src, len, entry, "cs_5_0", &cached, &cached_len)) {
+		ID3D11Device_CreateComputeShader(dev, cached, cached_len, NULL, &cs);
+		xfree(cached);
+		if (cs) return cs;
 	}
-	if (err) { ID3D10Blob_Release(err); err = NULL; }
-	hr = ID3D11Device_CreateComputeShader(g->dev, ID3D10Blob_GetBufferPointer(blob),
-		ID3D10Blob_GetBufferSize(blob), NULL, &g->cs);
-	ID3D10Blob_Release(blob);
-	blob = NULL;
-	if (FAILED(hr)) return false;
-
-	size_t n1 = strlen(HLSL_COMPOSE), n2 = strlen(HLSL_VIEW_CS);
-	char *src = xmalloc(n1 + n2 + 1);
-	memcpy(src, HLSL_COMPOSE, n1);
-	memcpy(src + n1, HLSL_VIEW_CS, n2 + 1);
-	hr = D3DCompile(src, n1 + n2, "view.hlsl", NULL, NULL,
-		"CSViewMain", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
-	xfree(src);
+	ID3DBlob *blob = NULL, *err = NULL;
+	HRESULT hr = D3DCompile(src, len, name, NULL, NULL, entry, "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &blob, &err);
 	if (err) ID3D10Blob_Release(err);
 	if (SUCCEEDED(hr) && blob) {
-		ID3D11Device_CreateComputeShader(g->dev, ID3D10Blob_GetBufferPointer(blob),
-			ID3D10Blob_GetBufferSize(blob), NULL, &g->cs_view);
+		plat_gpu_dxbc_save(src, len, entry, "cs_5_0", ID3D10Blob_GetBufferPointer(blob), ID3D10Blob_GetBufferSize(blob));
+		ID3D11Device_CreateComputeShader(dev, ID3D10Blob_GetBufferPointer(blob), ID3D10Blob_GetBufferSize(blob), NULL, &cs);
 	}
 	if (blob) ID3D10Blob_Release(blob);
+	return cs;
+}
 
+static bool init_shaders(PlatGpu *g) {
+	g->cs = compile_cs_cached(g->dev, HLSL_COMPOSE, strlen(HLSL_COMPOSE), "compose.hlsl", "CSMain");
+	if (!g->cs) return false;
+	size_t n1 = strlen(HLSL_COMPOSE), n2 = strlen(HLSL_VIEW_CS);
+	char *src = xmalloc(n1 + n2 + 1);
+	memcpy(src, HLSL_COMPOSE, n1); memcpy(src + n1, HLSL_VIEW_CS, n2 + 1);
+	g->cs_view = compile_cs_cached(g->dev, src, n1 + n2, "view.hlsl", "CSViewMain");
+	xfree(src);
 	D3D11_BUFFER_DESC cbd = { sizeof(GpuParams), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
 	if (FAILED(ID3D11Device_CreateBuffer(g->dev, &cbd, NULL, &g->cb))) return false;
 	cbd.ByteWidth = sizeof(GpuViewParamsCB);
-	if (FAILED(ID3D11Device_CreateBuffer(g->dev, &cbd, NULL, &g->view_cb))) return false;
-	return true;
+	return SUCCEEDED(ID3D11Device_CreateBuffer(g->dev, &cbd, NULL, &g->view_cb));
 }
 
 PlatGpu *plat_gpu_create_on_device(void *d3d11_device, void *d3d11_context) {

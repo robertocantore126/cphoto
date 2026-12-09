@@ -26,7 +26,17 @@ Rect engine_transform_bounds(const Document *d, const Layer *l) {
 		Rect gb = rect_make(0, 0, 0, 0);
 		for (int k = 0; k < d->nlayers; k++) {
 			const Layer *c = d->layers[k];
-			if (c->kind == LAYER_GROUP || !doc_is_descendant(d, k, l->id)) continue;
+			if (!doc_is_descendant(d, k, l->id)) continue;
+			if (c->kind == LAYER_GROUP) {
+				if (c->has_mask) {
+					Rect mb = surface_content_bounds(&c->mask);
+					if (!rect_is_empty(mb)) {
+						mb = rect_make(mb.x0 + c->ox, mb.y0 + c->oy, mb.x1 + c->ox, mb.y1 + c->oy);
+						gb = rect_union(gb, mb);
+					}
+				}
+				continue;
+			}
 			gb = rect_union(gb, engine_transform_bounds(d, c));
 		}
 		if (l->has_mask) {
@@ -62,8 +72,30 @@ bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 		if (err && err_cap) snprintf(err, err_cap, "No active layer");
 		return false;
 	}
+	if (layer_selected_count(d) > 1 || l->kind == LAYER_GROUP) {
+		bool any = false;
+		for (int k = 0; k < d->nlayers; k++) {
+			if (!layer_in_move_set(d, k)) continue;
+			const Layer *m = d->layers[k];
+			if (!doc_layer_can(d, k, LOCK_ACT_TRANSFORM, false)) {
+				if (err && err_cap) snprintf(err, err_cap, "Group or a selected layer is locked");
+				return false;
+			}
+			if (m->kind == LAYER_GROUP && !m->has_mask) continue;
+			Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
+			          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
+			          : surface_content_bounds(&m->pixels);
+			if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+			if (!rect_is_empty(cb)) any = true;
+		}
+		if (!any) {
+			if (err && err_cap) snprintf(err, err_cap, "Could not transform: the selected layers are empty");
+			return false;
+		}
+		return true;
+	}
 	if (!doc_layer_can(d, d->active, LOCK_ACT_TRANSFORM, false)) {
-		if (err && err_cap) snprintf(err, err_cap, l->kind == LAYER_GROUP ? "Group or a layer in it is locked" : "Layer is locked");
+		if (err && err_cap) snprintf(err, err_cap, "Layer is locked");
 		return false;
 	}
 	if (l->kind == LAYER_ADJUSTMENT && !l->has_mask) {
@@ -469,7 +501,9 @@ static int transform_move_set(const Document *d, int *idx, Rect *frame) {
 	for (int k = 0; k < d->nlayers; k++) {
 		const Layer *m = d->layers[k];
 		if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;
-		Rect cb = (m->kind == LAYER_GROUP) ? surface_content_bounds(&m->mask) : surface_content_bounds(&m->pixels);
+		Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
+		          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
+		          : surface_content_bounds(&m->pixels);
 		if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
 		if (rect_is_empty(cb)) continue;
 		idx[n++] = k;

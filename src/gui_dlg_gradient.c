@@ -50,6 +50,11 @@ static void ge_apply_grad(App *a, const FxGradient *src, bool commit) {
 		}
 		fx->on = true;
 		if (a->fx_preview) session_refresh_layer_fx(&a->s, l);
+	} else if (g_ge.target_kind == GRAD_TARGET_SHAPE && d && g_ge.layer_idx >= 0 && g_ge.layer_idx < d->nlayers && d->layers[g_ge.layer_idx]->shape) {
+		ShapeData next = *d->layers[g_ge.layer_idx]->shape;
+		next.fill_kind = 2;
+		next.fill_grad = val;
+		layer_shape_set(&a->s, g_ge.layer_idx, &next, commit);
 	} else if (g_ge.target_kind == GRAD_TARGET_PRESET) {
 		if (commit && g_ge.preset_idx >= 0) grad_presets_update(g_ge.preset_idx, &val);
 	} else {
@@ -121,6 +126,8 @@ void gui_open_gradient_editor(App *a, int target_kind, FxGradient *fx_grad, int 
 			if (g_ge.fx_idx < 0 && a->fx_sel_idx >= 0 && a->fx_sel_idx < fx->n)
 				g_ge.fx_idx = a->fx_sel_idx;
 		}
+	} else if (target_kind == GRAD_TARGET_SHAPE && d && layer_idx >= 0 && layer_idx < d->nlayers && d->layers[layer_idx]->shape) {
+		g_ge.work = d->layers[layer_idx]->shape->fill_grad;
 	} else if (target_kind == GRAD_TARGET_PRESET) {
 		const GradPreset *p = grad_presets_get(preset_idx);
 		if (p) {
@@ -272,8 +279,8 @@ static bool draw_style_btn(Ui *u, uint32_t id, Rect r, int style, bool sel, cons
 static bool ge_options_section(App *a, Rect inner, int *y) {
 	Ui *u = &a->ui;
 	FxGradient *g = &g_ge.work;
-	bool ch = false, has_style = g_ge.target_kind <= GRAD_TARGET_FX;
-	bool has_geom = g_ge.target_kind == GRAD_TARGET_FILL || g_ge.target_kind == GRAD_TARGET_FX;
+	bool ch = false, has_style = g_ge.target_kind <= GRAD_TARGET_FX || g_ge.target_kind == GRAD_TARGET_SHAPE;
+	bool has_geom = g_ge.target_kind == GRAD_TARGET_FILL || g_ge.target_kind == GRAD_TARGET_FX || g_ge.target_kind == GRAD_TARGET_SHAPE;
 	int fh = S(u, 24), lw = S(u, 74), gap = S(u, 6), rx = inner.x0 + lw;
 	ge_section_hdr(u, inner, y, "Gradient Options");
 	if (has_style) {
@@ -289,11 +296,13 @@ static bool ge_options_section(App *a, Rect inner, int *y) {
 	}
 	if (has_geom) {
 		draw_text(&u->fb, rect_xywh(inner.x0, *y, lw, fh), "Angle", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-		ch |= ui_number(u, uid("ge.ang", 0), rect_xywh(rx, *y, S(u, 72), fh), &g->angle, -180, 180, 1, "\xC2\xB0", 0) != 0;
+		if (ui_number(u, uid("ge.ang", 0), rect_xywh(rx, *y, S(u, 72), fh), &g->angle, -180, 180, 1, "\xC2\xB0", 0)) {
+			g->has_vec = false; ch = true;
+		}
 		float sc = fclamp(g->scale > 0.0f ? g->scale : 1.0f, 0.1f, 4.0f) * 100.0f;
 		draw_text(&u->fb, rect_xywh(rx + S(u, 84), *y, S(u, 44), fh), "Scale", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
 		if (ui_number(u, uid("ge.sc", 0), rect_xywh(rx + S(u, 130), *y, S(u, 72), fh), &sc, 10, 400, 1, "%", 0)) {
-			g->scale = fclamp(sc * 0.01f, 0.1f, 4.0f); ch = true;
+			g->scale = fclamp(sc * 0.01f, 0.1f, 4.0f); g->has_vec = false; ch = true;
 		}
 		*y += fh + gap;
 	}
@@ -331,8 +340,8 @@ static int ge_dialog_height(Ui *u) {
 	if (g_ge.target_kind == GRAD_TARGET_TOOL) h += 18;
 	h += 22 + (g_ge.hide_opacity ? 47 : 62) + ((g_ge.gs.sel_kind == 2 || (g_ge.gs.sel_kind == 3 && !g_ge.hide_opacity)) ? 30 : 60);
 	h += 22 + 30 + 28;
-	if (g_ge.target_kind <= GRAD_TARGET_FX) h += 31;
-	if (g_ge.target_kind == GRAD_TARGET_FILL || g_ge.target_kind == GRAD_TARGET_FX) h += 30;
+	if (g_ge.target_kind <= GRAD_TARGET_FX || g_ge.target_kind == GRAD_TARGET_SHAPE) h += 31;
+	if (g_ge.target_kind == GRAD_TARGET_FILL || g_ge.target_kind == GRAD_TARGET_FX || g_ge.target_kind == GRAD_TARGET_SHAPE) h += 30;
 	if (g_ge.target_kind == GRAD_TARGET_FILL && g_ge.work.has_vec) h += 30;
 	return S(u, (float)(h + 56));
 }

@@ -71,7 +71,7 @@ static bool init_swapchain(HWND hwnd, int w, int h) {
 	g_p.tried = true;
 	if (cphoto_env_opt_in("CPHOTO_NO_GPU_PRESENT")) return false;
 	DXGI_SWAP_CHAIN_DESC sd = { 0 };
-	sd.BufferCount = 2;
+	sd.BufferCount = 3;
 	sd.BufferDesc.Width = (UINT)w;
 	sd.BufferDesc.Height = (UINT)h;
 	sd.BufferDesc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
@@ -104,7 +104,7 @@ static bool init_swapchain(HWND hwnd, int w, int h) {
 		ID3D10Blob_Release(psb);
 	}
 	if (err) ID3D10Blob_Release(err);
-	D3D11_BUFFER_DESC cbd = { 16, D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
+	D3D11_BUFFER_DESC cbd = { 16, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
 	ID3D11Device_CreateBuffer(g_p.dev, &cbd, NULL, &g_p.blit_cb);
 	return true;
 }
@@ -178,13 +178,18 @@ bool plat_present_d3d11_view(void *hwnd_ptr, const uint32_t *ui_px, int w, int h
 	if (!g_p.tried && !init_swapchain(hwnd, w, h)) return false;
 	if (!g_p.ok || g_p.hwnd != hwnd) return false;
 	if (!ensure_size(w, h)) return false;
+	plat_gpu_lock(g);
 	ID3D11Texture2D *bb = NULL;
-	if (FAILED(IDXGISwapChain_GetBuffer(g_p.sc, 0, &IID_ID3D11Texture2D, (void **)&bb))) return false;
+	if (FAILED(IDXGISwapChain_GetBuffer(g_p.sc, 0, &IID_ID3D11Texture2D, (void **)&bb))) { plat_gpu_unlock(g); return false; }
 	ID3D11DeviceContext_UpdateSubresource(g_p.ctx, (ID3D11Resource *)g_p.tex, 0, NULL, ui_px, (UINT)(w * 4), 0);
 	ID3D11DeviceContext_CopyResource(g_p.ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_p.tex);
 	ID3D11Texture2D_Release(bb);
-	int cb_data[4] = { cr.x0, cr.y0, 0, 0 };
-	ID3D11DeviceContext_UpdateSubresource(g_p.ctx, (ID3D11Resource *)g_p.blit_cb, 0, NULL, cb_data, 0, 0);
+	D3D11_MAPPED_SUBRESOURCE cb_ms;
+	if (SUCCEEDED(ID3D11DeviceContext_Map(g_p.ctx, (ID3D11Resource *)g_p.blit_cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &cb_ms))) {
+		int cb_data[4] = { cr.x0, cr.y0, 0, 0 };
+		memcpy(cb_ms.pData, cb_data, sizeof cb_data);
+		ID3D11DeviceContext_Unmap(g_p.ctx, (ID3D11Resource *)g_p.blit_cb, 0);
+	}
 	D3D11_VIEWPORT vp = { (float)cr.x0, (float)cr.y0, (float)rect_w(cr), (float)rect_h(cr), 0.0f, 1.0f };
 	ID3D11DeviceContext_RSSetViewports(g_p.ctx, 1, &vp);
 	ID3D11DeviceContext_OMSetRenderTargets(g_p.ctx, 1, &g_p.bb_rtv, NULL);
@@ -199,5 +204,7 @@ bool plat_present_d3d11_view(void *hwnd_ptr, const uint32_t *ui_px, int w, int h
 	ID3D11ShaderResourceView *null_srvs[2] = { NULL, NULL };
 	ID3D11DeviceContext_PSSetShaderResources(g_p.ctx, 0, 2, null_srvs);
 	ID3D11DeviceContext_OMSetRenderTargets(g_p.ctx, 0, NULL, NULL);
-	return check_present_hr(IDXGISwapChain_Present(g_p.sc, 0, 0));
+	HRESULT hr = IDXGISwapChain_Present(g_p.sc, 0, 0);
+	plat_gpu_unlock(g);
+	return check_present_hr(hr);
 }

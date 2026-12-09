@@ -644,6 +644,20 @@ void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t
 	for (int i = 0; i < n; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible || (l->opacity <= 0.0f && !ts->need_base[i]) || l->kind == LAYER_GROUP) { ts->layer_mask[i] = 0ULL; continue; }
+		if (l->lazy && l->lazy->state != 2 && l->lazy->has_bounds && l->kind != LAYER_ADJUSTMENT && l->kind != LAYER_FILL &&
+		    l->pixels.def[3] <= 0.0f && !(l->fx && l->fx->on)) {
+			Rect b = l->lazy->bounds;
+			Rect lb = rect_make(b.x0 + l->ox, b.y0 + l->oy, b.x1 + l->ox, b.y1 + l->oy);
+			if (rect_is_empty(lb)) { ts->layer_mask[i] = 0ULL; continue; }
+			int tx0 = imax(0, floor_div(lb.x0, TILE_SIZE)), ty0 = imax(0, floor_div(lb.y0, TILE_SIZE));
+			int tx1 = imin(tw - 1, floor_div(lb.x1 - 1, TILE_SIZE)), ty1 = imin(th - 1, floor_div(lb.y1 - 1, TILE_SIZE));
+			bool hit = false;
+			for (int k = 0; k < ndirty; k++) {
+				int tidx = (int)dirty_tiles[k], tx = tidx % tw, ty = tidx / tw;
+				if (tx >= tx0 && tx <= tx1 && ty >= ty0 && ty <= ty1) { hit = true; break; }
+			}
+			if (!hit) { ts->layer_mask[i] = 0ULL; continue; }
+		}
 		layer_ensure_loaded(l);
 		bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 		bool has_mask = l->has_mask && l->mask_enabled;

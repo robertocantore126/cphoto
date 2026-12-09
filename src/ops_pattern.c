@@ -292,7 +292,7 @@ float op_gradient_t(const FxGradient *g, float x, float y, Rect bounds) {
 	float rad = g->angle * pi / 180.0f, s = sinf(rad), c = cosf(rad);
 	float dx = x - cx, dy = y - cy, along = dx * c - dy * s, across = dx * s + dy * c;
 	float len = fmaxf(sqrtf(c * w * c * w + s * h * s * h), 1.0f);
-	float chord = fmaxf(fmin2(w / fmaxf(fabsf(c), 1e-6f), h / fmaxf(fabsf(s), 1e-6f)), 1.0f);
+	float chord = fmaxf(fabsf(c) * w + fabsf(s) * h, 1.0f);
 	float sc = fmaxf(g->scale, 1e-3f);
 	chord *= sc;
 	len *= sc;
@@ -318,7 +318,7 @@ void op_gradient_ensure_vec(FxGradient *g, Rect bounds) {
 	float rad = g->angle * pi / 180.0f, s = sinf(rad), c = cosf(rad);
 	float sc = fmaxf(g->scale, 1e-3f);
 	float len = fmaxf(sqrtf(c * w * c * w + s * h * s * h), 1.0f) * sc;
-	float chord = fmaxf(fmin2(w / fmaxf(fabsf(c), 1e-6f), h / fmaxf(fabsf(s), 1e-6f)), 1.0f) * sc;
+	float chord = fmaxf(fabsf(c) * w + fabsf(s) * h, 1.0f) * sc;
 	if (g->style == FX_GRAD_RADIAL || g->style == FX_GRAD_DIAMOND || g->style == FX_GRAD_REFLECTED || g->style == FX_GRAD_ANGLE) {
 		float r = (g->style == FX_GRAD_REFLECTED ? chord : len) * 0.5f;
 		g->x0 = cx; g->y0 = cy;

@@ -244,12 +244,10 @@ static int first_layer(const Document *d, Rect r) { return compose_first_layer_b
 static void compose_list(const Document *d, uint64_t parent_id, int start_li, Rect r,
 	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth);
 
-/* Whether the next layer above l in its own list is clipped onto it. */
-static bool next_sibling_clipped(const Document *d, const Layer *l) {
-	int i = 0;
-	while (i < d->nlayers && d->layers[i] != l) i++;
-	for (i++; i < d->nlayers; i++)
-		if (d->layers[i]->parent_id == l->parent_id) return d->layers[i]->clipped;
+/* Whether the next layer above l (at index li) in its own list is clipped onto it. */
+static bool next_sibling_clipped(const Document *d, int li, uint64_t parent_id) {
+	for (int i = li + 1; i < d->nlayers; i++)
+		if (d->layers[i]->parent_id == parent_id) return d->layers[i]->clipped;
 	return false;
 }
 
@@ -295,7 +293,7 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	size_t n = (size_t)w * h;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	bool pass = (l->blend == BLEND_PASS_THROUGH) && !has_fx;
-	bool base_needed = !l->clipped && depth < 9 && next_sibling_clipped(d, l);
+	bool base_needed = !l->clipped && depth < 9 && next_sibling_clipped(d, li, l->parent_id);
 	if (pass && l->opacity >= 1.0f && l->fill_opacity >= 1.0f && !masked && !clipped &&
 		layer_blend_if_is_default(l) && l->knockout == 0) {
 		float *child_base = (depth < 9) ? scratch_get(4 + depth * 2 + 1, n) : base_alpha;
@@ -456,7 +454,7 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 
 /* compose_fast_normal_tiles lives in compose_async.c */
 
-static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rect r, float *out,
+static void compose_raster_layer(const Layer *l, int li, const Document *d, Rect lr, Rect r, float *out,
 	const float *knock_shallow, const float *knock_deep, bool masked, float *cov, bool cov_ready,
 	bool clipped, float *base_alpha, bool *base_loaded) {
 	int w = rect_w(r), h = rect_h(r);
@@ -474,7 +472,7 @@ static void compose_raster_layer(const Layer *l, const Document *d, Rect lr, Rec
 		l->kind != LAYER_FILL && (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) &&
 		l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha && l->pixels.def[3] <= 0.0f &&
 		(!masked || (l->mask.fmt.mode == MODE_GRAYSCALE && l->mask.fmt.sample == SAMPLE_U8 && !l->mask.fmt.alpha)) &&
-		layer_blend_if_is_default(l) && g_fast_normal && !next_sibling_clipped(d, l)) {
+		layer_blend_if_is_default(l) && g_fast_normal && !next_sibling_clipped(d, li, l->parent_id)) {
 		compose_fast_normal_tiles(l, sr, r, out, masked);
 		return;
 	}
@@ -539,7 +537,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		t_tx >= 0 && start_li < t_cache->edit_lo && !d->layers[t_cache->edit_lo]->clipped) {
 		int lo = t_cache->edit_lo;
 		int ab = (t_cache->edit_ab_from > t_cache->edit_hi && t_cache->edit_ab_from < end_li) ? t_cache->edit_ab_from : end_li;
-		if (t_cache->lowres) t_cache->lowres[t_ty * t_cache->tw + t_tx] = 1;
+		if (t_shift > 0 && t_cache->lowres) t_cache->lowres[t_ty * t_cache->tw + t_tx] = 1;
 		t_in_split = true;
 		TreeTile *bt = tree_cache_get(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_BELOW);
 		if (bt && t_band_x0 + w <= bt->w && t_band_y0 + h <= bt->h) {
@@ -691,7 +689,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			continue;
 		}
 		if (l->kind == LAYER_FILL && false) continue;
-		compose_raster_layer(l, d, lr, r, out, knock_shallow, knock_deep, masked, cov, cov_ready, l->clipped && base_loaded, base_alpha, &base_loaded);
+		compose_raster_layer(l, li, d, lr, r, out, knock_shallow, knock_deep, masked, cov, cov_ready, l->clipped && base_loaded, base_alpha, &base_loaded);
 		if (kt0) PC_COUNT(kind_tick_counter(l->kind), (int64_t)(plat_ticks() - kt0));
 	}
 }
