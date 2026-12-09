@@ -4,9 +4,9 @@ Started from `685a56d` (main). Work is on branch `feat/poster-round`, not pushed
 `build.bat` (which runs the rule check) is green at every commit, with no new warnings.
 
 Checked by running things, not by reading code: `build.bat`, the `test_menu_coverage` gate,
-`tools\run_m2_probe.bat` and `tools\run_m3_probe.bat` (real documents, the real DirectWrite/GDI
-text layer; output below). The interface was not opened by hand, so how the dialogs look is not
-verified.
+`tools\run_m2_probe.bat`, `tools\run_m3_probe.bat` and `tools\run_m45_probe.bat` (real
+documents, the real DirectWrite/GDI text layer; output below). The interface was not opened by
+hand, so how the dialogs look is not verified.
 
 ---
 
@@ -147,11 +147,95 @@ and None are printed), Exclude and Merge share the Subtract / Unite code paths, 
 Matte is the same function with `black = false`. The M3 probe runs the stack and combine paths
 twice, which is how the missing newline and the freed `path_retain` bug were found.
 
+## M4.2 / M4.3 — Stylize filters (all five work)
+
+Code: the pixel work is in `src/filters_m45.c`; the parameters, defaults and apply cases in
+`src/filters_ex.c`; the dialog controls in `src/gui_dlg_m45.c` (`draw_filter_controls` calls it
+first); the ids in `src/gui_dlg_filter_ex.c`; the live ids in `src/gui_live.c`.
+
+| Row | What it does | Dialog |
+| --- | --- | --- |
+| `filter.stylize.oilPaint` | One brush dab per cell: the cell takes the cluster mean of its centre, then a soft light band from the angle | Stylization, Cleanliness, Scale, Bristle Detail, Lighting Angle, Shine |
+| `filter.stylize.diffuse` | One displaced sample per pixel: Normal / Darken Only / Lighten Only / Anisotropic | Mode, Radius, Direction |
+| `filter.stylize.extrude` | Blocks of Size px, each pushed by its own brightness; Solid Front Faces, Mask Incomplete Blocks, Pyramid/Blocks | Size, Type, Depth, the two checkboxes |
+| `filter.stylize.tiles` | Tiles of Size px moved by up to Maximum Offset, gaps filled by Background / Foreground / Wrap / Inverse Image | Number of Tiles, Maximum Offset, Fill With, Fill Blank Areas |
+| `filter.stylize.traceContour` | One-pixel line where the luma crosses Level, with Lower/Upper Edge keeping a dead zone; white ground, black line | Level, Lower Edge, Upper Edge |
+
+**Approximations, stated in the dialog title, in the note row and in the status line:** Oil Paint
+is colour clusters and a light band, not a brush model; Diffuse is one sample per pixel, not a full
+dither pass; Extrude is flat blocks with a pushed face, no 3D sides; Tiles is one displaced source
+per tile with hard edges; Trace Contour is one pixel wide with no anti-aliasing.
+
+## M4.4 — Blur Gallery and Lighting Effects (all six work)
+
+| Row | What it does | Dialog |
+| --- | --- | --- |
+| `filter.blurGallery.fieldBlur` | Radius grows with the distance from the focus point | Blur, Focus X/Y, Focus Size, Feather |
+| `filter.blurGallery.irisBlur` | Ellipse focus with an angle and a feathered rim | Blur, Center X/Y, Focus Width/Height, Angle, Feather |
+| `filter.blurGallery.tiltShift` | Band focus across the angle, blurred outside | the same rows (Focus Width is the band's half-height) |
+| `filter.blurGallery.pathBlur` | Blur runs along the angle over the length of the stroke | Blur, Focus X/Y, Focus Size, Feather |
+| `filter.blurGallery.spinBlur` | Samples sweep around the focus | Blur, Focus X/Y, Focus Size, Feather |
+| `filter.render.lightingEffects` | Spot / Point / Infinite light with a colour, intensity, radius and ambient level, added over the pixels | Light Type, Colour R/G/B, Intensity, Light X/Y, Radius, Ambient |
+
+**Approximation, stated in the dialog:** the blurs are a disc or sweep average, so a highlight does
+not become a bokeh polygon; the focus is a flat plateau with a feathered edge, not a depth map.
+Lighting Effects shades with a colour light and an ambient level, with no surface texture channel.
+
+## M5 — Content-Aware Fill and the Remove tool
+
+- **`edit.contentAwareFill`** — `src/engine_m5.c`, `m5_content_aware_fill`. The selected pixels of
+  the active raster layer are rebuilt by solving Laplace's equation inside the selection (240
+  Gauss-Seidel sweeps), so the object goes away into its surroundings. With no selection it changes
+  nothing, returns 0 and says "make a selection first". **Approximation, in the status line:** it
+  samples this layer only and it does not invent texture, so a large hole comes out smooth.
+  History gets "Content-Aware Fill".
+- **Remove tool** — the toolbox row was `-1` (nothing). It now has `TOOL_REMOVE` with its own name
+  and icon (`J`), the brush and the options bar ("Sample All Layers"), and a stroke runs the same
+  content-aware patch as Spot Healing (`engine_retouch.c`). **Limit:** it is that patch, not a
+  generative model, so a big stroke comes out smooth. It has no menu row, so it does not move the
+  gate count.
+
+### Evidence: `tools\run_m45_probe.bat`
+
+A 160x120 document with a grey ramp, a red square, a checker and a noisy patch, driven through
+`engine_filter_apply` and `m5_content_aware_fill` — the same calls the menu makes:
+
+    PASS  a fresh document gives a raster layer                      ok
+    PASS  Oil Paint calms detail into flat strokes                   changed 63.2%, noise variance 0.0101 -> 0.0067, edge 0.0154 -> 0.0073
+    PASS  Diffuse displaces pixels                                   mode Normal       changed 64.0%, mean 0.462 -> 0.462
+    PASS  Diffuse displaces pixels                                   mode Darken Only  changed 32.4%, mean 0.462 -> 0.450
+    PASS  Diffuse displaces pixels                                   mode Lighten Only changed 32.6%, mean 0.462 -> 0.474
+    PASS  Diffuse displaces pixels                                   mode Anisotropic  changed 63.1%, mean 0.462 -> 0.462
+    PASS  Extrude cuts the picture into pushed blocks                changed 91.3%, block 20x20 flat: yes
+    PASS  Tiles moves each tile and fills the gaps                   changed 87.2%, opaque 19200/19200
+    PASS  Trace Contour draws one line at the level                  black 46.1% of the picture, binary output: yes
+    PASS  Blur Gallery row blurs away from its focus                 Field Blur: changed 45.4%, focus kept: yes
+    PASS  Blur Gallery row blurs away from its focus                 Iris Blur: changed 46.6%, focus kept: yes
+    PASS  Blur Gallery row blurs away from its focus                 Tilt-Shift: changed 37.0%, focus kept: yes
+    PASS  Blur Gallery row blurs away from its focus                 Path Blur: changed 24.9%, focus kept: yes
+    PASS  Blur Gallery row blurs away from its focus                 Spin Blur: changed 52.2%, focus kept: yes
+    PASS  Lighting Effects lights the layer                          changed 99.0%, luma at the light 0.396 -> 0.435
+    PASS  Content-Aware Fill removes the selected square             selection 20x20, 400 px rebuilt, red 0.85 -> 0.46, green 0.06 -> 0.45
+    PASS  Content-Aware Fill repeats on the same document            second pass rebuilt 400 px
+    PASS  Content-Aware Fill asks for a selection                    no selection -> 0 px, status: make a selection first
+    PASS  all eleven filters are dialog filters                      11/11 open a dialog, 11/11 take the full buffer
+    M4/M5 EVIDENCE OK (0 failures)
+
+The probe is what found the three real defects of this round: the gallery's focus was not a
+plateau (it blurred from the focus out), the spot light was a cone that went dark at its own
+centre, and Oil Paint's shine put high-frequency detail back into the brush. All three are fixed.
+
+**Not verified:** nobody opened the interface by hand, so the new dialog rows, their order and the
+note line are laid out by code, not by eye. No probe drags the Remove tool through the UI (it has
+no window); it compiles and takes the same `finish_healing` call as Spot Healing, but the drag
+itself was not exercised.
+
 ## Not done
 
-M4.2–M4.4 (Oil Paint, Diffuse, Extrude, Tiles, Trace Contour; Blur Gallery; Lighting Effects),
-M5 (content-aware fill, Remove tool), the M1 guide commands, `file.export.layersToFiles`, and the
-remaining File > Export rows. Every one of those rows is still dead.
+Still dead, and outside this turn's list: the M1 guide commands and smart guides, `flipHorizontal`,
+`layerEdges`, `file.export.layersToFiles` and the rest of File > Export, `edit.contentAwareScale`,
+`layer.rasterize.fillContent`, and the untouched Image > Variables / Analysis, Vector Mask and
+Video Layer groups. `tools/menu-dead-baseline.txt` is now 299 (was 311): the twelve rows above.
 
 ## Switches and data
 
@@ -159,7 +243,9 @@ remaining File > Export rows. Every one of those rows is still dead.
 - `.pcc` is now `PCCDOC20`: the text record gained the three warp fields, read only when
   `ver >= 20`. A 19 file still opens with no warp, which is what it had.
 - Place/Linked and the stack modes reuse the Smart Object data as it was; no new file fields.
-- `tools/menu-dead-baseline.txt` follows the gate's own count.
+- `tools/menu-dead-baseline.txt` follows the gate's own count; it is 299 after this round.
+- The M4/M5 filters keep their extra values in `FilterExParams.m45[8]` / `i45[4]`, so a
+  smart-filter record saves them without a new file version.
 
 ## Open questions
 
