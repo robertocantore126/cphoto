@@ -187,6 +187,28 @@ static void open_file(const wchar_t *path) {
 	paint_now(g_hwnd);
 }
 
+/* Files dropped on the canvas of an open document are placed in it, one Place Embedded layer each,
+ * as PhotoCraft's canvas::window_drop does (an open Free Transform is applied first, #4833);
+ * dropped anywhere else (panels, the Home screen, over a dialog) the first one opens. */
+static void drop_files(HWND hwnd, HDROP hd) {
+	App *a = &g_app;
+	POINT pt = { 0, 0 };
+	bool in_client = DragQueryPoint(hd, &pt) != 0;
+	bool on_canvas = in_client && a->s.doc && !a->dialog && rect_contains(a->canvas_r, pt.x, pt.y);
+	UINT n = DragQueryFileW(hd, 0xFFFFFFFF, NULL, 0);
+	wchar_t path[MAX_PATH];
+	SetForegroundWindow(hwnd); /* the drop brings the window up, as Photoshop does */
+	if (!on_canvas) {
+		if (n > 0 && DragQueryFileW(hd, 0, path, MAX_PATH)) open_file(path);
+		return;
+	}
+	if (app_transform_active(a)) app_transform_commit(a);
+	if (app_transform_busy(a)) app_transform_wait(a);
+	for (UINT i = 0; i < n; i++)
+		if (DragQueryFileW(hd, i, path, MAX_PATH) && !m3_place(&a->s, path, false)) break;
+	paint_now(hwnd);
+}
+
 /* ---- pen input (WM_POINTER): pressure and the coalesced samples between messages ---- */
 
 static bool g_pen_ui; /* this pen contact started outside the canvas: let Windows turn it into mouse input */
@@ -462,8 +484,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		}
 		break;
 	case WM_DROPFILES: {
-		wchar_t path[MAX_PATH];
-		if (DragQueryFileW((HDROP)wp, 0, path, MAX_PATH)) open_file(path);
+		drop_files(hwnd, (HDROP)wp);
 		DragFinish((HDROP)wp);
 		return 0;
 	}
