@@ -444,10 +444,6 @@ static bool draw_fx_bevel_page(App *a, FxEffect *e, int x, int *y, int w) {
 	return ch;
 }
 
-static bool g_fx_grad_open;
-static FxGradient *g_fx_grad_target;
-static Rect g_fx_grad_anchor;
-
 bool app_fx_gradient_swatch_row(App *a, uint32_t id, const char *label, int x, int *y, int w, FxGradient *g) {
 	(void)w;
 	Ui *u = &a->ui;
@@ -469,11 +465,10 @@ bool app_fx_gradient_swatch_row(App *a, uint32_t id, const char *label, int x, i
 			u->fb.px[(size_t)py * u->fb.w + px] = c;
 		}
 	}
-	stroke_rrect(&u->fb, sw, u->t.radius_sm, fmax2(1, u->sc), (g_fx_grad_open && g_fx_grad_target == g) ? u->t.accent : u->t.field_border);
-	if (ui_clicked(u, id, sw)) {
-		g_fx_grad_open = false;
-		gui_open_gradient_editor(a, GRAD_TARGET_FX, g, a->fx_layer, -1, DLG_FX, false);
-	}
+	bool hov = ui_hover(u, sw);
+	stroke_rrect(&u->fb, sw, u->t.radius_sm, fmax2(1, u->sc), hov ? u->t.accent : u->t.field_border);
+	ui_tip(u, hov, id + 1, sw, "Click to edit the gradient");
+	if (ui_clicked(u, id, sw)) gui_open_gradient_editor(a, GRAD_TARGET_FX, g, a->fx_layer, -1, DLG_FX, false);
 	*y += fh + S(u, 6);
 	return false;
 }
@@ -507,29 +502,6 @@ static bool fx_gradient_overlay_page(App *a, FxEffect *e, int x, int *y, int w) 
 	*y += fh + S(u, 6);
 	if (ch) e->has_grad = true;
 	return ch;
-}
-
-static bool fx_grad_popover_overlay(App *a, bool *fx_ch) {
-	if (!g_fx_grad_open || !g_fx_grad_target) return false;
-	Ui *u = &a->ui;
-	int pw = S(u, 376), ph = S(u, 248);
-	int px = iclamp(g_fx_grad_anchor.x0, S(u, 8), imax(S(u, 8), u->fb.w - pw - S(u, 8)));
-	int py = g_fx_grad_anchor.y1 + S(u, 4);
-	if (py + ph > u->fb.h - S(u, 8)) py = imax(S(u, 8), g_fx_grad_anchor.y0 - ph - S(u, 4));
-	Rect pop = rect_xywh(px, py, pw, ph);
-	if (a->dialog != 8 /* DLG_COLOR */ && (ui_key(u, VK_ESCAPE) || (u->pressed && !u->press_consumed && !rect_contains(pop, u->mx, u->my) && !rect_contains(g_fx_grad_anchor, u->mx, u->my)))) {
-		g_fx_grad_open = false;
-		u->press_consumed = true;
-		return true;
-	}
-	fill_rrect(&u->fb, rect_make(pop.x0 + S(u, 2), pop.y0 + S(u, 4), pop.x1 + S(u, 2), pop.y1 + S(u, 5)), u->t.radius, rgba(0, 0, 0, 96));
-	fill_rrect(&u->fb, pop, u->t.radius, u->t.card);
-	stroke_rrect(&u->fb, pop, u->t.radius, fmax2(1.0f, u->sc), u->t.field_border);
-	bool ed_ch = false, ed_cm = false;
-	gui_grad_editor(a, uid("fx.ged", 0), rect_make(pop.x0 + S(u, 8), pop.y0 + S(u, 8), pop.x1 - S(u, 8), pop.y1 - S(u, 8)), g_fx_grad_target, &ed_ch, &ed_cm);
-	if (ed_ch || ed_cm) *fx_ch = true;
-	if (u->pressed && rect_contains(pop, u->mx, u->my)) u->press_consumed = true;
-	return false;
 }
 
 static bool draw_fx_other_page(App *a, FxEffect *e, int x, int *y, int w) {
@@ -729,7 +701,6 @@ void app_draw_fx_dialog(App *a) {
 		a->fx_page = -1;
 		fx_ch = true;
 	}
-	bool pop_esc = fx_grad_popover_overlay(a, &fx_ch);
 	if (fx_ch) {
 		if (l->fx && l->fx->n > 0) l->fx_expanded = true;
 		if (a->fx_preview) session_refresh_layer_fx(&a->s, l);
@@ -746,9 +717,8 @@ void app_draw_fx_dialog(App *a) {
 	}
 	Rect ok = rect_xywh(c.x1 - pad - bw, fy, bw, bh);
 	Rect cancel = rect_xywh(ok.x0 - S(u, 10) - bw, fy, bw, bh);
-	bool go = ui_text_button(u, uid("fx.ok", 0), ok, "OK", true, true) || (!pop_esc && u->focus == 0 && ui_key(u, VK_RETURN));
-	bool close = ui_text_button(u, uid("fx.cancel", 0), cancel, "Cancel", false, true) || (!pop_esc && u->focus == 0 && ui_key(u, VK_ESCAPE));
-	if (close || go) g_fx_grad_open = false;
+	bool go = ui_text_button(u, uid("fx.ok", 0), ok, "OK", true, true) || (u->focus == 0 && ui_key(u, VK_RETURN));
+	bool close = ui_text_button(u, uid("fx.cancel", 0), cancel, "Cancel", false, true) || (u->focus == 0 && ui_key(u, VK_ESCAPE));
 	if (close) {
 		if (a->fx_saved.on || a->fx_saved.n > 0) layer_fx_assign(l, &a->fx_saved);
 		else layer_fx_drop(l);

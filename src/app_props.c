@@ -255,7 +255,7 @@ static void gradient_bar(App *a, Rect bar, Adjust *next, bool live, bool *change
 			u->press_consumed = true;
 			gui_open_gradient_editor(a, GRAD_TARGET_MAP, NULL, a->s.doc ? a->s.doc->active : -1, -1, DLG_NONE, true);
 			return;
-		} else if (next->grad_n < ADJ_GRAD_MAX_STOPS) {
+		} else if (next->grad_n < FX_MAX_STOPS) { /* the Gradient Editor holds FX_MAX_STOPS */
 			float rgb[3]; adj_grad_eval(next, t, rgb);
 			int k = next->grad_n++;
 			memcpy(next->grad_stops[k], rgb, 12);
@@ -313,7 +313,7 @@ static void gradient_controls_ex(App *a, Rect body, Rect content, int *y, int pa
 	bool live = *y >= content.y0 && *y + fh <= content.y1;
 	if (color_swatch(a, uid("pp.gcol", 0), sw, next->grad_stops[idx], live)) { adj_grad_bake(next); *changed = *commit = true; }
 	Rect badd = rect_xywh(sw.x1 + gap, *y, bw, fh), bdel = rect_xywh(badd.x1 + gap, *y, bw, fh);
-	if (ui_text_button(u, uid("pp.gadd", 0), badd, "+", false, live && next->grad_n < ADJ_GRAD_MAX_STOPS)) {
+	if (ui_text_button(u, uid("pp.gadd", 0), badd, "+", false, live && next->grad_n < FX_MAX_STOPS)) {
 		float t = idx + 1 < next->grad_n ? 0.5f * (next->grad_pos[idx] + next->grad_pos[idx + 1]) : 0.5f * (next->grad_pos[idx - 1] + next->grad_pos[idx]);
 		float rgb[3]; adj_grad_eval(next, t, rgb);
 		int k = next->grad_n++; memcpy(next->grad_stops[k], rgb, 12); next->grad_pos[k] = t; next->grad_mid[k] = 0.5f;

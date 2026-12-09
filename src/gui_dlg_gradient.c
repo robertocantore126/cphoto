@@ -3,6 +3,7 @@
 #include "gui_dlg_gradient.h"
 #include "gui_dialog.h"
 #include "gui_grad_presets.h"
+#include "gui_grad_stops.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -14,23 +15,12 @@ static struct {
 	bool hide_opacity;
 	int saved_tool_type;
 	bool saved_tool_rev, saved_tool_dith;
-	int sel_kind, sel_idx; /* 0=color, 1=alpha, 2=cmid, 3=amid */
-	bool dragging, drag_off;
-	int drag_kind, drag_idx;
-	int last_kind, last_idx;
-	double last_ms;
-	bool picking;
-	int pick_idx;
+	GradStops gs; /* the shared stop editor's selection and gesture */
 	int active_preset, group_idx, page;
-} g_ge = { .fx_idx = -1, .last_idx = -1, .active_preset = -1 };
+} g_ge = { .fx_idx = -1, .active_preset = -1 };
 
 static FxGradient ge_preview_grad(void) {
-	FxGradient g = g_ge.work;
-	if (g_ge.dragging && g_ge.drag_off) {
-		if (g_ge.drag_kind == 0 && g.nc > 2) op_gradient_del_color_stop(&g, g_ge.drag_idx);
-		else if (g_ge.drag_kind == 1 && g.na > 2) op_gradient_del_alpha_stop(&g, g_ge.drag_idx);
-	}
-	return g;
+	return grad_stops_shown(&g_ge.gs, &g_ge.work);
 }
 
 static void ge_apply_grad(App *a, const FxGradient *src, bool commit) {
@@ -78,8 +68,8 @@ static void ge_apply_live(App *a, bool commit) {
 
 static void ge_restore(App *a) {
 	g_ge.work = g_ge.saved;
-	g_ge.dragging = false;
-	g_ge.drag_off = false;
+	g_ge.gs.dragging = false;
+	g_ge.gs.drag_off = false;
 	if (g_ge.target_kind == GRAD_TARGET_TOOL) {
 		a->s.grad.type = (GradientType)g_ge.saved_tool_type;
 		a->s.grad.reverse = g_ge.saved_tool_rev;
@@ -89,8 +79,7 @@ static void ge_restore(App *a) {
 }
 
 void gui_gradient_editor_sync_live(App *a) {
-	if (g_ge.picking && g_ge.pick_idx >= 0 && g_ge.pick_idx < g_ge.work.nc)
-		g_ge.work.ckind[g_ge.pick_idx] = GRAD_STOP_USER;
+	grad_stops_pick_poll(a, &g_ge.gs, &g_ge.work);
 	ge_apply_live(a, false);
 }
 
@@ -112,7 +101,7 @@ void gui_open_gradient_editor(App *a, int target_kind, FxGradient *fx_grad, int 
 	g_ge.preset_idx = preset_idx;
 	g_ge.return_dialog = return_dialog;
 	g_ge.hide_opacity = hide_opacity;
-	g_ge.last_idx = -1;
+	grad_stops_reset(&g_ge.gs);
 	g_ge.active_preset = preset_idx;
 	g_ge.saved_tool_type = (int)a->s.grad.type;
 	g_ge.saved_tool_rev = a->s.grad.reverse;
@@ -161,27 +150,6 @@ static void ge_section_hdr(Ui *u, Rect inner, int *y, const char *title) {
 	if (tw < rect_w(inner))
 		fill_rect(&u->fb, rect_make(inner.x0 + tw, *y + hh / 2, inner.x1, *y + hh / 2 + 1), u->t.separator);
 	*y += hh + S(u, 4);
-}
-
-static void draw_stop(Ui *u, int cx, int cy_edge, int sq, bool up, Color fill, bool sel) {
-	Color bd = sel ? u->t.accent : u->t.text_dim;
-	int hw = sq / 2, ptr = S(u, 5);
-	int by0 = up ? cy_edge + ptr : cy_edge - ptr - sq;
-	Rect body = rect_xywh(cx - hw, by0, sq, sq);
-	for (int d = 0; d < ptr; d++) {
-		int py = up ? (cy_edge + 1 + d) : (cy_edge - 1 - d);
-		fill_rect(&u->fb, rect_make(cx - d, py, cx + d + 1, py + 1), bd);
-	}
-	fill_rrect(&u->fb, body, 1.0f, fill);
-	stroke_rrect(&u->fb, body, 1.0f, 1.0f, bd);
-}
-
-static void draw_mid(Ui *u, int cx, int cy, int r, bool sel) {
-	Color fill = sel ? u->t.accent : u->t.text_faint;
-	for (int dy = -r; dy <= r; dy++) {
-		int w = r - abs(dy);
-		fill_rect(&u->fb, rect_make(cx - w, cy + dy, cx + w + 1, cy + dy + 1), fill);
-	}
 }
 
 static int collect_group_indices(int gi, int *out, int cap) {
@@ -247,7 +215,7 @@ static void ge_presets_section(App *a, Rect inner, int *y) {
 			g_ge.work.align = al; g_ge.work.has_vec = hv;
 			g_ge.work.reverse = rev; g_ge.work.dither = dith;
 			g_ge.work.x0 = x0; g_ge.work.y0 = y0; g_ge.work.x1 = x1; g_ge.work.y1 = y1;
-			g_ge.sel_kind = 0; g_ge.sel_idx = 0;
+			g_ge.gs.sel_kind = 0; g_ge.gs.sel_idx = 0;
 			ge_apply_live(a, false);
 		}
 	}
@@ -264,269 +232,12 @@ static void ge_presets_section(App *a, Rect inner, int *y) {
 	}
 }
 
-static bool ge_handle_strip(App *a, Rect top_tr, Rect ramp, Rect bot_tr) {
-	Ui *u = &a->ui;
-	FxGradient *g = &g_ge.work;
-	bool ch = false;
-	int hit_r = S(u, 7), tx0 = ramp.x0, tw = imax(rect_w(ramp), 24);
-	Rect all_strip = rect_make(ramp.x0, g_ge.hide_opacity ? ramp.y0 : top_tr.y0, ramp.x1, bot_tr.y1);
-	if (u->pressed && !u->press_consumed && rect_contains(all_strip, u->mx, u->my)) {
-		u->press_consumed = true;
-		u->active = uid("ge.strip", 0);
-		g_ge.dragging = false;
-		g_ge.drag_off = false;
-		bool in_top = !g_ge.hide_opacity && u->my < (ramp.y0 + ramp.y1) / 2;
-		bool in_bot = !in_top;
-		int hit = -1, hk = in_top ? 1 : 0;
-		if (in_top && u->my < ramp.y0 && (g_ge.sel_kind == 1 || g_ge.sel_kind == 3)) {
-			for (int i = 0; i < g->na - 1; i++) {
-				float m = g->amid[i] > 0.0f ? fclamp(g->amid[i], 0.05f, 0.95f) : 0.5f;
-				int mx = tx0 + (int)lroundf((g->aat[i] + (g->aat[i + 1] - g->aat[i]) * m) * (float)(tw - 1));
-				if (abs(u->mx - mx) <= S(u, 5)) { hit = i; hk = 3; break; }
-			}
-		} else if (in_bot && u->my > ramp.y1 && (g_ge.sel_kind == 0 || g_ge.sel_kind == 2)) {
-			for (int i = 0; i < g->nc - 1; i++) {
-				float m = g->cmid[i] > 0.0f ? fclamp(g->cmid[i], 0.05f, 0.95f) : 0.5f;
-				int mx = tx0 + (int)lroundf((g->cat[i] + (g->cat[i + 1] - g->cat[i]) * m) * (float)(tw - 1));
-				if (abs(u->mx - mx) <= S(u, 5)) { hit = i; hk = 2; break; }
-			}
-		}
-		if (hit < 0 && ((in_top && u->my < ramp.y0) || (in_bot && u->my > ramp.y1))) {
-			int cnt = in_top ? g->na : g->nc;
-			const float *arr = in_top ? g->aat : g->cat;
-			for (int i = 0; i < cnt; i++) {
-				int sx = tx0 + (int)lroundf(fclamp(arr[i], 0, 1) * (float)(tw - 1));
-				if (abs(u->mx - sx) <= hit_r) { hit = i; hk = in_top ? 1 : 0; break; }
-			}
-		}
-		if (hit >= 0) {
-			double now = (double)plat_ticks() * 1000.0 / (double)plat_tick_freq();
-			if (hk == 0 && g_ge.last_kind == 0 && g_ge.last_idx == hit && (now - g_ge.last_ms) < 420.0) {
-				g_ge.picking = true; g_ge.pick_idx = hit;
-				g_ge.sel_kind = 0; g_ge.sel_idx = hit;
-				g_ge.last_idx = -1;
-				app_open_color_for(a, g->crgb[hit], DLG_GRADIENT_EDITOR);
-				return false;
-			}
-			g_ge.last_kind = hk; g_ge.last_idx = hit; g_ge.last_ms = now;
-			g_ge.sel_kind = g_ge.drag_kind = hk;
-			g_ge.sel_idx = g_ge.drag_idx = hit;
-			g_ge.dragging = true;
-		} else {
-			float t = fclamp((float)(u->mx - tx0) / (float)imax(1, tw - 1), 0, 1);
-			float col[4];
-			op_gradient_sample(g, t, col);
-			int ni = in_top ? op_gradient_add_alpha_stop(g, t, col[3]) : op_gradient_add_color_stop(g, t, col);
-			if (ni >= 0) {
-				g_ge.sel_kind = g_ge.drag_kind = in_top ? 1 : 0;
-				g_ge.sel_idx = g_ge.drag_idx = ni;
-				g_ge.dragging = true;
-				ch = true;
-			}
-		}
-	}
-	if (u->active == uid("ge.strip", 0) && g_ge.dragging) {
-		float t = fclamp((float)(u->mx - tx0) / (float)imax(1, tw - 1), 0, 1);
-		bool off = u->my < ramp.y0 - S(u, 26) || u->my > ramp.y1 + S(u, 26);
-		if (u->down) {
-			if (g_ge.drag_kind == 0) {
-				bool now_off = g->nc > 2 && off;
-				if (now_off != g_ge.drag_off) { g_ge.drag_off = now_off; ch = true; }
-				if (!now_off && fabsf(t - g->cat[g_ge.drag_idx]) > 1e-4f) {
-					g->cat[g_ge.drag_idx] = t;
-					g_ge.sel_idx = g_ge.drag_idx = op_gradient_sort_color_stops(g, g_ge.drag_idx);
-					ch = true;
-				}
-			} else if (g_ge.drag_kind == 1) {
-				bool now_off = g->na > 2 && off;
-				if (now_off != g_ge.drag_off) { g_ge.drag_off = now_off; ch = true; }
-				if (!now_off && fabsf(t - g->aat[g_ge.drag_idx]) > 1e-4f) {
-					g->aat[g_ge.drag_idx] = t;
-					g_ge.sel_idx = g_ge.drag_idx = op_gradient_sort_alpha_stops(g, g_ge.drag_idx);
-					ch = true;
-				}
-			} else if (g_ge.drag_kind == 2 && g_ge.drag_idx + 1 < g->nc) {
-				float span = g->cat[g_ge.drag_idx + 1] - g->cat[g_ge.drag_idx];
-				if (span > 1e-4f) { g->cmid[g_ge.drag_idx] = fclamp((t - g->cat[g_ge.drag_idx]) / span, 0.05f, 0.95f); ch = true; }
-			} else if (g_ge.drag_kind == 3 && g_ge.drag_idx + 1 < g->na) {
-				float span = g->aat[g_ge.drag_idx + 1] - g->aat[g_ge.drag_idx];
-				if (span > 1e-4f) { g->amid[g_ge.drag_idx] = fclamp((t - g->aat[g_ge.drag_idx]) / span, 0.05f, 0.95f); ch = true; }
-			}
-		} else {
-			if (g_ge.drag_off) {
-				if (g_ge.drag_kind == 0 && g->nc > 2) g_ge.sel_idx = op_gradient_del_color_stop(g, g_ge.drag_idx);
-				else if (g_ge.drag_kind == 1 && g->na > 2) g_ge.sel_idx = op_gradient_del_alpha_stop(g, g_ge.drag_idx);
-				ch = true;
-			}
-			g_ge.dragging = false;
-			g_ge.drag_off = false;
-			u->active = 0;
-		}
-	}
-	return ch;
-}
-
-static bool ge_strip_keys(Ui *u) {
-	if (u->focus != 0) return false;
-	FxGradient *g = &g_ge.work;
-	/* the gradient can be replaced (restore, reopen) under a selected stop: keep it in range */
-	int lim = g_ge.sel_kind == 0 ? g->nc : g_ge.sel_kind == 1 ? g->na : g_ge.sel_kind == 2 ? g->nc - 1 : g->na - 1;
-	if (g_ge.sel_idx >= lim) g_ge.sel_idx = imax(0, lim - 1);
-	if (g_ge.sel_idx < 0) g_ge.sel_idx = 0;
-	if ((ui_key(u, VK_DELETE) || ui_key(u, VK_BACK)) && (g_ge.sel_kind == 0 || g_ge.sel_kind == 1)) {
-		if (g_ge.sel_kind == 0 && g->nc > 2) { g_ge.sel_idx = op_gradient_del_color_stop(g, g_ge.sel_idx); return true; }
-		if (g_ge.sel_kind == 1 && g->na > 2) { g_ge.sel_idx = op_gradient_del_alpha_stop(g, g_ge.sel_idx); return true; }
-	}
-	if (ui_key(u, VK_INSERT)) {
-		float col[4];
-		op_gradient_sample(g, 0.5f, col);
-		int ni = (g_ge.sel_kind == 1 || g_ge.sel_kind == 3)
-			? op_gradient_add_alpha_stop(g, 0.5f, col[3])
-			: op_gradient_add_color_stop(g, 0.5f, col);
-		if (ni >= 0) {
-			g_ge.sel_kind = (g_ge.sel_kind == 1 || g_ge.sel_kind == 3) ? 1 : 0;
-			g_ge.sel_idx = ni;
-			return true;
-		}
-	}
-	int dir = ui_key(u, VK_RIGHT) ? 1 : (ui_key(u, VK_LEFT) ? -1 : 0);
-	if (dir != 0) {
-		float step = (u->mods & KMOD_SHIFT) ? 0.05f : 0.01f;
-		if (g_ge.sel_kind == 0) {
-			g->cat[g_ge.sel_idx] = fclamp(g->cat[g_ge.sel_idx] + (float)dir * step, 0.0f, 1.0f);
-			g_ge.sel_idx = op_gradient_sort_color_stops(g, g_ge.sel_idx);
-			return true;
-		}
-		if (g_ge.sel_kind == 1) {
-			g->aat[g_ge.sel_idx] = fclamp(g->aat[g_ge.sel_idx] + (float)dir * step, 0.0f, 1.0f);
-			g_ge.sel_idx = op_gradient_sort_alpha_stops(g, g_ge.sel_idx);
-			return true;
-		}
-	}
-	return false;
-}
-
 static bool ge_draw_ramp_section(App *a, Rect inner, int *y) {
 	Ui *u = &a->ui;
-	int tr_h = S(u, 15), ramp_h = S(u, 24), sq = S(u, 10);
-	int inset = S(u, 6);
-	int x0 = inner.x0 + inset, rw = imax(24, rect_w(inner) - inset * 2);
-	Rect top_tr = rect_xywh(x0, *y, rw, g_ge.hide_opacity ? 0 : tr_h);
-	if (!g_ge.hide_opacity) *y += tr_h;
-	Rect ramp = rect_xywh(x0, *y, rw, ramp_h);
-	*y += ramp_h;
-	Rect bot_tr = rect_xywh(x0, *y, rw, tr_h);
-	*y += tr_h + S(u, 8);
-	FxGradient preview = ge_preview_grad();
-	grad_draw_ramp_rect_ex(u, ramp, &preview, false, false);
-	int tx0 = ramp.x0 + 1, tw = imax(rect_w(ramp) - 2, 20);
-	if (!g_ge.hide_opacity) {
-		for (int i = 0; i < g_ge.work.na; i++) {
-			if (g_ge.dragging && g_ge.drag_off && g_ge.drag_kind == 1 && g_ge.drag_idx == i) continue;
-			int sx = tx0 + (int)lroundf(fclamp(g_ge.work.aat[i], 0, 1) * (float)(tw - 1));
-			uint8_t gv = (uint8_t)lroundf(fclamp(g_ge.work.aalpha[i], 0, 1) * 255.0f);
-			draw_stop(u, sx, ramp.y0, sq, false, rgb(gv, gv, gv), g_ge.sel_kind == 1 && g_ge.sel_idx == i);
-		}
-		if (g_ge.sel_kind == 1 || g_ge.sel_kind == 3) {
-			for (int i = 0; i < g_ge.work.na - 1; i++) {
-				float md = g_ge.work.amid[i] > 0.0f ? fclamp(g_ge.work.amid[i], 0.05f, 0.95f) : 0.5f;
-				int mx = tx0 + (int)lroundf((g_ge.work.aat[i] + (g_ge.work.aat[i + 1] - g_ge.work.aat[i]) * md) * (float)(tw - 1));
-				draw_mid(u, mx, ramp.y0 - S(u, 5), S(u, 3), g_ge.sel_kind == 3 && g_ge.sel_idx == i);
-			}
-		}
-	}
-	for (int i = 0; i < g_ge.work.nc; i++) {
-		if (g_ge.dragging && g_ge.drag_off && g_ge.drag_kind == 0 && g_ge.drag_idx == i) continue;
-		int sx = tx0 + (int)lroundf(fclamp(g_ge.work.cat[i], 0, 1) * (float)(tw - 1));
-		draw_stop(u, sx, ramp.y1, sq, true, color_f(g_ge.work.crgb[i]), g_ge.sel_kind == 0 && g_ge.sel_idx == i);
-	}
-	if (g_ge.sel_kind == 0 || g_ge.sel_kind == 2) {
-		for (int i = 0; i < g_ge.work.nc - 1; i++) {
-			float md = g_ge.work.cmid[i] > 0.0f ? fclamp(g_ge.work.cmid[i], 0.05f, 0.95f) : 0.5f;
-			int mx = tx0 + (int)lroundf((g_ge.work.cat[i] + (g_ge.work.cat[i + 1] - g_ge.work.cat[i]) * md) * (float)(tw - 1));
-			draw_mid(u, mx, ramp.y1 + S(u, 5), S(u, 3), g_ge.sel_kind == 2 && g_ge.sel_idx == i);
-		}
-	}
-	bool ch = ge_handle_strip(a, top_tr, ramp, bot_tr);
-	ch |= ge_strip_keys(u);
-	return ch;
-}
-
-static bool ge_stop_fields(App *a, Rect inner, int *y) {
-	Ui *u = &a->ui;
-	FxGradient *g = &g_ge.work;
-	int fh = S(u, 24), lw = S(u, 74), gap = S(u, 6), rx = inner.x0 + lw;
-	bool ch = false;
-	if (g_ge.sel_kind == 2 || g_ge.sel_kind == 3) {
-		bool op_m = g_ge.sel_kind == 3 && !g_ge.hide_opacity;
-		int cnt = op_m ? g->na : g->nc;
-		int idx = iclamp(g_ge.sel_idx, 0, imax(0, cnt - 2));
-		float *arr = op_m ? g->amid : g->cmid;
-		float mid = (arr[idx] > 0.0f ? fclamp(arr[idx], 0.05f, 0.95f) : 0.5f) * 100.0f;
-		draw_text(&u->fb, rect_xywh(inner.x0, *y, lw, fh), "Midpoint", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-		int nw = S(u, 72);
-		ch |= ui_number(u, uid("ge.mid", 0), rect_xywh(rx, *y, nw, fh), &mid, 5, 95, 1, "%", 0) != 0;
-		ch |= ui_slider(u, uid("ge.midsl", 0), rect_xywh(rx + nw + gap, *y, inner.x1 - (rx + nw + gap), fh), &mid, 5, 95, 50, 0) != 0;
-		if (ch) arr[idx] = fclamp(mid * 0.01f, 0.05f, 0.95f);
-		*y += fh + gap;
-		return ch;
-	}
-	if (g_ge.sel_kind == 1 && !g_ge.hide_opacity) {
-		int idx = iclamp(g_ge.sel_idx, 0, g->na - 1);
-		float op = fclamp(g->aalpha[idx], 0, 1) * 100.0f, loc = fclamp(g->aat[idx], 0, 1) * 100.0f;
-		draw_text(&u->fb, rect_xywh(inner.x0, *y, lw, fh), "Opacity", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-		int nw = S(u, 72);
-		if (ui_number(u, uid("ge.op", 0), rect_xywh(rx, *y, nw, fh), &op, 0, 100, 1, "%", 0) ||
-			ui_slider(u, uid("ge.opsl", 0), rect_xywh(rx + nw + gap, *y, inner.x1 - (rx + nw + gap), fh), &op, 0, 100, 100, 0)) {
-			g->aalpha[idx] = fclamp(op * 0.01f, 0, 1); ch = true;
-		}
-		*y += fh + gap;
-		draw_text(&u->fb, rect_xywh(inner.x0, *y, lw, fh), "Location", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-		if (ui_number(u, uid("ge.loc", 0), rect_xywh(rx, *y, nw, fh), &loc, 0, 100, 1, "%", 0)) {
-			g->aat[idx] = fclamp(loc * 0.01f, 0, 1);
-			g_ge.sel_idx = op_gradient_sort_alpha_stops(g, idx);
-			ch = true;
-		}
-		Rect del_r = rect_xywh(rx + nw + gap, *y, fh, fh);
-		ui_tip(u, ui_hover(u, del_r), uid("ge.deltip", 0), del_r, "Delete Stop");
-		if (ui_icon_button(u, uid("ge.del", 0), del_r, "trash", false, g->na > 2)) {
-			g_ge.sel_idx = op_gradient_del_alpha_stop(g, idx); ch = true;
-		}
-		*y += fh + gap;
-		return ch;
-	}
-	int idx = iclamp(g_ge.sel_idx, 0, g->nc - 1);
-	draw_text(&u->fb, rect_xywh(inner.x0, *y, lw, fh), "Color", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	Rect sw = rect_xywh(rx, *y, S(u, 88), fh);
-	fill_rrect(&u->fb, rect_make(sw.x0 + 2, sw.y0 + 2, sw.x1 - 2, sw.y1 - 2), u->t.radius_sm, color_f(g->crgb[idx]));
-	stroke_rrect(&u->fb, sw, u->t.radius_sm, 1.0f, u->t.field_border);
-	if (ui_clicked(u, uid("ge.sw", 0), sw)) {
-		g_ge.picking = true; g_ge.pick_idx = idx;
-		app_open_color_for(a, g->crgb[idx], DLG_GRADIENT_EDITOR);
-	}
-	static const char *ck_lbls[3] = { "User Color", "Foreground", "Background" };
-	int ck = iclamp(g->ckind[idx], 0, 2);
-	if (ui_dropdown(u, uid("ge.ck", 0), rect_xywh(sw.x1 + gap, *y, inner.x1 - (sw.x1 + gap), fh), ck_lbls, 3, &ck, NULL) && ck != g->ckind[idx]) {
-		g->ckind[idx] = (uint8_t)ck;
-		op_gradient_resolve_fg_bg(g, a->s.fg, a->s.bg);
-		ch = true;
-	}
-	*y += fh + gap;
-	float loc = fclamp(g->cat[idx], 0, 1) * 100.0f;
-	int nw = S(u, 72);
-	draw_text(&u->fb, rect_xywh(inner.x0, *y, lw, fh), "Location", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
-	if (ui_number(u, uid("ge.loc", 0), rect_xywh(rx, *y, nw, fh), &loc, 0, 100, 1, "%", 0)) {
-		g->cat[idx] = fclamp(loc * 0.01f, 0, 1);
-		g_ge.sel_idx = op_gradient_sort_color_stops(g, idx);
-		ch = true;
-	}
-	Rect del_r = rect_xywh(rx + nw + gap, *y, fh, fh);
-	ui_tip(u, ui_hover(u, del_r), uid("ge.deltip", 0), del_r, "Delete Stop");
-	if (ui_icon_button(u, uid("ge.del", 0), del_r, "trash", false, g->nc > 2)) {
-		g_ge.sel_idx = op_gradient_del_color_stop(g, idx); ch = true;
-	}
-	*y += fh + gap;
-	return ch;
+	int inset = S(u, 6), h = grad_stops_bar_h(u, g_ge.hide_opacity);
+	Rect bar = rect_make(inner.x0 + inset, *y, inner.x1 - inset, *y + h);
+	*y += h + S(u, 8);
+	return grad_stops_bar(a, &g_ge.gs, uid("ge.bar", 0), bar, &g_ge.work, g_ge.hide_opacity, true) != 0;
 }
 
 static bool draw_style_btn(Ui *u, uint32_t id, Rect r, int style, bool sel, const char *tip) {
@@ -600,7 +311,8 @@ static bool ge_options_section(App *a, Rect inner, int *y) {
 	*y += fh + gap;
 	ch |= ui_checkbox(u, uid("ge.rev", 0), rect_xywh(inner.x0, *y, S(u, 76), S(u, 22)), "Reverse", &g->reverse);
 	ch |= ui_checkbox(u, uid("ge.dit", 0), rect_xywh(inner.x0 + S(u, 82), *y, S(u, 70), S(u, 22)), "Dither", &g->dither);
-	if (has_geom) ch |= ui_checkbox(u, uid("ge.alg", 0), rect_xywh(inner.x0 + S(u, 158), *y, S(u, 128), S(u, 22)), "Align with layer", &g->align);
+	/* a fill layer always lays out over the canvas (compose_fill_layer_step): only a style aligns */
+	if (g_ge.target_kind == GRAD_TARGET_FX) ch |= ui_checkbox(u, uid("ge.alg", 0), rect_xywh(inner.x0 + S(u, 158), *y, S(u, 128), S(u, 22)), "Align with layer", &g->align);
 	*y += S(u, 22) + gap;
 	if (g_ge.target_kind == GRAD_TARGET_FILL && g->has_vec) {
 		if (ui_text_button(u, uid("ge.rst", 0), rect_xywh(inner.x0, *y, rect_w(inner), fh), "Reset Alignment", false, true)) {
@@ -617,7 +329,7 @@ static int ge_dialog_height(Ui *u) {
 	int rows = cnt == 0 ? 1 : imin(2, (cnt + 5) / 6);
 	int h = 52 + 22 + 30 + (cnt == 0 ? 30 : rows * 27 + 4);
 	if (g_ge.target_kind == GRAD_TARGET_TOOL) h += 18;
-	h += 22 + (g_ge.hide_opacity ? 47 : 62) + ((g_ge.sel_kind == 2 || g_ge.sel_kind == 3) ? 30 : 60);
+	h += 22 + (g_ge.hide_opacity ? 47 : 62) + ((g_ge.gs.sel_kind == 2 || (g_ge.gs.sel_kind == 3 && !g_ge.hide_opacity)) ? 30 : 60);
 	h += 22 + 30 + 28;
 	if (g_ge.target_kind <= GRAD_TARGET_FX) h += 31;
 	if (g_ge.target_kind == GRAD_TARGET_FILL || g_ge.target_kind == GRAD_TARGET_FX) h += 30;
@@ -627,25 +339,19 @@ static int ge_dialog_height(Ui *u) {
 
 void gui_dlg_gradient(App *a) {
 	Ui *u = &a->ui;
-	if (g_ge.picking) {
-		g_ge.picking = false;
-		if (a->dlg_color_dirty && g_ge.pick_idx >= 0 && g_ge.pick_idx < g_ge.work.nc) {
-			g_ge.work.ckind[g_ge.pick_idx] = GRAD_STOP_USER;
-			ge_apply_live(a, false);
-		}
-	}
+	if (grad_stops_pick_poll(a, &g_ge.gs, &g_ge.work)) ge_apply_live(a, false);
 	int w = S(u, 376), h = ge_dialog_height(u), y = 0;
 	Rect c = gui_dialog_begin_nodim(a, "Gradient Editor", w, h, &y);
 	int pad = S(u, 16);
 	Rect inner = rect_make(c.x0 + pad, y, c.x1 - pad, c.y1 - pad);
-	if (!rect_contains(c, u->mx, u->my) && rect_contains(a->canvas_r, u->mx, u->my) && a->s.doc && g_ge.sel_kind == 0) {
+	if (!rect_contains(c, u->mx, u->my) && rect_contains(a->canvas_r, u->mx, u->my) && a->s.doc && g_ge.gs.sel_kind == 0) {
 		u->cursor = IDC_CROSS;
 		if (u->pressed && !u->press_consumed) {
 			double dx = 0, dy = 0;
 			app_scr_to_doc(a, u->mx + 0.5, u->my + 0.5, &dx, &dy);
 			float rgba[4] = { 0 };
 			op_sample(a->s.doc, NULL, (int)floor(dx), (int)floor(dy), true, rgba);
-			int idx = iclamp(g_ge.sel_idx, 0, g_ge.work.nc - 1);
+			int idx = iclamp(g_ge.gs.sel_idx, 0, g_ge.work.nc - 1);
 			memcpy(g_ge.work.crgb[idx], rgba, 12);
 			g_ge.work.ckind[idx] = GRAD_STOP_USER;
 			ge_apply_live(a, false);
@@ -659,7 +365,7 @@ void gui_dlg_gradient(App *a) {
 	ge_presets_section(a, inner, &y);
 	ge_section_hdr(u, inner, &y, "Gradient");
 	bool ch = ge_draw_ramp_section(a, inner, &y);
-	ch |= ge_stop_fields(a, inner, &y);
+	ch |= grad_stops_fields(a, &g_ge.gs, uid("ge.stop", 0), inner, &y, &g_ge.work, g_ge.hide_opacity, DLG_GRADIENT_EDITOR) != 0;
 	ch |= ge_options_section(a, inner, &y);
 	if (ch) ge_apply_live(a, false);
 
