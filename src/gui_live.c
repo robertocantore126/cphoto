@@ -53,6 +53,18 @@ static const char *const APP_COMMANDS[] = {
 	"view.extras", "view.screenMode.standard", "view.screenMode.fullScreenWithMenuBar", "view.screenMode.fullScreen",
 	"layer.renameLayer",
 	"type.warpText", "type.pasteLoremIpsum", "edit.findAndReplaceText",
+	"file.placeEmbedded", "file.placeLinked", "image.duplicate", "layer.exportAs",
+	"layer.smartObjects.stackMode.entropy", "layer.smartObjects.stackMode.kurtosis",
+	"layer.smartObjects.stackMode.maximum", "layer.smartObjects.stackMode.mean",
+	"layer.smartObjects.stackMode.median", "layer.smartObjects.stackMode.minimum",
+	"layer.smartObjects.stackMode.range", "layer.smartObjects.stackMode.skewness",
+	"layer.smartObjects.stackMode.standardDeviation", "layer.smartObjects.stackMode.summation",
+	"layer.smartObjects.stackMode.variance",
+	"layer.combineShapes.unite", "layer.combineShapes.subtractFrontShape",
+	"layer.combineShapes.intersectShapeAreas", "layer.combineShapes.excludeOverlappingShapes",
+	"layer.combineShapes.mergeShapeComponents",
+	"layer.lockLayers", "layer.matting.defringe",
+	"layer.matting.removeBlackMatte", "layer.matting.removeWhiteMatte",
 };
 
 /* Catalogue id -> cphoto id, where the two spell the same command differently. */

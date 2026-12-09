@@ -6,11 +6,6 @@
 #include <math.h>
 #include <stdlib.h>
 
-typedef enum {
-	STACK_MEAN = 0, STACK_MEDIAN, STACK_MIN, STACK_MAX, STACK_RANGE,
-	STACK_SUM, STACK_VARIANCE, STACK_STDDEV, STACK_ENTROPY, STACK_SKEWNESS, STACK_KURTOSIS
-} StackModeKind;
-
 static int cmp_flt(const void *a, const void *b) {
 	float fa = *(const float *)a, fb = *(const float *)b;
 	return fa < fb ? -1 : fa > fb ? 1 : 0;

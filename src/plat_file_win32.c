@@ -179,6 +179,22 @@ bool plat_atomic_replace(const wchar_t *tmp, const wchar_t *dest) {
 	return false;
 }
 
+bool plat_file_exists(const wchar_t *path) {
+	if (!path || !path[0]) return false;
+	DWORD a = GetFileAttributesW(path);
+	return a != INVALID_FILE_ATTRIBUTES && !(a & FILE_ATTRIBUTE_DIRECTORY);
+}
+
+uint64_t plat_file_mtime(const wchar_t *path) {
+	if (!path || !path[0]) return 0;
+	WIN32_FILE_ATTRIBUTE_DATA fad;
+	if (!GetFileAttributesExW(path, GetFileExInfoStandard, &fad)) return 0;
+	ULARGE_INTEGER u;
+	u.HighPart = fad.ftLastWriteTime.dwHighDateTime;
+	u.LowPart = fad.ftLastWriteTime.dwLowDateTime;
+	return (uint64_t)u.QuadPart;
+}
+
 void plat_file_delete(const wchar_t *path) {
 	if (path && path[0]) DeleteFileW(path);
 }

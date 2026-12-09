@@ -91,6 +91,14 @@ size_t plat_utf16_to_utf8(const wchar_t *s, char *out, size_t cap) {
 	return (size_t)n - 1;
 }
 
+size_t plat_utf8_to_utf16(const char *s, wchar_t *out, size_t cap) {
+	if (!out || cap == 0) return 0;
+	if (!s) { out[0] = 0; return 0; }
+	int n = MultiByteToWideChar(CP_UTF8, 0, s, -1, out, (int)cap);
+	if (n <= 0) { out[0] = 0; return 0; }
+	return (size_t)(n - 1);
+}
+
 /* ---- worker pool: one job at a time, items handed out by an atomic counter ---- */
 
 /* par_init, par_threads, par_worker_index, par_for are implemented in job.c. */

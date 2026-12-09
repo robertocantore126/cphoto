@@ -233,6 +233,7 @@ static int fx_cmd_kind(const char *id) {
 }
 
 bool app_extra_command(App *a, const char *id) {
+	if (app_m3_cmd(a, id)) return true;
 	if (!strcmp(id, "edit.freeTransform")) { app_transform_start(a, TF_FREE); return true; }
 	if (!strcmp(id, "edit.transform.scale")) { app_transform_start(a, TF_SCALE); return true; }
 	if (!strcmp(id, "edit.transform.rotate")) { app_transform_start(a, TF_ROTATE); return true; }

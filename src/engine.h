@@ -510,4 +510,20 @@ bool path_to_selection(Session *s, int p_idx, SelOp op, bool aa);
 bool path_fill(Session *s, int p_idx);
 bool path_stroke(Session *s, int p_idx, float width);
 
+/* M3 (engine_m3.c): Place/Linked, stack modes, Combine Shapes, locks, matting, duplicate, export. */
+bool m3_place(Session *s, const wchar_t *path, bool linked);
+bool m3_relink(Session *s, const wchar_t *path);
+int m3_refresh_linked(Session *s);
+int m3_embed_all_linked(Session *s);
+bool m3_is_linked(uint64_t layer_id);
+const wchar_t *m3_linked_path(uint64_t layer_id);
+bool m3_stack_mode(Session *s, int kind);
+bool m3_combine_shapes(Session *s, int op);
+bool m3_lock_layers(Session *s, const Locks *lock);
+bool m3_defringe(Session *s, float width);
+bool m3_remove_matte(Session *s, bool black);
+bool m3_duplicate_doc(Session *s, bool merged);
+bool m3_export_layer_as(Session *s, const wchar_t *path);
+int m3_export_layers_to_dir(Session *s, const wchar_t *dir, bool jpeg, int quality, bool selected_only);
+
 #endif

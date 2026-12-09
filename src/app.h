@@ -283,6 +283,7 @@ int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int laye
 void app_open_smart_filter_blend(App *a, int layer_idx, int f_idx);
 void app_draw_smart_dialog(App *a);
 bool app_smart_command(App *a, const char *id);
+bool app_m3_cmd(App *a, const char *id); /* app_m3_cmds.c: M3 dialogs and dispatch */
 void app_smart_edit_contents(App *a, int idx); /* Edit Contents: another window, saves come back */
 bool app_smart_watching(const App *a);
 bool app_smart_poll(App *a, bool now);

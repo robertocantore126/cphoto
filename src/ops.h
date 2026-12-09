@@ -297,4 +297,11 @@ typedef struct {
 void ops_refine_mask(const uint8_t *guide_rgba, float *alpha, int w, int h, const RefineParams *p);
 void ops_decontaminate_rgba(uint8_t *rgba, const float *alpha, int w, int h, float amount_pct);
 
+/* ops_stack.c: Smart Object stack modes over N aligned RGBA float images, in menu order. */
+typedef enum {
+	STACK_MEAN = 0, STACK_MEDIAN, STACK_MIN, STACK_MAX, STACK_RANGE,
+	STACK_SUM, STACK_VARIANCE, STACK_STDDEV, STACK_ENTROPY, STACK_SKEWNESS, STACK_KURTOSIS
+} StackModeKind;
+void ops_stack_mode_rgba(const float *const *inputs, int n_inputs, size_t npixels, StackModeKind kind, float *out);
+
 #endif
