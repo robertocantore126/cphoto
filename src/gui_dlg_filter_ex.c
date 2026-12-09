@@ -67,6 +67,17 @@ static int filter_kind_from_id(const char *id) {
 		{ "filter.lensCorrection", FILTER_LENS_CORRECTION },
 		{ "filter.stylize.wind", FILTER_WIND },
 		{ "filter.other.hsbHsl", FILTER_HSB_HSL },
+		{ "filter.stylize.oilPaint", FILTER_OIL_PAINT },
+		{ "filter.stylize.diffuse", FILTER_DIFFUSE },
+		{ "filter.stylize.extrude", FILTER_EXTRUDE },
+		{ "filter.stylize.tiles", FILTER_TILES },
+		{ "filter.stylize.traceContour", FILTER_TRACE_CONTOUR },
+		{ "filter.blurGallery.fieldBlur", FILTER_FIELD_BLUR },
+		{ "filter.blurGallery.irisBlur", FILTER_IRIS_BLUR },
+		{ "filter.blurGallery.tiltShift", FILTER_TILT_SHIFT },
+		{ "filter.blurGallery.pathBlur", FILTER_PATH_BLUR },
+		{ "filter.blurGallery.spinBlur", FILTER_SPIN_BLUR },
+		{ "filter.render.lightingEffects", FILTER_LIGHTING_EFFECTS },
 	};
 	const char *real = gui_alias(id);
 	for (size_t i = 0; i < sizeof M / sizeof M[0]; i++)
@@ -318,6 +329,7 @@ static bool draw_filter_controls_a(App *a, Rect c, int *y, FilterExParams *p) {
 
 static bool draw_filter_controls(App *a, Rect c, int *y, FilterExParams *p) {
 	Ui *u = &a->ui;
+	if (gui_m45_controls(a, c, y, p)) return true;
 	if (draw_filter_controls_a(a, c, y, p)) return true;
 	bool ch = false;
 	FilterKind k = p->base.kind;
@@ -481,10 +493,26 @@ void gui_dlg_filter_ex(App *a) {
 	Ui *u = &a->ui;
 	FilterKind k = (FilterKind)a->filter;
 	int rows = (k == FILTER_CAMERA_RAW) ? 11 : (k == FILTER_CUSTOM) ? 8 : (k == FILTER_LENS_BLUR || k == FILTER_WAVE) ? 6 : 4;
+	if (k == FILTER_OIL_PAINT) rows = 6;
+	else if (k == FILTER_DIFFUSE) rows = 3;
+	else if (k == FILTER_EXTRUDE) rows = 5;
+	else if (k == FILTER_TILES) rows = 4;
+	else if (k == FILTER_TRACE_CONTOUR) rows = 3;
+	else if (k == FILTER_IRIS_BLUR || k == FILTER_TILT_SHIFT) rows = 7;
+	else if (k == FILTER_FIELD_BLUR || k == FILTER_PATH_BLUR || k == FILTER_SPIN_BLUR) rows = 5;
+	else if (k == FILTER_LIGHTING_EFFECTS) rows = 8;
+	const char *note = gui_m45_note(k);
+	if (note) rows += 2;
+	char title[96];
+	snprintf(title, sizeof title, "%s%s", filter_ex_name(k), note ? " (approximation)" : "");
 	int w = S(u, k == FILTER_CUSTOM ? 460.0f : 420.0f), h = S(u, 118) + rows * S(u, 32), y = 0;
-	Rect c = gui_dialog_begin(a, filter_ex_name(k), w, h, &y);
+	Rect c = gui_dialog_begin(a, title, w, h, &y);
 	ui_disabled_push(u, a->dlg_readonly);
 	bool ch = draw_filter_controls(a, c, &y, &a->f_cur);
+	if (note) {
+		Rect nr = gui_dialog_row(a, c, &y, S(u, 20));
+		draw_text(&u->fb, nr, note, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+	}
 	bool prev_ch = ui_checkbox(u, uid("fe.prev", 0), gui_dialog_row(a, c, &y, S(u, 26)), "Preview", &a->f_preview);
 	ui_disabled_pop(u);
 	if ((ch && a->f_preview) || prev_ch) {
@@ -513,6 +541,7 @@ void gui_dlg_filter_ex(App *a) {
 			bool applied = (a->f_preview && a->f_snap_active) || apply_ex_on_target(a, &a->f_cur, false, false);
 			if (applied) history_push(&a->s, filter_ex_name(k));
 		}
+		if (note) snprintf(a->s.status, sizeof a->s.status, "%s applied (approximation)", filter_ex_name(k));
 		a->f_mem[k] = a->f_cur;
 		a->last_filter_kind = (int)k; a->last_filter_params = a->f_cur; a->has_last_filter = true; a->last_filter_is_gallery = false;
 		snap_free(a);

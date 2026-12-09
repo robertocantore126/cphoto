@@ -11,7 +11,7 @@ static BrushSettings *active_brush_for_bar(App *a) {
 	BrushSettings *b = session_brush(&a->s);
 	if (b) return b;
 	Tool t = a->s.tool;
-	if (t == TOOL_CLONE_STAMP || t == TOOL_HEALING || t == TOOL_SPOT_HEALING ||
+	if (t == TOOL_CLONE_STAMP || t == TOOL_HEALING || t == TOOL_SPOT_HEALING || t == TOOL_REMOVE ||
 	    t == TOOL_DODGE || t == TOOL_BURN || t == TOOL_SPONGE ||
 	    t == TOOL_BLUR || t == TOOL_SHARPEN || t == TOOL_SMUDGE)
 		return &a->s.retouch_brush;

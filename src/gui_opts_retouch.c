@@ -41,6 +41,9 @@ void gui_opts_retouch(App *a, Rect bar) {
 		ui_dropdown(u, uid("rt.samp", s->tool), gui_field_at(a, &x, bar, S(u, 130)), samps, 3, &s->clone_sample_mode, NULL);
 		draw_text(&u->fb, rect_make(x, bar.y0, bar.x1 - S(u, 8), bar.y1),
 			s->has_clone_src ? "Alt-click: reset source" : "Alt-click: set source", FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
+	} else if (s->tool == TOOL_REMOVE) {
+		/* Remove runs the content-aware patch along the stroke (engine_retouch.c) */
+		ui_checkbox(u, uid("rt.alld", 0), rect_xywh(x, bar.y0, S(u, 130), rect_h(bar)), "Sample All Layers", &s->retouch_sample_all);
 	} else if (s->tool == TOOL_SPOT_HEALING) {
 		static const char *types[] = { "Content-Aware", "Create Texture", "Proximity Match" };
 		x = gui_label_at(a, x, bar, "Type:");

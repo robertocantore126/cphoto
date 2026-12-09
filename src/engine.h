@@ -20,7 +20,7 @@ typedef enum {
 	TOOL_EYEDROPPER,
 	TOOL_HAND, TOOL_ZOOM,
 	TOOL_WAND, TOOL_MAG_LASSO, TOOL_OBJECT_SELECT, TOOL_QUICK_SELECT,
-	TOOL_SPOT_HEALING, TOOL_HEALING, TOOL_CLONE_STAMP,
+	TOOL_SPOT_HEALING, TOOL_REMOVE, TOOL_HEALING, TOOL_CLONE_STAMP,
 	TOOL_BLUR, TOOL_SHARPEN, TOOL_SMUDGE,
 	TOOL_DODGE, TOOL_BURN, TOOL_SPONGE,
 	TOOL_ROTATE_VIEW,
@@ -525,5 +525,8 @@ bool m3_remove_matte(Session *s, bool black);
 bool m3_duplicate_doc(Session *s, bool merged);
 bool m3_export_layer_as(Session *s, const wchar_t *path);
 int m3_export_layers_to_dir(Session *s, const wchar_t *dir, bool jpeg, int quality, bool selected_only);
+
+/* M5 (engine_m5.c): Content-Aware Fill over the selection. Returns the pixels rebuilt, 0 on fail. */
+int m5_content_aware_fill(Session *s);
 
 #endif

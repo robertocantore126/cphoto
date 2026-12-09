@@ -85,6 +85,17 @@ const char *filter_ex_name(FilterKind k) {
 	case FILTER_LENS_CORRECTION: return "Lens Correction";
 	case FILTER_WIND: return "Wind";
 	case FILTER_HSB_HSL: return "HSB/HSL";
+	case FILTER_OIL_PAINT: return "Oil Paint";
+	case FILTER_DIFFUSE: return "Diffuse";
+	case FILTER_EXTRUDE: return "Extrude";
+	case FILTER_TILES: return "Tiles";
+	case FILTER_TRACE_CONTOUR: return "Trace Contour";
+	case FILTER_FIELD_BLUR: return "Field Blur";
+	case FILTER_IRIS_BLUR: return "Iris Blur";
+	case FILTER_TILT_SHIFT: return "Tilt-Shift";
+	case FILTER_PATH_BLUR: return "Path Blur";
+	case FILTER_SPIN_BLUR: return "Spin Blur";
+	case FILTER_LIGHTING_EFFECTS: return "Lighting Effects";
 	default: return filter_name(k);
 	}
 }
@@ -111,6 +122,9 @@ bool filter_ex_needs_full(FilterKind k) {
 	case FILTER_OFFSET: case FILTER_LENS_FLARE:
 	case FILTER_LENS_CORRECTION: /* distortion is radial about the layer's centre */
 	case FILTER_WIND:             /* reads along the row, so a band edge would show a seam */
+	case FILTER_OIL_PAINT: case FILTER_DIFFUSE: case FILTER_EXTRUDE: case FILTER_TILES:
+	case FILTER_TRACE_CONTOUR: case FILTER_FIELD_BLUR: case FILTER_IRIS_BLUR: case FILTER_TILT_SHIFT:
+	case FILTER_PATH_BLUR: case FILTER_SPIN_BLUR: case FILTER_LIGHTING_EFFECTS:
 		return true;
 	default:
 		return false;
@@ -187,6 +201,22 @@ void filter_ex_defaults(FilterKind k, FilterExParams *p) {
 	case FILTER_LENS_CORRECTION: p->base.amount = 0.0f; p->base.threshold = 0.0f; break;
 	case FILTER_WIND: p->base.amount = 50.0f; p->mode = 0; break; /* From the Right */
 	case FILTER_HSB_HSL: p->mode = 0; break;                    /* HSL */
+	case FILTER_OIL_PAINT: /* stylization, cleanliness, scale, bristle, angle, shine */
+		p->base.amount = 4.0f; p->base.threshold = 25.0f; p->cell = 1.0f; p->i45[0] = 3;
+		p->angle = 45.0f; p->m45[0] = 15.0f; break;
+	case FILTER_DIFFUSE: p->i45[0] = 0; p->base.radius = 4.0f; p->angle = 0.0f; break;
+	case FILTER_EXTRUDE: p->cell = 20.0f; p->i45[0] = 0; p->i45[1] = 20; p->i45[2] = 1; p->i45[3] = 1; break;
+	case FILTER_TILES: p->cell = 10.0f; p->i45[0] = 10; p->i45[1] = 0; p->i45[2] = 1; break;
+	case FILTER_TRACE_CONTOUR: p->i45[0] = 128; p->i45[1] = 2; p->i45[2] = 2; break;
+	case FILTER_FIELD_BLUR: case FILTER_PATH_BLUR: case FILTER_SPIN_BLUR:
+		p->m45[0] = 20.0f; p->m45[1] = 0.5f; p->m45[2] = 0.5f; p->m45[3] = 0.25f; p->m45[6] = 0.5f;
+		p->m45[5] = 0.0f; break;
+	case FILTER_IRIS_BLUR: case FILTER_TILT_SHIFT:
+		p->m45[0] = 20.0f; p->m45[1] = 0.5f; p->m45[2] = 0.5f; p->m45[3] = 0.18f; p->m45[4] = 0.15f;
+		p->m45[5] = 0.0f; p->m45[6] = 0.5f; break;
+	case FILTER_LIGHTING_EFFECTS:
+		p->i45[0] = 0; p->fg[0] = 1.0f; p->fg[1] = 0.95f; p->fg[2] = 0.82f; p->fg[3] = 1.0f;
+		p->m45[3] = 100.0f; p->m45[4] = 0.35f; p->m45[5] = 0.3f; p->m45[6] = 0.6f; p->m45[7] = 20.0f; break;
 	case FILTER_VKEI: /* Strength, Pale Skin, Reds, Contrast, Glow, Grain; mint tint */
 		p->base.amount = 100.0f; p->wl_min = 100.0f; p->wl_max = 100.0f; p->amp_min = 60.0f; p->amp_max = 35.0f;
 		p->base.radius = 8.0f; p->noise = 25.0f; p->mode = 0; break;
@@ -662,6 +692,30 @@ void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int b
 		filter_stylize_wind_rgba(f->in, f->out, f->w, f->h, (int)lroundf(p->base.amount), p->mode != 0); break;
 	case FILTER_HSB_HSL:
 		filter_hsb_hsl_rgba(f->in, f->out, f->w, f->h, p->mode == 0); break;
+	case FILTER_OIL_PAINT:
+		filter_oil_paint_rgba(f->in, f->out, f->w, f->h, p->base.amount, p->base.threshold, p->cell,
+			(float)p->i45[0], p->angle, p->m45[0]);
+		break;
+	case FILTER_DIFFUSE:
+		filter_diffuse_rgba(f->in, f->out, f->w, f->h, p->i45[0], p->base.radius, p->angle); break;
+	case FILTER_EXTRUDE:
+		filter_extrude_rgba(f->in, f->out, f->w, f->h, p->cell, p->i45[0], p->i45[1],
+			p->i45[2] != 0, p->i45[3] != 0); break;
+	case FILTER_TILES:
+		filter_tiles_rgba(f->in, f->out, f->w, f->h, p->cell, p->i45[0], p->i45[1], p->i45[2] != 0,
+			p->fg, p->bg); break;
+	case FILTER_TRACE_CONTOUR:
+		filter_trace_contour_rgba(f->in, f->out, f->w, f->h, p->i45[0], p->i45[1], p->i45[2]); break;
+	case FILTER_FIELD_BLUR: case FILTER_IRIS_BLUR: case FILTER_TILT_SHIFT: case FILTER_PATH_BLUR: case FILTER_SPIN_BLUR: {
+		int gk = p->base.kind == FILTER_FIELD_BLUR ? 0 : p->base.kind == FILTER_IRIS_BLUR ? 1 :
+			p->base.kind == FILTER_TILT_SHIFT ? 2 : p->base.kind == FILTER_PATH_BLUR ? 3 : 4;
+		filter_blur_gallery_rgba(f->in, f->out, f->w, f->h, gk, p->m45[0], p->m45[1], p->m45[2],
+			p->m45[3], p->m45[4], p->m45[5], p->m45[6]);
+		break;
+	}
+	case FILTER_LIGHTING_EFFECTS:
+		filter_lighting_effects_rgba(f->in, f->out, f->w, f->h, p->i45[0], p->fg, p->m45[3],
+			p->m45[4], p->m45[5], p->m45[6], p->m45[7]); break;
 	default: filter_distort_apply(p, f, bw, bh, bx0, by0); break;
 	}
 }

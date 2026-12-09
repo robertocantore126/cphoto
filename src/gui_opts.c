@@ -269,7 +269,7 @@ void gui_options_bar(App *a, Rect bar) {
 	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER:
 		gui_opts_paint(a, bar);
 		break;
-	case TOOL_SPOT_HEALING: case TOOL_HEALING: case TOOL_CLONE_STAMP:
+	case TOOL_SPOT_HEALING: case TOOL_REMOVE: case TOOL_HEALING: case TOOL_CLONE_STAMP:
 	case TOOL_BLUR: case TOOL_SHARPEN: case TOOL_SMUDGE:
 	case TOOL_DODGE: case TOOL_BURN: case TOOL_SPONGE:
 		gui_opts_retouch(a, bar);

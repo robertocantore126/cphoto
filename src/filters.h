@@ -93,6 +93,9 @@ typedef struct {
 	float fg[4], bg[4];
 	const float *map_rgba;
 	int map_w, map_h;
+	/* M4.2-M4.4 (filters_m45.c): the sliders that have no home among the older fields. */
+	float m45[8];
+	int i45[4];
 } FilterExParams;
 
 const char *filter_ex_name(FilterKind k);
@@ -105,6 +108,26 @@ void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, 
 void filter_vkei_apply(const FilterExParams *p, const FilterPass *f);
 int filter_vkei_halo(const FilterExParams *p);
 void filter_set_par_override(int mode); /* H2 test hook: -1=env, 0=serial, 1=parallel */
+
+/* M4.2-M4.4 + M5 (filters_m45.c). Every one changes the pixels. */
+void filter_oil_paint_rgba(const float *in, float *out, int w, int h, float stylization,
+	float cleanliness, float scale, float bristle, float angle_deg, float shine);
+void filter_diffuse_rgba(const float *in, float *out, int w, int h, int mode, float radius, float angle_deg);
+void filter_extrude_rgba(const float *in, float *out, int w, int h, float size, int type, int depth,
+	bool solid, bool mask);
+void filter_tiles_rgba(const float *in, float *out, int w, int h, float size, int max_offset,
+	int fill_mode, bool fill_blank, const float fg[4], const float bg[4]);
+void filter_trace_contour_rgba(const float *in, float *out, int w, int h, int level, int lower, int upper);
+void filter_blur_gallery_rgba(const float *in, float *out, int w, int h, int kind, float amount,
+	float cx, float cy, float rx, float ry, float angle_deg, float feather);
+void filter_lighting_effects_rgba(const float *in, float *out, int w, int h, int kind,
+	const float rgb[3], float intensity, float cx, float cy, float radius, float ambient);
+int filter_inpaint_mask(const float *in, float *out, int w, int h, const uint8_t *mask, int sweeps);
+
+/* M4 controls (gui_dlg_m45.c): draws this kind's parameter rows; false when it is not one of
+ * them. The note says in one line when the operation is an approximation. */
+bool gui_m45_controls(void *app, Rect c, int *y, FilterExParams *p);
+const char *gui_m45_note(FilterKind k);
 
 /* G3: runs a neighbourhood filter on the GPU (plat_gpu_filter, CPHOTO_GPU_FILTERS) over the whole
  * pass buffer when it is worth it: at least 1 Mpx, at most 64 Mpx, and cpu_taps (the CPU's work

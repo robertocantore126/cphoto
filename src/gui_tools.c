@@ -41,7 +41,7 @@ static const GuiTool TOOLS[] = {
 	{ "Note Tool", "message-square", 'I', 6, 1, -1 },
 	{ "Count Tool", "circle-dot", 'I', 6, 1, -1 },
 	{ "Spot Healing Brush Tool", "bandage", 'J', 7, 2, TOOL_SPOT_HEALING },
-	{ "Remove Tool", "bandage-sparkle", 'J', 7, 2, -1 },
+	{ "Remove Tool", "bandage-sparkle", 'J', 7, 2, TOOL_REMOVE },
 	{ "Healing Brush Tool", "bandage", 'J', 7, 2, TOOL_HEALING },
 	{ "Patch Tool", "lasso-select", 'J', 7, 2, -1 },
 	{ "Content-Aware Move Tool", "arrow-left-right", 'J', 7, 2, -1 },

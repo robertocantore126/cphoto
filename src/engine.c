@@ -28,6 +28,7 @@ static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_OBJECT_SELECT] = { "Object Selection Tool", "square-dashed-mouse-pointer", "W" },
 	[TOOL_QUICK_SELECT] = { "Quick Selection Tool", "wand-sparkles", "W" },
 	[TOOL_SPOT_HEALING] = { "Spot Healing Brush Tool", "bandage", "J" },
+	[TOOL_REMOVE] = { "Remove Tool", "bandage-sparkle", "J" },
 	[TOOL_HEALING] = { "Healing Brush Tool", "bandage", "J" },
 	[TOOL_CLONE_STAMP] = { "Clone Stamp Tool", "stamp", "S" },
 	[TOOL_BLUR] = { "Blur Tool", "droplet", "" },

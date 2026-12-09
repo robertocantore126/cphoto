@@ -44,7 +44,7 @@ typedef struct {
 
 bool engine_is_retouch_tool(Tool t) {
 	switch (t) {
-	case TOOL_SPOT_HEALING: case TOOL_HEALING: case TOOL_CLONE_STAMP:
+	case TOOL_SPOT_HEALING: case TOOL_REMOVE: case TOOL_HEALING: case TOOL_CLONE_STAMP:
 	case TOOL_BLUR: case TOOL_SHARPEN: case TOOL_SMUDGE:
 	case TOOL_DODGE: case TOOL_BURN: case TOOL_SPONGE:
 		return true;
@@ -343,7 +343,7 @@ static Rect place_retouch_dab(Session *s, RetouchCtx *c, double x, double y, flo
 				float cv = paint_dab_coverage((float)px + 0.5f - (float)x, (float)py + 0.5f - (float)y, diam, c->b.hardness, rnd, ca, sa, ellip);
 				if (cv > 0.0f) rt_cov_add(c, px, py, cv * flow, ceil_);
 			}
-		if (c->tool == TOOL_SPOT_HEALING) {
+		if (c->tool == TOOL_SPOT_HEALING || c->tool == TOOL_REMOVE) {
 			/* spot heal previews darkened overlay softly while dragging, solves on up */
 			int rw = rect_w(r), rh = rect_h(r);
 			float *buf = xmalloc((size_t)rw * rh * 4 * sizeof(float));
@@ -397,7 +397,7 @@ static void add_point(Session *s, RetouchCtx *c, double x, double y, float pr, S
 
 static void finish_healing(Session *s, RetouchCtx *c, Surface *target) {
 	if (rect_is_empty(c->bounds)) return;
-	int pad = c->tool == TOOL_SPOT_HEALING ? imax(16, (int)(c->b.size * 1.25f)) : 2;
+	int pad = (c->tool == TOOL_SPOT_HEALING || c->tool == TOOL_REMOVE) ? imax(16, (int)(c->b.size * 1.25f)) : 2;
 	Rect g = rect_isect(rect_make(c->bounds.x0 - pad, c->bounds.y0 - pad, c->bounds.x1 + pad, c->bounds.y1 + pad), c->clip);
 	int w = rect_w(g), h = rect_h(g);
 	if (w <= 0 || h <= 0) return;
@@ -408,7 +408,7 @@ static void finish_healing(Session *s, RetouchCtx *c, Surface *target) {
 	float *out = xmalloc(n * 4 * sizeof(float));
 	uint8_t *mask = xcalloc(n, 1);
 	Layer *active = doc_active_mut(s->doc);
-	int mode = c->tool == TOOL_SPOT_HEALING ? (c->sample_all ? 2 : 0) : c->sample_mode;
+	int mode = (c->tool == TOOL_SPOT_HEALING || c->tool == TOOL_REMOVE) ? (c->sample_all ? 2 : 0) : c->sample_mode;
 	if (mode == 0) surface_read_rgba_region(&c->pre, g, dst);
 	else sample_doc_region(s->doc, active, mode, g, dst);
 	for (int y = g.y0; y < g.y1; y++)
@@ -486,7 +486,7 @@ static void ctx_free(Session *s, RetouchCtx *c) {
 
 bool engine_retouch_down(Session *s, double x, double y, float pressure, int mods) {
 	if (!s || !s->doc || !engine_is_retouch_tool(s->tool)) return false;
-	bool is_to5 = (s->tool == TOOL_SPOT_HEALING || s->tool == TOOL_HEALING || s->tool == TOOL_CLONE_STAMP);
+	bool is_to5 = (s->tool == TOOL_SPOT_HEALING || s->tool == TOOL_REMOVE || s->tool == TOOL_HEALING || s->tool == TOOL_CLONE_STAMP);
 	(void)is_to5;
 	if ((s->tool == TOOL_CLONE_STAMP || s->tool == TOOL_HEALING) && (mods & KMOD_ALT)) {
 		s->has_clone_src = true;
@@ -510,7 +510,7 @@ bool engine_retouch_down(Session *s, double x, double y, float pressure, int mod
 	RetouchCtx *c = xcalloc(1, sizeof *c);
 	c->tool = s->tool;
 	c->b = s->retouch_brush;
-	if (s->tool != TOOL_CLONE_STAMP && s->tool != TOOL_HEALING && s->tool != TOOL_SPOT_HEALING)
+	if (s->tool != TOOL_CLONE_STAMP && s->tool != TOOL_HEALING && s->tool != TOOL_SPOT_HEALING && s->tool != TOOL_REMOVE)
 		c->b.mode = BLEND_NORMAL;
 	surface_clone(&c->pre, target);
 	c->clip = doc_bounds(d);
@@ -564,7 +564,7 @@ void engine_retouch_up(Session *s, double x, double y, int mods) {
 	if (!c || !s->doc) return;
 	Layer *l = doc_active_mut(s->doc);
 	Surface *target = c->mask_mode ? &l->mask : &l->pixels;
-	if (c->tool == TOOL_HEALING || c->tool == TOOL_SPOT_HEALING) finish_healing(s, c, target);
+	if (c->tool == TOOL_HEALING || c->tool == TOOL_SPOT_HEALING || c->tool == TOOL_REMOVE) finish_healing(s, c, target);
 	if (c->ndabs > 0) {
 		session_record_fade(s, l, &c->pre, c->mask_mode);
 		session_refresh_layer_fx(s, l);

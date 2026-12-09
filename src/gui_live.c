@@ -65,6 +65,11 @@ static const char *const APP_COMMANDS[] = {
 	"layer.combineShapes.mergeShapeComponents",
 	"layer.lockLayers", "layer.matting.defringe",
 	"layer.matting.removeBlackMatte", "layer.matting.removeWhiteMatte",
+	"filter.stylize.oilPaint", "filter.stylize.diffuse", "filter.stylize.extrude",
+	"filter.stylize.tiles", "filter.stylize.traceContour",
+	"filter.blurGallery.fieldBlur", "filter.blurGallery.irisBlur", "filter.blurGallery.tiltShift",
+	"filter.blurGallery.pathBlur", "filter.blurGallery.spinBlur",
+	"filter.render.lightingEffects", "edit.contentAwareFill",
 };
 
 /* Catalogue id -> cphoto id, where the two spell the same command differently. */
