@@ -3,8 +3,8 @@
  * 2. Convert to Layers gives them back, with fresh ids, and draws the same.
  * 3. Edit Contents: the contents file, edited and saved, updates the Smart Object in place.
  * 4. Replace Contents keeps the transform (a 30 degree turn and the scale) for a source of another size.
- * 5. The eraser refuses on a Smart Object instead of erasing an empty new layer; the brush still
- *    paints on a new layer above. */
+ * 5. A pixel tool rasterizes a Smart Object first, as a step of its own (no prompt, and no
+ *    empty new layer above); a cancelled drag gives the rasterize back: no stroke, no rasterize. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "compose_ref.h"
@@ -179,17 +179,29 @@ int main(void) {
 	/* 5 */
 	int nl = s.doc->nlayers;
 	layer_select(&s, si);
+	int hpos = s.hist_pos;
 	session_set_tool(&s, TOOL_ERASER);
-	s.status[0] = 0;
+	tool_down(&s, 160, 110, 1.0f, 0);
+	tool_move(&s, 170, 115, 1.0f, 0);
+	tool_cancel(&s);
+	check(s.doc->layers[si]->kind == LAYER_SMART && s.hist_pos == hpos,
+		"a cancelled eraser drag leaves the Smart Object, with no step");
 	tool_down(&s, 160, 110, 1.0f, 0);
 	tool_move(&s, 170, 115, 1.0f, 0);
 	tool_up(&s, 170, 115, 0);
-	check(s.doc->nlayers == nl && strstr(s.status, "Smart Object") != NULL, "the eraser refuses on a Smart Object (no empty layer)");
+	check(s.doc->layers[si]->kind == LAYER_RASTER && s.doc->nlayers == nl,
+		"the eraser rasterizes it and erases, without adding a layer");
+	check(s.hist_pos == hpos + 2 && !strcmp(s.hist[hpos + 1].label, "Rasterize Smart Object"),
+		"as two steps: Rasterize Smart Object, then the eraser");
+	check(layer_convert_to_smart(&s, si), "convert it back to a Smart Object");
+	int h2 = s.hist_pos;
 	session_set_tool(&s, TOOL_BRUSH);
 	tool_down(&s, 160, 110, 1.0f, 0);
 	tool_move(&s, 170, 115, 1.0f, 0);
 	tool_up(&s, 170, 115, 0);
-	check(s.doc->nlayers == nl + 1, "the brush still paints on a new layer above");
+	check(s.doc->layers[si]->kind == LAYER_RASTER && s.doc->nlayers == nl,
+		"the brush rasterizes it and paints on it, no layer above");
+	check(s.hist_pos == h2 + 2, "as two steps of its own");
 
 	xfree(before);
 	session_close_document(&s);

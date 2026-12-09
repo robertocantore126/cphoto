@@ -13,12 +13,17 @@ int m5_content_aware_fill(Session *s) {
 	Document *d = s->doc;
 	int idx = d->active;
 	if (idx < 0 || idx >= d->nlayers) return 0;
-	if (!doc_layer_can(d, idx, LOCK_ACT_PAINT, false)) return 0;
 	if (!d->has_selection) { snprintf(s->status, sizeof s->status, "Content-Aware Fill: make a selection first"); return 0; }
+	session_auto_rasterize(s); /* a placed image becomes pixels first */
+	if (!doc_layer_can(d, idx, LOCK_ACT_PAINT, false)) { session_auto_raster_settle(s, false); return 0; }
 	Layer *l = doc_layer_mut(d, idx);
-	if (l->kind != LAYER_RASTER) { snprintf(s->status, sizeof s->status, "Content-Aware Fill: rasterize the layer first"); return 0; }
+	if (l->kind != LAYER_RASTER) {
+		snprintf(s->status, sizeof s->status, "Content-Aware Fill: rasterize the layer first");
+		session_auto_raster_settle(s, false);
+		return 0;
+	}
 	Rect b = rect_isect(surface_content_bounds(&l->pixels), doc_bounds(d));
-	if (rect_is_empty(b)) return 0;
+	if (rect_is_empty(b)) { session_auto_raster_settle(s, false); return 0; }
 	int w = rect_w(b), h = rect_h(b);
 	float *src = xmalloc((size_t)w * h * 4 * sizeof(float));
 	surface_read_rgba_region(&l->pixels, b, src);
@@ -31,6 +36,7 @@ int m5_content_aware_fill(Session *s) {
 	if (inside == 0) {
 		xfree(mask); xfree(src);
 		snprintf(s->status, sizeof s->status, "Content-Aware Fill: the selection is empty here");
+		session_auto_raster_settle(s, false);
 		return 0;
 	}
 	float *dst = xmalloc((size_t)w * h * 4 * sizeof(float));
@@ -39,6 +45,7 @@ int m5_content_aware_fill(Session *s) {
 	xfree(mask); xfree(dst); xfree(src);
 	session_invalidate_layer(s, l);
 	history_push(s, "Content-Aware Fill");
+	session_auto_raster_settle(s, false);
 	snprintf(s->status, sizeof s->status,
 		"Content-Aware Fill: %d pixels rebuilt by diffusion (approximation: no new texture)", inside);
 	return inside;

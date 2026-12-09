@@ -106,6 +106,8 @@ typedef struct Session {
 	bool sel_changed;
 	bool mask_edit;         /* painting goes to the active layer's mask instead of its pixels */
 	uint64_t auto_layer_id; /* the layer this drag made to paint on (can_edit_pixels); a cancel removes it */
+	int auto_raster_pos;    /* history state before a Smart Object auto-rasterize still owed to this action, or -1 */
+	bool auto_raster_was_modified; /* s->modified before it, so an action that never happened leaves the file clean */
 
 	/* clipboard (engine_clip.c) */
 	double paste_cx, paste_cy; /* where a paste centres when there is no selection: the app sets the view centre */
@@ -452,6 +454,14 @@ bool layer_convert_to_smart(Session *s, int idx);
 bool layer_new_smart_via_copy(Session *s, int idx);
 bool layer_smart_reset_transform(Session *s, int idx);
 bool layer_rasterize_smart(Session *s, int idx);
+/* An action that needs pixels (paint, fill, clear, invert...) rasterizes the active Smart Object
+ * first, as its own "Rasterize Smart Object" step, instead of refusing (Rob's rule: no prompt).
+ * Not on its mask, and not when the layer or a parent group is locked. */
+bool session_can_auto_rasterize(const Session *s);
+bool session_auto_rasterize(Session *s);
+/* Keeps the rasterize when the action made a history step of its own, otherwise gives it back:
+ * a cancelled or empty stroke and a command that refused leave the Smart Object as it was. */
+void session_auto_raster_settle(Session *s, bool force_drop);
 bool session_open_as_smart_object(Session *s, const wchar_t *path);
 bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path); /* keeps transform, filters, filter mask */
 bool smart_load_image(const wchar_t *path, const Document *ref_doc, SmartData **out_sd);

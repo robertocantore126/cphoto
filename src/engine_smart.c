@@ -295,6 +295,34 @@ bool layer_rasterize_smart(Session *s, int idx) {
 	return true;
 }
 
+bool session_can_auto_rasterize(const Session *s) {
+	const Document *d = s ? s->doc : NULL;
+	if (!d || d->active < 0 || d->active >= d->nlayers) return false;
+	const Layer *l = d->layers[d->active];
+	if (l->kind != LAYER_SMART || session_paints_mask(s, l) || l->locks.pixels) return false;
+	if (!doc_layer_can((Document *)d, d->active, LOCK_ACT_STYLE, false)) return false;
+	uint64_t pid = l->parent_id;
+	for (int hop = 0; hop < 32 && pid != 0; hop++) { /* a group's pixel lock covers its layers */
+		int p = doc_find_layer_by_id(d, pid);
+		if (p < 0) break;
+		if (d->layers[p]->locks.pixels) return false;
+		pid = d->layers[p]->parent_id;
+	}
+	return true;
+}
+
+bool session_auto_rasterize(Session *s) {
+	if (!session_can_auto_rasterize(s)) return false;
+	int pos = s->hist_pos;
+	bool was_modified = s->modified;
+	if (!layer_rasterize_smart(s, s->doc->active)) return false;
+	/* the rasterize is a step of its own; the caller settles it when the action ends, because an
+	 * action that never happens (cancelled stroke, refused command) must take it back */
+	s->auto_raster_pos = pos;
+	s->auto_raster_was_modified = was_modified;
+	return true;
+}
+
 bool smart_load_image(const wchar_t *path, const Document *ref_doc, SmartData **out_sd) {
 	int w = 0, h = 0; uint8_t *rgba = NULL;
 	char psd_err[256] = "";

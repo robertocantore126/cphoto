@@ -69,6 +69,7 @@ static void status(Session *s, const char *fmt, const char *arg) {
 void session_init(Session *s, Services sv) {
 	memset(s, 0, sizeof *s);
 	s->sv = sv;
+	s->auto_raster_pos = -1; /* 0 is a real history state, so the "no rasterize owed" value is explicit */
 	default_colors(s);
 	brush_default(&s->brush);
 	brush_default(&s->pencil);
@@ -156,6 +157,7 @@ void session_close_document(Session *s) {
 	s->modified = false;
 	s->mask_edit = false;   /* a wish about this document's layer, not the next one's */
 	s->auto_layer_id = 0;
+	s->auto_raster_pos = -1;
 }
 
 void session_set_document(Session *s, Document *d, const char *label) {
@@ -323,6 +325,22 @@ void history_jump(Session *s, int pos) {
 	s->fade_eligible = s->fade_arm = false;
 	restore(s, pos);
 	s->active_snap = -1;
+}
+
+/* An auto-rasterize is a history step of its own, so Undo can bring the Smart Object back (see
+ * session_auto_rasterize). When the action that asked for it made no step of its own - a
+ * cancelled or empty stroke, a command that refused - the rasterize is not an action either:
+ * put the state before it back and forget the step it pushed. */
+void session_auto_raster_settle(Session *s, bool force_drop) {
+	if (!s || s->auto_raster_pos < 0) return;
+	int pos = s->auto_raster_pos;
+	s->auto_raster_pos = -1;
+	if (!force_drop && s->hist_pos > pos + 1) return; /* the action kept a step: keep the rasterize */
+	if (!s->doc || pos + 1 != s->hist_pos || s->hist_pos >= s->nhist) return; /* history moved: leave it */
+	restore(s, pos);
+	for (int i = pos + 1; i < s->nhist; i++) doc_free_fields(&s->hist[i].doc);
+	s->nhist = pos + 1;
+	s->modified = s->auto_raster_was_modified;
 }
 
 bool history_new_snapshot(Session *s, const char *name) {
@@ -498,6 +516,8 @@ static bool can_edit_pixels_ex(Session *s, const char *tool, bool new_layer_ok) 
 		snprintf(s->status, sizeof s->status, "Could not use the %s because a layer group is selected.", tool);
 		return false;
 	} else if (doc_layer_can(d, d->active, LOCK_ACT_PAINT, false)) {
+		return true;
+	} else if (session_auto_rasterize(s)) { /* a Smart Object becomes pixels, then the tool runs */
 		return true;
 	} else if (doc_layer_can(d, d->active, LOCK_ACT_STYLE, false) && !l->locks.pixels && !ancestors_lock_pixels(d, l)) {
 		if (!new_layer_ok) { refuse_no_pixels(s, l, tool); return false; }
@@ -1060,6 +1080,7 @@ void tool_up(Session *s, double x, double y, int mods) {
 	if (s->doc) PC_ZONE_NOTE("%s on layer %d of %d", tool_name(s->drag_tool), s->doc->active, s->doc->nlayers);
 	tool_up_impl(s, x, y, mods);
 	s->auto_layer_id = 0; /* the stroke's undo step owns the layer now */
+	session_auto_raster_settle(s, false); /* a stroke that made no step takes the rasterize back */
 	PC_COUNT(C_INPUT_EVENTS, 1);
 	PC_ZONE_END();
 }
@@ -1080,7 +1101,7 @@ void tool_double_click(Session *s, double x, double y) {
 
 void tool_cancel(Session *s) {
 	if (s->poly_active) { s->poly_active = false; s->nlasso = 0; s->sel_changed = true; }
-	if (!s->dragging || !s->doc) { s->dragging = false; return; }
+	if (!s->dragging || !s->doc) { s->dragging = false; session_auto_raster_settle(s, true); return; }
 	Document *d = s->doc;
 	const Layer *l = doc_active(d);
 	s->dragging = false;
@@ -1122,6 +1143,7 @@ void tool_cancel(Session *s) {
 	s->auto_layer_id = 0;
 	s->nlasso = 0;
 	s->sel_changed = true;
+	session_auto_raster_settle(s, true); /* no stroke, no rasterize */
 }
 
 /* ---------------- colours ---------------- */
@@ -1443,7 +1465,7 @@ static bool layer_editable(Session *s) {
 	if (!has_doc(s)) return false;
 	const Layer *l = doc_active(s->doc);
 	if (!l || !l->visible || !doc_layer_ancestors_visible(s->doc, s->doc->active)) return false;
-	return doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, session_paints_mask(s, l));
+	return doc_layer_can(s->doc, s->doc->active, LOCK_ACT_PAINT, session_paints_mask(s, l)) || session_can_auto_rasterize(s);
 }
 static bool not_bottom(Session *s) { return has_doc(s) && s->doc->active > 0 && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_DELETE, false); }
 static bool not_top(Session *s) { return has_doc(s) && s->doc->active < s->doc->nlayers - 1 && doc_layer_can(s->doc, s->doc->active, LOCK_ACT_DELETE, false); }
@@ -1965,7 +1987,9 @@ bool cmd_run(Session *s, const char *id) {
 	ZoneSite *site = idx < 512 ? &sites[idx] : NULL;
 	if (site && !site->name) { site->name = c->id; site->cat = CAT_CPU; }
 	uint64_t t0 = site ? trace_zone_begin(site) : 0;
+	if (c->enabled == layer_editable) session_auto_rasterize(s); /* Fill, Clear, Invert... on a Smart Object */
 	c->run(s);
+	session_auto_raster_settle(s, false); /* a command that refused takes the rasterize back */
 	if (site) trace_zone_end(site, t0);
 	trace_mark("command", CAT_UI, c->id);
 	PC_COUNT(C_COMMANDS, 1);
