@@ -94,6 +94,29 @@ static uint64_t doc_fp(const Document *d) {
 		h = surface_hash(h, &l->pixels, d->w, d->h, false);
 		if (l->has_mask) h = surface_hash(h, &l->mask, d->w, d->h, true);
 	}
+	/* Paths are saved and undoable (Make Work Path, Stroke Path...): field by field, no padding. */
+	h = fnv(h, &d->npaths, sizeof d->npaths);
+	h = fnv(h, &d->active_path, sizeof d->active_path);
+	for (int i = 0; i < d->npaths; i++) {
+		const PathData *p = d->paths[i];
+		if (!p) continue;
+		h = fnv(h, p->name, strlen(p->name));
+		h = fnv(h, &p->fill_rule, sizeof p->fill_rule);
+		h = fnv(h, &p->nsub, sizeof p->nsub);
+		for (int k = 0; k < p->nsub; k++) {
+			const PathSubpath *sp = &p->subs[k];
+			h = fnv(h, &sp->n, sizeof sp->n);
+			h = fnv(h, &sp->closed, sizeof sp->closed);
+			h = fnv(h, &sp->op, sizeof sp->op);
+			for (int j = 0; j < sp->n; j++) {
+				const PathAnchor *a = &sp->pts[j];
+				float f[6] = { a->ax, a->ay, a->ix, a->iy, a->ox, a->oy };
+				bool b[3] = { a->has_in, a->has_out, a->smooth };
+				h = fnv(h, f, sizeof f);
+				h = fnv(h, b, sizeof b);
+			}
+		}
+	}
 	float *c = xmalloc((size_t)d->w * d->h * 4 * sizeof(float));
 	compose_region(d, doc_bounds(d), c);
 	for (size_t i = 0; i < (size_t)d->w * d->h * 4; i++) {

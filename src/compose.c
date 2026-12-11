@@ -537,7 +537,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		t_tx >= 0 && start_li < t_cache->edit_lo && !d->layers[t_cache->edit_lo]->clipped) {
 		int lo = t_cache->edit_lo;
 		int ab = (t_cache->edit_ab_from > t_cache->edit_hi && t_cache->edit_ab_from < end_li) ? t_cache->edit_ab_from : end_li;
-		if (t_shift > 0 && t_cache->lowres) t_cache->lowres[t_ty * t_cache->tw + t_tx] = 1;
+		if (t_cache->lowres) t_cache->lowres[t_ty * t_cache->tw + t_tx] = 1;
 		t_in_split = true;
 		TreeTile *bt = tree_cache_get(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_BELOW);
 		if (bt && t_band_x0 + w <= bt->w && t_band_y0 + h <= bt->h) {
