@@ -7,3 +7,9 @@
 /probes/out/
 /models/
 *.dll
+__pycache__/
+*.pyc
+# UX audit material: kept locally, out of the repository
+/docs/UX-AUDIT-*.md
+/docs/ux-audit/
+/tools/ux_*.py

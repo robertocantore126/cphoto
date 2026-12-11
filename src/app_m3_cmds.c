@@ -5,24 +5,31 @@
 #include "gui_dialog.h"
 #include <stdio.h>
 #include <string.h>
+#include <windows.h>
 
 static struct {
 	Locks lock;
 	float fringe;
+	bool dup_merged;
 } g_m3 = { .fringe = 1.0f };
 
 static void status(App *a, const char *msg) {
 	snprintf(a->s.status, sizeof a->s.status, "%s", msg);
 }
 
-/* stackMode.suffix -> the menu order in engine_m3.c (1 = Entropy ... 11 = Variance) */
+/* stackMode.suffix -> the menu order in engine_m3.c (0 = None, 1 = Entropy ... 11 = Variance), -1 unknown */
 static int stack_kind(const char *suffix) {
 	static const char *const NAMES[] = {
-		"entropy", "kurtosis", "maximum", "mean", "median", "minimum", "range",
+		"none", "entropy", "kurtosis", "maximum", "mean", "median", "minimum", "range",
 		"skewness", "standardDeviation", "summation", "variance"
 	};
-	for (int i = 0; i < 11; i++) if (strcmp(NAMES[i], suffix) == 0) return i + 1;
-	return 0;
+	for (int i = 0; i < 12; i++) if (strcmp(NAMES[i], suffix) == 0) return i;
+	return -1;
+}
+
+bool app_m3_stack_checked(App *a, const char *suffix) {
+	int k = stack_kind(suffix);
+	return k >= 0 && m3_stack_mode_of(&a->s) == k;
 }
 
 static int combine_op(const char *suffix) {
@@ -69,7 +76,10 @@ bool app_m3_cmd(App *a, const char *id) {
 	if (!strcmp(id, "file.placeLinked")) { place(a, true); return true; }
 	if (!strcmp(id, "layer.exportAs")) { export_layer(a); return true; }
 	if (!strcmp(id, "image.duplicate")) {
-		if (m3_duplicate_doc(&a->s, false)) app_after_document(a);
+		if (!a->s.doc) return true;
+		g_m3.dup_merged = false;
+		a->dialog = DLG_DUPLICATE;
+		a->ui.focus = 0;
 		return true;
 	}
 	if (!strcmp(id, "layer.lockLayers")) { open_lock(a); return true; }
@@ -78,7 +88,7 @@ bool app_m3_cmd(App *a, const char *id) {
 	if (!strcmp(id, "layer.matting.removeWhiteMatte")) { m3_remove_matte(&a->s, false); return true; }
 	if (!strncmp(id, "layer.smartObjects.stackMode.", 29)) {
 		int k = stack_kind(id + 29);
-		if (k > 0) m3_stack_mode(&a->s, k);
+		if (k >= 0) m3_stack_mode(&a->s, k);
 		return true;
 	}
 	if (!strncmp(id, "layer.combineShapes.", 20)) {
@@ -87,6 +97,22 @@ bool app_m3_cmd(App *a, const char *id) {
 		return true;
 	}
 	return false;
+}
+
+/* Image > Duplicate: the copy opens untitled in a second cphoto window (one document per window). */
+static void duplicate_open(App *a, bool merged) {
+	wchar_t path[520], exe[MAX_PATH], cmd[MAX_PATH + 600];
+	if (!m3_duplicate_doc_write(&a->s, merged, path, 520)) return;
+	GetModuleFileNameW(NULL, exe, MAX_PATH);
+	_snwprintf(cmd, sizeof cmd / sizeof *cmd, L"\"%s\" --untitled \"%s\"", exe, path);
+	STARTUPINFOW si = { sizeof si };
+	PROCESS_INFORMATION pi;
+	if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+		status(a, "Could not open a window for the duplicate");
+		return;
+	}
+	CloseHandle(pi.hThread);
+	CloseHandle(pi.hProcess);
 }
 
 void app_m3_dialog(App *a) {
@@ -114,6 +140,14 @@ void app_m3_dialog(App *a) {
 		} else if (res < 0) {
 			a->dialog = DLG_NONE;
 		}
+	} else if (a->dialog == DLG_DUPLICATE) {
+		int w = S(u, 400), h = S(u, 170), y = 0;
+		Rect c = gui_dialog_begin(a, "Duplicate Image", w, h, &y);
+		Rect r = gui_dialog_field(a, c, &y, "Merged Layers Only:", S(u, 200));
+		ui_checkbox(u, uid("dup.m", 0), r, " &nbsp;", &g_m3.dup_merged);
+		int res = gui_dialog_buttons(a, c, uid("dup.btn", 0));
+		if (res != 0) a->dialog = DLG_NONE;
+		if (res > 0) duplicate_open(a, g_m3.dup_merged);
 	} else if (a->dialog == DLG_DEFRINGE) {
 		int w = S(u, 400), h = S(u, 200), y = 0;
 		Rect c = gui_dialog_begin(a, "Defringe", w, h, &y);

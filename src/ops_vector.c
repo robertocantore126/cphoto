@@ -88,7 +88,7 @@ void op_shape_to_path(const ShapeData *sd, PathData *out) {
 }
 
 typedef struct { float x, y; } VPt;
-typedef struct { VPt *pts; int n, cap; bool closed; } Poly;
+typedef struct { VPt *pts; int n, cap; bool closed; uint8_t op, rule; } Poly; /* op/rule: PathOp, PathFillRule */
 
 static void poly_push(Poly *pl, float x, float y) {
 	if (pl->n == pl->cap) {
@@ -146,19 +146,42 @@ Rect op_path_bounds(const PathData *pd) {
 	return rect_make((int)floorf(minx) - 2, (int)floorf(miny) - 2, (int)ceilf(maxx) + 2, (int)ceilf(maxy) + 2);
 }
 
-static bool point_in_polys(const Poly *polys, int np, float px, float py) {
-	bool inside = false;
-	for (int k = 0; k < np; k++) {
+/* Coverage of one shape component (polys [i0, i1)) at (px, py) under its fill rule. */
+static bool component_in(const Poly *polys, int i0, int i1, float px, float py) {
+	bool parity = false;
+	int wind = 0;
+	for (int k = i0; k < i1; k++) {
 		const Poly *pl = &polys[k];
 		if (!pl->closed || pl->n < 3) continue;
 		for (int i = 0, j = pl->n - 1; i < pl->n; j = i++) {
 			float xi = pl->pts[i].x, yi = pl->pts[i].y;
 			float xj = pl->pts[j].x, yj = pl->pts[j].y;
-			if (((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12f) + xi))
-				inside = !inside;
+			if (((yi > py) != (yj > py)) && (px < (xj - xi) * (py - yi) / (yj - yi + 1e-12f) + xi)) {
+				parity = !parity;
+				wind += yi > yj ? 1 : -1;
+			}
 		}
 	}
-	return inside;
+	return polys[i0].rule == PATH_FILL_NONZERO ? wind != 0 : parity;
+}
+
+/* Every shape component (a subpath plus the JOIN subpaths after it) is filled on its own and
+ * folded in order with its operation; the first one always combines. Port of PhotoCraft
+ * vector/src (Path::components + effective_op, doc/src/vector.rs). */
+static bool point_in_polys(const Poly *polys, int np, float px, float py) {
+	bool acc = false;
+	for (int i = 0; i < np;) {
+		int j = i + 1;
+		while (j < np && polys[j].op == PATH_OP_JOIN) j++;
+		bool in = component_in(polys, i, j, px, py);
+		int op = i == 0 ? PATH_OP_COMBINE : polys[i].op;
+		if (op == PATH_OP_SUBTRACT) acc = acc && !in;
+		else if (op == PATH_OP_INTERSECT) acc = acc && in;
+		else if (op == PATH_OP_EXCLUDE) acc = acc != in;
+		else acc = acc || in;
+		i = j;
+	}
+	return acc;
 }
 
 static float dist_seg(float px, float py, float x0, float y0, float x1, float y1) {
@@ -174,6 +197,8 @@ static void build_polys(const PathData *pd, Poly *polys, int *np) {
 	for (int i = 0; i < *np; i++) {
 		memset(&polys[i], 0, sizeof polys[i]);
 		flatten_subpath(&pd->subs[i], &polys[i]);
+		polys[i].op = pd->subs[i].op;
+		polys[i].rule = pd->fill_rule;
 	}
 }
 
@@ -276,16 +301,17 @@ static float grad_dither_noise(int x, int y) {
 
 void op_rasterize_shape_surface(const Document *d, const ShapeData *sd, Surface *dst) {
 	if (!d || !sd || !dst) return;
-	PathData pd;
-	op_shape_to_path(sd, &pd);
-	Rect b = op_path_bounds(&pd);
+	PathData *pd = xmalloc(sizeof *pd);
+	op_shape_to_path(sd, pd);
+	Rect b = op_path_bounds(pd);
 	int pad = (sd->stroke_kind > 0) ? (int)ceilf(sd->stroke_width) + 2 : 2;
 	Rect r = rect_isect(rect_make(b.x0 - pad, b.y0 - pad, b.x1 + pad, b.y1 + pad), doc_bounds(d));
 	surface_clear(dst);
-	if (rect_is_empty(r)) return;
+	if (rect_is_empty(r)) { xfree(pd); return; }
 	Poly polys[PATH_MAX_SUBPATHS];
 	int np = 0;
-	build_polys(&pd, polys, &np);
+	build_polys(pd, polys, &np);
+	xfree(pd);
 	int rw = rect_w(r), rh = rect_h(r);
 	float *buf = xcalloc((size_t)rw * rh * 4, sizeof(float));
 	int ne = 0;
@@ -512,10 +538,8 @@ void shape_transform(ShapeData *sd, const Homography *h, bool scale_stroke) {
 		}
 	} else {
 		if (sd->kind != SHAPE_CUSTOM) {
-			PathData pd;
-			op_shape_to_path(sd, &pd);
 			PathData *np = xmalloc(sizeof *np);
-			*np = pd;
+			op_shape_to_path(sd, np);
 			np->refs = 1;
 			path_release(sd->custom_path);
 			sd->custom_path = np;

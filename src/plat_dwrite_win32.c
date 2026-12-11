@@ -5,6 +5,7 @@
 #include <wincodec.h>
 #include "plat_dwrite_win32.h"
 #include "plat_dwrite_c.h"
+#include "plat_text_outline_win32.h"
 #include "trace/trace.h"
 #include <math.h>
 #include <stdio.h>
@@ -237,7 +238,10 @@ static bool build_para_layouts(const TextData *td, float dpi, ID2DRenderTarget *
 		pl[i].layout->lpVtbl->GetMetrics(pl[i].layout, &tm);
 		pl[i].layout->lpVtbl->GetOverhangMetrics(pl[i].layout, &ov);
 		pl[i].x = indent;
-		if (td->wrap_width <= 0.0f) {
+		/* vertical columns flow right to left from the far edge of the layout box (100000 px
+		 * wide without a wrap): bring the first column back to the text's origin */
+		if (td->vertical) pl[i].x -= tm.left;
+		else if (td->wrap_width <= 0.0f) {
 			if (p.align == 1) pl[i].x -= tm.width * 0.5f;
 			else if (p.align == 2) pl[i].x -= tm.width;
 		}
@@ -387,6 +391,39 @@ bool plat_text_rasterize(const TextData *td, float doc_dpi, uint8_t **out_rgba, 
 	if (!rgba) return false;
 	*out_rgba = rgba; *out_w = w; *out_h = h; *out_x = ox; *out_y = oy;
 	return true;
+}
+
+/* Type > Create Work Path / Convert to Shape: the layouts plat_text_rasterize draws, drawn
+ * through the outline renderer (plat_text_glyphs_win32.c) instead of Direct2D. Warp Text bends
+ * the outlines over the same box the rasterised pixels are bent over. */
+bool plat_text_glyph_path(const TextData *td, float doc_dpi, PathData *out) {
+	if (!td || !out || !td->text || !td->text[0] || !ensure_factories()) return false;
+	ParaLayout *pl = NULL; int npl = 0;
+	float lx0, ly0, lx1, ly1;
+	if (!build_para_layouts(td, doc_dpi, NULL, &pl, &npl, NULL, NULL, &lx0, &ly0, &lx1, &ly1)) {
+		free_para_layouts(pl, npl, NULL, 0);
+		return false;
+	}
+	TextOutlineCtx k;
+	memset(&k, 0, sizeof k);
+	k.pd = out;
+	for (int i = 0; i < 4; i++) k.m[i] = td->mat[i];
+	k.ox = td->x; k.oy = td->y;
+	if (td->warp_style > 0) {
+		int ox = 0, oy = 0, w = 1, h = 1;
+		transform_local_bounds(td, lx0, ly0, lx1, ly1, &ox, &oy, &w, &h);
+		if (w > 16384) w = 16384;
+		if (h > 16384) h = 16384;
+		k.warped = style_warp_init(&k.warp, (WarpKind)td->warp_style, td->warp_bend, td->warp_h, td->warp_v, false,
+			ox, oy, (double)ox + w, (double)oy + h);
+		k.seg = fmax(0.5, fmin((double)w, (double)h) / 32.0); /* PhotoCraft StyleWarp::max_segment */
+	}
+	out->fill_rule = PATH_FILL_NONZERO;
+	for (int i = 0; i < npl && !k.full; i++)
+		pl[i].layout->lpVtbl->Draw(pl[i].layout, &k, text_outline_renderer(), pl[i].x, pl[i].y);
+	free_para_layouts(pl, npl, NULL, 0);
+	snprintf(out->name, sizeof out->name, "Text Outline");
+	return out->nsub > 0;
 }
 
 bool plat_text_cursor_rect(const TextData *td, float doc_dpi, size_t byte_pos, float *out_x, float *out_y, float *out_h) {

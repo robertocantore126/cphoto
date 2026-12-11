@@ -81,6 +81,9 @@ typedef struct {
 	uint8_t *raw;
 	size_t raw_len;
 	char ext[16];
+	int stack_mode;       /* .pcc 20: Layer > Smart Objects > Stack Mode, 0 = None, 1..11 the menu order */
+	wchar_t link[260];    /* .pcc 20: Place Linked's file (empty = embedded) */
+	uint64_t link_mtime;  /* runtime: the file time the pixels were last read at */
 } SmartData;
 
 typedef enum {
@@ -119,15 +122,25 @@ typedef struct {
 	bool has_in, has_out, smooth;
 } PathAnchor;
 
+/* How a subpath folds into the ones before it (PhotoCraft doc/src/vector.rs PathOp). JOIN = 0 is
+ * part of the previous shape component (filled together with it), so a zeroed path is one
+ * component filled even-odd: exactly how every path drew before .pcc 20. The first subpath
+ * always acts as COMBINE (vector.rs Path::effective_op). */
+typedef enum { PATH_OP_JOIN = 0, PATH_OP_COMBINE, PATH_OP_SUBTRACT, PATH_OP_INTERSECT, PATH_OP_EXCLUDE } PathOp;
+typedef enum { PATH_FILL_EVEN_ODD = 0, PATH_FILL_NONZERO } PathFillRule;
+
 typedef struct {
 	int n;
 	PathAnchor pts[PATH_MAX_ANCHORS];
 	bool closed;
+	uint8_t op; /* PathOp */
 } PathSubpath;
 
+/* Large (about 260 KB): always on the heap, never a local. */
 typedef struct {
 	volatile long refs;
 	char name[64];
+	uint8_t fill_rule; /* PathFillRule */
 	int nsub;
 	PathSubpath subs[PATH_MAX_SUBPATHS];
 } PathData;

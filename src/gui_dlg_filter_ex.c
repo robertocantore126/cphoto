@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "gui_dialog.h"
 #include "gui_live.h"
+#include "gui_blur_pins.h"
 #include "plat.h"
 #include <windows.h>
 #include <commdlg.h>
@@ -486,6 +487,7 @@ bool gui_filter_handle_command(App *a, const char *id) {
 	snap_capture(a, r, masked);
 	apply_ex_on_target(a, &a->f_cur, false, false);
 	a->dialog = DLG_FILTER; a->dlg_readonly = false; a->ui.focus = 0;
+	gui_blur_pins_reset();
 	return true;
 }
 
@@ -498,17 +500,27 @@ void gui_dlg_filter_ex(App *a) {
 	else if (k == FILTER_EXTRUDE) rows = 5;
 	else if (k == FILTER_TILES) rows = 4;
 	else if (k == FILTER_TRACE_CONTOUR) rows = 3;
-	else if (k == FILTER_IRIS_BLUR || k == FILTER_TILT_SHIFT) rows = 7;
-	else if (k == FILTER_FIELD_BLUR || k == FILTER_PATH_BLUR || k == FILTER_SPIN_BLUR) rows = 5;
-	else if (k == FILTER_LIGHTING_EFFECTS) rows = 8;
+	else if (k == FILTER_IRIS_BLUR) rows = 8;
+	else if (k == FILTER_TILT_SHIFT) rows = 6;
+	else if (k == FILTER_FIELD_BLUR) rows = 2;
+	else if (k == FILTER_PATH_BLUR) rows = 3;
+	else if (k == FILTER_SPIN_BLUR) rows = 5;
+	else if (k == FILTER_LIGHTING_EFFECTS)   /* lighting_controls: by light type and texture */
+		rows = 10 + (a->f_cur.i45[0] == LIGHT_SPOT ? 7 : a->f_cur.i45[0] == LIGHT_POINT ? 4 : 2) + (a->f_cur.i45[1] ? 2 : 0);
 	const char *note = gui_m45_note(k);
 	if (note) rows += 2;
 	char title[96];
 	snprintf(title, sizeof title, "%s%s", filter_ex_name(k), note ? " (approximation)" : "");
 	int w = S(u, k == FILTER_CUSTOM ? 460.0f : 420.0f), h = S(u, 118) + rows * S(u, 32), y = 0;
-	Rect c = gui_dialog_begin(a, title, w, h, &y);
+	/* Blur Gallery: the pins are edited on the image, so it stays undimmed under them */
+	bool pins = gui_blur_pins_kind(k);
+	Rect target = rect_make(0, 0, 0, 0);
+	bool masked = false;
+	if (pins && filter_target_rect(a, k, &target, &masked)) gui_blur_pins_draw(a, k, &a->f_cur, target);
+	Rect c = pins ? gui_dialog_begin_nodim(a, title, w, h, &y) : gui_dialog_begin(a, title, w, h, &y);
 	ui_disabled_push(u, a->dlg_readonly);
 	bool ch = draw_filter_controls(a, c, &y, &a->f_cur);
+	if (pins && !rect_is_empty(target) && gui_blur_pins_input(a, k, &a->f_cur, target, c) == BLUR_PINS_DONE) ch = true;
 	if (note) {
 		Rect nr = gui_dialog_row(a, c, &y, S(u, 20));
 		draw_text(&u->fb, nr, note, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);

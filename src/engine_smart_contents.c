@@ -126,6 +126,8 @@ static void adopt_transform(SmartData *nsd, const SmartData *osd) {
 	nsd->has_filter_mask = osd->has_filter_mask; nsd->filter_mask_enabled = osd->filter_mask_enabled;
 	surface_free(&nsd->filter_mask);
 	surface_clone(&nsd->filter_mask, &osd->filter_mask);
+	memcpy(nsd->link, osd->link, sizeof nsd->link); /* a linked object stays linked (engine_m3.c) */
+	nsd->link_mtime = osd->link_mtime;
 }
 
 static bool set_contents(Session *s, int idx, SmartData *nsd, const char *hist) {

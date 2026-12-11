@@ -4,6 +4,7 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include "io.h"
+#include "ops_vector.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <math.h>
@@ -23,31 +24,71 @@ static Document *smart_contents_doc(Session *s, int idx) {
 	return nd; /* the temp file stays until the process ends: io_open may keep it mapped */
 }
 
-/* The plain composite of the stored contents goes back into the Smart Object's source. */
-static bool smart_recompose(Session *s, int idx) {
-	if (idx < 0 || idx >= s->doc->nlayers || !s->doc->layers[idx]->smart) return false;
-	Document *nd = smart_contents_doc(s, idx);
-	if (!nd) return false;
-	Layer *l = doc_layer_mut(s->doc, idx);
-	int w = l->smart->src_w, h = l->smart->src_h;
+/* The plain composite of the stored contents into the Smart Object's own (unshared) source. */
+static void smart_recompose(Document *nd, SmartData *sd) {
+	int w = sd->src_w, h = sd->src_h;
 	const int band = 128;
 	float *buf = xmalloc((size_t)imax(w, 1) * band * 4 * sizeof(float));
 	for (int y = 0; y < h; y += band) {
 		Rect r = rect_make(0, y, w, imin(h, y + band));
-		Rect nr = rect_isect(rect_make(0, y, nd->w, imin(nd->h, y + band)), rect_make(0, 0, nd->w, nd->h));
-		if (!rect_is_empty(nr)) compose_region(nd, nr, buf);
-		surface_write_rgba_region(&l->smart->source, r, buf);
+		compose_region(nd, r, buf);
+		surface_write_rgba_region(&sd->source, r, buf);
 	}
 	xfree(buf);
-	doc_free(nd);
-	return true;
 }
 
 static const char *const STACK_NAMES[] = { "None", "Entropy", "Kurtosis", "Maximum", "Mean", "Median",
 	"Minimum", "Range", "Skewness", "Standard Deviation", "Summation", "Variance" };
+/* the menu order is alphabetical, the enum order is not */
+static const StackModeKind STACK_KINDS[] = { STACK_ENTROPY, STACK_KURTOSIS, STACK_MAX, STACK_MEAN,
+	STACK_MEDIAN, STACK_MIN, STACK_RANGE, STACK_SKEWNESS, STACK_STDDEV, STACK_SUM, STACK_VARIANCE };
+
+/* Photoshop stacks the layers' pixels: pixel, type, shape and Smart Object layers, not groups,
+ * adjustments or fills (they have none of their own). */
+static bool stack_layer(const Layer *l) {
+	return l->visible && (l->kind == LAYER_RASTER || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE || l->kind == LAYER_SMART);
+}
+
+typedef struct {
+	const Document *nd;
+	const int *li;
+	int n, w, h, rows, y0;
+	StackModeKind kind;
+	float *out; /* bands of rows x w, one per task */
+} StackJob;
+
+static void stack_band(void *vc, int b) {
+	StackJob *c = vc;
+	int y0 = c->y0 + b * c->rows, y1 = imin(c->h, y0 + c->rows);
+	if (y0 >= y1) return;
+	size_t np = (size_t)c->w * (size_t)(y1 - y0);
+	float **in = xmalloc((size_t)c->n * sizeof *in);
+	for (int k = 0; k < c->n; k++) {
+		in[k] = xmalloc(np * 4 * sizeof(float));
+		surface_read_rgba_region(&c->nd->layers[c->li[k]]->pixels, rect_make(0, y0, c->w, y1), in[k]);
+	}
+	ops_stack_mode_rgba((const float *const *)in, c->n, np, c->kind, c->out + (size_t)b * c->rows * c->w * 4);
+	for (int k = 0; k < c->n; k++) xfree(in[k]);
+	xfree(in);
+}
+
+/* Stack Mode over the contents' layers, in row bands on the job system, into sd->source. */
+static void smart_stack(Document *nd, SmartData *sd, const int *li, int n, int kind) {
+	StackJob c = { nd, li, n, sd->src_w, sd->src_h, 0, 0, STACK_KINDS[(kind - 1) % 11], NULL };
+	/* each band holds n inputs: keep one band of all inputs near 16 MB */
+	c.rows = iclamp((int)((16u << 20) / ((size_t)imax(c.w, 1) * 16u * (size_t)n)), 1, 256);
+	int per = imax(par_threads(), 1);
+	c.out = xmalloc((size_t)per * c.rows * imax(c.w, 1) * 4 * sizeof(float));
+	for (c.y0 = 0; c.y0 < c.h; c.y0 += per * c.rows) {
+		par_for(per, stack_band, &c);
+		int y1 = imin(c.h, c.y0 + per * c.rows);
+		surface_write_rgba_region(&sd->source, rect_make(0, c.y0, c.w, y1), c.out);
+	}
+	xfree(c.out);
+}
 
 bool m3_stack_mode(Session *s, int kind /* 0 = None, 1..11 = the menu order */) {
-	if (!s || !s->doc) return false;
+	if (!s || !s->doc || kind < 0 || kind > 11) return false;
 	int idx = s->doc->active;
 	if (idx < 0 || idx >= s->doc->nlayers) return false;
 	const Layer *cl = s->doc->layers[idx];
@@ -55,125 +96,54 @@ bool m3_stack_mode(Session *s, int kind /* 0 = None, 1..11 = the menu order */) 
 		snprintf(s->status, sizeof s->status, "Stack Mode needs a Smart Object");
 		return false;
 	}
-	Rect ob = layer_tile_bounds(cl);
-	if (kind <= 0) {
-		if (!smart_recompose(s, idx)) return false;
-	} else {
-		Document *nd = smart_contents_doc(s, idx);
-		if (!nd) {
-			snprintf(s->status, sizeof s->status, "Stack Mode: this Smart Object holds one image, not layers");
-			return false;
-		}
-		int n = 0;
-		for (int i = 0; i < nd->nlayers; i++)
-			if (nd->layers[i]->kind != LAYER_GROUP && nd->layers[i]->visible) n++;
-		if (n < 2) {
-			snprintf(s->status, sizeof s->status, "Stack Mode: the Smart Object needs two or more layers");
-			doc_free(nd);
-			return false;
-		}
-		int w = cl->smart->src_w, h = cl->smart->src_h;
-		size_t np = (size_t)imax(w, 1) * imax(h, 1);
-		float *out = xcalloc(np * 4, sizeof(float));
-		float **in = xcalloc((size_t)n, sizeof(float *));
-		int k = 0;
-		for (int i = 0; i < nd->nlayers && k < n; i++) {
-			if (nd->layers[i]->kind == LAYER_GROUP || !nd->layers[i]->visible) continue;
-			in[k] = xcalloc(np * 4, sizeof(float));
-			surface_read_rgba_region(&nd->layers[i]->pixels,
-				rect_isect(rect_make(0, 0, w, h), doc_bounds(nd)), in[k]);
-			k++;
-		}
-		/* the menu order is alphabetical, the enum order is not */
-		static const StackModeKind KINDS[] = { STACK_ENTROPY, STACK_KURTOSIS, STACK_MAX, STACK_MEAN,
-			STACK_MEDIAN, STACK_MIN, STACK_RANGE, STACK_SKEWNESS, STACK_STDDEV, STACK_SUM, STACK_VARIANCE };
-		ops_stack_mode_rgba((const float *const *)in, n, np, KINDS[(kind - 1) % 11], out);
-		for (int i = 0; i < n; i++) xfree(in[i]);
-		xfree(in);
-		Layer *lm = doc_layer_mut(s->doc, idx);
-		surface_write_rgba_region(&lm->smart->source, rect_make(0, 0, w, h), out);
-		xfree(out);
-		doc_free(nd);
+	Document *nd = smart_contents_doc(s, idx);
+	if (!nd) {
+		snprintf(s->status, sizeof s->status, "Stack Mode: this Smart Object holds one image, not layers");
+		return false;
 	}
+	int *li = xmalloc((size_t)imax(nd->nlayers, 1) * sizeof *li), n = 0;
+	for (int i = 0; i < nd->nlayers; i++) if (stack_layer(nd->layers[i])) li[n++] = i;
+	if (kind > 0 && n < 2) {
+		snprintf(s->status, sizeof s->status, "Stack Mode: the Smart Object needs two or more pixel layers");
+		xfree(li); doc_free(nd);
+		return false;
+	}
+	Rect ob = layer_tile_bounds(cl);
 	Layer *l = doc_layer_mut(s->doc, idx);
+	SmartData *sd = layer_smart_mut(l); /* the history keeps the old source */
+	if (kind == 0) smart_recompose(nd, sd);
+	else smart_stack(nd, sd, li, n, kind);
+	sd->stack_mode = kind;
+	xfree(li);
+	doc_free(nd);
 	smart_rebuild_layer(s->doc, l);
 	session_refresh_layer_fx(s, l);
-	session_invalidate(s, rect_union(ob, layer_tile_bounds(l)));
+	session_invalidate(s, rect_isect(rect_union(ob, layer_tile_bounds(l)), doc_bounds(s->doc)));
 	char label[96];
-	snprintf(label, sizeof label, "Stack Mode: %s", kind >= 0 && kind <= 11 ? STACK_NAMES[kind] : "?");
+	snprintf(label, sizeof label, "Stack Mode: %s", STACK_NAMES[kind]);
 	history_push(s, label);
 	return true;
 }
 
-/* ---------------------------------------------------------------- Combine Shapes */
-
-/* The boolean mask of the selected shape layers over r, from their own alpha. */
-static void shape_mask(Session *s, const int *idx, int n, int op, Rect r, uint8_t *mask) {
-	int w = rect_w(r), h = rect_h(r);
-	float *buf = xmalloc((size_t)w * h * 4 * sizeof(float));
-	for (int k = 0; k < n; k++) {
-		const Layer *l = s->doc->layers[idx[k]];
-		surface_read_rgba_region(&l->pixels, r, buf);
-		for (size_t i = 0; i < (size_t)w * h; i++) {
-			bool in = buf[i * 4 + 3] > 0.5f;
-			if (k == 0) mask[i] = in;
-			else if (op == 0) mask[i] = mask[i] || in;
-			else if (op == 1) mask[i] = mask[i] && !in;
-			else if (op == 2) mask[i] = mask[i] && in;
-			else mask[i] = mask[i] != in;
-		}
-	}
-	xfree(buf);
+int m3_stack_mode_of(const Session *s) {
+	const Layer *l = s && s->doc ? doc_active(s->doc) : NULL;
+	return l && l->kind == LAYER_SMART && l->smart ? l->smart->stack_mode : -1;
 }
+
+/* ---------------------------------------------------------------- Combine Shapes */
 
 static const char *const COMBINE_LABELS[] = { "Unite Shapes", "Subtract Front Shape",
 	"Intersect Shape Areas", "Exclude Overlapping Shapes", "Merge Shape Components" };
+static const uint8_t COMBINE_OPS[] = { PATH_OP_COMBINE, PATH_OP_SUBTRACT, PATH_OP_INTERSECT, PATH_OP_EXCLUDE };
 
-/* Unite and Merge are exact paths: the shapes' subpaths in one path. Subtract, Intersect and
- * Exclude need real geometry, so their result is the exact boolean raster, kept as a layer. */
-static bool combine_as_raster(Session *s, const int *idx, int n, int op, Rect r) {
-	Document *d = s->doc;
-	const ShapeData *front = d->layers[idx[n - 1]]->shape;
-	uint8_t *mask = xcalloc((size_t)rect_w(r) * rect_h(r), 1);
-	shape_mask(s, idx, n, op, r, mask);
-	float *buf = xmalloc((size_t)rect_w(r) * rect_h(r) * 4 * sizeof(float));
-	int on = 0;
-	for (size_t i = 0; i < (size_t)rect_w(r) * rect_h(r); i++) {
-		buf[i * 4] = front->fill_rgb[0];
-		buf[i * 4 + 1] = front->fill_rgb[1];
-		buf[i * 4 + 2] = front->fill_rgb[2];
-		buf[i * 4 + 3] = mask[i] ? front->fill_rgb[3] : 0.0f;
-		on += mask[i] != 0;
-	}
-	xfree(mask);
-	if (on == 0) { xfree(buf); return false; }
-	char name[96];
-	doc_unique_layer_name(d, "Combined Shape", name, sizeof name);
-	Layer nl;
-	layer_init(&nl, d, name);
-	int rw = rect_w(r), rh = rect_h(r);
-	for (int y = 0; y < rh; y++) { /* write only the rows that have pixels: the rest stays empty */
-		int x0 = 0, x1 = rw;
-		while (x0 < rw && buf[((size_t)y * rw + x0) * 4 + 3] <= 0.0f) x0++;
-		if (x0 >= rw) continue;
-		while (x1 > x0 && buf[((size_t)y * rw + x1 - 1) * 4 + 3] <= 0.0f) x1--;
-		surface_write_rgba_region(&nl.pixels, rect_make(r.x0 + x0, r.y0 + y, r.x0 + x1, r.y0 + y + 1),
-			buf + ((size_t)y * rw + x0) * 4);
-	}
-	surface_prune(&nl.pixels);
-	xfree(buf);
-	int at = idx[n - 1];
-	d->active = at;
-	doc_insert_layer(d, at + 1, &nl);
-	d->active = at + 1;
-	for (int k = n - 1; k >= 0; k--) doc_remove_layer(d, idx[k]);
-	d->active = imin(imax(at + 1 - n, 0), d->nlayers - 1);
-	session_invalidate_layer(s, d->layers[d->active]);
-	history_push(s, COMBINE_LABELS[op]);
-	snprintf(s->status, sizeof s->status, "Combined: %d px (pixels, not a path)", on);
-	return true;
-}
-
+/* Layer > Combine Shapes on two or more selected shape layers. Port of PhotoCraft
+ * engine-core/src/cmd/vector_cmds/shape.rs merge_shape_layers: the layers merge into the top-most
+ * one (its fill, stroke, style and name stay); the bottom layer's components keep their
+ * operations and every component of the layers above takes `op` (Merge Shape Components keeps
+ * each one's own, with each layer's first component combined). The path stays exact and editable:
+ * the rasterizer folds the components (ops_vector.c point_in_polys). Two differences from
+ * PhotoCraft: a component's JOIN subpaths (its holes) stay JOIN, so a letter keeps its counter,
+ * and Merge does not bake the result into one outline (it draws the same). */
 bool m3_combine_shapes(Session *s, int op) {
 	if (!s || !s->doc || op < 0 || op > 4) return false;
 	Document *d = s->doc;
@@ -184,50 +154,54 @@ bool m3_combine_shapes(Session *s, int op) {
 		snprintf(s->status, sizeof s->status, "Combine Shapes needs two or more shape layers selected");
 		return false;
 	}
-	Rect r = rect_make(0, 0, 0, 0);
-	for (int k = 0; k < n; k++) r = rect_union(r, layer_tile_bounds(d->layers[idx[k]]));
-	r = rect_isect(r, doc_bounds(d));
-	if (rect_is_empty(r)) return false;
-	if (op != 0 && op != 4) return combine_as_raster(s, idx, n, op, r);
-	ShapeData sd = *d->layers[idx[n - 1]]->shape; /* the front layer's fill and stroke */
-	PathData *pd = xcalloc(1, sizeof *pd);
-	int taken = 0;
-	for (int k = 0; k < n; k++) {
-		const PathData *src = d->layers[idx[k]]->shape->custom_path;
-		if (!src) continue;
-		for (int j = 0; j < src->nsub && pd->nsub < PATH_MAX_SUBPATHS; j++) {
-			pd->subs[pd->nsub++] = src->subs[j];
-			taken++;
+	if (op == 4)
+		for (int k = 0; k < n; k++)
+			if (!doc_layer_can(d, idx[k], LOCK_ACT_PAINT, false)) {
+				snprintf(s->status, sizeof s->status, "Merge Shape Components: a selected shape layer is locked");
+				return false;
+			}
+	PathData *acc = xcalloc(1, sizeof *acc), *tmp = xmalloc(sizeof *tmp);
+	bool full = false;
+	for (int k = 0; k < n && !full; k++) {
+		op_shape_to_path(d->layers[idx[k]]->shape, tmp); /* Rectangle, Ellipse... become their outline */
+		if (k == 0) { *acc = *tmp; continue; }
+		for (int j = 0; j < tmp->nsub; j++) {
+			if (acc->nsub >= PATH_MAX_SUBPATHS) { full = true; break; }
+			PathSubpath *sp = &acc->subs[acc->nsub++];
+			*sp = tmp->subs[j];
+			bool starts = j == 0 || sp->op != PATH_OP_JOIN;
+			if (op < 4) { if (starts) sp->op = COMBINE_OPS[op]; }
+			else if (j == 0) sp->op = PATH_OP_COMBINE;
 		}
 	}
-	if (taken == 0) { xfree(pd); return false; }
-	pd->refs = 1;
-	snprintf(pd->name, sizeof pd->name, "Combined");
-	sd.kind = SHAPE_CUSTOM;
-	sd.custom_path = pd;
-	sd.x = (float)r.x0; sd.y = (float)r.y0;
-	sd.w = (float)rect_w(r); sd.h = (float)rect_h(r);
-	sd.refs = 0;
-	Layer nl;
-	char name[96];
-	doc_unique_layer_name(d, op == 4 ? "Merged Shapes" : "Combined Shape", name, sizeof name);
-	layer_init(&nl, d, name);
-	nl.kind = LAYER_SHAPE;
-	ShapeData *ns = layer_shape_mut(&nl);
-	*ns = sd;
-	ns->refs = 1;
-	ns->custom_path = path_retain(pd);
-	layer_shape_rebuild(d, &nl);
-	int at = idx[n - 1];
-	d->active = at;
-	doc_insert_layer(d, at + 1, &nl);
-	d->active = at + 1;
-	for (int k = n - 1; k >= 0; k--) doc_remove_layer(d, idx[k]);
-	d->active = imin(imax(at + 1 - n, 0), d->nlayers - 1);
-	session_invalidate_layer(s, d->layers[d->active]);
+	xfree(tmp);
+	if (full) {
+		xfree(acc);
+		snprintf(s->status, sizeof s->status, "Combine Shapes: more than %d subpaths", PATH_MAX_SUBPATHS);
+		return false;
+	}
+	acc->refs = 1;
+	snprintf(acc->name, sizeof acc->name, "Combined");
+	int keep = idx[n - 1];
+	Rect old_b = rect_make(0, 0, 0, 0);
+	for (int k = 0; k < n; k++) old_b = rect_union(old_b, layer_tile_bounds(d->layers[idx[k]]));
+	Layer *top = doc_layer_mut(d, keep);
+	ShapeData *ns = layer_shape_mut(top);
+	Rect pb = op_path_bounds(acc); /* padded by 2 px */
+	ns->kind = SHAPE_CUSTOM;
+	ns->x = (float)(pb.x0 + 2); ns->y = (float)(pb.y0 + 2);
+	ns->w = (float)(rect_w(pb) - 4); ns->h = (float)(rect_h(pb) - 4);
+	path_release(ns->custom_path);
+	ns->custom_path = acc;
+	if (op < 4) top->visible = true; /* PhotoCraft: the four operations show their result */
+	layer_shape_rebuild(d, top);
+	for (int k = n - 2; k >= 0; k--) doc_remove_layer(d, idx[k]); /* all below keep: its index drops */
+	d->active = keep - (n - 1);
+	layer_select(s, d->active);
+	session_invalidate(s, rect_isect(rect_union(old_b, layer_tile_bounds(d->layers[d->active])), doc_bounds(d)));
+	session_refresh_layer_fx(s, doc_layer_mut(d, d->active));
 	history_push(s, COMBINE_LABELS[op]);
-	snprintf(s->status, sizeof s->status, "Combined into %d subpath%s", pd->nsub, pd->nsub == 1 ? "" : "s");
-	path_release(pd);
+	snprintf(s->status, sizeof s->status, "%s: %d subpaths", COMBINE_LABELS[op], acc->nsub);
 	return true;
 }
 
@@ -332,31 +306,50 @@ bool m3_remove_matte(Session *s, bool black) {
 
 /* ---------------------------------------------------------------- document */
 
-bool m3_duplicate_doc(Session *s, bool merged) {
-	if (!s || !s->doc) return false;
+/* Image > Duplicate. cphoto holds one document per window, so the copy is written to
+ * %TEMP%\cphoto-dup\<id>\<name> copy.pcc for a second window to open untitled (main.c
+ * --untitled); the document in this window is not touched. Merged composes every visible layer
+ * into one before the layers are dropped. */
+bool m3_duplicate_doc_write(Session *s, bool merged, wchar_t *out, size_t cap) {
+	if (!s || !s->doc || !out) return false;
+	cache_async_wait(&s->cache);
 	Document *d = doc_clone(s->doc);
 	if (!d) return false;
+	doc_detach_lazy(d);
 	d->id = next_id(); /* a clone copies the id; the copy is its own document */
+	d->path[0] = 0;
 	if (merged) {
-		const int band = 128;
-		float *buf = xmalloc((size_t)imax(d->w, 1) * band * 4 * sizeof(float));
-		for (int i = d->nlayers - 1; i >= 0; i--) doc_remove_layer(d, i);
 		Layer l;
 		layer_init(&l, d, "Merged");
+		const int band = 128;
+		float *buf = xmalloc((size_t)imax(d->w, 1) * band * 4 * sizeof(float));
 		for (int y = 0; y < d->h; y += band) {
 			Rect r = rect_make(0, y, d->w, imin(d->h, y + band));
 			compose_region(d, r, buf);
 			surface_write_rgba_region(&l.pixels, r, buf);
 		}
+		xfree(buf);
+		surface_prune(&l.pixels);
+		for (int i = d->nlayers - 1; i >= 0; i--) doc_remove_layer(d, i);
 		doc_insert_layer(d, 0, &l);
 		d->active = 0;
-		xfree(buf);
 	}
-	char name[300];
-	snprintf(name, sizeof name, "%.250s copy", d->name[0] ? d->name : "Untitled");
-	snprintf(d->name, sizeof d->name, "%s", name);
-	session_set_document(s, d, merged ? "Duplicate (merged)" : "Duplicate");
-	return true;
+	char base[200], err[256];
+	snprintf(base, sizeof base, "%.150s", s->doc->name[0] ? s->doc->name : "Untitled");
+	char *dot = strrchr(base, '.');
+	if (dot) *dot = 0;
+	snprintf(d->name, sizeof d->name, "%s copy", base);
+	wchar_t dir[520], wname[220], wsub[64];
+	_snwprintf(wsub, 64, L"cphoto-dup\\%llu", (unsigned long long)d->id);
+	bool ok = plat_temp_dir(L"cphoto-dup", dir, 520) && plat_temp_dir(wsub, dir, 520);
+	plat_utf8_to_utf16(d->name, wname, 220);
+	for (wchar_t *c = wname; *c; c++)
+		if (wcschr(L"\\/:*?\"<>|", *c)) *c = L'_';
+	if (ok) ok = _snwprintf(out, cap, L"%s\\%s.pcc", dir, wname) > 0;
+	if (ok) ok = io_save(d, out, s->jpeg_quality, err, sizeof err);
+	doc_free(d);
+	snprintf(s->status, sizeof s->status, ok ? "Duplicated as a new window" : "Could not write the duplicate");
+	return ok;
 }
 
 /* ---------------------------------------------------------------- export */
@@ -426,50 +419,17 @@ int m3_export_layers_to_dir(Session *s, const wchar_t *dir, bool jpeg, int quali
 
 /* ---------------------------------------------------------------- place / linked */
 
-#define LINK_MAX 24
-static struct { uint64_t layer_id; wchar_t path[520]; } g_links[LINK_MAX];
-static int g_nlinks;
-static struct { uint64_t layer_id, mtime; } g_seen[LINK_MAX];
-static int g_nseen;
-
-static uint64_t seen_mtime(uint64_t id) {
-	for (int i = 0; i < g_nseen; i++) if (g_seen[i].layer_id == id) return g_seen[i].mtime;
-	return 0;
+/* Place Linked keeps the file in SmartData.link (.pcc 20); its pixels are read again whenever the
+ * file's time changes (m3_refresh_linked, polled by app_smart_poll). */
+bool m3_is_linked(const Layer *l) {
+	return l && l->kind == LAYER_SMART && l->smart && l->smart->link[0];
 }
 
-static void note_mtime(uint64_t id, uint64_t mt) {
-	for (int i = 0; i < g_nseen; i++) if (g_seen[i].layer_id == id) { g_seen[i].mtime = mt; return; }
-	if (g_nseen < LINK_MAX) { g_seen[g_nseen].layer_id = id; g_seen[g_nseen].mtime = mt; g_nseen++; }
-}
-
-static void link_set(uint64_t id, const wchar_t *path) {
-	for (int i = 0; i < g_nlinks; i++)
-		if (g_links[i].layer_id == id) {
-			wcsncpy(g_links[i].path, path, 520 - 1);
-			g_links[i].path[520 - 1] = 0;
-			return;
-		}
-	if (g_nlinks < LINK_MAX) {
-		g_links[g_nlinks].layer_id = id;
-		wcsncpy(g_links[g_nlinks].path, path, 520 - 1);
-		g_links[g_nlinks].path[520 - 1] = 0;
-		g_nlinks++;
-	}
-}
-
-bool m3_is_linked(uint64_t layer_id) {
-	for (int i = 0; i < g_nlinks; i++) if (g_links[i].layer_id == layer_id) return true;
-	return false;
-}
-
-const wchar_t *m3_linked_path(uint64_t layer_id) {
-	for (int i = 0; i < g_nlinks; i++) if (g_links[i].layer_id == layer_id) return g_links[i].path;
-	return NULL;
-}
-
-static void link_drop(uint64_t layer_id) {
-	for (int i = 0; i < g_nlinks; i++)
-		if (g_links[i].layer_id == layer_id) { g_links[i] = g_links[--g_nlinks]; return; }
+static void set_link(SmartData *sd, const wchar_t *path) {
+	if (path) wcsncpy(sd->link, path, 259);
+	else sd->link[0] = 0;
+	sd->link[259] = 0;
+	sd->link_mtime = path ? plat_file_mtime(path) : 0;
 }
 
 bool m3_place(Session *s, const wchar_t *path, bool linked) {
@@ -487,6 +447,7 @@ bool m3_place(Session *s, const wchar_t *path, bool linked) {
 	double x0 = (d->w - w) * 0.5, y0 = (d->h - h) * 0.5;
 	double q[4][2] = { { x0, y0 }, { x0 + w, y0 }, { x0 + w, y0 + h }, { x0, y0 + h } };
 	memcpy(sd->quad, q, sizeof q);
+	if (linked) set_link(sd, path);
 	char name[96] = "Placed";
 	const wchar_t *sl = wcsrchr(path, L'\\');
 	plat_utf16_to_utf8(sl ? sl + 1 : path, name, sizeof name);
@@ -498,46 +459,74 @@ bool m3_place(Session *s, const wchar_t *path, bool linked) {
 	l.smart = sd;
 	smart_rebuild_layer(d, &l);
 	d->active = doc_insert_above_active(d, &l);
+	layer_select(s, d->active);
 	Layer *nl = doc_layer_mut(d, d->active);
-	if (linked) link_set(nl->id, path);
 	session_invalidate_layer(s, nl);
 	history_push(s, linked ? "Place Linked" : "Place Embedded");
 	snprintf(s->status, sizeof s->status, "Placed %s%s", unique, linked ? " (linked)" : "");
 	return true;
 }
 
-/* Linked Smart Objects whose file changed get their pixels from the file again. */
+/* Linked Smart Objects whose file changed get their pixels from the file again (one history step
+ * each, labelled Update Modified Content by layer_smart_replace_contents' caller). */
 int m3_refresh_linked(Session *s) {
 	if (!s || !s->doc) return 0;
 	int n = 0;
 	for (int i = 0; i < s->doc->nlayers; i++) {
-		uint64_t id = s->doc->layers[i]->id;
-		const wchar_t *path = m3_linked_path(id);
-		if (!path || s->doc->layers[i]->kind != LAYER_SMART) continue;
-		if (!plat_file_exists(path)) continue;
-		uint64_t mt = plat_file_mtime(path);
-		if (mt == 0 || mt == seen_mtime(id)) continue;
-		if (layer_smart_replace_contents(s, i, path)) { note_mtime(id, mt); n++; }
+		const Layer *l = s->doc->layers[i];
+		if (!m3_is_linked(l) || !plat_file_exists(l->smart->link)) continue;
+		uint64_t mt = plat_file_mtime(l->smart->link);
+		if (mt == 0 || mt == l->smart->link_mtime) continue;
+		wchar_t path[260];
+		wcscpy(path, l->smart->link);
+		/* the time first (also when the file cannot be read now: no retry on every poll); the
+		 * replaced contents carry the link into the history step */
+		layer_smart_mut(doc_layer_mut(s->doc, i))->link_mtime = mt;
+		if (layer_smart_replace_contents(s, i, path)) n++;
 	}
 	return n;
 }
 
+/* Relink to File: new contents from `path`, and the link follows it. */
 bool m3_relink(Session *s, const wchar_t *path) {
 	if (!s || !s->doc || !path) return false;
 	int idx = s->doc->active;
-	if (idx < 0 || idx >= s->doc->nlayers) return false;
-	if (!layer_smart_replace_contents(s, idx, path)) return false;
-	link_set(s->doc->layers[idx]->id, path);
-	return true;
+	if (idx < 0 || idx >= s->doc->nlayers || s->doc->layers[idx]->kind != LAYER_SMART) return false;
+	SmartData *sd = layer_smart_mut(doc_layer_mut(s->doc, idx));
+	wchar_t was[260];
+	memcpy(was, sd->link, sizeof was);
+	set_link(sd, path);
+	if (layer_smart_replace_contents(s, idx, path)) return true;
+	memcpy(sd->link, was, sizeof was);
+	return false;
 }
 
-int m3_embed_all_linked(Session *s) {
+/* Convert to Embedded (one layer) / Embed All Linked: the pixels stay, the link goes. */
+int m3_embed_linked(Session *s, bool all) {
 	if (!s || !s->doc) return 0;
 	int n = 0;
 	for (int i = 0; i < s->doc->nlayers; i++) {
-		if (s->doc->layers[i]->kind != LAYER_SMART) continue;
-		if (m3_is_linked(s->doc->layers[i]->id)) { link_drop(s->doc->layers[i]->id); n++; }
+		if (!all && i != s->doc->active) continue;
+		if (!m3_is_linked(s->doc->layers[i])) continue;
+		set_link(layer_smart_mut(doc_layer_mut(s->doc, i)), NULL);
+		n++;
 	}
-	if (n) history_push(s, "Embed All Linked");
+	if (n) history_push(s, all ? "Embed All Linked" : "Convert to Embedded");
 	return n;
+}
+
+/* Convert to Linked: the contents are written to `path` and the layer links to it. */
+bool m3_convert_to_linked(Session *s, const wchar_t *path) {
+	if (!s || !s->doc || !path) return false;
+	int idx = s->doc->active;
+	if (idx < 0 || idx >= s->doc->nlayers || s->doc->layers[idx]->kind != LAYER_SMART) return false;
+	const SmartData *sd = s->doc->layers[idx]->smart;
+	if (!sd || !sd->raw || sd->raw_len == 0) return false;
+	FILE *f = _wfopen(path, L"wb");
+	bool ok = f && fwrite(sd->raw, 1, sd->raw_len, f) == sd->raw_len;
+	if (f) ok = fclose(f) == 0 && ok;
+	if (!ok) { snprintf(s->status, sizeof s->status, "Could not write the linked file"); return false; }
+	set_link(layer_smart_mut(doc_layer_mut(s->doc, idx)), path);
+	history_push(s, "Convert to Linked");
+	return true;
 }

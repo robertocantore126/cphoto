@@ -6,6 +6,7 @@
 #include "plat_dwrite_win32.h"
 #include "plat.h"
 #include "trace/trace.h"
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 
@@ -99,20 +100,26 @@ int main(void) {
 	plat_temp_dir(L"m3probe", dir, 520);
 	char line[256];
 
-	/* ---- 1. Duplicate ---- */
+	/* ---- 1. Duplicate: the copy is written for a second window; this document stays ---- */
 	uint64_t before = s.doc->id;
 	layer_new_fill(&s, FILL_SOLID, (const float[4]){ 0.2f, 0.4f, 0.9f, 1.0f }, NULL, 0, 1.0f, 0.0f);
 	int layers_before = s.doc->nlayers;
-	bool dup = m3_duplicate_doc(&s, false);
-	snprintf(line, sizeof line, "doc %llu -> %llu, layers %d -> %d, name \"%s\"",
-		(unsigned long long)before, (unsigned long long)(s.doc ? s.doc->id : 0), layers_before,
-		s.doc ? s.doc->nlayers : -1, s.doc ? s.doc->name : "");
-	ok(dup && s.doc->id != before && s.doc->nlayers == layers_before && strstr(s.doc->name, "copy"),
-		"Image > Duplicate makes a second document", line);
-	bool dup2 = m3_duplicate_doc(&s, true);
-	ok(dup2 && s.doc->nlayers == 1, "Duplicate with merged layers gives one layer", "");
-	uint8_t *probe = NULL; int pw = 0, ph = 0;
-	(void)probe; (void)pw; (void)ph;
+	wchar_t dpath[520];
+	bool dup = m3_duplicate_doc_write(&s, false, dpath, 520);
+	Document *dd = dup ? io_open(dpath, err, sizeof err) : NULL;
+	snprintf(line, sizeof line, "this doc %llu kept (%d layers), copy has %d layers, name \"%s\"",
+		(unsigned long long)s.doc->id, s.doc->nlayers, dd ? dd->nlayers : -1, dd ? dd->name : "");
+	ok(dup && dd && s.doc->id == before && s.doc->nlayers == layers_before && dd->nlayers == layers_before &&
+		strstr(dd->name, "copy"), "Image > Duplicate writes a copy, this document stays", line);
+	if (dd) doc_free(dd);
+	bool dup2 = m3_duplicate_doc_write(&s, true, dpath, 520);
+	dd = dup2 ? io_open(dpath, err, sizeof err) : NULL;
+	float mp[4] = { 0 };
+	if (dd) surface_read_rgba_region(&dd->layers[0]->pixels, rect_make(400, 300, 401, 301), mp);
+	snprintf(line, sizeof line, "layers %d, merged pixel %.2f %.2f %.2f a %.2f", dd ? dd->nlayers : -1, mp[0], mp[1], mp[2], mp[3]);
+	ok(dd && dd->nlayers == 1 && mp[3] > 0.99f && fabsf(mp[2] - 0.9f) < 0.01f,
+		"Duplicate with merged layers holds the picture", line);
+	if (dd) doc_free(dd);
 
 	/* fresh document for the rest */
 	session_new_document(&s, 800, 600, 0, "m3_main");
@@ -140,11 +147,9 @@ int main(void) {
 	ok(placed && sl && sl->kind == LAYER_SMART && sl->smart && sl->smart->src_w == 160 && qw == 160,
 		"File > Place Embedded puts the file in as a Smart Object", line);
 	bool linked = m3_place(&s, src, true);
-	uint64_t lid = s.doc->layers[s.doc->active]->id;
-	snprintf(line, sizeof line, "linked=%d path-set=%d", (int)m3_is_linked(lid),
-		m3_linked_path(lid) != NULL);
-	ok(linked && m3_is_linked(lid) && m3_linked_path(lid) != NULL,
-		"File > Place Linked keeps the file path", line);
+	int lidx = s.doc->active;
+	snprintf(line, sizeof line, "linked=%d", (int)m3_is_linked(s.doc->layers[lidx]));
+	ok(linked && m3_is_linked(s.doc->layers[lidx]), "File > Place Linked keeps the file path", line);
 	/* the linked file changes: the layer follows it on the next poll */
 	{
 		Session t;
@@ -158,8 +163,10 @@ int main(void) {
 	snprintf(line, sizeof line, "refreshed=%d, source now %dx%d", refreshed,
 		ll->smart ? ll->smart->src_w : -1, ll->smart ? ll->smart->src_h : -1);
 	ok(refreshed == 1 && ll->smart && ll->smart->src_w == 90, "a changed linked file is re-read", line);
-	int embedded = m3_embed_all_linked(&s);
-	ok(embedded == 1 && !m3_is_linked(lid), "Embed all linked drops the link", "");
+	int again = m3_refresh_linked(&s);
+	ok(again == 0, "an unchanged linked file is not re-read", "");
+	int embedded = m3_embed_linked(&s, true);
+	ok(embedded == 1 && !m3_is_linked(s.doc->layers[s.doc->active]), "Embed all linked drops the link", "");
 
 	/* ---- 3b. Stack modes on a Smart Object that holds two layers ---- */
 	{

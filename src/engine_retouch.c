@@ -1,5 +1,6 @@
 /* Retouch tools engine dispatch (TO5 Clone/Heal + TO6 Dodge/Burn/Sponge/Blur/Sharpen/Smudge). */
 #define PC_MEM_TAG MEM_STROKE
+#include "inpaint.h"
 #include "engine.h"
 #include "compose.h"
 #include "color.h"
@@ -395,9 +396,27 @@ static void add_point(Session *s, RetouchCtx *c, double x, double y, float pr, S
 	}
 }
 
+/* Content-Aware spot healing and the Remove tool: the hole is completed patch by patch
+ * (inpaint.c, PhotoCraft inpaint.rs) from the pixels around it, a membrane where nothing can be
+ * copied. PhotoCraft's Remove uses its non-local variant (nonlocal.rs: texture features, best
+ * patch per pixel, gradient-domain seams), which is not ported: Remove shares this completion. */
+static void complete_hole(int w, int h, const float *dst, const uint8_t *mask, float *healed) {
+	size_t n = (size_t)w * h;
+	uint8_t *px = xmalloc(n);
+	for (size_t i = 0; i < n; i++) px[i] = mask[i] ? IPX_HOLE : IPX_SOURCE;
+	memcpy(healed, dst, n * 4 * sizeof(float));
+	InpaintParams p;
+	inpaint_params_default(&p);
+	if (!inpaint_complete(w, h, 4, healed, px, &p)) poisson_membrane_fill(w, h, 4, dst, mask, healed);
+	xfree(px);
+}
+
 static void finish_healing(Session *s, RetouchCtx *c, Surface *target) {
 	if (rect_is_empty(c->bounds)) return;
-	int pad = (c->tool == TOOL_SPOT_HEALING || c->tool == TOOL_REMOVE) ? imax(16, (int)(c->b.size * 1.25f)) : 2;
+	/* the completion copies from around the hole: Remove reads a wider margin (remove.rs tiles
+	 * keep six times the hole's thickness, 48 px at least) */
+	int pad = c->tool == TOOL_REMOVE ? imax(48, (int)(c->b.size * 3.0f))
+		: c->tool == TOOL_SPOT_HEALING ? imax(16, (int)(c->b.size * 1.25f)) : 2;
 	Rect g = rect_isect(rect_make(c->bounds.x0 - pad, c->bounds.y0 - pad, c->bounds.x1 + pad, c->bounds.y1 + pad), c->clip);
 	int w = rect_w(g), h = rect_h(g);
 	if (w <= 0 || h <= 0) return;
@@ -414,11 +433,15 @@ static void finish_healing(Session *s, RetouchCtx *c, Surface *target) {
 	for (int y = g.y0; y < g.y1; y++)
 		for (int x = g.x0; x < g.x1; x++)
 			if (rt_cov_get(c, x, y) > 0.0f) mask[(size_t)(y - g.y0) * w + (x - g.x0)] = 1;
+	if (c->tool == TOOL_REMOVE) inpaint_close_loops(w, h, mask);   /* a stroke around an object removes it */
+	bool completed = c->tool == TOOL_REMOVE || (c->tool == TOOL_SPOT_HEALING && c->spot_type == 0);
 	if (c->tool == TOOL_HEALING) {
 		int ox = (int)llround(c->clone_dx), oy = (int)llround(c->clone_dy);
 		Rect sr = rect_make(g.x0 + ox, g.y0 + oy, g.x1 + ox, g.y1 + oy);
 		if (c->sample_mode == 0) surface_read_rgba_region(&c->pre, sr, src);
 		else sample_doc_region(s->doc, active, c->sample_mode, sr, src);
+	} else if (completed) {
+		complete_hole(w, h, dst, mask, healed);
 	} else {
 		/* Spot Healing: membrane fill in expanded mask + texture copy for Proximity Match */
 		poisson_membrane_fill(w, h, 4, dst, mask, src);
@@ -450,7 +473,7 @@ static void finish_healing(Session *s, RetouchCtx *c, Surface *target) {
 			(void)bx; (void)by;
 		}
 	}
-	poisson_seamless_clone(w, h, 4, src, dst, mask, healed);
+	if (!completed) poisson_seamless_clone(w, h, 4, src, dst, mask, healed);
 	surface_read_rgba_region(&c->pre, g, out);
 	float *sel = c->sel ? xmalloc(n * sizeof(float)) : NULL;
 	if (sel) surface_read_mask_region(c->sel, g, sel);
@@ -458,7 +481,9 @@ static void finish_healing(Session *s, RetouchCtx *c, Surface *target) {
 	for (int y = g.y0; y < g.y1; y++)
 		for (int x = g.x0; x < g.x1; x++) {
 			size_t i = (size_t)(y - g.y0) * w + (x - g.x0);
-			float cv = rt_cov_get(c, x, y) * op * (sel ? sel[i] : 1.0f);
+			float cov = rt_cov_get(c, x, y);
+			if (cov <= 0.0f && c->tool == TOOL_REMOVE && mask[i]) cov = 1.0f;   /* enclosed by the stroke */
+			float cv = cov * op * (sel ? sel[i] : 1.0f);
 			if (cv <= 0.0f) continue;
 			for (int k = 0; k < 4; k++) healed[i * 4 + k] = fclamp(healed[i * 4 + k], 0.0f, 1.0f);
 			if (c->lock_alpha) composite_atop(c->b.mode, out + i * 4, healed + i * 4, cv, out + i * 4);

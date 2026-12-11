@@ -46,6 +46,68 @@ static void add_text(Session *s, const char *txt, float size, double x, double y
 	text_data_free(&td);
 }
 
+
+/* Convert to Shape must draw what the text drew: IoU of (alpha > 0.5) between the text layer
+ * and the shape it becomes. mode 0 = two runs (60 / 24 pt, underline) wrapped at 300 px,
+ * 1 = vertical, 2 = Arc 50% warp. */
+static double shape_agreement(Session *s, int mode, char *line, size_t cap) {
+	add_text(s, mode == 3 ? "Plain Agreement" : "Shape Agreement test words", mode == 3 ? 80.0f : 40.0f, 80, 200);
+	int ti = find_text(s->doc);
+	TextData *td = s->doc->layers[ti]->text;
+	if (mode == 0) {
+		TextRun big; text_run_from_defaults(td, &big);
+		big.font_size = 60.0f; big.underline = true;
+		text_apply_style(td, 0, 5, &big, TEXT_STYLE_SIZE | TEXT_STYLE_UNDERLINE);
+		big.font_size = 24.0f;
+		text_apply_style(td, 6, 15, &big, TEXT_STYLE_SIZE);
+		td->wrap_width = 300.0f;
+		layer_text_rebuild(s, s->doc->layers[ti]);
+	} else if (mode == 1) {
+		text_set_orientation(s, true);
+	} else if (mode == 2) {
+		text_set_warp(s, WARP_ARC, 0.5f, 0.0f, 0.0f);
+	}
+	ti = find_text(s->doc);
+	Layer *l = s->doc->layers[ti];
+	Rect r = rect_isect(surface_content_bounds(&l->pixels), doc_bounds(s->doc));
+	int W = rect_w(r), H = rect_h(r);
+	if (W <= 0 || H <= 0) {
+		Rect cb = surface_content_bounds(&l->pixels);
+		snprintf(line, cap, "text drew nothing in the document (content %d,%d..%d,%d)", cb.x0, cb.y0, cb.x1, cb.y1);
+		return 0.0;
+	}
+	float *a = xmalloc((size_t)W * H * 4 * sizeof(float)), *b = xmalloc((size_t)W * H * 4 * sizeof(float));
+	surface_read_rgba_region(&l->pixels, r, a);
+	bool ok2 = cmd_run(s, "type.convertToShape");
+	Layer *sl = s->doc->layers[ti];
+	Rect sr = surface_content_bounds(&sl->pixels);
+	surface_read_rgba_region(&sl->pixels, r, b);
+	/* covered pixels of either with no covered pixel of the other within 1 px (AA and snapping
+	 * move edges by a pixel; a missing or misplaced glyph does not) */
+	long miss = 0, uni = 0;
+	for (int y = 0; y < H; y++)
+		for (int x = 0; x < W; x++) {
+			long i = (long)y * W + x;
+			bool pa = a[i * 4 + 3] > 0.5f, pb = b[i * 4 + 3] > 0.5f;
+			if (!pa && !pb) continue;
+			uni++;
+			bool na = false, nb = false;
+			for (int dy = -1; dy <= 1; dy++)
+				for (int dx = -1; dx <= 1; dx++) {
+					int xx = x + dx, yy = y + dy;
+					if (xx < 0 || yy < 0 || xx >= W || yy >= H) continue;
+					long j = (long)yy * W + xx;
+					na |= a[j * 4 + 3] > 0.5f; nb |= b[j * 4 + 3] > 0.5f;
+				}
+			miss += (pa && !nb) || (pb && !na);
+		}
+	xfree(a); xfree(b);
+	double iou = uni ? 1.0 - (double)miss / (double)uni : 0.0;
+	snprintf(line, cap, "ok=%d kind=%d subs=%d text %dx%d at %d,%d / shape %dx%d at %d,%d, agree(1px) %.4f", (int)ok2, (int)sl->kind,
+		sl->shape && sl->shape->custom_path ? sl->shape->custom_path->nsub : -1, W, H, r.x0, r.y0, rect_w(sr), rect_h(sr), sr.x0, sr.y0, iou);
+	return ok2 && sl->kind == LAYER_SHAPE ? iou : 0.0;
+}
+
 int main(void) {
 	setvbuf(stdout, NULL, _IONBF, 0);
 	trace_init();
@@ -94,7 +156,7 @@ int main(void) {
 	/* ---- 4. warp ---- */
 	int wi = find_text(s.doc);
 	Rect bw0 = text_bounds(&s);
-	bool warped = text_set_warp(&s, WARP_ARC + 1, 0.5f, 0.0f, 0.0f);
+	bool warped = text_set_warp(&s, WARP_ARC, 0.5f, 0.0f, 0.0f);
 	Rect bw1 = text_bounds(&s);
 	snprintf(line, sizeof line, "style Arc bend 50%%: %dx%d -> %dx%d, style=%d",
 		rect_w(bw0), rect_h(bw0), rect_w(bw1), rect_h(bw1), s.doc->layers[wi]->text->warp_style);
@@ -154,6 +216,14 @@ int main(void) {
 	ok(toshape && sl->kind == LAYER_SHAPE && sl->shape && sl->shape->custom_path &&
 		sl->shape->custom_path->nsub > 0 && !rect_is_empty(sb1),
 		"Convert to Shape turns the text layer into a shape of the outlines", line);
+
+	static const char *const CASES[4] = { "Convert to Shape matches runs + wrap + underline", "Convert to Shape matches vertical text", "Convert to Shape matches warped (Arc) text",
+		"noise floor: plain 80 pt line" };
+	for (int m = 0; m < 4; m++) {
+		session_new_document(&s, 900, 900, 0, "agree");
+		double iou = shape_agreement(&s, m, line, sizeof line);
+		ok(iou > 0.99, CASES[m], line);
+	}
 
 	int hs = s.nhist;
 	snprintf(line, sizeof line, "history steps=%d", hs);

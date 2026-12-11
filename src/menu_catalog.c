@@ -358,6 +358,7 @@ const MenuEntry MENU_CATALOG_1[] = {
 	{ "Layer/Smart Objects", "Convert to Linked...", "", "layer.smartObjects.convertToLinked" },
 	{ "Layer/Smart Objects", "Convert to Layers", "", "layer.smartObjects.convertToLayers" },
 	{ "Layer/Smart Objects", "---", "", "---" },
+	{ "Layer/Smart Objects/Stack Mode", "None", "", "layer.smartObjects.stackMode.none" },
 	{ "Layer/Smart Objects/Stack Mode", "Entropy", "", "layer.smartObjects.stackMode.entropy" },
 	{ "Layer/Smart Objects/Stack Mode", "Kurtosis", "", "layer.smartObjects.stackMode.kurtosis" },
 	{ "Layer/Smart Objects/Stack Mode", "Maximum", "", "layer.smartObjects.stackMode.maximum" },

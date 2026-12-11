@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "gui_dialog.h"
+#include "gui_blur_pins.h"
 #include <commdlg.h>
 #include <math.h>
 #include <stdio.h>
@@ -61,6 +62,7 @@ void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx) {
 	a->f_smart_prev_idx = -1;
 	a->f_preview = true;
 	a->dialog = DLG_FILTER;
+	gui_blur_pins_reset();
 	a->dlg_readonly = false;
 	a->ui.focus = 0;
 }
@@ -207,7 +209,13 @@ void app_smart_edit_contents(App *a, int idx) {
 	snprintf(s->status, sizeof s->status, "Editing the contents in a new window: save there (Ctrl+S) to update this Smart Object");
 }
 
+static bool any_linked(const Document *d) {
+	for (int i = 0; d && i < d->nlayers; i++) if (m3_is_linked(d->layers[i])) return true;
+	return false;
+}
+
 bool app_smart_watching(const App *a) {
+	if (any_linked(a->s.doc)) return true; /* Place Linked: app_tick polls the linked files */
 	for (int i = 0; i < g_nwatch; i++)
 		if (a->s.doc && g_watch[i].doc_id == a->s.doc->id) return true;
 	return false;
@@ -215,12 +223,16 @@ bool app_smart_watching(const App *a) {
 
 /* A saved contents file updates its Smart Object (one history step). Returns true when one did. */
 bool app_smart_poll(App *a, bool now) {
-	if (g_nwatch == 0) return false;
+	if (g_nwatch == 0 && !any_linked(a->s.doc)) return false;
 	ULONGLONG t = GetTickCount64();
 	if (!now && t - g_watch_last < 400) return false;
 	g_watch_last = t;
 	Session *s = &a->s;
 	bool updated = false;
+	if (s->doc && !s->dragging && m3_refresh_linked(s) > 0) {
+		snprintf(s->status, sizeof s->status, "Linked Smart Object updated from its file");
+		updated = true;
+	}
 	for (int i = g_nwatch - 1; i >= 0; i--) {
 		if (!s->doc || g_watch[i].doc_id != s->doc->id || doc_find_layer_by_id(s->doc, g_watch[i].layer_id) < 0) {
 			watch_drop(i);
@@ -261,6 +273,35 @@ bool app_smart_command(App *a, const char *id) {
 			if (pick_open_smart_path(a, path, MAX_PATH))
 				layer_smart_replace_contents(&a->s, d->active, path);
 		}
+		return true;
+	}
+	if (!strcmp(id, "layer.smartObjects.relinkToFile")) {
+		wchar_t path[MAX_PATH];
+		if (a->s.doc && pick_open_smart_path(a, path, MAX_PATH) && !m3_relink(&a->s, path))
+			snprintf(a->s.status, sizeof a->s.status, "Relink needs a Smart Object and a readable file");
+		return true;
+	}
+	if (!strcmp(id, "layer.smartObjects.convertToEmbedded") || !strcmp(id, "layer.smartObjects.embedAllLinked")) {
+		bool all = !strcmp(id, "layer.smartObjects.embedAllLinked");
+		if (m3_embed_linked(&a->s, all) == 0) snprintf(a->s.status, sizeof a->s.status, "No linked Smart Object");
+		return true;
+	}
+	if (!strcmp(id, "layer.smartObjects.convertToLinked")) {
+		const Layer *l = a->s.doc ? doc_active(a->s.doc) : NULL;
+		if (!l || l->kind != LAYER_SMART || !l->smart || !l->smart->raw || !l->smart->ext[0]) {
+			snprintf(a->s.status, sizeof a->s.status, "Convert to Linked needs a Smart Object with stored contents");
+			return true;
+		}
+		wchar_t path[MAX_PATH], ext[16];
+		plat_utf8_to_utf16(l->smart->ext, ext, 16);
+		_snwprintf(path, MAX_PATH, L"smart-object.%s", ext);
+		OPENFILENAMEW ofn = { sizeof ofn };
+		ofn.hwndOwner = a->hwnd;
+		ofn.lpstrFile = path;
+		ofn.nMaxFile = MAX_PATH;
+		ofn.lpstrDefExt = ext;
+		ofn.Flags = OFN_OVERWRITEPROMPT | OFN_PATHMUSTEXIST | OFN_NOCHANGEDIR;
+		if (GetSaveFileNameW(&ofn)) m3_convert_to_linked(&a->s, path);
 		return true;
 	}
 	if (!strcmp(id, "layer.smartObjects.exportContents")) {

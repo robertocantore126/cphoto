@@ -203,40 +203,6 @@ static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 }
 
 
-static bool wr_path_data(FILE *f, const PathData *pd) {
-	int32_t nsub = pd ? iclamp(pd->nsub, 0, PATH_MAX_SUBPATHS) : 0;
-	if (!pd) return wr(f, &nsub, 4);
-	bool ok = wr(f, &nsub, 4) && wr(f, pd->name, sizeof pd->name);
-	for (int s = 0; ok && s < nsub; s++) {
-		int32_t n = iclamp(pd->subs[s].n, 0, PATH_MAX_ANCHORS);
-		uint8_t cl = pd->subs[s].closed ? 1 : 0;
-		ok = wr(f, &n, 4) && wr(f, &cl, 1);
-		if (ok && n > 0) ok = wr(f, pd->subs[s].pts, (size_t)n * sizeof(PathAnchor));
-	}
-	return ok;
-}
-
-static bool rd_path_data(FILE *f, PathData **out) {
-	int32_t nsub = 0;
-	if (!rd(f, &nsub, 4) || nsub < 0 || nsub > PATH_MAX_SUBPATHS) return false;
-	if (nsub == 0) { *out = NULL; return true; }
-	PathData *pd = xcalloc(1, sizeof *pd);
-	pd->refs = 1;
-	pd->nsub = nsub;
-	bool ok = rd(f, pd->name, sizeof pd->name);
-	pd->name[sizeof pd->name - 1] = 0;
-	for (int s = 0; ok && s < nsub; s++) {
-		int32_t n = 0;
-		uint8_t cl = 0;
-		ok = rd(f, &n, 4) && rd(f, &cl, 1) && n >= 0 && n <= PATH_MAX_ANCHORS;
-		pd->subs[s].n = n;
-		pd->subs[s].closed = cl != 0;
-		if (ok && n > 0) ok = rd(f, pd->subs[s].pts, (size_t)n * sizeof(PathAnchor));
-	}
-	if (!ok) { xfree(pd); *out = NULL; } else { *out = pd; }
-	return ok;
-}
-
 static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 	uint8_t kinds = (l->smart ? 1 : 0) | (l->text ? 2 : 0) | (l->shape ? 4 : 0);
 	bool ok = wr(f, &kinds, 1);
@@ -256,6 +222,8 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 		for (int k = 0; ok && k < sm->n_filters && k < SMART_MAX_FILTERS; k++)
 			ok = wr(f, &sm->filters[k], sizeof(SmartFilterEntry));
 		if (ok && sm->raw_len > 0 && sm->raw) ok = wr(f, sm->raw, sm->raw_len);
+		int32_t stack = sm->stack_mode;
+		if (ok) ok = wr(f, &stack, 4) && wr(f, sm->link, sizeof sm->link); /* 20 */
 	}
 	if (ok && l->text) ok = pcc_wr_text(f, l->text);
 	if (ok && l->shape) {
@@ -277,7 +245,7 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 		sh_clean.stroke_align = sh->stroke_align;
 		sh_clean.line_x0 = sh->line_x0; sh_clean.line_y0 = sh->line_y0;
 		sh_clean.line_x1 = sh->line_x1; sh_clean.line_y1 = sh->line_y1;
-		ok = wr(f, &sh_clean, sizeof sh_clean) && wr_path_data(f, sh->custom_path);
+		ok = wr(f, &sh_clean, sizeof sh_clean) && pcc_wr_path(f, sh->custom_path);
 	}
 	return ok;
 }
@@ -315,6 +283,12 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 			sm->raw = xmalloc(sm->raw_len);
 			ok = rd(f, sm->raw, sm->raw_len);
 		}
+		if (ok && ver >= 20) { /* Stack Mode and Place Linked */
+			int32_t stack = 0;
+			ok = rd(f, &stack, 4) && rd(f, sm->link, sizeof sm->link);
+			sm->stack_mode = iclamp(stack, 0, 11);
+			sm->link[259] = 0;
+		}
 		l->smart = sm;
 	}
 	if (ok && (kinds & 2)) {
@@ -328,7 +302,7 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 		ok = pcc_rd_shape(f, ver, sh);
 		sh->refs = 1;
 		sh->custom_path = NULL;
-		if (ok) ok = rd_path_data(f, &sh->custom_path);
+		if (ok) ok = pcc_rd_path(f, &sh->custom_path, ver);
 		l->shape = sh;
 	}
 	return ok;
@@ -403,7 +377,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	int32_t np[2] = { d->npaths, d->active_path };
 	ok = ok && wr(f, gll, sizeof gll) && wr(f, np, sizeof np);
 	for (int i = 0; ok && i < d->npaths && i < DOC_MAX_PATHS; i++)
-		ok = wr_path_data(f, d->paths[i]);
+		ok = pcc_wr_path(f, d->paths[i]);
 	codec_free(&codec);
 	if (!ok) {
 		plat_atomic_abort_file(f, tmp);
@@ -585,7 +559,7 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 		ok = rd(f, np, sizeof np) && np[0] >= 0 && np[0] <= DOC_MAX_PATHS;
 		d->npaths = ok ? np[0] : 0;
 		d->active_path = ok ? np[1] : -1;
-		for (int i = 0; ok && i < d->npaths; i++) ok = rd_path_data(f, &d->paths[i]);
+		for (int i = 0; ok && i < d->npaths; i++) ok = pcc_rd_path(f, &d->paths[i], ver);
 	}
 	if (ok) ok = pcc_batch_flush(&batch);
 	pcc_batch_free(&batch);

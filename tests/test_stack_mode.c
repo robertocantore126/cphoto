@@ -3,12 +3,8 @@
 #include <math.h>
 #include <stdio.h>
 
-typedef enum {
-	STACK_MEAN = 0, STACK_MEDIAN, STACK_MIN, STACK_MAX, STACK_RANGE,
-	STACK_SUM, STACK_VARIANCE, STACK_STDDEV, STACK_ENTROPY, STACK_SKEWNESS, STACK_KURTOSIS
-} StackModeKind;
+/* WarpKind / StackModeKind and their functions come from ops.h */
 
-void ops_stack_mode_rgba(const float *const *inputs, int n_inputs, size_t npixels, StackModeKind kind, float *out);
 
 static int g_fail = 0;
 static void check(bool ok, const char *msg) {
