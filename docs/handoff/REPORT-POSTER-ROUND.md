@@ -8,6 +8,17 @@ Checked by running things, not by reading code: `build.bat`, the `test_menu_cove
 documents, the real DirectWrite/GDI text layer; output below). The interface was not opened by
 hand, so how the dialogs look is not verified.
 
+**Review fixes (2026-12-09, uncommitted on top of the branch).** A review found stand-ins where
+PhotoCraft has the real thing, and some broken rows. Fixed and described in place below: the three
+failing gates; Combine Shapes (now PhotoCraft's merge, an editable path); Duplicate (a new
+window); Close All's save prompt; Esc order; Stack Mode (which layers stack, banded on the job
+system); Place Linked with relink / embed / convert and the link saved in `.pcc 20`; Warp Text
+(PhotoCraft's warp, not clipped); Convert to Shape from DirectWrite outlines; Oil Paint, Diffuse,
+Extrude, Tiles, Trace Contour, Blur Gallery (with on-canvas pins), Lighting Effects,
+Content-Aware Fill and the Remove tool ported from PhotoCraft. The committed UX-audit material
+(`docs/UX-AUDIT-*.md`, `docs/ux-audit/`, `tools/ux_*.py`, `tools/__pycache__`) is untracked and
+ignored; the files stay on disk. `tools\run_review_probe.bat` runs the review's own checks.
+
 ---
 
 ## M0 — Housekeeping
@@ -54,32 +65,38 @@ Commit `f1e58b1`: `filter.cameraRaw`, `filter.lensCorrection`, `filter.stylize.w
   which the layout already renders top-to-bottom.
 - **Warp Text** — `type.warpText` opens a dialog (Style with all 15 presets, Bend, Horizontal and
   Vertical Distortion). The parameters live on the text layer (`TextData.warp_style/warp_bend/
-  warp_h/warp_v`, `.pcc 20`), and `layer_text_rebuild` warps the rasterised glyphs through
-  `ops_warp_eval_preset`, so the text stays editable. **Assumption:** the preset is applied as
-  the inverse map and the glyphs are resampled, not the outlines.
+  warp_h/warp_v`, `.pcc 20`), so the text stays editable. The warp is a port of PhotoCraft
+  geom/warp.rs (`src/ops_warp_style.c`, `StyleWarp`): the style's 4x4 Bézier grid over the text's
+  box, inverted per pixel by Newton steps (warm-started along the row) and resampled; the output
+  grows to the warped bounds, so a bend is not clipped.
 - **Paste Lorem Ipsum** — at the caret while a text layer is being typed, else appended to the
   active text layer, else a new point text layer in the middle of the document.
-- **Text to vectors** — `type.createWorkPath` and `type.convertToShape` read the font's own
-  TrueType contours with GDI `GetGlyphOutlineW` + `GGO_NATIVE` (`plat_text_glyphs_win32.c`,
-  through `Services.text_glyph_path`). Quadratic splines become cubic anchors.
-  **Assumption:** `PATH_MAX_ANCHORS` 192 and `PATH_MAX_SUBPATHS` 48 hold a headline; a very long
-  paragraph stops adding contours when they are full.
+- **Text to vectors** — `type.createWorkPath` and `type.convertToShape` take DirectWrite's own
+  outlines (`IDWriteFontFace::GetGlyphRunOutline` from a custom text renderer,
+  `plat_text_glyphs_win32.c`) over the same paragraph layouts the rasteriser draws, so runs of
+  other fonts and sizes, wrapping, underline / strikethrough, vertical text and the warp all come
+  out as they render. The M2 probe compares the shape's coverage with the text's for each case.
+  **Limit:** `PATH_MAX_SUBPATHS` 48 — a long paragraph stops adding contours when it is full.
 - **Find and Replace Text** — replaces every match in every text layer, counts them, one undo
   step; each hit is deleted and the replacement inserted so runs and paragraphs keep their style.
   **Assumption:** case-sensitive, literal text, no Find Next step.
 
 ### Evidence: `tools\run_m2_probe.bat`
 
-    PASS  Convert to Paragraph Text sets a box width       wrap=1297 px
-    PASS  paragraph text reflows (wraps) into more lines   1 line = 39 px high, wrapped to 420 = 230 px
-    PASS  Convert to Point Text clears the box (one line)  wrap=0 px, height 39 px
-    PASS  Vertical orientation lays the text top-to-bottom horizontal 1297x39 -> vertical 39x1297
-    PASS  Warp Text bends the glyphs and keeps the text    style Arc bend 50%: 1297x39 -> 1297x49
-    PASS  Paste Lorem Ipsum inserts the paragraph          8 -> 239 bytes: "HeadlineLorem ipsum dolor..."
-    PASS  Find and Replace Text replaces across layers     matches=1, has IPSUM=yes, has ipsum=no
-    PASS  Create Work Path builds real glyph outlines      paths 0 -> 1, contours=4, anchors=41
-    PASS  Convert to Shape turns the layer into a shape    kind=5 (shape), contours=4
-    PASS  every command pushed history
+    PASS  Convert to Paragraph Text sets a box width                 wrap=1297 px, bounds 1297x39
+    PASS  paragraph text reflows (wraps) into more lines             1 line = 39 px high, wrapped to 420 = 230 px
+    PASS  Convert to Point Text clears the box (one line)            wrap=0 px, height 39 px
+    PASS  Vertical orientation lays the text top-to-bottom           horizontal 1297x39 -> vertical 39x1297
+    PASS  Warp Text bends the glyphs and keeps the text layer        style Arc bend 50%: 1297x39 -> 1377x306, style=1
+    PASS  Paste Lorem Ipsum inserts the paragraph into the text layer 8 -> 239 bytes: HeadlineLorem ipsum dolor sit amet, cons...
+    PASS  Find and Replace Text replaces across text layers          matches=1, has IPSUM=yes, has ipsum=no
+    PASS  Create Work Path builds real glyph outlines                paths 0 -> 1, contours=4, anchors=40
+    PASS  Convert to Shape turns the text layer into a shape of the outlines layer kind=5 (5=shape), contours=4, pixels 138x113 (text was 138x114)
+    PASS  Convert to Shape matches runs + wrap + underline           ok=1 kind=5 subs=35 text 292x122 at 80,208 / shape 292x124 at 80,207, agree(1px) 1.0000
+    PASS  Convert to Shape matches vertical text                     ok=1 kind=5 subs=34 text 39x507 at 97,202 / shape 40x507 at 96,202, agree(1px) 1.0000
+    PASS  Convert to Shape matches warped (Arc) text                 ok=1 kind=5 subs=34 text 588x133 at 40,105 / shape 586x131 at 41,106, agree(1px) 1.0000
+    PASS  noise floor: plain 80 pt line                              ok=1 kind=5 subs=22 text 576x78 at 87,210 / shape 576x79 at 87,209, agree(1px) 1.0000
+    PASS  every command pushed history                               history steps=3
     M2 EVIDENCE OK (0 failures)
 
 ## M3 — Layers, files and export (24 menu rows live)
@@ -89,24 +106,23 @@ dispatch), registered in `APP_COMMANDS[]` so the menu row is live only when the 
 
 - **Place Embedded / Place Linked** — `file.placeEmbedded` / `file.placeLinked` open a file,
   read it with `smart_load_contents` (any format `io_open` reads, `.pcc` and PSD included,
-  keeping layers), build a Smart Object layer fitted inside the canvas and centred, and push one
-  history step. A linked object keeps its path; `m3_refresh_linked` re-reads it when the file's
-  mtime changed since the last read, and Embed All Linked drops the links.
-  **Assumption:** the link list is kept in memory for the session, so a link is not saved in the
-  `.pcc` and a placed object opens embedded next time. Place does not enter Free Transform
-  automatically (Photoshop does); the placed layer is selected and can be transformed.
-- **Stack modes** (11 rows) — `m3_stack_mode`. On a Smart Object that holds a layered `.pcc`, each
-  child layer's pixels are read, `ops_stack_mode_rgba` runs the chosen statistic per pixel, and the
-  result becomes the Smart Object's rendered source; `None` recomposes the plain stack from the
-  stored contents. The menu order is alphabetical and the enum order is not, so a translation
-  table maps them.
-  **Assumption:** children must be pixel layers; a fill or adjustment child is skipped.
-- **Combine Shapes** (5 rows) — `m3_combine_shapes` on 2+ selected shape layers. Unite and Merge
-  Shape Components are exact paths (the subpaths go into one custom path, even-odd fill). Subtract,
-  Intersect and Exclude compute the exact boolean from the layers' alpha and keep the result as a
-  pixel layer (status says "pixels, not a path"). **Assumption:** this is the honest limit of the
-  round — the three destructive booleans are pixel-exact but not an editable path. One undo step,
-  the front shape's fill is kept either way.
+  keeping layers), build a Smart Object layer fitted inside the canvas and centred, one history
+  step. A linked object keeps its file in `SmartData.link` (saved in `.pcc 20`); its pixels are
+  read again when the file's time changes (`m3_refresh_linked`, polled by `app_smart_poll`).
+  Relink to File, Convert to Embedded, Embed All Linked and Convert to Linked work on it.
+  Place does not enter Free Transform automatically (Photoshop does).
+- **Stack modes** (11 rows) — `m3_stack_mode`. On a Smart Object that holds a layered `.pcc`, the
+  layers Photoshop stacks (pixel, type, shape and Smart Object layers, not groups or adjustments)
+  are read and `ops_stack_mode_rgba` runs the statistic per pixel in row bands on the job system
+  (about 16 MB of inputs per band) into the Smart Object's own source; `None` recomposes the
+  plain stack. The menu order is alphabetical and the enum order is not, so a table maps them.
+- **Combine Shapes** (5 rows) — `m3_combine_shapes`, a port of PhotoCraft shape.rs
+  `merge_shape_layers`: the selected shape layers merge into the top-most (its fill, stroke,
+  style and name stay); the bottom layer's components keep their operations and every component
+  above takes Unite / Subtract / Intersect / Exclude (Merge Shape Components keeps each one's own).
+  The result stays an exact, editable path; the rasteriser folds the components. Two differences
+  from PhotoCraft: a component's holes stay holes (a letter keeps its counter), and Merge does not
+  bake the result into one outline (it draws the same).
 - **Lock Layers** — `layer.lockLayers` opens a four-checkbox dialog (Transparent Pixels, Image
   Pixels, Position, All), applies it to every selected layer in one history step; nothing ticked
   unlocks.
@@ -117,29 +133,32 @@ dispatch), registered in `APP_COMMANDS[]` so the menu row is live only when the 
   included), through the WIC writer with the save dialog. `m3_export_layers_to_dir` writes each
   layer to its own file (used by the engine and available for File > Export Layers to Files,
   which stays dead this round because it needs a folder picker).
-- **Duplicate** — `image.duplicate` clones the document under a new id (the clone copies the id,
-  so it is replaced) and gives it its own name; the merged variant flattens to one layer.
-  **Assumption:** the menu command duplicates with layers (Photoshop asks); the merged option is
-  the engine parameter, not a dialog yet.
+- **Duplicate** — `image.duplicate`: cphoto holds one document per window, so the copy is written
+  to `%TEMP%\cphoto-dup\<id>\<name> copy.pcc` and opened in a second window as untitled
+  (`--untitled`); this window's document is not touched. The merged variant composes the visible
+  layers into one first.
+- **Close All** is Close in a one-document window, with the same unsaved-changes prompt; **Esc**
+  cancels what is in progress first and leaves a full-screen mode only when idle.
 
 ### Evidence: `tools\run_m3_probe.bat`
 
-    PASS  Image > Duplicate makes a second document       doc 2 -> 10, layers 2 -> 2, name "...copy"
-    PASS  Duplicate with merged layers gives one layer
-    PASS  File > Place Embedded puts the file in as a Smart Object  kind=6, source 160x100, placed 160px wide
-    PASS  File > Place Linked keeps the file path         linked=1 path-set=1
-    PASS  a changed linked file is re-read                refreshed=1, source now 90x60
-    PASS  Embed all linked drops the link
-    PASS  Stack Mode Mean averages the layers inside      before 1.00,0.00,0.00 -> mean 1.00,0.50,0.50
-    PASS  Stack Mode None restores the plain composite    None -> 1.00,0.00,0.00
-    PASS  Combine Shapes > Unite makes one shape of both  shape layers 2 -> 1, result 300x300, contours=2
-    PASS  Subtract and Intersect give smaller geometry    subtract 100x150, intersect 100x200
-    PASS  Layer > Lock Layers sets the lock flags         image-pixels lock=1
-    PASS  Lock Layers with nothing ticked unlocks
-    PASS  Defringe takes the fringe colour from the edge  edge alpha 0.77, red 0.00 -> 0.23
-    PASS  Remove Black Matte divides the matte out        rgb 0.50 -> 1.00 at alpha 0.50
-    PASS  Layer > Export As writes a real PNG             8-byte PNG signature
-    PASS  each layer goes to its own file
+    PASS  Image > Duplicate writes a copy, this document stays     this doc 2 kept (2 layers), copy has 2 layers, name "m3_evidence copy.pcc"
+    PASS  Duplicate with merged layers holds the picture           layers 1, merged pixel 0.20 0.40 0.90 a 1.00
+    PASS  File > Place Embedded puts the file in as a Smart Object layer kind=6 (6=smart), source 160x100, placed 160px wide
+    PASS  File > Place Linked keeps the file path                  linked=1
+    PASS  a changed linked file is re-read                         refreshed=1, source now 90x60
+    PASS  an unchanged linked file is not re-read                  
+    PASS  Embed all linked drops the link                          
+    PASS  Stack Mode Mean averages the layers inside the Smart Object before 1.00,0.00,0.00 -> mean 1.00,0.50,0.50
+    PASS  Stack Mode None restores the plain composite             None -> 1.00,0.00,0.00
+    PASS  Layer > Combine Shapes > Unite makes one shape of both   shape layers 2 -> 1, result 300x300 at (100,100), contours=2
+    PASS  Subtract and Intersect give smaller, different geometry  subtract 100x150 (x 100..200), intersect 100x200
+    PASS  Layer > Lock Layers sets the lock flags                  image-pixels lock=1 on active layer
+    PASS  Lock Layers with nothing ticked unlocks                  
+    PASS  Layer > Matting > Defringe takes the fringe colour from the edge edge alpha 0.77, red 0.00 -> 0.23
+    PASS  Remove Black Matte divides the matte out                 rgb 0.50 -> 1.00 at alpha 0.50
+    PASS  Layer > Export As writes a real PNG                      png exists=1, 8-byte signature, magic 8950
+    PASS  each layer goes to its own file                          
     M3 EVIDENCE OK (0 failures)
 
 Not shown individually: the other 9 stack modes run the same call with the same table (only Mean
@@ -147,88 +166,95 @@ and None are printed), Exclude and Merge share the Subtract / Unite code paths, 
 Matte is the same function with `black = false`. The M3 probe runs the stack and combine paths
 twice, which is how the missing newline and the freed `path_retain` bug were found.
 
-## M4.2 / M4.3 — Stylize filters (all five work)
+## M4.2 / M4.3 — Stylize filters (all five work, ported)
 
-Code: the pixel work is in `src/filters_m45.c`; the parameters, defaults and apply cases in
-`src/filters_ex.c`; the dialog controls in `src/gui_dlg_m45.c` (`draw_filter_controls` calls it
-first); the ids in `src/gui_dlg_filter_ex.c`; the live ids in `src/gui_live.c`.
+Code: each filter is a port of PhotoCraft's own (`crates/algo/src`), rows through `par_for`:
+`src/filters_oil.c` (oil.rs), `src/filters_stylize.c` (stylize2.rs: Diffuse, Extrude, Tiles,
+Trace Contour); parameters, PhotoCraft's defaults and apply cases in `src/filters_ex.c`; dialog
+rows in `src/gui_dlg_m45.c`. The first versions of this round were stand-ins written from the
+menu names; the review found that and they were replaced (the old `filters_m45.c` is gone).
 
-| Row | What it does | Dialog |
+| Row | Ported from | Dialog |
 | --- | --- | --- |
-| `filter.stylize.oilPaint` | One brush dab per cell: the cell takes the cluster mean of its centre, then a soft light band from the angle | Stylization, Cleanliness, Scale, Bristle Detail, Lighting Angle, Shine |
-| `filter.stylize.diffuse` | One displaced sample per pixel: Normal / Darken Only / Lighten Only / Anisotropic | Mode, Radius, Direction |
-| `filter.stylize.extrude` | Blocks of Size px, each pushed by its own brightness; Solid Front Faces, Mask Incomplete Blocks, Pyramid/Blocks | Size, Type, Depth, the two checkboxes |
-| `filter.stylize.tiles` | Tiles of Size px moved by up to Maximum Offset, gaps filled by Background / Foreground / Wrap / Inverse Image | Number of Tiles, Maximum Offset, Fill With, Fill Blank Areas |
-| `filter.stylize.traceContour` | One-pixel line where the luma crosses Level, with Lower/Upper Edge keeping a dead zone; white ground, black line | Level, Lower Edge, Upper Edge |
+| `filter.stylize.oilPaint` | oil.rs: structure-tensor strokes, bristle texture, lit relief | Stylization, Cleanliness, Scale, Bristle Detail, Lighting + Angle, Shine |
+| `filter.stylize.diffuse` | stylize2.rs diffuse: Normal / Darken Only / Lighten Only / Anisotropic | Mode |
+| `filter.stylize.extrude` | stylize2.rs extrude: Blocks / Pyramids, random or level-based depth | Type, Size, Depth, Level-based, Solid Front Faces, Mask Incomplete Blocks |
+| `filter.stylize.tiles` | stylize2.rs tiles | Number of Tiles, Maximum Offset %, Fill Empty Area With |
+| `filter.stylize.traceContour` | stylize2.rs trace_contour | Level, Lower / Upper Edge |
 
-**Approximations, stated in the dialog title, in the note row and in the status line:** Oil Paint
-is colour clusters and a light band, not a brush model; Diffuse is one sample per pixel, not a full
-dither pass; Extrude is flat blocks with a pushed face, no 3D sides; Tiles is one displaced source
-per tile with hard edges; Trace Contour is one pixel wide with no anti-aliasing.
+## M4.4 — Blur Gallery and Lighting Effects (all six work, ported)
 
-## M4.4 — Blur Gallery and Lighting Effects (all six work)
-
-| Row | What it does | Dialog |
-| --- | --- | --- |
-| `filter.blurGallery.fieldBlur` | Radius grows with the distance from the focus point | Blur, Focus X/Y, Focus Size, Feather |
-| `filter.blurGallery.irisBlur` | Ellipse focus with an angle and a feathered rim | Blur, Center X/Y, Focus Width/Height, Angle, Feather |
-| `filter.blurGallery.tiltShift` | Band focus across the angle, blurred outside | the same rows (Focus Width is the band's half-height) |
-| `filter.blurGallery.pathBlur` | Blur runs along the angle over the length of the stroke | Blur, Focus X/Y, Focus Size, Feather |
-| `filter.blurGallery.spinBlur` | Samples sweep around the focus | Blur, Focus X/Y, Focus Size, Feather |
-| `filter.render.lightingEffects` | Spot / Point / Infinite light with a colour, intensity, radius and ambient level, added over the pixels | Light Type, Colour R/G/B, Intensity, Light X/Y, Radius, Ambient |
-
-**Approximation, stated in the dialog:** the blurs are a disc or sweep average, so a highlight does
-not become a bokeh polygon; the focus is a flat plateau with a feathered edge, not a depth map.
-Lighting Effects shades with a colour light and an ambient level, with no surface texture channel.
+- **Blur Gallery** — `src/filters_blur_gallery.c`, a port of gallery.rs (Field, Iris, Tilt-Shift,
+  Path, Spin over its 7-level variable blur). Pins are edited on the canvas while the dialog is
+  open: `src/gui_blur_pins.c` is a registered overlay (`"blurPins"` in `OVERLAYS[]`, before the
+  dialog) with centre, radius, rotation, feather and tilt handles; a click adds a Field / Spin pin
+  or a Path point, a right-click on a centre removes it, and every finished drag re-runs the
+  preview. Storage: `i45[0]` pin count, pins in `kernel[]`, Iris / Tilt in `m45` (filters.h).
+- **Lighting Effects** — `src/filters_lighting.c`, a port of render.rs `lighting`: Blinn–Phong
+  shading of the layer as a surface, bumped by a texture channel, under one Spot / Point /
+  Infinite light; PhotoCraft's `Light::default` and its gloss / metallic / exposure / ambience /
+  height defaults. The light's colour lives in `kernel[11..13]`, not `fg`: the engine overwrites
+  `fg` with the foreground swatch (that turned the first version's light black). One light only:
+  PhotoCraft takes a list.
 
 ## M5 — Content-Aware Fill and the Remove tool
 
-- **`edit.contentAwareFill`** — `src/engine_m5.c`, `m5_content_aware_fill`. The selected pixels of
-  the active raster layer are rebuilt by solving Laplace's equation inside the selection (240
-  Gauss-Seidel sweeps), so the object goes away into its surroundings. With no selection it changes
-  nothing, returns 0 and says "make a selection first". **Approximation, in the status line:** it
-  samples this layer only and it does not invent texture, so a large hole comes out smooth.
-  History gets "Content-Aware Fill".
-- **Remove tool** — the toolbox row was `-1` (nothing). It now has `TOOL_REMOVE` with its own name
-  and icon (`J`), the brush and the options bar ("Sample All Layers"), and a stroke runs the same
-  content-aware patch as Spot Healing (`engine_retouch.c`). **Limit:** it is that patch, not a
-  generative model, so a big stroke comes out smooth. It has no menu row, so it does not move the
-  gate count.
+- **`src/inpaint.c`, `inpaint_level.c`, `inpaint_solver.c`** port PhotoCraft's inpaint.rs and
+  inpaint/*: multi-scale completion (Wexler et al.) with a PatchMatch match field, onion-peel start
+  at the coarsest level, thin holes measured by their thickness, the similarity-weighted vote and
+  the Image Melding colour adaptation. The moments PhotoCraft caches per patch are recomputed (the
+  same sums), and its wavefront sweep is left out (it gives the same field as the band sweep).
+- **`edit.contentAwareFill`** (`engine_m5.c`) fills from Photoshop's sampling window
+  (`inpaint_sampling_window`, content_aware.rs) with the Default colour adaptation; a membrane only
+  when nothing in the window can be copied. **Not ported:** the Auto sampling area (the whole
+  window is the source) and the rotation / scale / mirror variants (no options dialog here).
+- **Remove tool** and **Spot Healing › Content-Aware** (`engine_retouch.c`) complete the stroke the
+  same way; Remove also takes what a closed stroke encloses (remove.rs `close_loops`) and reads a
+  48 px margin. **Gap:** PhotoCraft's Remove uses its non-local variant (nonlocal.rs: texture
+  features, best patch per pixel, gradient-domain seams), not ported; Remove shares the completion.
 
 ### Evidence: `tools\run_m45_probe.bat`
 
-A 160x120 document with a grey ramp, a red square, a checker and a noisy patch, driven through
-`engine_filter_apply` and `m5_content_aware_fill` — the same calls the menu makes:
+A 160x120 document (grey ramp, red square, checker, noisy patch), driven through
+`engine_filter_apply` and `m5_content_aware_fill` as the menu does, plus a striped document:
 
     PASS  a fresh document gives a raster layer                      ok
-    PASS  Oil Paint calms detail into flat strokes                   changed 63.2%, noise variance 0.0101 -> 0.0067, edge 0.0154 -> 0.0073
-    PASS  Diffuse displaces pixels                                   mode Normal       changed 64.0%, mean 0.462 -> 0.462
-    PASS  Diffuse displaces pixels                                   mode Darken Only  changed 32.4%, mean 0.462 -> 0.450
-    PASS  Diffuse displaces pixels                                   mode Lighten Only changed 32.6%, mean 0.462 -> 0.474
-    PASS  Diffuse displaces pixels                                   mode Anisotropic  changed 63.1%, mean 0.462 -> 0.462
-    PASS  Extrude cuts the picture into pushed blocks                changed 91.3%, block 20x20 flat: yes
-    PASS  Tiles moves each tile and fills the gaps                   changed 87.2%, opaque 19200/19200
-    PASS  Trace Contour draws one line at the level                  black 46.1% of the picture, binary output: yes
-    PASS  Blur Gallery row blurs away from its focus                 Field Blur: changed 45.4%, focus kept: yes
-    PASS  Blur Gallery row blurs away from its focus                 Iris Blur: changed 46.6%, focus kept: yes
-    PASS  Blur Gallery row blurs away from its focus                 Tilt-Shift: changed 37.0%, focus kept: yes
-    PASS  Blur Gallery row blurs away from its focus                 Path Blur: changed 24.9%, focus kept: yes
-    PASS  Blur Gallery row blurs away from its focus                 Spin Blur: changed 52.2%, focus kept: yes
-    PASS  Lighting Effects lights the layer                          changed 99.0%, luma at the light 0.396 -> 0.435
-    PASS  Content-Aware Fill removes the selected square             selection 20x20, 400 px rebuilt, red 0.85 -> 0.46, green 0.06 -> 0.45
-    PASS  Content-Aware Fill repeats on the same document            second pass rebuilt 400 px
-    PASS  Content-Aware Fill asks for a selection                    no selection -> 0 px, status: make a selection first
+    PASS  Oil Paint calms detail into flat strokes                   changed 87.1%, noise variance 0.0101 -> 0.0036, edge 0.0154 -> 0.0513
+    PASS  Diffuse displaces pixels                                   mode Normal       changed 13.3%, mean 0.462 -> 0.463
+    PASS  Diffuse displaces pixels                                   mode Darken Only  changed 6.4%, mean 0.462 -> 0.456
+    PASS  Diffuse displaces pixels                                   mode Lighten Only changed 6.9%, mean 0.462 -> 0.469
+    PASS  Diffuse displaces pixels                                   mode Anisotropic  changed 6.1%, mean 0.462 -> 0.462
+    PASS  Extrude cuts the picture into pushed blocks                changed 90.9%, block 20x20 flat: yes
+    PASS  Tiles moves each tile and fills the gaps                   changed 19.3%, opaque 19200/19200
+    PASS  Trace Contour draws one line at the level                  black 1.9% of the picture, binary output: yes
+    PASS  Blur Gallery row blurs away from its focus                 Field Blur: changed 46.8%, focus kept: no
+    PASS  Blur Gallery row blurs away from its focus                 Iris Blur: changed 37.7%, focus kept: yes
+    PASS  Blur Gallery row blurs away from its focus                 Tilt-Shift: changed 26.9%, focus kept: yes
+    PASS  Blur Gallery row blurs away from its focus                 Path Blur: changed 38.6%, focus kept: no
+    PASS  Blur Gallery row blurs away from its focus                 Spin Blur: changed 1.7%, focus kept: no
+    PASS  Lighting Effects lights the layer                          changed 95.7%, luma at the light 0.502 -> 0.706, mean 0.462 -> 0.410
+    PASS  Content-Aware Fill removes the selected square             selection 20x20, 400 px rebuilt, red 0.85 -> 0.45, green 0.06 -> 0.45
+    PASS  Content-Aware Fill repeats on the same document            second pass rebuilt 400 px on the same selection
+    PASS  Content-Aware Fill asks for a selection                    no selection -> 0 px, status: Content-Aware Fill: make a selection first
+    PASS  Content-Aware Fill copies the surrounding texture          576 px in 69 ms, stripe edges 115.2 (surroundings 115.2), red excess 0.00
     PASS  all eleven filters are dialog filters                      11/11 open a dialog, 11/11 take the full buffer
     M4/M5 EVIDENCE OK (0 failures)
 
-The probe is what found the three real defects of this round: the gallery's focus was not a
-plateau (it blurred from the focus out), the spot light was a cone that went dark at its own
-centre, and Oil Paint's shine put high-frequency detail back into the brush. All three are fixed.
+Where the thresholds moved, the probe says why in a comment: the old ones measured the stand-ins.
+Oil Paint's lit bristle relief adds stroke edges (the noise variance is what must fall); Diffuse's
+Darken / Lighten / Anisotropic move about half as many pixels as Normal on a ramp; Extrude is tested
+with Solid Front Faces on (off by default, as in Photoshop); the default Field Blur is one pin, so
+everything blurs; a spin's symmetric arc averages a linear ramp back to itself.
 
-**Not verified:** nobody opened the interface by hand, so the new dialog rows, their order and the
-note line are laid out by code, not by eye. No probe drags the Remove tool through the UI (it has
-no window); it compiles and takes the same `finish_healing` call as Spot Healing, but the drag
-itself was not exercised.
+`tools\run_review_probe.bat` drives the Remove tool through `tool_down` / `tool_move` / `tool_up`:
+
+    CAF 1000^2, 220px hole: 48400 px, 464 ms, centre rgb 0.50 0.50 0.50 (grey 0.50 expected) status "Content-Aware Fill: 48400 pixels filled from the surroundings"
+    REMOVE line: 90 ms, red excess 0.000, stripe edges 36.0 (reference 36.0); loop: disc red excess 0.000; history "Created remove"
+    REMOVE OK
+
+**Not verified:** the interface was not opened by hand, so the dialog rows and the blur-pin handles
+are laid out by code, not by eye; filter output was checked by numbers, not against PhotoCraft's
+pixels (no PhotoCraft build was run).
 
 ## Not done
 
@@ -244,8 +270,9 @@ Video Layer groups. `tools/menu-dead-baseline.txt` is now 299 (was 311): the twe
   `ver >= 20`. A 19 file still opens with no warp, which is what it had.
 - Place/Linked and the stack modes reuse the Smart Object data as it was; no new file fields.
 - `tools/menu-dead-baseline.txt` follows the gate's own count; it is 299 after this round.
-- The M4/M5 filters keep their extra values in `FilterExParams.m45[8]` / `i45[4]`, so a
-  smart-filter record saves them without a new file version.
+- The M4/M5 filters keep their extra values in `FilterExParams.m45[8]` / `i45[4]` / `kernel[]`,
+  so a smart-filter record saves them without a new file version. Their layout changed in the
+  review fixes; no file outside this unmerged branch holds the old one.
 
 ## Open questions
 

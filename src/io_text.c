@@ -1,6 +1,7 @@
-/* Variable-length rich text .pcc serialization and v11-v14 backward compatibility (L4). */
+/* Variable-length rich text and vector path .pcc serialization, v11-v14 backward compatibility (L4). */
 #define PC_MEM_TAG MEM_IO
 #include "io_text.h"
+#include "trace/alloc.h"
 #include <string.h>
 
 typedef struct {
@@ -165,4 +166,39 @@ bool pcc_rd_text(FILE *f, int ver, TextData *td) {
 	td->x = old.x; td->y = old.y; td->vertical = old.vertical;
 	text_set_plain(td, old.content);
 	return true;
+}
+
+bool pcc_wr_path(FILE *f, const PathData *pd) {
+	int32_t nsub = pd ? iclamp(pd->nsub, 0, PATH_MAX_SUBPATHS) : 0;
+	if (!pd) return wr(f, &nsub, 4);
+	bool ok = wr(f, &nsub, 4) && wr(f, pd->name, sizeof pd->name) && wr(f, &pd->fill_rule, 1);
+	for (int s = 0; ok && s < nsub; s++) {
+		int32_t n = iclamp(pd->subs[s].n, 0, PATH_MAX_ANCHORS);
+		uint8_t cl = pd->subs[s].closed ? 1 : 0;
+		ok = wr(f, &n, 4) && wr(f, &cl, 1) && wr(f, &pd->subs[s].op, 1);
+		if (ok && n > 0) ok = wr(f, pd->subs[s].pts, (size_t)n * sizeof(PathAnchor));
+	}
+	return ok;
+}
+
+/* Paths (shape layers' custom paths and the Paths panel). 20 adds the fill rule and each subpath's operation; older paths stay one even-odd component */
+bool pcc_rd_path(FILE *f, PathData **out, int ver) {
+	int32_t nsub = 0;
+	if (!rd(f, &nsub, 4) || nsub < 0 || nsub > PATH_MAX_SUBPATHS) return false;
+	if (nsub == 0) { *out = NULL; return true; }
+	PathData *pd = xcalloc(1, sizeof *pd);
+	pd->refs = 1;
+	pd->nsub = nsub;
+	bool ok = rd(f, pd->name, sizeof pd->name) && (ver < 20 || rd(f, &pd->fill_rule, 1));
+	pd->name[sizeof pd->name - 1] = 0;
+	for (int s = 0; ok && s < nsub; s++) {
+		int32_t n = 0;
+		uint8_t cl = 0;
+		ok = rd(f, &n, 4) && rd(f, &cl, 1) && (ver < 20 || rd(f, &pd->subs[s].op, 1)) && n >= 0 && n <= PATH_MAX_ANCHORS;
+		pd->subs[s].n = n;
+		pd->subs[s].closed = cl != 0;
+		if (ok && n > 0) ok = rd(f, pd->subs[s].pts, (size_t)n * sizeof(PathAnchor));
+	}
+	if (!ok) { xfree(pd); *out = NULL; } else { *out = pd; }
+	return ok;
 }

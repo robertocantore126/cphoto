@@ -587,6 +587,27 @@ static void start_scratch(void) {
 	spill_configure(dir, budget); /* on failure the reason shows in the HUD and tiles stay in memory */
 }
 
+/* The window's flags and the document named on the command line; returns the opened path. */
+static const wchar_t *open_args(int argc, wchar_t **argv) {
+	const wchar_t *opened_doc = NULL;
+	for (int i = 1; argv && i < argc; i++) {
+		if (!wcscmp(argv[i], L"--trace")) { g_app.hud = true; trace_set_enabled(true); continue; }
+		if (!wcscmp(argv[i], L"--verify-canvas")) { g_app.verify_canvas = true; continue; }
+		if (!wcscmp(argv[i], L"--record") || !wcscmp(argv[i], L"--replay") || !wcscmp(argv[i], L"--replay-check") ||
+			!wcscmp(argv[i], L"--trace-out") || !wcscmp(argv[i], L"--scratch") || !wcscmp(argv[i], L"--tile-budget-mb")) { i++; continue; }
+		if (!wcscmp(argv[i], L"--update-expected")) continue;
+		/* --untitled <file>: Image > Duplicate's copy opens with no path, unsaved */
+		bool untitled = !wcscmp(argv[i], L"--untitled") && i + 1 < argc;
+		if (untitled) i++;
+		if (session_open_path(&g_app.s, argv[i])) {
+			if (untitled) { g_app.s.doc->path[0] = 0; g_app.s.modified = true; }
+			app_after_document(&g_app);
+			opened_doc = argv[i];
+		}
+	}
+	return opened_doc;
+}
+
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	(void)prev; (void)cmd;
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
@@ -670,15 +691,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 		ShowWindow(g_hwnd, show == SW_SHOWDEFAULT || show == SW_SHOWNORMAL ? SW_SHOWMAXIMIZED : show);
 		UpdateWindow(g_hwnd);
 	}
-	const wchar_t *opened_doc = NULL;
-	for (int i = 1; argv && i < argc; i++) {
-		if (!wcscmp(argv[i], L"--trace")) { g_app.hud = true; trace_set_enabled(true); continue; }
-		if (!wcscmp(argv[i], L"--verify-canvas")) { g_app.verify_canvas = true; continue; }
-		if (!wcscmp(argv[i], L"--record") || !wcscmp(argv[i], L"--replay") || !wcscmp(argv[i], L"--replay-check") ||
-			!wcscmp(argv[i], L"--trace-out") || !wcscmp(argv[i], L"--scratch") || !wcscmp(argv[i], L"--tile-budget-mb")) { i++; continue; }
-		if (!wcscmp(argv[i], L"--update-expected")) continue;
-		if (session_open_path(&g_app.s, argv[i])) { app_after_document(&g_app); opened_doc = argv[i]; }
-	}
+	const wchar_t *opened_doc = open_args(argc, argv);
 	if (rec_path) {
 		RECT wr; GetWindowRect(g_hwnd, &wr);
 		app_replay_record_start(rec_path, wr.right - wr.left, wr.bottom - wr.top, opened_doc);

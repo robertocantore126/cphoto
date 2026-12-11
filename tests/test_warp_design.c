@@ -4,12 +4,9 @@
 #include <stdio.h>
 #include <string.h>
 
-typedef enum {
-	WARP_NONE = 0, WARP_ARC, WARP_ARC_LOWER, WARP_ARC_UPPER, WARP_ARCH, WARP_BULGE
-} WarpKind;
+/* WarpKind / StackModeKind and their functions come from ops.h */
 typedef enum { BOOL_UNITE = 0, BOOL_SUBTRACT, BOOL_INTERSECT, BOOL_EXCLUDE } BoolOp;
 
-void ops_warp_eval_preset(WarpKind kind, float bend, float h_dist, float v_dist, float u, float v, float *out_u, float *out_v);
 void ops_warp_mesh_rgba8(const uint8_t *in, uint8_t *out, int w, int h, const float cp_xy[16][2]);
 bool ops_poly_bool_eval(const float *a_xy, int na, const float *b_xy, int nb, BoolOp op, float px, float py);
 

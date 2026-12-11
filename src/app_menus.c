@@ -115,6 +115,7 @@ bool app_extra_menu_checked(App *a, const char *id) {
 	if (app_guides_checked(a, id)) return true;
 	const Document *d = a->s.doc;
 	if (!d) return false;
+	if (!strncmp(id, "layer.smartObjects.stackMode.", 29)) return app_m3_stack_checked(a, id + 29);
 	if (!strcmp(id, "image.mode.rgb")) return d->mode == MODE_RGB;
 	if (!strcmp(id, "image.mode.grayscale")) return d->mode == MODE_GRAYSCALE;
 	if (!strcmp(id, "image.mode.bits8")) return d->depth == SAMPLE_U8;

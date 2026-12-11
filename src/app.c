@@ -166,7 +166,7 @@ static void draw_dialogs(App *a) {
 	case DLG_SHORTCUTS: gui_dlg_shortcuts(a); break;
 	case DLG_FILTER_GALLERY: gui_dlg_filter_gallery(a); break;
 	case DLG_WARP: case DLG_FIND_TEXT: app_type_dialog(a); break;
-	case DLG_LOCK: case DLG_DEFRINGE: app_m3_dialog(a); break;
+	case DLG_LOCK: case DLG_DEFRINGE: case DLG_DUPLICATE: app_m3_dialog(a); break;
 	default: break;
 	}
 }
@@ -573,10 +573,11 @@ void app_command(App *a, const char *raw) {
 		/* Photoshop asks first: Save keeps the file and then reverts to it */
 		if (a->s.doc && ask_save(a, 5)) cmd_run(s, "file.revert");
 	}
-	else if (!strcmp(id, "file.open") || !strcmp(id, "file.close")) {
+	else if (!strcmp(id, "file.open") || !strcmp(id, "file.close") || !strcmp(id, "file.closeAll")) {
+		/* one document per window: Close All is Close, with the same unsaved-changes prompt */
 		if (ask_save(a, !strcmp(id, "file.open") ? 2 : 3)) {
 			uint64_t before = s->doc ? s->doc->id : 0;
-			cmd_run(s, id);
+			cmd_run(s, !strcmp(id, "file.closeAll") ? "file.close" : id);
 			if ((s->doc ? s->doc->id : 0) != before) app_after_document(a);
 		}
 	} else if (!strcmp(id, "select.subject") && s->doc) {
@@ -640,9 +641,10 @@ bool app_key(App *a, int vk, int mods) {
 	switch (vk) {
 	case VK_SPACE: a->space = true; return true;
 	case VK_ESCAPE:
-		if (a->screen_mode) { app_command(a, "view.screenMode.standard"); return true; }
+		/* what is in progress cancels first; only an idle Esc leaves the full screen modes */
 		if (a->job_active) { a->job_cancel_req = true; return true; }
 		if (s->tool == TOOL_ROTATE_VIEW && a->view_angle != 0.0) { a->view_angle = 0.0; return true; }
+		if (a->screen_mode && !s->dragging && !s->poly_active) { app_command(a, "view.screenMode.standard"); return true; }
 		tool_cancel(s);
 		return true;
 	case VK_RETURN: if (s->poly_active) { tool_double_click(s, 0, 0); return true; } return false;

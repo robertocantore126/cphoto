@@ -284,6 +284,7 @@ void app_open_smart_filter_blend(App *a, int layer_idx, int f_idx);
 void app_draw_smart_dialog(App *a);
 bool app_smart_command(App *a, const char *id);
 bool app_m3_cmd(App *a, const char *id); /* app_m3_cmds.c: M3 dialogs and dispatch */
+bool app_m3_stack_checked(App *a, const char *suffix); /* the active Smart Object's Stack Mode row */
 void app_smart_edit_contents(App *a, int idx); /* Edit Contents: another window, saves come back */
 bool app_smart_watching(const App *a);
 bool app_smart_poll(App *a, bool now);

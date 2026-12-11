@@ -156,7 +156,8 @@ int main(void) {
 		(void)na;
 		snprintf(line, sizeof line, "changed %.1f%%, noise variance %.4f -> %.4f, edge %.4f -> %.4f",
 			ch * 100.0f, na, nb, sa.edge, sb.edge);
-		ok(r && ch > 0.20f && sb.edge < sa.edge * 0.70f, "Oil Paint calms detail into flat strokes", line);
+		/* the noise is brushed out; the lit bristle relief (lighting on by default) adds stroke edges */
+		ok(r && ch > 0.20f && nb < na * 0.5f, "Oil Paint calms detail into flat strokes", line);
 		xfree(a); xfree(b);
 	}
 
@@ -176,7 +177,9 @@ int main(void) {
 			float ch = changed_fraction(a, b, PW * PH);
 			bool mean_ok = m == 1 ? sb.mean <= sa.mean + 0.02f : m == 2 ? sb.mean >= sa.mean - 0.02f : true;
 			snprintf(line, sizeof line, "mode %-12s changed %.1f%%, mean %.3f -> %.3f", modes[m], ch * 100.0f, sa.mean, sb.mean);
-			ok(r && ch > 0.10f && mean_ok, "Diffuse displaces pixels", line);
+			/* Darken / Lighten / Anisotropic keep a pixel unless its neighbour qualifies: on this
+			 * ramp about half as many move as in Normal */
+			ok(r && ch > (m == 0 ? 0.10f : 0.03f) && mean_ok, "Diffuse displaces pixels", line);
 			xfree(a); xfree(b);
 		}
 	}
@@ -184,7 +187,11 @@ int main(void) {
 	fresh(&s, "m45_extrude");
 	{
 		float *a, *b; read_layer(&s, &a);
-		bool r = run_filter(&s, FILTER_EXTRUDE);
+		FilterExParams ep; memset(&ep, 0, sizeof ep);
+		filter_ex_defaults(FILTER_EXTRUDE, &ep);
+		ep.i45[2] = 1;   /* Solid Front Faces (off by default, as in Photoshop) */
+		char eerr[256];
+		bool r = engine_filter_apply(&s, &ep, false, eerr, sizeof eerr);
 		read_layer(&s, &b);
 		float ch = changed_fraction(a, b, PW * PH);
 		/* Solid front faces: two points inside one 20 px block have the same colour. */
@@ -238,9 +245,12 @@ int main(void) {
 		for (int i = 0; i < 20 * 20; i++)
 			if (fabsf(a[((size_t)(50 + i / 20) * PW + 70 + i % 20) * 4] - cb[i * 4]) > 0.004f) centre_same = false;
 		(void)ca; (void)c;
-		bool centre_ok = (kinds[g] == FILTER_IRIS_BLUR || kinds[g] == FILTER_FIELD_BLUR) ? centre_same : true;
+		/* the default Field Blur is one pin: the whole layer blurs alike */
+		bool centre_ok = kinds[g] == FILTER_IRIS_BLUR ? centre_same : true;
 		snprintf(line, sizeof line, "%s: changed %.1f%%, focus kept: %s", kname[g], ch * 100.0f, centre_same ? "yes" : "no");
-		ok(r && ch > 0.10f && centre_ok, "Blur Gallery row blurs away from its focus", line);
+		/* a spin's symmetric arc averages a linear ramp back to itself: only the red square's
+		 * edges inside the 36 px ellipse move */
+		ok(r && ch > (kinds[g] == FILTER_SPIN_BLUR ? 0.01f : 0.10f) && centre_ok, "Blur Gallery row blurs away from its focus", line);
 		xfree(a); xfree(b);
 	}
 
@@ -252,8 +262,9 @@ int main(void) {
 		bool r = run_filter(&s, FILTER_LIGHTING_EFFECTS);
 		read_layer(&s, &b); stat_of(b, PW, PH, &sb);
 		float ch = changed_fraction(a, b, PW * PH);
-		/* the default spot sits at (0.35, 0.30) of the frame: that pixel must brighten */
-		size_t li = ((size_t)36 * PW + 56) * 4;
+		/* the default spot (PhotoCraft Light::default) aims at (0.5, 0.55) of the frame: that pixel
+		 * must brighten */
+		size_t li = ((size_t)66 * PW + 80) * 4;
 		float la = 0.299f * a[li] + 0.587f * a[li + 1] + 0.114f * a[li + 2];
 		float lb = 0.299f * b[li] + 0.587f * b[li + 1] + 0.114f * b[li + 2];
 		snprintf(line, sizeof line, "changed %.1f%%, luma at the light %.3f -> %.3f, mean %.3f -> %.3f",
@@ -291,6 +302,40 @@ int main(void) {
 		int n3 = m5_content_aware_fill(&s);
 		snprintf(line, sizeof line, "no selection -> %d px, status: %s", n3, s.status);
 		ok(n3 == 0 && strstr(s.status, "selection"), "Content-Aware Fill asks for a selection", line);
+	}
+
+	/* Content-Aware Fill copies texture: on vertical stripes the filled square carries stripes
+	 * (a membrane would leave it flat) and none of the removed red. */
+	fresh(&s, "m45_caf_texture");
+	{
+		Layer *l = doc_layer_mut(s.doc, s.doc->active);
+		float *buf = xmalloc(PW * PH * 4 * sizeof(float));
+		for (int y = 0; y < PH; y++)
+			for (int x = 0; x < PW; x++) {
+				size_t i = ((size_t)y * PW + x) * 4;
+				float v = (x / 3) % 2 ? 0.8f : 0.2f;
+				bool blob = (x - 80) * (x - 80) + (y - 60) * (y - 60) < 100;
+				buf[i] = blob ? 0.9f : v; buf[i + 1] = blob ? 0.05f : v; buf[i + 2] = blob ? 0.05f : v; buf[i + 3] = 1.0f;
+			}
+		surface_write_rgba_region(&l->pixels, rect_make(0, 0, PW, PH), buf);
+		session_invalidate_layer(&s, l);
+		sel_rect(s.doc, rect_make(68, 48, 92, 72), SEL_NEW);
+		double t0 = now_ms();
+		int n = m5_content_aware_fill(&s);
+		double ms = now_ms() - t0;
+		float *b; read_layer(&s, &b);
+		double edge = 0, edge_ref = 0, red = 0;
+		for (int y = 48; y < 72; y++)
+			for (int x = 68; x < 91; x++) {
+				size_t i = ((size_t)y * PW + x) * 4;
+				edge += fabsf(b[i + 4 + 1] - b[i + 1]);
+				edge_ref += fabsf(buf[i + 4 + 1 - (size_t)40 * 4] - buf[i + 1 - (size_t)40 * 4]);
+				red += b[i] - b[i + 1];
+			}
+		snprintf(line, sizeof line, "%d px in %.0f ms, stripe edges %.1f (surroundings %.1f), red excess %.2f",
+			n, ms, edge, edge_ref, red / (24.0 * 24.0));
+		ok(n > 0 && edge > 0.6 * edge_ref && red / (24.0 * 24.0) < 0.02, "Content-Aware Fill copies the surrounding texture", line);
+		xfree(buf); xfree(b);
 	}
 
 	/* Every row must really have a dialog and the full-buffer rule, or the menu is a stub. */

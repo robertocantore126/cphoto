@@ -10,6 +10,7 @@
 #include "app.h"
 #include "app_type.h"
 #include "gui_dialog.h"
+#include "gui_blur_pins.h"
 #include <stdio.h>
 
 /* ---------------- overlays ---------------- */
@@ -29,8 +30,13 @@ static bool flyout_at(App *a, int x, int y) { (void)a; return gui_tools_flyout_a
 static bool search_open(App *a) { return app_search_is_open(a); }
 static bool search_at(App *a, int x, int y) { return app_search_at(a, x, y); }
 
+/* Blur Gallery's pins: while its dialog is open they own the canvas (gui_blur_pins.c) */
+static bool blur_pins_open(App *a) { return a->dialog == DLG_FILTER && gui_blur_pins_kind((FilterKind)a->filter); }
+static bool blur_pins_at(App *a, int x, int y) { return rect_contains(a->canvas_r, x, y); }
+
 /* Order is only for naming: the first one open (or under the point) is the one reported. */
 static const Overlay OVERLAYS[] = {
+	{ "blurPins", blur_pins_open,       blur_pins_at,        true },
 	{ "dialog",  dialog_open,           NULL,                true },
 	{ "popup",   popup_open,            NULL,                true },  /* dropdowns, context menus */
 	{ "menu",    menu_open,             NULL,                true },  /* the menu bar's menus */

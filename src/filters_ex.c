@@ -156,6 +156,29 @@ int filter_ex_halo(const FilterExParams *p) {
 	}
 }
 
+/* One pin / path in the middle of the layer, as Photoshop opens each Blur Gallery mode. */
+/* PhotoCraft engine-core filters_ext.rs: one pin / path from the flat defaults, blur 15 */
+static void blur_gallery_defaults(FilterKind k, FilterExParams *p) {
+	memset(p->m45, 0, sizeof p->m45);
+	memset(p->kernel, 0, sizeof p->kernel);
+	p->i45[0] = 1;
+	if (k == FILTER_FIELD_BLUR) { p->kernel[0] = 0.5f; p->kernel[1] = 0.5f; p->kernel[2] = 15.0f; }
+	else if (k == FILTER_IRIS_BLUR) {
+		const float m[8] = { 15.0f, 0.5f, 0.5f, 0.35f, 0.25f, 0.0f, 0.5f, 0.0f };
+		memcpy(p->m45, m, sizeof m);
+	} else if (k == FILTER_TILT_SHIFT) {
+		const float m[8] = { 15.0f, 0.5f, 0.5f, 0.1f, 0.15f, 0.0f, 0.0f, 0.0f };
+		memcpy(p->m45, m, sizeof m);
+	} else if (k == FILTER_SPIN_BLUR) {
+		const float pin[6] = { 0.5f, 0.5f, 0.3f, 0.3f, 0.0f, 15.0f };
+		memcpy(p->kernel, pin, sizeof pin);
+	} else {   /* Path */
+		const float pts[4] = { 0.2f, 0.5f, 0.8f, 0.5f };
+		memcpy(p->kernel, pts, sizeof pts);
+		p->i45[0] = 2; p->m45[0] = 50.0f; p->m45[1] = 0.0f;
+	}
+}
+
 void filter_ex_defaults(FilterKind k, FilterExParams *p) {
 	memset(p, 0, sizeof *p);
 	p->base.kind = k;
@@ -202,21 +225,17 @@ void filter_ex_defaults(FilterKind k, FilterExParams *p) {
 	case FILTER_WIND: p->base.amount = 50.0f; p->mode = 0; break; /* From the Right */
 	case FILTER_HSB_HSL: p->mode = 0; break;                    /* HSL */
 	case FILTER_OIL_PAINT: /* stylization, cleanliness, scale, bristle, angle, shine */
-		p->base.amount = 4.0f; p->base.threshold = 25.0f; p->cell = 1.0f; p->i45[0] = 3;
-		p->angle = 45.0f; p->m45[0] = 15.0f; break;
-	case FILTER_DIFFUSE: p->i45[0] = 0; p->base.radius = 4.0f; p->angle = 0.0f; break;
-	case FILTER_EXTRUDE: p->cell = 20.0f; p->i45[0] = 0; p->i45[1] = 20; p->i45[2] = 1; p->i45[3] = 1; break;
-	case FILTER_TILES: p->cell = 10.0f; p->i45[0] = 10; p->i45[1] = 0; p->i45[2] = 1; break;
-	case FILTER_TRACE_CONTOUR: p->i45[0] = 128; p->i45[1] = 2; p->i45[2] = 2; break;
-	case FILTER_FIELD_BLUR: case FILTER_PATH_BLUR: case FILTER_SPIN_BLUR:
-		p->m45[0] = 20.0f; p->m45[1] = 0.5f; p->m45[2] = 0.5f; p->m45[3] = 0.25f; p->m45[6] = 0.5f;
-		p->m45[5] = 0.0f; break;
-	case FILTER_IRIS_BLUR: case FILTER_TILT_SHIFT:
-		p->m45[0] = 20.0f; p->m45[1] = 0.5f; p->m45[2] = 0.5f; p->m45[3] = 0.18f; p->m45[4] = 0.15f;
-		p->m45[5] = 0.0f; p->m45[6] = 0.5f; break;
+		p->base.amount = 4.0f; p->base.threshold = 5.0f; p->cell = 1.0f; p->m45[1] = 5.0f; p->i45[1] = 1;
+		p->angle = -60.0f; p->m45[0] = 1.0f; break; /* PhotoCraft's defaults */
+	case FILTER_DIFFUSE: p->i45[0] = DIFFUSE_NORMAL; break;
+	case FILTER_EXTRUDE: p->i45[0] = EXTRUDE_BLOCKS; p->cell = 30.0f; p->i45[1] = 30; p->m45[0] = 0.0f; /* random */
+		p->i45[2] = 0; p->i45[3] = 0; break;
+	case FILTER_TILES: p->cell = 10.0f; p->i45[0] = 10; p->i45[1] = TILES_FILL_BACKGROUND; break;
+	case FILTER_TRACE_CONTOUR: p->i45[0] = 128; p->i45[1] = 0; break; /* Edge: Lower */
+	case FILTER_FIELD_BLUR: case FILTER_IRIS_BLUR: case FILTER_TILT_SHIFT: case FILTER_PATH_BLUR: case FILTER_SPIN_BLUR:
+		blur_gallery_defaults(k, p); break;
 	case FILTER_LIGHTING_EFFECTS:
-		p->i45[0] = 0; p->fg[0] = 1.0f; p->fg[1] = 0.95f; p->fg[2] = 0.82f; p->fg[3] = 1.0f;
-		p->m45[3] = 100.0f; p->m45[4] = 0.35f; p->m45[5] = 0.3f; p->m45[6] = 0.6f; p->m45[7] = 20.0f; break;
+		lighting_defaults(p); break;
 	case FILTER_VKEI: /* Strength, Pale Skin, Reds, Contrast, Glow, Grain; mint tint */
 		p->base.amount = 100.0f; p->wl_min = 100.0f; p->wl_max = 100.0f; p->amp_min = 60.0f; p->amp_max = 35.0f;
 		p->base.radius = 8.0f; p->noise = 25.0f; p->mode = 0; break;
@@ -694,28 +713,26 @@ void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int b
 		filter_hsb_hsl_rgba(f->in, f->out, f->w, f->h, p->mode == 0); break;
 	case FILTER_OIL_PAINT:
 		filter_oil_paint_rgba(f->in, f->out, f->w, f->h, p->base.amount, p->base.threshold, p->cell,
-			(float)p->i45[0], p->angle, p->m45[0]);
+			p->m45[1], p->i45[1] != 0, p->angle, p->m45[0]);
 		break;
 	case FILTER_DIFFUSE:
-		filter_diffuse_rgba(f->in, f->out, f->w, f->h, p->i45[0], p->base.radius, p->angle); break;
+		filter_diffuse_rgba(f->in, f->out, f->w, f->h, p->i45[0]); break;
 	case FILTER_EXTRUDE:
-		filter_extrude_rgba(f->in, f->out, f->w, f->h, p->cell, p->i45[0], p->i45[1],
-			p->i45[2] != 0, p->i45[3] != 0); break;
+		filter_extrude_rgba(f->in, f->out, f->w, f->h, p->i45[0], (float)p->cell, (float)p->i45[1],
+			p->m45[0] != 0.0f, p->i45[2] != 0, p->i45[3] != 0); break;
 	case FILTER_TILES:
-		filter_tiles_rgba(f->in, f->out, f->w, f->h, p->cell, p->i45[0], p->i45[1], p->i45[2] != 0,
-			p->fg, p->bg); break;
+		filter_tiles_rgba(f->in, f->out, f->w, f->h, (int)lround(p->cell), (float)p->i45[0], p->i45[1], p->fg, p->bg); break;
 	case FILTER_TRACE_CONTOUR:
-		filter_trace_contour_rgba(f->in, f->out, f->w, f->h, p->i45[0], p->i45[1], p->i45[2]); break;
+		filter_trace_contour_rgba(f->in, f->out, f->w, f->h, p->i45[0], p->i45[1] != 0); break;
 	case FILTER_FIELD_BLUR: case FILTER_IRIS_BLUR: case FILTER_TILT_SHIFT: case FILTER_PATH_BLUR: case FILTER_SPIN_BLUR: {
 		int gk = p->base.kind == FILTER_FIELD_BLUR ? 0 : p->base.kind == FILTER_IRIS_BLUR ? 1 :
 			p->base.kind == FILTER_TILT_SHIFT ? 2 : p->base.kind == FILTER_PATH_BLUR ? 3 : 4;
-		filter_blur_gallery_rgba(f->in, f->out, f->w, f->h, gk, p->m45[0], p->m45[1], p->m45[2],
-			p->m45[3], p->m45[4], p->m45[5], p->m45[6]);
+		filter_blur_gallery_rgba(f->in, f->out, f->w, f->h, gk, p->m45, p->i45[0], p->kernel);
 		break;
 	}
 	case FILTER_LIGHTING_EFFECTS:
-		filter_lighting_effects_rgba(f->in, f->out, f->w, f->h, p->i45[0], p->fg, p->m45[3],
-			p->m45[4], p->m45[5], p->m45[6], p->m45[7]); break;
+		{ LightingSpec ls; lighting_spec_from_params(p, &ls); filter_lighting_effects_rgba(f->in, f->out, f->w, f->h, &ls); }
+		break;
 	default: filter_distort_apply(p, f, bw, bh, bx0, by0); break;
 	}
 }

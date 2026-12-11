@@ -39,7 +39,7 @@ static int layer_of(const char *module) {
 		{ "base", 0, true }, { "job", 0, true }, { "color", 0, true }, { "cms", 0, true }, { "raster", 0, true }, { "raster_", 0, false }, { "spill", 0, true }, { "lz4", 0, true }, { "trace", 0, true }, { "alloc", 0, true }, { "adjust", 0, true }, { "adjust_", 0, false },
 		{ "plat", 0, true }, /* plat.h is the interface the engine may use; plat_*.c implement it in L6 */
 		{ "doc", 1, true }, { "doc_", 1, false },
-		{ "paint", 2, true }, { "paint_", 2, false }, { "ops", 2, true }, { "ops_", 2, false }, { "filters", 2, true }, { "filters_", 2, false },
+		{ "paint", 2, true }, { "paint_", 2, false }, { "ops", 2, true }, { "ops_", 2, false }, { "filters", 2, true }, { "filters_", 2, false }, { "inpaint", 2, true }, { "inpaint_", 2, false },
 		{ "compose", 3, true }, { "compose_", 3, false },
 		{ "io", 4, true }, { "io_", 4, false }, { "psd", 4, true }, { "psd_", 4, false },
 		{ "engine", 5, true }, { "engine_", 5, false }, { "bench", 5, true },

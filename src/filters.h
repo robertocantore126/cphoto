@@ -93,10 +93,26 @@ typedef struct {
 	float fg[4], bg[4];
 	const float *map_rgba;
 	int map_w, map_h;
-	/* M4.2-M4.4 (filters_m45.c): the sliders that have no home among the older fields. */
+	/* M4.2-M4.4 (filters_oil/stylize/blur_gallery/lighting.c): the sliders that have no home among
+	 * the older fields. */
 	float m45[8];
 	int i45[4];
 } FilterExParams;
+
+/* filters_lighting.c (PhotoCraft render.rs lighting): one light; positions are fractions of the
+ * layer, z and radius of its shorter side, angles in degrees, the rest -100..100 (height 0..100). */
+enum { LIGHT_SPOT, LIGHT_POINT, LIGHT_INFINITE };
+enum { LIGHT_TEX_NONE, LIGHT_TEX_RED, LIGHT_TEX_GREEN, LIGHT_TEX_BLUE, LIGHT_TEX_ALPHA, LIGHT_TEX_LUMINANCE };
+typedef struct {
+	int kind, texture;
+	bool white_is_high;
+	float x, y, z, target_x, target_y, angle, elevation, intensity, cone, hotspot, radius;
+	float color[3];
+	float gloss, metallic, exposure, ambience, height;
+} LightingSpec;
+void filter_lighting_effects_rgba(const float *in, float *out, int w, int h, const LightingSpec *sp);
+void lighting_spec_from_params(const FilterExParams *p, LightingSpec *s);
+void lighting_defaults(FilterExParams *p);
 
 const char *filter_ex_name(FilterKind k);
 int filter_ex_halo(const FilterExParams *p);
@@ -109,20 +125,35 @@ void filter_vkei_apply(const FilterExParams *p, const FilterPass *f);
 int filter_vkei_halo(const FilterExParams *p);
 void filter_set_par_override(int mode); /* H2 test hook: -1=env, 0=serial, 1=parallel */
 
-/* M4.2-M4.4 + M5 (filters_m45.c). Every one changes the pixels. */
-void filter_oil_paint_rgba(const float *in, float *out, int w, int h, float stylization,
-	float cleanliness, float scale, float bristle, float angle_deg, float shine);
-void filter_diffuse_rgba(const float *in, float *out, int w, int h, int mode, float radius, float angle_deg);
-void filter_extrude_rgba(const float *in, float *out, int w, int h, float size, int type, int depth,
-	bool solid, bool mask);
-void filter_tiles_rgba(const float *in, float *out, int w, int h, float size, int max_offset,
-	int fill_mode, bool fill_blank, const float fg[4], const float bg[4]);
-void filter_trace_contour_rgba(const float *in, float *out, int w, int h, int level, int lower, int upper);
-void filter_blur_gallery_rgba(const float *in, float *out, int w, int h, int kind, float amount,
-	float cx, float cy, float rx, float ry, float angle_deg, float feather);
-void filter_lighting_effects_rgba(const float *in, float *out, int w, int h, int kind,
-	const float rgb[3], float intensity, float cx, float cy, float radius, float ambient);
-int filter_inpaint_mask(const float *in, float *out, int w, int h, const uint8_t *mask, int sweeps);
+/* M4.2-M4.4, ported from PhotoCraft. Content-Aware Fill (M5) is inpaint.h. */
+/* filters_stylize.c (PhotoCraft stylize2.rs): Diffuse, Extrude, Tiles, Trace Contour */
+enum { DIFFUSE_NORMAL, DIFFUSE_DARKEN, DIFFUSE_LIGHTEN, DIFFUSE_ANISOTROPIC };
+enum { EXTRUDE_BLOCKS, EXTRUDE_PYRAMIDS };
+enum { TILES_FILL_BACKGROUND, TILES_FILL_FOREGROUND, TILES_FILL_INVERSE, TILES_FILL_UNALTERED };
+void filter_diffuse_rgba(const float *in, float *out, int w, int h, int mode);
+void filter_extrude_rgba(const float *in, float *out, int w, int h, int kind, float size, float depth,
+	bool level_based, bool solid_front, bool mask_incomplete);
+void filter_tiles_rgba(const float *in, float *out, int w, int h, int count, float max_offset_pct, int fill,
+	const float fg[4], const float bg[4]);
+void filter_trace_contour_rgba(const float *in, float *out, int w, int h, int level, bool upper);
+/* filters_oil.c (PhotoCraft oil.rs): Photoshop's units, stylization / scale 0.1-10, cleanliness /
+ * bristle / shine 0-10, lighting angle in degrees */
+void filter_oil_paint_rgba(const float *in, float *out, int w, int h, float stylization, float cleanliness,
+	float scale, float bristle, bool lighting, float angle_deg, float shine);
+/* filters_blur_gallery.c (PhotoCraft gallery.rs). Positions are fractions of the layer (x of its
+ * width, y of its height), radii and focus of its shorter side, blur in px, angles in degrees.
+ *   Field:  count pins in pins[3k..]: x, y, blur
+ *   Iris:   m = blur, x, y, radius x, radius y, angle, feather (0..1), roundness (0..100)
+ *   Tilt:   m = blur, centre x, centre y, focus, transition, angle
+ *   Spin:   count pins in pins[6k..]: x, y, radius x, radius y, angle, blur angle
+ *   Path:   count points in pins[2k..]: x, y; m = speed (px), taper (0..100)
+ * FilterExParams keeps count in i45[0] and the pins in kernel[] (unused by these kinds). */
+enum { BLUR_GALLERY_FIELD, BLUR_GALLERY_IRIS, BLUR_GALLERY_TILT, BLUR_GALLERY_PATH, BLUR_GALLERY_SPIN };
+#define BLUR_FIELD_MAX_PINS 8
+#define BLUR_SPIN_MAX_PINS 4
+#define BLUR_PATH_MAX_POINTS 12
+void filter_blur_gallery_rgba(const float *in, float *out, int w, int h, int kind, const float m[8], int count,
+	const float pins[25]);
 
 /* M4 controls (gui_dlg_m45.c): draws this kind's parameter rows; false when it is not one of
  * them. The note says in one line when the operation is an approximation. */

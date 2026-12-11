@@ -116,6 +116,15 @@ typedef enum {
  * horizontal / vertical distortion. */
 void ops_warp_eval_preset(WarpKind kind, float bend, float h_dist, float v_dist, float u, float v, float *out_u, float *out_v);
 
+/* ops_warp_style.c: Warp Text's styles as one Bezier patch over a box (PhotoCraft geom/warp.rs
+ * StyleWarp). bend / distortions in -1..1. */
+typedef struct { double g[4][4][2]; double ox, oy, sw, sh; } StyleWarp;
+bool style_warp_init(StyleWarp *w, WarpKind style, double bend, double h_dist, double v_dist, bool vertical,
+	double x0, double y0, double x1, double y1);
+void style_warp_apply(const StyleWarp *w, double x, double y, double *ox, double *oy);
+bool style_warp_invert(const StyleWarp *w, double x, double y, double *sx, double *sy, double uv[3]); /* uv: warm start, NULL ok */
+void style_warp_bounds(const StyleWarp *w, double *x0, double *y0, double *x1, double *y1);
+
 /* dst must be uninitialised or freed. clip == NULL skips clipping. */
 void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp);
 void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip);

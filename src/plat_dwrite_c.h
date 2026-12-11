@@ -123,7 +123,8 @@ struct IDWTextFormat { const IDWTextFormatVtbl *lpVtbl; };
 	void *GetFontCollection2, *GetFontFamilyNameLength2, *GetFontFamilyName2, *GetFontWeight2, *GetFontStyle2; \
 	void *GetFontStretch2, *GetFontSize2, *GetUnderline, *GetStrikethrough, *GetDrawingEffect; \
 	void *GetInlineObject, *GetTypography, *GetLocaleNameLength2, *GetLocaleName2; \
-	void *Draw, *GetLineMetrics; \
+	HRESULT(STDMETHODCALLTYPE *Draw)(IDWTextLayout *, void *, void *, FLOAT, FLOAT); \
+	void *GetLineMetrics; \
 	HRESULT(STDMETHODCALLTYPE *GetMetrics)(IDWTextLayout *, DW_TEXT_METRICS *); \
 	HRESULT(STDMETHODCALLTYPE *GetOverhangMetrics)(IDWTextLayout *, DW_OVERHANG_METRICS *); \
 	void *GetClusterMetrics, *DetermineMinWidth; \
