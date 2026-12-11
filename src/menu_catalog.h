@@ -17,5 +17,8 @@ extern const int MENU_CATALOG_3_N;
 /* The table for part `part` (0-based), with its entry count. */
 const MenuEntry *menu_catalog_part(int part, int *count);
 int menu_catalog_parts(void);
+/* Every entry with an id, as the LLM contract gate takes the menu (llm.h); built once. */
+#include "llm.h"
+const LlmMenuItem *menu_catalog_llm_items(int *count);
 
 #endif

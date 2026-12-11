@@ -2,6 +2,7 @@
 /* cphoto: Win32 entry point. Owns the window, turns mouse/pen/keyboard messages into
  * app calls, and provides the platform services (file dialogs, messages) the engine asks for. */
 #include "app.h"
+#include "app_llm.h"
 #include "app_replay.h"
 #include "bench.h"
 #include "io.h"
@@ -488,6 +489,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		DragFinish((HDROP)wp);
 		return 0;
 	}
+	case WM_APP_LLM_REQ:
+		app_llm_handle_msg(a, hwnd);
+		return 0;
 	case WM_CLOSE:
 		if (app_wants_close(a)) DestroyWindow(hwnd);
 		return 0;
@@ -609,6 +613,16 @@ static void start_scratch(void) {
 }
 
 /* The window's flags and the document named on the command line; returns the opened path. */
+/* The live LLM pipe is off unless asked for (--llm-pipe or CPHOTO_LLM_PIPE=1): while it is on,
+ * any process of this user can drive the editor. */
+static bool llm_pipe_wanted(int argc, wchar_t **argv) {
+	wchar_t env[8] = L"";
+	if (GetEnvironmentVariableW(L"CPHOTO_LLM_PIPE", env, 8) > 0 && env[0] == L'1') return true;
+	for (int i = 1; argv && i < argc; i++)
+		if (!wcscmp(argv[i], L"--llm-pipe")) return true;
+	return false;
+}
+
 static const wchar_t *open_args(int argc, wchar_t **argv) {
 	const wchar_t *opened_doc = NULL;
 	for (int i = 1; argv && i < argc; i++) {
@@ -616,7 +630,7 @@ static const wchar_t *open_args(int argc, wchar_t **argv) {
 		if (!wcscmp(argv[i], L"--verify-canvas")) { g_app.verify_canvas = true; continue; }
 		if (!wcscmp(argv[i], L"--record") || !wcscmp(argv[i], L"--replay") || !wcscmp(argv[i], L"--replay-check") ||
 			!wcscmp(argv[i], L"--trace-out") || !wcscmp(argv[i], L"--scratch") || !wcscmp(argv[i], L"--tile-budget-mb")) { i++; continue; }
-		if (!wcscmp(argv[i], L"--update-expected")) continue;
+		if (!wcscmp(argv[i], L"--update-expected") || !wcscmp(argv[i], L"--llm-pipe")) continue;
 		/* --untitled <file>: Image > Duplicate's copy opens with no path, unsaved */
 		bool untitled = !wcscmp(argv[i], L"--untitled") && i + 1 < argc;
 		if (untitled) i++;
@@ -652,6 +666,16 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 				LocalFree(argv);
 				return rc;
 			}
+			if (wcscmp(argv[i], L"--mcp") == 0) {
+				int rc = app_llm_run_cli(argc, argv, i + 1);
+				LocalFree(argv);
+				return rc;
+			}
+			if (wcscmp(argv[i], L"--llm-selftest") == 0) {
+				int rc = app_llm_selftest_cli(argc, argv, i + 1);
+				LocalFree(argv);
+				return rc;
+			}
 		}
 	}
 
@@ -678,6 +702,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	const wchar_t *rec_path = NULL, *rep_path = NULL, *trace_out = L"traces\\replay.json";
 	bool rep_check = false, rep_update = false;
 	int win_w = 1600, win_h = 1000;
+	bool llm_pipe = llm_pipe_wanted(argc, argv);
 	for (int i = 1; argv && i < argc; i++) {
 		if (!wcscmp(argv[i], L"--record") && i + 1 < argc) rec_path = argv[++i];
 		else if (!wcscmp(argv[i], L"--replay") && i + 1 < argc) rep_path = argv[++i];
@@ -726,12 +751,14 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	}
 	if (argv) LocalFree(argv);
 	InvalidateRect(g_hwnd, NULL, FALSE);
+	if (llm_pipe) app_llm_server_start(&g_app, g_hwnd, NULL);
 
 	MSG m;
 	while (GetMessageW(&m, NULL, 0, 0) > 0) {
 		TranslateMessage(&m);
 		DispatchMessageW(&m);
 	}
+	app_llm_server_stop();
 	app_replay_record_stop();
 	plat_ai_shutdown();
 	return 0;

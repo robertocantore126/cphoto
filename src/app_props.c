@@ -7,6 +7,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "gui_dialog.h"
+#include "adjust_params.h"
 #include "gui_dlg_gradient.h"
 #include "gui_grad_presets.h"
 #include "trace/trace.h"
@@ -21,83 +22,21 @@ typedef struct {
 	const char *suffix;
 } Row;
 
-#define MAX_ROWS 6
+#define MAX_ROWS 8
 
-/* The rows of kind a->kind; `sel` is the Levels channel or the Color Balance tone. Ranges and
- * labels are PhotoCraft's (engine adjust_params.rs, ui adjust_editors). */
+/* The slider rows of kind a->kind for sel (the Levels channel, Color Balance tone, Channel Mixer
+ * output, Hue/Saturation or Selective Color range), from adjust_params.c: the table the LLM
+ * interface validates against, so a slider and its range exist in one place. */
 static int rows_for(Adjust *a, int sel, Row *r) {
-	LevelsChannel *lv = &a->levels[iclamp(sel, 0, 3)];
-	float *bal = a->balance[iclamp(sel, 0, 2)];
-	static const char *BW[6] = { "Reds", "Yellows", "Greens", "Cyans", "Blues", "Magentas" };
+	const AdjustSpec *sp = adjust_spec(a->kind);
+	if (!sp) return 0;
+	if (a->kind == ADJ_CHANNEL_MIXER && a->mixer_mono) sel = 0; /* Monochrome mixes with the first row */
+	if (sp->nsels) sel = iclamp(sel, 0, sp->nsels - 1);
 	int n = 0;
-	switch (a->kind) {
-	case ADJ_EXPOSURE:
-		r[n++] = (Row){ "Exposure", &a->exposure, -20, 20, 1, 2, "" };
-		r[n++] = (Row){ "Offset", &a->exposure_offset, -0.5f, 0.5f, 1, 4, "" };
-		r[n++] = (Row){ "Gamma Correction", &a->exposure_gamma, 0.01f, 9.99f, 1, 2, "" };
-		break;
-	case ADJ_VIBRANCE:
-		r[n++] = (Row){ "Vibrance", &a->vibrance, -100, 100, 1, 0, "" };
-		r[n++] = (Row){ "Saturation", &a->vibrance_saturation, -100, 100, 1, 0, "" };
-		break;
-	case ADJ_COLOR_BALANCE:
-		r[n++] = (Row){ "Cyan / Red", &bal[0], -100, 100, 1, 0, "" };
-		r[n++] = (Row){ "Magenta / Green", &bal[1], -100, 100, 1, 0, "" };
-		r[n++] = (Row){ "Yellow / Blue", &bal[2], -100, 100, 1, 0, "" };
-		break;
-	case ADJ_BLACK_WHITE:
-		for (int i = 0; i < 6; i++) r[n++] = (Row){ BW[i], &a->bw[i], -200, 300, 1, 0, "%" };
-		break;
-	case ADJ_PHOTO_FILTER:
-		r[n++] = (Row){ "Density", &a->filter_density, 0, 100, 100, 0, "%" };
-		break;
-	case ADJ_CHANNEL_MIXER: {
-		float *m = a->mixer[a->mixer_mono ? 0 : iclamp(sel, 0, 2)];
-		r[n++] = (Row){ "Red", &m[0], -200, 200, 100, 0, "%" };
-		r[n++] = (Row){ "Green", &m[1], -200, 200, 100, 0, "%" };
-		r[n++] = (Row){ "Blue", &m[2], -200, 200, 100, 0, "%" };
-		r[n++] = (Row){ "Constant", &m[3], -200, 200, 100, 0, "%" };
-		break;
-	}
-	case ADJ_SELECTIVE_COLOR: {
-		float *m = a->sel[iclamp(sel, 0, 8)];
-		r[n++] = (Row){ "Cyan", &m[0], -100, 100, 1, 0, "%" };
-		r[n++] = (Row){ "Magenta", &m[1], -100, 100, 1, 0, "%" };
-		r[n++] = (Row){ "Yellow", &m[2], -100, 100, 1, 0, "%" };
-		r[n++] = (Row){ "Black", &m[3], -100, 100, 1, 0, "%" };
-		break;
-	}
-	case ADJ_POSTERIZE:
-		r[n++] = (Row){ "Levels", &a->posterize, 2, 255, 1, 0, "" };
-		break;
-	case ADJ_THRESHOLD:
-		r[n++] = (Row){ "Threshold Level", &a->threshold, 1, 255, 255, 0, "" };
-		break;
-	case ADJ_BRIGHTNESS_CONTRAST: /* Photoshop's modern ranges (adjust_editors/basic.rs) */
-		r[n++] = (Row){ "Brightness", &a->brightness, -150, 150, 1, 0, "" };
-		r[n++] = (Row){ "Contrast", &a->contrast, -50, 100, 1, 0, "" };
-		break;
-	case ADJ_LEVELS:
-		r[n++] = (Row){ "Input Black", &lv->in_black, 0, 253, 255, 0, "" };
-		r[n++] = (Row){ "Gamma", &lv->gamma, 0.1f, 9.99f, 1, 2, "" };
-		r[n++] = (Row){ "Input White", &lv->in_white, 2, 255, 255, 0, "" };
-		r[n++] = (Row){ "Output Black", &lv->out_black, 0, 255, 255, 0, "" };
-		r[n++] = (Row){ "Output White", &lv->out_white, 0, 255, 255, 0, "" };
-		break;
-	case ADJ_HUE_SATURATION:
-		if (sel > 0) { /* one colour range's own three sliders */
-			HueRangePara *hr = &a->hs_range[iclamp(sel - 1, 0, 5)];
-			r[n++] = (Row){ "Hue", &hr->hue, -180, 180, 1, 0, "\xC2\xB0" };
-			r[n++] = (Row){ "Saturation", &hr->saturation, -100, 100, 1, 0, "" };
-			r[n++] = (Row){ "Lightness", &hr->lightness, -100, 100, 1, 0, "" };
-			break;
-		}
-		/* Colorize paints a hue from 0 to 360 instead of shifting it */
-		r[n++] = (Row){ "Hue", &a->hue, a->hs_colorize ? 0.0f : -180.0f, a->hs_colorize ? 360.0f : 180.0f, 1, 0, "\xC2\xB0" };
-		r[n++] = (Row){ "Saturation", &a->saturation, a->hs_colorize ? 0.0f : -100.0f, 100, 1, 0, "" };
-		r[n++] = (Row){ "Lightness", &a->lightness, -100, 100, 1, 0, "" };
-		break;
-	default: break;
+	for (int i = 0; i < sp->nrows && n < MAX_ROWS; i++) {
+		const AdjustParamDesc *d = &sp->rows[i];
+		if (d->widget != APW_NUMBER || d->custom_ui || !adjust_param_has_sel(d, sel) || !adjust_param_active(a, d)) continue;
+		r[n++] = (Row){ d->label, adjust_param_ptr(a, d, sel), d->lo, d->hi, d->mul != 0.0f ? d->mul : 1.0f, d->dec, d->suffix ? d->suffix : "" };
 	}
 	return n;
 }

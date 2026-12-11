@@ -155,9 +155,7 @@ enum { BLUR_GALLERY_FIELD, BLUR_GALLERY_IRIS, BLUR_GALLERY_TILT, BLUR_GALLERY_PA
 void filter_blur_gallery_rgba(const float *in, float *out, int w, int h, int kind, const float m[8], int count,
 	const float pins[25]);
 
-/* M4 controls (gui_dlg_m45.c): draws this kind's parameter rows; false when it is not one of
- * them. The note says in one line when the operation is an approximation. */
-bool gui_m45_controls(void *app, Rect c, int *y, FilterExParams *p);
+/* gui_dlg_m45.c: one line the filter dialog shows when the operation is an approximation. */
 const char *gui_m45_note(FilterKind k);
 
 /* G3: runs a neighbourhood filter on the GPU (plat_gpu_filter, CPHOTO_GPU_FILTERS) over the whole

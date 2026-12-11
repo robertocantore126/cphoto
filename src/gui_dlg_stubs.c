@@ -4,6 +4,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "gui_dialog.h"
 #include "gui_dlg_stubs.h"
+#include "llm.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -11,14 +12,20 @@
 
 void gui_dlg_fill_ok(App *a, const FillParams *p) {
 	if (!a || !p) return;
-	engine_fill_advanced(&a->s, p->kind, p->color, fclamp(p->opacity / 100.0f, 0.0f, 1.0f),
-		(BlendMode)p->mode, p->preserve, fmax2(p->scale / 100.0f, 0.05f), p->angle);
+	LlmFillSettings ls = { p->kind, { p->color[0], p->color[1], p->color[2], p->color[3] },
+		fclamp(p->opacity / 100.0f, 0.0f, 1.0f), (BlendMode)p->mode, p->preserve,
+		fmax2(p->scale / 100.0f, 0.05f), p->angle };
+	char err[128] = "";
+	if (!llm_apply_fill(&a->s, &ls, err, sizeof err) && !a->s.status[0]) snprintf(a->s.status, sizeof a->s.status, "%s", err);
 }
 
 void gui_dlg_stroke_ok(App *a, const StrokeParams *p) {
 	if (!a || !p) return;
-	engine_stroke_selection(&a->s, fmax2(p->width, 1.0f), p->position, p->color,
-		fclamp(p->opacity / 100.0f, 0.0f, 1.0f), (BlendMode)p->mode, false);
+	LlmStrokeSettings ls = { fmax2(p->width, 1.0f), p->position,
+		{ p->color[0], p->color[1], p->color[2], p->color[3] },
+		fclamp(p->opacity / 100.0f, 0.0f, 1.0f), (BlendMode)p->mode, false };
+	char err[128] = "";
+	if (!llm_apply_stroke(&a->s, &ls, err, sizeof err) && !a->s.status[0]) snprintf(a->s.status, sizeof a->s.status, "%s", err);
 }
 
 void gui_dlg_feather_ok(App *a, const FeatherParams *p) {

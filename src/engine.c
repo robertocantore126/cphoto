@@ -246,10 +246,25 @@ static void history_push_impl(Session *s, const char *label) {
 	s->edit_serial++;
 }
 
+void history_group_begin(Session *s) {
+	if (s->hist_group_depth++ == 0) s->hist_group_step = -1;
+}
+
+void history_group_end(Session *s, const char *label) {
+	if (s->hist_group_depth <= 0) return;
+	if (--s->hist_group_depth == 0 && label && s->hist_group_step >= 0 && s->hist_group_step < s->nhist)
+		snprintf(s->hist[s->hist_group_step].label, sizeof s->hist[0].label, "%s", label);
+}
+
 void history_push(Session *s, const char *label) {
+	if (s->hist_group_depth > 0 && s->hist_group_step >= 0 && s->hist_group_step == s->hist_pos && s->hist_pos == s->nhist - 1) {
+		history_amend(s); /* a later push of the same group: the group's one step takes it */
+		return;
+	}
 	PC_ZONE_BEGIN("history.push", CAT_CPU);
 	PC_ZONE_NOTE("%s (state %d)", label ? label : "", s->nhist);
 	history_push_impl(s, label);
+	if (s->hist_group_depth > 0 && s->hist_group_step < 0) s->hist_group_step = s->hist_pos;
 	PC_COUNT(C_HISTORY_PUSH, 1);
 	PC_ZONE_END();
 }
@@ -1410,12 +1425,18 @@ void layer_toggle_mask(Session *s) {
 
 /* An adjustment layer edits the stack below it: no pixels, so the whole canvas can change. */
 void layer_new_adjustment(Session *s, AdjustKind kind) {
+	Adjust a = adjust_default(kind);
+	layer_new_adjustment_with(s, &a);
+}
+
+/* A new adjustment layer holding a above the active layer, as one history step. */
+void layer_new_adjustment_with(Session *s, const Adjust *a) {
 	Document *d = s->doc;
-	if (!d || kind == ADJ_NONE) return;
+	if (!d || !a || a->kind == ADJ_NONE) return;
 	Layer l;
-	layer_init(&l, d, adjust_name(kind));
+	layer_init(&l, d, adjust_name(a->kind));
 	l.kind = LAYER_ADJUSTMENT;
-	l.adjust = adjust_default(kind);
+	l.adjust = *a;
 	adj_lut_prepare(&l.adjust);
 	d->active = doc_insert_above_active(d, &l);
 	session_invalidate(s, doc_bounds(d));

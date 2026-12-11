@@ -17,6 +17,10 @@ void filter_camera_raw_rgba(const float *in, float *out, int w, int h, const Cam
 	float wb_r = 1.0f + p->temp * 0.003f, wb_b = 1.0f - p->temp * 0.003f;
 	float wb_g = 1.0f - p->tint * 0.002f;
 	float c_fac = 1.0f + p->contrast * 0.01f;
+	/* Whites and Blacks move the end points: +100 Whites clips the top quarter to white, -100
+	 * Blacks the bottom quarter to black, and the other way round they pull the ends in */
+	float wp = 1.0f - p->whites * 0.0025f, bp = -p->blacks * 0.0025f;
+	float ends = 1.0f / fmaxf(wp - bp, 1e-3f);
 	size_t n = (size_t)w * (size_t)h;
 	for (size_t i = 0; i < n; i++) {
 		float r = fclamp(in[i * 4 + 0] * exp_mul * wb_r, 0.0f, 1.0f);
@@ -27,9 +31,9 @@ void filter_camera_raw_rgba(const float *in, float *out, int w, int h, const Cam
 		float hi_w = fclamp((lum - 0.5f) * 2.0f, 0.0f, 1.0f);
 		float sh_w = fclamp((0.5f - lum) * 2.0f, 0.0f, 1.0f);
 		float adj = 1.0f + (p->highlights * 0.005f) * hi_w + (p->shadows * 0.005f) * sh_w;
-		r = fclamp((r * adj - 0.5f) * c_fac + 0.5f, 0.0f, 1.0f);
-		g = fclamp((g * adj - 0.5f) * c_fac + 0.5f, 0.0f, 1.0f);
-		b = fclamp((b * adj - 0.5f) * c_fac + 0.5f, 0.0f, 1.0f);
+		r = fclamp(((r * adj - bp) * ends - 0.5f) * c_fac + 0.5f, 0.0f, 1.0f);
+		g = fclamp(((g * adj - bp) * ends - 0.5f) * c_fac + 0.5f, 0.0f, 1.0f);
+		b = fclamp(((b * adj - bp) * ends - 0.5f) * c_fac + 0.5f, 0.0f, 1.0f);
 		/* Vibrance + Saturation */
 		float mx = fmaxf(r, fmaxf(g, b)), mn = fminf(r, fminf(g, b));
 		float sat = mx - mn;

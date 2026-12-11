@@ -382,20 +382,38 @@ static void c_auto_tone(Session *s) { apply_auto_levels(s, 0, "Auto Tone"); }
 static void c_auto_contrast(Session *s) { apply_auto_levels(s, 1, "Auto Contrast"); }
 static void c_auto_color(Session *s) { apply_auto_levels(s, 2, "Auto Color"); }
 
-static void apply_img_adj(Session *s, AdjustKind k, const char *label) {
-	if (!f1_can_edit(s)) return;
+/* Image > Adjustments: a's adjustment baked into the active pixel layer, inside the selection
+ * when there is one, as one history step. */
+bool engine_adjust_pixels(Session *s, const Adjust *a, const char *label, char *err, size_t cap) {
+	if (!f1_can_edit(s)) { if (err) snprintf(err, cap, "the active layer cannot be edited (locked, hidden or no document)"); return false; }
 	Layer *l = doc_active_mut(s->doc);
+	if (l->kind != LAYER_RASTER) { if (err) snprintf(err, cap, "image adjustments apply to a pixel layer; the active layer is not one (use layer.adjustment.* for an adjustment layer)"); return false; }
 	Rect b = rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(s->doc));
-	if (rect_is_empty(b)) return;
-	Adjust adj = adjust_default(k);
+	if (s->doc->has_selection) b = rect_isect(b, sel_bounds(s->doc));
+	if (rect_is_empty(b)) { if (err) snprintf(err, cap, "nothing to adjust: the layer is empty%s", s->doc->has_selection ? " inside the selection" : ""); return false; }
+	Adjust adj = *a;
+	adj_lut_prepare(&adj);
 	size_t np = (size_t)rect_w(b) * rect_h(b);
-	float *px = xmalloc(np * 4 * sizeof(float));
+	float *px = xmalloc_try(np * 4 * sizeof(float));
+	float *cov = s->doc->has_selection ? xmalloc_try(np * sizeof(float)) : NULL;
+	if (!px || (s->doc->has_selection && !cov)) {
+		xfree(px); xfree(cov);
+		if (err) snprintf(err, cap, "not enough memory to adjust an area this large");
+		return false;
+	}
 	surface_read_rgba_region(&l->pixels, b, px);
-	adjust_apply(px, (int)np, &adj, 1.0f, NULL, 8);
+	if (cov) surface_read_mask_region(&s->doc->selection, b, cov);
+	adjust_apply(px, (int)np, &adj, 1.0f, cov, 8);
 	surface_write_rgba_region(&l->pixels, b, px);
-	xfree(px);
+	xfree(px); xfree(cov);
 	session_invalidate_layer(s, l);
 	history_push(s, label);
+	return true;
+}
+
+static void apply_img_adj(Session *s, AdjustKind k, const char *label) {
+	Adjust adj = adjust_default(k);
+	engine_adjust_pixels(s, &adj, label, NULL, 0);
 }
 static void c_ia_bc(Session *s) { apply_img_adj(s, ADJ_BRIGHTNESS_CONTRAST, "Brightness/Contrast"); }
 static void c_ia_lvl(Session *s) { apply_img_adj(s, ADJ_LEVELS, "Levels"); }

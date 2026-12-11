@@ -156,7 +156,9 @@ bool m3_combine_shapes(Session *s, int op) {
 	}
 	if (op == 4)
 		for (int k = 0; k < n; k++)
-			if (!doc_layer_can(d, idx[k], LOCK_ACT_PAINT, false)) {
+			/* rewriting a shape's geometry: the locks a transform obeys (LOCK_ACT_PAINT is raster-only
+			 * and refused every shape layer, so the merge never ran) */
+			if (!doc_layer_can(d, idx[k], LOCK_ACT_TRANSFORM, false)) {
 				snprintf(s->status, sizeof s->status, "Merge Shape Components: a selected shape layer is locked");
 				return false;
 			}

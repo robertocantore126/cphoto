@@ -63,6 +63,8 @@ typedef struct Session {
 	Document *doc;          /* NULL: start screen */
 	HistState hist[HISTORY_STATES];
 	int nhist, hist_pos;
+	/* history_group_begin/end: every push inside a group after the first amends that first step */
+	int hist_group_depth, hist_group_step;
 	uint32_t edit_serial;   /* bumps on every history push and restore: cached views of layers check it */
 	struct TfChain *tf_chain; /* engine_transform.c: the layers before a run of committed transforms */
 	bool modified;
@@ -190,6 +192,10 @@ bool session_save_path(Session *s, const wchar_t *path);
 
 void history_push(Session *s, const char *label);
 void history_amend(Session *s); /* the newest step takes the document as it is now (one action, one step) */
+/* Everything pushed between begin and end becomes one history step (an LLM call is one undo).
+ * end relabels that step when label is not NULL; groups nest. */
+void history_group_begin(Session *s);
+void history_group_end(Session *s, const char *label);
 bool history_undo(Session *s);
 bool history_redo(Session *s);
 void history_jump(Session *s, int pos);
@@ -313,6 +319,8 @@ void layer_toggle_mask(Session *s);
 
 /* Adjustment layers (adjust.h): inserted above the active layer and edited live. */
 void layer_new_adjustment(Session *s, AdjustKind kind);
+void layer_new_adjustment_with(Session *s, const Adjust *a);
+bool engine_adjust_pixels(Session *s, const Adjust *a, const char *label, char *err, size_t err_cap);
 void layer_adjust_set(Session *s, int index, const Adjust *a, bool commit);
 void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGradient *grad, int pat_kind, float pat_scale, float pat_angle);
 void layer_fill_set(Session *s, int index, const Layer *src_fill, bool commit);

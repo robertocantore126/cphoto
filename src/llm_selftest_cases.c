@@ -1,0 +1,276 @@
+/* The cases of the LLM contract gate (llm_selftest.c). A new hand-written LLM operation or MCP
+ * tool fails the build until it has a case here: the fixture it runs on, settings that make it
+ * do something, and what it must do. EX_PIXELS needs no reason; any weaker expectation says
+ * why. Table-generated filters and adjustments need no case: their tables are the case. */
+#define PC_MEM_TAG MEM_MISC
+#include "llm_selftest.h"
+
+#define OP(id, fx, args, ex, why) { id, false, fx, args, ex, why }
+#define TOOL(id, fx, args, ex, why) { id, true, fx, args, ex, why }
+
+const StCase ST_CASES[] = {
+	/* ---- MCP tools ---- */
+	TOOL("doc_new", FX_NONE, "{\"width\":32,\"height\":24,\"background\":\"black\"}", EX_DOC, "creates a document"),
+	TOOL("doc_open", FX_NONE, "{\"path\":\"%TMP%/fx.png\"}", EX_DOC, "opens a document"),
+	TOOL("doc_save", FX_RASTER, "{\"path\":\"%TMP%/fx_save.png\"}", EX_OK, "writes a file; the document is unchanged"),
+	TOOL("doc_info", FX_RASTER, "{}", EX_OK, "reads"),
+	TOOL("layers_get", FX_RASTER, "{}", EX_OK, "reads"),
+	TOOL("layer_set", FX_RASTER, "{\"opacity\":40,\"blend\":\"multiply\",\"name\":\"renamed\",\"order\":0}", EX_PIXELS, NULL),
+	TOOL("commands_list", FX_RASTER, "{\"prefix\":\"filter.\",\"enabled_only\":true}", EX_OK, "reads"),
+	TOOL("command_run", FX_RASTER, "{\"id\":\"image.adjustments.invert\"}", EX_PIXELS, NULL),
+	TOOL("select_rect", FX_RASTER, "{\"x\":8,\"y\":8,\"w\":20,\"h\":30}", EX_SEL, "selects"),
+	TOOL("select_ellipse", FX_RASTER, "{\"x\":8,\"y\":8,\"w\":40,\"h\":30}", EX_SEL, "selects"),
+	TOOL("select_lasso", FX_RASTER, "{\"points\":[[5,5],[50,10],[30,50]]}", EX_SEL, "selects"),
+	TOOL("select_subject", FX_RASTER, "{}", EX_SEL, "selects"),
+	TOOL("select_object", FX_RASTER, "{\"box\":{\"x\":8,\"y\":8,\"w\":40,\"h\":40}}", EX_SEL, "selects"),
+	TOOL("paint_stroke", FX_RASTER, "{\"points\":[[6,6],[40,50,0.5],[58,20]],\"size\":9,\"color\":\"#00ff00\",\"opacity\":80}", EX_PIXELS, NULL),
+	TOOL("undo", FX_RASTER, "{}", EX_OK, "moves through history"),
+	TOOL("redo", FX_UNDONE, "{}", EX_OK, "moves through history"),
+	TOOL("history_get", FX_RASTER, "{}", EX_OK, "reads"),
+	TOOL("render", FX_RASTER, "{\"max_dim\":32,\"region\":{\"x\":0,\"y\":0,\"w\":32,\"h\":32}}", EX_OK, "reads"),
+	TOOL("ui_screenshot", FX_RASTER, "{\"max_dim\":256}", EX_FAIL, "the headless gate has no window"),
+
+	/* ---- image ---- */
+	OP("image.imageSize", FX_RASTER, "{\"width\":40,\"height\":30,\"method\":\"bilinear\"}", EX_PIXELS, NULL),
+	OP("image.canvasSize", FX_RASTER, "{\"width\":80,\"height\":70,\"anchor_x\":\"start\",\"extension\":\"black\"}", EX_PIXELS, NULL),
+	OP("image.rotation.arbitrary", FX_RASTER, "{\"angle\":30}", EX_PIXELS, NULL),
+	OP("image.trim", FX_RASTER, "{\"based_on\":\"top_left\"}", EX_PIXELS, NULL),
+	OP("image.adjustments.shadowsHighlights", FX_RASTER, "{\"shadow_amount\":80}", EX_PIXELS, NULL),
+	OP("image.adjustments.hdrToning", FX_RASTER, "{\"exposure\":1.5}", EX_PIXELS, NULL),
+	OP("image.adjustments.matchColor", FX_RASTER, "{\"luminance\":180,\"intensity\":40}", EX_PIXELS, NULL),
+	OP("image.adjustments.replaceColor", FX_RASTER, "{\"color\":\"#ff0000\",\"fuzziness\":120,\"hue\":120}", EX_PIXELS, NULL),
+
+	/* ---- edit ---- */
+	OP("edit.fill", FX_RASTER, "{\"contents\":\"color\",\"color\":[0,255,0],\"opacity\":60}", EX_PIXELS, NULL),
+	OP("edit.stroke", FX_SEL, "{\"width\":3,\"color\":\"#ff00ff\",\"position\":\"center\"}", EX_PIXELS, NULL),
+	OP("edit.fade", FX_FADE, "{\"opacity\":40}", EX_PIXELS, NULL),
+	OP("edit.contentAwareFill", FX_SEL, "{}", EX_PIXELS, NULL),
+	OP("edit.findAndReplaceText", FX_TEXT, "{\"find\":\"Hi\",\"replace\":\"Yo!\"}", EX_PIXELS, NULL),
+
+	/* ---- select ---- */
+	OP("select.modify.expand", FX_SEL, "{\"radius\":4}", EX_SEL, "changes the selection"),
+	OP("select.modify.contract", FX_SEL, "{\"radius\":4}", EX_SEL, "changes the selection"),
+	OP("select.modify.border", FX_SEL, "{\"width\":4}", EX_SEL, "changes the selection"),
+	OP("select.modify.smooth", FX_SEL, "{\"radius\":6}", EX_SEL, "changes the selection"),
+	OP("select.modify.feather", FX_SEL, "{\"radius\":4}", EX_SEL, "changes the selection"),
+	OP("select.colorRange", FX_RASTER, "{\"select\":\"reds\"}", EX_SEL, "changes the selection"),
+	OP("select.selectAndMask", FX_SEL, "{\"feather\":4,\"shift_edge\":30}", EX_SEL, "changes the selection"),
+
+	/* ---- layers ---- */
+	OP("layer.new.group", FX_RASTER, "{\"name\":\"G\",\"from_active\":true,\"opacity\":50}", EX_PIXELS, NULL),
+	OP("layer.newFillLayer.solidColor", FX_RASTER, "{\"color\":\"#336699\"}", EX_PIXELS, NULL),
+	OP("layer.newFillLayer.gradient", FX_RASTER, "{\"preset\":\"spectrum\",\"angle\":45}", EX_PIXELS, NULL),
+	OP("layer.newFillLayer.pattern", FX_RASTER, "{\"pattern\":\"checker\",\"scale\":200}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.globalLight", FX_FX, "{\"angle\":-60,\"altitude\":45}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.scaleEffects", FX_FX, "{\"scale\":300}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.dropShadow", FX_RASTER, "{\"distance\":6,\"size\":4}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.innerShadow", FX_RASTER, "{\"distance\":6,\"size\":4}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.outerGlow", FX_RASTER, "{\"size\":6}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.innerGlow", FX_RASTER, "{\"size\":6}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.colorOverlay", FX_RASTER, "{\"color\":\"#ff0000\"}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.gradientOverlay", FX_RASTER, "{}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.patternOverlay", FX_RASTER, "{}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.stroke", FX_RASTER, "{\"size\":3,\"color\":\"#000000\"}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.satin", FX_RASTER, "{\"size\":8,\"distance\":6}", EX_PIXELS, NULL),
+	OP("layer.layerStyle.bevelEmboss", FX_RASTER, "{\"size\":6}", EX_PIXELS, NULL),
+	OP("layer.lockLayers", FX_RASTER, "{\"all\":true}", EX_STEP, "locks are not in the composite"),
+	OP("layer.matting.defringe", FX_RASTER, "{\"width\":3}", EX_PIXELS, NULL),
+	OP("layer.matting.removeBlackMatte", FX_RASTER, "{}", EX_PIXELS, NULL),
+	OP("layer.matting.removeWhiteMatte", FX_RASTER, "{}", EX_PIXELS, NULL),
+	OP("layer.renameLayer", FX_RASTER, "{\"name\":\"Renamed\"}", EX_STEP, "a name is not in the composite"),
+	OP("layer.exportAs", FX_RASTER, "{\"path\":\"%TMP%/fx_layer.png\"}", EX_OK, "writes a file; the document is unchanged"),
+	OP("layer.combineShapes.unite", FX_SHAPES, "{}", EX_STEP, "the union of the two shapes covers the same pixels"),
+	OP("layer.combineShapes.subtractFrontShape", FX_SHAPES, "{}", EX_PIXELS, NULL),
+	OP("layer.combineShapes.intersectShapeAreas", FX_SHAPES, "{}", EX_PIXELS, NULL),
+	OP("layer.combineShapes.excludeOverlappingShapes", FX_SHAPES, "{}", EX_PIXELS, NULL),
+	OP("layer.combineShapes.mergeShapeComponents", FX_SHAPES, "{}", EX_STEP, "merging keeps the pixels the components cover"),
+	OP("layer.smartObjects.stackMode.none", FX_SMART, "{}", EX_STEP, "None is the stack mode a new Smart Object already has"),
+	OP("layer.smartObjects.stackMode.mean", FX_SMART, "{}", EX_PIXELS, NULL),
+	OP("layer.smartObjects.stackMode.median", FX_SMART, "{}", EX_PIXELS, NULL),
+	OP("layer.smartObjects.stackMode.minimum", FX_SMART, "{}", EX_PIXELS, NULL),
+	OP("layer.smartObjects.stackMode.maximum", FX_SMART, "{}", EX_PIXELS, NULL),
+	OP("layer.smartObjects.stackMode.range", FX_SMART, "{}", EX_PIXELS, NULL),
+	OP("layer.smartObjects.stackMode.summation", FX_SMART, "{}", EX_PIXELS, NULL),
+	OP("layer.smartObjects.stackMode.variance", FX_SMART, "{}", EX_PIXELS, NULL),
+	OP("layer.smartObjects.stackMode.standardDeviation", FX_SMART, "{}", EX_PIXELS, NULL),
+	OP("layer.smartObjects.stackMode.entropy", FX_SMART, "{}", EX_PIXELS, NULL),
+	OP("layer.smartObjects.stackMode.skewness", FX_SMART, "{}", EX_PIXELS, NULL),
+	OP("layer.smartObjects.stackMode.kurtosis", FX_SMART, "{}", EX_PIXELS, NULL),
+
+	/* ---- type and files ---- */
+	OP("type.warpText", FX_TEXT, "{\"style\":\"arc\",\"bend\":60}", EX_PIXELS, NULL),
+	OP("type.pasteLoremIpsum", FX_TEXT, "{}", EX_PIXELS, NULL),
+	OP("file.placeEmbedded", FX_RASTER, "{\"path\":\"%TMP%/fx.png\"}", EX_PIXELS, NULL),
+	OP("file.placeLinked", FX_RASTER, "{\"path\":\"%TMP%/fx.png\"}", EX_PIXELS, NULL),
+};
+const int ST_NCASES = (int)(sizeof ST_CASES / sizeof ST_CASES[0]);
+
+/* ---- parameters whose effect needs another setting first ---- */
+const StContext ST_CONTEXT[] = {
+	{ "image.adjustments.colorLookup", "strength", "\"preset\":\"Teal & Orange\"" },
+	{ "image.adjustments.colorLookup", "tetrahedral", "\"preset\":\"Teal & Orange\"" },
+	{ "image.adjustments.colorLookup", "dither", "\"preset\":\"Teal & Orange\"" },
+	{ "image.adjustments.colorBalance", "preserve_luminosity", "\"cyan_red\":100" },
+	{ "image.adjustments.blackWhite", "tint_color", "\"tint\":true" },
+	{ "image.adjustments.selectiveColor", "relative", "\"neutrals\":{\"cyan\":-60,\"black\":40}" },
+	{ "filter.blur.radialBlur", "quality", "\"amount\":100" },
+	{ "filter.blur.smartBlur", "quality", "\"radius\":24" },
+	{ "filter.other.custom", "scale", "\"kernel\":[0,0,0,0,0,0,0,0,0,0,0,0,99,0,0,0,0,0,0,0,0,0,0,0,0]" },
+	{ "filter.blurGallery.spinBlur", "angle", "\"radius_x\":0.6,\"radius_y\":0.15" },
+	{ "filter.render.lightingEffects", "angle", "\"texture\":\"Luminance\",\"texture_height\":80" },
+};
+const int ST_NCONTEXT = (int)(sizeof ST_CONTEXT / sizeof ST_CONTEXT[0]);
+
+/* ---- checks that cannot hold, and why ---- */
+const StExempt ST_EXEMPT[] = {
+	{ "filter.cameraRaw", "", "opens at zero on every slider, the untouched image, as Camera Raw does" },
+	{ "filter.lensCorrection", "", "opens with no correction, the untouched image" },
+	{ "filter.distort.displace", "stretch_to_fit", "acts on the displacement map, which the gate does not load" },
+	{ "filter.blurGallery.fieldBlur", "pin_x", "one Field Blur pin blurs the whole image evenly wherever it is" },
+	{ "filter.blurGallery.fieldBlur", "pin_y", "one Field Blur pin blurs the whole image evenly wherever it is" },
+	{ "filter.blurGallery.tiltShift", "center_x", "a horizontal tilt-shift band is the same wherever along it its centre sits" },
+	{ "image.adjustments.gradientMap", "dither", "dither moves values by less than the gate's one 8-bit step" },
+	{ "image.adjustments.colorLookup", "tetrahedral", "tetrahedral and trilinear lookups differ by less than one 8-bit step" },
+	{ "image.adjustments.colorLookup", "dither", "dither moves values by less than the gate's one 8-bit step" },
+};
+const int ST_NEXEMPT = (int)(sizeof ST_EXEMPT / sizeof ST_EXEMPT[0]);
+
+/* ---- dialogs ---- */
+const StDialogTool ST_DIALOG_TOOLS[] = {
+	{ "file.new", "doc_new" },
+	{ "file.open", "doc_open" },
+	{ "file.saveAs", "doc_save" },
+};
+const int ST_NDIALOG_TOOLS = (int)(sizeof ST_DIALOG_TOOLS / sizeof ST_DIALOG_TOOLS[0]);
+
+/* Menu dialogs an LLM cannot drive yet, as of the gate's first run (2026-12-11). The list only
+ * shrinks: a new dialog fails the build until it ships an operation (llm_ops*.c) or a tool. */
+const char *const ST_DIALOG_DEBT[] = {
+	/* file */
+	"file.openAs",
+	"file.openAsSmartObject",
+	"file.openExrParts",
+	"file.saveACopy",
+	"file.export.exportAs",
+	"file.export.exportPreferences",
+	"file.export.saveForWebLegacy",
+	"file.export.artboardsToFiles",
+	"file.export.artboardsToPdf",
+	"file.export.layersToFiles",
+	"file.export.layerCompsToFiles",
+	"file.export.colorLookupTables",
+	"file.export.dataSetsAsFiles",
+	"file.export.pathsToIllustrator",
+	"file.export.renderVideo",
+	"file.package",
+	"file.automate.batch",
+	"file.automate.createDroplet",
+	"file.automate.contactSheetII",
+	"file.automate.conditionalModeChange",
+	"file.automate.fitImage",
+	"file.automate.lensCorrection",
+	"file.automate.mergeToHdrPro",
+	"file.automate.photomerge",
+	"file.scripts.imageProcessor",
+	"file.scripts.scriptEventsManager",
+	"file.scripts.loadFilesIntoStack",
+	"file.scripts.statistics",
+	"file.scripts.browse",
+	"file.import.variableDataSets",
+	"file.import.videoFramesToLayers",
+	"file.import.notes",
+	"file.import.wiaSupport",
+	"file.fileInfo",
+	"file.print",
+	/* edit */
+	"edit.search",
+	"edit.checkSpelling",
+	"edit.autoAlignLayers",
+	"edit.autoBlendLayers",
+	"edit.defineBrushPreset",
+	"edit.definePattern",
+	"edit.defineCustomShape",
+	"edit.presets.presetManager",
+	"edit.presets.exportImportPresets",
+	"edit.colorSettings",
+	"edit.assignProfile",
+	"edit.convertToProfile",
+	"edit.keyboardShortcuts",
+	"edit.menus",
+	"edit.toolbar",
+	"edit.preferences.general",
+	"edit.preferences.integrations",
+	"edit.preferences.interface",
+	"edit.preferences.workspace",
+	"edit.preferences.tools",
+	"edit.preferences.historyLog",
+	"edit.preferences.fileHandling",
+	"edit.preferences.export",
+	"edit.preferences.performance",
+	"edit.preferences.scratchDisks",
+	"edit.preferences.cursors",
+	"edit.preferences.transparencyAndGamut",
+	"edit.preferences.unitsAndRulers",
+	"edit.preferences.guidesGridAndSlices",
+	"edit.preferences.plugIns",
+	"edit.preferences.type",
+	"edit.preferences.enhancedControls",
+	"edit.preferences.rawDefaults",
+	/* image */
+	"image.mode.colorTable",
+	"image.duplicate",
+	"image.applyImage",
+	"image.calculations",
+	"image.variables.define",
+	"image.variables.dataSets",
+	"image.applyDataSet",
+	"image.trap",
+	"image.analysis.setMeasurementScale",
+	"image.analysis.selectDataPoints",
+	"image.analysis.placeScaleMarker",
+	/* layer */
+	"layer.new.layer",
+	"layer.new.layerFromBackground",
+	"layer.new.groupFromLayers",
+	"layer.new.artboard",
+	"layer.new.artboardFromGroup",
+	"layer.new.artboardFromLayers",
+	"layer.duplicate",
+	"layer.layerStyle.blendingOptions",
+	"layer.smartFilter.blendingOptions",
+	"layer.newAdjustmentLayer.invert",
+	"layer.layerContentOptions",
+	"layer.smartObjects.relinkToFile",
+	"layer.smartObjects.replaceContents",
+	"layer.smartObjects.exportContents",
+	"layer.smartObjects.convertToLinked",
+	"layer.videoLayers.newVideoLayerFromFile",
+	"layer.videoLayers.replaceFootage",
+	"layer.videoLayers.interpretFootage",
+	"layer.matting.colorDecontaminate",
+	/* type */
+	"type.resolveMissingFonts",
+	/* select */
+	"select.focusArea",
+	"select.loadSelection",
+	"select.saveSelection",
+	/* filter */
+	"filter.filterGallery",
+	"filter.adaptiveWideAngle",
+	"filter.liquify",
+	"filter.vanishingPoint",
+	"filter.render.flame",
+	"filter.render.pictureFrame",
+	"filter.render.tree",
+	/* view */
+	"view.proofSetup.custom",
+	"view.pixelAspectRatio.custom",
+	"view.thirtyTwoBitPreviewOptions",
+	"view.show.showExtrasOptions",
+	"view.newGuide",
+	"view.newGuideLayout",
+	/* window */
+	"window.workspace.newWorkspace",
+	"window.workspace.deleteWorkspace",
+};
+const int ST_NDIALOG_DEBT = (int)(sizeof ST_DIALOG_DEBT / sizeof ST_DIALOG_DEBT[0]);

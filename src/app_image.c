@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "gui_dialog.h"
+#include "llm.h"
 #include <stdio.h>
 
 static struct {
@@ -110,8 +111,10 @@ static void draw_image_size_dialog(App *a) {
 	if (res < 0) { a->dialog = 0; }
 	else if (res > 0) {
 		a->dialog = 0;
-		session_image_size(&a->s, (int)lroundf(g_img.is_w), (int)lroundf(g_img.is_h),
-		                   g_img.is_dpi, g_img.is_resample, (ResampleMode)g_img.is_mode, g_img.is_scale_styles);
+		LlmImageSizeSettings p = { (int)lroundf(g_img.is_w), (int)lroundf(g_img.is_h),
+			g_img.is_dpi, g_img.is_resample, (ResampleMode)g_img.is_mode, g_img.is_scale_styles };
+		char err[128] = "";
+		if (!llm_apply_image_size(&a->s, &p, err, sizeof err) && !a->s.status[0]) snprintf(a->s.status, sizeof a->s.status, "%s", err);
 	}
 }
 
@@ -161,7 +164,9 @@ static void draw_canvas_size_dialog(App *a) {
 	if (res < 0) a->dialog = 0;
 	else if (res > 0) {
 		a->dialog = 0;
-		session_canvas_size(&a->s, nw, nh, g_img.cs_ax, g_img.cs_ay, (ExtColorKind)g_img.cs_ext);
+		LlmCanvasSizeSettings p = { nw, nh, g_img.cs_ax, g_img.cs_ay, (ExtColorKind)g_img.cs_ext };
+		char err[128] = "";
+		if (!llm_apply_canvas_size(&a->s, &p, err, sizeof err) && !a->s.status[0]) snprintf(a->s.status, sizeof a->s.status, "%s", err);
 	}
 }
 
@@ -184,8 +189,9 @@ static void draw_rotate_arbitrary_dialog(App *a) {
 	if (res < 0) a->dialog = 0;
 	else if (res > 0) {
 		a->dialog = 0;
-		double deg = g_img.rot_dir ? -(double)g_img.rot_angle : (double)g_img.rot_angle;
-		session_rotate_canvas_arbitrary(&a->s, deg, (InterpMode)g_img.rot_interp);
+		LlmRotateCanvasSettings p = { g_img.rot_dir ? -(double)g_img.rot_angle : (double)g_img.rot_angle, (InterpMode)g_img.rot_interp };
+		char err[128] = "";
+		if (!llm_apply_rotate_canvas(&a->s, &p, err, sizeof err) && !a->s.status[0]) snprintf(a->s.status, sizeof a->s.status, "%s", err);
 	}
 }
 
@@ -210,7 +216,9 @@ static void draw_trim_dialog(App *a) {
 	if (res < 0) a->dialog = 0;
 	else if (res > 0) {
 		a->dialog = 0;
-		session_trim(&a->s, (TrimBasedOn)g_img.trim_based, g_img.trim_top, g_img.trim_bot, g_img.trim_left, g_img.trim_right);
+		LlmTrimSettings p = { (TrimBasedOn)g_img.trim_based, g_img.trim_top, g_img.trim_bot, g_img.trim_left, g_img.trim_right };
+		char err[128] = "";
+		if (!llm_apply_trim(&a->s, &p, err, sizeof err) && !a->s.status[0]) snprintf(a->s.status, sizeof a->s.status, "%s", err);
 	}
 }
 

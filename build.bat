@@ -3,6 +3,7 @@ rem Builds cphoto.exe with the Visual Studio Build Tools (C17, all cores).
 rem   build.bat           rule check (tools\check.c) + optimised build
 rem   build.bat debug     rule check + no optimisation, debug info
 rem   build.bat check     rule check only
+rem Every build also runs the LLM contract gate on the new exe before it becomes cphoto.exe.
 rem The rule check fails the build on any violation of docs\RULES.md that is not in
 rem tools\check-baseline.txt, and on baseline lines that are already fixed.
 call "C:\BuildTools\VC\Auxiliary\Build\vcvars64.bat" >nul 2>nul || exit /b 1
@@ -15,9 +16,28 @@ if "%1"=="check" exit /b 0
 if "%1"=="test" goto test
 set OPT=/O2 /DNDEBUG
 if "%1"=="debug" set OPT=/Od /Zi
-cl /nologo /std:c17 /MP %OPT% /W3 /we4013 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Foobj\ src\*.c src\trace\*.c /Fe:cphoto.exe ^
+cl /nologo /std:c17 /MP %OPT% /W3 /we4013 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Foobj\ src\*.c src\trace\*.c /Fe:obj\cphoto-candidate.exe ^
 	user32.lib gdi32.lib comdlg32.lib shell32.lib gdiplus.lib ole32.lib oleaut32.lib windowscodecs.lib d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib shcore.lib dwmapi.lib ^
 	/link /SUBSYSTEM:WINDOWS || exit /b 1
+rem The LLM contract gate (src\llm_selftest.c): every filter, adjustment, operation and MCP tool
+rem is validated and exercised on the candidate; cphoto.exe is replaced only when it passes.
+if exist obj\llm_selftest.txt del obj\llm_selftest.txt
+start "" /wait obj\cphoto-candidate.exe --llm-selftest obj\llm_selftest.txt
+if errorlevel 1 (
+	if exist obj\llm_selftest.txt type obj\llm_selftest.txt
+	echo LLM contract gate FAILED: cphoto.exe was not replaced. Report: obj\llm_selftest.txt
+	exit /b 1
+)
+if not exist obj\llm_selftest.txt (
+	echo LLM contract gate wrote no report: cphoto.exe was not replaced.
+	exit /b 1
+)
+type obj\llm_selftest.txt
+rem a running cphoto.exe cannot be overwritten but can be renamed aside
+if exist cphoto.exe del cphoto.exe 2>nul
+if exist cphoto.exe move /y cphoto.exe obj\cphoto-replaced-%RANDOM%.exe >nul
+move /y obj\cphoto-candidate.exe cphoto.exe >nul || exit /b 1
+if exist obj\cphoto-candidate.pdb move /y obj\cphoto-candidate.pdb cphoto.pdb >nul
 exit /b 0
 
 :test
