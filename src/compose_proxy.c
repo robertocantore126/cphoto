@@ -524,8 +524,11 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 	uint64_t fp = 0x5452454500000001ULL ^ d->id ^ ((uint64_t)n << 32);
 	for (int i = 0; i < n; i++) {
 		const Layer *l = d->layers[i];
+		bool has_fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+		bool look_sp = l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust);
 		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->visible << 56) ^
-			((uint64_t)l->clipped << 57) ^ ((uint64_t)(l->blend & 63) << 50) ^ ((uint64_t)(l->kind & 7) << 47) ^
+			((uint64_t)l->clipped << 57) ^ ((uint64_t)has_fx << 58) ^ ((uint64_t)look_sp << 59) ^
+			((uint64_t)(l->blend & 63) << 50) ^ ((uint64_t)(l->kind & 7) << 47) ^
 			((uint64_t)(l->knockout & 3) << 45) ^ ((uint64_t)blend_if_gray_only(l) << 44) ^ ((uint64_t)layer_blend_if_is_default(l) << 43) ^ ((uint64_t)l->blend_interior << 42) ^ (uint64_t)l->adjust.kind;
 		fp = (fp ^ v) * 0x100000001b3ULL;
 	}

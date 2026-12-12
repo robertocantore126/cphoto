@@ -380,7 +380,8 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	for (int i = 0; ok && i < d->npaths && i < DOC_MAX_PATHS; i++)
 		ok = pcc_wr_path(f, d->paths[i]);
 	codec_free(&codec);
-	if (!ok) {
+	SpillStats sp_after; spill_stats(&sp_after);
+	if (!ok || sp_after.failed > 0) {
 		plat_atomic_abort_file(f, tmp);
 		xfree(iobuf);
 		return false;

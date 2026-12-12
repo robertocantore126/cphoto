@@ -326,6 +326,7 @@ struct PlatGpuRes {
 
 static ID3D11Buffer *res_sbuf_ex(ID3D11Device *dev, UINT stride, UINT count, bool uav, bool dyn,
                                  ID3D11ShaderResourceView **srv, ID3D11UnorderedAccessView **uv) {
+	if (stride == 0 || count == 0 || (uint64_t)stride * (uint64_t)count > (2ULL << 30)) return NULL;
 	D3D11_BUFFER_DESC bd = { 0 };
 	bd.ByteWidth = stride * count;
 	bd.Usage = dyn ? D3D11_USAGE_DYNAMIC : D3D11_USAGE_DEFAULT;
@@ -606,7 +607,9 @@ bool plat_gpu_res_upload_lut3d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *r
 bool plat_gpu_res_ensure_target(PlatGpuRes *r, int doc_w, int doc_h) {
 	if (!r || doc_w <= 0 || doc_h <= 0) return false;
 	uint32_t tw = (uint32_t)((doc_w + 255) / 256), th = (uint32_t)((doc_h + 255) / 256);
-	uint32_t nt = tw * th;
+	uint64_t nt64 = (uint64_t)tw * (uint64_t)th;
+	if (nt64 == 0 || nt64 * (uint64_t)RES_TILE_UINTS * 4ULL > (2ULL << 30)) return false;
+	uint32_t nt = (uint32_t)nt64;
 	if (nt <= r->out_tiles_cap && r->out_buf) return true;
 	if (r->out_srv) ID3D11ShaderResourceView_Release(r->out_srv);
 	if (r->out_uav) ID3D11UnorderedAccessView_Release(r->out_uav);

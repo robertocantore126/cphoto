@@ -115,14 +115,16 @@ static void sm_draw_preview(App *a, Rect box) {
 	int ox = box.x0 + 2 + (bw - g_sm_prev.pw) / 2;
 	int oy = box.y0 + 2 + (bh - g_sm_prev.ph) / 2;
 	Fb *fb = &a->ui.fb;
+	int cx0 = imax(imax(box.x0 + 2, fb->clip.x0), 0), cx1 = imin(imin(box.x1 - 2, fb->clip.x1), fb->w);
+	int cy0 = imax(imax(box.y0 + 2, fb->clip.y0), 0), cy1 = imin(imin(box.y1 - 2, fb->clip.y1), fb->h);
 	for (int y = 0; y < g_sm_prev.ph; y++) {
 		int dy = oy + y;
-		if (dy < box.y0 + 2 || dy >= box.y1 - 2) continue;
+		if (dy < cy0 || dy >= cy1) continue;
 		for (int x = 0; x < g_sm_prev.pw; x++) {
 			int dx = ox + x;
-			if (dx < box.x0 + 2 || dx >= box.x1 - 2) continue;
+			if (dx < cx0 || dx >= cx1) continue;
 			const uint8_t *p = g_sm_prev.prev_rgba + ((size_t)y * g_sm_prev.pw + x) * 4;
-			fb->px[dy * fb->w + dx] = (0xFFu << 24) | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
+			fb->px[(size_t)dy * fb->w + dx] = (0xFFu << 24) | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2];
 		}
 	}
 }

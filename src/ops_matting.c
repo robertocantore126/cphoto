@@ -152,7 +152,7 @@ void ops_refine_mask(const uint8_t *guide_rgba, float *alpha, int w, int h, cons
 
 void ops_decontaminate_rgba(uint8_t *rgba, const float *alpha, int w, int h, float amount_pct) {
 	float amt = fclamp(amount_pct, 0.0f, 100.0f) * 0.01f;
-	if (!rgba || !alpha || amt <= 0.0f) return;
+	if (!rgba || !alpha || w <= 0 || h <= 0 || amt <= 0.0f) return;
 	uint8_t *orig = xmalloc((size_t)w * h * 4);
 	memcpy(orig, rgba, (size_t)w * h * 4);
 	for (int y = 0; y < h; y++) {
@@ -250,9 +250,10 @@ static void guided_rgb_solve(const float *R, const float *G, const float *B, con
 void ops_ai_refine_edge(const float *rgb3, const float *logits, const uint8_t *bin,
 	float *out_mask, int w, int h, int rx0, int ry0, int rx1, int ry1, int radius) {
 	PC_ZONE_BEGIN("ops.ai_refine_edge", CAT_CPU);
+	if (!out_mask || w <= 0 || h <= 0) { PC_ZONE_END(); return; }
 	size_t n = (size_t)w * (size_t)h;
 	memset(out_mask, 0, n * sizeof(float));
-	if (!rgb3 || !logits || !bin || w <= 0 || h <= 0) { PC_ZONE_END(); return; }
+	if (!rgb3 || !logits || !bin) { PC_ZONE_END(); return; }
 	int rad = iclamp(radius, 1, 16);
 	float *bin_f = xcalloc(n, sizeof(float));
 	float *band = xmalloc(n * sizeof(float));

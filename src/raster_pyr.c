@@ -407,7 +407,7 @@ typedef struct {
 	size_t tile_bytes;
 	int *dtx, *dty;
 	Tile **out;
-	uint8_t def_row[TILE_SIZE * 16];
+	uint8_t def_row[TILE_SIZE * MAX_CHANNELS * 4];
 	bool def_zero;
 } ShiftParJob;
 

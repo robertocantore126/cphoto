@@ -42,6 +42,7 @@ void cache_init(CompCache *c, int w, int h) {
 	if (dense_from > 0) c->bg_dirty = pc_calloc(nt, 1, MEM_CACHE);
 	c->idx_dirty = true;
 	tree_cache_init(&c->tree, tree_cache_default_budget());
+	chunk_ctrl_init(&c->bg_chunk, 4, 1, 32); chunk_ctrl_init(&c->slice_chunk, 8, 1, 16);
 	cache_invalidate_all(c);
 }
 

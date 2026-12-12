@@ -86,6 +86,10 @@ void compose_set_interrupt(Interrupt it);
 bool compose_area_is_uniform(const Document *d, Rect r, int shift, const uint64_t *bits);
 bool compose_try_uniform_fill(const Document *d, Rect r, int shift, const uint64_t *bits, int words, float *out);
 void compose_blend_normal_sse(float *out, const float *src, int w, int h, float opacity);
+void compose_set_simd_blend(bool on);
+bool compose_simd_blend_enabled(void);
+bool compose_blend_simd_supported(BlendMode m);
+bool compose_blend_simd(BlendMode m, float *out, const float *src, int w, int h, float opacity);
 void compose_blend_rgba8_over_f32(float *out, int out_stride, const uint8_t *src_rgba8, int src_stride,
 	const uint8_t *mask_g8, int mask_stride, int w, int h, float opacity);
 void compose_fast_normal_tiles(const Layer *l, Rect sr, Rect r, float *out, bool masked);
@@ -127,6 +131,17 @@ typedef struct {
 	uint64_t id, gen, px_ver, mask_ver, parent_id, meta_hash;
 	int ox, oy;
 } LayerIdent;
+
+#define COMP_CHUNK_HIST 3
+typedef struct {
+	double rate_hist[COMP_CHUNK_HIST];
+	int hist_i, hist_n;
+	int cur_batch, min_batch, max_batch;
+} CompChunkCtrl;
+
+void chunk_ctrl_init(CompChunkCtrl *cc, int init_batch, int min_batch, int max_batch);
+int chunk_ctrl_batch(const CompChunkCtrl *cc, double target_ms);
+void chunk_ctrl_record(CompChunkCtrl *cc, int units, double elapsed_ms);
 
 typedef struct CompCache {
 	int w, h;          /* document size */
@@ -211,6 +226,8 @@ typedef struct CompCache {
 	uint64_t hist_cur_id;
 	int hist_next;
 	void *async;       /* CompAsync*: off-UI-thread background refinement worker */
+	CompChunkCtrl bg_chunk;    /* GIMP GimpChunkIterator-style adaptive bg tile batching */
+	CompChunkCtrl slice_chunk; /* adaptive foreground band batching */
 } CompCache;
 
 #define COMP_CACHE_MAX_BYTES (512ULL << 20)

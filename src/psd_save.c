@@ -612,8 +612,9 @@ bool psd_save(const Document *d, const wchar_t *path, bool psb, char *err, size_
 	if (ok && (lm_end < lm_at + (psb ? 8 : 4) || !patch_len(f, psb, lm_at, (uint64_t)(lm_end - lm_at - (psb ? 8 : 4)))))
 		ok = false;
 	ok = ok && write_merged(f, psb, d, path);
-	if (ok) ok = plat_atomic_commit_file(f, tmp, path);
-	else plat_atomic_abort_file(f, tmp);
+	SpillStats sp_after; spill_stats(&sp_after);
+	if (ok && sp_after.failed == 0) ok = plat_atomic_commit_file(f, tmp, path);
+	else { ok = false; plat_atomic_abort_file(f, tmp); }
 	PC_ZONE_END();
 	if (err && errcap) {
 		if (!ok) snprintf(err, errcap, "Could not write the Photoshop file.");

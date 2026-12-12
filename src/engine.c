@@ -296,6 +296,7 @@ void history_amend(Session *s) {
 }
 
 static void restore(Session *s, int pos) {
+	engine_transform_chain_drop(s);
 	PC_ZONE_BEGIN("history.restore", CAT_CPU);
 	PC_ZONE_NOTE("to state %d \"%s\" from %d, %d layers", pos, s->hist[pos].label, s->hist_pos, s->doc->nlayers);
 	Document *cur = s->doc;
@@ -387,6 +388,7 @@ bool history_new_snapshot(Session *s, const char *name) {
 
 void history_select_snapshot(Session *s, int idx) {
 	if (!s || !s->doc || s->dragging || idx < 0 || idx >= s->nsnaps) return;
+	engine_transform_chain_drop(s);
 	Document *cur = s->doc;
 	Document *d = doc_clone(s->snaps[idx].doc);
 	memcpy(d->name, cur->name, sizeof d->name);

@@ -76,7 +76,7 @@ bool pcc_write_doc_preview(FILE *f, const Document *d) {
 		ph = d->preview->h;
 	} else {
 		int shift = 0;
-		while (shift < 6 && ((d->w >> shift) > 512 || (d->h >> shift) > 512)) shift++;
+		while (shift < 10 && ((d->w >> shift) > 512 || (d->h >> shift) > 512)) shift++;
 		pw = imax(1, (d->w + (1 << shift) - 1) >> shift);
 		ph = imax(1, (d->h + (1 << shift) - 1) >> shift);
 		own = xmalloc((size_t)pw * (size_t)ph * 4);

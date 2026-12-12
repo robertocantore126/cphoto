@@ -333,9 +333,10 @@ static void distort_run(const FilterExParams *p, const FilterPass *f, int bw, in
 				}
 			} else if (p->base.kind == FILTER_DISPLACE) {
 				float msx = (p->dx / 100.0f) * 128.0f, msy = (p->dy / 100.0f) * 128.0f;
-				const float *mbuf = p->map_rgba && p->map_w > 0 && p->map_h > 0 ? p->map_rgba : f->in;
-				int mw = p->map_rgba && p->map_w > 0 ? p->map_w : f->w;
-				int mh = p->map_rgba && p->map_h > 0 ? p->map_h : f->h;
+				bool use_map = p->map_rgba && p->map_w > 0 && p->map_h > 0;
+				const float *mbuf = use_map ? p->map_rgba : f->in;
+				int mw = use_map ? p->map_w : f->w;
+				int mh = use_map ? p->map_h : f->h;
 				int mx = p->stretch ? fd_clampi((x * mw) / imax(1, f->w), 0, mw - 1) : fd_euclid(x, mw);
 				int my = p->stretch ? fd_clampi((y * mh) / imax(1, f->h), 0, mh - 1) : fd_euclid(y, mh);
 				const float *mp = mbuf + ((size_t)my * (size_t)mw + (size_t)mx) * 4;

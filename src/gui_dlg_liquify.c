@@ -101,7 +101,7 @@ static void draw_proxy_canvas(Ui *u, Rect vp) {
 
 static void liq_commit(App *a) {
 	Document *d = a->s.doc;
-	const Layer *l = d ? doc_active(d) : NULL;
+	Layer *l = d ? doc_active_mut(d) : NULL;
 	if (!d || !l || !g_liq.lf.d) return;
 	Rect r = g_liq.bounds;
 	Surface *sf = g_liq.masked ? &l->mask : &l->pixels;

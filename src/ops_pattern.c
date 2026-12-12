@@ -496,7 +496,8 @@ Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale,
 	float cs = cosf(rad), sn = sinf(rad);
 	bool atop = preserve_alpha || doc_ptr_alpha_locked(d, l);
 	float *dst = xmalloc((size_t)w * h * 4 * sizeof(float));
-	surface_read_rgba_region(&l->pixels, r, dst);
+	Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
+	surface_read_rgba_region(&l->pixels, lr, dst);
 	float *sel = NULL;
 	if (d->has_selection) {
 		sel = xmalloc((size_t)w * h * sizeof(float));
@@ -517,7 +518,7 @@ Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale,
 			memcpy(dp, out, sizeof out);
 		}
 	}
-	surface_write_rgba_region(&l->pixels, r, dst);
+	surface_write_rgba_region(&l->pixels, lr, dst);
 	xfree(dst);
 	xfree(sel);
 	return r;

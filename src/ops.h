@@ -395,4 +395,10 @@ typedef enum {
 } StackModeKind;
 void ops_stack_mode_rgba(const float *const *inputs, int n_inputs, size_t npixels, StackModeKind kind, float *out);
 
+/* ops_boundary.c: sparse tiled boundary extraction for marching ants (GIMP gimpboundary idea). */
+typedef struct { int32_t x0, y0, x1, y1; } BoundarySeg;
+typedef struct { BoundarySeg *segs; int n, cap; } BoundaryList;
+void boundary_free(BoundaryList *b);
+void op_extract_mask_boundary(const Surface *mask, Rect clip, uint8_t thresh, BoundaryList *out);
+
 #endif

@@ -200,9 +200,11 @@ static void read_global_blocks(Rd *r, PsdFile *p, uint64_t li_end, uint64_t lm_e
 
 static bool read_layers(Rd *r, PsdFile *p, char *err, size_t cap) {
 	uint64_t lm_len = rlen(r, p->psb), lm_start = tell(r);
+	if (lm_len > UINT64_MAX - lm_start) { snprintf(err, cap, "The layer section length is invalid."); return false; }
 	p->merged_off = lm_start + lm_len;
 	if (lm_len == 0) return true;
 	uint64_t li_len = rlen(r, p->psb), li_start = tell(r);
+	if (li_len > lm_len || li_len > UINT64_MAX - li_start - 8) { snprintf(err, cap, "The layer info section length is invalid."); return false; }
 	if (li_len == 0) return true;
 	int16_t count = (int16_t)r16(r);
 	p->nlayers = count < 0 ? -count : count;
@@ -260,7 +262,7 @@ PsdFile *psd_open(const wchar_t *path, char *err, size_t cap) {
 	p->psb = ver == 2;
 	bool ok = r.ok && key_is(sig, "8BPS") && (ver == 1 || ver == 2);
 	if (!ok) snprintf(err, cap, "Not a Photoshop document.");
-	else if (p->mode != 3 || p->depth != 8) { ok = false; snprintf(err, cap, "Only 8-bit RGB Photoshop documents open for now (this one is mode %d, %d bits).", p->mode, p->depth); }
+	else if (p->mode != 3 || p->depth != 8 || p->channels < 3) { ok = false; snprintf(err, cap, "Only 8-bit RGB Photoshop documents open for now (this one is mode %d, %d bits).", p->mode, p->depth); }
 	else if (p->w <= 0 || p->h <= 0 || p->w > 300000 || p->h > 300000) { ok = false; snprintf(err, cap, "The document size is not valid."); }
 	if (ok) {
 		skip(&r, r32(&r)); /* color mode data */

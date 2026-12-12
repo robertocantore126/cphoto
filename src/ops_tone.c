@@ -241,13 +241,21 @@ Rect op_hdr_toning(Document *d, const HdrToningParams *p) {
 	size_t n = (size_t)w * h;
 	float *px = xmalloc(n * 4 * sizeof(float));
 	surface_read_rgba_region(&l->pixels, rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy), px);
-	float *logL = xmalloc(n * sizeof(float)), *base = xmalloc(n * sizeof(float));
+	float *logL = xmalloc(n * sizeof(float)), *normL = xmalloc(n * sizeof(float)), *base = xmalloc(n * sizeof(float));
+	float log_min = 1e9f, log_max = -1e9f;
 	for (size_t i = 0; i < n; i++) {
 		float *q = px + i * 4;
 		float lum = 0.2126f * srgb_lin(q[0]) + 0.7152f * srgb_lin(q[1]) + 0.0722f * srgb_lin(q[2]);
-		logL[i] = logf(fmaxf(lum, 1e-4f));
+		float lv = logf(fmaxf(lum, 1e-4f));
+		logL[i] = lv;
+		if (lv < log_min) log_min = lv;
+		if (lv > log_max) log_max = lv;
 	}
-	bilateral_base_luma(logL, w, h, p->radius, 0.6f, base);
+	float log_span = fmaxf(log_max - log_min, 1e-4f);
+	for (size_t i = 0; i < n; i++) normL[i] = (logL[i] - log_min) / log_span;
+	bilateral_base_luma(normL, w, h, p->radius, 0.6f, base);
+	for (size_t i = 0; i < n; i++) base[i] = log_min + base[i] * log_span;
+	xfree(normL);
 	float comp = 1.0f / fmaxf(p->strength, 0.1f), exp_s = powf(2.0f, p->exposure);
 	float det = 1.0f + p->detail * 0.01f, gam = 1.0f / fmaxf(p->gamma, 0.1f);
 	float sh = p->shadow * 0.01f, hi = p->highlight * 0.01f, sat = 1.0f + p->saturation * 0.01f, vib = p->vibrance * 0.01f;

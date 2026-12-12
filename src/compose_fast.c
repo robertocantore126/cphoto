@@ -59,8 +59,12 @@ static void slice_band_fn(void *ctx, int i) {
 
 int cache_slice_bands_run(CompCache *c, const Document *d, const int *list, int count, uint64_t t0, uint64_t budget) {
 	int done = 0;
-	int max_batch = iclamp(par_threads(), 1, 16);
+	int thr_cap = iclamp(par_threads(), 1, 16);
+	double freq_ms = 1000.0 / (double)plat_tick_freq();
 	while (done < count) {
+		uint64_t elapsed = plat_ticks() - t0;
+		double rem_ms = budget > elapsed ? (double)(budget - elapsed) * freq_ms : 0.5;
+		int max_batch = iclamp(chunk_ctrl_batch(&c->slice_chunk, rem_ms * 0.5), 1, thr_cap);
 		SliceBandJob job;
 		job.c = c;
 		job.d = d;
@@ -84,7 +88,9 @@ int cache_slice_bands_run(CompCache *c, const Document *d, const int *list, int 
 			}
 		}
 		if (nb <= 0) break;
+		uint64_t bt0 = plat_ticks();
 		par_for(nb, slice_band_fn, &job);
+		chunk_ctrl_record(&c->slice_chunk, nb, (double)(plat_ticks() - bt0) * freq_ms);
 		if (done < count && (plat_ticks() - t0) >= budget) break;
 	}
 	if (done > 0) PC_COUNT(C_TILES_COMPOSED, done);

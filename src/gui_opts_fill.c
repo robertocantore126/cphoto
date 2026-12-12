@@ -12,9 +12,11 @@ static Rect g_grad_anchor;
 static void draw_grad_ramp_fx(Ui *u, Rect r, const FxGradient *g) {
 	int w = rect_w(r), h = rect_h(r);
 	if (w <= 2 || h <= 2) return;
-	for (int y = r.y0 + 1; y < r.y1 - 1; y++) {
+	int y0 = imax(imax(r.y0 + 1, u->fb.clip.y0), 0), y1 = imin(imin(r.y1 - 1, u->fb.clip.y1), u->fb.h);
+	int x0 = imax(imax(r.x0 + 1, u->fb.clip.x0), 0), x1 = imin(imin(r.x1 - 1, u->fb.clip.x1), u->fb.w);
+	for (int y = y0; y < y1; y++) {
 		int cy = (y - r.y0) / imax(1, S(u, 5));
-		for (int x = r.x0 + 1; x < r.x1 - 1; x++) {
+		for (int x = x0; x < x1; x++) {
 			float t = (float)(x - r.x0 - 1) / (float)imax(1, w - 3);
 			float col[4];
 			op_gradient_sample(g, g->reverse ? 1.0f - t : t, col);

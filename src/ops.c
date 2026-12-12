@@ -222,7 +222,8 @@ static void map_tile_worker(void *p, int i) {
 	int rw = rect_w(tb);
 	float *buf = mc->px + (size_t)i * TILE_SIZE * TILE_SIZE * 4;
 	float *sel = mc->sel ? mc->sel + (size_t)i * TILE_SIZE * TILE_SIZE : NULL;
-	surface_read_rgba_region(&mc->l->pixels, tb, buf);
+	Rect ltb = rect_make(tb.x0 - mc->l->ox, tb.y0 - mc->l->oy, tb.x1 - mc->l->ox, tb.y1 - mc->l->oy);
+	surface_read_rgba_region(&mc->l->pixels, ltb, buf);
 	if (sel) surface_read_mask_region(&mc->d->selection, tb, sel);
 	for (int y = tb.y0; y < tb.y1; y++) {
 		size_t row_off = (size_t)(y - tb.y0) * rw;
@@ -244,7 +245,10 @@ static void map_pixels(Document *d, Layer *l, Rect r, RowFn fn, void *ctx) {
 		else par_for(ntx, map_tile_worker, &mc);
 		for (int i = 0; i < ntx; i++) {
 			Rect tb = map_tile_rect(&mc, i);
-			if (!rect_is_empty(tb)) surface_write_rgba_region(&l->pixels, tb, px + (size_t)i * per * 4);
+			if (!rect_is_empty(tb)) {
+				Rect ltb = rect_make(tb.x0 - l->ox, tb.y0 - l->oy, tb.x1 - l->ox, tb.y1 - l->oy);
+				surface_write_rgba_region(&l->pixels, ltb, px + (size_t)i * per * 4);
+			}
 		}
 	}
 	xfree(px);
@@ -314,7 +318,7 @@ void op_sample(const Document *d, const Layer *l, int x, int y, bool all_layers,
 	x = iclamp(x, 0, d->w - 1);
 	y = iclamp(y, 0, d->h - 1);
 	if (all_layers || !l) compose_region(d, rect_make(x, y, x + 1, y + 1), rgba);
-	else surface_read_rgba(&l->pixels, x, y, rgba);
+	else surface_read_rgba(&l->pixels, x - l->ox, y - l->oy, rgba);
 }
 
 /* ---------------- paint bucket ---------------- */
@@ -408,7 +412,8 @@ static Rect op_bucket_impl(Document *d, Layer *l, int sx, int sy, const float rg
 		size_t n = (size_t)rect_w(r) * rect_h(r);
 		float *buf = xmalloc(n * 4 * sizeof(float));
 		float *sel = NULL;
-		surface_read_rgba_region(&l->pixels, r, buf);
+		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
+		surface_read_rgba_region(&l->pixels, lr, buf);
 		if (d->has_selection) { sel = xmalloc(n * sizeof(float)); surface_read_mask_region(&d->selection, r, sel); }
 		bool atop = doc_ptr_alpha_locked(d, l);
 		for (int y = r.y0; y < r.y1; y++) {
@@ -435,7 +440,7 @@ static Rect op_bucket_impl(Document *d, Layer *l, int sx, int sy, const float rg
 				else composite(m, px, rgba, a, px);
 			}
 		}
-		surface_write_rgba_region(&l->pixels, r, buf);
+		surface_write_rgba_region(&l->pixels, lr, buf);
 		xfree(buf);
 		xfree(sel);
 	}

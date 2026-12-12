@@ -177,9 +177,8 @@ typedef struct App {
 	ToolSwap tool_swap;  /* a held key or pen end has the tool (app_tool_swap_begin/end) */
 	Tool tool_swap_prev, tool_swap_to;
 
-	/* selection outline cache (doc-sized, 1 = inside) */
-	uint8_t *selmask;
-	int selw, selh;
+	/* selection outline cache (sparse document-space boundary segments, ops_boundary.c) */
+	BoundaryList sel_bounds;
 	int ants_phase;
 	bool ants_timer;
 

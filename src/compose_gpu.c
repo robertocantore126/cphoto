@@ -525,7 +525,7 @@ static int find_opaque_top_start(const CompGpu *cg, const Document *d, int from,
 		if (i <= from) break;
 		if ((cg->tree.layer_mask[i] & tbit) == 0ULL) continue;
 		const Layer *l = d->layers[i];
-		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled)) continue;
+		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled) || !layer_blend_if_is_default(l)) continue;
 		if ((l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) || l->opacity < 1.0f || l->fill_opacity < 1.0f) continue;
 		if (l->ox != 0 || l->oy != 0 || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || compose_gpu_tf_find(l->id)) continue;
 		if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) continue;
@@ -693,7 +693,7 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 		}
 	}
 	PC_ZONE_BEGIN("gpu.milestone", CAT_UI);
-	int nentries = 0, nb = 0; cg->ntemps = 0;
+	int nentries = 0, nb = 0, temp_base = cg->ntemps;
 	for (int k = 0; k < ndirty; k++) {
 		TileSyncState *ts = &cg->tstate[k];
 		if (ts->done || (!final_pass && ts->cur_li >= m->hi)) continue;
@@ -717,8 +717,8 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 		ok = plat_gpu_res_compose_step(cg->res, d->w, d->h, cg->entries, nentries, cg->ranges, nb, tids, nb, step);
 		pc_free(tids);
 	}
-	for (int i = 0; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
-	cg->ntemps = 0;
+	for (int i = temp_base; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
+	cg->ntemps = temp_base;
 	if (ok && m->cp_row >= 0) {
 		for (int u = 0; u < nb; u++) {
 			int k = (int)cg->tlist_tmp[u]; uint32_t tidx = dirty_tiles[k], buf = 0, slot = 0;
@@ -770,9 +770,12 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	memset(cg->late_cpu, 0, (size_t)ndirty);
 	int ncpu = 0;
 	init_tile_states(cg, d, dirty_tiles, ndirty, tw, nt, from, step, &ncpu);
+	cg->ntemps = 0;
 	upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, ncpu);
 	SyncMilestone ms[CG_MAX_CPS + 2]; int nm = build_milestones(cg, d->nlayers, ms), nlate = 0; bool ok = true;
 	for (int m = 0; ok && m < nm; m++) { cg->gen++; ok = run_milestone_pass(cg, d, dirty_tiles, ndirty, tw, step, &ms[m], m == nm - 1); }
+	for (int i = 0; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
+	cg->ntemps = 0;
 	for (int k = 0; k < ndirty; k++) if (cg->late_cpu[k] && (int)dirty_tiles[k] < nt) {
 		uint32_t tidx = dirty_tiles[k];
 		cg->cpu_jobs[nlate++] = (GpuCpuJob){ (int)(tidx % (uint32_t)tw), (int)(tidx / (uint32_t)tw), 0, d->nlayers, step, tidx, true };

@@ -389,7 +389,7 @@ void plat_gpu_destroy(PlatGpu *g) {
 
 bool plat_gpu_compose_tile(PlatGpu *g, int w, int h, const PlatGpuLayer *layers, int nlayers, float *out_rgba) {
 	if (!g || !g->cs || w <= 0 || h <= 0 || !out_rgba || nlayers < 0) return false;
-	if ((size_t)w > (size_t)UINT32_MAX / (size_t)h) return false;
+	if ((size_t)w > (size_t)(UINT32_MAX / 16u) / (size_t)h) return false;
 	uint32_t npix = (uint32_t)w * (uint32_t)h;
 	if (nlayers == 0) { memset(out_rgba, 0, (size_t)npix * 16); return true; }
 	EnterCriticalSection(&g->lock);

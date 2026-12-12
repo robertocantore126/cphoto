@@ -249,8 +249,10 @@ static void draw_brush_thumb(Fb *fb, Rect r, float hd, float rnd, float ang, flo
 	float rad = (float)imin(rect_w(r), rect_h(r)) * 0.36f;
 	float cs = cosf(ang * 0.0174532925f), sn = sinf(ang * 0.0174532925f);
 	float inv_r = 1.0f / fmax2(rnd, 0.1f);
-	for (int y = r.y0 + 1; y < r.y1 - 1; y++) {
-		for (int x = r.x0 + 1; x < r.x1 - 1; x++) {
+	int y0 = imax(imax(r.y0 + 1, fb->clip.y0), 0), y1 = imin(imin(r.y1 - 1, fb->clip.y1), fb->h);
+	int x0 = imax(imax(r.x0 + 1, fb->clip.x0), 0), x1 = imin(imin(r.x1 - 1, fb->clip.x1), fb->w);
+	for (int y = y0; y < y1; y++) {
+		for (int x = x0; x < x1; x++) {
 			float dx = (float)(x - cx), dy = (float)(y - cy);
 			float lx = dx * cs + dy * sn, ly = (-dx * sn + dy * cs) * inv_r;
 			float d = sqrtf(lx * lx + ly * ly);

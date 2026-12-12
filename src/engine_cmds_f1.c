@@ -27,11 +27,9 @@ static void c_lm_hide_all(Session *s) { layer_add_mask(s, true); }
 static void init_layer_mask_single_undo(Session *s, Layer *l, bool fill_black) {
 	l->has_mask = true;
 	l->mask_enabled = true;
-	surface_clear(&l->mask);
-	if (fill_black) {
-		float black[1] = { 0.0f };
-		surface_fill_rect(&l->mask, doc_bounds(s->doc), black);
-	}
+	float def[1] = { fill_black ? 0.0f : 1.0f };
+	surface_free(&l->mask);
+	surface_init(&l->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), def);
 	s->mask_edit = true;
 }
 
@@ -274,7 +272,13 @@ static void c_del_hidden(Session *s) {
 	if (!f1_has_doc(s)) return;
 	int del = 0;
 	for (int i = s->doc->nlayers - 1; i >= 0; i--) {
-		if (!s->doc->layers[i]->visible && !s->doc->layers[i]->is_background && s->doc->nlayers > 1) {
+		const Layer *l = s->doc->layers[i];
+		if (!l->visible && !l->is_background && s->doc->nlayers > 1 && doc_layer_can(s->doc, i, LOCK_ACT_DELETE, false)) {
+			if (l->kind == LAYER_GROUP) {
+				uint64_t gid = l->id, pid = l->parent_id;
+				for (int j = 0; j < s->doc->nlayers; j++)
+					if (s->doc->layers[j]->parent_id == gid) doc_layer_mut(s->doc, j)->parent_id = pid;
+			}
 			doc_remove_layer(s->doc, i);
 			del++;
 		}

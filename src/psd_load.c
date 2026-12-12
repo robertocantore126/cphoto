@@ -190,10 +190,13 @@ static bool decode_planes_par(Plane *pls, int used, bool psb) {
 /* The pixels (channels 0, 1, 2, -1) and the user mask (-2) of one layer. */
 static bool load_layer(PsdFile *p, const PsdLayer *pl, Layer *l, LoadBuf *b, TileInterner *in, bool pixels) {
 	if (!read_channels(p, pl, b)) return false;
+	if ((int64_t)pl->right - (int64_t)pl->left > 300000 || (int64_t)pl->bottom - (int64_t)pl->top > 300000 ||
+		(int64_t)pl->mright - (int64_t)pl->mleft > 300000 || (int64_t)pl->mbottom - (int64_t)pl->mtop > 300000) return false;
 	Rect lr = rect_make(pl->left, pl->top, pl->right, pl->bottom);
 	Rect mr = rect_make(pl->mleft, pl->mtop, pl->mright, pl->mbottom);
 	int maxh = imax(rect_h(lr), rect_h(mr)) + 1;
-	if (maxh <= 0 || maxh > 300001) return false;
+	int maxw = imax(rect_w(lr), rect_w(mr));
+	if (maxh <= 0 || maxh > 300001 || maxw < 0 || maxw > 300000) return false;
 	size_t need = (size_t)maxh * 5;
 	if (b->rcap < need) { xfree(b->rows); b->rows = xmalloc(sizeof(size_t) * need); b->rcap = need; }
 	Plane pls[5] = { 0 };
@@ -406,7 +409,9 @@ static void note(PsdReport *rep, const char *what, int n) {
 
 /* A file without layers: its composite is the document. */
 static bool flat_layer(PsdFile *p, Document *d, TileInterner *in, char *err, size_t cap) {
-	uint8_t *rgba = xmalloc((size_t)p->w * p->h * 4);
+	size_t bytes = (size_t)p->w * (size_t)p->h * 4u;
+	uint8_t *rgba = bytes <= (2ULL << 30) ? xmalloc_try(bytes) : NULL;
+	if (!rgba) { snprintf(err, cap, "Not enough memory for a flat %dx%d Photoshop document.", p->w, p->h); return false; }
 	bool ok = psd_read_merged(p, rgba, err, cap);
 	if (ok) {
 		Layer l;
@@ -558,7 +563,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 		if (backing && pl->nch > 0) attach_lazy_layer(&l, backing, pl, pixels);
 		else ok = load_layer(p, pl, &l, &b, &in, pixels);
 		if (!ok) { snprintf(err, cap, "The pixels of layer %d (\"%s\") are damaged or use ZIP compression, which is not read yet.", i, pl->name); layer_free(&l); break; }
-		if (pl->smart) doc_layer_init_smart(d, &l);
+		if (pl->smart) { layer_ensure_loaded(&l); doc_layer_init_smart(d, &l); }
 		if ((pl->fx || pl->lrfx) && l.visible) layer_ensure_loaded(&l);
 		attach_psd_fx(pl, d, &l, rep);
 		doc_insert_layer(d, d->nlayers, &l);

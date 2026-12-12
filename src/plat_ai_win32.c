@@ -245,11 +245,10 @@ static OrtSession *load_session(const wchar_t *rel_path, bool enable_dml, int op
 
 static void ai_ensure_init(void) {
 	if (g_ai.inited) return;
-	g_ai.inited = true;
 	wchar_t dll_path[MAX_PATH];
-	if (!find_ort_dll(dll_path, MAX_PATH)) return;
+	if (!find_ort_dll(dll_path, MAX_PATH)) goto done;
 	g_ai.dll = LoadLibraryW(dll_path);
-	if (!g_ai.dll) return;
+	if (!g_ai.dll) goto done;
 	OrtGetApiBaseFn get_base = (OrtGetApiBaseFn)GetProcAddress(g_ai.dll, "OrtGetApiBase");
 	if (!get_base) goto fail;
 	const OrtApiBaseMin *base = get_base();
@@ -260,15 +259,18 @@ static void ai_ensure_init(void) {
 	if (!ort_ok(g_ai.api->CreateEnv(ORT_LOGGING_LEVEL_WARNING, "cphoto", &g_ai.env)) || !g_ai.env) goto fail;
 	if (!ort_ok(g_ai.api->CreateCpuMemoryInfo(ORT_ARENA_ALLOCATOR, ORT_MEM_DEFAULT, &g_ai.mem)) || !g_ai.mem) goto fail;
 	g_ai.ready = true;
-	return;
+	goto done;
 fail:
 	if (g_ai.env && g_ai.api) { g_ai.api->ReleaseEnv(g_ai.env); g_ai.env = NULL; }
 	if (g_ai.dll) { FreeLibrary(g_ai.dll); g_ai.dll = NULL; }
 	g_ai.api = NULL;
+done:
+	plat_barrier();
+	g_ai.inited = true;
 }
 
 bool plat_ai_available(void) {
-	if (g_ai.inited) return g_ai.ready;
+	if (g_ai.inited) { plat_barrier(); return g_ai.ready; }
 	plat_rw_exclusive(&g_ai.lock);
 	ai_ensure_init();
 	bool ok = g_ai.ready;

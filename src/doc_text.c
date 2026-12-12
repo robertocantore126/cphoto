@@ -231,7 +231,8 @@ void text_insert(TextData *td, size_t pos, const char *utf8, size_t len, const T
 	td->text_len += len;
 
 	/* Split any run straddling pos and insert the new run */
-	TextRun *nr = xmalloc((size_t)(td->nruns + 3) * sizeof(TextRun));
+	int new_cap = td->nruns + 3;
+	TextRun *nr = xmalloc((size_t)new_cap * sizeof(TextRun));
 	int nw = 0;
 	bool inserted = false;
 	for (int i = 0; i < td->nruns; i++) {
@@ -267,7 +268,7 @@ void text_insert(TextData *td, size_t pos, const char *utf8, size_t len, const T
 	xfree(td->runs);
 	td->runs = nr;
 	td->nruns = nw;
-	td->cap_runs = td->nruns + 3;
+	td->cap_runs = new_cap;
 	normalize_runs(td);
 	text_sync_paras(td);
 }
@@ -309,7 +310,8 @@ static void patch_run(TextRun *r, const TextRun *st, uint32_t mask) {
 void text_apply_style(TextData *td, size_t start, size_t end, const TextRun *style, uint32_t mask) {
 	if (!td || !style || start >= end || start >= td->text_len) return;
 	if (end > td->text_len) end = td->text_len;
-	TextRun *nr = xmalloc((size_t)(td->nruns + 4) * sizeof(TextRun));
+	int new_cap = td->nruns + 4;
+	TextRun *nr = xmalloc((size_t)new_cap * sizeof(TextRun));
 	int nw = 0;
 	for (int i = 0; i < td->nruns; i++) {
 		TextRun r = td->runs[i];
@@ -331,7 +333,7 @@ void text_apply_style(TextData *td, size_t start, size_t end, const TextRun *sty
 	xfree(td->runs);
 	td->runs = nr;
 	td->nruns = nw;
-	td->cap_runs = td->nruns + 4;
+	td->cap_runs = new_cap;
 	normalize_runs(td);
 }
 

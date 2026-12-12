@@ -52,8 +52,15 @@ static void async_job_fn(void *ctx, int i) {
 	plat_rw_exclusive_done(&a->lock);
 
 	bool did = false;
-	if (cache_bg_pending(a->cache))
-		did = cache_step_bg(a->cache, d, 4);
+	if (cache_bg_pending(a->cache)) {
+		int batch = chunk_ctrl_batch(&a->cache->bg_chunk, 12.0);
+		uint64_t t0 = plat_ticks();
+		did = cache_step_bg(a->cache, d, batch);
+		if (did) {
+			double ms = (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
+			chunk_ctrl_record(&a->cache->bg_chunk, batch, ms);
+		}
+	}
 	if (!did && !a->cancel && cache_refine_pending(a->cache))
 		did = cache_refine_step(a->cache, d, 16.0);
 
@@ -317,11 +324,13 @@ static uint64_t gpu_cpu_base_key(const Document *d, int end_li, int tx, int ty) 
 	Rect tr = compose_look_reach(d, end_li, rect_xywh(tx * TILE_SIZE, ty * TILE_SIZE, TILE_SIZE, TILE_SIZE));
 	for (int i = 0; i < end_li; i++) {
 		const Layer *l = d->layers[i];
-		h = fnv64(h, l->id);
+		h = fnv64(h, l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL));
+		h = fnv64(h, l->gen);
 		h = fnv64(h, (uint64_t)(l->visible ? 1 : 0) | ((uint64_t)l->blend << 1) |
 			((uint64_t)l->clipped << 8) | ((uint64_t)l->kind << 9) |
 			((uint64_t)(l->has_mask && l->mask_enabled) << 13) |
-			((uint64_t)l->knockout << 14) | ((uint64_t)l->blend_interior << 16));
+			((uint64_t)l->knockout << 14) | ((uint64_t)l->blend_interior << 16) |
+			((uint64_t)l->mask_hides_fx << 17));
 		if (!l->visible) continue;
 		uint32_t op, fo;
 		memcpy(&op, &l->opacity, 4);
@@ -682,13 +691,17 @@ void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src) 
 
 /* K2: blend straight RGBA8 tile bytes (plus optional 8-bit mask) directly into straight float
  * RGBA accumulator with AVX2 32-byte transparency skip, avoiding float unpack & scatter copies. */
+static bool avx2_skip8_alpha0(const uint8_t *p) {
+	__m256i px8 = _mm256_loadu_si256((const __m256i *)p);
+	return _mm256_testz_si256(px8, _mm256_set1_epi32((int)0xFF000000u)) != 0;
+}
+
 void compose_blend_rgba8_over_f32(float *out, int out_stride, const uint8_t *src_rgba8, int src_stride,
 	const uint8_t *mask_g8, int mask_stride, int w, int h, float opacity) {
 	const float inv255 = 1.0f / 255.0f;
 	const float op_scale = opacity * inv255;
 	const float op_mask_scale = opacity * inv255 * inv255;
 	bool avx2 = cpu_has_avx2();
-	__m256i v_amask = avx2 ? _mm256_set1_epi32((int)0xFF000000u) : _mm256_setzero_si256();
 	for (int y = 0; y < h; y++) {
 		float *o = out + (size_t)y * out_stride * 4;
 		const uint8_t *s = src_rgba8 + (size_t)y * src_stride * 4;
@@ -696,8 +709,7 @@ void compose_blend_rgba8_over_f32(float *out, int out_stride, const uint8_t *src
 		int x = 0;
 		while (x < w) {
 			if (avx2 && x + 8 <= w) {
-				__m256i px8 = _mm256_loadu_si256((const __m256i *)(s + x * 4));
-				if (_mm256_testz_si256(px8, v_amask)) { x += 8; continue; }
+				if (avx2_skip8_alpha0(s + x * 4)) { x += 8; continue; }
 				int end = x + 8;
 				for (; x < end; x++) {
 					uint8_t sa = s[x * 4 + 3];

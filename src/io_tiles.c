@@ -394,10 +394,10 @@ bool pcc_batch_read_tiles(FILE *f, Surface *s, int count, TileReadBatch *b, Tile
 		uint32_t n = 0, crc = 0;
 		ok = rd(f, xy, 8) && rd(f, &kind, 1) && rd(f, &n, 4) && rd(f, &crc, 4);
 		if (!ok) break;
-		bool fits = (kind == 0 && n == len) || (kind == 1 && n == (uint32_t)bpp) || (kind == 2 && n > 0 && n <= slot_max);
+		bool fits = (kind == 0 && n == len) || (kind == 1 && n == (uint32_t)bpp && n <= MAX_CHANNELS * 4u) || (kind == 2 && n > 0 && n <= slot_max);
 		if (!fits) { ok = false; break; }
 		if (kind == 1) {
-			uint8_t px[16] = { 0 };
+			uint8_t px[MAX_CHANNELS * 4] = { 0 };
 			if (!rd(f, px, n) || crc32_ieee(px, n) != crc) { ok = false; break; }
 			surface_put_tile(s, xy[0], xy[1], interner_tile(in, s, px));
 			b->uniform++;

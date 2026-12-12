@@ -31,7 +31,7 @@ static void snap_capture(App *a, Rect r, bool masked) {
 	snap_free(a);
 	const Layer *l = doc_active(a->s.doc);
 	if (!masked && l && l->kind == LAYER_SMART) return;
-	Surface *sf = masked ? &l->mask : &l->pixels;
+	const Surface *sf = masked ? &l->mask : &l->pixels;
 	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
 	a->f_snap_buf = xmalloc(m * 4 * sizeof(float));
 	surface_read_rgba_region(sf, r, a->f_snap_buf);
@@ -48,7 +48,7 @@ static void snap_restore(App *a) {
 		return;
 	}
 	if (!a->f_snap_active || !a->f_snap_buf || !a->s.doc) return;
-	const Layer *l = doc_active(a->s.doc);
+	Layer *l = doc_active_mut(a->s.doc);
 	if (!l) return;
 	Surface *sf = a->f_snap_mask ? &l->mask : &l->pixels;
 	Rect r = rect_xywh(a->f_snap_x, a->f_snap_y, a->f_snap_w, a->f_snap_h);

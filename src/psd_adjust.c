@@ -5,7 +5,7 @@
 #include "psd.h"
 #include <stdio.h>
 
-static bool has(const uint8_t *d, uint32_t n, uint32_t at, uint32_t k) { (void)d; return at + k <= n; }
+static bool has(const uint8_t *d, uint32_t n, uint32_t at, uint32_t k) { (void)d; return at <= n && k <= n - at; }
 static uint16_t be16(const uint8_t *p) { return (uint16_t)(p[0] << 8 | p[1]); }
 static int16_t bei16(const uint8_t *p) { return (int16_t)be16(p); }
 static uint32_t be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
@@ -126,7 +126,10 @@ static bool gradient_map_ex(const uint8_t *d, uint32_t n, Adjust *a, const char 
 		}
 	}
 	if (!has(d, n, at, 4)) return false;
-	at += 4 + be32(d + at) * 2;
+	uint32_t name_chars = be32(d + at);
+	at += 4;
+	if (name_chars > (n - at) / 2u) return false;
+	at += name_chars * 2u;
 	if (!has(d, n, at, 2)) return false;
 	int ns = be16(d + at);
 	at += 2;
@@ -171,7 +174,10 @@ static bool gradient_map(const uint8_t *d, uint32_t n, Adjust *a, const char **w
 	if (!at) return false;
 	if (ver == 3 && (!memcmp(d + 4, "Perc", 4) || !memcmp(d + 4, "Lnr ", 4) || !memcmp(d + 4, "Smoo", 4))) { *why = "a gradient map that is not Classic"; return false; }
 	if (!has(d, n, at, 4)) return false;
-	at += 4 + be32(d + at) * 2;
+	uint32_t name_chars = be32(d + at);
+	at += 4;
+	if (name_chars > (n - at) / 2u) return false;
+	at += name_chars * 2u;
 	if (!has(d, n, at, 2)) return false;
 	int ns = be16(d + at);
 	at += 2;

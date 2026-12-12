@@ -13,32 +13,12 @@
 static bool g_hide_cursor;
 bool app_cursor_hidden(void) { return g_hide_cursor; }
 
-/* ---------------- selection outline ---------------- */
+/* ---------------- selection outline (sparse boundary segments) ---------------- */
 
-static void rebuild_selmask(App *a) {
+static void rebuild_sel_boundary(App *a) {
 	Document *d = a->s.doc;
-	if (!d->has_selection) return;
-	if (a->selw != d->w || a->selh != d->h) {
-		xfree(a->selmask);
-		a->selmask = xmalloc_try((size_t)d->w * d->h);
-		a->selw = a->selmask ? d->w : 0; /* no memory: no marching ants, rather than no process */
-		a->selh = a->selmask ? d->h : 0;
-	}
-	if (!a->selmask) return;
-	memset(a->selmask, 0, (size_t)d->w * d->h);
-	const Surface *s = &d->selection;
-	for (int i = 0; i < s->cap; i++) {
-		const TileSlot *e = &s->slots[i];
-		if (!e->t) continue;
-		Rect r = rect_isect(tile_rect(e->x, e->y), doc_bounds(d));
-		const uint8_t *data = tile_pin(e->t);
-		for (int y = r.y0; y < r.y1; y++) {
-			const uint8_t *src = data + (size_t)(y & 255) * TILE_SIZE + (r.x0 & 255);
-			uint8_t *dst = a->selmask + (size_t)y * d->w + r.x0;
-			for (int x = r.x0; x < r.x1; x++) *dst++ = *src++ >= 128;
-		}
-		tile_unpin(e->t);
-	}
+	if (!d || !d->has_selection) { boundary_free(&a->sel_bounds); return; }
+	op_extract_mask_boundary(&d->selection, doc_bounds(d), 128, &a->sel_bounds);
 }
 
 /* ---------------- view tables ---------------- */
@@ -325,64 +305,58 @@ static Rect rot_doc_vis(const App *a, Rect cr) {
 	return rect_make((int)floor(minx), (int)floor(miny), (int)ceil(maxx) + 1, (int)ceil(maxy) + 1);
 }
 
-static void rebuild_ants_rot(App *a, const CanvasJob *j, Rect sb) {
-	Document *d = a->s.doc;
-	const uint8_t *m = a->selmask;
-	Rect sr = rot_scr_bounds(a, sb, j->cr, 2);
-	double c = cos(a->view_angle), s = sin(a->view_angle), iz = 1.0 / a->zoom;
-	double step_x = c * iz, step_y = -s * iz, down_x = s * iz, down_y = c * iz;
-	for (int sy = sr.y0; sy < sr.y1; sy++) {
-		double dx, dy, dummy_x, dummy_y;
-		view_rot_step(a, sr.x0 + 0.5, sy + 0.5, &dx, &dy, &dummy_x, &dummy_y);
-		for (int sx = sr.x0; sx < sr.x1; sx++, dx += step_x, dy += step_y) {
-			int ix = (int)floor(dx), iy = (int)floor(dy);
-			if (ix < 0 || iy < 0 || ix >= d->w || iy >= d->h) continue;
-			bool in = m[(size_t)iy * d->w + ix];
-			int ixr = (int)floor(dx + step_x), iyr = (int)floor(dy + step_y);
-			int ixd = (int)floor(dx + down_x), iyd = (int)floor(dy + down_y);
-			int ixl = (int)floor(dx - step_x), iyl = (int)floor(dy - step_y);
-			int ixu = (int)floor(dx - down_x), iyu = (int)floor(dy - down_y);
-			bool in_r = sx + 1 < j->cr.x1 && ixr >= 0 && iyr >= 0 && ixr < d->w && iyr < d->h ? m[(size_t)iyr * d->w + ixr] : false;
-			bool in_d = sy + 1 < j->cr.y1 && ixd >= 0 && iyd >= 0 && ixd < d->w && iyd < d->h ? m[(size_t)iyd * d->w + ixd] : false;
-			bool out_l = sx <= j->cr.x0 || ixl < 0 || iyl < 0 || ixl >= d->w || iyl >= d->h;
-			bool out_u = sy <= j->cr.y0 || ixu < 0 || iyu < 0 || ixu >= d->w || iyu >= d->h;
-			if (in != in_r || in != in_d || (in && (out_l || out_u))) ants_add(a, sx, sy);
-		}
+static void ants_add_unique(App *a, Rect cr, uint8_t *seen, int cw, int x, int y) {
+	size_t idx = (size_t)(y - cr.y0) * (size_t)cw + (size_t)(x - cr.x0);
+	uint8_t bit = (uint8_t)(1u << (idx & 7u));
+	if (seen[idx >> 3] & bit) return;
+	seen[idx >> 3] |= bit;
+	ants_add(a, x, y);
+}
+
+static void ants_add_rot_seg(App *a, Rect cr, uint8_t *seen, int cw, double sx0, double sy0, double sx1, double sy1) {
+	double minx = fmin(sx0, sx1), maxx = fmax(sx0, sx1);
+	double miny = fmin(sy0, sy1), maxy = fmax(sy0, sy1);
+	if (maxx < cr.x0 || minx >= cr.x1 || maxy < cr.y0 || miny >= cr.y1) return;
+	double dx = sx1 - sx0, dy = sy1 - sy0;
+	int steps = (int)ceil(fmax(fabs(dx), fabs(dy)));
+	if (steps < 1) steps = 1;
+	double ix = dx / steps, iy = dy / steps;
+	for (int k = 0; k <= steps; k++) {
+		int px = (int)floor(sx0 + ix * k), py = (int)floor(sy0 + iy * k);
+		if (px >= cr.x0 && px < cr.x1 && py >= cr.y0 && py < cr.y1) ants_add_unique(a, cr, seen, cw, px, py);
 	}
 }
 
-static void rebuild_ants(App *a, const CanvasJob *j) {
+static void rebuild_ants(App *a, Rect cr) {
 	PC_ZONE_BEGIN("canvas.ants_rebuild", CAT_UI);
 	Document *d = a->s.doc;
 	a->nants = 0;
-	if (d->has_selection && a->selmask) {
-		Rect sb = rect_isect(surface_tile_bounds(&d->selection), doc_bounds(d));
-		if (view_is_rot(a)) {
-			rebuild_ants_rot(a, j, sb);
-			a->ants_valid = true;
-			PC_ZONE_END();
-			return;
-		}
-		Rect sr = rect_make((int)floor(app_to_scr_x(a, sb.x0)) - 1, (int)floor(app_to_scr_y(a, sb.y0)) - 1,
-			(int)ceil(app_to_scr_x(a, sb.x1)) + 2, (int)ceil(app_to_scr_y(a, sb.y1)) + 2);
-		sr = rect_isect(sr, j->cr);
-		const uint8_t *m = a->selmask;
-		int w = rect_w(j->cr), h = rect_h(j->cr);
-		for (int sy = sr.y0; sy < sr.y1; sy++) {
-			int r = sy - j->cr.y0, iy = j->iy[r];
-			int iyn = r + 1 < h ? j->iy[r + 1] : -1, iyp = r > 0 ? j->iy[r - 1] : -1;
-			for (int sx = sr.x0; sx < sr.x1; sx++) {
-				int c = sx - j->cr.x0, ix = j->ix[c];
-				if (iy < 0 || ix < 0) continue;
-				bool in = m[(size_t)iy * d->w + ix];
-				int ixr = c + 1 < w ? j->ix[c + 1] : -1, ixl = c > 0 ? j->ix[c - 1] : -1;
-				bool edge = false;
-				if (ixr != ix) edge = ixr < 0 ? in : m[(size_t)iy * d->w + ixr] != in;
-				if (!edge && iyn != iy) edge = iyn < 0 ? in : m[(size_t)iyn * d->w + ix] != in;
-				if (!edge && in && (ixl < 0 || iyp < 0)) edge = true; /* the document edge closes the outline */
-				if (edge) ants_add(a, sx, sy);
+	int cw = rect_w(cr), ch = rect_h(cr);
+	if (d->has_selection && a->sel_bounds.n > 0 && cw > 0 && ch > 0) {
+		uint8_t *seen = xcalloc(((size_t)cw * (size_t)ch + 7u) >> 3, 1);
+		bool rot = view_is_rot(a);
+		for (int i = 0; i < a->sel_bounds.n; i++) {
+			BoundarySeg s = a->sel_bounds.segs[i];
+			if (rot) {
+				double sx0, sy0, sx1, sy1;
+				app_doc_to_scr(a, (double)s.x0, (double)s.y0, &sx0, &sy0);
+				app_doc_to_scr(a, (double)s.x1, (double)s.y1, &sx1, &sy1);
+				ants_add_rot_seg(a, cr, seen, cw, sx0, sy0, sx1, sy1);
+			} else if (s.y0 == s.y1) {
+				int sy = (int)floor(app_to_scr_y(a, (double)s.y0));
+				if (sy < cr.y0 || sy >= cr.y1) continue;
+				int x0 = imax(cr.x0, (int)floor(app_to_scr_x(a, (double)s.x0)));
+				int x1 = imin(cr.x1 - 1, (int)floor(app_to_scr_x(a, (double)s.x1)));
+				for (int x = x0; x <= x1; x++) ants_add_unique(a, cr, seen, cw, x, sy);
+			} else {
+				int sx = (int)floor(app_to_scr_x(a, (double)s.x0));
+				if (sx < cr.x0 || sx >= cr.x1) continue;
+				int y0 = imax(cr.y0, (int)floor(app_to_scr_y(a, (double)s.y0)));
+				int y1 = imin(cr.y1 - 1, (int)floor(app_to_scr_y(a, (double)s.y1)));
+				for (int y = y0; y <= y1; y++) ants_add_unique(a, cr, seen, cw, sx, y);
 			}
 		}
+		xfree(seen);
 	}
 	a->ants_valid = true;
 	PC_ZONE_END();
@@ -430,21 +404,9 @@ static void verify(App *a, CanvasJob *j) {
 }
 
 static void render_ants_standalone(App *a, Rect cr) {
-	int w = rect_w(cr), h = rect_h(cr);
 	if (!same_view(a, cr)) { remember_view(a, cr); a->ants_valid = false; }
-	if (a->s.sel_changed) { rebuild_selmask(a); a->s.sel_changed = false; a->ants_valid = false; }
-	if (!a->ants_valid && a->s.doc->has_selection) {
-		CanvasJob j = { a, cr, cr, NULL };
-		j.level = 0; j.nearest = true;
-		int *ints = xmalloc(sizeof(int) * (size_t)(w * 4 + h * 4));
-		uint8_t *par = xmalloc((size_t)w + h);
-		j.ix = ints; j.x0 = ints + w; j.x1 = ints + 2 * w; j.fx = ints + 3 * w;
-		j.iy = ints + 4 * w; j.y0 = j.iy + h; j.y1 = j.iy + 2 * h; j.fy = j.iy + 3 * h;
-		j.cx = par; j.cy = par + w;
-		build_tables(&j);
-		rebuild_ants(a, &j);
-		xfree(ints); xfree(par);
-	}
+	if (a->s.sel_changed) { rebuild_sel_boundary(a); a->s.sel_changed = false; a->ants_valid = false; }
+	if (!a->ants_valid && a->s.doc->has_selection) rebuild_ants(a, cr);
 	if (a->s.doc->has_selection && a->dialog != DLG_COLOR_RANGE && a->show_selection_edges && a->show_extras) draw_ants(a);
 }
 
@@ -504,8 +466,9 @@ void app_render_canvas(App *a) {
 	a->s.cache.progressive = true;
 	a->s.cache.slice_ms = 8.0f;
 	Rect changed = cache_update(&a->s.cache, d);
-	bool full = !same_view(a, cr);
-	if (full && (a->cbw != w || a->cbh != h || !a->cbuf)) {
+	bool need_cbuf = (a->cbw != w || a->cbh != h || !a->cbuf);
+	bool full = !same_view(a, cr) || need_cbuf;
+	if (need_cbuf) {
 		xfree(a->cbuf);
 		a->cbuf = xmalloc((size_t)w * h * 4);
 		a->cbw = w;
@@ -525,7 +488,7 @@ void app_render_canvas(App *a) {
 	} else {
 		j.reg = rect_make(0, 0, 0, 0);
 	}
-	bool need_tables = !rect_is_empty(j.reg) || full || a->s.sel_changed || !a->ants_valid;
+	bool need_tables = !rect_is_empty(j.reg) || full;
 	int *ints = NULL;
 	uint8_t *par = NULL;
 	if (need_tables) {
@@ -543,12 +506,12 @@ void app_render_canvas(App *a) {
 	if (full) remember_view(a, cr);
 	if (a->verify_canvas && !full) verify(a, &j);
 	if (a->s.sel_changed) {
-		rebuild_selmask(a);
+		rebuild_sel_boundary(a);
 		a->s.sel_changed = false;
 		a->ants_valid = false;
 	}
 	if (full) a->ants_valid = false;
-	if (!a->ants_valid) rebuild_ants(a, &j);
+	if (!a->ants_valid) rebuild_ants(a, cr);
 	/* the view buffer onto the frame, then the outline */
 	GdiFlush();
 	PC_ZONE_BEGIN_ID(cp, "canvas.copy", CAT_UI);

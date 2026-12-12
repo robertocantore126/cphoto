@@ -493,6 +493,7 @@ void surface_write_rgba_step_sparse(Surface *s, int x0, int y0, int w, int h, in
 
 static void put_tile_no_inval(Surface *s, int tx, int ty, Tile *t) {
 	surface_detach(s);
+	s->ver++;
 	int i = find_slot(s, tx, ty);
 	if (i >= 0) { Tile *old = s->slots[i].t; s->slots[i].t = t; tile_release(old); return; }
 	insert_tile(s, tx, ty, t);
