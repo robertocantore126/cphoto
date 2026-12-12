@@ -167,6 +167,13 @@ void plat_gpu_view_target_end(PlatGpu *g);
 void plat_gpu_lock(PlatGpu *g);
 void plat_gpu_unlock(PlatGpu *g);
 PlatGpu *plat_present_gpu(void);
+typedef struct {
+	float x0, y0, x1, y1; /* ring: (cx, cy, radius, inner_alpha); line: (x0, y0, x1, y1) */
+	float p0, p1;         /* ring: (outer_alpha, thick); line: (thick, 0) */
+	uint32_t col, kind;   /* kind: 0 = contrast SDF ring, 1 = AA line */
+} PlatGpuOverlay;
+void plat_present_clear_overlays(void);
+void plat_present_add_overlay(const PlatGpuOverlay *ov);
 bool plat_gpu_raw(PlatGpu *g, void **out_dev, void **out_ctx);
 
 /* G1 (CPHOTO_GPU_DRAG): GPU drag overlay (BELOW + moved(offset/quad) + ABOVE). */
@@ -210,6 +217,19 @@ typedef struct {
 
 bool plat_gpu_filter(PlatGpu *g, const PlatGpuFilterParams *fp,
                      const float *in_rgba, float *out_rgba);
+
+typedef struct {
+	int src_x0, src_y0, src_w, src_h;
+	int dst_x0, dst_y0, dst_w, dst_h;
+	float inv_m[9];
+	float foot_u, foot_v, front;
+	int interp; /* 0=nearest, 1=bilinear, 2=bicubic */
+} PlatGpuWarpParams;
+bool plat_gpu_warp(PlatGpu *g, const PlatGpuWarpParams *wp,
+                   const float *in_rgba, float *out_rgba);
+bool plat_gpu_fx_tent(PlatGpu *g, float *map, int w, int h, int r, const float *kern);
+PlatGpu *plat_gpu_shared(void);
+void plat_gpu_set_shared(PlatGpu *g);
 
 /* A3: Resident-tile GPU compositor (plat_gpu_res_win32.c). */
 typedef struct PlatGpuRes PlatGpuRes;
@@ -274,6 +294,9 @@ bool plat_gpu_res_read_tile(PlatGpuRes *r, uint32_t tile_idx, uint8_t *out_rgba8
 bool plat_gpu_res_present_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp);
 bool plat_gpu_res_drag_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp,
                             uint32_t mov_buf, uint32_t mov_slot, const float inv_mat[6], float opacity);
+bool plat_gpu_res_upload_tf(PlatGpuRes *r, const uint32_t *rgba, size_t count_uints);
+void plat_gpu_res_set_tf(PlatGpuRes *r, const float inv_m[9], float front);
+void plat_gpu_res_clear_tf(PlatGpuRes *r);
 
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */

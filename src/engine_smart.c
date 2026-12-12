@@ -44,9 +44,17 @@ static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surfa
 	Rect g = full ? dom : rect_isect(ug, dom);
 	if (g.x0 != ug.x0 || g.y0 != ug.y0 || g.x1 != ug.x1 || g.y1 != ug.y1) *out_clipped = true;
 	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g), m = (size_t)rect_w(r) * (size_t)rect_h(r);
-	float *in = xmalloc(n * 4 * sizeof(float)), *out = xmalloc(n * 4 * sizeof(float));
-	float *wb = xmalloc(m * 4 * sizeof(float));
-	float *fmask = (sd->has_filter_mask && sd->filter_mask_enabled) ? xmalloc(m * sizeof(float)) : NULL;
+	bool use_fm = sd->has_filter_mask && sd->filter_mask_enabled;
+	int64_t ws_need = (int64_t)((n * 8 + m * (use_fm ? 5 : 4)) * sizeof(float));
+	if (!spill_reserve_op(ws_need, NULL, 0)) return;
+	float *in = xmalloc_try(n * 4 * sizeof(float)), *out = xmalloc_try(n * 4 * sizeof(float));
+	float *wb = xmalloc_try(m * 4 * sizeof(float));
+	float *fmask = use_fm ? xmalloc_try(m * sizeof(float)) : NULL;
+	if (!in || !out || !wb || (use_fm && !fmask)) {
+		xfree(fmask); xfree(wb); xfree(out); xfree(in);
+		spill_release(ws_need);
+		return;
+	}
 	surface_read_rgba_region(res, g, in);
 	if (fmask) surface_read_mask_region(&sd->filter_mask, r, fmask);
 	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
@@ -72,6 +80,7 @@ static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surfa
 	}
 	surface_write_rgba_region(res, r, wb);
 	xfree(fmask); xfree(wb); xfree(out); xfree(in);
+	spill_release(ws_need);
 }
 
 static bool smart_quad_is_translation(const SmartData *sd, int *dx, int *dy) {
@@ -101,37 +110,134 @@ static void smart_warp_source(const Document *d, const SmartData *sd, Surface *r
 	}
 }
 
-void smart_rebuild_layer(const Document *d, Layer *l) {
-	if (!d || !l || l->kind != LAYER_SMART || !l->smart) return;
-	const SmartData *sd = l->smart;
-	Surface res;
-	smart_warp_source(d, sd, &res);
-	bool clipped = false;
-	if (sd->filters_enabled && sd->n_filters > 0) {
-		for (int i = 0; i < sd->n_filters; i++) {
-			if (sd->filters[i].enabled && sd->filters[i].opacity > 0.0f)
-				apply_one_smart_filter(d, sd, &res, &sd->filters[i], &clipped);
+/* Bounded LRU stage cache (placed surface + per-filter outputs, CoW tiles).
+ * Matches PhotoCraft's smart_cmds/stack_cache so editing a later filter, toggling a filter,
+ * or scrubbing live previews starts from the deepest unchanged stage instead of re-warping. */
+#define SMART_STAGE_SLOTS 24
+typedef struct {
+	uint64_t key, lru;
+	bool valid, clipped;
+	Surface surface;
+} SmartStageSlot;
+static SmartStageSlot g_smart_cache[SMART_STAGE_SLOTS];
+static uint64_t g_smart_lru = 1;
+static PlatRw g_smart_cache_lock;
+
+static uint64_t sm_fnv(uint64_t h, const void *p, size_t n) {
+	const uint8_t *b = (const uint8_t *)p;
+	for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ULL;
+	return h;
+}
+
+static uint64_t smart_placed_key(const Document *d, const SmartData *sd) {
+	PixelFormat fmt = doc_layer_format(d);
+	uint64_t h = 0xcbf29ce484222325ULL;
+	h = sm_fnv(h, &sd->source.ver, sizeof sd->source.ver);
+	h = sm_fnv(h, &sd->src_w, sizeof sd->src_w);
+	h = sm_fnv(h, &sd->src_h, sizeof sd->src_h);
+	h = sm_fnv(h, sd->quad, sizeof sd->quad);
+	h = sm_fnv(h, &fmt, sizeof fmt);
+	return h ? h : 1ULL;
+}
+
+static uint64_t smart_filter_key(uint64_t prev, const Document *d, const SmartData *sd, const SmartFilterEntry *fe) {
+	uint64_t h = prev;
+	uint64_t fm_ver = (sd->has_filter_mask && sd->filter_mask_enabled) ? sd->filter_mask.ver : 0ULL;
+	h = sm_fnv(h, &d->w, sizeof d->w);
+	h = sm_fnv(h, &d->h, sizeof d->h);
+	h = sm_fnv(h, &fe->kind, sizeof fe->kind);
+	h = sm_fnv(h, &fe->opacity, sizeof fe->opacity);
+	h = sm_fnv(h, &fe->blend, sizeof fe->blend);
+	h = sm_fnv(h, fe->params, SMART_PARAM_BYTES);
+	h = sm_fnv(h, &fm_ver, sizeof fm_ver);
+	return h ? h : 1ULL;
+}
+
+static bool smart_cache_get(uint64_t key, Surface *out, bool *out_clipped) {
+	plat_rw_exclusive(&g_smart_cache_lock);
+	for (int i = 0; i < SMART_STAGE_SLOTS; i++) {
+		if (g_smart_cache[i].valid && g_smart_cache[i].key == key) {
+			g_smart_cache[i].lru = ++g_smart_lru;
+			surface_clone(out, &g_smart_cache[i].surface);
+			if (out_clipped) *out_clipped = g_smart_cache[i].clipped;
+			plat_rw_exclusive_done(&g_smart_cache_lock);
+			return true;
 		}
 	}
+	plat_rw_exclusive_done(&g_smart_cache_lock);
+	return false;
+}
+
+static void smart_cache_put(uint64_t key, const Surface *sf, bool clipped) {
+	plat_rw_exclusive(&g_smart_cache_lock);
+	int pick = 0;
+	for (int i = 0; i < SMART_STAGE_SLOTS; i++) {
+		if (g_smart_cache[i].valid && g_smart_cache[i].key == key) { pick = i; break; }
+		if (!g_smart_cache[i].valid) { pick = i; break; }
+		if (g_smart_cache[i].lru < g_smart_cache[pick].lru) pick = i;
+	}
+	if (g_smart_cache[pick].valid) surface_free(&g_smart_cache[pick].surface);
+	surface_clone(&g_smart_cache[pick].surface, sf);
+	g_smart_cache[pick].key = key;
+	g_smart_cache[pick].clipped = clipped;
+	g_smart_cache[pick].lru = ++g_smart_lru;
+	g_smart_cache[pick].valid = true;
+	plat_rw_exclusive_done(&g_smart_cache_lock);
+}
+
+static void smart_eval_stages(const Document *d, const SmartData *sd, int limit, Surface *out, bool *out_clipped) {
+	int act[SMART_MAX_FILTERS], na = 0;
+	if (sd->filters_enabled && limit > 0) {
+		int lim = limit < sd->n_filters ? limit : sd->n_filters;
+		for (int i = 0; i < lim; i++)
+			if (sd->filters[i].enabled && sd->filters[i].opacity > 0.0f) act[na++] = i;
+	}
+	uint64_t keys[SMART_MAX_FILTERS + 1];
+	keys[0] = smart_placed_key(d, sd);
+	for (int k = 0; k < na; k++) keys[k + 1] = smart_filter_key(keys[k], d, sd, &sd->filters[act[k]]);
+	int start = -1;
+	bool clipped = false;
+	for (int k = na; k >= 0; k--) {
+		if (smart_cache_get(keys[k], out, &clipped)) { start = k; break; }
+	}
+	if (start < 0) {
+		smart_warp_source(d, sd, out);
+		surface_prune(out);
+		if (!interrupt_cancelled(ops_get_interrupt())) smart_cache_put(keys[0], out, false); /* a cancelled warp is incomplete */
+		start = 0;
+	}
+	for (int k = start; k < na; k++) {
+		if (interrupt_cancelled(ops_get_interrupt())) break;
+		apply_one_smart_filter(d, sd, out, &sd->filters[act[k]], &clipped);
+		if (interrupt_cancelled(ops_get_interrupt())) break;
+		surface_prune(out);
+		smart_cache_put(keys[k + 1], out, clipped);
+	}
+	if (out_clipped) *out_clipped = clipped;
+}
+
+void smart_rebuild_layer_force(const Document *d, Layer *l) {
+	if (!d || !l || l->kind != LAYER_SMART || !l->smart) return;
+	l->smart_dirty = false;
+	const SmartData *sd = l->smart;
+	Surface res;
+	bool clipped = false;
+	smart_eval_stages(d, sd, sd->n_filters, &res, &clipped);
 	if (l->smart->filters_clipped != clipped)
 		layer_smart_mut(l)->filters_clipped = clipped;
-	surface_prune(&res);
 	surface_free(&l->pixels);
 	l->pixels = res;
 }
 
+void smart_rebuild_layer(const Document *d, Layer *l) {
+	if (!d || !l || l->kind != LAYER_SMART || !l->smart) return;
+	if (!l->visible || l->opacity <= 0.0f) { l->smart_dirty = true; return; }
+	smart_rebuild_layer_force(d, l);
+}
+
 bool smart_render_below_filter(const Document *d, const Layer *l, int f_idx, Surface *out) {
 	if (!d || !l || l->kind != LAYER_SMART || !l->smart || !out) return false;
-	const SmartData *sd = l->smart;
-	smart_warp_source(d, sd, out);
-	bool clipped = false;
-	if (sd->filters_enabled && f_idx > 0) {
-		int lim = f_idx < sd->n_filters ? f_idx : sd->n_filters;
-		for (int i = 0; i < lim; i++) {
-			if (sd->filters[i].enabled && sd->filters[i].opacity > 0.0f)
-				apply_one_smart_filter(d, sd, out, &sd->filters[i], &clipped);
-		}
-	}
+	smart_eval_stages(d, l->smart, f_idx > 0 ? f_idx : 0, out, NULL);
 	return true;
 }
 
@@ -186,18 +292,23 @@ bool layer_smart_after_move(const Document *d, Layer *l) {
 	return false;
 }
 
+void layer_smart_warp(const Document *d, Layer *l, const Homography *h, InterpMode interp) {
+	if (!d || !l || l->kind != LAYER_SMART || !l->smart) return;
+	SmartData *sd = layer_smart_mut(l);
+	for (int i = 0; i < 4; i++) {
+		double nx = 0.0, ny = 0.0;
+		homography_apply(h, sd->quad[i][0], sd->quad[i][1], &nx, &ny);
+		sd->quad[i][0] = nx; sd->quad[i][1] = ny;
+	}
+	if (sd->has_filter_mask) engine_warp_mask_preserve(&sd->filter_mask, h, interp);
+	smart_rebuild_layer(d, l);
+}
+
 bool layer_smart_transform_quad_ex(Session *s, Layer *l, const double src_rect[4], const double quad[4][2], InterpMode interp) {
 	if (!s || !s->doc || !l || l->kind != LAYER_SMART || !l->smart) return false;
 	Homography h;
 	if (!homography_rect_to_quad(src_rect, quad, &h)) return false;
-	SmartData *sd = layer_smart_mut(l);
-	for (int i = 0; i < 4; i++) {
-		double nx = 0.0, ny = 0.0;
-		homography_apply(&h, sd->quad[i][0], sd->quad[i][1], &nx, &ny);
-		sd->quad[i][0] = nx; sd->quad[i][1] = ny;
-	}
-	if (sd->has_filter_mask) engine_warp_mask_preserve(&sd->filter_mask, &h, interp);
-	smart_rebuild_layer(s->doc, l);
+	layer_smart_warp(s->doc, l, &h, interp);
 	return true;
 }
 
@@ -286,6 +397,7 @@ bool layer_rasterize_smart(Session *s, int idx) {
 	if (idx < 0 || idx >= d->nlayers) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SMART) return false;
+	if (l->smart_dirty) smart_rebuild_layer_force(d, l);
 	engine_bake_offset(d, l);
 	Rect old_b = layer_tile_bounds(l);
 	smart_release(l->smart);

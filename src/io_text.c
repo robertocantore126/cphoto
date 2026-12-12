@@ -181,7 +181,7 @@ bool pcc_wr_path(FILE *f, const PathData *pd) {
 	return ok;
 }
 
-/* Paths (shape layers' custom paths and the Paths panel). 20 adds the fill rule and each subpath's operation; older paths stay one even-odd component */
+/* Paths (shape layers' custom paths and the Paths panel). 21 adds the fill rule and each subpath's operation; older paths stay one even-odd component */
 bool pcc_rd_path(FILE *f, PathData **out, int ver) {
 	int32_t nsub = 0;
 	if (!rd(f, &nsub, 4) || nsub < 0 || nsub > PATH_MAX_SUBPATHS) return false;
@@ -189,12 +189,12 @@ bool pcc_rd_path(FILE *f, PathData **out, int ver) {
 	PathData *pd = xcalloc(1, sizeof *pd);
 	pd->refs = 1;
 	pd->nsub = nsub;
-	bool ok = rd(f, pd->name, sizeof pd->name) && (ver < 20 || rd(f, &pd->fill_rule, 1));
+	bool ok = rd(f, pd->name, sizeof pd->name) && (ver < 21 || rd(f, &pd->fill_rule, 1));
 	pd->name[sizeof pd->name - 1] = 0;
 	for (int s = 0; ok && s < nsub; s++) {
 		int32_t n = 0;
 		uint8_t cl = 0;
-		ok = rd(f, &n, 4) && rd(f, &cl, 1) && (ver < 20 || rd(f, &pd->subs[s].op, 1)) && n >= 0 && n <= PATH_MAX_ANCHORS;
+		ok = rd(f, &n, 4) && rd(f, &cl, 1) && (ver < 21 || rd(f, &pd->subs[s].op, 1)) && n >= 0 && n <= PATH_MAX_ANCHORS;
 		pd->subs[s].n = n;
 		pd->subs[s].closed = cl != 0;
 		if (ok && n > 0) ok = rd(f, pd->subs[s].pts, (size_t)n * sizeof(PathAnchor));

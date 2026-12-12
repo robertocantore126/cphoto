@@ -464,6 +464,7 @@ void app_render_canvas(App *a) {
 	Document *d = a->s.doc;
 	Fb *fb = &a->ui.fb;
 	a->gpu_canvas_active = false;
+	plat_present_clear_overlays();
 	Rect cr = rect_isect(a->canvas_r, rect_make(0, 0, fb->w, fb->h));
 	if (rect_is_empty(cr)) return;
 	PC_ZONE_BEGIN("canvas.render", CAT_UI);
@@ -481,6 +482,10 @@ void app_render_canvas(App *a) {
 			? try_gpu_resident_view(a, d, cr, w, h)
 			: compose_view_gpu(plat_present_gpu(), d, cr, app_to_scr_x(a, 0.0), app_to_scr_y(a, 0.0),
 				a->zoom, a->ui.t.canvas | 0xFF000000u, 8);
+		a->gpu_canvas_active = gpu_ok;
+		/* a tile composed on the CPU shows the open transform's layers where they were */
+		if (gpu_ok && use_res && compose_gpu_tf_failed() && tf_preview_to_cpu(a))
+			gpu_ok = a->gpu_canvas_active = try_gpu_resident_view(a, d, cr, w, h);
 		if (gpu_ok) {
 			a->gpu_canvas_active = true;
 			a->gpu_canvas_rect = cr;
@@ -493,6 +498,7 @@ void app_render_canvas(App *a) {
 			return;
 		}
 	}
+	tf_preview_to_cpu(a);
 	cache_count_visible(&a->s.cache, vis);
 	/* zoomed out, edits compose at this level first and are refined in app_tick (compose_cache.c) */
 	a->s.cache.progressive = true;
@@ -579,10 +585,13 @@ static void selection_previews(App *a) {
 			double x00, y00, x10, y10, x11, y11, x01, y01;
 			app_doc_to_scr(a, dx0, dy0, &x00, &y00); app_doc_to_scr(a, dx1, dy0, &x10, &y10);
 			app_doc_to_scr(a, dx1, dy1, &x11, &y11); app_doc_to_scr(a, dx0, dy1, &x01, &y01);
-			ants_line(a, (float)x00, (float)y00, (float)x10, (float)y10);
-			ants_line(a, (float)x10, (float)y10, (float)x11, (float)y11);
-			ants_line(a, (float)x11, (float)y11, (float)x01, (float)y01);
-			ants_line(a, (float)x01, (float)y01, (float)x00, (float)y00);
+			const float q[4][2] = { { (float)x00, (float)y00 }, { (float)x10, (float)y10 }, { (float)x11, (float)y11 }, { (float)x01, (float)y01 } };
+			bool whole = s->drag_tool == TOOL_MOVE && s->move_marquee_whole; /* solid: only what is fully inside */
+			for (int i = 0; i < 4; i++) {
+				const float *p0 = q[i], *p1 = q[(i + 1) & 3];
+				if (whole) draw_line(&a->ui.fb, p0[0], p0[1], p1[0], p1[1], 2.0f * a->ui.sc, a->ui.t.accent);
+				else ants_line(a, p0[0], p0[1], p1[0], p1[1]);
+			}
 		} else {
 			double dcx = (dx0 + dx1) * 0.5, dcy = (dy0 + dy1) * 0.5;
 			double drx = (dx1 - dx0) * 0.5, dry = (dy1 - dy0) * 0.5;
@@ -632,10 +641,28 @@ static void brush_cursor(App *a) {
 			stroke_rrect(fb, pr, 0, 1, rgba(0, 0, 0, 160));
 		}
 	}
-	if (r >= 3) {
-		stroke_circle(fb, cx, cy, r + 0.5f, 1.0f, rgba(0, 0, 0, 160));
-		stroke_circle(fb, cx, cy, r - 0.5f, 1.0f, rgba(255, 255, 255, 235));
+	float dr = fmaxf(r, 3.0f);
+	if (a->gpu_canvas_active) {
+		PlatGpuOverlay ov = { cx, cy, dr, 235.0f / 255.0f, 160.0f / 255.0f, 1.0f, 0, 0 };
+		plat_present_add_overlay(&ov);
+		if (s->tool == TOOL_FEATHER_ERASER && b->feather > 0.0f) {
+			float ro = (float)((b->size * 0.5 + b->feather) * a->zoom);
+			if (ro >= r + 3.0f && ro < 4000.0f) {
+				PlatGpuOverlay ov2 = { cx, cy, ro, 130.0f / 255.0f, 90.0f / 255.0f, 1.0f, 0, 0 };
+				plat_present_add_overlay(&ov2);
+			}
+		}
+		if (r < 6) {
+			float k = 6 * a->ui.sc;
+			PlatGpuOverlay l1 = { cx - k, cy, cx + k, cy, 1.0f, 0, rgba(0, 0, 0, 200), 1 };
+			PlatGpuOverlay l2 = { cx, cy - k, cx, cy + k, 1.0f, 0, rgba(0, 0, 0, 200), 1 };
+			PlatGpuOverlay l3 = { cx - k + 1, cy + 1, cx + k + 1, cy + 1, 1.0f, 0, rgba(255, 255, 255, 160), 1 };
+			plat_present_add_overlay(&l1); plat_present_add_overlay(&l2); plat_present_add_overlay(&l3);
+		}
+		return;
 	}
+	stroke_circle(fb, cx, cy, dr + 0.5f, 1.0f, rgba(0, 0, 0, 160));
+	stroke_circle(fb, cx, cy, dr - 0.5f, 1.0f, rgba(255, 255, 255, 235));
 	if (s->tool == TOOL_FEATHER_ERASER && b->feather > 0.0f) {
 		float ro = (float)((b->size * 0.5 + b->feather) * a->zoom);
 		if (ro >= r + 3.0f && ro < 4000.0f) {

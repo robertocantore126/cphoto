@@ -171,8 +171,8 @@ static void move_bar(App *a, Rect bar) {
 	Rect d1 = rect_xywh(x, (bar.y0 + bar.y1 - S(u, 28)) / 2, S(u, 28), S(u, 28));
 	ui_icon_button(u, uid("opt.dist", 0), d1, "align-edge-left", false, true);
 	ui_disabled_pop(u);
-	draw_text(&u->fb, rect_make(x + S(u, 44), bar.y0, x + S(u, 420), bar.y1),
-		"Ctrl-click picks the layer under the pointer; Shift constrains.", FONT_SMALL, u->t.text_faint, ALIGN_LEFT);
+	draw_text(&u->fb, rect_make(x + S(u, 44), bar.y0, bar.x1, bar.y1),
+		"Ctrl-click picks the layer under the pointer; Shift constrains; Alt-drag selects the layers fully inside.", FONT_SMALL, u->t.text_faint, ALIGN_LEFT);
 }
 
 static void eyedropper_bar(App *a, Rect bar) {

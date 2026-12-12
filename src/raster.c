@@ -646,33 +646,6 @@ Rect surface_tile_bounds(const Surface *s) {
 	return b;
 }
 
-Rect surface_content_bounds(const Surface *s) {
-	Rect b = { 0, 0, 0, 0 };
-	int bpp = pf_bpp(s->fmt);
-	for (int i = 0; i < s->cap; i++) {
-		if (!s->slots[i].t) continue;
-		const uint8_t *d = tile_pin(s->slots[i].t);
-		int x0 = TILE_SIZE, y0 = TILE_SIZE, x1 = -1, y1 = -1;
-		for (int y = 0; y < TILE_SIZE; y++) {
-			const uint8_t *row = d + (size_t)y * TILE_SIZE * bpp;
-			for (int x = 0; x < TILE_SIZE; x++) {
-				if (memcmp(row + (size_t)x * bpp, s->defbytes, bpp) != 0) {
-					if (x < x0) x0 = x;
-					if (x > x1) x1 = x;
-					if (y < y0) y0 = y;
-					y1 = y;
-				}
-			}
-		}
-		tile_unpin(s->slots[i].t);
-		if (x1 >= 0) {
-			int ox = s->slots[i].x * TILE_SIZE, oy = s->slots[i].y * TILE_SIZE;
-			b = rect_union(b, rect_make(ox + x0, oy + y0, ox + x1 + 1, oy + y1 + 1));
-		}
-	}
-	return b;
-}
-
 void surface_prune(Surface *s) {
 	uint64_t saved_ver = s->ver; int bpp = pf_bpp(s->fmt);
 	size_t n = (size_t)TILE_SIZE * TILE_SIZE;
@@ -718,8 +691,9 @@ static void surface_translated_serial(Surface *dst, const Surface *src, int dx, 
 }
 
 void surface_translated(Surface *dst, const Surface *src, int dx, int dy) {
-	if (src->count >= 4 && ((dx & (TILE_SIZE - 1)) != 0 || (dy & (TILE_SIZE - 1)) != 0)) { surface_translated_par(dst, src, dx, dy); return; }
-	surface_translated_serial(dst, src, dx, dy);
+	if (src->count >= 4 && ((dx & (TILE_SIZE - 1)) != 0 || (dy & (TILE_SIZE - 1)) != 0)) surface_translated_par(dst, src, dx, dy);
+	else surface_translated_serial(dst, src, dx, dy);
+	surface_bounds_moved(dst, src, dx, dy);
 }
 
 void surface_translated_serial_for_test(Surface *dst, const Surface *src, int dx, int dy) {

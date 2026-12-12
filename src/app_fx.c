@@ -493,7 +493,7 @@ static bool fx_gradient_overlay_page(App *a, FxEffect *e, int x, int *y, int w) 
 	ch |= fx_drop_row(u, uid("fx.go.st", 0), "Style", x, y, gstyles, 5, &e->grad.style);
 	ch |= fx_slider_row(u, uid("fx.go.an", 0), "Angle", x, y, w, &e->grad.angle, -180.0f, 180.0f, 90.0f, "\xC2\xB0", 0);
 	float sc_pct = e->grad.scale * 100.0f;
-	if (fx_slider_row(u, uid("fx.go.sc", 0), "Scale", x, y, w, &sc_pct, 10.0f, 400.0f, 100.0f, "%", 0)) {
+	if (fx_slider_row(u, uid("fx.go.sc", 0), "Scale", x, y, w, &sc_pct, 10.0f, 400.0f, 55.0f, "%", 0)) {
 		e->grad.scale = sc_pct / 100.0f;
 		ch = true;
 	}

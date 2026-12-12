@@ -305,6 +305,8 @@ typedef struct {
 
 void ops_refine_mask(const uint8_t *guide_rgba, float *alpha, int w, int h, const RefineParams *p);
 void ops_decontaminate_rgba(uint8_t *rgba, const float *alpha, int w, int h, float amount_pct);
+void ops_ai_refine_edge(const float *rgb3, const float *logits, const uint8_t *bin,
+	float *out_mask, int w, int h, int rx0, int ry0, int rx1, int ry1, int radius);
 
 /* ops_stack.c: Smart Object stack modes over N aligned RGBA float images, in menu order. */
 typedef enum {

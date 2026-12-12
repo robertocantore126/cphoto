@@ -364,9 +364,18 @@ static void edit_keys(Ui *u, bool numeric) {
 	if (ui_key(u, VK_ESCAPE)) u->edit_cancel = true;
 }
 
-static void draw_field(Ui *u, Rect r, const char *text, bool focused, bool fresh, const char *suffix, bool off) {
+static void draw_field_ex(Ui *u, Rect r, const char *text, bool focused, bool fresh, const char *suffix, bool off, float fill_frac) {
 	Tokens *t = &u->t;
 	fill_rrect(&u->fb, r, t->radius_sm, t->field);
+	if (!focused && fill_frac >= 0.0f) {
+		int fw = (int)lroundf(fclamp(fill_frac, 0.0f, 1.0f) * (float)imax(0, rect_w(r) - 2));
+		if (fw > 0) {
+			Rect fr = rect_make(r.x0 + 1, r.y0 + 1, r.x0 + 1 + fw, r.y1 - 1);
+			fill_rrect(&u->fb, fr, t->radius_sm, with_alpha(t->accent, off ? 40 : 80));
+			int bh = imax(2, S(u, 2));
+			fill_rect(&u->fb, rect_make(fr.x0, fr.y1 - bh, fr.x1, fr.y1), with_alpha(t->accent, off ? 90 : 210));
+		}
+	}
 	stroke_rrect(&u->fb, r, t->radius_sm, fmax2(1.0f, u->sc), focused ? t->accent : t->field_border);
 	int sw = suffix ? text_width(FONT_SMALL, suffix) + S(u, 6) : 0;
 	Rect tr = rect_make(r.x0 + S(u, 6), r.y0, r.x1 - S(u, 6) - sw, r.y1);
@@ -381,6 +390,10 @@ static void draw_field(Ui *u, Rect r, const char *text, bool focused, bool fresh
 		fill_rect(&u->fb, rect_make(cx, r.y0 + S(u, 5), cx + imax(1, S(u, 1)), r.y1 - S(u, 5)), t->text);
 	}
 	if (suffix) draw_text(&u->fb, rect_make(r.x1 - S(u, 6) - sw, r.y0, r.x1 - S(u, 4), r.y1), suffix, FONT_SMALL, t->text_faint, ALIGN_CENTER);
+}
+
+static void draw_field(Ui *u, Rect r, const char *text, bool focused, bool fresh, const char *suffix, bool off) {
+	draw_field_ex(u, r, text, focused, fresh, suffix, off, -1.0f);
 }
 
 static double eval_expr_add(const char **p);
@@ -433,14 +446,24 @@ int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float pe
 		u->dragged = false;
 		u->press_x = u->mx;
 	}
+	/* a bar only where the range is a share of a whole: over zoom (1..6400) or a transform's W/H
+	 * (-10000..10000) one pixel of drag would jump by hundreds */
+	bool is_pct = suffix && strcmp(suffix, "%") == 0 && lo >= 0.0f && hi <= 100.0f && hi > lo;
 	if (u->active == id && u->down) {
 		int dx = u->mx - u->press_x;
 		if (abs(dx) > S(u, 3)) u->dragged = true;
 		if (u->dragged) {
-			float mul = (u->mods & KMOD_SHIFT) ? 10.0f : (((u->mods & KMOD_ALT)) ? 0.1f : 1.0f);
-			float step = per_px * mul;
-			float nv = fclamp(u->drag_v0 + dx * step, lo, hi);
-			if (decimals <= 0 && mul >= 1.0f) nv = roundf(nv);
+			float nv;
+			if (is_pct && !(u->mods & KMOD_ALT)) {
+				float f = fclamp((float)(u->mx - r.x0) / (float)imax(1, rect_w(r)), 0.0f, 1.0f);
+				nv = lo + f * (hi - lo);
+				if (decimals <= 0) nv = roundf(nv);
+			} else {
+				float mul = (u->mods & KMOD_SHIFT) ? 10.0f : (((u->mods & KMOD_ALT)) ? 0.1f : 1.0f);
+				float step = per_px * mul;
+				nv = fclamp(u->drag_v0 + dx * step, lo, hi);
+				if (decimals <= 0 && mul >= 1.0f) nv = roundf(nv);
+			}
 			if (nv != *v) { *v = nv; result = 1; }
 		}
 	}
@@ -481,7 +504,8 @@ int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float pe
 	char txt[64];
 	if (u->focus == id) snprintf(txt, sizeof txt, "%s", u->edit);
 	else format_num(txt, sizeof txt, *v, decimals);
-	draw_field(u, r, txt, u->focus == id, u->edit_fresh, suffix, u->disabled != 0);
+	float frac = is_pct ? fclamp((*v - lo) / (hi - lo), 0.0f, 1.0f) : -1.0f;
+	draw_field_ex(u, r, txt, u->focus == id, u->edit_fresh, suffix, u->disabled != 0, frac);
 	return result;
 }
 

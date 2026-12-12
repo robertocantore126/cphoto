@@ -95,6 +95,7 @@ typedef struct Session {
 	bool move_has_sel;
 	bool move_group;        /* the Move drag moves a set: several selected layers or a group's */
 	bool move_marquee;      /* Move drag on empty space draws a marquee to multi-select layers */
+	bool move_marquee_whole; /* Alt+drag: the marquee takes only layers fully inside it */
 	bool move_marquee_add;  /* Shift held when starting Move marquee: add to current selection */
 	int *move_idx, move_n;  /* that set's layers holding content, by index (fixed during the drag) */
 	int move_dx, move_dy;
@@ -181,6 +182,12 @@ typedef struct Session {
 
 	/* FE5 Pen tilt/rotation */
 	float pen_tilt_x, pen_tilt_y, pen_rotation;
+
+	/* Live gradient drag preview */
+	uint64_t grad_prev_id;
+	bool grad_prev_new;
+	int grad_prev_active;
+	FxGradient grad_prev_saved;
 } Session;
 
 void session_init(Session *s, Services sv);
@@ -284,6 +291,15 @@ bool engine_transform_chain_resume(Session *s, const int *idx, int n, double rec
 void engine_transform_chain_abort(Session *s);
 void engine_transform_chain_drop(Session *s);
 
+/* engine_transform_layer.c: one layer, off the session (a job may call these, except text_prepare) */
+typedef struct { uint8_t *rgba; int w, h, x, y; } TextBitmap; /* drawn glyphs: straight RGBA8, placed at x, y */
+void engine_transform_ensure_alpha(const Document *d, Layer *l);
+void engine_transform_text_prepare(Session *s, Layer *l, const Homography *h, TextBitmap *out);
+Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *h, InterpMode interp, bool sel, TextBitmap *text);
+uint64_t engine_transform_warp_cost(const Layer *l, const Homography *h);
+
+/* A commit off the UI thread: prepare and finish on the UI thread, run on any. NULL from prepare:
+ * a whole-pixel move or a refusal, which engine_transform_apply_quad_layers handles at once. */
 typedef struct TfBgWork TfBgWork;
 TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const double src_rect[4],
 	const double quad[4][2], InterpMode interp, const char *label);
@@ -334,6 +350,7 @@ bool session_tone_equalize(Session *s);
 void session_refresh_layer_fx(Session *s, Layer *l);
 /* the layer's own effects only, not its parent groups' (a caller moving several layers refreshes
  * those once, with session_refresh_parents_fx) */
+bool engine_layer_has_fx(const Layer *l);
 void session_refresh_layer_fx_own(Session *s, Layer *l);
 void session_refresh_parents_fx(Session *s, const int *idx, int n);
 void session_refresh_ancestor_group_fx(Session *s, uint64_t parent_id);
@@ -375,7 +392,7 @@ void layer_select_range(Session *s, int i);
 void layer_select_keep(Session *s, int i);   /* a press on a row already among several keeps them */
 bool layer_in_move_set(const Document *d, int k); /* selected, or inside a selected group */
 int layer_pick_at(const Document *d, int px, int py); /* auto-select: locked/hidden clicked through */
-int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group);
+int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool whole);
 Rect move_set_bounds(const Document *d, const int *idx, int n);
 int layer_delete_selected(Session *s);       /* layers deleted; 0: not several selected */
 int layer_group_selected(Session *s);        /* the new group's index; -1: not several selected */
@@ -459,9 +476,11 @@ void engine_retouch_cancel(Session *s);
 
 /* engine_smart.c (EN4 Smart Objects & Smart Filters) */
 void smart_rebuild_layer(const Document *d, Layer *l);
+void smart_rebuild_layer_force(const Document *d, Layer *l);
 bool smart_render_below_filter(const Document *d, const Layer *l, int f_idx, Surface *out);
 void layer_smart_offset(Layer *l, int dx, int dy);
 bool layer_smart_after_move(const Document *d, Layer *l);
+void layer_smart_warp(const Document *d, Layer *l, const Homography *h, InterpMode interp);
 bool layer_smart_transform_quad(Session *s, Layer *l, const double src_rect[4], const double quad[4][2]);
 bool layer_smart_transform_quad_ex(Session *s, Layer *l, const double src_rect[4], const double quad[4][2], InterpMode interp);
 bool layer_convert_to_smart(Session *s, int idx);
@@ -502,6 +521,8 @@ void layer_smart_preview_cancel(Session *s, int idx, int f_idx, bool is_new, con
 /* engine_vector.c (TO7 Type, TO8 Shapes, TO9 Pen + Paths) */
 void text_translate(TextData *td, double dx, double dy);
 void text_apply_homography(TextData *td, const Homography *h);
+void layer_text_draw(Session *s, const TextData *td, TextBitmap *out);
+Rect layer_text_write(Layer *l, TextBitmap *tb);
 Rect layer_text_rebuild(Session *s, Layer *l); /* returns the area whose pixels changed */
 
 /* M2 Type commands (engine_text_cmds.c): each changes the active text layer in one history step. */

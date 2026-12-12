@@ -174,18 +174,22 @@ static void warp_text_bitmap(const TextData *td, uint8_t **rgba, int *w, int *h,
 	*rgba = dst; *w = DW; *h = DH; *rx += ox; *ry += oy;
 }
 
-Rect layer_text_rebuild(Session *s, Layer *l) {
-	if (!s || !s->doc || !l || l->kind != LAYER_TEXT || !l->text) return rect_make(0, 0, 0, 0);
-	uint8_t *rgba = NULL;
-	int w = 0, h = 0, rx = 0, ry = 0;
-	if (s->sv.rasterize_text && l->text->text && l->text->text[0]) {
-		float dpi = s->doc->dpi > 0.0f ? s->doc->dpi : 72.0f;
-		if (!s->sv.rasterize_text(s->sv.app, l->text, dpi, &rgba, &w, &h, &rx, &ry) || w <= 0 || h <= 0) {
-			xfree(rgba);
-			rgba = NULL;
-		}
-		warp_text_bitmap(l->text, &rgba, &w, &h, &rx, &ry);
-	}
+/* The glyphs as a bitmap (empty for no text). UI thread only: Direct2D's factory is single threaded. */
+void layer_text_draw(Session *s, const TextData *td, TextBitmap *out) {
+	memset(out, 0, sizeof *out);
+	if (!s->sv.rasterize_text || !td->text || !td->text[0]) return;
+	float dpi = s->doc->dpi > 0.0f ? s->doc->dpi : 72.0f;
+	if (s->sv.rasterize_text(s->sv.app, td, dpi, &out->rgba, &out->w, &out->h, &out->x, &out->y) && out->w > 0 && out->h > 0) return;
+	xfree(out->rgba);
+	memset(out, 0, sizeof *out);
+}
+
+/* The bitmap into the layer's pixels, through its Warp Text and perspective; takes the bitmap.
+ * Returns the area whose pixels changed. Any thread. */
+Rect layer_text_write(Layer *l, TextBitmap *tb) {
+	uint8_t *rgba = tb->rgba;
+	int w = tb->w, h = tb->h, rx = tb->x, ry = tb->y;
+	warp_text_bitmap(l->text, &rgba, &w, &h, &rx, &ry);
 	Surface *sf = &l->pixels;
 	bool fast = sf->fmt.mode == MODE_RGB && sf->fmt.sample == SAMPLE_U8 && sf->fmt.alpha && bytes_zero(sf->defbytes, 8);
 	Rect changed;
@@ -227,6 +231,15 @@ Rect layer_text_rebuild(Session *s, Layer *l) {
 		changed = rect_union(changed, layer_tile_bounds(l));
 	}
 	xfree(rgba);
+	memset(tb, 0, sizeof *tb);
+	return changed;
+}
+
+Rect layer_text_rebuild(Session *s, Layer *l) {
+	if (!s || !s->doc || !l || l->kind != LAYER_TEXT || !l->text) return rect_make(0, 0, 0, 0);
+	TextBitmap tb;
+	layer_text_draw(s, l->text, &tb);
+	Rect changed = layer_text_write(l, &tb);
 	session_refresh_layer_fx(s, l);
 	return changed;
 }

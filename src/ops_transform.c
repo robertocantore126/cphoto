@@ -1,6 +1,7 @@
 /* Free Transform projective warps (port of photocraft-algo transform.rs, EN9). */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "ops.h"
+#include "plat.h"
 #include "trace/trace.h"
 
 #define WARP_REACH (1 << 20)
@@ -496,6 +497,45 @@ static bool warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, I
 	return true;
 }
 
+static bool warp_try_gpu(Surface *dst, const Surface *cur, Rect src_rect, Rect target,
+	const Homography *inv, InterpMode interp, bool has_front, double front) {
+	if (!cphoto_env_on("CPHOTO_GPU_FILTERS") || cur->fmt.mode != MODE_RGB || !cur->fmt.alpha) return false;
+	uint64_t sn = (uint64_t)rect_w(src_rect) * (uint64_t)rect_h(src_rect);
+	uint64_t dn = (uint64_t)rect_w(target) * (uint64_t)rect_h(target);
+	if (dn < (256u << 10) || sn > (32u << 20) || dn > (32u << 20)) return false;
+	if (!surface_has_tiles_in(cur, src_rect)) return true;
+	PlatGpu *g = plat_gpu_shared();
+	if (!g) return false;
+	float *in_rgba = xmalloc_try((size_t)sn * 4 * sizeof(float));
+	float *out_rgba = xmalloc_try((size_t)dn * 4 * sizeof(float));
+	if (!in_rgba || !out_rgba) { xfree(in_rgba); xfree(out_rgba); return false; }
+	surface_read_rgba_region(cur, src_rect, in_rgba);
+	double mx = (target.x0 + target.x1) * 0.5, my = (target.y0 + target.y1) * 0.5, ox, oy, dx0, dx1, dy0, dy1;
+	homography_apply(inv, mx, my, &ox, &oy);
+	homography_apply(inv, mx + 1.0, my, &dx0, &dx1);
+	homography_apply(inv, mx, my + 1.0, &dy0, &dy1);
+	double fu = fabs(dx0 - ox) + fabs(dy0 - ox), fv = fabs(dx1 - oy) + fabs(dy1 - oy);
+	PlatGpuWarpParams wp = {
+		src_rect.x0, src_rect.y0, rect_w(src_rect), rect_h(src_rect),
+		target.x0, target.y0, rect_w(target), rect_h(target),
+		{ (float)inv->m[0], (float)inv->m[1], (float)inv->m[2], (float)inv->m[3], (float)inv->m[4],
+		  (float)inv->m[5], (float)inv->m[6], (float)inv->m[7], (float)inv->m[8] },
+		(float)((isfinite(fu) && fu > 1e-12) ? fu : 1.0),
+		(float)((isfinite(fv) && fv > 1e-12) ? fv : 1.0),
+		has_front ? (float)front : 0.0f, (int)interp
+	};
+	PC_ZONE_BEGIN("ops.transform.gpu", CAT_CPU);
+	bool ok = plat_gpu_warp(g, &wp, in_rgba, out_rgba);
+	PC_ZONE_END();
+	if (ok) {
+		surface_write_rgba_region(dst, target, out_rgba);
+		surface_prune(dst);
+	}
+	xfree(out_rgba);
+	xfree(in_rgba);
+	return ok;
+}
+
 static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Homography *h_in, InterpMode interp,
 	const Rect *clip, bool crop_bilinear, const Rect *canvas) {
 	PC_ZONE_BEGIN("ops.transform", CAT_CPU);
@@ -558,6 +598,9 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 	else if (has_b) target = bounds;
 	else goto done;
 	if (rect_is_empty(target)) goto done;
+	if (!crop_bilinear && !interrupt_cancelled(t_ops_intr) &&
+		warp_try_gpu(dst, cur, src_rect, target, &inv, interp, has_front, front))
+		goto done;
 	int tx0 = tile_of(target.x0), tx1 = tile_of(target.x1 - 1);
 	int ty0 = tile_of(target.y0), ty1 = tile_of(target.y1 - 1);
 	int ntiles = (tx1 - tx0 + 1) * (ty1 - ty0 + 1), nt = 0;

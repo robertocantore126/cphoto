@@ -6,14 +6,16 @@
  * swapped, while the transform is open, for its transformed pixels, sampled only where the canvas
  * reads them (the pyramid level of the view, compose.c), and the document composes as it always
  * does over the kept backdrop of the layers under them. The layers are put back before the real
- * transform is applied (app_transform_commit) or on cancel. Effects are hidden while it is open. */
+ * transform is applied (app_transform_commit) or on cancel. Effects are hidden while it is open.
+ *
+ * On the GPU canvas the layers keep their pixels and the resident compositor samples their textures
+ * through the homography (compose_gpu_tf.c). tf_preview_to_cpu swaps the pixels in as above when
+ * the canvas leaves the GPU or a tile that shows one of them has to be composed on the CPU. */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <string.h>
-
-#define TEX_MAX 4096
 
 typedef struct {
 	int idx;
@@ -22,15 +24,16 @@ typedef struct {
 	Rect src;
 	Surface base;          /* what stays where the layer was: nothing, or the unselected rest */
 	Surface saved_px, saved_mask;
-	bool saved_has_mask, saved_fx_on, is_group;
+	bool saved_has_mask, saved_fx_on, is_group, has_rest;
 	int sox, soy;
 } TfpLayer;
 
 static struct {
-	bool on;
+	bool on, gpu_mode;
 	TfpLayer *l;
 	int n;
-	double quad[4][2];
+	Rect frame, clip;      /* clip: the view the swapped-in pixels cover */
+	double rect[4], quad[4][2];
 	Rect last;             /* where the preview drew last */
 	bool built;
 	int last_preview_level;
@@ -40,9 +43,9 @@ static struct {
 
 /* The layer over its document rect sr into an RGBA8 texture of at most TEX_MAX a side, one source
  * row at a time (a full-canvas layer would not fit as floats). mask: its layer mask, in alpha. */
-static void build_tex(TfpLayer *t, const Surface *px, const Layer *mask, int ox, int oy, Rect sr) {
+static void build_tex(TfpLayer *t, const Surface *px, const Layer *mask, int ox, int oy, Rect sr, int tex_max) {
 	int sw = imax(1, rect_w(sr)), sh = imax(1, rect_h(sr));
-	double k = fmin(1.0, (double)TEX_MAX / imax(sw, sh));
+	double k = fmin(1.0, (double)tex_max / imax(sw, sh));
 	t->tw = imax(1, (int)lround(sw * k));
 	t->th = imax(1, (int)lround(sh * k));
 	t->src = sr;
@@ -86,15 +89,55 @@ static void tex_sample(const TfpLayer *t, float fx, float fy, float out[4]) {
 	out[3] = a / 255.0f;
 }
 
-bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
+/* A texel per pixel up to these sides; more layers share the memory. */
+static int tex_max_for(int n) { return n == 1 ? 4096 : n <= 4 ? 2048 : 1024; }
+
+/* The layers' textures in one buffer on the view's compositor. */
+static bool tfp_upload_gpu(const Document *d) {
+	size_t total = 0;
+	int ng = 0, gi = 0;
+	for (int i = 0; i < g.n; i++) if (!g.l[i].is_group) { total += (size_t)g.l[i].tw * (size_t)g.l[i].th; ng++; }
+	if (ng == 0 || total > (128u << 20)) return false;
+	uint32_t *atlas = xmalloc_try(total * 4u);
+	if (!atlas) return false;
+	GpuTfLayer *gl = xcalloc((size_t)ng, sizeof(GpuTfLayer));
+	size_t off = 0;
+	for (int i = 0; i < g.n; i++) {
+		const TfpLayer *t = &g.l[i];
+		if (t->is_group) continue;
+		size_t cnt = (size_t)t->tw * (size_t)t->th;
+		memcpy(atlas + off, t->tex, cnt * 4u);
+		gl[gi++] = (GpuTfLayer){ d->layers[t->idx]->id, (uint32_t)off, t->tw, t->th, t->src, t->src };
+		off += cnt;
+	}
+	bool ok = compose_gpu_tf_begin(compose_gpu_view_cg(), gl, ng, atlas, total);
+	xfree(gl);
+	xfree(atlas);
+	return ok;
+}
+
+/* Puts the layer's preview pixels in its place: what stays there, no offset. */
+static void tfp_swap_in(const Document *d, TfpLayer *t, Layer *l) {
+	float zero[4] = { 0, 0, 0, 0 };
+	if (!t->has_rest) surface_init(&t->base, pf_make(d->mode, d->depth, true), zero);
+	surface_clone(&l->pixels, &t->base);
+	l->ox = l->oy = 0;
+}
+
+static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame, bool want_gpu) {
 	Session *s = &a->s;
 	Document *d = s->doc;
 	tf_preview_end(a);
 	g.l = xcalloc((size_t)n, sizeof(TfpLayer));
 	g.n = n;
+	g.frame = frame;
 	int lo = d->nlayers, hi = -1;
 	Rect area = rect_make(0, 0, 0, 0);
-	float zero[4] = { 0, 0, 0, 0 };
+	/* a Blend If layer uses the same entry fields, a lifted selection leaves pixels behind */
+	for (int i = 0; i < n; i++) {
+		const Layer *l = d->layers[idx[i]];
+		if (use_sel || (l->kind != LAYER_GROUP && !layer_blend_if_is_default(l))) want_gpu = false;
+	}
 	for (int i = 0; i < n; i++) {
 		TfpLayer *t = &g.l[i];
 		Layer *l = doc_layer_mut(d, idx[i]);
@@ -119,30 +162,34 @@ bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
 			/* ox/oy are 0 outside a Move drag, and a transform never opens during one */
 			engine_transform_split_selected(&px, &d->selection, &lifted, &rest);
 			surface_free(&px);
-			build_tex(t, &lifted, NULL, 0, 0, frame);
+			build_tex(t, &lifted, NULL, 0, 0, frame, tex_max_for(n));
 			surface_free(&lifted);
 			t->base = rest;
+			t->has_rest = true;
 		} else {
 			Rect sr = engine_transform_bounds(d, l);
 			if (n > 1 || d->has_selection) { /* the whole layer */
 				Rect cb = surface_content_bounds(&l->pixels);
 				sr = rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy);
 			}
-			build_tex(t, &l->pixels, mask, l->ox, l->oy, rect_is_empty(sr) ? frame : sr);
-			surface_init(&t->base, pf_make(d->mode, d->depth, true), zero);
+			build_tex(t, &l->pixels, mask, l->ox, l->oy, rect_is_empty(sr) ? frame : sr, tex_max_for(n));
 		}
 		area = rect_union(area, t->src);
-		/* swap the layer for its preview: no offset, mask in the texture, effects hidden */
 		t->saved_px = l->pixels;
 		t->saved_mask = l->mask;
 		t->saved_has_mask = l->has_mask;
 		t->sox = l->ox; t->soy = l->oy;
 		t->saved_fx_on = l->fx && l->fx->on;
 		session_invalidate(s, rect_union(layer_tile_bounds(l), layer_fx_bounds(l)));
-		surface_clone(&l->pixels, &t->base);
-		l->ox = l->oy = 0;
 		l->has_mask = false;
 		if (l->fx) l->fx->on = false;
+	}
+	g.gpu_mode = want_gpu && tfp_upload_gpu(d);
+	for (int i = 0; i < n; i++) {
+		TfpLayer *t = &g.l[i];
+		if (t->is_group) continue;
+		if (g.gpu_mode) { xfree(t->tex); t->tex = NULL; }
+		else tfp_swap_in(d, t, d->layers[t->idx]);
 	}
 	g.on = true;
 	g.built = false;
@@ -150,6 +197,29 @@ bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
 	g.last = rect_isect(area, doc_bounds(d));
 	session_invalidate(s, g.last);
 	if (!a->gpu_canvas_active) cache_backdrop_begin_range(&s->cache, d, lo, hi);
+}
+
+bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
+	preview_begin(a, idx, n, use_sel, frame, a->gpu_canvas_active);
+	return true;
+}
+
+/* The canvas cannot show the GPU preview (it left the GPU, or a tile was composed on the CPU):
+ * the same transform, with the pixels swapped in. Called before the canvas composes the frame. */
+bool tf_preview_to_cpu(App *a) {
+	if (!g.on || !g.gpu_mode) return false;
+	PC_ZONE_BEGIN("tf.to_cpu", CAT_UI);
+	int n = g.n;
+	int *idx = xmalloc((size_t)n * sizeof(int));
+	for (int i = 0; i < n; i++) idx[i] = g.l[i].idx;
+	bool built = g.built;
+	double rect[4], quad[4][2];
+	memcpy(rect, g.rect, sizeof rect);
+	memcpy(quad, g.quad, sizeof quad);
+	preview_begin(a, idx, n, false, g.frame, false);
+	if (built) tf_preview_update(a, rect, quad);
+	xfree(idx);
+	PC_ZONE_END();
 	return true;
 }
 
@@ -167,6 +237,25 @@ static void tfp_warp_row(void *ctx, int y) {
 	const TfpLayer *t = j->t;
 	double dy = j->gy0 + y * j->step + 0.5;
 	float *row = j->buf + (size_t)y * j->gw * 4;
+	bool affine = fabs(j->inv.m[6]) < 1e-12 && fabs(j->inv.m[7]) < 1e-12 && fabs(j->inv.m[8]) > 1e-12;
+	if (affine) {
+		double iw = 1.0 / j->inv.m[8];
+		double sx = (double)t->tw / j->sw, sy = (double)t->th / j->sh;
+		double dx0 = j->gx0 + 0.5;
+		double u0 = (j->inv.m[0] * dx0 + j->inv.m[1] * dy + j->inv.m[2]) * iw;
+		double v0 = (j->inv.m[3] * dx0 + j->inv.m[4] * dy + j->inv.m[5]) * iw;
+		double fx = (u0 - t->src.x0) * sx - 0.5, fy = (v0 - t->src.y0) * sy - 0.5;
+		double dfx = j->inv.m[0] * j->step * iw * sx, dfy = j->inv.m[3] * j->step * iw * sy;
+		for (int x = 0; x < j->gw; x++, fx += dfx, fy += dfy) {
+			if (fx < -1.0 || fy < -1.0 || fx > t->tw || fy > t->th) continue;
+			float sp[4], *o = row + (size_t)x * 4;
+			tex_sample(t, (float)fx, (float)fy, sp);
+			if (sp[3] <= 0.0f) continue;
+			if (j->has_base) composite(BLEND_NORMAL, o, sp, 1.0f, o);
+			else { o[0] = sp[0]; o[1] = sp[1]; o[2] = sp[2]; o[3] = sp[3]; }
+		}
+		return;
+	}
 	for (int x = 0; x < j->gw; x++) {
 		double dx = j->gx0 + x * j->step + 0.5;
 		if (j->front * (j->inv.m[6] * dx + j->inv.m[7] * dy + j->inv.m[8]) <= 1e-9) continue;
@@ -182,19 +271,6 @@ static void tfp_warp_row(void *ctx, int y) {
 	}
 }
 
-static void tfp_zero_tiles(Surface *s) {
-	if (!s || !s->slots || s->count == 0) return;
-	size_t bpp = (size_t)pf_channels(s->fmt) * (s->fmt.sample == SAMPLE_U8 ? 1 : s->fmt.sample == SAMPLE_U16 ? 2 : 4);
-	size_t bytes = (size_t)TILE_SIZE * TILE_SIZE * bpp;
-	for (int i = 0; i < s->cap; i++) {
-		if (!s->slots[i].t) continue;
-		Tile *tt = surface_tile_mut(s, s->slots[i].x, s->slots[i].y);
-		uint8_t *p = tile_pin_mut(tt);
-		memset(p, 0, bytes);
-		tile_unpin_mut(tt);
-	}
-}
-
 /* Rebuild the preview pixels when the quad moved (or the view's level changed). */
 void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	if (!g.on) return;
@@ -203,7 +279,10 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	CompCache *c = &s->cache;
 	int cur_lvl = a->gpu_canvas_active ? compose_gpu_view_step(1.0 / a->zoom) : c->preview_level;
 	bool relevel = (a->gpu_canvas_active || c->edit_active) && cur_lvl != g.last_preview_level;
-	if (g.built && !relevel && !memcmp(g.quad, quad, sizeof g.quad)) return;
+	/* swapped-in pixels cover the view they were made for: a pan past it needs them again */
+	Rect vis = rect_isect(c->view_rect, doc_bounds(d)), seen = rect_isect(vis, g.clip);
+	bool moved_out = !g.gpu_mode && !rect_is_empty(g.clip) && !rect_is_empty(vis) && memcmp(&seen, &vis, sizeof vis) != 0;
+	if (g.built && !relevel && !moved_out && !memcmp(g.quad, quad, sizeof g.quad)) return;
 	PC_ZONE_BEGIN("tf.preview", CAT_UI);
 	if (relevel) { /* zoomed while transforming: keep the backdrop at the new level */
 		if (!a->gpu_canvas_active) {
@@ -214,6 +293,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		g.last_preview_level = cur_lvl;
 	}
 	memcpy(g.quad, quad, sizeof g.quad);
+	memcpy(g.rect, rect, sizeof g.rect);
 	g.built = true;
 	Homography h, inv;
 	if (!homography_rect_to_quad(rect, quad, &h) || !homography_inverse(&h, &inv)) { PC_ZONE_END(); return; }
@@ -223,8 +303,9 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		miny = fmin(miny, quad[i][1]); maxy = fmax(maxy, quad[i][1]);
 	}
 	Rect bb = rect_isect(rect_make((int)floor(minx) - 1, (int)floor(miny) - 1, (int)ceil(maxx) + 1, (int)ceil(maxy) + 1), doc_bounds(d));
-	if (!rect_is_empty(c->view_rect)) {
-		Rect vr = rect_make(c->view_rect.x0 - 256, c->view_rect.y0 - 256, c->view_rect.x1 + 256, c->view_rect.y1 + 256);
+	g.clip = rect_make(0, 0, 0, 0);
+	if (!g.gpu_mode && !rect_is_empty(c->view_rect)) { /* the shader samples any tile the view reaches */
+		Rect vr = g.clip = rect_make(c->view_rect.x0 - 256, c->view_rect.y0 - 256, c->view_rect.x1 + 256, c->view_rect.y1 + 256);
 		bb = rect_isect(bb, vr);
 	}
 	int step = a->gpu_canvas_active ? cur_lvl : ((c->edit_active && c->edit_level > 0) ? (1 << c->edit_level) : 1);
@@ -232,6 +313,35 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	int gw = bb.x1 > gx0 ? (bb.x1 - 1 - gx0) / step + 1 : 0, gh = bb.y1 > gy0 ? (bb.y1 - 1 - gy0) / step + 1 : 0;
 	double cx = (quad[0][0] + quad[2][0]) * 0.5, cy = (quad[0][1] + quad[2][1]) * 0.5;
 	double front = (inv.m[6] * cx + inv.m[7] * cy + inv.m[8]) >= 0.0 ? 1.0 : -1.0;
+	if (g.gpu_mode) {
+		int ng = 0;
+		for (int i = 0; i < g.n; i++) if (!g.l[i].is_group) ng++;
+		Rect *bbs = xmalloc((size_t)imax(1, ng) * sizeof(Rect));
+		int gi = 0;
+		for (int i = 0; i < g.n; i++) {
+			TfpLayer *t = &g.l[i];
+			if (t->is_group) continue;
+			Rect lbb = bb;
+			if (!rect_is_empty(t->src)) {
+				double lx0 = 1e18, ly0 = 1e18, lx1 = -1e18, ly1 = -1e18;
+				double cs[4][2] = { { t->src.x0, t->src.y0 }, { t->src.x1, t->src.y0 }, { t->src.x1, t->src.y1 }, { t->src.x0, t->src.y1 } };
+				for (int c_i = 0; c_i < 4; c_i++) {
+					double wx, wy; homography_apply(&h, cs[c_i][0], cs[c_i][1], &wx, &wy);
+					lx0 = fmin(lx0, wx); ly0 = fmin(ly0, wy); lx1 = fmax(lx1, wx); ly1 = fmax(ly1, wy);
+				}
+				lbb = rect_isect(rect_make((int)floor(lx0) - 2, (int)floor(ly0) - 2, (int)ceil(lx1) + 2, (int)ceil(ly1) + 2), bb);
+			}
+			bbs[gi++] = lbb;
+		}
+		float inv_f[9];
+		for (int k = 0; k < 9; k++) inv_f[k] = (float)inv.m[k];
+		compose_gpu_tf_update(inv_f, (float)front, bbs, gi);
+		xfree(bbs);
+		session_invalidate(s, rect_union(g.last, bb));
+		g.last = bb;
+		PC_ZONE_END();
+		return;
+	}
 	size_t need = gw > 0 && gh > 0 ? (size_t)gw * gh * 4 : 0;
 	if (need > g.buf_cap) {
 		xfree(g.buf);
@@ -244,12 +354,9 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		if (t->is_group) continue;
 		Layer *l = doc_layer_mut(d, t->idx);
 		bool has_base = t->base.count > 0 || t->base.def[pf_channels(t->base.fmt) - 1] > 0.0f;
-		if (!has_base && buf && l->pixels.slots && l->pixels.slot_refs && *l->pixels.slot_refs == 1) {
-			tfp_zero_tiles(&l->pixels);
-		} else {
-			surface_free(&l->pixels);
-			surface_clone(&l->pixels, &t->base);
-		}
+		/* Always reset to base instead of zeroing stale tiles from prior drag positions (avoids uploading dead zero tiles to GPU). */
+		surface_free(&l->pixels);
+		surface_clone(&l->pixels, &t->base);
 		if (!buf) continue;
 		/* Tighten destination rect to this layer's own transformed source bounds (huge win for many layers). */
 		Rect lbb = bb;
@@ -285,25 +392,29 @@ void tf_preview_end(App *a) {
 	Session *s = &a->s;
 	Document *d = s->doc;
 	Rect area = g.last;
+	if (g.gpu_mode) compose_gpu_tf_end();
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
 		if (!t->is_group && d && t->idx < d->nlayers) {
 			Layer *l = doc_layer_mut(d, t->idx);
-			surface_free(&l->pixels);
-			l->pixels = t->saved_px;
-			l->mask = t->saved_mask;
+			if (!g.gpu_mode) {
+				surface_free(&l->pixels);
+				l->pixels = t->saved_px;
+				l->mask = t->saved_mask;
+				l->ox = t->sox; l->oy = t->soy;
+			}
 			l->has_mask = t->saved_has_mask;
-			l->ox = t->sox; l->oy = t->soy;
 			if (l->fx) l->fx->on = t->saved_fx_on;
 			area = rect_union(area, rect_union(layer_tile_bounds(l), layer_fx_bounds(l)));
 		}
 		xfree(t->tex);
-		surface_free(&t->base);
+		if (!g.gpu_mode) surface_free(&t->base);
 	}
 	xfree(g.l);
 	g.l = NULL;
 	g.n = 0;
 	g.on = false;
+	g.gpu_mode = false;
 	xfree(g.buf);
 	g.buf = NULL;
 	g.buf_cap = 0;
@@ -321,11 +432,13 @@ void tf_preview_swap_saved(App *a, bool to_saved) {
 		TfpLayer *t = &g.l[i];
 		if (t->is_group || t->idx < 0 || t->idx >= d->nlayers) continue;
 		Layer *l = doc_layer_mut(d, t->idx);
-		Surface spx = l->pixels; l->pixels = t->saved_px; t->saved_px = spx;
-		Surface sm = l->mask; l->mask = t->saved_mask; t->saved_mask = sm;
+		if (!g.gpu_mode) {
+			Surface spx = l->pixels; l->pixels = t->saved_px; t->saved_px = spx;
+			Surface sm = l->mask; l->mask = t->saved_mask; t->saved_mask = sm;
+			int ox = l->ox; l->ox = t->sox; t->sox = ox;
+			int oy = l->oy; l->oy = t->soy; t->soy = oy;
+		}
 		bool hm = l->has_mask; l->has_mask = t->saved_has_mask; t->saved_has_mask = hm;
-		int ox = l->ox; l->ox = t->sox; t->sox = ox;
-		int oy = l->oy; l->oy = t->soy; t->soy = oy;
 		/* the preview hides the effects: a commit must clone them as the layer had them */
 		if (l->fx) { bool on = l->fx->on; l->fx->on = t->saved_fx_on; t->saved_fx_on = on; }
 	}

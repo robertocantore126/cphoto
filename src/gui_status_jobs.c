@@ -35,13 +35,20 @@ static void draw_job_strip(App *a, Rect jobs) {
 		if (!a->hud) return;
 		SpillStats ss;
 		spill_stats(&ss);
-		char sb[96], rb[24], cb[24], db[24];
-		fmt_bytes(rb, sizeof rb, ss.resident + ss.packed_bytes);
-		fmt_bytes(cb, sizeof cb, (int64_t)a->s.cache.tree.bytes);
-		fmt_bytes(db, sizeof db, ss.scratch_used);
-		snprintf(sb, sizeof sb, "RAM %s  Cache %s  Disk %s", rb, cb, db);
-		draw_text(&u->fb, rect_make(jobs.x0, jobs.y0, jobs.x1 - S(u, 4), jobs.y1), sb, FONT_SMALL,
-			(ss.paused || ss.failed) ? rgb(250, 120, 100) : u->t.text_dim, ALIGN_RIGHT);
+		/* label and value apart: the labels stay in the string cache, the values never enter it */
+		static const char *names[3] = { "RAM", "Cache", "Disk" };
+		const int64_t vals[3] = { ss.resident + ss.packed_bytes, (int64_t)a->s.cache.tree.bytes, ss.scratch_used };
+		Color c = (ss.paused || ss.failed) ? rgb(250, 120, 100) : u->t.text_dim;
+		int x = jobs.x1 - S(u, 4);
+		for (int i = 2; i >= 0; i--) {
+			char vb[24];
+			fmt_bytes(vb, sizeof vb, vals[i]);
+			int vw = text_width(FONT_SMALL, vb), nw = text_width(FONT_SMALL, names[i]);
+			draw_text(&u->fb, rect_make(x - vw, jobs.y0, x, jobs.y1), vb, FONT_SMALL, c, ALIGN_LEFT);
+			x -= vw + S(u, 4);
+			draw_text(&u->fb, rect_make(x - nw, jobs.y0, x, jobs.y1), names[i], FONT_SMALL, c, ALIGN_LEFT);
+			x -= nw + S(u, 8);
+		}
 		return;
 	}
 	Rect bar = rect_xywh(jobs.x0 + S(u, 4), (jobs.y0 + jobs.y1 - S(u, 10)) / 2, rect_w(jobs) - S(u, 70), S(u, 10));
@@ -60,7 +67,7 @@ void gui_status_bar_real(App *a, Rect r) {
 	fill_rect(&u->fb, rect_make(r.x0, r.y0, r.x1, r.y0 + imax(1, S(u, 1))), u->t.separator);
 	int right_end = r.x1 - S(u, 8);
 	if (a->job_active || a->hud) {
-		int jobs_w = S(u, 190);
+		int jobs_w = S(u, a->hud ? 250 : 190);
 		Rect jobs = rect_make(r.x1 - jobs_w, r.y0, r.x1 - S(u, 8), r.y1);
 		draw_job_strip(a, jobs);
 		right_end = jobs.x0 - S(u, 8);

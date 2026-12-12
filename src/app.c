@@ -259,7 +259,8 @@ void app_frame(App *a) {
 	app_ai_poll(a);
 	/* input while a transform commits in the background: the layers still hold the preview, so
 	 * let the commit land before any panel, key or wheel acts on them */
-	if (app_transform_busy(a) && (u->pressed || u->nkeys > 0 || u->wheel != 0.0f)) app_transform_wait(a);
+	if (app_transform_busy(a) && (u->pressed || u->nkeys > 0 || (u->wheel != 0.0f && !rect_contains(a->canvas_r, u->mx, u->my))))
+		app_transform_wait(a);
 	gui_thumbs_frame(a);
 
 	/* a modal dialog takes the input: hide it from the workspace widgets */
@@ -349,7 +350,7 @@ void app_frame(App *a) {
 		else if (!modal && app_canvas_hover(a, u->mx, u->my)) {
 			Tool t = a->s.tool;
 			if (a->space || a->gesture == GESTURE_PAN || t == TOOL_HAND) u->cursor = IDC_SIZEALL;
-			else if (t == TOOL_MOVE || (t == TOOL_ROTATE_VIEW)) u->cursor = IDC_SIZEALL;
+			else if (t == TOOL_MOVE || (t == TOOL_ROTATE_VIEW)) u->cursor = t == TOOL_MOVE && (u->mods & KMOD_ALT) && !a->s.dragging ? IDC_CROSS : IDC_SIZEALL;
 			else if (t == TOOL_EYEDROPPER || t == TOOL_BUCKET || t == TOOL_GRADIENT || t == TOOL_RECT_MARQUEE ||
 				t == TOOL_ELLIPSE_MARQUEE || t == TOOL_LASSO || t == TOOL_POLY_LASSO ||
 				t == TOOL_WAND || t == TOOL_MAG_LASSO || t == TOOL_OBJECT_SELECT || t == TOOL_QUICK_SELECT || t == TOOL_ZOOM) u->cursor = IDC_CROSS;

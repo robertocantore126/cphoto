@@ -196,6 +196,7 @@ static const char *COUNTER_NAMES[C_COUNT] = {
 	"gallery thumb hit",
 	"gallery thumb miss",
 	"gallery thumb evict",
+	"bounds scan",
 };
 
 void trace_count(CounterId c, int64_t n) { plat_add64(&g_count_frame[c], n); }

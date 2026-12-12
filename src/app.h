@@ -413,6 +413,7 @@ bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame);
 void tf_preview_update(App *a, const double rect[4], const double quad[4][2]);
 void tf_preview_swap_saved(App *a, bool to_saved);
 void tf_preview_end(App *a);
+bool tf_preview_to_cpu(App *a);
 
 /* gui_live.c: liveness, catalogue id aliases, preview mode */
 bool cmd_live(const char *id);

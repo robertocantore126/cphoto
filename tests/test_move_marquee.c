@@ -80,7 +80,47 @@ int main(void) {
 	if (layer_selected_count(s.doc) != 3 || !layer_is_selected(s.doc, idx_far))
 		return fail("Shift+marquee did not add Far to selection");
 
+	/* Alt+drag: only layers fully inside. (5..100, 5..90) holds A, cuts B (80..120): A alone. */
+	tool_down(&s, 5.0, 5.0, 1.0f, KMOD_ALT);
+	if (!s.move_marquee || !s.move_marquee_whole) return fail("Alt+drag did not start the fully-inside marquee");
+	tool_move(&s, 100.0, 90.0, 1.0f, KMOD_ALT);
+	tool_up(&s, 100.0, 90.0, KMOD_ALT);
+	if (layer_selected_count(s.doc) != 1 || !layer_is_selected(s.doc, idx_a))
+		return fail("Alt+marquee must take A, fully inside, and leave B, cut by it");
+
+	/* It starts on a layer too (over B), instead of moving it; edges touching count as inside. */
+	int hist = s.nhist;
+	tool_down(&s, 120.0, 60.0, 1.0f, KMOD_ALT);
+	tool_move(&s, 20.0, 20.0, 1.0f, KMOD_ALT);
+	tool_up(&s, 20.0, 20.0, KMOD_ALT);
+	if (layer_selected_count(s.doc) != 2 || !layer_is_selected(s.doc, idx_a) || !layer_is_selected(s.doc, idx_b))
+		return fail("Alt+marquee from over a layer, flush with both, must take A and B");
+	if (s.nhist != hist || s.doc->layers[idx_b]->ox || s.doc->layers[idx_b]->oy) return fail("Alt+marquee moved a layer");
+
+	/* Nothing fully inside: the selection stays. Shift+Alt adds. */
+	tool_down(&s, 190.0, 190.0, 1.0f, KMOD_ALT);
+	tool_up(&s, 210.0, 210.0, KMOD_ALT);
+	if (layer_selected_count(s.doc) != 2) return fail("an Alt+marquee holding nothing must keep the selection");
+	tool_down(&s, 170.0, 170.0, 1.0f, KMOD_ALT | KMOD_SHIFT);
+	tool_up(&s, 230.0, 230.0, KMOD_ALT | KMOD_SHIFT);
+	if (layer_selected_count(s.doc) != 3) return fail("Shift+Alt+marquee must add Far");
+
+	/* Auto-Select: Group takes a group only when all of it is inside. */
+	layer_select(&s, idx_a);
+	layer_select_toggle(&s, idx_b);
+	int gi = layer_group_selected(&s);
+	if (gi < 0) return fail("grouping A and B");
+	uint64_t gid = s.doc->layers[gi]->id;
+	layer_select(&s, doc_find_layer_by_id(s.doc, s.doc->layers[s.doc->nlayers - 1]->id));
+	s.move_auto_select_group = true;
+	tool_down(&s, 5.0, 5.0, 1.0f, KMOD_ALT);
+	tool_up(&s, 100.0, 90.0, KMOD_ALT);
+	if (layer_is_selected(s.doc, doc_find_layer_by_id(s.doc, gid))) return fail("a group cut by the Alt+marquee was taken");
+	tool_down(&s, 5.0, 5.0, 1.0f, KMOD_ALT);
+	tool_up(&s, 140.0, 90.0, KMOD_ALT);
+	if (!layer_is_selected(s.doc, doc_find_layer_by_id(s.doc, gid))) return fail("a group fully inside the Alt+marquee was not taken");
+
 	session_close_document(&s);
-	printf("PASS: test_move_marquee (selects visible unlocked layers, skips locked/hidden, Shift adds)\n");
+	printf("PASS: test_move_marquee (visible unlocked layers, skips locked/hidden, Shift adds, Alt takes only those fully inside)\n");
 	return 0;
 }

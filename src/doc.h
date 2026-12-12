@@ -318,6 +318,7 @@ struct Layer {
 	Fx *fx;             /* layer style parameters (NULL when the layer has no style) */
 	bool fx_expanded;   /* whether the layer's Effects sub-rows are expanded in the Layers panel */
 	bool fx_dirty;      /* true when FX rebuild was deferred because layer was hidden or 0% opacity */
+	bool smart_dirty;   /* true when Smart Object rebuild was deferred while hidden or 0% opacity */
 	bool fx_skipped;    /* true when FX build was skipped (e.g. >1 GB working buffer cap) */
 	FxStack *fx_stack;  /* prebuilt effect surfaces behind/over the layer's pixels (NULL when none) */
 	SmartData *smart;   /* EN4: refcounted CoW Smart Object data (NULL unless LAYER_SMART) */
@@ -406,6 +407,8 @@ Document *doc_new(int w, int h, ColorMode mode, SampleType depth, const float ba
 Document *doc_clone(const Document *d);  /* snapshot: shares all tiles */
 void doc_clone_into(Document *dst, const Document *src);
 void doc_free_fields(Document *d);
+void doc_free_fields_later(Document *d); /* doc_reclaim.c: on a worker */
+void doc_reclaim_wait(void);
 /* The pattern store: add takes ownership of rgba (w*h*4) and returns false when it is full or the
  * id is already there (the earlier one stays); find returns NULL for an unknown id. */
 bool doc_pattern_add(Document *d, const char *id, const char *name, int w, int h, uint8_t *rgba);

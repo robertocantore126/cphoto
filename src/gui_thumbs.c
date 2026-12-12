@@ -10,7 +10,7 @@
 #include "app.h"
 #include "trace/trace.h"
 
-#define THUMB_SLOTS 160
+#define THUMB_SLOTS 1024
 #define ACTIVE_EVERY_MS 150.0
 #define BUDGET_MS 4.0
 

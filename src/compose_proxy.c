@@ -188,12 +188,15 @@ static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t 
 	return flush_sync_batch(cg, c, d, ever_step, batch, nb, step);
 }
 
+static CompGpu *g_view_cg = NULL;
+static PlatGpu *g_view_g = NULL;
+CompGpu *compose_gpu_view_cg(void) { return g_view_cg; }
+
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp) {
 	if (!g || !c || !d || !vp) return false;
 	PC_ZONE_BEGIN("gpu.view_frame", CAT_UI);
-	static CompGpu *s_cg = NULL;
-	static PlatGpu *s_g = NULL;
-	if (s_g != g) { if (s_cg) compose_gpu_destroy(s_cg); s_cg = compose_gpu_create(g); s_g = g; }
+	if (g_view_g != g) { if (g_view_cg) compose_gpu_destroy(g_view_cg); g_view_cg = compose_gpu_create(g); g_view_g = g; }
+	CompGpu *s_cg = g_view_cg;
 	if (!s_cg || !c->gpu_dirty) { PC_ZONE_END(); return false; }
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
 	if (nt != c->tw * c->th) { PC_ZONE_END(); return false; }
@@ -413,6 +416,7 @@ static void cpu_tile_job(void *ctx, int k) {
 void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba) {
 	if (!d || !jobs || njobs <= 0 || !out_rgba) return;
 	if (c) { cache_validate_identity(c, d); cache_ensure_index(c, d); }
+	compose_gpu_tf_note_cpu(d, jobs, njobs);
 	CpuBatchCtx ctx = { c, d, jobs, out_rgba };
 	par_for(njobs, cpu_tile_job, &ctx);
 }
@@ -490,10 +494,21 @@ void compose_gpu_tree_free(GpuTreeState *ts) {
 	memset(ts, 0, sizeof *ts);
 }
 
+static bool blend_if_gray_only(const Layer *l) {
+	if ((l->kind != LAYER_RASTER && l->kind != LAYER_SMART && l->kind != LAYER_TEXT && l->kind != LAYER_SHAPE && l->kind != LAYER_FILL) ||
+		(l->ox & 255) != 0 || (l->oy & 255) != 0) return false;
+	if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0)) return false;
+	for (int c = 1; c < 4; c++) {
+		const uint8_t *r = l->blend_if[c];
+		if (r[0] || r[1] || r[2] < 255 || r[3] < 255 || r[4] || r[5] || r[6] < 255 || r[7] < 255) return false;
+	}
+	return true;
+}
+
 static bool gpu_layer_needs_cpu(const GpuTreeState *ts, const Document *d, int i) {
 	const Layer *l = d->layers[i];
 	if (!l->visible) return false;
-	if (l->knockout != 0 || !layer_blend_if_is_default(l)) return true;
+	if (l->knockout != 0 || (!layer_blend_if_is_default(l) && !blend_if_gray_only(l))) return true;
 	if (l->blend_interior && l->fx && l->fx->on && l->fx_stack && l->fx_stack->nover > 0) return true;
 	if (l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_EQUALIZE) return true;
 	if (l->kind == LAYER_GROUP && l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return true;
@@ -507,8 +522,8 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 	for (int i = 0; i < n; i++) {
 		const Layer *l = d->layers[i];
 		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->visible << 56) ^
-			((uint64_t)l->clipped << 57) ^ ((uint64_t)(l->blend & 31) << 51) ^ ((uint64_t)(l->kind & 7) << 48) ^
-			((uint64_t)(l->knockout & 3) << 46) ^ ((uint64_t)layer_blend_if_is_default(l) << 45) ^ ((uint64_t)l->blend_interior << 44) ^ (uint64_t)l->adjust.kind;
+			((uint64_t)l->clipped << 57) ^ ((uint64_t)(l->blend & 63) << 50) ^ ((uint64_t)(l->kind & 7) << 47) ^
+			((uint64_t)(l->knockout & 3) << 45) ^ ((uint64_t)blend_if_gray_only(l) << 44) ^ ((uint64_t)layer_blend_if_is_default(l) << 43) ^ ((uint64_t)l->blend_interior << 42) ^ (uint64_t)l->adjust.kind;
 		fp = (fp ^ v) * 0x100000001b3ULL;
 	}
 	if (fp == ts->tree_fp) return;
@@ -644,6 +659,19 @@ void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t
 	for (int i = 0; i < n; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible || (l->opacity <= 0.0f && !ts->need_base[i]) || l->kind == LAYER_GROUP) { ts->layer_mask[i] = 0ULL; continue; }
+		const GpuTfLayer *tfl = compose_gpu_tf_find(l->id);
+		if (tfl) {
+			uint64_t tm = 0ULL;
+			if (!rect_is_empty(tfl->dst_bb)) {
+				int tx0 = imax(0, floor_div(tfl->dst_bb.x0, TILE_SIZE)), ty0 = imax(0, floor_div(tfl->dst_bb.y0, TILE_SIZE));
+				int tx1 = imin(tw - 1, floor_div(tfl->dst_bb.x1 - 1, TILE_SIZE)), ty1 = imin(th - 1, floor_div(tfl->dst_bb.y1 - 1, TILE_SIZE));
+				for (int k = 0; k < ndirty; k++) {
+					int tidx = (int)dirty_tiles[k], tx = tidx % tw, ty = tidx / tw;
+					if (tx >= tx0 && tx <= tx1 && ty >= ty0 && ty <= ty1) tm |= 1ULL << k;
+				}
+			}
+			ts->layer_mask[i] = tm; continue;
+		}
 		if (l->lazy && l->lazy->state != 2 && l->lazy->has_bounds && l->kind != LAYER_ADJUSTMENT && l->kind != LAYER_FILL &&
 		    l->pixels.def[3] <= 0.0f && !(l->fx && l->fx->on)) {
 			Rect b = l->lazy->bounds;

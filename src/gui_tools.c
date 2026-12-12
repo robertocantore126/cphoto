@@ -97,6 +97,7 @@ static const GuiTool TOOLS[] = {
 static int g_shown[NSLOTS];      /* the tool each slot shows: the last one used there */
 static int g_flyout = -1;        /* slot whose flyout is open */
 static int g_hold_slot = -1;     /* slot pressed and still held: a long press opens its flyout */
+static bool g_hold_opened;       /* true if the current press already opened the flyout via hold */
 static unsigned long long g_hold_t;
 static Rect g_flyout_r;           /* where the open flyout was last drawn; empty until its first frame */
 static bool g_double = false; /* the reference toolbox is one column of 26 px tiles, 33 px pitch */
@@ -195,11 +196,14 @@ static void draw_flyout(App *a, int slot, Rect beside) {
 			draw_text(&u->fb, rect_make(ir.x0, ir.y0, ir.x1 - S(u, 10), ir.y1), (char[]){ TOOLS[list[i]].key, 0 }, FONT_BODY,
 				hov ? rgb(235, 235, 235) : u->t.text_faint, ALIGN_RIGHT);
 	}
+	if (ui_key(u, VK_ESCAPE)) { g_flyout = -1; return; }
 	if (u->pressed && !u->press_consumed) {
 		if (sel >= 0) { gui_tool_select(a, sel); u->press_consumed = true; }
-		else if (!rect_contains(r, u->mx, u->my)) { g_flyout = -1; u->press_consumed = true; }
+		else if (!rect_contains(r, u->mx, u->my) && !rect_contains(beside, u->mx, u->my)) { g_flyout = -1; }
 	}
-	if (u->released && g_flyout >= 0 && !rect_contains(r, u->mx, u->my)) g_flyout = -1;
+	if (u->released && g_flyout >= 0 && sel >= 0) {
+		gui_tool_select(a, sel);
+	}
 }
 
 /* ---------------- toolbar ---------------- */
@@ -244,7 +248,7 @@ void gui_toolbox(App *a, Rect r) {
 	Session *s = &a->s;
 	fill_rect(&u->fb, r, u->t.chrome);
 	fill_rect(&u->fb, rect_make(r.x1 - imax(1, S(u, 1)), r.y0, r.x1, r.y1), u->t.separator);
-	if (!u->down && !u->pressed) g_hold_slot = -1;
+	if (!u->down && !u->pressed) { g_hold_slot = -1; g_hold_opened = false; }
 	a->ui_hold = g_hold_slot >= 0;
 	int cols = g_double ? 2 : 1;
 	int bs = S(u, cols == 2 ? 26.0f : 25.0f), gap = S(u, cols == 2 ? 4.0f : 2.0f);
@@ -269,9 +273,24 @@ void gui_toolbox(App *a, Rect r) {
 		Rect br = rect_xywh(x0 + col * (bs + gap), y, bs, bs);
 		bool live = gui_tool_live(idx);
 		bool selected = TOOLS[idx].engine == (int)s->tool;
+		int list[8], n = tools_in_slot(slot, list, 8);
 		if (ui_icon_button(u, uid("tool", slot), br, TOOLS[idx].icon, selected, live || gui_preview())) {
-			if (live) { gui_tool_select(a, idx); a->preview_tool = -1; }
-			else a->preview_tool = idx;
+			if (live) {
+				session_set_tool(&a->s, (Tool)TOOLS[idx].engine);
+				remember(idx);
+				a->preview_tool = -1;
+				if (n > 1) {
+					if (!g_hold_opened) {
+						if (g_flyout == slot) g_flyout = -1;
+						else open_flyout(slot);
+					}
+				} else {
+					g_flyout = -1;
+				}
+			} else {
+				a->preview_tool = idx;
+				if (n > 1 && !g_hold_opened) open_flyout(slot);
+			}
 		}
 		if (selected) stroke_rrect(&u->fb, br, u->t.radius, 1.0f, u->t.separator);
 		if (!live && ui_hover(u, br)) fill_rrect(&u->fb, br, u->t.radius, rgba(0, 0, 0, 60));
@@ -282,17 +301,16 @@ void gui_toolbox(App *a, Rect r) {
 			ui_tip(u, true, uid("tool", slot), br, tip);
 			snprintf(s->status, sizeof s->status, "%s%s", tip, live ? "" : "  \xE2\x80\x94 not available yet");
 		}
-		if (TOOLS[idx].slot == slot && tools_in_slot(slot, (int[8]){0}, 8) > 1) {
+		if (TOOLS[idx].slot == slot && n > 1) {
 			int cx = br.x1 - S(u, 3), cy = br.y1 - S(u, 3);
 			draw_line(&u->fb, cx - S(u, 3), cy, cx, cy, fmax2(1.0f, u->sc), u->t.text_faint);
 			draw_line(&u->fb, cx, cy, cx, cy - S(u, 3), fmax2(1.0f, u->sc), u->t.text_faint);
 		}
-		int list[8], n = tools_in_slot(slot, list, 8);
 		if (n > 1) {
 			if (u->rpressed && rect_contains(br, u->mx, u->my)) open_flyout(slot);
-			if (u->pressed && !(u->mods & KMOD_ALT) && rect_contains(br, u->mx, u->my)) { g_hold_slot = slot; g_hold_t = GetTickCount64(); }
+			if (u->pressed && !(u->mods & KMOD_ALT) && rect_contains(br, u->mx, u->my)) { g_hold_slot = slot; g_hold_opened = false; g_hold_t = GetTickCount64(); }
 			if (g_hold_slot == slot && u->down && (!rect_contains(br, u->mx, u->my) || GetTickCount64() - g_hold_t >= 400)) {
-				open_flyout(slot); g_hold_slot = -1;
+				open_flyout(slot); g_hold_slot = -1; g_hold_opened = true;
 			}
 			if (u->pressed && !u->press_consumed && (u->mods & KMOD_ALT) && rect_contains(br, u->mx, u->my)) {
 				gui_tool_select(a, next_live_in_slot(slot, idx)); u->press_consumed = true;

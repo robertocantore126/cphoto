@@ -333,9 +333,11 @@ void op_gradient_ensure_vec(FxGradient *g, Rect bounds) {
 
 void op_gradient_init_preset(FxGradient *g, int preset, const float fg[4], const float bg[4]) {
 	if (!g) return;
+	bool fresh = g->scale <= 0.0f;
 	int style = g->style;
-	float angle = g->angle, scale = g->scale > 0.0f ? g->scale : 1.0f;
-	bool reverse = g->reverse, align = g->align, dither = g->dither, has_vec = g->has_vec;
+	float angle = fresh ? 90.0f : g->angle;
+	float scale = fresh ? 0.55f : g->scale;
+	bool reverse = g->reverse, align = fresh ? true : g->align, dither = g->dither, has_vec = g->has_vec;
 	float x0 = g->x0, y0 = g->y0, x1 = g->x1, y1 = g->y1;
 	memset(g, 0, sizeof *g);
 	g->style = style; g->angle = angle; g->scale = scale;

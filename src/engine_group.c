@@ -542,19 +542,17 @@ static Rect layer_pick_bounds(const Document *d, const Layer *l) {
 	return b;
 }
 
-int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group) {
+/* whole: only layers with every pixel inside the box (a group: every pickable layer in it). */
+int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool whole) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || rect_is_empty(box)) return 0;
-	bool *hit = xcalloc((size_t)d->nlayers, 1);
+	uint8_t *hit = xcalloc((size_t)d->nlayers, 1); /* 1 taken, 2 reaches outside the box */
 	int nhit = 0, top = -1;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
 		if (!doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) continue;
 		if (!layer_ancestors_pickable(d, l)) continue;
-		if (l->kind != LAYER_FILL && rect_is_empty(rect_isect(layer_tile_bounds(l), box))) continue;
-		Rect b = layer_pick_bounds(d, l);
-		if (rect_is_empty(rect_isect(b, box))) continue;
 		int target = i;
 		if (pick_group) {
 			for (int guard = 0; guard < 32 && d->layers[target]->parent_id != 0; guard++) {
@@ -564,15 +562,19 @@ int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group) {
 			}
 			if (!doc_layer_can(d, target, LOCK_ACT_MOVE, false)) continue;
 		}
-		if (!hit[target]) { hit[target] = true; nhit++; }
-		if (target > top) top = target;
+		if (hit[target] == 2 || (hit[target] && !whole)) continue;
+		if (!whole && l->kind != LAYER_FILL && rect_is_empty(rect_isect(layer_tile_bounds(l), box))) continue;
+		Rect b = layer_pick_bounds(d, l), in = rect_isect(b, box);
+		if (rect_is_empty(b) || (!whole && rect_is_empty(in))) continue;
+		hit[target] = whole && memcmp(&in, &b, sizeof b) ? 2 : 1;
 	}
+	for (int k = 0; k < d->nlayers; k++) if (hit[k] == 1) { nhit++; top = k; }
 	if (nhit > 0) {
 		if (add) multi_take(d);
 		else for (int k = 0; k < d->nlayers; k++)
 			if (d->layers[k]->selected) doc_layer_mut(d, k)->selected = false;
 		for (int k = 0; k < d->nlayers; k++)
-			if (hit[k] && !d->layers[k]->selected) doc_layer_mut(d, k)->selected = true;
+			if (hit[k] == 1 && !d->layers[k]->selected) doc_layer_mut(d, k)->selected = true;
 		multi_make_active(s, top);
 	}
 	xfree(hit);

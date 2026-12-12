@@ -567,12 +567,24 @@ bool session_reveal_all(Session *s) {
 	Rect b = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
-		if (l->kind != LAYER_RASTER && !(l->kind == LAYER_SMART)) continue;
-		Rect cb = surface_content_bounds(&l->pixels);
+		if (l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) continue;
+		if (l->smart_dirty) smart_rebuild_layer_force(d, l);
+		Rect cb = rect_make(0, 0, 0, 0);
+		if (l->kind == LAYER_SHAPE && l->shape) {
+			float pad = l->shape->stroke_width + 2.0f;
+			cb = rect_make((int)floorf(l->shape->x - pad), (int)floorf(l->shape->y - pad),
+				(int)ceilf(l->shape->x + l->shape->w + pad), (int)ceilf(l->shape->y + l->shape->h + pad));
+		} else {
+			cb = surface_content_bounds(&l->pixels);
+		}
 		if (rect_is_empty(cb)) continue;
 		b = rect_union(b, rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy));
 	}
 	if (b.x0 == 0 && b.y0 == 0 && b.x1 == d->w && b.y1 == d->h) return false;
+	if (rect_w(b) > 32768 || rect_h(b) > 32768) {
+		snprintf(s->status, sizeof s->status, "Reveal All: result (%dx%d) exceeds 32768 px limit", rect_w(b), rect_h(b));
+		return false;
+	}
 	return session_crop_rect(s, b, false, true, "Reveal All");
 }
 
@@ -643,7 +655,7 @@ void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGrad
 	if (grad) l.fill_grad = *grad;
 	else {
 		op_gradient_init_preset(&l.fill_grad, 0, s->fg, s->bg);
-		l.fill_grad.angle = 90.0f; l.fill_grad.scale = 1.0f; l.fill_grad.align = true; l.fill_grad.dither = true;
+		l.fill_grad.angle = 90.0f; l.fill_grad.scale = 0.55f; l.fill_grad.align = true; l.fill_grad.dither = true;
 	}
 	l.fill_pat_kind = pat_kind;
 	l.fill_pat_scale = fmaxf(pat_scale, 0.05f);

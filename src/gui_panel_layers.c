@@ -426,7 +426,7 @@ static void layers_reveal_active(App *a, Document *d, int list_h, int rh, int sr
 	}
 }
 
-/* Blend mode, opacity, locks and fill, above the list. */
+/* Blend mode, locks, opacity slider and fill slider, above the list. */
 static void layers_header(App *a, Rect body, int pad, int fh) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
@@ -434,27 +434,21 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 	const Layer *al = doc_active(d);
 	bool locked_all = !doc_layer_can(d, d->active, LOCK_ACT_STYLE, false);
 	int y = body.y0 + pad;
+	int lock_w = 4 * fh + 3 * S(u, 2);
+	int bm_w = imax(S(u, 90), rect_w(body) - pad * 2 - lock_w - S(u, 10));
 	ui_disabled_push(u, locked_all);
-	Rect bm = rect_xywh(body.x0 + pad, y, S(u, 140), fh);
+	Rect bm = rect_xywh(body.x0 + pad, y, bm_w, fh);
 	BlendMode nb = al->blend;
 	bool bch = (al->kind == LAYER_GROUP)
 		? gui_blend_dropdown_group(a, uid("lp.blend", 0), bm, &nb)
 		: gui_blend_dropdown(a, uid("lp.blend", 0), bm, &nb);
 	if (bch) layer_set_blend(s, d->active, nb);
-	int ox = bm.x1 + S(u, 12);
-	draw_text(&u->fb, rect_make(ox, y, ox + S(u, 60), y + fh), "Opacity:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	Rect of = rect_make(body.x1 - pad - S(u, 64), y, body.x1 - pad, y + fh);
-	float op = al->opacity * 100;
-	int res = ui_number(u, uid("lp.op", 0), of, &op, 0, 100, 0.5f, "%", 0);
-	if (res) layer_set_opacity(s, d->active, op / 100, res == 2 || !u->down);
 	ui_disabled_pop(u);
-	y += fh + S(u, 6);
-	draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + S(u, 40), y + fh), "Lock:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 	const char *lock_icons[4] = { "grid-2x2", "brush", "move", "lock" };
 	static const char *const lock_tips[4] = { "Lock transparent pixels", "Lock image pixels", "Lock position", "Lock all" };
 	bool lock_state[4] = { al->locks.transparent, al->locks.pixels, al->locks.position, al->locks.all };
 	bool anc_all = locked_all && !al->locks.all;
-	int lx = body.x0 + pad + S(u, 40);
+	int lx = body.x1 - pad - lock_w;
 	for (int i = 0; i < 4; i++) {
 		Rect lr = rect_xywh(lx, y, fh, fh);
 		bool en = !al->is_background && !anc_all &&
@@ -467,12 +461,21 @@ static void layers_header(App *a, Rect body, int pad, int fh) {
 		if (ui_icon_button(u, uid("lp.lock", i), lr, lock_icons[i], lock_state[i], en)) layer_toggle_lock(s, d->active, i);
 		lx += fh + S(u, 2);
 	}
+	int lbl_w = S(u, 54), num_w = S(u, 54);
+	int sx0 = body.x0 + pad + lbl_w, sx1 = body.x1 - pad - num_w - S(u, 6);
+	y += fh + S(u, 6);
 	ui_disabled_push(u, locked_all);
-	draw_text(&u->fb, rect_make(of.x0 - S(u, 40), y, of.x0 - S(u, 4), y + fh), "Fill:", FONT_BODY, u->t.text_dim, ALIGN_RIGHT);
-	Rect ff = rect_make(of.x0, y, of.x1, y + fh);
-	float fl = al->fill_opacity * 100;
-	res = ui_number(u, uid("lp.fill", 0), ff, &fl, 0, 100, 0.5f, "%", 0);
-	if (res) layer_set_fill(s, d->active, fl / 100, res == 2 || !u->down);
+	draw_text(&u->fb, rect_make(body.x0 + pad, y, sx0, y + fh), "Opacity:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	float op = al->opacity * 100.0f;
+	int rs = ui_slider(u, uid("lp.opsl", 0), rect_make(sx0, y, sx1, y + fh), &op, 0, 100, 100, 0);
+	int rn = ui_number(u, uid("lp.op", 0), rect_make(body.x1 - pad - num_w, y, body.x1 - pad, y + fh), &op, 0, 100, 0.5f, "%", 0);
+	if (rs || rn) layer_set_opacity(s, d->active, op / 100.0f, rs == 2 || rn == 2 || !u->down);
+	y += fh + S(u, 6);
+	draw_text(&u->fb, rect_make(body.x0 + pad, y, sx0, y + fh), "Fill:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+	float fl = al->fill_opacity * 100.0f;
+	rs = ui_slider(u, uid("lp.fillsl", 0), rect_make(sx0, y, sx1, y + fh), &fl, 0, 100, 100, 0);
+	rn = ui_number(u, uid("lp.fill", 0), rect_make(body.x1 - pad - num_w, y, body.x1 - pad, y + fh), &fl, 0, 100, 0.5f, "%", 0);
+	if (rs || rn) layer_set_fill(s, d->active, fl / 100.0f, rs == 2 || rn == 2 || !u->down);
 	ui_disabled_pop(u);
 	y += fh + S(u, 8);
 	fill_rect(&u->fb, rect_make(body.x0, y - 1, body.x1, y), u->t.separator);
@@ -516,6 +519,44 @@ static void layers_footer(App *a, Rect ft, int footer_h) {
 	app_fx_menu_button(a, fx_r);
 }
 
+/* One wheel notch, in pixels: the lines Windows' mouse settings ask for (3 by default), a row each. */
+static int wheel_step(int rh, int list_h) {
+	UINT lines = 3;
+	if (!SystemParametersInfoW(SPI_GETWHEELSCROLLLINES, 0, &lines, 0)) lines = 3;
+	if (lines == WHEEL_PAGESCROLL) return imax(rh, list_h - rh);
+	return imin(imax(1, (int)lines) * rh, imax(rh, list_h - rh));
+}
+
+/* Wheel and scroll bar. The bar takes its presses before the rows do; a press beside the thumb
+ * brings it under the pointer. Returns the width it takes from the rows, 0 when all of them fit. */
+static int layers_scroll(App *a, Rect list, int rh) {
+	static int grab; /* pointer to thumb top, while dragging */
+	Ui *u = &a->ui;
+	int vis = rect_h(list), max_sc = imax(0, g_vis_total - vis);
+	if (ui_hover(u, list) && u->wheel != 0) { a->layer_scroll -= (int)lroundf(u->wheel * (float)wheel_step(rh, vis)); u->wheel = 0; }
+	a->layer_scroll = iclamp(a->layer_scroll, 0, max_sc);
+	if (max_sc == 0 || vis <= 0) return 0;
+	uint32_t id = uid("lp.scroll", 0);
+	int w = S(u, 12), m = S(u, 3), track = vis - 2 * m;
+	int th = imin(track, imax(S(u, 28), (int)((int64_t)vis * track / g_vis_total))), run = imax(1, track - th);
+	Rect bar = rect_make(list.x1 - w, list.y0, list.x1, list.y1);
+	int ty = list.y0 + m + (int)((int64_t)run * a->layer_scroll / max_sc);
+	if (u->pressed && !u->press_consumed && ui_hover(u, bar)) {
+		u->active = id;
+		u->press_consumed = true;
+		grab = u->my >= ty && u->my < ty + th ? u->my - ty : th / 2;
+	}
+	bool drag = u->active == id && u->down;
+	if (drag) {
+		int top = iclamp(u->my - grab - (list.y0 + m), 0, run);
+		a->layer_scroll = (int)((int64_t)top * max_sc / run);
+		ty = list.y0 + m + top;
+	}
+	Color c = drag || ui_hover(u, bar) ? u->t.text_dim : u->t.text_faint;
+	fill_rrect(&u->fb, rect_make(bar.x0 + m, ty, bar.x1 - m, ty + th), (float)(w - 2 * m) * 0.5f, c);
+	return w;
+}
+
 void gui_panel_layers(App *a, Rect body) {
 	Ui *u = &a->ui;
 	Session *s = &a->s;
@@ -524,7 +565,7 @@ void gui_panel_layers(App *a, Rect body) {
 	int pad = S(u, 8), fh = S(u, 24);
 	a->layer_filter = 0;
 	layers_header(a, body, pad, fh);
-	int y = body.y0 + pad + 2 * (fh + S(u, 6)) + S(u, 2);
+	int y = body.y0 + pad + 3 * (fh + S(u, 6)) + S(u, 2);
 	int footer_h = S(u, 32);
 	Rect list = rect_make(body.x0, y, body.x1, body.y1 - footer_h);
 	int rh = S(u, LAYER_ROW_H), srh = S(u, LAYER_SUBROW_H);
@@ -536,9 +577,7 @@ void gui_panel_layers(App *a, Rect body) {
 	}
 	layers_reveal_active(a, d, rect_h(list), rh, srh);
 	if (!g_vis_valid) vis_compute(a, d, rh, srh);
-	int total = g_vis_total;
-	if (ui_hover(u, list) && u->wheel != 0) { a->layer_scroll -= (int)(u->wheel * rh); u->wheel = 0; }
-	a->layer_scroll = iclamp(a->layer_scroll, 0, imax(0, total - rect_h(list)));
+	list.x1 -= layers_scroll(a, list, rh);
 	fb_set_clip(&u->fb, list);
 	int ry = list.y0 - a->layer_scroll;
 	for (int k = 0; k < d->nlayers; k++) {

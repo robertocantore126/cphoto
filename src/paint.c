@@ -2,6 +2,7 @@
 #include "paint.h"
 #include "job.h"
 #include "trace/trace.h"
+#include <emmintrin.h>
 
 void brush_default(BrushSettings *b) {
 	memset(b, 0, sizeof *b);
@@ -128,19 +129,64 @@ static uint64_t splitmix64(uint64_t x) {
 static float rand01(uint64_t s) { return (float)((splitmix64(s) >> 40) * (1.0 / 16777216.0)); }
 static float rand_signed(uint64_t s) { return rand01(s) * 2.0f - 1.0f; }
 
+#define TIP_LUT_N 512
+#define TIP_LUT_MAX_RATIO 128.0f
+
 typedef struct {
 	StrokeRenderer *s;
 	Rect r;
 	TipProfile prof;
+	const float *lut; /* TIP_LUT_N + 1 entries indexed by (d^2 / reach^2) * TIP_LUT_N; NULL: exact */
+	float reach2, inv_reach2_n;
 	float cx, cy, radius, ceil_, flow, ca, sa, inv_rnd;
 	bool aliased, small, ellip;
 } DabJob;
 
 #define DAB_BAND 16
 
+static _Thread_local struct {
+	float radius, hardness, reach2, inv_reach2_n;
+	float lut[TIP_LUT_N + 1];
+	float angle, ca, sa;
+	bool has_lut, has_ang;
+} t_dab_cache;
+
+static const float *dab_lut_get(TipProfile prof, float radius, float hardness, float *out_r2, float *out_inv) {
+	if (!t_dab_cache.has_lut || t_dab_cache.radius != radius || t_dab_cache.hardness != hardness) {
+		float reach = prof.reach + 0.5f;
+		t_dab_cache.radius = radius;
+		t_dab_cache.hardness = hardness;
+		t_dab_cache.reach2 = reach * reach;
+		t_dab_cache.inv_reach2_n = t_dab_cache.reach2 > 0.0f ? ((float)TIP_LUT_N / t_dab_cache.reach2) : 0.0f;
+		for (int i = 0; i <= TIP_LUT_N; i++) {
+			float d = sqrtf((float)i * (1.0f / (float)TIP_LUT_N)) * reach;
+			t_dab_cache.lut[i] = profile_coverage(prof, d);
+		}
+		t_dab_cache.has_lut = true;
+	}
+	*out_r2 = t_dab_cache.reach2;
+	*out_inv = t_dab_cache.inv_reach2_n;
+	return t_dab_cache.lut;
+}
+
+static inline float lut_eval_d2(const DabJob *j, float d2) {
+	if (!j->lut) return profile_coverage(j->prof, sqrtf(d2));
+	if (d2 >= j->reach2 || d2 < 0.0f) return 0.0f;
+	float t = d2 * j->inv_reach2_n;
+	int i = (int)t;
+	if (i >= TIP_LUT_N) return j->lut[TIP_LUT_N];
+	return j->lut[i] + (j->lut[i + 1] - j->lut[i]) * (t - (float)i);
+}
+
 static inline void cov_accum_span(float *row, int x0, int x1, float v, float ceil_) {
-	float vf = v;
-	for (int x = x0; x < x1; x++) if (row[x] < ceil_) row[x] += vf * (ceil_ - row[x]);
+	int x = x0;
+	__m128 vv = _mm_set1_ps(v), vc = _mm_set1_ps(ceil_), vz = _mm_setzero_ps();
+	for (; x + 4 <= x1; x += 4) {
+		__m128 cur = _mm_loadu_ps(row + x);
+		__m128 diff = _mm_max_ps(_mm_sub_ps(vc, cur), vz);
+		_mm_storeu_ps(row + x, _mm_add_ps(cur, _mm_mul_ps(vv, diff)));
+	}
+	for (; x < x1; x++) if (row[x] < ceil_) row[x] += v * (ceil_ - row[x]);
 }
 
 static void dab_row_fast(const DabJob *j, int py) {
@@ -169,12 +215,12 @@ static void dab_row_fast(const DabJob *j, int py) {
 		int px0 = s->clip.x0 + lx, px1 = s->clip.x0 + x_end;
 		int a1 = imin(px1, cx0), b0 = imax(px0, cx0), b1 = imin(px1, cx1), c0 = imax(px0, cx1);
 		for (int px = px0; px < a1; px++) {
-			float dx = (float)px + 0.5f - j->cx, v = profile_coverage(prof, sqrtf(dx * dx + dy2)) * j->flow;
+			float dx = (float)px + 0.5f - j->cx, v = lut_eval_d2(j, dx * dx + dy2) * j->flow;
 			if (v > 0.0f) { float *c = &dst[px - s->clip.x0 - tile_x0]; if (*c < j->ceil_) *c += v * (j->ceil_ - *c); }
 		}
 		if (b0 < b1) cov_accum_span(dst, b0 - s->clip.x0 - tile_x0, b1 - s->clip.x0 - tile_x0, j->flow, j->ceil_);
 		for (int px = c0; px < px1; px++) {
-			float dx = (float)px + 0.5f - j->cx, v = profile_coverage(prof, sqrtf(dx * dx + dy2)) * j->flow;
+			float dx = (float)px + 0.5f - j->cx, v = lut_eval_d2(j, dx * dx + dy2) * j->flow;
 			if (v > 0.0f) { float *c = &dst[px - s->clip.x0 - tile_x0]; if (*c < j->ceil_) *c += v * (j->ceil_ - *c); }
 		}
 		lx = x_end;
@@ -206,7 +252,7 @@ static void dab_rows_worker(void *ctx, int band) {
 				v *= 1.0f / 16.0f;
 			} else {
 				float ex = dx * j->ca - dy * j->sa, ey = (dx * j->sa + dy * j->ca) * j->inv_rnd;
-				v = profile_coverage(j->prof, sqrtf(ex * ex + ey * ey));
+				v = lut_eval_d2(j, ex * ex + ey * ey);
 			}
 			if (v <= 0.0f) continue;
 			int lx = px - s->clip.x0;
@@ -237,8 +283,16 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, flo
 		x += rand_signed(seed ^ 3) * rad_s; y += rand_signed(seed ^ 4) * rad_s;
 	}
 	bool ellip = (roundness < 0.999f || fabsf(angle) > 0.01f);
-	float a_rad = ellip ? -angle * 0.0174532925f : 0.0f;
-	DabJob job = { s, { 0 }, { 0 }, 0, 0, diameter * 0.5f, ceil_, flow, ellip ? cosf(a_rad) : 1.0f, ellip ? sinf(a_rad) : 0.0f, 1.0f / roundness, s->b.aliased, false, ellip };
+	float ca = 1.0f, sa = 0.0f;
+	if (ellip) {
+		if (!t_dab_cache.has_ang || t_dab_cache.angle != angle) {
+			float a_rad = -angle * 0.0174532925f;
+			t_dab_cache.angle = angle; t_dab_cache.ca = cosf(a_rad); t_dab_cache.sa = sinf(a_rad);
+			t_dab_cache.has_ang = true;
+		}
+		ca = t_dab_cache.ca; sa = t_dab_cache.sa;
+	}
+	DabJob job = { s, { 0 }, { 0 }, NULL, 0, 0, 0, 0, diameter * 0.5f, ceil_, flow, ca, sa, 1.0f / roundness, s->b.aliased, false, ellip };
 	if (s->b.aliased) {
 		int n = (int)fmax2(roundf(diameter), 1.0f);
 		grid_center(x, y, (float)n, &job.cx, &job.cy);
@@ -246,6 +300,9 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, flo
 		job.radius = n * 0.5f;
 	} else {
 		job.cx = (float)x; job.cy = (float)y; job.prof = profile_new(job.radius, s->b.hardness);
+		/* the table steps reach / 1024 at the rim: on a large hard tip that is as wide as the whole
+		 * antialiased edge (76/255 off at 5000 px), so those take the formula (<= 0.5/255 below it) */
+		if (job.prof.reach <= TIP_LUT_MAX_RATIO * job.prof.shoulder) job.lut = dab_lut_get(job.prof, job.radius, s->b.hardness, &job.reach2, &job.inv_reach2_n);
 		float reach = job.prof.reach + 0.5f;
 		job.r = rect_make((int)floorf(job.cx - reach), (int)floorf(job.cy - reach), (int)ceilf(job.cx + reach) + 1, (int)ceilf(job.cy + reach) + 1);
 		job.small = job.radius < SMALL_TIP_RADIUS;

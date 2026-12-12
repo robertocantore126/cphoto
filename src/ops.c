@@ -7,7 +7,14 @@
 
 Rect sel_bounds(const Document *d) {
 	if (!d->has_selection) return rect_make(0, 0, 0, 0);
-	return rect_isect(surface_content_bounds(&d->selection), doc_bounds(d));
+	static __declspec(thread) uint64_t c_id, c_ver;
+	static __declspec(thread) int c_cnt, c_w, c_h;
+	static __declspec(thread) Rect c_r;
+	if (c_id == d->id && c_ver == d->selection.ver && c_cnt == d->selection.count && c_w == d->w && c_h == d->h)
+		return c_r;
+	c_r = rect_isect(surface_content_bounds(&d->selection), doc_bounds(d));
+	c_id = d->id; c_ver = d->selection.ver; c_cnt = d->selection.count; c_w = d->w; c_h = d->h;
+	return c_r;
 }
 
 void sel_normalize(Document *d) {

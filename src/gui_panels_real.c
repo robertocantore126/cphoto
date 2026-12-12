@@ -106,7 +106,7 @@ static void hist_recompute(App *a) {
 	int lvl = c->dense_from;
 	for (int k = c->dense_from; k < c->levels; k++) {
 		lvl = k;
-		if ((int64_t)c->lw[k] * c->lh[k] <= 300000) break;
+		if ((int64_t)c->lw[k] * c->lh[k] <= 150000) break;
 	}
 	const uint8_t *px = c->lvl[lvl];
 	int64_t np = (int64_t)c->lw[lvl] * c->lh[lvl];
@@ -160,7 +160,17 @@ void gui_panels_real_histogram(App *a, Rect body) {
 		draw_text(&u->fb, body, "No document", FONT_SMALL, u->t.text_faint, ALIGN_CENTER);
 		return;
 	}
-	if (a->hist_doc_id != s->doc->id || a->hist_gen != s->cache.generation) hist_recompute(a);
+	static double s_hist_ms = 0.0;
+	if (a->hist_doc_id != s->doc->id) {
+		hist_recompute(a);
+		s_hist_ms = now_ms();
+	} else if (a->hist_gen != s->cache.generation) {
+		double now = now_ms();
+		if (!(s->dragging || s->cache.edit_active) || now - s_hist_ms >= 150.0) {
+			hist_recompute(a);
+			s_hist_ms = now;
+		}
+	}
 	static const char *CHS[5] = { "RGB", "Red", "Green", "Blue", "Luminosity" };
 	Rect top = rect_xywh(body.x0 + pad, body.y0 + S(u, 6), S(u, 110), S(u, 22));
 	ui_dropdown(u, uid("hist.ch", 0), top, CHS, 5, &a->hist_chan, NULL);
@@ -455,6 +465,36 @@ void gui_panels_real_patterns(App *a, Rect body) {
 	}
 }
 
+typedef struct {
+	uint64_t doc_id, ver;
+	int ch_id, tw, th;
+	uint8_t *gray;
+} ChanThumb;
+
+static ChanThumb g_ct[32];
+
+static const uint8_t *chan_thumb_get(const Document *d, int ch_id, const Surface *sf, int tw, int th) {
+	int slot = -1;
+	for (int i = 0; i < 32; i++) {
+		if (g_ct[i].gray && g_ct[i].doc_id == d->id && g_ct[i].ch_id == ch_id) { slot = i; break; }
+		if (slot < 0 && !g_ct[i].gray) slot = i;
+	}
+	if (slot < 0) slot = (ch_id & 31);
+	ChanThumb *ct = &g_ct[slot];
+	if (ct->gray && ct->doc_id == d->id && ct->ch_id == ch_id && ct->ver == sf->ver && ct->tw == tw && ct->th == th)
+		return ct->gray;
+	ct->gray = xrealloc(ct->gray, (size_t)tw * th);
+	ct->doc_id = d->id; ct->ch_id = ch_id; ct->ver = sf->ver; ct->tw = tw; ct->th = th;
+	for (int py = 0; py < th; py++) {
+		int sy = iclamp((int)((double)py * d->h / th), 0, d->h - 1);
+		for (int px = 0; px < tw; px++) {
+			int sx = iclamp((int)((double)px * d->w / tw), 0, d->w - 1);
+			ct->gray[py * tw + px] = (uint8_t)iclamp((int)(surface_sample0(sf, sx, sy) * 255.0f + 0.5f), 0, 255);
+		}
+	}
+	return ct->gray;
+}
+
 static bool draw_chan_row(App *a, Rect row, int ch_id, const char *label, bool eye_on, bool *eye_clicked, const Surface *thumb_sf) {
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
@@ -467,13 +507,12 @@ static bool draw_chan_row(App *a, Rect row, int ch_id, const char *label, bool e
 	fill_rect(&u->fb, tr, thumb_sf ? rgb(15, 15, 15) : u->t.card);
 	if (thumb_sf && d && rect_w(tr) > 2 && rect_h(tr) > 2) {
 		int tw = rect_w(tr), th = rect_h(tr);
-		for (int py = 0; py < th; py++) {
-			int sy = iclamp((int)((double)py * d->h / th), 0, d->h - 1);
-			for (int px = 0; px < tw; px++) {
-				int sx = iclamp((int)((double)px * d->w / tw), 0, d->w - 1);
-				int v = iclamp((int)(surface_sample0(thumb_sf, sx, sy) * 255.0f + 0.5f), 0, 255);
-				fill_rect(&u->fb, rect_xywh(tr.x0 + px, tr.y0 + py, 1, 1), rgb(v, v, v));
-			}
+		const uint8_t *g = chan_thumb_get(d, ch_id, thumb_sf, tw, th);
+		Rect dr = rect_isect(tr, u->fb.clip);
+		for (int y = dr.y0; y < dr.y1; y++) {
+			uint32_t *dst = u->fb.px + (size_t)y * u->fb.w + dr.x0;
+			const uint8_t *src = g + (size_t)(y - tr.y0) * tw + (dr.x0 - tr.x0);
+			for (int x = dr.x0; x < dr.x1; x++, dst++, src++) { uint32_t v = *src; *dst = 0xFF000000u | (v << 16) | (v << 8) | v; }
 		}
 	}
 	stroke_rrect(&u->fb, tr, 0, 1, u->t.field_border);

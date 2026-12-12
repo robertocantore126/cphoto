@@ -7,32 +7,17 @@
 #include "trace/trace.h"
 
 /* ---- G3: the GPU route for heavy neighbourhood filters ---- */
-static PlatGpu *g_fgpu;
-static volatile long g_fgpu_state; /* 0 not tried, 1 ready, 2 unavailable */
-static PlatRw g_fgpu_lock;
 static int g_fgpu_override = -1;
 static volatile long g_fgpu_taken;
 long filter_gpu_taken(void) { return g_fgpu_taken; }
 void filter_gpu_set_override(int mode) { g_fgpu_override = mode; }
-
-static PlatGpu *filter_gpu(void) {
-	if (g_fgpu_state == 1) return g_fgpu;
-	if (g_fgpu_state == 2) return NULL;
-	plat_rw_exclusive(&g_fgpu_lock);
-	if (g_fgpu_state == 0) {
-		g_fgpu = plat_gpu_create(); /* its own device: filters may run off the UI thread */
-		g_fgpu_state = g_fgpu ? 1 : 2;
-	}
-	plat_rw_exclusive_done(&g_fgpu_lock);
-	return g_fgpu_state == 1 ? g_fgpu : NULL;
-}
 
 bool filter_gpu_try(int kind, const FilterPass *f, int r, const float *k, float p1, float p2, int cpu_taps) {
 	if (!f || !f->in || !f->out || f->w <= 0 || f->h <= 0 || g_fgpu_override == 0) return false;
 	if (!cphoto_env_on("CPHOTO_GPU_FILTERS")) return false;
 	uint64_t npix = (uint64_t)f->w * (uint64_t)f->h;
 	if (g_fgpu_override < 0 && (npix < (1u << 20) || npix > (64u << 20) || cpu_taps < GPU_FILTER_MIN_TAPS)) return false;
-	PlatGpu *g = filter_gpu();
+	PlatGpu *g = plat_gpu_shared();
 	if (!g) return false;
 	PlatGpuFilterParams gp = { (PlatGpuFilterKind)kind, f->w, f->h, r, p1, p2, k };
 	PC_ZONE_BEGIN("filter.gpu", CAT_CPU);

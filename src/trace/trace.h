@@ -124,6 +124,7 @@ typedef enum {
 	C_GALLERY_THUMB_HIT,
 	C_GALLERY_THUMB_MISS,
 	C_GALLERY_THUMB_EVICT,
+	C_BOUNDS_SCAN, /* surface_content_bounds that read the pixels (not its kept answer) */
 	C_COUNT
 } CounterId;
 

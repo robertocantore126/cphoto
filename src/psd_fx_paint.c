@@ -10,6 +10,7 @@
 #include "psd_fx_map.h"
 #include "compose.h"
 #include "ops.h"
+#include "psd_fx_cache.h"
 #include <stdio.h>
 
 #define FX_EPS (0.5f / 255.0f)
@@ -26,6 +27,7 @@ typedef struct {
 	const FxMap *stroke_d;
 	bool stroke_in;
 	double ax, ay; /* where linked patterns tile from: fxrp, else the shape's top-left */
+	uint64_t shape_key;
 } Ctx;
 
 static const FxMap *ctx_dist(Ctx *c, bool to_inside) {
@@ -515,6 +517,9 @@ static void build_ext(Ctx *c, const Fx *fx, FxStack *st) {
 		for (int j = fx->n - 1; j >= 0; j--) {
 			const FxEffect *e = &fx->e[j];
 			if (!e->enabled || e->kind != KINDS[k]) continue;
+			uint64_t ck = fxc_effect_key(c->shape_key, e, 1);
+			if (fxc_get(ck, st, false, e)) continue;
+			int prev = st->next;
 			FxMap m = KINDS[k] == FX_DROP_SHADOW ? map_shadow(c, e, false) : map_glow(c, e, false);
 			if (KINDS[k] == FX_DROP_SHADOW && e->knocks_out && c->src) {
 				float see = (c->src->blend == BLEND_NORMAL || c->src->blend == BLEND_DISSOLVE || c->src->blend == BLEND_PASS_THROUGH)
@@ -524,16 +529,21 @@ static void build_ext(Ctx *c, const Fx *fx, FxStack *st) {
 				fxmap_knockout(&m, &c->shape, 1.0f - fclamp(c->src->fill_opacity, 0.0f, 1.0f));
 			}
 			add_map(st, c, e, &m, false, e->rgb, (KINDS[k] == FX_OUTER_GLOW && e->has_grad) ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, KINDS[k] == FX_DROP_SHADOW ? "Drop Shadow" : "Outer Glow");
+			if (st->next > prev) fxc_put(ck, &st->ext[prev], st->next - prev);
 			fxmap_free(&m);
 		}
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
 		if (!e->enabled || e->kind != FX_STROKE) continue;
+		uint64_t ck = fxc_effect_key(c->shape_key, e, 2);
+		if (fxc_get(ck, st, false, e)) continue;
+		int prev = st->next;
 		FxMap ds = { 0 };
 		FxMap m = map_stroke(c, e, false, (e->has_grad && e->grad.style == FX_GRAD_SHAPE_BURST) ? &ds : NULL);
 		c->stroke_d = ds.v ? &ds : NULL;
 		c->stroke_in = false;
 		add_map(st, c, e, &m, false, e->rgb, e->has_grad ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, "Stroke");
+		if (st->next > prev) fxc_put(ck, &st->ext[prev], st->next - prev);
 		c->stroke_d = NULL;
 		fxmap_free(&ds);
 		fxmap_free(&m);
@@ -541,10 +551,14 @@ static void build_ext(Ctx *c, const Fx *fx, FxStack *st) {
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
 		if (!e->enabled || e->kind != FX_BEVEL || e->bevel_style != FX_BEVEL_OUTER) continue;
+		uint64_t ck = fxc_effect_key(c->shape_key, e, 3);
+		if (fxc_get(ck, st, false, NULL)) continue;
+		int prev = st->next;
 		FxMap hi = fxmap_new(c->w, c->h, 0.0f), sh = fxmap_new(c->w, c->h, 0.0f);
 		bevel_maps(c, e, &hi, &sh);
 		add_map(st, c, e, &hi, false, e->hi_rgb, NULL, (BlendMode)e->hi_blend, e->hi_opacity, "Bevel Highlight");
 		add_map(st, c, e, &sh, false, e->sh_rgb, NULL, (BlendMode)e->sh_blend, e->sh_opacity, "Bevel Shadow");
+		if (st->next > prev) fxc_put(ck, &st->ext[prev], st->next - prev);
 		fxmap_free(&hi);
 		fxmap_free(&sh);
 	}
@@ -556,21 +570,28 @@ static void build_over(Ctx *c, const Fx *fx, FxStack *st) {
 		for (int j = fx->n - 1; j >= 0; j--) {
 			const FxEffect *e = &fx->e[j];
 			if (!e->enabled || e->kind != KINDS[k]) continue;
+			uint64_t ck = fxc_effect_key(c->shape_key, e, 4);
+			if (fxc_get(ck, st, true, e)) continue;
 			FxMap m = KINDS[k] == FX_INNER_GLOW ? map_glow(c, e, true) : KINDS[k] == FX_INNER_SHADOW ? map_shadow(c, e, true)
 				: KINDS[k] == FX_SATIN ? map_satin(c, e) : map_full(c);
 			int prev = st->nover;
 			add_map(st, c, e, &m, true, e->rgb, e->has_grad ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, "");
 			if (st->nover > prev && KINDS[k] != FX_INNER_SHADOW) st->over[prev].in_interior_group = true;
+			if (st->nover > prev) fxc_put(ck, &st->over[prev], st->nover - prev);
 			fxmap_free(&m);
 		}
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
 		if (!e->enabled || e->kind != FX_STROKE) continue;
+		uint64_t ck = fxc_effect_key(c->shape_key, e, 5);
+		if (fxc_get(ck, st, true, e)) continue;
+		int prev = st->nover;
 		FxMap ds = { 0 };
 		FxMap m = map_stroke(c, e, true, (e->has_grad && e->grad.style == FX_GRAD_SHAPE_BURST) ? &ds : NULL);
 		c->stroke_d = ds.v ? &ds : NULL;
 		c->stroke_in = true;
 		add_map(st, c, e, &m, true, e->rgb, e->has_grad ? &e->grad : NULL, (BlendMode)e->blend, e->opacity, "Stroke");
+		if (st->nover > prev) fxc_put(ck, &st->over[prev], st->nover - prev);
 		c->stroke_d = NULL;
 		fxmap_free(&ds);
 		fxmap_free(&m);
@@ -578,6 +599,8 @@ static void build_over(Ctx *c, const Fx *fx, FxStack *st) {
 	for (int j = fx->n - 1; j >= 0; j--) {
 		const FxEffect *e = &fx->e[j];
 		if (!e->enabled || e->kind != FX_BEVEL || e->bevel_style == FX_BEVEL_OUTER) continue;
+		uint64_t ck = (e->bevel_style != FX_BEVEL_STROKE) ? fxc_effect_key(c->shape_key, e, 6) : 0ULL;
+		if (ck && fxc_get(ck, st, true, NULL)) continue;
 		FxMap hi = fxmap_new(c->w, c->h, 0.0f), sh = fxmap_new(c->w, c->h, 0.0f);
 		bool shades = e->bevel_style == FX_BEVEL_EMBOSS || e->bevel_style == FX_BEVEL_PILLOW;
 		if (e->bevel_style == FX_BEVEL_STROKE) {
@@ -614,6 +637,7 @@ static void build_over(Ctx *c, const Fx *fx, FxStack *st) {
 		add_map(st, c, e, &hi, true, e->hi_rgb, NULL, (BlendMode)e->hi_blend, e->hi_opacity, "Bevel Highlight");
 		add_map(st, c, e, &sh, true, e->sh_rgb, NULL, (BlendMode)e->sh_blend, e->sh_opacity, "Bevel Shadow");
 		for (int k = from; k < st->nover; k++) st->over[k].shades_composite = shades;
+		if (ck && st->nover > from) fxc_put(ck, &st->over[from], st->nover - from);
 		fxmap_free(&hi);
 		fxmap_free(&sh);
 	}
@@ -686,6 +710,7 @@ bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st
 	c.sb = !rect_is_empty(sb) ? sb : tb;
 	c.w = rect_w(r);
 	c.h = rect_h(r);
+	c.shape_key = fxc_shape_key(src, fx, d, r, c.sb);
 	c.shape = fxmap_new(c.w, c.h, 0.0f);
 	{
 		int sh = imin(c.h, 256);
@@ -739,7 +764,9 @@ bool layer_rebuild_fx_err(const Document *d, Layer *l, char *err, size_t cap) {
 	l->fx_skipped = false;
 	bool fx_ok = layer_supports_fx(l);
 	bool need = fx_ok && l->fx && l->fx->on && l->fx->n > 0;
-	if (!need || !l->visible || l->opacity <= 0.0f) {
+	int li = l->parent_id ? doc_find_layer_by_id(d, l->id) : -1;
+	bool anc_vis = li < 0 || doc_layer_ancestors_visible(d, li);
+	if (!need || !l->visible || l->opacity <= 0.0f || !anc_vis) {
 		fx_stack_release(l->fx_stack);
 		l->fx_stack = NULL;
 		l->fx_dirty = need;

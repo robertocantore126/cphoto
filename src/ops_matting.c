@@ -188,3 +188,110 @@ void ops_decontaminate_rgba(uint8_t *rgba, const float *alpha, int w, int h, flo
 	}
 	xfree(orig);
 }
+
+/* 3-channel RGB Guided Filter (He et al. 2013): snaps the soft alpha matte in the trimap band
+ * tightly to colour edges in rgb3 (0..1, HWC*3) in O(N) time using parallel box filters. */
+static void guided_rgb_solve(const float *R, const float *G, const float *B, const float *p,
+	float *q_out, int w, int h, int rad) {
+	size_t n = (size_t)w * (size_t)h;
+	float *mR = xmalloc(n * sizeof(float)), *mG = xmalloc(n * sizeof(float)), *mB = xmalloc(n * sizeof(float));
+	float *mp = xmalloc(n * sizeof(float)), *tmp = xmalloc(n * sizeof(float)), *acc = xmalloc(n * sizeof(float));
+	float *vRR = xmalloc(n * sizeof(float)), *vRG = xmalloc(n * sizeof(float)), *vRB = xmalloc(n * sizeof(float));
+	float *vGG = xmalloc(n * sizeof(float)), *vGB = xmalloc(n * sizeof(float)), *vBB = xmalloc(n * sizeof(float));
+	float *cRp = xmalloc(n * sizeof(float)), *cGp = xmalloc(n * sizeof(float)), *cBp = xmalloc(n * sizeof(float));
+	box_filter_f(R, mR, tmp, w, h, rad);
+	box_filter_f(G, mG, tmp, w, h, rad);
+	box_filter_f(B, mB, tmp, w, h, rad);
+	box_filter_f(p, mp, tmp, w, h, rad);
+	for (size_t i = 0; i < n; i++) acc[i] = R[i] * R[i];
+	box_filter_f(acc, vRR, tmp, w, h, rad);
+	for (size_t i = 0; i < n; i++) acc[i] = R[i] * G[i];
+	box_filter_f(acc, vRG, tmp, w, h, rad);
+	for (size_t i = 0; i < n; i++) acc[i] = R[i] * B[i];
+	box_filter_f(acc, vRB, tmp, w, h, rad);
+	for (size_t i = 0; i < n; i++) acc[i] = G[i] * G[i];
+	box_filter_f(acc, vGG, tmp, w, h, rad);
+	for (size_t i = 0; i < n; i++) acc[i] = G[i] * B[i];
+	box_filter_f(acc, vGB, tmp, w, h, rad);
+	for (size_t i = 0; i < n; i++) acc[i] = B[i] * B[i];
+	box_filter_f(acc, vBB, tmp, w, h, rad);
+	for (size_t i = 0; i < n; i++) acc[i] = R[i] * p[i];
+	box_filter_f(acc, cRp, tmp, w, h, rad);
+	for (size_t i = 0; i < n; i++) acc[i] = G[i] * p[i];
+	box_filter_f(acc, cGp, tmp, w, h, rad);
+	for (size_t i = 0; i < n; i++) acc[i] = B[i] * p[i];
+	box_filter_f(acc, cBp, tmp, w, h, rad);
+	const float eps = 1e-4f;
+	for (size_t i = 0; i < n; i++) {
+		float srr = vRR[i] - mR[i] * mR[i] + eps, srg = vRG[i] - mR[i] * mG[i], srb = vRB[i] - mR[i] * mB[i];
+		float sgg = vGG[i] - mG[i] * mG[i] + eps, sgb = vGB[i] - mG[i] * mB[i], sbb = vBB[i] - mB[i] * mB[i] + eps;
+		float cr = cRp[i] - mR[i] * mp[i], cg = cGp[i] - mG[i] * mp[i], cb = cBp[i] - mB[i] * mp[i];
+		float i00 = sgg * sbb - sgb * sgb, i01 = sgb * srb - srg * sbb, i02 = srg * sgb - sgg * srb;
+		float i11 = srr * sbb - srb * srb, i12 = srb * srg - srr * sgb, i22 = srr * sgg - srg * srg;
+		float det = srr * i00 + srg * i01 + srb * i02;
+		float inv = fabsf(det) > 1e-12f ? 1.0f / det : 0.0f;
+		float aR = (i00 * cr + i01 * cg + i02 * cb) * inv;
+		float aG = (i01 * cr + i11 * cg + i12 * cb) * inv;
+		float aB = (i02 * cr + i12 * cg + i22 * cb) * inv;
+		vRR[i] = aR; vRG[i] = aG; vRB[i] = aB;
+		vGG[i] = mp[i] - aR * mR[i] - aG * mG[i] - aB * mB[i];
+	}
+	box_filter_f(vRR, cRp, tmp, w, h, rad);
+	box_filter_f(vRG, cGp, tmp, w, h, rad);
+	box_filter_f(vRB, cBp, tmp, w, h, rad);
+	box_filter_f(vGG, acc, tmp, w, h, rad);
+	for (size_t i = 0; i < n; i++)
+		q_out[i] = fclamp(cRp[i] * R[i] + cGp[i] * G[i] + cBp[i] * B[i] + acc[i], 0.0f, 1.0f);
+	xfree(mR); xfree(mG); xfree(mB); xfree(mp); xfree(tmp); xfree(acc);
+	xfree(vRR); xfree(vRG); xfree(vRB); xfree(vGG); xfree(vGB); xfree(vBB);
+	xfree(cRp); xfree(cGp); xfree(cBp);
+}
+
+void ops_ai_refine_edge(const float *rgb3, const float *logits, const uint8_t *bin,
+	float *out_mask, int w, int h, int rx0, int ry0, int rx1, int ry1, int radius) {
+	PC_ZONE_BEGIN("ops.ai_refine_edge", CAT_CPU);
+	size_t n = (size_t)w * (size_t)h;
+	memset(out_mask, 0, n * sizeof(float));
+	if (!rgb3 || !logits || !bin || w <= 0 || h <= 0) { PC_ZONE_END(); return; }
+	int rad = iclamp(radius, 1, 16);
+	float *bin_f = xcalloc(n, sizeof(float));
+	float *band = xmalloc(n * sizeof(float));
+	float *p = xcalloc(n, sizeof(float));
+	float *q = xmalloc(n * sizeof(float));
+	float *R = xmalloc(n * sizeof(float)), *G = xmalloc(n * sizeof(float)), *B = xmalloc(n * sizeof(float));
+	for (size_t i = 0; i < n; i++) {
+		bin_f[i] = bin[i] ? 1.0f : 0.0f;
+		R[i] = rgb3[i * 3 + 0];
+		G[i] = rgb3[i * 3 + 1];
+		B[i] = rgb3[i * 3 + 2];
+	}
+	box_filter_f(bin_f, band, q, w, h, rad);
+	for (int y = ry0; y < ry1; y++) {
+		for (int x = rx0; x < rx1; x++) {
+			size_t i = (size_t)y * (size_t)w + (size_t)x;
+			float bm = band[i];
+			if (bm >= 0.995f) p[i] = 1.0f;
+			else if (bm <= 0.005f) p[i] = 0.0f;
+			else {
+				float z = fclamp(logits[i], -12.0f, 12.0f);
+				p[i] = 1.0f / (1.0f + expf(-z));
+			}
+		}
+	}
+	guided_rgb_solve(R, G, B, p, q, w, h, rad);
+	for (int y = ry0; y < ry1; y++) {
+		for (int x = rx0; x < rx1; x++) {
+			size_t i = (size_t)y * (size_t)w + (size_t)x;
+			float bm = band[i];
+			if (bm >= 0.995f) out_mask[i] = 1.0f;
+			else if (bm <= 0.005f) out_mask[i] = 0.0f;
+			else {
+				float w_edge = fclamp(4.0f * bm * (1.0f - bm) * 1.25f, 0.0f, 1.0f);
+				float qf = fclamp((q[i] - 0.04f) * (1.0f / 0.94f), 0.0f, 1.0f);
+				out_mask[i] = fclamp(p[i] * (1.0f - w_edge) + qf * w_edge, 0.0f, 1.0f);
+			}
+		}
+	}
+	xfree(bin_f); xfree(band); xfree(p); xfree(q); xfree(R); xfree(G); xfree(B);
+	PC_ZONE_END();
+}

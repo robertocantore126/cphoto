@@ -45,8 +45,10 @@ void app_draw_hud(App *a) {
 	Color hi = rgb(240, 240, 240), lo = rgb(170, 170, 170), head = rgb(110, 175, 250);
 	char t[200];
 	int y = p.y0 + S(u, 8);
-	snprintf(t, sizeof t, "frame %.2f ms   input latency %.2f ms   %s", a->frame_ms, trace_gauge_last(G_INPUT_LATENCY_MS),
-		trace_capture_active() ? "\xE2\x97\x8F REC" : "");
+	/* lines with values stay ASCII: gfx_text.c draws those glyph by glyph, outside the string cache */
+	snprintf(t, sizeof t, "frame %.2f ms   input latency %.2f ms", a->frame_ms, trace_gauge_last(G_INPUT_LATENCY_MS));
+	if (trace_capture_active())
+		draw_text(fb, rect_make(p.x0, y, p.x1 - S(u, 8), y + S(u, 15)), "\xE2\x97\x8F REC", FONT_MONO, rgb(250, 120, 100), ALIGN_RIGHT);
 	y = hud_line(a, p, y, t, hi);
 	app_state_describe(a, t, sizeof t); /* overlay, gesture, edit mode, ticks (app_state.c) */
 	y = hud_line(a, p, y, t, lo);
@@ -115,7 +117,7 @@ void app_draw_hud(App *a) {
 
 	y = hud_line(a, p, y + S(u, 4), "TRACER", head);
 	double over = zones_total * trace_zone_cost_ns() / 1e6;
-	snprintf(t, sizeof t, "%lld zones/frame x %.0f ns = %.3f ms (%.1f%% of the frame)   CPU only, no GPU path yet", zones_total,
+	snprintf(t, sizeof t, "%lld zones/frame x %.0f ns = %.3f ms (%.1f%% of the frame)   CPU side only", zones_total,
 		trace_zone_cost_ns(), over, a->frame_ms > 0 ? 100.0 * over / a->frame_ms : 0.0);
 	y = hud_line(a, p, y, t, lo);
 	y = hud_line(a, p, y, "F12 hide   Ctrl+Alt+P record a trace for ui.perfetto.dev", lo);

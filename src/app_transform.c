@@ -649,6 +649,7 @@ bool app_transform_controls_press(App *a, int sx, int sy, int button, int mods) 
 	if (button != 0 || !controls_frame(a, &b)) return false;
 	TfHit h = controls_hit(a, b, sx, sy);
 	if (h.kind != TF_HIT_CORNER && h.kind != TF_HIT_EDGE && h.kind != TF_HIT_OUTSIDE) return false;
+	if (h.kind == TF_HIT_OUTSIDE && (mods & KMOD_ALT)) return false; /* Alt+drag selects layers, also from beside the box */
 	if (!app_transform_start(a, TF_FREE)) return false; /* the reason is in the status bar */
 	return app_transform_press(a, sx, sy, button, mods);
 }

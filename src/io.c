@@ -33,7 +33,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC20" /* 20: v19 + Warp Text fields on the text layer */
+#define PCC_MAGIC "PCCDOC21" /* 21: v20 + Smart Object stack_mode/link and PathData fill_rule/op */
 #define PCC_MAGIC_V16 "PCCDOC16"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
@@ -283,7 +283,7 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 			sm->raw = xmalloc(sm->raw_len);
 			ok = rd(f, sm->raw, sm->raw_len);
 		}
-		if (ok && ver >= 20) { /* Stack Mode and Place Linked */
+		if (ok && ver >= 21) { /* Stack Mode and Place Linked */
 			int32_t stack = 0;
 			ok = rd(f, &stack, 4) && rd(f, sm->link, sizeof sm->link);
 			sm->stack_mode = iclamp(stack, 0, 11);
@@ -474,7 +474,7 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 	return ok;
 }
 
-static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
+static Document *open_native_try(const wchar_t *path, int ver_override, int *out_ver, char *err, size_t errcap) {
 	FILE *f = _wfopen(path, L"rb");
 	if (!f) { snprintf(err, errcap, "Could not open the file."); return NULL; }
 	char *iobuf = xmalloc(4u << 20);
@@ -485,7 +485,9 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	bool known = rd(f, magic, 8) != 0;
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
-	bool okver = known && ver >= 1 && ver <= 20;
+	if (out_ver) *out_ver = ver;
+	bool okver = known && ver >= 1 && ver <= 21;
+	if (ver_override > 0) ver = ver_override;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000 ||
 		hdr[2] < MODE_RGB || hdr[2] > MODE_LAB || hdr[3] < SAMPLE_U8 || hdr[3] > SAMPLE_F32) {
@@ -574,6 +576,14 @@ static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
 	}
 	d->active = iclamp(hdr[5], 0, d->nlayers - 1);
 	wcsncpy(d->path, path, 519);
+	return d;
+}
+
+static Document *open_native(const wchar_t *path, char *err, size_t errcap) {
+	int ver = 0;
+	Document *d = open_native_try(path, 0, &ver, err, errcap);
+	/* 95efc24 briefly wrote v21 Smart/Path fields under the PCCDOC20 header; retry as v21 if v20 fails. */
+	if (!d && ver == 20) d = open_native_try(path, 21, NULL, err, errcap);
 	return d;
 }
 

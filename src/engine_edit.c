@@ -85,15 +85,17 @@ static void fade_apply_surface(Session *s, float opacity, BlendMode mode) {
 	const Surface *after_sf = fade_doc_surface(&s->hist[s->hist_pos].doc, s->fade_layer_id, s->fade_mask);
 	if (!before_sf || !after_sf) return;
 	Surface *dst_sf = s->fade_mask ? &l->mask : &l->pixels;
-	Rect r = rect_isect(rect_union(surface_tile_bounds(before_sf), surface_tile_bounds(after_sf)), doc_bounds(d));
+	Rect r = rect_union(surface_content_bounds(before_sf), surface_content_bounds(after_sf));
+	if (s->fade_mask) r = rect_isect(r, doc_bounds(d));
 	if (rect_is_empty(r)) return;
-	int np = rect_w(r) * rect_h(r);
-	float *orig = xmalloc((size_t)np * 4 * sizeof(float));
-	float *after = xmalloc((size_t)np * 4 * sizeof(float));
+	size_t np = (size_t)rect_w(r) * (size_t)rect_h(r);
+	float *orig = xmalloc_try(np * 4 * sizeof(float));
+	float *after = xmalloc_try(np * 4 * sizeof(float));
+	if (!orig || !after) { xfree(orig); xfree(after); return; }
 	surface_read_rgba_region(before_sf, r, orig);
 	surface_read_rgba_region(after_sf, r, after);
 	float t = fclamp(opacity, 0.0f, 1.0f);
-	for (int i = 0; i < np; i++) {
+	for (size_t i = 0; i < np; i++) {
 		float *op = orig + i * 4, *ap = after + i * 4;
 		float blended[4];
 		if (mode == BLEND_NORMAL) {
@@ -114,7 +116,7 @@ static void fade_apply_surface(Session *s, float opacity, BlendMode mode) {
 	}
 	surface_write_rgba_region(dst_sf, r, after);
 	xfree(after); xfree(orig);
-	session_invalidate(s, r);
+	session_invalidate(s, rect_isect(r, doc_bounds(d)));
 }
 
 void engine_fade_preview(Session *s, float opacity, BlendMode mode) {

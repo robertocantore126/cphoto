@@ -323,15 +323,33 @@ void gui_dlg_filter_ex(App *a) {
 	}
 	bool prev_ch = ui_checkbox(u, uid("fe.prev", 0), gui_dialog_row(a, c, &y, S(u, 26)), "Preview", &a->f_preview);
 	ui_disabled_pop(u);
-	if ((ch && a->f_preview) || prev_ch) {
-		if (a->f_preview) apply_ex_on_target(a, &a->f_cur, false, true);
+	static bool s_fe_pending = false;
+	static double s_fe_ms = 0.0;
+	if (prev_ch) {
+		s_fe_pending = false;
+		if (a->f_preview) { apply_ex_on_target(a, &a->f_cur, false, true); s_fe_ms = now_ms(); }
 		else snap_restore(a);
+	} else if (ch && a->f_preview) {
+		double now = now_ms();
+		if (!u->down || now - s_fe_ms >= 50.0) {
+			apply_ex_on_target(a, &a->f_cur, false, true);
+			s_fe_ms = now;
+			s_fe_pending = false;
+		} else {
+			s_fe_pending = true;
+		}
+	} else if (s_fe_pending && !u->down && a->f_preview) {
+		apply_ex_on_target(a, &a->f_cur, false, true);
+		s_fe_ms = now_ms();
+		s_fe_pending = false;
 	}
 	int res = gui_dialog_buttons(a, c, uid("fe.btn", 0));
 	if (res == 2) {
 		filter_ex_defaults(k, &a->f_cur);
-		if (a->f_preview) apply_ex_on_target(a, &a->f_cur, false, true);
+		s_fe_pending = false;
+		if (a->f_preview) { apply_ex_on_target(a, &a->f_cur, false, true); s_fe_ms = now_ms(); }
 	} else if (res > 0) {
+		s_fe_pending = false;
 		const Layer *al = a->s.doc ? doc_active(a->s.doc) : NULL;
 		if (al && al->kind == LAYER_SMART && !a->s.mask_edit) {
 			if (a->f_smart_prev_active) {
@@ -346,8 +364,8 @@ void gui_dlg_filter_ex(App *a) {
 			a->f_smart_prev_active = false;
 			a->f_smart_prev_idx = -1;
 		} else {
-			bool applied = (a->f_preview && a->f_snap_active) || apply_ex_on_target(a, &a->f_cur, false, false);
-			if (applied) history_push(&a->s, filter_ex_name(k));
+			/* Live preview is cropped to the viewport; restore snapshot and commit full layer cleanly. */
+			apply_ex_on_target(a, &a->f_cur, true, a->f_snap_active);
 		}
 		if (note) snprintf(a->s.status, sizeof a->s.status, "%s applied (approximation)", filter_ex_name(k));
 		a->f_mem[k] = a->f_cur;
@@ -355,6 +373,7 @@ void gui_dlg_filter_ex(App *a) {
 		snap_free(a);
 		a->dialog = DLG_NONE;
 	} else if (res < 0) {
+		s_fe_pending = false;
 		snap_restore(a);
 		a->f_smart_editing = false;
 		a->f_smart_prev_active = false;

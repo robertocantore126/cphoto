@@ -242,6 +242,21 @@ static void run_h4_4k_and_shift(void) {
 			tile_unpin(ta); tile_unpin(tb);
 		}
 	check(sdiff == 0, "H4: tile-parallel shift.rs surface_translated_par == serial byte-equal");
+	surface_free(&dst_par); surface_free(&dst_ser);
+	/* Regression: negative top-left shift covering both tile (-2,-1) and (-1,-1) must not drop (-1,-1) */
+	surface_translated_par(&dst_par, &src, -300, -100);
+	surface_translated_serial_for_test(&dst_ser, &src, -300, -100);
+	long ndiff = 0;
+	for (int ty = -2; ty <= 4; ty++)
+		for (int tx = -2; tx <= 4; tx++) {
+			Tile *ta = surface_tile_get(&dst_par, tx, ty), *tb = surface_tile_get(&dst_ser, tx, ty);
+			if (!ta && !tb) continue;
+			if (!ta || !tb) { ndiff++; continue; }
+			const uint8_t *ba = tile_pin(ta), *bb = tile_pin(tb);
+			if (memcmp(ba, bb, (size_t)TILE_SIZE * TILE_SIZE * 4) != 0) ndiff++;
+			tile_unpin(ta); tile_unpin(tb);
+		}
+	check(ndiff == 0 && surface_tile_get(&dst_par, -1, -1) != NULL, "off-canvas (-1,-1) tile preserved in surface_translated_par");
 	surface_free(&src); surface_free(&dst_par); surface_free(&dst_ser);
 }
 

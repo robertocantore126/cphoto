@@ -77,7 +77,8 @@ void session_init(Session *s, Services sv) {
 	s->pencil.aliased = true;
 	brush_default(&s->eraser);
 	s->eraser.erase = true;
-	s->eraser.hardness = 1.0f;
+	s->eraser.size = 100.0f;
+	s->eraser.hardness = 0.0f;
 	brush_default(&s->feather_eraser);
 	s->feather_eraser.erase = true;
 	s->feather_eraser.eraser_kind = ERASE_FEATHER;
@@ -147,6 +148,7 @@ void session_close_document(Session *s) {
 	tool_cancel(s);
 	engine_transform_chain_drop(s);
 	history_clear(s);
+	doc_reclaim_wait();
 	s->fade_eligible = s->fade_arm = false;
 	surface_free(&s->fade_orig);
 	if (s->doc) {
@@ -207,6 +209,8 @@ bool session_save_path(Session *s, const wchar_t *path) {
 	char err[256];
 	if (!s->doc) return false;
 	cache_async_wait(&s->cache);
+	for (int i = 0; i < s->doc->nlayers; i++)
+		if (s->doc->layers[i]->smart_dirty) smart_rebuild_layer_force(s->doc, doc_layer_mut(s->doc, i));
 	doc_detach_lazy(s->doc);
 	for (int i = 0; i < s->nhist; i++) doc_detach_lazy(&s->hist[i].doc);
 	if (!io_save(s->doc, path, s->jpeg_quality, err, sizeof err)) {
@@ -228,12 +232,22 @@ static void history_push_impl(Session *s, const char *label) {
 	if (!s->doc) return;
 	s->fade_eligible = s->fade_arm; /* only the step right after the recording can be faded */
 	s->fade_arm = false;
-	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free_fields(&s->hist[i].doc);
+	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free_fields_later(&s->hist[i].doc);
 	s->nhist = s->hist_pos + 1;
 	if (s->nhist == HISTORY_STATES) {
-		doc_free_fields(&s->hist[0].doc);
+		doc_free_fields_later(&s->hist[0].doc);
 		memmove(&s->hist[0], &s->hist[1], sizeof(HistState) * (HISTORY_STATES - 1));
 		s->nhist--;
+	}
+	/* Memory-bounded history: under high tile/scratch pressure, trim oldest states (always keep >= 6). */
+	SpillStats ss;
+	spill_stats(&ss);
+	if (ss.budget > 0 && (ss.resident + ss.scratch_used) > ss.budget * 2) { doc_reclaim_wait(); spill_stats(&ss); }
+	while (s->nhist > 6 && ss.budget > 0 && (ss.resident + ss.scratch_used) > ss.budget * 2) {
+		doc_free_fields(&s->hist[0].doc);
+		memmove(&s->hist[0], &s->hist[1], sizeof(HistState) * (size_t)(s->nhist - 1));
+		s->nhist--;
+		spill_stats(&ss);
 	}
 	doc_clone_into(&s->hist[s->nhist].doc, s->doc);
 	s->hist[s->nhist].id = next_id();
@@ -612,7 +626,13 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 	/* Photoshop: Ctrl inverts Auto-Select for this drag. With Auto-Select on (cphoto's default),
 	 * Ctrl+drag moves the selected layer even where another layer covers it or it has no pixel. */
 	bool pick = s->move_auto_select != ((mods & KMOD_CTRL) != 0);
-	s->move_marquee = false;
+	s->move_marquee = s->move_marquee_whole = (mods & KMOD_ALT) != 0; /* Alt+drag, from anywhere */
+	if (s->move_marquee) {
+		s->move_marquee_add = (mods & KMOD_SHIFT) != 0;
+		s->dragging = true;
+		s->drag_tool = TOOL_MOVE;
+		return;
+	}
 	if (pick) { /* auto-select the topmost layer showing a pixel here; empty canvas starts a marquee */
 		int i = layer_pick_at(d, (int)floor(x), (int)floor(y)); /* locked and hidden ones are clicked through */
 		if (i < 0) {
@@ -686,6 +706,85 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 	s->drag_tool = TOOL_MOVE;
 	/* only these layers change until release: keep what lies below them (compose.c backdrop) */
 	if (!compose_gpu_view_active()) cache_backdrop_begin_range(&s->cache, d, lo, hi);
+}
+
+static FxGradient grad_drag_make(Session *s, double x, double y) {
+	if (!s->grad.has_custom || s->grad.custom.nc <= 0)
+		op_gradient_init_preset(&s->grad.custom, s->grad.preset, s->fg, s->bg);
+	FxGradient g = s->grad.custom;
+	g.style = (int)s->grad.type;
+	g.reverse = s->grad.reverse;
+	g.dither = s->grad.dither;
+	g.has_vec = true;
+	g.x0 = (float)s->ax; g.y0 = (float)s->ay;
+	g.x1 = (float)x; g.y1 = (float)y;
+	return g;
+}
+
+static void grad_preview_update(Session *s, double x, double y) {
+	Document *d = s->doc;
+	if (!d || !s->grad.non_destructive) return;
+	if (fabs(x - s->ax) + fabs(y - s->ay) < 1.0) return;
+	FxGradient g = grad_drag_make(s, x, y);
+	if (s->grad_prev_id == 0) {
+		char name[96];
+		doc_unique_layer_name(d, "Gradient Fill", name, sizeof name);
+		Layer l;
+		layer_init(&l, d, name);
+		l.kind = LAYER_FILL;
+		l.fill_kind = FILL_GRADIENT;
+		l.fill_grad = g;
+		memcpy(l.fill_rgb, s->fg, 3 * sizeof(float)); l.fill_rgb[3] = 1.0f;
+		memcpy(l.fill_pat_fg, s->fg, sizeof l.fill_pat_fg);
+		memcpy(l.fill_pat_bg, s->bg, sizeof l.fill_pat_bg);
+		if (d->has_selection) {
+			l.has_mask = true; l.mask_enabled = true;
+			surface_assign(&l.mask, &d->selection);
+		}
+		int idx = doc_insert_above_active(d, &l);
+		s->grad_prev_id = d->layers[idx]->id;
+		session_invalidate(s, doc_bounds(d));
+		return;
+	}
+	int idx = doc_find_layer_by_id(d, s->grad_prev_id);
+	if (idx >= 0) {
+		Layer next = *d->layers[idx];
+		next.fill_grad = g;
+		layer_fill_set(s, idx, &next, false);
+	}
+}
+
+static void grad_preview_revert(Session *s) {
+	Document *d = s->doc;
+	if (!d || s->grad_prev_id == 0) { s->grad_prev_id = 0; s->grad_prev_new = false; return; }
+	int idx = doc_find_layer_by_id(d, s->grad_prev_id);
+	if (idx >= 0) {
+		if (s->grad_prev_new) {
+			doc_remove_layer(d, idx);
+			if (d->nlayers > 0) d->active = iclamp(s->grad_prev_active, 0, d->nlayers - 1);
+		} else {
+			doc_layer_mut(d, idx)->fill_grad = s->grad_prev_saved;
+		}
+		session_invalidate(s, doc_bounds(d));
+	}
+	s->grad_prev_id = 0;
+	s->grad_prev_new = false;
+}
+
+static void grad_preview_begin(Session *s) {
+	Document *d = s->doc;
+	s->dragging = true;
+	s->drag_tool = TOOL_GRADIENT;
+	s->grad_prev_id = 0;
+	s->grad_prev_new = true;
+	s->grad_prev_active = d->active;
+	if (!s->grad.non_destructive) return;
+	const Layer *cur = doc_active(d);
+	if (cur && cur->kind == LAYER_FILL && cur->fill_kind == FILL_GRADIENT) {
+		s->grad_prev_id = cur->id;
+		s->grad_prev_new = false;
+		s->grad_prev_saved = cur->fill_grad;
+	}
 }
 
 static void tool_down_impl(Session *s, double x, double y, float pressure, int mods) {
@@ -781,8 +880,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 	}
 	case TOOL_GRADIENT:
 		if (!can_edit_pixels(s, "gradient tool")) return;
-		s->dragging = true;
-		s->drag_tool = TOOL_GRADIENT;
+		grad_preview_begin(s);
 		return;
 	case TOOL_BUCKET: {
 		if (!can_edit_pixels(s, "paint bucket")) return;
@@ -901,7 +999,11 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 		}
 		s->sel_changed = true;
 		break;
-	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_OBJECT_SELECT: case TOOL_GRADIENT:
+	case TOOL_RECT_MARQUEE: case TOOL_ELLIPSE_MARQUEE: case TOOL_OBJECT_SELECT:
+		s->sel_changed = true;
+		break;
+	case TOOL_GRADIENT:
+		grad_preview_update(s, x, y);
 		s->sel_changed = true;
 		break;
 	case TOOL_EYEDROPPER:
@@ -958,7 +1060,8 @@ static void tool_up_move(Session *s) {
 		s->move_marquee = false;
 		Rect box = marquee_rect(s);
 		if (rect_w(box) >= 2 || rect_h(box) >= 2)
-			layer_select_in_rect(s, box, s->move_marquee_add, s->move_auto_select_group);
+			if (layer_select_in_rect(s, box, s->move_marquee_add, s->move_auto_select_group, s->move_marquee_whole) == 0 && s->move_marquee_whole)
+				snprintf(s->status, sizeof s->status, "No layer is fully inside the rectangle");
 		return;
 	}
 	Document *d = s->doc;
@@ -1060,27 +1163,30 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		quick_select_finish(s);
 		break;
 	case TOOL_GRADIENT: {
-		if (fabs(x - s->ax) + fabs(y - s->ay) < 1.0) break;
-		/* an unedited preset follows the current Foreground/Background colours */
-		if (!s->grad.has_custom || s->grad.custom.nc <= 0) op_gradient_init_preset(&s->grad.custom, s->grad.preset, s->fg, s->bg);
+		if (fabs(x - s->ax) + fabs(y - s->ay) < 1.0) {
+			grad_preview_revert(s);
+			break;
+		}
 		if (s->grad.non_destructive) {
-			FxGradient g = s->grad.custom;
-			g.style = (int)s->grad.type;
-			g.reverse = s->grad.reverse;
-			g.dither = s->grad.dither;
-			g.has_vec = true;
-			g.x0 = (float)s->ax; g.y0 = (float)s->ay;
-			g.x1 = (float)x; g.y1 = (float)y;
-			Layer *cur = doc_active_mut(d);
-			if (cur && cur->kind == LAYER_FILL && cur->fill_kind == FILL_GRADIENT) {
-				Layer next = *cur;
-				next.fill_grad = g;
-				layer_fill_set(s, d->active, &next, true);
+			FxGradient g = grad_drag_make(s, x, y);
+			if (s->grad_prev_id != 0) {
+				int idx = doc_find_layer_by_id(d, s->grad_prev_id);
+				if (idx >= 0) {
+					Layer *ml = doc_layer_mut(d, idx);
+					ml->fill_grad = g;
+					session_invalidate(s, doc_bounds(d));
+					session_refresh_layer_fx(s, ml);
+					history_push(s, s->grad_prev_new ? "Gradient Fill" : "Modify Fill Layer");
+				}
 			} else {
 				layer_new_fill(s, FILL_GRADIENT, NULL, &g, 0, 1.0f, 0.0f);
 			}
+			s->grad_prev_id = 0;
+			s->grad_prev_new = false;
 			break;
 		}
+		/* an unedited preset follows the current Foreground/Background colours */
+		if (!s->grad.has_custom || s->grad.custom.nc <= 0) op_gradient_init_preset(&s->grad.custom, s->grad.preset, s->fg, s->bg);
 		Layer stand, *t = edit_begin(s, &stand);
 		Rect r = op_gradient(d, t, (float)s->ax, (float)s->ay, (float)x, (float)y, s->fg, s->bg, &s->grad);
 		edit_end(s, t);
@@ -1170,6 +1276,9 @@ void tool_cancel(Session *s) {
 		ml->pixels = s->move_pre;
 		if (s->move_has_sel) { surface_free(&d->selection); d->selection = s->move_sel_pre; }
 		break;
+	case TOOL_GRADIENT:
+		grad_preview_revert(s);
+		break;
 	default:
 		if (engine_is_retouch_tool(s->drag_tool)) engine_retouch_cancel(s);
 		break;
@@ -1216,12 +1325,16 @@ void layer_set_visible(Session *s, int i, bool v) {
 	if (v && is_group) {
 		for (int k = 0; k < s->doc->nlayers; k++) {
 			const Layer *ck = s->doc->layers[k];
-			if (k != i && doc_is_descendant(s->doc, k, gid) && ck->fx_dirty &&
-				ck->visible && ck->opacity > 0.0f && doc_layer_ancestors_visible(s->doc, k))
-				session_refresh_layer_fx(s, doc_layer_mut(s->doc, k));
+			if (k != i && doc_is_descendant(s->doc, k, gid) && (ck->fx_dirty || ck->smart_dirty) &&
+				ck->visible && ck->opacity > 0.0f && doc_layer_ancestors_visible(s->doc, k)) {
+				Layer *mk = doc_layer_mut(s->doc, k);
+				if (mk->smart_dirty) { smart_rebuild_layer(s->doc, mk); session_invalidate_layer(s, mk); }
+				if (mk->fx_dirty) session_refresh_layer_fx(s, mk);
+			}
 		}
 		l = doc_layer_mut(s->doc, i);
 	}
+	if (v && l->opacity > 0.0f && l->smart_dirty) { smart_rebuild_layer(s->doc, l); session_invalidate_layer(s, l); }
 	if (v && l->opacity > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
 	else session_refresh_ancestor_group_fx(s, l->parent_id);
 	history_push(s, v ? "Show Layer" : "Hide Layer");
@@ -1248,6 +1361,7 @@ void layer_set_opacity(Session *s, int i, float o, bool commit) {
 		Layer *l = doc_layer_mut(s->doc, i);
 		l->opacity = o;
 		session_invalidate_layer(s, l);
+		if (l->visible && o > 0.0f && l->smart_dirty) { smart_rebuild_layer(s->doc, l); session_invalidate_layer(s, l); }
 		if (l->visible && o > 0.0f && l->fx_dirty) { session_refresh_layer_fx(s, l); grp_done = true; }
 		else if (commit) { session_refresh_ancestor_group_fx(s, l->parent_id); grp_done = true; }
 	}
@@ -1555,6 +1669,8 @@ static void c_save_a_copy(Session *s) {
 	if (dot) *dot = 0;
 	if (!s->sv.pick_save_path || !s->sv.pick_save_path(s->sv.app, p, 520, name, false)) return;
 	cache_async_wait(&s->cache);
+	for (int i = 0; i < s->doc->nlayers; i++)
+		if (s->doc->layers[i]->smart_dirty) smart_rebuild_layer_force(s->doc, doc_layer_mut(s->doc, i));
 	doc_detach_lazy(s->doc);
 	for (int i = 0; i < s->nhist; i++) doc_detach_lazy(&s->hist[i].doc);
 	if (!io_save(s->doc, p, s->jpeg_quality, err, sizeof err)) {

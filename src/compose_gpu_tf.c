@@ -1,0 +1,106 @@
+/* Free Transform's live preview on the resident GPU compositor: the transformed layers keep their
+ * own pixels and the shader samples a texture of each through one homography (HLSL_RES_TF_FN), so
+ * a drag uploads nothing. The state is bound to the compositor that holds the texture.
+ *
+ * Only the shader knows about it. A tile composed on the CPU (knockout, Equalize, the flattened
+ * prefix of the partial route, a full tile pool) would show such a layer where it was before the
+ * transform, so compose_gpu_tf_note_cpu raises `failed` and app_canvas.c puts the CPU preview in
+ * its place in the same frame. */
+#define PC_MEM_TAG MEM_CACHE
+#include "compose.h"
+#include "plat.h"
+#include "trace/trace.h"
+#include <string.h>
+
+static struct {
+	CompGpu *cg;
+	GpuTfLayer *l;
+	uint32_t *ht;   /* layer id -> index + 1, open addressing: every layer of the document asks */
+	uint32_t cap;
+	int n;
+	uint64_t ver;
+	bool failed;
+} g_tf = { .ver = 1 };
+
+static uint32_t tf_hash(uint64_t id) { return (uint32_t)((id * 0x9E3779B97F4A7C15ull) >> 32) & (g_tf.cap - 1); }
+
+static void tf_drop(void) {
+	pc_free(g_tf.l); pc_free(g_tf.ht);
+	g_tf.l = NULL; g_tf.ht = NULL;
+	g_tf.n = 0; g_tf.cap = 0; g_tf.cg = NULL;
+	g_tf.ver++;
+}
+
+bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const uint32_t *atlas, size_t n_uints) {
+	compose_gpu_tf_end();
+	PlatGpuRes *res = compose_gpu_res(cg);
+	if (!res || !layers || n <= 0 || !atlas || n_uints == 0) return false;
+	for (int i = 0; i < n; i++) /* the shader entry packs the sizes in 16 bits */
+		if (rect_w(layers[i].src) > 65535 || rect_h(layers[i].src) > 65535 || layers[i].tw > 65535 || layers[i].th > 65535) return false;
+	PC_ZONE_BEGIN("gpu.tf_upload", CAT_UI);
+	bool ok = plat_gpu_res_upload_tf(res, atlas, n_uints);
+	PC_ZONE_END();
+	if (!ok) return false;
+	g_tf.l = (GpuTfLayer *)pc_alloc((size_t)n * sizeof(GpuTfLayer), MEM_CACHE);
+	memcpy(g_tf.l, layers, (size_t)n * sizeof(GpuTfLayer));
+	g_tf.cap = 16u;
+	while (g_tf.cap < (uint32_t)n * 2u) g_tf.cap *= 2u;
+	g_tf.ht = (uint32_t *)pc_calloc(g_tf.cap, sizeof(uint32_t), MEM_CACHE);
+	for (int i = 0; i < n; i++) {
+		uint32_t h = tf_hash(layers[i].id);
+		while (g_tf.ht[h]) h = (h + 1) & (g_tf.cap - 1);
+		g_tf.ht[h] = (uint32_t)i + 1;
+	}
+	g_tf.cg = cg; g_tf.n = n; g_tf.ver++;
+	static const float identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
+	plat_gpu_res_set_tf(res, identity, 1.0f);
+	return true;
+}
+
+/* inv_m maps document pixels back to the untransformed document; dst_bbs: where each layer lands. */
+void compose_gpu_tf_update(const float inv_m[9], float front, const Rect *dst_bbs, int n) {
+	if (!g_tf.cg || n != g_tf.n) return;
+	for (int i = 0; i < n; i++) g_tf.l[i].dst_bb = dst_bbs[i];
+	g_tf.ver++;
+	plat_gpu_res_set_tf(compose_gpu_res(g_tf.cg), inv_m, front);
+}
+
+void compose_gpu_tf_end(void) {
+	if (g_tf.cg) plat_gpu_res_clear_tf(compose_gpu_res(g_tf.cg));
+	tf_drop();
+	g_tf.failed = false;
+}
+
+/* The compositor is going away with the texture (device change). */
+void compose_gpu_tf_forget(const CompGpu *cg) {
+	if (!g_tf.cg || g_tf.cg != cg) return;
+	tf_drop();
+	g_tf.failed = true;
+}
+
+const GpuTfLayer *compose_gpu_tf_find(uint64_t layer_id) {
+	if (!g_tf.n) return NULL;
+	for (uint32_t h = tf_hash(layer_id); g_tf.ht[h]; h = (h + 1) & (g_tf.cap - 1))
+		if (g_tf.l[g_tf.ht[h] - 1].id == layer_id) return &g_tf.l[g_tf.ht[h] - 1];
+	return NULL;
+}
+
+uint64_t compose_gpu_tf_ver(void) { return g_tf.ver; }
+bool compose_gpu_tf_failed(void) { return g_tf.failed; }
+
+void compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs) {
+	if (!g_tf.n || g_tf.failed) return;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		const GpuTfLayer *t = l->visible ? compose_gpu_tf_find(l->id) : NULL;
+		if (!t) continue;
+		Rect was = layer_tile_bounds(l);
+		for (int j = 0; j < njobs; j++) {
+			if (i < jobs[j].start_li || i >= jobs[j].end_li) continue;
+			Rect tr = tile_rect(jobs[j].tx, jobs[j].ty);
+			if (rect_is_empty(rect_isect(tr, t->dst_bb)) && rect_is_empty(rect_isect(tr, was))) continue;
+			g_tf.failed = true;
+			return;
+		}
+	}
+}

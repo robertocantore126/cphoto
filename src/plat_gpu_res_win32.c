@@ -7,6 +7,7 @@
 #include "plat.h"
 #include "base.h"
 #include "trace/trace.h"
+#include "plat_gpu_res_hlsl.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <d3dcompiler.h>
@@ -23,6 +24,9 @@
 static const char *HLSL_RES_HEAD =
 "cbuffer ResParams : register(b0) {\n"
 "    uint tiles_x; uint doc_w; uint doc_h; uint step;\n"
+"    float tf_m0; float tf_m1; float tf_m2; float tf_m3;\n"
+"    float tf_m4; float tf_m5; float tf_m6; float tf_m7;\n"
+"    float tf_m8; float tf_front; float tf_p0; float tf_p1;\n"
 "};\n"
 "struct GpuResEntry {\n"
 "    uint op; uint buf; uint slot; uint blend;\n"
@@ -42,6 +46,7 @@ static const char *HLSL_RES_HEAD =
 "StructuredBuffer<uint> tlist : register(t18);\n"
 "StructuredBuffer<uint> luts1d : register(t19);\n"
 "StructuredBuffer<uint> luts3d : register(t20);\n"
+"StructuredBuffer<uint> tf_tex : register(t21);\n"
 "RWStructuredBuffer<uint> out_tiles : register(u0);\n"
 "uint fetch(uint b, uint o) {\n"
 "    [branch] switch (b) {\n"
@@ -59,68 +64,21 @@ static const char *HLSL_RES_HEAD =
 "uint pack_rgba(float4 c) {\n"
 "    uint4 q = uint4(clamp(c * 255.0 + 0.5, 0.0, 255.0));\n"
 "    return q.r | (q.g << 8) | (q.b << 16) | (q.a << 24);\n"
-"}\n";
-
-static const char *HLSL_RES_BLEND =
-"float color_burn(float cb, float cs) { if (cb >= 1.0) return 1.0; if (cs <= 0.0) return 0.0; return 1.0 - min((1.0 - cb) / cs, 1.0); }\n"
-"float color_dodge(float cb, float cs) { if (cb <= 0.0) return 0.0; if (cs >= 1.0) return 1.0; return min(cb / (1.0 - cs), 1.0); }\n"
-"float hard_light(float cb, float cs) { if (cs <= 0.5) return cb * 2.0 * cs; float s = 2.0 * cs - 1.0; return cb + s - cb * s; }\n"
-"float soft_light_ps(float cb, float cs) {\n"
-"    if (cs <= 0.5) return 2.0 * cb * cs + cb * cb * (1.0 - 2.0 * cs);\n"
-"    float b = max(cb, 0.0); float d = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b);\n"
-"    return 2.0 * cb * (1.0 - cs) + d * (2.0 * cs - 1.0);\n"
 "}\n"
-"float vivid_hard_mix(float cb, float cs) {\n"
-"    const float EDGE = 1e-4;\n"
-"    if (cs <= 0.5) { if (cb >= 1.0 - EDGE) return 1.0; if (cs <= 0.0) return 0.0; return 1.0 - min((1.0 - cb) / (2.0 * cs), 1.0); }\n"
-"    if (cb <= EDGE) return 0.0; if (cs >= 1.0) return 1.0; return min(cb / (2.0 * (1.0 - cs)), 1.0);\n"
+"float4 fetch_shifted(uint q00, uint q10, uint q01, uint q11, uint lx, uint ly, uint p2) {\n"
+"    uint px = lx + (p2 & 255u), py = ly + ((p2 >> 8) & 255u);\n"
+"    uint qi = ((py >> 8) << 1) | (px >> 8);\n"
+"    uint r = (qi == 0u) ? q00 : ((qi == 1u) ? q10 : ((qi == 2u) ? q01 : q11));\n"
+"    if (r == 0xFFFFFFFFu) return float4(0, 0, 0, 0);\n"
+"    return unpack_rgba(fetch(r >> 16, (r & 0xFFFFu) * 65536u + (py & 255u) * 256u + (px & 255u)));\n"
 "}\n"
-"float blend_ch(uint m, float cb, float cs) {\n"
-"    [branch] switch (m) {\n"
-"    case 3u: return min(cb, cs); case 4u: return cb * cs;\n"
-"    case 5u: return color_burn(cb, cs); case 6u: return max(cb + cs - 1.0, 0.0);\n"
-"    case 8u: return max(cb, cs); case 9u: return cb + cs - cb * cs;\n"
-"    case 10u: return color_dodge(cb, cs); case 11u: return min(cb + cs, 1.0);\n"
-"    case 13u: return hard_light(cs, cb); case 14u: return soft_light_ps(cb, cs);\n"
-"    case 15u: return hard_light(cb, cs);\n"
-"    case 16u: return cs <= 0.0 ? 0.0 : (cs >= 1.0 ? 1.0 : (cs <= 0.5 ? color_burn(cb, 2.0 * cs) : color_dodge(cb, 2.0 * (cs - 0.5))));\n"
-"    case 17u: return clamp(cb + 2.0 * cs - 1.0, 0.0, 1.0);\n"
-"    case 18u: return cs <= 0.5 ? min(cb, 2.0 * cs) : max(cb, 2.0 * cs - 1.0);\n"
-"    case 19u: return vivid_hard_mix(cb, cs) >= 0.5 - 1e-6 ? 1.0 : 0.0;\n"
-"    case 20u: return abs(cb - cs); case 21u: return cb + cs - 2.0 * cb * cs;\n"
-"    case 22u: return max(cb - cs, 0.0);\n"
-"    case 23u: return cs <= 0.0 ? (cb <= 0.0 ? 0.0 : 1.0) : min(cb / cs, 1.0);\n"
-"    default: return cs;\n"
-"    }\n"
-"}\n"
-"float lum3(float3 c) { return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b; }\n"
-"float3 clip_col(float3 c) {\n"
-"    float l = lum3(c), n = min(c.r, min(c.g, c.b)), x = max(c.r, max(c.g, c.b));\n"
-"    if (n < 0.0) { float d = l - n; c = (l > 0.0 && d > 0.0) ? l + (c - l) * l / d : float3(l, l, l); }\n"
-"    if (x > 1.0) { float d = x - l; c = (l < 1.0 && d > 0.0) ? l + (c - l) * (1.0 - l) / d : float3(l, l, l); }\n"
-"    return c;\n"
-"}\n"
-"float3 set_lum3(float3 c, float l) { return clip_col(c + (l - lum3(c))); }\n"
-"float sat3(float3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }\n"
-"float3 set_sat3(float3 c, float s) {\n"
-"    float a[3] = { c.r, c.g, c.b }; int idx[3] = { 0, 1, 2 };\n"
-"    if (a[idx[0]] > a[idx[1]]) { int t = idx[0]; idx[0] = idx[1]; idx[1] = t; }\n"
-"    if (a[idx[1]] > a[idx[2]]) { int t = idx[1]; idx[1] = idx[2]; idx[2] = t; }\n"
-"    if (a[idx[0]] > a[idx[1]]) { int t = idx[0]; idx[0] = idx[1]; idx[1] = t; }\n"
-"    float o[3] = { 0.0, 0.0, 0.0 };\n"
-"    if (a[idx[2]] > a[idx[0]]) { o[idx[1]] = (a[idx[1]] - a[idx[0]]) * s / (a[idx[2]] - a[idx[0]]); o[idx[2]] = s; }\n"
-"    return float3(o[0], o[1], o[2]);\n"
-"}\n"
-"float3 blend_rgb3(uint m, float3 cb, float3 cs) {\n"
-"    [branch] switch (m) {\n"
-"    case 7u: return lum3(cs) < lum3(cb) ? cs : cb;\n"
-"    case 12u: return lum3(cs) > lum3(cb) ? cs : cb;\n"
-"    case 24u: return set_lum3(set_sat3(cs, sat3(cb)), lum3(cb));\n"
-"    case 25u: return set_lum3(set_sat3(cb, sat3(cs)), lum3(cb));\n"
-"    case 26u: return set_lum3(cs, lum3(cb));\n"
-"    case 27u: return set_lum3(cb, lum3(cs));\n"
-"    default: return float3(blend_ch(m, cb.r, cs.r), blend_ch(m, cb.g, cs.g), blend_ch(m, cb.b, cs.b));\n"
-"    }\n"
+"float bif_ramp(float v, uint pk) {\n"
+"    float b0 = float(pk & 255u), b1 = float((pk >> 8) & 255u), w0 = float((pk >> 16) & 255u), w1 = float((pk >> 24) & 255u);\n"
+"    if (v < b0 || v > w1) return 0.0;\n"
+"    float w = 1.0;\n"
+"    if (b1 > b0 && v < b1) w *= (v - b0) / (b1 - b0);\n"
+"    if (w1 > w0 && v > w0) w *= (w1 - v) / (w1 - w0);\n"
+"    return w;\n"
 "}\n";
 
 static const char *HLSL_RES_MAIN =
@@ -131,6 +89,18 @@ static const char *HLSL_RES_MAIN =
 "}\n"
 "float4 over_blend(float4 d, float4 s, uint blend, float as_eff, uint X, uint Y, bool atop) {\n"
 "    if (as_eff <= 0.0) return d;\n"
+"    [branch] if (blend >= 38u) {\n"
+"        if (atop) {\n"
+"            if (blend == 38u) return float4(comp_color_erase(d, s, as_eff).rgb, d.a);\n"
+"            if (blend == 41u) return float4(lerp(d.rgb, s.rgb, as_eff), d.a);\n"
+"            return d;\n"
+"        }\n"
+"        if (blend == 38u) return comp_color_erase(d, s, as_eff);\n"
+"        if (blend == 39u) return float4(d.rgb, d.a * (1.0 - as_eff));\n"
+"        if (blend == 40u) { float ao = as_eff + (1.0 - as_eff) * d.a; return ao <= 0.0 ? float4(0,0,0,0) : float4(lerp(s.rgb, d.rgb, d.a / ao), ao); }\n"
+"        if (blend == 41u) { float ao = min(d.a, 1.0 - as_eff) + as_eff; return ao <= 0.0 ? d : float4(lerp(d.rgb, s.rgb, as_eff / ao), ao); }\n"
+"        return float4(d.rgb, max(d.a - as_eff, 0.0));\n"
+"    }\n"
 "    [branch] if (blend == 2u) { as_eff = dissolve_noise(X, Y) < as_eff ? 1.0 : 0.0; if (as_eff <= 0.0) return d; }\n"
 "    float ab = d.a;\n"
 "    float3 b = s.rgb;\n"
@@ -234,6 +204,8 @@ static const char *HLSL_RES_MAIN =
 "            b_as *= en.opacity;\n"
 "        } else {\n"
 "            float4 s = ((en.flags & 8u) != 0u) ? unpack_rgba(en.buf)\n"
+"                : ((en.flags & 512u) != 0u) ? fetch_tf(en.buf, en.slot, en.p0, en.p1, en.p2, X, Y)\n"
+"                : ((en.flags & 128u) != 0u) ? fetch_shifted(en.buf, en.slot, en.p0, en.p1, lx, ly, en.p2)\n"
 "                : ((en.flags & 64u) != 0u) ? float4(unpack_rgba(en.p2).rgb, fetch_g8(en.buf, en.slot, pix))\n"
 "                : unpack_rgba(fetch(en.buf, en.slot * 65536u + pix));\n"
 "            if (en.op == 7u) {\n"
@@ -250,6 +222,12 @@ static const char *HLSL_RES_MAIN =
 "                else if ((en.flags & 2u) == 0u) base_a = sa; else if (clipped) sa *= base_a;\n"
 "                b_src = s; b_as = sa * en.opacity;\n"
 "            }\n"
+"        }\n"
+"        [branch] if ((en.flags & 256u) != 0u && b_as > 0.0) {\n"
+"            float sv = (b_src.r * 0.30 + b_src.g * 0.59 + b_src.b * 0.11) * 255.0;\n"
+"            float dv = (b_dst.r * 0.30 + b_dst.g * 0.59 + b_dst.b * 0.11) * 255.0;\n"
+"            if (en.p0 != 0xFFFF0000u) b_as *= bif_ramp(sv, en.p0);\n"
+"            if (en.p1 != 0xFFFF0000u) b_as *= bif_ramp(dv, en.p1);\n"
 "        }\n"
 "        float4 res_px = over_blend(b_dst, b_src, en.blend, b_as, X, Y, false);\n"
 "        if (to_isrc) isrc = res_px; else d = res_px;\n"
@@ -342,6 +320,8 @@ struct PlatGpuRes {
 	int view_w, view_h;
 	ID3D11Buffer *upload_buf; /* 16 MB ring-buffered dynamic upload buffer (no Flush/spin-wait) */
 	uint32_t upload_off;
+	ID3D11Buffer *tf_buf; ID3D11ShaderResourceView *tf_srv; uint32_t tf_cap;
+	float tf_inv[9], tf_front;
 };
 
 static ID3D11Buffer *res_sbuf_ex(ID3D11Device *dev, UINT stride, UINT count, bool uav, bool dyn,
@@ -421,9 +401,9 @@ PlatGpuRes *plat_gpu_res_create(PlatGpu *g) {
 	r->dev = (ID3D11Device *)dv;
 	r->ctx = (ID3D11DeviceContext *)cv;
 
-	size_t slen = strlen(HLSL_RES_HEAD) + strlen(HLSL_RES_BLEND) + strlen(HLSL_RES_MAIN) + 4;
+	size_t slen = strlen(HLSL_RES_HEAD) + strlen(HLSL_RES_TF_FN) + strlen(HLSL_RES_BLEND) + strlen(HLSL_RES_MAIN) + 4;
 	char *src = (char *)pc_alloc(slen, MEM_SCRATCH);
-	snprintf(src, slen, "%s%s%s", HLSL_RES_HEAD, HLSL_RES_BLEND, HLSL_RES_MAIN);
+	snprintf(src, slen, "%s%s%s%s", HLSL_RES_HEAD, HLSL_RES_TF_FN, HLSL_RES_BLEND, HLSL_RES_MAIN);
 	static ID3DBlob *s_comp_blob, *s_view_blob;
 	r->cs_comp = compile_cs(r->dev, src, strlen(src), &s_comp_blob);
 	pc_free(src);
@@ -465,24 +445,18 @@ void plat_gpu_res_destroy(PlatGpuRes *r) {
 		if (r->pool[i].srv) ID3D11ShaderResourceView_Release(r->pool[i].srv);
 		if (r->pool[i].buf) ID3D11Buffer_Release(r->pool[i].buf);
 	}
-	if (r->entries_srv) ID3D11ShaderResourceView_Release(r->entries_srv);
-	if (r->entries_buf) ID3D11Buffer_Release(r->entries_buf);
-	if (r->ranges_srv) ID3D11ShaderResourceView_Release(r->ranges_srv);
-	if (r->ranges_buf) ID3D11Buffer_Release(r->ranges_buf);
-	if (r->tlist_srv) ID3D11ShaderResourceView_Release(r->tlist_srv);
-	if (r->tlist_buf) ID3D11Buffer_Release(r->tlist_buf);
-	if (r->luts1d_srv) ID3D11ShaderResourceView_Release(r->luts1d_srv);
-	if (r->luts1d_buf) ID3D11Buffer_Release(r->luts1d_buf);
-	if (r->luts3d_srv) ID3D11ShaderResourceView_Release(r->luts3d_srv);
-	if (r->luts3d_buf) ID3D11Buffer_Release(r->luts3d_buf);
-	if (r->out_srv) ID3D11ShaderResourceView_Release(r->out_srv);
-	if (r->out_uav) ID3D11UnorderedAccessView_Release(r->out_uav);
-	if (r->out_buf) ID3D11Buffer_Release(r->out_buf);
-	if (r->stg_tile) ID3D11Buffer_Release(r->stg_tile);
-	if (r->view_uav) ID3D11UnorderedAccessView_Release(r->view_uav);
-	if (r->view_tex) ID3D11Texture2D_Release(r->view_tex);
+	if (r->entries_srv) ID3D11ShaderResourceView_Release(r->entries_srv); if (r->entries_buf) ID3D11Buffer_Release(r->entries_buf);
+	if (r->ranges_srv) ID3D11ShaderResourceView_Release(r->ranges_srv); if (r->ranges_buf) ID3D11Buffer_Release(r->ranges_buf);
+	if (r->tlist_srv) ID3D11ShaderResourceView_Release(r->tlist_srv); if (r->tlist_buf) ID3D11Buffer_Release(r->tlist_buf);
+	if (r->luts1d_srv) ID3D11ShaderResourceView_Release(r->luts1d_srv); if (r->luts1d_buf) ID3D11Buffer_Release(r->luts1d_buf);
+	if (r->luts3d_srv) ID3D11ShaderResourceView_Release(r->luts3d_srv); if (r->luts3d_buf) ID3D11Buffer_Release(r->luts3d_buf);
+	if (r->out_srv) ID3D11ShaderResourceView_Release(r->out_srv); if (r->out_uav) ID3D11UnorderedAccessView_Release(r->out_uav);
+	if (r->out_buf) ID3D11Buffer_Release(r->out_buf); if (r->stg_tile) ID3D11Buffer_Release(r->stg_tile);
+	if (r->view_uav) ID3D11UnorderedAccessView_Release(r->view_uav); if (r->view_tex) ID3D11Texture2D_Release(r->view_tex);
 	if (r->cb_comp) ID3D11Buffer_Release(r->cb_comp); if (r->cb_view) ID3D11Buffer_Release(r->cb_view);
 	if (r->cs_comp) ID3D11ComputeShader_Release(r->cs_comp); if (r->cs_view) ID3D11ComputeShader_Release(r->cs_view);
+	if (r->tf_srv) ID3D11ShaderResourceView_Release(r->tf_srv);
+	if (r->tf_buf) ID3D11Buffer_Release(r->tf_buf);
 	if (r->upload_buf) ID3D11Buffer_Release(r->upload_buf); if (r->ctx) ID3D11DeviceContext_Flush(r->ctx);
 	plat_gpu_unlock(r->gpu);
 	pc_free(r);
@@ -711,22 +685,24 @@ bool plat_gpu_res_compose_step(PlatGpuRes *r, int doc_w, int doc_h,
 	if (SUCCEEDED(ID3D11DeviceContext_Map(r->ctx, (ID3D11Resource *)r->cb_comp, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
 		uint32_t *p = (uint32_t *)m.pData;
 		p[0] = (uint32_t)((doc_w + 255) / 256); p[1] = (uint32_t)doc_w; p[2] = (uint32_t)doc_h; p[3] = (uint32_t)step;
+		float *fp = (float *)(p + 4);
+		memcpy(fp, r->tf_inv, 9 * sizeof(float)); fp[9] = r->tf_front; fp[10] = fp[11] = 0.0f;
 		ID3D11DeviceContext_Unmap(r->ctx, (ID3D11Resource *)r->cb_comp, 0);
 	}
-	ID3D11ShaderResourceView *srvs[21] = { 0 };
+	ID3D11ShaderResourceView *srvs[22] = { 0 };
 	for (uint32_t b = 0; b < r->nbufs && b < RES_MAX_BUFS; b++) srvs[b] = r->pool[b].srv;
 	srvs[16] = r->entries_srv; srvs[17] = r->ranges_srv; srvs[18] = r->tlist_srv;
-	srvs[19] = r->luts1d_srv; srvs[20] = r->luts3d_srv;
+	srvs[19] = r->luts1d_srv; srvs[20] = r->luts3d_srv; srvs[21] = r->tf_srv;
 	ID3D11DeviceContext_CSSetShader(r->ctx, r->cs_comp, NULL, 0);
 	ID3D11DeviceContext_CSSetConstantBuffers(r->ctx, 0, 1, &r->cb_comp);
-	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 21, srvs);
+	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 22, srvs);
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(r->ctx, 0, 1, &r->out_uav, NULL);
 	ID3D11DeviceContext_Dispatch(r->ctx, (UINT)(16 / step), (UINT)(16 / step), (UINT)ntlist);
 
 	ID3D11UnorderedAccessView *nu = NULL;
-	ID3D11ShaderResourceView *ns[21] = { 0 };
+	ID3D11ShaderResourceView *ns[22] = { 0 };
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(r->ctx, 0, 1, &nu, NULL);
-	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 21, ns);
+	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 22, ns);
 	plat_gpu_unlock(r->gpu);
 	return true;
 }
@@ -797,4 +773,25 @@ bool plat_gpu_res_drag_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *
                             uint32_t mov_buf, uint32_t mov_slot, const float inv_mat[6], float opacity) {
 	(void)mov_buf; (void)mov_slot; (void)inv_mat; (void)opacity;
 	return plat_gpu_res_present_view(r, g, vp);
+}
+
+bool plat_gpu_res_upload_tf(PlatGpuRes *r, const uint32_t *rgba, size_t count_uints) {
+	if (!r || !rgba || count_uints == 0 || count_uints > (256u << 20)) return false;
+	plat_gpu_lock(r->gpu);
+	if (r->tf_cap < (uint32_t)count_uints) {
+		if (r->tf_srv) { ID3D11ShaderResourceView_Release(r->tf_srv); r->tf_srv = NULL; }
+		if (r->tf_buf) { ID3D11Buffer_Release(r->tf_buf); r->tf_buf = NULL; }
+		r->tf_buf = res_sbuf(r->dev, 4, (uint32_t)count_uints, false, &r->tf_srv, NULL);
+		r->tf_cap = r->tf_buf ? (uint32_t)count_uints : 0;
+	}
+	bool ok = r->tf_buf != NULL;
+	if (ok) { D3D11_BOX bx = { 0, 0, 0, (UINT)(count_uints * 4u), 1, 1 }; ID3D11DeviceContext_UpdateSubresource(r->ctx, (ID3D11Resource *)r->tf_buf, 0, &bx, rgba, 0, 0); }
+	plat_gpu_unlock(r->gpu); return ok;
+}
+void plat_gpu_res_set_tf(PlatGpuRes *r, const float inv_m[9], float front) { if (r && inv_m) { memcpy(r->tf_inv, inv_m, 9 * sizeof(float)); r->tf_front = front; } }
+void plat_gpu_res_clear_tf(PlatGpuRes *r) {
+	if (!r) return; plat_gpu_lock(r->gpu);
+	if (r->tf_srv) { ID3D11ShaderResourceView_Release(r->tf_srv); r->tf_srv = NULL; }
+	if (r->tf_buf) { ID3D11Buffer_Release(r->tf_buf); r->tf_buf = NULL; }
+	r->tf_cap = 0; plat_gpu_unlock(r->gpu);
 }

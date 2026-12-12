@@ -11,12 +11,24 @@
 #include <string.h>
 
 static ID3D11ComputeShader *compile_cs(ID3D11Device *dev, const char *hlsl, const char *entry) {
+	size_t len = strlen(hlsl);
+	void *cached = NULL;
+	size_t cached_len = 0;
+	ID3D11ComputeShader *cs = NULL;
+	if (plat_gpu_dxbc_load(hlsl, len, entry, "cs_5_0", &cached, &cached_len)) {
+		HRESULT hr = ID3D11Device_CreateComputeShader(dev, cached, cached_len, NULL, &cs);
+		pc_free(cached);
+		if (SUCCEEDED(hr) && cs) return cs;
+		cs = NULL;
+	}
 	ID3DBlob *blob = NULL, *err = NULL;
-	HRESULT hr = D3DCompile(hlsl, strlen(hlsl), NULL, NULL, NULL, entry, "cs_5_0", 0, 0, &blob, &err);
+	HRESULT hr = D3DCompile(hlsl, len, NULL, NULL, NULL, entry, "cs_5_0", 0, 0, &blob, &err);
 	if (err) ID3D10Blob_Release(err);
 	if (FAILED(hr) || !blob) return NULL;
-	ID3D11ComputeShader *cs = NULL;
-	hr = ID3D11Device_CreateComputeShader(dev, ID3D10Blob_GetBufferPointer(blob), ID3D10Blob_GetBufferSize(blob), NULL, &cs);
+	void *ptr = ID3D10Blob_GetBufferPointer(blob);
+	size_t sz = ID3D10Blob_GetBufferSize(blob);
+	plat_gpu_dxbc_save(hlsl, len, entry, "cs_5_0", ptr, sz);
+	hr = ID3D11Device_CreateComputeShader(dev, ptr, sz, NULL, &cs);
 	ID3D10Blob_Release(blob);
 	return SUCCEEDED(hr) ? cs : NULL;
 }
@@ -157,16 +169,16 @@ typedef struct {
 typedef struct {
 	ID3D11Device *dev;
 	ID3D11ComputeShader *cs_drag, *cs_mip;
-	ID3D11ComputeShader *cs_fsep, *cs_funsharp, *cs_fmotion, *cs_fsurface, *cs_fmorph;
-	ID3D11Buffer *cb_drag, *cb_mip, *cb_filt;
+	ID3D11ComputeShader *cs_fsep, *cs_funsharp, *cs_fmotion, *cs_fsurface, *cs_fmorph, *cs_warp, *cs_fxtent;
+	ID3D11Buffer *cb_drag, *cb_mip, *cb_filt, *cb_warp;
 	ID3D11Buffer *b_below, *b_moved, *b_mask, *b_above, *b_out, *b_stg;
 	ID3D11ShaderResourceView *s_below, *s_moved, *s_mask, *s_above, *s_out;
 	ID3D11UnorderedAccessView *u_out;
 	size_t c_below, c_moved, c_mask, c_above, c_out, c_stg;
-	ID3D11Buffer *b_mip_in, *b_mip_out;
-	ID3D11ShaderResourceView *s_mip_in, *s_mip_out;
-	ID3D11UnorderedAccessView *u_mip_out;
-	size_t c_mip_in, c_mip_out;
+	ID3D11Buffer *b_mip_in, *b_mip_out, *b_fxt;
+	ID3D11ShaderResourceView *s_mip_in, *s_mip_out, *s_fxt;
+	ID3D11UnorderedAccessView *u_mip_out, *u_fxt;
+	size_t c_mip_in, c_mip_out, c_fxt;
 	ID3D11Buffer *b_ftmp, *b_fkern;
 	ID3D11ShaderResourceView *s_ftmp, *s_fkern;
 	ID3D11UnorderedAccessView *u_ftmp;
@@ -186,9 +198,12 @@ static bool ops_ensure_dev(ID3D11Device *dev) {
 	if (g_ops.cs_fmotion) ID3D11ComputeShader_Release(g_ops.cs_fmotion);
 	if (g_ops.cs_fsurface) ID3D11ComputeShader_Release(g_ops.cs_fsurface);
 	if (g_ops.cs_fmorph) ID3D11ComputeShader_Release(g_ops.cs_fmorph);
+	if (g_ops.cs_warp) ID3D11ComputeShader_Release(g_ops.cs_warp);
+	if (g_ops.cs_fxtent) ID3D11ComputeShader_Release(g_ops.cs_fxtent);
 	if (g_ops.cb_drag) ID3D11Buffer_Release(g_ops.cb_drag);
 	if (g_ops.cb_mip) ID3D11Buffer_Release(g_ops.cb_mip);
 	if (g_ops.cb_filt) ID3D11Buffer_Release(g_ops.cb_filt);
+	if (g_ops.cb_warp) ID3D11Buffer_Release(g_ops.cb_warp);
 	if (g_ops.s_ftmp) ID3D11ShaderResourceView_Release(g_ops.s_ftmp);
 	if (g_ops.u_ftmp) ID3D11UnorderedAccessView_Release(g_ops.u_ftmp);
 	if (g_ops.b_ftmp) ID3D11Buffer_Release(g_ops.b_ftmp);
@@ -199,6 +214,9 @@ static bool ops_ensure_dev(ID3D11Device *dev) {
 	if (g_ops.u_mip_out) ID3D11UnorderedAccessView_Release(g_ops.u_mip_out);
 	if (g_ops.b_mip_in) ID3D11Buffer_Release(g_ops.b_mip_in);
 	if (g_ops.b_mip_out) ID3D11Buffer_Release(g_ops.b_mip_out);
+	if (g_ops.s_fxt) ID3D11ShaderResourceView_Release(g_ops.s_fxt);
+	if (g_ops.u_fxt) ID3D11UnorderedAccessView_Release(g_ops.u_fxt);
+	if (g_ops.b_fxt) ID3D11Buffer_Release(g_ops.b_fxt);
 	if (g_ops.s_below) ID3D11ShaderResourceView_Release(g_ops.s_below);
 	if (g_ops.s_moved) ID3D11ShaderResourceView_Release(g_ops.s_moved);
 	if (g_ops.s_mask) ID3D11ShaderResourceView_Release(g_ops.s_mask);
@@ -225,6 +243,7 @@ bool plat_gpu_drag_compose(PlatGpu *g, const PlatGpuDragParams *dp,
 	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
 	ID3D11Device *dev = vdev;
 	ID3D11DeviceContext *ctx = vctx;
+	plat_gpu_lock(g);
 	plat_rw_exclusive(&g_ops_lock);
 	ops_ensure_dev(dev);
 	if (!g_ops.cs_drag) g_ops.cs_drag = compile_cs(dev, HLSL_DRAG_OVERLAY, "main");
@@ -237,7 +256,7 @@ bool plat_gpu_drag_compose(PlatGpu *g, const PlatGpuDragParams *dp,
 		ensure_sbuf(dev, &g_ops.b_above, &g_ops.s_above, NULL, &g_ops.c_above, npix, 16, false) &&
 		ensure_sbuf(dev, &g_ops.b_out, &g_ops.s_out, &g_ops.u_out, &g_ops.c_out, npix, 16, true) &&
 		ensure_staging(dev, &g_ops.b_stg, &g_ops.c_stg, npix * 16);
-	if (!ok) { plat_rw_exclusive_done(&g_ops_lock); return false; }
+	if (!ok) { plat_rw_exclusive_done(&g_ops_lock); plat_gpu_unlock(g); return false; }
 	if (below_rgba) upload_sbuf(ctx, g_ops.b_below, below_rgba, npix * 16);
 	upload_sbuf(ctx, g_ops.b_moved, moved_rgba, mpix * 16);
 	if (dp->has_mask && moved_mask) upload_sbuf(ctx, g_ops.b_mask, moved_mask, mpix * 4);
@@ -262,6 +281,7 @@ bool plat_gpu_drag_compose(PlatGpu *g, const PlatGpuDragParams *dp,
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 1, &null_u, NULL);
 	ok = readback_sbuf(ctx, g_ops.b_out, g_ops.b_stg, out_rgba, npix * 16);
 	plat_rw_exclusive_done(&g_ops_lock);
+	plat_gpu_unlock(g);
 	return ok;
 }
 
@@ -293,6 +313,7 @@ bool plat_gpu_mip_downsample(PlatGpu *g, const uint8_t *src_rgba8, int sw, int s
 	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
 	ID3D11Device *dev = vdev;
 	ID3D11DeviceContext *ctx = vctx;
+	plat_gpu_lock(g);
 	plat_rw_exclusive(&g_ops_lock);
 	ops_ensure_dev(dev);
 	if (!g_ops.cs_mip) g_ops.cs_mip = compile_cs(dev, HLSL_MIP_BOX, "main");
@@ -302,7 +323,7 @@ bool plat_gpu_mip_downsample(PlatGpu *g, const uint8_t *src_rgba8, int sw, int s
 		ensure_sbuf(dev, &g_ops.b_mip_in, &g_ops.s_mip_in, NULL, &g_ops.c_mip_in, sn, 4, false) &&
 		ensure_sbuf(dev, &g_ops.b_mip_out, &g_ops.s_mip_out, &g_ops.u_mip_out, &g_ops.c_mip_out, dn, 4, true) &&
 		ensure_staging(dev, &g_ops.b_stg, &g_ops.c_stg, dn * 4);
-	if (!ok) { plat_rw_exclusive_done(&g_ops_lock); return false; }
+	if (!ok) { plat_rw_exclusive_done(&g_ops_lock); plat_gpu_unlock(g); return false; }
 	upload_sbuf(ctx, g_ops.b_mip_in, src_rgba8, sn * 4);
 	uint32_t cb[4] = { (uint32_t)sw, (uint32_t)sh, (uint32_t)dw, (uint32_t)dh };
 	ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_ops.cb_mip, 0, NULL, cb, 0, 0);
@@ -317,6 +338,7 @@ bool plat_gpu_mip_downsample(PlatGpu *g, const uint8_t *src_rgba8, int sw, int s
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(ctx, 0, 1, &null_u, NULL);
 	ok = readback_sbuf(ctx, g_ops.b_mip_out, g_ops.b_stg, dst_rgba8, dn * 4);
 	plat_rw_exclusive_done(&g_ops_lock);
+	plat_gpu_unlock(g);
 	return ok;
 }
 
@@ -465,6 +487,7 @@ bool plat_gpu_filter(PlatGpu *g, const PlatGpuFilterParams *fp, const float *in_
 	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
 	ID3D11Device *dev = vdev;
 	ID3D11DeviceContext *ctx = vctx;
+	plat_gpu_lock(g);
 	plat_rw_exclusive(&g_ops_lock);
 	ops_ensure_dev(dev);
 	size_t npix = (size_t)fp->w * (size_t)fp->h;
@@ -475,7 +498,7 @@ bool plat_gpu_filter(PlatGpu *g, const PlatGpuFilterParams *fp, const float *in_
 		ensure_sbuf(dev, &g_ops.b_out, &g_ops.s_out, &g_ops.u_out, &g_ops.c_out, npix, 16, true) &&
 		ensure_sbuf(dev, &g_ops.b_fkern, &g_ops.s_fkern, NULL, &g_ops.c_fkern, klen, 4, false) &&
 		ensure_staging(dev, &g_ops.b_stg, &g_ops.c_stg, npix * 16);
-	if (!ok) { plat_rw_exclusive_done(&g_ops_lock); return false; }
+	if (!ok) { plat_rw_exclusive_done(&g_ops_lock); plat_gpu_unlock(g); return false; }
 	upload_sbuf(ctx, g_ops.b_below, in_rgba, npix * 16);
 	if ((fp->kind == GPU_FILTER_GAUSSIAN || fp->kind == GPU_FILTER_UNSHARP) && fp->kernel)
 		upload_sbuf(ctx, g_ops.b_fkern, fp->kernel, klen * 4);
@@ -499,6 +522,7 @@ bool plat_gpu_filter(PlatGpu *g, const PlatGpuFilterParams *fp, const float *in_
 					dispatch_2d(ctx, g_ops.cs_funsharp, g_ops.cb_filt, g_ops.s_below, g_ops.s_out, g_ops.u_ftmp, fp->w, fp->h);
 					ok = readback_sbuf(ctx, g_ops.b_ftmp, g_ops.b_stg, out_rgba, npix * 16);
 					plat_rw_exclusive_done(&g_ops_lock);
+					plat_gpu_unlock(g);
 					return ok;
 				}
 			}
@@ -533,5 +557,183 @@ bool plat_gpu_filter(PlatGpu *g, const PlatGpuFilterParams *fp, const float *in_
 	}
 	if (ok) ok = readback_sbuf(ctx, g_ops.b_out, g_ops.b_stg, out_rgba, npix * 16);
 	plat_rw_exclusive_done(&g_ops_lock);
+	plat_gpu_unlock(g);
 	return ok;
+}
+
+typedef struct {
+	int32_t sx0, sy0, sw, sh;
+	int32_t dx0, dy0, dw, dh;
+	float m0, m1, m2, m3;
+	float m4, m5, m6, m7;
+	float m8, foot_u, foot_v, front;
+	uint32_t interp, p0, p1, p2;
+} WarpCB;
+
+static const char *HLSL_WARP =
+"cbuffer WarpP : register(b0) {\n"
+"    int sx0, sy0, sw, sh;\n"
+"    int dx0, dy0, dw, dh;\n"
+"    float m0, m1, m2, m3;\n"
+"    float m4, m5, m6, m7;\n"
+"    float m8, foot_u, foot_v, front;\n"
+"    uint interp, p0, p1, p2;\n"
+"};\n"
+"StructuredBuffer<float4> src_buf : register(t0);\n"
+"RWStructuredBuffer<float4> dst_buf : register(u0);\n"
+"float4 fetch_pm(int cx, int cy) {\n"
+"    int x = clamp(cx - sx0, 0, sw - 1), y = clamp(cy - sy0, 0, sh - 1);\n"
+"    float4 c = src_buf[(uint)(y * sw + x)];\n"
+"    return float4(c.rgb * c.a, c.a);\n"
+"}\n"
+"float4 keys_w(float t) {\n"
+"    const float A = -0.75;\n"
+"    float x0 = 1.0 + t, x1 = t, x2 = 1.0 - t, x3 = 2.0 - t;\n"
+"    return float4(\n"
+"        A * (x0 * x0 * x0 - 5.0 * x0 * x0 + 8.0 * x0 - 4.0),\n"
+"        (A + 2.0) * x1 * x1 * x1 - (A + 3.0) * x1 * x1 + 1.0,\n"
+"        (A + 2.0) * x2 * x2 * x2 - (A + 3.0) * x2 * x2 + 1.0,\n"
+"        A * (x3 * x3 * x3 - 5.0 * x3 * x3 + 8.0 * x3 - 4.0));\n"
+"}\n"
+"[numthreads(8, 8, 1)]\n"
+"void main(uint3 tid : SV_DispatchThreadID) {\n"
+"    if ((int)tid.x >= dw || (int)tid.y >= dh) return;\n"
+"    uint oi = tid.y * (uint)dw + tid.x;\n"
+"    float x = float(dx0 + (int)tid.x) + 0.5, y = float(dy0 + (int)tid.y) + 0.5;\n"
+"    float hw = m6 * x + m7 * y + m8;\n"
+"    if (abs(hw) < 1e-12 || (front != 0.0 && front * hw <= 0.0)) { dst_buf[oi] = float4(0, 0, 0, 0); return; }\n"
+"    float u = (m0 * x + m1 * y + m2) / hw - 0.5;\n"
+"    float v = (m3 * x + m4 * y + m5) / hw - 0.5;\n"
+"    int sx1 = sx0 + sw, sy1 = sy0 + sh;\n"
+"    if (u < float(sx0) - 1.0 || v < float(sy0) - 1.0 || u > float(sx1) || v > float(sy1)) { dst_buf[oi] = float4(0, 0, 0, 0); return; }\n"
+"    float4 acc = float4(0, 0, 0, 0);\n"
+"    if (interp == 0u) {\n"
+"        int ix = (int)floor(u + 0.5), iy = (int)floor(v + 0.5);\n"
+"        if (ix >= sx0 && iy >= sy0 && ix < sx1 && iy < sy1) acc = fetch_pm(ix, iy);\n"
+"    } else {\n"
+"        int ix = (int)floor(u), iy = (int)floor(v);\n"
+"        if (interp == 1u) {\n"
+"            float fx = u - float(ix), fy = v - float(iy);\n"
+"            acc = (fetch_pm(ix, iy) * (1.0 - fx) + fetch_pm(ix + 1, iy) * fx) * (1.0 - fy)\n"
+"                + (fetch_pm(ix, iy + 1) * (1.0 - fx) + fetch_pm(ix + 1, iy + 1) * fx) * fy;\n"
+"        } else {\n"
+"            float4 wx = keys_w(u - float(ix)), wy = keys_w(v - float(iy));\n"
+"            [unroll] for (int jj = 0; jj < 4; jj++) {\n"
+"                float4 row = fetch_pm(ix - 1, iy - 1 + jj) * wx.x + fetch_pm(ix, iy - 1 + jj) * wx.y\n"
+"                    + fetch_pm(ix + 1, iy - 1 + jj) * wx.z + fetch_pm(ix + 2, iy - 1 + jj) * wx.w;\n"
+"                acc += row * ((jj == 0) ? wy.x : ((jj == 1) ? wy.y : ((jj == 2) ? wy.z : wy.w)));\n"
+"            }\n"
+"        }\n"
+"        float uc = u + 0.5, vc = v + 0.5;\n"
+"        float cu = saturate(min(uc - float(sx0), float(sx1) - uc) / foot_u + 0.5);\n"
+"        float cv = saturate(min(vc - float(sy0), float(sy1) - vc) / foot_v + 0.5);\n"
+"        acc *= cu * cv;\n"
+"    }\n"
+"    float al = saturate(acc.a);\n"
+"    if (al <= 1e-6) { dst_buf[oi] = float4(0, 0, 0, 0); return; }\n"
+"    dst_buf[oi] = float4(saturate(acc.rgb / acc.a), al);\n"
+"}\n";
+
+bool plat_gpu_warp(PlatGpu *g, const PlatGpuWarpParams *wp, const float *in_rgba, float *out_rgba) {
+	if (!cphoto_env_on("CPHOTO_GPU_FILTERS") || !g || !wp || !in_rgba || !out_rgba ||
+		wp->src_w <= 0 || wp->src_h <= 0 || wp->dst_w <= 0 || wp->dst_h <= 0) return false;
+	void *vdev = NULL, *vctx = NULL;
+	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
+	ID3D11Device *dev = vdev;
+	ID3D11DeviceContext *ctx = vctx;
+	plat_gpu_lock(g);
+	plat_rw_exclusive(&g_ops_lock);
+	ops_ensure_dev(dev);
+	size_t sn = (size_t)wp->src_w * (size_t)wp->src_h, dn = (size_t)wp->dst_w * (size_t)wp->dst_h;
+	if (!g_ops.cs_warp) g_ops.cs_warp = compile_cs(dev, HLSL_WARP, "main");
+	bool ok = g_ops.cs_warp != NULL && ensure_cb(dev, &g_ops.cb_warp, sizeof(WarpCB)) &&
+		ensure_sbuf(dev, &g_ops.b_below, &g_ops.s_below, NULL, &g_ops.c_below, sn, 16, false) &&
+		ensure_sbuf(dev, &g_ops.b_out, &g_ops.s_out, &g_ops.u_out, &g_ops.c_out, dn, 16, true) &&
+		ensure_staging(dev, &g_ops.b_stg, &g_ops.c_stg, dn * 16);
+	if (!ok) { plat_rw_exclusive_done(&g_ops_lock); plat_gpu_unlock(g); return false; }
+	upload_sbuf(ctx, g_ops.b_below, in_rgba, sn * 16);
+	WarpCB cb = { wp->src_x0, wp->src_y0, wp->src_w, wp->src_h, wp->dst_x0, wp->dst_y0, wp->dst_w, wp->dst_h,
+		wp->inv_m[0], wp->inv_m[1], wp->inv_m[2], wp->inv_m[3], wp->inv_m[4], wp->inv_m[5], wp->inv_m[6], wp->inv_m[7],
+		wp->inv_m[8], wp->foot_u, wp->foot_v, wp->front, (uint32_t)wp->interp, 0, 0, 0 };
+	ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_ops.cb_warp, 0, NULL, &cb, 0, 0);
+	dispatch_2d(ctx, g_ops.cs_warp, g_ops.cb_warp, g_ops.s_below, NULL, g_ops.u_out, wp->dst_w, wp->dst_h);
+	ok = readback_sbuf(ctx, g_ops.b_out, g_ops.b_stg, out_rgba, dn * 16);
+	plat_rw_exclusive_done(&g_ops_lock);
+	plat_gpu_unlock(g);
+	return ok;
+}
+
+static const char *HLSL_FX_TENT =
+"cbuffer FiltP : register(b0) { uint W, H; int R; uint horiz; float p1, p2, p3, p4; };\n"
+"StructuredBuffer<float> src_f : register(t0);\n"
+"StructuredBuffer<float> kern_f : register(t1);\n"
+"RWStructuredBuffer<float> dst_f : register(u0);\n"
+"[numthreads(8, 8, 1)]\n"
+"void main(uint3 tid : SV_DispatchThreadID) {\n"
+"    if (tid.x >= W || tid.y >= H) return;\n"
+"    int x = (int)tid.x, y = (int)tid.y;\n"
+"    float acc = 0.0;\n"
+"    for (int k = -R; k <= R; k++) {\n"
+"        int sx = horiz != 0u ? (x + k) : x;\n"
+"        int sy = horiz != 0u ? y : (y + k);\n"
+"        if (sx >= 0 && sx < (int)W && sy >= 0 && sy < (int)H)\n"
+"            acc += src_f[(uint)sy * W + (uint)sx] * kern_f[(uint)(k + R)];\n"
+"    }\n"
+"    dst_f[tid.y * W + tid.x] = acc;\n"
+"}\n";
+
+bool plat_gpu_fx_tent(PlatGpu *g, float *map, int w, int h, int r, const float *kern) {
+	if (!cphoto_env_on("CPHOTO_GPU_FILTERS") || !g || !map || !kern || w <= 0 || h <= 0 || r <= 0) return false;
+	void *vdev = NULL, *vctx = NULL;
+	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
+	ID3D11Device *dev = vdev;
+	ID3D11DeviceContext *ctx = vctx;
+	plat_gpu_lock(g);
+	plat_rw_exclusive(&g_ops_lock);
+	ops_ensure_dev(dev);
+	size_t np = (size_t)w * (size_t)h, kl = (size_t)(2 * r + 1);
+	if (!g_ops.cs_fxtent) g_ops.cs_fxtent = compile_cs(dev, HLSL_FX_TENT, "main");
+	bool ok = g_ops.cs_fxtent != NULL && ensure_cb(dev, &g_ops.cb_filt, sizeof(FiltCB)) &&
+		ensure_sbuf(dev, &g_ops.b_mip_in, &g_ops.s_mip_in, NULL, &g_ops.c_mip_in, np, 4, false) &&
+		ensure_sbuf(dev, &g_ops.b_mip_out, &g_ops.s_mip_out, &g_ops.u_mip_out, &g_ops.c_mip_out, np, 4, true) &&
+		ensure_sbuf(dev, &g_ops.b_fxt, &g_ops.s_fxt, &g_ops.u_fxt, &g_ops.c_fxt, np, 4, true) &&
+		ensure_sbuf(dev, &g_ops.b_fkern, &g_ops.s_fkern, NULL, &g_ops.c_fkern, kl, 4, false) &&
+		ensure_staging(dev, &g_ops.b_stg, &g_ops.c_stg, np * 4);
+	if (!ok) { plat_rw_exclusive_done(&g_ops_lock); plat_gpu_unlock(g); return false; }
+	upload_sbuf(ctx, g_ops.b_mip_in, map, np * 4);
+	upload_sbuf(ctx, g_ops.b_fkern, kern, kl * 4);
+	FiltCB cb = { (uint32_t)w, (uint32_t)h, r, 1u, 0, 0, 0, 0 };
+	ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_ops.cb_filt, 0, NULL, &cb, 0, 0);
+	dispatch_2d(ctx, g_ops.cs_fxtent, g_ops.cb_filt, g_ops.s_mip_in, g_ops.s_fkern, g_ops.u_fxt, w, h);
+	cb.flag = 0u;
+	ID3D11DeviceContext_UpdateSubresource(ctx, (ID3D11Resource *)g_ops.cb_filt, 0, NULL, &cb, 0, 0);
+	dispatch_2d(ctx, g_ops.cs_fxtent, g_ops.cb_filt, g_ops.s_fxt, g_ops.s_fkern, g_ops.u_mip_out, w, h);
+	ok = readback_sbuf(ctx, g_ops.b_mip_out, g_ops.b_stg, map, np * 4);
+	plat_rw_exclusive_done(&g_ops_lock);
+	plat_gpu_unlock(g);
+	return ok;
+}
+
+static PlatGpu *g_shared_gpu, *g_ext_gpu;
+static volatile long g_shared_gpu_state;
+static PlatRw g_shared_gpu_lock;
+
+void plat_gpu_set_shared(PlatGpu *g) {
+	plat_rw_exclusive(&g_shared_gpu_lock);
+	g_ext_gpu = g;
+	plat_rw_exclusive_done(&g_shared_gpu_lock);
+}
+
+PlatGpu *plat_gpu_shared(void) {
+	if (g_ext_gpu) return g_ext_gpu;
+	if (g_shared_gpu_state == 1) return g_shared_gpu;
+	if (g_shared_gpu_state == 2) return NULL;
+	plat_rw_exclusive(&g_shared_gpu_lock);
+	if (g_ext_gpu) { PlatGpu *r = g_ext_gpu; plat_rw_exclusive_done(&g_shared_gpu_lock); return r; }
+	if (g_shared_gpu_state == 0) {
+		g_shared_gpu = plat_gpu_create();
+		g_shared_gpu_state = g_shared_gpu ? 1 : 2;
+	}
+	plat_rw_exclusive_done(&g_shared_gpu_lock);
+	return g_shared_gpu_state == 1 ? g_shared_gpu : NULL;
 }

@@ -265,14 +265,15 @@ static const TextEntry *lookup(FontId f, const char *s) {
 static bool is_num_char(uint8_t c) {
 	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') ||
 	       c == 'X' || c == 'Y' || c == 'R' || c == 'G' || c == 'W' || c == 'H' || c == 'K' || c == 'M' ||
-	       c == '.' || c == '-' || c == '+' || c == '%' || c == '#' ||
-	       c == 'p' || c == 'x' || c == ' ' || c == ':' || c == ',' || c == '/';
+	       c == '.' || c == '-' || c == '+' || c == '%' || c == '#' || c == '(' || c == ')' || c == '=' ||
+	       c == '~' || c == '|' || c == 'p' || c == 'x' || c == 'm' || c == 's' || c == 'f' || c == 'n' ||
+	       c == 'u' || c == 'k' || c == 'b' || c == ' ' || c == ':' || c == ',' || c == '/';
 }
 
 static bool is_num_str(const char *s) {
 	int len = 0;
 	for (; s[len]; len++) {
-		if (!is_num_char((uint8_t)s[len]) || len >= 48) return false;
+		if (!is_num_char((uint8_t)s[len]) || len >= 64) return false;
 	}
 	return len > 0;
 }
@@ -294,9 +295,19 @@ static const GlyphEntry *glyph_get(FontId f, uint8_t ch) {
 	return g;
 }
 
+static bool is_ascii(const char *s) {
+	int len = 0;
+	for (; s[len]; len++) if ((uint8_t)s[len] < 32 || (uint8_t)s[len] > 126) return false;
+	return len > 0;
+}
+
+/* Readouts (the tracer HUD, coordinates, sizes) change every frame: drawn glyph by glyph they
+ * never enter the string cache, where each value would evict a label that does repeat. */
+static bool by_glyph(FontId f, const char *s) { return (f == FONT_MONO && is_ascii(s)) || is_num_str(s); }
+
 int text_width(FontId f, const char *s) {
 	if (!*s) return 0;
-	if (is_num_str(s)) {
+	if (by_glyph(f, s)) {
 		int w = 0;
 		for (const char *p = s; *p; p++) w += glyph_get(f, (uint8_t)*p)->w;
 		return w;
@@ -351,7 +362,7 @@ void draw_text(Fb *fb, Rect r, const char *s, FontId f, Color c, int align) {
 	Rect cr = rect_isect(r, fb->clip);
 	if (rect_is_empty(cr)) return;
 	PC_ZONE_BEGIN("gfx.text", CAT_UI);
-	if (is_num_str(s)) {
+	if (by_glyph(f, s)) {
 		int tw = text_width(f, s), th = g_font_height[f];
 		if (tw <= rect_w(r)) {
 			int x0 = align == ALIGN_CENTER ? (r.x0 + r.x1 - tw) / 2 : align == ALIGN_RIGHT ? r.x1 - tw : r.x0;
@@ -365,6 +376,10 @@ void draw_text(Fb *fb, Rect r, const char *s, FontId f, Color c, int align) {
 			PC_ZONE_END();
 			return;
 		}
+		PC_COUNT(C_TEXT_FALLBACK, 1);
+		draw_text_gdi(fb, r, s, f, c, align, cr);
+		PC_ZONE_END();
+		return;
 	}
 	const TextEntry *e = lookup(f, s);
 	if (e->w > rect_w(r)) {

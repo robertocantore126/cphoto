@@ -136,12 +136,32 @@ static void tent_col_job(void *ctx, int x) {
 	for (int y = 0; y < j->m->h; y++) j->m->v[(size_t)y * j->m->w + x] = out[y];
 }
 
+static bool fxmap_tent_gpu(FxMap *m, int r, float f, float norm) {
+	uint64_t np = (uint64_t)m->w * (uint64_t)m->h;
+	if (!cphoto_env_on("CPHOTO_GPU_FILTERS") || np < (256u << 10) || np > (32u << 20) || r < 4) return false;
+	PlatGpu *g = plat_gpu_shared();
+	if (!g) return false;
+	int tr = 2 * r;
+	float *bw = xcalloc((size_t)(2 * r + 1), sizeof(float));
+	float *tk = xcalloc((size_t)(2 * tr + 1), sizeof(float));
+	for (int i = -(r - 1); i <= r - 1; i++) bw[i + r] = norm;
+	bw[0] = bw[2 * r] = f * norm;
+	for (int i = -r; i <= r; i++)
+		for (int j = -r; j <= r; j++)
+			tk[i + j + tr] += bw[i + r] * bw[j + r];
+	bool ok = plat_gpu_fx_tent(g, m->v, m->w, m->h, tr, tk);
+	xfree(tk);
+	xfree(bw);
+	return ok;
+}
+
 void fxmap_tent(FxMap *m, float width) {
 	if (!m->v) return;
 	int r, size = imax(m->w, m->h);
 	float f, norm;
 	box_geom(width, &r, &f, &norm);
 	if (r == 0) return;
+	if (fxmap_tent_gpu(m, r, f, norm)) return;
 	size_t stride = (size_t)size * 2 + (size_t)(size + 2 * r);
 	if ((size_t)m->w * m->h >= 16384) {
 		float *scratch = xmalloc(sizeof(float) * PAR_MAX_THREADS * stride);

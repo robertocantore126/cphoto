@@ -313,6 +313,18 @@ bool compose_gpu_present(CompGpu *cg, PlatGpu *g, const PlatGpuViewParams *vp);
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp);
 bool compose_gpu_view_pending(const CompCache *c);
 bool compose_gpu_view_active(void);
+typedef struct { uint64_t id; uint32_t off; int tw, th; Rect src, dst_bb; } GpuTfLayer;
+/* compose_gpu_tf.c: the open Free Transform sampled by the shader */
+bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const uint32_t *atlas, size_t n_uints);
+void compose_gpu_tf_update(const float inv_m[9], float front, const Rect *dst_bbs, int n);
+void compose_gpu_tf_end(void);
+const GpuTfLayer *compose_gpu_tf_find(uint64_t layer_id);
+uint64_t compose_gpu_tf_ver(void);
+void compose_gpu_tf_forget(const CompGpu *cg);
+void compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs);
+bool compose_gpu_tf_failed(void); /* a tile composed on the CPU would have shown a layer untransformed */
+CompGpu *compose_gpu_view_cg(void);
+PlatGpuRes *compose_gpu_res(const CompGpu *cg);
 static inline int compose_gpu_view_step(double inv_zoom) {
 	return inv_zoom >= 6.0 ? 8 : inv_zoom >= 3.0 ? 4 : inv_zoom >= 1.5 ? 2 : 1;
 }

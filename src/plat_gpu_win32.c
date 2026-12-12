@@ -3,6 +3,7 @@
 #define PC_MEM_TAG MEM_MISC
 #include "plat.h"
 #include "base.h"
+#include "plat_gpu_res_hlsl.h"
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #include <windows.h>
@@ -10,7 +11,7 @@
 #include <d3dcompiler.h>
 #include <string.h>
 
-static const char *HLSL_COMPOSE =
+static const char *HLSL_COMPOSE_HEAD =
 "cbuffer Params : register(b0) {\n"
 "    uint npix;\n"
 "    uint blend;\n"
@@ -20,96 +21,9 @@ static const char *HLSL_COMPOSE =
 "StructuredBuffer<float4> src_buf : register(t0);\n"
 "StructuredBuffer<float> mask_buf : register(t1);\n"
 "RWStructuredBuffer<float4> dst_buf : register(u0);\n"
-"RWStructuredBuffer<float> base_a_buf : register(u1);\n"
-"\n"
-"float color_burn(float cb, float cs) {\n"
-"    if (cb >= 1.0) return 1.0;\n"
-"    if (cs <= 0.0) return 0.0;\n"
-"    return 1.0 - min((1.0 - cb) / cs, 1.0);\n"
-"}\n"
-"float color_dodge(float cb, float cs) {\n"
-"    if (cb <= 0.0) return 0.0;\n"
-"    if (cs >= 1.0) return 1.0;\n"
-"    return min(cb / (1.0 - cs), 1.0);\n"
-"}\n"
-"float hard_light(float cb, float cs) {\n"
-"    if (cs <= 0.5) return cb * 2.0 * cs;\n"
-"    float s = 2.0 * cs - 1.0;\n"
-"    return cb + s - cb * s;\n"
-"}\n"
-"float soft_light_ps(float cb, float cs) {\n"
-"    if (cs <= 0.5) return 2.0 * cb * cs + cb * cb * (1.0 - 2.0 * cs);\n"
-"    float b = max(cb, 0.0);\n"
-"    float d = b <= 0.25 ? ((16.0 * b - 12.0) * b + 4.0) * b : sqrt(b);\n"
-"    return 2.0 * cb * (1.0 - cs) + d * (2.0 * cs - 1.0);\n"
-"}\n"
-"float vivid_hard_mix(float cb, float cs) {\n"
-"    const float EDGE = 1e-4;\n"
-"    if (cs <= 0.5) {\n"
-"        if (cb >= 1.0 - EDGE) return 1.0;\n"
-"        if (cs <= 0.0) return 0.0;\n"
-"        return 1.0 - min((1.0 - cb) / (2.0 * cs), 1.0);\n"
-"    }\n"
-"    if (cb <= EDGE) return 0.0;\n"
-"    if (cs >= 1.0) return 1.0;\n"
-"    return min(cb / (2.0 * (1.0 - cs)), 1.0);\n"
-"}\n"
-"float blend_ch(uint m, float cb, float cs) {\n"
-"    if (m <= 2) return cs;\n"
-"    if (m == 3) return min(cb, cs);\n"
-"    if (m == 4) return cb * cs;\n"
-"    if (m == 5) return color_burn(cb, cs);\n"
-"    if (m == 6) return max(cb + cs - 1.0, 0.0);\n"
-"    if (m == 8) return max(cb, cs);\n"
-"    if (m == 9) return cb + cs - cb * cs;\n"
-"    if (m == 10) return color_dodge(cb, cs);\n"
-"    if (m == 11) return min(cb + cs, 1.0);\n"
-"    if (m == 13) return hard_light(cs, cb);\n"
-"    if (m == 14) return soft_light_ps(cb, cs);\n"
-"    if (m == 15) return hard_light(cb, cs);\n"
-"    if (m == 16) return cs <= 0.0 ? 0.0 : (cs >= 1.0 ? 1.0 : (cs <= 0.5 ? color_burn(cb, 2.0 * cs) : color_dodge(cb, 2.0 * (cs - 0.5))));\n"
-"    if (m == 17) return clamp(cb + 2.0 * cs - 1.0, 0.0, 1.0);\n"
-"    if (m == 18) return cs <= 0.5 ? min(cb, 2.0 * cs) : max(cb, 2.0 * cs - 1.0);\n"
-"    if (m == 19) return vivid_hard_mix(cb, cs) >= 0.5 - 1e-6 ? 1.0 : 0.0;\n"
-"    if (m == 20) return abs(cb - cs);\n"
-"    if (m == 21) return cb + cs - 2.0 * cb * cs;\n"
-"    if (m == 22) return max(cb - cs, 0.0);\n"
-"    if (m == 23) return cs <= 0.0 ? (cb <= 0.0 ? 0.0 : 1.0) : min(cb / cs, 1.0);\n"
-"    return cs;\n"
-"}\n"
-"float lum3(float3 c) { return 0.3 * c.r + 0.59 * c.g + 0.11 * c.b; }\n"
-"float3 clip_col(float3 c) {\n"
-"    float l = lum3(c);\n"
-"    float n = min(c.r, min(c.g, c.b));\n"
-"    float x = max(c.r, max(c.g, c.b));\n"
-"    if (n < 0.0) { float d = l - n; c = (l > 0.0 && d > 0.0) ? l + (c - l) * l / d : float3(l, l, l); }\n"
-"    if (x > 1.0) { float d = x - l; c = (l < 1.0 && d > 0.0) ? l + (c - l) * (1.0 - l) / d : float3(l, l, l); }\n"
-"    return c;\n"
-"}\n"
-"float3 set_lum3(float3 c, float l) { return clip_col(c + (l - lum3(c))); }\n"
-"float sat3(float3 c) { return max(c.r, max(c.g, c.b)) - min(c.r, min(c.g, c.b)); }\n"
-"float3 set_sat3(float3 c, float s) {\n"
-"    float a[3] = { c.r, c.g, c.b };\n"
-"    int idx[3] = { 0, 1, 2 };\n"
-"    if (a[idx[0]] > a[idx[1]]) { int t = idx[0]; idx[0] = idx[1]; idx[1] = t; }\n"
-"    if (a[idx[1]] > a[idx[2]]) { int t = idx[1]; idx[1] = idx[2]; idx[2] = t; }\n"
-"    if (a[idx[0]] > a[idx[1]]) { int t = idx[0]; idx[0] = idx[1]; idx[1] = t; }\n"
-"    float o[3] = { 0.0, 0.0, 0.0 };\n"
-"    if (a[idx[2]] > a[idx[0]]) {\n"
-"        o[idx[1]] = (a[idx[1]] - a[idx[0]]) * s / (a[idx[2]] - a[idx[0]]);\n"
-"        o[idx[2]] = s;\n"
-"    }\n"
-"    return float3(o[0], o[1], o[2]);\n"
-"}\n"
-"float3 blend_rgb3(uint m, float3 cb, float3 cs) {\n"
-"    if (m == 7) return lum3(cs) < lum3(cb) ? cs : cb;\n"
-"    if (m == 12) return lum3(cs) > lum3(cb) ? cs : cb;\n"
-"    if (m == 24) return set_lum3(set_sat3(cs, sat3(cb)), lum3(cb));\n"
-"    if (m == 25) return set_lum3(set_sat3(cb, sat3(cs)), lum3(cb));\n"
-"    if (m == 26) return set_lum3(cs, lum3(cb));\n"
-"    if (m == 27) return set_lum3(cb, lum3(cs));\n"
-"    return float3(blend_ch(m, cb.r, cs.r), blend_ch(m, cb.g, cs.g), blend_ch(m, cb.b, cs.b));\n"
-"}\n"
+"RWStructuredBuffer<float> base_a_buf : register(u1);\n\n";
+
+static const char *HLSL_COMPOSE_MAIN =
 "[numthreads(64, 1, 1)]\n"
 "void CSMain(uint3 tid : SV_DispatchThreadID) {\n"
 "    uint i = tid.x;\n"
@@ -123,6 +37,7 @@ static const char *HLSL_COMPOSE =
 "    float as_eff = sa * opacity;\n"
 "    if (as_eff <= 0.0) return;\n"
 "    float4 d = dst_buf[i];\n"
+"    [branch] if (blend >= 38u) { dst_buf[i] = comp_special(d, s, blend, as_eff); return; }\n"
 "    float ab = d.a;\n"
 "    float ao = as_eff + ab * (1.0 - as_eff);\n"
 "    if (ao <= 0.0) { dst_buf[i] = float4(0, 0, 0, 0); return; }\n"
@@ -193,6 +108,7 @@ static const char *HLSL_VIEW_CS =
 "        else sa *= base_a;\n"
 "        float as_eff = sa * L.opacity;\n"
 "        if (as_eff <= 0.0) continue;\n"
+"        [branch] if (L.blend >= 38u) { d = comp_special(d, float4(srgb, sa), L.blend, as_eff); continue; }\n"
 "        float ab = d.a;\n"
 "        float ao = as_eff + ab * (1.0 - as_eff);\n"
 "        if (ao <= 0.0) { d = float4(0, 0, 0, 0); continue; }\n"
@@ -414,13 +330,16 @@ static ID3D11ComputeShader *compile_cs_cached(ID3D11Device *dev, const char *src
 }
 
 static bool init_shaders(PlatGpu *g) {
-	g->cs = compile_cs_cached(g->dev, HLSL_COMPOSE, strlen(HLSL_COMPOSE), "compose.hlsl", "CSMain");
-	if (!g->cs) return false;
-	size_t n1 = strlen(HLSL_COMPOSE), n2 = strlen(HLSL_VIEW_CS);
-	char *src = xmalloc(n1 + n2 + 1);
-	memcpy(src, HLSL_COMPOSE, n1); memcpy(src + n1, HLSL_VIEW_CS, n2 + 1);
-	g->cs_view = compile_cs_cached(g->dev, src, n1 + n2, "view.hlsl", "CSViewMain");
-	xfree(src);
+	size_t nh = strlen(HLSL_COMPOSE_HEAD), nb = strlen(HLSL_RES_BLEND), nm = strlen(HLSL_COMPOSE_MAIN), nv = strlen(HLSL_VIEW_CS);
+	char *csrc = xmalloc(nh + nb + nm + 1);
+	memcpy(csrc, HLSL_COMPOSE_HEAD, nh); memcpy(csrc + nh, HLSL_RES_BLEND, nb); memcpy(csrc + nh + nb, HLSL_COMPOSE_MAIN, nm + 1);
+	g->cs = compile_cs_cached(g->dev, csrc, nh + nb + nm, "compose.hlsl", "CSMain");
+	if (!g->cs) { xfree(csrc); return false; }
+	char *vsrc = xmalloc(nh + nb + nm + nv + 1);
+	memcpy(vsrc, csrc, nh + nb + nm); memcpy(vsrc + nh + nb + nm, HLSL_VIEW_CS, nv + 1);
+	xfree(csrc);
+	g->cs_view = compile_cs_cached(g->dev, vsrc, nh + nb + nm + nv, "view.hlsl", "CSViewMain");
+	xfree(vsrc);
 	D3D11_BUFFER_DESC cbd = { sizeof(GpuParams), D3D11_USAGE_DEFAULT, D3D11_BIND_CONSTANT_BUFFER, 0, 0, 0 };
 	if (FAILED(ID3D11Device_CreateBuffer(g->dev, &cbd, NULL, &g->cb))) return false;
 	cbd.ByteWidth = sizeof(GpuViewParamsCB);

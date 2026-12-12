@@ -131,6 +131,8 @@ static void run_all_scenarios(void) {
 	meas_stroke(&g_s, "brush_bot", TOOL_BRUSH, l_bot);
 	meas_stroke(&g_s, "brush_group", TOOL_BRUSH, l_grp);
 	meas_stroke(&g_s, "brush_clipped", TOOL_BRUSH, l_clp);
+	/* the counters depend on the dab size: pinned, so a new default eraser does not move them */
+	g_s.eraser.size = 20.0f; g_s.eraser.hardness = 1.0f;
 	meas_stroke(&g_s, "eraser_top", TOOL_ERASER, l_top);
 	meas_move(&g_s, "move_drag", l_mid);
 

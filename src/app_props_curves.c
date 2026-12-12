@@ -154,11 +154,13 @@ static void draw_curve_graph(App *a, Rect g, const CurveChannel *c, int ch, int 
 /* A press grabs the nearest point within a few points, or adds one there; a drag moves the
  * grabbed point between its neighbours (a curve keeps its points in input order); a release
  * outside the graph removes it, and Delete removes it in place. One history step per gesture. */
-static void curve_graph_input(App *a, Rect g, Adjust *next, int ch, bool live, bool *changed, bool *commit) {
+static void curve_graph_input(App *a, Rect g, Rect content, Adjust *next, int ch, bool *changed, bool *commit) {
 	Ui *u = &a->ui;
 	CurveChannel *c = &next->curve[ch];
+	Rect hit_g = rect_isect(g, content);
+	bool live = !rect_is_empty(hit_g);
 	int hit = S(u, 7);
-	if (live && u->pressed && !u->press_consumed && ui_hover(u, g)) {
+	if (live && u->pressed && !u->press_consumed && ui_hover(u, hit_g)) {
 		int pick = -1;
 		for (int i = 0; i < c->n; i++) {
 			int dx = curve_sx(g, c->p[i].input) - u->mx, dy = curve_sy(g, c->p[i].output) - u->my;
@@ -187,9 +189,9 @@ static void curve_graph_input(App *a, Rect g, Adjust *next, int ch, bool live, b
 			*changed = true;
 		}
 	}
-	if (a->curve_drag && u->released) {
+	if (a->curve_drag && (u->released || !u->down)) {
 		a->curve_drag = false;
-		if (!rect_contains(g, u->mx, u->my) && c->n > 2) { /* dragged off the graph: remove it */
+		if (u->released && !rect_contains(g, u->mx, u->my) && c->n > 2) { /* dragged off the graph: remove it */
 			int i = iclamp(a->curve_point, 0, c->n - 1);
 			memmove(&c->p[i], &c->p[i + 1], (size_t)(c->n - i - 1) * sizeof c->p[0]);
 			c->n--;
@@ -198,7 +200,7 @@ static void curve_graph_input(App *a, Rect g, Adjust *next, int ch, bool live, b
 		}
 		*commit = true;
 	}
-	if (live && (ui_hover(u, g) || u->active == uid("pp.curve", ch)) && u->focus == 0 && c->n > 2 &&
+	if (live && (ui_hover(u, hit_g) || u->active == uid("pp.curve", ch)) && u->focus == 0 && c->n > 2 &&
 	    (ui_key(u, VK_DELETE) || ui_key(u, VK_BACK))) {
 		int i = iclamp(a->curve_point, 0, c->n - 1);
 		memmove(&c->p[i], &c->p[i + 1], (size_t)(c->n - i - 1) * sizeof c->p[0]);
@@ -225,12 +227,9 @@ static void point_fields(App *a, Rect body, Rect content, int *y, int pad, int f
 	float in = p->input * 255.0f, out = p->output * 255.0f;
 	float lo = idx > 0 ? c->p[idx - 1].input * 255.0f + 0.5f : 0.0f;
 	float hi = idx + 1 < c->n ? c->p[idx + 1].input * 255.0f - 0.5f : 255.0f;
-	bool live = *y >= content.y0 && *y + 2 * (fh + S(u, 8)) <= content.y1;
-	int ri = 0, ro = 0;
-	if (live) {
-		ri = point_field(a, body, *y, pad, fh, "Input", 1, &in, lo, hi);
-		ro = point_field(a, body, *y + fh + S(u, 8), pad, fh, "Output", 2, &out, 0, 255);
-	}
+	int y1 = *y, y2 = *y + fh + S(u, 8);
+	int ri = (y1 >= content.y0 && y1 + fh <= content.y1) ? point_field(a, body, y1, pad, fh, "Input", 1, &in, lo, hi) : 0;
+	int ro = (y2 >= content.y0 && y2 + fh <= content.y1) ? point_field(a, body, y2, pad, fh, "Output", 2, &out, 0, 255) : 0;
 	*y += 2 * (fh + S(u, 8));
 	if (!ri && !ro) return;
 	float ni = between(in / 255.0f, 0, 1), no = fclamp(out / 255.0f, 0, 1);
@@ -283,18 +282,19 @@ void app_props_curves(App *a, Rect body, Rect content, int *y, Adjust *next, boo
 	Rect pr = rect_xywh(body.x0 + pad, *y, imax(S(u, 60), row_w - auto_w - rst_w - gap * 2), fh);
 	Rect ar = rect_xywh(pr.x1 + gap, *y, auto_w, fh);
 	Rect rr = rect_xywh(ar.x1 + gap, *y, rst_w, fh);
-	if (ui_dropdown(u, uid("curves.preset", ch), pr, k_presets, 7, &g_preset, NULL)) {
+	bool top_live = *y >= content.y0 && *y + fh <= content.y1;
+	if (top_live && ui_dropdown(u, uid("curves.preset", ch), pr, k_presets, 7, &g_preset, NULL)) {
 		apply_curve_preset(c, g_preset);
 		a->curve_point = 0;
 		*changed = *commit = true;
 	}
-	if (ui_text_button(u, uid("curves.auto", ch), ar, "Auto", false, true)) {
+	if (top_live && ui_text_button(u, uid("curves.auto", ch), ar, "Auto", false, true)) {
 		curve_auto_channel(a, c, ch);
 		g_preset = 0;
 		a->curve_point = 0;
 		*changed = *commit = true;
 	}
-	if (ui_text_button(u, uid("curves.reset", ch), rr, "Reset", false, true)) {
+	if (top_live && ui_text_button(u, uid("curves.reset", ch), rr, "Reset", false, true)) {
 		curve_identity(c);
 		g_preset = 0;
 		a->curve_point = 0;
@@ -303,9 +303,8 @@ void app_props_curves(App *a, Rect body, Rect content, int *y, Adjust *next, boo
 	*y += fh + S(u, 8);
 	int size = imax(imin(body.x1 - body.x0 - pad * 2, S(u, 190)), S(u, 60));
 	Rect g = rect_make(body.x0 + pad, *y, body.x0 + pad + size, *y + size);
-	bool live = *y >= content.y0 && *y + size <= content.y1;
 	draw_curve_graph(a, g, c, ch, iclamp(a->curve_point, 0, c->n - 1));
-	curve_graph_input(a, g, next, ch, live, changed, commit);
+	curve_graph_input(a, g, content, next, ch, changed, commit);
 	*y += size + S(u, 10);
 	a->curve_point = iclamp(a->curve_point, 0, c->n - 1);
 	point_fields(a, body, content, y, pad, fh, next, ch, changed, commit);

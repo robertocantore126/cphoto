@@ -12,6 +12,7 @@ static int g_ctx_mode;
 static int g_ctx_n;
 static const char *g_ctx_cmds[CTX_MAX];
 static int g_ctx_hits[CTX_MAX];
+static int g_ctx_tools[CTX_MAX]; /* >= 0: Tool to switch to on pick, -1: not a tool row */
 static char g_ctx_names[CTX_MAX][96];
 
 static BrushSettings *active_paint_brush(Session *s) {
@@ -21,8 +22,31 @@ static BrushSettings *active_paint_brush(Session *s) {
 
 static void add_cmd_item(App *a, const char *label, const char *cmd, bool enabled, bool sep, bool checked) {
 	if (g_ctx_n >= CTX_MAX) return;
+	g_ctx_tools[g_ctx_n] = -1;
 	g_ctx_cmds[g_ctx_n++] = cmd;
 	ui_popup_item(&a->ui, label, NULL, enabled, sep, checked);
+}
+
+static void add_canvas_tools(App *a) {
+	static const struct { Tool t; const char *label; const char *key; } QT[] = {
+		{ TOOL_MOVE, "Move Tool", "V" },
+		{ TOOL_BRUSH, "Brush Tool", "B" },
+		{ TOOL_ERASER, "Eraser Tool", "E" },
+		{ TOOL_FEATHER_ERASER, "Feather Eraser", NULL },
+		{ TOOL_RECT_MARQUEE, "Rectangular Marquee", "M" },
+		{ TOOL_LASSO, "Lasso Tool", "L" },
+		{ TOOL_QUICK_SELECT, "Quick Selection", "W" },
+		{ TOOL_EYEDROPPER, "Eyedropper", "I" },
+		{ TOOL_CROP, "Crop Tool", "C" },
+		{ TOOL_TYPE, "Type Tool", "T" },
+	};
+	for (size_t i = 0; i < sizeof QT / sizeof QT[0] && g_ctx_n < CTX_MAX; i++) {
+		g_ctx_cmds[g_ctx_n] = NULL;
+		g_ctx_hits[g_ctx_n] = -99;
+		g_ctx_tools[g_ctx_n] = (int)QT[i].t;
+		ui_popup_item(&a->ui, QT[i].label, QT[i].key, true, i == 0, a->s.tool == QT[i].t);
+		g_ctx_n++;
+	}
 }
 
 void app_layer_context_menu(App *a, int layer_idx) {
@@ -75,26 +99,30 @@ static void open_move_menu(App *a, int sx, int sy) {
 	g_ctx_n = 0;
 	ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(sx, sy, 1, 1));
 	if (px >= 0 && py >= 0 && px < d->w && py < d->h) {
-		for (int i = d->nlayers - 1; i >= 0 && g_ctx_n < CTX_MAX - 2; i--) {
+		for (int i = d->nlayers - 1; i >= 0 && g_ctx_n < CTX_MAX - 14; i--) {
 			const Layer *l = d->layers[i];
 			if (!l->visible || !doc_layer_ancestors_visible(d, i) || l->kind != LAYER_RASTER) continue;
 			float c[4];
 			surface_read_rgba(&l->pixels, px, py, c);
 			if (c[3] <= 0.0f) continue;
 			snprintf(g_ctx_names[g_ctx_n], sizeof g_ctx_names[g_ctx_n], "%s", l->name);
+			g_ctx_tools[g_ctx_n] = -1;
 			g_ctx_hits[g_ctx_n] = i;
 			ui_popup_item(u, g_ctx_names[g_ctx_n], NULL, true, false, i == d->active);
 			g_ctx_n++;
 		}
 	}
 	if (g_ctx_n == 0) {
+		g_ctx_tools[g_ctx_n] = -1;
 		g_ctx_hits[g_ctx_n] = -1;
 		ui_popup_item(u, "(No pixel layers here)", NULL, false, false, false);
 		g_ctx_n++;
 	}
+	g_ctx_tools[g_ctx_n] = -1;
 	g_ctx_hits[g_ctx_n] = -2;
 	ui_popup_item(u, "Auto-Select Layer", NULL, true, true, a->s.move_auto_select);
 	g_ctx_n++;
+	add_canvas_tools(a);
 }
 
 void app_canvas_context_menu(App *a, int sx, int sy) {
@@ -114,14 +142,17 @@ void app_canvas_context_menu(App *a, int sx, int sy) {
 			"Opacity: 25%", "Opacity: 50%", "Opacity: 100%",
 		};
 		static const float sz[] = { 5, 15, 30, 60, 120 };
-		for (int i = 0; i < 5; i++)
+		for (int i = 0; i < 5; i++) {
+			g_ctx_tools[g_ctx_n++] = -1;
 			ui_popup_item(u, lbls[i], NULL, true, false, fabsf(b->size - sz[i]) < 0.5f);
-		ui_popup_item(u, lbls[5], NULL, has_hard, true, fabsf(b->hardness - 0.0f) < 0.05f);
-		ui_popup_item(u, lbls[6], NULL, has_hard, false, fabsf(b->hardness - 0.5f) < 0.05f);
-		ui_popup_item(u, lbls[7], NULL, has_hard, false, fabsf(b->hardness - 1.0f) < 0.05f);
-		ui_popup_item(u, lbls[8], NULL, true, true, fabsf(b->opacity - 0.25f) < 0.05f);
-		ui_popup_item(u, lbls[9], NULL, true, false, fabsf(b->opacity - 0.50f) < 0.05f);
-		ui_popup_item(u, lbls[10], NULL, true, false, fabsf(b->opacity - 1.00f) < 0.05f);
+		}
+		g_ctx_tools[g_ctx_n++] = -1; ui_popup_item(u, lbls[5], NULL, has_hard, true, fabsf(b->hardness - 0.0f) < 0.05f);
+		g_ctx_tools[g_ctx_n++] = -1; ui_popup_item(u, lbls[6], NULL, has_hard, false, fabsf(b->hardness - 0.5f) < 0.05f);
+		g_ctx_tools[g_ctx_n++] = -1; ui_popup_item(u, lbls[7], NULL, has_hard, false, fabsf(b->hardness - 1.0f) < 0.05f);
+		g_ctx_tools[g_ctx_n++] = -1; ui_popup_item(u, lbls[8], NULL, true, true, fabsf(b->opacity - 0.25f) < 0.05f);
+		g_ctx_tools[g_ctx_n++] = -1; ui_popup_item(u, lbls[9], NULL, true, false, fabsf(b->opacity - 0.50f) < 0.05f);
+		g_ctx_tools[g_ctx_n++] = -1; ui_popup_item(u, lbls[10], NULL, true, false, fabsf(b->opacity - 1.00f) < 0.05f);
+		add_canvas_tools(a);
 		return;
 	}
 	g_ctx_mode = CTX_CMD_LIST;
@@ -137,19 +168,24 @@ void app_canvas_context_menu(App *a, int sx, int sy) {
 		add_cmd_item(a, "Fill...", "edit.fill", true, true, false);
 		add_cmd_item(a, "Stroke...", "edit.stroke", a->s.doc->has_selection, false, false);
 		add_cmd_item(a, "Free Transform", "edit.freeTransform", engine_transform_can_start(&a->s, NULL, 0), true, false);
+		add_canvas_tools(a);
 		return;
 	}
 	add_cmd_item(a, "Zoom In", "view.zoomIn", true, false, false);
 	add_cmd_item(a, "Zoom Out", "view.zoomOut", true, false, false);
 	add_cmd_item(a, "Fit on Screen", "view.fit", true, true, false);
 	add_cmd_item(a, "100%", "view.actual", true, false, false);
+	add_canvas_tools(a);
 }
 
 void app_context_menu_poll(App *a) {
 	if (!a) return;
 	int pick = -1;
 	if (!ui_popup_result(&a->ui, uid("ctx.menu", 0), &pick) || pick < 0) return;
-	if (g_ctx_mode == CTX_CMD_LIST && pick < g_ctx_n && g_ctx_cmds[pick]) {
+	if (pick < g_ctx_n && g_ctx_tools[pick] >= 0) {
+		session_set_tool(&a->s, (Tool)g_ctx_tools[pick]);
+		a->dirty_chrome = true;
+	} else if (g_ctx_mode == CTX_CMD_LIST && pick < g_ctx_n && g_ctx_cmds[pick]) {
 		app_command(a, g_ctx_cmds[pick]);
 	} else if (g_ctx_mode == CTX_MOVE_HIT && pick < g_ctx_n) {
 		int h = g_ctx_hits[pick];

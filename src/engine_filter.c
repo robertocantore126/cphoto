@@ -20,9 +20,10 @@ bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool
 	if (!masked && l->kind != LAYER_RASTER && !is_smart) return false;
 	const Surface *sf = masked ? &l->mask : &l->pixels;
 	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
-	Rect extent = (masked || gen) ? doc_bounds(d) : surface_tile_bounds(sf);
-	Rect r = d->has_selection ? sel_bounds(d) : extent;
-	r = rect_isect(r, rect_isect(extent, doc_bounds(d)));
+	Rect db = doc_bounds(d);
+	Rect extent = (masked || gen) ? db : rect_isect(surface_tile_bounds(sf), rect_union(db, surface_content_bounds(sf)));
+	if (rect_is_empty(extent) && !masked && !gen && sf->def[3] > 0.0f) extent = db;
+	Rect r = d->has_selection ? rect_isect(sel_bounds(d), rect_isect(extent, db)) : extent;
 	if (rect_is_empty(r)) return false;
 	if (out_r) *out_r = r;
 	if (out_masked) *out_masked = masked;
@@ -51,8 +52,13 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 	}
 	Surface *sf = masked ? &l->mask : &l->pixels;
 	bool full = filter_ex_needs_full(k);
+	if (!push_hist && !full && !rect_is_empty(s->cache.view_rect)) {
+		Rect vr = rect_isect(r, s->cache.view_rect);
+		if (!rect_is_empty(vr)) r = vr;
+	}
 	int grow = filter_ex_halo(&p);
-	Rect dom = doc_bounds(d);
+	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
+	Rect dom = (masked || gen) ? doc_bounds(d) : rect_union(doc_bounds(d), r);
 	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
 	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g);
 	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
@@ -92,7 +98,7 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 		surface_write_rgba_region(sf, r, write_buf);
 	}
 	surface_prune(sf);
-	session_invalidate(s, r);
+	session_invalidate(s, rect_isect(r, doc_bounds(d)));
 	session_refresh_layer_fx(s, l);
 	if (push_hist) history_push(s, filter_ex_name(k));
 	xfree(in); xfree(out); xfree(write_buf); xfree(sel);
@@ -121,7 +127,7 @@ bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_h
 	Surface *sf = masked ? &l->mask : &l->pixels;
 	bool full = fg_stack_is_global(st);
 	int grow = fg_stack_reach(st);
-	Rect dom = doc_bounds(d);
+	Rect dom = masked ? doc_bounds(d) : rect_union(doc_bounds(d), r);
 	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
 	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g);
 	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
@@ -159,7 +165,7 @@ bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_h
 	}
 	surface_write_rgba_region(sf, r, write_buf);
 	surface_prune(sf);
-	session_invalidate(s, r);
+	session_invalidate(s, rect_isect(r, doc_bounds(d)));
 	session_refresh_layer_fx(s, l);
 	if (push_hist) history_push(s, "Filter Gallery");
 	xfree(in); xfree(out); xfree(write_buf); xfree(sel);

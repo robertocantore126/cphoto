@@ -80,11 +80,14 @@ bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l) {
 static void refresh_one_fx_only(Session *s, Layer *l);
 void session_refresh_layer_fx_own(Session *s, Layer *l) { refresh_one_fx_only(s, l); }
 
+/* Effects to build, or built ones to drop. */
+bool engine_layer_has_fx(const Layer *l) {
+	return fx_kind_supported(l) && ((l->fx && l->fx->on && l->fx->n > 0) ||
+		(l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0)));
+}
+
 static void refresh_one_fx_only(Session *s, Layer *l) {
-	if (!s || !s->doc || !fx_kind_supported(l)) return;
-	bool has_spec = l->fx && l->fx->on && l->fx->n > 0;
-	bool has_stack = l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
-	if (!has_spec && !has_stack) return;
+	if (!s || !s->doc || !engine_layer_has_fx(l)) return;
 	Rect old_b = layer_fx_bounds(l);
 	char err[128] = "";
 	if (l->kind == LAYER_GROUP) {

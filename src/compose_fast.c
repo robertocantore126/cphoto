@@ -691,7 +691,7 @@ void cache_runs_build(CompCache *c, const Document *d) {
 		bool fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^
 			((uint64_t)l->visible << 56) ^ ((uint64_t)l->clipped << 57) ^ ((uint64_t)fx << 58) ^
-			((uint64_t)(l->blend & 31) << 51) ^ ((uint64_t)(l->kind & 7) << 48) ^ ((uint64_t)(l->knockout & 3) << 46);
+			((uint64_t)(l->blend & 63) << 50) ^ ((uint64_t)(l->kind & 7) << 47) ^ ((uint64_t)(l->knockout & 3) << 45);
 		fp = (fp ^ v) * 0x100000001b3ULL;
 	}
 	if (c->runs_fp == fp) return;

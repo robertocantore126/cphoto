@@ -77,7 +77,7 @@ static bool cache_is_clean(const CompCache *c) {
 	return true;
 }
 
-/* Only the active layer over white, `roi` into `dw x dh` RGB floats. */
+/* Only the active layer over white, `roi` into `dw x dh` RGB floats (bilinear sampled). */
 static bool render_active_layer_rgb(const Document *d, const Layer *l, Rect roi, int dw, int dh, float *out_rgb3) {
 	int rw = rect_w(roi), rh = rect_h(roi);
 	if (!l || rw <= 0 || rh <= 0 || dw <= 0 || dh <= 0 || !out_rgb3) return false;
@@ -88,26 +88,39 @@ static bool render_active_layer_rgb(const Document *d, const Layer *l, Rect roi,
 	int lw = rect_w(lb);
 	if (lw <= 0 || rect_h(lb) <= 0) return true;
 	const int strip_h = 64;
-	float *strip = (float *)xmalloc((size_t)lw * (size_t)strip_h * 4 * sizeof(float));
+	float *strip = (float *)xmalloc((size_t)lw * (size_t)(strip_h + 1) * 4 * sizeof(float));
 	if (!strip) return false;
 	for (int sy0 = lb.y0; sy0 < lb.y1; sy0 += strip_h) {
-		int sy1 = imin(lb.y1, sy0 + strip_h);
+		int sy1 = imin(lb.y1, sy0 + strip_h), read_y1 = imin(lb.y1, sy1 + 1);
 		bool read = false;
 		for (int dy = 0; dy < dh; dy++) {
-			int iy = roi_src(dy, dh, roi.y0, rh);
-			if (iy < sy0 || iy >= sy1) continue;
+			float fy = (float)roi.y0 + ((float)dy + 0.5f) * (float)rh / (float)dh - 0.5f;
+			int iy0 = iclamp((int)floorf(fy), roi.y0, roi.y1 - 1);
+			if (iy0 < sy0 || iy0 >= sy1) continue;
 			if (!read) {
-				surface_read_rgba_region(&l->pixels, rect_make(lb.x0 - l->ox, sy0 - l->oy, lb.x1 - l->ox, sy1 - l->oy), strip);
+				surface_read_rgba_region(&l->pixels, rect_make(lb.x0 - l->ox, sy0 - l->oy, lb.x1 - l->ox, read_y1 - l->oy), strip);
 				read = true;
 			}
-			const float *row = strip + (size_t)(iy - sy0) * (size_t)lw * 4;
+			int iy1 = imin(iy0 + 1, read_y1 - 1);
+			float wy = fclamp(fy - (float)iy0, 0.0f, 1.0f);
+			const float *r0 = strip + (size_t)(iy0 - sy0) * (size_t)lw * 4;
+			const float *r1 = strip + (size_t)(iy1 - sy0) * (size_t)lw * 4;
 			for (int dx = 0; dx < dw; dx++) {
-				int ix = roi_src(dx, dw, roi.x0, rw);
-				if (ix < lb.x0 || ix >= lb.x1) continue;
-				const float *px = row + (size_t)(ix - lb.x0) * 4;
-				float a = fclamp(px[3], 0.0f, 1.0f);
+				float fx = (float)roi.x0 + ((float)dx + 0.5f) * (float)rw / (float)dw - 0.5f;
+				int ix0 = iclamp((int)floorf(fx), roi.x0, roi.x1 - 1);
+				if (ix0 < lb.x0 || ix0 >= lb.x1) continue;
+				int ix1 = imin(ix0 + 1, lb.x1 - 1);
+				float wx = fclamp(fx - (float)ix0, 0.0f, 1.0f);
+				const float *p00 = r0 + (size_t)(ix0 - lb.x0) * 4, *p10 = r0 + (size_t)(ix1 - lb.x0) * 4;
+				const float *p01 = r1 + (size_t)(ix0 - lb.x0) * 4, *p11 = r1 + (size_t)(ix1 - lb.x0) * 4;
 				float *o = out_rgb3 + ((size_t)dy * (size_t)dw + (size_t)dx) * 3;
-				for (int k = 0; k < 3; k++) o[k] = fclamp(px[k] * a + (1.0f - a), 0.0f, 1.0f);
+				for (int k = 0; k < 3; k++) {
+					float c00 = p00[k] * fclamp(p00[3], 0.0f, 1.0f) + (1.0f - fclamp(p00[3], 0.0f, 1.0f));
+					float c10 = p10[k] * fclamp(p10[3], 0.0f, 1.0f) + (1.0f - fclamp(p10[3], 0.0f, 1.0f));
+					float c01 = p01[k] * fclamp(p01[3], 0.0f, 1.0f) + (1.0f - fclamp(p01[3], 0.0f, 1.0f));
+					float c11 = p11[k] * fclamp(p11[3], 0.0f, 1.0f) + (1.0f - fclamp(p11[3], 0.0f, 1.0f));
+					o[k] = fclamp((c00 + (c10 - c00) * wx) * (1.0f - wy) + (c01 + (c11 - c01) * wx) * wy, 0.0f, 1.0f);
+				}
 			}
 		}
 	}
@@ -458,20 +471,7 @@ static void ai_logits_to_clean_mask(const float *logits, const float *rgb3, floa
 		}
 		xfree(sm);
 	}
-	memset(out_mask, 0, n * sizeof(float));
-	for (int y = ry0; y < ry1; y++) {
-		int ym = imax(0, y - 1), yp = imin(h - 1, y + 1);
-		for (int x = rx0; x < rx1; x++) {
-			int xm = imax(0, x - 1), xp = imin(w - 1, x + 1);
-			size_t idx = (size_t)y * w + x; uint8_t c = bin[idx]; bool bnd = false;
-			for (int ny = ym; ny <= yp && !bnd; ny++) for (int nx = xm; nx <= xp; nx++) if (bin[(size_t)ny * w + nx] != c) { bnd = true; break; }
-			if (!bnd) { out_mask[idx] = c ? 1.0f : 0.0f; continue; }
-			float gx = 0.5f * (logits[(size_t)y * w + xp] - logits[(size_t)y * w + xm]);
-			float gy = 0.5f * (logits[(size_t)yp * w + x] - logits[(size_t)ym * w + x]);
-			float cov = 0.5f + logits[idx] / fmaxf(hypotf(gx, gy), 0.5f);
-			out_mask[idx] = c ? fclamp(cov, 0.5f, 1.0f) : fclamp(cov, 0.0f, 0.5f);
-		}
-	}
+	ops_ai_refine_edge(rgb3, logits, bin, out_mask, w, h, rx0, ry0, rx1, ry1, 5);
 	xfree(bin);
 }
 
