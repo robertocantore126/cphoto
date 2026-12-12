@@ -34,10 +34,11 @@ static void test_puppet_and_mesh_warp(void) {
 	history_push(&s, "Init");
 
 	PuppetPin pins[2] = {
-		{ 36, 64, 36, 64, 0.0f, 1.0f },
-		{ 92, 64, 112, 64, 0.0f, 1.0f },
+		{ 36, 64, 36, 64, false, 0.0, 0 },
+		{ 92, 64, 112, 64, false, 0.0, 0 },
 	};
-	check(session_puppet_warp(&s, pins, 2, PUPPET_RIGID), "Puppet Warp (Rigid) applies");
+	PuppetWarpParams wp = { pins, 2, PUPPET_NORMAL, PUPPET_DENSITY_NORMAL, 2.0 };
+	check(session_puppet_warp(&s, &wp), "Puppet Warp (ARAP Normal) applies");
 	float px[4];
 	surface_read_rgba(&d->layers[d->active]->pixels, 108, 64, px);
 	check(px[0] > 0.5f && px[3] > 0.5f, "Puppet Warp stretches red square to x=108");

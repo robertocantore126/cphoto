@@ -352,7 +352,7 @@ bool session_tone_hdr_toning(Session *s, const HdrToningParams *p);
 bool session_tone_match_color(Session *s, const MatchColorParams *p);
 bool session_tone_replace_color(Session *s, const ReplaceColorParams *p);
 bool session_tone_equalize(Session *s);
-bool session_puppet_warp(Session *s, const PuppetPin *pins, int npins, PuppetMode mode);
+bool session_puppet_warp(Session *s, const PuppetWarpParams *p);
 bool session_mesh_warp(Session *s, const float cp[16][2]);
 void layer_set_color_tag(Session *s, int idx, uint8_t tag);
 bool session_copy_color_grade(Session *s);

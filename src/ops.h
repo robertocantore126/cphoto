@@ -125,21 +125,55 @@ void style_warp_apply(const StyleWarp *w, double x, double y, double *ox, double
 bool style_warp_invert(const StyleWarp *w, double x, double y, double *sx, double *sy, double uv[3]); /* uv: warm start, NULL ok */
 void style_warp_bounds(const StyleWarp *w, double *x0, double *y0, double *x1, double *y1);
 
-/* ops_puppet.c: Puppet Warp (MLS Rigid/Similarity/Affine) and 4x4 Bezier Mesh Warp. */
+/* ops_puppet*.c: PhotoCraft ARAP Puppet Warp (puppet.rs) and 4x4 Bezier Mesh Warp. */
 typedef enum { PUPPET_RIGID = 0, PUPPET_NORMAL = 1, PUPPET_DISTORT = 2 } PuppetMode;
+typedef enum { PUPPET_DENSITY_FEWER = 0, PUPPET_DENSITY_NORMAL = 1, PUPPET_DENSITY_MORE = 2 } PuppetDensity;
+
 typedef struct {
-	float src_x, src_y;
-	float dst_x, dst_y;
-	float rotation; /* radians */
-	float weight;   /* stiffness multiplier, default 1.0 */
+	double src_x, src_y;
+	double dst_x, dst_y;
+	bool has_rotate;
+	double rotate_deg; /* degrees, fixed local rotation when has_rotate is true */
+	int depth;         /* overlap draw order: higher draws on top */
 } PuppetPin;
 
-void op_puppet_eval(const PuppetPin *pins, int npins, PuppetMode mode, bool inverse,
-	float x, float y, float *ox, float *oy);
-void op_puppet_warp_buf(const float *src, int sw, int sh, float sx0, float sy0,
-	float *dst, int dw, int dh, float dx0, float dy0, float scale,
-	const PuppetPin *pins, int npins, PuppetMode mode);
-Rect op_puppet_warp_layer(Document *d, Layer *l, const PuppetPin *pins, int npins, PuppetMode mode);
+typedef struct {
+	const PuppetPin *pins;
+	int npins;
+	PuppetMode mode;
+	PuppetDensity density;
+	double expansion;  /* -200..200 px, default 2.0 */
+} PuppetWarpParams;
+
+typedef struct {
+	double (*verts)[2];
+	int nverts;
+	int (*tris)[3];
+	int ntris;
+	double spacing;
+} PuppetMesh;
+
+typedef struct PuppetSession PuppetSession;
+
+PuppetMesh op_puppet_build_mesh(const Surface *src, Rect bounds, PuppetDensity density, double expansion);
+void op_puppet_mesh_free(PuppetMesh *m);
+bool op_puppet_warp_surface(const Surface *src, Rect bounds, const PuppetWarpParams *p, InterpMode interp,
+	const Surface *mask, Surface *out_px, Surface *out_mask);
+bool op_puppet_warp_with_mesh(const Surface *src, Rect bounds, const PuppetMesh *mesh,
+	const double (*deformed)[2], InterpMode interp, Surface *out_px);
+bool op_puppet_deform(const Surface *src, Rect bounds, const PuppetWarpParams *p, int iterations,
+	PuppetMesh *out_mesh, double (**out_v)[2], int **out_order, double *out_energies);
+Rect op_puppet_warp_layer(Document *d, Layer *l, const PuppetWarpParams *p, InterpMode interp);
+
+/* Interactive Puppet Warp session: builds mesh once, solves ARAP warm-started on every pin move. */
+PuppetSession *op_puppet_session_new(const Surface *src, Rect bounds, PuppetDensity density, double expansion);
+void op_puppet_session_free(PuppetSession *ps);
+const PuppetMesh *op_puppet_session_mesh(const PuppetSession *ps);
+const double (*op_puppet_session_deformed(const PuppetSession *ps))[2];
+const int *op_puppet_session_order(const PuppetSession *ps);
+bool op_puppet_session_solve(PuppetSession *ps, const PuppetPin *pins, int npins, PuppetMode mode, int iterations);
+void op_puppet_session_preview(const PuppetSession *ps, const float *src, int sw, int sh, double sx0, double sy0,
+	float *dst, int dw, int dh, double dx0, double dy0, double scale);
 
 void op_mesh_warp_preset_grid(WarpKind kind, float bend, float h_dist, float v_dist, Rect box, float cp[16][2]);
 void op_mesh_warp_eval(const float cp[16][2], float u, float v, float *ox, float *oy);

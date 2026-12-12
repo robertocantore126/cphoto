@@ -69,8 +69,8 @@ int m5_content_aware_fill(Session *s) {
 	return inside;
 }
 
-bool session_puppet_warp(Session *s, const PuppetPin *pins, int npins, PuppetMode mode) {
-	if (!s || !s->doc || !pins || npins <= 0) return false;
+bool session_puppet_warp(Session *s, const PuppetWarpParams *p) {
+	if (!s || !s->doc || !p) return false;
 	Document *d = s->doc;
 	int idx = d->active;
 	if (idx < 0 || idx >= d->nlayers) return false;
@@ -82,13 +82,13 @@ bool session_puppet_warp(Session *s, const PuppetPin *pins, int npins, PuppetMod
 		session_auto_raster_settle(s, false);
 		return false;
 	}
-	Rect dirty = op_puppet_warp_layer(d, l, pins, npins, mode);
+	Rect dirty = op_puppet_warp_layer(d, l, p, INTERP_BICUBIC);
 	if (rect_is_empty(dirty)) { session_auto_raster_settle(s, false); return false; }
 	session_invalidate(s, dirty);
 	session_refresh_layer_fx(s, l);
 	history_push(s, "Puppet Warp");
 	session_auto_raster_settle(s, false);
-	snprintf(s->status, sizeof s->status, "Puppet Warp applied (%d pin%s)", npins, npins == 1 ? "" : "s");
+	snprintf(s->status, sizeof s->status, "Puppet Warp applied (%d pin%s)", p->npins, p->npins == 1 ? "" : "s");
 	return true;
 }
 
