@@ -188,7 +188,7 @@ void ui_begin(Ui *u) {
 }
 
 void ui_end(Ui *u) {
-	u->pressed = u->released = u->rpressed = u->dbl = false;
+	u->pressed = u->released = u->rpressed = u->rreleased = u->dbl = false;
 	u->wheel = 0;
 	u->nkeys = 0;
 	u->nchars = 0;

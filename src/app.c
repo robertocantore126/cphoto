@@ -19,7 +19,7 @@
 #define STATUS_H 24
 #define TOOLBAR_W 34
 #define STRIP_W 24
-#define DOCK_W 300
+#define DOCK_W 336
 #define TAB_H 30
 
 static const double ZOOM_STEPS[] = {
@@ -91,10 +91,9 @@ void app_init(App *a, HWND hwnd, float scale) {
 	a->rename_index = -1;
 	a->fx_drag_src = -1;
 	a->move_show_transform = true; /* Rob: the Move tool frames the layer with handles by default */
-	/* Rob (2026-11-15): Color and Layers open, Layers taking the rest of the dock (gui_dock.c);
-	 * Properties, Navigator and History start collapsed to their headers */
+	/* Only Layers starts open by default, filling the dock; other panels open on demand from the rail. */
 	a->show_props = false;
-	a->show_color = true;
+	a->show_color = false;
 	a->show_history = false;
 	a->show_layers = true;
 	a->show_character = false;
@@ -328,6 +327,7 @@ void app_frame(App *a) {
 		gui_opts_overlay(a);
 		app_context_menu_poll(a);
 		ui_draw_popup(u);
+		gui_radial_draw_and_poll(a);
 	}
 	/* Tooltip sits over chrome and under modal dialogs; timer ticks reveal it without busy spinning. */
 	if (modal) u->tip_live = 0;
@@ -529,6 +529,11 @@ void app_command(App *a, const char *raw) {
 	if (app_transform_busy(a) && strncmp(id, "view.", 5) && strncmp(id, "window.", 7) && strncmp(id, "help.", 5)) {
 		if (!strcmp(id, "edit.undo") || !strncmp(id, "file.", 5)) app_transform_wait(a);
 		else { snprintf(s->status, sizeof s->status, "Finishing transform..."); return; }
+	}
+	if (app_puppet_active(a) && strncmp(id, "view.", 5) && strncmp(id, "window.", 7) && strncmp(id, "help.", 5) &&
+		strcmp(id, "edit.puppetWarp") && strcmp(id, "edit.transform.warp")) {
+		if (!strcmp(id, "edit.undo")) { app_puppet_cancel(a); return; }
+		app_puppet_commit(a);
 	}
 	if (app_transform_active(a) && strncmp(id, "view.", 5) && strncmp(id, "window.", 7) && strncmp(id, "help.", 5) &&
 		strcmp(id, "edit.freeTransform") && strncmp(id, "edit.transform.", 15)) {

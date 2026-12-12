@@ -24,6 +24,7 @@ typedef struct {
 
 static bool dialog_open(App *a) { return a->dialog != 0; }
 static bool popup_open(App *a) { return ui_popup_open(&a->ui); }
+static bool radial_open(App *a) { return gui_radial_is_open(a); }
 static bool menu_open(App *a) { (void)a; return gui_menu_open(); }
 static bool flyout_open(App *a) { (void)a; return gui_tools_flyout_open(); }
 static bool flyout_at(App *a, int x, int y) { (void)a; return gui_tools_flyout_at(x, y); }
@@ -39,6 +40,7 @@ static const Overlay OVERLAYS[] = {
 	{ "blurPins", blur_pins_open,       blur_pins_at,        true },
 	{ "dialog",  dialog_open,           NULL,                true },
 	{ "popup",   popup_open,            NULL,                true },  /* dropdowns, context menus */
+	{ "radial",  radial_open,           NULL,                true },  /* GTA-style radial wheel */
 	{ "menu",    menu_open,             NULL,                true },  /* the menu bar's menus */
 	{ "popover", gui_opts_popover_open, gui_opts_popover_at, true },  /* options bar: brush, gradient */
 	{ "flyout",  flyout_open,           flyout_at,           true },  /* toolbox long-press list */
@@ -81,7 +83,7 @@ const char *app_gesture_name(CanvasGesture g) {
 
 /* Derived from each mode's own state, never stored: there is no copy to fall out of step. */
 EditMode app_edit_mode(App *a) {
-	if (app_transform_active(a)) return EDIT_TRANSFORM;
+	if (app_transform_active(a) || app_puppet_active(a)) return EDIT_TRANSFORM;
 	if (app_crop_pending(a) || app_persp_crop_pending(a)) return EDIT_CROP;
 	if (app_type_editing()) return EDIT_TYPE;
 	return EDIT_NONE;
@@ -98,6 +100,7 @@ const char *app_edit_mode_name(EditMode m) {
 void app_edit_sync(App *a) {
 	if (a->s.doc) {
 		app_transform_sync(a);
+		app_puppet_sync(a);
 		app_crop_sync(a);
 		app_persp_crop_sync(a);
 	}

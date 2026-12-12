@@ -119,6 +119,9 @@ void session_init(Session *s, Services sv) {
 	s->dodge_exposure = 0.5f;
 	s->dodge_protect = true;
 	s->quick_size = 24.0f;
+	s->mag_width = 12.0f;
+	s->mag_contrast = 10.0f;
+	s->mag_frequency = 57.0f;
 	s->sponge_vibrance = true;
 	s->focus_strength = 0.5f;
 	s->focus_protect = true;
@@ -422,7 +425,7 @@ void session_invalidate(Session *s, Rect r) {
 
 void session_set_tool(Session *s, Tool t) {
 	if (s->dragging) tool_cancel(s);
-	if (s->poly_active && t != TOOL_POLY_LASSO && t != TOOL_MAG_LASSO) { s->poly_active = false; s->nlasso = 0; }
+	if (s->poly_active && t != TOOL_POLY_LASSO && t != TOOL_MAG_LASSO) { s->poly_active = false; s->nlasso = 0; s->nmag_preview = 0; }
 	s->tool = t;
 	if (t == TOOL_OBJECT_SELECT) engine_ai_prewarm();
 }
@@ -572,31 +575,16 @@ static bool can_edit_pixels_ex(Session *s, const char *tool, bool new_layer_ok) 
 static void lasso_snap(const Session *s, double x, double y, double *ox, double *oy) {
 	*ox = x; *oy = y;
 	if (!s || !s->doc) return;
-	const Document *d = s->doc;
-	const Layer *l = doc_active((Document *)d);
-	int cx = (int)floor(x), cy = (int)floor(y);
-	Rect r = rect_isect(rect_make(cx - 9, cy - 9, cx + 10, cy + 10), doc_bounds(d));
-	int w = rect_w(r), h = rect_h(r);
-	if (w < 3 || h < 3) return;
-	uint8_t *px = xmalloc((size_t)w * h * 4);
-	op_read_source_region_u8(d, l, r, !l, px);
-	float best = 0.05f;
-	for (int py = 1; py < h - 1; py++) {
-		for (int px_i = 1; px_i < w - 1; px_i++) {
-			float lum[9];
-			for (int dy = -1; dy <= 1; dy++)
-				for (int dx = -1; dx <= 1; dx++) {
-					const uint8_t *p = px + ((size_t)(py + dy) * w + (px_i + dx)) * 4;
-					lum[(dy + 1) * 3 + (dx + 1)] = (0.299f * p[0] + 0.587f * p[1] + 0.114f * p[2]) * (1.0f / 255.0f);
-				}
-			float gx = -lum[0] + lum[2] - 2.0f * lum[3] + 2.0f * lum[5] - lum[6] + lum[8];
-			float gy = -lum[0] - 2.0f * lum[1] - lum[2] + lum[6] + 2.0f * lum[7] + lum[8];
-			float dist = hypotf((float)(r.x0 + px_i) - (float)x, (float)(r.y0 + py) - (float)y);
-			float score = sqrtf(gx * gx + gy * gy) - dist * 0.02f;
-			if (score > best) { best = score; *ox = (double)(r.x0 + px_i) + 0.5; *oy = (double)(r.y0 + py) + 0.5; }
-		}
-	}
-	xfree(px);
+	op_mag_lasso_snap(s->doc, doc_active((Document *)s->doc), x, y,
+		s->mag_width > 0 ? s->mag_width : 12.0f, s->mag_contrast > 0 ? s->mag_contrast : 10.0f, ox, oy);
+}
+
+bool session_lasso_pop_point(Session *s) {
+	if (!s || !s->poly_active || s->nlasso <= 2) return false;
+	s->nlasso--;
+	s->nmag_preview = 0;
+	s->sel_changed = true;
+	return true;
 }
 
 static void lasso_add(Session *s, double x, double y) {
@@ -910,11 +898,18 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 		if (s->tool == TOOL_MAG_LASSO && s->nlasso >= 2) {
 			double sx, sy;
 			lasso_snap(s, x, y, &sx, &sy);
-			double dx = sx - s->lasso[2 * (s->nlasso - 2)], dy = sy - s->lasso[2 * (s->nlasso - 2) + 1];
-			if (dx * dx + dy * dy >= 100.0) {
-				s->lasso[2 * (s->nlasso - 1)] = (float)sx;
-				s->lasso[2 * (s->nlasso - 1) + 1] = (float)sy;
+			double ax = s->lasso[2 * (s->nlasso - 2)], ay = s->lasso[2 * (s->nlasso - 2) + 1];
+			double dist = hypot(sx - ax, sy - ay);
+			double step_d = fmax(6.0, 48.0 - 0.42 * fclamp(s->mag_frequency, 1.0f, 100.0f));
+			if (!s->mag_preview) s->mag_preview = xmalloc(sizeof(float) * 2 * 64);
+			s->nmag_preview = op_mag_lasso_trace(s->doc, doc_active(s->doc), ax, ay, sx, sy,
+				s->mag_width, s->mag_contrast, s->mag_preview, 48);
+			if (dist >= step_d && s->nmag_preview > 0) {
+				s->nlasso--;
+				for (int k = 0; k < s->nmag_preview; k++)
+					lasso_add(s, s->mag_preview[k * 2], s->mag_preview[k * 2 + 1]);
 				lasso_add(s, sx, sy);
+				s->nmag_preview = 0;
 			} else {
 				s->lasso[2 * (s->nlasso - 1)] = (float)sx;
 				s->lasso[2 * (s->nlasso - 1) + 1] = (float)sy;

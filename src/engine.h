@@ -106,6 +106,11 @@ typedef struct Session {
 	double last_paint_x, last_paint_y;
 	float *lasso;           /* xy pairs */
 	int nlasso, caplasso;
+	float *mag_preview;     /* live Livewire curve from last anchor to cursor (xy pairs) */
+	int nmag_preview;
+	float mag_width;        /* Magnetic Lasso edge detection radius (px) */
+	float mag_contrast;     /* Magnetic Lasso edge contrast sensitivity (1..100%) */
+	float mag_frequency;    /* Magnetic Lasso auto-fastening rate (1..100) */
 	bool poly_active;       /* polygonal lasso: points placed, waiting for close */
 	Rect damage;            /* union since the UI last looked; for overlay redraws */
 	bool sel_changed;
@@ -120,6 +125,7 @@ typedef struct Session {
 	int clip_x, clip_y;     /* document position of that copy, for Paste in Place */
 	Fx clip_layer_fx;       /* layer effects captured on Copy/Cut for Paste */
 	bool has_clip_layer_fx;
+	ColorGrade color_grade; /* Copy Color Grade / Match Palette clipboard (works across documents) */
 
 	/* M1 everyday tools + edit/select commands */
 	WandOptions wand;
@@ -215,6 +221,7 @@ void session_invalidate(Session *s, Rect r);
 void session_invalidate_layer(Session *s, const Layer *l);   /* every composite tile the layer can affect */
 void session_invalidate_diff(Session *s, const Document *a, const Document *b); /* where two snapshots differ */
 void session_set_tool(Session *s, Tool t);
+bool session_lasso_pop_point(Session *s);
 BrushSettings *session_brush(Session *s);   /* settings of the current painting tool, or NULL */
 
 /* Pointer input in document coordinates. mods: bit0 shift, bit1 ctrl, bit2 alt. */
@@ -345,6 +352,12 @@ bool session_tone_hdr_toning(Session *s, const HdrToningParams *p);
 bool session_tone_match_color(Session *s, const MatchColorParams *p);
 bool session_tone_replace_color(Session *s, const ReplaceColorParams *p);
 bool session_tone_equalize(Session *s);
+bool session_puppet_warp(Session *s, const PuppetPin *pins, int npins, PuppetMode mode);
+bool session_mesh_warp(Session *s, const float cp[16][2]);
+void layer_set_color_tag(Session *s, int idx, uint8_t tag);
+bool session_copy_color_grade(Session *s);
+bool session_apply_color_grade(Session *s, const ColorGrade *grade, ColorMatchMode mode,
+	float luminance, float intensity, float fade, float palette_smooth, bool neutralize);
 
 /* Layer effects (engine_fx.c): edited live and rebuilt when the layer's shape or style changes. */
 void session_refresh_layer_fx(Session *s, Layer *l);

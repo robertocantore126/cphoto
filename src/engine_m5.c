@@ -68,3 +68,112 @@ int m5_content_aware_fill(Session *s) {
 		: "Content-Aware Fill: %d pixels filled by a membrane (nothing to copy from)", inside);
 	return inside;
 }
+
+bool session_puppet_warp(Session *s, const PuppetPin *pins, int npins, PuppetMode mode) {
+	if (!s || !s->doc || !pins || npins <= 0) return false;
+	Document *d = s->doc;
+	int idx = d->active;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	session_auto_rasterize(s);
+	if (!doc_layer_can(d, idx, LOCK_ACT_PAINT, false)) { session_auto_raster_settle(s, false); return false; }
+	Layer *l = doc_layer_mut(d, idx);
+	if (l->kind != LAYER_RASTER) {
+		snprintf(s->status, sizeof s->status, "Puppet Warp: rasterize the layer first");
+		session_auto_raster_settle(s, false);
+		return false;
+	}
+	Rect dirty = op_puppet_warp_layer(d, l, pins, npins, mode);
+	if (rect_is_empty(dirty)) { session_auto_raster_settle(s, false); return false; }
+	session_invalidate(s, dirty);
+	session_refresh_layer_fx(s, l);
+	history_push(s, "Puppet Warp");
+	session_auto_raster_settle(s, false);
+	snprintf(s->status, sizeof s->status, "Puppet Warp applied (%d pin%s)", npins, npins == 1 ? "" : "s");
+	return true;
+}
+
+bool session_mesh_warp(Session *s, const float cp[16][2]) {
+	if (!s || !s->doc || !cp) return false;
+	Document *d = s->doc;
+	int idx = d->active;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	session_auto_rasterize(s);
+	if (!doc_layer_can(d, idx, LOCK_ACT_PAINT, false)) { session_auto_raster_settle(s, false); return false; }
+	Layer *l = doc_layer_mut(d, idx);
+	if (l->kind != LAYER_RASTER) {
+		snprintf(s->status, sizeof s->status, "Warp: rasterize the layer first");
+		session_auto_raster_settle(s, false);
+		return false;
+	}
+	Rect dirty = op_mesh_warp_layer(d, l, cp);
+	if (rect_is_empty(dirty)) { session_auto_raster_settle(s, false); return false; }
+	session_invalidate(s, dirty);
+	session_refresh_layer_fx(s, l);
+	history_push(s, "Warp");
+	session_auto_raster_settle(s, false);
+	snprintf(s->status, sizeof s->status, "Mesh Warp applied");
+	return true;
+}
+
+void layer_set_color_tag(Session *s, int idx, uint8_t tag) {
+	if (!s || !s->doc || tag >= LCOLOR_COUNT) return;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) idx = d->active;
+	if (idx < 0 || idx >= d->nlayers) return;
+	bool changed = false;
+	if (layer_is_selected(d, idx) && layer_selected_count(d) > 1) {
+		for (int i = 0; i < d->nlayers; i++) {
+			if (layer_is_selected(d, i) && d->layers[i]->color_tag != tag) {
+				doc_layer_mut(d, i)->color_tag = tag;
+				changed = true;
+			}
+		}
+	} else if (d->layers[idx]->color_tag != tag) {
+		doc_layer_mut(d, idx)->color_tag = tag;
+		changed = true;
+	}
+	if (changed) history_push(s, "Set Layer Color");
+}
+
+bool session_copy_color_grade(Session *s) {
+	if (!s || !s->doc) return false;
+	const Document *d = s->doc;
+	const Layer *l = doc_active((Document *)d);
+	if (!l || l->kind != LAYER_RASTER) {
+		snprintf(s->status, sizeof s->status, "Copy Color Grade: select a raster layer");
+		return false;
+	}
+	if (!op_color_grade_extract_layer(d, l, true, &s->color_grade)) {
+		snprintf(s->status, sizeof s->status, "Copy Color Grade: layer has no opaque pixels");
+		return false;
+	}
+	snprintf(s->status, sizeof s->status, "Copied color grade & %d-color palette from '%s'",
+		s->color_grade.npalette, s->color_grade.source_name);
+	return true;
+}
+
+bool session_apply_color_grade(Session *s, const ColorGrade *grade, ColorMatchMode mode,
+	float luminance, float intensity, float fade, float palette_smooth, bool neutralize) {
+	if (!s || !s->doc || !grade || !grade->valid) return false;
+	Document *d = s->doc;
+	int idx = d->active;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	session_auto_rasterize(s);
+	if (!doc_layer_can(d, idx, LOCK_ACT_PAINT, false)) { session_auto_raster_settle(s, false); return false; }
+	Layer *l = doc_layer_mut(d, idx);
+	if (l->kind != LAYER_RASTER) {
+		snprintf(s->status, sizeof s->status, "Match Color: rasterize the layer first");
+		session_auto_raster_settle(s, false);
+		return false;
+	}
+	Rect dirty = op_color_grade_apply(d, l, grade, mode, luminance, intensity, fade, palette_smooth, neutralize);
+	if (rect_is_empty(dirty)) { session_auto_raster_settle(s, false); return false; }
+	session_invalidate(s, dirty);
+	session_refresh_layer_fx(s, l);
+	const char *hname = mode == COLOR_MATCH_PALETTE ? "Match Palette"
+		: (mode == COLOR_MATCH_HISTOGRAM ? "Histogram Match" : "Match Color");
+	history_push(s, hname);
+	session_auto_raster_settle(s, false);
+	snprintf(s->status, sizeof s->status, "%s applied from '%s'", hname, grade->source_name);
+	return true;
+}

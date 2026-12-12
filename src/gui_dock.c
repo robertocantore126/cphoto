@@ -183,38 +183,25 @@ void gui_dock(App *a, Rect strip, Rect dock) {
 	fill_rect(&u->fb, dock, u->t.dock);
 	int y = dock.y0, gap = S(u, 2);
 	for (int g = 0; g < G_COUNT; g++) {
-		bool open = *group_flag(a, g);
-		int h = open ? group_height(a, g, y, dock.y1) : S(u, 26);
-		if (open && g == G_LAYERS) { /* Layers takes what the groups under it leave, as Photoshop's does */
+		if (!*group_flag(a, g)) continue; /* closed groups stay tucked in the rail so Layers gets full height */
+		int h = group_height(a, g, y, dock.y1);
+		if (g == G_LAYERS) { /* Layers takes what the open groups under it leave */
 			int below = 0;
-			for (int k = g + 1; k < G_COUNT; k++) below += (*group_flag(a, k) ? imax(S(u, 60), g_h[k]) : S(u, 26)) + gap;
+			for (int k = g + 1; k < G_COUNT; k++) if (*group_flag(a, k)) below += imax(S(u, 60), g_h[k]) + gap;
 			h = imax(h, dock.y1 - y - below);
 		}
 		if (y + h > dock.y1) h = dock.y1 - y;
 		if (h <= 0) break;
-		if (open) group_resize_edge(a, g, dock.x0, dock.x1, y, h);
+		group_resize_edge(a, g, dock.x0, dock.x1, y, h);
 		Rect r = rect_make(dock.x0, y, dock.x1, y + h);
-		if (open) {
-			fill_rect(&u->fb, r, u->t.card);
-			Rect body = draw_header(a, r, g);
-			if (rect_h(body) > S(u, 4)) {
-				fb_set_clip(&u->fb, body);
-				draw_body(a, group_tab(a, g), body);
-				fb_reset_clip(&u->fb);
-			}
-			stroke_rrect(&u->fb, r, 0, 1, u->t.card_border);
-		} else {
-			bool hov = ui_hover(u, r);
-			fill_rect(&u->fb, r, hov ? u->t.hover : u->t.tab_strip);
-			const char *ic = TABS[group_tab(a, g)].icon;
-			if (ic) ui_icon(u, ic, r.x0 + S(u, 15), (r.y0 + r.y1) / 2, S(u, 13), u->t.icon);
-			draw_text(&u->fb, rect_make(r.x0 + S(u, 28), r.y0, r.x1 - S(u, 36), r.y1), TABS[group_tab(a, g)].label,
-				FONT_MEDIUM, hov ? u->t.text : u->t.text_dim, ALIGN_LEFT);
-			ui_icon(u, "chevron-right", r.x1 - S(u, 17), (r.y0 + r.y1) / 2, S(u, 13), u->t.text_dim);
-			if (hov) ui_tip(u, true, uid("dockgroup", g), r, TABS[group_tab(a, g)].label);
-			if (ui_clicked(u, uid("dockhdr", g), r)) *group_flag(a, g) = true;
-			stroke_rrect(&u->fb, r, 0, 1, u->t.card_border);
+		fill_rect(&u->fb, r, u->t.card);
+		Rect body = draw_header(a, r, g);
+		if (rect_h(body) > S(u, 4)) {
+			fb_set_clip(&u->fb, body);
+			draw_body(a, group_tab(a, g), body);
+			fb_reset_clip(&u->fb);
 		}
+		stroke_rrect(&u->fb, r, 0, 1, u->t.card_border);
 		y += h + gap;
 	}
 }

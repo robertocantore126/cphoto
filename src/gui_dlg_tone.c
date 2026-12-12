@@ -14,6 +14,11 @@ static struct {
 	ShadowsHighlightsParams sh;
 	HdrToningParams hdr;
 	MatchColorParams mc;
+	int mc_mode;           /* ColorMatchMode */
+	float mc_smooth;       /* Palette smoothness (10..100) */
+	bool mc_use_copied;    /* true: use Session.color_grade clipboard */
+	ColorGrade mc_preview; /* extracted palette preview for the selected source layer */
+	int mc_preview_src;
 	ReplaceColorParams rc;
 	bool init;
 } g_t;
@@ -26,6 +31,9 @@ static void ensure_init(const App *a) {
 	g_t.sh = op_shadows_highlights_default();
 	g_t.hdr = op_hdr_toning_default();
 	g_t.mc = op_match_color_default();
+	g_t.mc_mode = COLOR_MATCH_LAB_STATS;
+	g_t.mc_smooth = 35.0f;
+	g_t.mc_preview_src = -2;
 	g_t.rc = op_replace_color_default();
 	if (a) memcpy(g_t.rc.color, a->s.fg, 3 * sizeof(float));
 }
@@ -47,8 +55,11 @@ bool app_pick_lut_file(App *a, char *out, size_t cap) {
 void app_open_tone_dialog(App *a, int dlg) {
 	ensure_init(a);
 	if (dlg == DLG_TONE_REPLACE && a) memcpy(g_t.rc.color, a->s.fg, 3 * sizeof(float));
-	if (dlg == DLG_TONE_MATCH && a && a->s.doc && g_t.mc.source_layer >= a->s.doc->nlayers)
-		g_t.mc.source_layer = -1;
+	if (dlg == DLG_TONE_MATCH && a && a->s.doc) {
+		if (g_t.mc.source_layer >= a->s.doc->nlayers) g_t.mc.source_layer = -1;
+		g_t.mc_use_copied = a->s.color_grade.valid;
+		g_t.mc_preview_src = -2;
+	}
 	a->dialog = dlg;
 	a->dlg_readonly = false;
 	a->dlg_variant = NULL;
@@ -130,38 +141,83 @@ static void draw_hdr_dlg(App *a) {
 
 static void draw_match_dlg(App *a) {
 	Ui *u = &a->ui;
-	int w = S(u, 420), h = S(u, 290), y = 0;
-	Rect c = gui_dialog_begin(a, "Match Color", w, h, &y);
-	num_row(a, c, &y, "Luminance:", "mc.lum", &g_t.mc.luminance, 1, 200, 1, "%", 0);
-	num_row(a, c, &y, "Color Intensity:", "mc.int", &g_t.mc.intensity, 1, 200, 1, "%", 0);
-	num_row(a, c, &y, "Fade:", "mc.fade", &g_t.mc.fade, 0, 100, 1, "%", 0);
-	Rect nr = gui_dialog_row(a, c, &y, S(u, 26));
-	ui_checkbox(u, uid("mc.neu", 0), nr, "Neutralize", &g_t.mc.neutralize);
-	Rect sr = gui_dialog_field(a, c, &y, "Source Layer:", S(u, 150));
-	const char *opts[16];
-	opts[0] = "None (Current)";
-	int nopt = 1, sel = 0;
+	int w = S(u, 450), h = S(u, 388), y = 0;
+	Rect c = gui_dialog_begin(a, "Match Color / Match Palette", w, h, &y);
+	static const char *modes[] = { "Color Transfer (Lab)", "Match Palette", "Histogram Match (CDF)" };
+	Rect mr = gui_dialog_field(a, c, &y, "Mode:", S(u, 190));
+	ui_dropdown(u, uid("mc.mode", 0), mr, modes, 3, &g_t.mc_mode, NULL);
+	Rect sr = gui_dialog_field(a, c, &y, "Source:", S(u, 190));
+	const char *opts[18];
+	int src_ids[18];
+	int nopt = 0, sel = 0;
+	if (a->s.color_grade.valid) {
+		opts[nopt] = "Copied Color Grade";
+		src_ids[nopt] = -2;
+		if (g_t.mc_use_copied) sel = nopt;
+		nopt++;
+	}
+	opts[nopt] = "Current Layer";
+	src_ids[nopt] = -1;
+	if (!g_t.mc_use_copied && g_t.mc.source_layer < 0) sel = nopt;
+	nopt++;
 	const Document *d = a->s.doc;
 	if (d) {
-		for (int i = 0; i < d->nlayers && nopt < 16; i++) {
+		for (int i = 0; i < d->nlayers && nopt < 18; i++) {
 			if (d->layers[i]->kind != LAYER_RASTER) continue;
 			opts[nopt] = d->layers[i]->name;
-			if (g_t.mc.source_layer == i) sel = nopt;
+			src_ids[nopt] = i;
+			if (!g_t.mc_use_copied && g_t.mc.source_layer == i) sel = nopt;
 			nopt++;
 		}
 	}
 	if (ui_dropdown(u, uid("mc.src", 0), sr, opts, nopt, &sel, NULL)) {
-		if (sel == 0) g_t.mc.source_layer = -1;
-		else if (d) {
-			int cur = 0;
-			for (int i = 0; i < d->nlayers; i++)
-				if (d->layers[i]->kind == LAYER_RASTER && ++cur == sel) { g_t.mc.source_layer = i; break; }
+		if (src_ids[sel] == -2) { g_t.mc_use_copied = true; }
+		else { g_t.mc_use_copied = false; g_t.mc.source_layer = src_ids[sel]; }
+		g_t.mc_preview_src = -99;
+	}
+	/* Palette swatch preview strip + Copy Current button */
+	const ColorGrade *cg = g_t.mc_use_copied && a->s.color_grade.valid ? &a->s.color_grade : NULL;
+	if (!cg && d) {
+		int li = g_t.mc.source_layer >= 0 && g_t.mc.source_layer < d->nlayers ? g_t.mc.source_layer : d->active;
+		if (li != g_t.mc_preview_src && li >= 0 && li < d->nlayers) {
+			op_color_grade_extract_layer(d, d->layers[li], false, &g_t.mc_preview);
+			g_t.mc_preview_src = li;
 		}
+		if (g_t.mc_preview.valid) cg = &g_t.mc_preview;
+	}
+	Rect pr = gui_dialog_row(a, c, &y, S(u, 30));
+	int sw_w = rect_w(pr) - S(u, 114);
+	if (cg && cg->npalette > 0 && sw_w > 20) {
+		int cell = imax(8, sw_w / cg->npalette);
+		for (int k = 0; k < cg->npalette; k++) {
+			Rect sc = rect_xywh(pr.x0 + k * cell, pr.y0 + S(u, 3), cell - 1, S(u, 22));
+			fill_rect(&u->fb, sc, color_f(cg->palette_rgb[k]));
+		}
+		stroke_rrect(&u->fb, rect_xywh(pr.x0, pr.y0 + S(u, 3), cell * cg->npalette, S(u, 22)), 0, 1, u->t.field_border);
+	}
+	if (ui_text_button(u, uid("mc.copy", 0), rect_xywh(pr.x1 - S(u, 108), pr.y0 + S(u, 1), S(u, 108), S(u, 26)), "Copy Current", false, d != NULL)) {
+		if (session_copy_color_grade(&a->s)) { g_t.mc_use_copied = true; g_t.mc_preview_src = -99; }
+	}
+	num_row(a, c, &y, "Luminance:", "mc.lum", &g_t.mc.luminance, 0, 200, 1, "%", 0);
+	num_row(a, c, &y, "Color Intensity:", "mc.int", &g_t.mc.intensity, 0, 200, 1, "%", 0);
+	num_row(a, c, &y, "Fade:", "mc.fade", &g_t.mc.fade, 0, 100, 1, "%", 0);
+	if (g_t.mc_mode == COLOR_MATCH_PALETTE)
+		num_row(a, c, &y, "Smoothness:", "mc.sm", &g_t.mc_smooth, 10, 100, 1, "%", 0);
+	else {
+		Rect nr = gui_dialog_row(a, c, &y, S(u, 26));
+		ui_checkbox(u, uid("mc.neu", 0), nr, "Neutralize", &g_t.mc.neutralize);
 	}
 	int res = gui_dialog_buttons(a, c, uid("mc.btn", 0));
-	if (res == 2) g_t.mc = op_match_color_default();
+	if (res == 2) { g_t.mc = op_match_color_default(); g_t.mc_mode = COLOR_MATCH_LAB_STATS; g_t.mc_smooth = 35.0f; }
 	else if (res < 0) a->dialog = DLG_NONE;
-	else if (res > 0) { session_tone_match_color(&a->s, &g_t.mc); a->dialog = DLG_NONE; }
+	else if (res > 0) {
+		if (cg && cg->valid)
+			session_apply_color_grade(&a->s, cg, (ColorMatchMode)g_t.mc_mode,
+				g_t.mc.luminance, g_t.mc.intensity, g_t.mc.fade, g_t.mc_smooth, g_t.mc.neutralize);
+		else
+			session_tone_match_color(&a->s, &g_t.mc);
+		a->dialog = DLG_NONE;
+	}
 }
 
 static void draw_replace_dlg(App *a) {

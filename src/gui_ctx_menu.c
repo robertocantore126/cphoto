@@ -50,6 +50,11 @@ static void add_canvas_tools(App *a) {
 }
 
 void app_layer_context_menu(App *a, int layer_idx) {
+	if (!a) return;
+	gui_radial_open_layer(a, a->ui.mx, a->ui.my, layer_idx);
+}
+
+void app_layer_context_menu_classic(App *a, int layer_idx) {
 	if (!a || !a->s.doc) return;
 	Document *d = a->s.doc;
 	if (layer_idx < 0 || layer_idx >= d->nlayers) return;
@@ -59,6 +64,14 @@ void app_layer_context_menu(App *a, int layer_idx) {
 	g_ctx_n = 0;
 	ui_open_popup(u, POPUP_MENU, uid("ctx.menu", 0), rect_xywh(u->mx, u->my, 1, 1));
 	add_cmd_item(a, "Blending Options...", "layer.style.blending", app_fx_can_style(&a->s), false, false);
+	add_cmd_item(a, "Color: None", "layer.color.none", true, true, l->color_tag == LCOLOR_NONE);
+	add_cmd_item(a, "Color: Red", "layer.color.red", true, false, l->color_tag == LCOLOR_RED);
+	add_cmd_item(a, "Color: Orange", "layer.color.orange", true, false, l->color_tag == LCOLOR_ORANGE);
+	add_cmd_item(a, "Color: Yellow", "layer.color.yellow", true, false, l->color_tag == LCOLOR_YELLOW);
+	add_cmd_item(a, "Color: Green", "layer.color.green", true, false, l->color_tag == LCOLOR_GREEN);
+	add_cmd_item(a, "Color: Blue", "layer.color.blue", true, false, l->color_tag == LCOLOR_BLUE);
+	add_cmd_item(a, "Color: Violet", "layer.color.violet", true, false, l->color_tag == LCOLOR_VIOLET);
+	add_cmd_item(a, "Color: Gray", "layer.color.gray", true, false, l->color_tag == LCOLOR_GRAY);
 	add_cmd_item(a, "Duplicate Layer", "layer.duplicate", cmd_enabled(&a->s, "layer.duplicate"), true, false);
 	add_cmd_item(a, "Delete Layer", "layer.delete", cmd_enabled(&a->s, "layer.delete"), false, false);
 	add_cmd_item(a, "Group Layers", "layer.groupLayers", cmd_enabled(&a->s, "layer.groupLayers"), true, false);
@@ -126,6 +139,10 @@ static void open_move_menu(App *a, int sx, int sy) {
 }
 
 void app_canvas_context_menu(App *a, int sx, int sy) {
+	gui_radial_open_canvas(a, sx, sy);
+}
+
+void app_canvas_context_menu_classic(App *a, int sx, int sy) {
 	if (!a || !a->s.doc) return;
 	Ui *u = &a->ui;
 	Tool t = a->s.tool;

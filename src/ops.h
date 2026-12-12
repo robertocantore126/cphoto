@@ -125,6 +125,34 @@ void style_warp_apply(const StyleWarp *w, double x, double y, double *ox, double
 bool style_warp_invert(const StyleWarp *w, double x, double y, double *sx, double *sy, double uv[3]); /* uv: warm start, NULL ok */
 void style_warp_bounds(const StyleWarp *w, double *x0, double *y0, double *x1, double *y1);
 
+/* ops_puppet.c: Puppet Warp (MLS Rigid/Similarity/Affine) and 4x4 Bezier Mesh Warp. */
+typedef enum { PUPPET_RIGID = 0, PUPPET_NORMAL = 1, PUPPET_DISTORT = 2 } PuppetMode;
+typedef struct {
+	float src_x, src_y;
+	float dst_x, dst_y;
+	float rotation; /* radians */
+	float weight;   /* stiffness multiplier, default 1.0 */
+} PuppetPin;
+
+void op_puppet_eval(const PuppetPin *pins, int npins, PuppetMode mode, bool inverse,
+	float x, float y, float *ox, float *oy);
+void op_puppet_warp_buf(const float *src, int sw, int sh, float sx0, float sy0,
+	float *dst, int dw, int dh, float dx0, float dy0, float scale,
+	const PuppetPin *pins, int npins, PuppetMode mode);
+Rect op_puppet_warp_layer(Document *d, Layer *l, const PuppetPin *pins, int npins, PuppetMode mode);
+
+void op_mesh_warp_preset_grid(WarpKind kind, float bend, float h_dist, float v_dist, Rect box, float cp[16][2]);
+void op_mesh_warp_eval(const float cp[16][2], float u, float v, float *ox, float *oy);
+void op_mesh_warp_buf(const float *src, int sw, int sh, float sx0, float sy0,
+	float *dst, int dw, int dh, float dx0, float dy0, float scale, const float cp[16][2]);
+Rect op_mesh_warp_layer(Document *d, Layer *l, const float cp[16][2]);
+
+/* ops_mag_lasso.c: Magnetic Lasso multi-channel edge snapping and Livewire shortest-path trace. */
+void op_mag_lasso_snap(const Document *d, const Layer *l, double x, double y,
+	float width, float contrast, double *ox, double *oy);
+int op_mag_lasso_trace(const Document *d, const Layer *l, double x0, double y0, double x1, double y1,
+	float width, float contrast, float *out_xy, int max_pts);
+
 /* dst must be uninitialised or freed. clip == NULL skips clipping. */
 void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp);
 void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip);
@@ -231,6 +259,24 @@ Rect op_hdr_toning(Document *d, const HdrToningParams *p);
 Rect op_match_color(Document *d, Layer *l, const MatchColorParams *p);
 Rect op_replace_color(Document *d, Layer *l, const ReplaceColorParams *p);
 Rect op_equalize(Document *d, Layer *l);
+
+/* ops_color_grade.c: Copy Color Grade, Lab transfer, Match Palette, and Lab CDF Histogram Match. */
+#define COLOR_GRADE_PALETTE_MAX 12
+typedef enum { COLOR_MATCH_LAB_STATS = 0, COLOR_MATCH_PALETTE = 1, COLOR_MATCH_HISTOGRAM = 2 } ColorMatchMode;
+typedef struct {
+	bool valid;
+	char source_name[96];
+	double mean[3], std[3];
+	float cdf[3][256];
+	float palette_lab[COLOR_GRADE_PALETTE_MAX][3];
+	float palette_rgb[COLOR_GRADE_PALETTE_MAX][3];
+	int npalette;
+} ColorGrade;
+
+bool op_color_grade_extract_buf(const float *rgba, const float *mask, size_t n, const char *name, ColorGrade *out);
+bool op_color_grade_extract_layer(const Document *d, const Layer *l, bool use_selection, ColorGrade *out);
+Rect op_color_grade_apply(Document *d, Layer *l, const ColorGrade *grade, ColorMatchMode mode,
+	float luminance, float intensity, float fade, float palette_smooth, bool neutralize);
 
 typedef struct {
 	float tolerance;

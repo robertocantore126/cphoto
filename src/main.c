@@ -375,6 +375,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		u->mods = key_mods();
 		SetCapture(hwnd);
 		int button = msg == WM_MBUTTONDOWN ? 1 : msg == WM_RBUTTONDOWN ? 2 : 0;
+		if (button == 2) u->rdown = true;
 		if (msg == WM_LBUTTONDBLCLK && a->s.poly_active && app_canvas_wants(a, x, y)) {
 			tool_double_click(&a->s, x, y);
 			paint_now(hwnd);
@@ -410,6 +411,9 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		} else if (msg == WM_LBUTTONUP) {
 			u->down = false;
 			u->released = true;
+		} else if (msg == WM_RBUTTONUP) {
+			u->rdown = false;
+			u->rreleased = true;
 		}
 		update_ants_timer();
 		paint_now(hwnd);

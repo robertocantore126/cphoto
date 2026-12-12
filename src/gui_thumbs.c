@@ -56,28 +56,54 @@ static void build_pixels(const Document *d, const Layer *l, Thumb *t) {
 	double sc = fmin((double)t->rw / d->w, (double)t->rh / d->h);
 	t->tw = imax(1, (int)(d->w * sc));
 	t->th = imax(1, (int)(d->h * sc));
-	for (int y = 0; y < t->th; y++)
+	double inv_sc = 1.0 / sc;
+	int ss = inv_sc >= 3.0 ? 3 : (inv_sc >= 1.5 ? 2 : 1);
+	float inv_n = 1.0f / (float)(ss * ss);
+	for (int y = 0; y < t->th; y++) {
 		for (int x = 0; x < t->tw; x++) {
-			int dx = (int)((x + 0.5) / sc), dy = (int)((y + 0.5) / sc);
-			float px[4];
-			surface_read_rgba(&l->pixels, imin(dx, d->w - 1) - l->ox, imin(dy, d->h - 1) - l->oy, px);
-			int chk = ((x / 4 + y / 4) & 1) ? 204 : 255;
-			int out[3];
-			for (int k = 0; k < 3; k++) out[k] = (int)((fclamp(px[k], 0, 1) * px[3] + (1 - px[3]) * chk / 255.0f) * 255 + 0.5f);
-			t->px[(size_t)y * t->tw + x] = rgb(out[0], out[1], out[2]);
+			float ar = 0, ag = 0, ab = 0, aa = 0;
+			for (int sy = 0; sy < ss; sy++) {
+				int dy = iclamp((int)((y + (sy + 0.5) / ss) * inv_sc), 0, d->h - 1) - l->oy;
+				for (int sx = 0; sx < ss; sx++) {
+					int dx = iclamp((int)((x + (sx + 0.5) / ss) * inv_sc), 0, d->w - 1) - l->ox;
+					float px[4];
+					surface_read_rgba(&l->pixels, dx, dy, px);
+					float a = fclamp(px[3], 0.0f, 1.0f);
+					ar += fclamp(px[0], 0.0f, 1.0f) * a;
+					ag += fclamp(px[1], 0.0f, 1.0f) * a;
+					ab += fclamp(px[2], 0.0f, 1.0f) * a;
+					aa += a;
+				}
+			}
+			ar *= inv_n; ag *= inv_n; ab *= inv_n; aa *= inv_n;
+			float chk = (((x / 5 + y / 5) & 1) ? 132.0f : 168.0f) * (1.0f / 255.0f);
+			int r = iclamp((int)((ar + (1.0f - aa) * chk) * 255.0f + 0.5f), 0, 255);
+			int g = iclamp((int)((ag + (1.0f - aa) * chk) * 255.0f + 0.5f), 0, 255);
+			int b = iclamp((int)((ab + (1.0f - aa) * chk) * 255.0f + 0.5f), 0, 255);
+			t->px[(size_t)y * t->tw + x] = rgb(r, g, b);
 		}
+	}
 }
 
 static void build_mask(const Document *d, const Layer *l, Thumb *t) {
 	t->tw = t->rw;
 	t->th = t->rh;
+	double sx_step = (double)d->w / t->tw, sy_step = (double)d->h / t->th;
+	int ss = (sx_step >= 2.0 || sy_step >= 2.0) ? 2 : 1;
+	float inv_n = 1.0f / (float)(ss * ss);
 	for (int y = 0; y < t->th; y++) {
-		int dy = (int)(y * (double)d->h / t->th);
 		for (int x = 0; x < t->tw; x++) {
-			int dx = (int)(x * (double)d->w / t->tw);
-			float v = surface_sample0(&l->mask, imin(dx, d->w - 1), imin(dy, d->h - 1));
+			float v = 0.0f;
+			for (int sy = 0; sy < ss; sy++) {
+				int dy = iclamp((int)((y + (sy + 0.5) / ss) * sy_step), 0, d->h - 1);
+				for (int sx = 0; sx < ss; sx++) {
+					int dx = iclamp((int)((x + (sx + 0.5) / ss) * sx_step), 0, d->w - 1);
+					v += surface_sample0(&l->mask, dx, dy);
+				}
+			}
+			v *= inv_n;
 			if (!l->mask_enabled) v = v * 0.45f + 0.3f;
-			int g = (int)(fclamp(v, 0, 1) * 255 + 0.5f);
+			int g = iclamp((int)(fclamp(v, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
 			t->px[(size_t)y * t->tw + x] = rgb(g, g, g);
 		}
 	}

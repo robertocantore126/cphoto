@@ -42,7 +42,7 @@ typedef struct {
 	float sc;
 	Tokens t;
 	int mx, my;
-	bool down, pressed, released, rpressed, dbl;
+	bool down, pressed, released, rdown, rpressed, rreleased, dbl;
 	int mods;          /* KMOD_SHIFT | KMOD_CTRL | KMOD_ALT */
 	float wheel;
 	int keys[32], nkeys;

@@ -240,6 +240,26 @@ static int fx_cmd_kind(const char *id) {
 	return -1;
 }
 
+static bool app_extra_color_cmd(App *a, const char *id) {
+	if (!strcmp(id, "image.adjustments.shadowsHighlights")) { app_open_tone_dialog(a, 24); return true; }
+	if (!strcmp(id, "image.adjustments.hdrToning")) { app_open_tone_dialog(a, 25); return true; }
+	if (!strcmp(id, "image.adjustments.matchColor")) { app_open_tone_dialog(a, 26); return true; }
+	if (!strcmp(id, "image.copyColorGrade")) { session_copy_color_grade(&a->s); return true; }
+	if (!strcmp(id, "image.pasteColorGrade")) {
+		if (a->s.color_grade.valid)
+			session_apply_color_grade(&a->s, &a->s.color_grade, COLOR_MATCH_LAB_STATS, 100.0f, 100.0f, 0.0f, 35.0f, false);
+		else snprintf(a->s.status, sizeof a->s.status, "Paste Color Grade: use Copy Color Grade first");
+		return true;
+	}
+	if (!strcmp(id, "image.adjustments.replaceColor")) { app_open_tone_dialog(a, 27); return true; }
+	if (!strncmp(id, "layer.color.", 12)) {
+		static const char *const cn[LCOLOR_COUNT] = { "none", "red", "orange", "yellow", "green", "blue", "violet", "gray" };
+		for (uint8_t k = 0; k < LCOLOR_COUNT; k++)
+			if (!strcmp(id + 12, cn[k])) { layer_set_color_tag(&a->s, -1, k); return true; }
+	}
+	return false;
+}
+
 bool app_extra_command(App *a, const char *id) {
 	if (app_m3_cmd(a, id)) return true;
 	if (!strcmp(id, "edit.contentAwareFill")) { m5_content_aware_fill(&a->s); return true; }
@@ -249,6 +269,8 @@ bool app_extra_command(App *a, const char *id) {
 	if (!strcmp(id, "edit.transform.skew")) { app_transform_start(a, TF_SKEW); return true; }
 	if (!strcmp(id, "edit.transform.distort")) { app_transform_start(a, TF_DISTORT); return true; }
 	if (!strcmp(id, "edit.transform.perspective")) { app_transform_start(a, TF_PERSPECTIVE); return true; }
+	if (!strcmp(id, "edit.transform.warp")) { app_mesh_warp_start(a); return true; }
+	if (!strcmp(id, "edit.puppetWarp")) { app_puppet_start(a); return true; }
 	if (!strcmp(id, "image.crop") && app_crop_pending(a)) { app_crop_commit(a); return true; }
 	if (!strcmp(id, "image.crop") && app_persp_crop_has_quad(a)) { app_persp_crop_commit(a); return true; }
 	if (!strcmp(id, "image.imageSize")) { open_image_size(a); return true; }
@@ -327,10 +349,7 @@ bool app_extra_command(App *a, const char *id) {
 		}
 		return true;
 	}
-	if (!strcmp(id, "image.adjustments.shadowsHighlights")) { app_open_tone_dialog(a, 24); return true; }
-	if (!strcmp(id, "image.adjustments.hdrToning")) { app_open_tone_dialog(a, 25); return true; }
-	if (!strcmp(id, "image.adjustments.matchColor")) { app_open_tone_dialog(a, 26); return true; }
-	if (!strcmp(id, "image.adjustments.replaceColor")) { app_open_tone_dialog(a, 27); return true; }
+	if (app_extra_color_cmd(a, id)) return true;
 	if (app_smart_command(a, id)) return true;
 	if (app_guides_command(a, id)) return true;
 	if (app_view_command(a, id)) return true;
@@ -383,6 +402,8 @@ bool app_extra_key(App *a, int vk, int mods) {
 	}
 	if (ctrl && !shift && !alt && vk == 'K') { app_command(a, "edit.preferences.general"); return true; }
 	if (ctrl && shift && alt && vk == 'K') { app_command(a, "edit.keyboardShortcuts"); return true; }
+	if (app_puppet_key(a, vk, mods)) return true;
+	if ((vk == VK_BACK || vk == VK_DELETE) && a->s.poly_active && session_lasso_pop_point(&a->s)) return true;
 	if (app_transform_key(a, vk, mods)) return true;
 	if (app_crop_key(a, vk, mods)) return true;
 	if (app_persp_crop_key(a, vk, mods)) return true;
@@ -410,6 +431,7 @@ bool app_extra_char(App *a, wchar_t c) {
 }
 
 bool app_extra_options_bar(App *a, Rect bar, int x) {
+	if (app_puppet_options_bar(a, bar, x)) return true;
 	if (app_transform_options_bar(a, bar, x)) return true;
 	if (app_crop_options_bar(a, bar, x)) return true;
 	if (app_persp_crop_options_bar(a, bar, x)) return true;
@@ -421,6 +443,7 @@ bool app_extra_options_bar(App *a, Rect bar, int x) {
 
 bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods) {
 	(void)pressure;
+	if (app_puppet_press(a, sx, sy, button, mods)) return true;
 	if (button == 2 && (mods & KMOD_CTRL)) {
 		a->gesture = GESTURE_NONE;
 		app_command(a, "edit.freeTransform");
@@ -446,6 +469,7 @@ bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, 
 
 bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int mods) {
 	(void)pressure;
+	if (app_puppet_motion(a, sx, sy, mods)) return true;
 	if (app_guides_motion(a, sx, sy)) return true;
 	if (app_transform_motion(a, sx, sy, mods)) return true;
 	if (app_crop_motion(a, sx, sy, mods)) return true;
@@ -458,6 +482,7 @@ bool app_extra_canvas_motion(App *a, double sx, double sy, float pressure, int m
 }
 
 bool app_extra_canvas_release(App *a, int sx, int sy, int mods) {
+	if (app_puppet_release(a, sx, sy, mods)) return true;
 	if (app_guides_release(a, sx, sy)) return true;
 	if (app_transform_release(a, sx, sy, mods)) return true;
 	if (app_crop_release(a, sx, sy, mods)) return true;
@@ -474,6 +499,7 @@ void app_extra_overlays(App *a) {
 	app_persp_crop_draw(a);
 	app_transform_draw(a);
 	app_transform_controls_draw(a);
+	app_puppet_draw(a);
 	app_type_draw_overlay(a);
 	app_shapes_draw_overlay(a);
 	app_pen_draw_overlay(a);
@@ -484,8 +510,9 @@ void app_extra_overlays(App *a) {
 
 LPCWSTR app_extra_cursor(App *a, bool modal) {
 	if (modal || !a->s.doc) return NULL;
-	LPCWSTR c = app_transform_cursor(a);
+	LPCWSTR c = app_puppet_cursor(a);
 	if (c) return c;
+	if ((c = app_transform_cursor(a)) != NULL) return c;
 	if ((c = app_transform_controls_cursor(a)) != NULL) return c;
 	if ((c = app_crop_cursor(a)) != NULL) return c;
 	return app_persp_crop_cursor(a);

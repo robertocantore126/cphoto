@@ -32,6 +32,13 @@ void gui_opts_select(App *a, Rect bar) {
 		int st = 0;
 		ui_dropdown(u, uid("opt.style", 0), gui_field_at(a, &x, bar, S(u, 130)), styles, 3, &st, NULL);
 		ui_disabled_pop(u);
+	} else if (s->tool == TOOL_MAG_LASSO) {
+		x = gui_label_at(a, x, bar, "Width:");
+		ui_number(u, uid("opt.magw", 0), gui_field_at(a, &x, bar, gui_field_w(a, "60", "px")), &s->mag_width, 2, 48, 1.0f, "px", 0);
+		x = gui_label_at(a, x, bar, "Contrast:");
+		ui_number(u, uid("opt.magc", 0), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &s->mag_contrast, 1, 100, 1.0f, "%", 0);
+		x = gui_label_at(a, x, bar, "Frequency:");
+		ui_number(u, uid("opt.magf", 0), gui_field_at(a, &x, bar, gui_field_w(a, "100", "")), &s->mag_frequency, 1, 100, 2.0f, "", 0);
 	} else {
 		ui_disabled_push(u, true);
 		static const char *modes[] = { "New", "Add", "Subtract", "Intersect" };

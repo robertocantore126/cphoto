@@ -295,6 +295,11 @@ typedef struct LayerLazy {
 	bool has_bounds;
 } LayerLazy;
 
+typedef enum {
+	LCOLOR_NONE = 0, LCOLOR_RED, LCOLOR_ORANGE, LCOLOR_YELLOW,
+	LCOLOR_GREEN, LCOLOR_BLUE, LCOLOR_VIOLET, LCOLOR_GRAY, LCOLOR_COUNT
+} LayerColorTag;
+
 struct Layer {
 	volatile long refs;
 	uint64_t id;
@@ -331,6 +336,7 @@ struct Layer {
 	uint64_t parent_id; /* 0 = top level, else id of enclosing LAYER_GROUP */
 	bool expanded;      /* LAYER_GROUP: expanded in Layers panel */
 	bool selected;      /* one of several selected layers; read through layer_is_selected (engine_group.c) */
+	uint8_t color_tag;  /* LayerColorTag: visual color label in the Layers panel */
 	int knockout;       /* 0 = None, 1 = Shallow, 2 = Deep */
 	bool blend_interior;
 	bool blend_clipped;

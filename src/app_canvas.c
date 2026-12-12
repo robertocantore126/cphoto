@@ -606,11 +606,44 @@ static void selection_previews(App *a) {
 		}
 	}
 	if ((s->dragging && s->drag_tool == TOOL_LASSO) || s->poly_active) {
-		for (int i = 1; i < s->nlasso; i++) {
+		int draw_n = (s->poly_active && s->tool == TOOL_MAG_LASSO && s->nmag_preview > 0 && s->nlasso >= 2) ? s->nlasso - 1 : s->nlasso;
+		for (int i = 1; i < draw_n; i++) {
 			double sx0, sy0, sx1, sy1;
 			app_doc_to_scr(a, s->lasso[2 * i - 2], s->lasso[2 * i - 1], &sx0, &sy0);
 			app_doc_to_scr(a, s->lasso[2 * i], s->lasso[2 * i + 1], &sx1, &sy1);
 			ants_line(a, (float)sx0, (float)sy0, (float)sx1, (float)sy1);
+		}
+		if (s->poly_active && s->tool == TOOL_MAG_LASSO) {
+			if (s->nmag_preview > 0 && draw_n >= 1) {
+				double px0, py0;
+				app_doc_to_scr(a, s->lasso[2 * (draw_n - 1)], s->lasso[2 * (draw_n - 1) + 1], &px0, &py0);
+				for (int k = 0; k < s->nmag_preview; k++) {
+					double px1, py1;
+					app_doc_to_scr(a, s->mag_preview[k * 2], s->mag_preview[k * 2 + 1], &px1, &py1);
+					draw_line(&a->ui.fb, (float)px0, (float)py0, (float)px1, (float)py1, 1.5f, a->ui.t.accent);
+					px0 = px1; py0 = py1;
+				}
+			}
+			/* Draw fastening anchor dots & close-loop indicator */
+			for (int i = 0; i < draw_n; i += imax(1, draw_n / 40)) {
+				double ax, ay;
+				app_doc_to_scr(a, s->lasso[2 * i], s->lasso[2 * i + 1], &ax, &ay);
+				fill_circle(&a->ui.fb, (float)ax, (float)ay, (float)S(&a->ui, 2), rgb(255, 255, 255));
+				stroke_circle(&a->ui.fb, (float)ax, (float)ay, (float)S(&a->ui, 2), 1.0f, rgb(20, 20, 24));
+			}
+			if (s->nlasso >= 3) {
+				double fx, fy;
+				app_doc_to_scr(a, s->lasso[0], s->lasso[1], &fx, &fy);
+				if (hypot(fx - a->ui.mx, fy - a->ui.my) <= S(&a->ui, 12))
+					stroke_circle(&a->ui.fb, (float)fx, (float)fy, (float)S(&a->ui, 6), 1.5f, a->ui.t.accent);
+			}
+		}
+	}
+	if (s->tool == TOOL_MAG_LASSO && app_canvas_hover(a, a->ui.mx, a->ui.my)) {
+		float mr = (float)(s->mag_width * a->zoom);
+		if (mr >= 3.0f && mr <= 200.0f) {
+			stroke_circle(&a->ui.fb, (float)a->ui.mx + 0.5f, (float)a->ui.my + 0.5f, mr, 1.0f, rgba(255, 255, 255, 170));
+			stroke_circle(&a->ui.fb, (float)a->ui.mx + 0.5f, (float)a->ui.my + 0.5f, mr + 1.0f, 1.0f, rgba(0, 0, 0, 120));
 		}
 	}
 }

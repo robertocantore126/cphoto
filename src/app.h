@@ -31,7 +31,7 @@ typedef struct {
 
 /* Layers panel rows, unscaled px: a layer, and an effect or smart filter under it (Rob: compact,
  * as Photopea's, so more layers show) */
-#define LAYER_ROW_H 34 /* Photoshop/Photopea-sized rows: a thumbnail that shows something */
+#define LAYER_ROW_H 48 /* Larger layer rows for crisp 40px thumbnails */
 #define LAYER_SUBROW_H 20
 
 /* What a press on the canvas is doing until its release (app_state.c, docs/STATE-MACHINES.md).
@@ -264,8 +264,15 @@ bool app_fx_contour_aa_row(Ui *u, uint32_t id, const char *label, int x, int *y,
 bool app_fx_draw_shadow_tail(Ui *u, FxEffect *e, int x, int *y, int w, bool inner);
 bool app_fx_draw_global_light_chk(App *a, FxEffect *e, int x, int *y, int w);
 void app_layer_context_menu(App *a, int layer_idx);
+void app_layer_context_menu_classic(App *a, int layer_idx);
 void app_canvas_context_menu(App *a, int sx, int sy);
+void app_canvas_context_menu_classic(App *a, int sx, int sy);
 void app_context_menu_poll(App *a);
+bool gui_radial_is_open(const App *a);
+void gui_radial_close(App *a);
+void gui_radial_open_canvas(App *a, int sx, int sy);
+void gui_radial_open_layer(App *a, int sx, int sy, int layer_idx);
+void gui_radial_draw_and_poll(App *a);
 bool app_fx_slider_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, float *v, float lo, float hi, float reset, const char *suf, int dec);
 bool app_fx_pct_row(Ui *u, uint32_t id, const char *label, int x, int *y, int w, float *v01, float reset_pct);
 bool app_fx_color_row(App *a, uint32_t id, const char *label, int x, int *y, int w, float rgb_v[3]);
@@ -408,6 +415,21 @@ LPCWSTR app_transform_cursor(App *a);
 bool app_transform_controls_press(App *a, int sx, int sy, int button, int mods);
 void app_transform_controls_draw(App *a);
 LPCWSTR app_transform_controls_cursor(App *a);
+
+/* app_puppet.c: Puppet Warp & 4x4 Bezier Mesh Warp */
+bool app_puppet_active(const App *a);
+void app_puppet_start(App *a);
+void app_mesh_warp_start(App *a);
+void app_puppet_cancel(App *a);
+bool app_puppet_commit(App *a);
+void app_puppet_sync(App *a);
+bool app_puppet_options_bar(App *a, Rect bar, int x);
+bool app_puppet_press(App *a, int sx, int sy, int button, int mods);
+bool app_puppet_motion(App *a, double sx, double sy, int mods);
+bool app_puppet_release(App *a, int sx, int sy, int mods);
+void app_puppet_draw(App *a);
+bool app_puppet_key(App *a, int vk, int mods);
+LPCWSTR app_puppet_cursor(App *a);
 /* app_tf_preview.c: an open transform's layers shown as the document composes them */
 bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame);
 void tf_preview_update(App *a, const double rect[4], const double quad[4][2]);

@@ -83,9 +83,18 @@ void ops_warp_mesh_rgba8(const uint8_t *in, uint8_t *out, int w, int h, const fl
 					sx += cp_xy[j * 4 + i][0] * wt;
 					sy += cp_xy[j * 4 + i][1] * wt;
 				}
-			int ix = iclamp((int)(sx + 0.5f), 0, w - 1);
-			int iy = iclamp((int)(sy + 0.5f), 0, h - 1);
-			memcpy(out + ((size_t)y * w + x) * 4u, in + ((size_t)iy * w + ix) * 4u, 4u);
+			int x0 = iclamp((int)floorf(sx), 0, w - 1), y0 = iclamp((int)floorf(sy), 0, h - 1);
+			int x1 = iclamp(x0 + 1, 0, w - 1), y1 = iclamp(y0 + 1, 0, h - 1);
+			float tx = fclamp(sx - (float)x0, 0.0f, 1.0f), ty = fclamp(sy - (float)y0, 0.0f, 1.0f);
+			const uint8_t *p00 = in + ((size_t)y0 * w + x0) * 4u;
+			const uint8_t *p10 = in + ((size_t)y0 * w + x1) * 4u;
+			const uint8_t *p01 = in + ((size_t)y1 * w + x0) * 4u;
+			const uint8_t *p11 = in + ((size_t)y1 * w + x1) * 4u;
+			uint8_t *dst = out + ((size_t)y * w + x) * 4u;
+			float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty);
+			float w01 = (1.0f - tx) * ty, w11 = tx * ty;
+			for (int c = 0; c < 4; c++)
+				dst[c] = (uint8_t)iclamp((int)(p00[c] * w00 + p10[c] * w10 + p01[c] * w01 + p11[c] * w11 + 0.5f), 0, 255);
 		}
 	}
 }

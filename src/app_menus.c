@@ -19,6 +19,8 @@ static const Menu MENUS[] = {
 		{ "Transform: Skew", "edit.transform.skew" },
 		{ "Transform: Distort", "edit.transform.distort" },
 		{ "Transform: Perspective", "edit.transform.perspective" },
+		{ "Transform: Warp", "edit.transform.warp" },
+		{ "Puppet Warp", "edit.puppetWarp" },
 		{ "Transform: Rotate 180\xC2\xB0", "edit.transform.rot180", true },
 		{ "Transform: Rotate 90\xC2\xB0 CW", "edit.transform.rot90cw" },
 		{ "Transform: Rotate 90\xC2\xB0 CCW", "edit.transform.rot90ccw" },
@@ -32,6 +34,9 @@ static const Menu MENUS[] = {
 		{ "Mode: 32 Bits/Channel", "image.mode.bits32" },
 		{ "Invert", "image.adjustments.invert", true },
 		{ "Desaturate", "image.adjustments.desaturate" },
+		{ "Copy Color Grade / Palette", "image.copyColorGrade", true },
+		{ "Paste Color Grade", "image.pasteColorGrade" },
+		{ "Match Color / Palette...", "image.adjustments.matchColor" },
 		{ "Image Size...", "image.imageSize", true },
 		{ "Canvas Size...", "image.canvasSize" },
 		{ "Rotate 180\xC2\xB0", "image.rotation.180", true },
@@ -106,7 +111,7 @@ bool app_extra_menu_enabled(App *a, const char *id) {
 	if (!strcmp(id, "image.imageSize") || !strcmp(id, "image.canvasSize") ||
 	    !strcmp(id, "image.rotation.arbitrary") || !strcmp(id, "image.trim"))
 		return a->s.doc != NULL;
-	if (!strcmp(id, "edit.freeTransform") || !strncmp(id, "edit.transform.", 15))
+	if (!strcmp(id, "edit.freeTransform") || !strncmp(id, "edit.transform.", 15) || !strcmp(id, "edit.puppetWarp"))
 		return engine_transform_can_start(&a->s, NULL, 0);
 	return true;
 }

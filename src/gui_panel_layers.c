@@ -32,9 +32,20 @@ static void draw_thumb(App *a, Rect r, const Layer *l) {
 		return;
 	}
 	if (l->kind == LAYER_TEXT) {
-		fill_rect(&u->fb, r, u->t.field);
-		stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);
-		ui_icon(u, "type", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, imin(rect_w(r), rect_h(r)) * 2 / 3, u->t.text);
+		if (!rect_is_empty(surface_content_bounds(&l->pixels))) {
+			Rect t = gui_thumb_rect(d, r);
+			if (!gui_thumb_draw(a, r, l, 0)) fill_rect(&u->fb, t, u->t.field);
+			stroke_rrect(&u->fb, rect_make(t.x0 - 1, t.y0 - 1, t.x1 + 1, t.y1 + 1), 0, 1, u->t.field_border);
+			int bs = imax(10, imin(rect_w(t), rect_h(t)) / 3);
+			Rect tb = rect_make(t.x1 - bs, t.y1 - bs, t.x1, t.y1);
+			fill_rect(&u->fb, tb, u->t.card);
+			stroke_rrect(&u->fb, tb, 0, 1, u->t.field_border);
+			draw_text(&u->fb, tb, "T", FONT_SMALL, u->t.text, ALIGN_CENTER);
+		} else {
+			fill_rect(&u->fb, r, u->t.field);
+			stroke_rrect(&u->fb, rect_make(r.x0 - 1, r.y0 - 1, r.x1 + 1, r.y1 + 1), 0, 1, u->t.field_border);
+			ui_icon(u, "type", (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2, imin(rect_w(r), rect_h(r)) * 2 / 3, u->t.text);
+		}
 		PC_ZONE_END();
 		return;
 	}
@@ -256,6 +267,20 @@ static Color mix_color(Color a, Color b, int t) { /* t/256 of the way from a to 
 	return rgb(r, g, bl);
 }
 
+static Color layer_tag_color(uint8_t tag) {
+	static const Color C[LCOLOR_COUNT] = {
+		0,
+		0xFFE5484Du, /* Red */
+		0xFFF76B15u, /* Orange */
+		0xFFE5C100u, /* Yellow */
+		0xFF30A46Cu, /* Green */
+		0xFF0090FFu, /* Blue */
+		0xFF8E4EC6u, /* Violet */
+		0xFF8D929Bu, /* Gray */
+	};
+	return tag < LCOLOR_COUNT ? C[tag] : 0;
+}
+
 int gui_layer_thumb_x(App *a, int x0, int i) {
 	Ui *u = &a->ui;
 	const Document *d = a->s.doc;
@@ -276,8 +301,15 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	bool sel = layer_is_selected(d, i);
 	/* Rob: the selected layer must stand out more than the theme's list highlight; the active one
 	 * also gets the accent edge, so among several selected it is clear which one tools act on */
+	Color tag_c = layer_tag_color(l->color_tag);
 	if (sel) fill_rect(&u->fb, row, mix_color(u->t.row_selected, u->t.text, 40));
 	else if (hov) fill_rect(&u->fb, row, u->t.hover);
+	else if (tag_c) fill_rect(&u->fb, row, mix_color(u->t.card, tag_c, 26));
+	if (tag_c) {
+		Rect eye_band = rect_make(row.x0, row.y0, row.x0 + S(u, 34), row.y1);
+		fill_rect(&u->fb, eye_band, mix_color(u->t.card, tag_c, 96));
+		fill_rect(&u->fb, rect_make(row.x0, row.y0, row.x0 + S(u, 4), row.y1), tag_c);
+	}
 	if (i == d->active) fill_rect(&u->fb, rect_make(row.x0, row.y0, row.x0 + S(u, 3), row.y1), u->t.accent);
 	if (a->fx_drag_src >= 0 && hov && i != a->fx_drag_src &&
 		layer_supports_fx(l) && doc_layer_can(d, i, LOCK_ACT_STYLE, false)) {
