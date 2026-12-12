@@ -33,7 +33,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC21" /* 21: v20 + Smart Object stack_mode/link and PathData fill_rule/op */
+#define PCC_MAGIC "PCCDOC22" /* 22: v21 + layer color tag and Photo Look parameters; 21: v20 + Smart Object stack_mode/link and PathData fill_rule/op */
 #define PCC_MAGIC_V16 "PCCDOC16"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
@@ -363,6 +363,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 			wr(f, l->fill_pat_fg, sizeof l->fill_pat_fg) && wr(f, l->fill_pat_bg, sizeof l->fill_pat_bg) &&
 			wr(f, &l->fill_grad, sizeof l->fill_grad) && wr_v11_layer(f, l, &codec);
 		if (ok && v17) ok = pcc_write_preview(f, &l->pixels, &codec);
+		if (ok) ok = wr(f, &l->color_tag, 1) && (l->adjust.kind != ADJ_PHOTO_LOOK || pcc_wr_look(f, &l->adjust));
 	}
 	int32_t nch = d->nchannels;
 	ok = ok && wr(f, &nch, 4);
@@ -471,6 +472,10 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 	}
 	if (ok && ver >= 11) ok = rd_v11_layer(f, d, dl, batch, in, ver);
 	if (ok && ver >= 17) ok = pcc_batch_read_preview(f, &dl->pixels, batch, in);
+	if (ok && ver >= 22) {
+		ok = rd(f, &dl->color_tag, 1) && (dl->adjust.kind != ADJ_PHOTO_LOOK || pcc_rd_look(f, &dl->adjust));
+		if (dl->color_tag >= LCOLOR_COUNT) dl->color_tag = LCOLOR_NONE;
+	}
 	return ok;
 }
 
@@ -486,7 +491,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
 	if (out_ver) *out_ver = ver;
-	bool okver = known && ver >= 1 && ver <= 21;
+	bool okver = known && ver >= 1 && ver <= 22;
 	if (ver_override > 0) ver = ver_override;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000 ||

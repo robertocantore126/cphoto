@@ -401,7 +401,7 @@ void adj_look_buf(float *rgba, int n, const Adjust *in_a, float mix, const float
 		}
 		if (a->look_def_purple > 1e-3f || a->look_def_green > 1e-3f) {
 			Hsl hsl = rgb_to_hsl(c);
-			float deg = hsl.h, desat = 0.0f;
+			float deg = hsl.h * 360.0f, desat = 0.0f;
 			if (a->look_def_purple > 1e-3f) {
 				float lo = 240.0f + a->look_def_purple_lo * 0.9f, hi = 240.0f + a->look_def_purple_hi * 0.9f;
 				if (deg >= lo && deg <= hi) desat = fmax2(desat, fclamp(a->look_def_purple * 0.05f, 0.0f, 1.0f));

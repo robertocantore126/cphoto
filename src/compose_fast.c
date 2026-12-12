@@ -199,7 +199,7 @@ bool compose_area_is_uniform(const Document *d, Rect r, int shift, const uint64_
 		if (bits && d->layers[li]->parent_id == 0 && !(bits[li >> 6] & (1ULL << (li & 63)))) continue;
 		const Layer *l = d->layers[li];
 		if (!l->visible) continue;
-		if (l->blend == BLEND_DISSOLVE) return false;
+		if (l->blend == BLEND_DISSOLVE || compose_look_is_spatial(l)) return false;
 		if (l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return false;
 		if (l->kind == LAYER_FILL && l->fill_kind != FILL_SOLID) return false;
 		Rect lr = rect_make((r.x0 << shift) - l->ox, (r.y0 << shift) - l->oy, (r.x1 << shift) - l->ox, (r.y1 << shift) - l->oy);

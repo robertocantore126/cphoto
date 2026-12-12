@@ -57,6 +57,22 @@ static inline bool compose_fx_use_isolated(const Layer *l) {
 	return (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) &&
 		!(l->fill_opacity < 1.0f && compose_fx_blends_inside(l->fx_stack));
 }
+/* compose_look.c: a Photo Look layer with a spatial part. io: the backdrop over r, which it changes
+ * by mix x cover. */
+bool compose_look_is_spatial(const Layer *l);
+void compose_look_layer(const Document *d, uint64_t parent_id, int li, Rect r, float *io, float mix, const float *cover);
+/* The document area the composite of r over the layers below end_li reads, and the reverse: r plus
+ * every tile whose composite reads something in r. Both return r when no look reads around itself. */
+Rect compose_look_reach(const Document *d, int end_li, Rect r);
+Rect compose_look_spread(const Document *d, Rect r);
+/* A compose started in the middle of another on the same thread (compose.c): between begin and end it
+ * has its own scratch and no tile caches, at the same pyramid level. Begin only with room. */
+typedef struct { struct CompCache *c; int tx, ty, x0, y0; bool split, chunk, run, ro, fill; } ComposeNest;
+int compose_shift(void);
+bool compose_nest_room(void);
+void compose_nest_begin(ComposeNest *s);
+void compose_nest_end(const ComposeNest *s);
+void compose_children(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r, float *out, float *base_alpha);
 void compose_make_doc_preview(const Document *d, int shift, int pw, int ph, uint8_t *out_rgba);
 /* Skipping layers hidden under an opaque Normal layer at 100% (on by default). Off only for the
  * differential gate that compares both paths. */
@@ -112,7 +128,7 @@ typedef struct {
 	int ox, oy;
 } LayerIdent;
 
-typedef struct {
+typedef struct CompCache {
 	int w, h;          /* document size */
 	int levels;
 	uint8_t *lvl[MIP_MAX]; /* premultiplied RGBA8, row-major */

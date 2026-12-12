@@ -156,7 +156,7 @@ typedef struct {
 	float lut_strength;
 	char lut_path[260];
 	/* Photo Look / Lightcraft (storytold/lightcraft DevelopSettings, adjust_look.c) */
-	int look_preset;          /* 0 = Custom, 1..11 = curated film/cinematic looks */
+	int look_preset;          /* 0 = Custom, 1..11 = curated film/cinematic looks, above: a custom profile's id */
 	bool look_bw;             /* Treatment: Color (false) vs B&W (true) */
 	float look_intensity;     /* 0..200% profile/look amount (default 100) */
 	/* White Balance + Light */
@@ -268,6 +268,19 @@ bool adj_look_is_identity(const Adjust *a);
 bool adj_look_has_spatial(const Adjust *a);
 bool adj_look_equal(const Adjust *a, const Adjust *b);
 void adj_look_buf(float *rgba, int n, const Adjust *a, float mix, const float *coverage);
+/* Spatial part (adjust_look_spatial.c). Distortion, CA, Detail and Lens Blur read pixels around the
+ * one they write (adj_look_needs_area): rendering r then takes the graded backdrop over
+ * adj_look_source_rect(r). Rects are in pixels of pyramid level shift; doc_w, doc_h are not. */
+bool adj_look_needs_area(const Adjust *a);
+Rect adj_look_source_rect(const Adjust *a, Rect r, int shift, int doc_w, int doc_h);
+size_t adj_look_work_floats(const Adjust *a, Rect r, int shift, int doc_w, int doc_h); /* size of work */
+/* rgba: the graded backdrop over r, replaced by the finished look; src: the same over sr. */
+void adj_look_spatial(float *rgba, Rect r, const float *src, Rect sr, int shift, int doc_w, int doc_h,
+	const Adjust *a, float *work);
+void adj_look_grade_full(float *rgba, int n, const Adjust *a); /* the per-pixel grade at full strength */
+/* rgba moves towards the finished look by intensity x mix x coverage */
+void adj_look_mix(float *rgba, const float *done, size_t n, const Adjust *a, float mix, const float *coverage);
+/* One rect on its own, seeing nothing outside itself (a whole image, or tests). */
 void adj_look_spatial_tile(float *rgba, int rx0, int ry0, int rw, int rh, int doc_w, int doc_h,
 	const Adjust *a, float mix, const float *coverage);
 

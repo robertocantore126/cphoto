@@ -15,6 +15,7 @@ static struct {
 	WarpUiKind kind;
 	uint64_t doc_id;
 	int layer_idx;
+	Tool tool_at_open;
 	Rect src_rect;
 	int ox, oy;
 	float *src_px, *dst_px;
@@ -121,6 +122,7 @@ static bool pw_start_common(App *a, WarpUiKind kind) {
 	g_pw.kind = kind;
 	g_pw.doc_id = d->id;
 	g_pw.layer_idx = d->active;
+	g_pw.tool_at_open = a->s.tool;
 	g_pw.npins = 0; g_pw.sel_pin = -1; g_pw.sel_cp = -1;
 	g_pw.dragging = false; g_pw.rotating_pin = false;
 	pw_capture_source(d, l);
@@ -143,12 +145,14 @@ void app_mesh_warp_start(App *a) {
 
 void app_puppet_sync(App *a) {
 	if (g_pw.kind == WARP_UI_NONE) return;
-	if (!a || !a->s.doc || a->s.doc->id != g_pw.doc_id || g_pw.layer_idx >= a->s.doc->nlayers)
-		app_puppet_cancel(a);
+	/* like Free Transform (app_transform_sync): another layer drops the warp, another tool applies it */
+	if (!a || !a->s.doc || a->s.doc->id != g_pw.doc_id || a->s.doc->active != g_pw.layer_idx) app_puppet_cancel(a);
+	else if (a->s.tool != g_pw.tool_at_open) app_puppet_commit(a);
 }
 
 bool app_puppet_commit(App *a) {
 	if (!app_puppet_active(a)) return false;
+	if (a->s.doc->active != g_pw.layer_idx) { app_puppet_cancel(a); return false; } /* the pins belong to the other layer */
 	bool ok = false;
 	if (g_pw.kind == WARP_UI_PUPPET) {
 		if (g_pw.npins > 0) {

@@ -27,17 +27,15 @@ static void apply_auto_tone(App *a, Adjust *n) {
 		for (int li = 0; li < d->nlayers; li++) {
 			const Layer *ly = d->layers[li];
 			if (!ly->visible || ly->kind != LAYER_RASTER) continue;
-			int step = imax(1, imax(d->w, d->h) / 48);
+			int step = (imax(d->w, d->h) + 47) / 48; /* rounded up: at most 48 samples a side */
 			int sw = imax(1, d->w / step), sh = imax(1, d->h / step);
-			if (sw * sh <= 48 * 48) {
-				float buf[48 * 48 * 4];
-				surface_read_rgba_step(&ly->pixels, 0, 0, sw, sh, step, buf);
-				for (int i = 0; i < sw * sh; i++) {
-					const float *px = buf + i * 4;
-					if (px[3] < 0.05f) continue;
-					double L = 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
-					sum += L; sum2 += L * L; cnt++;
-				}
+			float buf[48 * 48 * 4];
+			surface_read_rgba_step(&ly->pixels, -ly->ox, -ly->oy, sw, sh, step, buf);
+			for (int i = 0; i < sw * sh; i++) {
+				const float *px = buf + i * 4;
+				if (px[3] < 0.05f) continue;
+				double L = 0.299 * px[0] + 0.587 * px[1] + 0.114 * px[2];
+				sum += L; sum2 += L * L; cnt++;
 			}
 			break;
 		}
@@ -57,8 +55,8 @@ static void draw_profile_manager(App *a, Rect body, int *yp, Adjust *n, bool *ch
 	Ui *u = &a->ui;
 	int x0 = body.x0 + S(u, 24), x1 = body.x1 - S(u, 22), gap = S(u, 6);
 	int fh = S(u, 24), bh = S(u, 24);
-	int cidx = n->look_preset - ADJ_LOOK_PRESET_COUNT;
-	bool is_custom = cidx >= 0 && cidx < adj_look_custom_count();
+	int cidx = adj_look_custom_find(n->look_preset);
+	bool is_custom = cidx >= 0;
 
 	if (*yp + fh + bh + S(u, 14) >= body.y0 && *yp <= body.y1) {
 		bool enter = false;
@@ -69,7 +67,7 @@ static void draw_profile_manager(App *a, Rect body, int *yp, Adjust *n, bool *ch
 		if (gui_look_pill(u, uid("lk.psav", 0), rect_xywh(x0, y2, bw, bh), "Save", false, true, "Save current settings (all sections) as custom profile") || enter) {
 			int saved = adj_look_custom_save(a->look_ui.profile_name, n);
 			if (saved >= 0) {
-				n->look_preset = ADJ_LOOK_PRESET_COUNT + saved;
+				n->look_preset = adj_look_custom_id(saved);
 				*ch = *cm = true;
 			}
 		}
@@ -131,7 +129,8 @@ static void draw_header_and_profile(App *a, Rect body, int *yp, Adjust *n, bool 
 			names[ADJ_LOOK_PRESET_COUNT + i] = adj_look_custom_name(i);
 			if (i == 0) seps[ADJ_LOOK_PRESET_COUNT] = true;
 		}
-		int sel = iclamp(n->look_preset, 0, total - 1);
+		int cur = adj_look_custom_find(n->look_preset); /* a deleted profile shows as Neutral (Custom) */
+		int sel = cur >= 0 ? ADJ_LOOK_PRESET_COUNT + cur : n->look_preset >= 0 && n->look_preset < ADJ_LOOK_PRESET_COUNT ? n->look_preset : 0;
 		Rect dr = rect_make(x0, y + S(u, 24), x1 - bw - S(u, 6), y + S(u, 24) + dh);
 		if (ui_dropdown(u, uid("lk.prof", 0), dr, names, total, &sel, nc > 0 ? seps : NULL)) {
 			if (sel < ADJ_LOOK_PRESET_COUNT) adj_look_apply_preset(n, sel);

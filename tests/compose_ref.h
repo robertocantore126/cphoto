@@ -167,8 +167,43 @@ static void ref_source_finish(const Layer *l, int w, int h, Rect r, float *out, 
 	}
 }
 
-static void ref_compose_list(const Document *d, uint64_t parent_id, Rect r, int level, float *out,
+static void ref_compose_until(const Document *d, uint64_t parent_id, int end_li, Rect r, int level, float *out,
 	const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth);
+
+static void ref_compose_list(const Document *d, uint64_t parent_id, Rect r, int level, float *out,
+	const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
+	ref_compose_until(d, parent_id, d->nlayers, r, level, out, knock_shallow, knock_deep, base_alpha, depth);
+}
+
+/* Everything the layers of parent_id below end_li show, over the whole canvas: what a Photo Look
+ * that reads around itself can ever reach. No source rects, no tiles, no reuse. */
+static void ref_backdrop(const Document *d, uint64_t parent_id, int end_li, Rect all, int level, float *out) {
+	size_t n = (size_t)rect_w(all) * rect_h(all);
+	int gi = parent_id ? doc_find_layer_by_id(d, parent_id) : -1;
+	const Layer *g = gi >= 0 ? d->layers[gi] : NULL;
+	bool fx = g && g->fx && g->fx->on && g->opacity > 0.0f && g->fx_stack && (g->fx_stack->next + g->fx_stack->nover > 0);
+	if (g && g->blend == BLEND_PASS_THROUGH && !fx) ref_backdrop(d, g->parent_id, gi, all, level, out);
+	else memset(out, 0, n * 4 * sizeof(float));
+	float *base = pc_alloc(n * sizeof(float), MEM_SCRATCH);
+	ref_compose_until(d, parent_id, end_li, all, level, out, NULL, NULL, base, 0);
+	pc_free(base);
+}
+
+static void ref_look(const Document *d, uint64_t parent_id, int li, Rect r, int level, float *io, float mix, const float *cover) {
+	const Adjust *a = &d->layers[li]->adjust;
+	int m = (1 << level) - 1;
+	Rect all = rect_make(0, 0, (d->w + m) >> level, (d->h + m) >> level);
+	size_t n = (size_t)rect_w(r) * rect_h(r), an = (size_t)rect_w(all) * rect_h(all);
+	float *src = pc_alloc(an * 4 * sizeof(float), MEM_SCRATCH), *done = pc_alloc(n * 4 * sizeof(float), MEM_SCRATCH);
+	float *work = pc_alloc((adj_look_work_floats(a, r, level, d->w, d->h) + 1) * sizeof(float), MEM_SCRATCH);
+	ref_backdrop(d, parent_id, li, all, level, src);
+	adj_look_grade_full(src, (int)an, a);
+	memcpy(done, io, n * 4 * sizeof(float));
+	adj_look_grade_full(done, (int)n, a);
+	adj_look_spatial(done, r, src, all, level, d->w, d->h, a, work);
+	adj_look_mix(io, done, n, a, mix, cover);
+	pc_free(work); pc_free(done); pc_free(src);
+}
 
 static bool ref_next_sibling_clipped(const Document *d, const Layer *l) {
 	int i = 0;
@@ -330,14 +365,14 @@ static void ref_compose_raster(const Layer *l, const Document *d, Rect lr, Rect 
 	pc_free(src);
 }
 
-static void ref_compose_list(const Document *d, uint64_t parent_id, Rect r, int level, float *out,
+static void ref_compose_until(const Document *d, uint64_t parent_id, int end_li, Rect r, int level, float *out,
 	const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
 	float *cov = pc_alloc(n * sizeof(float), MEM_SCRATCH);
 	bool base_visible = false, base_loaded = false;
 	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
-	for (int li = 0; li < d->nlayers; li++) {
+	for (int li = 0; li < end_li; li++) {
 		const Layer *l = d->layers[li];
 		if (l->parent_id != parent_id) continue;
 		if (!l->clipped) { base_visible = l->visible; base_loaded = false; }
@@ -354,12 +389,15 @@ static void ref_compose_list(const Document *d, uint64_t parent_id, Rect r, int 
 					cov[i] = (masked ? cov[i] : 1.0f) * (clipped ? base_alpha[i] : 1.0f);
 				cover = cov;
 			}
+			bool look = l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust);
 			if (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) {
-				adjust_apply(out, (int)n, &l->adjust, opacity, cover, quantum);
+				if (look) ref_look(d, parent_id, li, r, level, out, opacity, cover);
+				else adjust_apply(out, (int)n, &l->adjust, opacity, cover, quantum);
 			} else {
 				float *adj = pc_alloc(n * 4 * sizeof(float), MEM_SCRATCH);
 				memcpy(adj, out, n * 4 * sizeof(float));
-				adjust_apply(adj, (int)n, &l->adjust, 1.0f, NULL, quantum);
+				if (look) ref_look(d, parent_id, li, r, level, adj, 1.0f, NULL);
+				else adjust_apply(adj, (int)n, &l->adjust, 1.0f, NULL, quantum);
 				for (size_t i = 0; i < n; i++) {
 					float a = opacity * (cover ? cover[i] : 1.0f);
 					if (a > 0.0f) composite(l->blend, out + i * 4, adj + i * 4, a, out + i * 4);

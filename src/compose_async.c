@@ -314,7 +314,7 @@ static uint64_t gpu_cpu_base_key(const Document *d, int end_li, int tx, int ty) 
 	h = fnv64(h, (uint64_t)end_li);
 	h = fnv64(h, (uint64_t)(uint32_t)tx);
 	h = fnv64(h, (uint64_t)(uint32_t)ty);
-	Rect tr = rect_xywh(tx * TILE_SIZE, ty * TILE_SIZE, TILE_SIZE, TILE_SIZE);
+	Rect tr = compose_look_reach(d, end_li, rect_xywh(tx * TILE_SIZE, ty * TILE_SIZE, TILE_SIZE, TILE_SIZE));
 	for (int i = 0; i < end_li; i++) {
 		const Layer *l = d->layers[i];
 		h = fnv64(h, l->id);

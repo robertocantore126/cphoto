@@ -28,6 +28,7 @@ typedef struct {
 static struct {
 	RadialKind kind;
 	int cx, cy;
+	int px, py;      /* where the button went down: near a window edge the wheel sits elsewhere */
 	int layer_idx;
 	int hovered;
 	bool opened_with_rdown;
@@ -43,6 +44,7 @@ static void set_slot(int i, const char *label, const char *full, const char *ico
 
 static void clamp_center(App *a, int sx, int sy) {
 	Ui *u = &a->ui;
+	g_rw.px = u->mx; g_rw.py = u->my;
 	int pad = S(u, 134);
 	int w = u->fb.w > 0 ? u->fb.w : 1280, h = u->fb.h > 0 ? u->fb.h : 720;
 	g_rw.cx = iclamp(sx, pad, imax(pad, w - pad));
@@ -253,7 +255,9 @@ void gui_radial_draw_and_poll(App *a) {
 	if (ui_key(u, VK_ESCAPE)) { gui_radial_close(a); PC_ZONE_END(); return; }
 	if (u->rreleased && g_rw.opened_with_rdown) {
 		g_rw.opened_with_rdown = false;
-		if (g_rw.hovered >= 0) { execute_slot(a, g_rw.hovered); PC_ZONE_END(); return; }
+		/* a flick picks; a plain click that never moved only leaves the wheel open, whatever slot is under it */
+		bool flick = hypot(u->mx - g_rw.px, u->my - g_rw.py) >= S(u, 10);
+		if (flick && g_rw.hovered >= 0) { execute_slot(a, g_rw.hovered); PC_ZONE_END(); return; }
 	}
 	if (u->pressed) {
 		u->press_consumed = true;

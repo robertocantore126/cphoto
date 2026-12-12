@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
 
 typedef struct {
 	char name[64];
@@ -70,6 +71,28 @@ const char *adj_look_custom_name(int idx) {
 	return g_profiles[idx].name;
 }
 
+int adj_look_custom_id(int idx) {
+	ensure_loaded();
+	return idx >= 0 && idx < g_nprofiles ? g_profiles[idx].adj.look_preset : 0;
+}
+
+int adj_look_custom_find(int look_preset) {
+	ensure_loaded();
+	if (look_preset < ADJ_LOOK_PRESET_COUNT) return -1;
+	for (int i = 0; i < g_nprofiles; i++) if (g_profiles[i].adj.look_preset == look_preset) return i;
+	return -1;
+}
+
+/* Seconds since 2023, moved past every id already given out: not used again after a delete, and not
+ * the same as one given on another machine, whose documents may be opened here. */
+static int new_id(void) {
+	static int last;
+	int id = ADJ_LOOK_PRESET_COUNT + LOOK_CUSTOM_MAX + (int)(time(NULL) - (time_t)1672531200);
+	if (id <= last) id = last + 1;
+	while (adj_look_custom_find(id) >= 0) id++;
+	return last = id;
+}
+
 static void trim_name(const char *in, char out[64]) {
 	while (in && (*in == ' ' || *in == '\t')) in++;
 	snprintf(out, 64, "%s", (in && in[0]) ? in : "Custom Profile");
@@ -89,12 +112,15 @@ int adj_look_custom_save(const char *name, const Adjust *a) {
 	}
 	if (idx < 0) {
 		if (g_nprofiles >= LOOK_CUSTOM_MAX) return -1;
+		int id = new_id();
 		idx = g_nprofiles++;
+		g_profiles[idx].adj.look_preset = id;
 	}
+	int id = g_profiles[idx].adj.look_preset;
 	snprintf(g_profiles[idx].name, sizeof g_profiles[idx].name, "%s", clean);
 	g_profiles[idx].adj = *a;
 	g_profiles[idx].adj.kind = ADJ_PHOTO_LOOK;
-	g_profiles[idx].adj.look_preset = ADJ_LOOK_PRESET_COUNT + idx;
+	g_profiles[idx].adj.look_preset = id;
 	save_disk();
 	return idx;
 }
@@ -112,10 +138,7 @@ bool adj_look_custom_rename(int idx, const char *new_name) {
 bool adj_look_custom_delete(int idx) {
 	ensure_loaded();
 	if (idx < 0 || idx >= g_nprofiles) return false;
-	for (int i = idx; i + 1 < g_nprofiles; i++) {
-		g_profiles[i] = g_profiles[i + 1];
-		g_profiles[i].adj.look_preset = ADJ_LOOK_PRESET_COUNT + i;
-	}
+	for (int i = idx; i + 1 < g_nprofiles; i++) g_profiles[i] = g_profiles[i + 1];
 	g_nprofiles--;
 	save_disk();
 	return true;
@@ -127,7 +150,6 @@ bool adj_look_custom_apply(Adjust *dst, int idx) {
 	float keep_int = dst->look_intensity > 0.0f ? dst->look_intensity : 100.0f;
 	*dst = g_profiles[idx].adj;
 	dst->kind = ADJ_PHOTO_LOOK;
-	dst->look_preset = ADJ_LOOK_PRESET_COUNT + idx;
 	dst->look_intensity = keep_int;
 	return true;
 }

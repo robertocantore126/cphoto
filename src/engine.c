@@ -417,8 +417,8 @@ void history_delete_snapshot(Session *s, int idx) {
 void session_invalidate(Session *s, Rect r) {
 	if (!s->doc || rect_is_empty(r)) return;
 	if (s->doc->preview) { doc_preview_release(s->doc->preview); s->doc->preview = NULL; }
-	cache_invalidate(&s->cache, r);
-	s->damage = rect_union(s->damage, r);
+	r = compose_look_spread(s->doc, r);
+	cache_invalidate(&s->cache, r); s->damage = rect_union(s->damage, r);
 }
 
 /* ---------------- tools ---------------- */

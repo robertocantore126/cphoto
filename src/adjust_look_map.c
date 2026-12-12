@@ -186,8 +186,10 @@ void look_reset_section(Adjust *a, int sec) {
 		a->look_exposure = a->look_contrast = a->look_highlights = a->look_shadows = 0.0f;
 		a->look_whites = a->look_blacks = 0.0f;
 		a->look_tc_hi = a->look_tc_lights = a->look_tc_darks = a->look_tc_sh = a->look_fade = 0.0f;
+		a->look_tc_refine_sat = 100.0f;
 	} else if (sec == LOOK_SEC_COLOR) {
 		a->look_temp = a->look_tint = a->look_vibrance = a->look_saturation = 0.0f;
+		a->look_wb_mode = 0;
 		memset(a->look_mixer, 0, sizeof a->look_mixer);
 		memset(a->look_grade, 0, sizeof a->look_grade);
 		a->look_blending = 50.0f;

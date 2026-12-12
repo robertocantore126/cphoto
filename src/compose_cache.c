@@ -91,7 +91,7 @@ void cache_invalidate(CompCache *c, Rect r) {
 void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rect r) {
 	cache_async_wait(c);
 	if (cache_skip_manual_inval()) return; else c->id_inval_calls++;
-	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
+	r = compose_look_spread(d, rect_isect(r, rect_make(0, 0, c->w, c->h)));
 	if (rect_is_empty(r)) return;
 	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
 	else c->idx_dirty = true;

@@ -59,6 +59,23 @@ void op_mag_lasso_snap(const Document *d, const Layer *l, double x, double y,
 	xfree(px);
 }
 
+/* The source at the grid's own points (one pixel in step), as 8 bit RGBA: 72 x 72 samples however
+ * long the segment is. The whole bounding box was read before, 192 MB across a 8000 x 6000 canvas. */
+static void read_grid(const Document *d, const Layer *l, Rect r, int step, int gw, int gh, uint8_t *out) {
+	if (step == 1 && gw == rect_w(r) && gh == rect_h(r)) { op_read_source_region_u8(d, l, r, !l, out); return; }
+	if (!l) { /* no layer: the composite, point by point */
+		for (int k = 0; k < gw * gh; k++) {
+			Rect p = rect_xywh(r.x0 + k % gw * step, r.y0 + k / gw * step, 1, 1);
+			op_read_source_region_u8(d, l, p, true, out + (size_t)k * 4);
+		}
+		return;
+	}
+	float *buf = xmalloc((size_t)gw * gh * 4 * sizeof(float));
+	surface_read_rgba_step(&l->pixels, r.x0 - l->ox, r.y0 - l->oy, gw, gh, step, buf);
+	for (size_t i = 0; i < (size_t)gw * gh * 4; i++) out[i] = (uint8_t)(fclamp(buf[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+	xfree(buf);
+}
+
 typedef struct { float d; int idx; } HeapNode;
 
 static void heap_push(HeapNode *h, int *n, float d, int idx) {
@@ -103,8 +120,8 @@ int op_mag_lasso_trace(const Document *d, const Layer *l, double x0, double y0, 
 	}
 	int step = imax(1, (imax(rw, rh) + ML_MAX_GRID - 1) / ML_MAX_GRID);
 	int gw = imax(2, (rw + step - 1) / step), gh = imax(2, (rh + step - 1) / step);
-	uint8_t *px = xmalloc((size_t)rw * rh * 4);
-	op_read_source_region_u8(d, l, r, !l, px);
+	uint8_t *px = xmalloc((size_t)gw * gh * 4);
+	read_grid(d, l, r, step, gw, gh, px);
 	int n = gw * gh;
 	float *cost = xmalloc((size_t)n * sizeof(float));
 	float *dist = xmalloc((size_t)n * sizeof(float));
@@ -112,10 +129,8 @@ int op_mag_lasso_trace(const Document *d, const Layer *l, double x0, double y0, 
 	HeapNode *heap = xmalloc((size_t)(n * 4 + 16) * sizeof(HeapNode));
 	float cscale = 0.6f + fclamp(contrast, 1.0f, 100.0f) * 0.08f;
 	for (int gy = 0; gy < gh; gy++) {
-		int py = iclamp(gy * step, 1, rh - 2);
 		for (int gx = 0; gx < gw; gx++) {
-			int px_i = iclamp(gx * step, 1, rw - 2);
-			float g = sobel_mag_rgba8(px, rw, px_i, py);
+			float g = gw >= 3 && gh >= 3 ? sobel_mag_rgba8(px, gw, iclamp(gx, 1, gw - 2), iclamp(gy, 1, gh - 2)) : 0.0f;
 			cost[gy * gw + gx] = 1.0f / (0.04f + g * cscale);
 			dist[gy * gw + gx] = 1e30f;
 			prev[gy * gw + gx] = -1;

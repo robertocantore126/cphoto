@@ -8,10 +8,12 @@
  * handed to callers through compose_scratch for compose_region's output; slots 1-2 are
  * compose_region's own. Buffers grow and are kept. */
 typedef struct { float *buf[28]; size_t cap[28]; } Scratch;
-static Scratch g_scratch[PAR_MAX_THREADS];
+enum { NEST_MAX = 16 };
+static Scratch g_scratch[NEST_MAX][PAR_MAX_THREADS];
+static __declspec(thread) int t_nest; /* a compose inside another has scratch of its own */
 
 static float *scratch_get(int slot, size_t nfloats) {
-	Scratch *s = &g_scratch[par_worker_index()];
+	Scratch *s = &g_scratch[t_nest][par_worker_index()];
 	if (s->cap[slot] < nfloats) {
 		xfree(s->buf[slot]);
 		s->buf[slot] = pc_alloc(nfloats * sizeof(float), MEM_SCRATCH);
@@ -39,6 +41,17 @@ void compose_set_in_refine(bool on) { t_in_refine = on; }
 void compose_set_interrupt(Interrupt it) { t_interrupt = it; }
 void compose_set_band_ctx(CompCache *c, int tx, int ty, int shift, int band_y0, bool band_ro) { compose_set_subrect_ctx(c, tx, ty, shift, 0, band_y0, band_ro); }
 void compose_set_subrect_ctx(CompCache *c, int tx, int ty, int shift, int x0, int y0, bool ro) { t_cache = c; t_tx = tx; t_ty = ty; t_shift = shift; t_band_x0 = x0; t_band_y0 = y0; t_band_ro = ro; }
+
+int compose_shift(void) { return t_shift; }
+bool compose_nest_room(void) { return t_nest + 1 < NEST_MAX; }
+void compose_nest_begin(ComposeNest *s) {
+	*s = (ComposeNest){ t_cache, t_tx, t_ty, t_band_x0, t_band_y0, t_in_split, t_in_chunk, t_in_run, t_band_ro, t_split_fill };
+	t_nest++; compose_set_subrect_ctx(NULL, -1, -1, t_shift, 0, 0, false); t_in_split = t_in_chunk = t_in_run = t_split_fill = false;
+}
+void compose_nest_end(const ComposeNest *s) {
+	t_nest--; compose_set_subrect_ctx(s->c, s->tx, s->ty, t_shift, s->x0, s->y0, s->ro);
+	t_in_split = s->split; t_in_chunk = s->chunk; t_in_run = s->run; t_split_fill = s->fill;
+}
 
 static CounterId kind_tick_counter(LayerKind k) {
 	static const CounterId map[] = {
@@ -666,16 +679,15 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 				cover = cov;
 			}
 			PC_COUNT(C_PIXELS_BLENDED, (int64_t)n);
+			bool look = compose_look_is_spatial(l);
 			if (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) {
-				adjust_apply(out, (int)n, &l->adjust, opacity, cover, quantum);
-				if (l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust))
-					adj_look_spatial_tile(out, r.x0, r.y0, rect_w(r), rect_h(r), d->w, d->h, &l->adjust, opacity, cover);
+				if (look) compose_look_layer(d, parent_id, li, r, out, opacity, cover);
+				else adjust_apply(out, (int)n, &l->adjust, opacity, cover, quantum);
 			} else {
 				float *adj = scratch_get(1, n * 4);
 				memcpy(adj, out, n * 4 * sizeof(float));
-				adjust_apply(adj, (int)n, &l->adjust, 1.0f, NULL, quantum);
-				if (l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust))
-					adj_look_spatial_tile(adj, r.x0, r.y0, rect_w(r), rect_h(r), d->w, d->h, &l->adjust, 1.0f, NULL);
+				if (look) compose_look_layer(d, parent_id, li, r, adj, 1.0f, NULL);
+				else adjust_apply(adj, (int)n, &l->adjust, 1.0f, NULL, quantum);
 				for (size_t i = 0; i < n; i++) {
 					float a = opacity * (cover ? cover[i] : 1.0f);
 					if (a > 0.0f) {
@@ -692,7 +704,6 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			if (kt0) PC_COUNT(C_KIND_GROUP_TICKS, (int64_t)(plat_ticks() - kt0));
 			continue;
 		}
-		if (l->kind == LAYER_FILL && false) continue;
 		compose_raster_layer(l, li, d, lr, r, out, knock_shallow, knock_deep, masked, cov, cov_ready, l->clipped && base_loaded, base_alpha, &base_loaded);
 		if (kt0) PC_COUNT(kind_tick_counter(l->kind), (int64_t)(plat_ticks() - kt0));
 	}
@@ -701,6 +712,10 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 static void compose_range(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r,
 	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
 	compose_range_impl(d, parent_id, start_li, end_li, r, out, knock_shallow, knock_deep, base_alpha, depth, NULL);
+}
+
+void compose_children(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r, float *out, float *base_alpha) {
+	compose_range(d, parent_id, start_li, end_li, r, out, NULL, NULL, base_alpha, 0);
 }
 
 void compose_range_bits(const Document *d, int start_li, int end_li, Rect r, float *out, float *base_alpha, const uint64_t *bits, int words) {
@@ -723,9 +738,6 @@ void compose_region_bits(const Document *d, Rect r, float *out, const uint64_t *
 }
 
 void compose_region(const Document *d, Rect r, float *out) { compose_region_bits(d, r, out, NULL, 0); }
-
-/* ---- display cache ---- */
-/* ---- backdrop of an interactive move lives in compose_async.c ---- */
 
 static Rect rect_at_level(Rect r, int L) { int m = (1 << L) - 1; return rect_make(r.x0 >> L, r.y0 >> L, (r.x1 + m) >> L, (r.y1 + m) >> L); }
 

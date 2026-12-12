@@ -1,0 +1,14 @@
+# cphoto replay v1 — a plain right-click on a layer row by the window's right edge: the wheel is moved
+# in from the edge, so a slot (Add Mask) lies under the pointer; the release must leave the wheel open,
+# not run the slot: the history holds the new layer and nothing else
+window 1280 800
+doc new 512 512
+# New Layer button
+0 move 1219 721 0
+16 ldown 1219 721 0
+32 lup 1219 721 0
+60 move 1210 214 0
+76 rdown 1210 214 0
+92 rup 1210 214 0
+120 keydown 27 0 0
+136 keyup 27 0 0
