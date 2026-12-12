@@ -341,7 +341,7 @@ static void tool_layer_set(Session *s, const JsonVal *args, LlmResult *out) {
 	if (json_has(args, "clipped") && json_bool(json_get(args, "clipped"), false) && cur->is_background) {
 		res_fail(out, "the background layer cannot be clipped"); return;
 	}
-	bool style = json_has(args, "name") || json_has(args, "opacity") || json_has(args, "fill_opacity") || json_has(args, "blend");
+	bool style = json_has(args, "name") || json_has(args, "opacity") || json_has(args, "fill_opacity") || json_has(args, "blend") || json_has(args, "clipped");
 	if (style && !doc_layer_can(s->doc, idx, LOCK_ACT_STYLE, false)) { res_fail(out, "the layer is locked"); return; }
 	if (json_has(args, "name")) layer_rename(s, idx, json_str(json_get(args, "name"), ""));
 	if (json_has(args, "visible")) layer_set_visible(s, idx, json_bool(json_get(args, "visible"), true));

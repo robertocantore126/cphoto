@@ -262,7 +262,7 @@ Rect op_quick_select(Document *d, const Layer *l, const float *pts, int npts, fl
 			double sum = g.cap_r[i] + g.cap_l[i] + g.cap_d[i] + g.cap_u[i];
 			if (fg[i]) g.t_fg[i] = finite_flow ? (sum + 1.0) : 1e6;
 			else if (x == 0 || y == 0 || x == gw - 1 || y == gh - 1) g.t_bg[i] = finite_flow ? (sum + 1.0) : 1e4;
-			else g.t_bg[i] = 0.004079 * (1.0 + 0.002651 * pow((double)dist[i], 0.98885));
+			else g.t_bg[i] = 0.004079 * (1.0 + 0.002651 * pow((double)(dist[i] > 0 ? dist[i] : 0), 0.98885));
 		}
 	}
 	gf_solve(&g, fg, finite_flow);

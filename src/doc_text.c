@@ -169,8 +169,9 @@ void text_set_plain(TextData *td, const char *utf8) {
 }
 
 void text_style_at(const TextData *td, size_t pos, TextRun *out) {
+	if (!td) return;
 	text_run_from_defaults(td, out);
-	if (!td || td->nruns == 0) return;
+	if (td->nruns == 0) return;
 	for (int i = 0; i < td->nruns; i++) {
 		if (pos > td->runs[i].start && pos <= td->runs[i].end) { *out = td->runs[i]; return; }
 	}

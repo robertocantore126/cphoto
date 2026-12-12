@@ -549,11 +549,15 @@ void op_color_range_lab(const float rgb[3], float lab[3]) {
 	cr_quantize_lab8(lab); /* cphoto's Color Range reads 8-bit pixels (op_read_source_region_u8) */
 }
 
-static void cr_lab8(const uint8_t p[4], float lab[3]) {
-	if (!g_cr_lin_ready) { /* idempotent: a race only writes the same values twice */
+static void cr_lin_init(void) {
+	if (!g_cr_lin_ready) {
 		for (int i = 0; i < 256; i++) g_cr_lin[i] = cr_srgb_lin(i / 255.0f);
 		g_cr_lin_ready = true;
 	}
+}
+
+static void cr_lab8(const uint8_t p[4], float lab[3]) {
+	cr_lin_init();
 	float lin[3] = { g_cr_lin[p[0]], g_cr_lin[p[1]], g_cr_lin[p[2]] };
 	cr_lab_from_lin(lin, lab);
 	cr_quantize_lab8(lab);
@@ -697,6 +701,7 @@ Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, Sel
 	uint8_t **tile_out = xcalloc((size_t)nt, sizeof(uint8_t *));
 	ColorRangeOptions oc = *o;
 	if (!oc.prepared) op_color_range_prepare(&oc);
+	cr_lin_init();
 	ColorRangeJob job = { d, src_l, &oc, tw, th, tile_out };
 	par_for(nt, color_range_tile_worker, &job);
 	Surface mask; float zero[1] = { 0.0f };

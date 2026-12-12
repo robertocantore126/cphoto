@@ -279,7 +279,7 @@ typedef struct {
 
 static void grad_from13(FxGradient *g, const FxGradient13 *o) {
 	memset(g, 0, sizeof *g);
-	g->nc = o->nc; g->na = o->na;
+	g->nc = iclamp(o->nc, 0, FX_MAX_STOPS); g->na = iclamp(o->na, 0, FX_MAX_STOPS);
 	memcpy(g->cat, o->cat, sizeof g->cat); memcpy(g->crgb, o->crgb, sizeof g->crgb);
 	memcpy(g->aat, o->aat, sizeof g->aat); memcpy(g->aalpha, o->aalpha, sizeof g->aalpha);
 	memcpy(g->cmid, o->cmid, sizeof g->cmid); memcpy(g->amid, o->amid, sizeof g->amid);
@@ -291,7 +291,7 @@ static void grad_from13(FxGradient *g, const FxGradient13 *o) {
 
 static void grad_from12(FxGradient *g, const FxGradient12 *o) {
 	memset(g, 0, sizeof *g);
-	g->nc = o->nc; g->na = o->na;
+	g->nc = iclamp(o->nc, 0, FX_MAX_STOPS); g->na = iclamp(o->na, 0, FX_MAX_STOPS);
 	memcpy(g->cat, o->cat, sizeof g->cat); memcpy(g->crgb, o->crgb, sizeof g->crgb);
 	memcpy(g->aat, o->aat, sizeof g->aat); memcpy(g->aalpha, o->aalpha, sizeof g->aalpha);
 	g->style = o->style; g->angle = o->angle; g->scale = o->scale;

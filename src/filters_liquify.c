@@ -242,7 +242,7 @@ static void liq_proxy_rows(void *ctx, int y0, int y1) {
 
 void liq_field_render_proxy(const LiqField *lf, const float *src, int sw, int sh,
                             float *dst, int dw, int dh, bool show_mesh, bool show_mask) {
-	if (!lf || !src || !dst || dw <= 0 || dh <= 0) return;
+	if (!lf || !src || !dst || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0 || lf->bw <= 0 || lf->bh <= 0) return;
 	LiqProxyJob job = { lf, src, dst, sw, sh, dw, dh, show_mesh, show_mask, 1.0 / fmax(lf->cell, 1e-4) };
 	filter_par_rows(dh, liq_proxy_rows, &job);
 }

@@ -39,6 +39,7 @@ static bool ensure_sbuf(ID3D11Device *dev, ID3D11Buffer **buf, ID3D11ShaderResou
 	if (*srv) { ID3D11ShaderResourceView_Release(*srv); *srv = NULL; }
 	if (uav && *uav) { ID3D11UnorderedAccessView_Release(*uav); *uav = NULL; }
 	if (*buf) { ID3D11Buffer_Release(*buf); *buf = NULL; }
+	*cap = 0;
 	size_t n = count < 64 ? 64 : count;
 	D3D11_BUFFER_DESC bd = { 0 };
 	bd.ByteWidth = (UINT)(n * stride);
@@ -66,6 +67,7 @@ static bool ensure_sbuf(ID3D11Device *dev, ID3D11Buffer **buf, ID3D11ShaderResou
 static bool ensure_staging(ID3D11Device *dev, ID3D11Buffer **buf, size_t *cap, size_t bytes) {
 	if (*buf && *cap >= bytes) return true;
 	if (*buf) { ID3D11Buffer_Release(*buf); *buf = NULL; }
+	*cap = 0;
 	D3D11_BUFFER_DESC bd = { 0 };
 	bd.ByteWidth = (UINT)(bytes < 256 ? 256 : bytes);
 	bd.Usage = D3D11_USAGE_STAGING;

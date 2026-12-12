@@ -266,9 +266,11 @@ bool compose_region_gpu(const Document *d, Rect r, float *out) {
 	PlatGpuLayer *gl = xcalloc((size_t)d->nlayers, sizeof *gl);
 	float **bufs = xcalloc((size_t)d->nlayers * 2, sizeof *bufs);
 	int ng = 0;
+	bool base_vis = true;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		if (!l->visible || l->opacity <= 0.0f) continue;
+		if (!l->clipped) base_vis = l->visible && l->opacity > 0.0f;
+		if (!l->visible || l->opacity <= 0.0f || (l->clipped && !base_vis)) continue;
 		layer_ensure_loaded(l);
 		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
 		float *rgba = xmalloc(n * 4 * sizeof(float));

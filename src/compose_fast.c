@@ -387,6 +387,14 @@ static LayerIdent layer_ident_of(const Layer *l) {
 	h = fnv_bytes(h, &l->adjust, sizeof l->adjust);
 	h = fnv_bytes(h, &l->fill_kind, sizeof l->fill_kind);
 	h = fnv_bytes(h, l->fill_rgb, sizeof l->fill_rgb);
+	if (l->kind == LAYER_FILL) {
+		h = fnv_bytes(h, &l->fill_grad, sizeof l->fill_grad);
+		h = fnv_bytes(h, &l->fill_pat_kind, sizeof l->fill_pat_kind);
+		h = fnv_bytes(h, &l->fill_pat_scale, sizeof l->fill_pat_scale);
+		h = fnv_bytes(h, &l->fill_pat_angle, sizeof l->fill_pat_angle);
+	}
+	h = fnv_bytes(h, l->pixels.defbytes, sizeof l->pixels.defbytes);
+	h = fnv_bytes(h, l->mask.defbytes, sizeof l->mask.defbytes);
 	h = fnv_bytes(h, l->blend_if, sizeof l->blend_if);
 	uintptr_t fx_ptrs[2] = { (uintptr_t)l->fx, (uintptr_t)l->fx_stack };
 	h = fnv_bytes(h, fx_ptrs, sizeof fx_ptrs);
@@ -697,6 +705,7 @@ void cache_runs_build(CompCache *c, const Document *d) {
 		bool fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^
 			((uint64_t)l->visible << 56) ^ ((uint64_t)l->clipped << 57) ^ ((uint64_t)fx << 58) ^
+			((uint64_t)layer_blend_if_is_default(l) << 59) ^
 			((uint64_t)(l->blend & 63) << 50) ^ ((uint64_t)(l->kind & 7) << 47) ^ ((uint64_t)(l->knockout & 3) << 45);
 		fp = (fp ^ v) * 0x100000001b3ULL;
 	}

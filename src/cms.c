@@ -121,6 +121,13 @@ bool cms_profile_parse_icc(CmsProfile *p, const uint8_t *icc, size_t len) {
 		}
 	}
 	if (has_r && has_g && has_b) mat3_inv(p->m_to_xyz, p->m_from_xyz);
+	if (!p->srgb_trc) {
+		p->gamma[0] = fmaxf(p->gamma[0], 0.1f);
+		if (p->gamma[1] <= 0.0f) p->gamma[1] = p->gamma[0];
+		if (p->gamma[2] <= 0.0f) p->gamma[2] = p->gamma[0];
+		p->gamma[1] = fmaxf(p->gamma[1], 0.1f);
+		p->gamma[2] = fmaxf(p->gamma[2], 0.1f);
+	}
 	return true;
 }
 
@@ -133,7 +140,7 @@ void cms_profile_free(CmsProfile *p) {
 static float trc_to_lin(float v, bool srgb, float gamma) {
 	v = fclamp(v, 0.0f, 1.0f);
 	if (srgb) return v <= 0.04045f ? v / 12.92f : powf((v + 0.055f) / 1.055f, 2.4f);
-	return powf(v, gamma);
+	return powf(v, fmaxf(gamma, 0.1f));
 }
 
 static float lin_to_trc(float v, bool srgb, float gamma) {
@@ -146,7 +153,8 @@ void cms_build_lut3d(const CmsProfile *src, const CmsProfile *dst, CmsIntent int
 	(void)intent; (void)bpc;
 	if (!src || !dst || !out) return;
 	out->is_identity = (memcmp(src->m_to_xyz, dst->m_to_xyz, sizeof src->m_to_xyz) == 0 &&
-		src->srgb_trc == dst->srgb_trc && fabsf(src->gamma[0] - dst->gamma[0]) < 1e-4f);
+		src->srgb_trc == dst->srgb_trc && fabsf(src->gamma[0] - dst->gamma[0]) < 1e-4f &&
+		fabsf(src->gamma[1] - dst->gamma[1]) < 1e-4f && fabsf(src->gamma[2] - dst->gamma[2]) < 1e-4f);
 	for (int b = 0; b < 17; b++) {
 		for (int g = 0; g < 17; g++) {
 			for (int r = 0; r < 17; r++) {

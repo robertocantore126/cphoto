@@ -110,6 +110,7 @@ void poisson_solve_membrane(int w, int h, const uint8_t *unknown, float *v) {
 }
 
 void poisson_seamless_clone(int w, int h, int ch, const float *src, const float *dst, const uint8_t *mask, float *out) {
+	if (w <= 0 || h <= 0 || ch <= 0 || !src || !dst || !mask || !out) return;
 	PC_ZONE_BEGIN("paint.poisson_clone", CAT_CPU);
 	int n = w * h;
 	float *hv = xmalloc((size_t)n * sizeof(float));
@@ -126,6 +127,7 @@ void poisson_seamless_clone(int w, int h, int ch, const float *src, const float 
 }
 
 void poisson_membrane_fill(int w, int h, int ch, const float *img, const uint8_t *hole, float *out) {
+	if (w <= 0 || h <= 0 || ch <= 0 || !img || !hole || !out) return;
 	PC_ZONE_BEGIN("paint.poisson_fill", CAT_CPU);
 	int n = w * h;
 	float *v = xmalloc((size_t)n * sizeof(float));

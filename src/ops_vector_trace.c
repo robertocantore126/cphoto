@@ -21,19 +21,29 @@ static float pt_seg_dist_sq(TPt p, TPt a, TPt b) {
 	return vx * vx + vy * vy;
 }
 
-static void dp_mark(const TPt *pts, int a, int b, float eps2, uint8_t *keep) {
-	if (b <= a + 1) return;
-	float max_d2 = -1.0f;
-	int best = -1;
-	for (int i = a + 1; i < b; i++) {
-		float d2 = pt_seg_dist_sq(pts[i], pts[a], pts[b]);
-		if (d2 > max_d2) { max_d2 = d2; best = i; }
+static void dp_mark(const TPt *pts, int a0, int b0, float eps2, uint8_t *keep) {
+	if (b0 <= a0 + 1) return;
+	int cap = 64, sp = 0;
+	int *stk = xmalloc((size_t)cap * 2 * sizeof(int));
+	stk[sp * 2] = a0; stk[sp * 2 + 1] = b0; sp++;
+	while (sp > 0) {
+		sp--;
+		int a = stk[sp * 2], b = stk[sp * 2 + 1];
+		if (b <= a + 1) continue;
+		float max_d2 = -1.0f;
+		int best = -1;
+		for (int i = a + 1; i < b; i++) {
+			float d2 = pt_seg_dist_sq(pts[i], pts[a], pts[b]);
+			if (d2 > max_d2) { max_d2 = d2; best = i; }
+		}
+		if (best > a && max_d2 > eps2) {
+			keep[best] = 1;
+			if (sp + 2 > cap) { cap *= 2; stk = xrealloc(stk, (size_t)cap * 2 * sizeof(int)); }
+			stk[sp * 2] = a; stk[sp * 2 + 1] = best; sp++;
+			stk[sp * 2] = best; stk[sp * 2 + 1] = b; sp++;
+		}
 	}
-	if (best > a && max_d2 > eps2) {
-		keep[best] = 1;
-		dp_mark(pts, a, best, eps2, keep);
-		dp_mark(pts, best, b, eps2, keep);
-	}
+	xfree(stk);
 }
 
 static int simplify_closed(const TPt *src, int n, float tol, TPt *dst, int dst_cap) {

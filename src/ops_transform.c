@@ -480,7 +480,7 @@ static bool warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, I
 	double scale = homography_local_scale(h, cx, cy);
 	/* 4-tap Keys bicubic (A=-0.75) handles scales >= 0.5 cleanly in one pass; pre-reducing above 0.5
 	 * caused a double bicubic resample + U8 quantization that softened mild downscales and rotations. */
-	if (interp != INTERP_BICUBIC || scale >= 0.5 || scale <= 0.0) return false;
+	if (interp != INTERP_BICUBIC || !isfinite(scale) || scale >= 0.5 || scale <= 0.0) return false;
 	double f = fmax(scale, 1.0 / 64.0);
 	if (canvas) {
 		op_resize_surface_in_canvas(reduced, *cur, f, f, RESAMPLE_BICUBIC, *canvas);

@@ -344,7 +344,7 @@ static ID3D11Buffer *res_sbuf_ex(ID3D11Device *dev, UINT stride, UINT count, boo
 	if (uv) {
 		D3D11_UNORDERED_ACCESS_VIEW_DESC ud = { 0 };
 		ud.Format = DXGI_FORMAT_UNKNOWN; ud.ViewDimension = D3D11_UAV_DIMENSION_BUFFER; ud.Buffer.NumElements = count;
-		if (FAILED(ID3D11Device_CreateUnorderedAccessView(dev, (ID3D11Resource *)b, &ud, uv))) { ID3D11Buffer_Release(b); return NULL; }
+		if (FAILED(ID3D11Device_CreateUnorderedAccessView(dev, (ID3D11Resource *)b, &ud, uv))) { if (srv && *srv) { ID3D11ShaderResourceView_Release(*srv); *srv = NULL; } ID3D11Buffer_Release(b); return NULL; }
 	}
 	return b;
 }

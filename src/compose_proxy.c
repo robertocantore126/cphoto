@@ -195,7 +195,8 @@ CompGpu *compose_gpu_view_cg(void) { return g_view_cg; }
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp) {
 	if (!g || !c || !d || !vp) return false;
 	PC_ZONE_BEGIN("gpu.view_frame", CAT_UI);
-	if (g_view_g != g) { if (g_view_cg) compose_gpu_destroy(g_view_cg); g_view_cg = compose_gpu_create(g); g_view_g = g; }
+	bool gpu_reset = (g_view_g != g);
+	if (gpu_reset) { if (g_view_cg) compose_gpu_destroy(g_view_cg); g_view_cg = compose_gpu_create(g); g_view_g = g; }
 	CompGpu *s_cg = g_view_cg;
 	if (!s_cg || !c->gpu_dirty) { PC_ZONE_END(); return false; }
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
@@ -203,7 +204,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	static uint8_t *s_ever_step = NULL;
 	static uint64_t s_doc = 0;
 	static int s_w = 0, s_h = 0, s_nt = 0;
-	if (s_doc != d->id || s_w != d->w || s_h != d->h || s_nt != nt) {
+	if (gpu_reset || s_doc != d->id || s_w != d->w || s_h != d->h || s_nt != nt) {
 		xfree(s_ever_step); s_ever_step = (uint8_t *)xcalloc((size_t)nt, 1);
 		s_doc = d->id; s_w = d->w; s_h = d->h; s_nt = nt;
 		memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
