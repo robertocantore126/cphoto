@@ -155,6 +155,18 @@ typedef struct App {
 	int props_tab;       /* 0 Properties, 1 Adjustments */
 	int adj_channel;     /* Levels/Curves: 0 composite, 1..3 red, green, blue; Color Balance: the tone */
 	int props_scroll;    /* rows scrolled under the header, in pixels */
+	struct {
+		const Document *doc;
+		int open_mask;   /* bit per LookSection */
+		int flyout_mask; /* bit per LookFlyoutId */
+		bool solo_mode;
+		int scroll;
+		int mixer_tab;   /* 0 Mixer, 1 Point Color */
+		int mixer_mode;  /* 0 HSL, 1 Color */
+		int mixer_grp;   /* 0 Hue, 1 Saturation, 2 Luminance, 3 All */
+		int mixer_band;  /* 0..7 */
+		int grade_tab;   /* 0 3-Way, 1 Shadows, 2 Midtones, 3 Highlights */
+	} look_ui;
 	int adj_range;       /* Hue/Saturation: 0 Master, 1..6 reds .. magentas */
 	int curve_point;     /* Curves: the selected point of the selected channel */
 	bool curve_drag;     /* Curves: a point is being dragged */
@@ -238,6 +250,7 @@ void app_draw_overlays(App *a);
 
 /* app_props.c: the Properties | Adjustments group and the Layers footer's adjustment menu */
 void app_draw_properties_panel(App *a, Rect body);
+void app_draw_photo_look_panel(App *a, Rect body, Layer *l);
 void app_adjustment_menu_button(App *a, Rect r);
 
 /* app_props_curves.c: Curves' graph editor and the selected point's Input/Output fields */

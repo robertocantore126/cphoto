@@ -183,7 +183,15 @@ typedef struct {
 	float look_cal_r_hue, look_cal_r_sat;
 	float look_cal_g_hue, look_cal_g_sat;
 	float look_cal_b_hue, look_cal_b_sat;
+	int look_vig_style;       /* 0 Highlight Priority, 1 Color Priority, 2 Paint Overlay */
+	int look_off;             /* LOOK_SEC_* bitmask: a section switched off keeps its values but renders none */
 } Adjust;
+
+/* The Edit panel's eight sections (docs/PLAN-EDIT-PANEL-PARITY.md): the eye on a bar sets its bit. */
+typedef enum {
+	LOOK_SEC_LIGHT, LOOK_SEC_COLOR, LOOK_SEC_EFFECTS, LOOK_SEC_DETAIL,
+	LOOK_SEC_OPTICS, LOOK_SEC_LENS_BLUR, LOOK_SEC_CHANNEL_MIXER, LOOK_SEC_CALIBRATION, LOOK_SEC_COUNT
+} LookSection;
 
 #define ADJ_LUT_SIZE 4096
 #define ADJ_GRAD_MAX_STOPS 16
@@ -234,6 +242,7 @@ void adj_grad_eval(const Adjust *a, float t, float out[3]);
 #define ADJ_LOOK_PRESET_COUNT 12
 const char *adj_look_preset_name(int idx);
 void adj_look_init_defaults(Adjust *a);
+void adj_look_effective(const Adjust *a, Adjust *out); /* the values the render reads: sections that are off zeroed */
 void adj_look_apply_preset(Adjust *a, int preset);
 bool adj_look_is_identity(const Adjust *a);
 bool adj_look_has_spatial(const Adjust *a);

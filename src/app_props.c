@@ -496,8 +496,7 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.lutdith", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), "Dither", &next.lut_dither)) changed = commit = true;
 		y += fh + S(u, 8);
 	}
-	if (next.kind == ADJ_PHOTO_LOOK) app_props_photo_look(a, body, content, &y, pad, fh, &next, &changed, &commit);
-	else if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
+	if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
 	else parameter_rows(a, body, content, &y, pad, fh, &next, hue || selc ? a->adj_range : a->adj_channel, &changed, &commit);
 	if (hue) {
 		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);
@@ -644,7 +643,8 @@ void app_draw_properties_panel(App *a, Rect body) {
 		if (d) adjustments_grid(a, body);
 	} else {
 		Layer *l = d ? doc_active_mut(d) : NULL;
-		if (l && l->kind == LAYER_ADJUSTMENT) adjustment_properties(a, body, l);
+		if (l && l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_PHOTO_LOOK) app_draw_photo_look_panel(a, body, l);
+		else if (l && l->kind == LAYER_ADJUSTMENT) adjustment_properties(a, body, l);
 		else if (l && l->kind == LAYER_FILL) fill_properties(a, body, l);
 		else if (l && l->kind == LAYER_SHAPE) app_shapes_properties(a, body, l);
 		else if (l && l->kind == LAYER_TEXT) app_type_panel_character(a, body);

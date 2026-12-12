@@ -55,6 +55,33 @@ void adj_look_init_defaults(Adjust *a) {
 	a->look_cal_r_hue = a->look_cal_r_sat = 0.0f;
 	a->look_cal_g_hue = a->look_cal_g_sat = 0.0f;
 	a->look_cal_b_hue = a->look_cal_b_sat = 0.0f;
+	a->look_vig_style = 0;
+	a->look_off = 0;
+}
+
+void adj_look_effective(const Adjust *a, Adjust *out) {
+	*out = *a;
+	int off = a->look_off;
+	if (off & (1 << LOOK_SEC_LIGHT)) {
+		out->look_exposure = out->look_contrast = out->look_highlights = out->look_shadows = 0.0f;
+		out->look_whites = out->look_blacks = 0.0f;
+		out->look_tc_hi = out->look_tc_lights = out->look_tc_darks = out->look_tc_sh = out->look_fade = 0.0f;
+	}
+	if (off & (1 << LOOK_SEC_COLOR)) {
+		out->look_temp = out->look_tint = out->look_vibrance = out->look_saturation = 0.0f;
+		memset(out->look_mixer, 0, sizeof out->look_mixer);
+		memset(out->look_grade, 0, sizeof out->look_grade);
+	}
+	if (off & (1 << LOOK_SEC_EFFECTS)) {
+		out->look_texture = out->look_clarity = out->look_dehaze = 0.0f;
+		out->look_vig_amount = out->look_grain_amount = 0.0f;
+	}
+	if (off & (1 << LOOK_SEC_CALIBRATION)) {
+		out->look_cal_sh_tint = 0.0f;
+		out->look_cal_r_hue = out->look_cal_r_sat = 0.0f;
+		out->look_cal_g_hue = out->look_cal_g_sat = 0.0f;
+		out->look_cal_b_hue = out->look_cal_b_sat = 0.0f;
+	}
 }
 
 void adj_look_apply_preset(Adjust *a, int preset) {
@@ -78,30 +105,32 @@ void adj_look_apply_preset(Adjust *a, int preset) {
 }
 
 bool adj_look_has_spatial(const Adjust *a) {
-	if (!a || a->look_intensity <= 0.001f) return false;
+	if (!a || a->look_intensity <= 0.001f || (a->look_off & (1 << LOOK_SEC_EFFECTS))) return false;
 	return fabsf(a->look_vig_amount) > 1e-3f || a->look_grain_amount > 1e-3f;
 }
 
 bool adj_look_is_identity(const Adjust *a) {
 	if (!a || a->look_intensity <= 0.001f) return true;
-	if (a->look_bw || adj_look_has_spatial(a)) return false;
-	if (fabsf(a->look_temp) > 1e-4f || fabsf(a->look_tint) > 1e-4f ||
-		fabsf(a->look_exposure) > 1e-4f || fabsf(a->look_contrast) > 1e-4f ||
-		fabsf(a->look_highlights) > 1e-4f || fabsf(a->look_shadows) > 1e-4f ||
-		fabsf(a->look_whites) > 1e-4f || fabsf(a->look_blacks) > 1e-4f ||
-		fabsf(a->look_tc_hi) > 1e-4f || fabsf(a->look_tc_lights) > 1e-4f ||
-		fabsf(a->look_tc_darks) > 1e-4f || fabsf(a->look_tc_sh) > 1e-4f ||
-		fabsf(a->look_fade) > 1e-4f || fabsf(a->look_vibrance) > 1e-4f ||
-		fabsf(a->look_saturation) > 1e-4f || fabsf(a->look_texture) > 1e-4f ||
-		fabsf(a->look_clarity) > 1e-4f || fabsf(a->look_dehaze) > 1e-4f ||
-		fabsf(a->look_cal_sh_tint) > 1e-4f || fabsf(a->look_cal_r_hue) > 1e-4f ||
-		fabsf(a->look_cal_r_sat) > 1e-4f || fabsf(a->look_cal_g_hue) > 1e-4f ||
-		fabsf(a->look_cal_g_sat) > 1e-4f || fabsf(a->look_cal_b_hue) > 1e-4f ||
-		fabsf(a->look_cal_b_sat) > 1e-4f) return false;
+	Adjust eff;
+	adj_look_effective(a, &eff);
+	if (eff.look_bw || adj_look_has_spatial(&eff)) return false;
+	if (fabsf(eff.look_temp) > 1e-4f || fabsf(eff.look_tint) > 1e-4f ||
+		fabsf(eff.look_exposure) > 1e-4f || fabsf(eff.look_contrast) > 1e-4f ||
+		fabsf(eff.look_highlights) > 1e-4f || fabsf(eff.look_shadows) > 1e-4f ||
+		fabsf(eff.look_whites) > 1e-4f || fabsf(eff.look_blacks) > 1e-4f ||
+		fabsf(eff.look_tc_hi) > 1e-4f || fabsf(eff.look_tc_lights) > 1e-4f ||
+		fabsf(eff.look_tc_darks) > 1e-4f || fabsf(eff.look_tc_sh) > 1e-4f ||
+		fabsf(eff.look_fade) > 1e-4f || fabsf(eff.look_vibrance) > 1e-4f ||
+		fabsf(eff.look_saturation) > 1e-4f || fabsf(eff.look_texture) > 1e-4f ||
+		fabsf(eff.look_clarity) > 1e-4f || fabsf(eff.look_dehaze) > 1e-4f ||
+		fabsf(eff.look_cal_sh_tint) > 1e-4f || fabsf(eff.look_cal_r_hue) > 1e-4f ||
+		fabsf(eff.look_cal_r_sat) > 1e-4f || fabsf(eff.look_cal_g_hue) > 1e-4f ||
+		fabsf(eff.look_cal_g_sat) > 1e-4f || fabsf(eff.look_cal_b_hue) > 1e-4f ||
+		fabsf(eff.look_cal_b_sat) > 1e-4f) return false;
 	for (int i = 0; i < 8; i++)
-		for (int j = 0; j < 3; j++) if (fabsf(a->look_mixer[i][j]) > 1e-4f) return false;
+		for (int j = 0; j < 3; j++) if (fabsf(eff.look_mixer[i][j]) > 1e-4f) return false;
 	for (int i = 0; i < 4; i++)
-		if (fabsf(a->look_grade[i][1]) > 1e-4f || fabsf(a->look_grade[i][2]) > 1e-4f) return false;
+		if (fabsf(eff.look_grade[i][1]) > 1e-4f || fabsf(eff.look_grade[i][2]) > 1e-4f) return false;
 	return true;
 }
 
@@ -126,7 +155,8 @@ bool adj_look_equal(const Adjust *a, const Adjust *b) {
 		a->look_grain_rough == b->look_grain_rough && a->look_cal_sh_tint == b->look_cal_sh_tint &&
 		a->look_cal_r_hue == b->look_cal_r_hue && a->look_cal_r_sat == b->look_cal_r_sat &&
 		a->look_cal_g_hue == b->look_cal_g_hue && a->look_cal_g_sat == b->look_cal_g_sat &&
-		a->look_cal_b_hue == b->look_cal_b_hue && a->look_cal_b_sat == b->look_cal_b_sat;
+		a->look_cal_b_hue == b->look_cal_b_hue && a->look_cal_b_sat == b->look_cal_b_sat &&
+		a->look_vig_style == b->look_vig_style && a->look_off == b->look_off;
 }
 
 static float smooth01(float x) { x = fclamp(x, 0.0f, 1.0f); return x * x * (3.0f - 2.0f * x); }
@@ -215,8 +245,11 @@ static void apply_4wheel_grading(const Adjust *a, float c[3]) {
 	c[2] = fclamp(soft_light(c[2], fclamp(tb, 0.0f, 1.0f)) + dlum, 0.0f, 1.0f);
 }
 
-void adj_look_buf(float *rgba, int n, const Adjust *a, float mix, const float *coverage) {
-	if (!rgba || n <= 0 || !a) return;
+void adj_look_buf(float *rgba, int n, const Adjust *in_a, float mix, const float *coverage) {
+	if (!rgba || n <= 0 || !in_a) return;
+	Adjust eff;
+	adj_look_effective(in_a, &eff);
+	const Adjust *a = &eff;
 	float amt = fclamp(a->look_intensity * 0.01f, 0.0f, 2.0f);
 	float str = fclamp(amt, 0.0f, 1.0f) * fclamp(mix, 0.0f, 1.0f);
 	if (str <= 0.0f || adj_look_is_identity(a)) return;
@@ -333,9 +366,14 @@ void adj_look_spatial_tile(float *rgba, int rx0, int ry0, int rw, int rh, int do
 				float vf = smooth01((rad - (mid - feath * 0.5f)) / fmaxf(feath, 0.05f));
 				if (vig < 0.0f) {
 					float L = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-					float prot = 1.0f - vhi * smooth01((L - 0.5f) * 2.0f);
-					float mul = fmaxf(0.0f, 1.0f + vig * vf * prot);
-					for (int ch = 0; ch < 3; ch++) c[ch] *= mul;
+					float prot = a->look_vig_style == 2 ? 1.0f : (1.0f - vhi * smooth01((L - 0.5f) * 2.0f));
+					if (a->look_vig_style == 2) {
+						float k = fclamp(-vig * vf, 0.0f, 1.0f);
+						for (int ch = 0; ch < 3; ch++) c[ch] *= (1.0f - k);
+					} else {
+						float mul = fmaxf(0.0f, 1.0f + vig * vf * prot);
+						for (int ch = 0; ch < 3; ch++) c[ch] *= mul;
+					}
 				} else {
 					for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(c[ch] + (1.0f - c[ch]) * vig * vf, 0.0f, 1.0f);
 				}
