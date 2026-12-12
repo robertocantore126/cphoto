@@ -166,6 +166,8 @@ typedef struct App {
 		int mixer_grp;   /* 0 Hue, 1 Saturation, 2 Luminance, 3 All */
 		int mixer_band;  /* 0..7 */
 		int grade_tab;   /* 0 3-Way, 1 Shadows, 2 Midtones, 3 Highlights */
+		bool profile_mgr;
+		char profile_name[64];
 	} look_ui;
 	int adj_range;       /* Hue/Saturation: 0 Master, 1..6 reds .. magentas */
 	int curve_point;     /* Curves: the selected point of the selected channel */

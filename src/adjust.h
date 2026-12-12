@@ -185,6 +185,26 @@ typedef struct {
 	float look_cal_b_hue, look_cal_b_sat;
 	int look_vig_style;       /* 0 Highlight Priority, 1 Color Priority, 2 Paint Overlay */
 	int look_off;             /* LOOK_SEC_* bitmask: a section switched off keeps its values but renders none */
+	/* White Balance mode + Curve Refine Saturation */
+	int look_wb_mode;         /* 0 As Shot .. 8 Custom */
+	float look_tc_refine_sat; /* 0..100 (def 100) */
+	/* Detail: Sharpening + Noise Reduction */
+	float look_sharp_amt, look_sharp_rad, look_sharp_detail, look_sharp_mask;
+	float look_nr_lum, look_nr_detail, look_nr_contrast;
+	float look_nr_color, look_nr_color_detail, look_nr_color_smooth;
+	bool look_nr_outliers;
+	/* Optics + Defringe */
+	bool look_opt_ca, look_opt_lens;
+	float look_opt_dist, look_opt_vig, look_opt_vig_mid;
+	float look_def_purple, look_def_purple_lo, look_def_purple_hi;
+	float look_def_green, look_def_green_lo, look_def_green_hi;
+	float look_ca_red, look_ca_blue;
+	/* Lens Blur */
+	bool look_lb_enabled;
+	int look_lb_focus, look_lb_shape;
+	float look_lb_amount, look_lb_boost, look_lb_trans;
+	/* Channel Mixer: [out R,G,B][in R,G,B] in -200..200 (default identity 100) */
+	float look_chmix[3][3];
 } Adjust;
 
 /* The Edit panel's eight sections (docs/PLAN-EDIT-PANEL-PARITY.md): the eye on a bar sets its bit. */

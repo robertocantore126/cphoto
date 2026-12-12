@@ -5,6 +5,7 @@
  *         section reset, and Vignette Paint Overlay style). */
 #include "adjust.h"
 #include "adjust_look_map.h"
+#include "adjust_look_profiles.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -91,6 +92,7 @@ static void test_honesty_and_section_eye(void) {
 	for (int i = 0; i < n; i++) {
 		const LookRowSpec *r = &rows[i];
 		if (r->kind != LR_SLIDER || r->field_off < 0) continue;
+		if (r->section == LOOK_SEC_DETAIL || r->section == LOOK_SEC_OPTICS || r->section == LOOK_SEC_LENS_BLUR) continue;
 		if (r->dep == LDEP_VIG_AMT || r->dep == LDEP_GRAIN_AMT) continue; /* tested spatially */
 		if (strcmp(r->id, "vignette.amount") == 0 || strcmp(r->id, "grain.amount") == 0) continue;
 		Adjust a = { 0 };
@@ -104,7 +106,7 @@ static void test_honesty_and_section_eye(void) {
 		CHECK(max_diff(base, out, 24) > 1e-3f, r->id);
 		live_checked++;
 	}
-	CHECK(live_checked >= 18, "all live point sliders verified");
+	CHECK(live_checked >= 27, "all live point + channel mixer sliders verified");
 
 	/* Section eye toggle disables effect while keeping stored values */
 	Adjust a = { 0 };
@@ -139,10 +141,73 @@ static void test_honesty_and_section_eye(void) {
 	CHECK(max_diff(p0, p2, 4) > 0.05f, "Vignette Paint Overlay differs from Highlight Priority");
 }
 
+static void test_spatial_sections_and_profiles(void) {
+	/* 16x16 checkerboard + bright corner for Detail, Optics, Lens Blur */
+	float tile[16 * 16 * 4], ref[16 * 16 * 4];
+	for (int y = 0; y < 16; y++) {
+		for (int x = 0; x < 16; x++) {
+			float *p = ref + (y * 16 + x) * 4;
+			bool hi = ((x + y) & 1) != 0;
+			p[0] = hi ? 0.85f : 0.20f; p[1] = hi ? 0.55f : 0.25f; p[2] = hi ? 0.30f : 0.70f; p[3] = 1.0f;
+		}
+	}
+	/* Detail: Sharpening + NR */
+	Adjust a = { 0 }; a.kind = ADJ_PHOTO_LOOK; adj_look_init_defaults(&a);
+	a.look_sharp_amt = 100.0f;
+	memcpy(tile, ref, sizeof ref);
+	adj_look_spatial_tile(tile, 0, 0, 16, 16, 16, 16, &a, 1.0f, NULL);
+	CHECK(max_diff(tile, ref, 16 * 16 * 4) > 0.05f, "Detail Sharpening changes pixels");
+
+	adj_look_init_defaults(&a); a.look_nr_lum = 80.0f; a.look_nr_color = 80.0f;
+	memcpy(tile, ref, sizeof ref);
+	adj_look_spatial_tile(tile, 0, 0, 16, 16, 16, 16, &a, 1.0f, NULL);
+	CHECK(max_diff(tile, ref, 16 * 16 * 4) > 0.05f, "Detail NR changes pixels");
+
+	/* Optics: Distortion + Vignetting + Lateral CA */
+	adj_look_init_defaults(&a); a.look_opt_dist = 60.0f; a.look_opt_vig = -50.0f;
+	memcpy(tile, ref, sizeof ref);
+	adj_look_spatial_tile(tile, 0, 0, 16, 16, 16, 16, &a, 1.0f, NULL);
+	CHECK(max_diff(tile, ref, 16 * 16 * 4) > 0.05f, "Optics Distortion/Vig changes pixels");
+
+	/* Lens Blur */
+	adj_look_init_defaults(&a); a.look_lb_enabled = true; a.look_lb_amount = 75.0f; a.look_lb_boost = 50.0f;
+	memcpy(tile, ref, sizeof ref);
+	adj_look_spatial_tile(tile, 0, 0, 16, 16, 16, 16, &a, 1.0f, NULL);
+	CHECK(max_diff(tile, ref, 16 * 16 * 4) > 0.05f, "Lens Blur changes out-of-focus pixels");
+
+	/* Eye-off on Lens Blur disables it */
+	a.look_off = (1 << LOOK_SEC_LENS_BLUR);
+	memcpy(tile, ref, sizeof ref);
+	adj_look_spatial_tile(tile, 0, 0, 16, 16, 16, 16, &a, 1.0f, NULL);
+	CHECK(max_diff(tile, ref, 16 * 16 * 4) < 1e-6f, "Lens Blur eye-off produces unchanged pixels");
+
+	/* Custom Profile Save / Rename / Reload / Apply / Delete */
+	const char *tmp = "obj\\test_custom_profiles.dat";
+	remove(tmp);
+	adj_look_custom_set_path(tmp);
+	CHECK(adj_look_custom_count() == 0, "fresh custom profile store empty");
+	adj_look_init_defaults(&a);
+	a.look_sharp_amt = 65.0f; a.look_opt_dist = -24.0f; a.look_lb_enabled = true; a.look_lb_amount = 40.0f;
+	a.look_chmix[0][2] = 25.0f;
+	int idx = adj_look_custom_save("Crisp Optics", &a);
+	CHECK(idx == 0 && adj_look_custom_count() == 1, "custom profile saved");
+	CHECK(adj_look_custom_rename(0, "Film Optics v2"), "custom profile renamed");
+	/* Reload from disk */
+	adj_look_custom_set_path(tmp);
+	CHECK(adj_look_custom_count() == 1 && strcmp(adj_look_custom_name(0), "Film Optics v2") == 0, "custom profile persisted across reload");
+	Adjust b = { 0 }; adj_look_init_defaults(&b);
+	CHECK(adj_look_custom_apply(&b, 0), "custom profile applied");
+	CHECK(b.look_sharp_amt == 65.0f && b.look_opt_dist == -24.0f && b.look_lb_enabled && b.look_chmix[0][2] == 25.0f,
+		"custom profile restored Detail, Optics, Lens Blur, and Channel Mixer");
+	CHECK(adj_look_custom_delete(0) && adj_look_custom_count() == 0, "custom profile deleted");
+	remove(tmp);
+}
+
 int main(void) {
 	test_structure_gate();
 	test_format_and_tracks_gate();
 	test_honesty_and_section_eye();
+	test_spatial_sections_and_profiles();
 	printf("test_look_panel: %d passed, %d failed\n", g_pass, g_fail);
 	return g_fail ? 1 : 0;
 }

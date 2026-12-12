@@ -77,8 +77,7 @@ static void draw_curve_flyout(App *a, Rect body, int *yp, Adjust *n, bool *ch, b
 	fly_slider(u, body, yp, uid("lk.tcd", 0), "Darks", &n->look_tc_darks, -100, 100, 0, 0, "", TRACK_CENTERED, 0, 0, true, NULL, ch, cm);
 	fly_slider(u, body, yp, uid("lk.tcs", 0), "Shadows", &n->look_tc_sh, -100, 100, 0, 0, "", TRACK_CENTERED, 0, 0, true, NULL, ch, cm);
 	fly_slider(u, body, yp, uid("lk.fad", 0), "Fade", &n->look_fade, 0, 100, 0, 0, "%", TRACK_PLAIN, 0, 0, true, NULL, ch, cm);
-	float dummy_rs = 100.0f;
-	fly_slider(u, body, yp, uid("lk.crs", 0), "Refine Saturation", &dummy_rs, 0, 100, 100, 0, "", TRACK_PLAIN, 0, 0, false, "Not yet wired in Photo Look pipeline", ch, cm);
+	fly_slider(u, body, yp, uid("lk.crs", 0), "Refine Saturation", &n->look_tc_refine_sat, 0, 100, 100, 0, "", TRACK_PLAIN, 0, 0, true, NULL, ch, cm);
 }
 
 static uint32_t band_hue_deg(int b) {
@@ -222,8 +221,27 @@ static void draw_grading_flyout(App *a, Rect body, int *yp, Adjust *n, bool *ch,
 	fly_slider(u, body, yp, uid("lk.gba", 0), "Balance", &n->look_balance, -100, 100, 0, 0, "", TRACK_CENTERED, 0, 0, true, NULL, ch, cm);
 }
 
+static void draw_defringe_flyout(App *a, Rect body, int *yp, Adjust *n, bool *ch, bool *cm) {
+	Ui *u = &a->ui;
+	gui_look_subtitle(u, rect_make(body.x0, *yp, body.x1, *yp + S(u, 28)), "Manual");
+	*yp += S(u, 28);
+	bool p_en = n->look_def_purple > 1e-4f, g_en = n->look_def_green > 1e-4f;
+	fly_slider(u, body, yp, uid("lk.dfp", 0), "Purple Amount", &n->look_def_purple, 0, 20, 0, 0, "", TRACK_GRADIENT, 0x7a7a7au, 0xa040d0u, true, NULL, ch, cm);
+	fly_slider(u, body, yp, uid("lk.dfp", 1), "Purple Hue Low", &n->look_def_purple_lo, 0, 90, 30, 0, "", TRACK_GRADIENT, 0x6040e0u, 0xd040b0u, p_en, "Inactive until Purple Amount > 0", ch, cm);
+	fly_slider(u, body, yp, uid("lk.dfp", 2), "Purple Hue High", &n->look_def_purple_hi, 10, 100, 70, 0, "", TRACK_GRADIENT, 0x6040e0u, 0xd040b0u, p_en, "Inactive until Purple Amount > 0", ch, cm);
+	fly_slider(u, body, yp, uid("lk.dfg", 0), "Green Amount", &n->look_def_green, 0, 20, 0, 0, "", TRACK_GRADIENT, 0x7a7a7au, 0x40c040u, true, NULL, ch, cm);
+	fly_slider(u, body, yp, uid("lk.dfg", 1), "Green Hue Low", &n->look_def_green_lo, 0, 90, 40, 0, "", TRACK_GRADIENT, 0xc0d030u, 0x30c0b0u, g_en, "Inactive until Green Amount > 0", ch, cm);
+	fly_slider(u, body, yp, uid("lk.dfg", 2), "Green Hue High", &n->look_def_green_hi, 10, 100, 60, 0, "", TRACK_GRADIENT, 0xc0d030u, 0x30c0b0u, g_en, "Inactive until Green Amount > 0", ch, cm);
+
+	gui_look_subtitle(u, rect_make(body.x0, *yp, body.x1, *yp + S(u, 28)), "Lateral Chromatic Aberration");
+	*yp += S(u, 28);
+	fly_slider(u, body, yp, uid("lk.car", 0), "Red/Cyan Fringe", &n->look_ca_red, -100, 100, 0, 0, "", TRACK_GRADIENT, 0x30c0c0u, 0xe04040u, true, NULL, ch, cm);
+	fly_slider(u, body, yp, uid("lk.cab", 0), "Blue/Yellow Fringe", &n->look_ca_blue, -100, 100, 0, 0, "", TRACK_GRADIENT, 0xd0c030u, 0x4060e0u, true, NULL, ch, cm);
+}
+
 void app_look_draw_flyout(App *a, Rect body, int *yp, int flyout_id, Adjust *n, bool *ch, bool *cm) {
 	if (flyout_id == LFLY_CURVE) draw_curve_flyout(a, body, yp, n, ch, cm);
 	else if (flyout_id == LFLY_MIXER) draw_mixer_flyout(a, body, yp, n, ch, cm);
 	else if (flyout_id == LFLY_GRADING) draw_grading_flyout(a, body, yp, n, ch, cm);
+	else if (flyout_id == LFLY_DEFRINGE) draw_defringe_flyout(a, body, yp, n, ch, cm);
 }

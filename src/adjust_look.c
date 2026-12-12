@@ -57,6 +57,28 @@ void adj_look_init_defaults(Adjust *a) {
 	a->look_cal_b_hue = a->look_cal_b_sat = 0.0f;
 	a->look_vig_style = 0;
 	a->look_off = 0;
+	a->look_wb_mode = 0;
+	a->look_tc_refine_sat = 100.0f;
+	a->look_sharp_amt = 0.0f; a->look_sharp_rad = 1.0f; a->look_sharp_detail = 25.0f; a->look_sharp_mask = 0.0f;
+	a->look_nr_lum = 0.0f; a->look_nr_detail = 50.0f; a->look_nr_contrast = 0.0f;
+	a->look_nr_color = 0.0f; a->look_nr_color_detail = 50.0f; a->look_nr_color_smooth = 50.0f;
+	a->look_nr_outliers = false;
+	a->look_opt_ca = false; a->look_opt_lens = false;
+	a->look_opt_dist = 0.0f; a->look_opt_vig = 0.0f; a->look_opt_vig_mid = 50.0f;
+	a->look_def_purple = 0.0f; a->look_def_purple_lo = 30.0f; a->look_def_purple_hi = 70.0f;
+	a->look_def_green = 0.0f; a->look_def_green_lo = 40.0f; a->look_def_green_hi = 60.0f;
+	a->look_ca_red = 0.0f; a->look_ca_blue = 0.0f;
+	a->look_lb_enabled = false; a->look_lb_focus = 0; a->look_lb_shape = 0;
+	a->look_lb_amount = 0.0f; a->look_lb_boost = 0.0f; a->look_lb_trans = 50.0f;
+	memset(a->look_chmix, 0, sizeof a->look_chmix);
+	a->look_chmix[0][0] = a->look_chmix[1][1] = a->look_chmix[2][2] = 100.0f;
+}
+
+static bool chmix_is_id(const Adjust *a) {
+	for (int r = 0; r < 3; r++)
+		for (int c = 0; c < 3; c++)
+			if (fabsf(a->look_chmix[r][c] - (r == c ? 100.0f : 0.0f)) > 1e-3f) return false;
+	return true;
 }
 
 void adj_look_effective(const Adjust *a, Adjust *out) {
@@ -66,6 +88,7 @@ void adj_look_effective(const Adjust *a, Adjust *out) {
 		out->look_exposure = out->look_contrast = out->look_highlights = out->look_shadows = 0.0f;
 		out->look_whites = out->look_blacks = 0.0f;
 		out->look_tc_hi = out->look_tc_lights = out->look_tc_darks = out->look_tc_sh = out->look_fade = 0.0f;
+		out->look_tc_refine_sat = 100.0f;
 	}
 	if (off & (1 << LOOK_SEC_COLOR)) {
 		out->look_temp = out->look_tint = out->look_vibrance = out->look_saturation = 0.0f;
@@ -75,6 +98,23 @@ void adj_look_effective(const Adjust *a, Adjust *out) {
 	if (off & (1 << LOOK_SEC_EFFECTS)) {
 		out->look_texture = out->look_clarity = out->look_dehaze = 0.0f;
 		out->look_vig_amount = out->look_grain_amount = 0.0f;
+	}
+	if (off & (1 << LOOK_SEC_DETAIL)) {
+		out->look_sharp_amt = out->look_nr_lum = out->look_nr_color = 0.0f;
+		out->look_nr_outliers = false;
+	}
+	if (off & (1 << LOOK_SEC_OPTICS)) {
+		out->look_opt_ca = out->look_opt_lens = false;
+		out->look_opt_dist = out->look_opt_vig = 0.0f;
+		out->look_def_purple = out->look_def_green = out->look_ca_red = out->look_ca_blue = 0.0f;
+	}
+	if (off & (1 << LOOK_SEC_LENS_BLUR)) {
+		out->look_lb_enabled = false;
+		out->look_lb_amount = 0.0f;
+	}
+	if (off & (1 << LOOK_SEC_CHANNEL_MIXER)) {
+		memset(out->look_chmix, 0, sizeof out->look_chmix);
+		out->look_chmix[0][0] = out->look_chmix[1][1] = out->look_chmix[2][2] = 100.0f;
 	}
 	if (off & (1 << LOOK_SEC_CALIBRATION)) {
 		out->look_cal_sh_tint = 0.0f;
@@ -105,8 +145,15 @@ void adj_look_apply_preset(Adjust *a, int preset) {
 }
 
 bool adj_look_has_spatial(const Adjust *a) {
-	if (!a || a->look_intensity <= 0.001f || (a->look_off & (1 << LOOK_SEC_EFFECTS))) return false;
-	return fabsf(a->look_vig_amount) > 1e-3f || a->look_grain_amount > 1e-3f;
+	if (!a || a->look_intensity <= 0.001f) return false;
+	Adjust eff;
+	adj_look_effective(a, &eff);
+	if (fabsf(eff.look_vig_amount) > 1e-3f || eff.look_grain_amount > 1e-3f) return true;
+	if (eff.look_sharp_amt > 1e-3f || eff.look_nr_lum > 1e-3f || eff.look_nr_color > 1e-3f || eff.look_nr_outliers) return true;
+	if (eff.look_opt_ca || eff.look_opt_lens || fabsf(eff.look_opt_dist) > 1e-3f || fabsf(eff.look_opt_vig) > 1e-3f ||
+		fabsf(eff.look_ca_red) > 1e-3f || fabsf(eff.look_ca_blue) > 1e-3f) return true;
+	if (eff.look_lb_enabled && eff.look_lb_amount > 1e-3f) return true;
+	return false;
 }
 
 bool adj_look_is_identity(const Adjust *a) {
@@ -114,6 +161,8 @@ bool adj_look_is_identity(const Adjust *a) {
 	Adjust eff;
 	adj_look_effective(a, &eff);
 	if (eff.look_bw || adj_look_has_spatial(&eff)) return false;
+	if (!chmix_is_id(&eff)) return false;
+	if (eff.look_def_purple > 1e-3f || eff.look_def_green > 1e-3f || fabsf(eff.look_tc_refine_sat - 100.0f) > 1e-3f) return false;
 	if (fabsf(eff.look_temp) > 1e-4f || fabsf(eff.look_tint) > 1e-4f ||
 		fabsf(eff.look_exposure) > 1e-4f || fabsf(eff.look_contrast) > 1e-4f ||
 		fabsf(eff.look_highlights) > 1e-4f || fabsf(eff.look_shadows) > 1e-4f ||
@@ -156,7 +205,24 @@ bool adj_look_equal(const Adjust *a, const Adjust *b) {
 		a->look_cal_r_hue == b->look_cal_r_hue && a->look_cal_r_sat == b->look_cal_r_sat &&
 		a->look_cal_g_hue == b->look_cal_g_hue && a->look_cal_g_sat == b->look_cal_g_sat &&
 		a->look_cal_b_hue == b->look_cal_b_hue && a->look_cal_b_sat == b->look_cal_b_sat &&
-		a->look_vig_style == b->look_vig_style && a->look_off == b->look_off;
+		a->look_vig_style == b->look_vig_style && a->look_off == b->look_off &&
+		a->look_wb_mode == b->look_wb_mode && a->look_tc_refine_sat == b->look_tc_refine_sat &&
+		a->look_sharp_amt == b->look_sharp_amt && a->look_sharp_rad == b->look_sharp_rad &&
+		a->look_sharp_detail == b->look_sharp_detail && a->look_sharp_mask == b->look_sharp_mask &&
+		a->look_nr_lum == b->look_nr_lum && a->look_nr_detail == b->look_nr_detail &&
+		a->look_nr_contrast == b->look_nr_contrast && a->look_nr_color == b->look_nr_color &&
+		a->look_nr_color_detail == b->look_nr_color_detail && a->look_nr_color_smooth == b->look_nr_color_smooth &&
+		a->look_nr_outliers == b->look_nr_outliers && a->look_opt_ca == b->look_opt_ca &&
+		a->look_opt_lens == b->look_opt_lens && a->look_opt_dist == b->look_opt_dist &&
+		a->look_opt_vig == b->look_opt_vig && a->look_opt_vig_mid == b->look_opt_vig_mid &&
+		a->look_def_purple == b->look_def_purple && a->look_def_purple_lo == b->look_def_purple_lo &&
+		a->look_def_purple_hi == b->look_def_purple_hi && a->look_def_green == b->look_def_green &&
+		a->look_def_green_lo == b->look_def_green_lo && a->look_def_green_hi == b->look_def_green_hi &&
+		a->look_ca_red == b->look_ca_red && a->look_ca_blue == b->look_ca_blue &&
+		a->look_lb_enabled == b->look_lb_enabled && a->look_lb_focus == b->look_lb_focus &&
+		a->look_lb_shape == b->look_lb_shape && a->look_lb_amount == b->look_lb_amount &&
+		a->look_lb_boost == b->look_lb_boost && a->look_lb_trans == b->look_lb_trans &&
+		memcmp(a->look_chmix, b->look_chmix, sizeof a->look_chmix) == 0;
 }
 
 static float smooth01(float x) { x = fclamp(x, 0.0f, 1.0f); return x * x * (3.0f - 2.0f * x); }
@@ -320,73 +386,37 @@ void adj_look_buf(float *rgba, int n, const Adjust *in_a, float mix, const float
 			for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(lum + (c[ch] - lum) * tot, 0.0f, 1.0f);
 		}
 
-		/* 4. 4-Wheel Color Grading + Matte Fade */
+		/* 4. 4-Wheel Color Grading + Curve Refine Sat + Channel Mixer + Defringe + Matte Fade */
 		apply_4wheel_grading(a, c);
+		if (a->look_tc_refine_sat < 99.5f) {
+			float lum = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+			float rs = fclamp(a->look_tc_refine_sat * 0.01f, 0.0f, 1.0f);
+			for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(lum + (c[ch] - lum) * rs, 0.0f, 1.0f);
+		}
+		if (!chmix_is_id(a)) {
+			float r0 = c[0], g0 = c[1], b0 = c[2];
+			c[0] = fclamp((a->look_chmix[0][0] * r0 + a->look_chmix[0][1] * g0 + a->look_chmix[0][2] * b0) * 0.01f, 0.0f, 1.0f);
+			c[1] = fclamp((a->look_chmix[1][0] * r0 + a->look_chmix[1][1] * g0 + a->look_chmix[1][2] * b0) * 0.01f, 0.0f, 1.0f);
+			c[2] = fclamp((a->look_chmix[2][0] * r0 + a->look_chmix[2][1] * g0 + a->look_chmix[2][2] * b0) * 0.01f, 0.0f, 1.0f);
+		}
+		if (a->look_def_purple > 1e-3f || a->look_def_green > 1e-3f) {
+			Hsl hsl = rgb_to_hsl(c);
+			float deg = hsl.h, desat = 0.0f;
+			if (a->look_def_purple > 1e-3f) {
+				float lo = 240.0f + a->look_def_purple_lo * 0.9f, hi = 240.0f + a->look_def_purple_hi * 0.9f;
+				if (deg >= lo && deg <= hi) desat = fmax2(desat, fclamp(a->look_def_purple * 0.05f, 0.0f, 1.0f));
+			}
+			if (a->look_def_green > 1e-3f) {
+				float lo = 70.0f + a->look_def_green_lo * 1.1f, hi = 70.0f + a->look_def_green_hi * 1.1f;
+				if (deg >= lo && deg <= hi) desat = fmax2(desat, fclamp(a->look_def_green * 0.05f, 0.0f, 1.0f));
+			}
+			if (desat > 0.0f) {
+				float lum = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+				for (int ch = 0; ch < 3; ch++) c[ch] = c[ch] + (lum - c[ch]) * desat;
+			}
+		}
 		if (fade > 0.0f) for (int ch = 0; ch < 3; ch++) c[ch] = fade + c[ch] * (1.0f - fade);
 
 		for (int ch = 0; ch < 3; ch++) q[ch] = q[ch] + (c[ch] - q[ch]) * m;
-	}
-}
-
-static float grain_hash(int x, int y) {
-	uint32_t h = (uint32_t)x * 374761393u + (uint32_t)y * 668265263u + 1442695041u;
-	h = (h ^ (h >> 13)) * 1274126177u;
-	h ^= (h >> 16);
-	return (float)(h & 0xFFFFu) * (1.0f / 32767.5f) - 1.0f;
-}
-
-void adj_look_spatial_tile(float *rgba, int rx0, int ry0, int rw, int rh, int doc_w, int doc_h,
-	const Adjust *a, float mix, const float *coverage) {
-	if (!rgba || rw <= 0 || rh <= 0 || doc_w <= 0 || doc_h <= 0 || !a) return;
-	float str = fclamp(a->look_intensity * 0.01f, 0.0f, 1.0f) * fclamp(mix, 0.0f, 1.0f);
-	if (str <= 0.0f || !adj_look_has_spatial(a)) return;
-	float vig = a->look_vig_amount * 0.01f;
-	float mid = 0.25f + fclamp(a->look_vig_mid * 0.01f, 0.0f, 1.0f) * 0.85f;
-	float feath = 0.08f + fclamp(a->look_vig_feather * 0.01f, 0.0f, 1.0f) * 0.80f;
-	float rnd = fclamp(a->look_vig_round * 0.01f, -1.0f, 1.0f);
-	float vhi = fclamp(a->look_vig_hi * 0.01f, 0.0f, 1.0f);
-	float g_amt = fclamp(a->look_grain_amount * 0.0018f, 0.0f, 0.20f);
-	int g_step = imax(1, 1 + (int)(fclamp(a->look_grain_size * 0.01f, 0.0f, 1.0f) * 3.0f));
-	float g_rough = 0.4f + fclamp(a->look_grain_rough * 0.01f, 0.0f, 1.0f) * 0.6f;
-	float inv_hw = 2.0f / (float)imax(doc_w, 1), inv_hh = 2.0f / (float)imax(doc_h, 1);
-
-	for (int y = 0; y < rh; y++) {
-		float ny = ((float)(ry0 + y) + 0.5f) * inv_hh - 1.0f;
-		for (int x = 0; x < rw; x++) {
-			int idx = y * rw + x;
-			float *q = rgba + (size_t)idx * 4;
-			if (q[3] <= 0.0f) continue;
-			float m = coverage ? str * coverage[idx] : str;
-			if (m <= 0.0f) continue;
-			float c[3] = { q[0], q[1], q[2] };
-			if (fabsf(vig) > 1e-4f) {
-				float nx = ((float)(rx0 + x) + 0.5f) * inv_hw - 1.0f;
-				float p = rnd >= 0.0f ? 2.0f : (2.0f + (-rnd) * 2.5f);
-				float rad = powf(powf(fabsf(nx), p) + powf(fabsf(ny), p), 1.0f / p);
-				float vf = smooth01((rad - (mid - feath * 0.5f)) / fmaxf(feath, 0.05f));
-				if (vig < 0.0f) {
-					float L = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-					float prot = a->look_vig_style == 2 ? 1.0f : (1.0f - vhi * smooth01((L - 0.5f) * 2.0f));
-					if (a->look_vig_style == 2) {
-						float k = fclamp(-vig * vf, 0.0f, 1.0f);
-						for (int ch = 0; ch < 3; ch++) c[ch] *= (1.0f - k);
-					} else {
-						float mul = fmaxf(0.0f, 1.0f + vig * vf * prot);
-						for (int ch = 0; ch < 3; ch++) c[ch] *= mul;
-					}
-				} else {
-					for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(c[ch] + (1.0f - c[ch]) * vig * vf, 0.0f, 1.0f);
-				}
-			}
-			if (g_amt > 1e-5f) {
-				int gx = (rx0 + x) / g_step, gy = (ry0 + y) / g_step;
-				float n0 = grain_hash(gx, gy), n1 = grain_hash(rx0 + x, ry0 + y);
-				float gn = (n0 * (1.0f - g_rough * 0.5f) + n1 * (g_rough * 0.5f)) * g_amt;
-				float L = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-				float midw = 1.0f - fabsf(L * 2.0f - 1.0f) * 0.45f;
-				for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(c[ch] + gn * midw, 0.0f, 1.0f);
-			}
-			for (int ch = 0; ch < 3; ch++) q[ch] = q[ch] + (c[ch] - q[ch]) * m;
-		}
 	}
 }

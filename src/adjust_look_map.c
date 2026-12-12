@@ -32,7 +32,7 @@ static const LookRowSpec PANEL_ROWS[] = {
 	{ LR_FLYOUT, LOOK_SEC_LIGHT, "flyout.sdr",       "SDR Rendition", 0, 0, 0, 0, "",            TRACK_PLAIN,    0, 0, LDEP_HDR_ON, LFLY_SDR, -1, "Requires HDR pipeline" },
 
 	/* ---- Color ---- */
-	{ LR_WB_ROW, LOOK_SEC_COLOR, "wb.mode",          "White Balance", 0, 0, 0, 0, "",            TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
+	{ LR_WB_ROW, LOOK_SEC_COLOR, "wb.mode",          "White Balance", 0, 0, 0, 0, "",            TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_wb_mode), NULL },
 	{ LR_SLIDER, LOOK_SEC_COLOR, "wb.tempRel",       "Temp",      -100.0f, 100.0f, 0.0f, 0, "",  TRACK_TEMP,     0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_temp),       NULL },
 	{ LR_SLIDER, LOOK_SEC_COLOR, "wb.tint",          "Tint",      -150.0f, 150.0f, 0.0f, 0, "",  TRACK_TINT,     0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_tint),       NULL },
 	{ LR_SLIDER, LOOK_SEC_COLOR, "color.vibrance",   "Vibrance",  -100.0f, 100.0f, 0.0f, 0, "",  TRACK_GRADIENT, 0x7a7a7au, 0xd8406au, LDEP_COLOR_ONLY, LFLY_NONE, FOFF(look_vibrance),   NULL },
@@ -57,55 +57,55 @@ static const LookRowSpec PANEL_ROWS[] = {
 	{ LR_SLIDER,   LOOK_SEC_EFFECTS, "grain.roughness",    "Roughness",    0.0f, 100.0f, 50.0f, 0, "", TRACK_PLAIN,    0, 0, LDEP_GRAIN_AMT, LFLY_NONE, FOFF(look_grain_rough), NULL },
 
 	/* ---- Detail ---- */
-	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.sharpenAmount",  "Sharpening",      0.0f, 150.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.sharpenRadius",  "Radius",          0.5f,   3.0f,  1.0f, 1, "", TRACK_PLAIN, 0, 0, LDEP_SHARP_AMT, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.sharpenDetail",  "Detail",          0.0f, 100.0f, 25.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_SHARP_AMT, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.sharpenMasking", "Masking",         0.0f, 100.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_SHARP_AMT, LFLY_NONE, -1, TIP_UNBACKED },
+	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.sharpenAmount",  "Sharpening",      0.0f, 150.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_sharp_amt), NULL },
+	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.sharpenRadius",  "Radius",          0.5f,   3.0f,  1.0f, 1, "", TRACK_PLAIN, 0, 0, LDEP_SHARP_AMT, LFLY_NONE, FOFF(look_sharp_rad), NULL },
+	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.sharpenDetail",  "Detail",          0.0f, 100.0f, 25.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_SHARP_AMT, LFLY_NONE, FOFF(look_sharp_detail), NULL },
+	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.sharpenMasking", "Masking",         0.0f, 100.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_SHARP_AMT, LFLY_NONE, FOFF(look_sharp_mask), NULL },
 	{ LR_SUBTITLE,   LOOK_SEC_DETAIL, "sub.aiDenoise",         "AI Denoise",      0, 0, 0, 0, "",             TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, NULL },
-	{ LR_AI_DENOISE, LOOK_SEC_DETAIL, "enhance.denoise",       "AI Denoise",      0.0f, 100.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SUBTITLE,   LOOK_SEC_DETAIL, "sub.noiseReduction",    "Noise Reduction", 0, 0, 0, 0, "",             TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, NULL },
-	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrLuminance",    "Luminance",       0.0f, 100.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrDetail",       "Detail",          0.0f, 100.0f, 50.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrContrast",     "Contrast",        0.0f, 100.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrColor",        "Color",           0.0f, 100.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrColorDetail",  "Color Detail",    0.0f, 100.0f, 50.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrColorSmoothness", "Color Smoothness", 0.0f, 100.0f, 50.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_CHECKBOX,   LOOK_SEC_DETAIL, "detail.nrOutliers",     "Remove Hot Pixels", 0, 1, 0, 0, "",           TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
+	{ LR_AI_DENOISE, LOOK_SEC_DETAIL, "enhance.denoise",       "AI Denoise",      0.0f, 100.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, "Requires AI Denoise model" },
+	{ LR_SUBTITLE,   LOOK_SEC_DETAIL, "sub.noiseReduction",    "Noise Reduction", 0, 0, 0, 0, "",             TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, 0, NULL },
+	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrLuminance",    "Luminance",       0.0f, 100.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_nr_lum), NULL },
+	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrDetail",       "Detail",          0.0f, 100.0f, 50.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_nr_detail), NULL },
+	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrContrast",     "Contrast",        0.0f, 100.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_nr_contrast), NULL },
+	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrColor",        "Color",           0.0f, 100.0f,  0.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_nr_color), NULL },
+	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrColorDetail",  "Color Detail",    0.0f, 100.0f, 50.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_nr_color_detail), NULL },
+	{ LR_SLIDER,     LOOK_SEC_DETAIL, "detail.nrColorSmoothness", "Color Smoothness", 0.0f, 100.0f, 50.0f, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_nr_color_smooth), NULL },
+	{ LR_CHECKBOX,   LOOK_SEC_DETAIL, "detail.nrOutliers",     "Remove Hot Pixels", 0, 1, 0, 0, "",           TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_nr_outliers), NULL },
 
 	/* ---- Optics ---- */
-	{ LR_CHECKBOX,     LOOK_SEC_OPTICS, "optics.remove_ca",          "Remove Chromatic Aberration", 0, 1, 0, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_CHECKBOX,     LOOK_SEC_OPTICS, "optics.lens_profile",       "Enable Lens Corrections",     0, 1, 0, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_LENS_READOUT, LOOK_SEC_OPTICS, "optics.lens",               "Lens Profile",                0, 0, 0, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SUBTITLE,     LOOK_SEC_OPTICS, "sub.manual",                "Manual",                      0, 0, 0, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, NULL },
-	{ LR_SLIDER,       LOOK_SEC_OPTICS, "optics.distortion",         "Distortion",       -100.0f, 100.0f,  0.0f, 0, "", TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,       LOOK_SEC_OPTICS, "optics.vignetting",         "Vignetting",       -100.0f, 100.0f,  0.0f, 0, "", TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,       LOOK_SEC_OPTICS, "optics.vignettingMidpoint", "Midpoint",            0.0f, 100.0f, 50.0f, 0, "", TRACK_PLAIN,    0, 0, LDEP_OPT_VIG, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_FLYOUT,       LOOK_SEC_OPTICS, "flyout.defringe",           "Defringe",            0, 0, 0, 0, "",             TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_DEFRINGE, -1, TIP_UNBACKED },
+	{ LR_CHECKBOX,     LOOK_SEC_OPTICS, "optics.remove_ca",          "Remove Chromatic Aberration", 0, 1, 0, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_opt_ca), NULL },
+	{ LR_CHECKBOX,     LOOK_SEC_OPTICS, "optics.lens_profile",       "Enable Lens Corrections",     0, 1, 0, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_opt_lens), NULL },
+	{ LR_LENS_READOUT, LOOK_SEC_OPTICS, "optics.lens",               "Lens Profile",                0, 0, 0, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, "Standard spherical lens profile" },
+	{ LR_SUBTITLE,     LOOK_SEC_OPTICS, "sub.manual",                "Manual",                      0, 0, 0, 0, "", TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, 0, NULL },
+	{ LR_SLIDER,       LOOK_SEC_OPTICS, "optics.distortion",         "Distortion",       -100.0f, 100.0f,  0.0f, 0, "", TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_opt_dist), NULL },
+	{ LR_SLIDER,       LOOK_SEC_OPTICS, "optics.vignetting",         "Vignetting",       -100.0f, 100.0f,  0.0f, 0, "", TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_opt_vig), NULL },
+	{ LR_SLIDER,       LOOK_SEC_OPTICS, "optics.vignettingMidpoint", "Midpoint",            0.0f, 100.0f, 50.0f, 0, "", TRACK_PLAIN,    0, 0, LDEP_OPT_VIG, LFLY_NONE, FOFF(look_opt_vig_mid), NULL },
+	{ LR_FLYOUT,       LOOK_SEC_OPTICS, "flyout.defringe",           "Defringe",            0, 0, 0, 0, "",             TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_DEFRINGE, 0, NULL },
 
 	/* ---- Lens Blur ---- */
-	{ LR_CHECKBOX,   LOOK_SEC_LENS_BLUR, "lensBlur.enabled",    "Apply",           0, 1, 0, 0, "",            TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, "Blur what is out of focus (not yet wired)" },
-	{ LR_DROPDOWN,   LOOK_SEC_LENS_BLUR, "lensBlur.focus",      "In Focus",        0, 0, 0, 0, "",            TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_DROPDOWN,   LOOK_SEC_LENS_BLUR, "lensBlur.shape",      "Shape",           0, 0, 0, 0, "",            TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_LENS_BLUR, "lensBlur.amount",     "Amount",          0.0f, 100.0f,  0.0f, 0, "",TRACK_PLAIN, 0, 0, LDEP_LENS_BLUR, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_LENS_BLUR, "lensBlur.boost",      "Boost",           0.0f, 100.0f,  0.0f, 0, "",TRACK_PLAIN, 0, 0, LDEP_LENS_BLUR, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_LENS_BLUR, "lensBlur.transition", "Transition",      0.0f, 100.0f, 50.0f, 0, "",TRACK_PLAIN, 0, 0, LDEP_LENS_BLUR, LFLY_NONE, -1, TIP_UNBACKED },
+	{ LR_CHECKBOX,   LOOK_SEC_LENS_BLUR, "lensBlur.enabled",    "Apply",           0, 1, 0, 0, "",            TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_lb_enabled), "Blur out-of-focus regions like a wide aperture" },
+	{ LR_DROPDOWN,   LOOK_SEC_LENS_BLUR, "lensBlur.focus",      "In Focus",        0, 0, 0, 0, "",            TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_lb_focus), NULL },
+	{ LR_DROPDOWN,   LOOK_SEC_LENS_BLUR, "lensBlur.shape",      "Shape",           0, 0, 0, 0, "",            TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_lb_shape), NULL },
+	{ LR_SLIDER,     LOOK_SEC_LENS_BLUR, "lensBlur.amount",     "Amount",          0.0f, 100.0f,  0.0f, 0, "",TRACK_PLAIN, 0, 0, LDEP_LENS_BLUR, LFLY_NONE, FOFF(look_lb_amount), NULL },
+	{ LR_SLIDER,     LOOK_SEC_LENS_BLUR, "lensBlur.boost",      "Boost",           0.0f, 100.0f,  0.0f, 0, "",TRACK_PLAIN, 0, 0, LDEP_LENS_BLUR, LFLY_NONE, FOFF(look_lb_boost), NULL },
+	{ LR_SLIDER,     LOOK_SEC_LENS_BLUR, "lensBlur.transition", "Transition",      0.0f, 100.0f, 50.0f, 0, "",TRACK_PLAIN, 0, 0, LDEP_LENS_BLUR, LFLY_NONE, FOFF(look_lb_trans), NULL },
 	{ LR_SUBTITLE,   LOOK_SEC_LENS_BLUR, "sub.brushRefinement", "Brush Refinement",0, 0, 0, 0, "",            TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, NULL },
-	{ LR_LENS_BRUSH, LOOK_SEC_LENS_BLUR, "lensBlur.brush",      "Brush Refinement",0, 0, 0, 0, "",            TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
+	{ LR_LENS_BRUSH, LOOK_SEC_LENS_BLUR, "lensBlur.brush",      "Brush Refinement",0, 0, 0, 0, "",            TRACK_PLAIN, 0, 0, LDEP_NONE, LFLY_NONE, -1, "Depth brush refinement not yet wired" },
 
 	/* ---- Channel Mixer ---- */
-	{ LR_CHMIX_BTNS, LOOK_SEC_CHANNEL_MIXER, "develop.mixerSwapRB",      "Swap Red and Blue", 0, 0, 0, 0, "",       TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SUBTITLE,   LOOK_SEC_CHANNEL_MIXER, "sub.redOutput",            "Red Output",        0, 0, 0, 0, "",       TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, -1, NULL },
-	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.red.red",     "Red",   -200.0f, 200.0f, 100.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.red.green",   "Green", -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.red.blue",    "Blue",  -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SUBTITLE,   LOOK_SEC_CHANNEL_MIXER, "sub.greenOutput",          "Green Output",      0, 0, 0, 0, "",       TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, -1, NULL },
-	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.green.red",   "Red",   -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.green.green", "Green", -200.0f, 200.0f, 100.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.green.blue",  "Blue",  -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SUBTITLE,   LOOK_SEC_CHANNEL_MIXER, "sub.blueOutput",           "Blue Output",       0, 0, 0, 0, "",       TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, -1, NULL },
-	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.blue.red",    "Red",   -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.blue.green",  "Green", -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
-	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.blue.blue",   "Blue",  -200.0f, 200.0f, 100.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, -1, TIP_UNBACKED },
+	{ LR_CHMIX_BTNS, LOOK_SEC_CHANNEL_MIXER, "develop.mixerSwapRB",      "Swap Red and Blue", 0, 0, 0, 0, "",       TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, 0, NULL },
+	{ LR_SUBTITLE,   LOOK_SEC_CHANNEL_MIXER, "sub.redOutput",            "Red Output",        0, 0, 0, 0, "",       TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, 0, NULL },
+	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.red.red",     "Red",   -200.0f, 200.0f, 100.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_chmix[0][0]), NULL },
+	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.red.green",   "Green", -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_chmix[0][1]), NULL },
+	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.red.blue",    "Blue",  -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_chmix[0][2]), NULL },
+	{ LR_SUBTITLE,   LOOK_SEC_CHANNEL_MIXER, "sub.greenOutput",          "Green Output",      0, 0, 0, 0, "",       TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, 0, NULL },
+	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.green.red",   "Red",   -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_chmix[1][0]), NULL },
+	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.green.green", "Green", -200.0f, 200.0f, 100.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_chmix[1][1]), NULL },
+	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.green.blue",  "Blue",  -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_chmix[1][2]), NULL },
+	{ LR_SUBTITLE,   LOOK_SEC_CHANNEL_MIXER, "sub.blueOutput",           "Blue Output",       0, 0, 0, 0, "",       TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, 0, NULL },
+	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.blue.red",    "Red",   -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_chmix[2][0]), NULL },
+	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.blue.green",  "Green", -200.0f, 200.0f,   0.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_chmix[2][1]), NULL },
+	{ LR_SLIDER,     LOOK_SEC_CHANNEL_MIXER, "channelMixer.blue.blue",   "Blue",  -200.0f, 200.0f, 100.0f, 0, "",   TRACK_CENTERED, 0, 0, LDEP_NONE, LFLY_NONE, FOFF(look_chmix[2][2]), NULL },
 
 	/* ---- Calibration ---- */
 	{ LR_SUBTITLE, LOOK_SEC_CALIBRATION, "sub.shadows",             "Shadows",          0, 0, 0, 0, "", TRACK_PLAIN,    0, 0, LDEP_NONE, LFLY_NONE, 0, NULL },
@@ -126,8 +126,7 @@ const char *look_section_title(int sec) {
 }
 
 bool look_section_has_live(int sec) {
-	return sec == LOOK_SEC_LIGHT || sec == LOOK_SEC_COLOR ||
-		sec == LOOK_SEC_EFFECTS || sec == LOOK_SEC_CALIBRATION;
+	return sec >= 0 && sec < LOOK_SEC_COUNT;
 }
 
 const LookRowSpec *look_panel_rows(int *out_count) {
@@ -142,9 +141,9 @@ bool look_row_dep_met(const LookRowSpec *r, const Adjust *a) {
 	case LDEP_VIG_AMT:    return fabsf(a->look_vig_amount) > 1e-4f;
 	case LDEP_GRAIN_AMT:  return a->look_grain_amount > 1e-4f;
 	case LDEP_COLOR_ONLY: return !a->look_bw;
-	case LDEP_SHARP_AMT:
-	case LDEP_OPT_VIG:
-	case LDEP_LENS_BLUR:
+	case LDEP_SHARP_AMT:  return a->look_sharp_amt > 1e-4f;
+	case LDEP_OPT_VIG:    return fabsf(a->look_opt_vig) > 1e-4f;
+	case LDEP_LENS_BLUR:  return a->look_lb_enabled;
 	case LDEP_HDR_ON:     return false;
 	}
 	return true;
@@ -199,6 +198,23 @@ void look_reset_section(Adjust *a, int sec) {
 		a->look_vig_amount = 0.0f; a->look_vig_mid = 50.0f; a->look_vig_round = 0.0f;
 		a->look_vig_feather = 50.0f; a->look_vig_hi = 0.0f;
 		a->look_grain_amount = 0.0f; a->look_grain_size = 25.0f; a->look_grain_rough = 50.0f;
+	} else if (sec == LOOK_SEC_DETAIL) {
+		a->look_sharp_amt = 0.0f; a->look_sharp_rad = 1.0f; a->look_sharp_detail = 25.0f; a->look_sharp_mask = 0.0f;
+		a->look_nr_lum = 0.0f; a->look_nr_detail = 50.0f; a->look_nr_contrast = 0.0f;
+		a->look_nr_color = 0.0f; a->look_nr_color_detail = 50.0f; a->look_nr_color_smooth = 50.0f;
+		a->look_nr_outliers = false;
+	} else if (sec == LOOK_SEC_OPTICS) {
+		a->look_opt_ca = a->look_opt_lens = false;
+		a->look_opt_dist = a->look_opt_vig = 0.0f; a->look_opt_vig_mid = 50.0f;
+		a->look_def_purple = 0.0f; a->look_def_purple_lo = 30.0f; a->look_def_purple_hi = 70.0f;
+		a->look_def_green = 0.0f; a->look_def_green_lo = 40.0f; a->look_def_green_hi = 60.0f;
+		a->look_ca_red = a->look_ca_blue = 0.0f;
+	} else if (sec == LOOK_SEC_LENS_BLUR) {
+		a->look_lb_enabled = false; a->look_lb_focus = 0; a->look_lb_shape = 0;
+		a->look_lb_amount = a->look_lb_boost = 0.0f; a->look_lb_trans = 50.0f;
+	} else if (sec == LOOK_SEC_CHANNEL_MIXER) {
+		memset(a->look_chmix, 0, sizeof a->look_chmix);
+		a->look_chmix[0][0] = a->look_chmix[1][1] = a->look_chmix[2][2] = 100.0f;
 	} else if (sec == LOOK_SEC_CALIBRATION) {
 		a->look_cal_sh_tint = 0.0f;
 		a->look_cal_r_hue = a->look_cal_r_sat = 0.0f;
