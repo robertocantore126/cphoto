@@ -443,21 +443,6 @@ static int adjustment_selectors(App *a, Rect body, Rect content, int y, int pad,
 	return y;
 }
 
-static void photo_look_header(App *a, Rect body, Rect content, int *yp, int pad, int fh, Adjust *next, bool *changed, bool *commit) {
-	Ui *u = &a->ui;
-	int y = *yp;
-	static const char *looks[ADJ_LOOK_PRESET_COUNT];
-	for (int i = 0; i < ADJ_LOOK_PRESET_COUNT; i++) looks[i] = adj_look_preset_name(i);
-	int pick = iclamp(next->look_preset, 0, ADJ_LOOK_PRESET_COUNT - 1), lw = S(u, 48);
-	draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Look", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	if (y >= content.y0 && y + fh <= content.y1 && ui_dropdown(u, uid("pp.look", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh),
-		looks, ADJ_LOOK_PRESET_COUNT, &pick, NULL) && pick != next->look_preset) {
-		adj_look_apply_preset(next, pick);
-		*changed = *commit = true;
-	}
-	*yp = y + fh + S(u, 8);
-}
-
 /* Header and parameter rows of the active adjustment layer. */
 static void adjustment_properties(App *a, Rect body, Layer *l) {
 	Ui *u = &a->ui;
@@ -511,8 +496,8 @@ static void adjustment_properties(App *a, Rect body, Layer *l) {
 		if (INSIDE(y, fh) && ui_checkbox(u, uid("pp.lutdith", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), "Dither", &next.lut_dither)) changed = commit = true;
 		y += fh + S(u, 8);
 	}
-	if (next.kind == ADJ_PHOTO_LOOK) photo_look_header(a, body, content, &y, pad, fh, &next, &changed, &commit);
-	if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
+	if (next.kind == ADJ_PHOTO_LOOK) app_props_photo_look(a, body, content, &y, pad, fh, &next, &changed, &commit);
+	else if (curves) app_props_curves(a, body, content, &y, &next, &changed, &commit);
 	else parameter_rows(a, body, content, &y, pad, fh, &next, hue || selc ? a->adj_range : a->adj_channel, &changed, &commit);
 	if (hue) {
 		Rect cb = rect_make(body.x0 + pad, y, body.x1 - pad, y + fh);

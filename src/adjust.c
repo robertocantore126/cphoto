@@ -431,7 +431,7 @@ Adjust adjust_default(AdjustKind k) {
 	a.sel_relative = true; /* Photoshop's default method */
 	/* Gradient Map's default stops are black to white (adjust_params.rs gradientMap) */
 	a.grad_stop[1][0] = a.grad_stop[1][1] = a.grad_stop[1][2] = 1.0f;
-	a.lut_strength = 1.0f; a.look_intensity = 100.0f; if (k == ADJ_PHOTO_LOOK) adj_look_apply_preset(&a, 1);
+	a.lut_strength = 1.0f; adj_look_init_defaults(&a); if (k == ADJ_PHOTO_LOOK) adj_look_apply_preset(&a, 1);
 	return a;
 }
 

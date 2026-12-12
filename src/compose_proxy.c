@@ -312,7 +312,8 @@ void compose_gpu_prebake_luts(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->kind != LAYER_ADJUSTMENT || layer_mask[i] == 0ULL) continue;
-		if (l->adjust.kind == ADJ_THRESHOLD || l->adjust.kind == ADJ_EQUALIZE || !adjust_uses_3d(l->adjust.kind)) continue;
+		if (l->adjust.kind == ADJ_THRESHOLD || l->adjust.kind == ADJ_EQUALIZE ||
+			(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)) || !adjust_uses_3d(l->adjust.kind)) continue;
 		Adjust norm = l->adjust;
 		norm.grad_dither = false;
 		uint64_t h = adjust_fingerprint(&norm);
@@ -510,7 +511,8 @@ static bool gpu_layer_needs_cpu(const GpuTreeState *ts, const Document *d, int i
 	if (!l->visible) return false;
 	if (l->knockout != 0 || (!layer_blend_if_is_default(l) && !blend_if_gray_only(l))) return true;
 	if (l->blend_interior && l->fx && l->fx->on && l->fx_stack && l->fx_stack->nover > 0) return true;
-	if (l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_EQUALIZE) return true;
+	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE ||
+		(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)))) return true;
 	if (l->kind == LAYER_GROUP && l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return true;
 	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH) return ts->need_base && ts->need_base[i] != 0;
 	return false;

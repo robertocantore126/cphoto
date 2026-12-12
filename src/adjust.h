@@ -155,25 +155,34 @@ typedef struct {
 	bool lut_tetrahedral, lut_dither;
 	float lut_strength;
 	char lut_path[260];
-	/* Photo Look / Lightcraft (adjust_look.c): unified tone, color, split-tone & film looks */
-	int look_preset;       /* 0 = Custom, 1..11 = curated film/cinematic looks */
-	float look_intensity;  /* 0..100% master strength (default 100) */
-	float look_exposure;   /* -3..+3 EV */
-	float look_contrast;   /* -100..+100 */
-	float look_highlights; /* -100..+100 */
-	float look_shadows;    /* -100..+100 */
-	float look_whites;     /* -100..+100 */
-	float look_blacks;     /* -100..+100 */
-	float look_fade;       /* 0..100% matte black lift */
-	float look_temp;       /* -100..+100 cool..warm */
-	float look_tint;       /* -100..+100 green..magenta */
-	float look_vibrance;   /* -100..+100 */
-	float look_saturation; /* -100..+100 */
-	float look_sh_hue;     /* 0..360 deg shadow split-tone hue */
-	float look_sh_sat;     /* 0..100% shadow split-tone saturation */
-	float look_hi_hue;     /* 0..360 deg highlight split-tone hue */
-	float look_hi_sat;     /* 0..100% highlight split-tone saturation */
-	float look_balance;    /* -100..+100 split-tone shadow/highlight balance */
+	/* Photo Look / Lightcraft (storytold/lightcraft DevelopSettings, adjust_look.c) */
+	int look_preset;          /* 0 = Custom, 1..11 = curated film/cinematic looks */
+	bool look_bw;             /* Treatment: Color (false) vs B&W (true) */
+	float look_intensity;     /* 0..200% profile/look amount (default 100) */
+	/* White Balance + Light */
+	float look_temp, look_tint;           /* -100..100 */
+	float look_exposure, look_contrast;   /* -5..+5 EV; -100..100 */
+	float look_highlights, look_shadows;  /* -100..100 */
+	float look_whites, look_blacks;       /* -100..100 */
+	/* Parametric Tone Curve + Matte Fade */
+	float look_tc_hi, look_tc_lights, look_tc_darks, look_tc_sh; /* -100..100 */
+	float look_fade;                      /* 0..100% matte black lift */
+	/* Color */
+	float look_vibrance, look_saturation; /* -100..100 */
+	/* 8-Band Color Mixer (Red, Orange, Yellow, Green, Aqua, Blue, Purple, Magenta) [band][H,S,L] */
+	float look_mixer[8][3];               /* -100..100 each; Lum acts as B&W Mix when look_bw */
+	/* 4-Wheel Color Grading: [0=Shadows, 1=Midtones, 2=Highlights, 3=Global][0=Hue, 1=Sat, 2=Lum] */
+	float look_grade[4][3];
+	float look_blending, look_balance;    /* 0..100 (def 50), -100..100 (def 0) */
+	/* Effects + Post-Crop Vignette + Film Grain */
+	float look_texture, look_clarity, look_dehaze; /* -100..100 */
+	float look_vig_amount, look_vig_mid, look_vig_round, look_vig_feather, look_vig_hi;
+	float look_grain_amount, look_grain_size, look_grain_rough;
+	/* Camera Calibration: shadows tint + RGB primary hue/sat (-100..100) */
+	float look_cal_sh_tint;
+	float look_cal_r_hue, look_cal_r_sat;
+	float look_cal_g_hue, look_cal_g_sat;
+	float look_cal_b_hue, look_cal_b_sat;
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096
@@ -224,10 +233,14 @@ void adj_grad_eval(const Adjust *a, float t, float out[3]);
 /* Lightcraft / Storytold Photo Look helpers (adjust_look.c). */
 #define ADJ_LOOK_PRESET_COUNT 12
 const char *adj_look_preset_name(int idx);
+void adj_look_init_defaults(Adjust *a);
 void adj_look_apply_preset(Adjust *a, int preset);
 bool adj_look_is_identity(const Adjust *a);
+bool adj_look_has_spatial(const Adjust *a);
 bool adj_look_equal(const Adjust *a, const Adjust *b);
 void adj_look_buf(float *rgba, int n, const Adjust *a, float mix, const float *coverage);
+void adj_look_spatial_tile(float *rgba, int rx0, int ry0, int rw, int rh, int doc_w, int doc_h,
+	const Adjust *a, float mix, const float *coverage);
 
 /* ---- the pure colour math of the colour adjustments (this header's stated job: data and math
  * on straight floats). adjust.c keeps the tables and the pixel loops. ---- */

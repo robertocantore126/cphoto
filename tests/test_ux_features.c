@@ -161,6 +161,29 @@ static void test_photo_look_adjustment(void) {
 	/* Intensity 0% is identity */
 	a.look_intensity = 0.0f;
 	check(adjust_is_identity(&a), "Photo Look with intensity=0% is identity");
+
+	/* Lightcraft 8-band Color Mixer + Calibration + Spatial Vignette & Grain */
+	adj_look_apply_preset(&a, 0);
+	a.look_mixer[0][1] = -100.0f; /* Red band saturation -100 */
+	float redp[4] = { 0.9f, 0.1f, 0.1f, 1.0f };
+	adjust_apply(redp, 1, &a, 1.0f, NULL, 8);
+	check(fabsf(redp[0] - redp[1]) < 0.1f, "Lightcraft 8-band Red Mixer desaturates red");
+
+	adj_look_apply_preset(&a, 0);
+	a.look_vig_amount = -80.0f;
+	float corner[4] = { 0.8f, 0.8f, 0.8f, 1.0f }, center[4] = { 0.8f, 0.8f, 0.8f, 1.0f };
+	adj_look_spatial_tile(corner, 0, 0, 1, 1, 100, 100, &a, 1.0f, NULL);
+	adj_look_spatial_tile(center, 50, 50, 1, 1, 100, 100, &a, 1.0f, NULL);
+	check(corner[0] < center[0] - 0.2f, "Lightcraft Vignette darkens corners while preserving center");
+
+	adj_look_apply_preset(&a, 0);
+	a.look_grain_amount = 80.0f;
+	float gpx[16 * 4];
+	for (int i = 0; i < 16; i++) { gpx[i * 4] = gpx[i * 4 + 1] = gpx[i * 4 + 2] = 0.5f; gpx[i * 4 + 3] = 1.0f; }
+	adj_look_spatial_tile(gpx, 10, 10, 4, 4, 100, 100, &a, 1.0f, NULL);
+	bool varies = false;
+	for (int i = 1; i < 16; i++) if (fabsf(gpx[i * 4] - gpx[0]) > 1e-3f) varies = true;
+	check(varies, "Lightcraft Film Grain produces deterministic per-pixel variation");
 	session_close_document(&s);
 }
 

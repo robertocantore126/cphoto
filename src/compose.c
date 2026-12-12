@@ -668,10 +668,14 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 			PC_COUNT(C_PIXELS_BLENDED, (int64_t)n);
 			if (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) {
 				adjust_apply(out, (int)n, &l->adjust, opacity, cover, quantum);
+				if (l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust))
+					adj_look_spatial_tile(out, r.x0, r.y0, rect_w(r), rect_h(r), d->w, d->h, &l->adjust, opacity, cover);
 			} else {
 				float *adj = scratch_get(1, n * 4);
 				memcpy(adj, out, n * 4 * sizeof(float));
 				adjust_apply(adj, (int)n, &l->adjust, 1.0f, NULL, quantum);
+				if (l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust))
+					adj_look_spatial_tile(adj, r.x0, r.y0, rect_w(r), rect_h(r), d->w, d->h, &l->adjust, 1.0f, NULL);
 				for (size_t i = 0; i < n; i++) {
 					float a = opacity * (cover ? cover[i] : 1.0f);
 					if (a > 0.0f) {

@@ -242,6 +242,7 @@ void app_adjustment_menu_button(App *a, Rect r);
 
 /* app_props_curves.c: Curves' graph editor and the selected point's Input/Output fields */
 void app_props_curves(App *a, Rect body, Rect content, int *y, Adjust *next, bool *changed, bool *commit);
+void app_props_photo_look(App *a, Rect body, Rect content, int *yp, int pad, int fh, Adjust *next, bool *changed, bool *commit);
 
 /* app_fx.c: the Layers footer's fx menu, effect sub-rows and the Layer Style dialog */
 void app_fx_menu_button(App *a, Rect r);
