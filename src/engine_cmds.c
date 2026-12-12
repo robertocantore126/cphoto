@@ -121,6 +121,7 @@ static void c_fx_rasterize(Session *s) { if (s->doc) layer_rasterize_style(s, s-
 static bool adj_ex_ok(Session *s) { return has_doc(s); }
 static bool tone_ex_ok(Session *s) { return can_edit_px(s); }
 static void c_adj_color_lookup(Session *s) { layer_new_adjustment(s, ADJ_COLOR_LOOKUP); }
+static void c_adj_photo_look(Session *s) { layer_new_adjustment(s, ADJ_PHOTO_LOOK); }
 static void c_tone_equalize(Session *s) { session_tone_equalize(s); }
 
 static bool smart_ok(Session *s) { return has_doc(s); }
@@ -290,6 +291,7 @@ const Command EXTRA_COMMANDS[] = {
 	{ "layer.layerStyle.hideAllEffects", "Hide All Effects", "", c_fx_hide_all, doc_has_any_fx },
 	{ "layer.rasterize.layerStyle", "Rasterize Layer Style", "", c_fx_rasterize, active_can_fx },
 	{ "layer.adjustment.colorLookup", "New Adjustment Layer: Color Lookup", "", c_adj_color_lookup, adj_ex_ok },
+	{ "layer.adjustment.photoLook", "New Adjustment Layer: Photo Look", "", c_adj_photo_look, adj_ex_ok },
 	{ "image.adjustments.equalize", "Equalize", "", c_tone_equalize, tone_ex_ok },
 	{ "filter.convertForSmartFilters", "Convert for Smart Filters", "", c_smart_convert, active_can_smart },
 	{ "layer.smartObjects.convertToSmartObject", "Convert to Smart Object", "", c_smart_convert, active_can_smart },

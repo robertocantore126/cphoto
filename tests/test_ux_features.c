@@ -117,6 +117,50 @@ static void test_copy_color_and_match_palette(void) {
 		"Histogram Match (CDF) applies");
 	surface_read_rgba(&s.doc->layers[s.doc->active]->pixels, 32, 32, px);
 	check(px[0] > px[2], "Histogram Match shifts blue layer toward warm CDF");
+
+	/* PhotoCraft tone.rs alignment: intensity=1% desaturates to gray */
+	history_undo(&s);
+	check(session_apply_color_grade(&s, &s.color_grade, COLOR_MATCH_LAB_STATS, 100, 1, 0, 35, false),
+		"Lab Transfer with intensity=1% succeeds");
+	surface_read_rgba(&s.doc->layers[s.doc->active]->pixels, 32, 32, px);
+	check(fabsf(px[0] - px[2]) < 0.05f, "PhotoCraft tone.rs alignment: intensity=1% desaturates to gray");
+	session_close_document(&s);
+}
+
+static void test_photo_look_adjustment(void) {
+	Session s = { 0 };
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 64, 64, 0, "photolook");
+	Layer *bg = doc_layer_mut(s.doc, 0);
+	fill_rect_rgba(bg, 0, 0, 64, 64, 0.35f, 0.55f, 0.70f, 1.0f);
+	check(cmd_run(&s, "layer.adjustment.photoLook"), "layer.adjustment.photoLook creates adjustment layer");
+	int idx = s.doc->active;
+	check(s.doc->layers[idx]->kind == LAYER_ADJUSTMENT && s.doc->layers[idx]->adjust.kind == ADJ_PHOTO_LOOK,
+		"Active layer is ADJ_PHOTO_LOOK");
+	check(!adjust_is_identity(&s.doc->layers[idx]->adjust), "Photo Look starts with Golden Hour look");
+
+	/* Neutral preset is identity */
+	Adjust a = s.doc->layers[idx]->adjust;
+	adj_look_apply_preset(&a, 0); /* Neutral */
+	check(adjust_is_identity(&a), "Neutral Photo Look preset is identity");
+
+	/* Apply Golden Hour preset & verify composite warms up */
+	adj_look_apply_preset(&a, 1); /* Golden Hour */
+	layer_adjust_set(&s, idx, &a, true);
+	float px[4] = { 0.35f, 0.55f, 0.70f, 1.0f };
+	adjust_apply(px, 1, &s.doc->layers[idx]->adjust, 1.0f, NULL, 8);
+	check(px[0] > 0.35f && px[0] - px[2] > -0.35f, "Golden Hour warms cool blue-gray pixel");
+
+	/* Moody Noir desaturates */
+	adj_look_apply_preset(&a, 4); /* Moody Noir */
+	layer_adjust_set(&s, idx, &a, true);
+	float noir[4] = { 0.80f, 0.25f, 0.15f, 1.0f };
+	adjust_apply(noir, 1, &s.doc->layers[idx]->adjust, 1.0f, NULL, 8);
+	check(fabsf(noir[0] - noir[1]) < 0.08f, "Moody Noir preset grades vibrant red to monochrome");
+
+	/* Intensity 0% is identity */
+	a.look_intensity = 0.0f;
+	check(adjust_is_identity(&a), "Photo Look with intensity=0% is identity");
 	session_close_document(&s);
 }
 
@@ -127,6 +171,7 @@ int main(void) {
 	test_layer_color_tags();
 	test_magnetic_lasso();
 	test_copy_color_and_match_palette();
+	test_photo_look_adjustment();
 	printf("test_ux_features: %s\n", g_fail ? "FAIL" : "OK");
 	return g_fail ? 1 : 0;
 }

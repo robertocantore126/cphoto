@@ -54,6 +54,7 @@ static const Menu MENUS[] = {
 		{ "Bring Forward", "layer.bringForward", true }, { "Send Backward", "layer.sendBackward" },
 		{ "Merge Down", "layer.mergeDown", true }, { "Flatten Image", "layer.flatten" },
 		{ "New Brightness/Contrast Adjustment Layer", "layer.adjustment.brightnessContrast", true },
+		{ "New Photo Look (Lightcraft) Adjustment Layer", "layer.adjustment.photoLook" },
 		{ "New Levels Adjustment Layer", "layer.adjustment.levels" },
 		{ "New Curves Adjustment Layer", "layer.adjustment.curves" },
 		{ "New Exposure Adjustment Layer", "layer.adjustment.exposure" },

@@ -16,6 +16,8 @@ typedef enum {
 	ADJ_CURVES, ADJ_PHOTO_FILTER, ADJ_CHANNEL_MIXER, ADJ_SELECTIVE_COLOR, ADJ_GRADIENT_MAP,
 	/* appended for FX9 (PCCDOC10): */
 	ADJ_COLOR_LOOKUP, ADJ_EQUALIZE,
+	/* Lightcraft / Storytold unified non-destructive Photo Look adjustment layer: */
+	ADJ_PHOTO_LOOK,
 	ADJ_KIND_COUNT
 } AdjustKind;
 
@@ -153,6 +155,25 @@ typedef struct {
 	bool lut_tetrahedral, lut_dither;
 	float lut_strength;
 	char lut_path[260];
+	/* Photo Look / Lightcraft (adjust_look.c): unified tone, color, split-tone & film looks */
+	int look_preset;       /* 0 = Custom, 1..11 = curated film/cinematic looks */
+	float look_intensity;  /* 0..100% master strength (default 100) */
+	float look_exposure;   /* -3..+3 EV */
+	float look_contrast;   /* -100..+100 */
+	float look_highlights; /* -100..+100 */
+	float look_shadows;    /* -100..+100 */
+	float look_whites;     /* -100..+100 */
+	float look_blacks;     /* -100..+100 */
+	float look_fade;       /* 0..100% matte black lift */
+	float look_temp;       /* -100..+100 cool..warm */
+	float look_tint;       /* -100..+100 green..magenta */
+	float look_vibrance;   /* -100..+100 */
+	float look_saturation; /* -100..+100 */
+	float look_sh_hue;     /* 0..360 deg shadow split-tone hue */
+	float look_sh_sat;     /* 0..100% shadow split-tone saturation */
+	float look_hi_hue;     /* 0..360 deg highlight split-tone hue */
+	float look_hi_sat;     /* 0..100% highlight split-tone saturation */
+	float look_balance;    /* -100..+100 split-tone shadow/highlight balance */
 } Adjust;
 
 #define ADJ_LUT_SIZE 4096
@@ -199,6 +220,14 @@ int adj_grad_bake_stops(int n, const float (*rgb)[3], const float *pos, const fl
 	float smooth, int method, float *out_pos, float (*out_rgb)[3]);
 void adj_grad_bake(Adjust *a);
 void adj_grad_eval(const Adjust *a, float t, float out[3]);
+
+/* Lightcraft / Storytold Photo Look helpers (adjust_look.c). */
+#define ADJ_LOOK_PRESET_COUNT 12
+const char *adj_look_preset_name(int idx);
+void adj_look_apply_preset(Adjust *a, int preset);
+bool adj_look_is_identity(const Adjust *a);
+bool adj_look_equal(const Adjust *a, const Adjust *b);
+void adj_look_buf(float *rgba, int n, const Adjust *a, float mix, const float *coverage);
 
 /* ---- the pure colour math of the colour adjustments (this header's stated job: data and math
  * on straight floats). adjust.c keeps the tables and the pixel loops. ---- */

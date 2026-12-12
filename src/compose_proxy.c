@@ -256,7 +256,7 @@ bool compose_gpu_view_active(void) { return g_view_working; }
 static bool adjust_uses_3d(AdjustKind k) {
 	return k == ADJ_HUE_SATURATION || k == ADJ_VIBRANCE || k == ADJ_COLOR_BALANCE ||
 		k == ADJ_BLACK_WHITE || k == ADJ_PHOTO_FILTER || k == ADJ_CHANNEL_MIXER ||
-		k == ADJ_COLOR_LOOKUP || k == ADJ_GRADIENT_MAP || k == ADJ_SELECTIVE_COLOR || k == ADJ_DESATURATE;
+		k == ADJ_COLOR_LOOKUP || k == ADJ_PHOTO_LOOK || k == ADJ_GRADIENT_MAP || k == ADJ_SELECTIVE_COLOR || k == ADJ_DESATURATE;
 }
 
 static bool probe_lut_slot(GpuLutSlot *luts, uint64_t gen, const Adjust *norm, uint64_t h, bool is_3d,

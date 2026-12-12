@@ -328,12 +328,12 @@ Rect op_match_color(Document *d, Layer *l, const MatchColorParams *p) {
 			if (q[3] <= 0.0f) continue;
 			float lab[3]; srgb_to_lab(q, lab);
 			float nl[3];
-			double lscale = src.std[0] / fmax(dst.std[0], 1e-4);
-			nl[0] = (float)(src.mean[0] + (lab[0] - dst.mean[0]) * lscale * lm);
+			double lscale = dst.std[0] > 1e-4 ? src.std[0] / dst.std[0] : 1.0;
+			nl[0] = fclamp((float)((src.mean[0] + (lab[0] - dst.mean[0]) * lscale) * lm), 0.0f, 100.0f);
 			for (int c = 1; c < 3; c++) {
-				double ascale = src.std[c] / fmax(dst.std[c], 1e-4);
+				double ascale = dst.std[c] > 1e-4 ? src.std[c] / dst.std[c] : 1.0;
 				double tgt = p->neutralize ? 0.0 : src.mean[c];
-				nl[c] = (float)(tgt + (lab[c] - dst.mean[c]) * ascale * im);
+				nl[c] = (float)((tgt + (lab[c] - dst.mean[c]) * ascale) * im);
 			}
 			float mapped[3]; lab_to_srgb(nl, mapped);
 			for (int c = 0; c < 3; c++) q[c] = fclamp(q[c] + (mapped[c] - q[c]) * blend, 0.0f, 1.0f);

@@ -265,12 +265,12 @@ Rect op_color_grade_apply(Document *d, Layer *l, const ColorGrade *grade, ColorM
 				nl[c] = lab[c] + (mapped_v - lab[c]) * k;
 			}
 		} else {
-			double lscale = grade->std[0] / fmax(dst.std[0], 1e-4);
-			nl[0] = (float)(grade->mean[0] + (lab[0] - dst.mean[0]) * lscale * lm);
+			double lscale = dst.std[0] > 1e-4 ? grade->std[0] / dst.std[0] : 1.0;
+			nl[0] = fclamp((float)((grade->mean[0] + (lab[0] - dst.mean[0]) * lscale) * lm), 0.0f, 100.0f);
 			for (int c = 1; c < 3; c++) {
-				double ascale = grade->std[c] / fmax(dst.std[c], 1e-4);
+				double ascale = dst.std[c] > 1e-4 ? grade->std[c] / dst.std[c] : 1.0;
 				double tgt = neutralize ? 0.0 : grade->mean[c];
-				nl[c] = (float)(tgt + (lab[c] - dst.mean[c]) * ascale * im);
+				nl[c] = (float)((tgt + (lab[c] - dst.mean[c]) * ascale) * im);
 			}
 		}
 		float mapped[3];

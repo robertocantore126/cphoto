@@ -385,6 +385,7 @@ const char *adjust_name(AdjustKind k) {
 	case ADJ_GRADIENT_MAP: return "Gradient Map";
 	case ADJ_COLOR_LOOKUP: return "Color Lookup";
 	case ADJ_EQUALIZE: return "Equalize";
+	case ADJ_PHOTO_LOOK: return "Photo Look";
 	default: return "";
 	}
 }
@@ -430,7 +431,7 @@ Adjust adjust_default(AdjustKind k) {
 	a.sel_relative = true; /* Photoshop's default method */
 	/* Gradient Map's default stops are black to white (adjust_params.rs gradientMap) */
 	a.grad_stop[1][0] = a.grad_stop[1][1] = a.grad_stop[1][2] = 1.0f;
-	a.lut_strength = 1.0f;
+	a.lut_strength = 1.0f; a.look_intensity = 100.0f; if (k == ADJ_PHOTO_LOOK) adj_look_apply_preset(&a, 1);
 	return a;
 }
 
@@ -479,8 +480,8 @@ bool adjust_is_identity(const Adjust *a) {
 	case ADJ_COLOR_LOOKUP:
 		if (a->lut_strength <= 0.0f) return true;
 		return a->lut_preset <= 0 && !a->lut_path[0];
-	case ADJ_EQUALIZE:
-		return false;
+	case ADJ_EQUALIZE: return false;
+	case ADJ_PHOTO_LOOK: return adj_look_is_identity(a);
 	default: return false; /* Black & White, Posterize, Threshold always change something */
 	}
 }
@@ -513,7 +514,7 @@ bool adjust_equal(const Adjust *a, const Adjust *b) {
 		memcmp(a->grad_mid, b->grad_mid, (size_t)a->grad_n * 4))) return false;
 	if (a->lut_preset != b->lut_preset || a->lut_tetrahedral != b->lut_tetrahedral ||
 		a->lut_dither != b->lut_dither || a->lut_strength != b->lut_strength ||
-		strcmp(a->lut_path, b->lut_path) != 0) return false;
+		strcmp(a->lut_path, b->lut_path) != 0 || !adj_look_equal(a, b)) return false;
 	return a->posterize == b->posterize && a->threshold == b->threshold;
 }
 
@@ -772,6 +773,7 @@ void adjust_apply(float *rgba, int n, const Adjust *a, float mix, const float *c
 	if (!a || a->kind == ADJ_NONE || mix <= 0.0f || adjust_is_identity(a)) return;
 	if (a->kind == ADJ_EQUALIZE) { adj_equalize_buf(rgba, n, mix, coverage); return; }
 	if (a->kind == ADJ_COLOR_LOOKUP) { adj_lut3d_buf(rgba, n, a, mix, coverage); PC_COUNT(C_ADJUST_PIXELS, n); return; }
+	if (a->kind == ADJ_PHOTO_LOOK) { adj_look_buf(rgba, n, a, mix, coverage); return; }
 	const AdjustLut *lut = (adjust_needs_lut(a->kind) && !(a->kind == ADJ_EXPOSURE && is_hdr(quantum))) ? lut_for(a, quantum) : NULL;
 	if (lut) {
 		for (int i = 0; i < n; i++) {

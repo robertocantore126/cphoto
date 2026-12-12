@@ -116,6 +116,25 @@ static const AdjustParamDesc R_LUT[] = {
 	CHK("tetrahedral", "Tetrahedral", lut_tetrahedral),
 	CHK("dither", "Dither", lut_dither),
 };
+static const AdjustParamDesc R_PHOTO_LOOK[] = {
+	NUM("intensity",  "Intensity",     look_intensity,  0,    100,  1, 0, "%"),
+	NUM("exposure",   "Exposure",      look_exposure,  -3,    3,    1, 2, " EV"),
+	NUM("contrast",   "Contrast",      look_contrast,  -100,  100,  1, 0, ""),
+	NUM("highlights", "Highlights",    look_highlights,-100,  100,  1, 0, ""),
+	NUM("shadows",    "Shadows",       look_shadows,   -100,  100,  1, 0, ""),
+	NUM("whites",     "Whites",        look_whites,    -100,  100,  1, 0, ""),
+	NUM("blacks",     "Blacks",        look_blacks,    -100,  100,  1, 0, ""),
+	NUM("fade",       "Fade (Matte)",  look_fade,       0,    100,  1, 0, "%"),
+	NUM("temp",       "Temperature",   look_temp,      -100,  100,  1, 0, ""),
+	NUM("tint",       "Tint",          look_tint,      -100,  100,  1, 0, ""),
+	NUM("vibrance",   "Vibrance",      look_vibrance,  -100,  100,  1, 0, ""),
+	NUM("saturation", "Saturation",    look_saturation,-100,  100,  1, 0, ""),
+	NUM("sh_hue",     "Shadow Hue",    look_sh_hue,     0,    360,  1, 0, "\xC2\xB0"),
+	NUM("sh_sat",     "Shadow Sat",    look_sh_sat,     0,    100,  1, 0, "%"),
+	NUM("hi_hue",     "Highlight Hue", look_hi_hue,     0,    360,  1, 0, "\xC2\xB0"),
+	NUM("hi_sat",     "Highlight Sat", look_hi_sat,     0,    100,  1, 0, "%"),
+	NUM("balance",    "Split Balance", look_balance,   -100,  100,  1, 0, ""),
+};
 
 static const AdjustSpec SPECS[] = {
 	{ ADJ_INVERT, "invert", "Invert", NULL, 0, NULL, 0, -1 },
@@ -136,6 +155,7 @@ static const AdjustSpec SPECS[] = {
 	{ ADJ_THRESHOLD, "threshold", "Threshold", ROWS(R_THRESHOLD), NULL, 0, -1 },
 	{ ADJ_GRADIENT_MAP, "gradientMap", "Gradient Map", ROWS(R_GRADIENT), NULL, 0, -1 },
 	{ ADJ_COLOR_LOOKUP, "colorLookup", "Color Lookup", ROWS(R_LUT), NULL, 0, -1 },
+	{ ADJ_PHOTO_LOOK, "photoLook", "Photo Look", ROWS(R_PHOTO_LOOK), NULL, 0, -1 },
 };
 
 int adjust_spec_count(void) { return (int)(sizeof SPECS / sizeof SPECS[0]); }
