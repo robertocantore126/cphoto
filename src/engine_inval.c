@@ -29,6 +29,12 @@ static bool unbounded(const Layer *l) {
 		l->pixels.def[pf_channels(l->pixels.fmt) - 1] > 0;
 }
 
+/* Where a moved layer or set shows; all of the canvas when it covers it (a fill has no edge to shift). */
+Rect move_shown_rect(const Session *s, int dx, int dy) {
+	Rect b = doc_bounds(s->doc), m = s->move_src;
+	return memcmp(&m, &b, sizeof b) == 0 ? b : rect_make(m.x0 + dx, m.y0 + dy, m.x1 + dx, m.y1 + dy);
+}
+
 void session_invalidate_layer(Session *s, const Layer *l) {
 	if (!s->doc) return;
 	if (s->doc->preview) { doc_preview_release(s->doc->preview); s->doc->preview = NULL; }

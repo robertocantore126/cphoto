@@ -391,10 +391,11 @@ static void cpu_tile_job(void *ctx, int k) {
 	uint64_t tmp_bits[256];
 	const uint64_t *bits = c ? cache_tile_bits(c, d, j->tx, j->ty, 0, tmp_bits, 256) : NULL;
 	int words = c ? c->idx_words : 0;
+	/* the level first: r is in its pixels, and the search for a covering layer reads it too */
+	compose_set_band_ctx(c, j->tx, j->ty, L, 0, false);
 	int start_li = (j->start_li == 0 && j->is_full) ? compose_first_layer_bits(d, r, bits, words) : j->start_li;
-	if (c) compose_set_band_ctx(c, j->tx, j->ty, L, 0, false);
 	compose_range_bits(d, start_li, j->end_li, r, fbuf, base_alpha, bits, words);
-	if (c) compose_set_band_ctx(NULL, -1, -1, 0, 0, false);
+	compose_set_band_ctx(NULL, -1, -1, 0, 0, false);
 	for (int y = 0; y < h; y++) {
 		int ly0 = (r.y0 + y) * st - j->ty * TILE_SIZE, ly1 = imin(ly0 + st, TILE_SIZE);
 		if (ly1 <= 0 || ly0 >= TILE_SIZE) continue;

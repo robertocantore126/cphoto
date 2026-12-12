@@ -690,6 +690,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 			}
 		}
 	}
+	if (!s->move_has_sel) s->move_last = s->move_src; /* the first step leaves it */
 	s->dragging = true;
 	s->drag_tool = TOOL_MOVE;
 	/* only these layers change until release: keep what lies below them (compose.c backdrop) */
@@ -946,21 +947,20 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 			r = op_move(&ml->pixels, &s->move_pre, &s->move_sel_pre, dx, dy, doc_bounds(d));
 		} else if (s->move_group) { /* a set: every layer in it shown shifted until release */
 			Rect db = doc_bounds(d);
-			bool full_doc = s->move_src.x0 == db.x0 && s->move_src.y0 == db.y0 && s->move_src.x1 == db.x1 && s->move_src.y1 == db.y1;
-			bool per_layer = s->move_n <= 64 && !full_doc;
+			bool per_layer = s->move_n <= 64 && memcmp(&s->move_src, &db, sizeof db) != 0;
 			for (int k = 0; k < s->move_n; k++) {
 				Layer *ml = doc_layer_mut(d, s->move_idx[k]);
 				if (per_layer) session_invalidate_layer(s, ml);
 				ml->ox = dx; ml->oy = dy;
 				if (per_layer) session_invalidate_layer(s, ml);
 			}
-			r = rect_make(s->move_src.x0 + dx, s->move_src.y0 + dy, s->move_src.x1 + dx, s->move_src.y1 + dy);
+			r = move_shown_rect(s, dx, dy);
 			if (per_layer) { s->move_last = r; break; }
 		} else { /* whole layer: shown shifted, no pixel touched until release (layer_commit_offset) */
 			Layer *ml = doc_active_mut(d);
 			ml->ox = dx;
 			ml->oy = dy;
-			r = rect_make(s->move_src.x0 + dx, s->move_src.y0 + dy, s->move_src.x1 + dx, s->move_src.y1 + dy);
+			r = move_shown_rect(s, dx, dy);
 		}
 		session_invalidate(s, rect_union(r, s->move_last));
 		s->move_last = r;

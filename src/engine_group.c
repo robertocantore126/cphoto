@@ -389,6 +389,7 @@ void layer_commit_offset(Session *s, Layer *l) {
 		fx->ref[1] += dy;
 	}
 	l->ox = l->oy = 0;
+	if (l->kind == LAYER_FILL) session_invalidate_layer(s, l); /* keeps no offset: its content is back in place */
 	bool sm_rebuilt = false;
 	if (l->kind == LAYER_SMART) sm_rebuilt = layer_smart_after_move(s->doc, l);
 	else if (l->kind == LAYER_SHAPE && l->shape) sm_rebuilt = layer_shape_after_move(s->doc, l, dx, dy);
