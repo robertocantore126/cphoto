@@ -187,3 +187,88 @@ bool compose_blend_simd(BlendMode m, float *out, const float *src, int w, int h,
 	else compose_blend_sse2(m, out, src, w, h, opacity);
 	return true;
 }
+
+void compose_mip_row_simd(uint8_t *o, const uint8_t *p0, const uint8_t *p1, int count) {
+	int x = 0;
+	if (cpu_has_avx2() && count >= 4) {
+		const __m256i z = _mm256_setzero_si256(), two = _mm256_set1_epi16(2);
+		for (; x + 4 <= count; x += 4, o += 16, p0 += 32, p1 += 32) {
+			__m256i r0 = _mm256_loadu_si256((const __m256i *)p0);
+			__m256i r1 = _mm256_loadu_si256((const __m256i *)p1);
+			__m256i lo = _mm256_add_epi16(_mm256_unpacklo_epi8(r0, z), _mm256_unpacklo_epi8(r1, z));
+			__m256i hi = _mm256_add_epi16(_mm256_unpackhi_epi8(r0, z), _mm256_unpackhi_epi8(r1, z));
+			__m256i a = _mm256_unpacklo_epi64(lo, hi);
+			__m256i b = _mm256_unpackhi_epi64(lo, hi);
+			__m256i sum = _mm256_srli_epi16(_mm256_add_epi16(_mm256_add_epi16(a, b), two), 2);
+			__m128i p_lo = _mm256_castsi256_si128(sum), p_hi = _mm256_extracti128_si256(sum, 1);
+			_mm_storeu_si128((__m128i *)o, _mm_packus_epi16(p_lo, p_hi));
+		}
+	}
+	const __m128i z128 = _mm_setzero_si128(), two128 = _mm_set1_epi16(2);
+	for (; x + 2 <= count; x += 2, o += 8, p0 += 16, p1 += 16) {
+		__m128i r0 = _mm_loadu_si128((const __m128i *)p0);
+		__m128i r1 = _mm_loadu_si128((const __m128i *)p1);
+		__m128i lo = _mm_add_epi16(_mm_unpacklo_epi8(r0, z128), _mm_unpacklo_epi8(r1, z128));
+		__m128i hi = _mm_add_epi16(_mm_unpackhi_epi8(r0, z128), _mm_unpackhi_epi8(r1, z128));
+		__m128i sum = _mm_srli_epi16(_mm_add_epi16(_mm_add_epi16(_mm_unpacklo_epi64(lo, hi), _mm_unpackhi_epi64(lo, hi)), two128), 2);
+		_mm_storel_epi64((__m128i *)o, _mm_packus_epi16(sum, sum));
+	}
+	for (; x < count; x++, o += 4, p0 += 8, p1 += 8) {
+		o[0] = (uint8_t)((p0[0] + p0[4] + p1[0] + p1[4] + 2) >> 2);
+		o[1] = (uint8_t)((p0[1] + p0[5] + p1[1] + p1[5] + 2) >> 2);
+		o[2] = (uint8_t)((p0[2] + p0[6] + p1[2] + p1[6] + 2) >> 2);
+		o[3] = (uint8_t)((p0[3] + p0[7] + p1[3] + p1[7] + 2) >> 2);
+	}
+}
+
+Tile *compose_find_direct_rgba8_tile(const Document *d, Rect r, const uint64_t *bits, int words) {
+	if (!d || d->nlayers <= 0) return NULL;
+	int w = rect_w(r), h = rect_h(r);
+	if (w <= 0 || h <= 0) return NULL;
+	int first = compose_first_layer_bits(d, r, bits, words);
+	if (first < 0 || first >= d->nlayers) return NULL;
+	for (int li = first + 1; li < d->nlayers; li++) {
+		const Layer *l = d->layers[li];
+		if (l->parent_id != 0 || !l->visible) continue;
+		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
+		if (l->kind == LAYER_ADJUSTMENT) {
+			if ((l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) && adjust_is_identity(&l->adjust)) continue;
+			if (l->has_mask && l->mask_enabled && rect_is_empty(surface_nonzero_bounds_in(&l->mask, lr))) continue;
+		} else if (l->kind == LAYER_RASTER) {
+			bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+			if (!has_fx && !compose_surface_touches_rect(&l->pixels, lr)) continue;
+		}
+		return NULL;
+	}
+	const Layer *top = d->layers[first];
+	if (top->kind != LAYER_RASTER || !top->visible || top->clipped || top->parent_id != 0) return NULL;
+	if ((top->has_mask && top->mask_enabled) || top->knockout != 0 || top->ox != 0 || top->oy != 0) return NULL;
+	if ((top->blend != BLEND_NORMAL && top->blend != BLEND_PASS_THROUGH) || top->opacity * top->fill_opacity < 1.0f) return NULL;
+	if (!layer_blend_if_is_default(top)) return NULL;
+	if (top->fx && top->fx->on && top->fx_stack && (top->fx_stack->next + top->fx_stack->nover > 0)) return NULL;
+	if (top->pixels.fmt.mode != MODE_RGB || top->pixels.fmt.sample != SAMPLE_U8 || !top->pixels.fmt.alpha) return NULL;
+	int tx = tile_of(r.x0), ty = tile_of(r.y0);
+	if (tile_of(r.x1 - 1) != tx || tile_of(r.y1 - 1) != ty) return NULL;
+	layer_ensure_loaded(top);
+	Tile *pt = surface_tile_get(&top->pixels, tx, ty);
+	if (!pt) return NULL;
+	TileMeta tm;
+	tile_meta_get(&top->pixels, pt, &tm);
+	return tm.opaque ? pt : NULL;
+}
+
+bool compose_try_direct_rgba8_tile(const Document *d, Rect r, const uint64_t *bits, int words,
+	uint8_t *dst_base, int dst_stride, int dst_ox, int dst_oy) {
+	if (!dst_base) return false;
+	Tile *pt = compose_find_direct_rgba8_tile(d, r, bits, words);
+	if (!pt) return false;
+	int w = rect_w(r), h = rect_h(r);
+	const uint8_t *src = tile_pin(pt);
+	int lx = r.x0 & (TILE_SIZE - 1), ly = r.y0 & (TILE_SIZE - 1);
+	for (int y = 0; y < h; y++)
+		memcpy(dst_base + ((size_t)(dst_oy + y) * dst_stride + dst_ox) * 4,
+			src + ((size_t)(ly + y) * TILE_SIZE + lx) * 4, (size_t)w * 4);
+	tile_unpin(pt);
+	PC_COUNT(C_PIXELS_COMPOSED, (int64_t)w * h);
+	return true;
+}

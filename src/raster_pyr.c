@@ -21,6 +21,30 @@ void raster_unpack_rgba8_avx2(float *o, const uint8_t *p, int n) {
 	}
 }
 
+void raster_pack_rgba8_simd(uint8_t *p, const float *in, int n) {
+	int x = 0;
+	if (cpu_has_avx2() && n >= 4) {
+		const __m256 vz = _mm256_setzero_ps(), v1 = _mm256_set1_ps(1.0f);
+		const __m256 v255 = _mm256_set1_ps(255.0f), vh = _mm256_set1_ps(0.5f);
+		for (; x + 4 <= n; x += 4, p += 16, in += 16) {
+			__m256 a = _mm256_add_ps(_mm256_mul_ps(_mm256_min_ps(_mm256_max_ps(_mm256_loadu_ps(in), vz), v1), v255), vh);
+			__m256 b = _mm256_add_ps(_mm256_mul_ps(_mm256_min_ps(_mm256_max_ps(_mm256_loadu_ps(in + 8), vz), v1), v255), vh);
+			__m256i ia = _mm256_cvttps_epi32(a), ib = _mm256_cvttps_epi32(b);
+			__m128i p16a = _mm_packs_epi32(_mm256_castsi256_si128(ia), _mm256_extracti128_si256(ia, 1));
+			__m128i p16b = _mm_packs_epi32(_mm256_castsi256_si128(ib), _mm256_extracti128_si256(ib, 1));
+			_mm_storeu_si128((__m128i *)p, _mm_packus_epi16(p16a, p16b));
+		}
+	}
+	const __m128 sz = _mm_setzero_ps(), s1 = _mm_set1_ps(1.0f);
+	const __m128 s255 = _mm_set1_ps(255.0f), sh = _mm_set1_ps(0.5f);
+	for (; x < n; x++, p += 4, in += 4) {
+		__m128 v = _mm_add_ps(_mm_mul_ps(_mm_min_ps(_mm_max_ps(_mm_loadu_ps(in), sz), s1), s255), sh);
+		__m128i vi = _mm_cvttps_epi32(v);
+		vi = _mm_packus_epi16(_mm_packs_epi32(vi, vi), _mm_packs_epi32(vi, vi));
+		*(uint32_t *)p = (uint32_t)_mm_cvtsi128_si32(vi);
+	}
+}
+
 struct SurfacePyr {
 	volatile long refs;
 	Surface lvl[2]; /* [0] = 1/4 res (shift 2), [1] = 1/16 res (shift 4), RGBA8 */
@@ -220,23 +244,62 @@ static void compute_tile_meta_rgba8(const uint8_t *px, const uint8_t defbytes[4]
 	int nx0 = TILE_SIZE, ny0 = TILE_SIZE, nx1 = -1, ny1 = -1;
 	int dx0 = TILE_SIZE, dy0 = TILE_SIZE, dx1 = -1, dy1 = -1;
 	bool opaque = true, uniform = true;
-	for (int y = 0; y < TILE_SIZE; y++) {
-		const uint32_t *row = p + (size_t)y * TILE_SIZE;
-		for (int x = 0; x < TILE_SIZE; x++) {
-			uint32_t v = row[x];
-			if (v != first) uniform = false;
-			if ((v & 0xFF000000u) != 0xFF000000u) opaque = false;
-			if ((v & 0xFF000000u) != 0u) {
-				if (x < nx0) nx0 = x;
-				if (x > nx1) nx1 = x;
-				if (y < ny0) ny0 = y;
-				if (y > ny1) ny1 = y;
+	if (cpu_has_avx2()) {
+		__m256i v_first = _mm256_set1_epi32((int)first);
+		__m256i v_def = _mm256_set1_epi32((int)def_v);
+		__m256i v_amask = _mm256_set1_epi32((int)0xFF000000u);
+		__m256i v_zero = _mm256_setzero_si256();
+		for (int y = 0; y < TILE_SIZE; y++) {
+			const uint32_t *row = p + (size_t)y * TILE_SIZE;
+			bool row_nz = false, row_nd = false;
+			for (int x = 0; x < TILE_SIZE; x += 8) {
+				__m256i v = _mm256_loadu_si256((const __m256i *)(row + x));
+				if (uniform && _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, v_first))) != 0xFF)
+					uniform = false;
+				__m256i va = _mm256_and_si256(v, v_amask);
+				if (opaque && _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(va, v_amask))) != 0xFF)
+					opaque = false;
+				int nz = (~_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(va, v_zero)))) & 0xFF;
+				if (nz) {
+					unsigned long lo, hi;
+					_BitScanForward(&lo, (unsigned long)nz);
+					_BitScanReverse(&hi, (unsigned long)nz);
+					if (x + (int)lo < nx0) nx0 = x + (int)lo;
+					if (x + (int)hi > nx1) nx1 = x + (int)hi;
+					row_nz = true;
+				}
+				int nd = (~_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, v_def)))) & 0xFF;
+				if (nd) {
+					unsigned long lo, hi;
+					_BitScanForward(&lo, (unsigned long)nd);
+					_BitScanReverse(&hi, (unsigned long)nd);
+					if (x + (int)lo < dx0) dx0 = x + (int)lo;
+					if (x + (int)hi > dx1) dx1 = x + (int)hi;
+					row_nd = true;
+				}
 			}
-			if (v != def_v) {
-				if (x < dx0) dx0 = x;
-				if (x > dx1) dx1 = x;
-				if (y < dy0) dy0 = y;
-				if (y > dy1) dy1 = y;
+			if (row_nz) { if (y < ny0) ny0 = y; ny1 = y; }
+			if (row_nd) { if (y < dy0) dy0 = y; dy1 = y; }
+		}
+	} else {
+		for (int y = 0; y < TILE_SIZE; y++) {
+			const uint32_t *row = p + (size_t)y * TILE_SIZE;
+			for (int x = 0; x < TILE_SIZE; x++) {
+				uint32_t v = row[x];
+				if (v != first) uniform = false;
+				if ((v & 0xFF000000u) != 0xFF000000u) opaque = false;
+				if ((v & 0xFF000000u) != 0u) {
+					if (x < nx0) nx0 = x;
+					if (x > nx1) nx1 = x;
+					if (y < ny0) ny0 = y;
+					if (y > ny1) ny1 = y;
+				}
+				if (v != def_v) {
+					if (x < dx0) dx0 = x;
+					if (x > dx1) dx1 = x;
+					if (y < dy0) dy0 = y;
+					if (y > dy1) dy1 = y;
+				}
 			}
 		}
 	}

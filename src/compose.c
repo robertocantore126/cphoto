@@ -709,24 +709,12 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 	}
 }
 
-static void compose_range(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r,
-	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
-	compose_range_impl(d, parent_id, start_li, end_li, r, out, knock_shallow, knock_deep, base_alpha, depth, NULL);
+static void compose_range(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r, float *out, const float *ks, const float *kd, float *ba, int depth) {
+	compose_range_impl(d, parent_id, start_li, end_li, r, out, ks, kd, ba, depth, NULL);
 }
-
-void compose_children(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r, float *out, float *base_alpha) {
-	compose_range(d, parent_id, start_li, end_li, r, out, NULL, NULL, base_alpha, 0);
-}
-
-void compose_range_bits(const Document *d, int start_li, int end_li, Rect r, float *out, float *base_alpha, const uint64_t *bits, int words) {
-	(void)words;
-	compose_range_impl(d, 0, start_li, end_li, r, out, NULL, NULL, base_alpha, 0, bits);
-}
-
-static void compose_list(const Document *d, uint64_t parent_id, int start_li, Rect r,
-	float *out, const float *knock_shallow, const float *knock_deep, float *base_alpha, int depth) {
-	compose_range(d, parent_id, start_li, d->nlayers, r, out, knock_shallow, knock_deep, base_alpha, depth);
-}
+void compose_children(const Document *d, uint64_t pid, int lo, int hi, Rect r, float *out, float *ba) { compose_range(d, pid, lo, hi, r, out, NULL, NULL, ba, 0); }
+void compose_range_bits(const Document *d, int lo, int hi, Rect r, float *out, float *ba, const uint64_t *bits, int words) { (void)words; compose_range_impl(d, 0, lo, hi, r, out, NULL, NULL, ba, 0, bits); }
+static void compose_list(const Document *d, uint64_t pid, int lo, Rect r, float *out, const float *ks, const float *kd, float *ba, int depth) { compose_range(d, pid, lo, d->nlayers, r, out, ks, kd, ba, depth); }
 
 void compose_region_bits(const Document *d, Rect r, float *out, const uint64_t *bits, int words) {
 	if (compose_try_uniform_fill(d, r, t_shift, bits, words, out)) return;
@@ -767,26 +755,31 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	int w = rect_w(r), h = rect_h(r);
 	if (w <= 0 || h <= 0) return;
 	PC_ZONE_BEGIN("compose.tile", CAT_WORKER);
-	float *buf = compose_scratch((size_t)w * h * 4);
+	uint8_t *ob = dst ? dst : c->lvl[L];
+	int os = dst ? dst_stride : c->lw[L], ox = dst ? 0 : r.x0, oy = dst ? 0 : r.y0;
 	if (L > 0 && !c->edit_active && (c->dense_from > 0 || dst)) {
+		float *buf = compose_scratch((size_t)w * h * 4);
 		compose_supersampled(d, r, L, buf);
-	} else {
-		uint64_t tmp_bits[256];
-		const uint64_t *bits = cache_tile_bits(c, d, tx, ty, dst ? L : 0, tmp_bits, 256);
-		t_shift = L; t_cache = dst ? NULL : c; t_tx = tx; t_ty = ty;
-		int64_t n = (int64_t)w * h; CompCache *saved_c = t_cache;
-		if (!c->edit_active && (t_cache = NULL, compose_try_uniform_fill(d, r, L, bits, c->idx_words, buf))) {
-			t_cache = saved_c;
-		} else {
-			t_cache = saved_c; memset(buf, 0, (size_t)n * 4 * sizeof(float));
-			float *base_alpha = scratch_get(2, (size_t)n); PC_COUNT(C_PIXELS_COMPOSED, n);
-			if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(d, r, buf);
-			else compose_range_bits(d, compose_first_layer_bits(d, r, bits, c->idx_words), d->nlayers, r, buf, base_alpha, bits, c->idx_words);
-		}
-		t_cache = NULL; t_tx = t_ty = -1; t_shift = 0;
+		if (!dst && c->lowres) c->lowres[t] = 1;
+		compose_store_premul_rgba8(ob, os, ox, oy, w, h, buf);
+		PC_COUNT(C_TILES_COMPOSED, 1); PC_ZONE_END(); return;
 	}
+	uint64_t tmp_bits[256];
+	const uint64_t *bits = cache_tile_bits(c, d, tx, ty, dst ? L : 0, tmp_bits, 256);
+	if (L == 0 && !c->edit_active && !cphoto_env_opt_in("CPHOTO_GPU_COMPOSE") && compose_try_direct_rgba8_tile(d, r, bits, c->idx_words, ob, os, ox, oy)) { PC_COUNT(C_TILES_COMPOSED, 1); PC_ZONE_END(); return; }
+	float *buf = compose_scratch((size_t)w * h * 4);
+	t_shift = L; t_cache = dst ? NULL : c; t_tx = tx; t_ty = ty;
+	int64_t n = (int64_t)w * h; CompCache *saved_c = t_cache;
+	if (!c->edit_active && (t_cache = NULL, compose_try_uniform_fill(d, r, L, bits, c->idx_words, buf))) { t_cache = saved_c; }
+	else {
+		t_cache = saved_c; memset(buf, 0, (size_t)n * 4 * sizeof(float));
+		float *base_alpha = scratch_get(2, (size_t)n); PC_COUNT(C_PIXELS_COMPOSED, n);
+		if (L == 0 && cphoto_env_opt_in("CPHOTO_GPU_COMPOSE")) compose_region_gpu(d, r, buf);
+		else compose_range_bits(d, compose_first_layer_bits(d, r, bits, c->idx_words), d->nlayers, r, buf, base_alpha, bits, c->idx_words);
+	}
+	t_cache = NULL; t_tx = t_ty = -1; t_shift = 0;
 	if (!dst && L > 0 && c->lowres) c->lowres[t] = 1;
-	compose_store_premul_rgba8(dst ? dst : c->lvl[L], dst ? dst_stride : c->lw[L], dst ? 0 : r.x0, dst ? 0 : r.y0, w, h, buf);
+	compose_store_premul_rgba8(ob, os, ox, oy, w, h, buf);
 	PC_COUNT(C_TILES_COMPOSED, 1); PC_ZONE_END();
 }
 

@@ -22,12 +22,25 @@ void sel_normalize(Document *d) {
 	if (d->selection.count == 0) d->has_selection = false;
 }
 
+static void rect_shape(void *ctx, Rect r, float *m);
+
 static Rect sel_apply_shape_impl(Document *d, Rect sb, ShapeFn fn, void *ctx, SelOp op) {
 	Rect db = doc_bounds(d);
 	Rect old = d->has_selection ? rect_isect(surface_tile_bounds(&d->selection), db) : rect_make(0, 0, 0, 0);
 	sb = rect_isect(sb, db);
 	if (!d->has_selection && op == SEL_ADD) op = SEL_NEW;
 	if (!d->has_selection && (op == SEL_SUB || op == SEL_INTERSECT)) return rect_make(0, 0, 0, 0);
+	if (op == SEL_NEW && fn == rect_shape) {
+		surface_clear(&d->selection);
+		if (!rect_is_empty(sb)) {
+			float one = 1.0f;
+			surface_fill_rect(&d->selection, sb, &one);
+			d->has_selection = true;
+		} else {
+			d->has_selection = false;
+		}
+		return rect_union(old, sb);
+	}
 	if (op == SEL_NEW) {
 		surface_clear(&d->selection);
 		d->has_selection = false;
@@ -208,7 +221,9 @@ typedef struct {
 	int tx0;
 	RowFn fn;
 	void *ctx;
-	float *px, *sel; /* TILE_SIZE^2 x 4 (and x 1) floats per tile of the band */
+	float *px, *sel; /* TILE_SIZE^2 x 4 (and x 1) floats per tile of the band (only when direct_tiles == NULL) */
+	Tile **direct_tiles;
+	bool has_sel;
 } MapBandCtx;
 
 static Rect map_tile_rect(const MapBandCtx *mc, int i) {
@@ -219,15 +234,37 @@ static void map_tile_worker(void *p, int i) {
 	MapBandCtx *mc = p;
 	Rect tb = map_tile_rect(mc, i);
 	if (rect_is_empty(tb)) return;
-	int rw = rect_w(tb);
-	float *buf = mc->px + (size_t)i * TILE_SIZE * TILE_SIZE * 4;
-	float *sel = mc->sel ? mc->sel + (size_t)i * TILE_SIZE * TILE_SIZE : NULL;
+	int rw = rect_w(tb), rh = rect_h(tb);
+	size_t n = (size_t)rw * (size_t)rh;
+	float *buf = mc->direct_tiles ? compose_scratch_slot(0, n * 4) : (mc->px + (size_t)i * TILE_SIZE * TILE_SIZE * 4);
+	float *sel = mc->direct_tiles ? (mc->has_sel ? compose_scratch_slot(1, n) : NULL)
+		: (mc->sel ? mc->sel + (size_t)i * TILE_SIZE * TILE_SIZE : NULL);
 	Rect ltb = rect_make(tb.x0 - mc->l->ox, tb.y0 - mc->l->oy, tb.x1 - mc->l->ox, tb.y1 - mc->l->oy);
 	surface_read_rgba_region(&mc->l->pixels, ltb, buf);
 	if (sel) surface_read_mask_region(&mc->d->selection, tb, sel);
 	for (int y = tb.y0; y < tb.y1; y++) {
-		size_t row_off = (size_t)(y - tb.y0) * rw;
+		size_t row_off = (size_t)(y - tb.y0) * (size_t)rw;
 		mc->fn(mc->ctx, tb.x0, y, rw, buf + row_off * 4, sel ? sel + row_off : NULL);
+	}
+	if (mc->direct_tiles) {
+		Tile *dt = mc->direct_tiles[i];
+		uint8_t *t = tile_pin_mut(dt);
+		PixelFormat fmt = mc->l->pixels.fmt;
+		int ch = pf_channels(fmt);
+		bool rgba8 = fmt.mode == MODE_RGB && fmt.sample == SAMPLE_U8 && fmt.alpha;
+		for (int y = ltb.y0; y < ltb.y1; y++) {
+			const float *row = buf + (size_t)(y - ltb.y0) * (size_t)rw * 4;
+			size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (ltb.x0 & (TILE_SIZE - 1))) * (size_t)ch;
+			if (rgba8) raster_pack_rgba8_simd(t + base, row, rw);
+			else {
+				float px[MAX_CHANNELS];
+				for (int x = 0; x < rw; x++, row += 4, base += (size_t)ch) {
+					pf_from_rgba(fmt, row, px);
+					for (int c = 0; c < ch; c++) write_sample(t, fmt.sample, base + (size_t)c, px[c]);
+				}
+			}
+		}
+		tile_unpin_mut(dt);
 	}
 }
 
@@ -235,12 +272,29 @@ static void map_pixels(Document *d, Layer *l, Rect r, RowFn fn, void *ctx) {
 	r = rect_isect(r, doc_bounds(d));
 	if (rect_is_empty(r)) return;
 	int tx0 = tile_of(r.x0), tx1 = tile_of(r.x1 - 1), ntx = tx1 - tx0 + 1;
+	bool direct = (l->ox == 0 && l->oy == 0);
+	if (direct) {
+		Tile *stk[64];
+		Tile **dtiles = ntx <= 64 ? stk : xmalloc((size_t)ntx * sizeof(Tile *));
+		for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
+			Rect band = rect_isect(rect_make(r.x0, ty * TILE_SIZE, r.x1, (ty + 1) * TILE_SIZE), r);
+			for (int i = 0; i < ntx; i++) {
+				Rect tb = rect_isect(tile_rect(tx0 + i, ty), band);
+				dtiles[i] = rect_is_empty(tb) ? NULL : surface_tile_mut(&l->pixels, tx0 + i, ty);
+			}
+			MapBandCtx mc = { d, l, band, tx0, fn, ctx, NULL, NULL, dtiles, d->has_selection };
+			if (ntx == 1) map_tile_worker(&mc, 0);
+			else par_for(ntx, map_tile_worker, &mc);
+		}
+		if (dtiles != stk) xfree(dtiles);
+		return;
+	}
 	size_t per = (size_t)TILE_SIZE * TILE_SIZE;
 	float *px = xmalloc((size_t)ntx * per * 4 * sizeof(float));
 	float *sel = d->has_selection ? xmalloc((size_t)ntx * per * sizeof(float)) : NULL;
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
 		Rect band = rect_isect(rect_make(r.x0, ty * TILE_SIZE, r.x1, (ty + 1) * TILE_SIZE), r);
-		MapBandCtx mc = { d, l, band, tx0, fn, ctx, px, sel };
+		MapBandCtx mc = { d, l, band, tx0, fn, ctx, px, sel, NULL, d->has_selection };
 		if (ntx == 1) map_tile_worker(&mc, 0);
 		else par_for(ntx, map_tile_worker, &mc);
 		for (int i = 0; i < ntx; i++) {
@@ -276,7 +330,15 @@ static void fill_row(void *ctx, int x0, int y, int n, float *px, const float *co
 
 static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
-	FillCtx f = { { rgba[0], rgba[1], rgba[2], rgba[3] }, mode, opacity, preserve_alpha || doc_ptr_alpha_locked(d, l) };
+	bool atop = preserve_alpha || doc_ptr_alpha_locked(d, l);
+	if (!d->has_selection && !atop && (mode == BLEND_NORMAL || mode == BLEND_PASS_THROUGH) &&
+		opacity >= 1.0f && rgba[3] >= 1.0f) {
+		float px[MAX_CHANNELS] = { 0 };
+		pf_from_rgba(l->pixels.fmt, rgba, px);
+		surface_fill_rect(&l->pixels, rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy), px);
+		return r;
+	}
+	FillCtx f = { { rgba[0], rgba[1], rgba[2], rgba[3] }, mode, opacity, atop };
 	map_pixels(d, l, r, fill_row, &f);
 	TileInterner in = { 0 }; /* a solid fill costs one tile per value (E2) */
 	surface_share_uniform_in(&l->pixels, rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy), &in);
@@ -299,12 +361,80 @@ static void clear_row(void *ctx, int x0, int y, int n, float *px, const float *c
 	}
 }
 
+typedef struct {
+	const Document *d;
+	const Surface *sel;
+	Rect r;
+	int tx0, ty0, ntx;
+	Tile **tiles;
+} ClearTilesJob;
+
+static void clear_tile_worker(void *ctx, int i) {
+	ClearTilesJob *j = ctx;
+	Tile *dt = j->tiles[i];
+	if (!dt) return;
+	int tx = j->tx0 + (i % j->ntx), ty = j->ty0 + (i / j->ntx);
+	Rect tr = rect_isect(tile_rect(tx, ty), j->r);
+	Tile *st = surface_tile_get(j->sel, tx, ty);
+	if (!st) return;
+	const uint8_t *sp = tile_pin(st);
+	uint8_t *dp = tile_pin_mut(dt);
+	for (int y = tr.y0; y < tr.y1; y++) {
+		int ly = y & (TILE_SIZE - 1), lx0 = tr.x0 & (TILE_SIZE - 1), w = rect_w(tr);
+		const uint8_t *srow = sp + (size_t)ly * TILE_SIZE + lx0;
+		uint8_t *drow = dp + ((size_t)ly * TILE_SIZE + lx0) * 4;
+		for (int x = 0; x < w; x++) {
+			uint8_t m = srow[x];
+			if (m == 255) drow[x * 4 + 3] = 0;
+			else if (m > 0) drow[x * 4 + 3] = (uint8_t)(((uint32_t)drow[x * 4 + 3] * (255u - m) + 127u) / 255u);
+		}
+	}
+	tile_unpin_mut(dt);
+	tile_unpin(st);
+}
+
 Rect op_clear(Document *d, Layer *l, const float bg[4]) {
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
 	bool alpha_locked = doc_ptr_alpha_locked(d, l);
 	ClearCtx k = { bg, l->is_background || alpha_locked, alpha_locked && !l->is_background };
 	if (!d->has_selection && !l->is_background && !alpha_locked) {
 		surface_clear(&l->pixels);
+		return r;
+	}
+	if (d->has_selection && !l->is_background && !alpha_locked && l->ox == 0 && l->oy == 0 &&
+		l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha &&
+		l->pixels.def[3] == 0.0f && d->selection.fmt.mode == MODE_GRAYSCALE &&
+		d->selection.fmt.sample == SAMPLE_U8 && !d->selection.fmt.alpha && !rect_is_empty(r)) {
+		int tx0 = tile_of(r.x0), ty0 = tile_of(r.y0), tx1 = tile_of(r.x1 - 1), ty1 = tile_of(r.y1 - 1);
+		int ntx = tx1 - tx0 + 1, nty = ty1 - ty0 + 1, nt = ntx * nty;
+		Tile *stk[128];
+		Tile **tiles = nt <= 128 ? stk : xcalloc((size_t)nt, sizeof(Tile *));
+		if (nt <= 128) memset(tiles, 0, (size_t)nt * sizeof(Tile *));
+		int work = 0;
+		for (int ty = ty0; ty <= ty1; ty++) {
+			for (int tx = tx0; tx <= tx1; tx++) {
+				if (!surface_tile_get(&l->pixels, tx, ty)) continue;
+				Tile *st = surface_tile_get(&d->selection, tx, ty);
+				if (!st) continue;
+				Rect tr = rect_isect(tile_rect(tx, ty), r);
+				TileMeta sm;
+				tile_meta_get(&d->selection, st, &sm);
+				if (sm.opaque && rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) {
+					surface_drop_tile(&l->pixels, tx, ty);
+					continue;
+				}
+				if (sm.nz_x1 <= sm.nz_x0) continue;
+				tiles[(ty - ty0) * ntx + (tx - tx0)] = surface_tile_mut(&l->pixels, tx, ty);
+				work++;
+			}
+		}
+		if (work > 0) {
+			ClearTilesJob job = { d, &d->selection, r, tx0, ty0, ntx, tiles };
+			if (nt == 1) clear_tile_worker(&job, 0);
+			else par_for(nt, clear_tile_worker, &job);
+		}
+		if (tiles != stk) xfree(tiles);
+		surface_prune(&l->pixels);
 		return r;
 	}
 	map_pixels(d, l, r, clear_row, &k);

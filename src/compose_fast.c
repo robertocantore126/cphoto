@@ -105,11 +105,11 @@ static void mip_rows(void *ctx, int i) {
 	int x_fast = imin(j->r.x1, sw / 2);
 	int x = j->r.x0;
 	const uint8_t *p0 = r0 + (size_t)x * 8, *p1 = r1 + (size_t)x * 8;
-	for (; x < x_fast; x++, o += 4, p0 += 8, p1 += 8) {
-		o[0] = (uint8_t)((p0[0] + p0[4] + p1[0] + p1[4] + 2) >> 2);
-		o[1] = (uint8_t)((p0[1] + p0[5] + p1[1] + p1[5] + 2) >> 2);
-		o[2] = (uint8_t)((p0[2] + p0[6] + p1[2] + p1[6] + 2) >> 2);
-		o[3] = (uint8_t)((p0[3] + p0[7] + p1[3] + p1[7] + 2) >> 2);
+	if (x_fast > x) {
+		int cnt = x_fast - x;
+		compose_mip_row_simd(o, p0, p1, cnt);
+		x = x_fast;
+		o += (size_t)cnt * 4;
 	}
 	for (; x < j->r.x1; x++, o += 4) {
 		int x0 = imin(2 * x, sw - 1), x1 = imin(2 * x + 1, sw - 1);

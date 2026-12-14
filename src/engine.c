@@ -1840,6 +1840,87 @@ static void c_from_bg(Session *s) {
 	layer_unlock_all(s, s->doc->active);
 }
 
+typedef struct {
+	const Document *doc;
+	Surface *dst;
+	Rect r;
+	int tx0, ty0, ntx;
+	Tile **tiles;
+	bool over_white;
+} ComposeTilesJob;
+
+static void compose_tiles_worker(void *ctx, int i) {
+	ComposeTilesJob *j = ctx;
+	Tile *dt = j->tiles[i];
+	if (!dt) return;
+	int tx = j->tx0 + (i % j->ntx), ty = j->ty0 + (i / j->ntx);
+	Rect tr = rect_isect(tile_rect(tx, ty), j->r);
+	int w = rect_w(tr), h = rect_h(tr);
+	size_t n = (size_t)w * (size_t)h;
+	float *buf = compose_scratch(n * 4);
+	compose_region(j->doc, tr, buf);
+	if (j->over_white) {
+		for (size_t k = 0; k < n; k++) {
+			float *p = buf + k * 4;
+			float a = fclamp(p[3], 0.0f, 1.0f), ia = 1.0f - a;
+			p[0] = p[0] * a + ia; p[1] = p[1] * a + ia; p[2] = p[2] * a + ia; p[3] = 1.0f;
+		}
+	}
+	uint8_t *t = tile_pin_mut(dt);
+	PixelFormat fmt = j->dst->fmt;
+	int ch = pf_channels(fmt);
+	bool rgba8 = fmt.mode == MODE_RGB && fmt.sample == SAMPLE_U8 && fmt.alpha;
+	for (int y = tr.y0; y < tr.y1; y++) {
+		const float *row = buf + (size_t)(y - tr.y0) * (size_t)w * 4;
+		size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * (size_t)ch;
+		if (rgba8) {
+			raster_pack_rgba8_simd(t + base, row, w);
+		} else {
+			float px[MAX_CHANNELS];
+			for (int x = 0; x < w; x++, row += 4, base += (size_t)ch) {
+				pf_from_rgba(fmt, row, px);
+				for (int c = 0; c < ch; c++) write_sample(t, fmt.sample, base + (size_t)c, px[c]);
+			}
+		}
+	}
+	tile_unpin_mut(dt);
+}
+
+static void compose_doc_to_surface_par(const Document *src_doc, Surface *dst_sf, Rect r, bool over_white) {
+	if (rect_is_empty(r)) return;
+	int tx0 = tile_of(r.x0), ty0 = tile_of(r.y0);
+	int tx1 = tile_of(r.x1 - 1), ty1 = tile_of(r.y1 - 1);
+	int ntx = tx1 - tx0 + 1, nty = ty1 - ty0 + 1, nt = ntx * nty;
+	bool rgba8 = dst_sf->fmt.mode == MODE_RGB && dst_sf->fmt.sample == SAMPLE_U8 && dst_sf->fmt.alpha;
+	Tile *stk[128];
+	Tile **tiles = nt <= 128 ? stk : xmalloc((size_t)nt * sizeof(Tile *));
+	int work = 0;
+	for (int ty = ty0; ty <= ty1; ty++) {
+		for (int tx = tx0; tx <= tx1; tx++) {
+			int idx = (ty - ty0) * ntx + (tx - tx0);
+			Rect tr = rect_isect(tile_rect(tx, ty), r);
+			if (rect_is_empty(tr)) { tiles[idx] = NULL; continue; }
+			if (rgba8 && rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) {
+				Tile *direct = compose_find_direct_rgba8_tile(src_doc, tr, NULL, 0);
+				if (direct) {
+					tile_retain(direct);
+					surface_put_tile(dst_sf, tx, ty, direct);
+					tiles[idx] = NULL;
+					continue;
+				}
+			}
+			tiles[idx] = surface_tile_mut(dst_sf, tx, ty);
+			work++;
+		}
+	}
+	if (work > 0) {
+		ComposeTilesJob job = { src_doc, dst_sf, r, tx0, ty0, ntx, tiles, over_white };
+		if (nt == 1) compose_tiles_worker(&job, 0);
+		else par_for(nt, compose_tiles_worker, &job);
+	}
+	if (tiles != stk) xfree(tiles);
+}
+
 /* Composite the active layer into the one below (Merge Down). */
 static void c_merge_down(Session *s) {
 	Document *d = s->doc;
@@ -1866,14 +1947,14 @@ static void c_merge_down(Session *s) {
 			p0.blend = BLEND_NORMAL; p0.opacity = 1; p0.fill_opacity = 1; p0.clipped = false; p0.visible = true;
 			memset(&p0.fx, 0, sizeof p0.fx);
 			memset(&p0.fx_stack, 0, sizeof p0.fx_stack);
+			surface_clone(&p0.pixels, &lo->pixels);
+			if (lo->has_mask) surface_clone(&p0.mask, &lo->mask);
 			const Layer *pair[2] = { &p0, up };
 			tmp.layers = pair;
 			tmp.nlayers = 2;
-			size_t n = (size_t)rect_w(r) * rect_h(r);
-			float *buf = xmalloc(n * 4 * sizeof(float));
-			compose_region(&tmp, r, buf);
-			surface_write_rgba_region(&lo->pixels, r, buf);
-			xfree(buf);
+			compose_doc_to_surface_par(&tmp, &lo->pixels, r, false);
+			surface_free(&p0.pixels);
+			if (lo->has_mask) surface_free(&p0.mask);
 			if (lo->has_mask) mask_drop(lo); /* the composite already has both masks */
 			session_invalidate(s, r);
 			session_refresh_layer_fx(s, lo);
@@ -1897,17 +1978,7 @@ static void c_flatten(Session *s) {
 	layer_init(&bg, d, "Background");
 	bg.is_background = true;
 	bg.locks.position = bg.locks.transparent = true;
-	float white[4] = { 1, 1, 1, 1 }, px[MAX_CHANNELS];
-	for (int by = 0; by < d->h; by += TILE_SIZE) {
-		Rect b = rect_make(0, by, d->w, imin(by + TILE_SIZE, d->h));
-		size_t n = (size_t)rect_w(b) * rect_h(b);
-		float *buf = xmalloc(n * 4 * sizeof(float));
-		compose_region(d, b, buf);
-		for (size_t k = 0; k < n; k++) composite(BLEND_NORMAL, white, buf + k * 4, 1.0f, buf + k * 4);
-		surface_write_rgba_region(&bg.pixels, b, buf);
-		xfree(buf);
-	}
-	(void)px;
+	compose_doc_to_surface_par(d, &bg.pixels, db, true);
 	while (d->nlayers) doc_remove_layer(d, d->nlayers - 1);
 	doc_insert_layer(d, 0, &bg);
 	d->active = 0;
@@ -1966,26 +2037,141 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 static void c_invert(Session *s) { adjust_layer(s, 0, "Invert"); }
 static void c_desaturate(Session *s) { adjust_layer(s, 1, "Desaturate"); }
 
-/* One band of TILE_SIZE rows at a time into a new surface (buf holds w x TILE_SIZE pixels): a whole
- * document in floats was 16 B a pixel, 4 GB at 16K x 16K, and a failed allocation ended the process. */
-static void flip_surface(Surface *sf, Rect db, bool horizontal, bool prune, float *buf) {
-	int w = rect_w(db), h = rect_h(db);
+typedef struct {
+	const Surface *src;
+	Rect db;
+	int tx0, ty0, ntx, bpp;
+	size_t tile_bytes;
+	Tile **tiles;
+	uint8_t *work;
+	bool horizontal;
+} FlipTilesJob;
+
+static void flip_tile_worker(void *ctx, int i) {
+	FlipTilesJob *j = ctx;
+	if (!j->work[i]) return;
+	int tx = j->tx0 + (i % j->ntx), ty = j->ty0 + (i / j->ntx);
+	Rect tr = rect_isect(tile_rect(tx, ty), j->db);
+	Rect sr = j->horizontal
+		? rect_make(j->db.x0 + j->db.x1 - tr.x1, tr.y0, j->db.x0 + j->db.x1 - tr.x0, tr.y1)
+		: rect_make(tr.x0, j->db.y0 + j->db.y1 - tr.y1, tr.x1, j->db.y0 + j->db.y1 - tr.y0);
+	Tile *dt = tile_new(j->tile_bytes);
+	uint8_t *dst = tile_pin_mut(dt);
+	int bpp = j->bpp;
+	bool full = rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE;
+	if (!full) {
+		bool zero = true;
+		for (int b = 0; b < bpp; b++) if (j->src->defbytes[b]) zero = false;
+		if (zero) memset(dst, 0, j->tile_bytes);
+		else for (size_t p = 0; p < (size_t)TILE_SIZE * TILE_SIZE; p++) memcpy(dst + p * (size_t)bpp, j->src->defbytes, (size_t)bpp);
+	}
+	for (int sty = tile_of(sr.y0); sty <= tile_of(sr.y1 - 1); sty++) {
+		for (int stx = tile_of(sr.x0); stx <= tile_of(sr.x1 - 1); stx++) {
+			Rect ps = rect_isect(tile_rect(stx, sty), sr);
+			if (rect_is_empty(ps)) continue;
+			Tile *st = surface_tile_get(j->src, stx, sty);
+			int rw = rect_w(ps);
+			if (!st) {
+				if (!full) continue;
+				int dx0 = j->horizontal ? (j->db.x0 + j->db.x1 - ps.x1) : ps.x0;
+				for (int sy = ps.y0; sy < ps.y1; sy++) {
+					int dy = j->horizontal ? sy : (j->db.y0 + j->db.y1 - 1 - sy);
+					uint8_t *drow = dst + ((size_t)(dy & (TILE_SIZE - 1)) * TILE_SIZE + (dx0 & (TILE_SIZE - 1))) * (size_t)bpp;
+					for (int k = 0; k < rw; k++) memcpy(drow + (size_t)k * bpp, j->src->defbytes, (size_t)bpp);
+				}
+				continue;
+			}
+			const uint8_t *src = tile_pin(st);
+			if (j->horizontal) {
+				int dx0 = j->db.x0 + j->db.x1 - ps.x1;
+				for (int y = ps.y0; y < ps.y1; y++) {
+					const uint8_t *srow = src + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (ps.x0 & (TILE_SIZE - 1))) * (size_t)bpp;
+					uint8_t *drow = dst + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (dx0 & (TILE_SIZE - 1))) * (size_t)bpp;
+					if (bpp == 4) {
+						const uint32_t *s32 = (const uint32_t *)srow;
+						uint32_t *d32 = (uint32_t *)drow;
+						for (int k = 0; k < rw; k++) d32[k] = s32[rw - 1 - k];
+					} else {
+						for (int k = 0; k < rw; k++) memcpy(drow + (size_t)k * bpp, srow + (size_t)(rw - 1 - k) * bpp, (size_t)bpp);
+					}
+				}
+			} else {
+				for (int sy = ps.y0; sy < ps.y1; sy++) {
+					int dy = j->db.y0 + j->db.y1 - 1 - sy;
+					const uint8_t *srow = src + ((size_t)(sy & (TILE_SIZE - 1)) * TILE_SIZE + (ps.x0 & (TILE_SIZE - 1))) * (size_t)bpp;
+					uint8_t *drow = dst + ((size_t)(dy & (TILE_SIZE - 1)) * TILE_SIZE + (ps.x0 & (TILE_SIZE - 1))) * (size_t)bpp;
+					memcpy(drow, srow, (size_t)rw * (size_t)bpp);
+				}
+			}
+			tile_unpin(st);
+		}
+	}
+	tile_unpin_mut(dt);
+	j->tiles[i] = dt;
+}
+
+static bool flip_uniform_tile(const Surface *sf, Rect sr, Tile **out_t) {
+	int bpp = pf_bpp(sf->fmt);
+	if (bpp > 16) return false;
+	Tile *first = NULL;
+	uint8_t val[16] = { 0 };
+	for (int sty = tile_of(sr.y0); sty <= tile_of(sr.y1 - 1); sty++) {
+		for (int stx = tile_of(sr.x0); stx <= tile_of(sr.x1 - 1); stx++) {
+			Tile *st = surface_tile_get(sf, stx, sty);
+			if (!st) return false;
+			TileMeta m;
+			tile_meta_get(sf, st, &m);
+			if (!m.uniform) return false;
+			if (!first) { first = st; memcpy(val, m.uniform_px, (size_t)bpp); }
+			else if (memcmp(val, m.uniform_px, (size_t)bpp) != 0) return false;
+		}
+	}
+	if (!first) return false;
+	*out_t = first;
+	return true;
+}
+
+static void flip_surface(Surface *sf, Rect db, bool horizontal, bool prune) {
+	if (rect_is_empty(db)) return;
 	Surface out;
 	surface_init(&out, sf->fmt, sf->def);
-	for (int y0 = 0; y0 < h; y0 += TILE_SIZE) {
-		int y1 = imin(h, y0 + TILE_SIZE), bh = y1 - y0;
-		surface_read_rgba_region(sf, rect_make(db.x0, db.y0 + y0, db.x1, db.y0 + y1), buf);
-		for (int y = 0; y < (horizontal ? bh : bh / 2); y++)
-			for (int x = 0; x < (horizontal ? w / 2 : w); x++) {
-				float *a = buf + ((size_t)y * w + x) * 4;
-				float *b = horizontal ? buf + ((size_t)y * w + (w - 1 - x)) * 4 : buf + ((size_t)(bh - 1 - y) * w + x) * 4;
-				float t[4];
-				memcpy(t, a, 16); memcpy(a, b, 16); memcpy(b, t, 16);
+	int tx0 = tile_of(db.x0), ty0 = tile_of(db.y0);
+	int tx1 = tile_of(db.x1 - 1), ty1 = tile_of(db.y1 - 1);
+	int ntx = tx1 - tx0 + 1, nty = ty1 - ty0 + 1, nt = ntx * nty;
+	Tile *tstk[128];
+	uint8_t wstk[128];
+	Tile **tiles = nt <= 128 ? tstk : xcalloc((size_t)nt, sizeof(Tile *));
+	uint8_t *work = nt <= 128 ? wstk : xcalloc((size_t)nt, 1);
+	if (nt <= 128) { memset(tiles, 0, (size_t)nt * sizeof(Tile *)); memset(work, 0, (size_t)nt); }
+	int active = 0;
+	for (int ty = ty0; ty <= ty1; ty++) {
+		for (int tx = tx0; tx <= tx1; tx++) {
+			int idx = (ty - ty0) * ntx + (tx - tx0);
+			Rect tr = rect_isect(tile_rect(tx, ty), db);
+			if (rect_is_empty(tr)) continue;
+			Rect sr = horizontal
+				? rect_make(db.x0 + db.x1 - tr.x1, tr.y0, db.x0 + db.x1 - tr.x0, tr.y1)
+				: rect_make(tr.x0, db.y0 + db.y1 - tr.y1, tr.x1, db.y0 + db.y1 - tr.y0);
+			if (!surface_has_tiles_in(sf, sr)) continue;
+			Tile *uni = NULL;
+			if (rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE && flip_uniform_tile(sf, sr, &uni)) {
+				tile_retain(uni);
+				surface_put_tile(&out, tx, ty, uni);
+				continue;
 			}
-		/* a vertical flip reversed the band's rows: it lands mirrored */
-		int dy0 = horizontal ? y0 : h - y1;
-		surface_write_rgba_region(&out, rect_make(db.x0, db.y0 + dy0, db.x1, db.y0 + dy0 + bh), buf);
+			work[idx] = 1;
+			active++;
+		}
 	}
+	if (active > 0) {
+		FlipTilesJob job = { sf, db, tx0, ty0, ntx, pf_bpp(sf->fmt), surface_tile_bytes(sf), tiles, work, horizontal };
+		if (nt == 1) flip_tile_worker(&job, 0);
+		else par_for(nt, flip_tile_worker, &job);
+		for (int i = 0; i < nt; i++)
+			if (tiles[i]) surface_put_tile(&out, tx0 + (i % ntx), ty0 + (i / ntx), tiles[i]);
+	}
+	if (tiles != tstk) xfree(tiles);
+	if (work != wstk) xfree(work);
 	surface_free(sf);
 	*sf = out;
 	if (prune) surface_prune(sf);
@@ -1994,8 +2180,6 @@ static void flip_surface(Surface *sf, Rect db, bool horizontal, bool prune, floa
 static void c_flip(Session *s, bool horizontal) {
 	Document *d = s->doc;
 	Rect db = doc_bounds(d);
-	float *buf = xmalloc_try((size_t)rect_w(db) * TILE_SIZE * 4 * sizeof(float));
-	if (!buf) { status(s, "%s", "Not enough memory to flip the image"); return; }
 	Homography fh = horizontal
 		? (Homography){{ -1.0, 0.0, (double)d->w, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 }}
 		: (Homography){{ 1.0, 0.0, 0.0, 0.0, -1.0, (double)d->h, 0.0, 0.0, 1.0 }};
@@ -2007,14 +2191,14 @@ static void c_flip(Session *s, bool horizontal) {
 		bool has_shape = ro->kind == LAYER_SHAPE && ro->shape;
 		if (!has_px && !has_smart && !has_text && !has_shape && !ro->has_mask) continue;
 		Layer *l = doc_layer_mut(d, i);
-		if (has_px) flip_surface(&l->pixels, db, horizontal, !l->is_background, buf);
+		if (has_px) flip_surface(&l->pixels, db, horizontal, !l->is_background);
 		else if (has_smart) {
 			SmartData *sd = layer_smart_mut(l);
 			for (int k = 0; k < 4; k++) {
 				if (horizontal) sd->quad[k][0] = (double)d->w - sd->quad[k][0];
 				else sd->quad[k][1] = (double)d->h - sd->quad[k][1];
 			}
-			if (sd->has_filter_mask) flip_surface(&sd->filter_mask, db, horizontal, false, buf);
+			if (sd->has_filter_mask) flip_surface(&sd->filter_mask, db, horizontal, false);
 			smart_rebuild_layer(d, l);
 		} else if (has_text) {
 			text_apply_homography(layer_text_mut(l), &fh);
@@ -2023,9 +2207,8 @@ static void c_flip(Session *s, bool horizontal) {
 			shape_transform(layer_shape_mut(l), &fh, false);
 			layer_shape_rebuild(d, l);
 		}
-		if (l->has_mask) flip_surface(&l->mask, db, horizontal, false, buf); /* the mask follows its layer */
+		if (l->has_mask) flip_surface(&l->mask, db, horizontal, false); /* the mask follows its layer */
 	}
-	xfree(buf);
 	sel_none(d);
 	session_invalidate(s, db);
 	session_refresh_all_fx(s);

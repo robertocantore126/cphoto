@@ -325,9 +325,7 @@ void surface_write_rgba_region(Surface *s, Rect r, const float *in) {
 				const float *i = in + ((size_t)(y - r.y0) * w + (tr.x0 - r.x0)) * 4;
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
 				if (is_rgba8(s->fmt)) {
-					uint8_t *p = t + base;
-					for (int x = tr.x0; x < tr.x1; x++, i += 4, p += 4)
-						for (int c = 0; c < 4; c++) p[c] = (uint8_t)(fclamp(i[c], 0, 1) * 255.0f + 0.5f);
+					raster_pack_rgba8_simd(t + base, i, tr.x1 - tr.x0);
 				} else {
 					float px[MAX_CHANNELS];
 					for (int x = tr.x0; x < tr.x1; x++, i += 4, base += n) {
@@ -649,13 +647,20 @@ Rect surface_tile_bounds(const Surface *s) {
 
 void surface_prune(Surface *s) {
 	uint64_t saved_ver = s->ver; int bpp = pf_bpp(s->fmt);
+	bool use_meta = is_rgba8(s->fmt) || (s->fmt.mode == MODE_GRAYSCALE && s->fmt.sample == SAMPLE_U8 && !s->fmt.alpha);
 	size_t n = (size_t)TILE_SIZE * TILE_SIZE;
 	for (int i = 0; i < s->cap; i++) {
 		if (!s->slots[i].t) continue;
-		const uint8_t *d = tile_pin(s->slots[i].t);
 		bool uniform = true;
-		for (size_t p = 0; p < n && uniform; p++) if (memcmp(d + p * bpp, s->defbytes, bpp) != 0) uniform = false;
-		tile_unpin(s->slots[i].t);
+		if (use_meta) {
+			TileMeta m;
+			tile_meta_get(s, s->slots[i].t, &m);
+			uniform = (m.nd_x1 <= m.nd_x0);
+		} else {
+			const uint8_t *d = tile_pin(s->slots[i].t);
+			for (size_t p = 0; p < n && uniform; p++) if (memcmp(d + p * bpp, s->defbytes, bpp) != 0) uniform = false;
+			tile_unpin(s->slots[i].t);
+		}
 		if (uniform) {
 			surface_drop_tile(s, s->slots[i].x, s->slots[i].y);
 			if (s->slots && i < s->cap && s->slots[i].t) i--;

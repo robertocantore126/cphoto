@@ -699,6 +699,11 @@ static bool avx2_skip8_alpha0(const uint8_t *p) {
 	return _mm256_testz_si256(px8, _mm256_set1_epi32((int)0xFF000000u)) != 0;
 }
 
+static bool avx2_all8_opaque(const uint8_t *p) {
+	__m256i px8 = _mm256_loadu_si256((const __m256i *)p);
+	return _mm256_testc_si256(px8, _mm256_set1_epi32((int)0xFF000000u)) != 0;
+}
+
 void compose_blend_rgba8_over_f32(float *out, int out_stride, const uint8_t *src_rgba8, int src_stride,
 	const uint8_t *mask_g8, int mask_stride, int w, int h, float opacity) {
 	const float inv255 = 1.0f / 255.0f;
@@ -713,6 +718,11 @@ void compose_blend_rgba8_over_f32(float *out, int out_stride, const uint8_t *src
 		while (x < w) {
 			if (avx2 && x + 8 <= w) {
 				if (avx2_skip8_alpha0(s + x * 4)) { x += 8; continue; }
+				if (!m && opacity >= 1.0f && avx2_all8_opaque(s + x * 4)) {
+					raster_unpack_rgba8_avx2(o + x * 4, s + x * 4, 8);
+					x += 8;
+					continue;
+				}
 				int end = x + 8;
 				for (; x < end; x++) {
 					uint8_t sa = s[x * 4 + 3];

@@ -104,6 +104,10 @@ typedef struct {
 void compose_blend_batch_rgba8_over_f32(float *out, int out_stride, Rect r, const BatchLayer *layers, int nlayers);
 int compose_try_batch_run(const Document *d, uint64_t parent_id, int li, int end_li, Rect r, float *out, bool in_refine);
 void compose_store_premul_rgba8(uint8_t *base, int stride, int ox, int oy, int w, int h, const float *buf);
+void compose_mip_row_simd(uint8_t *o, const uint8_t *p0, const uint8_t *p1, int count);
+bool compose_try_direct_rgba8_tile(const Document *d, Rect r, const uint64_t *bits, int words,
+	uint8_t *dst_base, int dst_stride, int dst_ox, int dst_oy);
+Tile *compose_find_direct_rgba8_tile(const Document *d, Rect r, const uint64_t *bits, int words);
 
 #define MIP_MAX 16
 
