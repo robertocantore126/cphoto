@@ -119,7 +119,8 @@ Tile *interner_tile(TileInterner *in, const Surface *s, const uint8_t *px);
 bool surface_region_opaque(const Surface *s, Rect r);
 Rect surface_tile_bounds(const Surface *s);    /* union of stored tiles */
 Rect surface_content_bounds(const Surface *s); /* pixels that differ from the default; kept per version */
-void surface_bounds_moved(const Surface *dst, const Surface *src, int dx, int dy); /* dst is src moved: its bounds too */
+void surface_bounds_moved(const Surface *dst, const Surface *src, int dx, int dy);
+void surface_bounds_set(const Surface *s, Rect b); /* dst is src moved: its bounds too */
 void surface_prune(Surface *s);                /* drop tiles equal to the default pixel */
 /* A copy of src moved by (dx, dy). dst must be uninitialised. */
 void surface_translated(Surface *dst, const Surface *src, int dx, int dy);

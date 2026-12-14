@@ -479,6 +479,8 @@ GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *o
 	if (out_prefix_end) *out_prefix_end = 0;
 	if (!d || vram_bytes == 0) return GPU_ROUTE_CPU;
 	uint64_t pool_cap = (uint64_t)plat_gpu_res_max_slots() * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL;
+	uint64_t pm = plat_physical_memory();
+	if (pm > 0 && (pm / 4ULL) < pool_cap) pool_cap = pm / 4ULL;
 	uint64_t vram_budget = (vram_bytes * 60ULL) / 100ULL, pool_budget = (pool_cap * 65ULL) / 100ULL;
 	uint64_t budget = vram_budget < pool_budget ? vram_budget : pool_budget, raw_tiles = 0;
 	for (int i = 0; i < d->nlayers; i++)

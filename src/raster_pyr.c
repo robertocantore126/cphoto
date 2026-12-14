@@ -647,6 +647,11 @@ void surface_bounds_moved(const Surface *dst, const Surface *src, int dx, int dy
 	bounds_keep(dst, b);
 }
 
+void surface_bounds_set(const Surface *s, Rect b) {
+	if (!s || s->count == 0) return;
+	bounds_keep(s, b);
+}
+
 Rect surface_content_bounds(const Surface *s) {
 	Rect b = { 0, 0, 0, 0 };
 	if (!s || s->count == 0 || bounds_known(s, &b)) return b;

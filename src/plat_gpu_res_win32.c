@@ -398,7 +398,10 @@ PlatGpuRes *plat_gpu_res_create(PlatGpu *g) {
 	if (!plat_gpu_raw(g, &dv, &cv) || !dv || !cv) return NULL;
 	PlatGpuRes *r = (PlatGpuRes *)pc_calloc(1, sizeof *r, MEM_MISC);
 	r->gpu = g; r->dev = (ID3D11Device *)dv; r->ctx = (ID3D11DeviceContext *)cv;
-	uint64_t vb = plat_gpu_vram_bytes(g), ms = (vb * 70ULL / 100ULL) / ((uint64_t)RES_TILE_UINTS * 4ULL);
+	uint64_t vb = plat_gpu_vram_bytes(g), pm = plat_physical_memory();
+	uint64_t cap_b = (vb * 60ULL) / 100ULL;
+	if (pm > 0 && (pm / 4ULL) < cap_b) cap_b = pm / 4ULL;
+	uint64_t ms = cap_b / ((uint64_t)RES_TILE_UINTS * 4ULL);
 	uint32_t hard = plat_gpu_res_max_slots();
 	r->max_slots_vram = ms < 1024ULL ? 1024u : (ms > hard ? hard : (uint32_t)ms);
 

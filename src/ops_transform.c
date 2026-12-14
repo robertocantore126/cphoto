@@ -247,7 +247,7 @@ static __declspec(thread) Interrupt t_ops_intr;
 void ops_set_interrupt(Interrupt it) { t_ops_intr = it; }
 Interrupt ops_get_interrupt(void) { return t_ops_intr; }
 
-typedef struct { Rect r; float *buf; } WarpTileOut;
+typedef struct { Rect r, cb; float *buf; } WarpTileOut;
 
 typedef struct {
 	const Surface *src;
@@ -366,6 +366,8 @@ static void warp_sample_direct(const WarpJob *j, Rect foot, const float *px, int
 }
 
 #ifdef OPS_TF_SSE2
+static inline int fast_floor_d(double x) { int i = (int)x; return i - (x < (double)i); }
+
 static inline void bicubic_weights_f(float t, float w[4]) {
 	const float A = -0.75f;
 	float x0 = 1.0f + t, x1 = t, x2 = 1.0f - t, x3 = 2.0f - t;
@@ -377,7 +379,7 @@ static inline void bicubic_weights_f(float t, float w[4]) {
 
 static inline bool warp_sample_rgba_fast_sse2(const float *px, int fw, int ox, int oy,
 	double u, double v, InterpMode interp, float out_px[4]) {
-	int ix = (int)floor(u), iy = (int)floor(v);
+	int ix = fast_floor_d(u), iy = fast_floor_d(v);
 	float fx = (float)(u - ix), fy = (float)(v - iy);
 	__m128 acc;
 	if (interp == INTERP_BILINEAR) {
@@ -415,7 +417,7 @@ static inline bool warp_sample_rgba_fast_sse2(const float *px, int fw, int ox, i
 }
 static inline bool warp_sample_ga_fast(const float *px, int fw, int ox, int oy,
 	double u, double v, InterpMode interp, float out_px[2]) {
-	int ix = (int)floor(u), iy = (int)floor(v);
+	int ix = fast_floor_d(u), iy = fast_floor_d(v);
 	float fx = (float)(u - ix), fy = (float)(v - iy), a0 = 0.0f, a1 = 0.0f;
 	if (interp == INTERP_BILINEAR) {
 		const float *r0 = px + ((size_t)(iy - oy) * fw + (ix - ox)) * 2, *r1 = r0 + (size_t)fw * 2;
@@ -445,7 +447,7 @@ static inline bool warp_sample_ga_fast(const float *px, int fw, int ox, int oy,
 static void warp_tile_worker(void *ctx, int idx) {
 	WarpJob *j = ctx;
 	Rect t = j->tiles[j->b0 + idx];
-	j->out[idx] = (WarpTileOut){ t, NULL };
+	j->out[idx] = (WarpTileOut){ t, { 0, 0, 0, 0 }, NULL };
 	if (interrupt_cancelled(j->intr)) return;
 	Rect foot = warp_tile_footprint(j, t);
 	if (rect_is_empty(foot) || !surface_has_tiles_in(j->src, foot)) return;
@@ -481,6 +483,7 @@ static void warp_tile_worker(void *ctx, int idx) {
 	int tw = rect_w(t), th = rect_h(t);
 	float *outp = xcalloc((size_t)tw * th * n, sizeof(float));
 	bool any = false;
+	int bx0 = t.x1, by0 = t.y1, bx1 = t.x0, by1 = t.y0;
 	size_t crop_samples = 0;
 	bool affine = !j->has_front && fabs(j->inv.m[6]) < 1e-12 && fabs(j->inv.m[7]) < 1e-12 && fabs(j->inv.m[8] - 1.0) < 1e-12;
 	double m0 = j->inv.m[0], m1 = j->inv.m[1], m2 = j->inv.m[2];
@@ -510,7 +513,11 @@ static void warp_tile_worker(void *ctx, int idx) {
 			if ((fast_rgba || fast_ga) && u >= safe_u0 && u < safe_u1 && v >= safe_v0 && v < safe_v1) {
 				float *op = outp + ((size_t)(y - t.y0) * tw + (x - t.x0)) * n;
 				if (fast_rgba ? warp_sample_rgba_fast_sse2(px, fw, foot.x0, foot.y0, u, v, j->interp, op)
-				              : warp_sample_ga_fast(px, fw, foot.x0, foot.y0, u, v, j->interp, op)) any = true;
+				              : warp_sample_ga_fast(px, fw, foot.x0, foot.y0, u, v, j->interp, op)) {
+					any = true;
+					if (x < bx0) bx0 = x; if (x + 1 > bx1) bx1 = x + 1;
+					if (y < by0) by0 = y; if (y + 1 > by1) by1 = y + 1;
+				}
 				continue;
 			}
 #endif
@@ -540,6 +547,8 @@ static void warp_tile_worker(void *ctx, int idx) {
 			double al = acc[a] < 0.0 ? 0.0 : acc[a] > 1.0 ? 1.0 : acc[a];
 			if (al <= 1e-6) continue;
 			any = true;
+			if (x < bx0) bx0 = x; if (x + 1 > bx1) bx1 = x + 1;
+			if (y < by0) by0 = y; if (y + 1 > by1) by1 = y + 1;
 			size_t o = ((size_t)(y - t.y0) * tw + (x - t.x0)) * n;
 			double inv_a = 1.0 / acc[a];
 			for (int c = 0; c < a; c++) { double val = acc[c] * inv_a; outp[o + c] = (float)(val < 0.0 ? 0.0 : val > 1.0 ? 1.0 : val); }
@@ -548,6 +557,7 @@ static void warp_tile_worker(void *ctx, int idx) {
 	}
 	xfree(px);
 	if (!any) { xfree(outp); return; }
+	j->out[idx].cb = rect_make(bx0, by0, bx1, by1);
 	j->out[idx].buf = outp;
 }
 
@@ -722,6 +732,7 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 	int group = imax(par_threads() * 2, 1);
 	WarpTileOut *chunk = xmalloc((size_t)group * sizeof(WarpTileOut));
 	Interrupt intr = t_ops_intr;
+	Rect warp_cb = { 0, 0, 0, 0 };
 	for (int b0 = 0; b0 < nt; b0 += group) {
 		if (interrupt_cancelled(intr)) break;
 		int cnt = imin(group, nt - b0);
@@ -729,7 +740,10 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 		par_for(cnt, warp_tile_worker, &job);
 		for (int i = 0; i < cnt; i++) {
 			if (chunk[i].buf) {
-				if (!interrupt_cancelled(intr)) surface_write_region(dst, chunk[i].r, chunk[i].buf);
+				if (!interrupt_cancelled(intr)) {
+					surface_write_region(dst, chunk[i].r, chunk[i].buf);
+					warp_cb = rect_union(warp_cb, chunk[i].cb);
+				}
 				xfree(chunk[i].buf);
 			}
 		}
@@ -741,6 +755,7 @@ done:
 	if (has_red) surface_free(&reduced);
 	if (has_conv) surface_free(&converted);
 	surface_prune(dst);
+	if (!rect_is_empty(warp_cb)) surface_bounds_set(dst, warp_cb);
 	PC_ZONE_END();
 }
 
