@@ -424,6 +424,18 @@ static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int
 	return compose_gpu_view_frame(plat_present_gpu(), &a->s.cache, d, &gvp);
 }
 
+static bool prep_gpu_view_all(App *a, const Document *d, Rect cr, int w, int h) {
+	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = imax(tw * th, 1);
+	bool gpu_ok = try_gpu_resident_view(a, d, cr, w, h);
+	for (int si = 0; si < 256 && gpu_ok && compose_gpu_view_pending(&a->s.cache); si++) {
+		int rem = 0;
+		if (a->s.cache.gpu_dirty) for (int k = 0; k < nt; k++) rem += a->s.cache.gpu_dirty[k] != 0;
+		io_progress(0.85f + 0.14f * fclamp(1.0f - (float)rem / (float)nt, 0.0f, 1.0f), "Preparing canvas");
+		gpu_ok = try_gpu_resident_view(a, d, cr, w, h);
+	}
+	return gpu_ok;
+}
+
 void app_render_canvas(App *a) {
 	Document *d = a->s.doc;
 	Fb *fb = &a->ui.fb;
@@ -433,7 +445,8 @@ void app_render_canvas(App *a) {
 	if (rect_is_empty(cr)) return;
 	PC_ZONE_BEGIN("canvas.render", CAT_UI);
 	static uint64_t g_prepared_doc_id;
-	bool show_prep = d->id != g_prepared_doc_id && d->nlayers >= 32 && io_has_progress();
+	int doc_tiles = ((d->w + TILE_SIZE - 1) / TILE_SIZE) * ((d->h + TILE_SIZE - 1) / TILE_SIZE);
+	bool show_prep = d->id != g_prepared_doc_id && (d->nlayers >= 16 || doc_tiles >= 64) && io_has_progress();
 	if (show_prep) io_progress(0.85f, "Preparing canvas");
 	int w = rect_w(cr), h = rect_h(cr);
 	Rect vis = view_is_rot(a) ? rot_doc_vis(a, cr) :
@@ -446,7 +459,7 @@ void app_render_canvas(App *a) {
 		current_chan_mask(&a->s) == 7u && !a->verify_canvas && plat_present_gpu()) {
 		bool use_res = cphoto_env_on("CPHOTO_GPU_RESIDENT");
 		bool gpu_ok = use_res
-			? try_gpu_resident_view(a, d, cr, w, h)
+			? (show_prep ? prep_gpu_view_all(a, d, cr, w, h) : try_gpu_resident_view(a, d, cr, w, h))
 			: compose_view_gpu(plat_present_gpu(), d, cr, app_to_scr_x(a, 0.0), app_to_scr_y(a, 0.0),
 				a->zoom, a->ui.t.canvas | 0xFF000000u, 8);
 		a->gpu_canvas_active = gpu_ok;
