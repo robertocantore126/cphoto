@@ -7,6 +7,7 @@
  * (docs/RULES.md 5.3: a narrowed invalidation is checked against the full one). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "io.h"
 #include "gui_dialog.h"
 #include "trace/trace.h"
 
@@ -431,6 +432,9 @@ void app_render_canvas(App *a) {
 	Rect cr = rect_isect(a->canvas_r, rect_make(0, 0, fb->w, fb->h));
 	if (rect_is_empty(cr)) return;
 	PC_ZONE_BEGIN("canvas.render", CAT_UI);
+	static uint64_t g_prepared_doc_id;
+	bool show_prep = d->id != g_prepared_doc_id && d->nlayers >= 32 && io_has_progress();
+	if (show_prep) io_progress(0.85f, "Preparing canvas");
 	int w = rect_w(cr), h = rect_h(cr);
 	Rect vis = view_is_rot(a) ? rot_doc_vis(a, cr) :
 		rect_make((int)floor(app_to_doc_x(a, cr.x0)), (int)floor(app_to_doc_y(a, cr.y0)),
@@ -457,6 +461,8 @@ void app_render_canvas(App *a) {
 				for (int x = 0; x < w; x++) row[x] = 0x011E1E1Eu;
 			}
 			render_ants_standalone(a, cr);
+			if (show_prep) io_progress(1.0f, NULL);
+			g_prepared_doc_id = d->id;
 			PC_ZONE_END();
 			return;
 		}

@@ -122,32 +122,36 @@ static void paint_now(HWND hwnd) {
  * alive, so it does not grey the window out as "Not responding" during a 50-second PSB. */
 static void open_progress(void *ctx, float frac, const char *what) {
 	static unsigned long long last;
+	static const char *last_what;
 	App *a = ctx;
 	MSG m;
 	PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE);
-	if (!what || !g_hwnd) return;
+	if (!what || !g_hwnd) { last_what = NULL; return; }
 	unsigned long long now = GetTickCount64();
-	if (frac > 0.0f && now - last < 50) return;
+	if (frac > 0.0f && frac < 0.999f && what == last_what && now - last < 33) return;
 	last = now;
+	last_what = what;
 	RECT cr;
 	GetClientRect(g_hwnd, &cr);
 	Rect c = rect_is_empty(a->canvas_r) ? rect_make(cr.left, cr.top, cr.right, cr.bottom) : a->canvas_r;
-	int pw = imin(S(&a->ui, 360), rect_w(c) - 20), ph = S(&a->ui, 64);
+	int pw = imin(S(&a->ui, 400), rect_w(c) - 24), ph = S(&a->ui, 76);
 	Rect panel = rect_xywh((c.x0 + c.x1 - pw) / 2, (c.y0 + c.y1 - ph) / 2, pw, ph);
-	int pad = S(&a->ui, 14);
-	Rect bar = rect_make(panel.x0 + pad, panel.y1 - pad - S(&a->ui, 8), panel.x1 - pad, panel.y1 - pad);
+	int pad = S(&a->ui, 16);
+	Rect bar = rect_make(panel.x0 + pad, panel.y1 - pad - S(&a->ui, 10), panel.x1 - pad, panel.y1 - pad);
 	float f = fclamp(frac, 0.0f, 1.0f);
 	Rect done = rect_make(bar.x0, bar.y0, bar.x0 + (int)(rect_w(bar) * f), bar.y1);
-	Rect tr = rect_make(panel.x0 + pad, panel.y0 + pad - S(&a->ui, 2), panel.x1 - pad, bar.y0 - S(&a->ui, 4));
+	Rect tr = rect_make(panel.x0 + pad, panel.y0 + pad - S(&a->ui, 2), panel.x1 - pad, bar.y0 - S(&a->ui, 6));
 	if (a->ui.fb.px && a->ui.fb.w > 0 && a->ui.fb.h > 0) {
 		char label[128];
 		snprintf(label, sizeof label, "%s...  %d%%", what, (int)(f * 100.0f + 0.5f));
 		fb_reset_clip(&a->ui.fb);
-		fill_rrect(&a->ui.fb, panel, (float)S(&a->ui, 8), rgba(32, 34, 38, 244));
-		stroke_rrect(&a->ui.fb, panel, (float)S(&a->ui, 8), 1.0f, rgb(70, 74, 82));
-		fill_rrect(&a->ui.fb, bar, (float)S(&a->ui, 4), rgb(22, 24, 28));
-		if (rect_w(done) > 0) fill_rrect(&a->ui.fb, done, (float)S(&a->ui, 4), rgb(64, 140, 230));
-		draw_text(&a->ui.fb, tr, label, FONT_BODY, rgb(235, 238, 244), ALIGN_LEFT);
+		Rect sh = rect_make(panel.x0 + 3, panel.y0 + 4, panel.x1 + 3, panel.y1 + 4);
+		fill_rrect(&a->ui.fb, sh, (float)S(&a->ui, 10), rgba(0, 0, 0, 130));
+		fill_rrect(&a->ui.fb, panel, (float)S(&a->ui, 10), rgb(44, 48, 56));
+		stroke_rrect(&a->ui.fb, panel, (float)S(&a->ui, 10), 1.5f, rgb(88, 146, 232));
+		fill_rrect(&a->ui.fb, bar, (float)S(&a->ui, 5), rgb(24, 26, 30));
+		if (rect_w(done) > 0) fill_rrect(&a->ui.fb, done, (float)S(&a->ui, 5), rgb(72, 152, 245));
+		draw_text(&a->ui.fb, tr, label, FONT_MEDIUM, rgb(242, 245, 250), ALIGN_LEFT);
 		if (plat_present_d3d11(g_hwnd, a->ui.fb.px, a->ui.fb.w, a->ui.fb.h)) return;
 		HDC dc = GetDC(g_hwnd);
 		BitBlt(dc, panel.x0, panel.y0, rect_w(panel), rect_h(panel), a->ui.fb.dc, panel.x0, panel.y0, SRCCOPY);

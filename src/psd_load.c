@@ -501,7 +501,7 @@ static void preload_visible_lazy(Document *d) {
 		for (int off = 0; off < ntodo; off += 64) {
 			int cnt = imin(64, ntodo - off);
 			par_for(cnt, preload_lazy_worker, (void *)(todo + off));
-			io_progress(0.35f + 0.65f * ((float)(off + cnt) / (float)ntodo), "Loading layers");
+			io_progress(0.35f + 0.50f * ((float)(off + cnt) / (float)ntodo), "Loading layers");
 		}
 	}
 	xfree(todo);

@@ -532,7 +532,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	TileInterner in = { 0 };
 	int32_t *pidx = (ver >= 9 && hdr[4] > 0) ? xmalloc(sizeof(int32_t) * (size_t)hdr[4]) : NULL;
 	for (int i = 0; ok && i < hdr[4]; i++) {
-		io_progress((float)i / (float)imax(1, hdr[4]), "Reading layers");
+		io_progress(0.85f * ((float)i / (float)imax(1, hdr[4])), "Reading layers");
 		ok = open_native_layer(f, d, ver, &batch, &in, pidx ? &pidx[i] : NULL);
 	}
 	if (ok && ver >= 9 && pidx) {
