@@ -681,6 +681,7 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 	}
 	PC_ZONE_BEGIN("gpu.milestone", CAT_UI);
 	int nentries = 0, nb = 0, temp_base = cg->ntemps;
+	plat_gpu_res_upload_begin(cg->res);
 	for (int k = 0; k < ndirty; k++) {
 		TileSyncState *ts = &cg->tstate[k];
 		if (ts->done || (!final_pass && ts->cur_li >= m->hi)) continue;
@@ -697,6 +698,7 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 		cg->ranges[nb] = (GpuResRange){ (uint32_t)start, (uint32_t)(nentries - start) };
 		cg->tlist_tmp[nb++] = (uint32_t)k;
 	}
+	plat_gpu_res_upload_end(cg->res);
 	bool ok = true;
 	if (nb > 0) {
 		uint32_t *tids = (uint32_t *)pc_alloc((size_t)nb * sizeof(uint32_t), MEM_SCRATCH);

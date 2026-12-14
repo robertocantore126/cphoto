@@ -210,11 +210,20 @@ static void box_h(const float *src, float *dst, int w, int h, int r) {
 	filter_par_rows(h, box_h_rows, &sp);
 }
 
+static _Thread_local float *t_box_pre;
+static _Thread_local size_t t_box_cap;
+
 static void box_v_strip(void *ctx, int strip) {
 	SepPassCtx *sp = (SepPassCtx *)ctx;
 	int w = sp->w, h = sp->h, r = sp->r;
 	int sx0 = sp->x0 + strip * 32, sx1 = imin(sx0 + 32, sp->x1);
-	float *pre = xmalloc((size_t)(h + 1) * 3 * sizeof(float));
+	size_t need = (size_t)(h + 1) * 3;
+	bool own = need > 262144;
+	float *pre = own ? xmalloc(need * sizeof(float)) : t_box_pre;
+	if (!own && need > t_box_cap) {
+		t_box_pre = xrealloc(t_box_pre, need * sizeof(float));
+		t_box_cap = need; pre = t_box_pre;
+	}
 	size_t stride = (size_t)w * 4;
 	for (int x = sx0; x < sx1; x++) {
 		pre[0] = pre[1] = pre[2] = 0.0f;
@@ -231,7 +240,7 @@ static void box_v_strip(void *ctx, int strip) {
 			d[3] = p[3];
 		}
 	}
-	xfree(pre);
+	if (own) xfree(pre);
 }
 
 static void box_v(const float *src, float *dst, int w, int h, int x0, int x1, int r) {

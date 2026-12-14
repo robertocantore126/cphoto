@@ -444,6 +444,20 @@ static inline bool warp_sample_ga_fast(const float *px, int fw, int ox, int oy,
 }
 #endif
 
+static _Thread_local float *t_warp_px;
+static _Thread_local size_t t_warp_cap;
+
+static float *warp_px_acquire(size_t need, bool *own) {
+	if (need > (1u << 20)) { *own = true; return xmalloc_try(need * sizeof(float)); }
+	*own = false;
+	if (need > t_warp_cap) {
+		float *nb = xmalloc_try(need * sizeof(float));
+		if (!nb) return NULL;
+		xfree(t_warp_px); t_warp_px = nb; t_warp_cap = need;
+	}
+	return t_warp_px;
+}
+
 static void warp_tile_worker(void *ctx, int idx) {
 	WarpJob *j = ctx;
 	Rect t = j->tiles[j->b0 + idx];
@@ -454,7 +468,8 @@ static void warp_tile_worker(void *ctx, int idx) {
 	int n = j->n, a = j->a, fw = rect_w(foot), fh = rect_h(foot);
 	bool use_crop_bi = j->crop_bilinear && j->interp == INTERP_BILINEAR;
 	bool dense = !use_crop_bi || ((uint64_t)fw * (uint64_t)fh * (uint64_t)n <= (1ULL << 24));
-	float *px = dense ? xmalloc_try((size_t)fw * fh * n * sizeof(float)) : NULL;
+	bool px_own = false;
+	float *px = dense ? warp_px_acquire((size_t)fw * fh * n, &px_own) : NULL;
 	if (dense) {
 		if (!px) return;
 		surface_read_region(j->src, foot, px);
@@ -555,7 +570,7 @@ static void warp_tile_worker(void *ctx, int idx) {
 			outp[o + a] = (float)al;
 		}
 	}
-	xfree(px);
+	if (px_own) xfree(px);
 	if (!any) { xfree(outp); return; }
 	j->out[idx].cb = rect_make(bx0, by0, bx1, by1);
 	j->out[idx].buf = outp;

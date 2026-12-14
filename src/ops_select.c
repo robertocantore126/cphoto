@@ -181,32 +181,45 @@ static void edt_1d(const float *f, int n, float *d, int *v, float *z) {
 }
 
 typedef struct { float *d; int w, h; } EdtJob;
+static _Thread_local float *t_edt_f;
+static _Thread_local int *t_edt_v;
+static _Thread_local size_t t_edt_cap;
+
+static bool edt_scratch(size_t n, float **fbuf, int **vbuf) {
+	if (n > 65536) { *fbuf = xmalloc((n * 3 + 1) * sizeof(float)); *vbuf = xmalloc(n * sizeof(int)); return true; }
+	if (n > t_edt_cap) {
+		t_edt_f = xrealloc(t_edt_f, (n * 3 + 1) * sizeof(float));
+		t_edt_v = xrealloc(t_edt_v, n * sizeof(int));
+		t_edt_cap = n;
+	}
+	*fbuf = t_edt_f; *vbuf = t_edt_v; return false;
+}
 
 static void edt_cols_worker(void *ctx, int b) {
 	EdtJob *j = ctx;
 	int x0 = b * 64, x1 = imin(j->w, x0 + 64), h = j->h, w = j->w;
-	float *f = xmalloc((size_t)h * sizeof(float)), *out = xmalloc((size_t)h * sizeof(float));
-	int *v = xmalloc((size_t)h * sizeof(int));
-	float *z = xmalloc((size_t)(h + 1) * sizeof(float));
+	float *fb; int *v;
+	bool own = edt_scratch((size_t)h, &fb, &v);
+	float *f = fb, *out = fb + h, *z = fb + (size_t)h * 2;
 	for (int x = x0; x < x1; x++) {
 		for (int y = 0; y < h; y++) f[y] = j->d[(size_t)y * w + x];
 		edt_1d(f, h, out, v, z);
 		for (int y = 0; y < h; y++) j->d[(size_t)y * w + x] = out[y];
 	}
-	xfree(f); xfree(out); xfree(v); xfree(z);
+	if (own) { xfree(fb); xfree(v); }
 }
 
 static void edt_rows_worker(void *ctx, int b) {
 	EdtJob *j = ctx;
 	int y0 = b * 64, y1 = imin(j->h, y0 + 64), w = j->w;
-	float *out = xmalloc((size_t)w * sizeof(float));
-	int *v = xmalloc((size_t)w * sizeof(int));
-	float *z = xmalloc((size_t)(w + 1) * sizeof(float));
+	float *fb; int *v;
+	bool own = edt_scratch((size_t)w, &fb, &v);
+	float *out = fb, *z = fb + w;
 	for (int y = y0; y < y1; y++) {
 		edt_1d(j->d + (size_t)y * w, w, out, v, z);
 		for (int x = 0; x < w; x++) j->d[(size_t)y * w + x] = sqrtf(fmax2(0.0f, out[x]));
 	}
-	xfree(out); xfree(v); xfree(z);
+	if (own) { xfree(fb); xfree(v); }
 }
 
 void edt_2d(float *d, int w, int h) {

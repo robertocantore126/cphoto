@@ -545,6 +545,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 	bool base_visible = false, base_loaded = false, base_zero = false;
 	int quantum = d->depth == SAMPLE_U16 ? 65535 : d->depth == SAMPLE_F32 ? 0 : 255;
 	const uint64_t *use_bits = (parent_id == 0) ? bits : NULL;
+	if (depth == 0) compose_kids_ensure(d);
 
 	if (!t_in_split && t_cache && t_cache->edit_active && parent_id == t_cache->edit_group &&
 		t_tx >= 0 && start_li < t_cache->edit_lo && !d->layers[t_cache->edit_lo]->clipped) {
@@ -621,10 +622,15 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		PC_ZONE_END();
 		return;
 	}
-	for (int li = next_bit(use_bits, start_li, end_li); li < end_li; li = next_bit(use_bits, li + 1, end_li)) {
+	const int *kl = NULL; int k0 = 0, k1 = 0, ki = 0;
+	bool use_kids = !use_bits && compose_kids_get(d, parent_id, &kl, &k0, &k1);
+	if (use_kids) { ki = k0; while (ki < k1 && kl[ki] < start_li) ki++; }
+	for (int li = use_kids ? (ki < k1 ? kl[ki] : end_li) : next_bit(use_bits, start_li, end_li);
+	     li < end_li;
+	     li = use_kids ? (++ki < k1 ? kl[ki] : end_li) : next_bit(use_bits, li + 1, end_li)) {
 		if ((li & 63) == 0 && interrupt_cancelled(t_interrupt)) return;
 		const Layer *l = d->layers[li];
-		if (l->parent_id != parent_id) continue;
+		if (!use_kids && l->parent_id != parent_id) continue;
 		if (!l->clipped) {
 			base_visible = l->visible;
 			base_loaded = false;
@@ -633,21 +639,19 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		if (!l->visible || (l->clipped && !base_visible)) continue;
 		if (parent_id == 0 && t_cache && t_cache->nruns > 0 && t_tx >= 0 && !t_in_run && !l->clipped) {
 			const CompRun *run = cache_find_run(t_cache, li, start_li, end_li);
-			if (run && compose_apply_run(d, run, r, w, h, out, base_alpha, bits)) { li = run->hi - 1; base_visible = true; base_loaded = false; base_zero = false; continue; }
+			if (run && compose_apply_run(d, run, r, w, h, out, base_alpha, bits)) { li = run->hi - 1; if (use_kids) while (ki + 1 < k1 && kl[ki + 1] < run->hi) ki++; base_visible = true; base_loaded = false; base_zero = false; continue; }
 		}
 		if (!t_shift && !l->clipped) {
 			int batch_end = compose_try_batch_run(d, parent_id, li, end_li, r, out, t_in_refine);
-			if (batch_end >= li) { li = batch_end; base_visible = true; base_loaded = false; base_zero = false; continue; }
+			if (batch_end >= li) { li = batch_end; if (use_kids) while (ki + 1 < k1 && kl[ki + 1] <= batch_end) ki++; base_visible = true; base_loaded = false; base_zero = false; continue; }
 		}
 		PC_COUNT(C_LAYER_TILE_VISITS, 1);
 		if (t_in_refine) PC_COUNT(C_REFINE_LAYERS, 1);
 		uint64_t kt0 = g_trace_on ? plat_ticks() : 0;
 		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
-		if (l->kind == LAYER_RASTER && !layer_has_fx(l) && ((l->clipped && base_zero) || !layer_touches(l, lr))) {
-			if (!l->clipped) { base_zero = true; base_loaded = false; }
-			continue;
-		}
+		if (l->kind == LAYER_RASTER && !layer_has_fx(l) && ((l->clipped && base_zero) || !layer_touches(l, lr))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
+		if (l->kind == LAYER_GROUP && !layer_has_fx(l) && ((l->clipped && base_zero) || !compose_group_touches(d, li, r, t_shift))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
 		if (l->kind == LAYER_ADJUSTMENT && l->clipped && base_zero) continue;
 		if (l->clipped && base_zero) {
 			memset(base_alpha, 0, n * sizeof(float));
@@ -709,9 +713,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 	}
 }
 
-static void compose_range(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r, float *out, const float *ks, const float *kd, float *ba, int depth) {
-	compose_range_impl(d, parent_id, start_li, end_li, r, out, ks, kd, ba, depth, NULL);
-}
+static void compose_range(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r, float *out, const float *ks, const float *kd, float *ba, int depth) { compose_range_impl(d, parent_id, start_li, end_li, r, out, ks, kd, ba, depth, NULL); }
 void compose_children(const Document *d, uint64_t pid, int lo, int hi, Rect r, float *out, float *ba) { compose_range(d, pid, lo, hi, r, out, NULL, NULL, ba, 0); }
 void compose_range_bits(const Document *d, int lo, int hi, Rect r, float *out, float *ba, const uint64_t *bits, int words) { (void)words; compose_range_impl(d, 0, lo, hi, r, out, NULL, NULL, ba, 0, bits); }
 static void compose_list(const Document *d, uint64_t pid, int lo, Rect r, float *out, const float *ks, const float *kd, float *ba, int depth) { compose_range(d, pid, lo, d->nlayers, r, out, ks, kd, ba, depth); }

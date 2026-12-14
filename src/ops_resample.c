@@ -486,6 +486,18 @@ static void pass_state_free(PassState *st) {
 typedef struct { Rect r; float *buf; } BandOut;
 typedef struct { const PassState *st; int b0; BandOut *out; Interrupt intr; } BandJob;
 
+static _Thread_local float *t_rs_rows, *t_rs_hrows;
+static _Thread_local size_t t_rs_rcap, t_rs_hcap;
+
+static float *rs_scratch(float **tls, size_t *tcap, float **loc, size_t *lcap, size_t need) {
+	if (need > (1u << 20)) {
+		if (need > *lcap) { *lcap = need; *loc = xrealloc(*loc, need * sizeof(float)); }
+		return *loc;
+	}
+	if (need > *tcap) { *tcap = need; *tls = xrealloc(*tls, need * sizeof(float)); }
+	return *tls;
+}
+
 static void compute_band(void *ctx, int idx) {
 	BandJob *job = ctx;
 	if (interrupt_cancelled(job->intr)) { job->out[idx] = (BandOut){ {0,0,0,0}, NULL }; return; }
@@ -502,8 +514,8 @@ static void compute_band(void *ctx, int idx) {
 	if (y_lo == INT_MAX) y_lo = st->area.y0;
 	if (y_hi < y_lo) y_hi = y_lo;
 	float *res = xcalloc((size_t)rcnt * dw * n, sizeof(float));
-	float *rows = NULL, *hrows = NULL;
-	size_t rcap = 0, hcap = 0;
+	float *lrows = NULL, *lhrows = NULL;
+	size_t lrcap = 0, lhcap = 0;
 	for (int y = y_lo; y < y_hi;) {
 		int y1 = imin((floor_div(y, TILE_SIZE) + 1) * TILE_SIZE, y_hi);
 		if (surface_has_tiles_in(st->src, rect_make(st->x_lo, y, st->x_hi, y1))) {
@@ -512,8 +524,8 @@ static void compute_band(void *ctx, int idx) {
 				Rect rd = rect_make(st->x_lo, c0, st->x_hi, c1);
 				int rw = rect_w(rd), rh = c1 - c0;
 				size_t rn = (size_t)rw * rh * n, hn = (size_t)rh * dw * n;
-				if (rn > rcap) { rcap = rn; rows = xrealloc(rows, rcap * sizeof(float)); }
-				if (hn > hcap) { hcap = hn; hrows = xrealloc(hrows, hcap * sizeof(float)); }
+				float *rows = rs_scratch(&t_rs_rows, &t_rs_rcap, &lrows, &lrcap, rn);
+				float *hrows = rs_scratch(&t_rs_hrows, &t_rs_hcap, &lhrows, &lhcap, hn);
 				surface_read_region(st->src, rd, rows);
 				premultiply_buf(rows, (size_t)rw * rh, n, st->alpha);
 				for (int r = 0; r < rh; r++) horizontal_row(st, rows + (size_t)r * rw * n, hrows + (size_t)r * dw * n);
@@ -549,8 +561,8 @@ static void compute_band(void *ctx, int idx) {
 	 * its overshoot, which the next pass weighed against a smaller alpha: a white shape on
 	 * transparency came out with a dark edge. */
 	unpremultiply_buf(res, (size_t)rcnt * dw, n, st->alpha);
-	xfree(rows);
-	xfree(hrows);
+	xfree(lrows);
+	xfree(lhrows);
 	job->out[idx].r = rect_make(st->dst.x0, st->dst.y0 + r0, st->dst.x1, st->dst.y0 + r1);
 	job->out[idx].buf = res;
 }

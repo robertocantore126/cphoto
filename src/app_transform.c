@@ -609,6 +609,50 @@ bool app_transform_key(App *a, int vk, int mods) {
 
 static struct { uint64_t doc_id, layer_id, owner; uint32_t serial; int ox, oy, nsel; bool sel; Rect b; } g_tc;
 
+/* Fast framing box for Move controls: exact pixel bounds for small selections (<= 16 layers),
+ * O(stored-tiles) tile bounds for large multi-selections/groups so UI overlays never stall. */
+static Rect controls_bounds(App *a, int nsel) {
+	Document *d = a->s.doc;
+	const Layer *l = doc_active(d);
+	if (nsel <= 1 && l->kind != LAYER_GROUP) {
+		Rect frame = engine_transform_bounds(d, l);
+		if (d->has_selection && l->kind == LAYER_RASTER) frame = rect_isect(sel_bounds(d), doc_bounds(d));
+		return frame;
+	}
+	int small[16], nmove = 0;
+	for (int k = 0; k < d->nlayers; k++) {
+		const Layer *m = d->layers[k];
+		if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;
+		if (nmove < 16) small[nmove] = k;
+		nmove++;
+		if (nmove > 16) break;
+	}
+	Rect frame = rect_make(0, 0, 0, 0);
+	if (nmove <= 16) {
+		for (int i = 0; i < nmove; i++) {
+			const Layer *m = d->layers[small[i]];
+			Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
+			          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
+			          : surface_content_bounds(&m->pixels);
+			if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+			if (!rect_is_empty(cb))
+				frame = rect_union(frame, rect_make(cb.x0 + m->ox, cb.y0 + m->oy, cb.x1 + m->ox, cb.y1 + m->oy));
+		}
+		return frame;
+	}
+	for (int k = 0; k < d->nlayers; k++) {
+		const Layer *m = d->layers[k];
+		if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;
+		Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
+		          ? (m->has_mask ? surface_tile_bounds(&m->mask) : rect_make(0, 0, 0, 0))
+		          : surface_tile_bounds(&m->pixels);
+		if (rect_is_empty(cb) && m->has_mask) cb = surface_tile_bounds(&m->mask);
+		if (!rect_is_empty(cb))
+			frame = rect_union(frame, rect_make(cb.x0 + m->ox, cb.y0 + m->oy, cb.x1 + m->ox, cb.y1 + m->oy));
+	}
+	return frame;
+}
+
 /* The box joins every selected layer (and a selected group's), as PhotoCraft's does. */
 static bool controls_frame(App *a, Rect *out) {
 	Session *s = &a->s;
@@ -622,10 +666,7 @@ static bool controls_frame(App *a, Rect *out) {
 		g_tc.owner != d->multi_owner || g_tc.ox != l->ox || g_tc.oy != l->oy || g_tc.sel != d->has_selection) {
 		g_tc.doc_id = d->id; g_tc.layer_id = l->id; g_tc.serial = s->edit_serial; g_tc.nsel = nsel;
 		g_tc.owner = d->multi_owner; g_tc.ox = l->ox; g_tc.oy = l->oy; g_tc.sel = d->has_selection;
-		int *idx = xmalloc(sizeof(int) * (size_t)d->nlayers);
-		bool use_sel;
-		if (transform_set(a, idx, &g_tc.b, &use_sel) == 0) g_tc.b = rect_make(0, 0, 0, 0);
-		xfree(idx);
+		g_tc.b = controls_bounds(a, nsel);
 	}
 	if (rect_is_empty(g_tc.b)) return false;
 	*out = g_tc.b;

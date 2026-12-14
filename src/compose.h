@@ -73,6 +73,9 @@ bool compose_nest_room(void);
 void compose_nest_begin(ComposeNest *s);
 void compose_nest_end(const ComposeNest *s);
 void compose_children(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r, float *out, float *base_alpha);
+void compose_kids_ensure(const Document *d);
+bool compose_kids_get(const Document *d, uint64_t parent_id, const int **out_list, int *out_k0, int *out_k1);
+bool compose_group_touches(const Document *d, int group_li, Rect r, int shift);
 void compose_make_doc_preview(const Document *d, int shift, int pw, int ph, uint8_t *out_rgba);
 /* Skipping layers hidden under an opaque Normal layer at 100% (on by default). Off only for the
  * differential gate that compares both paths. */
