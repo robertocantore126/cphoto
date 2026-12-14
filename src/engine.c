@@ -1075,6 +1075,24 @@ static void tool_up_paint(Session *s) {
 	PC_ZONE_END();
 }
 
+typedef struct { Layer **ls; } MoveCommitJob;
+
+static void move_commit_raster_worker(void *ctx, int i) {
+	Layer *l = ((MoveCommitJob *)ctx)->ls[i];
+	int dx = l->ox, dy = l->oy;
+	Surface moved;
+	surface_translated(&moved, &l->pixels, dx, dy);
+	surface_free(&l->pixels);
+	l->pixels = moved;
+	if (l->has_mask) {
+		Surface mm;
+		surface_translated(&mm, &l->mask, dx, dy);
+		surface_free(&l->mask);
+		l->mask = mm;
+	}
+	l->ox = l->oy = 0;
+}
+
 static void tool_up_move(Session *s) {
 	if (s->move_marquee) {
 		s->move_marquee = false;
@@ -1088,6 +1106,19 @@ static void tool_up_move(Session *s) {
 	const Layer *l = doc_active(d);
 	PC_ZONE_BEGIN("tool.up.move_commit", CAT_CPU);
 	if (s->move_group) { /* every layer of the set was shown shifted: translate each once */
+		if (s->move_n >= 4) {
+			Layer **par_ls = xmalloc((size_t)s->move_n * sizeof(Layer *));
+			int np = 0;
+			for (int k = 0; k < s->move_n; k++) {
+				Layer *ml = doc_layer_mut(d, s->move_idx[k]);
+				if ((ml->ox || ml->oy) && ml->kind == LAYER_RASTER && !ml->fx && !ml->fx_stack) par_ls[np++] = ml;
+			}
+			if (np >= 4) {
+				MoveCommitJob job = { par_ls };
+				par_for(np, move_commit_raster_worker, &job);
+			}
+			xfree(par_ls);
+		}
 		for (int k = 0; k < s->move_n; k++) layer_commit_offset(s, doc_layer_mut(d, s->move_idx[k]));
 		if (s->move_dx || s->move_dy) {
 			uint64_t done_pid = 0;

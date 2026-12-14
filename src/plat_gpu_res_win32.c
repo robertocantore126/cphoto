@@ -287,10 +287,9 @@ static const char *HLSL_RES_VIEW =
 "}\n";
 
 typedef struct {
-	ID3D11Buffer *buf;
-	ID3D11ShaderResourceView *srv;
+	ID3D11Buffer *buf; ID3D11ShaderResourceView *srv;
 	uint8_t used[RES_TPB], g8_mask[RES_TPB];
-	uint32_t count, cap, next_hint;
+	uint32_t count, cap, next_hint, gray_partial;
 } ResPoolBuf;
 
 static const uint32_t POOL_CAPS[RES_MAX_BUFS] = {
@@ -305,7 +304,7 @@ struct PlatGpuRes {
 	ID3D11ComputeShader *cs_comp, *cs_view;
 	ID3D11Buffer *cb_comp, *cb_view;
 	ResPoolBuf pool[RES_MAX_BUFS];
-	uint32_t nbufs;
+	uint32_t nbufs, max_slots_vram;
 	ID3D11Buffer *entries_buf, *ranges_buf, *tlist_buf;
 	ID3D11ShaderResourceView *entries_srv, *ranges_srv, *tlist_srv;
 	uint32_t entries_cap, ranges_cap, tlist_cap;
@@ -398,9 +397,10 @@ PlatGpuRes *plat_gpu_res_create(PlatGpu *g) {
 	void *dv = NULL, *cv = NULL;
 	if (!plat_gpu_raw(g, &dv, &cv) || !dv || !cv) return NULL;
 	PlatGpuRes *r = (PlatGpuRes *)pc_calloc(1, sizeof *r, MEM_MISC);
-	r->gpu = g;
-	r->dev = (ID3D11Device *)dv;
-	r->ctx = (ID3D11DeviceContext *)cv;
+	r->gpu = g; r->dev = (ID3D11Device *)dv; r->ctx = (ID3D11DeviceContext *)cv;
+	uint64_t vb = plat_gpu_vram_bytes(g), ms = (vb * 70ULL / 100ULL) / ((uint64_t)RES_TILE_UINTS * 4ULL);
+	uint32_t hard = plat_gpu_res_max_slots();
+	r->max_slots_vram = ms < 1024ULL ? 1024u : (ms > hard ? hard : (uint32_t)ms);
 
 	size_t slen = strlen(HLSL_RES_HEAD) + strlen(HLSL_RES_TF_FN) + strlen(HLSL_RES_BLEND) + strlen(HLSL_RES_MAIN) + 4;
 	char *src = (char *)pc_alloc(slen, MEM_SCRATCH);
@@ -464,7 +464,7 @@ void plat_gpu_res_destroy(PlatGpuRes *r) {
 }
 
 bool plat_gpu_res_alloc_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_slot) {
-	if (!r) return false;
+	if (!r || (r->max_slots_vram > 0 && plat_gpu_res_used_slots(r) >= r->max_slots_vram)) return false;
 	for (uint32_t b = 0; b < r->nbufs; b++) {
 		uint32_t cap = r->pool[b].cap;
 		if (r->pool[b].count < cap) {
@@ -472,31 +472,23 @@ bool plat_gpu_res_alloc_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_slo
 			for (uint32_t k = 0; k < cap; k++) {
 				uint32_t s = (h + k) % cap;
 				if (!r->pool[b].used[s]) {
-					r->pool[b].used[s] = 1;
-					r->pool[b].count++;
-					r->pool[b].next_hint = (s + 1) % cap;
-					*out_buf = b; *out_slot = s;
-					return true;
+					r->pool[b].used[s] = 1; r->pool[b].count++; r->pool[b].next_hint = (s + 1) % cap;
+					*out_buf = b; *out_slot = s; return true;
 				}
 			}
 		}
 	}
 	if (r->nbufs >= RES_MAX_BUFS) return false;
-	uint32_t b = r->nbufs;
-	uint32_t cap = POOL_CAPS[b];
+	uint32_t b = r->nbufs, cap = POOL_CAPS[b];
 	r->pool[b].buf = res_sbuf(r->dev, 4, cap * RES_TILE_UINTS, false, &r->pool[b].srv, NULL);
 	if (!r->pool[b].buf) return false;
-	r->nbufs++;
-	r->pool[b].cap = cap;
-	r->pool[b].used[0] = 1;
-	r->pool[b].count = 1;
-	r->pool[b].next_hint = 1 % cap;
-	*out_buf = b; *out_slot = 0;
-	return true;
+	r->nbufs++; r->pool[b].cap = cap; r->pool[b].used[0] = 1; r->pool[b].count = 1; r->pool[b].next_hint = 1 % cap;
+	*out_buf = b; *out_slot = 0; return true;
 }
 
 void plat_gpu_res_free_slot(PlatGpuRes *r, uint32_t buf, uint32_t slot) {
 	if (!r || buf >= r->nbufs || slot >= r->pool[buf].cap || !r->pool[buf].used[slot]) return;
+	if (r->pool[buf].used[slot] == 2 && r->pool[buf].g8_mask[slot] != 0x0Fu && r->pool[buf].gray_partial > 0) r->pool[buf].gray_partial--;
 	r->pool[buf].used[slot] = 0; r->pool[buf].g8_mask[slot] = 0; r->pool[buf].count--;
 	while (r->nbufs > 1 && r->pool[r->nbufs - 1].count == 0) {
 		uint32_t last = r->nbufs - 1; ID3D11ShaderResourceView *ns = NULL;
@@ -505,34 +497,35 @@ void plat_gpu_res_free_slot(PlatGpuRes *r, uint32_t buf, uint32_t slot) {
 		if (r->pool[last].srv) { ID3D11ShaderResourceView_Release(r->pool[last].srv); r->pool[last].srv = NULL; }
 		if (r->pool[last].buf) { ID3D11Buffer_Release(r->pool[last].buf); r->pool[last].buf = NULL; }
 		plat_gpu_unlock(r->gpu);
-		r->pool[last].cap = 0; r->nbufs--;
+		r->pool[last].cap = 0; r->pool[last].gray_partial = 0; r->nbufs--;
 	}
 }
 
 bool plat_gpu_res_alloc_gray_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_packed_slot) {
 	if (!r) return false;
-	for (uint32_t b = 0; b < r->nbufs; b++) {
+	for (uint32_t b = 0; b < r->nbufs; b++) if (r->pool[b].gray_partial > 0) {
 		uint32_t cap = r->pool[b].cap;
 		for (uint32_t s = 0; s < cap; s++) if (r->pool[b].used[s] == 2 && r->pool[b].g8_mask[s] != 0x0Fu) {
 			for (uint32_t sub = 0; sub < 4u; sub++) if (!(r->pool[b].g8_mask[s] & (1u << sub))) {
 				r->pool[b].g8_mask[s] |= (uint8_t)(1u << sub);
-				*out_buf = b; *out_packed_slot = (s << 2) | sub;
-				return true;
+				if (r->pool[b].g8_mask[s] == 0x0Fu) r->pool[b].gray_partial--;
+				*out_buf = b; *out_packed_slot = (s << 2) | sub; return true;
 			}
 		}
 	}
 	uint32_t b = 0, s = 0;
 	if (!plat_gpu_res_alloc_slot(r, &b, &s)) return false;
-	r->pool[b].used[s] = 2; r->pool[b].g8_mask[s] = 1u;
-	*out_buf = b; *out_packed_slot = (s << 2);
-	return true;
+	r->pool[b].used[s] = 2; r->pool[b].g8_mask[s] = 1u; r->pool[b].gray_partial++;
+	*out_buf = b; *out_packed_slot = (s << 2); return true;
 }
 
 void plat_gpu_res_free_gray_slot(PlatGpuRes *r, uint32_t buf, uint32_t packed_slot) {
 	uint32_t s = packed_slot >> 2, sub = packed_slot & 3u;
 	if (!r || buf >= r->nbufs || s >= r->pool[buf].cap || r->pool[buf].used[s] != 2) return;
+	bool was_full = r->pool[buf].g8_mask[s] == 0x0Fu;
 	r->pool[buf].g8_mask[s] &= (uint8_t)~(1u << sub);
-	if (r->pool[buf].g8_mask[s] == 0) plat_gpu_res_free_slot(r, buf, s);
+	if (r->pool[buf].g8_mask[s] == 0) { if (!was_full && r->pool[buf].gray_partial > 0) r->pool[buf].gray_partial--; plat_gpu_res_free_slot(r, buf, s); }
+	else if (was_full) r->pool[buf].gray_partial++;
 }
 
 uint32_t plat_gpu_res_used_slots(const PlatGpuRes *r) {

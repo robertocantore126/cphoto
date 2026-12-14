@@ -4,6 +4,10 @@
 #include "filters.h"
 #include "trace/trace.h"
 #include <limits.h>
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
+#include <emmintrin.h>
+#define OPS_RS_SSE2 1
+#endif
 
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
@@ -133,14 +137,21 @@ static void spread_weights(double *w, int wlen, int64_t lo, int64_t a, int64_t b
 	}
 }
 
-static double *compute_weights(int o, double scale, KernelSpec k, bool has_edge, int e0, int e1, int c0, int c1, int *out_lo, int *out_len) {
+static double *alloc_wbuf(int len, bool zero, double *scratch, int scratch_cap) {
+	double *w = (scratch && len <= scratch_cap) ? scratch : xmalloc((size_t)len * sizeof(double));
+	if (zero) memset(w, 0, (size_t)len * sizeof(double));
+	return w;
+}
+
+static double *compute_weights(int o, double scale, KernelSpec k, bool has_edge, int e0, int e1, int c0, int c1,
+	int *out_lo, int *out_len, double *scratch, int scratch_cap) {
 	int64_t ka = has_edge ? (int64_t)e0 : (int64_t)c0 - 1;
 	int64_t kb = has_edge ? (int64_t)imax(e1, e0) : (int64_t)c1 + 1;
 	if (k.kind == K_NEAREST) {
 		double u = ((double)o + 0.5) / scale - 0.5;
 		*out_lo = (int)floor(u + 0.5);
 		*out_len = 1;
-		double *w = xmalloc(sizeof(double));
+		double *w = alloc_wbuf(1, false, scratch, scratch_cap);
 		w[0] = 1.0;
 		return w;
 	}
@@ -154,7 +165,7 @@ static double *compute_weights(int o, double scale, KernelSpec k, bool has_edge,
 		int64_t hi = (int64_t)b - 1 < ka ? ka : (int64_t)b - 1 > kb ? kb : (int64_t)b - 1;
 		if (hi < lo) hi = lo;
 		int len = (int)(hi - lo + 1);
-		double *w = xcalloc((size_t)len, sizeof(double));
+		double *w = alloc_wbuf(len, true, scratch, scratch_cap);
 		spread_weights(w, len, lo, a, b, 1.0);
 		*out_lo = (int)lo; *out_len = len;
 		return w;
@@ -162,7 +173,7 @@ static double *compute_weights(int o, double scale, KernelSpec k, bool has_edge,
 	if (k.kind == K_BILINEAR) {
 		double u = sample_position(o, scale, has_edge, e0, e1), j = floor(u);
 		*out_lo = (int)j; *out_len = 2;
-		double *w = xmalloc(2 * sizeof(double));
+		double *w = alloc_wbuf(2, false, scratch, scratch_cap);
 		w[0] = 1.0 - (u - j); w[1] = u - j;
 		return w;
 	}
@@ -171,7 +182,8 @@ static double *compute_weights(int o, double scale, KernelSpec k, bool has_edge,
 		int ie0 = has_edge ? (int)ceil((double)e0 * inner - 1e-9) : 0;
 		int ie1 = has_edge ? (int)ceil((double)(e1 + 1) * inner - 1e-9) - 1 : 0;
 		int k0 = 0, kn = 0;
-		double *kw = compute_weights(o, 0.25, k, has_edge, ie0, ie1, INT_MIN / 4, INT_MAX / 4, &k0, &kn);
+		double kbuf[32];
+		double *kw = compute_weights(o, 0.25, k, has_edge, ie0, ie1, INT_MIN / 4, INT_MAX / 4, &k0, &kn, kbuf, 32);
 		int64_t lo = INT64_MAX, hi = INT64_MIN;
 		for (int i = 0; i < kn; i++) {
 			int ck = has_edge ? iclamp(k0 + i, ie0, imax(ie1, ie0)) : k0 + i;
@@ -185,14 +197,14 @@ static double *compute_weights(int o, double scale, KernelSpec k, bool has_edge,
 		int64_t khi = hi - 1 < ka ? ka : hi - 1 > kb ? kb : hi - 1;
 		if (khi < klo) khi = klo;
 		int len = (int)(khi - klo + 1);
-		double *w = xcalloc((size_t)len, sizeof(double));
+		double *w = alloc_wbuf(len, true, scratch, scratch_cap);
 		for (int i = 0; i < kn; i++) {
 			int ck = has_edge ? iclamp(k0 + i, ie0, imax(ie1, ie0)) : k0 + i;
 			int ba, bb;
 			cover_span(ck, inner, &ba, &bb);
 			spread_weights(w, len, klo, ba, bb, kw[i]);
 		}
-		xfree(kw);
+		if (kw != kbuf) xfree(kw);
 		*out_lo = (int)klo; *out_len = len;
 		return w;
 	}
@@ -200,7 +212,7 @@ static double *compute_weights(int o, double scale, KernelSpec k, bool has_edge,
 		double u = sample_position(o, scale, has_edge, e0, e1);
 		int lo = (int)floor(u - 2.0 * k.stretch), hi = (int)ceil(u + 2.0 * k.stretch);
 		int len = hi - lo + 1;
-		double *w = xmalloc((size_t)len * sizeof(double)), sum = 0.0;
+		double *w = alloc_wbuf(len, false, scratch, scratch_cap), sum = 0.0;
 		for (int i = 0; i < len; i++) { w[i] = keys_weight((u - (double)(lo + i)) / k.stretch, k.a); sum += w[i]; }
 		if (fabs(sum) > 1e-12) for (int i = 0; i < len; i++) w[i] /= sum;
 		*out_lo = lo; *out_len = len;
@@ -211,7 +223,7 @@ static double *compute_weights(int o, double scale, KernelSpec k, bool has_edge,
 	if (has_edge) { int hi = imax(e1, e0); u = u < e0 ? e0 : u > hi ? hi : u; }
 	int lo = (int)ceil(u - 3.0 * stretch), hi = (int)floor(u + 3.0 * stretch);
 	int len = hi >= lo ? hi - lo + 1 : 1;
-	double *w = xmalloc((size_t)len * sizeof(double)), sum = 0.0;
+	double *w = alloc_wbuf(len, false, scratch, scratch_cap), sum = 0.0;
 	for (int i = 0; i < len; i++) { w[i] = lanczos_weight(((double)(lo + i) - u) / stretch); sum += w[i]; }
 	double inv = fabs(sum) > 1e-12 ? 1.0 / sum : 1.0;
 	for (int i = 0; i < len; i++) w[i] *= inv;
@@ -228,22 +240,26 @@ static TapTable build_taps(int dst0, int dst1, double scale, KernelSpec k, bool 
 	t.entries = xcalloc((size_t)cnt, sizeof(TapEntry));
 	size_t cap = (size_t)cnt * 4;
 	t.weights = xmalloc(cap * sizeof(float));
-	float *folded = NULL;
-	int fcap = 0;
+	double wscratch[64];
+	float fscratch[64], *folded = fscratch;
+	int fcap = 64;
 	for (int idx = 0; idx < cnt; idx++) {
 		int o = dst0 + idx, lo = 0, wn = 0;
-		double *w = compute_weights(o, scale, k, has_edge, e0, e1, c0, c1, &lo, &wn);
+		double *w = compute_weights(o, scale, k, has_edge, e0, e1, c0, c1, &lo, &wn, wscratch, 64);
 		int hi = lo + wn - 1;
 		int start = has_edge ? iclamp(lo, e0, e1) : lo;
 		int end = has_edge ? iclamp(hi, e0, e1) : hi;
 		int flen = imax(end - start + 1, 1);
-		if (flen > fcap) { fcap = flen; folded = xrealloc(folded, (size_t)fcap * sizeof(float)); }
+		if (flen > fcap) {
+			fcap = flen;
+			folded = (folded == fscratch) ? xmalloc((size_t)fcap * sizeof(float)) : xrealloc(folded, (size_t)fcap * sizeof(float));
+		}
 		memset(folded, 0, (size_t)flen * sizeof(float));
 		for (int i = 0; i < wn; i++) {
 			int pos = (has_edge ? iclamp(lo + i, e0, e1) : lo + i) - start;
 			if (pos >= 0 && pos < flen) folded[pos] += (float)w[i];
 		}
-		xfree(w);
+		if (w != wscratch) xfree(w);
 		int a = imax(start, c0), b = imin(start + flen - 1, c1);
 		if (a > b) {
 			float sum = 0.0f;
@@ -263,7 +279,7 @@ static TapTable build_taps(int dst0, int dst1, double scale, KernelSpec k, bool 
 		t.entries[idx] = (TapEntry){ a, keep, t.wlen, outside };
 		t.wlen += (size_t)keep;
 	}
-	xfree(folded);
+	if (folded != fscratch) xfree(folded);
 	return t;
 }
 
@@ -310,6 +326,23 @@ typedef struct {
 
 static void horizontal_row(const PassState *st, const float *row, float *out) {
 	int n = st->n, x_lo = st->x_lo, rw = st->x_hi - st->x_lo;
+#ifdef OPS_RS_SSE2
+	if (n == 4) {
+		__m128 vdef = _mm_loadu_ps(st->def);
+		for (int o = 0; o < st->hx.count; o++) {
+			const TapEntry *t = &st->hx.entries[o];
+			const float *wt = st->hx.weights + t->off;
+			__m128 acc = t->outside != 0.0f ? _mm_mul_ps(vdef, _mm_set1_ps(t->outside)) : _mm_setzero_ps();
+			int k0 = t->start - x_lo, k1 = k0 + t->len;
+			int a0 = k0 < 0 ? -k0 : 0, a1 = k1 > rw ? rw - k0 : t->len;
+			const float *sp = row + (size_t)(k0 + a0) * 4;
+			for (int k = a0; k < a1; k++, sp += 4)
+				acc = _mm_add_ps(acc, _mm_mul_ps(_mm_loadu_ps(sp), _mm_set1_ps(wt[k])));
+			_mm_storeu_ps(out + (size_t)o * 4, acc);
+		}
+		return;
+	}
+#endif
 	for (int o = 0; o < st->hx.count; o++) {
 		const TapEntry *t = &st->hx.entries[o];
 		const float *wt = st->hx.weights + t->off;
@@ -325,6 +358,16 @@ static void horizontal_row(const PassState *st, const float *row, float *out) {
 		for (int c = 0; c < n; c++) acc[c] += st->def[c] * t->outside;
 		memcpy(out + (size_t)o * n, acc, (size_t)n * sizeof(float));
 	}
+}
+
+static inline void add_scaled_row(float *d, const float *s, int cnt, float w) {
+	int k = 0;
+#ifdef OPS_RS_SSE2
+	__m128 vw = _mm_set1_ps(w);
+	for (; k + 4 <= cnt; k += 4)
+		_mm_storeu_ps(d + k, _mm_add_ps(_mm_loadu_ps(d + k), _mm_mul_ps(_mm_loadu_ps(s + k), vw)));
+#endif
+	for (; k < cnt; k++) d[k] += s[k] * w;
 }
 
 /* PhotoCraft #10639: covered, not content, bounds. A clear pixel carries no colour once
@@ -428,8 +471,7 @@ static void compute_band(void *ctx, int idx) {
 						int widx = sy - band[i].start;
 						if (widx >= 0 && widx < band[i].len) {
 							float w = st->vy.weights[band[i].off + (size_t)widx];
-							float *d = res + (size_t)i * dw * n;
-							for (int k = 0; k < dw * n; k++) d[k] += h[k] * w;
+							add_scaled_row(res + (size_t)i * dw * n, h, dw * n, w);
 						}
 					}
 				}
@@ -440,20 +482,14 @@ static void compute_band(void *ctx, int idx) {
 				int a = imax(y - band[i].start, 0), b2 = imin(y1 - band[i].start, band[i].len);
 				float w = 0.0f;
 				for (int k = a; k < b2; k++) w += st->vy.weights[band[i].off + (size_t)k];
-				if (w != 0.0f) {
-					float *d = res + (size_t)i * dw * n;
-					for (int k = 0; k < dw * n; k++) d[k] += st->def_row[k] * w;
-				}
+				if (w != 0.0f) add_scaled_row(res + (size_t)i * dw * n, st->def_row, dw * n, w);
 			}
 		}
 		y = y1;
 	}
 	for (int i = 0; i < rcnt; i++) {
 		float w = band[i].outside;
-		if (w != 0.0f) {
-			float *d = res + (size_t)i * dw * n;
-			for (int k = 0; k < dw * n; k++) d[k] += st->def_row[k] * w;
-		}
+		if (w != 0.0f) add_scaled_row(res + (size_t)i * dw * n, st->def_row, dw * n, w);
 	}
 	/* PhotoCraft #10639: divide the colour by the alpha the filter produced, then clip the alpha
 	 * (unpremultiply_buf does both, in that order). Clipping an overshoot first left the colour at

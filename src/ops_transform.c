@@ -3,6 +3,10 @@
 #include "ops.h"
 #include "plat.h"
 #include "trace/trace.h"
+#if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
+#include <emmintrin.h>
+#define OPS_TF_SSE2 1
+#endif
 
 #define WARP_REACH (1 << 20)
 #define MIN_FORESHORTENING 0.005
@@ -361,6 +365,56 @@ static void warp_sample_direct(const WarpJob *j, Rect foot, const float *px, int
 	for (int c = 0; c < n; c++) acc[c] *= cu * cv;
 }
 
+#ifdef OPS_TF_SSE2
+static inline void bicubic_weights_f(float t, float w[4]) {
+	const float A = -0.75f;
+	float x0 = 1.0f + t, x1 = t, x2 = 1.0f - t, x3 = 2.0f - t;
+	w[0] = A * (x0 * x0 * x0 - 5.0f * x0 * x0 + 8.0f * x0 - 4.0f);
+	w[1] = (A + 2.0f) * x1 * x1 * x1 - (A + 3.0f) * x1 * x1 + 1.0f;
+	w[2] = (A + 2.0f) * x2 * x2 * x2 - (A + 3.0f) * x2 * x2 + 1.0f;
+	w[3] = A * (x3 * x3 * x3 - 5.0f * x3 * x3 + 8.0f * x3 - 4.0f);
+}
+
+static inline bool warp_sample_rgba_fast_sse2(const float *px, int fw, int ox, int oy,
+	double u, double v, InterpMode interp, float out_px[4]) {
+	int ix = (int)floor(u), iy = (int)floor(v);
+	float fx = (float)(u - ix), fy = (float)(v - iy);
+	__m128 acc;
+	if (interp == INTERP_BILINEAR) {
+		const float *r0 = px + ((size_t)(iy - oy) * fw + (ix - ox)) * 4;
+		const float *r1 = r0 + (size_t)fw * 4;
+		__m128 vx0 = _mm_set1_ps(1.0f - fx), vx1 = _mm_set1_ps(fx);
+		__m128 s0 = _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r0), vx0), _mm_mul_ps(_mm_loadu_ps(r0 + 4), vx1));
+		__m128 s1 = _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r1), vx0), _mm_mul_ps(_mm_loadu_ps(r1 + 4), vx1));
+		acc = _mm_add_ps(_mm_mul_ps(s0, _mm_set1_ps(1.0f - fy)), _mm_mul_ps(s1, _mm_set1_ps(fy)));
+	} else {
+		float wx[4], wy[4];
+		bicubic_weights_f(fx, wx);
+		bicubic_weights_f(fy, wy);
+		__m128 vw0 = _mm_set1_ps(wx[0]), vw1 = _mm_set1_ps(wx[1]);
+		__m128 vw2 = _mm_set1_ps(wx[2]), vw3 = _mm_set1_ps(wx[3]);
+		const float *row = px + ((size_t)(iy - 1 - oy) * fw + (ix - 1 - ox)) * 4;
+		size_t stride = (size_t)fw * 4;
+		acc = _mm_setzero_ps();
+		for (int jj = 0; jj < 4; jj++, row += stride) {
+			__m128 rs = _mm_mul_ps(_mm_loadu_ps(row), vw0);
+			rs = _mm_add_ps(rs, _mm_mul_ps(_mm_loadu_ps(row + 4), vw1));
+			rs = _mm_add_ps(rs, _mm_mul_ps(_mm_loadu_ps(row + 8), vw2));
+			rs = _mm_add_ps(rs, _mm_mul_ps(_mm_loadu_ps(row + 12), vw3));
+			acc = _mm_add_ps(acc, _mm_mul_ps(rs, _mm_set1_ps(wy[jj])));
+		}
+	}
+	float a_raw = _mm_cvtss_f32(_mm_shuffle_ps(acc, acc, _MM_SHUFFLE(3, 3, 3, 3)));
+	float al = a_raw < 0.0f ? 0.0f : a_raw > 1.0f ? 1.0f : a_raw;
+	if (al <= 1e-6f) return false;
+	__m128 outv = _mm_mul_ps(acc, _mm_set1_ps(1.0f / a_raw));
+	outv = _mm_min_ps(_mm_max_ps(outv, _mm_setzero_ps()), _mm_set1_ps(1.0f));
+	_mm_storeu_ps(out_px, outv);
+	out_px[3] = al;
+	return true;
+}
+#endif
+
 static void warp_tile_worker(void *ctx, int idx) {
 	WarpJob *j = ctx;
 	Rect t = j->tiles[j->b0 + idx];
@@ -375,7 +429,17 @@ static void warp_tile_worker(void *ctx, int idx) {
 	if (dense) {
 		if (!px) return;
 		surface_read_region(j->src, foot, px);
-		for (size_t i = 0; i < (size_t)fw * fh; i++) {
+		size_t np = (size_t)fw * fh;
+#ifdef OPS_TF_SSE2
+		if (n == 4 && a == 3) {
+			for (size_t i = 0; i < np; i++) {
+				float *p = px + i * 4, al = p[3];
+				_mm_storeu_ps(p, _mm_mul_ps(_mm_loadu_ps(p), _mm_set1_ps(al)));
+				p[3] = al;
+			}
+		} else
+#endif
+		for (size_t i = 0; i < np; i++) {
 			float al = px[i * n + a];
 			for (int c = 0; c < a; c++) px[i * n + c] *= al;
 		}
@@ -394,6 +458,14 @@ static void warp_tile_worker(void *ctx, int idx) {
 	bool affine = !j->has_front && fabs(j->inv.m[6]) < 1e-12 && fabs(j->inv.m[7]) < 1e-12 && fabs(j->inv.m[8] - 1.0) < 1e-12;
 	double m0 = j->inv.m[0], m1 = j->inv.m[1], m2 = j->inv.m[2];
 	double m3 = j->inv.m[3], m4 = j->inv.m[4], m5 = j->inv.m[5];
+#ifdef OPS_TF_SSE2
+	bool fast_rgba = dense && !use_crop_bi && n == 4 && a == 3 && j->interp != INTERP_NEAREST;
+	double pad = j->interp == INTERP_BILINEAR ? 0.0 : 1.0;
+	double safe_u0 = fmax(fmax(foot.x0 + pad, j->src_rect.x0 + pad), j->src_rect.x0 + 0.5 * foot_u - 0.5);
+	double safe_u1 = fmin(fmin(foot.x1 - 1.0 - pad, j->src_rect.x1 - 1.0 - pad), j->src_rect.x1 - 0.5 * foot_u - 0.5);
+	double safe_v0 = fmax(fmax(foot.y0 + pad, j->src_rect.y0 + pad), j->src_rect.y0 + 0.5 * foot_v - 0.5);
+	double safe_v1 = fmin(fmin(foot.y1 - 1.0 - pad, j->src_rect.y1 - 1.0 - pad), j->src_rect.y1 - 0.5 * foot_v - 0.5);
+#endif
 	for (int y = t.y0; y < t.y1; y++) {
 		double row_u = m0 * (t.x0 + 0.5) + m1 * (y + 0.5) + m2 - 0.5;
 		double row_v = m3 * (t.x0 + 0.5) + m4 * (y + 0.5) + m5 - 0.5;
@@ -406,6 +478,13 @@ static void warp_tile_worker(void *ctx, int idx) {
 				homography_apply(&j->inv, x + 0.5, y + 0.5, &u, &v);
 				u -= 0.5; v -= 0.5;
 			}
+#ifdef OPS_TF_SSE2
+			if (fast_rgba && u >= safe_u0 && u < safe_u1 && v >= safe_v0 && v < safe_v1) {
+				float *op = outp + ((size_t)(y - t.y0) * tw + (x - t.x0)) * 4;
+				if (warp_sample_rgba_fast_sse2(px, fw, foot.x0, foot.y0, u, v, j->interp, op)) any = true;
+				continue;
+			}
+#endif
 			CropBilinearPlan plan;
 			int plan_res = use_crop_bi ? op_crop_bilinear_plan(&j->inv, x, y, j->src_rect, &plan) : 0;
 			if (plan_res < 0) continue;

@@ -477,7 +477,9 @@ size_t compose_gpu_census(const Document *d, int *out_unique_tiles) {
 GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *out_prefix_end) {
 	if (out_prefix_end) *out_prefix_end = 0;
 	if (!d || vram_bytes == 0) return GPU_ROUTE_CPU;
-	uint64_t budget = (vram_bytes * 70ULL) / 100ULL, raw_tiles = 0;
+	uint64_t pool_cap = (uint64_t)plat_gpu_res_max_slots() * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL;
+	uint64_t vram_budget = (vram_bytes * 60ULL) / 100ULL, pool_budget = (pool_cap * 65ULL) / 100ULL;
+	uint64_t budget = vram_budget < pool_budget ? vram_budget : pool_budget, raw_tiles = 0;
 	for (int i = 0; i < d->nlayers; i++)
 		raw_tiles += (uint64_t)(d->layers[i]->pixels.count + (d->layers[i]->has_mask ? d->layers[i]->mask.count : 0));
 	if (raw_tiles * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL <= budget) return GPU_ROUTE_FULL;

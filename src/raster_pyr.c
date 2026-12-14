@@ -613,7 +613,7 @@ static void scan_tile_bounds(Tile *t, int ox, int oy, int bpp, const uint8_t *de
 
 /* Content bounds already scanned, by surface version: the transform box asks for every selected
  * layer's after each edit, and an unchanged (or only moved) layer must not be read again. */
-#define BOUNDS_SLOTS 4096
+#define BOUNDS_SLOTS 65536
 static struct { uint64_t ver; int count; uint8_t def[4]; Rect b; } g_bounds[BOUNDS_SLOTS];
 static PlatRw g_bounds_lock;
 
