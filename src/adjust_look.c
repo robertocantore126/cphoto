@@ -381,7 +381,7 @@ static inline void apply_light_pre(const LightPre *lp, float c[3]) {
 #define LOOK_LUT_DIM 33
 #define LOOK_LUT_SLICE (LOOK_LUT_DIM * LOOK_LUT_DIM)
 #define LOOK_LUT_LEN (LOOK_LUT_DIM * LOOK_LUT_DIM * LOOK_LUT_DIM)
-#define LOOK_LUT_SLOTS 4
+#define LOOK_LUT_SLOTS 16
 
 typedef struct {
 	bool valid;
@@ -482,7 +482,8 @@ void adj_look_buf(float *rgba, int n, const Adjust *in_a, float mix, const float
 	float str = fclamp(amt, 0.0f, 1.0f) * fclamp(mix, 0.0f, 1.0f);
 	if (str <= 0.0f || adj_look_is_identity(a)) return;
 	PC_COUNT(C_ADJUST_PIXELS, n);
-	if (n >= 2048) {
+	bool has_def = a->look_def_purple > 1e-3f || a->look_def_green > 1e-3f;
+	if (n >= 2048 && !has_def) {
 		const float *lut = look_lut_acquire(a);
 		look_lut_apply(rgba, n, lut, str, coverage);
 		plat_rw_shared_done(&g_look_lut_lock);

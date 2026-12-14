@@ -481,6 +481,7 @@ void app_render_canvas(App *a) {
 			return;
 		}
 	}
+	if (show_prep) { io_progress(1.0f, NULL); g_prepared_doc_id = d->id; }
 	tf_preview_to_cpu(a);
 	cache_count_visible(&a->s.cache, vis);
 	/* zoomed out, edits compose at this level first and are refined in app_tick (compose_cache.c) */

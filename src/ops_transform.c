@@ -543,7 +543,7 @@ static void warp_tile_worker(void *ctx, int idx) {
 			double acc[MAX_CHANNELS] = { 0 };
 			if (plan_res > 0) {
 				crop_samples += plan.samples;
-				if (crop_samples > (1u << 26)) { xfree(px); xfree(outp); return; }
+				if (crop_samples > (1u << 26)) { if (px_own) xfree(px); xfree(outp); return; }
 				op_crop_bilinear_sample(&plan, j->src, foot, px, dense, n, a, acc);
 			} else if (dense) {
 				warp_sample_direct(j, foot, px, fw, u, v, foot_u, foot_v, acc);

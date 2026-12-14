@@ -790,5 +790,5 @@ void compose_read_fx_plane_buf(const FxPlane *p, Rect lr, int w, int h, float *d
 bool compose_surface_touches_rect(const Surface *s, Rect r) { return surface_touches(s, r); }
 void compose_fx_planes_buf(const FxPlane *pl, int np, Rect lr, Rect r, int w, int h, float lo, bool cl, const float *ba, bool mf, const float *cov, float *s, float *o) { compose_fx_planes(pl, np, lr, r, w, h, lo, cl, ba, mf, cov, s, o); }
 void compose_source_finish_buf(const Layer *l, int w, int h, Rect r, float *o, float *s, const float *ks, const float *kd, bool m, float *c, bool cl, float *ba, bool *bl, float op, const float *sh) { compose_source_finish(l, w, h, r, o, s, ks, kd, m, c, cl, ba, bl, op, sh); }
-void compose_group_tile_isolated(const Document *d, const Layer *g, Rect r, float *o) { size_t n = (size_t)rect_w(r) * (size_t)rect_h(r); memset(o, 0, n * 16); compose_list(d, g->id, 0, r, o, NULL, NULL, scratch_get(2, n), 1); }
+void compose_group_tile_isolated(const Document *d, const Layer *g, Rect r, float *o) { size_t n = (size_t)rect_w(r) * (size_t)rect_h(r); memset(o, 0, n * 16); compose_kids_ensure(d); compose_list(d, g->id, 0, r, o, NULL, NULL, scratch_get(2, n), 1); }
 void compose_region_shift(const Document *d, Rect r, int shift, float *o) { t_shift = shift; compose_region_bits(d, r, o, NULL, 0); t_shift = 0; }

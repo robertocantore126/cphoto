@@ -1987,13 +1987,14 @@ static void c_merge_down(Session *s) {
 		if (!rect_is_empty(r)) {
 			/* a two-layer document with the lower layer as is, to reuse the compositor */
 			Document tmp = *d;
-			Layer p0 = *lo;
+			Layer p0 = *lo, p1 = *up;
+			p0.parent_id = 0; p1.parent_id = 0;
 			p0.blend = BLEND_NORMAL; p0.opacity = 1; p0.fill_opacity = 1; p0.clipped = false; p0.visible = true;
 			memset(&p0.fx, 0, sizeof p0.fx);
 			memset(&p0.fx_stack, 0, sizeof p0.fx_stack);
 			surface_clone(&p0.pixels, &lo->pixels);
 			if (lo->has_mask) surface_clone(&p0.mask, &lo->mask);
-			const Layer *pair[2] = { &p0, up };
+			const Layer *pair[2] = { &p0, &p1 };
 			tmp.layers = pair;
 			tmp.nlayers = 2;
 			compose_doc_to_surface_par(&tmp, &lo->pixels, r, false);

@@ -65,7 +65,8 @@ static void *grow_cache_buf(void *old_ptr, int *cap, int need, int min_cap, size
 
 static void choose_route_cached(CompGpu *cg, const Document *d) {
 	int raw = 0;
-	for (int i = 0; i < d->nlayers; i++) raw += d->layers[i]->pixels.count + (d->layers[i]->has_mask ? d->layers[i]->mask.count : 0);
+	for (int i = 0; i < d->nlayers; i++) if (d->layers[i]->visible)
+		raw += d->layers[i]->pixels.count + ((d->layers[i]->has_mask && d->layers[i]->mask_enabled) ? (d->layers[i]->mask.count + 3) / 4 : 0);
 	if (d->id == cg->route_doc_id && d->nlayers == cg->route_nlayers && cg->vram_bytes == cg->route_vram && abs(raw - cg->route_raw_tiles) <= 256) return;
 	PC_ZONE_BEGIN("gpu.route", CAT_UI);
 	cg->route = compose_gpu_choose_route(d, cg->vram_bytes, &cg->prefix_end);
