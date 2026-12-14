@@ -236,8 +236,8 @@ static void map_tile_worker(void *p, int i) {
 	if (rect_is_empty(tb)) return;
 	int rw = rect_w(tb), rh = rect_h(tb);
 	size_t n = (size_t)rw * (size_t)rh;
-	float *buf = mc->direct_tiles ? compose_scratch_slot(0, n * 4) : (mc->px + (size_t)i * TILE_SIZE * TILE_SIZE * 4);
-	float *sel = mc->direct_tiles ? (mc->has_sel ? compose_scratch_slot(1, n) : NULL)
+	float *buf = mc->direct_tiles ? compose_scratch_slot(25, n * 4) : (mc->px + (size_t)i * TILE_SIZE * TILE_SIZE * 4);
+	float *sel = mc->direct_tiles ? (mc->has_sel ? compose_scratch_slot(26, n) : NULL)
 		: (mc->sel ? mc->sel + (size_t)i * TILE_SIZE * TILE_SIZE : NULL);
 	Rect ltb = rect_make(tb.x0 - mc->l->ox, tb.y0 - mc->l->oy, tb.x1 - mc->l->ox, tb.y1 - mc->l->oy);
 	surface_read_rgba_region(&mc->l->pixels, ltb, buf);
@@ -333,8 +333,8 @@ static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode m
 	bool atop = preserve_alpha || doc_ptr_alpha_locked(d, l);
 	if (!d->has_selection && !atop && (mode == BLEND_NORMAL || mode == BLEND_PASS_THROUGH) &&
 		opacity >= 1.0f && rgba[3] >= 1.0f) {
-		float px[MAX_CHANNELS] = { 0 };
-		pf_from_rgba(l->pixels.fmt, rgba, px);
+		float c1[4] = { rgba[0], rgba[1], rgba[2], 1.0f }, px[MAX_CHANNELS] = { 0 };
+		pf_from_rgba(l->pixels.fmt, c1, px);
 		surface_fill_rect(&l->pixels, rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy), px);
 		return r;
 	}

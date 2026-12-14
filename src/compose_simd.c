@@ -233,10 +233,16 @@ Tile *compose_find_direct_rgba8_tile(const Document *d, Rect r, const uint64_t *
 		Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
 		if (l->kind == LAYER_ADJUSTMENT) {
 			if ((l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) && adjust_is_identity(&l->adjust)) continue;
-			if (l->has_mask && l->mask_enabled && rect_is_empty(surface_nonzero_bounds_in(&l->mask, lr))) continue;
+			if (l->has_mask && l->mask_enabled) {
+				layer_ensure_loaded(l);
+				if (rect_is_empty(surface_nonzero_bounds_in(&l->mask, lr))) continue;
+			}
 		} else if (l->kind == LAYER_RASTER) {
 			bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-			if (!has_fx && !compose_surface_touches_rect(&l->pixels, lr)) continue;
+			if (!has_fx) {
+				layer_ensure_loaded(l);
+				if (!compose_surface_touches_rect(&l->pixels, lr)) continue;
+			}
 		}
 		return NULL;
 	}
