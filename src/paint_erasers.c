@@ -7,6 +7,35 @@
 #include <math.h>
 
 #define FEATHER_BAND 16
+#define FEATHER_LUT_N 512
+#define FEATHER_LUT_MAX 1.5f
+
+static float g_feather_lut[FEATHER_LUT_N + 1];
+static volatile long g_feather_lut_ready;
+
+static void feather_lut_ensure(void) {
+	if (g_feather_lut_ready == 2) return;
+	if (plat_cas(&g_feather_lut_ready, 0, 1) == 0) {
+		for (int i = 0; i <= FEATHER_LUT_N; i++) {
+			float t = (float)i * (FEATHER_LUT_MAX / (float)FEATHER_LUT_N);
+			float x = 2.5f * t;
+			float v = expf(-0.5f * x * x);
+			g_feather_lut[i] = v < (1.0f / 1024.0f) ? 0.0f : v;
+		}
+		plat_xchg(&g_feather_lut_ready, 2);
+	} else {
+		while (g_feather_lut_ready != 2) {}
+	}
+}
+
+static inline float feather_gauss_lut(float t) {
+	if (t <= 0.0f) return 1.0f;
+	if (t >= FEATHER_LUT_MAX) return 0.0f;
+	float f = t * ((float)FEATHER_LUT_N / FEATHER_LUT_MAX);
+	int i = (int)f;
+	if (i >= FEATHER_LUT_N) return g_feather_lut[FEATHER_LUT_N];
+	return g_feather_lut[i] + (g_feather_lut[i + 1] - g_feather_lut[i]) * (f - (float)i);
+}
 
 float paint_fotox_noise(int x, int y, uint32_t seed) {
 	uint32_t h = ((uint32_t)x * 0x8da6b343u) ^ ((uint32_t)y * 0xd8163841u) ^ (seed * 0xcb1ab31fu);
@@ -126,16 +155,24 @@ static void feather_sweep_row(const FeatherSweepJob *j, int py) {
 			for (int cxi = cx0, px = s->clip.x0 + lx; cxi < cx1; cxi++, px++) {
 				float cx = (float)px + 0.5f;
 				float u = j->has_seg ? fclamp(((cx - j->ax) * j->dx + (cy - j->ay) * j->dy) * j->inv_len2, 0.0f, 1.0f) : 0.0f;
+				float st = j->st_a + (j->st_b - j->st_a) * u;
+				if (st <= row[cxi]) continue;
 				float qx = j->ax + j->dx * u, qy = j->ay + j->dy * u;
-				float dist = sqrtf((cx - qx) * (cx - qx) + (cy - qy) * (cy - qy));
+				float rx = cx - qx, ry = cy - qy, dist2 = rx * rx + ry * ry;
 				float core_r = j->core_a + (j->core_b - j->core_a) * u;
 				float soft_w = j->soft_a + (j->soft_b - j->soft_a) * u;
-				if (dist > core_r + 1.49f * soft_w + 1.0f) continue;
-				float st = j->st_a + (j->st_b - j->st_a) * u;
-				if (st <= 0.0f) continue;
-				float er = j->er_a + (j->er_b - j->er_a) * u;
-				float eh = j->eh_a + (j->eh_b - j->eh_a) * u;
-				float v = st * paint_feather_tip(dist, core_r, soft_w, er, eh);
+				float max_r = core_r + 1.49f * soft_w + 1.0f;
+				if (dist2 > max_r * max_r) continue;
+				float v;
+				if (dist2 <= core_r * core_r) {
+					v = st;
+				} else {
+					float dist = sqrtf(dist2);
+					float er = j->er_a + (j->er_b - j->er_a) * u;
+					float eh = j->eh_a + (j->eh_b - j->eh_a) * u;
+					if (eh >= 1.0f || soft_w <= 1e-6f) v = st * fclamp(er - dist + 0.5f, 0.0f, 1.0f);
+					else v = st * feather_gauss_lut((dist - core_r) / soft_w);
+				}
 				if (v > row[cxi]) row[cxi] = v;
 			}
 		}
@@ -194,6 +231,7 @@ Rect paint_feather_sweep_segment(StrokeRenderer *s, StrokePoint a, StrokePoint b
 			paint_cov_tile(s, tx, ty, true);
 	}
 
+	feather_lut_ensure();
 	int nb = (rect_h(job.r) + FEATHER_BAND - 1) / FEATHER_BAND;
 	if (rect_h(job.r) >= 48) par_for(nb, feather_rows_worker, &job);
 	else for (int i = 0; i < nb; i++) feather_rows_worker(&job, i);

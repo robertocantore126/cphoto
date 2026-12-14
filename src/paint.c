@@ -180,13 +180,50 @@ static inline float lut_eval_d2(const DabJob *j, float d2) {
 
 static inline void cov_accum_span(float *row, int x0, int x1, float v, float ceil_) {
 	int x = x0;
-	__m128 vv = _mm_set1_ps(v), vc = _mm_set1_ps(ceil_), vz = _mm_setzero_ps();
+	__m128 vc = _mm_set1_ps(ceil_);
+	if (v >= 1.0f) {
+		for (; x + 4 <= x1; x += 4) _mm_storeu_ps(row + x, _mm_max_ps(_mm_loadu_ps(row + x), vc));
+		for (; x < x1; x++) if (row[x] < ceil_) row[x] = ceil_;
+		return;
+	}
+	__m128 vv = _mm_set1_ps(v), vz = _mm_setzero_ps();
 	for (; x + 4 <= x1; x += 4) {
 		__m128 cur = _mm_loadu_ps(row + x);
 		__m128 diff = _mm_max_ps(_mm_sub_ps(vc, cur), vz);
 		_mm_storeu_ps(row + x, _mm_add_ps(cur, _mm_mul_ps(vv, diff)));
 	}
 	for (; x < x1; x++) if (row[x] < ceil_) row[x] += v * (ceil_ - row[x]);
+}
+
+static inline void dab_rim_span(const DabJob *j, float *dst, int off, int px0, int px1, float dy2) {
+	int px = px0;
+	if (j->lut && px1 - px0 >= 4) {
+		const float *lut = j->lut;
+		__m128 vdy2 = _mm_set1_ps(dy2), vinv = _mm_set1_ps(j->inv_reach2_n);
+		__m128 vflow = _mm_set1_ps(j->flow), vceil = _mm_set1_ps(j->ceil_), vz = _mm_setzero_ps();
+		__m128 vstep = _mm_set_ps(3.5f, 2.5f, 1.5f, 0.5f), vcx = _mm_set1_ps(j->cx);
+		for (; px + 4 <= px1; px += 4, off += 4) {
+			__m128 dx = _mm_sub_ps(_mm_add_ps(_mm_set1_ps((float)px), vstep), vcx);
+			__m128 d2 = _mm_add_ps(_mm_mul_ps(dx, dx), vdy2);
+			__m128 vt = _mm_mul_ps(d2, vinv);
+			float tf[4]; _mm_storeu_ps(tf, vt);
+			float vf[4];
+			for (int k = 0; k < 4; k++) {
+				float t = tf[k];
+				if (t >= (float)TIP_LUT_N || t < 0.0f) { vf[k] = 0.0f; continue; }
+				int i = (int)t;
+				vf[k] = lut[i] + (lut[i + 1] - lut[i]) * (t - (float)i);
+			}
+			__m128 vv = _mm_mul_ps(_mm_loadu_ps(vf), vflow);
+			__m128 cur = _mm_loadu_ps(dst + off);
+			__m128 diff = _mm_max_ps(_mm_sub_ps(vceil, cur), vz);
+			_mm_storeu_ps(dst + off, _mm_add_ps(cur, _mm_mul_ps(vv, diff)));
+		}
+	}
+	for (; px < px1; px++, off++) {
+		float dx = (float)px + 0.5f - j->cx, v = lut_eval_d2(j, dx * dx + dy2) * j->flow;
+		if (v > 0.0f && dst[off] < j->ceil_) dst[off] += v * (j->ceil_ - dst[off]);
+	}
 }
 
 static void dab_row_fast(const DabJob *j, int py) {
@@ -214,15 +251,9 @@ static void dab_row_fast(const DabJob *j, int py) {
 		float *dst = cov_row[tx] + row_off;
 		int px0 = s->clip.x0 + lx, px1 = s->clip.x0 + x_end;
 		int a1 = imin(px1, cx0), b0 = imax(px0, cx0), b1 = imin(px1, cx1), c0 = imax(px0, cx1);
-		for (int px = px0; px < a1; px++) {
-			float dx = (float)px + 0.5f - j->cx, v = lut_eval_d2(j, dx * dx + dy2) * j->flow;
-			if (v > 0.0f) { float *c = &dst[px - s->clip.x0 - tile_x0]; if (*c < j->ceil_) *c += v * (j->ceil_ - *c); }
-		}
+		if (px0 < a1) dab_rim_span(j, dst, px0 - s->clip.x0 - tile_x0, px0, a1, dy2);
 		if (b0 < b1) cov_accum_span(dst, b0 - s->clip.x0 - tile_x0, b1 - s->clip.x0 - tile_x0, j->flow, j->ceil_);
-		for (int px = c0; px < px1; px++) {
-			float dx = (float)px + 0.5f - j->cx, v = lut_eval_d2(j, dx * dx + dy2) * j->flow;
-			if (v > 0.0f) { float *c = &dst[px - s->clip.x0 - tile_x0]; if (*c < j->ceil_) *c += v * (j->ceil_ - *c); }
-		}
+		if (c0 < px1) dab_rim_span(j, dst, c0 - s->clip.x0 - tile_x0, c0, px1, dy2);
 		lx = x_end;
 	}
 }
@@ -369,6 +400,81 @@ static void apply_mask_tile_g8(void *ctx, int idx) {
 	if (at->pre) tile_unpin(at->pre);
 }
 
+static void apply_row_norm_sse2(uint8_t *dst, const uint8_t *pre, const uint8_t def_b[4],
+	const float *crow, int rw, float op, const float src[4], uint32_t solid_px) {
+	__m128 vz = _mm_setzero_ps(), vop = _mm_set1_ps(op), vone = _mm_set1_ps(1.0f);
+	__m128i vsolid = _mm_set1_epi32((int)solid_px);
+	uint8_t sr8 = (uint8_t)solid_px, sg8 = (uint8_t)(solid_px >> 8), sb8 = (uint8_t)(solid_px >> 16);
+	int x = 0;
+	for (; x + 4 <= rw; x += 4) {
+		__m128 vc = _mm_loadu_ps(crow + x);
+		int nz = _mm_movemask_ps(_mm_cmpgt_ps(vc, vz));
+		if (!nz) continue;
+		__m128 va = _mm_mul_ps(vc, vop);
+		if (_mm_movemask_ps(_mm_cmpge_ps(va, vone)) == 0xF) {
+			_mm_storeu_si128((__m128i *)(dst + (size_t)x * 4u), vsolid);
+			continue;
+		}
+		float af[4]; _mm_storeu_ps(af, va);
+		for (int k = 0; k < 4; k++) {
+			if (!(nz & (1 << k))) continue;
+			float a = af[k];
+			uint8_t *out = dst + (size_t)(x + k) * 4u;
+			if (a >= 1.0f) { memcpy(out, &solid_px, 4); continue; }
+			const uint8_t *p8 = pre ? (pre + (size_t)(x + k) * 4u) : def_b;
+			float ab = p8[3] * (1.0f / 255.0f), ao = a + ab * (1.0f - a);
+			if (ab <= 0.0f) { out[0] = sr8; out[1] = sg8; out[2] = sb8; out[3] = (uint8_t)(ao * 255.0f + 0.5f); continue; }
+			float w = a / ao;
+			out[0] = (uint8_t)iclamp((int)(p8[0] + (src[0] * 255.0f - p8[0]) * w + 0.5f), 0, 255);
+			out[1] = (uint8_t)iclamp((int)(p8[1] + (src[1] * 255.0f - p8[1]) * w + 0.5f), 0, 255);
+			out[2] = (uint8_t)iclamp((int)(p8[2] + (src[2] * 255.0f - p8[2]) * w + 0.5f), 0, 255);
+			out[3] = (uint8_t)(ao * 255.0f + 0.5f);
+		}
+	}
+	for (; x < rw; x++) {
+		float c = crow[x];
+		if (c <= 0.0f) continue;
+		float a = c * op;
+		uint8_t *out = dst + (size_t)x * 4u;
+		if (a >= 1.0f) { memcpy(out, &solid_px, 4); continue; }
+		const uint8_t *p8 = pre ? (pre + (size_t)x * 4u) : def_b;
+		float ab = p8[3] * (1.0f / 255.0f), ao = a + ab * (1.0f - a);
+		if (ab <= 0.0f) { out[0] = sr8; out[1] = sg8; out[2] = sb8; out[3] = (uint8_t)(ao * 255.0f + 0.5f); continue; }
+		float w = a / ao;
+		out[0] = (uint8_t)iclamp((int)(p8[0] + (src[0] * 255.0f - p8[0]) * w + 0.5f), 0, 255);
+		out[1] = (uint8_t)iclamp((int)(p8[1] + (src[1] * 255.0f - p8[1]) * w + 0.5f), 0, 255);
+		out[2] = (uint8_t)iclamp((int)(p8[2] + (src[2] * 255.0f - p8[2]) * w + 0.5f), 0, 255);
+		out[3] = (uint8_t)(ao * 255.0f + 0.5f);
+	}
+}
+
+static void apply_row_erase_classic(uint8_t *dst, const uint8_t *pre, uint8_t def_a,
+	const float *crow, int rw, float op) {
+	__m128 vz = _mm_setzero_ps();
+	int x = 0;
+	for (; x + 4 <= rw; x += 4) {
+		int nz = _mm_movemask_ps(_mm_cmpgt_ps(_mm_loadu_ps(crow + x), vz));
+		if (!nz) continue;
+		for (int k = 0; k < 4; k++) {
+			if (!(nz & (1 << k))) continue;
+			size_t o = (size_t)(x + k) * 4u;
+			uint8_t pa = pre ? pre[o + 3] : def_a;
+			if (!pa) continue;
+			float a = crow[x + k] * op;
+			dst[o + 3] = a >= 1.0f ? 0 : (uint8_t)(pa * (1.0f - a) + 0.5f);
+		}
+	}
+	for (; x < rw; x++) {
+		float c = crow[x];
+		if (c <= 0.0f) continue;
+		size_t o = (size_t)x * 4u;
+		uint8_t pa = pre ? pre[o + 3] : def_a;
+		if (!pa) continue;
+		float a = c * op;
+		dst[o + 3] = a >= 1.0f ? 0 : (uint8_t)(pa * (1.0f - a) + 0.5f);
+	}
+}
+
 static void apply_tile_rgba8(void *ctx, int idx) {
 	ApplyJob *j = ctx;
 	StrokeRenderer *s = j->s;
@@ -381,7 +487,9 @@ static void apply_tile_rgba8(void *ctx, int idx) {
 	uint8_t sr8 = (uint8_t)iclamp((int)(src[0] * 255.0f + 0.5f), 0, 255);
 	uint8_t sg8 = (uint8_t)iclamp((int)(src[1] * 255.0f + 0.5f), 0, 255);
 	uint8_t sb8 = (uint8_t)iclamp((int)(src[2] * 255.0f + 0.5f), 0, 255);
+	uint32_t solid_px = (uint32_t)sr8 | ((uint32_t)sg8 << 8) | ((uint32_t)sb8 << 16) | 0xFF000000u;
 	bool fast_norm = !s->sel && s->b.mode == BLEND_NORMAL && !s->b.erase && !s->lock_alpha;
+	bool fast_erase = !s->sel && s->b.erase && s->b.eraser_kind == ERASE_CLASSIC && !s->erase_to_color;
 	int ctx0 = (at->tr.x0 - s->clip.x0) / COV_TILE, cty0 = (at->tr.y0 - s->clip.y0) / COV_TILE;
 	int ctx1 = (at->tr.x1 - 1 - s->clip.x0) / COV_TILE, cty1 = (at->tr.y1 - 1 - s->clip.y0) / COV_TILE;
 	for (int cty = cty0; cty <= cty1; cty++) for (int ctx = ctx0; ctx <= ctx1; ctx++) {
@@ -394,22 +502,17 @@ static void apply_tile_rgba8(void *ctx, int idx) {
 		for (int py = sr.y0; py < sr.y1; py++) {
 			int cy = py - s->clip.y0 - cty * COV_TILE, cx0 = sr.x0 - s->clip.x0 - ctx * COV_TILE;
 			size_t toff = ((size_t)(py & 255) * TILE_SIZE + (sr.x0 & 255)) * 4u;
-			const float *crow = cov + cy * COV_TILE + cx0, *srow = s->sel ? sel_blk + (size_t)(py - sr.y0) * rw : NULL;
+			const float *crow = cov + cy * COV_TILE + cx0;
+			if (fast_norm) { apply_row_norm_sse2(dst + toff, pre ? pre + toff : NULL, def_b, crow, rw, op, src, solid_px); continue; }
+			if (fast_erase) { apply_row_erase_classic(dst + toff, pre ? pre + toff : NULL, def_b[3], crow, rw, op); continue; }
+			const float *srow = s->sel ? sel_blk + (size_t)(py - sr.y0) * rw : NULL;
 			for (int x = 0; x < rw; x++) {
 				float c = crow[x]; if (srow) c *= srow[x];
 				if (c <= 0.0f) continue;
 				float a = c * op;
 				uint8_t *out = dst + toff + (size_t)x * 4u;
 				const uint8_t *p8 = pre ? (pre + toff + (size_t)x * 4u) : def_b;
-				if (fast_norm) {
-					if (a >= 1.0f) { out[0] = sr8; out[1] = sg8; out[2] = sb8; out[3] = 255; continue; }
-					float ab = p8[3] * (1.0f / 255.0f), ao = a + ab * (1.0f - a);
-					if (ab <= 0.0f) { out[0] = sr8; out[1] = sg8; out[2] = sb8; out[3] = (uint8_t)(ao * 255.0f + 0.5f); continue; }
-					float w = a / ao;
-					for (int ch = 0; ch < 3; ch++) { float p = p8[ch] * (1.0f / 255.0f); out[ch] = (uint8_t)iclamp((int)((p + (src[ch] - p) * w) * 255.0f + 0.5f), 0, 255); }
-					out[3] = (uint8_t)(ao * 255.0f + 0.5f);
-					continue;
-				}
+				if (s->b.erase && !s->erase_to_color && p8[3] == 0) continue;
 				float px[4] = { p8[0] * (1.0f / 255.0f), p8[1] * (1.0f / 255.0f), p8[2] * (1.0f / 255.0f), p8[3] * (1.0f / 255.0f) };
 				if (s->b.erase) {
 					float e = paint_eraser_eval(&s->b, a, px, 0.0f, false, sr.x0 + x, py);
