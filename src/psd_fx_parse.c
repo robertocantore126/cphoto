@@ -560,7 +560,7 @@ FxEffect fx_effect_default(FxKind kind) {
 		e.grad.smoothness = 1.0f;
 		e.grad.style = FX_GRAD_LINEAR;
 		e.grad.angle = 90.0f;
-		e.grad.scale = 0.55f;
+		e.grad.scale = 1.0f;
 		e.grad.align = true;
 		break;
 	case FX_PATTERN_OVERLAY:

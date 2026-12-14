@@ -234,6 +234,7 @@ const MenuEntry MENU_CATALOG_2[] = {
 	{ "Filter/Stylize", "Solarize", "", "filter.stylize.solarize" },
 	{ "Filter/Stylize", "Tiles...", "", "filter.stylize.tiles" },
 	{ "Filter/Stylize", "Trace Contour...", "", "filter.stylize.traceContour" },
+	{ "Filter/Stylize", "Visual Kei Acid...", "", "filter.stylize.visualKeiAcid" },
 	{ "Filter/Stylize", "Visual Kei Poster...", "", "filter.stylize.visualKeiPoster" },
 	{ "Filter/Stylize", "Wind...", "", "filter.stylize.wind" },
 	{ "Filter/Video", "De-Interlace...", "", "filter.video.deInterlace" },

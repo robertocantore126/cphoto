@@ -279,7 +279,7 @@ static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode m
 	FillCtx f = { { rgba[0], rgba[1], rgba[2], rgba[3] }, mode, opacity, preserve_alpha || doc_ptr_alpha_locked(d, l) };
 	map_pixels(d, l, r, fill_row, &f);
 	TileInterner in = { 0 }; /* a solid fill costs one tile per value (E2) */
-	surface_share_uniform_in(&l->pixels, r, &in);
+	surface_share_uniform_in(&l->pixels, rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy), &in);
 	interner_free(&in);
 	return r;
 }
@@ -509,7 +509,7 @@ static void grad_row(void *ctx, int x0, int y, int n, float *px, const float *co
 			break;
 		}
 		case GRAD_REFLECTED: t = g->len2 > 0.0f ? fabsf(t_lin) : 1.0f; break;
-		case GRAD_DIAMOND: t = g->len2 > 0.0f ? fmax2(fabsf(t_lin), fabsf(u_y)) : 1.0f; break;
+		case GRAD_DIAMOND: t = g->len2 > 0.0f ? fabsf(t_lin) + fabsf(u_y) : 1.0f; break;
 		default: t = t_lin; break;
 		}
 		float col[4];

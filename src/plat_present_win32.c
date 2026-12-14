@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "base.h"
 #include "plat.h"
+#include "compose.h"
 #define WIN32_LEAN_AND_MEAN
 #define COBJMACROS
 #include <windows.h>
@@ -137,6 +138,8 @@ static void upload_ui_dirty(const uint32_t *px, int w, int h) {
 
 void plat_present_shutdown(void) {
 	plat_gpu_set_shared(NULL);
+	compose_gpu_view_drop();
+	compose_set_mip_gpu(NULL);
 	if (g_p.gpu) { plat_gpu_destroy(g_p.gpu); g_p.gpu = NULL; }
 	if (g_p.ov_blend) { ID3D11BlendState_Release(g_p.ov_blend); g_p.ov_blend = NULL; }
 	if (g_p.ov_cb) { ID3D11Buffer_Release(g_p.ov_cb); g_p.ov_cb = NULL; }

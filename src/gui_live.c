@@ -36,7 +36,7 @@ static const char *const APP_COMMANDS[] = {
 	"filter.pixelate.mosaic", "filter.pixelate.crystallize", "filter.pixelate.pointillize", "filter.pixelate.colorHalftone", "filter.pixelate.mezzotint", "filter.pixelate.facet", "filter.pixelate.fragment",
 	"filter.distort.displace", "filter.distort.pinch", "filter.distort.polarCoordinates", "filter.distort.ripple", "filter.distort.shear", "filter.distort.spherize", "filter.distort.twirl", "filter.distort.wave", "filter.distort.zigZag",
 	"filter.render.clouds", "filter.render.differenceClouds", "filter.render.fibers", "filter.render.lensFlare",
-	"filter.stylize.emboss", "filter.stylize.findEdges", "filter.stylize.solarize", "filter.stylize.visualKeiPoster",
+	"filter.stylize.emboss", "filter.stylize.findEdges", "filter.stylize.solarize", "filter.stylize.visualKeiPoster", "filter.stylize.visualKeiAcid",
 	"filter.other.highPass", "filter.other.minimum", "filter.other.maximum", "filter.other.offset", "filter.other.custom",
 	"file.openAsSmartObject", "layer.smartObjects.replaceContents", "layer.smartObjects.exportContents",
 	"layer.smartObjects.editContents", "layer.smartObjects.updateModifiedContent",

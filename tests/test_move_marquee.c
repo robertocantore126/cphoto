@@ -120,7 +120,26 @@ int main(void) {
 	tool_up(&s, 140.0, 90.0, KMOD_ALT);
 	if (!layer_is_selected(s.doc, doc_find_layer_by_id(s.doc, gid))) return fail("a group fully inside the Alt+marquee was not taken");
 
+	/* Esc during a marquee drag (the reported crash). After a normal move, move_pre has been
+	 * freed: the cancel must not hand that surface back to the layer. It used to empty the layer,
+	 * and the layer then held a freed surface, so the next free hit it a second time. */
+	layer_select(&s, idx_a);
+	tool_down(&s, 40.0, 40.0, 1.0f, KMOD_CTRL); /* Ctrl inverts Auto-Select: move A itself */
+	tool_move(&s, 45.0, 45.0, 1.0f, KMOD_CTRL);
+	tool_up(&s, 45.0, 45.0, KMOD_CTRL);
+	if (rect_is_empty(surface_content_bounds(&s.doc->layers[idx_a]->pixels)))
+		return fail("the normal move lost the layer's pixels");
+	int sel_before = layer_selected_count(s.doc);
+	tool_down(&s, 5.0, 5.0, 1.0f, 0); /* empty space: a marquee drag, no pixels captured */
+	if (!s.move_marquee || s.move_pre_ok) return fail("a marquee drag captured move pixels");
+	tool_move(&s, 100.0, 100.0, 1.0f, 0);
+	tool_cancel(&s); /* Esc */
+	if (s.dragging) return fail("cancel left the marquee drag on");
+	if (rect_is_empty(surface_content_bounds(&s.doc->layers[idx_a]->pixels)))
+		return fail("Esc during a marquee drag emptied the layer");
+	if (layer_selected_count(s.doc) != sel_before) return fail("Esc during a marquee drag changed the selection");
+
 	session_close_document(&s);
-	printf("PASS: test_move_marquee (visible unlocked layers, skips locked/hidden, Shift adds, Alt takes only those fully inside)\n");
+	printf("PASS: test_move_marquee (visible unlocked layers, skips locked/hidden, Shift adds, Alt takes only those fully inside, Esc cancels)\n");
 	return 0;
 }

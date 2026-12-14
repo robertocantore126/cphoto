@@ -38,7 +38,7 @@ static float vk_hue_dist(float h, float c) {
 	return d > 180.0f ? 360.0f - d : d;
 }
 
-static void vk_pixel(const FilterExParams *p, const float *in, float *o) {
+void filter_vkei_pixel(const FilterExParams *p, const float *in, float *o) {
 	float pale = fclamp(p->wl_min * 0.01f, 0.0f, 2.0f), red = fclamp(p->wl_max * 0.01f, 0.0f, 2.0f);
 	float contrast = fclamp(p->amp_min * 0.01f, 0.0f, 1.5f);
 	const float *tint = VK_TINT[p->mode == 1];
@@ -101,7 +101,7 @@ static void vk_rows(void *ctx, int y0, int y1) {
 	for (int y = y0; y < y1; y++)
 		for (int x = 0; x < f->w; x++) {
 			size_t i = ((size_t)y * (size_t)f->w + (size_t)x) * 4;
-			vk_pixel(j->p, f->in + i, f->out + i);
+			filter_vkei_pixel(j->p, f->in + i, f->out + i);
 		}
 }
 

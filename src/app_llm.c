@@ -196,6 +196,10 @@ static const char *gui_busy(void *ctx) {
 	if (!g || !g->app) return NULL;
 	if (g->app->dialog != 0) return "cphoto has a dialog open; it must be closed before an LLM call";
 	if (g->app->s.dragging || g->app->layer_dragging) return "the user is dragging in cphoto; try again when the drag ends";
+	/* a transform swaps the document's layers for a preview until it is applied or cancelled: a
+	 * tool call would read and write that preview, not the document */
+	if (app_transform_active(g->app) || app_transform_busy(g->app) || app_puppet_active(g->app))
+		return "cphoto is in a transform; apply or cancel it before an LLM call";
 	return NULL;
 }
 

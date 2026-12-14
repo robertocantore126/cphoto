@@ -22,9 +22,16 @@ static uint8_t *grab(Session *s, Rect r, bool merged) {
 	Document *d = s->doc;
 	const Layer *al = doc_active(d);
 	int w = rect_w(r), h = rect_h(r);
-	uint8_t *out = pc_alloc((size_t)w * h * 4, MEM_IO);
-	float *buf = xmalloc((size_t)w * 4 * sizeof(float));
-	float *sel = d->has_selection ? xmalloc((size_t)w * sizeof(float)) : NULL;
+	/* A document-sized copy: out of memory refuses the copy, it never ends the app. */
+	uint8_t *out = pc_try_alloc((size_t)w * h * 4, MEM_IO);
+	float *buf = xmalloc_try((size_t)w * 4 * sizeof(float));
+	float *sel = d->has_selection ? xmalloc_try((size_t)w * sizeof(float)) : NULL;
+	if (!out || !buf || (d->has_selection && !sel)) {
+		pc_free(out);
+		xfree(buf);
+		xfree(sel);
+		return NULL;
+	}
 	for (int y = r.y0; y < r.y1; y++) {
 		Rect row = rect_make(r.x0, y, r.x1, y + 1);
 		if (merged) compose_region(d, row, buf);
@@ -148,16 +155,19 @@ static bool copy_layers_to_clipboard(Session *s) {
 	}
 	s->clip_nlayers = n;
 	r = rect_isect(r, doc_bounds(d));
+	bool no_image = false; /* the layers are copied, the picture for other programs is not */
 	if (!rect_is_empty(r)) {
 		uint8_t *px = grab(s, r, true);
-		plat_clipboard_set_image(rect_w(r), rect_h(r), px);
+		no_image = !px || !plat_clipboard_set_image(rect_w(r), rect_h(r), px);
 		xfree(px);
 		s->clip_x = r.x0; s->clip_y = r.y0;
 	}
 	s->clip_seq = plat_clipboard_sequence();
 	s->has_clip_layer_fx = false;
 	const Layer *al = doc_active(d);
-	if (al && al->kind == LAYER_GROUP && layer_selected_count(d) <= 1)
+	if (no_image)
+		snprintf(s->status, sizeof s->status, "Copied %d layer%s for cphoto only: no image for other programs", n, n == 1 ? "" : "s");
+	else if (al && al->kind == LAYER_GROUP && layer_selected_count(d) <= 1)
 		snprintf(s->status, sizeof s->status, "Copied group \"%s\" (%d layers)", al->name, n);
 	else
 		snprintf(s->status, sizeof s->status, "Copied %d layer%s", n, n == 1 ? "" : "s");
@@ -175,6 +185,11 @@ static bool copy_to_clipboard(Session *s, bool merged) {
 		return false;
 	}
 	uint8_t *px = grab(s, r, eff_merged);
+	if (!px) {
+		snprintf(s->status, sizeof s->status, "Could not copy: not enough free memory for %d \xC3\x97 %d px",
+			rect_w(r), rect_h(r));
+		return false;
+	}
 	bool ok = plat_clipboard_set_image(rect_w(r), rect_h(r), px);
 	xfree(px);
 	if (!ok) {

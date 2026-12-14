@@ -194,6 +194,16 @@ static const FilterParamDesc R_VKEI[] = {
 	NUMF("glow_size", "Glow Size:", "fe.vkz", base.radius, 1, 100, 0.5f, "px", 0),
 	NUMF("grain", "Grain:", "fe.vkn", noise, 0, 200, 1, "%", 0),
 };
+static const FilterParamDesc R_VKACID[] = {
+	NUMF("strength", "Strength:", "fe.vas", base.amount, 0, 100, 1, "%", 0),
+	NUMF("colour_burst", "Colour Burst:", "fe.vac", wl_min, 0, 200, 1, "%", 0),
+	NUMF("negative", "Negative:", "fe.van", wl_max, 0, 100, 1, "%", 0),
+	NUMF("contrast", "Contrast:", "fe.vak", amp_min, 0, 300, 1, "%", 0),
+	NUMF("glow_size", "Glow Size:", "fe.vag", amp_max, 0.1f, 8, 0.1f, "%", 1),
+	NUMF("relief", "Relief:", "fe.var", dx, 0, 4, 0.02f, "%", 2),
+	NUMF("smoke", "Smoke:", "fe.vam", noise, 0, 100, 1, "%", 0),
+	NUMF("smoke_seed", "Smoke Seed:", "fe.vae", cell, 0, 999, 1, "", 0),
+};
 static const FilterParamDesc R_CAMRAW[] = {
 	NUMF("temperature", "Temperature:", "fe.crt", dx, -100, 100, 1, "", 0),
 	NUMF("tint", "Tint:", "fe.cri", dy, -100, 100, 1, "", 0),
@@ -380,6 +390,7 @@ static const FilterSpec SPECS[] = {
 	{ FILTER_DEINTERLACE, "filter.video.deInterlace", ROWS(R_DEINT), 0 },
 	{ FILTER_NTSC, "filter.video.ntscColors", NONE, 0 },
 	{ FILTER_VKEI, "filter.stylize.visualKeiPoster", ROWS(R_VKEI), 0 },
+	{ FILTER_VKEI_ACID, "filter.stylize.visualKeiAcid", ROWS(R_VKACID), 0 },
 };
 
 const FilterSpec *filter_spec(FilterKind k) {

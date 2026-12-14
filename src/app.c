@@ -512,7 +512,16 @@ static bool ask_save(App *a, int action) {
 	return false;
 }
 
+/* At exit: an AI selection still running ends (and is dropped) before the models are unloaded. */
+void app_ai_shutdown(void) {
+	while (g_bg_ai && !engine_ai_bg_done(g_bg_ai)) Sleep(2);
+	engine_ai_bg_free(g_bg_ai);
+	g_bg_ai = NULL;
+	plat_ai_shutdown();
+}
+
 bool app_wants_close(App *a) {
+	app_transform_wait(a); /* a transform still being applied is an unsaved change */
 	cache_async_wait(&a->s.cache);
 	return ask_save(a, 4);
 }
@@ -539,6 +548,7 @@ void app_command(App *a, const char *raw) {
 		strcmp(id, "edit.freeTransform") && strncmp(id, "edit.transform.", 15)) {
 		if (!strcmp(id, "edit.undo")) { app_transform_cancel(a); return; }
 		app_transform_commit(a);
+		app_transform_wait(a); /* it lands in the background: the command acts on its result, not the preview */
 	}
 	if (!strcmp(id, "view.zoomIn")) zoom_center(a, 1);
 	else if (!strcmp(id, "view.zoomOut")) zoom_center(a, -1);

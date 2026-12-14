@@ -63,6 +63,7 @@ typedef struct Session {
 	Document *doc;          /* NULL: start screen */
 	HistState hist[HISTORY_STATES];
 	int nhist, hist_pos;
+	int saved_pos;          /* the state the file on disk holds, or -1 when no state matches it */
 	/* history_group_begin/end: every push inside a group after the first amends that first step */
 	int hist_group_depth, hist_group_step;
 	uint32_t edit_serial;   /* bumps on every history push and restore: cached views of layers check it */
@@ -92,6 +93,7 @@ typedef struct Session {
 	double ax, ay, px, py;  /* anchor and last pointer, document coords */
 	StrokeRenderer stroke;
 	Surface move_pre, move_sel_pre;
+	bool move_pre_ok;       /* move_pre holds this drag's pixels; a marquee drag takes none to restore */
 	bool move_has_sel;
 	bool move_group;        /* the Move drag moves a set: several selected layers or a group's */
 	bool move_marquee;      /* Move drag on empty space draws a marquee to multi-select layers */
@@ -346,6 +348,10 @@ void layer_new_adjustment(Session *s, AdjustKind kind);
 void layer_new_adjustment_with(Session *s, const Adjust *a);
 bool engine_adjust_pixels(Session *s, const Adjust *a, const char *label, char *err, size_t err_cap);
 void layer_adjust_set(Session *s, int index, const Adjust *a, bool commit);
+typedef enum { MASK_FROM_GRAY, MASK_FROM_GRAY_INVERTED, MASK_FROM_ALPHA } MaskFrom;
+/* Writes src's coverage (its gray, its gray inverted, or its alpha) over r of a mask, one tile at a
+ * time: no document-sized buffer to run out of memory on. */
+void engine_mask_from(Surface *mask, const Surface *src, Rect r, MaskFrom from);
 void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGradient *grad, int pat_kind, float pat_scale, float pat_angle);
 void layer_fill_set(Session *s, int index, const Layer *src_fill, bool commit);
 bool session_tone_shadows_highlights(Session *s, const ShadowsHighlightsParams *p);

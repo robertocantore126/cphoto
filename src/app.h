@@ -590,6 +590,7 @@ void app_fit(App *a);
 void app_zoom_at(App *a, double factor_or_level, int sx, int sy, bool absolute);
 void app_command(App *a, const char *id);
 bool app_wants_close(App *a);
+void app_ai_shutdown(void);
 void app_after_document(App *a);
 bool app_cursor_hidden(void);
 void plat_present_ensure(void *hwnd, int w, int h);

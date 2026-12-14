@@ -26,7 +26,7 @@ static struct {
 static void ensure_init(const App *a) {
 	if (g_t.init) return;
 	g_t.init = true;
-	g_t.g_scale = 55.0f;
+	g_t.g_scale = 100.0f;
 	g_t.g_angle = 90.0f;
 	g_t.sh = op_shadows_highlights_default();
 	g_t.hdr = op_hdr_toning_default();
@@ -80,7 +80,7 @@ static void draw_gradient_fill_dlg(App *a) {
 	Rect rf = gui_dialog_row(a, c, &y, S(u, 26));
 	ui_checkbox(u, uid("gf.rev", 0), rf, "Reverse", &g_t.g_reverse);
 	int res = gui_dialog_buttons(a, c, uid("gf.btn", 0));
-	if (res == 2) { g_t.g_style = 0; g_t.g_angle = 90.0f; g_t.g_scale = 55.0f; g_t.g_reverse = false; }
+	if (res == 2) { g_t.g_style = 0; g_t.g_angle = 90.0f; g_t.g_scale = 100.0f; g_t.g_reverse = false; }
 	else if (res < 0) a->dialog = DLG_NONE;
 	else if (res > 0) {
 		FxGradient g = { 0 };

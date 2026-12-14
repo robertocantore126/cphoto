@@ -159,6 +159,7 @@ void engine_purge(Session *s, int what) {
 			snprintf(s->hist[0].label, sizeof s->hist[0].label, "%s", lbl);
 			s->nhist = 1;
 			s->hist_pos = 0;
+			s->saved_pos = s->modified ? -1 : 0;
 		}
 		s->fade_eligible = false;
 	} else if (what == 2 || what == 3) {
@@ -169,6 +170,7 @@ void engine_purge(Session *s, int what) {
 		snprintf(s->hist[0].label, sizeof s->hist[0].label, "Current");
 		s->nhist = 1;
 		s->hist_pos = 0;
+		s->saved_pos = s->modified ? -1 : 0;
 		s->fade_eligible = false;
 		if (what == 3) cache_invalidate_all(&s->cache);
 	}

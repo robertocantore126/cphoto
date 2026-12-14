@@ -59,12 +59,9 @@ static void slice_band_fn(void *ctx, int i) {
 
 int cache_slice_bands_run(CompCache *c, const Document *d, const int *list, int count, uint64_t t0, uint64_t budget) {
 	int done = 0;
-	int thr_cap = iclamp(par_threads(), 1, 16);
-	double freq_ms = 1000.0 / (double)plat_tick_freq();
+	/* one band per thread: the bands run in parallel, so a smaller batch saves no time, only threads */
+	int max_batch = iclamp(par_threads(), 1, 16);
 	while (done < count) {
-		uint64_t elapsed = plat_ticks() - t0;
-		double rem_ms = budget > elapsed ? (double)(budget - elapsed) * freq_ms : 0.5;
-		int max_batch = iclamp(chunk_ctrl_batch(&c->slice_chunk, rem_ms * 0.5), 1, thr_cap);
 		SliceBandJob job;
 		job.c = c;
 		job.d = d;
@@ -88,9 +85,7 @@ int cache_slice_bands_run(CompCache *c, const Document *d, const int *list, int 
 			}
 		}
 		if (nb <= 0) break;
-		uint64_t bt0 = plat_ticks();
 		par_for(nb, slice_band_fn, &job);
-		chunk_ctrl_record(&c->slice_chunk, nb, (double)(plat_ticks() - bt0) * freq_ms);
 		if (done < count && (plat_ticks() - t0) >= budget) break;
 	}
 	if (done > 0) PC_COUNT(C_TILES_COMPOSED, done);
@@ -392,6 +387,8 @@ static LayerIdent layer_ident_of(const Layer *l) {
 		h = fnv_bytes(h, &l->fill_pat_kind, sizeof l->fill_pat_kind);
 		h = fnv_bytes(h, &l->fill_pat_scale, sizeof l->fill_pat_scale);
 		h = fnv_bytes(h, &l->fill_pat_angle, sizeof l->fill_pat_angle);
+		h = fnv_bytes(h, l->fill_pat_fg, sizeof l->fill_pat_fg);
+		h = fnv_bytes(h, l->fill_pat_bg, sizeof l->fill_pat_bg);
 	}
 	h = fnv_bytes(h, l->pixels.defbytes, sizeof l->pixels.defbytes);
 	h = fnv_bytes(h, l->mask.defbytes, sizeof l->mask.defbytes);

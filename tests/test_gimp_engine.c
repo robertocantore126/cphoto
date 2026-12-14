@@ -302,7 +302,9 @@ static void test_p1_regressions(void) {
 	Document *hd1 = doc_new(32, 32, MODE_RGB, SAMPLE_U8, bg, "hdr1");
 	Document *hd2 = doc_new(32, 32, MODE_RGB, SAMPLE_U8, bg, "hdr2");
 	Layer *hl1 = doc_active_mut(hd1), *hl2 = doc_active_mut(hd2);
-	float dark[4] = { 0.15f, 0.15f, 0.15f, 1.0f }, mid[4] = { 0.55f, 0.55f, 0.55f, 1.0f };
+	/* 0.5 apart in log luminance, inside the base's 0.6 edge width: detail. A much higher step is an
+	 * edge, which the base keeps and Detail must not touch. */
+	float dark[4] = { 0.15f, 0.15f, 0.15f, 1.0f }, mid[4] = { 0.20f, 0.20f, 0.20f, 1.0f };
 	surface_fill_rect(&hl1->pixels, rect_make(0, 0, 32, 32), dark);
 	surface_fill_rect(&hl1->pixels, rect_make(12, 12, 20, 20), mid);
 	surface_fill_rect(&hl2->pixels, rect_make(0, 0, 32, 32), dark);

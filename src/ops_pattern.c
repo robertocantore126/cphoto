@@ -259,6 +259,14 @@ void op_gradient_lut_build(const FxGradient *g, FxGradLut *lut) {
 		op_gradient_sample(g, (float)i / (float)(FX_GRAD_LUT_N - 1), lut->rgba[i]);
 }
 
+/* What a gradient at 100 % spans in a w x h frame along the direction (c, s): the chord through the
+ * centre (Linear, Reflected) and the diameter (Radial, Diamond). PhotoCraft effects::gradient_units,
+ * fitted on Photoshop's renderings. */
+static void grad_units(float c, float s, float w, float h, float *chord, float *len) {
+	*len = fmaxf(sqrtf(c * w * c * w + s * h * s * h), 1.0f);
+	*chord = fmaxf(fminf(w / fmaxf(fabsf(c), 1e-6f), h / fmaxf(fabsf(s), 1e-6f)), 1.0f);
+}
+
 float op_gradient_t(const FxGradient *g, float x, float y, Rect bounds) {
 	const float pi = 3.14159265358979323846f;
 	float t;
@@ -279,7 +287,7 @@ float op_gradient_t(const FxGradient *g, float x, float y, Rect bounds) {
 		case FX_GRAD_DIAMOND: {
 			float ux = len2 > 1e-6f ? (vx * dx + vy * dy) / len2 : 1.0f;
 			float uy = len2 > 1e-6f ? (-vx * dy + vy * dx) / len2 : 1.0f;
-			t = fmax2(fabsf(ux), fabsf(uy));
+			t = fabsf(ux) + fabsf(uy); /* a corner at the end point, the same diamond as without a vector */
 			break;
 		}
 		default: t = len2 > 1e-6f ? (vx * dx + vy * dy) / len2 : 1.0f; break;
@@ -291,8 +299,8 @@ float op_gradient_t(const FxGradient *g, float x, float y, Rect bounds) {
 	float cx = (float)bounds.x0 + w * 0.5f, cy = (float)bounds.y0 + h * 0.5f;
 	float rad = g->angle * pi / 180.0f, s = sinf(rad), c = cosf(rad);
 	float dx = x - cx, dy = y - cy, along = dx * c - dy * s, across = dx * s + dy * c;
-	float len = fmaxf(sqrtf(c * w * c * w + s * h * s * h), 1.0f);
-	float chord = fmaxf(fabsf(c) * w + fabsf(s) * h, 1.0f);
+	float len, chord;
+	grad_units(c, s, w, h, &chord, &len);
 	float sc = fmaxf(g->scale, 1e-3f);
 	chord *= sc;
 	len *= sc;
@@ -317,8 +325,10 @@ void op_gradient_ensure_vec(FxGradient *g, Rect bounds) {
 	float cx = (float)bounds.x0 + w * 0.5f, cy = (float)bounds.y0 + h * 0.5f;
 	float rad = g->angle * pi / 180.0f, s = sinf(rad), c = cosf(rad);
 	float sc = fmaxf(g->scale, 1e-3f);
-	float len = fmaxf(sqrtf(c * w * c * w + s * h * s * h), 1.0f) * sc;
-	float chord = fmaxf(fabsf(c) * w + fabsf(s) * h, 1.0f) * sc;
+	float len, chord;
+	grad_units(c, s, w, h, &chord, &len);
+	len *= sc;
+	chord *= sc;
 	if (g->style == FX_GRAD_RADIAL || g->style == FX_GRAD_DIAMOND || g->style == FX_GRAD_REFLECTED || g->style == FX_GRAD_ANGLE) {
 		float r = (g->style == FX_GRAD_REFLECTED ? chord : len) * 0.5f;
 		g->x0 = cx; g->y0 = cy;
@@ -336,7 +346,7 @@ void op_gradient_init_preset(FxGradient *g, int preset, const float fg[4], const
 	bool fresh = g->scale <= 0.0f;
 	int style = g->style;
 	float angle = fresh ? 90.0f : g->angle;
-	float scale = fresh ? 0.55f : g->scale;
+	float scale = fresh ? 1.0f : g->scale; /* the whole object, as Photoshop and PhotoCraft */
 	bool reverse = g->reverse, align = fresh ? true : g->align, dither = g->dither, has_vec = g->has_vec;
 	float x0 = g->x0, y0 = g->y0, x1 = g->x1, y1 = g->y1;
 	memset(g, 0, sizeof *g);

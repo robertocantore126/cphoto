@@ -52,7 +52,14 @@ static volatile int64_t g_used;
 static PlatRw g_alloc_lock;
 
 static uint8_t g_placeholder[PLACEHOLDER_BYTES]; /* zeros pinned for a tile that cannot be read */
-static uint8_t g_sink[PLACEHOLDER_BYTES];        /* writes to such a tile go nowhere */
+/* Writes to such a tile go nowhere. One buffer per thread (a shared one was a data race), made the
+ * first time the thread meets such a tile: as a thread-local array its 1.25 MB went to every thread
+ * of the process. */
+static _Thread_local uint8_t *t_sink;
+static uint8_t *sink_buf(void) {
+	if (!t_sink) t_sink = pc_calloc(PLACEHOLDER_BYTES, 1, MEM_SCRATCH);
+	return t_sink;
+}
 
 static _Thread_local uint8_t *t_buf;
 static _Thread_local size_t t_cap;
@@ -401,12 +408,12 @@ uint8_t *tile_pin_mut(Tile *t) {
 	plat_rw_exclusive(&t->lock);
 	bool was_spilled = !t->data;
 	if (was_spilled) {
-		if (!load(t)) return g_sink;
+		if (!load(t)) return sink_buf();
 		plat_rw_exclusive_done(&t->lock);
 		maybe_evict();
 		if (!t->referenced) t->referenced = 1;
 		plat_rw_exclusive(&t->lock);
-		if (!t->data && !load(t)) return g_sink;
+		if (!t->data && !load(t)) return sink_buf();
 	}
 	if (t->ext_alloc) { /* the disk copy is about to stop matching */
 		extent_free(t->ext_off, t->ext_alloc);

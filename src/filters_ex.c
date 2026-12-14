@@ -81,6 +81,7 @@ const char *filter_ex_name(FilterKind k) {
 	case FILTER_NTSC: return "NTSC Colors";
 	case FILTER_GALLERY: return "Filter Gallery";
 	case FILTER_VKEI: return "Visual Kei Poster";
+	case FILTER_VKEI_ACID: return "Visual Kei Acid";
 	case FILTER_CAMERA_RAW: return "Camera Raw Filter";
 	case FILTER_LENS_CORRECTION: return "Lens Correction";
 	case FILTER_WIND: return "Wind";
@@ -125,6 +126,7 @@ bool filter_ex_needs_full(FilterKind k) {
 	case FILTER_OIL_PAINT: case FILTER_DIFFUSE: case FILTER_EXTRUDE: case FILTER_TILES:
 	case FILTER_TRACE_CONTOUR: case FILTER_FIELD_BLUR: case FILTER_IRIS_BLUR: case FILTER_TILT_SHIFT:
 	case FILTER_PATH_BLUR: case FILTER_SPIN_BLUR: case FILTER_LIGHTING_EFFECTS:
+	case FILTER_VKEI_ACID: /* its glow, relief and smoke are sized by the picture */
 		return true;
 	default:
 		return false;
@@ -236,6 +238,7 @@ void filter_ex_defaults(FilterKind k, FilterExParams *p) {
 		blur_gallery_defaults(k, p); break;
 	case FILTER_LIGHTING_EFFECTS:
 		lighting_defaults(p); break;
+	case FILTER_VKEI_ACID: filter_vkei_acid_defaults(p); break;
 	case FILTER_VKEI: /* Strength, Pale Skin, Reds, Contrast, Glow, Grain; mint tint */
 		p->base.amount = 100.0f; p->wl_min = 100.0f; p->wl_max = 100.0f; p->amp_min = 60.0f; p->amp_max = 35.0f;
 		p->base.radius = 8.0f; p->noise = 25.0f; p->mode = 0; break;
@@ -710,6 +713,7 @@ void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int b
 	case FILTER_REDUCE_NOISE: noise_reduce(p, f); break;
 	case FILTER_HIGH_PASS: smart_sharpen_and_highpass(p, f, true); break;
 	case FILTER_VKEI: filter_vkei_apply(p, f); break;
+	case FILTER_VKEI_ACID: filter_vkei_acid_apply(p, f); break;
 	/* F4 photo filters: the values live in the extended parameters (see filter_ex_defaults) */
 	case FILTER_CAMERA_RAW: {
 		float v[10] = { p->dx, p->dy, p->base.amount, p->base.threshold, p->wl_min, p->wl_max,

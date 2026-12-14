@@ -124,7 +124,7 @@ static Rect chain_unswap(Session *s, bool keep_done) {
 	Rect r = rect_make(0, 0, 0, 0);
 	for (int i = 0; i < c->n; i++) {
 		int k = c->idx[i];
-		if (!s->doc || k < 0 || k >= s->doc->nlayers) {
+		if (!s->doc || k < 0 || k >= s->doc->nlayers || !s->doc->layers[k] || s->doc->layers[k]->id != c->ids[i]) {
 			if (c->done[i]) layer_release(c->done[i]);
 			c->done[i] = NULL;
 			continue;

@@ -144,10 +144,24 @@ static bool op_trim(Session *s, const JsonVal *a, char *err, size_t cap) {
 	return llm_apply_trim(s, &p, err, cap);
 }
 
+/* The optional 'color' of an op into col, which keeps its default when it is not given. False with a
+ * message when it is there and is not a colour: ignoring it would draw in the wrong one. */
+static bool opt_color(const JsonVal *a, float col[4], bool *given, char *err, size_t cap) {
+	const JsonVal *v = json_get(a, "color");
+	float c[4];
+	if (given) *given = false;
+	if (!v || v->type == JSON_NULL) return true;
+	if (!llm_parse_color(v, c)) { snprintf(err, cap, "'color' is not a colour ('#rrggbb' or [r, g, b])"); return false; }
+	memcpy(col, c, sizeof c);
+	if (given) *given = true;
+	return true;
+}
+
 static bool op_fill_dlg(Session *s, const JsonVal *a, char *err, size_t cap) {
 	LlmFillSettings p = { 0, { s->fg[0], s->fg[1], s->fg[2], 1.0f }, 1.0f, BLEND_NORMAL, false, 1.0f, 0.0f };
 	p.kind = pick(a, "contents", NAMES(FILL_NAMES), 0);
-	bool has_color = llm_parse_color(json_get(a, "color"), p.color);
+	bool has_color;
+	if (!opt_color(a, p.color, &has_color, err, cap)) return false;
 	if (p.kind == 2 && !has_color) { snprintf(err, cap, "contents 'color' needs 'color'"); return false; }
 	if (has_color && p.kind != 2) { snprintf(err, cap, "'color' is only used with contents 'color'"); return false; }
 	p.opacity = pct(a, "opacity", 100);
@@ -162,7 +176,7 @@ static bool op_stroke_dlg(Session *s, const JsonVal *a, char *err, size_t cap) {
 	LlmStrokeSettings p = { 3.0f, 1, { s->fg[0], s->fg[1], s->fg[2], 1.0f }, 1.0f, BLEND_NORMAL, false };
 	p.width = num(a, "width", 3);
 	p.position = pick(a, "position", NAMES(POSITION_NAMES), 1);
-	llm_parse_color(json_get(a, "color"), p.color);
+	if (!opt_color(a, p.color, NULL, err, cap)) return false;
 	p.opacity = pct(a, "opacity", 100);
 	p.mode = blend_of(a, BLEND_NORMAL);
 	p.preserve_alpha = json_bool(json_get(a, "preserve_alpha"), false);
@@ -208,12 +222,11 @@ static bool op_sel_feather(Session *s, const JsonVal *a, char *err, size_t cap) 
 	return true;
 }
 static bool op_sel_color_range(Session *s, const JsonVal *a, char *err, size_t cap) {
-	(void)err; (void)cap;
 	ColorRangeOptions o;
 	memset(&o, 0, sizeof o);
 	o.kind = (ColorRangeKind)pick(a, "select", NAMES(CR_NAMES), CR_SAMPLED);
 	float col[4] = { s->fg[0], s->fg[1], s->fg[2], 1.0f };
-	llm_parse_color(json_get(a, "color"), col);
+	if (!opt_color(a, col, NULL, err, cap)) return false;
 	o.sampled_rgb[0] = col[0]; o.sampled_rgb[1] = col[1]; o.sampled_rgb[2] = col[2];
 	o.fuzziness = num(a, "fuzziness", 40);
 	o.invert = json_bool(json_get(a, "invert"), false);
@@ -266,7 +279,9 @@ static bool op_tone_match(Session *s, const JsonVal *a, char *err, size_t cap) {
 static bool op_tone_replace(Session *s, const JsonVal *a, char *err, size_t cap) {
 	ReplaceColorParams p = op_replace_color_default();
 	float col[4];
-	if (llm_parse_color(json_get(a, "color"), col)) { p.color[0] = col[0]; p.color[1] = col[1]; p.color[2] = col[2]; }
+	bool has_color;
+	if (!opt_color(a, col, &has_color, err, cap)) return false;
+	if (has_color) { p.color[0] = col[0]; p.color[1] = col[1]; p.color[2] = col[2]; }
 	OPT(a, "fuzziness", p.fuzziness); OPT(a, "hue", p.hue); OPT(a, "saturation", p.saturation); OPT(a, "lightness", p.lightness);
 	if (!session_tone_replace_color(s, &p)) { snprintf(err, cap, "replace color failed"); return false; }
 	return true;
@@ -280,16 +295,15 @@ static bool op_new_group(Session *s, const JsonVal *a, char *err, size_t cap) {
 }
 
 static bool op_fill_solid(Session *s, const JsonVal *a, char *err, size_t cap) {
-	(void)err; (void)cap;
 	float col[4] = { s->fg[0], s->fg[1], s->fg[2], 1.0f };
-	llm_parse_color(json_get(a, "color"), col);
+	if (!opt_color(a, col, NULL, err, cap)) return false;
 	layer_new_fill(s, FILL_SOLID, col, NULL, 0, 1.0f, 0.0f);
 	return true;
 }
 
 static bool op_fill_gradient(Session *s, const JsonVal *a, char *err, size_t cap) {
 	(void)err; (void)cap;
-	FxGradient g;
+	FxGradient g = { 0 }; /* the preset keeps the geometry already in it */
 	op_gradient_init_preset(&g, pick(a, "preset", NAMES(GRAD_NAMES), 0), s->fg, s->bg);
 	OPT(a, "angle", g.angle);
 	if (json_has(a, "scale")) g.scale = pct(a, "scale", 100);
@@ -318,6 +332,9 @@ static bool op_scale_fx(Session *s, const JsonVal *a, char *err, size_t cap) {
 static bool op_fx_kind(Session *s, FxKind kind, const JsonVal *a, char *err, size_t cap) {
 	const Layer *l = doc_active(s->doc);
 	if (!layer_supports_fx(l)) { snprintf(err, cap, "active layer does not support layer styles"); return false; }
+	float col[4];
+	bool has_color;
+	if (!opt_color(a, col, &has_color, err, cap)) return false;
 	Fx fx;
 	if (l->fx) fx = *l->fx; else memset(&fx, 0, sizeof fx);
 	fx.on = true;
@@ -326,8 +343,7 @@ static bool op_fx_kind(Session *s, FxKind kind, const JsonVal *a, char *err, siz
 	e->enabled = json_bool(json_get(a, "enabled"), true);
 	if (json_has(a, "opacity")) e->opacity = pct(a, "opacity", 75);
 	if (json_has(a, "blend")) e->blend = blend_of(a, (BlendMode)e->blend);
-	float col[4];
-	if (llm_parse_color(json_get(a, "color"), col)) { e->rgb[0] = col[0]; e->rgb[1] = col[1]; e->rgb[2] = col[2]; }
+	if (has_color) { e->rgb[0] = col[0]; e->rgb[1] = col[1]; e->rgb[2] = col[2]; }
 	OPT(a, "size", e->size); OPT(a, "distance", e->distance); OPT(a, "angle", e->angle);
 	if (json_has(a, "spread")) e->spread = pct(a, "spread", 0);
 	layer_fx_set(s, s->doc->active, &fx, true);

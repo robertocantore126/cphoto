@@ -169,18 +169,18 @@ struct PlatImgEncoder {
 	uint8_t *band;
 	size_t band_cap;
 	int w, h, rows_written;
-	bool jpeg;
+	bool jpeg, com; /* com: this encoder holds one CoInitializeEx */
 	wchar_t dest[520];
 	wchar_t tmp[600];
 };
 
 PlatImgEncoder *plat_image_encode_begin(const wchar_t *path, int w, int h, bool jpeg, int quality) {
 	if (!path || w <= 0 || h <= 0 || wcslen(path) >= 520) return NULL;
-	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
 	PlatImgEncoder *e = xcalloc(1, sizeof *e);
 	e->w = w; e->h = h; e->jpeg = jpeg;
 	wcscpy_s(e->dest, 520, path);
 	if (!plat_atomic_temp_path(path, e->tmp, 600)) { xfree(e); return NULL; }
+	e->com = SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED));
 	HRESULT hr = CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER,
 		&IID_IWICImagingFactory, (void **)&e->factory);
 	if (FAILED(hr)) goto fail;
@@ -261,6 +261,7 @@ bool plat_image_encode_end(PlatImgEncoder *e, bool ok) {
 	if (e->encoder) IWICBitmapEncoder_Release(e->encoder);
 	if (e->stream) IWICStream_Release(e->stream);
 	if (e->factory) IWICImagingFactory_Release(e->factory);
+	if (e->com) CoUninitialize();
 	xfree(e->band);
 	if (ok) ok = plat_atomic_replace(e->tmp, e->dest);
 	else plat_file_delete(e->tmp);
@@ -311,9 +312,12 @@ bool plat_icc_profile_name(const uint8_t *icc, size_t len, char *out, size_t cap
 bool plat_icc_convert_rgba(uint8_t *rgba, int w, int h, const uint8_t *src_icc, size_t src_len, const uint8_t *dst_icc, size_t dst_len) {
 	if (!rgba || w <= 0 || h <= 0) return false;
 	if (!src_icc && !dst_icc) return true;
-	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	bool com = SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED));
 	IWICImagingFactory *fac = NULL;
-	if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&fac))) return false;
+	if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&fac))) {
+		if (com) CoUninitialize();
+		return false;
+	}
 	IWICColorContext *sc = NULL, *dc = NULL;
 	IWICColorTransform *xf = NULL;
 	IWICBitmap *bmp = NULL;
@@ -346,6 +350,7 @@ bool plat_icc_convert_rgba(uint8_t *rgba, int w, int h, const uint8_t *src_icc, 
 	if (dc) IWICColorContext_Release(dc);
 	if (sc) IWICColorContext_Release(sc);
 	IWICImagingFactory_Release(fac);
+	if (com) CoUninitialize();
 	return ok;
 }
 
@@ -354,9 +359,12 @@ bool plat_image_decode_icc(const wchar_t *path, int *w, int *h, uint8_t **rgba, 
 	if (icc_len) *icc_len = 0;
 	if (!plat_image_decode(path, w, h, rgba)) return false;
 	if (!icc_out || !icc_len) return true;
-	CoInitializeEx(NULL, COINIT_APARTMENTTHREADED);
+	bool com = SUCCEEDED(CoInitializeEx(NULL, COINIT_APARTMENTTHREADED));
 	IWICImagingFactory *fac = NULL;
-	if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&fac))) return true;
+	if (FAILED(CoCreateInstance(&CLSID_WICImagingFactory, NULL, CLSCTX_INPROC_SERVER, &IID_IWICImagingFactory, (void **)&fac))) {
+		if (com) CoUninitialize();
+		return true;
+	}
 	IWICBitmapDecoder *dec = NULL;
 	IWICBitmapFrameDecode *frm = NULL;
 	IWICColorContext *cc = NULL;
@@ -385,5 +393,6 @@ bool plat_image_decode_icc(const wchar_t *path, int *w, int *h, uint8_t **rgba, 
 	if (frm) IWICBitmapFrameDecode_Release(frm);
 	if (dec) IWICBitmapDecoder_Release(dec);
 	IWICImagingFactory_Release(fac);
+	if (com) CoUninitialize();
 	return true;
 }

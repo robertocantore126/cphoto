@@ -242,7 +242,7 @@ static inline float lin_to_srgb(float v) {
 static inline float lab_f(float t) { return t > 0.008856451679f ? cbrtf(t) : 7.787037037f * t + 16.0f / 116.0f; }
 static inline float lab_finv(float t) { return t > 0.2068965517f ? t * t * t : (t - 16.0f / 116.0f) / 7.787037037f; }
 
-static void srgb_to_lab(const float c[3], float lab[3]) {
+void color_srgb_to_lab(const float c[3], float lab[3]) {
 	float r = srgb_to_lin(c[0]), g = srgb_to_lin(c[1]), b = srgb_to_lin(c[2]);
 	float x = (0.4124564f * r + 0.3575761f * g + 0.1804375f * b) / 0.95047f;
 	float y = (0.2126729f * r + 0.7151522f * g + 0.0721750f * b);
@@ -253,7 +253,7 @@ static void srgb_to_lab(const float c[3], float lab[3]) {
 	lab[2] = 200.0f * (fy - fz);
 }
 
-static void lab_to_srgb(const float lab[3], float out[3]) {
+void color_lab_to_srgb(const float lab[3], float out[3]) {
 	float fy = (lab[0] + 16.0f) / 116.0f;
 	float x = 0.95047f * lab_finv(lab[1] / 500.0f + fy);
 	float y = lab_finv(fy);
@@ -265,8 +265,8 @@ static void lab_to_srgb(const float lab[3], float out[3]) {
 
 static void blend_lch(BlendMode m, const float cb[3], const float cs[3], float out[3]) {
 	float d[3], s[3], r[3];
-	srgb_to_lab(cb, d);
-	srgb_to_lab(cs, s);
+	color_srgb_to_lab(cb, d);
+	color_srgb_to_lab(cs, s);
 	r[0] = d[0]; r[1] = d[1]; r[2] = d[2];
 	if (m == BLEND_LCH_HUE) {
 		float c2 = hypotf(s[1], s[2]);
@@ -279,7 +279,7 @@ static void blend_lch(BlendMode m, const float cb[3], const float cs[3], float o
 	} else {
 		r[0] = s[0];
 	}
-	lab_to_srgb(r, out);
+	color_lab_to_srgb(r, out);
 }
 
 void blend_rgb(BlendMode m, const float cb[3], const float cs[3], float out[3]) {

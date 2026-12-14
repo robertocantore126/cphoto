@@ -224,6 +224,9 @@ bool app_smart_watching(const App *a) {
 /* A saved contents file updates its Smart Object (one history step). Returns true when one did. */
 bool app_smart_poll(App *a, bool now) {
 	if (g_nwatch == 0 && !any_linked(a->s.doc)) return false;
+	/* an open or committing transform has the layers swapped: wait until the document is itself
+	 * again. The explicit Update Modified Content (now = true) is a command, and commands wait. */
+	if (!now && (app_transform_busy(a) || app_transform_active(a) || app_puppet_active(a))) return false;
 	ULONGLONG t = GetTickCount64();
 	if (!now && t - g_watch_last < 400) return false;
 	g_watch_last = t;

@@ -657,7 +657,8 @@ static void upload_cpu_results(CompGpu *cg, CompCache *c, const Document *d, con
 		if (cg->cpu_jobs[j].is_full) { plat_gpu_res_upload_out_tile(cg->res, tidx, tile); continue; }
 		uint32_t buf = 0, slot = 0;
 		bool cp_ok = ensure_cp_slot(cg, CG_CP_PART, (int)tidx, &buf, &slot);
-		if (!cp_ok && !alloc_temp_slot(cg, &buf, &slot)) continue;
+		if (!cp_ok && !alloc_temp_slot(cg, &buf, &slot)) { /* no room for the seed: the late pass composes the whole tile */
+			for (int k = 0; k < ndirty; k++) if (dirty_tiles[k] == tidx) { cg->late_cpu[k] = 1; cg->tstate[k].done = true; } continue; }
 		plat_gpu_res_upload_tile(cg->res, buf, slot, tile);
 		if (cp_ok) { GpuCpTile *p = &cg->cp_tiles[(size_t)CG_CP_PART * cg->cp_nt + tidx]; p->fp = cg->part_fp; p->step = (uint8_t)step; p->valid = 1; }
 		for (int k = 0; k < ndirty; k++) if (dirty_tiles[k] == tidx && !cg->tstate[k].done) {
@@ -773,7 +774,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	cg->ntemps = 0;
 	upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, ncpu);
 	SyncMilestone ms[CG_MAX_CPS + 2]; int nm = build_milestones(cg, d->nlayers, ms), nlate = 0; bool ok = true;
-	for (int m = 0; ok && m < nm; m++) { cg->gen++; ok = run_milestone_pass(cg, d, dirty_tiles, ndirty, tw, step, &ms[m], m == nm - 1); }
+	for (int m = 0; ok && m < nm; m++) { if (m > 0) cg->gen++; ok = run_milestone_pass(cg, d, dirty_tiles, ndirty, tw, step, &ms[m], m == nm - 1); }
 	for (int i = 0; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
 	cg->ntemps = 0;
 	for (int k = 0; k < ndirty; k++) if (cg->late_cpu[k] && (int)dirty_tiles[k] < nt) {

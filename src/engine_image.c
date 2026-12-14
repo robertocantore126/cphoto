@@ -640,6 +640,24 @@ bool session_convert_depth(Session *s, SampleType depth) {
 	return true;
 }
 
+void engine_mask_from(Surface *mask, const Surface *src, Rect r, MaskFrom from) {
+	if (rect_is_empty(r)) return;
+	float *cov = xmalloc((size_t)TILE_SIZE * TILE_SIZE * sizeof(float));
+	float *px = from == MASK_FROM_ALPHA ? xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(float)) : NULL;
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
+		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
+			Rect t = rect_isect(tile_rect(tx, ty), r);
+			int n = rect_w(t) * rect_h(t);
+			if (px) surface_read_rgba_region(src, t, px);
+			else surface_read_mask_region(src, t, cov);
+			for (int i = 0; px && i < n; i++) cov[i] = px[i * 4 + 3];
+			for (int i = 0; from == MASK_FROM_GRAY_INVERTED && i < n; i++) cov[i] = 1.0f - cov[i];
+			surface_write_mask_region(mask, t, cov);
+		}
+	xfree(px);
+	xfree(cov);
+}
+
 void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGradient *grad, int pat_kind, float pat_scale, float pat_angle) {
 	Document *d = s ? s->doc : NULL;
 	if (!d) return;
@@ -655,7 +673,7 @@ void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGrad
 	if (grad) l.fill_grad = *grad;
 	else {
 		op_gradient_init_preset(&l.fill_grad, 0, s->fg, s->bg);
-		l.fill_grad.angle = 90.0f; l.fill_grad.scale = 0.55f; l.fill_grad.align = true; l.fill_grad.dither = true;
+		l.fill_grad.angle = 90.0f; l.fill_grad.scale = 1.0f; l.fill_grad.align = true; l.fill_grad.dither = true;
 	}
 	l.fill_pat_kind = pat_kind;
 	l.fill_pat_scale = fmaxf(pat_scale, 0.05f);
@@ -666,11 +684,7 @@ void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGrad
 		l.has_mask = true;
 		l.mask_enabled = true;
 		surface_clear(&l.mask);
-		Rect r = doc_bounds(d);
-		float *buf = xmalloc((size_t)rect_w(r) * rect_h(r) * sizeof(float));
-		surface_read_mask_region(&d->selection, r, buf);
-		surface_write_mask_region(&l.mask, r, buf);
-		xfree(buf);
+		engine_mask_from(&l.mask, &d->selection, doc_bounds(d), MASK_FROM_GRAY);
 		surface_prune(&l.mask);
 	}
 	d->active = doc_insert_above_active(d, &l);

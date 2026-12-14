@@ -190,13 +190,21 @@ static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t 
 
 static CompGpu *g_view_cg = NULL;
 static PlatGpu *g_view_g = NULL;
+static bool g_view_reset; /* a new view has not marked every tile dirty yet */
 CompGpu *compose_gpu_view_cg(void) { return g_view_cg; }
+
+/* The display's device is going away: drop what hangs from it now. A new device may land at the
+ * same address, and by then this one's lock and context are freed. */
+void compose_gpu_view_drop(void) {
+	if (g_view_cg) compose_gpu_destroy(g_view_cg);
+	g_view_cg = NULL;
+	g_view_g = NULL;
+}
 
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp) {
 	if (!g || !c || !d || !vp) return false;
 	PC_ZONE_BEGIN("gpu.view_frame", CAT_UI);
-	bool gpu_reset = (g_view_g != g);
-	if (gpu_reset) { if (g_view_cg) compose_gpu_destroy(g_view_cg); g_view_cg = compose_gpu_create(g); g_view_g = g; }
+	if (g_view_g != g) { compose_gpu_view_drop(); g_view_cg = compose_gpu_create(g); g_view_g = g; g_view_reset = true; }
 	CompGpu *s_cg = g_view_cg;
 	if (!s_cg || !c->gpu_dirty) { PC_ZONE_END(); return false; }
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
@@ -204,11 +212,12 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	static uint8_t *s_ever_step = NULL;
 	static uint64_t s_doc = 0;
 	static int s_w = 0, s_h = 0, s_nt = 0;
-	if (gpu_reset || s_doc != d->id || s_w != d->w || s_h != d->h || s_nt != nt) {
+	if (g_view_reset || s_doc != d->id || s_w != d->w || s_h != d->h || s_nt != nt) {
 		xfree(s_ever_step); s_ever_step = (uint8_t *)xcalloc((size_t)nt, 1);
 		s_doc = d->id; s_w = d->w; s_h = d->h; s_nt = nt;
 		memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
 		compose_gpu_reset_doc(s_cg);
+		g_view_reset = false;
 	}
 	g_view_synced_gen = c->gpu_dirty_gen;
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
@@ -264,6 +273,7 @@ static bool probe_lut_slot(GpuLutSlot *luts, uint64_t gen, const Adjust *norm, u
                            uint32_t *out_idx, bool *out_hit) {
 	uint32_t s0 = (uint32_t)((h * 0x9E3779B97F4A7C15ULL) >> 40) & (CG_LUT_SLOTS - 1u);
 	uint32_t free_idx = UINT32_MAX;
+	bool unused = false; /* an empty slot beats a baked one this sync has not asked for yet */
 	for (uint32_t k = 0; k < CG_LUT_SLOTS; k++) {
 		uint32_t i = (s0 + k) & (CG_LUT_SLOTS - 1u);
 		GpuLutSlot *e = &luts[i];
@@ -273,7 +283,7 @@ static bool probe_lut_slot(GpuLutSlot *luts, uint64_t gen, const Adjust *norm, u
 			*out_hit = true;
 			return true;
 		}
-		if (free_idx == UINT32_MAX && (!e->used || e->sync_gen != gen)) free_idx = i;
+		if (!unused && (!e->used || (free_idx == UINT32_MAX && e->sync_gen != gen))) { free_idx = i; unused = !e->used; }
 	}
 	*out_idx = free_idx;
 	*out_hit = false;

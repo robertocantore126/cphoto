@@ -230,8 +230,8 @@ Rect op_select_expand(Document *d, float radius) {
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);
 	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
-	if (!mask) return rect_make(0, 0, 0, 0);
-	float *dt = xmalloc((size_t)w * h * sizeof(float));
+	float *dt = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask || !dt) { xfree(mask); xfree(dt); return rect_make(0, 0, 0, 0); }
 	surface_read_mask_region(&d->selection, r, mask);
 	for (int i = 0; i < w * h; i++) dt[i] = mask[i] >= 0.5f ? 0.0f : 1e20f;
 	edt_2d(dt, w, h);
@@ -254,8 +254,8 @@ Rect op_select_contract(Document *d, float radius, bool canvas_bounds) {
 	int w = rect_w(r), h = rect_h(r);
 	int pw = w + 2, ph = h + 2;
 	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
-	if (!mask) return rect_make(0, 0, 0, 0);
-	float *dt = xmalloc((size_t)pw * ph * sizeof(float));
+	float *dt = xmalloc_try((size_t)pw * ph * sizeof(float));
+	if (!mask || !dt) { xfree(mask); xfree(dt); return rect_make(0, 0, 0, 0); }
 	surface_read_mask_region(&d->selection, r, mask);
 	for (int i = 0; i < pw * ph; i++) dt[i] = 1e20f;
 	for (int y = 0; y < h; y++)
@@ -293,9 +293,9 @@ Rect op_select_border(Document *d, float width) {
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);
 	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
-	if (!mask) return rect_make(0, 0, 0, 0);
-	float *d_in = xmalloc((size_t)w * h * sizeof(float));
-	float *d_out = xmalloc((size_t)w * h * sizeof(float));
+	float *d_in = xmalloc_try((size_t)w * h * sizeof(float));
+	float *d_out = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask || !d_in || !d_out) { xfree(mask); xfree(d_in); xfree(d_out); return rect_make(0, 0, 0, 0); }
 	surface_read_mask_region(&d->selection, r, mask);
 	for (int i = 0; i < w * h; i++) {
 		d_in[i] = mask[i] < 0.5f ? 0.0f : 1e20f;
@@ -361,9 +361,11 @@ static void box_blur_v_worker(void *ctx, int b) {
 	}
 }
 
-static void blur_mask_buf(float *buf, int w, int h, float radius, bool zero_pad) {
+/* False, with buf untouched, when there is no memory for the second buffer. */
+static bool blur_mask_buf(float *buf, int w, int h, float radius, bool zero_pad) {
 	int rad = iclamp((int)(radius + 0.5f), 1, 250);
-	float *tmp = xmalloc((size_t)w * h * sizeof(float));
+	float *tmp = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!tmp) return false;
 	for (int pass = 0; pass < 3; pass++) {
 		BoxBlurJob jh = { buf, tmp, w, h, rad, zero_pad };
 		par_for((h + 63) / 64, box_blur_h_worker, &jh);
@@ -371,6 +373,7 @@ static void blur_mask_buf(float *buf, int w, int h, float radius, bool zero_pad)
 		par_for((w + 63) / 64, box_blur_v_worker, &jv);
 	}
 	xfree(tmp);
+	return true;
 }
 
 Rect op_select_smooth(Document *d, float radius) {
@@ -383,7 +386,7 @@ Rect op_select_smooth(Document *d, float radius) {
 	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
 	if (!mask) return rect_make(0, 0, 0, 0);
 	surface_read_mask_region(&d->selection, r, mask);
-	blur_mask_buf(mask, w, h, radius, true);
+	if (!blur_mask_buf(mask, w, h, radius, true)) { xfree(mask); return rect_make(0, 0, 0, 0); }
 	for (int i = 0; i < w * h; i++) mask[i] = fclamp((mask[i] - 0.5f) * 8.0f + 0.5f, 0.0f, 1.0f);
 	surface_write_mask_region(&d->selection, r, mask);
 	sel_normalize(d);
@@ -401,7 +404,7 @@ Rect op_select_feather(Document *d, float radius, bool canvas_bounds) {
 	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
 	if (!mask) return rect_make(0, 0, 0, 0);
 	surface_read_mask_region(&d->selection, r, mask);
-	blur_mask_buf(mask, w, h, radius, canvas_bounds);
+	if (!blur_mask_buf(mask, w, h, radius, canvas_bounds)) { xfree(mask); return rect_make(0, 0, 0, 0); }
 	surface_write_mask_region(&d->selection, r, mask);
 	sel_normalize(d);
 	xfree(mask);
@@ -728,10 +731,13 @@ Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
 	int w = rect_w(r), h = rect_h(r);
 	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
-	if (!mask) return rect_make(0, 0, 0, 0);
-	float *d_in = xmalloc((size_t)w * h * sizeof(float));
-	float *d_out = xmalloc((size_t)w * h * sizeof(float));
-	float *dst = xmalloc((size_t)w * h * 4 * sizeof(float));
+	float *d_in = xmalloc_try((size_t)w * h * sizeof(float));
+	float *d_out = xmalloc_try((size_t)w * h * sizeof(float));
+	float *dst = xmalloc_try((size_t)w * h * 4 * sizeof(float));
+	if (!mask || !d_in || !d_out || !dst) {
+		xfree(mask); xfree(d_in); xfree(d_out); xfree(dst);
+		return rect_make(0, 0, 0, 0);
+	}
 	surface_read_mask_region(&d->selection, r, mask);
 	for (int i = 0; i < w * h; i++) {
 		d_in[i] = mask[i] < 0.5f ? 0.0f : 1e20f;

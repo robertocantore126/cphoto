@@ -344,12 +344,14 @@ static void rebuild_ants(App *a, Rect cr) {
 				ants_add_rot_seg(a, cr, seen, cw, sx0, sy0, sx1, sy1);
 			} else if (s.y0 == s.y1) {
 				int sy = (int)floor(app_to_scr_y(a, (double)s.y0));
+				if (sy == cr.y1 && s.y0 == d->h) sy--; /* the page ends exactly at the viewport's edge */
 				if (sy < cr.y0 || sy >= cr.y1) continue;
 				int x0 = imax(cr.x0, (int)floor(app_to_scr_x(a, (double)s.x0)));
 				int x1 = imin(cr.x1 - 1, (int)floor(app_to_scr_x(a, (double)s.x1)));
 				for (int x = x0; x <= x1; x++) ants_add_unique(a, cr, seen, cw, x, sy);
 			} else {
 				int sx = (int)floor(app_to_scr_x(a, (double)s.x0));
+				if (sx == cr.x1 && s.x0 == d->w) sx--;
 				if (sx < cr.x0 || sx >= cr.x1) continue;
 				int y0 = imax(cr.y0, (int)floor(app_to_scr_y(a, (double)s.y0)));
 				int y1 = imin(cr.y1 - 1, (int)floor(app_to_scr_y(a, (double)s.y1)));
@@ -411,7 +413,6 @@ static void render_ants_standalone(App *a, Rect cr) {
 }
 
 static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int h) {
-	void compose_set_mip_gpu(PlatGpu *g);
 	compose_set_mip_gpu(plat_present_gpu());
 	if (!cphoto_env_on("CPHOTO_GPU_RESIDENT")) return false;
 	PlatGpuViewParams gvp = {
@@ -488,7 +489,7 @@ void app_render_canvas(App *a) {
 	} else {
 		j.reg = rect_make(0, 0, 0, 0);
 	}
-	bool need_tables = !rect_is_empty(j.reg) || full;
+	bool need_tables = !rect_is_empty(j.reg) || full || a->verify_canvas; /* verify() redraws through them */
 	int *ints = NULL;
 	uint8_t *par = NULL;
 	if (need_tables) {

@@ -56,33 +56,39 @@ void engine_select_reselect(Session *s) {
 	sel_push_if_changed(s, "Reselect");
 }
 
+/* A selection operation that came back empty-handed: it had no memory for its buffers. */
+static void sel_refused(Session *s) {
+	if (!rect_is_empty(sel_bounds(s->doc)))
+		snprintf(s->status, sizeof s->status, "Not enough free memory to modify this selection");
+}
+
 void engine_select_expand(Session *s, float radius) {
 	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
-	op_select_expand(s->doc, radius);
+	if (rect_is_empty(op_select_expand(s->doc, radius))) { sel_refused(s); return; }
 	sel_push_if_changed(s, "Expand Selection");
 }
 
 void engine_select_contract(Session *s, float radius, bool canvas_bounds) {
 	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
-	op_select_contract(s->doc, radius, canvas_bounds);
+	if (rect_is_empty(op_select_contract(s->doc, radius, canvas_bounds))) { sel_refused(s); return; }
 	sel_push_if_changed(s, "Contract Selection");
 }
 
 void engine_select_border(Session *s, float width) {
 	if (!s || !s->doc || !s->doc->has_selection || width <= 0.0f) return;
-	op_select_border(s->doc, width);
+	if (rect_is_empty(op_select_border(s->doc, width))) { sel_refused(s); return; }
 	sel_push_if_changed(s, "Border Selection");
 }
 
 void engine_select_smooth(Session *s, float radius) {
 	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
-	op_select_smooth(s->doc, radius);
+	if (rect_is_empty(op_select_smooth(s->doc, radius))) { sel_refused(s); return; }
 	sel_push_if_changed(s, "Smooth Selection");
 }
 
 void engine_select_feather(Session *s, float radius, bool canvas_bounds) {
 	if (!s || !s->doc || !s->doc->has_selection || radius <= 0.0f) return;
-	op_select_feather(s->doc, radius, canvas_bounds);
+	if (rect_is_empty(op_select_feather(s->doc, radius, canvas_bounds))) { sel_refused(s); return; }
 	sel_push_if_changed(s, "Feather Selection");
 }
 

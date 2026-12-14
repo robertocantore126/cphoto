@@ -639,7 +639,7 @@ static const wchar_t *open_args(int argc, wchar_t **argv) {
 		bool untitled = !wcscmp(argv[i], L"--untitled") && i + 1 < argc;
 		if (untitled) i++;
 		if (session_open_path(&g_app.s, argv[i])) {
-			if (untitled) { g_app.s.doc->path[0] = 0; g_app.s.modified = true; }
+			if (untitled) { g_app.s.doc->path[0] = 0; g_app.s.modified = true; g_app.s.saved_pos = -1; }
 			app_after_document(&g_app);
 			opened_doc = argv[i];
 		}
@@ -750,7 +750,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 		int rc = app_replay_run(&g_app, g_hwnd, rep_path, rep_check ? NULL : trace_out, rep_check, rep_update);
 		if (argv) LocalFree(argv);
 		session_close_document(&g_app.s);
-		plat_ai_shutdown();
+		app_ai_shutdown();
 		return rc;
 	}
 	if (argv) LocalFree(argv);
@@ -764,6 +764,6 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	}
 	app_llm_server_stop();
 	app_replay_record_stop();
-	plat_ai_shutdown();
+	app_ai_shutdown();
 	return 0;
 }

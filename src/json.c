@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_MISC
 #include "json.h"
 #include <stdio.h>
+#include <limits.h>
 #include <ctype.h>
 #include <math.h>
 
@@ -215,9 +216,9 @@ static JsonVal *parse_number(JParse *p) {
 		if (p->pos >= p->n || !isdigit((unsigned char)p->s[p->pos])) { jfail(p, "bad exponent"); return NULL; }
 		while (p->pos < p->n && isdigit((unsigned char)p->s[p->pos])) p->pos++;
 	}
-	char buf[64];
+	char buf[512];
 	size_t len = p->pos - start;
-	if (len >= sizeof buf) len = sizeof buf - 1;
+	if (len >= sizeof buf) { jfail(p, "number too long"); return NULL; } /* never a silently cut value */
 	memcpy(buf, p->s + start, len);
 	buf[len] = 0;
 	JsonVal *v = jnew(JSON_NUM);
@@ -289,7 +290,12 @@ double json_num(const JsonVal *v, double def) {
 }
 
 int json_int(const JsonVal *v, int def) {
-	return (v && v->type == JSON_NUM && isfinite(v->num)) ? (int)llround(v->num) : def;
+	if (!v || v->type != JSON_NUM || !isfinite(v->num)) return def;
+	/* llround is undefined outside the long long range: clamp first, so 1e300 answers INT_MAX,
+	 * not whatever the cast happens to produce */
+	if (v->num <= (double)INT_MIN) return INT_MIN;
+	if (v->num >= (double)INT_MAX) return INT_MAX;
+	return (int)llround(v->num);
 }
 
 bool json_bool(const JsonVal *v, bool def) {

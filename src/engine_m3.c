@@ -227,6 +227,11 @@ bool m3_lock_layers(Session *s, const Locks *lock) {
 
 /* ---------------------------------------------------------------- matting */
 
+static bool no_memory(Session *s, const char *what) {
+	snprintf(s->status, sizeof s->status, "%s: not enough free memory for this layer", what);
+	return false;
+}
+
 /* Defringe: every partly transparent pixel takes the colour of the opaque pixels near it,
  * within `width` px, before it is blended over the canvas. */
 bool m3_defringe(Session *s, float width) {
@@ -239,9 +244,10 @@ bool m3_defringe(Session *s, float width) {
 	if (rect_is_empty(b)) return false;
 	Rect r = rect_isect(rect_make(b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1), doc_bounds(d));
 	int w = rect_w(r), h = rect_h(r), rad = iclamp((int)ceilf(width), 1, 32);
-	float *px = xmalloc((size_t)w * h * 4 * sizeof(float));
+	float *px = xmalloc_try((size_t)w * h * 4 * sizeof(float));
+	float *src = xmalloc_try((size_t)w * h * 4 * sizeof(float));
+	if (!px || !src) { xfree(px); xfree(src); return no_memory(s, "Defringe"); }
 	surface_read_rgba_region(&l->pixels, r, px);
-	float *src = xmalloc((size_t)w * h * 4 * sizeof(float));
 	memcpy(src, px, (size_t)w * h * 4 * sizeof(float));
 	for (int y = 0; y < h; y++) {
 		for (int x = 0; x < w; x++) {
@@ -285,7 +291,8 @@ bool m3_remove_matte(Session *s, bool black) {
 	Rect b = surface_content_bounds(&l->pixels);
 	if (rect_is_empty(b)) return false;
 	int w = rect_w(b), h = rect_h(b);
-	float *px = xmalloc((size_t)w * h * 4 * sizeof(float));
+	float *px = xmalloc_try((size_t)w * h * 4 * sizeof(float));
+	if (!px) return no_memory(s, "Remove Matte");
 	surface_read_rgba_region(&l->pixels, b, px);
 	float base = black ? 0.0f : 1.0f;
 	int touched = 0;
@@ -356,17 +363,18 @@ bool m3_duplicate_doc_write(Session *s, bool merged, wchar_t *out, size_t cap) {
 
 /* ---------------------------------------------------------------- export */
 
-/* A layer alone over the canvas, cropped to its content, as 8-bit RGBA. */
+/* A layer alone over the canvas, cropped to its content, as 8-bit RGBA. NULL: out of memory. */
 static uint8_t *layer_export_rgba(const Document *d, int idx, Rect *out_r) {
 	Rect b = rect_isect(rect_union(surface_content_bounds(&d->layers[idx]->pixels), layer_fx_bounds(d->layers[idx])), doc_bounds(d));
 	if (rect_is_empty(b)) b = rect_isect(rect_make(0, 0, 32, 32), doc_bounds(d));
 	int w = imax(rect_w(b), 1), h = imax(rect_h(b), 1);
-	float *buf = xmalloc((size_t)w * h * 4 * sizeof(float));
+	float *buf = xmalloc_try((size_t)w * h * 4 * sizeof(float));
+	uint8_t *rgba = xmalloc_try((size_t)w * h * 4);
+	if (!buf || !rgba) { xfree(buf); xfree(rgba); return NULL; }
 	Document *tmp = doc_clone(d);
 	for (int i = 0; i < tmp->nlayers; i++) doc_layer_mut(tmp, i)->visible = (i == idx);
 	compose_region(tmp, b, buf);
 	doc_free(tmp);
-	uint8_t *rgba = xmalloc((size_t)w * h * 4);
 	for (size_t i = 0; i < (size_t)w * h * 4; i++)
 		rgba[i] = (uint8_t)iclamp((int)lroundf(fclamp(buf[i], 0.0f, 1.0f) * 255.0f), 0, 255);
 	xfree(buf);
@@ -378,7 +386,7 @@ bool m3_export_layer_as(Session *s, const wchar_t *path) {
 	if (!s || !s->doc || !path || !path[0]) return false;
 	Rect b;
 	uint8_t *rgba = layer_export_rgba(s->doc, s->doc->active, &b);
-	if (!rgba) return false;
+	if (!rgba) return no_memory(s, "Export");
 	const wchar_t *dot = wcsrchr(path, L'.');
 	bool jpeg = dot && (_wcsicmp(dot, L".jpg") == 0 || _wcsicmp(dot, L".jpeg") == 0);
 	bool ok = plat_image_encode(path, rect_w(b), rect_h(b), rgba, jpeg, s->jpeg_quality > 0 ? s->jpeg_quality : 90);

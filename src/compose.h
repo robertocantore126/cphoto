@@ -227,7 +227,6 @@ typedef struct CompCache {
 	int hist_next;
 	void *async;       /* CompAsync*: off-UI-thread background refinement worker */
 	CompChunkCtrl bg_chunk;    /* GIMP GimpChunkIterator-style adaptive bg tile batching */
-	CompChunkCtrl slice_chunk; /* adaptive foreground band batching */
 } CompCache;
 
 #define COMP_CACHE_MAX_BYTES (512ULL << 20)
@@ -251,7 +250,7 @@ Rect cache_edit_area(const Document *d, int lo, int hi);
 int cache_edit_level(const CompCache *c, Rect area); /* the level a drag over area starting now is previewed at */
 bool cache_has_tile(const CompCache *c, int level, int tx, int ty);
 void cache_px_copy(const CompCache *c, int level, int x, int y, uint8_t out[4]);
-bool cache_step_bg(CompCache *c, const Document *d, int max_tiles);
+int cache_step_bg(CompCache *c, const Document *d, int max_tiles); /* tiles composed */
 bool cache_bg_pending(const CompCache *c); /* refinement left: the app keeps its timer running */
 bool cache_refine_pending(const CompCache *c);
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms);
@@ -357,6 +356,8 @@ void compose_gpu_tf_forget(const CompGpu *cg);
 void compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs);
 bool compose_gpu_tf_failed(void); /* a tile composed on the CPU would have shown a layer untransformed */
 CompGpu *compose_gpu_view_cg(void);
+void compose_set_mip_gpu(PlatGpu *g);
+void compose_gpu_view_drop(void); /* before the PlatGpu it was made with is destroyed */
 PlatGpuRes *compose_gpu_res(const CompGpu *cg);
 static inline int compose_gpu_view_step(double inv_zoom) {
 	return inv_zoom >= 6.0 ? 8 : inv_zoom >= 3.0 ? 4 : inv_zoom >= 1.5 ? 2 : 1;

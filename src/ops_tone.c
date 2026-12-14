@@ -253,7 +253,7 @@ Rect op_hdr_toning(Document *d, const HdrToningParams *p) {
 	}
 	float log_span = fmaxf(log_max - log_min, 1e-4f);
 	for (size_t i = 0; i < n; i++) normL[i] = (logL[i] - log_min) / log_span;
-	bilateral_base_luma(normL, w, h, p->radius, 0.6f, base);
+	bilateral_base_luma(normL, w, h, p->radius, 0.6f / log_span, base); /* 0.6 is in log units, normL is not */
 	for (size_t i = 0; i < n; i++) base[i] = log_min + base[i] * log_span;
 	xfree(normL);
 	float comp = 1.0f / fmaxf(p->strength, 0.1f), exp_s = powf(2.0f, p->exposure);

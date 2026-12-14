@@ -55,10 +55,11 @@ static void async_job_fn(void *ctx, int i) {
 	if (cache_bg_pending(a->cache)) {
 		int batch = chunk_ctrl_batch(&a->cache->bg_chunk, 12.0);
 		uint64_t t0 = plat_ticks();
-		did = cache_step_bg(a->cache, d, batch);
+		int tiles = cache_step_bg(a->cache, d, batch);
+		did = tiles > 0;
 		if (did) {
 			double ms = (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
-			chunk_ctrl_record(&a->cache->bg_chunk, batch, ms);
+			chunk_ctrl_record(&a->cache->bg_chunk, tiles, ms);
 		}
 	}
 	if (!did && !a->cancel && cache_refine_pending(a->cache))

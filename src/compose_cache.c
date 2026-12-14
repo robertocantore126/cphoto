@@ -42,7 +42,7 @@ void cache_init(CompCache *c, int w, int h) {
 	if (dense_from > 0) c->bg_dirty = pc_calloc(nt, 1, MEM_CACHE);
 	c->idx_dirty = true;
 	tree_cache_init(&c->tree, tree_cache_default_budget());
-	chunk_ctrl_init(&c->bg_chunk, 4, 1, 32); chunk_ctrl_init(&c->slice_chunk, 8, 1, 16);
+	chunk_ctrl_init(&c->bg_chunk, 4, 1, 32);
 	cache_invalidate_all(c);
 }
 
@@ -329,8 +329,8 @@ const uint64_t *cache_tile_bits(const CompCache *c, const Document *d, int tx, i
 	return tmp;
 }
 
-bool cache_step_bg(CompCache *c, const Document *d, int max_tiles) {
-	if (!c->bg_dirty || !d || c->dense_from <= 0 || max_tiles <= 0) return false;
+int cache_step_bg(CompCache *c, const Document *d, int max_tiles) {
+	if (!c->bg_dirty || !d || c->dense_from <= 0 || max_tiles <= 0) return 0;
 	cache_ensure_index(c, d);
 	int L = c->dense_from;
 	int total = c->tw * c->th, n = 0;
@@ -347,7 +347,7 @@ bool cache_step_bg(CompCache *c, const Document *d, int max_tiles) {
 	for (int i = 0; i < total && n < max_tiles; i++) {
 		if (c->bg_dirty[i]) { c->list[n++] = i; c->bg_dirty[i] = 0; }
 	}
-	if (!n) return false;
+	if (!n) return 0;
 	Rect changed = { 0, 0, 0, 0 };
 	int done = 0;
 	for (int i = 0; i < n; i++) {
@@ -360,12 +360,12 @@ bool cache_step_bg(CompCache *c, const Document *d, int max_tiles) {
 		changed = rect_union(changed, tile_rect(tx, ty));
 		done++;
 	}
-	if (!done) return false;
+	if (!done) return 0;
 	changed = rect_isect(changed, rect_make(0, 0, c->w, c->h));
 	if (!rect_is_empty(changed)) cache_refresh_mips(c, L, changed);
 	c->refined = rect_union(c->refined, changed);
 	c->generation++;
-	return true;
+	return done;
 }
 
 /* mip_rows / refresh_mips_to / cache_refresh_mips live in compose_fast.c */

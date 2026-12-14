@@ -36,6 +36,7 @@ typedef enum {
 	FILTER_DEINTERLACE, FILTER_NTSC,
 	FILTER_GALLERY,
 	FILTER_VKEI, /* Stylize > Visual Kei Poster (filters_vkei.c) */
+	FILTER_VKEI_ACID, /* Stylize > Visual Kei Acid (filters_vkei_acid.c) */
 	FILTER_KIND_COUNT
 } FilterKind;
 
@@ -123,6 +124,9 @@ void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int b
 void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
 void filter_vkei_apply(const FilterExParams *p, const FilterPass *f);
 int filter_vkei_halo(const FilterExParams *p);
+void filter_vkei_pixel(const FilterExParams *p, const float *in, float *out); /* the grade alone: no glow, no grain */
+void filter_vkei_acid_apply(const FilterExParams *p, const FilterPass *f);
+void filter_vkei_acid_defaults(FilterExParams *p);
 void filter_set_par_override(int mode); /* H2 test hook: -1=env, 0=serial, 1=parallel */
 
 /* M4.2-M4.4, ported from PhotoCraft. Content-Aware Fill (M5) is inpaint.h. */

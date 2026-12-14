@@ -1,5 +1,6 @@
 /* Tests for the interactive gradient engine: stops, midpoints, Oklab/Linear/Classic, smoothness, 5 spatial modes. */
 #include "engine.h"
+#include "psd_fx.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -69,9 +70,39 @@ int main(void) {
 	g.style = FX_GRAD_REFLECTED;
 	CHECK(fabsf(op_gradient_t(&g, 50.0f, 100.0f, b) - 0.5f) < 1e-4f, "Reflected vector mirrors behind start");
 	g.style = FX_GRAD_DIAMOND;
-	CHECK(fabsf(op_gradient_t(&g, 150.0f, 150.0f, b) - 0.5f) < 1e-4f, "Diamond vector uses max-norm");
+	CHECK(fabsf(op_gradient_t(&g, 150.0f, 150.0f, b) - 1.0f) < 1e-4f && fabsf(op_gradient_t(&g, 125.0f, 125.0f, b) - 0.5f) < 1e-4f,
+		"Diamond vector has a corner at its end point");
 	g.style = FX_GRAD_ANGLE;
 	CHECK(fabsf(op_gradient_t(&g, 100.0f, 200.0f, b) - 0.25f) < 1e-4f, "Angle vector sweeps 0.25 at +90 deg");
+
+	/* Laid out by angle and scale: a new gradient covers the object, and turning it into a vector
+	 * (the canvas handles) moves nothing. */
+	FxGradient n = { 0 };
+	op_gradient_init_preset(&n, 0, fg, bg);
+	Rect wide = rect_make(0, 0, 400, 200);
+	n.style = FX_GRAD_DIAMOND;
+	CHECK(n.scale == 1.0f && fx_effect_default(FX_GRADIENT_OVERLAY).grad.scale == 1.0f, "a new gradient starts at 100 %");
+	CHECK(fabsf(op_gradient_t(&n, 200.0f, 50.0f, wide) - 0.5f) < 1e-4f && fabsf(op_gradient_t(&n, 200.0f, 0.0f, wide) - 1.0f) < 1e-4f,
+		"  ...so its last colour lands on the object's edge");
+	n.style = FX_GRAD_LINEAR;
+	n.angle = 45.0f;
+	CHECK(fabsf(op_gradient_t(&n, 299.5f, 99.5f, wide) - 0.75f) < 1e-3f, "Linear at 45 degrees spans the chord through the centre");
+	float worst = 0.0f;
+	for (int st = FX_GRAD_LINEAR; st <= FX_GRAD_DIAMOND; st++)
+		for (int a = -150; a <= 180; a += 30) {
+			FxGradient p = n;
+			p.style = st; p.angle = (float)a; p.scale = 0.8f;
+			FxGradient v = p;
+			op_gradient_ensure_vec(&v, wide);
+			for (int y = 10; y < 200; y += 36)
+				for (int x = 10; x < 400; x += 36) {
+					float e = fabsf(op_gradient_t(&p, (float)x, (float)y, wide) - op_gradient_t(&v, (float)x, (float)y, wide));
+					if (st == FX_GRAD_ANGLE && e > 0.5f) e = 1.0f - e; /* the seam */
+					if (e > worst) worst = e;
+				}
+		}
+	printf("  layout vs vector, worst %.4f\n", worst);
+	CHECK(worst < 0.01f, "  ...and as a vector every style and angle looks the same");
 
 	/* The tool in a session: an unedited preset follows the colours, a fill layer takes the selection. */
 	static Session s;

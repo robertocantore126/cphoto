@@ -154,7 +154,7 @@ void app_m3_dialog(App *a) {
 		ui_number(u, uid("df.w", 0), gui_dialog_field(a, c, &y, "Width:", S(u, 110)), &g_m3.fringe, 1.0f, 32.0f, 1.0f, "px", 0);
 		int res = gui_dialog_buttons(a, c, uid("df.btn", 0));
 		if (res > 0) {
-			if (!m3_defringe(&a->s, g_m3.fringe)) status(a, "Defringe needs a raster layer");
+			if (!m3_defringe(&a->s, g_m3.fringe)) status(a, "Defringe needs a raster layer, and memory for a copy of it");
 			a->dialog = DLG_NONE;
 		} else if (res < 0) {
 			a->dialog = DLG_NONE;

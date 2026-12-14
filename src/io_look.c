@@ -66,3 +66,37 @@ bool pcc_rd_look(FILE *f, Adjust *a) {
 	a->look_lb_focus = iclamp(x[9], 0, 3); a->look_lb_shape = iclamp(x[10], 0, 3);
 	return true;
 }
+
+/* The stop count (0: the two end stops of the record above are the whole gradient), then for every stop
+ * its colour, position and midpoint, then the smoothness and the interpolation method. */
+bool pcc_wr_gradient_map(FILE *f, const Adjust *a) {
+	int32_t n = a->grad_n >= 2 ? imin(a->grad_n, ADJ_GRAD_MAX_STOPS) : 0, method = a->grad_method;
+	bool ok = fwrite(&n, 4, 1, f) == 1;
+	for (int i = 0; ok && i < n; i++) {
+		const float v[5] = { a->grad_stops[i][0], a->grad_stops[i][1], a->grad_stops[i][2], a->grad_pos[i], a->grad_mid[i] };
+		ok = fwrite(v, sizeof v, 1, f) == 1;
+	}
+	return ok && (n == 0 || (fwrite(&a->grad_smooth, 4, 1, f) == 1 && fwrite(&method, 4, 1, f) == 1));
+}
+
+bool pcc_rd_gradient_map(FILE *f, Adjust *a) {
+	int32_t n = 0, method = 0;
+	if (fread(&n, 4, 1, f) != 1 || n < 0 || n == 1 || n > ADJ_GRAD_MAX_STOPS) return false;
+	a->grad_n = 0;
+	if (n == 0) return true;
+	float smooth = 0.0f;
+	for (int i = 0; i < n; i++) {
+		float v[5];
+		if (fread(v, sizeof v, 1, f) != 1) return false;
+		for (int k = 0; k < 5; k++) if (!isfinite(v[k])) return false;
+		memcpy(a->grad_stops[i], v, 3 * sizeof(float));
+		a->grad_pos[i] = fclamp(v[3], 0.0f, 1.0f);
+		a->grad_mid[i] = fclamp(v[4], 0.0f, 1.0f);
+	}
+	if (fread(&smooth, 4, 1, f) != 1 || fread(&method, 4, 1, f) != 1 || !isfinite(smooth)) return false;
+	a->grad_smooth = fclamp(smooth, 0.0f, 1.0f);
+	a->grad_method = iclamp(method, 0, 3);
+	a->grad_n = n;
+	adj_grad_bake(a);
+	return true;
+}

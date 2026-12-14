@@ -53,9 +53,9 @@ int main(void) {
 	surface_fill_rect(&doc_layer_mut(s.doc, 1)->pixels, rect_make(0, 0, 20, 20), red);
 	surface_fill_rect(&doc_layer_mut(s.doc, 2)->pixels, rect_make(30, 0, 50, 20), red);
 	surface_fill_rect(&doc_layer_mut(s.doc, 3)->pixels, rect_make(200, 0, 220, 20), red);
-	doc_layer_mut(s.doc, 1)->selected = true;
-	doc_layer_mut(s.doc, 2)->selected = true;
-	doc_layer_mut(s.doc, 3)->selected = true;
+	layer_select(&s, 1);
+	layer_select_toggle(&s, 2);
+	layer_select_toggle(&s, 3);
 	check(cmd_run(&s, "layer.distribute.leftEdges"), "F1: layer.distribute.leftEdges");
 	Rect db = surface_content_bounds(&s.doc->layers[2]->pixels);
 	check(db.x0 == 100, "F1: middle layer distributed to x0 == 100");

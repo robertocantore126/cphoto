@@ -206,46 +206,82 @@ static void free_polys(Poly *polys, int np) {
 	for (int i = 0; i < np; i++) xfree(polys[i].pts);
 }
 
-typedef struct { float x0, y0, y1, inv_slope; } ScanEdge;
+typedef struct { float x0, y0, y1, inv_slope; int comp, dir; } ScanEdge; /* dir: +1 going down, -1 up */
+typedef struct { float x; int comp, dir; } ScanCross;
+/* The closed subpaths as edges, with the rule and the operation of each shape component. */
+typedef struct {
+	ScanEdge *edges;
+	ScanCross *xs; /* room for one scanline's crossings */
+	int ne, ncomp;
+	uint8_t op[PATH_MAX_SUBPATHS], rule[PATH_MAX_SUBPATHS];
+} ScanPath;
 
-static ScanEdge *collect_scan_edges(const Poly *polys, int np, int *out_n) {
+static void scan_path_init(ScanPath *sp, const Poly *polys, int np) {
+	memset(sp, 0, sizeof *sp);
 	int cap = 0;
 	for (int k = 0; k < np; k++)
 		if (polys[k].closed && polys[k].n >= 3) cap += polys[k].n;
-	if (cap <= 0) { *out_n = 0; return NULL; }
-	ScanEdge *edges = xmalloc((size_t)cap * sizeof *edges);
-	int ne = 0;
+	sp->edges = xmalloc((size_t)imax(cap, 1) * sizeof *sp->edges);
+	sp->xs = xmalloc((size_t)imax(cap, 1) * sizeof *sp->xs);
 	for (int k = 0; k < np; k++) {
 		const Poly *pl = &polys[k];
+		if (k == 0 || pl->op != PATH_OP_JOIN) { /* as point_in_polys: the first component always combines */
+			sp->op[sp->ncomp] = k == 0 ? PATH_OP_COMBINE : pl->op;
+			sp->rule[sp->ncomp++] = pl->rule;
+		}
 		if (!pl->closed || pl->n < 3) continue;
 		for (int i = 0, j = pl->n - 1; i < pl->n; j = i++) {
 			float x0 = pl->pts[j].x, y0 = pl->pts[j].y;
 			float x1 = pl->pts[i].x, y1 = pl->pts[i].y;
+			int dir = 1;
 			if (fabsf(y1 - y0) < 1e-6f) continue;
-			if (y0 > y1) { float tx = x0, ty = y0; x0 = x1; y0 = y1; x1 = tx; y1 = ty; }
-			edges[ne++] = (ScanEdge){ x0, y0, y1, (x1 - x0) / (y1 - y0) };
+			if (y0 > y1) { float tx = x0, ty = y0; x0 = x1; y0 = y1; x1 = tx; y1 = ty; dir = -1; }
+			sp->edges[sp->ne++] = (ScanEdge){ x0, y0, y1, (x1 - x0) / (y1 - y0), sp->ncomp - 1, dir };
 		}
 	}
-	*out_n = ne;
-	return edges;
 }
 
-static void scanline_row_cov(const ScanEdge *edges, int ne, int rx0, int rw, float fy, float *xs, int xs_cap, uint8_t *row_cov) {
+static void scan_path_free(ScanPath *sp) { xfree(sp->edges); xfree(sp->xs); }
+
+/* wind: each component's winding number, or its parity in bit 0 (every crossing is +1 or -1) */
+static bool scan_inside(const ScanPath *sp, const int *wind) {
+	bool acc = false;
+	for (int c = 0; c < sp->ncomp; c++) {
+		bool in = sp->rule[c] == PATH_FILL_NONZERO ? wind[c] != 0 : (wind[c] & 1) != 0;
+		if (sp->op[c] == PATH_OP_SUBTRACT) acc = acc && !in;
+		else if (sp->op[c] == PATH_OP_INTERSECT) acc = acc && in;
+		else if (sp->op[c] == PATH_OP_EXCLUDE) acc = acc != in;
+		else acc = acc || in;
+	}
+	return acc;
+}
+
+static void scanline_row_cov(const ScanPath *sp, int rx0, int rw, float fy, uint8_t *row_cov) {
+	ScanCross *xs = sp->xs;
 	memset(row_cov, 0, (size_t)rw);
 	for (int sy = 0; sy < 4; sy++) {
 		float py = fy + (sy + 0.5f) * 0.25f;
 		int nx = 0;
-		for (int e = 0; e < ne; e++) {
-			if (py >= edges[e].y0 && py < edges[e].y1 && nx < xs_cap)
-				xs[nx++] = edges[e].x0 + (py - edges[e].y0) * edges[e].inv_slope;
+		for (int e = 0; e < sp->ne; e++) {
+			const ScanEdge *ed = &sp->edges[e];
+			if (py >= ed->y0 && py < ed->y1)
+				xs[nx++] = (ScanCross){ ed->x0 + (py - ed->y0) * ed->inv_slope, ed->comp, ed->dir };
 		}
 		for (int i = 1; i < nx; i++) {
-			float v = xs[i]; int j = i - 1;
-			while (j >= 0 && xs[j] > v) { xs[j + 1] = xs[j]; j--; }
+			ScanCross v = xs[i]; int j = i - 1;
+			while (j >= 0 && xs[j].x > v.x) { xs[j + 1] = xs[j]; j--; }
 			xs[j + 1] = v;
 		}
-		for (int i = 0; i + 1 < nx; i += 2) {
-			float xa = xs[i], xb = xs[i + 1];
+		int wind[PATH_MAX_SUBPATHS] = { 0 };
+		bool in = false;
+		float xa = 0.0f;
+		for (int i = 0; i < nx; i++) {
+			wind[xs[i].comp] += xs[i].dir;
+			bool now = scan_inside(sp, wind);
+			if (now == in) continue;
+			in = now;
+			if (in) { xa = xs[i].x; continue; }
+			float xb = xs[i].x;
 			if (xb <= (float)rx0 || xa >= (float)(rx0 + rw)) continue;
 			int px0 = iclamp((int)floorf(xa) - rx0, 0, rw - 1);
 			int px1 = iclamp((int)floorf(xb) - rx0, 0, rw - 1);
@@ -314,10 +350,8 @@ void op_rasterize_shape_surface(const Document *d, const ShapeData *sd, Surface 
 	xfree(pd);
 	int rw = rect_w(r), rh = rect_h(r);
 	float *buf = xcalloc((size_t)rw * rh * 4, sizeof(float));
-	int ne = 0;
-	ScanEdge *edges = collect_scan_edges(polys, np, &ne);
-	int xs_cap = imax(64, ne);
-	float *xs = xmalloc((size_t)xs_cap * sizeof(float));
+	ScanPath sp;
+	scan_path_init(&sp, polys, np);
 	uint8_t *row_cov = xmalloc((size_t)rw);
 	bool do_fill = sd->fill_kind > 0 && sd->kind != SHAPE_LINE;
 	bool do_grad = do_fill && sd->fill_kind == 2 && sd->fill_grad.nc >= 2;
@@ -330,7 +364,7 @@ void op_rasterize_shape_surface(const Document *d, const ShapeData *sd, Surface 
 	for (int y = 0; y < rh; y++) {
 		float fy = (float)(r.y0 + y);
 		if (do_fill || (do_stroke && sd->stroke_align != 0))
-			scanline_row_cov(edges, ne, r.x0, rw, fy, xs, xs_cap, row_cov);
+			scanline_row_cov(&sp, r.x0, rw, fy, row_cov);
 		else
 			memset(row_cov, 0, (size_t)rw);
 		for (int x = 0; x < rw; x++) {
@@ -356,8 +390,7 @@ void op_rasterize_shape_surface(const Document *d, const ShapeData *sd, Surface 
 	}
 	surface_write_rgba_region(dst, r, buf);
 	xfree(row_cov);
-	xfree(xs);
-	xfree(edges);
+	scan_path_free(&sp);
 	xfree(buf);
 	free_polys(polys, np);
 }
@@ -372,20 +405,17 @@ void op_rasterize_path_fill(const Document *d, const PathData *pd, Surface *dst,
 	int rw = rect_w(r), rh = rect_h(r);
 	float *buf = xmalloc((size_t)rw * rh * 4 * sizeof(float));
 	surface_read_rgba_region(dst, r, buf);
-	int ne = 0;
-	ScanEdge *edges = collect_scan_edges(polys, np, &ne);
-	int xs_cap = imax(64, ne);
-	float *xs = xmalloc((size_t)xs_cap * sizeof(float));
+	ScanPath sp;
+	scan_path_init(&sp, polys, np);
 	uint8_t *row_cov = xmalloc((size_t)rw);
 	for (int y = 0; y < rh; y++) {
-		scanline_row_cov(edges, ne, r.x0, rw, (float)(r.y0 + y), xs, xs_cap, row_cov);
+		scanline_row_cov(&sp, r.x0, rw, (float)(r.y0 + y), row_cov);
 		for (int x = 0; x < rw; x++)
 			if (row_cov[x] > 0) blend_over_px(buf + ((size_t)y * rw + x) * 4, rgba, row_cov[x] / 16.0f);
 	}
 	surface_write_rgba_region(dst, r, buf);
 	xfree(row_cov);
-	xfree(xs);
-	xfree(edges);
+	scan_path_free(&sp);
 	xfree(buf);
 	free_polys(polys, np);
 }

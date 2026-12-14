@@ -33,19 +33,22 @@ static void init_layer_mask_single_undo(Session *s, Layer *l, bool fill_black) {
 	s->mask_edit = true;
 }
 
+/* The active layer when it can take a new mask, its pending move baked in: the mask is written in
+ * document coordinates. */
+static Layer *new_mask_target(Session *s) {
+	const Layer *a = doc_active(s->doc);
+	if (!a || a->has_mask || !doc_layer_can(s->doc, s->doc->active, LOCK_ACT_STYLE, false)) return NULL;
+	Layer *l = doc_active_mut(s->doc);
+	engine_bake_offset(s->doc, l);
+	return l;
+}
+
 static void c_lm_reveal_sel(Session *s) {
 	if (!f1_has_sel(s)) { layer_add_mask(s, false); return; }
-	Layer *l = doc_active_mut(s->doc);
-	if (!l || l->has_mask) return;
+	Layer *l = new_mask_target(s);
+	if (!l) return;
 	init_layer_mask_single_undo(s, l, true);
-	Rect b = sel_bounds(s->doc);
-	if (!rect_is_empty(b)) {
-		size_t n = (size_t)rect_w(b) * rect_h(b);
-		float *buf = xmalloc(n * sizeof(float));
-		surface_read_mask_region(&s->doc->selection, b, buf);
-		surface_write_mask_region(&l->mask, b, buf);
-		xfree(buf);
-	}
+	engine_mask_from(&l->mask, &s->doc->selection, sel_bounds(s->doc), MASK_FROM_GRAY);
 	session_refresh_layer_fx(s, l);
 	session_invalidate_layer(s, l);
 	history_push(s, "Reveal Selection");
@@ -53,18 +56,10 @@ static void c_lm_reveal_sel(Session *s) {
 
 static void c_lm_hide_sel(Session *s) {
 	if (!f1_has_sel(s)) { layer_add_mask(s, true); return; }
-	Layer *l = doc_active_mut(s->doc);
-	if (!l || l->has_mask) return;
+	Layer *l = new_mask_target(s);
+	if (!l) return;
 	init_layer_mask_single_undo(s, l, false);
-	Rect b = sel_bounds(s->doc);
-	if (!rect_is_empty(b)) {
-		size_t n = (size_t)rect_w(b) * rect_h(b);
-		float *buf = xmalloc(n * sizeof(float));
-		surface_read_mask_region(&s->doc->selection, b, buf);
-		for (size_t i = 0; i < n; i++) buf[i] = 1.0f - buf[i];
-		surface_write_mask_region(&l->mask, b, buf);
-		xfree(buf);
-	}
+	engine_mask_from(&l->mask, &s->doc->selection, sel_bounds(s->doc), MASK_FROM_GRAY_INVERTED);
 	session_refresh_layer_fx(s, l);
 	session_invalidate_layer(s, l);
 	history_push(s, "Hide Selection");
@@ -72,19 +67,11 @@ static void c_lm_hide_sel(Session *s) {
 
 static void c_lm_from_trans(Session *s) {
 	if (!f1_has_doc(s)) return;
-	Layer *l = doc_active_mut(s->doc);
-	if (!l || l->has_mask) return;
+	Layer *l = new_mask_target(s);
+	if (!l) return;
 	Rect b = surface_content_bounds(&l->pixels);
 	init_layer_mask_single_undo(s, l, true);
-	if (!rect_is_empty(b)) {
-		int w = rect_w(b), h = rect_h(b);
-		float *px = xmalloc((size_t)w * h * 4 * sizeof(float));
-		float *mk = xmalloc((size_t)w * h * sizeof(float));
-		surface_read_rgba_region(&l->pixels, b, px);
-		for (size_t i = 0; i < (size_t)w * h; i++) mk[i] = px[i * 4 + 3];
-		surface_write_mask_region(&l->mask, b, mk);
-		xfree(mk); xfree(px);
-	}
+	engine_mask_from(&l->mask, &l->pixels, b, MASK_FROM_ALPHA);
 	session_refresh_layer_fx(s, l);
 	session_invalidate_layer(s, l);
 	history_push(s, "Mask From Transparency");
@@ -100,21 +87,34 @@ static void c_arr_fwd(Session *s) { if (f1_has_doc(s) && s->doc->active + 1 < s-
 static void c_arr_back1(Session *s) { if (f1_has_doc(s) && s->doc->active > 0) layer_reorder(s, s->doc->active, s->doc->active - 1); }
 static void c_arr_back(Session *s) { if (f1_has_doc(s)) layer_reorder(s, s->doc->active, s->doc->layers[0]->is_background ? 1 : 0); }
 
+typedef struct { int lo, hi; bool clipped; } LayerRun;
+
+/* Reverses the order of the top-level layers. A group travels with its contents and a layer with the
+ * ones clipped to it, each keeping its own order inside. */
 static void c_arr_rev(Session *s) {
 	if (!f1_has_doc(s) || s->doc->nlayers < 2) return;
 	Document *d = s->doc;
-	int lo = d->layers[0]->is_background ? 1 : 0, hi = d->nlayers - 1;
-	if (lo >= hi) return;
+	int n = d->nlayers, lo = d->layers[0]->is_background ? 1 : 0, nu = 0;
+	LayerRun *u = xmalloc((size_t)n * sizeof *u);
+	for (int i = n - 1; i >= lo;) { /* from the top */
+		int at = doc_group_span(d, i);
+		bool clipped = d->layers[i]->clipped;
+		if (nu > 0 && u[nu - 1].clipped) { u[nu - 1].lo = at; u[nu - 1].clipped = clipped; }
+		else u[nu++] = (LayerRun){ at, i, clipped };
+		i = at - 1;
+	}
+	/* a run still looking for its base is clipped to the Background: it stays on it */
+	int nmove = nu > 0 && u[nu - 1].clipped ? nu - 1 : nu;
+	if (nmove < 2) { xfree(u); return; }
 	uint64_t active_id = d->layers[d->active]->id;
-	while (lo < hi) {
-		const Layer *tmp = d->layers[lo];
-		d->layers[lo] = d->layers[hi];
-		d->layers[hi] = tmp;
-		lo++; hi--;
-	}
-	for (int i = 0; i < d->nlayers; i++) {
-		if (d->layers[i]->id == active_id) { d->active = i; break; }
-	}
+	const Layer **src = xmalloc(sizeof(const Layer *) * (size_t)n);
+	memcpy(src, d->layers, sizeof(const Layer *) * (size_t)n);
+	int o = nmove < nu ? u[nmove].hi + 1 : lo;
+	for (int k = 0; k < nmove; k++)
+		for (int i = u[k].lo; i <= u[k].hi; i++) d->layers[o++] = src[i];
+	xfree(src);
+	xfree(u);
+	d->active = imax(0, doc_find_layer_by_id(d, active_id));
 	session_invalidate(s, doc_bounds(d));
 	history_push(s, "Reverse Layers");
 }
@@ -158,7 +158,7 @@ static void align_layers(Session *s, int mode) {
 	if (nsel > 1) {
 		int first = 1;
 		for (int i = 0; i < d->nlayers; i++) {
-			if (!d->layers[i]->selected) continue;
+			if (!layer_is_selected(d, i)) continue;
 			Rect b = surface_content_bounds(&d->layers[i]->pixels);
 			if (rect_is_empty(b)) continue;
 			ref = first ? b : rect_union(ref, b);
@@ -167,9 +167,9 @@ static void align_layers(Session *s, int mode) {
 	}
 	bool moved = false;
 	for (int i = 0; i < d->nlayers; i++) {
-		if (nsel > 1 ? !d->layers[i]->selected : i != d->active) continue;
-		Layer *l = doc_layer_mut(d, i);
-		Rect b = surface_content_bounds(&l->pixels);
+		if (!layer_is_selected(d, i)) continue;
+		if (!doc_layer_can(d, i, LOCK_ACT_MOVE, false)) continue; /* a locked layer is only a reference */
+		Rect b = surface_content_bounds(&d->layers[i]->pixels);
 		if (rect_is_empty(b)) continue;
 		int dx = 0, dy = 0;
 		if (mode == 0) dy = ref.y0 - b.y0;
@@ -179,7 +179,7 @@ static void align_layers(Session *s, int mode) {
 		else if (mode == 4) dx = (ref.x0 + ref.x1) / 2 - (b.x0 + b.x1) / 2;
 		else if (mode == 5) dx = ref.x1 - b.x1;
 		if (dx || dy) {
-			translate_layer_all(s, l, dx, dy);
+			translate_layer_all(s, doc_layer_mut(d, i), dx, dy);
 			moved = true;
 		}
 	}
@@ -203,7 +203,7 @@ static void distribute_layers(Session *s, int mode) {
 	DistItem *items = xmalloc((size_t)d->nlayers * sizeof(DistItem));
 	int n = 0;
 	for (int i = 0; i < d->nlayers; i++) {
-		if (!d->layers[i]->selected) continue;
+		if (!layer_is_selected(d, i)) continue; /* the flags alone outlive the selection */
 		Rect b = surface_content_bounds(&d->layers[i]->pixels);
 		if (rect_is_empty(b)) continue;
 		items[n].idx = i; items[n].b = b; items[n].key = dist_key(b, mode);
@@ -227,7 +227,7 @@ static void distribute_layers(Session *s, int mode) {
 		for (int i = 1; i < n - 1; i++) {
 			int target = (int)floor(cur_pos + 0.5);
 			int delta = target - (horiz ? items[i].b.x0 : items[i].b.y0);
-			if (delta) {
+			if (delta && doc_layer_can(d, items[i].idx, LOCK_ACT_MOVE, false)) {
 				translate_layer_all(s, doc_layer_mut(d, items[i].idx), horiz ? delta : 0, horiz ? 0 : delta);
 				moved = true;
 			}
@@ -238,7 +238,7 @@ static void distribute_layers(Session *s, int mode) {
 		for (int i = 1; i < n - 1; i++) {
 			int target = k0 + (int)floor((double)(k1 - k0) * i / (double)(n - 1) + 0.5);
 			int delta = target - items[i].key;
-			if (delta) {
+			if (delta && doc_layer_can(d, items[i].idx, LOCK_ACT_MOVE, false)) {
 				translate_layer_all(s, doc_layer_mut(d, items[i].idx), horiz ? delta : 0, horiz ? 0 : delta);
 				moved = true;
 			}
@@ -268,23 +268,39 @@ static void c_merge_vis(Session *s) {
 	if (!f1_has_doc(s) || s->doc->nlayers < 2) return;
 	cmd_run(s, "layer.flatten");
 }
-static void c_del_hidden(Session *s) {
+/* Deletes every layer `want` picks that its locks let go, a group with its contents, as one history
+ * step. One layer always stays. The active layer stays active when it survives. */
+static void delete_layers(Session *s, bool (*want)(const Layer *l), const char *label) {
 	if (!f1_has_doc(s)) return;
+	Document *d = s->doc;
+	uint64_t active_id = d->layers[d->active]->id, parent = 0;
 	int del = 0;
-	for (int i = s->doc->nlayers - 1; i >= 0; i--) {
-		const Layer *l = s->doc->layers[i];
-		if (!l->visible && !l->is_background && s->doc->nlayers > 1 && doc_layer_can(s->doc, i, LOCK_ACT_DELETE, false)) {
-			if (l->kind == LAYER_GROUP) {
-				uint64_t gid = l->id, pid = l->parent_id;
-				for (int j = 0; j < s->doc->nlayers; j++)
-					if (s->doc->layers[j]->parent_id == gid) doc_layer_mut(s->doc, j)->parent_id = pid;
-			}
-			doc_remove_layer(s->doc, i);
-			del++;
-		}
+	for (int i = d->nlayers - 1; i >= 0; i--) { /* a group before its contents */
+		const Layer *l = d->layers[i];
+		if (l->is_background || !want(l) || !doc_layer_can(d, i, LOCK_ACT_DELETE, false)) continue;
+		int lo = doc_group_span(d, i);
+		if (d->nlayers - (i - lo + 1) < 1) continue;
+		if (parent && parent != l->parent_id) session_refresh_ancestor_group_fx(s, parent);
+		parent = l->parent_id;
+		for (int k = i; k >= lo; k--) { doc_remove_layer(d, k); del++; }
+		i = lo;
 	}
-	if (del) { session_invalidate(s, doc_bounds(s->doc)); history_push(s, "Delete Hidden Layers"); }
+	if (!del) return;
+	int at = doc_find_layer_by_id(d, active_id);
+	if (at >= 0) d->active = at;
+	else s->mask_edit = false;
+	if (parent) session_refresh_ancestor_group_fx(s, parent);
+	session_invalidate(s, doc_bounds(d));
+	history_push(s, label);
 }
+static bool layer_hidden(const Layer *l) { return !l->visible; }
+static bool layer_empty(const Layer *l) {
+	if (l->kind != LAYER_RASTER) return false;
+	layer_ensure_loaded(l); /* a layer not read from the file yet has no tiles either */
+	return l->pixels.count == 0;
+}
+static void c_del_hidden(Session *s) { delete_layers(s, layer_hidden, "Delete Hidden Layers"); }
+static void c_del_empty(Session *s) { delete_layers(s, layer_empty, "Delete Empty Layers"); }
 static void c_bg_from_layer(Session *s) {
 	if (!f1_has_doc(s)) return;
 	Layer *l = doc_layer_mut(s->doc, 0);
@@ -304,18 +320,6 @@ static void c_layer_via_cut(Session *s) {
 	if (!f1_has_sel(s)) return;
 	cmd_run(s, "edit.cut");
 	cmd_run(s, "edit.paste");
-}
-static void c_del_empty(Session *s) {
-	if (!f1_has_doc(s)) return;
-	int del = 0;
-	for (int i = s->doc->nlayers - 1; i >= 0; i--) {
-		const Layer *l = s->doc->layers[i];
-		if (l->kind == LAYER_RASTER && !l->is_background && l->pixels.count == 0 && s->doc->nlayers > 1) {
-			doc_remove_layer(s->doc, i);
-			del++;
-		}
-	}
-	if (del) { session_invalidate(s, doc_bounds(s->doc)); history_push(s, "Delete Empty Layers"); }
 }
 static void c_flat_fx(Session *s) {
 	if (!f1_has_doc(s)) return;
@@ -437,11 +441,15 @@ static void c_ia_sc(Session *s) { apply_img_adj(s, ADJ_SELECTIVE_COLOR, "Selecti
 
 static void c_sel_all_layers(Session *s) {
 	if (!f1_has_doc(s)) return;
-	for (int i = 0; i < s->doc->nlayers; i++) doc_layer_mut(s->doc, i)->selected = true;
+	Document *d = s->doc; /* every layer but the Background, as Photoshop */
+	if (d->layers[d->active]->is_background && d->nlayers > 1) layer_select(s, d->nlayers - 1);
+	for (int i = 0; i < d->nlayers; i++) doc_layer_mut(d, i)->selected = !d->layers[i]->is_background || i == d->active;
+	d->multi_owner = d->layers[d->active]->id; /* without it the flags do not count (layer_is_selected) */
 }
 static void c_sel_desel_layers(Session *s) {
 	if (!f1_has_doc(s)) return;
 	for (int i = 0; i < s->doc->nlayers; i++) doc_layer_mut(s->doc, i)->selected = false;
+	s->doc->multi_owner = 0;
 }
 static void c_matting_decontam(Session *s) {
 	if (!f1_can_edit(s)) return;

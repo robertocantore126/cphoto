@@ -76,6 +76,9 @@ bool blend_is_separable(BlendMode m);
 
 float blend_channel(BlendMode m, float cb, float cs);
 void blend_rgb(BlendMode m, const float cb[3], const float cs[3], float out[3]);
+/* sRGB <-> CIE Lab (D65), as the LCh blend modes use it */
+void color_srgb_to_lab(const float c[3], float lab[3]);
+void color_lab_to_srgb(const float lab[3], float out[3]);
 
 /* W3C/PDF general formula over straight alpha:
  *   ao = as + ab(1-as);  ao*Co = (1-as)*ab*Cb + (1-ab)*as*Cs + as*ab*B(Cb,Cs).

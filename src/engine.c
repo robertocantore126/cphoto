@@ -174,6 +174,7 @@ void session_set_document(Session *s, Document *d, const char *label) {
 	snprintf(s->hist[0].label, sizeof s->hist[0].label, "%s", label);
 	s->nhist = 1;
 	s->hist_pos = 0;
+	s->saved_pos = 0; /* the state the file was opened at */
 	s->chan_rgb_vis[0] = s->chan_rgb_vis[1] = s->chan_rgb_vis[2] = true;
 	s->active_channel = -1;
 	s->active_snap = -1;
@@ -226,6 +227,9 @@ bool session_save_path(Session *s, const wchar_t *path) {
 		b = b ? b + 1 : path;
 		plat_utf16_to_utf8(b, s->doc->name, sizeof s->doc->name);
 		s->modified = false;
+		/* the state the file now holds: Undo, then Redo back to it, leaves the title clean. With a
+		 * snapshot selected the file holds the snapshot, which is no state of the history. */
+		s->saved_pos = s->active_snap >= 0 ? -1 : s->hist_pos;
 	}
 	status(s, "Saved %s", s->doc->name);
 	return true;
@@ -237,10 +241,12 @@ static void history_push_impl(Session *s, const char *label) {
 	s->fade_arm = false;
 	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free_fields_later(&s->hist[i].doc);
 	s->nhist = s->hist_pos + 1;
+	if (s->saved_pos > s->hist_pos) s->saved_pos = -1; /* that edit threw the saved state away */
 	if (s->nhist == HISTORY_STATES) {
 		doc_free_fields_later(&s->hist[0].doc);
 		memmove(&s->hist[0], &s->hist[1], sizeof(HistState) * (HISTORY_STATES - 1));
 		s->nhist--;
+		s->saved_pos = s->saved_pos > 0 ? s->saved_pos - 1 : -1; /* the dropped state held the file */
 	}
 	/* Memory-bounded history: under high tile/scratch pressure, trim oldest states (always keep >= 6). */
 	SpillStats ss;
@@ -250,6 +256,7 @@ static void history_push_impl(Session *s, const char *label) {
 		doc_free_fields(&s->hist[0].doc);
 		memmove(&s->hist[0], &s->hist[1], sizeof(HistState) * (size_t)(s->nhist - 1));
 		s->nhist--;
+		s->saved_pos = s->saved_pos > 0 ? s->saved_pos - 1 : -1;
 		spill_stats(&ss);
 	}
 	doc_clone_into(&s->hist[s->nhist].doc, s->doc);
@@ -291,6 +298,7 @@ void history_amend(Session *s) {
 	doc_free_fields(&s->hist[s->hist_pos].doc);
 	doc_clone_into(&s->hist[s->hist_pos].doc, s->doc);
 	s->hist[s->hist_pos].id = next_id();
+	if (s->saved_pos == s->hist_pos) s->saved_pos = -1; /* the state changed under the file */
 	s->cache.hist_cur_id = s->hist[s->hist_pos].id;
 	s->edit_serial++;
 }
@@ -332,7 +340,8 @@ static void restore(Session *s, int pos) {
 	s->edit_serial++;
 	s->active_snap = -1;
 	s->sel_changed = true;
-	s->modified = true;
+	/* clean only on the state the file itself holds: undoing onto any other state is a difference */
+	s->modified = (pos != s->saved_pos);
 	PC_ZONE_END();
 }
 
@@ -373,6 +382,7 @@ void session_auto_raster_settle(Session *s, bool force_drop) {
 	restore(s, pos);
 	for (int i = pos + 1; i < s->nhist; i++) doc_free_fields(&s->hist[i].doc);
 	s->nhist = pos + 1;
+	if (s->saved_pos > pos) s->saved_pos = -1;
 	s->modified = s->auto_raster_was_modified;
 }
 
@@ -402,6 +412,7 @@ void history_select_snapshot(Session *s, int idx) {
 	s->active_snap = idx;
 	s->edit_serial++;
 	s->modified = true;
+	s->saved_pos = -1; /* the history state no longer describes this document */
 	s->fade_eligible = s->fade_arm = false;
 	s->sel_changed = true;
 }
@@ -463,6 +474,7 @@ static Layer *edit_begin(Session *s, Layer *stand);
 static void edit_end(Session *s, const Layer *t);
 static bool can_edit_pixels_ex(Session *s, const char *tool, bool new_layer_ok);
 static bool can_edit_pixels(Session *s, const char *tool) { return can_edit_pixels_ex(s, tool, true); }
+static void drop_auto_layer(Session *s); /* defined with tool_cancel */
 
 bool session_has_doc(const Session *s) { return s && s->doc != NULL && !s->dragging; }
 bool session_can_edit_pixels(Session *s, const char *what) { return can_edit_pixels(s, what); }
@@ -616,6 +628,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 	/* Photoshop: Ctrl inverts Auto-Select for this drag. With Auto-Select on (cphoto's default),
 	 * Ctrl+drag moves the selected layer even where another layer covers it or it has no pixel. */
 	bool pick = s->move_auto_select != ((mods & KMOD_CTRL) != 0);
+	s->move_pre_ok = false; /* nothing to restore until the pixels are cloned below */
 	s->move_marquee = s->move_marquee_whole = (mods & KMOD_ALT) != 0; /* Alt+drag, from anywhere */
 	if (s->move_marquee) {
 		s->move_marquee_add = (mods & KMOD_SHIFT) != 0;
@@ -672,6 +685,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 		if (s->move_n == 0) return; /* an empty group: nothing to move */
 	}
 	surface_clone(&s->move_pre, &l->pixels);
+	s->move_pre_ok = true;
 	s->move_has_sel = !s->move_group && d->has_selection && !(l->kind == LAYER_SMART) &&
 		!(l->kind == LAYER_TEXT) &&
 		!(l->kind == LAYER_SHAPE);
@@ -778,6 +792,24 @@ static void grad_preview_begin(Session *s) {
 	}
 }
 
+/* Paint Bucket: one shot, applied where the press lands. A press outside the canvas fills nothing. */
+static void bucket_down(Session *s, Document *d, double x, double y) {
+	if (!can_edit_pixels(s, "paint bucket")) return;
+	Layer stand, *t = edit_begin(s, &stand);
+	Rect r = op_bucket(d, t, (int)floor(x), (int)floor(y), s->fg, &s->bucket);
+	edit_end(s, t);
+	if (!rect_is_empty(r)) {
+		session_invalidate(s, r);
+		session_refresh_layer_fx(s, doc_active_mut(d));
+		history_push(s, "Paint Bucket");
+	} else {
+		/* The layer can_edit_pixels made for it goes again: it was never in history, so it stayed
+		 * as a layer no Undo step could reach. */
+		drop_auto_layer(s);
+		s->auto_layer_id = 0;
+	}
+}
+
 static void tool_down_impl(Session *s, double x, double y, float pressure, int mods) {
 	if (!s->doc || s->dragging) return;
 	Document *d = s->doc;
@@ -873,18 +905,9 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		if (!can_edit_pixels(s, "gradient tool")) return;
 		grad_preview_begin(s);
 		return;
-	case TOOL_BUCKET: {
-		if (!can_edit_pixels(s, "paint bucket")) return;
-		Layer stand, *t = edit_begin(s, &stand);
-		Rect r = op_bucket(d, t, (int)floor(x), (int)floor(y), s->fg, &s->bucket);
-		edit_end(s, t);
-		if (!rect_is_empty(r)) {
-			session_invalidate(s, r);
-			session_refresh_layer_fx(s, doc_active_mut(d));
-			history_push(s, "Paint Bucket");
-		}
+	case TOOL_BUCKET:
+		bucket_down(s, d, x, y);
 		return;
-	}
 	case TOOL_EYEDROPPER:
 		sample_color(s, x, y, (mods & KMOD_ALT) != 0);
 		s->dragging = true;
@@ -1086,6 +1109,7 @@ static void tool_up_move(Session *s) {
 		session_refresh_layer_fx(s, doc_active_mut(d));
 	}
 	surface_free(&s->move_pre);
+	s->move_pre_ok = false;
 	if (s->move_has_sel) surface_free(&s->move_sel_pre);
 	if (s->move_dx || s->move_dy) {
 		PC_ZONE_BEGIN_ID(hp, "tool.up.history", CAT_CPU);
@@ -1162,6 +1186,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 	case TOOL_GRADIENT: {
 		if (fabs(x - s->ax) + fabs(y - s->ay) < 1.0) {
 			grad_preview_revert(s);
+			drop_auto_layer(s); /* a click draws nothing: the layer made for it goes too */
 			break;
 		}
 		if (s->grad.non_destructive) {
@@ -1243,6 +1268,18 @@ void tool_double_click(Session *s, double x, double y) {
 	s->sel_changed = true;
 }
 
+/* The layer an auto-layer action made for a stroke or a one-shot op goes again when that action
+ * changed nothing: it was never in history, so leaving it makes a layer Undo cannot reach. */
+static void drop_auto_layer(Session *s) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || !s->auto_layer_id || d->nlayers <= 1) return;
+	if (!doc_active(d) || doc_active(d)->id != s->auto_layer_id) return;
+	int i = d->active;
+	session_invalidate_layer(s, d->layers[i]);
+	doc_remove_layer(d, i);
+	d->active = iclamp(i - 1, 0, d->nlayers - 1);
+}
+
 void tool_cancel(Session *s) {
 	if (s->poly_active) { s->poly_active = false; s->nlasso = 0; s->sel_changed = true; }
 	if (!s->dragging || !s->doc) { s->dragging = false; session_auto_raster_settle(s, true); return; }
@@ -1261,17 +1298,30 @@ void tool_cancel(Session *s) {
 		break;
 	}
 	case TOOL_MOVE:
+		/* A marquee drag (Alt+drag, or a drag that started on empty canvas) changes no pixel, so
+		 * there is nothing to put back. Restoring anyway handed the layer whatever the last move
+		 * had left behind - an emptied surface, or one already freed - and the stale move_group /
+		 * move_n zeroed the offsets of the previous move's layers. */
+		if (!s->move_pre_ok) break;
 		/* the original place too: move_last only holds the last step's area */
 		session_invalidate(s, rect_union(s->move_last, s->move_has_sel ? s->move_last : s->move_src));
 		for (int k = 0; s->move_group && k < s->move_n; k++) {
 			Layer *ml = doc_layer_mut(d, s->move_idx[k]);
 			ml->ox = ml->oy = 0;
 		}
-		Layer *ml = doc_active_mut(d);
-		ml->ox = ml->oy = 0;
-		surface_free(&ml->pixels);
-		ml->pixels = s->move_pre;
-		if (s->move_has_sel) { surface_free(&d->selection); d->selection = s->move_sel_pre; }
+		{
+			Layer *ml = doc_active_mut(d);
+			ml->ox = ml->oy = 0;
+			surface_free(&ml->pixels);
+			ml->pixels = s->move_pre;
+			memset(&s->move_pre, 0, sizeof s->move_pre); /* one owner: no aliasing to free twice */
+		}
+		if (s->move_has_sel) {
+			surface_free(&d->selection);
+			d->selection = s->move_sel_pre;
+			memset(&s->move_sel_pre, 0, sizeof s->move_sel_pre);
+		}
+		s->move_pre_ok = false;
 		break;
 	case TOOL_GRADIENT:
 		grad_preview_revert(s);
@@ -1281,12 +1331,7 @@ void tool_cancel(Session *s) {
 		break;
 	}
 	/* the layer the first dab made to paint on goes with the stroke (it was never in history) */
-	if (s->auto_layer_id && d->nlayers > 1 && doc_active(d) && doc_active(d)->id == s->auto_layer_id) {
-		int i = d->active;
-		session_invalidate_layer(s, d->layers[i]);
-		doc_remove_layer(d, i);
-		d->active = iclamp(i - 1, 0, d->nlayers - 1);
-	}
+	drop_auto_layer(s);
 	s->auto_layer_id = 0;
 	s->nlasso = 0;
 	s->sel_changed = true;
@@ -1467,25 +1512,14 @@ void layer_add_mask(Session *s, bool hide_all) {
 	Document *d = s->doc;
 	Layer *l = d ? doc_active_mut(d) : NULL;
 	if (!l || l->has_mask || !doc_layer_can(d, d->active, LOCK_ACT_STYLE, false)) return;
+	engine_bake_offset(d, l); /* the selection below is in document coordinates */
 	l->has_mask = true;
 	l->mask_enabled = true;
-	surface_clear(&l->mask); /* an empty mask reads as white: reveal all */
-	if (d->has_selection) { /* reveal the selection: everything else is hidden */
-		/* the mask must cover everything the layer can change: its tiles, or the whole document for
-		 * a layer with no pixels of its own (an adjustment layer) */
-		Rect extent = l->kind == LAYER_RASTER ? surface_tile_bounds(&l->pixels) : doc_bounds(d);
-		Rect r = rect_isect(rect_union(sel_bounds(d), extent), doc_bounds(d));
-		if (!rect_is_empty(r)) {
-			size_t n = (size_t)rect_w(r) * rect_h(r);
-			float *buf = xmalloc(n * sizeof(float));
-			surface_read_mask_region(&d->selection, r, buf);
-			surface_write_mask_region(&l->mask, r, buf);
-			xfree(buf);
-		}
-	} else if (hide_all) {
-		float black[1] = { 0.0f };
-		surface_fill_rect(&l->mask, doc_bounds(d), black);
-	}
+	/* what the mask reads where it has no tile: hidden, outside the document too, or shown */
+	float def[1] = { d->has_selection || hide_all ? 0.0f : 1.0f };
+	surface_free(&l->mask);
+	surface_init(&l->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), def);
+	if (d->has_selection) engine_mask_from(&l->mask, &d->selection, sel_bounds(d), MASK_FROM_GRAY);
 	s->mask_edit = true;
 	session_refresh_layer_fx(s, l);
 	mask_invalidate(s);
@@ -1801,11 +1835,9 @@ static void c_layer_clip(Session *s) {
 	history_push(s, l->clipped ? "Create Clipping Mask" : "Release Clipping Mask");
 }
 static void c_from_bg(Session *s) {
-	Layer *l = doc_active_mut(s->doc);
-	l->is_background = false;
-	memset(&l->locks, 0, sizeof l->locks);
-	snprintf(l->name, sizeof l->name, "Layer 0");
-	history_push(s, "Layer From Background");
+	/* The same conversion the Layers panel's unlock takes. A Background has no alpha channel, and
+	 * a layer that keeps that format can never hold a transparent pixel. */
+	layer_unlock_all(s, s->doc->active);
 }
 
 /* Composite the active layer into the one below (Merge Down). */

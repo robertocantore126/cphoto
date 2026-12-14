@@ -55,6 +55,44 @@ static void run(const FilterExParams *p, const float *in, float *out, Rect r) {
 	free(bi); free(bo);
 }
 
+/* Visual Kei Acid at two sizes of the same picture: n pixels a side, dark left, light right, a red disc */
+static void acid_at(int n, const FilterExParams *p, float at[4][4]) {
+	float *in = malloc((size_t)n * n * 16), *out = malloc((size_t)n * n * 16);
+	for (int y = 0; y < n; y++)
+		for (int x = 0; x < n; x++) {
+			float *q = in + ((size_t)y * n + x) * 4, u = (float)x / n - 0.5f, v = (float)y / n - 0.75f;
+			float g = x < n / 4 ? 0.0f : x < n / 2 ? 0.12f : 0.9f;
+			q[0] = g; q[1] = g * 0.97f; q[2] = g * 0.94f; q[3] = 0.5f;
+			if (u * u + v * v < 0.02f) { q[0] = 0.85f; q[1] = 0.2f; q[2] = 0.1f; }
+		}
+	FilterPass f = { in, out, n, n, 0, 0, 0, 0, n, n };
+	filter_ex_apply(p, &f, n, n, 0, 0);
+	static const float P[4][2] = { { 0.12f, 0.3f }, { 0.37f, 0.3f }, { 0.8f, 0.3f }, { 0.5f, 0.75f } };
+	for (int i = 0; i < 4; i++) memcpy(at[i], out + ((size_t)(P[i][1] * n) * n + (size_t)(P[i][0] * n)) * 4, 16);
+	free(in); free(out);
+}
+
+static void acid_checks(void) {
+	FilterExParams p;
+	filter_ex_defaults(FILTER_VKEI_ACID, &p);
+	p.noise = 0.0f;
+	float a[4][4], b[4][4], worst = 0.0f;
+	acid_at(160, &p, a);
+	acid_at(480, &p, b);
+	for (int i = 0; i < 4; i++) {
+		printf("    acid %d: %.0f %.0f %.0f\n", i, b[i][0] * 255, b[i][1] * 255, b[i][2] * 255);
+		for (int k = 0; k < 4; k++) worst = fmaxf(worst, fabsf(a[i][k] - b[i][k]));
+	}
+	float sp = fmaxf(b[0][0], fmaxf(b[0][1], b[0][2])) - fminf(b[0][0], fminf(b[0][1], b[0][2]));
+	check(b[0][1] > 0.8f && sp < 0.05f, "Acid: black turns white and stays neutral");
+	check(fmaxf(b[2][0], fmaxf(b[2][1], b[2][2])) < b[1][0], "Acid: light areas come out darker than dark ones");
+	check(b[3][0] > b[3][1] + 0.2f && b[0][3] == 0.5f, "Acid: red stays red and alpha is kept");
+	check(worst < 0.06f, "Acid: the same picture at three times the size gets the same colours");
+	p.base.amount = 0.0f;
+	acid_at(160, &p, a);
+	check(fabsf(a[2][0] - 0.9f) < 1e-5f, "Acid: Strength 0 leaves the image unchanged");
+}
+
 int main(int argc, char **argv) {
 	par_init();
 	printf("test_vkei: Visual Kei Poster\n");
@@ -104,6 +142,7 @@ int main(int argc, char **argv) {
 		fclose(fp);
 	}
 	free(in); free(whole); free(tiled);
+	acid_checks();
 	printf(g_fail ? "test_vkei: %d FAILED\n" : "test_vkei: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }

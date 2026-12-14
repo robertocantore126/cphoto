@@ -410,7 +410,7 @@ static void note(PsdReport *rep, const char *what, int n) {
 /* A file without layers: its composite is the document. */
 static bool flat_layer(PsdFile *p, Document *d, TileInterner *in, char *err, size_t cap) {
 	size_t bytes = (size_t)p->w * (size_t)p->h * 4u;
-	uint8_t *rgba = bytes <= (2ULL << 30) ? xmalloc_try(bytes) : NULL;
+	uint8_t *rgba = xmalloc_try(bytes);
 	if (!rgba) { snprintf(err, cap, "Not enough memory for a flat %dx%d Photoshop document.", p->w, p->h); return false; }
 	bool ok = psd_read_merged(p, rgba, err, cap);
 	if (ok) {

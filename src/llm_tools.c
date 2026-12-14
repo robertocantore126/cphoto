@@ -145,15 +145,17 @@ static Tool parse_paint_tool(const char *name) {
 	return TOOL_BRUSH;
 }
 
+static bool is_num(const JsonVal *v) { return v && v->type == JSON_NUM; }
+
 static bool read_stroke_pt(const JsonVal *p, double *x, double *y, float *pr) {
 	*pr = 1.0f;
-	if (p && p->type == JSON_ARRAY && p->count >= 2) {
+	if (p && p->type == JSON_ARRAY && is_num(json_at(p, 0)) && is_num(json_at(p, 1))) {
 		*x = json_num(json_at(p, 0), 0.0);
 		*y = json_num(json_at(p, 1), 0.0);
 		if (p->count >= 3) *pr = fclamp((float)json_num(json_at(p, 2), 1.0), 0.01f, 1.0f);
 		return true;
 	}
-	if (p && p->type == JSON_OBJECT) {
+	if (p && p->type == JSON_OBJECT && is_num(json_get(p, "x")) && is_num(json_get(p, "y"))) {
 		*x = json_num(json_get(p, "x"), 0.0);
 		*y = json_num(json_get(p, "y"), 0.0);
 		if (json_has(p, "pressure")) *pr = fclamp((float)json_num(json_get(p, "pressure"), 1.0), 0.01f, 1.0f);
@@ -166,7 +168,15 @@ static bool read_stroke_pt(const JsonVal *p, double *x, double *y, float *pr) {
  * painting in an attached GUI must not change the brush the person is holding. */
 void llm_tool_paint_stroke(Session *s, const JsonVal *args, LlmResult *out) {
 	if (!s->doc) { fail_res(out, "no open document"); return; }
-	const JsonVal *pts = json_get(args, "points");
+	/* everything is checked before the tool, brush or colour change: a refusal leaves them alone */
+	const JsonVal *pts = json_get(args, "points"), *cv = json_get(args, "color");
+	double x = 0, y = 0;
+	float pr = 1.0f, col[4];
+	if (!pts || pts->type != JSON_ARRAY || pts->count < 1) { fail_res(out, "'points' needs at least one [x, y] point"); return; }
+	for (int i = 0; i < pts->count; i++)
+		if (!read_stroke_pt(json_at(pts, i), &x, &y, &pr)) { fail_res(out, "every point is [x, y], [x, y, pressure] or {x, y, pressure}"); return; }
+	bool has_color = cv && cv->type != JSON_NULL;
+	if (has_color && !llm_parse_color(cv, col)) { fail_res(out, "'color' is not a colour ('#rrggbb' or [r, g, b])"); return; }
 	Tool prev_tool = s->tool;
 	float prev_fg[4];
 	memcpy(prev_fg, s->fg, sizeof prev_fg);
@@ -181,12 +191,9 @@ void llm_tool_paint_stroke(Session *s, const JsonVal *args, LlmResult *out) {
 	if (json_has(args, "flow")) b->flow = (float)(json_num(json_get(args, "flow"), 100.0) / 100.0);
 	if (json_has(args, "spacing")) b->spacing = (float)(json_num(json_get(args, "spacing"), 25.0) / 100.0);
 	if (json_has(args, "blend")) b->mode = llm_parse_blend(json_str(json_get(args, "blend"), NULL), b->mode);
-	float col[4];
-	if (llm_parse_color(json_get(args, "color"), col)) {
+	if (has_color) {
 		s->fg[0] = col[0]; s->fg[1] = col[1]; s->fg[2] = col[2]; s->fg[3] = 1.0f;
 	}
-	double x = 0, y = 0;
-	float pr = 1.0f;
 	read_stroke_pt(json_at(pts, 0), &x, &y, &pr);
 	tool_down(s, x, y, pr, 0);
 	for (int i = 1; i < pts->count; i++) {
