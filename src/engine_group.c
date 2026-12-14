@@ -420,12 +420,13 @@ void layer_commit_offset(Session *s, Layer *l) {
  * ones, and anything inside a hidden or fully locked group are clicked through (Rob's rule: the
  * Layers panel is the only way into a locked layer); the layer mask counts. -1: none. */
 static inline bool layer_has_any_lock(const Layer *l) { return l->is_background || l->locks.all || l->locks.position || l->locks.pixels || l->locks.transparent; }
+static inline bool layer_is_unmasked_solid_fill(const Layer *l) { return l->kind == LAYER_FILL && l->fill_kind == FILL_SOLID && (!l->has_mask || !l->mask_enabled || l->mask.def[0] > 0.5f / 255.0f); }
 
 int layer_pick_at(const Document *d, int px, int py) {
 	if (!d || px < 0 || py < 0 || px >= d->w || py >= d->h) return -1;
 	for (int i = d->nlayers - 1; i >= 0; i--) {
 		const Layer *l = d->layers[i];
-		if (!l->visible || layer_has_any_lock(l) || !doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false) || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
+		if (!l->visible || layer_has_any_lock(l) || layer_is_unmasked_solid_fill(l) || !doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false) || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
 		bool through = false;
 		uint64_t pid = l->parent_id;
 		for (int guard = 0; pid != 0 && guard < 32 && !through; guard++) {
@@ -552,7 +553,7 @@ int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool w
 	int nhit = 0, top = -1;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		if (!l->visible || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
+		if (!l->visible || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || layer_is_unmasked_solid_fill(l)) continue;
 		if (layer_has_any_lock(l) || !doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) continue;
 		if (!layer_ancestors_pickable(d, l)) continue;
 		int target = i;

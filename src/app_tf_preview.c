@@ -134,7 +134,7 @@ static bool tfp_upload_gpu(const Document *d) {
 	size_t total = 0;
 	int ng = 0, gi = 0;
 	for (int i = 0; i < g.n; i++) if (!g.l[i].is_group) { total += (size_t)g.l[i].tw * (size_t)g.l[i].th; ng++; }
-	if (ng == 0 || total > (128u << 20)) return false;
+	if (ng == 0 || ng > 64 || total > (128u << 20)) return false;
 	uint32_t *atlas = xmalloc_try(total * 4u);
 	if (!atlas) return false;
 	GpuTfLayer *gl = xcalloc((size_t)ng, sizeof(GpuTfLayer));
