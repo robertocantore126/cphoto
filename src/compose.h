@@ -322,15 +322,16 @@ typedef struct {
 	uint8_t *need_base;
 	int *kid_start, *kid_list, tree_cap;
 	int *cpu_layers, ncpu_layers, cpu_layers_cap;
+	int *adj_layers, nadj_layers, adj_layers_cap;
 	uint64_t *layer_mask, tree_fp; int layer_mask_cap;
 	int16_t *tile_bit; int tile_bit_cap;
 } GpuTreeState;
 
 void compose_gpu_tree_free(GpuTreeState *ts);
 void compose_gpu_build_tree(GpuTreeState *ts, const Document *d);
-void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th);
+void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int min_root);
 void compose_gpu_prebake_luts(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
-                              const Document *d, const uint64_t *layer_mask);
+                              const Document *d, const GpuTreeState *ts);
 uint32_t compose_gpu_ensure_lut(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
                                 const Layer *l, bool *out_3d, bool *out_miss);
 void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba);

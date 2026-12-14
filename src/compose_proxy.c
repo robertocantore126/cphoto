@@ -316,13 +316,14 @@ static void bake_lut3d_job(void *ctx, int k) {
 }
 
 void compose_gpu_prebake_luts(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
-                              const Document *d, const uint64_t *layer_mask) {
-	if (!res || !luts || !d || !layer_mask) return;
+                              const Document *d, const GpuTreeState *ts) {
+	if (!res || !luts || !d || !ts || !ts->layer_mask || ts->nadj_layers <= 0) return;
 	uint32_t miss_slots[CG_LUT_SLOTS];
 	int nmiss = 0;
-	for (int i = 0; i < d->nlayers; i++) {
+	for (int a = 0; a < ts->nadj_layers; a++) {
+		int i = ts->adj_layers[a];
 		const Layer *l = d->layers[i];
-		if (!l->visible || l->kind != LAYER_ADJUSTMENT || layer_mask[i] == 0ULL) continue;
+		if (!l->visible || l->kind != LAYER_ADJUSTMENT || ts->layer_mask[i] == 0ULL) continue;
 		if (l->adjust.kind == ADJ_THRESHOLD || l->adjust.kind == ADJ_EQUALIZE ||
 			(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)) || !adjust_uses_3d(l->adjust.kind)) continue;
 		Adjust norm = l->adjust;
@@ -505,7 +506,7 @@ GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *o
 void compose_gpu_tree_free(GpuTreeState *ts) {
 	if (!ts) return;
 	pc_free(ts->need_base); pc_free(ts->kid_start); pc_free(ts->kid_list);
-	pc_free(ts->cpu_layers); pc_free(ts->layer_mask); pc_free(ts->tile_bit);
+	pc_free(ts->cpu_layers); pc_free(ts->adj_layers); pc_free(ts->layer_mask); pc_free(ts->tile_bit);
 	memset(ts, 0, sizeof *ts);
 }
 
@@ -589,8 +590,21 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 		while (nc < n) nc *= 2;
 		pc_free(ts->cpu_layers); ts->cpu_layers = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE); ts->cpu_layers_cap = nc;
 	}
-	ts->ncpu_layers = 0;
-	for (int i = 0; i < n; i++) if (gpu_layer_needs_cpu(ts, d, i) && doc_layer_ancestors_visible(d, i)) ts->cpu_layers[ts->ncpu_layers++] = i;
+	ts->ncpu_layers = 0; ts->nadj_layers = 0;
+	for (int i = 0; i < n; i++) {
+		if (gpu_layer_needs_cpu(ts, d, i) && doc_layer_ancestors_visible(d, i)) ts->cpu_layers[ts->ncpu_layers++] = i;
+		const Layer *l = d->layers[i];
+		if (l->visible && l->kind == LAYER_ADJUSTMENT && l->adjust.kind != ADJ_THRESHOLD && l->adjust.kind != ADJ_EQUALIZE &&
+			!(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)) && adjust_uses_3d(l->adjust.kind)) {
+			if (ts->nadj_layers >= ts->adj_layers_cap) {
+				int nc = ts->adj_layers_cap < 32 ? 32 : ts->adj_layers_cap * 2;
+				int *na = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE);
+				if (ts->nadj_layers > 0) memcpy(na, ts->adj_layers, (size_t)ts->nadj_layers * sizeof(int));
+				pc_free(ts->adj_layers); ts->adj_layers = na; ts->adj_layers_cap = nc;
+			}
+			ts->adj_layers[ts->nadj_layers++] = i;
+		}
+	}
 }
 
 static uint64_t surface_dirty_bits(const GpuTreeState *ts, const Surface *s, int ox, int oy,
@@ -633,24 +647,73 @@ static uint64_t fx_dirty_bits(const GpuTreeState *ts, const Layer *l, uint64_t a
 	return m;
 }
 
-static uint64_t propagate_masks(GpuTreeState *ts, const Document *d, int pslot, uint64_t all_bits,
+static uint64_t eval_layer_mask(const GpuTreeState *ts, const Document *d, int i, uint64_t all_bits,
+                                const uint32_t *dirty_tiles, int ndirty, int tw, int th) {
+	const Layer *l = d->layers[i];
+	if (!l->visible || (l->opacity <= 0.0f && !ts->need_base[i]) || l->kind == LAYER_GROUP) return 0ULL;
+	const GpuTfLayer *tfl = compose_gpu_tf_find(l->id);
+	if (tfl) {
+		uint64_t tm = 0ULL;
+		if (!rect_is_empty(tfl->dst_bb)) {
+			int tx0 = imax(0, floor_div(tfl->dst_bb.x0, TILE_SIZE)), ty0 = imax(0, floor_div(tfl->dst_bb.y0, TILE_SIZE));
+			int tx1 = imin(tw - 1, floor_div(tfl->dst_bb.x1 - 1, TILE_SIZE)), ty1 = imin(th - 1, floor_div(tfl->dst_bb.y1 - 1, TILE_SIZE));
+			for (int k = 0; k < ndirty; k++) {
+				int tidx = (int)dirty_tiles[k], tx = tidx % tw, ty = tidx / tw;
+				if (tx >= tx0 && tx <= tx1 && ty >= ty0 && ty <= ty1) tm |= 1ULL << k;
+			}
+		}
+		return tm;
+	}
+	if (l->lazy && l->lazy->state != 2 && l->lazy->has_bounds && l->kind != LAYER_ADJUSTMENT && l->kind != LAYER_FILL &&
+	    l->pixels.def[3] <= 0.0f && !(l->fx && l->fx->on)) {
+		Rect b = l->lazy->bounds;
+		Rect lb = rect_make(b.x0 + l->ox, b.y0 + l->oy, b.x1 + l->ox, b.y1 + l->oy);
+		if (rect_is_empty(lb)) return 0ULL;
+		int tx0 = imax(0, floor_div(lb.x0, TILE_SIZE)), ty0 = imax(0, floor_div(lb.y0, TILE_SIZE));
+		int tx1 = imin(tw - 1, floor_div(lb.x1 - 1, TILE_SIZE)), ty1 = imin(th - 1, floor_div(lb.y1 - 1, TILE_SIZE));
+		bool hit = false;
+		for (int k = 0; k < ndirty; k++) {
+			int tidx = (int)dirty_tiles[k], tx = tidx % tw, ty = tidx / tw;
+			if (tx >= tx0 && tx <= tx1 && ty >= ty0 && ty <= ty1) { hit = true; break; }
+		}
+		if (!hit) return 0ULL;
+	}
+	layer_ensure_loaded(l);
+	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+	bool has_mask = l->has_mask && l->mask_enabled;
+	if (has_mask && l->mask.def[0] > 0.0f && l->mask.def[0] < 1.0f) return all_bits;
+	uint64_t mm = all_bits;
+	if (has_mask && l->mask.def[0] <= 0.0f && (!has_fx || l->mask_hides_fx)) {
+		mm = surface_dirty_bits(ts, &l->mask, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+		if (mm == 0ULL) return 0ULL;
+	}
+	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) return mm;
+	uint64_t m = (l->pixels.def[3] > 0.0f) ? all_bits : surface_dirty_bits(ts, &l->pixels, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+	if (has_fx && m != all_bits) m |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
+	return m & mm;
+}
+
+static uint64_t propagate_masks(GpuTreeState *ts, const Document *d, int pslot, int start_idx, uint64_t all_bits,
                                 const uint32_t *dirty_tiles, int ndirty, int tw, int th) {
 	uint64_t m = 0ULL, base_mask = 0ULL;
 	bool base_vis = false;
 	for (int k = ts->kid_start[pslot]; k < ts->kid_start[pslot + 1]; k++) {
 		int i = ts->kid_list[k];
+		if (pslot == 0 && i < start_idx) continue;
 		const Layer *l = d->layers[i];
 		if (!l->clipped) { base_vis = l->visible; base_mask = 0ULL; }
 		if (!l->visible || (l->clipped && !base_vis)) { ts->layer_mask[i] = 0ULL; continue; }
 		if (l->kind == LAYER_GROUP) {
 			bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-			uint64_t cm = propagate_masks(ts, d, i + 1, all_bits, dirty_tiles, ndirty, tw, th);
+			uint64_t cm = propagate_masks(ts, d, i + 1, 0, all_bits, dirty_tiles, ndirty, tw, th);
 			if (has_fx) cm |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
 			if (l->has_mask && l->mask_enabled && l->mask.def[0] <= 0.0f && (!has_fx || l->mask_hides_fx)) {
 				layer_ensure_loaded(l);
 				cm &= surface_dirty_bits(ts, &l->mask, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
 			}
 			ts->layer_mask[i] = cm;
+		} else {
+			ts->layer_mask[i] = eval_layer_mask(ts, d, i, all_bits, dirty_tiles, ndirty, tw, th);
 		}
 		if (l->clipped) ts->layer_mask[i] &= base_mask;
 		else base_mask = (l->kind == LAYER_ADJUSTMENT) ? all_bits : ts->layer_mask[i];
@@ -659,7 +722,7 @@ static uint64_t propagate_masks(GpuTreeState *ts, const Document *d, int pslot, 
 	return m;
 }
 
-void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th) {
+void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int min_root) {
 	int n = d->nlayers, nt = tw * th;
 	if (n + 1 > ts->layer_mask_cap) {
 		int nc = ts->layer_mask_cap < 64 ? 64 : ts->layer_mask_cap * 2;
@@ -675,50 +738,13 @@ void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t
 	}
 	for (int k = 0; k < ndirty; k++) if ((int)dirty_tiles[k] < nt) ts->tile_bit[dirty_tiles[k]] = (int16_t)k;
 	uint64_t all_bits = (ndirty == 64) ? ~0ULL : ((1ULL << ndirty) - 1ULL);
-	for (int i = 0; i < n; i++) {
-		const Layer *l = d->layers[i];
-		if (!l->visible || (l->opacity <= 0.0f && !ts->need_base[i]) || l->kind == LAYER_GROUP) { ts->layer_mask[i] = 0ULL; continue; }
-		const GpuTfLayer *tfl = compose_gpu_tf_find(l->id);
-		if (tfl) {
-			uint64_t tm = 0ULL;
-			if (!rect_is_empty(tfl->dst_bb)) {
-				int tx0 = imax(0, floor_div(tfl->dst_bb.x0, TILE_SIZE)), ty0 = imax(0, floor_div(tfl->dst_bb.y0, TILE_SIZE));
-				int tx1 = imin(tw - 1, floor_div(tfl->dst_bb.x1 - 1, TILE_SIZE)), ty1 = imin(th - 1, floor_div(tfl->dst_bb.y1 - 1, TILE_SIZE));
-				for (int k = 0; k < ndirty; k++) {
-					int tidx = (int)dirty_tiles[k], tx = tidx % tw, ty = tidx / tw;
-					if (tx >= tx0 && tx <= tx1 && ty >= ty0 && ty <= ty1) tm |= 1ULL << k;
-				}
-			}
-			ts->layer_mask[i] = tm; continue;
+	if (min_root > 0) {
+		memset(ts->layer_mask, 0, (size_t)min_root * sizeof(uint64_t));
+		for (int c = 0; c < ts->ncpu_layers; c++) {
+			int i = ts->cpu_layers[c];
+			if (i < min_root) ts->layer_mask[i] = eval_layer_mask(ts, d, i, all_bits, dirty_tiles, ndirty, tw, th);
 		}
-		if (l->lazy && l->lazy->state != 2 && l->lazy->has_bounds && l->kind != LAYER_ADJUSTMENT && l->kind != LAYER_FILL &&
-		    l->pixels.def[3] <= 0.0f && !(l->fx && l->fx->on)) {
-			Rect b = l->lazy->bounds;
-			Rect lb = rect_make(b.x0 + l->ox, b.y0 + l->oy, b.x1 + l->ox, b.y1 + l->oy);
-			if (rect_is_empty(lb)) { ts->layer_mask[i] = 0ULL; continue; }
-			int tx0 = imax(0, floor_div(lb.x0, TILE_SIZE)), ty0 = imax(0, floor_div(lb.y0, TILE_SIZE));
-			int tx1 = imin(tw - 1, floor_div(lb.x1 - 1, TILE_SIZE)), ty1 = imin(th - 1, floor_div(lb.y1 - 1, TILE_SIZE));
-			bool hit = false;
-			for (int k = 0; k < ndirty; k++) {
-				int tidx = (int)dirty_tiles[k], tx = tidx % tw, ty = tidx / tw;
-				if (tx >= tx0 && tx <= tx1 && ty >= ty0 && ty <= ty1) { hit = true; break; }
-			}
-			if (!hit) { ts->layer_mask[i] = 0ULL; continue; }
-		}
-		layer_ensure_loaded(l);
-		bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-		bool has_mask = l->has_mask && l->mask_enabled;
-		if (has_mask && l->mask.def[0] > 0.0f && l->mask.def[0] < 1.0f) { ts->layer_mask[i] = all_bits; continue; }
-		uint64_t mm = all_bits;
-		if (has_mask && l->mask.def[0] <= 0.0f && (!has_fx || l->mask_hides_fx)) {
-			mm = surface_dirty_bits(ts, &l->mask, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
-			if (mm == 0ULL) { ts->layer_mask[i] = 0ULL; continue; }
-		}
-		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) { ts->layer_mask[i] = mm; continue; }
-		uint64_t m = (l->pixels.def[3] > 0.0f) ? all_bits : surface_dirty_bits(ts, &l->pixels, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
-		if (has_fx && m != all_bits) m |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
-		ts->layer_mask[i] = m & mm;
 	}
+	propagate_masks(ts, d, 0, min_root, all_bits, dirty_tiles, ndirty, tw, th);
 	for (int k = 0; k < ndirty; k++) if ((int)dirty_tiles[k] < nt) ts->tile_bit[dirty_tiles[k]] = -1;
-	propagate_masks(ts, d, 0, all_bits, dirty_tiles, ndirty, tw, th);
 }

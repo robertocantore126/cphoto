@@ -86,7 +86,7 @@ static int plan_passes(ResampleMode filter, double sx, double sy, PassSpec out[2
 		}
 	}
 	KernelSpec k = make_keys(filter, sy != 1.0 ? sy : sx);
-	if (sx == 1.0 || sy == 1.0) { out[0] = (PassSpec){ sx, sy, k, k }; return 1; }
+	if (sx == 1.0 || sy == 1.0 || fabs(sx - sy) < 1e-9) { out[0] = (PassSpec){ sx, sy, k, k }; return 1; }
 	if (sy < sx) {
 		out[0] = (PassSpec){ 1.0, sy, k, k };
 		out[1] = (PassSpec){ sx, 1.0, k, k };
@@ -285,6 +285,16 @@ static TapTable build_taps(int dst0, int dst1, double scale, KernelSpec k, bool 
 
 static void premultiply_buf(float *p, size_t pixels, int n, bool alpha) {
 	if (!alpha || n < 2) return;
+#ifdef OPS_RS_SSE2
+	if (n == 4) {
+		for (size_t i = 0; i < pixels; i++, p += 4) {
+			float al = p[3];
+			_mm_storeu_ps(p, _mm_mul_ps(_mm_loadu_ps(p), _mm_set1_ps(al)));
+			p[3] = al;
+		}
+		return;
+	}
+#endif
 	int a = n - 1;
 	for (size_t i = 0; i < pixels; i++, p += n) {
 		float al = p[a];
@@ -294,6 +304,21 @@ static void premultiply_buf(float *p, size_t pixels, int n, bool alpha) {
 
 static void unpremultiply_buf(float *p, size_t pixels, int n, bool alpha) {
 	if (!alpha || n < 2) return;
+#ifdef OPS_RS_SSE2
+	if (n == 4) {
+		__m128 vz = _mm_setzero_ps();
+		for (size_t i = 0; i < pixels; i++, p += 4) {
+			float al = p[3];
+			if (al > 1e-6f) {
+				_mm_storeu_ps(p, _mm_mul_ps(_mm_loadu_ps(p), _mm_set1_ps(1.0f / al)));
+				p[3] = fclamp(al, 0.0f, 1.0f);
+			} else {
+				_mm_storeu_ps(p, vz);
+			}
+		}
+		return;
+	}
+#endif
 	int a = n - 1;
 	for (size_t i = 0; i < pixels; i++, p += n) {
 		float al = p[a];
@@ -329,7 +354,21 @@ static void horizontal_row(const PassState *st, const float *row, float *out) {
 #ifdef OPS_RS_SSE2
 	if (n == 4) {
 		__m128 vdef = _mm_loadu_ps(st->def);
+		if (n == 2) {
+		float d0 = st->def[0], d1 = st->def[1];
 		for (int o = 0; o < st->hx.count; o++) {
+			const TapEntry *t = &st->hx.entries[o];
+			const float *wt = st->hx.weights + t->off;
+			float a0 = d0 * t->outside, a1 = d1 * t->outside;
+			int k0 = t->start - x_lo, k1 = k0 + t->len;
+			int i0 = k0 < 0 ? -k0 : 0, i1 = k1 > rw ? rw - k0 : t->len;
+			const float *sp = row + (size_t)(k0 + i0) * 2;
+			for (int k = i0; k < i1; k++, sp += 2) { float w = wt[k]; a0 += sp[0] * w; a1 += sp[1] * w; }
+			out[(size_t)o * 2] = a0; out[(size_t)o * 2 + 1] = a1;
+		}
+		return;
+	}
+	for (int o = 0; o < st->hx.count; o++) {
 			const TapEntry *t = &st->hx.entries[o];
 			const float *wt = st->hx.weights + t->off;
 			__m128 acc = t->outside != 0.0f ? _mm_mul_ps(vdef, _mm_set1_ps(t->outside)) : _mm_setzero_ps();
@@ -343,6 +382,20 @@ static void horizontal_row(const PassState *st, const float *row, float *out) {
 		return;
 	}
 #endif
+	if (n == 2) {
+		float d0 = st->def[0], d1 = st->def[1];
+		for (int o = 0; o < st->hx.count; o++) {
+			const TapEntry *t = &st->hx.entries[o];
+			const float *wt = st->hx.weights + t->off;
+			float a0 = d0 * t->outside, a1 = d1 * t->outside;
+			int k0 = t->start - x_lo, k1 = k0 + t->len;
+			int i0 = k0 < 0 ? -k0 : 0, i1 = k1 > rw ? rw - k0 : t->len;
+			const float *sp = row + (size_t)(k0 + i0) * 2;
+			for (int k = i0; k < i1; k++, sp += 2) { float w = wt[k]; a0 += sp[0] * w; a1 += sp[1] * w; }
+			out[(size_t)o * 2] = a0; out[(size_t)o * 2 + 1] = a1;
+		}
+		return;
+	}
 	for (int o = 0; o < st->hx.count; o++) {
 		const TapEntry *t = &st->hx.entries[o];
 		const float *wt = st->hx.weights + t->off;

@@ -413,6 +413,33 @@ static inline bool warp_sample_rgba_fast_sse2(const float *px, int fw, int ox, i
 	out_px[3] = al;
 	return true;
 }
+static inline bool warp_sample_ga_fast(const float *px, int fw, int ox, int oy,
+	double u, double v, InterpMode interp, float out_px[2]) {
+	int ix = (int)floor(u), iy = (int)floor(v);
+	float fx = (float)(u - ix), fy = (float)(v - iy), a0 = 0.0f, a1 = 0.0f;
+	if (interp == INTERP_BILINEAR) {
+		const float *r0 = px + ((size_t)(iy - oy) * fw + (ix - ox)) * 2, *r1 = r0 + (size_t)fw * 2;
+		float x0 = 1.0f - fx, y0 = 1.0f - fy;
+		a0 = (r0[0] * x0 + r0[2] * fx) * y0 + (r1[0] * x0 + r1[2] * fx) * fy;
+		a1 = (r0[1] * x0 + r0[3] * fx) * y0 + (r1[1] * x0 + r1[3] * fx) * fy;
+	} else {
+		float wx[4], wy[4];
+		bicubic_weights_f(fx, wx); bicubic_weights_f(fy, wy);
+		const float *row = px + ((size_t)(iy - 1 - oy) * fw + (ix - 1 - ox)) * 2;
+		size_t stride = (size_t)fw * 2;
+		for (int jj = 0; jj < 4; jj++, row += stride) {
+			float r0 = row[0] * wx[0] + row[2] * wx[1] + row[4] * wx[2] + row[6] * wx[3];
+			float r1 = row[1] * wx[0] + row[3] * wx[1] + row[5] * wx[2] + row[7] * wx[3];
+			a0 += r0 * wy[jj]; a1 += r1 * wy[jj];
+		}
+	}
+	float al = a1 < 0.0f ? 0.0f : a1 > 1.0f ? 1.0f : a1;
+	if (al <= 1e-6f) return false;
+	float g = a0 / a1;
+	out_px[0] = g < 0.0f ? 0.0f : g > 1.0f ? 1.0f : g;
+	out_px[1] = al;
+	return true;
+}
 #endif
 
 static void warp_tile_worker(void *ctx, int idx) {
@@ -460,6 +487,7 @@ static void warp_tile_worker(void *ctx, int idx) {
 	double m3 = j->inv.m[3], m4 = j->inv.m[4], m5 = j->inv.m[5];
 #ifdef OPS_TF_SSE2
 	bool fast_rgba = dense && !use_crop_bi && n == 4 && a == 3 && j->interp != INTERP_NEAREST;
+	bool fast_ga = dense && !use_crop_bi && n == 2 && a == 1 && j->interp != INTERP_NEAREST;
 	double pad = j->interp == INTERP_BILINEAR ? 0.0 : 1.0;
 	double safe_u0 = fmax(fmax(foot.x0 + pad, j->src_rect.x0 + pad), j->src_rect.x0 + 0.5 * foot_u - 0.5);
 	double safe_u1 = fmin(fmin(foot.x1 - 1.0 - pad, j->src_rect.x1 - 1.0 - pad), j->src_rect.x1 - 0.5 * foot_u - 0.5);
@@ -479,9 +507,10 @@ static void warp_tile_worker(void *ctx, int idx) {
 				u -= 0.5; v -= 0.5;
 			}
 #ifdef OPS_TF_SSE2
-			if (fast_rgba && u >= safe_u0 && u < safe_u1 && v >= safe_v0 && v < safe_v1) {
-				float *op = outp + ((size_t)(y - t.y0) * tw + (x - t.x0)) * 4;
-				if (warp_sample_rgba_fast_sse2(px, fw, foot.x0, foot.y0, u, v, j->interp, op)) any = true;
+			if ((fast_rgba || fast_ga) && u >= safe_u0 && u < safe_u1 && v >= safe_v0 && v < safe_v1) {
+				float *op = outp + ((size_t)(y - t.y0) * tw + (x - t.x0)) * n;
+				if (fast_rgba ? warp_sample_rgba_fast_sse2(px, fw, foot.x0, foot.y0, u, v, j->interp, op)
+				              : warp_sample_ga_fast(px, fw, foot.x0, foot.y0, u, v, j->interp, op)) any = true;
 				continue;
 			}
 #endif
