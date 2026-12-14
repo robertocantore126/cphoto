@@ -15,7 +15,7 @@ static volatile long g_feather_lut_ready;
 
 static void feather_lut_ensure(void) {
 	if (g_feather_lut_ready == 2) return;
-	if (plat_cas(&g_feather_lut_ready, 0, 1) == 0) {
+	if (plat_cas(&g_feather_lut_ready, 1, 0) == 0) {
 		for (int i = 0; i <= FEATHER_LUT_N; i++) {
 			float t = (float)i * (FEATHER_LUT_MAX / (float)FEATHER_LUT_N);
 			float x = 2.5f * t;

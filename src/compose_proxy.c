@@ -657,7 +657,7 @@ static uint64_t fx_dirty_bits(const GpuTreeState *ts, const Layer *l, uint64_t a
 }
 
 static void update_layer_box(GpuLayerBox *b, const Layer *l, int tw, int th) {
-	uint64_t key = l->gen ^ (l->pixels.ver * 0x9E3779B97F4A7C15ULL) ^ (l->mask.ver * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)(l->fx && l->fx->on) << 63) ^ ((uint64_t)(l->lazy ? l->lazy->state : 2) << 60);
+	uint64_t key = l->gen ^ (l->pixels.ver * 0x9E3779B97F4A7C15ULL) ^ (l->mask.ver * 0xBF58476D1CE4E5B9ULL) ^ (((uint64_t)(uint32_t)tw << 16) ^ (uint64_t)(uint32_t)th) ^ ((uint64_t)(l->fx && l->fx->on) << 63) ^ ((uint64_t)(l->lazy ? l->lazy->state : 2) << 60);
 	if (b->id == l->id && b->key == key && b->ox == l->ox && b->oy == l->oy) return;
 	b->id = l->id; b->key = key; b->ox = l->ox; b->oy = l->oy;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
