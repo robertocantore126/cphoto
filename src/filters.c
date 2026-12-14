@@ -5,6 +5,10 @@
 #include "filters.h"
 #include "plat.h"
 #include "trace/trace.h"
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <emmintrin.h>
+#define FILT_SSE2 1
+#endif
 
 /* ---- G3: the GPU route for heavy neighbourhood filters ---- */
 static int g_fgpu_override = -1;
@@ -105,6 +109,18 @@ static void pass_h_rows(void *ctx, int y0, int y1) {
 		const float *row = sp->src + (size_t)y * (size_t)w * 4;
 		float *o = sp->dst + (size_t)y * (size_t)w * 4;
 		for (int x = 0; x < w; x++) {
+			float *d = o + (size_t)x * 4;
+#ifdef FILT_SSE2
+			if (x >= r && x + r < w) {
+				__m128 acc = _mm_setzero_ps();
+				const float *p = row + (size_t)(x - r) * 4;
+				for (int i = 0; i <= 2 * r; i++, p += 4)
+					acc = _mm_add_ps(acc, _mm_mul_ps(_mm_loadu_ps(p), _mm_set1_ps(k[i])));
+				_mm_storeu_ps(d, acc);
+				d[3] = row[(size_t)x * 4 + 3];
+				continue;
+			}
+#endif
 			float a0 = 0.0f, a1 = 0.0f, a2 = 0.0f;
 			for (int i = -r; i <= r; i++) {
 				int xx = x + i;
@@ -115,7 +131,6 @@ static void pass_h_rows(void *ctx, int y0, int y1) {
 				a1 += p[1] * wgt;
 				a2 += p[2] * wgt;
 			}
-			float *d = o + (size_t)x * 4;
 			d[0] = a0; d[1] = a1; d[2] = a2;
 			d[3] = row[(size_t)x * 4 + 3];
 		}
@@ -166,12 +181,20 @@ static void pass_v_rows(void *ctx, int y0, int y1) {
 			yy = yy < 0 ? 0 : yy >= h ? h - 1 : yy;
 			const float *srow = sp->src + (size_t)yy * stride;
 			float wgt = k[i + r];
+#ifdef FILT_SSE2
+			__m128 vw = _mm_set_ps(0.0f, wgt, wgt, wgt);
+			for (int x = x0; x < x1; x++) {
+				size_t o = (size_t)x * 4;
+				_mm_storeu_ps(drow + o, _mm_add_ps(_mm_loadu_ps(drow + o), _mm_mul_ps(_mm_loadu_ps(srow + o), vw)));
+			}
+#else
 			for (int x = x0; x < x1; x++) {
 				size_t o = (size_t)x * 4;
 				drow[o] += srow[o] * wgt;
 				drow[o + 1] += srow[o + 1] * wgt;
 				drow[o + 2] += srow[o + 2] * wgt;
 			}
+#endif
 		}
 	}
 }

@@ -92,6 +92,7 @@ static bool *g_anc_vis;        /* true when every ancestor group is visible */
 static uint8_t *g_anc_lock;    /* ancestor locks bitmask: 0 transparent, 1 pixels, 2 position, 3 all */
 static uint8_t *g_depth;       /* U1: cached nesting depth per layer (avoids O(N) doc_layer_depth per row) */
 static int *g_hidx;            /* open-addressed id -> layer index, capacity g_hcap */
+static int *g_vis_rows, *g_vis_y, g_vis_nrows; /* C11: top-to-bottom visible rows + cumulative Y */
 static int g_vis_cap, g_hcap;
 static bool g_vis_valid;
 static uint64_t g_vis_doc_id;
@@ -122,6 +123,8 @@ static void vis_compute(const App *a, const Document *d, int rh, int srh) {
 		g_anc_vis = xrealloc(g_anc_vis, (size_t)g_vis_cap);
 		g_anc_lock = xrealloc(g_anc_lock, (size_t)g_vis_cap);
 		g_depth = xrealloc(g_depth, (size_t)g_vis_cap);
+		g_vis_rows = xrealloc(g_vis_rows, sizeof(int) * (size_t)g_vis_cap);
+		g_vis_y = xrealloc(g_vis_y, sizeof(int) * ((size_t)g_vis_cap + 1));
 	}
 	int cap = 16;
 	while (cap < n * 2) cap <<= 1;
@@ -157,6 +160,14 @@ static void vis_compute(const App *a, const Document *d, int rh, int srh) {
 		g_depth[i] = (uint8_t)depth;
 		if (v) total += rh + (app_layer_fx_subrows(d->layers[i]) + app_smart_filter_subrows(d->layers[i])) * srh;
 	}
+	g_vis_nrows = 0;
+	int cy = 0;
+	for (int i = n - 1; i >= 0; i--) if (g_vis[i]) {
+		g_vis_rows[g_vis_nrows] = i;
+		g_vis_y[g_vis_nrows++] = cy;
+		cy += rh + (app_layer_fx_subrows(d->layers[i]) + app_smart_filter_subrows(d->layers[i])) * srh;
+	}
+	g_vis_y[g_vis_nrows] = cy;
 	g_vis_doc_id = d->id;
 	g_vis_nlayers = n;
 	g_vis_filter = a->layer_filter;
@@ -611,11 +622,16 @@ void gui_panel_layers(App *a, Rect body) {
 	if (!g_vis_valid) vis_compute(a, d, rh, srh);
 	list.x1 -= layers_scroll(a, list, rh);
 	fb_set_clip(&u->fb, list);
-	int ry = list.y0 - a->layer_scroll;
-	for (int k = 0; k < d->nlayers; k++) {
-		int i = d->nlayers - 1 - k;
-		if (!layer_row_visible(a, d, i)) continue;
-		if (ry > list.y1) break;
+	int lo = 0, hi = g_vis_nrows;
+	while (lo < hi) {
+		int mid = (lo + hi) >> 1;
+		if (g_vis_y[mid + 1] <= a->layer_scroll) lo = mid + 1;
+		else hi = mid;
+	}
+	int ry = list.y0 - a->layer_scroll + (lo < g_vis_nrows ? g_vis_y[lo] : g_vis_total);
+	for (int r = lo; r < g_vis_nrows && ry <= list.y1; r++) {
+		int i = g_vis_rows[r];
+		if (i < 0 || i >= d->nlayers) break;
 		Rect row = rect_xywh(list.x0, ry, rect_w(list), rh);
 		ry += rh;
 		if (row.y1 >= list.y0 && row.y0 <= list.y1) draw_layer_row(a, list, row, i, rh);

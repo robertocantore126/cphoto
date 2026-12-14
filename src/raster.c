@@ -340,38 +340,55 @@ void surface_write_rgba_region(Surface *s, Rect r, const float *in) {
 }
 
 void surface_read_mask_region(const Surface *s, Rect r, float *out) {
-	int w = rect_w(r);
-	int n = pf_channels(s->fmt);
+	int w = rect_w(r), n = pf_channels(s->fmt);
+	bool g8 = (s->fmt.sample == SAMPLE_U8 && n == 1);
+	__m128 inv = _mm_set1_ps(1.0f / 255.0f), zero = _mm_setzero_ps();
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
 			if (rect_is_empty(tr)) continue;
 			Pin pin = pin_at(s, tx, ty);
 			const uint8_t *t = pin.p;
+			int rw = rect_w(tr);
 			for (int y = tr.y0; y < tr.y1; y++) {
 				float *o = out + (size_t)(y - r.y0) * w + (tr.x0 - r.x0);
-				if (!t) { for (int x = tr.x0; x < tr.x1; x++) *o++ = s->def[0]; continue; }
+				if (!t) { for (int x = 0; x < rw; x++) o[x] = s->def[0]; continue; }
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
-				for (int x = tr.x0; x < tr.x1; x++, base += n) *o++ = read_sample(t, s->fmt.sample, base);
+				if (g8) {
+					const uint8_t *p = t + base; int x = 0;
+					for (; x + 8 <= rw; x += 8) {
+						__m128i b = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)(p + x)), _mm_castps_si128(zero));
+						_mm_storeu_ps(o + x, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpacklo_epi16(b, _mm_castps_si128(zero))), inv));
+						_mm_storeu_ps(o + x + 4, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(b, _mm_castps_si128(zero))), inv));
+					}
+					for (; x < rw; x++) o[x] = p[x] * (1.0f / 255.0f);
+				} else for (int x = 0; x < rw; x++, base += n) o[x] = read_sample(t, s->fmt.sample, base);
 			}
 			unpin(pin);
 		}
 	}
 }
-
 void surface_write_mask_region(Surface *s, Rect r, const float *in) {
-	int w = rect_w(r);
-	int n = pf_channels(s->fmt);
+	int w = rect_w(r), n = pf_channels(s->fmt); bool g8 = (s->fmt.sample == SAMPLE_U8 && n == 1);
+	__m128 v255 = _mm_set1_ps(255.0f), half = _mm_set1_ps(0.5f), z0 = _mm_setzero_ps(), one = _mm_set1_ps(1.0f);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
 			if (rect_is_empty(tr)) continue;
-			Tile *tt = surface_tile_mut(s, tx, ty);
-			uint8_t *t = tile_pin_mut(tt);
+			Tile *tt = surface_tile_mut(s, tx, ty); uint8_t *t = tile_pin_mut(tt); int rw = rect_w(tr);
 			for (int y = tr.y0; y < tr.y1; y++) {
 				const float *i = in + (size_t)(y - r.y0) * w + (tr.x0 - r.x0);
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
-				for (int x = tr.x0; x < tr.x1; x++, base += n) write_sample(t, s->fmt.sample, base, *i++);
+				if (g8) {
+					uint8_t *p = t + base; int x = 0;
+					for (; x + 8 <= rw; x += 8) {
+						__m128 a = _mm_add_ps(_mm_mul_ps(_mm_min_ps(_mm_max_ps(_mm_loadu_ps(i + x), z0), one), v255), half);
+						__m128 b = _mm_add_ps(_mm_mul_ps(_mm_min_ps(_mm_max_ps(_mm_loadu_ps(i + x + 4), z0), one), v255), half);
+						__m128i w16 = _mm_packs_epi32(_mm_cvttps_epi32(a), _mm_cvttps_epi32(b));
+						_mm_storel_epi64((__m128i *)(p + x), _mm_packus_epi16(w16, w16));
+					}
+					for (; x < rw; x++) p[x] = (uint8_t)(fclamp(i[x], 0.0f, 1.0f) * 255.0f + 0.5f);
+				} else for (int x = 0; x < rw; x++, base += n) write_sample(t, s->fmt.sample, base, i[x]);
 			}
 			tile_unpin_mut(tt);
 		}

@@ -2,6 +2,10 @@
 #include "gfx.h"
 #include <stdio.h>
 #include "trace/trace.h"
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <emmintrin.h>
+#define GFX_SSE2 1
+#endif
 
 void fb_resize(Fb *fb, int w, int h) {
 	if (w < 1) w = 1;
@@ -34,7 +38,9 @@ void fb_resize(Fb *fb, int w, int h) {
 }
 
 void fb_set_clip(Fb *fb, Rect r) {
-	fb->clip = rect_isect(r, rect_make(0, 0, fb->w, fb->h));
+	Rect nr = rect_isect(r, rect_make(0, 0, fb->w, fb->h));
+	if (nr.x0 == fb->clip.x0 && nr.y0 == fb->clip.y0 && nr.x1 == fb->clip.x1 && nr.y1 == fb->clip.y1) return;
+	fb->clip = nr;
 	HRGN rg = CreateRectRgn(fb->clip.x0, fb->clip.y0, fb->clip.x1, fb->clip.y1);
 	SelectClipRgn(fb->dc, rg);
 	DeleteObject(rg);
@@ -64,23 +70,45 @@ void fill_rect(Fb *fb, Rect r, Color c) {
 	if (rect_is_empty(r)) return;
 	uint32_t ca = c >> 24;
 	if (ca == 0) return;
+	int rw = r.x1 - r.x0;
 	if (ca == 255) {
+#ifdef GFX_SSE2
+		__m128i vc = _mm_set1_epi32((int)c);
+#endif
 		for (int y = r.y0; y < r.y1; y++) {
 			uint32_t *p = fb->px + (size_t)y * fb->w + r.x0;
-			for (int x = r.x0; x < r.x1; x++) *p++ = c;
+			int x = 0;
+#ifdef GFX_SSE2
+			for (; x + 4 <= rw; x += 4) _mm_storeu_si128((__m128i *)(p + x), vc);
+#endif
+			for (; x < rw; x++) p[x] = c;
 		}
 		return;
 	}
 	int a = (int)ca, ia = 255 - a;
 	int sr = (int)((c >> 16) & 255) * a, sg = (int)((c >> 8) & 255) * a, sb = (int)(c & 255) * a;
+#ifdef GFX_SSE2
+	__m128i vz = _mm_setzero_si128(), via = _mm_set1_epi16((short)ia);
+	__m128i vs = _mm_set_epi16(0, (short)sr, (short)sg, (short)sb, 0, (short)sr, (short)sg, (short)sb);
+	__m128i v128 = _mm_set1_epi16(128), vff = _mm_set1_epi32((int)0xFF000000u);
+#endif
 	for (int y = r.y0; y < r.y1; y++) {
 		uint32_t *p = fb->px + (size_t)y * fb->w + r.x0;
-		for (int x = r.x0; x < r.x1; x++, p++) {
-			uint32_t d = *p;
+		int x = 0;
+#ifdef GFX_SSE2
+		for (; x + 2 <= rw; x += 2) {
+			__m128i d16 = _mm_unpacklo_epi8(_mm_loadl_epi64((const __m128i *)(p + x)), vz);
+			__m128i s16 = _mm_add_epi16(_mm_add_epi16(vs, _mm_mullo_epi16(d16, via)), v128);
+			s16 = _mm_srli_epi16(_mm_add_epi16(s16, _mm_srli_epi16(s16, 8)), 8);
+			_mm_storel_epi64((__m128i *)(p + x), _mm_or_si128(_mm_packus_epi16(s16, vz), vff));
+		}
+#endif
+		for (; x < rw; x++) {
+			uint32_t d = p[x];
 			int dr = (sr + (int)((d >> 16) & 255) * ia + 127) / 255;
 			int dg = (sg + (int)((d >> 8) & 255) * ia + 127) / 255;
 			int db = (sb + (int)(d & 255) * ia + 127) / 255;
-			*p = 0xFF000000u | ((uint32_t)dr << 16) | ((uint32_t)dg << 8) | (uint32_t)db;
+			p[x] = 0xFF000000u | ((uint32_t)dr << 16) | ((uint32_t)dg << 8) | (uint32_t)db;
 		}
 	}
 }
