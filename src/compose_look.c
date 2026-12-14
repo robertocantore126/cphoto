@@ -71,6 +71,17 @@ void compose_look_layer(const Document *d, uint64_t parent_id, int li, Rect r, f
 	PC_ZONE_BEGIN("compose.look", CAT_CPU);
 	bool area = adj_look_needs_area(a);
 	if (area && !g_area_seen) g_area_seen = true;
+	if (!area && !(t_src.layer == l && rect_holds(t_src.r, r))) {
+		size_t wn = adj_look_work_floats(a, r, shift, d->w, d->h);
+		float *work = compose_scratch_slot(SLOT_WORK, wn + n * 4);
+		float *done = work + wn;
+		memcpy(done, io, n * 4 * sizeof(float));
+		adj_look_grade_full(done, (int)n, a);
+		adj_look_spatial(done, r, done, r, shift, d->w, d->h, a, work);
+		adj_look_mix(io, done, n, a, mix, cover);
+		PC_ZONE_END();
+		return;
+	}
 	Rect need = area ? adj_look_source_rect(a, r, shift, d->w, d->h) : r, sr = r;
 	float *src, *done;
 	bool prepared = t_src.layer == l && rect_holds(t_src.r, need);

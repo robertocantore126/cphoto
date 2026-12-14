@@ -5,6 +5,7 @@
  * Post-Crop Vignette, Film Grain, and Camera Calibration (Shadows Tint + RGB Primary Hue/Sat). */
 #define PC_MEM_TAG MEM_MISC
 #include "adjust.h"
+#include "plat.h"
 #include "trace/trace.h"
 #include <math.h>
 #include <string.h>
@@ -283,32 +284,193 @@ static void apply_8band_mixer(const Adjust *a, float c[3]) {
 	}
 }
 
-static void apply_4wheel_grading(const Adjust *a, float c[3]) {
-	float blend_w = 0.18f + fclamp(a->look_blending * 0.01f, 0.0f, 1.0f) * 0.55f;
-	float bal = 0.5f - a->look_balance * 0.0035f;
+typedef struct {
+	bool any;
+	float blend_w, inv_2bw, bal;
+	float wr[4][3], s[4], l[4];
+} GradePre;
+
+static void prep_4wheel_grading(const Adjust *a, GradePre *g) {
+	memset(g, 0, sizeof *g);
+	g->blend_w = 0.18f + fclamp(a->look_blending * 0.01f, 0.0f, 1.0f) * 0.55f;
+	g->inv_2bw = 1.0f / fmaxf(2.0f * g->blend_w, 0.05f);
+	g->bal = 0.5f - a->look_balance * 0.0035f;
+	for (int i = 0; i < 4; i++) {
+		g->s[i] = fclamp(a->look_grade[i][1] * 0.01f, 0.0f, 1.0f);
+		g->l[i] = a->look_grade[i][2] * 0.0028f;
+		if (g->s[i] > 1e-4f) {
+			hsl_to_rgb(a->look_grade[i][0] / 360.0f, 1.0f, 0.5f, g->wr[i]);
+			g->wr[i][0] = (g->wr[i][0] - 0.5f) * g->s[i] * 0.65f;
+			g->wr[i][1] = (g->wr[i][1] - 0.5f) * g->s[i] * 0.65f;
+			g->wr[i][2] = (g->wr[i][2] - 0.5f) * g->s[i] * 0.65f;
+			g->any = true;
+		}
+		if (fabsf(g->l[i]) > 1e-4f) g->any = true;
+	}
+}
+
+static inline void apply_4wheel_grading_pre(const GradePre *g, float c[3]) {
 	float lum = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-	float hw = smooth01((lum - (bal - blend_w)) / fmaxf(2.0f * blend_w, 0.05f));
+	float hw = smooth01((lum - (g->bal - g->blend_w)) * g->inv_2bw);
 	float sw = 1.0f - hw;
 	float mw = 4.0f * sw * hw;
 	float wts[4] = { sw, mw, hw, 1.0f };
 	float tr = 0.5f, tg = 0.5f, tb = 0.5f, dlum = 0.0f;
-	bool any = false;
 	for (int i = 0; i < 4; i++) {
-		float s = fclamp(a->look_grade[i][1] * 0.01f, 0.0f, 1.0f);
-		float l = a->look_grade[i][2] * 0.0028f;
-		if (s > 1e-4f) {
-			float wr[3]; hsl_to_rgb(a->look_grade[i][0] / 360.0f, 1.0f, 0.5f, wr);
-			tr += (wr[0] - 0.5f) * s * wts[i] * 0.65f;
-			tg += (wr[1] - 0.5f) * s * wts[i] * 0.65f;
-			tb += (wr[2] - 0.5f) * s * wts[i] * 0.65f;
-			any = true;
+		if (g->s[i] > 1e-4f) {
+			tr += g->wr[i][0] * wts[i];
+			tg += g->wr[i][1] * wts[i];
+			tb += g->wr[i][2] * wts[i];
 		}
-		if (fabsf(l) > 1e-4f) { dlum += l * wts[i]; any = true; }
+		if (fabsf(g->l[i]) > 1e-4f) dlum += g->l[i] * wts[i];
 	}
-	if (!any) return;
 	c[0] = fclamp(soft_light(c[0], fclamp(tr, 0.0f, 1.0f)) + dlum, 0.0f, 1.0f);
 	c[1] = fclamp(soft_light(c[1], fclamp(tg, 0.0f, 1.0f)) + dlum, 0.0f, 1.0f);
 	c[2] = fclamp(soft_light(c[2], fclamp(tb, 0.0f, 1.0f)) + dlum, 0.0f, 1.0f);
+}
+
+static bool mixer_is_active(const Adjust *a) {
+	if (a->look_bw) return true;
+	for (int b = 0; b < 8; b++)
+		if (fabsf(a->look_mixer[b][0]) > 1e-4f || fabsf(a->look_mixer[b][1]) > 1e-4f || fabsf(a->look_mixer[b][2]) > 1e-4f)
+			return true;
+	return false;
+}
+
+static inline void apply_defringe(const Adjust *a, float c[3]) {
+	Hsl hsl = rgb_to_hsl(c);
+	float deg = hsl.h * 360.0f, desat = 0.0f;
+	if (a->look_def_purple > 1e-3f) {
+		float lo = 240.0f + a->look_def_purple_lo * 0.9f, hi = 240.0f + a->look_def_purple_hi * 0.9f;
+		if (deg >= lo && deg <= hi) desat = fmax2(desat, fclamp(a->look_def_purple * 0.05f, 0.0f, 1.0f));
+	}
+	if (a->look_def_green > 1e-3f) {
+		float lo = 70.0f + a->look_def_green_lo * 1.1f, hi = 70.0f + a->look_def_green_hi * 1.1f;
+		if (deg >= lo && deg <= hi) desat = fmax2(desat, fclamp(a->look_def_green * 0.05f, 0.0f, 1.0f));
+	}
+	if (desat > 0.0f) {
+		float lum = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+		for (int ch = 0; ch < 3; ch++) c[ch] = c[ch] + (lum - c[ch]) * desat;
+	}
+}
+
+typedef struct { float sh, hi, bl, wh, tc_sh, tc_dk, tc_lt, tc_hi, dehaze; bool any; } LightPre;
+
+static inline void apply_light_pre(const LightPre *lp, float c[3]) {
+	float L = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2], dL = 0.0f;
+	if (lp->sh != 0.0f) dL += lp->sh * (1.0f - smooth01(L * 1.65f)) * (1.0f - L);
+	if (lp->hi != 0.0f) dL += lp->hi * smooth01((L - 0.35f) * 1.65f) * L;
+	if (lp->bl != 0.0f) dL += lp->bl * (1.0f - smooth01(L * 3.0f));
+	if (lp->wh != 0.0f) dL += lp->wh * smooth01((L - 0.65f) * 3.0f);
+	if (lp->tc_sh != 0.0f) dL += lp->tc_sh * (1.0f - smooth01(L * 3.2f));
+	if (lp->tc_dk != 0.0f) dL += lp->tc_dk * smooth01(L * 3.0f) * (1.0f - smooth01((L - 0.25f) * 2.5f));
+	if (lp->tc_lt != 0.0f) dL += lp->tc_lt * smooth01((L - 0.35f) * 2.5f) * (1.0f - smooth01((L - 0.70f) * 3.0f));
+	if (lp->tc_hi != 0.0f) dL += lp->tc_hi * smooth01((L - 0.68f) * 3.2f);
+	if (lp->dehaze != 0.0f) dL -= lp->dehaze * (1.0f - L);
+	if (fabsf(dL) > 1e-5f) {
+		float nL = fclamp(L + dL, 0.0f, 1.0f);
+		if (L > 1e-4f) {
+			float k = nL / L;
+			c[0] = fclamp(c[0] * k, 0.0f, 1.0f); c[1] = fclamp(c[1] * k, 0.0f, 1.0f); c[2] = fclamp(c[2] * k, 0.0f, 1.0f);
+		} else {
+			c[0] = c[1] = c[2] = nL;
+		}
+	}
+}
+
+#define LOOK_LUT_DIM 33
+#define LOOK_LUT_SLICE (LOOK_LUT_DIM * LOOK_LUT_DIM)
+#define LOOK_LUT_LEN (LOOK_LUT_DIM * LOOK_LUT_DIM * LOOK_LUT_DIM)
+#define LOOK_LUT_SLOTS 4
+
+typedef struct {
+	bool valid;
+	Adjust key;
+	float data[LOOK_LUT_LEN * 4]; /* RGBA32F padded for fast 16-byte loads */
+} LookLutCache;
+
+static PlatRw g_look_lut_lock;
+static LookLutCache *g_look_luts[LOOK_LUT_SLOTS];
+static uint32_t g_look_lut_next;
+
+static void adj_look_eval_exact(float *rgba, int n, const Adjust *a, float str, const float *coverage);
+
+/* Returns with g_look_lut_lock held shared; caller MUST call plat_rw_shared_done(&g_look_lut_lock). */
+static const float *look_lut_acquire(const Adjust *a) {
+	for (;;) {
+		plat_rw_shared(&g_look_lut_lock);
+		for (int i = 0; i < LOOK_LUT_SLOTS; i++) {
+			if (g_look_luts[i] && g_look_luts[i]->valid && adj_look_equal(&g_look_luts[i]->key, a)) {
+				PC_COUNT(C_ADJ_LUT_HIT, 1);
+				return g_look_luts[i]->data;
+			}
+		}
+		plat_rw_shared_done(&g_look_lut_lock);
+		plat_rw_exclusive(&g_look_lut_lock);
+		int found = -1;
+		for (int i = 0; i < LOOK_LUT_SLOTS; i++) {
+			if (g_look_luts[i] && g_look_luts[i]->valid && adj_look_equal(&g_look_luts[i]->key, a)) { found = i; break; }
+		}
+		if (found < 0) {
+			int slot = (int)(g_look_lut_next++ & (LOOK_LUT_SLOTS - 1));
+			if (!g_look_luts[slot]) g_look_luts[slot] = pc_calloc(1, sizeof(LookLutCache), MEM_CACHE);
+			float *dst = g_look_luts[slot]->data;
+			const float inv = 1.0f / (float)(LOOK_LUT_DIM - 1);
+			for (int b = 0; b < LOOK_LUT_DIM; b++) {
+				float fb = (float)b * inv;
+				for (int g = 0; g < LOOK_LUT_DIM; g++) {
+					float fg = (float)g * inv;
+					for (int r = 0; r < LOOK_LUT_DIM; r++, dst += 4) {
+						dst[0] = (float)r * inv; dst[1] = fg; dst[2] = fb; dst[3] = 1.0f;
+					}
+				}
+			}
+			adj_look_eval_exact(g_look_luts[slot]->data, LOOK_LUT_LEN, a, 1.0f, NULL);
+			g_look_luts[slot]->key = *a;
+			g_look_luts[slot]->valid = true;
+			PC_COUNT(C_ADJ_LUT_MISS, 1);
+		}
+		plat_rw_exclusive_done(&g_look_lut_lock);
+	}
+}
+
+static void look_lut_apply(float *rgba, int n, const float *lut, float str, const float *coverage) {
+	const float scale = (float)(LOOK_LUT_DIM - 1);
+	const int s_g = LOOK_LUT_DIM * 4, s_b = LOOK_LUT_SLICE * 4;
+	for (int i = 0; i < n; i++) {
+		float *q = rgba + i * 4;
+		if (q[3] <= 0.0f) continue;
+		float m = coverage ? str * coverage[i] : str;
+		if (m <= 0.0f) continue;
+		float rx = fclamp(q[0], 0.0f, 1.0f) * scale;
+		float gx = fclamp(q[1], 0.0f, 1.0f) * scale;
+		float bx = fclamp(q[2], 0.0f, 1.0f) * scale;
+		int r0 = (int)rx, g0 = (int)gx, b0 = (int)bx;
+		if (r0 >= LOOK_LUT_DIM - 1) r0 = LOOK_LUT_DIM - 2;
+		if (g0 >= LOOK_LUT_DIM - 1) g0 = LOOK_LUT_DIM - 2;
+		if (b0 >= LOOK_LUT_DIM - 1) b0 = LOOK_LUT_DIM - 2;
+		float dr = rx - (float)r0, dg = gx - (float)g0, db = bx - (float)b0;
+		const float *c000 = lut + (b0 * LOOK_LUT_SLICE + g0 * LOOK_LUT_DIM + r0) * 4;
+		const float *c111 = c000 + s_b + s_g + 4;
+		const float *a1, *a2;
+		float w1, w2, w3;
+		if (dr >= dg) {
+			if (dg >= db) { a1 = c000 + 4; a2 = c000 + s_g + 4; w1 = dr - dg; w2 = dg - db; w3 = db; }
+			else if (dr >= db) { a1 = c000 + 4; a2 = c000 + s_b + 4; w1 = dr - db; w2 = db - dg; w3 = dg; }
+			else { a1 = c000 + s_b; a2 = c000 + s_b + 4; w1 = db - dr; w2 = dr - dg; w3 = dg; }
+		} else {
+			if (db >= dg) { a1 = c000 + s_b; a2 = c000 + s_b + s_g; w1 = db - dg; w2 = dg - dr; w3 = dr; }
+			else if (db >= dr) { a1 = c000 + s_g; a2 = c000 + s_b + s_g; w1 = dg - db; w2 = db - dr; w3 = dr; }
+			else { a1 = c000 + s_g; a2 = c000 + s_g + 4; w1 = dg - dr; w2 = dr - db; w3 = db; }
+		}
+		float w0 = 1.0f - w1 - w2 - w3;
+		float o0 = c000[0] * w0 + a1[0] * w1 + a2[0] * w2 + c111[0] * w3;
+		float o1 = c000[1] * w0 + a1[1] * w1 + a2[1] * w2 + c111[1] * w3;
+		float o2 = c000[2] * w0 + a1[2] * w1 + a2[2] * w2 + c111[2] * w3;
+		q[0] += (o0 - q[0]) * m;
+		q[1] += (o1 - q[1]) * m;
+		q[2] += (o2 - q[2]) * m;
+	}
 }
 
 void adj_look_buf(float *rgba, int n, const Adjust *in_a, float mix, const float *coverage) {
@@ -320,103 +482,82 @@ void adj_look_buf(float *rgba, int n, const Adjust *in_a, float mix, const float
 	float str = fclamp(amt, 0.0f, 1.0f) * fclamp(mix, 0.0f, 1.0f);
 	if (str <= 0.0f || adj_look_is_identity(a)) return;
 	PC_COUNT(C_ADJUST_PIXELS, n);
+	if (n >= 2048) {
+		const float *lut = look_lut_acquire(a);
+		look_lut_apply(rgba, n, lut, str, coverage);
+		plat_rw_shared_done(&g_look_lut_lock);
+		return;
+	}
+	adj_look_eval_exact(rgba, n, a, str, coverage);
+}
 
+static void adj_look_eval_exact(float *rgba, int n, const Adjust *a, float str, const float *coverage) {
+	float amt = fclamp(a->look_intensity * 0.01f, 0.0f, 2.0f);
 	float boost = amt > 1.0f ? amt : 1.0f;
 	float cal[3][3]; build_calibration_mat(a, cal);
-	float sh_tint = a->look_cal_sh_tint * 0.0022f;
-	float exp_mul = powf(2.0f, a->look_exposure * boost);
+	float sh_tint = a->look_cal_sh_tint * 0.0022f, exp_mul = powf(2.0f, a->look_exposure * boost);
 	float cont = (a->look_contrast + a->look_clarity * 0.35f + a->look_texture * 0.15f) * 0.01f * boost;
 	float dehaze = a->look_dehaze * 0.003f * boost;
 	float temp = a->look_temp * 0.0032f * boost, tint = a->look_tint * 0.0028f * boost;
 	float wb_r = 1.0f + temp + tint * 0.35f, wb_g = 1.0f - tint * 0.65f, wb_b = 1.0f - temp + tint * 0.35f;
 	float wbn = 1.0f / fmaxf(0.299f * wb_r + 0.587f * wb_g + 0.114f * wb_b, 0.25f);
-	wb_r *= wbn; wb_g *= wbn; wb_b *= wbn;
-	float fade = fclamp(a->look_fade * 0.0022f, 0.0f, 0.25f);
-	float vib = (a->look_vibrance + a->look_dehaze * 0.25f) * 0.01f * boost;
-	float sat = 1.0f + a->look_saturation * 0.01f * boost;
+	float M[3][3];
+	for (int r = 0; r < 3; r++) {
+		M[r][0] = cal[r][0] * wb_r * wbn * exp_mul;
+		M[r][1] = cal[r][1] * wb_g * wbn * exp_mul;
+		M[r][2] = cal[r][2] * wb_b * wbn * exp_mul;
+	}
+	LightPre lp = { a->look_shadows * 0.0045f, a->look_highlights * 0.0045f, a->look_blacks * 0.0035f, a->look_whites * 0.0035f,
+		a->look_tc_sh * 0.0030f, a->look_tc_darks * 0.0030f, a->look_tc_lights * 0.0030f, a->look_tc_hi * 0.0030f, dehaze * 0.65f, false };
+	lp.any = fabsf(lp.sh) > 1e-6f || fabsf(lp.hi) > 1e-6f || fabsf(lp.bl) > 1e-6f || fabsf(lp.wh) > 1e-6f ||
+		fabsf(lp.tc_sh) > 1e-6f || fabsf(lp.tc_dk) > 1e-6f || fabsf(lp.tc_lt) > 1e-6f || fabsf(lp.tc_hi) > 1e-6f || fabsf(lp.dehaze) > 1e-6f;
+	float fade = fclamp(a->look_fade * 0.0022f, 0.0f, 0.25f), k_cont = cont * 0.85f;
+	float vib = (a->look_vibrance + a->look_dehaze * 0.25f) * 0.01f * boost, sat = 1.0f + a->look_saturation * 0.01f * boost;
+	bool has_sh_tint = fabsf(sh_tint) > 1e-4f, has_cont = fabsf(cont) > 1e-4f, has_mixer = mixer_is_active(a);
+	bool has_vib_sat = !a->look_bw && (fabsf(vib) > 1e-4f || fabsf(sat - 1.0f) > 1e-4f);
+	GradePre gp; prep_4wheel_grading(a, &gp);
+	bool has_ref_sat = a->look_tc_refine_sat < 99.5f, has_chmix = !chmix_is_id(a);
+	float ref_sat = fclamp(a->look_tc_refine_sat * 0.01f, 0.0f, 1.0f);
+	bool has_def = a->look_def_purple > 1e-3f || a->look_def_green > 1e-3f;
 
 	for (int i = 0; i < n; i++) {
 		float *q = rgba + i * 4;
 		if (q[3] <= 0.0f) continue;
 		float m = coverage ? str * coverage[i] : str;
 		if (m <= 0.0f) continue;
-
-		/* 1. White Balance + Calibration + Exposure */
-		float c[3] = { q[0] * wb_r, q[1] * wb_g, q[2] * wb_b };
-		float cr = fclamp((cal[0][0] * c[0] + cal[0][1] * c[1] + cal[0][2] * c[2]) * exp_mul, 0.0f, 1.0f);
-		float cg = fclamp((cal[1][0] * c[0] + cal[1][1] * c[1] + cal[1][2] * c[2]) * exp_mul, 0.0f, 1.0f);
-		float cb = fclamp((cal[2][0] * c[0] + cal[2][1] * c[1] + cal[2][2] * c[2]) * exp_mul, 0.0f, 1.0f);
-		if (fabsf(sh_tint) > 1e-4f) {
-			float L0 = 0.299f * cr + 0.587f * cg + 0.114f * cb;
-			float sw = 1.0f - smooth01(L0 * 2.2f);
-			cg = fclamp(cg - sh_tint * sw, 0.0f, 1.0f);
-			cr = fclamp(cr + sh_tint * 0.5f * sw, 0.0f, 1.0f);
-			cb = fclamp(cb + sh_tint * 0.5f * sw, 0.0f, 1.0f);
+		float c[3] = {
+			fclamp(M[0][0] * q[0] + M[0][1] * q[1] + M[0][2] * q[2], 0.0f, 1.0f),
+			fclamp(M[1][0] * q[0] + M[1][1] * q[1] + M[1][2] * q[2], 0.0f, 1.0f),
+			fclamp(M[2][0] * q[0] + M[2][1] * q[1] + M[2][2] * q[2], 0.0f, 1.0f),
+		};
+		if (has_sh_tint) {
+			float sw = 1.0f - smooth01((0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2]) * 2.2f);
+			c[0] = fclamp(c[0] + sh_tint * 0.5f * sw, 0.0f, 1.0f);
+			c[1] = fclamp(c[1] - sh_tint * sw, 0.0f, 1.0f);
+			c[2] = fclamp(c[2] + sh_tint * 0.5f * sw, 0.0f, 1.0f);
 		}
-		c[0] = cr; c[1] = cg; c[2] = cb;
-
-		/* 2. Light + Parametric Tone Curve + Dehaze + Contrast */
-		float L = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-		float dL = a->look_shadows * 0.0045f * (1.0f - smooth01(L * 1.65f)) * (1.0f - L)
-			+ a->look_highlights * 0.0045f * smooth01((L - 0.35f) * 1.65f) * L
-			+ a->look_blacks * 0.0035f * (1.0f - smooth01(L * 3.0f))
-			+ a->look_whites * 0.0035f * smooth01((L - 0.65f) * 3.0f)
-			+ a->look_tc_sh * 0.0030f * (1.0f - smooth01(L * 3.2f))
-			+ a->look_tc_darks * 0.0030f * smooth01(L * 3.0f) * (1.0f - smooth01((L - 0.25f) * 2.5f))
-			+ a->look_tc_lights * 0.0030f * smooth01((L - 0.35f) * 2.5f) * (1.0f - smooth01((L - 0.70f) * 3.0f))
-			+ a->look_tc_hi * 0.0030f * smooth01((L - 0.68f) * 3.2f)
-			- dehaze * (1.0f - L) * 0.65f;
-		if (fabsf(dL) > 1e-5f) {
-			float nL = fclamp(L + dL, 0.0f, 1.0f), k = L > 1e-4f ? nL / L : 1.0f;
-			for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(L > 1e-4f ? c[ch] * k : nL, 0.0f, 1.0f);
-		}
-		if (fabsf(cont) > 1e-4f) {
-			for (int ch = 0; ch < 3; ch++) {
-				float sc = smooth01(c[ch]);
-				c[ch] = fclamp(c[ch] + (sc - c[ch]) * cont * 0.85f, 0.0f, 1.0f);
-			}
-		}
-
-		/* 3. 8-Band Color Mixer (or B&W Mix) + Vibrance / Saturation */
-		apply_8band_mixer(a, c);
-		if (!a->look_bw && (fabsf(vib) > 1e-4f || fabsf(sat - 1.0f) > 1e-4f)) {
+		if (lp.any) apply_light_pre(&lp, c);
+		if (has_cont) for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(c[ch] + (smooth01(c[ch]) - c[ch]) * k_cont, 0.0f, 1.0f);
+		if (has_mixer) apply_8band_mixer(a, c);
+		if (has_vib_sat) {
 			float lum = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
 			float mx = fmax2(c[0], fmax2(c[1], c[2])), mn = fmin2(c[0], fmin2(c[1], c[2]));
 			float tot = fmaxf(0.0f, sat * (1.0f + vib * (1.0f - (mx > 1e-4f ? (mx - mn) / mx : 0.0f)) * 0.65f));
 			for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(lum + (c[ch] - lum) * tot, 0.0f, 1.0f);
 		}
-
-		/* 4. 4-Wheel Color Grading + Curve Refine Sat + Channel Mixer + Defringe + Matte Fade */
-		apply_4wheel_grading(a, c);
-		if (a->look_tc_refine_sat < 99.5f) {
+		if (gp.any) apply_4wheel_grading_pre(&gp, c);
+		if (has_ref_sat) {
 			float lum = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-			float rs = fclamp(a->look_tc_refine_sat * 0.01f, 0.0f, 1.0f);
-			for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(lum + (c[ch] - lum) * rs, 0.0f, 1.0f);
+			for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(lum + (c[ch] - lum) * ref_sat, 0.0f, 1.0f);
 		}
-		if (!chmix_is_id(a)) {
+		if (has_chmix) {
 			float r0 = c[0], g0 = c[1], b0 = c[2];
 			c[0] = fclamp((a->look_chmix[0][0] * r0 + a->look_chmix[0][1] * g0 + a->look_chmix[0][2] * b0) * 0.01f, 0.0f, 1.0f);
 			c[1] = fclamp((a->look_chmix[1][0] * r0 + a->look_chmix[1][1] * g0 + a->look_chmix[1][2] * b0) * 0.01f, 0.0f, 1.0f);
 			c[2] = fclamp((a->look_chmix[2][0] * r0 + a->look_chmix[2][1] * g0 + a->look_chmix[2][2] * b0) * 0.01f, 0.0f, 1.0f);
 		}
-		if (a->look_def_purple > 1e-3f || a->look_def_green > 1e-3f) {
-			Hsl hsl = rgb_to_hsl(c);
-			float deg = hsl.h * 360.0f, desat = 0.0f;
-			if (a->look_def_purple > 1e-3f) {
-				float lo = 240.0f + a->look_def_purple_lo * 0.9f, hi = 240.0f + a->look_def_purple_hi * 0.9f;
-				if (deg >= lo && deg <= hi) desat = fmax2(desat, fclamp(a->look_def_purple * 0.05f, 0.0f, 1.0f));
-			}
-			if (a->look_def_green > 1e-3f) {
-				float lo = 70.0f + a->look_def_green_lo * 1.1f, hi = 70.0f + a->look_def_green_hi * 1.1f;
-				if (deg >= lo && deg <= hi) desat = fmax2(desat, fclamp(a->look_def_green * 0.05f, 0.0f, 1.0f));
-			}
-			if (desat > 0.0f) {
-				float lum = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-				for (int ch = 0; ch < 3; ch++) c[ch] = c[ch] + (lum - c[ch]) * desat;
-			}
-		}
+		if (has_def) apply_defringe(a, c);
 		if (fade > 0.0f) for (int ch = 0; ch < 3; ch++) c[ch] = fade + c[ch] * (1.0f - fade);
-
 		for (int ch = 0; ch < 3; ch++) q[ch] = q[ch] + (c[ch] - q[ch]) * m;
 	}
 }

@@ -193,31 +193,37 @@ static void pass_optics(const Area *dst, const Area *src, int shift, int doc_w, 
 	}
 }
 
-typedef struct { float lum, color, sig_l, sig_c, keep, kcol; bool outliers; } NoiseParams;
+typedef struct { float lum, color, inv_2sig_l2, inv_2sig_c2, keep, kcol; bool outliers; } NoiseParams;
 
 static void reduce_noise(const Area *src, int x, int y, const NoiseParams *np, float c[3]) {
 	const float *p = area_at(src, x, y);
 	float L0 = luma(p), sum[3] = { 0, 0, 0 }, wsum = 0.0f, csum[3] = { 0, 0, 0 }, cwsum = 0.0f;
 	float avg[3] = { 0, 0, 0 };
+	bool do_l = np->lum > 1e-4f, do_c = np->color > 1e-4f, do_o = np->outliers;
 	for (int dy = -1; dy <= 1; dy++) {
 		for (int dx = -1; dx <= 1; dx++) {
 			const float *nb = area_clamped(src, x + dx, y + dy);
 			if (nb[3] <= 0.0f) nb = p; /* nothing there */
-			float Ln = luma(nb), dl = Ln - L0, dc = 0.0f;
-			float wl = expf(-(dl * dl) / (2.0f * np->sig_l * np->sig_l));
-			for (int k = 0; k < 3; k++) { float e = (nb[k] - Ln) - (p[k] - L0); dc += e * e; }
-			float wc = expf(-dc / (2.0f * np->sig_c * np->sig_c)); /* Color Detail keeps edges of colour */
-			for (int k = 0; k < 3; k++) { sum[k] += nb[k] * wl; csum[k] += nb[k] * wc; avg[k] += nb[k] * (1.0f / 9.0f); }
-			wsum += wl; cwsum += wc;
+			float Ln = luma(nb);
+			if (do_o) { avg[0] += nb[0] * (1.0f / 9.0f); avg[1] += nb[1] * (1.0f / 9.0f); avg[2] += nb[2] * (1.0f / 9.0f); }
+			if (do_l) {
+				float dl = Ln - L0, wl = expf(-(dl * dl) * np->inv_2sig_l2);
+				sum[0] += nb[0] * wl; sum[1] += nb[1] * wl; sum[2] += nb[2] * wl; wsum += wl;
+			}
+			if (do_c) {
+				float e0 = (nb[0] - Ln) - (p[0] - L0), e1 = (nb[1] - Ln) - (p[1] - L0), e2 = (nb[2] - Ln) - (p[2] - L0);
+				float wc = expf(-(e0 * e0 + e1 * e1 + e2 * e2) * np->inv_2sig_c2);
+				csum[0] += nb[0] * wc; csum[1] += nb[1] * wc; csum[2] += nb[2] * wc; cwsum += wc;
+			}
 		}
 	}
-	if (np->outliers && fabsf(L0 - luma(avg)) > 0.28f) memcpy(c, avg, sizeof avg);
-	if (np->lum > 1e-4f) {
+	if (do_o && fabsf(L0 - luma(avg)) > 0.28f) memcpy(c, avg, sizeof avg);
+	if (do_l) {
 		float bl[3] = { sum[0] / wsum, sum[1] / wsum, sum[2] / wsum };
 		float d = (luma(bl) - L0) * np->lum * np->keep;
 		for (int k = 0; k < 3; k++) c[k] = fclamp(c[k] + d, 0.0f, 1.0f);
 	}
-	if (np->color > 1e-4f) {
+	if (do_c) {
 		float m[3] = { csum[0] / cwsum, csum[1] / cwsum, csum[2] / cwsum };
 		float Lm = luma(m), Lc = luma(c);
 		for (int k = 0; k < 3; k++) c[k] = fclamp(Lc + ((c[k] - Lc) * (1.0f - np->kcol) + (m[k] - Lm) * np->kcol), 0.0f, 1.0f);
@@ -225,9 +231,10 @@ static void reduce_noise(const Area *src, int x, int y, const NoiseParams *np, f
 }
 
 static void pass_detail(const Area *dst, const Area *src, int shift, const Adjust *a) {
+	float sig_l = 0.04f + (1.0f - fclamp(a->look_nr_detail * 0.01f, 0.0f, 1.0f)) * 0.22f;
+	float sig_c = 0.05f / powf(fclamp(a->look_nr_color_detail * 0.01f, 0.1f, 1.0f), 4.0f);
 	NoiseParams np = { .lum = fclamp(a->look_nr_lum * 0.01f, 0.0f, 1.0f), .color = fclamp(a->look_nr_color * 0.01f, 0.0f, 1.0f),
-		.sig_l = 0.04f + (1.0f - fclamp(a->look_nr_detail * 0.01f, 0.0f, 1.0f)) * 0.22f,
-		.sig_c = 0.05f / powf(fclamp(a->look_nr_color_detail * 0.01f, 0.1f, 1.0f), 4.0f), /* 50, the default, still smooths across strong colours */
+		.inv_2sig_l2 = 1.0f / (2.0f * sig_l * sig_l), .inv_2sig_c2 = 1.0f / (2.0f * sig_c * sig_c),
 		.keep = 1.0f - fclamp(a->look_nr_contrast * 0.005f, 0.0f, 0.5f), .outliers = a->look_nr_outliers };
 	np.kcol = np.color * (0.5f + fclamp(a->look_nr_color_smooth * 0.005f, 0.0f, 0.5f));
 	bool noise = np.lum > 1e-4f || np.color > 1e-4f || np.outliers;
@@ -326,37 +333,48 @@ static void pass_effects_spatial(const Area *s, int shift, int doc_w, int doc_h,
 	float g_rough = 0.4f + fclamp(a->look_grain_rough * 0.01f, 0.0f, 1.0f) * 0.6f;
 	float inv_hw = 2.0f / (float)imax(doc_w, 1), inv_hh = 2.0f / (float)imax(doc_h, 1);
 
+	bool has_vig = fabsf(vig) > 1e-4f, has_grain = g_amt > 1e-5f;
+	bool p_is_2 = rnd >= 0.0f;
+	float p = p_is_2 ? 2.0f : (2.0f + (-rnd) * 2.5f);
+	float inv_p = 1.0f / p;
+	float vig_lo = mid - feath * 0.5f, inv_feath = 1.0f / fmaxf(feath, 0.05f);
+	float g_w0 = (1.0f - g_rough * 0.5f) * g_amt, g_w1 = (g_rough * 0.5f) * g_amt;
+
 	for (int y = s->r.y0; y < s->r.y1; y++) {
-		int dy = y << shift;
+		int dy = y << shift, gy = dy / g_step;
 		float ny = ((float)dy + 0.5f) * inv_hh - 1.0f;
-		for (int x = s->r.x0; x < s->r.x1; x++) {
-			int dx = x << shift;
-			float *q = area_at(s, x, y);
-			if (q[3] <= 0.0f) continue;
-			float c[3] = { q[0], q[1], q[2] };
-			if (fabsf(vig) > 1e-4f) {
+		float ny_p = has_vig ? (p_is_2 ? ny * ny : powf(fabsf(ny), p)) : 0.0f;
+		float *row = area_at(s, s->r.x0, y);
+		for (int x = s->r.x0; x < s->r.x1; x++, row += 4) {
+			if (row[3] <= 0.0f) continue;
+			float c0 = row[0], c1 = row[1], c2 = row[2];
+			if (has_vig) {
+				int dx = x << shift;
 				float nx = ((float)dx + 0.5f) * inv_hw - 1.0f;
-				float p = rnd >= 0.0f ? 2.0f : (2.0f + (-rnd) * 2.5f);
-				float rad = powf(powf(fabsf(nx), p) + powf(fabsf(ny), p), 1.0f / p);
-				float vf = smooth01((rad - (mid - feath * 0.5f)) / fmaxf(feath, 0.05f));
+				float rad = p_is_2 ? sqrtf(nx * nx + ny_p) : powf(powf(fabsf(nx), p) + ny_p, inv_p);
+				float vf = smooth01((rad - vig_lo) * inv_feath);
 				if (vig < 0.0f) {
-					float L = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
+					float L = 0.299f * c0 + 0.587f * c1 + 0.114f * c2;
 					float prot = a->look_vig_style == 2 ? 1.0f : (1.0f - vhi * smooth01((L - 0.5f) * 2.0f));
 					float mul = a->look_vig_style == 2 ? (1.0f - fclamp(-vig * vf, 0.0f, 1.0f)) : fmaxf(0.0f, 1.0f + vig * vf * prot);
-					for (int ch = 0; ch < 3; ch++) c[ch] *= mul;
+					c0 *= mul; c1 *= mul; c2 *= mul;
 				} else {
-					for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(c[ch] + (1.0f - c[ch]) * vig * vf, 0.0f, 1.0f);
+					float kv = vig * vf;
+					c0 = fclamp(c0 + (1.0f - c0) * kv, 0.0f, 1.0f);
+					c1 = fclamp(c1 + (1.0f - c1) * kv, 0.0f, 1.0f);
+					c2 = fclamp(c2 + (1.0f - c2) * kv, 0.0f, 1.0f);
 				}
 			}
-			if (g_amt > 1e-5f) {
-				int gx = dx / g_step, gy = dy / g_step;
-				float n0 = grain_hash(gx, gy), n1 = grain_hash(dx, dy);
-				float gn = (n0 * (1.0f - g_rough * 0.5f) + n1 * (g_rough * 0.5f)) * g_amt;
-				float L = 0.299f * c[0] + 0.587f * c[1] + 0.114f * c[2];
-				float midw = 1.0f - fabsf(L * 2.0f - 1.0f) * 0.45f;
-				for (int ch = 0; ch < 3; ch++) c[ch] = fclamp(c[ch] + gn * midw, 0.0f, 1.0f);
+			if (has_grain) {
+				int dx = x << shift, gx = dx / g_step;
+				float gn = grain_hash(gx, gy) * g_w0 + grain_hash(dx, dy) * g_w1;
+				float L = 0.299f * c0 + 0.587f * c1 + 0.114f * c2;
+				float d = gn * (1.0f - fabsf(L * 2.0f - 1.0f) * 0.45f);
+				c0 = fclamp(c0 + d, 0.0f, 1.0f);
+				c1 = fclamp(c1 + d, 0.0f, 1.0f);
+				c2 = fclamp(c2 + d, 0.0f, 1.0f);
 			}
-			q[0] = c[0]; q[1] = c[1]; q[2] = c[2];
+			row[0] = c0; row[1] = c1; row[2] = c2;
 		}
 	}
 }
@@ -378,31 +396,31 @@ void adj_look_spatial(float *rgba, Rect r, const float *src, Rect sr, int shift,
 	const Adjust *a = &eff;
 	Rect b = level_bounds(shift, doc_w, doc_h), rr = rect_isect(r, b);
 	if (rect_is_empty(rr) || rect_is_empty(sr)) return;
-	Rect br = blur_input(a, rr, shift, b), er = detail_input(a, br, shift, b);
-	size_t half = (size_t)rect_w(er) * rect_h(er) * 4;
-	Area in = { (float *)src, sr }, out = { rgba, r }, cur = { work, er }, next = { work + half, er };
-
-	/* cur = the input of Detail, over er */
-	if (!optics_moves(a)) {
-		for (int y = er.y0; y < er.y1; y++)
-			for (int x = er.x0; x < er.x1; x++) memcpy(area_at(&cur, x, y), area_clamped(&in, x, y), 4 * sizeof(float));
-	}
-	if (optics_on(a)) pass_optics(&cur, &in, shift, doc_w, doc_h, a);
-	if (detail_on(a)) {
-		next.r = br;
-		pass_detail(&next, &cur, shift, a);
-		Area t = cur; cur = next; next = t;
-	}
-	if (blur_on(a)) {
-		next.r = rr;
-		area_copy(&next, &cur);
-		pass_lens_blur(&next, &cur, shift, doc_w, doc_h, a);
-		Area t = cur; cur = next; next = t;
-	}
-	for (int y = rr.y0; y < rr.y1; y++) {
-		for (int x = rr.x0; x < rr.x1; x++) {
-			const float *c = area_at(&cur, x, y);
-			if (c[3] > 0.0f) memcpy(area_at(&out, x, y), c, 3 * sizeof(float)); /* alpha stays the backdrop's */
+	if (optics_on(a) || detail_on(a) || blur_on(a)) {
+		Rect br = blur_input(a, rr, shift, b), er = detail_input(a, br, shift, b);
+		size_t half = (size_t)rect_w(er) * rect_h(er) * 4;
+		Area in = { (float *)src, sr }, out = { rgba, r }, cur = { work, er }, next = { work + half, er };
+		if (!optics_moves(a)) {
+			for (int y = er.y0; y < er.y1; y++)
+				for (int x = er.x0; x < er.x1; x++) memcpy(area_at(&cur, x, y), area_clamped(&in, x, y), 4 * sizeof(float));
+		}
+		if (optics_on(a)) pass_optics(&cur, &in, shift, doc_w, doc_h, a);
+		if (detail_on(a)) {
+			next.r = br;
+			pass_detail(&next, &cur, shift, a);
+			Area t = cur; cur = next; next = t;
+		}
+		if (blur_on(a)) {
+			next.r = rr;
+			area_copy(&next, &cur);
+			pass_lens_blur(&next, &cur, shift, doc_w, doc_h, a);
+			Area t = cur; cur = next; next = t;
+		}
+		for (int y = rr.y0; y < rr.y1; y++) {
+			for (int x = rr.x0; x < rr.x1; x++) {
+				const float *c = area_at(&cur, x, y);
+				if (c[3] > 0.0f) memcpy(area_at(&out, x, y), c, 3 * sizeof(float)); /* alpha stays the backdrop's */
+			}
 		}
 	}
 	if (fabsf(a->look_vig_amount) > 1e-3f || a->look_grain_amount > 1e-3f) {
