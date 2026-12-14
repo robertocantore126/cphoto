@@ -33,7 +33,8 @@
 typedef struct Tile {
 	volatile long refs;
 	volatile long referenced;  /* clock bit: touched since the hand passed */
-	PlatRw lock;               /* shared = pinned for reading; exclusive = writing, loading, evicting */
+	volatile long pin_state;   /* B7: low 30 bits = fast reader pins; bit 30 = exclusive/evicting */
+	PlatRw lock;               /* exclusive = writing, loading, evicting */
 	uint8_t *volatile data;    /* NULL while packed or spilled */
 	uint8_t *packed;           /* LZ4 copy kept in memory while data is NULL (E2); NULL otherwise */
 	uint32_t packed_len;

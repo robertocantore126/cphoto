@@ -7,6 +7,13 @@
 #include "trace/trace.h"
 #include <stdio.h>
 #include <wchar.h>
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
+#include <intrin.h>
+#define TILE_PAUSE() _mm_pause()
+#else
+#define TILE_PAUSE() ((void)0)
+#endif
+#define PIN_LOCKED 0x40000000L
 
 #define UNIT 4096u
 #define NCLASS 1024                 /* extents up to 4 MB; a tile is at most 1.25 MB + LZ4 overhead */
@@ -379,40 +386,56 @@ static volatile long g_spill_frame = 1;
 void spill_frame_begin(void) { plat_inc(&g_spill_frame); }
 
 const uint8_t *tile_pin(Tile *t) {
+	if (!t->referenced) t->referenced = 1;
+	uint32_t fg = (uint32_t)g_spill_frame;
+	if (t->frame_gen != fg) t->frame_gen = fg;
 	for (;;) {
-		if (!t->referenced) t->referenced = 1;
-		uint32_t fg = (uint32_t)g_spill_frame;
-		if (t->frame_gen != fg) t->frame_gen = fg;
-		plat_rw_shared(&t->lock);
-		uint8_t *d = t->data;
-		if (d) return d;
-		plat_rw_shared_done(&t->lock);
+		long s = t->pin_state;
+		if ((s & PIN_LOCKED) == 0 && t->data != NULL) {
+			if (plat_cas(&t->pin_state, s + 1, s) == s) {
+				uint8_t *d = t->data;
+				if (d) return d;
+				plat_dec(&t->pin_state);
+			} else continue;
+		}
 		PC_COUNT(C_SPILL_WAIT, 1);
 		plat_rw_exclusive(&t->lock);
-		bool ok = load(t);
+		bool loaded = false;
+		bool ok = true;
+		if (!t->data) { ok = load(t); loaded = ok; }
+		uint8_t *d = t->data;
+		plat_inc(&t->pin_state);
 		plat_rw_exclusive_done(&t->lock);
-		if (!ok) {
-			plat_rw_shared(&t->lock);
-			return t->data ? t->data : g_placeholder;
-		}
-		maybe_evict();
+		if (loaded) maybe_evict();
+		return d ? d : g_placeholder;
 	}
 }
 
-void tile_unpin(Tile *t) { plat_rw_shared_done(&t->lock); }
+void tile_unpin(Tile *t) { plat_dec(&t->pin_state); }
 
 uint8_t *tile_pin_mut(Tile *t) {
 	if (!t->referenced) t->referenced = 1;
 	uint32_t fg = (uint32_t)g_spill_frame;
 	if (t->frame_gen != fg) t->frame_gen = fg;
 	plat_rw_exclusive(&t->lock);
+	for (;;) {
+		long s = t->pin_state;
+		if (plat_cas(&t->pin_state, s | PIN_LOCKED, s) == s) break;
+	}
+	while ((t->pin_state & ~PIN_LOCKED) != 0) TILE_PAUSE();
 	bool was_spilled = !t->data;
 	if (was_spilled) {
 		if (!load(t)) return sink_buf();
+		plat_xchg(&t->pin_state, 0);
 		plat_rw_exclusive_done(&t->lock);
 		maybe_evict();
 		if (!t->referenced) t->referenced = 1;
 		plat_rw_exclusive(&t->lock);
+		for (;;) {
+			long s = t->pin_state;
+			if (plat_cas(&t->pin_state, s | PIN_LOCKED, s) == s) break;
+		}
+		while ((t->pin_state & ~PIN_LOCKED) != 0) TILE_PAUSE();
 		if (!t->data && !load(t)) return sink_buf();
 	}
 	if (t->ext_alloc) { /* the disk copy is about to stop matching */
@@ -423,7 +446,7 @@ uint8_t *tile_pin_mut(Tile *t) {
 	return t->data;
 }
 
-void tile_unpin_mut(Tile *t) { plat_rw_exclusive_done(&t->lock); }
+void tile_unpin_mut(Tile *t) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); }
 
 void tile_mark_cold(Tile *t) { t->referenced = 0; }
 
@@ -461,6 +484,7 @@ static void drop_data(Tile *t) {
  * does not shrink, or when a clean disk copy exists) -> disk. Returns the bytes freed. */
 static int64_t evict(Tile *t) {
 	if (!plat_rw_try_exclusive(&t->lock)) return 0;
+	if (plat_cas(&t->pin_state, PIN_LOCKED, 0) != 0) { plat_rw_exclusive_done(&t->lock); return 0; }
 	char msg[160];
 	int64_t freed = 0;
 	if (!g_active || (!t->data && !t->packed)) goto done;
@@ -480,12 +504,12 @@ static int64_t evict(Tile *t) {
 			plat_add64(&g_packs, 1);
 			freed = (int64_t)t->len - (int64_t)n;
 		} else {
-			if (!write_extent(t, buf, n, msg, sizeof msg)) { plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
+			if (!write_extent(t, buf, n, msg, sizeof msg)) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
 			drop_data(t);
 			freed = t->len;
 		}
 	} else { /* packed: to disk as it is */
-		if (!write_extent(t, t->packed, t->packed_len, msg, sizeof msg)) { plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
+		if (!write_extent(t, t->packed, t->packed_len, msg, sizeof msg)) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
 		pc_free(t->packed);
 		freed = t->packed_len;
 		plat_add64(&g_resident, -(int64_t)t->packed_len);
@@ -496,6 +520,7 @@ static int64_t evict(Tile *t) {
 		t->packed_len = 0;
 	}
 done:
+	plat_xchg(&t->pin_state, 0);
 	plat_rw_exclusive_done(&t->lock);
 	return freed;
 }

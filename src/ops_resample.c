@@ -354,21 +354,7 @@ static void horizontal_row(const PassState *st, const float *row, float *out) {
 #ifdef OPS_RS_SSE2
 	if (n == 4) {
 		__m128 vdef = _mm_loadu_ps(st->def);
-		if (n == 2) {
-		float d0 = st->def[0], d1 = st->def[1];
 		for (int o = 0; o < st->hx.count; o++) {
-			const TapEntry *t = &st->hx.entries[o];
-			const float *wt = st->hx.weights + t->off;
-			float a0 = d0 * t->outside, a1 = d1 * t->outside;
-			int k0 = t->start - x_lo, k1 = k0 + t->len;
-			int i0 = k0 < 0 ? -k0 : 0, i1 = k1 > rw ? rw - k0 : t->len;
-			const float *sp = row + (size_t)(k0 + i0) * 2;
-			for (int k = i0; k < i1; k++, sp += 2) { float w = wt[k]; a0 += sp[0] * w; a1 += sp[1] * w; }
-			out[(size_t)o * 2] = a0; out[(size_t)o * 2 + 1] = a1;
-		}
-		return;
-	}
-	for (int o = 0; o < st->hx.count; o++) {
 			const TapEntry *t = &st->hx.entries[o];
 			const float *wt = st->hx.weights + t->off;
 			__m128 acc = t->outside != 0.0f ? _mm_mul_ps(vdef, _mm_set1_ps(t->outside)) : _mm_setzero_ps();
@@ -382,6 +368,20 @@ static void horizontal_row(const PassState *st, const float *row, float *out) {
 		return;
 	}
 #endif
+	if (n == 1) {
+		float d0 = st->def[0];
+		for (int o = 0; o < st->hx.count; o++) {
+			const TapEntry *t = &st->hx.entries[o];
+			const float *wt = st->hx.weights + t->off;
+			float a0 = d0 * t->outside;
+			int k0 = t->start - x_lo, k1 = k0 + t->len;
+			int i0 = k0 < 0 ? -k0 : 0, i1 = k1 > rw ? rw - k0 : t->len;
+			const float *sp = row + (size_t)(k0 + i0);
+			for (int k = i0; k < i1; k++) a0 += sp[k - i0] * wt[k];
+			out[o] = a0;
+		}
+		return;
+	}
 	if (n == 2) {
 		float d0 = st->def[0], d1 = st->def[1];
 		for (int o = 0; o < st->hx.count; o++) {
@@ -417,6 +417,12 @@ static inline void add_scaled_row(float *d, const float *s, int cnt, float w) {
 	int k = 0;
 #ifdef OPS_RS_SSE2
 	__m128 vw = _mm_set1_ps(w);
+	for (; k + 16 <= cnt; k += 16) {
+		_mm_storeu_ps(d + k,      _mm_add_ps(_mm_loadu_ps(d + k),      _mm_mul_ps(_mm_loadu_ps(s + k),      vw)));
+		_mm_storeu_ps(d + k + 4,  _mm_add_ps(_mm_loadu_ps(d + k + 4),  _mm_mul_ps(_mm_loadu_ps(s + k + 4),  vw)));
+		_mm_storeu_ps(d + k + 8,  _mm_add_ps(_mm_loadu_ps(d + k + 8),  _mm_mul_ps(_mm_loadu_ps(s + k + 8),  vw)));
+		_mm_storeu_ps(d + k + 12, _mm_add_ps(_mm_loadu_ps(d + k + 12), _mm_mul_ps(_mm_loadu_ps(s + k + 12), vw)));
+	}
 	for (; k + 4 <= cnt; k += 4)
 		_mm_storeu_ps(d + k, _mm_add_ps(_mm_loadu_ps(d + k), _mm_mul_ps(_mm_loadu_ps(s + k), vw)));
 #endif
