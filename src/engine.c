@@ -194,6 +194,13 @@ void session_new_document(Session *s, int w, int h, int bg_kind, const char *nam
 	status(s, "Created %s", name);
 }
 
+void session_lock_warn(Session *s, const char *msg) {
+	if (!s || !msg) return;
+	s->lock_warn_ms = now_ms();
+	snprintf(s->lock_warn_msg, sizeof s->lock_warn_msg, "%s", msg);
+	snprintf(s->status, sizeof s->status, "%s", msg);
+}
+
 bool session_open_path(Session *s, const wchar_t *path) {
 	char err[256];
 	Document *d = io_open(path, err, sizeof err);
@@ -582,7 +589,9 @@ static bool can_edit_pixels_ex(Session *s, const char *tool, bool new_layer_ok) 
 	const char *why = !own_locked ? "parent group is locked"
 		: (l->locks.all || mask) ? "layer is locked (click lock icon to unlock)"
 		: "pixels are locked (click lock icon to unlock)";
-	snprintf(s->status, sizeof s->status, "The %s cannot paint: %s", tool, why);
+	char lmsg[128];
+	snprintf(lmsg, sizeof lmsg, "The %s cannot paint: %s", tool, why);
+	session_lock_warn(s, lmsg);
 	return false;
 }
 
@@ -660,7 +669,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 		l = doc_active_mut(d);
 	}
 	if (!doc_layer_can(d, d->active, LOCK_ACT_MOVE, false)) {
-		snprintf(s->status, sizeof s->status, "The layer is locked: it cannot move");
+		session_lock_warn(s, "The layer is locked: it cannot move");
 		return;
 	}
 	/* several selected layers, or a group, move as a set (PhotoCraft, Photoshop), never through a selection */
@@ -674,7 +683,7 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 			if (!layer_in_move_set(d, k)) continue;
 			const Layer *m = d->layers[k];
 			if (!doc_layer_can(d, k, LOCK_ACT_MOVE, false)) {
-				snprintf(s->status, sizeof s->status, "A selected layer is locked: they cannot move");
+				session_lock_warn(s, "A selected layer is locked: they cannot move");
 				return;
 			}
 			lo = imin(lo, k);
@@ -1833,7 +1842,7 @@ static void c_layer_delete(Session *s) {
 	if (layer_selected_count(d) > 1) { layer_delete_selected(s); return; }
 	const Layer *act = doc_active(d);
 	if (!act || !doc_layer_can(d, d->active, LOCK_ACT_DELETE, false)) {
-		snprintf(s->status, sizeof s->status, "Layer is locked: it cannot be deleted");
+		session_lock_warn(s, "Layer is locked: it cannot be deleted");
 		return;
 	}
 	if (act->kind == LAYER_GROUP) {
@@ -1858,7 +1867,11 @@ static void c_layer_down(Session *s) {
 }
 static void c_layer_clip(Session *s) {
 	Document *d = s->doc;
-	if (d->active == 0 || d->layers[d->active]->is_background || !doc_layer_can(d, d->active, LOCK_ACT_STYLE, false)) return;
+	if (d->active == 0 || d->layers[d->active]->is_background) return;
+	if (!doc_layer_can(d, d->active, LOCK_ACT_STYLE, false)) {
+		session_lock_warn(s, "Layer is locked: cannot change clipping mask");
+		return;
+	}
 	Layer *l = doc_active_mut(d);
 	l->clipped = !l->clipped;
 	session_invalidate_layer(s, l);

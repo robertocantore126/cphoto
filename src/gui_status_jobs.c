@@ -174,6 +174,23 @@ void app_draw_toasts(App *a) {
 		if (ui_icon_button(u, uid("toast.x", i), xb, "x", false, true)) t->active = false;
 		y -= th + gap;
 	}
+	if (a->s.lock_warn_ms > 0.0) {
+		double age = tnow - a->s.lock_warn_ms;
+		if (age >= 1800.0) {
+			a->s.lock_warn_ms = 0.0;
+		} else {
+			float alpha = age > 1300.0 ? (float)((1800.0 - age) / 500.0) : 1.0f;
+			int aa = (int)(fclamp(alpha, 0.0f, 1.0f) * 235.0f);
+			int bw = imin(rect_w(a->canvas_r) - S(u, 24), text_width(FONT_BODY, a->s.lock_warn_msg) + S(u, 48));
+			int bh = S(u, 34);
+			Rect pill = rect_xywh((a->canvas_r.x0 + a->canvas_r.x1 - bw) / 2, a->canvas_r.y0 + S(u, 18), bw, bh);
+			fill_rrect(&u->fb, pill, (float)bh * 0.5f, rgba(28, 30, 34, aa));
+			stroke_rrect(&u->fb, pill, (float)bh * 0.5f, 1.2f, rgba(245, 165, 70, aa));
+			ui_icon(u, "lock", pill.x0 + S(u, 18), (pill.y0 + pill.y1) / 2, S(u, 16), rgba(245, 165, 70, aa));
+			draw_text(&u->fb, rect_make(pill.x0 + S(u, 34), pill.y0, pill.x1 - S(u, 12), pill.y1),
+				a->s.lock_warn_msg, FONT_BODY, rgba(242, 244, 248, aa), ALIGN_LEFT);
+		}
+	}
 }
 
 void app_job_begin(App *a, const char *label) {

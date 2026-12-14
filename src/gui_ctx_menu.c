@@ -114,7 +114,9 @@ static void open_move_menu(App *a, int sx, int sy) {
 	if (px >= 0 && py >= 0 && px < d->w && py < d->h) {
 		for (int i = d->nlayers - 1; i >= 0 && g_ctx_n < CTX_MAX - 14; i--) {
 			const Layer *l = d->layers[i];
-			if (!l->visible || !doc_layer_ancestors_visible(d, i) || l->kind != LAYER_RASTER) continue;
+			if (!l->visible || !doc_layer_ancestors_visible(d, i) || l->kind != LAYER_RASTER ||
+				l->is_background || l->locks.all || l->locks.position || l->locks.pixels ||
+				!doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) continue;
 			float c[4];
 			surface_read_rgba(&l->pixels, px, py, c);
 			if (c[3] <= 0.0f) continue;

@@ -143,10 +143,11 @@ static void open_progress(void *ctx, float frac, const char *what) {
 		char label[128];
 		snprintf(label, sizeof label, "%s...  %d%%", what, (int)(f * 100.0f + 0.5f));
 		fb_reset_clip(&a->ui.fb);
-		fill_rect(&a->ui.fb, panel, rgb(50, 50, 50));
-		fill_rect(&a->ui.fb, bar, rgb(30, 30, 30));
-		fill_rect(&a->ui.fb, done, rgb(64, 140, 230));
-		draw_text(&a->ui.fb, tr, label, FONT_BODY, rgb(230, 230, 230), ALIGN_LEFT);
+		fill_rrect(&a->ui.fb, panel, (float)S(&a->ui, 8), rgba(32, 34, 38, 244));
+		stroke_rrect(&a->ui.fb, panel, (float)S(&a->ui, 8), 1.0f, rgb(70, 74, 82));
+		fill_rrect(&a->ui.fb, bar, (float)S(&a->ui, 4), rgb(22, 24, 28));
+		if (rect_w(done) > 0) fill_rrect(&a->ui.fb, done, (float)S(&a->ui, 4), rgb(64, 140, 230));
+		draw_text(&a->ui.fb, tr, label, FONT_BODY, rgb(235, 238, 244), ALIGN_LEFT);
 		if (plat_present_d3d11(g_hwnd, a->ui.fb.px, a->ui.fb.w, a->ui.fb.h)) return;
 		HDC dc = GetDC(g_hwnd);
 		BitBlt(dc, panel.x0, panel.y0, rect_w(panel), rect_h(panel), a->ui.fb.dc, panel.x0, panel.y0, SRCCOPY);

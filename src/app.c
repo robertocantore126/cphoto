@@ -281,7 +281,7 @@ void app_frame(App *a) {
 		ui_begin(u);
 		menu_owns_press = gui_menu_takes_press(a);
 		opts_owns_press = gui_opts_takes_press(a);
-		if (menu_owns_press || opts_owns_press) u->press_consumed = true;
+		if (menu_owns_press || opts_owns_press || gui_radial_is_open(a)) u->press_consumed = true;
 	}
 
 	int W = fb->w, H = fb->h;

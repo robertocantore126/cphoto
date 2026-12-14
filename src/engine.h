@@ -86,6 +86,8 @@ typedef struct Session {
 	int jpeg_quality;
 
 	char status[256];
+	double lock_warn_ms;
+	char lock_warn_msg[128];
 
 	/* interaction in progress */
 	bool dragging;
@@ -200,6 +202,7 @@ typedef struct Session {
 
 void session_init(Session *s, Services sv);
 void session_set_document(Session *s, Document *d, const char *label);
+void session_lock_warn(Session *s, const char *msg);
 void session_close_document(Session *s);
 void session_new_document(Session *s, int w, int h, int bg_kind /* 0 white, 1 black, 2 transparent, 3 background colour */, const char *name);
 bool session_open_path(Session *s, const wchar_t *path);

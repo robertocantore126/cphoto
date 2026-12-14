@@ -193,7 +193,13 @@ static void execute_slot(App *a, int sec) {
 		a->dirty_chrome = true;
 		return;
 	}
+	RadialKind prev_kind = g_rw.kind;
+	int target_layer = g_rw.layer_idx;
 	gui_radial_close(a);
+	if ((prev_kind == RW_LAYER || prev_kind == RW_LAYER_COLOR) && a->s.doc &&
+		target_layer >= 0 && target_layer < a->s.doc->nlayers && a->s.doc->active != target_layer) {
+		layer_select_keep(&a->s, target_layer);
+	}
 	if (sl.tool >= 0) {
 		session_set_tool(&a->s, (Tool)sl.tool);
 		a->dirty_chrome = true;

@@ -656,6 +656,7 @@ const char *io_last_import_notes(void) { return g_import; }
 static IoProgressFn g_progress;
 static void *g_progress_ctx;
 void io_set_progress(IoProgressFn fn, void *ctx) { g_progress = fn; g_progress_ctx = ctx; }
+bool io_has_progress(void) { return g_progress != NULL; }
 void io_progress(float frac, const char *what) { if (g_progress) g_progress(g_progress_ctx, frac, what); }
 
 static void import_notes(const PsdReport *rep) {

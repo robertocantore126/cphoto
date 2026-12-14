@@ -423,15 +423,15 @@ int layer_pick_at(const Document *d, int px, int py) {
 	if (!d || px < 0 || py < 0 || px >= d->w || py >= d->h) return -1;
 	for (int i = d->nlayers - 1; i >= 0; i--) {
 		const Layer *l = d->layers[i];
-		if (!l->visible || !doc_layer_can(d, i, LOCK_ACT_STYLE, false) || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT)
-			continue;
+		if (!l->visible || l->is_background || l->locks.all || l->locks.position || l->locks.pixels ||
+			!doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false) || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
 		bool through = false;
 		uint64_t pid = l->parent_id;
 		for (int guard = 0; pid != 0 && guard < 32 && !through; guard++) {
 			int g = doc_find_layer_by_id(d, pid);
 			if (g < 0) break;
 			const Layer *gl = d->layers[g];
-			through = !gl->visible || gl->locks.all || gl->opacity <= 0.0f ||
+			through = !gl->visible || gl->locks.all || gl->locks.position || gl->locks.pixels || gl->opacity <= 0.0f ||
 				(gl->has_mask && gl->mask_enabled && surface_sample0(&gl->mask, px - gl->ox, py - gl->oy) <= 0.5f / 255.0f);
 			pid = gl->parent_id;
 		}
@@ -552,7 +552,8 @@ int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool w
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
-		if (!doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) continue;
+		if (l->is_background || l->locks.all || l->locks.position || l->locks.pixels ||
+			!doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) continue;
 		if (!layer_ancestors_pickable(d, l)) continue;
 		int target = i;
 		if (pick_group) {

@@ -482,6 +482,31 @@ static void attach_psd_fx(const PsdLayer *pl, const Document *d, Layer *l, PsdRe
 	}
 }
 
+static void preload_lazy_worker(void *vctx, int i) {
+	const Layer * const *ls = (const Layer * const *)vctx;
+	layer_ensure_loaded(ls[i]);
+}
+
+static void preload_visible_lazy(Document *d) {
+	if (!d || !io_has_progress()) return;
+	const Layer **todo = xmalloc((size_t)imax(d->nlayers, 1) * sizeof(const Layer *));
+	int ntodo = 0;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (l->lazy && l->lazy->state != 2 && l->visible && doc_layer_ancestors_visible(d, i))
+			todo[ntodo++] = l;
+	}
+	if (ntodo >= 16) {
+		io_progress(0.35f, "Loading layers");
+		for (int off = 0; off < ntodo; off += 64) {
+			int cnt = imin(64, ntodo - off);
+			par_for(cnt, preload_lazy_worker, (void *)(todo + off));
+			io_progress(0.35f + 0.65f * ((float)(off + cnt) / (float)ntodo), "Loading layers");
+		}
+	}
+	xfree(todo);
+}
+
 Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *err, size_t cap) {
 	PsdReport local;
 	if (!rep) rep = &local;
@@ -513,7 +538,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	int grp_depth = 0;
 	bool ok = true;
 	for (int i = 0; ok && i < p->nlayers; i++) {
-		io_progress((float)i / (float)p->nlayers, "Reading layers");
+		io_progress((backing && io_has_progress() ? 0.35f : 1.0f) * ((float)i / (float)p->nlayers), "Reading layers");
 		const PsdLayer *pl = &p->layers[i];
 		if (pl->section == 3) {
 			if (real_groups && grp_depth < 64) grp_start[grp_depth++] = d->nlayers;
@@ -592,6 +617,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 		doc_set_icc(d, p->icc_data, p->icc_size, pname);
 	}
 	d->active = imax(0, d->nlayers - 1);
+	preload_visible_lazy(d);
 	return d;
 }
 

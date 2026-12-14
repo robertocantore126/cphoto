@@ -357,7 +357,7 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 		draw_text(&u->fb, nr, l->name, sel ? FONT_MEDIUM : FONT_BODY, (l->visible && anc_vis) ? u->t.text : u->t.text_dim, ALIGN_LEFT);
 	}
 	app_layer_row_clicks(a, i, (Layer *)l, th, mth, nr);
-	if (u->rpressed && hov) {
+	if (u->rpressed && !u->press_consumed && hov) {
 		layer_select_keep(s, i); /* a right-click inside several selected keeps them for the menu */
 		app_layer_context_menu(a, i);
 	}

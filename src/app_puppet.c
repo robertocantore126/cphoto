@@ -114,7 +114,7 @@ static bool pw_start_common(App *a, WarpUiKind kind) {
 		return false;
 	}
 	if (!doc_layer_can(d, d->active, LOCK_ACT_PAINT, false)) {
-		snprintf(a->s.status, sizeof a->s.status, "Layer is locked");
+		session_lock_warn(&a->s, "Layer is locked");
 		return false;
 	}
 	app_transform_cancel(a);

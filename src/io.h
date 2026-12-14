@@ -14,6 +14,7 @@ const char *io_last_import_notes(void);
  * loading bar from it. fn NULL: nobody listens. Reports come from the thread that opens. */
 typedef void (*IoProgressFn)(void *ctx, float frac, const char *what);
 void io_set_progress(IoProgressFn fn, void *ctx);
+bool io_has_progress(void);
 void io_progress(float frac, const char *what);
 bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err, size_t errcap);
 bool io_is_native(const wchar_t *path);
