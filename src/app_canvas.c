@@ -419,7 +419,8 @@ static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int
 	PlatGpuViewParams gvp = {
 		.dst_w = w, .dst_h = h, .doc_w = d->w, .doc_h = d->h,
 		.pan_x = app_to_doc_x(a, cr.x0), .pan_y = app_to_doc_y(a, cr.y0),
-		.inv_zoom = 1.0 / a->zoom, .bg_argb = a->ui.t.canvas | 0xFF000000u, .checker_sz = 8
+		.inv_zoom = 1.0 / a->zoom, .bg_argb = a->ui.t.canvas | 0xFF000000u, .checker_sz = 8,
+		.mip_shift = app_transform_dragging(a) ? (d->nlayers >= 256 ? 4 : 2) : 0
 	};
 	return compose_gpu_view_frame(plat_present_gpu(), &a->s.cache, d, &gvp);
 }

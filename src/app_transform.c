@@ -156,6 +156,10 @@ bool app_transform_active(const App *a) {
 	return g_tf.active && a && a->s.doc && g_tf.doc_id == a->s.doc->id;
 }
 
+bool app_transform_dragging(const App *a) {
+	return app_transform_active(a) && g_tf.dragging;
+}
+
 /* What the transform acts on: the active layer, or with several selected (or a group) every layer
  * holding pixels among them, framed together (PhotoCraft transform_controls_layers). */
 static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {

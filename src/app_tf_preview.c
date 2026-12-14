@@ -69,12 +69,28 @@ static void build_tex(TfpLayer *t, const Surface *px, const Layer *mask, int ox,
 	xfree(row);
 }
 
+static inline int tfp_floor_f(float x) { int i = (int)x; return i - (x < (float)i); }
+
 /* Bilinear over premultiplied texels at texture position (fx, fy): straight RGBA in out. */
 static void tex_sample(const TfpLayer *t, float fx, float fy, float out[4]) {
-	int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+	int x0 = tfp_floor_f(fx), y0 = tfp_floor_f(fy);
 	float ax = fx - (float)x0, ay = fy - (float)y0;
 	float omx = 1.0f - ax, omy = 1.0f - ay;
-	float ws[4] = { omx * omy, ax * omy, omx * ay, ax * ay };
+	float w0 = omx * omy, w1 = ax * omy, w2 = omx * ay, w3 = ax * ay;
+	if (x0 >= 0 && y0 >= 0 && x0 + 1 < t->tw && y0 + 1 < t->th) {
+		const uint8_t *r0 = t->tex + ((size_t)y0 * t->tw + x0) * 4;
+		const uint8_t *r1 = r0 + (size_t)t->tw * 4;
+		float a0 = w0 * r0[3], a1 = w1 * r0[7], a2 = w2 * r1[3], a3 = w3 * r1[7];
+		float a = a0 + a1 + a2 + a3;
+		if (a <= 1e-6f) { out[0] = out[1] = out[2] = out[3] = 0.0f; return; }
+		float inv = 1.0f / (a * 255.0f);
+		out[0] = (r0[0] * a0 + r0[4] * a1 + r1[0] * a2 + r1[4] * a3) * inv;
+		out[1] = (r0[1] * a0 + r0[5] * a1 + r1[1] * a2 + r1[5] * a3) * inv;
+		out[2] = (r0[2] * a0 + r0[6] * a1 + r1[2] * a2 + r1[6] * a3) * inv;
+		out[3] = a * (1.0f / 255.0f);
+		return;
+	}
+	float ws[4] = { w0, w1, w2, w3 };
 	int xs[4] = { x0, x0 + 1, x0, x0 + 1 }, ys[4] = { y0, y0, y0 + 1, y0 + 1 };
 	float r = 0.0f, gr = 0.0f, b = 0.0f, a = 0.0f;
 	for (int i = 0; i < 4; i++) {
@@ -86,11 +102,32 @@ static void tex_sample(const TfpLayer *t, float fx, float fy, float out[4]) {
 	if (a <= 1e-6f) { out[0] = out[1] = out[2] = out[3] = 0.0f; return; }
 	float inv = 1.0f / (a * 255.0f);
 	out[0] = r * inv; out[1] = gr * inv; out[2] = b * inv;
-	out[3] = a / 255.0f;
+	out[3] = a * (1.0f / 255.0f);
 }
 
-/* A texel per pixel up to these sides; more layers share the memory. */
-static int tex_max_for(int n) { return n == 1 ? 4096 : n <= 4 ? 2048 : 1024; }
+/* A texel per pixel up to these sides; more layers share the GPU atlas cleanly. */
+static int tex_max_for(int n) { return n == 1 ? 2048 : n <= 4 ? 1024 : n <= 32 ? 512 : n <= 256 ? 256 : 128; }
+
+typedef struct {
+	const Document *d;
+	TfpLayer *ls;
+	Rect frame;
+	int n, tex_max;
+} BuildTexJob;
+
+static void build_tex_worker(void *ctx, int i) {
+	BuildTexJob *j = ctx;
+	TfpLayer *t = &j->ls[i];
+	if (t->is_group) return;
+	const Layer *l = j->d->layers[t->idx];
+	const Layer *mask = l->has_mask && l->mask_enabled ? l : NULL;
+	Rect sr = engine_transform_bounds(j->d, l);
+	if (j->n > 1 || j->d->has_selection) {
+		Rect cb = surface_content_bounds(&l->pixels);
+		sr = rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy);
+	}
+	build_tex(t, &l->pixels, mask, l->ox, l->oy, rect_is_empty(sr) ? j->frame : sr, j->tex_max);
+}
 
 /* The layers' textures in one buffer on the view's compositor. */
 static bool tfp_upload_gpu(const Document *d) {
@@ -138,6 +175,7 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 		const Layer *l = d->layers[idx[i]];
 		if (use_sel || (l->kind != LAYER_GROUP && !layer_blend_if_is_default(l))) want_gpu = false;
 	}
+	bool par_tex = !use_sel && n >= 4;
 	for (int i = 0; i < n; i++) {
 		TfpLayer *t = &g.l[i];
 		Layer *l = doc_layer_mut(d, idx[i]);
@@ -153,33 +191,44 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 			t->sox = l->ox; t->soy = l->oy;
 			continue;
 		}
-		const Layer *mask = l->has_mask && l->mask_enabled ? l : NULL;
-		if (use_sel && l->kind == LAYER_RASTER) { /* the selected pixels move, the rest stays */
-			Surface lifted, rest;
-			Surface px;
-			surface_clone(&px, &l->pixels);
-			if (!px.fmt.alpha) { Surface c; surface_convert_format(&c, &px, pf_make(d->mode, d->depth, true)); surface_free(&px); px = c; }
-			/* ox/oy are 0 outside a Move drag, and a transform never opens during one */
-			engine_transform_split_selected(&px, &d->selection, &lifted, &rest);
-			surface_free(&px);
-			build_tex(t, &lifted, NULL, 0, 0, frame, tex_max_for(n));
-			surface_free(&lifted);
-			t->base = rest;
-			t->has_rest = true;
-		} else {
-			Rect sr = engine_transform_bounds(d, l);
-			if (n > 1 || d->has_selection) { /* the whole layer */
-				Rect cb = surface_content_bounds(&l->pixels);
-				sr = rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy);
+		if (!par_tex) {
+			const Layer *mask = l->has_mask && l->mask_enabled ? l : NULL;
+			if (use_sel && l->kind == LAYER_RASTER) { /* the selected pixels move, the rest stays */
+				Surface lifted, rest;
+				Surface px;
+				surface_clone(&px, &l->pixels);
+				if (!px.fmt.alpha) { Surface c; surface_convert_format(&c, &px, pf_make(d->mode, d->depth, true)); surface_free(&px); px = c; }
+				/* ox/oy are 0 outside a Move drag, and a transform never opens during one */
+				engine_transform_split_selected(&px, &d->selection, &lifted, &rest);
+				surface_free(&px);
+				build_tex(t, &lifted, NULL, 0, 0, frame, tex_max_for(n));
+				surface_free(&lifted);
+				t->base = rest;
+				t->has_rest = true;
+			} else {
+				Rect sr = engine_transform_bounds(d, l);
+				if (n > 1 || d->has_selection) { /* the whole layer */
+					Rect cb = surface_content_bounds(&l->pixels);
+					sr = rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy);
+				}
+				build_tex(t, &l->pixels, mask, l->ox, l->oy, rect_is_empty(sr) ? frame : sr, tex_max_for(n));
 			}
-			build_tex(t, &l->pixels, mask, l->ox, l->oy, rect_is_empty(sr) ? frame : sr, tex_max_for(n));
+			area = rect_union(area, t->src);
 		}
-		area = rect_union(area, t->src);
 		t->saved_px = l->pixels;
 		t->saved_mask = l->mask;
 		t->saved_has_mask = l->has_mask;
 		t->sox = l->ox; t->soy = l->oy;
 		t->saved_fx_on = l->fx && l->fx->on;
+	}
+	if (par_tex) {
+		BuildTexJob btj = { d, g.l, frame, n, tex_max_for(n) };
+		par_for(n, build_tex_worker, &btj);
+		for (int i = 0; i < n; i++) if (!g.l[i].is_group) area = rect_union(area, g.l[i].src);
+	}
+	for (int i = 0; i < n; i++) {
+		if (g.l[i].is_group) continue;
+		Layer *l = d->layers[g.l[i].idx];
 		session_invalidate(s, rect_union(layer_tile_bounds(l), layer_fx_bounds(l)));
 		l->has_mask = false;
 		if (l->fx) l->fx->on = false;

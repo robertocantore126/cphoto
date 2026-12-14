@@ -413,6 +413,7 @@ bool app_persp_crop_key(App *a, int vk, int mods);
 LPCWSTR app_persp_crop_cursor(App *a);
 
 bool app_transform_active(const App *a);
+bool app_transform_dragging(const App *a);
 bool app_transform_start(App *a, TransformMode mode);
 void app_transform_cancel(App *a);
 void app_transform_commit(App *a);
