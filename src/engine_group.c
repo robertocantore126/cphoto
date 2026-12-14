@@ -419,19 +419,20 @@ void layer_commit_offset(Session *s, Layer *l) {
 /* Move > Auto-Select: the topmost layer showing a pixel at (px, py). Hidden layers, fully locked
  * ones, and anything inside a hidden or fully locked group are clicked through (Rob's rule: the
  * Layers panel is the only way into a locked layer); the layer mask counts. -1: none. */
+static inline bool layer_has_any_lock(const Layer *l) { return l->is_background || l->locks.all || l->locks.position || l->locks.pixels || l->locks.transparent; }
+
 int layer_pick_at(const Document *d, int px, int py) {
 	if (!d || px < 0 || py < 0 || px >= d->w || py >= d->h) return -1;
 	for (int i = d->nlayers - 1; i >= 0; i--) {
 		const Layer *l = d->layers[i];
-		if (!l->visible || l->is_background || l->locks.all || l->locks.position || l->locks.pixels ||
-			!doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false) || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
+		if (!l->visible || layer_has_any_lock(l) || !doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false) || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
 		bool through = false;
 		uint64_t pid = l->parent_id;
 		for (int guard = 0; pid != 0 && guard < 32 && !through; guard++) {
 			int g = doc_find_layer_by_id(d, pid);
 			if (g < 0) break;
 			const Layer *gl = d->layers[g];
-			through = !gl->visible || gl->locks.all || gl->locks.position || gl->locks.pixels || gl->opacity <= 0.0f ||
+			through = !gl->visible || layer_has_any_lock(gl) || gl->opacity <= 0.0f ||
 				(gl->has_mask && gl->mask_enabled && surface_sample0(&gl->mask, px - gl->ox, py - gl->oy) <= 0.5f / 255.0f);
 			pid = gl->parent_id;
 		}
@@ -519,7 +520,7 @@ static bool layer_ancestors_pickable(const Document *d, const Layer *l) {
 		int g = doc_find_layer_by_id(d, pid);
 		if (g < 0) break;
 		const Layer *gl = d->layers[g];
-		if (!gl->visible || gl->locks.all || gl->opacity <= 0.0f) return false;
+		if (!gl->visible || layer_has_any_lock(gl) || gl->opacity <= 0.0f) return false;
 		pid = gl->parent_id;
 	}
 	return true;
@@ -552,8 +553,7 @@ int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool w
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
-		if (l->is_background || l->locks.all || l->locks.position || l->locks.pixels ||
-			!doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) continue;
+		if (layer_has_any_lock(l) || !doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) continue;
 		if (!layer_ancestors_pickable(d, l)) continue;
 		int target = i;
 		if (pick_group) {
@@ -562,7 +562,7 @@ int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool w
 				if (g < 0) break;
 				target = g;
 			}
-			if (!doc_layer_can(d, target, LOCK_ACT_MOVE, false)) continue;
+			if (layer_has_any_lock(d->layers[target]) || !doc_layer_can(d, target, LOCK_ACT_MOVE, false)) continue;
 		}
 		if (hit[target] == 2 || (hit[target] && !whole)) continue;
 		if (!whole && l->kind != LAYER_FILL && rect_is_empty(rect_isect(layer_tile_bounds(l), box))) continue;
