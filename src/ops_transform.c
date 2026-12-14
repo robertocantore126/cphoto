@@ -684,6 +684,7 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 	}
 	float def[MAX_CHANNELS] = { 0 };
 	surface_init(dst, fmt, def);
+	Rect warp_cb = { 0, 0, 0, 0 };
 	if (rect_is_empty(src_rect) || (clip && rect_is_empty(*clip))) {
 		if (has_conv) surface_free(&converted);
 		PC_ZONE_END();
@@ -747,7 +748,6 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 	int group = imax(par_threads() * 2, 1);
 	WarpTileOut *chunk = xmalloc((size_t)group * sizeof(WarpTileOut));
 	Interrupt intr = t_ops_intr;
-	Rect warp_cb = { 0, 0, 0, 0 };
 	for (int b0 = 0; b0 < nt; b0 += group) {
 		if (interrupt_cancelled(intr)) break;
 		int cnt = imin(group, nt - b0);
@@ -770,7 +770,7 @@ done:
 	if (has_red) surface_free(&reduced);
 	if (has_conv) surface_free(&converted);
 	surface_prune(dst);
-	if (!rect_is_empty(warp_cb)) surface_bounds_set(dst, warp_cb);
+	if (!rect_is_empty(warp_cb) && !interrupt_cancelled(t_ops_intr)) surface_bounds_set(dst, warp_cb);
 	PC_ZONE_END();
 }
 
