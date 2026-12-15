@@ -71,7 +71,7 @@ static Rect layer_rect(Rect r, const Layer *l) {
 /* lr from layer_rect, into rect_w(r) * rect_h(r) samples. */
 static void read_rgba(const Surface *s, Rect lr, int w, int h, float *out) {
 	if (!t_shift) surface_read_rgba_region(s, lr, out);
-	else surface_read_rgba_step(s, lr.x0, lr.y0, w, h, 1 << t_shift, out);
+	else if (t_shift < 4 || cphoto_env_opt_in("CPHOTO_CPU_NO_PYR") || !surface_pyr_read_step(s, lr.x0, lr.y0, w, h, 1 << t_shift, out)) surface_read_rgba_step(s, lr.x0, lr.y0, w, h, 1 << t_shift, out);
 }
 
 static void read_mask(const Surface *s, Rect lr, int w, int h, float *out) {
