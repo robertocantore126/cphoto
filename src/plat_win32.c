@@ -102,3 +102,16 @@ size_t plat_utf8_to_utf16(const char *s, wchar_t *out, size_t cap) {
 /* ---- worker pool: one job at a time, items handed out by an atomic counter ---- */
 
 /* par_init, par_threads, par_worker_index, par_for are implemented in job.c. */
+
+void *plat_alloc_large(size_t bytes) {
+	if (bytes == 0) return NULL;
+	if (!cphoto_env_opt_in("CPHOTO_NO_LARGE_PAGES")) {
+		SIZE_T lp = GetLargePageMinimum();
+		if (lp > 0) {
+			size_t sz = (bytes + (size_t)lp - 1u) & ~((size_t)lp - 1u);
+			void *p = VirtualAlloc(NULL, sz, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
+			if (p) return p;
+		}
+	}
+	return pc_alloc(bytes, MEM_TILE);
+}

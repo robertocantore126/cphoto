@@ -402,6 +402,23 @@ static int test_cell_maps_and_cull(void) {
 	return 0;
 }
 
+static int test_worker_arena_and_large(void) {
+	size_t m0 = job_arena_mark();
+	void *a = job_arena_alloc(1024);
+	void *b = job_arena_alloc(2048);
+	if (!a || !b || ((uintptr_t)a & 15u) != 0 || ((uintptr_t)b & 15u) != 0 || b == a)
+		return fail("P6.1 worker arena allocation/alignment failed");
+	memset(a, 0x5A, 1024); memset(b, 0xA5, 2048);
+	job_arena_reset(m0);
+	void *c = job_arena_alloc(1024);
+	if (c != a) return fail("P6.1 worker arena reset did not rewind");
+	job_arena_reset(m0);
+	void *lp = plat_alloc_large(65536);
+	if (!lp) return fail("X11 plat_alloc_large returned NULL");
+	memset(lp, 1, 65536);
+	return 0;
+}
+
 int main(void) {
 	trace_init();
 	if (test_struct_rev() != 0) return 1;
@@ -418,6 +435,7 @@ int main(void) {
 	if (test_gpu_ko_and_pass_base() != 0) return 1;
 	if (test_gpu_frozen_group() != 0) return 1;
 	if (test_cell_maps_and_cull() != 0) return 1;
+	if (test_worker_arena_and_large() != 0) return 1;
 	printf("test_engine_plan: OK\n");
 	return 0;
 }

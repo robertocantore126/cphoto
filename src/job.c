@@ -457,3 +457,28 @@ void par_for(int n, ParFn fn, void *ctx) {
 	plat_rw_exclusive_done(&g_q_lock);
 	if (!bg) plat_dec(&g_frame_pending);
 }
+
+/* ---- P6.1: Per-worker bump arena ---- */
+
+enum { JOB_ARENA_CAP = 2 * 1024 * 1024 };
+static _Thread_local uint8_t *t_arena;
+static _Thread_local size_t t_arena_pos;
+
+size_t job_arena_mark(void) { return t_arena_pos; }
+
+void *job_arena_alloc(size_t bytes) {
+	size_t aligned = (bytes + 15u) & ~(size_t)15u;
+	if (aligned == 0) aligned = 16u;
+	if (!t_arena && !cphoto_env_opt_in("CPHOTO_NO_WORKER_ARENA"))
+		t_arena = (uint8_t *)pc_alloc(JOB_ARENA_CAP, MEM_SCRATCH);
+	if (t_arena && t_arena_pos + aligned <= JOB_ARENA_CAP) {
+		void *p = t_arena + t_arena_pos;
+		t_arena_pos += aligned;
+		return p;
+	}
+	return NULL; /* caller falls back to pc_alloc when arena is full */
+}
+
+void job_arena_reset(size_t mark) {
+	if (mark <= t_arena_pos) t_arena_pos = mark;
+}

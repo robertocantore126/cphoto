@@ -53,4 +53,9 @@ void job_wait(JobHandle h);
 /* Atomically increment *gen_ptr and return the new generation, cancelling stale jobs. */
 uint64_t job_bump_gen(volatile int64_t *gen_ptr);
 
+/* P6.1: Per-worker thread-local bump arena (2 MB per worker, O(1) mark/reset). */
+size_t job_arena_mark(void);
+void *job_arena_alloc(size_t bytes);
+void job_arena_reset(size_t mark);
+
 #endif

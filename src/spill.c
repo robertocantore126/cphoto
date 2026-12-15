@@ -194,7 +194,7 @@ static Tile *g_free_headers;
 
 static Tile *header_take(void) {
 	if (!g_free_headers) {
-		Tile *slab = pc_alloc(sizeof(Tile) * SLAB_TILES, MEM_TILE);
+		Tile *slab = (Tile *)plat_alloc_large(sizeof(Tile) * SLAB_TILES);
 		for (int i = 0; i < SLAB_TILES; i++) {
 			slab[i].data = (uint8_t *)g_free_headers; /* free-list link while unused */
 			g_free_headers = &slab[i];
