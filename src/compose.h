@@ -347,6 +347,8 @@ void gpu_plan_cache_destroy(GpuPlanCache *pc);
 void gpu_plan_cache_clear(GpuPlanCache *pc);
 bool gpu_plan_cache_get(const GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry **out, int *out_n);
 void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry *entries, int n);
+/* P4.1/P4.3: Frozen-group TreeCache tile -> RGBA8 for GPU planner. */
+bool gpu_frozen_group_unpack(TreeCache *tc, uint64_t group_id, int tx, int ty, uint64_t *out_stamp, uint8_t *out_rgba8);
 void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba);
 
 size_t compose_gpu_census(const Document *d, int *out_unique_tiles);

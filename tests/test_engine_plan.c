@@ -351,6 +351,42 @@ static int test_gpu_ko_and_pass_base(void) {
 	return 0;
 }
 
+static int test_gpu_frozen_group(void) {
+	PlatGpu *g = plat_gpu_create();
+	if (!g) return 0;
+	CompGpu *cg = compose_gpu_create(g);
+	if (!cg) { plat_gpu_destroy(g); return 0; }
+	Document *d = doc_new(256, 256, MODE_RGB, SAMPLE_U8, NULL, "gpufroz");
+	Layer grp; layer_init(&grp, d, "IsoG"); grp.kind = LAYER_GROUP; grp.blend = BLEND_NORMAL; grp.opacity = 0.7f;
+	int gi = doc_insert_layer(d, 1, &grp); uint64_t gid = d->layers[gi]->id;
+	Layer c1; layer_init(&c1, d, "C1"); c1.parent_id = gid;
+	float red[4] = { 1, 0.2f, 0.1f, 0.8f }, grn[4] = { 0.1f, 0.9f, 0.2f, 0.6f };
+	for (int y = 32; y < 160; y++) for (int x = 32; x < 160; x++) surface_write_pixel(&c1.pixels, x, y, red);
+	doc_insert_layer(d, 2, &c1);
+	Layer c2; layer_init(&c2, d, "C2"); c2.parent_id = gid;
+	for (int y = 96; y < 224; y++) for (int x = 96; x < 224; x++) surface_write_pixel(&c2.pixels, x, y, grn);
+	doc_insert_layer(d, 3, &c2);
+	CompCache cc = { 0 }; cache_init(&cc, 256, 256);
+	/* Populate TreeCache via CPU compose of tile 0 */
+	cache_update(&cc, d);
+	uint32_t tile0 = 0;
+	bool ok = compose_gpu_sync_view(cg, &cc, d, &tile0, 1, 1);
+	uint8_t *gpu_px = xmalloc(256 * 256 * 4);
+	float *cpu_f = xmalloc(256 * 256 * 4 * sizeof(float));
+	ok = ok && compose_gpu_read_rect(cg, d, rect_make(0, 0, 256, 256), gpu_px, 256);
+	compose_region(d, rect_make(0, 0, 256, 256), cpu_f);
+	int max_diff = 0;
+	for (int i = 0; i < 256 * 256 * 4 && ok; i++) {
+		int cv = (int)(fclamp(cpu_f[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+		int df = abs((int)gpu_px[i] - cv);
+		if (df > max_diff) max_diff = df;
+	}
+	xfree(gpu_px); xfree(cpu_f);
+	cache_free(&cc); doc_free(d); compose_gpu_destroy(cg); plat_gpu_destroy(g);
+	if (!ok || max_diff > 2) return fail("GPU frozen group diverged from CPU");
+	return 0;
+}
+
 int main(void) {
 	trace_init();
 	if (test_struct_rev() != 0) return 1;
@@ -365,6 +401,7 @@ int main(void) {
 	if (test_hot_layer_table() != 0) return 1;
 	if (test_gpu_plan_cache() != 0) return 1;
 	if (test_gpu_ko_and_pass_base() != 0) return 1;
+	if (test_gpu_frozen_group() != 0) return 1;
 	printf("test_engine_plan: OK\n");
 	return 0;
 }
