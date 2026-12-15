@@ -228,7 +228,7 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 	}
 	for (int i = 0; i < n; i++) {
 		if (g.l[i].is_group) continue;
-		Layer *l = d->layers[g.l[i].idx];
+		Layer *l = doc_layer_mut(d, g.l[i].idx);
 		session_invalidate(s, rect_union(layer_tile_bounds(l), layer_fx_bounds(l)));
 		l->has_mask = false;
 		if (l->fx) l->fx->on = false;
@@ -238,7 +238,7 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 		TfpLayer *t = &g.l[i];
 		if (t->is_group) continue;
 		if (g.gpu_mode) { xfree(t->tex); t->tex = NULL; }
-		else tfp_swap_in(d, t, d->layers[t->idx]);
+		else tfp_swap_in(d, t, doc_layer_mut(d, t->idx));
 	}
 	g.on = true;
 	g.built = false;
