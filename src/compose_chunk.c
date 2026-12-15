@@ -115,6 +115,27 @@ void compose_kids_ensure(const Document *d) {
 	plat_xchg(&md->kids_lock, 0);
 }
 
+bool compose_kids_ref(const Document *d, uint64_t parent_id, const DocKidTree **out_k, const int **out_list, int *out_k0, int *out_k1) {
+	const DocKidTree *k = kids_active(d);
+	if (!k) return false;
+	int pslot = 0;
+	if (parent_id != 0) {
+		int gi = doc_find_layer_by_id(d, parent_id);
+		if (gi < 0) return false;
+		pslot = gi + 1;
+	}
+	if (out_k) {
+		if (k == d->kids) { plat_inc(&((DocKidTree *)k)->refs); *out_k = k; }
+		else *out_k = NULL; /* thread-local tree: never swapped by another thread */
+	}
+	*out_list = k->list; *out_k0 = k->start[pslot]; *out_k1 = k->start[pslot + 1];
+	return true;
+}
+
+void compose_kids_unref(const DocKidTree *k) {
+	if (k) doc_kids_release((DocKidTree *)k);
+}
+
 bool compose_kids_get(const Document *d, uint64_t parent_id, const int **out_list, int *out_k0, int *out_k1) {
 	const DocKidTree *k = kids_active(d);
 	if (!k) return false;

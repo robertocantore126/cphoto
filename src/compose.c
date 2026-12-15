@@ -627,13 +627,12 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		PC_ZONE_END();
 		return;
 	}
-	const int *kl = NULL; int k0 = 0, k1 = 0, ki = 0;
-	bool use_kids = !use_bits && compose_kids_get(d, parent_id, &kl, &k0, &k1);
+	const int *kl = NULL; int k0 = 0, k1 = 0, ki = 0; const DocKidTree *kk = NULL; bool use_kids = !use_bits && compose_kids_ref(d, parent_id, &kk, &kl, &k0, &k1);
 	if (use_kids) { ki = k0; while (ki < k1 && kl[ki] < start_li) ki++; }
 	for (int li = use_kids ? (ki < k1 ? kl[ki] : end_li) : next_bit(use_bits, start_li, end_li);
 	     li < end_li;
 	     li = use_kids ? (++ki < k1 ? kl[ki] : end_li) : next_bit(use_bits, li + 1, end_li)) {
-		if ((li & 63) == 0 && interrupt_cancelled(t_interrupt)) return;
+		if ((li & 63) == 0 && interrupt_cancelled(t_interrupt)) { compose_kids_unref(kk); return; }
 		const Layer *l = d->layers[li];
 		if (!use_kids && l->parent_id != parent_id) continue;
 		if (!l->clipped) {
@@ -717,6 +716,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		compose_raster_layer(l, li, d, lr, r, out, knock_shallow, knock_deep, masked, cov, cov_ready, l->clipped && base_loaded, base_alpha, &base_loaded);
 		if (kt0) { uint64_t dt = plat_ticks() - kt0; PC_COUNT(kind_tick_counter(l->kind), (int64_t)dt); t_kind_sub += dt; }
 	}
+	compose_kids_unref(kk);
 }
 
 static void compose_range(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r, float *out, const float *ks, const float *kd, float *ba, int depth) { compose_range_impl(d, parent_id, start_li, end_li, r, out, ks, kd, ba, depth, NULL); }

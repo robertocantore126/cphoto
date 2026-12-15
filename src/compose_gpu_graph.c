@@ -1,7 +1,9 @@
 /* S1 first slice: Retained GPU render graph (CPHOTO_GRAPH).
  * Caches isolated groups and contiguous top-level Normal runs per (node, tile, level)
  * in the GPU pool so clean subtrees emit as a single GPU_OP_RASTER entry instead of
- * walking hundreds/thousands of layers per tile. Evicts by rebuild cost * recency. */
+ * walking hundreds/thousands of layers per tile. Evicts by rebuild cost * recency.
+ * R1: single-document tree snapshots, recursive fingerprints, stable-only populate,
+ * background populate job, sized table with tombstone compaction. */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
 #include "job.h"
@@ -9,13 +11,14 @@
 #include "trace/trace.h"
 #include <string.h>
 
-enum { GG_HASH_CAP = 4096u, GG_MAX_SLOTS = 1024u, GG_MAX_PENDING = 16, GG_CPU_CAP = 512u };
+enum { GG_MIN_HASH_CAP = 4096u, GG_MAX_HASH_CAP = 65536u, GG_MAX_PENDING = 16, GG_CPU_CAP = 512u };
 typedef enum { GNODE_ISO_GROUP = 1, GNODE_NORMAL_RUN = 2, GNODE_BACKDROP_CP = 3 } GNodeKind;
 
 typedef struct {
 	GNodeKind kind;
 	uint64_t node_id;
-	uint64_t fp;
+	uint64_t fp, seen_fp;
+	int stable;
 	int layer_idx;     /* group index, first layer of run, or checkpoint layer index */
 	int k0, k1;        /* range in kid_list[0] for Normal runs */
 	int nlayers;       /* approximate cost weight */
@@ -30,7 +33,7 @@ typedef struct {
 } GraphSlot;
 
 typedef struct {
-	uint64_t node_id, fp;
+	uint64_t doc_id, node_id, fp;
 	int tx, ty;
 	uint8_t level, used;
 	uint8_t *rgba8;    /* 256*256*4 straight RGBA8 shared with CPU compositor */
@@ -46,24 +49,45 @@ struct GpuGraph {
 	int *layer_to_node;
 	int l2n_cap;
 	GraphSlot *slots;
+	uint32_t hash_cap, hash_mask, max_slots;
 	uint32_t slot_count, tomb_count;
 	GraphPending pending[GG_MAX_PENDING];
 	int npending;
+	/* background populate job (R1.3) */
+	Document pop_doc;
+	GraphPending pop_pend[GG_MAX_PENDING];
+	uint64_t pop_nid[GG_MAX_PENDING], pop_fp[GG_MAX_PENDING];
+	uint32_t pop_cost[GG_MAX_PENDING];
+	int pop_np;
+	uint64_t pop_doc_id, pop_topo, pop_parent, pop_gen;
+	int *pop_kids;
+	int pop_nkids;
+	GraphNode *pop_nodes;
+	int pop_nnodes;
+	uint8_t *pop_rgba;
+	volatile long pop_done;
+	int pop_running;
+	JobHandle pop_handle;
 };
 
 static PlatRw g_cpu_gg_lock;
 static CpuGraphSlot g_cpu_gg[GG_CPU_CAP];
-static uint32_t g_cpu_gg_hand;
 
-static void cpu_gg_put(uint64_t nid, uint64_t fp, int tx, int ty, uint8_t lvl, const uint8_t *rgba8) {
+static inline uint32_t gg_cpu_hash(uint64_t doc_id, uint64_t nid, int tx, int ty, uint8_t lvl) {
+	uint64_t x = doc_id ^ nid ^ ((uint64_t)(uint32_t)tx * 0x9E3779B97F4A7C15ULL) ^
+		((uint64_t)(uint32_t)ty * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)lvl << 56);
+	x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+	return (uint32_t)x & (GG_CPU_CAP - 1u);
+}
+
+static void cpu_gg_put(uint64_t doc_id, uint64_t nid, uint64_t fp, int tx, int ty, uint8_t lvl, const uint8_t *rgba8) {
 	if (!rgba8) return;
-	uint32_t h = (uint32_t)((nid ^ ((uint64_t)(uint32_t)tx * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)(uint32_t)ty * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)lvl << 56)) >> 16) & (GG_CPU_CAP - 1u);
+	uint32_t h = gg_cpu_hash(doc_id, nid, tx, ty, lvl);
 	plat_rw_exclusive(&g_cpu_gg_lock);
 	CpuGraphSlot *s = &g_cpu_gg[h];
 	if (!s->rgba8) s->rgba8 = (uint8_t *)pc_alloc((size_t)TILE_SIZE * TILE_SIZE * 4u, MEM_CACHE);
 	memcpy(s->rgba8, rgba8, (size_t)TILE_SIZE * TILE_SIZE * 4u);
-	s->node_id = nid; s->fp = fp; s->tx = tx; s->ty = ty; s->level = lvl; s->used = 1;
-	(void)g_cpu_gg_hand;
+	s->doc_id = doc_id; s->node_id = nid; s->fp = fp; s->tx = tx; s->ty = ty; s->level = lvl; s->used = 1;
 	plat_rw_exclusive_done(&g_cpu_gg_lock);
 }
 
@@ -83,46 +107,98 @@ static inline uint64_t gg_layer_fp(const Document *d, const Layer *l) {
 		((uint64_t)fx_on << 63);
 }
 
-static uint64_t gg_group_fp(const Document *d, const GpuTreeState *ts, int gi, int *out_cnt, int depth) {
-	if (depth > 16 || !ts->kid_start) return 0ULL;
+/* One recursive fingerprint used by both the GPU graph and the CPU lookup (R1.4). */
+static uint64_t gg_group_fp_doc(const Document *d, uint64_t gid, int *out_cnt, int depth) {
+	if (depth > 16) return 0ULL;
 	uint64_t h = 0x14650FB0739D0383ULL;
-	for (int k = ts->kid_start[gi + 1]; k < ts->kid_start[gi + 2]; k++) {
-		int ci = ts->kid_list[k];
-		const Layer *c = d->layers[ci];
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *c = d->layers[i];
+		if (!c || c->parent_id != gid) continue;
 		h = (h ^ gg_layer_fp(d, c)) * 0x100000001b3ULL;
-		(*out_cnt)++;
-		if (c->kind == LAYER_GROUP) h = (h ^ gg_group_fp(d, ts, ci, out_cnt, depth + 1)) * 0x100000001b3ULL;
+		if (out_cnt) (*out_cnt)++;
+		if (c->kind == LAYER_GROUP) h = (h ^ gg_group_fp_doc(d, c->id, out_cnt, depth + 1)) * 0x100000001b3ULL;
 	}
 	return h | 1ULL;
 }
 
+static bool gg_fx_on(const Layer *l) {
+	return l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+}
+
 static bool gg_run_layer_ok(const Layer *l) {
 	if (!l || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) return false;
-	if (l->blend != BLEND_NORMAL || l->clipped || l->knockout != 0 || l->xf.active) return false;
+	if (l->blend != BLEND_NORMAL || l->blend == BLEND_DISSOLVE) return false;
+	if (l->clipped || l->knockout != 0 || l->xf.active) return false;
+	if (gg_fx_on(l) || !layer_blend_if_is_default(l)) return false;
 	if (compose_gpu_tf_find(l->id) || compose_gpu_tf_hidden(l->id)) return false;
 	return true;
 }
 
-static inline uint32_t gg_slot_hash(uint64_t nid, int tx, int ty, uint8_t lvl) {
+static inline uint32_t gg_slot_hash(const GpuGraph *gg, uint64_t nid, int tx, int ty, uint8_t lvl) {
 	uint64_t x = nid ^ ((uint64_t)(uint32_t)tx * 0x9E3779B97F4A7C15ULL) ^
 		((uint64_t)(uint32_t)ty * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)lvl << 56);
 	x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
-	return (uint32_t)x & (GG_HASH_CAP - 1u);
+	return (uint32_t)x & gg->hash_mask;
+}
+
+static void gg_set_cap(GpuGraph *gg, uint32_t cap) {
+	if (cap < GG_MIN_HASH_CAP) cap = GG_MIN_HASH_CAP;
+	if (cap > GG_MAX_HASH_CAP) cap = GG_MAX_HASH_CAP;
+	gg->hash_cap = cap; gg->hash_mask = cap - 1u;
+	uint32_t pool = plat_gpu_res_max_slots();
+	uint32_t by_pool = pool > 128u ? pool / 2u : 64u;
+	gg->max_slots = cap / 4u < by_pool ? cap / 4u : by_pool;
+	if (gg->max_slots < 64u) gg->max_slots = 64u;
+}
+
+static void gg_rehash(GpuGraph *gg, uint32_t cap) {
+	GraphSlot *old = gg->slots;
+	uint32_t old_cap = gg->hash_cap;
+	GraphSlot *fresh = (GraphSlot *)pc_calloc(cap < GG_MIN_HASH_CAP ? GG_MIN_HASH_CAP : cap, sizeof(GraphSlot), MEM_CACHE);
+	uint32_t kept = 0;
+	if (old) {
+		for (uint32_t i = 0; i < old_cap; i++) if (old[i].used == 1) {
+			uint64_t x = old[i].node_id ^ ((uint64_t)(uint32_t)old[i].tx * 0x9E3779B97F4A7C15ULL) ^
+				((uint64_t)(uint32_t)old[i].ty * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)old[i].level << 56);
+			x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+			uint32_t h = (uint32_t)x & (cap - 1u);
+			while (fresh[h].used == 1) h = (h + 1u) & (cap - 1u);
+			fresh[h] = old[i]; kept++;
+		}
+	}
+	gg_set_cap(gg, cap);
+	gg->slots = fresh; gg->slot_count = kept; gg->tomb_count = 0;
+	pc_free(old);
 }
 
 GpuGraph *gpu_graph_create(void) {
 	GpuGraph *gg = (GpuGraph *)pc_calloc(1, sizeof *gg, MEM_CACHE);
-	gg->slots = (GraphSlot *)pc_calloc(GG_HASH_CAP, sizeof(GraphSlot), MEM_CACHE);
+	gg_set_cap(gg, GG_MIN_HASH_CAP);
+	gg->slots = (GraphSlot *)pc_calloc(gg->hash_cap, sizeof(GraphSlot), MEM_CACHE);
 	return gg;
+}
+
+static void gg_pop_free(GpuGraph *gg) {
+	if (!gg->pop_running) return;
+	doc_free_fields_later(&gg->pop_doc);
+	pc_free(gg->pop_rgba); gg->pop_rgba = NULL;
+	pc_free(gg->pop_kids); gg->pop_kids = NULL;
+	pc_free(gg->pop_nodes); gg->pop_nodes = NULL;
+	gg->pop_running = 0; gg->pop_np = 0;
 }
 
 void gpu_graph_clear(GpuGraph *gg, PlatGpuRes *res) {
 	if (!gg) return;
+	if (gg->pop_running) {
+		job_bump_gen((volatile int64_t *)&gg->pop_gen);
+		job_wait(gg->pop_handle);
+		gg_pop_free(gg);
+	}
 	if (res && gg->slots) {
-		for (uint32_t i = 0; i < GG_HASH_CAP; i++)
+		for (uint32_t i = 0; i < gg->hash_cap; i++)
 			if (gg->slots[i].used == 1) plat_gpu_res_free_slot(res, gg->slots[i].buf, gg->slots[i].slot);
 	}
-	if (gg->slots) memset(gg->slots, 0, GG_HASH_CAP * sizeof(GraphSlot));
+	if (gg->slots) memset(gg->slots, 0, gg->hash_cap * sizeof(GraphSlot));
 	gg->slot_count = 0; gg->tomb_count = 0; gg->npending = 0;
 	gg->doc_id = 0; gg->nnodes = 0;
 }
@@ -141,8 +217,73 @@ static int gg_add_node(GpuGraph *gg, GraphNode n) {
 		pc_free(gg->nodes); gg->nodes = nn; gg->node_cap = nc;
 	}
 	int id = gg->nnodes++;
-	gg->nodes[id] = n;
+	gg->nodes[id] = n; gg->nodes[id].seen_fp = 0; gg->nodes[id].stable = 0;
 	return id;
+}
+
+static void gg_refresh_stable(GraphNode *gn) {
+	if (gn->seen_fp == gn->fp) { if (gn->stable < 2) gn->stable++; }
+	else { gn->seen_fp = gn->fp; gn->stable = 1; }
+}
+
+static void gg_pending_add(GpuGraph *gg, int ni, int tx, int ty, int step) {
+	if (ni < 0 || ni >= gg->nnodes || gg->nodes[ni].stable < 2) return;
+	if (gg->npending >= GG_MAX_PENDING) return;
+	for (int i = 0; i < gg->npending; i++)
+		if (gg->pending[i].node_idx == ni && gg->pending[i].tx == tx && gg->pending[i].ty == ty) return;
+	gg->pending[gg->npending++] = (GraphPending){ ni, tx, ty, step };
+}
+
+static void gg_build_nodes(GpuGraph *gg, const Document *d, const GpuTreeState *ts) {
+	int n = d->nlayers;
+	gg->nnodes = 0;
+	for (int i = 0; i < n; i++) gg->layer_to_node[i] = -1;
+	for (int i = 0; i < n; i++) {
+		const Layer *l = d->layers[i];
+		if (l->kind == LAYER_GROUP && l->blend != BLEND_PASS_THROUGH && !gg_fx_on(l) && l->knockout == 0) {
+			int cnt = 0;
+			uint64_t fp = gg_group_fp_doc(d, l->id, &cnt, 0);
+			if (cnt >= 2) {
+				int ni = gg_add_node(gg, (GraphNode){ GNODE_ISO_GROUP, l->id | (1ULL << 62), fp, 0, 0, i, 0, 0, cnt });
+				gg->layer_to_node[i] = ni;
+			}
+		}
+	}
+	int rk0 = ts->kid_start[0], rk1 = ts->kid_start[1];
+	for (int k = rk0; k < rk1; ) {
+		if (!gg_run_layer_ok(d->layers[ts->kid_list[k]])) { k++; continue; }
+		int rstart = k;
+		while (k < rk1 && gg_run_layer_ok(d->layers[ts->kid_list[k]])) k++;
+		if (k < rk1 && d->layers[ts->kid_list[k]]->clipped) k--;
+		int rlen = k - rstart;
+		if (rlen >= 4) {
+			int first_li = ts->kid_list[rstart];
+			uint64_t nid = (d->layers[first_li]->id ^ ((uint64_t)rlen << 40)) | (1ULL << 63);
+			int ni = gg_add_node(gg, (GraphNode){ GNODE_NORMAL_RUN, nid, 0ULL, 0, 0, first_li, rstart, k, rlen });
+			gg->layer_to_node[first_li] = ni;
+		}
+		if (k == rstart) k++;
+	}
+	int ncp = 0;
+	for (int k = rk0; k < rk1 && ncp < 16; k++) {
+		int li = ts->kid_list[k];
+		const Layer *l = d->layers[li];
+		if (k - rk0 < 4 || l->clipped) continue;
+		if (l->kind == LAYER_ADJUSTMENT || (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH)) {
+			uint64_t nid = (l->id ^ 0x3C6EF372FE94F82BULL) | (3ULL << 62);
+			gg_add_node(gg, (GraphNode){ GNODE_BACKDROP_CP, nid, 0ULL, 0, 0, li, rk0, k, li });
+			ncp++;
+		}
+	}
+}
+
+static void gg_size_table(GpuGraph *gg, const Document *d) {
+	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE;
+	long nt = (long)imax(1, tw) * (long)imax(1, th);
+	long est = (long)imax(1, gg->nnodes) * nt;
+	uint32_t cap = GG_MIN_HASH_CAP;
+	while (cap < GG_MAX_HASH_CAP && (long)cap < est * 2) cap <<= 1;
+	if (cap != gg->hash_cap || gg->tomb_count * 4u > gg->hash_cap) gg_rehash(gg, cap);
 }
 
 void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts) {
@@ -157,56 +298,16 @@ void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts) {
 		gg->l2n_cap = nc;
 	}
 	if (gg->doc_id != d->id || gg->nlayers != n || gg->topo_rev != d->topo_rev || gg->parent_rev != d->parent_rev) {
-		gg->nnodes = 0;
-		for (int i = 0; i < n; i++) gg->layer_to_node[i] = -1;
-		for (int i = 0; i < n; i++) {
-			const Layer *l = d->layers[i];
-			bool fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-			if (l->kind == LAYER_GROUP && l->blend != BLEND_PASS_THROUGH && !fx && l->knockout == 0) {
-				int cnt = 0;
-				uint64_t fp = gg_group_fp(d, ts, i, &cnt, 0);
-				if (cnt >= 2) {
-					int ni = gg_add_node(gg, (GraphNode){ GNODE_ISO_GROUP, l->id | (1ULL << 62), fp, i, 0, 0, cnt });
-					gg->layer_to_node[i] = ni;
-				}
-			}
-		}
-		int rk0 = ts->kid_start[0], rk1 = ts->kid_start[1];
-		for (int k = rk0; k < rk1; ) {
-			if (!gg_run_layer_ok(d->layers[ts->kid_list[k]])) { k++; continue; }
-			int rstart = k;
-			while (k < rk1 && gg_run_layer_ok(d->layers[ts->kid_list[k]])) k++;
-			if (k < rk1 && d->layers[ts->kid_list[k]]->clipped) k--;
-			int rlen = k - rstart;
-			if (rlen >= 4) {
-				int first_li = ts->kid_list[rstart];
-				uint64_t nid = (d->layers[first_li]->id ^ ((uint64_t)rlen << 40)) | (1ULL << 63);
-				int ni = gg_add_node(gg, (GraphNode){ GNODE_NORMAL_RUN, nid, 0ULL, first_li, rstart, k, rlen });
-				gg->layer_to_node[first_li] = ni;
-			}
-			if (k == rstart) k++;
-		}
-		/* Pass-through groups & adjustments at root: backdrop checkpoints for [0, li). */
-		int ncp = 0;
-		for (int k = rk0; k < rk1 && ncp < 16; k++) {
-			int li = ts->kid_list[k];
-			const Layer *l = d->layers[li];
-			if (k - rk0 < 4 || l->clipped) continue;
-			if (l->kind == LAYER_ADJUSTMENT || (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH)) {
-				uint64_t nid = (l->id ^ 0x3C6EF372FE94F82BULL) | (3ULL << 62);
-				gg_add_node(gg, (GraphNode){ GNODE_BACKDROP_CP, nid, 0ULL, li, rk0, k, li });
-				ncp++;
-			}
-		}
+		gg_build_nodes(gg, d, ts);
+		gg_size_table(gg, d);
 		gg->doc_id = d->id; gg->nlayers = n; gg->topo_rev = d->topo_rev; gg->parent_rev = d->parent_rev;
 	}
-	/* Refresh fingerprints for all nodes (O(layers in nodes)). */
 	uint64_t pref = 0x9E3779B97F4A7C15ULL; int pref_upto = 0;
 	for (int ni = 0; ni < gg->nnodes; ni++) {
 		GraphNode *gn = &gg->nodes[ni];
 		if (gn->kind == GNODE_ISO_GROUP) {
 			int cnt = 0;
-			gn->fp = gg_group_fp(d, ts, gn->layer_idx, &cnt, 0);
+			gn->fp = gg_group_fp_doc(d, d->layers[gn->layer_idx]->id, &cnt, 0);
 			gn->nlayers = cnt;
 		} else if (gn->kind == GNODE_NORMAL_RUN) {
 			uint64_t h = 0x517cc1b727220a95ULL;
@@ -218,6 +319,7 @@ void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts) {
 				pref = (pref ^ gg_layer_fp(d, d->layers[pref_upto++])) * 0x100000001b3ULL;
 			gn->fp = pref | 1ULL;
 		}
+		gg_refresh_stable(gn);
 	}
 	PC_ZONE_END();
 }
@@ -229,8 +331,8 @@ bool gpu_graph_lookup(GpuGraph *gg, int li, int tx, int ty, int step, uint64_t c
 	if (ni < 0 || ni >= gg->nnodes) return false;
 	const GraphNode *gn = &gg->nodes[ni];
 	uint8_t lvl = step >= 8 ? 3 : step >= 4 ? 2 : step >= 2 ? 1 : 0;
-	uint32_t h = gg_slot_hash(gn->node_id, tx, ty, lvl);
-	for (uint32_t p = 0; p < GG_HASH_CAP; p++) {
+	uint32_t h = gg_slot_hash(gg, gn->node_id, tx, ty, lvl);
+	for (uint32_t p = 0; p < gg->hash_cap; p++) {
 		GraphSlot *s = &gg->slots[h];
 		if (s->used == 0) break;
 		if (s->used == 1 && s->node_id == gn->node_id && s->tx == tx && s->ty == ty && s->level == lvl) {
@@ -242,20 +344,15 @@ bool gpu_graph_lookup(GpuGraph *gg, int li, int tx, int ty, int step, uint64_t c
 			}
 			break;
 		}
-		h = (h + 1u) & (GG_HASH_CAP - 1u);
+		h = (h + 1u) & gg->hash_mask;
 	}
-	if (gg->npending < GG_MAX_PENDING) {
-		bool dup = false;
-		for (int i = 0; i < gg->npending; i++)
-			if (gg->pending[i].node_idx == ni && gg->pending[i].tx == tx && gg->pending[i].ty == ty) { dup = true; break; }
-		if (!dup) gg->pending[gg->npending++] = (GraphPending){ ni, tx, ty, step };
-	}
+	gg_pending_add(gg, ni, tx, ty, step);
 	return false;
 }
 
 static bool gg_evict_one(GpuGraph *gg, PlatGpuRes *res, uint64_t cur_gen) {
 	int best = -1; double best_score = 1e30;
-	for (uint32_t i = 0; i < GG_HASH_CAP; i++) {
+	for (uint32_t i = 0; i < gg->hash_cap; i++) {
 		GraphSlot *s = &gg->slots[i];
 		if (s->used != 1 || s->last_gen == cur_gen) continue;
 		double age = (double)(cur_gen - s->last_gen) + 1.0;
@@ -268,35 +365,36 @@ static bool gg_evict_one(GpuGraph *gg, PlatGpuRes *res, uint64_t cur_gen) {
 	return true;
 }
 
-static void gg_store_slot(GpuGraph *gg, PlatGpuRes *res, const GraphNode *gn, int tx, int ty, uint8_t lvl,
-                          uint64_t cur_gen, const uint8_t *rgba8) {
-	uint32_t h = gg_slot_hash(gn->node_id, tx, ty, lvl), ins = GG_HASH_CAP;
-	for (uint32_t p = 0; p < GG_HASH_CAP; p++) {
+static void gg_store_slot(GpuGraph *gg, PlatGpuRes *res, uint64_t nid, uint64_t fp, uint32_t cost,
+                          int tx, int ty, uint8_t lvl, uint64_t cur_gen, const uint8_t *rgba8) {
+	if (gg->tomb_count * 4u > gg->hash_cap) gg_rehash(gg, gg->hash_cap);
+	uint32_t h = gg_slot_hash(gg, nid, tx, ty, lvl), ins = gg->hash_cap;
+	for (uint32_t p = 0; p < gg->hash_cap; p++) {
 		GraphSlot *s = &gg->slots[h];
-		if (s->used == 0) { if (ins == GG_HASH_CAP) ins = h; break; }
-		if (s->used == 2 && ins == GG_HASH_CAP) ins = h;
-		if (s->used == 1 && s->node_id == gn->node_id && s->tx == tx && s->ty == ty && s->level == lvl) {
+		if (s->used == 0) { if (ins == gg->hash_cap) ins = h; break; }
+		if (s->used == 2 && ins == gg->hash_cap) ins = h;
+		if (s->used == 1 && s->node_id == nid && s->tx == tx && s->ty == ty && s->level == lvl) {
 			plat_gpu_res_upload_tile(res, s->buf, s->slot, rgba8);
-			s->fp = gn->fp; s->last_gen = cur_gen; s->cost = (float)gn->nlayers;
+			s->fp = fp; s->last_gen = cur_gen; s->cost = (float)cost;
 			return;
 		}
-		h = (h + 1u) & (GG_HASH_CAP - 1u);
+		h = (h + 1u) & gg->hash_mask;
 	}
-	if (ins == GG_HASH_CAP) return;
-	if (gg->slot_count >= GG_MAX_SLOTS) gg_evict_one(gg, res, cur_gen);
+	if (ins == gg->hash_cap) return;
+	if (gg->slot_count >= gg->max_slots) gg_evict_one(gg, res, cur_gen);
 	uint32_t buf = 0, slot = 0;
 	if (!plat_gpu_res_alloc_slot(res, &buf, &slot)) {
 		if (!gg_evict_one(gg, res, cur_gen) || !plat_gpu_res_alloc_slot(res, &buf, &slot)) return;
 	}
 	plat_gpu_res_upload_tile(res, buf, slot, rgba8);
 	if (gg->slots[ins].used == 2) gg->tomb_count--;
-	gg->slots[ins] = (GraphSlot){ gn->node_id, gn->fp, cur_gen, tx, ty, buf, slot, (float)gn->nlayers, lvl, 1 };
+	gg->slots[ins] = (GraphSlot){ nid, fp, cur_gen, tx, ty, buf, slot, (float)cost, lvl, 1 };
 	gg->slot_count++;
 }
 
 typedef struct {
-	const Document *d;
-	const GpuTreeState *ts;
+	const Document *ctx_doc;
+	const int *kid_list;
 	const GraphNode *nodes;
 	const GraphPending *pend;
 	uint8_t *rgba_out;
@@ -308,47 +406,86 @@ static void gg_pop_worker(void *ctx, int i) {
 	const GraphNode *gn = &j->nodes[p->node_idx];
 	Rect tr = tile_rect(p->tx, p->ty);
 	float *fbuf = (float *)pc_alloc((size_t)TILE_SIZE * TILE_SIZE * 4u * sizeof(float), MEM_SCRATCH);
+	/* Private document copy per worker: no shared kid-tree swap or hot-table write. */
+	Document sub = *j->ctx_doc;
+	sub.kids = NULL; sub.kids_lock = 0; sub.hot = NULL; sub.hot_lock = 0;
 	if (gn->kind == GNODE_ISO_GROUP) {
-		compose_group_tile_isolated(j->d, j->d->layers[gn->layer_idx], tr, fbuf);
+		compose_group_tile_isolated(&sub, sub.layers[gn->layer_idx], tr, fbuf);
 	} else if (gn->kind == GNODE_BACKDROP_CP) {
 		memset(fbuf, 0, (size_t)TILE_SIZE * TILE_SIZE * 4u * sizeof(float));
 		float *ba = (float *)pc_alloc((size_t)TILE_SIZE * TILE_SIZE * sizeof(float), MEM_SCRATCH);
-		compose_range_bits(j->d, 0, gn->layer_idx, tr, fbuf, ba, NULL, 0);
+		compose_range_bits(&sub, 0, gn->layer_idx, tr, fbuf, ba, NULL, 0);
 		pc_free(ba);
 	} else {
-		Document sub = *j->d;
 		int rlen = gn->k1 - gn->k0;
-		sub.layers = (const Layer **)pc_alloc((size_t)rlen * sizeof(const Layer *), MEM_SCRATCH);
-		sub.nlayers = rlen; sub.cap = rlen; sub.hot = NULL; sub.hot_lock = 0; sub.kids = NULL; sub.kids_lock = 0;
-		for (int k = 0; k < rlen; k++) sub.layers[k] = j->d->layers[j->ts->kid_list[gn->k0 + k]];
+		const Layer **ls = (const Layer **)pc_alloc((size_t)rlen * sizeof(const Layer *), MEM_SCRATCH);
+		for (int k = 0; k < rlen; k++) ls[k] = j->ctx_doc->layers[j->kid_list[gn->k0 + k]];
+		sub.layers = ls; sub.nlayers = rlen; sub.cap = rlen;
 		compose_region(&sub, tr, fbuf);
-		doc_kids_free(&sub);
-		pc_free((void *)sub.layers);
+		pc_free((void *)ls);
 	}
+	doc_kids_free(&sub);
 	uint8_t *dst = j->rgba_out + (size_t)i * TILE_SIZE * TILE_SIZE * 4u;
 	raster_pack_rgba8_simd(dst, fbuf, TILE_SIZE * TILE_SIZE);
 	pc_free(fbuf);
 }
 
-void gpu_graph_populate(GpuGraph *gg, PlatGpuRes *res, const Document *d, const GpuTreeState *ts, uint64_t cur_gen) {
-	if (!gg || !res || !d || gg->npending <= 0 || !cphoto_env_opt_in("CPHOTO_GRAPH")) return;
+static void gg_pop_job_fn(void *ctx, int i) {
+	(void)i;
+	GpuGraph *gg = (GpuGraph *)ctx;
+	if (gg->pop_np > 0) {
+		GgPopJob job = { &gg->pop_doc, gg->pop_kids, gg->pop_nodes, gg->pop_pend, gg->pop_rgba };
+		par_for(gg->pop_np, gg_pop_worker, &job);
+	}
+	plat_xchg(&gg->pop_done, 1);
+}
+
+static void gg_pop_harvest(GpuGraph *gg, PlatGpuRes *res) {
+	if (!gg->pop_running || plat_cas(&gg->pop_done, 0, 0) == 0) return;
 	PC_ZONE_BEGIN("gpu.graph_pop", CAT_UI);
-	int np = imin(gg->npending, 4);
-	uint8_t *rgba = (uint8_t *)pc_alloc((size_t)np * TILE_SIZE * TILE_SIZE * 4u, MEM_SCRATCH);
-	GgPopJob job = { d, ts, gg->nodes, gg->pending, rgba };
-	par_for(np, gg_pop_worker, &job);
-	plat_gpu_res_upload_begin(res);
+	bool match = gg->pop_doc_id == gg->doc_id && gg->pop_topo == gg->topo_rev && gg->pop_parent == gg->parent_rev;
+	if (match && res) {
+		plat_gpu_res_upload_begin(res);
+		for (int i = 0; i < gg->pop_np; i++) {
+			const GraphPending *p = &gg->pop_pend[i];
+			uint8_t lvl = p->step >= 8 ? 3 : p->step >= 4 ? 2 : p->step >= 2 ? 1 : 0;
+			const uint8_t *tile = gg->pop_rgba + (size_t)i * TILE_SIZE * TILE_SIZE * 4u;
+			gg_store_slot(gg, res, gg->pop_nid[i], gg->pop_fp[i], gg->pop_cost[i], p->tx, p->ty, lvl, gg->pop_gen, tile);
+			cpu_gg_put(gg->pop_doc_id, gg->pop_nid[i], gg->pop_fp[i], p->tx, p->ty, lvl, tile);
+		}
+		plat_gpu_res_upload_end(res);
+	}
+	PC_ZONE_END();
+	gg_pop_free(gg);
+}
+
+void gpu_graph_populate(GpuGraph *gg, PlatGpuRes *res, const Document *d, const GpuTreeState *ts, uint64_t cur_gen) {
+	if (!gg || !res || !d || !cphoto_env_opt_in("CPHOTO_GRAPH")) return;
+	gg_pop_harvest(gg, res);
+	if (gg->npending <= 0 || gg->pop_running) { if (gg->npending > 0 && gg->pop_running) gg->npending = 0; return; }
+	int np = gg->npending;
 	for (int i = 0; i < np; i++) {
 		const GraphPending *p = &gg->pending[i];
-		uint8_t lvl = p->step >= 8 ? 3 : p->step >= 4 ? 2 : p->step >= 2 ? 1 : 0;
-		const uint8_t *tile = rgba + (size_t)i * TILE_SIZE * TILE_SIZE * 4u;
-		gg_store_slot(gg, res, &gg->nodes[p->node_idx], p->tx, p->ty, lvl, cur_gen, tile);
-		cpu_gg_put(gg->nodes[p->node_idx].node_id, gg->nodes[p->node_idx].fp, p->tx, p->ty, lvl, tile);
+		const GraphNode *gn = &gg->nodes[p->node_idx];
+		gg->pop_pend[i] = *p;
+		gg->pop_nid[i] = gn->node_id; gg->pop_fp[i] = gn->fp; gg->pop_cost[i] = (uint32_t)imax(1, gn->nlayers);
 	}
-	plat_gpu_res_upload_end(res);
-	pc_free(rgba);
-	gg->npending = 0;
-	PC_ZONE_END();
+	gg->pop_np = np; gg->npending = 0;
+	gg->pop_doc_id = d->id; gg->pop_topo = d->topo_rev; gg->pop_parent = d->parent_rev; gg->pop_gen = cur_gen;
+	doc_clone_into(&gg->pop_doc, d);
+	gg->pop_nodes = (GraphNode *)pc_alloc((size_t)imax(1, gg->nnodes) * sizeof(GraphNode), MEM_CACHE);
+	if (gg->nnodes > 0) memcpy(gg->pop_nodes, gg->nodes, (size_t)gg->nnodes * sizeof(GraphNode));
+	gg->pop_nnodes = gg->nnodes;
+	int nk = ts->kid_start ? ts->kid_start[1] : 0;
+	gg->pop_kids = (int *)pc_alloc((size_t)imax(1, nk) * sizeof(int), MEM_CACHE);
+	for (int i = 0; i < nk; i++) gg->pop_kids[i] = ts->kid_list[i];
+	gg->pop_nkids = nk;
+	gg->pop_rgba = (uint8_t *)pc_alloc((size_t)np * TILE_SIZE * TILE_SIZE * 4u, MEM_SCRATCH);
+	gg->pop_done = 0; gg->pop_running = 1;
+	JobDesc desc = { JOB_PRIO_FRAME, 1, gg_pop_job_fn, NULL, gg, 0, NULL };
+	gg->pop_handle = job_submit(&desc);
+	if (gg->pop_handle.seq == 0 && plat_cas(&gg->pop_done, 0, 0) == 0) gg_pop_job_fn(gg, 0);
+	gg_pop_harvest(gg, res);
 }
 
 /* S1 later: Seed a GPU tile from the highest clean pass-through/adjustment backdrop checkpoint. */
@@ -360,9 +497,9 @@ bool gpu_graph_seed_tile(GpuGraph *gg, int tx, int ty, int step, uint64_t cur_ge
 	for (int ni = gg->nnodes - 1; ni >= 0; ni--) {
 		const GraphNode *gn = &gg->nodes[ni];
 		if (gn->kind != GNODE_BACKDROP_CP || gn->layer_idx <= *io_best_li) continue;
-		uint32_t h = gg_slot_hash(gn->node_id, tx, ty, lvl);
+		uint32_t h = gg_slot_hash(gg, gn->node_id, tx, ty, lvl);
 		bool found = false;
-		for (uint32_t p = 0; p < GG_HASH_CAP; p++) {
+		for (uint32_t p = 0; p < gg->hash_cap; p++) {
 			GraphSlot *s = &gg->slots[h];
 			if (s->used == 0) break;
 			if (s->used == 1 && s->node_id == gn->node_id && s->tx == tx && s->ty == ty && s->level == lvl && s->fp == gn->fp) {
@@ -370,15 +507,10 @@ bool gpu_graph_seed_tile(GpuGraph *gg, int tx, int ty, int step, uint64_t cur_ge
 				*io_best_li = gn->layer_idx; *out_buf = s->buf; *out_slot = s->slot; *out_has_seed = true;
 				found = true; hit = true; break;
 			}
-			h = (h + 1u) & (GG_HASH_CAP - 1u);
+			h = (h + 1u) & gg->hash_mask;
 		}
 		if (found) break;
-		if (gg->npending < GG_MAX_PENDING) {
-			bool dup = false;
-			for (int i = 0; i < gg->npending; i++)
-				if (gg->pending[i].node_idx == ni && gg->pending[i].tx == tx && gg->pending[i].ty == ty) { dup = true; break; }
-			if (!dup) gg->pending[gg->npending++] = (GraphPending){ ni, tx, ty, step };
-		}
+		gg_pending_add(gg, ni, tx, ty, step);
 	}
 	return hit;
 }
@@ -387,15 +519,12 @@ bool gpu_graph_seed_tile(GpuGraph *gg, int tx, int ty, int step, uint64_t cur_ge
 bool compose_graph_cpu_group(const Document *d, const Layer *g, int tx, int ty, int shift, float *out_rgba) {
 	if (!d || !g || shift != 0 || !cphoto_env_opt_in("CPHOTO_GRAPH")) return false;
 	uint64_t nid = g->id | (1ULL << 62);
-	uint64_t fp = 0x14650FB0739D0383ULL;
-	for (int i = 0; i < d->nlayers; i++)
-		if (d->layers[i]->parent_id == g->id) fp = (fp ^ gg_layer_fp(d, d->layers[i])) * 0x100000001b3ULL;
-	fp |= 1ULL;
-	uint32_t h = (uint32_t)((nid ^ ((uint64_t)(uint32_t)tx * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)(uint32_t)ty * 0xBF58476D1CE4E5B9ULL)) >> 16) & (GG_CPU_CAP - 1u);
+	uint64_t fp = gg_group_fp_doc(d, g->id, NULL, 0);
+	uint32_t h = gg_cpu_hash(d->id, nid, tx, ty, 0);
 	bool hit = false;
 	plat_rw_shared(&g_cpu_gg_lock);
 	const CpuGraphSlot *s = &g_cpu_gg[h];
-	if (s->used == 1 && s->node_id == nid && s->fp == fp && s->tx == tx && s->ty == ty && s->level == 0 && s->rgba8) {
+	if (s->used == 1 && s->doc_id == d->id && s->node_id == nid && s->fp == fp && s->tx == tx && s->ty == ty && s->level == 0 && s->rgba8) {
 		raster_unpack_rgba8_avx2(out_rgba, s->rgba8, TILE_SIZE * TILE_SIZE);
 		hit = true;
 	}
