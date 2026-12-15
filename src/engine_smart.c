@@ -44,7 +44,7 @@ static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surfa
 	Rect g = full ? dom : rect_isect(ug, dom);
 	if (g.x0 != ug.x0 || g.y0 != ug.y0 || g.x1 != ug.x1 || g.y1 != ug.y1) *out_clipped = true;
 	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g), m = (size_t)rect_w(r) * (size_t)rect_h(r);
-	bool use_fm = sd->has_filter_mask && sd->filter_mask_enabled;
+	bool use_fm = (sd->has_filter_mask && sd->filter_mask_enabled) || (fe->has_mask && fe->mask_enabled);
 	int64_t ws_need = (int64_t)((n * 8 + m * (use_fm ? 5 : 4)) * sizeof(float));
 	if (!spill_reserve_op(ws_need, NULL, 0)) return;
 	float *in = xmalloc_try(n * 4 * sizeof(float)), *out = xmalloc_try(n * 4 * sizeof(float));
@@ -56,7 +56,14 @@ static void apply_one_smart_filter(const Document *d, const SmartData *sd, Surfa
 		return;
 	}
 	surface_read_rgba_region(res, g, in);
-	if (fmask) surface_read_mask_region(&sd->filter_mask, r, fmask);
+	if (fmask) {
+		if (sd->has_filter_mask && sd->filter_mask_enabled) surface_read_mask_region(&sd->filter_mask, r, fmask);
+		else for (size_t i = 0; i < m; i++) fmask[i] = 1.0f;
+		if (fe->has_mask && fe->mask_enabled) {
+			float *pm = xmalloc_try(m * sizeof(float));
+			if (pm) { surface_read_mask_region(&fe->mask, r, pm); for (size_t i = 0; i < m; i++) fmask[i] *= pm[i]; xfree(pm); }
+		}
+	}
 	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
 	if (k == FILTER_GALLERY) fg_apply_stack(&gst, &fp, dom.x0, dom.y0, rect_w(dom), rect_h(dom));
 	else filter_ex_apply(&p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
@@ -143,6 +150,7 @@ static uint64_t smart_placed_key(const Document *d, const SmartData *sd) {
 static uint64_t smart_filter_key(uint64_t prev, const Document *d, const SmartData *sd, const SmartFilterEntry *fe) {
 	uint64_t h = prev;
 	uint64_t fm_ver = (sd->has_filter_mask && sd->filter_mask_enabled) ? sd->filter_mask.ver : 0ULL;
+	uint64_t em_ver = (fe->has_mask && fe->mask_enabled) ? fe->mask.ver : 0ULL;
 	h = sm_fnv(h, &d->w, sizeof d->w);
 	h = sm_fnv(h, &d->h, sizeof d->h);
 	h = sm_fnv(h, &fe->kind, sizeof fe->kind);
@@ -152,6 +160,7 @@ static uint64_t smart_filter_key(uint64_t prev, const Document *d, const SmartDa
 	h = sm_fnv(h, &fe->has_region, sizeof fe->has_region);
 	if (fe->has_region) h = sm_fnv(h, &fe->region, sizeof fe->region);
 	h = sm_fnv(h, &fm_ver, sizeof fm_ver);
+	h = sm_fnv(h, &em_ver, sizeof em_ver);
 	return h ? h : 1ULL;
 }
 
@@ -613,6 +622,7 @@ bool layer_smart_delete_filter(Session *s, int idx, int f_idx) {
 	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
+	if (sd->filters[f_idx].has_mask) surface_free(&sd->filters[f_idx].mask);
 	for (int i = f_idx; i + 1 < sd->n_filters; i++) sd->filters[i] = sd->filters[i + 1];
 	sd->n_filters--;
 	smart_rebuild_layer(d, l);
@@ -628,9 +638,27 @@ bool layer_smart_clear_filters(Session *s, int idx) {
 	if (l->kind != LAYER_SMART || !l->smart || l->smart->n_filters <= 0) return false;
 	Rect old_b = layer_tile_bounds(l);
 	SmartData *sd = layer_smart_mut(l);
+	for (int i = 0; i < sd->n_filters; i++) if (sd->filters[i].has_mask) surface_free(&sd->filters[i].mask);
 	sd->n_filters = 0;
 	smart_rebuild_layer(d, l);
 	refresh_and_inval(s, l, old_b, "Clear Smart Filters");
+	return true;
+}
+
+bool layer_smart_set_filter_mask(Session *s, int idx, int f_idx, const Surface *mask) {
+	if (!s || !s->doc) return false;
+	Document *d = s->doc;
+	if (idx < 0 || idx >= d->nlayers) return false;
+	Layer *l = doc_layer_mut(d, idx);
+	if (l->kind != LAYER_SMART || !l->smart || f_idx < 0 || f_idx >= l->smart->n_filters) return false;
+	Rect old_b = layer_tile_bounds(l);
+	SmartData *sd = layer_smart_mut(l);
+	SmartFilterEntry *fe = &sd->filters[f_idx];
+	if (fe->has_mask) surface_free(&fe->mask);
+	if (mask) { surface_clone(&fe->mask, mask); fe->has_mask = true; fe->mask_enabled = true; }
+	else { fe->has_mask = false; fe->mask_enabled = false; }
+	smart_rebuild_layer(d, l);
+	refresh_and_inval(s, l, old_b, mask ? "Set Smart Filter Mask" : "Clear Smart Filter Mask");
 	return true;
 }
 

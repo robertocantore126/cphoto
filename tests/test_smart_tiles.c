@@ -85,6 +85,25 @@ int main(void) {
 		fprintf(stderr, "FAIL: smart tiled vs monolithic max_diff=%.6f\n", max_diff);
 		return 1;
 	}
+	/* Per-filter mask test: left half = 0 (unfiltered), right half = 1 (filtered) */
+	Surface fmask; float zero_m[1] = { 0.0f }, one_m[1] = { 1.0f };
+	surface_init(&fmask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), zero_m);
+	surface_fill_rect(&fmask, rect_make(W / 2, 0, W, H), one_m);
+	if (!layer_smart_set_filter_mask(&s, 0, 0, &fmask)) {
+		fprintf(stderr, "FAIL: layer_smart_set_filter_mask returned false\n"); return 1;
+	}
+	surface_free(&fmask);
+	float px_left[4] = { 0 }, px_src_l[4] = { 0 }, px_right[4] = { 0 };
+	surface_read_rgba_region(&doc_active(s.doc)->pixels, rect_make(32, 32, 33, 33), px_left);
+	surface_read_rgba_region(&doc_active(s.doc)->smart->source, rect_make(32, 32, 33, 33), px_src_l);
+	surface_read_rgba_region(&doc_active(s.doc)->pixels, rect_make(W - 32, 32, W - 31, 33), px_right);
+	if (fabsf(px_left[0] - px_src_l[0]) > 1e-3f) {
+		fprintf(stderr, "FAIL: masked-out left pixel changed (%.3f vs %.3f)\n", px_left[0], px_src_l[0]); return 1;
+	}
+	size_t ridx = ((size_t)32 * (size_t)W + (size_t)(W - 32)) * 4;
+	if (fabsf(px_right[0] - out[ridx]) > 1.0f / 255.0f + 1e-3f) {
+		fprintf(stderr, "FAIL: masked-in right pixel mismatch (%.3f vs %.3f)\n", px_right[0], out[ridx]); return 1;
+	}
 	surface_free(&tmp); surface_free(&tmp2);
 	xfree(tiled_px); xfree(in); xfree(out);
 	session_close_document(&s);

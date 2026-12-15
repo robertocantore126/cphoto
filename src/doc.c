@@ -150,6 +150,7 @@ void smart_release(SmartData *s) {
 	if (!s || plat_dec(&s->refs) > 0) return;
 	surface_free(&s->source);
 	surface_free(&s->filter_mask);
+	for (int i = 0; i < s->n_filters; i++) if (s->filters[i].has_mask) surface_free(&s->filters[i].mask);
 	xfree(s->raw);
 	xfree(s);
 }
@@ -163,6 +164,7 @@ SmartData *layer_smart_mut(Layer *l) {
 	n->refs = 1;
 	surface_clone(&n->source, &o->source);
 	surface_clone(&n->filter_mask, &o->filter_mask);
+	for (int i = 0; i < o->n_filters; i++) if (o->filters[i].has_mask) surface_clone(&n->filters[i].mask, &o->filters[i].mask);
 	if (o->raw && o->raw_len > 0) {
 		n->raw = xmalloc(o->raw_len);
 		memcpy(n->raw, o->raw, o->raw_len);

@@ -158,7 +158,14 @@ static void smart_tile_worker(void *ctx, int idx) {
 		}
 	}
 	surface_read_rgba_region(j->src_sf, g, in);
-	if (fmask) surface_read_mask_region(&j->sd->filter_mask, tr, fmask);
+	if (fmask) {
+		if (j->sd->has_filter_mask && j->sd->filter_mask_enabled) surface_read_mask_region(&j->sd->filter_mask, tr, fmask);
+		else for (size_t i = 0; i < nm; i++) fmask[i] = 1.0f;
+		if (j->fe->has_mask && j->fe->mask_enabled) {
+			float *pm = xmalloc_try(nm * sizeof(float));
+			if (pm) { surface_read_mask_region(&j->fe->mask, tr, pm); for (size_t i = 0; i < nm; i++) fmask[i] *= pm[i]; xfree(pm); }
+		}
+	}
 	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, tr.x0 - g.x0, tr.y0 - g.y0, rect_w(tr), rect_h(tr) };
 	par_serial_nested_begin();
 	if (j->is_gallery) fg_apply_stack(&j->gst, &fp, j->dom.x0, j->dom.y0, rect_w(j->dom), rect_h(j->dom));
@@ -226,7 +233,7 @@ bool smart_apply_filter_tiled(const Document *d, const SmartData *sd, Surface *r
 	int tw = tx1 - tx0 + 1, th = ty1 - ty0 + 1, nt = tw * th;
 	Tile **out_tiles = xcalloc((size_t)nt, sizeof(Tile *));
 	job.d = d; job.sd = sd; job.src_sf = res; job.fe = fe;
-	job.use_fm = sd->has_filter_mask && sd->filter_mask_enabled;
+	job.use_fm = (sd->has_filter_mask && sd->filter_mask_enabled) || (fe->has_mask && fe->mask_enabled);
 	job.dom = dom; job.r = r; job.tx0 = tx0; job.ty0 = ty0; job.tw = tw;
 	job.stage_key = stage_key; job.out_tiles = out_tiles;
 	par_for(nt, smart_tile_worker, &job);

@@ -64,6 +64,9 @@ typedef struct {
 	char name[48];
 	bool has_region;    /* optional crop region for this filter (GIMP filter_area) */
 	Rect region;
+	bool has_mask;      /* optional per-filter grayscale mask (GIMP GimpDrawableFilterMask) */
+	bool mask_enabled;
+	Surface mask;
 	uint8_t params[SMART_PARAM_BYTES]; /* FilterExParams raw bytes */
 } SmartFilterEntry;
 
