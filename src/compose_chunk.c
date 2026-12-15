@@ -165,3 +165,37 @@ bool compose_group_touches(const Document *d, int group_li, Rect r, int shift) {
 	if (!k || group_li < 0 || group_li >= d->nlayers) return true;
 	return group_touches_rec(d, k, group_li, r, shift, 0);
 }
+
+/* S2 later: CPU bilinear sampling through Layer.xf homography. */
+void compose_sample_xf_rgba(const Layer *l, Rect r, int shift, float *out) {
+	int w = rect_w(r), h = rect_h(r), step = 1 << shift;
+	memset(out, 0, (size_t)w * h * 4u * sizeof(float));
+	if (!l || !l->xf.active || w <= 0 || h <= 0) return;
+	const double *m = l->xf.inv;
+	double front = (double)l->xf.front;
+	Rect sb = rect_is_empty(l->xf.src_bb) ? surface_content_bounds(&l->pixels) : l->xf.src_bb;
+	if (rect_is_empty(sb)) return;
+	for (int y = 0; y < h; y++) {
+		double dy = (double)((r.y0 + y) * step) + 0.5;
+		for (int x = 0; x < w; x++) {
+			double dx = (double)((r.x0 + x) * step) + 0.5;
+			double ww = m[6] * dx + m[7] * dy + m[8];
+			if (front * ww <= 1e-9 || fabs(ww) <= 1e-12) continue;
+			double u = (m[0] * dx + m[1] * dy + m[2]) / ww - (double)l->ox - 0.5;
+			double v = (m[3] * dx + m[4] * dy + m[5]) / ww - (double)l->oy - 0.5;
+			int x0 = (int)floor(u), y0 = (int)floor(v);
+			if (x0 + 1 < sb.x0 || y0 + 1 < sb.y0 || x0 >= sb.x1 || y0 >= sb.y1) continue;
+			float fx = (float)(u - x0), fy = (float)(v - y0);
+			float p[16] = { 0 };
+			surface_read_rgba_region(&l->pixels, rect_make(x0, y0, x0 + 2, y0 + 2), p);
+			float ws[4] = { (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy };
+			float a = 0, rr = 0, gg = 0, bb = 0;
+			for (int k = 0; k < 4; k++) {
+				float wa = ws[k] * p[k * 4 + 3];
+				rr += p[k * 4 + 0] * wa; gg += p[k * 4 + 1] * wa; bb += p[k * 4 + 2] * wa; a += wa;
+			}
+			float *o = out + ((size_t)y * w + x) * 4u;
+			if (a > 1e-6f) { o[0] = rr / a; o[1] = gg / a; o[2] = bb / a; o[3] = a; }
+		}
+	}
+}

@@ -391,7 +391,7 @@ static void compose_isolated(const Layer *l, Rect lr, Rect r, float *out, const 
 	float *shape = scratch_get(23, n), *pl = scratch_get(22, n * 4);
 	float fill = fclamp(l->fill_opacity, 0.0f, 1.0f);
 	bool grp_fill = l->blend_interior && fill < 1.0f;
-	read_rgba(&l->pixels, lr, w, h, src);
+	if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, r, t_shift, src); else read_rgba(&l->pixels, lr, w, h, src);
 	for (size_t i = 0; i < n; i++) {
 		shape[i] = src[i * 4 + 3];
 		src[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? (grp_fill ? 1.0f : fill) : 0.0f;
@@ -425,7 +425,7 @@ static Rect project_to_r(Rect lb, const Layer *l, int shift) {
 static Rect layer_subrect(const Layer *l, Rect r, Rect lr, bool masked) {
 	Rect sr = r;
 	if (l->kind != LAYER_FILL) {
-		sr = rect_isect(sr, project_to_r(surface_nonzero_bounds_in(&l->pixels, lr), l, t_shift));
+		sr = rect_isect(sr, (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) ? rect_make(l->xf.dst_bb.x0 >> t_shift, l->xf.dst_bb.y0 >> t_shift, (l->xf.dst_bb.x1 + (1 << t_shift) - 1) >> t_shift, (l->xf.dst_bb.y1 + (1 << t_shift) - 1) >> t_shift) : project_to_r(surface_nonzero_bounds_in(&l->pixels, lr), l, t_shift));
 		if (rect_is_empty(sr)) return sr;
 	}
 	if (masked) sr = rect_isect(sr, project_to_r(surface_nonzero_bounds_in(&l->mask, lr), l, t_shift));
@@ -456,7 +456,7 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 		PC_COUNT(C_MASKED_PIXELS, (int64_t)sn);
 	}
 	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sub_lr.x0, sub_lr.y0, sw, sh, 1 << t_shift, src);
-	else read_rgba(&l->pixels, sub_lr, sw, sh, src);
+	else if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, sr, t_shift, src); else read_rgba(&l->pixels, sub_lr, sw, sh, src);
 	bool sb_loaded = clipped;
 	compose_source_finish(l, sw, sh, sr, dst_sub, src, NULL, NULL, masked, sub_cov, clipped, sub_base, &sb_loaded,
 		l->opacity * l->fill_opacity, NULL);
@@ -511,7 +511,7 @@ static void compose_raster_layer(const Layer *l, int li, const Document *d, Rect
 		compose_isolated(l, lr, r, out, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded, src);
 		return; /* the interior planes are in it */
 	} else {
-		read_rgba(&l->pixels, lr, w, h, src);
+		if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, r, t_shift, src); else read_rgba(&l->pixels, lr, w, h, src);
 		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
 			l->opacity * l->fill_opacity, NULL);
 	}
