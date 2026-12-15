@@ -182,6 +182,24 @@ void gui_opts_paint(App *a, Rect bar) {
 	x = gui_label_at(a, x, bar, "Smooth:");
 	if (ui_number(u, uid("opt.smooth", s->tool), gui_field_at(a, &x, bar, gui_field_w(a, "100", "%")), &smooth, 0, 100, 0.5f, "%", 0))
 		b->smoothing = smooth / 100.0f;
+	ui_separator_v(u, x - S(u, 4), bar.y0 + S(u, 8), bar.y1 - S(u, 8));
+	x += S(u, 8);
+	static const char *syms[] = { "Off", "Mirror X", "Mirror Y", "Dual Axis", "Mandala" };
+	int sm = (int)s->symmetry.mode;
+	x = gui_label_at(a, x, bar, "Sym:");
+	if (ui_dropdown(u, uid("opt.sym", 0), gui_field_at(a, &x, bar, S(u, 88)), syms, 5, &sm, NULL)) {
+		s->symmetry.mode = (SymmetryMode)sm;
+		if (s->symmetry.mandala_n < 2) s->symmetry.mandala_n = 6;
+		if (s->doc && s->symmetry.cx == 0.0 && s->symmetry.cy == 0.0) { s->symmetry.cx = s->doc->w * 0.5; s->symmetry.cy = s->doc->h * 0.5; }
+	}
+	if (s->symmetry.mode == SYM_MANDALA) {
+		float mn = (float)iclamp(s->symmetry.mandala_n ? s->symmetry.mandala_n : 6, 2, 16);
+		if (ui_number(u, uid("opt.symn", 0), gui_field_at(a, &x, bar, gui_field_w(a, "16", NULL)), &mn, 2, 16, 1, NULL, 0))
+			s->symmetry.mandala_n = iclamp((int)(mn + 0.5f), 2, 16);
+		bool kr = s->symmetry.mandala_reflect;
+		if (ui_checkbox(u, uid("opt.symk", 0), gui_field_at(a, &x, bar, S(u, 64)), "Reflect", &kr))
+			s->symmetry.mandala_reflect = kr;
+	}
 }
 
 static int g_brush_preset = 5;

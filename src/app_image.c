@@ -494,6 +494,36 @@ bool app_extra_canvas_release(App *a, int sx, int sy, int mods) {
 	return false;
 }
 
+static void app_symmetry_draw(App *a) {
+	Document *d = a->s.doc;
+	if (!d || a->s.symmetry.mode == SYM_NONE) return;
+	SymmetryConfig sym = a->s.symmetry;
+	double cx = (sym.cx == 0.0 && sym.cy == 0.0) ? d->w * 0.5 : sym.cx;
+	double cy = (sym.cx == 0.0 && sym.cy == 0.0) ? d->h * 0.5 : sym.cy;
+	Color col = rgba(70, 200, 255, 190);
+	float lw = fmax2(1.0f, a->ui.sc);
+	double x0, y0, x1, y1;
+	if (sym.mode == SYM_MIRROR_X || sym.mode == SYM_MIRROR_XY) {
+		app_doc_to_scr(a, cx, 0.0, &x0, &y0); app_doc_to_scr(a, cx, (double)d->h, &x1, &y1);
+		draw_line(&a->ui.fb, (float)x0, (float)y0, (float)x1, (float)y1, lw, col);
+	}
+	if (sym.mode == SYM_MIRROR_Y || sym.mode == SYM_MIRROR_XY) {
+		app_doc_to_scr(a, 0.0, cy, &x0, &y0); app_doc_to_scr(a, (double)d->w, cy, &x1, &y1);
+		draw_line(&a->ui.fb, (float)x0, (float)y0, (float)x1, (float)y1, lw, col);
+	}
+	if (sym.mode == SYM_MANDALA) {
+		int k = iclamp(sym.mandala_n ? sym.mandala_n : 6, 2, 16);
+		double rad = hypot((double)d->w, (double)d->h);
+		app_doc_to_scr(a, cx, cy, &x0, &y0);
+		for (int i = 0; i < k; i++) {
+			double ang = (double)i * (6.28318530717958647692 / (double)k);
+			app_doc_to_scr(a, cx + rad * cos(ang), cy + rad * sin(ang), &x1, &y1);
+			draw_line(&a->ui.fb, (float)x0, (float)y0, (float)x1, (float)y1, lw, col);
+		}
+		fill_circle(&a->ui.fb, (float)x0, (float)y0, 3.0f * a->ui.sc, col);
+	}
+}
+
 void app_extra_overlays(App *a) {
 	app_crop_draw(a);
 	app_persp_crop_draw(a);
@@ -505,6 +535,7 @@ void app_extra_overlays(App *a) {
 	app_pen_draw_overlay(a);
 	app_gradient_draw_overlay(a);
 	app_guides_draw(a);
+	app_symmetry_draw(a);
 	app_search_draw_overlay(a);
 }
 
