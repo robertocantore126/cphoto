@@ -320,7 +320,7 @@ void surface_write_rgba_region(Surface *s, Rect r, const float *in) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
 			if (rect_is_empty(tr)) continue;
 			Tile *tt = surface_tile_mut(s, tx, ty);
-			uint8_t *t = tile_pin_mut(tt);
+			uint8_t *t = (rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) ? tile_pin_mut_discard(tt) : tile_pin_mut(tt);
 			for (int y = tr.y0; y < tr.y1; y++) {
 				const float *i = in + ((size_t)(y - r.y0) * w + (tr.x0 - r.x0)) * 4;
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
@@ -375,7 +375,7 @@ void surface_write_mask_region(Surface *s, Rect r, const float *in) {
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
 			if (rect_is_empty(tr)) continue;
-			Tile *tt = surface_tile_mut(s, tx, ty); uint8_t *t = tile_pin_mut(tt); int rw = rect_w(tr);
+			Tile *tt = surface_tile_mut(s, tx, ty); uint8_t *t = (rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) ? tile_pin_mut_discard(tt) : tile_pin_mut(tt); int rw = rect_w(tr);
 			for (int y = tr.y0; y < tr.y1; y++) {
 				const float *i = in + (size_t)(y - r.y0) * w + (tr.x0 - r.x0);
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
@@ -543,7 +543,7 @@ void surface_fill_rect(Surface *s, Rect r, const float *px) {
 				continue;
 			}
 			Tile *tt = surface_tile_mut(s, tx, ty);
-			uint8_t *t = tile_pin_mut(tt);
+			uint8_t *t = (rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) ? tile_pin_mut_discard(tt) : tile_pin_mut(tt);
 			for (int y = tr.y0; y < tr.y1; y++) {
 				uint8_t *p = t + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * bpp;
 				for (int x = tr.x0; x < tr.x1; x++, p += bpp) memcpy(p, bytes, bpp);
@@ -564,24 +564,27 @@ bool tile_bytes_uniform(const uint8_t *d, int bpp) {
 }
 
 Tile *interner_tile(TileInterner *in, const Surface *s, const uint8_t *px) {
-	uint32_t len = (uint32_t)surface_tile_bytes(s);
+	uint32_t len = (uint32_t)surface_tile_bytes(s), h = len * 2654435761u;
 	int bpp = pf_bpp(s->fmt);
-	for (int i = 0; i < in->n; i++)
+	for (int k = 0; k < bpp; k++) h = (h ^ px[k]) * 16777619u;
+	uint32_t slot = h & 127u;
+	while (in->ht[slot]) {
+		int i = in->ht[slot] - 1;
+		PC_COUNT(C_INTERN_MEMCMP, 1);
 		if (in->e[i].len == len && memcmp(in->e[i].px, px, bpp) == 0) { tile_retain(in->e[i].t); return in->e[i].t; }
+		slot = (slot + 1u) & 127u;
+	}
 	Tile *t = filled_tile(s, px);
-	if (in->n < INTERN_MAX) { /* past the limit each value still gets its own tile, just not shared */
-		in->e[in->n].len = len;
-		memcpy(in->e[in->n].px, px, bpp);
-		in->e[in->n].t = t;
-		tile_retain(t);
-		in->n++;
+	if (in->n < INTERN_MAX) {
+		in->e[in->n].len = len; memcpy(in->e[in->n].px, px, bpp); in->e[in->n].t = t;
+		tile_retain(t); in->ht[slot] = (uint8_t)(++in->n);
 	}
 	return t;
 }
 
 void interner_free(TileInterner *in) {
 	for (int i = 0; i < in->n; i++) tile_release(in->e[i].t);
-	in->n = 0;
+	in->n = 0; memset(in->ht, 0, sizeof in->ht);
 }
 
 int surface_share_uniform(Surface *s, TileInterner *in) {
@@ -668,6 +671,7 @@ void surface_prune(Surface *s) {
 	size_t n = (size_t)TILE_SIZE * TILE_SIZE;
 	for (int i = 0; i < s->cap; i++) {
 		if (!s->slots[i].t) continue;
+		PC_COUNT(C_PRUNE_SCANNED, 1);
 		bool uniform = true;
 		if (use_meta) {
 			TileMeta m;
@@ -765,7 +769,7 @@ void surface_write_region(Surface *s, Rect r, const float *in) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
 			if (rect_is_empty(tr)) continue;
 			Tile *tt = surface_tile_mut(s, tx, ty);
-			uint8_t *t = tile_pin_mut(tt);
+			uint8_t *t = (rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) ? tile_pin_mut_discard(tt) : tile_pin_mut(tt);
 			for (int y = tr.y0; y < tr.y1; y++) {
 				const float *i = in + ((size_t)(y - r.y0) * w + (tr.x0 - r.x0)) * n;
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;

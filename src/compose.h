@@ -321,13 +321,13 @@ struct PlatGpuRes;
 #define CG_LUT_SLOTS 1024u /* = RES_MAX_LUTS: 707+ adjustment layers */
 typedef struct { uint64_t hash, sync_gen; Adjust adj; uint32_t lut_idx; bool is_3d, used; } GpuLutSlot;
 typedef struct { int tx, ty, start_li, end_li, step; uint32_t tile_idx; bool is_full; } GpuCpuJob;
-typedef struct { uint64_t id, key; int ox, oy; int16_t x0, y0, x1, y1; } GpuLayerBox;
+typedef struct { uint64_t id, key, mask_fp, mask_val; int ox, oy; int16_t x0, y0, x1, y1; } GpuLayerBox;
 typedef struct {
 	uint8_t *need_base;
 	int *kid_start, *kid_list, tree_cap;
 	int *cpu_layers, ncpu_layers, cpu_layers_cap;
 	int *adj_layers, nadj_layers, adj_layers_cap;
-	uint64_t *layer_mask, tree_fp; int layer_mask_cap;
+	uint64_t *layer_mask, tree_fp, dirty_fp; int layer_mask_cap;
 	int16_t *tile_bit; int tile_bit_cap;
 	GpuLayerBox *lbox; int lbox_cap;
 } GpuTreeState;
@@ -339,6 +339,16 @@ void compose_gpu_prebake_luts(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t
                               const Document *d, const GpuTreeState *ts);
 uint32_t compose_gpu_ensure_lut(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
                                 const Layer *l, bool *out_3d, bool *out_miss);
+
+/* P2.1: Per-tile GPU entry plan cache (compose_gpu_tf.c). */
+typedef struct GpuPlanCache GpuPlanCache;
+GpuPlanCache *gpu_plan_cache_create(void);
+void gpu_plan_cache_destroy(GpuPlanCache *pc);
+void gpu_plan_cache_clear(GpuPlanCache *pc);
+bool gpu_plan_cache_get(const GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry **out, int *out_n);
+void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry *entries, int n);
+/* P4.1/P4.3: Frozen-group TreeCache tile -> RGBA8 for GPU planner. */
+bool gpu_frozen_group_unpack(TreeCache *tc, uint64_t group_id, int tx, int ty, uint64_t *out_stamp, uint8_t *out_rgba8);
 void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba);
 
 size_t compose_gpu_census(const Document *d, int *out_unique_tiles);

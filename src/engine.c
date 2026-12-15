@@ -244,6 +244,7 @@ bool session_save_path(Session *s, const wchar_t *path) {
 
 static void history_push_impl(Session *s, const char *label) {
 	if (!s->doc) return;
+	doc_hot_settle(s->doc); /* the command's layer writes are done */
 	s->fade_eligible = s->fade_arm; /* only the step right after the recording can be faded */
 	s->fade_arm = false;
 	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free_fields_later(&s->hist[i].doc);
@@ -1902,7 +1903,9 @@ static void compose_tiles_worker(void *ctx, int i) {
 	int w = rect_w(tr), h = rect_h(tr);
 	size_t n = (size_t)w * (size_t)h;
 	float *buf = compose_scratch(n * 4);
+	adj_look_set_exact(true);
 	compose_region(j->doc, tr, buf);
+	adj_look_set_exact(false);
 	if (j->over_white) {
 		for (size_t k = 0; k < n; k++) {
 			float *p = buf + k * 4;

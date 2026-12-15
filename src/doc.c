@@ -7,6 +7,12 @@
 static volatile int64_t g_next_id = 1;
 uint64_t next_id(void) { return (uint64_t)plat_add64(&g_next_id, 1); }
 
+void doc_struct_changed(Document *d) {
+	if (!d) return;
+	d->struct_rev = next_id();
+	d->topo_rev = d->struct_rev;
+}
+
 PixelFormat doc_layer_format(const Document *d) { return pf_make(d->mode, d->depth, true); }
 Rect doc_bounds(const Document *d) { return rect_make(0, 0, d->w, d->h); }
 
@@ -360,6 +366,8 @@ void doc_clone_into(Document *d, const Document *s) {
 	*d = *s;
 	d->layers = NULL;
 	d->cap = 0;
+	d->hot = NULL;
+	d->hot_lock = 0;
 	doc_reserve(d, s->nlayers > 0 ? s->nlayers : 1);
 	for (int i = 0; i < s->nlayers; i++) d->layers[i] = layer_retain((Layer *)s->layers[i]);
 	surface_clone(&d->selection, &s->selection);
@@ -439,6 +447,7 @@ void doc_set_icc(Document *d, const uint8_t *data, size_t len, const char *name)
 
 void doc_free_fields(Document *d) {
 	if (!d) return;
+	doc_hot_free(d);
 	for (int i = 0; i < d->nlayers; i++) layer_release((Layer *)d->layers[i]);
 	xfree(d->layers);
 	surface_free(&d->selection);
@@ -475,6 +484,8 @@ Layer *doc_layer_mut(Document *d, int index) {
 		l = copy;
 	}
 	l->gen = next_id();
+	d->struct_rev = l->gen;
+	doc_hot_mark(d, index);
 	return l;
 }
 
@@ -505,6 +516,8 @@ int doc_insert_layer(Document *d, int index, const Layer *l) {
 	lp->gen = next_id();
 	d->layers[index] = lp;
 	d->nlayers++;
+	d->struct_rev = lp->gen;
+	d->topo_rev = d->struct_rev;
 	return index;
 }
 
@@ -513,6 +526,8 @@ void doc_remove_layer(Document *d, int index) {
 	layer_release((Layer *)d->layers[index]);
 	memmove(&d->layers[index], &d->layers[index + 1], sizeof(const Layer *) * (size_t)(d->nlayers - index - 1));
 	d->nlayers--;
+	d->struct_rev = next_id();
+	d->topo_rev = d->struct_rev;
 	if (d->active >= d->nlayers) d->active = d->nlayers - 1;
 }
 
@@ -524,6 +539,8 @@ void doc_move_layer(Document *d, int from, int to) {
 	if (from < to) memmove(&d->layers[from], &d->layers[from + 1], sizeof(const Layer *) * (size_t)(to - from));
 	else memmove(&d->layers[to + 1], &d->layers[to], sizeof(const Layer *) * (size_t)(from - to));
 	d->layers[to] = l;
+	d->struct_rev = next_id();
+	d->topo_rev = d->struct_rev;
 }
 
 void doc_unique_layer_name(const Document *d, const char *base, char *out, size_t cap) {
@@ -716,49 +733,8 @@ int doc_find_layer_by_id(const Document *d, uint64_t id) {
 	return i >= 0 && i < d->nlayers && d->layers[i]->id == id ? i : -1;
 }
 
-int doc_layer_depth(const Document *d, int idx) {
-	if (!d || idx < 0 || idx >= d->nlayers) return 0;
-	int depth = 0;
-	uint64_t pid = d->layers[idx]->parent_id;
-	while (pid != 0 && depth < 16) {
-		int p = doc_find_layer_by_id(d, pid);
-		if (p < 0) break;
-		depth++;
-		pid = d->layers[p]->parent_id;
-	}
-	return depth;
-}
-
-bool doc_is_descendant(const Document *d, int idx, uint64_t group_id) {
-	if (!d || idx < 0 || idx >= d->nlayers || group_id == 0) return false;
-	uint64_t pid = d->layers[idx]->parent_id;
-	for (int hop = 0; hop < 16 && pid != 0; hop++) {
-		if (pid == group_id) return true;
-		int p = doc_find_layer_by_id(d, pid);
-		if (p < 0) break;
-		pid = d->layers[p]->parent_id;
-	}
-	return false;
-}
-
-bool doc_layer_ancestors_visible(const Document *d, int idx) {
-	if (!d || idx < 0 || idx >= d->nlayers) return false;
-	uint64_t pid = d->layers[idx]->parent_id;
-	for (int hop = 0; hop < 16 && pid != 0; hop++) {
-		int p = doc_find_layer_by_id(d, pid);
-		if (p < 0) break;
-		if (!d->layers[p]->visible) return false;
-		pid = d->layers[p]->parent_id;
-	}
-	return true;
-}
-
-bool doc_has_groups(const Document *d) {
-	if (!d) return false;
-	for (int i = 0; i < d->nlayers; i++)
-		if (d->layers[i]->kind == LAYER_GROUP || d->layers[i]->parent_id != 0) return true;
-	return false;
-}
+/* doc_layer_depth, doc_is_descendant, doc_layer_ancestors_visible, doc_has_groups
+ * live in doc_reclaim.c alongside the X1 hot layer table (doc_hot_ensure). */
 
 bool layer_blend_if_is_default(const Layer *l) {
 	if (!l) return true;

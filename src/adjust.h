@@ -268,6 +268,7 @@ bool adj_look_is_identity(const Adjust *a);
 bool adj_look_has_spatial(const Adjust *a);
 bool adj_look_equal(const Adjust *a, const Adjust *b);
 void adj_look_buf(float *rgba, int n, const Adjust *a, float mix, const float *coverage);
+void adj_look_set_exact(bool on); /* P5.4: force exact math (skip 33^3 LUT) for export/flatten/merge */
 /* Spatial part (adjust_look_spatial.c). Distortion, CA, Detail and Lens Blur read pixels around the
  * one they write (adj_look_needs_area): rendering r then takes the graded backdrop over
  * adj_look_source_rect(r). Rects are in pixels of pyramid level shift; doc_w, doc_h are not. */

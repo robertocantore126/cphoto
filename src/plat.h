@@ -82,6 +82,7 @@ typedef struct {
 } PlatMemory;
 void plat_process_memory(PlatMemory *m);
 void plat_fatal(const char *msg);
+void *plat_alloc_large(size_t bytes); /* X11: MEM_LARGE_PAGES with silent fallback to pc_alloc */
 
 /* text */
 size_t plat_utf16_to_utf8(const wchar_t *s, char *out, size_t cap);
@@ -244,7 +245,9 @@ typedef enum {
 	GPU_OP_ADJUST_THRESHOLD = 6,
 	GPU_OP_INTERIOR_BEGIN = 7, /* layer colour at fill opacity (pad[0] = fill bits) inside its shape */
 	GPU_OP_INTERIOR_PLANE = 8, /* an interior effect plane over it (pad[1] != 0: alpha = the shape) */
-	GPU_OP_INTERIOR_END = 9    /* clip to the shape, mask, clip base, compose at the layer's opacity */
+	GPU_OP_INTERIOR_END = 9,   /* clip to the shape, mask, clip base, compose at the layer's opacity */
+	GPU_OP_BIF = 10,           /* P3.2.1: 4-channel (Gray/R/G/B) blend-if ranges for the next entry */
+	GPU_OP_PASS_BASE_END = 11  /* P3.2.2: pop isolated pass-through base pass -> base_a = d.a * m */
 } GpuResOpKind;
 
 typedef struct {

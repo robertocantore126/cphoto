@@ -70,6 +70,26 @@ static uint8_t *sink_buf(void) {
 
 static _Thread_local uint8_t *t_buf;
 static _Thread_local size_t t_cap;
+enum { SHUF_RGBA8_LEN = TILE_SIZE * TILE_SIZE * 4 };
+static _Thread_local uint8_t *t_shuf;
+static uint8_t *shuf_buf(void) { if (!t_shuf) t_shuf = pc_alloc(SHUF_RGBA8_LEN, MEM_SCRATCH); return t_shuf; }
+static void shuffle_rgba8(const uint8_t *src, uint8_t *dst) {
+	uint8_t *r = dst, *g = dst + 65536, *b = dst + 131072, *a = dst + 196608;
+	for (size_t i = 0; i < 65536; i++) { const uint8_t *p = src + i * 4; r[i] = p[0]; g[i] = p[1]; b[i] = p[2]; a[i] = p[3]; }
+}
+static void unshuffle_rgba8(const uint8_t *src, uint8_t *dst) {
+	const uint8_t *r = src, *g = src + 65536, *b = src + 131072, *a = src + 196608;
+	for (size_t i = 0; i < 65536; i++) { uint8_t *p = dst + i * 4; p[0] = r[i]; p[1] = g[i]; p[2] = b[i]; p[3] = a[i]; }
+}
+static bool spill_decompress_tile(const Tile *t, const uint8_t *in, size_t in_len, uint8_t *out) {
+	if (t->packed_fmt == 1 && t->len == SHUF_RGBA8_LEN) {
+		uint8_t *sb = shuf_buf();
+		if (lz4_decompress(in, in_len, sb, t->len) != t->len) return false;
+		unshuffle_rgba8(sb, out);
+		return true;
+	}
+	return lz4_decompress(in, in_len, out, t->len) == t->len;
+}
 
 static uint8_t *work_buf(size_t n) {
 	if (t_cap < n) {
@@ -174,7 +194,7 @@ static Tile *g_free_headers;
 
 static Tile *header_take(void) {
 	if (!g_free_headers) {
-		Tile *slab = pc_alloc(sizeof(Tile) * SLAB_TILES, MEM_TILE);
+		Tile *slab = (Tile *)plat_alloc_large(sizeof(Tile) * SLAB_TILES);
 		for (int i = 0; i < SLAB_TILES; i++) {
 			slab[i].data = (uint8_t *)g_free_headers; /* free-list link while unused */
 			g_free_headers = &slab[i];
@@ -333,7 +353,7 @@ void spill_unregister_evictor(SpillEvictCb cb, void *ctx) {
 /* Unpack t's in-memory copy (the caller holds t's lock exclusively). */
 static bool unpack(Tile *t) {
 	uint8_t *d = pc_alloc(t->len, MEM_TILE);
-	if (lz4_decompress(t->packed, t->packed_len, d, t->len) != t->len) {
+	if (!spill_decompress_tile(t, t->packed, t->packed_len, d)) {
 		pc_free(d);
 		set_error("a tile packed in memory did not decode to its size; editing and saving are blocked");
 		if (!t->failed) { t->failed = 1; plat_add64(&g_failed, 1); }
@@ -346,6 +366,7 @@ static bool unpack(Tile *t) {
 	plat_add64(&g_packed, -(int64_t)t->packed_len);
 	t->packed = NULL;
 	t->packed_len = 0;
+	if (!t->ext_alloc) t->packed_fmt = 0;
 	plat_add64(&g_unpacks, 1);
 	return true;
 }
@@ -363,7 +384,7 @@ static bool load(Tile *t) {
 		if (ok && crc32_ieee(buf, t->ext_len) != t->ext_crc) { ok = false; snprintf(msg, sizeof msg, "scratch tile failed its CRC check"); }
 		if (ok) {
 			d = pc_alloc(t->len, MEM_TILE);
-			if (lz4_decompress(buf, t->ext_len, d, t->len) != t->len) { ok = false; snprintf(msg, sizeof msg, "scratch tile did not decode to its size"); pc_free(d); }
+			if (!spill_decompress_tile(t, buf, t->ext_len, d)) { ok = false; snprintf(msg, sizeof msg, "scratch tile did not decode to its size"); pc_free(d); }
 		}
 	}
 	if (!ok) {
@@ -425,6 +446,7 @@ uint8_t *tile_pin_mut(Tile *t) {
 	while ((t->pin_state & ~PIN_LOCKED) != 0) TILE_PAUSE();
 	bool was_spilled = !t->data;
 	if (was_spilled) {
+		PC_COUNT(C_PIN_MUT_LOADS, 1);
 		if (!load(t)) return sink_buf();
 		plat_xchg(&t->pin_state, 0);
 		plat_rw_exclusive_done(&t->lock);
@@ -440,7 +462,31 @@ uint8_t *tile_pin_mut(Tile *t) {
 	}
 	if (t->ext_alloc) { /* the disk copy is about to stop matching */
 		extent_free(t->ext_off, t->ext_alloc);
-		t->ext_alloc = 0;
+		t->ext_alloc = 0; t->packed_fmt = 0;
+	}
+	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1);
+	return t->data;
+}
+
+uint8_t *tile_pin_mut_discard(Tile *t) {
+	if (!t->referenced) t->referenced = 1;
+	uint32_t fg = (uint32_t)g_spill_frame;
+	if (t->frame_gen != fg) t->frame_gen = fg;
+	plat_rw_exclusive(&t->lock);
+	for (;;) { long s = t->pin_state; if (plat_cas(&t->pin_state, s | PIN_LOCKED, s) == s) break; }
+	while ((t->pin_state & ~PIN_LOCKED) != 0) TILE_PAUSE();
+	if (t->ext_alloc) { extent_free(t->ext_off, t->ext_alloc); t->ext_alloc = 0; }
+	t->packed_fmt = 0;
+	if (t->packed) {
+		pc_free(t->packed);
+		plat_add64(&g_resident, -(int64_t)t->packed_len);
+		plat_add64(&g_packed, -(int64_t)t->packed_len);
+		t->packed = NULL; t->packed_len = 0;
+	}
+	if (!t->data) {
+		t->data = pc_alloc(t->len, MEM_TILE);
+		if (t->failed) { t->failed = 0; plat_add64(&g_failed, -1); }
+		resident_add((int64_t)t->len);
 	}
 	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1);
 	return t->data;
@@ -493,7 +539,12 @@ static int64_t evict(Tile *t) {
 		freed = t->len;
 	} else if (t->data) {
 		uint8_t *buf = work_buf(lz4_bound(t->len));
-		size_t n = lz4_compress(t->data, t->len, buf);
+		const uint8_t *src = t->data; uint8_t fmt = 0;
+		if (t->len == SHUF_RGBA8_LEN && !cphoto_env_opt_in("CPHOTO_NO_SHUFFLE_SPILL")) {
+			uint8_t *sb = shuf_buf(); shuffle_rgba8(t->data, sb); src = sb; fmt = 1;
+		}
+		size_t n = lz4_compress(src, t->len, buf);
+		t->packed_fmt = fmt;
 		if (n <= (size_t)t->len / 4 * 3) {
 			t->packed = pc_alloc(n, MEM_TILE);
 			memcpy(t->packed, buf, n);
@@ -504,7 +555,7 @@ static int64_t evict(Tile *t) {
 			plat_add64(&g_packs, 1);
 			freed = (int64_t)t->len - (int64_t)n;
 		} else {
-			if (!write_extent(t, buf, n, msg, sizeof msg)) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
+			if (!write_extent(t, buf, n, msg, sizeof msg)) { t->packed_fmt = 0; plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
 			drop_data(t);
 			freed = t->len;
 		}

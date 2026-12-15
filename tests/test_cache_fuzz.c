@@ -360,85 +360,90 @@ static void shrink_and_report(int w, int h, int nlayers, uint32_t doc_seed, Fuzz
 
 static int check_properties(void) {
 	int fail = 0;
-	/* Property 1: .pcc round-trip composite equality */
+	/* Property 1: .pcc round-trip composite equality.
+	 * Session holds 50 history Documents (~316 KB), so keep them on the heap: the stack
+	 * cannot hold two Sessions plus lz4_compress's 64 KB table. */
 	{
-		Session s1, s2;
-		session_init(&s1, (Services){ .rasterize_text = fix_rasterize_text });
-		fixture_build_mixed(&s1, 256, 256, 32, 0x70ccu);
-		while (!rect_is_empty(cache_update(&s1.cache, s1.doc))) {}
-		cache_refine_all(&s1.cache, s1.doc);
-		bool saved = session_save_path(&s1, L"obj\\fuzz_rt.pcc");
-		session_init(&s2, (Services){ .rasterize_text = fix_rasterize_text });
-		bool loaded = saved && session_open_path(&s2, L"obj\\fuzz_rt.pcc");
+		Session *s1 = xcalloc(1, sizeof *s1), *s2 = xcalloc(1, sizeof *s2);
+		session_init(s1, (Services){ .rasterize_text = fix_rasterize_text });
+		fixture_build_mixed(s1, 256, 256, 32, 0x70ccu);
+		while (!rect_is_empty(cache_update(&s1->cache, s1->doc))) {}
+		cache_refine_all(&s1->cache, s1->doc);
+		bool saved = session_save_path(s1, L"obj\\fuzz_rt.pcc");
+		session_init(s2, (Services){ .rasterize_text = fix_rasterize_text });
+		bool loaded = saved && session_open_path(s2, L"obj\\fuzz_rt.pcc");
 		long long diff = -1;
 		if (loaded) {
-			while (!rect_is_empty(cache_update(&s2.cache, s2.doc))) {}
-			cache_refine_all(&s2.cache, s2.doc);
+			while (!rect_is_empty(cache_update(&s2->cache, s2->doc))) {}
+			cache_refine_all(&s2->cache, s2->doc);
 			diff = 0;
-			size_t n = (size_t)s1.doc->w * s1.doc->h * 4;
+			size_t n = (size_t)s1->doc->w * s1->doc->h * 4;
 			for (size_t i = 0; i < n; i++)
-				if (abs((int)s1.cache.lvl[0][i] - (int)s2.cache.lvl[0][i]) > 0) diff++;
+				if (abs((int)s1->cache.lvl[0][i] - (int)s2->cache.lvl[0][i]) > 0) diff++;
 		}
 		printf("  %-58s %s\n", "property: .pcc round-trip composite equality", (loaded && diff == 0) ? "ok" : "FAIL");
 		if (!loaded || diff != 0) fail++;
-		session_close_document(&s1);
-		session_close_document(&s2);
+		session_close_document(s1);
+		session_close_document(s2);
+		xfree(s1); xfree(s2);
 	}
 	/* Property 2: undo restores document hash */
 	{
-		Session s;
-		session_init(&s, (Services){ .rasterize_text = fix_rasterize_text });
-		fixture_build_mixed(&s, 256, 256, 24, 0x09d0u);
+		Session *s = xcalloc(1, sizeof *s);
+		session_init(s, (Services){ .rasterize_text = fix_rasterize_text });
+		fixture_build_mixed(s, 256, 256, 24, 0x09d0u);
 		bool ok = true;
 		ActKind acts[] = { ACT_BRUSH, ACT_OPACITY, ACT_BLEND, ACT_HIDE_SHOW, ACT_DUP_DEL, ACT_ADJUST, ACT_MOVE, ACT_FILTER };
 		uint32_t rng = 0x12345u;
 		for (int i = 0; i < 8; i++) {
-			uint64_t h0 = doc_hash(s.doc);
+			uint64_t h0 = doc_hash(s->doc);
 			FuzzStep st = gen_step(&rng, 256, 256);
 			st.kind = acts[i];
 			st.sleep_ms = 0;
-			exec_step(&s, &st);
-			cmd_run(&s, "edit.undo");
-			if (doc_hash(s.doc) != h0) { printf("    undo mismatch on %s\n", ACT_NAMES[acts[i]]); ok = false; }
+			exec_step(s, &st);
+			cmd_run(s, "edit.undo");
+			if (doc_hash(s->doc) != h0) { printf("    undo mismatch on %s\n", ACT_NAMES[acts[i]]); ok = false; }
 		}
 		printf("  %-58s %s\n", "property: undo restores document hash (8 actions)", ok ? "ok" : "FAIL");
 		if (!ok) fail++;
-		session_close_document(&s);
+		session_close_document(s);
+		xfree(s);
 	}
 	/* Property 3: tile-parallel equals serial */
 	{
-		Session sp, ss;
-		session_init(&sp, (Services){ .rasterize_text = fix_rasterize_text });
-		session_init(&ss, (Services){ .rasterize_text = fix_rasterize_text });
-		fixture_build_mixed(&sp, 512, 512, 48, 0x5e71a1u);
-		fixture_build_mixed(&ss, 512, 512, 48, 0x5e71a1u);
+		Session *sp = xcalloc(1, sizeof *sp), *ss = xcalloc(1, sizeof *ss);
+		session_init(sp, (Services){ .rasterize_text = fix_rasterize_text });
+		session_init(ss, (Services){ .rasterize_text = fix_rasterize_text });
+		fixture_build_mixed(sp, 512, 512, 48, 0x5e71a1u);
+		fixture_build_mixed(ss, 512, 512, 48, 0x5e71a1u);
 		par_set_serial(false);
-		while (!rect_is_empty(cache_update(&sp.cache, sp.doc))) {}
-		cache_refine_all(&sp.cache, sp.doc);
+		while (!rect_is_empty(cache_update(&sp->cache, sp->doc))) {}
+		cache_refine_all(&sp->cache, sp->doc);
 		FilterExParams ep;
 		filter_ex_defaults(FILTER_GAUSSIAN_BLUR, &ep);
 		ep.base.radius = 4.0f;
 		char err[64] = { 0 };
-		int li = pick_layer(sp.doc, 7, true);
-		sp.doc->active = li; ss.doc->active = li;
-		engine_filter_apply(&sp, &ep, true, err, sizeof err);
-		while (!rect_is_empty(cache_update(&sp.cache, sp.doc))) {}
+		int li = pick_layer(sp->doc, 7, true);
+		sp->doc->active = li; ss->doc->active = li;
+		engine_filter_apply(sp, &ep, true, err, sizeof err);
+		while (!rect_is_empty(cache_update(&sp->cache, sp->doc))) {}
 
 		par_set_serial(true);
-		while (!rect_is_empty(cache_update(&ss.cache, ss.doc))) {}
-		cache_refine_all(&ss.cache, ss.doc);
-		engine_filter_apply(&ss, &ep, true, err, sizeof err);
-		while (!rect_is_empty(cache_update(&ss.cache, ss.doc))) {}
+		while (!rect_is_empty(cache_update(&ss->cache, ss->doc))) {}
+		cache_refine_all(&ss->cache, ss->doc);
+		engine_filter_apply(ss, &ep, true, err, sizeof err);
+		while (!rect_is_empty(cache_update(&ss->cache, ss->doc))) {}
 		par_set_serial(false);
 
 		long long diff = 0;
-		size_t n = (size_t)sp.doc->w * sp.doc->h * 4;
+		size_t n = (size_t)sp->doc->w * sp->doc->h * 4;
 		for (size_t i = 0; i < n; i++)
-			if (sp.cache.lvl[0][i] != ss.cache.lvl[0][i]) diff++;
+			if (sp->cache.lvl[0][i] != ss->cache.lvl[0][i]) diff++;
 		printf("  %-58s %s\n", "property: tile-parallel compose + blur equals serial", diff == 0 ? "ok" : "FAIL");
 		if (diff != 0) fail++;
-		session_close_document(&sp);
-		session_close_document(&ss);
+		session_close_document(sp);
+		session_close_document(ss);
+		xfree(sp); xfree(ss);
 	}
 	return fail;
 }

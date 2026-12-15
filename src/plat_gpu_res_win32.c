@@ -71,14 +71,6 @@ static const char *HLSL_RES_HEAD =
 "    uint r = (qi == 0u) ? q00 : ((qi == 1u) ? q10 : ((qi == 2u) ? q01 : q11));\n"
 "    if (r == 0xFFFFFFFFu) return float4(0, 0, 0, 0);\n"
 "    return unpack_rgba(fetch(r >> 16, (r & 0xFFFFu) * 65536u + (py & 255u) * 256u + (px & 255u)));\n"
-"}\n"
-"float bif_ramp(float v, uint pk) {\n"
-"    float b0 = float(pk & 255u), b1 = float((pk >> 8) & 255u), w0 = float((pk >> 16) & 255u), w1 = float((pk >> 24) & 255u);\n"
-"    if (v < b0 || v > w1) return 0.0;\n"
-"    float w = 1.0;\n"
-"    if (b1 > b0 && v < b1) w *= (v - b0) / (b1 - b0);\n"
-"    if (w1 > w0 && v > w0) w *= (w1 - v) / (w1 - w0);\n"
-"    return w;\n"
 "}\n";
 
 static const char *HLSL_RES_MAIN =
@@ -149,21 +141,24 @@ static const char *HLSL_RES_MAIN =
  * there composes unclipped. Flags: bit0 mask, bit1 clipped, bit2 pass-through group, bit3 solid
  * (buf holds packed RGBA), bit4 effect plane (never becomes the clipping base). */
 "    float4 d = float4(0, 0, 0, 0); float base_a = -1.0;\n"
-"    float4 stk_d[9]; float stk_ba[9]; int sp = 0;\n"
+"    float4 stk_d[9]; float stk_ba[9]; int stk_ko[9]; int sp = 0, cur_ko = -1;\n"
 "    float4 isrc = float4(0, 0, 0, 0); float ishape = 0.0;\n"
+"    uint4 bif_s = uint4(0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u, 0xFFFF0000u), bif_d = bif_s;\n"
 "    uint pix = ly * 256u + lx;\n"
 "    uint2 rg = ranges[gid.z];\n"
 "    for (uint e = rg.x; e < rg.x + rg.y; e++) {\n"
 "        GpuResEntry en = entries[e];\n"
+"        if (en.op == 10u) { bif_s = uint4(en.buf, en.blend, en.mask_slot, en.p0); bif_d = uint4(en.slot, en.mask_buf, en.lut_idx, en.p1); continue; }\n"
 "        float m = (en.flags & 1u) != 0u ? ((en.flags & 32u) != 0u ? fetch_g8(en.mask_buf, en.mask_slot, pix)\n"
 "            : float(fetch(en.mask_buf, en.mask_slot * 65536u + pix) >> 24) / 255.0) : 1.0;\n"
 "        bool clipped = (en.flags & 2u) != 0u && base_a >= 0.0;\n"
 "        if (en.op == 2u) {\n"
-"            if (sp < 9) { stk_d[sp] = d; stk_ba[sp] = base_a; sp++; }\n"
+"            if (sp < 9) { stk_d[sp] = d; stk_ba[sp] = base_a; stk_ko[sp] = cur_ko; if ((en.flags & 4u) == 0u) cur_ko = sp; sp++; }\n"
 "            if ((en.flags & 4u) == 0u) d = float4(0, 0, 0, 0);\n"
 "            base_a = -1.0;\n"
 "            continue;\n"
 "        }\n"
+"        if (en.op == 11u) { float ga = d.a * m; if (sp > 0) { sp--; d = stk_d[sp]; cur_ko = stk_ko[sp]; } base_a = ga; continue; }\n"
 "        if (en.op == 4u || en.op == 5u || en.op == 6u) {\n"
 "            if ((en.flags & 2u) == 0u) base_a = -1.0;\n"
 "            if (d.a <= 0.0) continue;\n"
@@ -183,7 +178,7 @@ static const char *HLSL_RES_MAIN =
 "        float4 b_dst = d; float4 b_src = float4(0, 0, 0, 0); float b_as = 0.0; bool to_isrc = false;\n"
 "        if (en.op == 3u) {\n"
 "            float4 gd = d; float4 pd = float4(0, 0, 0, 0); float pba = -1.0;\n"
-"            if (sp > 0) { sp--; pd = stk_d[sp]; pba = stk_ba[sp]; }\n"
+"            if (sp > 0) { sp--; pd = stk_d[sp]; pba = stk_ba[sp]; cur_ko = stk_ko[sp]; }\n"
 "            bool gclip = (en.flags & 2u) != 0u && pba >= 0.0;\n"
 "            if ((en.flags & 4u) != 0u) {\n"
 "                float mw = en.opacity * m * (gclip ? pba : 1.0);\n"
@@ -223,12 +218,8 @@ static const char *HLSL_RES_MAIN =
 "                b_src = s; b_as = sa * en.opacity;\n"
 "            }\n"
 "        }\n"
-"        [branch] if ((en.flags & 256u) != 0u && b_as > 0.0) {\n"
-"            float sv = (b_src.r * 0.30 + b_src.g * 0.59 + b_src.b * 0.11) * 255.0;\n"
-"            float dv = (b_dst.r * 0.30 + b_dst.g * 0.59 + b_dst.b * 0.11) * 255.0;\n"
-"            if (en.p0 != 0xFFFF0000u) b_as *= bif_ramp(sv, en.p0);\n"
-"            if (en.p1 != 0xFFFF0000u) b_as *= bif_ramp(dv, en.p1);\n"
-"        }\n"
+"        if ((en.flags & 3072u) != 0u) { d = ko_apply(d, ((en.flags & 2048u) != 0u) ? float4(0,0,0,0) : (cur_ko >= 0 ? stk_d[cur_ko] : float4(0,0,0,0)), b_as); continue; }\n"
+"        [branch] if ((en.flags & 256u) != 0u && b_as > 0.0) b_as *= bif_eval(b_src.rgb, b_dst.rgb, bif_s, bif_d);\n"
 "        float4 res_px = over_blend(b_dst, b_src, en.blend, b_as, X, Y, false);\n"
 "        if (to_isrc) isrc = res_px; else d = res_px;\n"
 "    }\n"
@@ -317,9 +308,9 @@ struct PlatGpuRes {
 	ID3D11Texture2D *view_tex;
 	ID3D11UnorderedAccessView *view_uav;
 	int view_w, view_h;
-	ID3D11Buffer *upload_buf; uint32_t upload_off;
+	ID3D11Buffer *upload_buf; uint32_t upload_off, upload_ring;
 	bool up_batch; uint8_t *up_ptr; int up_n;
-	struct { uint32_t buf, dst_off, ring_off, bytes; } up_ops[256];
+	struct { uint32_t buf, dst_off, ring_off, bytes; } up_ops[512];
 	ID3D11Buffer *tf_buf; ID3D11ShaderResourceView *tf_srv; uint32_t tf_cap;
 	float tf_inv[9], tf_front;
 };
@@ -417,8 +408,12 @@ PlatGpuRes *plat_gpu_res_create(PlatGpu *g) {
 	ID3D11Device_CreateBuffer(r->dev, &cbd, NULL, &r->cb_view);
 
 	r->luts1d_buf = res_sbuf(r->dev, 4, RES_MAX_LUTS * 256u, false, &r->luts1d_srv, NULL);
-	D3D11_BUFFER_DESC ubd = { 16u << 20, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0, 0 };
-	ID3D11Device_CreateBuffer(r->dev, &ubd, NULL, &r->upload_buf);
+	r->upload_ring = cphoto_env_opt_in("CPHOTO_OLD_UPLOAD_RING") ? (16u << 20) : (32u << 20);
+	D3D11_BUFFER_DESC ubd = { r->upload_ring, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+	if (FAILED(ID3D11Device_CreateBuffer(r->dev, &ubd, NULL, &r->upload_buf)) && r->upload_ring > (16u << 20)) {
+		r->upload_ring = 16u << 20; ubd.ByteWidth = r->upload_ring;
+		ID3D11Device_CreateBuffer(r->dev, &ubd, NULL, &r->upload_buf);
+	}
 
 	D3D11_BUFFER_DESC sbd = { 0 };
 	sbd.ByteWidth = RES_TILE_UINTS * 4u; sbd.Usage = D3D11_USAGE_STAGING; sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -540,22 +535,22 @@ uint32_t plat_gpu_res_max_slots(void) {
 
 static void upload_flush(PlatGpuRes *r) {
 	if (!r || !r->up_ptr) return;
-	plat_gpu_lock(r->gpu);
+	PC_ZONE_BEGIN("gpu.upload", CAT_UI); plat_gpu_lock(r->gpu);
 	ID3D11DeviceContext_Unmap(r->ctx, (ID3D11Resource *)r->upload_buf, 0);
 	for (int i = 0; i < r->up_n; i++) {
 		D3D11_BOX sbox = { r->up_ops[i].ring_off, 0, 0, r->up_ops[i].ring_off + r->up_ops[i].bytes, 1, 1 };
 		ID3D11DeviceContext_CopySubresourceRegion(r->ctx, (ID3D11Resource *)r->pool[r->up_ops[i].buf].buf, 0, r->up_ops[i].dst_off, 0, 0, (ID3D11Resource *)r->upload_buf, 0, &sbox);
 	}
-	plat_gpu_unlock(r->gpu);
+	plat_gpu_unlock(r->gpu); PC_ZONE_END();
 	r->up_ptr = NULL; r->up_n = 0;
 }
 void plat_gpu_res_upload_begin(PlatGpuRes *r) { if (r) { upload_flush(r); r->up_batch = true; } }
 void plat_gpu_res_upload_end(PlatGpuRes *r) { if (r) { upload_flush(r); r->up_batch = false; } }
 
 static void upload_pool_bytes(PlatGpuRes *r, uint32_t buf, uint32_t off, uint32_t bytes, const void *src) {
-	const uint32_t RING = 16u << 20;
+	const uint32_t RING = r->upload_ring ? r->upload_ring : (16u << 20);
 	if (r->up_batch && r->upload_buf && bytes <= RING) {
-		if (r->up_ptr && (r->upload_off + bytes > RING || r->up_n >= 256)) upload_flush(r);
+		if (r->up_ptr && (r->upload_off + bytes > RING || r->up_n >= 512)) upload_flush(r);
 		if (!r->up_ptr) {
 			D3D11_MAP mode = (r->upload_off + bytes > RING) ? (r->upload_off = 0, D3D11_MAP_WRITE_DISCARD) : D3D11_MAP_WRITE_NO_OVERWRITE;
 			D3D11_MAPPED_SUBRESOURCE ms;

@@ -425,13 +425,22 @@ static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int
 	return compose_gpu_view_frame(plat_present_gpu(), &a->s.cache, d, &gvp);
 }
 
-static bool prep_gpu_view_all(App *a, const Document *d, Rect cr, int w, int h) {
-	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = imax(tw * th, 1);
+static bool prep_gpu_view_all(App *a, const Document *d, Rect cr, int w, int h, Rect vis) {
+	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE;
+	int vx0 = iclamp(floor_div(vis.x0, TILE_SIZE), 0, imax(tw - 1, 0));
+	int vy0 = iclamp(floor_div(vis.y0, TILE_SIZE), 0, imax(th - 1, 0));
+	int vx1 = iclamp(floor_div(imax(vis.x1 - 1, vis.x0), TILE_SIZE), vx0, imax(tw - 1, 0));
+	int vy1 = iclamp(floor_div(imax(vis.y1 - 1, vis.y0), TILE_SIZE), vy0, imax(th - 1, 0));
+	int vnt = imax((vx1 - vx0 + 1) * (vy1 - vy0 + 1), 1);
 	bool gpu_ok = try_gpu_resident_view(a, d, cr, w, h);
 	for (int si = 0; si < 256 && gpu_ok && compose_gpu_view_pending(&a->s.cache); si++) {
 		int rem = 0;
-		if (a->s.cache.gpu_dirty) for (int k = 0; k < nt; k++) rem += a->s.cache.gpu_dirty[k] != 0;
-		io_progress(0.85f + 0.14f * fclamp(1.0f - (float)rem / (float)nt, 0.0f, 1.0f), "Preparing canvas");
+		if (a->s.cache.gpu_dirty)
+			for (int ty = vy0; ty <= vy1; ty++)
+				for (int tx = vx0; tx <= vx1; tx++)
+					rem += a->s.cache.gpu_dirty[ty * tw + tx] != 0;
+		if (rem == 0) break;
+		io_progress(0.85f + 0.14f * fclamp(1.0f - (float)rem / (float)vnt, 0.0f, 1.0f), "Preparing canvas");
 		gpu_ok = try_gpu_resident_view(a, d, cr, w, h);
 	}
 	return gpu_ok;
@@ -460,7 +469,7 @@ void app_render_canvas(App *a) {
 		current_chan_mask(&a->s) == 7u && !a->verify_canvas && plat_present_gpu()) {
 		bool use_res = cphoto_env_on("CPHOTO_GPU_RESIDENT");
 		bool gpu_ok = use_res
-			? (show_prep ? prep_gpu_view_all(a, d, cr, w, h) : try_gpu_resident_view(a, d, cr, w, h))
+			? (show_prep ? prep_gpu_view_all(a, d, cr, w, h, vis) : try_gpu_resident_view(a, d, cr, w, h))
 			: compose_view_gpu(plat_present_gpu(), d, cr, app_to_scr_x(a, 0.0), app_to_scr_y(a, 0.0),
 				a->zoom, a->ui.t.canvas | 0xFF000000u, 8);
 		a->gpu_canvas_active = gpu_ok;
@@ -728,8 +737,8 @@ void app_draw_overlays(App *a) {
 	Session *s = &a->s;
 	Fb *fb = &a->ui.fb;
 	fb_set_clip(fb, a->canvas_r);
-	draw_pixel_grid(a);
-	selection_previews(a);
+	{ PC_ZONE_BEGIN("overlays.grid", CAT_UI); draw_pixel_grid(a); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("overlays.sel", CAT_UI); selection_previews(a); PC_ZONE_END(); }
 	if (s->dragging && s->drag_tool == TOOL_GRADIENT) {
 		double x0, y0, x1, y1;
 		app_doc_to_scr(a, s->ax, s->ay, &x0, &y0);
@@ -739,9 +748,9 @@ void app_draw_overlays(App *a) {
 		fill_circle(fb, (float)x0, (float)y0, 3.5f * a->ui.sc, rgb(255, 255, 255));
 		fill_circle(fb, (float)x1, (float)y1, 3.5f * a->ui.sc, rgb(255, 255, 255));
 	}
-	app_extra_overlays(a);
+	{ PC_ZONE_BEGIN("overlays.extra", CAT_UI); app_extra_overlays(a); PC_ZONE_END(); }
 	g_hide_cursor = false;
-	brush_cursor(a);
+	{ PC_ZONE_BEGIN("overlays.brush", CAT_UI); brush_cursor(a); PC_ZONE_END(); }
 	fb_reset_clip(fb);
 	PC_ZONE_END();
 }

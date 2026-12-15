@@ -104,3 +104,84 @@ void compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs
 		}
 	}
 }
+
+/* ---- P2.1: Per-tile GPU entry plan cache ---- */
+
+enum { GPU_PLAN_SLOTS = 512 };
+
+typedef struct {
+	uint64_t key;
+	uint32_t tidx;
+	int count, cap;
+	GpuResEntry *entries;
+} GpuPlanSlot;
+
+struct GpuPlanCache {
+	GpuPlanSlot s[GPU_PLAN_SLOTS];
+};
+
+GpuPlanCache *gpu_plan_cache_create(void) {
+	return (GpuPlanCache *)pc_calloc(1, sizeof(GpuPlanCache), MEM_CACHE);
+}
+
+void gpu_plan_cache_clear(GpuPlanCache *pc) {
+	if (!pc) return;
+	for (int i = 0; i < GPU_PLAN_SLOTS; i++) { pc->s[i].key = 0; pc->s[i].count = 0; }
+}
+
+void gpu_plan_cache_destroy(GpuPlanCache *pc) {
+	if (!pc) return;
+	for (int i = 0; i < GPU_PLAN_SLOTS; i++) pc_free(pc->s[i].entries);
+	pc_free(pc);
+}
+
+static uint32_t plan_slot_idx(uint32_t tidx, uint64_t key) {
+	uint64_t h = (key ^ ((uint64_t)tidx * 0x9E3779B97F4A7C15ULL)) * 0xBF58476D1CE4E5B9ULL;
+	return (uint32_t)(h >> 32) & (GPU_PLAN_SLOTS - 1u);
+}
+
+bool gpu_plan_cache_get(const GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry **out, int *out_n) {
+	if (!pc || !key || cphoto_env_opt_in("CPHOTO_NO_GPU_PLAN_CACHE")) return false;
+	const GpuPlanSlot *sl = &pc->s[plan_slot_idx(tidx, key)];
+	if (sl->key != key || sl->tidx != tidx) return false;
+	*out = sl->entries; *out_n = sl->count;
+	return true;
+}
+
+void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry *entries, int n) {
+	if (!pc || !key || n < 0 || n > 4096 || cphoto_env_opt_in("CPHOTO_NO_GPU_PLAN_CACHE")) return;
+	GpuPlanSlot *sl = &pc->s[plan_slot_idx(tidx, key)];
+	if (n > sl->cap) {
+		int nc = sl->cap < 32 ? 32 : sl->cap * 2;
+		while (nc < n) nc *= 2;
+		pc_free(sl->entries);
+		sl->entries = (GpuResEntry *)pc_alloc((size_t)nc * sizeof(GpuResEntry), MEM_CACHE);
+		sl->cap = nc;
+	}
+	if (n > 0) memcpy(sl->entries, entries, (size_t)n * sizeof(GpuResEntry));
+	sl->key = key; sl->tidx = tidx; sl->count = n;
+}
+
+/* ---- P4.1 / P4.3: Frozen-group TreeCache tile -> RGBA8 straight for GPU ---- */
+
+bool gpu_frozen_group_unpack(TreeCache *tc, uint64_t group_id, int tx, int ty, uint64_t *out_stamp, uint8_t *out_rgba8) {
+	if (!tc || !out_stamp || !out_rgba8 || cphoto_env_opt_in("CPHOTO_NO_GPU_FROZEN_GROUP")) return false;
+	TreeTile *tt = tree_cache_get(tc, group_id, tx, ty, 0, TREE_TILE_FULL);
+	if (!tt) return false;
+	if (tt->w != TILE_SIZE || tt->h != TILE_SIZE || !tt->px) { tree_tile_release(tt); return false; }
+	*out_stamp = tt->stamp;
+	const uint16_t *p = tt->px;
+	for (size_t i = 0; i < (size_t)TILE_SIZE * TILE_SIZE; i++) {
+		uint32_t a16 = p[i * 4 + 3];
+		if (a16 == 0u) { out_rgba8[i * 4 + 0] = out_rgba8[i * 4 + 1] = out_rgba8[i * 4 + 2] = out_rgba8[i * 4 + 3] = 0u; continue; }
+		uint32_t r = (uint32_t)p[i * 4 + 0] * 255u / a16;
+		uint32_t g = (uint32_t)p[i * 4 + 1] * 255u / a16;
+		uint32_t b = (uint32_t)p[i * 4 + 2] * 255u / a16;
+		out_rgba8[i * 4 + 0] = (uint8_t)(r > 255u ? 255u : r);
+		out_rgba8[i * 4 + 1] = (uint8_t)(g > 255u ? 255u : g);
+		out_rgba8[i * 4 + 2] = (uint8_t)(b > 255u ? 255u : b);
+		out_rgba8[i * 4 + 3] = (uint8_t)((a16 * 255u + 32767u) / 65535u);
+	}
+	tree_tile_release(tt);
+	return true;
+}

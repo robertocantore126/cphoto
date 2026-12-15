@@ -25,6 +25,7 @@ struct JobNode {
 	uint32_t slot_idx;
 	int max_workers;          /* L3: worker cap for REFINE/PREFETCH/THUMB par_for (0 = uncapped) */
 	volatile long active_w;   /* L3: workers currently executing items of this node */
+	uint64_t deadline_ticks;  /* X4: earliest-deadline-first scheduling */
 };
 
 typedef struct {
@@ -65,13 +66,25 @@ static _Thread_local JobPrio t_job_prio = JOB_PRIO_FRAME;
 #endif
 
 static bool job_is_cancelled(const JobNode *node) {
-	if (!node->gen_ptr) return false;
-	return plat_add64((volatile int64_t *)node->gen_ptr, 0) != (int64_t)node->gen;
+	if (node->gen_ptr && plat_add64((volatile int64_t *)node->gen_ptr, 0) != (int64_t)node->gen) return true;
+	if (node->deadline_ticks != 0 && node->prio >= JOB_PRIO_PREFETCH && plat_ticks() >= node->deadline_ticks) return true;
+	return false;
 }
 
 static void queue_push_locked(JobPrio prio, JobNode *node) {
 	JobQueue *q = &g_queues[prio];
 	node->q_next = NULL;
+	if (node->deadline_ticks != 0 && q->head != NULL) {
+		/* X4: insert in earliest-deadline-first order */
+		JobNode *prev = NULL, *cur = q->head;
+		while (cur && cur->deadline_ticks != 0 && cur->deadline_ticks <= node->deadline_ticks) {
+			prev = cur; cur = cur->q_next;
+		}
+		node->q_next = cur;
+		if (prev) prev->q_next = node; else q->head = node;
+		if (!cur) q->tail = node;
+		return;
+	}
 	if (q->tail) q->tail->q_next = node;
 	else q->head = node;
 	q->tail = node;
@@ -83,6 +96,14 @@ static void queue_remove_locked(JobPrio prio, JobNode *prev, JobNode *node) {
 	else q->head = node->q_next;
 	if (q->tail == node) q->tail = prev;
 	node->q_next = NULL;
+}
+
+static void queue_unlink_locked(JobPrio prio, JobNode *node) {
+	JobNode *prev = NULL, *cur = g_queues[prio].head;
+	while (cur) {
+		if (cur == node) { queue_remove_locked(prio, prev, cur); return; }
+		prev = cur; cur = cur->q_next;
+	}
 }
 
 static void wake_workers_locked(int want) {
@@ -181,8 +202,20 @@ static void job_worker_main(void *arg) {
 
 		JobPrio saved_prio = t_job_prio;
 		t_job_prio = job->prio;
-		if (job_is_cancelled(job)) job->cancelled = true;
-		else job->fn(job->ctx, item);
+		bool fast_frame = (!job->is_slot && job->prio == JOB_PRIO_FRAME && job->max_workers == 0);
+		for (;;) {
+			if (job_is_cancelled(job)) job->cancelled = true;
+			else job->fn(job->ctx, item);
+			if (fast_frame && !job_is_cancelled(job)) {
+				long next_idx = plat_inc(&job->next) - 1;
+				if (next_idx < job->n) {
+					plat_add64(&job->left, -1); /* safe: next_idx keeps job->left >= 1 */
+					item = (int)next_idx;
+					continue;
+				}
+			}
+			break;
+		}
 		t_job_prio = saved_prio;
 
 		if (job->max_workers > 0) plat_dec(&job->active_w);
@@ -281,6 +314,7 @@ JobHandle job_submit(const JobDesc *desc) {
 	node->slot_idx = (uint32_t)free_idx;
 	node->max_workers = 0;
 	node->active_w = 0;
+	node->deadline_ticks = desc->deadline_ticks;
 
 	queue_push_locked(prio, node);
 	wake_workers_locked(desc->n);
@@ -288,6 +322,22 @@ JobHandle job_submit(const JobDesc *desc) {
 
 	JobHandle h = { (uint32_t)free_idx, seq };
 	return h;
+}
+
+uint64_t job_deadline_from_ms(double budget_ms) {
+	if (budget_ms <= 0.0) return plat_ticks();
+	return plat_ticks() + (uint64_t)(budget_ms * (double)plat_tick_freq() / 1000.0);
+}
+
+bool job_deadline_expired(uint64_t deadline_ticks) {
+	return deadline_ticks != 0 && plat_ticks() >= deadline_ticks;
+}
+
+JobHandle job_submit_deadline(const JobDesc *desc, double budget_ms) {
+	if (!desc) return JOB_HANDLE_NONE;
+	JobDesc d = *desc;
+	d.deadline_ticks = job_deadline_from_ms(budget_ms);
+	return job_submit(&d);
 }
 
 bool job_done(JobHandle h) {
@@ -414,8 +464,15 @@ void par_for(int n, ParFn fn, void *ctx) {
 
 	bool caller_finished = false;
 	int item = 0;
-	while (try_claim_stack_job(&node, &item)) {
-		if (bg && g_frame_pending > 0) plat_sleep(1);
+	for (;;) {
+		if (!bg) {
+			long idx = plat_inc(&node.next) - 1;
+			if (idx >= node.n) break;
+			item = (int)idx;
+		} else {
+			if (!try_claim_stack_job(&node, &item)) break;
+			if (g_frame_pending > 0) plat_sleep(1);
+		}
 		fn(ctx, item);
 		if (plat_add64(&node.left, -1) == 0) {
 			caller_finished = true;
@@ -425,7 +482,33 @@ void par_for(int n, ParFn fn, void *ctx) {
 	if (!caller_finished) plat_event_wait(ev, 0xFFFFFFFFu);
 
 	plat_rw_exclusive(&g_q_lock);
+	queue_unlink_locked(prio, &node);
 	release_par_ev_locked(ev_idx);
 	plat_rw_exclusive_done(&g_q_lock);
 	if (!bg) plat_dec(&g_frame_pending);
+}
+
+/* ---- P6.1: Per-worker bump arena ---- */
+
+enum { JOB_ARENA_CAP = 2 * 1024 * 1024 };
+static _Thread_local uint8_t *t_arena;
+static _Thread_local size_t t_arena_pos;
+
+size_t job_arena_mark(void) { return t_arena_pos; }
+
+void *job_arena_alloc(size_t bytes) {
+	size_t aligned = (bytes + 15u) & ~(size_t)15u;
+	if (aligned == 0) aligned = 16u;
+	if (!t_arena && !cphoto_env_opt_in("CPHOTO_NO_WORKER_ARENA"))
+		t_arena = (uint8_t *)pc_alloc(JOB_ARENA_CAP, MEM_SCRATCH);
+	if (t_arena && t_arena_pos + aligned <= JOB_ARENA_CAP) {
+		void *p = t_arena + t_arena_pos;
+		t_arena_pos += aligned;
+		return p;
+	}
+	return NULL; /* caller falls back to pc_alloc when arena is full */
+}
+
+void job_arena_reset(size_t mark) {
+	if (mark <= t_arena_pos) t_arena_pos = mark;
 }

@@ -473,6 +473,9 @@ static void look_lut_apply(float *rgba, int n, const float *lut, float str, cons
 	}
 }
 
+static _Thread_local bool t_look_exact;
+void adj_look_set_exact(bool on) { t_look_exact = on; }
+
 void adj_look_buf(float *rgba, int n, const Adjust *in_a, float mix, const float *coverage) {
 	if (!rgba || n <= 0 || !in_a) return;
 	Adjust eff;
@@ -483,7 +486,7 @@ void adj_look_buf(float *rgba, int n, const Adjust *in_a, float mix, const float
 	if (str <= 0.0f || adj_look_is_identity(a)) return;
 	PC_COUNT(C_ADJUST_PIXELS, n);
 	bool has_def = a->look_def_purple > 1e-3f || a->look_def_green > 1e-3f;
-	if (n >= 2048 && !has_def) {
+	if (n >= 2048 && !has_def && !t_look_exact) {
 		const float *lut = look_lut_acquire(a);
 		look_lut_apply(rgba, n, lut, str, coverage);
 		plat_rw_shared_done(&g_look_lut_lock);

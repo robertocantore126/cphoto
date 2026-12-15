@@ -685,7 +685,7 @@ static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
 }
 
 Rect cache_update(CompCache *c, const Document *d) {
-	cache_validate_identity(c, d);
+	cache_validate_identity(c, d); doc_hot_settle(d); /* no doc_layer_mut write pending at a compose */
 	/* Harvest completed background refine rects without stalling the worker when no foreground work
 	 * is needed (WM_TIMER repaints every tick, so waiting unconditionally would block on the worker). */
 	Rect extra = cache_async_take_refined(c);

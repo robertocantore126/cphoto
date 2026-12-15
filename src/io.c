@@ -716,7 +716,9 @@ static void export_tile_worker(void *vctx, int tx) {
 	int tw = rect_w(tr), th = rect_h(tr);
 	size_t n = (size_t)tw * (size_t)th;
 	float *buf = compose_scratch(n * 4);
+	adj_look_set_exact(true);
 	compose_region(d, tr, buf);
+	adj_look_set_exact(false);
 	for (int y = 0; y < th; y++) {
 		const float *s = buf + (size_t)y * (size_t)tw * 4;
 		uint8_t *o = j->band_rgba + ((size_t)(tr.y0 - j->y0 + y) * (size_t)d->w + (size_t)tr.x0) * 4;
