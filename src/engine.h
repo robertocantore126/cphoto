@@ -498,6 +498,7 @@ void engine_define_pattern(Session *s);
 /* engine_filter.c */
 bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool *out_masked);
 bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, char *err, size_t err_cap);
+bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_hist, Interrupt it, char *err, size_t err_cap);
 bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_hist, char *err, size_t err_cap);
 bool engine_can_fade(const Session *s);
 void engine_fade_preview(Session *s, float opacity, BlendMode mode);
