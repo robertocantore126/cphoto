@@ -268,6 +268,25 @@ static int test_spill_shuffle_roundtrip(void) {
 	return 0;
 }
 
+static int test_hot_layer_table(void) {
+	if (sizeof(HotLayer) != 64) return fail("HotLayer must be 64 bytes");
+	Document *d = doc_new(64, 64, MODE_RGB, SAMPLE_U8, NULL, "hot");
+	if (doc_has_groups(d)) { doc_free(d); return fail("doc_has_groups should be false initially"); }
+	Layer g1; layer_init(&g1, d, "G1"); g1.kind = LAYER_GROUP;
+	int gi = doc_insert_layer(d, 1, &g1);
+	uint64_t gid = d->layers[gi]->id;
+	Layer c1; layer_init(&c1, d, "C1"); c1.parent_id = gid;
+	int ci = doc_insert_layer(d, 2, &c1);
+	if (!doc_has_groups(d)) { doc_free(d); return fail("doc_has_groups should be true"); }
+	if (doc_layer_depth(d, ci) != 1 || !doc_is_descendant(d, ci, gid) || !doc_layer_ancestors_visible(d, ci)) {
+		doc_free(d); return fail("hot table initial group query failed");
+	}
+	doc_layer_mut(d, gi)->visible = false;
+	if (doc_layer_ancestors_visible(d, ci)) { doc_free(d); return fail("hot table did not invalidate on group hide"); }
+	doc_free(d);
+	return 0;
+}
+
 int main(void) {
 	trace_init();
 	if (test_struct_rev() != 0) return 1;
@@ -279,6 +298,7 @@ int main(void) {
 	if (test_gpu_color_blend_if() != 0) return 1;
 	if (test_gpu_mask_cache() != 0) return 1;
 	if (test_spill_shuffle_roundtrip() != 0) return 1;
+	if (test_hot_layer_table() != 0) return 1;
 	printf("test_engine_plan: OK\n");
 	return 0;
 }

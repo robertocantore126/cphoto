@@ -44,3 +44,159 @@ void doc_free_fields_later(Document *d) {
 void doc_reclaim_wait(void) {
 	while (plat_cas(&g_pending, 0, 0) > 0) plat_sleep(1);
 }
+
+/* ---- X1: Hot layer table (64-byte SoA summary rebuilt on Document.struct_rev) ---- */
+
+_Static_assert(sizeof(HotLayer) == 64, "HotLayer must be 64 bytes");
+
+void doc_hot_free(Document *d) {
+	if (!d || !d->hot) return;
+	xfree(d->hot->rows);
+	xfree(d->hot->id_ht);
+	xfree(d->hot);
+	d->hot = NULL;
+}
+
+static int hot_find_id(const DocHotTable *h, uint64_t id) {
+	if (!id || !h->id_ht) return -1;
+	uint32_t s = (uint32_t)((id * 0x9E3779B97F4A7C15ULL) >> 32) & h->id_mask;
+	for (;;) {
+		int idx = h->id_ht[s];
+		if (idx < 0) return -1;
+		if (h->rows[idx].id == id) return idx;
+		s = (s + 1u) & h->id_mask;
+	}
+}
+
+const DocHotTable *doc_hot_ensure(const Document *d) {
+	if (!d || cphoto_env_opt_in("CPHOTO_NO_HOT_TABLE")) return NULL;
+	Document *md = (Document *)d;
+	while (plat_cas(&md->hot_lock, 1, 0) != 0) {}
+	DocHotTable *h = md->hot;
+	int n = d->nlayers;
+	if (h && h->rev == d->struct_rev && h->nlayers == n) {
+		plat_xchg(&md->hot_lock, 0);
+		return h;
+	}
+	if (!h) { h = xcalloc(1, sizeof *h); md->hot = h; }
+	if (n > h->cap) {
+		int nc = h->cap < 64 ? 64 : h->cap * 2;
+		while (nc < n) nc *= 2;
+		xfree(h->rows);
+		h->rows = xmalloc((size_t)nc * sizeof(HotLayer));
+		h->cap = nc;
+	}
+	uint32_t hcap = 16u;
+	while (hcap < (uint32_t)(n + 1) * 2u) hcap *= 2u;
+	if (!h->id_ht || h->id_mask + 1u < hcap) {
+		xfree(h->id_ht);
+		h->id_ht = xmalloc((size_t)hcap * sizeof(int));
+		h->id_mask = hcap - 1u;
+	}
+	memset(h->id_ht, 0xFF, (size_t)(h->id_mask + 1u) * sizeof(int));
+	bool has_groups = false;
+	int nsel = 0;
+	for (int i = 0; i < n; i++) {
+		const Layer *l = d->layers[i];
+		HotLayer *r = &h->rows[i];
+		r->id = l->id;
+		r->gen = l->gen;
+		r->parent_idx = -1;
+		r->ox = l->ox; r->oy = l->oy;
+		r->tile_count = l->pixels.count;
+		r->eff_opacity = l->opacity * l->fill_opacity;
+		uint16_t fl = 0;
+		if (l->visible) fl |= HOT_VISIBLE;
+		if (l->clipped) fl |= HOT_CLIPPED;
+		if (l->locks.all || l->locks.pixels || l->locks.position || l->locks.transparent) fl |= HOT_LOCKED;
+		if (l->has_mask && l->mask_enabled) fl |= HOT_HAS_MASK;
+		if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) fl |= HOT_HAS_FX;
+		if (l->selected) { fl |= HOT_SELECTED; nsel++; }
+		if (layer_blend_if_is_default(l)) fl |= HOT_BIF_DEF;
+		r->flags = fl;
+		r->kind = (uint8_t)l->kind;
+		r->blend = (uint8_t)l->blend;
+		r->depth = 0;
+		r->knockout = (uint8_t)l->knockout;
+		if (l->kind == LAYER_GROUP || l->parent_id != 0) has_groups = true;
+		uint32_t s = (uint32_t)((l->id * 0x9E3779B97F4A7C15ULL) >> 32) & h->id_mask;
+		while (h->id_ht[s] >= 0) s = (s + 1u) & h->id_mask;
+		h->id_ht[s] = i;
+	}
+	for (int i = 0; i < n; i++) {
+		uint64_t pid = d->layers[i]->parent_id;
+		if (pid != 0) h->rows[i].parent_idx = hot_find_id(h, pid);
+	}
+	for (int i = 0; i < n; i++) {
+		int p = h->rows[i].parent_idx, dep = 0;
+		bool avis = true;
+		while (p >= 0 && dep < 16) {
+			if (!(h->rows[p].flags & HOT_VISIBLE)) avis = false;
+			dep++;
+			p = h->rows[p].parent_idx;
+		}
+		h->rows[i].depth = (uint8_t)dep;
+		if (avis) h->rows[i].flags |= HOT_ANC_VIS;
+	}
+	h->nlayers = n;
+	h->nselected_flag = nsel;
+	h->has_groups = has_groups;
+	h->rev = d->struct_rev;
+	plat_xchg(&md->hot_lock, 0);
+	return h;
+}
+
+int doc_layer_depth(const Document *d, int idx) {
+	if (!d || idx < 0 || idx >= d->nlayers) return 0;
+	const DocHotTable *h = doc_hot_ensure(d);
+	if (h) return (int)h->rows[idx].depth;
+	int depth = 0;
+	uint64_t pid = d->layers[idx]->parent_id;
+	while (pid != 0 && depth < 16) {
+		int p = doc_find_layer_by_id(d, pid);
+		if (p < 0) break;
+		depth++; pid = d->layers[p]->parent_id;
+	}
+	return depth;
+}
+
+bool doc_is_descendant(const Document *d, int idx, uint64_t group_id) {
+	if (!d || idx < 0 || idx >= d->nlayers || group_id == 0) return false;
+	const DocHotTable *h = doc_hot_ensure(d);
+	if (h) {
+		for (int hop = 0, p = h->rows[idx].parent_idx; hop < 16 && p >= 0; hop++, p = h->rows[p].parent_idx)
+			if (h->rows[p].id == group_id) return true;
+		return false;
+	}
+	uint64_t pid = d->layers[idx]->parent_id;
+	for (int hop = 0; hop < 16 && pid != 0; hop++) {
+		if (pid == group_id) return true;
+		int p = doc_find_layer_by_id(d, pid);
+		if (p < 0) break;
+		pid = d->layers[p]->parent_id;
+	}
+	return false;
+}
+
+bool doc_layer_ancestors_visible(const Document *d, int idx) {
+	if (!d || idx < 0 || idx >= d->nlayers) return false;
+	const DocHotTable *h = doc_hot_ensure(d);
+	if (h) return (h->rows[idx].flags & HOT_ANC_VIS) != 0;
+	uint64_t pid = d->layers[idx]->parent_id;
+	for (int hop = 0; hop < 16 && pid != 0; hop++) {
+		int p = doc_find_layer_by_id(d, pid);
+		if (p < 0) break;
+		if (!d->layers[p]->visible) return false;
+		pid = d->layers[p]->parent_id;
+	}
+	return true;
+}
+
+bool doc_has_groups(const Document *d) {
+	if (!d) return false;
+	const DocHotTable *h = doc_hot_ensure(d);
+	if (h) return h->has_groups;
+	for (int i = 0; i < d->nlayers; i++)
+		if (d->layers[i]->kind == LAYER_GROUP || d->layers[i]->parent_id != 0) return true;
+	return false;
+}

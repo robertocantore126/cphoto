@@ -373,6 +373,36 @@ typedef struct {
 DocPreview *doc_preview_retain(DocPreview *p);
 void doc_preview_release(DocPreview *p);
 
+enum {
+	HOT_VISIBLE = 1u << 0, HOT_CLIPPED = 1u << 1, HOT_LOCKED = 1u << 2, HOT_HAS_MASK = 1u << 3,
+	HOT_HAS_FX = 1u << 4, HOT_SELECTED = 1u << 5, HOT_ANC_VIS = 1u << 6, HOT_BIF_DEF = 1u << 7
+};
+
+typedef struct {
+	uint64_t id;          /*  0 */
+	uint64_t gen;         /*  8 */
+	int32_t parent_idx;   /* 16: parent index in d->layers, or -1 */
+	int32_t ox, oy;       /* 20, 24 */
+	int32_t tile_count;   /* 28 */
+	float eff_opacity;    /* 32: opacity * fill_opacity */
+	uint16_t flags;       /* 36: HOT_* */
+	uint8_t kind;         /* 38: LayerKind */
+	uint8_t blend;        /* 39: BlendMode */
+	uint8_t depth;        /* 40: group nesting depth */
+	uint8_t knockout;     /* 41 */
+	uint8_t pad[2];       /* 42..43 */
+	int32_t pad2[5];      /* 44..63: 64 bytes total */
+} HotLayer;
+
+typedef struct DocHotTable {
+	HotLayer *rows;
+	int *id_ht;
+	uint32_t id_mask;
+	int nlayers, cap, nselected_flag;
+	bool has_groups;
+	uint64_t rev;
+} DocHotTable;
+
 typedef struct Document {
 	uint64_t id;
 	char name[260];
@@ -384,6 +414,8 @@ typedef struct Document {
 	const Layer **layers; /* bottom-to-top, refcounted CoW */
 	int nlayers, cap;
 	uint64_t struct_rev;  /* P0.5: bumped on insert, remove, move, and layer mutation */
+	DocHotTable *hot;     /* X1: lazy 64-byte SoA hot layer table rebuilt on struct_rev */
+	volatile long hot_lock;
 	int active;
 	/* The id of the active layer the Layer.selected flags were set with: when anything makes another
 	 * layer active, the flags no longer count and the selection is the active layer alone. */
@@ -490,5 +522,7 @@ bool doc_is_descendant(const Document *d, int idx, uint64_t group_id);
 bool doc_layer_ancestors_visible(const Document *d, int idx);
 bool doc_has_groups(const Document *d);
 bool layer_blend_if_is_default(const Layer *l);
+const DocHotTable *doc_hot_ensure(const Document *d); /* X1: O(1) cache-line layer table */
+void doc_hot_free(Document *d);
 
 #endif

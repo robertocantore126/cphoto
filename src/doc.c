@@ -360,6 +360,8 @@ void doc_clone_into(Document *d, const Document *s) {
 	*d = *s;
 	d->layers = NULL;
 	d->cap = 0;
+	d->hot = NULL;
+	d->hot_lock = 0;
 	doc_reserve(d, s->nlayers > 0 ? s->nlayers : 1);
 	for (int i = 0; i < s->nlayers; i++) d->layers[i] = layer_retain((Layer *)s->layers[i]);
 	surface_clone(&d->selection, &s->selection);
@@ -439,6 +441,7 @@ void doc_set_icc(Document *d, const uint8_t *data, size_t len, const char *name)
 
 void doc_free_fields(Document *d) {
 	if (!d) return;
+	doc_hot_free(d);
 	for (int i = 0; i < d->nlayers; i++) layer_release((Layer *)d->layers[i]);
 	xfree(d->layers);
 	surface_free(&d->selection);
@@ -720,49 +723,8 @@ int doc_find_layer_by_id(const Document *d, uint64_t id) {
 	return i >= 0 && i < d->nlayers && d->layers[i]->id == id ? i : -1;
 }
 
-int doc_layer_depth(const Document *d, int idx) {
-	if (!d || idx < 0 || idx >= d->nlayers) return 0;
-	int depth = 0;
-	uint64_t pid = d->layers[idx]->parent_id;
-	while (pid != 0 && depth < 16) {
-		int p = doc_find_layer_by_id(d, pid);
-		if (p < 0) break;
-		depth++;
-		pid = d->layers[p]->parent_id;
-	}
-	return depth;
-}
-
-bool doc_is_descendant(const Document *d, int idx, uint64_t group_id) {
-	if (!d || idx < 0 || idx >= d->nlayers || group_id == 0) return false;
-	uint64_t pid = d->layers[idx]->parent_id;
-	for (int hop = 0; hop < 16 && pid != 0; hop++) {
-		if (pid == group_id) return true;
-		int p = doc_find_layer_by_id(d, pid);
-		if (p < 0) break;
-		pid = d->layers[p]->parent_id;
-	}
-	return false;
-}
-
-bool doc_layer_ancestors_visible(const Document *d, int idx) {
-	if (!d || idx < 0 || idx >= d->nlayers) return false;
-	uint64_t pid = d->layers[idx]->parent_id;
-	for (int hop = 0; hop < 16 && pid != 0; hop++) {
-		int p = doc_find_layer_by_id(d, pid);
-		if (p < 0) break;
-		if (!d->layers[p]->visible) return false;
-		pid = d->layers[p]->parent_id;
-	}
-	return true;
-}
-
-bool doc_has_groups(const Document *d) {
-	if (!d) return false;
-	for (int i = 0; i < d->nlayers; i++)
-		if (d->layers[i]->kind == LAYER_GROUP || d->layers[i]->parent_id != 0) return true;
-	return false;
-}
+/* doc_layer_depth, doc_is_descendant, doc_layer_ancestors_visible, doc_has_groups
+ * live in doc_reclaim.c alongside the X1 hot layer table (doc_hot_ensure). */
 
 bool layer_blend_if_is_default(const Layer *l) {
 	if (!l) return true;

@@ -462,9 +462,9 @@ bool layer_is_selected(const Document *d, int i) {
 }
 
 int layer_selected_count(const Document *d) {
-	int n = 0;
-	for (int i = 0; d && i < d->nlayers; i++) n += layer_is_selected(d, i);
-	return n;
+	if (!d || d->nlayers <= 0) return 0; else if (!multi_live(d)) return 1;
+	const DocHotTable *h = doc_hot_ensure(d); if (h) return h->nselected_flag;
+	int n = 0; for (int i = 0; i < d->nlayers; i++) n += layer_is_selected(d, i); return n;
 }
 
 /* Make the flags say what is selected now (the active layer alone if they had lapsed). */
