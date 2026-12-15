@@ -404,10 +404,23 @@ void doc_set_global_light(Session *s, float angle, float altitude, bool commit) 
 /* ---- T5.2: Background ancestor group FX rebuild after Move (CPHOTO_MOVE_SYNC_GROUP_FX) ---- */
 typedef struct {
 	Document snap;
-	uint64_t doc_id, group_ids[32];
-	int ngroups;
+	uint64_t doc_id, group_ids[32], fps[32];
+	int ngroups, hist_pos;
+	uint64_t hist_id;
 	volatile long done;
 } GroupFxBgJob;
+
+static uint64_t gfx_desc_fp(const Document *d, uint64_t gid) {
+	uint64_t h = 0xCBF29CE484222325ULL;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (l->id == gid || !doc_is_descendant(d, i, gid)) continue;
+		h = (h ^ l->id) * 0x100000001b3ULL;
+		h = (h ^ (uint64_t)l->gen * 0x9E3779B97F4A7C15ULL) * 0x100000001b3ULL;
+		h = (h ^ l->pixels.ver * 0xBF58476D1CE4E5B9ULL) * 0x100000001b3ULL;
+	}
+	return h | 1ULL;
+}
 
 static GroupFxBgJob *g_gfx_bg;
 
@@ -426,10 +439,15 @@ void engine_group_fx_bg_poll(Session *s) {
 	GroupFxBgJob *j = g_gfx_bg;
 	g_gfx_bg = NULL;
 	if (s && s->doc && s->doc->id == j->doc_id) {
+		bool hist_same = s->hist_pos == j->hist_pos && j->hist_pos >= 0 && j->hist_pos < s->nhist && s->hist[j->hist_pos].id == j->hist_id;
 		for (int k = 0; k < j->ngroups; k++) {
 			int si = doc_find_layer_by_id(&j->snap, j->group_ids[k]);
 			int di = doc_find_layer_by_id(s->doc, j->group_ids[k]);
 			if (si < 0 || di < 0) continue;
+			if (gfx_desc_fp(s->doc, j->group_ids[k]) != j->fps[k]) { /* out of date: drop it */
+				doc_layer_mut(s->doc, di)->fx_dirty = true;
+				continue;
+			}
 			Layer *dst = doc_layer_mut(s->doc, di);
 			const Layer *src = j->snap.layers[si];
 			Rect old_b = layer_fx_bounds(dst);
@@ -438,6 +456,17 @@ void engine_group_fx_bg_poll(Session *s) {
 			if (dst->fx_stack) plat_inc(&dst->fx_stack->refs);
 			dst->fx_dirty = false;
 			session_invalidate(s, rect_isect(rect_union(old_b, layer_fx_bounds(dst)), doc_bounds(s->doc)));
+			if (hist_same) { /* keep the history state it was made for in step with undo/redo */
+				Document *h = &s->hist[j->hist_pos].doc;
+				int hi = doc_find_layer_by_id(h, j->group_ids[k]);
+				if (hi >= 0) {
+					Layer *hl = doc_layer_mut(h, hi);
+					fx_stack_release(hl->fx_stack);
+					hl->fx_stack = src->fx_stack;
+					if (hl->fx_stack) plat_inc(&hl->fx_stack->refs);
+					hl->fx_dirty = false;
+				}
+			}
 		}
 	}
 	doc_free_fields_later(&j->snap);
@@ -470,6 +499,9 @@ void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid) {
 	doc_clone_into(&j->snap, s->doc);
 	j->doc_id = s->doc->id;
 	memcpy(j->group_ids, gids, (size_t)ng * sizeof(uint64_t));
+	for (int k = 0; k < ng; k++) j->fps[k] = gfx_desc_fp(s->doc, gids[k]);
+	j->hist_pos = s->hist_pos;
+	j->hist_id = (s->hist_pos >= 0 && s->hist_pos < s->nhist) ? s->hist[s->hist_pos].id : 0;
 	j->ngroups = ng;
 	g_gfx_bg = j;
 	JobDesc desc = { JOB_PRIO_COMMIT, 1, gfx_bg_worker, NULL, j, 0, NULL };

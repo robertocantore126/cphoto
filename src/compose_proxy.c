@@ -5,9 +5,7 @@
 #include "trace/trace.h"
 #include <math.h>
 #include <string.h>
-
 #define HIST_SWAP_MAX_PIXELS (32ULL << 20)
-
 void cache_hist_free(CompCache *c) {
 	if (!c) return;
 	for (int i = 0; i < 2; i++) {
@@ -17,7 +15,6 @@ void cache_hist_free(CompCache *c) {
 	c->hist_cur_id = 0;
 	c->hist_next = 0;
 }
-
 static uint64_t hist_doc_fp(const Document *d) {
 	uint64_t h = 0xcbf29ce484222325ULL ^ d->id ^ ((uint64_t)d->w << 16) ^ ((uint64_t)d->h << 32) ^
 		((uint64_t)d->nlayers << 48) ^ ((uint64_t)d->mode << 4) ^ (uint64_t)d->depth;
@@ -158,7 +155,11 @@ static uint64_t g_view_synced_gen;
 static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
                              const uint32_t *batch, int nb, int step, uint8_t flag) {
 	if (nb <= 0) return true;
-	if (!compose_gpu_sync_view(cg, c, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) return false;
+	uint64_t st0 = plat_ticks();
+	bool ok = compose_gpu_sync_view(cg, c, d, batch, nb, step);
+	uint64_t sf = plat_tick_freq();
+	if (sf) compose_gpu_note_sync_ms((double)(plat_ticks() - st0) * 1000.0 / (double)sf / (double)nb);
+	if (!ok || compose_gpu_route(cg) == GPU_ROUTE_CPU) return false;
 	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; ever_step[batch[k]] = (uint8_t)step | flag; }
 	return true;
 }
