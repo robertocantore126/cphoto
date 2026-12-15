@@ -88,6 +88,7 @@ bool spill_configure(const wchar_t *dir, int64_t budget);
 void spill_set_budget(int64_t budget);  /* 0 turns eviction off; spilled tiles still come back */
 void spill_stats(SpillStats *out);
 void spill_reset_peak(void);
+void spill_pool_drain(void); /* frees the recycled tile buffers (a closed document returns its RAM) */
 /* Evict down to target bytes now, on this thread (tests, and before a big allocation). */
 void spill_evict_to(int64_t target);
 void spill_frame_begin(void); /* L7: advance frame epoch so clock evictor holds current-frame tiles */

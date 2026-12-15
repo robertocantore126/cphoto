@@ -217,8 +217,9 @@ static int64_t tier_held(void) {
 	return p < 0 ? 0 : (p < cap ? p : cap);
 }
 /* tile bytes in RAM, raw and packed (the tier moved packed out of g_resident only for the evictor's raw budget) */
-static int64_t ram_resident(void) { return g_resident + (cphoto_env_opt_in("CPHOTO_RAM_TIER") ? g_packed : 0); }
-static int64_t budgeted_resident(void) { return g_resident; } /* with the tier on, raw bytes only; off, packed bytes are in g_resident as before */
+static volatile int64_t g_pooled; /* freed tile buffers kept for reuse (tile_buf_free): RAM the budget must see */
+static int64_t ram_resident(void) { return g_resident + g_pooled + (cphoto_env_opt_in("CPHOTO_RAM_TIER") ? g_packed : 0); }
+static int64_t budgeted_resident(void) { return g_resident + g_pooled; } /* with the tier on, raw bytes only; off, packed bytes are in g_resident as before */
 static void packed_add(int64_t n) { plat_add64(&g_packed, n); if (!cphoto_env_opt_in("CPHOTO_RAM_TIER")) { if (n > 0) resident_add(n); else plat_add64(&g_resident, n); } }
 static int64_t raw_budget(int64_t b) {
 	if (!cphoto_env_opt_in("CPHOTO_RAM_TIER")) return b;
@@ -245,7 +246,8 @@ static volatile int64_t g_tile_seq = 1;
 
 /* Bounded recycle pool for 64/128/256 KB tile buffers: avoids Windows VirtualAlloc/VirtualFree
  * kernel page faults on high-churn transforms; drained automatically under spill pressure. */
-#define TPOOL_MAX 256
+#define TPOOL_MAX 256 /* per size class, and TPOOL_BYTES in all */
+#define TPOOL_BYTES (64LL << 20)
 static uint8_t *g_tpool[3][TPOOL_MAX];
 static int g_tpool_n[3];
 static PlatRw g_tpool_lock;
@@ -254,7 +256,7 @@ static uint8_t *tile_buf_alloc(size_t len) {
 	int c = tpool_cls(len);
 	if (c >= 0 && g_tpool_n[c] > 0) {
 		plat_rw_exclusive(&g_tpool_lock);
-		uint8_t *p = g_tpool_n[c] > 0 ? g_tpool[c][--g_tpool_n[c]] : NULL;
+		uint8_t *p = g_tpool_n[c] > 0 ? g_tpool[c][--g_tpool_n[c]] : NULL; if (p) plat_add64(&g_pooled, -(int64_t)len);
 		plat_rw_exclusive_done(&g_tpool_lock);
 		if (p) return p;
 	}
@@ -262,18 +264,19 @@ static uint8_t *tile_buf_alloc(size_t len) {
 }
 static void tile_buf_free(uint8_t *p, size_t len) {
 	int c = tpool_cls(len);
-	if (c >= 0 && g_tpool_n[c] < TPOOL_MAX && (!g_active || budgeted_resident() < raw_budget(g_active))) {
+	if (c >= 0 && g_tpool_n[c] < TPOOL_MAX && g_pooled + (int64_t)len <= TPOOL_BYTES && (!g_active || budgeted_resident() < raw_budget(g_active))) {
 		plat_rw_exclusive(&g_tpool_lock);
-		if (g_tpool_n[c] < TPOOL_MAX) { g_tpool[c][g_tpool_n[c]++] = p; plat_rw_exclusive_done(&g_tpool_lock); return; }
+		if (g_tpool_n[c] < TPOOL_MAX && g_pooled + (int64_t)len <= TPOOL_BYTES) { g_tpool[c][g_tpool_n[c]++] = p; plat_add64(&g_pooled, (int64_t)len); plat_rw_exclusive_done(&g_tpool_lock); return; }
 		plat_rw_exclusive_done(&g_tpool_lock);
 	}
 	pc_free(p);
 }
-static void tile_pool_drain(void) {
+void spill_pool_drain(void) {
 	if (!g_tpool_n[0] && !g_tpool_n[1] && !g_tpool_n[2]) return;
 	uint8_t *tmp[3][TPOOL_MAX]; int n[3];
 	plat_rw_exclusive(&g_tpool_lock);
 	for (int c = 0; c < 3; c++) { n[c] = g_tpool_n[c]; if (n[c] > 0) memcpy(tmp[c], g_tpool[c], (size_t)n[c] * sizeof(uint8_t *)); g_tpool_n[c] = 0; }
+	plat_add64(&g_pooled, -((int64_t)n[0] * 65536 + (int64_t)n[1] * 131072 + (int64_t)n[2] * 262144));
 	plat_rw_exclusive_done(&g_tpool_lock);
 	for (int c = 0; c < 3; c++) for (int i = 0; i < n[c]; i++) pc_free(tmp[c][i]);
 }
@@ -602,7 +605,7 @@ done:
 /* One bounded clock pass: evicts external caches (display tiles) first by rebuild cost,
  * then unreferenced resident tiles until resident <= target. */
 static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
-	tile_pool_drain();
+	spill_pool_drain();
 	int64_t freed = 0, scanned = 0; bool full = (mode == 2), inc = (mode == 0) && !cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP");
 	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * 4ULL) / 1000ULL : 0;
 	if (budgeted_resident() > target) {

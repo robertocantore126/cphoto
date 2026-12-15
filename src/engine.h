@@ -293,6 +293,8 @@ typedef enum { TF_FREE, TF_SCALE, TF_ROTATE, TF_SKEW, TF_DISTORT, TF_PERSPECTIVE
 
 bool engine_transform_can_start(const Session *s, char *err, size_t err_cap);
 void engine_warp_mask_preserve(Surface *sf, const Homography *h, InterpMode interp);
+/* engine_mask_warp.c: a G8 mask (layer offset ox, oy) through h for a preview, nearest, into out (computed within clip) */
+void engine_warp_mask_fast(const Surface *src, const Homography *h, int ox, int oy, Rect clip, Surface *out);
 Rect engine_transform_bounds(const Document *d, const Layer *l);
 void engine_transform_split_selected(const Surface *src, const Surface *sel, Surface *lifted, Surface *rest);
 bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label);

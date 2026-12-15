@@ -70,7 +70,7 @@ static void row_rgba32f_from_f32(uint8_t *dst, const float *in, int count) {
 
 static void row_gray8_from_f32(uint8_t *dst, const float *in, int count) {
 	for (int x = 0; x < count; x++, in += 4) {
-		float lum = fclamp(0.2126f * in[0] + 0.7152f * in[1] + 0.0722f * in[2], 0.0f, 1.0f);
+		float lum = fclamp(0.299f * in[0] + 0.587f * in[1] + 0.114f * in[2], 0.0f, 1.0f); /* Rec.601, as pf_from_rgba */
 		dst[x] = (uint8_t)(lum * 255.0f + 0.5f);
 	}
 }

@@ -86,6 +86,46 @@ int main(void) {
 	}
 	session_close_document(&s);
 
+	/* 3b. ROI rebuild = full rebuild, pixel for pixel, with two chained filters (the second reads
+	 * the first's halo) after an edit of the source. 1280x1280 = 25 tiles per stage. */
+	{
+		const int W2 = 1280, H2 = 1280;
+		Session s2; session_init(&s2, sv);
+		session_set_document(&s2, doc_new(W2, H2, MODE_RGB, SAMPLE_U8, bg, "SmartROI2"), "New");
+		float *pat = malloc((size_t)W2 * H2 * 4 * sizeof(float));
+		for (int y = 0; y < H2; y++) for (int x = 0; x < W2; x++) {
+			float *q = pat + ((size_t)y * W2 + x) * 4;
+			q[0] = (float)((x * 7 + y * 3) & 255) / 255.0f; q[1] = (float)(((x / 9) ^ (y / 5)) & 255) / 255.0f;
+			q[2] = (float)((x * y / 61) & 255) / 255.0f; q[3] = 1.0f;
+		}
+		surface_write_rgba_region(&doc_layer_mut(s2.doc, 0)->pixels, rect_make(0, 0, W2, H2), pat);
+		layer_convert_to_smart(&s2, 0);
+		FilterExParams f1; filter_ex_defaults(FILTER_GAUSSIAN_BLUR, &f1); f1.base.radius = 6.0f;
+		FilterExParams f2; filter_ex_defaults(FILTER_BOX_BLUR, &f2); f2.base.radius = 5.0f;
+		layer_smart_add_filter(&s2, 0, (int)FILTER_GAUSSIAN_BLUR, "Gaussian Blur", &f1, sizeof f1);
+		layer_smart_add_filter(&s2, 0, (int)FILTER_BOX_BLUR, "Box Blur", &f2, sizeof f2);
+		Layer *l2 = doc_layer_mut(s2.doc, 0);
+		Rect dirty = rect_make(500, 500, 540, 540); /* straddles the tile 1/2 edge on both axes */
+		float blk[40 * 40 * 4];
+		for (int i = 0; i < 40 * 40; i++) { blk[i * 4] = 1; blk[i * 4 + 1] = 0; blk[i * 4 + 2] = 0; blk[i * 4 + 3] = 1; }
+		surface_write_rgba_region(&layer_smart_mut(l2)->source, dirty, blk);
+		smart_tile_cache_clear();
+		if (!smart_rebuild_layer_roi(s2.doc, l2, dirty)) { fprintf(stderr, "FAIL: ROI rebuild (2 filters) returned false\n"); return 1; }
+		int64_t h2 = 0, m2 = 0, e2 = 0, f2b = 0;
+		smart_tile_cache_stats(&h2, &m2, &e2, &f2b);
+		float *roi_px = malloc((size_t)W2 * H2 * 4 * sizeof(float)), *full_px = malloc((size_t)W2 * H2 * 4 * sizeof(float));
+		surface_read_rgba_region(&l2->pixels, rect_make(0, 0, W2, H2), roi_px);
+		smart_tile_cache_clear();
+		smart_rebuild_layer_force(s2.doc, l2);
+		surface_read_rgba_region(&l2->pixels, rect_make(0, 0, W2, H2), full_px);
+		size_t bad = 0;
+		for (size_t i = 0; i < (size_t)W2 * H2 * 4; i++) if (fabsf(roi_px[i] - full_px[i]) > 0.5f / 255.0f) bad++;
+		if (bad) { fprintf(stderr, "FAIL: ROI rebuild differs from the full rebuild in %zu samples\n", bad); return 1; }
+		if (m2 <= 0 || m2 >= 50) { fprintf(stderr, "FAIL: ROI rebuild computed %lld tiles (full = 50)\n", (long long)m2); return 1; }
+		free(pat); free(roi_px); free(full_px);
+		session_close_document(&s2);
+	}
+
 	/* 4. Tracer provenance JSON + LLM bottleneck digest (.summary.txt) */
 	trace_set_enabled(true);
 	PC_ZONE_BEGIN("round5.sample_zone", CAT_CPU);

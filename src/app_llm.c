@@ -203,6 +203,13 @@ static const char *gui_busy(void *ctx) {
 	return NULL;
 }
 
+static bool gui_free_transform(void *ctx, double scale, double angle_deg, double dx, double dy, bool commit, char *err, size_t err_cap) {
+	GuiHostCtx *g = ctx;
+	if (!g || !g->app || !g->app->s.doc) { snprintf(err, err_cap, "no document"); return false; }
+	if (g->app->dialog != 0) { snprintf(err, err_cap, "cphoto has a dialog open"); return false; }
+	return app_transform_scripted(g->app, scale, angle_deg, dx, dy, commit, err, err_cap);
+}
+
 static void gui_after_dispatch(void *ctx) {
 	GuiHostCtx *g = ctx;
 	if (!g || !g->app) return;
@@ -242,7 +249,7 @@ void app_llm_handle_msg(App *a, HWND hwnd) {
 	if (!req) return;
 
 	GuiHostCtx hctx = { a, hwnd, a->s.doc ? a->s.doc->id : 0 };
-	LlmHost host = { gui_ui_screenshot, gui_after_dispatch, gui_busy, &hctx };
+	LlmHost host = { gui_ui_screenshot, gui_after_dispatch, gui_busy, &hctx, gui_free_transform };
 	bool has_reply = false;
 	char *resp = llm_mcp_handle_request(&a->s, &host, req, len, &has_reply);
 	xfree(req);

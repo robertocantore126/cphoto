@@ -519,6 +519,20 @@ static void tool_ui_screenshot(const LlmHost *host, const JsonVal *args, LlmResu
 	out->json = b.data;
 }
 
+static void tool_ui_free_transform(const LlmHost *host, const JsonVal *args, LlmResult *out) {
+	if (!host || !host->free_transform) { res_fail(out, "ui_free_transform requires an attached GUI (--mcp --attach)"); return; }
+	const JsonVal *v;
+	double scale = (v = json_get(args, "scale")) ? json_num(v, 1.0) : 1.0, angle = (v = json_get(args, "angle")) ? json_num(v, 0.0) : 0.0;
+	double dx = (v = json_get(args, "dx")) ? json_num(v, 0.0) : 0.0, dy = (v = json_get(args, "dy")) ? json_num(v, 0.0) : 0.0;
+	bool commit = (v = json_get(args, "commit")) ? json_bool(v, true) : true;
+	char err[256] = "";
+	if (!host->free_transform(host->ctx, scale, angle, dx, dy, commit, err, sizeof err)) { res_fail(out, err[0] ? err : "the transform did not start"); return; }
+	JsonBuf b; jbuf_init(&b);
+	jbuf_cstr(&b, "{\"committed\":"); jbuf_bool(&b, commit);
+	jbuf_cstr(&b, "}");
+	res_ok_buf(out, &b);
+}
+
 /* ---- single dispatcher ---- */
 
 /* json (an object's text) with "notice": text added before its closing brace */
@@ -562,6 +576,7 @@ static void run_tool(Session *s, const LlmHost *host, const char *tool_name, con
 	else if (strcmp(tool_name, "history_get") == 0) tool_history_get(s, out);
 	else if (strcmp(tool_name, "render") == 0) llm_tool_render(s, args, out);
 	else if (strcmp(tool_name, "ui_screenshot") == 0) tool_ui_screenshot(host, args, out);
+	else if (strcmp(tool_name, "ui_free_transform") == 0) tool_ui_free_transform(host, args, out);
 	else res_fail(out, "unknown tool");
 }
 
@@ -573,7 +588,9 @@ void llm_dispatch_tool(Session *s, const LlmHost *host, const char *tool_name,
 	const JsonVal *args, LlmResult *out) {
 	memset(out, 0, sizeof *out);
 	if (!s || !tool_name || !tool_name[0]) { res_fail(out, "invalid dispatch arguments"); return; }
-	const char *busy = host && host->busy ? host->busy(host->ctx) : NULL;
+	/* a screenshot only reads the window, and ui_free_transform drives the transform itself */
+	bool ui_tool = !strcmp(tool_name, "ui_screenshot") || !strcmp(tool_name, "ui_free_transform");
+	const char *busy = host && host->busy && !ui_tool ? host->busy(host->ctx) : NULL;
 	if (busy) { res_fail(out, busy); return; }
 	const char *schema = llm_tool_schema(tool_name);
 	if (!schema) { res_fail(out, "unknown tool"); return; }

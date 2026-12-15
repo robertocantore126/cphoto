@@ -11,13 +11,12 @@ static inline uint32_t hash_xy(int x, int y) {
 	h ^= h >> 15;
 	return h;
 }
-/* A pinned view of one tile for reading: NULL bytes = the default pixel. */
+/* Read view of a tile (NULL = default pixel). Regions peek: packed tiles decode, not promote (10240² warp 1.1 vs 1.7 s); pixels pin (0.13 vs 286 us). */
 typedef struct { Tile *t; const uint8_t *p; bool pinned; } Pin;
 static inline Pin pin_at(const Surface *s, int tx, int ty) {
-	Pin p = { surface_tile_get(s, tx, ty), NULL, false };
-	if (p.t) p.p = tile_peek_ro(p.t, &p.pinned);
-	return p;
+	Pin p = { surface_tile_get(s, tx, ty), NULL, false }; if (p.t) p.p = tile_peek_ro(p.t, &p.pinned); return p;
 }
+static inline Pin pin_px(const Surface *s, int tx, int ty) { Pin p = { surface_tile_get(s, tx, ty), NULL, true }; if (p.t) p.p = tile_pin(p.t); return p; }
 static inline void unpin(Pin p) { if (p.t && p.pinned) tile_unpin(p.t); }
 
 static volatile int64_t g_surface_ver = 1;
@@ -230,7 +229,7 @@ void surface_drop_tile(Surface *s, int tx, int ty) {
 
 void surface_read_pixel(const Surface *s, int x, int y, float *px) {
 	int n = pf_channels(s->fmt);
-	Pin t = pin_at(s, tile_of(x), tile_of(y));
+	Pin t = pin_px(s, tile_of(x), tile_of(y));
 	if (!t.p) { memcpy(px, s->def, n * sizeof(float)); return; }
 	size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (x & (TILE_SIZE - 1))) * n;
 	for (int c = 0; c < n; c++) px[c] = read_sample(t.p, s->fmt.sample, base + c);
@@ -253,7 +252,7 @@ void surface_read_rgba(const Surface *s, int x, int y, float rgba[4]) {
 }
 
 float surface_sample0(const Surface *s, int x, int y) {
-	Pin t = pin_at(s, tile_of(x), tile_of(y));
+	Pin t = pin_px(s, tile_of(x), tile_of(y));
 	if (!t.p) return s->def[0];
 	int n = pf_channels(s->fmt);
 	size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (x & (TILE_SIZE - 1))) * n;

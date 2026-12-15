@@ -29,6 +29,7 @@ const StCase ST_CASES[] = {
 	TOOL("history_get", FX_RASTER, "{}", EX_OK, "reads"),
 	TOOL("render", FX_RASTER, "{\"max_dim\":32,\"region\":{\"x\":0,\"y\":0,\"w\":32,\"h\":32}}", EX_OK, "reads"),
 	TOOL("ui_screenshot", FX_RASTER, "{\"max_dim\":256}", EX_FAIL, "the headless gate has no window"),
+	TOOL("ui_free_transform", FX_RASTER, "{\"scale\":0.5}", EX_FAIL, "the headless gate has no window"),
 
 	/* ---- image ---- */
 	OP("image.imageSize", FX_RASTER, "{\"width\":40,\"height\":30,\"method\":\"bilinear\"}", EX_PIXELS, NULL),

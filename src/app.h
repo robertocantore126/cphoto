@@ -417,6 +417,7 @@ bool app_transform_dragging(const App *a);
 bool app_transform_start(App *a, TransformMode mode);
 void app_transform_cancel(App *a);
 void app_transform_commit(App *a);
+bool app_transform_scripted(App *a, double scale, double angle_deg, double dx, double dy, bool commit, char *err, size_t err_cap);
 void app_transform_poll(App *a);
 bool app_transform_busy(const App *a);
 void app_transform_wait(App *a);
@@ -449,6 +450,13 @@ LPCWSTR app_puppet_cursor(App *a);
 /* app_tf_preview.c: an open transform's layers shown as the document composes them */
 bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame);
 void tf_preview_update(App *a, const double rect[4], const double quad[4][2]);
+/* app_tf_premask.c: the preview of layers whose commit moves only their mask (fill, adjustment, group) */
+int tfm_begin(Document *d, const int *idx, int n, int *keep);
+void tfm_update(Session *s, const Homography *h);
+void tfm_end(Session *s);
+void tfm_swap_saved(Document *d);
+int tfm_indices(int *out);
+void tfm_range(int *lo, int *hi);
 void tf_preview_swap_saved(App *a, bool to_saved);
 void tf_preview_end(App *a);
 bool tf_preview_to_cpu(App *a);

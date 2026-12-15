@@ -157,6 +157,8 @@ void session_close_document(Session *s) {
 	if (s->doc) {
 		doc_free(s->doc);
 		cache_free(&s->cache);
+		smart_tile_cache_clear(); /* its stage tiles belong to the closed document's Smart Objects */
+		spill_pool_drain();       /* and the recycled tile buffers go back to the system */
 	}
 	s->doc = NULL;
 	s->modified = false;
@@ -244,15 +246,37 @@ bool session_save_path(Session *s, const wchar_t *path) {
 	return true;
 }
 
-static int64_t history_state_bytes(const Document *d) {
-	if (!d) return 0;
-	int64_t b = (int64_t)sizeof(Document) + (int64_t)d->nlayers * (int64_t)sizeof(Layer);
-	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *l = d->layers[i];
-		long refs = l->refs > 0 ? l->refs : 1;
-		int64_t lb = (int64_t)l->pixels.count * (int64_t)surface_tile_bytes(&l->pixels);
-		if (l->has_mask) lb += (int64_t)l->mask.count * (int64_t)surface_tile_bytes(&l->mask);
-		b += lb / refs;
+/* Bytes a history state holds that the state after it does not share: what dropping it frees.
+ * Layers and tiles are copy-on-write, so an unchanged layer is the same Layer* and an untouched
+ * tile the same Tile*; only the tiles a later edit replaced count (a stroke costs its few tiles,
+ * not the whole layer). */
+static int64_t surface_delta_bytes(const Surface *a, const Surface *b) {
+	int64_t n = 0, tb = (int64_t)surface_tile_bytes(a);
+	for (int k = 0; k < a->cap; k++) {
+		Tile *t = a->slots[k].t;
+		if (t && (!b || surface_tile_get(b, a->slots[k].x, a->slots[k].y) != t)) n += tb;
+	}
+	return n;
+}
+
+static const Layer *history_find_layer(const Document *d, int hint, uint64_t id) {
+	for (int k = 0; k < 3; k++) { /* same index, or shifted by one insert/delete */
+		int j = hint + (k == 0 ? 0 : k == 1 ? 1 : -1);
+		if (j >= 0 && j < d->nlayers && d->layers[j]->id == id) return d->layers[j];
+	}
+	for (int i = 0; i < d->nlayers; i++) if (d->layers[i]->id == id) return d->layers[i];
+	return NULL;
+}
+
+static int64_t history_delta_bytes(const Document *older, const Document *newer) {
+	if (!older) return 0;
+	int64_t b = 0;
+	for (int i = 0; i < older->nlayers; i++) {
+		const Layer *l = older->layers[i];
+		const Layer *m = newer ? history_find_layer(newer, i, l->id) : NULL;
+		if (m == l) continue;
+		b += surface_delta_bytes(&l->pixels, m ? &m->pixels : NULL);
+		if (l->has_mask) b += surface_delta_bytes(&l->mask, (m && m->has_mask) ? &m->mask : NULL);
 	}
 	return b;
 }
@@ -282,25 +306,23 @@ static void history_push_impl(Session *s, const char *label) {
 	s->nhist = s->hist_pos + 1;
 	if (s->saved_pos > s->hist_pos) s->saved_pos = -1; /* that edit threw the saved state away */
 	if (s->nhist == HISTORY_STATES) history_drop_oldest(s, false);
-	/* Dedicated history budget + global spill-pressure guard (always keep >= HIST_MIN_LEVELS).
-	 * Drop expired states asynchronously on the reclaim thread so history.push never stalls UI. */
-	SpillStats ss;
-	spill_stats(&ss);
-	int64_t hist_budget = ss.budget > 0 ? (ss.budget / 2) : (512LL << 20);
-	if (hist_budget > (512LL << 20)) hist_budget = 512LL << 20;
-	int64_t pressure = ss.resident + ss.scratch_used;
-	while ((s->nhist > HIST_MIN_LEVELS && history_total_bytes(s) > hist_budget) ||
-		(s->nhist > 2 && ss.budget > 0 && pressure > ss.budget * 2)) {
-		int64_t dropped = s->hist[0].bytes;
-		history_drop_oldest(s, false);
-		pressure -= dropped > 0 ? dropped : (64LL << 20);
-	}
 	doc_clone_into(&s->hist[s->nhist].doc, s->doc);
 	s->hist[s->nhist].id = next_id();
-	s->hist[s->nhist].bytes = history_state_bytes(&s->hist[s->nhist].doc);
+	s->hist[s->nhist].bytes = 0; /* shares everything with the document until the next edit */
+	if (s->nhist > 0) s->hist[s->nhist - 1].bytes = history_delta_bytes(&s->hist[s->nhist - 1].doc, &s->hist[s->nhist].doc);
 	snprintf(s->hist[s->nhist].label, sizeof s->hist[s->nhist].label, "%s", label);
-	s->hist_pos = s->nhist;
 	s->nhist++;
+	/* History budget on the bytes only history holds, plus the global spill-pressure guard; always
+	 * keep HIST_MIN_LEVELS. Expired states are freed on the reclaim thread. */
+	SpillStats ss;
+	spill_stats(&ss);
+	int64_t hist_budget = ss.budget > 0 ? (ss.budget / 2 > (512LL << 20) ? ss.budget / 2 : (512LL << 20)) : (2LL << 30);
+	int64_t pressure = ss.resident + ss.scratch_used;
+	while (s->nhist > HIST_MIN_LEVELS + 1 && (history_total_bytes(s) > hist_budget || (ss.budget > 0 && pressure > ss.budget * 2))) {
+		pressure -= s->hist[0].bytes;
+		history_drop_oldest(s, false);
+	}
+	s->hist_pos = s->nhist - 1;
 	s->cache.hist_cur_id = s->hist[s->hist_pos].id;
 	s->active_snap = -1;
 	s->modified = true;
@@ -337,7 +359,8 @@ void history_amend(Session *s) {
 	doc_free_fields(&s->hist[s->hist_pos].doc);
 	doc_clone_into(&s->hist[s->hist_pos].doc, s->doc);
 	s->hist[s->hist_pos].id = next_id();
-	s->hist[s->hist_pos].bytes = history_state_bytes(&s->hist[s->hist_pos].doc);
+	s->hist[s->hist_pos].bytes = 0;
+	if (s->hist_pos > 0) s->hist[s->hist_pos - 1].bytes = history_delta_bytes(&s->hist[s->hist_pos - 1].doc, &s->hist[s->hist_pos].doc);
 	if (s->saved_pos == s->hist_pos) s->saved_pos = -1; /* the state changed under the file */
 	s->cache.hist_cur_id = s->hist[s->hist_pos].id;
 	s->edit_serial++;

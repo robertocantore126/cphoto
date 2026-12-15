@@ -247,19 +247,44 @@ void smart_rebuild_layer(const Document *d, Layer *l) {
 	smart_rebuild_layer_force(d, l);
 }
 
-/* GEGL-style forward ROI propagation: propagates dirty_roi (+halo per filter) through active
- * local filters, recomputing only tiles intersecting the affected region and preserving all
- * untouched tiles of l->pixels. Falls back to full rebuild if any active filter is global. */
+static Rect tile_align_rect(Rect r, Rect dom) {
+	if (rect_is_empty(r)) return r;
+	return rect_isect(rect_make(tile_of(r.x0) * TILE_SIZE, tile_of(r.y0) * TILE_SIZE, (tile_of(r.x1 - 1) + 1) * TILE_SIZE, (tile_of(r.y1 - 1) + 1) * TILE_SIZE), dom);
+}
+
+/* GEGL-style ROI rebuild (source changed inside dirty_roi). Forward: the output that changes grows by
+ * each halo; its tiles replace l->pixels'. Backward: stage k runs on every tile stage k+1 reads (need[k]
+ * = need[k+1] + halo, tile-aligned) from the source, so whole tiles equal the full rebuild's (and the
+ * stage cache stays valid). Global filters fall back to a full rebuild. */
 bool smart_rebuild_layer_roi(const Document *d, Layer *l, Rect dirty_roi) {
 	if (!d || !l || l->kind != LAYER_SMART || !l->smart) return false;
 	if (rect_is_empty(dirty_roi)) return true;
 	const SmartData *sd = l->smart;
-	int act[SMART_MAX_FILTERS], na = 0;
+	int act[SMART_MAX_FILTERS], na = 0, grow[SMART_MAX_FILTERS];
 	if (sd->filters_enabled) {
 		for (int i = 0; i < sd->n_filters; i++)
 			if (sd->filters[i].enabled && sd->filters[i].opacity > 0.0f) act[na++] = i;
 	}
 	if (na == 0) { smart_rebuild_layer_force(d, l); return true; }
+	for (int k = 0; k < na; k++) {
+		const SmartFilterEntry *fe = &sd->filters[act[k]];
+		if (fe->kind == FILTER_GALLERY) {
+			SmartGalleryBlob blob; memcpy(&blob, fe->params, sizeof blob);
+			GalleryStack gst; fg_smart_unpack(&blob, &gst);
+			if (fg_stack_is_global(&gst)) { smart_rebuild_layer_force(d, l); return true; }
+			grow[k] = fg_stack_reach(&gst);
+		} else {
+			FilterExParams p; memcpy(&p, fe->params, sizeof p); p.base.kind = (FilterKind)fe->kind;
+			if (filter_ex_needs_full(p.base.kind)) { smart_rebuild_layer_force(d, l); return true; }
+			grow[k] = filter_ex_halo(&p);
+		}
+	}
+	Rect dom = doc_bounds(d), out = rect_isect(dirty_roi, dom);
+	for (int k = 0; k < na; k++) out = rect_isect(rect_make(out.x0 - grow[k], out.y0 - grow[k], out.x1 + grow[k], out.y1 + grow[k]), dom);
+	out = tile_align_rect(out, dom);
+	if (rect_is_empty(out)) return true;
+	Rect need[SMART_MAX_FILTERS]; need[na - 1] = out;
+	for (int k = na - 2; k >= 0; k--) { Rect n = need[k + 1]; int g = grow[k + 1]; need[k] = tile_align_rect(rect_make(n.x0 - g, n.y0 - g, n.x1 + g, n.y1 + g), dom); }
 	uint64_t keys[SMART_MAX_FILTERS + 1];
 	keys[0] = smart_placed_key(d, sd);
 	for (int k = 0; k < na; k++) keys[k + 1] = smart_filter_key(keys[k], d, sd, &sd->filters[act[k]]);
@@ -269,31 +294,17 @@ bool smart_rebuild_layer_roi(const Document *d, Layer *l, Rect dirty_roi) {
 		surface_prune(&base);
 		smart_cache_put(keys[0], &base, false);
 	}
-	Rect dom = doc_bounds(d), roi = rect_isect(dirty_roi, dom);
 	bool clipped = false;
 	for (int k = 0; k < na; k++) {
-		const SmartFilterEntry *fe = &sd->filters[act[k]];
-		int grow = 0;
-		if (fe->kind == FILTER_GALLERY) {
-			SmartGalleryBlob blob; memcpy(&blob, fe->params, sizeof blob);
-			GalleryStack gst; fg_smart_unpack(&blob, &gst);
-			if (fg_stack_is_global(&gst)) { surface_free(&base); smart_rebuild_layer_force(d, l); return true; }
-			grow = fg_stack_reach(&gst);
-		} else {
-			FilterExParams p; memcpy(&p, fe->params, sizeof p); p.base.kind = (FilterKind)fe->kind;
-			if (filter_ex_needs_full(p.base.kind)) { surface_free(&base); smart_rebuild_layer_force(d, l); return true; }
-			grow = filter_ex_halo(&p);
-		}
-		roi = rect_isect(rect_make(roi.x0 - grow, roi.y0 - grow, roi.x1 + grow, roi.y1 + grow), dom);
-		if (!smart_apply_filter_tiled(d, sd, &base, fe, keys[k + 1], &roi, &clipped)) {
+		if (!smart_apply_filter_tiled(d, sd, &base, &sd->filters[act[k]], keys[k + 1], &need[k], &clipped)) {
 			surface_free(&base); smart_rebuild_layer_force(d, l); return true;
 		}
 	}
-	int tx0 = tile_of(roi.x0), ty0 = tile_of(roi.y0), tx1 = tile_of(roi.x1 - 1), ty1 = tile_of(roi.y1 - 1);
-	for (int ty = ty0; ty <= ty1; ty++)
-		for (int tx = tx0; tx <= tx1; tx++) {
+	for (int ty = tile_of(out.y0); ty <= tile_of(out.y1 - 1); ty++)
+		for (int tx = tile_of(out.x0); tx <= tile_of(out.x1 - 1); tx++) {
 			Tile *t = surface_tile_get(&base, tx, ty);
 			if (t) { tile_retain(t); surface_put_tile(&l->pixels, tx, ty, t); }
+			else surface_drop_tile(&l->pixels, tx, ty); /* the result there is now empty */
 		}
 	surface_free(&base);
 	l->smart_dirty = false;

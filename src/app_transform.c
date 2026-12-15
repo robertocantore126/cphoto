@@ -387,6 +387,21 @@ void app_transform_commit(App *a) {
 		engine_transform_chain_abort(&a->s); /* refused: a reopened chain must not keep the originals */
 }
 
+/* ui_free_transform (MCP): Ctrl+T, the box scaled and rotated about its centre and moved, Enter. */
+bool app_transform_scripted(App *a, double scale, double angle_deg, double dx, double dy, bool commit, char *err, size_t err_cap) {
+	if (!app_transform_active(a) && !app_transform_start(a, TF_FREE)) { snprintf(err, err_cap, "%s", a->s.status[0] ? a->s.status : "Free Transform did not start"); return false; }
+	double cx = (g_tf.rect[0] + g_tf.rect[2]) * 0.5, cy = (g_tf.rect[1] + g_tf.rect[3]) * 0.5, r = angle_deg * 3.14159265358979323846 / 180.0;
+	double c = cos(r) * scale, s = sin(r) * scale, rc[4][2] = { {g_tf.rect[0], g_tf.rect[1]}, {g_tf.rect[2], g_tf.rect[1]}, {g_tf.rect[2], g_tf.rect[3]}, {g_tf.rect[0], g_tf.rect[3]} };
+	for (int i = 0; i < 4; i++) {
+		double x = rc[i][0] - cx, y = rc[i][1] - cy;
+		g_tf.quad[i][0] = cx + c * x - s * y + dx;
+		g_tf.quad[i][1] = cy + s * x + c * y + dy;
+	}
+	tf_preview_update(a, g_tf.rect, g_tf.quad);
+	if (commit) app_transform_commit(a);
+	return true;
+}
+
 void app_transform_sync(App *a) {
 	if (!g_tf.active) return;
 	if (!a || !a->s.doc || g_tf.doc_id != a->s.doc->id || a->s.doc->active != g_tf.layer_idx) {

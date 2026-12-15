@@ -376,7 +376,10 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 	Session *s = &a->s;
 	Document *d = s->doc;
 	tf_preview_end(a);
-	g.l = xcalloc((size_t)n, sizeof(TfpLayer));
+	int *keep = xmalloc((size_t)imax(1, n) * sizeof(int)); /* fill/adjustment/group layers: only their masks move (app_tf_premask.c) */
+	n = tfm_begin(d, idx, n, keep);
+	idx = keep;
+	g.l = xcalloc((size_t)imax(1, n), sizeof(TfpLayer));
 	g.n = n;
 	g.frame = frame;
 	int lo = d->nlayers, hi = -1;
@@ -480,7 +483,9 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 	g.last_preview_level = a->gpu_canvas_active ? compose_gpu_view_step(1.0 / a->zoom) : s->cache.preview_level;
 	g.last = rect_isect(area, doc_bounds(d));
 	session_invalidate(s, g.last);
-	if (!a->gpu_canvas_active) cache_backdrop_begin_range(&s->cache, d, lo, hi);
+	tfm_range(&lo, &hi);
+	if (!a->gpu_canvas_active && hi >= lo) cache_backdrop_begin_range(&s->cache, d, lo, hi);
+	xfree(keep);
 }
 
 bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
@@ -494,8 +499,9 @@ bool tf_preview_to_cpu(App *a) {
 	if (!g.on || !g.gpu_mode) return false;
 	PC_ZONE_BEGIN("tf.to_cpu", CAT_UI);
 	int n = g.n;
-	int *idx = xmalloc((size_t)n * sizeof(int));
+	int *idx = xmalloc((size_t)(n + a->s.doc->nlayers) * sizeof(int));
 	for (int i = 0; i < n; i++) idx[i] = g.l[i].idx;
+	n += tfm_indices(idx + n);
 	bool built = g.built;
 	double rect[4], quad[4][2];
 	memcpy(rect, g.rect, sizeof rect);
@@ -630,7 +636,8 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		if (!a->gpu_canvas_active) {
 			int lo = d->nlayers, hi = -1;
 			for (int i = 0; i < g.n; i++) { lo = imin(lo, g.l[i].idx); hi = imax(hi, g.l[i].idx); }
-			cache_backdrop_begin_range(c, d, lo, hi);
+			tfm_range(&lo, &hi);
+			if (hi >= lo) cache_backdrop_begin_range(c, d, lo, hi);
 		}
 		g.last_preview_level = cur_lvl;
 	}
@@ -639,6 +646,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	g.built = true;
 	Homography h, inv;
 	if (!homography_rect_to_quad(rect, quad, &h) || !homography_inverse(&h, &inv)) { PC_ZONE_END(); return; }
+	tfm_update(s, &h);
 	double minx = 1e18, miny = 1e18, maxx = -1e18, maxy = -1e18;
 	for (int i = 0; i < 4; i++) {
 		minx = fmin(minx, quad[i][0]); maxx = fmax(maxx, quad[i][0]);
@@ -720,6 +728,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 }
 
 void tf_preview_end(App *a) {
+	if (a) tfm_end(&a->s); /* the mask-only layers get their own masks back */
 	if (!g.on) { xfree(g.l); g.l = NULL; g.n = 0; xfree(g.buf); g.buf = NULL; g.buf_cap = 0; return; }
 	Session *s = &a->s;
 	Document *d = s->doc;
@@ -766,6 +775,7 @@ void tf_preview_swap_saved(App *a, bool to_saved) {
 	if (!g.on || !a || !a->s.doc) return;
 	Document *d = a->s.doc;
 	(void)to_saved;
+	tfm_swap_saved(d);
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
 		if (t->idx < 0 || t->idx >= d->nlayers) continue;

@@ -88,6 +88,13 @@ static const McpToolDef MCP_TOOLS[] = {
 	{ "ui_screenshot", "Capture the live cphoto window as a PNG (needs --mcp --attach).",
 		"{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{"
 		"\"max_dim\":{\"type\":\"integer\",\"minimum\":64,\"maximum\":4096,\"default\":1280}}}" },
+	{ "ui_free_transform", "Free Transform (Ctrl+T) the active layer or group in the live window: scale and rotate the box about its centre, move it, and apply it like Enter unless commit is false (needs --mcp --attach).",
+		"{\"type\":\"object\",\"additionalProperties\":false,\"properties\":{"
+		"\"scale\":{\"type\":\"number\",\"minimum\":0.01,\"maximum\":100,\"default\":1},"
+		"\"angle\":{\"type\":\"number\",\"minimum\":-360,\"maximum\":360,\"default\":0,\"description\":\"degrees clockwise\"},"
+		"\"dx\":{\"type\":\"number\",\"minimum\":-100000,\"maximum\":100000,\"default\":0},"
+		"\"dy\":{\"type\":\"number\",\"minimum\":-100000,\"maximum\":100000,\"default\":0},"
+		"\"commit\":{\"type\":\"boolean\",\"default\":true}}}" },
 };
 
 /* the schemas with @BLEND@ / @COLOR@ expanded, built once */

@@ -25,6 +25,9 @@ typedef struct {
 	/* why the GUI cannot take a call now (a drag, an open dialog), or NULL when it can */
 	const char *(*busy)(void *ctx);
 	void *ctx;
+	/* Free Transform on the active layer/group: the box scaled and rotated about its centre, then
+	 * moved; commit = Enter. The real Ctrl+T path, for driving the GUI from tests. */
+	bool (*free_transform)(void *ctx, double scale, double angle_deg, double dx, double dy, bool commit, char *err, size_t err_cap);
 } LlmHost;
 
 void llm_result_free(LlmResult *r);
