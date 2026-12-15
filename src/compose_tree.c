@@ -137,10 +137,15 @@ static void evict_one(TreeCache *tc, TreeTile *t) {
 
 static TreeTile *tree_cache_pick_victim(TreeCache *tc, const TreeTile *exclude) {
 	TreeTile *best = NULL; size_t best_b = 1; uint64_t best_c = UINT64_MAX;
-	for (TreeTile *t = tc->lru_tail; t; t = t->lru_prev) {
-		if (t == exclude) continue;
-		size_t tb = tile_bytes(t); uint64_t c = (uint64_t)t->cost_us;
-		if (!best || c * best_b < best_c * tb) { best = t; best_c = c; best_b = tb; if (c == 0) break; }
+	bool protect_chunks = !cphoto_env_opt_in("CPHOTO_TREE_NO_CHUNK_FLOOR");
+	for (int pass = 0; pass < (protect_chunks ? 2 : 1); pass++) {
+		for (TreeTile *t = tc->lru_tail; t; t = t->lru_prev) {
+			if (t == exclude) continue;
+			if (protect_chunks && pass == 0 && t->kind == TREE_TILE_CHUNK) continue;
+			size_t tb = tile_bytes(t); uint64_t c = (uint64_t)t->cost_us;
+			if (!best || c * best_b < best_c * tb) { best = t; best_c = c; best_b = tb; if (c == 0) break; }
+		}
+		if (best) break;
 	}
 	return best;
 }
@@ -172,7 +177,8 @@ static int64_t tree_cache_spill_cb(int64_t need_bytes, void *ctx) {
 	for (;;) {
 		int n = 0;
 		plat_rw_exclusive(&tc->lock);
-		while (freed < need_bytes && (!bounded || n < 16) && (!bounded || tc->bytes > TREE_CACHE_FLOOR)) {
+		bool keep_floor = bounded || !cphoto_env_opt_in("CPHOTO_TREE_NO_CHUNK_FLOOR");
+		while (freed < need_bytes && (!bounded || n < 16) && (!keep_floor || tc->bytes > TREE_CACHE_FLOOR)) {
 			TreeTile *v = tree_cache_pick_victim(tc, NULL);
 			if (!v) break;
 			size_t tb = tile_bytes(v); evict_one(tc, v); freed += (int64_t)tb; n++;
