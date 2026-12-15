@@ -623,6 +623,7 @@ static void lasso_add(Session *s, double x, double y) {
 }
 
 static void sample_color(Session *s, double x, double y, bool to_bg) {
+	render_thread_wait_deadline(50.0);
 	float c[4];
 	op_sample(s->doc, doc_active(s->doc), (int)floor(x), (int)floor(y), s->sample_all || s->tool != TOOL_EYEDROPPER, c);
 	if (c[3] <= 0) return; /* transparent: Photoshop leaves the colour */
@@ -1052,6 +1053,7 @@ static void quick_select_finish(Session *s) {
 	Document *d = s->doc;
 	if (s->quick_npts > 0) {
 		SelOp qop = (s->drag_op == SEL_NEW && d->has_selection) ? SEL_ADD : s->drag_op;
+		render_thread_wait_deadline(50.0);
 		op_quick_select(d, doc_active(d), s->quick_pts, s->quick_npts, s->quick_size, s->quick_sample_all, qop);
 		sel_push_if_changed(s, "Quick Selection");
 	}
@@ -1236,6 +1238,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 		Rect r = marquee_rect(s);
 		bool had_sel = d->has_selection;
 		Rect res;
+		render_thread_wait_deadline(50.0);
 		if (rect_w(r) < 4 && rect_h(r) < 4)
 			res = op_object_select_point_cached(d, &s->cache, s->ai_sample_all, (int)floor(x), (int)floor(y), s->drag_op, s->sel_aa);
 		else

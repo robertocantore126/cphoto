@@ -372,6 +372,7 @@ bool render_thread_pending(void);
 void render_thread_requeue_ready(CompCache *c, const Document *d);
 bool render_thread_run_or_submit(const Document *d, const GpuCpuJob *jobs, int njobs,
                                  int from, int step, uint8_t **out_rgba_ptr, int *out_n);
+bool render_thread_wait_deadline(double timeout_ms);
 GpuPlanCache *gpu_plan_cache_create(void);
 void gpu_plan_cache_destroy(GpuPlanCache *pc);
 void gpu_plan_cache_clear(GpuPlanCache *pc);

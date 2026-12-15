@@ -127,3 +127,18 @@ bool render_thread_run_or_submit(const Document *d, const GpuCpuJob *jobs, int n
 	if (g_rt.handle.seq == 0 && plat_cas(&b->done, 0, 0) == 0) rt_worker(b, 0);
 	return false;
 }
+
+/* S3 later: Synchronous tools (eyedropper, Sample All Layers, Select Subject) wait with a deadline. */
+bool render_thread_wait_deadline(double timeout_ms) {
+	if (!cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return true;
+	rt_harvest();
+	if (!g_rt.inflight) return true;
+	uint64_t deadline = job_deadline_from_ms(timeout_ms);
+	while (g_rt.inflight) {
+		rt_harvest();
+		if (!g_rt.inflight) return true;
+		if (job_deadline_expired(deadline)) return false;
+		plat_sleep(1);
+	}
+	return true;
+}
