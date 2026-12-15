@@ -276,6 +276,7 @@ void plat_gpu_res_free_slot(PlatGpuRes *r, uint32_t buf, uint32_t slot);
 void plat_gpu_res_upload_begin(PlatGpuRes *r);
 void plat_gpu_res_upload_end(PlatGpuRes *r);
 void plat_gpu_res_upload_tile(PlatGpuRes *r, uint32_t buf, uint32_t slot, const uint8_t *rgba8_256x256);
+void plat_gpu_res_upload_subtile(PlatGpuRes *r, uint32_t buf, uint32_t slot, uint32_t byte_off, uint32_t bytes, const uint8_t *data);
 bool plat_gpu_res_alloc_gray_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_packed_slot);
 void plat_gpu_res_free_gray_slot(PlatGpuRes *r, uint32_t buf, uint32_t packed_slot);
 void plat_gpu_res_upload_gray_tile(PlatGpuRes *r, uint32_t buf, uint32_t packed_slot, const uint8_t *g8_256x256);

@@ -1,0 +1,248 @@
+/* Z1: Layer mip atlas packing into 256^2 GPU pool slots and per-level route budget.
+ * At step s > 1 (levels 1..3: 128^2, 64^2, 32^2), 4, 16 or 64 mip tiles pack into one
+ * 256^2 pool slot, reducing GPU uploads, VRAM and driver commit by 4x / 16x / 64x. */
+#define PC_MEM_TAG MEM_CACHE
+#include "compose.h"
+#include "plat.h"
+#include "raster.h"
+#include "spill.h"
+#include "trace/trace.h"
+#include <string.h>
+
+enum { MIP_HASH_CAP = 32768u };
+
+typedef struct {
+	uint32_t buf, slot;
+	uint64_t used_mask; /* bit per sub-slot: 4 (lvl 1), 16 (lvl 2), 64 (lvl 3) */
+	uint8_t level;
+} MipPage;
+
+typedef struct {
+	const Tile *t;
+	uint64_t seq, last_gen;
+	uint32_t page_idx;
+	uint8_t level, sub, used;
+} MipEntry;
+
+struct GpuMipCache {
+	MipPage *pages;
+	int npages, page_cap;
+	MipEntry *ht;
+	uint32_t count, tombs;
+	uint8_t scratch[128 * 128 * 4];
+};
+
+static inline uint32_t mip_hash(const Tile *t, uint8_t lvl) {
+	uint64_t x = (uint64_t)(uintptr_t)t ^ ((uint64_t)lvl * 0x9E3779B97F4A7C15ULL);
+	x ^= x >> 33; x *= 0xff51afd7ed558ccdULL; x ^= x >> 33;
+	return (uint32_t)x & (MIP_HASH_CAP - 1u);
+}
+
+static inline uint64_t mip_full_mask(uint8_t lvl) {
+	int nsub = 1 << (2 * lvl);
+	return nsub >= 64 ? ~0ULL : ((1ULL << nsub) - 1ULL);
+}
+
+GpuMipCache *gpu_mip_cache_create(void) {
+	GpuMipCache *mc = (GpuMipCache *)pc_calloc(1, sizeof *mc, MEM_CACHE);
+	mc->ht = (MipEntry *)pc_calloc(MIP_HASH_CAP, sizeof(MipEntry), MEM_CACHE);
+	return mc;
+}
+
+void gpu_mip_cache_clear(GpuMipCache *mc, PlatGpuRes *res) {
+	if (!mc) return;
+	if (res) {
+		for (int i = 0; i < mc->npages; i++)
+			if (mc->pages[i].used_mask) plat_gpu_res_free_slot(res, mc->pages[i].buf, mc->pages[i].slot);
+	}
+	mc->npages = 0; mc->count = 0; mc->tombs = 0;
+	if (mc->ht) memset(mc->ht, 0, MIP_HASH_CAP * sizeof(MipEntry));
+}
+
+void gpu_mip_cache_destroy(GpuMipCache *mc, PlatGpuRes *res) {
+	if (!mc) return;
+	gpu_mip_cache_clear(mc, res);
+	pc_free(mc->pages);
+	pc_free(mc->ht);
+	pc_free(mc);
+}
+
+static void mip_evict_old(GpuMipCache *mc, PlatGpuRes *res, uint64_t cur_gen) {
+	for (uint32_t i = 0; i < MIP_HASH_CAP; i++) {
+		MipEntry *e = &mc->ht[i];
+		if (e->used != 1 || cur_gen - e->last_gen <= 4ULL) continue;
+		MipPage *p = &mc->pages[e->page_idx];
+		p->used_mask &= ~(1ULL << e->sub);
+		if (p->used_mask == 0ULL && res) plat_gpu_res_free_slot(res, p->buf, p->slot);
+		e->used = 2; mc->count--; mc->tombs++;
+	}
+	if (mc->tombs * 2u >= MIP_HASH_CAP) {
+		/* Rehash in place by clearing dead tombstones when mostly empty. */
+		if (mc->count == 0) { memset(mc->ht, 0, MIP_HASH_CAP * sizeof(MipEntry)); mc->tombs = 0; }
+	}
+}
+
+static bool mip_alloc_sub(GpuMipCache *mc, PlatGpuRes *res, uint8_t lvl, uint32_t *out_page, uint8_t *out_sub) {
+	uint64_t full = mip_full_mask(lvl);
+	int nsub = 1 << (2 * lvl);
+	for (int i = 0; i < mc->npages; i++) {
+		MipPage *p = &mc->pages[i];
+		if (p->used_mask == 0ULL || p->level != lvl || p->used_mask == full) continue;
+		for (int s = 0; s < nsub; s++) {
+			if (!(p->used_mask & (1ULL << s))) {
+				p->used_mask |= 1ULL << s;
+				*out_page = (uint32_t)i; *out_sub = (uint8_t)s;
+				return true;
+			}
+		}
+	}
+	uint32_t buf = 0, slot = 0;
+	if (!plat_gpu_res_alloc_slot(res, &buf, &slot)) return false;
+	int pi = -1;
+	for (int i = 0; i < mc->npages; i++) if (mc->pages[i].used_mask == 0ULL) { pi = i; break; }
+	if (pi < 0) {
+		if (mc->npages >= mc->page_cap) {
+			int nc = mc->page_cap < 64 ? 64 : mc->page_cap * 2;
+			MipPage *np = (MipPage *)pc_alloc((size_t)nc * sizeof(MipPage), MEM_CACHE);
+			if (mc->npages > 0) memcpy(np, mc->pages, (size_t)mc->npages * sizeof(MipPage));
+			pc_free(mc->pages); mc->pages = np; mc->page_cap = nc;
+		}
+		pi = mc->npages++;
+	}
+	mc->pages[pi] = (MipPage){ buf, slot, 1ULL, lvl };
+	*out_page = (uint32_t)pi; *out_sub = 0;
+	return true;
+}
+
+static void downsample_tile_rgba8(const uint8_t *src, uint8_t *dst, int level) {
+	int step = 1 << level, dim = TILE_SIZE >> level, area = step * step, half = area >> 1;
+	for (int y = 0; y < dim; y++) {
+		uint8_t *o = dst + (size_t)y * dim * 4u;
+		for (int x = 0; x < dim; x++, o += 4) {
+			uint32_t r = 0, g = 0, b = 0, a = 0;
+			int sy0 = y << level, sx0 = x << level;
+			for (int dy = 0; dy < step; dy++) {
+				const uint8_t *sr = src + ((size_t)(sy0 + dy) * TILE_SIZE + sx0) * 4u;
+				for (int dx = 0; dx < step; dx++, sr += 4) {
+					uint32_t sa = sr[3];
+					r += sr[0] * sa; g += sr[1] * sa; b += sr[2] * sa; a += sa;
+				}
+			}
+			uint32_t ao = (a + (uint32_t)half) / (uint32_t)area;
+			if (a == 0u || ao == 0u) { o[0] = o[1] = o[2] = o[3] = 0u; }
+			else {
+				o[0] = (uint8_t)((r + (a >> 1)) / a);
+				o[1] = (uint8_t)((g + (a >> 1)) / a);
+				o[2] = (uint8_t)((b + (a >> 1)) / a);
+				o[3] = (uint8_t)ao;
+			}
+		}
+	}
+}
+
+bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
+                    const Surface *s, int tx, int ty, int step, GpuResEntry *out_e) {
+	if (!mc || !res || !s || step <= 1 || cphoto_env_opt_in("CPHOTO_GPU_FULL_TILES")) return false;
+	if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
+	Tile *t = surface_tile_get(s, tx, ty);
+	if (!t) return false;
+	/* If level 0 is already resident in the pool for this tile, serve it for free. */
+	if (t->gpu_pool_id == pool_id && t->gpu_tag == 0u && t->gpu_seq == t->seq) return false;
+	uint8_t lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
+	/* Check if a finer or equal mip level is already resident. */
+	for (uint8_t try_l = 1; try_l <= lvl; try_l++) {
+		uint32_t h = mip_hash(t, try_l);
+		for (uint32_t p = 0; p < MIP_HASH_CAP; p++) {
+			MipEntry *e = &mc->ht[h];
+			if (e->used == 0) break;
+			if (e->used == 1 && e->t == t && e->level == try_l) {
+				if (e->seq == t->seq) {
+					e->last_gen = cur_gen;
+					MipPage *pg = &mc->pages[e->page_idx];
+					out_e->op = GPU_OP_RASTER; out_e->buf = pg->buf; out_e->slot = pg->slot;
+					out_e->pad[0] = ((uint32_t)e->sub << 8) | try_l;
+					return true;
+				}
+				if (try_l == lvl) {
+					MipPage *pg = &mc->pages[e->page_idx];
+					int dim = TILE_SIZE >> lvl;
+					const uint8_t *px = tile_pin(t);
+					downsample_tile_rgba8(px, mc->scratch, lvl);
+					tile_unpin(t);
+					uint32_t nb = (uint32_t)(dim * dim * 4);
+					plat_gpu_res_upload_subtile(res, pg->buf, pg->slot, (uint32_t)e->sub * nb, nb, mc->scratch);
+					e->seq = t->seq; e->last_gen = cur_gen;
+					out_e->op = GPU_OP_RASTER; out_e->buf = pg->buf; out_e->slot = pg->slot;
+					out_e->pad[0] = ((uint32_t)e->sub << 8) | lvl;
+					return true;
+				}
+				break;
+			}
+			h = (h + 1u) & (MIP_HASH_CAP - 1u);
+		}
+	}
+	if ((mc->count + mc->tombs) * 4u >= MIP_HASH_CAP * 3u) mip_evict_old(mc, res, cur_gen);
+	if (mc->count >= MIP_HASH_CAP - 1u) return false;
+	uint32_t pi = 0; uint8_t sub = 0;
+	if (!mip_alloc_sub(mc, res, lvl, &pi, &sub)) {
+		mip_evict_old(mc, res, cur_gen);
+		if (!mip_alloc_sub(mc, res, lvl, &pi, &sub)) return false;
+	}
+	int dim = TILE_SIZE >> lvl;
+	const uint8_t *px = tile_pin(t);
+	downsample_tile_rgba8(px, mc->scratch, lvl);
+	tile_unpin(t);
+	MipPage *pg = &mc->pages[pi];
+	uint32_t nb = (uint32_t)(dim * dim * 4);
+	plat_gpu_res_upload_subtile(res, pg->buf, pg->slot, (uint32_t)sub * nb, nb, mc->scratch);
+	uint32_t h = mip_hash(t, lvl);
+	while (mc->ht[h].used == 1) h = (h + 1u) & (MIP_HASH_CAP - 1u);
+	if (mc->ht[h].used == 2) mc->tombs--;
+	mc->ht[h] = (MipEntry){ t, t->seq, cur_gen, pi, lvl, sub, 1 };
+	mc->count++;
+	out_e->op = GPU_OP_RASTER; out_e->buf = pg->buf; out_e->slot = pg->slot;
+	out_e->pad[0] = ((uint32_t)sub << 8) | lvl;
+	return true;
+}
+
+/* Z1: Route budget per level: raw_tiles >> (2 * level) when mip packing is enabled. */
+GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, int step, int *out_prefix_end) {
+	if (out_prefix_end) *out_prefix_end = 0;
+	if (!d || vram_bytes == 0) return GPU_ROUTE_CPU;
+	if (step <= 1 || cphoto_env_opt_in("CPHOTO_GPU_FULL_TILES"))
+		return compose_gpu_choose_route(d, vram_bytes, out_prefix_end);
+	int lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
+	uint64_t div = 1ULL << (2 * lvl);
+	uint64_t pool_cap = (uint64_t)plat_gpu_res_max_slots() * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL;
+	uint64_t pm = plat_physical_memory();
+	if (pm > 0 && ((pm * 15ULL) / 100ULL) < pool_cap) pool_cap = (pm * 15ULL) / 100ULL;
+	uint64_t vram_budget = (vram_bytes * 50ULL) / 100ULL, pool_budget = (pool_cap * 65ULL) / 100ULL;
+	uint64_t budget = vram_budget < pool_budget ? vram_budget : pool_budget, raw_tiles = 0;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (!l->visible) continue;
+		raw_tiles += (uint64_t)l->pixels.count + (uint64_t)((l->has_mask && l->mask_enabled) ? (l->mask.count + 3) / 4 : 0);
+	}
+	uint64_t eff_tiles = (raw_tiles + div - 1ULL) / div;
+	if (eff_tiles * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL <= budget) return GPU_ROUTE_FULL;
+	int uniq = 0;
+	uint64_t eff_uniq = ((uint64_t)compose_gpu_census(d, &uniq) + div - 1ULL) / div;
+	if (eff_uniq <= budget) return GPU_ROUTE_FULL;
+	int prefix = 0; uint64_t acc = 0;
+	for (int i = d->nlayers - 1; i >= 0; i--) {
+		const Layer *l = d->layers[i];
+		if (!l->visible) continue;
+		uint64_t lb = (uint64_t)(l->pixels.count + ((l->has_mask && l->mask_enabled) ? (l->mask.count + 3) / 4 : 0)) * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL;
+		lb = (lb + div - 1ULL) / div;
+		if (acc + lb > budget / 2ULL) { prefix = i + 1; break; }
+		acc += lb;
+	}
+	while (prefix > 0 && prefix < d->nlayers) {
+		int top = prefix;
+		while (top < d->nlayers && d->layers[top]->parent_id != 0) top++;
+		if (d->layers[prefix - 1]->parent_id == 0 && top < d->nlayers && !d->layers[top]->clipped) break;
+		prefix--;
+	}
+	if (out_prefix_end) *out_prefix_end = prefix;
+	return GPU_ROUTE_PARTIAL;
+}

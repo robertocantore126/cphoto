@@ -70,8 +70,8 @@ static const char *HLSL_RES_HEAD =
 "    uint qi = ((py >> 8) << 1) | (px >> 8);\n"
 "    uint r = (qi == 0u) ? q00 : ((qi == 1u) ? q10 : ((qi == 2u) ? q01 : q11));\n"
 "    if (r == 0xFFFFFFFFu) return float4(0, 0, 0, 0);\n"
-"    return unpack_rgba(fetch(r >> 16, (r & 0xFFFFu) * 65536u + (py & 255u) * 256u + (px & 255u)));\n"
-"}\n";
+"    return unpack_rgba(fetch(r >> 16, (r & 0xFFFFu) * 65536u + (py & 255u) * 256u + (px & 255u))); }\n"
+"float4 fetch_mip(uint b, uint s, uint p0, uint lx, uint ly) { uint l = p0 & 7u, sub = p0 >> 8, d = 256u >> l; return unpack_rgba(fetch(b, s * 65536u + sub * d * d + (ly >> l) * d + (lx >> l))); }\n";
 
 static const char *HLSL_RES_MAIN =
 "float dissolve_noise(uint x, uint y) {\n"
@@ -201,6 +201,7 @@ static const char *HLSL_RES_MAIN =
 "            float4 s = ((en.flags & 8u) != 0u) ? unpack_rgba(en.buf)\n"
 "                : ((en.flags & 512u) != 0u) ? fetch_tf(en.buf, en.slot, en.p0, en.p1, en.p2, X, Y)\n"
 "                : ((en.flags & 128u) != 0u) ? fetch_shifted(en.buf, en.slot, en.p0, en.p1, lx, ly, en.p2)\n"
+"                : ((en.flags & 4096u) != 0u) ? fetch_mip(en.buf, en.slot, en.p0, lx, ly)\n"
 "                : ((en.flags & 64u) != 0u) ? float4(unpack_rgba(en.p2).rgb, fetch_g8(en.buf, en.slot, pix))\n"
 "                : unpack_rgba(fetch(en.buf, en.slot * 65536u + pix));\n"
 "            if (en.op == 7u) {\n"
@@ -593,6 +594,7 @@ void plat_gpu_res_upload_gray_tile(PlatGpuRes *r, uint32_t buf, uint32_t packed_
 	if (!r || buf >= r->nbufs || s >= r->pool[buf].cap || !g8_256x256) return;
 	upload_pool_bytes(r, buf, s * RES_TILE_UINTS * 4u + sub * RES_TILE_UINTS, RES_TILE_UINTS, g8_256x256);
 }
+void plat_gpu_res_upload_subtile(PlatGpuRes *r, uint32_t buf, uint32_t slot, uint32_t off, uint32_t n, const uint8_t *d) { if (r && buf < r->nbufs && slot < r->pool[buf].cap && d) upload_pool_bytes(r, buf, slot * RES_TILE_UINTS * 4u + off, n, d); }
 bool plat_gpu_res_upload_lut1d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *rgb256_x3) {
 	if (!r || lut_idx >= RES_MAX_LUTS || !rgb256_x3) return false;
 	uint32_t tmp[256], off = lut_idx * 256u * 4u;

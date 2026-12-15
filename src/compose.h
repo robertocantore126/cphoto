@@ -342,6 +342,13 @@ uint32_t compose_gpu_ensure_lut(struct PlatGpuRes *res, GpuLutSlot *luts, uint64
 
 /* P2.1: Per-tile GPU entry plan cache (compose_gpu_tf.c). */
 typedef struct GpuPlanCache GpuPlanCache;
+typedef struct GpuMipCache GpuMipCache;
+GpuMipCache *gpu_mip_cache_create(void);
+void gpu_mip_cache_clear(GpuMipCache *mc, PlatGpuRes *res);
+void gpu_mip_cache_destroy(GpuMipCache *mc, PlatGpuRes *res);
+bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
+                    const Surface *s, int tx, int ty, int step, GpuResEntry *out_e);
+GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, int step, int *out_prefix_end);
 GpuPlanCache *gpu_plan_cache_create(void);
 void gpu_plan_cache_destroy(GpuPlanCache *pc);
 void gpu_plan_cache_clear(GpuPlanCache *pc);
