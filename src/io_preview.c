@@ -75,8 +75,8 @@ bool pcc_write_doc_preview(FILE *f, const Document *d) {
 		pw = d->preview->w;
 		ph = d->preview->h;
 	} else {
-		int shift = 0;
-		while (shift < 10 && ((d->w >> shift) > 512 || (d->h >> shift) > 512)) shift++;
+		int shift = 0, lim = cphoto_env_opt_in("CPHOTO_OLD_PREVIEW_512") ? 512 : 1024;
+		while (shift < 10 && ((d->w >> shift) > lim || (d->h >> shift) > lim)) shift++;
 		pw = imax(1, (d->w + (1 << shift) - 1) >> shift);
 		ph = imax(1, (d->h + (1 << shift) - 1) >> shift);
 		own = xmalloc((size_t)pw * (size_t)ph * 4);

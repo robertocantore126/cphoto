@@ -1,6 +1,7 @@
 /* Free Transform projective warps (port of photocraft-algo transform.rs, EN9). */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "ops.h"
+#include "job.h"
 #include "plat.h"
 #include "trace/trace.h"
 #if defined(__SSE2__) || defined(_M_X64) || defined(_M_AMD64)
@@ -584,7 +585,9 @@ static bool crop_surface_for_resize(const Surface *cur, Rect src_rect, Surface *
 		return false;
 	surface_init(cropped, cur->fmt, cur->def);
 	int nc = pf_channels(cur->fmt);
-	float *tbuf = xmalloc((size_t)TILE_SIZE * TILE_SIZE * nc * sizeof(float));
+	size_t mark = job_arena_mark(), tb_bytes = (size_t)TILE_SIZE * TILE_SIZE * nc * sizeof(float);
+	float *tbuf = (float *)job_arena_alloc(tb_bytes); bool tb_heap = false;
+	if (!tbuf) { tbuf = xmalloc(tb_bytes); tb_heap = true; }
 	for (int ty = tile_of(crop_r.y0); ty <= tile_of(crop_r.y1 - 1); ty++) {
 		for (int tx = tile_of(crop_r.x0); tx <= tile_of(crop_r.x1 - 1); tx++) {
 			Tile *t = surface_tile_get(cur, tx, ty);
@@ -599,7 +602,7 @@ static bool crop_surface_for_resize(const Surface *cur, Rect src_rect, Surface *
 			}
 		}
 	}
-	xfree(tbuf);
+	if (tb_heap) xfree(tbuf); else job_arena_reset(mark);
 	return true;
 }
 
@@ -752,7 +755,8 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 		if (interrupt_cancelled(intr)) break;
 		int cnt = imin(group, nt - b0);
 		WarpJob job = { cur, src_rect, inv, interp, has_side, has_front, crop_bilinear, side, w_lo, front, n, a, b0, tiles, chunk, intr };
-		par_for(cnt, warp_tile_worker, &job);
+		{ PC_ZONE_BEGIN("ops.transform_warp", CAT_WORKER); par_for(cnt, warp_tile_worker, &job); PC_ZONE_END(); }
+		{ PC_ZONE_BEGIN("ops.transform_write", CAT_WORKER);
 		for (int i = 0; i < cnt; i++) {
 			if (chunk[i].buf) {
 				if (!interrupt_cancelled(intr)) {
@@ -762,6 +766,7 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 				xfree(chunk[i].buf);
 			}
 		}
+		PC_ZONE_END(); }
 		interrupt_progress(intr, (float)(b0 + cnt) / (float)nt);
 	}
 	xfree(chunk);

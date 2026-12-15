@@ -419,6 +419,33 @@ static int test_worker_arena_and_large(void) {
 	return 0;
 }
 
+static int test_work_budget_gate(void) {
+	/* X12: count-based work ceiling on a 40-layer document editing 1 layer */
+	Document *d = doc_new(512, 512, MODE_RGB, SAMPLE_U8, NULL, "x12");
+	float col[4] = { 0.4f, 0.5f, 0.6f, 1.0f };
+	for (int i = 1; i < 40; i++) {
+		Layer l; layer_init(&l, d, "L");
+		surface_write_pixel(&l.pixels, (i * 7) & 255, (i * 11) & 255, col);
+		doc_insert_layer(d, i, &l);
+	}
+	CompCache cc = { 0 }; cache_init(&cc, 512, 512);
+	cache_update(&cc, d);
+	/* Edit only the top layer in tile (0,0); narrowed update should touch at most 1 tile */
+	trace_set_enabled(true);
+	int64_t t0 = trace_counter_total(C_TILES_COMPOSED);
+	Layer *top = doc_layer_mut(d, 39);
+	float red[4] = { 1, 0, 0, 1 };
+	surface_write_pixel(&top->pixels, 10, 10, red);
+	cache_invalidate(&cc, rect_make(0, 0, 16, 16));
+	cache_update(&cc, d);
+	trace_frame_end();
+	int64_t composed = trace_counter_total(C_TILES_COMPOSED) - t0;
+	trace_set_enabled(false);
+	cache_free(&cc); doc_free(d);
+	if (composed > 1) return fail("X12 single-tile edit composed > 1 tile");
+	return 0;
+}
+
 int main(void) {
 	trace_init();
 	if (test_struct_rev() != 0) return 1;
@@ -436,6 +463,7 @@ int main(void) {
 	if (test_gpu_frozen_group() != 0) return 1;
 	if (test_cell_maps_and_cull() != 0) return 1;
 	if (test_worker_arena_and_large() != 0) return 1;
+	if (test_work_budget_gate() != 0) return 1;
 	printf("test_engine_plan: OK\n");
 	return 0;
 }
