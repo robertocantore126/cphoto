@@ -303,6 +303,24 @@ bool plat_gpu_res_upload_tf(PlatGpuRes *r, const uint32_t *rgba, size_t count_ui
 void plat_gpu_res_set_tf(PlatGpuRes *r, const float inv_m[9], float front);
 void plat_gpu_res_clear_tf(PlatGpuRes *r);
 
+/* X8.1: D3D11.2 sparse tiled virtual textures; X8.2: D3D12/DirectStorage readiness probe;
+ * X10: D3D11 compute GPU brush dab accumulator (plat_gpu_ext_win32.c). */
+typedef struct PlatGpuSparse PlatGpuSparse;
+typedef struct PlatGpuBrush PlatGpuBrush;
+typedef struct { bool d3d12; bool direct_storage; uint32_t feature_level; } PlatGpuNextCaps;
+
+int plat_gpu_tiled_tier(PlatGpu *g);
+PlatGpuSparse *plat_gpu_sparse_create(PlatGpu *g, int w, int h, int pool_tiles);
+bool plat_gpu_sparse_map(PlatGpuSparse *s, int tile_x, int tile_y, int pool_slot); /* pool_slot < 0 unmaps */
+void plat_gpu_sparse_destroy(PlatGpuSparse *s);
+void plat_gpu_probe_next(PlatGpuNextCaps *out);
+
+PlatGpuBrush *plat_gpu_brush_create(PlatGpu *g, int w, int h);
+bool plat_gpu_brush_clear(PlatGpuBrush *b);
+bool plat_gpu_brush_dab(PlatGpuBrush *b, float cx, float cy, float radius, float hardness, float flow);
+bool plat_gpu_brush_read(PlatGpuBrush *b, float *out_cov);
+void plat_gpu_brush_destroy(PlatGpuBrush *b);
+
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */
 bool plat_ai_available(void);

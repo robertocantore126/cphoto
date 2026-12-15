@@ -32,6 +32,7 @@ typedef struct {
 	void *ctx;
 	uint64_t gen;                    /* expected generation */
 	const volatile int64_t *gen_ptr; /* if non-NULL and *gen_ptr != (int64_t)gen, job is cancelled */
+	uint64_t deadline_ticks;         /* X4: 0 = FIFO, non-zero = EDF ordering (and expiry for PREFETCH/THUMB) */
 } JobDesc;
 
 void job_init(void);
@@ -43,6 +44,10 @@ void par_serial_nested_end(void);
 
 /* Submit an async job. Returns JOB_HANDLE_NONE if n <= 0 or already cancelled. */
 JobHandle job_submit(const JobDesc *desc);
+/* X4: Frame-deadline helpers & EDF submission. */
+uint64_t job_deadline_from_ms(double budget_ms);
+bool job_deadline_expired(uint64_t deadline_ticks);
+JobHandle job_submit_deadline(const JobDesc *desc, double budget_ms);
 
 /* Non-blocking check: true if handle is invalid, finished, or slot was reused. */
 bool job_done(JobHandle h);

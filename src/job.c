@@ -25,6 +25,7 @@ struct JobNode {
 	uint32_t slot_idx;
 	int max_workers;          /* L3: worker cap for REFINE/PREFETCH/THUMB par_for (0 = uncapped) */
 	volatile long active_w;   /* L3: workers currently executing items of this node */
+	uint64_t deadline_ticks;  /* X4: earliest-deadline-first scheduling */
 };
 
 typedef struct {
@@ -65,13 +66,25 @@ static _Thread_local JobPrio t_job_prio = JOB_PRIO_FRAME;
 #endif
 
 static bool job_is_cancelled(const JobNode *node) {
-	if (!node->gen_ptr) return false;
-	return plat_add64((volatile int64_t *)node->gen_ptr, 0) != (int64_t)node->gen;
+	if (node->gen_ptr && plat_add64((volatile int64_t *)node->gen_ptr, 0) != (int64_t)node->gen) return true;
+	if (node->deadline_ticks != 0 && node->prio >= JOB_PRIO_PREFETCH && plat_ticks() >= node->deadline_ticks) return true;
+	return false;
 }
 
 static void queue_push_locked(JobPrio prio, JobNode *node) {
 	JobQueue *q = &g_queues[prio];
 	node->q_next = NULL;
+	if (node->deadline_ticks != 0 && q->head != NULL) {
+		/* X4: insert in earliest-deadline-first order */
+		JobNode *prev = NULL, *cur = q->head;
+		while (cur && cur->deadline_ticks != 0 && cur->deadline_ticks <= node->deadline_ticks) {
+			prev = cur; cur = cur->q_next;
+		}
+		node->q_next = cur;
+		if (prev) prev->q_next = node; else q->head = node;
+		if (!cur) q->tail = node;
+		return;
+	}
 	if (q->tail) q->tail->q_next = node;
 	else q->head = node;
 	q->tail = node;
@@ -301,6 +314,7 @@ JobHandle job_submit(const JobDesc *desc) {
 	node->slot_idx = (uint32_t)free_idx;
 	node->max_workers = 0;
 	node->active_w = 0;
+	node->deadline_ticks = desc->deadline_ticks;
 
 	queue_push_locked(prio, node);
 	wake_workers_locked(desc->n);
@@ -308,6 +322,22 @@ JobHandle job_submit(const JobDesc *desc) {
 
 	JobHandle h = { (uint32_t)free_idx, seq };
 	return h;
+}
+
+uint64_t job_deadline_from_ms(double budget_ms) {
+	if (budget_ms <= 0.0) return plat_ticks();
+	return plat_ticks() + (uint64_t)(budget_ms * (double)plat_tick_freq() / 1000.0);
+}
+
+bool job_deadline_expired(uint64_t deadline_ticks) {
+	return deadline_ticks != 0 && plat_ticks() >= deadline_ticks;
+}
+
+JobHandle job_submit_deadline(const JobDesc *desc, double budget_ms) {
+	if (!desc) return JOB_HANDLE_NONE;
+	JobDesc d = *desc;
+	d.deadline_ticks = job_deadline_from_ms(budget_ms);
+	return job_submit(&d);
 }
 
 bool job_done(JobHandle h) {
