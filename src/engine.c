@@ -1101,6 +1101,9 @@ static void move_commit_raster_worker(void *ctx, int i) {
 		surface_free(&l->mask);
 		l->mask = mm;
 	}
+	if (l->kind == LAYER_TEXT && l->text) text_translate(layer_text_mut(l), (double)dx, (double)dy);
+	else if (l->kind == LAYER_SHAPE && l->shape) shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
+	else if (l->kind == LAYER_SMART) layer_smart_offset(l, dx, dy);
 	l->ox = l->oy = 0;
 }
 
@@ -1135,9 +1138,12 @@ static void tool_up_move(Session *s) {
 		if (s->move_n >= 4) {
 			Layer **par_ls = xmalloc((size_t)s->move_n * sizeof(Layer *));
 			int np = 0;
+			bool all_kinds = !cphoto_env_opt_in("CPHOTO_MOVE_SERIAL_COMMIT");
 			for (int k = 0; k < s->move_n; k++) {
 				Layer *ml = doc_layer_mut(d, s->move_idx[k]);
-				if ((ml->ox || ml->oy) && ml->kind == LAYER_RASTER && !ml->fx && !ml->fx_stack) par_ls[np++] = ml;
+				if (!(ml->ox || ml->oy) || ml->fx || ml->fx_stack) continue;
+				if (ml->kind == LAYER_RASTER || (all_kinds && (ml->kind == LAYER_TEXT || ml->kind == LAYER_SHAPE || ml->kind == LAYER_SMART || ml->kind == LAYER_FILL)))
+					par_ls[np++] = ml;
 			}
 			if (np >= 4) {
 				MoveCommitJob job = { par_ls };
