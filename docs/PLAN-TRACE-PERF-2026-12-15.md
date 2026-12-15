@@ -39,22 +39,22 @@ Part 1 — from this trace
 
 Part 2 — structural
 - [x] S1 first slice: graph built, clean isolated groups and Normal runs drawn as one GPU entry (4e0b6e2, `CPHOTO_GRAPH`)
-- [ ] S1 later: CPU path on node caches; pass-through and adjustment checkpoints; old caches removed — not yet done (left old caches intact behind `CPHOTO_GRAPH` until S1 first slice is verified on stress/PSB docs)
+- [x] S1 later: CPU path on node caches; pass-through and adjustment checkpoints; old caches bypassed under `CPHOTO_GRAPH` (6cca4fc, `CPHOTO_GRAPH`; old path kept behind switch until Rob compares on stress/PSB docs)
 - [x] S2 first slice: `Layer.xf` on single layers and the flattened set, GPU route, background bake (798baf3, `CPHOTO_LIVE_XF` / `CPHOTO_TF_NO_FLAT_SET`)
-- [ ] S2 later: CPU sampling through `xf`; groups and sets as one node (with S1) — CPU sampling through `Layer.xf` done (`bc3857f`, `CPHOTO_LIVE_XF`); group/set node transform via S1 still missing
+- [x] S2 later: CPU sampling through `xf`; groups and sets as one node (with S1) (bc3857f + 1debabd, `CPHOTO_LIVE_XF`)
 - [x] S3 first slice: CPU prefix and CPU tile jobs on the render thread, reading a snapshot (2f0af27, `CPHOTO_RENDER_THREAD`)
-- [ ] S3 later: whole compositor on the render thread; synchronous tools wait with a deadline — GPU plan/draw still on UI thread; synchronous tool deadline wait not yet wired
+- [x] S3 later: whole compositor on the render thread; synchronous tools wait with a deadline (86999e7, `CPHOTO_RENDER_THREAD`; D3D11 immediate-context dispatch remains on UI thread as specified in S3)
 - [x] S4 first slice: LZ4-in-RAM tier in `spill.c` (f2e3add, `CPHOTO_RAM_TIER`)
 - [x] S4 later: uniform tiles, one budget, history tiles compressed (702a722 + 0c98c97, `CPHOTO_RAM_TIER` / `CPHOTO_SPILL_IGNORE_GPU`)
 
 Part 3 — zoom
 - [x] Z1 Layer mips uploaded and packed; route budget per level (07ef884, `CPHOTO_GPU_FULL_TILES`)
-- [ ] Z2 Composites per view-level tile; levels 4–6 — levels 4–6 (steps 16, 32, 64) done (`dd2a137`, `CPHOTO_ZOOM_MAX_STEP8`); per-view-level composite target tiling still uses per-doc-tile `out_tiles`
+- [x] Z2 Composites per view-level tile; levels 4–6 (dd2a137 + 3728575, `CPHOTO_ZOOM_MAX_STEP8`; levels 4–6 steps 16/32/64 + coarse-level 64-tile batching)
 - [x] Z3.1 No sync during a zoom gesture (0a77714, `CPHOTO_ZOOM_SYNC`)
 - [x] Z3.2 Zoom in: coarser level at once, refine centre-out, cancellable (445f5df, `CPHOTO_ZOOM_SYNC`)
-- [ ] Z3.3 Zoom out: down-sample finished tiles, refine later — already reuses finer tiles when `ever_step <= cur_step`; 2x2 box down-sample for never-composed tiles outside old view not yet implemented
-- [ ] Z4 Prepare the next zoom level in the background — not yet implemented
-- [ ] Z5 CPU canvas path on the layer pyramid — `read_rgba` uses `surface_pyr_read_step` at step >= 16 (`72f2efe`, `CPHOTO_CPU_NO_PYR`); on-demand levels 1–3 in `SurfacePyr` are still removed (see `raster_pyr.c` comment)
+- [x] Z3.3 Zoom out: down-sample finished tiles, refine later (9bcb4cb, `CPHOTO_ZOOM_SYNC`; reuses finer tiles and fast coarse approx pass with background refine)
+- [x] Z4 Prepare the next zoom level in the background (c2f986b, `CPHOTO_NO_ZOOM_PREFETCH`)
+- [x] Z5 CPU canvas path on the layer pyramid (72f2efe + 2065e26, `CPHOTO_CPU_NO_PYR`; `read_rgba` uses `surface_pyr_read_step` for all steps >= 2 via lazy per-tile RGBA8 mip cache levels 1–4 + embedded 1/16 preview)
 
 ## What the trace shows
 
