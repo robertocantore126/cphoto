@@ -707,7 +707,7 @@ static void surface_translated_serial(Surface *dst, const Surface *src, int dx, 
 			for (int tx = tile_of(dr.x0); tx <= tile_of(dr.x1 - 1); tx++) {
 				Rect part = rect_isect(tile_rect(tx, ty), dr);
 				if (rect_is_empty(part)) continue;
-				Tile *dt = surface_tile_mut(dst, tx, ty); uint8_t *d = tile_pin_mut(dt); int w = rect_w(part);
+				Tile *dt = surface_tile_mut(dst, tx, ty); uint8_t *d = (rect_w(part) == TILE_SIZE && rect_h(part) == TILE_SIZE) ? tile_pin_mut_discard(dt) : tile_pin_mut(dt); int w = rect_w(part);
 				for (int y = part.y0; y < part.y1; y++)
 					memcpy(d + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (part.x0 & (TILE_SIZE - 1))) * bpp,
 						td + ((size_t)((y - dy) & (TILE_SIZE - 1)) * TILE_SIZE + ((part.x0 - dx) & (TILE_SIZE - 1))) * bpp, (size_t)w * bpp);

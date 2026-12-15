@@ -220,7 +220,7 @@ static void decode_item(void *ctx, int i) {
 		c->tiles[i] = tile_new_packed(c->len, in, c->n[i]);
 		return;
 	}
-	uint8_t *d = tile_pin_mut(c->tiles[i]);
+	uint8_t *d = tile_pin_mut_discard(c->tiles[i]);
 	if (c->kind[i] == 0) {
 		memcpy(d, in, c->len);
 	} else {
