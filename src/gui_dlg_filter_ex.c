@@ -76,13 +76,18 @@ static void filter_ui_progress(void *ctx, float frac) {
 }
 
 static bool s_split_preview = false;
+static float s_split_pos = 50.0f;
+
+static int split_doc_x(const App *a) {
+	Rect vr = !rect_is_empty(a->s.cache.view_rect) ? a->s.cache.view_rect : doc_bounds(a->s.doc);
+	return vr.x0 + (int)((double)rect_w(vr) * (double)fclamp(s_split_pos, 0.0f, 100.0f) * 0.01);
+}
 
 static void apply_split_left_restore(App *a) {
 	if (!s_split_preview || !a->f_snap_active || !a->f_snap_buf || !a->s.doc) return;
 	Layer *l = doc_active_mut(a->s.doc);
 	if (!l || (!a->f_snap_mask && l->kind != LAYER_RASTER)) return;
-	Rect vr = !rect_is_empty(a->s.cache.view_rect) ? a->s.cache.view_rect : doc_bounds(a->s.doc);
-	int mid_x = (vr.x0 + vr.x1) / 2;
+	int mid_x = split_doc_x(a);
 	Rect snap_r = rect_xywh(a->f_snap_x, a->f_snap_y, a->f_snap_w, a->f_snap_h);
 	Rect left = rect_isect(snap_r, rect_make(snap_r.x0, snap_r.y0, mid_x, snap_r.y1));
 	if (rect_is_empty(left)) return;
@@ -316,6 +321,15 @@ void gui_dlg_filter_ex(App *a) {
 	Rect target = rect_make(0, 0, 0, 0);
 	bool masked = false;
 	if (pins && filter_target_rect(a, k, &target, &masked)) gui_blur_pins_draw(a, k, &a->f_cur, target);
+	if (a->f_preview && s_split_preview && a->s.doc && !rect_is_empty(a->canvas_r)) {
+		double sx = 0, sy = 0;
+		app_doc_to_scr(a, (double)split_doc_x(a), 0.0, &sx, &sy);
+		int ix = iclamp((int)(sx + 0.5), a->canvas_r.x0, a->canvas_r.x1 - 1);
+		fb_set_clip(&u->fb, a->canvas_r);
+		fill_rect(&u->fb, rect_make(ix - 1, a->canvas_r.y0, ix + 2, a->canvas_r.y1), rgba(0, 0, 0, 140));
+		fill_rect(&u->fb, rect_make(ix, a->canvas_r.y0, ix + 1, a->canvas_r.y1), rgb(255, 255, 255));
+		fb_reset_clip(&u->fb);
+	}
 	Rect c = pins ? gui_dialog_begin_nodim(a, title, w, h, &y) : gui_dialog_begin(a, title, w, h, &y);
 	ui_disabled_push(u, a->dlg_readonly);
 	bool ch = draw_filter_controls(a, c, &y, &a->f_cur);
@@ -325,9 +339,13 @@ void gui_dlg_filter_ex(App *a) {
 		draw_text(&u->fb, nr, note, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
 	}
 	Rect prow = gui_dialog_row(a, c, &y, S(u, 26));
-	int half_w = rect_w(prow) / 2;
-	bool prev_ch = ui_checkbox(u, uid("fe.prev", 0), rect_make(prow.x0, prow.y0, prow.x0 + half_w, prow.y1), "Preview", &a->f_preview);
-	bool split_ch = ui_checkbox(u, uid("fe.split", 0), rect_make(prow.x0 + half_w, prow.y0, prow.x1, prow.y1), "Split (L/R)", &s_split_preview);
+	int w1 = S(u, 86), w2 = S(u, 92);
+	bool prev_ch = ui_checkbox(u, uid("fe.prev", 0), rect_make(prow.x0, prow.y0, prow.x0 + w1, prow.y1), "Preview", &a->f_preview);
+	bool split_ch = ui_checkbox(u, uid("fe.split", 0), rect_make(prow.x0 + w1, prow.y0, prow.x0 + w1 + w2, prow.y1), "Split (L/R)", &s_split_preview);
+	if (s_split_preview && prow.x1 > prow.x0 + w1 + w2 + S(u, 40)) {
+		Rect sr = rect_make(prow.x0 + w1 + w2 + S(u, 4), prow.y0 + S(u, 2), prow.x1, prow.y1 - S(u, 2));
+		if (ui_slider(u, uid("fe.splitpos", 0), sr, &s_split_pos, 5.0f, 95.0f, 50.0f, 0)) split_ch = true;
+	}
 	if (split_ch && a->f_preview) ch = true;
 	ui_disabled_pop(u);
 	static bool s_fe_pending = false;

@@ -32,7 +32,7 @@ typedef struct { float hue, saturation, lightness; } HueRangePara;
 /* Curves: per channel (master, then red, green, blue) a list of points in 0..1, at most 16
  * (photocraft-doc `CurvePoint`); the identity is the two end points. */
 #define ADJ_CURVE_MAX 16
-typedef struct { float input, output; } CurvePoint;
+typedef struct { float input, output; bool corner; } CurvePoint;
 typedef struct { int n; CurvePoint p[ADJ_CURVE_MAX]; } CurveChannel;
 
 /* One curve's natural cubic spline, its points sorted and de-duplicated (photocraft-compose
@@ -55,7 +55,7 @@ static inline bool curve_is_identity(const CurveChannel *c) {
 static inline bool curve_equal(const CurveChannel *a, const CurveChannel *b) {
 	if (a->n != b->n) return false;
 	for (int i = 0; i < a->n && i < ADJ_CURVE_MAX; i++)
-		if (a->p[i].input != b->p[i].input || a->p[i].output != b->p[i].output) return false;
+		if (a->p[i].input != b->p[i].input || a->p[i].output != b->p[i].output || a->p[i].corner != b->p[i].corner) return false;
 	return true;
 }
 
@@ -78,16 +78,27 @@ static inline void curve_spline_init(CurveSpline *s, const CurveChannel *c) {
 	s->n = n = k;
 	for (int i = 0; i < n; i++) { s->x[i] = pts[i].input; s->y[i] = pts[i].output; s->m2[i] = 0.0; }
 	if (n < 3) return; /* two points are the straight line the zero second derivatives make */
-	double cc[ADJ_CURVE_MAX] = { 0 }, d[ADJ_CURVE_MAX] = { 0 };
-	for (int i = 1; i < n - 1; i++) {
-		double h0 = s->x[i] - s->x[i - 1], h1 = s->x[i + 1] - s->x[i];
-		double a = h0 / 6.0, b = (h0 + h1) / 3.0, g = h1 / 6.0;
-		double r = (s->y[i + 1] - s->y[i]) / h1 - (s->y[i] - s->y[i - 1]) / h0;
-		double denom = b - a * cc[i - 1];
-		cc[i] = g / denom;
-		d[i] = (r - a * d[i - 1]) / denom;
+	/* Solve each smooth sub-chain between corner points independently (corner cuts neighbor tangent). */
+	int seg0 = 0;
+	while (seg0 < n - 1) {
+		int seg1 = seg0 + 1;
+		while (seg1 < n - 1 && !pts[seg1].corner) seg1++;
+		int m = seg1 - seg0 + 1;
+		if (m >= 3) {
+			double cc[ADJ_CURVE_MAX] = { 0 }, d[ADJ_CURVE_MAX] = { 0 };
+			for (int k = 1; k < m - 1; k++) {
+				int i = seg0 + k;
+				double h0 = s->x[i] - s->x[i - 1], h1 = s->x[i + 1] - s->x[i];
+				double a = h0 / 6.0, b = (h0 + h1) / 3.0, g = h1 / 6.0;
+				double r = (s->y[i + 1] - s->y[i]) / h1 - (s->y[i] - s->y[i - 1]) / h0;
+				double denom = b - a * cc[k - 1];
+				cc[k] = g / denom;
+				d[k] = (r - a * d[k - 1]) / denom;
+			}
+			for (int k = m - 2; k >= 1; k--) s->m2[seg0 + k] = d[k] - cc[k] * s->m2[seg0 + k + 1];
+		}
+		seg0 = seg1;
 	}
-	for (int i = n - 2; i >= 1; i--) s->m2[i] = d[i] - cc[i] * s->m2[i + 1];
 }
 
 /* The spline at v: constant outside the first and last points, like Photoshop's curve. */
