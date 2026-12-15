@@ -661,10 +661,12 @@ static void app_default_switches(void) {
 	int argc = 0;
 	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 	static const wchar_t *const tool_args[] = { L"--bench", L"--run", L"--mcp", L"--llm-selftest",
-		L"--record", L"--replay", L"--replay-check" };
-	for (int i = 1; argv && i < argc; i++)
+		L"--record", L"--replay", L"--replay-check", L"--dump-config" };
+	for (int i = 1; argv && i < argc; i++) {
+		if (wcscmp(argv[i], L"--no-simd") == 0) _putenv_s("CPHOTO_NO_SIMD", "1");
 		for (size_t k = 0; k < sizeof tool_args / sizeof tool_args[0]; k++)
 			if (wcscmp(argv[i], tool_args[k]) == 0) { LocalFree(argv); return; }
+	}
 	if (argv) LocalFree(argv);
 	static const char *const on[] = { "CPHOTO_GRAPH", "CPHOTO_LIVE_XF", "CPHOTO_RENDER_THREAD",
 		"CPHOTO_RAM_TIER", "CPHOTO_GPU_LAYER_MIPS", "CPHOTO_ZOOM_PREFETCH", "CPHOTO_MOVE_BG_GROUP_FX",
@@ -686,26 +688,11 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
 	if (argv) {
 		for (int i = 1; i < argc; i++) {
-			if (wcscmp(argv[i], L"--bench") == 0) {
-				int rc = run_bench_cli(argc, argv, i + 1);
-				LocalFree(argv);
-				return rc;
-			}
-			if (wcscmp(argv[i], L"--run") == 0) {
-				int rc = run_headless_cli(argc, argv, i + 1);
-				LocalFree(argv);
-				return rc;
-			}
-			if (wcscmp(argv[i], L"--mcp") == 0) {
-				int rc = app_llm_run_cli(argc, argv, i + 1);
-				LocalFree(argv);
-				return rc;
-			}
-			if (wcscmp(argv[i], L"--llm-selftest") == 0) {
-				int rc = app_llm_selftest_cli(argc, argv, i + 1);
-				LocalFree(argv);
-				return rc;
-			}
+			if (!wcscmp(argv[i], L"--bench")) { int rc = run_bench_cli(argc, argv, i + 1); LocalFree(argv); return rc; }
+			if (!wcscmp(argv[i], L"--run")) { int rc = run_headless_cli(argc, argv, i + 1); LocalFree(argv); return rc; }
+			if (!wcscmp(argv[i], L"--mcp")) { int rc = app_llm_run_cli(argc, argv, i + 1); LocalFree(argv); return rc; }
+			if (!wcscmp(argv[i], L"--llm-selftest")) { int rc = app_llm_selftest_cli(argc, argv, i + 1); LocalFree(argv); return rc; }
+			if (!wcscmp(argv[i], L"--dump-config")) { bench_console(); pc_log_dump_config(stdout); LocalFree(argv); return 0; }
 		}
 	}
 

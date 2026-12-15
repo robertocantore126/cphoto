@@ -2,6 +2,7 @@
 #include "alloc.h"
 #include "trace.h"
 #include "../plat.h"
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -20,7 +21,7 @@ typedef struct {
 static Slot g_slots[MEM_COUNT];
 static Slot g_total;
 
-static const char *TAG_NAMES[MEM_COUNT] = { "tile", "cache", "scratch", "stroke", "doc", "ui", "io", "trace", "misc" };
+static const char *TAG_NAMES[MEM_COUNT] = { "tile", "cache", "scratch", "stroke", "doc", "history", "ui", "io", "trace", "misc" };
 const char *mem_tag_name(MemTag tag) { return (unsigned)tag < MEM_COUNT ? TAG_NAMES[tag] : "?"; }
 
 static void account_alloc(MemTag tag, int64_t n) {
@@ -149,3 +150,126 @@ static EnvEntry env_lookup(const char *name) {
 
 bool cphoto_env_on_cached(const char *name) { return env_lookup(name).on; }
 bool cphoto_env_opt_in(const char *name) { return env_lookup(name).eq1; }
+
+/* ---- Optional live-object instance leak tracker (CPHOTO_LOG=leaks) ---- */
+typedef struct {
+	const void *ptr;
+	const char *kind;
+	uint64_t id;
+	char name[48];
+	uint8_t state; /* 0=empty, 1=live, 2=tombstone */
+} TrackSlot;
+
+static volatile long g_track_on = 0;
+static PlatRw g_track_lock;
+static TrackSlot *g_track_tab = NULL;
+static size_t g_track_cap = 0;
+static size_t g_track_live = 0;
+static size_t g_track_used = 0;
+
+static size_t track_hash(const void *p) {
+	uintptr_t v = (uintptr_t)p;
+	v ^= v >> 16;
+	v *= 0x9E3779B97F4A7C15ULL;
+	v ^= v >> 16;
+	return (size_t)v;
+}
+
+static void track_grow_locked(size_t new_cap) {
+	TrackSlot *nt = calloc(new_cap, sizeof(TrackSlot));
+	if (!nt) return;
+	size_t mask = new_cap - 1;
+	for (size_t i = 0; i < g_track_cap; i++) {
+		if (g_track_tab[i].state != 1) continue;
+		size_t h = track_hash(g_track_tab[i].ptr) & mask;
+		while (nt[h].state == 1) h = (h + 1) & mask;
+		nt[h] = g_track_tab[i];
+	}
+	free(g_track_tab);
+	g_track_tab = nt;
+	g_track_cap = new_cap;
+	g_track_used = g_track_live;
+}
+
+void pc_track_set_enabled(bool on) { plat_xchg(&g_track_on, on ? 1 : 0); }
+bool pc_track_enabled(void) { return g_track_on != 0; }
+
+void pc_track_add(const void *ptr, const char *kind, uint64_t id, const char *name) {
+	if (!g_track_on || !ptr) return;
+	plat_rw_exclusive(&g_track_lock);
+	if (g_track_cap == 0 || (g_track_used + 1) * 2 >= g_track_cap)
+		track_grow_locked(g_track_cap ? g_track_cap * 2 : 1024);
+	if (g_track_tab) {
+		size_t mask = g_track_cap - 1;
+		size_t h = track_hash(ptr) & mask;
+		size_t first_tomb = (size_t)-1;
+		while (g_track_tab[h].state != 0) {
+			if (g_track_tab[h].state == 1 && g_track_tab[h].ptr == ptr) {
+				g_track_tab[h].kind = kind;
+				g_track_tab[h].id = id;
+				snprintf(g_track_tab[h].name, sizeof g_track_tab[h].name, "%s", name ? name : "");
+				plat_rw_exclusive_done(&g_track_lock);
+				return;
+			}
+			if (g_track_tab[h].state == 2 && first_tomb == (size_t)-1) first_tomb = h;
+			h = (h + 1) & mask;
+		}
+		size_t dst = first_tomb != (size_t)-1 ? first_tomb : h;
+		if (g_track_tab[dst].state == 0) g_track_used++;
+		g_track_tab[dst].ptr = ptr;
+		g_track_tab[dst].kind = kind;
+		g_track_tab[dst].id = id;
+		snprintf(g_track_tab[dst].name, sizeof g_track_tab[dst].name, "%s", name ? name : "");
+		g_track_tab[dst].state = 1;
+		g_track_live++;
+	}
+	plat_rw_exclusive_done(&g_track_lock);
+}
+
+void pc_track_del(const void *ptr) {
+	if (!ptr) return;
+	if (!g_track_on && g_track_live == 0) return;
+	plat_rw_exclusive(&g_track_lock);
+	if (g_track_tab && g_track_cap > 0) {
+		size_t mask = g_track_cap - 1;
+		size_t h = track_hash(ptr) & mask;
+		while (g_track_tab[h].state != 0) {
+			if (g_track_tab[h].state == 1 && g_track_tab[h].ptr == ptr) {
+				g_track_tab[h].state = 2;
+				g_track_live--;
+				break;
+			}
+			h = (h + 1) & mask;
+		}
+	}
+	plat_rw_exclusive_done(&g_track_lock);
+}
+
+int pc_track_live_count(void) {
+	plat_rw_shared(&g_track_lock);
+	int n = (int)g_track_live;
+	plat_rw_shared_done(&g_track_lock);
+	return n;
+}
+
+int pc_track_report(void *stdio_file) {
+	FILE *out = stdio_file ? (FILE *)stdio_file : stderr;
+	plat_rw_shared(&g_track_lock);
+	int leaks = (int)g_track_live;
+	if (leaks > 0) {
+		fprintf(out, "cphoto: %d leaked tracked instance(s):\n", leaks);
+		int shown = 0;
+		for (size_t i = 0; i < g_track_cap && shown < 64; i++) {
+			if (g_track_tab[i].state != 1) continue;
+			fprintf(out, "  leak: %s id=%llu name=\"%s\" ptr=%p\n",
+				g_track_tab[i].kind ? g_track_tab[i].kind : "?",
+				(unsigned long long)g_track_tab[i].id,
+				g_track_tab[i].name, g_track_tab[i].ptr);
+			shown++;
+		}
+		if (leaks > shown) fprintf(out, "  ... and %d more\n", leaks - shown);
+		fflush(out);
+	}
+	plat_rw_shared_done(&g_track_lock);
+	return leaks;
+}

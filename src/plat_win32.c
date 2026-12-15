@@ -24,6 +24,7 @@ uint64_t plat_tick_freq(void) {
 double now_ms(void) { return (double)plat_ticks() * 1000.0 / (double)plat_tick_freq(); }
 
 bool cpu_has_avx2(void) {
+	if (cphoto_env_opt_in("CPHOTO_NO_SIMD")) return false;
 	static volatile long g_avx2 = -1;
 	long v = g_avx2;
 	if (v >= 0) return v != 0;

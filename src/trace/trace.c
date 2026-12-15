@@ -243,6 +243,7 @@ static double g_zone_cost_ns;
 double trace_zone_cost_ns(void) { return g_zone_cost_ns; }
 
 void trace_init(void) {
+	pc_log_init();
 	trace_thread_name("ui");
 	g_capture_t0 = plat_ticks();
 	g_slow_ticks = cphoto_env_on_cached("CPHOTO_TRACE_KEEP_SLOW") ? (int64_t)plat_tick_freq() * TRACE_SLOW_MS / 1000 : 0;

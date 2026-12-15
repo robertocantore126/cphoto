@@ -14,7 +14,8 @@ typedef enum {
 	MEM_CACHE,    /* composite cache and mips, icon cache */
 	MEM_SCRATCH,  /* temporary buffers of one operation */
 	MEM_STROKE,   /* brush coverage of the stroke in progress */
-	MEM_DOC,      /* document and layer structures, history */
+	MEM_DOC,      /* document and layer structures */
+	MEM_HISTORY,  /* undo history snapshots and retained states */
 	MEM_UI,       /* frame buffer helpers, widgets, selection outline */
 	MEM_IO,       /* decode/encode buffers */
 	MEM_TRACE,    /* the tracer's own buffers */
@@ -41,6 +42,14 @@ typedef struct {
 void pc_mem_stats(MemTag tag, MemStats *out);
 void pc_mem_total(MemStats *out);
 const char *mem_tag_name(MemTag tag);
+
+/* Optional live-object leak tracker (enabled by CPHOTO_LOG=leaks or pc_track_set_enabled). */
+void pc_track_set_enabled(bool on);
+bool pc_track_enabled(void);
+void pc_track_add(const void *ptr, const char *kind, uint64_t id, const char *name);
+void pc_track_del(const void *ptr);
+int pc_track_live_count(void);
+int pc_track_report(void *stdio_file); /* FILE * or NULL for stderr */
 
 #define xmalloc(n) pc_alloc((n), PC_MEM_TAG)
 #define xcalloc(n, s) pc_calloc((n), (s), PC_MEM_TAG)

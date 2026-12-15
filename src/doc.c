@@ -314,6 +314,7 @@ Layer *layer_retain(Layer *l) {
 
 void layer_release(Layer *l) {
 	if (!l || plat_dec(&l->refs) > 0) return;
+	pc_track_del(l);
 	layer_free(l);
 	xfree(l);
 }
@@ -321,6 +322,7 @@ void layer_release(Layer *l) {
 Layer *layer_clone_new(const Layer *src) {
 	Layer *dst = xmalloc(sizeof *dst);
 	layer_clone(dst, src);
+	pc_track_add(dst, "Layer", dst->id, dst->name);
 	return dst;
 }
 
@@ -373,6 +375,7 @@ Document *doc_new(int w, int h, ColorMode mode, SampleType depth, const float bg
 	}
 	doc_insert_layer(d, 0, &l);
 	d->active = 0;
+	pc_track_add(d, "Document", d->id, d->name);
 	return d;
 }
 
@@ -382,6 +385,7 @@ void doc_preview_release(DocPreview *p) { if (p && plat_dec(&p->refs) <= 0) { xf
 Document *doc_clone(const Document *s) {
 	Document *d = xmalloc(sizeof *d);
 	doc_clone_into(d, s);
+	pc_track_add(d, "Document", d->id, d->name);
 	return d;
 }
 
@@ -453,6 +457,7 @@ void doc_free_fields(Document *d) {
 
 void doc_free(Document *d) {
 	if (!d) return;
+	pc_track_del(d);
 	doc_free_fields(d);
 	xfree(d);
 }
@@ -506,6 +511,7 @@ int doc_insert_layer(Document *d, int index, const Layer *l) {
 	*lp = *l;
 	lp->refs = 1;
 	lp->gen = next_id();
+	pc_track_add(lp, "Layer", lp->id, lp->name);
 	d->layers[index] = lp;
 	d->nlayers++;
 	d->struct_rev = lp->gen;

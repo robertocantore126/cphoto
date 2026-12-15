@@ -20,6 +20,7 @@
 #include <stddef.h>
 #include <wchar.h>
 #include "alloc.h"
+#include "log.h"
 
 typedef enum { CAT_CPU, CAT_GPU, CAT_IO, CAT_UI, CAT_WORKER, CAT_COUNT } TraceCat;
 
