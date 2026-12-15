@@ -433,6 +433,9 @@ void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *
 	CpuBatchCtx ctx = { c, d, jobs, out_rgba };
 	par_for(njobs, cpu_tile_job, &ctx);
 }
+void compose_gpu_run_cpu_jobs_bg(const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba) { /* render thread: the UI thread noted the preview */
+	if (d && jobs && njobs > 0 && out_rgba) { CpuBatchCtx ctx = { NULL, d, jobs, out_rgba }; par_for(njobs, cpu_tile_job, &ctx); }
+}
 
 /* ---------------- GPU census, route planner, tree & spatial dirty masks ---------------- */
 

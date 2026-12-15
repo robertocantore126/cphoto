@@ -258,8 +258,8 @@ static void tf_bg_job(void *ctx, int i) {
 }
 
 bool app_transform_busy(const App *a) {
-	(void)a;
-	return g_bg_tf != NULL;
+	(void)a; /* a live-transform bake writes the layer's pixels: input, commands and a second Ctrl+T wait for it */
+	return g_bg_tf != NULL || engine_xf_bake_running();
 }
 
 void app_transform_poll(App *a) {
@@ -316,10 +316,13 @@ void app_transform_commit(App *a) {
 			}
 		}
 		Homography h, inv;
+		/* what the background bake does not do: make a Background layer transparent, warp a group's own mask */
+		if (target_li >= 0 && (a->s.doc->layers[target_li]->is_background || (a->s.doc->layers[target_li]->kind == LAYER_GROUP && a->s.doc->layers[target_li]->has_mask))) target_li = -1;
 		if (target_li >= 0 && homography_rect_to_quad(sr, q, &h) && homography_inverse(&h, &inv)) {
 			g_tf.active = false; g_tf.dragging = false;
 			tf_preview_end(a);
 			engine_xf_bake_wait(&a->s); /* R2.4: keep at most one live transform */
+			engine_transform_chain_settle(&a->s);
 			Layer *l = doc_layer_mut(a->s.doc, target_li);
 			Rect sbb = l->kind == LAYER_GROUP ? rect_make((int)floor(sr[0]), (int)floor(sr[1]), (int)ceil(sr[2]), (int)ceil(sr[3])) : surface_content_bounds(&l->pixels);
 			double minx = 1e18, miny = 1e18, maxx = -1e18, maxy = -1e18;

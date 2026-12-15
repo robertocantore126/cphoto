@@ -203,6 +203,41 @@ with every opt-in on, all green except `test_engine_plan` (expected with the gra
 Not yet measured: any of this in the running app (a new trace), S2 with real undo, S4 under
 memory pressure.
 
+### In the app, and Gemini's audit (Claude, 2026-12-15)
+
+Used in the GUI with every opt-in on (f0b55db): the render thread left whole tiles empty and spun
+a core while idle (each submit cancelled the previous batch; a sync took other batches' results;
+the 8-entry ready list evicted unread ones). The headless probe synced all 72 tiles at once and
+missed all of it; it now syncs 8 at a time (`PROBE_BATCH`). Live-transform bakes also waited for
+input to land.
+
+Gemini then audited the branch (25 claims). Checked against the code; fixed:
+- Default path: the non-flat GPU Free Transform preview skipped every layer (textures are freed in
+  GPU mode); the parallel Move commit skipped shape/smart rebuilds and fill invalidation; a zoom
+  that moved the prefix end kept stale checkpoints; `spill_evict_to` stopped after the 4 ms slice;
+  the shared kids tree was not checked against `topo_rev`/`parent_rev`.
+- S1: rehash to a smaller table looped for ever; eviction age underflowed and evicted current
+  slots; nodes were not rebuilt on in-place blend/clip/knockout/FX/transform changes; descendant
+  knockout inside an isolated group; CPU populate of a group during a GPU preview.
+- S3: prefix results with no `CG_CP_PART` slot leaked temp slots (now composed synchronously);
+  unread off-screen results kept the app ticking (aged out after 120 frames); deferred tiles were
+  not "pending"; prefetch overwrote finer tiles; `g_tf` was read by workers (render thread now notes
+  the preview at submit; worker fingerprints go through a locked, pointer-free query).
+- Mips: plan cache keyed without step or mip/graph slot epochs; sub-tile offset with an opaque
+  default; tombstones never compacted.
+- S2: a bake did not count as a busy transform (second Ctrl+T, panels, history); a resumed chain
+  was left behind and later restored over the live result; ancestor and child FX not refreshed;
+  Background layers and masked groups now take the ordinary commit; `compose_gpu_xf_sync` built a
+  float buffer of the whole group and dropped layer masks.
+- T5.2: the group FX fingerprint missed the group itself and Global Light; a mismatch dirtied a
+  group whose effect Undo had already restored.
+- S4: uniform-tile fields read without ordering; packed RAM missing from stats, op admission and
+  history trim; a mip built from a failed spill read was cached.
+
+Left as they are: CPU compositing paths ignore `xf.active` until the bake lands (a short window;
+input and commands now wait for it); next-zoom prefetch to step 1 is refused (by design: whole
+tiles at full size); a stale `gpu_pool_id` only costs a mip, not correctness.
+
 ## What the trace shows
 
 43 frames took over 33 ms, 21.4 s in total. Every one of them is one of two causes:

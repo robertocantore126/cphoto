@@ -347,6 +347,7 @@ uint32_t compose_gpu_ensure_lut(struct PlatGpuRes *res, GpuLutSlot *luts, uint64
 typedef struct GpuPlanCache GpuPlanCache;
 typedef struct GpuMipCache GpuMipCache;
 GpuMipCache *gpu_mip_cache_create(void);
+uint64_t gpu_mip_epoch(const GpuMipCache *mc);
 void gpu_mip_cache_clear(GpuMipCache *mc, PlatGpuRes *res);
 void gpu_mip_cache_destroy(GpuMipCache *mc, PlatGpuRes *res);
 bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
@@ -364,6 +365,7 @@ bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d
 /* S1: Retained GPU render graph (CPHOTO_GRAPH) */
 typedef struct GpuGraph GpuGraph;
 GpuGraph *gpu_graph_create(void);
+uint64_t gpu_graph_epoch(const GpuGraph *gg);
 void gpu_graph_clear(GpuGraph *gg, PlatGpuRes *res);
 void gpu_graph_destroy(GpuGraph *gg, PlatGpuRes *res);
 void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts);
@@ -378,9 +380,11 @@ void render_thread_drop(void);
 bool render_thread_pending(void);
 void render_thread_requeue_ready(CompCache *c, const Document *d);
 void render_thread_upload_ready(CompGpu *cg, const Document *d, const uint32_t *tiles, int ntiles, int from, int step, uint64_t part_fp);
-void render_thread_submit_missing(CompGpu *cg, const Document *d, const GpuCpuJob *jobs, int njobs,
-                                  int from, int step, uint64_t part_fp);
-void compose_gpu_upload_render_tile(CompGpu *cg, const GpuCpuJob *job, int step, uint64_t part_fp, const uint8_t *rgba);
+/* Reorders jobs: [0, return) are the render thread's; a prefix job with no CG_CP_PART slot to land in
+ * is left after them for the caller to compose synchronously. */
+int render_thread_submit_missing(CompGpu *cg, const Document *d, GpuCpuJob *jobs, int njobs,
+                                 int from, int step, uint64_t part_fp);
+bool compose_gpu_upload_render_tile(CompGpu *cg, const GpuCpuJob *job, int step, uint64_t part_fp, const uint8_t *rgba);
 bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int ntiles, int step, int tw);
 void render_thread_upload_prefetch(CompGpu *cg, const Document *d, uint8_t *ever_step, int tw, int nt);
 bool render_thread_wait_deadline(double timeout_ms);
@@ -392,6 +396,7 @@ void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const Gpu
 /* P4.1/P4.3: Frozen-group TreeCache tile -> RGBA8 for GPU planner. */
 bool gpu_frozen_group_unpack(TreeCache *tc, uint64_t group_id, int tx, int ty, uint64_t *out_stamp, uint8_t *out_rgba8);
 void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba);
+void compose_gpu_run_cpu_jobs_bg(const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba); /* render thread */
 
 size_t compose_gpu_census(const Document *d, int *out_unique_tiles);
 GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *out_prefix_end);
@@ -417,6 +422,8 @@ void compose_gpu_tf_update(const float inv_m[9], float front, const Rect *dst_bb
 void compose_gpu_tf_end(void);
 const GpuTfLayer *compose_gpu_tf_find(uint64_t layer_id);
 uint64_t compose_gpu_tf_ver(void);
+uint64_t compose_gpu_tf_layer_ver(uint64_t layer_id, uint64_t otherwise); /* any thread */
+bool compose_gpu_tf_active(void);
 void compose_gpu_tf_forget(const CompGpu *cg);
 void compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs);
 bool compose_gpu_tf_failed(void); /* a tile composed on the CPU would have shown a layer untransformed */

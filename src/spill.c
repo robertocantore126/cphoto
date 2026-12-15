@@ -207,7 +207,7 @@ static void reg_remove(Tile *t) {
 }
 /* ---- cells ---- */
 static void resident_add(int64_t n) { plat_max64(&g_peak, plat_add64(&g_resident, n)); }
-static int64_t sweep(int64_t target, int64_t max_scan);
+static int64_t sweep_ex(int64_t target, int64_t max_scan, bool full); static int64_t sweep(int64_t target, int64_t max_scan) { return sweep_ex(target, max_scan, false); }
 
 static int64_t ram_tier_cap(void) {
 	uint64_t p = plat_physical_memory();
@@ -222,6 +222,8 @@ static int64_t tier_held(void) {
 	int64_t cap = ram_tier_cap(), p = g_packed;
 	return p < 0 ? 0 : (p < cap ? p : cap);
 }
+/* tile bytes in RAM, raw and packed (the tier moved packed out of g_resident only for the evictor's raw budget) */
+static int64_t ram_resident(void) { return g_resident + (cphoto_env_opt_in("CPHOTO_RAM_TIER") ? g_packed : 0); }
 static int64_t budgeted_resident(void) { return g_resident; } /* with the tier on, raw bytes only; off, packed bytes are in g_resident as before */
 static void packed_add(int64_t n) { plat_add64(&g_packed, n); if (!cphoto_env_opt_in("CPHOTO_RAM_TIER")) { if (n > 0) resident_add(n); else plat_add64(&g_resident, n); } }
 static int64_t raw_budget(int64_t b) {
@@ -307,7 +309,7 @@ void spill_account_external(int64_t delta_bytes) {
 	int64_t r = plat_add64(&g_resident, delta_bytes);
 	if (delta_bytes > 0) {
 		plat_max64(&g_peak, r);
-		if (g_active && r > g_active && g_wake) plat_event_set(g_wake);
+		if (g_active && r > raw_budget(g_active) && g_wake) plat_event_set(g_wake); /* the evictor's own threshold */
 	}
 }
 
@@ -530,7 +532,7 @@ static int64_t evict(Tile *t) {
 	if (!g_active || t->is_uniform || (!t->data && !t->packed)) goto done;
 	if (t->data && t->ext_alloc) { drop_data(t); freed = t->len; }
 	else if (t->data) {
-		if (cphoto_env_opt_in("CPHOTO_RAM_TIER") && t->len == SHUF_RGBA8_LEN) { const uint32_t *p = (const uint32_t *)t->data; uint32_t v = p[0]; size_t i = 1; while (i < 65536u && p[i] == v) i++; if (i == 65536u) { t->uniform_px = v; t->is_uniform = 1; drop_data(t); freed = t->len; goto done; } }
+		if (cphoto_env_opt_in("CPHOTO_RAM_TIER") && t->len == SHUF_RGBA8_LEN) { const uint32_t *p = (const uint32_t *)t->data; uint32_t v = p[0]; size_t i = 1; while (i < 65536u && p[i] == v) i++; if (i == 65536u) { t->uniform_px = v; plat_barrier(); t->is_uniform = 1; drop_data(t); /* readers check is_uniform without the lock: value first */ freed = t->len; goto done; } }
 		uint8_t *buf = work_buf(lz4_bound(t->len));
 		const uint8_t *src = t->data; uint8_t fmt = 0;
 		if (t->len == SHUF_RGBA8_LEN && !cphoto_env_opt_in("CPHOTO_NO_SHUFFLE_SPILL")) {
@@ -576,7 +578,7 @@ done:
 
 /* One bounded clock pass: evicts external caches (display tiles) first by rebuild cost,
  * then unreferenced resident tiles until resident <= target. */
-static int64_t sweep(int64_t target, int64_t max_scan) {
+static int64_t sweep_ex(int64_t target, int64_t max_scan, bool full) {
 	int64_t freed = 0, scanned = 0;
 	if (budgeted_resident() > target) {
 		ExtEvictor cbs[MAX_EXT_EVICTORS];
@@ -589,9 +591,10 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 			freed += cbs[i].cb(budgeted_resident() - target, cbs[i].ctx);
 		plat_rw_exclusive_done(&g_ext_exec_lock);
 	}
-	Tile *batch[32]; int ev_cnt = 0; bool inc = !cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP");
+	Tile *batch[32]; int ev_cnt = 0; bool inc = !full && !cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP");
 	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * 4ULL) / 1000ULL : 0;
-	while ((budgeted_resident() > target || tier_over()) && scanned < max_scan && g_active) {
+#define SWEEP_CUR() (full ? ram_resident() : budgeted_resident()) /* explicit: the target counts packed RAM too */
+	while ((SWEEP_CUR() > target || tier_over()) && scanned < max_scan && g_active) {
 		if (inc && (ev_cnt >= 256 || (tlim && plat_ticks() - t0 >= tlim))) break;
 		int nb = 0;
 		plat_rw_exclusive(&g_reg_lock);
@@ -601,7 +604,7 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 			Tile *t = g_reg[g_hand++];
 			scanned++;
 			if (t->is_uniform) continue; /* no heap bytes to free */
-			if (!t->data && (!t->packed || (cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed <= ram_tier_cap()))) continue;
+			if (!t->data && (!t->packed || (!full && cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed <= ram_tier_cap()))) continue;
 			if (t->frame_gen == (uint32_t)g_spill_frame && scanned < n) continue;
 			if (t->referenced > 0) { t->referenced--; continue; }
 			if (t->cost >= 2 && scanned < n) { t->cost--; continue; }
@@ -612,14 +615,14 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 		plat_rw_exclusive_done(&g_reg_lock);
 		if (n == 0) break;
 		for (int i = 0; i < nb; i++) {
-			if (budgeted_resident() > target || tier_over()) { int64_t f = evict(batch[i]); freed += f; if (f > 0) ev_cnt++; }
+			if (SWEEP_CUR() > target || tier_over()) { int64_t f = evict(batch[i]); freed += f; if (f > 0) ev_cnt++; }
 			tile_release(batch[i]);
 		}
 	}
 	return freed;
 }
 
-void spill_evict_to(int64_t target) { sweep(target, 2 * (int64_t)g_nreg + 64); }
+void spill_evict_to(int64_t target) { sweep_ex(target, 2 * (int64_t)g_nreg + 64, true); } /* explicit: reach the target, no 256-tile / 4 ms slice */
 
 static void evictor(void *ctx) {
 	(void)ctx;
@@ -670,7 +673,7 @@ void spill_set_budget(int64_t budget) {
 
 void spill_stats(SpillStats *o) {
 	memset(o, 0, sizeof *o);
-	o->resident = g_resident;
+	o->resident = ram_resident();
 	o->peak_resident = g_peak;
 	o->live = g_live;
 	o->budget = g_budget;
@@ -729,7 +732,7 @@ void spill_memory_budgets(MemoryBudgets *out) {
 	int64_t transient = effective / 8;
 	if (transient < mib) transient = mib;
 	if (transient > (2LL << 30)) transient = 2LL << 30;
-	int64_t untiled = rss > g_resident ? rss - g_resident : 0;
+	int64_t untiled = rss > ram_resident() ? rss - ram_resident() : 0;
 	int64_t tiles = effective - untiled - transient;
 	if (tiles < mib) tiles = mib;
 	out->ceiling = ceiling;
@@ -764,7 +767,7 @@ bool spill_reserve_op(int64_t bytes, char *err, size_t err_cap) {
 	spill_memory_budgets(&b);
 	PlatMemory pm;
 	plat_process_memory(&pm);
-	int64_t evictable = g_active ? g_resident : 0;
+	int64_t evictable = g_active ? ram_resident() : 0;
 	int64_t untiled = (int64_t)pm.working_set > evictable ? (int64_t)pm.working_set - evictable : 0;
 	int64_t available = b.effective - untiled;
 	if (available < b.transient_budget) available = b.transient_budget;

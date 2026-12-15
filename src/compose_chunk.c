@@ -90,7 +90,7 @@ static const DocKidTree *kids_active(const Document *d) {
 	if (cphoto_env_opt_in("CPHOTO_KIDS_STRUCT_REV"))
 		return t_kids.n == d->nlayers ? &t_kids : NULL;
 	const DocKidTree *k = d->kids;
-	return (k && k->n == d->nlayers) ? k : NULL;
+	return (k && k->n == d->nlayers && k->topo_rev == d->topo_rev && k->parent_rev == d->parent_rev) ? k : NULL; /* same count, new order: stale */
 }
 
 void compose_kids_ensure(const Document *d) {

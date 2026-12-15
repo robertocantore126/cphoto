@@ -303,6 +303,7 @@ bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, do
 bool engine_transform_chain_resume(Session *s, const int *idx, int n, double rect[4], double quad[4][2]);
 void engine_transform_chain_abort(Session *s);
 void engine_transform_chain_drop(Session *s);
+void engine_transform_chain_settle(Session *s);
 
 /* engine_transform_layer.c: one layer, off the session (a job may call these, except text_prepare) */
 typedef struct { uint8_t *rgba; int w, h, x, y; } TextBitmap; /* drawn glyphs: straight RGBA8, placed at x, y */
@@ -326,7 +327,8 @@ void engine_transform_bg_cancel(TfBgWork *w);
 void engine_xf_bake_start(Session *s, int idx);
 void engine_xf_bake_poll(Session *s);
 void engine_xf_bake_wait(Session *s);
-bool engine_bg_bake_pending(void); /* a live-transform bake or a group-effects rebuild has not landed yet */
+bool engine_bg_bake_pending(void);
+bool engine_xf_bake_running(void); /* a live transform's pixels are still being baked on a worker */ /* a live-transform bake or a group-effects rebuild has not landed yet */
 void session_tile_mem_note(const Session *s, char *out, size_t cap);
 /* T5.2: Background ancestor group FX rebuild after Move */
 void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid);
@@ -415,6 +417,8 @@ void layer_move_selected_into_group(Session *s, int group_idx);
  * and vector origin translated once and the offset cleared; a group's layers all take one offset;
  * what a group's move can change. */
 void layer_commit_offset(Session *s, Layer *l);
+/* The rebuilds after the content moved: the parallel Move commit translates on workers, then calls this. */
+void layer_commit_offset_after(Session *s, Layer *l, int dx, int dy, Rect old_b);
 /* Several selected layers (engine_group.c). The active layer is always selected; Ctrl-click
  * toggles, Shift-click selects the run from the active layer; layer_select selects one again, and
  * anything else that makes another layer active does too. */

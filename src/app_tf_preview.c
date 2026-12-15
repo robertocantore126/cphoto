@@ -501,7 +501,7 @@ static void tfp_update_gpu(Session *s, Rect bb, const Homography *h, const Homog
 				t = &g.l[dst_i];
 			}
 		}
-		if (t->is_group || !src_t->tex) continue;
+		if (t->is_group || t->idx < 0 || t->idx >= s->doc->nlayers) continue; /* GPU mode freed every texture after upload */
 		Rect lbb = bb;
 		if (!rect_is_empty(t->src)) {
 			double lx0 = 1e18, ly0 = 1e18, lx1 = -1e18, ly1 = -1e18;

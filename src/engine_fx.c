@@ -405,18 +405,27 @@ void doc_set_global_light(Session *s, float angle, float altitude, bool commit) 
 typedef struct {
 	Document snap;
 	uint64_t doc_id, group_ids[32], fps[32];
+	const FxStack *stack0[32]; /* the group's effect when the job started */
 	int ngroups;
 	volatile long done;
 } GroupFxBgJob;
 
+/* Everything the group's effect reads: the group itself (its FX settings, mask, place), its
+ * descendants, and the document's Global Light. Without the group, an edit to its own FX while the
+ * job ran was overwritten by the job's result. */
 static uint64_t gfx_desc_fp(const Document *d, uint64_t gid) {
 	uint64_t h = 0xCBF29CE484222325ULL;
+	uint32_t gla, glz; memcpy(&gla, &d->global_light_angle, 4); memcpy(&glz, &d->global_light_altitude, 4);
+	h = (h ^ (((uint64_t)gla << 32) | glz)) * 0x100000001b3ULL;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		if (l->id == gid || !doc_is_descendant(d, i, gid)) continue;
+		if (l->id != gid && !doc_is_descendant(d, i, gid)) continue;
+		uint32_t op; memcpy(&op, &l->opacity, 4);
 		h = (h ^ l->id) * 0x100000001b3ULL;
 		h = (h ^ (uint64_t)l->gen * 0x9E3779B97F4A7C15ULL) * 0x100000001b3ULL;
 		h = (h ^ l->pixels.ver * 0xBF58476D1CE4E5B9ULL) * 0x100000001b3ULL;
+		h = (h ^ (l->mask.ver * 0x94D049BB133111EBULL) ^ (uint64_t)(uintptr_t)l->fx) * 0x100000001b3ULL;
+		h = (h ^ (((uint64_t)(uint32_t)l->ox << 32) | (uint32_t)l->oy) ^ ((uint64_t)op << 1) ^ (uint64_t)l->visible) * 0x100000001b3ULL;
 	}
 	return h | 1ULL;
 }
@@ -444,7 +453,9 @@ void engine_group_fx_bg_poll(Session *s) {
 			int di = doc_find_layer_by_id(s->doc, j->group_ids[k]);
 			if (si < 0 || di < 0) continue;
 			if (gfx_desc_fp(s->doc, j->group_ids[k]) != j->fps[k]) { /* out of date: drop it */
-				doc_layer_mut(s->doc, di)->fx_dirty = true;
+				/* still the effect from before the Move: it needs the rebuild this job was for. Anything
+				 * else (Undo restored one, an edit rebuilt it) is that state's own and stays clean. */
+				if (s->doc->layers[di]->fx_stack == j->stack0[k]) doc_layer_mut(s->doc, di)->fx_dirty = true;
 				continue;
 			}
 			Layer *dst = doc_layer_mut(s->doc, di);
@@ -500,7 +511,7 @@ void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid) {
 	doc_clone_into(&j->snap, s->doc);
 	j->doc_id = s->doc->id;
 	memcpy(j->group_ids, gids, (size_t)ng * sizeof(uint64_t));
-	for (int k = 0; k < ng; k++) j->fps[k] = gfx_desc_fp(s->doc, gids[k]);
+	for (int k = 0; k < ng; k++) { j->fps[k] = gfx_desc_fp(s->doc, gids[k]); int gi = doc_find_layer_by_id(s->doc, gids[k]); j->stack0[k] = gi >= 0 ? s->doc->layers[gi]->fx_stack : NULL; }
 	j->ngroups = ng;
 	g_gfx_bg = j;
 	JobDesc desc = { JOB_PRIO_COMMIT, 1, gfx_bg_worker, NULL, j, 0, NULL };

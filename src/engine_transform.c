@@ -184,6 +184,15 @@ void engine_transform_chain_drop(Session *s) {
 	s->tf_chain = NULL;
 }
 
+/* A commit that does not go through the chain (CPHOTO_LIVE_XF): a resumed chain holds the originals,
+ * which the live transform warps, so its previous result goes; then the chain ends. Left resumed, a
+ * later drop put that stale result back over the live transform. */
+void engine_transform_chain_settle(Session *s) {
+	if (!s || !s->tf_chain) return;
+	if (s->tf_chain->resumed) { Rect r = chain_drop_done(s); if (s->doc && !rect_is_empty(r)) session_invalidate(s, rect_isect(r, doc_bounds(s->doc))); }
+	engine_transform_chain_drop(s);
+}
+
 bool engine_transform_chain_resume(Session *s, const int *idx, int n, double rect[4], double quad[4][2]) {
 	if (!s || !s->doc || !s->tf_chain) return false;
 	struct TfChain *c = s->tf_chain;
@@ -679,9 +688,12 @@ static void xf_bake_apply(Session *s, XfBakeJob *j) {
 							memset(&j->child_baked[k]->pixels, 0, sizeof clm->pixels);
 							if (clm->has_mask) { surface_free(&clm->mask); clm->mask = j->child_baked[k]->mask; memset(&j->child_baked[k]->mask, 0, sizeof clm->mask); }
 							clm->ox = clm->oy = 0;
+							session_refresh_layer_fx_own(s, clm);
 						}
 					}
 					memset(&l->xf, 0, sizeof l->xf);
+					session_refresh_layer_fx_own(s, l);
+					session_refresh_parents_fx(s, &idx, 1); /* as the ordinary commit does */
 					session_invalidate(s, doc_bounds(s->doc));
 				} else {
 					surface_free(&l->pixels);
@@ -690,6 +702,7 @@ static void xf_bake_apply(Session *s, XfBakeJob *j) {
 					l->ox = l->oy = 0;
 					memset(&l->xf, 0, sizeof l->xf);
 					session_refresh_layer_fx_own(s, l);
+					session_refresh_parents_fx(s, &idx, 1); /* as the ordinary commit does */
 					session_invalidate(s, rect_isect(rect_union(old_b, layer_tile_bounds(l)), doc_bounds(s->doc)));
 				}
 			}
@@ -751,6 +764,7 @@ void engine_xf_bake_start(Session *s, int idx) {
 
 bool engine_group_fx_bg_running(void);
 bool engine_bg_bake_pending(void) { return g_xf_bake != NULL || engine_group_fx_bg_running(); }
+bool engine_xf_bake_running(void) { return g_xf_bake != NULL; }
 
 void engine_xf_bake_poll(Session *s) {
 	if (!g_xf_bake || plat_cas(&g_xf_bake->done, 0, 0) == 0) return;

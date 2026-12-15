@@ -1089,11 +1089,14 @@ static void tool_up_paint(Session *s) {
 	PC_ZONE_END();
 }
 
-typedef struct { Layer **ls; } MoveCommitJob;
+typedef struct { Layer **ls; int *dxy; Rect *old_b; } MoveCommitJob;
 
 static void move_commit_raster_worker(void *ctx, int i) {
-	Layer *l = ((MoveCommitJob *)ctx)->ls[i];
+	MoveCommitJob *job = ctx;
+	Layer *l = job->ls[i];
 	int dx = l->ox, dy = l->oy;
+	job->dxy[2 * i] = dx; job->dxy[2 * i + 1] = dy;
+	job->old_b[i] = layer_tile_bounds(l);
 	Surface moved;
 	surface_translated(&moved, &l->pixels, dx, dy);
 	surface_free(&l->pixels);
@@ -1149,8 +1152,12 @@ static void tool_up_move(Session *s) {
 					par_ls[np++] = ml;
 			}
 			if (np >= 4) {
-				MoveCommitJob job = { par_ls };
+				MoveCommitJob job = { par_ls, xmalloc((size_t)np * 2 * sizeof(int)), xmalloc((size_t)np * sizeof(Rect)) };
 				par_for(np, move_commit_raster_worker, &job);
+				/* the worker zeroed ox/oy, so layer_commit_offset below returns at once: run its rebuilds here */
+				for (int k = 0; k < np; k++)
+					if (par_ls[k]->kind != LAYER_RASTER) layer_commit_offset_after(s, par_ls[k], job.dxy[2 * k], job.dxy[2 * k + 1], job.old_b[k]);
+				xfree(job.dxy); xfree(job.old_b);
 			}
 			xfree(par_ls);
 		}

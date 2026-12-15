@@ -11,7 +11,7 @@
 #include "trace/trace.h"
 #include <string.h>
 
-enum { RT_MAX_RUN = 4, RT_MAX_READY = 256 }; /* a full view is up to 72 single-tile batches */
+enum { RT_MAX_RUN = 4, RT_MAX_READY = 256, RT_MAX_AGE = 120 }; /* a full view is up to 72 single-tile batches; age in frames */
 
 typedef struct {
 	Document snap;
@@ -22,6 +22,7 @@ typedef struct {
 	uint64_t doc_id, struct_rev, part_fp;
 	int from, step;
 	uint8_t prefetch, cancelled;
+	uint16_t age;              /* frames spent in the ready list */
 	volatile long done;
 	JobHandle handle;
 } RenderBatch;
@@ -54,7 +55,7 @@ static void rt_worker(void *ctx, int i) {
 	(void)i;
 	RenderBatch *b = (RenderBatch *)ctx;
 	PC_ZONE_BEGIN("render_thread.cpu_jobs", CAT_WORKER);
-	compose_gpu_run_cpu_jobs(NULL, &b->snap, b->jobs, b->njobs, b->rgba);
+	compose_gpu_run_cpu_jobs_bg(&b->snap, b->jobs, b->njobs, b->rgba);
 	PC_ZONE_END();
 }
 
@@ -103,7 +104,7 @@ bool render_thread_pending(void) {
 	rt_harvest();
 	for (int i = 0; i < g_rt.nr; i++) if (!g_rt.run[i]->prefetch) return true;
 	for (int i = 0; i < g_rt.nready; i++) if (!g_rt.ready[i]->prefetch) return true;
-	return false;
+	return g_rt.ndef > 0; /* turned-away tiles are re-dirtied by the next frame's requeue */
 }
 
 void render_thread_requeue_ready(CompCache *c, const Document *d) {
@@ -115,16 +116,21 @@ void render_thread_requeue_ready(CompCache *c, const Document *d) {
 		g_rt.ndef = 0; c->gpu_dirty_gen++;
 	}
 	if (g_rt.nready <= 0) return;
-	for (int r = 0; r < g_rt.nready; r++) {
+	bool marked = false;
+	for (int r = 0; r < g_rt.nready; ) {
 		RenderBatch *b = g_rt.ready[r];
-		if (b->prefetch || b->doc_id != d->id) continue;
+		if (b->prefetch || b->doc_id != d->id) { r++; continue; }
+		/* a result whose tile never comes back into a sync (scrolled off screen) kept pending() true and
+		 * this function bumping the generation every frame; its tile keeps its dirty bit when dropped */
+		if (++b->age > RT_MAX_AGE) { rt_remove_ready(r); continue; }
 		for (int i = 0; i < b->njobs; i++) {
 			if (b->consumed[i]) continue;
 			uint32_t tidx = b->jobs[i].tile_idx;
-			if ((int)tidx < nt) c->gpu_dirty[tidx] = 1;
+			if ((int)tidx < nt && !c->gpu_dirty[tidx]) { c->gpu_dirty[tidx] = 1; marked = true; }
 		}
+		r++;
 	}
-	c->gpu_dirty_gen++;
+	if (marked) c->gpu_dirty_gen++; /* only when a bit changed: a bump forces a tree rebuild and re-plan */
 }
 
 static bool batch_covers(const RenderBatch *b, const Document *d, const GpuCpuJob *job, int from, int step,
@@ -173,10 +179,15 @@ void render_thread_upload_ready(CompGpu *cg, const Document *d, const uint32_t *
 }
 
 /* Submit a new batch only for tiles not already running or ready (R3). */
-void render_thread_submit_missing(CompGpu *cg, const Document *d, const GpuCpuJob *jobs, int njobs,
-                                  int from, int step, uint64_t part_fp) {
-	(void)cg;
-	if (!d || !jobs || njobs <= 0 || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return;
+int render_thread_submit_missing(CompGpu *cg, const Document *d, GpuCpuJob *jobs, int njobs,
+                                 int from, int step, uint64_t part_fp) {
+	if (!d || !jobs || njobs <= 0 || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return 0;
+	/* a prefix result lands only in its CG_CP_PART slot: in a temp slot it leaked and seeded nothing */
+	int na = 0;
+	for (int j = 0; j < njobs; j++)
+		if (compose_gpu_upload_render_tile(cg, &jobs[j], step, part_fp, NULL)) { GpuCpuJob t = jobs[na]; jobs[na++] = jobs[j]; jobs[j] = t; }
+	njobs = na;
+	if (njobs <= 0) return 0;
 	rt_harvest();
 	GpuCpuJob *miss = (GpuCpuJob *)pc_alloc((size_t)njobs * sizeof(GpuCpuJob), MEM_SCRATCH);
 	int nm = 0;
@@ -196,7 +207,8 @@ void render_thread_submit_missing(CompGpu *cg, const Document *d, const GpuCpuJo
 	 * resubmitted, a cycle that never settled when one sync had a single tile) */
 	bool full = g_rt.nr >= RT_MAX_RUN || g_rt.nr + g_rt.nready >= RT_MAX_READY;
 	if (nm > 0 && full) for (int j = 0; j < nm; j++) rt_defer(miss[j].tile_idx);
-	if (nm == 0 || full) { pc_free(miss); return; }
+	if (nm == 0 || full) { pc_free(miss); return njobs; }
+	compose_gpu_tf_note_cpu(d, miss, nm); /* here on the UI thread: the worker must not read the preview state */
 	RenderBatch *b = (RenderBatch *)pc_calloc(1, sizeof *b, MEM_CACHE);
 	doc_clone_into(&b->snap, d);
 	b->jobs = (GpuCpuJob *)pc_alloc((size_t)nm * sizeof(GpuCpuJob), MEM_CACHE);
@@ -211,6 +223,7 @@ void render_thread_submit_missing(CompGpu *cg, const Document *d, const GpuCpuJo
 	b->handle = job_submit_deadline(&desc, 16.0);
 	if (b->handle.seq == 0 && plat_cas(&b->done, 0, 0) == 0) { rt_worker(b, 0); rt_done(b, false); }
 	pc_free(miss);
+	return njobs;
 }
 
 /* R6/Z4: Submit next-zoom prefetch tiles as a lowest-priority render-thread job. Never runs inline
@@ -267,6 +280,8 @@ void render_thread_upload_prefetch(CompGpu *cg, const Document *d, uint8_t *ever
 			if (b->consumed[j]) continue;
 			const GpuCpuJob *job = &b->jobs[j];
 			if ((int)job->tile_idx >= nt) { b->consumed[j] = 1; continue; }
+			uint8_t es = ever_step[job->tile_idx]; /* the tile already shows this step or a finer one: keep it */
+			if (es != 0 && !(es & 0x80u) && es <= (uint8_t)b->step) { b->consumed[j] = 1; continue; }
 			const uint8_t *tile = b->rgba + (size_t)j * TILE_SIZE * TILE_SIZE * 4u;
 			compose_gpu_upload_render_tile(cg, job, b->step, 0, tile);
 			ever_step[job->tile_idx] = (uint8_t)b->step;

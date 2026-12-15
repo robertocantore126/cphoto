@@ -151,7 +151,7 @@ static void pyr_mip_sample_tile(Tile *t, int lvl, int x0, int y0, int step, int 
 		plat_rw_shared_done(&sh->lock);
 		uint8_t *tmp = xmalloc(PYR_MIP_BYTES);
 		pyr_mip_build(t, tmp);
-		plat_rw_exclusive(&sh->lock);
+		if (t->failed) { xfree(tmp); goto direct; } plat_rw_exclusive(&sh->lock); /* failed spill read: placeholder bytes, not cached */
 		int hit = -1;
 		for (int k = 0; k < PYR_MIP_SLOTS; k++) if (sh->s[k].seq == seq && sh->s[k].px) { hit = k; break; }
 		if (hit >= 0) xfree(tmp);
@@ -161,7 +161,7 @@ static void pyr_mip_sample_tile(Tile *t, int lvl, int x0, int y0, int step, int 
 		for (int k = 0; k < PYR_MIP_SLOTS; k++) if (sh->s[k].seq == seq && sh->s[k].px) { mip = sh->s[k].px + off; break; }
 		if (!mip) {
 			plat_rw_shared_done(&sh->lock);
-			const uint8_t *p0 = tile_pin(t);
+		direct:; const uint8_t *p0 = tile_pin(t);
 			for (int j = j0; j < j1; j++) {
 				int ly = (y0 + j * step) & (TILE_SIZE - 1);
 				float *o = out + ((size_t)j * w + i0) * 4;
@@ -514,8 +514,8 @@ void tile_meta_get(const Surface *s, Tile *t, TileMeta *out) {
 
 	TileMeta m;
 	memset(&m, 0, sizeof m);
-	if (t->is_uniform) { /* R4.2: uniform tiles have no bytes to pin or expand */
-		uint32_t v = t->uniform_px;
+	uint8_t uni = *(volatile uint8_t *)&t->is_uniform; plat_barrier(); /* the evictor sets the value, then the flag */
+	if (uni) { uint32_t v = *(volatile uint32_t *)&t->uniform_px; /* R4.2: uniform tiles have no bytes to pin or expand */
 		if (s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha) {
 			uint32_t def_v; memcpy(&def_v, s->defbytes, 4);
 			bool a = (v >> 24) != 0u, opaque = (v >> 24) == 255u, nd = v != def_v;

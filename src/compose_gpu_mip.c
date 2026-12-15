@@ -29,8 +29,10 @@ struct GpuMipCache {
 	int npages, page_cap;
 	MipEntry *ht;
 	uint32_t count, tombs;
+	uint64_t epoch; /* bumped whenever a slot an entry list may name is freed */
 	uint8_t scratch[128 * 128 * 4];
 };
+uint64_t gpu_mip_epoch(const GpuMipCache *mc) { return mc ? mc->epoch : 0; }
 
 static inline uint32_t mip_hash(const Tile *t, uint8_t lvl) {
 	uint64_t x = (uint64_t)(uintptr_t)t ^ ((uint64_t)lvl * 0x9E3779B97F4A7C15ULL);
@@ -55,7 +57,7 @@ void gpu_mip_cache_clear(GpuMipCache *mc, PlatGpuRes *res) {
 		for (int i = 0; i < mc->npages; i++)
 			if (mc->pages[i].used_mask) plat_gpu_res_free_slot(res, mc->pages[i].buf, mc->pages[i].slot);
 	}
-	mc->npages = 0; mc->count = 0; mc->tombs = 0;
+	mc->npages = 0; mc->count = 0; mc->tombs = 0; mc->epoch++;
 	if (mc->ht) memset(mc->ht, 0, MIP_HASH_CAP * sizeof(MipEntry));
 }
 
@@ -68,17 +70,26 @@ void gpu_mip_cache_destroy(GpuMipCache *mc, PlatGpuRes *res) {
 }
 
 static void mip_evict_old(GpuMipCache *mc, PlatGpuRes *res, uint64_t cur_gen) {
+	bool any = false;
 	for (uint32_t i = 0; i < MIP_HASH_CAP; i++) {
 		MipEntry *e = &mc->ht[i];
-		if (e->used != 1 || cur_gen - e->last_gen <= 4ULL) continue;
+		if (e->used != 1 || cur_gen < e->last_gen || cur_gen - e->last_gen <= 4ULL) continue;
 		MipPage *p = &mc->pages[e->page_idx];
 		p->used_mask &= ~(1ULL << e->sub);
 		if (p->used_mask == 0ULL && res) plat_gpu_res_free_slot(res, p->buf, p->slot);
-		e->used = 2; mc->count--; mc->tombs++;
+		e->used = 2; mc->count--; mc->tombs++; any = true;
 	}
+	if (any) mc->epoch++; /* cached plans may name the freed sub-slots */
 	if (mc->tombs * 2u >= MIP_HASH_CAP) {
-		/* Rehash in place by clearing dead tombstones when mostly empty. */
-		if (mc->count == 0) { memset(mc->ht, 0, MIP_HASH_CAP * sizeof(MipEntry)); mc->tombs = 0; }
+		/* rebuild without the tombstones: clearing only when empty left lookups scanning them for good */
+		MipEntry *fresh = (MipEntry *)pc_calloc(MIP_HASH_CAP, sizeof(MipEntry), MEM_CACHE);
+		for (uint32_t i = 0; i < MIP_HASH_CAP; i++) {
+			if (mc->ht[i].used != 1) continue;
+			uint32_t h = mip_hash(mc->ht[i].t, mc->ht[i].level);
+			while (fresh[h].used) h = (h + 1u) & (MIP_HASH_CAP - 1u);
+			fresh[h] = mc->ht[i];
+		}
+		pc_free(mc->ht); mc->ht = fresh; mc->tombs = 0;
 	}
 }
 

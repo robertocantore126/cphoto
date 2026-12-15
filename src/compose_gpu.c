@@ -433,7 +433,7 @@ mask_done:;
 					goto after_px;
 				}
 			}
-			if (!sh && cg->cur_step > 1 && gpu_mip_ensure(cg->mip_cache, cg->res, cg->pool_id, cg->gen, &l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8), cg->cur_step, &e)) { e.flags |= CG_FLAG_MIP; push_layer_entry(cg, l, nentries, &e); }
+			if (!sh && (l->ox & 255) == 0 && (l->oy & 255) == 0 && cg->cur_step > 1 && gpu_mip_ensure(cg->mip_cache, cg->res, cg->pool_id, cg->gen, &l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8), cg->cur_step, &e)) { e.flags |= CG_FLAG_MIP; push_layer_entry(cg, l, nentries, &e); }
 			else if (sh ? ensure_shifted_quad(cg, &l->pixels, tx, ty, l->ox, l->oy, &e) : ensure_surface_tile_off(cg, &l->pixels, tx, ty, l->ox, l->oy, false, NULL, &buf, &slot, NULL)) { if (!sh) { e.op = GPU_OP_RASTER; e.buf = buf; e.slot = slot; } push_layer_entry(cg, l, nentries, &e); }
 			else if (l->pixels.def[3] > 0.0f) { e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pack_rgba_f(l->pixels.def); push_layer_entry(cg, l, nentries, &e); }
 			else push_empty_base(cg, l, nentries);
@@ -617,24 +617,25 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 	}
 }
 
-void compose_gpu_upload_render_tile(CompGpu *cg, const GpuCpuJob *job, int step, uint64_t part_fp, const uint8_t *rgba) {
-	if (!cg || !cg->res || !job || !rgba) return;
-	if (job->is_full) { plat_gpu_res_upload_out_tile(cg->res, job->tile_idx, rgba); return; }
+bool compose_gpu_upload_render_tile(CompGpu *cg, const GpuCpuJob *job, int step, uint64_t part_fp, const uint8_t *rgba) { /* rgba NULL: can it land? */
+	if (!cg || !cg->res || !job) return false;
+	if (job->is_full) { if (rgba) plat_gpu_res_upload_out_tile(cg->res, job->tile_idx, rgba); return true; }
 	uint32_t buf = 0, slot = 0;
 	bool cp_ok = !cphoto_env_opt_in("CPHOTO_GPU_NO_PREFIX_CACHE") && ensure_cp_slot(cg, CG_CP_PART, (int)job->tile_idx, &buf, &slot);
-	if (!cp_ok && !alloc_temp_slot(cg, &buf, &slot)) return;
+	if (!cp_ok || !rgba) return cp_ok; /* never a temp slot: it was not freed, and nothing seeds from it */
 	plat_gpu_res_upload_tile(cg->res, buf, slot, rgba);
-	if (cp_ok) { GpuCpTile *p = &cg->cp_tiles[(size_t)CG_CP_PART * cg->cp_nt + job->tile_idx]; p->fp = part_fp; p->step = (uint8_t)step; p->valid = 1; }
+	{ GpuCpTile *p = &cg->cp_tiles[(size_t)CG_CP_PART * cg->cp_nt + job->tile_idx]; p->fp = part_fp; p->step = (uint8_t)step; p->valid = 1; } return true;
 }
 
 static void upload_cpu_results(CompGpu *cg, CompCache *c, const Document *d, const uint32_t *dirty_tiles, int ndirty, int from, int step, int ncpu) {
 	if (ncpu <= 0) return;
 	PC_ZONE_BEGIN("gpu.cpu_jobs", CAT_UI);
 	uint8_t *rgba = NULL;
-	if (c && cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) {
-		render_thread_submit_missing(cg, d, cg->cpu_jobs, ncpu, from, step, cg->part_fp);
-		for (int j = 0; j < ncpu; j++) for (int k = 0; k < ndirty; k++) if (dirty_tiles[k] == cg->cpu_jobs[j].tile_idx) cg->tstate[k].done = true;
-		PC_ZONE_END(); return;
+	if (c && cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) { /* it takes jobs [0, na); a prefix with no CG_CP_PART slot stays here */
+		int na = render_thread_submit_missing(cg, d, cg->cpu_jobs, ncpu, from, step, cg->part_fp);
+		for (int j = 0; j < na; j++) for (int k = 0; k < ndirty; k++) if (dirty_tiles[k] == cg->cpu_jobs[j].tile_idx) cg->tstate[k].done = true;
+		memmove(cg->cpu_jobs, cg->cpu_jobs + na, (size_t)(ncpu - na) * sizeof(GpuCpuJob)); ncpu -= na;
+		if (ncpu <= 0) { PC_ZONE_END(); return; }
 	}
 	rgba = (uint8_t *)pc_alloc((size_t)ncpu * TILE_SIZE * TILE_SIZE * 4u, MEM_SCRATCH); compose_gpu_run_cpu_jobs(c, d, cg->cpu_jobs, ncpu, rgba);
 	for (int j = 0; j < ncpu; j++) {
@@ -679,7 +680,7 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 	int nentries = 0, nb = 0, temp_base = cg->ntemps;
 	if (!cg->plan_cache) cg->plan_cache = gpu_plan_cache_create();
 	uint64_t doc_fp = (d->nlayers > 0 && cg->prefix_fp) ? cg->prefix_fp[d->nlayers - 1] : 0ULL;
-	uint64_t pass_fp = (doc_fp ^ cg->doc_id ^ (cg->evict_gen * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)cg->pool_id << 32) ^ (compose_gpu_tf_ver() * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)m->hi << 48)) | 1ULL;
+	uint64_t slot_ep = /* step, mip and graph epochs: the cached entry lists name mip and graph slots, chosen by step */ ((uint64_t)cg->cur_step << 56) ^ (gpu_mip_epoch(cg->mip_cache) * 0xD6E8FEB86659FD93ULL) ^ (gpu_graph_epoch(cg->graph) * 0x94D049BB133111EBULL), pass_fp = (doc_fp ^ slot_ep ^ cg->doc_id ^ (cg->evict_gen * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)cg->pool_id << 32) ^ (compose_gpu_tf_ver() * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)m->hi << 48)) | 1ULL;
 	plat_gpu_res_upload_begin(cg->res);
 	for (int k = 0; k < ndirty; k++) {
 		TileSyncState *ts = &cg->tstate[k];
@@ -735,13 +736,13 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	}
 	cg->gen++;
 	bool same_frame = c != NULL && c->gpu_dirty_gen != 0 && c->gpu_dirty_gen == cg->batch_dirty_gen && d->nlayers == cg->batch_nlayers;
-	if (!same_frame || cg->route_step != step) choose_route_cached(cg, d, step);
+	int old_route = cg->route, old_prefix = cg->prefix_end; if (!same_frame || cg->route_step != step) choose_route_cached(cg, d, step); bool route_moved = cg->route != old_route || cg->prefix_end != old_prefix; /* a zoom bumps no dirty gen, but its step can move the prefix */
 	PC_ZONE_BEGIN_ID(z_tgt, "gpu.ensure_target", CAT_UI); bool tgt_ok = cg->route != GPU_ROUTE_CPU && plat_gpu_res_ensure_target(cg->res, d->w, d->h); PC_ZONE_END_ID(z_tgt);
 	if (!tgt_ok) { cg->in_sync = false; PC_ZONE_END(); return false; }
 	if (!same_frame) { PC_ZONE_BEGIN_ID(zt, "gpu.tree", CAT_UI); compose_gpu_build_tree(&cg->tree, d); PC_ZONE_END_ID(zt); }
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th; gpu_graph_sync(cg->graph, d, &cg->tree);
 	int from = cg->route == GPU_ROUTE_PARTIAL ? cg->prefix_end : 0;
-	if (!same_frame) { PC_ZONE_BEGIN_ID(zp, "gpu.plan_cp", CAT_UI); plan_checkpoints(cg, d, from, nt); PC_ZONE_END_ID(zp); if (c) { cg->batch_dirty_gen = c->gpu_dirty_gen; cg->batch_nlayers = d->nlayers; } }
+	if (!same_frame || route_moved) { PC_ZONE_BEGIN_ID(zp, "gpu.plan_cp", CAT_UI); plan_checkpoints(cg, d, from, nt); PC_ZONE_END_ID(zp); if (c) { cg->batch_dirty_gen = c->gpu_dirty_gen; cg->batch_nlayers = d->nlayers; } }
 	int mask_from = 0;
 	if (cg->dyn_hi > 0 && cg->cp_tiles && ndirty <= 64 && cg->tree.ncpu_layers == 0) {
 		bool all_cp = true;
