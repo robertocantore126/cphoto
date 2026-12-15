@@ -593,8 +593,10 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 			freed += cbs[i].cb(g_resident - target, cbs[i].ctx);
 		plat_rw_exclusive_done(&g_ext_exec_lock);
 	}
-	Tile *batch[32];
+	Tile *batch[32]; int ev_cnt = 0; bool inc = !cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP");
+	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * 4ULL) / 1000ULL : 0;
 	while (g_resident > target && scanned < max_scan && g_active) {
+		if (inc && (ev_cnt >= 256 || (tlim && plat_ticks() - t0 >= tlim))) break;
 		int nb = 0;
 		plat_rw_exclusive(&g_reg_lock);
 		int n = g_nreg;
@@ -613,7 +615,7 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 		plat_rw_exclusive_done(&g_reg_lock);
 		if (n == 0) break;
 		for (int i = 0; i < nb; i++) {
-			if (g_resident > target) freed += evict(batch[i]);
+			if (g_resident > target) { int64_t f = evict(batch[i]); freed += f; if (f > 0) ev_cnt++; }
 			tile_release(batch[i]);
 		}
 	}
@@ -634,6 +636,7 @@ static void evictor(void *ctx) {
 			int64_t freed = sweep(b * 9 / 10, 2 * (int64_t)g_nreg + 64);
 			PC_ZONE_END();
 			if (!freed) break; /* everything pinned or referenced twice over: next wake */
+			if (!cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP")) plat_sleep(1);
 		}
 	}
 }
