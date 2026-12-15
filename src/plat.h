@@ -83,6 +83,7 @@ typedef struct {
 } PlatMemory;
 void plat_process_memory(PlatMemory *m);
 void plat_fatal(const char *msg);
+void plat_crash_handler_install(void);
 void *plat_alloc_large(size_t bytes); /* X11: MEM_LARGE_PAGES with silent fallback to pc_alloc */
 
 /* text */

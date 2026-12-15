@@ -116,3 +116,32 @@ void *plat_alloc_large(size_t bytes) {
 	}
 	return pc_alloc(bytes, MEM_TILE);
 }
+
+static char g_crash_buf[8192];
+
+static LONG WINAPI crash_exception_filter(EXCEPTION_POINTERS *ep) {
+	CreateDirectoryW(L"traces", NULL);
+	HANDLE f = CreateFileW(L"traces\\crash.txt", GENERIC_WRITE, FILE_SHARE_READ, NULL, CREATE_ALWAYS, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (f != INVALID_HANDLE_VALUE) {
+		void *frames[32];
+		USHORT nf = RtlCaptureStackBackTrace(0, 32, frames, NULL);
+		HMODULE mod = GetModuleHandleW(NULL);
+		int n = snprintf(g_crash_buf, sizeof g_crash_buf,
+			"cphoto unhandled exception\r\ncode=0x%08lX addr=%p thread=%lu base=%p\r\nframes=%u:\r\n",
+			ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionCode : 0ul,
+			ep && ep->ExceptionRecord ? ep->ExceptionRecord->ExceptionAddress : NULL,
+			GetCurrentThreadId(), (void *)mod, (unsigned)nf);
+		for (USHORT i = 0; i < nf && n > 0 && (size_t)n < sizeof g_crash_buf - 64; i++) {
+			uintptr_t off = mod ? (uintptr_t)frames[i] - (uintptr_t)mod : 0;
+			n += snprintf(g_crash_buf + n, sizeof g_crash_buf - (size_t)n,
+				"  #%02u %p (base+0x%llX)\r\n", (unsigned)i, frames[i], (unsigned long long)off);
+		}
+		if (n > 0) { DWORD wr = 0; WriteFile(f, g_crash_buf, (DWORD)n, &wr, NULL); }
+		CloseHandle(f);
+	}
+	return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void plat_crash_handler_install(void) {
+	SetUnhandledExceptionFilter(crash_exception_filter);
+}

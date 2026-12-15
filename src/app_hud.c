@@ -79,8 +79,8 @@ void app_draw_hud(App *a) {
 	snprintf(t, sizeof t, "dabs %lld   stroke px %lld   canvas px %lld   thumb px %lld", trace_counter_last(C_DABS),
 		trace_counter_last(C_STROKE_PIXELS), trace_counter_last(C_CANVAS_PIXELS), trace_counter_last(C_THUMB_PIXELS));
 	y = hud_line(a, p, y, t, lo);
-	snprintf(t, sizeof t, "commands %lld   history pushes %lld   input events %lld", trace_counter_last(C_COMMANDS),
-		trace_counter_last(C_HISTORY_PUSH), trace_counter_last(C_INPUT_EVENTS));
+	snprintf(t, sizeof t, "commands %lld   history %.1f MB (pushes %lld, expired %lld)   input %lld", trace_counter_last(C_COMMANDS),
+		mb((int64_t)trace_gauge_last(G_HISTORY_BYTES)), trace_counter_last(C_HISTORY_PUSH), trace_counter_total(C_HIST_EXPIRED), trace_counter_last(C_INPUT_EVENTS));
 	y = hud_line(a, p, y, t, lo);
 
 	y = hud_line(a, p, y + S(u, 4), "MEMORY                live MB   peak MB   allocs   frees", head);
