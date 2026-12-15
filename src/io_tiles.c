@@ -188,19 +188,25 @@ static bool pcc_write_tiles_stream(FILE *f, const Surface *s, TileCodec *c) {
 }
 
 bool pcc_write_tiles(FILE *f, const Surface *s, TileCodec *c) {
+	PC_ZONE_BEGIN("io.pcc.write_tiles", CAT_IO);
 	prepare(c, s);
 	bool stream = stream_save_on();
-	if (stream && s->count > CODEC_BATCH) return pcc_write_tiles_stream(f, s, c);
-	int nb = 0;
 	bool ok = true;
-	for (int k = 0; ok && k < s->cap; k++) {
-		if (!s->slots[k].t) continue;
-		c->tiles[nb] = s->slots[k].t;
-		c->xy[nb][0] = s->slots[k].x;
-		c->xy[nb][1] = s->slots[k].y;
-		if (++nb == CODEC_BATCH) { ok = flush_write(f, c, nb, stream); nb = 0; }
+	if (stream && s->count > CODEC_BATCH) {
+		ok = pcc_write_tiles_stream(f, s, c);
+	} else {
+		int nb = 0;
+		for (int k = 0; ok && k < s->cap; k++) {
+			if (!s->slots[k].t) continue;
+			c->tiles[nb] = s->slots[k].t;
+			c->xy[nb][0] = s->slots[k].x;
+			c->xy[nb][1] = s->slots[k].y;
+			if (++nb == CODEC_BATCH) { ok = flush_write(f, c, nb, stream); nb = 0; }
+		}
+		if (ok && nb) ok = flush_write(f, c, nb, stream);
 	}
-	if (ok && nb) ok = flush_write(f, c, nb, stream);
+	PC_LOG(PC_LOG_PCC, "write_tiles count=%d stream=%d ok=%d", s->count, stream ? 1 : 0, ok ? 1 : 0);
+	PC_ZONE_END();
 	return ok;
 }
 
@@ -233,8 +239,9 @@ static bool read_record(FILE *f, TileCodec *c, int i) {
 }
 
 bool pcc_read_tiles(FILE *f, Surface *s, int count, TileCodec *c, TileInterner *in) {
+	if (count < 0 || count > (1 << 24)) return false;
 	prepare(c, s);
-	bool ok = count >= 0;
+	bool ok = true;
 	for (int done = 0; ok && done < count;) {
 		int nb = imin(CODEC_BATCH, count - done);
 		for (int i = 0; ok && i < nb; i++) {
@@ -286,7 +293,7 @@ bool pcc_read_preview(FILE *f, Surface *s, TileCodec *c, TileInterner *in) {
 	if (!rd(f, &has, 1)) return false;
 	if (!has) return true;
 	int32_t cnt = 0;
-	if (!rd(f, &cnt, 4) || cnt < 0) return false;
+	if (!rd(f, &cnt, 4) || cnt < 0 || cnt > (1 << 24)) return false;
 	float def_rgba[4];
 	pf_to_rgba(s->fmt, s->def, def_rgba);
 	Surface lvl1;
@@ -537,7 +544,7 @@ bool pcc_batch_read_preview(FILE *f, Surface *s, TileReadBatch *b, TileInterner 
 	if (!rd(f, &has, 1)) return false;
 	if (!has) return true;
 	int32_t cnt = 0;
-	if (!rd(f, &cnt, 4) || cnt < 0) return false;
+	if (!rd(f, &cnt, 4) || cnt < 0 || cnt > (1 << 24)) return false;
 	Surface *lvl1 = surface_pyr_alloc_lvl1(s);
 	return pcc_batch_read_tiles(f, lvl1, cnt, b, in);
 }

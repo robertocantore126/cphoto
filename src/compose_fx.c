@@ -196,7 +196,7 @@ static void upsample_preview_level(const uint8_t *src, int sw, int sh, uint8_t *
 }
 
 void cache_seed_preview(CompCache *c, const Document *d) {
-	if (!c || !d || c->preview_seeded || !c->lvl[0]) return;
+	if (!c || !d || c->preview_seeded || c->dense_from >= c->levels || !c->lvl[c->dense_from]) return;
 	const uint8_t *src = NULL;
 	int sw = 0, sh = 0;
 	uint8_t *tmp = NULL;
