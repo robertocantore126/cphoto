@@ -446,6 +446,29 @@ uint8_t *tile_pin_mut(Tile *t) {
 	return t->data;
 }
 
+uint8_t *tile_pin_mut_discard(Tile *t) {
+	if (!t->referenced) t->referenced = 1;
+	uint32_t fg = (uint32_t)g_spill_frame;
+	if (t->frame_gen != fg) t->frame_gen = fg;
+	plat_rw_exclusive(&t->lock);
+	for (;;) { long s = t->pin_state; if (plat_cas(&t->pin_state, s | PIN_LOCKED, s) == s) break; }
+	while ((t->pin_state & ~PIN_LOCKED) != 0) TILE_PAUSE();
+	if (t->ext_alloc) { extent_free(t->ext_off, t->ext_alloc); t->ext_alloc = 0; }
+	if (t->packed) {
+		pc_free(t->packed);
+		plat_add64(&g_resident, -(int64_t)t->packed_len);
+		plat_add64(&g_packed, -(int64_t)t->packed_len);
+		t->packed = NULL; t->packed_len = 0;
+	}
+	if (!t->data) {
+		t->data = pc_alloc(t->len, MEM_TILE);
+		if (t->failed) { t->failed = 0; plat_add64(&g_failed, -1); }
+		resident_add((int64_t)t->len);
+	}
+	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1);
+	return t->data;
+}
+
 void tile_unpin_mut(Tile *t) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); }
 
 void tile_mark_cold(Tile *t) { t->referenced = 0; }

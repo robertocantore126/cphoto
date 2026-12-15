@@ -181,8 +181,20 @@ static void job_worker_main(void *arg) {
 
 		JobPrio saved_prio = t_job_prio;
 		t_job_prio = job->prio;
-		if (job_is_cancelled(job)) job->cancelled = true;
-		else job->fn(job->ctx, item);
+		bool fast_frame = (job->prio == JOB_PRIO_FRAME && job->max_workers == 0);
+		for (;;) {
+			if (job_is_cancelled(job)) job->cancelled = true;
+			else job->fn(job->ctx, item);
+			if (fast_frame && !job_is_cancelled(job)) {
+				long next_idx = plat_inc(&job->next) - 1;
+				if (next_idx < job->n) {
+					plat_add64(&job->left, -1); /* safe: next_idx keeps job->left >= 1 */
+					item = (int)next_idx;
+					continue;
+				}
+			}
+			break;
+		}
 		t_job_prio = saved_prio;
 
 		if (job->max_workers > 0) plat_dec(&job->active_w);

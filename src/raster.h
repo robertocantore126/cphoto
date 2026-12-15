@@ -104,6 +104,7 @@ void surface_fill_rect(Surface *s, Rect r, const float *px);
 #define INTERN_MAX 64
 typedef struct {
 	int n;
+	uint8_t ht[128]; /* P6.4: open-addressed hash table storing index+1 (0 = empty) */
 	struct { uint32_t len; uint8_t px[MAX_CHANNELS * 4]; Tile *t; } e[INTERN_MAX];
 } TileInterner;
 void interner_free(TileInterner *in);   /* drops the interner's references, not the tiles in use */

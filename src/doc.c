@@ -475,6 +475,7 @@ Layer *doc_layer_mut(Document *d, int index) {
 		l = copy;
 	}
 	l->gen = next_id();
+	d->struct_rev = l->gen;
 	return l;
 }
 
@@ -505,6 +506,7 @@ int doc_insert_layer(Document *d, int index, const Layer *l) {
 	lp->gen = next_id();
 	d->layers[index] = lp;
 	d->nlayers++;
+	d->struct_rev = lp->gen;
 	return index;
 }
 
@@ -513,6 +515,7 @@ void doc_remove_layer(Document *d, int index) {
 	layer_release((Layer *)d->layers[index]);
 	memmove(&d->layers[index], &d->layers[index + 1], sizeof(const Layer *) * (size_t)(d->nlayers - index - 1));
 	d->nlayers--;
+	d->struct_rev = next_id();
 	if (d->active >= d->nlayers) d->active = d->nlayers - 1;
 }
 
@@ -524,6 +527,7 @@ void doc_move_layer(Document *d, int from, int to) {
 	if (from < to) memmove(&d->layers[from], &d->layers[from + 1], sizeof(const Layer *) * (size_t)(to - from));
 	else memmove(&d->layers[to + 1], &d->layers[to], sizeof(const Layer *) * (size_t)(from - to));
 	d->layers[to] = l;
+	d->struct_rev = next_id();
 }
 
 void doc_unique_layer_name(const Document *d, const char *base, char *out, size_t cap) {

@@ -40,7 +40,7 @@ void chunk_ctrl_record(CompChunkCtrl *cc, int units, double elapsed_ms) {
 
 /* ---- Thread-local CSR child index for CPU compositor (eliminates O(groups * nlayers) scans) ---- */
 typedef struct {
-	uint64_t fp;
+	uint64_t doc_id, struct_rev;
 	int n, cap;
 	int *start, *list;
 } CpuKidTree;
@@ -50,12 +50,8 @@ static _Thread_local CpuKidTree t_kids;
 void compose_kids_ensure(const Document *d) {
 	int n = d ? d->nlayers : 0;
 	if (n <= 32) { t_kids.n = 0; return; }
-	uint64_t fp = 0x4B49445300000001ULL ^ d->id ^ ((uint64_t)n << 32);
-	for (int i = 0; i < n; i++) {
-		const Layer *l = d->layers[i];
-		fp = (fp ^ (l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL))) * 0x100000001b3ULL;
-	}
-	if (fp == t_kids.fp && t_kids.n == n) return;
+	if (d->struct_rev != 0 && d->id == t_kids.doc_id && d->struct_rev == t_kids.struct_rev && t_kids.n == n) return;
+	PC_ZONE_BEGIN("compose.kids", CAT_WORKER);
 	if (n + 2 > t_kids.cap) {
 		int nc = (n + 2) < 64 ? 64 : (n + 2) * 2;
 		pc_free(t_kids.start); pc_free(t_kids.list);
@@ -90,7 +86,8 @@ void compose_kids_ensure(const Document *d) {
 	memcpy(fill, t_kids.start, ((size_t)n + 1) * sizeof(int));
 	for (int i = 0; i < n; i++) if (pslot[i] >= 0) t_kids.list[fill[pslot[i]]++] = i;
 	pc_free(fill); pc_free(pslot);
-	t_kids.fp = fp; t_kids.n = n;
+	t_kids.doc_id = d->id; t_kids.struct_rev = d->struct_rev; t_kids.n = n;
+	PC_ZONE_END();
 }
 
 bool compose_kids_get(const Document *d, uint64_t parent_id, const int **out_list, int *out_k0, int *out_k1) {

@@ -484,7 +484,9 @@ static bool write_merged(FILE *f, bool psb, const Document *d, const wchar_t *pa
 	size_t *rle_len = par ? xmalloc((size_t)BAND * 4 * sizeof(size_t)) : NULL;
 	for (int y0 = 0; ok && y0 < h; y0 += BAND) {
 		int bh = imin(BAND, h - y0);
+		adj_look_set_exact(true);
 		compose_region(d, rect_make(0, y0, w, y0 + bh), band);
+		adj_look_set_exact(false);
 		if (par) {
 			PackMergedCtx pm = { band, w, bh, max_rle, rle, rle_len };
 			par_for(4 * bh, pack_merged_worker, &pm);

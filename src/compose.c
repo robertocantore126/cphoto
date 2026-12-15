@@ -37,6 +37,7 @@ static __declspec(thread) bool t_in_split, t_in_chunk, t_in_run, t_band_ro;
 static __declspec(thread) bool t_split_fill;
 static __declspec(thread) bool t_in_refine;
 static __declspec(thread) Interrupt t_interrupt;
+static __declspec(thread) uint64_t t_kind_sub;
 void compose_set_in_refine(bool on) { t_in_refine = on; }
 void compose_set_interrupt(Interrupt it) { t_interrupt = it; }
 void compose_set_band_ctx(CompCache *c, int tx, int ty, int shift, int band_y0, bool band_ro) { compose_set_subrect_ctx(c, tx, ty, shift, 0, band_y0, band_ro); }
@@ -440,8 +441,10 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 	float *sub_out = scratch_get(22, sn * 4);
 	float *sub_base = scratch_get(23, sn);
 	float *sub_cov = masked ? scratch_get(24, sn) : NULL;
-	for (int y = 0; y < sh; y++)
-		memcpy(sub_out + (size_t)y * sw * 4, out + ((size_t)(oy + y) * w + ox) * 4, (size_t)sw * 4 * sizeof(float));
+	bool full_w = (ox == 0 && sw == w);
+	float *dst_sub = full_w ? (out + (size_t)oy * w * 4) : sub_out;
+	if (!full_w)
+		for (int y = 0; y < sh; y++) memcpy(sub_out + (size_t)y * sw * 4, out + ((size_t)(oy + y) * w + ox) * 4, (size_t)sw * 4 * sizeof(float));
 	if (clipped) {
 		for (int y = 0; y < sh; y++)
 			memcpy(sub_base + (size_t)y * sw, base_alpha + (size_t)(oy + y) * w + ox, (size_t)sw * sizeof(float));
@@ -453,10 +456,10 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sub_lr.x0, sub_lr.y0, sw, sh, 1 << t_shift, src);
 	else read_rgba(&l->pixels, sub_lr, sw, sh, src);
 	bool sb_loaded = clipped;
-	compose_source_finish(l, sw, sh, sr, sub_out, src, NULL, NULL, masked, sub_cov, clipped, sub_base, &sb_loaded,
+	compose_source_finish(l, sw, sh, sr, dst_sub, src, NULL, NULL, masked, sub_cov, clipped, sub_base, &sb_loaded,
 		l->opacity * l->fill_opacity, NULL);
-	for (int y = 0; y < sh; y++)
-		memcpy(out + ((size_t)(oy + y) * w + ox) * 4, sub_out + (size_t)y * sw * 4, (size_t)sw * 4 * sizeof(float));
+	if (!full_w)
+		for (int y = 0; y < sh; y++) memcpy(out + ((size_t)(oy + y) * w + ox) * 4, sub_out + (size_t)y * sw * 4, (size_t)sw * 4 * sizeof(float));
 	if (!l->clipped) {
 		memset(base_alpha, 0, n * sizeof(float));
 		for (int y = 0; y < sh; y++)
@@ -700,16 +703,17 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 					}
 				}
 			}
-			if (kt0) PC_COUNT(C_KIND_ADJ_TICKS, (int64_t)(plat_ticks() - kt0));
+			if (kt0) { uint64_t dt = plat_ticks() - kt0; PC_COUNT(C_KIND_ADJ_TICKS, (int64_t)dt); t_kind_sub += dt; }
 			continue;
 		}
 		if (l->kind == LAYER_GROUP) {
+			uint64_t sub0 = t_kind_sub;
 			compose_group_layer(d, l, li, r, out, knock_shallow, knock_deep, masked, cov, l->clipped && base_loaded, base_alpha, &base_loaded, depth);
-			if (kt0) PC_COUNT(C_KIND_GROUP_TICKS, (int64_t)(plat_ticks() - kt0));
+			if (kt0) { uint64_t dt = plat_ticks() - kt0, ch = t_kind_sub - sub0; PC_COUNT(C_KIND_GROUP_TICKS, (int64_t)(dt > ch ? dt - ch : 0)); t_kind_sub = sub0 + dt; }
 			continue;
 		}
 		compose_raster_layer(l, li, d, lr, r, out, knock_shallow, knock_deep, masked, cov, cov_ready, l->clipped && base_loaded, base_alpha, &base_loaded);
-		if (kt0) PC_COUNT(kind_tick_counter(l->kind), (int64_t)(plat_ticks() - kt0));
+		if (kt0) { uint64_t dt = plat_ticks() - kt0; PC_COUNT(kind_tick_counter(l->kind), (int64_t)dt); t_kind_sub += dt; }
 	}
 }
 

@@ -14,11 +14,15 @@ cl /nologo /std:c17 /O1 /W3 /we4013 /D_CRT_SECURE_NO_WARNINGS /Foobj\check.obj t
 obj\check.exe . || exit /b 1
 if "%1"=="check" exit /b 0
 if "%1"=="test" goto test
-set OPT=/O2 /DNDEBUG
-if "%1"=="debug" set OPT=/Od /Zi
+set OPT=/O2 /GL /DNDEBUG
+set LOPT=/LTCG
+if "%1"=="debug" (
+	set OPT=/Od /Zi
+	set LOPT=
+)
 cl /nologo /std:c17 /MP %OPT% /W3 /we4013 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Foobj\ src\*.c src\trace\*.c /Fe:obj\cphoto-candidate.exe ^
 	user32.lib gdi32.lib comdlg32.lib shell32.lib gdiplus.lib ole32.lib oleaut32.lib windowscodecs.lib d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib shcore.lib dwmapi.lib ^
-	/link /SUBSYSTEM:WINDOWS || exit /b 1
+	/link %LOPT% /SUBSYSTEM:WINDOWS || exit /b 1
 rem The LLM contract gate (src\llm_selftest.c): every filter, adjustment, operation and MCP tool
 rem is validated and exercised on the candidate; cphoto.exe is replaced only when it passes.
 if exist obj\llm_selftest.txt del obj\llm_selftest.txt

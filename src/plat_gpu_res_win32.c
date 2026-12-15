@@ -540,13 +540,13 @@ uint32_t plat_gpu_res_max_slots(void) {
 
 static void upload_flush(PlatGpuRes *r) {
 	if (!r || !r->up_ptr) return;
-	plat_gpu_lock(r->gpu);
+	PC_ZONE_BEGIN("gpu.upload", CAT_UI); plat_gpu_lock(r->gpu);
 	ID3D11DeviceContext_Unmap(r->ctx, (ID3D11Resource *)r->upload_buf, 0);
 	for (int i = 0; i < r->up_n; i++) {
 		D3D11_BOX sbox = { r->up_ops[i].ring_off, 0, 0, r->up_ops[i].ring_off + r->up_ops[i].bytes, 1, 1 };
 		ID3D11DeviceContext_CopySubresourceRegion(r->ctx, (ID3D11Resource *)r->pool[r->up_ops[i].buf].buf, 0, r->up_ops[i].dst_off, 0, 0, (ID3D11Resource *)r->upload_buf, 0, &sbox);
 	}
-	plat_gpu_unlock(r->gpu);
+	plat_gpu_unlock(r->gpu); PC_ZONE_END();
 	r->up_ptr = NULL; r->up_n = 0;
 }
 void plat_gpu_res_upload_begin(PlatGpuRes *r) { if (r) { upload_flush(r); r->up_batch = true; } }

@@ -30,7 +30,7 @@ struct CompGpu {
 	GpuRoute route;
 	int doc_w, doc_h, prefix_end, route_nlayers, route_raw_tiles;
 	TileSlotEntry *slots;
-	uint32_t slot_cap, slot_count, pool_id;
+	uint32_t slot_cap, slot_count, tomb_count, pool_id;
 	GpuLutSlot *luts;
 	GpuTreeState tree;
 	GpuResEntry *entries; int entries_cap;
@@ -62,7 +62,6 @@ static void *grow_cache_buf(void *old_ptr, int *cap, int need, int min_cap, size
 	if (keep_n > 0 && old_ptr) memcpy(nb, old_ptr, (size_t)keep_n * elem_sz);
 	pc_free(old_ptr); *cap = nc; return nb;
 }
-
 static void choose_route_cached(CompGpu *cg, const Document *d) {
 	int raw = 0;
 	for (int i = 0; i < d->nlayers; i++) if (d->layers[i]->visible)
@@ -73,7 +72,6 @@ static void choose_route_cached(CompGpu *cg, const Document *d) {
 	cg->route_doc_id = d->id; cg->route_nlayers = d->nlayers; cg->route_vram = cg->vram_bytes; cg->route_raw_tiles = raw;
 	PC_ZONE_END();
 }
-
 static void free_cp_slots(CompGpu *cg, bool keep_hot) {
 	if (!cg || !cg->cp_tiles || cg->cp_nt <= 0) return;
 	int r1 = keep_hot ? CG_MAX_CPS : CG_CP_SLOTS;
@@ -112,46 +110,40 @@ static uint32_t pack_rgba_f(const float c[4]) { return pack_rgb_f(c) | ((uint32_
 static float *ensure_fbuf_scratch(CompGpu *cg) { if (!cg->fbuf_scratch) cg->fbuf_scratch = (float *)pc_alloc((size_t)TILE_SIZE * TILE_SIZE * 4u * sizeof(float), MEM_CACHE); return cg->fbuf_scratch; }
 static void free_slot_entry(CompGpu *cg, const TileSlotEntry *e) { if (e->is_g8) plat_gpu_res_free_gray_slot(cg->res, e->buf, e->slot); else plat_gpu_res_free_slot(cg->res, e->buf, e->slot); }
 
+static void rehash_slots(CompGpu *cg) {
+	TileSlotEntry *fresh = (TileSlotEntry *)pc_calloc(cg->slot_cap, sizeof(TileSlotEntry), MEM_CACHE);
+	uint32_t kept = 0;
+	for (uint32_t i = 0; i < cg->slot_cap; i++) if (cg->slots[i].used == 1) {
+		uint32_t h = tile_key_hash(cg->slots[i].t, cg->slots[i].tag) & (cg->slot_cap - 1);
+		while (fresh[h].used) h = (h + 1) & (cg->slot_cap - 1);
+		fresh[h] = cg->slots[i]; kept++;
+	}
+	pc_free(cg->slots); cg->slots = fresh; cg->slot_count = kept; cg->tomb_count = 0;
+	cg->pool_id = (uint32_t)plat_inc(&g_gpu_pool_epoch);
+}
+
 static bool evict_old_slots(CompGpu *cg, bool evict_all) {
 	PC_ZONE_BEGIN("gpu.evict", CAT_UI);
-	TileSlotEntry *fresh = (TileSlotEntry *)pc_calloc(cg->slot_cap, sizeof(TileSlotEntry), MEM_CACHE);
-	uint64_t cutoff = cg->gen;
-	if (!evict_all) {
-		uint64_t min_gen = cg->gen;
-		for (uint32_t i = 0; i < cg->slot_cap; i++)
-			if (cg->slots[i].used && cg->slots[i].last_gen < min_gen) min_gen = cg->slots[i].last_gen;
-		if (min_gen < cg->gen) { cutoff = min_gen + (cg->gen - min_gen) / 2ULL; if (cutoff >= cg->gen) cutoff = cg->gen - 1ULL; }
+	if (evict_all) {
+		uint32_t freed = 0;
+		for (uint32_t i = 0; i < cg->slot_cap; i++) if (cg->slots[i].used == 1) { free_slot_entry(cg, &cg->slots[i]); freed++; }
+		memset(cg->slots, 0, cg->slot_cap * sizeof(TileSlotEntry));
+		cg->slot_count = 0; cg->tomb_count = 0; cg->pool_id = (uint32_t)plat_inc(&g_gpu_pool_epoch);
+		PC_ZONE_END(); return freed > 0;
 	}
-	uint32_t kept = 0, freed = 0;
-	uint32_t target = evict_all ? cg->slot_count : (cg->slot_count / 8u < 256u ? 256u : cg->slot_count / 8u > 2048u ? 2048u : cg->slot_count / 8u);
-	uint32_t max_evict = evict_all ? cg->slot_count : (target * 2u < 4096u ? 4096u : target * 2u);
-	for (uint32_t i = 0; i < cg->slot_cap; i++) {
-		TileSlotEntry *e = &cg->slots[i];
-		if (!e->used) continue;
-		if (evict_all || (freed < max_evict && e->last_gen <= cutoff && e->last_gen < cg->gen)) { free_slot_entry(cg, e); freed++; }
-		else {
-			uint32_t h = tile_key_hash(e->t, e->tag) & (cg->slot_cap - 1);
-			while (fresh[h].used) h = (h + 1) & (cg->slot_cap - 1);
-			fresh[h] = *e; kept++;
-		}
+	uint64_t min_gen = cg->gen, cutoff = cg->gen;
+	for (uint32_t i = 0; i < cg->slot_cap; i++) if (cg->slots[i].used == 1 && cg->slots[i].last_gen < min_gen) min_gen = cg->slots[i].last_gen;
+	if (min_gen < cg->gen) { cutoff = min_gen + (cg->gen - min_gen) / 2ULL; if (cutoff >= cg->gen) cutoff = cg->gen - 1ULL; }
+	uint32_t freed = 0, target = cg->slot_count / 8u < 256u ? 256u : cg->slot_count / 8u > 2048u ? 2048u : cg->slot_count / 8u;
+	uint32_t max_evict = target * 2u < 4096u ? 4096u : target * 2u;
+	for (uint32_t i = 0; i < cg->slot_cap && freed < max_evict; i++) if (cg->slots[i].used == 1 && cg->slots[i].last_gen <= cutoff && cg->slots[i].last_gen < cg->gen) {
+		free_slot_entry(cg, &cg->slots[i]); cg->slots[i].used = 2; cg->slot_count--; cg->tomb_count++; freed++;
 	}
-	if (!evict_all && freed < target) {
-		for (uint32_t i = 0; i < cg->slot_cap && freed < target; i++)
-			if (fresh[i].used && fresh[i].last_gen < cg->gen) { free_slot_entry(cg, &fresh[i]); fresh[i].used = 0; freed++; kept--; }
-		if (freed > 0) {
-			TileSlotEntry *re = (TileSlotEntry *)pc_calloc(cg->slot_cap, sizeof(TileSlotEntry), MEM_CACHE);
-			for (uint32_t i = 0; i < cg->slot_cap; i++) if (fresh[i].used) {
-				uint32_t h = tile_key_hash(fresh[i].t, fresh[i].tag) & (cg->slot_cap - 1);
-				while (re[h].used) h = (h + 1) & (cg->slot_cap - 1);
-				re[h] = fresh[i];
-			}
-			pc_free(fresh); fresh = re;
-		}
+	for (uint32_t i = 0; i < cg->slot_cap && freed < target; i++) if (cg->slots[i].used == 1 && cg->slots[i].last_gen < cg->gen) {
+		free_slot_entry(cg, &cg->slots[i]); cg->slots[i].used = 2; cg->slot_count--; cg->tomb_count++; freed++;
 	}
-	pc_free(cg->slots);
-	cg->slots = fresh; cg->slot_count = kept; cg->pool_id = (uint32_t)plat_inc(&g_gpu_pool_epoch);
-	PC_ZONE_END();
-	return freed > 0;
+	if ((cg->slot_count + cg->tomb_count) * 4u >= cg->slot_cap * 3u) rehash_slots(cg);
+	PC_ZONE_END(); return freed > 0;
 }
 
 void compose_gpu_reset_doc(CompGpu *cg) {
@@ -174,11 +166,12 @@ static bool alloc_pool_slot(CompGpu *cg, uint32_t *out_buf, uint32_t *out_slot, 
 
 static bool slot_cache_acquire(CompGpu *cg, const Tile *t, uint64_t seq, uint32_t tag, bool is_g8,
                                uint32_t *out_buf, uint32_t *out_slot, uint16_t *out_hidx, bool *need_upload) {
-	if (cg->slot_count * 4u >= cg->slot_cap * 3u) evict_old_slots(cg, false);
+	if ((cg->slot_count + cg->tomb_count) * 4u >= cg->slot_cap * 3u) evict_old_slots(cg, false);
 	uint32_t h = tile_key_hash(t, tag) & (cg->slot_cap - 1);
 	for (uint32_t probe = 0; probe < cg->slot_cap; probe++) {
-		if (!cg->slots[h].used) break;
-		if (cg->slots[h].t == t && cg->slots[h].tag == tag) {
+		uint8_t u = cg->slots[h].used;
+		if (u == 0) break;
+		if (u == 1 && cg->slots[h].t == t && cg->slots[h].tag == tag) {
 			*need_upload = (cg->slots[h].seq != seq);
 			cg->slots[h].seq = seq; cg->slots[h].last_gen = cg->gen;
 			*out_buf = cg->slots[h].buf; *out_slot = cg->slots[h].slot; if (out_hidx) *out_hidx = (uint16_t)h;
@@ -190,11 +183,10 @@ static bool slot_cache_acquire(CompGpu *cg, const Tile *t, uint64_t seq, uint32_
 	uint32_t buf = 0, slot = 0;
 	if (!alloc_pool_slot(cg, &buf, &slot, is_g8)) { cg->miss = true; return false; }
 	h = tile_key_hash(t, tag) & (cg->slot_cap - 1);
-	while (cg->slots[h].used) h = (h + 1) & (cg->slot_cap - 1);
-	cg->slots[h] = (TileSlotEntry){ t, seq, tag, buf, slot, cg->gen, 1, (uint8_t)is_g8 };
-	cg->slot_count++;
-	*out_buf = buf; *out_slot = slot; if (out_hidx) *out_hidx = (uint16_t)h; *need_upload = true;
-	return true;
+	while (cg->slots[h].used == 1) h = (h + 1) & (cg->slot_cap - 1);
+	if (cg->slots[h].used == 2) cg->tomb_count--;
+	cg->slots[h] = (TileSlotEntry){ t, seq, tag, buf, slot, cg->gen, 1, (uint8_t)is_g8 }; cg->slot_count++;
+	*out_buf = buf; *out_slot = slot; if (out_hidx) *out_hidx = (uint16_t)h; *need_upload = true; return true;
 }
 
 static void pack_surface_rect_fallback(CompGpu *cg, const Surface *s, Rect lr, bool is_mask, const float *solid_rgb) {
@@ -230,7 +222,10 @@ static bool ensure_tile_resident(CompGpu *cg, const Surface *s, int tx, int ty, 
 	Tile *t = surface_tile_get(s, tx, ty);
 	if (!t) return false;
 	if (out_is_g8 && (is_mask || solid_rgb) && s->fmt.mode == MODE_GRAYSCALE && s->fmt.sample == SAMPLE_U8 && !s->fmt.alpha) {
-		if (t->gpu_pool_id == cg->pool_id && t->gpu_tag == 2u && t->gpu_seq == t->seq) { cg->slots[t->gpu_hidx].last_gen = cg->gen; *out_buf = t->gpu_buf; *out_slot = t->gpu_slot; *out_is_g8 = true; return true; }
+		if (t->gpu_pool_id == cg->pool_id && t->gpu_tag == 2u && t->gpu_seq == t->seq) {
+			TileSlotEntry *se = &cg->slots[t->gpu_hidx];
+			if (se->used == 1 && se->t == t && se->tag == 2u && se->seq == t->seq) { se->last_gen = cg->gen; *out_buf = se->buf; *out_slot = se->slot; *out_is_g8 = true; return true; }
+		}
 		bool up = false; uint16_t hi = 0;
 		if (!slot_cache_acquire(cg, t, t->seq, 2u, true, out_buf, out_slot, &hi, &up)) return false;
 		if (up) { plat_gpu_res_upload_gray_tile(cg->res, *out_buf, *out_slot, tile_pin(t)); tile_unpin(t); }
@@ -239,7 +234,10 @@ static bool ensure_tile_resident(CompGpu *cg, const Surface *s, int tx, int ty, 
 	}
 	if (out_is_g8) *out_is_g8 = false;
 	uint32_t tag = is_mask ? 1u : (solid_rgb ? (0x80000000u | pack_rgb_f(solid_rgb)) : 0u);
-	if (t->gpu_pool_id == cg->pool_id && t->gpu_tag == tag && t->gpu_seq == t->seq) { cg->slots[t->gpu_hidx].last_gen = cg->gen; *out_buf = t->gpu_buf; *out_slot = t->gpu_slot; return true; }
+	if (t->gpu_pool_id == cg->pool_id && t->gpu_tag == tag && t->gpu_seq == t->seq) {
+		TileSlotEntry *se = &cg->slots[t->gpu_hidx];
+		if (se->used == 1 && se->t == t && se->tag == tag && se->seq == t->seq) { se->last_gen = cg->gen; *out_buf = se->buf; *out_slot = se->slot; return true; }
+	}
 	bool up = false; uint16_t hi = 0;
 	if (!slot_cache_acquire(cg, t, t->seq, tag, false, out_buf, out_slot, &hi, &up)) return false;
 	if (up) upload_tile_fast(cg, s, t, tx, ty, is_mask, solid_rgb, *out_buf, *out_slot);
@@ -739,11 +737,12 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	cg->gen++;
 	bool same_frame = c != NULL && c->gpu_dirty_gen != 0 && c->gpu_dirty_gen == cg->batch_dirty_gen && d->nlayers == cg->batch_nlayers;
 	if (!same_frame) choose_route_cached(cg, d);
-	if (cg->route == GPU_ROUTE_CPU || !plat_gpu_res_ensure_target(cg->res, d->w, d->h)) { cg->in_sync = false; PC_ZONE_END(); return false; }
+	PC_ZONE_BEGIN_ID(z_tgt, "gpu.ensure_target", CAT_UI); bool tgt_ok = cg->route != GPU_ROUTE_CPU && plat_gpu_res_ensure_target(cg->res, d->w, d->h); PC_ZONE_END_ID(z_tgt);
+	if (!tgt_ok) { cg->in_sync = false; PC_ZONE_END(); return false; }
 	if (!same_frame) { PC_ZONE_BEGIN_ID(zt, "gpu.tree", CAT_UI); compose_gpu_build_tree(&cg->tree, d); PC_ZONE_END_ID(zt); }
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
 	int from = cg->route == GPU_ROUTE_PARTIAL ? cg->prefix_end : 0;
-	if (!same_frame) { plan_checkpoints(cg, d, from, nt); if (c) { cg->batch_dirty_gen = c->gpu_dirty_gen; cg->batch_nlayers = d->nlayers; } }
+	if (!same_frame) { PC_ZONE_BEGIN_ID(zp, "gpu.plan_cp", CAT_UI); plan_checkpoints(cg, d, from, nt); PC_ZONE_END_ID(zp); if (c) { cg->batch_dirty_gen = c->gpu_dirty_gen; cg->batch_nlayers = d->nlayers; } }
 	int mask_from = 0;
 	if (cg->dyn_hi > 0 && cg->cp_tiles && ndirty <= 64 && cg->tree.ncpu_layers == 0) {
 		bool all_cp = true;
@@ -770,7 +769,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	cg->tlist_tmp = (uint32_t *)grow_cache_buf(cg->tlist_tmp, &cg->tlist_cap, ndirty, 256, sizeof(uint32_t), 0);
 	memset(cg->late_cpu, 0, (size_t)ndirty);
 	int ncpu = 0;
-	init_tile_states(cg, d, dirty_tiles, ndirty, tw, nt, from, step, &ncpu);
+	PC_ZONE_BEGIN_ID(zi, "gpu.init_tiles", CAT_UI); init_tile_states(cg, d, dirty_tiles, ndirty, tw, nt, from, step, &ncpu); PC_ZONE_END_ID(zi);
 	cg->ntemps = 0;
 	upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, ncpu);
 	SyncMilestone ms[CG_MAX_CPS + 2]; int nm = build_milestones(cg, d->nlayers, ms), nlate = 0; bool ok = true;

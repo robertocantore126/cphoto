@@ -1902,7 +1902,9 @@ static void compose_tiles_worker(void *ctx, int i) {
 	int w = rect_w(tr), h = rect_h(tr);
 	size_t n = (size_t)w * (size_t)h;
 	float *buf = compose_scratch(n * 4);
+	adj_look_set_exact(true);
 	compose_region(j->doc, tr, buf);
+	adj_look_set_exact(false);
 	if (j->over_white) {
 		for (size_t k = 0; k < n; k++) {
 			float *p = buf + k * 4;

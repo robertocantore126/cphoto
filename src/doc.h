@@ -383,6 +383,7 @@ typedef struct Document {
 	SampleType depth;
 	const Layer **layers; /* bottom-to-top, refcounted CoW */
 	int nlayers, cap;
+	uint64_t struct_rev;  /* P0.5: bumped on insert, remove, move, and layer mutation */
 	int active;
 	/* The id of the active layer the Layer.selected flags were set with: when anything makes another
 	 * layer active, the flags no longer count and the selection is the active layer alone. */
