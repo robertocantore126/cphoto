@@ -400,72 +400,78 @@ static void apply_mask_tile_g8(void *ctx, int idx) {
 	if (at->pre) tile_unpin(at->pre);
 }
 
+static inline void norm_px_write(uint8_t *out, const uint8_t *p8, float a, const float src[4],
+                                 uint8_t sr8, uint8_t sg8, uint8_t sb8, uint32_t solid_px, bool lock_alpha) {
+	if (lock_alpha) {
+		if (p8[3] == 0) return;
+		out[0] = (uint8_t)iclamp((int)(p8[0] + (src[0] * 255.0f - p8[0]) * a + 0.5f), 0, 255);
+		out[1] = (uint8_t)iclamp((int)(p8[1] + (src[1] * 255.0f - p8[1]) * a + 0.5f), 0, 255);
+		out[2] = (uint8_t)iclamp((int)(p8[2] + (src[2] * 255.0f - p8[2]) * a + 0.5f), 0, 255);
+		out[3] = p8[3];
+		return;
+	}
+	if (a >= 1.0f) { memcpy(out, &solid_px, 4); return; }
+	float ab = p8[3] * (1.0f / 255.0f), ao = a + ab * (1.0f - a);
+	if (ab <= 0.0f) { out[0] = sr8; out[1] = sg8; out[2] = sb8; out[3] = (uint8_t)(ao * 255.0f + 0.5f); return; }
+	float w = a / ao;
+	out[0] = (uint8_t)iclamp((int)(p8[0] + (src[0] * 255.0f - p8[0]) * w + 0.5f), 0, 255);
+	out[1] = (uint8_t)iclamp((int)(p8[1] + (src[1] * 255.0f - p8[1]) * w + 0.5f), 0, 255);
+	out[2] = (uint8_t)iclamp((int)(p8[2] + (src[2] * 255.0f - p8[2]) * w + 0.5f), 0, 255);
+	out[3] = (uint8_t)(ao * 255.0f + 0.5f);
+}
+
 static void apply_row_norm_sse2(uint8_t *dst, const uint8_t *pre, const uint8_t def_b[4],
-	const float *crow, int rw, float op, const float src[4], uint32_t solid_px) {
+	const float *crow, const float *srow, int rw, float op, const float src[4], uint32_t solid_px, bool lock_alpha) {
 	__m128 vz = _mm_setzero_ps(), vop = _mm_set1_ps(op), vone = _mm_set1_ps(1.0f);
 	__m128i vsolid = _mm_set1_epi32((int)solid_px);
 	uint8_t sr8 = (uint8_t)solid_px, sg8 = (uint8_t)(solid_px >> 8), sb8 = (uint8_t)(solid_px >> 16);
 	int x = 0;
 	for (; x + 4 <= rw; x += 4) {
 		__m128 vc = _mm_loadu_ps(crow + x);
+		if (srow) vc = _mm_mul_ps(vc, _mm_loadu_ps(srow + x));
 		int nz = _mm_movemask_ps(_mm_cmpgt_ps(vc, vz));
 		if (!nz) continue;
 		__m128 va = _mm_mul_ps(vc, vop);
-		if (_mm_movemask_ps(_mm_cmpge_ps(va, vone)) == 0xF) {
+		if (!lock_alpha && _mm_movemask_ps(_mm_cmpge_ps(va, vone)) == 0xF) {
 			_mm_storeu_si128((__m128i *)(dst + (size_t)x * 4u), vsolid);
 			continue;
 		}
 		float af[4]; _mm_storeu_ps(af, va);
 		for (int k = 0; k < 4; k++) {
 			if (!(nz & (1 << k))) continue;
-			float a = af[k];
-			uint8_t *out = dst + (size_t)(x + k) * 4u;
-			if (a >= 1.0f) { memcpy(out, &solid_px, 4); continue; }
 			const uint8_t *p8 = pre ? (pre + (size_t)(x + k) * 4u) : def_b;
-			float ab = p8[3] * (1.0f / 255.0f), ao = a + ab * (1.0f - a);
-			if (ab <= 0.0f) { out[0] = sr8; out[1] = sg8; out[2] = sb8; out[3] = (uint8_t)(ao * 255.0f + 0.5f); continue; }
-			float w = a / ao;
-			out[0] = (uint8_t)iclamp((int)(p8[0] + (src[0] * 255.0f - p8[0]) * w + 0.5f), 0, 255);
-			out[1] = (uint8_t)iclamp((int)(p8[1] + (src[1] * 255.0f - p8[1]) * w + 0.5f), 0, 255);
-			out[2] = (uint8_t)iclamp((int)(p8[2] + (src[2] * 255.0f - p8[2]) * w + 0.5f), 0, 255);
-			out[3] = (uint8_t)(ao * 255.0f + 0.5f);
+			norm_px_write(dst + (size_t)(x + k) * 4u, p8, af[k], src, sr8, sg8, sb8, solid_px, lock_alpha);
 		}
 	}
 	for (; x < rw; x++) {
-		float c = crow[x];
+		float c = crow[x]; if (srow) c *= srow[x];
 		if (c <= 0.0f) continue;
-		float a = c * op;
-		uint8_t *out = dst + (size_t)x * 4u;
-		if (a >= 1.0f) { memcpy(out, &solid_px, 4); continue; }
 		const uint8_t *p8 = pre ? (pre + (size_t)x * 4u) : def_b;
-		float ab = p8[3] * (1.0f / 255.0f), ao = a + ab * (1.0f - a);
-		if (ab <= 0.0f) { out[0] = sr8; out[1] = sg8; out[2] = sb8; out[3] = (uint8_t)(ao * 255.0f + 0.5f); continue; }
-		float w = a / ao;
-		out[0] = (uint8_t)iclamp((int)(p8[0] + (src[0] * 255.0f - p8[0]) * w + 0.5f), 0, 255);
-		out[1] = (uint8_t)iclamp((int)(p8[1] + (src[1] * 255.0f - p8[1]) * w + 0.5f), 0, 255);
-		out[2] = (uint8_t)iclamp((int)(p8[2] + (src[2] * 255.0f - p8[2]) * w + 0.5f), 0, 255);
-		out[3] = (uint8_t)(ao * 255.0f + 0.5f);
+		norm_px_write(dst + (size_t)x * 4u, p8, c * op, src, sr8, sg8, sb8, solid_px, lock_alpha);
 	}
 }
 
 static void apply_row_erase_classic(uint8_t *dst, const uint8_t *pre, uint8_t def_a,
-	const float *crow, int rw, float op) {
+	const float *crow, const float *srow, int rw, float op) {
 	__m128 vz = _mm_setzero_ps();
 	int x = 0;
 	for (; x + 4 <= rw; x += 4) {
-		int nz = _mm_movemask_ps(_mm_cmpgt_ps(_mm_loadu_ps(crow + x), vz));
+		__m128 vc = _mm_loadu_ps(crow + x);
+		if (srow) vc = _mm_mul_ps(vc, _mm_loadu_ps(srow + x));
+		int nz = _mm_movemask_ps(_mm_cmpgt_ps(vc, vz));
 		if (!nz) continue;
+		float cf[4]; _mm_storeu_ps(cf, vc);
 		for (int k = 0; k < 4; k++) {
 			if (!(nz & (1 << k))) continue;
 			size_t o = (size_t)(x + k) * 4u;
 			uint8_t pa = pre ? pre[o + 3] : def_a;
 			if (!pa) continue;
-			float a = crow[x + k] * op;
+			float a = cf[k] * op;
 			dst[o + 3] = a >= 1.0f ? 0 : (uint8_t)(pa * (1.0f - a) + 0.5f);
 		}
 	}
 	for (; x < rw; x++) {
-		float c = crow[x];
+		float c = crow[x]; if (srow) c *= srow[x];
 		if (c <= 0.0f) continue;
 		size_t o = (size_t)x * 4u;
 		uint8_t pa = pre ? pre[o + 3] : def_a;
@@ -488,8 +494,8 @@ static void apply_tile_rgba8(void *ctx, int idx) {
 	uint8_t sg8 = (uint8_t)iclamp((int)(src[1] * 255.0f + 0.5f), 0, 255);
 	uint8_t sb8 = (uint8_t)iclamp((int)(src[2] * 255.0f + 0.5f), 0, 255);
 	uint32_t solid_px = (uint32_t)sr8 | ((uint32_t)sg8 << 8) | ((uint32_t)sb8 << 16) | 0xFF000000u;
-	bool fast_norm = !s->sel && s->b.mode == BLEND_NORMAL && !s->b.erase && !s->lock_alpha;
-	bool fast_erase = !s->sel && s->b.erase && s->b.eraser_kind == ERASE_CLASSIC && !s->erase_to_color;
+	bool fast_norm = s->b.mode == BLEND_NORMAL && !s->b.erase;
+	bool fast_erase = s->b.erase && s->b.eraser_kind == ERASE_CLASSIC && !s->erase_to_color;
 	int ctx0 = (at->tr.x0 - s->clip.x0) / COV_TILE, cty0 = (at->tr.y0 - s->clip.y0) / COV_TILE;
 	int ctx1 = (at->tr.x1 - 1 - s->clip.x0) / COV_TILE, cty1 = (at->tr.y1 - 1 - s->clip.y0) / COV_TILE;
 	for (int cty = cty0; cty <= cty1; cty++) for (int ctx = ctx0; ctx <= ctx1; ctx++) {
@@ -503,9 +509,9 @@ static void apply_tile_rgba8(void *ctx, int idx) {
 			int cy = py - s->clip.y0 - cty * COV_TILE, cx0 = sr.x0 - s->clip.x0 - ctx * COV_TILE;
 			size_t toff = ((size_t)(py & 255) * TILE_SIZE + (sr.x0 & 255)) * 4u;
 			const float *crow = cov + cy * COV_TILE + cx0;
-			if (fast_norm) { apply_row_norm_sse2(dst + toff, pre ? pre + toff : NULL, def_b, crow, rw, op, src, solid_px); continue; }
-			if (fast_erase) { apply_row_erase_classic(dst + toff, pre ? pre + toff : NULL, def_b[3], crow, rw, op); continue; }
 			const float *srow = s->sel ? sel_blk + (size_t)(py - sr.y0) * rw : NULL;
+			if (fast_norm) { apply_row_norm_sse2(dst + toff, pre ? pre + toff : NULL, def_b, crow, srow, rw, op, src, solid_px, s->lock_alpha); continue; }
+			if (fast_erase) { apply_row_erase_classic(dst + toff, pre ? pre + toff : NULL, def_b[3], crow, srow, rw, op); continue; }
 			for (int x = 0; x < rw; x++) {
 				float c = crow[x]; if (srow) c *= srow[x];
 				if (c <= 0.0f) continue;
@@ -619,6 +625,48 @@ static void apply(StrokeRenderer *s, Rect r, Surface *target) {
 	PC_ZONE_END();
 }
 
+static Rect stroke_place_seg(StrokeRenderer *s, StrokePoint a, StrokePoint b) {
+	Rect dmg = { 0, 0, 0, 0 };
+	double dx = b.x - a.x, dy = b.y - a.y, len = sqrt(dx * dx + dy * dy);
+	if (len <= 0.0) return dmg;
+	double pos = s->carry;
+	int guard = 0;
+	while (pos <= len && guard++ < 100000) {
+		double t = pos / len;
+		float pr = a.pressure + (float)t * (b.pressure - a.pressure);
+		float tx = a.tilt_x + (float)t * (b.tilt_x - a.tilt_x);
+		float ty = a.tilt_y + (float)t * (b.tilt_y - a.tilt_y);
+		float dr = fmodf(b.rotation - a.rotation + 540.0f, 360.0f) - 180.0f;
+		dmg = rect_union(dmg, place_dab(s, a.x + dx * t, a.y + dy * t, pr, tx, ty, a.rotation + (float)t * dr));
+		pos += dab_interval(s, pr);
+	}
+	s->carry = pos - len;
+	return dmg;
+}
+
+static StrokePoint sp_mid(StrokePoint a, StrokePoint b) {
+	StrokePoint m = a;
+	m.x = 0.5 * (a.x + b.x); m.y = 0.5 * (a.y + b.y);
+	m.pressure = 0.5f * (a.pressure + b.pressure);
+	m.tilt_x = 0.5f * (a.tilt_x + b.tilt_x); m.tilt_y = 0.5f * (a.tilt_y + b.tilt_y);
+	float dr = fmodf(b.rotation - a.rotation + 540.0f, 360.0f) - 180.0f;
+	m.rotation = a.rotation + 0.5f * dr;
+	return m;
+}
+
+/* Adaptive cubic Bezier subdivision (de Casteljau, max depth 10, 0.5 px flatness). */
+static Rect stroke_place_bezier(StrokeRenderer *s, StrokePoint p0, StrokePoint p1, StrokePoint p2, StrokePoint p3, int depth) {
+	double ux = 3.0 * p1.x - 2.0 * p0.x - p3.x, uy = 3.0 * p1.y - 2.0 * p0.y - p3.y;
+	double vx = 3.0 * p2.x - 2.0 * p3.x - p0.x, vy = 3.0 * p2.y - 2.0 * p3.y - p0.y;
+	double err2 = fmax(ux * ux, vx * vx) + fmax(uy * uy, vy * vy);
+	if (depth >= 10 || err2 <= 4.0) return stroke_place_seg(s, p0, p3);
+	StrokePoint m01 = sp_mid(p0, p1), m12 = sp_mid(p1, p2), m23 = sp_mid(p2, p3);
+	StrokePoint m012 = sp_mid(m01, m12), m123 = sp_mid(m12, m23), mid = sp_mid(m012, m123);
+	Rect r1 = stroke_place_bezier(s, p0, m01, m012, mid, depth + 1);
+	Rect r2 = stroke_place_bezier(s, mid, m123, m23, p3, depth + 1);
+	return rect_union(r1, r2);
+}
+
 static Rect stroke_add_impl(StrokeRenderer *s, StrokePoint p, Surface *target) {
 	if (s->b.smoothing > 0.0f) {
 		if (!s->has_smooth) { s->smooth_x = p.x; s->smooth_y = p.y; s->smooth_pr = p.pressure; s->has_smooth = true; }
@@ -633,25 +681,24 @@ static Rect stroke_add_impl(StrokeRenderer *s, StrokePoint p, Surface *target) {
 	if (s->b.erase && s->b.eraser_kind == ERASE_FEATHER) {
 		StrokePoint prev = s->has_last ? s->last : p;
 		dmg = paint_feather_sweep_segment(s, prev, p);
-		s->last = p; s->has_last = true;
+		s->prev_pt = s->last; s->has_prev = s->has_last; s->last = p; s->has_last = true;
 	} else if (!s->has_last) {
 		dmg = place_dab(s, p.x, p.y, p.pressure, p.tilt_x, p.tilt_y, p.rotation);
-		s->last = p; s->has_last = true; s->carry = dab_interval(s, p.pressure);
+		s->last = p; s->has_last = true; s->has_prev = false; s->carry = dab_interval(s, p.pressure);
 	} else {
-		double dx = p.x - s->last.x, dy = p.y - s->last.y, len = sqrt(dx * dx + dy * dy);
-		if (len <= 0.0) return dmg;
-		double pos = s->carry;
-		int guard = 0;
-		while (pos <= len && guard++ < 100000) {
-			double t = pos / len;
-			float pr = s->last.pressure + (float)t * (p.pressure - s->last.pressure);
-			float tx = s->last.tilt_x + (float)t * (p.tilt_x - s->last.tilt_x);
-			float ty = s->last.tilt_y + (float)t * (p.tilt_y - s->last.tilt_y);
-			float dr = fmodf(p.rotation - s->last.rotation + 540.0f, 360.0f) - 180.0f;
-			dmg = rect_union(dmg, place_dab(s, s->last.x + dx * t, s->last.y + dy * t, pr, tx, ty, s->last.rotation + (float)t * dr));
-			pos += dab_interval(s, pr);
+		if (s->b.smoothing > 0.0f && s->has_prev) {
+			/* Catmull-Rom tangent at s->last from (prev_pt -> p), subdivided adaptively */
+			double k = 0.25 * (double)fclamp(s->b.smoothing, 0.0f, 1.0f);
+			StrokePoint c1 = s->last, c2 = p;
+			c1.x = s->last.x + (p.x - s->prev_pt.x) * k;
+			c1.y = s->last.y + (p.y - s->prev_pt.y) * k;
+			c2.x = p.x - (p.x - s->last.x) * k;
+			c2.y = p.y - (p.y - s->last.y) * k;
+			dmg = stroke_place_bezier(s, s->last, c1, c2, p, 0);
+		} else {
+			dmg = stroke_place_seg(s, s->last, p);
 		}
-		s->carry = pos - len; s->last = p;
+		s->prev_pt = s->last; s->has_prev = true; s->last = p;
 	}
 	if (!rect_is_empty(dmg)) { apply(s, dmg, target); s->bounds = rect_union(s->bounds, dmg); }
 	return dmg;

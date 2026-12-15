@@ -244,6 +244,35 @@ bool session_save_path(Session *s, const wchar_t *path) {
 	return true;
 }
 
+static int64_t history_state_bytes(const Document *d) {
+	if (!d) return 0;
+	int64_t b = (int64_t)sizeof(Document) + (int64_t)d->nlayers * (int64_t)sizeof(Layer);
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (l->refs <= 2) {
+			b += (int64_t)l->pixels.count * (int64_t)surface_tile_bytes(&l->pixels);
+			if (l->has_mask) b += (int64_t)l->mask.count * (int64_t)surface_tile_bytes(&l->mask);
+		}
+	}
+	return b;
+}
+
+static int64_t history_total_bytes(const Session *s) {
+	int64_t total = 0;
+	for (int i = 0; i < s->nhist; i++) total += s->hist[i].bytes;
+	return total;
+}
+
+static void history_drop_oldest(Session *s, bool sync_free) {
+	if (s->nhist <= 0) return;
+	if (sync_free) doc_free_fields(&s->hist[0].doc);
+	else doc_free_fields_later(&s->hist[0].doc);
+	memmove(&s->hist[0], &s->hist[1], sizeof(HistState) * (size_t)(s->nhist - 1));
+	s->nhist--;
+	s->saved_pos = s->saved_pos > 0 ? s->saved_pos - 1 : -1;
+	PC_COUNT(C_HIST_EXPIRED, 1);
+}
+
 static void history_push_impl(Session *s, const char *label) {
 	if (!s->doc) return;
 	doc_hot_settle(s->doc); /* the command's layer writes are done */
@@ -252,25 +281,21 @@ static void history_push_impl(Session *s, const char *label) {
 	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free_fields_later(&s->hist[i].doc);
 	s->nhist = s->hist_pos + 1;
 	if (s->saved_pos > s->hist_pos) s->saved_pos = -1; /* that edit threw the saved state away */
-	if (s->nhist == HISTORY_STATES) {
-		doc_free_fields_later(&s->hist[0].doc);
-		memmove(&s->hist[0], &s->hist[1], sizeof(HistState) * (HISTORY_STATES - 1));
-		s->nhist--;
-		s->saved_pos = s->saved_pos > 0 ? s->saved_pos - 1 : -1; /* the dropped state held the file */
-	}
-	/* Memory-bounded history: under high tile/scratch pressure, trim oldest states (always keep >= 6). */
+	if (s->nhist == HISTORY_STATES) history_drop_oldest(s, false);
+	/* Dedicated history budget + global spill-pressure guard (always keep >= HIST_MIN_LEVELS). */
 	SpillStats ss;
 	spill_stats(&ss);
+	int64_t hist_budget = ss.budget > 0 ? (ss.budget / 2) : (512LL << 20);
+	if (hist_budget > (512LL << 20)) hist_budget = 512LL << 20;
 	if (ss.budget > 0 && (ss.resident + ss.scratch_used) > ss.budget * 2) { doc_reclaim_wait(); spill_stats(&ss); }
-	while (s->nhist > 6 && ss.budget > 0 && (ss.resident + ss.scratch_used) > ss.budget * 2) {
-		doc_free_fields(&s->hist[0].doc);
-		memmove(&s->hist[0], &s->hist[1], sizeof(HistState) * (size_t)(s->nhist - 1));
-		s->nhist--;
-		s->saved_pos = s->saved_pos > 0 ? s->saved_pos - 1 : -1;
+	while (s->nhist > HIST_MIN_LEVELS &&
+		(history_total_bytes(s) > hist_budget || (ss.budget > 0 && (ss.resident + ss.scratch_used) > ss.budget * 2))) {
+		history_drop_oldest(s, true);
 		spill_stats(&ss);
 	}
 	doc_clone_into(&s->hist[s->nhist].doc, s->doc);
 	s->hist[s->nhist].id = next_id();
+	s->hist[s->nhist].bytes = history_state_bytes(&s->hist[s->nhist].doc);
 	snprintf(s->hist[s->nhist].label, sizeof s->hist[s->nhist].label, "%s", label);
 	s->hist_pos = s->nhist;
 	s->nhist++;
@@ -278,6 +303,8 @@ static void history_push_impl(Session *s, const char *label) {
 	s->active_snap = -1;
 	s->modified = true;
 	s->edit_serial++;
+	trace_gauge(G_HISTORY_BYTES, (double)history_total_bytes(s));
+	PC_LOG(PC_LOG_HISTORY, "push '%s' states=%d bytes=%lld budget=%lld", label ? label : "", s->nhist, (long long)history_total_bytes(s), (long long)hist_budget);
 }
 
 void history_group_begin(Session *s) {
@@ -308,9 +335,11 @@ void history_amend(Session *s) {
 	doc_free_fields(&s->hist[s->hist_pos].doc);
 	doc_clone_into(&s->hist[s->hist_pos].doc, s->doc);
 	s->hist[s->hist_pos].id = next_id();
+	s->hist[s->hist_pos].bytes = history_state_bytes(&s->hist[s->hist_pos].doc);
 	if (s->saved_pos == s->hist_pos) s->saved_pos = -1; /* the state changed under the file */
 	s->cache.hist_cur_id = s->hist[s->hist_pos].id;
 	s->edit_serial++;
+	trace_gauge(G_HISTORY_BYTES, (double)history_total_bytes(s));
 }
 
 static void restore(Session *s, int pos) {

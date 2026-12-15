@@ -377,6 +377,8 @@ static void write_sample_events(FILE *f, const FrameSample *s, uint64_t t0) {
 		ts, s->counters[C_LAYER_TILE_VISITS], s->counters[C_PIXELS_BLENDED], s->counters[C_CHUNK_HIT], s->counters[C_CHUNK_MISS], s->counters[C_CHUNK_PUT], s->counters[C_REFINE_TILES], s->counters[C_REFINE_LAYERS]);
 	fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"tree cache\",\"ts\":%.3f,\"args\":{\"bytes\":%.0f,\"evict full\":%lld,\"evict below\":%lld,\"evict above\":%lld,\"evict chunk\":%lld}}",
 		ts, s->gauges[G_TREE_CACHE_BYTES], s->counters[C_TREE_EVICT_FULL], s->counters[C_TREE_EVICT_BELOW], s->counters[C_TREE_EVICT_ABOVE], s->counters[C_TREE_EVICT_CHUNK]);
+	fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"history\",\"ts\":%.3f,\"args\":{\"bytes\":%.0f,\"expired\":%lld}}",
+		ts, s->gauges[G_HISTORY_BYTES], s->counters[C_HIST_EXPIRED]);
 	fprintf(f, ",\n{\"ph\":\"C\",\"pid\":1,\"name\":\"memory MB\",\"ts\":%.3f,\"args\":{", ts);
 	for (int m = 0; m < MEM_COUNT; m++) fprintf(f, "\"%s\":%.2f,", mem_tag_name((MemTag)m), s->mem_live[m] / 1048576.0);
 	fprintf(f, "\"process private\":%.2f}}", s->process_private / 1048576.0);

@@ -150,6 +150,7 @@ typedef enum {
 	G_INPUT_LATENCY_MS, /* last input event to the frame that showed it */
 	G_FRAME_MS,
 	G_TREE_CACHE_BYTES,
+	G_HISTORY_BYTES,
 	G_COUNT
 } GaugeId;
 

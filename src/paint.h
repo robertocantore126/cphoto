@@ -63,8 +63,8 @@ typedef struct {
 	int ctw, cth;
 	float **cov;          /* COV_TILE^2 tiles over clip, lazily allocated */
 	Rect bounds;          /* everything painted so far */
-	StrokePoint last;
-	bool has_last;
+	StrokePoint last, prev_pt;
+	bool has_last, has_prev;
 	double carry;         /* path distance to the next dab */
 	int ndabs;
 	bool mask_mode;       /* the target is a layer mask: grayscale ink, no selection, no blend mode */
