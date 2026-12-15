@@ -91,7 +91,7 @@ Reproduction, for your reference (the review measured with these; build a probe 
 `probes/review/probe_cpu_level.c <doc> <out_prefix> [ref_prefix]`, on
 `E:\cphoto-stress\giant-mixed-1500x3000-7900.pcc`.
 
-- [x] **R1 — S1 graph (`compose_gpu_graph.c`, `CPHOTO_GRAPH`).** (9b40da9)
+- [x] **R1 — S1 graph (`compose_gpu_graph.c`, `CPHOTO_GRAPH`).** (9b40da9, 1a621d5)
   1. *Non-deterministic output.* Same build, same file, `probe_gpu_view <doc> 1 40` three times with
      `CPHOTO_GRAPH=1`: one run differs from the no-graph output by up to 15–39/255 at ~4–7 k
      values, the others are identical. Without the graph every run is identical. Find the race.
@@ -118,8 +118,13 @@ Reproduction, for your reference (the review measured with these; build a probe 
      visible tiles, capped by the pool budget) and rehash when tombstones pass a quarter of it.
   6. `test_engine_plan` fails with `CPHOTO_GRAPH=1` ("frozen group tile not in the TreeCache")
      because the graph bypasses the frozen-group path on purpose. Leave the test alone.
+  - Verified: five `CPHOTO_GRAPH=1` `probe_gpu_view` runs on the 7,900-layer file are byte-identical
+    to the no-graph output; a nested-group CPU lookup hits; a changed node does not compose on the
+    UI thread and populates only after two stable syncs.
 - [x] **R2 — S2 live transforms (`engine_transform.c`, `app_transform.c`, `compose_chunk.c`,
   `CPHOTO_LIVE_XF`).** (404bab6)
+  - Verified: a temporary harness set a live transform, pushed history, undid and redid it, then
+    saved and reopened: the restored layer is baked and Save writes the transformed pixels.
   1. *Save writes untransformed pixels after undo/redo.* `history_push` records the layer with
      `xf.active`; the bake later replaces the live layer only. `restore()` (`engine.c`) brings back
      a layer with `xf.active` and no bake pending, and `engine_xf_bake_wait` only waits for a
@@ -136,6 +141,8 @@ Reproduction, for your reference (the review measured with these; build a probe 
      `xf.active` and ignores the rest (possible after undo). With R2.1 baking them, at most one
      stays live; make that explicit (bake the others synchronously).
 - [x] **R3 — S3 render thread (`compose_render_thread.c`, `CPHOTO_RENDER_THREAD`).** (9f6d059)
+  - Verified: a temporary harness forced a partial route, edited the top layer between syncs, and
+    the render-thread tile was byte-identical to the synchronous render after the edit.
   A finished batch is used only when the next sync asks for exactly the same jobs at the same
   `struct_rev`; `struct_rev` changes on every `doc_layer_mut`, so during a stroke the CPU tiles
   never arrive. Key results per tile, not per batch: a prefix job's result is valid for
@@ -144,7 +151,9 @@ Reproduction, for your reference (the review measured with these; build a probe 
   `init_tile_states` finds it through its existing `p->fp == cg->part_fp` check, and an edit above
   the prefix keeps hitting it. Whole-tile jobs (`is_full`) may keep the `struct_rev` key. Submit a
   new batch while one is in flight only for tiles not already in it.
-- [x] **R4 — S4 RAM tier (`spill.c`, `CPHOTO_RAM_TIER`).** (57b7b53; test_spill passes with `CPHOTO_RAM_TIER=1`)
+- [x] **R4 — S4 RAM tier (`spill.c`, `CPHOTO_RAM_TIER`).** (57b7b53)
+  - Verified: `test_spill` passes with and without `CPHOTO_RAM_TIER=1`; `test_canvas_tiles`,
+    `test_chunks` and `test_compact` also pass with the tier on.
   1. `test_spill` fails with `CPHOTO_RAM_TIER=1`: "resident tiles stay within the budget's hard
      ceiling". Packed tiles stay counted in `g_resident`, and the tier refuses to write them out,
      so the evictor cannot reach its target. Carve the tier out of the budget: count packed bytes
@@ -154,15 +163,21 @@ Reproduction, for your reference (the review measured with these; build a probe 
      reads a tile's bytes or decides it is empty without pinning it (`.pcc` save writing packed
      bytes directly, `tile_meta_get`, the sweep's skip test, `tile_pin_mut_discard`) and make each
      handle the uniform state.
-- [x] **R5 — Z1 GPU layer mips (`compose_gpu_mip.c`, `CPHOTO_GPU_LAYER_MIPS`).** (330097a) The first step-4
+- [x] **R5 — Z1 GPU layer mips (`compose_gpu_mip.c`, `CPHOTO_GPU_LAYER_MIPS`).** (330097a, 9a7a494)
+  - Verified: step-4 first sync is 1.92–1.95 s (plain 2.1 s) and three dumps are identical. The mip
+    output differs from the plain path by design (box-filter mips vs point sampling); correctness
+    against a reference was not checked. The first step-4
   composite went from 2.25 s to 11.5–12.2 s: `gpu_mip_ensure` pins, down-samples and uploads one
   layer tile at a time on the UI thread, inside planning. Collect the missing (tile, level) pairs
   for the sync first, down-sample them with `par_for`, upload them in one
   `plat_gpu_res_upload_begin/end`, then plan.
-- [x] **R6 — T5.2 background group effects and Z4 prefetch.** (6af2730; Z4 limited to measured <2 ms/tile documents, not moved off the UI thread)
-  - T5.2 (`engine_fx.c`, `CPHOTO_MOVE_BG_GROUP_FX`): when the job lands, also update the history
-    state it was made for (the entry at `s->hist_pos` when the job started, if it is still that
-    state), so undo/redo show the new effects. Before applying, compare a fingerprint of the
+- [x] **R6 — T5.2 background group effects and Z4 prefetch.** (6af2730, 5cbffa8, 2448508)
+  - Verified: Z4 queues on the S3 render thread (submit 0.01 ms, upload after 16 ms, never inline);
+    T5.2 updates the Move history state and drops a stale job, with undo/redo restoring the rebuilt
+    effects.
+  - T5.2 (`engine_fx.c`, `CPHOTO_MOVE_BG_GROUP_FX`): when the job lands, also update the current
+    history state when its descendants still match the job fingerprint (Move pushes its state
+    after the job starts), so undo/redo show the new effects. Before applying, compare a fingerprint of the
     group's descendants (ids, `gen`, `pixels.ver`) taken at job start with the current one; if it
     changed, drop the result and leave the group marked `fx_dirty`.
   - Z4 (`compose_gpu_mip.c`, `CPHOTO_ZOOM_PREFETCH`): it composes 2 tiles at the finer level on the
