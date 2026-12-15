@@ -341,7 +341,7 @@ Rect op_scaled_rect(Rect r, double sx, double sy) {
 typedef struct {
 	const Surface *src;
 	int n;
-	bool alpha;
+	bool alpha, def_zero;
 	Rect dst, area;
 	TapTable hx, vy;
 	int x_lo, x_hi, rows_per_read;
@@ -357,11 +357,20 @@ static void horizontal_row(const PassState *st, const float *row, float *out) {
 		for (int o = 0; o < st->hx.count; o++) {
 			const TapEntry *t = &st->hx.entries[o];
 			const float *wt = st->hx.weights + t->off;
-			__m128 acc = t->outside != 0.0f ? _mm_mul_ps(vdef, _mm_set1_ps(t->outside)) : _mm_setzero_ps();
+			__m128 acc = (!st->def_zero && t->outside != 0.0f) ? _mm_mul_ps(vdef, _mm_set1_ps(t->outside)) : _mm_setzero_ps();
 			int k0 = t->start - x_lo, k1 = k0 + t->len;
 			int a0 = k0 < 0 ? -k0 : 0, a1 = k1 > rw ? rw - k0 : t->len;
 			const float *sp = row + (size_t)(k0 + a0) * 4;
-			for (int k = a0; k < a1; k++, sp += 4)
+			int k = a0;
+			for (; k + 4 <= a1; k += 4, sp += 16) {
+				__m128 vw = _mm_loadu_ps(wt + k);
+				__m128 s0 = _mm_mul_ps(_mm_loadu_ps(sp),      _mm_shuffle_ps(vw, vw, _MM_SHUFFLE(0, 0, 0, 0)));
+				__m128 s1 = _mm_mul_ps(_mm_loadu_ps(sp + 4),  _mm_shuffle_ps(vw, vw, _MM_SHUFFLE(1, 1, 1, 1)));
+				__m128 s2 = _mm_mul_ps(_mm_loadu_ps(sp + 8),  _mm_shuffle_ps(vw, vw, _MM_SHUFFLE(2, 2, 2, 2)));
+				__m128 s3 = _mm_mul_ps(_mm_loadu_ps(sp + 12), _mm_shuffle_ps(vw, vw, _MM_SHUFFLE(3, 3, 3, 3)));
+				acc = _mm_add_ps(acc, _mm_add_ps(_mm_add_ps(s0, s1), _mm_add_ps(s2, s3)));
+			}
+			for (; k < a1; k++, sp += 4)
 				acc = _mm_add_ps(acc, _mm_mul_ps(_mm_loadu_ps(sp), _mm_set1_ps(wt[k])));
 			_mm_storeu_ps(out + (size_t)o * 4, acc);
 		}
@@ -470,12 +479,16 @@ static bool pass_state_init(PassState *st, const Surface *s, PassSpec pass, cons
 	st->x_lo = x_lo; st->x_hi = x_hi;
 	memcpy(st->def, s->def, (size_t)st->n * sizeof(float));
 	premultiply_buf(st->def, 1, st->n, st->alpha);
+	st->def_zero = true;
+	for (int c = 0; c < st->n; c++) if (st->def[c] != 0.0f) { st->def_zero = false; break; }
 	int rw = imax(x_hi - x_lo, 0), dw = rect_w(dst);
-	float *tmp_row = xmalloc((size_t)imax(rw, 1) * st->n * sizeof(float));
-	for (int i = 0; i < rw; i++) memcpy(tmp_row + (size_t)i * st->n, st->def, (size_t)st->n * sizeof(float));
-	st->def_row = xmalloc((size_t)dw * st->n * sizeof(float));
-	horizontal_row(st, tmp_row, st->def_row);
-	xfree(tmp_row);
+	if (!st->def_zero) {
+		float *tmp_row = xmalloc((size_t)imax(rw, 1) * st->n * sizeof(float));
+		for (int i = 0; i < rw; i++) memcpy(tmp_row + (size_t)i * st->n, st->def, (size_t)st->n * sizeof(float));
+		st->def_row = xmalloc((size_t)dw * st->n * sizeof(float));
+		horizontal_row(st, tmp_row, st->def_row);
+		xfree(tmp_row);
+	}
 	size_t row_floats = (size_t)imax(x_hi - x_lo, 1) * st->n;
 	if ((size_t)dw * st->n > row_floats) row_floats = (size_t)dw * st->n;
 	int rpr = (int)(RESAMPLE_READ_BUDGET / row_floats);
@@ -548,7 +561,7 @@ static void compute_band(void *ctx, int idx) {
 				}
 				c0 = c1;
 			}
-		} else {
+		} else if (!st->def_zero) {
 			for (int i = 0; i < rcnt; i++) {
 				int a = imax(y - band[i].start, 0), b2 = imin(y1 - band[i].start, band[i].len);
 				float w = 0.0f;
@@ -558,9 +571,11 @@ static void compute_band(void *ctx, int idx) {
 		}
 		y = y1;
 	}
-	for (int i = 0; i < rcnt; i++) {
-		float w = band[i].outside;
-		if (w != 0.0f) add_scaled_row(res + (size_t)i * dw * n, st->def_row, dw * n, w);
+	if (!st->def_zero) {
+		for (int i = 0; i < rcnt; i++) {
+			float w = band[i].outside;
+			if (w != 0.0f) add_scaled_row(res + (size_t)i * dw * n, st->def_row, dw * n, w);
+		}
 	}
 	/* PhotoCraft #10639: divide the colour by the alpha the filter produced, then clip the alpha
 	 * (unpremultiply_buf does both, in that order). Clipping an overshoot first left the colour at
@@ -578,9 +593,20 @@ static void resize_pass(Surface *out, const Surface *s, PassSpec pass, const Rec
 	PassState st;
 	if (!pass_state_init(&st, s, pass, canvas)) return;
 	int nbands = (st.vy.count + RESAMPLE_BAND - 1) / RESAMPLE_BAND;
+	Interrupt intr = ops_get_interrupt();
+	if (nbands == 1) {
+		BandOut one = { { 0, 0, 0, 0 }, NULL };
+		BandJob job = { &st, 0, &one, intr };
+		compute_band(&job, 0);
+		if (one.buf) {
+			if (!interrupt_cancelled(intr)) surface_write_region(out, one.r, one.buf);
+			xfree(one.buf);
+		}
+		pass_state_free(&st);
+		return;
+	}
 	int group = imax(par_threads() * 2, 1);
 	BandOut *chunk = xmalloc((size_t)group * sizeof(BandOut));
-	Interrupt intr = ops_get_interrupt();
 	for (int b0 = 0; b0 < nbands; b0 += group) {
 		if (interrupt_cancelled(intr)) break;
 		int cnt = imin(group, nbands - b0);

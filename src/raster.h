@@ -97,6 +97,7 @@ typedef struct { Tile *tile; const uint8_t *px; int stride_bytes, bpp; } Surface
 bool surface_linear_pin_ro(const Surface *s, Rect r, SurfaceLinearPin *out);
 void surface_linear_unpin_ro(SurfaceLinearPin *pin);
 Tile *raster_pack_rgba8_tile(const float *in, Rect tr);
+Tile *raster_pack_ga8_tile(const float *in, Rect tr);
 /* First channel of a mask surface as f32, rect_w*rect_h floats. */
 void surface_read_mask_region(const Surface *s, Rect r, float *out);
 void surface_write_mask_region(Surface *s, Rect r, const float *in);

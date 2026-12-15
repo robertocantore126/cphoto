@@ -369,14 +369,15 @@ static void warp_sample_direct(const WarpJob *j, Rect foot, const float *px, int
 #ifdef OPS_TF_SSE2
 static inline int fast_floor_d(double x) { int i = (int)x; return i - (x < (double)i); }
 
-static inline void bicubic_weights_f(float t, float w[4]) {
-	const float A = -0.75f;
-	float x0 = 1.0f + t, x1 = t, x2 = 1.0f - t, x3 = 2.0f - t;
-	w[0] = A * (x0 * x0 * x0 - 5.0f * x0 * x0 + 8.0f * x0 - 4.0f);
-	w[1] = (A + 2.0f) * x1 * x1 * x1 - (A + 3.0f) * x1 * x1 + 1.0f;
-	w[2] = (A + 2.0f) * x2 * x2 * x2 - (A + 3.0f) * x2 * x2 + 1.0f;
-	w[3] = A * (x3 * x3 * x3 - 5.0f * x3 * x3 + 8.0f * x3 - 4.0f);
+/* Keys bicubic (A=-0.75) weights for t in [0,1] computed simultaneously in SSE2 Horner form:
+ * w0=-0.75t^3+1.5t^2-0.75t, w1=1.25t^3-2.25t^2+1, w2=-1.25t^3+1.5t^2+0.75t, w3=0.75t^3-0.75t^2. */
+static inline __m128 bicubic_weights_sse2(float t) {
+	__m128 vt = _mm_set1_ps(t);
+	__m128 w = _mm_add_ps(_mm_mul_ps(_mm_setr_ps(-0.75f, 1.25f, -1.25f, 0.75f), vt), _mm_setr_ps(1.5f, -2.25f, 1.5f, -0.75f));
+	w = _mm_add_ps(_mm_mul_ps(w, vt), _mm_setr_ps(-0.75f, 0.0f, 0.75f, 0.0f));
+	return _mm_add_ps(_mm_mul_ps(w, vt), _mm_setr_ps(0.0f, 1.0f, 0.0f, 0.0f));
 }
+static inline void bicubic_weights_f(float t, float w[4]) { _mm_storeu_ps(w, bicubic_weights_sse2(t)); }
 
 static inline bool warp_sample_rgba_fast_sse2(const float *px, int fw, int ox, int oy,
 	double u, double v, InterpMode interp, float out_px[4]) {
@@ -391,21 +392,18 @@ static inline bool warp_sample_rgba_fast_sse2(const float *px, int fw, int ox, i
 		__m128 s1 = _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r1), vx0), _mm_mul_ps(_mm_loadu_ps(r1 + 4), vx1));
 		acc = _mm_add_ps(_mm_mul_ps(s0, _mm_set1_ps(1.0f - fy)), _mm_mul_ps(s1, _mm_set1_ps(fy)));
 	} else {
-		float wx[4], wy[4];
-		bicubic_weights_f(fx, wx);
-		bicubic_weights_f(fy, wy);
-		__m128 vw0 = _mm_set1_ps(wx[0]), vw1 = _mm_set1_ps(wx[1]);
-		__m128 vw2 = _mm_set1_ps(wx[2]), vw3 = _mm_set1_ps(wx[3]);
-		const float *row = px + ((size_t)(iy - 1 - oy) * fw + (ix - 1 - ox)) * 4;
-		size_t stride = (size_t)fw * 4;
-		acc = _mm_setzero_ps();
-		for (int jj = 0; jj < 4; jj++, row += stride) {
-			__m128 rs = _mm_mul_ps(_mm_loadu_ps(row), vw0);
-			rs = _mm_add_ps(rs, _mm_mul_ps(_mm_loadu_ps(row + 4), vw1));
-			rs = _mm_add_ps(rs, _mm_mul_ps(_mm_loadu_ps(row + 8), vw2));
-			rs = _mm_add_ps(rs, _mm_mul_ps(_mm_loadu_ps(row + 12), vw3));
-			acc = _mm_add_ps(acc, _mm_mul_ps(rs, _mm_set1_ps(wy[jj])));
-		}
+		__m128 vwx = bicubic_weights_sse2(fx), vwy = bicubic_weights_sse2(fy);
+		__m128 vw0 = _mm_shuffle_ps(vwx, vwx, _MM_SHUFFLE(0, 0, 0, 0)), vw1 = _mm_shuffle_ps(vwx, vwx, _MM_SHUFFLE(1, 1, 1, 1));
+		__m128 vw2 = _mm_shuffle_ps(vwx, vwx, _MM_SHUFFLE(2, 2, 2, 2)), vw3 = _mm_shuffle_ps(vwx, vwx, _MM_SHUFFLE(3, 3, 3, 3));
+		const float *r0 = px + ((size_t)(iy - 1 - oy) * fw + (ix - 1 - ox)) * 4;
+		size_t s = (size_t)fw * 4;
+		const float *r1 = r0 + s, *r2 = r1 + s, *r3 = r2 + s;
+		__m128 s0 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r0), vw0), _mm_mul_ps(_mm_loadu_ps(r0 + 4), vw1)), _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r0 + 8), vw2), _mm_mul_ps(_mm_loadu_ps(r0 + 12), vw3)));
+		__m128 s1 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r1), vw0), _mm_mul_ps(_mm_loadu_ps(r1 + 4), vw1)), _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r1 + 8), vw2), _mm_mul_ps(_mm_loadu_ps(r1 + 12), vw3)));
+		__m128 s2 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r2), vw0), _mm_mul_ps(_mm_loadu_ps(r2 + 4), vw1)), _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r2 + 8), vw2), _mm_mul_ps(_mm_loadu_ps(r2 + 12), vw3)));
+		__m128 s3 = _mm_add_ps(_mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r3), vw0), _mm_mul_ps(_mm_loadu_ps(r3 + 4), vw1)), _mm_add_ps(_mm_mul_ps(_mm_loadu_ps(r3 + 8), vw2), _mm_mul_ps(_mm_loadu_ps(r3 + 12), vw3)));
+		acc = _mm_add_ps(_mm_add_ps(_mm_mul_ps(s0, _mm_shuffle_ps(vwy, vwy, _MM_SHUFFLE(0, 0, 0, 0))), _mm_mul_ps(s1, _mm_shuffle_ps(vwy, vwy, _MM_SHUFFLE(1, 1, 1, 1)))),
+		                 _mm_add_ps(_mm_mul_ps(s2, _mm_shuffle_ps(vwy, vwy, _MM_SHUFFLE(2, 2, 2, 2))), _mm_mul_ps(s3, _mm_shuffle_ps(vwy, vwy, _MM_SHUFFLE(3, 3, 3, 3)))));
 	}
 	float a_raw = _mm_cvtss_f32(_mm_shuffle_ps(acc, acc, _MM_SHUFFLE(3, 3, 3, 3)));
 	float al = a_raw < 0.0f ? 0.0f : a_raw > 1.0f ? 1.0f : a_raw;
@@ -498,7 +496,8 @@ static void warp_tile_worker(void *ctx, int idx) {
 	double foot_v = (isfinite(fv) && fv > 1e-12) ? fv : 1.0;
 	int tw = rect_w(t), th = rect_h(t); size_t out_bytes = (size_t)tw * (size_t)th * (size_t)n * sizeof(float), amark = job_arena_mark();
 	bool out_heap = false, pack_u8 = (n == 4 && j->src->fmt.mode == MODE_RGB && j->src->fmt.sample == SAMPLE_U8 && j->src->fmt.alpha);
-	float *outp = pack_u8 ? (float *)job_arena_alloc(out_bytes) : NULL; if (outp) memset(outp, 0, out_bytes); else { outp = xcalloc((size_t)tw * th * n, sizeof(float)); out_heap = true; }
+	bool pack_ga8 = (n == 2 && j->src->fmt.mode == MODE_GRAYSCALE && j->src->fmt.sample == SAMPLE_U8 && j->src->fmt.alpha);
+	float *outp = (pack_u8 || pack_ga8) ? (float *)job_arena_alloc(out_bytes) : NULL; if (outp) memset(outp, 0, out_bytes); else { outp = xcalloc((size_t)tw * th * n, sizeof(float)); out_heap = true; }
 	bool any = false; int bx0 = t.x1, by0 = t.y1, bx1 = t.x0, by1 = t.y0;
 	size_t crop_samples = 0;
 	bool affine = !j->has_front && fabs(j->inv.m[6]) < 1e-12 && fabs(j->inv.m[7]) < 1e-12 && fabs(j->inv.m[8] - 1.0) < 1e-12;
@@ -574,7 +573,7 @@ static void warp_tile_worker(void *ctx, int idx) {
 	if (px_own) xfree(px);
 	if (!any) { if (out_heap) xfree(outp); else job_arena_reset(amark); return; }
 	j->out[idx].cb = rect_make(bx0, by0, bx1, by1);
-	if (pack_u8) { j->out[idx].tile = raster_pack_rgba8_tile(outp, t); if (out_heap) xfree(outp); else job_arena_reset(amark); }
+	if (pack_u8 || pack_ga8) { j->out[idx].tile = pack_u8 ? raster_pack_rgba8_tile(outp, t) : raster_pack_ga8_tile(outp, t); if (out_heap) xfree(outp); else job_arena_reset(amark); }
 	else j->out[idx].buf = outp;
 }
 

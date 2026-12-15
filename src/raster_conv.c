@@ -124,3 +124,21 @@ Tile *raster_pack_rgba8_tile(const float *in, Rect tr) {
 	tile_unpin_mut(t);
 	return t;
 }
+
+Tile *raster_pack_ga8_tile(const float *in, Rect tr) {
+	int tw = rect_w(tr), th = rect_h(tr);
+	Tile *t = tile_new((size_t)TILE_SIZE * TILE_SIZE * 2);
+	uint8_t *dst = tile_pin_mut_discard(t);
+	if (tw < TILE_SIZE || th < TILE_SIZE) memset(dst, 0, (size_t)TILE_SIZE * TILE_SIZE * 2);
+	int lx = tr.x0 & (TILE_SIZE - 1), ly = tr.y0 & (TILE_SIZE - 1);
+	for (int y = 0; y < th; y++) {
+		uint8_t *d = dst + ((size_t)(ly + y) * TILE_SIZE + (size_t)lx) * 2;
+		const float *s = in + (size_t)y * (size_t)tw * 2;
+		for (int x = 0; x < tw * 2; x++) {
+			float v = s[x]; v = v < 0.0f ? 0.0f : v > 1.0f ? 1.0f : v;
+			d[x] = (uint8_t)(v * 255.0f + 0.5f);
+		}
+	}
+	tile_unpin_mut(t);
+	return t;
+}
