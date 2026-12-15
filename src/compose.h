@@ -353,6 +353,7 @@ GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, i
 /* Z3.1: defer GPU view sync while a zoom gesture is active (< 120 ms between events) */
 void compose_gpu_note_zoom(void);
 bool compose_gpu_zoom_defer(int cur_step, int shown_step);
+void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy);
 /* S1: Retained GPU render graph (CPHOTO_GRAPH) */
 typedef struct GpuGraph GpuGraph;
 GpuGraph *gpu_graph_create(void);

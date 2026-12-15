@@ -166,23 +166,23 @@ static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8
 static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step, int tw,
                           int tx0, int ty0, int tx1, int ty1, int pass_ring,
                           int vtx0, int vty0, int vtx1, int vty1, int step, uint64_t t0, uint64_t budget) {
-	uint32_t batch[64];
-	int nb = 0;
-	bool has_cold = false;
-	for (int ty = ty0; ty <= ty1; ty++) {
-		for (int tx = tx0; tx <= tx1; tx++) {
-			if (pass_ring && tx >= vtx0 && tx <= vtx1 && ty >= vty0 && ty <= vty1) continue;
-			int idx = ty * tw + tx;
-			if (!c->gpu_dirty[idx] && ever_step[idx] != 0 && ever_step[idx] <= (uint8_t)step) continue;
-			if (ever_step[idx] == 0 || ever_step[idx] > (uint8_t)step) has_cold = true;
-			batch[nb++] = (uint32_t)idx;
-			int limit = (d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64);
-			if (nb >= limit) {
-				if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step)) return false;
-				nb = 0;
-				has_cold = false;
-				if (plat_ticks() - t0 >= budget) return true;
-			}
+	uint32_t order[256], batch[64]; int no = 0, nb = 0; bool has_cold = false;
+	for (int ty = ty0; ty <= ty1 && no < 256; ty++) for (int tx = tx0; tx <= tx1 && no < 256; tx++) {
+		if (pass_ring && tx >= vtx0 && tx <= vtx1 && ty >= vty0 && ty <= vty1) continue;
+		int idx = ty * tw + tx;
+		if (!c->gpu_dirty[idx] && ever_step[idx] != 0 && ever_step[idx] <= (uint8_t)step) continue;
+		order[no++] = (uint32_t)idx;
+	}
+	compose_gpu_sort_center_out(order, no, tw, (vtx0 + vtx1) / 2, (vty0 + vty1) / 2);
+	for (int oi = 0; oi < no; oi++) {
+		uint32_t idx = order[oi];
+		if (ever_step[idx] == 0 || ever_step[idx] > (uint8_t)step) has_cold = true;
+		batch[nb++] = idx;
+		int limit = (d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64);
+		if (nb >= limit) {
+			if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step)) return false;
+			nb = 0; has_cold = false;
+			if (plat_ticks() - t0 >= budget) return true;
 		}
 	}
 	return flush_sync_batch(cg, c, d, ever_step, batch, nb, step);

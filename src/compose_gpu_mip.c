@@ -261,3 +261,21 @@ bool compose_gpu_zoom_defer(int cur_step, int shown_step) {
 	int d = step_to_lvl(cur_step) - step_to_lvl(shown_step);
 	return d > -2 && d < 2;
 }
+
+/* Z3.2: Sort visible dirty tiles from viewport centre outwards for progressive zoom-in refinement. */
+void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy) {
+	if (!tiles || n <= 1 || tw <= 0 || cphoto_env_opt_in("CPHOTO_ZOOM_SYNC")) return;
+	for (int i = 1; i < n; i++) {
+		uint32_t key = tiles[i];
+		int kx = (int)(key % (uint32_t)tw) - cx, ky = (int)(key / (uint32_t)tw) - cy;
+		int kd = kx * kx + ky * ky;
+		int j = i - 1;
+		while (j >= 0) {
+			int jx = (int)(tiles[j] % (uint32_t)tw) - cx, jy = (int)(tiles[j] / (uint32_t)tw) - cy;
+			if (jx * jx + jy * jy <= kd) break;
+			tiles[j + 1] = tiles[j];
+			j--;
+		}
+		tiles[j + 1] = key;
+	}
+}
