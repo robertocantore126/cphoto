@@ -30,6 +30,12 @@ float *compose_scratch_slot(int slot, size_t nfloats);
 void compose_group_tile_isolated(const Document *d, const Layer *g, Rect r, float *out);
 void compose_blend_src_buf(float *out, const float *src, int w, int h, Rect r, BlendMode mode, float opacity);
 bool compose_blend_subrect_inplace(BlendMode mode, float *out, int out_w, int ox, int oy, const float *src, int sw, int sh, float opacity);
+
+/* P5.1: 16-bit premultiplied RGBA CPU compositing kernels (compose_u16.c). */
+void compose_u16_pack_rgba8_premul(uint16_t *dst, const uint8_t *rgba8, size_t n);
+void compose_u16_unpack_rgba8(uint8_t *dst_rgba8, const uint16_t *src, size_t n);
+void compose_u16_over_premul(uint16_t *dst, const uint16_t *src, size_t n, uint16_t opacity);
+bool compose_u16_blend(BlendMode m, uint16_t *dst, const uint16_t *src, size_t n, uint16_t opacity);
 void compose_read_fx_plane_buf(const FxPlane *p, Rect lr, int w, int h, float *dst);
 bool compose_surface_touches_rect(const Surface *s, Rect r);
 void compose_fx_planes_buf(const FxPlane *planes, int nplanes, Rect lr, Rect r, int w, int h,
