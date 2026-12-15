@@ -318,12 +318,12 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	if (depth >= 9) return;
 	float *grp = scratch_get(4 + depth * 2, n * 4);
 	float *child_base = scratch_get(4 + depth * 2 + 1, n);
-	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 &&
+	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 && !cphoto_env_opt_in("CPHOTO_GRAPH") &&
 		(!t_cache->edit_active || (!group_is_ancestor(d, l->id, t_cache->edit_group) && !edit_touches_group(t_cache, l, li)));
-	TreeTile *cached = can_tree ? tree_cache_get(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL) : NULL;
-	if (cached && t_band_x0 + w <= cached->w && t_band_y0 + h <= cached->h) {
-		tree_unpack_subrect(grp, cached, t_band_x0, t_band_y0, w, h);
-		tree_tile_release(cached);
+	TreeTile *cached = (!pass && t_shift == 0 && w == TILE_SIZE && h == TILE_SIZE && compose_graph_cpu_group(d, l, t_tx, t_ty, t_shift, grp)) ? (TreeTile *)(uintptr_t)1 : (can_tree ? tree_cache_get(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL) : NULL);
+	if (cached == (TreeTile *)(uintptr_t)1) { /* served from S1 shared node cache */ }
+	else if (cached && t_band_x0 + w <= cached->w && t_band_y0 + h <= cached->h) {
+		tree_unpack_subrect(grp, cached, t_band_x0, t_band_y0, w, h); tree_tile_release(cached);
 	} else {
 		if (cached) tree_tile_release(cached);
 		if (pass) memcpy(grp, out, n * 4 * sizeof(float));

@@ -496,7 +496,7 @@ static void append_layer_list(CompGpu *cg, const Document *d, int pslot, int sta
 				uint32_t gbuf = 0, gslot = 0; uint64_t gstamp = 0; bool gup = false;
 				uint32_t gtag = 0x40000000u | (((uint32_t)(ty & 0x3FFF)) << 14) | ((uint32_t)(tx & 0x3FFF)); /* one slot per (group, tile); no frozen tiles during an edit (they may be stale) */
 				if (!pass && !has_fx && l->knockout == 0 && gpu_graph_lookup(cg->graph, i, tx, ty, cg->cur_step, cg->gen, &gbuf, &gslot, NULL)) { GpuResEntry ge = { GPU_OP_RASTER, gbuf, gslot, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } }; push_entry(cg, nentries, &ge); continue; }
-				if (!pass && !has_fx && l->knockout == 0 && cg->cur_cache && !cg->cur_cache->edit_active && gpu_frozen_group_unpack(&cg->cur_cache->tree, l->id, tx, ty, &gstamp, cg->tile_scratch) && slot_cache_acquire(cg, (const Tile *)(uintptr_t)(l->id | (1ULL << 62)), gstamp, gtag, false, &gbuf, &gslot, NULL, &gup)) { if (gup) plat_gpu_res_upload_tile(cg->res, gbuf, gslot, cg->tile_scratch); GpuResEntry ge = { GPU_OP_RASTER, gbuf, gslot, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } }; push_entry(cg, nentries, &ge); continue; }
+				if (!pass && !has_fx && l->knockout == 0 && !cphoto_env_opt_in("CPHOTO_GRAPH") && cg->cur_cache && !cg->cur_cache->edit_active && gpu_frozen_group_unpack(&cg->cur_cache->tree, l->id, tx, ty, &gstamp, cg->tile_scratch) && slot_cache_acquire(cg, (const Tile *)(uintptr_t)(l->id | (1ULL << 62)), gstamp, gtag, false, &gbuf, &gslot, NULL, &gup)) { if (gup) plat_gpu_res_upload_tile(cg->res, gbuf, gslot, cg->tile_scratch); GpuResEntry ge = { GPU_OP_RASTER, gbuf, gslot, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } }; push_entry(cg, nentries, &ge); continue; }
 				int before_beg = *nentries; GpuResEntry beg = { GPU_OP_GROUP_BEGIN, 0, 0, 0, 0.0f, pass ? CG_FLAG_PASS : 0u, 0, 0, 0, { 0 } }; push_entry(cg, nentries, &beg);
 				int after_beg = *nentries; append_layer_list(cg, d, i + 1, 0, d->nlayers, tx, ty, tbit, nentries, depth + 1);
 				cg->cur_need_base = cg->tree.need_base ? cg->tree.need_base[i] != 0 : true;
@@ -612,7 +612,7 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 			cg->cpu_jobs[(*ncpu)++] = (GpuCpuJob){ tx, ty, 0, d->nlayers, step, tidx, true };
 			ts->done = true; continue;
 		}
-		int opq = find_opaque_top_start(cg, d, from, tx, ty, tbit), best_li = opq;
+		int opq = find_opaque_top_start(cg, d, from, tx, ty, tbit), best_li = opq; gpu_graph_seed_tile(cg->graph, tx, ty, step, cg->gen, &best_li, &ts->buf, &ts->slot, &ts->has_seed);
 		if (cg->cp_tiles && (int)tidx < cg->cp_nt) {
 			if (from > 0 && best_li <= from && !cphoto_env_opt_in("CPHOTO_GPU_NO_PREFIX_CACHE")) {
 				const GpuCpTile *p = &cg->cp_tiles[(size_t)CG_CP_PART * cg->cp_nt + tidx];

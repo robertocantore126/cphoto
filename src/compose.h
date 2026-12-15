@@ -363,6 +363,9 @@ void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts);
 bool gpu_graph_lookup(GpuGraph *gg, int li, int tx, int ty, int step, uint64_t cur_gen,
                       uint32_t *out_buf, uint32_t *out_slot, int *out_skip_k);
 void gpu_graph_populate(GpuGraph *gg, PlatGpuRes *res, const Document *d, const GpuTreeState *ts, uint64_t cur_gen);
+bool gpu_graph_seed_tile(GpuGraph *gg, int tx, int ty, int step, uint64_t cur_gen,
+                         int *io_best_li, uint32_t *out_buf, uint32_t *out_slot, bool *out_has_seed);
+bool compose_graph_cpu_group(const Document *d, const Layer *g, int tx, int ty, int shift, float *out_rgba);
 /* S3: Asynchronous render thread for CPU prefix & CPU tile jobs (CPHOTO_RENDER_THREAD) */
 void render_thread_drop(void);
 bool render_thread_pending(void);
