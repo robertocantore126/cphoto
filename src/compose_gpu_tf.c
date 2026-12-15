@@ -18,17 +18,86 @@ static struct {
 	uint32_t *ht;   /* layer id -> index + 1, open addressing: every layer of the document asks */
 	uint32_t cap;
 	int n;
+	uint64_t *hid_ht;
+	uint32_t hid_cap;
+	int nhid;
 	uint64_t ver;
-	bool failed;
+	bool failed, xf_owned;
+	uint64_t xf_id, xf_rev;
 } g_tf = { .ver = 1 };
 
 static uint32_t tf_hash(uint64_t id) { return (uint32_t)((id * 0x9E3779B97F4A7C15ull) >> 32) & (g_tf.cap - 1); }
 
 static void tf_drop(void) {
-	pc_free(g_tf.l); pc_free(g_tf.ht);
-	g_tf.l = NULL; g_tf.ht = NULL;
-	g_tf.n = 0; g_tf.cap = 0; g_tf.cg = NULL;
+	pc_free(g_tf.l); pc_free(g_tf.ht); pc_free(g_tf.hid_ht);
+	g_tf.l = NULL; g_tf.ht = NULL; g_tf.hid_ht = NULL;
+	g_tf.n = 0; g_tf.cap = 0; g_tf.nhid = 0; g_tf.hid_cap = 0; g_tf.cg = NULL;
+	g_tf.xf_owned = false; g_tf.xf_id = 0; g_tf.xf_rev = 0;
 	g_tf.ver++;
+}
+
+void compose_gpu_tf_set_hidden(const uint64_t *ids, int n) {
+	pc_free(g_tf.hid_ht); g_tf.hid_ht = NULL; g_tf.hid_cap = 0; g_tf.nhid = 0;
+	if (!ids || n <= 0) { g_tf.ver++; return; }
+	uint32_t cap = 16u;
+	while (cap < (uint32_t)n * 2u) cap *= 2u;
+	g_tf.hid_ht = (uint64_t *)pc_calloc(cap, sizeof(uint64_t), MEM_CACHE);
+	g_tf.hid_cap = cap; g_tf.nhid = n;
+	for (int i = 0; i < n; i++) {
+		if (!ids[i]) continue;
+		uint32_t h = (uint32_t)((ids[i] * 0x9E3779B97F4A7C15ull) >> 32) & (cap - 1);
+		while (g_tf.hid_ht[h]) h = (h + 1) & (cap - 1);
+		g_tf.hid_ht[h] = ids[i];
+	}
+	g_tf.ver++;
+}
+
+bool compose_gpu_tf_hidden(uint64_t layer_id) {
+	if (!g_tf.nhid || !layer_id) return false;
+	for (uint32_t h = (uint32_t)((layer_id * 0x9E3779B97F4A7C15ull) >> 32) & (g_tf.hid_cap - 1);
+	     g_tf.hid_ht[h]; h = (h + 1) & (g_tf.hid_cap - 1))
+		if (g_tf.hid_ht[h] == layer_id) return true;
+	return false;
+}
+
+/* S2: sync live Layer.xf onto the GPU warp shader when no interactive preview owns it. */
+void compose_gpu_xf_sync(CompGpu *cg, const Document *d) {
+	if (!cg || !d || !cphoto_env_opt_in("CPHOTO_LIVE_XF")) return;
+	if (g_tf.n > 0 && !g_tf.xf_owned) return;
+	const Layer *xl = NULL;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (l->visible && l->xf.active && l->kind != LAYER_GROUP) { xl = l; break; }
+	}
+	if (!xl) { if (g_tf.xf_owned) compose_gpu_tf_end(); return; }
+	if (g_tf.xf_owned && g_tf.cg == cg && g_tf.xf_id == xl->id && g_tf.xf_rev == xl->xf.rev) return;
+	Rect sr = xl->xf.src_bb;
+	if (rect_is_empty(sr)) sr = surface_content_bounds(&xl->pixels);
+	if (rect_is_empty(sr)) { if (g_tf.xf_owned) compose_gpu_tf_end(); return; }
+	int sw = imax(1, rect_w(sr)), sh = imax(1, rect_h(sr));
+	double k = fmin(1.0, 2048.0 / imax(sw, sh));
+	int tw = imax(1, (int)lround(sw * k)), th = imax(1, (int)lround(sh * k));
+	uint32_t *atlas = (uint32_t *)pc_alloc((size_t)tw * th * 4u, MEM_SCRATCH);
+	float *row = (float *)pc_alloc((size_t)sw * 4u * sizeof(float), MEM_SCRATCH);
+	for (int y = 0; y < th; y++) {
+		int sy = sr.y0 + iclamp((int)(((y + 0.5) / th) * sh), 0, sh - 1);
+		surface_read_rgba_region(&xl->pixels, rect_make(sr.x0 - xl->ox, sy - xl->oy, sr.x1 - xl->ox, sy - xl->oy + 1), row);
+		uint8_t *o = (uint8_t *)(atlas + (size_t)y * tw);
+		for (int x = 0; x < tw; x++, o += 4) {
+			int sx = iclamp((int)(((x + 0.5) / tw) * sw), 0, sw - 1);
+			const float *p = row + (size_t)sx * 4;
+			for (int c = 0; c < 4; c++) o[c] = (uint8_t)(fclamp(p[c], 0.0f, 1.0f) * 255.0f + 0.5f);
+		}
+	}
+	pc_free(row);
+	GpuTfLayer gl = { xl->id, 0u, tw, th, sr, xl->xf.dst_bb };
+	if (compose_gpu_tf_begin(cg, &gl, 1, atlas, (size_t)tw * th)) {
+		float inv_f[9];
+		for (int j = 0; j < 9; j++) inv_f[j] = (float)xl->xf.inv[j];
+		compose_gpu_tf_update(inv_f, xl->xf.front, &xl->xf.dst_bb, 1);
+		g_tf.xf_owned = true; g_tf.xf_id = xl->id; g_tf.xf_rev = xl->xf.rev;
+	}
+	pc_free(atlas);
 }
 
 bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const uint32_t *atlas, size_t n_uints) {

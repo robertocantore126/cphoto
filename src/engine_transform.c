@@ -1,6 +1,7 @@
 /* Free Transform & Edit > Transform engine operations (TO2). */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "job.h"
 #include "psd_fx.h"
 #include "trace/trace.h"
 #include <stdio.h>
@@ -615,4 +616,95 @@ float engine_transform_bg_progress(const TfBgWork *w) {
 
 void engine_transform_bg_cancel(TfBgWork *w) {
 	if (w) plat_xchg(&w->cancel, 1);
+}
+
+/* ---- S2: Live Layer.xf background bake ---- */
+typedef struct {
+	uint64_t doc_id, layer_id, xf_rev;
+	Surface src_px, src_mask, dst_px, dst_mask;
+	bool has_mask;
+	Homography h;
+	InterpMode interp;
+	Rect src_bb;
+	volatile long done;
+} XfBakeJob;
+
+static XfBakeJob *g_xf_bake;
+
+static void xf_bake_worker(void *ctx, int i) {
+	(void)i;
+	XfBakeJob *j = (XfBakeJob *)ctx;
+	TraceCaller tc = trace_caller_push("xf.bg_bake", (int64_t)j->layer_id);
+	op_warp_surface(&j->dst_px, &j->src_px, j->src_bb, &j->h, j->interp);
+	if (j->has_mask) {
+		surface_clone(&j->dst_mask, &j->src_mask);
+		engine_warp_mask_preserve(&j->dst_mask, &j->h, j->interp);
+	}
+	trace_caller_pop(tc);
+	plat_xchg(&j->done, 1);
+}
+
+static void xf_bake_apply(Session *s, XfBakeJob *j) {
+	if (s && s->doc && s->doc->id == j->doc_id) {
+		int idx = doc_find_layer_by_id(s->doc, j->layer_id);
+		if (idx >= 0) {
+			const Layer *cl = s->doc->layers[idx];
+			if (cl->xf.active && cl->xf.rev == j->xf_rev) {
+				Layer *l = doc_layer_mut(s->doc, idx);
+				Rect old_b = rect_union(layer_tile_bounds(l), l->xf.dst_bb);
+				surface_free(&l->pixels);
+				l->pixels = j->dst_px; memset(&j->dst_px, 0, sizeof j->dst_px);
+				if (j->has_mask) { surface_free(&l->mask); l->mask = j->dst_mask; memset(&j->dst_mask, 0, sizeof j->dst_mask); }
+				l->ox = l->oy = 0;
+				memset(&l->xf, 0, sizeof l->xf);
+				session_refresh_layer_fx_own(s, l);
+				session_invalidate(s, rect_isect(rect_union(old_b, layer_tile_bounds(l)), doc_bounds(s->doc)));
+			}
+		}
+	}
+	surface_free(&j->src_px); surface_free(&j->src_mask);
+	surface_free(&j->dst_px); surface_free(&j->dst_mask);
+	xfree(j);
+}
+
+void engine_xf_bake_start(Session *s, int idx) {
+	if (!s || !s->doc || idx < 0 || idx >= s->doc->nlayers) return;
+	engine_xf_bake_wait(s);
+	const Layer *l = s->doc->layers[idx];
+	if (!l->xf.active || l->kind != LAYER_RASTER) return;
+	XfBakeJob *j = xcalloc(1, sizeof *j);
+	j->doc_id = s->doc->id; j->layer_id = l->id; j->xf_rev = l->xf.rev;
+	surface_clone(&j->src_px, &l->pixels);
+	j->has_mask = l->has_mask;
+	if (l->has_mask) surface_clone(&j->src_mask, &l->mask);
+	memcpy(j->h.m, l->xf.m, sizeof j->h.m);
+	j->interp = (InterpMode)l->xf.interp;
+	j->src_bb = rect_is_empty(l->xf.src_bb) ? surface_content_bounds(&l->pixels) : l->xf.src_bb;
+	g_xf_bake = j;
+	JobDesc desc = { JOB_PRIO_COMMIT, 1, xf_bake_worker, NULL, j, 0, NULL };
+	JobHandle h = job_submit(&desc);
+	if (h.seq == 0 && plat_cas(&j->done, 0, 0) == 0) xf_bake_worker(j, 0);
+}
+
+void engine_xf_bake_poll(Session *s) {
+	if (!g_xf_bake || plat_cas(&g_xf_bake->done, 0, 0) == 0) return;
+	XfBakeJob *j = g_xf_bake;
+	g_xf_bake = NULL;
+	xf_bake_apply(s, j);
+}
+
+void engine_xf_bake_wait(Session *s) {
+	while (g_xf_bake) {
+		if (plat_cas(&g_xf_bake->done, 0, 0) != 0) { engine_xf_bake_poll(s); break; }
+		plat_sleep(1);
+	}
+	if (!s || !s->doc) return;
+	for (int i = 0; i < s->doc->nlayers; i++) {
+		if (!s->doc->layers[i]->xf.active) continue;
+		engine_xf_bake_start(s, i);
+		while (g_xf_bake) {
+			if (plat_cas(&g_xf_bake->done, 0, 0) != 0) { engine_xf_bake_poll(s); break; }
+			plat_sleep(1);
+		}
+	}
 }

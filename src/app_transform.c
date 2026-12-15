@@ -263,6 +263,7 @@ bool app_transform_busy(const App *a) {
 }
 
 void app_transform_poll(App *a) {
+	engine_xf_bake_poll(&a->s);
 	if (!g_bg_tf) return;
 	if (a->job_cancel_req) engine_transform_bg_cancel(g_bg_tf);
 	if (!engine_transform_bg_done(g_bg_tf)) {
@@ -280,6 +281,7 @@ void app_transform_poll(App *a) {
 }
 
 void app_transform_wait(App *a) {
+	engine_xf_bake_wait(&a->s);
 	while (g_bg_tf) {
 		app_transform_poll(a);
 		if (g_bg_tf) Sleep(2);
@@ -296,6 +298,30 @@ void app_transform_commit(App *a) {
 	const char *lbl = g_tf.mode == TF_SCALE ? "Scale" : g_tf.mode == TF_ROTATE ? "Rotate"
 		: g_tf.mode == TF_SKEW ? "Skew" : g_tf.mode == TF_DISTORT ? "Distort"
 		: g_tf.mode == TF_PERSPECTIVE ? "Perspective" : "Free Transform";
+	if (cphoto_env_opt_in("CPHOTO_LIVE_XF") && a->gpu_canvas_active && g_tf.n == 1 &&
+	    a->s.doc && !a->s.doc->has_selection && a->s.doc->layers[g_tf.idx[0]]->kind == LAYER_RASTER) {
+		Homography h, inv;
+		if (homography_rect_to_quad(sr, q, &h) && homography_inverse(&h, &inv)) {
+			int li = g_tf.idx[0];
+			g_tf.active = false; g_tf.dragging = false;
+			tf_preview_end(a);
+			Layer *l = doc_layer_mut(a->s.doc, li);
+			Rect sbb = surface_content_bounds(&l->pixels);
+			double minx = 1e18, miny = 1e18, maxx = -1e18, maxy = -1e18;
+			for (int k = 0; k < 4; k++) { minx = fmin(minx, q[k][0]); maxx = fmax(maxx, q[k][0]); miny = fmin(miny, q[k][1]); maxy = fmax(maxy, q[k][1]); }
+			double cx = (q[0][0] + q[2][0]) * 0.5, cy = (q[0][1] + q[2][1]) * 0.5;
+			l->xf.active = true;
+			memcpy(l->xf.m, h.m, sizeof h.m); memcpy(l->xf.inv, inv.m, sizeof inv.m);
+			l->xf.front = (inv.m[6] * cx + inv.m[7] * cy + inv.m[8]) >= 0.0 ? 1.0f : -1.0f;
+			l->xf.interp = (int)interp; l->xf.src_bb = sbb;
+			l->xf.dst_bb = rect_isect(rect_make((int)floor(minx) - 2, (int)floor(miny) - 2, (int)ceil(maxx) + 2, (int)ceil(maxy) + 2), doc_bounds(a->s.doc));
+			l->xf.rev = next_id();
+			session_invalidate(&a->s, rect_isect(rect_union(sbb, l->xf.dst_bb), doc_bounds(a->s.doc)));
+			history_push(&a->s, lbl);
+			engine_xf_bake_start(&a->s, li);
+			return;
+		}
+	}
 	tf_preview_swap_saved(a, true);
 	TfBgWork *w = engine_transform_bg_prepare(&a->s, g_tf.idx, g_tf.n, sr, q, interp, lbl);
 	tf_preview_swap_saved(a, false);

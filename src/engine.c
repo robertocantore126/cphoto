@@ -224,6 +224,7 @@ bool session_save_path(Session *s, const wchar_t *path) {
 		if (s->doc->layers[i]->smart_dirty) smart_rebuild_layer_force(s->doc, doc_layer_mut(s->doc, i));
 	doc_detach_lazy(s->doc);
 	for (int i = 0; i < s->nhist; i++) doc_detach_lazy(&s->hist[i].doc);
+	engine_xf_bake_wait(s);
 	if (!io_save(s->doc, path, s->jpeg_quality, err, sizeof err)) {
 		if (s->sv.message) s->sv.message(s->sv.app, "Save", err);
 		return false;
@@ -1282,6 +1283,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 }
 
 void tool_down(Session *s, double x, double y, float pressure, int mods) {
+	engine_xf_bake_wait(s);
 	cache_async_wait(&s->cache);
 	PC_ZONE_BEGIN("tool.down", CAT_CPU);
 	if (s->doc) PC_ZONE_NOTE("%s on layer %d of %d, view level %d, at %.0f,%.0f", tool_name(s->tool), s->doc->active,
@@ -1761,6 +1763,7 @@ static void c_save_a_copy(Session *s) {
 		if (s->doc->layers[i]->smart_dirty) smart_rebuild_layer_force(s->doc, doc_layer_mut(s->doc, i));
 	doc_detach_lazy(s->doc);
 	for (int i = 0; i < s->nhist; i++) doc_detach_lazy(&s->hist[i].doc);
+	engine_xf_bake_wait(s);
 	if (!io_save(s->doc, p, s->jpeg_quality, err, sizeof err)) {
 		if (s->sv.message) s->sv.message(s->sv.app, "Save a Copy", err);
 		return;

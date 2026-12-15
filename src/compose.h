@@ -368,6 +368,9 @@ bool compose_gpu_view_active(void);
 typedef struct { uint64_t id; uint32_t off; int tw, th; Rect src, dst_bb; } GpuTfLayer;
 /* compose_gpu_tf.c: the open Free Transform sampled by the shader */
 bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const uint32_t *atlas, size_t n_uints);
+void compose_gpu_tf_set_hidden(const uint64_t *ids, int n);
+bool compose_gpu_tf_hidden(uint64_t layer_id);
+void compose_gpu_xf_sync(CompGpu *cg, const Document *d);
 void compose_gpu_tf_update(const float inv_m[9], float front, const Rect *dst_bbs, int n);
 void compose_gpu_tf_end(void);
 const GpuTfLayer *compose_gpu_tf_find(uint64_t layer_id);

@@ -31,6 +31,7 @@ bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool
 }
 
 bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, char *err, size_t err_cap) {
+	engine_xf_bake_wait(s);
 	if (err && err_cap > 0) err[0] = 0;
 	if (!s || !s->doc || !pin) return false;
 	Rect r;
@@ -107,6 +108,7 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 }
 
 bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_hist, char *err, size_t err_cap) {
+	engine_xf_bake_wait(s);
 	if (err && err_cap > 0) err[0] = 0;
 	if (!s || !s->doc || !st) return false;
 	Rect r;

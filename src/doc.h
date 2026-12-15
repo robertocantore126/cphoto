@@ -300,6 +300,15 @@ typedef enum {
 	LCOLOR_GREEN, LCOLOR_BLUE, LCOLOR_VIOLET, LCOLOR_GRAY, LCOLOR_COUNT
 } LayerColorTag;
 
+typedef struct {
+	bool active;
+	double m[9], inv[9];
+	float front;
+	int interp;
+	Rect src_bb, dst_bb;
+	uint64_t rev;
+} LayerXf;
+
 struct Layer {
 	volatile long refs;
 	uint64_t id;
@@ -345,6 +354,7 @@ struct Layer {
 	uint8_t blend_if[4][8]; /* [Gray,R,G,B][this b0,b1,w0,w1, under b0,b1,w0,w1] */
 	int ox, oy;         /* Move Tool drag in progress: pixels are shown shifted by (ox, oy) and
 	                     * translated for real on release. 0 at every other time. */
+	LayerXf xf;         /* S2: live homography transform (active while dragging or baking) */
 	LayerLazy *lazy;    /* Step 6: lazy PSB backing store decode (NULL when eager or decoded) */
 };
 

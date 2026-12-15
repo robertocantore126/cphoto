@@ -679,7 +679,7 @@ static void update_layer_box(GpuLayerBox *b, const Layer *l, int tw, int th) {
 static uint64_t eval_layer_mask(GpuTreeState *ts, const Document *d, int i, uint64_t all_bits,
                                 const uint32_t *dirty_tiles, int ndirty, int tw, int th, const int16_t dbb[4]) {
 	const Layer *l = d->layers[i];
-	if (!l->visible || (l->opacity <= 0.0f && !ts->need_base[i]) || l->kind == LAYER_GROUP) return 0ULL;
+	if (!l->visible || (l->opacity <= 0.0f && !ts->need_base[i]) || compose_gpu_tf_hidden(l->id)) return 0ULL;
 	const GpuTfLayer *tfl = compose_gpu_tf_find(l->id);
 	if (tfl) {
 		uint64_t tm = 0ULL;
@@ -693,6 +693,7 @@ static uint64_t eval_layer_mask(GpuTreeState *ts, const Document *d, int i, uint
 		}
 		return tm;
 	}
+	if (l->kind == LAYER_GROUP) return 0ULL;
 	GpuLayerBox *b = (ts->lbox && i < ts->lbox_cap) ? &ts->lbox[i] : NULL;
 	if (b) {
 		update_layer_box(b, l, tw, th);

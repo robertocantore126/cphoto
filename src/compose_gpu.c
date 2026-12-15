@@ -479,15 +479,15 @@ static void append_layer_list(CompGpu *cg, const Document *d, int pslot, int sta
 		if (pslot == 0 && i >= end_idx) break;
 		const Layer *l = d->layers[i];
 		if (!l->clipped) base_visible = l->visible;
-		if (!l->visible || (l->clipped && !base_visible) || (cg->tree.layer_mask[i] & tbit) == 0ULL) continue;
+		if (!l->visible || (l->clipped && !base_visible) || (cg->tree.layer_mask[i] & tbit) == 0ULL || compose_gpu_tf_hidden(l->id)) continue;
 		cg->cur_need_base = cg->tree.need_base ? cg->tree.need_base[i] != 0 : true;
 		if (l->kind == LAYER_GROUP) {
+			const GpuTfLayer *gtf = compose_gpu_tf_find(l->id); if (gtf) { if (!rect_is_empty(rect_isect(gtf->dst_bb, tile_rect(tx, ty)))) { GpuResEntry ge = { GPU_OP_RASTER, gtf->off, (uint32_t)gtf->tw | ((uint32_t)gtf->th << 16), (uint32_t)(l->blend == BLEND_PASS_THROUGH ? BLEND_NORMAL : l->blend), l->opacity * l->fill_opacity, CG_FLAG_WARP | (l->clipped ? CG_FLAG_CLIP : 0u), 0, 0, 0, { (uint32_t)gtf->src.x0, (uint32_t)gtf->src.y0, (uint32_t)rect_w(gtf->src) | ((uint32_t)rect_h(gtf->src) << 16) } }; push_layer_entry(cg, l, nentries, &ge); } continue; }
 			bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 			bool pass = (l->blend == BLEND_PASS_THROUGH) && !has_fx, mask_zero = false;
 			uint32_t mbuf = 0, mslot = 0, flags = (l->clipped ? CG_FLAG_CLIP : 0u) | (pass ? CG_FLAG_PASS : 0u);
 			if (l->has_mask && l->mask_enabled) {
-				bool mg8 = false;
-				if (ensure_surface_tile_off(cg, &l->mask, tx, ty, l->ox, l->oy, true, NULL, &mbuf, &mslot, &mg8)) flags |= CG_FLAG_MASK | (mg8 ? CG_FLAG_MASK_G8 : 0u);
+				bool mg8 = false; if (ensure_surface_tile_off(cg, &l->mask, tx, ty, l->ox, l->oy, true, NULL, &mbuf, &mslot, &mg8)) flags |= CG_FLAG_MASK | (mg8 ? CG_FLAG_MASK_G8 : 0u);
 				else if (l->mask.def[0] <= 0.0f) { if (!has_fx || l->mask_hides_fx) { if (!pass) push_empty_base(cg, l, nentries); else if (!l->clipped) push_base_reset(cg, nentries); continue; } mask_zero = true; }
 				else if (l->mask.def[0] < 1.0f) { cg->miss = true; return; }
 			}
@@ -519,7 +519,7 @@ static int find_opaque_top_start(const CompGpu *cg, const Document *d, int from,
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled) || !layer_blend_if_is_default(l) || l->knockout != 0) continue;
 		if ((l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) || l->opacity < 1.0f || l->fill_opacity < 1.0f) continue;
-		if (l->ox != 0 || l->oy != 0 || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || compose_gpu_tf_find(l->id)) continue;
+		if (l->ox != 0 || l->oy != 0 || l->xf.active || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || compose_gpu_tf_find(l->id) || compose_gpu_tf_hidden(l->id)) continue;
 		if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) continue;
 		if (l->kind == LAYER_FILL) { if (l->fill_kind == FILL_SOLID && l->fill_rgb[3] >= 1.0f) return i; continue; }
 		layer_ensure_loaded(l);
@@ -533,7 +533,7 @@ static int find_opaque_top_start(const CompGpu *cg, const Document *d, int from,
 static uint64_t layer_state_fp(const Layer *l) {
 	uint32_t op, fop; memcpy(&op, &l->opacity, 4); memcpy(&fop, &l->fill_opacity, 4);
 	bool fx_on = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-	uint64_t bif = 0, tfv = compose_gpu_tf_find(l->id) ? compose_gpu_tf_ver() : 0ULL;
+	uint64_t bif = 0, tfv = (compose_gpu_tf_find(l->id) || compose_gpu_tf_hidden(l->id)) ? compose_gpu_tf_ver() : l->xf.rev;
 	for (int c = 0; c < 4; c++) { uint64_t v = 0; memcpy(&v, l->blend_if[c], 8); bif = (bif ^ v) * 0x100000001b3ULL; }
 	return l->id ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ (l->pixels.ver * 0xBF58476D1CE4E5B9ULL) ^ (bif * 0x9E3779B185EBCA87ULL) ^ (tfv * 0xD6E8FEB86659FD93ULL) ^
 		(l->mask.ver * 0x94D049BB133111EBULL) ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy ^
@@ -755,7 +755,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 		}
 		if (all_cp) mask_from = cg->dyn_hi;
 	}
-	PC_ZONE_BEGIN_ID(zm, "gpu.masks", CAT_UI); compose_gpu_build_masks(&cg->tree, d, dirty_tiles, ndirty, tw, th, mask_from); PC_ZONE_END_ID(zm);
+	compose_gpu_xf_sync(cg, d); PC_ZONE_BEGIN_ID(zm, "gpu.masks", CAT_UI); compose_gpu_build_masks(&cg->tree, d, dirty_tiles, ndirty, tw, th, mask_from); PC_ZONE_END_ID(zm);
 	PC_ZONE_BEGIN_ID(zl, "gpu.luts", CAT_UI); compose_gpu_prebake_luts(cg->res, cg->luts, cg->gen, d, &cg->tree); PC_ZONE_END_ID(zl);
 	if (ndirty > cg->sync_cap) {
 		int nc = ndirty < 64 ? 64 : ndirty * 2;

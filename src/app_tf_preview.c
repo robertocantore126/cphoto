@@ -29,7 +29,8 @@ typedef struct {
 } TfpLayer;
 
 static struct {
-	bool on, gpu_mode;
+	bool on, gpu_mode, flat_set;
+	int flat_rep;          /* T1.1: index in g.l[] of the flattened representative layer */
 	TfpLayer *l;
 	int n;
 	Rect frame, clip;      /* clip: the view the swapped-in pixels cover */
@@ -129,8 +130,120 @@ static void build_tex_worker(void *ctx, int i) {
 	build_tex(t, &l->pixels, mask, l->ox, l->oy, rect_is_empty(sr) ? j->frame : sr, j->tex_max);
 }
 
+/* T1.1: Check if the transform set is safe to flatten into one texture. */
+static bool tfp_can_flatten(const Document *d, const int *idx, int n, int *out_rep) {
+	if (!d || !idx || n <= 1 || cphoto_env_opt_in("CPHOTO_TF_NO_FLAT_SET")) return false;
+	uint8_t *in = xcalloc((size_t)d->nlayers, 1);
+	int lo = d->nlayers, hi = -1;
+	for (int i = 0; i < n; i++) {
+		int k = idx[i];
+		if (k < 0 || k >= d->nlayers) { xfree(in); return false; }
+		in[k] = 1; lo = imin(lo, k); hi = imax(hi, k);
+		if (d->layers[k]->knockout != 0) { xfree(in); return false; }
+	}
+	/* Nothing outside the set may clip into it. */
+	for (int k = hi + 1; k < d->nlayers; k++) {
+		if (!d->layers[k]->clipped) break;
+		if (!in[k]) { xfree(in); return false; }
+	}
+	/* Case 1: exactly one group (topmost in idx) + its descendants, blend != Pass Through. */
+	const Layer *top = d->layers[hi];
+	if (top->kind == LAYER_GROUP && top->blend != BLEND_PASS_THROUGH) {
+		bool ok = true;
+		for (int i = 0; i < n && ok; i++)
+			if (idx[i] != hi && !doc_is_descendant(d, idx[i], top->id)) ok = false;
+		if (ok) {
+			for (int k = 0; k < hi; k++)
+				if (!in[k] && doc_is_descendant(d, k, top->id)) { ok = false; break; }
+		}
+		xfree(in);
+		if (ok) { *out_rep = hi; return true; }
+		return false;
+	}
+	/* Case 2: contiguous run of top-level Normal, unmasked, 100% fill non-group/adj layers. */
+	bool ok = (hi - lo + 1 == n);
+	for (int k = lo; k <= hi && ok; k++) {
+		const Layer *l = d->layers[k];
+		if (!in[k] || l->parent_id != 0 || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) ok = false;
+		if (l->blend != BLEND_NORMAL || (l->has_mask && l->mask_enabled) || l->fill_opacity < 1.0f) ok = false;
+	}
+	xfree(in);
+	if (ok) { *out_rep = hi; return true; }
+	return false;
+}
+
+typedef struct {
+	const Document *sub;
+	uint8_t *tex;
+	Rect sr;
+	int tw, th, sw, sh, ntx, tx0, ty0;
+} FlatTileJob;
+
+static void tfp_flat_tile_worker(void *ctx, int ti) {
+	FlatTileJob *j = ctx;
+	int tx = j->tx0 + (ti % j->ntx), ty = j->ty0 + (ti / j->ntx);
+	Rect tr = rect_isect(tile_rect(tx, ty), j->sr);
+	if (rect_is_empty(tr)) return;
+	int rw = rect_w(tr), rh = rect_h(tr);
+	float *fbuf = xmalloc((size_t)rw * rh * 4 * sizeof(float));
+	compose_region(j->sub, tr, fbuf);
+	int y0 = imax(0, (int)floor(((double)(tr.y0 - j->sr.y0) / j->sh) * j->th));
+	int y1 = imin(j->th, (int)ceil(((double)(tr.y1 - j->sr.y0) / j->sh) * j->th));
+	int x0 = imax(0, (int)floor(((double)(tr.x0 - j->sr.x0) / j->sw) * j->tw));
+	int x1 = imin(j->tw, (int)ceil(((double)(tr.x1 - j->sr.x0) / j->sw) * j->tw));
+	for (int y = y0; y < y1; y++) {
+		int sy = j->sr.y0 + iclamp((int)(((y + 0.5) / j->th) * j->sh), 0, j->sh - 1);
+		if (sy < tr.y0 || sy >= tr.y1) continue;
+		uint8_t *o = j->tex + ((size_t)y * j->tw + x0) * 4u;
+		for (int x = x0; x < x1; x++, o += 4) {
+			int sx = j->sr.x0 + iclamp((int)(((x + 0.5) / j->tw) * j->sw), 0, j->sw - 1);
+			if (sx < tr.x0 || sx >= tr.x1) continue;
+			const float *p = fbuf + ((size_t)(sy - tr.y0) * rw + (sx - tr.x0)) * 4u;
+			for (int c = 0; c < 4; c++) o[c] = (uint8_t)(fclamp(p[c], 0.0f, 1.0f) * 255.0f + 0.5f);
+		}
+	}
+	xfree(fbuf);
+}
+
+static bool tfp_build_flat_tex(const Document *d, const int *idx, int n, Rect sr, TfpLayer *out) {
+	sr = rect_isect(sr, doc_bounds(d));
+	if (rect_is_empty(sr)) return false;
+	int sw = imax(1, rect_w(sr)), sh = imax(1, rect_h(sr));
+	double k = fmin(1.0, 4096.0 / imax(sw, sh));
+	out->tw = imax(1, (int)lround(sw * k));
+	out->th = imax(1, (int)lround(sh * k));
+	out->src = sr;
+	out->tex = xcalloc((size_t)out->tw * out->th, 4u);
+	Document sub = *d;
+	sub.layers = xmalloc((size_t)n * sizeof(const Layer *));
+	sub.nlayers = n; sub.cap = n; sub.hot = NULL; sub.hot_lock = 0; sub.kids = NULL; sub.kids_lock = 0;
+	for (int i = 0; i < n; i++) sub.layers[i] = d->layers[idx[i]];
+	int tx0 = floor_div(sr.x0, TILE_SIZE), ty0 = floor_div(sr.y0, TILE_SIZE);
+	int tx1 = floor_div(sr.x1 - 1, TILE_SIZE), ty1 = floor_div(sr.y1 - 1, TILE_SIZE);
+	int ntx = tx1 - tx0 + 1, nty = ty1 - ty0 + 1;
+	FlatTileJob job = { &sub, out->tex, sr, out->tw, out->th, sw, sh, ntx, tx0, ty0 };
+	par_for(ntx * nty, tfp_flat_tile_worker, &job);
+	doc_kids_free(&sub);
+	xfree(sub.layers);
+	return true;
+}
+
 /* The layers' textures in one buffer on the view's compositor. */
 static bool tfp_upload_gpu(const Document *d) {
+	if (g.flat_set && g.flat_rep >= 0 && g.flat_rep < g.n) {
+		const TfpLayer *t = &g.l[g.flat_rep];
+		size_t cnt = (size_t)t->tw * (size_t)t->th;
+		if (cnt == 0 || cnt > (128u << 20)) return false;
+		GpuTfLayer gl = { d->layers[t->idx]->id, 0u, t->tw, t->th, t->src, t->src };
+		if (!compose_gpu_tf_begin(compose_gpu_view_cg(), &gl, 1, (const uint32_t *)t->tex, cnt)) return false;
+		uint64_t *hids = xmalloc((size_t)g.n * sizeof(uint64_t));
+		int nh = 0;
+		for (int i = 0; i < g.n; i++)
+			if (i != g.flat_rep) hids[nh++] = d->layers[g.l[i].idx]->id;
+		compose_gpu_tf_set_hidden(hids, nh);
+		xfree(hids);
+		return true;
+	}
 	size_t total = 0;
 	int ng = 0, gi = 0;
 	for (int i = 0; i < g.n; i++) if (!g.l[i].is_group) { total += (size_t)g.l[i].tw * (size_t)g.l[i].th; ng++; }
@@ -176,10 +289,15 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 		if (use_sel || (l->kind != LAYER_GROUP && !layer_blend_if_is_default(l))) want_gpu = false;
 	}
 	bool par_tex = !use_sel && n >= 4;
+	int flat_rep_doc = -1;
+	g.flat_set = !use_sel && tfp_can_flatten(d, idx, n, &flat_rep_doc);
+	g.flat_rep = -1;
+	if (g.flat_set) par_tex = false;
 	for (int i = 0; i < n; i++) {
 		TfpLayer *t = &g.l[i];
 		Layer *l = doc_layer_mut(d, idx[i]);
 		t->idx = idx[i];
+		if (g.flat_set && idx[i] == flat_rep_doc) g.flat_rep = i;
 		lo = imin(lo, idx[i]);
 		hi = imax(hi, idx[i]);
 		if (l->kind == LAYER_GROUP) {
@@ -191,7 +309,7 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 			t->sox = l->ox; t->soy = l->oy;
 			continue;
 		}
-		if (!par_tex) {
+		if (!par_tex && !g.flat_set) {
 			const Layer *mask = l->has_mask && l->mask_enabled ? l : NULL;
 			if (use_sel && l->kind == LAYER_RASTER) { /* the selected pixels move, the rest stays */
 				Surface lifted, rest;
@@ -221,6 +339,10 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 		t->sox = l->ox; t->soy = l->oy;
 		t->saved_fx_on = l->fx && l->fx->on;
 	}
+	if (g.flat_set && g.flat_rep >= 0) {
+		if (tfp_build_flat_tex(d, idx, n, frame, &g.l[g.flat_rep])) area = g.l[g.flat_rep].src;
+		else { g.flat_set = false; g.flat_rep = -1; par_tex = true; }
+	}
 	if (par_tex) {
 		BuildTexJob btj = { d, g.l, frame, n, tex_max_for(n) };
 		par_for(n, build_tex_worker, &btj);
@@ -240,6 +362,7 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 		if (g.gpu_mode) { xfree(t->tex); t->tex = NULL; }
 		else tfp_swap_in(d, t, doc_layer_mut(d, t->idx));
 	}
+	if (g.flat_set && g.gpu_mode && g.flat_rep >= 0) { xfree(g.l[g.flat_rep].tex); g.l[g.flat_rep].tex = NULL; }
 	g.on = true;
 	g.built = false;
 	g.last_preview_level = a->gpu_canvas_active ? compose_gpu_view_step(1.0 / a->zoom) : s->cache.preview_level;
@@ -321,13 +444,44 @@ static void tfp_warp_row(void *ctx, int y) {
 }
 
 static void tfp_update_gpu(Session *s, Rect bb, const Homography *h, const Homography *inv, double front) {
+	if (g.flat_set && g.flat_rep >= 0) {
+		TfpLayer *t = &g.l[g.flat_rep];
+		Rect lbb = bb;
+		if (!rect_is_empty(t->src)) {
+			double lx0 = 1e18, ly0 = 1e18, lx1 = -1e18, ly1 = -1e18;
+			double cs[4][2] = { { t->src.x0, t->src.y0 }, { t->src.x1, t->src.y0 }, { t->src.x1, t->src.y1 }, { t->src.x0, t->src.y1 } };
+			for (int c_i = 0; c_i < 4; c_i++) {
+				double wx, wy; homography_apply(h, cs[c_i][0], cs[c_i][1], &wx, &wy);
+				lx0 = fmin(lx0, wx); ly0 = fmin(ly0, wy); lx1 = fmax(lx1, wx); ly1 = fmax(ly1, wy);
+			}
+			lbb = rect_isect(rect_make((int)floor(lx0) - 2, (int)floor(ly0) - 2, (int)ceil(lx1) + 2, (int)ceil(ly1) + 2), bb);
+		}
+		float inv_f[9];
+		for (int k = 0; k < 9; k++) inv_f[k] = (float)inv->m[k];
+		compose_gpu_tf_update(inv_f, (float)front, &lbb, 1);
+		PC_ZONE_BEGIN_ID(zi, "tf.invalidate", CAT_UI);
+		session_invalidate(s, rect_union(g.last, bb));
+		PC_ZONE_END_ID(zi);
+		g.last = bb;
+		return;
+	}
 	int ng = 0;
 	for (int i = 0; i < g.n; i++) if (!g.l[i].is_group) ng++;
 	Rect *bbs = xmalloc((size_t)imax(1, ng) * sizeof(Rect));
 	int gi = 0;
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
-		if (t->is_group) continue;
+		const TfpLayer *src_t = t;
+		if (g.flat_set) {
+			if (i != g.flat_rep) continue;
+			if (t->is_group) {
+				int dst_i = -1;
+				for (int k = g.n - 1; k >= 0; k--) if (!g.l[k].is_group) { dst_i = k; break; }
+				if (dst_i < 0) continue;
+				t = &g.l[dst_i];
+			}
+		}
+		if (t->is_group || !src_t->tex) continue;
 		Rect lbb = bb;
 		if (!rect_is_empty(t->src)) {
 			double lx0 = 1e18, ly0 = 1e18, lx1 = -1e18, ly1 = -1e18;
@@ -363,7 +517,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	bool moved_out = !g.gpu_mode && !rect_is_empty(g.clip) && !rect_is_empty(vis) && memcmp(&seen, &vis, sizeof vis) != 0;
 	if (g.built && !relevel && !moved_out && !memcmp(g.quad, quad, sizeof g.quad)) return;
 	PC_ZONE_BEGIN("tf.preview", CAT_UI);
-	PC_ZONE_NOTE("%d layers path=%s", g.n, g.gpu_mode ? "gpu" : "cpu");
+	PC_ZONE_NOTE("%d layers path=%s", g.n, g.flat_set ? (g.gpu_mode ? "flat_gpu" : "flat_cpu") : (g.gpu_mode ? "gpu" : "cpu"));
 	if (relevel) { /* zoomed while transforming: keep the backdrop at the new level */
 		if (!a->gpu_canvas_active) {
 			int lo = d->nlayers, hi = -1;
@@ -407,7 +561,17 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	float *buf = need > 0 ? g.buf : NULL;
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
-		if (t->is_group) continue;
+		const TfpLayer *src_t = t;
+		if (g.flat_set) {
+			if (i != g.flat_rep) continue;
+			if (t->is_group) {
+				int dst_i = -1;
+				for (int k = g.n - 1; k >= 0; k--) if (!g.l[k].is_group) { dst_i = k; break; }
+				if (dst_i < 0) continue;
+				t = &g.l[dst_i];
+			}
+		}
+		if (t->is_group || !src_t->tex) continue;
 		Layer *l = doc_layer_mut(d, t->idx);
 		bool has_base = t->base.count > 0 || t->base.def[pf_channels(t->base.fmt) - 1] > 0.0f;
 		/* Always reset to base instead of zeroing stale tiles from prior drag positions (avoids uploading dead zero tiles to GPU). */
@@ -418,9 +582,9 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		if (!buf) continue;
 		/* Tighten destination rect to this layer's own transformed source bounds (huge win for many layers). */
 		Rect lbb = bb;
-		if (g.n > 1 && !has_base && !rect_is_empty(t->src)) {
+		if (g.n > 1 && !has_base && !rect_is_empty(src_t->src)) {
 			double lx0 = 1e18, ly0 = 1e18, lx1 = -1e18, ly1 = -1e18;
-			double cs[4][2] = { { t->src.x0, t->src.y0 }, { t->src.x1, t->src.y0 }, { t->src.x1, t->src.y1 }, { t->src.x0, t->src.y1 } };
+			double cs[4][2] = { { src_t->src.x0, src_t->src.y0 }, { src_t->src.x1, src_t->src.y0 }, { src_t->src.x1, src_t->src.y1 }, { src_t->src.x0, src_t->src.y1 } };
 			for (int c_i = 0; c_i < 4; c_i++) {
 				double wx, wy;
 				homography_apply(&h, cs[c_i][0], cs[c_i][1], &wx, &wy);
@@ -435,7 +599,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		size_t lneed = (size_t)lgw * lgh * 4;
 		if (has_base) surface_read_rgba_step(&t->base, lgx0, lgy0, lgw, lgh, step, buf);
 		else memset(buf, 0, lneed * sizeof(float));
-		TfpWarpJob job = { t, buf, lgx0, lgy0, lgw, step, fmax(rect_w(t->src), 1), fmax(rect_h(t->src), 1), front, inv, has_base };
+		TfpWarpJob job = { src_t, buf, lgx0, lgy0, lgw, step, fmax(rect_w(src_t->src), 1), fmax(rect_h(src_t->src), 1), front, inv, has_base };
 		PC_ZONE_BEGIN_ID(zw, "tf.warp", CAT_UI);
 		par_for(lgh, tfp_warp_row, &job);
 		PC_ZONE_END_ID(zw);
@@ -479,6 +643,8 @@ void tf_preview_end(App *a) {
 	g.n = 0;
 	g.on = false;
 	g.gpu_mode = false;
+	g.flat_set = false;
+	g.flat_rep = -1;
 	xfree(g.buf);
 	g.buf = NULL;
 	g.buf_cap = 0;

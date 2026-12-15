@@ -322,6 +322,10 @@ void engine_transform_bg_free(TfBgWork *w);
 bool engine_transform_bg_done(const TfBgWork *w);
 float engine_transform_bg_progress(const TfBgWork *w);
 void engine_transform_bg_cancel(TfBgWork *w);
+/* S2: live Layer.xf background bake */
+void engine_xf_bake_start(Session *s, int idx);
+void engine_xf_bake_poll(Session *s);
+void engine_xf_bake_wait(Session *s);
 
 /* Layer panel operations that take arguments (the panel calls these). */
 void layer_set_visible(Session *s, int index, bool visible);
