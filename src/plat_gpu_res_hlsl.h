@@ -167,6 +167,13 @@ static const char *HLSL_RES_BLEND =
 "    if (bs.w != 0xFFFF0000u) w *= bif_ramp(sv.w, bs.w);\n"
 "    if (bd.w != 0xFFFF0000u) w *= bif_ramp(dv.w, bd.w);\n"
 "    return w;\n"
+"}\n"
+"float4 ko_apply(float4 d, float4 kb, float ka) {\n"
+"    ka = saturate(ka);\n"
+"    if (ka <= 0.0) return d;\n"
+"    float na = d.a * (1.0 - ka) + kb.a * ka;\n"
+"    if (na <= 1e-6) return float4(0, 0, 0, 0);\n"
+"    return float4((d.rgb * d.a * (1.0 - ka) + kb.rgb * kb.a * ka) / na, na);\n"
 "}\n";
 
 static const char *HLSL_RES_TF_FN =

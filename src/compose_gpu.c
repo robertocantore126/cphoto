@@ -12,7 +12,7 @@
 #include <stdlib.h>
 #include <string.h>
 
-enum { CG_HASH_CAP = 65536u, CG_MAX_CPS = 8, CG_CP_DYN = 8, CG_CP_PART = 9, CG_CP_SLOTS = 10, CG_FLAG_MASK = 1u, CG_FLAG_CLIP = 2u, CG_FLAG_PASS = 4u, CG_FLAG_SOLID = 8u, CG_FLAG_PLANE = 16u, CG_FLAG_MASK_G8 = 32u, CG_FLAG_SRC_G8 = 64u, CG_FLAG_SHIFTED = 128u, CG_FLAG_BLEND_IF = 256u, CG_FLAG_WARP = 512u };
+enum { CG_HASH_CAP = 65536u, CG_MAX_CPS = 8, CG_CP_DYN = 8, CG_CP_PART = 9, CG_CP_SLOTS = 10, CG_FLAG_MASK = 1u, CG_FLAG_CLIP = 2u, CG_FLAG_PASS = 4u, CG_FLAG_SOLID = 8u, CG_FLAG_PLANE = 16u, CG_FLAG_MASK_G8 = 32u, CG_FLAG_SRC_G8 = 64u, CG_FLAG_SHIFTED = 128u, CG_FLAG_BLEND_IF = 256u, CG_FLAG_WARP = 512u, CG_FLAG_KO_SHALLOW = 1024u, CG_FLAG_KO_DEEP = 2048u };
 typedef struct { const Tile *t; uint64_t seq; uint32_t tag, buf, slot; uint64_t last_gen; uint8_t used, is_g8; } TileSlotEntry;
 typedef struct { uint32_t buf, slot; } TempSlot;
 typedef struct { uint64_t fp; uint32_t buf, slot; uint8_t step, valid; } GpuCpTile;
@@ -374,6 +374,10 @@ static void push_empty_base(CompGpu *cg, const Layer *l, int *nentries) {
 	push_entry(cg, nentries, &e);
 }
 
+static void push_layer_entry(CompGpu *cg, const Layer *l, int *nentries, const GpuResEntry *e) {
+	if (l->knockout != 0) { GpuResEntry ke = *e; ke.opacity = l->opacity; ke.flags = (ke.flags & ~CG_FLAG_BLEND_IF) | (l->knockout == 1 ? CG_FLAG_KO_SHALLOW : CG_FLAG_KO_DEEP); push_entry(cg, nentries, &ke); if (e->opacity <= 0.0f) return; }
+	push_entry(cg, nentries, e);
+}
 static void append_layer_entry(CompGpu *cg, const Document *d, const Layer *l, int tx, int ty, int *nentries) {
 	if (!l->visible || (l->opacity <= 0.0f && !cg->cur_need_base)) return;
 	if (l->kind != LAYER_GROUP && l->kind != LAYER_ADJUSTMENT) layer_ensure_loaded(l);
@@ -426,37 +430,34 @@ mask_done:;
 		}
 		push_entry(cg, nentries, &e);
 	} else if (l->kind == LAYER_FILL) {
-		if (l->fill_kind == FILL_SOLID) { e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pack_rgba_f(l->fill_rgb); push_entry(cg, nentries, &e); }
-		else { uint32_t buf = 0, slot = 0; if (ensure_fill_tile_resident(cg, d, l, tx, ty, &buf, &slot)) { e.op = GPU_OP_RASTER; e.buf = buf; e.slot = slot; push_entry(cg, nentries, &e); } }
+		if (l->fill_kind == FILL_SOLID) { e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pack_rgba_f(l->fill_rgb); push_layer_entry(cg, l, nentries, &e); }
+		else { uint32_t buf = 0, slot = 0; if (ensure_fill_tile_resident(cg, d, l, tx, ty, &buf, &slot)) { e.op = GPU_OP_RASTER; e.buf = buf; e.slot = slot; push_layer_entry(cg, l, nentries, &e); } }
 	} else if (l->kind != LAYER_GROUP) {
 		const GpuTfLayer *tfl = compose_gpu_tf_find(l->id);
 		if (tfl) {
 			if (!rect_is_empty(rect_isect(tfl->dst_bb, tile_rect(tx, ty)))) {
 				e.op = GPU_OP_RASTER; e.flags |= CG_FLAG_WARP; e.buf = tfl->off; e.slot = (uint32_t)tfl->tw | ((uint32_t)tfl->th << 16);
 				e.pad[0] = (uint32_t)tfl->src.x0; e.pad[1] = (uint32_t)tfl->src.y0; e.pad[2] = (uint32_t)rect_w(tfl->src) | ((uint32_t)rect_h(tfl->src) << 16);
-				push_entry(cg, nentries, &e);
+				push_layer_entry(cg, l, nentries, &e);
 			} else push_empty_base(cg, l, nentries);
 		} else {
 			uint32_t buf = 0, slot = 0; bool sh = ((l->ox & 255) != 0 || (l->oy & 255) != 0) && l->pixels.def[3] <= 0.0f;
-			Tile *pt = (!sh && (l->ox & 255) == 0 && (l->oy & 255) == 0 && l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha)
-				? surface_tile_get(&l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8)) : NULL;
+			Tile *pt = (!sh && (l->ox & 255) == 0 && (l->oy & 255) == 0 && l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha) ? surface_tile_get(&l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8)) : NULL;
 			if (pt) {
 				TileMeta tm; tile_meta_get(&l->pixels, pt, &tm);
 				if (tm.uniform) {
-					if (tm.uniform_px[3] > 0u) { uint32_t pk; memcpy(&pk, tm.uniform_px, 4); e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pk; push_entry(cg, nentries, &e); }
+					if (tm.uniform_px[3] > 0u) { uint32_t pk; memcpy(&pk, tm.uniform_px, 4); e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pk; push_layer_entry(cg, l, nentries, &e); }
 					else push_empty_base(cg, l, nentries);
 					goto after_px;
 				}
 			}
-			if (sh ? ensure_shifted_quad(cg, &l->pixels, tx, ty, l->ox, l->oy, &e) : ensure_surface_tile_off(cg, &l->pixels, tx, ty, l->ox, l->oy, false, NULL, &buf, &slot, NULL)) {
-				if (!sh) { e.op = GPU_OP_RASTER; e.buf = buf; e.slot = slot; } push_entry(cg, nentries, &e);
-			} else if (l->pixels.def[3] > 0.0f) { e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pack_rgba_f(l->pixels.def); push_entry(cg, nentries, &e); }
+			if (sh ? ensure_shifted_quad(cg, &l->pixels, tx, ty, l->ox, l->oy, &e) : ensure_surface_tile_off(cg, &l->pixels, tx, ty, l->ox, l->oy, false, NULL, &buf, &slot, NULL)) { if (!sh) { e.op = GPU_OP_RASTER; e.buf = buf; e.slot = slot; } push_layer_entry(cg, l, nentries, &e); }
+			else if (l->pixels.def[3] > 0.0f) { e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pack_rgba_f(l->pixels.def); push_layer_entry(cg, l, nentries, &e); }
 			else push_empty_base(cg, l, nentries);
 		}
 after_px:;
 	}
-	if (has_fx && l->fx_stack->nover > 0)
-		append_fx_planes(cg, l->fx_stack->over, l->fx_stack->nover, l->opacity, l->ox, l->oy, fx_flags, mbuf, mslot, tx, ty, nentries, false);
+	if (has_fx && l->fx_stack->nover > 0) append_fx_planes(cg, l->fx_stack->over, l->fx_stack->nover, l->opacity, l->ox, l->oy, fx_flags, mbuf, mslot, tx, ty, nentries, false);
 }
 
 static bool tile_needs_cpu(const CompGpu *cg, const Document *d, int from, uint64_t tbit) {
@@ -486,24 +487,21 @@ static void append_layer_list(CompGpu *cg, const Document *d, int pslot, int sta
 			uint32_t mbuf = 0, mslot = 0, flags = (l->clipped ? CG_FLAG_CLIP : 0u) | (pass ? CG_FLAG_PASS : 0u);
 			if (l->has_mask && l->mask_enabled) {
 				bool mg8 = false;
-				if (ensure_surface_tile_off(cg, &l->mask, tx, ty, l->ox, l->oy, true, NULL, &mbuf, &mslot, &mg8))
-					flags |= CG_FLAG_MASK | (mg8 ? CG_FLAG_MASK_G8 : 0u);
-				else if (l->mask.def[0] <= 0.0f) {
-					if (!has_fx || l->mask_hides_fx) { if (!pass) push_empty_base(cg, l, nentries); else if (!l->clipped) push_base_reset(cg, nentries); continue; }
-					mask_zero = true;
-				} else if (l->mask.def[0] < 1.0f) { cg->miss = true; return; }
+				if (ensure_surface_tile_off(cg, &l->mask, tx, ty, l->ox, l->oy, true, NULL, &mbuf, &mslot, &mg8)) flags |= CG_FLAG_MASK | (mg8 ? CG_FLAG_MASK_G8 : 0u);
+				else if (l->mask.def[0] <= 0.0f) { if (!has_fx || l->mask_hides_fx) { if (!pass) push_empty_base(cg, l, nentries); else if (!l->clipped) push_base_reset(cg, nentries); continue; } mask_zero = true; }
+				else if (l->mask.def[0] < 1.0f) { cg->miss = true; return; }
 			}
 			uint32_t fx_flags = (l->clipped ? CG_FLAG_CLIP : 0u) | (l->mask_hides_fx ? (flags & (CG_FLAG_MASK | CG_FLAG_MASK_G8)) : 0u);
 			if (has_fx && l->fx_stack->next > 0) append_fx_planes(cg, l->fx_stack->ext, l->fx_stack->next, l->opacity, l->ox, l->oy, fx_flags, mbuf, mslot, tx, ty, nentries, false);
 			if (!mask_zero) {
-				int before_beg = *nentries;
-				GpuResEntry beg = { GPU_OP_GROUP_BEGIN, 0, 0, 0, 0.0f, pass ? CG_FLAG_PASS : 0u, 0, 0, 0, { 0 } };
-				push_entry(cg, nentries, &beg);
-				int after_beg = *nentries;
-				append_layer_list(cg, d, i + 1, 0, d->nlayers, tx, ty, tbit, nentries, depth + 1);
+				int before_beg = *nentries; GpuResEntry beg = { GPU_OP_GROUP_BEGIN, 0, 0, 0, 0.0f, pass ? CG_FLAG_PASS : 0u, 0, 0, 0, { 0 } }; push_entry(cg, nentries, &beg);
+				int after_beg = *nentries; append_layer_list(cg, d, i + 1, 0, d->nlayers, tx, ty, tbit, nentries, depth + 1);
 				cg->cur_need_base = cg->tree.need_base ? cg->tree.need_base[i] != 0 : true;
 				if (*nentries == after_beg) { *nentries = before_beg; if (!pass) push_empty_base(cg, l, nentries); else if (!l->clipped && cg->cur_need_base) push_base_reset(cg, nentries); }
-				else { GpuResEntry end = { GPU_OP_GROUP_END, 0, 0, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } }; push_entry(cg, nentries, &end); }
+				else {
+					GpuResEntry end = { GPU_OP_GROUP_END, 0, 0, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } }; push_entry(cg, nentries, &end);
+					if (pass && !l->clipped && cg->cur_need_base) { GpuResEntry ib = { GPU_OP_GROUP_BEGIN, 0, 0, 0, 0.0f, 0u, 0, 0, 0, { 0 } }, ie = { GPU_OP_PASS_BASE_END, 0, 0, 0, 1.0f, flags & (CG_FLAG_MASK | CG_FLAG_MASK_G8), mbuf, mslot, 0, { 0 } }; push_entry(cg, nentries, &ib); append_layer_list(cg, d, i + 1, 0, d->nlayers, tx, ty, tbit, nentries, depth + 1); push_entry(cg, nentries, &ie); }
+				}
 			} else if (!pass) push_empty_base(cg, l, nentries);
 			if (has_fx && l->fx_stack->nover > 0 && !mask_zero) append_fx_planes(cg, l->fx_stack->over, l->fx_stack->nover, l->opacity, l->ox, l->oy, fx_flags, mbuf, mslot, tx, ty, nentries, false);
 		} else append_layer_entry(cg, d, l, tx, ty, nentries);
@@ -516,7 +514,7 @@ static int find_opaque_top_start(const CompGpu *cg, const Document *d, int from,
 		if (i <= from) break;
 		if ((cg->tree.layer_mask[i] & tbit) == 0ULL) continue;
 		const Layer *l = d->layers[i];
-		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled) || !layer_blend_if_is_default(l)) continue;
+		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled) || !layer_blend_if_is_default(l) || l->knockout != 0) continue;
 		if ((l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) || l->opacity < 1.0f || l->fill_opacity < 1.0f) continue;
 		if (l->ox != 0 || l->oy != 0 || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || compose_gpu_tf_find(l->id)) continue;
 		if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) continue;

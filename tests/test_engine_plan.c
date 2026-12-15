@@ -302,6 +302,55 @@ static int test_gpu_plan_cache(void) {
 	return 0;
 }
 
+static int test_gpu_ko_and_pass_base(void) {
+	PlatGpu *g = plat_gpu_create();
+	if (!g) return 0;
+	CompGpu *cg = compose_gpu_create(g);
+	if (!cg) { plat_gpu_destroy(g); return 0; }
+	/* 1) Shallow knockout inside isolated group (non-background layer 0) */
+	Document *d = doc_new(128, 128, MODE_RGB, SAMPLE_U8, NULL, "gpuko");
+	doc_layer_mut(d, 0)->is_background = false;
+	float blue[4] = { 0, 0, 1, 1 }, green[4] = { 0, 1, 0, 1 }, red[4] = { 1, 0, 0, 1 }, yel[4] = { 1, 1, 0, 1 };
+	for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) surface_write_pixel(&doc_layer_mut(d, 0)->pixels, x, y, blue);
+	Layer grp; layer_init(&grp, d, "IsoG"); grp.kind = LAYER_GROUP; grp.blend = BLEND_NORMAL;
+	int gi = doc_insert_layer(d, 1, &grp); uint64_t gid = d->layers[gi]->id;
+	Layer c1; layer_init(&c1, d, "C1"); c1.parent_id = gid;
+	for (int y = 16; y < 112; y++) for (int x = 16; x < 112; x++) surface_write_pixel(&c1.pixels, x, y, green);
+	doc_insert_layer(d, 2, &c1);
+	Layer ko; layer_init(&ko, d, "KO"); ko.parent_id = gid; ko.knockout = 1; ko.fill_opacity = 0.0f; ko.opacity = 0.75f;
+	for (int y = 40; y < 88; y++) for (int x = 40; x < 88; x++) surface_write_pixel(&ko.pixels, x, y, red);
+	doc_insert_layer(d, 3, &ko);
+	/* 2) Pass-through group with a clipped layer above it */
+	Layer pt; layer_init(&pt, d, "PT"); pt.kind = LAYER_GROUP; pt.blend = BLEND_PASS_THROUGH;
+	int pi = doc_insert_layer(d, 4, &pt); uint64_t pid = d->layers[pi]->id;
+	Layer pc; layer_init(&pc, d, "PC"); pc.parent_id = pid;
+	for (int y = 20; y < 60; y++) for (int x = 20; x < 60; x++) surface_write_pixel(&pc.pixels, x, y, red);
+	doc_insert_layer(d, 5, &pc);
+	Layer cl; layer_init(&cl, d, "Clip"); cl.clipped = true;
+	for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) surface_write_pixel(&cl.pixels, x, y, yel);
+	doc_insert_layer(d, 6, &cl);
+
+	GpuTreeState ts = { 0 }; compose_gpu_build_tree(&ts, d);
+	int ncpu = ts.ncpu_layers; compose_gpu_tree_free(&ts);
+	if (ncpu != 0) { doc_free(d); compose_gpu_destroy(cg); plat_gpu_destroy(g); return fail("KO + pass-base should stay on GPU"); }
+	uint32_t tile0 = 0;
+	bool ok = compose_gpu_sync(cg, d, &tile0, 1);
+	uint8_t *gpu_px = xmalloc(128 * 128 * 4);
+	float *cpu_f = xmalloc(128 * 128 * 4 * sizeof(float));
+	ok = ok && compose_gpu_read_rect(cg, d, rect_make(0, 0, 128, 128), gpu_px, 128);
+	compose_region(d, rect_make(0, 0, 128, 128), cpu_f);
+	int max_diff = 0;
+	for (int i = 0; i < 128 * 128 * 4 && ok; i++) {
+		int cv = (int)(fclamp(cpu_f[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+		int df = abs((int)gpu_px[i] - cv);
+		if (df > max_diff) max_diff = df;
+	}
+	xfree(gpu_px); xfree(cpu_f);
+	doc_free(d); compose_gpu_destroy(cg); plat_gpu_destroy(g);
+	if (!ok || max_diff > 2) return fail("GPU knockout / pass-through-base diverged from CPU");
+	return 0;
+}
+
 int main(void) {
 	trace_init();
 	if (test_struct_rev() != 0) return 1;
@@ -315,6 +364,7 @@ int main(void) {
 	if (test_spill_shuffle_roundtrip() != 0) return 1;
 	if (test_hot_layer_table() != 0) return 1;
 	if (test_gpu_plan_cache() != 0) return 1;
+	if (test_gpu_ko_and_pass_base() != 0) return 1;
 	printf("test_engine_plan: OK\n");
 	return 0;
 }

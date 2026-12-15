@@ -532,16 +532,14 @@ static bool blend_if_gpu_ok(const Layer *l) {
 }
 
 static int gpu_layer_cpu_reason(const GpuTreeState *ts, const Document *d, int i) {
-	const Layer *l = d->layers[i];
-	if (!l->visible) return 0;
-	if (l->knockout != 0) return 1;
-	if (!layer_blend_if_is_default(l) && !blend_if_gpu_ok(l)) return 2;
+	const Layer *l = d->layers[i]; if (!l->visible) return 0;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+	if (l->knockout != 0 && (cphoto_env_opt_in("CPHOTO_NO_GPU_KNOCKOUT") || has_fx || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || (l->knockout == 2 && d->nlayers > 0 && d->layers[0]->is_background))) return 1;
+	if (!layer_blend_if_is_default(l) && !blend_if_gpu_ok(l)) return 2;
 	if (l->blend_interior && has_fx && l->fx_stack->nover > 0) return 3;
-	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE ||
-		(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)))) return 4;
+	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE || (l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)))) return 4;
 	if (l->kind == LAYER_GROUP && has_fx && (l->blend_interior || compose_fx_use_isolated(l) || cphoto_env_opt_in("CPHOTO_NO_GPU_GROUP_FX"))) return 5;
-	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && ts->need_base && ts->need_base[i] != 0) return 6;
+	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && ts->need_base && ts->need_base[i] != 0 && cphoto_env_opt_in("CPHOTO_NO_GPU_PASS_BASE")) return 6;
 	return 0;
 }
 
