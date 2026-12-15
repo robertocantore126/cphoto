@@ -1,6 +1,7 @@
 #define PC_MEM_TAG MEM_SCRATCH
 #include "ops.h"
 #include "job.h"
+#include "trace/trace.h"
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>

@@ -1,6 +1,7 @@
 /* Engine-side filter application on the active layer's pixels or mask (honouring the selection). */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "engine.h"
+#include "trace/trace.h"
 #include <stdio.h>
 #include <string.h>
 
