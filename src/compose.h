@@ -349,6 +349,15 @@ void gpu_mip_cache_destroy(GpuMipCache *mc, PlatGpuRes *res);
 bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                     const Surface *s, int tx, int ty, int step, GpuResEntry *out_e);
 GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, int step, int *out_prefix_end);
+/* S1: Retained GPU render graph (CPHOTO_GRAPH) */
+typedef struct GpuGraph GpuGraph;
+GpuGraph *gpu_graph_create(void);
+void gpu_graph_clear(GpuGraph *gg, PlatGpuRes *res);
+void gpu_graph_destroy(GpuGraph *gg, PlatGpuRes *res);
+void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts);
+bool gpu_graph_lookup(GpuGraph *gg, int li, int tx, int ty, int step, uint64_t cur_gen,
+                      uint32_t *out_buf, uint32_t *out_slot, int *out_skip_k);
+void gpu_graph_populate(GpuGraph *gg, PlatGpuRes *res, const Document *d, const GpuTreeState *ts, uint64_t cur_gen);
 GpuPlanCache *gpu_plan_cache_create(void);
 void gpu_plan_cache_destroy(GpuPlanCache *pc);
 void gpu_plan_cache_clear(GpuPlanCache *pc);
