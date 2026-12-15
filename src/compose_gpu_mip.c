@@ -394,18 +394,12 @@ void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy)
 	}
 }
 
-/* Z4: When view is settled and memory budget allows, pre-compose up to 2 visible tiles
- * at the next finer zoom level (cur_step / 2) within a 2 ms idle budget.
- * R6: only for documents whose tiles were measured to compose in under 2 ms. */
-static double g_prefetch_tile_ms = 0.0;
-void compose_gpu_note_sync_ms(double ms_per_tile) {
-	if (ms_per_tile <= 0.0) return;
-	g_prefetch_tile_ms = g_prefetch_tile_ms <= 0.0 ? ms_per_tile : (g_prefetch_tile_ms * 0.5 + ms_per_tile * 0.5);
-}
+/* Z4/R6: When view is settled and memory budget allows, queue up to 2 visible tiles at the
+ * next finer zoom level on the S3 render thread; the UI only uploads finished tiles. */
 bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
                                     int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq) {
-	if (!cg || !c || !d || !ever_step || cur_step <= 1 || !cphoto_env_opt_in("CPHOTO_ZOOM_PREFETCH")) return false;
-	if (g_prefetch_tile_ms <= 0.0 || g_prefetch_tile_ms > 2.0) return false;
+	if (!cg || !c || !d || !ever_step || cur_step <= 1) return false;
+	if (!cphoto_env_opt_in("CPHOTO_ZOOM_PREFETCH") || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return false;
 	if (spill_room() < (128LL << 20)) return false;
 	if (freq && (plat_ticks() - t0) * 1000ULL >= freq * 2ULL) return false;
 	int next_step = cur_step >> 1;
@@ -418,10 +412,5 @@ bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d
 		}
 	}
 	if (nb <= 0) return false;
-	uint64_t pt0 = plat_ticks(), pf = plat_tick_freq();
-	bool ok = compose_gpu_sync_view(cg, c, d, batch, nb, next_step);
-	if (pf) compose_gpu_note_sync_ms((double)(plat_ticks() - pt0) * 1000.0 / (double)pf / (double)nb);
-	if (!ok) return false;
-	for (int k = 0; k < nb; k++) ever_step[batch[k]] = (uint8_t)next_step;
-	return true;
+	return render_thread_submit_prefetch(d, batch, nb, next_step, tw);
 }

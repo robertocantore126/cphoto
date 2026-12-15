@@ -21,6 +21,7 @@ typedef struct {
 	uint8_t *rgba;
 	uint64_t doc_id, struct_rev, part_fp;
 	int from, step;
+	uint8_t prefetch;
 	volatile long done;
 	JobHandle handle;
 } RenderBatch;
@@ -83,7 +84,9 @@ void render_thread_drop(void) {
 bool render_thread_pending(void) {
 	if (!cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return false;
 	rt_harvest();
-	return g_rt.nr > 0 || g_rt.nready > 0;
+	for (int i = 0; i < g_rt.nr; i++) if (!g_rt.run[i]->prefetch) return true;
+	for (int i = 0; i < g_rt.nready; i++) if (!g_rt.ready[i]->prefetch) return true;
+	return false;
 }
 
 void render_thread_requeue_ready(CompCache *c, const Document *d) {
@@ -93,7 +96,7 @@ void render_thread_requeue_ready(CompCache *c, const Document *d) {
 	int nt = c->tw * c->th;
 	for (int r = 0; r < g_rt.nready; r++) {
 		RenderBatch *b = g_rt.ready[r];
-		if (b->doc_id != d->id) continue;
+		if (b->prefetch || b->doc_id != d->id) continue;
 		for (int i = 0; i < b->njobs; i++) {
 			if (b->consumed[i]) continue;
 			uint32_t tidx = b->jobs[i].tile_idx;
@@ -105,7 +108,7 @@ void render_thread_requeue_ready(CompCache *c, const Document *d) {
 
 static bool batch_covers(const RenderBatch *b, const Document *d, const GpuCpuJob *job, int from, int step,
                          uint64_t part_fp, uint64_t struct_rev) {
-	if (b->doc_id != d->id) return false;
+	if (b->prefetch || b->doc_id != d->id) return false;
 	for (int i = 0; i < b->njobs; i++) {
 		if (b->consumed[i]) continue;
 		if (b->jobs[i].tile_idx != job->tile_idx || b->jobs[i].is_full != job->is_full) continue;
@@ -122,6 +125,7 @@ void render_thread_upload_ready(CompGpu *cg, const Document *d, int from, int st
 	rt_harvest();
 	for (int i = 0; i < g_rt.nready; ) {
 		RenderBatch *b = g_rt.ready[i];
+		if (b->prefetch) { i++; continue; }
 		if (b->doc_id != d->id) { rt_remove_ready(i); continue; }
 		bool left = false;
 		for (int j = 0; j < b->njobs; j++) {
@@ -169,6 +173,70 @@ void render_thread_submit_missing(CompGpu *cg, const Document *d, const GpuCpuJo
 	b->handle = job_submit_deadline(&desc, 16.0);
 	if (b->handle.seq == 0 && plat_cas(&b->done, 0, 0) == 0) rt_worker(b, 0);
 	pc_free(miss);
+}
+
+/* R6/Z4: Submit next-zoom prefetch tiles as a lowest-priority render-thread job. Never runs inline
+ * on the UI thread; returns false when the job cannot be queued. */
+bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int ntiles, int step, int tw) {
+	if (!d || !tiles || ntiles <= 0 || step <= 1 || tw <= 0 || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return false;
+	rt_harvest();
+	if (g_rt.nr >= RT_MAX_RUN) return false;
+	GpuCpuJob jobs[2]; int nm = 0;
+	for (int k = 0; k < ntiles && nm < 2; k++) {
+		uint32_t tidx = tiles[k]; bool cov = false;
+		for (int r = 0; r < g_rt.nr && !cov; r++) {
+			RenderBatch *b = g_rt.run[r];
+			if (!b->prefetch || b->doc_id != d->id || b->struct_rev != d->struct_rev || b->step != step) continue;
+			for (int j = 0; j < b->njobs && !cov; j++) if (b->jobs[j].tile_idx == tidx) cov = true;
+		}
+		for (int r = 0; r < g_rt.nready && !cov; r++) {
+			RenderBatch *b = g_rt.ready[r];
+			if (!b->prefetch || b->doc_id != d->id || b->struct_rev != d->struct_rev || b->step != step) continue;
+			for (int j = 0; j < b->njobs && !cov; j++) if (b->jobs[j].tile_idx == tidx) cov = true;
+		}
+		if (!cov) jobs[nm++] = (GpuCpuJob){ (int)(tidx % (uint32_t)tw), (int)(tidx / (uint32_t)tw), 0, d->nlayers, step, tidx, true };
+	}
+	if (nm <= 0) return false;
+	RenderBatch *b = (RenderBatch *)pc_calloc(1, sizeof *b, MEM_CACHE);
+	doc_clone_into(&b->snap, d);
+	b->jobs = (GpuCpuJob *)pc_alloc((size_t)nm * sizeof(GpuCpuJob), MEM_CACHE);
+	memcpy(b->jobs, jobs, (size_t)nm * sizeof(GpuCpuJob));
+	b->consumed = (uint8_t *)pc_calloc((size_t)nm, 1, MEM_CACHE);
+	b->njobs = nm;
+	b->rgba = (uint8_t *)pc_alloc((size_t)nm * TILE_SIZE * TILE_SIZE * 4u, MEM_SCRATCH);
+	b->doc_id = d->id; b->struct_rev = d->struct_rev; b->step = step; b->prefetch = 1;
+	g_rt.run[g_rt.nr++] = b;
+	uint64_t gen = job_bump_gen(&g_rt.gen);
+	JobDesc desc = { JOB_PRIO_PREFETCH, 1, rt_worker, NULL, b, gen, &g_rt.gen, 0 };
+	b->handle = job_submit_deadline(&desc, 250.0);
+	if (b->handle.seq == 0 && plat_cas(&b->done, 0, 0) == 0) { /* do not run prefetch inline on UI */
+		for (int i = 0; i < g_rt.nr; i++) if (g_rt.run[i] == b) { g_rt.run[i] = g_rt.run[--g_rt.nr]; break; }
+		rt_free_batch(b); return false;
+	}
+	return true;
+}
+
+/* Upload finished next-step prefetch tiles on the UI thread; drop results from an older document edit. */
+void render_thread_upload_prefetch(CompGpu *cg, const Document *d, uint8_t *ever_step, int tw, int nt) {
+	if (!cg || !d || !ever_step || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD") || !cphoto_env_opt_in("CPHOTO_ZOOM_PREFETCH")) return;
+	rt_harvest();
+	for (int i = 0; i < g_rt.nready; ) {
+		RenderBatch *b = g_rt.ready[i];
+		if (!b->prefetch) { i++; continue; }
+		if (b->doc_id != d->id || b->struct_rev != d->struct_rev) { rt_remove_ready(i); continue; }
+		bool left = false;
+		for (int j = 0; j < b->njobs; j++) {
+			if (b->consumed[j]) continue;
+			const GpuCpuJob *job = &b->jobs[j];
+			if ((int)job->tile_idx >= nt) { b->consumed[j] = 1; continue; }
+			const uint8_t *tile = b->rgba + (size_t)j * TILE_SIZE * TILE_SIZE * 4u;
+			compose_gpu_upload_render_tile(cg, job, b->step, 0, tile);
+			ever_step[job->tile_idx] = (uint8_t)b->step;
+			b->consumed[j] = 1;
+		}
+		if (!left) rt_remove_ready(i); else i++;
+	}
+	(void)tw;
 }
 
 /* S3 later: Synchronous tools (eyedropper, Sample All Layers, Select Subject) wait with a deadline. */

@@ -359,7 +359,6 @@ void compose_gpu_note_zoom(void);
 bool compose_gpu_zoom_defer(int cur_step, int shown_step);
 void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy);
 /* Z4: Idle-frame prefetch of next finer zoom level (respects spill_room budget) */
-void compose_gpu_note_sync_ms(double ms_per_tile);
 bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
                                     int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq);
 /* S1: Retained GPU render graph (CPHOTO_GRAPH) */
@@ -382,6 +381,8 @@ void render_thread_upload_ready(CompGpu *cg, const Document *d, int from, int st
 void render_thread_submit_missing(CompGpu *cg, const Document *d, const GpuCpuJob *jobs, int njobs,
                                   int from, int step, uint64_t part_fp);
 void compose_gpu_upload_render_tile(CompGpu *cg, const GpuCpuJob *job, int step, uint64_t part_fp, const uint8_t *rgba);
+bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int ntiles, int step, int tw);
+void render_thread_upload_prefetch(CompGpu *cg, const Document *d, uint8_t *ever_step, int tw, int nt);
 bool render_thread_wait_deadline(double timeout_ms);
 GpuPlanCache *gpu_plan_cache_create(void);
 void gpu_plan_cache_destroy(GpuPlanCache *pc);

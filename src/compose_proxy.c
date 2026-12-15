@@ -155,11 +155,7 @@ static uint64_t g_view_synced_gen;
 static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
                              const uint32_t *batch, int nb, int step, uint8_t flag) {
 	if (nb <= 0) return true;
-	uint64_t st0 = plat_ticks();
-	bool ok = compose_gpu_sync_view(cg, c, d, batch, nb, step);
-	uint64_t sf = plat_tick_freq();
-	if (sf) compose_gpu_note_sync_ms((double)(plat_ticks() - st0) * 1000.0 / (double)sf / (double)nb);
-	if (!ok || compose_gpu_route(cg) == GPU_ROUTE_CPU) return false;
+	if (!compose_gpu_sync_view(cg, c, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) return false;
 	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; ever_step[batch[k]] = (uint8_t)step | flag; }
 	return true;
 }
@@ -216,7 +212,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 		compose_gpu_reset_doc(s_cg);
 		g_view_reset = false;
 	}
-	render_thread_requeue_ready(c, d); g_view_synced_gen = c->gpu_dirty_gen;
+	render_thread_requeue_ready(c, d); render_thread_upload_prefetch(s_cg, d, s_ever_step, tw, nt); g_view_synced_gen = c->gpu_dirty_gen;
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
 	if (vp->mip_shift > cur_step && (vp->mip_shift == 2 || vp->mip_shift == 4 || vp->mip_shift == 8)) cur_step = vp->mip_shift;
 	if (compose_gpu_zoom_defer(cur_step, s_shown_step)) { g_view_has_more = true; g_view_working = true; PlatGpuViewParams pvp = *vp; pvp.mip_shift = s_shown_step; bool pres = compose_gpu_present(s_cg, g, &pvp); PC_ZONE_END(); return pres; }
