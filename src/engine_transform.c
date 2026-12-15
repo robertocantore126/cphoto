@@ -695,6 +695,7 @@ void engine_xf_bake_poll(Session *s) {
 }
 
 void engine_xf_bake_wait(Session *s) {
+	engine_group_fx_bg_wait(s);
 	while (g_xf_bake) {
 		if (plat_cas(&g_xf_bake->done, 0, 0) != 0) { engine_xf_bake_poll(s); break; }
 		plat_sleep(1);

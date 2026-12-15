@@ -1162,7 +1162,7 @@ static void tool_up_move(Session *s) {
 				if (!pid || pid == done_pid) continue;
 				int pg = doc_find_layer_by_id(d, pid);
 				if (pg >= 0 && !layer_in_move_set(d, pg)) {
-					session_refresh_ancestor_group_fx(s, pid);
+					session_refresh_ancestor_group_fx_bg(s, pid);
 					done_pid = pid;
 					ngrp++;
 				}
@@ -1179,7 +1179,7 @@ static void tool_up_move(Session *s) {
 		PC_ZONE_END_ID(mo);
 		PC_ZONE_BEGIN_ID(mg, "move.group_fx", CAT_CPU);
 		PC_ZONE_NOTE_ID(mg, "%d groups", pid ? 1 : 0);
-		session_refresh_ancestor_group_fx(s, pid);
+		session_refresh_ancestor_group_fx_bg(s, pid);
 		PC_ZONE_END_ID(mg);
 	} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
 		session_refresh_layer_fx(s, doc_active_mut(d));

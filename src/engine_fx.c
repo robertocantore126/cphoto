@@ -1,6 +1,7 @@
 /* Layer style operations (engine.h): live editing, toggling and rebuilding of a layer's effects. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "job.h"
 #include "compose.h"
 #include "psd_fx.h"
 #include <math.h>
@@ -398,4 +399,80 @@ void doc_set_global_light(Session *s, float angle, float altitude, bool commit) 
 		}
 	}
 	if (commit) history_push(s, "Global Light");
+}
+
+/* ---- T5.2: Background ancestor group FX rebuild after Move (CPHOTO_MOVE_SYNC_GROUP_FX) ---- */
+typedef struct {
+	Document snap;
+	uint64_t doc_id, group_ids[32];
+	int ngroups;
+	volatile long done;
+} GroupFxBgJob;
+
+static GroupFxBgJob *g_gfx_bg;
+
+static void gfx_bg_worker(void *ctx, int i) {
+	(void)i;
+	GroupFxBgJob *j = (GroupFxBgJob *)ctx;
+	for (int k = 0; k < j->ngroups; k++) {
+		int gi = doc_find_layer_by_id(&j->snap, j->group_ids[k]);
+		if (gi >= 0) layer_rebuild_fx(&j->snap, doc_layer_mut(&j->snap, gi));
+	}
+	plat_xchg(&j->done, 1);
+}
+
+void engine_group_fx_bg_poll(Session *s) {
+	if (!g_gfx_bg || plat_cas(&g_gfx_bg->done, 0, 0) == 0) return;
+	GroupFxBgJob *j = g_gfx_bg;
+	g_gfx_bg = NULL;
+	if (s && s->doc && s->doc->id == j->doc_id) {
+		for (int k = 0; k < j->ngroups; k++) {
+			int si = doc_find_layer_by_id(&j->snap, j->group_ids[k]);
+			int di = doc_find_layer_by_id(s->doc, j->group_ids[k]);
+			if (si < 0 || di < 0) continue;
+			Layer *dst = doc_layer_mut(s->doc, di);
+			const Layer *src = j->snap.layers[si];
+			Rect old_b = layer_fx_bounds(dst);
+			fx_stack_release(dst->fx_stack);
+			dst->fx_stack = src->fx_stack;
+			if (dst->fx_stack) plat_inc(&dst->fx_stack->refs);
+			dst->fx_dirty = false;
+			session_invalidate(s, rect_isect(rect_union(old_b, layer_fx_bounds(dst)), doc_bounds(s->doc)));
+		}
+	}
+	doc_free_fields_later(&j->snap);
+	xfree(j);
+}
+
+void engine_group_fx_bg_wait(Session *s) {
+	while (g_gfx_bg) {
+		if (plat_cas(&g_gfx_bg->done, 0, 0) != 0) { engine_group_fx_bg_poll(s); break; }
+		plat_sleep(1);
+	}
+}
+
+void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid) {
+	if (!s || !s->doc || !pid) return;
+	if (cphoto_env_opt_in("CPHOTO_MOVE_SYNC_GROUP_FX")) { session_refresh_ancestor_group_fx(s, pid); return; }
+	uint64_t gids[32]; int ng = 0;
+	for (int guard = 0; pid != 0 && guard < 32; guard++) {
+		int gi = doc_find_layer_by_id(s->doc, pid);
+		if (gi < 0) break;
+		const Layer *gc = s->doc->layers[gi];
+		bool has_fx = (gc->fx && gc->fx->on && gc->fx->n > 0) ||
+			(gc->fx_stack && (gc->fx_stack->next > 0 || gc->fx_stack->nover > 0));
+		if (gc->kind == LAYER_GROUP && has_fx) gids[ng++] = gc->id;
+		pid = gc->parent_id;
+	}
+	if (ng == 0) return;
+	engine_group_fx_bg_wait(s);
+	GroupFxBgJob *j = xcalloc(1, sizeof *j);
+	doc_clone_into(&j->snap, s->doc);
+	j->doc_id = s->doc->id;
+	memcpy(j->group_ids, gids, (size_t)ng * sizeof(uint64_t));
+	j->ngroups = ng;
+	g_gfx_bg = j;
+	JobDesc desc = { JOB_PRIO_COMMIT, 1, gfx_bg_worker, NULL, j, 0, NULL };
+	JobHandle h = job_submit(&desc);
+	if (h.seq == 0 && plat_cas(&j->done, 0, 0) == 0) gfx_bg_worker(j, 0);
 }

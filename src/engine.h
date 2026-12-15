@@ -327,6 +327,10 @@ void engine_xf_bake_start(Session *s, int idx);
 void engine_xf_bake_poll(Session *s);
 void engine_xf_bake_wait(Session *s);
 void session_tile_mem_note(const Session *s, char *out, size_t cap);
+/* T5.2: Background ancestor group FX rebuild after Move */
+void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid);
+void engine_group_fx_bg_poll(Session *s);
+void engine_group_fx_bg_wait(Session *s);
 
 /* Layer panel operations that take arguments (the panel calls these). */
 void layer_set_visible(Session *s, int index, bool visible);
