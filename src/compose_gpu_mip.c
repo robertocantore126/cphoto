@@ -140,6 +140,95 @@ static void downsample_tile_rgba8(const uint8_t *src, uint8_t *dst, int level) {
 	}
 }
 
+typedef struct { Tile *t; uint32_t page_idx; uint8_t level, sub; } MipTask;
+typedef struct { MipTask *tasks; uint8_t *buf; int nb; } MipDownCtx;
+
+static void mip_down_worker(void *ctx, int i) {
+	MipDownCtx *j = (MipDownCtx *)ctx;
+	MipTask *tk = &j->tasks[i];
+	const uint8_t *px = tile_pin(tk->t);
+	downsample_tile_rgba8(px, j->buf + (size_t)i * j->nb, tk->level);
+	tile_unpin(tk->t);
+}
+
+/* R5: collect missing (tile, level) mips for the dirty tiles, build them in parallel and upload
+ * them in one batch before planning. Each entry is reserved here with tile->seq so planning hits it. */
+void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
+                     const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step) {
+	if (!mc || !res || !d || !dirty_tiles || ndirty <= 0 || step <= 1 || !cphoto_env_opt_in("CPHOTO_GPU_LAYER_MIPS")) return;
+	uint8_t lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
+	int dim = TILE_SIZE >> lvl, nb = dim * dim * 4;
+	int max_tasks = d->nlayers * imin(ndirty, 16); if (max_tasks <= 0) return;
+	MipTask *tasks = (MipTask *)pc_alloc((size_t)max_tasks * sizeof(MipTask), MEM_SCRATCH);
+	int nt = 0;
+	for (int i = 0; i < d->nlayers && nt < max_tasks; i++) {
+		const Layer *l = d->layers[i];
+		if (!l->visible || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
+		const Surface *s = &l->pixels;
+		if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) continue;
+		if (l->ox & 255 || l->oy & 255) continue;
+		layer_ensure_loaded(l);
+		for (int k = 0; k < ndirty && nt < max_tasks; k++) {
+			uint32_t tidx = dirty_tiles[k];
+			if ((int)(tidx / (uint32_t)tw) >= th) continue;
+			int tx = (int)(tidx % (uint32_t)tw) - (l->ox >> 8), ty = (int)(tidx / (uint32_t)tw) - (l->oy >> 8);
+			Tile *t = surface_tile_get(s, tx, ty);
+			if (!t) continue;
+			if (t->gpu_pool_id == pool_id && t->gpu_tag == 0u && t->gpu_seq == t->seq) continue;
+			bool served = false;
+			for (uint8_t fl = 1; fl < lvl && !served; fl++) {
+				uint32_t hf = mip_hash(t, fl);
+				for (uint32_t p = 0; p < MIP_HASH_CAP; p++) {
+					MipEntry *e = &mc->ht[hf];
+					if (e->used == 0) break;
+					if (e->used == 1 && e->t == t && e->level == fl && e->seq == t->seq) { served = true; break; }
+					hf = (hf + 1u) & (MIP_HASH_CAP - 1u);
+				}
+			}
+			if (served) continue;
+			if ((mc->count + mc->tombs) * 4u >= MIP_HASH_CAP * 3u) mip_evict_old(mc, res, cur_gen);
+			uint32_t h = mip_hash(t, lvl), ins = MIP_HASH_CAP; MipEntry *hit = NULL;
+			for (uint32_t p = 0; p < MIP_HASH_CAP; p++) {
+				MipEntry *e = &mc->ht[h];
+				if (e->used == 0) { if (ins == MIP_HASH_CAP) ins = h; break; }
+				if (e->used == 2 && ins == MIP_HASH_CAP) ins = h;
+				if (e->used == 1 && e->t == t && e->level == lvl) { hit = e; break; }
+				h = (h + 1u) & (MIP_HASH_CAP - 1u);
+			}
+			if (hit && hit->seq == t->seq) continue;
+			if (hit) {
+				MipTask *tk = &tasks[nt++]; tk->t = t; tk->page_idx = hit->page_idx; tk->sub = hit->sub; tk->level = lvl;
+				hit->seq = t->seq; hit->last_gen = cur_gen;
+			} else {
+				if (mc->count >= MIP_HASH_CAP - 1u || ins == MIP_HASH_CAP) continue;
+				uint32_t pi = 0; uint8_t sub = 0;
+				if (!mip_alloc_sub(mc, res, lvl, &pi, &sub)) { mip_evict_old(mc, res, cur_gen); if (!mip_alloc_sub(mc, res, lvl, &pi, &sub)) continue; }
+				if (mc->ht[ins].used == 2) mc->tombs--;
+				mc->ht[ins] = (MipEntry){ t, t->seq, cur_gen, pi, lvl, sub, 1 };
+				mc->count++;
+				MipTask *tk = &tasks[nt++]; tk->t = t; tk->page_idx = pi; tk->sub = sub; tk->level = lvl;
+			}
+		}
+	}
+	if (nt <= 0) { pc_free(tasks); return; }
+	uint8_t *buf = (uint8_t *)pc_alloc((size_t)nt * (size_t)nb, MEM_SCRATCH);
+	MipDownCtx dc = { tasks, buf, nb };
+	PC_ZONE_BEGIN_ID(zmb, "gpu.mips_build", CAT_WORKER);
+	par_for(nt, mip_down_worker, &dc);
+	PC_ZONE_END_ID(zmb);
+	PC_ZONE_BEGIN_ID(zmu, "gpu.mips_upload", CAT_UI);
+	plat_gpu_res_upload_begin(res);
+	for (int i = 0; i < nt; i++) {
+		MipTask *tk = &tasks[i];
+		MipPage *pg = &mc->pages[tk->page_idx];
+		plat_gpu_res_upload_subtile(res, pg->buf, pg->slot, (uint32_t)tk->sub * (uint32_t)nb, (uint32_t)nb, buf + (size_t)i * nb);
+	}
+	plat_gpu_res_upload_end(res);
+	PC_ZONE_END_ID(zmu);
+	pc_free(buf);
+	pc_free(tasks);
+}
+
 bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                     const Surface *s, int tx, int ty, int step, GpuResEntry *out_e) {
 	if (!mc || !res || !s || step <= 1 || !cphoto_env_opt_in("CPHOTO_GPU_LAYER_MIPS")) return false;

@@ -351,6 +351,8 @@ void gpu_mip_cache_clear(GpuMipCache *mc, PlatGpuRes *res);
 void gpu_mip_cache_destroy(GpuMipCache *mc, PlatGpuRes *res);
 bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                     const Surface *s, int tx, int ty, int step, GpuResEntry *out_e);
+void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
+                     const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step);
 GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, int step, int *out_prefix_end);
 /* Z3.1: defer GPU view sync while a zoom gesture is active (< 120 ms between events) */
 void compose_gpu_note_zoom(void);

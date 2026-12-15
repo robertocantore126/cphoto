@@ -768,7 +768,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	cg->tlist_tmp = (uint32_t *)grow_cache_buf(cg->tlist_tmp, &cg->tlist_cap, ndirty, 256, sizeof(uint32_t), 0);
 	memset(cg->late_cpu, 0, (size_t)ndirty);
 	int ncpu = 0, nhits = 0;
-	render_thread_upload_ready(cg, d, from, step, cg->part_fp);
+	render_thread_upload_ready(cg, d, from, step, cg->part_fp); PC_ZONE_BEGIN_ID(zy, "gpu.mips_prepare", CAT_UI); gpu_mip_prepare(cg->mip_cache, cg->res, cg->pool_id, cg->gen, d, dirty_tiles, ndirty, tw, th, step); PC_ZONE_END_ID(zy);
 	PC_ZONE_BEGIN_ID(zi, "gpu.init_tiles", CAT_UI); init_tile_states(cg, d, dirty_tiles, ndirty, tw, nt, from, step, &ncpu, &nhits); PC_ZONE_END_ID(zi);
 	PC_ZONE_NOTE("%d tiles step=%d route=%d slots=%u cps=%d dyn=%d prefix_end=%d cpu_tiles=%d prefix_hit=%d", ndirty, step, (int)cg->route, plat_gpu_res_used_slots(cg->res), cg->ncps, cg->dyn_hi, cg->prefix_end, ncpu, nhits);
 	cg->ntemps = 0;
