@@ -410,7 +410,11 @@ static void gg_pop_worker(void *ctx, int i) {
 	Document sub = *j->ctx_doc;
 	sub.kids = NULL; sub.kids_lock = 0; sub.hot = NULL; sub.hot_lock = 0;
 	if (gn->kind == GNODE_ISO_GROUP) {
+		/* The isolated group path can consult the CPU graph cache; give it this tile's
+		 * coordinates instead of the worker's stale thread-local ones. */
+		compose_set_subrect_ctx(NULL, p->tx, p->ty, 0, 0, 0, false);
 		compose_group_tile_isolated(&sub, sub.layers[gn->layer_idx], tr, fbuf);
+		compose_set_subrect_ctx(NULL, -1, -1, 0, 0, 0, false);
 	} else if (gn->kind == GNODE_BACKDROP_CP) {
 		memset(fbuf, 0, (size_t)TILE_SIZE * TILE_SIZE * 4u * sizeof(float));
 		float *ba = (float *)pc_alloc((size_t)TILE_SIZE * TILE_SIZE * sizeof(float), MEM_SCRATCH);
