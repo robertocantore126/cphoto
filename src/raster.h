@@ -86,6 +86,16 @@ void surface_read_rgba_region(const Surface *s, Rect r, float *out);
 void raster_unpack_rgba8_avx2(float *o, const uint8_t *p, int n);
 void raster_pack_rgba8_simd(uint8_t *p, const float *in, int n);
 void surface_write_rgba_region(Surface *s, Rect r, const float *in);
+
+/* babl-style row-conversion dispatch and single-tile zero-copy read (raster_conv.c). */
+typedef void (*RasterRowToRgbaFn)(float *out, const uint8_t *src, int count);
+typedef void (*RasterRowFromRgbaFn)(uint8_t *dst, const float *in, int count);
+RasterRowToRgbaFn raster_row_to_rgba_fn(PixelFormat f);
+RasterRowFromRgbaFn raster_row_from_rgba_fn(PixelFormat f);
+
+typedef struct { Tile *tile; const uint8_t *px; int stride_bytes, bpp; } SurfaceLinearPin;
+bool surface_linear_pin_ro(const Surface *s, Rect r, SurfaceLinearPin *out);
+void surface_linear_unpin_ro(SurfaceLinearPin *pin);
 /* First channel of a mask surface as f32, rect_w*rect_h floats. */
 void surface_read_mask_region(const Surface *s, Rect r, float *out);
 void surface_write_mask_region(Surface *s, Rect r, const float *in);

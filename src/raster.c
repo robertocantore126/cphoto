@@ -266,8 +266,8 @@ static bool is_rgba8(PixelFormat f) { return f.mode == MODE_RGB && f.sample == S
 
 void surface_read_rgba_region(const Surface *s, Rect r, float *out) {
 	if (rect_is_empty(r)) return;
-	int w = rect_w(r);
-	int n = pf_channels(s->fmt);
+	int w = rect_w(r), n = pf_channels(s->fmt), bpp = pf_bpp(s->fmt);
+	RasterRowToRgbaFn row_fn = is_rgba8(s->fmt) ? NULL : raster_row_to_rgba_fn(s->fmt);
 	float defrgba[4];
 	pf_to_rgba(s->fmt, s->def, defrgba);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
@@ -299,7 +299,8 @@ void surface_read_rgba_region(const Surface *s, Rect r, float *out) {
 						_mm_storeu_ps(o + 12, _mm_mul_ps(_mm_cvtepi32_ps(_mm_unpackhi_epi16(v16h, z)), inv));
 					}
 					for (; x < nx; x++, o += 4, p += 4) { o[0] = p[0] * (1.0f / 255); o[1] = p[1] * (1.0f / 255); o[2] = p[2] * (1.0f / 255); o[3] = p[3] * (1.0f / 255); }
-				} else {
+				} else if (row_fn) row_fn(o, t + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * (size_t)bpp, tr.x1 - tr.x0);
+				else {
 					float px[MAX_CHANNELS];
 					for (int x = tr.x0; x < tr.x1; x++, o += 4, base += n) {
 						for (int c = 0; c < n; c++) px[c] = read_sample(t, s->fmt.sample, base + c);
@@ -313,8 +314,8 @@ void surface_read_rgba_region(const Surface *s, Rect r, float *out) {
 }
 
 void surface_write_rgba_region(Surface *s, Rect r, const float *in) {
-	int w = rect_w(r);
-	int n = pf_channels(s->fmt);
+	int w = rect_w(r), n = pf_channels(s->fmt), bpp = pf_bpp(s->fmt);
+	RasterRowFromRgbaFn row_fn = is_rgba8(s->fmt) ? NULL : raster_row_from_rgba_fn(s->fmt);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++) {
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
@@ -324,9 +325,9 @@ void surface_write_rgba_region(Surface *s, Rect r, const float *in) {
 			for (int y = tr.y0; y < tr.y1; y++) {
 				const float *i = in + ((size_t)(y - r.y0) * w + (tr.x0 - r.x0)) * 4;
 				size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * n;
-				if (is_rgba8(s->fmt)) {
-					raster_pack_rgba8_simd(t + base, i, tr.x1 - tr.x0);
-				} else {
+				if (is_rgba8(s->fmt)) raster_pack_rgba8_simd(t + base, i, tr.x1 - tr.x0);
+				else if (row_fn) row_fn(t + ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * (size_t)bpp, i, tr.x1 - tr.x0);
+				else {
 					float px[MAX_CHANNELS];
 					for (int x = tr.x0; x < tr.x1; x++, i += 4, base += n) {
 						pf_from_rgba(s->fmt, i, px);
