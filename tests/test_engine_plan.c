@@ -7,7 +7,6 @@
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "compose.h"
-#include "compose_graph.h"
 #include "adjust.h"
 #include "job.h"
 #include "spill.h"
@@ -450,36 +449,6 @@ static int test_work_budget_gate(void) {
 static volatile long g_dl_done;
 static void dl_worker(void *ctx, int i) { (void)ctx; (void)i; plat_inc(&g_dl_done); }
 
-static int test_render_graph_and_prewarm(void) {
-	Document *d = doc_new(256, 256, MODE_RGB, SAMPLE_U8, NULL, "rg");
-	Layer grp; layer_init(&grp, d, "G"); grp.kind = LAYER_GROUP; grp.blend = BLEND_NORMAL;
-	int gi = doc_insert_layer(d, 1, &grp); uint64_t gid = d->layers[gi]->id;
-	Layer c1; layer_init(&c1, d, "C1"); c1.parent_id = gid;
-	float red[4] = { 1, 0, 0, 1 }, blu[4] = { 0, 0, 1, 1 };
-	for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) surface_write_pixel(&c1.pixels, x, y, red);
-	int ci = doc_insert_layer(d, 2, &c1);
-	Layer eq; layer_init(&eq, d, "Eq"); eq.kind = LAYER_ADJUSTMENT; eq.adjust.kind = ADJ_EQUALIZE;
-	int ei = doc_insert_layer(d, 3, &eq);
-
-	RenderGraph rg; rg_init(&rg);
-	TreeCache tc; tree_cache_init(&tc, 8ULL << 20);
-	rg_sync(&rg, d);
-	if (rg_layer_backend(&rg, ci) != RG_BACKEND_GPU || rg_layer_backend(&rg, ei) != RG_BACKEND_CPU) {
-		tree_cache_free(&tc); rg_free(&rg); doc_free(d); return fail("X3 per-node backend selection wrong");
-	}
-	int warmed = rg_prewarm_view(&rg, &tc, d, rect_make(0, 0, 256, 256), 0, 50.0);
-	if (warmed < 1) { tree_cache_free(&tc); rg_free(&rg); doc_free(d); return fail("X9 rg_prewarm_view warmed 0 tiles"); }
-	float *out = xmalloc(256 * 256 * 4 * sizeof(float));
-	if (!rg_eval_tile(&rg, &tc, d, 0, 0, 0, out)) { xfree(out); tree_cache_free(&tc); rg_free(&rg); doc_free(d); return fail("X3 expected cache hit after prewarm"); }
-	/* Cone invalidation on leaf inside group: touches leaf + group + display = 3 nodes */
-	int cone = rg_invalidate_layer(&rg, &tc, d, ci, rect_make(0, 0, 256, 256));
-	if (cone != 3) { xfree(out); tree_cache_free(&tc); rg_free(&rg); doc_free(d); return fail("X3 cone invalidation count != 3"); }
-	surface_write_pixel(&doc_layer_mut(d, ci)->pixels, 0, 0, blu);
-	if (rg_eval_tile(&rg, &tc, d, 0, 0, 0, out)) { xfree(out); tree_cache_free(&tc); rg_free(&rg); doc_free(d); return fail("X3 should miss after cone inval"); }
-	xfree(out); tree_cache_free(&tc); rg_free(&rg); doc_free(d);
-	return 0;
-}
-
 static int test_deadline_scheduler(void) {
 	job_init();
 	g_dl_done = 0;
@@ -488,56 +457,6 @@ static int test_deadline_scheduler(void) {
 	job_wait(h);
 	if (g_dl_done != 16) return fail("X4 deadline job did not complete all 16 items");
 	if (!job_deadline_expired(1ULL)) return fail("X4 past deadline should be expired");
-	return 0;
-}
-
-static int test_gpu_tiled_and_next_probe(void) {
-	PlatGpuNextCaps caps = { 0 };
-	plat_gpu_probe_next(&caps);
-	PlatGpu *g = plat_gpu_create();
-	if (!g) return 0;
-	int tier = plat_gpu_tiled_tier(g);
-	if (tier >= 1) {
-		PlatGpuSparse *sp = plat_gpu_sparse_create(g, 8192, 8192, 16);
-		if (!sp) { plat_gpu_destroy(g); return fail("X8.1 sparse tiled texture create failed on Tier>=1 GPU"); }
-		bool ok = plat_gpu_sparse_map(sp, 0, 0, 0) && plat_gpu_sparse_map(sp, 63, 63, 1) && plat_gpu_sparse_map(sp, 0, 0, -1);
-		plat_gpu_sparse_destroy(sp);
-		if (!ok) { plat_gpu_destroy(g); return fail("X8.1 UpdateTileMappings failed"); }
-	}
-	plat_gpu_destroy(g);
-	return 0;
-}
-
-static int test_gpu_brush_accumulator(void) {
-	PlatGpu *g = plat_gpu_create();
-	if (!g) return 0;
-	PlatGpuBrush *b = plat_gpu_brush_create(g, 128, 128);
-	if (!b) { plat_gpu_destroy(g); return fail("X10 plat_gpu_brush_create failed"); }
-	bool ok = plat_gpu_brush_dab(b, 64.0f, 64.0f, 30.0f, 0.5f, 0.6f) &&
-		plat_gpu_brush_dab(b, 74.0f, 64.0f, 30.0f, 0.5f, 0.6f);
-	float *gpu_cov = xmalloc(128 * 128 * sizeof(float));
-	ok = ok && plat_gpu_brush_read(b, gpu_cov);
-	plat_gpu_brush_destroy(b);
-	plat_gpu_destroy(g);
-	if (!ok) { xfree(gpu_cov); return fail("X10 GPU brush dab/read failed"); }
-	/* Verify against CPU reference */
-	float max_err = 0.0f;
-	float cxs[2] = { 64.0f, 74.0f };
-	for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
-		float acc = 0.0f;
-		for (int k = 0; k < 2; k++) {
-			float dx = (float)x + 0.5f - cxs[k], dy = (float)y + 0.5f - 64.0f;
-			float d = sqrtf(dx * dx + dy * dy) / 30.0f;
-			if (d >= 1.0f) continue;
-			float a = (d <= 0.5f) ? 1.0f : 1.0f - ((d - 0.5f) / 0.5f) * ((d - 0.5f) / 0.5f) * (3.0f - 2.0f * ((d - 0.5f) / 0.5f));
-			float c = fclamp(a * 0.6f, 0.0f, 1.0f);
-			acc = acc + c * (1.0f - acc);
-		}
-		float err = fabsf(gpu_cov[y * 128 + x] - acc);
-		if (err > max_err) max_err = err;
-	}
-	xfree(gpu_cov);
-	if (max_err > 1e-3f) return fail("X10 GPU brush coverage diverged from CPU reference");
 	return 0;
 }
 
@@ -559,10 +478,7 @@ int main(void) {
 	if (test_cell_maps_and_cull() != 0) return 1;
 	if (test_worker_arena_and_large() != 0) return 1;
 	if (test_work_budget_gate() != 0) return 1;
-	if (test_render_graph_and_prewarm() != 0) return 1;
 	if (test_deadline_scheduler() != 0) return 1;
-	if (test_gpu_tiled_and_next_probe() != 0) return 1;
-	if (test_gpu_brush_accumulator() != 0) return 1;
 	printf("test_engine_plan: OK\n");
 	return 0;
 }

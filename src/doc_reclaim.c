@@ -45,7 +45,7 @@ void doc_reclaim_wait(void) {
 	while (plat_cas(&g_pending, 0, 0) > 0) plat_sleep(1);
 }
 
-/* ---- X1: Hot layer table (64-byte SoA summary rebuilt on Document.struct_rev) ---- */
+/* ---- X1: Hot layer table (64-byte SoA summary rebuilt on structure changes and patched on edits) ---- */
 
 _Static_assert(sizeof(HotLayer) == 64, "HotLayer must be 64 bytes");
 
@@ -53,6 +53,7 @@ void doc_hot_free(Document *d) {
 	if (!d || !d->hot) return;
 	xfree(d->hot->rows);
 	xfree(d->hot->id_ht);
+	xfree(d->hot->dirty);
 	xfree(d->hot);
 	d->hot = NULL;
 }
@@ -68,6 +69,116 @@ static int hot_find_id(const DocHotTable *h, uint64_t id) {
 	}
 }
 
+static void hot_fill_row(HotLayer *r, const Layer *l) {
+	r->id = l->id;
+	r->gen = l->gen;
+	r->ox = l->ox; r->oy = l->oy;
+	r->tile_count = l->pixels.count;
+	r->eff_opacity = l->opacity * l->fill_opacity;
+	uint16_t fl = 0;
+	if (l->visible) fl |= HOT_VISIBLE;
+	if (l->clipped) fl |= HOT_CLIPPED;
+	if (l->locks.all || l->locks.pixels || l->locks.position || l->locks.transparent) fl |= HOT_LOCKED;
+	if (l->has_mask && l->mask_enabled) fl |= HOT_HAS_MASK;
+	if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) fl |= HOT_HAS_FX;
+	if (l->selected) fl |= HOT_SELECTED;
+	if (layer_blend_if_is_default(l)) fl |= HOT_BIF_DEF;
+	r->flags = fl;
+	r->kind = (uint8_t)l->kind;
+	r->blend = (uint8_t)l->blend;
+	r->knockout = (uint8_t)l->knockout;
+}
+
+static void hot_recompute_visibility(DocHotTable *h) {
+	int n = h->nlayers;
+	for (int i = 0; i < n; i++) {
+		int p = h->rows[i].parent_idx, dep = 0;
+		bool avis = true;
+		while (p >= 0 && dep < 16) {
+			if (!(h->rows[p].flags & HOT_VISIBLE)) avis = false;
+			dep++;
+			p = h->rows[p].parent_idx;
+		}
+		h->rows[i].depth = (uint8_t)dep;
+		h->rows[i].flags &= (uint16_t)~HOT_ANC_VIS;
+		if (avis) h->rows[i].flags |= HOT_ANC_VIS;
+	}
+}
+
+static void hot_ensure_cap(DocHotTable *h, int n) {
+	if (n > h->cap) {
+		int nc = h->cap < 64 ? 64 : h->cap * 2;
+		while (nc < n) nc *= 2;
+		xfree(h->rows); xfree(h->dirty);
+		h->rows = xmalloc((size_t)nc * sizeof(HotLayer));
+		h->dirty = xcalloc((size_t)nc, 1);
+		h->cap = nc;
+	}
+	uint32_t hcap = 16u;
+	while (hcap < (uint32_t)(n + 1) * 2u) hcap *= 2u;
+	if (!h->id_ht || h->id_mask + 1u < hcap) {
+		xfree(h->id_ht);
+		h->id_ht = xmalloc((size_t)hcap * sizeof(int));
+		h->id_mask = hcap - 1u;
+	}
+}
+
+static void hot_rebuild(DocHotTable *h, const Document *d) {
+	int n = d->nlayers;
+	hot_ensure_cap(h, n);
+	memset(h->id_ht, 0xFF, (size_t)(h->id_mask + 1u) * sizeof(int));
+	memset(h->dirty, 0, (size_t)h->cap);
+	bool has_groups = false;
+	int nsel = 0;
+	for (int i = 0; i < n; i++) {
+		const Layer *l = d->layers[i];
+		HotLayer *r = &h->rows[i];
+		hot_fill_row(r, l);
+		r->parent_idx = -1;
+		r->depth = 0;
+		if (r->flags & HOT_SELECTED) nsel++;
+		if (l->kind == LAYER_GROUP || l->parent_id != 0) has_groups = true;
+		uint32_t s = (uint32_t)((l->id * 0x9E3779B97F4A7C15ULL) >> 32) & h->id_mask;
+		while (h->id_ht[s] >= 0) s = (s + 1u) & h->id_mask;
+		h->id_ht[s] = i;
+	}
+	for (int i = 0; i < n; i++) {
+		uint64_t pid = d->layers[i]->parent_id;
+		if (pid != 0) h->rows[i].parent_idx = hot_find_id(h, pid);
+	}
+	h->nlayers = n;
+	h->nselected_flag = nsel;
+	h->has_groups = has_groups;
+	hot_recompute_visibility(h);
+	h->rev = d->struct_rev;
+	h->topo_rev = d->topo_rev;
+}
+
+/* Applies pending property edits in O(dirty rows); returns false when topology changed. */
+static bool hot_patch(DocHotTable *h, const Document *d) {
+	if (!h->rows || !h->dirty || h->topo_rev != d->topo_rev || h->nlayers != d->nlayers) return false;
+	int n = d->nlayers;
+	bool vis_changed = false;
+	for (int i = 0; i < n; i++) {
+		if (!h->dirty[i]) continue;
+		const Layer *l = d->layers[i];
+		HotLayer *r = &h->rows[i];
+		int pidx = l->parent_id ? hot_find_id(h, l->parent_id) : -1;
+		if (r->id != l->id || r->kind != l->kind || r->parent_idx != pidx) return false;
+		bool oldvis = (r->flags & HOT_VISIBLE) != 0;
+		int oldsel = (r->flags & HOT_SELECTED) != 0;
+		uint16_t anc = r->flags & HOT_ANC_VIS;
+		hot_fill_row(r, l);
+		r->flags |= anc;
+		if (oldvis != l->visible) vis_changed = true;
+		h->nselected_flag += ((r->flags & HOT_SELECTED) != 0) - oldsel;
+	}
+	if (vis_changed) hot_recompute_visibility(h);
+	memset(h->dirty, 0, (size_t)h->cap);
+	h->rev = d->struct_rev;
+	return true;
+}
+
 const DocHotTable *doc_hot_ensure(const Document *d) {
 	if (!d || cphoto_env_opt_in("CPHOTO_NO_HOT_TABLE")) return NULL;
 	Document *md = (Document *)d;
@@ -79,69 +190,7 @@ const DocHotTable *doc_hot_ensure(const Document *d) {
 		return h;
 	}
 	if (!h) { h = xcalloc(1, sizeof *h); md->hot = h; }
-	if (n > h->cap) {
-		int nc = h->cap < 64 ? 64 : h->cap * 2;
-		while (nc < n) nc *= 2;
-		xfree(h->rows);
-		h->rows = xmalloc((size_t)nc * sizeof(HotLayer));
-		h->cap = nc;
-	}
-	uint32_t hcap = 16u;
-	while (hcap < (uint32_t)(n + 1) * 2u) hcap *= 2u;
-	if (!h->id_ht || h->id_mask + 1u < hcap) {
-		xfree(h->id_ht);
-		h->id_ht = xmalloc((size_t)hcap * sizeof(int));
-		h->id_mask = hcap - 1u;
-	}
-	memset(h->id_ht, 0xFF, (size_t)(h->id_mask + 1u) * sizeof(int));
-	bool has_groups = false;
-	int nsel = 0;
-	for (int i = 0; i < n; i++) {
-		const Layer *l = d->layers[i];
-		HotLayer *r = &h->rows[i];
-		r->id = l->id;
-		r->gen = l->gen;
-		r->parent_idx = -1;
-		r->ox = l->ox; r->oy = l->oy;
-		r->tile_count = l->pixels.count;
-		r->eff_opacity = l->opacity * l->fill_opacity;
-		uint16_t fl = 0;
-		if (l->visible) fl |= HOT_VISIBLE;
-		if (l->clipped) fl |= HOT_CLIPPED;
-		if (l->locks.all || l->locks.pixels || l->locks.position || l->locks.transparent) fl |= HOT_LOCKED;
-		if (l->has_mask && l->mask_enabled) fl |= HOT_HAS_MASK;
-		if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) fl |= HOT_HAS_FX;
-		if (l->selected) { fl |= HOT_SELECTED; nsel++; }
-		if (layer_blend_if_is_default(l)) fl |= HOT_BIF_DEF;
-		r->flags = fl;
-		r->kind = (uint8_t)l->kind;
-		r->blend = (uint8_t)l->blend;
-		r->depth = 0;
-		r->knockout = (uint8_t)l->knockout;
-		if (l->kind == LAYER_GROUP || l->parent_id != 0) has_groups = true;
-		uint32_t s = (uint32_t)((l->id * 0x9E3779B97F4A7C15ULL) >> 32) & h->id_mask;
-		while (h->id_ht[s] >= 0) s = (s + 1u) & h->id_mask;
-		h->id_ht[s] = i;
-	}
-	for (int i = 0; i < n; i++) {
-		uint64_t pid = d->layers[i]->parent_id;
-		if (pid != 0) h->rows[i].parent_idx = hot_find_id(h, pid);
-	}
-	for (int i = 0; i < n; i++) {
-		int p = h->rows[i].parent_idx, dep = 0;
-		bool avis = true;
-		while (p >= 0 && dep < 16) {
-			if (!(h->rows[p].flags & HOT_VISIBLE)) avis = false;
-			dep++;
-			p = h->rows[p].parent_idx;
-		}
-		h->rows[i].depth = (uint8_t)dep;
-		if (avis) h->rows[i].flags |= HOT_ANC_VIS;
-	}
-	h->nlayers = n;
-	h->nselected_flag = nsel;
-	h->has_groups = has_groups;
-	h->rev = d->struct_rev;
+	if (!hot_patch(h, d)) hot_rebuild(h, d);
 	plat_xchg(&md->hot_lock, 0);
 	return h;
 }

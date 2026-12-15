@@ -7,6 +7,12 @@
 static volatile int64_t g_next_id = 1;
 uint64_t next_id(void) { return (uint64_t)plat_add64(&g_next_id, 1); }
 
+void doc_struct_changed(Document *d) {
+	if (!d) return;
+	d->struct_rev = next_id();
+	d->topo_rev = d->struct_rev;
+}
+
 PixelFormat doc_layer_format(const Document *d) { return pf_make(d->mode, d->depth, true); }
 Rect doc_bounds(const Document *d) { return rect_make(0, 0, d->w, d->h); }
 
@@ -479,6 +485,7 @@ Layer *doc_layer_mut(Document *d, int index) {
 	}
 	l->gen = next_id();
 	d->struct_rev = l->gen;
+	if (d->hot && d->hot->dirty && index < d->hot->cap) d->hot->dirty[index] = 1;
 	return l;
 }
 
@@ -510,6 +517,7 @@ int doc_insert_layer(Document *d, int index, const Layer *l) {
 	d->layers[index] = lp;
 	d->nlayers++;
 	d->struct_rev = lp->gen;
+	d->topo_rev = d->struct_rev;
 	return index;
 }
 
@@ -519,6 +527,7 @@ void doc_remove_layer(Document *d, int index) {
 	memmove(&d->layers[index], &d->layers[index + 1], sizeof(const Layer *) * (size_t)(d->nlayers - index - 1));
 	d->nlayers--;
 	d->struct_rev = next_id();
+	d->topo_rev = d->struct_rev;
 	if (d->active >= d->nlayers) d->active = d->nlayers - 1;
 }
 
@@ -531,6 +540,7 @@ void doc_move_layer(Document *d, int from, int to) {
 	else memmove(&d->layers[to + 1], &d->layers[to], sizeof(const Layer *) * (size_t)(from - to));
 	d->layers[to] = l;
 	d->struct_rev = next_id();
+	d->topo_rev = d->struct_rev;
 }
 
 void doc_unique_layer_name(const Document *d, const char *base, char *out, size_t cap) {

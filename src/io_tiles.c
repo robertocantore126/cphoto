@@ -46,7 +46,7 @@ static void encode_item(void *ctx, int i) {
 	} else {
 		const uint8_t *src = d; uint8_t kind = 2;
 		size_t mark = job_arena_mark(); uint8_t *sb = NULL; bool sb_heap = false;
-		if (c->len == PCC_SHUF_LEN && c->bpp == 4 && cphoto_env_opt_in("CPHOTO_PCC_SHUFFLE")) {
+		if (c->len == PCC_SHUF_LEN && c->bpp == 4 && !cphoto_env_on("CPHOTO_NO_PCC_SHUFFLE")) {
 			sb = (uint8_t *)job_arena_alloc(PCC_SHUF_LEN);
 			if (!sb) { sb = xmalloc(PCC_SHUF_LEN); sb_heap = true; }
 			pcc_shuffle_rgba8(d, sb); src = sb; kind = 3;

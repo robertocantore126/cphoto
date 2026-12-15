@@ -140,6 +140,7 @@ static Rect chain_unswap(Session *s, bool keep_done) {
 		}
 		c->done[i] = NULL;
 	}
+	if (s->doc) doc_struct_changed(s->doc);
 	c->resumed = false;
 	return r;
 }
@@ -574,6 +575,7 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 		if ((nl->fx && nl->fx->on) || nl->kind != LAYER_RASTER)
 			session_invalidate(s, nl->kind == LAYER_GROUP ? doc_bounds(d) : rect_isect(t->touched, doc_bounds(d)));
 	}
+	doc_struct_changed(d);
 	if (w->err[0]) snprintf(s->status, sizeof s->status, "%s", w->err);
 	session_refresh_parents_fx(s, idx, w->n);
 	xfree(idx);

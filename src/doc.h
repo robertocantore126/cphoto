@@ -397,10 +397,11 @@ typedef struct {
 typedef struct DocHotTable {
 	HotLayer *rows;
 	int *id_ht;
+	uint8_t *dirty;   /* per-row property dirty flags since the last rebuild */
 	uint32_t id_mask;
 	int nlayers, cap, nselected_flag;
 	bool has_groups;
-	uint64_t rev;
+	uint64_t rev, topo_rev;
 } DocHotTable;
 
 typedef struct Document {
@@ -414,7 +415,8 @@ typedef struct Document {
 	const Layer **layers; /* bottom-to-top, refcounted CoW */
 	int nlayers, cap;
 	uint64_t struct_rev;  /* P0.5: bumped on insert, remove, move, and layer mutation */
-	DocHotTable *hot;     /* X1: lazy 64-byte SoA hot layer table rebuilt on struct_rev */
+	uint64_t topo_rev;    /* bumped on insert, remove, move and direct layer-array changes */
+	DocHotTable *hot;     /* X1: lazy 64-byte SoA hot layer table patched on property edits */
 	volatile long hot_lock;
 	int active;
 	/* The id of the active layer the Layer.selected flags were set with: when anything makes another
@@ -524,5 +526,6 @@ bool doc_has_groups(const Document *d);
 bool layer_blend_if_is_default(const Layer *l);
 const DocHotTable *doc_hot_ensure(const Document *d); /* X1: O(1) cache-line layer table */
 void doc_hot_free(Document *d);
+void doc_struct_changed(Document *d); /* direct layer-array moves/replacements: bump both revisions */
 
 #endif

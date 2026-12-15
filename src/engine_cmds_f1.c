@@ -114,6 +114,7 @@ static void c_arr_rev(Session *s) {
 		for (int i = u[k].lo; i <= u[k].hi; i++) d->layers[o++] = src[i];
 	xfree(src);
 	xfree(u);
+	doc_struct_changed(d);
 	d->active = imax(0, doc_find_layer_by_id(d, active_id));
 	session_invalidate(s, doc_bounds(d));
 	history_push(s, "Reverse Layers");

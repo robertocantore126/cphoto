@@ -294,7 +294,7 @@ static void partition_layers_to_slot(Document *d, const bool *in, int slot, uint
 	int moved_end = o;
 	for (int k = slot; k < n; k++) if (!in[k]) tmp[o++] = d->layers[k];
 	memcpy(d->layers, tmp, sizeof(const Layer *) * (size_t)n);
-	xfree(tmp);
+	xfree(tmp); doc_struct_changed(d);
 	for (int k = moved_start; k < moved_end; k++) {
 		uint64_t lp = d->layers[k]->parent_id;
 		bool internal = false;
@@ -681,7 +681,7 @@ int layer_group_selected(Session *s) {
 		if (!in[k]) tmp[o++] = d->layers[k];
 	}
 	memcpy(d->layers, tmp, sizeof(const Layer *) * (size_t)n);
-	xfree(tmp);
+	xfree(tmp); doc_struct_changed(d);
 	int last = ns - 1; /* the gathered run starts after the layers that were under the topmost one */
 	for (int k = 0; k < top; k++) if (!in[k]) last++;
 	Layer g;
