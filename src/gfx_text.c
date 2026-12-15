@@ -14,7 +14,7 @@ static bool g_inter = false;
 
 typedef struct {
 	uint32_t hash;
-	int font;
+	int font, max_w;
 	char *s;
 	int w, h;
 	uint8_t *mask;
@@ -152,8 +152,8 @@ static void raster_target(int w, int h) {
 	SetTextColor(g_rdc, RGB(255, 255, 255));
 }
 
-static uint32_t text_hash(int font, const char *s) {
-	uint32_t h = 2166136261u ^ (uint32_t)font;
+static uint32_t text_hash(int font, int max_w, const char *s) {
+	uint32_t h = 2166136261u ^ (uint32_t)font ^ ((uint32_t)max_w * 2654435761u);
 	for (; *s; s++) h = (h ^ (uint8_t)*s) * 16777619u;
 	return h ? h : 1;
 }
@@ -196,12 +196,17 @@ static void ht_remove(uint32_t h, int idx) {
 	g_ht[i] = -1;
 }
 
-static void raster_mask(FontId f, const wchar_t *w, int n, int gw, int gh, uint8_t *mask) {
+static void raster_mask(FontId f, const wchar_t *w, int n, int gw, int gh, int max_w, uint8_t *mask) {
 	if (gw <= 0 || gh <= 0 || n <= 0) return;
 	raster_target(gw, gh);
 	for (int y = 0; y < gh; y++) memset(g_rbits + (size_t)y * g_rw, 0, (size_t)gw * 4);
 	HGDIOBJ o2 = SelectObject(g_rdc, g_fonts[f]);
-	TextOutW(g_rdc, 0, 0, w, n);
+	if (max_w > 0) {
+		RECT rc = { 0, 0, gw, gh };
+		DrawTextW(g_rdc, w, n, &rc, DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS);
+	} else {
+		TextOutW(g_rdc, 0, 0, w, n);
+	}
 	SelectObject(g_rdc, o2);
 	GdiFlush();
 	for (int y = 0; y < gh; y++)
@@ -212,13 +217,13 @@ static void raster_mask(FontId f, const wchar_t *w, int n, int gw, int gh, uint8
 		}
 }
 
-static const TextEntry *lookup(FontId f, const char *s) {
+static const TextEntry *lookup_fit(FontId f, const char *s, int max_w) {
 	ht_init_once();
-	uint32_t h = text_hash(f, s);
+	uint32_t h = text_hash(f, max_w, s);
 	uint32_t i = h & (TEXT_SLOTS - 1);
 	for (; g_ht[i] != -1; i = (i + 1) & (TEXT_SLOTS - 1)) {
 		int idx = g_ht[i];
-		if (g_entries[idx].hash == h && g_entries[idx].font == (int)f && strcmp(g_entries[idx].s, s) == 0) {
+		if (g_entries[idx].hash == h && g_entries[idx].font == (int)f && g_entries[idx].max_w == max_w && strcmp(g_entries[idx].s, s) == 0) {
 			PC_COUNT(C_TEXT_HIT, 1);
 			if (idx != g_head) { lru_unlink(idx); lru_push_front(idx); }
 			return &g_entries[idx];
@@ -250,17 +255,20 @@ static const TextEntry *lookup(FontId f, const char *s) {
 	TextEntry *e = &g_entries[idx];
 	e->hash = h;
 	e->font = f;
+	e->max_w = max_w;
 	e->s = xstrdup(s);
-	e->w = sz.cx;
+	e->w = (max_w > 0 && sz.cx > max_w) ? max_w : sz.cx;
 	e->h = g_font_height[f];
 	e->mask = xcalloc((size_t)imax(1, e->w) * imax(1, e->h), 1);
 	e->used = true;
-	raster_mask(f, w, n, e->w, e->h, e->mask);
+	raster_mask(f, w, n, e->w, e->h, max_w, e->mask);
 	g_ht[slot] = idx;
 	lru_push_front(idx);
 	PC_ZONE_END();
 	return e;
 }
+
+static const TextEntry *lookup(FontId f, const char *s) { return lookup_fit(f, s, 0); }
 
 static bool is_num_char(uint8_t c) {
 	return (c >= '0' && c <= '9') || (c >= 'A' && c <= 'F') ||
@@ -290,7 +298,7 @@ static const GlyphEntry *glyph_get(FontId f, uint8_t ch) {
 	g->w = sz.cx;
 	g->h = g_font_height[f];
 	g->mask = xcalloc((size_t)imax(1, g->w) * imax(1, g->h), 1);
-	raster_mask(f, w, 1, g->w, g->h, g->mask);
+	raster_mask(f, w, 1, g->w, g->h, 0, g->mask);
 	g->ready = true;
 	return g;
 }
@@ -383,10 +391,14 @@ void draw_text(Fb *fb, Rect r, const char *s, FontId f, Color c, int align) {
 	}
 	const TextEntry *e = lookup(f, s);
 	if (e->w > rect_w(r)) {
-		PC_COUNT(C_TEXT_FALLBACK, 1);
-		draw_text_gdi(fb, r, s, f, c, align, cr);
-		PC_ZONE_END();
-		return;
+		if (!cphoto_env_opt_in("CPHOTO_NO_TEXT_ELLIPSIS_CACHE") && rect_w(r) > 0) {
+			e = lookup_fit(f, s, rect_w(r));
+		} else {
+			PC_COUNT(C_TEXT_FALLBACK, 1);
+			draw_text_gdi(fb, r, s, f, c, align, cr);
+			PC_ZONE_END();
+			return;
+		}
 	}
 	int x0 = align == ALIGN_CENTER ? (r.x0 + r.x1 - e->w) / 2 : align == ALIGN_RIGHT ? r.x1 - e->w : r.x0;
 	int y0 = r.y0 + (rect_h(r) - e->h) / 2;

@@ -570,6 +570,7 @@ Tile *interner_tile(TileInterner *in, const Surface *s, const uint8_t *px) {
 	uint32_t slot = h & 127u;
 	while (in->ht[slot]) {
 		int i = in->ht[slot] - 1;
+		PC_COUNT(C_INTERN_MEMCMP, 1);
 		if (in->e[i].len == len && memcmp(in->e[i].px, px, bpp) == 0) { tile_retain(in->e[i].t); return in->e[i].t; }
 		slot = (slot + 1u) & 127u;
 	}
@@ -670,6 +671,7 @@ void surface_prune(Surface *s) {
 	size_t n = (size_t)TILE_SIZE * TILE_SIZE;
 	for (int i = 0; i < s->cap; i++) {
 		if (!s->slots[i].t) continue;
+		PC_COUNT(C_PRUNE_SCANNED, 1);
 		bool uniform = true;
 		if (use_meta) {
 			TileMeta m;

@@ -446,6 +446,7 @@ uint8_t *tile_pin_mut(Tile *t) {
 	while ((t->pin_state & ~PIN_LOCKED) != 0) TILE_PAUSE();
 	bool was_spilled = !t->data;
 	if (was_spilled) {
+		PC_COUNT(C_PIN_MUT_LOADS, 1);
 		if (!load(t)) return sink_buf();
 		plat_xchg(&t->pin_state, 0);
 		plat_rw_exclusive_done(&t->lock);

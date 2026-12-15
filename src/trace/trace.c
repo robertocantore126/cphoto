@@ -197,6 +197,7 @@ static const char *COUNTER_NAMES[C_COUNT] = {
 	"gallery thumb miss",
 	"gallery thumb evict",
 	"bounds scan",
+	"subrect copy bytes", "prune scanned", "intern memcmp", "pin_mut loads",
 };
 
 void trace_count(CounterId c, int64_t n) { plat_add64(&g_count_frame[c], n); }

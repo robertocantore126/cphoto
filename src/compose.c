@@ -443,8 +443,10 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 	float *sub_cov = masked ? scratch_get(24, sn) : NULL;
 	bool full_w = (ox == 0 && sw == w);
 	float *dst_sub = full_w ? (out + (size_t)oy * w * 4) : sub_out;
-	if (!full_w)
+	if (!full_w) {
+		PC_COUNT(C_SUBRECT_COPY_BYTES, (int64_t)sn * 4 * sizeof(float) * 2);
 		for (int y = 0; y < sh; y++) memcpy(sub_out + (size_t)y * sw * 4, out + ((size_t)(oy + y) * w + ox) * 4, (size_t)sw * 4 * sizeof(float));
+	}
 	if (clipped) {
 		for (int y = 0; y < sh; y++)
 			memcpy(sub_base + (size_t)y * sw, base_alpha + (size_t)(oy + y) * w + ox, (size_t)sw * sizeof(float));

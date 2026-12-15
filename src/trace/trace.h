@@ -125,6 +125,10 @@ typedef enum {
 	C_GALLERY_THUMB_MISS,
 	C_GALLERY_THUMB_EVICT,
 	C_BOUNDS_SCAN, /* surface_content_bounds that read the pixels (not its kept answer) */
+	C_SUBRECT_COPY_BYTES, /* P0.3: bytes copied in compose_raster_subrect */
+	C_PRUNE_SCANNED,      /* P0.3: tiles scanned in surface_prune */
+	C_INTERN_MEMCMP,      /* P0.3: memcmp probes in TileInterner */
+	C_PIN_MUT_LOADS,      /* P0.3: tile_pin_mut spill/pack loads on caller */
 	C_COUNT
 } CounterId;
 

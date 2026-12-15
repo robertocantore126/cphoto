@@ -737,8 +737,8 @@ void app_draw_overlays(App *a) {
 	Session *s = &a->s;
 	Fb *fb = &a->ui.fb;
 	fb_set_clip(fb, a->canvas_r);
-	draw_pixel_grid(a);
-	selection_previews(a);
+	{ PC_ZONE_BEGIN("overlays.grid", CAT_UI); draw_pixel_grid(a); PC_ZONE_END(); }
+	{ PC_ZONE_BEGIN("overlays.sel", CAT_UI); selection_previews(a); PC_ZONE_END(); }
 	if (s->dragging && s->drag_tool == TOOL_GRADIENT) {
 		double x0, y0, x1, y1;
 		app_doc_to_scr(a, s->ax, s->ay, &x0, &y0);
@@ -748,9 +748,9 @@ void app_draw_overlays(App *a) {
 		fill_circle(fb, (float)x0, (float)y0, 3.5f * a->ui.sc, rgb(255, 255, 255));
 		fill_circle(fb, (float)x1, (float)y1, 3.5f * a->ui.sc, rgb(255, 255, 255));
 	}
-	app_extra_overlays(a);
+	{ PC_ZONE_BEGIN("overlays.extra", CAT_UI); app_extra_overlays(a); PC_ZONE_END(); }
 	g_hide_cursor = false;
-	brush_cursor(a);
+	{ PC_ZONE_BEGIN("overlays.brush", CAT_UI); brush_cursor(a); PC_ZONE_END(); }
 	fb_reset_clip(fb);
 	PC_ZONE_END();
 }
