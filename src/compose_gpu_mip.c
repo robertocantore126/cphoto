@@ -279,3 +279,25 @@ void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy)
 		tiles[j + 1] = key;
 	}
 }
+
+/* Z4: When view is settled and memory budget allows, pre-compose up to 2 visible tiles
+ * at the next finer zoom level (cur_step / 2) within a 2 ms idle budget. */
+bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
+                                    int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq) {
+	if (!cg || !c || !d || !ever_step || cur_step <= 1 || cphoto_env_opt_in("CPHOTO_NO_ZOOM_PREFETCH")) return false;
+	if (spill_room() < (128LL << 20)) return false;
+	if (freq && (plat_ticks() - t0) * 1000ULL >= freq * 2ULL) return false;
+	int next_step = cur_step >> 1;
+	uint32_t batch[2]; int nb = 0;
+	for (int ty = vty0; ty <= vty1 && nb < 2; ty++) {
+		for (int tx = vtx0; tx <= vtx1 && nb < 2; tx++) {
+			int idx = ty * tw + tx;
+			if (!c->gpu_dirty[idx] && ever_step[idx] > (uint8_t)next_step && !(ever_step[idx] & 0x80u))
+				batch[nb++] = (uint32_t)idx;
+		}
+	}
+	if (nb <= 0) return false;
+	if (!compose_gpu_sync_view(cg, c, d, batch, nb, next_step)) return false;
+	for (int k = 0; k < nb; k++) ever_step[batch[k]] = (uint8_t)next_step;
+	return true;
+}

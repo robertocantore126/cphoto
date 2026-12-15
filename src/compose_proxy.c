@@ -243,6 +243,8 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 		int idx = ty * tw + tx;
 		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || (s_ever_step[idx] & 0x80u) || s_ever_step[idx] > (uint8_t)cur_step) { more = true; break; }
 	}
+	if (ok && !vis_dirty && !more && !render_thread_pending())
+		compose_gpu_prefetch_next_zoom(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, cur_step, t0, freq);
 	g_view_has_more = more; g_view_working = ok; if (ok) s_shown_step = cur_step;
 	if (!ok) { PC_ZONE_END(); return false; }
 	PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step;
