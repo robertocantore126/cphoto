@@ -21,7 +21,7 @@ typedef struct { int hi, cp_row; uint64_t fp; } SyncMilestone;
 
 struct CompGpu {
 	PlatGpu *gpu; PlatGpuRes *res;
-	uint64_t vram_bytes, gen, doc_id, route_doc_id, route_vram, evict_gen;
+	uint64_t vram_bytes, gen, doc_id, route_doc_id, route_vram, evict_gen; int64_t acct_gpu_bytes;
 	GpuPlanCache *plan_cache; GpuMipCache *mip_cache; GpuGraph *graph; CompCache *cur_cache;
 	GpuRoute route;
 	int doc_w, doc_h, prefix_end, route_nlayers, route_raw_tiles, route_step, cur_step;
@@ -92,7 +92,7 @@ CompGpu *compose_gpu_create(PlatGpu *g) {
 
 void compose_gpu_destroy(CompGpu *cg) {
 	if (!cg) return;
-	compose_gpu_tf_forget(cg); free_cp_slots(cg, false); gpu_mip_cache_destroy(cg->mip_cache, cg->res); gpu_graph_destroy(cg->graph, cg->res); if (cg->res) plat_gpu_res_destroy(cg->res); compose_gpu_tree_free(&cg->tree); gpu_plan_cache_destroy(cg->plan_cache);
+	compose_gpu_tf_forget(cg); free_cp_slots(cg, false); gpu_mip_cache_destroy(cg->mip_cache, cg->res); gpu_graph_destroy(cg->graph, cg->res); if (cg->acct_gpu_bytes) spill_account_external(-cg->acct_gpu_bytes); if (cg->res) plat_gpu_res_destroy(cg->res); compose_gpu_tree_free(&cg->tree); gpu_plan_cache_destroy(cg->plan_cache);
 	pc_free(cg->slots); pc_free(cg->luts); pc_free(cg->cp_tiles); pc_free(cg->entries); pc_free(cg->ranges); pc_free(cg->tlist_tmp); pc_free(cg->temps);
 	pc_free(cg->prefix_fp); pc_free(cg->prev_root_fp); pc_free(cg->lut_id); pc_free(cg->lut_gen); pc_free(cg->lut_idx); pc_free(cg->lut_3d);
 	pc_free(cg->tstate); pc_free(cg->late_cpu); pc_free(cg->cpu_jobs); pc_free(cg->tile_scratch); pc_free(cg->fbuf_scratch); pc_free(cg);
@@ -782,7 +782,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 		cg->cpu_jobs[nlate++] = (GpuCpuJob){ (int)(tidx % (uint32_t)tw), (int)(tidx / (uint32_t)tw), 0, d->nlayers, step, tidx, true };
 	}
 	if (ok && nlate > 0) upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, nlate);
-	if (ok) gpu_graph_populate(cg->graph, cg->res, d, &cg->tree, cg->gen); cg->in_sync = false; cg->cur_cache = NULL; PC_ZONE_END(); return ok;
+	if (ok) gpu_graph_populate(cg->graph, cg->res, d, &cg->tree, cg->gen); { int64_t gb = cphoto_env_opt_in("CPHOTO_SPILL_IGNORE_GPU") ? 0 : (int64_t)plat_gpu_res_used_slots(cg->res) * TILE_SIZE * TILE_SIZE * 4; if (gb != cg->acct_gpu_bytes) { spill_account_external(gb - cg->acct_gpu_bytes); cg->acct_gpu_bytes = gb; } } cg->in_sync = false; cg->cur_cache = NULL; PC_ZONE_END(); return ok;
 }
 bool compose_gpu_sync(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty) { return compose_gpu_sync_view(cg, NULL, d, dirty_tiles, ndirty, 1); }
 bool compose_gpu_read_rect(CompGpu *cg, const Document *d, Rect r, uint8_t *out_rgba8, int out_stride_px) {
