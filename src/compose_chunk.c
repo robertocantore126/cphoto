@@ -196,6 +196,9 @@ void compose_sample_xf_rgba(const Layer *l, Rect r, int shift, float *out) {
 	double front = (double)l->xf.front;
 	Rect sb = rect_is_empty(l->xf.src_bb) ? surface_content_bounds(&l->pixels) : l->xf.src_bb;
 	if (rect_is_empty(sb)) return;
+	int sw = sb.x1 - sb.x0;
+	float *rows = (float *)pc_alloc((size_t)imax(1, sw) * 2u * 4u * sizeof(float), MEM_SCRATCH);
+	int cache_y0 = INT_MIN;
 	for (int y = 0; y < h; y++) {
 		double dy = (double)((r.y0 + y) * step) + 0.5;
 		for (int x = 0; x < w; x++) {
@@ -206,9 +209,22 @@ void compose_sample_xf_rgba(const Layer *l, Rect r, int shift, float *out) {
 			double v = (m[3] * dx + m[4] * dy + m[5]) / ww - (double)l->oy - 0.5;
 			int x0 = (int)floor(u), y0 = (int)floor(v);
 			if (x0 + 1 < sb.x0 || y0 + 1 < sb.y0 || x0 >= sb.x1 || y0 >= sb.y1) continue;
+			if (y0 != cache_y0) {
+				memset(rows, 0, (size_t)sw * 2u * 4u * sizeof(float));
+				Rect rr0 = rect_isect(sb, rect_make(sb.x0, y0, sb.x1, y0 + 1));
+				if (!rect_is_empty(rr0)) surface_read_rgba_region(&l->pixels, rr0, rows);
+				Rect rr1 = rect_isect(sb, rect_make(sb.x0, y0 + 1, sb.x1, y0 + 2));
+				if (!rect_is_empty(rr1)) surface_read_rgba_region(&l->pixels, rr1, rows + (size_t)sw * 4u);
+				cache_y0 = y0;
+			}
 			float fx = (float)(u - x0), fy = (float)(v - y0);
+			int ix = x0 - sb.x0;
 			float p[16] = { 0 };
-			surface_read_rgba_region(&l->pixels, rect_make(x0, y0, x0 + 2, y0 + 2), p);
+			for (int j = 0; j < 2; j++) for (int k = 0; k < 2; k++) {
+				int cx = ix + k;
+				if (cx < 0 || cx >= sw) continue;
+				memcpy(p + (j * 2 + k) * 4, rows + ((size_t)j * sw + cx) * 4u, 4u * sizeof(float));
+			}
 			float ws[4] = { (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy };
 			float a = 0, rr = 0, gg = 0, bb = 0;
 			for (int k = 0; k < 4; k++) {
@@ -219,4 +235,5 @@ void compose_sample_xf_rgba(const Layer *l, Rect r, int shift, float *out) {
 			if (a > 1e-6f) { o[0] = rr / a; o[1] = gg / a; o[2] = bb / a; o[3] = a; }
 		}
 	}
+	pc_free(rows);
 }

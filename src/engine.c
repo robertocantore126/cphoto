@@ -325,6 +325,7 @@ static void restore(Session *s, int pos) {
 	/* name and path belong to the file, not to the history state */
 	memcpy(cur->name, old.name, sizeof cur->name);
 	memcpy(cur->path, old.path, sizeof cur->path);
+	engine_xf_bake_wait(s); /* R2.1: a restored state may still carry a live transform */
 	if (old.w != cur->w || old.h != cur->h || old.mode != cur->mode || old.depth != cur->depth)
 		session_resize_cache(s);
 	else {

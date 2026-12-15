@@ -705,9 +705,17 @@ static void xf_bake_apply(Session *s, XfBakeJob *j) {
 	xfree(j);
 }
 
+static void xf_bake_wait_pending(Session *s) {
+	while (g_xf_bake) {
+		if (plat_cas(&g_xf_bake->done, 0, 0) != 0) { engine_xf_bake_poll(s); break; }
+		plat_sleep(1);
+	}
+}
+
 void engine_xf_bake_start(Session *s, int idx) {
 	if (!s || !s->doc || idx < 0 || idx >= s->doc->nlayers) return;
-	engine_xf_bake_wait(s);
+	engine_group_fx_bg_wait(s);
+	xf_bake_wait_pending(s);
 	const Layer *l = s->doc->layers[idx];
 	if (!l->xf.active || (l->kind != LAYER_RASTER && l->kind != LAYER_GROUP)) return;
 	XfBakeJob *j = xcalloc(1, sizeof *j);
@@ -750,17 +758,11 @@ void engine_xf_bake_poll(Session *s) {
 
 void engine_xf_bake_wait(Session *s) {
 	engine_group_fx_bg_wait(s);
-	while (g_xf_bake) {
-		if (plat_cas(&g_xf_bake->done, 0, 0) != 0) { engine_xf_bake_poll(s); break; }
-		plat_sleep(1);
-	}
+	xf_bake_wait_pending(s);
 	if (!s || !s->doc) return;
 	for (int i = 0; i < s->doc->nlayers; i++) {
 		if (!s->doc->layers[i]->xf.active) continue;
 		engine_xf_bake_start(s, i);
-		while (g_xf_bake) {
-			if (plat_cas(&g_xf_bake->done, 0, 0) != 0) { engine_xf_bake_poll(s); break; }
-			plat_sleep(1);
-		}
+		xf_bake_wait_pending(s);
 	}
 }

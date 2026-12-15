@@ -319,6 +319,7 @@ void app_transform_commit(App *a) {
 		if (target_li >= 0 && homography_rect_to_quad(sr, q, &h) && homography_inverse(&h, &inv)) {
 			g_tf.active = false; g_tf.dragging = false;
 			tf_preview_end(a);
+			engine_xf_bake_wait(&a->s); /* R2.4: keep at most one live transform */
 			Layer *l = doc_layer_mut(a->s.doc, target_li);
 			Rect sbb = l->kind == LAYER_GROUP ? rect_make((int)floor(sr[0]), (int)floor(sr[1]), (int)ceil(sr[2]), (int)ceil(sr[3])) : surface_content_bounds(&l->pixels);
 			double minx = 1e18, miny = 1e18, maxx = -1e18, maxy = -1e18;
