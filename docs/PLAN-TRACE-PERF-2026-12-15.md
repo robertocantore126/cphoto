@@ -56,6 +56,28 @@ Part 3 — zoom
 - [x] Z4 Prepare the next zoom level in the background (c2f986b, `CPHOTO_NO_ZOOM_PREFETCH`)
 - [x] Z5 CPU canvas path on the layer pyramid (72f2efe + 2065e26, `CPHOTO_CPU_NO_PYR`; `read_rgba` uses `surface_pyr_read_step` for all steps >= 2 via lazy per-tile RGBA8 mip cache levels 1–4 + embedded 1/16 preview)
 
+### Review 2026-12-15 (Claude) — what the ticks above do not say
+
+Measured with `probes/review/probe_cpu_level.c` and `probes/review/probe_gpu_view.c` on
+`giant-mixed-1500x3000-7900.pcc`, against main b2db29c. The review commit changed these defaults:
+
+| Item | Finding | Now |
+|---|---|---|
+| Z5 | CPU tile path (the GPU route's prefix and fallback) 2.5–6× slower: 204 → 509 ms at step 2, 78 → 382 at step 4, 63 → 367 at step 8. The 256-tile mip cache thrashes and builds a full pyramid per miss. Its box filter ignored alpha (dark edges). | Off by default, opt-in `CPHOTO_CPU_PYR=1`; alpha-weighted. Default output equals main. |
+| Z1 | First composite at step 4 is 4× slower: 2.25 s → 11.5–12.2 s. Mips are made one tile at a time on the UI thread. | Off by default, opt-in `CPHOTO_GPU_LAYER_MIPS=1` (`CPHOTO_GPU_MIPS` was already taken). Needs parallel mip building before it can be the default. |
+| Z4 | Composes 2 tiles at the finer level on the UI thread on idle frames, ~60 ms on this file; the 2 ms check runs before the work. | Off by default, opt-in `CPHOTO_ZOOM_PREFETCH=1`. |
+| T5.2 | "Move" is pushed to history before the rebuilt group effects land, so undo/redo brings back the old effects; an edit made before the job lands is overwritten by its older result. | Off by default, opt-in `CPHOTO_MOVE_BG_GROUP_FX=1`. |
+| T4 | Bitwise `Document` copies (`engine_group.c` merge paths, `engine.c` merge down) carried the original's kid tree without a reference; compositing them freed the original's tree. | Fixed: the copies own neither the kid tree nor the hot table. |
+| T1.1 | The set's top entry applied its opacity again over a texture that already had it; a nested group composed to nothing (its parent is not in the sub-document); the CPU preview read missing textures. | Fixed: GPU preview only, group composed as a root at 100 %/Normal, run top must be 100 %, document order, per-layer fallback if the GPU refuses. |
+| S1 (opt-in) | Same build, same file: output differs between runs (0 to 39/255) — a race. Normal-run nodes accept layers with effects and blend-if, which do not compose separately. Nodes are composed at full resolution on the UI thread, again on every frame of an edit inside them. | Unchanged, keep off. |
+| S2 (opt-in) | History holds the layer with `xf` active; after an undo/redo nothing bakes it and Save writes the untransformed pixels. Preview from a 2048 px resample; one live layer at a time. | Unchanged, keep off. |
+| S3 (opt-in) | A finished batch is used only if the next sync asks for exactly the same tiles at the same `struct_rev`, which changes on every edit: during a stroke the CPU tiles never arrive. | Unchanged, keep off. |
+| S4 (opt-in) | Packed tiles under the 25 % cap are never written to disk, but they still count in the resident budget the evictor tries to meet. `test_spill` fails with `CPHOTO_RAM_TIER=1`: "resident tiles stay within the budget's hard ceiling". | Unchanged, keep off. |
+
+With these defaults, the full-view composite and the CPU tile path match main exactly, pixel for
+pixel and in time. What remains on by default: T1.1 (fixed), T1.3, T2.1, T3.1–T3.4, T4 (fixed), T5.1,
+T6, T7, Z2, Z3.1–Z3.3. None of the structural items (S1–S4) is on by default.
+
 ## What the trace shows
 
 43 frames took over 33 ms, 21.4 s in total. Every one of them is one of two causes:

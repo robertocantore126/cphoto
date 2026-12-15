@@ -453,7 +453,7 @@ void engine_group_fx_bg_wait(Session *s) {
 
 void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid) {
 	if (!s || !s->doc || !pid) return;
-	if (cphoto_env_opt_in("CPHOTO_MOVE_SYNC_GROUP_FX")) { session_refresh_ancestor_group_fx(s, pid); return; }
+	if (!cphoto_env_opt_in("CPHOTO_MOVE_BG_GROUP_FX")) { session_refresh_ancestor_group_fx(s, pid); return; } /* opt-in: history and later edits are not reconciled yet */
 	uint64_t gids[32]; int ng = 0;
 	for (int guard = 0; pid != 0 && guard < 32; guard++) {
 		int gi = doc_find_layer_by_id(s->doc, pid);

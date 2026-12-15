@@ -120,8 +120,8 @@ bool layer_merge_group(Session *s, int idx) {
 			top.visible = true;
 			top.blend = BLEND_NORMAL;
 			tl[cnt - 1] = &top;
-			Document tmp = *d;
-			tmp.layers = tl;
+			Document tmp = *d; /* a copy owns neither the kid tree nor the hot table: compose builds its own */
+			tmp.layers = tl; tmp.kids = NULL; tmp.kids_lock = 0; tmp.hot = NULL; tmp.hot_lock = 0;
 			tmp.nlayers = cnt;
 			for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
 				Rect b = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
@@ -131,7 +131,7 @@ bool layer_merge_group(Session *s, int idx) {
 				surface_write_rgba_region(&nl.pixels, b, buf);
 				xfree(buf);
 			}
-			xfree(tl);
+			xfree(tl); doc_kids_free(&tmp); doc_hot_free(&tmp);
 		}
 	}
 	for (int k = idx; k >= lo; k--) doc_remove_layer(d, k);
@@ -172,7 +172,7 @@ bool layer_rasterize_style(Session *s, int idx) {
 		init_default_blend_if(one.blend_if);
 		const Layer *onep = &one;
 		Document tmp = *d;
-		tmp.layers = &onep;
+		tmp.layers = &onep; tmp.kids = NULL; tmp.kids_lock = 0; tmp.hot = NULL; tmp.hot_lock = 0;
 		tmp.nlayers = 1;
 		for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
 			Rect b = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
@@ -181,7 +181,7 @@ bool layer_rasterize_style(Session *s, int idx) {
 			compose_region(&tmp, b, buf);
 			surface_write_rgba_region(&ns, b, buf);
 			xfree(buf);
-		}
+		} doc_hot_free(&tmp);
 		surface_free(&l->pixels);
 		l->pixels = ns;
 	} else {

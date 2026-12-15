@@ -161,7 +161,9 @@ static bool tfp_can_flatten(const Document *d, const int *idx, int n, int *out_r
 		return false;
 	}
 	/* Case 2: contiguous run of top-level Normal, unmasked, 100% fill non-group/adj layers. */
-	bool ok = (hi - lo + 1 == n);
+	/* the top layer's own entry applies its opacity to the whole texture: it must be 1; a clipped
+	 * bottom layer would lose its base, which is outside the set */
+	bool ok = (hi - lo + 1 == n) && d->layers[hi]->opacity >= 1.0f && !d->layers[lo]->clipped;
 	for (int k = lo; k <= hi && ok; k++) {
 		const Layer *l = d->layers[k];
 		if (!in[k] || l->parent_id != 0 || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) ok = false;
@@ -216,8 +218,18 @@ static bool tfp_build_flat_tex(const Document *d, const int *idx, int n, Rect sr
 	out->tex = xcalloc((size_t)out->tw * out->th, 4u);
 	Document sub = *d;
 	sub.layers = xmalloc((size_t)n * sizeof(const Layer *));
-	sub.nlayers = n; sub.cap = n; sub.hot = NULL; sub.hot_lock = 0; sub.kids = NULL; sub.kids_lock = 0;
-	for (int i = 0; i < n; i++) sub.layers[i] = d->layers[idx[i]];
+	sub.nlayers = 0; sub.cap = n; sub.hot = NULL; sub.hot_lock = 0; sub.kids = NULL; sub.kids_lock = 0;
+	/* document order, whatever order the selection came in; a group is composed as a root at 100 %
+	 * and Normal, because its preview entry applies its parent placement, opacity and blend once */
+	Layer top;
+	for (int k = 0; k < d->nlayers; k++) for (int i = 0; i < n; i++) if (idx[i] == k) {
+		const Layer *l = d->layers[k];
+		if (l->kind == LAYER_GROUP && sub.nlayers == n - 1) { /* the set's top: the group itself */
+			top = *l; top.parent_id = 0; top.opacity = 1.0f; top.fill_opacity = 1.0f; top.blend = BLEND_NORMAL; l = &top;
+		}
+		sub.layers[sub.nlayers++] = l;
+		break;
+	}
 	int tx0 = floor_div(sr.x0, TILE_SIZE), ty0 = floor_div(sr.y0, TILE_SIZE);
 	int tx1 = floor_div(sr.x1 - 1, TILE_SIZE), ty1 = floor_div(sr.y1 - 1, TILE_SIZE);
 	int ntx = tx1 - tx0 + 1, nty = ty1 - ty0 + 1;
@@ -291,7 +303,7 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 	}
 	bool par_tex = !use_sel && n >= 4;
 	int flat_rep_doc = -1;
-	g.flat_set = !use_sel && tfp_can_flatten(d, idx, n, &flat_rep_doc);
+	g.flat_set = want_gpu && !use_sel && tfp_can_flatten(d, idx, n, &flat_rep_doc); /* the CPU preview warps each layer */
 	g.flat_rep = -1;
 	if (g.flat_set) par_tex = false;
 	for (int i = 0; i < n; i++) {
@@ -357,6 +369,13 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 		if (l->fx) l->fx->on = false;
 	}
 	g.gpu_mode = want_gpu && tfp_upload_gpu(d);
+	if (g.flat_set && !g.gpu_mode) { /* the GPU refused the flattened texture: back to one texture per layer */
+		for (int i = 0; i < n; i++) { xfree(g.l[i].tex); g.l[i].tex = NULL; }
+		g.flat_set = false; g.flat_rep = -1;
+		BuildTexJob btj = { d, g.l, frame, n, tex_max_for(n) };
+		par_for(n, build_tex_worker, &btj);
+		for (int i = 0; i < n; i++) if (!g.l[i].is_group) area = rect_union(area, g.l[i].src);
+	}
 	for (int i = 0; i < n; i++) {
 		TfpLayer *t = &g.l[i];
 		if (t->is_group) continue;

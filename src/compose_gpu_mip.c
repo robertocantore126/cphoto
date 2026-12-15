@@ -142,7 +142,7 @@ static void downsample_tile_rgba8(const uint8_t *src, uint8_t *dst, int level) {
 
 bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                     const Surface *s, int tx, int ty, int step, GpuResEntry *out_e) {
-	if (!mc || !res || !s || step <= 1 || cphoto_env_opt_in("CPHOTO_GPU_FULL_TILES")) return false;
+	if (!mc || !res || !s || step <= 1 || !cphoto_env_opt_in("CPHOTO_GPU_LAYER_MIPS")) return false;
 	if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
 	Tile *t = surface_tile_get(s, tx, ty);
 	if (!t) return false;
@@ -209,7 +209,7 @@ bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t
 GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, int step, int *out_prefix_end) {
 	if (out_prefix_end) *out_prefix_end = 0;
 	if (!d || vram_bytes == 0) return GPU_ROUTE_CPU;
-	if (step <= 1 || cphoto_env_opt_in("CPHOTO_GPU_FULL_TILES"))
+	if (step <= 1 || !cphoto_env_opt_in("CPHOTO_GPU_LAYER_MIPS"))
 		return compose_gpu_choose_route(d, vram_bytes, out_prefix_end);
 	int lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
 	uint64_t div = 1ULL << (2 * lvl);
@@ -284,7 +284,7 @@ void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy)
  * at the next finer zoom level (cur_step / 2) within a 2 ms idle budget. */
 bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
                                     int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq) {
-	if (!cg || !c || !d || !ever_step || cur_step <= 1 || cphoto_env_opt_in("CPHOTO_NO_ZOOM_PREFETCH")) return false;
+	if (!cg || !c || !d || !ever_step || cur_step <= 1 || !cphoto_env_opt_in("CPHOTO_ZOOM_PREFETCH")) return false;
 	if (spill_room() < (128LL << 20)) return false;
 	if (freq && (plat_ticks() - t0) * 1000ULL >= freq * 2ULL) return false;
 	int next_step = cur_step >> 1;

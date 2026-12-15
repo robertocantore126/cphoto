@@ -130,8 +130,10 @@ static void pyr_mip_box2(const uint8_t *src, int sw, uint8_t *dst) {
 	for (int y = 0; y < dw; y++) {
 		const uint8_t *r0 = src + (size_t)(y * 2) * sw * 4, *r1 = r0 + (size_t)sw * 4;
 		uint8_t *o = dst + (size_t)y * dw * 4;
-		for (int x = 0; x < dw; x++, r0 += 8, r1 += 8, o += 4)
-			for (int c = 0; c < 4; c++) o[c] = (uint8_t)((r0[c] + r0[c + 4] + r1[c] + r1[c + 4] + 2) >> 2);
+		for (int x = 0; x < dw; x++, r0 += 8, r1 += 8, o += 4) { /* straight alpha: weight colour by alpha, or clear pixels darken edges */
+			uint32_t a = (uint32_t)r0[3] + r0[7] + r1[3] + r1[7];
+			for (int c = 0; c < 3; c++) o[c] = a ? (uint8_t)(((uint32_t)r0[c] * r0[3] + r0[c + 4] * r0[7] + r1[c] * r1[3] + r1[c + 4] * r1[7] + (a >> 1)) / a) : 0;
+			o[3] = (uint8_t)((a + 2) >> 2); }
 	}
 }
 
@@ -197,13 +199,13 @@ static int pyr_tile_of(int x) { return x >= 0 ? x / TILE_SIZE : -((-x + TILE_SIZ
 void surface_pyr_ensure(const Surface *s) { (void)s; }
 
 bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
-	if (!s || step < 2 || w <= 0 || h <= 0 || cphoto_env_opt_in("CPHOTO_CPU_NO_PYR")) return false;
+	if (!s || step < 2 || w <= 0 || h <= 0) return false;
 	/* M2: embedded 1/16 preview answers step >= 16 reads with zero full-res tile unpacks. */
 	if (step >= 16 && s->pyr && s->pyr->ndirty == 0 && (step & 15) == 0 && (x0 & 15) == 0 && (y0 & 15) == 0 && s->pyr->has_lvl1) {
 		surface_read_rgba_step(&s->pyr->lvl[1], floor_shr(x0, 4), floor_shr(y0, 4), w, h, step >> 4, out);
 		return true;
 	}
-	if ((step & (step - 1)) != 0 || s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
+	if (!cphoto_env_opt_in("CPHOTO_CPU_PYR") || (step & (step - 1)) != 0 || s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
 	int lvl = 0;
 	for (int v = step; v > 1 && lvl < 4; v >>= 1) lvl++;
 	float defv[4];

@@ -2040,8 +2040,8 @@ static void c_merge_down(Session *s) {
 			if (lo->has_mask) surface_clone(&p0.mask, &lo->mask);
 			const Layer *pair[2] = { &p0, &p1 };
 			tmp.layers = pair;
-			tmp.nlayers = 2;
-			compose_doc_to_surface_par(&tmp, &lo->pixels, r, false);
+			tmp.nlayers = 2; tmp.kids = NULL; tmp.kids_lock = 0; tmp.hot = NULL; tmp.hot_lock = 0; /* the copy owns neither */
+			compose_doc_to_surface_par(&tmp, &lo->pixels, r, false); doc_hot_free(&tmp);
 			surface_free(&p0.pixels);
 			if (lo->has_mask) surface_free(&p0.mask);
 			if (lo->has_mask) mask_drop(lo); /* the composite already has both masks */
