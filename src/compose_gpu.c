@@ -596,7 +596,7 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 			cg->cpu_jobs[(*ncpu)++] = (GpuCpuJob){ tx, ty, 0, d->nlayers, step, tidx, true };
 			ts->done = true; continue;
 		}
-		int opq = find_opaque_top_start(cg, d, from, tx, ty, tbit), best_li = opq; gpu_graph_seed_tile(cg->graph, tx, ty, step, cg->gen, &best_li, &ts->buf, &ts->slot, &ts->has_seed);
+		PC_ZONE_BEGIN_ID(zo, "gpu.opaque_top", CAT_UI); int opq = find_opaque_top_start(cg, d, from, tx, ty, tbit); PC_ZONE_END_ID(zo); int best_li = opq; gpu_graph_seed_tile(cg->graph, tx, ty, step, cg->gen, &best_li, &ts->buf, &ts->slot, &ts->has_seed);
 		if (cg->cp_tiles && (int)tidx < cg->cp_nt) {
 			if (from > 0 && best_li <= from && !cphoto_env_opt_in("CPHOTO_GPU_NO_PREFIX_CACHE")) {
 				const GpuCpTile *p = &cg->cp_tiles[(size_t)CG_CP_PART * cg->cp_nt + tidx];

@@ -620,7 +620,7 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 			ts->adj_layers[ts->nadj_layers++] = i;
 		}
 	}
-	if (ts->ncpu_layers > 0) { PC_ZONE_BEGIN("gpu.fallback_reasons", CAT_UI); PC_ZONE_NOTE("cpu=%d ko=%d bif=%d bi=%d adj=%d gfx=%d gpt=%d", ts->ncpu_layers, fbr[1], fbr[2], fbr[3], fbr[4], fbr[5], fbr[6]); PC_ZONE_END(); }
+	if (ts->ncpu_layers > 0) { PC_COUNT(C_GPU_FB_KO, fbr[1]); PC_COUNT(C_GPU_FB_BIF, fbr[2]); PC_COUNT(C_GPU_FB_BI, fbr[3]); PC_COUNT(C_GPU_FB_ADJ, fbr[4]); PC_COUNT(C_GPU_FB_GFX, fbr[5]); PC_COUNT(C_GPU_FB_GPT, fbr[6]); PC_LOG(PC_LOG_GPU, "fallback layers=%d ko=%d bif=%d bi=%d adj=%d gfx=%d gpt=%d", ts->ncpu_layers, fbr[1], fbr[2], fbr[3], fbr[4], fbr[5], fbr[6]); PC_ZONE_BEGIN("gpu.fallback_reasons", CAT_UI); PC_ZONE_NOTE("cpu=%d ko=%d bif=%d bi=%d adj=%d gfx=%d gpt=%d", ts->ncpu_layers, fbr[1], fbr[2], fbr[3], fbr[4], fbr[5], fbr[6]); PC_ZONE_END(); }
 }
 
 static uint64_t surface_dirty_bits(const GpuTreeState *ts, const Surface *s, int ox, int oy,

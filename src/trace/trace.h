@@ -136,6 +136,13 @@ typedef enum {
 	C_PRUNE_SCANNED,      /* P0.3: tiles scanned in surface_prune */
 	C_INTERN_MEMCMP,      /* P0.3: memcmp probes in TileInterner */
 	C_PIN_MUT_LOADS,      /* P0.3: tile_pin_mut spill/pack loads on caller */
+	C_GPU_FB_KO,          /* P3.3: GPU fallback layers by reason */
+	C_GPU_FB_BIF,
+	C_GPU_FB_BI,
+	C_GPU_FB_ADJ,
+	C_GPU_FB_GFX,
+	C_GPU_FB_GPT,
+	C_HIST_EXPIRED,       /* history snapshots evicted by memory budget */
 	C_COUNT
 } CounterId;
 

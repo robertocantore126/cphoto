@@ -207,6 +207,8 @@ static const char *COUNTER_NAMES[C_COUNT] = {
 	"gallery thumb evict",
 	"bounds scan",
 	"subrect copy bytes", "prune scanned", "intern memcmp", "pin_mut loads",
+	"gpu fb knockout", "gpu fb blend-if", "gpu fb blend-int", "gpu fb adj", "gpu fb group-fx", "gpu fb pass-base",
+	"history expired",
 };
 
 void trace_count(CounterId c, int64_t n) { plat_add64(&g_count_frame[c], n); }

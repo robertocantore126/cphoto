@@ -549,6 +549,7 @@ void plat_gpu_res_upload_begin(PlatGpuRes *r) { if (r) { upload_flush(r); r->up_
 void plat_gpu_res_upload_end(PlatGpuRes *r) { if (r) { upload_flush(r); r->up_batch = false; } }
 
 static void upload_pool_bytes(PlatGpuRes *r, uint32_t buf, uint32_t off, uint32_t bytes, const void *src) {
+	PC_ZONE_BEGIN("gpu.upload_pool", CAT_GPU);
 	const uint32_t RING = r->upload_ring ? r->upload_ring : (16u << 20);
 	if (r->up_batch && r->upload_buf && bytes <= RING) {
 		if (r->up_ptr && (r->upload_off + bytes > RING || r->up_n >= 512)) upload_flush(r);
@@ -564,7 +565,7 @@ static void upload_pool_bytes(PlatGpuRes *r, uint32_t buf, uint32_t off, uint32_
 			memcpy(r->up_ptr + r->upload_off, src, bytes);
 			r->up_ops[r->up_n].buf = buf; r->up_ops[r->up_n].dst_off = off;
 			r->up_ops[r->up_n].ring_off = r->upload_off; r->up_ops[r->up_n].bytes = bytes;
-			r->up_n++; r->upload_off += bytes; return;
+			r->up_n++; r->upload_off += bytes; PC_ZONE_END(); return;
 		}
 	}
 	plat_gpu_lock(r->gpu);
@@ -576,12 +577,12 @@ static void upload_pool_bytes(PlatGpuRes *r, uint32_t buf, uint32_t off, uint32_
 			ID3D11DeviceContext_Unmap(r->ctx, (ID3D11Resource *)r->upload_buf, 0);
 			D3D11_BOX sbox = { r->upload_off, 0, 0, r->upload_off + bytes, 1, 1 };
 			ID3D11DeviceContext_CopySubresourceRegion(r->ctx, (ID3D11Resource *)r->pool[buf].buf, 0, off, 0, 0, (ID3D11Resource *)r->upload_buf, 0, &sbox);
-			r->upload_off += bytes; plat_gpu_unlock(r->gpu); return;
+			r->upload_off += bytes; plat_gpu_unlock(r->gpu); PC_ZONE_END(); return;
 		}
 	}
 	D3D11_BOX box = { off, 0, 0, off + bytes, 1, 1 };
 	ID3D11DeviceContext_UpdateSubresource(r->ctx, (ID3D11Resource *)r->pool[buf].buf, 0, &box, src, 0, 0);
-	plat_gpu_unlock(r->gpu);
+	plat_gpu_unlock(r->gpu); PC_ZONE_END();
 }
 
 void plat_gpu_res_upload_tile(PlatGpuRes *r, uint32_t buf, uint32_t slot, const uint8_t *rgba8_256x256) {

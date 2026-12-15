@@ -35,6 +35,7 @@ void plat_rw_exclusive_done(PlatRw *l);
 
 /* A background thread (runs until the process ends) and an auto-reset event to wake it. */
 bool plat_thread_start(void (*fn)(void *), void *ctx, const char *name);
+void plat_thread_set_background(bool on);
 void *plat_event_create(void);
 void plat_event_set(void *ev);
 void plat_event_wait(void *ev, uint32_t ms);
