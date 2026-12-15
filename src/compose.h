@@ -377,7 +377,7 @@ bool compose_graph_cpu_group(const Document *d, const Layer *g, int tx, int ty, 
 void render_thread_drop(void);
 bool render_thread_pending(void);
 void render_thread_requeue_ready(CompCache *c, const Document *d);
-void render_thread_upload_ready(CompGpu *cg, const Document *d, int from, int step, uint64_t part_fp);
+void render_thread_upload_ready(CompGpu *cg, const Document *d, const uint32_t *tiles, int ntiles, int from, int step, uint64_t part_fp);
 void render_thread_submit_missing(CompGpu *cg, const Document *d, const GpuCpuJob *jobs, int njobs,
                                   int from, int step, uint64_t part_fp);
 void compose_gpu_upload_render_tile(CompGpu *cg, const GpuCpuJob *job, int step, uint64_t part_fp, const uint8_t *rgba);

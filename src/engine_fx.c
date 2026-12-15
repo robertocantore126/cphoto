@@ -422,6 +422,7 @@ static uint64_t gfx_desc_fp(const Document *d, uint64_t gid) {
 }
 
 static GroupFxBgJob *g_gfx_bg;
+bool engine_group_fx_bg_running(void) { return g_gfx_bg != NULL; }
 
 static void gfx_bg_worker(void *ctx, int i) {
 	(void)i;

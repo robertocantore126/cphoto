@@ -11,7 +11,7 @@
 #include "trace/trace.h"
 #include <string.h>
 
-enum { RT_MAX_RUN = 4, RT_MAX_READY = 8 };
+enum { RT_MAX_RUN = 4, RT_MAX_READY = 256 }; /* a full view is up to 72 single-tile batches */
 
 typedef struct {
 	Document snap;
@@ -21,7 +21,7 @@ typedef struct {
 	uint8_t *rgba;
 	uint64_t doc_id, struct_rev, part_fp;
 	int from, step;
-	uint8_t prefetch;
+	uint8_t prefetch, cancelled;
 	volatile long done;
 	JobHandle handle;
 } RenderBatch;
@@ -31,7 +31,15 @@ static struct {
 	RenderBatch *ready[RT_MAX_READY];
 	int nr, nready;
 	volatile int64_t gen;
+	uint32_t *def; int ndef, cap_def;   /* tiles turned away while the run list was full: dirtied again later */
+	uint32_t just[64]; uint8_t just_step[64]; uint64_t just_rev; int njust; /* whole tiles uploaded by this sync */
 } g_rt;
+
+static void rt_defer(uint32_t tidx) {
+	for (int i = 0; i < g_rt.ndef; i++) if (g_rt.def[i] == tidx) return;
+	if (g_rt.ndef == g_rt.cap_def) { g_rt.cap_def = g_rt.cap_def ? g_rt.cap_def * 2 : 64; g_rt.def = (uint32_t *)xrealloc(g_rt.def, (size_t)g_rt.cap_def * sizeof(uint32_t)); }
+	g_rt.def[g_rt.ndef++] = tidx;
+}
 
 static void rt_free_batch(RenderBatch *b) {
 	if (!b) return;
@@ -48,6 +56,13 @@ static void rt_worker(void *ctx, int i) {
 	PC_ZONE_BEGIN("render_thread.cpu_jobs", CAT_WORKER);
 	compose_gpu_run_cpu_jobs(NULL, &b->snap, b->jobs, b->njobs, b->rgba);
 	PC_ZONE_END();
+}
+
+/* done is set here, cancelled or not: a cancelled batch that never reported done stayed in the run
+ * list for ever, and four of them blocked every later submit (tiles marked done, never drawn) */
+static void rt_done(void *ctx, bool cancelled) {
+	RenderBatch *b = (RenderBatch *)ctx;
+	b->cancelled = cancelled ? 1 : 0;
 	plat_xchg(&b->done, 1);
 }
 
@@ -56,7 +71,8 @@ static void rt_harvest(void) {
 		RenderBatch *b = g_rt.run[i];
 		if (!b || plat_cas(&b->done, 0, 0) == 0) { i++; continue; }
 		g_rt.run[i] = g_rt.run[--g_rt.nr];
-		if (g_rt.nready >= RT_MAX_READY) { rt_free_batch(g_rt.ready[0]); memmove(&g_rt.ready[0], &g_rt.ready[1], sizeof(RenderBatch *) * (size_t)(g_rt.nready - 1)); g_rt.nready--; }
+		if (b->cancelled) { if (!b->prefetch) for (int j = 0; j < b->njobs; j++) rt_defer(b->jobs[j].tile_idx); rt_free_batch(b); continue; }
+		if (g_rt.nready >= RT_MAX_READY) { RenderBatch *o = g_rt.ready[0]; if (!o->prefetch) for (int j = 0; j < o->njobs; j++) if (!o->consumed[j]) rt_defer(o->jobs[j].tile_idx); /* evicted unread: sync those tiles again */ rt_free_batch(o); memmove(&g_rt.ready[0], &g_rt.ready[1], sizeof(RenderBatch *) * (size_t)(g_rt.nready - 1)); g_rt.nready--; }
 		g_rt.ready[g_rt.nready++] = b;
 	}
 }
@@ -79,6 +95,7 @@ void render_thread_drop(void) {
 	g_rt.nr = 0;
 	for (int i = 0; i < g_rt.nready; i++) rt_free_batch(g_rt.ready[i]);
 	g_rt.nready = 0;
+	g_rt.ndef = 0; g_rt.njust = 0;
 }
 
 bool render_thread_pending(void) {
@@ -92,8 +109,12 @@ bool render_thread_pending(void) {
 void render_thread_requeue_ready(CompCache *c, const Document *d) {
 	if (!c || !d || !c->gpu_dirty || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return;
 	rt_harvest();
-	if (g_rt.nready <= 0) return;
 	int nt = c->tw * c->th;
+	if (g_rt.ndef > 0 && g_rt.nr < RT_MAX_RUN && g_rt.nr + g_rt.nready < RT_MAX_READY) { /* room again: the turned-away tiles get another sync */
+		for (int i = 0; i < g_rt.ndef; i++) if ((int)g_rt.def[i] < nt) c->gpu_dirty[g_rt.def[i]] = 1;
+		g_rt.ndef = 0; c->gpu_dirty_gen++;
+	}
+	if (g_rt.nready <= 0) return;
 	for (int r = 0; r < g_rt.nready; r++) {
 		RenderBatch *b = g_rt.ready[r];
 		if (b->prefetch || b->doc_id != d->id) continue;
@@ -120,9 +141,12 @@ static bool batch_covers(const RenderBatch *b, const Document *d, const GpuCpuJo
 
 /* Upload every finished result whose key still matches this sync; prefix results land in the
  * CG_CP_PART slot with their own part_fp so init_tile_states hits them on later syncs. */
-void render_thread_upload_ready(CompGpu *cg, const Document *d, int from, int step, uint64_t part_fp) {
+/* Only this sync's tiles: a result consumed by another batch's sync was uploaded where nothing drew
+ * it later (the view syncs 8 tiles at a time), and its tile stayed a hole. */
+void render_thread_upload_ready(CompGpu *cg, const Document *d, const uint32_t *tiles, int ntiles, int from, int step, uint64_t part_fp) {
 	if (!cg || !d || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return;
 	rt_harvest();
+	g_rt.njust = 0; g_rt.just_rev = d->struct_rev;
 	for (int i = 0; i < g_rt.nready; ) {
 		RenderBatch *b = g_rt.ready[i];
 		if (b->prefetch) { i++; continue; }
@@ -131,6 +155,9 @@ void render_thread_upload_ready(CompGpu *cg, const Document *d, int from, int st
 		for (int j = 0; j < b->njobs; j++) {
 			if (b->consumed[j]) continue;
 			const GpuCpuJob *job = &b->jobs[j];
+			bool mine = false;
+			for (int t = 0; t < ntiles && !mine; t++) mine = tiles[t] == job->tile_idx;
+			if (!mine) { left = true; continue; }
 			bool valid = job->is_full ? (b->struct_rev == d->struct_rev && b->step == step)
 				: (b->from == from && b->step == step && b->part_fp == part_fp);
 			/* a result for another fingerprint, step or edit is dropped: kept, it would mark its
@@ -138,6 +165,7 @@ void render_thread_upload_ready(CompGpu *cg, const Document *d, int from, int st
 			if (!valid) { b->consumed[j] = 1; continue; }
 			const uint8_t *tile = b->rgba + (size_t)j * TILE_SIZE * TILE_SIZE * 4u;
 			compose_gpu_upload_render_tile(cg, job, b->step, b->part_fp, tile);
+			if (job->is_full && g_rt.njust < 64) { g_rt.just[g_rt.njust] = job->tile_idx; g_rt.just_step[g_rt.njust++] = (uint8_t)b->step; }
 			b->consumed[j] = 1;
 		}
 		if (!left) rt_remove_ready(i); else i++;
@@ -158,9 +186,17 @@ void render_thread_submit_missing(CompGpu *cg, const Document *d, const GpuCpuJo
 			cov = batch_covers(g_rt.run[r], d, &jobs[j], from, step, part_fp, d->struct_rev);
 		for (int r = 0; r < g_rt.nready && !cov; r++)
 			cov = batch_covers(g_rt.ready[r], d, &jobs[j], from, step, part_fp, d->struct_rev);
+		/* a whole tile this sync just received is drawn: submitting it again re-dirtied it on landing,
+		 * a loop that kept the app busy while idle */
+		if (jobs[j].is_full && d->struct_rev == g_rt.just_rev)
+			for (int u = 0; u < g_rt.njust && !cov; u++) cov = g_rt.just[u] == jobs[j].tile_idx && g_rt.just_step[u] == (uint8_t)step;
 		if (!cov) miss[nm++] = jobs[j];
 	}
-	if (nm == 0 || g_rt.nr >= RT_MAX_RUN) { pc_free(miss); return; }
+	/* full: wait for room instead of pushing an unread result out of the ready list (evicted and
+	 * resubmitted, a cycle that never settled when one sync had a single tile) */
+	bool full = g_rt.nr >= RT_MAX_RUN || g_rt.nr + g_rt.nready >= RT_MAX_READY;
+	if (nm > 0 && full) for (int j = 0; j < nm; j++) rt_defer(miss[j].tile_idx);
+	if (nm == 0 || full) { pc_free(miss); return; }
 	RenderBatch *b = (RenderBatch *)pc_calloc(1, sizeof *b, MEM_CACHE);
 	doc_clone_into(&b->snap, d);
 	b->jobs = (GpuCpuJob *)pc_alloc((size_t)nm * sizeof(GpuCpuJob), MEM_CACHE);
@@ -170,10 +206,10 @@ void render_thread_submit_missing(CompGpu *cg, const Document *d, const GpuCpuJo
 	b->rgba = (uint8_t *)pc_alloc((size_t)nm * TILE_SIZE * TILE_SIZE * 4u, MEM_SCRATCH);
 	b->doc_id = d->id; b->struct_rev = d->struct_rev; b->from = from; b->step = step; b->part_fp = part_fp;
 	g_rt.run[g_rt.nr++] = b;
-	uint64_t gen = job_bump_gen(&g_rt.gen);
-	JobDesc desc = { JOB_PRIO_FRAME, 1, rt_worker, NULL, b, gen, &g_rt.gen, 0 };
+	uint64_t gen = (uint64_t)plat_add64(&g_rt.gen, 0); /* only render_thread_drop cancels */
+	JobDesc desc = { JOB_PRIO_FRAME, 1, rt_worker, rt_done, b, gen, &g_rt.gen, 0 };
 	b->handle = job_submit_deadline(&desc, 16.0);
-	if (b->handle.seq == 0 && plat_cas(&b->done, 0, 0) == 0) rt_worker(b, 0);
+	if (b->handle.seq == 0 && plat_cas(&b->done, 0, 0) == 0) { rt_worker(b, 0); rt_done(b, false); }
 	pc_free(miss);
 }
 
@@ -208,8 +244,8 @@ bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int
 	b->rgba = (uint8_t *)pc_alloc((size_t)nm * TILE_SIZE * TILE_SIZE * 4u, MEM_SCRATCH);
 	b->doc_id = d->id; b->struct_rev = d->struct_rev; b->step = step; b->prefetch = 1;
 	g_rt.run[g_rt.nr++] = b;
-	uint64_t gen = job_bump_gen(&g_rt.gen);
-	JobDesc desc = { JOB_PRIO_PREFETCH, 1, rt_worker, NULL, b, gen, &g_rt.gen, 0 };
+	uint64_t gen = (uint64_t)plat_add64(&g_rt.gen, 0);
+	JobDesc desc = { JOB_PRIO_PREFETCH, 1, rt_worker, rt_done, b, gen, &g_rt.gen, 0 };
 	b->handle = job_submit_deadline(&desc, 250.0);
 	if (b->handle.seq == 0 && plat_cas(&b->done, 0, 0) == 0) { /* do not run prefetch inline on UI */
 		for (int i = 0; i < g_rt.nr; i++) if (g_rt.run[i] == b) { g_rt.run[i] = g_rt.run[--g_rt.nr]; break; }

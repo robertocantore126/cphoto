@@ -33,10 +33,22 @@ int main(int argc, char **argv) {
 	bool ok = true;
 	for (int r = 0; r < reps && ok; r++) {
 		uint64_t t0 = plat_ticks();
-		ok = compose_gpu_sync_view(cg, &cc, d, tiles, nt, step);
+		int bs = getenv("PROBE_BATCH") ? atoi(getenv("PROBE_BATCH")) : nt; /* the view frame syncs 8 at a time */
+		for (int k = 0; ok && k < nt; k += bs) ok = compose_gpu_sync_view(cg, &cc, d, tiles + k, nt - k < bs ? nt - k : bs, step);
 		double ms = trace_ticks_ms(plat_ticks() - t0);
 		if (r == 0) first = ms;
 		last = ms;
+	}
+	/* render thread: like the view frame loop, wait, re-sync the tiles it marks dirty, until none */
+	for (int round = 0; ok && cphoto_env_opt_in("CPHOTO_RENDER_THREAD") && round < 200; round++) {
+		render_thread_wait_deadline(5000.0);
+		memset(cc.gpu_dirty, 0, (size_t)nt);
+		render_thread_requeue_ready(&cc, d);
+		int nd = 0;
+		for (int t = 0; t < nt; t++) if (cc.gpu_dirty[t]) tiles[nd++] = (uint32_t)t;
+		if (nd == 0) { printf("render thread settled after %d rounds\n", round); break; }
+		int bs = getenv("PROBE_BATCH") ? atoi(getenv("PROBE_BATCH")) : nd;
+		for (int k = 0; ok && k < nd; k += bs) ok = compose_gpu_sync_view(cg, &cc, d, tiles + k, nd - k < bs ? nd - k : bs, step);
 	}
 	size_t n = (size_t)d->w * d->h * 4;
 	uint8_t *px = malloc(n), *ref = malloc(n);

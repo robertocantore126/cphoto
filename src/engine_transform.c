@@ -749,6 +749,9 @@ void engine_xf_bake_start(Session *s, int idx) {
 	if (h.seq == 0 && plat_cas(&j->done, 0, 0) == 0) xf_bake_worker(j, 0);
 }
 
+bool engine_group_fx_bg_running(void);
+bool engine_bg_bake_pending(void) { return g_xf_bake != NULL || engine_group_fx_bg_running(); }
+
 void engine_xf_bake_poll(Session *s) {
 	if (!g_xf_bake || plat_cas(&g_xf_bake->done, 0, 0) == 0) return;
 	XfBakeJob *j = g_xf_bake;

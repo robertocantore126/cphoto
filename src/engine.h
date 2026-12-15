@@ -326,6 +326,7 @@ void engine_transform_bg_cancel(TfBgWork *w);
 void engine_xf_bake_start(Session *s, int idx);
 void engine_xf_bake_poll(Session *s);
 void engine_xf_bake_wait(Session *s);
+bool engine_bg_bake_pending(void); /* a live-transform bake or a group-effects rebuild has not landed yet */
 void session_tile_mem_note(const Session *s, char *out, size_t cap);
 /* T5.2: Background ancestor group FX rebuild after Move */
 void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid);
