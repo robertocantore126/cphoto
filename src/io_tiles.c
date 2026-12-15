@@ -27,7 +27,14 @@ void codec_free(TileCodec *c) {
 static void encode_item(void *ctx, int i) {
 	TileCodec *c = ctx;
 	uint8_t *out = c->buf + (size_t)i * c->slot;
-	const uint8_t *d = tile_pin(c->tiles[i]);
+	Tile *t = c->tiles[i];
+	if (t->is_uniform) { /* R4.2: uniform tile: write its one pixel without expanding it */
+		c->kind[i] = 1; c->n[i] = (uint32_t)c->bpp; memset(out, 0, c->bpp);
+		memcpy(out, &t->uniform_px, c->bpp < 4 ? c->bpp : 4);
+		c->crc[i] = crc32_ieee(out, c->n[i]);
+		return;
+	}
+	const uint8_t *d = tile_pin(t);
 	if (tile_bytes_uniform(d, c->bpp)) {
 		c->kind[i] = 1;
 		c->n[i] = (uint32_t)c->bpp;

@@ -14,7 +14,6 @@
 #define TILE_PAUSE() ((void)0)
 #endif
 #define PIN_LOCKED 0x40000000L
-
 #define UNIT 4096u
 #define NCLASS 1024                 /* extents up to 4 MB; a tile is at most 1.25 MB + LZ4 overhead */
 #define SPACE_CHECK_EVERY (64ll << 20)
@@ -22,24 +21,20 @@
 #define RETRY_FIRST_MS 1000
 #define RETRY_MAX_MS 60000
 #define PLACEHOLDER_BYTES ((size_t)TILE_SIZE * TILE_SIZE * 5 * 4)
-
 static volatile int64_t g_resident, g_peak, g_live, g_active, g_budget;
 static volatile int64_t g_evictions, g_reloads, g_written, g_read, g_waits, g_failed;
 static volatile int64_t g_packed, g_packs, g_unpacks;
 static volatile long g_paused;
-
 /* clock registry */
 static Tile **g_reg;
 static int g_nreg, g_capreg, g_hand;
 static PlatRw g_reg_lock;
-
 #define MAX_EXT_EVICTORS 16
 typedef struct { SpillEvictCb cb; void *ctx; } ExtEvictor;
 static ExtEvictor g_ext_evict[MAX_EXT_EVICTORS];
 static int g_n_ext_evict;
 static PlatRw g_ext_lock;
 static PlatRw g_ext_exec_lock;
-
 /* configuration and the scratch file */
 static PlatRw g_cfg_lock;
 static PlatFile *g_file;
@@ -49,7 +44,6 @@ static uint64_t g_retry_at;
 static uint32_t g_backoff_ms = RETRY_FIRST_MS;
 static void *g_wake;
 static bool g_thread;
-
 /* extent allocator: one free list per size in 4 KiB units (no coalescing; it all resets when the
  * file empties) */
 typedef struct { uint64_t *off; int n, cap; } FreeList;
@@ -57,7 +51,6 @@ static FreeList g_free[NCLASS + 1];
 static uint64_t g_end, g_next_check;
 static volatile int64_t g_used;
 static PlatRw g_alloc_lock;
-
 static uint8_t g_placeholder[PLACEHOLDER_BYTES]; /* zeros pinned for a tile that cannot be read */
 /* Writes to such a tile go nowhere. One buffer per thread (a shared one was a data race), made the
  * first time the thread meets such a tile: as a thread-local array its 1.25 MB went to every thread
@@ -67,7 +60,6 @@ static uint8_t *sink_buf(void) {
 	if (!t_sink) t_sink = pc_calloc(PLACEHOLDER_BYTES, 1, MEM_SCRATCH);
 	return t_sink;
 }
-
 static _Thread_local uint8_t *t_buf;
 static _Thread_local size_t t_cap;
 enum { SHUF_RGBA8_LEN = TILE_SIZE * TILE_SIZE * 4 };
@@ -90,7 +82,6 @@ static bool spill_decompress_tile(const Tile *t, const uint8_t *in, size_t in_le
 	}
 	return lz4_decompress(in, in_len, out, t->len) == t->len;
 }
-
 static uint8_t *work_buf(size_t n) {
 	if (t_cap < n) {
 		pc_free(t_buf);
@@ -99,15 +90,12 @@ static uint8_t *work_buf(size_t n) {
 	}
 	return t_buf;
 }
-
 /* ---- errors and pauses ---- */
-
 static void set_error(const char *msg) {
 	plat_rw_exclusive(&g_cfg_lock);
 	snprintf(g_err, sizeof g_err, "%s", msg);
 	plat_rw_exclusive_done(&g_cfg_lock);
 }
-
 /* Spilling stops (every tile stays in memory) and is retried with exponential backoff. */
 static void pause_spill(const char *reason) {
 	char m[256];
@@ -120,12 +108,10 @@ static void pause_spill(const char *reason) {
 	g_active = 0;
 	plat_rw_exclusive_done(&g_cfg_lock);
 }
-
 static bool volume_has_room(void) {
 	uint64_t avail = plat_disk_free(g_dir);
 	return avail == UINT64_MAX || avail > (uint64_t)RESERVE_MIN;
 }
-
 static void retry_if_due(void) {
 	if (!g_paused || plat_ticks() < g_retry_at) return;
 	plat_rw_exclusive(&g_cfg_lock);
@@ -140,9 +126,7 @@ static void retry_if_due(void) {
 	g_active = g_budget;
 	plat_rw_exclusive_done(&g_cfg_lock);
 }
-
 /* ---- extent allocator ---- */
-
 static void push_free(int units, uint64_t off) {
 	FreeList *l = &g_free[units];
 	if (l->n == l->cap) {
@@ -151,7 +135,6 @@ static void push_free(int units, uint64_t off) {
 	}
 	l->off[l->n++] = off;
 }
-
 static uint64_t extent_alloc(int units) {
 	plat_rw_exclusive(&g_alloc_lock);
 	uint64_t off;
@@ -172,7 +155,6 @@ static uint64_t extent_alloc(int units) {
 	plat_rw_exclusive_done(&g_alloc_lock);
 	return off;
 }
-
 static void extent_free(uint64_t off, uint32_t alloc) {
 	plat_rw_exclusive(&g_alloc_lock);
 	push_free((int)(alloc / UNIT), off);
@@ -184,14 +166,11 @@ static void extent_free(uint64_t off, uint32_t alloc) {
 	}
 	plat_rw_exclusive_done(&g_alloc_lock);
 }
-
 /* ---- registry ---- */
-
 /* Tile headers come from slabs kept under the registry lock: one allocation per tile (its bytes),
  * as before the scratch disk, not two. Slabs are never returned. */
 #define SLAB_TILES 4096
 static Tile *g_free_headers;
-
 static Tile *header_take(void) {
 	if (!g_free_headers) {
 		Tile *slab = (Tile *)plat_alloc_large(sizeof(Tile) * SLAB_TILES);
@@ -205,7 +184,6 @@ static Tile *header_take(void) {
 	memset(t, 0, sizeof *t);
 	return t;
 }
-
 static Tile *reg_add(void) {
 	plat_rw_exclusive(&g_reg_lock);
 	Tile *t = header_take();
@@ -218,7 +196,6 @@ static Tile *reg_add(void) {
 	plat_rw_exclusive_done(&g_reg_lock);
 	return t;
 }
-
 static void reg_remove(Tile *t) {
 	plat_rw_exclusive(&g_reg_lock);
 	Tile *last = g_reg[--g_nreg];
@@ -228,19 +205,38 @@ static void reg_remove(Tile *t) {
 	g_free_headers = t;
 	plat_rw_exclusive_done(&g_reg_lock);
 }
-
 /* ---- cells ---- */
-
 static void resident_add(int64_t n) { plat_max64(&g_peak, plat_add64(&g_resident, n)); }
 static int64_t sweep(int64_t target, int64_t max_scan);
 
+static int64_t ram_tier_cap(void) {
+	uint64_t p = plat_physical_memory();
+	int64_t cap = p ? (int64_t)(p / 4) : (1LL << 30);
+	int64_t b = g_budget > 0 ? g_budget : g_active;
+	if (b > 0 && cap > b / 2) cap = b / 2;
+	if (cap < (1LL << 20)) cap = 1LL << 20;
+	return cap;
+}
+static int64_t tier_held(void) {
+	if (!cphoto_env_opt_in("CPHOTO_RAM_TIER")) return 0;
+	int64_t cap = ram_tier_cap(), p = g_packed;
+	return p < 0 ? 0 : (p < cap ? p : cap);
+}
+static int64_t budgeted_resident(void) { return g_resident; } /* raw bytes only: the packed tier is counted in g_packed */
+static int64_t raw_budget(int64_t b) {
+	if (!cphoto_env_opt_in("CPHOTO_RAM_TIER")) return b;
+	int64_t rb = b - tier_held(); /* lower the raw budget by what the tier holds */
+	return rb < 0 ? 0 : rb;
+}
+static bool tier_over(void) { return cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed > ram_tier_cap(); }
+
 static void maybe_evict(void) {
-	int64_t b = g_active;
-	if (!b) { retry_if_due(); return; }
-	int64_t r = g_resident;
-	if (r <= b) return;
+	if (!g_active) { retry_if_due(); return; }
+	int64_t b = raw_budget(g_active), r = budgeted_resident();
+	bool over = tier_over();
+	if (r <= b && !over) return;
 	if (g_wake) plat_event_set(g_wake);
-	if (r > b + b / 4) { /* the background thread is not keeping up: help */
+	if (r > b + b / 4 || over) { /* the background thread is not keeping up: help */
 		plat_add64(&g_waits, 1);
 		sweep(b * 9 / 10, 2 * (int64_t)g_nreg + 64);
 	}
@@ -278,7 +274,6 @@ Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len) {
 	PC_COUNT(C_TILE_CREATED, 1);
 	plat_add64(&g_live, 1);
 	plat_add64(&g_packed, (int64_t)lz4_len);
-	resident_add((int64_t)lz4_len);
 	maybe_evict();
 	return t;
 }
@@ -293,8 +288,7 @@ void tile_release(Tile *t) {
 	}
 	if (t->packed) {
 		pc_free(t->packed);
-		plat_add64(&g_resident, -(int64_t)t->packed_len);
-		plat_add64(&g_packed, -(int64_t)t->packed_len);
+		plat_add64(&g_packed, -(int64_t)t->packed_len); /* packed tier is outside g_resident */
 	}
 	if (t->ext_alloc) extent_free(t->ext_off, t->ext_alloc);
 	if (t->failed) plat_add64(&g_failed, -1);
@@ -316,7 +310,7 @@ void spill_account_external(int64_t delta_bytes) {
 	}
 }
 
-int64_t spill_room(void) { int64_t b = g_active; return b ? b - g_resident : INT64_MAX; }
+int64_t spill_room(void) { int64_t b = g_active; return b ? b - g_resident - tier_held() : INT64_MAX; }
 int64_t spill_active_budget(void) { return g_active; }
 
 void spill_register_evictor(SpillEvictCb cb, void *ctx) {
@@ -361,8 +355,7 @@ static bool unpack(Tile *t) {
 	}
 	t->data = d;
 	pc_free(t->packed);
-	plat_add64(&g_resident, (int64_t)t->len - (int64_t)t->packed_len);
-	plat_max64(&g_peak, g_resident);
+	resident_add((int64_t)t->len);
 	plat_add64(&g_packed, -(int64_t)t->packed_len);
 	t->packed = NULL;
 	t->packed_len = 0;
@@ -477,10 +470,9 @@ uint8_t *tile_pin_mut_discard(Tile *t) {
 	for (;;) { long s = t->pin_state; if (plat_cas(&t->pin_state, s | PIN_LOCKED, s) == s) break; }
 	while ((t->pin_state & ~PIN_LOCKED) != 0) TILE_PAUSE();
 	if (t->ext_alloc) { extent_free(t->ext_off, t->ext_alloc); t->ext_alloc = 0; }
-	t->packed_fmt = 0; t->is_uniform = 0;
+	t->packed_fmt = 0; t->is_uniform = 0; t->uniform_px = 0;
 	if (t->packed) {
 		pc_free(t->packed);
-		plat_add64(&g_resident, -(int64_t)t->packed_len);
 		plat_add64(&g_packed, -(int64_t)t->packed_len);
 		t->packed = NULL; t->packed_len = 0;
 	}
@@ -527,7 +519,6 @@ static void drop_data(Tile *t) {
 	PC_COUNT(C_SPILL_EVICT, 1);
 }
 
-static int64_t ram_tier_cap(void) { uint64_t p = plat_physical_memory(); return p ? (int64_t)(p / 4) : (1LL << 30); }
 /* One step down for t if nobody is using it: raw -> packed in memory (or straight to disk when it
  * does not shrink, or when a clean disk copy exists) -> disk. Returns the bytes freed. */
 static int64_t evict(Tile *t) {
@@ -535,7 +526,7 @@ static int64_t evict(Tile *t) {
 	if (plat_cas(&t->pin_state, PIN_LOCKED, 0) != 0) { plat_rw_exclusive_done(&t->lock); return 0; }
 	char msg[160];
 	int64_t freed = 0;
-	if (!g_active || (!t->data && !t->packed)) goto done;
+	if (!g_active || t->is_uniform || (!t->data && !t->packed)) goto done;
 	if (t->data && t->ext_alloc) { drop_data(t); freed = t->len; }
 	else if (t->data) {
 		if (cphoto_env_opt_in("CPHOTO_RAM_TIER") && t->len == SHUF_RGBA8_LEN) { const uint32_t *p = (const uint32_t *)t->data; uint32_t v = p[0]; size_t i = 1; while (i < 65536u && p[i] == v) i++; if (i == 65536u) { t->uniform_px = v; t->is_uniform = 1; drop_data(t); freed = t->len; goto done; } }
@@ -547,14 +538,19 @@ static int64_t evict(Tile *t) {
 		size_t n = lz4_compress(src, t->len, buf);
 		t->packed_fmt = fmt;
 		if (n <= (size_t)t->len / 4 * 3) {
+			bool tier_full = cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed + (int64_t)n > ram_tier_cap();
+			if (tier_full) { /* the tier is full: write it out instead of overfilling RAM */
+				if (!write_extent(t, buf, n, msg, sizeof msg)) { t->packed_fmt = 0; plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
+				drop_data(t); freed = t->len;
+			} else {
 			t->packed = pc_alloc(n, MEM_TILE);
 			memcpy(t->packed, buf, n);
 			t->packed_len = (uint32_t)n;
 			drop_data(t);
-			plat_add64(&g_resident, (int64_t)n);
 			plat_add64(&g_packed, (int64_t)n);
 			plat_add64(&g_packs, 1);
 			freed = (int64_t)t->len - (int64_t)n;
+			}
 		} else {
 			if (!write_extent(t, buf, n, msg, sizeof msg)) { t->packed_fmt = 0; plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
 			drop_data(t);
@@ -565,7 +561,6 @@ static int64_t evict(Tile *t) {
 		if (!write_extent(t, t->packed, t->packed_len, msg, sizeof msg)) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
 		pc_free(t->packed);
 		freed = t->packed_len;
-		plat_add64(&g_resident, -(int64_t)t->packed_len);
 		plat_add64(&g_packed, -(int64_t)t->packed_len);
 		plat_add64(&g_evictions, 1);
 		PC_COUNT(C_SPILL_EVICT, 1);
@@ -582,20 +577,20 @@ done:
  * then unreferenced resident tiles until resident <= target. */
 static int64_t sweep(int64_t target, int64_t max_scan) {
 	int64_t freed = 0, scanned = 0;
-	if (g_resident > target) {
+	if (budgeted_resident() > target) {
 		ExtEvictor cbs[MAX_EXT_EVICTORS];
 		plat_rw_exclusive(&g_ext_exec_lock);
 		plat_rw_exclusive(&g_ext_lock);
 		int nc = g_n_ext_evict;
 		for (int i = 0; i < nc; i++) cbs[i] = g_ext_evict[i];
 		plat_rw_exclusive_done(&g_ext_lock);
-		for (int i = 0; i < nc && g_resident > target; i++)
-			freed += cbs[i].cb(g_resident - target, cbs[i].ctx);
+		for (int i = 0; i < nc && budgeted_resident() > target; i++)
+			freed += cbs[i].cb(budgeted_resident() - target, cbs[i].ctx);
 		plat_rw_exclusive_done(&g_ext_exec_lock);
 	}
 	Tile *batch[32]; int ev_cnt = 0; bool inc = !cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP");
 	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * 4ULL) / 1000ULL : 0;
-	while (g_resident > target && scanned < max_scan && g_active) {
+	while ((budgeted_resident() > target || tier_over()) && scanned < max_scan && g_active) {
 		if (inc && (ev_cnt >= 256 || (tlim && plat_ticks() - t0 >= tlim))) break;
 		int nb = 0;
 		plat_rw_exclusive(&g_reg_lock);
@@ -604,6 +599,7 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 			if (g_hand >= n) g_hand = 0;
 			Tile *t = g_reg[g_hand++];
 			scanned++;
+			if (t->is_uniform) continue; /* no heap bytes to free */
 			if (!t->data && (!t->packed || (cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed <= ram_tier_cap()))) continue;
 			if (t->frame_gen == (uint32_t)g_spill_frame && scanned < n) continue;
 			if (t->referenced > 0) { t->referenced--; continue; }
@@ -615,7 +611,7 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 		plat_rw_exclusive_done(&g_reg_lock);
 		if (n == 0) break;
 		for (int i = 0; i < nb; i++) {
-			if (g_resident > target) { int64_t f = evict(batch[i]); freed += f; if (f > 0) ev_cnt++; }
+			if (budgeted_resident() > target || tier_over()) { int64_t f = evict(batch[i]); freed += f; if (f > 0) ev_cnt++; }
 			tile_release(batch[i]);
 		}
 	}
@@ -631,9 +627,9 @@ static void evictor(void *ctx) {
 		retry_if_due();
 		int64_t b = g_active;
 		if (!b) continue;
-		while (g_active && g_resident > b) {
+		while (g_active && (budgeted_resident() > raw_budget(b) || tier_over())) {
 			PC_ZONE_BEGIN("spill.sweep", CAT_IO);
-			int64_t freed = sweep(b * 9 / 10, 2 * (int64_t)g_nreg + 64);
+			int64_t freed = sweep(raw_budget(b) * 9 / 10, 2 * (int64_t)g_nreg + 64);
 			PC_ZONE_END();
 			if (!freed) break; /* everything pinned or referenced twice over: next wake */
 			if (!cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP")) plat_sleep(1);

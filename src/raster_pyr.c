@@ -5,7 +5,6 @@
 #include "trace/trace.h"
 #include <immintrin.h>
 #include <string.h>
-
 void raster_unpack_rgba8_avx2(float *o, const uint8_t *p, int n) {
 	const __m256 inv8 = _mm256_set1_ps(1.0f / 255.0f);
 	int x = 0;
@@ -20,7 +19,6 @@ void raster_unpack_rgba8_avx2(float *o, const uint8_t *p, int n) {
 		o[2] = p[2] * (1.0f / 255.0f); o[3] = p[3] * (1.0f / 255.0f);
 	}
 }
-
 void raster_pack_rgba8_simd(uint8_t *p, const float *in, int n) {
 	int x = 0;
 	if (cpu_has_avx2() && n >= 4) {
@@ -44,7 +42,6 @@ void raster_pack_rgba8_simd(uint8_t *p, const float *in, int n) {
 		*(uint32_t *)p = (uint32_t)_mm_cvtsi128_si32(vi);
 	}
 }
-
 struct SurfacePyr {
 	volatile long refs;
 	Surface lvl[2]; /* [0] = 1/4 res (shift 2), [1] = 1/16 res (shift 4), RGBA8 */
@@ -53,12 +50,10 @@ struct SurfacePyr {
 	bool built;
 	bool has_lvl1;  /* M2: true when lvl[1] (1/16 embedded preview) is valid */
 };
-
 SurfacePyr *surface_pyr_retain(SurfacePyr *p) {
 	if (p) plat_inc(&p->refs);
 	return p;
 }
-
 void surface_pyr_release(SurfacePyr *p) {
 	if (!p || plat_dec(&p->refs) > 0) return;
 	surface_free(&p->lvl[0]);
@@ -67,7 +62,6 @@ void surface_pyr_release(SurfacePyr *p) {
 	xfree(p->dirty_ty);
 	xfree(p);
 }
-
 void surface_pyr_inval_tile(Surface *s, int tx, int ty) {
 	if (!s || !s->pyr) return;
 	SurfacePyr *p = s->pyr;
@@ -110,7 +104,6 @@ void surface_pyr_inval_tile(Surface *s, int tx, int ty) {
 	p->dirty_ty[p->ndirty] = ty;
 	p->ndirty++;
 }
-
 static inline int floor_shr(int v, int s) {
 	int mask = (1 << s) - 1;
 	return v >= 0 ? (v >> s) : -((-v + mask) >> s);
@@ -521,6 +514,26 @@ void tile_meta_get(const Surface *s, Tile *t, TileMeta *out) {
 
 	TileMeta m;
 	memset(&m, 0, sizeof m);
+	if (t->is_uniform) { /* R4.2: uniform tiles have no bytes to pin or expand */
+		uint32_t v = t->uniform_px;
+		if (s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha) {
+			uint32_t def_v; memcpy(&def_v, s->defbytes, 4);
+			bool a = (v >> 24) != 0u, opaque = (v >> 24) == 255u, nd = v != def_v;
+			m.uniform = true; memcpy(m.uniform_px, &v, 4);
+			m.opaque = opaque;
+			m.cell_nonempty = a ? ~0ULL : 0ULL; m.cell_opaque = opaque ? ~0ULL : 0ULL;
+			if (a) { m.nz_x0 = 0; m.nz_y0 = 0; m.nz_x1 = TILE_SIZE; m.nz_y1 = TILE_SIZE; }
+			if (nd) { m.nd_x0 = 0; m.nd_y0 = 0; m.nd_x1 = TILE_SIZE; m.nd_y1 = TILE_SIZE; }
+		} else {
+			const uint8_t *px = tile_pin(t);
+			if (s->fmt.mode == MODE_GRAYSCALE && s->fmt.sample == SAMPLE_U8 && !s->fmt.alpha)
+				compute_tile_meta_gray8(px, s->defbytes[0], &m);
+			else compute_tile_meta_generic(s, px, &m);
+			tile_unpin(t);
+		}
+		*out = m;
+		return;
+	}
 	const uint8_t *px = tile_pin(t);
 	if (s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha)
 		compute_tile_meta_rgba8(px, s->defbytes, &m);
