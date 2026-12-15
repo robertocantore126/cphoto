@@ -46,6 +46,7 @@ typedef struct Tile {
 	uint64_t seq;              /* unique content version (bumped on create and tile_pin_mut) */
 	uint32_t frame_gen;        /* L7: frame epoch when tile was last pinned (held by clock evictor) */
 	uint8_t cost;              /* rebuild cost tier: 0 = default layer, 1 = cheap mip, 2+ = high */
+	uint8_t packed_fmt;        /* X7: 0 = raw LZ4, 1 = 4-plane byte-shuffled RGBA8 + LZ4 */
 	uint32_t gpu_pool_id;      /* resident GPU pool epoch owning (gpu_buf, gpu_slot); 0 = not resident */
 	uint32_t gpu_tag;          /* tag for inline resident slot (0 = RGBA, 2 = G8 mask) */
 	uint16_t gpu_buf, gpu_slot, gpu_hidx; /* direct O(1) resident VRAM slot + hash table index for LRU */

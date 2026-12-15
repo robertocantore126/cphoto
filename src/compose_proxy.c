@@ -519,10 +519,11 @@ void compose_gpu_tree_free(GpuTreeState *ts) {
 	memset(ts, 0, sizeof *ts);
 }
 
-static bool blend_if_gray_only(const Layer *l) {
-	if ((l->kind != LAYER_RASTER && l->kind != LAYER_SMART && l->kind != LAYER_TEXT && l->kind != LAYER_SHAPE && l->kind != LAYER_FILL) ||
-		(l->ox & 255) != 0 || (l->oy & 255) != 0) return false;
+static bool blend_if_gpu_ok(const Layer *l) {
+	if (l->kind != LAYER_RASTER && l->kind != LAYER_SMART && l->kind != LAYER_TEXT && l->kind != LAYER_SHAPE && l->kind != LAYER_FILL) return false;
 	if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0)) return false;
+	if (!cphoto_env_opt_in("CPHOTO_NO_GPU_COLOR_BIF")) return true;
+	if ((l->ox & 255) != 0 || (l->oy & 255) != 0) return false;
 	for (int c = 1; c < 4; c++) {
 		const uint8_t *r = l->blend_if[c];
 		if (r[0] || r[1] || r[2] < 255 || r[3] < 255 || r[4] || r[5] || r[6] < 255 || r[7] < 255) return false;
@@ -534,7 +535,7 @@ static int gpu_layer_cpu_reason(const GpuTreeState *ts, const Document *d, int i
 	const Layer *l = d->layers[i];
 	if (!l->visible) return 0;
 	if (l->knockout != 0) return 1;
-	if (!layer_blend_if_is_default(l) && !blend_if_gray_only(l)) return 2;
+	if (!layer_blend_if_is_default(l) && !blend_if_gpu_ok(l)) return 2;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	if (l->blend_interior && has_fx && l->fx_stack->nover > 0) return 3;
 	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE ||
@@ -554,7 +555,7 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->visible << 56) ^
 			((uint64_t)l->clipped << 57) ^ ((uint64_t)has_fx << 58) ^ ((uint64_t)look_sp << 59) ^
 			((uint64_t)(l->blend & 63) << 50) ^ ((uint64_t)(l->kind & 7) << 47) ^
-			((uint64_t)(l->knockout & 3) << 45) ^ ((uint64_t)blend_if_gray_only(l) << 44) ^ ((uint64_t)layer_blend_if_is_default(l) << 43) ^ ((uint64_t)l->blend_interior << 42) ^ (uint64_t)l->adjust.kind;
+			((uint64_t)(l->knockout & 3) << 45) ^ ((uint64_t)blend_if_gpu_ok(l) << 44) ^ ((uint64_t)layer_blend_if_is_default(l) << 43) ^ ((uint64_t)l->blend_interior << 42) ^ (uint64_t)l->adjust.kind;
 		fp = (fp ^ v) * 0x100000001b3ULL;
 	}
 	if (fp == ts->tree_fp) return;
@@ -662,9 +663,9 @@ static uint64_t fx_dirty_bits(const GpuTreeState *ts, const Layer *l, uint64_t a
 }
 
 static void update_layer_box(GpuLayerBox *b, const Layer *l, int tw, int th) {
-	uint64_t key = l->gen ^ (l->pixels.ver * 0x9E3779B97F4A7C15ULL) ^ (l->mask.ver * 0xBF58476D1CE4E5B9ULL) ^ (((uint64_t)(uint32_t)tw << 16) ^ (uint64_t)(uint32_t)th) ^ ((uint64_t)(l->fx && l->fx->on) << 63) ^ ((uint64_t)(l->lazy ? l->lazy->state : 2) << 60);
+	uint64_t key = l->gen ^ (l->pixels.ver * 0x9E3779B97F4A7C15ULL) ^ (l->mask.ver * 0xBF58476D1CE4E5B9ULL) ^ (((uint64_t)(uint32_t)tw << 16) ^ (uint64_t)(uint32_t)th) ^ ((uint64_t)(l->fx && l->fx->on) << 63) ^ ((uint64_t)(l->lazy ? l->lazy->state : 2) << 60) ^ ((uint64_t)(uintptr_t)l->fx_stack * 0x517CC1B727220A95ULL);
 	if (b->id == l->id && b->key == key && b->ox == l->ox && b->oy == l->oy) return;
-	b->id = l->id; b->key = key; b->ox = l->ox; b->oy = l->oy;
+	b->id = l->id; b->key = key; b->ox = l->ox; b->oy = l->oy; b->mask_fp = 0ULL;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL || l->pixels.def[3] > 0.0f || has_fx) {
 		b->x0 = 0; b->y0 = 0; b->x1 = (int16_t)(tw - 1); b->y1 = (int16_t)(th - 1); return;
@@ -693,10 +694,11 @@ static uint64_t eval_layer_mask(GpuTreeState *ts, const Document *d, int i, uint
 		}
 		return tm;
 	}
-	if (ts->lbox && i < ts->lbox_cap) {
-		GpuLayerBox *b = &ts->lbox[i];
+	GpuLayerBox *b = (ts->lbox && i < ts->lbox_cap) ? &ts->lbox[i] : NULL;
+	if (b) {
 		update_layer_box(b, l, tw, th);
 		if (b->x0 > dbb[2] || b->x1 < dbb[0] || b->y0 > dbb[3] || b->y1 < dbb[1]) return 0ULL;
+		if (ts->dirty_fp && b->mask_fp == ts->dirty_fp) return b->mask_val;
 	}
 	if (l->lazy && l->lazy->state != 2 && l->lazy->has_bounds && l->kind != LAYER_ADJUSTMENT && l->kind != LAYER_FILL &&
 	    l->pixels.def[3] <= 0.0f && !(l->fx && l->fx->on)) {
@@ -715,16 +717,20 @@ static uint64_t eval_layer_mask(GpuTreeState *ts, const Document *d, int i, uint
 	layer_ensure_loaded(l);
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	bool has_mask = l->has_mask && l->mask_enabled;
-	if (has_mask && l->mask.def[0] > 0.0f && l->mask.def[0] < 1.0f) return all_bits;
+	uint64_t res = 0ULL;
+	if (has_mask && l->mask.def[0] > 0.0f && l->mask.def[0] < 1.0f) { res = all_bits; goto cache_mask; }
 	uint64_t mm = all_bits;
 	if (has_mask && l->mask.def[0] <= 0.0f && (!has_fx || l->mask_hides_fx)) {
 		mm = surface_dirty_bits(ts, &l->mask, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
-		if (mm == 0ULL) return 0ULL;
+		if (mm == 0ULL) goto cache_mask;
 	}
-	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) return mm;
+	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) { res = mm; goto cache_mask; }
 	uint64_t m = (l->pixels.def[3] > 0.0f) ? all_bits : surface_dirty_bits(ts, &l->pixels, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
 	if (has_fx && m != all_bits) m |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
-	return m & mm;
+	res = m & mm;
+cache_mask:
+	if (b && ts->dirty_fp) { b->mask_fp = ts->dirty_fp; b->mask_val = res; }
+	return res;
 }
 
 static uint64_t propagate_masks(GpuTreeState *ts, const Document *d, int pslot, int start_idx, uint64_t all_bits,
@@ -759,29 +765,26 @@ static uint64_t propagate_masks(GpuTreeState *ts, const Document *d, int pslot, 
 void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int min_root) {
 	int n = d->nlayers, nt = tw * th;
 	if (n + 1 > ts->layer_mask_cap) {
-		int nc = ts->layer_mask_cap < 64 ? 64 : ts->layer_mask_cap * 2;
-		while (nc < n + 1) nc *= 2;
+		int nc = ts->layer_mask_cap < 64 ? 64 : ts->layer_mask_cap * 2; while (nc < n + 1) nc *= 2;
 		pc_free(ts->layer_mask); ts->layer_mask = (uint64_t *)pc_alloc((size_t)nc * sizeof(uint64_t), MEM_CACHE); ts->layer_mask_cap = nc;
 	}
 	if (n > ts->lbox_cap) {
-		int nc = ts->lbox_cap < 64 ? 64 : ts->lbox_cap * 2;
-		while (nc < n) nc *= 2;
+		int nc = ts->lbox_cap < 64 ? 64 : ts->lbox_cap * 2; while (nc < n) nc *= 2;
 		pc_free(ts->lbox); ts->lbox = (GpuLayerBox *)pc_calloc((size_t)nc, sizeof(GpuLayerBox), MEM_CACHE); ts->lbox_cap = nc;
 	}
 	if (ndirty > 64) { for (int i = 0; i < n; i++) ts->layer_mask[i] = ~0ULL; return; }
 	if (nt > ts->tile_bit_cap) {
-		pc_free(ts->tile_bit);
-		ts->tile_bit = (int16_t *)pc_alloc((size_t)nt * sizeof(int16_t), MEM_CACHE);
-		memset(ts->tile_bit, 0xFF, (size_t)nt * sizeof(int16_t));
-		ts->tile_bit_cap = nt;
+		pc_free(ts->tile_bit); ts->tile_bit = (int16_t *)pc_alloc((size_t)nt * sizeof(int16_t), MEM_CACHE);
+		memset(ts->tile_bit, 0xFF, (size_t)nt * sizeof(int16_t)); ts->tile_bit_cap = nt;
 	}
 	int16_t dbb[4] = { (int16_t)tw, (int16_t)th, -1, -1 };
+	uint64_t dfp = 0xcbf29ce484222325ULL ^ ((uint64_t)(uint32_t)tw << 32) ^ (uint64_t)(uint32_t)th ^ ((uint64_t)(uint32_t)ndirty << 16);
 	for (int k = 0; k < ndirty; k++) if ((int)dirty_tiles[k] < nt) {
-		ts->tile_bit[dirty_tiles[k]] = (int16_t)k;
+		ts->tile_bit[dirty_tiles[k]] = (int16_t)k; dfp = (dfp ^ dirty_tiles[k]) * 0x100000001b3ULL;
 		int16_t tx = (int16_t)(dirty_tiles[k] % (uint32_t)tw), ty = (int16_t)(dirty_tiles[k] / (uint32_t)tw);
-		if (tx < dbb[0]) dbb[0] = tx; if (ty < dbb[1]) dbb[1] = ty;
-		if (tx > dbb[2]) dbb[2] = tx; if (ty > dbb[3]) dbb[3] = ty;
+		if (tx < dbb[0]) dbb[0] = tx; if (ty < dbb[1]) dbb[1] = ty; if (tx > dbb[2]) dbb[2] = tx; if (ty > dbb[3]) dbb[3] = ty;
 	}
+	ts->dirty_fp = cphoto_env_opt_in("CPHOTO_NO_GPU_MASK_CACHE") ? 0ULL : (dfp | 1ULL);
 	uint64_t all_bits = (ndirty == 64) ? ~0ULL : ((1ULL << ndirty) - 1ULL);
 	if (min_root > 0) {
 		memset(ts->layer_mask, 0, (size_t)min_root * sizeof(uint64_t));

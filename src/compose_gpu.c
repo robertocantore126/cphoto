@@ -407,9 +407,10 @@ mask_done:;
 	}
 	GpuResEntry e = { 0, 0, 0, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } };
 	if (!layer_blend_if_is_default(l) && l->kind != LAYER_GROUP && l->kind != LAYER_ADJUSTMENT) {
-		const uint8_t *r = l->blend_if[0]; e.flags |= CG_FLAG_BLEND_IF;
-		e.pad[0] = (uint32_t)r[0] | ((uint32_t)r[1] << 8) | ((uint32_t)r[2] << 16) | ((uint32_t)r[3] << 24);
-		e.pad[1] = (uint32_t)r[4] | ((uint32_t)r[5] << 8) | ((uint32_t)r[6] << 16) | ((uint32_t)r[7] << 24);
+		e.flags |= CG_FLAG_BLEND_IF; uint32_t p[8];
+		for (int c = 0; c < 4; c++) { memcpy(&p[c * 2], l->blend_if[c], 4); memcpy(&p[c * 2 + 1], l->blend_if[c] + 4, 4); }
+		GpuResEntry be = { GPU_OP_BIF, p[0], p[1], p[2], 0.0f, 0u, p[3], p[4], p[5], { p[6], p[7], 0u } };
+		push_entry(cg, nentries, &be);
 	}
 	if (l->kind == LAYER_ADJUSTMENT) {
 		if (l->adjust.kind == ADJ_THRESHOLD) { e.op = GPU_OP_ADJUST_THRESHOLD; e.pad[0] = (uint32_t)iclamp((int)floorf(l->adjust.threshold * 255.0f + 0.5f), 0, 255); }
@@ -534,7 +535,8 @@ static int find_opaque_top_start(const CompGpu *cg, const Document *d, int from,
 static uint64_t layer_state_fp(const Layer *l) {
 	uint32_t op, fop; memcpy(&op, &l->opacity, 4); memcpy(&fop, &l->fill_opacity, 4);
 	bool fx_on = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-	uint64_t bif = 0, tfv = compose_gpu_tf_find(l->id) ? compose_gpu_tf_ver() : 0ULL; memcpy(&bif, l->blend_if[0], 8);
+	uint64_t bif = 0, tfv = compose_gpu_tf_find(l->id) ? compose_gpu_tf_ver() : 0ULL;
+	for (int c = 0; c < 4; c++) { uint64_t v = 0; memcpy(&v, l->blend_if[c], 8); bif = (bif ^ v) * 0x100000001b3ULL; }
 	return l->id ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ (l->pixels.ver * 0xBF58476D1CE4E5B9ULL) ^ (bif * 0x9E3779B185EBCA87ULL) ^ (tfv * 0xD6E8FEB86659FD93ULL) ^
 		(l->mask.ver * 0x94D049BB133111EBULL) ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy ^
 		((uint64_t)op << 24) ^ (uint64_t)fop ^ ((uint64_t)(uintptr_t)l->fx_stack * 0x517cc1b727220a95ULL) ^

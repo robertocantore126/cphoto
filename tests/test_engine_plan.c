@@ -149,17 +149,16 @@ static int test_gpu_group_fx(void) {
 	session_set_document(&s, doc_new(128, 128, MODE_RGB, SAMPLE_U8, NULL, "gpugfx"), "gpugfx");
 	Document *d = s.doc;
 	Layer g_l; layer_init(&g_l, d, "G"); g_l.kind = LAYER_GROUP; g_l.blend = BLEND_PASS_THROUGH;
-	Fx fx = { 0 }; fx.on = true; fx.n = 1;
-	fx.e[0].kind = FX_DROP_SHADOW; fx.e[0].enabled = true; fx.e[0].blend = BLEND_NORMAL;
-	fx.e[0].opacity = 0.8f; fx.e[0].angle = 135.0f; fx.e[0].distance = 12.0f; fx.e[0].size = 4.0f;
-	g_l.fx = fx_new(&fx);
 	int gi = doc_insert_above_active(d, &g_l);
 	uint64_t gid = d->layers[gi]->id;
 	Layer c; layer_init(&c, d, "C"); c.parent_id = gid;
 	float red[4] = { 1, 0, 0, 1 };
 	for (int y = 32; y < 64; y++) for (int x = 32; x < 64; x++) surface_write_pixel(&c.pixels, x, y, red);
 	doc_insert_above_active(d, &c);
-	layer_rebuild_fx(d, doc_layer_mut(d, gi));
+	Fx fx = { 0 }; fx.on = true; fx.n = 1;
+	fx.e[0].kind = FX_DROP_SHADOW; fx.e[0].enabled = true; fx.e[0].blend = BLEND_NORMAL;
+	fx.e[0].opacity = 0.8f; fx.e[0].angle = 135.0f; fx.e[0].distance = 12.0f; fx.e[0].size = 4.0f;
+	layer_fx_set(&s, gi, &fx, true);
 
 	uint32_t tile0 = 0;
 	bool ok = compose_gpu_sync(cg, d, &tile0, 1);
@@ -174,8 +173,98 @@ static int test_gpu_group_fx(void) {
 		if (df > max_diff) max_diff = df;
 	}
 	xfree(gpu_px); xfree(cpu_f);
-	session_free(&s); compose_gpu_destroy(cg); plat_gpu_destroy(g);
+	session_close_document(&s); compose_gpu_destroy(cg); plat_gpu_destroy(g);
 	if (!ok || max_diff > 2) return fail("GPU group drop shadow diverged from CPU");
+	return 0;
+}
+
+static int test_gpu_color_blend_if(void) {
+	PlatGpu *g = plat_gpu_create();
+	if (!g) return 0;
+	CompGpu *cg = compose_gpu_create(g);
+	if (!cg) { plat_gpu_destroy(g); return 0; }
+	Document *d = doc_new(128, 128, MODE_RGB, SAMPLE_U8, NULL, "gpubif");
+	Layer *bg = doc_layer_mut(d, 0);
+	Layer fl; layer_init(&fl, d, "FG");
+	for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
+		float bc[4] = { (float)(x * 2) / 255.0f, 80.0f / 255.0f, (float)(y * 2) / 255.0f, 1.0f };
+		float fc[4] = { (float)(y * 2) / 255.0f, (float)(x * 2) / 255.0f, 200.0f / 255.0f, 1.0f };
+		surface_write_pixel(&bg->pixels, x, y, bc);
+		surface_write_pixel(&fl.pixels, x, y, fc);
+	}
+	fl.ox = 13; fl.oy = 7; /* shifted + multi-channel colour blend-if */
+	fl.blend_if[1][0] = 40; fl.blend_if[1][1] = 100; /* Red this black ramp */
+	fl.blend_if[3][6] = 140; fl.blend_if[3][7] = 220; /* Blue under white ramp */
+	doc_insert_layer(d, 1, &fl);
+	GpuTreeState ts = { 0 }; compose_gpu_build_tree(&ts, d);
+	int ncpu = ts.ncpu_layers; compose_gpu_tree_free(&ts);
+	if (ncpu != 0) { doc_free(d); compose_gpu_destroy(cg); plat_gpu_destroy(g); return fail("colour blend-if should stay on GPU"); }
+	uint32_t tile0 = 0;
+	bool ok = compose_gpu_sync(cg, d, &tile0, 1);
+	uint8_t *gpu_px = xmalloc(128 * 128 * 4);
+	float *cpu_f = xmalloc(128 * 128 * 4 * sizeof(float));
+	ok = ok && compose_gpu_read_rect(cg, d, rect_make(0, 0, 128, 128), gpu_px, 128);
+	compose_region(d, rect_make(0, 0, 128, 128), cpu_f);
+	int max_diff = 0;
+	for (int i = 0; i < 128 * 128 * 4 && ok; i++) {
+		int cv = (int)(fclamp(cpu_f[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+		int df = abs((int)gpu_px[i] - cv);
+		if (df > max_diff) max_diff = df;
+	}
+	xfree(gpu_px); xfree(cpu_f);
+	doc_free(d); compose_gpu_destroy(cg); plat_gpu_destroy(g);
+	if (!ok || max_diff > 2) return fail("GPU colour blend-if diverged from CPU");
+	return 0;
+}
+
+static int test_gpu_mask_cache(void) {
+	Document *d = doc_new(512, 512, MODE_RGB, SAMPLE_U8, NULL, "mcache");
+	Layer fl; layer_init(&fl, d, "Spot");
+	float red[4] = { 1, 0, 0, 1 };
+	surface_write_pixel(&fl.pixels, 0, 0, red);
+	int li = doc_insert_layer(d, 1, &fl);
+	GpuTreeState ts = { 0 }; compose_gpu_build_tree(&ts, d);
+	uint32_t dirty[4] = { 0, 1, 2, 3 };
+	compose_gpu_build_masks(&ts, d, dirty, 4, 2, 2, 0);
+	if (ts.layer_mask[li] != 1ULL || ts.lbox[li].mask_fp == 0ULL) { compose_gpu_tree_free(&ts); doc_free(d); return fail("mask cache not populated"); }
+	compose_gpu_build_masks(&ts, d, dirty, 4, 2, 2, 0);
+	if (ts.layer_mask[li] != 1ULL) { compose_gpu_tree_free(&ts); doc_free(d); return fail("mask cache hit mismatch"); }
+	Layer *l = doc_layer_mut(d, li);
+	l->ox = 256; l->gen++;
+	compose_gpu_build_masks(&ts, d, dirty, 4, 2, 2, 0);
+	uint64_t moved_m = ts.layer_mask[li];
+	compose_gpu_tree_free(&ts); doc_free(d);
+	if (moved_m != 2ULL) return fail("mask cache did not invalidate on layer move");
+	return 0;
+}
+
+static int test_spill_shuffle_roundtrip(void) {
+	if (!spill_configure(L"obj", 64LL << 20)) return fail("spill_configure failed");
+	size_t len = (size_t)TILE_SIZE * TILE_SIZE * 4;
+	Tile *t = tile_new(len);
+	uint8_t *w = tile_pin_mut(t);
+	for (size_t i = 0; i < 65536; i++) {
+		w[i * 4 + 0] = (uint8_t)(i & 255);
+		w[i * 4 + 1] = (uint8_t)((i >> 8) & 255);
+		w[i * 4 + 2] = (uint8_t)((i * 3) & 255);
+		w[i * 4 + 3] = 255;
+	}
+	tile_unpin_mut(t);
+	tile_mark_cold(t);
+	spill_evict_to(0); /* pack in RAM with X7 shuffle */
+	if (t->packed_fmt != 1) { tile_release(t); return fail("X7 shuffle did not activate on RGBA8 tile"); }
+	tile_mark_cold(t);
+	spill_evict_to(0); /* spill packed shuffled tile to disk */
+	const uint8_t *r = tile_pin(t);
+	for (size_t i = 0; i < 65536; i++) {
+		if (r[i * 4 + 0] != (uint8_t)(i & 255) || r[i * 4 + 1] != (uint8_t)((i >> 8) & 255) ||
+			r[i * 4 + 2] != (uint8_t)((i * 3) & 255) || r[i * 4 + 3] != 255) {
+			tile_unpin(t); tile_release(t); return fail("X7 shuffled spill reload corrupted pixel");
+		}
+	}
+	tile_unpin(t);
+	tile_release(t);
+	spill_set_budget(0);
 	return 0;
 }
 
@@ -187,6 +276,9 @@ int main(void) {
 	if (test_pin_mut_discard() != 0) return 1;
 	if (test_par_for_atomic_fast() != 0) return 1;
 	if (test_gpu_group_fx() != 0) return 1;
+	if (test_gpu_color_blend_if() != 0) return 1;
+	if (test_gpu_mask_cache() != 0) return 1;
+	if (test_spill_shuffle_roundtrip() != 0) return 1;
 	printf("test_engine_plan: OK\n");
 	return 0;
 }
