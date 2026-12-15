@@ -619,9 +619,14 @@ void engine_transform_bg_cancel(TfBgWork *w) {
 	if (w) plat_xchg(&w->cancel, 1);
 }
 
-/* ---- S2: Live Layer.xf background bake ---- */
+/* ---- S2: Live Layer.xf background bake (single layer or group node) ---- */
 typedef struct {
 	uint64_t doc_id, layer_id, xf_rev;
+	bool is_group;
+	Document snap;
+	uint64_t *child_ids;
+	Layer **child_baked;
+	int nchildren;
 	Surface src_px, src_mask, dst_px, dst_mask;
 	bool has_mask;
 	Homography h;
@@ -632,16 +637,28 @@ typedef struct {
 
 static XfBakeJob *g_xf_bake;
 
+static void xf_bake_child_worker(void *ctx, int i) {
+	XfBakeJob *j = (XfBakeJob *)ctx;
+	if (!j->child_baked[i]) return;
+	TraceCaller tc = trace_caller_push("xf.bg_group_bake", (int64_t)j->child_ids[i]);
+	engine_transform_warp_layer(&j->snap, j->child_baked[i], &j->h, j->interp, false, NULL);
+	trace_caller_pop(tc);
+}
+
 static void xf_bake_worker(void *ctx, int i) {
 	(void)i;
 	XfBakeJob *j = (XfBakeJob *)ctx;
-	TraceCaller tc = trace_caller_push("xf.bg_bake", (int64_t)j->layer_id);
-	op_warp_surface(&j->dst_px, &j->src_px, j->src_bb, &j->h, j->interp);
-	if (j->has_mask) {
-		surface_clone(&j->dst_mask, &j->src_mask);
-		engine_warp_mask_preserve(&j->dst_mask, &j->h, j->interp);
+	if (j->is_group) {
+		par_for(j->nchildren, xf_bake_child_worker, j);
+	} else {
+		TraceCaller tc = trace_caller_push("xf.bg_bake", (int64_t)j->layer_id);
+		op_warp_surface(&j->dst_px, &j->src_px, j->src_bb, &j->h, j->interp);
+		if (j->has_mask) {
+			surface_clone(&j->dst_mask, &j->src_mask);
+			engine_warp_mask_preserve(&j->dst_mask, &j->h, j->interp);
+		}
+		trace_caller_pop(tc);
 	}
-	trace_caller_pop(tc);
 	plat_xchg(&j->done, 1);
 }
 
@@ -653,15 +670,35 @@ static void xf_bake_apply(Session *s, XfBakeJob *j) {
 			if (cl->xf.active && cl->xf.rev == j->xf_rev) {
 				Layer *l = doc_layer_mut(s->doc, idx);
 				Rect old_b = rect_union(layer_tile_bounds(l), l->xf.dst_bb);
-				surface_free(&l->pixels);
-				l->pixels = j->dst_px; memset(&j->dst_px, 0, sizeof j->dst_px);
-				if (j->has_mask) { surface_free(&l->mask); l->mask = j->dst_mask; memset(&j->dst_mask, 0, sizeof j->dst_mask); }
-				l->ox = l->oy = 0;
-				memset(&l->xf, 0, sizeof l->xf);
-				session_refresh_layer_fx_own(s, l);
-				session_invalidate(s, rect_isect(rect_union(old_b, layer_tile_bounds(l)), doc_bounds(s->doc)));
+				if (j->is_group) {
+					for (int k = 0; k < j->nchildren; k++) {
+						int ci = doc_find_layer_by_id(s->doc, j->child_ids[k]);
+						if (ci >= 0 && j->child_baked[k]) {
+							Layer *clm = doc_layer_mut(s->doc, ci);
+							surface_free(&clm->pixels); clm->pixels = j->child_baked[k]->pixels;
+							memset(&j->child_baked[k]->pixels, 0, sizeof clm->pixels);
+							if (clm->has_mask) { surface_free(&clm->mask); clm->mask = j->child_baked[k]->mask; memset(&j->child_baked[k]->mask, 0, sizeof clm->mask); }
+							clm->ox = clm->oy = 0;
+						}
+					}
+					memset(&l->xf, 0, sizeof l->xf);
+					session_invalidate(s, doc_bounds(s->doc));
+				} else {
+					surface_free(&l->pixels);
+					l->pixels = j->dst_px; memset(&j->dst_px, 0, sizeof j->dst_px);
+					if (j->has_mask) { surface_free(&l->mask); l->mask = j->dst_mask; memset(&j->dst_mask, 0, sizeof j->dst_mask); }
+					l->ox = l->oy = 0;
+					memset(&l->xf, 0, sizeof l->xf);
+					session_refresh_layer_fx_own(s, l);
+					session_invalidate(s, rect_isect(rect_union(old_b, layer_tile_bounds(l)), doc_bounds(s->doc)));
+				}
 			}
 		}
+	}
+	if (j->is_group) {
+		for (int k = 0; k < j->nchildren; k++) layer_release(j->child_baked[k]);
+		xfree(j->child_ids); xfree(j->child_baked);
+		doc_free_fields_later(&j->snap);
 	}
 	surface_free(&j->src_px); surface_free(&j->src_mask);
 	surface_free(&j->dst_px); surface_free(&j->dst_mask);
@@ -672,15 +709,32 @@ void engine_xf_bake_start(Session *s, int idx) {
 	if (!s || !s->doc || idx < 0 || idx >= s->doc->nlayers) return;
 	engine_xf_bake_wait(s);
 	const Layer *l = s->doc->layers[idx];
-	if (!l->xf.active || l->kind != LAYER_RASTER) return;
+	if (!l->xf.active || (l->kind != LAYER_RASTER && l->kind != LAYER_GROUP)) return;
 	XfBakeJob *j = xcalloc(1, sizeof *j);
 	j->doc_id = s->doc->id; j->layer_id = l->id; j->xf_rev = l->xf.rev;
-	surface_clone(&j->src_px, &l->pixels);
-	j->has_mask = l->has_mask;
-	if (l->has_mask) surface_clone(&j->src_mask, &l->mask);
 	memcpy(j->h.m, l->xf.m, sizeof j->h.m);
 	j->interp = (InterpMode)l->xf.interp;
-	j->src_bb = rect_is_empty(l->xf.src_bb) ? surface_content_bounds(&l->pixels) : l->xf.src_bb;
+	if (l->kind == LAYER_GROUP) {
+		j->is_group = true;
+		doc_clone_into(&j->snap, s->doc);
+		int cnt = 0;
+		for (int i = 0; i < s->doc->nlayers; i++)
+			if (doc_is_descendant(s->doc, i, l->id) && s->doc->layers[i]->kind == LAYER_RASTER) cnt++;
+		j->child_ids = xmalloc((size_t)imax(1, cnt) * sizeof(uint64_t));
+		j->child_baked = xcalloc((size_t)imax(1, cnt), sizeof(Layer *));
+		for (int i = 0; i < s->doc->nlayers; i++) {
+			if (doc_is_descendant(s->doc, i, l->id) && s->doc->layers[i]->kind == LAYER_RASTER) {
+				j->child_ids[j->nchildren] = s->doc->layers[i]->id;
+				j->child_baked[j->nchildren] = layer_clone_new(s->doc->layers[i]);
+				j->nchildren++;
+			}
+		}
+	} else {
+		surface_clone(&j->src_px, &l->pixels);
+		j->has_mask = l->has_mask;
+		if (l->has_mask) surface_clone(&j->src_mask, &l->mask);
+		j->src_bb = rect_is_empty(l->xf.src_bb) ? surface_content_bounds(&l->pixels) : l->xf.src_bb;
+	}
 	g_xf_bake = j;
 	JobDesc desc = { JOB_PRIO_COMMIT, 1, xf_bake_worker, NULL, j, 0, NULL };
 	JobHandle h = job_submit(&desc);

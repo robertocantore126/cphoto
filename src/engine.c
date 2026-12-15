@@ -2442,6 +2442,7 @@ bool cmd_enabled(Session *s, const char *id) {
 
 bool cmd_run(Session *s, const char *id) {
 	cache_async_wait(&s->cache);
+	if (id && strcmp(id, "edit.undo") != 0 && strcmp(id, "edit.redo") != 0) engine_xf_bake_wait(s);
 	const Command *c = cmd_find(id);
 	if (!c || (c->enabled && !c->enabled(s))) return false;
 	if (s->dragging && s->drag_tool == TOOL_MOVE) return false; /* the moving layer is shown shifted until release */

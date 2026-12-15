@@ -299,15 +299,28 @@ void app_transform_commit(App *a) {
 	const char *lbl = g_tf.mode == TF_SCALE ? "Scale" : g_tf.mode == TF_ROTATE ? "Rotate"
 		: g_tf.mode == TF_SKEW ? "Skew" : g_tf.mode == TF_DISTORT ? "Distort"
 		: g_tf.mode == TF_PERSPECTIVE ? "Perspective" : "Free Transform";
-	if (cphoto_env_opt_in("CPHOTO_LIVE_XF") && a->gpu_canvas_active && g_tf.n == 1 &&
-	    a->s.doc && !a->s.doc->has_selection && a->s.doc->layers[g_tf.idx[0]]->kind == LAYER_RASTER) {
+	if (cphoto_env_opt_in("CPHOTO_LIVE_XF") && a->gpu_canvas_active && a->s.doc && !a->s.doc->has_selection) {
+		int target_li = -1;
+		if (g_tf.n == 1 && a->s.doc->layers[g_tf.idx[0]]->kind == LAYER_RASTER) target_li = g_tf.idx[0];
+		else if (g_tf.n > 1) {
+			int hi = -1;
+			for (int k = 0; k < g_tf.n; k++) if (g_tf.idx[k] > hi) hi = g_tf.idx[k];
+			if (hi >= 0 && a->s.doc->layers[hi]->kind == LAYER_GROUP && a->s.doc->layers[hi]->blend != BLEND_PASS_THROUGH) {
+				bool all_in = true;
+				for (int k = 0; k < g_tf.n && all_in; k++) {
+					int ci = g_tf.idx[k];
+					if (ci != hi && (!doc_is_descendant(a->s.doc, ci, a->s.doc->layers[hi]->id) ||
+					    (a->s.doc->layers[ci]->kind != LAYER_RASTER && a->s.doc->layers[ci]->kind != LAYER_GROUP))) all_in = false;
+				}
+				if (all_in) target_li = hi;
+			}
+		}
 		Homography h, inv;
-		if (homography_rect_to_quad(sr, q, &h) && homography_inverse(&h, &inv)) {
-			int li = g_tf.idx[0];
+		if (target_li >= 0 && homography_rect_to_quad(sr, q, &h) && homography_inverse(&h, &inv)) {
 			g_tf.active = false; g_tf.dragging = false;
 			tf_preview_end(a);
-			Layer *l = doc_layer_mut(a->s.doc, li);
-			Rect sbb = surface_content_bounds(&l->pixels);
+			Layer *l = doc_layer_mut(a->s.doc, target_li);
+			Rect sbb = l->kind == LAYER_GROUP ? rect_make((int)floor(sr[0]), (int)floor(sr[1]), (int)ceil(sr[2]), (int)ceil(sr[3])) : surface_content_bounds(&l->pixels);
 			double minx = 1e18, miny = 1e18, maxx = -1e18, maxy = -1e18;
 			for (int k = 0; k < 4; k++) { minx = fmin(minx, q[k][0]); maxx = fmax(maxx, q[k][0]); miny = fmin(miny, q[k][1]); maxy = fmax(maxy, q[k][1]); }
 			double cx = (q[0][0] + q[2][0]) * 0.5, cy = (q[0][1] + q[2][1]) * 0.5;
@@ -319,7 +332,7 @@ void app_transform_commit(App *a) {
 			l->xf.rev = next_id();
 			session_invalidate(&a->s, rect_isect(rect_union(sbb, l->xf.dst_bb), doc_bounds(a->s.doc)));
 			history_push(&a->s, lbl);
-			engine_xf_bake_start(&a->s, li);
+			engine_xf_bake_start(&a->s, target_li);
 			return;
 		}
 	}

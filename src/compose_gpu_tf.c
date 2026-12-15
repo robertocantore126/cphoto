@@ -67,31 +67,54 @@ void compose_gpu_xf_sync(CompGpu *cg, const Document *d) {
 	const Layer *xl = NULL;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		if (l->visible && l->xf.active && l->kind != LAYER_GROUP) { xl = l; break; }
+		if (l->visible && l->xf.active) { xl = l; break; }
 	}
 	if (!xl) { if (g_tf.xf_owned) compose_gpu_tf_end(); return; }
 	if (g_tf.xf_owned && g_tf.cg == cg && g_tf.xf_id == xl->id && g_tf.xf_rev == xl->xf.rev) return;
 	Rect sr = xl->xf.src_bb;
-	if (rect_is_empty(sr)) sr = surface_content_bounds(&xl->pixels);
+	if (rect_is_empty(sr)) sr = xl->kind == LAYER_GROUP ? doc_bounds(d) : surface_content_bounds(&xl->pixels);
 	if (rect_is_empty(sr)) { if (g_tf.xf_owned) compose_gpu_tf_end(); return; }
 	int sw = imax(1, rect_w(sr)), sh = imax(1, rect_h(sr));
 	double k = fmin(1.0, 2048.0 / imax(sw, sh));
 	int tw = imax(1, (int)lround(sw * k)), th = imax(1, (int)lround(sh * k));
 	uint32_t *atlas = (uint32_t *)pc_alloc((size_t)tw * th * 4u, MEM_SCRATCH);
-	float *row = (float *)pc_alloc((size_t)sw * 4u * sizeof(float), MEM_SCRATCH);
-	for (int y = 0; y < th; y++) {
-		int sy = sr.y0 + iclamp((int)(((y + 0.5) / th) * sh), 0, sh - 1);
-		surface_read_rgba_region(&xl->pixels, rect_make(sr.x0 - xl->ox, sy - xl->oy, sr.x1 - xl->ox, sy - xl->oy + 1), row);
-		uint8_t *o = (uint8_t *)(atlas + (size_t)y * tw);
-		for (int x = 0; x < tw; x++, o += 4) {
-			int sx = iclamp((int)(((x + 0.5) / tw) * sw), 0, sw - 1);
-			const float *p = row + (size_t)sx * 4;
-			for (int c = 0; c < 4; c++) o[c] = (uint8_t)(fclamp(p[c], 0.0f, 1.0f) * 255.0f + 0.5f);
+	if (xl->kind == LAYER_GROUP) {
+		float *fbuf = (float *)pc_alloc((size_t)sw * sh * 4u * sizeof(float), MEM_SCRATCH);
+		compose_group_tile_isolated(d, xl, sr, fbuf);
+		for (int y = 0; y < th; y++) {
+			int sy = iclamp((int)(((y + 0.5) / th) * sh), 0, sh - 1);
+			uint8_t *o = (uint8_t *)(atlas + (size_t)y * tw);
+			for (int x = 0; x < tw; x++, o += 4) {
+				int sx = iclamp((int)(((x + 0.5) / tw) * sw), 0, sw - 1);
+				const float *p = fbuf + ((size_t)sy * sw + sx) * 4u;
+				for (int c = 0; c < 4; c++) o[c] = (uint8_t)(fclamp(p[c], 0.0f, 1.0f) * 255.0f + 0.5f);
+			}
 		}
+		pc_free(fbuf);
+	} else {
+		float *row = (float *)pc_alloc((size_t)sw * 4u * sizeof(float), MEM_SCRATCH);
+		for (int y = 0; y < th; y++) {
+			int sy = sr.y0 + iclamp((int)(((y + 0.5) / th) * sh), 0, sh - 1);
+			surface_read_rgba_region(&xl->pixels, rect_make(sr.x0 - xl->ox, sy - xl->oy, sr.x1 - xl->ox, sy - xl->oy + 1), row);
+			uint8_t *o = (uint8_t *)(atlas + (size_t)y * tw);
+			for (int x = 0; x < tw; x++, o += 4) {
+				int sx = iclamp((int)(((x + 0.5) / tw) * sw), 0, sw - 1);
+				const float *p = row + (size_t)sx * 4;
+				for (int c = 0; c < 4; c++) o[c] = (uint8_t)(fclamp(p[c], 0.0f, 1.0f) * 255.0f + 0.5f);
+			}
+		}
+		pc_free(row);
 	}
-	pc_free(row);
 	GpuTfLayer gl = { xl->id, 0u, tw, th, sr, xl->xf.dst_bb };
 	if (compose_gpu_tf_begin(cg, &gl, 1, atlas, (size_t)tw * th)) {
+		if (xl->kind == LAYER_GROUP) {
+			uint64_t *hids = (uint64_t *)pc_alloc((size_t)d->nlayers * sizeof(uint64_t), MEM_SCRATCH);
+			int nh = 0;
+			for (int i = 0; i < d->nlayers; i++)
+				if (doc_is_descendant(d, i, xl->id)) hids[nh++] = d->layers[i]->id;
+			compose_gpu_tf_set_hidden(hids, nh);
+			pc_free(hids);
+		}
 		float inv_f[9];
 		for (int j = 0; j < 9; j++) inv_f[j] = (float)xl->xf.inv[j];
 		compose_gpu_tf_update(inv_f, xl->xf.front, &xl->xf.dst_bb, 1);
