@@ -283,6 +283,13 @@ static int test_hot_layer_table(void) {
 	}
 	doc_layer_mut(d, gi)->visible = false;
 	if (doc_layer_ancestors_visible(d, ci)) { doc_free(d); return fail("hot table did not invalidate on group hide"); }
+	/* A query between doc_layer_mut and the field write must not freeze the old value. */
+	Layer *gm = doc_layer_mut(d, gi);
+	if (doc_layer_ancestors_visible(d, ci)) { doc_free(d); return fail("hot table: group still hidden before the write"); }
+	gm->visible = true;
+	if (!doc_layer_ancestors_visible(d, ci)) { doc_free(d); return fail("hot table kept a value read between doc_layer_mut and the write"); }
+	doc_hot_settle(d);
+	if (!doc_layer_ancestors_visible(d, ci) || doc_layer_depth(d, ci) != 1) { doc_free(d); return fail("hot table wrong after settle"); }
 	doc_free(d);
 	return 0;
 }
@@ -356,27 +363,38 @@ static int test_gpu_frozen_group(void) {
 	if (!g) return 0;
 	CompGpu *cg = compose_gpu_create(g);
 	if (!cg) { plat_gpu_destroy(g); return 0; }
-	Document *d = doc_new(256, 256, MODE_RGB, SAMPLE_U8, NULL, "gpufroz");
+	/* Three tiles with different group content: each tile of the group needs its own GPU slot
+	 * (keyed on the group alone, every tile showed the last one uploaded). */
+	enum { FW = 768, FH = 256 };
+	Document *d = doc_new(FW, FH, MODE_RGB, SAMPLE_U8, NULL, "gpufroz");
 	Layer grp; layer_init(&grp, d, "IsoG"); grp.kind = LAYER_GROUP; grp.blend = BLEND_NORMAL; grp.opacity = 0.7f;
 	int gi = doc_insert_layer(d, 1, &grp); uint64_t gid = d->layers[gi]->id;
 	Layer c1; layer_init(&c1, d, "C1"); c1.parent_id = gid;
 	float red[4] = { 1, 0.2f, 0.1f, 0.8f }, grn[4] = { 0.1f, 0.9f, 0.2f, 0.6f };
 	for (int y = 32; y < 160; y++) for (int x = 32; x < 160; x++) surface_write_pixel(&c1.pixels, x, y, red);
+	for (int y = 0; y < 256; y++) for (int x = 256; x < 512; x++) surface_write_pixel(&c1.pixels, x, y, grn);
 	doc_insert_layer(d, 2, &c1);
 	Layer c2; layer_init(&c2, d, "C2"); c2.parent_id = gid;
-	for (int y = 96; y < 224; y++) for (int x = 96; x < 224; x++) surface_write_pixel(&c2.pixels, x, y, grn);
+	for (int y = 96; y < 224; y++) for (int x = 96; x < 700; x++) surface_write_pixel(&c2.pixels, x, y, grn);
 	doc_insert_layer(d, 3, &c2);
-	CompCache cc = { 0 }; cache_init(&cc, 256, 256);
-	/* Populate TreeCache via CPU compose of tile 0 */
+	CompCache cc = { 0 }; cache_init(&cc, FW, FH);
+	/* Populate TreeCache via CPU compose */
 	cache_update(&cc, d);
-	uint32_t tile0 = 0;
-	bool ok = compose_gpu_sync_view(cg, &cc, d, &tile0, 1, 1);
-	uint8_t *gpu_px = xmalloc(256 * 256 * 4);
-	float *cpu_f = xmalloc(256 * 256 * 4 * sizeof(float));
-	ok = ok && compose_gpu_read_rect(cg, d, rect_make(0, 0, 256, 256), gpu_px, 256);
-	compose_region(d, rect_make(0, 0, 256, 256), cpu_f);
+	uint64_t st = 0; uint8_t *unp = xmalloc(256 * 256 * 4); bool all_in = true;
+	for (int tx = 0; tx < 3; tx++) all_in = all_in && gpu_frozen_group_unpack(&cc.tree, gid, tx, 0, &st, unp);
+	xfree(unp);
+	if (!all_in) {
+		cache_free(&cc); doc_free(d); compose_gpu_destroy(cg); plat_gpu_destroy(g);
+		return fail("frozen group tile not in the TreeCache: the GPU path was not exercised");
+	}
+	uint32_t tiles[3] = { 0, 1, 2 };
+	bool ok = compose_gpu_sync_view(cg, &cc, d, tiles, 3, 1);
+	uint8_t *gpu_px = xmalloc(FW * FH * 4);
+	float *cpu_f = xmalloc(FW * FH * 4 * sizeof(float));
+	ok = ok && compose_gpu_read_rect(cg, d, rect_make(0, 0, FW, FH), gpu_px, FW);
+	compose_region(d, rect_make(0, 0, FW, FH), cpu_f);
 	int max_diff = 0;
-	for (int i = 0; i < 256 * 256 * 4 && ok; i++) {
+	for (int i = 0; i < FW * FH * 4 && ok; i++) {
 		int cv = (int)(fclamp(cpu_f[i], 0.0f, 1.0f) * 255.0f + 0.5f);
 		int df = abs((int)gpu_px[i] - cv);
 		if (df > max_diff) max_diff = df;

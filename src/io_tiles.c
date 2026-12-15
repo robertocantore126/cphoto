@@ -1,19 +1,8 @@
 /* .pcc 06 tile records (see io_tiles.h). */
 #define PC_MEM_TAG MEM_IO
 #include "io_tiles.h"
-#include "job.h"
 #include "lz4.h"
 #include "trace/trace.h"
-
-enum { PCC_SHUF_LEN = TILE_SIZE * TILE_SIZE * 4 };
-static void pcc_shuffle_rgba8(const uint8_t *src, uint8_t *dst) {
-	uint8_t *r = dst, *g = dst + 65536, *b = dst + 131072, *a = dst + 196608;
-	for (size_t i = 0; i < 65536; i++) { const uint8_t *p = src + i * 4; r[i] = p[0]; g[i] = p[1]; b[i] = p[2]; a[i] = p[3]; }
-}
-static void pcc_unshuffle_rgba8(const uint8_t *src, uint8_t *dst) {
-	const uint8_t *r = src, *g = src + 65536, *b = src + 131072, *a = src + 196608;
-	for (size_t i = 0; i < 65536; i++) { uint8_t *p = dst + i * 4; p[0] = r[i]; p[1] = g[i]; p[2] = b[i]; p[3] = a[i]; }
-}
 
 static bool wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n; }
 static bool rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
@@ -44,17 +33,9 @@ static void encode_item(void *ctx, int i) {
 		c->n[i] = (uint32_t)c->bpp;
 		memcpy(out, d, c->bpp);
 	} else {
-		const uint8_t *src = d; uint8_t kind = 2;
-		size_t mark = job_arena_mark(); uint8_t *sb = NULL; bool sb_heap = false;
-		if (c->len == PCC_SHUF_LEN && c->bpp == 4 && !cphoto_env_on("CPHOTO_NO_PCC_SHUFFLE")) {
-			sb = (uint8_t *)job_arena_alloc(PCC_SHUF_LEN);
-			if (!sb) { sb = xmalloc(PCC_SHUF_LEN); sb_heap = true; }
-			pcc_shuffle_rgba8(d, sb); src = sb; kind = 3;
-		}
-		size_t n = lz4_compress(src, c->len, out);
-		if (sb_heap) xfree(sb); else job_arena_reset(mark);
+		size_t n = lz4_compress(d, c->len, out);
 		if (n < c->len) {
-			c->kind[i] = kind;
+			c->kind[i] = 2;
 			c->n[i] = (uint32_t)n;
 		} else { /* incompressible: store it as it is */
 			c->kind[i] = 0;
@@ -226,12 +207,6 @@ static void decode_item(void *ctx, int i) {
 	uint8_t *d = tile_pin_mut(c->tiles[i]);
 	if (c->kind[i] == 0) {
 		memcpy(d, in, c->len);
-	} else if (c->kind[i] == 3 && c->len == PCC_SHUF_LEN) {
-		size_t mark = job_arena_mark(); uint8_t *sb = (uint8_t *)job_arena_alloc(PCC_SHUF_LEN); bool sb_heap = false;
-		if (!sb) { sb = xmalloc(PCC_SHUF_LEN); sb_heap = true; }
-		c->ok[i] = lz4_decompress(in, c->n[i], sb, c->len) == c->len;
-		if (c->ok[i]) pcc_unshuffle_rgba8(sb, d);
-		if (sb_heap) xfree(sb); else job_arena_reset(mark);
 	} else {
 		c->ok[i] = lz4_decompress(in, c->n[i], d, c->len) == c->len;
 	}
@@ -243,7 +218,7 @@ static bool read_record(FILE *f, TileCodec *c, int i) {
 	if (!rd(f, c->xy[i], 8) || !rd(f, &c->kind[i], 1) || !rd(f, &c->n[i], 4) || !rd(f, &c->crc[i], 4)) return false;
 	uint32_t n = c->n[i];
 	bool fits = (c->kind[i] == 0 && n == c->len) || (c->kind[i] == 1 && n == (uint32_t)c->bpp) ||
-		((c->kind[i] == 2 || (c->kind[i] == 3 && c->len == PCC_SHUF_LEN)) && n > 0 && n <= c->slot);
+		(c->kind[i] == 2 && n > 0 && n <= c->slot);
 	return fits && rd(f, c->buf + (size_t)i * c->slot, n);
 }
 

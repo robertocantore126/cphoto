@@ -397,7 +397,8 @@ typedef struct {
 typedef struct DocHotTable {
 	HotLayer *rows;
 	int *id_ht;
-	uint8_t *dirty;   /* per-row property dirty flags since the last rebuild */
+	uint8_t *dirty;   /* rows handed out by doc_layer_mut since the last settle (dedupe for dlist) */
+	int *dlist, nd;   /* those rows: re-read on every query until doc_hot_settle */
 	uint32_t id_mask;
 	int nlayers, cap, nselected_flag;
 	bool has_groups;
@@ -526,6 +527,8 @@ bool doc_has_groups(const Document *d);
 bool layer_blend_if_is_default(const Layer *l);
 const DocHotTable *doc_hot_ensure(const Document *d); /* X1: O(1) cache-line layer table */
 void doc_hot_free(Document *d);
+void doc_hot_mark(Document *d, int index);  /* doc_layer_mut: the row's fields are about to change */
+void doc_hot_settle(const Document *d);     /* no doc_layer_mut write pending: forget marked rows */
 void doc_struct_changed(Document *d); /* direct layer-array moves/replacements: bump both revisions */
 
 #endif

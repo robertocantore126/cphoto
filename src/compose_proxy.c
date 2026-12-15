@@ -544,6 +544,7 @@ static int gpu_layer_cpu_reason(const GpuTreeState *ts, const Document *d, int i
 }
 
 void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
+	doc_hot_settle(d); /* it queries every layer: make those queries O(1) */
 	int n = d->nlayers;
 	uint64_t fp = 0x5452454500000001ULL ^ d->id ^ ((uint64_t)n << 32);
 	for (int i = 0; i < n; i++) {

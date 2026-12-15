@@ -54,6 +54,7 @@ void doc_hot_free(Document *d) {
 	xfree(d->hot->rows);
 	xfree(d->hot->id_ht);
 	xfree(d->hot->dirty);
+	xfree(d->hot->dlist);
 	xfree(d->hot);
 	d->hot = NULL;
 }
@@ -109,9 +110,10 @@ static void hot_ensure_cap(DocHotTable *h, int n) {
 	if (n > h->cap) {
 		int nc = h->cap < 64 ? 64 : h->cap * 2;
 		while (nc < n) nc *= 2;
-		xfree(h->rows); xfree(h->dirty);
+		xfree(h->rows); xfree(h->dirty); xfree(h->dlist);
 		h->rows = xmalloc((size_t)nc * sizeof(HotLayer));
 		h->dirty = xcalloc((size_t)nc, 1);
+		h->dlist = xmalloc((size_t)nc * sizeof(int));
 		h->cap = nc;
 	}
 	uint32_t hcap = 16u;
@@ -128,6 +130,7 @@ static void hot_rebuild(DocHotTable *h, const Document *d) {
 	hot_ensure_cap(h, n);
 	memset(h->id_ht, 0xFF, (size_t)(h->id_mask + 1u) * sizeof(int));
 	memset(h->dirty, 0, (size_t)h->cap);
+	h->nd = 0;
 	bool has_groups = false;
 	int nsel = 0;
 	for (int i = 0; i < n; i++) {
@@ -154,13 +157,16 @@ static void hot_rebuild(DocHotTable *h, const Document *d) {
 	h->topo_rev = d->topo_rev;
 }
 
-/* Applies pending property edits in O(dirty rows); returns false when topology changed. */
-static bool hot_patch(DocHotTable *h, const Document *d) {
+/* Re-reads every row handed out by doc_layer_mut since the last settle, in O(those rows); returns
+ * false when topology changed. The rows stay listed until doc_hot_settle: the caller of
+ * doc_layer_mut writes the fields AFTER it returns, so a query in between would otherwise freeze
+ * the old values (the struct_rev check alone cannot see a plain field write). */
+static bool hot_patch(DocHotTable *h, const Document *d, bool settle) {
 	if (!h->rows || !h->dirty || h->topo_rev != d->topo_rev || h->nlayers != d->nlayers) return false;
-	int n = d->nlayers;
 	bool vis_changed = false;
-	for (int i = 0; i < n; i++) {
-		if (!h->dirty[i]) continue;
+	for (int k = 0; k < h->nd; k++) {
+		int i = h->dlist[k];
+		if (i < 0 || i >= d->nlayers) return false;
 		const Layer *l = d->layers[i];
 		HotLayer *r = &h->rows[i];
 		int pidx = l->parent_id ? hot_find_id(h, l->parent_id) : -1;
@@ -174,9 +180,21 @@ static bool hot_patch(DocHotTable *h, const Document *d) {
 		h->nselected_flag += ((r->flags & HOT_SELECTED) != 0) - oldsel;
 	}
 	if (vis_changed) hot_recompute_visibility(h);
-	memset(h->dirty, 0, (size_t)h->cap);
+	if (settle) {
+		for (int k = 0; k < h->nd; k++) h->dirty[h->dlist[k]] = 0;
+		h->nd = 0;
+	}
 	h->rev = d->struct_rev;
 	return true;
+}
+
+/* Called by doc_layer_mut: remember the row until the next settle. */
+void doc_hot_mark(Document *d, int index) {
+	if (!d || !d->hot) return;
+	while (plat_cas(&d->hot_lock, 1, 0) != 0) {}
+	DocHotTable *h = d->hot;
+	if (h->dirty && index >= 0 && index < h->cap && !h->dirty[index]) { h->dirty[index] = 1; h->dlist[h->nd++] = index; }
+	plat_xchg(&d->hot_lock, 0);
 }
 
 const DocHotTable *doc_hot_ensure(const Document *d) {
@@ -185,14 +203,25 @@ const DocHotTable *doc_hot_ensure(const Document *d) {
 	while (plat_cas(&md->hot_lock, 1, 0) != 0) {}
 	DocHotTable *h = md->hot;
 	int n = d->nlayers;
-	if (h && h->rev == d->struct_rev && h->nlayers == n) {
+	if (h && h->rev == d->struct_rev && h->nlayers == n && h->nd == 0) {
 		plat_xchg(&md->hot_lock, 0);
 		return h;
 	}
 	if (!h) { h = xcalloc(1, sizeof *h); md->hot = h; }
-	if (!hot_patch(h, d)) hot_rebuild(h, d);
+	if (!hot_patch(h, d, false)) hot_rebuild(h, d);
 	plat_xchg(&md->hot_lock, 0);
 	return h;
+}
+
+/* A point where no doc_layer_mut write can be pending (a history push, the start of a compose):
+ * read the listed rows one last time and forget them, so later queries are O(1) again. */
+void doc_hot_settle(const Document *d) {
+	if (!d || !d->hot || d->hot->nd == 0) return;
+	Document *md = (Document *)d;
+	while (plat_cas(&md->hot_lock, 1, 0) != 0) {}
+	DocHotTable *h = md->hot;
+	if (h && h->nd > 0 && !hot_patch(h, d, true)) hot_rebuild(h, d);
+	plat_xchg(&md->hot_lock, 0);
 }
 
 int doc_layer_depth(const Document *d, int idx) {

@@ -485,7 +485,7 @@ Layer *doc_layer_mut(Document *d, int index) {
 	}
 	l->gen = next_id();
 	d->struct_rev = l->gen;
-	if (d->hot && d->hot->dirty && index < d->hot->cap) d->hot->dirty[index] = 1;
+	doc_hot_mark(d, index);
 	return l;
 }
 

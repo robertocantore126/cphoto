@@ -244,6 +244,7 @@ bool session_save_path(Session *s, const wchar_t *path) {
 
 static void history_push_impl(Session *s, const char *label) {
 	if (!s->doc) return;
+	doc_hot_settle(s->doc); /* the command's layer writes are done */
 	s->fade_eligible = s->fade_arm; /* only the step right after the recording can be faded */
 	s->fade_arm = false;
 	for (int i = s->hist_pos + 1; i < s->nhist; i++) doc_free_fields_later(&s->hist[i].doc);
