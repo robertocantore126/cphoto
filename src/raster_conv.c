@@ -111,6 +111,12 @@ void surface_linear_unpin_ro(SurfaceLinearPin *pin) {
 	}
 }
 
+static bool tile_is_all_zero(const uint8_t *p, size_t n) {
+	const uint64_t *q = (const uint64_t *)p;
+	for (size_t i = 0, m = n / 8; i < m; i++) if (q[i]) return false;
+	return true;
+}
+
 Tile *raster_pack_rgba8_tile(const float *in, Rect tr) {
 	int tw = rect_w(tr), th = rect_h(tr);
 	Tile *t = tile_new((size_t)TILE_SIZE * TILE_SIZE * 4);
@@ -121,7 +127,9 @@ Tile *raster_pack_rgba8_tile(const float *in, Rect tr) {
 		size_t off = ((size_t)(ly + y) * TILE_SIZE + (size_t)lx) * 4;
 		raster_pack_rgba8_simd(dst + off, in + (size_t)y * (size_t)tw * 4, tw);
 	}
+	bool empty = tile_is_all_zero(dst, (size_t)TILE_SIZE * TILE_SIZE * 4);
 	tile_unpin_mut(t);
+	if (empty) { tile_release(t); return NULL; }
 	return t;
 }
 
@@ -139,6 +147,14 @@ Tile *raster_pack_ga8_tile(const float *in, Rect tr) {
 			d[x] = (uint8_t)(v * 255.0f + 0.5f);
 		}
 	}
+	bool empty = tile_is_all_zero(dst, (size_t)TILE_SIZE * TILE_SIZE * 2);
 	tile_unpin_mut(t);
+	if (empty) { tile_release(t); return NULL; }
 	return t;
+}
+
+void surface_mark_cold(const Surface *s) {
+	if (!s || !s->slots) return;
+	for (int i = 0; i < s->cap; i++)
+		if (s->slots[i].t) tile_mark_cold(s->slots[i].t);
 }

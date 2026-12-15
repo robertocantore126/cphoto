@@ -529,9 +529,11 @@ static void tf_bg_layer_worker(void *ctx, int i) {
 	t->touched = engine_transform_warp_layer(&w->doc, t->l, &w->h, w->interp, w->has_sel, &t->text);
 	trace_caller_pop(tc);
 	ops_set_interrupt(INTERRUPT_NONE);
-	/* the next transform box asks for these on the UI thread: have them ready */
+	/* the next transform box asks for these on the UI thread: have them ready, then mark
+	 * these off-screen tiles cold so spill packs them instead of evicting live viewport tiles */
 	surface_content_bounds(&t->l->pixels);
-	if (t->l->has_mask) surface_content_bounds(&t->l->mask);
+	surface_mark_cold(&t->l->pixels);
+	if (t->l->has_mask) { surface_content_bounds(&t->l->mask); surface_mark_cold(&t->l->mask); }
 	plat_inc(&w->step);
 }
 

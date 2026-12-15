@@ -162,6 +162,19 @@ bool app_transform_dragging(const App *a) {
 
 /* What the transform acts on: the active layer, or with several selected (or a group) every layer
  * holding pixels among them, framed together (PhotoCraft transform_controls_layers). */
+typedef struct { const Document *d; Rect *cbs; } TfSetBoundsJob;
+static void tf_set_bounds_worker(void *ctx, int k) {
+	TfSetBoundsJob *j = (TfSetBoundsJob *)ctx;
+	const Document *d = j->d;
+	const Layer *m = d->layers[k];
+	if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) { j->cbs[k] = rect_make(0, 0, 0, 0); return; }
+	Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
+	          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
+	          : surface_content_bounds(&m->pixels);
+	if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+	j->cbs[k] = cb;
+}
+
 static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
 	Document *d = a->s.doc;
 	const Layer *l = doc_active(d);
@@ -174,6 +187,19 @@ static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
 	}
 	int n = 0;
 	*frame = rect_make(0, 0, 0, 0);
+	if (d->nlayers >= 64) {
+		Rect *cbs = xmalloc(sizeof(Rect) * (size_t)d->nlayers);
+		TfSetBoundsJob job = { d, cbs };
+		par_for(d->nlayers, tf_set_bounds_worker, &job);
+		for (int k = 0; k < d->nlayers; k++) {
+			if (rect_is_empty(cbs[k])) continue;
+			const Layer *m = d->layers[k];
+			idx[n++] = k;
+			*frame = rect_union(*frame, rect_make(cbs[k].x0 + m->ox, cbs[k].y0 + m->oy, cbs[k].x1 + m->ox, cbs[k].y1 + m->oy));
+		}
+		xfree(cbs);
+		return n;
+	}
 	for (int k = 0; k < d->nlayers; k++) {
 		const Layer *m = d->layers[k];
 		if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;

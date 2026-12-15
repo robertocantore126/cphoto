@@ -777,7 +777,7 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 done:
 	if (has_red) surface_free(&reduced);
 	if (has_conv) surface_free(&converted);
-	surface_prune(dst);
+	if (!(fmt.sample == SAMPLE_U8 && fmt.alpha && (fmt.mode == MODE_RGB || fmt.mode == MODE_GRAYSCALE) && dst->def[0] == 0.0f && dst->def[pf_channels(fmt) - 1] == 0.0f)) surface_prune(dst);
 	if (!rect_is_empty(warp_cb) && !interrupt_cancelled(t_ops_intr)) surface_bounds_set(dst, warp_cb);
 	PC_ZONE_END();
 }
