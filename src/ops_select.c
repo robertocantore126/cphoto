@@ -51,13 +51,25 @@ static bool wand_eval_px(const uint8_t *src, int rw, int lx, int ly, const uint8
 	return dist <= tol;
 }
 
+typedef struct { uint16_t y, x0, x1; } WandSpan;
+
+static int wand_expand_span(const uint8_t *src, int rw, int sx, int y, const uint8_t target[4],
+                            float tol, bool aa, uint8_t *vp, uint8_t *mp, Rect tr, Rect *touched,
+                            WandSpan *lq, int ltail, int *out_x1) {
+	int x0 = sx, x1 = sx;
+	while (x0 > 0 && wand_eval_px(src, rw, x0 - 1, y, target, tol, aa, vp, mp, tr, touched)) x0--;
+	while (x1 + 1 < rw && wand_eval_px(src, rw, x1 + 1, y, target, tol, aa, vp, mp, tr, touched)) x1++;
+	lq[ltail++] = (WandSpan){ (uint16_t)y, (uint16_t)x0, (uint16_t)x1 };
+	if (out_x1) *out_x1 = x1;
+	return ltail;
+}
+
 static Rect tiled_flood_fill(const Document *d, const Layer *l, bool all_layers, const uint8_t target[4],
 	float tol, bool aa, Surface *out_mask, TileSeeds *seeds, int tw, int th, int *tq, int *tq_tail) {
 	int w = d->w, h = d->h, tq_head = 0, nt = tw * th;
-	Surface vis; float zero[1] = { 0.0f };
-	surface_init(&vis, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), zero);
+	Surface vis; float zero[1] = { 0.0f }; surface_init(&vis, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), zero);
 	uint8_t *src = xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4);
-	int *lq = xmalloc((size_t)TILE_SIZE * TILE_SIZE * sizeof(int));
+	WandSpan *lq = xmalloc((size_t)TILE_SIZE * TILE_SIZE * sizeof(WandSpan));
 	Rect touched = rect_make(0, 0, 0, 0);
 	while (tq_head < *tq_tail) {
 		int ti = tq[tq_head++ % nt], tx = ti % tw, ty = ti / tw;
@@ -70,31 +82,19 @@ static Rect tiled_flood_fill(const Document *d, const Layer *l, bool all_layers,
 		uint8_t *vp = tile_pin_mut(vt), *mp = tile_pin_mut(mt);
 		int lhead = 0, ltail = 0;
 		for (int s = 0; s < ts->n; s++) {
-			int code = ts->pts[s];
-			if (wand_eval_px(src, rw, code & 255, code >> 8, target, tol, aa, vp, mp, tr, &touched))
-				lq[ltail++] = code;
+			int code = ts->pts[s], sx = code & 255, sy = code >> 8;
+			if (wand_eval_px(src, rw, sx, sy, target, tol, aa, vp, mp, tr, &touched))
+				ltail = wand_expand_span(src, rw, sx, sy, target, tol, aa, vp, mp, tr, &touched, lq, ltail, NULL);
 		}
 		ts->n = 0;
 		while (lhead < ltail) {
-			int code = lq[lhead++], sx = code & 255, y = code >> 8;
-			int x0 = sx, x1 = sx;
-			while (x0 > 0 && wand_eval_px(src, rw, x0 - 1, y, target, tol, aa, vp, mp, tr, &touched)) x0--;
-			while (x1 + 1 < rw && wand_eval_px(src, rw, x1 + 1, y, target, tol, aa, vp, mp, tr, &touched)) x1++;
+			WandSpan sp = lq[lhead++]; int y = sp.y, x0 = sp.x0, x1 = sp.x1;
 			if (x0 == 0) wand_push_neighbor_tile(seeds, tq, tq_tail, tw, nt, tr.x0 - 1, tr.y0 + y, w, h);
 			if (x1 == rw - 1) wand_push_neighbor_tile(seeds, tq, tq_tail, tw, nt, tr.x0 + rw, tr.y0 + y, w, h);
 			for (int dy = -1; dy <= 1; dy += 2) {
 				int ny = y + dy;
-				if (ny < 0 || ny >= rh) {
-					for (int x = x0; x <= x1; x++)
-						wand_push_neighbor_tile(seeds, tq, tq_tail, tw, nt, tr.x0 + x, tr.y0 + ny, w, h);
-					continue;
-				}
-				bool in_run = false;
-				for (int x = x0; x <= x1; x++) {
-					bool match = wand_eval_px(src, rw, x, ny, target, tol, aa, vp, mp, tr, &touched);
-					if (match && !in_run) { lq[ltail++] = (ny << 8) | x; in_run = true; }
-					else if (!match) in_run = false;
-				}
+				if (ny < 0 || ny >= rh) { for (int x = x0; x <= x1; x++) wand_push_neighbor_tile(seeds, tq, tq_tail, tw, nt, tr.x0 + x, tr.y0 + ny, w, h); continue; }
+				for (int x = x0; x <= x1; x++) if (wand_eval_px(src, rw, x, ny, target, tol, aa, vp, mp, tr, &touched)) { int nx1 = x; ltail = wand_expand_span(src, rw, x, ny, target, tol, aa, vp, mp, tr, &touched, lq, ltail, &nx1); x = nx1; }
 			}
 		}
 		tile_unpin_mut(mt); tile_unpin_mut(vt);

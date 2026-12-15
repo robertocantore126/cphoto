@@ -32,8 +32,8 @@ int main(void) {
 	Session s1, s2;
 	session_init(&s1, sv); session_init(&s2, sv);
 	float bg[4] = { 0, 0, 0, 0 };
-	session_set_document(&s1, doc_new(W, H, MODE_RGB, SAMPLE_U8, bg, "Chunk"));
-	session_set_document(&s2, doc_new(W, H, MODE_RGB, SAMPLE_U8, bg, "Mono"));
+	session_set_document(&s1, doc_new(W, H, MODE_RGB, SAMPLE_U8, bg, "Chunk"), "New");
+	session_set_document(&s2, doc_new(W, H, MODE_RGB, SAMPLE_U8, bg, "Mono"), "New");
 	fill_pattern(&doc_active_mut(s1.doc)->pixels, W, H);
 	fill_pattern(&doc_active_mut(s2.doc)->pixels, W, H);
 
