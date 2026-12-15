@@ -222,7 +222,8 @@ static int64_t tier_held(void) {
 	int64_t cap = ram_tier_cap(), p = g_packed;
 	return p < 0 ? 0 : (p < cap ? p : cap);
 }
-static int64_t budgeted_resident(void) { return g_resident; } /* raw bytes only: the packed tier is counted in g_packed */
+static int64_t budgeted_resident(void) { return g_resident; } /* with the tier on, raw bytes only; off, packed bytes are in g_resident as before */
+static void packed_add(int64_t n) { plat_add64(&g_packed, n); if (!cphoto_env_opt_in("CPHOTO_RAM_TIER")) { if (n > 0) resident_add(n); else plat_add64(&g_resident, n); } }
 static int64_t raw_budget(int64_t b) {
 	if (!cphoto_env_opt_in("CPHOTO_RAM_TIER")) return b;
 	int64_t rb = b - tier_held(); /* lower the raw budget by what the tier holds */
@@ -273,7 +274,7 @@ Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len) {
 	t->refs = 1;
 	PC_COUNT(C_TILE_CREATED, 1);
 	plat_add64(&g_live, 1);
-	plat_add64(&g_packed, (int64_t)lz4_len);
+	packed_add((int64_t)lz4_len);
 	maybe_evict();
 	return t;
 }
@@ -288,7 +289,7 @@ void tile_release(Tile *t) {
 	}
 	if (t->packed) {
 		pc_free(t->packed);
-		plat_add64(&g_packed, -(int64_t)t->packed_len); /* packed tier is outside g_resident */
+		packed_add(-(int64_t)t->packed_len);
 	}
 	if (t->ext_alloc) extent_free(t->ext_off, t->ext_alloc);
 	if (t->failed) plat_add64(&g_failed, -1);
@@ -356,7 +357,7 @@ static bool unpack(Tile *t) {
 	t->data = d;
 	pc_free(t->packed);
 	resident_add((int64_t)t->len);
-	plat_add64(&g_packed, -(int64_t)t->packed_len);
+	packed_add(-(int64_t)t->packed_len);
 	t->packed = NULL;
 	t->packed_len = 0;
 	if (!t->ext_alloc) t->packed_fmt = 0;
@@ -473,7 +474,7 @@ uint8_t *tile_pin_mut_discard(Tile *t) {
 	t->packed_fmt = 0; t->is_uniform = 0; t->uniform_px = 0;
 	if (t->packed) {
 		pc_free(t->packed);
-		plat_add64(&g_packed, -(int64_t)t->packed_len);
+		packed_add(-(int64_t)t->packed_len);
 		t->packed = NULL; t->packed_len = 0;
 	}
 	if (!t->data) {
@@ -547,7 +548,7 @@ static int64_t evict(Tile *t) {
 			memcpy(t->packed, buf, n);
 			t->packed_len = (uint32_t)n;
 			drop_data(t);
-			plat_add64(&g_packed, (int64_t)n);
+			packed_add((int64_t)n);
 			plat_add64(&g_packs, 1);
 			freed = (int64_t)t->len - (int64_t)n;
 			}
@@ -561,7 +562,7 @@ static int64_t evict(Tile *t) {
 		if (!write_extent(t, t->packed, t->packed_len, msg, sizeof msg)) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
 		pc_free(t->packed);
 		freed = t->packed_len;
-		plat_add64(&g_packed, -(int64_t)t->packed_len);
+		packed_add(-(int64_t)t->packed_len);
 		plat_add64(&g_evictions, 1);
 		PC_COUNT(C_SPILL_EVICT, 1);
 		t->packed = NULL;

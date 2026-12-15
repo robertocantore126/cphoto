@@ -133,7 +133,9 @@ void render_thread_upload_ready(CompGpu *cg, const Document *d, int from, int st
 			const GpuCpuJob *job = &b->jobs[j];
 			bool valid = job->is_full ? (b->struct_rev == d->struct_rev && b->step == step)
 				: (b->from == from && b->step == step && b->part_fp == part_fp);
-			if (!valid) { left = true; continue; }
+			/* a result for another fingerprint, step or edit is dropped: kept, it would mark its
+			 * tile dirty on every frame (render_thread_requeue_ready) and never be used */
+			if (!valid) { b->consumed[j] = 1; continue; }
 			const uint8_t *tile = b->rgba + (size_t)j * TILE_SIZE * TILE_SIZE * 4u;
 			compose_gpu_upload_render_tile(cg, job, b->step, b->part_fp, tile);
 			b->consumed[j] = 1;

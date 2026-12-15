@@ -187,6 +187,22 @@ Reproduction, for your reference (the review measured with these; build a probe 
   document. If it comes back, it must store mips with the surface (`SurfacePyr`, invalidated by
   `surface_pyr_inval_tile` on write), not in a global cache. No work this round.
 
+### Review of round 2 (Claude, 2026-12-15)
+
+Measured on the 7,900-layer file against main: defaults equal main pixel for pixel, CPU tile path
+within noise of main. `CPHOTO_GRAPH=1`: 3 runs of 40 syncs, all equal to main (race fixed).
+`CPHOTO_GPU_LAYER_MIPS=1`: first step-4 composite 2.15 s (main 2.25 s, round 1 11.5 s); its output
+is box-filtered, so it differs from point sampling (mean 1.4/255). Gates: 17 green with defaults;
+with every opt-in on, all green except `test_engine_plan` (expected with the graph). Two fixes:
+- R4 had taken packed in-RAM tiles out of `g_resident` for everyone, so with the tier **off** the
+  budget no longer counted them (default regression in memory bounds). Now they count again when
+  the tier is off; only the tier carves them out.
+- R3 kept results whose fingerprint went stale in the ready list; `render_thread_requeue_ready`
+  then re-dirtied their tiles every frame, forever. Stale results are now dropped.
+
+Not yet measured: any of this in the running app (a new trace), S2 with real undo, S4 under
+memory pressure.
+
 ## What the trace shows
 
 43 frames took over 33 ms, 21.4 s in total. Every one of them is one of two causes:
