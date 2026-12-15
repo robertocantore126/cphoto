@@ -740,7 +740,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	PC_ZONE_BEGIN_ID(z_tgt, "gpu.ensure_target", CAT_UI); bool tgt_ok = cg->route != GPU_ROUTE_CPU && plat_gpu_res_ensure_target(cg->res, d->w, d->h); PC_ZONE_END_ID(z_tgt);
 	if (!tgt_ok) { cg->in_sync = false; PC_ZONE_END(); return false; }
 	if (!same_frame) { PC_ZONE_BEGIN_ID(zt, "gpu.tree", CAT_UI); compose_gpu_build_tree(&cg->tree, d); PC_ZONE_END_ID(zt); }
-	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th; gpu_graph_sync(cg->graph, d, &cg->tree);
+	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th; gpu_graph_sync(cg->graph, d, &cg->tree, same_frame);
 	int from = cg->route == GPU_ROUTE_PARTIAL ? cg->prefix_end : 0;
 	if (!same_frame || route_moved) { PC_ZONE_BEGIN_ID(zp, "gpu.plan_cp", CAT_UI); plan_checkpoints(cg, d, from, nt); PC_ZONE_END_ID(zp); if (c) { cg->batch_dirty_gen = c->gpu_dirty_gen; cg->batch_nlayers = d->nlayers; } }
 	int mask_from = 0;

@@ -8,6 +8,12 @@
 #include "spill.h"
 #include "trace/trace.h"
 #include <string.h>
+#if defined(_MSC_VER) && defined(_M_X64)
+#include <intrin.h>
+static inline int mip_ctz64(uint64_t x) { unsigned long i = 0; _BitScanForward64(&i, x); return (int)i; }
+#else
+static inline int mip_ctz64(uint64_t x) { int i = 0; while ((x & 1ULL) == 0ULL) { x >>= 1; i++; } return i; }
+#endif
 
 enum { MIP_HASH_CAP = 32768u };
 
@@ -171,8 +177,9 @@ void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_
 	uint8_t lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
 	int dim = TILE_SIZE >> lvl, nb = dim * dim * 4;
 	int max_tasks = (d->nlayers - from) * imin(ndirty, 16); if (max_tasks <= 0) return;
-	MipTask *tasks = (MipTask *)pc_alloc((size_t)max_tasks * sizeof(MipTask), MEM_SCRATCH);
-	int nt = 0;
+	MipTask stack_tasks[256];
+	MipTask *tasks = stack_tasks;
+	int cap_tasks = 256, nt = 0;
 	for (int i = from; i < d->nlayers && nt < max_tasks; i++) {
 		uint64_t lm = layer_mask ? layer_mask[i] : ~0ULL;
 		if (lm == 0ULL) continue;
@@ -182,9 +189,11 @@ void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_
 		if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha || l->opacity <= 0.0f) continue;
 		if ((l->ox & 255) != 0 || (l->oy & 255) != 0) continue; /* shifted fallback */
 		layer_ensure_loaded(l);
-		for (int k = 0; k < ndirty && nt < max_tasks; k++) {
-			if (ndirty <= 64 && (lm & (1ULL << k)) == 0ULL) continue;
+		uint64_t bits = ndirty <= 64 ? (lm & (ndirty == 64 ? ~0ULL : ((1ULL << ndirty) - 1ULL))) : 0ULL;
+		for (int k = 0; (ndirty <= 64 ? (bits != 0ULL) : (k < ndirty)) && nt < max_tasks; ) {
+			if (ndirty <= 64) { k = mip_ctz64(bits); bits &= bits - 1ULL; }
 			uint32_t tidx = dirty_tiles[k];
+			if (ndirty > 64) k++;
 			if ((int)(tidx / (uint32_t)tw) >= th) continue;
 			int tx = (int)(tidx % (uint32_t)tw) - (l->ox >> 8), ty = (int)(tidx / (uint32_t)tw) - (l->oy >> 8);
 			Tile *t = surface_tile_get(s, tx, ty);
@@ -213,6 +222,13 @@ void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_
 			}
 			if (hit && hit->seq == t->seq) { hit->last_gen = cur_gen; continue; }
 			TileMeta tm; tile_meta_get(s, t, &tm); if (tm.uniform) continue;
+			if (nt >= cap_tasks) {
+				int ncap = cap_tasks * 2; if (ncap > max_tasks) ncap = max_tasks;
+				MipTask *ntasks = (MipTask *)pc_alloc((size_t)ncap * sizeof(MipTask), MEM_SCRATCH);
+				memcpy(ntasks, tasks, (size_t)nt * sizeof(MipTask));
+				if (tasks != stack_tasks) pc_free(tasks);
+				tasks = ntasks; cap_tasks = ncap;
+			}
 			if (hit) {
 				MipTask *tk = &tasks[nt++]; tk->t = t; tk->page_idx = hit->page_idx; tk->sub = hit->sub; tk->level = lvl;
 				hit->seq = t->seq; hit->last_gen = cur_gen;
@@ -228,7 +244,7 @@ void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_
 		}
 	}
 collect_done:
-	if (nt <= 0) { pc_free(tasks); return; }
+	if (nt <= 0) { if (tasks != stack_tasks) pc_free(tasks); return; }
 	uint8_t *buf = (uint8_t *)pc_alloc((size_t)nt * (size_t)nb, MEM_SCRATCH);
 	MipDownCtx dc = { tasks, buf, nb };
 	PC_ZONE_BEGIN_ID(zmb, "gpu.mips_build", CAT_WORKER);
@@ -244,7 +260,7 @@ collect_done:
 	plat_gpu_res_upload_end(res);
 	PC_ZONE_END_ID(zmu);
 	pc_free(buf);
-	pc_free(tasks);
+	if (tasks != stack_tasks) pc_free(tasks);
 }
 
 bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,

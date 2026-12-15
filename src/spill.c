@@ -232,6 +232,7 @@ static int64_t raw_budget(int64_t b) {
 	return rb < 0 ? 0 : rb;
 }
 static bool tier_over(void) { return cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed > ram_tier_cap(); }
+static bool tier_hard_over(void) { int64_t cap = ram_tier_cap(); return cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed > cap + cap / 8; }
 
 static void maybe_evict(void) {
 	if (!g_active) { retry_if_due(); return; }
@@ -239,7 +240,7 @@ static void maybe_evict(void) {
 	bool over = tier_over();
 	if (r <= b && !over) return;
 	if (g_wake) plat_event_set(g_wake);
-	if (r > b + b / 16 || over) { /* hard ceiling: one thread sweeps down to target; others yield */
+	if (r > b + b / 16 || tier_hard_over()) { /* hard ceiling: one thread sweeps down to target; others yield */
 		plat_add64(&g_waits, 1);
 		if (plat_cas(&g_sweeping, 1, 0) == 0) { sweep_ex(b * 9 / 10, 2 * (int64_t)g_nreg + 64, 1); plat_xchg(&g_sweeping, 0); }
 		else plat_sleep(1);
@@ -595,7 +596,7 @@ static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
 	Tile *batch[32]; int ev_cnt = 0;
 #define SWEEP_CUR() (full ? ram_resident() : budgeted_resident()) /* explicit: the target counts packed RAM too */
 	while ((SWEEP_CUR() > target || tier_over()) && scanned < max_scan && g_active) {
-		if (inc && (ev_cnt >= 256 || (ev_cnt >= 16 && tlim && plat_ticks() - t0 >= tlim))) break;
+		if (inc && (ev_cnt >= 256 || (ev_cnt >= 1 && tlim && plat_ticks() - t0 >= tlim))) break;
 		int nb = 0;
 		plat_rw_exclusive(&g_reg_lock);
 		int n = g_nreg;
@@ -615,7 +616,7 @@ static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
 		plat_rw_exclusive_done(&g_reg_lock);
 		if (n == 0) break;
 		for (int i = 0; i < nb; i++) {
-			if ((SWEEP_CUR() > target || tier_over()) && !(inc && (ev_cnt >= 256 || (ev_cnt >= 16 && tlim && plat_ticks() - t0 >= tlim)))) { int64_t f = evict(batch[i]); freed += f; if (f > 0) ev_cnt++; }
+			if ((SWEEP_CUR() > target || tier_over()) && !(inc && (ev_cnt >= 256 || (ev_cnt >= 1 && tlim && plat_ticks() - t0 >= tlim)))) { int64_t f = evict(batch[i]); freed += f; if (f > 0) ev_cnt++; }
 			tile_release(batch[i]);
 		}
 	}

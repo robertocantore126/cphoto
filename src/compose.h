@@ -378,7 +378,7 @@ GpuGraph *gpu_graph_create(void);
 uint64_t gpu_graph_epoch(const GpuGraph *gg);
 void gpu_graph_clear(GpuGraph *gg, PlatGpuRes *res);
 void gpu_graph_destroy(GpuGraph *gg, PlatGpuRes *res);
-void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts);
+void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts, bool same_frame);
 bool gpu_graph_lookup(GpuGraph *gg, int li, int tx, int ty, int step, uint64_t cur_gen,
                       uint32_t *out_buf, uint32_t *out_slot, int *out_skip_k);
 void gpu_graph_populate(GpuGraph *gg, PlatGpuRes *res, const Document *d, const GpuTreeState *ts, uint64_t cur_gen);

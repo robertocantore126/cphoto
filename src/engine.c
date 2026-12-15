@@ -282,16 +282,18 @@ static void history_push_impl(Session *s, const char *label) {
 	s->nhist = s->hist_pos + 1;
 	if (s->saved_pos > s->hist_pos) s->saved_pos = -1; /* that edit threw the saved state away */
 	if (s->nhist == HISTORY_STATES) history_drop_oldest(s, false);
-	/* Dedicated history budget + global spill-pressure guard (always keep >= HIST_MIN_LEVELS). */
+	/* Dedicated history budget + global spill-pressure guard (always keep >= HIST_MIN_LEVELS).
+	 * Drop expired states asynchronously on the reclaim thread so history.push never stalls UI. */
 	SpillStats ss;
 	spill_stats(&ss);
 	int64_t hist_budget = ss.budget > 0 ? (ss.budget / 2) : (512LL << 20);
 	if (hist_budget > (512LL << 20)) hist_budget = 512LL << 20;
-	if (ss.budget > 0 && (ss.resident + ss.scratch_used) > ss.budget * 2) { doc_reclaim_wait(); spill_stats(&ss); }
+	int64_t pressure = ss.resident + ss.scratch_used;
 	while ((s->nhist > HIST_MIN_LEVELS && history_total_bytes(s) > hist_budget) ||
-		(s->nhist > 2 && ss.budget > 0 && (ss.resident + ss.scratch_used) > ss.budget * 2)) {
-		history_drop_oldest(s, true);
-		spill_stats(&ss);
+		(s->nhist > 2 && ss.budget > 0 && pressure > ss.budget * 2)) {
+		int64_t dropped = s->hist[0].bytes;
+		history_drop_oldest(s, false);
+		pressure -= dropped > 0 ? dropped : (64LL << 20);
 	}
 	doc_clone_into(&s->hist[s->nhist].doc, s->doc);
 	s->hist[s->nhist].id = next_id();

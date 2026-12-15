@@ -385,18 +385,21 @@ static void gg_size_table(GpuGraph *gg, const Document *d) {
 	if (cap != gg->hash_cap || gg->tomb_count * 4u > gg->hash_cap) gg_rehash(gg, cap);
 }
 
-void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts) {
+void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts, bool same_frame) {
 	if (!gg || !d || !ts || !ts->kid_start || !cphoto_env_opt_in("CPHOTO_GRAPH")) return;
-	PC_ZONE_BEGIN("gpu.graph_sync", CAT_UI);
 	gg->npending = 0;
 	int n = d->nlayers;
+	uint64_t tfv = compose_gpu_tf_ver();
+	if (same_frame && gg->doc_id == d->id && gg->nlayers == n && gg->topo_rev == d->topo_rev &&
+	    gg->parent_rev == d->parent_rev && gg->fp_struct_rev == d->struct_rev && gg->fp_tf_ver == tfv)
+		return;
+	PC_ZONE_BEGIN("gpu.graph_sync", CAT_UI);
 	if (n > gg->l2n_cap) {
 		int nc = n < 64 ? 64 : n * 2;
 		pc_free(gg->layer_to_node);
 		gg->layer_to_node = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE);
 		gg->l2n_cap = nc;
 	}
-	uint64_t tfv = compose_gpu_tf_ver();
 	if (gg->doc_id == d->id && gg->nlayers == n && gg->topo_rev == d->topo_rev &&
 	    gg->parent_rev == d->parent_rev && gg->fp_struct_rev == d->struct_rev && gg->fp_tf_ver == tfv) {
 		for (int ni = 0; ni < gg->nnodes; ni++) gg_refresh_stable(&gg->nodes[ni]);
