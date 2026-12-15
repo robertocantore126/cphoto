@@ -211,11 +211,10 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
 	if (nt != c->tw * c->th) { PC_ZONE_END(); return false; }
 	static uint8_t *s_ever_step = NULL;
-	static uint64_t s_doc = 0;
-	static int s_w = 0, s_h = 0, s_nt = 0;
+	static uint64_t s_doc = 0; static int s_w = 0, s_h = 0, s_nt = 0, s_shown_step = 0;
 	if (g_view_reset || s_doc != d->id || s_w != d->w || s_h != d->h || s_nt != nt) {
 		xfree(s_ever_step); s_ever_step = (uint8_t *)xcalloc((size_t)nt, 1);
-		s_doc = d->id; s_w = d->w; s_h = d->h; s_nt = nt;
+		s_doc = d->id; s_w = d->w; s_h = d->h; s_nt = nt; s_shown_step = 0;
 		memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
 		compose_gpu_reset_doc(s_cg);
 		g_view_reset = false;
@@ -223,6 +222,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	render_thread_requeue_ready(c, d); g_view_synced_gen = c->gpu_dirty_gen;
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
 	if (vp->mip_shift > cur_step && (vp->mip_shift == 2 || vp->mip_shift == 4 || vp->mip_shift == 8)) cur_step = vp->mip_shift;
+	if (compose_gpu_zoom_defer(cur_step, s_shown_step)) { g_view_has_more = true; g_view_working = true; PlatGpuViewParams pvp = *vp; pvp.mip_shift = s_shown_step; bool pres = compose_gpu_present(s_cg, g, &pvp); PC_ZONE_END(); return pres; }
 	int vx0 = iclamp((int)floor(vp->pan_x), 0, d->w), vy0 = iclamp((int)floor(vp->pan_y), 0, d->h);
 	int vx1 = iclamp((int)ceil(vp->pan_x + vp->dst_w * vp->inv_zoom), 0, d->w);
 	int vy1 = iclamp((int)ceil(vp->pan_y + vp->dst_h * vp->inv_zoom), 0, d->h);
@@ -245,7 +245,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 		int idx = ty * tw + tx;
 		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || s_ever_step[idx] > (uint8_t)cur_step) { more = true; break; }
 	}
-	g_view_has_more = more; g_view_working = ok;
+	g_view_has_more = more; g_view_working = ok; if (ok) s_shown_step = cur_step;
 	if (!ok) { PC_ZONE_END(); return false; }
 	PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step;
 	PC_ZONE_BEGIN_ID(zp, "gpu.present", CAT_UI);

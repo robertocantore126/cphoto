@@ -246,3 +246,18 @@ GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, i
 	if (out_prefix_end) *out_prefix_end = prefix;
 	return GPU_ROUTE_PARTIAL;
 }
+
+/* Z3.1: Zoom gesture sync deferral (CPHOTO_ZOOM_SYNC restores old blocking behaviour). */
+static uint64_t g_last_zoom_ticks;
+
+void compose_gpu_note_zoom(void) { g_last_zoom_ticks = plat_ticks(); }
+
+static inline int step_to_lvl(int s) { return s >= 64 ? 6 : s >= 32 ? 5 : s >= 16 ? 4 : s >= 8 ? 3 : s >= 4 ? 2 : s >= 2 ? 1 : 0; }
+
+bool compose_gpu_zoom_defer(int cur_step, int shown_step) {
+	if (cphoto_env_opt_in("CPHOTO_ZOOM_SYNC") || shown_step <= 0 || g_last_zoom_ticks == 0) return false;
+	uint64_t freq = plat_tick_freq();
+	if (freq == 0 || (plat_ticks() - g_last_zoom_ticks) * 1000ULL >= freq * 120ULL) return false;
+	int d = step_to_lvl(cur_step) - step_to_lvl(shown_step);
+	return d > -2 && d < 2;
+}

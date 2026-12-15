@@ -63,6 +63,7 @@ void app_zoom_at(App *a, double v, int sx, int sy, bool absolute) {
 	a->zoom = z;
 	a->panx = dx - (ux - a->canvas_r.x0) / z;
 	a->pany = dy - (uy - a->canvas_r.y0) / z;
+	compose_gpu_note_zoom();
 }
 
 static void zoom_step(App *a, int dir, int sx, int sy) {
