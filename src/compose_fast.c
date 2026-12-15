@@ -689,7 +689,8 @@ static int run_len_desc(const void *a, const void *b) {
 static int run_lo_asc(const void *a, const void *b) { return ((const CompRun *)a)->lo - ((const CompRun *)b)->lo; }
 
 void cache_runs_build(CompCache *c, const Document *d) {
-	if (!c || !d || d->nlayers < 8) {
+	int min_run = cphoto_env_opt_in("CPHOTO_OLD_RUN_MIN") ? 8 : 4;
+	if (!c || !d || d->nlayers < min_run) {
 		if (c && c->nruns > 0) {
 			tree_cache_inval_kind(&c->tree, TREE_TILE_RUN);
 			xfree(c->runs); c->runs = NULL; c->nruns = 0; c->runs_fp = 0;
@@ -714,7 +715,7 @@ void cache_runs_build(CompCache *c, const Document *d) {
 		if (!run_layer_safe(d, i)) { i++; continue; }
 		int lo = i;
 		while (i < d->nlayers && run_layer_safe(d, i)) i++;
-		if (i - lo >= 8) {
+		if (i - lo >= min_run) {
 			if (nr == cap) { cap = cap ? cap * 2 : 16; arr = xrealloc(arr, (size_t)cap * sizeof(CompRun)); }
 			arr[nr].lo = lo; arr[nr].hi = i;
 			arr[nr].node_id = 0x52554E0000000000ULL ^ ((d->layers[lo]->id & 0xFFFFFULL) << 20) ^ (d->layers[i - 1]->id & 0xFFFFFULL);

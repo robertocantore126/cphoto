@@ -85,6 +85,14 @@ static void queue_remove_locked(JobPrio prio, JobNode *prev, JobNode *node) {
 	node->q_next = NULL;
 }
 
+static void queue_unlink_locked(JobPrio prio, JobNode *node) {
+	JobNode *prev = NULL, *cur = g_queues[prio].head;
+	while (cur) {
+		if (cur == node) { queue_remove_locked(prio, prev, cur); return; }
+		prev = cur; cur = cur->q_next;
+	}
+}
+
 static void wake_workers_locked(int want) {
 	if (want > g_threads - 1) want = g_threads - 1;
 	for (int w = 1; w < g_threads && want > 0; w++) {
@@ -181,7 +189,7 @@ static void job_worker_main(void *arg) {
 
 		JobPrio saved_prio = t_job_prio;
 		t_job_prio = job->prio;
-		bool fast_frame = (job->prio == JOB_PRIO_FRAME && job->max_workers == 0);
+		bool fast_frame = (!job->is_slot && job->prio == JOB_PRIO_FRAME && job->max_workers == 0);
 		for (;;) {
 			if (job_is_cancelled(job)) job->cancelled = true;
 			else job->fn(job->ctx, item);
@@ -426,8 +434,15 @@ void par_for(int n, ParFn fn, void *ctx) {
 
 	bool caller_finished = false;
 	int item = 0;
-	while (try_claim_stack_job(&node, &item)) {
-		if (bg && g_frame_pending > 0) plat_sleep(1);
+	for (;;) {
+		if (!bg) {
+			long idx = plat_inc(&node.next) - 1;
+			if (idx >= node.n) break;
+			item = (int)idx;
+		} else {
+			if (!try_claim_stack_job(&node, &item)) break;
+			if (g_frame_pending > 0) plat_sleep(1);
+		}
 		fn(ctx, item);
 		if (plat_add64(&node.left, -1) == 0) {
 			caller_finished = true;
@@ -437,6 +452,7 @@ void par_for(int n, ParFn fn, void *ctx) {
 	if (!caller_finished) plat_event_wait(ev, 0xFFFFFFFFu);
 
 	plat_rw_exclusive(&g_q_lock);
+	queue_unlink_locked(prio, &node);
 	release_par_ev_locked(ev_idx);
 	plat_rw_exclusive_done(&g_q_lock);
 	if (!bg) plat_dec(&g_frame_pending);

@@ -484,32 +484,31 @@ static void append_layer_list(CompGpu *cg, const Document *d, int pslot, int sta
 		cg->cur_need_base = cg->tree.need_base ? cg->tree.need_base[i] != 0 : true;
 		if (l->kind == LAYER_GROUP) {
 			bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-			bool pass = (l->blend == BLEND_PASS_THROUGH) && !has_fx;
+			bool pass = (l->blend == BLEND_PASS_THROUGH) && !has_fx, mask_zero = false;
 			uint32_t mbuf = 0, mslot = 0, flags = (l->clipped ? CG_FLAG_CLIP : 0u) | (pass ? CG_FLAG_PASS : 0u);
 			if (l->has_mask && l->mask_enabled) {
 				bool mg8 = false;
 				if (ensure_surface_tile_off(cg, &l->mask, tx, ty, l->ox, l->oy, true, NULL, &mbuf, &mslot, &mg8))
 					flags |= CG_FLAG_MASK | (mg8 ? CG_FLAG_MASK_G8 : 0u);
-				else if (l->mask.def[0] <= 0.0f) { if (!pass) push_empty_base(cg, l, nentries); else if (!l->clipped) push_base_reset(cg, nentries); continue; }
-				else if (l->mask.def[0] < 1.0f) { cg->miss = true; return; }
+				else if (l->mask.def[0] <= 0.0f) {
+					if (!has_fx || l->mask_hides_fx) { if (!pass) push_empty_base(cg, l, nentries); else if (!l->clipped) push_base_reset(cg, nentries); continue; }
+					mask_zero = true;
+				} else if (l->mask.def[0] < 1.0f) { cg->miss = true; return; }
 			}
-			int before_beg = *nentries;
-			GpuResEntry beg = { GPU_OP_GROUP_BEGIN, 0, 0, 0, 0.0f, pass ? CG_FLAG_PASS : 0u, 0, 0, 0, { 0 } };
-			push_entry(cg, nentries, &beg);
-			int after_beg = *nentries;
-			append_layer_list(cg, d, i + 1, 0, d->nlayers, tx, ty, tbit, nentries, depth + 1);
-			cg->cur_need_base = cg->tree.need_base ? cg->tree.need_base[i] != 0 : true;
-			if (*nentries == after_beg) {
-				*nentries = before_beg;
-				if (!pass) push_empty_base(cg, l, nentries);
-				else if (!l->clipped && cg->cur_need_base) push_base_reset(cg, nentries);
-				continue;
-			}
-			GpuResEntry end = { GPU_OP_GROUP_END, 0, 0, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } };
-			push_entry(cg, nentries, &end);
-		} else {
-			append_layer_entry(cg, d, l, tx, ty, nentries);
-		}
+			uint32_t fx_flags = (l->clipped ? CG_FLAG_CLIP : 0u) | (l->mask_hides_fx ? (flags & (CG_FLAG_MASK | CG_FLAG_MASK_G8)) : 0u);
+			if (has_fx && l->fx_stack->next > 0) append_fx_planes(cg, l->fx_stack->ext, l->fx_stack->next, l->opacity, l->ox, l->oy, fx_flags, mbuf, mslot, tx, ty, nentries, false);
+			if (!mask_zero) {
+				int before_beg = *nentries;
+				GpuResEntry beg = { GPU_OP_GROUP_BEGIN, 0, 0, 0, 0.0f, pass ? CG_FLAG_PASS : 0u, 0, 0, 0, { 0 } };
+				push_entry(cg, nentries, &beg);
+				int after_beg = *nentries;
+				append_layer_list(cg, d, i + 1, 0, d->nlayers, tx, ty, tbit, nentries, depth + 1);
+				cg->cur_need_base = cg->tree.need_base ? cg->tree.need_base[i] != 0 : true;
+				if (*nentries == after_beg) { *nentries = before_beg; if (!pass) push_empty_base(cg, l, nentries); else if (!l->clipped && cg->cur_need_base) push_base_reset(cg, nentries); }
+				else { GpuResEntry end = { GPU_OP_GROUP_END, 0, 0, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } }; push_entry(cg, nentries, &end); }
+			} else if (!pass) push_empty_base(cg, l, nentries);
+			if (has_fx && l->fx_stack->nover > 0 && !mask_zero) append_fx_planes(cg, l->fx_stack->over, l->fx_stack->nover, l->opacity, l->ox, l->oy, fx_flags, mbuf, mslot, tx, ty, nentries, false);
+		} else append_layer_entry(cg, d, l, tx, ty, nentries);
 	}
 }
 

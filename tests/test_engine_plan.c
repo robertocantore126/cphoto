@@ -139,6 +139,46 @@ static int test_par_for_atomic_fast(void) {
 	return 0;
 }
 
+static int test_gpu_group_fx(void) {
+	PlatGpu *g = plat_gpu_create();
+	if (!g) return 0; /* headless without GPU */
+	CompGpu *cg = compose_gpu_create(g);
+	if (!cg) { plat_gpu_destroy(g); return 0; }
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_set_document(&s, doc_new(128, 128, MODE_RGB, SAMPLE_U8, NULL, "gpugfx"), "gpugfx");
+	Document *d = s.doc;
+	Layer g_l; layer_init(&g_l, d, "G"); g_l.kind = LAYER_GROUP; g_l.blend = BLEND_PASS_THROUGH;
+	Fx fx = { 0 }; fx.on = true; fx.n = 1;
+	fx.e[0].kind = FX_DROP_SHADOW; fx.e[0].enabled = true; fx.e[0].blend = BLEND_NORMAL;
+	fx.e[0].opacity = 0.8f; fx.e[0].angle = 135.0f; fx.e[0].distance = 12.0f; fx.e[0].size = 4.0f;
+	g_l.fx = fx_new(&fx);
+	int gi = doc_insert_above_active(d, &g_l);
+	uint64_t gid = d->layers[gi]->id;
+	Layer c; layer_init(&c, d, "C"); c.parent_id = gid;
+	float red[4] = { 1, 0, 0, 1 };
+	for (int y = 32; y < 64; y++) for (int x = 32; x < 64; x++) surface_write_pixel(&c.pixels, x, y, red);
+	doc_insert_above_active(d, &c);
+	layer_rebuild_fx(d, doc_layer_mut(d, gi));
+
+	uint32_t tile0 = 0;
+	bool ok = compose_gpu_sync(cg, d, &tile0, 1);
+	uint8_t *gpu_px = xmalloc(128 * 128 * 4);
+	float *cpu_f = xmalloc(128 * 128 * 4 * sizeof(float));
+	ok = ok && compose_gpu_read_rect(cg, d, rect_make(0, 0, 128, 128), gpu_px, 128);
+	compose_region(d, rect_make(0, 0, 128, 128), cpu_f);
+	int max_diff = 0;
+	for (int i = 0; i < 128 * 128 * 4 && ok; i++) {
+		int cv = (int)(fclamp(cpu_f[i], 0.0f, 1.0f) * 255.0f + 0.5f);
+		int df = abs((int)gpu_px[i] - cv);
+		if (df > max_diff) max_diff = df;
+	}
+	xfree(gpu_px); xfree(cpu_f);
+	session_free(&s); compose_gpu_destroy(cg); plat_gpu_destroy(g);
+	if (!ok || max_diff > 2) return fail("GPU group drop shadow diverged from CPU");
+	return 0;
+}
+
 int main(void) {
 	trace_init();
 	if (test_struct_rev() != 0) return 1;
@@ -146,6 +186,7 @@ int main(void) {
 	if (test_hash_interner() != 0) return 1;
 	if (test_pin_mut_discard() != 0) return 1;
 	if (test_par_for_atomic_fast() != 0) return 1;
+	if (test_gpu_group_fx() != 0) return 1;
 	printf("test_engine_plan: OK\n");
 	return 0;
 }

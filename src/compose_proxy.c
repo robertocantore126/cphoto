@@ -530,16 +530,18 @@ static bool blend_if_gray_only(const Layer *l) {
 	return true;
 }
 
-static bool gpu_layer_needs_cpu(const GpuTreeState *ts, const Document *d, int i) {
+static int gpu_layer_cpu_reason(const GpuTreeState *ts, const Document *d, int i) {
 	const Layer *l = d->layers[i];
-	if (!l->visible) return false;
-	if (l->knockout != 0 || (!layer_blend_if_is_default(l) && !blend_if_gray_only(l))) return true;
-	if (l->blend_interior && l->fx && l->fx->on && l->fx_stack && l->fx_stack->nover > 0) return true;
+	if (!l->visible) return 0;
+	if (l->knockout != 0) return 1;
+	if (!layer_blend_if_is_default(l) && !blend_if_gray_only(l)) return 2;
+	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+	if (l->blend_interior && has_fx && l->fx_stack->nover > 0) return 3;
 	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE ||
-		(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)))) return true;
-	if (l->kind == LAYER_GROUP && l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return true;
-	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH) return ts->need_base && ts->need_base[i] != 0;
-	return false;
+		(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)))) return 4;
+	if (l->kind == LAYER_GROUP && has_fx && (l->blend_interior || compose_fx_use_isolated(l) || cphoto_env_opt_in("CPHOTO_NO_GPU_GROUP_FX"))) return 5;
+	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && ts->need_base && ts->need_base[i] != 0) return 6;
+	return 0;
 }
 
 void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
@@ -600,8 +602,10 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 		pc_free(ts->cpu_layers); ts->cpu_layers = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE); ts->cpu_layers_cap = nc;
 	}
 	ts->ncpu_layers = 0; ts->nadj_layers = 0;
+	int fbr[7] = { 0 };
 	for (int i = 0; i < n; i++) {
-		if (gpu_layer_needs_cpu(ts, d, i) && doc_layer_ancestors_visible(d, i)) ts->cpu_layers[ts->ncpu_layers++] = i;
+		int rsn = gpu_layer_cpu_reason(ts, d, i);
+		if (rsn && doc_layer_ancestors_visible(d, i)) { ts->cpu_layers[ts->ncpu_layers++] = i; fbr[rsn]++; }
 		const Layer *l = d->layers[i];
 		if (l->visible && l->kind == LAYER_ADJUSTMENT && l->adjust.kind != ADJ_THRESHOLD && l->adjust.kind != ADJ_EQUALIZE &&
 			!(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)) && adjust_uses_3d(l->adjust.kind)) {
@@ -614,6 +618,7 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 			ts->adj_layers[ts->nadj_layers++] = i;
 		}
 	}
+	if (ts->ncpu_layers > 0) { PC_ZONE_BEGIN("gpu.fallback_reasons", CAT_UI); PC_ZONE_NOTE("cpu=%d ko=%d bif=%d bi=%d adj=%d gfx=%d gpt=%d", ts->ncpu_layers, fbr[1], fbr[2], fbr[3], fbr[4], fbr[5], fbr[6]); PC_ZONE_END(); }
 }
 
 static uint64_t surface_dirty_bits(const GpuTreeState *ts, const Surface *s, int ox, int oy,
