@@ -9,7 +9,7 @@
 #include "trace/trace.h"
 #include <string.h>
 
-#define SMART_TILE_CACHE_SLOTS 512
+#define SMART_TILE_CACHE_SLOTS 2048
 
 typedef struct {
 	uint64_t stage_key;

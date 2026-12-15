@@ -110,3 +110,17 @@ void surface_linear_unpin_ro(SurfaceLinearPin *pin) {
 		pin->px = NULL;
 	}
 }
+
+Tile *raster_pack_rgba8_tile(const float *in, Rect tr) {
+	int tw = rect_w(tr), th = rect_h(tr);
+	Tile *t = tile_new((size_t)TILE_SIZE * TILE_SIZE * 4);
+	uint8_t *dst = tile_pin_mut_discard(t);
+	if (tw < TILE_SIZE || th < TILE_SIZE) memset(dst, 0, (size_t)TILE_SIZE * TILE_SIZE * 4);
+	int lx = tr.x0 & (TILE_SIZE - 1), ly = tr.y0 & (TILE_SIZE - 1);
+	for (int y = 0; y < th; y++) {
+		size_t off = ((size_t)(ly + y) * TILE_SIZE + (size_t)lx) * 4;
+		raster_pack_rgba8_simd(dst + off, in + (size_t)y * (size_t)tw * 4, tw);
+	}
+	tile_unpin_mut(t);
+	return t;
+}

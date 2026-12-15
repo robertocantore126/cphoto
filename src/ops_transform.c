@@ -248,7 +248,7 @@ static __declspec(thread) Interrupt t_ops_intr;
 void ops_set_interrupt(Interrupt it) { t_ops_intr = it; }
 Interrupt ops_get_interrupt(void) { return t_ops_intr; }
 
-typedef struct { Rect r, cb; float *buf; } WarpTileOut;
+typedef struct { Rect r, cb; float *buf; Tile *tile; } WarpTileOut;
 
 typedef struct {
 	const Surface *src;
@@ -462,7 +462,7 @@ static float *warp_px_acquire(size_t need, bool *own) {
 static void warp_tile_worker(void *ctx, int idx) {
 	WarpJob *j = ctx;
 	Rect t = j->tiles[j->b0 + idx];
-	j->out[idx] = (WarpTileOut){ t, { 0, 0, 0, 0 }, NULL };
+	j->out[idx] = (WarpTileOut){ t, { 0, 0, 0, 0 }, NULL, NULL };
 	if (interrupt_cancelled(j->intr)) return;
 	Rect foot = warp_tile_footprint(j, t);
 	if (rect_is_empty(foot) || !surface_has_tiles_in(j->src, foot)) return;
@@ -496,10 +496,10 @@ static void warp_tile_worker(void *ctx, int idx) {
 	double fu = fabs(dx0 - ox) + fabs(dy0 - ox), fv = fabs(dx1 - oy) + fabs(dy1 - oy);
 	double foot_u = (isfinite(fu) && fu > 1e-12) ? fu : 1.0;
 	double foot_v = (isfinite(fv) && fv > 1e-12) ? fv : 1.0;
-	int tw = rect_w(t), th = rect_h(t);
-	float *outp = xcalloc((size_t)tw * th * n, sizeof(float));
-	bool any = false;
-	int bx0 = t.x1, by0 = t.y1, bx1 = t.x0, by1 = t.y0;
+	int tw = rect_w(t), th = rect_h(t); size_t out_bytes = (size_t)tw * (size_t)th * (size_t)n * sizeof(float), amark = job_arena_mark();
+	bool out_heap = false, pack_u8 = (n == 4 && j->src->fmt.mode == MODE_RGB && j->src->fmt.sample == SAMPLE_U8 && j->src->fmt.alpha);
+	float *outp = pack_u8 ? (float *)job_arena_alloc(out_bytes) : NULL; if (outp) memset(outp, 0, out_bytes); else { outp = xcalloc((size_t)tw * th * n, sizeof(float)); out_heap = true; }
+	bool any = false; int bx0 = t.x1, by0 = t.y1, bx1 = t.x0, by1 = t.y0;
 	size_t crop_samples = 0;
 	bool affine = !j->has_front && fabs(j->inv.m[6]) < 1e-12 && fabs(j->inv.m[7]) < 1e-12 && fabs(j->inv.m[8] - 1.0) < 1e-12;
 	double m0 = j->inv.m[0], m1 = j->inv.m[1], m2 = j->inv.m[2];
@@ -572,9 +572,10 @@ static void warp_tile_worker(void *ctx, int idx) {
 		}
 	}
 	if (px_own) xfree(px);
-	if (!any) { xfree(outp); return; }
+	if (!any) { if (out_heap) xfree(outp); else job_arena_reset(amark); return; }
 	j->out[idx].cb = rect_make(bx0, by0, bx1, by1);
-	j->out[idx].buf = outp;
+	if (pack_u8) { j->out[idx].tile = raster_pack_rgba8_tile(outp, t); if (out_heap) xfree(outp); else job_arena_reset(amark); }
+	else j->out[idx].buf = outp;
 }
 
 static bool crop_surface_for_resize(const Surface *cur, Rect src_rect, Surface *cropped) {
@@ -761,11 +762,11 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 		{ PC_ZONE_BEGIN("ops.transform_warp", CAT_WORKER); par_for(cnt, warp_tile_worker, &job); PC_ZONE_END(); }
 		{ PC_ZONE_BEGIN("ops.transform_write", CAT_WORKER);
 		for (int i = 0; i < cnt; i++) {
-			if (chunk[i].buf) {
-				if (!interrupt_cancelled(intr)) {
-					surface_write_region(dst, chunk[i].r, chunk[i].buf);
-					warp_cb = rect_union(warp_cb, chunk[i].cb);
-				}
+			if (chunk[i].tile) {
+				if (!interrupt_cancelled(intr)) { surface_put_tile(dst, tile_of(chunk[i].r.x0), tile_of(chunk[i].r.y0), chunk[i].tile); warp_cb = rect_union(warp_cb, chunk[i].cb); }
+				else tile_release(chunk[i].tile);
+			} else if (chunk[i].buf) {
+				if (!interrupt_cancelled(intr)) { surface_write_region(dst, chunk[i].r, chunk[i].buf); warp_cb = rect_union(warp_cb, chunk[i].cb); }
 				xfree(chunk[i].buf);
 			}
 		}

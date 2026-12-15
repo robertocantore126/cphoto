@@ -249,10 +249,10 @@ static int64_t history_state_bytes(const Document *d) {
 	int64_t b = (int64_t)sizeof(Document) + (int64_t)d->nlayers * (int64_t)sizeof(Layer);
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		if (l->refs <= 2) {
-			b += (int64_t)l->pixels.count * (int64_t)surface_tile_bytes(&l->pixels);
-			if (l->has_mask) b += (int64_t)l->mask.count * (int64_t)surface_tile_bytes(&l->mask);
-		}
+		long refs = l->refs > 0 ? l->refs : 1;
+		int64_t lb = (int64_t)l->pixels.count * (int64_t)surface_tile_bytes(&l->pixels);
+		if (l->has_mask) lb += (int64_t)l->mask.count * (int64_t)surface_tile_bytes(&l->mask);
+		b += lb / refs;
 	}
 	return b;
 }
@@ -288,8 +288,8 @@ static void history_push_impl(Session *s, const char *label) {
 	int64_t hist_budget = ss.budget > 0 ? (ss.budget / 2) : (512LL << 20);
 	if (hist_budget > (512LL << 20)) hist_budget = 512LL << 20;
 	if (ss.budget > 0 && (ss.resident + ss.scratch_used) > ss.budget * 2) { doc_reclaim_wait(); spill_stats(&ss); }
-	while (s->nhist > HIST_MIN_LEVELS &&
-		(history_total_bytes(s) > hist_budget || (ss.budget > 0 && (ss.resident + ss.scratch_used) > ss.budget * 2))) {
+	while ((s->nhist > HIST_MIN_LEVELS && history_total_bytes(s) > hist_budget) ||
+		(s->nhist > 2 && ss.budget > 0 && (ss.resident + ss.scratch_used) > ss.budget * 2)) {
 		history_drop_oldest(s, true);
 		spill_stats(&ss);
 	}
