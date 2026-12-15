@@ -891,6 +891,11 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 				s->stroke.erase_color[3] = 1;
 			}
 		}
+		if (s->symmetry.mode != SYM_NONE) {
+			SymmetryConfig sym = s->symmetry;
+			if (sym.cx == 0.0 && sym.cy == 0.0) { sym.cx = d->w * 0.5; sym.cy = d->h * 0.5; }
+			stroke_set_symmetry(&s->stroke, sym);
+		}
 		s->dragging = true;
 		s->drag_tool = s->tool;
 		/* only the active layer changes until release: over a deep stack, keep what lies below it

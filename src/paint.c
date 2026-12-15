@@ -293,7 +293,7 @@ static void dab_rows_worker(void *ctx, int band) {
 	}
 }
 
-static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, float tilt_x, float tilt_y, float pen_rot) {
+static Rect place_dab_one(StrokeRenderer *s, double x, double y, float pressure, float tilt_x, float tilt_y, float pen_rot) {
 	float diameter = dab_diameter(s, pressure);
 	float ceil_ = s->b.pressure_opacity ? fclamp(pressure, 0.0f, 1.0f) : 1.0f, flow = fclamp(s->b.flow, 0.0f, 1.0f);
 	float roundness = s->b.roundness > 0.0f ? fclamp(s->b.roundness, 0.01f, 1.0f) : 1.0f, angle = s->b.angle;
@@ -359,6 +359,59 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, flo
 	s->ndabs++;
 	PC_COUNT(C_DABS, 1);
 	return job.r;
+}
+
+int paint_symmetry_points(const SymmetryConfig *sym, double x, double y, float rot,
+                          double *out_x, double *out_y, float *out_rot, int cap) {
+	if (cap <= 0) return 0;
+	out_x[0] = x; out_y[0] = y; out_rot[0] = rot;
+	if (!sym || sym->mode == SYM_NONE) return 1;
+	int n = 1;
+	double dx = x - sym->cx, dy = y - sym->cy;
+	if (sym->mode == SYM_MIRROR_X) {
+		if (n < cap) { out_x[n] = sym->cx - dx; out_y[n] = y; out_rot[n] = -rot; n++; }
+	} else if (sym->mode == SYM_MIRROR_Y) {
+		if (n < cap) { out_x[n] = x; out_y[n] = sym->cy - dy; out_rot[n] = 180.0f - rot; n++; }
+	} else if (sym->mode == SYM_MIRROR_XY) {
+		if (n < cap) { out_x[n] = sym->cx - dx; out_y[n] = y; out_rot[n] = -rot; n++; }
+		if (n < cap) { out_x[n] = x; out_y[n] = sym->cy - dy; out_rot[n] = 180.0f - rot; n++; }
+		if (n < cap) { out_x[n] = sym->cx - dx; out_y[n] = sym->cy - dy; out_rot[n] = rot + 180.0f; n++; }
+	} else if (sym->mode == SYM_MANDALA) {
+		int k = iclamp(sym->mandala_n, 2, 16);
+		double step = 6.28318530717958647692 / (double)k;
+		for (int i = 1; i < k && n < cap; i++) {
+			double a = step * (double)i, c = cos(a), s_ = sin(a);
+			out_x[n] = sym->cx + dx * c - dy * s_;
+			out_y[n] = sym->cy + dx * s_ + dy * c;
+			out_rot[n] = rot + (float)(a * 57.29577951308232);
+			n++;
+		}
+		if (sym->mandala_reflect) {
+			for (int i = 0; i < k && n < cap; i++) {
+				double a = step * (double)i, c = cos(a), s_ = sin(a);
+				double rx = -dx, ry = dy;
+				out_x[n] = sym->cx + rx * c - ry * s_;
+				out_y[n] = sym->cy + rx * s_ + ry * c;
+				out_rot[n] = -rot + (float)(a * 57.29577951308232);
+				n++;
+			}
+		}
+	}
+	return n;
+}
+
+void stroke_set_symmetry(StrokeRenderer *s, SymmetryConfig sym) {
+	if (s) s->sym = sym;
+}
+
+static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, float tilt_x, float tilt_y, float pen_rot) {
+	if (s->sym.mode == SYM_NONE) return place_dab_one(s, x, y, pressure, tilt_x, tilt_y, pen_rot);
+	double sx[32], sy[32]; float sr[32];
+	int n = paint_symmetry_points(&s->sym, x, y, pen_rot, sx, sy, sr, 32);
+	Rect dmg = { 0, 0, 0, 0 };
+	for (int i = 0; i < n; i++)
+		dmg = rect_union(dmg, place_dab_one(s, sx[i], sy[i], pressure, tilt_x, tilt_y, sr[i]));
+	return dmg;
 }
 
 typedef struct { int tx, ty; Rect tr; Tile *pre, *dst; } ApplyTile;

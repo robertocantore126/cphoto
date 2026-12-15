@@ -50,6 +50,18 @@ void tip_shape(float radius, float hardness, float *core, float *shoulder);
 float tip_coverage(float d, float radius, float hardness);
 void grid_center(double x, double y, float diameter, float *cx, float *cy);
 
+typedef enum { SYM_NONE = 0, SYM_MIRROR_X = 1, SYM_MIRROR_Y = 2, SYM_MIRROR_XY = 3, SYM_MANDALA = 4 } SymmetryMode;
+
+typedef struct {
+	SymmetryMode mode;
+	double cx, cy;
+	int mandala_n;          /* 2..16 sectors */
+	bool mandala_reflect;   /* kaleidoscope mirror within each sector */
+} SymmetryConfig;
+
+int paint_symmetry_points(const SymmetryConfig *sym, double x, double y, float rot,
+                          double *out_x, double *out_y, float *out_rot, int cap);
+
 #define COV_TILE 64
 
 typedef struct {
@@ -71,7 +83,10 @@ typedef struct {
 	double smooth_x, smooth_y;
 	float smooth_pr;
 	bool has_smooth;
+	SymmetryConfig sym;
 } StrokeRenderer;
+
+void stroke_set_symmetry(StrokeRenderer *s, SymmetryConfig sym);
 
 void stroke_begin(StrokeRenderer *s, const BrushSettings *b, const Surface *layer, const Surface *sel, Rect clip, bool lock_alpha);
 /* A stroke into a layer mask: the brush colour's luminance is the ink (black hides, white reveals),

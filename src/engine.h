@@ -95,6 +95,7 @@ typedef struct Session {
 	Tool drag_tool;
 	double ax, ay, px, py;  /* anchor and last pointer, document coords */
 	StrokeRenderer stroke;
+	SymmetryConfig symmetry;
 	Surface move_pre, move_sel_pre;
 	bool move_pre_ok;       /* move_pre holds this drag's pixels; a marquee drag takes none to restore */
 	bool move_has_sel;
