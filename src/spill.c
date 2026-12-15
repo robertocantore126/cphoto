@@ -374,6 +374,7 @@ static bool unpack(Tile *t) {
 /* Fill t->data from memory or the scratch file (the caller holds t's lock exclusively). */
 static bool load(Tile *t) {
 	if (t->data) return true;
+	if (t->is_uniform) { uint32_t *d = (uint32_t *)pc_alloc(t->len, MEM_TILE); for (size_t i = 0; i < t->len / 4u; i++) d[i] = t->uniform_px; t->data = (uint8_t *)d; t->is_uniform = 0; resident_add((int64_t)t->len); return true; }
 	if (t->packed) return unpack(t);
 	char msg[160] = "a spilled tile has no scratch copy";
 	bool ok = false;
@@ -476,7 +477,7 @@ uint8_t *tile_pin_mut_discard(Tile *t) {
 	for (;;) { long s = t->pin_state; if (plat_cas(&t->pin_state, s | PIN_LOCKED, s) == s) break; }
 	while ((t->pin_state & ~PIN_LOCKED) != 0) TILE_PAUSE();
 	if (t->ext_alloc) { extent_free(t->ext_off, t->ext_alloc); t->ext_alloc = 0; }
-	t->packed_fmt = 0;
+	t->packed_fmt = 0; t->is_uniform = 0;
 	if (t->packed) {
 		pc_free(t->packed);
 		plat_add64(&g_resident, -(int64_t)t->packed_len);
@@ -494,7 +495,7 @@ uint8_t *tile_pin_mut_discard(Tile *t) {
 
 void tile_unpin_mut(Tile *t) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); }
 
-void tile_mark_cold(Tile *t) { t->referenced = 0; }
+void tile_mark_cold(Tile *t) { t->referenced = 0; if (cphoto_env_opt_in("CPHOTO_RAM_TIER")) t->frame_gen = 0; }
 
 /* Write n packed bytes as t's disk copy. On failure msg says why (the caller pauses spilling). */
 static bool write_extent(Tile *t, const uint8_t *buf, size_t n, char *msg, size_t cap) {
@@ -535,10 +536,9 @@ static int64_t evict(Tile *t) {
 	char msg[160];
 	int64_t freed = 0;
 	if (!g_active || (!t->data && !t->packed)) goto done;
-	if (t->data && t->ext_alloc) { /* clean: the disk copy still matches */
-		drop_data(t);
-		freed = t->len;
-	} else if (t->data) {
+	if (t->data && t->ext_alloc) { drop_data(t); freed = t->len; }
+	else if (t->data) {
+		if (cphoto_env_opt_in("CPHOTO_RAM_TIER") && t->len == SHUF_RGBA8_LEN) { const uint32_t *p = (const uint32_t *)t->data; uint32_t v = p[0]; size_t i = 1; while (i < 65536u && p[i] == v) i++; if (i == 65536u) { t->uniform_px = v; t->is_uniform = 1; drop_data(t); freed = t->len; goto done; } }
 		uint8_t *buf = work_buf(lz4_bound(t->len));
 		const uint8_t *src = t->data; uint8_t fmt = 0;
 		if (t->len == SHUF_RGBA8_LEN && !cphoto_env_opt_in("CPHOTO_NO_SHUFFLE_SPILL")) {
