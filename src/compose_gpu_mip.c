@@ -132,7 +132,51 @@ static bool mip_alloc_sub(GpuMipCache *mc, PlatGpuRes *res, uint8_t lvl, uint32_
 }
 
 static void downsample_tile_rgba8(const uint8_t *src, uint8_t *dst, int level) {
-	int step = 1 << level, dim = TILE_SIZE >> level, area = step * step, half = area >> 1;
+	int step = 1 << level, dim = TILE_SIZE >> level, area = step * step, half = area >> 1, sh = 2 * level;
+#if defined(_MSC_VER) && defined(_M_X64)
+	if (step >= 4) {
+		__m128i zero = _mm_setzero_si128();
+		__m128i mask_rgb = _mm_setr_epi16(-1, -1, -1, 0, -1, -1, -1, 0);
+		__m128i one_a = _mm_setr_epi16(0, 0, 0, 1, 0, 0, 0, 1);
+		for (int y = 0; y < dim; y++) {
+			uint8_t *o = dst + (size_t)y * dim * 4u;
+			int sy0 = y << level;
+			for (int x = 0; x < dim; x++, o += 4) {
+				__m128i sum = zero;
+				int sx0 = x << level;
+				for (int dy = 0; dy < step; dy++) {
+					const uint8_t *sr = src + ((size_t)(sy0 + dy) * TILE_SIZE + sx0) * 4u;
+					for (int dx = 0; dx < step; dx += 4, sr += 16) {
+						__m128i raw = _mm_loadu_si128((const __m128i *)sr);
+						__m128i lo = _mm_unpacklo_epi8(raw, zero), hi = _mm_unpackhi_epi8(raw, zero);
+						__m128i alo = _mm_or_si128(_mm_and_si128(_mm_shufflehi_epi16(_mm_shufflelo_epi16(lo, 0xFF), 0xFF), mask_rgb), one_a);
+						__m128i ahi = _mm_or_si128(_mm_and_si128(_mm_shufflehi_epi16(_mm_shufflelo_epi16(hi, 0xFF), 0xFF), mask_rgb), one_a);
+						__m128i plo = _mm_mullo_epi16(lo, alo), phi = _mm_mullo_epi16(hi, ahi);
+						sum = _mm_add_epi32(sum, _mm_add_epi32(_mm_unpacklo_epi16(plo, zero), _mm_unpackhi_epi16(plo, zero)));
+						sum = _mm_add_epi32(sum, _mm_add_epi32(_mm_unpacklo_epi16(phi, zero), _mm_unpackhi_epi16(phi, zero)));
+					}
+				}
+				uint32_t v[4];
+				_mm_storeu_si128((__m128i *)v, sum);
+				uint32_t a = v[3], ao = (a + (uint32_t)half) >> sh;
+				if (a == 0u || ao == 0u) { o[0] = o[1] = o[2] = o[3] = 0u; }
+				else if (a == (uint32_t)area * 255u) {
+					o[0] = (uint8_t)(((v[0] / 255u) + (uint32_t)half) >> sh);
+					o[1] = (uint8_t)(((v[1] / 255u) + (uint32_t)half) >> sh);
+					o[2] = (uint8_t)(((v[2] / 255u) + (uint32_t)half) >> sh);
+					o[3] = 255u;
+				} else {
+					float inv = 1.0f / (float)a;
+					o[0] = (uint8_t)((float)v[0] * inv + 0.5f);
+					o[1] = (uint8_t)((float)v[1] * inv + 0.5f);
+					o[2] = (uint8_t)((float)v[2] * inv + 0.5f);
+					o[3] = (uint8_t)ao;
+				}
+			}
+		}
+		return;
+	}
+#endif
 	for (int y = 0; y < dim; y++) {
 		uint8_t *o = dst + (size_t)y * dim * 4u;
 		for (int x = 0; x < dim; x++, o += 4) {
@@ -145,12 +189,13 @@ static void downsample_tile_rgba8(const uint8_t *src, uint8_t *dst, int level) {
 					r += sr[0] * sa; g += sr[1] * sa; b += sr[2] * sa; a += sa;
 				}
 			}
-			uint32_t ao = (a + (uint32_t)half) / (uint32_t)area;
+			uint32_t ao = (a + (uint32_t)half) >> sh;
 			if (a == 0u || ao == 0u) { o[0] = o[1] = o[2] = o[3] = 0u; }
 			else {
-				o[0] = (uint8_t)((r + (a >> 1)) / a);
-				o[1] = (uint8_t)((g + (a >> 1)) / a);
-				o[2] = (uint8_t)((b + (a >> 1)) / a);
+				float inv = 1.0f / (float)a;
+				o[0] = (uint8_t)((float)r * inv + 0.5f);
+				o[1] = (uint8_t)((float)g * inv + 0.5f);
+				o[2] = (uint8_t)((float)b * inv + 0.5f);
 				o[3] = (uint8_t)ao;
 			}
 		}
@@ -163,9 +208,10 @@ typedef struct { MipTask *tasks; uint8_t *buf; int nb; } MipDownCtx;
 static void mip_down_worker(void *ctx, int i) {
 	MipDownCtx *j = (MipDownCtx *)ctx;
 	MipTask *tk = &j->tasks[i];
-	const uint8_t *px = tile_pin(tk->t);
+	bool pinned = false;
+	const uint8_t *px = tile_peek_ro(tk->t, &pinned);
 	downsample_tile_rgba8(px, j->buf + (size_t)i * j->nb, tk->level);
-	tile_unpin(tk->t);
+	if (pinned) tile_unpin(tk->t);
 }
 
 /* R5: collect missing (tile, level) mips for the dirty tiles, build them in parallel and upload

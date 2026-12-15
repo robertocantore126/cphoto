@@ -12,13 +12,13 @@ static inline uint32_t hash_xy(int x, int y) {
 	return h;
 }
 /* A pinned view of one tile for reading: NULL bytes = the default pixel. */
-typedef struct { Tile *t; const uint8_t *p; } Pin;
+typedef struct { Tile *t; const uint8_t *p; bool pinned; } Pin;
 static inline Pin pin_at(const Surface *s, int tx, int ty) {
-	Pin p = { surface_tile_get(s, tx, ty), NULL };
-	if (p.t) p.p = tile_pin(p.t);
+	Pin p = { surface_tile_get(s, tx, ty), NULL, false };
+	if (p.t) p.p = tile_peek_ro(p.t, &p.pinned);
 	return p;
 }
-static inline void unpin(Pin p) { if (p.t) tile_unpin(p.t); }
+static inline void unpin(Pin p) { if (p.t && p.pinned) tile_unpin(p.t); }
 
 static volatile int64_t g_surface_ver = 1;
 static uint64_t next_surface_ver(void) { return (uint64_t)plat_add64(&g_surface_ver, 1); }

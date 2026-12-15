@@ -62,6 +62,7 @@ void tile_release(Tile *t);
 void tile_set_cost(Tile *t, uint8_t cost);
 const uint8_t *tile_pin(Tile *t);  /* until tile_unpin; never NULL */
 void tile_unpin(Tile *t);
+const uint8_t *tile_peek_ro(Tile *t, bool *out_pinned); /* zero-promotion RAM-tier read; unpin iff *out_pinned */
 uint8_t *tile_pin_mut(Tile *t);    /* the caller must hold the only reference; until tile_unpin_mut */
 uint8_t *tile_pin_mut_discard(Tile *t); /* P6.5: exclusive, discards old pixels (no spill/LZ4 load) */
 void tile_unpin_mut(Tile *t);

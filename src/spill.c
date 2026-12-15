@@ -63,15 +63,30 @@ static uint8_t *sink_buf(void) {
 static _Thread_local uint8_t *t_buf;
 static _Thread_local size_t t_cap;
 enum { SHUF_RGBA8_LEN = TILE_SIZE * TILE_SIZE * 4 };
-static _Thread_local uint8_t *t_shuf;
+static _Thread_local uint8_t *t_shuf, *t_peek;
+static _Thread_local size_t t_peek_cap;
 static uint8_t *shuf_buf(void) { if (!t_shuf) t_shuf = pc_alloc(SHUF_RGBA8_LEN, MEM_SCRATCH); return t_shuf; }
+static uint8_t *peek_buf(size_t n) { if (t_peek_cap < n) { pc_free(t_peek); t_peek = pc_alloc(n, MEM_SCRATCH); t_peek_cap = n; } return t_peek; }
 static void shuffle_rgba8(const uint8_t *src, uint8_t *dst) {
 	uint8_t *r = dst, *g = dst + 65536, *b = dst + 131072, *a = dst + 196608;
 	for (size_t i = 0; i < 65536; i++) { const uint8_t *p = src + i * 4; r[i] = p[0]; g[i] = p[1]; b[i] = p[2]; a[i] = p[3]; }
 }
 static void unshuffle_rgba8(const uint8_t *src, uint8_t *dst) {
 	const uint8_t *r = src, *g = src + 65536, *b = src + 131072, *a = src + 196608;
+#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_AMD64))
+	for (size_t i = 0; i < 65536; i += 16) {
+		__m128i vr = _mm_loadu_si128((const __m128i *)(r + i)), vg = _mm_loadu_si128((const __m128i *)(g + i));
+		__m128i vb = _mm_loadu_si128((const __m128i *)(b + i)), va = _mm_loadu_si128((const __m128i *)(a + i));
+		__m128i rg0 = _mm_unpacklo_epi8(vr, vg), rg1 = _mm_unpackhi_epi8(vr, vg);
+		__m128i ba0 = _mm_unpacklo_epi8(vb, va), ba1 = _mm_unpackhi_epi8(vb, va);
+		_mm_storeu_si128((__m128i *)(dst + i * 4),      _mm_unpacklo_epi16(rg0, ba0));
+		_mm_storeu_si128((__m128i *)(dst + i * 4 + 16), _mm_unpackhi_epi16(rg0, ba0));
+		_mm_storeu_si128((__m128i *)(dst + i * 4 + 32), _mm_unpacklo_epi16(rg1, ba1));
+		_mm_storeu_si128((__m128i *)(dst + i * 4 + 48), _mm_unpackhi_epi16(rg1, ba1));
+	}
+#else
 	for (size_t i = 0; i < 65536; i++) { uint8_t *p = dst + i * 4; p[0] = r[i]; p[1] = g[i]; p[2] = b[i]; p[3] = a[i]; }
+#endif
 }
 static bool spill_decompress_tile(const Tile *t, const uint8_t *in, size_t in_len, uint8_t *out) {
 	if (t->packed_fmt == 1 && t->len == SHUF_RGBA8_LEN) {
@@ -252,34 +267,19 @@ static volatile int64_t g_tile_seq = 1;
 Tile *tile_new(size_t len) {
 	uint8_t *data = pc_alloc(len, MEM_TILE);
 	Tile *t = reg_add();
-	t->len = (uint32_t)len;
-	t->data = data;
-	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1);
-	t->referenced = 1;
-	plat_barrier();
-	t->refs = 1; /* last: a sweep reading the registry skips a tile with no references */
-	PC_COUNT(C_TILE_CREATED, 1);
-	plat_add64(&g_live, 1);
-	resident_add((int64_t)len);
-	maybe_evict();
+	t->len = (uint32_t)len; t->data = data; t->seq = (uint64_t)plat_add64(&g_tile_seq, 1); t->referenced = 1;
+	plat_barrier(); t->refs = 1; /* last: a sweep reading the registry skips a tile with no references */
+	PC_COUNT(C_TILE_CREATED, 1); plat_add64(&g_live, 1); resident_add((int64_t)len); maybe_evict();
 	return t;
 }
 
 Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len) {
-	uint8_t *packed = pc_alloc(lz4_len, MEM_TILE);
-	memcpy(packed, lz4_bytes, lz4_len);
+	uint8_t *packed = pc_alloc(lz4_len, MEM_TILE); memcpy(packed, lz4_bytes, lz4_len);
 	Tile *t = reg_add();
-	t->len = (uint32_t)len;
-	t->packed = packed;
-	t->packed_len = lz4_len;
-	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1);
-	t->referenced = 0;
-	plat_barrier();
-	t->refs = 1;
-	PC_COUNT(C_TILE_CREATED, 1);
-	plat_add64(&g_live, 1);
-	packed_add((int64_t)lz4_len);
-	maybe_evict();
+	t->len = (uint32_t)len; t->packed = packed; t->packed_len = lz4_len;
+	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1); t->referenced = 0;
+	plat_barrier(); t->refs = 1;
+	PC_COUNT(C_TILE_CREATED, 1); plat_add64(&g_live, 1); packed_add((int64_t)lz4_len); maybe_evict();
 	return t;
 }
 
@@ -287,18 +287,11 @@ void tile_retain(Tile *t) { plat_inc(&t->refs); }
 
 void tile_release(Tile *t) {
 	if (plat_dec(&t->refs) != 0) return;
-	if (t->data) {
-		pc_free(t->data);
-		plat_add64(&g_resident, -(int64_t)t->len);
-	}
-	if (t->packed) {
-		pc_free(t->packed);
-		packed_add(-(int64_t)t->packed_len);
-	}
+	if (t->data) { pc_free(t->data); plat_add64(&g_resident, -(int64_t)t->len); }
+	if (t->packed) { pc_free(t->packed); packed_add(-(int64_t)t->packed_len); }
 	if (t->ext_alloc) extent_free(t->ext_off, t->ext_alloc);
 	if (t->failed) plat_add64(&g_failed, -1);
-	plat_add64(&g_live, -1);
-	PC_COUNT(C_TILE_FREED, 1);
+	plat_add64(&g_live, -1); PC_COUNT(C_TILE_FREED, 1);
 	reg_remove(t); /* last: returns the header to the free list */
 }
 
@@ -321,32 +314,19 @@ int64_t spill_active_budget(void) { return g_active; }
 void spill_register_evictor(SpillEvictCb cb, void *ctx) {
 	if (!cb) return;
 	plat_rw_exclusive(&g_ext_lock);
-	for (int i = 0; i < g_n_ext_evict; i++) {
-		if (g_ext_evict[i].cb == cb && g_ext_evict[i].ctx == ctx) {
-			plat_rw_exclusive_done(&g_ext_lock);
-			return;
-		}
-	}
-	if (g_n_ext_evict < MAX_EXT_EVICTORS) {
-		g_ext_evict[g_n_ext_evict].cb = cb;
-		g_ext_evict[g_n_ext_evict].ctx = ctx;
-		g_n_ext_evict++;
-	}
+	for (int i = 0; i < g_n_ext_evict; i++)
+		if (g_ext_evict[i].cb == cb && g_ext_evict[i].ctx == ctx) { plat_rw_exclusive_done(&g_ext_lock); return; }
+	if (g_n_ext_evict < MAX_EXT_EVICTORS) g_ext_evict[g_n_ext_evict++] = (ExtEvictor){ cb, ctx };
 	plat_rw_exclusive_done(&g_ext_lock);
 }
 
 void spill_unregister_evictor(SpillEvictCb cb, void *ctx) {
 	plat_rw_exclusive(&g_ext_lock);
-	for (int i = 0; i < g_n_ext_evict; i++) {
-		if (g_ext_evict[i].cb == cb && g_ext_evict[i].ctx == ctx) {
-			g_ext_evict[i] = g_ext_evict[--g_n_ext_evict];
-			break;
-		}
-	}
+	for (int i = 0; i < g_n_ext_evict; i++)
+		if (g_ext_evict[i].cb == cb && g_ext_evict[i].ctx == ctx) { g_ext_evict[i] = g_ext_evict[--g_n_ext_evict]; break; }
 	plat_rw_exclusive_done(&g_ext_lock);
 	/* Ensure any in-flight sweep() callback using ctx has returned before unregister returns. */
-	plat_rw_exclusive(&g_ext_exec_lock);
-	plat_rw_exclusive_done(&g_ext_exec_lock);
+	plat_rw_exclusive(&g_ext_exec_lock); plat_rw_exclusive_done(&g_ext_exec_lock);
 }
 
 /* Unpack t's in-memory copy (the caller holds t's lock exclusively). */
@@ -432,6 +412,33 @@ const uint8_t *tile_pin(Tile *t) {
 }
 
 void tile_unpin(Tile *t) { plat_dec(&t->pin_state); }
+
+const uint8_t *tile_peek_ro(Tile *t, bool *out_pinned) {
+	long s = t->pin_state;
+	if ((s & PIN_LOCKED) == 0 && t->data != NULL && plat_cas(&t->pin_state, s + 1, s) == s) {
+		uint8_t *d = t->data;
+		if (d) { *out_pinned = true; return d; }
+		plat_dec(&t->pin_state);
+	}
+	plat_rw_shared(&t->lock);
+	if (t->data) { uint8_t *d = t->data; plat_inc(&t->pin_state); plat_rw_shared_done(&t->lock); *out_pinned = true; return d; }
+	if (t->is_uniform) {
+		uint32_t v = t->uniform_px, *d = (uint32_t *)peek_buf(t->len);
+		plat_rw_shared_done(&t->lock);
+		for (size_t i = 0, n = t->len / 4u; i < n; i++) d[i] = v;
+		*out_pinned = false; return (const uint8_t *)d;
+	}
+	if (t->packed) {
+		uint8_t *d = peek_buf(t->len);
+		bool ok = spill_decompress_tile(t, t->packed, t->packed_len, d);
+		plat_rw_shared_done(&t->lock);
+		if (ok) { *out_pinned = false; return d; }
+	} else {
+		plat_rw_shared_done(&t->lock);
+	}
+	*out_pinned = true;
+	return tile_pin(t);
+}
 
 uint8_t *tile_pin_mut(Tile *t) {
 	if (!t->referenced) t->referenced = 1;
@@ -673,25 +680,11 @@ void spill_set_budget(int64_t budget) {
 
 void spill_stats(SpillStats *o) {
 	memset(o, 0, sizeof *o);
-	o->resident = ram_resident();
-	o->peak_resident = g_peak;
-	o->live = g_live;
-	o->budget = g_budget;
-	o->active = g_active != 0;
-	o->paused = g_paused != 0;
-	o->evictions = g_evictions;
-	o->reloads = g_reloads;
-	o->written_bytes = g_written;
-	o->read_bytes = g_read;
-	o->waits = g_waits;
-	o->packed_bytes = g_packed;
-	o->packs = g_packs;
-	o->unpacks = g_unpacks;
-	o->scratch_used = g_used;
-	o->failed = g_failed;
-	plat_rw_shared(&g_cfg_lock);
-	snprintf(o->last_error, sizeof o->last_error, "%s", g_err);
-	plat_rw_shared_done(&g_cfg_lock);
+	o->resident = ram_resident(); o->peak_resident = g_peak; o->live = g_live; o->budget = g_budget;
+	o->active = g_active != 0; o->paused = g_paused != 0; o->evictions = g_evictions; o->reloads = g_reloads;
+	o->written_bytes = g_written; o->read_bytes = g_read; o->waits = g_waits; o->packed_bytes = g_packed;
+	o->packs = g_packs; o->unpacks = g_unpacks; o->scratch_used = g_used; o->failed = g_failed;
+	plat_rw_shared(&g_cfg_lock); snprintf(o->last_error, sizeof o->last_error, "%s", g_err); plat_rw_shared_done(&g_cfg_lock);
 }
 
 void spill_reset_peak(void) { g_peak = g_resident; }
