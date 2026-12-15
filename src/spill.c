@@ -526,6 +526,7 @@ static void drop_data(Tile *t) {
 	PC_COUNT(C_SPILL_EVICT, 1);
 }
 
+static int64_t ram_tier_cap(void) { uint64_t p = plat_physical_memory(); return p ? (int64_t)(p / 4) : (1LL << 30); }
 /* One step down for t if nobody is using it: raw -> packed in memory (or straight to disk when it
  * does not shrink, or when a clean disk copy exists) -> disk. Returns the bytes freed. */
 static int64_t evict(Tile *t) {
@@ -559,7 +560,8 @@ static int64_t evict(Tile *t) {
 			drop_data(t);
 			freed = t->len;
 		}
-	} else { /* packed: to disk as it is */
+	} else { /* packed: keep in LZ4-in-RAM tier while under 25% RAM cap (S4: CPHOTO_RAM_TIER) */
+		if (cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed <= ram_tier_cap()) goto done;
 		if (!write_extent(t, t->packed, t->packed_len, msg, sizeof msg)) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
 		pc_free(t->packed);
 		freed = t->packed_len;
@@ -600,7 +602,7 @@ static int64_t sweep(int64_t target, int64_t max_scan) {
 			if (g_hand >= n) g_hand = 0;
 			Tile *t = g_reg[g_hand++];
 			scanned++;
-			if (!t->data && !t->packed) continue;
+			if (!t->data && (!t->packed || (cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed <= ram_tier_cap()))) continue;
 			if (t->frame_gen == (uint32_t)g_spill_frame && scanned < n) continue;
 			if (t->referenced > 0) { t->referenced--; continue; }
 			if (t->cost >= 2 && scanned < n) { t->cost--; continue; }
