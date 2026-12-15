@@ -94,4 +94,20 @@ static inline void interrupt_progress(Interrupt it, float frac) {
 	}
 }
 
+/* Nested progress range (GIMP GimpSubProgress): maps child [0..1] into parent [lo..hi]. */
+typedef struct { Interrupt parent; float lo, hi; } SubInterrupt;
+
+static inline bool sub_interrupt_cancel(void *ctx) {
+	return interrupt_cancelled(((const SubInterrupt *)ctx)->parent);
+}
+static inline void sub_interrupt_progress(void *ctx, float frac) {
+	const SubInterrupt *s = (const SubInterrupt *)ctx;
+	interrupt_progress(s->parent, s->lo + fclamp(frac, 0.0f, 1.0f) * (s->hi - s->lo));
+}
+static inline Interrupt interrupt_sub_init(SubInterrupt *sub, Interrupt parent, float lo, float hi) {
+	sub->parent = parent; sub->lo = lo; sub->hi = hi;
+	if (!parent.cancel && !parent.progress) return INTERRUPT_NONE;
+	return (Interrupt){ parent.cancel ? sub_interrupt_cancel : NULL, parent.progress ? sub_interrupt_progress : NULL, sub };
+}
+
 #endif

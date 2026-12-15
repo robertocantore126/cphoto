@@ -30,6 +30,8 @@ void pc_log_init(void);
 uint32_t pc_log_parse(const char *spec);
 void pc_log_write(uint32_t domain, const char *func, int line, const char *fmt, ...);
 void pc_log_dump_config(FILE *out);
+void pc_log_write_provenance_json(FILE *out);
+void pc_log_write_digest(FILE *out, const double *frame_ms, int nframes);
 void pc_log_print_help(FILE *out);
 
 #define PC_LOG(dom, ...) do { \

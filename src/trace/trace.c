@@ -467,7 +467,9 @@ static void write_other_data(FILE *f, const Export *x, int nframes, bool rolling
 	plat_process_memory(&pm);
 	/* window: what the events and counter tracks cover; zone_summary, counters and memory are
 	 * totals since the start of the session, not of the window */
-	fprintf(f, "\n],\"otherData\":{\"window\":\"%s\",\"zones\":%llu,\"dropped_zones\":%llu,\"threads_missing_window_start\":%d,"
+	fprintf(f, "\n],\"otherData\":{");
+	pc_log_write_provenance_json(f);
+	fprintf(f, ",\"window\":\"%s\",\"zones\":%llu,\"dropped_zones\":%llu,\"threads_missing_window_start\":%d,"
 		"\"frames\":%d,\"zone_cost_ns\":%.1f,\"process_private_mb\":%.2f,\"working_set_mb\":%.2f,"
 		"\"slow_ms\":%d,\"kept_slow_zones\":%llu,\"fine_zones\":\"%s\","
 		"\"zone_summary_scope\":\"session\",\n\"zone_summary\":[",
@@ -581,6 +583,21 @@ static bool write_trace_file(const wchar_t *path, bool use_capture, char *summar
 	}
 	write_other_data(f, &x, nframes, rolling);
 	bool ok = fclose(f) == 0;
+	if (ok) {
+		wchar_t sum_path[520];
+		swprintf(sum_path, 520, L"%s.summary.txt", path);
+		FILE *sf = _wfopen(sum_path, L"wb");
+		if (sf) {
+			double *fms = nframes > 0 ? pc_alloc((size_t)nframes * sizeof(double), MEM_TRACE) : NULL;
+			if (fms) {
+				if (!rolling) { for (int i = 0; i < nframes; i++) fms[i] = g_samples[i].gauges[G_FRAME_MS]; }
+				else { int j = 0; for (uint64_t k = g_nroll - nroll; k < g_nroll; k++) fms[j++] = g_roll[k & (ROLLING_FRAMES - 1)].gauges[G_FRAME_MS]; }
+			}
+			pc_log_write_digest(sf, fms, nframes);
+			pc_free(fms);
+			fclose(sf);
+		}
+	}
 	snprintf(summary, cap, "Trace: %llu zones, %d frames, %llu slow zones kept%s", x.zones, nframes, x.kept,
 		x.dropped ? " (oldest zones dropped)" : "");
 	return ok;
