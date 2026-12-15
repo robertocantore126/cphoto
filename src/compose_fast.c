@@ -310,34 +310,46 @@ int compose_try_batch_run(const Document *d, uint64_t parent_id, int li, int end
 	}
 	if (nrun < 2) return -1;
 
+	/* X2: front-to-back 32x32 cell occlusion culling before pinning tiles */
+	bool cull = !cphoto_env_opt_in("CPHOTO_NO_CELL_CULL");
+	Tile *tiles[4] = { 0 };
+	TileMeta metas[4];
+	bool keep[4] = { 0 };
+	uint64_t occluded = 0ULL;
+	for (int k = nrun - 1; k >= 0; k--) {
+		const Layer *l = d->layers[idxs[k]];
+		PC_COUNT(C_LAYER_TILE_VISITS, 1);
+		if (in_refine) PC_COUNT(C_REFINE_LAYERS, 1);
+		if (cull && occluded == ~0ULL) continue;
+		float op = l->opacity * l->fill_opacity;
+		if (op <= 0.0f) continue;
+		layer_ensure_loaded(l);
+		Tile *t = surface_tile_get(&l->pixels, tx, ty);
+		if (!t) continue;
+		tile_meta_get(&l->pixels, t, &metas[k]);
+		if (metas[k].nz_x1 <= metas[k].nz_x0 || metas[k].nz_y1 <= metas[k].nz_y0) continue;
+		if (cull && (metas[k].cell_nonempty & ~occluded) == 0ULL) continue;
+		tiles[k] = t;
+		keep[k] = true;
+		if (cull && op >= 1.0f) occluded |= metas[k].cell_opaque;
+	}
+
 	BatchLayer bl[4];
 	Tile *pinned[4];
 	int nb = 0;
 	for (int k = 0; k < nrun; k++) {
+		if (!keep[k]) continue;
 		const Layer *l = d->layers[idxs[k]];
-		PC_COUNT(C_LAYER_TILE_VISITS, 1);
-		if (in_refine) PC_COUNT(C_REFINE_LAYERS, 1);
-		layer_ensure_loaded(l);
-		Tile *t = surface_tile_get(&l->pixels, tx, ty);
-		if (!t) continue;
-		Rect sr = r;
-		{
-			TileMeta m;
-			tile_meta_get(&l->pixels, t, &m);
-			if (m.nz_x1 <= m.nz_x0 || m.nz_y1 <= m.nz_y0) continue;
-			sr = rect_isect(r, rect_make(tx * TILE_SIZE + m.nz_x0, ty * TILE_SIZE + m.nz_y0,
-				tx * TILE_SIZE + m.nz_x1, ty * TILE_SIZE + m.nz_y1));
-			if (rect_is_empty(sr)) continue;
-		}
-		float op = l->opacity * l->fill_opacity;
-		if (op <= 0.0f) continue;
-		pinned[nb] = t;
-		bl[nb].px = tile_pin(t);
+		Rect sr = rect_isect(r, rect_make(tx * TILE_SIZE + metas[k].nz_x0, ty * TILE_SIZE + metas[k].nz_y0,
+			tx * TILE_SIZE + metas[k].nz_x1, ty * TILE_SIZE + metas[k].nz_y1));
+		if (rect_is_empty(sr)) continue;
+		pinned[nb] = tiles[k];
+		bl[nb].px = tile_pin(tiles[k]);
 		bl[nb].stride = TILE_SIZE;
 		bl[nb].tile_x0 = tx * TILE_SIZE;
 		bl[nb].tile_y0 = ty * TILE_SIZE;
 		bl[nb].sr = sr;
-		bl[nb].op_inv255 = op * (1.0f / 255.0f);
+		bl[nb].op_inv255 = (l->opacity * l->fill_opacity) * (1.0f / 255.0f);
 		nb++;
 	}
 	if (nb > 0) {

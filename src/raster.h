@@ -56,6 +56,8 @@ typedef struct {
 	bool opaque;                         /* all pixels have max alpha */
 	bool uniform;                        /* all pixels identical */
 	uint8_t uniform_px[16];              /* encoded pixel value when uniform == true */
+	uint64_t cell_nonempty;              /* X2: 8x8 grid of 32x32 cells, bit=1 if any alpha > 0 */
+	uint64_t cell_opaque;                /* X2: 8x8 grid of 32x32 cells, bit=1 if all alpha == 255 */
 } TileMeta;
 
 void tile_meta_get(const Surface *s, Tile *t, TileMeta *out);

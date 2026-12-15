@@ -244,6 +244,7 @@ static void compute_tile_meta_rgba8(const uint8_t *px, const uint8_t defbytes[4]
 	int nx0 = TILE_SIZE, ny0 = TILE_SIZE, nx1 = -1, ny1 = -1;
 	int dx0 = TILE_SIZE, dy0 = TILE_SIZE, dx1 = -1, dy1 = -1;
 	bool opaque = true, uniform = true;
+	uint64_t cell_nz = 0ULL, cell_op = ~0ULL;
 	if (cpu_has_avx2()) {
 		__m256i v_first = _mm256_set1_epi32((int)first);
 		__m256i v_def = _mm256_set1_epi32((int)def_v);
@@ -252,15 +253,20 @@ static void compute_tile_meta_rgba8(const uint8_t *px, const uint8_t defbytes[4]
 		for (int y = 0; y < TILE_SIZE; y++) {
 			const uint32_t *row = p + (size_t)y * TILE_SIZE;
 			bool row_nz = false, row_nd = false;
+			int cy8 = (y >> 5) << 3;
 			for (int x = 0; x < TILE_SIZE; x += 8) {
 				__m256i v = _mm256_loadu_si256((const __m256i *)(row + x));
 				if (uniform && _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(v, v_first))) != 0xFF)
 					uniform = false;
 				__m256i va = _mm256_and_si256(v, v_amask);
-				if (opaque && _mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(va, v_amask))) != 0xFF)
+				uint64_t cbit = 1ULL << (cy8 | (x >> 5));
+				if (_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(va, v_amask))) != 0xFF) {
 					opaque = false;
+					cell_op &= ~cbit;
+				}
 				int nz = (~_mm256_movemask_ps(_mm256_castsi256_ps(_mm256_cmpeq_epi32(va, v_zero)))) & 0xFF;
 				if (nz) {
+					cell_nz |= cbit;
 					unsigned long lo, hi;
 					_BitScanForward(&lo, (unsigned long)nz);
 					_BitScanReverse(&hi, (unsigned long)nz);
@@ -284,11 +290,14 @@ static void compute_tile_meta_rgba8(const uint8_t *px, const uint8_t defbytes[4]
 	} else {
 		for (int y = 0; y < TILE_SIZE; y++) {
 			const uint32_t *row = p + (size_t)y * TILE_SIZE;
+			int cy8 = (y >> 5) << 3;
 			for (int x = 0; x < TILE_SIZE; x++) {
 				uint32_t v = row[x];
+				uint64_t cbit = 1ULL << (cy8 | (x >> 5));
 				if (v != first) uniform = false;
-				if ((v & 0xFF000000u) != 0xFF000000u) opaque = false;
+				if ((v & 0xFF000000u) != 0xFF000000u) { opaque = false; cell_op &= ~cbit; }
 				if ((v & 0xFF000000u) != 0u) {
+					cell_nz |= cbit;
 					if (x < nx0) nx0 = x;
 					if (x > nx1) nx1 = x;
 					if (y < ny0) ny0 = y;
@@ -309,6 +318,8 @@ static void compute_tile_meta_rgba8(const uint8_t *px, const uint8_t defbytes[4]
 	m->nd_y0 = dy1 >= dy0 ? (uint16_t)dy0 : 0; m->nd_y1 = dy1 >= dy0 ? (uint16_t)(dy1 + 1) : 0;
 	m->opaque = opaque;
 	m->uniform = uniform;
+	m->cell_nonempty = cell_nz;
+	m->cell_opaque = cell_op;
 	if (uniform) memcpy(m->uniform_px, &first, 4);
 }
 
@@ -343,6 +354,8 @@ static void compute_tile_meta_gray8(const uint8_t *px, uint8_t def0, TileMeta *m
 	m->nd_y0 = dy1 >= dy0 ? (uint16_t)dy0 : 0; m->nd_y1 = dy1 >= dy0 ? (uint16_t)(dy1 + 1) : 0;
 	m->opaque = opaque;
 	m->uniform = uniform;
+	m->cell_nonempty = (nx1 >= nx0) ? ~0ULL : 0ULL;
+	m->cell_opaque = opaque ? ~0ULL : 0ULL;
 	if (uniform) m->uniform_px[0] = first;
 }
 
@@ -384,6 +397,8 @@ static void compute_tile_meta_generic(const Surface *s, const uint8_t *px, TileM
 	}
 	m->opaque = false;
 	m->uniform = uniform;
+	m->cell_nonempty = (m->nz_x1 > m->nz_x0) ? ~0ULL : 0ULL;
+	m->cell_opaque = 0ULL;
 	if (uniform && bpp <= 16) memcpy(m->uniform_px, px, (size_t)bpp);
 }
 

@@ -387,6 +387,21 @@ static int test_gpu_frozen_group(void) {
 	return 0;
 }
 
+static int test_cell_maps_and_cull(void) {
+	Surface s; surface_init(&s, (PixelFormat){ MODE_RGB, SAMPLE_U8, true }, NULL);
+	/* Paint only cell (0,0) opaque [0..32)x[0..32), and cell (7,7) semi-transparent [224..256) */
+	float opq[4] = { 1, 0, 0, 1 }, semi[4] = { 0, 1, 0, 0.5f };
+	for (int y = 0; y < 32; y++) for (int x = 0; x < 32; x++) surface_write_pixel(&s, x, y, opq);
+	surface_write_pixel(&s, 230, 230, semi);
+	Tile *t = surface_tile_get(&s, 0, 0);
+	TileMeta m; tile_meta_get(&s, t, &m);
+	surface_free(&s);
+	uint64_t exp_nz = (1ULL << 0) | (1ULL << 63);
+	uint64_t exp_op = (1ULL << 0);
+	if (m.cell_nonempty != exp_nz || m.cell_opaque != exp_op) return fail("X2 32x32 cell map mismatch");
+	return 0;
+}
+
 int main(void) {
 	trace_init();
 	if (test_struct_rev() != 0) return 1;
@@ -402,6 +417,7 @@ int main(void) {
 	if (test_gpu_plan_cache() != 0) return 1;
 	if (test_gpu_ko_and_pass_base() != 0) return 1;
 	if (test_gpu_frozen_group() != 0) return 1;
+	if (test_cell_maps_and_cull() != 0) return 1;
 	printf("test_engine_plan: OK\n");
 	return 0;
 }
