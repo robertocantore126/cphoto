@@ -28,81 +28,107 @@ static void tseed_push(TileSeeds *ts, int lx, int ly) {
 	ts->pts[ts->n++] = (ly << 8) | lx;
 }
 
+static void wand_push_neighbor_tile(TileSeeds *seeds, int *tq, int *tq_tail, int tw, int nt, int gx, int gy, int w, int h) {
+	if (gx < 0 || gy < 0 || gx >= w || gy >= h) return;
+	int ntx = tile_of(gx), nty = tile_of(gy), nti = nty * tw + ntx;
+	tseed_push(&seeds[nti], gx - ntx * TILE_SIZE, gy - nty * TILE_SIZE);
+	if (!seeds[nti].queued) { seeds[nti].queued = true; tq[(*tq_tail)++ % nt] = nti; }
+}
+
+static bool wand_eval_px(const uint8_t *src, int rw, int lx, int ly, const uint8_t target[4],
+                         float tol, bool aa, uint8_t *vp, uint8_t *mp, Rect tr, Rect *touched) {
+	int idx = ly * TILE_SIZE + lx;
+	if (vp[idx]) return false;
+	vp[idx] = 1;
+	if (mp[idx] >= 128) return true;
+	float dist = color_dist_max4(src + ((size_t)ly * rw + lx) * 4, target);
+	float a = wand_alpha(dist, tol, aa);
+	if (a <= 0.0f) return false;
+	uint8_t u = (uint8_t)(fclamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
+	if (u > mp[idx]) mp[idx] = u;
+	*touched = rect_union(*touched, rect_make(tr.x0 + lx, tr.y0 + ly, tr.x0 + lx + 1, tr.y0 + ly + 1));
+	return dist <= tol;
+}
+
 static Rect tiled_flood_fill(const Document *d, const Layer *l, bool all_layers, const uint8_t target[4],
 	float tol, bool aa, Surface *out_mask, TileSeeds *seeds, int tw, int th, int *tq, int *tq_tail) {
-	/* tq is a ring of tw * th entries: a tile is queued at most once at a time (TileSeeds.queued),
-	 * but it can come back any number of times (a region winding across a tile edge), so the
-	 * head and tail only grow and index the ring modulo its size */
 	int w = d->w, h = d->h, tq_head = 0, nt = tw * th;
-	Surface vis;
-	float zero[1] = { 0.0f };
+	Surface vis; float zero[1] = { 0.0f };
 	surface_init(&vis, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), zero);
 	uint8_t *src = xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4);
 	int *lq = xmalloc((size_t)TILE_SIZE * TILE_SIZE * sizeof(int));
 	Rect touched = rect_make(0, 0, 0, 0);
-	static const int dx[4] = { 1, -1, 0, 0 }, dy[4] = { 0, 0, 1, -1 };
-
 	while (tq_head < *tq_tail) {
-		int ti = tq[tq_head++ % nt];
-		int tx = ti % tw, ty = ti / tw;
-		TileSeeds *ts = &seeds[ti];
-		ts->queued = false;
+		int ti = tq[tq_head++ % nt], tx = ti % tw, ty = ti / tw;
+		TileSeeds *ts = &seeds[ti]; ts->queued = false;
 		if (ts->n == 0) continue;
 		Rect tr = rect_isect(tile_rect(tx, ty), doc_bounds(d));
 		int rw = rect_w(tr), rh = rect_h(tr);
 		op_read_source_region_u8(d, l, tr, all_layers, src);
-		Tile *vt = surface_tile_mut(&vis, tx, ty);
-		uint8_t *vp = tile_pin_mut(vt);
-		Tile *mt = surface_tile_mut(out_mask, tx, ty);
-		uint8_t *mp = tile_pin_mut(mt);
+		Tile *vt = surface_tile_mut(&vis, tx, ty), *mt = surface_tile_mut(out_mask, tx, ty);
+		uint8_t *vp = tile_pin_mut(vt), *mp = tile_pin_mut(mt);
 		int lhead = 0, ltail = 0;
 		for (int s = 0; s < ts->n; s++) {
-			int code = ts->pts[s], lx = code & 255, ly = code >> 8;
-			int idx = ly * TILE_SIZE + lx;
-			if (vp[idx]) continue;
-			vp[idx] = 1;
-			if (mp[idx] >= 128) { lq[ltail++] = code; continue; }
-			float dist = color_dist_max4(src + ((size_t)ly * rw + lx) * 4, target);
-			float a = wand_alpha(dist, tol, aa);
-			if (a > 0.0f) {
-				uint8_t u = (uint8_t)(fclamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
-				if (u > mp[idx]) mp[idx] = u;
-				touched = rect_union(touched, rect_make(tr.x0 + lx, tr.y0 + ly, tr.x0 + lx + 1, tr.y0 + ly + 1));
-				if (dist <= tol) lq[ltail++] = code;
-			}
+			int code = ts->pts[s];
+			if (wand_eval_px(src, rw, code & 255, code >> 8, target, tol, aa, vp, mp, tr, &touched))
+				lq[ltail++] = code;
 		}
 		ts->n = 0;
 		while (lhead < ltail) {
-			int code = lq[lhead++], lx = code & 255, ly = code >> 8;
-			for (int k = 0; k < 4; k++) {
-				int nx = lx + dx[k], ny = ly + dy[k];
-				if (nx < 0 || ny < 0 || nx >= rw || ny >= rh) {
-					int gx = tr.x0 + nx, gy = tr.y0 + ny;
-					if (gx < 0 || gy < 0 || gx >= w || gy >= h) continue;
-					int ntx = tile_of(gx), nty = tile_of(gy), nti = nty * tw + ntx;
-					tseed_push(&seeds[nti], gx - ntx * TILE_SIZE, gy - nty * TILE_SIZE);
-					if (!seeds[nti].queued) { seeds[nti].queued = true; tq[(*tq_tail)++ % nt] = nti; }
+			int code = lq[lhead++], sx = code & 255, y = code >> 8;
+			int x0 = sx, x1 = sx;
+			while (x0 > 0 && wand_eval_px(src, rw, x0 - 1, y, target, tol, aa, vp, mp, tr, &touched)) x0--;
+			while (x1 + 1 < rw && wand_eval_px(src, rw, x1 + 1, y, target, tol, aa, vp, mp, tr, &touched)) x1++;
+			if (x0 == 0) wand_push_neighbor_tile(seeds, tq, tq_tail, tw, nt, tr.x0 - 1, tr.y0 + y, w, h);
+			if (x1 == rw - 1) wand_push_neighbor_tile(seeds, tq, tq_tail, tw, nt, tr.x0 + rw, tr.y0 + y, w, h);
+			for (int dy = -1; dy <= 1; dy += 2) {
+				int ny = y + dy;
+				if (ny < 0 || ny >= rh) {
+					for (int x = x0; x <= x1; x++)
+						wand_push_neighbor_tile(seeds, tq, tq_tail, tw, nt, tr.x0 + x, tr.y0 + ny, w, h);
 					continue;
 				}
-				int nidx = ny * TILE_SIZE + nx;
-				if (vp[nidx]) continue;
-				vp[nidx] = 1;
-				float dist = color_dist_max4(src + ((size_t)ny * rw + nx) * 4, target);
-				float a = wand_alpha(dist, tol, aa);
-				if (a > 0.0f) {
-					uint8_t u = (uint8_t)(fclamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
-					if (u > mp[nidx]) mp[nidx] = u;
-					touched = rect_union(touched, rect_make(tr.x0 + nx, tr.y0 + ny, tr.x0 + nx + 1, tr.y0 + ny + 1));
-					if (dist <= tol) lq[ltail++] = (ny << 8) | nx;
+				bool in_run = false;
+				for (int x = x0; x <= x1; x++) {
+					bool match = wand_eval_px(src, rw, x, ny, target, tol, aa, vp, mp, tr, &touched);
+					if (match && !in_run) { lq[ltail++] = (ny << 8) | x; in_run = true; }
+					else if (!match) in_run = false;
 				}
 			}
 		}
-		tile_unpin_mut(mt);
-		tile_unpin_mut(vt);
+		tile_unpin_mut(mt); tile_unpin_mut(vt);
 	}
-	xfree(lq); xfree(src);
-	surface_free(&vis);
+	xfree(lq); xfree(src); surface_free(&vis);
 	return touched;
+}
+
+typedef struct {
+	const Document *d; const Layer *l; bool all_layers, aa;
+	uint8_t seed[4]; float tol; int tw, th;
+	Tile **out_tiles;
+} WandGlobalCtx;
+
+static void wand_global_tile_fn(void *p, int ti) {
+	WandGlobalCtx *c = (WandGlobalCtx *)p;
+	int tx = ti % c->tw, ty = ti / c->tw;
+	Rect tr = rect_isect(tile_rect(tx, ty), doc_bounds(c->d));
+	int rw = rect_w(tr), rh = rect_h(tr);
+	size_t mark = job_arena_mark();
+	uint8_t *src = (uint8_t *)job_arena_alloc((size_t)TILE_SIZE * TILE_SIZE * 4);
+	bool heap = false;
+	if (!src) { src = xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4); heap = true; }
+	op_read_source_region_u8(c->d, c->l, tr, c->all_layers, src);
+	Tile *mt = NULL; uint8_t *mp = NULL;
+	for (int y = 0; y < rh; y++)
+		for (int x = 0; x < rw; x++) {
+			float a = wand_alpha(color_dist_max4(src + ((size_t)y * rw + x) * 4, c->seed), c->tol, c->aa);
+			if (a <= 0.0f) continue;
+			if (!mt) { mt = tile_new((size_t)TILE_SIZE * TILE_SIZE); mp = tile_pin_mut_discard(mt); memset(mp, 0, (size_t)TILE_SIZE * TILE_SIZE); }
+			mp[y * TILE_SIZE + x] = (uint8_t)(fclamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
+		}
+	if (mt) tile_unpin_mut(mt);
+	c->out_tiles[ti] = mt;
+	if (heap) xfree(src); else job_arena_reset(mark);
 }
 
 typedef struct { const Surface *s; } SurfShapeCtx;
@@ -112,15 +138,14 @@ static void surf_shape_fn(void *ctx, Rect r, float *out) {
 
 Rect op_magic_wand(Document *d, const Layer *l, int sx, int sy, const WandOptions *o, SelOp op) {
 	if (!d || !o || sx < 0 || sy < 0 || sx >= d->w || sy >= d->h) return rect_make(0, 0, 0, 0);
-	/* CPHOTO_WAND always on */
+	PC_ZONE_BEGIN("ops.magic_wand", CAT_CPU);
 	uint8_t seed[4] = { 0 };
 	op_read_source_region_u8(d, l, rect_make(sx, sy, sx + 1, sy + 1), o->all_layers, seed);
 	float tol = fclamp(o->tolerance, 0.0f, 255.0f);
 	Surface mask; float zero[1] = { 0.0f };
 	surface_init(&mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), zero);
-	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE;
+	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
 	if (o->contiguous) {
-		int nt = tw * th;
 		TileSeeds *seeds = xcalloc((size_t)nt, sizeof(TileSeeds));
 		int *tq = xmalloc((size_t)nt * sizeof(int));
 		int tq_tail = 0, stx = tile_of(sx), sty = tile_of(sy), sti = sty * tw + stx;
@@ -130,27 +155,16 @@ Rect op_magic_wand(Document *d, const Layer *l, int sx, int sy, const WandOption
 		for (int i = 0; i < nt; i++) xfree(seeds[i].pts);
 		xfree(seeds); xfree(tq);
 	} else {
-		uint8_t *src = xmalloc((size_t)TILE_SIZE * TILE_SIZE * 4);
-		for (int ty = 0; ty < th; ty++)
-			for (int tx = 0; tx < tw; tx++) {
-				Rect tr = rect_isect(tile_rect(tx, ty), doc_bounds(d));
-				int rw = rect_w(tr), rh = rect_h(tr);
-				op_read_source_region_u8(d, l, tr, o->all_layers, src);
-				Tile *mt = NULL; uint8_t *mp = NULL;
-				for (int y = 0; y < rh; y++)
-					for (int x = 0; x < rw; x++) {
-						float a = wand_alpha(color_dist_max4(src + ((size_t)y * rw + x) * 4, seed), tol, o->anti_aliased);
-						if (a <= 0.0f) continue;
-						if (!mt) { mt = surface_tile_mut(&mask, tx, ty); mp = tile_pin_mut(mt); }
-						mp[y * TILE_SIZE + x] = (uint8_t)(fclamp(a, 0.0f, 1.0f) * 255.0f + 0.5f);
-					}
-				if (mt) tile_unpin_mut(mt);
-			}
-		xfree(src);
+		Tile **tiles = xcalloc((size_t)nt, sizeof(Tile *));
+		WandGlobalCtx wc = { d, l, o->all_layers, o->anti_aliased, { seed[0], seed[1], seed[2], seed[3] }, tol, tw, th, tiles };
+		par_for(nt, wand_global_tile_fn, &wc);
+		for (int ti = 0; ti < nt; ti++) if (tiles[ti]) surface_put_tile(&mask, ti % tw, ti / tw, tiles[ti]);
+		xfree(tiles);
 	}
 	SurfShapeCtx ctx = { &mask };
 	Rect r = sel_apply_shape(d, doc_bounds(d), surf_shape_fn, &ctx, op);
 	surface_free(&mask);
+	PC_ZONE_END();
 	return r;
 }
 
