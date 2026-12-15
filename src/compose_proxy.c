@@ -156,30 +156,31 @@ static bool g_view_working, g_view_has_more;
 static uint64_t g_view_synced_gen;
 
 static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
-                             const uint32_t *batch, int nb, int step) {
+                             const uint32_t *batch, int nb, int step, uint8_t flag) {
 	if (nb <= 0) return true;
 	if (!compose_gpu_sync_view(cg, c, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) return false;
-	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; ever_step[batch[k]] = (uint8_t)step; }
+	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; ever_step[batch[k]] = (uint8_t)step | flag; }
 	return true;
 }
 
-static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step, int tw, int tx0, int ty0, int tx1, int ty1, int pass_ring, int vtx0, int vty0, int vtx1, int vty1, int step, uint64_t t0, uint64_t budget) {
+static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step, int tw, int tx0, int ty0, int tx1, int ty1, int pass_ring, int vtx0, int vty0, int vtx1, int vty1, int step, uint8_t flag, uint64_t t0, uint64_t budget) {
 	uint32_t stack_ord[256], batch[64]; int max_o = (step >= 16 && !cphoto_env_opt_in("CPHOTO_ZOOM_MAX_STEP8")) ? 4096 : 256;
 	uint32_t *order = max_o > 256 ? (uint32_t *)pc_alloc((size_t)max_o * sizeof(uint32_t), MEM_SCRATCH) : stack_ord;
 	int no = 0, nb = 0; bool has_cold = false, ok = true;
 	for (int ty = ty0; ty <= ty1 && no < max_o; ty++) for (int tx = tx0; tx <= tx1 && no < max_o; tx++) {
 		if (pass_ring && tx >= vtx0 && tx <= vtx1 && ty >= vty0 && ty <= vty1) continue;
 		int idx = ty * tw + tx;
-		if (!c->gpu_dirty[idx] && ever_step[idx] != 0 && (ever_step[idx] & 0x7Fu) <= (uint8_t)step) continue;
+		if (flag && ever_step[idx] != 0) continue;
+		if (!c->gpu_dirty[idx] && ever_step[idx] != 0 && !(ever_step[idx] & 0x80u) && ever_step[idx] <= (uint8_t)step) continue;
 		order[no++] = (uint32_t)idx;
 	}
 	compose_gpu_sort_center_out(order, no, tw, (vtx0 + vtx1) / 2, (vty0 + vty1) / 2);
 	for (int oi = 0; oi < no; oi++) {
 		uint32_t idx = order[oi]; if (ever_step[idx] == 0 || (ever_step[idx] & 0x7Fu) > (uint8_t)step) has_cold = true;
 		batch[nb++] = idx; int limit = step >= 16 ? 64 : ((d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64));
-		if (nb >= limit) { if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step)) { ok = false; break; } nb = 0; has_cold = false; if (plat_ticks() - t0 >= budget) break; }
+		if (nb >= limit) { if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag)) { ok = false; break; } nb = 0; has_cold = false; if (plat_ticks() - t0 >= budget) break; }
 	}
-	if (ok) ok = flush_sync_batch(cg, c, d, ever_step, batch, nb, step);
+	if (ok) ok = flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag);
 	if (order != stack_ord) pc_free(order); return ok;
 }
 
@@ -226,19 +227,21 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	int rtx0 = vtx1 >= vtx0 ? imax(0, vtx0 - 1) : 0, rty0 = vty1 >= vty0 ? imax(0, vty0 - 1) : 0;
 	int rtx1 = vtx1 >= vtx0 ? imin(tw - 1, vtx1 + 1) : -1, rty1 = vty1 >= vty0 ? imin(th - 1, vty1 + 1) : -1;
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
-	bool ok = sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, cur_step, t0, (freq * 14ULL) / 1000ULL);
+	bool zoom_out = s_shown_step > 0 && cur_step > s_shown_step && !cphoto_env_opt_in("CPHOTO_ZOOM_SYNC");
+	bool ok = zoom_out ? sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, imin(64, cur_step * 2), 0x80u, t0, (freq * 14ULL) / 1000ULL)
+		: sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, (freq * 14ULL) / 1000ULL);
 	bool vis_dirty = false;
 	for (int ty = vty0; ty <= vty1; ty++) for (int tx = vtx0; tx <= vtx1; tx++) {
 		int idx = ty * tw + tx;
-		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || s_ever_step[idx] > (uint8_t)cur_step) vis_dirty = true;
+		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || (s_ever_step[idx] & 0x80u) || s_ever_step[idx] > (uint8_t)cur_step) vis_dirty = true;
 	}
 	uint64_t ring_budget = (freq * 4ULL) / 1000ULL;
 	if (ok && !vis_dirty && plat_ticks() - t0 < ring_budget)
-		ok = sync_tile_box(s_cg, c, d, s_ever_step, tw, rtx0, rty0, rtx1, rty1, 1, vtx0, vty0, vtx1, vty1, cur_step, t0, ring_budget);
+		ok = sync_tile_box(s_cg, c, d, s_ever_step, tw, rtx0, rty0, rtx1, rty1, 1, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, ring_budget);
 	bool more = false;
 	for (int ty = rty0; !more && ty <= rty1; ty++) for (int tx = rtx0; tx <= rtx1; tx++) {
 		int idx = ty * tw + tx;
-		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || s_ever_step[idx] > (uint8_t)cur_step) { more = true; break; }
+		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || (s_ever_step[idx] & 0x80u) || s_ever_step[idx] > (uint8_t)cur_step) { more = true; break; }
 	}
 	g_view_has_more = more; g_view_working = ok; if (ok) s_shown_step = cur_step;
 	if (!ok) { PC_ZONE_END(); return false; }
