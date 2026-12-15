@@ -636,8 +636,9 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 static void upload_cpu_results(CompGpu *cg, CompCache *c, const Document *d, const uint32_t *dirty_tiles, int ndirty, int from, int step, int ncpu) {
 	if (ncpu <= 0) return;
 	PC_ZONE_BEGIN("gpu.cpu_jobs", CAT_UI);
-	uint8_t *rgba = (uint8_t *)pc_alloc((size_t)ncpu * TILE_SIZE * TILE_SIZE * 4u, MEM_SCRATCH);
-	compose_gpu_run_cpu_jobs(c, d, cg->cpu_jobs, ncpu, rgba);
+	uint8_t *rgba = NULL; int rn = 0;
+	if (c && cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) { if (!render_thread_run_or_submit(d, cg->cpu_jobs, ncpu, from, step, &rgba, &rn)) { for (int j = 0; j < ncpu; j++) for (int k = 0; k < ndirty; k++) if (dirty_tiles[k] == cg->cpu_jobs[j].tile_idx) cg->tstate[k].done = true; PC_ZONE_END(); return; } }
+	else { rgba = (uint8_t *)pc_alloc((size_t)ncpu * TILE_SIZE * TILE_SIZE * 4u, MEM_SCRATCH); compose_gpu_run_cpu_jobs(c, d, cg->cpu_jobs, ncpu, rgba); }
 	for (int j = 0; j < ncpu; j++) {
 		const uint8_t *tile = rgba + (size_t)j * TILE_SIZE * TILE_SIZE * 4u;
 		uint32_t tidx = cg->cpu_jobs[j].tile_idx;
@@ -652,8 +653,7 @@ static void upload_cpu_results(CompGpu *cg, CompCache *c, const Document *d, con
 			cg->tstate[k].cur_li = from; cg->tstate[k].buf = buf; cg->tstate[k].slot = slot; cg->tstate[k].has_seed = true;
 		}
 	}
-	pc_free(rgba);
-	PC_ZONE_END();
+	pc_free(rgba); PC_ZONE_END();
 }
 
 static int build_milestones(const CompGpu *cg, int nlayers, SyncMilestone *ms) {

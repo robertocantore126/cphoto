@@ -358,6 +358,12 @@ void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts);
 bool gpu_graph_lookup(GpuGraph *gg, int li, int tx, int ty, int step, uint64_t cur_gen,
                       uint32_t *out_buf, uint32_t *out_slot, int *out_skip_k);
 void gpu_graph_populate(GpuGraph *gg, PlatGpuRes *res, const Document *d, const GpuTreeState *ts, uint64_t cur_gen);
+/* S3: Asynchronous render thread for CPU prefix & CPU tile jobs (CPHOTO_RENDER_THREAD) */
+void render_thread_drop(void);
+bool render_thread_pending(void);
+void render_thread_requeue_ready(CompCache *c, const Document *d);
+bool render_thread_run_or_submit(const Document *d, const GpuCpuJob *jobs, int njobs,
+                                 int from, int step, uint8_t **out_rgba_ptr, int *out_n);
 GpuPlanCache *gpu_plan_cache_create(void);
 void gpu_plan_cache_destroy(GpuPlanCache *pc);
 void gpu_plan_cache_clear(GpuPlanCache *pc);

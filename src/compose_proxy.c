@@ -196,6 +196,7 @@ CompGpu *compose_gpu_view_cg(void) { return g_view_cg; }
 /* The display's device is going away: drop what hangs from it now. A new device may land at the
  * same address, and by then this one's lock and context are freed. */
 void compose_gpu_view_drop(void) {
+	render_thread_drop();
 	if (g_view_cg) compose_gpu_destroy(g_view_cg);
 	g_view_cg = NULL;
 	g_view_g = NULL;
@@ -219,7 +220,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 		compose_gpu_reset_doc(s_cg);
 		g_view_reset = false;
 	}
-	g_view_synced_gen = c->gpu_dirty_gen;
+	render_thread_requeue_ready(c, d); g_view_synced_gen = c->gpu_dirty_gen;
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
 	if (vp->mip_shift > cur_step && (vp->mip_shift == 2 || vp->mip_shift == 4 || vp->mip_shift == 8)) cur_step = vp->mip_shift;
 	int vx0 = iclamp((int)floor(vp->pan_x), 0, d->w), vy0 = iclamp((int)floor(vp->pan_y), 0, d->h);
@@ -255,7 +256,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 }
 
 bool compose_gpu_view_pending(const CompCache *c) {
-	return g_view_working && c && c->gpu_dirty && (g_view_has_more || c->gpu_dirty_gen != g_view_synced_gen);
+	return g_view_working && c && c->gpu_dirty && (g_view_has_more || c->gpu_dirty_gen != g_view_synced_gen || render_thread_pending());
 }
 
 bool compose_gpu_view_active(void) { return g_view_working; }
