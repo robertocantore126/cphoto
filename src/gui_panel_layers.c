@@ -388,6 +388,7 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 
 /* Dragging a row reorders the layer: the insertion line follows the pointer, or drops inside a group. */
 static void layers_drag(App *a, Rect list, int rh, int srh) {
+	(void)srh;
 	Ui *u = &a->ui;
 	Session *s = &a->s;
 	Document *d = s->doc;
@@ -395,11 +396,21 @@ static void layers_drag(App *a, Rect list, int rh, int srh) {
 		if (abs(u->my - u->press_y) > S(u, 6)) a->layer_dragging = true;
 		if (a->layer_dragging) {
 			a->drag_into_group = -1;
-			int ry = list.y0 - a->layer_scroll, best_y = ry, best_to = d->nlayers;
+			int base_y = list.y0 - a->layer_scroll, target_y = u->my - base_y;
+			int best_y = base_y, best_to = d->nlayers;
 			bool multi = layer_selected_count(d) > 1;
-			for (int k = 0; k < d->nlayers; k++) {
-				int i = d->nlayers - 1 - k;
-				if (!layer_row_visible(a, d, i)) continue;
+			/* Binary-search g_vis_y for the row at u->my so dragging is O(log N) even at 8k+ layers. */
+			int lo = 0, hi = g_vis_nrows;
+			while (lo < hi) {
+				int mid = (lo + hi) >> 1;
+				if (g_vis_y[mid + 1] <= target_y) lo = mid + 1;
+				else hi = mid;
+			}
+			int r0 = imax(0, lo - 1), r1 = imin(g_vis_nrows, lo + 2);
+			best_y = base_y + (r0 < g_vis_nrows ? g_vis_y[r0] : g_vis_total);
+			best_to = r0 < g_vis_nrows ? g_vis_rows[r0] + 1 : 0;
+			for (int r = r0; r < r1; r++) {
+				int i = g_vis_rows[r], ry = base_y + g_vis_y[r];
 				if (d->layers[i]->kind == LAYER_GROUP && u->my >= ry + rh / 4 && u->my <= ry + (rh * 3) / 4) {
 					bool ok = i != a->drag_layer && doc_layer_can(d, i, LOCK_ACT_STYLE, false) &&
 						!doc_is_descendant(d, i, d->layers[a->drag_layer]->id) && (!multi || !layer_in_move_set(d, i));
@@ -410,9 +421,10 @@ static void layers_drag(App *a, Rect list, int rh, int srh) {
 					}
 				}
 				if (abs(u->my - ry) < abs(u->my - best_y)) { best_y = ry; best_to = i + 1; }
-				ry += rh + (app_layer_fx_subrows(d->layers[i]) + app_smart_filter_subrows(d->layers[i])) * srh;
+				int next_y = base_y + g_vis_y[r + 1];
+				int next_to = (r + 1 < g_vis_nrows) ? (g_vis_rows[r + 1] + 1) : 0;
+				if (abs(u->my - next_y) < abs(u->my - best_y)) { best_y = next_y; best_to = next_to; }
 			}
-			if (abs(u->my - ry) < abs(u->my - best_y)) { best_y = ry; best_to = 0; }
 			if (a->drag_into_group < 0)
 				fill_rect(&u->fb, rect_make(list.x0, best_y - S(u, 1), list.x1, best_y + S(u, 1)), u->t.accent);
 			a->drag_target = best_to;

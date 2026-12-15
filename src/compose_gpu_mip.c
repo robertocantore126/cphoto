@@ -221,7 +221,8 @@ void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_
 				h = (h + 1u) & (MIP_HASH_CAP - 1u);
 			}
 			if (hit && hit->seq == t->seq) { hit->last_gen = cur_gen; continue; }
-			TileMeta tm; tile_meta_get(s, t, &tm); if (tm.uniform) continue;
+			if (t->is_uniform) continue;
+			if (t->data) { TileMeta tm; tile_meta_get(s, t, &tm); if (tm.uniform) continue; }
 			if (nt >= cap_tasks) {
 				int ncap = cap_tasks * 2; if (ncap > max_tasks) ncap = max_tasks;
 				MipTask *ntasks = (MipTask *)pc_alloc((size_t)ncap * sizeof(MipTask), MEM_SCRATCH);
