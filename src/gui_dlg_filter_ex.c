@@ -59,6 +59,45 @@ static void snap_restore(App *a) {
 
 static const char NO_TARGET[] = "Could not apply the filter because the target is hidden, locked or empty.";
 
+typedef struct { App *a; const char *name; bool show_prog; } FilterIntCtx;
+
+static bool filter_ui_cancel(void *ctx) {
+	FilterIntCtx *c = (FilterIntCtx *)ctx;
+	MSG m;
+	PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE);
+	if (c->show_prog && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) return true;
+	return false;
+}
+
+static void filter_ui_progress(void *ctx, float frac) {
+	FilterIntCtx *c = (FilterIntCtx *)ctx;
+	if (!c->show_prog || !c->a) return;
+	snprintf(c->a->s.status, sizeof c->a->s.status, "%s... %d%% (Esc to cancel)", c->name, (int)(frac * 100.0f + 0.5f));
+}
+
+static bool s_split_preview = false;
+
+static void apply_split_left_restore(App *a) {
+	if (!s_split_preview || !a->f_snap_active || !a->f_snap_buf || !a->s.doc) return;
+	Layer *l = doc_active_mut(a->s.doc);
+	if (!l || (!a->f_snap_mask && l->kind != LAYER_RASTER)) return;
+	Rect vr = !rect_is_empty(a->s.cache.view_rect) ? a->s.cache.view_rect : doc_bounds(a->s.doc);
+	int mid_x = (vr.x0 + vr.x1) / 2;
+	Rect snap_r = rect_xywh(a->f_snap_x, a->f_snap_y, a->f_snap_w, a->f_snap_h);
+	Rect left = rect_isect(snap_r, rect_make(snap_r.x0, snap_r.y0, mid_x, snap_r.y1));
+	if (rect_is_empty(left)) return;
+	int lw = rect_w(left), lh = rect_h(left);
+	float *tmp = xmalloc((size_t)lw * (size_t)lh * 4 * sizeof(float));
+	for (int y = 0; y < lh; y++) {
+		size_t si = ((size_t)(left.y0 - snap_r.y0 + y) * (size_t)a->f_snap_w + (size_t)(left.x0 - snap_r.x0)) * 4;
+		memcpy(tmp + (size_t)y * (size_t)lw * 4, a->f_snap_buf + si, (size_t)lw * 4 * sizeof(float));
+	}
+	Surface *sf = a->f_snap_mask ? &l->mask : &l->pixels;
+	surface_write_rgba_region(sf, left, tmp);
+	xfree(tmp);
+	session_invalidate(&a->s, left);
+}
+
 /* false when nothing was applied (no document, or no target: then it says why) */
 static bool apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist, bool restore_snap) {
 	if (!a->s.doc) return false;
@@ -89,52 +128,16 @@ static bool apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist
 		}
 		return true;
 	}
-	{
-		FilterExParams p = *pin;
-		p.map_rgba = a->f_displace_map; p.map_w = a->f_displace_w; p.map_h = a->f_displace_h;
-		char err[256] = { 0 };
-		bool ok = engine_filter_apply(&a->s, &p, push_hist, err, sizeof err);
-		if (!ok && err[0] && a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", err);
-		return ok;
-	}
-	Surface *sf = masked ? &l->mask : &l->pixels;
 	FilterExParams p = *pin;
-	memcpy(p.fg, a->s.fg, 16); memcpy(p.bg, a->s.bg, 16);
 	p.map_rgba = a->f_displace_map; p.map_w = a->f_displace_w; p.map_h = a->f_displace_h;
-	bool full = filter_ex_needs_full(k);
-	int grow = filter_ex_halo(&p);
-	Rect dom = doc_bounds(d);
-	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
-	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g), m = (size_t)rect_w(r) * (size_t)rect_h(r);
-	float *in = xmalloc_try(n * 4 * sizeof(float)), *out = xmalloc_try(n * 4 * sizeof(float));
-	float *write_buf = xmalloc_try(m * 4 * sizeof(float));
-	float *sel = d->has_selection ? xmalloc_try(m * sizeof(float)) : NULL;
-	if (!in || !out || !write_buf || (d->has_selection && !sel)) {
-		xfree(in); xfree(out); xfree(write_buf); xfree(sel);
-		if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", "Not enough memory to apply the filter to an area this large.");
-		return false;
-	}
-	surface_read_rgba_region(sf, g, in);
-	if (sel) surface_read_mask_region(&d->selection, r, sel);
-	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
-	filter_ex_apply(&p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
-	size_t rw = (size_t)rect_w(r);
-	for (int y = 0; y < rect_h(r); y++) {
-		for (int x = 0; x < rect_w(r); x++) {
-			size_t si = ((size_t)(fp.ry + y) * (size_t)fp.w + (size_t)(fp.rx + x)) * 4;
-			size_t di = ((size_t)y * rw + (size_t)x) * 4;
-			float cov = sel ? sel[(size_t)y * rw + (size_t)x] : 1.0f;
-			for (int c = 0; c < 3; c++) write_buf[di + c] = in[si + c] + (out[si + c] - in[si + c]) * cov;
-			write_buf[di + 3] = (k == FILTER_CLOUDS || k == FILTER_FIBERS) ? out[si + 3] : in[si + 3];
-			if (sel) write_buf[di + 3] = in[si + 3] + (write_buf[di + 3] - in[si + 3]) * cov;
-		}
-	}
-	surface_write_rgba_region(sf, r, write_buf);
-	session_invalidate(&a->s, r);
-	session_refresh_layer_fx(&a->s, l);
-	if (push_hist) history_push(&a->s, filter_ex_name(k));
-	xfree(in); xfree(out); xfree(write_buf); xfree(sel);
-	return true;
+	FilterIntCtx ic = { a, filter_ex_name(k), push_hist };
+	Interrupt it = { filter_ui_cancel, filter_ui_progress, &ic };
+	char err[256] = { 0 };
+	bool ok = engine_filter_apply_ex(&a->s, &p, push_hist, it, err, sizeof err);
+	if (ok && !push_hist && s_split_preview) apply_split_left_restore(a);
+	if (push_hist) snprintf(a->s.status, sizeof a->s.status, ok ? "%s applied" : "Cancelled %s", filter_ex_name(k));
+	if (!ok && err[0] && a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", err);
+	return ok;
 }
 
 static bool pick_displace_map(App *a) {
@@ -321,7 +324,11 @@ void gui_dlg_filter_ex(App *a) {
 		Rect nr = gui_dialog_row(a, c, &y, S(u, 20));
 		draw_text(&u->fb, nr, note, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
 	}
-	bool prev_ch = ui_checkbox(u, uid("fe.prev", 0), gui_dialog_row(a, c, &y, S(u, 26)), "Preview", &a->f_preview);
+	Rect prow = gui_dialog_row(a, c, &y, S(u, 26));
+	int half_w = rect_w(prow) / 2;
+	bool prev_ch = ui_checkbox(u, uid("fe.prev", 0), rect_make(prow.x0, prow.y0, prow.x0 + half_w, prow.y1), "Preview", &a->f_preview);
+	bool split_ch = ui_checkbox(u, uid("fe.split", 0), rect_make(prow.x0 + half_w, prow.y0, prow.x1, prow.y1), "Split (L/R)", &s_split_preview);
+	if (split_ch && a->f_preview) ch = true;
 	ui_disabled_pop(u);
 	static bool s_fe_pending = false;
 	static double s_fe_ms = 0.0;
