@@ -409,6 +409,11 @@ void compose_set_mip_gpu(PlatGpu *g);
 void compose_gpu_view_drop(void); /* before the PlatGpu it was made with is destroyed */
 PlatGpuRes *compose_gpu_res(const CompGpu *cg);
 static inline int compose_gpu_view_step(double inv_zoom) {
+	if (!cphoto_env_opt_in("CPHOTO_ZOOM_MAX_STEP8")) {
+		if (inv_zoom >= 48.0) return 64;
+		if (inv_zoom >= 24.0) return 32;
+		if (inv_zoom >= 12.0) return 16;
+	}
 	return inv_zoom >= 6.0 ? 8 : inv_zoom >= 3.0 ? 4 : inv_zoom >= 1.5 ? 2 : 1;
 }
 void cache_free(CompCache *c);

@@ -671,7 +671,7 @@ bool plat_gpu_res_compose_step(PlatGpuRes *r, int doc_w, int doc_h,
                                const GpuResRange *ranges, int nranges,
                                const uint32_t *tlist, int ntlist, int step) {
 	if (!r || ntlist <= 0) return false;
-	if (step != 1 && step != 2 && step != 4 && step != 8) step = 1;
+	if (step != 1 && step != 2 && step != 4 && step != 8 && step != 16 && step != 32 && step != 64) step = 1;
 	plat_gpu_lock(r->gpu);
 	if (!plat_gpu_res_ensure_target(r, doc_w, doc_h) ||
 		!ensure_dyn_sbuf(r, &r->entries_buf, &r->entries_srv, &r->entries_cap, sizeof(GpuResEntry), (uint32_t)nentries, entries) ||
@@ -697,7 +697,8 @@ bool plat_gpu_res_compose_step(PlatGpuRes *r, int doc_w, int doc_h,
 	ID3D11DeviceContext_CSSetConstantBuffers(r->ctx, 0, 1, &r->cb_comp);
 	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 22, srvs);
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(r->ctx, 0, 1, &r->out_uav, NULL);
-	ID3D11DeviceContext_Dispatch(r->ctx, (UINT)(16 / step), (UINT)(16 / step), (UINT)ntlist);
+	UINT gxy = step >= 16 ? 1u : (UINT)(16 / step);
+	ID3D11DeviceContext_Dispatch(r->ctx, gxy, gxy, (UINT)ntlist);
 
 	ID3D11UnorderedAccessView *nu = NULL;
 	ID3D11ShaderResourceView *ns[22] = { 0 };

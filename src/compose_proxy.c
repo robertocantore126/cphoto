@@ -390,7 +390,7 @@ static void cpu_tile_job(void *ctx, int k) {
 	const Document *d = bc->d;
 	CompCache *c = bc->c;
 	int st = j->step > 1 ? j->step : 1;
-	int L = (st >= 8) ? 3 : (st >= 4) ? 2 : (st >= 2) ? 1 : 0;
+	int L = (st >= 64) ? 6 : (st >= 32) ? 5 : (st >= 16) ? 4 : (st >= 8) ? 3 : (st >= 4) ? 2 : (st >= 2) ? 1 : 0;
 	Rect tr = rect_isect(tile_rect(j->tx, j->ty), rect_make(0, 0, d->w, d->h));
 	uint8_t *dst = bc->out_rgba + (size_t)k * TILE_SIZE * TILE_SIZE * 4u;
 	memset(dst, 0, (size_t)TILE_SIZE * TILE_SIZE * 4u);
