@@ -192,7 +192,7 @@ static void smart_tile_worker(void *ctx, int idx) {
 }
 
 bool smart_apply_filter_tiled(const Document *d, const SmartData *sd, Surface *res,
-                              const SmartFilterEntry *fe, uint64_t stage_key, bool *out_clipped) {
+                              const SmartFilterEntry *fe, uint64_t stage_key, const Rect *dirty_roi, bool *out_clipped) {
 	if (!cphoto_env_on("CPHOTO_SMART_TILES")) return false;
 	FilterKind k = (FilterKind)fe->kind;
 	SmartTileJob job;
@@ -222,6 +222,7 @@ bool smart_apply_filter_tiled(const Document *d, const SmartData *sd, Surface *r
 	Rect ur = rect_make(content.x0 - pad, content.y0 - pad, content.x1 + pad, content.y1 + pad);
 	Rect r = rect_isect(ur, dom);
 	if (fe->has_region) r = rect_isect(r, fe->region);
+	if (dirty_roi && !rect_is_empty(*dirty_roi)) r = rect_isect(r, *dirty_roi);
 	if (r.x0 != ur.x0 || r.y0 != ur.y0 || r.x1 != ur.x1 || r.y1 != ur.y1) *out_clipped = true;
 	if (rect_is_empty(r)) return true;
 	Rect ug = rect_make(r.x0 - job.grow, r.y0 - job.grow, r.x1 + job.grow, r.y1 + job.grow);

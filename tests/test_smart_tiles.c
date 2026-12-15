@@ -57,11 +57,11 @@ int main(void) {
 	bool clipped = false;
 	/* Note: smart_apply_filter_tiled used keys[1]; test cache reuse via explicit key */
 	smart_tile_cache_clear();
-	if (!smart_apply_filter_tiled(s.doc, sl->smart, &tmp, &sl->smart->filters[0], 0x12345678ULL, &clipped)) {
+	if (!smart_apply_filter_tiled(s.doc, sl->smart, &tmp, &sl->smart->filters[0], 0x12345678ULL, NULL, &clipped)) {
 		fprintf(stderr, "FAIL: smart_apply_filter_tiled cold returned false\n"); return 1;
 	}
 	Surface tmp2; surface_clone(&tmp2, &sl->smart->source);
-	if (!smart_apply_filter_tiled(s.doc, sl->smart, &tmp2, &sl->smart->filters[0], 0x12345678ULL, &clipped)) {
+	if (!smart_apply_filter_tiled(s.doc, sl->smart, &tmp2, &sl->smart->filters[0], 0x12345678ULL, NULL, &clipped)) {
 		fprintf(stderr, "FAIL: smart_apply_filter_tiled warm returned false\n"); return 1;
 	}
 	smart_tile_cache_stats(&h1, &m1, &e1, &fb1);
