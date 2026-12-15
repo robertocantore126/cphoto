@@ -326,6 +326,7 @@ void engine_transform_bg_cancel(TfBgWork *w);
 void engine_xf_bake_start(Session *s, int idx);
 void engine_xf_bake_poll(Session *s);
 void engine_xf_bake_wait(Session *s);
+void session_tile_mem_note(const Session *s, char *out, size_t cap);
 
 /* Layer panel operations that take arguments (the panel calls these). */
 void layer_set_visible(Session *s, int index, bool visible);

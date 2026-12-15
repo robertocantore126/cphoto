@@ -1104,6 +1104,18 @@ static void move_commit_raster_worker(void *ctx, int i) {
 	l->ox = l->oy = 0;
 }
 
+void session_tile_mem_note(const Session *s, char *out, size_t cap) {
+	SpillStats st; spill_stats(&st);
+	int64_t doc_t = 0;
+	if (s && s->doc) {
+		for (int i = 0; i < s->doc->nlayers; i++)
+			doc_t += s->doc->layers[i]->pixels.count + s->doc->layers[i]->mask.count;
+	}
+	int64_t hist_t = st.live > doc_t ? st.live - doc_t : 0;
+	snprintf(out, cap, "tiles doc=%lld other=%lld res=%lldMB pack=%lldMB",
+		(long long)doc_t, (long long)hist_t, (long long)(st.resident >> 20), (long long)(st.packed_bytes >> 20));
+}
+
 static void tool_up_move(Session *s) {
 	if (s->move_marquee) {
 		s->move_marquee = false;
@@ -1174,6 +1186,7 @@ static void tool_up_move(Session *s) {
 		history_push(s, "Move");
 		PC_ZONE_END_ID(hp);
 	}
+	{ char mn[128]; session_tile_mem_note(s, mn, sizeof mn); PC_ZONE_NOTE("%s", mn); }
 	PC_ZONE_END();
 }
 

@@ -517,7 +517,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	bool moved_out = !g.gpu_mode && !rect_is_empty(g.clip) && !rect_is_empty(vis) && memcmp(&seen, &vis, sizeof vis) != 0;
 	if (g.built && !relevel && !moved_out && !memcmp(g.quad, quad, sizeof g.quad)) return;
 	PC_ZONE_BEGIN("tf.preview", CAT_UI);
-	PC_ZONE_NOTE("%d layers path=%s", g.n, g.flat_set ? (g.gpu_mode ? "flat_gpu" : "flat_cpu") : (g.gpu_mode ? "gpu" : "cpu"));
+	{ char mn[128]; session_tile_mem_note(s, mn, sizeof mn); PC_ZONE_NOTE("%d layers path=%s %s", g.n, g.flat_set ? (g.gpu_mode ? "flat_gpu" : "flat_cpu") : (g.gpu_mode ? "gpu" : "cpu"), mn); }
 	if (relevel) { /* zoomed while transforming: keep the backdrop at the new level */
 		if (!a->gpu_canvas_active) {
 			int lo = d->nlayers, hi = -1;
