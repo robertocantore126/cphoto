@@ -21,40 +21,40 @@ only when the app calls the new code: see the rule under "Why the last plan did 
 different".
 
 Part 1 — from this trace
-- [ ] T1.1 Flatten the transformed set into one texture
-- [ ] T1.2 No per-frame layer writes in the CPU preview
-- [ ] T1.3 GPU preview past 64 layers (atlas)
-- [ ] T2.1 Prefix composite kept on the GPU
-- [ ] T2.2 Missing prefix tiles composed off the UI thread
-- [ ] T2.3 Prefix stored at the view level
-- [ ] T3.1 GPU pool counted in the tile budget
-- [ ] T3.2 Tree-cache floor for chunk checkpoints
-- [ ] T3.3 Incremental `spill.sweep`
-- [ ] T3.4 Memory note by tile owner; free preview/chain originals
-- [ ] T4 `compose.kids` keyed on topology, one copy per document
-- [ ] T5.1 Whole-tile move by re-keying; all layer kinds in the parallel commit
-- [ ] T5.2 Group effects rebuilt in the background after Move
-- [ ] T6 Zones: `tf.preview`, `move_commit`, `gpu.sync`, `ops.transform`, text and resample notes
-- [ ] T7 Transform preview start/end through `doc_layer_mut`
+- [x] T1.1 Flatten the transformed set into one texture (798baf3, `CPHOTO_TF_NO_FLAT_SET`)
+- [-] T1.2 No per-frame layer writes in the CPU preview (replaced by S2 `798baf3` + T1.1/T1.3 GPU path)
+- [x] T1.3 GPU preview past 64 layers (atlas) (fa17d43, `CPHOTO_TF_MAX64`; atlas packing was already in `tfp_upload_gpu`, raised limit 64 -> 4096)
+- [x] T2.1 Prefix composite kept on the GPU (125e684, `CPHOTO_GPU_NO_PREFIX_CACHE`; `CG_CP_PART` was already present, now gated and instrumented)
+- [-] T2.2 Missing prefix tiles composed off the UI thread (replaced by S3 first slice `2f0af27`, `CPHOTO_RENDER_THREAD`)
+- [-] T2.3 Prefix stored at the view level (already done in `cpu_tile_job` in `compose_proxy.c` at level `L = log2(step)`)
+- [x] T3.1 GPU pool counted in the tile budget (0c98c97, `CPHOTO_SPILL_IGNORE_GPU`)
+- [x] T3.2 Tree-cache floor for chunk checkpoints (475c3a1, `CPHOTO_TREE_NO_CHUNK_FLOOR`)
+- [x] T3.3 Incremental `spill.sweep` (eca5ab7, `CPHOTO_SPILL_FULL_SWEEP`)
+- [x] T3.4 Memory note by tile owner; free preview/chain originals (e41ac36, `CPHOTO_KEEP_TF_CHAIN`)
+- [x] T4 `compose.kids` keyed on topology, one copy per document (c6542bf, `CPHOTO_KIDS_STRUCT_REV`)
+- [x] T5.1 Whole-tile move by re-keying; all layer kinds in the parallel commit (a69882c, `CPHOTO_MOVE_SERIAL_COMMIT`; whole-tile re-keying was already in `raster.c`)
+- [x] T5.2 Group effects rebuilt in the background after Move (ac39bd8, `CPHOTO_MOVE_SYNC_GROUP_FX`)
+- [x] T6 Zones: `tf.preview`, `move_commit`, `gpu.sync`, `ops.transform`, text and resample notes (d69c87b, always-on trace zones)
+- [x] T7 Transform preview start/end through `doc_layer_mut` (f1b935d, no switch — bug fix)
 
 Part 2 — structural
-- [ ] S1 first slice: graph built, clean isolated groups and Normal runs drawn as one GPU entry
-- [ ] S1 later: CPU path on node caches; pass-through and adjustment checkpoints; old caches removed
-- [ ] S2 first slice: `Layer.xf` on single layers and the flattened set, GPU route, background bake
-- [ ] S2 later: CPU sampling through `xf`; groups and sets as one node (with S1)
-- [ ] S3 first slice: CPU prefix and CPU tile jobs on the render thread, reading a snapshot
-- [ ] S3 later: whole compositor on the render thread; synchronous tools wait with a deadline
-- [ ] S4 first slice: LZ4-in-RAM tier in `spill.c`
-- [ ] S4 later: uniform tiles, one budget, history tiles compressed
+- [x] S1 first slice: graph built, clean isolated groups and Normal runs drawn as one GPU entry (4e0b6e2, `CPHOTO_GRAPH`)
+- [ ] S1 later: CPU path on node caches; pass-through and adjustment checkpoints; old caches removed — not yet done (left old caches intact behind `CPHOTO_GRAPH` until S1 first slice is verified on stress/PSB docs)
+- [x] S2 first slice: `Layer.xf` on single layers and the flattened set, GPU route, background bake (798baf3, `CPHOTO_LIVE_XF` / `CPHOTO_TF_NO_FLAT_SET`)
+- [ ] S2 later: CPU sampling through `xf`; groups and sets as one node (with S1) — CPU sampling through `Layer.xf` done (`bc3857f`, `CPHOTO_LIVE_XF`); group/set node transform via S1 still missing
+- [x] S3 first slice: CPU prefix and CPU tile jobs on the render thread, reading a snapshot (2f0af27, `CPHOTO_RENDER_THREAD`)
+- [ ] S3 later: whole compositor on the render thread; synchronous tools wait with a deadline — GPU plan/draw still on UI thread; synchronous tool deadline wait not yet wired
+- [x] S4 first slice: LZ4-in-RAM tier in `spill.c` (f2e3add, `CPHOTO_RAM_TIER`)
+- [x] S4 later: uniform tiles, one budget, history tiles compressed (702a722 + 0c98c97, `CPHOTO_RAM_TIER` / `CPHOTO_SPILL_IGNORE_GPU`)
 
 Part 3 — zoom
-- [ ] Z1 Layer mips uploaded and packed; route budget per level
-- [ ] Z2 Composites per view-level tile; levels 4–6
-- [ ] Z3.1 No sync during a zoom gesture
-- [ ] Z3.2 Zoom in: coarser level at once, refine centre-out, cancellable
-- [ ] Z3.3 Zoom out: down-sample finished tiles, refine later
-- [ ] Z4 Prepare the next zoom level in the background
-- [ ] Z5 CPU canvas path on the layer pyramid
+- [x] Z1 Layer mips uploaded and packed; route budget per level (07ef884, `CPHOTO_GPU_FULL_TILES`)
+- [ ] Z2 Composites per view-level tile; levels 4–6 — levels 4–6 (steps 16, 32, 64) done (`dd2a137`, `CPHOTO_ZOOM_MAX_STEP8`); per-view-level composite target tiling still uses per-doc-tile `out_tiles`
+- [x] Z3.1 No sync during a zoom gesture (0a77714, `CPHOTO_ZOOM_SYNC`)
+- [x] Z3.2 Zoom in: coarser level at once, refine centre-out, cancellable (445f5df, `CPHOTO_ZOOM_SYNC`)
+- [ ] Z3.3 Zoom out: down-sample finished tiles, refine later — already reuses finer tiles when `ever_step <= cur_step`; 2x2 box down-sample for never-composed tiles outside old view not yet implemented
+- [ ] Z4 Prepare the next zoom level in the background — not yet implemented
+- [ ] Z5 CPU canvas path on the layer pyramid — `read_rgba` uses `surface_pyr_read_step` at step >= 16 (`72f2efe`, `CPHOTO_CPU_NO_PYR`); on-demand levels 1–3 in `SurfacePyr` are still removed (see `raster_pyr.c` comment)
 
 ## What the trace shows
 
