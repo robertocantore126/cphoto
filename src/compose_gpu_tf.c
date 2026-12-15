@@ -104,3 +104,60 @@ void compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs
 		}
 	}
 }
+
+/* ---- P2.1: Per-tile GPU entry plan cache ---- */
+
+enum { GPU_PLAN_SLOTS = 512 };
+
+typedef struct {
+	uint64_t key;
+	uint32_t tidx;
+	int count, cap;
+	GpuResEntry *entries;
+} GpuPlanSlot;
+
+struct GpuPlanCache {
+	GpuPlanSlot s[GPU_PLAN_SLOTS];
+};
+
+GpuPlanCache *gpu_plan_cache_create(void) {
+	return (GpuPlanCache *)pc_calloc(1, sizeof(GpuPlanCache), MEM_CACHE);
+}
+
+void gpu_plan_cache_clear(GpuPlanCache *pc) {
+	if (!pc) return;
+	for (int i = 0; i < GPU_PLAN_SLOTS; i++) { pc->s[i].key = 0; pc->s[i].count = 0; }
+}
+
+void gpu_plan_cache_destroy(GpuPlanCache *pc) {
+	if (!pc) return;
+	for (int i = 0; i < GPU_PLAN_SLOTS; i++) pc_free(pc->s[i].entries);
+	pc_free(pc);
+}
+
+static uint32_t plan_slot_idx(uint32_t tidx, uint64_t key) {
+	uint64_t h = (key ^ ((uint64_t)tidx * 0x9E3779B97F4A7C15ULL)) * 0xBF58476D1CE4E5B9ULL;
+	return (uint32_t)(h >> 32) & (GPU_PLAN_SLOTS - 1u);
+}
+
+bool gpu_plan_cache_get(const GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry **out, int *out_n) {
+	if (!pc || !key || cphoto_env_opt_in("CPHOTO_NO_GPU_PLAN_CACHE")) return false;
+	const GpuPlanSlot *sl = &pc->s[plan_slot_idx(tidx, key)];
+	if (sl->key != key || sl->tidx != tidx) return false;
+	*out = sl->entries; *out_n = sl->count;
+	return true;
+}
+
+void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry *entries, int n) {
+	if (!pc || !key || n < 0 || n > 4096 || cphoto_env_opt_in("CPHOTO_NO_GPU_PLAN_CACHE")) return;
+	GpuPlanSlot *sl = &pc->s[plan_slot_idx(tidx, key)];
+	if (n > sl->cap) {
+		int nc = sl->cap < 32 ? 32 : sl->cap * 2;
+		while (nc < n) nc *= 2;
+		pc_free(sl->entries);
+		sl->entries = (GpuResEntry *)pc_alloc((size_t)nc * sizeof(GpuResEntry), MEM_CACHE);
+		sl->cap = nc;
+	}
+	if (n > 0) memcpy(sl->entries, entries, (size_t)n * sizeof(GpuResEntry));
+	sl->key = key; sl->tidx = tidx; sl->count = n;
+}

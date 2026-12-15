@@ -306,9 +306,9 @@ struct PlatGpuRes {
 	ID3D11Texture2D *view_tex;
 	ID3D11UnorderedAccessView *view_uav;
 	int view_w, view_h;
-	ID3D11Buffer *upload_buf; uint32_t upload_off;
+	ID3D11Buffer *upload_buf; uint32_t upload_off, upload_ring;
 	bool up_batch; uint8_t *up_ptr; int up_n;
-	struct { uint32_t buf, dst_off, ring_off, bytes; } up_ops[256];
+	struct { uint32_t buf, dst_off, ring_off, bytes; } up_ops[512];
 	ID3D11Buffer *tf_buf; ID3D11ShaderResourceView *tf_srv; uint32_t tf_cap;
 	float tf_inv[9], tf_front;
 };
@@ -406,8 +406,12 @@ PlatGpuRes *plat_gpu_res_create(PlatGpu *g) {
 	ID3D11Device_CreateBuffer(r->dev, &cbd, NULL, &r->cb_view);
 
 	r->luts1d_buf = res_sbuf(r->dev, 4, RES_MAX_LUTS * 256u, false, &r->luts1d_srv, NULL);
-	D3D11_BUFFER_DESC ubd = { 16u << 20, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0, 0 };
-	ID3D11Device_CreateBuffer(r->dev, &ubd, NULL, &r->upload_buf);
+	r->upload_ring = cphoto_env_opt_in("CPHOTO_OLD_UPLOAD_RING") ? (16u << 20) : (32u << 20);
+	D3D11_BUFFER_DESC ubd = { r->upload_ring, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0, 0 };
+	if (FAILED(ID3D11Device_CreateBuffer(r->dev, &ubd, NULL, &r->upload_buf)) && r->upload_ring > (16u << 20)) {
+		r->upload_ring = 16u << 20; ubd.ByteWidth = r->upload_ring;
+		ID3D11Device_CreateBuffer(r->dev, &ubd, NULL, &r->upload_buf);
+	}
 
 	D3D11_BUFFER_DESC sbd = { 0 };
 	sbd.ByteWidth = RES_TILE_UINTS * 4u; sbd.Usage = D3D11_USAGE_STAGING; sbd.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
@@ -542,9 +546,9 @@ void plat_gpu_res_upload_begin(PlatGpuRes *r) { if (r) { upload_flush(r); r->up_
 void plat_gpu_res_upload_end(PlatGpuRes *r) { if (r) { upload_flush(r); r->up_batch = false; } }
 
 static void upload_pool_bytes(PlatGpuRes *r, uint32_t buf, uint32_t off, uint32_t bytes, const void *src) {
-	const uint32_t RING = 16u << 20;
+	const uint32_t RING = r->upload_ring ? r->upload_ring : (16u << 20);
 	if (r->up_batch && r->upload_buf && bytes <= RING) {
-		if (r->up_ptr && (r->upload_off + bytes > RING || r->up_n >= 256)) upload_flush(r);
+		if (r->up_ptr && (r->upload_off + bytes > RING || r->up_n >= 512)) upload_flush(r);
 		if (!r->up_ptr) {
 			D3D11_MAP mode = (r->upload_off + bytes > RING) ? (r->upload_off = 0, D3D11_MAP_WRITE_DISCARD) : D3D11_MAP_WRITE_NO_OVERWRITE;
 			D3D11_MAPPED_SUBRESOURCE ms;

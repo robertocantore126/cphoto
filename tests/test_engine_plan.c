@@ -287,6 +287,21 @@ static int test_hot_layer_table(void) {
 	return 0;
 }
 
+static int test_gpu_plan_cache(void) {
+	GpuPlanCache *pc = gpu_plan_cache_create();
+	GpuResEntry in[2] = { { GPU_OP_RASTER, 1, 2, 0, 1.0f, 0, 0, 0, 0, { 0 } }, { GPU_OP_FILL_SOLID, 0xFF00FF00u, 0, 0, 0.5f, 8u, 0, 0, 0, { 0 } } };
+	const GpuResEntry *out = NULL; int n = 0;
+	if (gpu_plan_cache_get(pc, 7u, 12345ULL, &out, &n)) { gpu_plan_cache_destroy(pc); return fail("plan cache should miss initially"); }
+	gpu_plan_cache_put(pc, 7u, 12345ULL, in, 2);
+	if (!gpu_plan_cache_get(pc, 7u, 12345ULL, &out, &n) || n != 2 || out[1].buf != 0xFF00FF00u) {
+		gpu_plan_cache_destroy(pc); return fail("plan cache hit mismatch");
+	}
+	gpu_plan_cache_clear(pc);
+	if (gpu_plan_cache_get(pc, 7u, 12345ULL, &out, &n)) { gpu_plan_cache_destroy(pc); return fail("plan cache did not clear"); }
+	gpu_plan_cache_destroy(pc);
+	return 0;
+}
+
 int main(void) {
 	trace_init();
 	if (test_struct_rev() != 0) return 1;
@@ -299,6 +314,7 @@ int main(void) {
 	if (test_gpu_mask_cache() != 0) return 1;
 	if (test_spill_shuffle_roundtrip() != 0) return 1;
 	if (test_hot_layer_table() != 0) return 1;
+	if (test_gpu_plan_cache() != 0) return 1;
 	printf("test_engine_plan: OK\n");
 	return 0;
 }

@@ -339,6 +339,14 @@ void compose_gpu_prebake_luts(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t
                               const Document *d, const GpuTreeState *ts);
 uint32_t compose_gpu_ensure_lut(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
                                 const Layer *l, bool *out_3d, bool *out_miss);
+
+/* P2.1: Per-tile GPU entry plan cache (compose_gpu_tf.c). */
+typedef struct GpuPlanCache GpuPlanCache;
+GpuPlanCache *gpu_plan_cache_create(void);
+void gpu_plan_cache_destroy(GpuPlanCache *pc);
+void gpu_plan_cache_clear(GpuPlanCache *pc);
+bool gpu_plan_cache_get(const GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry **out, int *out_n);
+void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry *entries, int n);
 void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba);
 
 size_t compose_gpu_census(const Document *d, int *out_unique_tiles);
