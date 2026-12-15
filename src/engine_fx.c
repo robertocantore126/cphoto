@@ -405,8 +405,7 @@ void doc_set_global_light(Session *s, float angle, float altitude, bool commit) 
 typedef struct {
 	Document snap;
 	uint64_t doc_id, group_ids[32], fps[32];
-	int ngroups, hist_pos;
-	uint64_t hist_id;
+	int ngroups;
 	volatile long done;
 } GroupFxBgJob;
 
@@ -439,7 +438,6 @@ void engine_group_fx_bg_poll(Session *s) {
 	GroupFxBgJob *j = g_gfx_bg;
 	g_gfx_bg = NULL;
 	if (s && s->doc && s->doc->id == j->doc_id) {
-		bool hist_same = s->hist_pos == j->hist_pos && j->hist_pos >= 0 && j->hist_pos < s->nhist && s->hist[j->hist_pos].id == j->hist_id;
 		for (int k = 0; k < j->ngroups; k++) {
 			int si = doc_find_layer_by_id(&j->snap, j->group_ids[k]);
 			int di = doc_find_layer_by_id(s->doc, j->group_ids[k]);
@@ -456,10 +454,12 @@ void engine_group_fx_bg_poll(Session *s) {
 			if (dst->fx_stack) plat_inc(&dst->fx_stack->refs);
 			dst->fx_dirty = false;
 			session_invalidate(s, rect_isect(rect_union(old_b, layer_fx_bounds(dst)), doc_bounds(s->doc)));
-			if (hist_same) { /* keep the history state it was made for in step with undo/redo */
-				Document *h = &s->hist[j->hist_pos].doc;
+			/* R6/T5.2: Move pushes its history state after this job starts, so reconcile the
+			 * current state whenever its descendants are still the ones this job was made for. */
+			if (s->hist_pos >= 0 && s->hist_pos < s->nhist) {
+				Document *h = &s->hist[s->hist_pos].doc;
 				int hi = doc_find_layer_by_id(h, j->group_ids[k]);
-				if (hi >= 0) {
+				if (hi >= 0 && gfx_desc_fp(h, j->group_ids[k]) == j->fps[k]) {
 					Layer *hl = doc_layer_mut(h, hi);
 					fx_stack_release(hl->fx_stack);
 					hl->fx_stack = src->fx_stack;
@@ -482,7 +482,7 @@ void engine_group_fx_bg_wait(Session *s) {
 
 void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid) {
 	if (!s || !s->doc || !pid) return;
-	if (!cphoto_env_opt_in("CPHOTO_MOVE_BG_GROUP_FX")) { session_refresh_ancestor_group_fx(s, pid); return; } /* opt-in: history and later edits are not reconciled yet */
+	if (!cphoto_env_opt_in("CPHOTO_MOVE_BG_GROUP_FX")) { session_refresh_ancestor_group_fx(s, pid); return; }
 	uint64_t gids[32]; int ng = 0;
 	for (int guard = 0; pid != 0 && guard < 32; guard++) {
 		int gi = doc_find_layer_by_id(s->doc, pid);
@@ -500,8 +500,6 @@ void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid) {
 	j->doc_id = s->doc->id;
 	memcpy(j->group_ids, gids, (size_t)ng * sizeof(uint64_t));
 	for (int k = 0; k < ng; k++) j->fps[k] = gfx_desc_fp(s->doc, gids[k]);
-	j->hist_pos = s->hist_pos;
-	j->hist_id = (s->hist_pos >= 0 && s->hist_pos < s->nhist) ? s->hist[s->hist_pos].id : 0;
 	j->ngroups = ng;
 	g_gfx_bg = j;
 	JobDesc desc = { JOB_PRIO_COMMIT, 1, gfx_bg_worker, NULL, j, 0, NULL };
