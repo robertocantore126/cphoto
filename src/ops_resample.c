@@ -698,6 +698,7 @@ static void apply_preserve_details(Surface *s, const Surface *src, double sx, do
 
 static void resize_impl(Surface *dst, const Surface *src, double sx, double sy, ResampleMode mode, const Rect *canvas) {
 	PC_ZONE_BEGIN("ops.resample", CAT_CPU);
+	{ TraceCaller tc = trace_caller_get(); PC_ZONE_NOTE("caller=%s id=%lld", tc.caller ? tc.caller : "unknown", (long long)tc.id); }
 	PassSpec passes[2];
 	int np = plan_passes(mode, sx, sy, passes);
 	Surface cur = { 0 };

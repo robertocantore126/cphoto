@@ -618,6 +618,7 @@ static bool warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, I
 	 * caused a double bicubic resample + U8 quantization that softened mild downscales and rotations. */
 	if (interp != INTERP_BICUBIC || !isfinite(scale) || scale >= 0.5 || scale <= 0.0) return false;
 	double f = fmax(scale, 1.0 / 64.0);
+	TraceCaller ptc = trace_caller_push("transform.prereduce", trace_caller_get().id);
 	if (canvas) {
 		op_resize_surface_in_canvas(reduced, *cur, f, f, RESAMPLE_BICUBIC, *canvas);
 	} else {
@@ -626,6 +627,7 @@ static bool warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, I
 		op_resize_surface(reduced, has_crop ? &cropped : *cur, f, f, RESAMPLE_BICUBIC);
 		if (has_crop) surface_free(&cropped);
 	}
+	trace_caller_pop(ptc);
 	*cur = reduced;
 	Homography hs = {{ 1.0 / f, 0, 0, 0, 1.0 / f, 0, 0, 0, 1.0 }};
 	*h = homography_mul(h, &hs);
@@ -675,6 +677,7 @@ static bool warp_try_gpu(Surface *dst, const Surface *cur, Rect src_rect, Rect t
 static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Homography *h_in, InterpMode interp,
 	const Rect *clip, bool crop_bilinear, const Rect *canvas) {
 	PC_ZONE_BEGIN("ops.transform", CAT_CPU);
+	{ TraceCaller tc = trace_caller_get(); PC_ZONE_NOTE("caller=%s layer=%lld", tc.caller ? tc.caller : "unknown", (long long)tc.id); }
 	PixelFormat fmt = src->fmt;
 	Surface converted = { 0 }, reduced = { 0 };
 	bool has_conv = false, has_red = false;

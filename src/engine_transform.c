@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include "psd_fx.h"
+#include "trace/trace.h"
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
@@ -318,8 +319,10 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 				Layer *l = doc_layer_mut(d, idx[i]);
 				session_invalidate_layer(s, l);
 				TextBitmap text;
+				TraceCaller tc = trace_caller_push(chained ? "tf.chain" : "tf.commit", idx[i]);
 				engine_transform_text_prepare(s, l, &h, &text);
 				Rect tr = engine_transform_warp_layer(d, l, &h, interp, sel, &text);
+				trace_caller_pop(tc);
 				session_refresh_layer_fx_own(s, l); /* parent groups: once, below */
 				session_invalidate_layer(s, l);
 				if ((l->fx && l->fx->on) || l->kind != LAYER_RASTER)
@@ -485,7 +488,9 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 		t->l = layer_clone_new(l);
 		if (t->l->fx) layer_fx_mut(t->l); /* its own: the preview turns the live layer's off again */
 		t->fx_late = l->kind == LAYER_GROUP || !doc_layer_ancestors_visible(d, idx[i]);
+		TraceCaller tc = trace_caller_push("tf.bg_text", idx[i]);
 		engine_transform_text_prepare(s, t->l, &h, &t->text);
+		trace_caller_pop(tc);
 		if (l->kind != LAYER_SMART) w->order[at++] = i;
 	}
 	for (int i = 0; i < n; i++) if (d->layers[idx[i]]->kind == LAYER_SMART) w->order[at++] = i;
@@ -507,7 +512,9 @@ static void tf_bg_layer_worker(void *ctx, int i) {
 	if (tf_bg_cancel_cb(w)) return;
 	TfBgLayer *t = &w->l[w->batch[i]];
 	ops_set_interrupt((Interrupt){ tf_bg_cancel_cb, NULL, w });
+	TraceCaller tc = trace_caller_push("tf.bg_commit", t->idx);
 	t->touched = engine_transform_warp_layer(&w->doc, t->l, &w->h, w->interp, w->has_sel, &t->text);
+	trace_caller_pop(tc);
 	ops_set_interrupt(INTERRUPT_NONE);
 	/* the next transform box asks for these on the UI thread: have them ready */
 	surface_content_bounds(&t->l->pixels);

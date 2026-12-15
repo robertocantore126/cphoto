@@ -757,7 +757,6 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	}
 	PC_ZONE_BEGIN_ID(zm, "gpu.masks", CAT_UI); compose_gpu_build_masks(&cg->tree, d, dirty_tiles, ndirty, tw, th, mask_from); PC_ZONE_END_ID(zm);
 	PC_ZONE_BEGIN_ID(zl, "gpu.luts", CAT_UI); compose_gpu_prebake_luts(cg->res, cg->luts, cg->gen, d, &cg->tree); PC_ZONE_END_ID(zl);
-	PC_ZONE_NOTE("%d tiles step=%d route=%d slots=%u cps=%d dyn=%d", ndirty, step, (int)cg->route, plat_gpu_res_used_slots(cg->res), cg->ncps, cg->dyn_hi);
 	if (ndirty > cg->sync_cap) {
 		int nc = ndirty < 64 ? 64 : ndirty * 2;
 		pc_free(cg->tstate); pc_free(cg->late_cpu); pc_free(cg->cpu_jobs);
@@ -771,6 +770,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	memset(cg->late_cpu, 0, (size_t)ndirty);
 	int ncpu = 0;
 	PC_ZONE_BEGIN_ID(zi, "gpu.init_tiles", CAT_UI); init_tile_states(cg, d, dirty_tiles, ndirty, tw, nt, from, step, &ncpu); PC_ZONE_END_ID(zi);
+	PC_ZONE_NOTE("%d tiles step=%d route=%d slots=%u cps=%d dyn=%d prefix_end=%d cpu_tiles=%d prefix_hit=%d", ndirty, step, (int)cg->route, plat_gpu_res_used_slots(cg->res), cg->ncps, cg->dyn_hi, cg->prefix_end, ncpu, 0);
 	cg->ntemps = 0;
 	upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, ncpu);
 	SyncMilestone ms[CG_MAX_CPS + 2]; int nm = build_milestones(cg, d->nlayers, ms), nlate = 0; bool ok = true;

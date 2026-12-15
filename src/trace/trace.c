@@ -6,6 +6,15 @@
 #include <string.h>
 
 volatile long g_trace_on;
+static _Thread_local TraceCaller t_caller;
+
+TraceCaller trace_caller_push(const char *caller, int64_t id) {
+	TraceCaller prev = t_caller;
+	t_caller.caller = caller; t_caller.id = id;
+	return prev;
+}
+void trace_caller_pop(TraceCaller prev) { t_caller = prev; }
+TraceCaller trace_caller_get(void) { return t_caller; }
 
 /* ---- zone sites ---- */
 

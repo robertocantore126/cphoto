@@ -320,6 +320,36 @@ static void tfp_warp_row(void *ctx, int y) {
 	}
 }
 
+static void tfp_update_gpu(Session *s, Rect bb, const Homography *h, const Homography *inv, double front) {
+	int ng = 0;
+	for (int i = 0; i < g.n; i++) if (!g.l[i].is_group) ng++;
+	Rect *bbs = xmalloc((size_t)imax(1, ng) * sizeof(Rect));
+	int gi = 0;
+	for (int i = 0; i < g.n; i++) {
+		TfpLayer *t = &g.l[i];
+		if (t->is_group) continue;
+		Rect lbb = bb;
+		if (!rect_is_empty(t->src)) {
+			double lx0 = 1e18, ly0 = 1e18, lx1 = -1e18, ly1 = -1e18;
+			double cs[4][2] = { { t->src.x0, t->src.y0 }, { t->src.x1, t->src.y0 }, { t->src.x1, t->src.y1 }, { t->src.x0, t->src.y1 } };
+			for (int c_i = 0; c_i < 4; c_i++) {
+				double wx, wy; homography_apply(h, cs[c_i][0], cs[c_i][1], &wx, &wy);
+				lx0 = fmin(lx0, wx); ly0 = fmin(ly0, wy); lx1 = fmax(lx1, wx); ly1 = fmax(ly1, wy);
+			}
+			lbb = rect_isect(rect_make((int)floor(lx0) - 2, (int)floor(ly0) - 2, (int)ceil(lx1) + 2, (int)ceil(ly1) + 2), bb);
+		}
+		bbs[gi++] = lbb;
+	}
+	float inv_f[9];
+	for (int k = 0; k < 9; k++) inv_f[k] = (float)inv->m[k];
+	compose_gpu_tf_update(inv_f, (float)front, bbs, gi);
+	xfree(bbs);
+	PC_ZONE_BEGIN_ID(zi, "tf.invalidate", CAT_UI);
+	session_invalidate(s, rect_union(g.last, bb));
+	PC_ZONE_END_ID(zi);
+	g.last = bb;
+}
+
 /* Rebuild the preview pixels when the quad moved (or the view's level changed). */
 void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	if (!g.on) return;
@@ -333,6 +363,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	bool moved_out = !g.gpu_mode && !rect_is_empty(g.clip) && !rect_is_empty(vis) && memcmp(&seen, &vis, sizeof vis) != 0;
 	if (g.built && !relevel && !moved_out && !memcmp(g.quad, quad, sizeof g.quad)) return;
 	PC_ZONE_BEGIN("tf.preview", CAT_UI);
+	PC_ZONE_NOTE("%d layers path=%s", g.n, g.gpu_mode ? "gpu" : "cpu");
 	if (relevel) { /* zoomed while transforming: keep the backdrop at the new level */
 		if (!a->gpu_canvas_active) {
 			int lo = d->nlayers, hi = -1;
@@ -363,31 +394,7 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 	double cx = (quad[0][0] + quad[2][0]) * 0.5, cy = (quad[0][1] + quad[2][1]) * 0.5;
 	double front = (inv.m[6] * cx + inv.m[7] * cy + inv.m[8]) >= 0.0 ? 1.0 : -1.0;
 	if (g.gpu_mode) {
-		int ng = 0;
-		for (int i = 0; i < g.n; i++) if (!g.l[i].is_group) ng++;
-		Rect *bbs = xmalloc((size_t)imax(1, ng) * sizeof(Rect));
-		int gi = 0;
-		for (int i = 0; i < g.n; i++) {
-			TfpLayer *t = &g.l[i];
-			if (t->is_group) continue;
-			Rect lbb = bb;
-			if (!rect_is_empty(t->src)) {
-				double lx0 = 1e18, ly0 = 1e18, lx1 = -1e18, ly1 = -1e18;
-				double cs[4][2] = { { t->src.x0, t->src.y0 }, { t->src.x1, t->src.y0 }, { t->src.x1, t->src.y1 }, { t->src.x0, t->src.y1 } };
-				for (int c_i = 0; c_i < 4; c_i++) {
-					double wx, wy; homography_apply(&h, cs[c_i][0], cs[c_i][1], &wx, &wy);
-					lx0 = fmin(lx0, wx); ly0 = fmin(ly0, wy); lx1 = fmax(lx1, wx); ly1 = fmax(ly1, wy);
-				}
-				lbb = rect_isect(rect_make((int)floor(lx0) - 2, (int)floor(ly0) - 2, (int)ceil(lx1) + 2, (int)ceil(ly1) + 2), bb);
-			}
-			bbs[gi++] = lbb;
-		}
-		float inv_f[9];
-		for (int k = 0; k < 9; k++) inv_f[k] = (float)inv.m[k];
-		compose_gpu_tf_update(inv_f, (float)front, bbs, gi);
-		xfree(bbs);
-		session_invalidate(s, rect_union(g.last, bb));
-		g.last = bb;
+		tfp_update_gpu(s, bb, &h, &inv, front);
 		PC_ZONE_END();
 		return;
 	}
@@ -404,8 +411,10 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		Layer *l = doc_layer_mut(d, t->idx);
 		bool has_base = t->base.count > 0 || t->base.def[pf_channels(t->base.fmt) - 1] > 0.0f;
 		/* Always reset to base instead of zeroing stale tiles from prior drag positions (avoids uploading dead zero tiles to GPU). */
+		PC_ZONE_BEGIN_ID(zr, "tf.layer_reset", CAT_UI);
 		surface_free(&l->pixels);
 		surface_clone(&l->pixels, &t->base);
+		PC_ZONE_END_ID(zr);
 		if (!buf) continue;
 		/* Tighten destination rect to this layer's own transformed source bounds (huge win for many layers). */
 		Rect lbb = bb;
@@ -427,11 +436,17 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		if (has_base) surface_read_rgba_step(&t->base, lgx0, lgy0, lgw, lgh, step, buf);
 		else memset(buf, 0, lneed * sizeof(float));
 		TfpWarpJob job = { t, buf, lgx0, lgy0, lgw, step, fmax(rect_w(t->src), 1), fmax(rect_h(t->src), 1), front, inv, has_base };
+		PC_ZONE_BEGIN_ID(zw, "tf.warp", CAT_UI);
 		par_for(lgh, tfp_warp_row, &job);
+		PC_ZONE_END_ID(zw);
+		PC_ZONE_BEGIN_ID(zwr, "tf.write", CAT_UI);
 		if (has_base) surface_write_rgba_step(&l->pixels, lgx0, lgy0, lgw, lgh, step, buf);
 		else surface_write_rgba_step_sparse(&l->pixels, lgx0, lgy0, lgw, lgh, step, buf);
+		PC_ZONE_END_ID(zwr);
 	}
+	PC_ZONE_BEGIN_ID(zi, "tf.invalidate", CAT_UI);
 	session_invalidate(s, rect_union(g.last, bb));
+	PC_ZONE_END_ID(zi);
 	g.last = bb;
 	PC_ZONE_END();
 }

@@ -1116,6 +1116,9 @@ static void tool_up_move(Session *s) {
 	const Layer *l = doc_active(d);
 	PC_ZONE_BEGIN("tool.up.move_commit", CAT_CPU);
 	if (s->move_group) { /* every layer of the set was shown shifted: translate each once */
+		bool whole = (s->move_dx % TILE_SIZE) == 0 && (s->move_dy % TILE_SIZE) == 0;
+		PC_ZONE_BEGIN_ID(mo, "move.commit_offset", CAT_CPU);
+		PC_ZONE_NOTE_ID(mo, "%d layers whole_tile=%d", s->move_n, (int)whole);
 		if (s->move_n >= 4) {
 			Layer **par_ls = xmalloc((size_t)s->move_n * sizeof(Layer *));
 			int np = 0;
@@ -1130,7 +1133,10 @@ static void tool_up_move(Session *s) {
 			xfree(par_ls);
 		}
 		for (int k = 0; k < s->move_n; k++) layer_commit_offset(s, doc_layer_mut(d, s->move_idx[k]));
+		PC_ZONE_END_ID(mo);
 		if (s->move_dx || s->move_dy) {
+			int ngrp = 0;
+			PC_ZONE_BEGIN_ID(mg, "move.group_fx", CAT_CPU);
 			uint64_t done_pid = 0;
 			for (int k = 0; k < s->move_n; k++) {
 				uint64_t pid = d->layers[s->move_idx[k]]->parent_id;
@@ -1139,13 +1145,23 @@ static void tool_up_move(Session *s) {
 				if (pg >= 0 && !layer_in_move_set(d, pg)) {
 					session_refresh_ancestor_group_fx(s, pid);
 					done_pid = pid;
+					ngrp++;
 				}
 			}
+			PC_ZONE_NOTE_ID(mg, "%d groups", ngrp);
+			PC_ZONE_END_ID(mg);
 		}
 	} else if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
 		uint64_t pid = l->parent_id;
+		bool whole = (l->ox % TILE_SIZE) == 0 && (l->oy % TILE_SIZE) == 0;
+		PC_ZONE_BEGIN_ID(mo, "move.commit_offset", CAT_CPU);
+		PC_ZONE_NOTE_ID(mo, "1 layer whole_tile=%d", (int)whole);
 		layer_commit_offset(s, doc_active_mut(d));
+		PC_ZONE_END_ID(mo);
+		PC_ZONE_BEGIN_ID(mg, "move.group_fx", CAT_CPU);
+		PC_ZONE_NOTE_ID(mg, "%d groups", pid ? 1 : 0);
 		session_refresh_ancestor_group_fx(s, pid);
+		PC_ZONE_END_ID(mg);
 	} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
 		session_refresh_layer_fx(s, doc_active_mut(d));
 	}

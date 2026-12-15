@@ -300,6 +300,7 @@ static void transform_local_bounds(const TextData *td, float x0, float y0, float
 bool plat_text_rasterize(const TextData *td, float doc_dpi, uint8_t **out_rgba, int *out_w, int *out_h, int *out_x, int *out_y) {
 	if (!td || !td->text || !td->text[0] || !ensure_factories()) return false;
 	PC_ZONE_BEGIN("text.rasterize", CAT_CPU);
+	{ TraceCaller tc = trace_caller_get(); PC_ZONE_NOTE("caller=%s id=%lld", tc.caller ? tc.caller : "unknown", (long long)tc.id); }
 	ParaLayout *pl = NULL; int npl = 0;
 	float lx0, ly0, lx1, ly1;
 	if (!build_para_layouts(td, doc_dpi, NULL, &pl, &npl, NULL, NULL, &lx0, &ly0, &lx1, &ly1)) {

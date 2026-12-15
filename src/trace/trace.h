@@ -57,6 +57,12 @@ void trace_zone_note(const ZoneSite *site, uint64_t t0, const char *fmt, ...);
 #define PC_ZONE_NOTE_ID(id, ...) do { if (id##_t0) trace_zone_note(&id##_site, id##_t0, __VA_ARGS__); } while (0)
 #define PC_ZONE_NOTE(...) PC_ZONE_NOTE_ID(pcz_, __VA_ARGS__)
 
+/* Thread-local caller attribution for shared ops (T6). */
+typedef struct { const char *caller; int64_t id; } TraceCaller;
+TraceCaller trace_caller_push(const char *caller, int64_t id);
+void trace_caller_pop(TraceCaller prev);
+TraceCaller trace_caller_get(void);
+
 /* Slow zones on the UI thread (TRACE_SLOW_MS or longer) are kept with all their children in a
  * separate buffer the per-thread rings never overwrite, so a hitch a minute ago is still in the
  * next trace. */

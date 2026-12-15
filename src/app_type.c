@@ -1,6 +1,7 @@
 /* Type tool lifecycle, mouse hit-testing/drag-select, and cursor/selection overlay (L6). */
 #define PC_MEM_TAG MEM_UI
 #include "app_type.h"
+#include "trace/trace.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -81,15 +82,20 @@ void type_commit(App *a) {
 	if (mask && a->s.doc) {
 		uint8_t *rgba = NULL; int w = 0, h = 0, x = 0, y = 0;
 		float dpi = a->s.doc->dpi > 0.0f ? a->s.doc->dpi : 72.0f;
-		if (g_type.cur.text_len > 0 && app_type_rasterize(a, &g_type.cur, dpi, &rgba, &w, &h, &x, &y) && rgba) {
-			sel_none(a->s.doc);
-			float *m = xmalloc((size_t)w * h * sizeof(float));
-			for (int i = 0; i < w * h; i++) m[i] = rgba[i * 4 + 3] / 255.0f;
-			surface_write_mask_region(&a->s.doc->selection, rect_xywh(x, y, w, h), m);
-			a->s.doc->has_selection = true;
-			a->s.sel_changed = true;
-			xfree(m); xfree(rgba);
-			history_push(&a->s, "Type Mask");
+		if (g_type.cur.text_len > 0) {
+			TraceCaller tc = trace_caller_push("type.mask", (int64_t)lid);
+			bool ok = app_type_rasterize(a, &g_type.cur, dpi, &rgba, &w, &h, &x, &y) && rgba;
+			trace_caller_pop(tc);
+			if (ok) {
+				sel_none(a->s.doc);
+				float *m = xmalloc((size_t)w * h * sizeof(float));
+				for (int i = 0; i < w * h; i++) m[i] = rgba[i * 4 + 3] / 255.0f;
+				surface_write_mask_region(&a->s.doc->selection, rect_xywh(x, y, w, h), m);
+				a->s.doc->has_selection = true;
+				a->s.sel_changed = true;
+				xfree(m); xfree(rgba);
+				history_push(&a->s, "Type Mask");
+			}
 		}
 		return;
 	}
