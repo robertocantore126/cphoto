@@ -433,40 +433,30 @@ static Rect layer_subrect(const Layer *l, Rect r, Rect lr, bool masked) {
 
 static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, Rect r, float *out,
 	bool masked, bool clipped, float *base_alpha, bool *base_loaded, float *src) {
-	int w = rect_w(r), h = rect_h(r), sw = rect_w(sr), sh = rect_h(sr);
-	int ox = sr.x0 - r.x0, oy = sr.y0 - r.y0;
+	int w = rect_w(r), h = rect_h(r), sw = rect_w(sr), sh = rect_h(sr), ox = sr.x0 - r.x0, oy = sr.y0 - r.y0;
 	size_t n = (size_t)w * h, sn = (size_t)sw * sh;
 	Rect sub_lr = layer_rect(sr, l);
-	float *sub_out = scratch_get(22, sn * 4);
-	float *sub_base = scratch_get(23, sn);
 	float *sub_cov = masked ? scratch_get(24, sn) : NULL;
-	bool full_w = (ox == 0 && sw == w);
-	float *dst_sub = full_w ? (out + (size_t)oy * w * 4) : sub_out;
-	if (!full_w) {
-		PC_COUNT(C_SUBRECT_COPY_BYTES, (int64_t)sn * 4 * sizeof(float) * 2);
-		for (int y = 0; y < sh; y++) memcpy(sub_out + (size_t)y * sw * 4, out + ((size_t)(oy + y) * w + ox) * 4, (size_t)sw * 4 * sizeof(float));
-	}
-	if (clipped) {
-		for (int y = 0; y < sh; y++)
-			memcpy(sub_base + (size_t)y * sw, base_alpha + (size_t)(oy + y) * w + ox, (size_t)sw * sizeof(float));
-	}
-	if (masked) {
-		read_mask(&l->mask, sub_lr, sw, sh, sub_cov);
-		PC_COUNT(C_MASKED_PIXELS, (int64_t)sn);
-	}
+	if (masked) { read_mask(&l->mask, sub_lr, sw, sh, sub_cov); PC_COUNT(C_MASKED_PIXELS, (int64_t)sn); }
 	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sub_lr.x0, sub_lr.y0, sw, sh, 1 << t_shift, src);
 	else if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, sr, t_shift, src); else read_rgba(&l->pixels, sub_lr, sw, sh, src);
-	bool sb_loaded = clipped;
-	compose_source_finish(l, sw, sh, sr, dst_sub, src, NULL, NULL, masked, sub_cov, clipped, sub_base, &sb_loaded,
-		l->opacity * l->fill_opacity, NULL);
-	if (!full_w)
-		for (int y = 0; y < sh; y++) memcpy(out + ((size_t)(oy + y) * w + ox) * 4, sub_out + (size_t)y * sw * 4, (size_t)sw * 4 * sizeof(float));
-	if (!l->clipped) {
-		memset(base_alpha, 0, n * sizeof(float));
-		for (int y = 0; y < sh; y++)
-			memcpy(base_alpha + (size_t)(oy + y) * w + ox, sub_base + (size_t)y * sw, (size_t)sw * sizeof(float));
-		*base_loaded = true;
+	bool full_w = (ox == 0 && sw == w);
+	if (!full_w && layer_blend_if_is_default(l) &&
+		(l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH || (compose_simd_blend_enabled() && compose_blend_simd_supported(l->blend)))) {
+		if (masked) for (size_t i = 0; i < sn; i++) src[i * 4 + 3] *= sub_cov[i];
+		if (clipped) for (int y = 0; y < sh; y++) for (int x = 0; x < sw; x++) src[((size_t)y * sw + x) * 4 + 3] *= base_alpha[(size_t)(oy + y) * w + ox + x];
+		compose_blend_subrect_inplace(l->blend, out, w, ox, oy, src, sw, sh, l->opacity * l->fill_opacity);
+		if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); for (int y = 0; y < sh; y++) for (int x = 0; x < sw; x++) base_alpha[(size_t)(oy + y) * w + ox + x] = src[((size_t)y * sw + x) * 4 + 3]; *base_loaded = true; }
+		return;
 	}
+	float *sub_out = scratch_get(22, sn * 4), *sub_base = scratch_get(23, sn);
+	float *dst_sub = full_w ? (out + (size_t)oy * w * 4) : sub_out;
+	if (!full_w) { PC_COUNT(C_SUBRECT_COPY_BYTES, (int64_t)sn * 4 * sizeof(float) * 2); for (int y = 0; y < sh; y++) memcpy(sub_out + (size_t)y * sw * 4, out + ((size_t)(oy + y) * w + ox) * 4, (size_t)sw * 4 * sizeof(float)); }
+	if (clipped) for (int y = 0; y < sh; y++) memcpy(sub_base + (size_t)y * sw, base_alpha + (size_t)(oy + y) * w + ox, (size_t)sw * sizeof(float));
+	bool sb_loaded = clipped;
+	compose_source_finish(l, sw, sh, sr, dst_sub, src, NULL, NULL, masked, sub_cov, clipped, sub_base, &sb_loaded, l->opacity * l->fill_opacity, NULL);
+	if (!full_w) for (int y = 0; y < sh; y++) memcpy(out + ((size_t)(oy + y) * w + ox) * 4, sub_out + (size_t)y * sw * 4, (size_t)sw * 4 * sizeof(float));
+	if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); for (int y = 0; y < sh; y++) memcpy(base_alpha + (size_t)(oy + y) * w + ox, sub_base + (size_t)y * sw, (size_t)sw * sizeof(float)); *base_loaded = true; }
 }
 
 /* compose_fast_normal_tiles lives in compose_async.c */

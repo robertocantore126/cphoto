@@ -188,6 +188,36 @@ bool compose_blend_simd(BlendMode m, float *out, const float *src, int w, int h,
 	return true;
 }
 
+bool compose_blend_subrect_inplace(BlendMode mode, float *out, int out_w, int ox, int oy,
+                                   const float *src, int sw, int sh, float opacity) {
+	if (mode == BLEND_NORMAL || mode == BLEND_PASS_THROUGH) {
+		if (opacity <= 0.0f) return true;
+		for (int y = 0; y < sh; y++) {
+			float *d = out + ((size_t)(oy + y) * (size_t)out_w + (size_t)ox) * 4;
+			const float *s = src + (size_t)y * (size_t)sw * 4;
+			for (int x = 0; x < sw; x++, d += 4, s += 4) {
+				float sa = s[3] * opacity;
+				if (sa <= 0.0f) continue;
+				if (sa >= 1.0f) { d[0] = s[0]; d[1] = s[1]; d[2] = s[2]; d[3] = 1.0f; continue; }
+				float da = d[3], oa = sa + da * (1.0f - sa);
+				if (oa <= 0.0f) { d[0] = d[1] = d[2] = d[3] = 0.0f; continue; }
+				float w = sa / oa;
+				d[0] += (s[0] - d[0]) * w; d[1] += (s[1] - d[1]) * w; d[2] += (s[2] - d[2]) * w;
+				d[3] = oa;
+			}
+		}
+		return true;
+	}
+	if (!compose_simd_blend_enabled() || !compose_blend_simd_supported(mode)) return false;
+	if (opacity <= 0.0f) return true;
+	for (int y = 0; y < sh; y++) {
+		float *d = out + ((size_t)(oy + y) * (size_t)out_w + (size_t)ox) * 4;
+		const float *s = src + (size_t)y * (size_t)sw * 4;
+		compose_blend_simd(mode, d, s, sw, 1, opacity);
+	}
+	return true;
+}
+
 void compose_mip_row_simd(uint8_t *o, const uint8_t *p0, const uint8_t *p1, int count) {
 	int x = 0;
 	if (cpu_has_avx2() && count >= 4) {

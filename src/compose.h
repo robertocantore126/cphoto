@@ -29,6 +29,7 @@ float *compose_scratch(size_t nfloats);
 float *compose_scratch_slot(int slot, size_t nfloats);
 void compose_group_tile_isolated(const Document *d, const Layer *g, Rect r, float *out);
 void compose_blend_src_buf(float *out, const float *src, int w, int h, Rect r, BlendMode mode, float opacity);
+bool compose_blend_subrect_inplace(BlendMode mode, float *out, int out_w, int ox, int oy, const float *src, int sw, int sh, float opacity);
 void compose_read_fx_plane_buf(const FxPlane *p, Rect lr, int w, int h, float *dst);
 bool compose_surface_touches_rect(const Surface *s, Rect r);
 void compose_fx_planes_buf(const FxPlane *planes, int nplanes, Rect lr, Rect r, int w, int h,
