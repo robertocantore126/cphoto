@@ -561,7 +561,7 @@ bool adjust_lut_build(AdjustLut *t, const Adjust *a, int quantum) {
 }
 
 float adjust_lut_at(const AdjustLut *t, int channel, float v) {
-	float x = fclamp(v, 0, 1) * (float)(ADJ_LUT_SIZE - 1);
+	float x = fclamp(isfinite(v) ? v : 0.0f, 0, 1) * (float)(ADJ_LUT_SIZE - 1);
 	int i = (int)x, j = imin(i + 1, ADJ_LUT_SIZE - 1);
 	return t->ch[channel][i] * (1.0f - (x - (float)i)) + t->ch[channel][j] * (x - (float)i);
 }

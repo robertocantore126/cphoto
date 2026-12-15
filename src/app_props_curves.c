@@ -5,6 +5,7 @@
  * point in levels (0..255), as Photoshop's dialog does. No histogram behind the graph yet. */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "job.h"
 #include "trace/trace.h"
 #include <stdio.h>
 
@@ -24,50 +25,67 @@ static float between(float v, float lo, float hi) {
 
 static uint32_t g_hist[4][64];
 static uint32_t g_hist_max[4];
-static const Document *g_hist_doc;
-static int g_hist_pos = -1, g_hist_w, g_hist_h;
+static PlatRw g_hist_lock;
+static uint64_t g_hist_doc_id, g_hist_gen;
+static int g_hist_w, g_hist_h;
+static volatile int64_t g_hist_req_seq;
+
+typedef struct { uint8_t *rgba; int w, h; int64_t seq; } CurveHistJob;
+
+static void curve_hist_worker(void *ctx, int i) {
+	(void)i;
+	CurveHistJob *j = (CurveHistJob *)ctx;
+	if (plat_add64(&g_hist_req_seq, 0) != j->seq) return;
+	uint32_t h_local[4][64] = { 0 }, h_max[4] = { 1, 1, 1, 1 };
+	int sx = imax(1, j->w / 160), sy = imax(1, j->h / 160);
+	for (int y = 0; y < j->h; y += sy) {
+		const uint8_t *row = j->rgba + (size_t)y * (size_t)j->w * 4;
+		for (int x = 0; x < j->w; x += sx) {
+			const uint8_t *p = row + (size_t)x * 4;
+			uint8_t al = p[3];
+			if (al == 0) continue;
+			int r = p[0], g = p[1], b = p[2];
+			if (al < 255) { r = imin(255, (r * 255) / al); g = imin(255, (g * 255) / al); b = imin(255, (b * 255) / al); }
+			int lum = (77 * r + 150 * g + 29 * b) >> 8;
+			h_local[0][lum >> 2]++; h_local[1][r >> 2]++; h_local[2][g >> 2]++; h_local[3][b >> 2]++;
+		}
+	}
+	for (int c = 0; c < 4; c++)
+		for (int b = 0; b < 64; b++) if (h_local[c][b] > h_max[c]) h_max[c] = h_local[c][b];
+	if (plat_add64(&g_hist_req_seq, 0) == j->seq) {
+		plat_rw_exclusive(&g_hist_lock);
+		memcpy(g_hist, h_local, sizeof g_hist);
+		memcpy(g_hist_max, h_max, sizeof g_hist_max);
+		plat_rw_exclusive_done(&g_hist_lock);
+	}
+}
+
+static void curve_hist_done(void *ctx, bool cancelled) {
+	(void)cancelled;
+	CurveHistJob *j = (CurveHistJob *)ctx;
+	xfree(j->rgba);
+	xfree(j);
+}
 
 static void ensure_curve_histogram(const App *a) {
 	if (!a->s.doc || a->s.cache.levels <= 0) return;
-	if (g_hist_doc == a->s.doc && g_hist_pos == a->s.hist_pos &&
-	    g_hist_w == a->s.cache.w && g_hist_h == a->s.cache.h)
+	uint64_t did = a->s.doc->id, gen = a->s.cache.generation;
+	if (g_hist_doc_id == did && g_hist_gen == gen && g_hist_w == a->s.cache.w && g_hist_h == a->s.cache.h)
 		return;
 	int lvl = iclamp(imax(2, a->s.cache.dense_from), 0, a->s.cache.levels - 1);
 	const uint8_t *buf = a->s.cache.lvl[lvl];
 	int w = a->s.cache.lw[lvl], h = a->s.cache.lh[lvl];
 	if (!buf || w <= 0 || h <= 0) return;
-	memset(g_hist, 0, sizeof g_hist);
-	memset(g_hist_max, 0, sizeof g_hist_max);
-	int sx = imax(1, w / 160), sy = imax(1, h / 160);
-	for (int y = 0; y < h; y += sy) {
-		const uint8_t *row = buf + (size_t)y * (size_t)w * 4;
-		for (int x = 0; x < w; x += sx) {
-			const uint8_t *p = row + (size_t)x * 4;
-			uint8_t al = p[3];
-			if (al == 0) continue;
-			int r = p[0], g = p[1], b = p[2];
-			if (al < 255) {
-				r = imin(255, (r * 255) / al);
-				g = imin(255, (g * 255) / al);
-				b = imin(255, (b * 255) / al);
-			}
-			int lum = (77 * r + 150 * g + 29 * b) >> 8;
-			g_hist[0][lum >> 2]++;
-			g_hist[1][r >> 2]++;
-			g_hist[2][g >> 2]++;
-			g_hist[3][b >> 2]++;
-		}
-	}
-	for (int c = 0; c < 4; c++) {
-		uint32_t m = 1;
-		for (int i = 0; i < 64; i++)
-			if (g_hist[c][i] > m) m = g_hist[c][i];
-		g_hist_max[c] = m;
-	}
-	g_hist_doc = a->s.doc;
-	g_hist_pos = a->s.hist_pos;
-	g_hist_w = a->s.cache.w;
-	g_hist_h = a->s.cache.h;
+	g_hist_doc_id = did; g_hist_gen = gen; g_hist_w = a->s.cache.w; g_hist_h = a->s.cache.h;
+	size_t bytes = (size_t)w * (size_t)h * 4;
+	CurveHistJob *j = xmalloc(sizeof *j);
+	j->rgba = xmalloc(bytes);
+	memcpy(j->rgba, buf, bytes);
+	j->w = w; j->h = h;
+	j->seq = plat_add64(&g_hist_req_seq, 1);
+	JobDesc jd = { JOB_PRIO_THUMB, 1, curve_hist_worker, curve_hist_done, j, (uint64_t)j->seq, &g_hist_req_seq };
+	JobHandle jh = job_submit(&jd);
+	if (jh.seq == 0) { curve_hist_worker(j, 0); curve_hist_done(j, false); }
 }
 
 static void apply_curve_preset(CurveChannel *c, int preset) {
@@ -111,14 +129,19 @@ static void draw_curve_graph(App *a, Rect g, const CurveChannel *c, int ch, int 
 	fill_rrect(&u->fb, g, u->t.radius_sm, u->t.field);
 	stroke_rrect(&u->fb, g, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
 	ensure_curve_histogram(a);
-	if (g_hist_max[ch] > 0) {
+	uint32_t hbins[64], hmax = 0;
+	plat_rw_shared(&g_hist_lock);
+	hmax = g_hist_max[ch];
+	if (hmax > 0) memcpy(hbins, g_hist[ch], sizeof hbins);
+	plat_rw_shared_done(&g_hist_lock);
+	if (hmax > 0) {
 		Color hcol = ch == 0 ? rgba(165, 165, 175, 55)
 		           : ch == 1 ? rgba(220, 80, 80, 70)
 		           : ch == 2 ? rgba(80, 200, 100, 70)
 		                     : rgba(80, 145, 235, 70);
 		int gw = imax(1, rect_w(g) - 2), gh = imax(1, rect_h(g) - 4);
 		for (int i = 0; i < 64; i++) {
-			int bh = (int)((float)g_hist[ch][i] / (float)g_hist_max[ch] * (float)gh * 0.75f);
+			int bh = (int)((float)hbins[i] / (float)hmax * (float)gh * 0.75f);
 			if (bh <= 0) continue;
 			int x0 = g.x0 + 1 + (gw * i) / 64;
 			int x1 = imax(x0 + 1, g.x0 + 1 + (gw * (i + 1)) / 64);
