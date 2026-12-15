@@ -33,28 +33,28 @@ Part 1 — from this trace
 - [x] T3.4 Memory note by tile owner; free preview/chain originals (e41ac36, `CPHOTO_KEEP_TF_CHAIN`)
 - [x] T4 `compose.kids` keyed on topology, one copy per document (c6542bf, `CPHOTO_KIDS_STRUCT_REV`)
 - [x] T5.1 Whole-tile move by re-keying; all layer kinds in the parallel commit (a69882c, `CPHOTO_MOVE_SERIAL_COMMIT`; whole-tile re-keying was already in `raster.c`)
-- [x] T5.2 Group effects rebuilt in the background after Move (ac39bd8, `CPHOTO_MOVE_SYNC_GROUP_FX`)
+- [ ] T5.2 (round 2: R6) Group effects rebuilt in the background after Move (ac39bd8, `CPHOTO_MOVE_SYNC_GROUP_FX`)
 - [x] T6 Zones: `tf.preview`, `move_commit`, `gpu.sync`, `ops.transform`, text and resample notes (d69c87b, always-on trace zones)
 - [x] T7 Transform preview start/end through `doc_layer_mut` (f1b935d, no switch — bug fix)
 
 Part 2 — structural
-- [x] S1 first slice: graph built, clean isolated groups and Normal runs drawn as one GPU entry (4e0b6e2, `CPHOTO_GRAPH`)
-- [x] S1 later: CPU path on node caches; pass-through and adjustment checkpoints; old caches bypassed under `CPHOTO_GRAPH` (6cca4fc, `CPHOTO_GRAPH`; old path kept behind switch until Rob compares on stress/PSB docs)
-- [x] S2 first slice: `Layer.xf` on single layers and the flattened set, GPU route, background bake (798baf3, `CPHOTO_LIVE_XF` / `CPHOTO_TF_NO_FLAT_SET`)
-- [x] S2 later: CPU sampling through `xf`; groups and sets as one node (with S1) (bc3857f + 1debabd, `CPHOTO_LIVE_XF`)
-- [x] S3 first slice: CPU prefix and CPU tile jobs on the render thread, reading a snapshot (2f0af27, `CPHOTO_RENDER_THREAD`)
-- [x] S3 later: whole compositor on the render thread; synchronous tools wait with a deadline (86999e7, `CPHOTO_RENDER_THREAD`; D3D11 immediate-context dispatch remains on UI thread as specified in S3)
-- [x] S4 first slice: LZ4-in-RAM tier in `spill.c` (f2e3add, `CPHOTO_RAM_TIER`)
-- [x] S4 later: uniform tiles, one budget, history tiles compressed (702a722 + 0c98c97, `CPHOTO_RAM_TIER` / `CPHOTO_SPILL_IGNORE_GPU`)
+- [ ] S1 first slice (round 2: R1): graph built, clean isolated groups and Normal runs drawn as one GPU entry (4e0b6e2, `CPHOTO_GRAPH`)
+- [ ] S1 later (round 2: R1): CPU path on node caches; pass-through and adjustment checkpoints; old caches bypassed under `CPHOTO_GRAPH` (6cca4fc, `CPHOTO_GRAPH`; old path kept behind switch until Rob compares on stress/PSB docs)
+- [ ] S2 first slice (round 2: R2): `Layer.xf` on single layers and the flattened set, GPU route, background bake (798baf3, `CPHOTO_LIVE_XF` / `CPHOTO_TF_NO_FLAT_SET`)
+- [ ] S2 later (round 2: R2): CPU sampling through `xf`; groups and sets as one node (with S1) (bc3857f + 1debabd, `CPHOTO_LIVE_XF`)
+- [ ] S3 first slice (round 2: R3): CPU prefix and CPU tile jobs on the render thread, reading a snapshot (2f0af27, `CPHOTO_RENDER_THREAD`)
+- [ ] S3 later (round 2: R3): whole compositor on the render thread; synchronous tools wait with a deadline (86999e7, `CPHOTO_RENDER_THREAD`; D3D11 immediate-context dispatch remains on UI thread as specified in S3)
+- [ ] S4 first slice (round 2: R4): LZ4-in-RAM tier in `spill.c` (f2e3add, `CPHOTO_RAM_TIER`)
+- [ ] S4 later (round 2: R4): uniform tiles, one budget, history tiles compressed (702a722 + 0c98c97, `CPHOTO_RAM_TIER` / `CPHOTO_SPILL_IGNORE_GPU`)
 
 Part 3 — zoom
-- [x] Z1 Layer mips uploaded and packed; route budget per level (07ef884, `CPHOTO_GPU_FULL_TILES`)
+- [ ] Z1 (round 2: R5) Layer mips uploaded and packed; route budget per level (07ef884, `CPHOTO_GPU_FULL_TILES`)
 - [x] Z2 Composites per view-level tile; levels 4–6 (dd2a137 + 3728575, `CPHOTO_ZOOM_MAX_STEP8`; levels 4–6 steps 16/32/64 + coarse-level 64-tile batching)
 - [x] Z3.1 No sync during a zoom gesture (0a77714, `CPHOTO_ZOOM_SYNC`)
 - [x] Z3.2 Zoom in: coarser level at once, refine centre-out, cancellable (445f5df, `CPHOTO_ZOOM_SYNC`)
 - [x] Z3.3 Zoom out: down-sample finished tiles, refine later (9bcb4cb, `CPHOTO_ZOOM_SYNC`; reuses finer tiles and fast coarse approx pass with background refine)
-- [x] Z4 Prepare the next zoom level in the background (c2f986b, `CPHOTO_NO_ZOOM_PREFETCH`)
-- [x] Z5 CPU canvas path on the layer pyramid (72f2efe + 2065e26, `CPHOTO_CPU_NO_PYR`; `read_rgba` uses `surface_pyr_read_step` for all steps >= 2 via lazy per-tile RGBA8 mip cache levels 1–4 + embedded 1/16 preview)
+- [ ] Z4 (round 2: R6) Prepare the next zoom level in the background (c2f986b, `CPHOTO_NO_ZOOM_PREFETCH`)
+- [-] Z5 (review: dropped for now, see R7) CPU canvas path on the layer pyramid (72f2efe + 2065e26, `CPHOTO_CPU_NO_PYR`; `read_rgba` uses `surface_pyr_read_step` for all steps >= 2 via lazy per-tile RGBA8 mip cache levels 1–4 + embedded 1/16 preview)
 
 ### Review 2026-12-15 (Claude) — what the ticks above do not say
 
@@ -77,6 +77,100 @@ Measured with `probes/review/probe_cpu_level.c` and `probes/review/probe_gpu_vie
 With these defaults, the full-view composite and the CPU tile path match main exactly, pixel for
 pixel and in time. What remains on by default: T1.1 (fixed), T1.3, T2.1, T3.1–T3.4, T4 (fixed), T5.1,
 T6, T7, Z2, Z3.1–Z3.3. None of the structural items (S1–S4) is on by default.
+
+## Round 2 — fixes before anything structural can be switched on
+
+Work on `perf/trace-plan` from 191a8be. Same rules as round 1: code only, every item behind its
+existing switch, **keep every switch opt-in** (do not flip a default; we flip after we verify),
+`build.bat` must pass, one item per commit, tick below with commit hash. Tick an item only when
+the defect it names is gone, not when code was added near it.
+
+Reproduction, for your reference (the review measured with these; build a probe with the
+`ENGINE`/`PLAT` lists from `tools/sources.bat`, like `tools/run_one_gate.bat` builds a test):
+`probes/review/probe_gpu_view.c <doc> <step> <reps> <out.raw> [ref.raw|cpu]` and
+`probes/review/probe_cpu_level.c <doc> <out_prefix> [ref_prefix]`, on
+`E:\cphoto-stress\giant-mixed-1500x3000-7900.pcc`.
+
+- [ ] **R1 — S1 graph (`compose_gpu_graph.c`, `CPHOTO_GRAPH`).**
+  1. *Non-deterministic output.* Same build, same file, `probe_gpu_view <doc> 1 40` three times with
+     `CPHOTO_GRAPH=1`: one run differs from the no-graph output by up to 15–39/255 at ~4–7 k
+     values, the others are identical. Without the graph every run is identical. Find the race.
+     Look first at what runs concurrently with `gg_pop_worker` (`par_for` in `gpu_graph_populate`):
+     `compose_group_tile_isolated(j->d, ...)` composes the live document from several workers, so
+     `compose_kids_ensure` on `j->d` can swap `d->kids` while another worker still walks the old
+     tree. `compose_kids_get` hands out `k->list` without a reference (`compose_chunk.c`). Also
+     `g_cpu_gg` is process-wide and written from `gpu_graph_populate` while CPU workers read it.
+  2. *Wrong Normal-run nodes.* `gg_run_layer_ok` accepts layers with effects and with non-default
+     blend-if. Neither composes separately from its backdrop: a Multiply drop shadow composed over
+     transparent is not the same as over the backdrop, and "underlying layer" blend-if reads the
+     backdrop. Reject `fx` on (`l->fx && l->fx->on && l->fx_stack && next+nover > 0`),
+     `!layer_blend_if_is_default(l)`, and Dissolve.
+  3. *Recomposed every frame during an edit.* A node whose fingerprint changes each frame (a stroke
+     inside the group) misses on every lookup, is queued, and is composed again on the UI thread
+     by `gpu_graph_populate`, which is wasted work because the next frame's fingerprint is new
+     again. Populate a node only once its fingerprint has been the same for 2 consecutive syncs,
+     and run `gpu_graph_populate` as a job (`JOB_PRIO_FRAME`), uploading on the UI thread when the
+     job is done.
+  4. *CPU lookup never matches nested groups.* `compose_graph_cpu_group` hashes direct children only;
+     the stored fingerprint (`gg_group_fp`) recurses. Use the same function for both.
+  5. *Capacity.* `GG_MAX_SLOTS = 1024` and tombstones are never compacted (`GG_HASH_CAP = 4096`): the
+     7,900-layer file has 192 groups × up to 72 tiles. Size the table from the document (groups ×
+     visible tiles, capped by the pool budget) and rehash when tombstones pass a quarter of it.
+  6. `test_engine_plan` fails with `CPHOTO_GRAPH=1` ("frozen group tile not in the TreeCache")
+     because the graph bypasses the frozen-group path on purpose. Leave the test alone.
+- [ ] **R2 — S2 live transforms (`engine_transform.c`, `app_transform.c`, `compose_chunk.c`,
+  `CPHOTO_LIVE_XF`).**
+  1. *Save writes untransformed pixels after undo/redo.* `history_push` records the layer with
+     `xf.active`; the bake later replaces the live layer only. `restore()` (`engine.c`) brings back
+     a layer with `xf.active` and no bake pending, and `engine_xf_bake_wait` only waits for a
+     pending job, so `io_save` writes the old pixels. Make `engine_xf_bake_wait` also bake,
+     synchronously, every layer that still has `xf.active` with no job, and start a bake from
+     `restore()` for each such layer.
+  2. *CPU sampling is per-pixel region reads.* `compose_sample_xf_rgba` calls
+     `surface_read_rgba_region` for a 2×2 rect per output pixel. Read the needed source rows once
+     per output row band (or pin the tiles), as `tfp_warp_row` does from a texture.
+  3. *Group `xf` on the CPU path* is not handled (only raster layers sample through `xf`). Either
+     sample the group's isolated composite through the matrix, or refuse live `xf` for groups when
+     the GPU canvas is not active.
+  4. *One live layer at a time on the GPU.* `compose_gpu_xf_sync` shows the first layer with
+     `xf.active` and ignores the rest (possible after undo). With R2.1 baking them, at most one
+     stays live; make that explicit (bake the others synchronously).
+- [ ] **R3 — S3 render thread (`compose_render_thread.c`, `CPHOTO_RENDER_THREAD`).**
+  A finished batch is used only when the next sync asks for exactly the same jobs at the same
+  `struct_rev`; `struct_rev` changes on every `doc_layer_mut`, so during a stroke the CPU tiles
+  never arrive. Key results per tile, not per batch: a prefix job's result is valid for
+  `(tile_idx, step, from, cg->part_fp)`. When a result lands, upload it into the tile's
+  `CG_CP_PART` slot with that `part_fp` (the same slot `upload_cpu_results` fills), so
+  `init_tile_states` finds it through its existing `p->fp == cg->part_fp` check, and an edit above
+  the prefix keeps hitting it. Whole-tile jobs (`is_full`) may keep the `struct_rev` key. Submit a
+  new batch while one is in flight only for tiles not already in it.
+- [ ] **R4 — S4 RAM tier (`spill.c`, `CPHOTO_RAM_TIER`).**
+  1. `test_spill` fails with `CPHOTO_RAM_TIER=1`: "resident tiles stay within the budget's hard
+     ceiling". Packed tiles stay counted in `g_resident`, and the tier refuses to write them out,
+     so the evictor cannot reach its target. Carve the tier out of the budget: count packed bytes
+     held by the tier separately, cap the tier at `min(25 % of RAM, budget / 2)`, lower the raw
+     budget by what the tier holds, and write the oldest packed tiles to disk when the tier is full.
+  2. Uniform tiles (`is_uniform`, no `data`, no `packed`, no `ext_alloc`): check every place that
+     reads a tile's bytes or decides it is empty without pinning it (`.pcc` save writing packed
+     bytes directly, `tile_meta_get`, the sweep's skip test, `tile_pin_mut_discard`) and make each
+     handle the uniform state.
+- [ ] **R5 — Z1 GPU layer mips (`compose_gpu_mip.c`, `CPHOTO_GPU_LAYER_MIPS`).** The first step-4
+  composite went from 2.25 s to 11.5–12.2 s: `gpu_mip_ensure` pins, down-samples and uploads one
+  layer tile at a time on the UI thread, inside planning. Collect the missing (tile, level) pairs
+  for the sync first, down-sample them with `par_for`, upload them in one
+  `plat_gpu_res_upload_begin/end`, then plan.
+- [ ] **R6 — T5.2 background group effects and Z4 prefetch.**
+  - T5.2 (`engine_fx.c`, `CPHOTO_MOVE_BG_GROUP_FX`): when the job lands, also update the history
+    state it was made for (the entry at `s->hist_pos` when the job started, if it is still that
+    state), so undo/redo show the new effects. Before applying, compare a fingerprint of the
+    group's descendants (ids, `gen`, `pixels.ver`) taken at job start with the current one; if it
+    changed, drop the result and leave the group marked `fx_dirty`.
+  - Z4 (`compose_gpu_mip.c`, `CPHOTO_ZOOM_PREFETCH`): it composes 2 tiles at the finer level on the
+    UI thread (~60 ms on this file); the 2 ms check runs before the work. Run it through the S3
+    render thread instead, or limit it to documents whose tiles compose in under 2 ms.
+- [ ] **R7 — Z5 (dropped for now).** A process-wide 256-tile mip cache thrashes on any real
+  document. If it comes back, it must store mips with the surface (`SurfacePyr`, invalidated by
+  `surface_pyr_inval_tile` on write), not in a global cache. No work this round.
 
 ## What the trace shows
 
