@@ -517,17 +517,19 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 
 static bool compose_apply_run(const Document *d, const CompRun *run, Rect r, int w, int h, float *out, float *base_alpha, const uint64_t *bits) {
 	if (!run || (t_cache->edit_active && !t_split_fill && run->lo <= t_cache->edit_hi && run->hi > t_cache->edit_lo)) return false;
-	float *rbuf = scratch_get(21, (size_t)w * h * 4);
 	TreeTile *rt = tree_cache_get(&t_cache->tree, run->node_id, t_tx, t_ty, t_shift, TREE_TILE_RUN);
-	if (rt && t_band_x0 + w <= rt->w && t_band_y0 + h <= rt->h) { tree_unpack_subrect(rbuf, rt, t_band_x0, t_band_y0, w, h); tree_tile_release(rt); }
-	else {
-		if (rt) tree_tile_release(rt);
-		memset(rbuf, 0, (size_t)w * h * 4 * sizeof(float));
-		uint64_t rt0 = plat_ticks(); t_in_run = true;
-		compose_range_impl(d, 0, run->lo, run->hi, r, rbuf, NULL, NULL, base_alpha, 0, bits);
-		t_in_run = false;
-		if (!t_band_ro && !interrupt_cancelled(t_interrupt)) tree_cache_put_cost(&t_cache->tree, run->node_id, t_tx, t_ty, t_shift, TREE_TILE_RUN, w, h, rbuf, (uint32_t)imax(1, (int)(trace_ticks_ms(plat_ticks() - rt0) * 1000.0)), (uint32_t)(run->hi - run->lo));
+	if (rt && t_band_x0 + w <= rt->w && t_band_y0 + h <= rt->h) {
+		compose_u16_over_f32_straight(out, rt->px, rt->w, t_band_x0, t_band_y0, w, h);
+		tree_tile_release(rt);
+		return true;
 	}
+	if (rt) tree_tile_release(rt);
+	float *rbuf = scratch_get(21, (size_t)w * h * 4);
+	memset(rbuf, 0, (size_t)w * h * 4 * sizeof(float));
+	uint64_t rt0 = plat_ticks(); t_in_run = true;
+	compose_range_impl(d, 0, run->lo, run->hi, r, rbuf, NULL, NULL, base_alpha, 0, bits);
+	t_in_run = false;
+	if (!t_band_ro && !interrupt_cancelled(t_interrupt)) tree_cache_put_cost(&t_cache->tree, run->node_id, t_tx, t_ty, t_shift, TREE_TILE_RUN, w, h, rbuf, (uint32_t)imax(1, (int)(trace_ticks_ms(plat_ticks() - rt0) * 1000.0)), (uint32_t)(run->hi - run->lo));
 	blend_src(out, rbuf, w, h, r, BLEND_NORMAL, 1.0f);
 	return true;
 }
@@ -561,20 +563,20 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		if (lo < ab)
 			compose_range_impl(d, parent_id, lo, ab, r, out, knock_shallow, knock_deep, base_alpha, depth, bits);
 		if (ab < end_li) {
-			float *abuf = scratch_get(20, n * 4);
 			TreeTile *at = tree_cache_get(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_ABOVE);
 			if (at && t_band_x0 + w <= at->w && t_band_y0 + h <= at->h) {
-				tree_unpack_subrect(abuf, at, t_band_x0, t_band_y0, w, h);
+				compose_u16_over_f32_straight(out, at->px, at->w, t_band_x0, t_band_y0, w, h);
 				tree_tile_release(at);
 			} else {
 				if (at) tree_tile_release(at);
+				float *abuf = scratch_get(20, n * 4);
 				memset(abuf, 0, n * 4 * sizeof(float));
 				uint64_t at0 = plat_ticks(); t_split_fill = true;
 				compose_range_impl(d, parent_id, ab, end_li, r, abuf, NULL, NULL, base_alpha, depth, bits);
 				t_split_fill = false;
 				if (!t_band_ro && !interrupt_cancelled(t_interrupt)) tree_cache_put_cost(&t_cache->tree, parent_id, t_tx, t_ty, t_shift, TREE_TILE_ABOVE, w, h, abuf, (uint32_t)imax(1, (int)(trace_ticks_ms(plat_ticks() - at0) * 1000.0)), (uint32_t)(end_li - ab));
+				blend_src(out, abuf, w, h, r, BLEND_NORMAL, 1.0f);
 			}
-			blend_src(out, abuf, w, h, r, BLEND_NORMAL, 1.0f);
 		}
 		t_in_split = false;
 		return;

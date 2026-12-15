@@ -154,3 +154,30 @@ bool compose_u16_blend(BlendMode m, uint16_t *dst, const uint16_t *src, size_t n
 	}
 	return true;
 }
+
+void compose_u16_over_f32_straight(float *out, const uint16_t *premul_u16, int tile_w, int x0, int y0, int w, int h) {
+	const float inv65 = 1.0f / 65535.0f;
+	for (int y = 0; y < h; y++) {
+		const uint16_t *s = premul_u16 + ((size_t)(y0 + y) * (size_t)tile_w + (size_t)x0) * 4;
+		float *d = out + (size_t)y * (size_t)w * 4;
+		for (int x = 0; x < w; x++, s += 4, d += 4) {
+			uint16_t sau = s[3];
+			if (sau == 0u) continue;
+			if (sau == 65535u) {
+				d[0] = (float)s[0] * inv65;
+				d[1] = (float)s[1] * inv65;
+				d[2] = (float)s[2] * inv65;
+				d[3] = 1.0f;
+				continue;
+			}
+			float sa = (float)sau * inv65, da = d[3];
+			float oa = sa + da * (1.0f - sa);
+			if (oa <= 0.0f) { d[0] = d[1] = d[2] = d[3] = 0.0f; continue; }
+			float inv_oa = 1.0f / oa, k = da * (1.0f - sa);
+			d[0] = ((float)s[0] * inv65 + d[0] * k) * inv_oa;
+			d[1] = ((float)s[1] * inv65 + d[1] * k) * inv_oa;
+			d[2] = ((float)s[2] * inv65 + d[2] * k) * inv_oa;
+			d[3] = oa;
+		}
+	}
+}
