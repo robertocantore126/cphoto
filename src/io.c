@@ -33,7 +33,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC23" /* 23: v22 + the stops of a Gradient Map with more than two; 22: v21 + layer color tag and Photo Look parameters; 21: v20 + Smart Object stack_mode/link and PathData fill_rule/op */
+#define PCC_MAGIC "PCCDOC24" /* 24: v23 + per-filter Smart Filter region/mask; 23: v22 + Gradient Map multi-stop; 22: v21 + color tag and Photo Look */
 #define PCC_MAGIC_V16 "PCCDOC16"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
@@ -220,10 +220,10 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 			ok = wr(f, &fmdef, 1) && pcc_write_tiles(f, &sm->filter_mask, codec);
 		}
 		for (int k = 0; ok && k < sm->n_filters && k < SMART_MAX_FILTERS; k++)
-			ok = wr(f, &sm->filters[k], sizeof(SmartFilterEntry));
+			ok = pcc_wr_smart_filter_base(f, &sm->filters[k]);
 		if (ok && sm->raw_len > 0 && sm->raw) ok = wr(f, sm->raw, sm->raw_len);
 		int32_t stack = sm->stack_mode;
-		if (ok) ok = wr(f, &stack, 4) && wr(f, sm->link, sizeof sm->link); /* 20 */
+		if (ok) ok = wr(f, &stack, 4) && wr(f, sm->link, sizeof sm->link) && pcc_wr_smart_filters_v24(f, sm, codec); /* 20, 24 */
 	}
 	if (ok && l->text) ok = pcc_wr_text(f, l->text);
 	if (ok && l->shape) {
@@ -278,7 +278,7 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 		}
 		sm->filters_clipped = sm->filters_enabled && sm->n_filters > 0;
 		for (int k = 0; ok && k < sm->n_filters; k++)
-			ok = rd(f, &sm->filters[k], sizeof(SmartFilterEntry));
+			ok = pcc_rd_smart_filter_base(f, &sm->filters[k]);
 		if (ok && sm->raw_len > 0) {
 			sm->raw = xmalloc(sm->raw_len);
 			ok = rd(f, sm->raw, sm->raw_len);
@@ -289,6 +289,7 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 			sm->stack_mode = iclamp(stack, 0, 11);
 			sm->link[259] = 0;
 		}
+		if (ok && ver >= 24) ok = pcc_rd_smart_filters_v24(f, sm, batch, in);
 		l->smart = sm;
 	}
 	if (ok && (kinds & 2)) {
@@ -503,7 +504,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
 	if (out_ver) *out_ver = ver;
-	bool okver = known && ver >= 1 && ver <= 23;
+	bool okver = known && ver >= 1 && ver <= 24;
 	if (ver_override > 0) ver = ver_override;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000 ||

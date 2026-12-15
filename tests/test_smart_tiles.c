@@ -1,6 +1,7 @@
 /* Gate: per-tile Smart Filter evaluation (differential vs monolithic + tile cache hit/miss counts). */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "io.h"
 #include "filters.h"
 #include "trace/trace.h"
 #include <math.h>
@@ -104,6 +105,19 @@ int main(void) {
 	if (fabsf(px_right[0] - out[ridx]) > 1.0f / 255.0f + 1e-3f) {
 		fprintf(stderr, "FAIL: masked-in right pixel mismatch (%.3f vs %.3f)\n", px_right[0], out[ridx]); return 1;
 	}
+	/* .pcc v24 round-trip: save and reopen, verify per-filter mask survives */
+	const wchar_t *pcc_path = L"obj\\tests\\smart_v24_rt.pcc";
+	char io_err[128] = { 0 };
+	if (!io_save(s.doc, pcc_path, 90, io_err, sizeof io_err)) {
+		fprintf(stderr, "FAIL: io_save v24 failed: %s\n", io_err); return 1;
+	}
+	Document *rd = io_open(pcc_path, io_err, sizeof io_err);
+	if (!rd || rd->nlayers < 1 || !rd->layers[0]->smart || rd->layers[0]->smart->n_filters != 1 ||
+	    !rd->layers[0]->smart->filters[0].has_mask || !rd->layers[0]->smart->filters[0].mask_enabled) {
+		fprintf(stderr, "FAIL: io_open v24 lost per-filter Smart Filter mask\n"); return 1;
+	}
+	doc_free(rd);
+	plat_file_delete(pcc_path);
 	surface_free(&tmp); surface_free(&tmp2);
 	xfree(tiled_px); xfree(in); xfree(out);
 	session_close_document(&s);

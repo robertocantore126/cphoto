@@ -134,3 +134,83 @@ bool pcc_read_doc_preview(FILE *f, Document *d) {
 	d->preview = pv;
 	return true;
 }
+
+/* Legacy v11..v23 on-disk SmartFilterEntry layout (exact POD without heap pointers). */
+typedef struct {
+	int kind;
+	bool enabled;
+	float opacity;
+	BlendMode blend;
+	char name[48];
+	uint8_t params[SMART_PARAM_BYTES];
+} SmartFilterDiskV11;
+
+bool pcc_wr_smart_filter_base(FILE *f, const SmartFilterEntry *fe) {
+	SmartFilterDiskV11 disk;
+	memset(&disk, 0, sizeof disk);
+	disk.kind = fe->kind;
+	disk.enabled = fe->enabled;
+	disk.opacity = fe->opacity;
+	disk.blend = fe->blend;
+	memcpy(disk.name, fe->name, sizeof disk.name);
+	memcpy(disk.params, fe->params, SMART_PARAM_BYTES);
+	return wr_all(f, &disk, sizeof disk);
+}
+
+bool pcc_rd_smart_filter_base(FILE *f, SmartFilterEntry *fe) {
+	SmartFilterDiskV11 disk;
+	if (!rd_all(f, &disk, sizeof disk)) return false;
+	memset(fe, 0, sizeof *fe);
+	fe->kind = disk.kind;
+	fe->enabled = disk.enabled;
+	fe->opacity = disk.opacity;
+	fe->blend = disk.blend;
+	memcpy(fe->name, disk.name, sizeof fe->name);
+	fe->name[sizeof fe->name - 1] = 0;
+	memcpy(fe->params, disk.params, SMART_PARAM_BYTES);
+	return true;
+}
+
+bool pcc_wr_smart_filters_v24(FILE *f, const SmartData *sm, TileCodec *codec) {
+	bool ok = true;
+	for (int k = 0; ok && k < sm->n_filters && k < SMART_MAX_FILTERS; k++) {
+		const SmartFilterEntry *fe = &sm->filters[k];
+		uint8_t fl = (fe->has_region ? 1u : 0u) | (fe->has_mask ? 2u : 0u) | (fe->mask_enabled ? 4u : 0u);
+		ok = wr_all(f, &fl, 1);
+		if (ok && fe->has_region) {
+			int32_t reg[4] = { fe->region.x0, fe->region.y0, fe->region.x1, fe->region.y1 };
+			ok = wr_all(f, reg, sizeof reg);
+		}
+		if (ok && fe->has_mask) {
+			uint8_t def = fe->mask.defbytes[0];
+			int32_t mc = fe->mask.count;
+			ok = wr_all(f, &def, 1) && wr_all(f, &mc, 4) && pcc_write_tiles(f, &fe->mask, codec);
+		}
+	}
+	return ok;
+}
+
+bool pcc_rd_smart_filters_v24(FILE *f, SmartData *sm, TileReadBatch *batch, TileInterner *in) {
+	bool ok = true;
+	for (int k = 0; ok && k < sm->n_filters && k < SMART_MAX_FILTERS; k++) {
+		SmartFilterEntry *fe = &sm->filters[k];
+		uint8_t fl = 0;
+		ok = rd_all(f, &fl, 1);
+		fe->has_region = (fl & 1u) != 0;
+		fe->has_mask = (fl & 2u) != 0;
+		fe->mask_enabled = (fl & 4u) != 0;
+		if (ok && fe->has_region) {
+			int32_t reg[4] = { 0 };
+			ok = rd_all(f, reg, sizeof reg);
+			fe->region = rect_make(reg[0], reg[1], reg[2], reg[3]);
+		}
+		if (ok && fe->has_mask) {
+			uint8_t def = 255; int32_t mc = 0;
+			ok = rd_all(f, &def, 1) && rd_all(f, &mc, 4);
+			float fv = def / 255.0f;
+			surface_init(&fe->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), &fv);
+			if (ok) ok = pcc_batch_read_tiles(f, &fe->mask, mc, batch, in);
+		}
+	}
+	return ok;
+}

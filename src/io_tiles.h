@@ -69,6 +69,10 @@ void pcc_batch_free(TileReadBatch *b);
 void doc_rebuild_all_fx_par(Document *d);
 bool pcc_write_doc_preview(FILE *f, const Document *d);
 bool pcc_read_doc_preview(FILE *f, Document *d);
+bool pcc_wr_smart_filter_base(FILE *f, const SmartFilterEntry *fe);
+bool pcc_rd_smart_filter_base(FILE *f, SmartFilterEntry *fe);
+bool pcc_wr_smart_filters_v24(FILE *f, const SmartData *sm, TileCodec *codec);
+bool pcc_rd_smart_filters_v24(FILE *f, SmartData *sm, TileReadBatch *batch, TileInterner *in);
 
 /* A layer's effects record (io_fx.c), written when the layer has effects. */
 bool pcc_wr_fx(FILE *f, const Layer *l);
