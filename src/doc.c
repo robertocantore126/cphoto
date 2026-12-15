@@ -368,6 +368,7 @@ void doc_clone_into(Document *d, const Document *s) {
 	d->cap = 0;
 	d->hot = NULL;
 	d->hot_lock = 0;
+	doc_kids_clone(d, s);
 	doc_reserve(d, s->nlayers > 0 ? s->nlayers : 1);
 	for (int i = 0; i < s->nlayers; i++) d->layers[i] = layer_retain((Layer *)s->layers[i]);
 	surface_clone(&d->selection, &s->selection);
@@ -448,6 +449,7 @@ void doc_set_icc(Document *d, const uint8_t *data, size_t len, const char *name)
 void doc_free_fields(Document *d) {
 	if (!d) return;
 	doc_hot_free(d);
+	doc_kids_free(d);
 	for (int i = 0; i < d->nlayers; i++) layer_release((Layer *)d->layers[i]);
 	xfree(d->layers);
 	surface_free(&d->selection);

@@ -4,6 +4,7 @@
  * so both light gigapixel docs and heavy deep-stack docs hit their frame budget. */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "plat.h"
 #include "trace/trace.h"
 
 void chunk_ctrl_init(CompChunkCtrl *cc, int init_batch, int min_batch, int max_batch) {
@@ -38,28 +39,20 @@ void chunk_ctrl_record(CompChunkCtrl *cc, int units, double elapsed_ms) {
 	cc->cur_batch = iclamp(units, imax(1, cc->min_batch), imax(1, cc->max_batch));
 }
 
-/* ---- Thread-local CSR child index for CPU compositor (eliminates O(groups * nlayers) scans) ---- */
-typedef struct {
-	uint64_t doc_id, struct_rev;
-	int n, cap;
-	int *start, *list;
-} CpuKidTree;
+/* ---- Shared CSR child index for CPU compositor (T4: keyed on topo_rev + parent_rev) ---- */
+static _Thread_local DocKidTree t_kids;
 
-static _Thread_local CpuKidTree t_kids;
-
-void compose_kids_ensure(const Document *d) {
-	int n = d ? d->nlayers : 0;
-	if (n <= 32) { t_kids.n = 0; return; }
-	if (d->struct_rev != 0 && d->id == t_kids.doc_id && d->struct_rev == t_kids.struct_rev && t_kids.n == n) return;
+static void kids_build(DocKidTree *k, const Document *d) {
+	int n = d->nlayers;
 	PC_ZONE_BEGIN("compose.kids", CAT_WORKER);
-	if (n + 2 > t_kids.cap) {
+	if (n + 2 > k->cap) {
 		int nc = (n + 2) < 64 ? 64 : (n + 2) * 2;
-		pc_free(t_kids.start); pc_free(t_kids.list);
-		t_kids.start = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE);
-		t_kids.list = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE);
-		t_kids.cap = nc;
+		pc_free(k->start); pc_free(k->list);
+		k->start = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE);
+		k->list = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE);
+		k->cap = nc;
 	}
-	memset(t_kids.start, 0, ((size_t)n + 2) * sizeof(int));
+	memset(k->start, 0, ((size_t)n + 2) * sizeof(int));
 	uint32_t hcap = 16u;
 	while (hcap < (uint32_t)(n + 1) * 2u) hcap *= 2u;
 	typedef struct { uint64_t id; int pslot; } KidMap;
@@ -78,27 +71,60 @@ void compose_kids_ensure(const Document *d) {
 			while (ht[h].id != 0) { if (ht[h].id == pid) { p = ht[h].pslot; break; } h = (h + 1) & (hcap - 1); }
 		}
 		pslot[i] = p;
-		if (p >= 0) t_kids.start[p + 1]++;
+		if (p >= 0) k->start[p + 1]++;
 	}
 	pc_free(ht);
-	for (int p = 0; p <= n; p++) t_kids.start[p + 1] += t_kids.start[p];
+	for (int p = 0; p <= n; p++) k->start[p + 1] += k->start[p];
 	int *fill = (int *)pc_alloc(((size_t)n + 1) * sizeof(int), MEM_SCRATCH);
-	memcpy(fill, t_kids.start, ((size_t)n + 1) * sizeof(int));
-	for (int i = 0; i < n; i++) if (pslot[i] >= 0) t_kids.list[fill[pslot[i]]++] = i;
+	memcpy(fill, k->start, ((size_t)n + 1) * sizeof(int));
+	for (int i = 0; i < n; i++) if (pslot[i] >= 0) k->list[fill[pslot[i]]++] = i;
 	pc_free(fill); pc_free(pslot);
-	t_kids.doc_id = d->id; t_kids.struct_rev = d->struct_rev; t_kids.n = n;
+	k->doc_id = d->id; k->struct_rev = d->struct_rev;
+	k->topo_rev = d->topo_rev; k->parent_rev = d->parent_rev;
+	k->n = n;
 	PC_ZONE_END();
 }
 
+static const DocKidTree *kids_active(const Document *d) {
+	if (!d || d->nlayers <= 32) return NULL;
+	if (cphoto_env_opt_in("CPHOTO_KIDS_STRUCT_REV"))
+		return t_kids.n == d->nlayers ? &t_kids : NULL;
+	const DocKidTree *k = d->kids;
+	return (k && k->n == d->nlayers) ? k : NULL;
+}
+
+void compose_kids_ensure(const Document *d) {
+	int n = d ? d->nlayers : 0;
+	if (cphoto_env_opt_in("CPHOTO_KIDS_STRUCT_REV")) {
+		if (n <= 32) { t_kids.n = 0; return; }
+		if (d->struct_rev != 0 && d->id == t_kids.doc_id && d->struct_rev == t_kids.struct_rev && t_kids.n == n) return;
+		kids_build(&t_kids, d);
+		return;
+	}
+	if (n <= 32) return;
+	Document *md = (Document *)d;
+	while (plat_cas(&md->kids_lock, 1, 0) != 0) {}
+	DocKidTree *k = md->kids;
+	if (!k || k->n != n || k->topo_rev != d->topo_rev || k->parent_rev != d->parent_rev) {
+		DocKidTree *nk = (DocKidTree *)pc_calloc(1, sizeof *nk, MEM_CACHE);
+		nk->refs = 1;
+		kids_build(nk, d);
+		md->kids = nk;
+		doc_kids_release(k);
+	}
+	plat_xchg(&md->kids_lock, 0);
+}
+
 bool compose_kids_get(const Document *d, uint64_t parent_id, const int **out_list, int *out_k0, int *out_k1) {
-	if (!d || t_kids.n != d->nlayers || t_kids.n <= 32) return false;
+	const DocKidTree *k = kids_active(d);
+	if (!k) return false;
 	int pslot = 0;
 	if (parent_id != 0) {
 		int gi = doc_find_layer_by_id(d, parent_id);
 		if (gi < 0) return false;
 		pslot = gi + 1;
 	}
-	*out_list = t_kids.list; *out_k0 = t_kids.start[pslot]; *out_k1 = t_kids.start[pslot + 1];
+	*out_list = k->list; *out_k0 = k->start[pslot]; *out_k1 = k->start[pslot + 1];
 	return true;
 }
 
@@ -111,16 +137,16 @@ static bool surf_touches_rect(const Surface *s, Rect r) {
 	return false;
 }
 
-static bool group_touches_rec(const Document *d, int group_li, Rect r, int shift, int depth) {
-	if (depth > 16 || t_kids.n != d->nlayers) return true;
-	int k0 = t_kids.start[group_li + 1], k1 = t_kids.start[group_li + 2];
+static bool group_touches_rec(const Document *d, const DocKidTree *k, int group_li, Rect r, int shift, int depth) {
+	if (depth > 16 || k->n != d->nlayers) return true;
+	int k0 = k->start[group_li + 1], k1 = k->start[group_li + 2];
 	for (int ki = k0; ki < k1; ki++) {
-		int ci = t_kids.list[ki];
+		int ci = k->list[ki];
 		const Layer *c = d->layers[ci];
 		if (!c->visible) continue;
 		bool fx = c->fx && c->fx->on && c->opacity > 0.0f && c->fx_stack && (c->fx_stack->next + c->fx_stack->nover > 0);
 		if (c->kind == LAYER_GROUP) {
-			if (fx || group_touches_rec(d, ci, r, shift, depth + 1)) return true;
+			if (fx || group_touches_rec(d, k, ci, r, shift, depth + 1)) return true;
 			continue;
 		}
 		if (c->kind != LAYER_RASTER || fx) return true;
@@ -135,6 +161,7 @@ static bool group_touches_rec(const Document *d, int group_li, Rect r, int shift
 }
 
 bool compose_group_touches(const Document *d, int group_li, Rect r, int shift) {
-	if (!d || t_kids.n != d->nlayers || group_li < 0 || group_li >= d->nlayers) return true;
-	return group_touches_rec(d, group_li, r, shift, 0);
+	const DocKidTree *k = kids_active(d);
+	if (!k || group_li < 0 || group_li >= d->nlayers) return true;
+	return group_touches_rec(d, k, group_li, r, shift, 0);
 }

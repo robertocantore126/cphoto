@@ -55,7 +55,7 @@ int layer_new_group(Session *s, const char *name, BlendMode blend, float opacity
 		g.expanded = true;
 		g.parent_id = pid;
 		for (int k = lo; k <= act; k++)
-			if (d->layers[k]->parent_id == pid) doc_layer_mut(d, k)->parent_id = g.id;
+			if (d->layers[k]->parent_id == pid) doc_set_parent(d, k, g.id);
 		d->active = doc_insert_layer(d, act + 1, &g);
 		for (int k = lo; k <= d->active; k++) session_invalidate_layer(s, d->layers[k]);
 		session_refresh_ancestor_group_fx(s, pid);
@@ -85,7 +85,7 @@ bool layer_ungroup(Session *s, int idx) {
 	if (full) session_invalidate(s, doc_bounds(d));
 	else session_invalidate_layer(s, grp);
 	for (int k = 0; k < idx; k++)
-		if (d->layers[k]->parent_id == gid) doc_layer_mut(d, k)->parent_id = pid;
+		if (d->layers[k]->parent_id == gid) doc_set_parent(d, k, pid);
 	doc_remove_layer(d, idx);
 	d->active = iclamp(idx - 1, 0, d->nlayers - 1);
 	session_refresh_ancestor_group_fx(s, pid);
@@ -300,7 +300,7 @@ static void partition_layers_to_slot(Document *d, const bool *in, int slot, uint
 		bool internal = false;
 		for (int j = moved_start; j < moved_end; j++)
 			if (d->layers[j]->id == lp) { internal = true; break; }
-		if (!internal && lp != target_pid) doc_layer_mut(d, k)->parent_id = target_pid;
+		if (!internal && lp != target_pid) doc_set_parent(d, k, target_pid);
 	}
 }
 
@@ -697,7 +697,7 @@ int layer_group_selected(Session *s) {
 		uint64_t lp = d->layers[k]->parent_id;
 		bool root = true;
 		for (int j = last - ns + 1; j <= last; j++) if (d->layers[j]->id == lp) root = false;
-		if (root) doc_layer_mut(d, k)->parent_id = g.id;
+		if (root) doc_set_parent(d, k, g.id);
 	}
 	xfree(in);
 	d->multi_owner = 0;
@@ -711,23 +711,23 @@ int layer_group_selected(Session *s) {
 int layer_settle_parent(Document *d, int i) {
 	if (i < 0 || i >= d->nlayers) return i;
 	if (i + 1 >= d->nlayers) {
-		if (d->layers[i]->parent_id != 0) doc_layer_mut(d, i)->parent_id = 0;
+		if (d->layers[i]->parent_id != 0) doc_set_parent(d, i, 0);
 		return i;
 	}
 	const Layer *above = d->layers[i + 1];
 	if (above->kind == LAYER_GROUP && above->expanded) {
-		if (d->layers[i]->parent_id != above->id) doc_layer_mut(d, i)->parent_id = above->id;
+		if (d->layers[i]->parent_id != above->id) doc_set_parent(d, i, above->id);
 		return i;
 	}
 	if (above->kind == LAYER_GROUP) { /* a closed group: its contents are under it, so go below them */
 		uint64_t gid = above->id, pid = above->parent_id;
 		int lo = i;
 		while (lo > 0 && doc_is_descendant(d, lo - 1, gid)) lo--;
-		if (d->layers[i]->parent_id != pid) doc_layer_mut(d, i)->parent_id = pid;
+		if (d->layers[i]->parent_id != pid) doc_set_parent(d, i, pid);
 		if (lo < i) { doc_move_layer(d, i, lo); i = lo; }
 		return i;
 	}
-	if (d->layers[i]->parent_id != above->parent_id) doc_layer_mut(d, i)->parent_id = above->parent_id;
+	if (d->layers[i]->parent_id != above->parent_id) doc_set_parent(d, i, above->parent_id);
 	return i;
 }
 

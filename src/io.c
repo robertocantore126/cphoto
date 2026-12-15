@@ -537,7 +537,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	}
 	if (ok && ver >= 9 && pidx) {
 		for (int i = 0; i < d->nlayers; i++)
-			if (pidx[i] >= 0 && pidx[i] < d->nlayers) doc_layer_mut(d, i)->parent_id = d->layers[pidx[i]]->id;
+			if (pidx[i] >= 0 && pidx[i] < d->nlayers) doc_set_parent(d, i, d->layers[pidx[i]]->id);
 	}
 	xfree(pidx);
 	if (ok && ver >= 8) {

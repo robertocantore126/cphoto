@@ -557,7 +557,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 			if (!ok) { layer_free(&l); break; }
 			int gidx = doc_insert_layer(d, d->nlayers, &l);
 			for (int k = start; k < gidx; k++)
-				if (d->layers[k]->parent_id == 0) doc_layer_mut(d, k)->parent_id = d->layers[gidx]->id;
+				if (d->layers[k]->parent_id == 0) doc_set_parent(d, k, d->layers[gidx]->id);
 			if ((pl->fx || pl->lrfx) && d->layers[gidx]->visible && d->layers[gidx]->opacity > 0.0f) {
 				for (int k = start; k < gidx; k++)
 					if (d->layers[k]->visible && d->layers[k]->opacity > 0.0f)

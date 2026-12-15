@@ -59,6 +59,35 @@ void doc_hot_free(Document *d) {
 	d->hot = NULL;
 }
 
+void doc_kids_release(DocKidTree *k) {
+	if (!k || plat_dec(&k->refs) > 0) return;
+	pc_free(k->start);
+	pc_free(k->list);
+	pc_free(k);
+}
+
+void doc_kids_free(Document *d) {
+	if (!d) return;
+	DocKidTree *k = d->kids;
+	d->kids = NULL;
+	d->kids_lock = 0;
+	doc_kids_release(k);
+}
+
+void doc_kids_clone(Document *dst, const Document *src) {
+	dst->kids = NULL;
+	dst->kids_lock = 0;
+	if (!src) return;
+	Document *ms = (Document *)src;
+	while (plat_cas(&ms->kids_lock, 1, 0) != 0) {}
+	if (ms->kids && ms->kids->n == src->nlayers &&
+		ms->kids->topo_rev == src->topo_rev && ms->kids->parent_rev == src->parent_rev) {
+		plat_inc(&ms->kids->refs);
+		dst->kids = ms->kids;
+	}
+	plat_xchg(&ms->kids_lock, 0);
+}
+
 static int hot_find_id(const DocHotTable *h, uint64_t id) {
 	if (!id || !h->id_ht) return -1;
 	uint32_t s = (uint32_t)((id * 0x9E3779B97F4A7C15ULL) >> 32) & h->id_mask;

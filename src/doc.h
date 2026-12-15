@@ -405,6 +405,13 @@ typedef struct DocHotTable {
 	uint64_t rev, topo_rev;
 } DocHotTable;
 
+typedef struct DocKidTree {
+	volatile long refs;
+	uint64_t doc_id, topo_rev, parent_rev, struct_rev;
+	int n, cap;
+	int *start, *list;
+} DocKidTree;
+
 typedef struct Document {
 	uint64_t id;
 	char name[260];
@@ -417,8 +424,11 @@ typedef struct Document {
 	int nlayers, cap;
 	uint64_t struct_rev;  /* P0.5: bumped on insert, remove, move, and layer mutation */
 	uint64_t topo_rev;    /* bumped on insert, remove, move and direct layer-array changes */
+	uint64_t parent_rev;  /* T4: bumped whenever any layer's parent_id changes */
 	DocHotTable *hot;     /* X1: lazy 64-byte SoA hot layer table patched on property edits */
 	volatile long hot_lock;
+	DocKidTree *kids;     /* T4: shared CSR child index keyed on (topo_rev, parent_rev) */
+	volatile long kids_lock;
 	int active;
 	/* The id of the active layer the Layer.selected flags were set with: when anything makes another
 	 * layer active, the flags no longer count and the selection is the active layer alone. */
@@ -529,6 +539,13 @@ const DocHotTable *doc_hot_ensure(const Document *d); /* X1: O(1) cache-line lay
 void doc_hot_free(Document *d);
 void doc_hot_mark(Document *d, int index);  /* doc_layer_mut: the row's fields are about to change */
 void doc_hot_settle(const Document *d);     /* no doc_layer_mut write pending: forget marked rows */
+void doc_kids_clone(Document *dst, const Document *src);
+void doc_kids_release(DocKidTree *k);
+void doc_kids_free(Document *d);
+static inline void doc_set_parent(Document *d, int index, uint64_t pid) {
+	Layer *l = doc_layer_mut(d, index);
+	if (l && l->parent_id != pid) { l->parent_id = pid; d->parent_rev = next_id(); }
+}
 void doc_struct_changed(Document *d); /* direct layer-array moves/replacements: bump both revisions */
 
 #endif
