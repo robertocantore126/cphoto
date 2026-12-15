@@ -62,6 +62,8 @@ typedef struct {
 	float opacity;      /* 0..1 */
 	BlendMode blend;
 	char name[48];
+	bool has_region;    /* optional crop region for this filter (GIMP filter_area) */
+	Rect region;
 	uint8_t params[SMART_PARAM_BYTES]; /* FilterExParams raw bytes */
 } SmartFilterEntry;
 

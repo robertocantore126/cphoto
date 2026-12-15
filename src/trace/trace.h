@@ -143,6 +143,10 @@ typedef enum {
 	C_GPU_FB_GFX,
 	C_GPU_FB_GPT,
 	C_HIST_EXPIRED,       /* history snapshots evicted by memory budget */
+	C_SMART_TILE_HIT,     /* per-tile smart filter stage cache */
+	C_SMART_TILE_MISS,
+	C_SMART_TILE_EVICT,
+	C_SMART_TILE_FALLBACK,
 	C_COUNT
 } CounterId;
 

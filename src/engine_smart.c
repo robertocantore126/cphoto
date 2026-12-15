@@ -149,6 +149,8 @@ static uint64_t smart_filter_key(uint64_t prev, const Document *d, const SmartDa
 	h = sm_fnv(h, &fe->opacity, sizeof fe->opacity);
 	h = sm_fnv(h, &fe->blend, sizeof fe->blend);
 	h = sm_fnv(h, fe->params, SMART_PARAM_BYTES);
+	h = sm_fnv(h, &fe->has_region, sizeof fe->has_region);
+	if (fe->has_region) h = sm_fnv(h, &fe->region, sizeof fe->region);
 	h = sm_fnv(h, &fm_ver, sizeof fm_ver);
 	return h ? h : 1ULL;
 }
@@ -208,7 +210,8 @@ static void smart_eval_stages(const Document *d, const SmartData *sd, int limit,
 	}
 	for (int k = start; k < na; k++) {
 		if (interrupt_cancelled(ops_get_interrupt())) break;
-		apply_one_smart_filter(d, sd, out, &sd->filters[act[k]], &clipped);
+		if (!smart_apply_filter_tiled(d, sd, out, &sd->filters[act[k]], keys[k + 1], &clipped))
+			apply_one_smart_filter(d, sd, out, &sd->filters[act[k]], &clipped);
 		if (interrupt_cancelled(ops_get_interrupt())) break;
 		surface_prune(out);
 		smart_cache_put(keys[k + 1], out, clipped);

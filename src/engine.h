@@ -518,6 +518,10 @@ void engine_retouch_cancel(Session *s);
 /* engine_smart.c (EN4 Smart Objects & Smart Filters) */
 void smart_rebuild_layer(const Document *d, Layer *l);
 void smart_rebuild_layer_force(const Document *d, Layer *l);
+bool smart_apply_filter_tiled(const Document *d, const SmartData *sd, Surface *res,
+                              const SmartFilterEntry *fe, uint64_t stage_key, bool *out_clipped);
+void smart_tile_cache_clear(void);
+void smart_tile_cache_stats(int64_t *hits, int64_t *misses, int64_t *evicts, int64_t *fallbacks);
 bool smart_render_below_filter(const Document *d, const Layer *l, int f_idx, Surface *out);
 void layer_smart_offset(Layer *l, int dx, int dy);
 bool layer_smart_after_move(const Document *d, Layer *l);
