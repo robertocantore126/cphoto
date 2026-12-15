@@ -8,7 +8,7 @@
 #include <stdio.h>
 #include <wchar.h>
 #if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_IX86))
-#include <intrin.h>
+#include <immintrin.h>
 #define TILE_PAUSE() _mm_pause()
 #else
 #define TILE_PAUSE() ((void)0)
@@ -67,32 +67,11 @@ static _Thread_local uint8_t *t_shuf, *t_peek;
 static _Thread_local size_t t_peek_cap;
 static uint8_t *shuf_buf(void) { if (!t_shuf) t_shuf = pc_alloc(SHUF_RGBA8_LEN, MEM_SCRATCH); return t_shuf; }
 static uint8_t *peek_buf(size_t n) { if (t_peek_cap < n) { pc_free(t_peek); t_peek = pc_alloc(n, MEM_SCRATCH); t_peek_cap = n; } return t_peek; }
-static void shuffle_rgba8(const uint8_t *src, uint8_t *dst) {
-	uint8_t *r = dst, *g = dst + 65536, *b = dst + 131072, *a = dst + 196608;
-	for (size_t i = 0; i < 65536; i++) { const uint8_t *p = src + i * 4; r[i] = p[0]; g[i] = p[1]; b[i] = p[2]; a[i] = p[3]; }
-}
-static void unshuffle_rgba8(const uint8_t *src, uint8_t *dst) {
-	const uint8_t *r = src, *g = src + 65536, *b = src + 131072, *a = src + 196608;
-#if defined(_MSC_VER) && (defined(_M_X64) || defined(_M_AMD64))
-	for (size_t i = 0; i < 65536; i += 16) {
-		__m128i vr = _mm_loadu_si128((const __m128i *)(r + i)), vg = _mm_loadu_si128((const __m128i *)(g + i));
-		__m128i vb = _mm_loadu_si128((const __m128i *)(b + i)), va = _mm_loadu_si128((const __m128i *)(a + i));
-		__m128i rg0 = _mm_unpacklo_epi8(vr, vg), rg1 = _mm_unpackhi_epi8(vr, vg);
-		__m128i ba0 = _mm_unpacklo_epi8(vb, va), ba1 = _mm_unpackhi_epi8(vb, va);
-		_mm_storeu_si128((__m128i *)(dst + i * 4),      _mm_unpacklo_epi16(rg0, ba0));
-		_mm_storeu_si128((__m128i *)(dst + i * 4 + 16), _mm_unpackhi_epi16(rg0, ba0));
-		_mm_storeu_si128((__m128i *)(dst + i * 4 + 32), _mm_unpacklo_epi16(rg1, ba1));
-		_mm_storeu_si128((__m128i *)(dst + i * 4 + 48), _mm_unpackhi_epi16(rg1, ba1));
-	}
-#else
-	for (size_t i = 0; i < 65536; i++) { uint8_t *p = dst + i * 4; p[0] = r[i]; p[1] = g[i]; p[2] = b[i]; p[3] = a[i]; }
-#endif
-}
 static bool spill_decompress_tile(const Tile *t, const uint8_t *in, size_t in_len, uint8_t *out) {
 	if (t->packed_fmt == 1 && t->len == SHUF_RGBA8_LEN) {
 		uint8_t *sb = shuf_buf();
 		if (lz4_decompress(in, in_len, sb, t->len) != t->len) return false;
-		unshuffle_rgba8(sb, out);
+		spill_unshuffle_rgba8(sb, out);
 		return true;
 	}
 	return lz4_decompress(in, in_len, out, t->len) == t->len;
@@ -264,8 +243,43 @@ static void maybe_evict(void) {
 
 static volatile int64_t g_tile_seq = 1;
 
+/* Bounded recycle pool for 64/128/256 KB tile buffers: avoids Windows VirtualAlloc/VirtualFree
+ * kernel page faults on high-churn transforms; drained automatically under spill pressure. */
+#define TPOOL_MAX 256
+static uint8_t *g_tpool[3][TPOOL_MAX];
+static int g_tpool_n[3];
+static PlatRw g_tpool_lock;
+static inline int tpool_cls(size_t len) { return len == 262144u ? 2 : len == 131072u ? 1 : len == 65536u ? 0 : -1; }
+static uint8_t *tile_buf_alloc(size_t len) {
+	int c = tpool_cls(len);
+	if (c >= 0 && g_tpool_n[c] > 0) {
+		plat_rw_exclusive(&g_tpool_lock);
+		uint8_t *p = g_tpool_n[c] > 0 ? g_tpool[c][--g_tpool_n[c]] : NULL;
+		plat_rw_exclusive_done(&g_tpool_lock);
+		if (p) return p;
+	}
+	return pc_alloc(len, MEM_TILE);
+}
+static void tile_buf_free(uint8_t *p, size_t len) {
+	int c = tpool_cls(len);
+	if (c >= 0 && g_tpool_n[c] < TPOOL_MAX && (!g_active || budgeted_resident() < raw_budget(g_active))) {
+		plat_rw_exclusive(&g_tpool_lock);
+		if (g_tpool_n[c] < TPOOL_MAX) { g_tpool[c][g_tpool_n[c]++] = p; plat_rw_exclusive_done(&g_tpool_lock); return; }
+		plat_rw_exclusive_done(&g_tpool_lock);
+	}
+	pc_free(p);
+}
+static void tile_pool_drain(void) {
+	if (!g_tpool_n[0] && !g_tpool_n[1] && !g_tpool_n[2]) return;
+	uint8_t *tmp[3][TPOOL_MAX]; int n[3];
+	plat_rw_exclusive(&g_tpool_lock);
+	for (int c = 0; c < 3; c++) { n[c] = g_tpool_n[c]; if (n[c] > 0) memcpy(tmp[c], g_tpool[c], (size_t)n[c] * sizeof(uint8_t *)); g_tpool_n[c] = 0; }
+	plat_rw_exclusive_done(&g_tpool_lock);
+	for (int c = 0; c < 3; c++) for (int i = 0; i < n[c]; i++) pc_free(tmp[c][i]);
+}
+
 Tile *tile_new(size_t len) {
-	uint8_t *data = pc_alloc(len, MEM_TILE);
+	uint8_t *data = tile_buf_alloc(len);
 	Tile *t = reg_add();
 	t->len = (uint32_t)len; t->data = data; t->seq = (uint64_t)plat_add64(&g_tile_seq, 1); t->referenced = 1;
 	plat_barrier(); t->refs = 1; /* last: a sweep reading the registry skips a tile with no references */
@@ -287,7 +301,7 @@ void tile_retain(Tile *t) { plat_inc(&t->refs); }
 
 void tile_release(Tile *t) {
 	if (plat_dec(&t->refs) != 0) return;
-	if (t->data) { pc_free(t->data); plat_add64(&g_resident, -(int64_t)t->len); }
+	if (t->data) { tile_buf_free(t->data, t->len); plat_add64(&g_resident, -(int64_t)t->len); }
 	if (t->packed) { pc_free(t->packed); packed_add(-(int64_t)t->packed_len); }
 	if (t->ext_alloc) extent_free(t->ext_off, t->ext_alloc);
 	if (t->failed) plat_add64(&g_failed, -1);
@@ -331,9 +345,9 @@ void spill_unregister_evictor(SpillEvictCb cb, void *ctx) {
 
 /* Unpack t's in-memory copy (the caller holds t's lock exclusively). */
 static bool unpack(Tile *t) {
-	uint8_t *d = pc_alloc(t->len, MEM_TILE);
+	uint8_t *d = tile_buf_alloc(t->len);
 	if (!spill_decompress_tile(t, t->packed, t->packed_len, d)) {
-		pc_free(d);
+		tile_buf_free(d, t->len);
 		set_error("a tile packed in memory did not decode to its size; editing and saving are blocked");
 		if (!t->failed) { t->failed = 1; plat_add64(&g_failed, 1); }
 		return false;
@@ -352,7 +366,7 @@ static bool unpack(Tile *t) {
 /* Fill t->data from memory or the scratch file (the caller holds t's lock exclusively). */
 static bool load(Tile *t) {
 	if (t->data) return true;
-	if (t->is_uniform) { uint32_t *d = (uint32_t *)pc_alloc(t->len, MEM_TILE); for (size_t i = 0; i < t->len / 4u; i++) d[i] = t->uniform_px; t->data = (uint8_t *)d; t->is_uniform = 0; resident_add((int64_t)t->len); return true; }
+	if (t->is_uniform) { uint32_t *d = (uint32_t *)tile_buf_alloc(t->len); for (size_t i = 0; i < t->len / 4u; i++) d[i] = t->uniform_px; t->data = (uint8_t *)d; t->is_uniform = 0; resident_add((int64_t)t->len); return true; }
 	if (t->packed) return unpack(t);
 	char msg[160] = "a spilled tile has no scratch copy";
 	bool ok = false;
@@ -362,8 +376,8 @@ static bool load(Tile *t) {
 		ok = plat_file_read_at(g_file, t->ext_off, buf, t->ext_len, msg, sizeof msg);
 		if (ok && crc32_ieee(buf, t->ext_len) != t->ext_crc) { ok = false; snprintf(msg, sizeof msg, "scratch tile failed its CRC check"); }
 		if (ok) {
-			d = pc_alloc(t->len, MEM_TILE);
-			if (!spill_decompress_tile(t, buf, t->ext_len, d)) { ok = false; snprintf(msg, sizeof msg, "scratch tile did not decode to its size"); pc_free(d); }
+			d = tile_buf_alloc(t->len);
+			if (!spill_decompress_tile(t, buf, t->ext_len, d)) { ok = false; snprintf(msg, sizeof msg, "scratch tile did not decode to its size"); tile_buf_free(d, t->len); }
 		}
 	}
 	if (!ok) {
@@ -489,7 +503,7 @@ uint8_t *tile_pin_mut_discard(Tile *t) {
 		t->packed = NULL; t->packed_len = 0;
 	}
 	if (!t->data) {
-		t->data = pc_alloc(t->len, MEM_TILE);
+		t->data = tile_buf_alloc(t->len);
 		if (t->failed) { t->failed = 0; plat_add64(&g_failed, -1); }
 		resident_add((int64_t)t->len);
 	}
@@ -524,7 +538,7 @@ static bool write_extent(Tile *t, const uint8_t *buf, size_t n, char *msg, size_
 }
 
 static void drop_data(Tile *t) {
-	pc_free(t->data);
+	tile_buf_free(t->data, t->len);
 	t->data = NULL;
 	plat_add64(&g_resident, -(int64_t)t->len);
 	plat_add64(&g_evictions, 1);
@@ -545,7 +559,7 @@ static int64_t evict(Tile *t) {
 		uint8_t *buf = work_buf(lz4_bound(t->len));
 		const uint8_t *src = t->data; uint8_t fmt = 0;
 		if (t->len == SHUF_RGBA8_LEN && !cphoto_env_opt_in("CPHOTO_NO_SHUFFLE_SPILL")) {
-			uint8_t *sb = shuf_buf(); shuffle_rgba8(t->data, sb); src = sb; fmt = 1;
+			uint8_t *sb = shuf_buf(); spill_shuffle_rgba8(t->data, sb); src = sb; fmt = 1;
 		}
 		size_t n = lz4_compress(src, t->len, buf);
 		t->packed_fmt = fmt;
@@ -588,6 +602,7 @@ done:
 /* One bounded clock pass: evicts external caches (display tiles) first by rebuild cost,
  * then unreferenced resident tiles until resident <= target. */
 static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
+	tile_pool_drain();
 	int64_t freed = 0, scanned = 0; bool full = (mode == 2), inc = (mode == 0) && !cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP");
 	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * 4ULL) / 1000ULL : 0;
 	if (budgeted_resident() > target) {
@@ -709,30 +724,19 @@ void spill_memory_budgets(MemoryBudgets *out) {
 	const int64_t mib = 1LL << 20;
 	int64_t ceiling = g_budget > 0 ? g_budget : spill_default_budget();
 	if (ceiling < mib) ceiling = mib;
-	uint64_t total = plat_physical_memory();
-	uint64_t avail = plat_available_memory();
-	PlatMemory pm;
-	plat_process_memory(&pm);
-	int64_t rss = (int64_t)pm.working_set;
-	int64_t headroom = (int64_t)(total / 20);
+	uint64_t total = plat_physical_memory(), avail = plat_available_memory();
+	PlatMemory pm; plat_process_memory(&pm);
+	int64_t rss = (int64_t)pm.working_set, headroom = (int64_t)(total / 20);
 	if (headroom < 256 * mib) headroom = 256 * mib;
 	int64_t effective = ceiling;
-	if (total > 0) {
-		int64_t room = rss + (int64_t)avail - headroom;
-		if (room < mib) room = mib;
-		if (room < effective) effective = room;
-	}
+	if (total > 0) { int64_t room = rss + (int64_t)avail - headroom; if (room < mib) room = mib; if (room < effective) effective = room; }
 	int64_t transient = effective / 8;
 	if (transient < mib) transient = mib;
 	if (transient > (2LL << 30)) transient = 2LL << 30;
-	int64_t untiled = rss > ram_resident() ? rss - ram_resident() : 0;
-	int64_t tiles = effective - untiled - transient;
+	int64_t untiled = rss > ram_resident() ? rss - ram_resident() : 0, tiles = effective - untiled - transient;
 	if (tiles < mib) tiles = mib;
-	out->ceiling = ceiling;
-	out->effective = effective;
-	out->tile_budget = tiles;
-	out->transient_budget = transient;
-	out->reserved = g_reserved;
+	out->ceiling = ceiling; out->effective = effective; out->tile_budget = tiles;
+	out->transient_budget = transient; out->reserved = g_reserved;
 }
 
 static bool reserve_try_add(int64_t bytes, int64_t limit) {
