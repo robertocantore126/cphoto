@@ -196,7 +196,8 @@ static void test_bg_transform_and_pick(void) {
 	/* layer_pick_at respects inherited group all lock */
 	check(layer_pick_at(s.doc, 40, 40) == ci, "layer_pick_at hits unlocked child inside group");
 	doc_layer_mut(s.doc, gi)->locks.all = true;
-	check(layer_pick_at(s.doc, 40, 40) == 0, "layer_pick_at skips child inside all-locked group");
+	/* the locked Background is clicked through too, so nothing is picked */
+	check(layer_pick_at(s.doc, 40, 40) == -1, "layer_pick_at skips child inside all-locked group and the locked Background");
 	doc_layer_mut(s.doc, gi)->locks.all = false;
 
 	/* Background transform rejects finish if parent group becomes position- or all-locked in flight */

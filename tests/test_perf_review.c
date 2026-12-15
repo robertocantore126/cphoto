@@ -33,11 +33,9 @@ static int test_group_shadow_45_layers(void) {
 	for (int i = 0; i < 42; i++) {
 		Layer l;
 		layer_init(&l, d, "pad");
-		d->active = doc_insert_above_active(d, &l);
+		d->active = doc_insert_layer(d, d->nlayers, &l);
 	}
-	/* Prime the thread-local child index on the current tree before creating/populating the group. */
 	float *tmp = xmalloc(128 * 128 * 4 * sizeof(float));
-	compose_region(d, rect_make(0, 0, 128, 128), tmp);
 
 	/* Create a group with a Drop Shadow FX. */
 	Layer g;
@@ -54,30 +52,33 @@ static int test_group_shadow_45_layers(void) {
 	fx.e[0].angle = 135.0f;
 	fx.e[0].distance = 10.0f;
 	fx.e[0].size = 4.0f;
-	g.fx = fx_new(&fx);
-	int gi = doc_insert_above_active(d, &g);
+	layer_fx_assign(&g, &fx);
+	int gi = doc_insert_layer(d, d->nlayers, &g);
 
 	/* Create a painted layer outside the group, then move it into the group. */
 	Layer child;
 	layer_init(&child, d, "C");
 	fill_box(&child, 32, 32, 64, 64, 1.0f, 0.0f, 0.0f);
-	int ci = doc_insert_above_active(d, &child);
+	int ci = doc_insert_layer(d, d->nlayers, &child);
+	/* Prime the thread-local child index now: the move keeps the layer count, so only a refresh
+	 * (not the count check in compose_kids_get) can notice that the tree changed. */
+	compose_region(d, rect_make(0, 0, 128, 128), tmp);
 	layer_move_into_group(&s, ci, gi);
 
 	/* Find group index after move and verify isolated compose + FX shadow are non-empty. */
 	int g_now = -1;
 	for (int i = 0; i < d->nlayers; i++) if (d->layers[i]->kind == LAYER_GROUP) { g_now = i; break; }
-	if (g_now < 0) { xfree(tmp); session_free(&s); return fail("group lost after move"); }
+	if (g_now < 0) { xfree(tmp); session_close_document(&s); return fail("group lost after move"); }
 	compose_group_tile_isolated(d, d->layers[g_now], rect_make(0, 0, 128, 128), tmp);
 	float a_center = tmp[(48 * 128 + 48) * 4 + 3];
-	if (a_center < 0.9f) { xfree(tmp); session_free(&s); return fail("compose_group_tile_isolated empty on >32 layers"); }
+	if (a_center < 0.9f) { xfree(tmp); session_close_document(&s); return fail("compose_group_tile_isolated empty on >32 layers"); }
 
 	const FxStack *st = d->layers[g_now]->fx_stack;
 	if (!st || st->next <= 0 || rect_is_empty(surface_tile_bounds(&st->ext[0].pixels))) {
-		xfree(tmp); session_free(&s); return fail("group drop shadow vanished on >32 layers");
+		xfree(tmp); session_close_document(&s); return fail("group drop shadow vanished on >32 layers");
 	}
 	xfree(tmp);
-	session_free(&s);
+	session_close_document(&s);
 	return 0;
 }
 
@@ -90,27 +91,26 @@ static int test_merge_down_in_group(void) {
 	Layer g;
 	layer_init(&g, d, "G");
 	g.kind = LAYER_GROUP;
-	int gi = doc_insert_above_active(d, &g);
+	int gi = doc_insert_layer(d, d->nlayers, &g);
 	uint64_t gid = d->layers[gi]->id;
 
 	Layer lo, hi;
 	layer_init(&lo, d, "Lo"); lo.parent_id = gid;
 	fill_box(&lo, 4, 4, 24, 24, 0.0f, 1.0f, 0.0f);
-	int lo_i = doc_insert_above_active(d, &lo);
+	doc_insert_layer(d, d->nlayers, &lo);
 
 	layer_init(&hi, d, "Hi"); hi.parent_id = gid;
 	fill_box(&hi, 32, 32, 52, 52, 0.0f, 0.0f, 1.0f);
-	d->active = doc_insert_above_active(d, &hi);
-	(void)lo_i;
+	d->active = doc_insert_layer(d, d->nlayers, &hi);
 
-	if (!session_exec(&s, "layer.mergeDown")) { session_free(&s); return fail("mergeDown failed"); }
+	if (!cmd_run(&s, "layer.mergeDown")) { session_close_document(&s); return fail("mergeDown failed"); }
 	const Layer *merged = doc_active(d);
 	float p_lo[4], p_hi[4];
 	surface_read_rgba(&merged->pixels, 10, 10, p_lo);
 	surface_read_rgba(&merged->pixels, 40, 40, p_hi);
-	if (p_lo[1] < 0.9f || p_lo[3] < 0.9f) { session_free(&s); return fail("mergeDown inside group erased lower layer"); }
-	if (p_hi[2] < 0.9f || p_hi[3] < 0.9f) { session_free(&s); return fail("mergeDown inside group erased upper layer"); }
-	session_free(&s);
+	if (p_lo[1] < 0.9f || p_lo[3] < 0.9f) { session_close_document(&s); return fail("mergeDown inside group erased lower layer"); }
+	if (p_hi[2] < 0.9f || p_hi[3] < 0.9f) { session_close_document(&s); return fail("mergeDown inside group erased upper layer"); }
+	session_close_document(&s);
 	return 0;
 }
 
