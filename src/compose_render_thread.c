@@ -209,6 +209,7 @@ int render_thread_submit_missing(CompGpu *cg, const Document *d, GpuCpuJob *jobs
 	if (nm > 0 && full) for (int j = 0; j < nm; j++) rt_defer(miss[j].tile_idx);
 	if (nm == 0 || full) { pc_free(miss); return njobs; }
 	compose_gpu_tf_note_cpu(d, miss, nm); /* here on the UI thread: the worker must not read the preview state */
+	compose_kids_ensure(d); /* share one kid tree across all render-thread snapshots instead of rebuilding per batch */
 	RenderBatch *b = (RenderBatch *)pc_calloc(1, sizeof *b, MEM_CACHE);
 	doc_clone_into(&b->snap, d);
 	b->jobs = (GpuCpuJob *)pc_alloc((size_t)nm * sizeof(GpuCpuJob), MEM_CACHE);
@@ -248,6 +249,7 @@ bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int
 		if (!cov) jobs[nm++] = (GpuCpuJob){ (int)(tidx % (uint32_t)tw), (int)(tidx / (uint32_t)tw), 0, d->nlayers, step, tidx, true };
 	}
 	if (nm <= 0) return false;
+	compose_kids_ensure(d);
 	RenderBatch *b = (RenderBatch *)pc_calloc(1, sizeof *b, MEM_CACHE);
 	doc_clone_into(&b->snap, d);
 	b->jobs = (GpuCpuJob *)pc_alloc((size_t)nm * sizeof(GpuCpuJob), MEM_CACHE);

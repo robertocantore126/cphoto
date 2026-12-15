@@ -54,6 +54,12 @@ typedef struct {
 	int64_t raw, uniform, packed;
 } TileReadBatch;
 
+/* Lazy .pcc layer load: record where each tile payload starts, skip it on open, read it on demand. */
+typedef struct { int32_t x, y; uint8_t kind; uint32_t n, crc; int64_t off; } PccLazyTile;
+bool pcc_skip_tiles(FILE *f, Surface *s, int count, PccLazyTile **out, int *out_n);
+bool pcc_read_lazy_tiles(FILE *f, Surface *s, const PccLazyTile *recs, int n);
+void pcc_lazy_attach(Layer *l, const wchar_t *path, PccLazyTile *px, int npx, PccLazyTile *mask, int nmask);
+
 void pcc_batch_init(TileReadBatch *b);
 bool pcc_batch_read_tiles(FILE *f, Surface *s, int count, TileReadBatch *b, TileInterner *in);
 bool pcc_batch_read_preview(FILE *f, Surface *s, TileReadBatch *b, TileInterner *in);

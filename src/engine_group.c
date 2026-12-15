@@ -121,7 +121,7 @@ bool layer_merge_group(Session *s, int idx) {
 			top.blend = BLEND_NORMAL;
 			tl[cnt - 1] = &top;
 			Document tmp = *d; /* a copy owns neither the kid tree nor the hot table: compose builds its own */
-			tmp.layers = tl; tmp.kids = NULL; tmp.kids_lock = 0; tmp.hot = NULL; tmp.hot_lock = 0;
+			tmp.layers = tl; tmp.llist = NULL; tmp.kids = NULL; tmp.kids_lock = 0; tmp.hot = NULL; tmp.hot_lock = 0;
 			tmp.nlayers = cnt;
 			for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
 				Rect b = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
@@ -155,6 +155,7 @@ bool layer_rasterize_style(Session *s, int idx) {
 	Layer *l = doc_layer_mut(d, idx);
 	bool ok_kind = l->kind == LAYER_RASTER || l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE;
 	if (!ok_kind || !l->fx || l->fx->n <= 0) return false;
+	engine_bake_offset(d, l); /* the style is composited in document coordinates */
 	if (l->fx->on && (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0))
 		layer_rebuild_fx(d, l);
 	Rect r = rect_isect(rect_union(layer_tile_bounds(l), layer_fx_bounds(l)), doc_bounds(d));
@@ -172,7 +173,7 @@ bool layer_rasterize_style(Session *s, int idx) {
 		init_default_blend_if(one.blend_if);
 		const Layer *onep = &one;
 		Document tmp = *d;
-		tmp.layers = &onep; tmp.kids = NULL; tmp.kids_lock = 0; tmp.hot = NULL; tmp.hot_lock = 0;
+		tmp.layers = &onep; tmp.llist = NULL; tmp.kids = NULL; tmp.kids_lock = 0; tmp.hot = NULL; tmp.hot_lock = 0;
 		tmp.nlayers = 1;
 		for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
 			Rect b = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
@@ -284,26 +285,6 @@ static void resolve_drop_slot(const Document *d, const bool *skip, int min_i, in
 	*pid_out = pid;
 }
 
-static void partition_layers_to_slot(Document *d, const bool *in, int slot, uint64_t target_pid) {
-	int n = d->nlayers;
-	const Layer **tmp = xmalloc(sizeof(const Layer *) * (size_t)n);
-	int o = 0;
-	for (int k = 0; k < slot; k++) if (!in[k]) tmp[o++] = d->layers[k];
-	int moved_start = o;
-	for (int k = 0; k < n; k++) if (in[k]) tmp[o++] = d->layers[k];
-	int moved_end = o;
-	for (int k = slot; k < n; k++) if (!in[k]) tmp[o++] = d->layers[k];
-	memcpy(d->layers, tmp, sizeof(const Layer *) * (size_t)n);
-	xfree(tmp); doc_struct_changed(d);
-	for (int k = moved_start; k < moved_end; k++) {
-		uint64_t lp = d->layers[k]->parent_id;
-		bool internal = false;
-		for (int j = moved_start; j < moved_end; j++)
-			if (d->layers[j]->id == lp) { internal = true; break; }
-		if (!internal && lp != target_pid) doc_set_parent(d, k, target_pid);
-	}
-}
-
 bool layer_group_reorder(Session *s, int from, int to) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
@@ -329,7 +310,7 @@ bool layer_group_reorder(Session *s, int from, int to) {
 		return false;
 	}
 	uint64_t gid = d->layers[from]->id, old_pid = d->layers[from]->parent_id;
-	partition_layers_to_slot(d, in, slot, new_pid);
+	doc_partition_layers_to_slot(d, in, slot, new_pid);
 	xfree(in);
 	d->active = iclamp(doc_find_layer_by_id(d, gid), 0, n - 1);
 	session_invalidate(s, doc_bounds(d));
@@ -354,7 +335,7 @@ bool layer_move_into_group(Session *s, int from, int group_idx) {
 	for (int k = lo; k <= from; k++) in[k] = true;
 	uint64_t active_id = d->layers[from]->id, gid = d->layers[group_idx]->id;
 	uint64_t old_pid = d->layers[from]->parent_id;
-	partition_layers_to_slot(d, in, group_idx, gid);
+	doc_partition_layers_to_slot(d, in, group_idx, gid);
 	xfree(in);
 	int na = doc_find_layer_by_id(d, active_id);
 	if (na >= 0) d->active = na;
@@ -679,6 +660,7 @@ int layer_group_selected(Session *s) {
 		if (k == top) for (int j = 0; j < n; j++) if (in[j]) tmp[o++] = d->layers[j];
 		if (!in[k]) tmp[o++] = d->layers[k];
 	}
+	doc_layers_detach(d);
 	memcpy(d->layers, tmp, sizeof(const Layer *) * (size_t)n);
 	xfree(tmp); doc_struct_changed(d);
 	int last = ns - 1; /* the gathered run starts after the layers that were under the topmost one */
@@ -762,7 +744,7 @@ void layer_reorder_selected(Session *s, int slot) {
 		snprintf(s->status, sizeof s->status, "Cannot move into a locked group");
 		return;
 	}
-	partition_layers_to_slot(d, in, slot, target_pid);
+	doc_partition_layers_to_slot(d, in, slot, target_pid);
 	xfree(in);
 	for (int k = 0; k < n; k++) if (d->layers[k]->id == active_id) { d->active = k; break; }
 	session_invalidate(s, doc_bounds(d));
@@ -790,7 +772,7 @@ void layer_move_selected_into_group(Session *s, int group_idx) {
 	}
 	if (cnt == 0 || in[group_idx]) { xfree(in); return; }
 	uint64_t active_id = (d->active >= 0 && d->active < n) ? d->layers[d->active]->id : 0;
-	partition_layers_to_slot(d, in, group_idx, d->layers[group_idx]->id);
+	doc_partition_layers_to_slot(d, in, group_idx, d->layers[group_idx]->id);
 	xfree(in);
 	for (int k = 0; k < n; k++) if (d->layers[k]->id == active_id) { d->active = k; break; }
 	session_invalidate(s, doc_bounds(d));

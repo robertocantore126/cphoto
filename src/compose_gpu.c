@@ -479,7 +479,7 @@ static void append_layer_list(CompGpu *cg, const Document *d, int pslot, int sta
 			if (!mask_zero) {
 				uint32_t gbuf = 0, gslot = 0; uint64_t gstamp = 0; bool gup = false;
 				uint32_t gtag = 0x40000000u | (((uint32_t)(ty & 0x3FFF)) << 14) | ((uint32_t)(tx & 0x3FFF)); /* one slot per (group, tile); no frozen tiles during an edit (they may be stale) */
-				if (!pass && !has_fx && l->knockout == 0 && gpu_graph_lookup(cg->graph, i, tx, ty, cg->cur_step, cg->gen, &gbuf, &gslot, NULL)) { GpuResEntry ge = { GPU_OP_RASTER, gbuf, gslot, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } }; push_entry(cg, nentries, &ge); continue; }
+				if (!has_fx && l->knockout == 0 && gpu_graph_lookup(cg->graph, i, tx, ty, cg->cur_step, cg->gen, &gbuf, &gslot, NULL)) { GpuResEntry ge = { GPU_OP_RASTER, gbuf, gslot, (uint32_t)(pass ? BLEND_NORMAL : l->blend), l->opacity * l->fill_opacity, flags & ~CG_FLAG_PASS, mbuf, mslot, 0, { 0 } }; push_entry(cg, nentries, &ge); continue; }
 				if (!pass && !has_fx && l->knockout == 0 && !cphoto_env_opt_in("CPHOTO_GRAPH") && cg->cur_cache && !cg->cur_cache->edit_active && gpu_frozen_group_unpack(&cg->cur_cache->tree, l->id, tx, ty, &gstamp, cg->tile_scratch) && slot_cache_acquire(cg, (const Tile *)(uintptr_t)(l->id | (1ULL << 62)), gstamp, gtag, false, &gbuf, &gslot, NULL, &gup)) { if (gup) plat_gpu_res_upload_tile(cg->res, gbuf, gslot, cg->tile_scratch); GpuResEntry ge = { GPU_OP_RASTER, gbuf, gslot, (uint32_t)l->blend, l->opacity * l->fill_opacity, flags, mbuf, mslot, 0, { 0 } }; push_entry(cg, nentries, &ge); continue; }
 				int before_beg = *nentries; GpuResEntry beg = { GPU_OP_GROUP_BEGIN, 0, 0, 0, 0.0f, pass ? CG_FLAG_PASS : 0u, 0, 0, 0, { 0 } }; push_entry(cg, nentries, &beg);
 				int after_beg = *nentries; append_layer_list(cg, d, i + 1, 0, d->nlayers, tx, ty, tbit, nentries, depth + 1);
@@ -517,7 +517,7 @@ static int find_opaque_top_start(const CompGpu *cg, const Document *d, int from,
 static uint64_t layer_state_fp(const Layer *l) {
 	uint32_t op, fop; memcpy(&op, &l->opacity, 4); memcpy(&fop, &l->fill_opacity, 4);
 	bool fx_on = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-	uint64_t bif = 0, tfv = (compose_gpu_tf_find(l->id) || compose_gpu_tf_hidden(l->id)) ? compose_gpu_tf_ver() : l->xf.rev;
+	uint64_t bif = 0, tfv = compose_gpu_tf_find(l->id) ? compose_gpu_tf_ver() : compose_gpu_tf_hidden(l->id) ? compose_gpu_tf_hid_ver() : l->xf.rev;
 	for (int c = 0; c < 4; c++) { uint64_t v = 0; memcpy(&v, l->blend_if[c], 8); bif = (bif ^ v) * 0x100000001b3ULL; }
 	return l->id ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ (l->pixels.ver * 0xBF58476D1CE4E5B9ULL) ^ (bif * 0x9E3779B185EBCA87ULL) ^ (tfv * 0xD6E8FEB86659FD93ULL) ^
 		(l->mask.ver * 0x94D049BB133111EBULL) ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy ^
@@ -768,7 +768,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	cg->tlist_tmp = (uint32_t *)grow_cache_buf(cg->tlist_tmp, &cg->tlist_cap, ndirty, 256, sizeof(uint32_t), 0);
 	memset(cg->late_cpu, 0, (size_t)ndirty);
 	int ncpu = 0, nhits = 0;
-	render_thread_upload_ready(cg, d, dirty_tiles, ndirty, from, step, cg->part_fp); PC_ZONE_BEGIN_ID(zy, "gpu.mips_prepare", CAT_UI); gpu_mip_prepare(cg->mip_cache, cg->res, cg->pool_id, cg->gen, d, dirty_tiles, ndirty, tw, th, step, from); PC_ZONE_END_ID(zy);
+	render_thread_upload_ready(cg, d, dirty_tiles, ndirty, from, step, cg->part_fp); PC_ZONE_BEGIN_ID(zy, "gpu.mips_prepare", CAT_UI); gpu_mip_prepare(cg->mip_cache, cg->res, cg->pool_id, cg->gen, d, cg->tree.layer_mask, dirty_tiles, ndirty, tw, th, step, imax(from, mask_from)); PC_ZONE_END_ID(zy);
 	PC_ZONE_BEGIN_ID(zi, "gpu.init_tiles", CAT_UI); init_tile_states(cg, d, dirty_tiles, ndirty, tw, nt, from, step, &ncpu, &nhits); PC_ZONE_END_ID(zi);
 	PC_ZONE_NOTE("%d tiles step=%d route=%d slots=%u cps=%d dyn=%d prefix_end=%d cpu_tiles=%d prefix_hit=%d", ndirty, step, (int)cg->route, plat_gpu_res_used_slots(cg->res), cg->ncps, cg->dyn_hi, cg->prefix_end, ncpu, nhits);
 	cg->ntemps = 0;

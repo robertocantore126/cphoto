@@ -21,10 +21,10 @@ static struct {
 	uint64_t *hid_ht;
 	uint32_t hid_cap;
 	int nhid;
-	uint64_t ver;
+	uint64_t ver, hid_ver;
 	bool failed, xf_owned;
 	uint64_t xf_id, xf_rev;
-} g_tf = { .ver = 1 };
+} g_tf = { .ver = 1, .hid_ver = 1 };
 /* Writers are all on the UI thread, which reads without it; compose_gpu_tf_layer_ver takes it shared
  * for the compositor workers (S1 CPU graph lookup), which must not see the tables being freed. */
 static PlatRw g_tf_lock;
@@ -37,14 +37,14 @@ static void tf_drop(void) {
 	g_tf.l = NULL; g_tf.ht = NULL; g_tf.hid_ht = NULL;
 	g_tf.n = 0; g_tf.cap = 0; g_tf.nhid = 0; g_tf.hid_cap = 0; g_tf.cg = NULL;
 	g_tf.xf_owned = false; g_tf.xf_id = 0; g_tf.xf_rev = 0;
-	g_tf.ver++;
+	g_tf.ver++; g_tf.hid_ver++;
 	plat_rw_exclusive_done(&g_tf_lock);
 }
 
 void compose_gpu_tf_set_hidden(const uint64_t *ids, int n) {
 	plat_rw_exclusive(&g_tf_lock);
 	pc_free(g_tf.hid_ht); g_tf.hid_ht = NULL; g_tf.hid_cap = 0; g_tf.nhid = 0;
-	if (!ids || n <= 0) { g_tf.ver++; plat_rw_exclusive_done(&g_tf_lock); return; }
+	if (!ids || n <= 0) { g_tf.ver++; g_tf.hid_ver++; plat_rw_exclusive_done(&g_tf_lock); return; }
 	uint32_t cap = 16u;
 	while (cap < (uint32_t)n * 2u) cap *= 2u;
 	g_tf.hid_ht = (uint64_t *)pc_calloc(cap, sizeof(uint64_t), MEM_CACHE);
@@ -55,7 +55,7 @@ void compose_gpu_tf_set_hidden(const uint64_t *ids, int n) {
 		while (g_tf.hid_ht[h]) h = (h + 1) & (cap - 1);
 		g_tf.hid_ht[h] = ids[i];
 	}
-	g_tf.ver++;
+	g_tf.ver++; g_tf.hid_ver++;
 	plat_rw_exclusive_done(&g_tf_lock);
 }
 
@@ -201,14 +201,23 @@ const GpuTfLayer *compose_gpu_tf_find(uint64_t layer_id) {
 }
 
 uint64_t compose_gpu_tf_ver(void) { return g_tf.ver; }
+uint64_t compose_gpu_tf_hid_ver(void) { return g_tf.hid_ver; }
 bool compose_gpu_tf_active(void) { return *(volatile int *)&g_tf.n > 0 || *(volatile int *)&g_tf.nhid > 0; }
+
+bool compose_gpu_tf_is_hidden(uint64_t layer_id) {
+	if (!*(volatile int *)&g_tf.nhid || !layer_id) return false;
+	plat_rw_shared(&g_tf_lock);
+	bool h = compose_gpu_tf_hidden(layer_id);
+	plat_rw_shared_done(&g_tf_lock);
+	return h;
+}
 
 /* Any thread: the preview version when the layer is transformed or hidden by the preview, else
  * `otherwise`. Pointer-free, so nothing outlives the shared lock. */
 uint64_t compose_gpu_tf_layer_ver(uint64_t layer_id, uint64_t otherwise) {
 	if (!*(volatile int *)&g_tf.n && !*(volatile int *)&g_tf.nhid) return otherwise;
 	plat_rw_shared(&g_tf_lock);
-	uint64_t v = (compose_gpu_tf_find(layer_id) || compose_gpu_tf_hidden(layer_id)) ? g_tf.ver : otherwise;
+	uint64_t v = compose_gpu_tf_find(layer_id) ? g_tf.ver : compose_gpu_tf_hidden(layer_id) ? g_tf.hid_ver : otherwise;
 	plat_rw_shared_done(&g_tf_lock);
 	return v;
 }

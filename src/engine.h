@@ -271,6 +271,7 @@ typedef enum { EXT_BACKGROUND, EXT_FOREGROUND, EXT_WHITE, EXT_BLACK, EXT_GRAY, E
 typedef enum { TRIM_TRANSPARENT, TRIM_TOP_LEFT, TRIM_BOTTOM_RIGHT } TrimBasedOn;
 
 void engine_bake_offset(const Document *d, Layer *l);
+void engine_bake_all_offsets(Document *d);
 void session_resize_cache(Session *s);
 bool session_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_background, const char *label);
 bool engine_crop_with_angle(Session *s, Rect r, double frame_deg_cw, bool delete_pixels, InterpMode interp);

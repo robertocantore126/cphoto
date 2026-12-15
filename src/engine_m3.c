@@ -240,6 +240,7 @@ bool m3_defringe(Session *s, float width) {
 	int idx = d->active;
 	if (idx < 0 || idx >= d->nlayers || !doc_layer_can(d, idx, LOCK_ACT_PAINT, false)) return false;
 	Layer *l = doc_layer_mut(d, idx);
+	engine_bake_offset(d, l);
 	Rect b = surface_content_bounds(&l->pixels);
 	if (rect_is_empty(b)) return false;
 	Rect r = rect_isect(rect_make(b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1), doc_bounds(d));
@@ -288,6 +289,7 @@ bool m3_remove_matte(Session *s, bool black) {
 	int idx = d->active;
 	if (idx < 0 || idx >= d->nlayers || !doc_layer_can(d, idx, LOCK_ACT_PAINT, false)) return false;
 	Layer *l = doc_layer_mut(d, idx);
+	engine_bake_offset(d, l);
 	Rect b = surface_content_bounds(&l->pixels);
 	if (rect_is_empty(b)) return false;
 	int w = rect_w(b), h = rect_h(b);
@@ -355,7 +357,7 @@ bool m3_duplicate_doc_write(Session *s, bool merged, wchar_t *out, size_t cap) {
 	for (wchar_t *c = wname; *c; c++)
 		if (wcschr(L"\\/:*?\"<>|", *c)) *c = L'_';
 	if (ok) ok = _snwprintf(out, cap, L"%s\\%s.pcc", dir, wname) > 0;
-	if (ok) ok = io_save(d, out, s->jpeg_quality, err, sizeof err);
+	if (ok) { engine_bake_all_offsets(d); ok = io_save(d, out, s->jpeg_quality, err, sizeof err); }
 	doc_free(d);
 	snprintf(s->status, sizeof s->status, ok ? "Duplicated as a new window" : "Could not write the duplicate");
 	return ok;

@@ -3,6 +3,7 @@
 #include "io_tiles.h"
 #include "lz4.h"
 #include "trace/trace.h"
+#include <wchar.h>
 
 static bool wr(FILE *f, const void *p, size_t n) { return fwrite(p, 1, n, f) == n; }
 static bool rd(FILE *f, void *p, size_t n) { return fread(p, 1, n, f) == n; }
@@ -388,6 +389,105 @@ void pcc_batch_free(TileReadBatch *b) {
 		xfree(b->chunks[k].buf);
 	}
 	memset(b, 0, sizeof *b);
+}
+
+bool pcc_skip_tiles(FILE *f, Surface *s, int count, PccLazyTile **out, int *out_n) {
+	if (out) *out = NULL;
+	if (out_n) *out_n = 0;
+	if (!f || !s || count < 0) return false;
+	if (count == 0) return true;
+	PccLazyTile *r = xmalloc_try((size_t)count * sizeof *r);
+	if (!r) return false;
+	size_t len = surface_tile_bytes(s), slot_max = lz4_bound(len);
+	int bpp = pf_bpp(s->fmt);
+	bool ok = true;
+	for (int t = 0; ok && t < count; t++) {
+		int32_t xy[2];
+		uint8_t kind = 0;
+		uint32_t n = 0, crc = 0;
+		ok = rd(f, xy, 8) && rd(f, &kind, 1) && rd(f, &n, 4) && rd(f, &crc, 4);
+		if (!ok) break;
+		bool fits = (kind == 0 && n == len) || (kind == 1 && n == (uint32_t)bpp && n <= MAX_CHANNELS * 4u) || (kind == 2 && n > 0 && n <= slot_max);
+		if (!fits) { ok = false; break; }
+		r[t].x = xy[0]; r[t].y = xy[1]; r[t].kind = kind; r[t].n = n; r[t].crc = crc;
+		r[t].off = _ftelli64(f);
+		if (r[t].off < 0 || _fseeki64(f, (long long)n, SEEK_CUR) != 0) { ok = false; break; }
+	}
+	if (!ok) { xfree(r); return false; }
+	if (out) *out = r; else xfree(r);
+	if (out_n) *out_n = count;
+	return true;
+}
+
+bool pcc_read_lazy_tiles(FILE *f, Surface *s, const PccLazyTile *recs, int n) {
+	if (!f || !s || !recs || n <= 0) return true;
+	size_t len = surface_tile_bytes(s), slot_max = lz4_bound(len);
+	int bpp = pf_bpp(s->fmt);
+	uint8_t *buf = xmalloc(slot_max);
+	bool ok = true;
+	for (int t = 0; ok && t < n; t++) {
+		const PccLazyTile *r = &recs[t];
+		if (r->n > slot_max || _fseeki64(f, (long long)r->off, SEEK_SET) != 0 || !rd(f, buf, r->n) || crc32_ieee(buf, r->n) != r->crc) { ok = false; break; }
+		Tile *tile = NULL;
+		if (r->kind == 1) {
+			tile = tile_new(len);
+			uint8_t *d = tile_pin_mut(tile);
+			for (size_t p = 0; p < len; p += (size_t)bpp) memcpy(d + p, buf, (size_t)bpp);
+			tile_unpin_mut(tile);
+		} else if (r->kind == 2) {
+			tile = tile_new_packed(len, buf, r->n);
+		} else {
+			tile = tile_new(len);
+			memcpy(tile_pin_mut(tile), buf, len);
+			tile_unpin_mut(tile);
+		}
+		if (!tile) { ok = false; break; }
+		surface_put_tile_raw(s, r->x, r->y, tile);
+	}
+	xfree(buf);
+	return ok;
+}
+
+typedef struct {
+	wchar_t path[520];
+	PccLazyTile *px, *mask;
+	int npx, nmask;
+} PccLazyCtx;
+
+static void pcc_lazy_free(void *ctx) {
+	PccLazyCtx *c = (PccLazyCtx *)ctx;
+	if (!c) return;
+	xfree(c->px);
+	xfree(c->mask);
+	xfree(c);
+}
+
+static void pcc_lazy_decode(Layer *l, void *ctx) {
+	PccLazyCtx *c = (PccLazyCtx *)ctx;
+	if (!l || !c) return;
+	FILE *f = _wfopen(c->path, L"rb");
+	if (!f) return;
+	if (c->npx > 0) pcc_read_lazy_tiles(f, &l->pixels, c->px, c->npx);
+	if (l->has_mask && c->nmask > 0) pcc_read_lazy_tiles(f, &l->mask, c->mask, c->nmask);
+	fclose(f);
+}
+
+void pcc_lazy_attach(Layer *l, const wchar_t *path, PccLazyTile *px, int npx, PccLazyTile *mask, int nmask) {
+	if (!l) { xfree(px); xfree(mask); return; }
+	if (!path) path = L"";
+	if (!px) npx = 0;
+	if (!mask) nmask = 0;
+	PccLazyCtx *c = xcalloc(1, sizeof *c);
+	wcsncpy(c->path, path, 519);
+	c->px = px; c->npx = npx; c->mask = mask; c->nmask = nmask;
+	LayerLazy *lz = xcalloc(1, sizeof *lz);
+	lz->refs = 1; lz->state = 0;
+	lz->decode = pcc_lazy_decode; lz->free_ctx = pcc_lazy_free; lz->ctx = c;
+	Rect b = rect_make(0, 0, 0, 0);
+	for (int t = 0; t < npx; t++) b = rect_union(b, tile_rect(px[t].x, px[t].y));
+	for (int t = 0; t < nmask; t++) b = rect_union(b, tile_rect(mask[t].x, mask[t].y));
+	lz->bounds = b; lz->has_bounds = !rect_is_empty(b);
+	l->lazy = lz;
 }
 
 bool pcc_batch_read_tiles(FILE *f, Surface *s, int count, TileReadBatch *b, TileInterner *in) {

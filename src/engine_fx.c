@@ -181,6 +181,7 @@ void layer_fx_set(Session *s, int i, const Fx *fx, bool commit) {
 	if (!d || !fx || i < 0 || i >= d->nlayers || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) return;
 	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l)) return;
+	engine_bake_offset(d, l); /* FX planes are built in layer-local space */
 	if (!fx_equal(l->fx, fx)) {
 		if (fx->n == 0 && !fx->on) {
 			fx_release(l->fx); l->fx = NULL;

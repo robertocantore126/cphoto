@@ -24,7 +24,7 @@
 static volatile int64_t g_resident, g_peak, g_live, g_active, g_budget;
 static volatile int64_t g_evictions, g_reloads, g_written, g_read, g_waits, g_failed;
 static volatile int64_t g_packed, g_packs, g_unpacks;
-static volatile long g_paused;
+static volatile long g_paused, g_sweeping;
 /* clock registry */
 static Tile **g_reg;
 static int g_nreg, g_capreg, g_hand;
@@ -207,7 +207,7 @@ static void reg_remove(Tile *t) {
 }
 /* ---- cells ---- */
 static void resident_add(int64_t n) { plat_max64(&g_peak, plat_add64(&g_resident, n)); }
-static int64_t sweep_ex(int64_t target, int64_t max_scan, bool full); static int64_t sweep(int64_t target, int64_t max_scan) { return sweep_ex(target, max_scan, false); }
+static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode); static int64_t sweep(int64_t target, int64_t max_scan) { return sweep_ex(target, max_scan, 0); }
 
 static int64_t ram_tier_cap(void) {
 	uint64_t p = plat_physical_memory();
@@ -239,9 +239,10 @@ static void maybe_evict(void) {
 	bool over = tier_over();
 	if (r <= b && !over) return;
 	if (g_wake) plat_event_set(g_wake);
-	if (r > b + b / 4 || over) { /* the background thread is not keeping up: help */
+	if (r > b + b / 16 || over) { /* hard ceiling: one thread sweeps down to target; others yield */
 		plat_add64(&g_waits, 1);
-		sweep(b * 9 / 10, 2 * (int64_t)g_nreg + 64);
+		if (plat_cas(&g_sweeping, 1, 0) == 0) { sweep_ex(b * 9 / 10, 2 * (int64_t)g_nreg + 64, 1); plat_xchg(&g_sweeping, 0); }
+		else plat_sleep(1);
 	}
 }
 
@@ -578,24 +579,23 @@ done:
 
 /* One bounded clock pass: evicts external caches (display tiles) first by rebuild cost,
  * then unreferenced resident tiles until resident <= target. */
-static int64_t sweep_ex(int64_t target, int64_t max_scan, bool full) {
-	int64_t freed = 0, scanned = 0;
+static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
+	int64_t freed = 0, scanned = 0; bool full = (mode == 2), inc = (mode == 0) && !cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP");
+	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * 4ULL) / 1000ULL : 0;
 	if (budgeted_resident() > target) {
-		ExtEvictor cbs[MAX_EXT_EVICTORS];
-		plat_rw_exclusive(&g_ext_exec_lock);
-		plat_rw_exclusive(&g_ext_lock);
-		int nc = g_n_ext_evict;
-		for (int i = 0; i < nc; i++) cbs[i] = g_ext_evict[i];
+		ExtEvictor cbs[MAX_EXT_EVICTORS]; plat_rw_exclusive(&g_ext_exec_lock); plat_rw_exclusive(&g_ext_lock);
+		int nc = g_n_ext_evict; for (int i = 0; i < nc; i++) cbs[i] = g_ext_evict[i];
 		plat_rw_exclusive_done(&g_ext_lock);
-		for (int i = 0; i < nc && budgeted_resident() > target; i++)
-			freed += cbs[i].cb(budgeted_resident() - target, cbs[i].ctx);
+		for (int i = 0; i < nc && budgeted_resident() > target && !(inc && tlim && plat_ticks() - t0 >= tlim); i++) {
+			int64_t need = budgeted_resident() - target;
+			freed += cbs[i].cb(inc && need > (32LL << 20) ? (32LL << 20) : need, cbs[i].ctx);
+		}
 		plat_rw_exclusive_done(&g_ext_exec_lock);
 	}
-	Tile *batch[32]; int ev_cnt = 0; bool inc = !full && !cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP");
-	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * 4ULL) / 1000ULL : 0;
+	Tile *batch[32]; int ev_cnt = 0;
 #define SWEEP_CUR() (full ? ram_resident() : budgeted_resident()) /* explicit: the target counts packed RAM too */
 	while ((SWEEP_CUR() > target || tier_over()) && scanned < max_scan && g_active) {
-		if (inc && (ev_cnt >= 256 || (tlim && plat_ticks() - t0 >= tlim))) break;
+		if (inc && (ev_cnt >= 256 || (ev_cnt >= 16 && tlim && plat_ticks() - t0 >= tlim))) break;
 		int nb = 0;
 		plat_rw_exclusive(&g_reg_lock);
 		int n = g_nreg;
@@ -615,26 +615,25 @@ static int64_t sweep_ex(int64_t target, int64_t max_scan, bool full) {
 		plat_rw_exclusive_done(&g_reg_lock);
 		if (n == 0) break;
 		for (int i = 0; i < nb; i++) {
-			if (SWEEP_CUR() > target || tier_over()) { int64_t f = evict(batch[i]); freed += f; if (f > 0) ev_cnt++; }
+			if ((SWEEP_CUR() > target || tier_over()) && !(inc && (ev_cnt >= 256 || (ev_cnt >= 16 && tlim && plat_ticks() - t0 >= tlim)))) { int64_t f = evict(batch[i]); freed += f; if (f > 0) ev_cnt++; }
 			tile_release(batch[i]);
 		}
 	}
 	return freed;
 }
 
-void spill_evict_to(int64_t target) { sweep_ex(target, 2 * (int64_t)g_nreg + 64, true); } /* explicit: reach the target, no 256-tile / 4 ms slice */
+void spill_evict_to(int64_t target) { while (plat_cas(&g_sweeping, 1, 0) != 0) plat_sleep(1); sweep_ex(target, 2 * (int64_t)g_nreg + 64, 2); plat_xchg(&g_sweeping, 0); }
 
 static void evictor(void *ctx) {
 	(void)ctx;
 	for (;;) {
-		plat_event_wait(g_wake, 1000);
-		retry_if_due();
-		int64_t b = g_active;
-		if (!b) continue;
+		plat_event_wait(g_wake, 1000); retry_if_due();
+		int64_t b = g_active; if (!b) continue;
 		while (g_active && (budgeted_resident() > raw_budget(b) || tier_over())) {
+			if (plat_cas(&g_sweeping, 1, 0) != 0) { plat_sleep(1); continue; }
 			PC_ZONE_BEGIN("spill.sweep", CAT_IO);
 			int64_t freed = sweep(raw_budget(b) * 9 / 10, 2 * (int64_t)g_nreg + 64);
-			PC_ZONE_END();
+			PC_ZONE_END(); plat_xchg(&g_sweeping, 0);
 			if (!freed) break; /* everything pinned or referenced twice over: next wake */
 			if (!cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP")) plat_sleep(1);
 		}

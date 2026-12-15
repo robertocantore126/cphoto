@@ -392,7 +392,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	return committed;
 }
 
-static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batch, TileInterner *in, int32_t *out_pidx) {
+static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batch, TileInterner *in, int32_t *out_pidx, const wchar_t *path) {
 	Layer l;
 	layer_init(&l, d, "");
 	uint8_t flags[8];
@@ -406,8 +406,12 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 	l.blend = (blend >= 0 && blend < BLEND_COUNT) ? (BlendMode)blend : BLEND_NORMAL;
 	int lidx = doc_insert_layer(d, d->nlayers, &l);
 	Layer *dl = (Layer *)d->layers[lidx];
-	size_t tb = surface_tile_bytes(&dl->pixels);
-	if (ok && ver >= 6) ok = pcc_batch_read_tiles(f, &dl->pixels, count, batch, in);
+	size_t tb = surface_tile_bytes(&dl->pixels); bool lazy = cphoto_env_opt_in("CPHOTO_LAZY_PCC") && ver >= 6 && dl->kind == LAYER_RASTER && !(flags[0] & 2) && (!dl->visible || dl->opacity <= 0.0f);
+	PccLazyTile *px_recs = NULL, *mask_recs = NULL; int npx = 0, nmask = 0;
+	if (ok && ver >= 6) {
+		if (lazy) ok = pcc_skip_tiles(f, &dl->pixels, count, &px_recs, &npx);
+		else ok = pcc_batch_read_tiles(f, &dl->pixels, count, batch, in);
+	}
 	for (int t = 0; ok && ver < 6 && t < count; t++) {
 		int32_t xy[2];
 		ok = rd(f, xy, 8);
@@ -431,7 +435,10 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 			surface_init(&dl->mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), def);
 		}
 		size_t mb = surface_tile_bytes(&dl->mask);
-		if (ok && ver >= 6) ok = pcc_batch_read_tiles(f, &dl->mask, mcount, batch, in);
+		if (ok && ver >= 6) {
+			if (lazy) ok = pcc_skip_tiles(f, &dl->mask, mcount, &mask_recs, &nmask);
+			else ok = pcc_batch_read_tiles(f, &dl->mask, mcount, batch, in);
+		}
 		for (int t = 0; ok && ver < 6 && t < mcount; t++) {
 			int32_t xy[2];
 			ok = rd(f, xy, 8);
@@ -442,6 +449,8 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 			}
 		}
 	}
+	if (ok && lazy) { pcc_lazy_attach(dl, path, px_recs, npx, mask_recs, nmask); px_recs = mask_recs = NULL; }
+	if (!ok) { xfree(px_recs); xfree(mask_recs); }
 	if (ver < 6) { surface_share_uniform(&dl->pixels, in); surface_share_uniform(&dl->mask, in); }
 	if (ok && ver >= 7 && (flags[0] & 2)) ok = pcc_rd_fx(f, dl, ver);
 	if (ok && ver >= 9 && out_pidx) {
@@ -533,7 +542,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	int32_t *pidx = (ver >= 9 && hdr[4] > 0) ? xmalloc(sizeof(int32_t) * (size_t)hdr[4]) : NULL;
 	for (int i = 0; ok && i < hdr[4]; i++) {
 		io_progress(0.85f * ((float)i / (float)imax(1, hdr[4])), "Reading layers");
-		ok = open_native_layer(f, d, ver, &batch, &in, pidx ? &pidx[i] : NULL);
+		ok = open_native_layer(f, d, ver, &batch, &in, pidx ? &pidx[i] : NULL, path);
 	}
 	if (ok && ver >= 9 && pidx) {
 		for (int i = 0; i < d->nlayers; i++)

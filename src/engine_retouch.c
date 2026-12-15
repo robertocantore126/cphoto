@@ -103,7 +103,7 @@ static void sample_doc_region(const Document *d, const Layer *active, int mode, 
 		}
 	}
 	Document tmp = *d;
-	tmp.layers = tl;
+	tmp.layers = tl; tmp.llist = NULL;
 	compose_region(&tmp, r, out);
 	xfree(copies);
 	xfree(tl);
@@ -530,6 +530,7 @@ bool engine_retouch_down(Session *s, double x, double y, float pressure, int mod
 	if (!(adds ? session_can_edit_pixels(s, tool_name(s->tool)) : session_can_edit_existing_pixels(s, tool_name(s->tool)))) return true;
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
+	engine_bake_offset(d, l); /* the brush is in document coordinates */
 	bool mask = session_paints_mask(s, l);
 	Surface *target = mask ? &l->mask : &l->pixels;
 	RetouchCtx *c = xcalloc(1, sizeof *c);

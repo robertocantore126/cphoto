@@ -25,12 +25,21 @@ typedef struct {
 	Surface base;          /* what stays where the layer was: nothing, or the unselected rest */
 	Surface saved_px, saved_mask;
 	bool saved_has_mask, saved_fx_on, is_group, has_rest;
+	bool saved_visible, saved_clipped, flat_ov, flat_hid;
+	float saved_opacity, saved_fill_opacity;
+	BlendMode saved_blend;
+	LayerKind saved_kind;
+	uint64_t saved_parent_id;
+	uint8_t saved_blend_if[4][8];
 	int sox, soy;
 } TfpLayer;
 
 static struct {
-	bool on, gpu_mode, flat_set;
+	bool on, gpu_mode, flat_set, flat_single_group;
 	int flat_rep;          /* T1.1: index in g.l[] of the flattened representative layer */
+	int flat_dst;          /* CPU flat_set: index in g.l[] of the non-group layer holding warped pixels */
+	int flat_group_doc;    /* document index of enclosing group when flat_single_group (may be omitted from idx[]) */
+	int flat_lo, flat_hi;  /* document index range [lo..hi] covered by flat_set */
 	TfpLayer *l;
 	int n;
 	Rect frame, clip;      /* clip: the view the swapped-in pixels cover */
@@ -130,8 +139,19 @@ static void build_tex_worker(void *ctx, int i) {
 	build_tex(t, &l->pixels, mask, l->ox, l->oy, rect_is_empty(sr) ? j->frame : sr, j->tex_max);
 }
 
-/* T1.1: Check if the transform set is safe to flatten into one texture. */
-static bool tfp_can_flatten(const Document *d, const int *idx, int n, int *out_rep) {
+static bool tfp_is_set_hole(const Layer *m) {
+	if (!m->has_mask && (m->kind == LAYER_GROUP || m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL)) return true;
+	Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
+		? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
+		: surface_content_bounds(&m->pixels);
+	if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+	return rect_is_empty(cb);
+}
+
+/* T1.1: Check if the transform set is safe to flatten into one texture.
+ * Note: transform_set omits unmasked groups/adjustments/fills and empty layers from idx[], so
+ * a selected group's enclosing LAYER_GROUP may sit above hi and those layers appear as holes. */
+static bool tfp_can_flatten(const Document *d, const int *idx, int n, int *out_rep, int *out_grp, int *out_lo, int *out_hi) {
 	if (!d || !idx || n <= 1 || cphoto_env_opt_in("CPHOTO_TF_NO_FLAT_SET")) return false;
 	uint8_t *in = xcalloc((size_t)d->nlayers, 1);
 	int lo = d->nlayers, hi = -1;
@@ -139,38 +159,50 @@ static bool tfp_can_flatten(const Document *d, const int *idx, int n, int *out_r
 		int k = idx[i];
 		if (k < 0 || k >= d->nlayers) { xfree(in); return false; }
 		in[k] = 1; lo = imin(lo, k); hi = imax(hi, k);
-		if (d->layers[k]->knockout != 0) { xfree(in); return false; }
+		if (n < 64 && d->layers[k]->knockout != 0) { xfree(in); return false; }
 	}
-	/* Nothing outside the set may clip into it. */
+	/* Case 1: one enclosing group (either hi itself, or an unmasked ancestor above hi) + all its leaves. */
+	int g_hi = -1;
+	if (d->layers[hi]->kind == LAYER_GROUP) g_hi = hi;
+	else {
+		for (int k = hi + 1; k < d->nlayers; k++) {
+			if (d->layers[k]->kind == LAYER_GROUP && doc_is_descendant(d, idx[0], d->layers[k]->id)) { g_hi = k; break; }
+		}
+	}
+	if (g_hi >= 0) {
+		const Layer *top = d->layers[g_hi];
+		bool ok = true;
+		for (int k = g_hi + 1; k < d->nlayers; k++) {
+			if (!d->layers[k]->clipped) break;
+			if (!in[k]) { ok = false; break; }
+		}
+		for (int i = 0; i < n && ok; i++)
+			if (idx[i] != g_hi && !doc_is_descendant(d, idx[i], top->id)) ok = false;
+		for (int k = 0; k < g_hi && ok; k++)
+			if (!in[k] && !tfp_is_set_hole(d->layers[k]) && doc_is_descendant(d, k, top->id)) ok = false;
+		if (ok && top->blend == BLEND_PASS_THROUGH && n < 64) {
+			for (int i = 0; i < n && ok; i++) {
+				const Layer *cl = d->layers[idx[i]];
+				if (idx[i] == g_hi || !cl->visible) continue;
+				if (cl->kind == LAYER_ADJUSTMENT || (cl->kind != LAYER_GROUP && cl->blend != BLEND_NORMAL)) ok = false;
+			}
+		}
+		if (ok) { xfree(in); *out_rep = hi; *out_grp = g_hi; *out_lo = lo; *out_hi = g_hi; return true; }
+	}
+	/* Case 2: contiguous run [lo..hi] for small sets, or unconditional preview proxy for n >= 64. */
+	if (n >= 64) { xfree(in); *out_rep = hi; *out_grp = -1; *out_lo = lo; *out_hi = hi; return true; }
 	for (int k = hi + 1; k < d->nlayers; k++) {
 		if (!d->layers[k]->clipped) break;
 		if (!in[k]) { xfree(in); return false; }
 	}
-	/* Case 1: exactly one group (topmost in idx) + its descendants, blend != Pass Through. */
-	const Layer *top = d->layers[hi];
-	if (top->kind == LAYER_GROUP && top->blend != BLEND_PASS_THROUGH) {
-		bool ok = true;
-		for (int i = 0; i < n && ok; i++)
-			if (idx[i] != hi && !doc_is_descendant(d, idx[i], top->id)) ok = false;
-		if (ok) {
-			for (int k = 0; k < hi; k++)
-				if (!in[k] && doc_is_descendant(d, k, top->id)) { ok = false; break; }
-		}
-		xfree(in);
-		if (ok) { *out_rep = hi; return true; }
-		return false;
-	}
-	/* Case 2: contiguous run of top-level Normal, unmasked, 100% fill non-group/adj layers. */
-	/* the top layer's own entry applies its opacity to the whole texture: it must be 1; a clipped
-	 * bottom layer would lose its base, which is outside the set */
-	bool ok = (hi - lo + 1 == n) && d->layers[hi]->opacity >= 1.0f && !d->layers[lo]->clipped;
+	bool ok = !d->layers[lo]->clipped && (hi - lo + 1 == n) && d->layers[hi]->opacity >= 1.0f;
 	for (int k = lo; k <= hi && ok; k++) {
 		const Layer *l = d->layers[k];
-		if (!in[k] || l->parent_id != 0 || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) ok = false;
-		if (l->blend != BLEND_NORMAL || (l->has_mask && l->mask_enabled) || l->fill_opacity < 1.0f) ok = false;
+		if (!in[k] || l->parent_id != 0 || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT ||
+		    l->blend != BLEND_NORMAL || (l->has_mask && l->mask_enabled) || l->fill_opacity < 1.0f) ok = false;
 	}
 	xfree(in);
-	if (ok) { *out_rep = hi; return true; }
+	if (ok) { *out_rep = hi; *out_grp = -1; *out_lo = lo; *out_hi = hi; return true; }
 	return false;
 }
 
@@ -217,19 +249,31 @@ static bool tfp_build_flat_tex(const Document *d, const int *idx, int n, Rect sr
 	out->src = sr;
 	out->tex = xcalloc((size_t)out->tw * out->th, 4u);
 	Document sub = *d;
-	sub.layers = xmalloc((size_t)n * sizeof(const Layer *));
-	sub.nlayers = 0; sub.cap = n; sub.hot = NULL; sub.hot_lock = 0; sub.kids = NULL; sub.kids_lock = 0;
-	/* document order, whatever order the selection came in; a group is composed as a root at 100 %
-	 * and Normal, because its preview entry applies its parent placement, opacity and blend once */
+	uint8_t *in = xcalloc((size_t)d->nlayers, 1);
+	for (int i = 0; i < n; i++) if (idx[i] >= 0 && idx[i] < d->nlayers) {
+		in[idx[i]] = 1;
+		for (uint64_t pid = d->layers[idx[i]]->parent_id; pid != 0; ) {
+			int pi = doc_find_layer_by_id(d, pid);
+			if (pi < 0 || in[pi]) break;
+			if (g.flat_single_group && g.flat_group_doc >= 0 && pi > g.flat_group_doc) break;
+			in[pi] = 1; pid = d->layers[pi]->parent_id;
+		}
+	}
+	if (g.flat_single_group && g.flat_group_doc >= 0 && g.flat_group_doc < d->nlayers) in[g.flat_group_doc] = 1;
+	int cap = 0;
+	for (int k = 0; k < d->nlayers; k++) if (in[k]) cap++;
+	sub.layers = xmalloc((size_t)imax(1, cap) * sizeof(const Layer *));
+	sub.nlayers = 0; sub.cap = cap; sub.llist = NULL; sub.hot = NULL; sub.hot_lock = 0; sub.kids = NULL; sub.kids_lock = 0;
 	Layer top;
-	for (int k = 0; k < d->nlayers; k++) for (int i = 0; i < n; i++) if (idx[i] == k) {
+	for (int k = 0; k < d->nlayers; k++) if (in[k]) {
 		const Layer *l = d->layers[k];
-		if (l->kind == LAYER_GROUP && sub.nlayers == n - 1) { /* the set's top: the group itself */
+		if (g.flat_single_group && k == g.flat_group_doc) {
 			top = *l; top.parent_id = 0; top.opacity = 1.0f; top.fill_opacity = 1.0f; top.blend = BLEND_NORMAL; l = &top;
 		}
 		sub.layers[sub.nlayers++] = l;
-		break;
 	}
+	xfree(in);
+	compose_kids_ensure(&sub);
 	int tx0 = floor_div(sr.x0, TILE_SIZE), ty0 = floor_div(sr.y0, TILE_SIZE);
 	int tx1 = floor_div(sr.x1 - 1, TILE_SIZE), ty1 = floor_div(sr.y1 - 1, TILE_SIZE);
 	int ntx = tx1 - tx0 + 1, nty = ty1 - ty0 + 1;
@@ -246,12 +290,13 @@ static bool tfp_upload_gpu(const Document *d) {
 		const TfpLayer *t = &g.l[g.flat_rep];
 		size_t cnt = (size_t)t->tw * (size_t)t->th;
 		if (cnt == 0 || cnt > (128u << 20)) return false;
-		GpuTfLayer gl = { d->layers[t->idx]->id, 0u, t->tw, t->th, t->src, t->src };
+		int rep_doc = (g.flat_single_group && g.flat_group_doc >= 0) ? g.flat_group_doc : t->idx;
+		GpuTfLayer gl = { d->layers[rep_doc]->id, 0u, t->tw, t->th, t->src, t->src };
 		if (!compose_gpu_tf_begin(compose_gpu_view_cg(), &gl, 1, (const uint32_t *)t->tex, cnt)) return false;
 		uint64_t *hids = xmalloc((size_t)g.n * sizeof(uint64_t));
 		int nh = 0;
 		for (int i = 0; i < g.n; i++)
-			if (i != g.flat_rep) hids[nh++] = d->layers[g.l[i].idx]->id;
+			if (g.l[i].idx != rep_doc) hids[nh++] = d->layers[g.l[i].idx]->id;
 		compose_gpu_tf_set_hidden(hids, nh);
 		xfree(hids);
 		return true;
@@ -287,6 +332,46 @@ static void tfp_swap_in(const Document *d, TfpLayer *t, Layer *l) {
 	l->ox = l->oy = 0;
 }
 
+static void tfp_apply_flat_cpu(Document *d) {
+	int dst_i = (g.flat_rep >= 0 && !g.l[g.flat_rep].is_group) ? g.flat_rep : -1;
+	if (dst_i < 0) for (int k = g.n - 1; k >= 0; k--) if (!g.l[k].is_group) { dst_i = k; break; }
+	g.flat_dst = dst_i;
+	static const uint8_t def_bif[8] = { 0, 0, 255, 255, 0, 0, 255, 255 };
+	uint64_t rep_gid = (g.flat_single_group && g.flat_group_doc >= 0) ? d->layers[g.flat_group_doc]->id : 0;
+	for (int i = 0; i < g.n; i++) {
+		TfpLayer *t = &g.l[i];
+		if (g.flat_single_group && t->idx == g.flat_group_doc) continue;
+		Layer *l = doc_layer_mut(d, t->idx);
+		if (i == dst_i) {
+			t->saved_visible = l->visible; t->saved_clipped = l->clipped;
+			t->saved_opacity = l->opacity; t->saved_fill_opacity = l->fill_opacity;
+			t->saved_blend = l->blend; t->saved_kind = l->kind; t->saved_parent_id = l->parent_id;
+			memcpy(t->saved_blend_if, l->blend_if, sizeof l->blend_if);
+			t->flat_ov = true;
+			l->visible = true; l->clipped = false; l->opacity = 1.0f; l->fill_opacity = 1.0f;
+			l->blend = BLEND_NORMAL; l->kind = LAYER_RASTER;
+			for (int c = 0; c < 4; c++) memcpy(l->blend_if[c], def_bif, 8);
+			doc_set_parent(d, t->idx, rep_gid);
+			tfp_swap_in(d, t, l);
+		} else {
+			t->saved_visible = l->visible; t->flat_hid = true; l->visible = false;
+		}
+	}
+}
+
+static void tfp_swap_flat_fields(Document *d, TfpLayer *t, Layer *l) {
+	if (t->flat_hid) { bool v = l->visible; l->visible = t->saved_visible; t->saved_visible = v; return; }
+	if (!t->flat_ov) return;
+	bool v = l->visible; l->visible = t->saved_visible; t->saved_visible = v;
+	bool cl = l->clipped; l->clipped = t->saved_clipped; t->saved_clipped = cl;
+	float op = l->opacity; l->opacity = t->saved_opacity; t->saved_opacity = op;
+	float fop = l->fill_opacity; l->fill_opacity = t->saved_fill_opacity; t->saved_fill_opacity = fop;
+	BlendMode bm = l->blend; l->blend = t->saved_blend; t->saved_blend = bm;
+	LayerKind lk = l->kind; l->kind = t->saved_kind; t->saved_kind = lk;
+	uint8_t bif[4][8]; memcpy(bif, l->blend_if, sizeof bif); memcpy(l->blend_if, t->saved_blend_if, sizeof bif); memcpy(t->saved_blend_if, bif, sizeof bif);
+	uint64_t pid = l->parent_id; doc_set_parent(d, t->idx, t->saved_parent_id); t->saved_parent_id = pid;
+}
+
 static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame, bool want_gpu) {
 	Session *s = &a->s;
 	Document *d = s->doc;
@@ -302,9 +387,19 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 		if (use_sel || (l->kind != LAYER_GROUP && !layer_blend_if_is_default(l))) want_gpu = false;
 	}
 	bool par_tex = !use_sel && n >= 4;
-	int flat_rep_doc = -1;
-	g.flat_set = want_gpu && !use_sel && tfp_can_flatten(d, idx, n, &flat_rep_doc); /* the CPU preview warps each layer */
+	int flat_rep_doc = -1, flat_grp_doc = -1, flat_lo = 0, flat_hi = -1;
+	g.flat_set = !use_sel && tfp_can_flatten(d, idx, n, &flat_rep_doc, &flat_grp_doc, &flat_lo, &flat_hi);
+	g.flat_single_group = g.flat_set && flat_grp_doc >= 0;
+	g.flat_group_doc = flat_grp_doc; g.flat_lo = flat_lo; g.flat_hi = flat_hi;
 	g.flat_rep = -1;
+	g.flat_dst = -1;
+	if (g.flat_set) {
+		bool has_leaf = false;
+		for (int i = 0; i < n && !has_leaf; i++) if (d->layers[idx[i]]->kind != LAYER_GROUP) has_leaf = true;
+		if (!has_leaf) { g.flat_set = false; g.flat_single_group = false; }
+		else if (!g.flat_single_group && (d->layers[flat_rep_doc]->kind == LAYER_GROUP || d->layers[flat_rep_doc]->opacity < 1.0f || d->layers[flat_rep_doc]->blend != BLEND_NORMAL))
+			want_gpu = false; /* multi-group proxy: CPU flat_set uses a clean top-level Normal layer */
+	}
 	if (g.flat_set) par_tex = false;
 	for (int i = 0; i < n; i++) {
 		TfpLayer *t = &g.l[i];
@@ -369,18 +464,15 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 		if (l->fx) l->fx->on = false;
 	}
 	g.gpu_mode = want_gpu && tfp_upload_gpu(d);
-	if (g.flat_set && !g.gpu_mode) { /* the GPU refused the flattened texture: back to one texture per layer */
-		for (int i = 0; i < n; i++) { xfree(g.l[i].tex); g.l[i].tex = NULL; }
-		g.flat_set = false; g.flat_rep = -1;
-		BuildTexJob btj = { d, g.l, frame, n, tex_max_for(n) };
-		par_for(n, build_tex_worker, &btj);
-		for (int i = 0; i < n; i++) if (!g.l[i].is_group) area = rect_union(area, g.l[i].src);
-	}
-	for (int i = 0; i < n; i++) {
-		TfpLayer *t = &g.l[i];
-		if (t->is_group) continue;
-		if (g.gpu_mode) { xfree(t->tex); t->tex = NULL; }
-		else tfp_swap_in(d, t, doc_layer_mut(d, t->idx));
+	if (g.flat_set && !g.gpu_mode) {
+		tfp_apply_flat_cpu(d);
+	} else {
+		for (int i = 0; i < n; i++) {
+			TfpLayer *t = &g.l[i];
+			if (t->is_group) continue;
+			if (g.gpu_mode) { xfree(t->tex); t->tex = NULL; }
+			else tfp_swap_in(d, t, doc_layer_mut(d, t->idx));
+		}
 	}
 	if (g.flat_set && g.gpu_mode && g.flat_rep >= 0) { xfree(g.l[g.flat_rep].tex); g.l[g.flat_rep].tex = NULL; }
 	g.on = true;
@@ -494,12 +586,8 @@ static void tfp_update_gpu(Session *s, Rect bb, const Homography *h, const Homog
 		const TfpLayer *src_t = t;
 		if (g.flat_set) {
 			if (i != g.flat_rep) continue;
-			if (t->is_group) {
-				int dst_i = -1;
-				for (int k = g.n - 1; k >= 0; k--) if (!g.l[k].is_group) { dst_i = k; break; }
-				if (dst_i < 0) continue;
-				t = &g.l[dst_i];
-			}
+			if (g.flat_dst >= 0) t = &g.l[g.flat_dst];
+			else if (t->is_group) continue;
 		}
 		if (t->is_group || t->idx < 0 || t->idx >= s->doc->nlayers) continue; /* GPU mode freed every texture after upload */
 		Rect lbb = bb;
@@ -584,12 +672,8 @@ void tf_preview_update(App *a, const double rect[4], const double quad[4][2]) {
 		const TfpLayer *src_t = t;
 		if (g.flat_set) {
 			if (i != g.flat_rep) continue;
-			if (t->is_group) {
-				int dst_i = -1;
-				for (int k = g.n - 1; k >= 0; k--) if (!g.l[k].is_group) { dst_i = k; break; }
-				if (dst_i < 0) continue;
-				t = &g.l[dst_i];
-			}
+			if (g.flat_dst >= 0) t = &g.l[g.flat_dst];
+			else if (t->is_group) continue;
 		}
 		if (t->is_group || !src_t->tex) continue;
 		Layer *l = doc_layer_mut(d, t->idx);
@@ -643,20 +727,23 @@ void tf_preview_end(App *a) {
 	if (g.gpu_mode) compose_gpu_tf_end();
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
-		if (!t->is_group && d && t->idx < d->nlayers) {
+		if (d && t->idx < d->nlayers) {
 			Layer *l = doc_layer_mut(d, t->idx);
-			if (!g.gpu_mode) {
-				surface_free(&l->pixels);
-				l->pixels = t->saved_px;
-				l->mask = t->saved_mask;
-				l->ox = t->sox; l->oy = t->soy;
+			if (t->flat_hid || t->flat_ov) tfp_swap_flat_fields(d, t, l);
+			if (!t->is_group) {
+				if (!g.gpu_mode && !t->flat_hid) {
+					surface_free(&l->pixels);
+					l->pixels = t->saved_px;
+					l->mask = t->saved_mask;
+					l->ox = t->sox; l->oy = t->soy;
+				}
+				l->has_mask = t->saved_has_mask;
+				if (l->fx) l->fx->on = t->saved_fx_on;
+				area = rect_union(area, rect_union(layer_tile_bounds(l), layer_fx_bounds(l)));
 			}
-			l->has_mask = t->saved_has_mask;
-			if (l->fx) l->fx->on = t->saved_fx_on;
-			area = rect_union(area, rect_union(layer_tile_bounds(l), layer_fx_bounds(l)));
 		}
 		xfree(t->tex);
-		if (!g.gpu_mode) surface_free(&t->base);
+		if (!g.gpu_mode && !t->flat_hid) surface_free(&t->base);
 	}
 	xfree(g.l);
 	g.l = NULL;
@@ -665,6 +752,7 @@ void tf_preview_end(App *a) {
 	g.gpu_mode = false;
 	g.flat_set = false;
 	g.flat_rep = -1;
+	g.flat_dst = -1;
 	xfree(g.buf);
 	g.buf = NULL;
 	g.buf_cap = 0;
@@ -680,9 +768,11 @@ void tf_preview_swap_saved(App *a, bool to_saved) {
 	(void)to_saved;
 	for (int i = 0; i < g.n; i++) {
 		TfpLayer *t = &g.l[i];
-		if (t->is_group || t->idx < 0 || t->idx >= d->nlayers) continue;
+		if (t->idx < 0 || t->idx >= d->nlayers) continue;
 		Layer *l = doc_layer_mut(d, t->idx);
-		if (!g.gpu_mode) {
+		if (t->flat_hid || t->flat_ov) tfp_swap_flat_fields(d, t, l);
+		if (t->is_group) continue;
+		if (!g.gpu_mode && !t->flat_hid) {
 			Surface spx = l->pixels; l->pixels = t->saved_px; t->saved_px = spx;
 			Surface sm = l->mask; l->mask = t->saved_mask; t->saved_mask = sm;
 			int ox = l->ox; l->ox = t->sox; t->sox = ox;

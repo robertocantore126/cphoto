@@ -50,6 +50,17 @@ void engine_bake_offset(const Document *d, Layer *l) {
 	}
 }
 
+/* A retained Move offset is exact while it stays on the layer; a file has no field for it, so
+ * every layer is put back in place before a native save or a duplicate writes raw tiles. */
+void engine_bake_all_offsets(Document *d) {
+	if (!d) return;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *c = d->layers[i];
+		if (!c->ox && !c->oy) continue;
+		engine_bake_offset(d, doc_layer_mut(d, i));
+	}
+}
+
 void session_resize_cache(Session *s) {
 	if (!s || !s->doc) return;
 	cache_free(&s->cache);

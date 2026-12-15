@@ -324,12 +324,26 @@ Layer *layer_clone_new(const Layer *src) {
 	return dst;
 }
 
-static void doc_reserve(Document *d, int n) {
-	if (n <= d->cap) return;
-	int c = d->cap ? d->cap * 2 : 8;
-	while (c < n) c *= 2;
-	d->layers = xrealloc(d->layers, sizeof(const Layer *) * (size_t)c);
-	d->cap = c;
+/* Moves the layers marked in[] together to slot (group reorder and re-parent); array only. */
+void doc_partition_layers_to_slot(Document *d, const bool *in, int slot, uint64_t target_pid) {
+	int n = d->nlayers;
+	const Layer **tmp = xmalloc(sizeof(const Layer *) * (size_t)n);
+	int o = 0;
+	for (int k = 0; k < slot; k++) if (!in[k]) tmp[o++] = d->layers[k];
+	int moved_start = o;
+	for (int k = 0; k < n; k++) if (in[k]) tmp[o++] = d->layers[k];
+	int moved_end = o;
+	for (int k = slot; k < n; k++) if (!in[k]) tmp[o++] = d->layers[k];
+	doc_layers_detach(d);
+	memcpy(d->layers, tmp, sizeof(const Layer *) * (size_t)n);
+	xfree(tmp); doc_struct_changed(d);
+	for (int k = moved_start; k < moved_end; k++) {
+		uint64_t lp = d->layers[k]->parent_id;
+		bool internal = false;
+		for (int j = moved_start; j < moved_end; j++)
+			if (d->layers[j]->id == lp) { internal = true; break; }
+		if (!internal && lp != target_pid) doc_set_parent(d, k, target_pid);
+	}
 }
 
 Document *doc_new(int w, int h, ColorMode mode, SampleType depth, const float bg[4], const char *name) {
@@ -360,37 +374,6 @@ Document *doc_new(int w, int h, ColorMode mode, SampleType depth, const float bg
 	doc_insert_layer(d, 0, &l);
 	d->active = 0;
 	return d;
-}
-
-void doc_clone_into(Document *d, const Document *s) {
-	*d = *s;
-	d->layers = NULL;
-	d->cap = 0;
-	d->hot = NULL;
-	d->hot_lock = 0;
-	doc_kids_clone(d, s);
-	doc_reserve(d, s->nlayers > 0 ? s->nlayers : 1);
-	for (int i = 0; i < s->nlayers; i++) d->layers[i] = layer_retain((Layer *)s->layers[i]);
-	surface_clone(&d->selection, &s->selection);
-	surface_clone(&d->prev_selection, &s->prev_selection);
-	for (int i = 0; i < s->nchannels; i++) surface_clone(&d->channels[i].data, &s->channels[i].data);
-	for (int i = 0; i < s->npaths; i++) d->paths[i] = path_retain(s->paths[i]);
-	d->patterns = NULL;
-	if (s->npatterns > 0) {
-		d->patterns = xmalloc(sizeof *d->patterns * (size_t)s->npatterns);
-		for (int i = 0; i < s->npatterns; i++) {
-			d->patterns[i] = s->patterns[i];
-			plat_inc(&d->patterns[i]->refs);
-		}
-	}
-	d->icc_data = NULL;
-	d->icc_size = 0;
-	if (s->icc_data && s->icc_size > 0) {
-		d->icc_data = xmalloc(s->icc_size);
-		memcpy(d->icc_data, s->icc_data, s->icc_size);
-		d->icc_size = s->icc_size;
-	}
-	d->preview = doc_preview_retain(s->preview);
 }
 
 DocPreview *doc_preview_retain(DocPreview *p) { if (p) plat_inc(&p->refs); return p; }
@@ -450,8 +433,13 @@ void doc_free_fields(Document *d) {
 	if (!d) return;
 	doc_hot_free(d);
 	doc_kids_free(d);
-	for (int i = 0; i < d->nlayers; i++) layer_release((Layer *)d->layers[i]);
-	xfree(d->layers);
+	if (d->llist) doc_layer_list_release(d->llist, d->nlayers);
+	else {
+		for (int i = 0; i < d->nlayers; i++) layer_release((Layer *)d->layers[i]);
+		xfree(d->layers);
+	}
+	d->llist = NULL;
+	d->layers = NULL;
 	surface_free(&d->selection);
 	surface_free(&d->prev_selection);
 	for (int i = 0; i < d->npaths; i++) path_release(d->paths[i]);
@@ -477,6 +465,7 @@ const Layer *doc_active(const Document *d) {
 
 Layer *doc_layer_mut(Document *d, int index) {
 	if (!d || index < 0 || index >= d->nlayers) return NULL;
+	doc_layers_detach(d);
 	layer_ensure_loaded(d->layers[index]);
 	Layer *l = (Layer *)d->layers[index];
 	if (l->refs > 1) {
@@ -510,7 +499,8 @@ Layer *doc_active_mut(Document *d) {
 
 int doc_insert_layer(Document *d, int index, const Layer *l) {
 	index = iclamp(index, 0, d->nlayers);
-	doc_reserve(d, d->nlayers + 1);
+	doc_layers_detach(d);
+	doc_layers_reserve(d, d->nlayers + 1);
 	memmove(&d->layers[index + 1], &d->layers[index], sizeof(const Layer *) * (size_t)(d->nlayers - index));
 	Layer *lp = xmalloc(sizeof *lp);
 	*lp = *l;
@@ -525,6 +515,7 @@ int doc_insert_layer(Document *d, int index, const Layer *l) {
 
 void doc_remove_layer(Document *d, int index) {
 	if (index < 0 || index >= d->nlayers) return;
+	doc_layers_detach(d);
 	layer_release((Layer *)d->layers[index]);
 	memmove(&d->layers[index], &d->layers[index + 1], sizeof(const Layer *) * (size_t)(d->nlayers - index - 1));
 	d->nlayers--;
@@ -537,6 +528,7 @@ void doc_move_layer(Document *d, int from, int to) {
 	if (from < 0 || from >= d->nlayers) return;
 	to = iclamp(to, 0, d->nlayers - 1);
 	if (from == to) return;
+	doc_layers_detach(d);
 	const Layer *l = d->layers[from];
 	if (from < to) memmove(&d->layers[from], &d->layers[from + 1], sizeof(const Layer *) * (size_t)(to - from));
 	else memmove(&d->layers[to + 1], &d->layers[to], sizeof(const Layer *) * (size_t)(from - to));

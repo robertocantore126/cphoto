@@ -174,15 +174,15 @@ static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t 
 	compose_gpu_sort_center_out(order, no, tw, (vtx0 + vtx1) / 2, (vty0 + vty1) / 2);
 	for (int oi = 0; oi < no; oi++) {
 		uint32_t idx = order[oi]; if (ever_step[idx] == 0 || (ever_step[idx] & 0x7Fu) > (uint8_t)step) has_cold = true;
-		batch[nb++] = idx; int limit = step >= 16 ? 64 : ((d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64));
-		if (nb >= limit) { if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag)) { ok = false; break; } nb = 0; has_cold = false; if (plat_ticks() - t0 >= budget) break; }
+		batch[nb++] = idx; int max_lim = step >= 16 ? 64 : ((d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64));
+		uint64_t now = plat_ticks(); int limit = compose_gpu_adaptive_batch(d->id, step, (now - t0 < budget) ? (budget - (now - t0)) : 0, max_lim);
+		if (nb >= limit) { uint64_t bt0 = plat_ticks(); if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag)) { ok = false; break; } compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); nb = 0; has_cold = false; if (plat_ticks() - t0 >= budget) break; }
 	}
-	if (ok) ok = flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag);
+	if (ok && nb > 0) { uint64_t bt0 = plat_ticks(); ok = flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag); if (ok) compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); }
 	if (order != stack_ord) pc_free(order); return ok;
 }
 
-static CompGpu *g_view_cg = NULL;
-static PlatGpu *g_view_g = NULL;
+static CompGpu *g_view_cg = NULL; static PlatGpu *g_view_g = NULL;
 static bool g_view_reset; /* a new view has not marked every tile dirty yet */
 CompGpu *compose_gpu_view_cg(void) { return g_view_cg; }
 
@@ -482,6 +482,7 @@ size_t compose_gpu_census(const Document *d, int *out_unique_tiles) {
 GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *out_prefix_end) {
 	if (out_prefix_end) *out_prefix_end = 0;
 	if (!d || vram_bytes == 0) return GPU_ROUTE_CPU;
+	if (cphoto_env_opt_in("CPHOTO_GPU_NO_PARTIAL")) return GPU_ROUTE_FULL;
 	uint64_t pool_cap = (uint64_t)plat_gpu_res_max_slots() * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL;
 	uint64_t pm = plat_physical_memory();
 	if (pm > 0 && ((pm * 15ULL) / 100ULL) < pool_cap) pool_cap = (pm * 15ULL) / 100ULL;

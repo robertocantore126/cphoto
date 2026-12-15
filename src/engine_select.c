@@ -92,20 +92,28 @@ void engine_select_feather(Session *s, float radius, bool canvas_bounds) {
 	sel_push_if_changed(s, "Feather Selection");
 }
 
+static void sel_bake_active_off(Document *d) {
+	const Layer *al = doc_active(d);
+	if (al && (al->ox || al->oy)) engine_bake_offset(d, doc_active_mut(d));
+}
+
 void engine_select_grow(Session *s, float tolerance) {
 	if (!s || !s->doc || !s->doc->has_selection) return;
+	sel_bake_active_off(s->doc);
 	op_select_grow(s->doc, doc_active(s->doc), tolerance, s->sample_all);
 	sel_push_if_changed(s, "Grow Selection");
 }
 
 void engine_select_similar(Session *s, float tolerance) {
 	if (!s || !s->doc || !s->doc->has_selection) return;
+	sel_bake_active_off(s->doc);
 	op_select_similar(s->doc, doc_active(s->doc), tolerance, s->sample_all);
 	sel_push_if_changed(s, "Similar Selection");
 }
 
 void engine_select_color_range(Session *s, const ColorRangeOptions *o) {
 	if (!s || !s->doc || !o) return;
+	sel_bake_active_off(s->doc);
 	/* Photoshop: with a selection active, Color Range looks only inside it */
 	op_color_range(s->doc, doc_active(s->doc), o, s->doc->has_selection ? SEL_INTERSECT : SEL_NEW);
 	sel_push_if_changed(s, "Color Range");
@@ -174,10 +182,12 @@ bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op) {
 	if (channel_idx >= 0 && channel_idx < d->nchannels) {
 		ctx.sf = &d->channels[channel_idx].data;
 	} else if (channel_idx == -2) {
+		sel_bake_active_off(d);
 		const Layer *l = doc_active(d);
 		if (!l || !l->has_mask) return false;
 		ctx.sf = &l->mask;
 	} else {
+		sel_bake_active_off(d);
 		const Layer *l = doc_active(d);
 		if (!l) return false;
 		ctx.sf = &l->pixels;

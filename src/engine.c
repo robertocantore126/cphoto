@@ -225,6 +225,7 @@ bool session_save_path(Session *s, const wchar_t *path) {
 	doc_detach_lazy(s->doc);
 	for (int i = 0; i < s->nhist; i++) doc_detach_lazy(&s->hist[i].doc);
 	engine_xf_bake_wait(s);
+	if (io_is_native(path)) engine_bake_all_offsets(s->doc); /* the .pcc file has no offset field */
 	if (!io_save(s->doc, path, s->jpeg_quality, err, sizeof err)) {
 		if (s->sv.message) s->sv.message(s->sv.app, "Save", err);
 		return false;
@@ -512,6 +513,7 @@ int session_active_channel(const Session *s) {
  * background colour and a fill writes the colour's grey. edit_end hands the surface back. */
 static Layer *edit_begin(Session *s, Layer *stand) {
 	Layer *l = doc_active_mut(s->doc);
+	engine_bake_offset(s->doc, l); /* fills, clears and gradients write in document coordinates */
 	if (!session_paints_mask(s, l)) {
 		session_record_fade(s, l, &l->pixels, false);
 		return l;
@@ -846,6 +848,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		BrushSettings b = *session_brush(s);
 		memcpy(b.color, s->fg, sizeof b.color);
 		Layer *ml = doc_active_mut(d);
+		engine_bake_offset(d, ml); /* the stroke is in document coordinates */
 		bool mask = session_paints_mask(s, ml);
 		Surface *target = mask ? &ml->mask : &ml->pixels;
 		if (mask) {
@@ -1089,6 +1092,15 @@ static void tool_up_paint(Session *s) {
 	PC_ZONE_END();
 }
 
+/* A plain raster layer can keep its Move offset: compose, picking, copying and saving all read it,
+ * and every pixel command bakes it first. Layers with effects, smart data or a live transform
+ * still translate on release, because their planes and caches are built in layer-local space. */
+static bool move_retain_offset(const Layer *l, bool enabled) {
+	if (!enabled || !l || l->kind != LAYER_RASTER || l->is_background) return false;
+	if (l->fx || l->fx_stack || l->lazy || l->xf.active) return false;
+	return true;
+}
+
 typedef struct { Layer **ls; int *dxy; Rect *old_b; } MoveCommitJob;
 
 static void move_commit_raster_worker(void *ctx, int i) {
@@ -1139,13 +1151,21 @@ static void tool_up_move(Session *s) {
 	PC_ZONE_BEGIN("tool.up.move_commit", CAT_CPU);
 	if (s->move_group) { /* every layer of the set was shown shifted: translate each once */
 		bool whole = (s->move_dx % TILE_SIZE) == 0 && (s->move_dy % TILE_SIZE) == 0;
+		bool *retain = xmalloc((size_t)s->move_n);
+		bool retain_on = cphoto_env_opt_in("CPHOTO_LIVE_MOVE");
+		int nret = 0;
+		for (int k = 0; k < s->move_n; k++) {
+			retain[k] = move_retain_offset(d->layers[s->move_idx[k]], retain_on);
+			if (retain[k]) nret++;
+		}
 		PC_ZONE_BEGIN_ID(mo, "move.commit_offset", CAT_CPU);
-		PC_ZONE_NOTE_ID(mo, "%d layers whole_tile=%d", s->move_n, (int)whole);
+		PC_ZONE_NOTE_ID(mo, "%d layers whole_tile=%d retained=%d", s->move_n, (int)whole, nret);
 		if (s->move_n >= 4) {
 			Layer **par_ls = xmalloc((size_t)s->move_n * sizeof(Layer *));
 			int np = 0;
 			bool all_kinds = !cphoto_env_opt_in("CPHOTO_MOVE_SERIAL_COMMIT");
 			for (int k = 0; k < s->move_n; k++) {
+				if (retain[k]) continue;
 				Layer *ml = doc_layer_mut(d, s->move_idx[k]);
 				if (!(ml->ox || ml->oy) || ml->fx || ml->fx_stack) continue;
 				if (ml->kind == LAYER_RASTER || (all_kinds && (ml->kind == LAYER_TEXT || ml->kind == LAYER_SHAPE || ml->kind == LAYER_SMART || ml->kind == LAYER_FILL)))
@@ -1161,7 +1181,9 @@ static void tool_up_move(Session *s) {
 			}
 			xfree(par_ls);
 		}
-		for (int k = 0; k < s->move_n; k++) layer_commit_offset(s, doc_layer_mut(d, s->move_idx[k]));
+		for (int k = 0; k < s->move_n; k++)
+			if (!retain[k]) layer_commit_offset(s, doc_layer_mut(d, s->move_idx[k]));
+		xfree(retain);
 		PC_ZONE_END_ID(mo);
 		if (s->move_dx || s->move_dy) {
 			int ngrp = 0;
@@ -1183,9 +1205,10 @@ static void tool_up_move(Session *s) {
 	} else if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
 		uint64_t pid = l->parent_id;
 		bool whole = (l->ox % TILE_SIZE) == 0 && (l->oy % TILE_SIZE) == 0;
+		bool retain = move_retain_offset(l, cphoto_env_opt_in("CPHOTO_LIVE_MOVE"));
 		PC_ZONE_BEGIN_ID(mo, "move.commit_offset", CAT_CPU);
-		PC_ZONE_NOTE_ID(mo, "1 layer whole_tile=%d", (int)whole);
-		layer_commit_offset(s, doc_active_mut(d));
+		PC_ZONE_NOTE_ID(mo, "1 layer whole_tile=%d retained=%d", (int)whole, (int)retain);
+		if (!retain) layer_commit_offset(s, doc_active_mut(d));
 		PC_ZONE_END_ID(mo);
 		PC_ZONE_BEGIN_ID(mg, "move.group_fx", CAT_CPU);
 		PC_ZONE_NOTE_ID(mg, "%d groups", pid ? 1 : 0);
@@ -1629,6 +1652,7 @@ void layer_apply_mask(Session *s) {
 	Document *d = s->doc;
 	Layer *l = d ? doc_active_mut(d) : NULL;
 	if (!l || !l->has_mask || !doc_layer_can(d, d->active, LOCK_ACT_PAINT, false)) return;
+	engine_bake_offset(d, l); /* the mask is read in document coordinates */
 	Rect r = rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(d));
 	if (!rect_is_empty(r) && l->kind == LAYER_RASTER) {
 		size_t n = (size_t)rect_w(r) * rect_h(r);
@@ -1794,6 +1818,7 @@ static void c_save_a_copy(Session *s) {
 	doc_detach_lazy(s->doc);
 	for (int i = 0; i < s->nhist; i++) doc_detach_lazy(&s->hist[i].doc);
 	engine_xf_bake_wait(s);
+	if (io_is_native(p)) engine_bake_all_offsets(s->doc);
 	if (!io_save(s->doc, p, s->jpeg_quality, err, sizeof err)) {
 		if (s->sv.message) s->sv.message(s->sv.app, "Save a Copy", err);
 		return;
@@ -2033,6 +2058,7 @@ static void c_merge_down(Session *s) {
 		return;
 	}
 	Layer *lo = doc_layer_mut(d, i - 1);
+	engine_bake_offset(d, lo); /* the composite is written in document coordinates */
 	if (up->visible) {
 		Rect r = (up->kind == LAYER_ADJUSTMENT || up->kind == LAYER_FILL) ? doc_bounds(d) : rect_isect(layer_tile_bounds(up), doc_bounds(d));
 		if (lo->has_mask) r = rect_isect(rect_union(r, layer_tile_bounds(lo)), doc_bounds(d));
@@ -2047,7 +2073,7 @@ static void c_merge_down(Session *s) {
 			surface_clone(&p0.pixels, &lo->pixels);
 			if (lo->has_mask) surface_clone(&p0.mask, &lo->mask);
 			const Layer *pair[2] = { &p0, &p1 };
-			tmp.layers = pair;
+			tmp.layers = pair; tmp.llist = NULL;
 			tmp.nlayers = 2; tmp.kids = NULL; tmp.kids_lock = 0; tmp.hot = NULL; tmp.hot_lock = 0; /* the copy owns neither */
 			compose_doc_to_surface_par(&tmp, &lo->pixels, r, false); doc_hot_free(&tmp);
 			surface_free(&p0.pixels);

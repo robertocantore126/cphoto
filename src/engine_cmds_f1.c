@@ -110,6 +110,7 @@ static void c_arr_rev(Session *s) {
 	const Layer **src = xmalloc(sizeof(const Layer *) * (size_t)n);
 	memcpy(src, d->layers, sizeof(const Layer *) * (size_t)n);
 	int o = nmove < nu ? u[nmove].hi + 1 : lo;
+	doc_layers_detach(d);
 	for (int k = 0; k < nmove; k++)
 		for (int i = u[k].lo; i <= u[k].hi; i++) d->layers[o++] = src[i];
 	xfree(src);
@@ -154,6 +155,8 @@ static void translate_layer_all(Session *s, Layer *l, int dx, int dy) {
 static void align_layers(Session *s, int mode) {
 	if (!f1_has_doc(s)) return;
 	Document *d = s->doc;
+	for (int i = 0; i < d->nlayers; i++)
+		if (layer_is_selected(d, i) && (d->layers[i]->ox || d->layers[i]->oy)) engine_bake_offset(d, doc_layer_mut(d, i));
 	Rect ref = d->has_selection ? sel_bounds(d) : doc_bounds(d);
 	int nsel = layer_selected_count(d);
 	if (nsel > 1) {
@@ -201,6 +204,8 @@ static int dist_key(Rect b, int mode) {
 static void distribute_layers(Session *s, int mode) {
 	if (!f1_has_doc(s)) return;
 	Document *d = s->doc;
+	for (int i = 0; i < d->nlayers; i++)
+		if (layer_is_selected(d, i) && (d->layers[i]->ox || d->layers[i]->oy)) engine_bake_offset(d, doc_layer_mut(d, i));
 	DistItem *items = xmalloc((size_t)d->nlayers * sizeof(DistItem));
 	int n = 0;
 	for (int i = 0; i < d->nlayers; i++) {
@@ -340,6 +345,7 @@ static void apply_auto_levels(Session *s, int kind /* 0=Tone, 1=Contrast, 2=Colo
 	if (!f1_can_edit(s)) return;
 	Document *d = s->doc;
 	Layer *l = doc_layer_mut(d, d->active);
+	engine_bake_offset(d, l);
 	Rect b = rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(d));
 	if (rect_is_empty(b)) return;
 	int w = rect_w(b), h = rect_h(b);
@@ -397,6 +403,7 @@ bool engine_adjust_pixels(Session *s, const Adjust *a, const char *label, char *
 	if (!f1_can_edit(s)) { if (err) snprintf(err, cap, "the active layer cannot be edited (locked, hidden or no document)"); return false; }
 	Layer *l = doc_active_mut(s->doc);
 	if (l->kind != LAYER_RASTER) { if (err) snprintf(err, cap, "image adjustments apply to a pixel layer; the active layer is not one (use layer.adjustment.* for an adjustment layer)"); return false; }
+	engine_bake_offset(s->doc, l);
 	Rect b = rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(s->doc));
 	if (s->doc->has_selection) b = rect_isect(b, sel_bounds(s->doc));
 	if (rect_is_empty(b)) { if (err) snprintf(err, cap, "nothing to adjust: the layer is empty%s", s->doc->has_selection ? " inside the selection" : ""); return false; }
@@ -455,6 +462,7 @@ static void c_sel_desel_layers(Session *s) {
 static void c_matting_decontam(Session *s) {
 	if (!f1_can_edit(s)) return;
 	Layer *l = doc_active_mut(s->doc);
+	engine_bake_offset(s->doc, l);
 	Rect b = rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(s->doc));
 	if (rect_is_empty(b) || !l->has_mask) return;
 	int w = rect_w(b), h = rect_h(b);

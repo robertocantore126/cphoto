@@ -26,6 +26,7 @@ int m5_content_aware_fill(Session *s) {
 		session_auto_raster_settle(s, false);
 		return 0;
 	}
+	engine_bake_offset(d, l); /* the selection is in document coordinates */
 	Rect canvas = doc_bounds(d);
 	Rect hole = rect_isect(surface_content_bounds(&d->selection), canvas);
 	Rect b = inpaint_sampling_window(hole, canvas);

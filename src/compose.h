@@ -353,12 +353,14 @@ void gpu_mip_cache_destroy(GpuMipCache *mc, PlatGpuRes *res);
 bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                     const Surface *s, int tx, int ty, int step, GpuResEntry *out_e);
 void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
-                     const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from);
+                     const Document *d, const uint64_t *layer_mask, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from);
 GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, int step, int *out_prefix_end);
 /* Z3.1: defer GPU view sync while a zoom gesture is active (< 120 ms between events) */
 void compose_gpu_note_zoom(void);
 bool compose_gpu_zoom_defer(int cur_step, int shown_step);
 void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy);
+int compose_gpu_adaptive_batch(uint64_t doc_id, int step, uint64_t rem_ticks, int max_limit);
+void compose_gpu_note_batch_time(uint64_t doc_id, int step, int ntiles, uint64_t dt_ticks);
 /* Z4: Idle-frame prefetch of next finer zoom level (respects spill_room budget) */
 bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
                                     int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq);
@@ -374,7 +376,8 @@ bool gpu_graph_lookup(GpuGraph *gg, int li, int tx, int ty, int step, uint64_t c
 void gpu_graph_populate(GpuGraph *gg, PlatGpuRes *res, const Document *d, const GpuTreeState *ts, uint64_t cur_gen);
 bool gpu_graph_seed_tile(GpuGraph *gg, int tx, int ty, int step, uint64_t cur_gen,
                          int *io_best_li, uint32_t *out_buf, uint32_t *out_slot, bool *out_has_seed);
-bool compose_graph_cpu_group(const Document *d, const Layer *g, int tx, int ty, int shift, float *out_rgba);
+bool compose_graph_cpu_group_get(const Document *d, const Layer *g, int tx, int ty, int shift, int w, int h, float *out_rgba, uint64_t *out_fp);
+void compose_graph_cpu_group_put(const Document *d, const Layer *g, int tx, int ty, int shift, int w, int h, uint64_t fp, const float *rgba);
 /* S3: Asynchronous render thread for CPU prefix & CPU tile jobs (CPHOTO_RENDER_THREAD) */
 void render_thread_drop(void);
 bool render_thread_pending(void);
@@ -417,11 +420,13 @@ typedef struct { uint64_t id; uint32_t off; int tw, th; Rect src, dst_bb; } GpuT
 bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const uint32_t *atlas, size_t n_uints);
 void compose_gpu_tf_set_hidden(const uint64_t *ids, int n);
 bool compose_gpu_tf_hidden(uint64_t layer_id);
+bool compose_gpu_tf_is_hidden(uint64_t layer_id); /* any thread */
 void compose_gpu_xf_sync(CompGpu *cg, const Document *d);
 void compose_gpu_tf_update(const float inv_m[9], float front, const Rect *dst_bbs, int n);
 void compose_gpu_tf_end(void);
 const GpuTfLayer *compose_gpu_tf_find(uint64_t layer_id);
 uint64_t compose_gpu_tf_ver(void);
+uint64_t compose_gpu_tf_hid_ver(void);
 uint64_t compose_gpu_tf_layer_ver(uint64_t layer_id, uint64_t otherwise); /* any thread */
 bool compose_gpu_tf_active(void);
 void compose_gpu_tf_forget(const CompGpu *cg);

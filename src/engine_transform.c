@@ -124,6 +124,7 @@ static Rect layer_doc_bounds(const Layer *l) { return layer_tile_bounds(l); }
 static Rect chain_unswap(Session *s, bool keep_done) {
 	struct TfChain *c = s->tf_chain;
 	Rect r = rect_make(0, 0, 0, 0);
+	if (s->doc) doc_layers_detach(s->doc);
 	for (int i = 0; i < c->n; i++) {
 		int k = c->idx[i];
 		if (!s->doc || k < 0 || k >= s->doc->nlayers || !s->doc->layers[k] || s->doc->layers[k]->id != c->ids[i]) {
@@ -201,6 +202,7 @@ bool engine_transform_chain_resume(Session *s, const int *idx, int n, double rec
 		return false;
 	}
 	Rect r = rect_make(0, 0, 0, 0);
+	doc_layers_detach(s->doc);
 	for (int i = 0; i < n; i++) {
 		const Layer *cur = s->doc->layers[idx[i]];
 		r = rect_union(r, layer_doc_bounds(cur));
@@ -477,6 +479,7 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 	TfBgWork *w = xcalloc(1, sizeof *w);
 	Document shell = *d;
 	shell.layers = NULL;
+	shell.llist = NULL;
 	shell.nlayers = shell.cap = 0;
 	doc_clone_into(&w->doc, &shell);
 	w->doc.has_selection = sel;
@@ -580,6 +583,7 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 		c = s->tf_chain;
 	}
 	if (!rect_is_empty(chain_area)) session_invalidate(s, rect_isect(chain_area, doc_bounds(d)));
+	doc_layers_detach(d);
 	for (int i = 0; i < w->n; i++) {
 		TfBgLayer *t = &w->l[i];
 		session_invalidate_layer(s, d->layers[t->idx]);

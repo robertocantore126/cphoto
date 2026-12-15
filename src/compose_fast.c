@@ -278,7 +278,7 @@ void compose_blend_batch_rgba8_over_f32(float *out, int out_stride, Rect r,
 }
 
 static bool layer_batch_ok(const Document *d, const Layer *l, int li, uint64_t parent_id) {
-	if (l->parent_id != parent_id || !l->visible || l->clipped) return false;
+	if (l->parent_id != parent_id || !l->visible || l->clipped || compose_gpu_tf_is_hidden(l->id)) return false;
 	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->kind == LAYER_FILL) return false;
 	if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) return false;
 	if ((l->has_mask && l->mask_enabled) || l->knockout != 0 || l->ox != 0 || l->oy != 0) return false;

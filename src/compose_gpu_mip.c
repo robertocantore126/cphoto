@@ -165,7 +165,7 @@ static void mip_down_worker(void *ctx, int i) {
 /* R5: collect missing (tile, level) mips for the dirty tiles, build them in parallel and upload
  * them in one batch before planning. Each entry is reserved here with tile->seq so planning hits it. */
 void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
-                     const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from) {
+                     const Document *d, const uint64_t *layer_mask, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from) {
 	if (!mc || !res || !d || !dirty_tiles || ndirty <= 0 || step <= 1 || !cphoto_env_opt_in("CPHOTO_GPU_LAYER_MIPS")) return;
 	if (from < 0) from = 0;
 	uint8_t lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
@@ -174,20 +174,22 @@ void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_
 	MipTask *tasks = (MipTask *)pc_alloc((size_t)max_tasks * sizeof(MipTask), MEM_SCRATCH);
 	int nt = 0;
 	for (int i = from; i < d->nlayers && nt < max_tasks; i++) {
+		uint64_t lm = layer_mask ? layer_mask[i] : ~0ULL;
+		if (lm == 0ULL) continue;
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
 		const Surface *s = &l->pixels;
 		if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha || l->opacity <= 0.0f) continue;
-		if (((l->ox & 255) != 0 || (l->oy & 255) != 0) && s->def[3] <= 0.0f) continue; /* shifted fallback */
+		if ((l->ox & 255) != 0 || (l->oy & 255) != 0) continue; /* shifted fallback */
 		layer_ensure_loaded(l);
 		for (int k = 0; k < ndirty && nt < max_tasks; k++) {
+			if (ndirty <= 64 && (lm & (1ULL << k)) == 0ULL) continue;
 			uint32_t tidx = dirty_tiles[k];
 			if ((int)(tidx / (uint32_t)tw) >= th) continue;
 			int tx = (int)(tidx % (uint32_t)tw) - (l->ox >> 8), ty = (int)(tidx / (uint32_t)tw) - (l->oy >> 8);
 			Tile *t = surface_tile_get(s, tx, ty);
 			if (!t) continue;
 			if (t->gpu_pool_id == pool_id && t->gpu_tag == 0u && t->gpu_seq == t->seq) continue;
-			TileMeta tm; tile_meta_get(s, t, &tm); if (tm.uniform) continue;
 			if ((mc->count + mc->tombs) * 4u >= MIP_HASH_CAP * 3u) mip_evict_old(mc, res, cur_gen);
 			if ((mc->count + 1u) * 4u >= MIP_HASH_CAP * 3u) goto collect_done;
 			bool served = false;
@@ -196,7 +198,7 @@ void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_
 				for (uint32_t p = 0; p < MIP_HASH_CAP; p++) {
 					MipEntry *e = &mc->ht[hf];
 					if (e->used == 0) break;
-					if (e->used == 1 && e->t == t && e->level == fl && e->seq == t->seq) { served = true; break; }
+					if (e->used == 1 && e->t == t && e->level == fl && e->seq == t->seq) { e->last_gen = cur_gen; served = true; break; }
 					hf = (hf + 1u) & (MIP_HASH_CAP - 1u);
 				}
 			}
@@ -209,7 +211,8 @@ void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_
 				if (e->used == 1 && e->t == t && e->level == lvl) { hit = e; break; }
 				h = (h + 1u) & (MIP_HASH_CAP - 1u);
 			}
-			if (hit && hit->seq == t->seq) continue;
+			if (hit && hit->seq == t->seq) { hit->last_gen = cur_gen; continue; }
+			TileMeta tm; tile_meta_get(s, t, &tm); if (tm.uniform) continue;
 			if (hit) {
 				MipTask *tk = &tasks[nt++]; tk->t = t; tk->page_idx = hit->page_idx; tk->sub = hit->sub; tk->level = lvl;
 				hit->seq = t->seq; hit->last_gen = cur_gen;
@@ -333,6 +336,9 @@ static uint64_t mip_layer_cost(const Layer *l, uint64_t div) {
 GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, int step, int *out_prefix_end) {
 	if (out_prefix_end) *out_prefix_end = 0;
 	if (!d || vram_bytes == 0) return GPU_ROUTE_CPU;
+	/* The graph and layer mips keep the whole stack resident; this switch removes the CPU prefix
+	 * route for testing that claim. Off by default: the pool can still run out on a small card. */
+	if (cphoto_env_opt_in("CPHOTO_GPU_NO_PARTIAL")) return GPU_ROUTE_FULL;
 	if (step <= 1 || !cphoto_env_opt_in("CPHOTO_GPU_LAYER_MIPS"))
 		return compose_gpu_choose_route(d, vram_bytes, out_prefix_end);
 	int lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
@@ -403,6 +409,34 @@ void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy)
 		}
 		tiles[j + 1] = key;
 	}
+}
+
+/* Ported from GIMP's GimpChunkIterator (3-sample sliding window of tiles/tick):
+ * dynamically sizes each gpu.sync batch to fit the remaining frame budget instead of
+ * submitting a fixed 8/16-tile batch that can stall for 500+ ms on dense documents. */
+static struct { double hist[3]; int hi, hn; uint64_t doc; int step; } g_chunk_rate;
+
+int compose_gpu_adaptive_batch(uint64_t doc_id, int step, uint64_t rem_ticks, int max_limit) {
+	if (cphoto_env_opt_in("CPHOTO_FIXED_GPU_BATCH") || max_limit <= 1) return max_limit;
+	if (g_chunk_rate.doc != doc_id || g_chunk_rate.step != step) {
+		g_chunk_rate.doc = doc_id; g_chunk_rate.step = step; g_chunk_rate.hi = 0; g_chunk_rate.hn = 0;
+		return imin(max_limit, 4);
+	}
+	if (g_chunk_rate.hn <= 0) return imin(max_limit, 4);
+	double sum = 0.0;
+	for (int i = 0; i < g_chunk_rate.hn; i++) sum += g_chunk_rate.hist[i];
+	int est = (int)((sum / (double)g_chunk_rate.hn) * (double)rem_ticks);
+	return iclamp(est, 1, max_limit);
+}
+
+void compose_gpu_note_batch_time(uint64_t doc_id, int step, int ntiles, uint64_t dt_ticks) {
+	if (ntiles <= 0 || dt_ticks == 0 || cphoto_env_opt_in("CPHOTO_FIXED_GPU_BATCH")) return;
+	if (g_chunk_rate.doc != doc_id || g_chunk_rate.step != step) {
+		g_chunk_rate.doc = doc_id; g_chunk_rate.step = step; g_chunk_rate.hi = 0; g_chunk_rate.hn = 0;
+	}
+	g_chunk_rate.hist[g_chunk_rate.hi] = (double)ntiles / (double)dt_ticks;
+	g_chunk_rate.hi = (g_chunk_rate.hi + 1) % 3;
+	if (g_chunk_rate.hn < 3) g_chunk_rate.hn++;
 }
 
 /* Z4/R6: When view is settled and memory budget allows, queue up to 2 visible tiles at the

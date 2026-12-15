@@ -60,19 +60,20 @@ int main(void) {
 	doc_clone_into(&s.hist[0].doc, d);
 	check(d->nlayers == 4096, "fixture has 4096 layers");
 
-	/* CoW pointer sharing check */
+	/* CoW layer-list sharing check */
 	int shared_before = 0;
 	for (int i = 0; i < d->nlayers; i++)
-		if (d->layers[i] == s.hist[0].doc.layers[i] && d->layers[i]->refs >= 2) shared_before++;
-	printf("  (shared_before=%d, l0.refs=%ld, l1.refs=%ld)\n", shared_before, d->layers[0]->refs, d->layers[1]->refs);
-	check(shared_before == 4096, "all 4096 Layer* pointers shared with hist[0] (refs >= 2)");
+		if (d->layers[i] == s.hist[0].doc.layers[i]) shared_before++;
+	printf("  (shared_before=%d, llist.shared=%d)\n", shared_before, d->llist && d->llist == s.hist[0].doc.llist && d->llist->refs >= 2);
+	check(shared_before == 4096 && d->llist && d->llist == s.hist[0].doc.llist && d->llist->refs >= 2,
+		"all 4096 Layer* pointers and the layer list shared with hist[0]");
 
 	layer_set_visible(&s, 100, false);
 	int shared_after = 0;
 	for (int i = 0; i < d->nlayers; i++)
 		if (d->layers[i] == s.hist[0].doc.layers[i]) shared_after++;
-	check(shared_after == 4095 && d->layers[100] != s.hist[0].doc.layers[100] && d->layers[100]->refs == 2,
-		"hiding layer 100 cloned only layer 100 (4095 still shared)");
+	check(shared_after == 4095 && d->layers[100] != s.hist[0].doc.layers[100] && d->layers[100]->refs == 1 && d->llist != s.hist[0].doc.llist,
+		"hiding layer 100 detached the list and cloned only layer 100 (4095 still shared)");
 
 	/* Timing at 4096 layers (5 repetitions) */
 	double t_new[5], t_hide[5], t_undo[5], t_redo[5];

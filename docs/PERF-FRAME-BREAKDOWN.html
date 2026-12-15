@@ -1,0 +1,126 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>cphoto — where the frame time goes</title>
+<style>
+  :root { color-scheme: dark; }
+  * { box-sizing: border-box; }
+  body { margin: 0; padding: 28px 20px 60px; background: #14161a; color: #e8eaed;
+         font: 15px/1.45 "Segoe UI", system-ui, sans-serif; }
+  main { max-width: 1120px; margin: 0 auto; }
+  h1 { font-size: 26px; margin: 0 0 4px; }
+  h2 { font-size: 20px; margin: 38px 0 4px; border-bottom: 1px solid #2b2f36; padding-bottom: 6px; }
+  h3 { font-size: 16px; margin: 0 0 2px; }
+  h3.sub { margin: 26px 0 8px; color: #c7ccd4; }
+  .doc { color: #9aa1ab; margin: 0 0 14px; }
+  .lead { color: #c7ccd4; margin: 0 0 26px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(430px, 1fr)); gap: 14px; }
+  .card { background: #1b1e24; border: 1px solid #2b2f36; border-radius: 10px; padding: 14px 16px 6px; }
+  .big { display: flex; align-items: baseline; gap: 10px; margin: 6px 0 10px; color: #9aa1ab; font-size: 13px; }
+  .big b { color: #fff; font-size: 24px; font-weight: 650; }
+  .big .fps { margin-left: auto; color: #7fd18a; font-weight: 600; font-size: 14px; }
+  .barlabel { color: #9aa1ab; font-size: 12px; margin: 8px 0 4px; }
+  .bar { display: flex; height: 26px; border-radius: 5px; overflow: hidden; background: #101216; }
+  .seg { display: block; height: 100%; }
+  .seg + .seg { border-left: 1px solid #14161a; }
+  table.legend { width: 100%; border-collapse: collapse; margin: 7px 0 8px; font-size: 13px; }
+  table.legend td { padding: 2px 0; color: #c7ccd4; }
+  table.legend td.n, table.legend td.p { text-align: right; white-space: nowrap; padding-left: 10px; }
+  table.legend td.p { color: #fff; font-variant-numeric: tabular-nums; width: 62px; }
+  table.legend i { display: inline-block; width: 9px; height: 9px; border-radius: 2px; margin-right: 7px; }
+  table.scen { width: 100%; border-collapse: collapse; margin: 6px 0 8px; font-size: 13.5px; }
+  table.scen th { text-align: left; color: #9aa1ab; font-weight: 600; border-bottom: 1px solid #2b2f36; padding: 6px 8px; }
+  table.scen td { padding: 5px 8px; border-bottom: 1px solid #23272e; }
+  table.scen td.n { text-align: right; font-variant-numeric: tabular-nums; }
+  .note { margin: 22px 0 0; padding: 12px 16px; background: #1b1e24; border-left: 3px solid #c9a227;
+          border-radius: 6px; color: #c7ccd4; font-size: 13.5px; }
+  .note b { color: #ffe08a; }
+  .kpi { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 12px; margin: 16px 0 8px; }
+  .kpi div { background: #1b1e24; border: 1px solid #2b2f36; border-radius: 8px; padding: 10px 12px; }
+  .kpi b { display: block; font-size: 22px; color: #fff; }
+  .kpi span { color: #9aa1ab; font-size: 12.5px; }
+</style></head><body><main>
+  <h1>Where the frame time goes</h1>
+  <p class="lead">Measured on 2026-12-14 from the tracer in the real app (27 frames on the 4K
+  document, 25 frames on the 7,900-layer document) and the scenario bench. Percentages are of the
+  frame wall time. Bars show one frame; the table below each bar shows the same numbers.</p>
+
+  <div class="kpi">
+    <div><b>97.5 %</b><span>of all 4K frame time is the canvas view, not the UI</span></div>
+    <div><b>96.0 %</b><span>of all 7,900-layer frame time is the canvas view</span></div>
+    <div><b>0.2 ms</b><span>UI chrome inside a normal 15.5 ms 4K canvas frame</span></div>
+    <div><b>19-26 ms</b><span>one full chrome redraw (panels, options bar)</span></div>
+  </div>
+
+  
+  <h2>4K document — 4096x4096, 4,097 raster layers, 1.07 GB</h2>
+  <p class="doc">A flat stack. The document view is built on the GPU; every canvas frame pays the sync-view build.</p>
+  <div class="grid">
+    <section class="card">
+      <h3>First canvas frame after open</h3>
+      <div class="big"><b>2213 ms</b><span>after the document opens</span><span class="fps">0.5 fps</span></div>
+      <div class="bar"><span class="seg" style="width:97.836%;background:#e0524a" title="gpu.sync (compose_gpu_sync_view): 2165 ms"></span><span class="seg" style="width:2.164%;background:#5b6472" title="other frame work: 47.9 ms"></span></div><table class="legend"><tr><td><i style="background:#e0524a"></i>gpu.sync (compose_gpu_sync_view)</td><td class="n">2165 ms</td><td class="p">97.8%</td></tr><tr><td><i style="background:#5b6472"></i>other frame work</td><td class="n">47.9 ms</td><td class="p">2.2%</td></tr></table>
+      <div class="barlabel">Inside gpu.sync (2,165 ms)</div><div class="bar"><span class="seg" style="width:30.454%;background:#e08a3c" title="gpu.milestone: 659 ms"></span><span class="seg" style="width:30.949%;background:#4f8fd8" title="gpu.cpu_jobs (upload conversion): 670 ms"></span><span class="seg" style="width:1.861%;background:#3fb8a0" title="gpu.masks: 40.3 ms"></span><span class="seg" style="width:36.736%;background:#5b6472" title="rest of sync (uploads, copy, submit): 795 ms"></span></div><table class="legend"><tr><td><i style="background:#e08a3c"></i>gpu.milestone</td><td class="n">659 ms</td><td class="p">30.5%</td></tr><tr><td><i style="background:#4f8fd8"></i>gpu.cpu_jobs (upload conversion)</td><td class="n">670 ms</td><td class="p">30.9%</td></tr><tr><td><i style="background:#3fb8a0"></i>gpu.masks</td><td class="n">40.3 ms</td><td class="p">1.9%</td></tr><tr><td><i style="background:#5b6472"></i>rest of sync (uploads, copy, submit)</td><td class="n">795 ms</td><td class="p">36.7%</td></tr></table><p class="doc">compose.chunk 1,478 ms runs on the workers in parallel; it is not stacked here.</p>
+    </section>
+    <section class="card">
+      <h3>A normal canvas frame</h3>
+      <div class="big"><b>15.5 ms</b><span>one steady frame while the view is clean</span><span class="fps">64.5 fps</span></div>
+      <div class="bar"><span class="seg" style="width:96.774%;background:#e0524a" title="gpu.sync: 15.0 ms"></span><span class="seg" style="width:3.226%;background:#5b6472" title="other frame work: 0.5 ms"></span></div><table class="legend"><tr><td><i style="background:#e0524a"></i>gpu.sync</td><td class="n">15.0 ms</td><td class="p">96.8%</td></tr><tr><td><i style="background:#5b6472"></i>other frame work</td><td class="n">0.5 ms</td><td class="p">3.2%</td></tr></table>
+      <div class="barlabel">Inside gpu.sync (15.0 ms)</div><div class="bar"><span class="seg" style="width:60.000%;background:#4f8fd8" title="gpu.cpu_jobs: 9.0 ms"></span><span class="seg" style="width:32.667%;background:#3fb8a0" title="gpu.masks: 4.9 ms"></span><span class="seg" style="width:6.667%;background:#e08a3c" title="gpu.milestone: 1.0 ms"></span><span class="seg" style="width:0.667%;background:#5b6472" title="rest of sync: 0.1 ms"></span></div><table class="legend"><tr><td><i style="background:#4f8fd8"></i>gpu.cpu_jobs</td><td class="n">9.0 ms</td><td class="p">60.0%</td></tr><tr><td><i style="background:#3fb8a0"></i>gpu.masks</td><td class="n">4.9 ms</td><td class="p">32.7%</td></tr><tr><td><i style="background:#e08a3c"></i>gpu.milestone</td><td class="n">1.0 ms</td><td class="p">6.7%</td></tr><tr><td><i style="background:#5b6472"></i>rest of sync</td><td class="n">0.1 ms</td><td class="p">0.7%</td></tr></table><p class="doc">UI chrome in this frame: 0.2 ms (1.3 %).</p>
+    </section>
+    <section class="card">
+      <h3>A chrome redraw frame</h3>
+      <div class="big"><b>34.6 ms</b><span>layer/panel change while the canvas is clean</span><span class="fps">28.9 fps</span></div>
+      <div class="bar"><span class="seg" style="width:74.566%;background:#9b6bd6" title="ui.panels (layers, dock, navigator): 25.8 ms"></span><span class="seg" style="width:24.566%;background:#57b85e" title="canvas.overlays (guides, outline): 8.5 ms"></span><span class="seg" style="width:0.867%;background:#5b6472" title="rest of frame: 0.3 ms"></span></div><table class="legend"><tr><td><i style="background:#9b6bd6"></i>ui.panels (layers, dock, navigator)</td><td class="n">25.8 ms</td><td class="p">74.6%</td></tr><tr><td><i style="background:#57b85e"></i>canvas.overlays (guides, outline)</td><td class="n">8.5 ms</td><td class="p">24.6%</td></tr><tr><td><i style="background:#5b6472"></i>rest of frame</td><td class="n">0.3 ms</td><td class="p">0.9%</td></tr></table>
+      <div class="barlabel">Inside ui.panels (25.8 ms)</div><div class="bar"><span class="seg" style="width:97.674%;background:#c78be8" title="ui.options (text raster): 25.2 ms"></span><span class="seg" style="width:2.326%;background:#5b6472" title="rest of panels: 0.6 ms"></span></div><table class="legend"><tr><td><i style="background:#c78be8"></i>ui.options (text raster)</td><td class="n">25.2 ms</td><td class="p">97.7%</td></tr><tr><td><i style="background:#5b6472"></i>rest of panels</td><td class="n">0.6 ms</td><td class="p">2.3%</td></tr></table><p class="doc">Text raster peak in this frame: 25.3 ms (73 %).</p>
+    </section>
+    <section class="card">
+      <h3>Whole run (27 frames)</h3>
+      <div class="big"><b>2361 ms</b><span>sum of all ui.frame zones</span></div>
+      <div class="bar"><span class="seg" style="width:97.531%;background:#2f6fb0" title="canvas.render (the document view): 2303 ms"></span><span class="seg" style="width:1.495%;background:#9b6bd6" title="all chrome and the rest: 35.3 ms"></span><span class="seg" style="width:0.974%;background:#c9a227" title="present (blit to the window): 23.0 ms"></span></div><table class="legend"><tr><td><i style="background:#2f6fb0"></i>canvas.render (the document view)</td><td class="n">2303 ms</td><td class="p">97.5%</td></tr><tr><td><i style="background:#9b6bd6"></i>all chrome and the rest</td><td class="n">35.3 ms</td><td class="p">1.5%</td></tr><tr><td><i style="background:#c9a227"></i>present (blit to the window)</td><td class="n">23.0 ms</td><td class="p">1.0%</td></tr></table>
+      <p class="doc">ui.panels 43.5 ms, ui.options 26.2 ms, canvas.overlays 9.8 ms, gfx.text 74.7 ms (text overlaps the panels).</p>
+    </section></div>
+  <h3 class="sub">Scenario latency and its frames per second</h3>
+  <table class="scen"><thead><tr><th>scenario</th><th>p50 ms</th><th>fps at p50</th><th>p95 ms</th><th>fps at p95</th></tr></thead><tbody><tr><td>open</td><td class=n>3588</td><td class=n>0.3</td><td class=n>3588</td><td class=n>0.3</td></tr><tr><td>first composite, coarse</td><td class=n>2513</td><td class=n>0.4</td><td class=n>2513</td><td class=n>0.4</td></tr><tr><td>first composite, sharp</td><td class=n>144</td><td class=n>6.9</td><td class=n>144</td><td class=n>6.9</td></tr><tr><td>free transform commit</td><td class=n>271</td><td class=n>3.7</td><td class=n>271</td><td class=n>3.7</td></tr><tr><td>Gaussian blur r6</td><td class=n>78.5</td><td class=n>12.7</td><td class=n>78.5</td><td class=n>12.7</td></tr><tr><td>zoom in/out</td><td class=n>31.9</td><td class=n>31.3</td><td class=n>54.2</td><td class=n>18.5</td></tr><tr><td>move drag</td><td class=n>5.7</td><td class=n>175.4</td><td class=n>12.2</td><td class=n>82.0</td></tr><tr><td>brush stroke</td><td class=n>1.0</td><td class=n>961.5</td><td class=n>2.9</td><td class=n>347.2</td></tr></tbody></table>
+  <h2>7,900-layer document — 1500x3000, 7,900 layers, 158 MB</h2>
+  <p class="doc">A deep stack. The first view build is long; after that a clean canvas frame is only 0.3 ms and the UI is the frame.</p>
+  <div class="grid">
+    <section class="card">
+      <h3>First canvas frame after open</h3>
+      <div class="big"><b>2929 ms</b><span>after the 1.96 s open</span><span class="fps">0.3 fps</span></div>
+      <div class="bar"><span class="seg" style="width:98.938%;background:#e0524a" title="gpu.sync (compose_gpu_sync_view): 2898 ms"></span><span class="seg" style="width:1.062%;background:#5b6472" title="other frame work: 31.1 ms"></span></div><table class="legend"><tr><td><i style="background:#e0524a"></i>gpu.sync (compose_gpu_sync_view)</td><td class="n">2898 ms</td><td class="p">98.9%</td></tr><tr><td><i style="background:#5b6472"></i>other frame work</td><td class="n">31.1 ms</td><td class="p">1.1%</td></tr></table>
+      <div class="barlabel">Inside gpu.sync (2,898 ms)</div><div class="bar"><span class="seg" style="width:72.862%;background:#e08a3c" title="gpu.milestone: 2112 ms"></span><span class="seg" style="width:25.574%;background:#4f8fd8" title="gpu.cpu_jobs (upload conversion): 741 ms"></span><span class="seg" style="width:0.914%;background:#3fb8a0" title="gpu.masks: 26.5 ms"></span><span class="seg" style="width:0.649%;background:#5b6472" title="rest of sync: 18.8 ms"></span></div><table class="legend"><tr><td><i style="background:#e08a3c"></i>gpu.milestone</td><td class="n">2112 ms</td><td class="p">72.9%</td></tr><tr><td><i style="background:#4f8fd8"></i>gpu.cpu_jobs (upload conversion)</td><td class="n">741 ms</td><td class="p">25.6%</td></tr><tr><td><i style="background:#3fb8a0"></i>gpu.masks</td><td class="n">26.5 ms</td><td class="p">0.9%</td></tr><tr><td><i style="background:#5b6472"></i>rest of sync</td><td class="n">18.8 ms</td><td class="p">0.6%</td></tr></table><p class="doc">compose.chunk 2,598 ms runs on the workers in parallel; it is not stacked here.</p>
+    </section>
+    <section class="card">
+      <h3>A chrome redraw frame</h3>
+      <div class="big"><b>20.0 ms</b><span>steady state: canvas 0.3 ms, UI 19.3 ms</span><span class="fps">50.0 fps</span></div>
+      <div class="bar"><span class="seg" style="width:96.500%;background:#9b6bd6" title="ui.panels: 19.3 ms"></span><span class="seg" style="width:3.500%;background:#5b6472" title="rest of frame: 0.7 ms"></span></div><table class="legend"><tr><td><i style="background:#9b6bd6"></i>ui.panels</td><td class="n">19.3 ms</td><td class="p">96.5%</td></tr><tr><td><i style="background:#5b6472"></i>rest of frame</td><td class="n">0.7 ms</td><td class="p">3.5%</td></tr></table>
+      <div class="barlabel">Inside ui.panels (19.3 ms)</div><div class="bar"><span class="seg" style="width:94.301%;background:#c78be8" title="ui.options (text raster): 18.2 ms"></span><span class="seg" style="width:5.699%;background:#5b6472" title="rest of panels: 1.1 ms"></span></div><table class="legend"><tr><td><i style="background:#c78be8"></i>ui.options (text raster)</td><td class="n">18.2 ms</td><td class="p">94.3%</td></tr><tr><td><i style="background:#5b6472"></i>rest of panels</td><td class="n">1.1 ms</td><td class="p">5.7%</td></tr></table><p class="doc">Text raster peak in this frame: 16.4 ms (82 %).</p>
+    </section>
+    <section class="card">
+      <h3>An overlays frame</h3>
+      <div class="big"><b>75.0 ms</b><span>selection/guide overlay rebuild</span><span class="fps">13.3 fps</span></div>
+      <div class="bar"><span class="seg" style="width:95.467%;background:#57b85e" title="canvas.overlays (selection outline + guides): 71.6 ms"></span><span class="seg" style="width:3.867%;background:#9b6bd6" title="ui.panels: 2.9 ms"></span><span class="seg" style="width:0.667%;background:#5b6472" title="rest of frame: 0.5 ms"></span></div><table class="legend"><tr><td><i style="background:#57b85e"></i>canvas.overlays (selection outline + guides)</td><td class="n">71.6 ms</td><td class="p">95.5%</td></tr><tr><td><i style="background:#9b6bd6"></i>ui.panels</td><td class="n">2.9 ms</td><td class="p">3.9%</td></tr><tr><td><i style="background:#5b6472"></i>rest of frame</td><td class="n">0.5 ms</td><td class="p">0.7%</td></tr></table>
+      <p class="doc">All of canvas.render in this frame: 0.3 ms.</p>
+    </section>
+    <section class="card">
+      <h3>Whole run (25 frames)</h3>
+      <div class="big"><b>3043 ms</b><span>sum of all ui.frame zones</span></div>
+      <div class="bar"><span class="seg" style="width:96.020%;background:#2f6fb0" title="canvas.render (the document view): 2922 ms"></span><span class="seg" style="width:3.208%;background:#9b6bd6" title="all chrome and the rest: 97.6 ms"></span><span class="seg" style="width:0.772%;background:#c9a227" title="present (blit to the window): 23.5 ms"></span></div><table class="legend"><tr><td><i style="background:#2f6fb0"></i>canvas.render (the document view)</td><td class="n">2922 ms</td><td class="p">96.0%</td></tr><tr><td><i style="background:#9b6bd6"></i>all chrome and the rest</td><td class="n">97.6 ms</td><td class="p">3.2%</td></tr><tr><td><i style="background:#c9a227"></i>present (blit to the window)</td><td class="n">23.5 ms</td><td class="p">0.8%</td></tr></table>
+      <p class="doc">ui.panels 44.0 ms, ui.options 18.8 ms, canvas.overlays 72.9 ms, gfx.text 31.1 ms (text overlaps the panels).</p>
+    </section></div>
+  <h3 class="sub">Scenario latency and its frames per second</h3>
+  <table class="scen"><thead><tr><th>scenario</th><th>p50 ms</th><th>fps at p50</th><th>p95 ms</th><th>fps at p95</th></tr></thead><tbody><tr><td>open</td><td class=n>1958</td><td class=n>0.5</td><td class=n>1958</td><td class=n>0.5</td></tr><tr><td>first composite, coarse</td><td class=n>829</td><td class=n>1.2</td><td class=n>829</td><td class=n>1.2</td></tr><tr><td>first composite, sharp</td><td class=n>2286</td><td class=n>0.4</td><td class=n>2286</td><td class=n>0.4</td></tr><tr><td>zoom in/out</td><td class=n>199</td><td class=n>5.0</td><td class=n>630</td><td class=n>1.6</td></tr><tr><td>brush on a group layer</td><td class=n>33.9</td><td class=n>29.5</td><td class=n>179</td><td class=n>5.6</td></tr><tr><td>move drag</td><td class=n>38.9</td><td class=n>25.7</td><td class=n>148</td><td class=n>6.8</td></tr><tr><td>Gaussian blur r6</td><td class=n>138</td><td class=n>7.3</td><td class=n>138</td><td class=n>7.3</td></tr><tr><td>free transform commit</td><td class=n>83.4</td><td class=n>12.0</td><td class=n>83.4</td><td class=n>12.0</td></tr><tr><td>opacity drag</td><td class=n>29.9</td><td class=n>33.4</td><td class=n>33.5</td><td class=n>29.9</td></tr><tr><td>brush on the top layer</td><td class=n>4.3</td><td class=n>232.6</td><td class=n>137</td><td class=n>7.3</td></tr></tbody></table>
+
+  <div class="note">
+    <b>How to read this.</b> A zone is one timed block. Some zones contain other zones:
+    <code>gpu.sync</code> contains <code>gpu.milestone</code>, <code>gpu.cpu_jobs</code> and
+    <code>gpu.masks</code>; <code>ui.panels</code> contains <code>ui.options</code>; and the text
+    raster runs inside <code>ui.options</code>. So do not add bars from different levels.
+    <code>compose.chunk</code> runs on the worker threads, so its total can be larger than the frame
+    wall time and is not stacked. FPS = 1000 / milliseconds. One run per document; the 7,900-layer
+    document has a small canvas (1500x3000) and a deep layer stack, the 4K one is wide and flat.
+    Raw data: <code>obj/trace-4k.json</code>, <code>obj/trace-7900.json</code>,
+    <code>obj/bench-4k.json</code>, <code>obj/bench-7900.json</code>.
+  </div>
+</main></body></html>

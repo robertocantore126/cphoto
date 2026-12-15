@@ -34,6 +34,9 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 	engine_xf_bake_wait(s);
 	if (err && err_cap > 0) err[0] = 0;
 	if (!s || !s->doc || !pin) return false;
+	Layer *l = doc_active_mut(s->doc);
+	if (!l) return false;
+	engine_bake_offset(s->doc, l); /* the filter rect and the selection are in document coordinates */
 	Rect r;
 	bool masked = false;
 	FilterKind k = pin->base.kind;
@@ -42,7 +45,7 @@ bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, 
 		return false;
 	}
 	Document *d = s->doc;
-	Layer *l = doc_active_mut(d);
+	l = doc_active_mut(d);
 	if (!l) return false;
 	FilterExParams p = *pin;
 	memcpy(p.fg, s->fg, 16);
@@ -111,6 +114,9 @@ bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_h
 	engine_xf_bake_wait(s);
 	if (err && err_cap > 0) err[0] = 0;
 	if (!s || !s->doc || !st) return false;
+	Layer *l = doc_active_mut(s->doc);
+	if (!l) return false;
+	engine_bake_offset(s->doc, l);
 	Rect r;
 	bool masked = false;
 	if (!engine_filter_target_rect(s, FILTER_GALLERY, &r, &masked)) {
@@ -118,7 +124,7 @@ bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_h
 		return false;
 	}
 	Document *d = s->doc;
-	Layer *l = doc_active_mut(d);
+	l = doc_active_mut(d);
 	if (!l) return false;
 	if (!masked && l->kind == LAYER_SMART) {
 		SmartGalleryBlob blob;

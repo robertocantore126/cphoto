@@ -45,6 +45,94 @@ void doc_reclaim_wait(void) {
 	while (plat_cas(&g_pending, 0, 0) > 0) plat_sleep(1);
 }
 
+/* ---- Shared copy-on-write layer array ---- */
+
+LayerList *doc_layer_list_new(int cap) {
+	LayerList *ll = xcalloc(1, sizeof *ll);
+	ll->refs = 1;
+	ll->cap = cap > 0 ? cap : 0;
+	if (ll->cap) ll->items = xcalloc((size_t)ll->cap, sizeof *ll->items);
+	return ll;
+}
+
+void doc_layer_list_release(LayerList *ll, int n) {
+	if (!ll || plat_dec(&ll->refs) > 0) return;
+	for (int i = 0; i < n; i++) layer_release((Layer *)ll->items[i]);
+	xfree(ll->items);
+	xfree(ll);
+}
+
+void doc_layers_reserve(Document *d, int n) {
+	if (n <= d->cap) return;
+	doc_layers_detach(d);
+	int c = d->cap ? d->cap * 2 : 8;
+	while (c < n) c *= 2;
+	if (!d->llist) {
+		d->llist = doc_layer_list_new(c);
+		d->layers = d->llist->items;
+		d->cap = c;
+		return;
+	}
+	const Layer **ni = xmalloc(sizeof *ni * (size_t)c);
+	if (d->nlayers > 0) memcpy(ni, d->layers, sizeof *ni * (size_t)d->nlayers);
+	xfree(d->llist->items);
+	d->llist->items = ni;
+	d->llist->cap = c;
+	d->layers = ni;
+	d->cap = c;
+}
+
+void doc_clone_into(Document *d, const Document *s) {
+	*d = *s;
+	d->llist = NULL;
+	d->layers = NULL;
+	d->cap = 0;
+	d->hot = NULL;
+	d->hot_lock = 0;
+	doc_kids_clone(d, s);
+	if (s->llist) { /* O(1) snapshot: share the immutable layer array */
+		d->llist = s->llist;
+		plat_inc(&d->llist->refs);
+		d->layers = s->llist->items;
+		d->cap = s->llist->cap;
+	} else {
+		doc_layers_reserve(d, s->nlayers > 0 ? s->nlayers : 1);
+		for (int i = 0; i < s->nlayers; i++) d->layers[i] = layer_retain((Layer *)s->layers[i]);
+	}
+	surface_clone(&d->selection, &s->selection);
+	surface_clone(&d->prev_selection, &s->prev_selection);
+	for (int i = 0; i < s->nchannels; i++) surface_clone(&d->channels[i].data, &s->channels[i].data);
+	for (int i = 0; i < s->npaths; i++) d->paths[i] = path_retain(s->paths[i]);
+	d->patterns = NULL;
+	if (s->npatterns > 0) {
+		d->patterns = xmalloc(sizeof *d->patterns * (size_t)s->npatterns);
+		for (int i = 0; i < s->npatterns; i++) {
+			d->patterns[i] = s->patterns[i];
+			plat_inc(&d->patterns[i]->refs);
+		}
+	}
+	d->icc_data = NULL;
+	d->icc_size = 0;
+	if (s->icc_data && s->icc_size > 0) {
+		d->icc_data = xmalloc(s->icc_size);
+		memcpy(d->icc_data, s->icc_data, s->icc_size);
+		d->icc_size = s->icc_size;
+	}
+	d->preview = doc_preview_retain(s->preview);
+}
+
+/* A snapshot shares the array: copy the slots and retain each layer once before a slot write. */
+void doc_layers_detach(Document *d) {
+	if (!d || !d->llist || plat_cas(&d->llist->refs, 0, 0) <= 1) return;
+	LayerList *old = d->llist;
+	LayerList *nl = doc_layer_list_new(d->cap);
+	for (int i = 0; i < d->nlayers; i++) nl->items[i] = layer_retain((Layer *)old->items[i]);
+	d->llist = nl;
+	d->layers = nl->items;
+	d->cap = nl->cap;
+	doc_layer_list_release(old, d->nlayers);
+}
+
 /* ---- X1: Hot layer table (64-byte SoA summary rebuilt on structure changes and patched on edits) ---- */
 
 _Static_assert(sizeof(HotLayer) == 64, "HotLayer must be 64 bytes");

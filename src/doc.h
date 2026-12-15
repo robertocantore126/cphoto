@@ -422,6 +422,14 @@ typedef struct DocKidTree {
 	int *start, *list;
 } DocKidTree;
 
+/* Refcounted copy-on-write layer array shared by document snapshots. Each list owns one
+ * reference to every layer in it; d->layers points at items and stays in sync. */
+typedef struct LayerList {
+	volatile long refs;
+	int cap;
+	const Layer **items;
+} LayerList;
+
 typedef struct Document {
 	uint64_t id;
 	char name[260];
@@ -430,7 +438,8 @@ typedef struct Document {
 	float dpi;
 	ColorMode mode;
 	SampleType depth;
-	const Layer **layers; /* bottom-to-top, refcounted CoW */
+	const Layer **layers; /* bottom-to-top, refcounted CoW; equals llist->items */
+	LayerList *llist;     /* shared layer array; NULL only in stack copies without one */
 	int nlayers, cap;
 	uint64_t struct_rev;  /* P0.5: bumped on insert, remove, move, and layer mutation */
 	uint64_t topo_rev;    /* bumped on insert, remove, move and direct layer-array changes */
@@ -470,6 +479,11 @@ Document *doc_clone(const Document *d);  /* snapshot: shares all tiles */
 void doc_clone_into(Document *dst, const Document *src);
 void doc_free_fields(Document *d);
 void doc_free_fields_later(Document *d); /* doc_reclaim.c: on a worker */
+LayerList *doc_layer_list_new(int cap); /* doc_reclaim.c: CoW layer array */
+void doc_layer_list_release(LayerList *ll, int n);
+void doc_layers_detach(Document *d); /* make the layer array private before mutating a slot */
+void doc_layers_reserve(Document *d, int n); /* doc_reclaim.c */
+void doc_partition_layers_to_slot(Document *d, const bool *in, int slot, uint64_t target_pid);
 void doc_reclaim_wait(void);
 /* The pattern store: add takes ownership of rgba (w*h*4) and returns false when it is full or the
  * id is already there (the earlier one stays); find returns NULL for an unknown id. */

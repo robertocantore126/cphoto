@@ -231,7 +231,7 @@ int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, in
 		const Layer *l = d->layers[li];
 		if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->parent_id != 0) continue;
 		if (!layer_blend_if_is_default(l) || l->knockout != 0) continue;
-		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled)) continue;
+		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled) || compose_gpu_tf_is_hidden(l->id)) continue;
 		if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) continue;
 		if (l->opacity * l->fill_opacity < 1.0f) continue;
 		if (l->kind == LAYER_FILL) {
@@ -310,28 +310,27 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	bool base_needed = !l->clipped && depth < 9 && next_sibling_clipped(d, li, l->parent_id);
 	if (pass && l->opacity >= 1.0f && l->fill_opacity >= 1.0f && !masked && !clipped &&
 		layer_blend_if_is_default(l) && l->knockout == 0) {
+		uint64_t pfp = 0; float *pg = (depth < 9 && t_tx >= 0 && t_band_x0 == 0 && t_band_y0 == 0 && cphoto_env_opt_in("CPHOTO_GRAPH")) ? scratch_get(4 + depth * 2, n * 4) : NULL;
+		if (pg && compose_graph_cpu_group_get(d, l, t_tx, t_ty, t_shift, w, h, pg, &pfp)) { compose_source_finish_buf(l, w, h, r, out, pg, knock_shallow, knock_deep, false, cov, false, base_alpha, base_loaded, 1.0f, NULL); return; }
+		if (pg && pfp) { memset(pg, 0, n * 4 * sizeof(float)); compose_list(d, l->id, 0, r, pg, out, knock_deep, scratch_get(4 + depth * 2 + 1, n), depth + 1); if (!t_band_ro && !interrupt_cancelled(t_interrupt)) compose_graph_cpu_group_put(d, l, t_tx, t_ty, t_shift, w, h, pfp, pg); compose_source_finish_buf(l, w, h, r, out, pg, knock_shallow, knock_deep, false, cov, false, base_alpha, base_loaded, 1.0f, NULL); return; }
 		float *child_base = (depth < 9) ? scratch_get(4 + depth * 2 + 1, n) : base_alpha;
 		compose_list(d, l->id, 0, r, out, knock_shallow, knock_deep, child_base, depth + 1);
 		if (base_needed) pass_group_base(d, l, r, false, cov, base_alpha, base_loaded, depth);
 		return;
 	}
 	if (depth >= 9) return;
-	float *grp = scratch_get(4 + depth * 2, n * 4);
-	float *child_base = scratch_get(4 + depth * 2 + 1, n);
-	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 && !cphoto_env_opt_in("CPHOTO_GRAPH") &&
-		(!t_cache->edit_active || (!group_is_ancestor(d, l->id, t_cache->edit_group) && !edit_touches_group(t_cache, l, li)));
-	TreeTile *cached = (!pass && t_cache && t_shift == 0 && w == TILE_SIZE && h == TILE_SIZE && compose_graph_cpu_group(d, l, t_tx, t_ty, t_shift, grp)) ? (TreeTile *)(uintptr_t)1 : (can_tree ? tree_cache_get(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL) : NULL);
-	if (cached == (TreeTile *)(uintptr_t)1) { /* served from S1 shared node cache */ }
-	else if (cached && t_band_x0 + w <= cached->w && t_band_y0 + h <= cached->h) {
-		tree_unpack_subrect(grp, cached, t_band_x0, t_band_y0, w, h); tree_tile_release(cached);
-	} else {
+	float *grp = scratch_get(4 + depth * 2, n * 4), *child_base = scratch_get(4 + depth * 2 + 1, n);
+	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 && !cphoto_env_opt_in("CPHOTO_GRAPH") && (!t_cache->edit_active || (!group_is_ancestor(d, l->id, t_cache->edit_group) && !edit_touches_group(t_cache, l, li)));
+	uint64_t gfp = 0; TreeTile *cached = (!pass && t_tx >= 0 && t_band_x0 == 0 && t_band_y0 == 0 && compose_graph_cpu_group_get(d, l, t_tx, t_ty, t_shift, w, h, grp, &gfp)) ? (TreeTile *)(uintptr_t)1 : (can_tree ? tree_cache_get(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL) : NULL);
+	if (cached == (TreeTile *)(uintptr_t)1) { /* served from lazy per-group CPU projection cache */ }
+	else if (cached && t_band_x0 + w <= cached->w && t_band_y0 + h <= cached->h) { tree_unpack_subrect(grp, cached, t_band_x0, t_band_y0, w, h); tree_tile_release(cached); }
+	else {
 		if (cached) tree_tile_release(cached);
-		if (pass) memcpy(grp, out, n * 4 * sizeof(float));
-		else memset(grp, 0, n * 4 * sizeof(float));
+		if (pass) memcpy(grp, out, n * 4 * sizeof(float)); else memset(grp, 0, n * 4 * sizeof(float));
 		uint64_t gt0 = plat_ticks();
 		compose_list(d, l->id, 0, r, grp, pass ? knock_shallow : out, knock_deep, child_base, depth + 1);
-		if (can_tree && !t_split_fill && !t_band_ro && !interrupt_cancelled(t_interrupt))
-			tree_cache_put_cost(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL, w, h, grp, (uint32_t)imax(1, (int)(trace_ticks_ms(plat_ticks() - gt0) * 1000.0)), 1);
+		if (gfp && !t_band_ro && !interrupt_cancelled(t_interrupt)) compose_graph_cpu_group_put(d, l, t_tx, t_ty, t_shift, w, h, gfp, grp);
+		if (can_tree && !t_split_fill && !t_band_ro && !interrupt_cancelled(t_interrupt)) tree_cache_put_cost(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL, w, h, grp, (uint32_t)imax(1, (int)(trace_ticks_ms(plat_ticks() - gt0) * 1000.0)), 1);
 	}
 	if (pass) {
 		float op = l->opacity * l->fill_opacity;
@@ -635,12 +634,9 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		if ((li & 63) == 0 && interrupt_cancelled(t_interrupt)) { compose_kids_unref(kk); return; }
 		const Layer *l = d->layers[li];
 		if (!use_kids && l->parent_id != parent_id) continue;
-		if (!l->clipped) {
-			base_visible = l->visible;
-			base_loaded = false;
-			base_zero = false;
-		}
-		if (!l->visible || (l->clipped && !base_visible)) continue;
+		bool vis = l->visible && !compose_gpu_tf_is_hidden(l->id);
+		if (!l->clipped) { base_visible = vis; base_loaded = false; base_zero = false; }
+		if (!vis || (l->clipped && !base_visible)) continue;
 		if (parent_id == 0 && t_cache && t_cache->nruns > 0 && t_tx >= 0 && !t_in_run && !l->clipped) {
 			const CompRun *run = cache_find_run(t_cache, li, start_li, end_li);
 			if (run && compose_apply_run(d, run, r, w, h, out, base_alpha, bits)) { li = run->hi - 1; if (use_kids) while (ki + 1 < k1 && kl[ki + 1] < run->hi) ki++; base_visible = true; base_loaded = false; base_zero = false; continue; }

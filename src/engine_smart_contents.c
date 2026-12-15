@@ -228,6 +228,7 @@ static Document *nested_document(const Document *d, const bool *take, Rect b, co
 		doc_insert_layer(nd, nd->nlayers, &c);
 	}
 	nd->active = nd->nlayers - 1;
+	engine_bake_all_offsets(nd); /* the .pcc contents have no offset field */
 	engine_doc_translate(nd, -b.x0, -b.y0);
 	for (int i = 0; i < nd->nlayers; i++) /* effects are drawn where the layers now are; groups last */
 		if (nd->layers[i]->kind != LAYER_GROUP && nd->layers[i]->fx) layer_rebuild_fx(nd, doc_layer_mut(nd, i));
