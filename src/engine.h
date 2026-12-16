@@ -298,6 +298,7 @@ void engine_warp_mask_preserve(Surface *sf, const Homography *h, InterpMode inte
 /* engine_mask_warp.c: a G8 mask (layer offset ox, oy) through h for a preview, nearest, into out (computed within clip) */
 void engine_warp_mask_fast(const Surface *src, const Homography *h, int ox, int oy, Rect clip, Surface *out);
 Rect engine_transform_bounds(const Document *d, const Layer *l);
+Rect engine_fill_transform_bounds(const Document *d, const Layer *l);
 void engine_transform_split_selected(const Surface *src, const Surface *sel, Surface *lifted, Surface *rest);
 bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label);
 bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const double src_rect[4], const double quad[4][2],
@@ -376,6 +377,8 @@ typedef enum { MASK_FROM_GRAY, MASK_FROM_GRAY_INVERTED, MASK_FROM_ALPHA } MaskFr
 void engine_mask_from(Surface *mask, const Surface *src, Rect r, MaskFrom from);
 void layer_new_fill(Session *s, FillKind kind, const float rgba[4], const FxGradient *grad, int pat_kind, float pat_scale, float pat_angle);
 void layer_fill_set(Session *s, int index, const Layer *src_fill, bool commit);
+void layer_fill_translate(Layer *l, int dx, int dy);
+void layer_fill_transform(Layer *l, const Homography *h);
 bool session_tone_shadows_highlights(Session *s, const ShadowsHighlightsParams *p);
 bool session_tone_hdr_toning(Session *s, const HdrToningParams *p);
 bool session_tone_match_color(Session *s, const MatchColorParams *p);

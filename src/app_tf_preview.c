@@ -53,9 +53,10 @@ static struct {
 
 /* The layer over its document rect sr into an RGBA8 texture of at most TEX_MAX a side, one source
  * row at a time (a full-canvas layer would not fit as floats). mask: its layer mask, in alpha. */
+static double g_tex_zoom = 1.0; /* view zoom when the transform opened: a texel per screen pixel (+25 %) is enough */
 static void build_tex(TfpLayer *t, const Surface *px, const Layer *mask, int ox, int oy, Rect sr, int tex_max) {
 	int sw = imax(1, rect_w(sr)), sh = imax(1, rect_h(sr));
-	double k = fmin(1.0, (double)tex_max / imax(sw, sh));
+	double k = fmin(1.0, fmin((double)tex_max, fmax(256.0, ceil(imax(sw, sh) * g_tex_zoom * 1.25))) / imax(sw, sh));
 	t->tw = imax(1, (int)lround(sw * k));
 	t->th = imax(1, (int)lround(sh * k));
 	t->src = sr;
@@ -115,8 +116,9 @@ static void tex_sample(const TfpLayer *t, float fx, float fy, float out[4]) {
 	out[3] = a * (1.0f / 255.0f);
 }
 
-/* A texel per pixel up to these sides; more layers share the GPU atlas cleanly. */
-static int tex_max_for(int n) { return n == 1 ? 2048 : n <= 4 ? 1024 : n <= 32 ? 512 : n <= 256 ? 256 : 128; }
+/* Memory cap per side: all textures together hold at most 32M texels (128 MB), 4096 a side.
+ * The old fixed 2048..128 sides made the preview blocky once a layer was bigger on screen. */
+static int tex_max_for(int n) { return iclamp((int)sqrt((32.0 * 1024 * 1024) / imax(1, n)), 128, 4096); }
 
 typedef struct {
 	const Document *d;
@@ -381,7 +383,7 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 	idx = keep;
 	g.l = xcalloc((size_t)imax(1, n), sizeof(TfpLayer));
 	g.n = n;
-	g.frame = frame;
+	g.frame = frame; g_tex_zoom = a->zoom;
 	int lo = d->nlayers, hi = -1;
 	Rect area = rect_make(0, 0, 0, 0);
 	/* a Blend If layer uses the same entry fields, a lifted selection leaves pixels behind */

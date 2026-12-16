@@ -166,6 +166,8 @@ Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *
 	} else if (l->kind == LAYER_SHAPE && l->shape) {
 		shape_transform(layer_shape_mut(l), h, true);
 		layer_shape_rebuild(d, l);
+	} else if (l->kind == LAYER_FILL) {
+		layer_fill_transform(l, h);
 	}
 	if (l->has_mask) warp_gray_preserve(&l->mask, h, interp);
 	return rect_union(old_b, layer_tile_bounds(l));

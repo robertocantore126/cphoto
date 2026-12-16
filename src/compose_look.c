@@ -32,6 +32,15 @@ bool compose_look_is_spatial(const Layer *l) {
 	return l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust);
 }
 
+/* While a Move or Transform drag runs, the GPU view shows a spatial look by its grade alone (its LUT):
+ * the spatial part puts every tile under it on the CPU, ~220 layers each, and the drag fell to a few
+ * frames a second. The view redraws everything when this changes (compose_gpu_view_frame). The CPU
+ * compositor ignores it: saving, exporting and the CPU canvas always get the whole look. */
+static volatile bool g_look_preview;
+void compose_look_set_preview(bool on) { g_look_preview = on; }
+bool compose_look_preview(void) { return g_look_preview; }
+bool compose_look_gpu_spatial(const Layer *l) { return !g_look_preview && compose_look_is_spatial(l); }
+
 /* What the layers of parent_id below index li compose to over r. A look below li is started from its
  * own backdrop, composed once over what it needs: composing straight through would have every look
  * of a stack compose all those under it again, twice the work per look. */

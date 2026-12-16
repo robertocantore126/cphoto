@@ -149,7 +149,7 @@ static bool layer_effectively_visible(const Document *d, const Layer *l) {
 
 /* ---------------- resident GPU progressive view driver ---------------- */
 
-static bool g_view_working, g_view_has_more;
+static bool g_view_working, g_view_has_more, g_view_behind;
 static uint64_t g_view_synced_gen;
 
 static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
@@ -204,14 +204,14 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
 	if (nt != c->tw * c->th) { PC_ZONE_END(); return false; }
 	static uint8_t *s_ever_step = NULL;
-	static uint64_t s_doc = 0; static int s_w = 0, s_h = 0, s_nt = 0, s_shown_step = 0;
+	static uint64_t s_doc = 0; static int s_w = 0, s_h = 0, s_nt = 0, s_shown_step = 0; static bool s_look_pv;
 	if (g_view_reset || s_doc != d->id || s_w != d->w || s_h != d->h || s_nt != nt) {
 		xfree(s_ever_step); s_ever_step = (uint8_t *)xcalloc((size_t)nt, 1);
 		s_doc = d->id; s_w = d->w; s_h = d->h; s_nt = nt; s_shown_step = 0;
 		memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
 		compose_gpu_reset_doc(s_cg);
-		g_view_reset = false;
-	}
+		g_view_reset = false; s_look_pv = compose_look_preview();
+	} else if (s_look_pv != compose_look_preview()) { s_look_pv = !s_look_pv; memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++; } /* a drag's grade-only looks: all tiles one way */
 	render_thread_requeue_ready(c, d); render_thread_upload_prefetch(s_cg, d, s_ever_step, tw, nt); g_view_synced_gen = c->gpu_dirty_gen;
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
 	if (vp->mip_shift > cur_step && (vp->mip_shift == 2 || vp->mip_shift == 4 || vp->mip_shift == 8)) cur_step = vp->mip_shift;
@@ -242,7 +242,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	}
 	if (ok && !vis_dirty && !more && !render_thread_pending())
 		compose_gpu_prefetch_next_zoom(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, cur_step, t0, freq);
-	g_view_has_more = more; g_view_working = ok; if (ok) s_shown_step = cur_step;
+	g_view_has_more = more; g_view_behind = ok && vis_dirty; g_view_working = ok; if (ok) s_shown_step = cur_step;
 	if (!ok) { PC_ZONE_END(); return false; }
 	PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step;
 	PC_ZONE_BEGIN_ID(zp, "gpu.present", CAT_UI);
@@ -255,7 +255,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 bool compose_gpu_view_pending(const CompCache *c) {
 	return g_view_working && c && c->gpu_dirty && (g_view_has_more || c->gpu_dirty_gen != g_view_synced_gen || render_thread_pending());
 }
-
+bool compose_gpu_view_behind(void) { return g_view_behind; }
 bool compose_gpu_view_active(void) { return g_view_working; }
 
 /* ---------------- LUT dedup, parallel 3D baking, and hybrid CPU tile fallback ---------------- */
@@ -324,7 +324,7 @@ void compose_gpu_prebake_luts(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->kind != LAYER_ADJUSTMENT || ts->layer_mask[i] == 0ULL) continue;
 		if (l->adjust.kind == ADJ_THRESHOLD || l->adjust.kind == ADJ_EQUALIZE ||
-			(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)) || !adjust_uses_3d(l->adjust.kind)) continue;
+			compose_look_gpu_spatial(l) || !adjust_uses_3d(l->adjust.kind)) continue;
 		Adjust norm = l->adjust;
 		norm.grad_dither = false;
 		uint64_t h = adjust_fingerprint(&norm);
@@ -539,7 +539,7 @@ static int gpu_layer_cpu_reason(const GpuTreeState *ts, const Document *d, int i
 	if (l->knockout != 0 && (cphoto_env_opt_in("CPHOTO_NO_GPU_KNOCKOUT") || has_fx || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || (l->knockout == 2 && d->nlayers > 0 && d->layers[0]->is_background))) return 1;
 	if (!layer_blend_if_is_default(l) && !blend_if_gpu_ok(l)) return 2;
 	if (l->blend_interior && has_fx && l->fx_stack->nover > 0) return 3;
-	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE || (l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)))) return 4;
+	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE || compose_look_gpu_spatial(l))) return 4;
 	if (l->kind == LAYER_GROUP && has_fx && (l->blend_interior || compose_fx_use_isolated(l) || cphoto_env_opt_in("CPHOTO_NO_GPU_GROUP_FX"))) return 5;
 	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && ts->need_base && ts->need_base[i] != 0 && cphoto_env_opt_in("CPHOTO_NO_GPU_PASS_BASE")) return 6;
 	return 0;
@@ -552,7 +552,7 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 	for (int i = 0; i < n; i++) {
 		const Layer *l = d->layers[i];
 		bool has_fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-		bool look_sp = l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust);
+		bool look_sp = compose_look_gpu_spatial(l);
 		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->visible << 56) ^
 			((uint64_t)l->clipped << 57) ^ ((uint64_t)has_fx << 58) ^ ((uint64_t)look_sp << 59) ^
 			((uint64_t)(l->blend & 63) << 50) ^ ((uint64_t)(l->kind & 7) << 47) ^
@@ -610,7 +610,7 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 		if (rsn && doc_layer_ancestors_visible(d, i)) { ts->cpu_layers[ts->ncpu_layers++] = i; fbr[rsn]++; }
 		const Layer *l = d->layers[i];
 		if (l->visible && l->kind == LAYER_ADJUSTMENT && l->adjust.kind != ADJ_THRESHOLD && l->adjust.kind != ADJ_EQUALIZE &&
-			!(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)) && adjust_uses_3d(l->adjust.kind)) {
+			!compose_look_gpu_spatial(l) && adjust_uses_3d(l->adjust.kind)) {
 			if (ts->nadj_layers >= ts->adj_layers_cap) {
 				int nc = ts->adj_layers_cap < 32 ? 32 : ts->adj_layers_cap * 2;
 				int *na = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE);

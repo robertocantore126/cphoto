@@ -112,6 +112,16 @@ static void ref_fx_planes(const FxPlane *planes, int nplanes, Rect lr, Rect r, i
 	pc_free(src);
 }
 
+static void ref_fill_point(const Layer *l, float px, float py, float *qx, float *qy) {
+	float sx = px, sy = py;
+	if (layer_fill_content_linked(l)) { sx -= (float)l->ox; sy -= (float)l->oy; }
+	const float *m = l->fill_inv;
+	float w = m[6] * sx + m[7] * sy + m[8];
+	if (fabsf(w) < 1e-12f) w = 1e-12f;
+	*qx = (m[0] * sx + m[1] * sy + m[2]) / w;
+	*qy = (m[3] * sx + m[4] * sy + m[5]) / w;
+}
+
 static void ref_fill_at(const Layer *l, const Document *d, int x0, int y0, int w, int h, int step, float *src) {
 	size_t n = (size_t)w * h;
 	if (l->fill_kind == FILL_SOLID) {
@@ -126,11 +136,13 @@ static void ref_fill_at(const Layer *l, const Document *d, int x0, int y0, int w
 		for (int y = 0; y < h; y++)
 			for (int x = 0; x < w; x++) {
 				int px = x0 + x * step, py = y0 + y * step;
-				float t = op_gradient_t(&l->fill_grad, (float)px + 0.5f, (float)py + 0.5f, b);
+				float qx, qy;
+				ref_fill_point(l, (float)px + 0.5f, (float)py + 0.5f, &qx, &qy);
+				float t = op_gradient_t(&l->fill_grad, qx, qy, b);
 				float *dst = src + ((size_t)y * w + x) * 4;
 				op_gradient_lut_sample(&lut, t, dst);
 				if (l->fill_grad.dither) {
-					float nz = (dither_noise(px, py) - 0.5f) / 255.0f;
+					float nz = (dither_noise((int)floorf(qx), (int)floorf(qy)) - 0.5f) / 255.0f;
 					for (int c = 0; c < 3; c++) dst[c] = fclamp(dst[c] + nz, 0.0f, 1.0f);
 				}
 			}
@@ -143,8 +155,9 @@ static void ref_fill_at(const Layer *l, const Document *d, int x0, int y0, int w
 	float rad = -l->fill_pat_angle * 0.0174532925f, cs = cosf(rad), sn = sinf(rad);
 	for (int y = 0; y < h; y++)
 		for (int x = 0; x < w; x++) {
-			float sx = (float)(x0 + x * step), sy = (float)(y0 + y * step);
-			op_pattern_sample(&pat, (sx * cs - sy * sn) * inv_s, (sx * sn + sy * cs) * inv_s, src + ((size_t)y * w + x) * 4);
+			float qx, qy;
+			ref_fill_point(l, (float)(x0 + x * step), (float)(y0 + y * step), &qx, &qy);
+			op_pattern_sample(&pat, (qx * cs - qy * sn) * inv_s, (qx * sn + qy * cs) * inv_s, src + ((size_t)y * w + x) * 4);
 		}
 }
 
@@ -319,7 +332,7 @@ static void ref_compose_raster(const Layer *l, const Document *d, Rect lr, Rect 
 	if (has_fx && l->fx_stack->next > 0)
 		ref_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, level, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, out);
 	if (l->kind == LAYER_FILL) {
-		ref_fill_at(l, d, lr.x0, lr.y0, w, h, 1 << level, src);
+		ref_fill_at(l, d, r.x0, r.y0, w, h, 1 << level, src);
 		ref_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
 			l->opacity * l->fill_opacity, NULL);
 	} else if (has_fx && l->fx_stack->nover > 0 && !mask_fx && l->knockout == 0 &&

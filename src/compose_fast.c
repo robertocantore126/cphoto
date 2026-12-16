@@ -401,6 +401,8 @@ static LayerIdent layer_ident_of(const Layer *l) {
 		h = fnv_bytes(h, &l->fill_pat_angle, sizeof l->fill_pat_angle);
 		h = fnv_bytes(h, l->fill_pat_fg, sizeof l->fill_pat_fg);
 		h = fnv_bytes(h, l->fill_pat_bg, sizeof l->fill_pat_bg);
+		h = fnv_bytes(h, &l->fill_pat_link, sizeof l->fill_pat_link);
+		h = fnv_bytes(h, l->fill_inv, sizeof l->fill_inv);
 	}
 	h = fnv_bytes(h, l->pixels.defbytes, sizeof l->pixels.defbytes);
 	h = fnv_bytes(h, l->mask.defbytes, sizeof l->mask.defbytes);

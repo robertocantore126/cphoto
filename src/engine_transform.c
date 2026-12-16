@@ -39,10 +39,11 @@ Rect engine_transform_bounds(const Document *d, const Layer *l) {
 	}
 	bool is_smart = l->kind == LAYER_SMART;
 	bool has_px = l->kind == LAYER_RASTER || is_smart || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE;
-	Rect b = has_px         ? surface_content_bounds(&l->pixels)
-	         : l->has_mask  ? surface_content_bounds(&l->mask)
-	                        : rect_make(0, 0, 0, 0);
-	if (rect_is_empty(b) && l->has_mask) b = surface_content_bounds(&l->mask);
+	Rect b = l->kind == LAYER_FILL ? engine_fill_transform_bounds(d, l)
+	         : has_px              ? surface_content_bounds(&l->pixels)
+	         : l->has_mask         ? surface_content_bounds(&l->mask)
+	                               : rect_make(0, 0, 0, 0);
+	if (l->kind != LAYER_FILL && rect_is_empty(b) && l->has_mask) b = surface_content_bounds(&l->mask);
 	if (rect_is_empty(b)) return rect_make(0, 0, 0, 0);
 	b = rect_make(b.x0 + l->ox, b.y0 + l->oy, b.x1 + l->ox, b.y1 + l->oy);
 	if (d->has_selection && !is_smart) b = rect_isect(b, sel_bounds(d));
@@ -70,10 +71,14 @@ bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 				return false;
 			}
 			if (m->kind == LAYER_GROUP && !m->has_mask) continue;
-			Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
-			          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
-			          : surface_content_bounds(&m->pixels);
-			if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+			Rect cb;
+			if (m->kind == LAYER_FILL) cb = engine_fill_transform_bounds(d, m);
+			else {
+				cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_GROUP)
+				     ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
+				     : surface_content_bounds(&m->pixels);
+				if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+			}
 			if (!rect_is_empty(cb)) any = true;
 		}
 		if (!any) {

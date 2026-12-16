@@ -229,14 +229,14 @@ static bool ensure_fill_tile_resident(CompGpu *cg, const Document *d, const Laye
                                       uint32_t *out_buf, uint32_t *out_slot) {
 	const Tile *key = (const Tile *)(uintptr_t)(l->id | (1ULL << 63));
 	uint32_t tag = 0x40000000u | (((uint32_t)(ty & 0x3FFF)) << 14) | ((uint32_t)(tx & 0x3FFF));
-	uint64_t seq = l->gen ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy;
+	uint64_t seq = l->gen ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy ^ (uint64_t)l->fill_grad.align ^ ((uint64_t)l->fill_pat_link << 8);
+	for (int k = 0; k < 9; k++) { uint32_t fb; memcpy(&fb, &l->fill_inv[k], 4); seq = (seq * 1099511628211ULL) ^ fb; }
 	bool up = false;
 	if (!slot_cache_acquire(cg, key, seq, tag, false, out_buf, out_slot, NULL, &up)) return false;
 	if (up) {
 		size_t np = (size_t)TILE_SIZE * TILE_SIZE * 4u;
 		float *fbuf = ensure_fbuf_scratch(cg);
-		Rect lr = rect_make(tx * TILE_SIZE - l->ox, ty * TILE_SIZE - l->oy, (tx + 1) * TILE_SIZE - l->ox, (ty + 1) * TILE_SIZE - l->oy);
-		compose_fill_layer(l, d, lr, fbuf);
+		Rect dr = rect_make(tx * TILE_SIZE, ty * TILE_SIZE, (tx + 1) * TILE_SIZE, (ty + 1) * TILE_SIZE); compose_fill_layer(l, d, dr, fbuf);
 		for (size_t i = 0; i < np; i++) cg->tile_scratch[i] = (uint8_t)iclamp((int)(fclamp(fbuf[i], 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
 		plat_gpu_res_upload_tile(cg->res, *out_buf, *out_slot, cg->tile_scratch);
 	}

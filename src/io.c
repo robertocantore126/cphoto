@@ -33,7 +33,7 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC24" /* 24: v23 + per-filter Smart Filter region/mask; 23: v22 + Gradient Map multi-stop; 22: v21 + color tag and Photo Look */
+#define PCC_MAGIC "PCCDOC25" /* 25: v24 + fill content homography and Pattern Link With Layer; 24: per-filter Smart Filter region/mask; 23: Gradient Map multi-stop; 22: color tag and Photo Look */
 #define PCC_MAGIC_V16 "PCCDOC16"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
@@ -202,7 +202,6 @@ static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 	return true;
 }
 
-
 static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 	uint8_t kinds = (l->smart ? 1 : 0) | (l->text ? 2 : 0) | (l->shape ? 4 : 0);
 	bool ok = wr(f, &kinds, 1);
@@ -362,7 +361,8 @@ static bool save_native(const Document *d, const wchar_t *path) {
 		ok = ok && wr(f, fhdr, sizeof fhdr) && wr(f, l->fill_rgb, sizeof l->fill_rgb) &&
 			wr(f, &l->fill_pat_scale, 4) && wr(f, &l->fill_pat_angle, 4) &&
 			wr(f, l->fill_pat_fg, sizeof l->fill_pat_fg) && wr(f, l->fill_pat_bg, sizeof l->fill_pat_bg) &&
-			wr(f, &l->fill_grad, sizeof l->fill_grad) && wr_v11_layer(f, l, &codec);
+			wr(f, &l->fill_grad, sizeof l->fill_grad) && wr(f, &(uint8_t){ l->fill_pat_link ? 1 : 0 }, 1) && wr(f, l->fill_inv, sizeof l->fill_inv) &&
+			wr_v11_layer(f, l, &codec);
 		if (ok && v17) ok = pcc_write_preview(f, &l->pixels, &codec);
 		if (ok) ok = wr(f, &l->color_tag, 1) && (l->adjust.kind != ADJ_PHOTO_LOOK || pcc_wr_look(f, &l->adjust)) &&
 			(l->adjust.kind != ADJ_GRADIENT_MAP || pcc_wr_gradient_map(f, &l->adjust));
@@ -477,10 +477,8 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 			rd(f, &dl->fill_pat_scale, 4) && rd(f, &dl->fill_pat_angle, 4) &&
 			rd(f, dl->fill_pat_fg, sizeof dl->fill_pat_fg) && rd(f, dl->fill_pat_bg, sizeof dl->fill_pat_bg) &&
 			pcc_rd_grad(f, ver, &dl->fill_grad);
-		if (ok) {
-			dl->fill_kind = (fhdr[0] <= FILL_PATTERN) ? (FillKind)fhdr[0] : FILL_SOLID;
-			dl->fill_pat_kind = (int)fhdr[1];
-		}
+		if (ok && ver >= 25) { uint8_t pat_link = 1; ok = rd(f, &pat_link, 1) && rd(f, dl->fill_inv, sizeof dl->fill_inv); if (ok) dl->fill_pat_link = pat_link != 0; }
+		if (ok) { dl->fill_kind = (fhdr[0] <= FILL_PATTERN) ? (FillKind)fhdr[0] : FILL_SOLID; dl->fill_pat_kind = (int)fhdr[1]; }
 	}
 	if (ok && ver >= 11) ok = rd_v11_layer(f, d, dl, batch, in, ver);
 	if (ok && ver >= 17) ok = pcc_batch_read_preview(f, &dl->pixels, batch, in);
@@ -504,7 +502,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
 	if (out_ver) *out_ver = ver;
-	bool okver = known && ver >= 1 && ver <= 24;
+	bool okver = known && ver >= 1 && ver <= 25;
 	if (ver_override > 0) ver = ver_override;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000 ||

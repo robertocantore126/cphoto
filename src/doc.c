@@ -33,6 +33,8 @@ void layer_init(Layer *l, const Document *d, const char *name) {
 	l->fill_grad.scale = 1.0f;
 	l->fill_grad.align = true;
 	l->fill_pat_scale = 1.0f;
+	l->fill_pat_link = true;
+	l->fill_inv[0] = l->fill_inv[4] = l->fill_inv[8] = 1.0f;
 	l->fill_pat_bg[0] = l->fill_pat_bg[1] = l->fill_pat_bg[2] = l->fill_pat_bg[3] = 1.0f;
 	l->fill_pat_fg[3] = 1.0f;
 	l->expanded = true;

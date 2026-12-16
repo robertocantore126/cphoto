@@ -361,6 +361,7 @@ void layer_commit_offset(Session *s, Layer *l) {
 	Rect old_b = layer_tile_bounds(l);
 	translate_surface(&l->pixels, dx, dy);
 	if (l->has_mask) translate_surface(&l->mask, dx, dy); /* the mask travels with the layer it masks */
+	layer_fill_translate(l, dx, dy);
 	if (l->kind == LAYER_SMART) layer_smart_offset(l, dx, dy);
 	if (l->kind == LAYER_TEXT && l->text) text_translate(layer_text_mut(l), (double)dx, (double)dy);
 	if (l->kind == LAYER_SHAPE && l->shape) shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
@@ -369,7 +370,7 @@ void layer_commit_offset(Session *s, Layer *l) {
 	layer_commit_offset_after(s, l, dx, dy, old_b);
 }
 void layer_commit_offset_after(Session *s, Layer *l, int dx, int dy, Rect old_b) { /* content already moved (also the parallel Move commit) */
-	if (l->kind == LAYER_FILL) session_invalidate_layer(s, l); /* keeps no offset: its content is back in place */
+	if (l->kind == LAYER_FILL) session_invalidate_layer(s, l); /* keeps no offset: its fill geometry is baked */
 	bool sm_rebuilt = false;
 	if (l->kind == LAYER_SMART) sm_rebuilt = layer_smart_after_move(s->doc, l);
 	else if (l->kind == LAYER_SHAPE && l->shape) sm_rebuilt = layer_shape_after_move(s->doc, l, dx, dy);

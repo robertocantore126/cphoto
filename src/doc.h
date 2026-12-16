@@ -334,6 +334,8 @@ struct Layer {
 	int fill_pat_kind;
 	float fill_pat_scale, fill_pat_angle;
 	float fill_pat_fg[4], fill_pat_bg[4];
+	bool fill_pat_link; /* pattern fill: Link With Layer */
+	float fill_inv[9];  /* fill content: document -> fill-space homography */
 	Fx *fx;             /* layer style parameters (NULL when the layer has no style) */
 	bool fx_expanded;   /* whether the layer's Effects sub-rows are expanded in the Layers panel */
 	bool fx_dirty;      /* true when FX rebuild was deferred because layer was hidden or 0% opacity */
@@ -362,6 +364,13 @@ struct Layer {
 	LayerXf xf;         /* S2: live homography transform (active while dragging or baking) */
 	LayerLazy *lazy;    /* Step 6: lazy PSB backing store decode (NULL when eager or decoded) */
 };
+
+/* True when a fill layer's content follows its layer mask (Gradient: Align With Layer,
+ * Pattern: Link With Layer). Solid Color content is uniform, so it never needs geometry. */
+static inline bool layer_fill_content_linked(const Layer *l) {
+	if (!l || l->kind != LAYER_FILL || l->fill_kind == FILL_SOLID) return false;
+	return l->fill_kind == FILL_GRADIENT ? l->fill_grad.align : l->fill_pat_link;
+}
 
 LayerLazy *layer_lazy_retain(LayerLazy *lz);
 void layer_lazy_release(LayerLazy *lz);

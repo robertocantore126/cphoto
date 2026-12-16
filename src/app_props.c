@@ -602,6 +602,8 @@ static void fill_properties(App *a, Rect body, Layer *l) {
 		y += fh + S(u, 8);
 		if (ui_checkbox(u, uid("pf.grv", 0), rect_xywh(body.x0 + pad, y, S(u, 90), fh), "Reverse", &next.fill_grad.reverse)) ch = commit = true;
 		if (ui_checkbox(u, uid("pf.gdth", 0), rect_make(body.x0 + pad + S(u, 96), y, body.x1 - pad, y + fh), "Dither", &next.fill_grad.dither)) ch = commit = true;
+		y += fh + S(u, 8);
+		if (ui_checkbox(u, uid("pf.gal", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), "Align With Layer", &next.fill_grad.align)) ch = commit = true;
 	} else {
 		static const char *pnames[] = { "Checkerboard", "Diagonal Stripes", "Dots", "Crosshatch", "Brick", "Hex Grid" };
 		int pk = next.fill_pat_kind;
@@ -615,6 +617,8 @@ static void fill_properties(App *a, Rect body, Layer *l) {
 		y += fh + S(u, 8);
 		int an = ui_number(u, uid("pf.pa", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), &ang, -180, 180, 1, "\xC2\xB0", 0);
 		if (an) { next.fill_pat_angle = ang; ch = true; if (an == 2) commit = true; }
+		y += fh + S(u, 8);
+		if (ui_checkbox(u, uid("pf.plk", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), "Link With Layer", &next.fill_pat_link)) ch = commit = true;
 	}
 	if (ch || commit) layer_fill_set(s, s->doc->active, &next, commit);
 }

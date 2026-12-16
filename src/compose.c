@@ -440,7 +440,7 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 	Rect sub_lr = layer_rect(sr, l);
 	float *sub_cov = masked ? scratch_get(24, sn) : NULL;
 	if (masked) { read_mask(&l->mask, sub_lr, sw, sh, sub_cov); PC_COUNT(C_MASKED_PIXELS, (int64_t)sn); }
-	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sub_lr.x0, sub_lr.y0, sw, sh, 1 << t_shift, src);
+	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sr.x0, sr.y0, sw, sh, 1 << t_shift, src);
 	else if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, sr, t_shift, src); else read_rgba(&l->pixels, sub_lr, sw, sh, src);
 	bool full_w = (ox == 0 && sw == w);
 	if (!full_w && layer_blend_if_is_default(l) &&
@@ -493,7 +493,7 @@ static void compose_raster_layer(const Layer *l, int li, const Document *d, Rect
 	if (has_fx && l->fx_stack->next > 0)
 		compose_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, src, out);
 	if (l->kind == LAYER_FILL) {
-		compose_fill_layer_step(l, d, lr.x0, lr.y0, w, h, 1 << t_shift, src);
+		compose_fill_layer_step(l, d, r.x0, r.y0, w, h, 1 << t_shift, src);
 		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
 			l->opacity * l->fill_opacity, NULL);
 	} else if (!layer_touches(l, lr)) {

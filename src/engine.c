@@ -758,12 +758,16 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 			const Layer *m = d->layers[s->move_idx[k]];
 			s->move_base[2 * k] = m->ox; s->move_base[2 * k + 1] = m->oy;
 		}
-	} else { s->move_old_ox = l->ox; s->move_old_oy = l->oy; }
-	surface_clone(&s->move_pre, &l->pixels);
-	s->move_pre_ok = true;
+	}
 	s->move_has_sel = !s->move_group && d->has_selection && !(l->kind == LAYER_SMART) &&
 		!(l->kind == LAYER_TEXT) &&
 		!(l->kind == LAYER_SHAPE);
+	/* op_move reads the selection in document coordinates: a retained Move offset is put into
+	 * the pixels first (the picture does not change, so nothing to invalidate) */
+	if (s->move_has_sel && (l->ox || l->oy)) engine_bake_offset(d, l);
+	if (!s->move_group) { s->move_old_ox = l->ox; s->move_old_oy = l->oy; }
+	surface_clone(&s->move_pre, &l->pixels);
+	s->move_pre_ok = true;
 	if (s->move_has_sel) surface_clone(&s->move_sel_pre, &d->selection);
 	s->move_dx = s->move_dy = 0;
 	s->move_last = rect_make(0, 0, 0, 0);
@@ -1184,6 +1188,7 @@ static void move_commit_raster_worker(void *ctx, int i) {
 		surface_free(&l->mask);
 		l->mask = mm;
 	}
+	layer_fill_translate(l, dx, dy);
 	if (l->kind == LAYER_TEXT && l->text) text_translate(layer_text_mut(l), (double)dx, (double)dy);
 	else if (l->kind == LAYER_SHAPE && l->shape) shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
 	else if (l->kind == LAYER_SMART) layer_smart_offset(l, dx, dy);
@@ -2368,6 +2373,7 @@ static void flip_surface(Surface *sf, Rect db, bool horizontal, bool prune) {
 static void c_flip(Session *s, bool horizontal) {
 	Document *d = s->doc;
 	Rect db = doc_bounds(d);
+	engine_bake_all_offsets(d); /* flip_surface mirrors stored pixels: a kept Move offset first */
 	Homography fh = horizontal
 		? (Homography){{ -1.0, 0.0, (double)d->w, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 }}
 		: (Homography){{ 1.0, 0.0, 0.0, 0.0, -1.0, (double)d->h, 0.0, 0.0, 1.0 }};

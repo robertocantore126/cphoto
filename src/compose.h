@@ -20,8 +20,8 @@ struct PlatGpu;
 bool compose_view_gpu(struct PlatGpu *g, const Document *d, Rect cr,
                       double pan_x, double pan_y, double zoom,
                       uint32_t bg_argb, int checker_sz);
-/* A fill layer's straight RGBA over lr (layer space), before its mask and blend. */
-void compose_fill_layer(const Layer *l, const Document *d, Rect lr, float *src);
+/* A fill layer's straight RGBA over document rect dr, before its mask and blend. */
+void compose_fill_layer(const Layer *l, const Document *d, Rect dr, float *src);
 void compose_fill_layer_step(const Layer *l, const Document *d, int x0, int y0, int w, int h, int step, float *src);
 /* A per-worker buffer of at least nfloats floats for compose_region's output, reused across calls:
  * valid until the same thread asks for it again. */
@@ -68,6 +68,9 @@ static inline bool compose_fx_use_isolated(const Layer *l) {
 /* compose_look.c: a Photo Look layer with a spatial part. io: the backdrop over r, which it changes
  * by mix x cover. */
 bool compose_look_is_spatial(const Layer *l);
+void compose_look_set_preview(bool on);  /* drag preview: the GPU view shows spatial looks by grade only */
+bool compose_look_preview(void);
+bool compose_look_gpu_spatial(const Layer *l); /* spatial, as the GPU view treats it now */
 void compose_look_layer(const Document *d, uint64_t parent_id, int li, Rect r, float *io, float mix, const float *cover);
 /* The document area the composite of r over the layers below end_li reads, and the reverse: r plus
  * every tile whose composite reads something in r. Both return r when no look reads around itself. */
@@ -425,6 +428,8 @@ bool compose_gpu_present(CompGpu *cg, PlatGpu *g, const PlatGpuViewParams *vp);
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp);
 bool compose_gpu_view_pending(const CompCache *c);
 bool compose_gpu_view_active(void);
+/* The last GPU view frame left on-screen tiles unfinished (its time budget ran out). */
+bool compose_gpu_view_behind(void);
 typedef struct { uint64_t id; uint32_t off; int tw, th; Rect src, dst_bb; } GpuTfLayer;
 /* compose_gpu_tf.c: the open Free Transform sampled by the shader */
 bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const uint32_t *atlas, size_t n_uints);

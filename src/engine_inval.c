@@ -82,9 +82,10 @@ static bool same_props(const Layer *x, const Layer *y) {
 			memcmp(x->fill_rgb, y->fill_rgb, sizeof x->fill_rgb) == 0 &&
 			memcmp(&x->fill_grad, &y->fill_grad, sizeof x->fill_grad) == 0 &&
 			x->fill_pat_kind == y->fill_pat_kind && x->fill_pat_scale == y->fill_pat_scale &&
-			x->fill_pat_angle == y->fill_pat_angle &&
+			x->fill_pat_angle == y->fill_pat_angle && x->fill_pat_link == y->fill_pat_link &&
 			memcmp(x->fill_pat_fg, y->fill_pat_fg, sizeof x->fill_pat_fg) == 0 &&
-			memcmp(x->fill_pat_bg, y->fill_pat_bg, sizeof x->fill_pat_bg) == 0));
+			memcmp(x->fill_pat_bg, y->fill_pat_bg, sizeof x->fill_pat_bg) == 0 &&
+			memcmp(x->fill_inv, y->fill_inv, sizeof x->fill_inv) == 0));
 }
 
 /* Id of the layer a clipped layer clips to (the nearest unclipped one below), 0 for none. */

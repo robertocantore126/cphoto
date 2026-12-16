@@ -413,14 +413,36 @@ static void render_ants_standalone(App *a, Rect cr) {
 	if (a->s.doc->has_selection && a->dialog != DLG_COLOR_RANGE && a->show_selection_edges && a->show_extras) draw_ants(a);
 }
 
+/* Resolution of the canvas while a transform handle is dragged. It starts sharp (0 = the zoom's own
+ * step) and goes to 1/4, then 1/16, only while the view keeps falling behind (3 frames in a row
+ * that left on-screen tiles unfinished); 30 frames that keep up bring it back one step. It used to be a fixed
+ * 1/4 (1/16 from 256 layers), which made every drag blocky even when the GPU kept up. */
+static int drag_mip_shift(App *a, const Document *d) {
+	static int s_shift, s_late, s_clean, s_need = 30, s_since_finer = 1000;
+	if (!app_transform_dragging(a)) { s_shift = s_late = s_clean = 0; s_need = 30; s_since_finer = 1000; return 0; }
+	if (compose_gpu_view_behind()) { s_clean = 0; s_late++; }
+	else { s_late = 0; s_clean++; }
+	s_since_finer++;
+	int top = d->nlayers >= 256 ? 4 : 2;
+	if (s_late >= 3 && s_shift < top) {
+		if (s_since_finer < 12) s_need = imin(s_need * 2, 480); /* the finer step just failed: wait longer */
+		s_shift = s_shift ? 4 : 2; s_late = 0;
+	}
+	if (s_clean >= s_need && s_shift > 0) { s_shift = s_shift == 4 ? 2 : 0; s_clean = 0; s_since_finer = 0; }
+	return s_shift;
+}
+
 static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int h) {
 	compose_set_mip_gpu(plat_present_gpu());
 	if (!cphoto_env_on("CPHOTO_GPU_RESIDENT")) return false;
+	/* a Move or Transform drag shows a spatial Photo Look by its grade only; release redraws it whole */
+	compose_look_set_preview(!cphoto_env_opt_in("CPHOTO_DRAG_FULL_LOOK") && (app_transform_dragging(a) ||
+		(a->s.dragging && a->s.drag_tool == TOOL_MOVE && !a->s.move_marquee)));
 	PlatGpuViewParams gvp = {
 		.dst_w = w, .dst_h = h, .doc_w = d->w, .doc_h = d->h,
 		.pan_x = app_to_doc_x(a, cr.x0), .pan_y = app_to_doc_y(a, cr.y0),
 		.inv_zoom = 1.0 / a->zoom, .bg_argb = a->ui.t.canvas | 0xFF000000u, .checker_sz = 8,
-		.mip_shift = app_transform_dragging(a) ? (d->nlayers >= 256 ? 4 : 2) : 0
+		.mip_shift = drag_mip_shift(a, d)
 	};
 	return compose_gpu_view_frame(plat_present_gpu(), &a->s.cache, d, &gvp);
 }
