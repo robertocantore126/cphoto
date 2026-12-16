@@ -5,7 +5,9 @@
  * says which tiles a change under such a layer touches (compose_look_spread). */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "compose.h"
+#include "plat.h"
 #include "trace/trace.h"
+#include <math.h>
 #include <string.h>
 
 /* Set once a look that reads its surroundings has been composed: until then no kept tile depends on
@@ -32,14 +34,125 @@ bool compose_look_is_spatial(const Layer *l) {
 	return l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust);
 }
 
-/* While a Move or Transform drag runs, the GPU view shows a spatial look by its grade alone (its LUT):
- * the spatial part puts every tile under it on the CPU, ~220 layers each, and the drag fell to a few
- * frames a second. The view redraws everything when this changes (compose_gpu_view_frame). The CPU
- * compositor ignores it: saving, exporting and the CPU canvas always get the whole look. */
-static volatile bool g_look_preview;
-void compose_look_set_preview(bool on) { g_look_preview = on; }
-bool compose_look_preview(void) { return g_look_preview; }
-bool compose_look_gpu_spatial(const Layer *l) { return !g_look_preview && compose_look_is_spatial(l); }
+/* True when layer li is a top-level spatial Photo Look handled by plat_gpu_look_win32.c
+ * (Detail: sharpen + lum/color NR + outliers, Optical Vignette, Effects: post-crop vignette + grain).
+ * Distortion/CA and Lens Blur stay on the CPU path. */
+bool compose_look_can_gpu_spatial(const Document *d, int li) {
+	if (!d || li < 0 || li >= d->nlayers || cphoto_env_opt_in("CPHOTO_NO_GPU_LOOK")) return false;
+	const Layer *l = d->layers[li];
+	if (!l->visible || l->parent_id != 0 || l->clipped || !compose_look_is_spatial(l)) return false;
+	if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) return false;
+	if ((l->has_mask && l->mask_enabled && (l->mask.count > 0 || l->mask.def[0] < 1.0f)) || l->knockout != 0 || !layer_blend_if_is_default(l)) return false;
+	for (int k = li + 1; k < d->nlayers; k++) if (d->layers[k]->visible) return false;
+	Adjust eff;
+	adj_look_effective(&l->adjust, &eff);
+	if (eff.look_opt_ca || eff.look_opt_lens || fabsf(eff.look_opt_dist) > 1e-3f ||
+		fabsf(eff.look_ca_red) > 1e-3f || fabsf(eff.look_ca_blue) > 1e-3f) return false;
+	if (eff.look_lb_enabled && eff.look_lb_amount > 1e-3f) return false;
+	return true;
+}
+
+int compose_look_top_gpu_idx(const Document *d) {
+	if (!d || cphoto_env_opt_in("CPHOTO_NO_GPU_LOOK")) return -1;
+	for (int i = d->nlayers - 1; i >= 0; i--) {
+		if (!d->layers[i]->visible) continue;
+		return compose_look_can_gpu_spatial(d, i) ? i : -1;
+	}
+	return -1;
+}
+
+static void fill_gpu_look_params(const Layer *l, int doc_w, int doc_h, int step, uint32_t lut_idx, bool has_lut, GpuLookParams *o) {
+	memset(o, 0, sizeof *o);
+	Adjust eff;
+	adj_look_effective(&l->adjust, &eff);
+	int shift = 0;
+	for (int s = step; s > 1; s >>= 1) shift++;
+	o->tiles_x = (uint32_t)((doc_w + TILE_SIZE - 1) / TILE_SIZE);
+	o->doc_w = (uint32_t)doc_w; o->doc_h = (uint32_t)doc_h; o->step = (uint32_t)imax(step, 1);
+	o->lut_idx = lut_idx; o->has_lut = has_lut ? 1u : 0u;
+	float sig_l = 0.04f + (1.0f - fclamp(eff.look_nr_detail * 0.01f, 0.0f, 1.0f)) * 0.22f;
+	float sig_c = 0.05f / powf(fclamp(eff.look_nr_color_detail * 0.01f, 0.1f, 1.0f), 4.0f);
+	o->nr_lum = fclamp(eff.look_nr_lum * 0.01f, 0.0f, 3.0f);
+	float nr_col = fclamp(eff.look_nr_color * 0.01f, 0.0f, 3.0f);
+	o->nr_keep = 1.0f - fclamp(eff.look_nr_contrast * 0.005f, 0.0f, 0.5f);
+	o->inv_2sig_l2 = 1.0f / (2.0f * sig_l * sig_l);
+	o->inv_2sig_c2 = 1.0f / (2.0f * sig_c * sig_c);
+	o->nr_kcol = nr_col * (0.5f + fclamp(eff.look_nr_color_smooth * 0.005f, 0.0f, 0.5f));
+	o->sh_amt = fclamp(eff.look_sharp_amt * 0.012f, 0.0f, 12.0f);
+	o->sh_det = 0.35f + fclamp(eff.look_sharp_detail * 0.01f, 0.0f, 3.0f) * 0.65f;
+	o->sh_msk = fclamp(eff.look_sharp_mask * 0.0025f, 0.0f, 0.25f);
+	o->sh_step = (uint32_t)imax(1, (int)lroundf(fclamp(eff.look_sharp_rad, 0.5f, 20.0f)) >> shift);
+	o->opt_vig = (eff.look_opt_vig * 0.01f) + (eff.look_opt_lens ? 0.14f : 0.0f);
+	o->opt_vmid = 0.25f + fclamp(eff.look_opt_vig_mid * 0.01f, 0.0f, 1.0f) * 0.85f;
+	o->vig = eff.look_vig_amount * 0.01f;
+	float mid = 0.25f + fclamp(eff.look_vig_mid * 0.01f, 0.0f, 1.0f) * 0.85f;
+	float feath = 0.08f + fclamp(eff.look_vig_feather * 0.01f, 0.0f, 1.0f) * 0.80f;
+	float rnd = fclamp(eff.look_vig_round * 0.01f, -1.0f, 1.0f);
+	bool p2 = rnd >= 0.0f;
+	o->vig_p = p2 ? 2.0f : (2.0f + (-rnd) * 2.5f);
+	o->vig_inv_p = 1.0f / o->vig_p;
+	o->vig_lo = mid - feath * 0.5f; o->inv_feath = 1.0f / fmaxf(feath, 0.05f);
+	o->vig_vhi = fclamp(eff.look_vig_hi * 0.01f, 0.0f, 1.0f);
+	o->vig_style = (uint32_t)eff.look_vig_style;
+	float g_amt = fclamp(eff.look_grain_amount * 0.0018f, 0.0f, 1.0f);
+	float g_rough = 0.4f + fclamp(eff.look_grain_rough * 0.01f, 0.0f, 1.0f) * 0.6f;
+	o->g_step = (uint32_t)imax(1, 1 + (int)(fclamp(eff.look_grain_size * 0.01f, 0.0f, 1.0f) * 3.0f));
+	o->g_w0 = (1.0f - g_rough * 0.5f) * g_amt; o->g_w1 = (g_rough * 0.5f) * g_amt;
+	o->mix_str = fclamp(l->adjust.look_intensity * 0.01f, 0.0f, 1.0f) * fclamp(l->opacity * l->fill_opacity, 0.0f, 1.0f);
+	uint32_t fl = 0u;
+	bool do_l = o->nr_lum > 1e-4f, do_c = nr_col > 1e-4f, do_o = eff.look_nr_outliers;
+	if (do_l || do_c || do_o) fl |= 1u;
+	if (do_l) fl |= 2u;
+	if (do_c) fl |= 4u;
+	if (do_o) fl |= 8u;
+	if (o->sh_amt > 1e-4f) fl |= 16u;
+	if (fabsf(o->opt_vig) > 1e-4f) fl |= 32u;
+	if (fabsf(o->vig) > 1e-4f) fl |= 64u | (p2 ? 128u : 0u);
+	if (g_amt > 1e-5f) fl |= 256u;
+	o->flags = fl;
+	o->halo_r = ((fl & 16u) && o->sh_step <= 3u) ? o->sh_step : ((fl & 1u) ? 1u : 0u);
+}
+
+bool compose_look_gpu_pass(PlatGpuLook **lk, PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
+                           const Document *d, int look_li, const uint32_t *pre_tids, int npre,
+                           uint8_t **pre_step, int *pre_nt, int *last_li, int tw, int th, int step) {
+	if (!lk || !res || !d || look_li < 0 || look_li >= d->nlayers || npre <= 0) return true;
+	int nt = tw * th;
+	if (*pre_nt != nt || !*pre_step) { pc_free(*pre_step); *pre_step = (uint8_t *)pc_calloc((size_t)nt, 1, MEM_CACHE); *pre_nt = nt; *last_li = look_li; }
+	else if (*last_li != look_li) { memset(*pre_step, 0, (size_t)nt); *last_li = look_li; }
+	if (!*lk) *lk = plat_gpu_look_create(res);
+	if (!*lk || !plat_gpu_look_copy_pre(*lk, res, pre_tids, npre)) return false;
+	for (int i = 0; i < npre; i++) if ((int)pre_tids[i] < nt) (*pre_step)[pre_tids[i]] = (uint8_t)step;
+	const Layer *l = d->layers[look_li];
+	bool is_3d = false, miss = false;
+	uint32_t lut_idx = compose_gpu_ensure_lut(res, luts, gen, l, &is_3d, &miss);
+	GpuLookParams lp;
+	fill_gpu_look_params(l, d->w, d->h, step, lut_idx, !miss && is_3d, &lp);
+	uint32_t *ltids = (uint32_t *)pc_alloc((size_t)(npre * 5) * sizeof(uint32_t), MEM_SCRATCH);
+	uint8_t *seen = (uint8_t *)pc_calloc((size_t)nt, 1, MEM_SCRATCH);
+	int nlook = 0;
+	for (int i = 0; i < npre; i++) {
+		uint32_t t = pre_tids[i];
+		if ((int)t < nt && !seen[t]) { seen[t] = 1; ltids[nlook++] = t; }
+	}
+	if (lp.halo_r > 0u || (lp.flags & 16u)) {
+		static const int DX[4] = { -1, 1, 0, 0 }, DY[4] = { 0, 0, -1, 1 };
+		for (int i = 0; i < npre; i++) {
+			int tx = (int)(pre_tids[i] % (uint32_t)tw), ty = (int)(pre_tids[i] / (uint32_t)tw);
+			for (int k = 0; k < 4; k++) {
+				int nx = tx + DX[k], ny = ty + DY[k];
+				if (nx < 0 || ny < 0 || nx >= tw || ny >= th) continue;
+				uint32_t ni = (uint32_t)(ny * tw + nx);
+				if (!seen[ni] && (*pre_step)[ni] == (uint8_t)step) { seen[ni] = 1; ltids[nlook++] = ni; }
+			}
+		}
+	}
+	PC_ZONE_BEGIN_ID(zlk, "gpu.look_spatial", CAT_GPU);
+	bool ok = plat_gpu_look_dispatch(*lk, res, &lp, ltids, nlook);
+	PC_ZONE_END_ID(zlk);
+	pc_free(seen); pc_free(ltids);
+	return ok;
+}
 
 /* What the layers of parent_id below index li compose to over r. A look below li is started from its
  * own backdrop, composed once over what it needs: composing straight through would have every look

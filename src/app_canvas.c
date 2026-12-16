@@ -435,9 +435,6 @@ static int drag_mip_shift(App *a, const Document *d) {
 static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int h) {
 	compose_set_mip_gpu(plat_present_gpu());
 	if (!cphoto_env_on("CPHOTO_GPU_RESIDENT")) return false;
-	/* a Move or Transform drag shows a spatial Photo Look by its grade only; release redraws it whole */
-	compose_look_set_preview(!cphoto_env_opt_in("CPHOTO_DRAG_FULL_LOOK") && (app_transform_dragging(a) ||
-		(a->s.dragging && a->s.drag_tool == TOOL_MOVE && !a->s.move_marquee)));
 	PlatGpuViewParams gvp = {
 		.dst_w = w, .dst_h = h, .doc_w = d->w, .doc_h = d->h,
 		.pan_x = app_to_doc_x(a, cr.x0), .pan_y = app_to_doc_y(a, cr.y0),

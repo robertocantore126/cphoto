@@ -232,21 +232,28 @@ uint64_t compose_gpu_tf_layer_ver(uint64_t layer_id, uint64_t otherwise) {
 }
 bool compose_gpu_tf_failed(void) { return g_tf.failed || g_tf.xf_multi; }
 
-void compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs) {
-	if (!g_tf.n || g_tf.failed) return;
+bool compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs) {
+	if (!g_tf.n && !g_tf.nhid) return false;
+	if (g_tf.failed) return true;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		const GpuTfLayer *t = l->visible ? compose_gpu_tf_find(l->id) : NULL;
-		if (!t) continue;
+		if (!l->visible) continue;
+		const GpuTfLayer *t = compose_gpu_tf_find(l->id);
+		bool hid = !t && compose_gpu_tf_hidden(l->id);
+		if (!t && !hid) continue;
 		Rect was = layer_tile_bounds(l);
+		Rect src = t ? t->src : rect_make(0, 0, 0, 0);
+		Rect dst = t ? t->dst_bb : rect_make(0, 0, 0, 0);
 		for (int j = 0; j < njobs; j++) {
 			if (i < jobs[j].start_li || i >= jobs[j].end_li) continue;
 			Rect tr = tile_rect(jobs[j].tx, jobs[j].ty);
-			if (rect_is_empty(rect_isect(tr, t->dst_bb)) && rect_is_empty(rect_isect(tr, was))) continue;
+			if (rect_is_empty(rect_isect(tr, dst)) && rect_is_empty(rect_isect(tr, was)) &&
+				rect_is_empty(rect_isect(tr, src))) continue;
 			g_tf.failed = true;
-			return;
+			return true;
 		}
 	}
+	return false;
 }
 
 /* ---- P2.1: Per-tile GPU entry plan cache ---- */

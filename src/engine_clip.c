@@ -252,14 +252,40 @@ static void paste_layer(Session *s, const uint8_t *px, int w, int h, int x, int 
 	doc_unique_layer_name(d, "Layer", name, sizeof name);
 	layer_init(&l, d, name);
 	Rect r = rect_xywh(x, y, w, h);
-	float *row = xmalloc((size_t)imax(1, rect_w(r)) * 4 * sizeof(float));
-	for (int yy = r.y0; yy < r.y1; yy++) {
-		const uint8_t *src = px + ((size_t)(yy - y) * w + (r.x0 - x)) * 4;
-		for (int k = 0; k < rect_w(r) * 4; k++) row[k] = src[k] * (1.0f / 255.0f);
-		surface_write_rgba_region(&l.pixels, rect_make(r.x0, yy, r.x1, yy + 1), row);
+	if (l.pixels.fmt.mode == MODE_RGB && l.pixels.fmt.sample == SAMPLE_U8 && l.pixels.fmt.alpha && w > 0 && h > 0) {
+		int tx0 = floor_div(r.x0, TILE_SIZE), ty0 = floor_div(r.y0, TILE_SIZE);
+		int tx1 = floor_div(r.x1 - 1, TILE_SIZE), ty1 = floor_div(r.y1 - 1, TILE_SIZE);
+		for (int ty = ty0; ty <= ty1; ty++) {
+			for (int tx = tx0; tx <= tx1; tx++) {
+				Rect tr = rect_isect(tile_rect(tx, ty), r);
+				if (rect_is_empty(tr)) continue;
+				int rw = rect_w(tr);
+				bool any = false;
+				for (int yy = tr.y0; yy < tr.y1 && !any; yy++) {
+					const uint8_t *sp = px + ((size_t)(yy - y) * w + (tr.x0 - x)) * 4;
+					for (int xx = 0; xx < rw; xx++) if (sp[xx * 4 + 3]) { any = true; break; }
+				}
+				if (!any) continue;
+				Tile *tt = surface_tile_mut(&l.pixels, tx, ty);
+				uint8_t *dst = tile_pin_mut(tt);
+				for (int yy = tr.y0; yy < tr.y1; yy++) {
+					const uint8_t *sp = px + ((size_t)(yy - y) * w + (tr.x0 - x)) * 4;
+					uint8_t *dp = dst + ((size_t)(yy & 255) * TILE_SIZE + (tr.x0 & 255)) * 4;
+					memcpy(dp, sp, (size_t)rw * 4);
+				}
+				tile_unpin_mut(tt);
+			}
+		}
+	} else {
+		float *row = xmalloc((size_t)imax(1, rect_w(r)) * 4 * sizeof(float));
+		for (int yy = r.y0; yy < r.y1; yy++) {
+			const uint8_t *src = px + ((size_t)(yy - y) * w + (r.x0 - x)) * 4;
+			for (int k = 0; k < rect_w(r) * 4; k++) row[k] = src[k] * (1.0f / 255.0f);
+			surface_write_rgba_region(&l.pixels, rect_make(r.x0, yy, r.x1, yy + 1), row);
+		}
+		xfree(row);
+		surface_prune(&l.pixels);
 	}
-	xfree(row);
-	surface_prune(&l.pixels);
 	if (s->has_clip_layer_fx && s->clip_seq == plat_clipboard_sequence()) {
 		fx_pats_give(d, s->clip_layer_fx_pats, s->n_clip_layer_fx_pats); /* from another document */
 		layer_fx_assign(&l, &s->clip_layer_fx);

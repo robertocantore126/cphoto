@@ -500,6 +500,7 @@ bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame) {
 bool tf_preview_to_cpu(App *a) {
 	if (!g.on || !g.gpu_mode) return false;
 	PC_ZONE_BEGIN("tf.to_cpu", CAT_UI);
+	render_thread_drop();
 	int n = g.n;
 	int *idx = xmalloc((size_t)(n + a->s.doc->nlayers) * sizeof(int));
 	for (int i = 0; i < n; i++) idx[i] = g.l[i].idx;

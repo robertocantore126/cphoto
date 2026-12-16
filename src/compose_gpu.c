@@ -18,7 +18,7 @@ typedef struct { uint64_t fp; uint32_t buf, slot; uint8_t step, valid; } GpuCpTi
 typedef struct { uint32_t buf, slot; int cur_li; bool has_seed, done; } TileSyncState;
 typedef struct { int hi, cp_row; uint64_t fp; } SyncMilestone;
 struct CompGpu {
-	PlatGpu *gpu; PlatGpuRes *res;
+	PlatGpu *gpu; PlatGpuRes *res; PlatGpuLook *look; uint8_t *look_pre_step; int look_pre_nt, last_look_li;
 	uint64_t vram_bytes, gen, doc_id, route_doc_id, route_vram, evict_gen; int64_t acct_gpu_bytes;
 	GpuPlanCache *plan_cache; GpuMipCache *mip_cache; GpuGraph *graph; CompCache *cur_cache;
 	GpuRoute route;
@@ -81,11 +81,11 @@ CompGpu *compose_gpu_create(PlatGpu *g) {
 	cg->gpu = g; cg->res = res; cg->pool_id = (uint32_t)plat_inc(&g_gpu_pool_epoch); cg->vram_bytes = plat_gpu_vram_bytes(g);
 	cg->slot_cap = CG_HASH_CAP; cg->slots = (TileSlotEntry *)pc_calloc(cg->slot_cap, sizeof(TileSlotEntry), MEM_CACHE);
 	cg->luts = (GpuLutSlot *)pc_calloc(CG_LUT_SLOTS, sizeof(GpuLutSlot), MEM_CACHE);
-	cg->tile_scratch = (uint8_t *)pc_alloc((size_t)TILE_SIZE * TILE_SIZE * 4u, MEM_CACHE); cg->mip_cache = gpu_mip_cache_create(); cg->graph = gpu_graph_create(); return cg;
+	cg->tile_scratch = (uint8_t *)pc_alloc((size_t)TILE_SIZE * TILE_SIZE * 4u, MEM_CACHE); cg->mip_cache = gpu_mip_cache_create(); cg->graph = gpu_graph_create(); cg->last_look_li = -1; return cg;
 }
 void compose_gpu_destroy(CompGpu *cg) {
 	if (!cg) return;
-	compose_gpu_tf_forget(cg); free_cp_slots(cg, false); gpu_mip_cache_destroy(cg->mip_cache, cg->res); gpu_graph_destroy(cg->graph, cg->res); if (cg->acct_gpu_bytes) spill_account_external(-cg->acct_gpu_bytes); if (cg->res) plat_gpu_res_destroy(cg->res); compose_gpu_tree_free(&cg->tree); gpu_plan_cache_destroy(cg->plan_cache);
+	compose_gpu_tf_forget(cg); free_cp_slots(cg, false); gpu_mip_cache_destroy(cg->mip_cache, cg->res); gpu_graph_destroy(cg->graph, cg->res); if (cg->acct_gpu_bytes) spill_account_external(-cg->acct_gpu_bytes); plat_gpu_look_destroy(cg->look); pc_free(cg->look_pre_step); if (cg->res) plat_gpu_res_destroy(cg->res); compose_gpu_tree_free(&cg->tree); gpu_plan_cache_destroy(cg->plan_cache);
 	pc_free(cg->slots); pc_free(cg->luts); pc_free(cg->cp_tiles); pc_free(cg->entries); pc_free(cg->ranges); pc_free(cg->tlist_tmp); pc_free(cg->temps);
 	pc_free(cg->prefix_fp); pc_free(cg->prev_root_fp); pc_free(cg->lut_id); pc_free(cg->lut_gen); pc_free(cg->lut_idx); pc_free(cg->lut_3d);
 	pc_free(cg->tstate); pc_free(cg->late_cpu); pc_free(cg->cpu_jobs); pc_free(cg->tile_scratch); pc_free(cg->fbuf_scratch); pc_free(cg);
@@ -136,7 +136,7 @@ void compose_gpu_reset_doc(CompGpu *cg) {
 	if (!cg) return;
 	cg->gen++; evict_old_slots(cg, true); free_cp_slots(cg, false); gpu_plan_cache_clear(cg->plan_cache);
 	if (cg->luts) memset(cg->luts, 0, CG_LUT_SLOTS * sizeof(GpuLutSlot));
-	cg->route_doc_id = 0; cg->tree.tree_fp = 0; cg->prev_nroots = cg->dyn_hi = cg->ncps = 0;
+	cg->route_doc_id = 0; cg->tree.tree_fp = 0; cg->prev_nroots = cg->dyn_hi = cg->ncps = 0; cg->last_look_li = -1; if (cg->look_pre_step && cg->look_pre_nt > 0) memset(cg->look_pre_step, 0, (size_t)cg->look_pre_nt);
 	plat_gpu_res_clear_target(cg->res);
 }
 static bool alloc_pool_slot(CompGpu *cg, uint32_t *out_buf, uint32_t *out_slot, bool is_g8) {
@@ -584,7 +584,7 @@ static bool ensure_cp_slot(CompGpu *cg, int row, int t, uint32_t *out_buf, uint3
 	*out_buf = cp->buf; *out_slot = cp->slot; return true;
 }
 
-static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int nt, int from, int step, int *ncpu, int *nhits) {
+static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int nt, int from, int limit, int step, int *ncpu, int *nhits) {
 	*ncpu = 0; *nhits = 0;
 	for (int k = 0; k < ndirty; k++) {
 		TileSyncState *ts = &cg->tstate[k]; memset(ts, 0, sizeof *ts);
@@ -594,7 +594,7 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 		uint64_t tbit = ndirty <= 64 ? (1ULL << k) : ~0ULL;
 		if (tile_needs_cpu(cg, d, from, tbit)) {
 			cg->cpu_jobs[(*ncpu)++] = (GpuCpuJob){ tx, ty, 0, d->nlayers, step, tidx, true }; PC_COUNT(C_GPU_TILE_CPU, 1);
-			ts->done = true; continue;
+			cg->late_cpu[k] = 2; ts->done = true; continue;
 		}
 		PC_ZONE_BEGIN_ID(zo, "gpu.opaque_top", CAT_UI); int opq = find_opaque_top_start(cg, d, from, tx, ty, tbit); PC_ZONE_END_ID(zo); int best_li = opq; gpu_graph_seed_tile(cg->graph, tx, ty, step, cg->gen, &best_li, &ts->buf, &ts->slot, &ts->has_seed);
 		if (cg->cp_tiles && (int)tidx < cg->cp_nt) {
@@ -602,11 +602,11 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 				const GpuCpTile *p = &cg->cp_tiles[(size_t)CG_CP_PART * cg->cp_nt + tidx];
 				if (p->valid && p->step <= (uint8_t)step && p->fp == cg->part_fp) { best_li = from; ts->buf = p->buf; ts->slot = p->slot; ts->has_seed = true; (*nhits)++; }
 			}
-			for (int c = 0; c < cg->ncps; c++) if (cg->cp_hi[c] > best_li) {
+			for (int c = 0; c < cg->ncps; c++) if (cg->cp_hi[c] < limit && cg->cp_hi[c] > best_li) {
 				const GpuCpTile *p = &cg->cp_tiles[(size_t)c * cg->cp_nt + tidx];
 				if (p->valid && p->step <= (uint8_t)step && p->fp == cg->cp_fp[c]) { best_li = cg->cp_hi[c]; ts->buf = p->buf; ts->slot = p->slot; ts->has_seed = true; }
 			}
-			if (cg->dyn_hi > best_li) {
+			if (cg->dyn_hi < limit && cg->dyn_hi > best_li) {
 				const GpuCpTile *p = &cg->cp_tiles[(size_t)CG_CP_DYN * cg->cp_nt + tidx];
 				if (p->valid && p->step <= (uint8_t)step && p->fp == cg->dyn_fp) { best_li = cg->dyn_hi; ts->buf = p->buf; ts->slot = p->slot; ts->has_seed = true; }
 			}
@@ -630,6 +630,7 @@ bool compose_gpu_upload_render_tile(CompGpu *cg, const GpuCpuJob *job, int step,
 static void upload_cpu_results(CompGpu *cg, CompCache *c, const Document *d, const uint32_t *dirty_tiles, int ndirty, int from, int step, int ncpu) {
 	if (ncpu <= 0) return;
 	PC_ZONE_BEGIN("gpu.cpu_jobs", CAT_UI);
+	if (compose_gpu_tf_note_cpu(d, cg->cpu_jobs, ncpu)) { PC_ZONE_END(); return; }
 	uint8_t *rgba = NULL;
 	if (c && cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) { /* it takes jobs [0, na); a prefix with no CG_CP_PART slot stays here */
 		int na = render_thread_submit_missing(cg, d, cg->cpu_jobs, ncpu, from, step, cg->part_fp);
@@ -657,11 +658,11 @@ static void upload_cpu_results(CompGpu *cg, CompCache *c, const Document *d, con
 
 static int build_milestones(const CompGpu *cg, int nlayers, SyncMilestone *ms) {
 	int nm = 0;
-	if (cg->dyn_hi > 0) {
+	if (cg->dyn_hi > 0 && cg->dyn_hi < nlayers) {
 		for (int c = 0; c < cg->ncps && cg->cp_hi[c] < cg->dyn_hi; c++) ms[nm++] = (SyncMilestone){ cg->cp_hi[c], c, cg->cp_fp[c] };
 		ms[nm++] = (SyncMilestone){ cg->dyn_hi, CG_CP_DYN, cg->dyn_fp };
 	} else if (cg->last_changed_k < 0) {
-		for (int c = 0; c < cg->ncps; c++) ms[nm++] = (SyncMilestone){ cg->cp_hi[c], c, cg->cp_fp[c] };
+		for (int c = 0; c < cg->ncps && cg->cp_hi[c] < nlayers; c++) ms[nm++] = (SyncMilestone){ cg->cp_hi[c], c, cg->cp_fp[c] };
 	}
 	ms[nm++] = (SyncMilestone){ nlayers, -1, 0 }; return nm;
 }
@@ -743,8 +744,8 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th; gpu_graph_sync(cg->graph, d, &cg->tree, same_frame);
 	int from = cg->route == GPU_ROUTE_PARTIAL ? cg->prefix_end : 0;
 	if (!same_frame || route_moved) { PC_ZONE_BEGIN_ID(zp, "gpu.plan_cp", CAT_UI); plan_checkpoints(cg, d, from, nt); PC_ZONE_END_ID(zp); if (c) { cg->batch_dirty_gen = c->gpu_dirty_gen; cg->batch_nlayers = d->nlayers; } }
-	int mask_from = 0;
-	if (cg->dyn_hi > 0 && cg->cp_tiles && ndirty <= 64 && cg->tree.ncpu_layers == 0) {
+	int mask_from = 0, look_li = compose_look_top_gpu_idx(d), limit = look_li >= 0 ? look_li : d->nlayers;
+	if (cg->dyn_hi > 0 && cg->dyn_hi < limit && cg->cp_tiles && ndirty <= 64 && cg->tree.ncpu_layers == 0) {
 		bool all_cp = true;
 		for (int k = 0; k < ndirty && all_cp; k++) {
 			uint32_t ti = dirty_tiles[k];
@@ -769,15 +770,16 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	memset(cg->late_cpu, 0, (size_t)ndirty);
 	int ncpu = 0, nhits = 0;
 	render_thread_upload_ready(cg, d, dirty_tiles, ndirty, from, step, cg->part_fp); PC_ZONE_BEGIN_ID(zy, "gpu.mips_prepare", CAT_UI); gpu_mip_prepare(cg->mip_cache, cg->res, cg->pool_id, cg->gen, d, cg->tree.layer_mask, dirty_tiles, ndirty, tw, th, step, imax(from, mask_from)); PC_ZONE_END_ID(zy);
-	PC_ZONE_BEGIN_ID(zi, "gpu.init_tiles", CAT_UI); init_tile_states(cg, d, dirty_tiles, ndirty, tw, nt, from, step, &ncpu, &nhits); PC_ZONE_END_ID(zi);
+	PC_ZONE_BEGIN_ID(zi, "gpu.init_tiles", CAT_UI); init_tile_states(cg, d, dirty_tiles, ndirty, tw, nt, from, limit, step, &ncpu, &nhits); PC_ZONE_END_ID(zi);
 	PC_ZONE_NOTE("%d tiles step=%d route=%d slots=%u cps=%d dyn=%d prefix_end=%d cpu_tiles=%d prefix_hit=%d", ndirty, step, (int)cg->route, plat_gpu_res_used_slots(cg->res), cg->ncps, cg->dyn_hi, cg->prefix_end, ncpu, nhits);
 	cg->ntemps = 0;
 	upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, ncpu);
-	SyncMilestone ms[CG_MAX_CPS + 2]; int nm = build_milestones(cg, d->nlayers, ms), nlate = 0; bool ok = true;
+	SyncMilestone ms[CG_MAX_CPS + 2]; int nm = build_milestones(cg, limit, ms), nlate = 0; bool ok = true;
 	for (int m = 0; ok && m < nm; m++) { if (m > 0) cg->gen++; ok = run_milestone_pass(cg, d, dirty_tiles, ndirty, tw, step, &ms[m], m == nm - 1); }
 	for (int i = 0; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
 	cg->ntemps = 0;
-	for (int k = 0; k < ndirty; k++) if (cg->late_cpu[k] && (int)dirty_tiles[k] < nt) {
+	if (look_li < 0) cg->last_look_li = -1; else if (ok && !compose_gpu_tf_failed()) { int npre = 0; for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k] && (int)dirty_tiles[k] < nt) cg->tlist_tmp[npre++] = dirty_tiles[k]; if (npre > 0 && !compose_look_gpu_pass(&cg->look, cg->res, cg->luts, cg->gen, d, look_li, cg->tlist_tmp, npre, &cg->look_pre_step, &cg->look_pre_nt, &cg->last_look_li, tw, th, step)) for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k]) cg->late_cpu[k] = 1; }
+	for (int k = 0; k < ndirty; k++) if (cg->late_cpu[k] == 1 && (int)dirty_tiles[k] < nt) {
 		uint32_t tidx = dirty_tiles[k]; PC_COUNT(C_GPU_TILE_LATE, 1);
 		cg->cpu_jobs[nlate++] = (GpuCpuJob){ (int)(tidx % (uint32_t)tw), (int)(tidx / (uint32_t)tw), 0, d->nlayers, step, tidx, true };
 	}
@@ -793,8 +795,6 @@ bool compose_gpu_read_rect(CompGpu *cg, const Document *d, Rect r, uint8_t *out_
 		if (!plat_gpu_res_read_tile(cg->res, (uint32_t)(ty * tw + tx), tile)) return false;
 		Rect tr = rect_isect(tile_rect(tx, ty), r); int rw = rect_w(tr);
 		for (int y = tr.y0; y < tr.y1; y++) memcpy(out_rgba8 + ((size_t)(y - r.y0) * out_stride_px + (tr.x0 - r.x0)) * 4u, tile + ((size_t)(y - ty * TILE_SIZE) * TILE_SIZE + (tr.x0 - tx * TILE_SIZE)) * 4u, (size_t)rw * 4u);
-	}
-	return true;
+	} return true;
 }
-bool compose_gpu_present(CompGpu *cg, PlatGpu *g, const PlatGpuViewParams *vp) { return (cg && cg->res && g && vp) ? plat_gpu_res_present_view(cg->res, g, vp) : false; }
-PlatGpuRes *compose_gpu_res(const CompGpu *cg) { return cg ? cg->res : NULL; }
+bool compose_gpu_present(CompGpu *cg, PlatGpu *g, const PlatGpuViewParams *vp) { return (cg && cg->res && g && vp) ? plat_gpu_res_present_view(cg->res, g, vp) : false; } PlatGpuRes *compose_gpu_res(const CompGpu *cg) { return cg ? cg->res : NULL; }

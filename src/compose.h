@@ -68,10 +68,15 @@ static inline bool compose_fx_use_isolated(const Layer *l) {
 /* compose_look.c: a Photo Look layer with a spatial part. io: the backdrop over r, which it changes
  * by mix x cover. */
 bool compose_look_is_spatial(const Layer *l);
-void compose_look_set_preview(bool on);  /* drag preview: the GPU view shows spatial looks by grade only */
-bool compose_look_preview(void);
-bool compose_look_gpu_spatial(const Layer *l); /* spatial, as the GPU view treats it now */
+bool compose_look_can_gpu_spatial(const Document *d, int li);
+int compose_look_top_gpu_idx(const Document *d);
 void compose_look_layer(const Document *d, uint64_t parent_id, int li, Rect r, float *io, float mix, const float *cover);
+struct PlatGpuLook;
+struct PlatGpuRes;
+struct GpuLutSlot;
+bool compose_look_gpu_pass(struct PlatGpuLook **lk, struct PlatGpuRes *res, struct GpuLutSlot *luts, uint64_t gen,
+                           const Document *d, int look_li, const uint32_t *pre_tids, int npre,
+                           uint8_t **pre_step, int *pre_nt, int *last_li, int tw, int th, int step);
 /* The document area the composite of r over the layers below end_li reads, and the reverse: r plus
  * every tile whose composite reads something in r. Both return r when no look reads around itself. */
 Rect compose_look_reach(const Document *d, int end_li, Rect r);
@@ -335,7 +340,7 @@ typedef enum {
 typedef struct CompGpu CompGpu;
 struct PlatGpuRes;
 #define CG_LUT_SLOTS 1024u /* = RES_MAX_LUTS: 707+ adjustment layers */
-typedef struct { uint64_t hash, sync_gen; Adjust adj; uint32_t lut_idx; bool is_3d, used; } GpuLutSlot;
+typedef struct GpuLutSlot { uint64_t hash, sync_gen; Adjust adj; uint32_t lut_idx; bool is_3d, used; } GpuLutSlot;
 typedef struct { int tx, ty, start_li, end_li, step; uint32_t tile_idx; bool is_full; } GpuCpuJob;
 typedef struct { uint64_t id, key, mask_fp, mask_val; int ox, oy; int16_t x0, y0, x1, y1; } GpuLayerBox;
 typedef struct {
@@ -445,7 +450,7 @@ uint64_t compose_gpu_tf_hid_ver(void);
 uint64_t compose_gpu_tf_layer_ver(uint64_t layer_id, uint64_t otherwise); /* any thread */
 bool compose_gpu_tf_active(void);
 void compose_gpu_tf_forget(const CompGpu *cg);
-void compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs);
+bool compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs);
 bool compose_gpu_tf_failed(void); /* a tile composed on the CPU would have shown a layer untransformed */
 CompGpu *compose_gpu_view_cg(void);
 void compose_set_mip_gpu(PlatGpu *g);

@@ -581,6 +581,10 @@ bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d
                                     int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq) {
 	if (!cg || !c || !d || !ever_step || cur_step <= 1) return false;
 	if (!cphoto_env_opt_in("CPHOTO_ZOOM_PREFETCH") || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return false;
+	/* Never prefetch while a GPU transform preview is active (CPU worker cannot see it and would
+	 * overwrite out_buf with untransformed pixels) or under a GPU spatial Photo Look (different step
+	 * changes the sharpen kernel on screen and burns CPU on a pass the GPU does in <1 ms). */
+	if (compose_gpu_tf_active() || compose_look_top_gpu_idx(d) >= 0) return false;
 	if (spill_room() < (128LL << 20)) return false;
 	if (freq && (plat_ticks() - t0) * 1000ULL >= freq * 2ULL) return false;
 	int next_step = cur_step >> 1;
