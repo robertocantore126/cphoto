@@ -261,7 +261,8 @@ static void group_checks(void) {
 	step("move group, released");
 	d = g_s.doc;
 	Rect after = engine_transform_bounds(d, d->layers[gi - 1]);
-	expect(after.x0 == before.x0 + 40 && after.y0 == before.y0 - 20 && d->layers[gi - 1]->ox == 0, "a group move translates the layer in it");
+	/* a retained Move offset keeps ox/oy; the shown bounds are what must move */
+	expect(after.x0 == before.x0 + 40 && after.y0 == before.y0 - 20, "a group move translates the layer in it");
 	cmd_run(&g_s, "edit.undo");
 	step("  undo");
 
@@ -619,7 +620,8 @@ int main(void) {
 		tool_move(&g_s, 1040, 640, 1.0f, 0);
 		settle();
 		Rect red_r = rect_make(1200, 300, 1500, 600);
-		surface_fill_rect(&doc_layer_mut(g_s.doc, 1)->pixels, red_r, red);
+		Layer *bl = doc_layer_mut(g_s.doc, 1); /* its pixels are layer-local: a retained offset shifts them */
+		surface_fill_rect(&bl->pixels, rect_make(red_r.x0 - bl->ox, red_r.y0 - bl->oy, red_r.x1 - bl->ox, red_r.y1 - bl->oy), red);
 		cache_invalidate(&g_s.cache, red_r);
 		if (drag_stale_bytes() != 0) { printf("  self-check: C0 missed a mid-drag backdrop change  FAIL\n"); g_fail++; }
 		tool_cancel(&g_s);

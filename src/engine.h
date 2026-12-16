@@ -104,6 +104,8 @@ typedef struct Session {
 	bool move_marquee_whole; /* Alt+drag: the marquee takes only layers fully inside it */
 	bool move_marquee_add;  /* Shift held when starting Move marquee: add to current selection */
 	int *move_idx, move_n;  /* that set's layers holding content, by index (fixed during the drag) */
+	int *move_base;         /* that set's ox, oy at press (2 per layer): a retained offset stays */
+	int move_old_ox, move_old_oy; /* active layer ox, oy at press for a single-layer move */
 	int move_dx, move_dy;
 	Rect move_src;          /* tile bounds of the moving layer at press (no-selection move) */
 	Rect move_last;         /* region the last move step repainted */
