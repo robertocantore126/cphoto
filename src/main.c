@@ -670,7 +670,7 @@ static void app_default_switches(void) {
 	if (argv) LocalFree(argv);
 	static const char *const on[] = { "CPHOTO_GRAPH", "CPHOTO_LIVE_XF", "CPHOTO_RENDER_THREAD",
 		"CPHOTO_RAM_TIER", "CPHOTO_GPU_LAYER_MIPS", "CPHOTO_ZOOM_PREFETCH", "CPHOTO_MOVE_BG_GROUP_FX",
-		"CPHOTO_LIVE_MOVE", "CPHOTO_LAZY_PCC" };
+		"CPHOTO_LAZY_PCC" }; /* CPHOTO_LIVE_MOVE stays opt-in: test_compose_diff fails on retained offsets */
 	for (size_t k = 0; k < sizeof on / sizeof on[0]; k++)
 		if (!getenv(on[k])) _putenv_s(on[k], "1");
 }

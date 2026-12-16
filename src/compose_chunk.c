@@ -4,6 +4,7 @@
  * so both light gigapixel docs and heavy deep-stack docs hit their frame budget. */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "job.h"
 #include "plat.h"
 #include "trace/trace.h"
 
@@ -197,7 +198,10 @@ void compose_sample_xf_rgba(const Layer *l, Rect r, int shift, float *out) {
 	Rect sb = rect_is_empty(l->xf.src_bb) ? surface_content_bounds(&l->pixels) : l->xf.src_bb;
 	if (rect_is_empty(sb)) return;
 	int sw = sb.x1 - sb.x0;
-	float *rows = (float *)pc_alloc((size_t)imax(1, sw) * 2u * 4u * sizeof(float), MEM_SCRATCH);
+	size_t amark = job_arena_mark();
+	float *rows = (float *)job_arena_alloc((size_t)imax(1, sw) * 2u * 4u * sizeof(float));
+	bool rows_heap = rows == NULL; /* P6.1: per-worker arena, fall back to the heap when it is full */
+	if (rows_heap) rows = (float *)pc_alloc((size_t)imax(1, sw) * 2u * 4u * sizeof(float), MEM_SCRATCH);
 	int cache_y0 = INT_MIN;
 	for (int y = 0; y < h; y++) {
 		double dy = (double)((r.y0 + y) * step) + 0.5;
@@ -235,5 +239,5 @@ void compose_sample_xf_rgba(const Layer *l, Rect r, int shift, float *out) {
 			if (a > 1e-6f) { o[0] = rr / a; o[1] = gg / a; o[2] = bb / a; o[3] = a; }
 		}
 	}
-	pc_free(rows);
+	if (rows_heap) pc_free(rows); else job_arena_reset(amark);
 }

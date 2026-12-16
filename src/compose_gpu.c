@@ -593,7 +593,7 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 		int tx = (int)(tidx % (uint32_t)tw), ty = (int)(tidx / (uint32_t)tw);
 		uint64_t tbit = ndirty <= 64 ? (1ULL << k) : ~0ULL;
 		if (tile_needs_cpu(cg, d, from, tbit)) {
-			cg->cpu_jobs[(*ncpu)++] = (GpuCpuJob){ tx, ty, 0, d->nlayers, step, tidx, true };
+			cg->cpu_jobs[(*ncpu)++] = (GpuCpuJob){ tx, ty, 0, d->nlayers, step, tidx, true }; PC_COUNT(C_GPU_TILE_CPU, 1);
 			ts->done = true; continue;
 		}
 		PC_ZONE_BEGIN_ID(zo, "gpu.opaque_top", CAT_UI); int opq = find_opaque_top_start(cg, d, from, tx, ty, tbit); PC_ZONE_END_ID(zo); int best_li = opq; gpu_graph_seed_tile(cg->graph, tx, ty, step, cg->gen, &best_li, &ts->buf, &ts->slot, &ts->has_seed);
@@ -612,8 +612,8 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 			}
 		}
 		ts->cur_li = best_li;
-		if (!ts->has_seed && from > 0 && best_li <= from)
-			cg->cpu_jobs[(*ncpu)++] = (GpuCpuJob){ tx, ty, 0, from, step, tidx, false };
+		if (!ts->has_seed && from > 0 && best_li <= from) {
+			PC_COUNT(C_GPU_TILE_PREFIX, 1); cg->cpu_jobs[(*ncpu)++] = (GpuCpuJob){ tx, ty, 0, from, step, tidx, false }; }
 	}
 }
 
@@ -778,7 +778,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	for (int i = 0; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
 	cg->ntemps = 0;
 	for (int k = 0; k < ndirty; k++) if (cg->late_cpu[k] && (int)dirty_tiles[k] < nt) {
-		uint32_t tidx = dirty_tiles[k];
+		uint32_t tidx = dirty_tiles[k]; PC_COUNT(C_GPU_TILE_LATE, 1);
 		cg->cpu_jobs[nlate++] = (GpuCpuJob){ (int)(tidx % (uint32_t)tw), (int)(tidx / (uint32_t)tw), 0, d->nlayers, step, tidx, true };
 	}
 	if (ok && nlate > 0) upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, nlate);
