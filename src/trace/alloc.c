@@ -34,6 +34,7 @@ static void account_alloc(MemTag tag, int64_t n) {
 	plat_add64(&g_total.bytes, n);
 	PC_COUNT(C_ALLOCS, 1);
 	PC_COUNT(C_ALLOC_BYTES, n);
+	if (tag == MEM_SCRATCH) { PC_COUNT(C_SCRATCH_ALLOCS, 1); PC_COUNT(C_SCRATCH_ALLOC_BYTES, n); }
 }
 
 static void account_free(MemTag tag, int64_t n) {

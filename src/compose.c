@@ -477,7 +477,7 @@ static void compose_raster_layer(const Layer *l, int li, const Document *d, Rect
 		if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }
 		return;
 	}
-	if (!has_fx && !t_shift && d->depth == SAMPLE_U8 && l->knockout == 0 && !clipped && !l->clipped &&
+	if (!has_fx && !t_shift && d->depth == SAMPLE_U8 && l->knockout == 0 && !clipped && !l->clipped && !l->xf.active &&
 		l->kind != LAYER_FILL && (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) &&
 		l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha && l->pixels.def[3] <= 0.0f &&
 		(!masked || (l->mask.fmt.mode == MODE_GRAYSCALE && l->mask.fmt.sample == SAMPLE_U8 && !l->mask.fmt.alpha)) &&

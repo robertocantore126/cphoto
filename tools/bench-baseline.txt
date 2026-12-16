@@ -1,12 +1,12 @@
 # Bench baseline for tools/bench.txt (src/bench.h). Format: <tiles composed> <allocs> <step>.
 # One line per script step, in the script's order; tests/test_bench.c enforces it on every run.
 # The list may only shrink: fix a regression, then tighten the line to the new value.
-# The counters come from the tracer; the per-worker scratch buffers make the alloc column depend
-# on the machine's core count, so a machine with a different pool regenerates the alloc column
-# (never the tiles column, which is structural).
+# The counters come from the tracer; pooled per-worker scratch/arena blocks are excluded from
+# the alloc column (they depend on how the pool divides a job), so the alloc column is stable
+# across runs and core counts. The tiles column is structural.
 0 2 cmd layer.new
-# tightened 2026-12-16: LayerList keeps its slots inline (one alloc, not two), arenas and scratch reuse
-96 34 cmd edit.fillForeground
+# tightened 2026-12-16: LayerList keeps its slots inline; pooled scratch/arena blocks are not counted
+96 30 cmd edit.fillForeground
 1 9 dab 1400 900
 29 180 stroke 120 120 2880 1880
 29 180 stroke 2880 120 120 1880
@@ -14,7 +14,7 @@
 0 27 select 600 400 2400 1600
 48 27 cmd edit.clear
 0 1 cmd select.deselect
-96 82 cmd layer.mergeDown
+96 46 cmd layer.mergeDown
 96 2 cmd layer.adjustment.levels
 96 2 cmd layer.mask.hideAll
 96 2 cmd layer.mask.toggle

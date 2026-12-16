@@ -210,6 +210,7 @@ static const char *COUNTER_NAMES[C_COUNT] = {
 	"gpu fb knockout", "gpu fb blend-if", "gpu fb blend-int", "gpu fb adj", "gpu fb group-fx", "gpu fb pass-base",
 	"history expired", "smart tile hit", "smart tile miss", "smart tile evict", "smart tile fallback",
 	"gpu cpu tile", "gpu cpu prefix tile", "gpu cpu late tile",
+	"scratch allocs", "scratch alloc bytes",
 };
 
 void trace_count(CounterId c, int64_t n) { plat_add64(&g_count_frame[c], n); }

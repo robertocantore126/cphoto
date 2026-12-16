@@ -38,8 +38,10 @@ static void take_counters(BenchStep *st) {
 	st->calls += trace_counter_last(C_COMMANDS) + trace_counter_last(C_DABS);
 	st->tiles_composed += trace_counter_last(C_TILES_COMPOSED);
 	st->pixels_composed += trace_counter_last(C_PIXELS_COMPOSED);
-	st->allocs += trace_counter_last(C_ALLOCS);
-	st->alloc_bytes += trace_counter_last(C_ALLOC_BYTES);
+	/* pooled per-worker scratch/arena blocks depend on how the pool divides a job, not on the
+	 * step: the ratchet counts only the allocations the step itself causes */
+	st->allocs += trace_counter_last(C_ALLOCS) - trace_counter_last(C_SCRATCH_ALLOCS);
+	st->alloc_bytes += trace_counter_last(C_ALLOC_BYTES) - trace_counter_last(C_SCRATCH_ALLOC_BYTES);
 }
 
 /* ---- one line of the script ---- */
