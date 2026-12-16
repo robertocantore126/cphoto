@@ -164,6 +164,21 @@ static bool idx_has_tile(const uint64_t *tiles, const uint64_t *global, int tw, 
 	return ((tiles[((size_t)ty * tw + tx) * words + (li >> 6)] | global[li >> 6]) & bit) != 0;
 }
 
+/* Every tile the layer's stored pixels reach gets bit li. */
+static void idx_mark_layer(CompCache *c, const Layer *l, int words, int li) {
+	layer_ensure_loaded(l);
+	const Surface *s = &l->pixels;
+	if (!s->slots || s->count == 0) return;
+	for (int k = 0; k < s->cap; k++) {
+		if (!s->slots[k].t) continue;
+		int x0 = imax(0, s->slots[k].x * TILE_SIZE + l->ox), y0 = imax(0, s->slots[k].y * TILE_SIZE + l->oy);
+		int x1 = imin(c->w, s->slots[k].x * TILE_SIZE + l->ox + TILE_SIZE), y1 = imin(c->h, s->slots[k].y * TILE_SIZE + l->oy + TILE_SIZE);
+		if (x0 >= x1 || y0 >= y1) continue;
+		for (int ty = tile_of(y0); ty <= tile_of(y1 - 1); ty++)
+			for (int tx = tile_of(x0); tx <= tile_of(x1 - 1); tx++) idx_set_tile(c->idx_tiles, c->tw, words, tx, ty, li);
+	}
+}
+
 static bool idx_update_range(CompCache *c, const Document *d, int lo, int hi) {
 	int words = c->idx_words;
 	size_t ntiles = (size_t)c->tw * c->th;
@@ -178,32 +193,24 @@ static bool idx_update_range(CompCache *c, const Document *d, int lo, int hi) {
 		uint64_t *dst = c->idx_tiles + t * words;
 		for (int li = lo; li <= hi; li++) dst[li >> 6] &= ~(1ULL << (li & 63));
 	}
-	for (int li = lo; li <= hi; li++) {
-		const Layer *l = d->layers[li];
-		if (!l->visible) continue;
-		layer_ensure_loaded(l);
-		if (!l->pixels.slots || l->pixels.count == 0) continue;
-		const Surface *s = &l->pixels;
-		for (int i = 0; i < s->cap; i++) {
-			if (!s->slots[i].t) continue;
-			int x0 = imax(0, s->slots[i].x * TILE_SIZE + l->ox);
-			int y0 = imax(0, s->slots[i].y * TILE_SIZE + l->oy);
-			int x1 = imin(c->w, s->slots[i].x * TILE_SIZE + l->ox + TILE_SIZE);
-			int y1 = imin(c->h, s->slots[i].y * TILE_SIZE + l->oy + TILE_SIZE);
-			if (x0 >= x1 || y0 >= y1) continue;
-			for (int ty = tile_of(y0); ty <= tile_of(y1 - 1); ty++)
-				for (int tx = tile_of(x0); tx <= tile_of(x1 - 1); tx++)
-					idx_set_tile(c->idx_tiles, c->tw, words, tx, ty, li);
-		}
-	}
+	for (int li = lo; li <= hi; li++) if (d->layers[li]->visible) idx_mark_layer(c, d->layers[li], words, li);
 	return true;
+}
+
+/* A group's children from the child index, else a scan (all layers per nested group: 225 ms at 4000 groups) */
+typedef struct { const int *list; int k, k1, i; uint64_t gid; } IdxKids;
+static void idx_kids_begin(const Document *d, uint64_t gid, IdxKids *it) { it->gid = gid; it->i = 0; if (!compose_kids_get(d, gid, &it->list, &it->k, &it->k1)) it->list = NULL; }
+static int idx_kids_next(const Document *d, IdxKids *it) {
+	if (it->list) return it->k < it->k1 ? it->list[it->k++] : -1;
+	while (it->i < d->nlayers) { int i = it->i++; if (d->layers[i]->parent_id == it->gid) return i; } return -1;
 }
 
 static bool idx_group_is_local(const Document *d, uint64_t gid, int depth) {
 	if (depth > 8) return false;
-	for (int i = 0; i < d->nlayers; i++) {
+	IdxKids it; idx_kids_begin(d, gid, &it);
+	for (int i; (i = idx_kids_next(d, &it)) >= 0; ) {
 		const Layer *ch = d->layers[i];
-		if (ch->parent_id != gid || !ch->visible) continue;
+		if (!ch->visible) continue;
 		if (layer_has_fx_idx(ch)) return false;
 		if (ch->kind == LAYER_GROUP) {
 			if (!idx_group_is_local(d, ch->id, depth + 1)) return false;
@@ -216,22 +223,12 @@ static bool idx_group_is_local(const Document *d, uint64_t gid, int depth) {
 
 static void idx_mark_group_tiles(CompCache *c, const Document *d, int group_li, uint64_t gid, int words, int depth) {
 	if (depth > 8) return;
-	for (int i = 0; i < d->nlayers; i++) {
+	IdxKids it; idx_kids_begin(d, gid, &it);
+	for (int i; (i = idx_kids_next(d, &it)) >= 0; ) {
 		const Layer *ch = d->layers[i];
-		if (ch->parent_id != gid || !ch->visible) continue;
-		if (ch->kind == LAYER_GROUP) { idx_mark_group_tiles(c, d, group_li, ch->id, words, depth + 1); continue; }
-		layer_ensure_loaded(ch);
-		const Surface *s = &ch->pixels;
-		if (!s->slots || s->count == 0) continue;
-		for (int k = 0; k < s->cap; k++) {
-			if (!s->slots[k].t) continue;
-			int x0 = imax(0, s->slots[k].x * TILE_SIZE + ch->ox), y0 = imax(0, s->slots[k].y * TILE_SIZE + ch->oy);
-			int x1 = imin(c->w, s->slots[k].x * TILE_SIZE + ch->ox + TILE_SIZE), y1 = imin(c->h, s->slots[k].y * TILE_SIZE + ch->oy + TILE_SIZE);
-			if (x0 >= x1 || y0 >= y1) continue;
-			for (int ty = tile_of(y0); ty <= tile_of(y1 - 1); ty++)
-				for (int tx = tile_of(x0); tx <= tile_of(x1 - 1); tx++)
-					idx_set_tile(c->idx_tiles, c->tw, words, tx, ty, group_li);
-		}
+		if (!ch->visible) continue;
+		if (ch->kind == LAYER_GROUP) idx_mark_group_tiles(c, d, group_li, ch->id, words, depth + 1);
+		else idx_mark_layer(c, ch, words, group_li);
 	}
 }
 
@@ -246,6 +243,7 @@ void cache_ensure_index(CompCache *c, const Document *d) {
 		}
 	}
 	c->idx_edit_dirty = false;
+	compose_kids_ensure(d);
 	size_t ntiles = (size_t)c->tw * c->th;
 	if (!c->idx_tiles || c->idx_words != words || c->idx_tw != c->tw || c->idx_th != c->th) {
 		xfree(c->idx_tiles);
