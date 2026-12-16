@@ -6,9 +6,7 @@ measured, not from the audit's ranking.
 
 Sources:
 
-- `docs/MEASURE-PERF-2026-12-14.md`: the 4K × 4,097-layer and the 1500×3000 × 7,900-layer runs.
-- `docs/REVIEW-PERF-CONCERNS-2026-12-14.md`: what `gpu.sync` really is.
-- `docs/AUDIT-PERF-2026-12-14.md`: the item list.
+- Measurements from 2026-12-14: the 4K × 4,097-layer and the 1500×3000 × 7,900-layer runs.
 - The `perf/runtime-speed` review (2026-12-15).
 
 The branch already did the micro work: SIMD kernels, `par_for` scratch, the CSR child index,

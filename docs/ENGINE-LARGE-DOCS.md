@@ -13,7 +13,7 @@ documento compone sulla CPU.
 `memory.rs` (scratch disk), `psd/src` (`lazy.rs`, `layer.rs`, `compression.rs`), `gpu/src`
 (`compose.wgsl`, `paging.rs`). Si porta, non si inventa.
 
-**Divisione con DeepSeek** (`docs/handoff/DEEPSEEK-NEXT-2026-11-14.md`): qui si toccano raster,
+**Divisione con DeepSeek:** qui si toccano raster,
 compose, doc, io (non il record delle regolazioni), plat, trace, bench; DeepSeek lavora su
 regolazioni, Proprietà, filtri e UI nel checkout `cphoto`. Formato `.pcc`: DeepSeek userà la 05 per
 i suoi parametri; i cambi di formato dell'engine partono dalla 06, applicata al merge.

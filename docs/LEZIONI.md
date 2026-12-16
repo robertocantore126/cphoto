@@ -5,7 +5,7 @@ Pixelroom, r-node, cpaint, VectorCraft), compresse in regole. Ogni regola dice *
 la applica in cphoto; dove il controllo non c'è è scritto **manca**, ed è debito.
 
 Fonti: le lezioni nella memoria di Claude (citate per nome) e gli episodi riletti nei transcript
-(citati per sessione). Revisione della meta-analisi precedente: `REVISIONE-META-ANALISI.md`.
+(citati per sessione).
 Le regole operative sono in `RULES.md`; questo file dice perché esistono e cosa le fa rispettare.
 
 **Principio.** Una nota non impedisce un errore: lo impedisce un controllo che fallisce da solo.
