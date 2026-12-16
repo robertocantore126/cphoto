@@ -262,7 +262,7 @@ static void downsample_tile_rgba8(const uint8_t *src, uint8_t *dst, int level) {
 	}
 }
 
-typedef struct { Tile *t; uint32_t page_idx; uint8_t level, sub; } MipTask;
+typedef struct { Tile *t; uint32_t page_idx; uint8_t level, sub, ok; } MipTask;
 typedef struct { MipTask *tasks; uint8_t *buf; int nb; } MipDownCtx;
 
 static void mip_down_worker(void *ctx, int i) {
@@ -270,8 +270,20 @@ static void mip_down_worker(void *ctx, int i) {
 	MipTask *tk = &j->tasks[i];
 	bool pinned = false;
 	const uint8_t *px = tile_peek_ro(tk->t, &pinned);
-	downsample_tile_rgba8(px, j->buf + (size_t)i * j->nb, tk->level);
+	tk->ok = tk->t->failed ? 0 : 1; /* a failed spill read gives a placeholder, not pixels */
+	if (tk->ok) downsample_tile_rgba8(px, j->buf + (size_t)i * j->nb, tk->level);
 	if (pinned) tile_unpin(tk->t);
+}
+
+/* Do not keep a reserved entry whose tile could not be read: seq 0 makes the next sync retry it. */
+static void mip_entry_inval(GpuMipCache *mc, Tile *t, uint8_t lvl) {
+	uint32_t h = mip_hash(t, lvl);
+	for (uint32_t p = 0; p < MIP_HASH_CAP; p++) {
+		MipEntry *e = &mc->ht[h];
+		if (e->used == 0) return;
+		if (e->used == 1 && e->t == t && e->level == lvl) { e->seq = 0; return; }
+		h = (h + 1u) & (MIP_HASH_CAP - 1u);
+	}
 }
 
 /* R5: collect missing (tile, level) mips for the dirty tiles, build them in parallel and upload
@@ -361,6 +373,7 @@ collect_done:
 	plat_gpu_res_upload_begin(res);
 	for (int i = 0; i < nt; i++) {
 		MipTask *tk = &tasks[i];
+		if (!tk->ok) { mip_entry_inval(mc, tk->t, tk->level); continue; }
 		MipPage *pg = &mc->pages[tk->page_idx];
 		plat_gpu_res_upload_subtile(res, pg->buf, pg->slot, (uint32_t)tk->sub * (uint32_t)nb, (uint32_t)nb, buf + (size_t)i * nb);
 	}
