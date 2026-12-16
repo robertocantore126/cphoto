@@ -305,6 +305,8 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	bool clipped, float *base_alpha, bool *base_loaded, int depth) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
+	if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF") &&
+		compose_group_xf_cpu(d, l, r, out, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded)) return;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	bool pass = (l->blend == BLEND_PASS_THROUGH) && !has_fx;
 	bool base_needed = !l->clipped && depth < 9 && next_sibling_clipped(d, li, l->parent_id);
@@ -643,7 +645,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
 		if (l->kind == LAYER_RASTER && !layer_has_fx(l) && ((l->clipped && base_zero) || !layer_touches(l, lr))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
-		if (l->kind == LAYER_GROUP && !layer_has_fx(l) && ((l->clipped && base_zero) || !compose_group_touches(d, li, r, t_shift))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
+		if (l->kind == LAYER_GROUP && !layer_has_fx(l) && !(l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) && ((l->clipped && base_zero) || !compose_group_touches(d, li, r, t_shift))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
 		if (l->kind == LAYER_ADJUSTMENT && l->clipped && base_zero) continue;
 		if (l->clipped && base_zero) {
 			memset(base_alpha, 0, n * sizeof(float));

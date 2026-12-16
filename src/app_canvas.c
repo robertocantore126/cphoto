@@ -473,9 +473,12 @@ void app_render_canvas(App *a) {
 			: compose_view_gpu(plat_present_gpu(), d, cr, app_to_scr_x(a, 0.0), app_to_scr_y(a, 0.0),
 				a->zoom, a->ui.t.canvas | 0xFF000000u, 8);
 		a->gpu_canvas_active = gpu_ok;
-		/* a tile composed on the CPU shows the open transform's layers where they were */
-		if (gpu_ok && use_res && compose_gpu_tf_failed() && tf_preview_to_cpu(a))
-			gpu_ok = a->gpu_canvas_active = try_gpu_resident_view(a, d, cr, w, h);
+		/* a tile composed on the CPU shows the open transform's layers where they were; a
+		 * refused multi-layer live transform has no GPU path, so draw the CPU canvas */
+		if (gpu_ok && use_res && compose_gpu_tf_failed()) {
+			if (tf_preview_to_cpu(a)) gpu_ok = a->gpu_canvas_active = try_gpu_resident_view(a, d, cr, w, h);
+			else gpu_ok = false;
+		}
 		if (gpu_ok) {
 			a->gpu_canvas_active = true;
 			a->gpu_canvas_rect = cr;

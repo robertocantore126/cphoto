@@ -22,7 +22,7 @@ static struct {
 	uint32_t hid_cap;
 	int nhid;
 	uint64_t ver, hid_ver;
-	bool failed, xf_owned;
+	bool failed, xf_owned, xf_multi;
 	uint64_t xf_id, xf_rev;
 } g_tf = { .ver = 1, .hid_ver = 1 };
 /* Writers are all on the UI thread, which reads without it; compose_gpu_tf_layer_ver takes it shared
@@ -36,7 +36,7 @@ static void tf_drop(void) {
 	pc_free(g_tf.l); pc_free(g_tf.ht); pc_free(g_tf.hid_ht);
 	g_tf.l = NULL; g_tf.ht = NULL; g_tf.hid_ht = NULL;
 	g_tf.n = 0; g_tf.cap = 0; g_tf.nhid = 0; g_tf.hid_cap = 0; g_tf.cg = NULL;
-	g_tf.xf_owned = false; g_tf.xf_id = 0; g_tf.xf_rev = 0;
+	g_tf.xf_owned = false; g_tf.xf_id = 0; g_tf.xf_rev = 0; g_tf.xf_multi = false;
 	g_tf.ver++; g_tf.hid_ver++;
 	plat_rw_exclusive_done(&g_tf_lock);
 }
@@ -72,10 +72,19 @@ void compose_gpu_xf_sync(CompGpu *cg, const Document *d) {
 	if (!cg || !d || !cphoto_env_opt_in("CPHOTO_LIVE_XF")) return;
 	if (g_tf.n > 0 && !g_tf.xf_owned) return;
 	const Layer *xl = NULL;
+	int nact = 0;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		if (l->visible && l->xf.active) { xl = l; break; }
+		if (l->visible && l->xf.active) { if (!xl) xl = l; nact++; }
 	}
+	/* One shader matrix serves every warp entry: with two or more live transforms, refuse the
+	 * GPU preview and let the CPU path draw them (app_canvas drops the GPU canvas on failed). */
+	if (nact > 1) {
+		if (g_tf.xf_owned) compose_gpu_tf_end();
+		g_tf.xf_multi = true;
+		return;
+	}
+	g_tf.xf_multi = false;
 	if (!xl) { if (g_tf.xf_owned) compose_gpu_tf_end(); return; }
 	if (g_tf.xf_owned && g_tf.cg == cg && g_tf.xf_id == xl->id && g_tf.xf_rev == xl->xf.rev) return;
 	Rect sr = xl->xf.src_bb;
@@ -221,7 +230,7 @@ uint64_t compose_gpu_tf_layer_ver(uint64_t layer_id, uint64_t otherwise) {
 	plat_rw_shared_done(&g_tf_lock);
 	return v;
 }
-bool compose_gpu_tf_failed(void) { return g_tf.failed; }
+bool compose_gpu_tf_failed(void) { return g_tf.failed || g_tf.xf_multi; }
 
 void compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs) {
 	if (!g_tf.n || g_tf.failed) return;

@@ -87,6 +87,8 @@ bool compose_kids_ref(const Document *d, uint64_t parent_id, const DocKidTree **
 void compose_kids_unref(const DocKidTree *k);
 bool compose_group_touches(const Document *d, int group_li, Rect r, int shift);
 void compose_sample_xf_rgba(const Layer *l, Rect r, int shift, float *out);
+bool compose_group_xf_cpu(const Document *d, const Layer *l, Rect r, float *out,
+	const float *ks, const float *kd, bool masked, float *cov, bool clipped, float *base_alpha, bool *base_loaded);
 void compose_make_doc_preview(const Document *d, int shift, int pw, int ph, uint8_t *out_rgba);
 /* Skipping layers hidden under an opaque Normal layer at 100% (on by default). Off only for the
  * differential gate that compares both paths. */
