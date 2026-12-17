@@ -619,7 +619,7 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 
 bool compose_gpu_upload_render_tile(CompGpu *cg, const GpuCpuJob *job, int step, uint64_t part_fp, const uint8_t *rgba) { /* rgba NULL: can it land? */
 	if (!cg || !cg->res || !job) return false;
-	if (job->is_full) { if (rgba) plat_gpu_res_upload_out_tile(cg->res, job->tile_idx, rgba); return true; }
+	if (job->is_full) { if (rgba) { plat_gpu_res_upload_out_tile(cg->res, job->tile_idx, rgba); compose_look_gpu_forget(cg->look_pre_step, cg->look_pre_nt, &job->tile_idx, 1); } return true; }
 	uint32_t buf = 0, slot = 0;
 	bool cp_ok = !cphoto_env_opt_in("CPHOTO_GPU_NO_PREFIX_CACHE") && ensure_cp_slot(cg, CG_CP_PART, (int)job->tile_idx, &buf, &slot);
 	if (!cp_ok || !rgba) return cp_ok; /* never a temp slot: it was not freed, and nothing seeds from it */
@@ -778,7 +778,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	for (int m = 0; ok && m < nm; m++) { if (m > 0) cg->gen++; ok = run_milestone_pass(cg, d, dirty_tiles, ndirty, tw, step, &ms[m], m == nm - 1); }
 	for (int i = 0; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
 	cg->ntemps = 0;
-	if (look_li < 0) cg->last_look_li = -1; else if (ok && !compose_gpu_tf_failed()) { int npre = 0; for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k] && (int)dirty_tiles[k] < nt) cg->tlist_tmp[npre++] = dirty_tiles[k]; if (npre > 0 && !compose_look_gpu_pass(&cg->look, cg->res, cg->luts, cg->gen, d, look_li, cg->tlist_tmp, npre, &cg->look_pre_step, &cg->look_pre_nt, &cg->last_look_li, tw, th, step)) for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k]) cg->late_cpu[k] = 1; }
+	compose_look_gpu_forget(cg->look_pre_step, cg->look_pre_nt, dirty_tiles, ndirty); if (look_li < 0) cg->last_look_li = -1; else if (ok && !compose_gpu_tf_failed()) { int npre = 0; for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k] && (int)dirty_tiles[k] < nt) cg->tlist_tmp[npre++] = dirty_tiles[k]; if (npre > 0 && !compose_look_gpu_pass(&cg->look, cg->res, cg->luts, cg->gen, d, look_li, cg->tlist_tmp, npre, &cg->look_pre_step, &cg->look_pre_nt, &cg->last_look_li, tw, th, step, c ? c->gpu_dirty : NULL)) for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k]) cg->late_cpu[k] = 1; }
 	for (int k = 0; k < ndirty; k++) if (cg->late_cpu[k] == 1 && (int)dirty_tiles[k] < nt) {
 		uint32_t tidx = dirty_tiles[k]; PC_COUNT(C_GPU_TILE_LATE, 1);
 		cg->cpu_jobs[nlate++] = (GpuCpuJob){ (int)(tidx % (uint32_t)tw), (int)(tidx / (uint32_t)tw), 0, d->nlayers, step, tidx, true };

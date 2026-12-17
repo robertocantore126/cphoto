@@ -76,7 +76,8 @@ struct PlatGpuRes;
 struct GpuLutSlot;
 bool compose_look_gpu_pass(struct PlatGpuLook **lk, struct PlatGpuRes *res, struct GpuLutSlot *luts, uint64_t gen,
                            const Document *d, int look_li, const uint32_t *pre_tids, int npre,
-                           uint8_t **pre_step, int *pre_nt, int *last_li, int tw, int th, int step);
+                           uint8_t **pre_step, int *pre_nt, int *last_li, int tw, int th, int step, const uint8_t *dirty);
+void compose_look_gpu_forget(uint8_t *pre_step, int pre_nt, const uint32_t *tids, int n);
 /* The document area the composite of r over the layers below end_li reads, and the reverse: r plus
  * every tile whose composite reads something in r. Both return r when no look reads around itself. */
 Rect compose_look_reach(const Document *d, int end_li, Rect r);

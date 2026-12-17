@@ -113,9 +113,17 @@ static void fill_gpu_look_params(const Layer *l, int doc_w, int doc_h, int step,
 	o->halo_r = ((fl & 16u) && o->sh_step <= 3u) ? o->sh_step : ((fl & 1u) ? 1u : 0u);
 }
 
+/* pre_step[t] says pre_buf holds tile t's current pre-look pixels at that step. Any other write of the
+ * tile's output (a recompose, a CPU or render-thread tile) makes them stale, so it clears the mark
+ * first: halo dispatches rewrite a neighbour from pre_buf, and a stale one shows an old composite. */
+void compose_look_gpu_forget(uint8_t *pre_step, int pre_nt, const uint32_t *tids, int n) {
+	if (!pre_step || !tids) return;
+	for (int i = 0; i < n; i++) if ((int)tids[i] < pre_nt) pre_step[tids[i]] = 0;
+}
+
 bool compose_look_gpu_pass(PlatGpuLook **lk, PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
                            const Document *d, int look_li, const uint32_t *pre_tids, int npre,
-                           uint8_t **pre_step, int *pre_nt, int *last_li, int tw, int th, int step) {
+                           uint8_t **pre_step, int *pre_nt, int *last_li, int tw, int th, int step, const uint8_t *dirty) {
 	if (!lk || !res || !d || look_li < 0 || look_li >= d->nlayers || npre <= 0) return true;
 	int nt = tw * th;
 	if (*pre_nt != nt || !*pre_step) { pc_free(*pre_step); *pre_step = (uint8_t *)pc_calloc((size_t)nt, 1, MEM_CACHE); *pre_nt = nt; *last_li = look_li; }
@@ -143,7 +151,9 @@ bool compose_look_gpu_pass(PlatGpuLook **lk, PlatGpuRes *res, GpuLutSlot *luts, 
 				int nx = tx + DX[k], ny = ty + DY[k];
 				if (nx < 0 || ny < 0 || nx >= tw || ny >= th) continue;
 				uint32_t ni = (uint32_t)(ny * tw + nx);
-				if (!seen[ni] && (*pre_step)[ni] == (uint8_t)step) { seen[ni] = 1; ltids[nlook++] = ni; }
+				/* a neighbour still waiting in gpu_dirty is recomposed later and reads this tile's new
+				 * pre-look pixels then; its own stored ones are out of date */
+				if (!seen[ni] && (*pre_step)[ni] == (uint8_t)step && !(dirty && dirty[ni])) { seen[ni] = 1; ltids[nlook++] = ni; }
 			}
 		}
 	}
