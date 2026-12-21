@@ -38,9 +38,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part E: other speed work
 
-- **E5. Removing cached composites scans the whole cache — Read.** `tree_cache_pick_victim`
-  (`compose_tree.c:138`) walks the full list for every tile it removes, under the lock. Choose from the
-  oldest 64 entries, and keep the protection for chunk tiles.
 - **E6. Loading an image as a Smart Object uses 16 bytes per pixel extra — Read.** In `smart_load_image`
   (`engine_smart.c`), convert in bands of 256 rows.
 - **E7. Background work can hold up the UI — Suspected.** `job.c:206` enters Windows background mode for

@@ -139,7 +139,8 @@ static TreeTile *tree_cache_pick_victim(TreeCache *tc, const TreeTile *exclude) 
 	TreeTile *best = NULL; size_t best_b = 1; uint64_t best_c = UINT64_MAX;
 	bool protect_chunks = !cphoto_env_opt_in("CPHOTO_TREE_NO_CHUNK_FLOOR");
 	for (int pass = 0; pass < (protect_chunks ? 2 : 1); pass++) {
-		for (TreeTile *t = tc->lru_tail; t; t = t->lru_prev) {
+		int seen = 0;
+		for (TreeTile *t = tc->lru_tail; t && seen < 64; t = t->lru_prev, seen++) {
 			if (t == exclude) continue;
 			if (protect_chunks && pass == 0 && t->kind == TREE_TILE_CHUNK) continue;
 			size_t tb = tile_bytes(t); uint64_t c = (uint64_t)t->cost_us;
