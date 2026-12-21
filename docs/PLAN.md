@@ -26,13 +26,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part B: the best speed fix
 
-### B2. On-demand layers load one at a time — Confirmed
-
-- Loading those 24 layers later takes 740–811 ms, against about 280 ms for a normal open.
-- **Fix:** using the shared handle from A3, add a function that loads many layers in one batch with the
-  existing parallel tile reader. Use it for save, for detach and for showing a group. After the first
-  frame, load the remaining layers in the background at low priority.
-
 ---
 
 ## Part C: smaller bugs

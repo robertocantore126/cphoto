@@ -148,6 +148,7 @@ static void history_clear(Session *s) {
 
 void session_close_document(Session *s) {
 	cache_async_stop(&s->cache);
+	doc_lazy_prefetch_wait();
 	tool_cancel(s);
 	engine_transform_chain_drop(s);
 	history_clear(s);
@@ -235,8 +236,24 @@ static void doc_detach_lazy_in_place(Document *d) {
 	}
 }
 
+static void collect_lazy_doc(const Document *d, Layer ***arr, int *n, int *cap) {
+	for (int i = 0; d && i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (!l || !l->lazy || l->lazy_state != 0) continue;
+		if (*n == *cap) { *cap = *cap ? *cap * 2 : 32; *arr = xrealloc(*arr, sizeof(Layer *) * (size_t)*cap); }
+		(*arr)[(*n)++] = (Layer *)l;
+	}
+}
+
 static void session_detach_lazy(Session *s) {
 	if (!s) return;
+	doc_lazy_prefetch_wait();
+	Layer **todo = NULL; int ntodo = 0, cap = 0;
+	collect_lazy_doc(s->doc, &todo, &ntodo, &cap);
+	for (int i = 0; i < s->nhist; i++) collect_lazy_doc(&s->hist[i].doc, &todo, &ntodo, &cap);
+	for (int i = 0; i < s->nsnaps; i++) collect_lazy_doc(s->snaps[i].doc, &todo, &ntodo, &cap);
+	if (ntodo > 1) doc_load_layers_batch(todo, ntodo, false, false);
+	xfree(todo);
 	doc_detach_lazy_in_place(s->doc);
 	for (int i = 0; i < s->nhist; i++) doc_detach_lazy_in_place(&s->hist[i].doc);
 	for (int i = 0; i < s->nsnaps; i++) doc_detach_lazy_in_place(s->snaps[i].doc);
@@ -1570,6 +1587,17 @@ void layer_set_visible(Session *s, int i, bool v) {
 	l->visible = v;
 	session_invalidate_layer(s, l);
 	if (v && is_group) {
+		Layer **todo = NULL; int ntodo = 0, cap = 0;
+		for (int k = 0; k < s->doc->nlayers; k++) {
+			const Layer *ck = s->doc->layers[k];
+			if (k != i && doc_is_descendant(s->doc, k, gid) && ck->lazy && ck->lazy_state == 0 &&
+				ck->visible && ck->opacity > 0.0f && doc_layer_ancestors_visible(s->doc, k)) {
+				if (ntodo == cap) { cap = cap ? cap * 2 : 16; todo = xrealloc(todo, sizeof(Layer *) * (size_t)cap); }
+				todo[ntodo++] = (Layer *)ck;
+			}
+		}
+		if (ntodo > 1) doc_load_layers_batch(todo, ntodo, false, false);
+		xfree(todo);
 		for (int k = 0; k < s->doc->nlayers; k++) {
 			const Layer *ck = s->doc->layers[k];
 			if (k != i && doc_is_descendant(s->doc, k, gid) && (ck->fx_dirty || ck->smart_dirty) &&

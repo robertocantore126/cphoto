@@ -51,6 +51,7 @@ typedef struct {
 	TileDecodeChunk chunks[2];
 	int cur;
 	bool lazy;
+	int prio;
 	int64_t raw, uniform, packed;
 } TileReadBatch;
 
@@ -60,9 +61,11 @@ typedef struct PccLazyFile PccLazyFile;
 void pcc_lazy_file_release(PccLazyFile *pf);
 bool pcc_skip_tiles(FILE *f, Surface *s, int count, PccLazyTile **out, int *out_n);
 void pcc_lazy_attach(Layer *l, const wchar_t *path, PccLazyFile **shared, PccLazyTile *px, int npx, PccLazyTile *mask, int nmask);
+bool pcc_load_layers_batch(Layer *const *layers, int count, bool retry_failed, bool low_prio);
 bool pcc_prepare_save_layers(const Document *d, char *err, size_t errcap);
 
 void pcc_batch_init(TileReadBatch *b);
+bool pcc_submit_chunk(TileReadBatch *b);
 bool pcc_batch_read_tiles(FILE *f, Surface *s, int count, TileReadBatch *b, TileInterner *in);
 bool pcc_batch_read_preview(FILE *f, Surface *s, TileReadBatch *b, TileInterner *in);
 bool pcc_batch_flush(TileReadBatch *b);

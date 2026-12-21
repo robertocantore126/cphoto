@@ -214,8 +214,17 @@ static void app_check_lazy_error(App *a) {
 	}
 }
 
+static void app_kick_lazy_prefetch(App *a) {
+	static uint64_t last_doc_id;
+	if (!a->s.doc || a->s.dragging || a->s.cache.slice_pending || !a->chrome_valid) return;
+	if (a->s.doc->id == last_doc_id) return;
+	last_doc_id = a->s.doc->id;
+	doc_lazy_prefetch_kick(a->s.doc);
+}
+
 static void app_draw_chrome(App *a, Rect tab, Rect tools, Rect strip, Rect dock, Rect opt, Rect status, bool menu_owns_press) {
 	app_check_lazy_error(a);
+	app_kick_lazy_prefetch(a);
 	Ui *u = &a->ui;
 	PC_ZONE_BEGIN_ID(panels, "ui.panels", CAT_UI);
 	if (!rect_is_empty(tab)) { PC_ZONE_BEGIN("ui.tab", CAT_UI); gui_doc_tab(a, tab); PC_ZONE_END(); }

@@ -10,7 +10,7 @@
 #include <stdio.h>
 #include <wchar.h>
 
-void io_init(void) { plat_image_init(); }
+void io_init(void) { plat_image_init(); doc_set_lazy_batch_fn(pcc_load_layers_batch); }
 
 static const wchar_t *ext_of(const wchar_t *p) {
 	const wchar_t *dot = wcsrchr(p, L'.');

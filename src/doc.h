@@ -379,7 +379,11 @@ LayerLazy *layer_lazy_retain(LayerLazy *lz);
 void layer_lazy_release(LayerLazy *lz);
 void layer_ensure_loaded_slow(Layer *l);
 bool layer_retry_load(Layer *l);
+void layer_lazy_note_failure(Layer *l);
 bool layer_lazy_take_failure(char *name, size_t cap);
+typedef bool (*DocLazyBatchFn)(Layer *const *layers, int count, bool retry_failed, bool low_prio);
+void doc_set_lazy_batch_fn(DocLazyBatchFn fn);
+bool doc_load_layers_batch(Layer *const *layers, int count, bool retry_failed, bool low_prio);
 static inline void layer_ensure_loaded(const Layer *l) {
 	if (l && l->lazy && l->lazy_state != 2 && l->lazy_state != 3) layer_ensure_loaded_slow((Layer *)l);
 }
@@ -510,6 +514,9 @@ bool doc_pattern_add(Document *d, const char *id, const char *name, int w, int h
 const DocPattern *doc_pattern_find(const Document *d, const char *id);
 void doc_set_icc(Document *d, const uint8_t *data, size_t len, const char *name);
 void doc_detach_lazy(Document *d);
+bool doc_has_unloaded_lazy(const Document *d);
+void doc_lazy_prefetch_kick(const Document *d);
+void doc_lazy_prefetch_wait(void);
 void doc_free(Document *d);
 
 void layer_init(Layer *l, const Document *d, const char *name);

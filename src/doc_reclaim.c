@@ -423,6 +423,10 @@ bool layer_lazy_take_failure(char *name, size_t cap) {
 	return true;
 }
 
+void layer_lazy_note_failure(Layer *l) {
+	if (l && l->lazy && plat_cas(&l->lazy->reported, 1, 0) == 0) lazy_note_failure(l->name);
+}
+
 void layer_ensure_loaded_slow(Layer *l) {
 	if (!l || !l->lazy) return;
 	LayerLazy *lz = l->lazy;
@@ -431,7 +435,7 @@ void layer_ensure_loaded_slow(Layer *l) {
 		bool ok = lz->decode ? lz->decode(l, lz->ctx) : true;
 		plat_barrier();
 		plat_xchg(&l->lazy_state, ok ? 2 : 3);
-		if (!ok && plat_cas(&lz->reported, 1, 0) == 0) lazy_note_failure(l->name);
+		if (!ok) layer_lazy_note_failure(l);
 		return;
 	}
 	if (st == 3) return;
@@ -450,8 +454,81 @@ bool layer_retry_load(Layer *l) {
 	return l->lazy_state == 2;
 }
 
+static DocLazyBatchFn g_lazy_batch_fn;
+void doc_set_lazy_batch_fn(DocLazyBatchFn fn) { g_lazy_batch_fn = fn; }
+
+bool doc_load_layers_batch(Layer *const *layers, int count, bool retry_failed, bool low_prio) {
+	if (!layers || count <= 0) return true;
+	if (g_lazy_batch_fn) return g_lazy_batch_fn(layers, count, retry_failed, low_prio);
+	bool ok = true;
+	for (int i = 0; i < count; i++) {
+		Layer *l = layers[i];
+		if (!l || !l->lazy) continue;
+		if (retry_failed) ok = layer_retry_load(l) && ok;
+		else { layer_ensure_loaded(l); if (l->lazy_state != 2) ok = false; }
+	}
+	return ok;
+}
+
+typedef struct { Layer **layers; int count; } LazyPrefetchJob;
+static volatile long g_lazy_bg_busy;
+
+static void lazy_prefetch_worker(void *vctx) {
+	LazyPrefetchJob *j = (LazyPrefetchJob *)vctx;
+	plat_thread_set_background(true);
+	doc_load_layers_batch(j->layers, j->count, false, true);
+	plat_thread_set_background(false);
+	for (int i = 0; i < j->count; i++) layer_release(j->layers[i]);
+	xfree(j->layers);
+	xfree(j);
+	plat_xchg(&g_lazy_bg_busy, 0);
+}
+
+bool doc_has_unloaded_lazy(const Document *d) {
+	for (int i = 0; d && i < d->nlayers; i++)
+		if (d->layers[i] && d->layers[i]->lazy && d->layers[i]->lazy_state == 0) return true;
+	return false;
+}
+
+void doc_lazy_prefetch_kick(const Document *d) {
+	if (!d || !doc_has_unloaded_lazy(d) || plat_cas(&g_lazy_bg_busy, 1, 0) != 0) return;
+	int n = 0;
+	for (int i = 0; i < d->nlayers; i++)
+		if (d->layers[i] && d->layers[i]->lazy && d->layers[i]->lazy_state == 0) n++;
+	if (n == 0) { plat_xchg(&g_lazy_bg_busy, 0); return; }
+	LazyPrefetchJob *j = xmalloc(sizeof *j);
+	j->layers = xmalloc(sizeof(Layer *) * (size_t)n);
+	j->count = 0;
+	for (int i = 0; i < d->nlayers; i++) {
+		if (d->layers[i] && d->layers[i]->lazy && d->layers[i]->lazy_state == 0)
+			j->layers[j->count++] = layer_retain((Layer *)d->layers[i]);
+	}
+	if (!plat_thread_start(lazy_prefetch_worker, j, "lazy-prefetch")) {
+		for (int i = 0; i < j->count; i++) layer_release(j->layers[i]);
+		xfree(j->layers);
+		xfree(j);
+		plat_xchg(&g_lazy_bg_busy, 0);
+	}
+}
+
+void doc_lazy_prefetch_wait(void) {
+	while (plat_cas(&g_lazy_bg_busy, 0, 0) != 0) plat_sleep(1);
+}
+
 void doc_detach_lazy(Document *d) {
 	if (!d) return;
+	doc_lazy_prefetch_wait();
+	int ntodo = 0;
+	for (int i = 0; i < d->nlayers; i++)
+		if (d->layers[i] && d->layers[i]->lazy && d->layers[i]->lazy_state == 0) ntodo++;
+	if (ntodo > 1) {
+		Layer **todo = xmalloc(sizeof(Layer *) * (size_t)ntodo);
+		int k = 0;
+		for (int i = 0; i < d->nlayers; i++)
+			if (d->layers[i] && d->layers[i]->lazy && d->layers[i]->lazy_state == 0) todo[k++] = (Layer *)d->layers[i];
+		doc_load_layers_batch(todo, k, false, false);
+		xfree(todo);
+	}
 	for (int i = 0; i < d->nlayers; i++) {
 		if (!d->layers[i] || !d->layers[i]->lazy) continue;
 		Layer *l = doc_layer_mut(d, i);
