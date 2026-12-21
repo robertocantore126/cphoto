@@ -29,29 +29,52 @@ more than this PC's memory (15.8 GB).
 
 ---
 
+## The rule: milliseconds, always
+
+**Rob never waits for pixels he cannot see.** A command returns at once, the part on screen is computed first, and
+the rest is computed in the background or only when something needs it. No progress windows for editing commands.
+
+| At 30,000² and 10,000 layers | Aim |
+|---|---|
+| Any editing command returns | **under 16 ms** |
+| Its result on screen: adjustments, Invert, rotate, flip, fill, merge, simple filters | **under 16 ms** |
+| Its result on screen: blurs and other heavy filters | **under 50 ms** |
+| Pan, zoom, brush move | **under 8 ms**, worst 16 ms |
+| Undo, redo, hide, reorder | **under 16 ms**, redraw included |
+| Save: until Rob can continue | **under 16 ms**, writing goes on in the background |
+| Open: first picture | **under 100 ms** |
+| First view with 10,000 layers: first picture | **under 100 ms**, complete in 500 ms |
+
+The time to finish *all* 900 million pixels is still seconds when memory is short. It must never be felt.
+
+---
+
 ## Where cphoto is today, at the limits
 
 i5-12400F, 15.8 GB RAM, RTX 3060, generated documents, one run per case. Treat differences under 20% as noise.
-The aims are set again after Part 1, from new measurements.
 
-One fully painted 30,000² layer (3.5 GB of pixels), 3 GB of memory for documents. **This is the biggest problem.**
+One fully painted 30,000² layer (3.5 GB of pixels). The window is frozen for the whole time. Measured with 3 GB allowed for documents,
+which is what several full layers feel like with the app's default of about 7.5 GB on this PC. The prototype is explained in Part 1.
 
-| Operation | Today | With item 1.1 tried in a test copy | Aim |
+| Command | Today, window frozen | Prototype: command returns | Prototype: one screen of result |
 |---|---|---|---|
-| Rotate canvas 90° | **46 s** | 17 s | 8 s |
-| Gaussian Blur | **42 s** | 32 s | 15 s |
-| Flatten | **27 s** | not tried at this size | 5 s |
-| Save | **21 s** (15 s after a single stroke) | not tried | in the background |
-| Invert | **20 s** | not tried at this size | 3 s |
-| Open | 10 s | not tried | picture in 1 s |
-| Free Transform | 9.5 s | not tried | 6 s |
-| Radial Blur, Twirl, 29 other filters | **refused** | the same | they work |
+| Rotate canvas 90° | **46 s** | **1.6 ms** | **1 to 7 ms** |
+| Invert | **20 s** | **1.4 ms** | **under 2 ms** |
+| Gaussian Blur | 42 s | not tried | today 60 ms for 2,048² |
+| Flatten | 27 s | not tried | today 10 ms for 2,048², one layer |
+| Free Transform | 9.5 s | not tried | today 250 ms for 2,048² |
+| Save | 21 s | not tried | |
+| Open | 10 s | not tried | |
+| Radial Blur, Twirl, 29 other filters | refused | not tried | |
+
+With one layer and the default memory it is less extreme: a 16,000² test with the same proportions gives about 9 s for Invert
+and rotate, 2 s for Flatten and 12 s for blur at 30,000².
 
 10,000 layers of 4 tiles each:
 
 | | 22,000² on the GPU | 30,000² on the CPU (GPU refused) | Aim |
 |---|---|---|---|
-| First view | **5.6 s** | **2.9 s** | 0.5 s, first picture in 0.1 s |
+| First view | **5.6 s** | **2.9 s** | first picture 100 ms, complete 500 ms |
 | Pan, average / worst | 6.5 / 12 ms | 2.3 / 21 ms | under 8 / 16 ms |
 | Brush move, average / worst | 4.9 / 11.5 ms | 4.9 / 7.4 ms | under 4 / 8 ms |
 | Reorder one layer | 61 ms | **95 ms** | under 16 ms |
@@ -62,52 +85,82 @@ panel, the layer index's size (17 MB), brushes up to 2,000 px, crash-safe saving
 
 ---
 
-## Part 1: work on layers that do not fit in memory
+## Part 1: deferred tiles
 
-Why it is slow (measured on a 16,000² layer with 850 MB allowed): nothing is written to disk and only 1 to 2 of
-12 cores are busy. When memory is full, **one thread** compresses tiles one after another, sleeping between
-rounds, and the workers sleep while they wait. The same tiles are compressed and unpacked several times: 13,600
-compressions for a rotation that reads 3,969 tiles and writes as many.
+**The idea.** A command does not compute pixels. It makes a new layer surface whose tiles only hold a *recipe*: which
+function to run on which input. A tile is computed the first time something reads it. Drawing reads only the visible
+tiles, so only those are computed at once.
 
-**1.1 Compress tiles on several cores.** Measured in a test copy: rotate 17.6 to 21 s became 4.7 s, Invert 7.6 to
-11.8 s became 3.8 s, blur 14.4 s became 8.6 s, Flatten 5.7 s became 3.9 s.
-The test copy was only timed. It has not been through the gates.
-In `sweep_ex` (spill.c:590), except when it runs for the window's thread (`mode == 3`):
-- collect up to 64 tiles, not 32, and run `evict` + `tile_release` on them with `par_for`. Each item first checks
-  that memory is still above the target. Add up the freed bytes with `plat_add64`;
-- drop the limit of 256 tiles or 4 ms per round. Keep the 2 ms limit for the window's thread;
-- keep one sweep at a time (`g_sweeping`), and keep `g_reg_lock` only around choosing the tiles.
+**It works.** A prototype in `E:\cphoto-lazy` (`src/spill.h`, `src/spill.c`, `probe/l.c`) did this for Invert and rotate. 40,000
+random pixels per run were compared with the correct result: 0 wrong. All pixels of a 20,000² layer took 150 ms when memory was enough, and of
+a 30,000² layer 6 to 11 s when it was not, in the background. It is only a prototype: it computes tiles without drawing them on
+screen, and has no GPU, no zoomed-out view, no gates, and 8-bit RGBA only.
 
-`work_buf` and `shuf_buf` must stay one per thread. When the user is only painting or panning, the evictor's work
-must have a lower priority than the frame's jobs (`JOB_PRIO_*`).
+**1.1 Deferred tiles in `spill.c`.** Almost every read of pixels goes through `tile_pin`, which calls `load` (spill.c:355).
+```c
+typedef struct TileRecipe {
+	volatile long refs;
+	void (*fn)(void *ctx, int tx, int ty, uint8_t *out);
+	void (*free_ctx)(void *ctx);
+	void *ctx;               /* parameters and clones of the input surfaces */
+	bool cheap;              /* faster to compute again than to compress */
+} TileRecipe;
+Tile *tile_new_deferred(size_t len, TileRecipe *r, int tx, int ty);   /* no pixel memory */
+```
+- `load`: data, uniform, packed and scratch copies first, then the recipe.
+- **Cheap recipes are kept after computing.** When memory is short, `evict` just frees such a tile's pixels. It never compresses
+  them. This is what makes full layers light: Invert on 3.5 GB costs almost no memory.
+- Other recipes are released once the tile is computed, so their inputs can be freed.
+- `tile_pin_mut` and `tile_pin_mut_discard` release the recipe: the pixels are now the tile's own.
+- `tile_release` releases it. The last tile frees the context, possibly on any thread.
+- If memory for computing is refused, the tile fails like an unreadable scratch tile does: never silently blank.
 
-**1.2 Wait for memory without sleeping.** Read. In `maybe_evict` (spill.c:216) a worker that finds a sweep already running
-calls `plat_sleep(1)`, which on Windows can last much longer than 1 ms. Let it help with the running sweep, or wait on
-an event set when memory is back under the budget. The window's thread never waits.
+**Rules for a recipe function.** Breaking one gives wrong pixels or a deadlock:
+- It reads only its context, which never changes: clones of surfaces, copies of parameters. Never `Session`, never the live document.
+- It runs on one thread. No `par_for`, no waiting for a job. It can run on any thread, the window's included.
+- It can run *in the middle of* composing, when a composer pins a tile. So it must not use the composer's per-thread buffers
+  (`compose_scratch`, `scratch_get`), nor `work_buf` or `peek_buf`. Use `job_arena_mark` / `alloc` / `reset`, or its own memory.
+- Its input may be deferred too. That is a chain, never a loop. Store the depth. At depth 8, compute the oldest level in the
+  background first, and let a new command on that layer wait for it.
 
-**1.3 Do not create all output tiles in advance.** Read. `compose_doc_to_surface_par` (engine.c:2166, Flatten) makes
-every output tile before it computes the first one: 3.5 GB of empty tiles are pushed through memory, compressed, and
-unpacked again. Make the tiles in batches (1.4). Look for the same pattern in the code 1.4 moves.
+**1.2 The background filler.** One low-priority job computes the tiles that are not cheap, nearest to the view first. It stops
+at once for a frame, a brush stroke or a new command, and uses at most half of the free budget. It takes its own reference to the
+surface, so undo, closing or a new edit never wait for it. The status bar shows a small "working" sign while it runs. To cancel, undo.
 
-**1.4 One driver for operations on a whole layer.** Write it once, in its own file, for L2 and above. It takes the
-input surface, the output surface, the list of output tiles, a per-tile function and the margin that function reads.
-- It works in batches. A batch and its inputs use at most a quarter of the memory budget. All cores work inside a batch.
-- Output tiles are made on the calling thread at the start of each batch, then filled in parallel.
-- After a batch, mark its output and the input tiles no longer needed with `tile_mark_cold`, so they are the first
-  to go. That stops the same tile being compressed several times.
-- The order follows the input: for a rotation, go through the output so that the input is read in rows of tiles.
-- It checks for cancel and reports progress between batches. When cancelled, the document stays as it was.
+**1.3 Move the commands to it**, one commit each, in this order:
+1. Invert, Desaturate and every adjustment applied to pixels (`adjust_layer`, engine.c:2289, and the adjustment dialogs). Cheap. A selection is
+   cloned into the context. Two adjustments in a row on one layer can share one recipe.
+2. Flip, rotate by 90° and 180°, crop and canvas size (`rotate_surface_90`, engine_image.c). Cheap. Masks and the selection too.
+3. Fill, clear and gradients.
+4. Flatten, merge and stamp (`compose_doc_to_surface_par`, engine.c:2166). The context is a `doc_clone`. It needs its own composer buffers.
+5. Filters that read a margin (`apply_filter_chunked`, engine_filter.c:49): one recipe per output tile. On the GPU path, compute the
+   visible tiles together.
+6. Free Transform, image resize, mode and bit depth.
 
-Move to it, one commit each: Invert and Desaturate (`adjust_layer`, engine.c:2289, now one tile at a time on one
-core), `apply_filter_chunked` (engine_filter.c:49, now one chunk at a time), Flatten and merges, canvas rotation
-and flips, image resize, mode and bit depth changes, fills.
-In filters, each worker has its own buffers, reserved together with `spill_reserve_op`, and calls
-`par_serial_nested_begin` like `smart_tile_worker` (engine_smart_tiles.c:129). Leave the GPU filter path as it is.
+Take care of these in each:
+- **Which tiles exist** must be known without computing: the input's tiles, grown by the margin. Do not call `surface_prune` in the command. The filler
+  removes empty tiles later.
+- **Bounds:** `surface_content_bounds` reads pixels. After a pointwise or rotate command pass on the known bounds.
+- **History size:** `surface_delta_bytes` (engine.c:293) counts every tile as full. Count a deferred tile as 0, or undo steps are thrown away.
+- **Uniform tiles:** for a pointwise command compute the one value at once, without a recipe.
+- Exact results: the same pixels as today, byte for byte.
 
-**1.5 Do not block the window.** Read: filters and whole-layer operations run on the window's thread.
-Run the operations of 1.4 on a worker, on a clone of the surface. After 200 ms show progress with Cancel. Pan
-and zoom keep working. Commands that change the document wait until it ends. The result goes in as one history step.
-Closing the document or the app cancels it first.
+**1.4 The same when zoomed out.** Seeing a whole 30,000² layer reads all of its tiles, so deferring alone does not help there.
+`SurfacePyr` (raster_pyr.c:45) already has 1/4 and 1/16 copies of a layer, but `surface_pyr_ensure` is empty. A 1/16 copy of a full layer
+is 64 tiles.
+- Fill them: average colours weighted by alpha, same format as the layer, masks too. Build on first need or when idle. An edit marks
+  only the tiles above it as stale. A brush stroke never waits for them. When memory is short, drop them first. Load the 1/16 level from the .pcc
+  file, where it is already saved.
+- **A command also makes deferred 1/4 and 1/16 copies**, by running the same function on the input's copies. A blur radius or an
+  offset is divided by 4 or 16. This gives the zoomed-out picture in milliseconds. For blurs it is very close but not
+  exact: it is replaced when the real tiles are ready.
+- Use them in the CPU composer at `t_shift` >= 2, in thumbnails, in transform previews and in `gpu_mip_prepare` (compose_gpu_mip.c).
+
+**1.5 Compress on several cores when memory is short.** Measured in a test copy: rotate, done the old way, went from 46 s to 17 s. Today one
+thread compresses tiles one by one while the others sleep, and nothing is written to disk. In `sweep_ex` (spill.c:590), except for the
+window's thread (`mode == 3`), collect up to 64 tiles and run `evict` + `tile_release` with `par_for`. Drop the limit of 256 tiles or 4 ms
+per round. In `maybe_evict` (spill.c:216) replace `plat_sleep(1)` with waiting on an event. The window's thread never waits. Only from the
+filler or the evictor's own thread: a recipe that needs memory must not start a `par_for`.
 
 *Stop here and report.*
 
@@ -119,19 +172,7 @@ Closing the document or the app cancels it first.
 around upload, composing and presenting. Read them 2 or 3 frames later and never wait for them. Show them in the F12
 overlay, with the video memory in use.
 
-**2.2 Fill the 1/4 and 1/16 copies of each layer.** `SurfacePyr` (raster_pyr.c:45) already has these two levels, but
-`surface_pyr_ensure` is empty. Zoomed out, the app now reads full tiles and uses a few of their pixels: with several
-full layers it unpacks gigabytes for one screen. A 30,000² layer is 1,875² at 1/16, so two
-  levels are enough: steps 32 and 64 read the 1/16 level.
-- Average colours weighted by alpha, or edges turn dark. Same format as the layer, masks included.
-- Build a tile when it is first needed, or on a worker when the app is idle. An edit marks only the tiles above it as
-  stale. A brush stroke never waits for them.
-- They are ordinary tiles, but cheap to make again: when memory is short, drop them first instead of compressing them.
-- Use them in the CPU composer at `t_shift` >= 2, in thumbnails, in transform previews and in `gpu_mip_prepare`
-  (compose_gpu_mip.c). The 1/16 level is already saved in .pcc files: load it from there.
-- Zoomed-out views may change slightly here (averaged instead of picked pixels). That is intended.
-
-**2.3 A GPU canvas at 30,000².** Measured: it works at 23,000² and is refused at 24,000².
+**2.2 A GPU canvas at 30,000².** Measured: it works at 23,000² and is refused at 24,000².
 `plat_gpu_res_ensure_target` (plat_gpu_res_win32.c:618) reserves a full-size tile of video memory for **every tile of the
 document**: 3.6 GB at 30,000², over its limit of 2 GB. Then every zoomed-out frame loses about 11 ms trying again.
 Replace the document-sized `out_buf`:
@@ -147,25 +188,25 @@ Replace the document-sized `out_buf`:
 
 This is the largest item. Do it in steps that each build and draw correctly.
 
-**2.4 Less memory for the first view.** Measured: 5.2 GB added to the process with 10,000 layers at 22,000². First find
+**2.3 Less memory for the first view.** Measured: 5.2 GB added to the process with 10,000 layers at 22,000². First find
 what it is (layer tiles in the pool, the output buffer, or upload copies kept by the graphics driver) and report the
 split. Then: send uploads through the one 16 MB ring, limit what is in flight, and wait for the GPU between large
 groups while no frame is due.
 
-**2.5 Follow the real video memory budget.** Read: the pool's size comes from the card's total memory
+**2.4 Follow the real video memory budget.** Read: the pool's size comes from the card's total memory
 (`plat_gpu_vram_bytes`), so other programs using the card are not seen. Use `IDXGIAdapter3::QueryVideoMemoryInfo`.
 When the budget drops, free prefetched tiles, then group results, then layer tiles not visible. If all layers do not
 fit, keep only what the view needs. Then remove the route that composes lower layers on the CPU (`GPU_ROUTE_PARTIAL`).
 
-**2.6 First view with 10,000 layers.** Measured: 5.6 s on the GPU, 2.9 s on the CPU.
+**2.5 First view with 10,000 layers.** Measured: 5.6 s on the GPU, 2.9 s on the CPU.
 - CPU: `cache_update` (compose_cache.c:685) makes one job per full-size tile even when the level shown is 1/16, so 13,924
   tiny jobs each walk all the layers. When L > 0, group the tiles into blocks of 256 x 256 pixels of level L.
   Keep `pending`, `bg_dirty`, `lowres` and `slice_ms` correct for every tile of the block.
 - CPU: `compose_supersampled` (compose.c:730) ignores the layer index. Give it the union of the index bits of its tiles.
-- GPU: with 2.2 and 2.3, only small layer copies are uploaded. Show the document's saved preview until the first complete
+- GPU: with 1.4 and 2.2, only small layer copies are uploaded. Show the document's saved preview until the first complete
   picture is ready.
 
-**2.7 Small changes should cost little with 10,000 layers.** Measured: reordering one layer takes 61 to 95 ms.
+**2.6 Small changes should cost little with 10,000 layers.** Measured: reordering one layer takes 61 to 95 ms.
 - `cache_ensure_index` (compose_cache.c:235) is rebuilt when a layer is moved, added or removed. Shift the bits in the
   affected range instead.
 - `plan_checkpoints` (compose_gpu.c:529) and `compose_gpu_build_tree` (compose_proxy.c:546) go through all layers after
@@ -178,7 +219,7 @@ fit, keep only what the view needs. Then remove the route that composes lower la
 ## Part 3: filters that are refused
 
 **3.1 Filters that need the whole picture.** Measured: refused at 16,000² (7.9 GB needed; 27 GB at 30,000²).
-`filter_ex_needs_full` (filters_ex.c:117) lists 31. Use the driver of 1.4 and remove each from the list as it is done:
+`filter_ex_needs_full` (filters_ex.c:117) lists 31. Make each a deferred recipe (1.1) and remove it from the list as it is done:
 
 | Kind | Filters | How |
 |---|---|---|
@@ -192,10 +233,10 @@ fit, keep only what the view needs. Then remove the route that composes lower la
 
 The result must be the same as the whole-picture version, tile edges included. For the wide blurs, first list which can be
 exact with a margin or a position-based read. For the others **do not decide alone**: reading far samples from the
-smaller copies (2.2) changes the look slightly, and Rob must agree first.
+smaller copies (1.4) changes the look slightly, and Rob must agree first.
 
 **3.2 Preview only what is on screen.** Filter dialogs compute the visible area at the zoom step shown, from the smaller copies,
-and start again when a value changes. The full result is computed on OK, in the background (1.5).
+and start again when a value changes. OK returns at once, with a deferred result (Part 1).
 
 *Stop here and report.*
 
@@ -203,16 +244,18 @@ and start again when a value changes. The full result is computed on OK, in the 
 
 ## Part 4: files
 
-**4.1 Save in the background.** Measured: 21 s with the window frozen. Take a snapshot (`doc_clone`), save it on a worker, and let the
+**4.1 Save in the background.** Measured: 21 s with the window frozen. Aim: under 16 ms until Rob can continue. Take a snapshot (`doc_clone`), save it on a worker, and let the
 user continue. "Saved" refers to that snapshot: edits made meanwhile stay unsaved. A second Save waits for the first.
 Closing the app waits, with progress. Share the code with autosave (app_autosave.c), which already does this, including
 its handling of Move offsets and changed Smart Objects. Keep the write to a temporary file and the final replace as they are.
+Tiles that are still deferred are computed as they are written.
 
 **4.2 Do not unpack and compress again when saving.** Read. A tile already compressed in memory is unpacked, then compressed
 again for the file. Add a tile kind to the .pcc format for the in-memory form (LZ4 after `spill_shuffle_rgba8`) and write
 those bytes as they are, with their checksum. Raise the format version. Older files must still open.
 
-**4.3 Open now, load when needed.** Measured: 10 s for one full layer. Hidden layers already load on demand (io_lazy.c). Do the
+**4.3 Open now, load when needed.** Measured: 10 s for one full layer. Aim: first picture in 100 ms. A tile not yet loaded
+is a deferred tile (1.1) whose recipe reads the file, so it can be dropped and read again when memory is short. Hidden layers already load on demand (io_lazy.c). Do the
 same for visible layers: show the saved 1/16 copy at once, then load the tiles the view needs, visible ones first, and the
 rest in the background. An operation that needs a layer loads it first. Keep the rules of `layer_lazy_take` and
 `layer_lazy_share` (doc_reclaim.c): layers that share a source share its tiles, and a layer that is still loading is never
