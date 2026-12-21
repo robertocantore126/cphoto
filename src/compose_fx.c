@@ -174,8 +174,13 @@ void compose_make_doc_preview(const Document *d, int shift, int pw, int ph, uint
 	par_for(nbands, preview_band_worker, &ctx);
 }
 
-static void upsample_preview_level(const uint8_t *src, int sw, int sh, uint8_t *dst, int dw, int dh) {
-	for (int y = 0; y < dh; y++) {
+typedef struct { const uint8_t *src; int sw, sh; uint8_t *dst; int dw, dh; } UpsampleJob;
+static void upsample_rows(void *vp, int i) {
+	const UpsampleJob *j = vp;
+	const uint8_t *src = j->src;
+	uint8_t *dst = j->dst;
+	int sw = j->sw, sh = j->sh, dw = j->dw, dh = j->dh;
+	for (int y = i * 32; y < imin(dh, (i + 1) * 32); y++) {
 		float fy = sh > 1 ? ((float)y + 0.5f) * (float)sh / (float)dh - 0.5f : 0.0f;
 		int y0 = iclamp((int)floorf(fy), 0, sh - 1), y1 = iclamp(y0 + 1, 0, sh - 1);
 		float ty = fclamp(fy - (float)y0, 0.0f, 1.0f), ity = 1.0f - ty;
@@ -193,6 +198,11 @@ static void upsample_preview_level(const uint8_t *src, int sw, int sh, uint8_t *
 				dr[x * 4 + ch] = (uint8_t)(p00[ch] * w00 + p10[ch] * w10 + p01[ch] * w01 + p11[ch] * w11 + 0.5f);
 		}
 	}
+}
+
+static void upsample_preview_level(const uint8_t *src, int sw, int sh, uint8_t *dst, int dw, int dh) {
+	UpsampleJob j = { src, sw, sh, dst, dw, dh };
+	par_for((dh + 31) / 32, upsample_rows, &j);
 }
 
 void cache_seed_preview(CompCache *c, const Document *d) {

@@ -214,14 +214,20 @@ PlatGpuLook *plat_gpu_look_create(PlatGpuRes *res) {
 	ID3D11Device *dev = (ID3D11Device *)vdev;
 	plat_gpu_lock(gpu);
 	if (!g_look_blob) {
-		ID3DBlob *err = NULL;
-		if (FAILED(D3DCompile(HLSL_LOOK_SPATIAL, strlen(HLSL_LOOK_SPATIAL), NULL, NULL, NULL,
-		                      "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &g_look_blob, &err))) {
-			if (err) ID3D10Blob_Release(err);
-			plat_gpu_unlock(gpu);
-			return NULL;
+		size_t len = strlen(HLSL_LOOK_SPATIAL), clen = 0;
+		void *cached = NULL;
+		if (plat_gpu_dxbc_load(HLSL_LOOK_SPATIAL, len, "main", "cs_5_0", &cached, &clen)) {
+			if (SUCCEEDED(D3DCreateBlob(clen, &g_look_blob))) memcpy(ID3D10Blob_GetBufferPointer(g_look_blob), cached, clen);
+			pc_free(cached);
 		}
+	}
+	if (!g_look_blob) { /* ~0.6 s, once per version of the shader */
+		size_t len = strlen(HLSL_LOOK_SPATIAL);
+		ID3DBlob *err = NULL;
+		HRESULT hr = D3DCompile(HLSL_LOOK_SPATIAL, len, NULL, NULL, NULL, "main", "cs_5_0", D3DCOMPILE_OPTIMIZATION_LEVEL3, 0, &g_look_blob, &err);
 		if (err) ID3D10Blob_Release(err);
+		if (FAILED(hr) || !g_look_blob) { plat_gpu_unlock(gpu); return NULL; }
+		plat_gpu_dxbc_save(HLSL_LOOK_SPATIAL, len, "main", "cs_5_0", ID3D10Blob_GetBufferPointer(g_look_blob), ID3D10Blob_GetBufferSize(g_look_blob));
 	}
 	ID3D11ComputeShader *cs = NULL;
 	if (FAILED(ID3D11Device_CreateComputeShader(dev, ID3D10Blob_GetBufferPointer(g_look_blob),
