@@ -160,7 +160,10 @@ int app_draw_smart_filter_rows(App *a, Rect list, int x0, int y, int w, int laye
 static struct {
 	uint64_t doc_id, layer_id;
 	wchar_t path[MAX_PATH + 64];
-	FILETIME t;
+	FILETIME t, fail_t;
+	ULONGLONG next_try_ms;
+	int fails;
+	bool gave_up;
 } g_watch[SMART_WATCH_MAX];
 static int g_nwatch;
 static ULONGLONG g_watch_last;
@@ -204,6 +207,7 @@ void app_smart_edit_contents(App *a, int idx) {
 		if (g_nwatch == SMART_WATCH_MAX) watch_drop(0);
 		w = g_nwatch++;
 	}
+	memset(&g_watch[w], 0, sizeof g_watch[w]);
 	g_watch[w].doc_id = s->doc->id;
 	g_watch[w].layer_id = lid;
 	wcscpy_s(g_watch[w].path, sizeof g_watch[w].path / sizeof *g_watch[w].path, path);
@@ -238,6 +242,7 @@ bool app_smart_poll(App *a, bool now) {
 		snprintf(s->status, sizeof s->status, "Linked Smart Object updated from its file");
 		updated = true;
 	}
+	static const ULONGLONG backoff_ms[4] = { 1000, 2000, 4000, 8000 };
 	for (int i = g_nwatch - 1; i >= 0; i--) {
 		if (!s->doc || g_watch[i].doc_id != s->doc->id || doc_find_layer_by_id(s->doc, g_watch[i].layer_id) < 0) {
 			watch_drop(i);
@@ -246,10 +251,30 @@ bool app_smart_poll(App *a, bool now) {
 		if (s->dragging) continue;
 		FILETIME ft;
 		if (!file_time(g_watch[i].path, &ft) || CompareFileTime(&ft, &g_watch[i].t) == 0) continue;
-		g_watch[i].t = ft;
+		if (CompareFileTime(&ft, &g_watch[i].fail_t) != 0) {
+			g_watch[i].fail_t = (FILETIME){ 0, 0 };
+			g_watch[i].next_try_ms = 0;
+			g_watch[i].fails = 0;
+			g_watch[i].gave_up = false;
+		} else if (!now && (g_watch[i].gave_up || t < g_watch[i].next_try_ms)) {
+			continue;
+		}
 		if (layer_smart_update_from_file(s, g_watch[i].layer_id, g_watch[i].path)) {
+			g_watch[i].t = ft;
+			g_watch[i].fail_t = (FILETIME){ 0, 0 };
+			g_watch[i].next_try_ms = 0;
+			g_watch[i].fails = 0;
+			g_watch[i].gave_up = false;
 			snprintf(s->status, sizeof s->status, "Smart Object updated from its edited contents");
 			updated = true;
+		} else {
+			g_watch[i].fail_t = ft;
+			if (g_watch[i].fails < 4) g_watch[i].next_try_ms = t + backoff_ms[g_watch[i].fails++];
+			else if (!g_watch[i].gave_up) {
+				g_watch[i].gave_up = true;
+				snprintf(s->status, sizeof s->status, "Could not update edited Smart Object contents; waiting for file changes");
+				updated = true;
+			}
 		}
 	}
 	return updated;

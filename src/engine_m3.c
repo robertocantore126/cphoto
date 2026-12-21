@@ -479,22 +479,68 @@ bool m3_place(Session *s, const wchar_t *path, bool linked) {
 	return true;
 }
 
+#define LINK_RETRY_MAX 64
+typedef struct {
+	uint64_t layer_id, fail_mtime;
+	double next_try_ms;
+	int fails;
+	bool gave_up;
+} LinkRetry;
+static LinkRetry g_link_retry[LINK_RETRY_MAX];
+
+static LinkRetry *link_retry_slot(uint64_t lid, bool create) {
+	int free_i = -1;
+	for (int i = 0; i < LINK_RETRY_MAX; i++) {
+		if (g_link_retry[i].layer_id == lid) return &g_link_retry[i];
+		if (free_i < 0 && g_link_retry[i].layer_id == 0) free_i = i;
+	}
+	if (!create) return NULL;
+	int idx = free_i >= 0 ? free_i : 0;
+	memset(&g_link_retry[idx], 0, sizeof g_link_retry[idx]);
+	g_link_retry[idx].layer_id = lid;
+	return &g_link_retry[idx];
+}
+
+static void link_retry_clear(uint64_t lid) {
+	LinkRetry *r = link_retry_slot(lid, false);
+	if (r) memset(r, 0, sizeof *r);
+}
+
 /* Linked Smart Objects whose file changed get their pixels from the file again (one history step
- * each, labelled Update Modified Content by layer_smart_replace_contents' caller). */
+ * each). On failure, wait 1/2/4/8s between retries, then stop with a message until the file changes. */
 int m3_refresh_linked(Session *s) {
+	static const double backoff_ms[4] = { 1000.0, 2000.0, 4000.0, 8000.0 };
 	if (!s || !s->doc) return 0;
+	double tnow = now_ms();
 	int n = 0;
 	for (int i = 0; i < s->doc->nlayers; i++) {
 		const Layer *l = s->doc->layers[i];
 		if (!m3_is_linked(l) || !plat_file_exists(l->smart->link)) continue;
 		uint64_t mt = plat_file_mtime(l->smart->link);
 		if (mt == 0 || mt == l->smart->link_mtime) continue;
+		uint64_t lid = l->id;
+		LinkRetry *r = link_retry_slot(lid, false);
+		if (r && r->fail_mtime == mt) {
+			if (r->gave_up || tnow < r->next_try_ms) continue;
+		} else if (r) {
+			r->fail_mtime = mt; r->fails = 0; r->next_try_ms = 0; r->gave_up = false;
+		}
 		wchar_t path[260];
 		wcscpy(path, l->smart->link);
-		/* the time first (also when the file cannot be read now: no retry on every poll); the
-		 * replaced contents carry the link into the history step */
-		layer_smart_mut(doc_layer_mut(s->doc, i))->link_mtime = mt;
-		if (layer_smart_replace_contents(s, i, path)) n++;
+		if (layer_smart_replace_contents(s, i, path)) {
+			SmartData *nsd = (SmartData *)s->doc->layers[i]->smart;
+			if (nsd) nsd->link_mtime = mt;
+			link_retry_clear(lid);
+			n++;
+		} else {
+			r = link_retry_slot(lid, true);
+			r->fail_mtime = mt;
+			if (r->fails < 4) r->next_try_ms = tnow + backoff_ms[r->fails++];
+			else if (!r->gave_up) {
+				r->gave_up = true;
+				snprintf(s->status, sizeof s->status, "Could not update linked Smart Object \"%s\"; waiting for file changes", s->doc->layers[i]->name);
+			}
+		}
 	}
 	return n;
 }

@@ -22,13 +22,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part A: data loss and crashes
 
-### A9. A linked or edited Smart Object can miss an update — Read
-
-- **Cause:** `m3_refresh_linked` (`engine_m3.c:484`) and `app_smart_poll` (`app_smart.c:247`) store the
-  file's new time before the update. If the update fails, that version is never tried again.
-- **Fix:** store the time only after success. After a failure wait 1, 2, 4 and 8 seconds between tries,
-  then stop and show a message until the file changes again. Do not go back to a retry on every poll.
-
 ---
 
 ## Part B: the best speed fix
