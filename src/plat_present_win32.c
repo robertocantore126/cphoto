@@ -232,6 +232,16 @@ static bool init_swapchain(HWND hwnd, int w, int h) {
 	return true;
 }
 
+static bool check_present_hr(HRESULT hr) {
+	if (SUCCEEDED(hr)) return true;
+	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET ||
+		(g_p.dev && ID3D11Device_GetDeviceRemovedReason(g_p.dev) != S_OK)) {
+		plat_present_shutdown();
+		g_p.tried = false;
+	}
+	return false;
+}
+
 static bool ensure_size(int w, int h) {
 	if (g_p.tex && g_p.bb_rtv && g_p.w == w && g_p.h == h) return true;
 	if (g_p.bb_rtv) { ID3D11RenderTargetView_Release(g_p.bb_rtv); g_p.bb_rtv = NULL; }
@@ -239,13 +249,14 @@ static bool ensure_size(int w, int h) {
 	if (g_p.tex) { ID3D11Texture2D_Release(g_p.tex); g_p.tex = NULL; }
 	if (g_p.w != w || g_p.h != h) {
 		HRESULT hr = IDXGISwapChain_ResizeBuffers(g_p.sc, 0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0);
-		if (FAILED(hr)) return false;
+		if (FAILED(hr)) return check_present_hr(hr);
 	}
 	ID3D11Texture2D *bb = NULL;
-	if (FAILED(IDXGISwapChain_GetBuffer(g_p.sc, 0, &IID_ID3D11Texture2D, (void **)&bb))) return false;
+	HRESULT hr = IDXGISwapChain_GetBuffer(g_p.sc, 0, &IID_ID3D11Texture2D, (void **)&bb);
+	if (FAILED(hr)) return check_present_hr(hr);
 	HRESULT hr_rtv = ID3D11Device_CreateRenderTargetView(g_p.dev, (ID3D11Resource *)bb, NULL, &g_p.bb_rtv);
 	ID3D11Texture2D_Release(bb);
-	if (FAILED(hr_rtv)) return false;
+	if (FAILED(hr_rtv)) return check_present_hr(hr_rtv);
 	D3D11_TEXTURE2D_DESC td = { 0 };
 	td.Width = (UINT)w;
 	td.Height = (UINT)h;
@@ -255,21 +266,14 @@ static bool ensure_size(int w, int h) {
 	td.SampleDesc.Count = 1;
 	td.Usage = D3D11_USAGE_DEFAULT;
 	td.BindFlags = D3D11_BIND_SHADER_RESOURCE;
-	if (FAILED(ID3D11Device_CreateTexture2D(g_p.dev, &td, NULL, &g_p.tex))) return false;
-	if (FAILED(ID3D11Device_CreateShaderResourceView(g_p.dev, (ID3D11Resource *)g_p.tex, NULL, &g_p.tex_srv))) return false;
+	hr = ID3D11Device_CreateTexture2D(g_p.dev, &td, NULL, &g_p.tex);
+	if (FAILED(hr)) return check_present_hr(hr);
+	hr = ID3D11Device_CreateShaderResourceView(g_p.dev, (ID3D11Resource *)g_p.tex, NULL, &g_p.tex_srv);
+	if (FAILED(hr)) return check_present_hr(hr);
 	g_p.w = w;
 	g_p.h = h;
 	g_p.band_valid = false;
 	return true;
-}
-
-static bool check_present_hr(HRESULT hr) {
-	if (SUCCEEDED(hr)) return true;
-	if (hr == DXGI_ERROR_DEVICE_REMOVED || hr == DXGI_ERROR_DEVICE_RESET) {
-		plat_present_shutdown();
-		g_p.tried = false;
-	}
-	return false;
 }
 
 PlatGpu *plat_present_gpu(void) {
@@ -287,7 +291,8 @@ bool plat_present_d3d11(void *hwnd_ptr, const uint32_t *px, int w, int h) {
 	if (!g_p.ok || g_p.hwnd != hwnd) return false;
 	if (!ensure_size(w, h)) return false;
 	ID3D11Texture2D *bb = NULL;
-	if (FAILED(IDXGISwapChain_GetBuffer(g_p.sc, 0, &IID_ID3D11Texture2D, (void **)&bb))) return false;
+	HRESULT hr_bb = IDXGISwapChain_GetBuffer(g_p.sc, 0, &IID_ID3D11Texture2D, (void **)&bb);
+	if (FAILED(hr_bb)) return check_present_hr(hr_bb);
 	upload_ui_dirty(px, w, h);
 	ID3D11DeviceContext_CopyResource(g_p.ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_p.tex);
 	ID3D11Texture2D_Release(bb);
@@ -304,7 +309,8 @@ bool plat_present_d3d11_view(void *hwnd_ptr, const uint32_t *ui_px, int w, int h
 	if (!ensure_size(w, h)) return false;
 	plat_gpu_lock(g);
 	ID3D11Texture2D *bb = NULL;
-	if (FAILED(IDXGISwapChain_GetBuffer(g_p.sc, 0, &IID_ID3D11Texture2D, (void **)&bb))) { plat_gpu_unlock(g); return false; }
+	HRESULT hr_bb = IDXGISwapChain_GetBuffer(g_p.sc, 0, &IID_ID3D11Texture2D, (void **)&bb);
+	if (FAILED(hr_bb)) { plat_gpu_unlock(g); return check_present_hr(hr_bb); }
 	upload_ui_dirty(ui_px, w, h);
 	ID3D11DeviceContext_CopyResource(g_p.ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_p.tex);
 	ID3D11Texture2D_Release(bb);

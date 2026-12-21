@@ -30,9 +30,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part C: smaller bugs
 
-- **C6. The canvas can stay blank after a graphics driver reset — Read.** `check_present_hr`
-  (`plat_present_win32.c:266`) rebuilds the device, but a failure in `ensure_size` (`:235`) does not. When
-  the device was removed, send both through the same recovery.
 - **C7. Values read from truncated files — Read.** Check the paths around `io.c:267` and `io.c:404`, so
   that nothing uses a value whose read failed.
 - **C8. Paths that may lack an end marker — Read.** `_snwprintf` does not end the text when it is cut.
