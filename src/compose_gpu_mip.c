@@ -286,10 +286,10 @@ static void mip_entry_inval(GpuMipCache *mc, Tile *t, uint8_t lvl) {
 	}
 }
 
-typedef struct { const Document *d; const uint64_t *mask; const uint32_t *dirty; int ndirty, tw, from, step; uint32_t pool; } WarmJob;
+typedef struct { const Document *d; const uint64_t *mask; const uint32_t *dirty; int ndirty, tw, from; uint32_t pool; } WarmJob;
 
 /* What the collecting loop and the upload would otherwise do one tile at a time on the UI thread:
- * the tile's statistics (step > 1), the pixels of deferred tiles (step 1). */
+ * the tile's statistics. */
 static void warm_layer(void *vp, int li) {
 	const WarmJob *j = vp;
 	const Layer *l = j->d->layers[j->from + li];
@@ -301,8 +301,7 @@ static void warm_layer(void *vp, int li) {
 		Tile *t = surface_tile_get(s, tx, ty);
 		TileMeta m;
 		if (!t || (t->gpu_pool_id == j->pool && t->gpu_tag == 0u && t->gpu_seq == t->seq)) continue;
-		if (j->step == 1) tiles_realize(&t, 1);
-		else if (t->data && !t->is_uniform) tile_meta_get(s, t, &m);
+		if (t->data && !t->is_uniform) tile_meta_get(s, t, &m);
 	}
 }
 
@@ -310,8 +309,8 @@ static void warm_layer(void *vp, int li) {
  * them in one batch before planning. Each entry is reserved here with tile->seq so planning hits it. */
 void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                      const Document *d, const uint64_t *layer_mask, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from) {
-	if (d && dirty_tiles && ndirty >= 8 && step >= 1) {
-		WarmJob w = { d, ndirty <= 64 ? layer_mask : NULL, dirty_tiles, ndirty, tw, imax(from, 0), step, pool_id };
+	if (d && dirty_tiles && ndirty >= 8 && step > 1) {
+		WarmJob w = { d, ndirty <= 64 ? layer_mask : NULL, dirty_tiles, ndirty, tw, imax(from, 0), pool_id };
 		par_for(d->nlayers - w.from, warm_layer, &w);
 	}
 	if (!mc || !res || !d || !dirty_tiles || ndirty <= 0 || step <= 1 || !CPHOTO_SW(CPHOTO_GPU_LAYER_MIPS)) return;

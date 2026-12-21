@@ -545,6 +545,17 @@ void doc_remove_layer(Document *d, int index) {
 	if (d->active >= d->nlayers) d->active = d->nlayers - 1;
 }
 
+void doc_keep_layers(Document *d, int lo, int hi) {
+	if (lo < 0 || hi >= d->nlayers || lo > hi) return;
+	doc_layers_detach(d);
+	for (int i = 0; i < d->nlayers; i++) if (i < lo || i > hi) layer_release((Layer *)d->layers[i]);
+	memmove(d->layers, d->layers + lo, sizeof(const Layer *) * (size_t)(hi - lo + 1));
+	d->nlayers = hi - lo + 1;
+	d->struct_rev = next_id();
+	d->topo_rev = d->struct_rev;
+	d->active = iclamp(d->active - lo, 0, d->nlayers - 1);
+}
+
 void doc_move_layer(Document *d, int from, int to) {
 	if (from < 0 || from >= d->nlayers) return;
 	to = iclamp(to, 0, d->nlayers - 1);

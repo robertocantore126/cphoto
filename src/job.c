@@ -230,7 +230,7 @@ void job_init(void) {
 	if (plat_cas(&g_init_state, 1, 0) == 0) {
 		int n = plat_cpu_count();
 		if (n < 1) n = 1;
-		if (n > PAR_MAX_THREADS) n = PAR_MAX_THREADS;
+		if (n > PAR_MAX_THREADS - PAR_OWN_THREADS) n = PAR_MAX_THREADS - PAR_OWN_THREADS;
 		int started = 1;
 		for (int i = 1; i < n; i++) {
 			g_w_wake[i] = plat_event_create();
@@ -256,6 +256,7 @@ void par_init(void) { job_init(); }
 int job_threads(void) { return g_threads; }
 int par_threads(void) { return g_threads; }
 int par_worker_index(void) { return t_worker_index; }
+void par_adopt_thread(ParOwnThread who) { t_worker_index = PAR_MAX_THREADS - 1 - (int)who; }
 
 JobHandle job_submit(const JobDesc *desc) {
 	if (!desc || desc->n <= 0 || !desc->fn) {

@@ -18,6 +18,24 @@ static volatile bool g_area_seen;
 typedef struct { const Layer *layer; float *px; Rect r; } LookSource;
 static __declspec(thread) LookSource t_src;
 
+void compose_side_begin(ComposeSide *s, bool exact) {
+	memset(s, 0, sizeof *s);
+	s->look = t_src.layer; s->look_px = t_src.px; s->look_r = t_src.r;
+	t_src = (LookSource){ 0 };
+	s->fx_tree = compose_fx_get_tree();
+	compose_fx_set_tree(NULL);
+	compose_kids_swap(&s->kids);
+	s->exact = adj_look_set_exact(exact);
+}
+void compose_side_end(const ComposeSide *s) {
+	DocKidTree k = s->kids;
+	adj_look_set_exact(s->exact);
+	compose_kids_swap(&k);
+	pc_free(k.start); pc_free(k.list);
+	compose_fx_set_tree(s->fx_tree);
+	t_src = (LookSource){ s->look, s->look_px, s->look_r };
+}
+
 enum { SLOT_BACKDROP = 25, SLOT_WORK = 26 };
 
 static size_t rect_n(Rect r) { return (size_t)rect_w(r) * (size_t)rect_h(r); }
@@ -252,16 +270,33 @@ Rect compose_look_reach(const Document *d, int end_li, Rect r) {
 	return r;
 }
 
+/* The reach of every tile, kept until a look that reads around itself or the canvas changes: an undo
+ * that swaps the whole document asks once per tile, and each answer walks all of them. */
+static struct { PlatRw lock; uint64_t key; int n, cap; Rect *v; } g_reach;
+
+static uint64_t reach_key(const Document *d, int hi) {
+	uint64_t k = 1469598103934665603ULL ^ ((uint64_t)(uint32_t)d->w << 32 | (uint32_t)d->h);
+	for (int i = 0; i < hi; i++)
+		if (area_look(d->layers[i])) k = (k ^ adjust_fingerprint(&d->layers[i]->adjust)) * 1099511628211ULL;
+	return k ? k : 1;
+}
+
 Rect compose_look_spread(const Document *d, Rect r) {
 	if (!d || !g_area_seen || rect_is_empty(r)) return r;
 	int hi = d->nlayers;
 	while (hi > 0 && !area_look(d->layers[hi - 1])) hi--;
 	if (!hi) return r;
 	Rect out = r, b = doc_bounds(d);
-	for (int ty = 0; ty <= tile_of(d->h - 1); ty++)
-		for (int tx = 0; tx <= tile_of(d->w - 1); tx++) {
-			Rect t = rect_isect(tile_rect(tx, ty), b);
-			if (!rect_is_empty(rect_isect(compose_look_reach(d, hi, t), r))) out = rect_union(out, t);
-		}
+	int tw = tile_of(d->w - 1) + 1, n = tw * (tile_of(d->h - 1) + 1);
+	uint64_t key = reach_key(d, hi);
+	plat_rw_exclusive(&g_reach.lock);
+	if (g_reach.key != key || g_reach.n != n) {
+		if (g_reach.cap < n) { pc_free(g_reach.v); g_reach.v = pc_alloc(sizeof(Rect) * (size_t)n, MEM_CACHE); g_reach.cap = n; }
+		for (int i = 0; i < n; i++) g_reach.v[i] = compose_look_reach(d, hi, rect_isect(tile_rect(i % tw, i / tw), b));
+		g_reach.key = key; g_reach.n = n;
+	}
+	for (int i = 0; i < n; i++)
+		if (!rect_is_empty(rect_isect(g_reach.v[i], r))) out = rect_union(out, rect_isect(tile_rect(i % tw, i / tw), b));
+	plat_rw_exclusive_done(&g_reach.lock);
 	return out;
 }

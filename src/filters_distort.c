@@ -26,23 +26,24 @@ static float fd_hash01(int x, int y, unsigned c, unsigned seed) {
 	return (float)(h >> 8) / (float)(1u << 24);
 }
 
-static void fd_get(const float *buf, int w, int h, int x, int y, int edge, float out[4]) {
+static void fd_get_in(const float *buf, int stride, int w, int h, int x, int y, int edge, float out[4]) {
 	if (edge == 0) { x = fd_euclid(x, w); y = fd_euclid(y, h); }
 	else if (edge == 1) { x = fd_clampi(x, 0, w - 1); y = fd_clampi(y, 0, h - 1); }
 	else if (x < 0 || y < 0 || x >= w || y >= h) { memset(out, 0, 16); return; }
-	memcpy(out, buf + ((size_t)y * (size_t)w + (size_t)x) * 4, 16);
+	memcpy(out, buf + ((ptrdiff_t)y * stride + x) * 4, 16);
 }
+static void fd_get(const float *buf, int w, int h, int x, int y, int edge, float out[4]) { fd_get_in(buf, w, w, h, x, y, edge, out); }
 
-static void fd_sample_bilin(const float *buf, int w, int h, float fx, float fy, int edge, float out[4]) {
+static void fd_sample_bilin(const float *buf, int stride, int w, int h, float fx, float fy, int edge, float out[4]) {
 	float sx = fx - 0.5f, sy = fy - 0.5f;
 	int x0 = (int)floorf(sx), y0 = (int)floorf(sy);
 	float tx = sx - (float)x0, ty = sy - (float)y0;
 	float w00 = (1.0f - tx) * (1.0f - ty), w10 = tx * (1.0f - ty), w01 = (1.0f - tx) * ty, w11 = tx * ty;
 	float c00[4], c10[4], c01[4], c11[4];
-	fd_get(buf, w, h, x0, y0, edge, c00);
-	fd_get(buf, w, h, x0 + 1, y0, edge, c10);
-	fd_get(buf, w, h, x0, y0 + 1, edge, c01);
-	fd_get(buf, w, h, x0 + 1, y0 + 1, edge, c11);
+	fd_get_in(buf, stride, w, h, x0, y0, edge, c00);
+	fd_get_in(buf, stride, w, h, x0 + 1, y0, edge, c10);
+	fd_get_in(buf, stride, w, h, x0, y0 + 1, edge, c01);
+	fd_get_in(buf, stride, w, h, x0 + 1, y0 + 1, edge, c11);
 	float a00 = c00[3] * w00, a10 = c10[3] * w10, a01 = c01[3] * w01, a11 = c11[3] * w11;
 	float a = a00 + a10 + a01 + a11;
 	if (a > 1e-6f) {
@@ -250,7 +251,12 @@ static float shear_eval(const FilterExParams *p, float t) {
 	return 0.5f * ((2.0f * p1) + (-p0 + p2) * u + (2.0f * p0 - 5.0f * p1 + 4.0f * p2 - p3) * u2 + (-p0 + 3.0f * p1 - 3.0f * p2 + p3) * u3);
 }
 
-static void distort_run(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0, int y0, int y1) {
+/* The pixels rows y0..y1 of f read at (sx, sy), as (min x, min y, max x, max y) of box. */
+typedef struct { float x0, y0, x1, y1; int step; } SampleBox;
+
+static void distort_run(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0, int y0, int y1, SampleBox *box) {
+	int xa = f->out_stride ? f->rx : 0, xb = f->out_stride ? f->rx + f->rw : f->w, step = box ? box->step : 1;
+	int in_stride = f->in_stride ? f->in_stride : f->w, out_stride = f->out_stride ? f->out_stride : f->w;
 	float cx = (float)bx0 + (float)bw * 0.5f - (float)f->x0, cy = (float)by0 + (float)bh * 0.5f - (float)f->y0;
 	float hx = fmaxf((float)bw * 0.5f, 1.0f), hy = fmaxf((float)bh * 0.5f, 1.0f), rr = fminf(hx, hy);
 	int edge = (p->base.kind == FILTER_WAVE || p->base.kind == FILTER_SHEAR || p->base.kind == FILTER_DISPLACE) ? fd_clampi(p->edge, 0, 2) : 1;
@@ -264,8 +270,8 @@ static void distort_run(const FilterExParams *p, const FilterPass *f, int bw, in
 			wp2[i] = fd_hash01(i, 4, 7, p->base.seed) * FEX_TAU;
 		}
 	}
-	for (int y = y0; y < y1; y++) {
-		for (int x = 0; x < f->w; x++) {
+	for (int y = y0; y < y1; y = y == y1 - 1 ? y1 : imin(y + step, y1 - 1)) {
+		for (int x = xa; x < xb; x = x == xb - 1 ? xb : imin(x + step, xb - 1)) {
 			float px = (float)x + 0.5f, py = (float)y + 0.5f, sx = px, sy = py;
 			if (p->base.kind == FILTER_TWIRL) {
 				float u = (px - cx) / hx, v = (py - cy) / hy, r = hypotf(u, v);
@@ -343,7 +349,12 @@ static void distort_run(const FilterExParams *p, const FilterPass *f, int bw, in
 				sx = px + (mp[0] - 0.5f) * 2.0f * msx;
 				sy = py + (mp[1] - 0.5f) * 2.0f * msy;
 			}
-			fd_sample_bilin(f->in, f->w, f->h, sx, sy, edge, f->out + ((size_t)y * (size_t)f->w + (size_t)x) * 4);
+			if (box) {
+				if (edge == 0 && !(sx >= 1.0f && sy >= 1.0f && sx < (float)f->w - 1.0f && sy < (float)f->h - 1.0f)) { box->x0 = box->y0 = 0.0f; box->x1 = (float)f->w; box->y1 = (float)f->h; } /* wraps round */
+				box->x0 = fminf(box->x0, sx); box->y0 = fminf(box->y0, sy); box->x1 = fmaxf(box->x1, sx); box->y1 = fmaxf(box->y1, sy);
+				continue;
+			}
+			fd_sample_bilin(f->in, in_stride, f->w, f->h, sx, sy, edge, f->out + ((ptrdiff_t)y * out_stride + x) * 4);
 		}
 	}
 }
@@ -602,7 +613,7 @@ static void distort_row_worker(void *ctx, int y0, int y1) {
 	case FILTER_FRAGMENT: pix_facet_or_fragment(f, true, y0, y1); break;
 	case FILTER_DISPLACE: case FILTER_PINCH: case FILTER_POLAR: case FILTER_RIPPLE:
 	case FILTER_SHEAR: case FILTER_SPHERIZE: case FILTER_TWIRL: case FILTER_WAVE: case FILTER_ZIGZAG:
-		distort_run(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
+		distort_run(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1, NULL); break;
 	case FILTER_CLOUDS: case FILTER_DIFF_CLOUDS: case FILTER_FIBERS:
 		render_clouds_or_fibers(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
 	case FILTER_LENS_FLARE: render_lens_flare(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
@@ -622,4 +633,12 @@ void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, 
 	}
 	DistortRowJob job = { p, f, bw, bh, bx0, by0 };
 	filter_par_rows(f->h, distort_row_worker, &job);
+}
+
+void filter_distort_tile(const FilterExParams *p, const FilterPass *f) { distort_run(p, f, f->w, f->h, 0, 0, f->ry, f->ry + f->rh, NULL); }
+
+void filter_distort_reach(const FilterExParams *p, const FilterPass *f, int step, float box[4]) {
+	SampleBox b = { box[0], box[1], box[2], box[3], step };
+	distort_run(p, f, f->w, f->h, 0, 0, f->ry, f->ry + f->rh, &b);
+	box[0] = b.x0; box[1] = b.y0; box[2] = b.x1; box[3] = b.y1;
 }

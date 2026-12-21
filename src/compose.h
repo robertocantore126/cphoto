@@ -89,6 +89,17 @@ int compose_shift(void);
 bool compose_nest_room(void);
 void compose_nest_begin(ComposeNest *s);
 void compose_nest_end(const ComposeNest *s);
+/* A composite of another document in the middle of anything: like a nest, at full size, and with none
+ * of the state the running composite keeps for its own document. */
+typedef struct { bool exact; TreeCache *fx_tree; DocKidTree kids; const Layer *look; float *look_px; Rect look_r; } ComposeSide;
+typedef struct { ComposeNest nest; ComposeSide side; int shift; bool refine; Interrupt it; uint64_t kind_sub; } ComposeAlone;
+void compose_alone_begin(ComposeAlone *s, bool exact);
+void compose_alone_end(const ComposeAlone *s);
+/* The tiles of idx whose pixels are computed, first; waits for the others at most wait_ms (compose_ready.c). */
+int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, double wait_ms);
+void compose_kids_swap(DocKidTree *k); /* the calling thread's child index <-> *k */
+void compose_side_begin(ComposeSide *s, bool exact); /* what the other compose_*.c files keep per thread */
+void compose_side_end(const ComposeSide *s);
 void compose_children(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r, float *out, float *base_alpha);
 void compose_kids_ensure(const Document *d);
 bool compose_kids_get(const Document *d, uint64_t parent_id, const int **out_list, int *out_k0, int *out_k1);
@@ -472,6 +483,7 @@ void cache_invalidate_all(CompCache *c);
 /* Recompose the dirty tiles (in parallel) and refresh their mips. Returns the document rect that
  * changed (empty if nothing did). */
 Rect cache_update(CompCache *c, const Document *d);
+bool cache_keep_ready(CompCache *c, const Document *d, int *list, int *count, int *in_view);
 void cache_seed_preview(CompCache *c, const Document *d);
 /* While only layer li changes (a Move drag), compose each tile from li up over a kept composite of
  * the layers below it. Off when li is in a group, clipped, or 0. End it before anything else edits

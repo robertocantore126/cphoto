@@ -25,6 +25,7 @@ typedef struct Surface {
 	SurfacePyr *pyr;                  /* D5: optional 1/4 + 1/16 RGBA8 pyramid (refcounted) */
 	uint64_t ver;                     /* C0: bumped on every surface mutation (tile_mut/clear/assign) */
 	int cap, count;
+	bool may_defer;                   /* some tiles may still be recipes (raster_defer.h); copies keep it */
 } Surface;
 
 SurfacePyr *surface_pyr_retain(SurfacePyr *p);

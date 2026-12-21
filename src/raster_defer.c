@@ -43,10 +43,17 @@ static void fill_def(const Surface *s, uint8_t *d) {
 	else for (size_t p = 0; p < n; p++) memcpy(d + p * bpp, s->defbytes, bpp);
 }
 
-static TileRecipe *recipe_new(void (*fn)(void *, int, int, uint8_t *), void (*free_ctx)(void *), void *ctx, bool cheap) {
+TileRecipe *tile_recipe_new(void (*fn)(void *, int, int, uint8_t *), void (*free_ctx)(void *), void *ctx, bool cheap) {
 	TileRecipe *r = xcalloc(1, sizeof *r);
 	r->refs = 1; r->fn = fn; r->free_ctx = free_ctx; r->ctx = ctx; r->cheap = cheap;
 	return r;
+}
+
+void surface_tile_copy(const Surface *s, int tx, int ty, uint8_t *out) {
+	Tile *t = surface_tile_get(s, tx, ty);
+	if (!t) { fill_def(s, out); return; }
+	memcpy(out, tile_pin(t), surface_tile_bytes(s));
+	tile_unpin(t);
 }
 
 /* A cheap recipe is kept with its input. When the input is itself kept that way or not computed yet,
@@ -98,7 +105,7 @@ void surface_defer_op(Surface *s, Rect area, const DeferOp *op) {
 	c->area = area; c->fn = op->fn; c->free_params = op->free_params;
 	c->params = xmalloc(op->psize ? op->psize : 1);
 	if (op->psize) memcpy(c->params, op->params, op->psize);
-	TileRecipe *r = recipe_new(op_tile, op_free, c, op->cheap && input_is_plain(s));
+	TileRecipe *r = tile_recipe_new(op_tile, op_free, c, op->cheap && input_is_plain(s));
 	Surface out;
 	surface_init(&out, s->fmt, s->def);
 	size_t bytes = surface_tile_bytes(s);
@@ -124,6 +131,7 @@ void surface_defer_op(Surface *s, Rect area, const DeferOp *op) {
 	tile_recipe_release(r);
 	surface_free(s);
 	*s = out;
+	s->may_defer = true;
 	PC_ZONE_END();
 }
 
@@ -204,7 +212,7 @@ void surface_defer_map(Surface *s, PixMap m, const Rect *clip) {
 	surface_clone(&c->src, s);
 	c->m = m;
 	c->clip = clip ? *clip : rect_make(-(1 << 29), -(1 << 29), 1 << 29, 1 << 29);
-	TileRecipe *r = recipe_new(map_tile, map_free, c, input_is_plain(s));
+	TileRecipe *r = tile_recipe_new(map_tile, map_free, c, input_is_plain(s));
 	size_t bytes = surface_tile_bytes(s);
 	bool small_px = pf_bpp(s->fmt) <= (int)sizeof(((TileMeta *)0)->uniform_px);
 	PixMap inv = map_inverse(m);
@@ -226,6 +234,7 @@ void surface_defer_map(Surface *s, PixMap m, const Rect *clip) {
 	tile_recipe_release(r);
 	surface_free(s);
 	*s = out;
+	s->may_defer = true;
 	PC_ZONE_END();
 }
 
@@ -244,6 +253,24 @@ static void fill_unlink_head_locked(void) {
 	if (!g_fill_head) g_fill_tail = NULL;
 }
 
+/* What the screen waits for goes first (defer_fill_first), and nobody waits for a tile another worker is
+ * already computing. All under g_fill_lock. */
+enum { FRONT_MAX = 512 };
+static Tile *g_front[FRONT_MAX], *g_busy[PAR_MAX_THREADS];
+static int g_nfront;
+
+static bool busy_locked(const Tile *t) { for (int i = 0; i < PAR_MAX_THREADS; i++) if (g_busy[i] == t) return true; return false; }
+
+static Tile *front_take_locked(void) {
+	while (g_nfront > 0) {
+		Tile *t = g_front[0];
+		memmove(g_front, g_front + 1, sizeof *g_front * (size_t)--g_nfront);
+		if (tile_is_deferred(t) && !busy_locked(t)) return t; /* its reference goes with it */
+		tile_release(t);
+	}
+	return NULL;
+}
+
 /* The next tile to compute, with its job held in *job; false when there is nothing left to do. */
 static bool fill_next(FillJob **job, Tile **t) {
 	FillJob *dead = NULL, *prev = *job;
@@ -251,12 +278,14 @@ static bool fill_next(FillJob **job, Tile **t) {
 	plat_rw_exclusive(&g_fill_lock);
 	if (prev && --prev->users == 0 && !prev->linked) { prev->next = dead; dead = prev; }
 	*job = NULL;
+	g_busy[par_worker_index()] = NULL;
+	if ((*t = front_take_locked())) { g_busy[par_worker_index()] = *t; plat_rw_exclusive_done(&g_fill_lock); if (dead) fill_free(dead); return true; }
 	bool room = !spill_active_budget() || spill_room() > spill_active_budget() / 4;
 	while (g_fill_head) {
 		FillJob *j = g_fill_head;
 		/* no room, or only this list still holds the surface: nobody needs the tiles now */
 		if (!room || (j->keep.slot_refs && *j->keep.slot_refs <= 1)) j->at = j->n;
-		if (j->at < j->n) { *t = j->v[j->at++]; j->users++; *job = j; break; }
+		if (j->at < j->n) { *t = j->v[j->at++]; if (busy_locked(*t)) { *t = NULL; continue; } g_busy[par_worker_index()] = *t; j->users++; *job = j; break; }
 		fill_unlink_head_locked();
 		if (j->users == 0) { j->next = dead; dead = j; }
 	}
@@ -274,9 +303,11 @@ static void fill_worker(void *ctx, int item) {
 		PC_ZONE_BEGIN("defer.fill", CAT_WORKER);
 		if (tile_is_deferred(t)) realize_worker(&t, 0);
 		PC_ZONE_END();
-		if (!job_frame_pending()) continue;
+		if (!j) tile_release(t);
+		if (!j || !job_frame_pending()) continue; /* the frame itself waits for the first kind */
 		/* a frame wants the cores: go behind it in the queue (still counted in g_fill_workers) */
 		plat_rw_exclusive(&g_fill_lock);
+		g_busy[par_worker_index()] = NULL;
 		bool last = --j->users == 0 && !j->linked; /* a listed one is freed when it leaves the list */
 		plat_rw_exclusive_done(&g_fill_lock);
 		if (last) fill_free(j);
@@ -284,6 +315,16 @@ static void fill_worker(void *ctx, int item) {
 		(void)job_submit(&(JobDesc){ .prio = JOB_PRIO_PREFETCH, .n = 1, .fn = fill_worker }); /* nobody waits for it */
 		return;
 	}
+}
+
+/* Ends the caller's hold of g_fill_lock. */
+static void fill_start_unlock(int want) {
+	int more = imax(1, want) - g_fill_workers;
+	if (more > 0) g_fill_workers += more;
+	plat_rw_exclusive_done(&g_fill_lock);
+	if (more <= 0) return;
+	JobDesc d = { .prio = JOB_PRIO_PREFETCH, .n = more, .fn = fill_worker };
+	(void)job_submit(&d); /* nobody waits for it */
 }
 
 void defer_fill(const Surface *s) {
@@ -299,15 +340,25 @@ void defer_fill(const Surface *s) {
 	if (g_fill_tail) g_fill_tail->next = j; else g_fill_head = j;
 	g_fill_tail = j;
 	j->linked = true;
-	int more = imax(1, job_threads() / 2) - g_fill_workers; /* the other half stays free for frames */
-	if (more > 0) g_fill_workers += more;
-	plat_rw_exclusive_done(&g_fill_lock);
-	if (more <= 0) return;
-	JobDesc d = { .prio = JOB_PRIO_PREFETCH, .n = more, .fn = fill_worker };
-	(void)job_submit(&d); /* nobody waits for it */
+	fill_start_unlock(job_threads() / 2); /* the other half stays free for frames */
+}
+
+void defer_fill_first(Tile *const *tiles, int n) {
+	Tile *old[FRONT_MAX];
+	n = imin(n, FRONT_MAX);
+	for (int i = 0; i < n; i++) tile_retain(tiles[i]);
+	plat_rw_exclusive(&g_fill_lock);
+	int nold = g_nfront;
+	memcpy(old, g_front, sizeof *old * (size_t)nold);
+	memcpy(g_front, tiles, sizeof *g_front * (size_t)n);
+	g_nfront = n;
+	if (n) fill_start_unlock(job_threads() - 2); /* leaves the window's thread and one more */
+	else plat_rw_exclusive_done(&g_fill_lock);
+	for (int i = 0; i < nold; i++) tile_release(old[i]);
 }
 
 void defer_fill_stop(void) {
+	defer_fill_first(NULL, 0);
 	plat_rw_exclusive(&g_fill_lock);
 	FillJob *dead = NULL;
 	while (g_fill_head) {

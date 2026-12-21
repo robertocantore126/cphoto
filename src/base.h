@@ -55,6 +55,11 @@ int par_threads(void);
 /* 0 for the thread that called par_for (or any thread outside the pool), 1.. for workers:
  * an index into per-worker scratch buffers. */
 int par_worker_index(void);
+/* A thread that is not a pool worker and composes or adjusts: a per-worker slot of its own, so it does not
+ * share the window thread's buffers. */
+enum { PAR_OWN_THREADS = 2 };
+typedef enum { PAR_OWN_AUTOSAVE, PAR_OWN_PREFETCH } ParOwnThread;
+void par_adopt_thread(ParOwnThread who);
 
 double now_ms(void);
 bool cpu_has_avx2(void);

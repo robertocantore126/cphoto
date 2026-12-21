@@ -58,6 +58,9 @@ typedef struct {
 	const float *in;
 	float *out;
 	int w, h, x0, y0, rx, ry, rw, rh;
+	/* filter_ex_tile only: `in` holds just a window of the w x h image and `out` just the part to write;
+	 * both point where pixel (0, 0) would be. 0: they are w pixels wide. */
+	int in_stride, out_stride;
 } FilterPass;
 
 const char *filter_name(FilterKind k);
@@ -121,6 +124,13 @@ bool filter_ex_needs_full(FilterKind k);
 bool filter_ex_has_dialog(FilterKind k);
 void filter_ex_defaults(FilterKind k, FilterExParams *p);
 void filter_ex_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
+/* Filters whose pixel is a few samples of the picture at computed places: any part can be worked out
+ * alone, with the same result as the whole picture. filter_ex_reach: what the pixels of r read (with
+ * r itself), all in document pixels, inside dom; filter_ex_tile: writes r (rect_w(r) wide) from in,
+ * which holds window. */
+bool filter_ex_by_position(const FilterExParams *p);
+Rect filter_ex_reach(const FilterExParams *p, Rect dom, Rect r, int step);
+void filter_ex_tile(const FilterExParams *p, Rect dom, Rect r, const float *in, Rect window, float *out);
 void filter_distort_apply(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0);
 void filter_vkei_apply(const FilterExParams *p, const FilterPass *f);
 int filter_vkei_halo(const FilterExParams *p);

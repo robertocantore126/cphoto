@@ -378,6 +378,12 @@ Tile *tile_new_deferred(size_t len, TileRecipe *r, int tx, int ty) {
 	return t;
 }
 
+bool tile_recipe_is_cheap(Tile *t) {
+	plat_rw_shared(&t->lock);
+	bool c = t->recipe && t->recipe->cheap;
+	plat_rw_shared_done(&t->lock);
+	return c;
+}
 bool tile_is_deferred(const Tile *t) { return t->recipe && !t->data; }
 
 /* The tile's bytes no longer come from its recipe (the caller holds its lock exclusively, or its last reference). */

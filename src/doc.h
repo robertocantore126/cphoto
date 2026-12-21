@@ -584,6 +584,7 @@ bool fx_equal(const Fx *a, const Fx *b);
 const Layer *doc_active(const Document *d);
 int doc_insert_layer(Document *d, int index, const Layer *l); /* takes ownership of l's contents */
 void doc_remove_layer(Document *d, int index);
+void doc_keep_layers(Document *d, int lo, int hi); /* removes every layer outside lo..hi */
 void doc_move_layer(Document *d, int from, int to);
 void doc_unique_layer_name(const Document *d, const char *base, char *out, size_t cap);
 

@@ -295,6 +295,8 @@ static void blur_more_3x3(const FilterPass *f, int y0, int y1) {
 	}
 }
 
+void filter_radial_rows(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0, int y0, int y1);
+
 static void sample_premul_clamped(const float *buf, int w, int h, float fx, float fy, float out[4]) {
 	float sx = fx - 0.5f, sy = fy - 0.5f;
 	int x0 = (int)floorf(sx), y0 = (int)floorf(sy);
@@ -331,39 +333,6 @@ static void blur_motion(const FilterExParams *p, const FilterPass *f, int y0, in
 			float inv = 1.0f / (float)steps;
 			float *d = f->out + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
 			float a = acc[3] * inv;
-			if (a > 1e-6f) { d[0] = (acc[0] * inv) / a; d[1] = (acc[1] * inv) / a; d[2] = (acc[2] * inv) / a; }
-			else d[0] = d[1] = d[2] = 0.0f;
-			d[3] = a;
-		}
-	}
-}
-
-static void blur_radial(const FilterExParams *p, const FilterPass *f, int bw, int bh, int bx0, int by0, int y0, int y1) {
-	float amt = fex_clampf(p->base.amount, 0.0f, 100.0f);
-	float cx = (float)bx0 + (float)bw * p->cx - (float)f->x0;
-	float cy = (float)by0 + (float)bh * p->cy - (float)f->y0;
-	int max_n = p->quality == 0 ? 16 : p->quality == 2 ? 96 : 40;
-	for (int y = y0; y < y1; y++) {
-		for (int x = 0; x < f->w; x++) {
-			float fx = (float)x + 0.5f - cx, fy = (float)y + 0.5f - cy;
-			float r = sqrtf(fx * fx + fy * fy);
-			float path = p->mode == 0 ? (amt * FEX_PI / 180.0f) * r : (amt / 200.0f) * r;
-			int n = fex_clampi((int)ceilf(path), 1, max_n);
-			float acc[4] = { 0, 0, 0, 0 };
-			for (int i = 0; i <= n; i++) {
-				float u = (float)i / (float)n, sx, sy, s[4];
-				if (p->mode == 0) {
-					float t = (u - 0.5f) * amt * (FEX_PI / 180.0f), sn = sinf(t), cs = cosf(t);
-					sx = cx + fx * cs - fy * sn; sy = cy + fx * sn + fy * cs;
-				} else {
-					float sc = 1.0f - u * (amt / 200.0f);
-					sx = cx + fx * sc; sy = cy + fy * sc;
-				}
-				sample_premul_clamped(f->in, f->w, f->h, sx, sy, s);
-				acc[0] += s[0]; acc[1] += s[1]; acc[2] += s[2]; acc[3] += s[3];
-			}
-			float inv = 1.0f / (float)(n + 1), a = acc[3] * inv;
-			float *d = f->out + ((size_t)y * (size_t)f->w + (size_t)x) * 4;
 			if (a > 1e-6f) { d[0] = (acc[0] * inv) / a; d[1] = (acc[1] * inv) / a; d[2] = (acc[2] * inv) / a; }
 			else d[0] = d[1] = d[2] = 0.0f;
 			d[3] = a;
@@ -669,7 +638,7 @@ static void ex_row_worker(void *ctx, int y0, int y1) {
 	switch (p->base.kind) {
 	case FILTER_BLUR_MORE: blur_more_3x3(f, y0, y1); break;
 	case FILTER_MOTION_BLUR: blur_motion(p, f, y0, y1); break;
-	case FILTER_RADIAL_BLUR: blur_radial(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
+	case FILTER_RADIAL_BLUR: filter_radial_rows(p, f, j->bw, j->bh, j->bx0, j->by0, y0, y1); break;
 	case FILTER_SURFACE_BLUR: blur_surface(p->base.radius, p->base.threshold, f, y0, y1); break;
 	case FILTER_LENS_BLUR: blur_shape_or_lens(p, f, true, y0, y1); break;
 	case FILTER_SHAPE_BLUR: blur_shape_or_lens(p, f, false, y0, y1); break;

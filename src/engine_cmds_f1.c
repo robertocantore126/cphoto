@@ -2,6 +2,7 @@
  * Merge/Flatten, Auto Tone/Contrast/Color, Image > Adjustments, Scripts, Select. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "engine_defer.h"
 #include "adjust.h"
 #include "ops.h"
 #include "ops_vector.h"
@@ -384,12 +385,7 @@ static void apply_auto_levels(Session *s, int kind /* 0=Tone, 1=Contrast, 2=Colo
 			adj.levels[c + 1].in_white = lo < hi ? hi / 255.0f : 1.0f;
 		}
 	}
-	size_t np = (size_t)w * h;
-	float *px = xmalloc(np * 4 * sizeof(float));
-	surface_read_rgba_region(&l->pixels, b, px);
-	adjust_apply(px, (int)np, &adj, 1.0f, NULL, 8);
-	surface_write_rgba_region(&l->pixels, b, px);
-	xfree(px);
+	(void)engine_defer_adjust(d, &l->pixels, &adj, b, false); /* Levels is always deferrable */
 	session_invalidate_layer(s, l);
 	history_push(s, label);
 }
@@ -409,19 +405,21 @@ bool engine_adjust_pixels(Session *s, const Adjust *a, const char *label, char *
 	if (rect_is_empty(b)) { if (err) snprintf(err, cap, "nothing to adjust: the layer is empty%s", s->doc->has_selection ? " inside the selection" : ""); return false; }
 	Adjust adj = *a;
 	adj_lut_prepare(&adj);
-	size_t np = (size_t)rect_w(b) * rect_h(b);
-	float *px = xmalloc_try(np * 4 * sizeof(float));
-	float *cov = s->doc->has_selection ? xmalloc_try(np * sizeof(float)) : NULL;
-	if (!px || (s->doc->has_selection && !cov)) {
+	if (!engine_defer_adjust(s->doc, &l->pixels, &adj, b, true)) {
+		size_t np = (size_t)rect_w(b) * rect_h(b);
+		float *px = xmalloc_try(np * 4 * sizeof(float));
+		float *cov = s->doc->has_selection ? xmalloc_try(np * sizeof(float)) : NULL;
+		if (!px || (s->doc->has_selection && !cov)) {
+			xfree(px); xfree(cov);
+			if (err) snprintf(err, cap, "not enough memory to adjust an area this large");
+			return false;
+		}
+		surface_read_rgba_region(&l->pixels, b, px);
+		if (cov) surface_read_mask_region(&s->doc->selection, b, cov);
+		adjust_apply(px, (int)np, &adj, 1.0f, cov, 8);
+		surface_write_rgba_region(&l->pixels, b, px);
 		xfree(px); xfree(cov);
-		if (err) snprintf(err, cap, "not enough memory to adjust an area this large");
-		return false;
 	}
-	surface_read_rgba_region(&l->pixels, b, px);
-	if (cov) surface_read_mask_region(&s->doc->selection, b, cov);
-	adjust_apply(px, (int)np, &adj, 1.0f, cov, 8);
-	surface_write_rgba_region(&l->pixels, b, px);
-	xfree(px); xfree(cov);
 	session_invalidate_layer(s, l);
 	history_push(s, label);
 	return true;

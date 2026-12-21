@@ -154,6 +154,7 @@ static void autosave_worker(void *ctx) {
 	AutosaveJob *j = (AutosaveJob *)ctx;
 	char err[256] = "";
 	wchar_t leaf[64], fresh[520];
+	par_adopt_thread(PAR_OWN_AUTOSAVE);
 	plat_thread_set_low_priority(true);
 	bool ok = plat_wfmt(leaf, 64, L"recovery-new-%u.pcc", (unsigned)plat_process_id()) && recovery_file(leaf, fresh, 520);
 	if (!ok) snprintf(err, sizeof err, "the recovery folder could not be created");

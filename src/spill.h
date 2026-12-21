@@ -75,6 +75,7 @@ typedef struct Tile {
 Tile *tile_new(size_t len);   /* resident, contents undefined */
 Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len); /* cold LZ4-compressed tile; unpacks on first pin */
 Tile *tile_new_deferred(size_t len, TileRecipe *r, int tx, int ty); /* retains r; no pixel memory until read */
+bool tile_recipe_is_cheap(Tile *t); /* computing it costs about as much as reading it */
 bool tile_is_deferred(const Tile *t); /* reading it would compute it (a hint: another thread may be doing so) */
 void tile_recipe_release(TileRecipe *r);
 void tile_retain(Tile *t);

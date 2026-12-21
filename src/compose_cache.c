@@ -730,6 +730,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 		}
 		if (pass == 0) in_view_count = count;
 	}
+	if (!cache_keep_ready(c, d, list, &count, &in_view_count)) { PC_ZONE_END(); return extra; }
 	int L = c->dense_from;
 	if (c->edit_active && c->edit_hi < d->nlayers)
 		L = imax(c->edit_level, c->dense_from);

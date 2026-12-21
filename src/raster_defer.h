@@ -33,9 +33,16 @@ typedef struct { int xx, xy, x0, yx, yy, y0; } PixMap;
 void surface_defer_map(Surface *s, PixMap m, const Rect *clip);
 Rect pixmap_moved(PixMap m, Rect src); /* where the pixels of src end up */
 
+/* For a command that makes its deferred tiles itself: a recipe with one reference (spill.h), and the
+ * bytes of one tile of s, its default where it has none. */
+TileRecipe *tile_recipe_new(void (*fn)(void *, int, int, uint8_t *), void (*free_ctx)(void *), void *ctx, bool cheap);
+void surface_tile_copy(const Surface *s, int tx, int ty, uint8_t *out);
+
 /* Compute s's deferred tiles in the background: only while nothing on screen waits for the cores and
  * the memory budget has room, so it never pushes other tiles out. */
 void defer_fill(const Surface *s);
+/* These tiles before any other, replacing the last such list: what the screen is waiting for. */
+void defer_fill_first(Tile *const *tiles, int n);
 void defer_fill_stop(void); /* a document closes: drop what is queued */
 bool defer_fill_busy(void);
 

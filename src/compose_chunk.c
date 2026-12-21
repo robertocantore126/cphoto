@@ -43,6 +43,8 @@ void chunk_ctrl_record(CompChunkCtrl *cc, int units, double elapsed_ms) {
 /* ---- Shared CSR child index for CPU compositor (T4: keyed on topo_rev + parent_rev) ---- */
 static _Thread_local DocKidTree t_kids;
 
+void compose_kids_swap(DocKidTree *k) { DocKidTree t = t_kids; t_kids = *k; *k = t; }
+
 static void kids_build(DocKidTree *k, const Document *d) {
 	int n = d->nlayers;
 	PC_ZONE_BEGIN("compose.kids", CAT_WORKER);

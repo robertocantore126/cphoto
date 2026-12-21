@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "engine_defer.h"
 #include "raster_defer.h"
 #include "ops_vector.h"
 #include "io.h"
@@ -2117,89 +2118,6 @@ static void c_from_bg(Session *s) {
 	layer_unlock_all(s, s->doc->active);
 }
 
-typedef struct {
-	const Document *doc;
-	Surface *dst;
-	Rect r;
-	int tx0, ty0, ntx;
-	Tile **tiles;
-	bool over_white;
-} ComposeTilesJob;
-
-static void compose_tiles_worker(void *ctx, int i) {
-	ComposeTilesJob *j = ctx;
-	Tile *dt = j->tiles[i];
-	if (!dt) return;
-	int tx = j->tx0 + (i % j->ntx), ty = j->ty0 + (i / j->ntx);
-	Rect tr = rect_isect(tile_rect(tx, ty), j->r);
-	int w = rect_w(tr), h = rect_h(tr);
-	size_t n = (size_t)w * (size_t)h;
-	float *buf = compose_scratch(n * 4);
-	adj_look_set_exact(true);
-	compose_region(j->doc, tr, buf);
-	adj_look_set_exact(false);
-	if (j->over_white) {
-		for (size_t k = 0; k < n; k++) {
-			float *p = buf + k * 4;
-			float a = fclamp(p[3], 0.0f, 1.0f), ia = 1.0f - a;
-			p[0] = p[0] * a + ia; p[1] = p[1] * a + ia; p[2] = p[2] * a + ia; p[3] = 1.0f;
-		}
-	}
-	uint8_t *t = tile_pin_mut(dt);
-	PixelFormat fmt = j->dst->fmt;
-	int ch = pf_channels(fmt);
-	bool rgba8 = fmt.mode == MODE_RGB && fmt.sample == SAMPLE_U8 && fmt.alpha;
-	for (int y = tr.y0; y < tr.y1; y++) {
-		const float *row = buf + (size_t)(y - tr.y0) * (size_t)w * 4;
-		size_t base = ((size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (tr.x0 & (TILE_SIZE - 1))) * (size_t)ch;
-		if (rgba8) {
-			raster_pack_rgba8_simd(t + base, row, w);
-		} else {
-			float px[MAX_CHANNELS];
-			for (int x = 0; x < w; x++, row += 4, base += (size_t)ch) {
-				pf_from_rgba(fmt, row, px);
-				for (int c = 0; c < ch; c++) write_sample(t, fmt.sample, base + (size_t)c, px[c]);
-			}
-		}
-	}
-	tile_unpin_mut(dt);
-}
-
-static void compose_doc_to_surface_par(const Document *src_doc, Surface *dst_sf, Rect r, bool over_white) {
-	if (rect_is_empty(r)) return;
-	int tx0 = tile_of(r.x0), ty0 = tile_of(r.y0);
-	int tx1 = tile_of(r.x1 - 1), ty1 = tile_of(r.y1 - 1);
-	int ntx = tx1 - tx0 + 1, nty = ty1 - ty0 + 1, nt = ntx * nty;
-	bool rgba8 = dst_sf->fmt.mode == MODE_RGB && dst_sf->fmt.sample == SAMPLE_U8 && dst_sf->fmt.alpha;
-	Tile *stk[128];
-	Tile **tiles = nt <= 128 ? stk : xmalloc((size_t)nt * sizeof(Tile *));
-	int work = 0;
-	for (int ty = ty0; ty <= ty1; ty++) {
-		for (int tx = tx0; tx <= tx1; tx++) {
-			int idx = (ty - ty0) * ntx + (tx - tx0);
-			Rect tr = rect_isect(tile_rect(tx, ty), r);
-			if (rect_is_empty(tr)) { tiles[idx] = NULL; continue; }
-			if (rgba8 && rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) {
-				Tile *direct = compose_find_direct_rgba8_tile(src_doc, tr, NULL, 0);
-				if (direct) {
-					tile_retain(direct);
-					surface_put_tile(dst_sf, tx, ty, direct);
-					tiles[idx] = NULL;
-					continue;
-				}
-			}
-			tiles[idx] = surface_tile_mut(dst_sf, tx, ty);
-			work++;
-		}
-	}
-	if (work > 0) {
-		ComposeTilesJob job = { src_doc, dst_sf, r, tx0, ty0, ntx, tiles, over_white };
-		if (nt == 1) compose_tiles_worker(&job, 0);
-		else par_for(nt, compose_tiles_worker, &job);
-	}
-	if (tiles != stk) xfree(tiles);
-}
-
 /* Composite the active layer into the one below (Merge Down). */
 static void c_merge_down(Session *s) {
 	Document *d = s->doc;
@@ -2222,20 +2140,14 @@ static void c_merge_down(Session *s) {
 		if (lo->has_mask) r = rect_isect(rect_union(r, layer_tile_bounds(lo)), doc_bounds(d));
 		if (!rect_is_empty(r)) {
 			/* a two-layer document with the lower layer as is, to reuse the compositor */
-			Document tmp = *d;
-			Layer p0 = *lo, p1 = *up;
-			p0.parent_id = 0; p1.parent_id = 0;
-			p0.blend = BLEND_NORMAL; p0.opacity = 1; p0.fill_opacity = 1; p0.clipped = false; p0.visible = true;
-			memset(&p0.fx, 0, sizeof p0.fx);
-			memset(&p0.fx_stack, 0, sizeof p0.fx_stack);
-			surface_clone(&p0.pixels, &lo->pixels);
-			if (lo->has_mask) surface_clone(&p0.mask, &lo->mask);
-			const Layer *pair[2] = { &p0, &p1 };
-			tmp.layers = pair; tmp.llist = NULL;
-			tmp.nlayers = 2; tmp.kids = NULL; tmp.kids_lock = 0; tmp.hot = NULL; tmp.hot_lock = 0; /* the copy owns neither */
-			compose_doc_to_surface_par(&tmp, &lo->pixels, r, false); doc_hot_free(&tmp);
-			surface_free(&p0.pixels);
-			if (lo->has_mask) surface_free(&p0.mask);
+			Document *two = doc_clone(d);
+			doc_keep_layers(two, i - 1, i);
+			Layer *p0 = doc_layer_mut(two, 0);
+			doc_layer_meta_mut(two, 1)->parent_id = 0;
+			p0->parent_id = 0;
+			p0->blend = BLEND_NORMAL; p0->opacity = 1; p0->fill_opacity = 1; p0->clipped = false; p0->visible = true;
+			layer_fx_drop(p0);
+			engine_defer_composite(two, &lo->pixels, r, false, true);
 			if (lo->has_mask) mask_drop(lo); /* the composite already has both masks */
 			session_invalidate(s, r);
 			session_refresh_layer_fx(s, lo);
@@ -2259,11 +2171,15 @@ static void c_flatten(Session *s) {
 	layer_init(&bg, d, "Background");
 	bg.is_background = true;
 	bg.locks.position = bg.locks.transparent = true;
-	compose_doc_to_surface_par(d, &bg.pixels, db, true);
+	uint8_t *same = engine_opaque_tiles(d); /* white behind them changes nothing: the canvas already shows the result */
+	engine_defer_composite(doc_clone(d), &bg.pixels, db, true, true);
 	while (d->nlayers) doc_remove_layer(d, d->nlayers - 1);
 	doc_insert_layer(d, 0, &bg);
 	d->active = 0;
-	session_invalidate(s, db);
+	int tw = tile_of(d->w - 1) + 1, nt = tw * (tile_of(d->h - 1) + 1);
+	cache_invalidate(&s->cache, rect_make(0, 0, 0, 0));
+	for (int i = 0; i < nt; i++) if (!same[i]) session_invalidate(s, rect_isect(tile_rect(i % tw, i / tw), db));
+	xfree(same);
 	history_push(s, "Flatten Image");
 }
 

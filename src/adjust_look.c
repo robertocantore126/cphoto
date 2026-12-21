@@ -474,7 +474,7 @@ static void look_lut_apply(float *rgba, int n, const float *lut, float str, cons
 }
 
 static _Thread_local bool t_look_exact;
-void adj_look_set_exact(bool on) { t_look_exact = on; }
+bool adj_look_set_exact(bool on) { bool was = t_look_exact; t_look_exact = on; return was; }
 
 void adj_look_buf(float *rgba, int n, const Adjust *in_a, float mix, const float *coverage) {
 	if (!rgba || n <= 0 || !in_a) return;

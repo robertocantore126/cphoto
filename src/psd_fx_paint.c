@@ -9,6 +9,7 @@
 #include "psd_fx_dist.h"
 #include "psd_fx_ctx.h"
 #include "compose.h"
+#include "raster_defer.h"
 #include "ops.h"
 #include "psd_fx_cache.h"
 #include "job.h"
@@ -553,6 +554,7 @@ static float fx_reach(const Fx *fx) {
 }
 
 bool psd_fx_build(const Layer *src, const Fx *fx, const Document *d, FxStack *st, FxStats *stats, char *err, size_t cap) {
+	surface_realize(&src->pixels); /* on every core, not one by one as the bands read them */
 	if (!fx->on || fx->n == 0) return true;
 	bool is_grp = src->kind == LAYER_GROUP;
 	Rect sb = is_grp ? compose_group_bounds(d, src) : surface_content_bounds(&src->pixels);

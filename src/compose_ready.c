@@ -1,0 +1,93 @@
+/* Which tiles of the canvas can be composed now (compose.h): a command may have left the pixels a tile
+ * needs still to be computed (raster_defer.h). Drawing it anyway would hold the frame for as long as
+ * that takes, so the canvas keeps showing what it has there and the tile comes a frame or two later. */
+#define PC_MEM_TAG MEM_SCRATCH
+#include "compose.h"
+#include "raster_defer.h"
+#include "plat.h"
+#include "trace/trace.h"
+
+enum { WAIT_MAX = 2048 };
+typedef struct { Tile *t[WAIT_MAX]; int n; bool full; } Waits;
+
+static void need(Waits *w, const Surface *s, int ox, int oy, Rect r) {
+	if (!s->may_defer) return;
+	r = rect_make(r.x0 - ox, r.y0 - oy, r.x1 - ox, r.y1 - oy);
+	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
+		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
+			Tile *t = surface_tile_get(s, tx, ty);
+			if (!t || !tile_is_deferred(t)) continue;
+			if (w->n < WAIT_MAX) w->t[w->n++] = t; else w->full = true;
+		}
+}
+
+static void needs_of(Waits *w, const Document *d, int idx, int tw) {
+	Rect r = tile_rect(idx % tw, idx / tw);
+	w->n = 0;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (!l->visible || !(l->pixels.may_defer || l->mask.may_defer)) continue;
+		need(w, &l->pixels, l->ox, l->oy, r);
+		if (l->has_mask) need(w, &l->mask, l->ox, l->oy, r);
+	}
+}
+
+/* idx: canvas tiles, tw per row, most wanted first. Moves the ones that can be drawn to the front,
+ * keeping their order, and returns how many they are. */
+int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, double wait_ms) {
+	bool any = false;
+	for (int i = 0; !any && i < d->nlayers; i++) any = d->layers[i]->visible && (d->layers[i]->pixels.may_defer || d->layers[i]->mask.may_defer);
+	if (!any || n <= 0) return n;
+	PC_ZONE_BEGIN("compose.ready", CAT_UI);
+	Waits *w = pc_alloc(sizeof *w, MEM_SCRATCH);
+	Tile **quick = pc_alloc(sizeof(Tile *) * WAIT_MAX, MEM_SCRATCH), **slow = pc_alloc(sizeof(Tile *) * WAIT_MAX, MEM_SCRATCH);
+	int nq = 0, ns = 0;
+	w->full = false;
+	for (int i = 0; i < n; i++) {
+		needs_of(w, d, (int)idx[i], tw);
+		for (int k = 0; k < w->n; k++) {
+			bool cheap = tile_recipe_is_cheap(w->t[k]);
+			if (cheap && nq < WAIT_MAX) quick[nq++] = w->t[k];
+			else if (!cheap && ns < WAIT_MAX) slow[ns++] = w->t[k];
+		}
+	}
+	tiles_realize(quick, nq); /* about as fast as reading them */
+	uint64_t t0 = plat_ticks(), end = t0 + (uint64_t)(wait_ms * (double)plat_tick_freq() / 1000.0);
+	int left = ns;
+	if (ns) {
+		defer_fill_first(slow, ns);
+		while (left > 0 && plat_ticks() < end) {
+			left = 0;
+			for (int i = 0; i < ns; i++) left += tile_is_deferred(slow[i]);
+			if (left) plat_sleep(1);
+		}
+	}
+	int ready = n;
+	if (left) {
+		uint32_t *late = pc_alloc(sizeof(uint32_t) * (size_t)n, MEM_SCRATCH);
+		int nl = 0;
+		ready = 0;
+		for (int i = 0; i < n; i++) {
+			needs_of(w, d, (int)idx[i], tw);
+			if (w->n) late[nl++] = idx[i]; else idx[ready++] = idx[i];
+		}
+		for (int i = 0; i < nl; i++) idx[ready + i] = late[i];
+		pc_free(late);
+	}
+	pc_free(slow); pc_free(quick); pc_free(w);
+	PC_ZONE_NOTE("%d of %d tiles ready, %d quick, %d slow", ready, n, nq, ns);
+	PC_ZONE_END();
+	return ready;
+}
+
+/* The same for a list cache_update is about to compose: the tiles that wait stay dirty. False: none is ready. */
+bool cache_keep_ready(CompCache *c, const Document *d, int *list, int *count, int *in_view) {
+	if (!c->progressive || c->slice_ms <= 0.0f || c->edit_active) return true;
+	int ready = compose_ready_tiles(d, (uint32_t *)list, *count, c->tw, 6.0);
+	if (ready == *count) return true;
+	c->slice_pending = true;
+	for (int i = ready; i < *count; i++) c->dirty[list[i]] = 1;
+	*count = ready;
+	*in_view = imin(*in_view, ready);
+	return ready > 0;
+}

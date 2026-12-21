@@ -53,6 +53,15 @@ void compose_nest_end(const ComposeNest *s) {
 	t_nest--; compose_set_subrect_ctx(s->c, s->tx, s->ty, t_shift, s->x0, s->y0, s->ro);
 	t_in_split = s->split; t_in_chunk = s->chunk; t_in_run = s->run; t_split_fill = s->fill;
 }
+void compose_alone_begin(ComposeAlone *s, bool exact) {
+	s->shift = t_shift; s->refine = t_in_refine; s->it = t_interrupt; s->kind_sub = t_kind_sub;
+	compose_nest_begin(&s->nest); compose_side_begin(&s->side, exact);
+	t_shift = 0; t_in_refine = false; t_interrupt = INTERRUPT_NONE;
+}
+void compose_alone_end(const ComposeAlone *s) {
+	compose_side_end(&s->side); compose_nest_end(&s->nest);
+	t_shift = s->shift; t_in_refine = s->refine; t_interrupt = s->it; t_kind_sub = s->kind_sub;
+}
 
 static CounterId kind_tick_counter(LayerKind k) {
 	static const CounterId map[] = {

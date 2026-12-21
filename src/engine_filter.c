@@ -1,6 +1,9 @@
 /* Engine-side filter application on the active layer's pixels or mask (honouring the selection). */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "engine.h"
+#include "raster_defer.h"
+#include "job.h"
+#include "spill.h"
 #include "trace/trace.h"
 #include <stdio.h>
 #include <string.h>
@@ -96,6 +99,90 @@ static bool apply_filter_chunked(const Document *d, Surface *sf, const FilterExP
 	return true;
 }
 
+/* ---- deferred ---- */
+
+typedef struct { FilterExParams p; Rect dom; int grow; bool position, has_sel, direct; Surface sel; float *whole; int64_t reserved; } FilterOp;
+
+static void filter_op_free(void *vp) {
+	FilterOp *o = vp;
+	if (o->has_sel) surface_free(&o->sel);
+	if (o->whole) { xfree(o->whole); spill_release(o->reserved); }
+}
+
+static void filter_op(Surface *dst, const Surface *src, Rect r, const void *vp) {
+	const FilterOp *o = vp;
+	if (rect_is_empty(r)) return;
+	Rect g = o->whole ? o->dom : o->position ? filter_ex_reach(&o->p, o->dom, r, 1)
+		: rect_isect(rect_make(r.x0 - o->grow, r.y0 - o->grow, r.x1 + o->grow, r.y1 + o->grow), o->dom);
+	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g), m = (size_t)rect_w(r) * (size_t)rect_h(r);
+	float *in = o->whole, *out = xmalloc((o->position ? m : n) * 4 * sizeof(float)), *wb = xmalloc(m * 4 * sizeof(float));
+	float *sel = o->has_sel ? xmalloc(m * sizeof(float)) : NULL;
+	if (!in) { in = xmalloc(n * 4 * sizeof(float)); surface_read_rgba_region(src, g, in); }
+	if (sel) surface_read_mask_region(&o->sel, r, sel);
+	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
+	if (o->position) {
+		filter_ex_tile(&o->p, o->dom, r, in, g, out);
+		float *px = xmalloc(m * 4 * sizeof(float)); /* the blend below wants both at the same place */
+		for (int y = 0; y < fp.rh; y++) memcpy(px + (size_t)y * fp.rw * 4, in + ((size_t)(fp.ry + y) * fp.w + fp.rx) * 4, (size_t)fp.rw * 4 * sizeof(float));
+		FilterPass one = { px, out, fp.rw, fp.rh, r.x0, r.y0, 0, 0, fp.rw, fp.rh };
+		if (!o->direct) blend_filter_chunk(&one, sel, o->p.base.kind, r, wb);
+		else for (size_t i = 0; i < m; i++) { memcpy(wb + i * 4, out + i * 4, 3 * sizeof(float)); wb[i * 4 + 3] = px[i * 4 + 3]; } /* as the one-buffer route: no rounding through the blend */
+		xfree(px);
+	} else {
+		filter_ex_apply(&o->p, &fp, rect_w(o->dom), rect_h(o->dom), o->dom.x0, o->dom.y0);
+		blend_filter_chunk(&fp, sel, o->p.base.kind, r, wb);
+	}
+	surface_write_rgba_region(dst, r, wb);
+	if (!o->whole) xfree(in);
+	xfree(sel); xfree(wb); xfree(out);
+}
+
+typedef struct { const Surface *s; Rect g; float *px; } ReadJob;
+static void read_rows(void *vp, int i) {
+	const ReadJob *j = vp;
+	Rect b = rect_make(j->g.x0, j->g.y0 + i * TILE_SIZE, j->g.x1, imin(j->g.y0 + (i + 1) * TILE_SIZE, j->g.y1));
+	surface_read_rgba_region(j->s, b, j->px + (size_t)(b.y0 - j->g.y0) * rect_w(j->g) * 4);
+}
+
+/* The most any tile of r reads, tried on some of the tiles. */
+static int64_t worst_reach(const FilterExParams *p, Rect dom, Rect r) {
+	int64_t most = 0, nt = (int64_t)(rect_w(r) / TILE_SIZE + 1) * (rect_h(r) / TILE_SIZE + 1);
+	int every = nt > 1024 ? TILE_SIZE * 4 : TILE_SIZE;
+	for (int y = r.y0; y < r.y1; y += every)
+		for (int x = r.x0; x < r.x1; x += every) {
+			Rect g = filter_ex_reach(p, dom, rect_isect(rect_make(x, y, x + TILE_SIZE, y + TILE_SIZE), r), 32);
+			int64_t a = (int64_t)rect_w(g) * rect_h(g);
+			if (a > most) most = a;
+		}
+	return most;
+}
+
+enum { FILTER_DEFER_AREA = 20000000, FILTER_WINDOW_MAX = 4000000, FILTER_WHOLE_MAX = 32000000 };
+
+/* True: the layer now holds the result as deferred tiles. */
+static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p, Rect r, Rect dom, int grow, bool gen) {
+	int64_t area = (int64_t)rect_w(r) * rect_h(r);
+	FilterOp o = { .p = *p, .dom = dom, .grow = grow, .position = filter_ex_by_position(p) };
+	if (gen || area <= 512 * 512) return false;
+	if (o.position) {
+		int64_t whole = (int64_t)rect_w(dom) * rect_h(dom);
+		if (worst_reach(p, dom, r) > FILTER_WINDOW_MAX) { /* one buffer for all, while it is small enough */
+			o.reserved = whole * 4 * (int64_t)sizeof(float);
+			if (whole > FILTER_WHOLE_MAX || !spill_reserve_op(o.reserved, NULL, 0)) return false;
+			if (!(o.whole = xmalloc_try((size_t)o.reserved))) { spill_release(o.reserved); return false; }
+			ReadJob j = { sf, dom, o.whole };
+			par_for((rect_h(dom) + TILE_SIZE - 1) / TILE_SIZE, read_rows, &j);
+		}
+	} else if (filter_ex_needs_full(p->base.kind) || area < FILTER_DEFER_AREA || grow > TILE_SIZE) return false; /* small: the graphics card does it in ms */
+	o.has_sel = d->has_selection;
+	o.direct = !o.has_sel && rect_w(r) == rect_w(dom) && rect_h(r) == rect_h(dom);
+	if (o.has_sel) surface_clone(&o.sel, &d->selection);
+	surface_defer_op(sf, r, &(DeferOp){ .fn = filter_op, .params = &o, .psize = sizeof o, .free_params = filter_op_free,
+		.all_tiles = pf_channels(sf->fmt) < 4 || sf->def[pf_channels(sf->fmt) - 1] > 0.0f });
+	defer_fill(sf);
+	return true;
+}
+
 bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_hist, Interrupt it, char *err, size_t err_cap) {
 	engine_xf_bake_wait(s);
 	if (err && err_cap > 0) err[0] = 0;
@@ -129,6 +216,13 @@ bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_his
 	int grow = filter_ex_halo(&p);
 	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
 	Rect dom = (masked || gen) ? doc_bounds(d) : rect_union(doc_bounds(d), r);
+	if (filter_defer(d, sf, &p, r, dom, grow, gen)) {
+		session_invalidate(s, rect_isect(r, doc_bounds(d)));
+		session_refresh_layer_fx(s, l);
+		if (push_hist) history_push(s, filter_ex_name(k));
+		interrupt_progress(it, 1.0f);
+		return true;
+	}
 	if (!full && !CPHOTO_SW(CPHOTO_NO_CHUNKED_FILTER) && (int64_t)rect_w(r) * (int64_t)rect_h(r) > 512 * 512) {
 		if (!apply_filter_chunked(d, sf, &p, r, dom, grow, it, err, err_cap)) return false;
 		surface_prune(sf);

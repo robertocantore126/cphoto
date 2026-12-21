@@ -580,6 +580,7 @@ static volatile long g_lazy_bg_busy, g_lazy_bg_stop;
 
 static void lazy_prefetch_worker(void *vctx) {
 	LazyPrefetchJob *j = (LazyPrefetchJob *)vctx;
+	par_adopt_thread(PAR_OWN_PREFETCH);
 	/* one layer at a time, and no lowered disk priority: an edit may wait for the one being read */
 	plat_thread_set_low_priority(true);
 	for (int i = 0; i < j->count && !g_lazy_bg_stop; i++) doc_load_layers_batch(&j->layers[i], 1, false, true);

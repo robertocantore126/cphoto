@@ -1,6 +1,7 @@
 /* Layer group hierarchy operations (EN1) and FX6 rasterization commands. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "engine_defer.h"
 #include "compose.h"
 #include "ops_vector.h"
 #include "psd_fx.h"
@@ -113,25 +114,13 @@ bool layer_merge_group(Session *s, int idx) {
 	if (lo < idx) {
 		Rect r = group_union_bounds(d, lo, idx);
 		if (!rect_is_empty(r)) {
-			const Layer **tl = xmalloc((size_t)cnt * sizeof(const Layer *));
-			for (int k = 0; k < cnt - 1; k++) tl[k] = d->layers[lo + k];
-			Layer top = *d->layers[idx];
-			top.parent_id = 0;
-			top.visible = true;
-			top.blend = BLEND_NORMAL;
-			tl[cnt - 1] = &top;
-			Document tmp = *d; /* a copy owns neither the kid tree nor the hot table: compose builds its own */
-			tmp.layers = tl; tmp.llist = NULL; tmp.kids = NULL; tmp.kids_lock = 0; tmp.hot = NULL; tmp.hot_lock = 0;
-			tmp.nlayers = cnt;
-			for (int by = r.y0; by < r.y1; by += TILE_SIZE) {
-				Rect b = rect_make(r.x0, by, r.x1, imin(by + TILE_SIZE, r.y1));
-				size_t n = (size_t)rect_w(b) * rect_h(b);
-				float *buf = xmalloc(n * 4 * sizeof(float));
-				compose_region(&tmp, b, buf);
-				surface_write_rgba_region(&nl.pixels, b, buf);
-				xfree(buf);
-			}
-			xfree(tl); doc_kids_free(&tmp); doc_hot_free(&tmp);
+			Document *part = doc_clone(d);
+			doc_keep_layers(part, lo, idx);
+			Layer *top = doc_layer_meta_mut(part, cnt - 1);
+			top->parent_id = 0;
+			top->visible = true;
+			top->blend = BLEND_NORMAL;
+			engine_defer_composite(part, &nl.pixels, r, false, false);
 		}
 	}
 	for (int k = idx; k >= lo; k--) doc_remove_layer(d, k);
