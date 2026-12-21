@@ -308,6 +308,17 @@ static LRESULT handle_pointer(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 
 /* ---- window procedure ---- */
 
+static bool g_shutdown_blocked;
+static void update_shutdown_block(HWND hwnd, const App *a) {
+	bool want = a && a->s.doc && a->s.modified;
+	if (want && !g_shutdown_blocked) g_shutdown_blocked = ShutdownBlockReasonCreate(hwnd, L"Unsaved changes") != FALSE;
+	else if (!want && g_shutdown_blocked) { ShutdownBlockReasonDestroy(hwnd); g_shutdown_blocked = false; }
+}
+static LRESULT handle_query_endsession(HWND hwnd, const App *a) {
+	update_shutdown_block(hwnd, a);
+	return g_shutdown_blocked ? FALSE : TRUE;
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	app_replay_record_msg(msg, wp, lp, key_mods());
 	App *a = &g_app;
@@ -336,6 +347,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		trace_gauge(G_FRAME_MS, a->frame_ms);
 		PC_COUNT(C_FRAMES, 1);
 		trace_frame_end();
+		update_shutdown_block(hwnd, a);
 		update_ants_timer();
 		return 0;
 	}
@@ -502,10 +514,13 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	case WM_APP_LLM_REQ:
 		app_llm_handle_msg(a, hwnd);
 		return 0;
+	case WM_QUERYENDSESSION:
+		return handle_query_endsession(hwnd, a);
 	case WM_CLOSE:
 		if (app_wants_close(a)) DestroyWindow(hwnd);
 		return 0;
 	case WM_DESTROY:
+		update_shutdown_block(hwnd, NULL);
 		plat_present_shutdown();
 		PostQuitMessage(0);
 		return 0;

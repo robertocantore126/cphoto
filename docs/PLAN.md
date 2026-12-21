@@ -22,13 +22,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part A: data loss and crashes
 
-### A8. Windows shutdown or sign-out drops unsaved work — Read
-
-- **Cause:** `wndproc` in `main.c` handles `WM_CLOSE` but not `WM_QUERYENDSESSION`.
-- **Fix:** when the document is modified, return FALSE and call `ShutdownBlockReasonCreate` with
-  "Unsaved changes". Remove the reason after a save or close. `wndproc` is already over the function
-  limit, so put the code in a helper.
-
 ### A9. A linked or edited Smart Object can miss an update — Read
 
 - **Cause:** `m3_refresh_linked` (`engine_m3.c:484`) and `app_smart_poll` (`app_smart.c:247`) store the
