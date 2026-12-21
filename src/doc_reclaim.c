@@ -341,7 +341,7 @@ void doc_hot_mark(Document *d, int index) {
 }
 
 const DocHotTable *doc_hot_ensure(const Document *d) {
-	if (!d || cphoto_env_opt_in("CPHOTO_NO_HOT_TABLE")) return NULL;
+	if (!d || CPHOTO_SW(CPHOTO_NO_HOT_TABLE)) return NULL;
 	Document *md = (Document *)d;
 	while (plat_cas(&md->hot_lock, 1, 0) != 0) {}
 	DocHotTable *h = md->hot;
@@ -432,7 +432,43 @@ LayerLazy *layer_lazy_retain(LayerLazy *lz) {
 void layer_lazy_release(LayerLazy *lz) {
 	if (!lz || plat_dec(&lz->refs) > 0) return;
 	if (lz->free_ctx && lz->ctx) lz->free_ctx(lz->ctx);
+	if (lz->shared) surface_free(&lz->px);
+	if (lz->shared && lz->shared_mask) surface_free(&lz->mask);
 	xfree(lz);
+}
+
+static void lazy_adopt(Surface *dst, const Surface *src) {
+	uint64_t v = dst->ver;
+	surface_free(dst);
+	surface_clone(dst, src);
+	dst->ver = v + 1;
+}
+
+/* Give l (held at "loading" by the caller) the pixels another holder of its LayerLazy has loaded. */
+bool layer_lazy_take(Layer *l) {
+	LayerLazy *lz = l->lazy;
+	if (lz->refs < 2) return false;
+	plat_rw_shared(&lz->share_lock);
+	bool ok = lz->shared && (lz->shared_mask || !l->has_mask);
+	if (ok) lazy_adopt(&l->pixels, &lz->px);
+	if (ok && l->has_mask) lazy_adopt(&l->mask, &lz->mask);
+	plat_rw_shared_done(&lz->share_lock);
+	return ok;
+}
+
+/* l has just loaded: leave its tiles for the other holders (history states of a renamed hidden
+ * layer), or drop them for the ones a holder left first. Without this each state had its own copy. */
+void layer_lazy_share(Layer *l) {
+	LayerLazy *lz = l->lazy;
+	if (lz->refs < 2 || layer_lazy_take(l)) return;
+	plat_rw_exclusive(&lz->share_lock);
+	if (!lz->shared) {
+		surface_clone(&lz->px, &l->pixels);
+		lz->shared_mask = l->has_mask;
+		if (l->has_mask) surface_clone(&lz->mask, &l->mask);
+		lz->shared = true;
+	}
+	plat_rw_exclusive_done(&lz->share_lock);
 }
 
 static PlatRw g_lazy_fail_lock;
@@ -461,16 +497,17 @@ void layer_lazy_note_failure(Layer *l) {
 void layer_ensure_loaded_slow(Layer *l) {
 	if (!l || !l->lazy) return;
 	LayerLazy *lz = l->lazy;
-	long st = plat_cas(&l->lazy_state, 1, 0);
-	if (st == 0) {
-		bool ok = lz->decode ? lz->decode(l, lz->ctx) : true;
-		plat_barrier();
-		plat_xchg(&l->lazy_state, ok ? 2 : 3);
-		if (!ok) layer_lazy_note_failure(l);
-		return;
+	long st;
+	while ((st = plat_cas(&l->lazy_state, 1, 0)) == 1) plat_sleep(0); /* loading, or being cloned */
+	if (st != 0) return;
+	bool ok = layer_lazy_take(l);
+	if (!ok) {
+		ok = lz->decode ? lz->decode(l, lz->ctx) : true;
+		if (ok) layer_lazy_share(l);
 	}
-	if (st == 3) return;
-	while ((st = plat_cas(&l->lazy_state, 2, 2)) != 2 && st != 3) plat_sleep(0);
+	if (!ok) layer_lazy_note_failure(l);
+	plat_barrier();
+	plat_xchg(&l->lazy_state, ok ? 2 : 3);
 }
 
 bool layer_retry_load(Layer *l) {
@@ -502,13 +539,14 @@ bool doc_load_layers_batch(Layer *const *layers, int count, bool retry_failed, b
 }
 
 typedef struct { Layer **layers; int count; } LazyPrefetchJob;
-static volatile long g_lazy_bg_busy;
+static volatile long g_lazy_bg_busy, g_lazy_bg_stop;
 
 static void lazy_prefetch_worker(void *vctx) {
 	LazyPrefetchJob *j = (LazyPrefetchJob *)vctx;
-	plat_thread_set_background(true);
-	doc_load_layers_batch(j->layers, j->count, false, true);
-	plat_thread_set_background(false);
+	/* one layer at a time, and no lowered disk priority: an edit may wait for the one being read */
+	plat_thread_set_low_priority(true);
+	for (int i = 0; i < j->count && !g_lazy_bg_stop; i++) doc_load_layers_batch(&j->layers[i], 1, false, true);
+	plat_thread_set_low_priority(false);
 	for (int i = 0; i < j->count; i++) layer_release(j->layers[i]);
 	xfree(j->layers);
 	xfree(j);
@@ -542,8 +580,11 @@ void doc_lazy_prefetch_kick(const Document *d) {
 	}
 }
 
+/* Stops the background load after the layer it is on; the others load when they are needed. */
 void doc_lazy_prefetch_wait(void) {
+	plat_xchg(&g_lazy_bg_stop, 1);
 	while (plat_cas(&g_lazy_bg_busy, 0, 0) != 0) plat_sleep(1);
+	plat_xchg(&g_lazy_bg_stop, 0);
 }
 
 void doc_detach_lazy(Document *d) {

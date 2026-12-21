@@ -129,7 +129,7 @@ bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_his
 	int grow = filter_ex_halo(&p);
 	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
 	Rect dom = (masked || gen) ? doc_bounds(d) : rect_union(doc_bounds(d), r);
-	if (!full && !cphoto_env_opt_in("CPHOTO_NO_CHUNKED_FILTER") && (int64_t)rect_w(r) * (int64_t)rect_h(r) > 512 * 512) {
+	if (!full && !CPHOTO_SW(CPHOTO_NO_CHUNKED_FILTER) && (int64_t)rect_w(r) * (int64_t)rect_h(r) > 512 * 512) {
 		if (!apply_filter_chunked(d, sf, &p, r, dom, grow, it, err, err_cap)) return false;
 		surface_prune(sf);
 		session_invalidate(s, rect_isect(r, doc_bounds(d)));

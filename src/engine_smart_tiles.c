@@ -193,7 +193,7 @@ static void smart_tile_worker(void *ctx, int idx) {
 
 bool smart_apply_filter_tiled(const Document *d, const SmartData *sd, Surface *res,
                               const SmartFilterEntry *fe, uint64_t stage_key, const Rect *dirty_roi, bool *out_clipped) {
-	if (!cphoto_env_on("CPHOTO_SMART_TILES")) return false;
+	if (!CPHOTO_SW(CPHOTO_SMART_TILES)) return false;
 	FilterKind k = (FilterKind)fe->kind;
 	SmartTileJob job;
 	memset(&job, 0, sizeof job);

@@ -38,7 +38,7 @@ bool compose_look_is_spatial(const Layer *l) {
  * (Detail: sharpen + lum/color NR + outliers, Optical Vignette, Effects: post-crop vignette + grain).
  * Distortion/CA and Lens Blur stay on the CPU path. */
 bool compose_look_can_gpu_spatial(const Document *d, int li) {
-	if (!d || li < 0 || li >= d->nlayers || cphoto_env_opt_in("CPHOTO_NO_GPU_LOOK")) return false;
+	if (!d || li < 0 || li >= d->nlayers || CPHOTO_SW(CPHOTO_NO_GPU_LOOK)) return false;
 	const Layer *l = d->layers[li];
 	if (!l->visible || l->parent_id != 0 || l->clipped || !compose_look_is_spatial(l)) return false;
 	if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) return false;
@@ -53,7 +53,7 @@ bool compose_look_can_gpu_spatial(const Document *d, int li) {
 }
 
 int compose_look_top_gpu_idx(const Document *d) {
-	if (!d || cphoto_env_opt_in("CPHOTO_NO_GPU_LOOK")) return -1;
+	if (!d || CPHOTO_SW(CPHOTO_NO_GPU_LOOK)) return -1;
 	for (int i = d->nlayers - 1; i >= 0; i--) {
 		if (!d->layers[i]->visible) continue;
 		return compose_look_can_gpu_spatial(d, i) ? i : -1;

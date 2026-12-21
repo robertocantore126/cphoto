@@ -138,7 +138,7 @@ static void tent_col_job(void *ctx, int x) {
 
 static bool fxmap_tent_gpu(FxMap *m, int r, float f, float norm) {
 	uint64_t np = (uint64_t)m->w * (uint64_t)m->h;
-	if (!cphoto_env_on("CPHOTO_GPU_FILTERS") || np < (256u << 10) || np > (32u << 20) || r < 4) return false;
+	if (!CPHOTO_SW(CPHOTO_GPU_FILTERS) || np < (256u << 10) || np > (32u << 20) || r < 4) return false;
 	PlatGpu *g = plat_gpu_shared();
 	if (!g) return false;
 	int tr = 2 * r;

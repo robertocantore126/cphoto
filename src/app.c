@@ -150,6 +150,7 @@ static void draw_dialogs(App *a) {
 		break;
 	case DLG_COLOR: gui_dlg_color(a); break;
 	case DLG_SAVE_PROMPT: gui_dlg_save_prompt(a); break;
+	case DLG_RECOVER: gui_dlg_recover(a); break;
 	case DLG_NEW_LAYER: gui_dlg_new_layer(a); break;
 	case DLG_DUP_LAYER: gui_dlg_duplicate_layer(a); break;
 	case DLG_FILL: case DLG_STROKE: case DLG_FEATHER: case DLG_COLOR_RANGE: case DLG_EXPORT_AS:
@@ -736,7 +737,7 @@ bool app_tick(App *a) {
 	if (a->dirty_chrome) refined = true;
 	if (a->s.doc && !a->s.dragging && !a->gpu_canvas_active) {
 		int gen0 = a->s.cache.generation;
-		if (!cphoto_env_opt_in("CPHOTO_SYNC_COMPOSE")) {
+		if (!CPHOTO_SW(CPHOTO_SYNC_COMPOSE)) {
 			if (cache_async_poll(&a->s.cache)) refined = true;
 			if (!cache_async_busy(&a->s.cache) &&
 				(cache_bg_pending(&a->s.cache) || cache_refine_pending(&a->s.cache)))

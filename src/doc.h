@@ -307,6 +307,9 @@ typedef struct LayerLazy {
 	void *ctx;
 	Rect bounds;
 	bool has_bounds;
+	PlatRw share_lock;
+	Surface px, mask;   /* what the first of several holders loaded (layer_lazy_share) */
+	bool shared, shared_mask;
 } LayerLazy;
 
 typedef enum {
@@ -387,6 +390,8 @@ void layer_lazy_release(LayerLazy *lz);
 void layer_ensure_loaded_slow(Layer *l);
 bool layer_retry_load(Layer *l);
 void layer_lazy_note_failure(Layer *l);
+bool layer_lazy_take(Layer *l);
+void layer_lazy_share(Layer *l);
 bool layer_lazy_take_failure(char *name, size_t cap);
 typedef bool (*DocLazyBatchFn)(Layer *const *layers, int count, bool retry_failed, bool low_prio);
 void doc_set_lazy_batch_fn(DocLazyBatchFn fn);

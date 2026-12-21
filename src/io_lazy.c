@@ -227,6 +227,15 @@ static bool batch_read_group(PccLazyFile *pf, LazyBatchRec *recs, int nrecs, boo
 
 typedef struct { Layer *l; Surface px, mask; bool has_px, has_mask; } LazyBatchLayer;
 
+/* A claimed layer on its own: from another holder of its LayerLazy, else from the file. */
+static bool finish_alone(Layer *l) {
+	bool ok = layer_lazy_take(l);
+	if (!ok && (ok = pcc_lazy_decode(l, l->lazy->ctx))) layer_lazy_share(l);
+	if (!ok) layer_lazy_note_failure(l);
+	plat_barrier(); plat_xchg(&l->lazy_state, ok ? 2 : 3);
+	return ok;
+}
+
 static bool load_pcc_file_group(PccLazyFile *pf, Layer **ls, int n, bool low_prio) {
 	LazyBatchLayer *bl = xcalloc((size_t)n, sizeof *bl);
 	int total = 0;
@@ -253,6 +262,7 @@ static bool load_pcc_file_group(PccLazyFile *pf, Layer **ls, int n, bool low_pri
 			Layer *l = bl[k].l;
 			if (bl[k].has_px) { uint64_t v = l->pixels.ver; surface_free(&l->pixels); bl[k].px.ver = v + 1; l->pixels = bl[k].px; }
 			if (bl[k].has_mask) { uint64_t v = l->mask.ver; surface_free(&l->mask); bl[k].mask.ver = v + 1; l->mask = bl[k].mask; }
+			layer_lazy_share(l);
 			plat_barrier(); plat_xchg(&l->lazy_state, 2);
 		}
 		xfree(bl);
@@ -267,11 +277,22 @@ static bool load_pcc_file_group(PccLazyFile *pf, Layer **ls, int n, bool low_pri
 	bool all_ok = true;
 	for (int k = 0; k < n; k++) {
 		Layer *l = ls[k];
-		bool lok = pcc_lazy_decode(l, l->lazy->ctx);
-		plat_barrier(); plat_xchg(&l->lazy_state, lok ? 2 : 3);
-		if (!lok) { layer_lazy_note_failure(l); all_ok = false; }
+		if (!finish_alone(l)) all_ok = false;
 	}
 	return all_ok;
+}
+
+/* Of the layers claimed for loading, keep one per LayerLazy: the others take its tiles afterwards.
+ * Moves them to the end of ls and returns how many are left to read. */
+static int split_shared(Layer **ls, int n) {
+	int keep = 0;
+	for (int i = 0; i < n; i++) {
+		bool again = false;
+		for (int j = 0; ls[i]->lazy->refs > 1 && !again && j < keep; j++) again = ls[j]->lazy == ls[i]->lazy;
+		if (again) continue;
+		Layer *t = ls[keep]; ls[keep++] = ls[i]; ls[i] = t;
+	}
+	return keep;
 }
 
 bool pcc_load_layers_batch(Layer *const *layers, int count, bool retry_failed, bool low_prio) {
@@ -288,9 +309,14 @@ bool pcc_load_layers_batch(Layer *const *layers, int count, bool retry_failed, b
 			continue;
 		}
 		if (retry_failed && l->lazy_state == 3) { pcc_lazy_close(l->lazy->ctx); plat_cas(&l->lazy_state, 0, 3); }
-		if (plat_cas(&l->lazy_state, 1, 0) == 0) claimed[nc++] = l;
+		if (plat_cas(&l->lazy_state, 1, 0) == 0) {
+			if (layer_lazy_take(l)) { plat_barrier(); plat_xchg(&l->lazy_state, 2); }
+			else claimed[nc++] = l;
+		}
 		else if (retry_failed) { layer_ensure_loaded_slow(l); if (l->lazy_state != 2) all_ok = false; }
 	}
+	int nall = nc;
+	nc = split_shared(claimed, nc);
 	if (nc > 0) {
 		PC_ZONE_BEGIN("io.pcc.lazy_batch", CAT_IO);
 		bool *done = xcalloc((size_t)nc, 1);
@@ -307,6 +333,7 @@ bool pcc_load_layers_batch(Layer *const *layers, int count, bool retry_failed, b
 		xfree(grp); xfree(done);
 		PC_ZONE_END();
 	}
+	for (int i = nc; i < nall; i++) if (!finish_alone(claimed[i])) all_ok = false;
 	xfree(claimed);
 	return all_ok;
 }

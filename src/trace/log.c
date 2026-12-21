@@ -133,7 +133,7 @@ void pc_log_dump_config(FILE *out) {
 	fprintf(out, "cphoto config (git=%s built=%s %s):\n", CPHOTO_GIT_REV, __DATE__, __TIME__);
 	fprintf(out, "  cpus=%d threads=%d avx2=%d simd_disabled=%d\n",
 		plat_cpu_count(), par_threads(), cpu_has_avx2() ? 1 : 0,
-		cphoto_env_opt_in("CPHOTO_NO_SIMD") ? 1 : 0);
+		CPHOTO_SW(CPHOTO_NO_SIMD) ? 1 : 0);
 	fprintf(out, "  log_flags=0x%x\n", g_pc_log_flags);
 	for (size_t i = 0; i < sizeof TRACKED_SWITCHES / sizeof TRACKED_SWITCHES[0]; i++) {
 		const char *v = getenv(TRACKED_SWITCHES[i]);

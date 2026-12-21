@@ -154,7 +154,7 @@ static bool tfp_is_set_hole(const Layer *m) {
  * Note: transform_set omits unmasked groups/adjustments/fills and empty layers from idx[], so
  * a selected group's enclosing LAYER_GROUP may sit above hi and those layers appear as holes. */
 static bool tfp_can_flatten(const Document *d, const int *idx, int n, int *out_rep, int *out_grp, int *out_lo, int *out_hi) {
-	if (!d || !idx || n <= 1 || cphoto_env_opt_in("CPHOTO_TF_NO_FLAT_SET")) return false;
+	if (!d || !idx || n <= 1 || CPHOTO_SW(CPHOTO_TF_NO_FLAT_SET)) return false;
 	uint8_t *in = xcalloc((size_t)d->nlayers, 1);
 	int lo = d->nlayers, hi = -1;
 	for (int i = 0; i < n; i++) {
@@ -306,7 +306,7 @@ static bool tfp_upload_gpu(const Document *d) {
 	size_t total = 0;
 	int ng = 0, gi = 0;
 	for (int i = 0; i < g.n; i++) if (!g.l[i].is_group) { total += (size_t)g.l[i].tw * (size_t)g.l[i].th; ng++; }
-	int max_g = cphoto_env_opt_in("CPHOTO_TF_MAX64") ? 64 : 4096;
+	int max_g = CPHOTO_SW(CPHOTO_TF_MAX64) ? 64 : 4096;
 	if (ng == 0 || ng > max_g || total > (128u << 20)) return false;
 	uint32_t *atlas = xmalloc_try(total * 4u);
 	if (!atlas) return false;

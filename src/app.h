@@ -311,7 +311,10 @@ bool app_m3_stack_checked(App *a, const char *suffix); /* the active Smart Objec
 void app_smart_edit_contents(App *a, int idx); /* Edit Contents: another window, saves come back */
 bool app_smart_watching(const App *a);
 bool app_smart_poll(App *a, bool now);
-void app_autosave_poll(App *a);
+void app_autosave_poll(App *a);     /* the timer: save when it is time */
+void app_autosave_frame(App *a);    /* after a frame: drop the file once it is not needed */
+void app_autosave_offer(App *a);    /* at start: offer what a crash left */
+void app_autosave_shutdown(void);
 void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx);
 
 /* app_type.c / app_type_edit.c / app_type_panels.c (TO7), app_search.c, app_shapes.c (TO8), app_pen.c (TO9) */
@@ -354,6 +357,7 @@ void app_files_clear(void);
 void app_files_draw_recent(App *a, Rect r);
 void app_prefs_load(App *a);
 void app_prefs_open(App *a, int tab);
+int app_prefs_autosave_minutes(void); /* 0: off */
 bool gui_dlg_prefs_live(App *a);
 void app_guides_draw(App *a);
 bool app_guides_press(App *a, int sx, int sy, int button);

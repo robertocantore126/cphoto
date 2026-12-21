@@ -610,7 +610,7 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 	history_push(s, w->label[0] ? w->label : "Free Transform");
 	c->serial = s->edit_serial;
 	memcpy(c->quad, w->quad, sizeof c->quad);
-	if (c->n > 16 && !cphoto_env_opt_in("CPHOTO_KEEP_TF_CHAIN")) engine_transform_chain_drop(s);
+	if (c->n > 16 && !CPHOTO_SW(CPHOTO_KEEP_TF_CHAIN)) engine_transform_chain_drop(s);
 	return true;
 }
 

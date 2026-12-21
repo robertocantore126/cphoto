@@ -306,15 +306,16 @@ void layer_clone(Layer *dst, const Layer *src) {
 }
 
 static void layer_clone_meta(Layer *dst, const Layer *src) {
-	if (src->lazy && src->lazy_state == 1) layer_ensure_loaded(src);
+	Layer *s = (Layer *)src;
+	long st = 2;
+	/* hold the source at "loading" while it is copied: a background load finishing in the middle
+	 * would leave a copy that says loaded and has no pixels */
+	if (s->lazy) while ((st = plat_cas(&s->lazy_state, 1, 0)) == 1) plat_sleep(0);
 	layer_copy_fields(dst, src);
-	if (src->lazy && src->lazy_state != 2) {
-		dst->lazy = layer_lazy_retain(src->lazy);
-		dst->lazy_state = src->lazy_state;
-	} else {
-		dst->lazy = NULL;
-		dst->lazy_state = 2;
-	}
+	bool pending = st == 0 || st == 3;
+	dst->lazy = pending ? layer_lazy_retain(src->lazy) : NULL;
+	dst->lazy_state = pending ? st : 2;
+	if (st == 0) plat_xchg(&s->lazy_state, 0);
 }
 
 Layer *layer_retain(Layer *l) {

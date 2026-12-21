@@ -20,37 +20,16 @@ run) or **Suspected** (check before fixing).
 
 ---
 
-## Part A: data loss and crashes
+Parts A to F are done (2026-12-21).
 
----
+These gates differ because the nine window features are now on everywhere (D1). They pass with those
+features set to 0. The gates have not been changed yet:
 
-## Part B: the best speed fix
-
----
-
-## Part C: smaller bugs
-
----
-
-## Part D: one set of defaults
-
----
-
-## Part E: other speed work
-
----
-
-## Part F: autosave and recovery
-
-- There is none today. A crash loses everything since the last save. `plat_crash_handler_install` only
-  writes a log.
-- **Build:**
-  2. Next to it write a small file with the original path, the document name, the time and the process id.
-  3. Write to a temporary name, then rename, so a crash never leaves half a file.
-  4. At start, if a recovery file belongs to a process that no longer runs, offer Recover or Discard.
-  5. Delete it after a clean save or close. Keep at most 5.
-  6. Add the interval to Preferences, with Off.
-- It must never block the UI. Skip a round if the previous one is still running.
+- `test_tree_cache`, `test_engine_plan`: they check a cache that `CPHOTO_GRAPH` replaces.
+- `test_perf_counters`: its limits were measured with the features off.
+- `test_psd_lazy`: it reads a hidden layer of a .pcc without loading it first.
+- `test_invariants`, `test_chunks`: `CPHOTO_GRAPH` keeps each group at 8 bits per channel, so a pixel on
+  screen can differ from the exact result by 1 of 255, and by up to 3 with deeply nested groups.
 
 ---
 

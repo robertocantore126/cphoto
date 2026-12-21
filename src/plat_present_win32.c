@@ -188,7 +188,7 @@ static void compile_vs_ps_cached(ID3D11Device *dev, const char *hlsl, const char
 
 static bool init_swapchain(HWND hwnd, int w, int h) {
 	g_p.tried = true;
-	if (cphoto_env_opt_in("CPHOTO_NO_GPU_PRESENT")) return false;
+	if (CPHOTO_SW(CPHOTO_NO_GPU_PRESENT)) return false;
 	DXGI_SWAP_CHAIN_DESC sd = { 0 };
 	sd.BufferCount = 3;
 	sd.BufferDesc.Width = (UINT)w;

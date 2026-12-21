@@ -198,7 +198,7 @@ bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int s
 		surface_read_rgba_step(&s->pyr->lvl[1], floor_shr(x0, 4), floor_shr(y0, 4), w, h, step >> 4, out);
 		return true;
 	}
-	if (!cphoto_env_opt_in("CPHOTO_CPU_PYR") || (step & (step - 1)) != 0 || s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
+	if (!CPHOTO_SW(CPHOTO_CPU_PYR) || (step & (step - 1)) != 0 || s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
 	int lvl = 0;
 	for (int v = step; v > 1 && lvl < 4; v >>= 1) lvl++;
 	float defv[4];

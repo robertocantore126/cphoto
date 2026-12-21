@@ -15,9 +15,12 @@ typedef struct {
 	bool mem_gb_custom;
 	float grid_spacing;
 	bool auto_update;
+	int autosave_min;   /* 0: off */
 } LivePrefs;
 
-static LivePrefs g_pr = { 0, 2, 100.0f, 50.0f, 512.0f, 0.0f, false, 32.0f, false };
+static LivePrefs g_pr = { 0, 2, 100.0f, 50.0f, 512.0f, 0.0f, false, 32.0f, false, 10 };
+static const int k_autosave_min[] = { 0, 5, 10, 30 };
+static int g_autosave_sel; /* the dropdown's choice, taken on OK */
 static bool g_pr_loaded;
 
 static float prefs_max_mem_gb(void) {
@@ -61,6 +64,7 @@ void app_prefs_load(App *a) {
 		else if (sscanf(line, "mem_gb=%f", &fv) == 1) { g_pr.mem_gb = fclamp(fv, 0.5f, prefs_max_mem_gb()); g_pr.mem_gb_custom = true; }
 		else if (sscanf(line, "grid_spacing=%f", &fv) == 1) g_pr.grid_spacing = fclamp(fv, 8.0f, 256.0f);
 		else if (sscanf(line, "auto_update=%d", &iv) == 1) g_pr.auto_update = iv != 0;
+		else if (sscanf(line, "autosave_min=%d", &iv) == 1) g_pr.autosave_min = iclamp(iv, 0, 120);
 	}
 	fclose(f);
 	if (g_pr.mem_gb_custom)
@@ -77,14 +81,18 @@ static void prefs_save(void) {
 	if (!plat_atomic_temp_path(p, tmp, 600)) return;
 	FILE *f = _wfopen(tmp, L"wb");
 	if (!f) return;
-	bool ok = fprintf(f, "theme=%d\nui_scale=%.0f\nhistory_states=%.0f\ncache_mb=%.0f\nmem_gb=%.1f\ngrid_spacing=%.0f\nauto_update=%d\n",
-		g_pr.theme_idx, g_pr.ui_scale, g_pr.history_states, g_pr.cache_mb, g_pr.mem_gb, g_pr.grid_spacing, g_pr.auto_update ? 1 : 0) >= 0;
+	bool ok = fprintf(f, "theme=%d\nui_scale=%.0f\nhistory_states=%.0f\ncache_mb=%.0f\nmem_gb=%.1f\ngrid_spacing=%.0f\nauto_update=%d\nautosave_min=%d\n",
+		g_pr.theme_idx, g_pr.ui_scale, g_pr.history_states, g_pr.cache_mb, g_pr.mem_gb, g_pr.grid_spacing, g_pr.auto_update ? 1 : 0, g_pr.autosave_min) >= 0;
 	if (ok) plat_atomic_commit_file(f, tmp, p);
 	else plat_atomic_abort_file(f, tmp);
 }
 
+int app_prefs_autosave_minutes(void) { return g_pr.autosave_min; }
+
 void app_prefs_open(App *a, int tab) {
 	app_prefs_load(a);
+	g_autosave_sel = 0;
+	for (int i = 1; i < 4; i++) if (g_pr.autosave_min >= k_autosave_min[i]) g_autosave_sel = i;
 	if (a) g_pr.theme_idx = a->theme == THEME_PHOTOPEA ? 2 : (a->theme == THEME_PRO_MEDIUM ? 1 : 0);
 	g_pr.tab = iclamp(tab, 0, 2);
 	a->dialog = DLG_PREFS;
@@ -116,6 +124,10 @@ bool gui_dlg_prefs_live(App *a) {
 		py += S(u, 36);
 		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "Grid Spacing:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 		ui_number(u, uid("pr.grid", 0), rect_xywh(px0 + S(u, 120), py, S(u, 90), S(u, 24)), &g_pr.grid_spacing, 8, 256, 1, "px", 0);
+		static const char *autosave[] = { "Off", "Every 5 minutes", "Every 10 minutes", "Every 30 minutes" };
+		py += S(u, 34);
+		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "Autosave:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		ui_dropdown(u, uid("pr.asv", 0), rect_xywh(px0 + S(u, 120), py, S(u, 150), S(u, 24)), autosave, 4, &g_autosave_sel, NULL);
 	} else if (g_pr.tab == 1) {
 		static const char *themes[] = { "Pro Dark", "Pro Medium", "Photo" };
 		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "Color Theme:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
@@ -141,6 +153,7 @@ bool gui_dlg_prefs_live(App *a) {
 	if (go_ok) {
 		a->theme = g_pr.theme_idx == 2 ? THEME_PHOTOPEA : g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
 		u->t = tokens_for(a->theme);
+		g_pr.autosave_min = k_autosave_min[g_autosave_sel];
 		g_pr.mem_gb_custom = true;
 		spill_set_budget((int64_t)((double)g_pr.mem_gb * 1024.0 * 1024.0 * 1024.0));
 		prefs_save();

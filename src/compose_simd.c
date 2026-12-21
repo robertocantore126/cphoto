@@ -9,7 +9,7 @@
 
 static bool g_simd_blend = true;
 void compose_set_simd_blend(bool on) { g_simd_blend = on; }
-bool compose_simd_blend_enabled(void) { return g_simd_blend && !cphoto_env_opt_in("CPHOTO_NO_SIMD"); }
+bool compose_simd_blend_enabled(void) { return g_simd_blend && !CPHOTO_SW(CPHOTO_NO_SIMD); }
 
 bool compose_blend_simd_supported(BlendMode m) {
 	switch (m) {

@@ -36,7 +36,7 @@ static JobHandle submit_async_job(CompAsync *a, uint64_t gen) {
 		gen,
 		&a->gen
 	};
-	return cphoto_env_on("CPHOTO_RENDER_THREAD") ? job_submit_deadline(&desc, 16.0) : job_submit(&desc);
+	return CPHOTO_SW(CPHOTO_RENDER_THREAD) ? job_submit_deadline(&desc, 16.0) : job_submit(&desc);
 }
 
 static void async_job_fn(void *ctx, int i) {

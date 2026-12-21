@@ -60,7 +60,7 @@ static bool pick_save(void *app, wchar_t *out, int cap, const char *name, bool f
 	OPENFILENAMEW ofn = { sizeof ofn };
 	MultiByteToWideChar(CP_UTF8, 0, name, -1, out, cap);
 	ofn.hwndOwner = a->hwnd;
-	bool psd_save_ok = !flat && cphoto_env_on("CPHOTO_PSD_SAVE");
+	bool psd_save_ok = !flat && CPHOTO_SW(CPHOTO_PSD_SAVE);
 	ofn.lpstrFilter = flat ? L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg\0"
 		: (psd_save_ok ? L"cphoto (*.pcc)\0*.pcc\0Photoshop (*.psd)\0*.psd\0Large Document (*.psb)\0*.psb\0" : L"cphoto (*.pcc)\0*.pcc\0");
 	ofn.lpstrDefExt = NULL;
@@ -350,6 +350,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		PC_COUNT(C_FRAMES, 1);
 		trace_frame_end();
 		update_shutdown_block(hwnd, a);
+		app_autosave_frame(a);
 		update_ants_timer();
 		return 0;
 	}
@@ -660,7 +661,7 @@ static const wchar_t *open_args(int argc, wchar_t **argv) {
 		if (!wcscmp(argv[i], L"--verify-canvas")) { g_app.verify_canvas = true; continue; }
 		if (!wcscmp(argv[i], L"--record") || !wcscmp(argv[i], L"--replay") || !wcscmp(argv[i], L"--replay-check") ||
 			!wcscmp(argv[i], L"--trace-out") || !wcscmp(argv[i], L"--scratch") || !wcscmp(argv[i], L"--tile-budget-mb")) { i++; continue; }
-		if (!wcscmp(argv[i], L"--update-expected") || !wcscmp(argv[i], L"--llm-pipe")) continue;
+		if (!wcscmp(argv[i], L"--update-expected") || !wcscmp(argv[i], L"--llm-pipe") || !wcscmp(argv[i], L"--recover")) continue;
 		/* --untitled <file>: Image > Duplicate's copy opens with no path, unsaved */
 		bool untitled = !wcscmp(argv[i], L"--untitled") && i + 1 < argc;
 		if (untitled) i++;
@@ -778,6 +779,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	}
 	if (argv) LocalFree(argv);
 	InvalidateRect(g_hwnd, NULL, FALSE);
+	app_autosave_offer(&g_app);
 	SetTimer(g_hwnd, AUTOSAVE_TIMER, AUTOSAVE_POLL_MS, NULL);
 	if (llm_pipe) app_llm_server_start(&g_app, g_hwnd, NULL);
 
@@ -786,6 +788,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 		TranslateMessage(&m);
 		DispatchMessageW(&m);
 	}
+	app_autosave_shutdown();
 	app_llm_server_stop();
 	app_replay_record_stop();
 	app_ai_shutdown();

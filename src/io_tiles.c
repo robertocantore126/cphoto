@@ -12,7 +12,7 @@ static void prepare(TileCodec *c, const Surface *s) {
 	size_t len = surface_tile_bytes(s), slot = lz4_bound(len);
 	c->len = len;
 	c->bpp = pf_bpp(s->fmt);
-	c->lazy = !cphoto_env_on("CPHOTO_NO_LAZY_TILES");
+	c->lazy = !CPHOTO_SW(CPHOTO_NO_LAZY_TILES);
 	if (c->slot < slot) {
 		xfree(c->buf);
 		c->buf = xmalloc(slot * CODEC_BATCH);
@@ -365,7 +365,7 @@ bool pcc_submit_chunk(TileReadBatch *b) {
 
 void pcc_batch_init(TileReadBatch *b) {
 	memset(b, 0, sizeof *b);
-	b->lazy = !cphoto_env_on("CPHOTO_NO_LAZY_TILES");
+	b->lazy = !CPHOTO_SW(CPHOTO_NO_LAZY_TILES);
 	b->prio = JOB_PRIO_COMMIT;
 }
 

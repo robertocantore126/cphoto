@@ -18,6 +18,7 @@ enum {
 	DLG_LIQUIFY = 28, DLG_SELECT_MASK = 29, DLG_GRADIENT_EDITOR = 30,
 	DLG_SMART_BLEND = 31, DLG_SHORTCUTS = 32, DLG_FILTER_GALLERY = 33,
 	DLG_WARP = 34, DLG_FIND_TEXT = 35, DLG_LOCK = 36, DLG_DEFRINGE = 37, DLG_DUPLICATE = 38,
+	DLG_RECOVER = 39,
 };
 
 /* The card; *y receives the first row's top. */
@@ -44,6 +45,7 @@ void gui_dlg_new(App *a);
 void gui_dlg_filter(App *a);
 void gui_dlg_color(App *a);
 void gui_dlg_save_prompt(App *a);
+void gui_dlg_recover(App *a);       /* app_autosave.c */
 void gui_dlg_new_layer(App *a);
 void gui_dlg_duplicate_layer(App *a);
 void gui_dlg_stub(App *a);          /* Fill, Stroke, Feather, Color Range, Export As, ... */

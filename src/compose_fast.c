@@ -131,7 +131,7 @@ void cache_refresh_mips_to(CompCache *c, int L, Rect changed, int top) {
 		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
 		r = rect_isect(r, rect_make(0, 0, c->lw[k], c->lh[k]));
 		if (rect_is_empty(r)) break;
-		PlatGpu *gpu = cphoto_env_on("CPHOTO_GPU_MIPS") ? g_mip_gpu : NULL;
+		PlatGpu *gpu = CPHOTO_SW(CPHOTO_GPU_MIPS) ? g_mip_gpu : NULL;
 		if (gpu && r.x0 == 0 && r.y0 == 0 && rect_w(r) == c->lw[k] && rect_h(r) == c->lh[k] &&
 			(size_t)c->lw[k] * c->lh[k] >= 65536u &&
 			plat_gpu_mip_downsample(gpu, c->lvl[k - 1], c->lw[k - 1], c->lh[k - 1], c->lvl[k], c->lw[k], c->lh[k])) {
@@ -311,7 +311,7 @@ int compose_try_batch_run(const Document *d, uint64_t parent_id, int li, int end
 	if (nrun < 2) return -1;
 
 	/* X2: front-to-back 32x32 cell occlusion culling before pinning tiles */
-	bool cull = !cphoto_env_opt_in("CPHOTO_NO_CELL_CULL");
+	bool cull = !CPHOTO_SW(CPHOTO_NO_CELL_CULL);
 	Tile *tiles[4] = { 0 };
 	TileMeta metas[4];
 	bool keep[4] = { 0 };
@@ -690,7 +690,7 @@ static bool run_layer_safe(const Document *d, int i) {
 }
 
 bool cache_checkpoints_fit(const CompCache *c, int per_tile) {
-	if (!cphoto_env_on("CPHOTO_CACHE_FIT")) return true;
+	if (!CPHOTO_SW(CPHOTO_CACHE_FIT)) return true;
 	if (per_tile <= 0) return true;
 	uint64_t tile = (uint64_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(uint16_t);
 	uint64_t need = (uint64_t)per_tile * (uint64_t)(c->tw * c->th) * tile * 4 / 3;
@@ -703,7 +703,7 @@ static int run_len_desc(const void *a, const void *b) {
 static int run_lo_asc(const void *a, const void *b) { return ((const CompRun *)a)->lo - ((const CompRun *)b)->lo; }
 
 void cache_runs_build(CompCache *c, const Document *d) {
-	int min_run = cphoto_env_opt_in("CPHOTO_OLD_RUN_MIN") ? 8 : 4;
+	int min_run = CPHOTO_SW(CPHOTO_OLD_RUN_MIN) ? 8 : 4;
 	if (!c || !d || d->nlayers < min_run) {
 		if (c && c->nruns > 0) {
 			tree_cache_inval_kind(&c->tree, TREE_TILE_RUN);

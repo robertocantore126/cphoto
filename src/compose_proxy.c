@@ -90,7 +90,7 @@ void cache_hist_set_cost_gate(int mode) { g_hist_cost_gate = mode; }
 
 bool cache_hist_worth(const CompCache *c, bool swapped) {
 	if (!c) return false;
-	bool gate = g_hist_cost_gate >= 0 ? g_hist_cost_gate != 0 : cphoto_env_on("CPHOTO_HIST_COST_GATE");
+	bool gate = g_hist_cost_gate >= 0 ? g_hist_cost_gate != 0 : CPHOTO_SW(CPHOTO_HIST_COST_GATE);
 	if (swapped || !gate) return true; /* flipping between kept states */
 	if (c->tile_ms <= 0.0f) return false;                               /* no measured cost yet */
 	int nt = c->tw * c->th, k = 0;
@@ -157,7 +157,7 @@ static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8
 }
 
 static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step, int tw, int tx0, int ty0, int tx1, int ty1, int pass_ring, int vtx0, int vty0, int vtx1, int vty1, int step, uint8_t flag, uint64_t t0, uint64_t budget) {
-	uint32_t stack_ord[256], batch[64]; int max_o = (step >= 16 && !cphoto_env_opt_in("CPHOTO_ZOOM_MAX_STEP8")) ? 4096 : 256;
+	uint32_t stack_ord[256], batch[64]; int max_o = (step >= 16 && !CPHOTO_SW(CPHOTO_ZOOM_MAX_STEP8)) ? 4096 : 256;
 	uint32_t *order = max_o > 256 ? (uint32_t *)pc_alloc((size_t)max_o * sizeof(uint32_t), MEM_SCRATCH) : stack_ord;
 	int no = 0, nb = 0; bool has_cold = false, ok = true;
 	for (int ty = ty0; ty <= ty1 && no < max_o; ty++) for (int tx = tx0; tx <= tx1 && no < max_o; tx++) {
@@ -220,7 +220,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	int rtx0 = vtx1 >= vtx0 ? imax(0, vtx0 - 1) : 0, rty0 = vty1 >= vty0 ? imax(0, vty0 - 1) : 0;
 	int rtx1 = vtx1 >= vtx0 ? imin(tw - 1, vtx1 + 1) : -1, rty1 = vty1 >= vty0 ? imin(th - 1, vty1 + 1) : -1;
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
-	bool zoom_out = s_shown_step > 0 && cur_step > s_shown_step && !cphoto_env_opt_in("CPHOTO_ZOOM_SYNC");
+	bool zoom_out = s_shown_step > 0 && cur_step > s_shown_step && !CPHOTO_SW(CPHOTO_ZOOM_SYNC);
 	bool ok = zoom_out ? sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, imin(64, cur_step * 2), 0x80u, t0, (freq * 14ULL) / 1000ULL)
 		: sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, (freq * 14ULL) / 1000ULL);
 	bool vis_dirty = false;
@@ -480,7 +480,7 @@ size_t compose_gpu_census(const Document *d, int *out_unique_tiles) {
 GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *out_prefix_end) {
 	if (out_prefix_end) *out_prefix_end = 0;
 	if (!d || vram_bytes == 0) return GPU_ROUTE_CPU;
-	if (cphoto_env_opt_in("CPHOTO_GPU_NO_PARTIAL")) return GPU_ROUTE_FULL;
+	if (CPHOTO_SW(CPHOTO_GPU_NO_PARTIAL)) return GPU_ROUTE_FULL;
 	uint64_t pool_cap = (uint64_t)plat_gpu_res_max_slots() * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL;
 	uint64_t pm = plat_physical_memory();
 	if (pm > 0 && ((pm * 15ULL) / 100ULL) < pool_cap) pool_cap = (pm * 15ULL) / 100ULL;
@@ -522,7 +522,7 @@ void compose_gpu_tree_free(GpuTreeState *ts) {
 static bool blend_if_gpu_ok(const Layer *l) {
 	if (l->kind != LAYER_RASTER && l->kind != LAYER_SMART && l->kind != LAYER_TEXT && l->kind != LAYER_SHAPE && l->kind != LAYER_FILL) return false;
 	if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0)) return false;
-	if (!cphoto_env_opt_in("CPHOTO_NO_GPU_COLOR_BIF")) return true;
+	if (!CPHOTO_SW(CPHOTO_NO_GPU_COLOR_BIF)) return true;
 	if ((l->ox & 255) != 0 || (l->oy & 255) != 0) return false;
 	for (int c = 1; c < 4; c++) {
 		const uint8_t *r = l->blend_if[c];
@@ -534,12 +534,12 @@ static bool blend_if_gpu_ok(const Layer *l) {
 static int gpu_layer_cpu_reason(const GpuTreeState *ts, const Document *d, int i) {
 	const Layer *l = d->layers[i]; if (!l->visible) return 0;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-	if (l->knockout != 0 && (cphoto_env_opt_in("CPHOTO_NO_GPU_KNOCKOUT") || has_fx || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || (l->knockout == 2 && d->nlayers > 0 && d->layers[0]->is_background))) return 1;
+	if (l->knockout != 0 && (CPHOTO_SW(CPHOTO_NO_GPU_KNOCKOUT) || has_fx || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || (l->knockout == 2 && d->nlayers > 0 && d->layers[0]->is_background))) return 1;
 	if (!layer_blend_if_is_default(l) && !blend_if_gpu_ok(l)) return 2;
 	if (l->blend_interior && has_fx && l->fx_stack->nover > 0) return 3;
 	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE || (compose_look_is_spatial(l) && !compose_look_can_gpu_spatial(d, i)))) return 4;
-	if (l->kind == LAYER_GROUP && has_fx && (l->blend_interior || compose_fx_use_isolated(l) || cphoto_env_opt_in("CPHOTO_NO_GPU_GROUP_FX"))) return 5;
-	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && ts->need_base && ts->need_base[i] != 0 && cphoto_env_opt_in("CPHOTO_NO_GPU_PASS_BASE")) return 6;
+	if (l->kind == LAYER_GROUP && has_fx && (l->blend_interior || compose_fx_use_isolated(l) || CPHOTO_SW(CPHOTO_NO_GPU_GROUP_FX))) return 5;
+	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && ts->need_base && ts->need_base[i] != 0 && CPHOTO_SW(CPHOTO_NO_GPU_PASS_BASE)) return 6;
 	return 0;
 }
 
@@ -786,7 +786,7 @@ void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t
 		int16_t tx = (int16_t)(dirty_tiles[k] % (uint32_t)tw), ty = (int16_t)(dirty_tiles[k] / (uint32_t)tw);
 		if (tx < dbb[0]) dbb[0] = tx; if (ty < dbb[1]) dbb[1] = ty; if (tx > dbb[2]) dbb[2] = tx; if (ty > dbb[3]) dbb[3] = ty;
 	}
-	ts->dirty_fp = cphoto_env_opt_in("CPHOTO_NO_GPU_MASK_CACHE") ? 0ULL : (dfp | 1ULL);
+	ts->dirty_fp = CPHOTO_SW(CPHOTO_NO_GPU_MASK_CACHE) ? 0ULL : (dfp | 1ULL);
 	uint64_t all_bits = (ndirty == 64) ? ~0ULL : ((1ULL << ndirty) - 1ULL);
 	if (min_root > 0) {
 		memset(ts->layer_mask, 0, (size_t)min_root * sizeof(uint64_t));

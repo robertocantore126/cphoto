@@ -137,12 +137,13 @@ static void evict_one(TreeCache *tc, TreeTile *t) {
 
 static TreeTile *tree_cache_pick_victim(TreeCache *tc, const TreeTile *exclude) {
 	TreeTile *best = NULL; size_t best_b = 1; uint64_t best_c = UINT64_MAX;
-	bool protect_chunks = !cphoto_env_opt_in("CPHOTO_TREE_NO_CHUNK_FLOOR");
+	bool protect_chunks = !CPHOTO_SW(CPHOTO_TREE_NO_CHUNK_FLOOR);
 	for (int pass = 0; pass < (protect_chunks ? 2 : 1); pass++) {
 		int seen = 0;
-		for (TreeTile *t = tc->lru_tail; t && seen < 64; t = t->lru_prev, seen++) {
+		for (TreeTile *t = tc->lru_tail; t && seen < 64; t = t->lru_prev) {
 			if (t == exclude) continue;
 			if (protect_chunks && pass == 0 && t->kind == TREE_TILE_CHUNK) continue;
+			seen++;
 			size_t tb = tile_bytes(t); uint64_t c = (uint64_t)t->cost_us;
 			if (!best || c * best_b < best_c * tb) { best = t; best_c = c; best_b = tb; if (c == 0) break; }
 		}
@@ -159,7 +160,7 @@ static size_t g_tree_floor = 64ULL << 20;
 #define TREE_CACHE_FLOOR g_tree_floor
 void tree_cache_set_floor(size_t bytes) { g_tree_floor = bytes; }
 size_t tree_cache_limit(const TreeCache *tc) {
-	if (!cphoto_env_on("CPHOTO_TREE_FIT_BUDGET")) return tc->budget;
+	if (!CPHOTO_SW(CPHOTO_TREE_FIT_BUDGET)) return tc->budget;
 	int64_t b = spill_active_budget();
 	if (b <= 0) return tc->budget;
 	int64_t allowed = (int64_t)tc->bytes + spill_room() - b / 10;
@@ -173,12 +174,12 @@ size_t tree_cache_limit(const TreeCache *tc) {
 static int64_t tree_cache_spill_cb(int64_t need_bytes, void *ctx) {
 	TreeCache *tc = (TreeCache *)ctx;
 	if (!tc || !tc->slots || need_bytes <= 0) return 0;
-	bool bounded = cphoto_env_on("CPHOTO_TREE_FIT_BUDGET");
+	bool bounded = CPHOTO_SW(CPHOTO_TREE_FIT_BUDGET);
 	int64_t freed = 0;
 	for (;;) {
 		int n = 0;
 		plat_rw_exclusive(&tc->lock);
-		bool keep_floor = bounded || !cphoto_env_opt_in("CPHOTO_TREE_NO_CHUNK_FLOOR");
+		bool keep_floor = bounded || !CPHOTO_SW(CPHOTO_TREE_NO_CHUNK_FLOOR);
 		while (freed < need_bytes && (!bounded || n < 16) && (!keep_floor || tc->bytes > TREE_CACHE_FLOOR)) {
 			TreeTile *v = tree_cache_pick_victim(tc, NULL);
 			if (!v) break;

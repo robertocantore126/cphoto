@@ -70,25 +70,6 @@ static inline float dither_noise(int x, int y) {
 
 #include "switches.h"
 
-/* Feature switches: read once at start into g_pc_sw (switches.h). Calling cphoto_env_on /
- * cphoto_env_opt_in with a known literal folds directly to a plain bool field load with no lock. */
-bool cphoto_env_on_cached(const char *name);
-bool cphoto_env_opt_in_cached(const char *name);
-static inline bool cphoto_env_on(const char *name) {
-	if (!g_pc_sw_loaded) cphoto_switches_reload();
-#define PC_SW_ON(n, def) if ((def) && strcmp(name, #n) == 0) return g_pc_sw.n;
-	PC_SWITCH_LIST(PC_SW_ON)
-#undef PC_SW_ON
-	return cphoto_env_on_cached(name);
-}
-static inline bool cphoto_env_opt_in(const char *name) {
-	if (!g_pc_sw_loaded) cphoto_switches_reload();
-#define PC_SW_OPT(n, def) if (!(def) && strcmp(name, #n) == 0) return g_pc_sw.n;
-	PC_SWITCH_LIST(PC_SW_OPT)
-#undef PC_SW_OPT
-	return cphoto_env_opt_in_cached(name);
-}
-
 /* Cooperative cancellation and progress sink (L4, PhotoCraft crates/raster/src/interrupt.rs). */
 typedef struct Interrupt {
 	bool (*cancel)(void *ctx);

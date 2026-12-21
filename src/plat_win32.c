@@ -24,7 +24,7 @@ uint64_t plat_tick_freq(void) {
 double now_ms(void) { return (double)plat_ticks() * 1000.0 / (double)plat_tick_freq(); }
 
 bool cpu_has_avx2(void) {
-	if (cphoto_env_opt_in("CPHOTO_NO_SIMD")) return false;
+	if (CPHOTO_SW(CPHOTO_NO_SIMD)) return false;
 	static volatile long g_avx2 = -1;
 	long v = g_avx2;
 	if (v >= 0) return v != 0;
@@ -106,7 +106,7 @@ size_t plat_utf8_to_utf16(const char *s, wchar_t *out, size_t cap) {
 
 void *plat_alloc_large(size_t bytes) {
 	if (bytes == 0) return NULL;
-	if (!cphoto_env_opt_in("CPHOTO_NO_LARGE_PAGES")) {
+	if (!CPHOTO_SW(CPHOTO_NO_LARGE_PAGES)) {
 		SIZE_T lp = GetLargePageMinimum();
 		if (lp > 0) {
 			size_t sz = (bytes + (size_t)lp - 1u) & ~((size_t)lp - 1u);

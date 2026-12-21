@@ -182,10 +182,31 @@ bool plat_atomic_temp_path(const wchar_t *dest, wchar_t *tmp, size_t cap) {
 	return true;
 }
 
+/* Replaces dest while it is open for reading with delete sharing (an unloaded layer's handle, which
+ * goes on reading the old file). MoveFileEx refuses that; NTFS can do it. */
+static bool replace_open_file(const wchar_t *tmp, const wchar_t *dest) {
+	wchar_t full[1024];
+	DWORD n = GetFullPathNameW(dest, 1024, full, NULL);
+	if (n == 0 || n >= 1024) return false;
+	HANDLE h = CreateFileW(tmp, DELETE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) return false;
+	size_t bytes = sizeof(FILE_RENAME_INFO) + (size_t)n * sizeof(wchar_t);
+	FILE_RENAME_INFO *ri = xcalloc(1, bytes);
+	ri->Flags = 0x1 | 0x2; /* FILE_RENAME_FLAG_REPLACE_IF_EXISTS | FILE_RENAME_FLAG_POSIX_SEMANTICS */
+	ri->FileNameLength = n * (DWORD)sizeof(wchar_t);
+	memcpy(ri->FileName, full, (size_t)n * sizeof(wchar_t));
+	bool ok = SetFileInformationByHandle(h, FileRenameInfoEx, ri, (DWORD)bytes) != 0;
+	xfree(ri);
+	CloseHandle(h);
+	return ok;
+}
+
 bool plat_atomic_replace(const wchar_t *tmp, const wchar_t *dest) {
 	if (!tmp || !dest) return false;
 	if (MoveFileExW(tmp, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
 	DWORD gle = GetLastError();
+	if ((gle == ERROR_ACCESS_DENIED || gle == ERROR_SHARING_VIOLATION) && replace_open_file(tmp, dest)) return true;
 	DeleteFileW(tmp);
 	if (gle == ERROR_DISK_FULL || gle == ERROR_HANDLE_DISK_FULL) errno = ENOSPC;
 	else if (gle == ERROR_ACCESS_DENIED || gle == ERROR_SHARING_VIOLATION) errno = EACCES;

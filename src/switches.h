@@ -81,4 +81,7 @@ static inline const CphotoSwitches *cphoto_switches(void) {
 	return &g_pc_sw;
 }
 
+/* CPHOTO_SW(CPHOTO_GRAPH): the switch's value. A name missing from the list does not compile. */
+#define CPHOTO_SW(name) (cphoto_switches()->name)
+
 #endif

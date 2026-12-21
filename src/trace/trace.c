@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_TRACE
 #include "trace.h"
+#include "../switches.h"
 #include "../plat.h"
 #include <stdarg.h>
 #include <stdio.h>
@@ -59,7 +60,6 @@ static KeptEvent *g_kept;
 static uint64_t g_nkept, g_kept_upto;
 static int64_t g_slow_ticks; /* 0: keeping is off (CPHOTO_TRACE_KEEP_SLOW=0, or before trace_init) */
 static bool g_fine_sum;      /* CPHOTO_TRACE_FINE_SUM=0 records every gfx.* zone again */
-bool cphoto_env_on_cached(const char *name); /* base.h; the tracer does not include it */
 
 /* the slow zone just written to r and every zone that ran inside it (they ended before it, so they
  * are the ring's last entries that started after it); zones a slow parent already kept are not
@@ -250,8 +250,8 @@ void trace_init(void) {
 	pc_log_init();
 	trace_thread_name("ui");
 	g_capture_t0 = plat_ticks();
-	g_slow_ticks = cphoto_env_on_cached("CPHOTO_TRACE_KEEP_SLOW") ? (int64_t)plat_tick_freq() * TRACE_SLOW_MS / 1000 : 0;
-	g_fine_sum = cphoto_env_on_cached("CPHOTO_TRACE_FINE_SUM");
+	g_slow_ticks = CPHOTO_SW(CPHOTO_TRACE_KEEP_SLOW) ? (int64_t)plat_tick_freq() * TRACE_SLOW_MS / 1000 : 0;
+	g_fine_sum = CPHOTO_SW(CPHOTO_TRACE_FINE_SUM);
 	/* calibrate the cost of an enabled zone, so the HUD can state the tracer's own overhead */
 	static ZoneSite cal = { "trace.calibrate", CAT_CPU };
 	long was = g_trace_on;

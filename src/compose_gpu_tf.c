@@ -69,7 +69,7 @@ bool compose_gpu_tf_hidden(uint64_t layer_id) {
 
 /* S2: sync live Layer.xf onto the GPU warp shader when no interactive preview owns it. */
 void compose_gpu_xf_sync(CompGpu *cg, const Document *d) {
-	if (!cg || !d || !cphoto_env_on("CPHOTO_LIVE_XF")) return;
+	if (!cg || !d || !CPHOTO_SW(CPHOTO_LIVE_XF)) return;
 	if (g_tf.n > 0 && !g_tf.xf_owned) return;
 	const Layer *xl = NULL;
 	int nact = 0;
@@ -292,7 +292,7 @@ static uint32_t plan_slot_idx(uint32_t tidx, uint64_t key) {
 }
 
 bool gpu_plan_cache_get(const GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry **out, int *out_n) {
-	if (!pc || !key || cphoto_env_opt_in("CPHOTO_NO_GPU_PLAN_CACHE")) return false;
+	if (!pc || !key || CPHOTO_SW(CPHOTO_NO_GPU_PLAN_CACHE)) return false;
 	const GpuPlanSlot *sl = &pc->s[plan_slot_idx(tidx, key)];
 	if (sl->key != key || sl->tidx != tidx) return false;
 	*out = sl->entries; *out_n = sl->count;
@@ -300,7 +300,7 @@ bool gpu_plan_cache_get(const GpuPlanCache *pc, uint32_t tidx, uint64_t key, con
 }
 
 void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry *entries, int n) {
-	if (!pc || !key || n < 0 || n > 4096 || cphoto_env_opt_in("CPHOTO_NO_GPU_PLAN_CACHE")) return;
+	if (!pc || !key || n < 0 || n > 4096 || CPHOTO_SW(CPHOTO_NO_GPU_PLAN_CACHE)) return;
 	GpuPlanSlot *sl = &pc->s[plan_slot_idx(tidx, key)];
 	if (n > sl->cap) {
 		int nc = sl->cap < 32 ? 32 : sl->cap * 2;
@@ -316,7 +316,7 @@ void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const Gpu
 /* ---- P4.1 / P4.3: Frozen-group TreeCache tile -> RGBA8 straight for GPU ---- */
 
 bool gpu_frozen_group_unpack(TreeCache *tc, uint64_t group_id, int tx, int ty, uint64_t *out_stamp, uint8_t *out_rgba8) {
-	if (!tc || !out_stamp || !out_rgba8 || cphoto_env_opt_in("CPHOTO_NO_GPU_FROZEN_GROUP")) return false;
+	if (!tc || !out_stamp || !out_rgba8 || CPHOTO_SW(CPHOTO_NO_GPU_FROZEN_GROUP)) return false;
 	TreeTile *tt = tree_cache_get(tc, group_id, tx, ty, 0, TREE_TILE_FULL);
 	if (!tt) return false;
 	if (tt->w != TILE_SIZE || tt->h != TILE_SIZE || !tt->px) { tree_tile_release(tt); return false; }
