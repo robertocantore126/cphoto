@@ -203,7 +203,7 @@ static void job_worker_main(void *arg) {
 		JobPrio saved_prio = t_job_prio;
 		t_job_prio = job->prio;
 		bool bg_prio = (job->prio >= JOB_PRIO_REFINE);
-		if (bg_prio) plat_thread_set_background(true);
+		if (bg_prio) plat_thread_set_low_priority(true);
 		bool fast_frame = (!job->is_slot && job->prio == JOB_PRIO_FRAME && job->max_workers == 0);
 		for (;;) {
 			if (job_is_cancelled(job)) job->cancelled = true;
@@ -218,7 +218,7 @@ static void job_worker_main(void *arg) {
 			}
 			break;
 		}
-		if (bg_prio) plat_thread_set_background(false);
+		if (bg_prio) plat_thread_set_low_priority(false);
 		t_job_prio = saved_prio;
 
 		if (job->max_workers > 0) plat_dec(&job->active_w);

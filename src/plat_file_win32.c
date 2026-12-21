@@ -45,6 +45,10 @@ void plat_thread_set_background(bool on) {
 	SetThreadPriority(GetCurrentThread(), on ? THREAD_MODE_BACKGROUND_BEGIN : THREAD_MODE_BACKGROUND_END);
 }
 
+void plat_thread_set_low_priority(bool on) {
+	SetThreadPriority(GetCurrentThread(), on ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL);
+}
+
 void *plat_event_create(void) { return CreateEventA(NULL, FALSE, FALSE, NULL); }
 void plat_event_set(void *ev) { SetEvent((HANDLE)ev); }
 void plat_event_wait(void *ev, uint32_t ms) { WaitForSingleObject((HANDLE)ev, ms); }

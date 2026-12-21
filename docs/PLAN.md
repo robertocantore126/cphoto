@@ -38,9 +38,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part E: other speed work
 
-- **E7. Background work can hold up the UI — Suspected.** `job.c:206` enters Windows background mode for
-  every work item, which also lowers disk and memory priority. Use a lower thread priority instead.
-
 ---
 
 ## Part F: autosave and recovery
