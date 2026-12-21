@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <corecrt_io.h>
 #include <stdio.h>
+#include <stdarg.h>
 #include <errno.h>
 
 _Static_assert(sizeof(PlatRw) == sizeof(SRWLOCK), "PlatRw must hold an SRWLOCK");
@@ -323,6 +324,16 @@ const uint8_t *plat_mmap_data(const PlatMmap *m, uint64_t *size_out) {
 	}
 	if (size_out) *size_out = m->size;
 	return m->view;
+}
+
+bool plat_wfmt(wchar_t *out, size_t cap, const wchar_t *fmt, ...) {
+	if (!out || cap == 0) return false;
+	va_list ap;
+	va_start(ap, fmt);
+	int n = _vsnwprintf(out, cap, fmt, ap);
+	va_end(ap);
+	out[cap - 1] = 0;
+	return n >= 0 && (size_t)n < cap;
 }
 
 void plat_mmap_close(PlatMmap *m) {

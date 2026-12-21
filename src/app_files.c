@@ -15,13 +15,11 @@ static bool g_rec_loaded;
 static void recent_path(wchar_t *out, size_t cap) {
 	wchar_t dir[480];
 	if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, dir))) {
-		_snwprintf(out, cap, L"%s\\cphoto", dir);
-		CreateDirectoryW(out, NULL);
-		_snwprintf(out, cap, L"%s\\cphoto\\recent.txt", dir);
-	} else {
-		wcsncpy(out, L"cphoto_recent.txt", cap - 1);
-		out[cap - 1] = 0;
+		if (plat_wfmt(out, cap, L"%s\\cphoto", dir)) CreateDirectoryW(out, NULL);
+		if (plat_wfmt(out, cap, L"%s\\cphoto\\recent.txt", dir)) return;
 	}
+	wcsncpy(out, L"cphoto_recent.txt", cap - 1);
+	out[cap - 1] = 0;
 }
 
 static void recent_load(void) {

@@ -99,6 +99,7 @@ void *plat_alloc_large(size_t bytes); /* X11: MEM_LARGE_PAGES with silent fallba
 /* text */
 size_t plat_utf16_to_utf8(const wchar_t *s, char *out, size_t cap);
 size_t plat_utf8_to_utf16(const char *s, wchar_t *out, size_t cap);
+bool plat_wfmt(wchar_t *out, size_t cap, const wchar_t *fmt, ...); /* always NUL-terminates; false on truncation */
 
 /* image codecs (PNG, JPEG, BMP, GIF, TIFF in; PNG, JPEG out), straight RGBA8 rows */
 bool plat_image_decode(const wchar_t *path, int *w, int *h, uint8_t **rgba);

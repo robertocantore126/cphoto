@@ -190,7 +190,11 @@ void app_smart_edit_contents(App *a, int idx) {
 	}
 	wchar_t exe[MAX_PATH], cmd[2 * MAX_PATH + 160];
 	GetModuleFileNameW(NULL, exe, MAX_PATH);
-	_snwprintf(cmd, sizeof cmd / sizeof *cmd, L"\"%s\" \"%s\"", exe, path);
+	if (!plat_wfmt(cmd, sizeof cmd / sizeof *cmd, L"\"%s\" \"%s\"", exe, path)) {
+		plat_file_delete(path);
+		snprintf(s->status, sizeof s->status, "Could not open a window: path is too long");
+		return;
+	}
 	STARTUPINFOW si = { sizeof si };
 	PROCESS_INFORMATION pi;
 	if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
@@ -324,7 +328,7 @@ bool app_smart_command(App *a, const char *id) {
 		}
 		wchar_t path[MAX_PATH], ext[16];
 		plat_utf8_to_utf16(l->smart->ext, ext, 16);
-		_snwprintf(path, MAX_PATH, L"smart-object.%s", ext);
+		if (!plat_wfmt(path, MAX_PATH, L"smart-object.%s", ext)) wcscpy_s(path, MAX_PATH, L"smart-object");
 		OPENFILENAMEW ofn = { sizeof ofn };
 		ofn.hwndOwner = a->hwnd;
 		ofn.lpstrFile = path;

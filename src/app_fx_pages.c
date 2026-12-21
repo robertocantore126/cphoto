@@ -316,13 +316,11 @@ static bool g_fx_last_loaded;
 static void fx_last_path(wchar_t *out, size_t cap) {
 	wchar_t dir[480];
 	if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, dir))) {
-		_snwprintf(out, cap, L"%s\\cphoto", dir);
-		CreateDirectoryW(out, NULL);
-		_snwprintf(out, cap, L"%s\\cphoto\\fx_last.bin", dir);
-	} else {
-		wcsncpy(out, L"cphoto_fx_last.bin", cap - 1);
-		out[cap - 1] = 0;
+		if (plat_wfmt(out, cap, L"%s\\cphoto", dir)) CreateDirectoryW(out, NULL);
+		if (plat_wfmt(out, cap, L"%s\\cphoto\\fx_last.bin", dir)) return;
 	}
+	wcsncpy(out, L"cphoto_fx_last.bin", cap - 1);
+	out[cap - 1] = 0;
 }
 
 static void fx_last_load(void) {

@@ -39,13 +39,11 @@ static bool g_sc_loaded = false;
 static void sc_path(wchar_t *out, size_t cap) {
 	wchar_t dir[480];
 	if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, dir))) {
-		_snwprintf(out, cap, L"%s\\cphoto", dir);
-		CreateDirectoryW(out, NULL);
-		_snwprintf(out, cap, L"%s\\cphoto\\shortcuts.ini", dir);
-	} else {
-		wcsncpy(out, L"cphoto_shortcuts.ini", cap - 1);
-		out[cap - 1] = 0;
+		if (plat_wfmt(out, cap, L"%s\\cphoto", dir)) CreateDirectoryW(out, NULL);
+		if (plat_wfmt(out, cap, L"%s\\cphoto\\shortcuts.ini", dir)) return;
 	}
+	wcsncpy(out, L"cphoto_shortcuts.ini", cap - 1);
+	out[cap - 1] = 0;
 }
 
 static void sc_load(void) {

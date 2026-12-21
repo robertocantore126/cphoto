@@ -104,7 +104,10 @@ static void duplicate_open(App *a, bool merged) {
 	wchar_t path[520], exe[MAX_PATH], cmd[MAX_PATH + 600];
 	if (!m3_duplicate_doc_write(&a->s, merged, path, 520)) return;
 	GetModuleFileNameW(NULL, exe, MAX_PATH);
-	_snwprintf(cmd, sizeof cmd / sizeof *cmd, L"\"%s\" --untitled \"%s\"", exe, path);
+	if (!plat_wfmt(cmd, sizeof cmd / sizeof *cmd, L"\"%s\" --untitled \"%s\"", exe, path)) {
+		status(a, "Could not open a window: path is too long");
+		return;
+	}
 	STARTUPINFOW si = { sizeof si };
 	PROCESS_INFORMATION pi;
 	if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {

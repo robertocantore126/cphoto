@@ -146,19 +146,19 @@ static void presets_path(wchar_t *out, size_t cap) {
 	wchar_t dir[MAX_PATH];
 	if (SUCCEEDED(SHGetFolderPathW(NULL, CSIDL_LOCAL_APPDATA, NULL, 0, dir))) {
 		wchar_t sub[MAX_PATH];
-		_snwprintf(sub, MAX_PATH, L"%s\\cphoto", dir);
-		CreateDirectoryW(sub, NULL);
-		_snwprintf(out, cap, L"%s\\gradients.dat", sub);
-	} else {
-		wcsncpy(out, L"cphoto_gradients.dat", cap - 1);
-		out[cap - 1] = 0;
+		if (plat_wfmt(sub, MAX_PATH, L"%s\\cphoto", dir)) {
+			CreateDirectoryW(sub, NULL);
+			if (plat_wfmt(out, cap, L"%s\\gradients.dat", sub)) return;
+		}
 	}
+	wcsncpy(out, L"cphoto_gradients.dat", cap - 1);
+	out[cap - 1] = 0;
 }
 
 static void presets_save(void) {
 	wchar_t path[520], tmp[528];
 	presets_path(path, 520);
-	_snwprintf(tmp, 528, L"%s.tmp", path);
+	if (!plat_wfmt(tmp, 528, L"%s.tmp", path)) return;
 	FILE *f = _wfopen(tmp, L"wb");
 	if (!f) return;
 	int32_t nu = g_npresets - g_builtin_n;
