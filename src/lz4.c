@@ -43,12 +43,17 @@ size_t lz4_compress(const uint8_t *src, size_t n, uint8_t *dst) {
 		const uint8_t *ip = src;
 		const uint8_t *mlimit = src + n - MFLIMIT;   /* last position a match may start */
 		const uint8_t *matchend = src + n - LASTLITERALS;
+		uint32_t search_match_nb = 1u << 6;
 		while (ip < mlimit) {
 			uint32_t seq = read32(ip);
 			uint32_t h = hash4(seq);
 			uint32_t cand = table[h];
 			table[h] = (uint32_t)(ip - src);
-			if (cand == 0xFFFFFFFFu || (size_t)(ip - src) - cand > 65535 || read32(src + cand) != seq) { ip++; continue; }
+			if (cand == 0xFFFFFFFFu || (size_t)(ip - src) - cand > 65535 || read32(src + cand) != seq) {
+				ip += (size_t)(search_match_nb++ >> 6);
+				continue;
+			}
+			search_match_nb = 1u << 6;
 			const uint8_t *m = src + cand;
 			const uint8_t *e = ip + MINMATCH, *me = m + MINMATCH;
 			while (e < matchend && *e == *me) { e++; me++; }

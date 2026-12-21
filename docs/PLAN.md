@@ -38,9 +38,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part E: other speed work
 
-- **E1. Compression wastes time on data that does not compress — Confirmed, 410–560 MB/s.** In
-  `lz4_compress` (`lz4.c:37`), grow the step after repeated misses, as the reference LZ4 does. The format
-  does not change.
 - **E2. The checksum is slow — Confirmed, 535 MB/s.** Rewrite `crc32_ieee` (`lz4.c:102`) with
   slicing-by-8. The result must stay identical.
 - **E3. The UI thread can be made to clean up memory — Read.** `maybe_evict` (`spill.c:232`) runs a full
