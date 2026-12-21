@@ -85,6 +85,7 @@ static void create_doc_now(App *a) {
 	session_new_document(&a->s, w, h, a->new_bg, doc_name);
 	if (a->s.doc) a->s.doc->dpi = (float)dpi;
 	app_after_document(a);
+	a->discard_action = 0;
 	a->dialog = DLG_NONE;
 }
 
@@ -265,5 +266,5 @@ void gui_dlg_new(App *a) {
 	if (do_create && !a->dlg_readonly) action = 1;
 
 	if (action == 1) create_doc_now(a);
-	else if (action == -1) a->dialog = DLG_NONE;
+	else if (action == -1) { a->discard_action = 0; a->dialog = DLG_NONE; }
 }

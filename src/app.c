@@ -515,7 +515,8 @@ void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal) {
 
 /* The unsaved-changes prompt, in the shell; `action` says what to do once it is answered. */
 static bool ask_save(App *a, int action) {
-	if (!a->s.doc || !a->s.modified) return true;
+	if (!a->s.doc || !a->s.modified) { a->discard_action = 0; return true; }
+	if (a->discard_action == action) { a->discard_action = 0; return true; }
 	a->save_action = action;
 	a->dialog = DLG_SAVE_PROMPT;
 	a->ui.focus = 0;

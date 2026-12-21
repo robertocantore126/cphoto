@@ -103,6 +103,7 @@ typedef struct App {
 	float new_w, new_h, new_dpi;
 	int new_bg, new_mode;
 	int save_action;     /* what to do once the unsaved-changes prompt is answered */
+	int discard_action;  /* action the user agreed to discard unsaved edits for (consumed on use/cancel) */
 	char layer_name[96];
 	int layer_mode;
 	float layer_opacity;

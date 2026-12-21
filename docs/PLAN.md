@@ -22,16 +22,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part A: data loss and crashes
 
-### A5. "Don't Save", then Cancel, turns off the unsaved warning — Read
-
-- **Problem:** with unsaved edits choose Open, "Don't Save", then cancel the file picker. The document
-  stays but counts as saved, so closing the window later drops the edits without asking. New does the
-  same.
-- **Cause:** `gui_dlg_save_prompt` (`gui_dlg_save.c:35`) clears `modified` before the action happens.
-- **Fix:** do not clear `modified` there. Pass "the user agreed to discard" to the action. The flag is
-  used up by that action, and is cleared if the action is cancelled or fails. `modified` changes only
-  when the document is really replaced or closed. Check all five actions in that function.
-
 ### A6. Snapshots keep reading a .pcc after it was overwritten — Read
 
 - **Cause:** `session_save_path` (`engine.c:227`) and `c_save_a_copy` (`engine.c:1888`) detach the

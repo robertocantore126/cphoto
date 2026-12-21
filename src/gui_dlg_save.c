@@ -24,23 +24,39 @@ void gui_dlg_save_prompt(App *a) {
 	if (go_cancel) {
 		a->dialog = DLG_NONE;
 		a->save_action = 0;
+		a->discard_action = 0;
 		return;
 	}
 	if (go_save) {
 		a->dialog = DLG_NONE;
 		cmd_run(&a->s, "file.save");
-		if (a->s.modified) { a->save_action = 0; return; } /* the save itself was cancelled */
+		if (a->s.modified) { a->save_action = 0; a->discard_action = 0; return; } /* the save itself was cancelled */
 	}
 	if (!go_save && !go_dont) return;
-	if (go_dont) a->s.modified = false;
 	a->dialog = DLG_NONE;
 	App *self = a;
 	int act = self->save_action;
 	self->save_action = 0;
-	if (act == 1) { self->dialog = DLG_NEW; self->ui.focus = 0; }
-	else if (act == 2) cmd_run(&self->s, "file.open");
-	else if (act == 3) cmd_run(&self->s, "file.close");
+	self->discard_action = go_dont ? act : 0;
+	if (act == 1) { self->dialog = DLG_NEW; self->dlg_readonly = false; self->ui.focus = 0; }
+	else if (act == 2) {
+		uint64_t before = self->s.doc ? self->s.doc->id : 0;
+		cmd_run(&self->s, "file.open");
+		if ((self->s.doc ? self->s.doc->id : 0) != before) app_after_document(self);
+		self->discard_action = 0;
+	}
+	else if (act == 3) {
+		uint64_t before = self->s.doc ? self->s.doc->id : 0;
+		cmd_run(&self->s, "file.close");
+		if ((self->s.doc ? self->s.doc->id : 0) != before) app_after_document(self);
+		self->discard_action = 0;
+	}
 	else if (act == 4) PostMessageW(self->hwnd, WM_CLOSE, 0, 0);
-	else if (act == 5) cmd_run(&self->s, "file.revert");
+	else if (act == 5) {
+		cmd_run(&self->s, "file.revert");
+		self->discard_action = 0;
+	} else {
+		self->discard_action = 0;
+	}
 	(void)action;
 }
