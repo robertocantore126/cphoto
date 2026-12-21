@@ -73,6 +73,8 @@ bool pcc_wr_smart_filter_base(FILE *f, const SmartFilterEntry *fe);
 bool pcc_rd_smart_filter_base(FILE *f, SmartFilterEntry *fe);
 bool pcc_wr_smart_filters_v24(FILE *f, const SmartData *sm, TileCodec *codec);
 bool pcc_rd_smart_filters_v24(FILE *f, SmartData *sm, TileReadBatch *batch, TileInterner *in);
+bool pcc_check_smart_raw_save(const Document *d, char *err, size_t errcap);
+bool pcc_rd_smart_raw(FILE *f, SmartData *sm, int32_t raw_len, int64_t file_size, char *err, size_t errcap);
 
 /* A layer's effects record (io_fx.c), written when the layer has effects. */
 bool pcc_wr_fx(FILE *f, const Layer *l);

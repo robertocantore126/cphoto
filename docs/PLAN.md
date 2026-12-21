@@ -22,19 +22,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part A: data loss and crashes
 
-### A1. Smart Object contents over 256 MB make the saved .pcc impossible to open — Confirmed
-
-- **Problem:** the save reports success, then opening says "The document is damaged or truncated".
-- **Cause:** contents may reach 1 GB (`SMART_RAW_MAX`, `engine_smart_contents.c:23`). `wr_v11_layer`
-  (`io.c:210`) writes up to 2 GB. The reader (`io.c:265`) turns any length over 256 MB into 0 and does
-  not skip the bytes, so everything after them is misread.
-- **Fix:**
-  1. Put one limit of 1 GB in a shared header and use it in all three places.
-  2. The reader accepts lengths up to the limit. Above it, or below 0, it fails with a clear message.
-  3. The writer checks every Smart Object before it writes anything, and refuses with the layer name.
-  4. Allocate for the contents only after checking the length against the bytes left in the file.
-- **Done when:** a file with 300 MB of contents reopens, including one saved before this fix.
-
 ### A2. Convert to Layers empties hidden layers — Confirmed
 
 - **Problem:** convert two ungrouped layers, one hidden, to a Smart Object and then back to layers. The

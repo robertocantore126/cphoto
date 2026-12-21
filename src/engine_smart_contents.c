@@ -20,8 +20,6 @@
 
 #define MAX_PATH_W 320
 
-#define SMART_RAW_MAX (1024LL << 20)
-
 static bool read_file_bytes(const wchar_t *path, uint8_t **out, size_t *len) {
 	*out = NULL; *len = 0;
 	FILE *f = _wfopen(path, L"rb");

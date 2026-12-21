@@ -207,7 +207,7 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 	bool ok = wr(f, &kinds, 1);
 	if (ok && l->smart) {
 		const SmartData *sm = l->smart;
-		if (sm->raw_len > (size_t)INT32_MAX) return false;
+		if (sm->raw_len > (size_t)SMART_RAW_MAX) return false;
 		int32_t sc = sm->source.count, mc = sm->has_filter_mask ? sm->filter_mask.count : 0;
 		int32_t dims[4] = { sm->src_w, sm->src_h, sm->n_filters, (int32_t)sm->raw_len };
 		uint8_t sfl[4] = { sm->filters_enabled ? 1 : 0, sm->filters_expanded ? 1 : 0, sm->has_filter_mask ? 1 : 0, sm->filter_mask_enabled ? 1 : 0 };
@@ -232,37 +232,34 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 		memset(&sh_clean, 0, sizeof sh_clean);
 		sh_clean.kind = sh->kind;
 		sh_clean.x = sh->x; sh_clean.y = sh->y; sh_clean.w = sh->w; sh_clean.h = sh->h;
-		sh_clean.sides = sh->sides;
-		sh_clean.corner_r = sh->corner_r;
-		sh_clean.inner_ratio = sh->inner_ratio;
-		sh_clean.fill_kind = sh->fill_kind;
-		memcpy(sh_clean.fill_rgb, sh->fill_rgb, sizeof sh_clean.fill_rgb);
+		sh_clean.sides = sh->sides; sh_clean.corner_r = sh->corner_r; sh_clean.inner_ratio = sh->inner_ratio;
+		sh_clean.fill_kind = sh->fill_kind; memcpy(sh_clean.fill_rgb, sh->fill_rgb, sizeof sh_clean.fill_rgb);
 		sh_clean.fill_grad = sh->fill_grad;
-		sh_clean.stroke_kind = sh->stroke_kind;
-		memcpy(sh_clean.stroke_rgb, sh->stroke_rgb, sizeof sh_clean.stroke_rgb);
-		sh_clean.stroke_width = sh->stroke_width;
-		sh_clean.stroke_align = sh->stroke_align;
-		sh_clean.line_x0 = sh->line_x0; sh_clean.line_y0 = sh->line_y0;
-		sh_clean.line_x1 = sh->line_x1; sh_clean.line_y1 = sh->line_y1;
+		sh_clean.stroke_kind = sh->stroke_kind; memcpy(sh_clean.stroke_rgb, sh->stroke_rgb, sizeof sh_clean.stroke_rgb);
+		sh_clean.stroke_width = sh->stroke_width; sh_clean.stroke_align = sh->stroke_align;
+		sh_clean.line_x0 = sh->line_x0; sh_clean.line_y0 = sh->line_y0; sh_clean.line_x1 = sh->line_x1; sh_clean.line_y1 = sh->line_y1;
 		ok = wr(f, &sh_clean, sizeof sh_clean) && pcc_wr_path(f, sh->custom_path);
 	}
 	return ok;
 }
 
-static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, TileInterner *in, int ver) {
+static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, TileInterner *in, int ver, int64_t fsz, char *err, size_t errcap) {
 	uint8_t kinds = 0;
 	if (!rd(f, &kinds, 1)) return false;
 	bool ok = true;
 	if (kinds & 1) {
-		int32_t dims[4], sc = 0, mc = 0;
-		uint8_t sfl[4];
+		int32_t dims[4] = { 0 }, sc = 0, mc = 0;
+		uint8_t sfl[4] = { 0 };
 		SmartData *sm = xcalloc(1, sizeof *sm);
 		sm->refs = 1;
 		ok = rd(f, dims, sizeof dims) && rd(f, sfl, 4) && rd(f, sm->quad, sizeof sm->quad) &&
 			rd(f, sm->ext, sizeof sm->ext) && rd(f, &sc, 4);
 		sm->src_w = dims[0]; sm->src_h = dims[1];
 		sm->n_filters = iclamp(dims[2], 0, SMART_MAX_FILTERS);
-		sm->raw_len = (dims[3] > 0 && (size_t)dims[3] <= (256u << 20)) ? (size_t)dims[3] : 0;
+		if (ok && (dims[3] < 0 || (int64_t)dims[3] > SMART_RAW_MAX)) {
+			if (err && errcap) snprintf(err, errcap, dims[3] < 0 ? "Invalid Smart Object contents length." : "Smart Object contents exceed the 1 GB limit.");
+			ok = false;
+		}
 		sm->ext[sizeof sm->ext - 1] = 0;
 		sm->filters_enabled = sfl[0] != 0; sm->filters_expanded = sfl[1] != 0;
 		sm->has_filter_mask = sfl[2] != 0; sm->filter_mask_enabled = sfl[3] != 0;
@@ -278,10 +275,7 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 		sm->filters_clipped = sm->filters_enabled && sm->n_filters > 0;
 		for (int k = 0; ok && k < sm->n_filters; k++)
 			ok = pcc_rd_smart_filter_base(f, &sm->filters[k]);
-		if (ok && sm->raw_len > 0) {
-			sm->raw = xmalloc(sm->raw_len);
-			ok = rd(f, sm->raw, sm->raw_len);
-		}
+		if (ok) ok = pcc_rd_smart_raw(f, sm, dims[3], fsz, err, errcap);
 		if (ok && ver >= 21) { /* Stack Mode and Place Linked */
 			int32_t stack = 0;
 			ok = rd(f, &stack, 4) && rd(f, sm->link, sizeof sm->link);
@@ -308,9 +302,9 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 	return ok;
 }
 
-static bool save_native(const Document *d, const wchar_t *path) {
-	SpillStats ss;
-	spill_stats(&ss);
+static bool save_native(const Document *d, const wchar_t *path, char *err, size_t errcap) {
+	if (!pcc_check_smart_raw_save(d, err, errcap)) return false;
+	SpillStats ss; spill_stats(&ss);
 	if (ss.failed) return false; /* a tile could not be read back from the scratch disk: never save zeros */
 	wchar_t tmp[600];
 	if (!plat_atomic_temp_path(path, tmp, 600)) return false;
@@ -393,7 +387,7 @@ static bool save_native(const Document *d, const wchar_t *path) {
 	return committed;
 }
 
-static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batch, TileInterner *in, int32_t *out_pidx, const wchar_t *path) {
+static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batch, TileInterner *in, int32_t *out_pidx, const wchar_t *path, int64_t fsz, char *err, size_t errcap) {
 	Layer l;
 	layer_init(&l, d, "");
 	uint8_t flags[8];
@@ -480,7 +474,7 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 		if (ok && ver >= 25) { uint8_t pat_link = 1; ok = rd(f, &pat_link, 1) && rd(f, dl->fill_inv, sizeof dl->fill_inv); if (ok) dl->fill_pat_link = pat_link != 0; }
 		if (ok) { dl->fill_kind = (fhdr[0] <= FILL_PATTERN) ? (FillKind)fhdr[0] : FILL_SOLID; dl->fill_pat_kind = (int)fhdr[1]; }
 	}
-	if (ok && ver >= 11) ok = rd_v11_layer(f, d, dl, batch, in, ver);
+	if (ok && ver >= 11) ok = rd_v11_layer(f, d, dl, batch, in, ver, fsz, err, errcap);
 	if (ok && ver >= 17) ok = pcc_batch_read_preview(f, &dl->pixels, batch, in);
 	if (ok && ver >= 22) {
 		ok = rd(f, &dl->color_tag, 1) && (dl->adjust.kind != ADJ_PHOTO_LOOK || pcc_rd_look(f, &dl->adjust));
@@ -491,8 +485,12 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 }
 
 static Document *open_native_try(const wchar_t *path, int ver_override, int *out_ver, char *err, size_t errcap) {
+	if (err && errcap) err[0] = 0;
 	FILE *f = _wfopen(path, L"rb");
 	if (!f) { snprintf(err, errcap, "Could not open the file."); return NULL; }
+	_fseeki64(f, 0, SEEK_END);
+	int64_t fsz = _ftelli64(f);
+	_fseeki64(f, 0, SEEK_SET);
 	char *iobuf = xmalloc(4u << 20);
 	setvbuf(f, iobuf, _IOFBF, 4u << 20);
 	char magic[8];
@@ -541,7 +539,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	int32_t *pidx = (ver >= 9 && hdr[4] > 0) ? xmalloc(sizeof(int32_t) * (size_t)hdr[4]) : NULL;
 	for (int i = 0; ok && i < hdr[4]; i++) {
 		io_progress(0.85f * ((float)i / (float)imax(1, hdr[4])), "Reading layers");
-		ok = open_native_layer(f, d, ver, &batch, &in, pidx ? &pidx[i] : NULL, path);
+		ok = open_native_layer(f, d, ver, &batch, &in, pidx ? &pidx[i] : NULL, path, fsz, err, errcap);
 	}
 	if (ok && ver >= 9 && pidx) {
 		for (int i = 0; i < d->nlayers; i++)
@@ -587,7 +585,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	if (ok) doc_rebuild_all_fx_par(d);
 	if (!ok || d->nlayers == 0) {
 		doc_free(d);
-		snprintf(err, errcap, "The document is damaged or truncated.");
+		if (err && errcap && !err[0]) snprintf(err, errcap, "The document is damaged or truncated.");
 		return NULL;
 	}
 	d->active = iclamp(hdr[5], 0, d->nlayers - 1);
@@ -751,10 +749,11 @@ static void export_tile_worker(void *vctx, int tx) {
 bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err, size_t errcap) {
 	PC_ZONE_BEGIN("io.save", CAT_IO);
 	bool ok;
+	if (err && errcap) err[0] = 0;
 	if (io_is_native(path)) {
 		for (int i = 0; i < d->nlayers; i++) layer_ensure_loaded(d->layers[i]);
-		ok = save_native(d, path);
-		if (!ok) snprintf(err, errcap, "Could not write the document.");
+		ok = save_native(d, path, err, errcap);
+		if (!ok && err && errcap && !err[0]) snprintf(err, errcap, "Could not write the document.");
 	} else if (psd_is_path(path) && cphoto_env_on("CPHOTO_PSD_SAVE")) {
 		ok = psd_save(d, path, _wcsicmp(ext_of(path), L"psb") == 0, err, errcap);
 	} else {

@@ -48,6 +48,7 @@ typedef struct {
 	uint8_t *rgba;
 } DocPattern;
 #define SMART_PARAM_BYTES 384
+#define SMART_RAW_MAX (1024LL << 20)
 
 typedef struct {
 	int n;

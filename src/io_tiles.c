@@ -548,3 +548,45 @@ bool pcc_batch_read_preview(FILE *f, Surface *s, TileReadBatch *b, TileInterner 
 	Surface *lvl1 = surface_pyr_alloc_lvl1(s);
 	return pcc_batch_read_tiles(f, lvl1, cnt, b, in);
 }
+
+bool pcc_check_smart_raw_save(const Document *d, char *err, size_t errcap) {
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (!l->smart) continue;
+		if (l->smart->raw_len > (size_t)SMART_RAW_MAX) {
+			if (err && errcap) snprintf(err, errcap, "Could not save: Smart Object \"%s\" contents exceed 1 GB.", l->name);
+			return false;
+		}
+		if (l->smart->raw_len > 0 && !l->smart->raw) {
+			if (err && errcap) snprintf(err, errcap, "Could not save: Smart Object \"%s\" contents are missing.", l->name);
+			return false;
+		}
+	}
+	return true;
+}
+
+bool pcc_rd_smart_raw(FILE *f, SmartData *sm, int32_t raw_len, int64_t file_size, char *err, size_t errcap) {
+	sm->raw_len = 0;
+	if (raw_len < 0) {
+		if (err && errcap) snprintf(err, errcap, "Invalid Smart Object contents length.");
+		return false;
+	}
+	if ((int64_t)raw_len > SMART_RAW_MAX) {
+		if (err && errcap) snprintf(err, errcap, "Smart Object contents exceed the 1 GB limit.");
+		return false;
+	}
+	if (raw_len == 0) return true;
+	int64_t pos = _ftelli64(f);
+	if (pos < 0 || file_size < pos || (int64_t)raw_len > file_size - pos) {
+		if (err && errcap) snprintf(err, errcap, "Smart Object contents are truncated.");
+		return false;
+	}
+	sm->raw = xmalloc((size_t)raw_len);
+	if (!rd(f, sm->raw, (size_t)raw_len)) {
+		xfree(sm->raw);
+		sm->raw = NULL;
+		return false;
+	}
+	sm->raw_len = (size_t)raw_len;
+	return true;
+}
