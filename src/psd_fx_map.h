@@ -12,6 +12,9 @@ typedef struct { int w, h; float *v; } FxMap;
 
 FxMap fxmap_new(int w, int h, float fill);
 void fxmap_free(FxMap *m);
+/* fn(ctx, y0, y1) over bands of the rows [0, h), on every core: each writes only its own rows. */
+typedef void (*FxRowsFn)(void *ctx, int y0, int y1);
+void fx_rows(int w, int h, FxRowsFn fn, void *ctx);
 /* Copies into a map of the same size (which must already be allocated). */
 void fxmap_copy(FxMap *dst, const FxMap *src);
 float fxmap_at(const FxMap *m, int x, int y); /* 0 outside */

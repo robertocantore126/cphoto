@@ -13,8 +13,9 @@
 FxMap fxmap_local_coverage(const FxMap *s);
 
 /* Chamfer distance, seeded at the sub-pixel edge the coverage implies: positive inside the shape
- * (to_inside) or outside it, -0.5 on the near side. */
-FxMap fxmap_chamfer(const FxMap *s, bool to_inside);
+ * (to_inside) or outside it, -0.5 on the near side. Exact up to `reach`; what is further away is
+ * only known to be further, which lets the rows run in independent bands. */
+FxMap fxmap_chamfer(const FxMap *s, bool to_inside, float reach);
 
 /* The exact Euclidean distance, with the outside one seeded by the edge pixel's coverage as
  * PhotoCraft's dist_outside is (`d - 1/2 + (1 - alpha of the nearest covered pixel)`), so a soft

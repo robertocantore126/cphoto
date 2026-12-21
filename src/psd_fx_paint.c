@@ -7,28 +7,14 @@
 #define PC_MEM_TAG MEM_IO
 #include "psd_fx.h"
 #include "psd_fx_dist.h"
-#include "psd_fx_map.h"
+#include "psd_fx_ctx.h"
 #include "compose.h"
 #include "ops.h"
 #include "psd_fx_cache.h"
+#include "job.h"
 #include <stdio.h>
 
 #define FX_EPS (0.5f / 255.0f)
-
-typedef struct {
-	const Layer *src;
-	const Document *d;
-	Rect r;      /* document rect the maps cover */
-	Rect sb;     /* the layer's own bounds: the frame an overlay's gradient runs in */
-	int w, h;
-	FxMap shape;
-	FxMap dist_in, dist_out;
-	bool has_dist_in, has_dist_out;
-	const FxMap *stroke_d;
-	bool stroke_in;
-	double ax, ay; /* where linked patterns tile from: fxrp, else the shape's top-left */
-	uint64_t shape_key;
-} Ctx;
 
 static const FxMap *ctx_dist(Ctx *c, bool to_inside) {
 	if (to_inside) {
@@ -128,19 +114,16 @@ static FxMap map_satin(const Ctx *c, const FxEffect *e) {
 	return m;
 }
 
-static void stroke_widths(const FxEffect *e, float *in_w, float *out_w) {
-	*in_w = e->stroke_pos == FX_STROKE_OUTSIDE ? 0.0f : e->stroke_pos == FX_STROKE_CENTER ? e->size * 0.5f : e->size;
-	*out_w = e->stroke_pos == FX_STROKE_INSIDE ? 0.0f : e->stroke_pos == FX_STROKE_CENTER ? e->size * 0.5f : e->size;
-}
-
 /* Drop isolated faint alpha specks (< 2% with no >= 4% neighbour) so brush fringe noise does not
  * grow into detached stroke dots. */
-static FxMap stroke_clean_shape(const FxMap *s) {
-	FxMap o = fxmap_new(s->w, s->h, 0.0f);
-	if (!o.v) return o;
-	for (int y = 0; y < s->h; y++)
+typedef struct { const Ctx *c; const FxMap *s, *d; FxMap *o; float width; bool inside; } StrokeJob;
+
+static void stroke_clean_rows(void *vp, int y0, int y1) {
+	const StrokeJob *j = vp;
+	const FxMap *s = j->s;
+	for (int y = y0; y < y1; y++)
 		for (int x = 0; x < s->w; x++) {
-			float a = fxmap_at(s, x, y);
+			float a = s->v[(size_t)y * s->w + x];
 			if (a <= FX_EPS) continue;
 			if (a < 0.02f) {
 				float mx = 0.0f;
@@ -149,9 +132,24 @@ static FxMap stroke_clean_shape(const FxMap *s) {
 						mx = fmaxf(mx, fxmap_at(s, x + dx, y + dy));
 				if (mx < 0.04f) continue;
 			}
-			o.v[(size_t)y * s->w + x] = a;
+			j->o->v[(size_t)y * s->w + x] = a;
 		}
-	return o;
+}
+
+static void stroke_rows(void *vp, int y0, int y1) {
+	const StrokeJob *j = vp;
+	float fill = j->c->src ? fclamp(j->c->src->fill_opacity, 0.0f, 1.0f) : 1.0f;
+	for (size_t i = (size_t)y0 * j->c->w; i < (size_t)y1 * j->c->w; i++) {
+		float a = j->s->v[i];
+		bool within = a > FX_EPS;
+		if (!j->inside && within) {
+			float den = 1.0f - fminf(a, 1.0f) * fill;
+			j->o->v[i] = den > 1e-6f ? fclamp((1.0f - fminf(a, 1.0f)) / den, 0.0f, 1.0f) : 0.0f;
+			continue;
+		}
+		if (within != j->inside) continue;
+		j->o->v[i] = fclamp(j->width + 0.5f - j->d->v[i], 0.0f, 1.0f);
+	}
 }
 
 static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside, FxMap *out_d) {
@@ -160,22 +158,12 @@ static FxMap map_stroke(const Ctx *c, const FxEffect *e, bool inside, FxMap *out
 	stroke_widths(e, &in_w, &out_w);
 	width = inside ? in_w : out_w;
 	if (width <= 0.0f) return m;
-	FxMap clean = stroke_clean_shape(&c->shape);
+	FxMap clean = fxmap_new(c->w, c->h, 0.0f);
+	if (clean.v) fx_rows(c->w, c->h, stroke_clean_rows, &(StrokeJob){ .s = &c->shape, .o = &clean });
 	const FxMap *sh = clean.v ? &clean : &c->shape;
-	FxMap d = inside ? fxmap_chamfer(sh, true)
-		: (width >= 20.0f ? fxmap_dist(sh, true) : fxmap_chamfer(sh, false));
-	float fill = c->src ? fclamp(c->src->fill_opacity, 0.0f, 1.0f) : 1.0f;
-	for (size_t i = 0; i < (size_t)c->w * c->h; i++) {
-		float a = sh->v[i];
-		bool within = a > FX_EPS;
-		if (!inside && within) {
-			float den = 1.0f - fminf(a, 1.0f) * fill;
-			m.v[i] = den > 1e-6f ? fclamp((1.0f - fminf(a, 1.0f)) / den, 0.0f, 1.0f) : 0.0f;
-			continue;
-		}
-		if (within != inside) continue;
-		m.v[i] = fclamp(width + 0.5f - d.v[i], 0.0f, 1.0f);
-	}
+	FxMap d = inside ? fxmap_chamfer(sh, true, width + 2.0f)
+		: (width >= 20.0f ? fxmap_dist(sh, true) : fxmap_chamfer(sh, false, width + 2.0f));
+	fx_rows(c->w, c->h, stroke_rows, &(StrokeJob){ .c = c, .s = sh, .d = &d, .o = &m, .width = width, .inside = inside });
 	if (out_d) *out_d = d;
 	else fxmap_free(&d);
 	fxmap_free(&clean);
@@ -269,26 +257,36 @@ static bool on_bevel(const FxMap *h, int x, int y, bool reach_past) {
 		|| fxmap_at(h, x, y + 1) > 1e-5f || fxmap_at(h, x, y - 1) > 1e-5f;
 }
 
-/* One shading pass: 0 paints the shape (times its alpha), 1 the band just outside it. */
-static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float depth, int region, bool reach_past, FxMap *hi, FxMap *sh) {
-	float light[3], se, *gloss = xmalloc(sizeof(float) * FX_LUT_LEN);
-	int has_gloss = fx_contour_lut(&e->gloss, gloss);
-	float a = fx_angle_of(c, e) * 3.14159265f / 180.0f, al = fx_alt_of(c, e) * 3.14159265f / 180.0f;
-	light[0] = cosf(a) * cosf(al);
-	light[1] = -sinf(a) * cosf(al);
-	light[2] = se = sinf(al);
-	for (int y = 0; y < c->h; y++)
+typedef struct { const Ctx *c; const FxMap *h; FxMap *hi, *sh; const float *gloss; float light[3], se, depth; int region; bool has_gloss, reach_past; } ShadeJob;
+
+static void bevel_shade_rows(void *vp, int y0, int y1) {
+	const ShadeJob *j = vp;
+	const Ctx *c = j->c;
+	const FxMap *h = j->h;
+	for (int y = y0; y < y1; y++)
 		for (int x = 0; x < c->w; x++) {
 			size_t i = (size_t)y * c->w + x;
-			float gx = (fxmap_at(h, x + 1, y) - fxmap_at(h, x - 1, y)) * 0.5f * depth;
-			float gy = (fxmap_at(h, x, y + 1) - fxmap_at(h, x, y - 1)) * 0.5f * depth;
+			float gx = (fxmap_at(h, x + 1, y) - fxmap_at(h, x - 1, y)) * 0.5f * j->depth;
+			float gy = (fxmap_at(h, x, y + 1) - fxmap_at(h, x, y - 1)) * 0.5f * j->depth;
 			float len = sqrtf(gx * gx + gy * gy + 1.0f);
-			float shade = (-gx * light[0] - gy * light[1] + light[2]) / len;
-			float cover = region == 0 ? c->shape.v[i] : (c->shape.v[i] < 1.0f - FX_EPS && on_bevel(h, x, y, reach_past) ? 1.0f : 0.0f);
-			float k = (has_gloss ? fx_lut(gloss, shade) : shade) - se;
-			if (k > 0.0f) hi->v[i] = fclamp(k / fmaxf(1.0f - se, 1e-3f), 0.0f, 1.0f) * cover;
-			else sh->v[i] = fclamp(-k / fmaxf(se, 1e-3f), 0.0f, 1.0f) * cover;
+			float shade = (-gx * j->light[0] - gy * j->light[1] + j->light[2]) / len;
+			float cover = j->region == 0 ? c->shape.v[i] : (c->shape.v[i] < 1.0f - FX_EPS && on_bevel(h, x, y, j->reach_past) ? 1.0f : 0.0f);
+			float k = (j->has_gloss ? fx_lut(j->gloss, shade) : shade) - j->se;
+			if (k > 0.0f) j->hi->v[i] = fclamp(k / fmaxf(1.0f - j->se, 1e-3f), 0.0f, 1.0f) * cover;
+			else j->sh->v[i] = fclamp(-k / fmaxf(j->se, 1e-3f), 0.0f, 1.0f) * cover;
 		}
+}
+
+/* One shading pass: 0 paints the shape (times its alpha), 1 the band just outside it. */
+static void bevel_shade(const Ctx *c, const FxEffect *e, const FxMap *h, float depth, int region, bool reach_past, FxMap *hi, FxMap *sh) {
+	float *gloss = xmalloc(sizeof(float) * FX_LUT_LEN);
+	ShadeJob j = { .c = c, .h = h, .hi = hi, .sh = sh, .gloss = gloss, .depth = depth, .region = region, .reach_past = reach_past };
+	j.has_gloss = fx_contour_lut(&e->gloss, gloss);
+	float a = fx_angle_of(c, e) * 3.14159265f / 180.0f, al = fx_alt_of(c, e) * 3.14159265f / 180.0f;
+	j.light[0] = cosf(a) * cosf(al);
+	j.light[1] = -sinf(a) * cosf(al);
+	j.light[2] = j.se = sinf(al);
+	fx_rows(c->w, c->h, bevel_shade_rows, &j);
 	xfree(gloss);
 }
 
@@ -379,115 +377,6 @@ static FxPlane *slot(FxStack *st, bool over, BlendMode blend, float opacity) {
 	return p;
 }
 
-static void sample_pat(const PatternTile *pt, float scale, float angle_deg, int x, int y, float out[4]) {
-	float sc = fmaxf(scale, 0.05f);
-	float rad = -angle_deg * 3.14159265f / 180.0f, cs = cosf(rad), sn = sinf(rad);
-	float fx = ((float)x * cs - (float)y * sn) / sc;
-	float fy = ((float)x * sn + (float)y * cs) / sc;
-	int px = ((int)floorf(fx) % pt->w + pt->w) % pt->w;
-	int py = ((int)floorf(fy) % pt->h + pt->h) % pt->h;
-	const uint8_t *q = pt->rgba + ((size_t)py * pt->w + px) * 4;
-	out[0] = q[0] / 255.0f; out[1] = q[1] / 255.0f; out[2] = q[2] / 255.0f; out[3] = q[3] / 255.0f;
-}
-
-/* Writes colour x coverage over the rect; tiles with no coverage are not created. */
-static void fill_plane(FxPlane *p, const Ctx *c, const FxMap *m, const float rgb[3], const FxGradient *grad, const FxEffect *pat_fx) {
-	float rgba[4];
-	PatternTile pt = { 0 };
-	FxGradLut glut;
-	if (grad) op_gradient_lut_build(grad, &glut);
-	bool use_pat = pat_fx && (pat_fx->kind == FX_PATTERN_OVERLAY || (pat_fx->kind == FX_STROKE && pat_fx->fill_type == 2));
-	/* the document's own pattern (PSD import): sampled as Photoshop places it */
-	const DocPattern *dp = use_pat && pat_fx->pat_id[0] ? doc_pattern_find(c->d, pat_fx->pat_id) : NULL;
-	FxPatPlace place;
-	if (dp) place = fx_pat_place(c->ax, c->ay, pat_fx->pat_link, pat_fx->pat_phase, pat_fx->pat_scale, pat_fx->pat_angle);
-	else if (use_pat && pat_fx->pat_id[0]) return; /* its pattern is gone: an empty plane, never a stand-in */
-	if (use_pat && !dp) {
-		float fg[4] = { pat_fx->rgb[0], pat_fx->rgb[1], pat_fx->rgb[2], 1.0f };
-		float bg[4] = { 1.0f, 1.0f, 1.0f, 1.0f };
-		int pk = (pat_fx->pat_kind >= 0 && pat_fx->pat_kind < PAT_CUSTOM) ? pat_fx->pat_kind : 0;
-		op_pattern_generate((PatternKind)pk, NULL, fg, bg, &pt);
-	}
-	Rect grad_sb = c->sb;
-	/* Align with Layer off: Photoshop spans the gradient over the canvas, so it slides under a
-	 * moved layer instead of travelling with it */
-	if (grad && pat_fx && pat_fx->kind == FX_GRADIENT_OVERLAY && !pat_fx->grad.align && c->d)
-		grad_sb = rect_make(0, 0, c->d->w, c->d->h);
-	float glow_gain = 1.0f, in_w = 0.0f, out_w = 0.0f;
-	bool is_glow = pat_fx && (pat_fx->kind == FX_OUTER_GLOW || pat_fx->kind == FX_INNER_GLOW);
-	bool is_burst = grad && pat_fx && pat_fx->kind == FX_STROKE && grad->style == FX_GRAD_SHAPE_BURST && c->stroke_d && c->stroke_d->v;
-	if (is_glow) {
-		float r = isfinite(pat_fx->range) ? fclamp(pat_fx->range, 0.01f, 1.0f) : 1.0f;
-		glow_gain = 1.0f / (r * r);
-	} else if (pat_fx && pat_fx->kind == FX_STROKE) {
-		stroke_widths(pat_fx, &in_w, &out_w);
-		int g = imax(0, (int)ceilf(fminf(out_w, FX_REACH_MAX)) - 1);
-		grad_sb = rect_make(c->sb.x0 - g, c->sb.y0 - g, c->sb.x1 + g, c->sb.y1 + g);
-	}
-	bool solid_only = !use_pat && !grad;
-	if (solid_only) {
-		surface_init(&p->pixels, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), NULL);
-		p->is_solid = true;
-		p->solid_rgb[0] = rgb[0]; p->solid_rgb[1] = rgb[1]; p->solid_rgb[2] = rgb[2];
-	}
-	for (int ty = tile_of(c->r.y0); ty <= tile_of(c->r.y1 - 1); ty++)
-		for (int tx = tile_of(c->r.x0); tx <= tile_of(c->r.x1 - 1); tx++) {
-			Rect tr = rect_isect(tile_rect(tx, ty), c->r);
-			bool any = false;
-			for (int y = tr.y0; y < tr.y1 && !any; y++)
-				for (int x = tr.x0; x < tr.x1; x++)
-					if (fxmap_at(m, x - c->r.x0, y - c->r.y0) > 0.0f) { any = true; break; }
-			if (!any) continue;
-			Tile *t = surface_tile_mut(&p->pixels, tx, ty);
-			uint8_t *d = tile_pin_mut(t);
-			for (int y = tr.y0; y < tr.y1; y++)
-				for (int x = tr.x0; x < tr.x1; x++) {
-					size_t at = (size_t)(y - c->r.y0) * c->w + (size_t)(x - c->r.x0);
-					float a = fclamp(m->v[at], 0.0f, 1.0f);
-					size_t idx = (size_t)(y & (TILE_SIZE - 1)) * TILE_SIZE + (x & (TILE_SIZE - 1));
-					if (solid_only) {
-						d[idx] = a > 0.0f ? (uint8_t)(a * 255.0f + 0.5f) : 0;
-						continue;
-					}
-					uint8_t *o = d + idx * 4;
-					if (a <= 0.0f) { o[0] = o[1] = o[2] = o[3] = 0; continue; }
-					float col[3] = { rgb[0], rgb[1], rgb[2] };
-					if (dp) {
-						fx_pat_sample(dp, &place, x, y, rgba);
-						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
-						a *= rgba[3];
-					} else if (use_pat && pt.rgba) {
-						sample_pat(&pt, pat_fx->pat_scale, pat_fx->pat_angle, x, y, rgba);
-						col[0] = rgba[0]; col[1] = rgba[1]; col[2] = rgba[2];
-						a *= rgba[3];
-					} else if (grad) {
-						float t;
-						if (is_glow) {
-							t = fclamp(1.0f - a + (pat_fx->jitter > 0.0f ? (fx_hash(x, y) - 0.5f) * pat_fx->jitter : 0.0f), 0.0f, 1.0f);
-							a = fmin2(a * glow_gain, 1.0f);
-						} else if (is_burst) {
-							bool ctr = pat_fx->stroke_pos == FX_STROKE_CENTER;
-							float dv = c->stroke_d->v[at];
-							t = fx_shape_burst_t(c->stroke_in ? (ctr ? in_w - dv : dv) : (out_w - dv), pat_fx->size, ctr);
-							if (grad->reverse) t = 1.0f - t;
-						} else {
-							t = fx_gradient_t(grad, (float)x + 0.5f, (float)y + 0.5f, grad_sb);
-						}
-						op_gradient_lut_sample(&glut, t, rgba);
-						float dn = grad->dither ? (fx_hash(x, y) - 0.5f) / 255.0f : 0.0f;
-						col[0] = rgba[0] + dn; col[1] = rgba[1] + dn; col[2] = rgba[2] + dn;
-						a *= rgba[3];
-					}
-					o[0] = (uint8_t)(fclamp(col[0], 0.0f, 1.0f) * 255.0f + 0.5f);
-					o[1] = (uint8_t)(fclamp(col[1], 0.0f, 1.0f) * 255.0f + 0.5f);
-					o[2] = (uint8_t)(fclamp(col[2], 0.0f, 1.0f) * 255.0f + 0.5f);
-					o[3] = (uint8_t)(a * 255.0f + 0.5f);
-				}
-			tile_unpin_mut(t);
-		}
-	if (pt.rgba) pattern_tile_free(&pt);
-}
-
 static void add_map(FxStack *st, const Ctx *c, const FxEffect *e, const FxMap *m, bool over,
 	const float rgb[3], const FxGradient *grad, BlendMode blend, float opacity, const char *what) {
 	bool any = false;
@@ -506,7 +395,7 @@ static void add_map(FxStack *st, const Ctx *c, const FxEffect *e, const FxMap *m
 		p->solid_rgb[0] = rgb[0]; p->solid_rgb[1] = rgb[1]; p->solid_rgb[2] = rgb[2];
 		return;
 	}
-	fill_plane(p, c, m, rgb, grad, e);
+	fx_fill_plane(p, c, m, rgb, grad, e);
 }
 
 /* ---- the stack ---- */
@@ -787,4 +676,36 @@ bool layer_rebuild_fx_err(const Document *d, Layer *l, char *err, size_t cap) {
 
 void layer_rebuild_fx(const Document *d, Layer *l) {
 	layer_rebuild_fx_err(d, l, NULL, 0);
+}
+
+typedef struct { const Document *d; Layer *const *layers; char (*errs)[128]; const int *order; } FxLayersJob;
+
+static void fx_layer_job(void *vp, int i) {
+	const FxLayersJob *j = vp;
+	int k = j->order[i];
+	layer_rebuild_fx_err(j->d, j->layers[k], j->errs ? j->errs[k] : NULL, j->errs ? sizeof j->errs[k] : 0);
+}
+
+static void fx_layer_job_inline(void *vp, int i) {
+	par_serial_nested_begin(); /* the layers are the parallel unit: their loops run inline */
+	fx_layer_job(vp, i);
+	par_serial_nested_end();
+}
+
+/* One big layer among many small ones would be left to a single core: the big ones run first, one at
+ * a time with their own loops on every core, then the small ones side by side. */
+void layers_rebuild_fx_par(const Document *d, Layer *const *layers, int n, char (*errs)[128]) {
+	if (n <= 0) return;
+	int *order = xmalloc(sizeof(int) * (size_t)n), nbig = 0, at = 0;
+	for (int pass = 0; pass < 2; pass++)
+		for (int i = 0; i < n; i++) {
+			Rect b = rect_isect(rect_union(surface_tile_bounds(&layers[i]->pixels), layers[i]->has_mask ? surface_tile_bounds(&layers[i]->mask) : (Rect){ 0 }), doc_bounds(d));
+			bool big = (int64_t)rect_w(b) * rect_h(b) > 2000000;
+			if (big == (pass == 0)) order[at++] = i;
+			if (big && pass == 0) nbig++;
+		}
+	FxLayersJob big = { d, layers, errs, order }, small = { d, layers, errs, order + nbig };
+	for (int i = 0; i < nbig; i++) fx_layer_job(&big, i);
+	par_for(n - nbig, fx_layer_job_inline, &small);
+	xfree(order);
 }

@@ -8,18 +8,6 @@
 #include "trace/trace.h"
 #include <string.h>
 
-typedef struct {
-	const Document *d;
-	Layer **layers;
-} FxRebuildCtx;
-
-static void fx_rebuild_worker(void *p, int i) {
-	FxRebuildCtx *c = (FxRebuildCtx *)p;
-	par_serial_nested_begin(); /* the layers are the parallel unit: their filters run inline */
-	layer_rebuild_fx(c->d, c->layers[i]);
-	par_serial_nested_end();
-}
-
 static bool layer_needs_fx_on_open(const Document *d, int i) {
 	const Layer *l = d->layers[i];
 	return layer_supports_fx(l) && l->fx && l->fx->on && l->fx->n > 0;
@@ -44,10 +32,7 @@ void doc_rebuild_all_fx_par(Document *d) {
 			leafs[nleaf++] = doc_layer_mut(d, i);
 		}
 	}
-	if (nleaf > 0) {
-		FxRebuildCtx ctx = { d, leafs };
-		par_for(nleaf, fx_rebuild_worker, &ctx);
-	}
+	layers_rebuild_fx_par(d, leafs, nleaf, NULL);
 	if (ngrp > 0) {
 		TreeCache tc;
 		tree_cache_init(&tc, tree_cache_default_budget());

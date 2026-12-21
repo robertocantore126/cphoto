@@ -2,7 +2,7 @@
  * photocraft-compose's effects/{blur,distance,paint}.rs: the tent blur is two box passes with
  * fractional end taps, the distance fields are the exact squared Euclidean transform (PhotoCraft's
  * chamfer differs by under 0.5 px on a soft edge), and the contour and gradient tables are the
- * same interpolations. Everything here is single-threaded and allocates once per call. */
+ * same interpolations. Every map allocates once per call. */
 #define PC_MEM_TAG MEM_IO
 #include "psd_fx_map.h"
 #include "psd_fx_dist.h"
@@ -22,9 +22,9 @@ FxMap fxmap_new(int w, int h, float fill) {
 	if (w <= 0 || h <= 0) return m;
 	m.w = w;
 	m.h = h;
+	if (fill == 0.0f) { m.v = xcalloc((size_t)w * (size_t)h, sizeof(float)); return m; } /* fresh pages are zero already */
 	m.v = xmalloc(sizeof(float) * (size_t)w * (size_t)h);
-	if (fill == 0.0f) memset(m.v, 0, sizeof(float) * (size_t)w * (size_t)h);
-	else for (size_t i = 0; i < (size_t)w * (size_t)h; i++) m.v[i] = fill;
+	for (size_t i = 0; i < (size_t)w * (size_t)h; i++) m.v[i] = fill;
 	return m;
 }
 
@@ -33,6 +33,19 @@ void fxmap_free(FxMap *m) {
 	xfree(m->v);
 	m->v = NULL;
 	m->w = m->h = 0;
+}
+
+typedef struct { FxRowsFn fn; void *ctx; int h, step; } FxRowsJob;
+static void fx_rows_item(void *vp, int i) {
+	FxRowsJob *j = vp;
+	j->fn(j->ctx, i * j->step, imin(j->h, (i + 1) * j->step));
+}
+void fx_rows(int w, int h, FxRowsFn fn, void *ctx) {
+	if (w <= 0 || h <= 0) return;
+	if ((size_t)w * (size_t)h < 65536) { fn(ctx, 0, h); return; }
+	int step = imax(16, (h + 47) / 48);
+	FxRowsJob j = { fn, ctx, h, step };
+	par_for((h + step - 1) / step, fx_rows_item, &j);
 }
 
 void fxmap_copy(FxMap *dst, const FxMap *src) {
@@ -49,13 +62,17 @@ float fxmap_at_o(const FxMap *m, int x, int y, float outside) {
 	return m->v[(size_t)y * (size_t)m->w + (size_t)x];
 }
 
-void fxmap_shift(FxMap *dst, const FxMap *src, float dx, float dy, float outside) {
-	if (!dst->v || dst->w != src->w || dst->h != src->h) return;
+typedef struct { FxMap *dst; const FxMap *src; float dx, dy, outside; } ShiftJob;
+static void shift_rows(void *vp, int y0, int y1) {
+	const ShiftJob *j = vp;
+	FxMap *dst = j->dst;
+	const FxMap *src = j->src;
+	float dx = j->dx, dy = j->dy, outside = j->outside;
 	if (!isfinite(dx)) dx = 0.0f;
 	if (!isfinite(dy)) dy = 0.0f;
 	float fx = floorf(dx), fy = floorf(dy), ax = dx - fx, ay = dy - fy;
 	int ix = (int)fclamp(fx, -1.0e6f, 1.0e6f), iy = (int)fclamp(fy, -1.0e6f, 1.0e6f);
-	for (int y = 0; y < src->h; y++)
+	for (int y = y0; y < y1; y++)
 		for (int x = 0; x < src->w; x++) {
 			int sx = x - ix, sy = y - iy;
 			float v00 = fxmap_at_o(src, sx, sy, outside), v10 = fxmap_at_o(src, sx - 1, sy, outside);
@@ -63,6 +80,12 @@ void fxmap_shift(FxMap *dst, const FxMap *src, float dx, float dy, float outside
 			float top = v00 * (1.0f - ax) + v10 * ax, bot = v01 * (1.0f - ax) + v11 * ax;
 			dst->v[(size_t)y * src->w + x] = top * (1.0f - ay) + bot * ay;
 		}
+}
+
+void fxmap_shift(FxMap *dst, const FxMap *src, float dx, float dy, float outside) {
+	if (!dst->v || dst->w != src->w || dst->h != src->h) return;
+	ShiftJob j = { dst, src, dx, dy, outside };
+	fx_rows(src->w, src->h, shift_rows, &j);
 }
 
 /* One box pass of (fractional) width: the normalised weights of box_weights as geometry — `r - 1`
@@ -194,7 +217,7 @@ FxMap fxmap_dist(const FxMap *s, bool to_inside) { return fxmap_dist_exact(s, to
  * sets are the ones Photoshop's spread follows (blur.rs dilate). */
 void fxmap_dilate(FxMap *m, float r) {
 	if (!m->v || !(r > 0.0f)) return;
-	FxMap d = fxmap_chamfer(m, false);
+	FxMap d = fxmap_chamfer(m, false, r + 1.0f);
 	for (size_t i = 0; i < (size_t)m->w * (size_t)m->h; i++) {
 		float dv = d.v[i], o = m->v[i];
 		m->v[i] = dv < 0.0f ? fmin2(1.0f, o + r) : fmax2(o, fclamp(r + 0.5f - dv, 0.0f, 1.0f));

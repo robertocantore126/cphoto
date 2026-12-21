@@ -150,10 +150,37 @@ void session_refresh_parents_fx(Session *s, const int *idx, int n) {
 
 void session_refresh_all_fx(Session *s) {
 	if (!s || !s->doc) return;
+	Document *d = s->doc;
+	Layer **v = xmalloc(sizeof(Layer *) * (size_t)imax(1, d->nlayers));
+	Rect *old_b = xmalloc(sizeof(Rect) * (size_t)imax(1, d->nlayers));
+	int n = 0;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (l->kind == LAYER_GROUP || !engine_layer_has_fx(l)) continue;
+		if (!l->visible || l->opacity <= 0.0f || !doc_layer_ancestors_visible(d, i)) {
+			refresh_one_fx_only(s, doc_layer_meta_mut(d, i)); /* only marks it: its pixels need not be loaded */
+			continue;
+		}
+		old_b[n] = layer_fx_bounds(l);
+		v[n++] = doc_layer_mut(d, i);
+	}
+	char (*errs)[128] = xcalloc((size_t)imax(1, n), sizeof *errs);
+	layers_rebuild_fx_par(d, v, n, errs);
+	for (int i = 0; i < n; i++) {
+		if (errs[i][0]) snprintf(s->status, sizeof s->status, "%s", errs[i]);
+		Rect u = rect_isect(rect_union(old_b[i], layer_fx_bounds(v[i])), doc_bounds(d));
+		if (rect_is_empty(u)) continue;
+		cache_invalidate_layer(&s->cache, d, v[i], u);
+		s->damage = rect_union(s->damage, u);
+	}
+	xfree(errs);
+	xfree(old_b);
+	xfree(v);
+	/* a group's effects follow what its layers show, so the groups come after them */
 	tree_cache_inval_kind(&s->cache.tree, TREE_TILE_FULL);
 	compose_fx_set_tree(&s->cache.tree);
-	for (int i = 0; i < s->doc->nlayers; i++)
-		refresh_one_fx_only(s, doc_layer_mut(s->doc, i));
+	for (int i = 0; i < d->nlayers; i++)
+		if (d->layers[i]->kind == LAYER_GROUP && engine_layer_has_fx(d->layers[i])) refresh_one_fx_only(s, doc_layer_mut(d, i));
 	compose_fx_set_tree(NULL);
 }
 

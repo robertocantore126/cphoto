@@ -38,36 +38,61 @@ static void chamfer_sweep(float *d, int w, int h) {
 	}
 }
 
+typedef struct { const FxMap *s; FxMap *o; const FxMap *cov; bool to_inside; int halo; } BandJob;
+
+static void local_coverage_rows(void *vp, int y0, int y1) {
+	const BandJob *j = vp;
+	const FxMap *s = j->s;
+	float *out = j->o->v;
+	for (int y = y0; y < y1; y++)
+		for (int x = 0; x < s->w; x++) {
+			float a = s->v[(size_t)y * s->w + x];
+			if (a <= FX_EPS) { out[(size_t)y * s->w + x] = a; continue; }
+			float mx = a;
+			for (int dy = -1; dy <= 1; dy++)
+				for (int dx = -1; dx <= 1; dx++) { float v = fxmap_at(s, x + dx, y + dy); if (v > mx) mx = v; }
+			out[(size_t)y * s->w + x] = mx > 0.0f ? fminf(a / mx, 1.0f) : a;
+		}
+}
+
 FxMap fxmap_local_coverage(const FxMap *s) {
 	FxMap o = fxmap_new(s->w, s->h, 0.0f);
 	if (!o.v) return o;
-	for (int y = 0; y < s->h; y++)
-		for (int x = 0; x < s->w; x++) {
-			float a = fxmap_at(s, x, y);
-			if (a <= FX_EPS) { o.v[(size_t)y * s->w + x] = a; continue; }
-			float mx = a;
-			for (int dy = -1; dy <= 1; dy++)
-				for (int dx = -1; dx <= 1; dx++) mx = fmaxf(mx, fxmap_at(s, x + dx, y + dy));
-			o.v[(size_t)y * s->w + x] = mx > 0.0f ? fminf(a / mx, 1.0f) : a;
-		}
+	BandJob j = { s, &o, NULL, false, 0 };
+	fx_rows(s->w, s->h, local_coverage_rows, &j);
 	return o;
 }
 
-FxMap fxmap_chamfer(const FxMap *s, bool to_inside) {
-	FxMap d = fxmap_new(s->w, s->h, 0.0f), cov = fxmap_new(1, 1, 0.0f), o = fxmap_new(s->w, s->h, 0.0f);
-	if (!d.v || !o.v) { fxmap_free(&d); fxmap_free(&o); return o; }
-	if (to_inside) { fxmap_free(&cov); cov = fxmap_local_coverage(s); }
-	for (size_t i = 0; i < (size_t)s->w * s->h; i++) {
-		float a = s->v[i];
-		if (to_inside) d.v[i] = a <= FX_EPS ? 0.0f : (cov.v && cov.v[i] < 1.0f - FX_EPS ? cov.v[i] : FX_INF);
-		else d.v[i] = a > FX_EPS ? 1.0f - fminf(a, 1.0f) : FX_INF;
+/* A distance no longer than halo - 1 comes from a seed at most that many rows away, along a path
+ * that stays between the two: the sweep over the band and its halo finds the same one. */
+static void chamfer_rows(void *vp, int y0, int y1) {
+	const BandJob *j = vp;
+	const FxMap *s = j->s;
+	int w = s->w, b0 = imax(0, y0 - j->halo), b1 = imin(s->h, y1 + j->halo);
+	size_t n = (size_t)w * (size_t)(b1 - b0), off = (size_t)b0 * w;
+	float *d = xmalloc(n * sizeof(float)), *o = j->o->v;
+	bool any = false;
+	for (size_t i = 0; i < n; i++) {
+		float a = s->v[off + i];
+		if (j->to_inside) d[i] = a <= FX_EPS ? 0.0f : (j->cov->v[off + i] < 1.0f - FX_EPS ? j->cov->v[off + i] : FX_INF);
+		else d[i] = a > FX_EPS ? 1.0f - fminf(a, 1.0f) : FX_INF;
+		if (d[i] < FX_INF) any = true;
 	}
-	chamfer_sweep(d.v, s->w, s->h);
-	for (size_t i = 0; i < (size_t)s->w * s->h; i++) {
-		bool near = to_inside ? s->v[i] <= FX_EPS : s->v[i] > FX_EPS;
-		o.v[i] = near ? -0.5f : d.v[i] - 0.5f;
+	if (any) chamfer_sweep(d, w, b1 - b0);
+	for (size_t i = (size_t)y0 * w; i < (size_t)y1 * w; i++) {
+		bool near = j->to_inside ? s->v[i] <= FX_EPS : s->v[i] > FX_EPS;
+		o[i] = near ? -0.5f : d[i - off] - 0.5f;
 	}
-	fxmap_free(&d);
+	xfree(d);
+}
+
+FxMap fxmap_chamfer(const FxMap *s, bool to_inside, float reach) {
+	FxMap cov = { 0 }, o = fxmap_new(s->w, s->h, 0.0f);
+	if (!o.v) return o;
+	if (to_inside) { cov = fxmap_local_coverage(s); if (!cov.v) { fxmap_free(&o); return o; } }
+	BandJob j = { s, &o, &cov, to_inside, reach < (float)s->h ? (int)ceilf(reach) + 3 : s->h };
+	if (j.halo > s->h / 16) chamfer_rows(&j, 0, s->h); /* the bands would mostly sweep each other's rows */
+	else fx_rows(s->w, s->h, chamfer_rows, &j);
 	fxmap_free(&cov);
 	return o;
 }
