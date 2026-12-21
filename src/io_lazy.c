@@ -3,6 +3,7 @@
 #include "io_tiles.h"
 #include "lz4.h"
 #include "trace/trace.h"
+#include <errno.h>
 #include <stdlib.h>
 #include <string.h>
 #include <wchar.h>
@@ -319,4 +320,13 @@ bool pcc_prepare_save_layers(const Document *d, char *err, size_t errcap) {
 		}
 	}
 	return true;
+}
+
+void pcc_set_io_error(char *err, size_t errcap, int err_no, const char *fallback) {
+	if (!err || !errcap || err[0]) return;
+	if (err_no == ENOSPC) snprintf(err, errcap, "Could not write the document: the disk is full.");
+	else if (err_no == EACCES || err_no == EPERM) snprintf(err, errcap, "Could not write the document: access denied.");
+	else if (err_no == EROFS) snprintf(err, errcap, "Could not write the document: the disk is read-only.");
+	else if (err_no == ENOENT) snprintf(err, errcap, "Could not write the document: the folder does not exist.");
+	else snprintf(err, errcap, "%s", fallback);
 }

@@ -30,8 +30,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part C: smaller bugs
 
-- **C1. Save errors do not give the cause — Read.** `io_save` (`io.c:757`) says only "Could not write the
-  document.". Return the real reason: disk full, scratch failure, contents too large, or access denied.
 - **C2. History memory is undercounted — Read.** `history_delta_bytes` (`engine.c`) counts pixels and
   masks only. Add Smart Object source and contents, effects, alpha channels and the selection.
 - **C3. Large placed images silently lose their original — Read.** `smart_load_image`

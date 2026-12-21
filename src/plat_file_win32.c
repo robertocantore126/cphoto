@@ -7,6 +7,7 @@
 #include <windows.h>
 #include <corecrt_io.h>
 #include <stdio.h>
+#include <errno.h>
 
 _Static_assert(sizeof(PlatRw) == sizeof(SRWLOCK), "PlatRw must hold an SRWLOCK");
 
@@ -179,7 +180,12 @@ bool plat_atomic_temp_path(const wchar_t *dest, wchar_t *tmp, size_t cap) {
 bool plat_atomic_replace(const wchar_t *tmp, const wchar_t *dest) {
 	if (!tmp || !dest) return false;
 	if (MoveFileExW(tmp, dest, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) return true;
+	DWORD gle = GetLastError();
 	DeleteFileW(tmp);
+	if (gle == ERROR_DISK_FULL || gle == ERROR_HANDLE_DISK_FULL) errno = ENOSPC;
+	else if (gle == ERROR_ACCESS_DENIED || gle == ERROR_SHARING_VIOLATION) errno = EACCES;
+	else if (gle == ERROR_WRITE_PROTECT) errno = EROFS;
+	else if (gle == ERROR_PATH_NOT_FOUND || gle == ERROR_FILE_NOT_FOUND) errno = ENOENT;
 	return false;
 }
 
@@ -262,7 +268,9 @@ bool plat_atomic_commit_file(FILE *f, const wchar_t *tmp, const wchar_t *dest) {
 	}
 	if (fclose(f) != 0) ok = false;
 	if (!ok) {
+		int e = errno;
 		plat_file_delete(tmp);
+		errno = e;
 		return false;
 	}
 	return plat_atomic_replace(tmp, dest);

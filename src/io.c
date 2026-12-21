@@ -8,6 +8,7 @@
 #include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
+#include <errno.h>
 #include <wchar.h>
 
 void io_init(void) { plat_image_init(); doc_set_lazy_batch_fn(pcc_load_layers_batch); }
@@ -305,11 +306,12 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 static bool save_native(const Document *d, const wchar_t *path, char *err, size_t errcap) {
 	if (!pcc_check_smart_raw_save(d, err, errcap)) return false;
 	SpillStats ss; spill_stats(&ss);
-	if (ss.failed) return false; /* a tile could not be read back from the scratch disk: never save zeros */
+	if (ss.failed) { if (err && errcap) snprintf(err, errcap, "Could not save: scratch disk failed; cannot save safely."); return false; }
 	wchar_t tmp[600];
 	if (!plat_atomic_temp_path(path, tmp, 600)) return false;
+	errno = 0;
 	FILE *f = _wfopen(tmp, L"wb");
-	if (!f) return false;
+	if (!f) { pcc_set_io_error(err, errcap, errno, "Could not write the document."); return false; }
 	char *iobuf = xmalloc(4u << 20);
 	setvbuf(f, iobuf, _IOFBF, 4u << 20);
 	bool v17 = true;
@@ -331,8 +333,7 @@ static bool save_native(const Document *d, const wchar_t *path, char *err, size_
 		const Layer *l = d->layers[i];
 		bool has_fx = l->fx && (l->fx->on || l->fx->n > 0);
 		uint8_t flags[8] = { (uint8_t)((l->visible ? 1 : 0) | (has_fx ? 2 : 0)), l->locks.transparent, l->locks.pixels, l->locks.position, l->locks.all, l->clipped, l->is_background, (uint8_t)l->kind };
-		int32_t blend = (int32_t)l->blend;
-		int32_t count = l->pixels.count;
+		int32_t blend = (int32_t)l->blend, count = l->pixels.count;
 		ok = ok && wr(f, l->name, sizeof l->name) && wr(f, flags, 8) && wr(f, &blend, 4) && wr(f, &l->opacity, 4) && wr(f, &l->fill_opacity, 4) && wr(f, &count, 4) && wr_adjust(f, &l->adjust) && wr_adjust_extra(f, &l->adjust) && wr_adjust_extra5(f, &l->adjust);
 		ok = ok && pcc_write_tiles(f, &l->pixels, &codec);
 		/* the layer mask, after the pixels so a 02 file keeps its layout */
@@ -343,18 +344,12 @@ static bool save_native(const Document *d, const wchar_t *path, char *err, size_
 		if (l->has_mask) ok = ok && pcc_write_tiles(f, &l->mask, &codec);
 		if (has_fx) ok = ok && pcc_wr_fx(f, l);
 		int32_t pidx = (int32_t)doc_find_layer_by_id(d, l->parent_id);
-		uint8_t adv[6] = {
-			l->expanded ? 1 : 0, (uint8_t)iclamp(l->knockout, 0, 2),
-			l->blend_interior ? 1 : 0, l->blend_clipped ? 1 : 0,
-			l->trans_shapes ? 1 : 0, l->mask_hides_fx ? 1 : 0
-		};
+		uint8_t adv[6] = { l->expanded ? 1 : 0, (uint8_t)iclamp(l->knockout, 0, 2), l->blend_interior ? 1 : 0, l->blend_clipped ? 1 : 0, l->trans_shapes ? 1 : 0, l->mask_hides_fx ? 1 : 0 };
 		ok = ok && wr(f, &pidx, 4) && wr(f, adv, 6) && wr(f, l->blend_if, sizeof l->blend_if);
 		uint32_t lut_i[3] = { (uint32_t)l->adjust.lut_preset, l->adjust.lut_tetrahedral ? 1u : 0u, l->adjust.lut_dither ? 1u : 0u };
 		ok = ok && wr(f, lut_i, sizeof lut_i) && wr(f, &l->adjust.lut_strength, 4) && wr(f, l->adjust.lut_path, sizeof l->adjust.lut_path);
 		uint32_t fhdr[3] = { (uint32_t)l->fill_kind, (uint32_t)l->fill_pat_kind, (uint32_t)l->fill_grad.nc };
-		ok = ok && wr(f, fhdr, sizeof fhdr) && wr(f, l->fill_rgb, sizeof l->fill_rgb) &&
-			wr(f, &l->fill_pat_scale, 4) && wr(f, &l->fill_pat_angle, 4) &&
-			wr(f, l->fill_pat_fg, sizeof l->fill_pat_fg) && wr(f, l->fill_pat_bg, sizeof l->fill_pat_bg) &&
+		ok = ok && wr(f, fhdr, sizeof fhdr) && wr(f, l->fill_rgb, sizeof l->fill_rgb) && wr(f, &l->fill_pat_scale, 4) && wr(f, &l->fill_pat_angle, 4) && wr(f, l->fill_pat_fg, sizeof l->fill_pat_fg) && wr(f, l->fill_pat_bg, sizeof l->fill_pat_bg) &&
 			wr(f, &l->fill_grad, sizeof l->fill_grad) && wr(f, &(uint8_t){ l->fill_pat_link ? 1 : 0 }, 1) && wr(f, l->fill_inv, sizeof l->fill_inv) &&
 			wr_v11_layer(f, l, &codec);
 		if (ok && v17) ok = pcc_write_preview(f, &l->pixels, &codec);
@@ -378,11 +373,14 @@ static bool save_native(const Document *d, const wchar_t *path, char *err, size_
 	codec_free(&codec);
 	SpillStats sp_after; spill_stats(&sp_after);
 	if (!ok || sp_after.failed > 0) {
-		plat_atomic_abort_file(f, tmp);
-		xfree(iobuf);
-		return false;
+		int e = errno;
+		if (sp_after.failed > 0 && err && errcap) snprintf(err, errcap, "Could not save: scratch disk failed; cannot save safely.");
+		else pcc_set_io_error(err, errcap, e, "Could not write the document.");
+		plat_atomic_abort_file(f, tmp); xfree(iobuf); return false;
 	}
+	errno = 0;
 	bool committed = plat_atomic_commit_file(f, tmp, path);
+	if (!committed) pcc_set_io_error(err, errcap, errno, "Could not write the document.");
 	xfree(iobuf);
 	return committed;
 }
