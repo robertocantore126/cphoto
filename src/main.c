@@ -668,26 +668,13 @@ static const wchar_t *open_args(int argc, wchar_t **argv) {
 	return opened_doc;
 }
 
-/* The interactive app runs with the perf/trace-plan features cphoto-optin.bat used to turn on
- * (not CPHOTO_CPU_PYR: 2.5-6x slower CPU tiles). A variable already set, to 0 or 1, wins. Bench,
- * headless, MCP, self-test, record and replay runs keep the engine defaults the gates check.
- * Must run before anything reads a switch: env_lookup caches the first answer. */
+/* Honour --no-simd before anything reads the switch. */
 static void app_default_switches(void) {
 	int argc = 0;
 	wchar_t **argv = CommandLineToArgvW(GetCommandLineW(), &argc);
-	static const wchar_t *const tool_args[] = { L"--bench", L"--run", L"--mcp", L"--llm-selftest",
-		L"--record", L"--replay", L"--replay-check", L"--dump-config" };
-	for (int i = 1; argv && i < argc; i++) {
+	for (int i = 1; argv && i < argc; i++)
 		if (wcscmp(argv[i], L"--no-simd") == 0) _putenv_s("CPHOTO_NO_SIMD", "1");
-		for (size_t k = 0; k < sizeof tool_args / sizeof tool_args[0]; k++)
-			if (wcscmp(argv[i], tool_args[k]) == 0) { LocalFree(argv); return; }
-	}
 	if (argv) LocalFree(argv);
-	static const char *const on[] = { "CPHOTO_GRAPH", "CPHOTO_LIVE_XF", "CPHOTO_RENDER_THREAD",
-		"CPHOTO_RAM_TIER", "CPHOTO_GPU_LAYER_MIPS", "CPHOTO_ZOOM_PREFETCH", "CPHOTO_MOVE_BG_GROUP_FX",
-		"CPHOTO_LAZY_PCC", "CPHOTO_LIVE_MOVE" }; /* retained Move offsets: a plain raster layer keeps ox/oy */
-	for (size_t k = 0; k < sizeof on / sizeof on[0]; k++)
-		if (!getenv(on[k])) _putenv_s(on[k], "1");
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {

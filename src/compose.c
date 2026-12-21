@@ -305,14 +305,14 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	bool clipped, float *base_alpha, bool *base_loaded, int depth) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
-	if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF") &&
+	if (l->xf.active && cphoto_env_on("CPHOTO_LIVE_XF") &&
 		compose_group_xf_cpu(d, l, r, out, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded)) return;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	bool pass = (l->blend == BLEND_PASS_THROUGH) && !has_fx;
 	bool base_needed = !l->clipped && depth < 9 && next_sibling_clipped(d, li, l->parent_id);
 	if (pass && l->opacity >= 1.0f && l->fill_opacity >= 1.0f && !masked && !clipped &&
 		layer_blend_if_is_default(l) && l->knockout == 0) {
-		uint64_t pfp = 0; float *pg = (depth < 9 && t_tx >= 0 && t_band_x0 == 0 && t_band_y0 == 0 && cphoto_env_opt_in("CPHOTO_GRAPH")) ? scratch_get(4 + depth * 2, n * 4) : NULL;
+		uint64_t pfp = 0; float *pg = (depth < 9 && t_tx >= 0 && t_band_x0 == 0 && t_band_y0 == 0 && cphoto_env_on("CPHOTO_GRAPH")) ? scratch_get(4 + depth * 2, n * 4) : NULL;
 		if (pg && compose_graph_cpu_group_get(d, l, t_tx, t_ty, t_shift, w, h, pg, &pfp)) { compose_source_finish_buf(l, w, h, r, out, pg, knock_shallow, knock_deep, false, cov, false, base_alpha, base_loaded, 1.0f, NULL); return; }
 		if (pg && pfp) { memset(pg, 0, n * 4 * sizeof(float)); compose_list(d, l->id, 0, r, pg, out, knock_deep, scratch_get(4 + depth * 2 + 1, n), depth + 1); if (!t_band_ro && !interrupt_cancelled(t_interrupt)) compose_graph_cpu_group_put(d, l, t_tx, t_ty, t_shift, w, h, pfp, pg); compose_source_finish_buf(l, w, h, r, out, pg, knock_shallow, knock_deep, false, cov, false, base_alpha, base_loaded, 1.0f, NULL); return; }
 		float *child_base = (depth < 9) ? scratch_get(4 + depth * 2 + 1, n) : base_alpha;
@@ -322,7 +322,7 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	}
 	if (depth >= 9) return;
 	float *grp = scratch_get(4 + depth * 2, n * 4), *child_base = scratch_get(4 + depth * 2 + 1, n);
-	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 && !cphoto_env_opt_in("CPHOTO_GRAPH") && (!t_cache->edit_active || (!group_is_ancestor(d, l->id, t_cache->edit_group) && !edit_touches_group(t_cache, l, li)));
+	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 && !cphoto_env_on("CPHOTO_GRAPH") && (!t_cache->edit_active || (!group_is_ancestor(d, l->id, t_cache->edit_group) && !edit_touches_group(t_cache, l, li)));
 	uint64_t gfp = 0; TreeTile *cached = (!pass && t_tx >= 0 && t_band_x0 == 0 && t_band_y0 == 0 && compose_graph_cpu_group_get(d, l, t_tx, t_ty, t_shift, w, h, grp, &gfp)) ? (TreeTile *)(uintptr_t)1 : (can_tree ? tree_cache_get(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL) : NULL);
 	if (cached == (TreeTile *)(uintptr_t)1) { /* served from lazy per-group CPU projection cache */ }
 	else if (cached && t_band_x0 + w <= cached->w && t_band_y0 + h <= cached->h) { tree_unpack_subrect(grp, cached, t_band_x0, t_band_y0, w, h); tree_tile_release(cached); }
@@ -392,7 +392,7 @@ static void compose_isolated(const Layer *l, Rect lr, Rect r, float *out, const 
 	float *shape = scratch_get(23, n), *pl = scratch_get(22, n * 4);
 	float fill = fclamp(l->fill_opacity, 0.0f, 1.0f);
 	bool grp_fill = l->blend_interior && fill < 1.0f;
-	if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, r, t_shift, src); else read_rgba(&l->pixels, lr, w, h, src);
+	if (l->xf.active && cphoto_env_on("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, r, t_shift, src); else read_rgba(&l->pixels, lr, w, h, src);
 	for (size_t i = 0; i < n; i++) {
 		shape[i] = src[i * 4 + 3];
 		src[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? (grp_fill ? 1.0f : fill) : 0.0f;
@@ -426,7 +426,7 @@ static Rect project_to_r(Rect lb, const Layer *l, int shift) {
 static Rect layer_subrect(const Layer *l, Rect r, Rect lr, bool masked) {
 	Rect sr = r;
 	if (l->kind != LAYER_FILL) {
-		sr = rect_isect(sr, (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) ? rect_make(l->xf.dst_bb.x0 >> t_shift, l->xf.dst_bb.y0 >> t_shift, (l->xf.dst_bb.x1 + (1 << t_shift) - 1) >> t_shift, (l->xf.dst_bb.y1 + (1 << t_shift) - 1) >> t_shift) : project_to_r(surface_nonzero_bounds_in(&l->pixels, lr), l, t_shift));
+		sr = rect_isect(sr, (l->xf.active && cphoto_env_on("CPHOTO_LIVE_XF")) ? rect_make(l->xf.dst_bb.x0 >> t_shift, l->xf.dst_bb.y0 >> t_shift, (l->xf.dst_bb.x1 + (1 << t_shift) - 1) >> t_shift, (l->xf.dst_bb.y1 + (1 << t_shift) - 1) >> t_shift) : project_to_r(surface_nonzero_bounds_in(&l->pixels, lr), l, t_shift));
 		if (rect_is_empty(sr)) return sr;
 	}
 	if (masked) sr = rect_isect(sr, project_to_r(surface_nonzero_bounds_in(&l->mask, lr), l, t_shift));
@@ -441,7 +441,7 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 	float *sub_cov = masked ? scratch_get(24, sn) : NULL;
 	if (masked) { read_mask(&l->mask, sub_lr, sw, sh, sub_cov); PC_COUNT(C_MASKED_PIXELS, (int64_t)sn); }
 	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sr.x0, sr.y0, sw, sh, 1 << t_shift, src);
-	else if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, sr, t_shift, src); else read_rgba(&l->pixels, sub_lr, sw, sh, src);
+	else if (l->xf.active && cphoto_env_on("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, sr, t_shift, src); else read_rgba(&l->pixels, sub_lr, sw, sh, src);
 	bool full_w = (ox == 0 && sw == w);
 	if (!full_w && layer_blend_if_is_default(l) &&
 		(l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH || (compose_simd_blend_enabled() && compose_blend_simd_supported(l->blend)))) {
@@ -502,7 +502,7 @@ static void compose_raster_layer(const Layer *l, int li, const Document *d, Rect
 		compose_isolated(l, lr, r, out, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded, src);
 		return; /* the interior planes are in it */
 	} else {
-		if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, r, t_shift, src); else read_rgba(&l->pixels, lr, w, h, src);
+		if (l->xf.active && cphoto_env_on("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, r, t_shift, src); else read_rgba(&l->pixels, lr, w, h, src);
 		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
 			l->opacity * l->fill_opacity, NULL);
 	}
@@ -645,7 +645,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
 		if (l->kind == LAYER_RASTER && !layer_has_fx(l) && ((l->clipped && base_zero) || !layer_touches(l, lr))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
-		if (l->kind == LAYER_GROUP && !layer_has_fx(l) && !(l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) && ((l->clipped && base_zero) || !compose_group_touches(d, li, r, t_shift))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
+		if (l->kind == LAYER_GROUP && !layer_has_fx(l) && !(l->xf.active && cphoto_env_on("CPHOTO_LIVE_XF")) && ((l->clipped && base_zero) || !compose_group_touches(d, li, r, t_shift))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
 		if (l->kind == LAYER_ADJUSTMENT && l->clipped && base_zero) continue;
 		if (l->clipped && base_zero) {
 			memset(base_alpha, 0, n * sizeof(float));

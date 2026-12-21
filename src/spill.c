@@ -193,22 +193,22 @@ static int64_t ram_tier_cap(void) {
 	return cap;
 }
 static int64_t tier_held(void) {
-	if (!cphoto_env_opt_in("CPHOTO_RAM_TIER")) return 0;
+	if (!cphoto_env_on("CPHOTO_RAM_TIER")) return 0;
 	int64_t cap = ram_tier_cap(), p = g_packed;
 	return p < 0 ? 0 : (p < cap ? p : cap);
 }
 /* tile bytes in RAM, raw and packed (the tier moved packed out of g_resident only for the evictor's raw budget) */
 static volatile int64_t g_pooled; /* freed tile buffers kept for reuse (tile_buf_free): RAM the budget must see */
-static int64_t ram_resident(void) { return g_resident + g_pooled + (cphoto_env_opt_in("CPHOTO_RAM_TIER") ? g_packed : 0); }
+static int64_t ram_resident(void) { return g_resident + g_pooled + (cphoto_env_on("CPHOTO_RAM_TIER") ? g_packed : 0); }
 static int64_t budgeted_resident(void) { return g_resident + g_pooled; } /* with the tier on, raw bytes only; off, packed bytes are in g_resident as before */
-static void packed_add(int64_t n) { plat_add64(&g_packed, n); if (!cphoto_env_opt_in("CPHOTO_RAM_TIER")) { if (n > 0) resident_add(n); else plat_add64(&g_resident, n); } }
+static void packed_add(int64_t n) { plat_add64(&g_packed, n); if (!cphoto_env_on("CPHOTO_RAM_TIER")) { if (n > 0) resident_add(n); else plat_add64(&g_resident, n); } }
 static int64_t raw_budget(int64_t b) {
-	if (!cphoto_env_opt_in("CPHOTO_RAM_TIER")) return b;
+	if (!cphoto_env_on("CPHOTO_RAM_TIER")) return b;
 	int64_t rb = b - tier_held(); /* lower the raw budget by what the tier holds */
 	return rb < 0 ? 0 : rb;
 }
-static bool tier_over(void) { return cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed > ram_tier_cap(); }
-static bool tier_hard_over(void) { int64_t cap = ram_tier_cap(); return cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed > cap + cap / 8; }
+static bool tier_over(void) { return cphoto_env_on("CPHOTO_RAM_TIER") && g_packed > ram_tier_cap(); }
+static bool tier_hard_over(void) { int64_t cap = ram_tier_cap(); return cphoto_env_on("CPHOTO_RAM_TIER") && g_packed > cap + cap / 8; }
 
 static void maybe_evict(void) {
 	if (!g_active) { retry_if_due(); return; }
@@ -497,7 +497,7 @@ uint8_t *tile_pin_mut_discard(Tile *t) {
 
 void tile_unpin_mut(Tile *t) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); }
 
-void tile_mark_cold(Tile *t) { t->referenced = 0; if (cphoto_env_opt_in("CPHOTO_RAM_TIER")) t->frame_gen = 0; }
+void tile_mark_cold(Tile *t) { t->referenced = 0; if (cphoto_env_on("CPHOTO_RAM_TIER")) t->frame_gen = 0; }
 
 /* Write n packed bytes as t's disk copy. On failure msg says why (the caller pauses spilling). */
 static bool write_extent(Tile *t, const uint8_t *buf, size_t n, char *msg, size_t cap) {
@@ -537,7 +537,7 @@ static int64_t evict(Tile *t) {
 	if (!g_active || t->is_uniform || (!t->data && !t->packed)) goto done;
 	if (t->data && t->ext_alloc) { drop_data(t); freed = t->len; }
 	else if (t->data) {
-		if (cphoto_env_opt_in("CPHOTO_RAM_TIER") && t->len == SHUF_RGBA8_LEN) { const uint32_t *p = (const uint32_t *)t->data; uint32_t v = p[0]; size_t i = 1; while (i < 65536u && p[i] == v) i++; if (i == 65536u) { t->uniform_px = v; plat_barrier(); t->is_uniform = 1; drop_data(t); /* readers check is_uniform without the lock: value first */ freed = t->len; goto done; } }
+		if (cphoto_env_on("CPHOTO_RAM_TIER") && t->len == SHUF_RGBA8_LEN) { const uint32_t *p = (const uint32_t *)t->data; uint32_t v = p[0]; size_t i = 1; while (i < 65536u && p[i] == v) i++; if (i == 65536u) { t->uniform_px = v; plat_barrier(); t->is_uniform = 1; drop_data(t); /* readers check is_uniform without the lock: value first */ freed = t->len; goto done; } }
 		uint8_t *buf = work_buf(lz4_bound(t->len));
 		const uint8_t *src = t->data; uint8_t fmt = 0;
 		if (t->len == SHUF_RGBA8_LEN && !cphoto_env_opt_in("CPHOTO_NO_SHUFFLE_SPILL")) {
@@ -546,7 +546,7 @@ static int64_t evict(Tile *t) {
 		size_t n = lz4_compress(src, t->len, buf);
 		t->packed_fmt = fmt;
 		if (n <= (size_t)t->len / 4 * 3) {
-			bool tier_full = cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed + (int64_t)n > ram_tier_cap();
+			bool tier_full = cphoto_env_on("CPHOTO_RAM_TIER") && g_packed + (int64_t)n > ram_tier_cap();
 			if (tier_full) { /* the tier is full: write it out instead of overfilling RAM */
 				if (!write_extent(t, buf, n, msg, sizeof msg)) { t->packed_fmt = 0; plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
 				drop_data(t); freed = t->len;
@@ -565,7 +565,7 @@ static int64_t evict(Tile *t) {
 			freed = t->len;
 		}
 	} else { /* packed: keep in LZ4-in-RAM tier while under 25% RAM cap (S4: CPHOTO_RAM_TIER) */
-		if (cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed <= ram_tier_cap()) goto done;
+		if (cphoto_env_on("CPHOTO_RAM_TIER") && g_packed <= ram_tier_cap()) goto done;
 		if (!write_extent(t, t->packed, t->packed_len, msg, sizeof msg)) { plat_xchg(&t->pin_state, 0); plat_rw_exclusive_done(&t->lock); pause_spill(msg); return 0; }
 		pc_free(t->packed);
 		freed = t->packed_len;
@@ -609,7 +609,7 @@ static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
 			Tile *t = g_reg[g_hand++];
 			scanned++;
 			if (t->is_uniform) continue; /* no heap bytes to free */
-			if (!t->data && (!t->packed || (!full && cphoto_env_opt_in("CPHOTO_RAM_TIER") && g_packed <= ram_tier_cap()))) continue;
+			if (!t->data && (!t->packed || (!full && cphoto_env_on("CPHOTO_RAM_TIER") && g_packed <= ram_tier_cap()))) continue;
 			if (t->frame_gen == (uint32_t)g_spill_frame && scanned < n) continue;
 			if (t->referenced > 0) { t->referenced--; continue; }
 			if (t->cost >= 2 && scanned < n) { t->cost--; continue; }

@@ -1298,7 +1298,7 @@ static void tool_up_move(Session *s) {
 	if (s->move_group) { /* every layer of the set was shown shifted: translate each once */
 		bool whole = (s->move_dx % TILE_SIZE) == 0 && (s->move_dy % TILE_SIZE) == 0;
 		bool *retain = xmalloc((size_t)s->move_n);
-		bool retain_on = cphoto_env_opt_in("CPHOTO_LIVE_MOVE");
+		bool retain_on = cphoto_env_on("CPHOTO_LIVE_MOVE");
 		int nret = 0;
 		for (int k = 0; k < s->move_n; k++) {
 			retain[k] = move_retain_offset(d->layers[s->move_idx[k]], retain_on);
@@ -1351,7 +1351,7 @@ static void tool_up_move(Session *s) {
 	} else if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
 		uint64_t pid = l->parent_id;
 		bool whole = (l->ox % TILE_SIZE) == 0 && (l->oy % TILE_SIZE) == 0;
-		bool retain = move_retain_offset(l, cphoto_env_opt_in("CPHOTO_LIVE_MOVE"));
+		bool retain = move_retain_offset(l, cphoto_env_on("CPHOTO_LIVE_MOVE"));
 		PC_ZONE_BEGIN_ID(mo, "move.commit_offset", CAT_CPU);
 		PC_ZONE_NOTE_ID(mo, "1 layer whole_tile=%d retained=%d", (int)whole, (int)retain);
 		if (!retain) layer_commit_offset(s, doc_active_mut(d));

@@ -34,15 +34,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part D: one set of defaults
 
-### D1. The gates do not run what users run — Read
-
-- **Problem:** the window turns on nine switches (`app_default_switches`, `main.c:660`). The bench, MCP,
-  replay and gates run without them, which is how A2, A3 and B1 went unnoticed.
-- **Fix:** make those nine features on by default inside the engine. Setting the variable to 0 turns a
-  feature off. Remove the list from `main.c`.
-- **Expect:** `test_engine_plan` is known to differ with `CPHOTO_GRAPH` on. Report the gates that change;
-  do not edit them to make them pass.
-
 ### D2. Read switches once — Confirmed cost, effect not measured
 
 - Each `cphoto_env_*` call takes about 21 ns and a lock shared by all threads (`env_lookup`,

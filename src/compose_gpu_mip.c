@@ -290,7 +290,7 @@ static void mip_entry_inval(GpuMipCache *mc, Tile *t, uint8_t lvl) {
  * them in one batch before planning. Each entry is reserved here with tile->seq so planning hits it. */
 void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                      const Document *d, const uint64_t *layer_mask, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from) {
-	if (!mc || !res || !d || !dirty_tiles || ndirty <= 0 || step <= 1 || !cphoto_env_opt_in("CPHOTO_GPU_LAYER_MIPS")) return;
+	if (!mc || !res || !d || !dirty_tiles || ndirty <= 0 || step <= 1 || !cphoto_env_on("CPHOTO_GPU_LAYER_MIPS")) return;
 	if (from < 0) from = 0;
 	uint8_t lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
 	int dim = TILE_SIZE >> lvl, nb = dim * dim * 4;
@@ -385,7 +385,7 @@ collect_done:
 
 bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                     const Surface *s, int tx, int ty, int step, GpuResEntry *out_e) {
-	if (!mc || !res || !s || step <= 1 || !cphoto_env_opt_in("CPHOTO_GPU_LAYER_MIPS")) return false;
+	if (!mc || !res || !s || step <= 1 || !cphoto_env_on("CPHOTO_GPU_LAYER_MIPS")) return false;
 	if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
 	Tile *t = surface_tile_get(s, tx, ty);
 	if (!t) return false;
@@ -475,7 +475,7 @@ GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, i
 	/* The graph and layer mips keep the whole stack resident; this switch removes the CPU prefix
 	 * route for testing that claim. Off by default: the pool can still run out on a small card. */
 	if (cphoto_env_opt_in("CPHOTO_GPU_NO_PARTIAL")) return GPU_ROUTE_FULL;
-	if (step <= 1 || !cphoto_env_opt_in("CPHOTO_GPU_LAYER_MIPS"))
+	if (step <= 1 || !cphoto_env_on("CPHOTO_GPU_LAYER_MIPS"))
 		return compose_gpu_choose_route(d, vram_bytes, out_prefix_end);
 	int lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
 	uint64_t div = 1ULL << (2 * lvl);
@@ -580,7 +580,7 @@ void compose_gpu_note_batch_time(uint64_t doc_id, int step, int ntiles, uint64_t
 bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
                                     int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq) {
 	if (!cg || !c || !d || !ever_step || cur_step <= 1) return false;
-	if (!cphoto_env_opt_in("CPHOTO_ZOOM_PREFETCH") || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return false;
+	if (!cphoto_env_on("CPHOTO_ZOOM_PREFETCH") || !cphoto_env_on("CPHOTO_RENDER_THREAD")) return false;
 	/* Never prefetch while a GPU transform preview is active (CPU worker cannot see it and would
 	 * overwrite out_buf with untransformed pixels) or under a GPU spatial Photo Look (different step
 	 * changes the sharpen kernel on screen and burns CPU on a pass the GPU does in <1 ms). */

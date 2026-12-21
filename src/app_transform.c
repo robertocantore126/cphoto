@@ -333,7 +333,7 @@ void app_transform_commit(App *a) {
 	const char *lbl = g_tf.mode == TF_SCALE ? "Scale" : g_tf.mode == TF_ROTATE ? "Rotate"
 		: g_tf.mode == TF_SKEW ? "Skew" : g_tf.mode == TF_DISTORT ? "Distort"
 		: g_tf.mode == TF_PERSPECTIVE ? "Perspective" : "Free Transform";
-	if (cphoto_env_opt_in("CPHOTO_LIVE_XF") && a->gpu_canvas_active && a->s.doc && !a->s.doc->has_selection) {
+	if (cphoto_env_on("CPHOTO_LIVE_XF") && a->gpu_canvas_active && a->s.doc && !a->s.doc->has_selection) {
 		int target_li = -1;
 		if (g_tf.n == 1 && a->s.doc->layers[g_tf.idx[0]]->kind == LAYER_RASTER) target_li = g_tf.idx[0];
 		else if (g_tf.n > 1) {

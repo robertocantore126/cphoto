@@ -69,7 +69,7 @@ bool compose_gpu_tf_hidden(uint64_t layer_id) {
 
 /* S2: sync live Layer.xf onto the GPU warp shader when no interactive preview owns it. */
 void compose_gpu_xf_sync(CompGpu *cg, const Document *d) {
-	if (!cg || !d || !cphoto_env_opt_in("CPHOTO_LIVE_XF")) return;
+	if (!cg || !d || !cphoto_env_on("CPHOTO_LIVE_XF")) return;
 	if (g_tf.n > 0 && !g_tf.xf_owned) return;
 	const Layer *xl = NULL;
 	int nact = 0;
