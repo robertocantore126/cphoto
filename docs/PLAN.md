@@ -30,8 +30,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part C: smaller bugs
 
-- **C4. Scratch retry stays slow — Read.** `g_backoff_ms` (`spill.c:44`) never goes back to
-  `RETRY_FIRST_MS`. Reset it after the first successful write that follows a pause.
 - **C5. The scratch file can only grow — Read.** Freed areas are not joined. Join neighbouring free areas
   when one is released.
 - **C6. The canvas can stay blank after a graphics driver reset — Read.** `check_present_hr`

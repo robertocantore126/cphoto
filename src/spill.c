@@ -532,10 +532,8 @@ static bool write_extent(Tile *t, const uint8_t *buf, size_t n, char *msg, size_
 		extent_free(off, units * UNIT);
 		return false;
 	}
-	t->ext_off = off;
-	t->ext_len = (uint32_t)n;
-	t->ext_alloc = units * UNIT;
-	t->ext_crc = crc32_ieee(buf, n);
+	t->ext_off = off; t->ext_len = (uint32_t)n; t->ext_alloc = units * UNIT; t->ext_crc = crc32_ieee(buf, n);
+	if (g_backoff_ms != RETRY_FIRST_MS) { plat_rw_exclusive(&g_cfg_lock); g_backoff_ms = RETRY_FIRST_MS; plat_rw_exclusive_done(&g_cfg_lock); }
 	plat_add64(&g_written, (int64_t)n);
 	return true;
 }
