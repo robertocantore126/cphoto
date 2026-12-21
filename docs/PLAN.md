@@ -22,13 +22,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part A: data loss and crashes
 
-### A7. Two windows can overwrite each other's Smart Object contents — Suspected
-
-- **Cause:** `temp_contents_path` (`engine_smart_contents.c:56`) uses only the layer name and id. Ids
-  restart in every process, so two windows can use the same file.
-- **Fix:** add the process id and a random part to the name. Delete the file when its watch ends. At
-  start, delete files in that folder older than 7 days.
-
 ### A8. Windows shutdown or sign-out drops unsaved work — Read
 
 - **Cause:** `wndproc` in `main.c` handles `WM_CLOSE` but not `WM_QUERYENDSESSION`.

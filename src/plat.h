@@ -68,6 +68,9 @@ bool plat_file_exists(const wchar_t *path);
 uint64_t plat_file_mtime(const wchar_t *path); /* 100 ns since 1601, 0 when missing */
 /* The user's temp folder with sub made inside it (no trailing separator). */
 bool plat_temp_dir(const wchar_t *sub, wchar_t *out, size_t cap);
+void plat_temp_cleanup_old(const wchar_t *sub, uint32_t max_age_days);
+uint32_t plat_process_id(void);
+uint64_t plat_random64(void);
 
 /* Read-only memory-mapped file (plat_file_win32.c, Step 6 lazy PSB backing store). */
 typedef struct PlatMmap PlatMmap;

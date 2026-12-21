@@ -698,6 +698,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	}
 
 	/* assets live next to the executable */
+	plat_temp_cleanup_old(L"cphoto-smart", 7);
 	wchar_t exe[MAX_PATH], dir[MAX_PATH];
 	GetModuleFileNameW(NULL, exe, MAX_PATH);
 	wcscpy(dir, exe);

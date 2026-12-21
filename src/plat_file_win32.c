@@ -213,6 +213,43 @@ bool plat_temp_dir(const wchar_t *sub, wchar_t *out, size_t cap) {
 	return plat_dir_exists(out);
 }
 
+uint32_t plat_process_id(void) { return (uint32_t)GetCurrentProcessId(); }
+
+static volatile int64_t g_rand_seq;
+uint64_t plat_random64(void) {
+	FILETIME ft;
+	GetSystemTimeAsFileTime(&ft);
+	uint64_t x = ((uint64_t)ft.dwHighDateTime << 32) | ft.dwLowDateTime;
+	x ^= plat_ticks() ^ ((uint64_t)GetCurrentProcessId() << 32) ^ (uint64_t)GetCurrentThreadId();
+	x ^= (uint64_t)plat_add64(&g_rand_seq, 0x9E3779B97F4A7C15ULL);
+	x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9ULL;
+	x = (x ^ (x >> 27)) * 0x94D049BB133111EBULL;
+	return x ^ (x >> 31);
+}
+
+void plat_temp_cleanup_old(const wchar_t *sub, uint32_t max_age_days) {
+	wchar_t dir[MAX_PATH + 64], pat[MAX_PATH + 80], full[MAX_PATH + 128];
+	if (!plat_temp_dir(sub, dir, MAX_PATH + 64)) return;
+	int n = _snwprintf(pat, sizeof pat / sizeof *pat, L"%s\\*", dir);
+	if (n <= 0 || (size_t)n >= sizeof pat / sizeof *pat) return;
+	FILETIME now_ft;
+	GetSystemTimeAsFileTime(&now_ft);
+	ULARGE_INTEGER now_u = { .LowPart = now_ft.dwLowDateTime, .HighPart = now_ft.dwHighDateTime };
+	uint64_t max_age = (uint64_t)max_age_days * 86400ULL * 10000000ULL;
+	WIN32_FIND_DATAW fd;
+	HANDLE h = FindFirstFileW(pat, &fd);
+	if (h == INVALID_HANDLE_VALUE) return;
+	do {
+		if (fd.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) continue;
+		ULARGE_INTEGER fu = { .LowPart = fd.ftLastWriteTime.dwLowDateTime, .HighPart = fd.ftLastWriteTime.dwHighDateTime };
+		if (now_u.QuadPart > fu.QuadPart && now_u.QuadPart - fu.QuadPart > max_age) {
+			int w = _snwprintf(full, sizeof full / sizeof *full, L"%s\\%s", dir, fd.cFileName);
+			if (w > 0 && (size_t)w < sizeof full / sizeof *full) DeleteFileW(full);
+		}
+	} while (FindNextFileW(h, &fd));
+	FindClose(h);
+}
+
 bool plat_atomic_commit_file(FILE *f, const wchar_t *tmp, const wchar_t *dest) {
 	if (!f) { plat_file_delete(tmp); return false; }
 	bool ok = fflush(f) == 0;

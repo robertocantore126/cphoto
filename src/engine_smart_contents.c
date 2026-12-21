@@ -61,7 +61,8 @@ static bool temp_contents_path(const char *stem, uint64_t id, wchar_t *out, size
 			wstem[k++] = ((*c >= 'a' && *c <= 'z') || (*c >= 'A' && *c <= 'Z') || (*c >= '0' && *c <= '9')) ? (wchar_t)*c : L'_';
 		wstem[k] = 0;
 	}
-	int w = _snwprintf(out, cap, L"%s\\%s-%llu.pcc", dir, wstem, (unsigned long long)id);
+	int w = _snwprintf(out, cap, L"%s\\%s-%llu-%lu-%08llx.pcc", dir, wstem,
+		(unsigned long long)id, (unsigned long)plat_process_id(), (unsigned long long)(plat_random64() & 0xFFFFFFFFULL));
 	return w > 0 && (size_t)w < cap;
 }
 

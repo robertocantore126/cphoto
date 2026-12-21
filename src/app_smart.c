@@ -173,6 +173,7 @@ static bool file_time(const wchar_t *p, FILETIME *t) {
 }
 
 static void watch_drop(int i) {
+	if (g_watch[i].path[0]) plat_file_delete(g_watch[i].path);
 	g_watch[i] = g_watch[--g_nwatch];
 }
 
@@ -190,6 +191,7 @@ void app_smart_edit_contents(App *a, int idx) {
 	STARTUPINFOW si = { sizeof si };
 	PROCESS_INFORMATION pi;
 	if (!CreateProcessW(exe, cmd, NULL, NULL, FALSE, 0, NULL, NULL, &si, &pi)) {
+		plat_file_delete(path);
 		snprintf(s->status, sizeof s->status, "Could not open a window for the Smart Object's contents");
 		return;
 	}
