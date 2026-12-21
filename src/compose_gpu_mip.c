@@ -286,10 +286,34 @@ static void mip_entry_inval(GpuMipCache *mc, Tile *t, uint8_t lvl) {
 	}
 }
 
+typedef struct { const Document *d; const uint64_t *mask; const uint32_t *dirty; int ndirty, tw, from, step; uint32_t pool; } WarmJob;
+
+/* What the collecting loop and the upload would otherwise do one tile at a time on the UI thread:
+ * the tile's statistics (step > 1), the pixels of deferred tiles (step 1). */
+static void warm_layer(void *vp, int li) {
+	const WarmJob *j = vp;
+	const Layer *l = j->d->layers[j->from + li];
+	const Surface *s = &l->pixels;
+	if ((j->mask && j->mask[j->from + li] == 0ULL) || !l->visible || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || l->opacity <= 0.0f) return;
+	if (((l->ox | l->oy) & 255) || layer_is_pending(l) || s->count == 0) return;
+	for (int k = 0; k < j->ndirty; k++) {
+		int tx = (int)(j->dirty[k] % (uint32_t)j->tw) - (l->ox >> 8), ty = (int)(j->dirty[k] / (uint32_t)j->tw) - (l->oy >> 8);
+		Tile *t = surface_tile_get(s, tx, ty);
+		TileMeta m;
+		if (!t || (t->gpu_pool_id == j->pool && t->gpu_tag == 0u && t->gpu_seq == t->seq)) continue;
+		if (j->step == 1) tiles_realize(&t, 1);
+		else if (t->data && !t->is_uniform) tile_meta_get(s, t, &m);
+	}
+}
+
 /* R5: collect missing (tile, level) mips for the dirty tiles, build them in parallel and upload
  * them in one batch before planning. Each entry is reserved here with tile->seq so planning hits it. */
 void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                      const Document *d, const uint64_t *layer_mask, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from) {
+	if (d && dirty_tiles && ndirty >= 8 && step >= 1) {
+		WarmJob w = { d, ndirty <= 64 ? layer_mask : NULL, dirty_tiles, ndirty, tw, imax(from, 0), step, pool_id };
+		par_for(d->nlayers - w.from, warm_layer, &w);
+	}
 	if (!mc || !res || !d || !dirty_tiles || ndirty <= 0 || step <= 1 || !CPHOTO_SW(CPHOTO_GPU_LAYER_MIPS)) return;
 	if (from < 0) from = 0;
 	uint8_t lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;

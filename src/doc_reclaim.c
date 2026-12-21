@@ -471,6 +471,43 @@ void layer_lazy_share(Layer *l) {
 	plat_rw_exclusive_done(&lz->share_lock);
 }
 
+bool layer_is_pending(const Layer *l) { return l->lazy && l->lazy_state != 2; }
+
+typedef struct { LayerLazy *in; PixMap m; bool clipped; Rect clip; } LazyMap;
+
+static bool lazy_map_decode(Layer *l, void *vp) {
+	LazyMap *c = vp;
+	Layer t = *l; /* the file's own surfaces are loaded into the copy's fields, then moved into l */
+	t.lazy = c->in;
+	bool ok = layer_lazy_take(&t) || (c->in->decode ? c->in->decode(&t, c->in->ctx) : true);
+	if (ok) layer_lazy_share(&t);
+	l->pixels = t.pixels;
+	l->mask = t.mask;
+	if (!ok) return false;
+	const Rect *clip = c->clipped ? &c->clip : NULL;
+	surface_defer_map(&l->pixels, c->m, clip);
+	if (l->has_mask) surface_defer_map(&l->mask, c->m, clip);
+	return true;
+}
+static void lazy_map_close(void *vp) { LazyMap *c = vp; if (c->in->close_handle) c->in->close_handle(c->in->ctx); }
+static void lazy_map_free(void *vp) { LazyMap *c = vp; layer_lazy_release(c->in); xfree(c); }
+
+bool layer_lazy_map(Layer *l, PixMap m, const Rect *clip) {
+	if (!l->lazy || plat_cas(&l->lazy_state, 1, 0) != 0) return false; /* held at "loading" while its loader is swapped */
+	LazyMap *c = xcalloc(1, sizeof *c);
+	c->in = l->lazy; c->m = m; /* l's reference moves into the wrapper */
+	if (clip) { c->clipped = true; c->clip = *clip; }
+	LayerLazy *lz = xcalloc(1, sizeof *lz);
+	lz->refs = 1; lz->decode = lazy_map_decode; lz->close_handle = lazy_map_close; lz->free_ctx = lazy_map_free; lz->ctx = c;
+	lz->has_bounds = c->in->has_bounds;
+	lz->bounds = pixmap_moved(m, c->in->bounds);
+	if (clip) lz->bounds = rect_isect(lz->bounds, *clip);
+	l->lazy = lz;
+	plat_barrier();
+	plat_xchg(&l->lazy_state, 0);
+	return true;
+}
+
 static PlatRw g_lazy_fail_lock;
 static volatile long g_lazy_fail_pending;
 static char g_lazy_fail_name[96];
@@ -496,10 +533,10 @@ void layer_lazy_note_failure(Layer *l) {
 
 void layer_ensure_loaded_slow(Layer *l) {
 	if (!l || !l->lazy) return;
-	LayerLazy *lz = l->lazy;
 	long st;
 	while ((st = plat_cas(&l->lazy_state, 1, 0)) == 1) plat_sleep(0); /* loading, or being cloned */
 	if (st != 0) return;
+	LayerLazy *lz = l->lazy; /* read once claimed: layer_lazy_map swaps it */
 	bool ok = layer_lazy_take(l);
 	if (!ok) {
 		ok = lz->decode ? lz->decode(l, lz->ctx) : true;

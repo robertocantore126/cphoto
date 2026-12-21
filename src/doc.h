@@ -4,6 +4,7 @@
 #ifndef PC_DOC_H
 #define PC_DOC_H
 
+#include "raster_defer.h"
 #include "raster.h"
 #include "adjust.h"
 
@@ -392,6 +393,10 @@ bool layer_retry_load(Layer *l);
 void layer_lazy_note_failure(Layer *l);
 bool layer_lazy_take(Layer *l);
 void layer_lazy_share(Layer *l);
+bool layer_is_pending(const Layer *l); /* its pixels are still only in the file */
+/* Flip or quarter-turn a pending layer without loading it: it is loaded, then moved, when first read.
+ * False: it is not pending any more (or its file could not be read): move its pixels instead. */
+bool layer_lazy_map(Layer *l, PixMap m, const Rect *clip);
 bool layer_lazy_take_failure(char *name, size_t cap);
 typedef bool (*DocLazyBatchFn)(Layer *const *layers, int count, bool retry_failed, bool low_prio);
 void doc_set_lazy_batch_fn(DocLazyBatchFn fn);

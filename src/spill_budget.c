@@ -1,0 +1,97 @@
+/* Unified memory budgets and working-set admission (see spill.h), split from spill.c. */
+#define PC_MEM_TAG MEM_TILE
+#include "spill.h"
+#include <stdio.h>
+#include <string.h>
+
+/* ---- M1: unified memory budgets & working-set admission (CPHOTO_UNIFIED_BUDGET2) ---- */
+
+static volatile int64_t g_reserved;
+static PlatRw g_res_lock;
+
+int64_t spill_default_budget(void) {
+	uint64_t phys = plat_physical_memory();
+	if (phys == 0) return 2LL << 30;
+	int64_t half = (int64_t)(phys / 2);
+	int64_t sub = 512LL << 20;
+	if (half > sub + (256LL << 20)) return half - sub;
+	return half > (256LL << 20) ? (256LL << 20) : half;
+}
+
+void spill_memory_budgets(MemoryBudgets *out) {
+	if (!out) return;
+	memset(out, 0, sizeof *out);
+	const int64_t mib = 1LL << 20;
+	int64_t set = spill_configured_budget(), ceiling = set > 0 ? set : spill_default_budget();
+	if (ceiling < mib) ceiling = mib;
+	uint64_t total = plat_physical_memory(), avail = plat_available_memory();
+	PlatMemory pm; plat_process_memory(&pm);
+	int64_t rss = (int64_t)pm.working_set, headroom = (int64_t)(total / 20);
+	if (headroom < 256 * mib) headroom = 256 * mib;
+	int64_t effective = ceiling;
+	if (total > 0) { int64_t room = rss + (int64_t)avail - headroom; if (room < mib) room = mib; if (room < effective) effective = room; }
+	int64_t transient = effective / 8;
+	if (transient < mib) transient = mib;
+	if (transient > (2LL << 30)) transient = 2LL << 30;
+	int64_t untiled = rss > spill_ram_resident() ? rss - spill_ram_resident() : 0, tiles = effective - untiled - transient;
+	if (tiles < mib) tiles = mib;
+	out->ceiling = ceiling; out->effective = effective; out->tile_budget = tiles;
+	out->transient_budget = transient; out->reserved = g_reserved;
+}
+
+static bool reserve_try_add(int64_t bytes, int64_t limit) {
+	plat_rw_exclusive(&g_res_lock);
+	bool ok = bytes >= 0 && g_reserved <= limit - bytes;
+	if (ok) g_reserved += bytes;
+	plat_rw_exclusive_done(&g_res_lock);
+	return ok;
+}
+
+bool spill_reserve(int64_t bytes, char *err, size_t err_cap) {
+	if (bytes <= 0) return true;
+	MemoryBudgets b;
+	spill_memory_budgets(&b);
+	if (reserve_try_add(bytes, b.transient_budget)) return true;
+	if (err && err_cap > 0)
+		snprintf(err, err_cap, "Not enough working memory (needs %.1f MB, %.1f MB streaming limit); wait for other jobs or raise Memory for documents in Preferences.",
+			(double)bytes / (1024.0 * 1024.0), (double)b.transient_budget / (1024.0 * 1024.0));
+	return false;
+}
+
+bool spill_reserve_op(int64_t bytes, char *err, size_t err_cap) {
+	if (bytes <= 0) return true;
+	MemoryBudgets b;
+	spill_memory_budgets(&b);
+	PlatMemory pm;
+	plat_process_memory(&pm);
+	int64_t evictable = spill_active_budget() ? spill_ram_resident() : 0;
+	int64_t untiled = (int64_t)pm.working_set > evictable ? (int64_t)pm.working_set - evictable : 0;
+	int64_t available = b.effective - untiled;
+	if (available < b.transient_budget) available = b.transient_budget;
+	if (bytes > available) {
+		if (err && err_cap > 0)
+			snprintf(err, err_cap, "Not enough memory for this operation (needs %.1f MB, %.1f MB available); reduce the region or raise Memory for documents in Preferences.",
+				(double)bytes / (1024.0 * 1024.0), (double)available / (1024.0 * 1024.0));
+		return false;
+	}
+	/* Fits alone: wait briefly for concurrent working sets to finish. */
+	uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
+	uint64_t limit_ticks = freq ? freq * 5 : 1;
+	for (;;) {
+		if (reserve_try_add(bytes, available)) return true;
+		if (plat_ticks() - t0 >= limit_ticks) {
+			if (err && err_cap > 0)
+				snprintf(err, err_cap, "Not enough working memory (other operations in flight); try again in a moment.");
+			return false;
+		}
+		plat_sleep(10);
+	}
+}
+
+void spill_release(int64_t bytes) {
+	if (bytes <= 0) return;
+	plat_rw_exclusive(&g_res_lock);
+	g_reserved -= bytes;
+	if (g_reserved < 0) g_reserved = 0;
+	plat_rw_exclusive_done(&g_res_lock);
+}

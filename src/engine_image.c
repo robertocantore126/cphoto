@@ -1,5 +1,6 @@
 /* Image menu operations (UX1, port of photocraft-engine image_cmds.rs & mode_cmds.rs). */
 #define PC_MEM_TAG MEM_DOC
+#include "raster_defer.h"
 #include "engine.h"
 #include "ops_vector.h"
 #include "psd_fx.h"
@@ -75,6 +76,8 @@ static void refresh_all_fx(Session *s) {
 static void rebuild_all_smart(Session *s) {
 	Document *d = s->doc;
 	for (int i = 0; i < d->nlayers; i++) {
+		LayerKind k = d->layers[i]->kind;
+		if (k != LAYER_SMART && k != LAYER_TEXT && k != LAYER_SHAPE) continue; /* making it writable would load it */
 		Layer *l = doc_layer_mut(d, i);
 		if (l->kind == LAYER_SMART && l->smart) smart_rebuild_layer(d, l);
 		else if (l->kind == LAYER_TEXT && l->text) layer_text_rebuild(s, l);
@@ -376,38 +379,15 @@ bool session_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_backgro
 	return true;
 }
 
-static void rotate_surface_90(Surface *sf, int ow, int oh, int turns, bool prune) {
-	Surface out;
-	surface_init(&out, sf->fmt, sf->def);
-	int n = pf_channels(sf->fmt);
-	float *inb = xmalloc((size_t)TILE_SIZE * TILE_SIZE * n * sizeof(float));
-	float *outb = xmalloc((size_t)TILE_SIZE * TILE_SIZE * n * sizeof(float));
-	for (int i = 0; i < sf->cap; i++) {
-		if (!sf->slots[i].t) continue;
-		Rect tr = tile_rect(sf->slots[i].x, sf->slots[i].y);
-		int tw = rect_w(tr), th = rect_h(tr);
-		surface_read_region(sf, tr, inb);
-		Rect dr;
-		if (turns == 1) dr = rect_make(oh - tr.y1, tr.x0, oh - tr.y0, tr.x1);
-		else if (turns == 2) dr = rect_make(ow - tr.x1, oh - tr.y1, ow - tr.x0, oh - tr.y0);
-		else dr = rect_make(tr.y0, ow - tr.x1, tr.y1, ow - tr.x0);
-		int dw = rect_w(dr);
-		for (int sy = tr.y0; sy < tr.y1; sy++) {
-			for (int sx = tr.x0; sx < tr.x1; sx++) {
-				int dx = turns == 1 ? tr.y1 - 1 - sy : turns == 2 ? tr.x1 - 1 - sx : sy - tr.y0;
-				int dy = turns == 1 ? sx - tr.x0 : turns == 2 ? tr.y1 - 1 - sy : tr.x1 - 1 - sx;
-				const float *sp = inb + ((size_t)(sy - tr.y0) * tw + (sx - tr.x0)) * n;
-				float *dp = outb + ((size_t)dy * dw + dx) * n;
-				memcpy(dp, sp, (size_t)n * sizeof(float));
-			}
-		}
-		surface_write_region(&out, dr, outb);
-	}
-	xfree(inb);
-	xfree(outb);
-	if (prune) surface_prune(&out);
-	surface_free(sf);
-	*sf = out;
+static PixMap turn_map(int ow, int oh, int turns) {
+	return turns == 1 ? (PixMap){ 0, 1, 0, -1, 0, oh - 1 }
+		: turns == 2 ? (PixMap){ -1, 0, ow - 1, 0, -1, oh - 1 }
+		: (PixMap){ 0, -1, ow - 1, 1, 0, 0 };
+}
+
+static void rotate_surface_90(Surface *sf, int ow, int oh, int turns) {
+	surface_defer_map(sf, turn_map(ow, oh, turns), NULL);
+	defer_fill(sf);
 }
 
 bool session_rotate_canvas_90(Session *s, int turns_cw) {
@@ -422,9 +402,12 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 			? (Homography){{ -1.0, 0.0, (double)ow, 0.0, -1.0, (double)oh, 0.0, 0.0, 1.0 }}
 			: (Homography){{ 0.0, 1.0, 0.0, -1.0, 0.0, (double)ow, 0.0, 0.0, 1.0 }});
 	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *ro = d->layers[i];
+		if (ro->kind == LAYER_RASTER && layer_is_pending(ro) && !ro->ox && !ro->oy &&
+			layer_lazy_map(doc_layer_meta_mut(d, i), turn_map(ow, oh, turns), NULL)) continue;
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
-		if (l->kind == LAYER_RASTER) rotate_surface_90(&l->pixels, ow, oh, turns, !l->is_background);
+		if (l->kind == LAYER_RASTER) rotate_surface_90(&l->pixels, ow, oh, turns);
 		else if (l->kind == LAYER_SMART && l->smart) {
 			SmartData *sd = layer_smart_mut(l);
 			for (int q = 0; q < 4; q++) {
@@ -433,16 +416,16 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 				else if (turns == 2) { sd->quad[q][0] = (double)ow - x; sd->quad[q][1] = (double)oh - y; }
 				else { sd->quad[q][0] = y; sd->quad[q][1] = (double)ow - x; }
 			}
-			if (sd->has_filter_mask) rotate_surface_90(&sd->filter_mask, ow, oh, turns, false);
+			if (sd->has_filter_mask) rotate_surface_90(&sd->filter_mask, ow, oh, turns);
 		} else if (l->kind == LAYER_TEXT && l->text) {
 			text_apply_homography(layer_text_mut(l), &rh);
 		} else if (l->kind == LAYER_SHAPE && l->shape) {
 			shape_transform(layer_shape_mut(l), &rh, false);
 		}
-		if (l->has_mask) rotate_surface_90(&l->mask, ow, oh, turns, false);
+		if (l->has_mask) rotate_surface_90(&l->mask, ow, oh, turns);
 	}
 	if (d->has_selection) {
-		rotate_surface_90(&d->selection, ow, oh, turns, true);
+		rotate_surface_90(&d->selection, ow, oh, turns);
 		sel_normalize(d);
 		s->sel_changed = true;
 	}

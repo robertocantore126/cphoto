@@ -1,0 +1,323 @@
+/* Deferred surface operations (see raster_defer.h). */
+#define PC_MEM_TAG MEM_MISC
+#include "raster_defer.h"
+#include "job.h"
+#include "plat.h"
+#include "trace/trace.h"
+#include <string.h>
+
+/* ---- computing ---- */
+
+static void realize_worker(void *ctx, int i) {
+	Tile *t = ((Tile **)ctx)[i];
+	(void)tile_pin(t); /* only its side effect: the bytes are computed */
+	tile_unpin(t);
+}
+
+void tiles_realize(Tile *const *tiles, int n) {
+	Tile *stk[256], **v = n > 256 ? xmalloc(sizeof(Tile *) * (size_t)n) : stk;
+	int k = 0;
+	for (int i = 0; i < n; i++) if (tiles[i] && tile_is_deferred(tiles[i])) v[k++] = tiles[i];
+	if (k > 0) {
+		PC_ZONE_BEGIN("defer.realize", CAT_CPU);
+		par_for(k, realize_worker, v);
+		PC_ZONE_END();
+	}
+	if (v != stk) xfree(v);
+}
+
+void surface_realize(const Surface *s) {
+	if (!s || s->count == 0) return;
+	Tile **v = xmalloc(sizeof(Tile *) * (size_t)s->count);
+	int n = 0;
+	for (int i = 0; i < s->cap; i++) if (s->slots[i].t) v[n++] = s->slots[i].t;
+	tiles_realize(v, n);
+	xfree(v);
+}
+
+static void fill_def(const Surface *s, uint8_t *d) {
+	size_t bpp = (size_t)pf_bpp(s->fmt), n = (size_t)TILE_SIZE * TILE_SIZE;
+	bool same = true;
+	for (size_t b = 1; b < bpp; b++) if (s->defbytes[b] != s->defbytes[0]) same = false;
+	if (same) memset(d, s->defbytes[0], n * bpp);
+	else for (size_t p = 0; p < n; p++) memcpy(d + p * bpp, s->defbytes, bpp);
+}
+
+static TileRecipe *recipe_new(void (*fn)(void *, int, int, uint8_t *), void (*free_ctx)(void *), void *ctx, bool cheap) {
+	TileRecipe *r = xcalloc(1, sizeof *r);
+	r->refs = 1; r->fn = fn; r->free_ctx = free_ctx; r->ctx = ctx; r->cheap = cheap;
+	return r;
+}
+
+/* A cheap recipe is kept with its input. When the input is itself kept that way or not computed yet,
+ * keeping this one too would hold a chain of old surfaces: then the bytes are the tile's own. */
+static bool input_is_plain(const Surface *s) {
+	for (int i = 0; i < s->cap; i++) if (s->slots[i].t && s->slots[i].t->recipe) return false;
+	return true;
+}
+
+/* ---- an operation applied tile by tile ---- */
+
+typedef struct {
+	Surface src;
+	Rect area;
+	DeferFn fn;
+	void (*free_params)(void *);
+	void *params;
+} OpCtx;
+
+static void op_free(void *p) {
+	OpCtx *c = p;
+	if (c->free_params) c->free_params(c->params);
+	xfree(c->params);
+	surface_free(&c->src);
+	xfree(c);
+}
+
+static void op_tile(void *p, int tx, int ty, uint8_t *out) {
+	const OpCtx *c = p;
+	Surface one = c->src; /* same format and default, none of its tiles */
+	one.slots = NULL; one.slot_refs = NULL; one.pyr = NULL; one.cap = one.count = 0;
+	Tile *in = surface_tile_get(&c->src, tx, ty);
+	if (in) { tile_retain(in); surface_put_tile(&one, tx, ty, in); }
+	c->fn(&one, &c->src, rect_isect(tile_rect(tx, ty), c->area), c->params);
+	Tile *t = surface_tile_get(&one, tx, ty);
+	if (t) { memcpy(out, tile_pin(t), surface_tile_bytes(&one)); tile_unpin(t); }
+	else fill_def(&one, out);
+	surface_free(&one);
+}
+
+#define SAME_SLOTS 256
+typedef struct { const Tile *in; Tile *out; } SameTile;
+
+void surface_defer_op(Surface *s, Rect area, const DeferOp *op) {
+	if (rect_is_empty(area) || (s->count == 0 && !op->all_tiles)) return;
+	PC_ZONE_BEGIN("defer.op", CAT_CPU);
+	OpCtx *c = xcalloc(1, sizeof *c);
+	surface_clone(&c->src, s);
+	c->area = area; c->fn = op->fn; c->free_params = op->free_params;
+	c->params = xmalloc(op->psize ? op->psize : 1);
+	if (op->psize) memcpy(c->params, op->params, op->psize);
+	TileRecipe *r = recipe_new(op_tile, op_free, c, op->cheap && input_is_plain(s));
+	Surface out;
+	surface_init(&out, s->fmt, s->def);
+	size_t bytes = surface_tile_bytes(s);
+	SameTile same[SAME_SLOTS] = { { 0 } };
+	for (int i = 0; i < c->src.cap; i++) {
+		TileSlot e = c->src.slots[i];
+		if (!e.t) continue;
+		Rect tr = tile_rect(e.x, e.y), in = rect_isect(tr, area);
+		if (rect_is_empty(in)) { tile_retain(e.t); surface_put_tile(&out, e.x, e.y, e.t); continue; }
+		SameTile *sm = NULL;
+		if (op->pointwise && rect_w(in) == TILE_SIZE && rect_h(in) == TILE_SIZE) {
+			sm = &same[((uintptr_t)e.t / sizeof(Tile)) % SAME_SLOTS];
+			if (sm->in == e.t) { tile_retain(sm->out); surface_put_tile(&out, e.x, e.y, sm->out); continue; }
+		}
+		Tile *t = tile_new_deferred(bytes, r, e.x, e.y);
+		surface_put_tile(&out, e.x, e.y, t);
+		if (sm) { sm->in = e.t; sm->out = t; }
+	}
+	if (op->all_tiles)
+		for (int ty = tile_of(area.y0); ty <= tile_of(area.y1 - 1); ty++)
+			for (int tx = tile_of(area.x0); tx <= tile_of(area.x1 - 1); tx++)
+				if (!surface_tile_get(&c->src, tx, ty)) surface_put_tile(&out, tx, ty, tile_new_deferred(bytes, r, tx, ty));
+	tile_recipe_release(r);
+	surface_free(s);
+	*s = out;
+	PC_ZONE_END();
+}
+
+/* ---- flips and quarter turns ---- */
+
+typedef struct { Surface src; PixMap m; Rect clip; } MapCtx;
+
+static void map_free(void *p) { MapCtx *c = p; surface_free(&c->src); xfree(c); }
+
+static Rect map_rect(PixMap m, Rect r) { /* the source pixels of r */
+	int ax = m.xx * r.x0 + m.xy * r.y0 + m.x0, bx = m.xx * (r.x1 - 1) + m.xy * (r.y1 - 1) + m.x0;
+	int ay = m.yx * r.x0 + m.yy * r.y0 + m.y0, by = m.yx * (r.x1 - 1) + m.yy * (r.y1 - 1) + m.y0;
+	return rect_make(imin(ax, bx), imin(ay, by), imax(ax, bx) + 1, imax(ay, by) + 1);
+}
+
+/* x = xx*u + xy*v + x0, y = yx*u + yy*v + y0 with a unit signed permutation: its inverse is its transpose. */
+static PixMap map_inverse(PixMap m) {
+	return (PixMap){ m.xx, m.yx, -(m.xx * m.x0 + m.yx * m.y0), m.xy, m.yy, -(m.xy * m.x0 + m.yy * m.y0) };
+}
+
+Rect pixmap_moved(PixMap m, Rect src) { return rect_is_empty(src) ? src : map_rect(map_inverse(m), src); }
+
+static void map_copy(const uint8_t *src, int stx, int sty, uint8_t *out, int tx, int ty, Rect d, PixMap m, int bpp) {
+	ptrdiff_t step = (ptrdiff_t)m.xx + (ptrdiff_t)m.yx * TILE_SIZE; /* source pixels per destination column */
+	for (int bx = d.x0; bx < d.x1; bx += 16) { /* narrow columns: a quarter turn reads down the source */
+		int ex = imin(bx + 16, d.x1);
+		for (int y = d.y0; y < d.y1; y++) {
+			int sx = m.xx * bx + m.xy * y + m.x0 - stx * TILE_SIZE, sy = m.yx * bx + m.yy * y + m.y0 - sty * TILE_SIZE;
+			ptrdiff_t at = (ptrdiff_t)sy * TILE_SIZE + sx;
+			uint8_t *o = out + ((size_t)(y - ty * TILE_SIZE) * TILE_SIZE + (size_t)(bx - tx * TILE_SIZE)) * (size_t)bpp;
+			if (bpp == 4) for (int x = bx; x < ex; x++, at += step, o += 4) memcpy(o, src + at * 4, 4);
+			else if (bpp == 1) for (int x = bx; x < ex; x++, at += step) *o++ = src[at];
+			else for (int x = bx; x < ex; x++, at += step, o += bpp) memcpy(o, src + at * bpp, (size_t)bpp);
+		}
+	}
+}
+
+static void map_tile(void *p, int tx, int ty, uint8_t *out) {
+	const MapCtx *c = p;
+	int bpp = pf_bpp(c->src.fmt);
+	Rect want = rect_isect(tile_rect(tx, ty), c->clip), sr = map_rect(c->m, want);
+	PixMap inv = map_inverse(c->m);
+	fill_def(&c->src, out);
+	for (int sty = tile_of(sr.y0); sty <= tile_of(sr.y1 - 1); sty++) {
+		for (int stx = tile_of(sr.x0); stx <= tile_of(sr.x1 - 1); stx++) {
+			Tile *t = surface_tile_get(&c->src, stx, sty);
+			if (!t) continue;
+			Rect d = map_rect(inv, rect_isect(tile_rect(stx, sty), sr));
+			const uint8_t *px = tile_pin(t);
+			map_copy(px, stx, sty, out, tx, ty, d, c->m, bpp);
+			tile_unpin(t);
+		}
+	}
+}
+
+/* The one tile that fills all of sr with a single colour, when that is known without reading pixels. */
+static Tile *known_uniform(const Surface *s, Rect sr) {
+	Tile *first = NULL;
+	TileMeta a, b;
+	for (int ty = tile_of(sr.y0); ty <= tile_of(sr.y1 - 1); ty++)
+		for (int tx = tile_of(sr.x0); tx <= tile_of(sr.x1 - 1); tx++) {
+			Tile *t = surface_tile_get(s, tx, ty);
+			if (!t) return NULL;
+			if (t == first) continue;
+			if (!tile_meta_known(s, t, first ? &b : &a) || !(first ? b : a).uniform) return NULL;
+			if (!first) first = t;
+			else if (memcmp(a.uniform_px, b.uniform_px, (size_t)pf_bpp(s->fmt)) != 0) return NULL;
+		}
+	return first;
+}
+
+void surface_defer_map(Surface *s, PixMap m, const Rect *clip) {
+	Surface out;
+	surface_init(&out, s->fmt, s->def);
+	if (s->count == 0) { surface_free(s); *s = out; return; }
+	PC_ZONE_BEGIN("defer.map", CAT_CPU);
+	MapCtx *c = xcalloc(1, sizeof *c);
+	surface_clone(&c->src, s);
+	c->m = m;
+	c->clip = clip ? *clip : rect_make(-(1 << 29), -(1 << 29), 1 << 29, 1 << 29);
+	TileRecipe *r = recipe_new(map_tile, map_free, c, input_is_plain(s));
+	size_t bytes = surface_tile_bytes(s);
+	bool small_px = pf_bpp(s->fmt) <= (int)sizeof(((TileMeta *)0)->uniform_px);
+	PixMap inv = map_inverse(m);
+	for (int i = 0; i < c->src.cap; i++) {
+		if (!c->src.slots[i].t) continue;
+		Rect d = rect_isect(map_rect(inv, tile_rect(c->src.slots[i].x, c->src.slots[i].y)), c->clip);
+		if (rect_is_empty(d)) continue;
+		for (int ty = tile_of(d.y0); ty <= tile_of(d.y1 - 1); ty++)
+			for (int tx = tile_of(d.x0); tx <= tile_of(d.x1 - 1); tx++) {
+				if (surface_tile_get(&out, tx, ty)) continue;
+				Rect in = rect_isect(tile_rect(tx, ty), c->clip);
+				Tile *u = small_px && rect_w(in) == TILE_SIZE && rect_h(in) == TILE_SIZE ? known_uniform(&c->src, map_rect(m, in)) : NULL;
+				if (u) tile_retain(u);
+				surface_put_tile(&out, tx, ty, u ? u : tile_new_deferred(bytes, r, tx, ty));
+			}
+	}
+	Rect b;
+	if (surface_bounds_known(&c->src, &b)) surface_bounds_set(&out, rect_is_empty(b) ? b : rect_isect(map_rect(inv, b), c->clip));
+	tile_recipe_release(r);
+	surface_free(s);
+	*s = out;
+	PC_ZONE_END();
+}
+
+/* ---- the filler ---- */
+
+typedef struct FillJob { struct FillJob *next; Tile **v; int n, at, users; bool linked; Surface keep; } FillJob;
+static PlatRw g_fill_lock;
+static FillJob *g_fill_head, *g_fill_tail;
+static int g_fill_workers; /* running or submitted; one leaves only while the list is empty, under the lock */
+
+static void fill_free(FillJob *j) { surface_free(&j->keep); xfree(j->v); xfree(j); }
+
+static void fill_unlink_head_locked(void) {
+	g_fill_head->linked = false;
+	g_fill_head = g_fill_head->next;
+	if (!g_fill_head) g_fill_tail = NULL;
+}
+
+/* The next tile to compute, with its job held in *job; false when there is nothing left to do. */
+static bool fill_next(FillJob **job, Tile **t) {
+	FillJob *dead = NULL, *prev = *job;
+	*t = NULL;
+	plat_rw_exclusive(&g_fill_lock);
+	if (prev && --prev->users == 0 && !prev->linked) { prev->next = dead; dead = prev; }
+	*job = NULL;
+	bool room = !spill_active_budget() || spill_room() > spill_active_budget() / 4;
+	while (g_fill_head) {
+		FillJob *j = g_fill_head;
+		/* no room, or only this list still holds the surface: nobody needs the tiles now */
+		if (!room || (j->keep.slot_refs && *j->keep.slot_refs <= 1)) j->at = j->n;
+		if (j->at < j->n) { *t = j->v[j->at++]; j->users++; *job = j; break; }
+		fill_unlink_head_locked();
+		if (j->users == 0) { j->next = dead; dead = j; }
+	}
+	if (!*job) g_fill_workers--;
+	plat_rw_exclusive_done(&g_fill_lock);
+	while (dead) { FillJob *n = dead->next; fill_free(dead); dead = n; }
+	return *job != NULL;
+}
+
+static void fill_worker(void *ctx, int item) {
+	(void)ctx; (void)item;
+	FillJob *j = NULL;
+	Tile *t;
+	while (fill_next(&j, &t)) {
+		PC_ZONE_BEGIN("defer.fill", CAT_WORKER);
+		if (tile_is_deferred(t)) realize_worker(&t, 0);
+		PC_ZONE_END();
+		if (!job_frame_pending()) continue;
+		/* a frame wants the cores: go behind it in the queue (still counted in g_fill_workers) */
+		plat_rw_exclusive(&g_fill_lock);
+		bool last = --j->users == 0 && !j->linked; /* a listed one is freed when it leaves the list */
+		plat_rw_exclusive_done(&g_fill_lock);
+		if (last) fill_free(j);
+		plat_sleep(1);
+		(void)job_submit(&(JobDesc){ .prio = JOB_PRIO_PREFETCH, .n = 1, .fn = fill_worker }); /* nobody waits for it */
+		return;
+	}
+}
+
+void defer_fill(const Surface *s) {
+	if (!s || s->count == 0) return;
+	int n = 0;
+	for (int i = 0; i < s->cap; i++) if (s->slots[i].t && tile_is_deferred(s->slots[i].t)) n++;
+	if (n == 0) return;
+	FillJob *j = xcalloc(1, sizeof *j);
+	surface_clone(&j->keep, s);
+	j->v = xmalloc(sizeof(Tile *) * (size_t)n);
+	for (int i = 0; i < s->cap && j->n < n; i++) if (s->slots[i].t && tile_is_deferred(s->slots[i].t)) j->v[j->n++] = s->slots[i].t;
+	plat_rw_exclusive(&g_fill_lock);
+	if (g_fill_tail) g_fill_tail->next = j; else g_fill_head = j;
+	g_fill_tail = j;
+	j->linked = true;
+	int more = imax(1, job_threads() / 2) - g_fill_workers; /* the other half stays free for frames */
+	if (more > 0) g_fill_workers += more;
+	plat_rw_exclusive_done(&g_fill_lock);
+	if (more <= 0) return;
+	JobDesc d = { .prio = JOB_PRIO_PREFETCH, .n = more, .fn = fill_worker };
+	(void)job_submit(&d); /* nobody waits for it */
+}
+
+void defer_fill_stop(void) {
+	plat_rw_exclusive(&g_fill_lock);
+	FillJob *dead = NULL;
+	while (g_fill_head) {
+		FillJob *j = g_fill_head;
+		fill_unlink_head_locked();
+		j->at = j->n;
+		if (j->users == 0) { j->next = dead; dead = j; }
+	}
+	plat_rw_exclusive_done(&g_fill_lock);
+	while (dead) { FillJob *n = dead->next; fill_free(dead); dead = n; }
+}
+
+bool defer_fill_busy(void) { return g_fill_workers > 0; }

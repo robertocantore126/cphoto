@@ -115,13 +115,11 @@ static bool pcc_lazy_decode(Layer *l, void *ctx) {
 	bool ok = true;
 	Surface tmp_px = { 0 }, tmp_mask = { 0 };
 	if (has_px) {
-		surface_init(&tmp_px, l->pixels.fmt, NULL);
-		memcpy(tmp_px.defbytes, l->pixels.defbytes, sizeof tmp_px.defbytes);
+		surface_init(&tmp_px, l->pixels.fmt, l->pixels.def);
 		ok = pcc_read_lazy_tiles_ro(ro, &tmp_px, c->px, c->npx);
 	}
 	if (ok && has_mask) {
-		surface_init(&tmp_mask, l->mask.fmt, NULL);
-		memcpy(tmp_mask.defbytes, l->mask.defbytes, sizeof tmp_mask.defbytes);
+		surface_init(&tmp_mask, l->mask.fmt, l->mask.def);
 		ok = pcc_read_lazy_tiles_ro(ro, &tmp_mask, c->mask, c->nmask);
 	}
 	plat_rw_shared_done(&c->file->lock);
@@ -245,8 +243,8 @@ static bool load_pcc_file_group(PccLazyFile *pf, Layer **ls, int n, bool low_pri
 		bl[k].l = l;
 		bl[k].has_px = c->npx > 0;
 		bl[k].has_mask = l->has_mask && c->nmask > 0;
-		if (bl[k].has_px) { surface_init(&bl[k].px, l->pixels.fmt, NULL); memcpy(bl[k].px.defbytes, l->pixels.defbytes, sizeof bl[k].px.defbytes); total += c->npx; }
-		if (bl[k].has_mask) { surface_init(&bl[k].mask, l->mask.fmt, NULL); memcpy(bl[k].mask.defbytes, l->mask.defbytes, sizeof bl[k].mask.defbytes); total += c->nmask; }
+		if (bl[k].has_px) { surface_init(&bl[k].px, l->pixels.fmt, l->pixels.def); total += c->npx; }
+		if (bl[k].has_mask) { surface_init(&bl[k].mask, l->mask.fmt, l->mask.def); total += c->nmask; }
 	}
 	LazyBatchRec *recs = total > 0 ? xmalloc(sizeof *recs * (size_t)total) : NULL;
 	int at = 0;
@@ -310,7 +308,12 @@ bool pcc_load_layers_batch(Layer *const *layers, int count, bool retry_failed, b
 		}
 		if (retry_failed && l->lazy_state == 3) { pcc_lazy_close(l->lazy->ctx); plat_cas(&l->lazy_state, 0, 3); }
 		if (plat_cas(&l->lazy_state, 1, 0) == 0) {
-			if (layer_lazy_take(l)) { plat_barrier(); plat_xchg(&l->lazy_state, 2); }
+			if (l->lazy->decode != pcc_lazy_decode) { /* swapped by layer_lazy_map since the check above */
+				plat_xchg(&l->lazy_state, 0);
+				layer_ensure_loaded(l);
+				if (l->lazy_state != 2) all_ok = false;
+			}
+			else if (layer_lazy_take(l)) { plat_barrier(); plat_xchg(&l->lazy_state, 2); }
 			else claimed[nc++] = l;
 		}
 		else if (retry_failed) { layer_ensure_loaded_slow(l); if (l->lazy_state != 2) all_ok = false; }

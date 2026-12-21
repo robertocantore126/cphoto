@@ -61,6 +61,7 @@ typedef struct {
 } TileMeta;
 
 void tile_meta_get(const Surface *s, Tile *t, TileMeta *out);
+bool tile_meta_known(const Surface *s, Tile *t, TileMeta *out);
 Rect surface_nonzero_bounds_in(const Surface *s, Rect lr);
 Tile *surface_tile_mut(Surface *s, int tx, int ty);   /* unique, created from default; pin_mut to write */
 void surface_drop_tile(Surface *s, int tx, int ty);
@@ -136,6 +137,7 @@ bool surface_region_opaque(const Surface *s, Rect r);
 Rect surface_tile_bounds(const Surface *s);    /* union of stored tiles */
 Rect surface_content_bounds(const Surface *s); /* pixels that differ from the default; kept per version */
 void surface_bounds_moved(const Surface *dst, const Surface *src, int dx, int dy);
+bool surface_bounds_known(const Surface *s, Rect *b); /* true when they are known without reading pixels */
 void surface_bounds_set(const Surface *s, Rect b); /* dst is src moved: its bounds too */
 void surface_prune(Surface *s);                /* drop tiles equal to the default pixel */
 /* A copy of src moved by (dx, dy). dst must be uninitialised. */

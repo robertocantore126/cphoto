@@ -1,0 +1,42 @@
+/* Deferred surface operations (L0): a command replaces a surface by one whose tiles only know how to
+ * compute their pixels (TileRecipe, spill.h) and returns at once. Drawing computes the tiles it shows,
+ * the filler computes the others when the cores are idle and memory allows, and the rest is computed
+ * when something reads it (a save, an export, a later edit). */
+#ifndef PC_RASTER_DEFER_H
+#define PC_RASTER_DEFER_H
+
+#include "raster.h"
+
+/* Compute the deferred ones of these tiles (NULLs allowed), on every core. */
+void tiles_realize(Tile *const *tiles, int n);
+void surface_realize(const Surface *s);
+
+/* Writes r (inside one tile) of dst. dst holds only that tile, with src's pixels in it; src is the
+ * whole surface as it was before the command. Runs on any thread: reads only src and params. */
+typedef void (*DeferFn)(Surface *dst, const Surface *src, Rect r, const void *params);
+typedef struct {
+	DeferFn fn;
+	const void *params;                 /* psize bytes, copied */
+	size_t psize;
+	void (*free_params)(void *params);  /* releases what the copy owns; may be NULL */
+	bool all_tiles;                     /* also the tiles of area that src does not have */
+	bool pointwise;                     /* a pixel depends on the same pixel only: equal tiles stay shared */
+	bool cheap;                         /* computing again costs less than compressing */
+} DeferOp;
+/* s = op applied inside area; pixels outside area stay. */
+void surface_defer_op(Surface *s, Rect area, const DeferOp *op);
+
+/* The pixel at (x, y) comes from (xx * x + xy * y + x0, yx * x + yy * y + y0); one of xx, xy and one
+ * of yx, yy is 1 or -1, the others 0. */
+typedef struct { int xx, xy, x0, yx, yy, y0; } PixMap;
+/* s = its own pixels moved by m; clip (may be NULL): default pixels outside it. */
+void surface_defer_map(Surface *s, PixMap m, const Rect *clip);
+Rect pixmap_moved(PixMap m, Rect src); /* where the pixels of src end up */
+
+/* Compute s's deferred tiles in the background: only while nothing on screen waits for the cores and
+ * the memory budget has room, so it never pushes other tiles out. */
+void defer_fill(const Surface *s);
+void defer_fill_stop(void); /* a document closes: drop what is queued */
+bool defer_fill_busy(void);
+
+#endif

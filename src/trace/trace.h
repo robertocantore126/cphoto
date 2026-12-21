@@ -152,6 +152,9 @@ typedef enum {
 	C_GPU_TILE_LATE,       /* GPU planner miss: whole tile composed on the CPU after the passes */
 	C_SCRATCH_ALLOCS,      /* pooled per-worker scratch/arena blocks (kept out of the bench alloc ratchet) */
 	C_SCRATCH_ALLOC_BYTES,
+	C_TILE_DEFERRED,       /* tiles made without pixels (TileRecipe) */
+	C_TILE_RECIPE_RUN,     /* deferred tiles computed */
+	C_TILE_RECIPE_DROP,    /* computed tiles dropped under memory pressure, to compute again */
 	C_COUNT
 } CounterId;
 

@@ -30,6 +30,21 @@
 #include "base.h"
 #include "plat.h"
 
+/* How to compute the bytes of a tile that nobody has read yet (a deferred tile). A command makes a
+ * surface of deferred tiles and returns; tile_pin runs fn the first time something reads one.
+ * fn reads only ctx, which never changes (clones of surfaces, copies of parameters): never the
+ * Session or the live document. It can run on any thread, the UI's included, in the middle of a
+ * compose, with the tile's lock held: no job waits, and par_for runs inline. It may read other
+ * deferred tiles, never its own. cheap: kept after the first run, so memory pressure drops the bytes
+ * and computes them again instead of compressing them. */
+typedef struct TileRecipe {
+	volatile long refs;
+	void (*fn)(void *ctx, int tx, int ty, uint8_t *out); /* out: the whole tile, contents undefined */
+	void (*free_ctx)(void *ctx);
+	void *ctx;
+	bool cheap;
+} TileRecipe;
+
 typedef struct Tile {
 	volatile long refs;
 	volatile long referenced;  /* clock bit: touched since the hand passed */
@@ -53,10 +68,15 @@ typedef struct Tile {
 	uint32_t gpu_tag;          /* tag for inline resident slot (0 = RGBA, 2 = G8 mask) */
 	uint16_t gpu_buf, gpu_slot, gpu_hidx; /* direct O(1) resident VRAM slot + hash table index for LRU */
 	uint64_t gpu_seq;          /* Tile->seq last uploaded to (gpu_buf, gpu_slot) */
+	TileRecipe *volatile recipe; /* deferred: runs for (rx, ry) when the tile has no bytes; NULL for most tiles */
+	int32_t rx, ry;
 } Tile;
 
 Tile *tile_new(size_t len);   /* resident, contents undefined */
 Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len); /* cold LZ4-compressed tile; unpacks on first pin */
+Tile *tile_new_deferred(size_t len, TileRecipe *r, int tx, int ty); /* retains r; no pixel memory until read */
+bool tile_is_deferred(const Tile *t); /* reading it would compute it (a hint: another thread may be doing so) */
+void tile_recipe_release(TileRecipe *r);
 void tile_retain(Tile *t);
 void tile_release(Tile *t);
 void tile_set_cost(Tile *t, uint8_t cost);
@@ -80,6 +100,7 @@ typedef struct {
 	bool active, paused;
 	int64_t evictions, reloads, written_bytes, read_bytes, waits;
 	int64_t packed_bytes, packs, unpacks; /* the in-memory tier: bytes held, tiles packed, unpacked */
+	int64_t deferred, recipe_runs, recipe_drops; /* tiles not computed yet; computed; dropped to compute again */
 	int64_t scratch_used;            /* bytes of the scratch file in use */
 	int64_t failed;                  /* tiles whose disk copy could not be read */
 	char last_error[256];
@@ -104,6 +125,8 @@ void spill_account_external(int64_t delta_bytes);
  * is active. Lets a cache that is accounted here stay inside what the tiles leave over. */
 int64_t spill_room(void);
 int64_t spill_active_budget(void); /* 0 when eviction is off */
+int64_t spill_configured_budget(void);
+int64_t spill_ram_resident(void); /* tile bytes in RAM, raw and packed */
 void spill_register_evictor(SpillEvictCb cb, void *ctx);
 void spill_unregister_evictor(SpillEvictCb cb, void *ctx);
 
