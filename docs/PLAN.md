@@ -45,8 +45,6 @@ run) or **Suspected** (check before fixing).
 - There is none today. A crash loses everything since the last save. `plat_crash_handler_install` only
   writes a log.
 - **Build:**
-  1. When the document is modified and no gesture is active, every 5 minutes save a history snapshot as
-     .pcc from a worker, into `%LOCALAPPDATA%\cphoto\recovery`.
   2. Next to it write a small file with the original path, the document name, the time and the process id.
   3. Write to a temporary name, then rename, so a crash never leaves half a file.
   4. At start, if a recovery file belongs to a process that no longer runs, offer Recover or Discard.

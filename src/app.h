@@ -311,6 +311,7 @@ bool app_m3_stack_checked(App *a, const char *suffix); /* the active Smart Objec
 void app_smart_edit_contents(App *a, int idx); /* Edit Contents: another window, saves come back */
 bool app_smart_watching(const App *a);
 bool app_smart_poll(App *a, bool now);
+void app_autosave_poll(App *a);
 void app_smart_open_filter_edit(App *a, int layer_idx, int f_idx);
 
 /* app_type.c / app_type_edit.c / app_type_panels.c (TO7), app_search.c, app_shapes.c (TO8), app_pen.c (TO9) */

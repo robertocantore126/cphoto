@@ -22,6 +22,8 @@ static void note_input(void) {
 	if (!g_input_tick) g_input_tick = plat_ticks();
 }
 #define ANTS_TIMER 1
+#define AUTOSAVE_TIMER 2
+#define AUTOSAVE_POLL_MS 15000
 
 static int key_mods(void) {
 	int m = 0;
@@ -497,6 +499,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		if (wp == ANTS_TIMER) {
 			if (app_tick(a)) InvalidateRect(hwnd, NULL, FALSE);
 			update_ants_timer();
+		} else if (wp == AUTOSAVE_TIMER) {
+			app_autosave_poll(a);
 		}
 		return 0;
 	case WM_SETCURSOR:
@@ -520,6 +524,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		if (app_wants_close(a)) DestroyWindow(hwnd);
 		return 0;
 	case WM_DESTROY:
+		KillTimer(hwnd, AUTOSAVE_TIMER);
 		update_shutdown_block(hwnd, NULL);
 		plat_present_shutdown();
 		PostQuitMessage(0);
@@ -773,6 +778,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	}
 	if (argv) LocalFree(argv);
 	InvalidateRect(g_hwnd, NULL, FALSE);
+	SetTimer(g_hwnd, AUTOSAVE_TIMER, AUTOSAVE_POLL_MS, NULL);
 	if (llm_pipe) app_llm_server_start(&g_app, g_hwnd, NULL);
 
 	MSG m;
