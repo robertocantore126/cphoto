@@ -30,8 +30,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part C: smaller bugs
 
-- **C7. Values read from truncated files — Read.** Check the paths around `io.c:267` and `io.c:404`, so
-  that nothing uses a value whose read failed.
 - **C8. Paths that may lack an end marker — Read.** `_snwprintf` does not end the text when it is cut.
   Replace it with a small helper that always does and reports the cut. Known places: `app_files.c:19`,
   `app_smart.c:189`, `app_fx_pages.c:320`, `app_m3_cmds.c:110`, `gui_dlg_prefs.c:39`,

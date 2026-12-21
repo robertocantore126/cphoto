@@ -255,6 +255,7 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 		sm->refs = 1;
 		ok = rd(f, dims, sizeof dims) && rd(f, sfl, 4) && rd(f, sm->quad, sizeof sm->quad) &&
 			rd(f, sm->ext, sizeof sm->ext) && rd(f, &sc, 4);
+		if (!ok) { xfree(sm); return false; }
 		sm->src_w = dims[0]; sm->src_h = dims[1];
 		sm->n_filters = iclamp(dims[2], 0, SMART_MAX_FILTERS);
 		if (ok && (dims[3] < 0 || (int64_t)dims[3] > SMART_RAW_MAX)) {
@@ -280,8 +281,7 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 		if (ok && ver >= 21) { /* Stack Mode and Place Linked */
 			int32_t stack = 0;
 			ok = rd(f, &stack, 4) && rd(f, sm->link, sizeof sm->link);
-			sm->stack_mode = iclamp(stack, 0, 11);
-			sm->link[259] = 0;
+			if (ok) { sm->stack_mode = iclamp(stack, 0, 11); sm->link[259] = 0; }
 		}
 		if (ok && ver >= 24) ok = pcc_rd_smart_filters_v24(f, sm, batch, in);
 		l->smart = sm;
@@ -388,9 +388,10 @@ static bool save_native(const Document *d, const wchar_t *path, char *err, size_
 static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batch, TileInterner *in, int32_t *out_pidx, const wchar_t *path, PccLazyFile **lazy_file, int64_t fsz, char *err, size_t errcap) {
 	Layer l;
 	layer_init(&l, d, "");
-	uint8_t flags[8];
-	int32_t blend, count;
+	uint8_t flags[8] = { 0 };
+	int32_t blend = 0, count = 0;
 	bool ok = rd(f, l.name, sizeof l.name) && rd(f, flags, 8) && rd(f, &blend, 4) && rd(f, &l.opacity, 4) && rd(f, &l.fill_opacity, 4) && rd(f, &count, 4);
+	if (!ok) { layer_free(&l); return false; }
 	l.name[sizeof l.name - 1] = 0;
 	if (ok && ver >= 2) ok = rd_adjust(f, &l.adjust, ver);
 	l.visible = ver >= 7 ? (flags[0] & 1) != 0 : flags[0] != 0;
@@ -415,7 +416,7 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 		}
 	}
 	if (ok && ver >= 3) {
-		uint8_t mask_flags[2];
+		uint8_t mask_flags[2] = { 0 };
 		int32_t mcount = 0;
 		ok = rd(f, mask_flags, 2) && rd(f, &mcount, 4) && mcount >= 0;
 		dl->has_mask = ok && mask_flags[0] != 0;
@@ -444,7 +445,7 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 	}
 	if (ok && lazy) { pcc_lazy_attach(dl, path, lazy_file, px_recs, npx, mask_recs, nmask); px_recs = mask_recs = NULL; }
 	if (!ok) { xfree(px_recs); xfree(mask_recs); }
-	if (ver < 6) { surface_share_uniform(&dl->pixels, in); surface_share_uniform(&dl->mask, in); }
+	if (ok && ver < 6) { surface_share_uniform(&dl->pixels, in); surface_share_uniform(&dl->mask, in); }
 	if (ok && ver >= 7 && (flags[0] & 2)) ok = pcc_rd_fx(f, dl, ver);
 	if (ok && ver >= 9 && out_pidx) {
 		uint8_t adv[6];
@@ -476,7 +477,7 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 	if (ok && ver >= 17) ok = pcc_batch_read_preview(f, &dl->pixels, batch, in);
 	if (ok && ver >= 22) {
 		ok = rd(f, &dl->color_tag, 1) && (dl->adjust.kind != ADJ_PHOTO_LOOK || pcc_rd_look(f, &dl->adjust));
-		if (dl->color_tag >= LCOLOR_COUNT) dl->color_tag = LCOLOR_NONE;
+		if (ok && dl->color_tag >= LCOLOR_COUNT) dl->color_tag = LCOLOR_NONE;
 	}
 	if (ok && ver >= 23 && dl->adjust.kind == ADJ_GRADIENT_MAP) ok = pcc_rd_gradient_map(f, &dl->adjust);
 	return ok;
