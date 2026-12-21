@@ -34,13 +34,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part D: one set of defaults
 
-### D2. Read switches once — Confirmed cost, effect not measured
-
-- Each `cphoto_env_*` call takes about 21 ns and a lock shared by all threads (`env_lookup`,
-  `trace/alloc.c:127`). Some run on every tile operation.
-- **Fix:** read all switches once at start into a plain struct of `bool`, and use its fields. Gates that
-  change a variable while running need one function that reads them again.
-
 ---
 
 ## Part E: other speed work

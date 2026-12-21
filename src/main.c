@@ -678,7 +678,7 @@ static void app_default_switches(void) {
 }
 
 int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
-	(void)prev; (void)cmd; app_default_switches();
+	(void)prev; (void)cmd; app_default_switches(); cphoto_switches_reload();
 	SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
 	trace_init();
 	plat_crash_handler_install();

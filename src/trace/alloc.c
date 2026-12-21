@@ -1,5 +1,6 @@
 /* The only file allowed to call malloc/calloc/realloc/free (docs/RULES.md 4.3). */
 #include "alloc.h"
+#include "../switches.h"
 #include "trace.h"
 #include "../plat.h"
 #include <stdio.h>
@@ -149,8 +150,36 @@ static EnvEntry env_lookup(const char *name) {
 	return e;
 }
 
-bool cphoto_env_on_cached(const char *name) { return env_lookup(name).on; }
-bool cphoto_env_opt_in(const char *name) { return env_lookup(name).eq1; }
+CphotoSwitches g_pc_sw;
+volatile long g_pc_sw_loaded;
+
+void cphoto_switches_reload(void) {
+	CphotoSwitches s;
+#define PC_SW_LOAD(n, def) do { const char *v = getenv(#n); s.n = (def) ? (!v || strcmp(v, "0") != 0) : (v && strcmp(v, "1") == 0); } while (0);
+	PC_SWITCH_LIST(PC_SW_LOAD)
+#undef PC_SW_LOAD
+	plat_rw_exclusive(&g_env_lock);
+	g_pc_sw = s;
+	g_env_n = 0;
+	plat_barrier();
+	plat_xchg(&g_pc_sw_loaded, 1);
+	plat_rw_exclusive_done(&g_env_lock);
+}
+
+bool cphoto_env_on_cached(const char *name) {
+	if (!g_pc_sw_loaded) cphoto_switches_reload();
+#define PC_SW_ON(n, def) if ((def) && strcmp(name, #n) == 0) return g_pc_sw.n;
+	PC_SWITCH_LIST(PC_SW_ON)
+#undef PC_SW_ON
+	return env_lookup(name).on;
+}
+bool cphoto_env_opt_in_cached(const char *name) {
+	if (!g_pc_sw_loaded) cphoto_switches_reload();
+#define PC_SW_OPT(n, def) if (!(def) && strcmp(name, #n) == 0) return g_pc_sw.n;
+	PC_SWITCH_LIST(PC_SW_OPT)
+#undef PC_SW_OPT
+	return env_lookup(name).eq1;
+}
 
 /* ---- Optional live-object instance leak tracker (CPHOTO_LOG=leaks) ---- */
 typedef struct {
