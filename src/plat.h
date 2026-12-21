@@ -306,6 +306,25 @@ bool plat_gpu_res_upload_tf(PlatGpuRes *r, const uint32_t *rgba, size_t count_ui
 void plat_gpu_res_set_tf(PlatGpuRes *r, const float inv_m[9], float front);
 void plat_gpu_res_clear_tf(PlatGpuRes *r);
 
+/* Photo Look GPU spatial pass (plat_gpu_look_win32.c). */
+typedef struct PlatGpuLook PlatGpuLook;
+typedef struct {
+	uint32_t tiles_x, doc_w, doc_h, step;
+	uint32_t lut_idx, has_lut, sh_step, flags;
+	float opt_vig, opt_vmid, nr_lum, nr_keep;
+	float inv_2sig_l2, inv_2sig_c2, nr_kcol, sh_amt;
+	float sh_det, sh_msk, vig, vig_lo;
+	float inv_feath, vig_p, vig_inv_p, vig_vhi;
+	uint32_t vig_style, g_step, halo_r, pad0;
+	float g_w0, g_w1, mix_str, pad1;
+} GpuLookParams;
+
+PlatGpuLook *plat_gpu_look_create(PlatGpuRes *res);
+void plat_gpu_look_destroy(PlatGpuLook *lk);
+bool plat_gpu_look_copy_pre(PlatGpuLook *lk, PlatGpuRes *res, const uint32_t *tlist, int ntlist);
+bool plat_gpu_look_dispatch(PlatGpuLook *lk, PlatGpuRes *res, const GpuLookParams *p,
+                            const uint32_t *tlist, int ntlist);
+
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */
 bool plat_ai_available(void);

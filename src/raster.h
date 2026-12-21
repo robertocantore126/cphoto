@@ -113,7 +113,7 @@ void surface_write_rgba_step_sparse(Surface *s, int x0, int y0, int w, int h, in
  * however large r is, and copy-on-write splits a tile off when it is edited. */
 void surface_fill_rect(Surface *s, Rect r, const float *px);
 
-/* Uniform tiles (docs/ENGINE-LARGE-DOCS.md E2, photocraft TileInterner): every tile holding one
+/* Uniform tiles: every tile holding one
  * pixel value throughout is replaced by the interner's tile for that value, so a white background,
  * an opaque mask or a solid fill costs one tile across every surface sharing the interner. */
 #define INTERN_MAX 64

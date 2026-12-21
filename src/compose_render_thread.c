@@ -208,7 +208,7 @@ int render_thread_submit_missing(CompGpu *cg, const Document *d, GpuCpuJob *jobs
 	bool full = g_rt.nr >= RT_MAX_RUN || g_rt.nr + g_rt.nready >= RT_MAX_READY;
 	if (nm > 0 && full) for (int j = 0; j < nm; j++) rt_defer(miss[j].tile_idx);
 	if (nm == 0 || full) { pc_free(miss); return njobs; }
-	compose_gpu_tf_note_cpu(d, miss, nm); /* here on the UI thread: the worker must not read the preview state */
+	if (compose_gpu_tf_note_cpu(d, miss, nm)) { pc_free(miss); return 0; } /* abort: UI thread swaps to CPU preview */
 	compose_kids_ensure(d); /* share one kid tree across all render-thread snapshots instead of rebuilding per batch */
 	RenderBatch *b = (RenderBatch *)pc_calloc(1, sizeof *b, MEM_CACHE);
 	doc_clone_into(&b->snap, d);
@@ -230,7 +230,7 @@ int render_thread_submit_missing(CompGpu *cg, const Document *d, GpuCpuJob *jobs
 /* R6/Z4: Submit next-zoom prefetch tiles as a lowest-priority render-thread job. Never runs inline
  * on the UI thread; returns false when the job cannot be queued. */
 bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int ntiles, int step, int tw) {
-	if (!d || !tiles || ntiles <= 0 || step <= 1 || tw <= 0 || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return false;
+	if (!d || !tiles || ntiles <= 0 || step <= 1 || tw <= 0 || compose_gpu_tf_active() || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD")) return false;
 	rt_harvest();
 	if (g_rt.nr >= RT_MAX_RUN) return false;
 	GpuCpuJob jobs[2]; int nm = 0;
@@ -273,10 +273,11 @@ bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int
 void render_thread_upload_prefetch(CompGpu *cg, const Document *d, uint8_t *ever_step, int tw, int nt) {
 	if (!cg || !d || !ever_step || !cphoto_env_opt_in("CPHOTO_RENDER_THREAD") || !cphoto_env_opt_in("CPHOTO_ZOOM_PREFETCH")) return;
 	rt_harvest();
+	bool tf_on = compose_gpu_tf_active();
 	for (int i = 0; i < g_rt.nready; ) {
 		RenderBatch *b = g_rt.ready[i];
 		if (!b->prefetch) { i++; continue; }
-		if (b->doc_id != d->id || b->struct_rev != d->struct_rev) { rt_remove_ready(i); continue; }
+		if (tf_on || b->doc_id != d->id || b->struct_rev != d->struct_rev) { rt_remove_ready(i); continue; }
 		bool left = false;
 		for (int j = 0; j < b->njobs; j++) {
 			if (b->consumed[j]) continue;

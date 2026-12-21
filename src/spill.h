@@ -6,7 +6,7 @@
  * reading (shared, many readers), tile_pin_mut for writing (exclusive). A pinned tile is never
  * evicted; a spilled tile is read back by whoever pins it first.
  *
- * - Two tiers (docs/ENGINE-LARGE-DOCS.md E2). A cold tile is first packed in memory (LZ4, kept
+ * - Two tiers. A cold tile is first packed in memory (LZ4, kept
  *   only if it shrinks to 3/4 or less); a packed tile still cold on the hand's next pass goes to
  *   disk as it is, without compressing again. Pinning unpacks it, with no I/O.
  * - Accounting. spill_stats counts the bytes of every live resident tile (raw and packed),

@@ -523,7 +523,7 @@ static void bench_console(void) {
 
 /* cphoto.exe --bench <script> [--repeat N] [--json out.json] [--baseline baseline.txt]
  * Headless: no window, no interaction. Exit code 1 when the script fails or the baseline regresses
- * (docs/RULES.md 2.3, P5). The counters are the first repetition's; the times are p50/p95 over N. */
+ * (docs/RULES.md 2.3). The counters are the first repetition's; the times are p50/p95 over N. */
 static int run_bench_cli(int argc, wchar_t **argv, int at) {
 	bench_console();
 	if (at >= argc) {
@@ -598,7 +598,7 @@ static int run_headless_cli(int argc, wchar_t **argv, int at) {
 	return ok ? 0 : 1;
 }
 
-/* Scratch disk (docs/ENGINE-LARGE-DOCS.md E1): tile bytes beyond the budget go to a file. Defaults
+/* Scratch disk: tile bytes beyond the budget go to a file. Defaults
  * to E:\cphoto-scratch when E: exists (C: is nearly full on this PC), else %TEMP%, with half the
  * physical memory for tiles. --scratch <dir> and --tile-budget-mb <n> override; 0 turns it off. */
 static void start_scratch(void) {
@@ -670,7 +670,7 @@ static void app_default_switches(void) {
 	if (argv) LocalFree(argv);
 	static const char *const on[] = { "CPHOTO_GRAPH", "CPHOTO_LIVE_XF", "CPHOTO_RENDER_THREAD",
 		"CPHOTO_RAM_TIER", "CPHOTO_GPU_LAYER_MIPS", "CPHOTO_ZOOM_PREFETCH", "CPHOTO_MOVE_BG_GROUP_FX",
-		"CPHOTO_LIVE_MOVE", "CPHOTO_LAZY_PCC" };
+		"CPHOTO_LAZY_PCC", "CPHOTO_LIVE_MOVE" }; /* retained Move offsets: a plain raster layer keeps ox/oy */
 	for (size_t k = 0; k < sizeof on / sizeof on[0]; k++)
 		if (!getenv(on[k])) _putenv_s(on[k], "1");
 }

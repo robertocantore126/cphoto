@@ -168,10 +168,14 @@ static void tf_set_bounds_worker(void *ctx, int k) {
 	const Document *d = j->d;
 	const Layer *m = d->layers[k];
 	if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) { j->cbs[k] = rect_make(0, 0, 0, 0); return; }
-	Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
-	          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
-	          : surface_content_bounds(&m->pixels);
-	if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+	Rect cb;
+	if (m->kind == LAYER_FILL) cb = engine_fill_transform_bounds(d, m);
+	else {
+		cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_GROUP)
+		     ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
+		     : surface_content_bounds(&m->pixels);
+		if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+	}
 	j->cbs[k] = cb;
 }
 
@@ -203,10 +207,14 @@ static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
 	for (int k = 0; k < d->nlayers; k++) {
 		const Layer *m = d->layers[k];
 		if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;
-		Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
-		          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
-		          : surface_content_bounds(&m->pixels);
-		if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+		Rect cb;
+		if (m->kind == LAYER_FILL) cb = engine_fill_transform_bounds(d, m);
+		else {
+			cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_GROUP)
+			     ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
+			     : surface_content_bounds(&m->pixels);
+			if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+		}
 		if (rect_is_empty(cb)) continue;
 		idx[n++] = k;
 		*frame = rect_union(*frame, rect_make(cb.x0 + m->ox, cb.y0 + m->oy, cb.x1 + m->ox, cb.y1 + m->oy));
@@ -350,6 +358,9 @@ void app_transform_commit(App *a) {
 			engine_xf_bake_wait(&a->s); /* R2.4: keep at most one live transform */
 			engine_transform_chain_settle(&a->s);
 			Layer *l = doc_layer_mut(a->s.doc, target_li);
+			/* xf and its bake work in document coordinates: a kept Move offset goes into the pixels first
+			 * (else the GPU preview and the bake land off by that offset) */
+			if (l->kind == LAYER_RASTER) engine_bake_offset(a->s.doc, l);
 			Rect sbb = l->kind == LAYER_GROUP ? rect_make((int)floor(sr[0]), (int)floor(sr[1]), (int)ceil(sr[2]), (int)ceil(sr[3])) : surface_content_bounds(&l->pixels);
 			double minx = 1e18, miny = 1e18, maxx = -1e18, maxy = -1e18;
 			for (int k = 0; k < 4; k++) { minx = fmin(minx, q[k][0]); maxx = fmax(maxx, q[k][0]); miny = fmin(miny, q[k][1]); maxy = fmax(maxy, q[k][1]); }

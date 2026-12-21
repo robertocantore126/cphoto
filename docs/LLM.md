@@ -61,6 +61,8 @@ Use `--pipe \\.\pipe\<custom-name>` to override the pipe name.
 | `render` | Render the composite, one `layer`, or a `region` as a downscaled PNG returned as an MCP image | `layer`, `region` (`{x,y,w,h}`), `max_dim` (default `1024`) |
 | `ui_screenshot` | Capture the live GUI window as a PNG (requires `--mcp --attach`) | `max_dim` (default `1280`) |
 
+Save work as `.pcc`. PSD and PSB are not a priority: opening or saving them may lose content.
+
 ## Parameterized Dialog Operations (`command_run`)
 
 Dialog-based operations accept a `settings` object in `command_run` and share the same apply functions as the GUI dialogs. Call `commands_list` to inspect the live JSON schema for every operation.

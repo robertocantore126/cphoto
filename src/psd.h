@@ -1,4 +1,4 @@
-/* PSD / PSB reader (docs/ENGINE-LARGE-DOCS.md E4; port of the parts of PhotoCraft's crates/psd and
+/* PSD / PSB reader, not a priority (docs/RULES.md 1; port of the parts of PhotoCraft's crates/psd and
  * crates/io/src/psd_import.rs this build can show).
  *
  * psd_open reads the structure only (header, layer records, masks, the tagged blocks cphoto

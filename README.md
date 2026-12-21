@@ -8,7 +8,11 @@ A fast, measurable image editor for Windows written in plain C17 (Win32 + GDI, n
 - **Tools:** Move, Rectangular/Elliptical Marquee, Lasso, Polygonal Lasso, Brush, Pencil, Eraser, Gradient, Paint Bucket, Eyedropper, Hand, Zoom — with pen pressure.
 - **Panels:** Color/Swatches, Properties/Adjustments, History, Layers.
 - **Files:** open PNG, JPEG, BMP, GIF, TIFF; export PNG, JPEG; native layered `.pcc`.
-- **Also in the codebase:** text, shapes, Smart Objects, transforms, extended filters and PSD/PSB import. Some of these are opt-in, and PSD/PSB export is gated.
+- **Also:** text, shapes, Smart Objects, transforms and filters.
+
+## PSD files are not a priority
+
+`.pcc` is cphoto's own format: save your work in it. PSD and PSB files can be opened (8-bit RGB) and saved, but some content may be lost or changed. No PSD work is planned right now.
 
 ## Build and run
 
@@ -28,7 +32,12 @@ cphoto.exe --bench tools/bench.txt [--repeat 5] [--json obj/bench.json] [--basel
 
 - **F12:** tracer HUD — time, tiles, cache hits and memory per frame.
 - **Ctrl+Alt+P:** saves a capture to `traces/<date>.json`, open it at https://ui.perfetto.dev.
-- **Rules:** see [docs/RULES.md](docs/RULES.md). Error classes and the check that guards each one: [docs/LEZIONI.md](docs/LEZIONI.md).
+
+## Documentation
+
+- [docs/RULES.md](docs/RULES.md): rules for the code, for measuring and for this repository.
+- [docs/PLAN.md](docs/PLAN.md): the open work, in order.
+- [docs/LLM.md](docs/LLM.md): controlling cphoto from an LLM over MCP.
 
 ## Clipboard
 

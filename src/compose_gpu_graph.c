@@ -337,7 +337,7 @@ static void gg_build_nodes(GpuGraph *gg, const Document *d, const GpuTreeState *
 	for (int i = 0; i < n; i++) gg->layer_to_node[i] = -1;
 	for (int i = 0; i < n; i++) {
 		const Layer *l = d->layers[i];
-		bool iso_ok = l->kind == LAYER_GROUP && !gg_fx_on(l) && l->knockout == 0 && !gg_has_knockout_below(d, l->id, 0) &&
+		bool iso_ok = l->kind == LAYER_GROUP && !l->xf.active && !gg_fx_on(l) && l->knockout == 0 && !gg_has_knockout_below(d, l->id, 0) &&
 			(l->blend != BLEND_PASS_THROUGH || gg_pass_group_iso_ok(d, l->id, 0));
 		if (iso_ok) {
 			int cnt = 0;

@@ -1,6 +1,6 @@
 /* The bench runner. Each step is measured as the operation plus the composite catch-up it causes
  * (cache_update until no tile is dirty), which is the work the user actually waits for
- * (docs/RULES.md 2.3, LEZIONI P1/P5). Counters come from the tracer, so the bench measures the
+ * (docs/RULES.md 2.3). Counters come from the tracer, so the bench measures the
  * real executable's accounting, not a copy of it. */
 #define PC_MEM_TAG MEM_MISC
 #include "bench.h"
@@ -38,8 +38,10 @@ static void take_counters(BenchStep *st) {
 	st->calls += trace_counter_last(C_COMMANDS) + trace_counter_last(C_DABS);
 	st->tiles_composed += trace_counter_last(C_TILES_COMPOSED);
 	st->pixels_composed += trace_counter_last(C_PIXELS_COMPOSED);
-	st->allocs += trace_counter_last(C_ALLOCS);
-	st->alloc_bytes += trace_counter_last(C_ALLOC_BYTES);
+	/* pooled per-worker scratch/arena blocks depend on how the pool divides a job, not on the
+	 * step: the ratchet counts only the allocations the step itself causes */
+	st->allocs += trace_counter_last(C_ALLOCS) - trace_counter_last(C_SCRATCH_ALLOCS);
+	st->alloc_bytes += trace_counter_last(C_ALLOC_BYTES) - trace_counter_last(C_SCRATCH_ALLOC_BYTES);
 }
 
 /* ---- one line of the script ---- */

@@ -1,4 +1,4 @@
-/* Gate: layer effects against Photoshop (docs/ENGINE-LARGE-DOCS.md E4).
+/* Gate: layer effects against Photoshop.
  *
  * Each fixture is a photo plus one filled rectangle carrying a single layer style, made by
  * Photoshop (tools/ps-adjust/make-fx.ps1, E:\ps-fx\out or %CPHOTO_FX_FIXTURES%). Photoshop's
@@ -8,7 +8,7 @@
  * closer, never raise them.
  *
  * Also: every fixture must open with no effect left out (rep.fx_skipped == 0), and hiding the
- * rectangle must make the comparison fail (self-check, LEZIONI V3). A missing fixture fails the
+ * rectangle must make the comparison fail (self-check, docs/RULES.md 6). A missing fixture fails the
  * gate, it is never skipped. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"

@@ -148,16 +148,12 @@ static bool layer_effectively_visible(const Document *d, const Layer *l) {
 }
 
 /* ---------------- resident GPU progressive view driver ---------------- */
-
-static bool g_view_working, g_view_has_more;
-static uint64_t g_view_synced_gen;
-
-static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
-                             const uint32_t *batch, int nb, int step, uint8_t flag) {
+static bool g_view_working, g_view_has_more, g_view_behind; static uint64_t g_view_synced_gen;
+static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step, const uint32_t *batch, int nb, int step, uint8_t flag) {
 	if (nb <= 0) return true;
 	if (!compose_gpu_sync_view(cg, c, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) return false;
-	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; ever_step[batch[k]] = (uint8_t)step | flag; }
-	return true;
+	if (compose_gpu_tf_failed()) return true; /* leave gpu_dirty set: app_canvas switches to CPU preview */
+	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; ever_step[batch[k]] = (uint8_t)step | flag; } return true;
 }
 
 static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step, int tw, int tx0, int ty0, int tx1, int ty1, int pass_ring, int vtx0, int vty0, int vtx1, int vty1, int step, uint8_t flag, uint64_t t0, uint64_t budget) {
@@ -176,7 +172,7 @@ static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t 
 		uint32_t idx = order[oi]; if (ever_step[idx] == 0 || (ever_step[idx] & 0x7Fu) > (uint8_t)step) has_cold = true;
 		batch[nb++] = idx; int max_lim = step >= 16 ? 64 : ((d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64));
 		uint64_t now = plat_ticks(); int limit = compose_gpu_adaptive_batch(d->id, step, (now - t0 < budget) ? (budget - (now - t0)) : 0, max_lim);
-		if (nb >= limit) { uint64_t bt0 = plat_ticks(); if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag)) { ok = false; break; } compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); nb = 0; has_cold = false; if (plat_ticks() - t0 >= budget) break; }
+		if (nb >= limit) { uint64_t bt0 = plat_ticks(); if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag)) { ok = false; break; } compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); nb = 0; has_cold = false; if (compose_gpu_tf_failed() || plat_ticks() - t0 >= budget) break; }
 	}
 	if (ok && nb > 0) { uint64_t bt0 = plat_ticks(); ok = flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag); if (ok) compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); }
 	if (order != stack_ord) pc_free(order); return ok;
@@ -242,7 +238,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	}
 	if (ok && !vis_dirty && !more && !render_thread_pending())
 		compose_gpu_prefetch_next_zoom(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, cur_step, t0, freq);
-	g_view_has_more = more; g_view_working = ok; if (ok) s_shown_step = cur_step;
+	g_view_has_more = more; g_view_behind = ok && vis_dirty; g_view_working = ok; if (ok) s_shown_step = cur_step;
 	if (!ok) { PC_ZONE_END(); return false; }
 	PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step;
 	PC_ZONE_BEGIN_ID(zp, "gpu.present", CAT_UI);
@@ -255,7 +251,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 bool compose_gpu_view_pending(const CompCache *c) {
 	return g_view_working && c && c->gpu_dirty && (g_view_has_more || c->gpu_dirty_gen != g_view_synced_gen || render_thread_pending());
 }
-
+bool compose_gpu_view_behind(void) { return g_view_behind; }
 bool compose_gpu_view_active(void) { return g_view_working; }
 
 /* ---------------- LUT dedup, parallel 3D baking, and hybrid CPU tile fallback ---------------- */
@@ -324,9 +320,10 @@ void compose_gpu_prebake_luts(struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->kind != LAYER_ADJUSTMENT || ts->layer_mask[i] == 0ULL) continue;
 		if (l->adjust.kind == ADJ_THRESHOLD || l->adjust.kind == ADJ_EQUALIZE ||
-			(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)) || !adjust_uses_3d(l->adjust.kind)) continue;
+			(compose_look_is_spatial(l) && !compose_look_can_gpu_spatial(d, i)) || !adjust_uses_3d(l->adjust.kind)) continue;
 		Adjust norm = l->adjust;
 		norm.grad_dither = false;
+		if (norm.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&norm) && norm.look_intensity < 100.0f) norm.look_intensity = 100.0f;
 		uint64_t h = adjust_fingerprint(&norm);
 		uint32_t idx = 0; bool hit = false;
 		if (!probe_lut_slot(luts, gen, &norm, h, true, &idx, &hit) || hit) continue;
@@ -350,6 +347,7 @@ uint32_t compose_gpu_ensure_lut(struct PlatGpuRes *res, GpuLutSlot *luts, uint64
 	*out_3d = is_3d;
 	Adjust norm = l->adjust;
 	if (is_3d) norm.grad_dither = false;
+	if (norm.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&norm) && norm.look_intensity < 100.0f) norm.look_intensity = 100.0f;
 	uint64_t h = adjust_fingerprint(&norm);
 	uint32_t idx = 0; bool hit = false;
 	if (!probe_lut_slot(luts, gen, &norm, h, is_3d, &idx, &hit)) { if (out_miss) *out_miss = true; return 0; }
@@ -429,7 +427,7 @@ static void cpu_tile_job(void *ctx, int k) {
 void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba) {
 	if (!d || !jobs || njobs <= 0 || !out_rgba) return;
 	if (c) { cache_validate_identity(c, d); cache_ensure_index(c, d); }
-	compose_gpu_tf_note_cpu(d, jobs, njobs);
+	if (compose_gpu_tf_note_cpu(d, jobs, njobs)) return;
 	CpuBatchCtx ctx = { c, d, jobs, out_rgba };
 	par_for(njobs, cpu_tile_job, &ctx);
 }
@@ -539,7 +537,7 @@ static int gpu_layer_cpu_reason(const GpuTreeState *ts, const Document *d, int i
 	if (l->knockout != 0 && (cphoto_env_opt_in("CPHOTO_NO_GPU_KNOCKOUT") || has_fx || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || (l->knockout == 2 && d->nlayers > 0 && d->layers[0]->is_background))) return 1;
 	if (!layer_blend_if_is_default(l) && !blend_if_gpu_ok(l)) return 2;
 	if (l->blend_interior && has_fx && l->fx_stack->nover > 0) return 3;
-	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE || (l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)))) return 4;
+	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE || (compose_look_is_spatial(l) && !compose_look_can_gpu_spatial(d, i)))) return 4;
 	if (l->kind == LAYER_GROUP && has_fx && (l->blend_interior || compose_fx_use_isolated(l) || cphoto_env_opt_in("CPHOTO_NO_GPU_GROUP_FX"))) return 5;
 	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && ts->need_base && ts->need_base[i] != 0 && cphoto_env_opt_in("CPHOTO_NO_GPU_PASS_BASE")) return 6;
 	return 0;
@@ -552,7 +550,7 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 	for (int i = 0; i < n; i++) {
 		const Layer *l = d->layers[i];
 		bool has_fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-		bool look_sp = l->kind == LAYER_ADJUSTMENT && l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust);
+		bool look_sp = compose_look_is_spatial(l) && !compose_look_can_gpu_spatial(d, i);
 		uint64_t v = l->id ^ (l->parent_id * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)l->visible << 56) ^
 			((uint64_t)l->clipped << 57) ^ ((uint64_t)has_fx << 58) ^ ((uint64_t)look_sp << 59) ^
 			((uint64_t)(l->blend & 63) << 50) ^ ((uint64_t)(l->kind & 7) << 47) ^
@@ -610,7 +608,7 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 		if (rsn && doc_layer_ancestors_visible(d, i)) { ts->cpu_layers[ts->ncpu_layers++] = i; fbr[rsn]++; }
 		const Layer *l = d->layers[i];
 		if (l->visible && l->kind == LAYER_ADJUSTMENT && l->adjust.kind != ADJ_THRESHOLD && l->adjust.kind != ADJ_EQUALIZE &&
-			!(l->adjust.kind == ADJ_PHOTO_LOOK && adj_look_has_spatial(&l->adjust)) && adjust_uses_3d(l->adjust.kind)) {
+			!(compose_look_is_spatial(l) && !compose_look_can_gpu_spatial(d, i)) && adjust_uses_3d(l->adjust.kind)) {
 			if (ts->nadj_layers >= ts->adj_layers_cap) {
 				int nc = ts->adj_layers_cap < 32 ? 32 : ts->adj_layers_cap * 2;
 				int *na = (int *)pc_alloc((size_t)nc * sizeof(int), MEM_CACHE);
@@ -746,14 +744,16 @@ static uint64_t propagate_masks(GpuTreeState *ts, const Document *d, int pslot, 
 		if (!l->clipped) { base_vis = l->visible; base_mask = 0ULL; }
 		if (!l->visible || (l->clipped && !base_vis)) { ts->layer_mask[i] = 0ULL; continue; }
 		if (l->kind == LAYER_GROUP) {
-			bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-			uint64_t cm = propagate_masks(ts, d, i + 1, 0, all_bits, dirty_tiles, ndirty, tw, th, dbb);
-			if (has_fx) cm |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
-			if (l->has_mask && l->mask_enabled && l->mask.def[0] <= 0.0f && (!has_fx || l->mask_hides_fx)) {
-				layer_ensure_loaded(l);
-				cm &= surface_dirty_bits(ts, &l->mask, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+			if (compose_gpu_tf_find(l->id)) { ts->layer_mask[i] = eval_layer_mask(ts, d, i, all_bits, dirty_tiles, ndirty, tw, th, dbb); }
+			else {
+				bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+				uint64_t cm = propagate_masks(ts, d, i + 1, 0, all_bits, dirty_tiles, ndirty, tw, th, dbb);
+				if (has_fx) cm |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
+				if (l->has_mask && l->mask_enabled && l->mask.def[0] <= 0.0f && (!has_fx || l->mask_hides_fx)) {
+					layer_ensure_loaded(l); cm &= surface_dirty_bits(ts, &l->mask, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+				}
+				ts->layer_mask[i] = cm;
 			}
-			ts->layer_mask[i] = cm;
 		} else {
 			ts->layer_mask[i] = eval_layer_mask(ts, d, i, all_bits, dirty_tiles, ndirty, tw, th, dbb);
 		}

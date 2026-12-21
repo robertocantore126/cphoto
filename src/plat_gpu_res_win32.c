@@ -772,9 +772,9 @@ bool plat_gpu_res_present_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParam
 }
 
 bool plat_gpu_res_drag_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp,
-                            uint32_t mov_buf, uint32_t mov_slot, const float inv_mat[6], float opacity) {
-	(void)mov_buf; (void)mov_slot; (void)inv_mat; (void)opacity;
-	return plat_gpu_res_present_view(r, g, vp);
+                            uint32_t mov_buf, uint32_t mov_slot, const float inv_mat[6], float opacity) { (void)mov_buf; (void)mov_slot; (void)inv_mat; (void)opacity; return plat_gpu_res_present_view(r, g, vp); }
+void plat_gpu_res_d3d_handles(PlatGpuRes *r, void **dev, void **ctx, void **out_buf, void **out_uav, void **luts3d_srv, uint32_t *out_cap, PlatGpu **gpu) {
+	if (!r) return; *dev = r->dev; *ctx = r->ctx; *out_buf = r->out_buf; *out_uav = r->out_uav; *luts3d_srv = r->luts3d_srv; *out_cap = r->out_tiles_cap; *gpu = r->gpu;
 }
 
 bool plat_gpu_res_upload_tf(PlatGpuRes *r, const uint32_t *rgba, size_t count_uints) {

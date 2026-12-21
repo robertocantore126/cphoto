@@ -1,4 +1,4 @@
-/* Regression gate for perf/engine-plan (PLAN-ENGINE-PERF-2026-12-15.md):
+/* Regression gate for perf/engine-plan:
  * - P0.5: Document.struct_rev bumps on insert/move/remove/reparent
  * - P5.4: adj_look_set_exact(true) produces exact pixels (no 33^3 LUT error)
  * - P6.4: Hash-based TileInterner shares identical uniform tiles and resets cleanly

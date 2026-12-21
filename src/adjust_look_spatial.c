@@ -44,10 +44,10 @@ static bool detail_on(const Adjust *a) {
 static bool blur_on(const Adjust *a) { return a->look_lb_enabled && a->look_lb_amount > 1e-3f; }
 
 static int sharpen_step(const Adjust *a, int shift) {
-	return imax(1, (int)lroundf(fclamp(a->look_sharp_rad, 0.5f, 3.0f)) >> shift);
+	return imax(1, (int)lroundf(fclamp(a->look_sharp_rad, 0.5f, 20.0f)) >> shift);
 }
-static float blur_radius(const Adjust *a, int shift) { /* 12 document pixels at most */
-	return fclamp(a->look_lb_amount * 0.12f, 0.0f, 12.0f) / (float)(1 << shift);
+static float blur_radius(const Adjust *a, int shift) { /* 30 document pixels at most */
+	return fclamp(a->look_lb_amount * 0.12f, 0.0f, 30.0f) / (float)(1 << shift);
 }
 
 static void optics_gains(const Adjust *a, float *k, float *ca_r, float *ca_b) {
@@ -233,13 +233,13 @@ static void reduce_noise(const Area *src, int x, int y, const NoiseParams *np, f
 static void pass_detail(const Area *dst, const Area *src, int shift, const Adjust *a) {
 	float sig_l = 0.04f + (1.0f - fclamp(a->look_nr_detail * 0.01f, 0.0f, 1.0f)) * 0.22f;
 	float sig_c = 0.05f / powf(fclamp(a->look_nr_color_detail * 0.01f, 0.1f, 1.0f), 4.0f);
-	NoiseParams np = { .lum = fclamp(a->look_nr_lum * 0.01f, 0.0f, 1.0f), .color = fclamp(a->look_nr_color * 0.01f, 0.0f, 1.0f),
+	NoiseParams np = { .lum = fclamp(a->look_nr_lum * 0.01f, 0.0f, 3.0f), .color = fclamp(a->look_nr_color * 0.01f, 0.0f, 3.0f),
 		.inv_2sig_l2 = 1.0f / (2.0f * sig_l * sig_l), .inv_2sig_c2 = 1.0f / (2.0f * sig_c * sig_c),
 		.keep = 1.0f - fclamp(a->look_nr_contrast * 0.005f, 0.0f, 0.5f), .outliers = a->look_nr_outliers };
 	np.kcol = np.color * (0.5f + fclamp(a->look_nr_color_smooth * 0.005f, 0.0f, 0.5f));
 	bool noise = np.lum > 1e-4f || np.color > 1e-4f || np.outliers;
-	float sh_amt = fclamp(a->look_sharp_amt * 0.012f, 0.0f, 1.8f);
-	float sh_det = 0.35f + fclamp(a->look_sharp_detail * 0.01f, 0.0f, 1.0f) * 0.65f;
+	float sh_amt = fclamp(a->look_sharp_amt * 0.012f, 0.0f, 12.0f);
+	float sh_det = 0.35f + fclamp(a->look_sharp_detail * 0.01f, 0.0f, 3.0f) * 0.65f;
 	float sh_msk = fclamp(a->look_sharp_mask * 0.0025f, 0.0f, 0.25f);
 	int step = sharpen_step(a, shift);
 	static const int DX[4] = { -1, 1, 0, 0 }, DY[4] = { 0, 0, -1, 1 };
@@ -280,7 +280,7 @@ static float iris_edge(int shape, float th) {
 
 static void pass_lens_blur(const Area *dst, const Area *src, int shift, int doc_w, int doc_h, const Adjust *a) {
 	float max_r = blur_radius(a, shift), min_r = 0.35f;
-	float boost = fclamp(a->look_lb_boost * 0.025f, 0.0f, 2.5f);
+	float boost = fclamp(a->look_lb_boost * 0.025f, 0.0f, 7.5f);
 	float trans = 0.15f + fclamp(a->look_lb_trans * 0.01f, 0.0f, 1.0f) * 0.70f;
 	float inv_w = 1.0f / (float)doc_w, inv_h = 1.0f / (float)doc_h;
 	float off[12][2];
@@ -328,7 +328,7 @@ static void pass_effects_spatial(const Area *s, int shift, int doc_w, int doc_h,
 	float feath = 0.08f + fclamp(a->look_vig_feather * 0.01f, 0.0f, 1.0f) * 0.80f;
 	float rnd = fclamp(a->look_vig_round * 0.01f, -1.0f, 1.0f);
 	float vhi = fclamp(a->look_vig_hi * 0.01f, 0.0f, 1.0f);
-	float g_amt = fclamp(a->look_grain_amount * 0.0018f, 0.0f, 0.20f);
+	float g_amt = fclamp(a->look_grain_amount * 0.0018f, 0.0f, 1.0f);
 	int g_step = imax(1, 1 + (int)(fclamp(a->look_grain_size * 0.01f, 0.0f, 1.0f) * 3.0f));
 	float g_rough = 0.4f + fclamp(a->look_grain_rough * 0.01f, 0.0f, 1.0f) * 0.6f;
 	float inv_hw = 2.0f / (float)imax(doc_w, 1), inv_hh = 2.0f / (float)imax(doc_h, 1);

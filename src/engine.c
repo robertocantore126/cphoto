@@ -549,7 +549,7 @@ void session_edit_end(Session *s, const Layer *t) { edit_end(s, t); }
 void session_status(Session *s, const char *fmt, const char *arg) { status(s, fmt, arg); }
 
 /* The layer mask is being painted instead of the pixels (Photoshop's mask thumbnail). */
-/* Painting, fills and filters go to the layer's mask: the one test for it (docs/STATE-MACHINES.md) */
+/* Painting, fills and filters go to the layer's mask: the one test for it */
 bool session_paints_mask(const Session *s, const Layer *l) { return s->mask_edit && l && l->has_mask; }
 
 int session_active_channel(const Session *s) {
@@ -737,7 +737,9 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 	int lo = d->active, hi = d->active;
 	if (s->move_group) {
 		xfree(s->move_idx);
+		xfree(s->move_base);
 		s->move_idx = xmalloc(sizeof(int) * (size_t)d->nlayers);
+		s->move_base = xmalloc(sizeof(int) * 2 * (size_t)d->nlayers);
 		s->move_n = 0;
 		for (int k = 0; k < d->nlayers; k++) {
 			if (!layer_in_move_set(d, k)) continue;
@@ -752,12 +754,20 @@ static void move_down(Session *s, Document *d, Layer *l, double x, double y, int
 				s->move_idx[s->move_n++] = k;
 		}
 		if (s->move_n == 0) return; /* an empty group: nothing to move */
+		for (int k = 0; k < s->move_n; k++) {
+			const Layer *m = d->layers[s->move_idx[k]];
+			s->move_base[2 * k] = m->ox; s->move_base[2 * k + 1] = m->oy;
+		}
 	}
-	surface_clone(&s->move_pre, &l->pixels);
-	s->move_pre_ok = true;
 	s->move_has_sel = !s->move_group && d->has_selection && !(l->kind == LAYER_SMART) &&
 		!(l->kind == LAYER_TEXT) &&
 		!(l->kind == LAYER_SHAPE);
+	/* op_move reads the selection in document coordinates: a retained Move offset is put into
+	 * the pixels first (the picture does not change, so nothing to invalidate) */
+	if (s->move_has_sel && (l->ox || l->oy)) engine_bake_offset(d, l);
+	if (!s->move_group) { s->move_old_ox = l->ox; s->move_old_oy = l->oy; }
+	surface_clone(&s->move_pre, &l->pixels);
+	s->move_pre_ok = true;
 	if (s->move_has_sel) surface_clone(&s->move_sel_pre, &d->selection);
 	s->move_dx = s->move_dy = 0;
 	s->move_last = rect_make(0, 0, 0, 0);
@@ -1051,15 +1061,15 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 			for (int k = 0; k < s->move_n; k++) {
 				Layer *ml = doc_layer_mut(d, s->move_idx[k]);
 				if (per_layer) session_invalidate_layer(s, ml);
-				ml->ox = dx; ml->oy = dy;
+				ml->ox = s->move_base[2 * k] + dx; ml->oy = s->move_base[2 * k + 1] + dy;
 				if (per_layer) session_invalidate_layer(s, ml);
 			}
 			r = move_shown_rect(s, dx, dy);
 			if (per_layer) { s->move_last = r; break; }
 		} else { /* whole layer: shown shifted, no pixel touched until release (layer_commit_offset) */
 			Layer *ml = doc_active_mut(d);
-			ml->ox = dx;
-			ml->oy = dy;
+			ml->ox = s->move_old_ox + dx;
+			ml->oy = s->move_old_oy + dy;
 			r = move_shown_rect(s, dx, dy);
 		}
 		session_invalidate(s, rect_union(r, s->move_last));
@@ -1178,6 +1188,7 @@ static void move_commit_raster_worker(void *ctx, int i) {
 		surface_free(&l->mask);
 		l->mask = mm;
 	}
+	layer_fill_translate(l, dx, dy);
 	if (l->kind == LAYER_TEXT && l->text) text_translate(layer_text_mut(l), (double)dx, (double)dy);
 	else if (l->kind == LAYER_SHAPE && l->shape) shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
 	else if (l->kind == LAYER_SMART) layer_smart_offset(l, dx, dy);
@@ -1478,11 +1489,11 @@ void tool_cancel(Session *s) {
 		session_invalidate(s, rect_union(s->move_last, s->move_has_sel ? s->move_last : s->move_src));
 		for (int k = 0; s->move_group && k < s->move_n; k++) {
 			Layer *ml = doc_layer_mut(d, s->move_idx[k]);
-			ml->ox = ml->oy = 0;
+			ml->ox = s->move_base[2 * k]; ml->oy = s->move_base[2 * k + 1];
 		}
 		{
 			Layer *ml = doc_active_mut(d);
-			ml->ox = ml->oy = 0;
+			ml->ox = s->move_old_ox; ml->oy = s->move_old_oy;
 			surface_free(&ml->pixels);
 			ml->pixels = s->move_pre;
 			memset(&s->move_pre, 0, sizeof s->move_pre); /* one owner: no aliasing to free twice */
@@ -2362,6 +2373,7 @@ static void flip_surface(Surface *sf, Rect db, bool horizontal, bool prune) {
 static void c_flip(Session *s, bool horizontal) {
 	Document *d = s->doc;
 	Rect db = doc_bounds(d);
+	engine_bake_all_offsets(d); /* flip_surface mirrors stored pixels: a kept Move offset first */
 	Homography fh = horizontal
 		? (Homography){{ -1.0, 0.0, (double)d->w, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 }}
 		: (Homography){{ 1.0, 0.0, 0.0, 0.0, -1.0, (double)d->h, 0.0, 0.0, 1.0 }};

@@ -1,4 +1,4 @@
-/* The app's interaction state, named in one place (docs/STATE-MACHINES.md):
+/* The app's interaction state, named in one place:
  *   overlays   what is drawn above the canvas and owns the pointer where it lies (R2)
  *   gesture    what a press-drag on the canvas is doing: App.gesture (R3)
  *   edit mode  which modal edit (transform, crop, type) sits over the document (R4)

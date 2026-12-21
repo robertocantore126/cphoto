@@ -147,6 +147,11 @@ typedef enum {
 	C_SMART_TILE_MISS,
 	C_SMART_TILE_EVICT,
 	C_SMART_TILE_FALLBACK,
+	C_GPU_TILE_CPU,        /* P3: whole tiles sent to the CPU because a CPU-only layer touches them */
+	C_GPU_TILE_PREFIX,     /* GPU partial route: tiles whose bottom stack is composed on the CPU */
+	C_GPU_TILE_LATE,       /* GPU planner miss: whole tile composed on the CPU after the passes */
+	C_SCRATCH_ALLOCS,      /* pooled per-worker scratch/arena blocks (kept out of the bench alloc ratchet) */
+	C_SCRATCH_ALLOC_BYTES,
 	C_COUNT
 } CounterId;
 

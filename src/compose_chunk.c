@@ -4,6 +4,7 @@
  * so both light gigapixel docs and heavy deep-stack docs hit their frame budget. */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "job.h"
 #include "plat.h"
 #include "trace/trace.h"
 
@@ -197,7 +198,10 @@ void compose_sample_xf_rgba(const Layer *l, Rect r, int shift, float *out) {
 	Rect sb = rect_is_empty(l->xf.src_bb) ? surface_content_bounds(&l->pixels) : l->xf.src_bb;
 	if (rect_is_empty(sb)) return;
 	int sw = sb.x1 - sb.x0;
-	float *rows = (float *)pc_alloc((size_t)imax(1, sw) * 2u * 4u * sizeof(float), MEM_SCRATCH);
+	size_t amark = job_arena_mark();
+	float *rows = (float *)job_arena_alloc((size_t)imax(1, sw) * 2u * 4u * sizeof(float));
+	bool rows_heap = rows == NULL; /* P6.1: per-worker arena, fall back to the heap when it is full */
+	if (rows_heap) rows = (float *)pc_alloc((size_t)imax(1, sw) * 2u * 4u * sizeof(float), MEM_SCRATCH);
 	int cache_y0 = INT_MIN;
 	for (int y = 0; y < h; y++) {
 		double dy = (double)((r.y0 + y) * step) + 0.5;
@@ -235,5 +239,73 @@ void compose_sample_xf_rgba(const Layer *l, Rect r, int shift, float *out) {
 			if (a > 1e-6f) { o[0] = rr / a; o[1] = gg / a; o[2] = bb / a; o[3] = a; }
 		}
 	}
-	pc_free(rows);
+	if (rows_heap) pc_free(rows); else job_arena_reset(amark);
+}
+
+/* S2: live Layer.xf on a group, CPU path. Isolate the group over the source band each output
+ * band reads, sample it through the homography, then apply the group's own finish. */
+bool compose_group_xf_cpu(const Document *d, const Layer *l, Rect r, float *out,
+	const float *ks, const float *kd, bool masked, float *cov, bool clipped, float *base_alpha, bool *base_loaded) {
+	int w = rect_w(r), h = rect_h(r), shift = compose_shift(), step = 1 << shift;
+	size_t n = (size_t)w * h;
+	if (!d || !l || w <= 0 || h <= 0 || !l->xf.active || !compose_nest_room()) return false;
+	const double *m = l->xf.inv;
+	double front = (double)l->xf.front;
+	Rect sb = rect_is_empty(l->xf.src_bb) ? doc_bounds(d) : rect_isect(l->xf.src_bb, doc_bounds(d));
+	float *xf = (float *)pc_alloc(n * 4u * sizeof(float), MEM_SCRATCH);
+	memset(xf, 0, n * 4u * sizeof(float));
+	enum { XF_BAND = 32 };
+	for (int by = 0; by < h && !rect_is_empty(sb); by += XF_BAND) {
+		int by1 = imin(h, by + XF_BAND);
+		double x0 = (double)r.x0 * step, x1 = (double)r.x1 * step;
+		double y0 = (double)(r.y0 + by) * step, y1 = (double)(r.y0 + by1) * step;
+		double cxs[4] = { x0, x1, x1, x0 }, cys[4] = { y0, y0, y1, y1 };
+		double minu = 1e30, minv = 1e30, maxu = -1e30, maxv = -1e30;
+		int nv = 0;
+		for (int c = 0; c < 4; c++) {
+			double ww = m[6] * cxs[c] + m[7] * cys[c] + m[8];
+			if (front * ww <= 1e-9 || fabs(ww) <= 1e-12) continue;
+			double u = (m[0] * cxs[c] + m[1] * cys[c] + m[2]) / ww, v = (m[3] * cxs[c] + m[4] * cys[c] + m[5]) / ww;
+			minu = fmin(minu, u); maxu = fmax(maxu, u); minv = fmin(minv, v); maxv = fmax(maxv, v); nv++;
+		}
+		if (!nv) continue;
+		Rect srcr = rect_isect(rect_make((int)floor(minu) - 3, (int)floor(minv) - 3, (int)ceil(maxu) + 3, (int)ceil(maxv) + 3), sb);
+		if (rect_is_empty(srcr)) continue;
+		int sw = rect_w(srcr), sh = rect_h(srcr);
+		float *sx = (float *)pc_alloc((size_t)sw * (size_t)sh * 4u * sizeof(float), MEM_SCRATCH);
+		ComposeNest nest;
+		compose_nest_begin(&nest);
+		compose_set_band_ctx(NULL, -1, -1, 0, 0, false);
+		compose_group_tile_isolated(d, l, srcr, sx);
+		compose_set_band_ctx(NULL, -1, -1, shift, 0, false);
+		compose_nest_end(&nest);
+		for (int y = by; y < by1; y++) {
+			double dy = (double)((r.y0 + y) * step) + 0.5;
+			for (int x = 0; x < w; x++) {
+				double dx = (double)((r.x0 + x) * step) + 0.5;
+				double ww = m[6] * dx + m[7] * dy + m[8];
+				if (front * ww <= 1e-9 || fabs(ww) <= 1e-12) continue;
+				double u = (m[0] * dx + m[1] * dy + m[2]) / ww - 0.5 - srcr.x0;
+				double v = (m[3] * dx + m[4] * dy + m[5]) / ww - 0.5 - srcr.y0;
+				int ix = (int)floor(u), iy = (int)floor(v);
+				if (ix + 1 < 0 || iy + 1 < 0 || ix >= sw || iy >= sh) continue;
+				float fx = (float)(u - ix), fy = (float)(v - iy), p[16] = { 0 };
+				for (int j = 0; j < 2; j++) for (int k = 0; k < 2; k++) {
+					int cx = ix + k, cy = iy + j;
+					if (cx >= 0 && cx < sw && cy >= 0 && cy < sh) memcpy(p + (j * 2 + k) * 4, sx + ((size_t)cy * sw + cx) * 4u, 4u * sizeof(float));
+				}
+				float ws[4] = { (1 - fx) * (1 - fy), fx * (1 - fy), (1 - fx) * fy, fx * fy };
+				float a = 0, cr = 0, cg = 0, cb = 0;
+				for (int k = 0; k < 4; k++) { float wa = ws[k] * p[k * 4 + 3]; cr += p[k * 4] * wa; cg += p[k * 4 + 1] * wa; cb += p[k * 4 + 2] * wa; a += wa; }
+				float *o = xf + ((size_t)y * w + x) * 4u;
+				if (a > 1e-6f) { o[0] = cr / a; o[1] = cg / a; o[2] = cb / a; o[3] = a; }
+			}
+		}
+		pc_free(sx);
+	}
+	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+	if (has_fx) compose_group_apply_fx(l, r, w, h, shift, out, xf, ks, kd, masked, cov, clipped, base_alpha, base_loaded);
+	else compose_source_finish_buf(l, w, h, r, out, xf, ks, kd, masked, cov, clipped, base_alpha, base_loaded, l->opacity * l->fill_opacity, NULL);
+	pc_free(xf);
+	return true;
 }

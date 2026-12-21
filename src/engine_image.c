@@ -32,6 +32,7 @@ void engine_bake_offset(const Document *d, Layer *l) {
 		shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
 	}
 	if (l->has_mask) translate_inplace(&l->mask, dx, dy);
+	layer_fill_translate(l, dx, dy);
 	if (l->fx && l->fx->has_ref) {
 		Fx *fx = layer_fx_mut(l);
 		fx->ref[0] += dx;
@@ -708,9 +709,10 @@ static bool fill_equal(const Layer *a, const Layer *b) {
 	if (memcmp(a->fill_rgb, b->fill_rgb, sizeof a->fill_rgb) != 0) return false;
 	if (memcmp(&a->fill_grad, &b->fill_grad, sizeof a->fill_grad) != 0) return false;
 	return a->fill_pat_kind == b->fill_pat_kind && a->fill_pat_scale == b->fill_pat_scale &&
-		a->fill_pat_angle == b->fill_pat_angle &&
+		a->fill_pat_angle == b->fill_pat_angle && a->fill_pat_link == b->fill_pat_link &&
 		memcmp(a->fill_pat_fg, b->fill_pat_fg, sizeof a->fill_pat_fg) == 0 &&
-		memcmp(a->fill_pat_bg, b->fill_pat_bg, sizeof a->fill_pat_bg) == 0;
+		memcmp(a->fill_pat_bg, b->fill_pat_bg, sizeof a->fill_pat_bg) == 0 &&
+		memcmp(a->fill_inv, b->fill_inv, sizeof a->fill_inv) == 0;
 }
 
 void layer_fill_set(Session *s, int i, const Layer *src, bool commit) {
@@ -725,8 +727,10 @@ void layer_fill_set(Session *s, int i, const Layer *src, bool commit) {
 		l->fill_pat_kind = src->fill_pat_kind;
 		l->fill_pat_scale = fmaxf(src->fill_pat_scale, 0.05f);
 		l->fill_pat_angle = src->fill_pat_angle;
+		l->fill_pat_link = src->fill_pat_link;
 		memcpy(l->fill_pat_fg, src->fill_pat_fg, sizeof l->fill_pat_fg);
 		memcpy(l->fill_pat_bg, src->fill_pat_bg, sizeof l->fill_pat_bg);
+		memcpy(l->fill_inv, src->fill_inv, sizeof l->fill_inv);
 		session_invalidate(s, doc_bounds(d));
 	}
 	if (commit) history_push(s, "Modify Fill Layer");

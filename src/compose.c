@@ -305,6 +305,8 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	bool clipped, float *base_alpha, bool *base_loaded, int depth) {
 	int w = rect_w(r), h = rect_h(r);
 	size_t n = (size_t)w * h;
+	if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF") &&
+		compose_group_xf_cpu(d, l, r, out, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded)) return;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	bool pass = (l->blend == BLEND_PASS_THROUGH) && !has_fx;
 	bool base_needed = !l->clipped && depth < 9 && next_sibling_clipped(d, li, l->parent_id);
@@ -438,7 +440,7 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 	Rect sub_lr = layer_rect(sr, l);
 	float *sub_cov = masked ? scratch_get(24, sn) : NULL;
 	if (masked) { read_mask(&l->mask, sub_lr, sw, sh, sub_cov); PC_COUNT(C_MASKED_PIXELS, (int64_t)sn); }
-	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sub_lr.x0, sub_lr.y0, sw, sh, 1 << t_shift, src);
+	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sr.x0, sr.y0, sw, sh, 1 << t_shift, src);
 	else if (l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) compose_sample_xf_rgba(l, sr, t_shift, src); else read_rgba(&l->pixels, sub_lr, sw, sh, src);
 	bool full_w = (ox == 0 && sw == w);
 	if (!full_w && layer_blend_if_is_default(l) &&
@@ -475,7 +477,7 @@ static void compose_raster_layer(const Layer *l, int li, const Document *d, Rect
 		if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }
 		return;
 	}
-	if (!has_fx && !t_shift && d->depth == SAMPLE_U8 && l->knockout == 0 && !clipped && !l->clipped &&
+	if (!has_fx && !t_shift && d->depth == SAMPLE_U8 && l->knockout == 0 && !clipped && !l->clipped && !l->xf.active &&
 		l->kind != LAYER_FILL && (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) &&
 		l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha && l->pixels.def[3] <= 0.0f &&
 		(!masked || (l->mask.fmt.mode == MODE_GRAYSCALE && l->mask.fmt.sample == SAMPLE_U8 && !l->mask.fmt.alpha)) &&
@@ -491,7 +493,7 @@ static void compose_raster_layer(const Layer *l, int li, const Document *d, Rect
 	if (has_fx && l->fx_stack->next > 0)
 		compose_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, src, out);
 	if (l->kind == LAYER_FILL) {
-		compose_fill_layer_step(l, d, lr.x0, lr.y0, w, h, 1 << t_shift, src);
+		compose_fill_layer_step(l, d, r.x0, r.y0, w, h, 1 << t_shift, src);
 		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
 			l->opacity * l->fill_opacity, NULL);
 	} else if (!layer_touches(l, lr)) {
@@ -643,7 +645,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
 		if (l->kind == LAYER_RASTER && !layer_has_fx(l) && ((l->clipped && base_zero) || !layer_touches(l, lr))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
-		if (l->kind == LAYER_GROUP && !layer_has_fx(l) && ((l->clipped && base_zero) || !compose_group_touches(d, li, r, t_shift))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
+		if (l->kind == LAYER_GROUP && !layer_has_fx(l) && !(l->xf.active && cphoto_env_opt_in("CPHOTO_LIVE_XF")) && ((l->clipped && base_zero) || !compose_group_touches(d, li, r, t_shift))) { if (!l->clipped) { base_zero = true; base_loaded = false; } continue; }
 		if (l->kind == LAYER_ADJUSTMENT && l->clipped && base_zero) continue;
 		if (l->clipped && base_zero) {
 			memset(base_alpha, 0, n * sizeof(float));

@@ -1,4 +1,4 @@
-/* Gate tests for LightCraft Edit-panel parity (docs/PLAN-EDIT-PANEL-PARITY.md §8):
+/* Gate tests for LightCraft Edit-panel parity:
  * Gate 1: Structure (sections, subgroups, flyouts, row order)
  * Gate 2: Value formatting (ControlSpec::format) and per-row track styles
  * Gate 5: Honesty (every live slider affects pixels, section eye disables effect keeping values,

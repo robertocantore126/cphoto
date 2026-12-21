@@ -1,27 +1,26 @@
 # Bench baseline for tools/bench.txt (src/bench.h). Format: <tiles composed> <allocs> <step>.
 # One line per script step, in the script's order; tests/test_bench.c enforces it on every run.
 # The list may only shrink: fix a regression, then tighten the line to the new value.
-# The counters come from the tracer; the per-worker scratch buffers make the alloc column depend
-# on the machine's core count, so a machine with a different pool regenerates the alloc column
-# (never the tiles column, which is structural).
+# The counters come from the tracer; pooled per-worker scratch/arena blocks are excluded from
+# the alloc column (they depend on how the pool divides a job), so the alloc column is stable
+# across runs and core counts. The tiles column is structural.
 0 2 cmd layer.new
-# raised 102 -> 120 and 200 -> 233 on 2026-11-21 (M1/M2): uniform tiles defer first-time per-worker Scratch allocs across up to 12 threads
-96 120 cmd edit.fillForeground
-1 11 dab 1400 900
-29 233 stroke 120 120 2880 1880
-29 212 stroke 2880 120 120 1880
-96 8 cmd layer.duplicate
-0 54 select 600 400 2400 1600
-48 53 cmd edit.clear
-0 2 cmd select.deselect
-96 103 cmd layer.mergeDown
+# tightened 2026-12-16: LayerList keeps its slots inline; pooled scratch/arena blocks are not counted
+96 30 cmd edit.fillForeground
+1 9 dab 1400 900
+29 180 stroke 120 120 2880 1880
+29 180 stroke 2880 120 120 1880
+96 2 cmd layer.duplicate
+0 27 select 600 400 2400 1600
+48 27 cmd edit.clear
+0 1 cmd select.deselect
+96 46 cmd layer.mergeDown
 96 2 cmd layer.adjustment.levels
-96 25 cmd layer.mask.hideAll
+96 2 cmd layer.mask.hideAll
 96 2 cmd layer.mask.toggle
 96 2 cmd layer.mask.delete
-96 2 cmd edit.undo
-96 2 cmd edit.undo
-96 100 cmd layer.mergeDown
-# raised 199 -> 203 on 2026-11-21: the flip works in bands into a new surface (no whole-document float buffer)
-96 203 cmd image.flipCanvasHorizontal
-96 109 cmd layer.flatten
+96 0 cmd edit.undo
+96 0 cmd edit.undo
+96 22 cmd layer.mergeDown
+96 106 cmd image.flipCanvasHorizontal
+96 24 cmd layer.flatten

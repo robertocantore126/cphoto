@@ -207,7 +207,7 @@ typedef struct {
 	float look_chmix[3][3];
 } Adjust;
 
-/* The Edit panel's eight sections (docs/PLAN-EDIT-PANEL-PARITY.md): the eye on a bar sets its bit. */
+/* The Edit panel's eight sections: the eye on a bar sets its bit. */
 typedef enum {
 	LOOK_SEC_LIGHT, LOOK_SEC_COLOR, LOOK_SEC_EFFECTS, LOOK_SEC_DETAIL,
 	LOOK_SEC_OPTICS, LOOK_SEC_LENS_BLUR, LOOK_SEC_CHANNEL_MIXER, LOOK_SEC_CALIBRATION, LOOK_SEC_COUNT

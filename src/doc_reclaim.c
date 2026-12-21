@@ -47,18 +47,19 @@ void doc_reclaim_wait(void) {
 
 /* ---- Shared copy-on-write layer array ---- */
 
+/* The slot array lives right after the header: one allocation, not two. */
 LayerList *doc_layer_list_new(int cap) {
-	LayerList *ll = xcalloc(1, sizeof *ll);
+	int c = cap > 0 ? cap : 0;
+	LayerList *ll = xcalloc(1, sizeof *ll + (size_t)c * sizeof *ll->items);
 	ll->refs = 1;
-	ll->cap = cap > 0 ? cap : 0;
-	if (ll->cap) ll->items = xcalloc((size_t)ll->cap, sizeof *ll->items);
+	ll->cap = c;
+	ll->items = (const Layer **)(ll + 1);
 	return ll;
 }
 
 void doc_layer_list_release(LayerList *ll, int n) {
 	if (!ll || plat_dec(&ll->refs) > 0) return;
 	for (int i = 0; i < n; i++) layer_release((Layer *)ll->items[i]);
-	xfree(ll->items);
 	xfree(ll);
 }
 
@@ -67,18 +68,11 @@ void doc_layers_reserve(Document *d, int n) {
 	doc_layers_detach(d);
 	int c = d->cap ? d->cap * 2 : 8;
 	while (c < n) c *= 2;
-	if (!d->llist) {
-		d->llist = doc_layer_list_new(c);
-		d->layers = d->llist->items;
-		d->cap = c;
-		return;
-	}
-	const Layer **ni = xmalloc(sizeof *ni * (size_t)c);
-	if (d->nlayers > 0) memcpy(ni, d->layers, sizeof *ni * (size_t)d->nlayers);
-	xfree(d->llist->items);
-	d->llist->items = ni;
-	d->llist->cap = c;
-	d->layers = ni;
+	LayerList *nl = doc_layer_list_new(c);
+	if (d->nlayers > 0) memcpy(nl->items, d->layers, sizeof *nl->items * (size_t)d->nlayers);
+	if (d->llist) doc_layer_list_release(d->llist, 0); /* the references moved to nl */
+	d->llist = nl;
+	d->layers = nl->items;
 	d->cap = c;
 }
 

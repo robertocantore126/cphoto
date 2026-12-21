@@ -1,4 +1,4 @@
-/* Gate: work budget per gesture (docs/LEZIONI.md P1). Wasted work hides behind caches and short
+/* Gate: work budget per gesture (docs/RULES.md 6). Wasted work hides behind caches and short
  * timings, so this gate counts instead of timing, through the tracer's own counters:
  *
  *   idle        a frame with no input composes 0 tiles and allocates nothing
@@ -8,7 +8,7 @@
  *               update (a command that composes on its own and then invalidates again fails), and a
  *               second update composes 0
  *
- * Each check is first run with the bug injected and must fail (docs/LEZIONI.md V3: a gate that
+ * Each check is first run with the bug injected and must fail (docs/RULES.md 6: a gate that
  * cannot fail verifies nothing). Pan and zoom of the real window live in app_canvas.c (L6) and are
  * not covered here. For each command the gate also prints how many dirty tiles really changed:
  * that ratio is over-invalidation, reported, not asserted. */
@@ -17,6 +17,7 @@
 #include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static Session g_s;
@@ -101,14 +102,18 @@ static bool check_dab(double x, double y, bool mutate) {
 
 /* Move Tool drag of the whole active layer: a pointer step creates no tile and allocates nothing
  * (the layer is shown shifted, translated once on release), and after release the cached composite
- * equals a composite rebuilt from scratch. mutate 1 does the old per-step rewrite (op_move on the
- * pixels); mutate 2 leaves a stale offset on the layer before the fresh rebuild. */
+ * equals a composite rebuilt from scratch. A plain raster layer keeps its offset on release
+ * (CPHOTO_LIVE_MOVE): its pixel tiles are not rewritten. mutate 1 does the old per-step rewrite
+ * (op_move on the pixels); mutate 2 leaves a stale offset on the layer before the fresh rebuild;
+ * mutate 3 simulates the old release that bakes the offset into the pixels. */
 static bool check_move(uint8_t *snap, int mutate) {
 	settle();
 	session_set_tool(&g_s, TOOL_MOVE);
 	Layer *l = doc_active_mut(g_s.doc);
 	Surface pre;
 	if (mutate == 1) surface_clone(&pre, &l->pixels);
+	int ox0 = l->ox, oy0 = l->oy;
+	uint64_t ver0 = l->pixels.ver;
 	tool_down(&g_s, 900, 600, 1.0f, 0);
 	trace_frame_end();
 	bool ok = true;
@@ -122,13 +127,17 @@ static bool check_move(uint8_t *snap, int mutate) {
 	}
 	tool_up(&g_s, 900 + 12 * 13, 600 + 12 * 5, 0);
 	if (mutate == 1) surface_free(&pre);
+	if (mutate == 3) { l->ox = ox0; l->oy = oy0; }
+	ok = expect(l->ox == ox0 + 156 && l->oy == oy0 + 60, "%s: offset %lld, %lld expected (layer moved with no retained offset)", "move retained", l->ox, ox0 + 156)
+		&& expect(l->pixels.ver == ver0, "%s: surface ver changed to %llu from %llu (release rewrote pixels)", "move retained", (long long)l->pixels.ver, (long long)ver0) && ok;
 	cache_update(&g_s.cache, g_s.doc);
 	size_t bytes = (size_t)g_s.doc->w * g_s.doc->h * 4;
 	memcpy(snap, g_s.cache.lvl[0], bytes);
-	if (mutate == 2) l->ox = 1;
+	int sox = l->ox, soy = l->oy;
+	if (mutate == 2) l->ox = sox + 1;
 	cache_invalidate_all(&g_s.cache);
 	cache_update(&g_s.cache, g_s.doc);
-	l->ox = 0;
+	l->ox = sox; l->oy = soy;
 	long long diff = 0;
 	for (size_t i = 0; i < bytes; i++) diff += snap[i] != g_s.cache.lvl[0][i];
 	ok = expect(diff == 0, "%s: %lld bytes differ from a fresh composite, %lld allowed", "after move", diff, 0) && ok;
@@ -229,13 +238,15 @@ static void self_check(uint8_t *buf) {
 		{ "command", !check_command("image.adjustments.invert", buf, true, false) },
 		{ "move step", !check_move(buf, 1) },
 		{ "move result", !check_move(buf, 2) },
+		{ "move retained", !check_move(buf, 3) },
 	};
 	g_quiet = false;
-	for (int i = 0; i < 6; i++)
+	for (int i = 0; i < 7; i++)
 		if (!r[i].caught) { printf("test_work_budget: FAIL the %s check did not catch its injected bug\n", r[i].name); g_fail++; }
 }
 
 int main(void) {
+	_putenv_s("CPHOTO_LIVE_MOVE", "1"); /* the GUI default: a plain raster layer keeps its Move offset */
 	par_init();
 	trace_init();
 	trace_set_enabled(true);
@@ -261,6 +272,6 @@ int main(void) {
 	if (ran < 15) { printf("test_work_budget: FAIL only %d commands ran; the fixture no longer exercises them\n", ran); g_fail++; }
 	xfree(buf);
 	if (g_fail) { printf("test_work_budget: %d failure(s)\n", g_fail); return 1; }
-	printf("test_work_budget: OK, %d commands, 3 dabs and a move within budget, 6 injected bugs caught\n", ran);
+	printf("test_work_budget: OK, %d commands, 3 dabs and a move within budget, 7 injected bugs caught\n", ran);
 	return 0;
 }

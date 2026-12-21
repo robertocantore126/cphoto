@@ -2,7 +2,7 @@
  * to the same pixels as the destructive command that computes the same thing, a neutral adjustment
  * must change nothing, and the curves must honour the points Photoshop pins. Every check below
  * carries an injected bug it must catch: the comparison is shown failing on purpose first, so a
- * comparison that cannot fail never counts as green (docs/LEZIONI.md V3). */
+ * comparison that cannot fail never counts as green (docs/RULES.md 6). */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "plat.h"
@@ -74,7 +74,7 @@ static void test_differential(void) {
 		char what[160];
 
 		/* the injected bug: the same fixture without the adjustment. If this also compared equal,
-		 * the comparison below could not fail and would verify nothing (LEZIONI V3). */
+		 * the comparison below could not fail and would verify nothing (docs/RULES.md 6). */
 		snprintf(what, sizeof what, "%s: the comparison catches a missing adjustment (%.3f)", T[k].what, max_diff(got, want, n));
 		check(max_diff(got, want, n) > 0.02f, what);
 		check(cmd_run(&g_s, T[k].adj), "the adjustment layer command runs");

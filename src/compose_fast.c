@@ -200,7 +200,7 @@ bool compose_area_is_uniform(const Document *d, Rect r, int shift, const uint64_
 		if (bits && d->layers[li]->parent_id == 0 && !(bits[li >> 6] & (1ULL << (li & 63)))) continue;
 		const Layer *l = d->layers[li];
 		if (!l->visible) continue;
-		if (l->blend == BLEND_DISSOLVE || compose_look_is_spatial(l)) return false;
+		if (l->blend == BLEND_DISSOLVE || compose_look_is_spatial(l) || l->xf.active) return false;
 		if (l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return false;
 		if (l->kind == LAYER_FILL && l->fill_kind != FILL_SOLID) return false;
 		Rect lr = rect_make((r.x0 << shift) - l->ox, (r.y0 << shift) - l->oy, (r.x1 << shift) - l->ox, (r.y1 << shift) - l->oy);
@@ -281,7 +281,7 @@ static bool layer_batch_ok(const Document *d, const Layer *l, int li, uint64_t p
 	if (l->parent_id != parent_id || !l->visible || l->clipped || compose_gpu_tf_is_hidden(l->id)) return false;
 	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->kind == LAYER_FILL) return false;
 	if (l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) return false;
-	if ((l->has_mask && l->mask_enabled) || l->knockout != 0 || l->ox != 0 || l->oy != 0) return false;
+	if ((l->has_mask && l->mask_enabled) || l->knockout != 0 || l->ox != 0 || l->oy != 0 || l->xf.active) return false;
 	if (l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return false;
 	if (!layer_blend_if_is_default(l)) return false;
 	if (l->pixels.fmt.mode != MODE_RGB || l->pixels.fmt.sample != SAMPLE_U8 || !l->pixels.fmt.alpha || l->pixels.def[3] > 0.0f) return false;
@@ -401,6 +401,8 @@ static LayerIdent layer_ident_of(const Layer *l) {
 		h = fnv_bytes(h, &l->fill_pat_angle, sizeof l->fill_pat_angle);
 		h = fnv_bytes(h, l->fill_pat_fg, sizeof l->fill_pat_fg);
 		h = fnv_bytes(h, l->fill_pat_bg, sizeof l->fill_pat_bg);
+		h = fnv_bytes(h, &l->fill_pat_link, sizeof l->fill_pat_link);
+		h = fnv_bytes(h, l->fill_inv, sizeof l->fill_inv);
 	}
 	h = fnv_bytes(h, l->pixels.defbytes, sizeof l->pixels.defbytes);
 	h = fnv_bytes(h, l->mask.defbytes, sizeof l->mask.defbytes);
@@ -678,7 +680,7 @@ bool cache_compose_tile_cells(CompCache *c, const Document *d, int tx, int ty, u
 
 static bool run_layer_safe(const Document *d, int i) {
 	const Layer *l = d->layers[i];
-	if (l->parent_id != 0 || !l->visible || l->clipped || l->knockout != 0) return false;
+	if (l->parent_id != 0 || !l->visible || l->clipped || l->knockout != 0 || l->xf.active) return false;
 	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_GROUP || l->blend != BLEND_NORMAL) return false;
 	if (!layer_blend_if_is_default(l)) return false;
 	if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return false;

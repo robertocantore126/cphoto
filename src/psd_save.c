@@ -412,8 +412,9 @@ static bool write_channel(FILE *f, bool psb, const Rec *r, const Document *d, co
 		for (int y0 = 0; ok && y0 < h; y0 += BAND) {
 			int bh = imin(BAND, h - y0);
 			Rect lr = rect_make(b.x0 - l->ox, b.y0 + y0 - l->oy, b.x1 - l->ox, b.y0 + y0 + bh - l->oy);
+			Rect dr = rect_make(b.x0, b.y0 + y0, b.x1, b.y0 + y0 + bh);
 			if (c == 4) surface_read_mask_region(&l->mask, lr, buf);
-			else if (ri->pixels_of_fill) compose_fill_layer(l, d, lr, buf);
+			else if (ri->pixels_of_fill) compose_fill_layer(l, d, dr, buf);
 			else surface_read_rgba_region(&l->pixels, lr, buf);
 
 			PackChanCtx pc = { buf, w, c, c == 4, max_rle, rle[slot], rle_len[slot] };

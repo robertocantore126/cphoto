@@ -1,4 +1,4 @@
-/* Gate: the scratch disk (docs/ENGINE-LARGE-DOCS.md E1). The same document is built twice through
+/* Gate: the scratch disk. The same document is built twice through
  * the real commands, first with every tile in memory, then with a tile budget a third of its size:
  *
  *   identical   the composite after building, after a stroke on a spilled layer, and after undo is
@@ -8,9 +8,9 @@
  *   exercised   tiles were evicted, read back, and the in-memory run really was over 3x the budget
  *   failure     a scratch folder that cannot be created is refused with a reason, nothing spills
  *
- * Self-check (docs/LEZIONI.md V3): the budget check must fail on the in-memory run, and the
+ * Self-check (docs/RULES.md 6): the budget check must fail on the in-memory run, and the
  * comparison must fail on a composite with one byte changed. Content is gradients with dither
- * at 60% opacity, so every tile differs and every layer shows (LEZIONI V3 / RULES 3.3). */
+ * at 60% opacity, so every tile differs and every layer shows (docs/RULES.md 3.3). */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "spill.h"
