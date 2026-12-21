@@ -218,15 +218,37 @@ bool session_open_path(Session *s, const wchar_t *path) {
 	return true;
 }
 
+static void doc_detach_lazy_in_place(Document *d) {
+	if (!d) return;
+	for (int i = 0; i < d->nlayers; i++) {
+		Layer *l = (Layer *)d->layers[i];
+		if (!l || !l->lazy) continue;
+		layer_ensure_loaded(l);
+		LayerLazy *lz = l->lazy;
+		if (lz->state == 3) {
+			if (lz->close_handle && lz->ctx) lz->close_handle(lz->ctx);
+			continue;
+		}
+		l->lazy = NULL;
+		layer_lazy_release(lz);
+	}
+}
+
+static void session_detach_lazy(Session *s) {
+	if (!s) return;
+	doc_detach_lazy_in_place(s->doc);
+	for (int i = 0; i < s->nhist; i++) doc_detach_lazy_in_place(&s->hist[i].doc);
+	for (int i = 0; i < s->nsnaps; i++) doc_detach_lazy_in_place(s->snaps[i].doc);
+}
+
 bool session_save_path(Session *s, const wchar_t *path) {
 	char err[256];
 	if (!s->doc) return false;
 	cache_async_wait(&s->cache);
 	for (int i = 0; i < s->doc->nlayers; i++)
 		if (s->doc->layers[i]->smart_dirty) smart_rebuild_layer_force(s->doc, doc_layer_mut(s->doc, i));
-	doc_detach_lazy(s->doc);
-	for (int i = 0; i < s->nhist; i++) doc_detach_lazy(&s->hist[i].doc);
 	engine_xf_bake_wait(s);
+	session_detach_lazy(s);
 	if (io_is_native(path)) engine_bake_all_offsets(s->doc); /* the .pcc file has no offset field */
 	if (!io_save(s->doc, path, s->jpeg_quality, err, sizeof err)) {
 		if (s->sv.message) s->sv.message(s->sv.app, "Save", err);
@@ -1885,9 +1907,8 @@ static void c_save_a_copy(Session *s) {
 	cache_async_wait(&s->cache);
 	for (int i = 0; i < s->doc->nlayers; i++)
 		if (s->doc->layers[i]->smart_dirty) smart_rebuild_layer_force(s->doc, doc_layer_mut(s->doc, i));
-	doc_detach_lazy(s->doc);
-	for (int i = 0; i < s->nhist; i++) doc_detach_lazy(&s->hist[i].doc);
 	engine_xf_bake_wait(s);
+	session_detach_lazy(s);
 	if (io_is_native(p)) engine_bake_all_offsets(s->doc);
 	if (!io_save(s->doc, p, s->jpeg_quality, err, sizeof err)) {
 		if (s->sv.message) s->sv.message(s->sv.app, "Save a Copy", err);

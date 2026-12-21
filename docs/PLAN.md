@@ -22,15 +22,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part A: data loss and crashes
 
-### A6. Snapshots keep reading a .pcc after it was overwritten — Read
-
-- **Cause:** `session_save_path` (`engine.c:227`) and `c_save_a_copy` (`engine.c:1888`) detach the
-  document and `hist[]`, but not `snaps[]`. A layer that exists only in a snapshot then reads old
-  positions from the new file.
-- **Fix:** add `session_detach_lazy(s)` that covers all three, and use it in both places.
-- **Also:** `doc_detach_lazy` clones a layer shared by several history states once per state, which
-  breaks the sharing. In the new function, load each shared `Layer` once and release its source in place.
-
 ### A7. Two windows can overwrite each other's Smart Object contents — Suspected
 
 - **Cause:** `temp_contents_path` (`engine_smart_contents.c:56`) uses only the layer name and id. Ids
