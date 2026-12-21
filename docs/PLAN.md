@@ -30,8 +30,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part C: smaller bugs
 
-- **C5. The scratch file can only grow — Read.** Freed areas are not joined. Join neighbouring free areas
-  when one is released.
 - **C6. The canvas can stay blank after a graphics driver reset — Read.** `check_present_hr`
   (`plat_present_win32.c:266`) rebuilds the device, but a failure in `ensure_size` (`:235`) does not. When
   the device was removed, send both through the same recovery.

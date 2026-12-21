@@ -44,10 +44,7 @@ static uint64_t g_retry_at;
 static uint32_t g_backoff_ms = RETRY_FIRST_MS;
 static void *g_wake;
 static bool g_thread;
-/* extent allocator: one free list per size in 4 KiB units (no coalescing; it all resets when the
- * file empties) */
-typedef struct { uint64_t *off; int n, cap; } FreeList;
-static FreeList g_free[NCLASS + 1];
+/* extent allocator: sorted coalescing free extents (spill_alloc.c) */
 static uint64_t g_end, g_next_check;
 static volatile int64_t g_used;
 static PlatRw g_alloc_lock;
@@ -121,42 +118,26 @@ static void retry_if_due(void) {
 	plat_rw_exclusive_done(&g_cfg_lock);
 }
 /* ---- extent allocator ---- */
-static void push_free(int units, uint64_t off) {
-	FreeList *l = &g_free[units];
-	if (l->n == l->cap) {
-		l->cap = l->cap ? l->cap * 2 : 64;
-		l->off = pc_realloc(l->off, sizeof(uint64_t) * l->cap, MEM_SCRATCH);
-	}
-	l->off[l->n++] = off;
-}
 static uint64_t extent_alloc(int units) {
+	uint64_t bytes = (uint64_t)units * UNIT;
 	plat_rw_exclusive(&g_alloc_lock);
-	uint64_t off;
-	if (g_free[units].n) {
-		off = g_free[units].off[--g_free[units].n];
-	} else {
-		int k = units + 1;
-		while (k <= NCLASS && !g_free[k].n) k++;
-		if (k <= NCLASS) {
-			off = g_free[k].off[--g_free[k].n];
-			push_free(k - units, off + (uint64_t)units * UNIT);
-		} else {
-			off = g_end;
-			g_end += (uint64_t)units * UNIT;
-		}
-	}
-	plat_add64(&g_used, (int64_t)units * UNIT);
+	uint64_t off = spill_ext_alloc(bytes, &g_end);
+	plat_add64(&g_used, (int64_t)bytes);
 	plat_rw_exclusive_done(&g_alloc_lock);
 	return off;
 }
 static void extent_free(uint64_t off, uint32_t alloc) {
 	plat_rw_exclusive(&g_alloc_lock);
-	push_free((int)(alloc / UNIT), off);
+	uint64_t prev_end = g_end;
+	spill_ext_free(off, (uint64_t)alloc, &g_end);
 	if (plat_add64(&g_used, -(int64_t)alloc) == 0) { /* empty: start the file over */
-		for (int k = 0; k <= NCLASS; k++) g_free[k].n = 0;
+		spill_ext_reset();
 		g_end = 0;
 		g_next_check = 0;
 		if (g_file && !plat_file_truncate(g_file, 0)) set_error("could not shrink the empty scratch file");
+	} else if (g_file && g_end + (4ull << 20) <= prev_end) {
+		if (!plat_file_truncate(g_file, g_end)) set_error("could not shrink the scratch file");
+		if (g_next_check > g_end) g_next_check = g_end;
 	}
 	plat_rw_exclusive_done(&g_alloc_lock);
 }
