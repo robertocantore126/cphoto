@@ -530,11 +530,13 @@ bool smart_load_image(const wchar_t *path, const Document *ref_doc, SmartData **
 	sd->filters_enabled = true; sd->filters_expanded = true; sd->filter_mask_enabled = true;
 	PixelFormat fmt = ref_doc ? doc_layer_format(ref_doc) : pf_make(MODE_RGB, SAMPLE_U8, true);
 	surface_init(&sd->source, fmt, NULL);
-	float zero[1] = { 1.0f };
-	surface_init(&sd->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), zero);
-	float *fpx = xmalloc((size_t)w * h * 4 * sizeof(float));
-	for (size_t i = 0; i < (size_t)w * h * 4; i++) fpx[i] = rgba[i] / 255.0f;
-	surface_write_rgba_region(&sd->source, rect_make(0, 0, w, h), fpx);
+	float zero[1] = { 1.0f }; surface_init(&sd->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), zero);
+	int band = h > 0 ? imin(256, h) : 0; float *fpx = band > 0 ? xmalloc((size_t)w * band * 4 * sizeof(float)) : NULL;
+	for (int y = 0; y < h && fpx; y += 256) {
+		int bh = imin(256, h - y); size_t n = (size_t)w * bh * 4, off = (size_t)y * w * 4;
+		for (size_t i = 0; i < n; i++) fpx[i] = rgba[off + i] / 255.0f;
+		surface_write_rgba_region(&sd->source, rect_make(0, y, w, y + bh), fpx);
+	}
 	xfree(fpx); xfree(rgba);
 	FILE *f = _wfopen(path, L"rb");
 	if (f) {
@@ -548,10 +550,8 @@ bool smart_load_image(const wchar_t *path, const Document *ref_doc, SmartData **
 	}
 	const wchar_t *dot = wcsrchr(path, L'.');
 	if (dot) plat_utf16_to_utf8(dot + 1, sd->ext, sizeof sd->ext);
-	sd->quad[0][0] = 0; sd->quad[0][1] = 0;
-	sd->quad[1][0] = w; sd->quad[1][1] = 0;
-	sd->quad[2][0] = w; sd->quad[2][1] = h;
-	sd->quad[3][0] = 0; sd->quad[3][1] = h;
+	sd->quad[0][0] = 0; sd->quad[0][1] = 0; sd->quad[1][0] = w; sd->quad[1][1] = 0;
+	sd->quad[2][0] = w; sd->quad[2][1] = h; sd->quad[3][0] = 0; sd->quad[3][1] = h;
 	*out_sd = sd;
 	return true;
 }

@@ -38,8 +38,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part E: other speed work
 
-- **E6. Loading an image as a Smart Object uses 16 bytes per pixel extra — Read.** In `smart_load_image`
-  (`engine_smart.c`), convert in bands of 256 rows.
 - **E7. Background work can hold up the UI — Suspected.** `job.c:206` enters Windows background mode for
   every work item, which also lowers disk and memory priority. Use a lower thread priority instead.
 
