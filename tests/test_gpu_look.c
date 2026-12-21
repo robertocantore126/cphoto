@@ -106,7 +106,7 @@ static void run_look_case(PlatGpu *g, const char *name, const Adjust *a, float o
 		} else {
 			printf("  %-32s max_diff=%d  PASS\n", name, md);
 		}
-		/* Self-check (LEZIONI V3): mutating one pixel must be caught */
+		/* Self-check (docs/RULES.md 6): mutating one pixel must be caught */
 		gpu[100 * 4] ^= 0x40;
 		int bad2 = 0;
 		compare_imgs(cpu, gpu, &bad2, tol);

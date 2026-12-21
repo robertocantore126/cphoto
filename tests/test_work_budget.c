@@ -1,4 +1,4 @@
-/* Gate: work budget per gesture (docs/LEZIONI.md P1). Wasted work hides behind caches and short
+/* Gate: work budget per gesture (docs/RULES.md 6). Wasted work hides behind caches and short
  * timings, so this gate counts instead of timing, through the tracer's own counters:
  *
  *   idle        a frame with no input composes 0 tiles and allocates nothing
@@ -8,7 +8,7 @@
  *               update (a command that composes on its own and then invalidates again fails), and a
  *               second update composes 0
  *
- * Each check is first run with the bug injected and must fail (docs/LEZIONI.md V3: a gate that
+ * Each check is first run with the bug injected and must fail (docs/RULES.md 6: a gate that
  * cannot fail verifies nothing). Pan and zoom of the real window live in app_canvas.c (L6) and are
  * not covered here. For each command the gate also prints how many dirty tiles really changed:
  * that ratio is over-invalidation, reported, not asserted. */

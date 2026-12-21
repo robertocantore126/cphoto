@@ -1,6 +1,6 @@
 /* Probe (not a gate): how cphoto behaves as a document grows to many large layers, the baseline
  * for the large-document engine work. Adds pixel layers of w x h, each filled through the real
- * Gradient tool with dither (content that varies in every tile, LEZIONI V3), and records per step
+ * Gradient tool with dither (content that varies in every tile, docs/RULES.md 3.3), and records per step
  * the time of the edit and of the composite catch-up, the process private bytes and the bytes the
  * allocator holds per category. Stops at max layers or at the private-memory limit, so it never
  * pushes the PC into paging (15.8 GB machine). Then: one undo, a full recompose, a .pcc save to

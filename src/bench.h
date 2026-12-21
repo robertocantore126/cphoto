@@ -1,4 +1,4 @@
-/* Command-line bench (docs/RULES.md 2.3 and P5): replays a script of commands and gestures headless,
+/* Command-line bench (docs/RULES.md 2.3): replays a script of commands and gestures headless,
  * measures the work each one causes (tiles composed, pixels, allocations) and the time of the
  * composite catch-up they need, and writes a JSON summary. Times are p50/p95 over repetitions;
  * the counters of the first repetition feed tools/bench-baseline.txt, which may only shrink.

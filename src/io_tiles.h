@@ -1,4 +1,4 @@
-/* Tile records of the .pcc format 06 (docs/ENGINE-LARGE-DOCS.md E2): each stored tile is
+/* Tile records of the .pcc format 06: each stored tile is
  *   int32 x, int32 y, uint8 kind, uint32 n, uint32 crc, n bytes
  * kind 0 = raw tile bytes (n = tile bytes), 1 = uniform (n = bytes per pixel, one pixel repeated
  * over the tile), 2 = LZ4 block (decodes to the tile bytes). crc is the CRC-32 of the n bytes:

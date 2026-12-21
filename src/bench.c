@@ -1,6 +1,6 @@
 /* The bench runner. Each step is measured as the operation plus the composite catch-up it causes
  * (cache_update until no tile is dirty), which is the work the user actually waits for
- * (docs/RULES.md 2.3, LEZIONI P1/P5). Counters come from the tracer, so the bench measures the
+ * (docs/RULES.md 2.3). Counters come from the tracer, so the bench measures the
  * real executable's accounting, not a copy of it. */
 #define PC_MEM_TAG MEM_MISC
 #include "bench.h"

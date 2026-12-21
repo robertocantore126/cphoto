@@ -15,6 +15,10 @@ Un editor di immagini veloce da modificare (build completa in pochi secondi) e m
 sua parte. PhotoCraft (Rust) resta il riferimento per le formule e le scelte dell'engine;
 Photoshop resta il riferimento per il comportamento.
 
+**PSD non è una priorità.** Il formato di cphoto è `.pcc`. Apertura e salvataggio di PSD/PSB restano
+come sono, possono perdere contenuto e per ora non ricevono lavoro nuovo. Il codice `psd*.c` si
+tocca solo se una modifica altrove non compila senza.
+
 ## 2. Misure: il tracer integrato
 
 Ogni parte dell'app deve poter rispondere a "quanto costa e quante volte succede" senza
@@ -72,9 +76,6 @@ non è finita finché non conta hit, miss ed evizioni.
 
 ## 3. Regole di misura (lezioni già pagate)
 
-Il catalogo completo delle classi di errore, con il controllo che applica ciascuna, è in
-[`LEZIONI.md`](LEZIONI.md).
-
 1. **Conta, non solo il tempo.** Una media bassa può nascondere un numero enorme di chiamate.
    Riporta sempre conteggio e tempo, e dividi i totali in parti.
 2. **Le cache nascondono i bug.** Rimisura a cache fredda e con un input più grande prima di
@@ -92,6 +93,13 @@ Il catalogo completo delle classi di errore, con il controllo che applica ciascu
 9. **Lo strumento non deve distorcere.** Niente lavoro pesante dentro il tracer; il suo costo si
    misura come quello di tutto il resto.
 10. **Riferimenti:** Photoshop per il comportamento e i tempi, PhotoCraft Rust per le formule.
+11. **Verifica il bersaglio.** Prima di dire "verde" o "corretto": l'eseguibile è quello appena
+    compilato, dal commit e dalla cartella giusti.
+12. **Un fix, una misura:** stesso input, stesse opzioni e stessa build di base prima e dopo.
+13. **Regola dei due fix.** Se il sintomo resta dopo due correzioni, non provarne una terza: conta le
+    chiamate, reintroduci il bug per vedere se il gate lo prende, svuota le cache, oppure chiedi un
+    gesto riproducibile.
+14. **Accendere un percorso dormiente è una funzione nuova** da verificare, non un'ottimizzazione.
 
 ## 4. Struttura e dimensioni
 
@@ -147,6 +155,15 @@ L6  plat_*  gfx  svg  ui  app  main       (Win32, GDI, GDI+)
 7. **Le flag di avvio si impostano su tutti i percorsi**, anche in caso di errore.
 8. **File:** un solo handle serializza le letture parallele su Windows; per I/O parallelo si usa
    un pool di handle.
+9. **Lavoro asincrono.** Un evento di completamento si azzera prima di pubblicare il lavoro. Un
+   risultato in background si scarta se sono cambiati i suoi input, non "il documento".
+10. **L'identità è un id stabile**, mai la posizione o l'indirizzo di un buffer.
+11. **Pixel.** Premoltiplicato e dritto non si mescolano: alfa 0 → colore 0. Ogni coordinata dichiara
+    il suo spazio (documento, schermo, tile) e la sua origine.
+12. **Lo stato dell'interfaccia ha una sola risposta per domanda**, in `app_state.c`: overlay in
+    `OVERLAYS[]`, gesto in `App.gesture`, modalità in `app_edit_mode`, frame richiesti in
+    `app_wants_ticks`. Un overlay, un gesto o una modalità nuovi si aggiungono lì. La maschera attiva
+    si chiede a `session_paints_mask`.
 
 ## 6. Test e gate
 
@@ -158,6 +175,10 @@ L6  plat_*  gfx  svg  ui  app  main       (Win32, GDI, GDI+)
   scrivendo direttamente nelle strutture (si salterebbe la normalizzazione).
 - **Niente finti che inventano:** un doppio scritto a mano concorda con il codice perché ne
   condivide l'equivoco. Per i formati si usano file reali.
+- **Un gate deve poter fallire.** Ogni gate contiene un autocontrollo che inietta il bug e pretende
+  di vederlo.
+- **Lavoro per gesto.** Frame fermo: 0 tile composti e 0 allocazioni. Dopo un comando ogni tile sporco
+  si compone una volta sola (`tests/test_work_budget.c`).
 - **Probe e gate sono diversi:** i probe (misure usa e getta) vivono in `probes/` e non bloccano
   nulla; i gate stanno in `tests/` e asseriscono un'invariante.
 
@@ -169,3 +190,6 @@ L6  plat_*  gfx  svg  ui  app  main       (Win32, GDI, GDI+)
   file con `Set-Content` di PowerShell o con `open(p, "w")` di Python: cambiano codifica e fine riga.
 - Fuori dal repository: `obj/`, eseguibili, `*.pdb`, `traces/`. Dati di test grandi su `E:\`.
 - Lo stato si dichiara da `git status` e `git log`, mai a memoria.
+- **Documenti:** `README.md`, `CLAUDE.md`, `docs/RULES.md`, `docs/PLAN.md` e `docs/LLM.md`. Il piano è
+  uno solo; una voce finita si cancella. Niente report, audit o piani con la data: restano nei
+  messaggi di commit.

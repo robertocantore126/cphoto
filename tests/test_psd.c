@@ -1,4 +1,4 @@
-/* Gate: the PSD reader against Photoshop (docs/ENGINE-LARGE-DOCS.md E4).
+/* Gate: the PSD reader against Photoshop.
  *
  * The composite image Photoshop saves in every file is the oracle. On real files that use only
  * what cphoto computes (python.psd: 18 layers, a pass-through group, text and smart objects kept as
@@ -7,7 +7,7 @@
  * 99.9% of samples exact. Measured on 2026-11-14: max 0 and max 1 (noise floor), so 1 is the bound.
  *
  * Also: a truncated file is refused with a reason, and malformed PackBits rows are rejected.
- * Self-check (LEZIONI V3): hiding one layer must make the comparison fail.
+ * Self-check (docs/RULES.md 6): hiding one layer must make the comparison fail.
  * Adjustment layers: one Photoshop-made file per kind (E:\ps-adjust\out, or %CPHOTO_ADJ_FIXTURES%),
  * each within the difference measured when it was ported.
  * Fixtures are the user's real files in %CPHOTO_PSD_FIXTURES% (default C:\Users\39389\Downloads);

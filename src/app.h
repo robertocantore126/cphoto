@@ -34,7 +34,7 @@ typedef struct {
 #define LAYER_ROW_H 48 /* Larger layer rows for crisp 40px thumbnails */
 #define LAYER_SUBROW_H 20
 
-/* What a press on the canvas is doing until its release (app_state.c, docs/STATE-MACHINES.md).
+/* What a press on the canvas is doing until its release (app_state.c).
  * TOOL covers the active tool and the canvas extras (transform, crop, type, guides, shapes, pen,
  * gradient), and stays set between clicks of a polygonal lasso. One value, so two gestures can
  * never both be live. */
@@ -573,7 +573,7 @@ void app_canvas_release(App *a, int sx, int sy, int mods);
 bool app_canvas_wants(App *a, int sx, int sy);
 void app_canvas_gesture_end(App *a);      /* drop the gesture without a release (document switch) */
 
-/* app_state.c: the interaction state in one place (docs/STATE-MACHINES.md) */
+/* app_state.c: the interaction state in one place */
 /* The canvas is what the pointer is over: no overlay covers it. The brush outline, the OS cursor,
  * the wheel and canvas presses all ask this one question. */
 bool app_canvas_hover(App *a, int sx, int sy);

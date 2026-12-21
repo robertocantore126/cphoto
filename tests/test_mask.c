@@ -1,7 +1,7 @@
 /* Gate: layer masks (docs/RULES.md 6, differential gate). A mask must be the same coverage the
  * selection gives when it is created, painting into it must be undoable like pixels, applying it
  * must bake exactly the composite it produced, and a neutral mask must change nothing. Each check
- * that could silently pass carries an injected bug it must catch (docs/LEZIONI.md V3). */
+ * that could silently pass carries an injected bug it must catch (docs/RULES.md 6). */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "plat.h"

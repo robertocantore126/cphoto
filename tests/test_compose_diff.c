@@ -1,4 +1,4 @@
-/* Gate: the narrowed compositor against a full one (docs/ENGINE-LARGE-DOCS.md E3, RULES 5.3).
+/* Gate: the narrowed compositor against a full one (docs/RULES.md 5.3).
  *
  * After every step (commands, layer panel edits, undo and redo of each), the cached composite,
  * updated only where the step invalidated tiles (E3.1, E3.5) and composed from the topmost opaque
@@ -8,7 +8,7 @@
  *
  * Also asserted: the opaque-layer skip really happens on the fixture (a counter, not a time), and
  * an undo of a one-corner stroke recomposes that corner's tiles, not the document.
- * Self-check (LEZIONI V3): a pixel changed behind the cache's back must make the comparison fail. */
+ * Self-check (docs/RULES.md 6): a pixel changed behind the cache's back must make the comparison fail. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "compose_ref.h"

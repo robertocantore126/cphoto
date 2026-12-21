@@ -549,7 +549,7 @@ void session_edit_end(Session *s, const Layer *t) { edit_end(s, t); }
 void session_status(Session *s, const char *fmt, const char *arg) { status(s, fmt, arg); }
 
 /* The layer mask is being painted instead of the pixels (Photoshop's mask thumbnail). */
-/* Painting, fills and filters go to the layer's mask: the one test for it (docs/STATE-MACHINES.md) */
+/* Painting, fills and filters go to the layer's mask: the one test for it */
 bool session_paints_mask(const Session *s, const Layer *l) { return s->mask_edit && l && l->has_mask; }
 
 int session_active_channel(const Session *s) {

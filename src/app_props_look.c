@@ -1,4 +1,4 @@
-/* LightCraft Edit-panel UI for ADJ_PHOTO_LOOK (docs/PLAN-EDIT-PANEL-PARITY.md).
+/* LightCraft Edit-panel UI for ADJ_PHOTO_LOOK.
  * Owns its #2d2d2d chrome, single scroll area, per-document state, 8 accordion bars,
  * Custom Profile Save/Rename/Delete manager, and declarative row walker. */
 #define PC_MEM_TAG MEM_UI

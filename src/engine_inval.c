@@ -1,4 +1,4 @@
-/* Invalidation by set of tiles (docs/ENGINE-LARGE-DOCS.md E3.1, E3.5): the composite tiles a
+/* Invalidation by set of tiles: the composite tiles a
  * change can affect are marked one by one, never as the rectangle that contains them all. Two
  * strokes in opposite corners dirty their own tiles, not the whole document between them. */
 #define PC_MEM_TAG MEM_DOC

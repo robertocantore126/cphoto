@@ -65,7 +65,7 @@ static void test_simd_blends(void) {
 	fill_varied_rgba(dst_init, N, 0x12345678u);
 	fill_varied_rgba(src, N, 0x9ABCDEF0u);
 
-	/* self-check: comparator catches an injected bug (LEZIONI.md V3) */
+	/* self-check: comparator catches an injected bug (docs/RULES.md 6) */
 	memcpy(out_simd, dst_init, (size_t)N * 4 * sizeof(float));
 	memcpy(out_ref, dst_init, (size_t)N * 4 * sizeof(float));
 	out_simd[17] += 0.02f;

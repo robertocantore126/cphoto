@@ -1,4 +1,4 @@
-/* Gate: the command-line bench (docs/RULES.md 2.3, P5). The bench must replay a script, count the
+/* Gate: the command-line bench (docs/RULES.md 2.3). The bench must replay a script, count the
  * work of every step, report times as p50/p95, write the JSON summary, refuse an unknown command
  * loudly instead of skipping it (RULES 5.1), and enforce tools/bench-baseline.txt as a ratchet that
  * can only shrink. Every check that could pass blind carries an injected bug it must catch. */

@@ -6,7 +6,7 @@
 #include "app.h"
 #include "adjust_look_map.h"
 
-/* Measured LightCraft palette (docs/PLAN-EDIT-PANEL-PARITY.md §1.1) */
+/* Measured LightCraft palette */
 #define LC_BG       rgb(0x2d, 0x2d, 0x2d)
 #define LC_DIV      rgb(0x1c, 0x1c, 0x1c)
 #define LC_BTN      rgb(0x24, 0x24, 0x24)

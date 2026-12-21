@@ -1,4 +1,4 @@
-/* Gate: compact tiles (docs/ENGINE-LARGE-DOCS.md E2).
+/* Gate: compact tiles.
  *
  *   uniform     on a document built for it (white background, a tile-aligned solid fill, a stroke),
  *               every fully covered tile of a solid area is one shared tile: the distinct tiles of
@@ -7,7 +7,7 @@
  *               byte for byte; the uniform tiles come back shared; the file is under half the raw size
  *   damage      a file with one payload byte flipped is refused, not opened with wrong pixels
  *
- * Self-check (LEZIONI V3): the pixel comparison must fail on a layer edited after the save. */
+ * Self-check (docs/RULES.md 6): the pixel comparison must fail on a layer edited after the save. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "io.h"
