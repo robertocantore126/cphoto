@@ -156,7 +156,10 @@ bool layer_smart_replace_contents(Session *s, int idx, const wchar_t *path) {
 		snprintf(s->status, sizeof s->status, "Could not read the new contents");
 		return false;
 	}
-	return set_contents(s, idx, nsd, "Replace Contents");
+	bool no_raw = nsd->raw == NULL;
+	bool ok = set_contents(s, idx, nsd, "Replace Contents");
+	if (ok && no_raw) snprintf(s->status, sizeof s->status, "Replaced contents without original file (over 1 GB or unreadable)");
+	return ok;
 }
 
 bool layer_smart_update_from_file(Session *s, uint64_t layer_id, const wchar_t *path) {

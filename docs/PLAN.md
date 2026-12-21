@@ -30,9 +30,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part C: smaller bugs
 
-- **C3. Large placed images silently lose their original — Read.** `smart_load_image`
-  (`engine_smart.c:542`) keeps the original only up to 128 MB. Use the A1 limit, and show a message when
-  the original is not kept.
 - **C4. Scratch retry stays slow — Read.** `g_backoff_ms` (`spill.c:44`) never goes back to
   `RETRY_FIRST_MS`. Reset it after the first successful write that follows a pause.
 - **C5. The scratch file can only grow — Read.** Freed areas are not joined. Join neighbouring free areas

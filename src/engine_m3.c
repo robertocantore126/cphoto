@@ -475,7 +475,7 @@ bool m3_place(Session *s, const wchar_t *path, bool linked) {
 	Layer *nl = doc_layer_mut(d, d->active);
 	session_invalidate_layer(s, nl);
 	history_push(s, linked ? "Place Linked" : "Place Embedded");
-	snprintf(s->status, sizeof s->status, "Placed %s%s", unique, linked ? " (linked)" : "");
+	snprintf(s->status, sizeof s->status, "Placed %s%s%s", unique, linked ? " (linked)" : "", sd->raw ? "" : " (original not kept: over 1 GB or unreadable)");
 	return true;
 }
 
