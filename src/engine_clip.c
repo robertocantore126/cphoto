@@ -83,7 +83,7 @@ static bool insert_cloned_layers(Session *s, const Layer *src, int n, bool renam
 		new_ids[k] = next_id();
 	}
 	for (int k = 0; k < d->nlayers; k++)
-		if (d->layers[k]->selected) doc_layer_mut(d, k)->selected = false;
+		if (d->layers[k]->selected) doc_layer_meta_mut(d, k)->selected = false;
 	int top_sel = ins_base;
 	for (int k = 0; k < n; k++) {
 		Layer cp;

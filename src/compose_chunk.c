@@ -173,7 +173,7 @@ static bool group_touches_rec(const Document *d, const DocKidTree *k, int group_
 		}
 		if (c->kind != LAYER_RASTER || fx) return true;
 		Rect lr = rect_make((r.x0 << shift) - c->ox, (r.y0 << shift) - c->oy, (r.x1 << shift) - c->ox, (r.y1 << shift) - c->oy);
-		if (c->lazy && c->lazy->state != 2) {
+		if (c->lazy && c->lazy_state != 2) {
 			if (!c->lazy->has_bounds || !rect_is_empty(rect_isect(c->lazy->bounds, lr))) return true;
 			continue;
 		}

@@ -285,8 +285,7 @@ void layer_free(Layer *l) {
 	l->lazy = NULL;
 }
 
-void layer_clone(Layer *dst, const Layer *src) {
-	layer_ensure_loaded(src);
+static void layer_copy_fields(Layer *dst, const Layer *src) {
 	*dst = *src;
 	dst->refs = 1;
 	surface_clone(&dst->pixels, &src->pixels);
@@ -296,7 +295,30 @@ void layer_clone(Layer *dst, const Layer *src) {
 	dst->shape = shape_retain(src->shape);
 	dst->fx = fx_retain(src->fx);
 	dst->fx_stack = fx_stack_retain(src->fx_stack);
-	dst->lazy = (src->lazy && src->lazy->state == 3) ? layer_lazy_retain(src->lazy) : NULL;
+}
+
+void layer_clone(Layer *dst, const Layer *src) {
+	layer_ensure_loaded(src);
+	layer_copy_fields(dst, src);
+	if (src->lazy && src->lazy_state == 3) {
+		dst->lazy = layer_lazy_retain(src->lazy);
+		dst->lazy_state = 3;
+	} else {
+		dst->lazy = NULL;
+		dst->lazy_state = 2;
+	}
+}
+
+static void layer_clone_meta(Layer *dst, const Layer *src) {
+	if (src->lazy && src->lazy_state == 1) layer_ensure_loaded(src);
+	layer_copy_fields(dst, src);
+	if (src->lazy && src->lazy_state != 2) {
+		dst->lazy = layer_lazy_retain(src->lazy);
+		dst->lazy_state = src->lazy_state;
+	} else {
+		dst->lazy = NULL;
+		dst->lazy_state = 2;
+	}
 }
 
 Layer *layer_retain(Layer *l) {
@@ -467,6 +489,24 @@ Layer *doc_layer_mut(Document *d, int index) {
 	Layer *l = (Layer *)d->layers[index];
 	if (l->refs > 1) {
 		Layer *copy = layer_clone_new(l);
+		layer_release(l);
+		d->layers[index] = copy;
+		l = copy;
+	}
+	l->gen = next_id();
+	d->struct_rev = l->gen;
+	doc_hot_mark(d, index);
+	return l;
+}
+
+Layer *doc_layer_meta_mut(Document *d, int index) {
+	if (!d || index < 0 || index >= d->nlayers) return NULL;
+	doc_layers_detach(d);
+	Layer *l = (Layer *)d->layers[index];
+	if (l->refs > 1) {
+		Layer *copy = xmalloc(sizeof *copy);
+		layer_clone_meta(copy, l);
+		pc_track_add(copy, "Layer", copy->id, copy->name);
 		layer_release(l);
 		d->layers[index] = copy;
 		l = copy;

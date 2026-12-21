@@ -452,8 +452,8 @@ int layer_selected_count(const Document *d) {
 static void multi_take(Document *d) {
 	if (!multi_live(d)) {
 		for (int k = 0; k < d->nlayers; k++)
-			if (d->layers[k]->selected) doc_layer_mut(d, k)->selected = false;
-		if (!d->layers[d->active]->selected) doc_layer_mut(d, d->active)->selected = true;
+			if (d->layers[k]->selected) doc_layer_meta_mut(d, k)->selected = false;
+		if (!d->layers[d->active]->selected) doc_layer_meta_mut(d, d->active)->selected = true;
 	}
 	d->multi_owner = d->layers[d->active]->id;
 }
@@ -462,7 +462,7 @@ static void multi_make_active(Session *s, int i) {
 	Document *d = s->doc;
 	if (d->active != i) s->mask_edit = false;
 	d->active = i;
-	if (!d->layers[i]->selected) doc_layer_mut(d, i)->selected = true;
+	if (!d->layers[i]->selected) doc_layer_meta_mut(d, i)->selected = true;
 	d->multi_owner = d->layers[i]->id;
 }
 
@@ -472,7 +472,7 @@ void layer_select_toggle(Session *s, int i) {
 	multi_take(d);
 	if (!d->layers[i]->selected) { multi_make_active(s, i); return; }
 	if (layer_selected_count(d) <= 1) return; /* one layer stays selected */
-	doc_layer_mut(d, i)->selected = false;
+	doc_layer_meta_mut(d, i)->selected = false;
 	if (i != d->active) return;
 	for (int k = d->nlayers - 1; k >= 0; k--)
 		if (d->layers[k]->selected) { multi_make_active(s, k); return; }
@@ -484,7 +484,7 @@ void layer_select_range(Session *s, int i) {
 	int a = d->active;
 	for (int k = 0; k < d->nlayers; k++) {
 		bool sel = k >= imin(a, i) && k <= imax(a, i);
-		if (d->layers[k]->selected != sel) doc_layer_mut(d, k)->selected = sel;
+		if (d->layers[k]->selected != sel) doc_layer_meta_mut(d, k)->selected = sel;
 	}
 	multi_make_active(s, i);
 }
@@ -556,9 +556,9 @@ int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool w
 	if (nhit > 0) {
 		if (add) multi_take(d);
 		else for (int k = 0; k < d->nlayers; k++)
-			if (d->layers[k]->selected) doc_layer_mut(d, k)->selected = false;
+			if (d->layers[k]->selected) doc_layer_meta_mut(d, k)->selected = false;
 		for (int k = 0; k < d->nlayers; k++)
-			if (hit[k] == 1 && !d->layers[k]->selected) doc_layer_mut(d, k)->selected = true;
+			if (hit[k] == 1 && !d->layers[k]->selected) doc_layer_meta_mut(d, k)->selected = true;
 		multi_make_active(s, top);
 	}
 	xfree(hit);

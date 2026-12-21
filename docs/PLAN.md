@@ -26,28 +26,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part B: the best speed fix
 
-### B1. Layers inside groups lose on-demand loading — Confirmed
-
-Opening a .pcc with 24 hidden layers of 2000 × 2000:
-
-| On-demand loading | At top level | Inside a group |
-|---|---|---|
-| On (default) | 68–78 ms | 796–856 ms |
-| Off | 282 ms | 320 ms |
-
-- **Cause:** `doc_set_parent` (`doc.h:583`) calls `doc_layer_mut`, which loads all the layer's pixels to
-  change its parent. Opening a file does this for every layer in a group, one by one.
-- **Fix:**
-  1. Add `doc_layer_meta_mut(d, index)`: the same as `doc_layer_mut` (detach the list, clone when shared,
-     new `gen`, `struct_rev`, `doc_hot_mark`) but without `layer_ensure_loaded`.
-  2. When it clones a layer that is not loaded, both copies share the `LayerLazy` through
-     `layer_lazy_retain`. Check that loading one copy does not mark the other as loaded while its own
-     surfaces are empty: `state` lives in the shared object today, so it may have to move into the layer.
-     Solve this before using the function anywhere.
-  3. Use it in `doc_set_parent`.
-  4. Then use it where only properties change: visibility, opacity, fill, blend mode, name, colour tag,
-     locks, expanded and order. Leave every other caller on `doc_layer_mut`.
-
 ### B2. On-demand layers load one at a time — Confirmed
 
 - Loading those 24 layers later takes 740–811 ms, against about 280 ms for a normal open.

@@ -125,12 +125,12 @@ void layer_set_color_tag(Session *s, int idx, uint8_t tag) {
 	if (layer_is_selected(d, idx) && layer_selected_count(d) > 1) {
 		for (int i = 0; i < d->nlayers; i++) {
 			if (layer_is_selected(d, i) && d->layers[i]->color_tag != tag) {
-				doc_layer_mut(d, i)->color_tag = tag;
+				doc_layer_meta_mut(d, i)->color_tag = tag;
 				changed = true;
 			}
 		}
 	} else if (d->layers[idx]->color_tag != tag) {
-		doc_layer_mut(d, idx)->color_tag = tag;
+		doc_layer_meta_mut(d, idx)->color_tag = tag;
 		changed = true;
 	}
 	if (changed) history_push(s, "Set Layer Color");

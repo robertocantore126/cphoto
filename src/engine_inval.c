@@ -49,6 +49,10 @@ void session_invalidate_layer(Session *s, const Layer *l) {
 		return;
 	}
 	if (unbounded(l)) { mark_for_layer(s, l, doc_bounds(s->doc)); return; }
+	if (l->lazy && l->lazy_state != 2) {
+		mark_for_layer(s, l, l->lazy->has_bounds ? l->lazy->bounds : doc_bounds(s->doc));
+		return;
+	}
 	mark_surface(s, l, &l->pixels);
 	if (l->fx_stack) {
 		for (int k = 0; k < l->fx_stack->next; k++) mark_surface(s, l, &l->fx_stack->ext[k].pixels);

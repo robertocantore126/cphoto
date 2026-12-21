@@ -451,12 +451,12 @@ static void c_sel_all_layers(Session *s) {
 	if (!f1_has_doc(s)) return;
 	Document *d = s->doc; /* every layer but the Background, as Photoshop */
 	if (d->layers[d->active]->is_background && d->nlayers > 1) layer_select(s, d->nlayers - 1);
-	for (int i = 0; i < d->nlayers; i++) doc_layer_mut(d, i)->selected = !d->layers[i]->is_background || i == d->active;
+	for (int i = 0; i < d->nlayers; i++) doc_layer_meta_mut(d, i)->selected = !d->layers[i]->is_background || i == d->active;
 	d->multi_owner = d->layers[d->active]->id; /* without it the flags do not count (layer_is_selected) */
 }
 static void c_sel_desel_layers(Session *s) {
 	if (!f1_has_doc(s)) return;
-	for (int i = 0; i < s->doc->nlayers; i++) doc_layer_mut(s->doc, i)->selected = false;
+	for (int i = 0; i < s->doc->nlayers; i++) doc_layer_meta_mut(s->doc, i)->selected = false;
 	s->doc->multi_owner = 0;
 }
 static void c_matting_decontam(Session *s) {

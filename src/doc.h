@@ -293,7 +293,6 @@ typedef struct {
 typedef struct Layer Layer;
 typedef struct LayerLazy {
 	volatile long refs;
-	volatile long state; /* 0 = unloaded, 1 = loading, 2 = loaded, 3 = failed */
 	volatile long reported;
 	bool (*decode)(Layer *l, void *ctx);
 	void (*close_handle)(void *ctx);
@@ -366,6 +365,7 @@ struct Layer {
 	                     * translated for real on release. 0 at every other time. */
 	LayerXf xf;         /* S2: live homography transform (active while dragging or baking) */
 	LayerLazy *lazy;    /* Step 6: lazy PSB backing store decode (NULL when eager or decoded) */
+	volatile long lazy_state; /* 0 = unloaded, 1 = loading, 2 = loaded, 3 = failed */
 };
 
 /* True when a fill layer's content follows its layer mask (Gradient: Align With Layer,
@@ -381,7 +381,7 @@ void layer_ensure_loaded_slow(Layer *l);
 bool layer_retry_load(Layer *l);
 bool layer_lazy_take_failure(char *name, size_t cap);
 static inline void layer_ensure_loaded(const Layer *l) {
-	if (l && l->lazy && l->lazy->state != 2 && l->lazy->state != 3) layer_ensure_loaded_slow((Layer *)l);
+	if (l && l->lazy && l->lazy_state != 2 && l->lazy_state != 3) layer_ensure_loaded_slow((Layer *)l);
 }
 
 #define MAX_ALPHA_CHANNELS 16
@@ -519,6 +519,7 @@ Layer *layer_retain(Layer *l);
 void layer_release(Layer *l);
 Layer *layer_clone_new(const Layer *src);
 Layer *doc_layer_mut(Document *d, int index);
+Layer *doc_layer_meta_mut(Document *d, int index);
 Layer *doc_active_mut(Document *d);
 void fx_stack_free(FxStack *st);
 void fx_stack_clone(FxStack *dst, const FxStack *src);
@@ -587,7 +588,7 @@ void doc_kids_clone(Document *dst, const Document *src);
 void doc_kids_release(DocKidTree *k);
 void doc_kids_free(Document *d);
 static inline void doc_set_parent(Document *d, int index, uint64_t pid) {
-	Layer *l = doc_layer_mut(d, index);
+	Layer *l = doc_layer_meta_mut(d, index);
 	if (l && l->parent_id != pid) { l->parent_id = pid; d->parent_rev = next_id(); }
 }
 void doc_struct_changed(Document *d); /* direct layer-array moves/replacements: bump both revisions */

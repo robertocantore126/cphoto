@@ -309,13 +309,13 @@ static void attach_lazy_layer(Layer *l, PsdBacking *backing, const PsdLayer *pl,
 	c->has_mask = pl->has_mask;
 	LayerLazy *lz = xcalloc(1, sizeof *lz);
 	lz->refs = 1;
-	lz->state = 0;
 	lz->decode = lazy_decode_layer;
 	lz->free_ctx = lazy_free_ctx;
 	lz->ctx = c;
 	lz->bounds = pl->has_mask ? rect_union(c->lr, c->mr) : c->lr;
 	lz->has_bounds = true;
 	l->lazy = lz;
+	l->lazy_state = 0;
 }
 
 static BlendMode map_blend(const char k[4]) {
@@ -494,7 +494,7 @@ static void preload_visible_lazy(Document *d) {
 	int ntodo = 0;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		if (l->lazy && l->lazy->state != 2 && l->visible && doc_layer_ancestors_visible(d, i))
+		if (l->lazy && l->lazy_state != 2 && l->visible && doc_layer_ancestors_visible(d, i))
 			todo[ntodo++] = l;
 	}
 	if (ntodo >= 16) {

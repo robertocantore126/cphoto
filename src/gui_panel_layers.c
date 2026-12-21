@@ -206,7 +206,7 @@ static void toggle_eye_or_solo(App *a, int i) {
 			if (!keep[k] && d->layers[k]->visible) { other_vis = true; break; }
 		for (int k = 0; k < d->nlayers; k++) {
 			bool vis = other_vis ? ((k == i || (keep[k] && k > i)) ? true : (keep[k] ? d->layers[k]->visible : false)) : true;
-			if (d->layers[k]->visible != vis) doc_layer_mut(d, k)->visible = vis;
+			if (d->layers[k]->visible != vis) doc_layer_meta_mut(d, k)->visible = vis;
 		}
 		xfree(keep);
 		g_vis_valid = false;
@@ -342,7 +342,7 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	if (l->kind == LAYER_GROUP) {
 		over_chev = ui_hover(u, chev);
 		if (ui_icon_button(u, uid("lp.exp", (int)l->id), chev, l->expanded ? "chevron-down" : "chevron-right", false, true))
-			{ Layer *ml = doc_layer_mut(d, i); ml->expanded = !ml->expanded; l = ml; g_vis_valid = false; }
+			{ Layer *ml = doc_layer_meta_mut(d, i); ml->expanded = !ml->expanded; l = ml; g_vis_valid = false; }
 		xcur = chev.x1 + S(u, 2);
 	} else {
 		xcur += S(u, 2);
@@ -460,7 +460,7 @@ static void layers_reveal_active(App *a, Document *d, int list_h, int rh, int sr
 		for (int guard = 0; pid != 0 && guard < 32; guard++) {
 			int g = doc_find_layer_by_id(d, pid);
 			if (g < 0) break;
-			if (!d->layers[g]->expanded) doc_layer_mut(d, g)->expanded = true;
+			if (!d->layers[g]->expanded) doc_layer_meta_mut(d, g)->expanded = true;
 			g_vis_valid = false;
 			pid = d->layers[g]->parent_id;
 		}

@@ -225,11 +225,12 @@ static void doc_detach_lazy_in_place(Document *d) {
 		if (!l || !l->lazy) continue;
 		layer_ensure_loaded(l);
 		LayerLazy *lz = l->lazy;
-		if (lz->state == 3) {
+		if (l->lazy_state == 3) {
 			if (lz->close_handle && lz->ctx) lz->close_handle(lz->ctx);
 			continue;
 		}
 		l->lazy = NULL;
+		l->lazy_state = 2;
 		layer_lazy_release(lz);
 	}
 }
@@ -1565,7 +1566,7 @@ void layer_set_visible(Session *s, int i, bool v) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i]->visible == v) return;
 	uint64_t gid = s->doc->layers[i]->id;
 	bool is_group = s->doc->layers[i]->kind == LAYER_GROUP;
-	Layer *l = doc_layer_mut(s->doc, i);
+	Layer *l = doc_layer_meta_mut(s->doc, i);
 	l->visible = v;
 	session_invalidate_layer(s, l);
 	if (v && is_group) {
@@ -1578,7 +1579,7 @@ void layer_set_visible(Session *s, int i, bool v) {
 				if (mk->fx_dirty) session_refresh_layer_fx(s, mk);
 			}
 		}
-		l = doc_layer_mut(s->doc, i);
+		l = doc_layer_meta_mut(s->doc, i);
 	}
 	if (v && l->opacity > 0.0f && l->smart_dirty) { smart_rebuild_layer(s->doc, l); session_invalidate_layer(s, l); }
 	if (v && l->opacity > 0.0f && l->fx_dirty) session_refresh_layer_fx(s, l);
@@ -1604,7 +1605,7 @@ void layer_set_opacity(Session *s, int i, float o, bool commit) {
 	 * from the whole group costs ~250 ms per tick on a 40-layer group; the release rebuilds them */
 	bool grp_done = false;
 	if (s->doc->layers[i]->opacity != o) {
-		Layer *l = doc_layer_mut(s->doc, i);
+		Layer *l = doc_layer_meta_mut(s->doc, i);
 		l->opacity = o;
 		session_invalidate_layer(s, l);
 		if (l->visible && o > 0.0f && l->smart_dirty) { smart_rebuild_layer(s->doc, l); session_invalidate_layer(s, l); }
@@ -1624,7 +1625,7 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 	o = fclamp(o, 0, 1);
 	bool grp_done = false; /* as in layer_set_opacity */
 	if (s->doc->layers[i]->fill_opacity != o) {
-		Layer *l = doc_layer_mut(s->doc, i);
+		Layer *l = doc_layer_meta_mut(s->doc, i);
 		l->fill_opacity = o;
 		session_invalidate_layer(s, l);
 		/* Drop Shadow / Outer Glow knockout and Outside Stroke planes depend on Fill;
@@ -1643,7 +1644,7 @@ void layer_set_fill(Session *s, int i, float o, bool commit) {
 void layer_set_blend(Session *s, int i, BlendMode m) {
 	cache_async_wait(&s->cache);
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || s->doc->layers[i]->blend == m || !doc_layer_can(s->doc, i, LOCK_ACT_STYLE, false)) return;
-	Layer *l = doc_layer_mut(s->doc, i);
+	Layer *l = doc_layer_meta_mut(s->doc, i);
 	l->blend = m;
 	session_invalidate_layer(s, l);
 	if (l->fx && l->fx->on) session_refresh_layer_fx(s, l);
@@ -1661,7 +1662,7 @@ void layer_select(Session *s, int i) {
 void layer_rename(Session *s, int i, const char *name) {
 	if (!s->doc || i < 0 || i >= s->doc->nlayers || !name[0] || strcmp(s->doc->layers[i]->name, name) == 0 ||
 		!doc_layer_can(s->doc, i, LOCK_ACT_STYLE, false)) return;
-	snprintf(doc_layer_mut(s->doc, i)->name, sizeof s->doc->layers[i]->name, "%s", name);
+	snprintf(doc_layer_meta_mut(s->doc, i)->name, sizeof s->doc->layers[i]->name, "%s", name);
 	history_push(s, "Rename Layer");
 }
 
@@ -1826,7 +1827,7 @@ void layer_toggle_lock(Session *s, int i, int which) {
 	if (cl->is_background) return;
 	if (cl->kind == LAYER_GROUP && (which == 0 || which == 1)) return;
 	if (which != 3 && cl->locks.all) return;
-	Locks *k = &doc_layer_mut(s->doc, i)->locks;
+	Locks *k = &doc_layer_meta_mut(s->doc, i)->locks;
 	bool *f = which == 0 ? &k->transparent : which == 1 ? &k->pixels : which == 2 ? &k->position : &k->all;
 	*f = !*f;
 	history_push(s, "Lock Layer");

@@ -564,13 +564,14 @@ void pcc_lazy_attach(Layer *l, const wchar_t *path, PccLazyFile **shared, PccLaz
 	c->file = pcc_lazy_file_retain(pf);
 	c->px = px; c->npx = npx; c->mask = mask; c->nmask = nmask;
 	LayerLazy *lz = xcalloc(1, sizeof *lz);
-	lz->refs = 1; lz->state = 0;
+	lz->refs = 1;
 	lz->decode = pcc_lazy_decode; lz->close_handle = pcc_lazy_close; lz->free_ctx = pcc_lazy_free; lz->ctx = c;
 	Rect b = rect_make(0, 0, 0, 0);
 	for (int t = 0; t < npx; t++) b = rect_union(b, tile_rect(px[t].x, px[t].y));
 	for (int t = 0; t < nmask; t++) b = rect_union(b, tile_rect(mask[t].x, mask[t].y));
 	lz->bounds = b; lz->has_bounds = !rect_is_empty(b);
 	l->lazy = lz;
+	l->lazy_state = 0;
 }
 
 bool pcc_prepare_save_layers(const Document *d, char *err, size_t errcap) {
