@@ -75,6 +75,13 @@ PlatMmap *plat_mmap_open(const wchar_t *path);
 const uint8_t *plat_mmap_data(const PlatMmap *m, uint64_t *size_out);
 void plat_mmap_close(PlatMmap *m);
 
+/* Shared read-only file handle (plat_file_win32.c): positioned reads without locks,
+ * shared for read/write/delete so other programs can read, rename or delete the file. */
+typedef struct PlatRoFile PlatRoFile;
+PlatRoFile *plat_ro_open(const wchar_t *path);
+bool plat_ro_read_at(PlatRoFile *f, uint64_t off, void *p, size_t n);
+void plat_ro_close(PlatRoFile *f);
+
 /* process */
 typedef struct {
 	uint64_t private_bytes, peak_private_bytes;

@@ -387,7 +387,7 @@ static bool save_native(const Document *d, const wchar_t *path, char *err, size_
 	return committed;
 }
 
-static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batch, TileInterner *in, int32_t *out_pidx, const wchar_t *path, int64_t fsz, char *err, size_t errcap) {
+static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batch, TileInterner *in, int32_t *out_pidx, const wchar_t *path, PccLazyFile **lazy_file, int64_t fsz, char *err, size_t errcap) {
 	Layer l;
 	layer_init(&l, d, "");
 	uint8_t flags[8];
@@ -444,7 +444,7 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 			}
 		}
 	}
-	if (ok && lazy) { pcc_lazy_attach(dl, path, px_recs, npx, mask_recs, nmask); px_recs = mask_recs = NULL; }
+	if (ok && lazy) { pcc_lazy_attach(dl, path, lazy_file, px_recs, npx, mask_recs, nmask); px_recs = mask_recs = NULL; }
 	if (!ok) { xfree(px_recs); xfree(mask_recs); }
 	if (ver < 6) { surface_share_uniform(&dl->pixels, in); surface_share_uniform(&dl->mask, in); }
 	if (ok && ver >= 7 && (flags[0] & 2)) ok = pcc_rd_fx(f, dl, ver);
@@ -537,10 +537,12 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	pcc_batch_init(&batch);
 	TileInterner in = { 0 };
 	int32_t *pidx = (ver >= 9 && hdr[4] > 0) ? xmalloc(sizeof(int32_t) * (size_t)hdr[4]) : NULL;
+	PccLazyFile *lazy_file = NULL;
 	for (int i = 0; ok && i < hdr[4]; i++) {
 		io_progress(0.85f * ((float)i / (float)imax(1, hdr[4])), "Reading layers");
-		ok = open_native_layer(f, d, ver, &batch, &in, pidx ? &pidx[i] : NULL, path, fsz, err, errcap);
+		ok = open_native_layer(f, d, ver, &batch, &in, pidx ? &pidx[i] : NULL, path, &lazy_file, fsz, err, errcap);
 	}
+	pcc_lazy_file_release(lazy_file);
 	if (ok && ver >= 9 && pidx) {
 		for (int i = 0; i < d->nlayers; i++)
 			if (pidx[i] >= 0 && pidx[i] < d->nlayers) doc_set_parent(d, i, d->layers[pidx[i]]->id);
@@ -751,8 +753,7 @@ bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err
 	bool ok;
 	if (err && errcap) err[0] = 0;
 	if (io_is_native(path)) {
-		for (int i = 0; i < d->nlayers; i++) layer_ensure_loaded(d->layers[i]);
-		ok = save_native(d, path, err, errcap);
+		ok = pcc_prepare_save_layers(d, err, errcap) && save_native(d, path, err, errcap);
 		if (!ok && err && errcap && !err[0]) snprintf(err, errcap, "Could not write the document.");
 	} else if (psd_is_path(path) && cphoto_env_on("CPHOTO_PSD_SAVE")) {
 		ok = psd_save(d, path, _wcsicmp(ext_of(path), L"psb") == 0, err, errcap);

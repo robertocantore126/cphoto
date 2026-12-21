@@ -206,7 +206,16 @@ static bool app_ai_start(App *a, int kind, Rect box, int px, int py, SelOp op, c
 	return true;
 }
 
+static void app_check_lazy_error(App *a) {
+	char failed[96];
+	if (layer_lazy_take_failure(failed, sizeof failed)) {
+		snprintf(a->s.status, sizeof a->s.status, "Could not read layer \"%s\" from disk", failed);
+		a->dirty_chrome = true;
+	}
+}
+
 static void app_draw_chrome(App *a, Rect tab, Rect tools, Rect strip, Rect dock, Rect opt, Rect status, bool menu_owns_press) {
+	app_check_lazy_error(a);
 	Ui *u = &a->ui;
 	PC_ZONE_BEGIN_ID(panels, "ui.panels", CAT_UI);
 	if (!rect_is_empty(tab)) { PC_ZONE_BEGIN("ui.tab", CAT_UI); gui_doc_tab(a, tab); PC_ZONE_END(); }
@@ -712,7 +721,9 @@ bool app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
 	app_transform_poll(a);
 	app_ai_poll(a);
+	app_check_lazy_error(a);
 	bool refined = app_smart_poll(a, false); /* an edited Smart Object's contents were saved */
+	if (a->dirty_chrome) refined = true;
 	if (a->s.doc && !a->s.dragging && !a->gpu_canvas_active) {
 		int gen0 = a->s.cache.generation;
 		if (!cphoto_env_opt_in("CPHOTO_SYNC_COMPOSE")) {

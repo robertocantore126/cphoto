@@ -426,15 +426,63 @@ bool pcc_skip_tiles(FILE *f, Surface *s, int count, PccLazyTile **out, int *out_
 	return true;
 }
 
-bool pcc_read_lazy_tiles(FILE *f, Surface *s, const PccLazyTile *recs, int n) {
-	if (!f || !s || !recs || n <= 0) return true;
+struct PccLazyFile {
+	volatile long refs;
+	PlatRw lock;
+	wchar_t path[520];
+	PlatRoFile *ro;
+};
+
+static PccLazyFile *pcc_lazy_file_open(const wchar_t *path) {
+	PccLazyFile *pf = xcalloc(1, sizeof *pf);
+	pf->refs = 1;
+	if (path) wcsncpy(pf->path, path, 519);
+	pf->ro = plat_ro_open(pf->path);
+	return pf;
+}
+
+static PccLazyFile *pcc_lazy_file_retain(PccLazyFile *pf) {
+	if (pf) plat_inc(&pf->refs);
+	return pf;
+}
+
+void pcc_lazy_file_release(PccLazyFile *pf) {
+	if (!pf || plat_dec(&pf->refs) > 0) return;
+	if (pf->ro) plat_ro_close(pf->ro);
+	xfree(pf);
+}
+
+static void pcc_lazy_file_close_handle(PccLazyFile *pf) {
+	if (!pf) return;
+	plat_rw_exclusive(&pf->lock);
+	if (pf->ro) { plat_ro_close(pf->ro); pf->ro = NULL; }
+	plat_rw_exclusive_done(&pf->lock);
+}
+
+static PlatRoFile *pcc_lazy_file_acquire(PccLazyFile *pf) {
+	for (int tries = 0; tries < 4; tries++) {
+		plat_rw_shared(&pf->lock);
+		if (pf->ro) return pf->ro;
+		plat_rw_shared_done(&pf->lock);
+		plat_rw_exclusive(&pf->lock);
+		if (!pf->ro) pf->ro = plat_ro_open(pf->path);
+		bool have = pf->ro != NULL;
+		plat_rw_exclusive_done(&pf->lock);
+		if (!have) return NULL;
+	}
+	return NULL;
+}
+
+static bool pcc_read_lazy_tiles_ro(PlatRoFile *f, Surface *s, const PccLazyTile *recs, int n) {
+	if (!f || !s || !recs || n <= 0) return n <= 0;
 	size_t len = surface_tile_bytes(s), slot_max = lz4_bound(len);
 	int bpp = pf_bpp(s->fmt);
 	uint8_t *buf = xmalloc(slot_max);
 	bool ok = true;
 	for (int t = 0; ok && t < n; t++) {
 		const PccLazyTile *r = &recs[t];
-		if (r->n > slot_max || _fseeki64(f, (long long)r->off, SEEK_SET) != 0 || !rd(f, buf, r->n) || crc32_ieee(buf, r->n) != r->crc) { ok = false; break; }
+		bool fits = (r->kind == 0 && r->n == len) || (r->kind == 1 && r->n == (uint32_t)bpp && r->n <= len) || (r->kind == 2 && r->n > 0 && r->n <= slot_max);
+		if (!fits || r->off < 0 || !plat_ro_read_at(f, (uint64_t)r->off, buf, r->n) || crc32_ieee(buf, r->n) != r->crc) { ok = false; break; }
 		Tile *tile = NULL;
 		if (r->kind == 1) {
 			tile = tile_new(len);
@@ -456,45 +504,83 @@ bool pcc_read_lazy_tiles(FILE *f, Surface *s, const PccLazyTile *recs, int n) {
 }
 
 typedef struct {
-	wchar_t path[520];
+	PccLazyFile *file;
 	PccLazyTile *px, *mask;
 	int npx, nmask;
 } PccLazyCtx;
 
+static void pcc_lazy_close(void *ctx) {
+	PccLazyCtx *c = (PccLazyCtx *)ctx;
+	if (c && c->file) pcc_lazy_file_close_handle(c->file);
+}
+
 static void pcc_lazy_free(void *ctx) {
 	PccLazyCtx *c = (PccLazyCtx *)ctx;
 	if (!c) return;
+	pcc_lazy_file_release(c->file);
 	xfree(c->px);
 	xfree(c->mask);
 	xfree(c);
 }
 
-static void pcc_lazy_decode(Layer *l, void *ctx) {
+static bool pcc_lazy_decode(Layer *l, void *ctx) {
 	PccLazyCtx *c = (PccLazyCtx *)ctx;
-	if (!l || !c) return;
-	FILE *f = _wfopen(c->path, L"rb");
-	if (!f) return;
-	if (c->npx > 0) pcc_read_lazy_tiles(f, &l->pixels, c->px, c->npx);
-	if (l->has_mask && c->nmask > 0) pcc_read_lazy_tiles(f, &l->mask, c->mask, c->nmask);
-	fclose(f);
+	if (!l || !c || !c->file) return false;
+	bool has_px = c->npx > 0, has_mask = l->has_mask && c->nmask > 0;
+	if (!has_px && !has_mask) return true;
+	PlatRoFile *ro = pcc_lazy_file_acquire(c->file);
+	if (!ro) return false;
+	bool ok = true;
+	Surface tmp_px = { 0 }, tmp_mask = { 0 };
+	if (has_px) {
+		surface_init(&tmp_px, l->pixels.fmt, NULL);
+		memcpy(tmp_px.defbytes, l->pixels.defbytes, sizeof tmp_px.defbytes);
+		ok = pcc_read_lazy_tiles_ro(ro, &tmp_px, c->px, c->npx);
+	}
+	if (ok && has_mask) {
+		surface_init(&tmp_mask, l->mask.fmt, NULL);
+		memcpy(tmp_mask.defbytes, l->mask.defbytes, sizeof tmp_mask.defbytes);
+		ok = pcc_read_lazy_tiles_ro(ro, &tmp_mask, c->mask, c->nmask);
+	}
+	plat_rw_shared_done(&c->file->lock);
+	if (!ok) {
+		if (has_px) surface_free(&tmp_px);
+		if (has_mask) surface_free(&tmp_mask);
+		pcc_lazy_file_close_handle(c->file);
+		return false;
+	}
+	if (has_px) { uint64_t v = l->pixels.ver; surface_free(&l->pixels); tmp_px.ver = v + 1; l->pixels = tmp_px; }
+	if (has_mask) { uint64_t v = l->mask.ver; surface_free(&l->mask); tmp_mask.ver = v + 1; l->mask = tmp_mask; }
+	return true;
 }
 
-void pcc_lazy_attach(Layer *l, const wchar_t *path, PccLazyTile *px, int npx, PccLazyTile *mask, int nmask) {
+void pcc_lazy_attach(Layer *l, const wchar_t *path, PccLazyFile **shared, PccLazyTile *px, int npx, PccLazyTile *mask, int nmask) {
 	if (!l) { xfree(px); xfree(mask); return; }
-	if (!path) path = L"";
 	if (!px) npx = 0;
 	if (!mask) nmask = 0;
+	PccLazyFile *pf = (shared && *shared) ? *shared : pcc_lazy_file_open(path);
+	if (shared && !*shared) *shared = pf;
 	PccLazyCtx *c = xcalloc(1, sizeof *c);
-	wcsncpy(c->path, path, 519);
+	c->file = pcc_lazy_file_retain(pf);
 	c->px = px; c->npx = npx; c->mask = mask; c->nmask = nmask;
 	LayerLazy *lz = xcalloc(1, sizeof *lz);
 	lz->refs = 1; lz->state = 0;
-	lz->decode = pcc_lazy_decode; lz->free_ctx = pcc_lazy_free; lz->ctx = c;
+	lz->decode = pcc_lazy_decode; lz->close_handle = pcc_lazy_close; lz->free_ctx = pcc_lazy_free; lz->ctx = c;
 	Rect b = rect_make(0, 0, 0, 0);
 	for (int t = 0; t < npx; t++) b = rect_union(b, tile_rect(px[t].x, px[t].y));
 	for (int t = 0; t < nmask; t++) b = rect_union(b, tile_rect(mask[t].x, mask[t].y));
 	lz->bounds = b; lz->has_bounds = !rect_is_empty(b);
 	l->lazy = lz;
+}
+
+bool pcc_prepare_save_layers(const Document *d, char *err, size_t errcap) {
+	for (int i = 0; i < d->nlayers; i++) {
+		if (!layer_retry_load((Layer *)d->layers[i])) {
+			if (err && errcap) snprintf(err, errcap, "Could not save: layer \"%s\" could not be read from disk.", d->layers[i]->name);
+			return false;
+		}
+	}
+	return true;
 }
 
 bool pcc_batch_read_tiles(FILE *f, Surface *s, int count, TileReadBatch *b, TileInterner *in) {

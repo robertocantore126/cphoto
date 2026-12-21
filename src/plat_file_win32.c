@@ -287,3 +287,25 @@ void plat_mmap_close(PlatMmap *m) {
 	if (m->file && m->file != INVALID_HANDLE_VALUE) CloseHandle(m->file);
 	xfree(m);
 }
+
+struct PlatRoFile { HANDLE h; };
+
+PlatRoFile *plat_ro_open(const wchar_t *path) {
+	if (!path || !path[0]) return NULL;
+	HANDLE h = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+		NULL, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, NULL);
+	if (h == INVALID_HANDLE_VALUE) return NULL;
+	PlatRoFile *f = xmalloc(sizeof *f);
+	f->h = h;
+	return f;
+}
+
+bool plat_ro_read_at(PlatRoFile *f, uint64_t off, void *p, size_t n) {
+	return f && f->h != INVALID_HANDLE_VALUE && io_at(f->h, off, p, n, false);
+}
+
+void plat_ro_close(PlatRoFile *f) {
+	if (!f) return;
+	if (f->h != INVALID_HANDLE_VALUE) CloseHandle(f->h);
+	xfree(f);
+}

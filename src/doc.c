@@ -274,29 +274,6 @@ void layer_free(Layer *l) {
 	l->lazy = NULL;
 }
 
-LayerLazy *layer_lazy_retain(LayerLazy *lz) {
-	if (lz) plat_inc(&lz->refs);
-	return lz;
-}
-
-void layer_lazy_release(LayerLazy *lz) {
-	if (!lz || plat_dec(&lz->refs) > 0) return;
-	if (lz->free_ctx && lz->ctx) lz->free_ctx(lz->ctx);
-	xfree(lz);
-}
-
-void layer_ensure_loaded_slow(Layer *l) {
-	if (!l || !l->lazy) return;
-	LayerLazy *lz = l->lazy;
-	if (plat_cas(&lz->state, 1, 0) == 0) {
-		if (lz->decode) lz->decode(l, lz->ctx);
-		plat_barrier();
-		plat_xchg(&lz->state, 2);
-		return;
-	}
-	while (plat_cas(&lz->state, 2, 2) != 2) plat_sleep(0);
-}
-
 void layer_clone(Layer *dst, const Layer *src) {
 	layer_ensure_loaded(src);
 	*dst = *src;
@@ -308,7 +285,7 @@ void layer_clone(Layer *dst, const Layer *src) {
 	dst->shape = shape_retain(src->shape);
 	dst->fx = fx_retain(src->fx);
 	dst->fx_stack = fx_stack_retain(src->fx_stack);
-	dst->lazy = NULL;
+	dst->lazy = (src->lazy && src->lazy->state == 3) ? layer_lazy_retain(src->lazy) : NULL;
 }
 
 Layer *layer_retain(Layer *l) {
@@ -487,17 +464,6 @@ Layer *doc_layer_mut(Document *d, int index) {
 	d->struct_rev = l->gen;
 	doc_hot_mark(d, index);
 	return l;
-}
-
-void doc_detach_lazy(Document *d) {
-	if (!d) return;
-	for (int i = 0; i < d->nlayers; i++) {
-		if (!d->layers[i] || !d->layers[i]->lazy) continue;
-		Layer *l = doc_layer_mut(d, i);
-		if (!l || !l->lazy) continue;
-		layer_lazy_release(l->lazy);
-		l->lazy = NULL;
-	}
 }
 
 Layer *doc_active_mut(Document *d) {

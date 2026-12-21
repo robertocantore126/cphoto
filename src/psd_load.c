@@ -257,11 +257,11 @@ static void lazy_free_ctx(void *vctx) {
 	xfree(c);
 }
 
-static void lazy_decode_layer(Layer *l, void *vctx) {
+static bool lazy_decode_layer(Layer *l, void *vctx) {
 	LazyLayerCtx *c = (LazyLayerCtx *)vctx;
-	if (!c || !c->backing || !c->backing->base) return;
+	if (!c || !c->backing || !c->backing->base) return false;
 	int maxh = imax(rect_h(c->lr), rect_h(c->mr)) + 1;
-	if (maxh <= 0 || maxh > 300001) return;
+	if (maxh <= 0 || maxh > 300001) return false;
 	size_t *rows = xmalloc(sizeof(size_t) * (size_t)maxh * 5);
 	Plane pls[5] = { 0 };
 	Plane *rgba[4] = { NULL, NULL, NULL, NULL }, *mask = NULL;
@@ -294,6 +294,7 @@ static void lazy_decode_layer(Layer *l, void *vctx) {
 	}
 	for (int i = 0; i < used; i++) xfree(pls[i].zip_buf);
 	xfree(rows);
+	return ok;
 }
 
 static void attach_lazy_layer(Layer *l, PsdBacking *backing, const PsdLayer *pl, bool pixels) {

@@ -6,6 +6,7 @@
 #include "plat.h"
 #include "trace/trace.h"
 #include <string.h>
+#include <stdio.h>
 
 /* Documents waiting for the worker. Fixed slots: an edit after an undo must not allocate for this. */
 #define RECLAIM_SLOTS 16
@@ -388,4 +389,78 @@ bool doc_has_groups(const Document *d) {
 	for (int i = 0; i < d->nlayers; i++)
 		if (d->layers[i]->kind == LAYER_GROUP || d->layers[i]->parent_id != 0) return true;
 	return false;
+}
+
+/* ---- Lazy layer lifecycle and failure reporting ---- */
+
+LayerLazy *layer_lazy_retain(LayerLazy *lz) {
+	if (lz) plat_inc(&lz->refs);
+	return lz;
+}
+
+void layer_lazy_release(LayerLazy *lz) {
+	if (!lz || plat_dec(&lz->refs) > 0) return;
+	if (lz->free_ctx && lz->ctx) lz->free_ctx(lz->ctx);
+	xfree(lz);
+}
+
+static PlatRw g_lazy_fail_lock;
+static volatile long g_lazy_fail_pending;
+static char g_lazy_fail_name[96];
+
+static void lazy_note_failure(const char *name) {
+	plat_rw_exclusive(&g_lazy_fail_lock);
+	snprintf(g_lazy_fail_name, sizeof g_lazy_fail_name, "%s", name ? name : "layer");
+	plat_xchg(&g_lazy_fail_pending, 1);
+	plat_rw_exclusive_done(&g_lazy_fail_lock);
+}
+
+bool layer_lazy_take_failure(char *name, size_t cap) {
+	if (!g_lazy_fail_pending || plat_cas(&g_lazy_fail_pending, 0, 1) != 1) return false;
+	plat_rw_exclusive(&g_lazy_fail_lock);
+	if (name && cap) snprintf(name, cap, "%s", g_lazy_fail_name);
+	plat_rw_exclusive_done(&g_lazy_fail_lock);
+	return true;
+}
+
+void layer_ensure_loaded_slow(Layer *l) {
+	if (!l || !l->lazy) return;
+	LayerLazy *lz = l->lazy;
+	long st = plat_cas(&lz->state, 1, 0);
+	if (st == 0) {
+		bool ok = lz->decode ? lz->decode(l, lz->ctx) : true;
+		plat_barrier();
+		plat_xchg(&lz->state, ok ? 2 : 3);
+		if (!ok && plat_cas(&lz->reported, 1, 0) == 0) lazy_note_failure(l->name);
+		return;
+	}
+	if (st == 3) return;
+	while ((st = plat_cas(&lz->state, 2, 2)) != 2 && st != 3) plat_sleep(0);
+}
+
+bool layer_retry_load(Layer *l) {
+	if (!l || !l->lazy) return true;
+	LayerLazy *lz = l->lazy;
+	if (lz->state == 2) return true;
+	if (lz->state == 3) {
+		if (lz->close_handle && lz->ctx) lz->close_handle(lz->ctx);
+		plat_cas(&lz->state, 0, 3);
+	}
+	layer_ensure_loaded_slow(l);
+	return lz->state == 2;
+}
+
+void doc_detach_lazy(Document *d) {
+	if (!d) return;
+	for (int i = 0; i < d->nlayers; i++) {
+		if (!d->layers[i] || !d->layers[i]->lazy) continue;
+		Layer *l = doc_layer_mut(d, i);
+		if (!l || !l->lazy) continue;
+		if (l->lazy->state == 3) {
+			if (l->lazy->close_handle && l->lazy->ctx) l->lazy->close_handle(l->lazy->ctx);
+			continue;
+		}
+		layer_lazy_release(l->lazy);
+		l->lazy = NULL;
+	}
 }

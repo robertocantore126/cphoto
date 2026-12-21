@@ -22,26 +22,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part A: data loss and crashes
 
-### A3. A layer that cannot be read becomes blank, and saving makes it permanent — Confirmed
-
-- **Problem:** open a .pcc with a hidden layer, remove or replace the file, then save elsewhere. The save
-  succeeds and the layer is empty in the new file.
-- **Cause:** `pcc_lazy_decode` (`io_tiles.c:472`) ignores a failed open, read or checksum. The layer is
-  then marked as loaded.
-- **Fix:**
-  1. Make `LayerLazy.decode` (`doc.h:293`) return `bool`. Add state 3 = failed. Update the PSD decoder's
-     signature too; returning its existing result is enough.
-  2. Decode into temporary surfaces and move them into the layer only on success, so a failure never
-     leaves half a layer.
-  3. `doc_detach_lazy` must keep the source of a failed layer.
-  4. Before saving, try failed layers once more. If one still fails, refuse the save and name the layer.
-     Check the document being saved; a failed layer in an old history state must not block it.
-  5. Show a status message the first time a layer fails.
-  6. Open the .pcc once and share that handle between its layers (reference counted), instead of
-     reopening by path. Allow other programs to read, rename and delete it.
-- **Watch out:** the handle must be closed before cphoto replaces that same file. `session_save_path` and
-  `c_save_a_copy` already detach the document and history; A6 adds the snapshots.
-
 ### A4. Memory corruption after updating a Smart Object whose filter has a mask — Confirmed
 
 - **Problem:** memory is used after it was freed. It follows Edit Contents, Replace Contents or a linked

@@ -293,8 +293,10 @@ typedef struct {
 typedef struct Layer Layer;
 typedef struct LayerLazy {
 	volatile long refs;
-	volatile long state; /* 0 = unloaded, 1 = loading, 2 = loaded */
-	void (*decode)(Layer *l, void *ctx);
+	volatile long state; /* 0 = unloaded, 1 = loading, 2 = loaded, 3 = failed */
+	volatile long reported;
+	bool (*decode)(Layer *l, void *ctx);
+	void (*close_handle)(void *ctx);
 	void (*free_ctx)(void *ctx);
 	void *ctx;
 	Rect bounds;
@@ -376,8 +378,10 @@ static inline bool layer_fill_content_linked(const Layer *l) {
 LayerLazy *layer_lazy_retain(LayerLazy *lz);
 void layer_lazy_release(LayerLazy *lz);
 void layer_ensure_loaded_slow(Layer *l);
+bool layer_retry_load(Layer *l);
+bool layer_lazy_take_failure(char *name, size_t cap);
 static inline void layer_ensure_loaded(const Layer *l) {
-	if (l && l->lazy && l->lazy->state != 2) layer_ensure_loaded_slow((Layer *)l);
+	if (l && l->lazy && l->lazy->state != 2 && l->lazy->state != 3) layer_ensure_loaded_slow((Layer *)l);
 }
 
 #define MAX_ALPHA_CHANNELS 16
