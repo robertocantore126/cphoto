@@ -157,6 +157,17 @@ void smart_release(SmartData *s) {
 	xfree(s);
 }
 
+void smart_copy_filters(SmartData *dst, const SmartData *src) {
+	int n = iclamp(src->n_filters, 0, SMART_MAX_FILTERS);
+	dst->n_filters = n;
+	for (int i = 0; i < n; i++) {
+		dst->filters[i] = src->filters[i];
+		if (src->filters[i].has_mask) surface_clone(&dst->filters[i].mask, &src->filters[i].mask);
+		else memset(&dst->filters[i].mask, 0, sizeof dst->filters[i].mask);
+	}
+	for (int i = n; i < SMART_MAX_FILTERS; i++) memset(&dst->filters[i], 0, sizeof dst->filters[i]);
+}
+
 SmartData *layer_smart_mut(Layer *l) {
 	if (!l || !l->smart) return NULL;
 	if (l->smart->refs <= 1) return l->smart;
@@ -166,7 +177,7 @@ SmartData *layer_smart_mut(Layer *l) {
 	n->refs = 1;
 	surface_clone(&n->source, &o->source);
 	surface_clone(&n->filter_mask, &o->filter_mask);
-	for (int i = 0; i < o->n_filters; i++) if (o->filters[i].has_mask) surface_clone(&n->filters[i].mask, &o->filters[i].mask);
+	smart_copy_filters(n, o);
 	if (o->raw && o->raw_len > 0) {
 		n->raw = xmalloc(o->raw_len);
 		memcpy(n->raw, o->raw, o->raw_len);

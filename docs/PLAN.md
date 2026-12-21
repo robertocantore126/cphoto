@@ -22,16 +22,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part A: data loss and crashes
 
-### A4. Memory corruption after updating a Smart Object whose filter has a mask — Confirmed
-
-- **Problem:** memory is used after it was freed. It follows Edit Contents, Replace Contents or a linked
-  file update.
-- **Cause:** `adopt_transform` (`engine_smart_contents.c:124`) copies `filters` with `memcpy`, including
-  each filter's `mask` surface. Two Smart Objects then own the same tiles.
-- **Fix:** write one helper that copies the filter list and calls `surface_clone` for each filter with
-  `has_mask`. Use it here and in `layer_smart_mut` (`doc.c:160`). Look for other `memcpy` or struct copies
-  of `filters` and use it there too.
-
 ### A5. "Don't Save", then Cancel, turns off the unsaved warning — Read
 
 - **Problem:** with unsaved edits choose Open, "Don't Save", then cancel the file picker. The document

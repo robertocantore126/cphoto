@@ -118,8 +118,7 @@ static void adopt_transform(SmartData *nsd, const SmartData *osd) {
 		double c[4][2] = { { dx, dy }, { dx + nw, dy }, { dx + nw, dy + nh }, { dx, dy + nh } };
 		for (int i = 0; i < 4; i++) homography_apply(&h, c[i][0], c[i][1], &nsd->quad[i][0], &nsd->quad[i][1]);
 	}
-	nsd->n_filters = osd->n_filters;
-	memcpy(nsd->filters, osd->filters, sizeof osd->filters);
+	smart_copy_filters(nsd, osd);
 	nsd->filters_enabled = osd->filters_enabled; nsd->filters_expanded = osd->filters_expanded;
 	nsd->has_filter_mask = osd->has_filter_mask; nsd->filter_mask_enabled = osd->filter_mask_enabled;
 	surface_free(&nsd->filter_mask);

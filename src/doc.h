@@ -534,6 +534,7 @@ void fx_release(Fx *fx);
 void fx_stack_release(FxStack *st);
 SmartData *smart_retain(SmartData *s);
 void smart_release(SmartData *s);
+void smart_copy_filters(SmartData *dst, const SmartData *src);
 SmartData *layer_smart_mut(Layer *l);
 bool doc_layer_init_smart(const Document *d, Layer *l);
 TextData *text_retain(TextData *t);
