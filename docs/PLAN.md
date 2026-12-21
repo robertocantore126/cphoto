@@ -38,9 +38,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part E: other speed work
 
-- **E4. Small edits copy large data — Read.** `layer_smart_mut` (`doc.c:160`) copies all contents, up to
-  1 GB, to change one filter value. The colour profile is copied at every history step. Share both with a
-  reference count.
 - **E5. Removing cached composites scans the whole cache — Read.** `tree_cache_pick_victim`
   (`compose_tree.c:138`) walks the full list for every tile it removes, under the lock. Choose from the
   oldest 64 entries, and keep the protection for chunk tiles.

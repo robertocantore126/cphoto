@@ -73,6 +73,12 @@ typedef struct {
 
 typedef struct {
 	volatile long refs;
+	size_t len;
+	uint8_t *data;
+} SharedBuf;
+
+typedef struct {
+	volatile long refs;
 	Surface source;     /* original un-transformed, un-filtered source pixels in (0..src_w, 0..src_h) */
 	int src_w, src_h;
 	double quad[4][2];  /* TL, TR, BR, BL in document pixel coords */
@@ -84,6 +90,7 @@ typedef struct {
 	Surface filter_mask;
 	bool has_filter_mask;
 	bool filter_mask_enabled;
+	SharedBuf *raw_buf;
 	uint8_t *raw;
 	size_t raw_len;
 	char ext[16];
@@ -487,6 +494,7 @@ typedef struct Document {
 	float global_light_altitude;
 	DocPattern **patterns; /* shared with snapshots: doc_clone retains, doc_free releases */
 	int npatterns;
+	SharedBuf *icc_buf;
 	uint8_t *icc_data;
 	size_t icc_size;
 	char icc_name[64];
@@ -540,8 +548,13 @@ FxStack *layer_fx_stack_mut(Layer *l);
 void layer_fx_drop(Layer *l);
 void fx_release(Fx *fx);
 void fx_stack_release(FxStack *st);
+SharedBuf *shared_buf_new(uint8_t *data, size_t len); /* takes ownership of data */
+SharedBuf *shared_buf_copy(const uint8_t *data, size_t len);
+SharedBuf *shared_buf_retain(SharedBuf *b);
+void shared_buf_release(SharedBuf *b);
 SmartData *smart_retain(SmartData *s);
 void smart_release(SmartData *s);
+void smart_set_raw(SmartData *s, uint8_t *data, size_t len);
 void smart_copy_filters(SmartData *dst, const SmartData *src);
 SmartData *layer_smart_mut(Layer *l);
 bool doc_layer_init_smart(const Document *d, Layer *l);

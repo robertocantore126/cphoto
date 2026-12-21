@@ -511,12 +511,11 @@ bool pcc_rd_smart_raw(FILE *f, SmartData *sm, int32_t raw_len, int64_t file_size
 		if (err && errcap) snprintf(err, errcap, "Smart Object contents are truncated.");
 		return false;
 	}
-	sm->raw = xmalloc((size_t)raw_len);
-	if (!rd(f, sm->raw, (size_t)raw_len)) {
-		xfree(sm->raw);
-		sm->raw = NULL;
+	uint8_t *raw = xmalloc((size_t)raw_len);
+	if (!rd(f, raw, (size_t)raw_len)) {
+		xfree(raw);
 		return false;
 	}
-	sm->raw_len = (size_t)raw_len;
+	smart_set_raw(sm, raw, (size_t)raw_len);
 	return true;
 }

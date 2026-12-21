@@ -77,6 +77,41 @@ void doc_layers_reserve(Document *d, int n) {
 	d->cap = c;
 }
 
+SharedBuf *shared_buf_new(uint8_t *data, size_t len) {
+	if (!data || len == 0) { xfree(data); return NULL; }
+	SharedBuf *b = xmalloc(sizeof *b);
+	b->refs = 1;
+	b->len = len;
+	b->data = data;
+	return b;
+}
+
+SharedBuf *shared_buf_copy(const uint8_t *data, size_t len) {
+	if (!data || len == 0) return NULL;
+	uint8_t *copy = xmalloc(len);
+	memcpy(copy, data, len);
+	return shared_buf_new(copy, len);
+}
+
+SharedBuf *shared_buf_retain(SharedBuf *b) {
+	if (b) plat_inc(&b->refs);
+	return b;
+}
+
+void shared_buf_release(SharedBuf *b) {
+	if (!b || plat_dec(&b->refs) > 0) return;
+	xfree(b->data);
+	xfree(b);
+}
+
+void smart_set_raw(SmartData *s, uint8_t *data, size_t len) {
+	if (!s) { xfree(data); return; }
+	shared_buf_release(s->raw_buf);
+	s->raw_buf = shared_buf_new(data, len);
+	s->raw = s->raw_buf ? s->raw_buf->data : NULL;
+	s->raw_len = s->raw_buf ? s->raw_buf->len : 0;
+}
+
 void doc_clone_into(Document *d, const Document *s) {
 	*d = *s;
 	d->llist = NULL;
@@ -106,13 +141,9 @@ void doc_clone_into(Document *d, const Document *s) {
 			plat_inc(&d->patterns[i]->refs);
 		}
 	}
-	d->icc_data = NULL;
-	d->icc_size = 0;
-	if (s->icc_data && s->icc_size > 0) {
-		d->icc_data = xmalloc(s->icc_size);
-		memcpy(d->icc_data, s->icc_data, s->icc_size);
-		d->icc_size = s->icc_size;
-	}
+	d->icc_buf = shared_buf_retain(s->icc_buf);
+	d->icc_data = d->icc_buf ? d->icc_buf->data : NULL;
+	d->icc_size = d->icc_buf ? d->icc_buf->len : 0;
 	d->preview = doc_preview_retain(s->preview);
 }
 

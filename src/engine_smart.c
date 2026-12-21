@@ -540,9 +540,9 @@ bool smart_load_image(const wchar_t *path, const Document *ref_doc, SmartData **
 	if (f) {
 		_fseeki64(f, 0, SEEK_END); long long sz = _ftelli64(f); _fseeki64(f, 0, SEEK_SET);
 		if (sz > 0 && sz <= SMART_RAW_MAX) {
-			sd->raw = xmalloc((size_t)sz);
-			if (fread(sd->raw, 1, (size_t)sz, f) == (size_t)sz) sd->raw_len = (size_t)sz;
-			else { xfree(sd->raw); sd->raw = NULL; }
+			uint8_t *raw = xmalloc((size_t)sz);
+			if (fread(raw, 1, (size_t)sz, f) == (size_t)sz) smart_set_raw(sd, raw, (size_t)sz);
+			else xfree(raw);
 		}
 		fclose(f);
 	}

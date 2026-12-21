@@ -102,7 +102,9 @@ bool smart_load_contents(const wchar_t *path, const Document *ref, SmartData **o
 	SmartData *sd = smart_new(ref, nd->w, nd->h);
 	composite_into(nd, &sd->source);
 	doc_free(nd);
-	if (!read_file_bytes(path, &sd->raw, &sd->raw_len)) { smart_release(sd); return false; }
+	uint8_t *raw = NULL; size_t raw_len = 0;
+	if (!read_file_bytes(path, &raw, &raw_len)) { smart_release(sd); return false; }
+	smart_set_raw(sd, raw, raw_len);
 	snprintf(sd->ext, sizeof sd->ext, "pcc");
 	*out = sd;
 	return true;
@@ -283,14 +285,17 @@ bool layer_convert_selection_to_smart(Session *s) {
 	Document *nd = nested_document(d, take, b, name);
 	SmartData *sd = smart_new(d, rect_w(b), rect_h(b));
 	composite_into(nd, &sd->source);
-	bool ok = nested_bytes(nd, tl->id, &sd->raw, &sd->raw_len);
+	uint8_t *raw = NULL; size_t raw_len = 0;
+	bool ok = nested_bytes(nd, tl->id, &raw, &raw_len);
 	doc_free(nd);
 	if (!ok) {
+		xfree(raw);
 		smart_release(sd);
 		xfree(take);
 		snprintf(s->status, sizeof s->status, "Could not convert: the contents could not be written");
 		return false;
 	}
+	smart_set_raw(sd, raw, raw_len);
 	snprintf(sd->ext, sizeof sd->ext, "pcc");
 	double q[4][2] = { { b.x0, b.y0 }, { b.x1, b.y0 }, { b.x1, b.y1 }, { b.x0, b.y1 } };
 	memcpy(sd->quad, q, sizeof q);

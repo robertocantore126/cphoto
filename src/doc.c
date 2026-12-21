@@ -153,7 +153,7 @@ void smart_release(SmartData *s) {
 	surface_free(&s->source);
 	surface_free(&s->filter_mask);
 	for (int i = 0; i < s->n_filters; i++) if (s->filters[i].has_mask) surface_free(&s->filters[i].mask);
-	xfree(s->raw);
+	shared_buf_release(s->raw_buf);
 	xfree(s);
 }
 
@@ -178,13 +178,9 @@ SmartData *layer_smart_mut(Layer *l) {
 	surface_clone(&n->source, &o->source);
 	surface_clone(&n->filter_mask, &o->filter_mask);
 	smart_copy_filters(n, o);
-	if (o->raw && o->raw_len > 0) {
-		n->raw = xmalloc(o->raw_len);
-		memcpy(n->raw, o->raw, o->raw_len);
-	} else {
-		n->raw = NULL;
-		n->raw_len = 0;
-	}
+	n->raw_buf = shared_buf_retain(o->raw_buf);
+	n->raw = n->raw_buf ? n->raw_buf->data : NULL;
+	n->raw_len = n->raw_buf ? n->raw_buf->len : 0;
 	smart_release(o);
 	l->smart = n;
 	return n;
@@ -437,13 +433,10 @@ const DocPattern *doc_pattern_find(const Document *d, const char *id) {
 
 void doc_set_icc(Document *d, const uint8_t *data, size_t len, const char *name) {
 	if (!d) return;
-	xfree(d->icc_data);
-	d->icc_data = NULL; d->icc_size = 0;
-	if (data && len > 0) {
-		d->icc_data = xmalloc(len);
-		memcpy(d->icc_data, data, len);
-		d->icc_size = len;
-	}
+	shared_buf_release(d->icc_buf);
+	d->icc_buf = shared_buf_copy(data, len);
+	d->icc_data = d->icc_buf ? d->icc_buf->data : NULL;
+	d->icc_size = d->icc_buf ? d->icc_buf->len : 0;
 	snprintf(d->icc_name, sizeof d->icc_name, "%s", (name && name[0]) ? name : "sRGB IEC61966-2.1");
 }
 
@@ -464,7 +457,7 @@ void doc_free_fields(Document *d) {
 	for (int i = 0; i < d->nchannels; i++) surface_free(&d->channels[i].data);
 	for (int i = 0; i < d->npatterns; i++) pattern_release(d->patterns[i]);
 	xfree(d->patterns);
-	xfree(d->icc_data);
+	shared_buf_release(d->icc_buf);
 	doc_preview_release(d->preview);
 	memset(d, 0, sizeof *d);
 }
