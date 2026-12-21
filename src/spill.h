@@ -94,6 +94,7 @@ void spill_reset_peak(void);
 void spill_pool_drain(void); /* frees the recycled tile buffers (a closed document returns its RAM) */
 /* Evict down to target bytes now, on this thread (tests, and before a big allocation). */
 void spill_evict_to(int64_t target);
+void spill_set_ui_thread(void);
 void spill_frame_begin(void); /* L7: advance frame epoch so clock evictor holds current-frame tiles */
 
 /* Unified memory budget (Step 5 + M1): display cache, tree cache & scratch under one budget. */

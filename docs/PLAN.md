@@ -38,8 +38,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part E: other speed work
 
-- **E3. The UI thread can be made to clean up memory — Read.** `maybe_evict` (`spill.c:232`) runs a full
-  sweep on whichever thread crosses the limit. On the UI thread, wake the evictor and stop after 2 ms.
 - **E4. Small edits copy large data — Read.** `layer_smart_mut` (`doc.c:160`) copies all contents, up to
   1 GB, to change one filter value. The colour profile is copied at every history step. Share both with a
   reference count.

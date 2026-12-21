@@ -685,6 +685,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	par_init();
 	io_init();
 	start_scratch();
+	spill_set_ui_thread();
 
 	/* the bench runs before any window exists: no UI, no assets, no interaction */
 	int argc = 0;

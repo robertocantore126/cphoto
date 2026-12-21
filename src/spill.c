@@ -210,16 +210,20 @@ static int64_t raw_budget(int64_t b) {
 static bool tier_over(void) { return cphoto_env_on("CPHOTO_RAM_TIER") && g_packed > ram_tier_cap(); }
 static bool tier_hard_over(void) { int64_t cap = ram_tier_cap(); return cphoto_env_on("CPHOTO_RAM_TIER") && g_packed > cap + cap / 8; }
 
+static uint32_t g_ui_tid;
+void spill_set_ui_thread(void) { g_ui_tid = plat_thread_id(); }
+
 static void maybe_evict(void) {
 	if (!g_active) { retry_if_due(); return; }
 	int64_t b = raw_budget(g_active), r = budgeted_resident();
 	bool over = tier_over();
 	if (r <= b && !over) return;
 	if (g_wake) plat_event_set(g_wake);
-	if (r > b + b / 16 || tier_hard_over()) { /* hard ceiling: one thread sweeps down to target; others yield */
+	if (r > b + b / 16 || tier_hard_over()) { /* hard ceiling: one thread sweeps; UI caps at 2 ms */
 		plat_add64(&g_waits, 1);
-		if (plat_cas(&g_sweeping, 1, 0) == 0) { sweep_ex(b * 9 / 10, 2 * (int64_t)g_nreg + 64, 1); plat_xchg(&g_sweeping, 0); }
-		else plat_sleep(1);
+		bool is_ui = (g_ui_tid != 0 && plat_thread_id() == g_ui_tid);
+		if (plat_cas(&g_sweeping, 1, 0) == 0) { sweep_ex(b * 9 / 10, 2 * (int64_t)g_nreg + 64, is_ui ? 3 : 1); plat_xchg(&g_sweeping, 0); }
+		else if (!is_ui) plat_sleep(1);
 	}
 }
 
@@ -585,8 +589,8 @@ done:
  * then unreferenced resident tiles until resident <= target. */
 static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
 	spill_pool_drain();
-	int64_t freed = 0, scanned = 0; bool full = (mode == 2), inc = (mode == 0) && !cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP");
-	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * 4ULL) / 1000ULL : 0;
+	int64_t freed = 0, scanned = 0; bool full = (mode == 2), ui_cap = (mode == 3), inc = ui_cap || ((mode == 0) && !cphoto_env_opt_in("CPHOTO_SPILL_FULL_SWEEP"));
+	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * (ui_cap ? 2ULL : 4ULL)) / 1000ULL : 0;
 	if (budgeted_resident() > target) {
 		ExtEvictor cbs[MAX_EXT_EVICTORS]; plat_rw_exclusive(&g_ext_exec_lock); plat_rw_exclusive(&g_ext_lock);
 		int nc = g_n_ext_evict; for (int i = 0; i < nc; i++) cbs[i] = g_ext_evict[i];
