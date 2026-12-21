@@ -22,15 +22,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part A: data loss and crashes
 
-### A2. Convert to Layers empties hidden layers — Confirmed
-
-- **Problem:** convert two ungrouped layers, one hidden, to a Smart Object and then back to layers. The
-  hidden one comes back empty.
-- **Cause:** `layer_smart_convert_to_layers` (`engine_smart_contents.c:339`) deletes the temporary file
-  right after `io_open`. Hidden layers are read from that file later.
-- **Fix:** call `doc_detach_lazy(nd)` between the open and the delete, and stop with an error if a layer
-  failed to load (see A3).
-
 ### A3. A layer that cannot be read becomes blank, and saving makes it permanent — Confirmed
 
 - **Problem:** open a .pcc with a hidden layer, remove or replace the file, then save elsewhere. The save

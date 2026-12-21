@@ -336,8 +336,16 @@ bool layer_smart_convert_to_layers(Session *s, int idx) {
 	char err[256];
 	if (!temp_contents_path("unpack", l->id, path, sizeof path / sizeof *path) || !write_file_bytes(path, sd->raw, sd->raw_len)) return false;
 	Document *nd = io_open(path, err, sizeof err);
+	if (nd) doc_detach_lazy(nd);
 	plat_file_delete(path);
 	if (!nd || nd->nlayers == 0) { if (nd) doc_free(nd); return false; }
+	for (int i = 0; i < nd->nlayers; i++) {
+		if (nd->layers[i]->lazy) {
+			snprintf(s->status, sizeof s->status, "Could not convert to layers: layer \"%s\" failed to load", nd->layers[i]->name);
+			doc_free(nd);
+			return false;
+		}
+	}
 	engine_doc_translate(nd, (int)llround(x0), (int)llround(y0));
 	/* fresh ids: a copy of this Smart Object may give the same layers back again */
 	uint64_t *old_ids = xmalloc(sizeof(uint64_t) * (size_t)nd->nlayers), *new_ids = xmalloc(sizeof(uint64_t) * (size_t)nd->nlayers);
