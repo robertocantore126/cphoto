@@ -105,17 +105,26 @@ size_t lz4_decompress(const uint8_t *src, size_t n, uint8_t *dst, size_t cap) {
 }
 
 uint32_t crc32_ieee(const uint8_t *p, size_t n) {
-	static uint32_t table[256];
+	static uint32_t t[8][256];
 	static volatile int ready;
 	if (!ready) { /* idempotent: racing threads compute the same table */
 		for (uint32_t i = 0; i < 256; i++) {
 			uint32_t c = i;
-			for (int k = 0; k < 8; k++) c = c & 1 ? 0xEDB88320u ^ (c >> 1) : c >> 1;
-			table[i] = c;
+			for (int k = 0; k < 8; k++) c = (c & 1u) ? (0xEDB88320u ^ (c >> 1)) : (c >> 1);
+			t[0][i] = c;
 		}
+		for (int s = 1; s < 8; s++)
+			for (uint32_t i = 0; i < 256; i++)
+				t[s][i] = (t[s - 1][i] >> 8) ^ t[0][t[s - 1][i] & 0xFFu];
 		ready = 1;
 	}
 	uint32_t c = 0xFFFFFFFFu;
-	for (size_t i = 0; i < n; i++) c = table[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+	size_t i = 0;
+	for (; i + 8 <= n; i += 8) {
+		uint32_t lo = read32(p + i) ^ c, hi = read32(p + i + 4);
+		c = t[7][lo & 0xFFu] ^ t[6][(lo >> 8) & 0xFFu] ^ t[5][(lo >> 16) & 0xFFu] ^ t[4][lo >> 24]
+		  ^ t[3][hi & 0xFFu] ^ t[2][(hi >> 8) & 0xFFu] ^ t[1][(hi >> 16) & 0xFFu] ^ t[0][hi >> 24];
+	}
+	for (; i < n; i++) c = t[0][(c ^ p[i]) & 0xFFu] ^ (c >> 8);
 	return c ^ 0xFFFFFFFFu;
 }

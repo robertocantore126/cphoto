@@ -38,8 +38,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part E: other speed work
 
-- **E2. The checksum is slow — Confirmed, 535 MB/s.** Rewrite `crc32_ieee` (`lz4.c:102`) with
-  slicing-by-8. The result must stay identical.
 - **E3. The UI thread can be made to clean up memory — Read.** `maybe_evict` (`spill.c:232`) runs a full
   sweep on whichever thread crosses the limit. On the UI thread, wake the evictor and stop after 2 ms.
 - **E4. Small edits copy large data — Read.** `layer_smart_mut` (`doc.c:160`) copies all contents, up to
