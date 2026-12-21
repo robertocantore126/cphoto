@@ -308,6 +308,34 @@ static const Layer *history_find_layer(const Document *d, int hint, uint64_t id)
 	return NULL;
 }
 
+static int64_t smart_delta_bytes(const SmartData *a, const SmartData *b) {
+	if (!a || a == b) return 0;
+	int64_t n = surface_delta_bytes(&a->source, b ? &b->source : NULL);
+	if (a->has_filter_mask)
+		n += surface_delta_bytes(&a->filter_mask, (b && b->has_filter_mask) ? &b->filter_mask : NULL);
+	for (int k = 0; k < a->n_filters && k < SMART_MAX_FILTERS; k++) {
+		if (a->filters[k].has_mask)
+			n += surface_delta_bytes(&a->filters[k].mask,
+				(b && k < b->n_filters && b->filters[k].has_mask) ? &b->filters[k].mask : NULL);
+	}
+	if (a->raw && a->raw_len > 0 && (!b || b->raw != a->raw)) n += (int64_t)a->raw_len;
+	return n;
+}
+
+static int64_t fx_stack_delta_bytes(const FxStack *a, const FxStack *b) {
+	if (!a || a == b) return 0;
+	int64_t n = 0;
+	for (int k = 0; k < a->next; k++) {
+		if (!a->ext[k].no_pixels)
+			n += surface_delta_bytes(&a->ext[k].pixels, (b && k < b->next && !b->ext[k].no_pixels) ? &b->ext[k].pixels : NULL);
+	}
+	for (int k = 0; k < a->nover; k++) {
+		if (!a->over[k].no_pixels)
+			n += surface_delta_bytes(&a->over[k].pixels, (b && k < b->nover && !b->over[k].no_pixels) ? &b->over[k].pixels : NULL);
+	}
+	return n;
+}
+
 static int64_t history_delta_bytes(const Document *older, const Document *newer) {
 	if (!older) return 0;
 	int64_t b = 0;
@@ -317,7 +345,15 @@ static int64_t history_delta_bytes(const Document *older, const Document *newer)
 		if (m == l) continue;
 		b += surface_delta_bytes(&l->pixels, m ? &m->pixels : NULL);
 		if (l->has_mask) b += surface_delta_bytes(&l->mask, (m && m->has_mask) ? &m->mask : NULL);
+		b += smart_delta_bytes(l->smart, m ? m->smart : NULL);
+		b += fx_stack_delta_bytes(l->fx_stack, m ? m->fx_stack : NULL);
 	}
+	for (int i = 0; i < older->nchannels; i++)
+		b += surface_delta_bytes(&older->channels[i].data, (newer && i < newer->nchannels) ? &newer->channels[i].data : NULL);
+	if (older->has_selection)
+		b += surface_delta_bytes(&older->selection, (newer && newer->has_selection) ? &newer->selection : NULL);
+	if (older->has_prev_selection)
+		b += surface_delta_bytes(&older->prev_selection, (newer && newer->has_prev_selection) ? &newer->prev_selection : NULL);
 	return b;
 }
 

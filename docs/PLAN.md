@@ -30,8 +30,6 @@ run) or **Suspected** (check before fixing).
 
 ## Part C: smaller bugs
 
-- **C2. History memory is undercounted — Read.** `history_delta_bytes` (`engine.c`) counts pixels and
-  masks only. Add Smart Object source and contents, effects, alpha channels and the selection.
 - **C3. Large placed images silently lose their original — Read.** `smart_load_image`
   (`engine_smart.c:542`) keeps the original only up to 128 MB. Use the A1 limit, and show a message when
   the original is not kept.
