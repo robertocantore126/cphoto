@@ -198,7 +198,7 @@ bool layer_recipe_settle(const Layer *cl) {
 	Layer *l = (Layer *)cl; /* neither field is content: every holder of the layer means the same pixels */
 	if (!l->recipe && !l->approx_shown) return false;
 	if (l->recipe && l->recipe->brief && l->recipe->out_ver == l->pixels.ver && !l->approx_shown) return false; /* for the first view of it */
-	if (surface_waits(&l->pixels)) return false;
+	if (surface_waits(&l->pixels) || (l->has_mask && surface_waits(&l->mask))) return false;
 	if (l->recipe) set_recipe(l, NULL);
 	return plat_xchg(&l->approx_shown, 0) != 0;
 }

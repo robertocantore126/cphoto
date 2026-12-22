@@ -9,6 +9,8 @@
 #include "engine.h"
 #include "engine_fx_later.h"
 #include "doc_recipe.h"
+#include "paint.h"
+#include "raster_defer.h"
 #include "ops.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -232,6 +234,35 @@ static void h7_pixels_poll_after_undo_redo(void) {
 	check(settled && !s.doc->layers[1]->approx_shown, "H7 session_pixels_poll settles approx_shown after undo/redo");
 }
 
+static void h8_recipe_settle_waits_for_mask(void) {
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 1024, 1024, 0, "h8");
+	cmd_run(&s, "layer.new");
+	layer_add_mask(&s, false);
+	Layer *l = doc_layer_mut(s.doc, 1);
+	BrushSettings b;
+	brush_default(&b);
+	b.size = 600.0f; b.hardness = 0.0f; b.opacity = 1.0f; b.flow = 1.0f;
+	StrokeRenderer r;
+	stroke_begin_mask(&r, &b, &l->mask, NULL, rect_make(0, 0, 1024, 1024));
+	stroke_set_view(&r, rect_make(0, 0, 256, 256), 1);
+	StrokePoint p0 = { 512.0, 512.0, 1.0f, 0, 0, 0 }, p1 = { 700.0, 700.0, 1.0f, 0, 0, 0 };
+	stroke_add(&r, p0, &l->mask);
+	stroke_add(&r, p1, &l->mask);
+	bool minis = false, left = stroke_left_tiles(&r, &minis);
+	stroke_end(&r);
+	check(left, "H8 big mask brush stroke leaves deferred mask tiles");
+	layer_recipe_shown(l);
+	bool premature = layer_recipe_settle(l);
+	check(!premature && l->approx_shown != 0, "H8 layer_recipe_settle waits while &l->mask has deferred tiles");
+	/* Realize all mask tiles and verify it now settles cleanly. */
+	float *tmp = pc_alloc(1024u * 1024u * sizeof(float), MEM_SCRATCH);
+	surface_read_mask_region(&l->mask, rect_make(0, 0, 1024, 1024), tmp);
+	pc_free(tmp);
+	check(layer_recipe_settle(l) && l->approx_shown == 0, "H8 layer_recipe_settle settles once mask tiles finish");
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -244,6 +275,7 @@ int main(void) {
 	c2_chunks_runs_after_idx_inc();
 	h6_settle_subset_invalidates();
 	h7_pixels_poll_after_undo_redo();
+	h8_recipe_settle_waits_for_mask();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
