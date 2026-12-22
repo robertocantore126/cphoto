@@ -426,7 +426,7 @@ int m3_export_layers_to_dir(Session *s, const wchar_t *dir, bool jpeg, int quali
 	for (int i = 0; i < d->nlayers; i++) {
 		if (d->layers[i]->kind == LAYER_GROUP) continue;
 		if (selected_only) { if (!layer_is_selected(d, i)) continue; }
-		else if (!d->layers[i]->visible) continue;
+		else if (!d->layers[i]->visible || !doc_layer_ancestors_visible(d, i)) continue;
 		Rect b;
 		uint8_t *rgba = layer_export_rgba(d, i, &b);
 		if (!rgba) continue;

@@ -7,6 +7,7 @@
  * Each check fails without its fix. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "io.h"
 #include "engine_fx_later.h"
 #include "doc_recipe.h"
 #include "compose_gpu_int.h"
@@ -444,9 +445,27 @@ static void m6_smart_convert_settles_fx_first(void) {
 	check(sw > 40 && sw <= 512, "M6 Smart Object bounds computed after settling stale FX");
 }
 
+static void m8_export_skips_hidden_group_children(void) {
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 64, 64, 0, "m8");
+	uint64_t gid = next_id();
+	Layer child; layer_init(&child, s.doc, "HiddenChild");
+	child.parent_id = gid;
+	surface_fill_rect(&child.pixels, rect_make(0, 0, 32, 32), (float[4]){ 1, 0, 0, 1 });
+	doc_insert_layer(s.doc, s.doc->nlayers, &child);
+	Layer grp; layer_init(&grp, s.doc, "HiddenGroup");
+	grp.kind = LAYER_GROUP; grp.id = gid; grp.visible = false;
+	doc_insert_layer(s.doc, s.doc->nlayers, &grp);
+	int exported = m3_export_layers_to_dir(&s, L"obj\\tests", false, false, 90);
+	printf("    M8 exported layers: %d (expect 1)\n", exported);
+	check(exported == 1, "M8 m3_export_layers_to_dir skips visible children of hidden groups");
+}
+
 int main(void) {
 	par_init();
 	trace_init();
+	io_init();
 	printf("test_review_fixes: review round of 2026-12-08\n");
 	b1_sparse_bilinear_warp();
 	b2_align_with_layer();
@@ -464,6 +483,7 @@ int main(void) {
 	m2_empty_vis_ready();
 	h5_recipe_half_pixel_shift();
 	m6_smart_convert_settles_fx_first();
+	m8_export_skips_hidden_group_children();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
