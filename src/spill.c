@@ -184,13 +184,13 @@ static Tile *reg_new(void) { /* the caller holds g_reg_lock */
 }
 /* Without bytes, thousands are made at once on every core: a thread takes some ahead, in the registry already, where a
  * tile with no references is passed over. */
-static Tile *reg_add(bool hot) {
+static Tile *reg_add(uint8_t *data) {
 	enum { AHEAD = 32 };
 	static _Thread_local Tile *t_new[AHEAD]; static _Thread_local int t_nnew;
-	if (!hot && t_nnew > 0) return t_new[--t_nnew];
+	if (!data && t_nnew > 0) return t_new[--t_nnew];
 	plat_rw_exclusive(&g_reg_lock);
 	Tile *t = reg_new();
-	if (hot) reg_swap(t->reg, g_nhot++);
+	if (data) { t->data = data; reg_swap(t->reg, g_nhot++); }
 	else while (t_nnew < AHEAD) t_new[t_nnew++] = reg_new();
 	plat_rw_exclusive_done(&g_reg_lock);
 	return t;
@@ -266,8 +266,8 @@ static void tile_buf_free(uint8_t *p, size_t len) { spill_pool_give(p, len, !g_a
 
 Tile *tile_new(size_t len) {
 	uint8_t *data = tile_buf_alloc(len);
-	Tile *t = reg_add(true);
-	t->len = (uint32_t)len; t->data = data; t->seq = (uint64_t)plat_add64(&g_tile_seq, 1); t->referenced = 1;
+	Tile *t = reg_add(data);
+	t->len = (uint32_t)len; t->seq = (uint64_t)plat_add64(&g_tile_seq, 1); t->referenced = 1;
 	plat_barrier(); t->refs = 1; /* last: a sweep reading the registry skips a tile with no references */
 	PC_COUNT(C_TILE_CREATED, 1); plat_add64(&g_live, 1); resident_add((int64_t)len); maybe_evict();
 	return t;
@@ -275,7 +275,7 @@ Tile *tile_new(size_t len) {
 
 Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len) {
 	uint8_t *packed = pc_alloc(lz4_len, MEM_TILE); memcpy(packed, lz4_bytes, lz4_len);
-	Tile *t = reg_add(false);
+	Tile *t = reg_add(NULL);
 	t->len = (uint32_t)len; t->packed = packed; t->packed_len = lz4_len;
 	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1); t->referenced = 0;
 	plat_barrier(); t->refs = 1;
@@ -366,7 +366,7 @@ void tile_recipe_release(TileRecipe *r) {
 }
 
 Tile *tile_new_deferred(size_t len, TileRecipe *r, int tx, int ty) {
-	Tile *t = reg_add(false);
+	Tile *t = reg_add(NULL);
 	t->len = (uint32_t)len; t->seq = (uint64_t)plat_add64(&g_tile_seq, 1); t->rx = tx; t->ry = ty;
 	plat_inc(&r->refs); t->recipe = r;
 	plat_barrier(); t->refs = 1;
