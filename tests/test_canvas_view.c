@@ -333,12 +333,92 @@ static void test_30k_gpu_canvas(PlatGpu *g) {
 	session_close_document(&s);
 }
 
+/* Views that do not start at the document's corner and reach over its right and bottom edge, with layers shown at
+ * a Move tool offset inside a group. The wanted picture is worked out here from the rectangles alone. */
+enum { NPATCH = 40, EDGE_DOC = 4200 };
+static Rect g_patch[NPATCH];
+static void patch_color(int i, float c[4]) { c[0] = (float)((i * 67) % 200 + 40) / 255.0f; c[1] = (float)((i * 131) % 200 + 20) / 255.0f; c[2] = (float)((i * 29) % 230) / 255.0f; c[3] = 1.0f; }
+
+static int wrong_points(const PlatGpuViewParams *vp, const float *view, int ox, int oy, int *npoints) {
+	int wrong = 0, margin = 3 * (int)vp->inv_zoom + 2;
+	*npoints = 0;
+	for (int sy = 7; sy < vp->dst_h; sy += 16) for (int sx = 7; sx < vp->dst_w; sx += 16) {
+		int dx = (int)(vp->pan_x + (sx + 0.5) * vp->inv_zoom), dy = (int)(vp->pan_y + (sy + 0.5) * vp->inv_zoom);
+		if (dx >= EDGE_DOC - margin || dy >= EDGE_DOC - margin) continue;
+		float want[4] = { 0.85f, 0.25f, 0.15f, 1.0f };
+		bool near_edge = false;
+		for (int i = 0; i < NPATCH; i++) {
+			Rect r = g_patch[i];
+			if (i >= NPATCH / 2) r = rect_make(r.x0 + ox, r.y0 + oy, r.x1 + ox, r.y1 + oy);
+			if (dx >= r.x0 + margin && dx < r.x1 - margin && dy >= r.y0 + margin && dy < r.y1 - margin) { patch_color(i, want); near_edge = false; }
+			else if (dx >= r.x0 - margin && dx < r.x1 + margin && dy >= r.y0 - margin && dy < r.y1 + margin) near_edge = true;
+		}
+		if (near_edge) continue;
+		(*npoints)++;
+		const float *p = view + ((size_t)sy * (size_t)vp->dst_w + (size_t)sx) * 4u;
+		for (int c = 0; c < 3; c++) if (fabsf(p[c] - want[c]) > 0.02f) { wrong++; break; }
+	}
+	return wrong;
+}
+
+static void test_edges_and_offsets(PlatGpu *g) {
+	Session s = { 0 };
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, EDGE_DOC, EDGE_DOC, 0, "edges");
+	Document *d = s.doc;
+	float base[4] = { 0.85f, 0.25f, 0.15f, 1.0f };
+	surface_fill_rect(&doc_layer_mut(d, 0)->pixels, doc_bounds(d), base);
+	Layer grp;
+	layer_init(&grp, d, "group");
+	grp.kind = LAYER_GROUP; grp.id = next_id();
+	uint64_t gid = grp.id;
+	uint32_t seed = 7u;
+	for (int i = 0; i < NPATCH; i++) { /* the second half is in the group, on top */
+		seed = seed * 1103515245u + 12345u; int x = (int)((seed >> 8) % 3700u);
+		seed = seed * 1103515245u + 12345u; int y = (int)((seed >> 8) % 3700u);
+		g_patch[i] = rect_make(x, y, x + 300 + i * 7, y + 260 + i * 9);
+		if (i >= NPATCH / 2) g_patch[i] = rect_make(x / 2, y / 2, x / 2 + 300 + i * 7, y / 2 + 260 + i * 9); /* these are shown moved */
+		Layer l;
+		layer_init(&l, d, "patch");
+		float c[4]; patch_color(i, c);
+		surface_fill_rect(&l.pixels, g_patch[i], c);
+		if (i >= NPATCH / 2) l.parent_id = gid;
+		doc_insert_layer(d, d->nlayers, &l);
+	}
+	doc_insert_layer(d, d->nlayers, &grp);
+	session_invalidate(&s, doc_bounds(d));
+	const int vw = 1280, vh = 720;
+	float *fb = (float *)pc_alloc((size_t)vw * (size_t)vh * 4u * sizeof(float), MEM_SCRATCH);
+	static const int offs[3][2] = { { 0, 0 }, { 2100, 1100 }, { 512, -300 } };
+	static const double pans[5][2] = { { 0, 0 }, { 1500, 800 }, { 2100, 2300 }, { 3500, 0 }, { 1024, 3000 } };
+	for (int o = 0; o < 3; o++) {
+		for (int i = 0; i < d->nlayers; i++) if (d->layers[i]->parent_id == gid) { Layer *l = doc_layer_mut(d, i); l->ox = offs[o][0]; l->oy = offs[o][1]; }
+		session_invalidate(&s, doc_bounds(d));
+		for (int st = 1; st <= 8; st *= 2) {
+			int wrong = 0, n = 0;
+			for (int p = 0; p < 5; p++) {
+				PlatGpuViewParams vp = { vw, vh, d->w, d->h, pans[p][0], pans[p][1], (double)st, 0xFF1E1E1Eu, 8, 0, false };
+				bool ok = settle_view(g, &s, &vp, 200) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+				int np = 0, w = ok ? wrong_points(&vp, fb, offs[o][0], offs[o][1], &np) : 1;
+				wrong += w; n += np;
+			}
+			char msg[128];
+			snprintf(msg, sizeof msg, "edges, group shown at %d,%d, zoom 1/%d: %d of %d points wrong", offs[o][0], offs[o][1], st, wrong, n);
+			check(wrong == 0 && n > 500, msg);
+		}
+	}
+	pc_free(fb);
+	compose_gpu_view_drop();
+	session_close_document(&s);
+}
+
 int main(void) {
 	trace_init();
 	par_init();
 	PlatGpu *g = plat_gpu_create();
 	if (!g) { printf("test_canvas_view: SKIP (no D3D11)\n"); return 0; }
 	test_zoom_pan_edit_undo(g);
+	test_edges_and_offsets(g);
 	test_empty_tile_probe(g);
 	test_30k_gpu_canvas(g);
 	plat_gpu_timer_shutdown(g);

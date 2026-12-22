@@ -1,7 +1,6 @@
 /* Layer group hierarchy operations (EN1) and FX6 rasterization commands. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
-#include "ops_recipe.h"
 #include "engine_defer.h"
 #include "compose.h"
 #include "ops_vector.h"
@@ -365,8 +364,7 @@ int layer_pick_at(const Document *d, int px, int py) {
 		float al = 1.0f;
 		if (l->kind != LAYER_FILL) {
 			float c[4];
-			if (l->recipe) ops_recipe_eval_rect(l->recipe, rect_make(px - l->ox, py - l->oy, px - l->ox + 1, py - l->oy + 1), c);
-			else surface_read_rgba(&l->pixels, px - l->ox, py - l->oy, c);
+			surface_read_rgba(&l->pixels, px - l->ox, py - l->oy, c);
 			al = c[3];
 		}
 		if (l->has_mask && l->mask_enabled) al *= surface_sample0(&l->mask, px - l->ox, py - l->oy);
@@ -457,7 +455,7 @@ static Rect layer_pick_bounds(const Document *d, const Layer *l) {
 	if (l->kind == LAYER_FILL) {
 		b = doc_bounds(d);
 	} else {
-		b = l->recipe ? l->recipe->bounds : surface_content_bounds(&l->pixels);
+		b = surface_content_bounds(&l->pixels);
 		if (rect_is_empty(b)) return b;
 		b = rect_make(b.x0 + l->ox, b.y0 + l->oy, b.x1 + l->ox, b.y1 + l->oy);
 	}

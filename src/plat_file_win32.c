@@ -54,6 +54,14 @@ void plat_thread_first(void) { SetThreadPriority(GetCurrentThread(), THREAD_PRIO
 void *plat_event_create(void) { return CreateEventA(NULL, FALSE, FALSE, NULL); }
 void plat_event_set(void *ev) { SetEvent((HANDLE)ev); }
 void plat_event_wait(void *ev, uint32_t ms) { WaitForSingleObject((HANDLE)ev, ms); }
+void plat_event_wait_fine(void *ev, double ms) {
+	static HANDLE timer;
+	if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Windows 10 1803 */, TIMER_ALL_ACCESS);
+	LARGE_INTEGER due = { .QuadPart = -(LONGLONG)(ms * 10000.0) };
+	HANDLE h[2] = { (HANDLE)ev, timer };
+	if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForMultipleObjects(2, h, FALSE, INFINITE);
+	else WaitForSingleObject((HANDLE)ev, (DWORD)ms);
+}
 void plat_event_destroy(void *ev) { if (ev) CloseHandle((HANDLE)ev); }
 void plat_sleep(uint32_t ms) { Sleep(ms); }
 

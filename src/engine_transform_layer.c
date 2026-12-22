@@ -2,8 +2,9 @@
  * text and shape through a homography. Nothing here touches the session, so a job can call it. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
-#include "ops_recipe.h"
 #include "ops_vector.h"
+#include "ops_warp.h"
+#include "doc_recipe.h"
 #include <stdio.h>
 #include <math.h>
 #include <string.h>
@@ -84,6 +85,22 @@ static void composite_over_surface(Surface *dst, const Surface *src) {
 	surface_prune(dst);
 }
 
+/* What warping the pixels of sb by h is, for the card. False: the picture crosses the horizon. */
+static bool warp_node(const Homography *h, Rect sb, InterpMode interp, RecipeNode *n) {
+	Homography inv;
+	double c[4][2] = { { sb.x0, sb.y0 }, { sb.x1, sb.y0 }, { sb.x1, sb.y1 }, { sb.x0, sb.y1 } }, w[4];
+	if (rect_is_empty(sb) || !homography_inverse(h, &inv)) return false;
+	for (int i = 0; i < 4; i++) {
+		w[i] = homography_w(h, c[i][0], c[i][1]);
+		if (w[i] * w[0] <= 0.0) return false;
+		homography_apply(h, c[i][0], c[i][1], &c[i][0], &c[i][1]);
+	}
+	*n = (RecipeNode){ .kind = RECIPE_TRANSFORM, .interp = (int)interp, .src_bb = sb };
+	n->front = homography_w(&inv, c[0][0], c[0][1]) < 0.0 ? -1.0f : 1.0f;
+	memcpy(n->inv, inv.m, sizeof n->inv);
+	return ops_corner_bounds(c, &n->area);
+}
+
 /* One layer through h: its pixels (only the selected ones when sel), mask, smart object, text or
  * shape; the caller rebuilds the effects. A text layer's glyphs come in as text (see
  * engine_transform_text_prepare). Returns the area it covered before and after. */
@@ -93,7 +110,6 @@ Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *
 	engine_bake_offset(d, l);
 	if (l->kind == LAYER_RASTER) {
 		if (sel) {
-			if (l->recipe) ops_recipe_commit_deferred(l);
 			Surface lifted, rest, moved;
 			engine_transform_split_selected(&l->pixels, &d->selection, &lifted, &rest);
 			Rect lsb = surface_content_bounds(&lifted);
@@ -103,28 +119,15 @@ Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *
 			surface_free(&moved);
 			surface_free(&l->pixels);
 			l->pixels = rest;
-		} else if (layer_recipe_eligible(l)) {
-			Rect sb = l->recipe ? l->recipe->bounds : surface_content_bounds(&l->pixels);
-			Rect dst_bb = { 0, 0, 0, 0 };
-			Homography inv;
-			if (!rect_is_empty(sb) && warp_output_bounds(sb, h, &dst_bb) && homography_inverse(h, &inv)) {
-				double cx = 0.0, cy = 0.0;
-				homography_apply(h, 0.5 * (sb.x0 + sb.x1), 0.5 * (sb.y0 + sb.y1), &cx, &cy);
-				RecipeNode n = { .kind = RECIPE_TRANSFORM, .enabled = true, .area = dst_bb,
-					.front = homography_w(&inv, cx, cy) < 0.0 ? -1.0f : 1.0f, .interp = (int)interp, .src_bb = sb };
-				memcpy(n.m, h->m, sizeof n.m);
-				memcpy(n.inv, inv.m, sizeof n.inv);
-				ops_recipe_append(l, &n);
-			} else {
-				layer_recipe_clear(l);
-				surface_clear(&l->pixels);
-			}
 		} else {
 			Rect sb = surface_content_bounds(&l->pixels);
 			Surface moved;
+			RecipeNode node;
+			LayerRecipe *draft = layer_recipe_draft(l);
 			op_warp_surface_deferred(&moved, &l->pixels, sb, h, interp, false);
 			surface_free(&l->pixels);
 			l->pixels = moved;
+			layer_recipe_note(l, draft, draft && warp_node(h, sb, interp, &node) ? &node : NULL);
 		}
 	} else if (l->kind == LAYER_SMART) {
 		layer_smart_warp(d, l, h, interp);

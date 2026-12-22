@@ -1,7 +1,6 @@
 /* Edit > Cut / Copy / Copy Merged / Paste / Paste in Place, through the platform clipboard. */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "engine.h"
-#include "ops_recipe.h"
 #include "psd_fx.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -13,7 +12,7 @@ static Rect copy_rect(Document *d, bool merged) {
 	if (d->has_selection) return sel_bounds(d);
 	if (merged) return doc_bounds(d);
 	const Layer *al = doc_active(d);
-	Rect cb = al ? (al->recipe ? al->recipe->bounds : surface_content_bounds(&al->pixels)) : rect_make(0, 0, 0, 0);
+	Rect cb = al ? surface_content_bounds(&al->pixels) : rect_make(0, 0, 0, 0);
 	if (!rect_is_empty(cb)) return rect_make(cb.x0 + al->ox, cb.y0 + al->oy, cb.x1 + al->ox, cb.y1 + al->oy);
 	return doc_bounds(d);
 }
@@ -37,7 +36,6 @@ static uint8_t *grab(Session *s, Rect r, bool merged) {
 	for (int y = r.y0; y < r.y1; y++) {
 		Rect row = rect_make(r.x0, y, r.x1, y + 1);
 		if (merged) compose_region(d, row, buf);
-		else if (al->recipe) ops_recipe_eval_rect(al->recipe, rect_make(r.x0 - al->ox, y - al->oy, r.x1 - al->ox, y - al->oy + 1), buf);
 		else surface_read_rgba_region(&al->pixels, rect_make(r.x0 - al->ox, y - al->oy, r.x1 - al->ox, y - al->oy + 1), buf);
 		if (sel) surface_read_mask_region(&d->selection, row, sel);
 		uint8_t *o = out + (size_t)(y - r.y0) * w * 4;

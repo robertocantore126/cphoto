@@ -3,7 +3,7 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include "engine_defer.h"
-#include "ops_recipe.h"
+#include "doc_recipe.h"
 #include "adjust.h"
 #include "ops.h"
 #include "ops_vector.h"
@@ -342,13 +342,20 @@ static void c_flat_masks(Session *s) {
 	}
 }
 
+/* An adjustment left to be computed; false: it cannot be. */
+static bool adjust_later(const Document *d, Layer *l, const Adjust *a, Rect r, bool use_sel) {
+	LayerRecipe *draft = use_sel && d->has_selection ? NULL : layer_recipe_draft(l);
+	bool later = engine_defer_adjust(d, &l->pixels, a, r, use_sel);
+	layer_recipe_note(l, draft, later ? &(RecipeNode){ .kind = RECIPE_ADJUST, .area = r, .adj = *a } : NULL);
+	return later;
+}
+
 /* ---- Auto Tone / Contrast / Color (PhotoCraft auto_levels.rs) ---- */
 static void apply_auto_levels(Session *s, int kind /* 0=Tone, 1=Contrast, 2=Color */, const char *label) {
 	if (!f1_can_edit(s)) return;
 	Document *d = s->doc;
 	Layer *l = doc_layer_mut(d, d->active);
 	engine_bake_offset(d, l);
-	if (l->recipe) ops_recipe_commit_deferred(l);
 	Rect b = rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(d));
 	if (rect_is_empty(b)) return;
 	int w = rect_w(b), h = rect_h(b);
@@ -387,13 +394,7 @@ static void apply_auto_levels(Session *s, int kind /* 0=Tone, 1=Contrast, 2=Colo
 			adj.levels[c + 1].in_white = lo < hi ? hi / 255.0f : 1.0f;
 		}
 	}
-	if (!d->has_selection && layer_recipe_eligible(l)) {
-		RecipeNode n = { .kind = RECIPE_ADJUST, .enabled = true, .area = b, .adj = adj };
-		session_record_fade(s, l, &l->pixels, false);
-		ops_recipe_append(l, &n);
-	} else {
-		(void)engine_defer_adjust(d, &l->pixels, &adj, b, false); /* Levels is always deferrable */
-	}
+	(void)adjust_later(d, l, &adj, b, false); /* Levels is always deferrable */
 	session_invalidate_layer(s, l);
 	history_push(s, label);
 }
@@ -408,22 +409,12 @@ bool engine_adjust_pixels(Session *s, const Adjust *a, const char *label, char *
 	Layer *l = doc_active_mut(s->doc);
 	if (l->kind != LAYER_RASTER) { if (err) snprintf(err, cap, "image adjustments apply to a pixel layer; the active layer is not one (use layer.adjustment.* for an adjustment layer)"); return false; }
 	engine_bake_offset(s->doc, l);
-	Rect b = rect_isect(layer_tile_bounds(l), doc_bounds(s->doc));
+	Rect b = rect_isect(surface_tile_bounds(&l->pixels), doc_bounds(s->doc));
 	if (s->doc->has_selection) b = rect_isect(b, sel_bounds(s->doc));
 	if (rect_is_empty(b)) { if (err) snprintf(err, cap, "nothing to adjust: the layer is empty%s", s->doc->has_selection ? " inside the selection" : ""); return false; }
 	Adjust adj = *a;
 	adj_lut_prepare(&adj);
-	if (!s->doc->has_selection && layer_recipe_eligible(l) && adj.kind != ADJ_PHOTO_LOOK && adj.kind != ADJ_COLOR_LOOKUP) {
-		RecipeNode n = { .kind = (adj.kind == ADJ_INVERT) ? RECIPE_INVERT : RECIPE_ADJUST, .enabled = true, .area = b, .adj = adj };
-		session_record_fade(s, l, &l->pixels, false);
-		ops_recipe_append(l, &n);
-		session_invalidate_layer(s, l);
-		session_refresh_layer_fx(s, l);
-		history_push(s, label);
-		return true;
-	}
-	if (l->recipe) ops_recipe_commit_deferred(l);
-	if (!engine_defer_adjust(s->doc, &l->pixels, &adj, b, true)) {
+	if (!adjust_later(s->doc, l, &adj, b, true)) {
 		size_t np = (size_t)rect_w(b) * rect_h(b);
 		float *px = xmalloc_try(np * 4 * sizeof(float));
 		float *cov = s->doc->has_selection ? xmalloc_try(np * sizeof(float)) : NULL;

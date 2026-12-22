@@ -4,7 +4,7 @@
 #include "engine_move_commit.h"
 #include "engine_defer.h"
 #include "raster_defer.h"
-#include "ops_recipe.h"
+#include "doc_recipe.h"
 #include "ops_vector.h"
 #include "io.h"
 #include <stdio.h>
@@ -588,7 +588,6 @@ static Layer *edit_begin(Session *s, Layer *stand) {
 	Layer *l = doc_active_mut(s->doc);
 	engine_bake_offset(s->doc, l); /* fills, clears and gradients write in document coordinates */
 	if (!session_paints_mask(s, l)) {
-		if (l->recipe) ops_recipe_commit_deferred(l);
 		session_record_fade(s, l, &l->pixels, false);
 		return l;
 	}
@@ -935,7 +934,6 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		Layer *ml = doc_active_mut(d);
 		engine_bake_offset(d, ml); /* the stroke is in document coordinates */
 		bool mask = session_paints_mask(s, ml);
-		if (!mask && ml->recipe) ops_recipe_commit_deferred(ml);
 		Surface *target = mask ? &ml->mask : &ml->pixels;
 		if (mask) {
 			stroke_begin_mask(&s->stroke, &b, &ml->mask, d->has_selection ? &d->selection : NULL, doc_bounds(d));
@@ -1893,21 +1891,6 @@ static void c_undo(Session *s) { history_undo(s); }
 static void c_redo(Session *s) { history_redo(s); }
 
 static void fill_with(Session *s, const float rgba[4]) {
-	Layer *al = doc_active_mut(s->doc);
-	if (al && !session_paints_mask(s, al) && !s->doc->has_selection) {
-		engine_bake_offset(s->doc, al);
-		if (layer_recipe_eligible(al)) {
-			RecipeNode n = { .kind = RECIPE_FILL, .enabled = true, .area = doc_bounds(s->doc),
-				.fill_opacity = 1.0f, .fill_blend = BLEND_NORMAL, .preserve_alpha = al->locks.transparent };
-			memcpy(n.fill_rgba, rgba, sizeof n.fill_rgba);
-			session_record_fade(s, al, &al->pixels, false);
-			ops_recipe_append(al, &n);
-			session_invalidate(s, n.area);
-			session_refresh_layer_fx(s, al);
-			history_push(s, "Fill");
-			return;
-		}
-	}
 	Layer stand, *t = edit_begin(s, &stand);
 	Rect r = op_fill(s->doc, t, rgba, BLEND_NORMAL, 1.0f, false);
 	edit_end(s, t);
@@ -2104,22 +2087,6 @@ static void adjust_op_free(void *vp) { AdjustOp *a = vp; if (a->has_sel) surface
 
 static void adjust_layer(Session *s, int kind, const char *label) {
 	Document *d = s->doc;
-	Layer *al = doc_active_mut(d);
-	if (al && !session_paints_mask(s, al) && !d->has_selection) {
-		engine_bake_offset(d, al);
-		if (layer_recipe_eligible(al)) {
-			Rect r = rect_isect(layer_tile_bounds(al), doc_bounds(d));
-			if (rect_is_empty(r)) return;
-			RecipeNode n = { .kind = (kind == 0) ? RECIPE_INVERT : RECIPE_ADJUST, .enabled = true, .area = r };
-			if (kind != 0) n.adj = adjust_default(ADJ_DESATURATE);
-			session_record_fade(s, al, &al->pixels, false);
-			ops_recipe_append(al, &n);
-			session_invalidate_layer(s, al);
-			session_refresh_layer_fx(s, al);
-			history_push(s, label);
-			return;
-		}
-	}
 	Layer stand, *l = edit_begin(s, &stand);
 	/* a mask has no tiles where it is untouched white, so on a mask the whole canvas counts */
 	Rect extent = l == &stand ? doc_bounds(d) : surface_tile_bounds(&l->pixels);
@@ -2128,8 +2095,10 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 	AdjustOp a = { kind, d->has_selection, { 0 } };
 	if (a.has_sel) surface_clone(&a.sel, &d->selection);
 	bool clear = l != &stand && l->pixels.def[3] == 0.0f; /* nothing to change where the layer has no tile */
+	LayerRecipe *draft = l != &stand && !a.has_sel ? layer_recipe_draft(l) : NULL;
 	surface_defer_op(&l->pixels, r, &(DeferOp){ .fn = adjust_op, .sampled = true, .params = &a, .psize = sizeof a, .free_params = adjust_op_free,
 		.all_tiles = !clear, .pointwise = !a.has_sel, .cheap = true });
+	layer_recipe_note(l, draft, &(RecipeNode){ .kind = kind == 0 ? RECIPE_INVERT : RECIPE_ADJUST, .area = r, .adj = adjust_default(ADJ_DESATURATE) });
 	edit_end(s, l);
 	if (clear && !a.has_sel) session_invalidate_layer(s, doc_active(d)); else session_invalidate(s, r);
 	defer_fill(session_paints_mask(s, doc_active(d)) ? &doc_active(d)->mask : &doc_active(d)->pixels);
@@ -2151,7 +2120,6 @@ static void flip_surface(Surface *sf, Rect db, bool horizontal) {
 static void c_flip(Session *s, bool horizontal) {
 	Document *d = s->doc;
 	Rect db = doc_bounds(d);
-	ops_recipe_commit_doc_deferred(d);
 	engine_bake_all_offsets(d); /* flip_surface mirrors stored pixels: a kept Move offset first */
 	Homography fh = horizontal
 		? (Homography){{ -1.0, 0.0, (double)d->w, 0.0, 1.0, 0.0, 0.0, 0.0, 1.0 }}

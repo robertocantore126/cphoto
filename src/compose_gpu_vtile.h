@@ -12,9 +12,13 @@
 /* Returns true when the document and step can be composed directly as whole view tiles. */
 bool compose_gpu_vtile_can_use(const Document *d, int step);
 
-/* Composes visible dirty view tiles at step (>= 16) in one pass. Returns true if handled. */
-bool compose_gpu_vtile_sync(CompGpu *cg, CompCache *c, const Document *d, ViewTileStore *vt,
-                            int step, int vtx0, int vty0, int vtx1, int vty1,
-                            uint64_t t0, uint64_t budget);
+/* Composes the view tiles of a box of canvas tiles that are not ready, within budget ticks of t0 (one at least).
+ * VTILE_OTHER: more layers or pictures than one dispatch can hold; compose canvas tiles instead. */
+/* Closer in than 1/16 every layer in such a tile was drawn from small copies, not only the waiting one: true when that
+ * happened since the last call, and all of the view is to be drawn again once the pixels are there. */
+bool compose_gpu_vtile_close_taken(void);
+enum { VTILE_FAILED, VTILE_DONE, VTILE_OTHER };
+int compose_gpu_vtile_sync(CompGpu *cg, CompCache *c, const Document *d, ViewTileStore *vt,
+                           int step, int vtx0, int vty0, int vtx1, int vty1, uint64_t t0, uint64_t budget);
 
 #endif

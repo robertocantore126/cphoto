@@ -1,7 +1,9 @@
-/* Refcounted CoW Layer Edit Recipe chain (L1, doc_recipe).
- * Records non-destructive layer edits (Invert, Adjust/Levels, Gaussian Blur, Free Transform,
- * Solid Fill) over an immutable CoW base Surface so the GPU compositor evaluates only visible
- * view tiles at the current zoom, while exact full-res pixels materialize on demand. */
+/* What a layer's last commands were, for the graphics card (compose_gpu_recipe.c).
+ * The layer's own pixels are always right: a command leaves them as deferred tiles (raster_defer.h) that
+ * are computed one by one. Zoomed out, a view needs all of them at once, and the card can make the small
+ * picture it shows straight from the pixels before the commands. A recipe says how, and is used only
+ * until the real tiles are there.
+ * It names the pixels it leads to (out_ver): anything else that writes the layer makes it void by itself. */
 #ifndef PC_DOC_RECIPE_H
 #define PC_DOC_RECIPE_H
 
@@ -13,29 +15,29 @@
 #include <stdbool.h>
 
 #define RECIPE_MAX_NODES 8
+#define RECIPE_MIN_TILES 64 /* a smaller layer is computed whole in a few ms */
 
 typedef struct Layer Layer;
 typedef struct LayerRecipe LayerRecipe;
 
 typedef enum {
 	RECIPE_INVERT = 0,
-	RECIPE_ADJUST = 1,        /* Levels, B/C, Exposure, Curves, Hue/Sat, Vibrance, etc. */
-	RECIPE_GAUSSIAN_BLUR = 2, /* Separable Gaussian blur (radius in doc pixels) */
-	RECIPE_TRANSFORM = 3,     /* Homography warp (inv[9], m[9], front, interp, src_bb, dst_bb) */
-	RECIPE_FILL = 4           /* Solid color fill (rgba, opacity, blend, preserve_alpha) */
+	RECIPE_ADJUST = 1,        /* what a colour table can do: Levels, Curves, Hue/Saturation, ... */
+	RECIPE_GAUSSIAN_BLUR = 2, /* radius in layer pixels, edges held at dom */
+	RECIPE_TRANSFORM = 3,
+	RECIPE_FILL = 4           /* one colour */
 } RecipeKind;
 
 typedef struct {
 	RecipeKind kind;
-	bool enabled;
-	Rect area;                /* affected doc rect (dst_bb for transform) */
+	Rect area;                /* the layer pixels it changes */
 	Adjust adj;               /* RECIPE_ADJUST */
 	float radius;             /* RECIPE_GAUSSIAN_BLUR */
-	Rect dom;                 /* RECIPE_GAUSSIAN_BLUR clamp domain */
-	double m[9], inv[9];      /* RECIPE_TRANSFORM */
-	float front;              /* RECIPE_TRANSFORM */
+	Rect dom;                 /* RECIPE_GAUSSIAN_BLUR */
+	double inv[9];            /* RECIPE_TRANSFORM: result to source */
+	float front;              /* RECIPE_TRANSFORM: the sign of w on the side that shows */
 	int interp;               /* RECIPE_TRANSFORM (InterpMode) */
-	Rect src_bb;              /* RECIPE_TRANSFORM source bbox */
+	Rect src_bb;              /* RECIPE_TRANSFORM: the source pixels */
 	float fill_rgba[4];       /* RECIPE_FILL */
 	float fill_opacity;       /* RECIPE_FILL */
 	BlendMode fill_blend;     /* RECIPE_FILL */
@@ -44,36 +46,36 @@ typedef struct {
 
 struct LayerRecipe {
 	volatile long refs;
-	Surface base;             /* CoW snapshot of original pixels before the recipe chain */
+	Surface base;             /* the layer before the first of the nodes */
 	RecipeNode nodes[RECIPE_MAX_NODES];
 	int count;
-	uint64_t hash;            /* deterministic fingerprint of base.ver + active nodes */
-	Rect bounds;              /* output bounding rect after applying all active nodes */
+	uint64_t hash;            /* of base.ver and the nodes; 0 without nodes */
+	uint64_t out_ver;         /* the version of the pixels the nodes lead to */
+	volatile long done;       /* those pixels are all computed: seen once, true for good */
+	bool brief;               /* a fill: any one tile is quick, thousands of small copies are not. Also used when nothing else waits, for the first picture only */
 };
+
+/* A command: draft before it changes l->pixels (NULL: not a case for a recipe), then note with what it did,
+ * or with NULL to throw the draft away. Any thread that may write the layer. */
+LayerRecipe *layer_recipe_draft(const Layer *l);
+void layer_recipe_note(Layer *l, LayerRecipe *draft, const RecipeNode *node);
 
 LayerRecipe *layer_recipe_retain(LayerRecipe *r);
 void layer_recipe_release(LayerRecipe *r);
 
-/* True when layer l is eligible to hold a GPU-evaluated recipe chain (RGBA8 raster, no offset). */
-bool layer_recipe_eligible(const Layer *l);
+/* The recipe to draw l with, held for the caller, or NULL: none, void, or no longer needed. */
+LayerRecipe *layer_recipe_hold(const Layer *l);
+/* The same for a copy of the layer: whatever recipe it has. */
+LayerRecipe *layer_recipe_share(const Layer *l);
 
-/* Appends node to l->recipe (creating it from l->pixels if needed). Returns node index, or -1 if full. */
-int layer_recipe_append(Layer *l, const RecipeNode *node);
-
-/* Updates node at idx in-place (CoW), recomputing bounds and hash. Enables live slider/earlier-node editing. */
-bool layer_recipe_update(Layer *l, int idx, const RecipeNode *node);
-bool layer_recipe_set_enabled(Layer *l, int idx, bool enabled);
-
-/* Clears l->recipe without modifying l->pixels. */
-void layer_recipe_clear(Layer *l);
-
-/* Deterministic fingerprint (0 when l has no recipe). */
-uint64_t layer_recipe_hash(const Layer *l);
-
-/* Number of active nodes (0 when no recipe). */
-int layer_recipe_count(const Layer *l);
-
-/* Output bounding rect of r (empty if r is NULL). */
-Rect layer_recipe_bounds(const LayerRecipe *r);
+/* Some of l's pixels are still to be computed, by more than a read of its tiles would cost. */
+bool layer_pixels_wait(const Layer *l);
+/* The view showed l otherwise than from its real pixels. */
+void layer_recipe_shown(const Layer *l);
+/* UI thread: true when a view was drawn that way and layer li's real pixels are now there: draw it again.
+ * Lets go of the recipe and the old pixels it holds. */
+bool layer_recipe_settle(const Layer *l);
+/* How often layer_recipe_shown was called or a recipe noted: nothing to settle while it stays the same. */
+int64_t layer_recipe_events(void);
 
 #endif

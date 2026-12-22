@@ -1,6 +1,6 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
-#include "ops_recipe.h"
+#include "doc_recipe.h"
 #include "plat.h"
 #include <math.h>
 #include <stdio.h>
@@ -14,27 +14,6 @@ void engine_fill_advanced(Session *s, int kind, const float color[4], float opac
 	s->last_fill_preserve = preserve_alpha;
 	s->last_fill_scale = pat_scale;
 	s->last_fill_angle = pat_angle;
-	if (kind != 3 && !s->doc->has_selection && !session_paints_mask(s, doc_active(s->doc))) {
-		Layer *al = doc_active_mut(s->doc);
-		engine_bake_offset(s->doc, al);
-		if (layer_recipe_eligible(al)) {
-			float c[4] = { 0, 0, 0, 1 };
-			if (kind == 0) memcpy(c, s->fg, sizeof c);
-			else if (kind == 1) memcpy(c, s->bg, sizeof c);
-			else if (kind == 2 && color) memcpy(c, color, sizeof c);
-			else if (kind == 5) c[0] = c[1] = c[2] = 0.5f;
-			else if (kind == 6) c[0] = c[1] = c[2] = 1.0f;
-			RecipeNode n = { .kind = RECIPE_FILL, .enabled = true, .area = doc_bounds(s->doc),
-				.fill_opacity = opacity, .fill_blend = mode, .preserve_alpha = preserve_alpha || al->locks.transparent };
-			memcpy(n.fill_rgba, c, sizeof n.fill_rgba);
-			session_record_fade(s, al, &al->pixels, false);
-			ops_recipe_append(al, &n);
-			session_invalidate(s, n.area);
-			session_refresh_layer_fx(s, al);
-			history_push(s, "Fill");
-			return;
-		}
-	}
 	Layer stand, *t = session_edit_begin(s, &stand);
 	Rect r = rect_make(0, 0, 0, 0);
 	if (kind == 3) {
@@ -49,7 +28,11 @@ void engine_fill_advanced(Session *s, int kind, const float color[4], float opac
 		else if (kind == 2 && color) memcpy(c, color, sizeof c);
 		else if (kind == 5) c[0] = c[1] = c[2] = 0.5f;
 		else if (kind == 6) c[0] = c[1] = c[2] = 1.0f;
+		LayerRecipe *draft = t != &stand && !s->doc->has_selection ? layer_recipe_draft(t) : NULL;
+		RecipeNode n = { .kind = RECIPE_FILL, .area = doc_bounds(s->doc), .fill_opacity = opacity, .fill_blend = mode, .preserve_alpha = preserve_alpha || t->locks.transparent };
+		memcpy(n.fill_rgba, c, sizeof n.fill_rgba);
 		r = op_fill(s->doc, t, c, mode, opacity, preserve_alpha);
+		layer_recipe_note(t, draft, &n);
 	}
 	session_edit_end(s, t);
 	session_invalidate(s, r);
@@ -91,10 +74,11 @@ bool engine_can_fade(const Session *s) {
 	return l && l->id == s->fade_layer_id;
 }
 
-static const Layer *fade_doc_layer(const Document *hd, uint64_t id) {
+static const Surface *fade_doc_surface(const Document *hd, uint64_t id, bool is_mask) {
 	if (!hd) return NULL;
 	for (int i = 0; i < hd->nlayers; i++)
-		if (hd->layers[i]->id == id) return hd->layers[i];
+		if (hd->layers[i]->id == id)
+			return is_mask ? &hd->layers[i]->mask : &hd->layers[i]->pixels;
 	return NULL;
 }
 
@@ -102,24 +86,19 @@ static void fade_apply_surface(Session *s, float opacity, BlendMode mode) {
 	if (!engine_can_fade(s)) return;
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
-	const Layer *bl = fade_doc_layer(&s->hist[s->hist_pos - 1].doc, s->fade_layer_id);
-	const Layer *al = fade_doc_layer(&s->hist[s->hist_pos].doc, s->fade_layer_id);
-	if (!bl || !al) return;
-	if (!s->fade_mask && l->recipe) ops_recipe_commit_deferred(l);
-	const Surface *before_sf = s->fade_mask ? &bl->mask : &bl->pixels;
-	const Surface *after_sf = s->fade_mask ? &al->mask : &al->pixels;
+	const Surface *before_sf = fade_doc_surface(&s->hist[s->hist_pos - 1].doc, s->fade_layer_id, s->fade_mask);
+	const Surface *after_sf = fade_doc_surface(&s->hist[s->hist_pos].doc, s->fade_layer_id, s->fade_mask);
+	if (!before_sf || !after_sf) return;
 	Surface *dst_sf = s->fade_mask ? &l->mask : &l->pixels;
-	Rect rb = (!s->fade_mask && bl->recipe) ? bl->recipe->bounds : surface_content_bounds(before_sf);
-	Rect ra = (!s->fade_mask && al->recipe) ? al->recipe->bounds : surface_content_bounds(after_sf);
-	Rect r = rect_union(rb, ra);
+	Rect r = rect_union(surface_content_bounds(before_sf), surface_content_bounds(after_sf));
 	if (s->fade_mask) r = rect_isect(r, doc_bounds(d));
 	if (rect_is_empty(r)) return;
 	size_t np = (size_t)rect_w(r) * (size_t)rect_h(r);
 	float *orig = xmalloc_try(np * 4 * sizeof(float));
 	float *after = xmalloc_try(np * 4 * sizeof(float));
 	if (!orig || !after) { xfree(orig); xfree(after); return; }
-	if (!s->fade_mask && bl->recipe) ops_recipe_eval_rect(bl->recipe, r, orig); else surface_read_rgba_region(before_sf, r, orig);
-	if (!s->fade_mask && al->recipe) ops_recipe_eval_rect(al->recipe, r, after); else surface_read_rgba_region(after_sf, r, after);
+	surface_read_rgba_region(before_sf, r, orig);
+	surface_read_rgba_region(after_sf, r, after);
 	float t = fclamp(opacity, 0.0f, 1.0f);
 	for (size_t i = 0; i < np; i++) {
 		float *op = orig + i * 4, *ap = after + i * 4;
@@ -154,13 +133,9 @@ void engine_fade_cancel(Session *s) {
 	if (!engine_can_fade(s)) return;
 	Document *d = s->doc;
 	Layer *l = doc_active_mut(d);
-	const Layer *al = fade_doc_layer(&s->hist[s->hist_pos].doc, s->fade_layer_id);
-	if (!al) return;
-	surface_assign(s->fade_mask ? &l->mask : &l->pixels, s->fade_mask ? &al->mask : &al->pixels);
-	if (!s->fade_mask) {
-		layer_recipe_clear(l);
-		l->recipe = layer_recipe_retain(al->recipe);
-	}
+	const Surface *after_sf = fade_doc_surface(&s->hist[s->hist_pos].doc, s->fade_layer_id, s->fade_mask);
+	if (!after_sf) return;
+	surface_assign(s->fade_mask ? &l->mask : &l->pixels, after_sf);
 	session_invalidate(s, doc_bounds(d));
 }
 

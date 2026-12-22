@@ -21,7 +21,15 @@ bool compose_gpu_thread_busy(void);
 /* False if the last background compose failed (e.g. GPU fell back to CPU route). */
 bool compose_gpu_thread_ok(void);
 
-/* Drops any queued request and waits for an in-flight batch to finish (called on doc reset/drop). */
+/* Gives the worker this long to finish: most views are ready within a frame, and then no frame shows the tiles before. */
+void compose_gpu_thread_wait(double ms);
+
+/* Another document or device: waits, and how the last compose went no longer counts. */
+void compose_gpu_thread_forget(void);
+
+/* While a request runs or waits, the compositor (CompGpu, the render thread's lists) is the worker's: the UI thread
+ * touches it only when compose_gpu_thread_busy() is false, or after this. Only the UI thread submits.
+ * Drops any queued request and waits for an in-flight batch to finish (called on doc reset/drop). */
 void compose_gpu_thread_wait_idle(void);
 
 #endif

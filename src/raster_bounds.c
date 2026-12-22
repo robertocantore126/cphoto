@@ -1,6 +1,8 @@
 /* Content bounds of a surface, kept by surface version; split from raster_pyr.c. */
 #define PC_MEM_TAG MEM_TILE
 #include "raster.h"
+#include "job.h"
+#include "spill.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <string.h>
@@ -84,6 +86,25 @@ void surface_bounds_set(const Surface *s, Rect b) {
 	bounds_keep(s, b);
 }
 
+static void compute_one(void *vp, int i) { Tile *t = ((Tile **)vp)[i]; (void)tile_pin(t); tile_unpin(t); }
+
+/* The tiles still to be computed that can widen b: some at a time, on every core. The rest is then mostly inside b. */
+static void scan_deferred(const Surface *s, int bpp, uint32_t def32, Rect *b) {
+	Tile *v[64]; int at[64], i = 0;
+	while (i < s->cap) {
+		int n = 0;
+		for (; i < s->cap && n < 64; i++) {
+			Tile *t = s->slots[i].t;
+			if (!t || !tile_is_deferred(t)) continue;
+			Rect r = rect_make(s->slots[i].x * TILE_SIZE, s->slots[i].y * TILE_SIZE, (s->slots[i].x + 1) * TILE_SIZE, (s->slots[i].y + 1) * TILE_SIZE);
+			if (r.x0 >= b->x0 && r.x1 <= b->x1 && r.y0 >= b->y0 && r.y1 <= b->y1) continue;
+			at[n] = i; v[n++] = t;
+		}
+		par_for(n, compute_one, v);
+		for (int k = 0; k < n; k++) scan_tile_bounds(v[k], s->slots[at[k]].x * TILE_SIZE, s->slots[at[k]].y * TILE_SIZE, bpp, s->defbytes, def32, b);
+	}
+}
+
 Rect surface_content_bounds(const Surface *s) {
 	Rect b = { 0, 0, 0, 0 };
 	if (!s || s->count == 0 || bounds_known(s, &b)) return b;
@@ -100,6 +121,7 @@ Rect surface_content_bounds(const Surface *s) {
 	}
 	for (int k = 0; k < 4; k++) if (ext[k] >= 0)
 		scan_tile_bounds(s->slots[ext[k]].t, s->slots[ext[k]].x * TILE_SIZE, s->slots[ext[k]].y * TILE_SIZE, bpp, s->defbytes, def32, &b);
+	if (s->may_defer) scan_deferred(s, bpp, def32, &b);
 	for (int i = 0; i < s->cap; i++) if (s->slots[i].t)
 		scan_tile_bounds(s->slots[i].t, s->slots[i].x * TILE_SIZE, s->slots[i].y * TILE_SIZE, bpp, s->defbytes, def32, &b);
 	bounds_keep(s, b);

@@ -98,6 +98,10 @@ void compose_alone_begin(ComposeAlone *s, bool exact);
 void compose_alone_end(const ComposeAlone *s);
 /* The tiles of idx whose pixels are computed, first; waits for the others at most wait_ms (compose_ready.c). */
 int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step, double wait_ms);
+/* The same for the graphics card, which reads whole tiles except where it can draw a layer before its pixels are there. */
+int compose_ready_tiles_gpu(const Document *d, uint32_t *idx, int n, int tw, int step, double wait_ms);
+bool compose_layer_approx_ok(const Layer *l, int step);
+bool compose_layer_tile_waits(const Layer *l, int tx, int ty); /* pixels of canvas tile (tx, ty) are still to be computed, at a cost */
 void compose_kids_swap(DocKidTree *k); /* the calling thread's child index <-> *k */
 void compose_side_begin(ComposeSide *s, bool exact); /* what the other compose_*.c files keep per thread */
 void compose_side_end(const ComposeSide *s);
@@ -472,6 +476,8 @@ bool compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs
 bool compose_gpu_tf_failed(void); /* a tile composed on the CPU would have shown a layer untransformed */
 CompGpu *compose_gpu_view_cg(void);
 struct ViewTileStore *compose_gpu_view_tiles(CompGpu *cg);
+enum { CG_FLAG_MASK = 1u, CG_FLAG_CLIP = 2u, CG_FLAG_PASS = 4u, CG_FLAG_SOLID = 8u, CG_FLAG_PLANE = 16u, CG_FLAG_MASK_G8 = 32u, CG_FLAG_SRC_G8 = 64u, CG_FLAG_SHIFTED = 128u, CG_FLAG_BLEND_IF = 256u, CG_FLAG_WARP = 512u, CG_FLAG_KO_SHALLOW = 1024u, CG_FLAG_KO_DEEP = 2048u, CG_FLAG_MIP = 4096u }; /* GpuResEntry.flags, as the shader reads them */
+void compose_gpu_set_frame(CompGpu *cg, uint64_t key); /* for syncs without a CompCache: the document stays the same until another key */
 struct GpuRecipeCache *compose_gpu_recipe_cache(CompGpu *cg);
 GpuLutSlot *compose_gpu_luts(CompGpu *cg, uint64_t *out_gen);
 void compose_set_mip_gpu(PlatGpu *g);

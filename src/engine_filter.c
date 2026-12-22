@@ -1,8 +1,8 @@
 /* Engine-side filter application on the active layer's pixels or mask (honouring the selection). */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "engine.h"
-#include "ops_recipe.h"
 #include "raster_defer.h"
+#include "doc_recipe.h"
 #include "job.h"
 #include "spill.h"
 #include "trace/trace.h"
@@ -26,7 +26,7 @@ bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool
 	const Surface *sf = masked ? &l->mask : &l->pixels;
 	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
 	Rect db = doc_bounds(d);
-	Rect extent = (masked || gen) ? db : l->recipe ? l->recipe->bounds : rect_isect(surface_tile_bounds(sf), rect_union(db, surface_content_bounds(sf)));
+	Rect extent = (masked || gen) ? db : rect_isect(surface_tile_bounds(sf), rect_union(db, surface_content_bounds(sf)));
 	if (rect_is_empty(extent) && !masked && !gen && sf->def[3] > 0.0f) extent = db;
 	Rect r = d->has_selection ? rect_isect(sel_bounds(d), rect_isect(extent, db)) : extent;
 	if (rect_is_empty(r)) return false;
@@ -282,7 +282,7 @@ static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p
 		}
 	} else if (filter_ex_needs_full(p->base.kind) || area < FILTER_DEFER_AREA || grow > TILE_SIZE) return false; /* small: the graphics card does it in ms */
 	o.has_sel = d->has_selection;
-	o.direct = !o.has_sel && rect_w(r) == rect_w(dom) && rect_h(r) == rect_h(dom);
+	o.direct = o.position && !o.has_sel && rect_w(r) == rect_w(dom) && rect_h(r) == rect_h(dom);
 	if (o.has_sel) surface_clone(&o.sel, &d->selection);
 	surface_defer_op(sf, r, &(DeferOp){ .fn = filter_op, .rough_mini = filter_rough_mini, .params = &o, .psize = sizeof o, .free_params = filter_op_free,
 		.all_tiles = pf_channels(sf->fmt) < 4 || sf->def[pf_channels(sf->fmt) - 1] > 0.0f });
@@ -314,18 +314,6 @@ bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_his
 		if (push_hist) layer_smart_add_filter(s, d->active, (int)k, filter_ex_name(k), &p, sizeof p);
 		return true;
 	}
-	if (k == FILTER_GAUSSIAN_BLUR && !masked && !d->has_selection && layer_recipe_eligible(l)) {
-		Rect dom = rect_union(doc_bounds(d), r);
-		RecipeNode n = { .kind = RECIPE_GAUSSIAN_BLUR, .enabled = true, .area = r, .radius = p.base.radius, .dom = dom };
-		session_record_fade(s, l, &l->pixels, false);
-		ops_recipe_append(l, &n);
-		session_invalidate(s, rect_isect(layer_tile_bounds(l), doc_bounds(d)));
-		session_refresh_layer_fx(s, l);
-		if (push_hist) history_push(s, filter_ex_name(k));
-		interrupt_progress(it, 1.0f);
-		return true;
-	}
-	if (!masked && l->recipe) ops_recipe_commit_deferred(l);
 	Surface *sf = masked ? &l->mask : &l->pixels;
 	bool full = filter_ex_needs_full(k);
 	if (!push_hist && !full && !rect_is_empty(s->cache.view_rect)) {
@@ -335,7 +323,10 @@ bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_his
 	int grow = filter_ex_halo(&p);
 	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
 	Rect dom = (masked || gen) ? doc_bounds(d) : rect_union(doc_bounds(d), r);
-	if (filter_defer(d, sf, &p, r, dom, grow, gen)) {
+	LayerRecipe *draft = push_hist && !masked && !d->has_selection && k == FILTER_GAUSSIAN_BLUR ? layer_recipe_draft(l) : NULL;
+	bool later = filter_defer(d, sf, &p, r, dom, grow, gen);
+	layer_recipe_note(l, draft, later ? &(RecipeNode){ .kind = RECIPE_GAUSSIAN_BLUR, .area = r, .radius = p.base.radius, .dom = dom } : NULL);
+	if (later) {
 		session_invalidate(s, rect_isect(r, doc_bounds(d)));
 		session_refresh_layer_fx(s, l);
 		if (push_hist) history_push(s, filter_ex_name(k));

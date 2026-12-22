@@ -4,6 +4,7 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include "doc_recipe.h"
+#include "compose_gpu_vtile.h"
 #include "trace/trace.h"
 
 static void mark_for_layer(Session *s, const Layer *l, Rect r) {
@@ -54,10 +55,6 @@ void session_invalidate_layer(Session *s, const Layer *l) {
 		mark_for_layer(s, l, l->lazy->has_bounds ? l->lazy->bounds : doc_bounds(s->doc));
 		return;
 	}
-	if (l->recipe) {
-		Rect rb = l->recipe->bounds;
-		mark_for_layer(s, l, rect_make(rb.x0 + l->ox, rb.y0 + l->oy, rb.x1 + l->ox, rb.y1 + l->oy));
-	}
 	mark_surface(s, l, &l->pixels);
 	if (l->fx_stack) {
 		for (int k = 0; k < l->fx_stack->next; k++) mark_surface(s, l, &l->fx_stack->ext[k].pixels);
@@ -85,7 +82,6 @@ static bool same_props(const Layer *x, const Layer *y) {
 		memcmp(x->blend_if, y->blend_if, sizeof x->blend_if) == 0 &&
 		adjust_equal(&x->adjust, &y->adjust) && fx_equal(x->fx, y->fx) &&
 		x->has_mask == y->has_mask && x->mask_enabled == y->mask_enabled &&
-		layer_recipe_hash(x) == layer_recipe_hash(y) &&
 		memcmp(x->pixels.def, y->pixels.def, sizeof x->pixels.def) == 0 &&
 		memcmp(x->mask.def, y->mask.def, sizeof x->mask.def) == 0 &&
 		(x->kind != LAYER_FILL || (x->fill_kind == y->fill_kind &&
@@ -167,4 +163,21 @@ void session_invalidate_diff(Session *s, const Document *a, const Document *b) {
 	}
 	for (int i = 0; i < a->nlayers; i++) if (rank[i] < 0) session_invalidate_layer(s, a->layers[i]); /* deleted */
 	PC_ZONE_END();
+}
+
+bool session_pixels_poll(Session *s) {
+	static int64_t seen;
+	static bool open; /* a layer still waits */
+	int64_t ev = layer_recipe_events();
+	if (!s->doc || (ev == seen && !open)) return false;
+	seen = ev;
+	open = false;
+	bool any = false;
+	for (int i = 0; i < s->doc->nlayers; i++) {
+		const Layer *l = s->doc->layers[i];
+		if (!l->recipe && !l->approx_shown) continue;
+		if (layer_recipe_settle(l)) { if (any || !compose_gpu_vtile_close_taken()) session_invalidate_layer(s, l); else session_invalidate(s, doc_bounds(s->doc)); any = true; }
+		else if (l->recipe || l->approx_shown) open = true;
+	}
+	return any;
 }

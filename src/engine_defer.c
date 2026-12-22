@@ -5,7 +5,6 @@
 #include "engine_fx_later.h"
 #include "engine_defer.h"
 #include "compose.h"
-#include "ops_recipe.h"
 #include "raster_defer.h"
 #include <string.h>
 
@@ -214,61 +213,4 @@ void engine_defer_composite(Document *own, Surface *dst, Rect r, bool over_white
 	if (over_white) surface_bounds_set(dst, r);
 	dst->may_defer = true;
 	defer_fill(dst);
-}
-
-/* ---- Narrow-door editable LayerRecipe session API ---- */
-
-int engine_recipe_count(const Session *s, int layer_idx) {
-	if (!s || !s->doc || layer_idx < 0 || layer_idx >= s->doc->nlayers) return 0;
-	return layer_recipe_count(s->doc->layers[layer_idx]);
-}
-
-bool engine_recipe_get(const Session *s, int layer_idx, int node_idx, RecipeNode *out) {
-	if (!s || !s->doc || layer_idx < 0 || layer_idx >= s->doc->nlayers || !out) return false;
-	const Layer *l = s->doc->layers[layer_idx];
-	if (!l->recipe || node_idx < 0 || node_idx >= l->recipe->count) return false;
-	*out = l->recipe->nodes[node_idx];
-	return true;
-}
-
-bool engine_recipe_update(Session *s, int layer_idx, int node_idx, const RecipeNode *node, bool commit, const char *label) {
-	if (!s || !s->doc || layer_idx < 0 || layer_idx >= s->doc->nlayers || !node) return false;
-	Layer *l = doc_layer_mut(s->doc, layer_idx);
-	if (!l->recipe || node_idx < 0 || node_idx >= l->recipe->count) return false;
-	Rect old_b = layer_tile_bounds(l);
-	if (!layer_recipe_update(l, node_idx, node)) return false;
-	Rect u = rect_isect(rect_union(old_b, layer_tile_bounds(l)), doc_bounds(s->doc));
-	if (!rect_is_empty(u)) {
-		cache_invalidate_layer(&s->cache, s->doc, l, u);
-		s->damage = rect_union(s->damage, u);
-	}
-	session_refresh_layer_fx(s, l);
-	if (commit) history_push(s, (label && label[0]) ? label : "Edit Recipe");
-	return true;
-}
-
-bool engine_recipe_set_enabled(Session *s, int layer_idx, int node_idx, bool enabled) {
-	if (!s || !s->doc || layer_idx < 0 || layer_idx >= s->doc->nlayers) return false;
-	Layer *l = doc_layer_mut(s->doc, layer_idx);
-	if (!l->recipe || node_idx < 0 || node_idx >= l->recipe->count) return false;
-	Rect old_b = layer_tile_bounds(l);
-	if (!layer_recipe_set_enabled(l, node_idx, enabled)) return false;
-	Rect u = rect_isect(rect_union(old_b, layer_tile_bounds(l)), doc_bounds(s->doc));
-	if (!rect_is_empty(u)) {
-		cache_invalidate_layer(&s->cache, s->doc, l, u);
-		s->damage = rect_union(s->damage, u);
-	}
-	session_refresh_layer_fx(s, l);
-	history_push(s, enabled ? "Enable Recipe Step" : "Disable Recipe Step");
-	return true;
-}
-
-bool engine_recipe_materialize(Session *s, int layer_idx) {
-	if (!s || !s->doc || layer_idx < 0 || layer_idx >= s->doc->nlayers) return false;
-	Layer *l = doc_layer_mut(s->doc, layer_idx);
-	if (!l->recipe) return true;
-	ops_recipe_materialize_layer(l);
-	session_invalidate_layer(s, l);
-	history_push(s, "Rasterize Recipe");
-	return true;
 }

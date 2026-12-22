@@ -16,7 +16,8 @@
 #include <string.h>
 
 #define REC_NBUFS 5 /* 0..3 stack buffers, 4 = scratch for separable blur */
-#define REC_MAX_TAPS 129
+#define REC_MAX_R 128 /* a blur reaches this many samples to one side, at most */
+#define REC_MAX_TAPS (2 * REC_MAX_R + 1)
 #define REC_TILE_UINTS (256u * 256u)
 
 extern void plat_gpu_res_recipe_handles(PlatGpuRes *r, void **dev, void **ctx,
@@ -35,7 +36,7 @@ static const char *HLSL_REC_UNPACK =
 "}\n";
 
 static const char *HLSL_REC_PACK =
-"cbuffer P : register(b0) { uint w, h, cx, cy; };\n"
+"cbuffer P : register(b0) { uint w, h, cx, cy; uint d, e0, e1, e2; };\n" /* d: side of the blocks the samples lie in */
 "StructuredBuffer<float4> src : register(t0);\n"
 "RWStructuredBuffer<uint> dst : register(u0);\n"
 "[numthreads(16, 16, 1)]\n"
@@ -44,7 +45,7 @@ static const char *HLSL_REC_PACK =
 "    uint sx = min(cx + id.x, w - 1u), sy = min(cy + id.y, h - 1u);\n"
 "    float4 c = src[sy * w + sx];\n"
 "    uint4 q = uint4(clamp(c * 255.0 + 0.5, 0.0, 255.0));\n"
-"    dst[id.y * 256u + id.x] = q.r | (q.g << 8) | (q.b << 16) | (q.a << 24);\n"
+"    dst[((id.y / d) * (256u / d) + id.x / d) * d * d + (id.y % d) * d + id.x % d] = q.r | (q.g << 8) | (q.b << 16) | (q.a << 24);\n"
 "}\n";
 
 static const char *HLSL_REC_POINT_HEAD =
@@ -122,7 +123,7 @@ static const char *HLSL_REC_POINT_MAIN =
 "}\n";
 
 static const char *HLSL_REC_BLUR =
-"cbuffer P : register(b0) { uint w, h, rad, horiz; };\n"
+"cbuffer P : register(b0) { uint w, h, rad, horiz; int lx0, ly0, lx1, ly1; };\n"
 "StructuredBuffer<float4> src : register(t0);\n"
 "StructuredBuffer<float> kern : register(t1);\n"
 "RWStructuredBuffer<float4> dst : register(u0);\n"
@@ -134,12 +135,12 @@ static const char *HLSL_REC_BLUR =
 "    if (horiz != 0u) {\n"
 "        uint row = id.y * w;\n"
 "        for (int i = -r; i <= r; i++) {\n"
-"            int xx = clamp(int(id.x) + i, 0, int(w) - 1);\n"
+"            int xx = clamp(int(id.x) + i, lx0, lx1);\n"
 "            acc += src[row + uint(xx)].rgb * kern[uint(i + r)];\n"
 "        }\n"
 "    } else {\n"
 "        for (int i = -r; i <= r; i++) {\n"
-"            int yy = clamp(int(id.y) + i, 0, int(h) - 1);\n"
+"            int yy = clamp(int(id.y) + i, ly0, ly1);\n"
 "            acc += src[uint(yy) * w + id.x].rgb * kern[uint(i + r)];\n"
 "        }\n"
 "    }\n"
@@ -168,8 +169,8 @@ static const char *HLSL_REC_XFORM =
 "    float u = (m0 * dx + m1 * dy + m2) / hw;\n"
 "    float v = (m3 * dx + m4 * dy + m5) / hw;\n"
 "    if (u < sx0 || u >= sx1 || v < sy0 || v >= sy1) { dst[id.y * dw + id.x] = float4(0, 0, 0, 0); return; }\n"
-"    float fx = (u - src_ox) / src_step - 0.5;\n"
-"    float fy = (v - src_oy) / src_step - 0.5;\n"
+"    float fx = (u - 0.5 - src_ox) / src_step;\n"
+"    float fy = (v - 0.5 - src_oy) / src_step;\n"
 "    if (interp_f < 0.5) {\n"
 "        int ix = int(floor(fx + 0.5)), iy = int(floor(fy + 0.5));\n"
 "        dst[id.y * dw + id.x] = (ix >= 0 && iy >= 0 && ix < int(sw) && iy < int(sh)) ? src[uint(iy) * sw + uint(ix)] : float4(0, 0, 0, 0);\n"
@@ -265,6 +266,14 @@ static bool ensure_u32_upload(PlatGpuRecipe *gr, uint32_t need) {
 	return true;
 }
 
+static bool put(PlatGpuRecipe *gr, ID3D11Buffer *b, const void *data, size_t n) {
+	D3D11_MAPPED_SUBRESOURCE m;
+	if (FAILED(ID3D11DeviceContext_Map(gr->ctx, (ID3D11Resource *)b, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) return false;
+	memcpy(m.pData, data, n);
+	ID3D11DeviceContext_Unmap(gr->ctx, (ID3D11Resource *)b, 0);
+	return true;
+}
+
 static void unbind_cs(ID3D11DeviceContext *ctx) {
 	ID3D11UnorderedAccessView *nu = NULL;
 	ID3D11ShaderResourceView *ns[2] = { NULL, NULL };
@@ -344,16 +353,8 @@ bool plat_gpu_recipe_upload(PlatGpuRecipe *gr, int buf_idx, const uint8_t *rgba8
 	uint32_t n = (uint32_t)w * (uint32_t)h;
 	plat_gpu_lock(gr->gpu);
 	if (!ensure_u32_upload(gr, n) || !ensure_f4_buf(gr, &gr->bufs[buf_idx], n)) { plat_gpu_unlock(gr->gpu); return false; }
-	D3D11_MAPPED_SUBRESOURCE m;
-	if (SUCCEEDED(ID3D11DeviceContext_Map(gr->ctx, (ID3D11Resource *)gr->up_buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-		memcpy(m.pData, rgba8, (size_t)n * 4u);
-		ID3D11DeviceContext_Unmap(gr->ctx, (ID3D11Resource *)gr->up_buf, 0);
-	}
-	if (SUCCEEDED(ID3D11DeviceContext_Map(gr->ctx, (ID3D11Resource *)gr->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-		uint32_t *p = (uint32_t *)m.pData;
-		p[0] = (uint32_t)w; p[1] = (uint32_t)h; p[2] = p[3] = 0;
-		ID3D11DeviceContext_Unmap(gr->ctx, (ID3D11Resource *)gr->cb, 0);
-	}
+	const uint32_t cb[4] = { (uint32_t)w, (uint32_t)h, 0, 0 };
+	if (!put(gr, gr->up_buf, rgba8, (size_t)n * 4u) || !put(gr, gr->cb, cb, sizeof cb)) { plat_gpu_unlock(gr->gpu); return false; }
 	ID3D11DeviceContext_CSSetShader(gr->ctx, gr->cs_unpack, NULL, 0);
 	ID3D11DeviceContext_CSSetConstantBuffers(gr->ctx, 0, 1, &gr->cb);
 	ID3D11DeviceContext_CSSetShaderResources(gr->ctx, 0, 1, &gr->up_srv);
@@ -380,23 +381,15 @@ bool plat_gpu_recipe_run_step(PlatGpuRecipe *gr, int buf_idx, int w, int h,
 	plat_gpu_lock(gr->gpu);
 	if (gr->bufs[buf_idx].cap < n) { plat_gpu_unlock(gr->gpu); return false; }
 	UINT gx = (UINT)((w + 15) / 16), gy = (UINT)((h + 15) / 16);
-	D3D11_MAPPED_SUBRESOURCE m;
 	if (st->kind == GPU_RECIPE_BLUR) {
-		int r = iclamp(st->blur_r, 1, 64);
-		float sigma = st->p[0] > 0.05f ? st->p[0] : (float)r / 3.0f;
-		if (!ensure_f4_buf(gr, &gr->bufs[REC_NBUFS - 1], n)) { plat_gpu_unlock(gr->gpu); return false; }
-		float k[REC_MAX_TAPS]; build_gauss_kernel(sigma, r, k);
-		if (SUCCEEDED(ID3D11DeviceContext_Map(gr->ctx, (ID3D11Resource *)gr->kern_buf, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-			memcpy(m.pData, k, (size_t)(2 * r + 1) * sizeof(float));
-			ID3D11DeviceContext_Unmap(gr->ctx, (ID3D11Resource *)gr->kern_buf, 0);
-		}
+		int r = st->blur_r;
+		if (r < 1 || r > REC_MAX_R || !ensure_f4_buf(gr, &gr->bufs[REC_NBUFS - 1], n)) { plat_gpu_unlock(gr->gpu); return false; }
+		float k[REC_MAX_TAPS]; build_gauss_kernel(st->p[0], r, k);
+		bool ok = put(gr, gr->kern_buf, k, (size_t)(2 * r + 1) * sizeof(float));
 		int ts = plat_gpu_timer_begin(gr->gpu, GPU_TIMER_COMPOSE);
-		for (uint32_t pass = 0; pass < 2u; pass++) {
-			if (SUCCEEDED(ID3D11DeviceContext_Map(gr->ctx, (ID3D11Resource *)gr->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-				uint32_t *p = (uint32_t *)m.pData;
-				p[0] = (uint32_t)w; p[1] = (uint32_t)h; p[2] = (uint32_t)r; p[3] = (pass == 0u) ? 1u : 0u;
-				ID3D11DeviceContext_Unmap(gr->ctx, (ID3D11Resource *)gr->cb, 0);
-			}
+		for (uint32_t pass = 0; pass < 2u && ok; pass++) {
+			const int32_t cb[8] = { w, h, r, pass == 0u, imax(0, st->ax0), imax(0, st->ay0), imin(w - 1, st->ax1), imin(h - 1, st->ay1) };
+			ok = put(gr, gr->cb, cb, sizeof cb);
 			ID3D11ShaderResourceView *srvs[2] = { pass == 0u ? gr->bufs[buf_idx].srv : gr->bufs[REC_NBUFS - 1].srv, gr->kern_srv };
 			ID3D11UnorderedAccessView *uav = pass == 0u ? gr->bufs[REC_NBUFS - 1].uav : gr->bufs[buf_idx].uav;
 			ID3D11DeviceContext_CSSetShader(gr->ctx, gr->cs_blur, NULL, 0);
@@ -408,16 +401,12 @@ bool plat_gpu_recipe_run_step(PlatGpuRecipe *gr, int buf_idx, int w, int h,
 		}
 		plat_gpu_timer_end(gr->gpu, ts);
 		plat_gpu_unlock(gr->gpu);
-		return true;
+		return ok;
 	}
-	if (SUCCEEDED(ID3D11DeviceContext_Map(gr->ctx, (ID3D11Resource *)gr->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-		struct { uint32_t w, h, kind, lut; int ox, oy, ax0, ay0, ax1, ay1, blend, flags; float step_f, op, p0, p1, col[4]; } *cb = m.pData;
-		cb->w = (uint32_t)w; cb->h = (uint32_t)h; cb->kind = (uint32_t)st->kind; cb->lut = st->lut_idx;
-		cb->ox = ox_l; cb->oy = oy_l; cb->ax0 = st->ax0; cb->ay0 = st->ay0; cb->ax1 = st->ax1; cb->ay1 = st->ay1;
-		cb->blend = st->blend; cb->flags = st->flags; cb->step_f = step; cb->op = st->opacity;
-		cb->p0 = st->p[0]; cb->p1 = st->p[1]; memcpy(cb->col, st->p, 16);
-		ID3D11DeviceContext_Unmap(gr->ctx, (ID3D11Resource *)gr->cb, 0);
-	}
+	struct { uint32_t w, h, kind, lut; int ox, oy, ax0, ay0, ax1, ay1, blend, flags; float step_f, op, p0, p1, col[4]; } cb = {
+		(uint32_t)w, (uint32_t)h, (uint32_t)st->kind, st->lut_idx, ox_l, oy_l, st->ax0, st->ay0, st->ax1, st->ay1, st->blend, st->flags,
+		step, st->opacity, st->p[0], st->p[1], { st->p[0], st->p[1], st->p[2], st->p[3] } };
+	if (!put(gr, gr->cb, &cb, sizeof cb)) { plat_gpu_unlock(gr->gpu); return false; }
 	ID3D11ShaderResourceView *srvs[2] = { gr->luts1d_srv, gr->luts3d_srv };
 	ID3D11DeviceContext_CSSetShader(gr->ctx, gr->cs_point, NULL, 0);
 	ID3D11DeviceContext_CSSetConstantBuffers(gr->ctx, 0, 1, &gr->cb);
@@ -442,16 +431,11 @@ bool plat_gpu_recipe_run_transform(PlatGpuRecipe *gr, int src_idx, int sw, int s
 	if (gr->bufs[src_idx].cap < (uint32_t)sw * (uint32_t)sh || !ensure_f4_buf(gr, &gr->bufs[dst_idx], (uint32_t)dw * (uint32_t)dh)) {
 		plat_gpu_unlock(gr->gpu); return false;
 	}
-	D3D11_MAPPED_SUBRESOURCE m;
-	if (SUCCEEDED(ID3D11DeviceContext_Map(gr->ctx, (ID3D11Resource *)gr->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-		struct { uint32_t sw, sh, dw, dh; float sox, soy, sstep, dstep, dox, doy, front, interp, sx0, sy0, sx1, sy1, inv[9], p[3]; } *cb = m.pData;
-		cb->sw = (uint32_t)sw; cb->sh = (uint32_t)sh; cb->dw = (uint32_t)dw; cb->dh = (uint32_t)dh;
-		cb->sox = (float)src_ox; cb->soy = (float)src_oy; cb->sstep = src_step; cb->dstep = dst_step;
-		cb->dox = (float)dst_ox; cb->doy = (float)dst_oy; cb->front = st->front; cb->interp = (float)st->flags;
-		cb->sx0 = (float)st->sx0; cb->sy0 = (float)st->sy0; cb->sx1 = (float)st->sx1; cb->sy1 = (float)st->sy1;
-		memcpy(cb->inv, st->inv_m, 9 * sizeof(float)); cb->p[0] = cb->p[1] = cb->p[2] = 0.0f;
-		ID3D11DeviceContext_Unmap(gr->ctx, (ID3D11Resource *)gr->cb, 0);
-	}
+	struct { uint32_t sw, sh, dw, dh; float sox, soy, sstep, dstep, dox, doy, front, interp, sx0, sy0, sx1, sy1, inv[9], p[3]; } cb = {
+		(uint32_t)sw, (uint32_t)sh, (uint32_t)dw, (uint32_t)dh, (float)src_ox, (float)src_oy, src_step, dst_step, (float)dst_ox, (float)dst_oy,
+		st->front, (float)st->flags, (float)st->sx0, (float)st->sy0, (float)st->sx1, (float)st->sy1, { 0 }, { 0 } };
+	memcpy(cb.inv, st->inv_m, sizeof cb.inv);
+	if (!put(gr, gr->cb, &cb, sizeof cb)) { plat_gpu_unlock(gr->gpu); return false; }
 	ID3D11DeviceContext_CSSetShader(gr->ctx, gr->cs_xform, NULL, 0);
 	ID3D11DeviceContext_CSSetConstantBuffers(gr->ctx, 0, 1, &gr->cb);
 	ID3D11DeviceContext_CSSetShaderResources(gr->ctx, 0, 1, &gr->bufs[src_idx].srv);
@@ -465,17 +449,13 @@ bool plat_gpu_recipe_run_transform(PlatGpuRecipe *gr, int src_idx, int sw, int s
 }
 
 bool plat_gpu_recipe_store_slot(PlatGpuRecipe *gr, int buf_idx, int w, int h,
-                                int crop_x, int crop_y, uint32_t dst_buf, uint32_t dst_slot) {
+                                int crop_x, int crop_y, int block, uint32_t dst_buf, uint32_t dst_slot) {
 	if (!gr || buf_idx < 0 || buf_idx >= REC_NBUFS - 1 || w <= 0 || h <= 0) return false;
 	ID3D11Buffer *pbuf = (ID3D11Buffer *)plat_gpu_res_pool_buf(gr->res, dst_buf);
 	if (!pbuf) return false;
 	plat_gpu_lock(gr->gpu);
-	D3D11_MAPPED_SUBRESOURCE m;
-	if (SUCCEEDED(ID3D11DeviceContext_Map(gr->ctx, (ID3D11Resource *)gr->cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
-		uint32_t *p = (uint32_t *)m.pData;
-		p[0] = (uint32_t)w; p[1] = (uint32_t)h; p[2] = (uint32_t)crop_x; p[3] = (uint32_t)crop_y;
-		ID3D11DeviceContext_Unmap(gr->ctx, (ID3D11Resource *)gr->cb, 0);
-	}
+	const uint32_t cb[8] = { (uint32_t)w, (uint32_t)h, (uint32_t)crop_x, (uint32_t)crop_y, (uint32_t)block, 0, 0, 0 };
+	if (block <= 0 || !put(gr, gr->cb, cb, sizeof cb)) { plat_gpu_unlock(gr->gpu); return false; }
 	ID3D11DeviceContext_CSSetShader(gr->ctx, gr->cs_pack, NULL, 0);
 	ID3D11DeviceContext_CSSetConstantBuffers(gr->ctx, 0, 1, &gr->cb);
 	ID3D11DeviceContext_CSSetShaderResources(gr->ctx, 0, 1, &gr->bufs[buf_idx].srv);

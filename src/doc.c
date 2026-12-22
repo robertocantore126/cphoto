@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_DOC
 #include "doc.h"
+#include "doc_recipe.h"
 #include "doc_text.h"
 #include "plat.h"
 #include <stdio.h>
@@ -122,7 +123,7 @@ Rect layer_fx_bounds(const Layer *l) {
 }
 
 Rect layer_tile_bounds(const Layer *l) {
-	Rect r = l->recipe ? layer_recipe_bounds(l->recipe) : surface_tile_bounds(&l->pixels);
+	Rect r = surface_tile_bounds(&l->pixels);
 	if (l->fx_stack) {
 		for (int i = 0; i < l->fx_stack->next; i++) r = rect_union(r, surface_tile_bounds(&l->fx_stack->ext[i].pixels));
 		for (int i = 0; i < l->fx_stack->nover; i++) {
@@ -293,7 +294,7 @@ static void layer_copy_fields(Layer *dst, const Layer *src) {
 	dst->shape = shape_retain(src->shape);
 	dst->fx = fx_retain(src->fx);
 	dst->fx_stack = fx_stack_retain(src->fx_stack);
-	dst->recipe = layer_recipe_retain(src->recipe);
+	dst->recipe = layer_recipe_share(src);
 }
 
 void layer_clone(Layer *dst, const Layer *src) {

@@ -2,7 +2,6 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include "engine_fx_later.h"
-#include "ops_recipe.h"
 #include "job.h"
 #include "compose.h"
 #include "psd_fx.h"
@@ -136,7 +135,6 @@ bool engine_layer_has_fx(const Layer *l) {
 
 static void refresh_one_fx_only(Session *s, Layer *l) {
 	if (!s || !s->doc || !engine_layer_has_fx(l)) return;
-	if (l->recipe) ops_recipe_commit_deferred(l);
 	Rect old_b = layer_fx_bounds(l);
 	char err[128] = "";
 	if (l->kind == LAYER_GROUP) {

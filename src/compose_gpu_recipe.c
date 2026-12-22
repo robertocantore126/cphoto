@@ -1,34 +1,31 @@
-/* Bounded-memory multiresolution GPU recipe view-tile cache (L3). */
+/* A layer drawn from its recipe by the graphics card (compose_gpu_recipe.h). */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose_gpu_recipe.h"
 #include "compose_view_tiles.h"
-#include "doc_recipe.h"
-#include "ops_recipe.h"
 #include "raster.h"
+#include "raster_defer.h"
+#include "job.h"
 #include "spill.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <math.h>
 #include <string.h>
 
-#define REC_HASH_CAP 1024
-#define REC_MAX_GRID 512
+#define REC_MAX_GRID 1024
+#define REC_MAX_BLUR 96 /* samples a blur reaches to one side; a wider one works on a coarser grid */
 
 typedef struct {
-	uint64_t layer_id;
-	uint64_t recipe_hash;
-	int shift, vx, vy;
-	int ox, oy;
+	uint64_t recipe, stamp;
+	int step, vx, vy, ox, oy;
 	uint32_t buf, slot;
-	uint64_t stamp;
-	bool used;
+	bool blocks, used;
 } RecipeSlot;
 
 struct GpuRecipeCache {
 	PlatGpuRecipe *gpu;
 	RecipeSlot *slots;
-	int max_slots, used;
-	uint64_t clock;
+	int max_slots, used, last;
+	uint64_t batch;
 	uint8_t *rgba_scratch;
 	size_t rgba_cap;
 };
@@ -41,13 +38,15 @@ GpuRecipeCache *gpu_recipe_cache_create(int max_slots) {
 	return rc;
 }
 
+static void slot_free(GpuRecipeCache *rc, struct PlatGpuRes *res, RecipeSlot *s) {
+	if (!s->used) return;
+	if (res) plat_gpu_res_free_slot(res, s->buf, s->slot);
+	s->used = false;
+	rc->used--;
+}
+
 void gpu_recipe_cache_clear(GpuRecipeCache *rc, struct PlatGpuRes *res) {
-	if (!rc) return;
-	for (int i = 0; i < rc->max_slots; i++) {
-		if (rc->slots[i].used && res) plat_gpu_res_free_slot(res, rc->slots[i].buf, rc->slots[i].slot);
-		rc->slots[i].used = false;
-	}
-	rc->used = 0;
+	if (rc) for (int i = 0; i < rc->max_slots; i++) slot_free(rc, res, &rc->slots[i]);
 }
 
 void gpu_recipe_cache_destroy(GpuRecipeCache *rc, struct PlatGpuRes *res) {
@@ -60,6 +59,22 @@ void gpu_recipe_cache_destroy(GpuRecipeCache *rc, struct PlatGpuRes *res) {
 }
 
 int gpu_recipe_cache_used(const GpuRecipeCache *rc) { return rc ? rc->used : 0; }
+void gpu_recipe_batch(GpuRecipeCache *rc) { if (rc) rc->batch++; }
+
+static void mini_one(void *vp, int i) { (void)tile_mini(((Tile **)vp)[i]); }
+
+void surface_minis_make(const Surface *s, Rect r) {
+	r = rect_isect(r, surface_tile_bounds(s));
+	if (s->count == 0 || rect_is_empty(r)) return;
+	int tx0 = tile_of(r.x0), ty0 = tile_of(r.y0), tx1 = tile_of(r.x1 - 1), ty1 = tile_of(r.y1 - 1), n = 0;
+	Tile **v = (Tile **)pc_alloc(sizeof(Tile *) * (size_t)(tx1 - tx0 + 1) * (size_t)(ty1 - ty0 + 1), MEM_SCRATCH);
+	for (int ty = ty0; ty <= ty1; ty++) for (int tx = tx0; tx <= tx1; tx++) {
+		Tile *t = surface_tile_get(s, tx, ty);
+		if (t && !t->mini) v[n++] = t;
+	}
+	if (n > 0) par_for(n, mini_one, v);
+	pc_free(v);
+}
 
 static uint8_t *ensure_scratch(GpuRecipeCache *rc, size_t bytes) {
 	if (rc->rgba_cap < bytes) {
@@ -70,46 +85,57 @@ static uint8_t *ensure_scratch(GpuRecipeCache *rc, size_t bytes) {
 	return rc->rgba_scratch;
 }
 
-static void assemble_base_grid(GpuRecipeCache *rc, const Surface *s, int ox_l, int oy_l, int w, int h, float step, uint8_t *out) {
-	memset(out, 0, (size_t)w * (size_t)h * 4u);
-	if (!s || s->count == 0) return;
-	Rect sb = surface_tile_bounds(s);
-	if (rect_is_empty(sb)) return;
-	int last_tx = INT32_MIN, last_ty = INT32_MIN;
+typedef struct { const Surface *s; Rect sb; int ox, oy, w, h; float step; uint8_t *out; } BaseGrid;
+
+/* 32 rows: sample (x, y) is the pixel at (ox + x * step, oy + y * step). */
+static void base_rows(void *vp, int band) {
+	const BaseGrid *g = (const BaseGrid *)vp;
+	int ltx = INT32_MIN, lty = 0;
 	const uint8_t *mini = NULL;
-	(void)rc;
-	for (int py = 0; py < h; py++) {
-		int ly = oy_l + (int)floorf((float)py * step);
-		if (ly < sb.y0 || ly >= sb.y1) continue;
+	for (int py = band * 32; py < imin(g->h, band * 32 + 32); py++) {
+		int ly = g->oy + (int)floorf((float)py * g->step);
+		if (ly < g->sb.y0 || ly >= g->sb.y1) continue;
 		int ty = tile_of(ly), my = (ly & 255) / MINI_STEP;
-		uint8_t *row = out + (size_t)py * (size_t)w * 4u;
-		for (int px = 0; px < w; px++) {
-			int lx = ox_l + (int)floorf((float)px * step);
-			if (lx < sb.x0 || lx >= sb.x1) continue;
+		uint8_t *row = g->out + (size_t)py * (size_t)g->w * 4u;
+		for (int px = 0; px < g->w; px++) {
+			int lx = g->ox + (int)floorf((float)px * g->step);
+			if (lx < g->sb.x0 || lx >= g->sb.x1) continue;
 			int tx = tile_of(lx);
-			if (tx != last_tx || ty != last_ty) {
-				last_tx = tx; last_ty = ty;
-				Tile *t = surface_tile_get(s, tx, ty);
+			if (tx != ltx || ty != lty) {
+				ltx = tx; lty = ty;
+				Tile *t = surface_tile_get(g->s, tx, ty);
 				mini = t ? tile_mini(t) : NULL;
 			}
-			if (!mini) continue;
-			const uint8_t *p = mini + ((size_t)my * MINI + (size_t)((lx & 255) / MINI_STEP)) * 4u;
-			memcpy(row + (size_t)px * 4u, p, 4u);
+			if (mini) memcpy(row + (size_t)px * 4u, mini + ((size_t)my * MINI + (size_t)((lx & 255) / MINI_STEP)) * 4u, 4u);
 		}
 	}
 }
 
-static int node_blur_r_view(const RecipeNode *n, float step) {
-	if (!n || !n->enabled || n->kind != RECIPE_GAUSSIAN_BLUR) return 0;
-	float sv = n->radius / (step > 0.0f ? step : 1.0f);
-	if (sv < 0.25f) return 0;
-	int r = (int)ceilf(sv * 3.0f);
-	return iclamp(r, 1, 64);
+static uint8_t *base_grid(GpuRecipeCache *rc, const Surface *s, int ox, int oy, int w, int h, float step) {
+	size_t bytes = (size_t)w * (size_t)h * 4u;
+	uint8_t *out = ensure_scratch(rc, bytes);
+	memset(out, 0, bytes);
+	if (s->count == 0) return out;
+	surface_minis_make(s, rect_make(ox, oy, ox + (int)ceilf((float)w * step), oy + (int)ceilf((float)h * step)));
+	BaseGrid g = { s, surface_tile_bounds(s), ox, oy, w, h, step, out };
+	par_for((h + 31) / 32, base_rows, &g);
+	return out;
+}
+
+static int blur_reach(const RecipeNode *n, float step) {
+	if (n->kind != RECIPE_GAUSSIAN_BLUR || n->radius / step < 0.25f) return 0;
+	return imax(1, (int)ceilf(n->radius * 3.0f / step));
+}
+
+/* The samples the blurs after the last transform reach beyond what is asked for. */
+static int chain_pad(const LayerRecipe *r, float step) {
+	int pad = 0;
+	for (int i = r->count - 1; i >= 0 && r->nodes[i].kind != RECIPE_TRANSFORM; i--) pad += blur_reach(&r->nodes[i], step);
+	return pad;
 }
 
 static bool run_non_xform_node(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
                                const RecipeNode *n, int buf_idx, int ox_l, int oy_l, int w, int h, float step) {
-	if (!n->enabled) return true;
 	GpuRecipeStep st = { 0 };
 	switch (n->kind) {
 	case RECIPE_INVERT:
@@ -142,11 +168,14 @@ static bool run_non_xform_node(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLu
 		st.flags = n->preserve_alpha ? 1 : 0;
 		return plat_gpu_recipe_run_step(rc->gpu, buf_idx, w, h, ox_l, oy_l, step, &st);
 	case RECIPE_GAUSSIAN_BLUR: {
-		int r = node_blur_r_view(n, step);
+		int r = blur_reach(n, step);
 		if (r <= 0) return true;
 		st.kind = GPU_RECIPE_BLUR;
 		st.blur_r = r;
-		st.p[0] = n->radius / (step > 0.0f ? step : 1.0f);
+		st.p[0] = n->radius / step;
+		/* the samples that lie on dom: beyond them the edge is repeated, as the filter does */
+		st.ax0 = (int)ceilf((float)(n->dom.x0 - ox_l) / step); st.ay0 = (int)ceilf((float)(n->dom.y0 - oy_l) / step);
+		st.ax1 = (int)floorf((float)(n->dom.x1 - 1 - ox_l) / step); st.ay1 = (int)floorf((float)(n->dom.y1 - 1 - oy_l) / step);
 		return plat_gpu_recipe_run_step(rc->gpu, buf_idx, w, h, ox_l, oy_l, step, &st);
 	}
 	default:
@@ -180,12 +209,10 @@ static bool eval_chain_gpu(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 	if (buf_idx >= 3) return false;
 	int xf = -1;
 	for (int i = n_nodes - 1; i >= 0; i--) {
-		if (r->nodes[i].enabled && r->nodes[i].kind == RECIPE_TRANSFORM) { xf = i; break; }
+		if (r->nodes[i].kind == RECIPE_TRANSFORM) { xf = i; break; }
 	}
 	if (xf < 0) {
-		uint8_t *tmp = ensure_scratch(rc, (size_t)w * (size_t)h * 4u);
-		assemble_base_grid(rc, &r->base, ox_l, oy_l, w, h, step, tmp);
-		if (!plat_gpu_recipe_upload(rc->gpu, buf_idx, tmp, w, h)) return false;
+		if (!plat_gpu_recipe_upload(rc->gpu, buf_idx, base_grid(rc, &r->base, ox_l, oy_l, w, h, step), w, h)) return false;
 		for (int i = 0; i < n_nodes; i++) {
 			if (!run_non_xform_node(rc, res, luts, gen, &r->nodes[i], buf_idx, ox_l, oy_l, w, h, step)) return false;
 		}
@@ -199,17 +226,14 @@ static bool eval_chain_gpu(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 		if (!plat_gpu_recipe_upload(rc->gpu, buf_idx, tmp, w, h)) return false;
 	} else {
 		int pad_src = 0;
-		for (int i = 0; i < xf; i++) {
-			if (r->nodes[i].enabled && r->nodes[i].kind == RECIPE_GAUSSIAN_BLUR)
-				pad_src += (int)ceilf(r->nodes[i].radius * 3.0f);
-		}
+		for (int i = xf - 1; i >= 0 && r->nodes[i].kind != RECIPE_TRANSFORM; i--)
+			if (r->nodes[i].kind == RECIPE_GAUSSIAN_BLUR) pad_src += (int)ceilf(r->nodes[i].radius * 3.0f);
+		/* as many source samples as the result can show, no finer than the small copies */
+		float sstep = fmaxf((float)MINI_STEP, (float)imax(rect_w(sb), rect_h(sb)) / (1.5f * (float)imax(w, h)));
+		sstep = fmaxf(sstep, (float)pad_src / (float)REC_MAX_BLUR);
 		sb.x0 -= pad_src; sb.y0 -= pad_src; sb.x1 += pad_src; sb.y1 += pad_src;
-		int sspan = imax(rect_w(sb), rect_h(sb));
-		float sstep = step;
-		if ((float)sspan / sstep > (float)REC_MAX_GRID) sstep = (float)sspan / (float)REC_MAX_GRID;
-		if (sstep < 1.0f) sstep = 1.0f;
-		int sw = iclamp((int)ceilf((float)rect_w(sb) / sstep) + 1, 1, REC_MAX_GRID);
-		int sh = iclamp((int)ceilf((float)rect_h(sb) / sstep) + 1, 1, REC_MAX_GRID);
+		sstep = fmaxf(sstep, (float)imax(rect_w(sb), rect_h(sb)) / (float)(REC_MAX_GRID - 2));
+		int sw = (int)ceilf((float)rect_w(sb) / sstep) + 1, sh = (int)ceilf((float)rect_h(sb) / sstep) + 1;
 		if (!eval_chain_gpu(rc, res, luts, gen, r, xf, buf_idx + 1, sb.x0, sb.y0, sw, sh, sstep)) return false;
 		GpuRecipeStep st = { 0 };
 		st.kind = GPU_RECIPE_TRANSFORM;
@@ -227,100 +251,84 @@ static bool eval_chain_gpu(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 	return true;
 }
 
-static int find_or_evict_slot(GpuRecipeCache *rc, struct PlatGpuRes *res,
-                              uint64_t layer_id, uint64_t rhash, int sh, int vx, int vy, int ox, int oy, bool *hit) {
-	int free_i = -1, lru_i = 0;
-	uint64_t lru_s = UINT64_MAX;
-	for (int i = 0; i < rc->max_slots; i++) {
+/* The slot that holds this tile (hit), or one to fill; -1: every slot is in the batch being planned. */
+static int find_slot(GpuRecipeCache *rc, struct PlatGpuRes *res, const RecipeSlot *k, bool *hit) {
+	int lru = -1;
+	*hit = false;
+	for (int n = 0; n < rc->max_slots; n++) {
+		int i = (rc->last + n) % rc->max_slots; /* the canvas tiles of one view tile ask one after the other */
 		RecipeSlot *s = &rc->slots[i];
-		if (!s->used) { if (free_i < 0) free_i = i; continue; }
-		if (s->layer_id == layer_id && s->recipe_hash == rhash && s->shift == sh &&
-		    s->vx == vx && s->vy == vy && s->ox == ox && s->oy == oy) {
-			s->stamp = ++rc->clock;
+		if (!s->used) { if (lru < 0 || rc->slots[lru].used) lru = i; continue; }
+		if (s->recipe == k->recipe && s->vx == k->vx && s->vy == k->vy && s->step == k->step && s->ox == k->ox && s->oy == k->oy && s->blocks == k->blocks) {
+			s->stamp = rc->batch;
+			rc->last = i;
 			*hit = true;
 			return i;
 		}
-		if (s->stamp < lru_s) { lru_s = s->stamp; lru_i = i; }
+		if (s->stamp < rc->batch && (lru < 0 || (rc->slots[lru].used && s->stamp < rc->slots[lru].stamp))) lru = i;
 	}
-	*hit = false;
-	if (free_i >= 0) return free_i;
-	if (res && rc->slots[lru_i].used) {
-		plat_gpu_res_free_slot(res, rc->slots[lru_i].buf, rc->slots[lru_i].slot);
-		rc->slots[lru_i].used = false;
-		rc->used--;
-		trace_count(C_RECIPE_EVICT, 1);
-	}
-	return lru_i;
+	if (lru >= 0 && rc->slots[lru].used) { slot_free(rc, res, &rc->slots[lru]); PC_COUNT(C_RECIPE_EVICT, 1); }
+	return lru;
 }
 
-bool gpu_recipe_eval_vtile(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
-                           const Document *d, const Layer *l, int vx, int vy, int step,
-                           uint32_t *out_buf, uint32_t *out_slot) {
-	if (!rc || !res || !d || !l || !l->recipe || step < 1) return false;
-	const LayerRecipe *r = l->recipe;
-	int span = TILE_SIZE * step;
-	int x0 = vx * span, y0 = vy * span, x1 = imin(x0 + span, d->w), y1 = imin(y0 + span, d->h);
-	Rect bb = { r->bounds.x0 + l->ox, r->bounds.y0 + l->oy, r->bounds.x1 + l->ox, r->bounds.y1 + l->oy };
-	if (rect_is_empty(bb) || bb.x1 <= x0 || bb.y1 <= y0 || bb.x0 >= x1 || bb.y0 >= y1) return false;
-	int sh = view_step_to_shift(step);
-	bool hit = false;
-	int si = find_or_evict_slot(rc, res, l->id, r->hash, sh, vx, vy, l->ox, l->oy, &hit);
-	if (hit) {
-		trace_count(C_RECIPE_HIT, 1);
-		*out_buf = rc->slots[si].buf;
-		*out_slot = rc->slots[si].slot;
-		return true;
+static bool eval_tile(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen, const LayerRecipe *r, const RecipeSlot *k) {
+	float step = (float)k->step;
+	int mid = k->step < 16 ? k->step / 2 : 0; /* the real picture: the mean of each step x step pixels, further out the first of them */
+	int pad = chain_pad(r, step), x0 = k->vx * TILE_SIZE * k->step - k->ox + mid, y0 = k->vy * TILE_SIZE * k->step - k->oy + mid, blk = k->blocks ? TILE_SIZE / k->step : TILE_SIZE;
+	if (pad <= REC_MAX_BLUR) {
+		int w = TILE_SIZE + 2 * pad;
+		return eval_chain_gpu(rc, res, luts, gen, r, r->count, 0, x0 - pad * k->step, y0 - pad * k->step, w, w, step) &&
+			plat_gpu_recipe_store_slot(rc->gpu, 0, w, w, pad, pad, blk, k->buf, k->slot);
 	}
-	trace_count(C_RECIPE_MISS, 1);
-	if (!rc->gpu) {
-		rc->gpu = plat_gpu_recipe_create(res);
-		if (!rc->gpu) return false;
-	}
+	/* a wide blur has nothing fine in it: on a coarser grid, then spread out again */
+	int m = 2;
+	while (chain_pad(r, step * (float)m) > REC_MAX_BLUR) m *= 2;
+	float cs = step * (float)m;
+	int cp = chain_pad(r, cs) + 1, w = TILE_SIZE / m + 2 * cp + 1, cx = x0 - cp * k->step * m, cy = y0 - cp * k->step * m;
+	if (w > REC_MAX_GRID) return false;
+	GpuRecipeStep st = { .kind = GPU_RECIPE_TRANSFORM, .inv_m = { 1, 0, 0, 0, 1, 0, 0, 0, 1 }, .front = 1.0f, .flags = 1,
+		.sx0 = -(1 << 24), .sy0 = -(1 << 24), .sx1 = 1 << 24, .sy1 = 1 << 24 };
+	return eval_chain_gpu(rc, res, luts, gen, r, r->count, 1, cx, cy, w, w, cs) &&
+		plat_gpu_recipe_run_transform(rc->gpu, 1, w, w, cx, cy, cs, 0, TILE_SIZE, TILE_SIZE, x0, y0, step, &st) &&
+		plat_gpu_recipe_store_slot(rc->gpu, 0, TILE_SIZE, TILE_SIZE, 0, 0, blk, k->buf, k->slot);
+}
+
+bool gpu_recipe_view_tile(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
+                          const LayerRecipe *r, int ox, int oy, int vx, int vy, int step, bool blocks,
+                          uint32_t *out_buf, uint32_t *out_slot) {
+	if (!rc || !res || !luts || !r || r->count == 0 || step < GPU_RECIPE_MIN_STEP) return false;
+	RecipeSlot k = { .recipe = r->hash, .stamp = rc->batch, .step = step, .vx = vx, .vy = vy, .ox = ox, .oy = oy, .blocks = blocks, .used = true };
+	bool hit;
+	int i = find_slot(rc, res, &k, &hit);
+	if (hit) { PC_COUNT(C_RECIPE_HIT, 1); *out_buf = rc->slots[i].buf; *out_slot = rc->slots[i].slot; return true; }
+	PC_COUNT(C_RECIPE_MISS, 1);
+	if (i < 0 || (!rc->gpu && !(rc->gpu = plat_gpu_recipe_create(res)))) return false;
+	if (!plat_gpu_res_alloc_slot(res, &k.buf, &k.slot)) return false;
 	PC_ZONE_BEGIN("gpu.recipe_eval", CAT_GPU);
-	int pad = 0;
-	for (int i = r->count - 1; i >= 0; i--) {
-		if (!r->nodes[i].enabled) continue;
-		if (r->nodes[i].kind == RECIPE_TRANSFORM) break;
-		pad += node_blur_r_view(&r->nodes[i], (float)step);
-	}
-	if (pad > 64) pad = 64;
-	int w = TILE_SIZE + 2 * pad, h = TILE_SIZE + 2 * pad;
-	int ox_l = (vx * TILE_SIZE - pad) * step - l->ox;
-	int oy_l = (vy * TILE_SIZE - pad) * step - l->oy;
-	uint32_t b = 0, s = 0;
-	if (!plat_gpu_res_alloc_slot(res, &b, &s)) { PC_ZONE_END(); return false; }
-	bool ok = eval_chain_gpu(rc, res, luts, gen, r, r->count, 0, ox_l, oy_l, w, h, (float)step) &&
-	          plat_gpu_recipe_store_slot(rc->gpu, 0, w, h, pad, pad, b, s);
-	if (!ok) { plat_gpu_res_free_slot(res, b, s); PC_ZONE_END(); return false; }
-	rc->slots[si] = (RecipeSlot){ l->id, r->hash, sh, vx, vy, l->ox, l->oy, b, s, ++rc->clock, true };
-	rc->used++;
-	*out_buf = b; *out_slot = s;
+	bool ok = eval_tile(rc, res, luts, gen, r, &k);
 	PC_ZONE_END();
+	if (!ok) { plat_gpu_res_free_slot(res, k.buf, k.slot); return false; }
+	rc->slots[i] = k;
+	rc->used++;
+	rc->last = i;
+	*out_buf = k.buf; *out_slot = k.slot;
 	return true;
 }
 
-bool gpu_recipe_eval_doc_tile(GpuRecipeCache *rc, struct PlatGpuRes *res, const Layer *l, int tx, int ty,
-                              uint32_t *out_buf, uint32_t *out_slot) {
-	if (!rc || !res || !l || !l->recipe) return false;
-	const LayerRecipe *r = l->recipe;
-	Rect tr = tile_rect(tx, ty);
-	if (rect_is_empty(rect_isect(tr, r->bounds))) return false;
-	bool hit = false;
-	int si = find_or_evict_slot(rc, res, l->id, r->hash, 0, tx, ty, 0, 0, &hit);
-	if (hit) {
-		trace_count(C_RECIPE_HIT, 1);
-		*out_buf = rc->slots[si].buf;
-		*out_slot = rc->slots[si].slot;
-		return true;
-	}
-	trace_count(C_RECIPE_MISS, 1);
-	uint32_t b = 0, s = 0;
-	if (!plat_gpu_res_alloc_slot(res, &b, &s)) return false;
-	uint8_t *tmp = ensure_scratch(rc, (size_t)TILE_SIZE * TILE_SIZE * 4u);
-	ops_recipe_eval_tile_rgba8(r, tx, ty, tmp);
-	plat_gpu_res_upload_tile(res, b, s, tmp);
-	rc->slots[si] = (RecipeSlot){ l->id, r->hash, 0, tx, ty, 0, 0, b, s, ++rc->clock, true };
-	rc->used++;
-	*out_buf = b; *out_slot = s;
+bool gpu_recipe_entry(GpuRecipeCache *rc, GpuMipCache *mc, struct PlatGpuRes *res, GpuLutSlot *luts, uint32_t pool_id, uint64_t gen,
+                      const Layer *l, int tx, int ty, int step, GpuResEntry *e) {
+	if (!compose_layer_approx_ok(l, step) || !compose_layer_tile_waits(l, tx, ty)) return false;
+	int sh = view_step_to_shift(step);
+	LayerRecipe *r = layer_recipe_hold(l);
+	uint32_t buf = 0, slot = 0;
+	bool ok = gpu_recipe_view_tile(rc, res, luts, gen, r, l->ox, l->oy, tx >> sh, ty >> sh, step, true, &buf, &slot);
+	layer_recipe_release(r);
+	if (ok) {
+		e->op = GPU_OP_RASTER; e->buf = buf; e->slot = slot;
+		e->pad[0] = (uint32_t)(((ty & (step - 1)) * step + (tx & (step - 1))) << 8 | sh);
+	} else if (((l->ox | l->oy) & (TILE_SIZE - 1)) == 0) ok = gpu_mip_ensure(mc, res, pool_id, gen, &l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8), step, e);
+	if (!ok) return false;
+	e->flags |= CG_FLAG_MIP;
+	layer_recipe_shown(l);
 	return true;
 }

@@ -34,6 +34,9 @@ struct ViewTileStore {
 	ViewSlot slots[VIEW_TILE_MAX_SLOTS];
 	uint32_t htab[VT_HASH_CAP];
 	uint8_t *doc_ready; /* per doc tile: bitmask (bit sh = clean at shift sh) */
+	uint32_t *changed;  /* per doc tile: the edit count when it was last invalidated */
+	uint32_t edits;     /* how often tiles were invalidated */
+	uint32_t composing; /* the edit count of the document being composed */
 	uint32_t *vtable_buf;
 	uint32_t vtable_cap;
 };
@@ -78,7 +81,8 @@ static void vt_reset_locked(ViewTileStore *vt) {
 	memset(vt->slots, 0, sizeof vt->slots);
 	for (uint32_t i = 0; i < VT_HASH_CAP; i++) vt->htab[i] = VIEW_TILE_NONE;
 	vt->used_count = 0; vt->high_water = 0; vt->clock = 0; vt->frame_gen = 0;
-	if (vt->doc_ready && vt->nt > 0) memset(vt->doc_ready, 0, (size_t)vt->nt);
+	if (vt->doc_ready && vt->nt > 0) { memset(vt->doc_ready, 0, (size_t)vt->nt); memset(vt->changed, 0, (size_t)vt->nt * sizeof *vt->changed); }
+	vt->edits = 0; vt->composing = UINT32_MAX;
 	vt->doc_id = 0;
 }
 
@@ -90,7 +94,7 @@ ViewTileStore *view_tiles_create(void) {
 
 void view_tiles_destroy(ViewTileStore *vt) {
 	if (!vt) return;
-	pc_free(vt->doc_ready);
+	pc_free(vt->doc_ready); pc_free(vt->changed);
 	pc_free(vt->vtable_buf);
 	pc_free(vt);
 }
@@ -111,7 +115,8 @@ bool view_tiles_ensure_doc(ViewTileStore *vt, uint64_t doc_id, int doc_w, int do
 		return false;
 	}
 	vt_reset_locked(vt);
-	pc_free(vt->doc_ready);
+	pc_free(vt->doc_ready); pc_free(vt->changed);
+	vt->changed = nt > 0 ? (uint32_t *)pc_calloc((size_t)nt, sizeof *vt->changed, MEM_CACHE) : NULL;
 	vt->doc_ready = nt > 0 ? (uint8_t *)pc_calloc((size_t)nt, 1, MEM_CACHE) : NULL;
 	vt->doc_id = doc_id; vt->doc_w = doc_w; vt->doc_h = doc_h;
 	vt->tw = tw; vt->th = th; vt->nt = nt;
@@ -194,17 +199,39 @@ void view_tiles_mark_vtile_ready(ViewTileStore *vt, int shift, int vx, int vy, u
 	if (!vt || shift < 0 || shift >= VIEW_TILE_LEVELS) return;
 	plat_rw_exclusive(&vt->lock);
 	uint32_t s = vt_find_locked(vt, vt_key(shift, vx, vy));
-	if (s != VIEW_TILE_NONE) { vt->slots[s].sub_done = vt->slots[s].sub_need; vt->slots[s].ready = 1; vt->slots[s].stale = 0; }
-	int step = 1 << shift;
-	int tx0 = vx * step, ty0 = vy * step;
-	int tx1 = imin(tx0 + step, vt->tw), ty1 = imin(ty0 + step, vt->th);
+	int step = 1 << shift, tx0 = vx * step, ty0 = vy * step, tx1 = imin(tx0 + step, vt->tw), ty1 = imin(ty0 + step, vt->th), done = 0;
 	uint8_t bit = (uint8_t)(1u << shift);
-	for (int ty = ty0; ty < ty1; ty++) for (int tx = tx0; tx < tx1; tx++) {
-		int idx = ty * vt->tw + tx;
-		if (vt->doc_ready) vt->doc_ready[idx] |= bit;
-		if (gpu_dirty) gpu_dirty[idx] = 0;
+	if (s != VIEW_TILE_NONE && vt->doc_ready) {
+		for (int ty = ty0; ty < ty1; ty++) for (int tx = tx0; tx < tx1; tx++) {
+			int idx = ty * vt->tw + tx;
+			if (vt->changed[idx] > vt->composing) continue; /* edited since: what was drawn is the old picture */
+			vt->doc_ready[idx] |= bit; done++;
+			if (gpu_dirty) gpu_dirty[idx] = 0;
+		}
+		vt->slots[s].sub_done = (uint16_t)done; vt->slots[s].ready = 1;
+		vt->slots[s].stale = done < vt->slots[s].sub_need;
 	}
 	plat_rw_exclusive_done(&vt->lock);
+}
+
+uint32_t view_tiles_edits(ViewTileStore *vt) {
+	plat_rw_shared(&vt->lock);
+	uint32_t e = vt->edits;
+	plat_rw_shared_done(&vt->lock);
+	return e;
+}
+
+void view_tiles_composing(ViewTileStore *vt, uint32_t edits) {
+	plat_rw_exclusive(&vt->lock);
+	vt->composing = edits;
+	plat_rw_exclusive_done(&vt->lock);
+}
+
+bool view_tiles_holds(const ViewTileStore *vt, uint64_t doc_id, int doc_w, int doc_h) {
+	plat_rw_shared((PlatRw *)&vt->lock);
+	bool ok = vt->doc_id == doc_id && vt->doc_w == doc_w && vt->doc_h == doc_h && vt->doc_ready;
+	plat_rw_shared_done((PlatRw *)&vt->lock);
+	return ok;
 }
 
 bool view_tiles_is_ready(const ViewTileStore *vt, int shift, int vx, int vy) {
@@ -303,7 +330,7 @@ bool view_tiles_all_vis_ready(const ViewTileStore *vt, const uint8_t *gpu_dirty,
 void view_tiles_doc_mark_ready(ViewTileStore *vt, int step, uint32_t doc_tidx) {
 	if (!vt) return;
 	plat_rw_exclusive(&vt->lock);
-	if (vt->doc_ready && vt->tw > 0 && (int)doc_tidx < vt->nt) {
+	if (vt->doc_ready && vt->tw > 0 && (int)doc_tidx < vt->nt && vt->changed[doc_tidx] <= vt->composing) {
 		int sh = view_step_to_shift(step);
 		uint8_t bit = (uint8_t)(1u << sh);
 		int tx = (int)(doc_tidx % (uint32_t)vt->tw), ty = (int)(doc_tidx / (uint32_t)vt->tw);
@@ -321,6 +348,7 @@ void view_tiles_doc_mark_ready(ViewTileStore *vt, int step, uint32_t doc_tidx) {
 
 static void vt_inval_locked(ViewTileStore *vt, uint32_t doc_tidx) {
 	uint8_t mask = vt->doc_ready[doc_tidx];
+	vt->changed[doc_tidx] = vt->edits;
 	if (mask == 0) return;
 	vt->doc_ready[doc_tidx] = 0;
 	int tx = (int)(doc_tidx % (uint32_t)vt->tw), ty = (int)(doc_tidx / (uint32_t)vt->tw);
@@ -337,7 +365,7 @@ static void vt_inval_locked(ViewTileStore *vt, uint32_t doc_tidx) {
 void view_tiles_doc_invalidate(ViewTileStore *vt, uint32_t doc_tidx) {
 	if (!vt) return;
 	plat_rw_exclusive(&vt->lock);
-	if (vt->doc_ready && (int)doc_tidx < vt->nt) vt_inval_locked(vt, doc_tidx);
+	if (vt->doc_ready && (int)doc_tidx < vt->nt) { vt->edits++; vt_inval_locked(vt, doc_tidx); }
 	plat_rw_exclusive_done(&vt->lock);
 }
 
@@ -346,7 +374,8 @@ void view_tiles_sync_dirty(ViewTileStore *vt, const uint8_t *gpu_dirty, int nt) 
 	plat_rw_exclusive(&vt->lock);
 	if (vt->doc_ready) {
 		int n = imin(nt, vt->nt);
-		for (int i = 0; i < n; i++) if (gpu_dirty[i] && vt->doc_ready[i]) vt_inval_locked(vt, (uint32_t)i);
+		vt->edits++;
+		for (int i = 0; i < n; i++) if (gpu_dirty[i]) vt_inval_locked(vt, (uint32_t)i);
 	}
 	plat_rw_exclusive_done(&vt->lock);
 }

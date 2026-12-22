@@ -41,6 +41,7 @@ void plat_thread_first(void); /* the window's thread: it runs before the workers
 void *plat_event_create(void);
 void plat_event_set(void *ev);
 void plat_event_wait(void *ev, uint32_t ms);
+void plat_event_wait_fine(void *ev, double ms); /* not rounded up to the system tick (15.6 ms); one thread only */
 void plat_event_destroy(void *ev);
 void plat_sleep(uint32_t ms);
 
@@ -414,7 +415,7 @@ bool plat_gpu_recipe_run_transform(PlatGpuRecipe *gr, int src_idx, int sw, int s
                                    int dst_ox, int dst_oy, float dst_step,
                                    const GpuRecipeStep *st);
 bool plat_gpu_recipe_store_slot(PlatGpuRecipe *gr, int buf_idx, int w, int h,
-                                int crop_x, int crop_y, uint32_t dst_buf, uint32_t dst_slot);
+                                int crop_x, int crop_y, int block, uint32_t dst_buf, uint32_t dst_slot);
 
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */

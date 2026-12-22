@@ -59,6 +59,11 @@ bool view_tiles_all_vis_ready(const ViewTileStore *vt, const uint8_t *gpu_dirty,
 void view_tiles_doc_mark_ready(ViewTileStore *vt, int step, uint32_t doc_tidx);
 void view_tiles_doc_invalidate(ViewTileStore *vt, uint32_t doc_tidx);
 void view_tiles_sync_dirty(ViewTileStore *vt, const uint8_t *gpu_dirty, int nt);
+/* A composer works from the document as it was at some edit count (view_tiles_edits); a tile edited later stays
+ * dirty when it is done. UINT32_MAX: the document as it is now. */
+uint32_t view_tiles_edits(ViewTileStore *vt);
+void view_tiles_composing(ViewTileStore *vt, uint32_t edits);
+bool view_tiles_holds(const ViewTileStore *vt, uint64_t doc_id, int doc_w, int doc_h);
 int view_tiles_doc_nt(const ViewTileStore *vt);
 
 #endif

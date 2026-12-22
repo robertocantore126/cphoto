@@ -5,15 +5,14 @@ selective invalidation, asynchronous scheduling, bounded memory, and an exact pa
 produce exact pixels).
 
 **Roadmap:**
-1. **Screen-sized GPU canvas & async compose thread** *(done on `screen-sized-canvas`)*: fixed 512 MB LRU view-tile pool (`compose_view_tiles.c`),
-   multi-zoom clean-over-stale fallback, LRU checkpoints (`compose_gpu_cp.c`), whole-view-tile GPU composing from `tile_mini`
-   (`compose_gpu_vtile.c`), GPU timestamp + VRAM telemetry, and dedicated background GPU compose thread (`compose_gpu_thread.c`).
-2. **GPU multiresolution layer recipes** *(done on `screen-sized-canvas`)*: CoW `LayerRecipe` chains (`doc_recipe.c`, `ops_recipe.c`),
-   D3D11 compute recipe evaluator (`plat_gpu_recipe_win32.c`), bounded 128 MB LRU `GpuRecipeCache` (`compose_gpu_recipe.c`), live editable
-   earlier-node session API (`engine_recipe_*`), wired for Invert, Levels/Adjustments, Solid Fill, Gaussian Blur, and Free Transform,
-   with exact 100% GPU/CPU evaluation and on-demand per-tile deferred materialization for painting (`tests/test_recipe_engine.c`).
-3. **Remaining filters on GPU recipes** *(next)*: move Box Blur, Unsharp Mask, Motion/Radial/Surface Blur, Liquify/Distort, and
-   Camera Raw onto `LayerRecipe` one by one, keeping CPU filters as the exact reference.
+1. **Screen-sized GPU canvas and compose thread** *(done)*: 512 MB of view tiles (`compose_view_tiles.c`), whole view tiles made from
+   the layers' small copies (`compose_gpu_vtile.c`), a thread of its own for composing (`compose_gpu_thread.c`).
+2. **Layer recipes** *(done for Invert, adjustments, Fill, Gaussian Blur, Free Transform)*: a layer's real pixels are always the
+   deferred tiles. While they are not there, the graphics card draws the zoomed-out view (1/4 and further) from the layer's recipe
+   (`doc_recipe.c`, `compose_gpu_recipe.c`); when they are, `session_pixels_poll` redraws. At 100%, for painting and in files only
+   the real pixels count.
+3. **Remaining filters on recipes** *(next)*: Box Blur, Unsharp Mask, Motion, Radial and Surface Blur, Liquify, Distort, Camera Raw,
+   one by one. Changing an earlier step of a chain has no command yet: it needs a panel first, so nothing of it is kept in the code.
 
 The only plan in this repository. Written on 2026-12-21; Claude did most of it by 2026-12-22 and removed what is done (see
 `git log --grep="Plan "`). What is below is still open.
@@ -42,19 +41,18 @@ picture of a document in 100 ms.
 i5-12400F, 15.8 GB RAM, RTX 3060, one run per case, measured on the engine without the window. "Zoomed out" is the time until the whole
 canvas is up to date; it fills in progressively and the old picture stays meanwhile.
 
-| One full 30,000² layer | Before, frozen | Command returns | On screen at 100% | Zoomed out (GPU recipe) |
+| One full 30,000² layer | Before, frozen | Command returns | On screen at 100% | Zoomed out |
 |---|---|---|---|---|
-| Invert | 5.5 s | 1.5 ms | 9 ms | **10.7 ms (1 frame, was 0.8 s)** |
-| Levels / Adjustments | — | 1.2 ms | — | **8.1 ms (1 frame)** |
+| Invert | 5.5 s | 3 ms | 5 to 15 ms | **28 ms** (was 0.8 s) |
+| Levels, Hue/Saturation | not measured | 4 to 6 ms | 5 to 16 ms | **40 to 75 ms** |
 | Rotate 90° | 10 to 19 s | under 10 ms | not measured again | 0.3 s |
-| Fill (Solid) | 8 s | 0.5 ms | 25 ms | **7.5 ms (1 frame, was 0.8 s)** |
-| Free Transform | 3.5 s | 0.5 ms | 34 ms | **10.5 ms (1 frame, was 0.5 s)** |
+| Fill | 8 s | 4 ms | 47 to 79 ms | **37 to 60 ms** (was 0.3 to 5.5 s) |
+| Free Transform | 3.5 s | 10 to 14 ms | 47 to 94 ms | **29 to 42 ms** (was 0.4 to 1.8 s) |
 | Crop | not measured | 20 ms | 24 ms | 0.4 s |
 | Image Size, Canvas Size | not measured | **0.1 / 0.3 s** | 65 / 93 ms | 0.5 s |
 | 16 bit, grayscale | not measured | 17 to 38 ms | 60 ms | 0.5 to 2.5 s |
-| Gaussian Blur (r=20) | 42 s | 0.5 ms | 47 to 350 ms | **9.3 ms (1 frame, was 1.9 s)** |
-| Edit earlier Levels in 5-op chain | undo & redo | 0.25 ms | exact on demand | **11.6 ms (1 frame)** |
-| Brush on pending recipe | full bake | 34.3 ms | exact on demand | **1 / 14,400 tiles realized** |
+| Gaussian Blur, radius 4 / 20 / 60 | 42 s | 9 to 14 ms | 0.1 / 0.2 / **1.8 s** | **27 to 39 ms** (was 1.2 to 20 s) |
+| Five commands in a row, with blur and transform | not measured | **0.13 s** | 0.13 to 0.16 s | **31 to 35 ms** (was 7 to 20 s) |
 
 | 10,000 layers | GPU, 22,000² | CPU, 30,000² |
 |---|---|---|
@@ -104,6 +102,11 @@ take longer than its share of a frame. Not yet checked in the window: Rob's own 
 (`spill_follow`) on a PC that is really short of it. Shapes that lie partly outside the document are drawn cut at its edge until the
 release, when they are dragged back in: they are only kept as pixels inside the document. No gate covers `app_drag_view.c` (gates do
 not link the window's files): the view was compared frame by frame with the right picture by a probe, not kept here.
+
+**1.6 Free Transform right after a blur** returns in 0.13 s at 30,000²: it must know where the pixels end, so the tiles along the
+layer's edge are computed first (`scan_deferred`, raster_bounds.c).
+
+**1.7 Blur with a radius of 60 at 100% zoom** takes 1.8 s to be on screen (zoomed out: 30 ms).
 
 **1.4 The paint bucket** reads the whole area at once. Measure it at 30,000² first; the flood fill itself has to look at every pixel.
 

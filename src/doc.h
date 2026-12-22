@@ -329,9 +329,6 @@ typedef struct {
 } LayerXf;
 
 typedef struct LayerRecipe LayerRecipe;
-LayerRecipe *layer_recipe_retain(LayerRecipe *r);
-void layer_recipe_release(LayerRecipe *r);
-Rect layer_recipe_bounds(const LayerRecipe *r);
 
 struct Layer {
 	volatile long refs;
@@ -383,7 +380,8 @@ struct Layer {
 	LayerXf xf;         /* S2: live homography transform (active while dragging or baking) */
 	LayerLazy *lazy;    /* Step 6: lazy PSB backing store decode (NULL when eager or decoded) */
 	volatile long lazy_state; /* 0 = unloaded, 1 = loading, 2 = loaded, 3 = failed */
-	LayerRecipe *recipe; /* Demand-driven GPU multiresolution edit recipe chain (NULL when none) */
+	LayerRecipe *volatile recipe; /* how the card can draw the last commands before their pixels are computed (doc_recipe.h) */
+	volatile long approx_shown;   /* the view was drawn from something else than the real pixels */
 };
 
 /* True when a fill layer's content follows its layer mask (Gradient: Align With Layer,

@@ -4,6 +4,8 @@
 #define PC_MEM_TAG MEM_SCRATCH
 #include "compose.h"
 #include "raster_defer.h"
+#include "doc_recipe.h"
+#include "compose_gpu_recipe.h"
 #include "plat.h"
 #include "trace/trace.h"
 
@@ -21,20 +23,48 @@ static void need(Waits *w, const Surface *s, int ox, int oy, Rect r, int step) {
 		}
 }
 
-static void needs_of(Waits *w, const Document *d, int idx, int tw, int step) {
+bool compose_layer_approx_ok(const Layer *l, int step) {
+	if (step < GPU_RECIPE_MIN_STEP || !l->pixels.may_defer || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) return false;
+	if (l->fx && l->fx->on && l->fx_stack && l->fx_stack->next + l->fx_stack->nover > 0) return false;
+	PixelFormat f = l->pixels.fmt;
+	return f.mode == MODE_RGB && f.sample == SAMPLE_U8 && f.alpha && l->pixels.def[3] == 0.0f;
+}
+
+bool compose_layer_tile_waits(const Layer *l, int tx, int ty) {
+	int x0 = tx * TILE_SIZE - l->ox, y0 = ty * TILE_SIZE - l->oy;
+	for (int sy = tile_of(y0); sy <= tile_of(y0 + TILE_SIZE - 1); sy++)
+		for (int sx = tile_of(x0); sx <= tile_of(x0 + TILE_SIZE - 1); sx++) {
+			Tile *t = surface_tile_get(&l->pixels, sx, sy);
+			if (t && tile_is_deferred(t) && !tile_recipe_is_cheap(t)) return true;
+		}
+	return false;
+}
+
+/* how the card gets a layer's pixels: whole tiles, or also their small copies, or from its recipe */
+enum { CARD_NO, CARD_FULL, CARD_MINI, CARD_RECIPE };
+static uint8_t card_way(const Layer *l, int step) {
+	if (!compose_layer_approx_ok(l, step)) return CARD_FULL;
+	LayerRecipe *r = layer_recipe_hold(l);
+	bool waits = r && (!r->brief || layer_pixels_wait(l));
+	layer_recipe_release(r);
+	if (waits) return CARD_RECIPE;
+	return ((l->ox | l->oy) & (TILE_SIZE - 1)) == 0 ? CARD_MINI : CARD_FULL;
+}
+
+static void needs_of(Waits *w, const Document *d, int idx, int tw, int step, const uint8_t *card) {
 	Rect r = tile_rect(idx % tw, idx / tw);
 	w->n = 0;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible || !(l->pixels.may_defer || l->mask.may_defer)) continue;
-		need(w, &l->pixels, l->ox, l->oy, r, step);
-		if (l->has_mask) need(w, &l->mask, l->ox, l->oy, r, step);
+		if (!card || card[i] != CARD_RECIPE) need(w, &l->pixels, l->ox, l->oy, r, card && card[i] == CARD_FULL ? 1 : step);
+		if (l->has_mask) need(w, &l->mask, l->ox, l->oy, r, card ? 1 : step);
 	}
 }
 
 /* idx: canvas tiles, tw per row, most wanted first; step: the canvas reads one pixel in step x step. Moves the ones that can be drawn to the front,
  * keeping their order, and returns how many they are. */
-int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step, double wait_ms) {
+static int ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step, double wait_ms, bool gpu) {
 	bool any = false;
 	for (int i = 0; !any && i < d->nlayers; i++) any = d->layers[i]->visible && (d->layers[i]->pixels.may_defer || d->layers[i]->mask.may_defer);
 	if (!any || n <= 0) return n;
@@ -42,6 +72,8 @@ int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int ste
 	Waits *w = pc_alloc(sizeof *w, MEM_SCRATCH);
 	Tile **quick = pc_alloc(sizeof(Tile *) * WAIT_MAX, MEM_SCRATCH), **slow = pc_alloc(sizeof(Tile *) * WAIT_MAX, MEM_SCRATCH);
 	int nq = 0, ns = 0;
+	uint8_t *card = gpu ? pc_alloc((size_t)d->nlayers, MEM_SCRATCH) : NULL;
+	if (card) for (int i = 0; i < d->nlayers; i++) card[i] = d->layers[i]->visible ? card_way(d->layers[i], step) : CARD_NO;
 	w->full = false;
 	uint64_t begun = plat_ticks(), room = (uint64_t)(fmax(wait_ms, 1.0) * (double)plat_tick_freq() / 1000.0);
 	for (int i = 0; i < n; i++) {
@@ -50,7 +82,7 @@ int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int ste
 			nq = 0;
 			if (plat_ticks() - begun > room) { n = i; break; }
 		}
-		needs_of(w, d, (int)idx[i], tw, step);
+		needs_of(w, d, (int)idx[i], tw, step, card);
 		for (int k = 0; k < w->n; k++) {
 			bool cheap = tile_recipe_is_cheap(w->t[k]);
 			if (cheap && nq < WAIT_MAX) quick[nq++] = w->t[k];
@@ -74,17 +106,20 @@ int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int ste
 		int nl = 0;
 		ready = 0;
 		for (int i = 0; i < n; i++) {
-			needs_of(w, d, (int)idx[i], tw, step);
+			needs_of(w, d, (int)idx[i], tw, step, card);
 			if (w->n) late[nl++] = idx[i]; else idx[ready++] = idx[i];
 		}
 		for (int i = 0; i < nl; i++) idx[ready + i] = late[i];
 		pc_free(late);
 	}
-	pc_free(slow); pc_free(quick); pc_free(w);
+	pc_free(card); pc_free(slow); pc_free(quick); pc_free(w);
 	PC_ZONE_NOTE("%d of %d tiles ready, %d quick, %d slow", ready, n, nq, ns);
 	PC_ZONE_END();
 	return ready;
 }
+
+int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step, double wait_ms) { return ready_tiles(d, idx, n, tw, step, wait_ms, false); }
+int compose_ready_tiles_gpu(const Document *d, uint32_t *idx, int n, int tw, int step, double wait_ms) { return ready_tiles(d, idx, n, tw, step, wait_ms, true); }
 
 /* The same for a list cache_update is about to compose: the tiles that wait stay dirty. False: none is ready. */
 bool cache_keep_ready(CompCache *c, const Document *d, int *list, int *count, int *in_view, int L) {

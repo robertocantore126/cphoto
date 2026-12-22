@@ -8,6 +8,7 @@
  * its place in the same frame. */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "compose_gpu_thread.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <string.h>
@@ -41,7 +42,10 @@ static void tf_drop(void) {
 	plat_rw_exclusive_done(&g_tf_lock);
 }
 
+/* A preview starts or ends: the compose worker must not be reading it. It never gets here itself: a view with a live
+ * transform is composed on the UI thread (compose_gpu_view_frame). */
 void compose_gpu_tf_set_hidden(const uint64_t *ids, int n) {
+	compose_gpu_thread_wait_idle();
 	plat_rw_exclusive(&g_tf_lock);
 	pc_free(g_tf.hid_ht); g_tf.hid_ht = NULL; g_tf.hid_cap = 0; g_tf.nhid = 0;
 	if (!ids || n <= 0) { g_tf.ver++; g_tf.hid_ver++; plat_rw_exclusive_done(&g_tf_lock); return; }
@@ -152,6 +156,7 @@ void compose_gpu_xf_sync(CompGpu *cg, const Document *d) {
 }
 
 bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const uint32_t *atlas, size_t n_uints) {
+	compose_gpu_thread_wait_idle();
 	compose_gpu_tf_end();
 	PlatGpuRes *res = compose_gpu_res(cg);
 	if (!res || !layers || n <= 0 || !atlas || n_uints == 0) return false;
@@ -190,6 +195,7 @@ void compose_gpu_tf_update(const float inv_m[9], float front, const Rect *dst_bb
 }
 
 void compose_gpu_tf_end(void) {
+	compose_gpu_thread_wait_idle();
 	if (g_tf.cg) plat_gpu_res_clear_tf(compose_gpu_res(g_tf.cg));
 	tf_drop();
 	g_tf.failed = false;

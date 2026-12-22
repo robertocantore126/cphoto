@@ -269,7 +269,7 @@ Tile *compose_find_direct_rgba8_tile(const Document *d, Rect r, const uint64_t *
 			}
 		} else if (l->kind == LAYER_RASTER) {
 			bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-			if (!has_fx && !l->recipe) {
+			if (!has_fx) {
 				layer_ensure_loaded(l);
 				if (!compose_surface_touches_rect(&l->pixels, lr)) continue;
 			}
@@ -277,7 +277,7 @@ Tile *compose_find_direct_rgba8_tile(const Document *d, Rect r, const uint64_t *
 		return NULL;
 	}
 	const Layer *top = d->layers[first];
-	if (top->kind != LAYER_RASTER || !top->visible || top->clipped || top->parent_id != 0 || top->recipe) return NULL;
+	if (top->kind != LAYER_RASTER || !top->visible || top->clipped || top->parent_id != 0) return NULL;
 	if ((top->has_mask && top->mask_enabled) || top->knockout != 0 || top->ox != 0 || top->oy != 0) return NULL;
 	if ((top->blend != BLEND_NORMAL && top->blend != BLEND_PASS_THROUGH) || top->opacity * top->fill_opacity < 1.0f) return NULL;
 	if (!layer_blend_if_is_default(top)) return NULL;

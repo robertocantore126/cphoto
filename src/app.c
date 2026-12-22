@@ -759,7 +759,7 @@ bool app_tick(App *a) {
 	app_check_lazy_error(a);
 	if (app_smart_poll(a, false)) refined = true; /* an edited Smart Object's contents were saved */
 	if (a->dirty_chrome) refined = true;
-	if (app_rough_view_poll(a)) refined = true;
+	if (app_rough_view_poll(a) || (!a->s.dragging && session_pixels_poll(&a->s))) refined = true;
 	if (app_save_poll(a)) refined = true;
 	if (a->s.doc && !a->s.dragging && !a->gpu_canvas_active) {
 		int gen0 = a->s.cache.generation;

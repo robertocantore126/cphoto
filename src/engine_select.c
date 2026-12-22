@@ -1,6 +1,5 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
-#include "ops_recipe.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -190,9 +189,8 @@ bool engine_load_selection(Session *s, int channel_idx, bool invert, SelOp op) {
 		ctx.sf = &l->mask;
 	} else {
 		sel_bake_active_off(d);
-		Layer *l = doc_active_mut(d);
+		const Layer *l = doc_active(d);
 		if (!l) return false;
-		if (l->recipe) ops_recipe_commit_deferred(l);
 		ctx.sf = &l->pixels;
 		ctx.from_alpha = true;
 	}

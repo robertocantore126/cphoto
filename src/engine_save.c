@@ -4,7 +4,6 @@
 #define PC_MEM_TAG MEM_HISTORY
 #include "engine.h"
 #include "engine_fx_later.h"
-#include "ops_recipe.h"
 #include "io.h"
 #include "plat.h"
 #include "psd.h"
@@ -90,7 +89,6 @@ static bool save_now(Session *s, const wchar_t *path, bool copy) {
 	engine_xf_bake_wait(s);
 	session_fx_settle(s);
 	session_detach_lazy(s);
-	if (io_is_native(path) || psd_is_path(path)) ops_recipe_materialize_doc(s->doc);
 	if (io_is_native(path)) engine_bake_all_offsets(s->doc); /* the .pcc file has no offset field */
 	if (!io_save(s->doc, path, s->jpeg_quality, err, sizeof err)) return save_failed(s, copy, err);
 	if (copy) { snprintf(s->status, sizeof s->status, "Saved a copy"); return true; }
@@ -121,7 +119,6 @@ bool doc_save_snapshot(Document *d, const wchar_t *path, int quality, char *err,
 	for (int i = 0; i < d->nlayers; i++)
 		if (d->layers[i]->smart_dirty) smart_rebuild_layer_force(d, doc_layer_mut(d, i));
 	doc_fx_settle(d);
-	if (io_is_native(path) || psd_is_path(path)) ops_recipe_materialize_doc(d);
 	if (io_is_native(path)) engine_bake_all_offsets(d);
 	return io_save(d, path, quality, err, cap);
 }

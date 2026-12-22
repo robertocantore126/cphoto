@@ -1,69 +1,47 @@
-/* Refcounted CoW Layer Edit Recipe chain (L1). */
+/* What a layer's last commands were, for the graphics card (doc_recipe.h). */
 #define PC_MEM_TAG MEM_DOC
 #include "doc.h"
 #include "doc_recipe.h"
 #include "plat.h"
-#include <math.h>
 #include <string.h>
 
-static uint64_t fnv_bytes(uint64_t h, const void *p, size_t n) {
-	const uint8_t *b = (const uint8_t *)p;
+/* A layer is shared by the document, its history and what draws it: the pointer changes under this lock. */
+static PlatRw g_ptr;
+static volatile int64_t g_events;
+
+static uint64_t fnv(uint64_t h, const void *p, size_t n) {
+	const uint8_t *b = p;
 	for (size_t i = 0; i < n; i++) h = (h ^ b[i]) * 0x100000001b3ULL;
 	return h;
 }
 
-static void recipe_recompute(LayerRecipe *r) {
-	uint64_t h = 0xCBF29CE484222325ULL ^ (r->base.ver * 0x9E3779B97F4A7C15ULL);
-	Rect bb = surface_tile_bounds(&r->base);
-	for (int i = 0; i < r->count; i++) {
-		const RecipeNode *n = &r->nodes[i];
-		h = fnv_bytes(h, &n->kind, sizeof n->kind);
-		h = fnv_bytes(h, &n->enabled, sizeof n->enabled);
-		if (!n->enabled) continue;
-		h = fnv_bytes(h, &n->area, sizeof n->area);
-		switch (n->kind) {
-		case RECIPE_INVERT:
-			break;
-		case RECIPE_ADJUST: {
-			uint64_t af = adjust_fingerprint(&n->adj);
-			h = fnv_bytes(h, &af, sizeof af);
-			break;
-		}
-		case RECIPE_GAUSSIAN_BLUR: {
-			h = fnv_bytes(h, &n->radius, sizeof n->radius);
-			h = fnv_bytes(h, &n->dom, sizeof n->dom);
-			int pad = (int)ceilf(fmaxf(n->radius, 0.0f) * 3.0f);
-			if (!rect_is_empty(bb)) {
-				Rect ex = rect_make(bb.x0 - pad, bb.y0 - pad, bb.x1 + pad, bb.y1 + pad);
-				bb = rect_is_empty(n->dom) ? ex : rect_isect(ex, n->dom);
-			}
-			break;
-		}
-		case RECIPE_TRANSFORM:
-			h = fnv_bytes(h, n->inv, sizeof n->inv);
-			h = fnv_bytes(h, &n->front, sizeof n->front);
-			h = fnv_bytes(h, &n->interp, sizeof n->interp);
-			h = fnv_bytes(h, &n->src_bb, sizeof n->src_bb);
-			bb = n->area;
-			break;
-		case RECIPE_FILL:
-			h = fnv_bytes(h, n->fill_rgba, sizeof n->fill_rgba);
-			h = fnv_bytes(h, &n->fill_opacity, sizeof n->fill_opacity);
-			h = fnv_bytes(h, &n->fill_blend, sizeof n->fill_blend);
-			h = fnv_bytes(h, &n->preserve_alpha, sizeof n->preserve_alpha);
-			if (!n->preserve_alpha && n->fill_rgba[3] * n->fill_opacity > 0.0f)
-				bb = rect_is_empty(bb) ? n->area : rect_union(bb, n->area);
-			break;
-		}
+static uint64_t node_hash(uint64_t h, const RecipeNode *n) {
+	h = fnv(h, &n->kind, sizeof n->kind);
+	h = fnv(h, &n->area, sizeof n->area);
+	switch (n->kind) {
+	case RECIPE_INVERT: break;
+	case RECIPE_ADJUST: { uint64_t a = adjust_fingerprint(&n->adj); h = fnv(h, &a, sizeof a); break; }
+	case RECIPE_GAUSSIAN_BLUR:
+		h = fnv(h, &n->radius, sizeof n->radius);
+		h = fnv(h, &n->dom, sizeof n->dom);
+		break;
+	case RECIPE_TRANSFORM:
+		h = fnv(h, n->inv, sizeof n->inv);
+		h = fnv(h, &n->front, sizeof n->front);
+		h = fnv(h, &n->interp, sizeof n->interp);
+		h = fnv(h, &n->src_bb, sizeof n->src_bb);
+		break;
+	case RECIPE_FILL:
+		h = fnv(h, n->fill_rgba, sizeof n->fill_rgba);
+		h = fnv(h, &n->fill_opacity, sizeof n->fill_opacity);
+		h = fnv(h, &n->fill_blend, sizeof n->fill_blend);
+		h = fnv(h, &n->preserve_alpha, sizeof n->preserve_alpha);
+		break;
 	}
-	r->hash = h ? h : 1ULL;
-	r->bounds = bb;
+	return h ? h : 1ULL;
 }
 
-LayerRecipe *layer_recipe_retain(LayerRecipe *r) {
-	if (r) plat_inc(&r->refs);
-	return r;
-}
+LayerRecipe *layer_recipe_retain(LayerRecipe *r) { if (r) plat_inc(&r->refs); return r; }
 
 void layer_recipe_release(LayerRecipe *r) {
 	if (!r || plat_dec(&r->refs) > 0) return;
@@ -71,79 +49,90 @@ void layer_recipe_release(LayerRecipe *r) {
 	xfree(r);
 }
 
-static LayerRecipe *recipe_mut(Layer *l) {
-	if (!l->recipe) {
-		LayerRecipe *r = (LayerRecipe *)xcalloc(1, sizeof *r);
-		r->refs = 1;
-		surface_clone(&r->base, &l->pixels);
-		r->bounds = surface_tile_bounds(&r->base);
-		l->recipe = r;
-		return r;
+LayerRecipe *layer_recipe_share(const Layer *l) {
+	if (!l->recipe) return NULL;
+	plat_rw_shared(&g_ptr);
+	LayerRecipe *r = layer_recipe_retain(l->recipe);
+	plat_rw_shared_done(&g_ptr);
+	return r;
+}
+
+static void set_recipe(Layer *l, LayerRecipe *r) {
+	plat_rw_exclusive(&g_ptr);
+	LayerRecipe *old = l->recipe;
+	l->recipe = r;
+	plat_rw_exclusive_done(&g_ptr);
+	layer_recipe_release(old);
+}
+
+/* A cheap tile stays deferred for good: reading it costs about what reading a stored one does. */
+static bool surface_waits(const Surface *s) {
+	if (!s->may_defer) return false;
+	for (int i = 0; i < s->cap; i++) {
+		Tile *t = s->slots[i].t;
+		if (t && tile_is_deferred(t) && !tile_recipe_is_cheap(t)) return true;
 	}
-	if (l->recipe->refs <= 1) return l->recipe;
-	LayerRecipe *n = (LayerRecipe *)xcalloc(1, sizeof *n);
-	n->refs = 1;
-	surface_clone(&n->base, &l->recipe->base);
-	n->count = l->recipe->count;
-	memcpy(n->nodes, l->recipe->nodes, (size_t)n->count * sizeof(RecipeNode));
-	n->hash = l->recipe->hash;
-	n->bounds = l->recipe->bounds;
-	layer_recipe_release(l->recipe);
-	l->recipe = n;
-	return n;
+	return false;
 }
 
-bool layer_recipe_eligible(const Layer *l) {
-	if (!l || l->kind != LAYER_RASTER || l->ox != 0 || l->oy != 0 || l->xf.active) return false;
-	return l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha;
+bool layer_pixels_wait(const Layer *l) { return surface_waits(&l->pixels); }
+
+LayerRecipe *layer_recipe_hold(const Layer *l) {
+	LayerRecipe *r = layer_recipe_share(l);
+	if (!r) return NULL;
+	if (r->out_ver == l->pixels.ver && !r->done) {
+		if (r->brief || surface_waits(&l->pixels)) return r;
+		plat_xchg(&r->done, 1);
+	}
+	layer_recipe_release(r);
+	return NULL;
 }
 
-int layer_recipe_append(Layer *l, const RecipeNode *node) {
-	if (!l || !node || !layer_recipe_eligible(l)) return -1;
-	if (l->recipe && l->recipe->count >= RECIPE_MAX_NODES) return -1;
-	LayerRecipe *r = recipe_mut(l);
-	int idx = r->count++;
-	r->nodes[idx] = *node;
-	if (r->nodes[idx].kind == RECIPE_ADJUST) adj_lut_prepare(&r->nodes[idx].adj);
-	recipe_recompute(r);
-	l->gen++;
-	return idx;
+LayerRecipe *layer_recipe_draft(const Layer *l) {
+	if (l->kind != LAYER_RASTER || l->ox != 0 || l->oy != 0 || l->xf.active || l->pixels.count < RECIPE_MIN_TILES) return NULL;
+	PixelFormat f = l->pixels.fmt;
+	if (f.mode != MODE_RGB || f.sample != SAMPLE_U8 || !f.alpha || l->pixels.def[3] != 0.0f) return NULL;
+	LayerRecipe *was = layer_recipe_hold(l);
+	if (!was && surface_waits(&l->pixels)) return NULL; /* the card would have to wait for them itself */
+	if (was && was->count >= RECIPE_MAX_NODES) { layer_recipe_release(was); return NULL; }
+	LayerRecipe *r = xcalloc(1, sizeof *r);
+	r->refs = 1;
+	surface_clone(&r->base, was ? &was->base : &l->pixels);
+	if (was) {
+		r->count = was->count;
+		r->brief = was->brief;
+		r->hash = was->hash;
+		memcpy(r->nodes, was->nodes, sizeof r->nodes[0] * (size_t)was->count);
+		layer_recipe_release(was);
+	} else r->hash = 0xCBF29CE484222325ULL ^ (r->base.ver * 0x9E3779B97F4A7C15ULL);
+	return r;
 }
 
-bool layer_recipe_update(Layer *l, int idx, const RecipeNode *node) {
-	if (!l || !l->recipe || !node || idx < 0 || idx >= l->recipe->count) return false;
-	LayerRecipe *r = recipe_mut(l);
-	r->nodes[idx] = *node;
-	if (r->nodes[idx].kind == RECIPE_ADJUST) adj_lut_prepare(&r->nodes[idx].adj);
-	recipe_recompute(r);
-	l->gen++;
-	return true;
+void layer_recipe_note(Layer *l, LayerRecipe *r, const RecipeNode *node) {
+	if (!r) return;
+	bool waits = node && l->pixels.ver != r->base.ver && surface_waits(&l->pixels);
+	if (!waits && !(node && node->kind == RECIPE_FILL && l->pixels.may_defer)) { layer_recipe_release(r); return; }
+	r->brief = node->kind == RECIPE_FILL && (r->count == 0 || r->brief);
+	RecipeNode *n = &r->nodes[r->count++];
+	*n = *node;
+	if (n->kind == RECIPE_ADJUST) adj_lut_prepare(&n->adj);
+	r->hash = node_hash(r->hash, n);
+	r->out_ver = l->pixels.ver;
+	set_recipe(l, r);
+	plat_add64(&g_events, 1);
 }
 
-bool layer_recipe_set_enabled(Layer *l, int idx, bool enabled) {
-	if (!l || !l->recipe || idx < 0 || idx >= l->recipe->count) return false;
-	LayerRecipe *r = recipe_mut(l);
-	r->nodes[idx].enabled = enabled;
-	recipe_recompute(r);
-	l->gen++;
-	return true;
+int64_t layer_recipe_events(void) { return g_events; }
+
+void layer_recipe_shown(const Layer *l) {
+	if (plat_xchg(&((Layer *)l)->approx_shown, 1) == 0) plat_add64(&g_events, 1);
 }
 
-void layer_recipe_clear(Layer *l) {
-	if (!l || !l->recipe) return;
-	layer_recipe_release(l->recipe);
-	l->recipe = NULL;
-	l->gen++;
-}
-
-uint64_t layer_recipe_hash(const Layer *l) {
-	return (l && l->recipe) ? l->recipe->hash : 0ULL;
-}
-
-int layer_recipe_count(const Layer *l) {
-	return (l && l->recipe) ? l->recipe->count : 0;
-}
-
-Rect layer_recipe_bounds(const LayerRecipe *r) {
-	return r ? r->bounds : rect_make(0, 0, 0, 0);
+bool layer_recipe_settle(const Layer *cl) {
+	Layer *l = (Layer *)cl; /* neither field is content: every holder of the layer means the same pixels */
+	if (!l->recipe && !l->approx_shown) return false;
+	if (l->recipe && l->recipe->brief && l->recipe->out_ver == l->pixels.ver && !l->approx_shown) return false; /* for the first view of it */
+	if (surface_waits(&l->pixels)) return false;
+	if (l->recipe) set_recipe(l, NULL);
+	return plat_xchg(&l->approx_shown, 0) != 0;
 }
