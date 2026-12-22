@@ -460,17 +460,25 @@ bool tile_bytes_uniform(const uint8_t *d, int bpp) {
 	return true;
 }
 
-Tile *interner_tile(TileInterner *in, const Surface *s, const uint8_t *px) {
-	uint32_t len = (uint32_t)surface_tile_bytes(s), h = len * 2654435761u;
-	int bpp = pf_bpp(s->fmt);
+static int interner_find(const TileInterner *in, uint32_t len, const uint8_t *px, int bpp, uint32_t *out_slot) {
+	uint32_t h = len * 2654435761u;
 	for (int k = 0; k < bpp; k++) h = (h ^ px[k]) * 16777619u;
 	uint32_t slot = h & 127u;
 	while (in->ht[slot]) {
 		int i = in->ht[slot] - 1;
 		PC_COUNT(C_INTERN_MEMCMP, 1);
-		if (in->e[i].len == len && memcmp(in->e[i].px, px, bpp) == 0) { tile_retain(in->e[i].t); return in->e[i].t; }
+		if (in->e[i].len == len && memcmp(in->e[i].px, px, bpp) == 0) { if (out_slot) *out_slot = slot; return i; }
 		slot = (slot + 1u) & 127u;
 	}
+	if (out_slot) *out_slot = slot;
+	return -1;
+}
+
+Tile *interner_tile(TileInterner *in, const Surface *s, const uint8_t *px) {
+	uint32_t len = (uint32_t)surface_tile_bytes(s), slot = 0;
+	int bpp = pf_bpp(s->fmt);
+	int hit = interner_find(in, len, px, bpp, &slot);
+	if (hit >= 0) { tile_retain(in->e[hit].t); return in->e[hit].t; }
 	Tile *t = filled_tile(s, px);
 	if (in->n < INTERN_MAX) {
 		in->e[in->n].len = len; memcpy(in->e[in->n].px, px, bpp); in->e[in->n].t = t;
@@ -503,15 +511,15 @@ int surface_share_uniform_in(Surface *s, Rect r, TileInterner *in) {
 		memcpy(px, d, bpp);
 		tile_unpin(t);
 		if (!uni) continue;
-		int k = 0;
-		while (k < in->n && !(in->e[k].len == len && memcmp(in->e[k].px, px, bpp) == 0)) k++;
-		if (k == in->n) {
+		uint32_t slot = 0;
+		int k = interner_find(in, len, px, bpp, &slot);
+		if (k < 0) {
 			if (in->n == INTERN_MAX) continue;
-			in->e[k].len = len; /* this tile becomes the shared one for its value */
-			memcpy(in->e[k].px, px, bpp);
-			in->e[k].t = t;
+			in->e[in->n].len = len; /* this tile becomes the shared one for its value */
+			memcpy(in->e[in->n].px, px, bpp);
+			in->e[in->n].t = t;
 			tile_retain(t);
-			in->n++;
+			in->ht[slot] = (uint8_t)(++in->n);
 			continue;
 		}
 		surface_detach(s);

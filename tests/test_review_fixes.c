@@ -483,6 +483,22 @@ static void m11a_edit_split_flushes_idx_edit_dirty(void) {
 	cache_backdrop_end(&s.cache);
 }
 
+static void m11c_interner_ht_sync(void) {
+	Surface sf;
+	float clear[4] = { 0, 0, 0, 0 }, col[4] = { 100.0f / 255.0f, 150.0f / 255.0f, 200.0f / 255.0f, 1.0f };
+	surface_init(&sf, pf_make(MODE_RGB, SAMPLE_U8, true), clear);
+	surface_fill_rect(&sf, rect_make(0, 0, 256, 256), col);
+	TileInterner in = { 0 };
+	surface_share_uniform(&sf, &in);
+	Tile *orig = surface_tile_get(&sf, 0, 0);
+	uint8_t px[4] = { 100, 150, 200, 255 };
+	Tile *got = interner_tile(&in, &sf, px);
+	check(got == orig && in.n == 1, "M11c interner_tile hits uniform tile registered by surface_share_uniform_in");
+	tile_release(got);
+	interner_free(&in);
+	surface_free(&sf);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -506,6 +522,7 @@ int main(void) {
 	m6_smart_convert_settles_fx_first();
 	m8_export_skips_hidden_group_children();
 	m11a_edit_split_flushes_idx_edit_dirty();
+	m11c_interner_ht_sync();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
