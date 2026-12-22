@@ -269,10 +269,16 @@ bool plat_gpu_look_copy_pre(PlatGpuLook *lk, PlatGpuRes *res, const PlatGpuLookP
 	ID3D11Resource *out_res = (ID3D11Resource *)vob;
 	plat_gpu_lock(gpu);
 	if (lk->pre_cap < ocap || !lk->pre_buf) {
-		if (lk->pre_srv) { ID3D11ShaderResourceView_Release(lk->pre_srv); lk->pre_srv = NULL; }
-		if (lk->pre_buf) { ID3D11Buffer_Release(lk->pre_buf); lk->pre_buf = NULL; }
-		lk->pre_buf = look_sbuf(lk->dev, 4, ocap * LOOK_TILE_UINTS, false, &lk->pre_srv);
-		lk->pre_cap = lk->pre_buf ? ocap : 0;
+		ID3D11ShaderResourceView *nsrv = NULL;
+		ID3D11Buffer *nbuf = look_sbuf(lk->dev, 4, ocap * LOOK_TILE_UINTS, false, &nsrv);
+		if (!nbuf) { plat_gpu_unlock(gpu); return false; }
+		if (lk->pre_buf && lk->pre_cap > 0) {
+			D3D11_BOX box = { 0, 0, 0, lk->pre_cap * LOOK_TILE_UINTS * 4u, 1, 1 };
+			ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)nbuf, 0, 0, 0, 0, (ID3D11Resource *)lk->pre_buf, 0, &box);
+		}
+		if (lk->pre_srv) ID3D11ShaderResourceView_Release(lk->pre_srv);
+		if (lk->pre_buf) ID3D11Buffer_Release(lk->pre_buf);
+		lk->pre_buf = nbuf; lk->pre_srv = nsrv; lk->pre_cap = ocap;
 	}
 	if (!lk->pre_buf) { plat_gpu_unlock(gpu); return false; }
 	uint32_t tb = LOOK_TILE_UINTS * 4u;

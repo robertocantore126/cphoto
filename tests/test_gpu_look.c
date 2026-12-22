@@ -117,6 +117,39 @@ static void run_look_case(PlatGpu *g, const char *name, const Adjust *a, float o
 	doc_free(d);
 }
 
+static void test_look_pre_grow(PlatGpu *g) {
+	/* H1: growing out_tiles_cap (>64 slots) must preserve existing pre_buf tiles for spatial Look neighbors. */
+	int bw = 2560, bh = 2048; /* 10 x 8 = 80 tiles > initial 64-slot out_buf */
+	float col[4] = { 0.8f, 0.5f, 0.3f, 1.0f };
+	Document *d = doc_new(bw, bh, MODE_RGB, SAMPLE_U8, col, "look_grow");
+	Adjust a = adjust_default(ADJ_PHOTO_LOOK);
+	a.look_sharp_amt = 80.0f; a.look_sharp_rad = 2.0f; a.look_sharp_detail = 50.0f;
+	add_look_layer(d, &a, 1.0f);
+	CompGpu *cg = compose_gpu_create(g);
+	uint32_t row0[10], rest[70];
+	for (int i = 0; i < 10; i++) row0[i] = (uint32_t)i;
+	for (int i = 0; i < 70; i++) rest[i] = (uint32_t)(10 + i);
+	bool ok = compose_gpu_sync(cg, d, row0, 10);
+	uint8_t *before = (uint8_t *)pc_calloc(256u * 256u * 4u, 1, MEM_SCRATCH);
+	uint8_t *tile = (uint8_t *)pc_calloc(256u * 256u * 4u, 1, MEM_SCRATCH);
+	ok = ok && compose_gpu_read_rect(cg, d, rect_make(0, 0, 256, 256), before, 256);
+	ok = ok && compose_gpu_sync(cg, d, rest, 70);
+	ok = ok && compose_gpu_read_rect(cg, d, rect_make(0, 0, 256, 256), tile, 256);
+	int bad = 0;
+	for (int y = 0; y < 240; y++) for (int x = 0; x < 256; x++) {
+		int i = (y * 256 + x) * 4;
+		if (tile[i + 3] < 250 || abs((int)tile[i] - (int)before[i]) > 2 || abs((int)tile[i + 1] - (int)before[i + 1]) > 2) bad++;
+	}
+	if (!ok || bad > 0) {
+		printf("  %-32s ok=%d bad_px=%d (px0=%u,%u,%u,%u vs %u,%u,%u,%u)  FAIL\n", "look_pre_buf_grow", ok, bad,
+			tile[0], tile[1], tile[2], tile[3], before[0], before[1], before[2], before[3]);
+		g_fail++;
+	} else {
+		printf("  %-32s PASS\n", "look_pre_buf_grow");
+	}
+	pc_free(before); pc_free(tile); compose_gpu_destroy(cg); doc_free(d);
+}
+
 static void test_tf_cpu_abort(PlatGpu *g) {
 	Document *d = make_doc();
 	Layer eq;
@@ -202,6 +235,7 @@ int main(void) {
 	run_look_case(g, "fry_sharp600_rad12", &a4, 1.0f, 8, true); /* 12x sharpen gain amplifies 0.5 LSB of RGBA8 pre_buf by ~6 LSB */
 
 	test_tf_cpu_abort(g);
+	test_look_pre_grow(g);
 
 	/* Regression: editing the top Photo Look in a >=16-layer doc (where CG_CP_DYN is active and
 	 * dyn_hi == look_li) must never drop layers below the Photo Look via stale mask_from. */
