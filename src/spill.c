@@ -183,6 +183,7 @@ static void reg_remove(Tile *t) {
 }
 /* ---- cells ---- */
 static void resident_add(int64_t n) { plat_max64(&g_peak, plat_add64(&g_resident, n)); }
+enum { SWEEP_HOLD = 512, SWEEP_HELP_SCAN = 4096 };
 enum { SWEEP_BG, SWEEP_FULL = 2, SWEEP_UI, SWEEP_HELP }; /* evictor thread; explicit; 2 ms cap; a few tiles by whoever allocates */
 static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode); static int64_t sweep(int64_t target, int64_t max_scan) { return sweep_ex(target, max_scan, SWEEP_BG); }
 
@@ -226,7 +227,7 @@ static void maybe_evict(void) {
 		 * sleeps while another does it alone); the UI thread stops after 2 ms */
 		plat_add64(&g_waits, 1);
 		bool is_ui = (g_ui_tid != 0 && plat_thread_id() == g_ui_tid);
-		sweep_ex(b, 2 * (int64_t)g_nreg + 64, is_ui ? SWEEP_UI : SWEEP_HELP);
+		sweep_ex(b, is_ui || r > b + b / 8 ? 2 * (int64_t)g_nreg + 64 : SWEEP_HELP_SCAN, is_ui ? SWEEP_UI : SWEEP_HELP);
 	}
 }
 
@@ -379,9 +380,9 @@ Tile *tile_new_deferred(size_t len, TileRecipe *r, int tx, int ty) {
 }
 
 bool tile_recipe_is_cheap(Tile *t) {
-	plat_rw_shared(&t->lock);
+	if (!plat_rw_try_exclusive(&t->lock)) return false; /* someone is computing it: do not wait to find out */
 	bool c = t->recipe && t->recipe->cheap;
-	plat_rw_shared_done(&t->lock);
+	plat_rw_exclusive_done(&t->lock);
 	return c;
 }
 bool tile_is_deferred(const Tile *t) { return t->recipe && !t->data; }
@@ -656,7 +657,7 @@ static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
 	spill_pool_drain();
 	int64_t freed = 0, scanned = 0; bool full = (mode == SWEEP_FULL), ui_cap = (mode == SWEEP_UI), help = (mode == SWEEP_HELP), inc = ui_cap || ((mode == SWEEP_BG) && !CPHOTO_SW(CPHOTO_SPILL_FULL_SWEEP));
 	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * (ui_cap ? 2ULL : 4ULL)) / 1000ULL : 0;
-	if (budgeted_resident() > target && (help ? plat_rw_try_exclusive(&g_ext_exec_lock) : (plat_rw_exclusive(&g_ext_exec_lock), true))) {
+	if (budgeted_resident() > target && (help || ui_cap ? plat_rw_try_exclusive(&g_ext_exec_lock) : (plat_rw_exclusive(&g_ext_exec_lock), true))) {
 		ExtEvictor cbs[MAX_EXT_EVICTORS]; plat_rw_exclusive(&g_ext_lock);
 		int nc = g_n_ext_evict; for (int i = 0; i < nc; i++) cbs[i] = g_ext_evict[i];
 		plat_rw_exclusive_done(&g_ext_lock);
@@ -672,9 +673,13 @@ static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
 		if (help && ev_cnt >= want) break;
 		if (inc && (ev_cnt >= 256 || (ev_cnt >= 1 && tlim && plat_ticks() - t0 >= tlim))) break;
 		int nb = 0;
-		plat_rw_exclusive(&g_reg_lock);
+		/* every new tile needs this lock: a helper leaves the search to whoever holds it while memory is
+		 * not badly short, and nobody walks more than SWEEP_HOLD tiles in one go */
+		if (ui_cap || (help && budgeted_resident() < target + target / 8)) { if (!plat_rw_try_exclusive(&g_reg_lock)) break; }
+		else plat_rw_exclusive(&g_reg_lock);
 		int n = g_nreg;
-		while (nb < want && scanned < max_scan && n > 0) {
+		int64_t hold = scanned + SWEEP_HOLD;
+		while (nb < want && scanned < max_scan && scanned < hold && n > 0) {
 			if (g_hand >= n) g_hand = 0;
 			Tile *t = g_reg[g_hand++];
 			scanned++;

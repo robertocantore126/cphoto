@@ -109,32 +109,87 @@ static void filter_op_free(void *vp) {
 	if (o->whole) { xfree(o->whole); spill_release(o->reserved); }
 }
 
+enum { FILTER_DEFER_AREA = 20000000, FILTER_WINDOW_MAX = 4000000, FILTER_WHOLE_MAX = 32000000, FILTER_PART_MIN = 16 };
+
+static int64_t rect_area(Rect r) { return (int64_t)rect_w(r) * rect_h(r); }
+
+/* g of the picture, repeated past the edges of dom. */
+static void read_repeated(const Surface *src, Rect dom, Rect g, float *in) {
+	int w = rect_w(dom), h = rect_h(dom), gw = rect_w(g);
+	for (int y = g.y0, ny; y < g.y1; y = ny) {
+		int py = ((y - dom.y0) % h + h) % h;
+		ny = imin(g.y1, y + h - py);
+		for (int x = g.x0, nx; x < g.x1; x = nx) {
+			int px = ((x - dom.x0) % w + w) % w;
+			nx = imin(g.x1, x + w - px);
+			Rect q = rect_xywh(dom.x0 + px, dom.y0 + py, nx - x, ny - y);
+			float *b = xmalloc((size_t)rect_w(q) * (size_t)rect_h(q) * 4 * sizeof(float));
+			surface_read_rgba_region(src, q, b);
+			for (int k = 0; k < rect_h(q); k++) memcpy(in + ((size_t)(y - g.y0 + k) * (size_t)gw + (size_t)(x - g.x0)) * 4, b + (size_t)k * (size_t)rect_w(q) * 4, (size_t)rect_w(q) * 4 * sizeof(float));
+			xfree(b);
+		}
+	}
+}
+
+enum { RADIAL_PARTS = 64 };
+
+/* Radial Blur far from its centre: the arc in pieces short enough to read. */
+static void filter_radial_far(const FilterOp *o, const Surface *src, Rect r, float *out, int stride) {
+	int parts = 2;
+	for (; parts < RADIAL_PARTS; parts *= 2) {
+		int64_t most = 0;
+		for (int k = 0; k < parts; k++) { int64_t a = rect_area(filter_radial_reach(&o->p, o->dom, r, (float)k / (float)parts, (float)(k + 1) / (float)parts)); if (a > most) most = a; }
+		if (most <= FILTER_WINDOW_MAX / 8) break;
+	}
+	float *acc = xcalloc((size_t)rect_area(r) * 4, sizeof(float));
+	for (int k = 0; k < parts; k++) {
+		float u0 = (float)k / (float)parts, u1 = (float)(k + 1) / (float)parts; /* exact: parts is a power of two */
+		Rect g = filter_radial_reach(&o->p, o->dom, r, u0, u1);
+		float *in = xmalloc((size_t)rect_area(g) * 4 * sizeof(float));
+		surface_read_rgba_region(src, g, in);
+		filter_radial_add(&o->p, o->dom, r, in, g, acc, u0, u1);
+		xfree(in);
+	}
+	filter_radial_finish(&o->p, o->dom, r, acc, out, stride);
+	xfree(acc);
+}
+
+/* r of the result from the part of the picture it reads; a part that is spread out is done in quarters. */
+static void filter_by_position(const FilterOp *o, const Surface *src, Rect r, float *out, int stride) {
+	Rect g = o->whole ? o->dom : filter_ex_reach(&o->p, o->dom, r, 1);
+	if (o->whole) { filter_ex_tile(&o->p, o->dom, r, o->whole, g, out, stride); return; }
+	if (o->p.base.kind == FILTER_RADIAL_BLUR && rect_area(g) > FILTER_WINDOW_MAX / 4) { filter_radial_far(o, src, r, out, stride); return; }
+	if (rect_area(g) > FILTER_WINDOW_MAX / 4 && rect_w(r) > FILTER_PART_MIN && rect_h(r) > FILTER_PART_MIN) {
+		int mx = r.x0 + rect_w(r) / 2, my = r.y0 + rect_h(r) / 2;
+		for (int k = 0; k < 4; k++) {
+			Rect q = rect_make(k & 1 ? mx : r.x0, k & 2 ? my : r.y0, k & 1 ? r.x1 : mx, k & 2 ? r.y1 : my);
+			filter_by_position(o, src, q, out + ((size_t)(q.y0 - r.y0) * (size_t)stride + (size_t)(q.x0 - r.x0)) * 4, stride);
+		}
+		return;
+	}
+	float *in = xmalloc((size_t)rect_area(g) * 4 * sizeof(float));
+	if (filter_ex_wraps(&o->p) && (g.x0 < o->dom.x0 || g.y0 < o->dom.y0 || g.x1 > o->dom.x1 || g.y1 > o->dom.y1)) read_repeated(src, o->dom, g, in);
+	else surface_read_rgba_region(src, g, in);
+	filter_ex_tile(&o->p, o->dom, r, in, g, out, stride);
+	xfree(in);
+}
+
 static void filter_op(Surface *dst, const Surface *src, Rect r, const void *vp) {
 	const FilterOp *o = vp;
 	if (rect_is_empty(r)) return;
-	Rect g = o->whole ? o->dom : o->position ? filter_ex_reach(&o->p, o->dom, r, 1)
-		: rect_isect(rect_make(r.x0 - o->grow, r.y0 - o->grow, r.x1 + o->grow, r.y1 + o->grow), o->dom);
-	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g), m = (size_t)rect_w(r) * (size_t)rect_h(r);
-	float *in = o->whole, *out = xmalloc((o->position ? m : n) * 4 * sizeof(float)), *wb = xmalloc(m * 4 * sizeof(float));
+	Rect g = o->position ? r : rect_isect(rect_make(r.x0 - o->grow, r.y0 - o->grow, r.x1 + o->grow, r.y1 + o->grow), o->dom);
+	size_t n = (size_t)rect_area(g), m = (size_t)rect_area(r);
+	float *in = xmalloc(n * 4 * sizeof(float)), *out = xmalloc(n * 4 * sizeof(float)), *wb = xmalloc(m * 4 * sizeof(float));
 	float *sel = o->has_sel ? xmalloc(m * sizeof(float)) : NULL;
-	if (!in) { in = xmalloc(n * 4 * sizeof(float)); surface_read_rgba_region(src, g, in); }
+	surface_read_rgba_region(src, g, in);
 	if (sel) surface_read_mask_region(&o->sel, r, sel);
 	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
-	if (o->position) {
-		filter_ex_tile(&o->p, o->dom, r, in, g, out);
-		float *px = xmalloc(m * 4 * sizeof(float)); /* the blend below wants both at the same place */
-		for (int y = 0; y < fp.rh; y++) memcpy(px + (size_t)y * fp.rw * 4, in + ((size_t)(fp.ry + y) * fp.w + fp.rx) * 4, (size_t)fp.rw * 4 * sizeof(float));
-		FilterPass one = { px, out, fp.rw, fp.rh, r.x0, r.y0, 0, 0, fp.rw, fp.rh };
-		if (!o->direct) blend_filter_chunk(&one, sel, o->p.base.kind, r, wb);
-		else for (size_t i = 0; i < m; i++) { memcpy(wb + i * 4, out + i * 4, 3 * sizeof(float)); wb[i * 4 + 3] = px[i * 4 + 3]; } /* as the one-buffer route: no rounding through the blend */
-		xfree(px);
-	} else {
-		filter_ex_apply(&o->p, &fp, rect_w(o->dom), rect_h(o->dom), o->dom.x0, o->dom.y0);
-		blend_filter_chunk(&fp, sel, o->p.base.kind, r, wb);
-	}
+	if (o->position) filter_by_position(o, src, r, out, rect_w(r));
+	else filter_ex_apply(&o->p, &fp, rect_w(o->dom), rect_h(o->dom), o->dom.x0, o->dom.y0);
+	if (!o->direct) blend_filter_chunk(&fp, sel, o->p.base.kind, r, wb);
+	else for (size_t i = 0; i < m; i++) { memcpy(wb + i * 4, out + i * 4, 3 * sizeof(float)); wb[i * 4 + 3] = in[i * 4 + 3]; } /* as the one-buffer route: no rounding through the blend */
 	surface_write_rgba_region(dst, r, wb);
-	if (!o->whole) xfree(in);
-	xfree(sel); xfree(wb); xfree(out);
+	xfree(in); xfree(sel); xfree(wb); xfree(out);
 }
 
 typedef struct { const Surface *s; Rect g; float *px; } ReadJob;
@@ -144,31 +199,33 @@ static void read_rows(void *vp, int i) {
 	surface_read_rgba_region(j->s, b, j->px + (size_t)(b.y0 - j->g.y0) * rect_w(j->g) * 4);
 }
 
-/* The most any tile of r reads, tried on some of the tiles. */
-static int64_t worst_reach(const FilterExParams *p, Rect dom, Rect r) {
+/* The most any part x part piece of r reads, tried on one piece in the middle of some of the tiles. */
+static int64_t worst_reach(const FilterExParams *p, Rect dom, Rect r, int part) {
 	int64_t most = 0, nt = (int64_t)(rect_w(r) / TILE_SIZE + 1) * (rect_h(r) / TILE_SIZE + 1);
 	int every = nt > 1024 ? TILE_SIZE * 4 : TILE_SIZE;
 	for (int y = r.y0; y < r.y1; y += every)
 		for (int x = r.x0; x < r.x1; x += every) {
-			Rect g = filter_ex_reach(p, dom, rect_isect(rect_make(x, y, x + TILE_SIZE, y + TILE_SIZE), r), 32);
-			int64_t a = (int64_t)rect_w(g) * rect_h(g);
+			int in = (TILE_SIZE - part) / 2;
+			Rect q = rect_isect(rect_make(x + in, y + in, x + in + part, y + in + part), r);
+			if (rect_is_empty(q)) continue;
+			int64_t a = rect_area(filter_ex_reach(p, dom, q, part / 8));
 			if (a > most) most = a;
 		}
 	return most;
 }
 
-enum { FILTER_DEFER_AREA = 20000000, FILTER_WINDOW_MAX = 4000000, FILTER_WHOLE_MAX = 32000000 };
-
 /* True: the layer now holds the result as deferred tiles. */
 static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p, Rect r, Rect dom, int grow, bool gen) {
-	int64_t area = (int64_t)rect_w(r) * rect_h(r);
+	int64_t area = rect_area(r);
 	FilterOp o = { .p = *p, .dom = dom, .grow = grow, .position = filter_ex_by_position(p) };
 	if (gen || area <= 512 * 512) return false;
 	if (o.position) {
-		int64_t whole = (int64_t)rect_w(dom) * rect_h(dom);
-		if (worst_reach(p, dom, r) > FILTER_WINDOW_MAX) { /* one buffer for all, while it is small enough */
+		int64_t whole = rect_area(dom);
+		if (whole > FILTER_WHOLE_MAX) {
+			if (p->base.kind != FILTER_RADIAL_BLUR && worst_reach(p, dom, r, FILTER_PART_MIN) > FILTER_WINDOW_MAX) return false; /* even small pieces read too much at once */
+		} else if (worst_reach(p, dom, r, TILE_SIZE) > FILTER_WINDOW_MAX) { /* one buffer for all: small enough, and quicker */
 			o.reserved = whole * 4 * (int64_t)sizeof(float);
-			if (whole > FILTER_WHOLE_MAX || !spill_reserve_op(o.reserved, NULL, 0)) return false;
+			if (!spill_reserve_op(o.reserved, NULL, 0)) return false;
 			if (!(o.whole = xmalloc_try((size_t)o.reserved))) { spill_release(o.reserved); return false; }
 			ReadJob j = { sf, dom, o.whole };
 			par_for((rect_h(dom) + TILE_SIZE - 1) / TILE_SIZE, read_rows, &j);

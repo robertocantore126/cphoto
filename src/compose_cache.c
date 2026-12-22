@@ -645,43 +645,6 @@ static void compose_tile_band(void *ctx, int i) {
 	cache_compose_level_band(c, j->d, t % c->tw, t / c->tw, j->level, b * bh, bh);
 }
 
-static Rect update_tiled_view(CompCache *c, const Document *d, int L) {
-	Rect vis = rect_isect(c->view_rect, rect_make(0, 0, c->w, c->h));
-	/* nothing on screen (no view yet, headless): compose nothing; a whole giant document at a fine
-	 * level would only churn the LRU */
-	if (rect_is_empty(vis)) return vis;
-	Rect lr = rect_isect(mip_rect_at_level(vis, L), rect_make(0, 0, c->lw[L], c->lh[L]));
-	if (rect_is_empty(lr)) return lr;
-	int tx0 = tile_of(lr.x0), tx1 = tile_of(lr.x1 - 1);
-	int ty0 = tile_of(lr.y0), ty1 = tile_of(lr.y1 - 1);
-	Rect changed = { 0, 0, 0, 0 };
-	bool missed = false;
-	for (int ty = ty0; ty <= ty1; ty++) {
-		for (int tx = tx0; tx <= tx1; tx++) {
-			if (!cache_has_tile(c, L, tx, ty)) {
-				int slot = -1;
-				uint8_t *buf = comp_tile_cache_put_pin(c, L, tx, ty, &slot);
-				if (buf) {
-					cache_compose_level_tile(c, d, tx, ty, L, buf, TILE_SIZE);
-					comp_tile_cache_unpin(c, slot);
-				} else {
-					missed = true; /* every slot pinned: this tile is not composed */
-				}
-				changed = rect_union(changed, rect_make((tx * TILE_SIZE) << L, (ty * TILE_SIZE) << L,
-					((tx + 1) * TILE_SIZE) << L, ((ty + 1) * TILE_SIZE) << L));
-			}
-		}
-	}
-	int vx0 = tile_of(vis.x0), vx1 = tile_of(vis.x1 - 1);
-	int vy0 = tile_of(vis.y0), vy1 = tile_of(vis.y1 - 1);
-	/* a tile that found no slot stays dirty, so the next update composes it */
-	for (int ty = vy0; ty <= vy1 && !missed; ty++)
-		for (int tx = vx0; tx <= vx1; tx++)
-			c->dirty[ty * c->tw + tx] = 0;
-	if (!rect_is_empty(changed)) c->generation++;
-	return rect_isect(changed, rect_make(0, 0, c->w, c->h));
-}
-
 Rect cache_update(CompCache *c, const Document *d) {
 	cache_validate_identity(c, d); doc_hot_settle(d); /* no doc_layer_mut write pending at a compose */
 	/* Harvest completed background refine rects without stalling the worker when no foreground work
@@ -695,7 +658,7 @@ Rect cache_update(CompCache *c, const Document *d) {
 		extra = rect_union(extra, rect_union(cache_async_take_refined(c), c->refined));
 		c->refined = rect_make(0, 0, 0, 0);
 		cache_ensure_index(c, d);
-		return rect_union(update_tiled_view(c, d, disp_L), extra);
+		return rect_union(cache_update_tiled(c, d, disp_L), extra);
 	}
 	bool prog = c->progressive && c->pending && c->dense_from == 0;
 	if (c->coarse_kept && (c->edit_active || disp_L != c->coarse_kept_level)) c->coarse_kept = false;

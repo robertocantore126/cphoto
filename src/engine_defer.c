@@ -120,6 +120,40 @@ uint8_t *engine_opaque_tiles(const Document *d) {
 	return ok;
 }
 
+/* Per canvas tile, the layer tile that is the whole result there: known opaque, plain, nothing above it.
+ * One pass over the layers' tiles from the top, reading no pixels: asking about each canvas tile would go
+ * through all the layers every time. NULL: compose it. */
+static Tile **whole_tiles(const Document *d) {
+	int tw = tile_of(d->w - 1) + 1, th = tile_of(d->h - 1) + 1;
+	Tile **top = xcalloc((size_t)tw * (size_t)th, sizeof *top);
+	uint8_t *seen = xcalloc((size_t)tw * (size_t)th, 1);
+	for (int i = 0; i < d->nlayers; i++) if (d->layers[i]->visible && d->layers[i]->knockout) goto done;
+	for (int i = d->nlayers - 1; i >= 0; i--) {
+		const Layer *l = d->layers[i];
+		if (l->parent_id || !l->visible) continue; /* a visible group stops the pass below */
+		if (l->kind != LAYER_RASTER || layer_is_pending(l) || (l->fx && l->fx->on && l->fx_stack)) break;
+		const Surface *s = &l->pixels;
+		bool cover = can_cover(l) && s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha;
+		for (int k = 0; k < s->cap; k++) {
+			if (!s->slots[k].t) continue;
+			Rect at = tile_rect(s->slots[k].x, s->slots[k].y);
+			at = rect_isect(rect_make(at.x0 + l->ox, at.y0 + l->oy, at.x1 + l->ox, at.y1 + l->oy), doc_bounds(d));
+			if (rect_is_empty(at)) continue;
+			for (int ty = tile_of(at.y0); ty <= tile_of(at.y1 - 1); ty++)
+				for (int tx = tile_of(at.x0); tx <= tile_of(at.x1 - 1); tx++) {
+					TileMeta m;
+					if (seen[ty * tw + tx]) continue;
+					seen[ty * tw + tx] = 1;
+					if (cover && !tile_is_deferred(s->slots[k].t) && tile_meta_known(s, s->slots[k].t, &m) && m.opaque) top[ty * tw + tx] = s->slots[k].t;
+				}
+		}
+		if (s->def[3] > 0.0f) break; /* also where it has no tile */
+	}
+done:
+	xfree(seen);
+	return top;
+}
+
 void engine_defer_composite(Document *own, Surface *dst, Rect r, bool over_white, bool exact) {
 	if (rect_is_empty(r)) { doc_free(own); return; }
 	settle_composites(own);
@@ -130,15 +164,18 @@ void engine_defer_composite(Document *own, Surface *dst, Rect r, bool over_white
 	bool rgba8 = fmt.mode == MODE_RGB && fmt.sample == SAMPLE_U8 && fmt.alpha;
 	size_t bytes = surface_tile_bytes(dst);
 	TileRecipe *rc = tile_recipe_new(comp_tile, comp_free, c, false);
+	Tile **whole = rgba8 && exact ? whole_tiles(own) : NULL;
+	int tw = tile_of(own->w - 1) + 1;
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			Rect tr = rect_isect(tile_rect(tx, ty), r);
 			Tile *t = NULL;
-			if (rgba8 && exact && rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE) t = compose_find_direct_rgba8_tile(own, tr, NULL, 0);
-			if (t) tile_retain(t); /* one opaque tile on top: that is the result */
+			if (whole && rect_w(tr) == TILE_SIZE && rect_h(tr) == TILE_SIZE && tx >= 0 && ty >= 0 && tr.x1 <= own->w && tr.y1 <= own->h) t = whole[ty * tw + tx];
+			if (t) tile_retain(t);
 			else t = tile_new_deferred(bytes, rc, tx, ty);
 			surface_put_tile(dst, tx, ty, t);
 		}
+	xfree(whole);
 	tile_recipe_release(rc);
 	if (over_white) surface_bounds_set(dst, r);
 	dst->may_defer = true;

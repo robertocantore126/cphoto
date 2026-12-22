@@ -27,7 +27,8 @@ static float fd_hash01(int x, int y, unsigned c, unsigned seed) {
 }
 
 static void fd_get_in(const float *buf, int stride, int w, int h, int x, int y, int edge, float out[4]) {
-	if (edge == 0) { x = fd_euclid(x, w); y = fd_euclid(y, h); }
+	if (edge == 3) { /* unwrapped */ }
+	else if (edge == 0) { x = fd_euclid(x, w); y = fd_euclid(y, h); }
 	else if (edge == 1) { x = fd_clampi(x, 0, w - 1); y = fd_clampi(y, 0, h - 1); }
 	else if (x < 0 || y < 0 || x >= w || y >= h) { memset(out, 0, 16); return; }
 	memcpy(out, buf + ((ptrdiff_t)y * stride + x) * 4, 16);
@@ -260,6 +261,7 @@ static void distort_run(const FilterExParams *p, const FilterPass *f, int bw, in
 	float cx = (float)bx0 + (float)bw * 0.5f - (float)f->x0, cy = (float)by0 + (float)bh * 0.5f - (float)f->y0;
 	float hx = fmaxf((float)bw * 0.5f, 1.0f), hy = fmaxf((float)bh * 0.5f, 1.0f), rr = fminf(hx, hy);
 	int edge = (p->base.kind == FILTER_WAVE || p->base.kind == FILTER_SHEAR || p->base.kind == FILTER_DISPLACE) ? fd_clampi(p->edge, 0, 2) : 1;
+	if (f->unwrapped && edge == 0) edge = 3;
 	int nwaves = fd_clampi(p->waves, 1, 16);
 	float wlen[16], wamp[16], wp1[16], wp2[16];
 	if (p->base.kind == FILTER_WAVE) {
@@ -350,7 +352,6 @@ static void distort_run(const FilterExParams *p, const FilterPass *f, int bw, in
 				sy = py + (mp[1] - 0.5f) * 2.0f * msy;
 			}
 			if (box) {
-				if (edge == 0 && !(sx >= 1.0f && sy >= 1.0f && sx < (float)f->w - 1.0f && sy < (float)f->h - 1.0f)) { box->x0 = box->y0 = 0.0f; box->x1 = (float)f->w; box->y1 = (float)f->h; } /* wraps round */
 				box->x0 = fminf(box->x0, sx); box->y0 = fminf(box->y0, sy); box->x1 = fmaxf(box->x1, sx); box->y1 = fmaxf(box->y1, sy);
 				continue;
 			}

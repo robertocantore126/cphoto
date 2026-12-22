@@ -483,6 +483,7 @@ void cache_invalidate_all(CompCache *c);
 /* Recompose the dirty tiles (in parallel) and refresh their mips. Returns the document rect that
  * changed (empty if nothing did). */
 Rect cache_update(CompCache *c, const Document *d);
+Rect cache_update_tiled(CompCache *c, const Document *d, int L); /* compose_tiled.c */
 bool cache_keep_ready(CompCache *c, const Document *d, int *list, int *count, int *in_view);
 void cache_seed_preview(CompCache *c, const Document *d);
 /* While only layer li changes (a Move drag), compose each tile from li up over a kept composite of

@@ -437,6 +437,7 @@ typedef struct {
 	uint32_t cost;
 	int pins;
 	bool valid;
+	bool stale; /* what it shows has changed: still the best picture there until it is composed again */
 } CompTile;
 
 typedef struct {
@@ -477,7 +478,7 @@ static int64_t comp_tile_spill_cb(int64_t need_bytes, void *ctx) {
 		uint64_t best_score = UINT64_MAX;
 		for (int i = 0; i < tc->used; i++) {
 			if (!tc->pool[i].rgba || tc->pool[i].pins > 0) continue;
-			uint64_t score = tc->pool[i].valid ? (tc->pool[i].stamp + (uint64_t)tc->pool[i].cost * 32ULL) : 0ULL;
+			uint64_t score = tc->pool[i].valid && !tc->pool[i].stale ? (tc->pool[i].stamp + (uint64_t)tc->pool[i].cost * 32ULL) : 0ULL;
 			if (score < best_score) { best_score = score; victim = i; }
 		}
 		if (victim < 0) break;
@@ -521,8 +522,7 @@ void comp_tile_cache_inval_all(CompCache *c) {
 	CompTileCache *tc = c->tile_cache;
 	if (!tc) return;
 	plat_rw_exclusive(&tc->lock);
-	for (int i = 0; i < tc->used; i++) tc->pool[i].valid = false;
-	for (int i = 0; i < COMP_HASH_CAP; i++) tc->slots[i] = -1;
+	for (int i = 0; i < tc->used; i++) tc->pool[i].stale = true;
 	plat_rw_exclusive_done(&tc->lock);
 }
 
@@ -538,10 +538,7 @@ void comp_tile_cache_inval(CompCache *c, Rect r) {
 		int tx = (int)(k & 0xFFFFFFu);
 		int x0 = (tx * TILE_SIZE) << L, y0 = (ty * TILE_SIZE) << L;
 		int x1 = ((tx + 1) * TILE_SIZE) << L, y1 = ((ty + 1) * TILE_SIZE) << L;
-		if (!rect_is_empty(rect_isect(r, rect_make(x0, y0, x1, y1)))) {
-			tc->pool[i].valid = false;
-			tc_hash_remove(tc, k);
-		}
+		if (!rect_is_empty(rect_isect(r, rect_make(x0, y0, x1, y1)))) tc->pool[i].stale = true;
 	}
 	plat_rw_exclusive_done(&tc->lock);
 }
@@ -593,7 +590,7 @@ uint8_t *comp_tile_cache_put_pin(CompCache *c, int level, int tx, int ty, int *s
 		}
 		tc->pool[idx].stamp = ++tc->clock;
 		tc->pool[idx].cost = level == 0 ? 4u : 1u;
-		tc->pool[idx].valid = true;
+		tc->pool[idx].valid = true; tc->pool[idx].stale = false;
 		tc->pool[idx].pins++;
 		if (slot_out) *slot_out = idx;
 		uint8_t *rgba = tc->pool[idx].rgba;
@@ -621,7 +618,7 @@ uint8_t *comp_tile_cache_put_pin(CompCache *c, int level, int tx, int ty, int *s
 		for (int i = 0; i < COMP_LRU_CAP; i++) {
 			if (tc->pool[i].pins > 0) continue;
 			if (!tc->pool[i].valid) { idx = i; break; }
-			uint64_t score = tc->pool[i].stamp + (uint64_t)tc->pool[i].cost * 32ULL;
+			uint64_t score = tc->pool[i].stale ? tc->pool[i].stamp / 2 : tc->pool[i].stamp + (uint64_t)tc->pool[i].cost * 32ULL;
 			if (score < best_score) { best_score = score; idx = i; }
 		}
 		if (idx < 0) {
@@ -638,7 +635,7 @@ uint8_t *comp_tile_cache_put_pin(CompCache *c, int level, int tx, int ty, int *s
 	tc->pool[idx].key = key;
 	tc->pool[idx].stamp = ++tc->clock;
 	tc->pool[idx].cost = level == 0 ? 4u : 1u;
-	tc->pool[idx].valid = true;
+	tc->pool[idx].valid = true; tc->pool[idx].stale = false;
 	tc->pool[idx].pins++;
 	tc_hash_insert(tc, key, idx);
 	if (slot_out) *slot_out = idx;
@@ -660,7 +657,7 @@ bool cache_has_tile(const CompCache *c, int level, int tx, int ty) {
 	if (!tc) return false;
 	plat_rw_shared(&tc->lock);
 	int idx = tc_find_slot(tc, tile_key(level, tx, ty));
-	bool ok = (idx >= 0 && tc->pool[idx].valid && tc->pool[idx].rgba != NULL);
+	bool ok = (idx >= 0 && tc->pool[idx].valid && !tc->pool[idx].stale && tc->pool[idx].rgba != NULL);
 	plat_rw_shared_done(&tc->lock);
 	return ok;
 }
