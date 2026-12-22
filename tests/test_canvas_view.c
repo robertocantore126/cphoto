@@ -1,0 +1,261 @@
+/* Gate: resident GPU canvas view across zoom levels, pan, zoom, edit, undo, and
+ * empty-tile (no-hole) invariants (Plan 2.2 safety net). */
+#define PC_MEM_TAG MEM_MISC
+#include "compose.h"
+#include "compose_ref.h"
+#include "engine.h"
+#include "plat.h"
+#include "trace/trace.h"
+#include <math.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+static int g_fail, g_checks;
+
+static void check(bool ok, const char *msg) {
+	g_checks++;
+	if (!ok) { printf("  FAIL: %s\n", msg); g_fail++; }
+	else printf("  %-64s ok\n", msg);
+}
+
+static void build_test_doc(Session *s, int w, int h) {
+	session_new_document(s, w, h, 0, "canvas-view");
+	/* Opaque warm terracotta base (far from checker 0.80/0.96 gray so holes stand out). */
+	float base[4] = { 0.85f, 0.25f, 0.15f, 1.0f };
+	surface_fill_rect(&doc_layer_mut(s->doc, 0)->pixels, doc_bounds(s->doc), base);
+
+	cmd_run(s, "layer.new");
+	{
+		Layer *l = doc_layer_mut(s->doc, s->doc->active);
+		float col[4] = { 0.15f, 0.35f, 0.85f, 0.75f };
+		surface_fill_rect(&l->pixels, rect_make(w / 8, h / 8, w * 3 / 4, h * 3 / 4), col);
+		layer_set_blend(s, s->doc->active, BLEND_MULTIPLY);
+		layer_add_mask(s, false);
+		float m[1] = { 0.6f };
+		surface_fill_rect(&doc_layer_mut(s->doc, s->doc->active)->mask, rect_make(w / 4, h / 4, w * 7 / 8, h * 7 / 8), m);
+	}
+
+	cmd_run(s, "layer.new");
+	{
+		Layer *l = doc_layer_mut(s->doc, s->doc->active);
+		float col[4] = { 0.10f, 0.80f, 0.30f, 0.85f };
+		surface_fill_rect(&l->pixels, rect_make(w / 3, h / 6, w * 5 / 6, h * 2 / 3), col);
+		layer_set_blend(s, s->doc->active, BLEND_SCREEN);
+	}
+
+	cmd_run(s, "layer.adjustment.brightnessContrast");
+	{
+		Layer *l = doc_layer_mut(s->doc, s->doc->active);
+		l->adjust.brightness = 12.0f;
+		l->adjust.contrast = 10.0f;
+		l->gen++;
+	}
+
+	cmd_run(s, "layer.new");
+	{
+		Layer *l = doc_layer_mut(s->doc, s->doc->active);
+		float col[4] = { 0.90f, 0.80f, 0.10f, 1.0f };
+		surface_fill_rect(&l->pixels, rect_make(w / 2 - 128, h / 2 - 128, w / 2 + 128, h / 2 + 128), col);
+	}
+	session_invalidate(s, doc_bounds(s->doc));
+	history_push(s, "setup");
+}
+
+static bool settle_view(PlatGpu *g, Session *s, const PlatGpuViewParams *vp, int max_frames) {
+	for (int f = 0; f < max_frames; f++) {
+		compose_gpu_view_budget(50.0);
+		if (!compose_gpu_view_frame(g, &s->cache, s->doc, vp)) return false;
+		plat_gpu_timer_frame_end(g);
+		if (!compose_gpu_view_behind()) return true;
+	}
+	return !compose_gpu_view_behind();
+}
+
+static int compare_100_vs_ref(const Document *d, const PlatGpuViewParams *vp, const float *view_rgba) {
+	int dw = vp->dst_w, dh = vp->dst_h;
+	int px0 = (int)floor(vp->pan_x + 0.5), py0 = (int)floor(vp->pan_y + 0.5);
+	Rect r = rect_make(imax(px0, 0), imax(py0, 0), imin(px0 + dw, d->w), imin(py0 + dh, d->h));
+	if (rect_is_empty(r)) return 0;
+	int rw = rect_w(r), rh = rect_h(r);
+	float *ref = (float *)pc_alloc((size_t)rw * (size_t)rh * 4u * sizeof(float), MEM_SCRATCH);
+	compose_ref_region(d, r, 0, ref);
+	int max_diff = 0;
+	int cs = vp->checker_sz > 0 ? vp->checker_sz : 8;
+	for (int sy = 0; sy < dh; sy++) {
+		int dy = (int)floor(vp->pan_y + (sy + 0.5) * vp->inv_zoom);
+		if (dy < r.y0 || dy >= r.y1) continue;
+		for (int sx = 0; sx < dw; sx++) {
+			int dx = (int)floor(vp->pan_x + (sx + 0.5) * vp->inv_zoom);
+			if (dx < r.x0 || dx >= r.x1) continue;
+			const float *rp = ref + ((size_t)(dy - r.y0) * (size_t)rw + (size_t)(dx - r.x0)) * 4u;
+			float chk = (((sx / cs) + (sy / cs)) & 1) ? 0.80f : 0.96f;
+			const float *gp = view_rgba + ((size_t)sy * (size_t)dw + (size_t)sx) * 4u;
+			for (int c = 0; c < 3; c++) {
+				float exp_v = rp[c] * rp[3] + chk * (1.0f - rp[3]);
+				int dch = abs((int)(fclamp(exp_v, 0.0f, 1.0f) * 255.0f + 0.5f) -
+				              (int)(fclamp(gp[c], 0.0f, 1.0f) * 255.0f + 0.5f));
+				if (dch > max_diff) max_diff = dch;
+			}
+		}
+	}
+	pc_free(ref);
+	return max_diff;
+}
+
+/* Counts pixels inside the document rect that look like checkerboard gray or black holes
+ * (for a document with an opaque saturated base, every document pixel must have chroma). */
+static int count_holes(const PlatGpuViewParams *vp, const float *view_rgba) {
+	int holes = 0;
+	for (int sy = 0; sy < vp->dst_h; sy++) {
+		double dy = vp->pan_y + (sy + 0.5) * vp->inv_zoom;
+		if (dy < 0.0 || dy >= (double)vp->doc_h) continue;
+		for (int sx = 0; sx < vp->dst_w; sx++) {
+			double dx = vp->pan_x + (sx + 0.5) * vp->inv_zoom;
+			if (dx < 0.0 || dx >= (double)vp->doc_w) continue;
+			const float *p = view_rgba + ((size_t)sy * (size_t)vp->dst_w + (size_t)sx) * 4u;
+			float mx = fmaxf(p[0], fmaxf(p[1], p[2]));
+			float mn = fminf(p[0], fminf(p[1], p[2]));
+			/* Checker is neutral gray (0.80 or 0.96, chroma ~0); uninitialized is black (mx ~0). */
+			if (mx < 0.02f || (mx - mn < 0.03f && mn > 0.75f)) holes++;
+		}
+	}
+	return holes;
+}
+
+static void test_zoom_pan_edit_undo(PlatGpu *g) {
+	Session s = { 0 };
+	session_init(&s, (Services){ 0 });
+	build_test_doc(&s, 2048, 2048);
+	const int vw = 512, vh = 512;
+	float *fb = (float *)pc_alloc((size_t)vw * (size_t)vh * 4u * sizeof(float), MEM_SCRATCH);
+
+	/* 1. Every zoom level (steps 1, 2, 4, 8, 16, 32, 64). */
+	static const double inv_zooms[] = { 1.0, 2.0, 4.0, 8.0, 16.0, 32.0, 64.0 };
+	for (int zi = 0; zi < (int)(sizeof inv_zooms / sizeof inv_zooms[0]); zi++) {
+		PlatGpuViewParams vp = { vw, vh, s.doc->w, s.doc->h, 0.0, 0.0, inv_zooms[zi], 0xFF1E1E1Eu, 8, 0, false };
+		bool ok = settle_view(g, &s, &vp, 64) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+		int holes = ok ? count_holes(&vp, fb) : -1;
+		char msg[128];
+		if (zi == 0) {
+			int md = ok ? compare_100_vs_ref(s.doc, &vp, fb) : 255;
+			snprintf(msg, sizeof msg, "zoom 100%% (step 1): max_diff=%d/255, holes=%d", md, holes);
+			check(ok && md <= 2 && holes == 0, msg);
+		} else {
+			snprintf(msg, sizeof msg, "zoom 1/%d: settled, holes=%d", (int)inv_zooms[zi], holes);
+			check(ok && holes == 0, msg);
+		}
+	}
+
+	/* 2. Pan to 4 quadrants at 100% and verify exact pixels against reference. */
+	static const double pans[4][2] = { { 0, 0 }, { 1536, 0 }, { 0, 1536 }, { 768, 768 } };
+	for (int pi = 0; pi < 4; pi++) {
+		PlatGpuViewParams vp = { vw, vh, s.doc->w, s.doc->h, pans[pi][0], pans[pi][1], 1.0, 0xFF1E1E1Eu, 8, 0, false };
+		bool ok = settle_view(g, &s, &vp, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+		int md = ok ? compare_100_vs_ref(s.doc, &vp, fb) : 255;
+		char msg[128];
+		snprintf(msg, sizeof msg, "pan (%.0f,%.0f) at 100%%: max_diff=%d/255", pans[pi][0], pans[pi][1], md);
+		check(ok && md <= 2, msg);
+	}
+
+	/* 3. Edit + verify at 100% and zoomed out, then Undo + verify restored. */
+	PlatGpuViewParams vp100 = { vw, vh, s.doc->w, s.doc->h, 768.0, 768.0, 1.0, 0xFF1E1E1Eu, 8, 0, false };
+	PlatGpuViewParams vp25 = { vw, vh, s.doc->w, s.doc->h, 0.0, 0.0, 4.0, 0xFF1E1E1Eu, 8, 0, false };
+	bool pre_ok = settle_view(g, &s, &vp25, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	float pre_center_b = fb[(256 * vw + 256) * 4 + 2];
+	check(pre_ok, "pre-edit 1/4 view settled");
+
+	/* Edit via real command: invert the center yellow layer so blue jumps from 0.1 to 0.9. */
+	cmd_run(&s, "image.adjustments.invert");
+	bool ed100_ok = settle_view(g, &s, &vp100, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	int ed100_md = ed100_ok ? compare_100_vs_ref(s.doc, &vp100, fb) : 255;
+	check(ed100_ok && ed100_md <= 2, "post-edit 100%% matches reference (<= 2/255)");
+
+	bool ed25_ok = settle_view(g, &s, &vp25, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	float post_center_b = fb[(256 * vw + 256) * 4 + 2];
+	check(ed25_ok && fabsf(post_center_b - pre_center_b) > 0.5f, "post-edit 1/4 view reflects edit (multi-zoom invalidation)");
+
+	cmd_run(&s, "edit.undo");
+	bool un100_ok = settle_view(g, &s, &vp100, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	int un100_md = un100_ok ? compare_100_vs_ref(s.doc, &vp100, fb) : 255;
+	check(un100_ok && un100_md <= 2, "post-undo 100%% matches reference (<= 2/255)");
+
+	bool un25_ok = settle_view(g, &s, &vp25, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	float undo_center_b = fb[(256 * vw + 256) * 4 + 2];
+	char umsg[128];
+	snprintf(umsg, sizeof umsg, "post-undo 1/4 view restored (pre=%.3f post=%.3f undo=%.3f)", pre_center_b, post_center_b, undo_center_b);
+	check(un25_ok && fabsf(undo_center_b - pre_center_b) < 0.03f, umsg);
+
+	/* 4. Self-check (RULES 6): verify hole detector catches an injected hole. */
+	fb[(100 * vw + 100) * 4 + 0] = 0.0f;
+	fb[(100 * vw + 100) * 4 + 1] = 0.0f;
+	fb[(100 * vw + 100) * 4 + 2] = 0.0f;
+	check(count_holes(&vp25, fb) == 1, "self-check: hole detector catches injected black hole");
+
+	pc_free(fb);
+	compose_gpu_view_drop();
+	session_close_document(&s);
+}
+
+static void test_empty_tile_probe(PlatGpu *g) {
+	Session s = { 0 };
+	session_init(&s, (Services){ 0 });
+	build_test_doc(&s, 4096, 4096);
+	const int vw = 512, vh = 512;
+	float *fb = (float *)pc_alloc((size_t)vw * (size_t)vh * 4u * sizeof(float), MEM_SCRATCH);
+
+	/* Settle initial whole-document view at 1/8 zoom. */
+	PlatGpuViewParams vp = { vw, vh, s.doc->w, s.doc->h, 0.0, 0.0, 8.0, 0xFF1E1E1Eu, 8, 0, false };
+	bool init_ok = settle_view(g, &s, &vp, 64);
+	check(init_ok, "empty-tile probe: initial 4096x4096 1/8 view settled");
+
+	/* Now zoom in and out progressively with a tight 1 ms budget; check EVERY frame for holes. */
+	static const double seq[] = { 4.0, 2.0, 1.0, 2.0, 4.0, 8.0, 1.0, 8.0 };
+	int total_holes = 0, frames_checked = 0;
+	for (int si = 0; si < (int)(sizeof seq / sizeof seq[0]); si++) {
+		vp.inv_zoom = seq[si];
+		vp.pan_x = (s.doc->w - vw * vp.inv_zoom) * 0.5;
+		vp.pan_y = (s.doc->h - vh * vp.inv_zoom) * 0.5;
+		if (vp.pan_x < 0) vp.pan_x = 0;
+		if (vp.pan_y < 0) vp.pan_y = 0;
+		for (int f = 0; f < 8; f++) {
+			compose_gpu_view_budget(1.0);
+			if (!compose_gpu_view_frame(g, &s.cache, s.doc, &vp)) break;
+			plat_gpu_timer_frame_end(g);
+			if (plat_gpu_read_view_rgba(g, vw, vh, fb)) {
+				total_holes += count_holes(&vp, fb);
+				frames_checked++;
+			}
+			if (!compose_gpu_view_behind()) break;
+		}
+	}
+	char msg[128];
+	snprintf(msg, sizeof msg, "empty-tile probe: 0 holes across %d progressive zoom frames (got %d)", frames_checked, total_holes);
+	check(frames_checked > 0 && total_holes == 0, msg);
+
+	/* Also verify GPU timer and VRAM info API (Plan 2.1). */
+	PlatGpuTiming gt;
+	plat_gpu_timer_stats(g, &gt);
+	uint64_t used = 0, budget = 0, ded = 0;
+	bool vram_ok = plat_gpu_vram_info(g, &used, &budget, &ded);
+	snprintf(msg, sizeof msg, "GPU telemetry: %llu timed frames, VRAM %.0f/%.0f MB",
+		(unsigned long long)gt.frames, (double)used / 1048576.0, (double)budget / 1048576.0);
+	check(vram_ok && (budget > 0 || ded > 0), msg);
+
+	pc_free(fb);
+	compose_gpu_view_drop();
+	session_close_document(&s);
+}
+
+int main(void) {
+	trace_init();
+	par_init();
+	PlatGpu *g = plat_gpu_create();
+	if (!g) { printf("test_canvas_view: SKIP (no D3D11)\n"); return 0; }
+	test_zoom_pan_edit_undo(g);
+	test_empty_tile_probe(g);
+	plat_gpu_timer_shutdown(g);
+	plat_gpu_destroy(g);
+	printf("test_canvas_view: %d checks, %d failed\n", g_checks, g_fail);
+	return g_fail ? 1 : 0;
+}
