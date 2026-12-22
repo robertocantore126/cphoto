@@ -9,6 +9,7 @@
 #include "engine.h"
 #include "engine_fx_later.h"
 #include "doc_recipe.h"
+#include "compose_gpu_int.h"
 #include "paint.h"
 #include "raster_defer.h"
 #include "ops.h"
@@ -285,6 +286,26 @@ static void merge_down_invalidates_clipped(void) {
 	check(tile1_dirty && cmp_fresh_cache(s.doc, s.cache.lvl[0]), "Merge Down invalidates clipped layers above (tile 1 updates)");
 }
 
+static void h3_gpu_split_at_oob(void) {
+	float white[4] = { 1, 1, 1, 1 };
+	Document *d = doc_new(64, 64, MODE_RGB, SAMPLE_U8, white, "h3");
+	Layer l; layer_init(&l, d, "L1");
+	doc_insert_layer(d, d->nlayers, &l);
+	CompGpu cg = { 0 };
+	uint64_t pfp[4] = { 1, 2, 3, 4 };
+	cg.route = GPU_ROUTE_PARTIAL;
+	cg.prefix_end = d->nlayers;
+	cg.prefix_fp = pfp;
+	cg.split.on = true;
+	cg.split.hi = d->nlayers; /* equals end == d->nlayers; d->layers[s->hi] is OOB/NULL */
+	cg.split.warm_li = -1;
+	cg.split.edit_hi = -1;
+	uint32_t tile = 0;
+	int r = gpu_split_at(&cg, d, &tile, 1, 1, false);
+	check(!cg.split.on && r == d->nlayers, "H3 gpu_split_at guards s->hi >= d->nlayers without OOB read");
+	doc_free(d);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -299,6 +320,7 @@ int main(void) {
 	h7_pixels_poll_after_undo_redo();
 	h8_recipe_settle_waits_for_mask();
 	merge_down_invalidates_clipped();
+	h3_gpu_split_at_oob();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }

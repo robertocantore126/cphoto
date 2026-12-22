@@ -101,7 +101,7 @@ int gpu_split_at(CompGpu *cg, const Document *d, const uint32_t *tiles, int nt, 
 	GpuSplit *s = &cg->split;
 	if (cg->route != GPU_ROUTE_PARTIAL) { s->on = false; return 0; }
 	int end = cg->prefix_end;
-	if (s->on && (s->hi > end || (s->hi > 0 && d->layers[s->hi]->clipped) || s->fp != below(cg, s->hi))) s->on = false;
+	if (s->on && (s->hi > end || s->hi >= d->nlayers || (s->hi > 0 && d->layers[s->hi]->clipped) || s->fp != below(cg, s->hi))) s->on = false;
 	uint64_t room = split_room(cg->vram_bytes);
 	if (s->warm_li >= 0) {
 		int k = cg->tree.kid_start[0]; while (k + 1 < cg->tree.kid_start[1] && cg->tree.kid_list[k] < s->warm_li) k++;
