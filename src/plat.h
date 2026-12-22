@@ -327,10 +327,18 @@ uint32_t plat_gpu_res_used_slots(const PlatGpuRes *r);
 uint32_t plat_gpu_res_max_slots(void);
 bool plat_gpu_res_upload_lut1d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *rgb256_x3);
 bool plat_gpu_res_upload_lut3d(PlatGpuRes *r, uint32_t lut_idx, const uint8_t *rgb17_cube_x4);
+typedef struct {
+	uint32_t lvl_info[7][4]; /* per shift 0..6: [0]=vx0, [1]=vy0, [2]=vw|(vh<<16), [3]=table_off */
+	const uint32_t *slots;
+	uint32_t nslots;
+	uint32_t cur_shift;
+} PlatGpuViewTable;
 bool plat_gpu_res_ensure_target(PlatGpuRes *r, int doc_w, int doc_h);
+bool plat_gpu_res_ensure_pool(PlatGpuRes *r, uint32_t need_slots);
 void plat_gpu_res_clear_target(PlatGpuRes *r);
-void plat_gpu_res_upload_out_tile(PlatGpuRes *r, uint32_t tile_idx, const uint8_t *rgba8_256x256);
-bool plat_gpu_res_copy_out_to_pool(PlatGpuRes *r, uint32_t tile_idx, uint32_t dst_buf, uint32_t dst_slot);
+void plat_gpu_res_upload_out_tile(PlatGpuRes *r, uint32_t slot, const uint8_t *rgba8_256x256);
+void plat_gpu_res_upload_out_subrect(PlatGpuRes *r, uint32_t slot, int dx, int dy, int w, int h, const uint8_t *rgba8);
+bool plat_gpu_res_copy_out_to_pool(PlatGpuRes *r, uint32_t slot, uint32_t dst_buf, uint32_t dst_slot);
 bool plat_gpu_res_compose(PlatGpuRes *r, int doc_w, int doc_h,
                           const GpuResEntry *entries, int nentries,
                           const GpuResRange *ranges, int nranges,
@@ -343,8 +351,9 @@ bool plat_gpu_res_compose_slots(PlatGpuRes *r, int doc_w, int doc_h,
                                 const GpuResEntry *entries, int nentries,
                                 const GpuResRange *ranges, int nranges,
                                 const uint32_t *tlist, const uint32_t *out_slots, int ntlist, int step);
-bool plat_gpu_res_read_tile(PlatGpuRes *r, uint32_t tile_idx, uint8_t *out_rgba8_256x256);
+bool plat_gpu_res_read_tile(PlatGpuRes *r, uint32_t slot, uint8_t *out_rgba8_256x256);
 bool plat_gpu_res_present_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp);
+bool plat_gpu_res_present_vtable(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp, const PlatGpuViewTable *vt);
 bool plat_gpu_res_drag_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp,
                             uint32_t mov_buf, uint32_t mov_slot, const float inv_mat[6], float opacity);
 bool plat_gpu_res_upload_tf(PlatGpuRes *r, const uint32_t *rgba, size_t count_uints);

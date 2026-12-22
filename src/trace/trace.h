@@ -155,6 +155,9 @@ typedef enum {
 	C_TILE_DEFERRED,       /* tiles made without pixels (TileRecipe) */
 	C_TILE_RECIPE_RUN,     /* deferred tiles computed */
 	C_TILE_RECIPE_DROP,    /* computed tiles dropped under memory pressure, to compute again */
+	C_VPOOL_HIT,           /* GPU view tile pool hit */
+	C_VPOOL_MISS,          /* GPU view tile pool miss */
+	C_VPOOL_EVICT,         /* GPU view tile pool LRU eviction */
 	C_COUNT
 } CounterId;
 

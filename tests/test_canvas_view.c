@@ -2,6 +2,7 @@
  * empty-tile (no-hole) invariants (Plan 2.2 safety net). */
 #define PC_MEM_TAG MEM_MISC
 #include "compose.h"
+#include "compose_view_tiles.h"
 #include "compose_ref.h"
 #include "engine.h"
 #include "plat.h"
@@ -247,6 +248,49 @@ static void test_empty_tile_probe(PlatGpu *g) {
 	session_close_document(&s);
 }
 
+static void test_30k_gpu_canvas(PlatGpu *g) {
+	Session s = { 0 };
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 30000, 30000, 0, "30k-gpu");
+	/* Solid fill base (0 MB tile RAM) + a painted box near the center. */
+	cmd_run(&s, "layer.new");
+	{
+		Layer *l = doc_layer_mut(s.doc, s.doc->active);
+		l->kind = LAYER_FILL; l->fill_kind = FILL_SOLID;
+		l->fill_rgb[0] = 0.80f; l->fill_rgb[1] = 0.25f; l->fill_rgb[2] = 0.15f; l->fill_rgb[3] = 1.0f;
+		l->gen++;
+	}
+	cmd_run(&s, "layer.new");
+	{
+		Layer *l = doc_layer_mut(s.doc, s.doc->active);
+		float col[4] = { 0.10f, 0.75f, 0.90f, 1.0f };
+		surface_fill_rect(&l->pixels, rect_make(14744, 14744, 15256, 15256), col);
+	}
+	session_invalidate(&s, doc_bounds(s.doc));
+	const int vw = 512, vh = 512;
+	float *fb = (float *)pc_alloc((size_t)vw * (size_t)vh * 4u * sizeof(float), MEM_SCRATCH);
+
+	/* Whole 30,000^2 document zoomed out at 1/64: must succeed on GPU with <= 64 pool slots. */
+	PlatGpuViewParams vp_out = { vw, vh, s.doc->w, s.doc->h, 0.0, 0.0, 64.0, 0xFF1E1E1Eu, 8, 0, false };
+	bool ok_out = settle_view(g, &s, &vp_out, 64) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	uint32_t slots_out = compose_gpu_view_cg() ? view_tiles_used_slots(compose_gpu_view_tiles(compose_gpu_view_cg())) : 0;
+	int holes_out = ok_out ? count_holes(&vp_out, fb) : -1;
+	char msg[128];
+	snprintf(msg, sizeof msg, "30,000^2 GPU zoomed-out (1/64): slots=%u (<=64), holes=%d", slots_out, holes_out);
+	check(ok_out && compose_gpu_view_active() && slots_out > 0 && slots_out <= 64 && holes_out == 0, msg);
+
+	/* 30,000^2 at 100% zoom near center: must match reference <= 2/255. */
+	PlatGpuViewParams vp_100 = { vw, vh, s.doc->w, s.doc->h, 14744.0, 14744.0, 1.0, 0xFF1E1E1Eu, 8, 0, false };
+	bool ok_100 = settle_view(g, &s, &vp_100, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	int md = ok_100 ? compare_100_vs_ref(s.doc, &vp_100, fb) : 255;
+	snprintf(msg, sizeof msg, "30,000^2 GPU at 100%% center: max_diff=%d/255 (<=2)", md);
+	check(ok_100 && md <= 2, msg);
+
+	pc_free(fb);
+	compose_gpu_view_drop();
+	session_close_document(&s);
+}
+
 int main(void) {
 	trace_init();
 	par_init();
@@ -254,6 +298,7 @@ int main(void) {
 	if (!g) { printf("test_canvas_view: SKIP (no D3D11)\n"); return 0; }
 	test_zoom_pan_edit_undo(g);
 	test_empty_tile_probe(g);
+	test_30k_gpu_canvas(g);
 	plat_gpu_timer_shutdown(g);
 	plat_gpu_destroy(g);
 	printf("test_canvas_view: %d checks, %d failed\n", g_checks, g_fail);

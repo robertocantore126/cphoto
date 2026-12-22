@@ -1,24 +1,94 @@
-/* Single door in front of the GPU canvas tile storage (Plan 2.2, Step 3). */
+/* Screen-sized GPU canvas view tile pool (Plan 2.2, Step 4). */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose_view_tiles.h"
 #include "trace/trace.h"
+#include <math.h>
 #include <string.h>
+
+#define VT_HASH_CAP 4096u
+#define VT_HASH_MASK (VT_HASH_CAP - 1u)
+
+typedef struct {
+	uint64_t key;
+	uint64_t last_use;
+	uint64_t pin_frame;
+	uint16_t vx, vy;
+	uint16_t sub_done, sub_need;
+	uint8_t shift;
+	uint8_t used;
+	uint8_t ready;
+	uint8_t stale;
+} ViewSlot;
 
 struct ViewTileStore {
 	uint64_t doc_id;
 	int doc_w, doc_h;
 	int tw, th, nt;
-	uint8_t *ever_step;
+	uint64_t clock;
+	uint64_t frame_gen;
+	uint32_t used_count;
+	uint32_t high_water;
+	ViewSlot slots[VIEW_TILE_MAX_SLOTS];
+	uint32_t htab[VT_HASH_CAP]; /* VIEW_TILE_NONE = empty, else slot index */
+	uint8_t *doc_ready;         /* per doc tile: bitmask (bit sh = clean at shift sh) */
+	uint8_t *ever_step;         /* legacy bridge for prefetch until Step 8 */
+	uint32_t *vtable_buf;
+	uint32_t vtable_cap;
 };
 
+static inline uint64_t vt_key(int shift, int vx, int vy) {
+	return (((uint64_t)(uint32_t)shift) << 40) | (((uint64_t)(uint32_t)vy) << 20) | (uint64_t)(uint32_t)vx;
+}
+
+static inline uint32_t vt_hash(uint64_t k) {
+	k ^= k >> 33;
+	k *= 0xff51afd7ed558ccdULL;
+	k ^= k >> 33;
+	return (uint32_t)k & VT_HASH_MASK;
+}
+
+static uint16_t vt_sub_need(const ViewTileStore *vt, int shift, int vx, int vy) {
+	int step = 1 << shift;
+	int tx0 = vx * step, ty0 = vy * step;
+	int tx1 = imin(tx0 + step, vt->tw), ty1 = imin(ty0 + step, vt->th);
+	return (tx1 > tx0 && ty1 > ty0) ? (uint16_t)((tx1 - tx0) * (ty1 - ty0)) : 1u;
+}
+
+static void vt_rehash(ViewTileStore *vt) {
+	for (uint32_t i = 0; i < VT_HASH_CAP; i++) vt->htab[i] = VIEW_TILE_NONE;
+	for (uint32_t s = 0; s < vt->high_water; s++) {
+		if (!vt->slots[s].used) continue;
+		uint32_t h = vt_hash(vt->slots[s].key);
+		while (vt->htab[h] != VIEW_TILE_NONE) h = (h + 1u) & VT_HASH_MASK;
+		vt->htab[h] = s;
+	}
+}
+
 ViewTileStore *view_tiles_create(void) {
-	return (ViewTileStore *)pc_calloc(1, sizeof(ViewTileStore), MEM_CACHE);
+	ViewTileStore *vt = (ViewTileStore *)pc_calloc(1, sizeof(ViewTileStore), MEM_CACHE);
+	for (uint32_t i = 0; i < VT_HASH_CAP; i++) vt->htab[i] = VIEW_TILE_NONE;
+	return vt;
 }
 
 void view_tiles_destroy(ViewTileStore *vt) {
 	if (!vt) return;
+	pc_free(vt->doc_ready);
 	pc_free(vt->ever_step);
+	pc_free(vt->vtable_buf);
 	pc_free(vt);
+}
+
+void view_tiles_reset(ViewTileStore *vt) {
+	if (!vt) return;
+	memset(vt->slots, 0, sizeof vt->slots);
+	for (uint32_t i = 0; i < VT_HASH_CAP; i++) vt->htab[i] = VIEW_TILE_NONE;
+	vt->used_count = 0;
+	vt->high_water = 0;
+	vt->clock = 0;
+	vt->frame_gen = 0;
+	if (vt->doc_ready && vt->nt > 0) memset(vt->doc_ready, 0, (size_t)vt->nt);
+	if (vt->ever_step && vt->nt > 0) memset(vt->ever_step, 0, (size_t)vt->nt);
+	vt->doc_id = 0;
 }
 
 bool view_tiles_ensure_doc(ViewTileStore *vt, uint64_t doc_id, int doc_w, int doc_h) {
@@ -26,9 +96,12 @@ bool view_tiles_ensure_doc(ViewTileStore *vt, uint64_t doc_id, int doc_w, int do
 	int tw = (doc_w + TILE_SIZE - 1) / TILE_SIZE;
 	int th = (doc_h + TILE_SIZE - 1) / TILE_SIZE;
 	int nt = tw * th;
-	if (vt->doc_id == doc_id && vt->doc_w == doc_w && vt->doc_h == doc_h && vt->nt == nt && vt->ever_step)
+	if (vt->doc_id == doc_id && vt->doc_w == doc_w && vt->doc_h == doc_h && vt->nt == nt && vt->doc_ready)
 		return false;
+	view_tiles_reset(vt);
+	pc_free(vt->doc_ready);
 	pc_free(vt->ever_step);
+	vt->doc_ready = nt > 0 ? (uint8_t *)pc_calloc((size_t)nt, 1, MEM_CACHE) : NULL;
 	vt->ever_step = nt > 0 ? (uint8_t *)pc_calloc((size_t)nt, 1, MEM_CACHE) : NULL;
 	vt->doc_id = doc_id;
 	vt->doc_w = doc_w;
@@ -39,15 +112,251 @@ bool view_tiles_ensure_doc(ViewTileStore *vt, uint64_t doc_id, int doc_w, int do
 	return true;
 }
 
-void view_tiles_reset(ViewTileStore *vt) {
-	if (!vt) return;
-	if (vt->ever_step && vt->nt > 0) memset(vt->ever_step, 0, (size_t)vt->nt);
-	vt->doc_id = 0;
+static uint32_t vt_find_slot(const ViewTileStore *vt, uint64_t key) {
+	if (!vt) return VIEW_TILE_NONE;
+	uint32_t h = vt_hash(key);
+	for (uint32_t k = 0; k < VT_HASH_CAP; k++) {
+		uint32_t s = vt->htab[(h + k) & VT_HASH_MASK];
+		if (s == VIEW_TILE_NONE) return VIEW_TILE_NONE;
+		if (vt->slots[s].used && vt->slots[s].key == key) return s;
+	}
+	return VIEW_TILE_NONE;
+}
+
+uint32_t view_tiles_lookup(const ViewTileStore *vt, int shift, int vx, int vy) {
+	if (!vt || shift < 0 || shift >= VIEW_TILE_LEVELS || vx < 0 || vy < 0) return VIEW_TILE_NONE;
+	return vt_find_slot(vt, vt_key(shift, vx, vy));
+}
+
+uint32_t view_tiles_acquire(ViewTileStore *vt, int shift, int vx, int vy) {
+	if (!vt || shift < 0 || shift >= VIEW_TILE_LEVELS || vx < 0 || vy < 0) return VIEW_TILE_NONE;
+	uint64_t key = vt_key(shift, vx, vy);
+	uint32_t s = vt_find_slot(vt, key);
+	if (s != VIEW_TILE_NONE) {
+		vt->slots[s].last_use = ++vt->clock;
+		vt->slots[s].pin_frame = vt->frame_gen;
+		PC_COUNT(C_VPOOL_HIT, 1);
+		return s;
+	}
+	PC_COUNT(C_VPOOL_MISS, 1);
+	uint32_t dst = VIEW_TILE_NONE;
+	if (vt->high_water < VIEW_TILE_MAX_SLOTS) {
+		dst = vt->high_water++;
+	} else {
+		uint64_t best_use = UINT64_MAX;
+		for (uint32_t i = 0; i < VIEW_TILE_MAX_SLOTS; i++) {
+			if (!vt->slots[i].used) { dst = i; break; }
+			if (vt->slots[i].pin_frame == vt->frame_gen) continue;
+			if (vt->slots[i].last_use < best_use) { best_use = vt->slots[i].last_use; dst = i; }
+		}
+		if (dst == VIEW_TILE_NONE) {
+			for (uint32_t i = 0; i < VIEW_TILE_MAX_SLOTS; i++) {
+				if (vt->slots[i].last_use < best_use) { best_use = vt->slots[i].last_use; dst = i; }
+			}
+		}
+		if (vt->slots[dst].used) {
+			int osh = vt->slots[dst].shift, ostep = 1 << osh;
+			int tx0 = (int)vt->slots[dst].vx * ostep, ty0 = (int)vt->slots[dst].vy * ostep;
+			uint8_t bit = (uint8_t)(1u << osh);
+			if (vt->doc_ready) {
+				for (int ty = ty0; ty < ty0 + ostep && ty < vt->th; ty++)
+					for (int tx = tx0; tx < tx0 + ostep && tx < vt->tw; tx++)
+						vt->doc_ready[ty * vt->tw + tx] &= (uint8_t)~bit;
+			}
+			vt->slots[dst].used = 0;
+			vt->used_count--;
+			PC_COUNT(C_VPOOL_EVICT, 1);
+			vt_rehash(vt);
+		}
+	}
+	uint16_t need = vt_sub_need(vt, shift, vx, vy);
+	vt->slots[dst] = (ViewSlot){ key, ++vt->clock, vt->frame_gen, (uint16_t)vx, (uint16_t)vy, 0, need, (uint8_t)shift, 1, 0, 0 };
+	vt->used_count++;
+	uint32_t h = vt_hash(key);
+	while (vt->htab[h] != VIEW_TILE_NONE) h = (h + 1u) & VT_HASH_MASK;
+	vt->htab[h] = dst;
+	return dst;
+}
+
+void view_tiles_mark_ready(ViewTileStore *vt, int shift, int vx, int vy) {
+	uint32_t s = view_tiles_lookup(vt, shift, vx, vy);
+	if (s != VIEW_TILE_NONE) {
+		vt->slots[s].sub_done = vt->slots[s].sub_need;
+		vt->slots[s].ready = 1;
+		vt->slots[s].stale = 0;
+	}
+}
+
+bool view_tiles_is_ready(const ViewTileStore *vt, int shift, int vx, int vy) {
+	uint32_t s = view_tiles_lookup(vt, shift, vx, vy);
+	return s != VIEW_TILE_NONE && vt->slots[s].ready && !vt->slots[s].stale;
+}
+
+void view_tiles_begin_frame(ViewTileStore *vt, const PlatGpuViewParams *vp, int cur_step) {
+	if (!vt || !vp || vt->doc_w <= 0 || vt->doc_h <= 0) return;
+	vt->frame_gen++;
+	int vx0 = iclamp((int)floor(vp->pan_x), 0, vt->doc_w);
+	int vy0 = iclamp((int)floor(vp->pan_y), 0, vt->doc_h);
+	int vx1 = iclamp((int)ceil(vp->pan_x + vp->dst_w * vp->inv_zoom), 0, vt->doc_w);
+	int vy1 = iclamp((int)ceil(vp->pan_y + vp->dst_h * vp->inv_zoom), 0, vt->doc_h);
+	if (vx0 >= vx1 || vy0 >= vy1) return;
+	int csh = view_step_to_shift(cur_step);
+	for (int sh = csh; sh < VIEW_TILE_LEVELS; sh++) {
+		int span = TILE_SIZE << sh;
+		int gx0 = imax(0, (vx0 / span) - 1), gy0 = imax(0, (vy0 / span) - 1);
+		int gx1 = imin((vt->doc_w + span - 1) / span - 1, (vx1 - 1) / span + 1);
+		int gy1 = imin((vt->doc_h + span - 1) / span - 1, (vy1 - 1) / span + 1);
+		for (int gy = gy0; gy <= gy1; gy++) for (int gx = gx0; gx <= gx1; gx++) {
+			uint32_t s = view_tiles_lookup(vt, sh, gx, gy);
+			if (s != VIEW_TILE_NONE) {
+				vt->slots[s].pin_frame = vt->frame_gen;
+				vt->slots[s].last_use = ++vt->clock;
+			}
+		}
+	}
+}
+
+uint32_t view_tiles_slot_for_doc(const ViewTileStore *vt, int step, uint32_t doc_tidx) {
+	if (!vt || vt->tw <= 0 || (int)doc_tidx >= vt->nt) return VIEW_TILE_NONE;
+	int sh = view_step_to_shift(step);
+	int tx = (int)(doc_tidx % (uint32_t)vt->tw), ty = (int)(doc_tidx / (uint32_t)vt->tw);
+	return view_tiles_lookup(vt, sh, tx >> sh, ty >> sh);
+}
+
+uint32_t view_tiles_acquire_for_doc(ViewTileStore *vt, int step, uint32_t doc_tidx) {
+	if (!vt || vt->tw <= 0 || (int)doc_tidx >= vt->nt) return VIEW_TILE_NONE;
+	int sh = view_step_to_shift(step);
+	int tx = (int)(doc_tidx % (uint32_t)vt->tw), ty = (int)(doc_tidx / (uint32_t)vt->tw);
+	return view_tiles_acquire(vt, sh, tx >> sh, ty >> sh);
 }
 
 uint32_t view_tiles_slot_doc(const ViewTileStore *vt, uint32_t doc_tidx) {
-	if (!vt || vt->nt <= 0) return doc_tidx;
-	return (int)doc_tidx < vt->nt ? doc_tidx : VIEW_TILE_NONE;
+	return view_tiles_slot_for_doc(vt, 1, doc_tidx);
+}
+
+bool view_tiles_doc_is_ready(const ViewTileStore *vt, int step, uint32_t doc_tidx) {
+	if (!vt || !vt->doc_ready || (int)doc_tidx >= vt->nt) return false;
+	int sh = view_step_to_shift(step);
+	if (!(vt->doc_ready[doc_tidx] & (1u << sh))) return false;
+	return view_tiles_slot_for_doc(vt, step, doc_tidx) != VIEW_TILE_NONE;
+}
+
+void view_tiles_doc_mark_ready(ViewTileStore *vt, int step, uint32_t doc_tidx) {
+	if (!vt || !vt->doc_ready || (int)doc_tidx >= vt->nt) return;
+	int sh = view_step_to_shift(step);
+	uint8_t bit = (uint8_t)(1u << sh);
+	uint32_t s = view_tiles_slot_for_doc(vt, step, doc_tidx);
+	if (s == VIEW_TILE_NONE) return;
+	if (!(vt->doc_ready[doc_tidx] & bit)) {
+		vt->doc_ready[doc_tidx] |= bit;
+		if (vt->slots[s].sub_done < vt->slots[s].sub_need) vt->slots[s].sub_done++;
+	}
+	if (vt->slots[s].sub_done >= vt->slots[s].sub_need) {
+		vt->slots[s].ready = 1;
+		vt->slots[s].stale = 0;
+	}
+}
+
+void view_tiles_doc_invalidate(ViewTileStore *vt, uint32_t doc_tidx) {
+	if (!vt || !vt->doc_ready || (int)doc_tidx >= vt->nt) return;
+	uint8_t mask = vt->doc_ready[doc_tidx];
+	if (mask == 0) return;
+	vt->doc_ready[doc_tidx] = 0;
+	int tx = (int)(doc_tidx % (uint32_t)vt->tw), ty = (int)(doc_tidx / (uint32_t)vt->tw);
+	for (int sh = 0; sh < VIEW_TILE_LEVELS; sh++) {
+		if (!(mask & (1u << sh))) continue;
+		uint32_t s = view_tiles_lookup(vt, sh, tx >> sh, ty >> sh);
+		if (s != VIEW_TILE_NONE) {
+			if (vt->slots[s].sub_done > 0) vt->slots[s].sub_done--;
+			vt->slots[s].stale = 1;
+		}
+	}
+}
+
+void view_tiles_sync_dirty(ViewTileStore *vt, const uint8_t *gpu_dirty, int nt) {
+	if (!vt || !gpu_dirty || !vt->doc_ready) return;
+	int n = imin(nt, vt->nt);
+	for (int i = 0; i < n; i++) {
+		if (gpu_dirty[i] && vt->doc_ready[i]) view_tiles_doc_invalidate(vt, (uint32_t)i);
+	}
+}
+
+void view_tiles_upload_cpu_doc(ViewTileStore *vt, PlatGpuRes *res, uint32_t doc_tidx, int step, const uint8_t *rgba8_256) {
+	if (!vt || !res || !rgba8_256 || vt->tw <= 0 || (int)doc_tidx >= vt->nt) return;
+	uint32_t s = view_tiles_acquire_for_doc(vt, step, doc_tidx);
+	if (s == VIEW_TILE_NONE) return;
+	if (!plat_gpu_res_ensure_pool(res, view_tiles_need_slots(vt))) return;
+	if (step <= 1) {
+		plat_gpu_res_upload_out_tile(res, s, rgba8_256);
+		view_tiles_doc_mark_ready(vt, step, doc_tidx);
+		return;
+	}
+	int sh = view_step_to_shift(step), st = 1 << sh;
+	int tx = (int)(doc_tidx % (uint32_t)vt->tw), ty = (int)(doc_tidx / (uint32_t)vt->tw);
+	int n = TILE_SIZE >> sh;
+	int dx = (tx & (st - 1)) * n, dy = (ty & (st - 1)) * n;
+	uint8_t sub[128 * 128 * 4];
+	for (int y = 0; y < n; y++) {
+		const uint8_t *src_row = rgba8_256 + (size_t)(y << sh) * TILE_SIZE * 4u;
+		uint8_t *dst_row = sub + (size_t)y * (size_t)n * 4u;
+		for (int x = 0; x < n; x++) memcpy(dst_row + (size_t)x * 4u, src_row + (size_t)(x << sh) * 4u, 4u);
+	}
+	plat_gpu_res_upload_out_subrect(res, s, dx, dy, n, n, sub);
+	view_tiles_doc_mark_ready(vt, step, doc_tidx);
+}
+
+void view_tiles_build_table(ViewTileStore *vt, const PlatGpuViewParams *vp, int cur_step, PlatGpuViewTable *out_vt) {
+	memset(out_vt, 0, sizeof *out_vt);
+	if (!vt || !vp || vt->doc_w <= 0 || vt->doc_h <= 0) return;
+	int csh = view_step_to_shift(cur_step);
+	out_vt->cur_shift = (uint32_t)csh;
+	int vx0 = iclamp((int)floor(vp->pan_x), 0, vt->doc_w);
+	int vy0 = iclamp((int)floor(vp->pan_y), 0, vt->doc_h);
+	int vx1 = iclamp((int)ceil(vp->pan_x + vp->dst_w * vp->inv_zoom), 0, vt->doc_w);
+	int vy1 = iclamp((int)ceil(vp->pan_y + vp->dst_h * vp->inv_zoom), 0, vt->doc_h);
+	if (vx0 >= vx1 || vy0 >= vy1) return;
+	uint32_t total = 0;
+	int gx0[VIEW_TILE_LEVELS], gy0[VIEW_TILE_LEVELS], gw[VIEW_TILE_LEVELS], gh[VIEW_TILE_LEVELS];
+	for (int sh = 0; sh < VIEW_TILE_LEVELS; sh++) {
+		int span = TILE_SIZE << sh;
+		int max_x = (vt->doc_w + span - 1) / span, max_y = (vt->doc_h + span - 1) / span;
+		int x0 = imax(0, (vx0 / span) - 1), y0 = imax(0, (vy0 / span) - 1);
+		int x1 = imin(max_x - 1, (vx1 - 1) / span + 1), y1 = imin(max_y - 1, (vy1 - 1) / span + 1);
+		int w = x1 >= x0 ? x1 - x0 + 1 : 0, h = y1 >= y0 ? y1 - y0 + 1 : 0;
+		if (sh < csh && (uint64_t)w * (uint64_t)h > 1024ULL) { w = h = 0; }
+		gx0[sh] = x0; gy0[sh] = y0; gw[sh] = w; gh[sh] = h;
+		out_vt->lvl_info[sh][0] = (uint32_t)x0;
+		out_vt->lvl_info[sh][1] = (uint32_t)y0;
+		out_vt->lvl_info[sh][2] = (uint32_t)w | ((uint32_t)h << 16);
+		out_vt->lvl_info[sh][3] = total;
+		total += (uint32_t)(w * h);
+	}
+	if (total == 0) return;
+	if (total > vt->vtable_cap) {
+		uint32_t nc = total < 256u ? 256u : total * 2u;
+		pc_free(vt->vtable_buf);
+		vt->vtable_buf = (uint32_t *)pc_alloc((size_t)nc * sizeof(uint32_t), MEM_CACHE);
+		vt->vtable_cap = nc;
+	}
+	for (int sh = 0; sh < VIEW_TILE_LEVELS; sh++) {
+		uint32_t off = out_vt->lvl_info[sh][3];
+		for (int y = 0; y < gh[sh]; y++) for (int x = 0; x < gw[sh]; x++) {
+			uint32_t s = view_tiles_lookup(vt, sh, gx0[sh] + x, gy0[sh] + y);
+			/* Only expose view tiles that have been fully populated at least once (ready == 1). */
+			if (s != VIEW_TILE_NONE && !vt->slots[s].ready) s = VIEW_TILE_NONE;
+			vt->vtable_buf[off + (uint32_t)y * (uint32_t)gw[sh] + (uint32_t)x] = s;
+		}
+	}
+	out_vt->slots = vt->vtable_buf;
+	out_vt->nslots = total;
+}
+
+uint32_t view_tiles_need_slots(const ViewTileStore *vt) {
+	return vt ? (vt->high_water > 0 ? vt->high_water : 1u) : 1u;
+}
+
+uint32_t view_tiles_used_slots(const ViewTileStore *vt) {
+	return vt ? vt->used_count : 0u;
 }
 
 uint8_t view_tiles_get_step(const ViewTileStore *vt, uint32_t doc_tidx) {
