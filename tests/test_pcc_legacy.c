@@ -33,8 +33,31 @@ static Layer *find(Document *d, LayerKind k) {
 	return NULL;
 }
 
+/* tests/data/legacy-v25-shape.pcc was written by 5370b8e, before ShapeData had a field that is not saved: the reader took
+ * the new size and refused every document with a shape. A document written now must have the same layout. */
+static void shape_file(const wchar_t *path, const char *what) {
+	char err[256] = "";
+	Document *d = io_open(path, err, sizeof err);
+	check(d != NULL, what);
+	if (!d) { printf("  (%s)\n", err); return; }
+	Layer *sl = find(d, LAYER_SHAPE);
+	const ShapeData *sh = sl ? sl->shape : NULL;
+	check(sh && sh->kind == SHAPE_ELLIPSE && sh->w == 30 && sh->stroke_width == 3 && sh->line_y1 == 4 && !sh->custom_path, "  ...its shape reads back");
+	const Layer *top = d->layers[d->nlayers - 1];
+	float px[4] = { 0 };
+	surface_read_rgba(&top->pixels, 15 - top->ox, 15 - top->oy, px);
+	check(!strcmp(top->name, "after") && px[0] == 1 && px[1] == 0 && px[3] == 1, "  ...and the layer after it");
+	if (sh) check(io_save(d, L"obj\\test_pcc_shape.pcc", 90, err, sizeof err), "  ...and it saves");
+	doc_free(d);
+}
+
+static long file_size(const char *p) { FILE *f = fopen(p, "rb"); if (!f) return -1; fseek(f, 0, SEEK_END); long n = ftell(f); fclose(f); return n; }
+
 int main(void) {
 	trace_init();
+	shape_file(L"tests\\data\\legacy-v25-shape.pcc", "a .pcc 25 with a shape, written before ShapeData grew, opens");
+	check(file_size("obj\\test_pcc_shape.pcc") == file_size("tests\\data\\legacy-v25-shape.pcc"), "a document written now has the same layout");
+	shape_file(L"obj\\test_pcc_shape.pcc", "  ...and opens");
 	printf("test_pcc_legacy: a .pcc 12 with fill and shape layers opens in format 13\n");
 	char err[256] = "";
 	Document *d = io_open(L"tests\\data\\legacy-v12.pcc", err, sizeof err);

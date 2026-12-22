@@ -319,7 +319,7 @@ bool pcc_rd_grad(FILE *f, int ver, FxGradient *g) {
 
 bool pcc_rd_shape(FILE *f, int ver, ShapeData *sh) {
 	if (ver >= 14) {
-		if (!rd(f, sh, sizeof *sh)) return false;
+		if (!rd(f, sh, PCC_SHAPE_BYTES)) return false;
 		sh->fill_grad.nc = iclamp(sh->fill_grad.nc, 0, (int)(sizeof sh->fill_grad.cat / sizeof sh->fill_grad.cat[0]));
 		sh->fill_grad.na = iclamp(sh->fill_grad.na, 0, (int)(sizeof sh->fill_grad.aat / sizeof sh->fill_grad.aat[0]));
 		return true;

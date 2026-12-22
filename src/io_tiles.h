@@ -101,4 +101,11 @@ void pcc_set_stream_save_override(int mode);
 bool pcc_rd_grad(FILE *f, int ver, FxGradient *g);
 bool pcc_rd_shape(FILE *f, int ver, ShapeData *sh);
 
+/* These go into the file as they lie in memory, so their size is the format: a field more and every document with a shape,
+ * a gradient or a path no longer opens. New fields of ShapeData that are not saved go after custom_path. */
+#define PCC_SHAPE_BYTES 424
+_Static_assert(offsetof(ShapeData, whole_ver) == PCC_SHAPE_BYTES, "ShapeData changed: .pcc files need a new version");
+_Static_assert(sizeof(FxGradient) == 312, "FxGradient changed: .pcc files need a new version");
+_Static_assert(sizeof(PathAnchor) == 28, "PathAnchor changed: .pcc files need a new version");
+
 #endif

@@ -375,7 +375,9 @@ typedef struct {
 
 PlatGpuLook *plat_gpu_look_create(PlatGpuRes *res);
 void plat_gpu_look_destroy(PlatGpuLook *lk);
-bool plat_gpu_look_copy_pre(PlatGpuLook *lk, PlatGpuRes *res, const uint32_t *slots, int nslots);
+typedef struct { uint32_t slot; int x, y, size; } PlatGpuLookPart; /* a square of a view tile, in its pixels */
+/* Keeps what these parts show before the look is drawn over them. */
+bool plat_gpu_look_copy_pre(PlatGpuLook *lk, PlatGpuRes *res, const PlatGpuLookPart *parts, int n);
 bool plat_gpu_look_dispatch(PlatGpuLook *lk, PlatGpuRes *res, const GpuLookParams *p,
                             const uint32_t *tlist, const uint32_t *out_slots, int ntlist,
                             const uint32_t *vtable, int nvtable);

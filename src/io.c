@@ -239,7 +239,7 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 		sh_clean.stroke_kind = sh->stroke_kind; memcpy(sh_clean.stroke_rgb, sh->stroke_rgb, sizeof sh_clean.stroke_rgb);
 		sh_clean.stroke_width = sh->stroke_width; sh_clean.stroke_align = sh->stroke_align;
 		sh_clean.line_x0 = sh->line_x0; sh_clean.line_y0 = sh->line_y0; sh_clean.line_x1 = sh->line_x1; sh_clean.line_y1 = sh->line_y1;
-		ok = wr(f, &sh_clean, sizeof sh_clean) && pcc_wr_path(f, sh->custom_path);
+		ok = wr(f, &sh_clean, PCC_SHAPE_BYTES) && pcc_wr_path(f, sh->custom_path);
 	}
 	return ok;
 }

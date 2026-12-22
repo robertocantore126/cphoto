@@ -259,8 +259,8 @@ void plat_gpu_look_destroy(PlatGpuLook *lk) {
 	pc_free(lk);
 }
 
-bool plat_gpu_look_copy_pre(PlatGpuLook *lk, PlatGpuRes *res, const uint32_t *tlist, int ntlist) {
-	if (!lk || !res || !tlist || ntlist <= 0) return false;
+bool plat_gpu_look_copy_pre(PlatGpuLook *lk, PlatGpuRes *res, const PlatGpuLookPart *parts, int n) {
+	if (!lk || !res || !parts || n <= 0) return false;
 	void *vdev = NULL, *vctx = NULL, *vob = NULL, *vou = NULL, *vl3 = NULL;
 	uint32_t ocap = 0; PlatGpu *gpu = NULL;
 	plat_gpu_res_d3d_handles(res, &vdev, &vctx, &vob, &vou, &vl3, &ocap, &gpu);
@@ -276,12 +276,16 @@ bool plat_gpu_look_copy_pre(PlatGpuLook *lk, PlatGpuRes *res, const uint32_t *tl
 	}
 	if (!lk->pre_buf) { plat_gpu_unlock(gpu); return false; }
 	uint32_t tb = LOOK_TILE_UINTS * 4u;
-	for (int i = 0; i < ntlist; i++) {
-		uint32_t tidx = tlist[i];
-		if (tidx >= ocap) continue;
-		uint32_t off = tidx * tb;
-		D3D11_BOX box = { off, 0, 0, off + tb, 1, 1 };
-		ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)lk->pre_buf, 0, off, 0, 0, out_res, 0, &box);
+	for (int i = 0; i < n; i++) {
+		const PlatGpuLookPart *p = &parts[i];
+		if (p->slot >= ocap) continue;
+		bool whole = p->size == 256; /* one run of memory, a smaller part is one per row */
+		uint32_t len = whole ? tb : (uint32_t)p->size * 4u;
+		for (int y = 0; y < (whole ? 1 : p->size); y++) {
+			uint32_t off = p->slot * tb + ((uint32_t)(p->y + y) * 256u + (uint32_t)p->x) * 4u;
+			D3D11_BOX box = { off, 0, 0, off + len, 1, 1 };
+			ID3D11DeviceContext_CopySubresourceRegion(ctx, (ID3D11Resource *)lk->pre_buf, 0, off, 0, 0, out_res, 0, &box);
+		}
 	}
 	plat_gpu_unlock(gpu);
 	return true;

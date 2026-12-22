@@ -140,6 +140,26 @@ void compose_look_gpu_forget(uint8_t *pre_step, int pre_nt, const uint32_t *tids
 	for (int i = 0; i < n; i++) if ((int)tids[i] < pre_nt) pre_step[tids[i]] = 0;
 }
 
+/* The parts of the view tiles that were drawn just now. Zoomed out a view tile holds many canvas tiles, and the others in it
+ * already have the look on them: keeping those as "before the look" would grade them again with every change near them. */
+static int drawn_parts(const ViewTileStore *vt, const uint32_t *tids, int n, int tw, int th, int step, PlatGpuLookPart *out) {
+	int sh = view_step_to_shift(step), side = TILE_SIZE >> sh, mask = (1 << sh) - 1, np = 0;
+	uint16_t *have = (uint16_t *)pc_calloc(VIEW_TILE_MAX_SLOTS, sizeof(uint16_t), MEM_SCRATCH);
+	for (int pass = 0; pass < 2; pass++) /* counts, then writes: a view tile drawn in full is one part */
+		for (int i = 0; i < n; i++) {
+			uint32_t s = view_tiles_slot_for_doc(vt, step, tids[i]);
+			if (s == VIEW_TILE_NONE || s >= VIEW_TILE_MAX_SLOTS) continue;
+			if (!pass) { have[s]++; continue; }
+			if (have[s] == UINT16_MAX) continue; /* written in full */
+			int tx = (int)(tids[i] % (uint32_t)tw), ty = (int)(tids[i] / (uint32_t)tw), x0 = tx & ~mask, y0 = ty & ~mask;
+			bool full = have[s] == (imin(tw, x0 + mask + 1) - x0) * (imin(th, y0 + mask + 1) - y0);
+			if (full) have[s] = UINT16_MAX;
+			out[np++] = full ? (PlatGpuLookPart){ s, 0, 0, TILE_SIZE } : (PlatGpuLookPart){ s, (tx & mask) * side, (ty & mask) * side, side };
+		}
+	pc_free(have);
+	return np;
+}
+
 bool compose_look_gpu_pass(PlatGpuLook **lk, PlatGpuRes *res, ViewTileStore *vt, GpuLutSlot *luts, uint64_t gen,
                            const Document *d, int look_li, const uint32_t *pre_tids, int npre,
                            uint8_t **pre_step, int *pre_nt, int *last_li, int tw, int th, int step, const uint8_t *dirty) {
@@ -148,17 +168,10 @@ bool compose_look_gpu_pass(PlatGpuLook **lk, PlatGpuRes *res, ViewTileStore *vt,
 	if (*pre_nt != nt || !*pre_step) { pc_free(*pre_step); *pre_step = (uint8_t *)pc_calloc((size_t)nt, 1, MEM_CACHE); *pre_nt = nt; *last_li = look_li; }
 	else if (*last_li != look_li) { memset(*pre_step, 0, (size_t)nt); *last_li = look_li; }
 	if (!*lk) *lk = plat_gpu_look_create(res);
-	uint32_t *pre_slots = (uint32_t *)pc_alloc((size_t)npre * sizeof(uint32_t), MEM_SCRATCH);
-	int nps = 0;
-	for (int i = 0; i < npre; i++) {
-		uint32_t s = view_tiles_slot_for_doc(vt, step, pre_tids[i]);
-		if (s == VIEW_TILE_NONE) continue;
-		bool dup = false;
-		for (int j = 0; j < nps && !dup; j++) dup = pre_slots[j] == s;
-		if (!dup) pre_slots[nps++] = s;
-	}
-	bool copy_ok = *lk && (nps == 0 || plat_gpu_look_copy_pre(*lk, res, pre_slots, nps));
-	pc_free(pre_slots);
+	PlatGpuLookPart *parts = (PlatGpuLookPart *)pc_alloc((size_t)npre * sizeof *parts, MEM_SCRATCH);
+	int np = drawn_parts(vt, pre_tids, npre, tw, th, step, parts);
+	bool copy_ok = *lk && (np == 0 || plat_gpu_look_copy_pre(*lk, res, parts, np));
+	pc_free(parts);
 	if (!copy_ok) return false;
 	for (int i = 0; i < npre; i++) if ((int)pre_tids[i] < nt) (*pre_step)[pre_tids[i]] = (uint8_t)step;
 	const Layer *l = d->layers[look_li];
