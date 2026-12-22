@@ -1,6 +1,7 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include "engine_fx_later.h"
+#include "engine_move_commit.h"
 #include "engine_defer.h"
 #include "raster_defer.h"
 #include "ops_vector.h"
@@ -908,6 +909,7 @@ static void bucket_down(Session *s, Document *d, double x, double y) {
 
 static void tool_down_impl(Session *s, double x, double y, float pressure, int mods) {
 	if (!s->doc || s->dragging) return;
+	doc_hot_settle(s->doc); /* a selection of thousands may be new: each question about a layer would read all of them again */
 	Document *d = s->doc;
 	const Layer *l = doc_active(d);
 	s->ax = s->px = x;
@@ -1178,40 +1180,6 @@ static void tool_up_paint(Session *s) {
 	PC_ZONE_END();
 }
 
-/* A plain raster layer can keep its Move offset: compose, picking, copying and saving all read it,
- * and every pixel command bakes it first. Layers with effects, smart data or a live transform
- * still translate on release, because their planes and caches are built in layer-local space. */
-static bool move_retain_offset(const Layer *l, bool enabled) {
-	if (!enabled || !l || l->kind != LAYER_RASTER || l->is_background) return false;
-	if (l->fx || l->fx_stack || l->lazy || l->xf.active) return false;
-	return true;
-}
-
-typedef struct { Layer **ls; int *dxy; Rect *old_b; } MoveCommitJob;
-
-static void move_commit_raster_worker(void *ctx, int i) {
-	MoveCommitJob *job = ctx;
-	Layer *l = job->ls[i];
-	int dx = l->ox, dy = l->oy;
-	job->dxy[2 * i] = dx; job->dxy[2 * i + 1] = dy;
-	job->old_b[i] = layer_tile_bounds(l);
-	Surface moved;
-	surface_translated(&moved, &l->pixels, dx, dy);
-	surface_free(&l->pixels);
-	l->pixels = moved;
-	if (l->has_mask) {
-		Surface mm;
-		surface_translated(&mm, &l->mask, dx, dy);
-		surface_free(&l->mask);
-		l->mask = mm;
-	}
-	layer_fill_translate(l, dx, dy);
-	if (l->kind == LAYER_TEXT && l->text) text_translate(layer_text_mut(l), (double)dx, (double)dy);
-	else if (l->kind == LAYER_SHAPE && l->shape) shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
-	else if (l->kind == LAYER_SMART) layer_smart_offset(l, dx, dy);
-	l->ox = l->oy = 0;
-}
-
 void session_tile_mem_note(const Session *s, char *out, size_t cap) {
 	SpillStats st; spill_stats(&st);
 	int64_t doc_t = 0;
@@ -1237,40 +1205,9 @@ static void tool_up_move(Session *s) {
 	const Layer *l = doc_active(d);
 	PC_ZONE_BEGIN("tool.up.move_commit", CAT_CPU);
 	if (s->move_group) { /* every layer of the set was shown shifted: translate each once */
-		bool whole = (s->move_dx % TILE_SIZE) == 0 && (s->move_dy % TILE_SIZE) == 0;
-		bool *retain = xmalloc((size_t)s->move_n);
-		bool retain_on = CPHOTO_SW(CPHOTO_LIVE_MOVE);
-		int nret = 0;
-		for (int k = 0; k < s->move_n; k++) {
-			retain[k] = move_retain_offset(d->layers[s->move_idx[k]], retain_on);
-			if (retain[k]) nret++;
-		}
 		PC_ZONE_BEGIN_ID(mo, "move.commit_offset", CAT_CPU);
-		PC_ZONE_NOTE_ID(mo, "%d layers whole_tile=%d retained=%d", s->move_n, (int)whole, nret);
-		if (s->move_n >= 4) {
-			Layer **par_ls = xmalloc((size_t)s->move_n * sizeof(Layer *));
-			int np = 0;
-			bool all_kinds = !CPHOTO_SW(CPHOTO_MOVE_SERIAL_COMMIT);
-			for (int k = 0; k < s->move_n; k++) {
-				if (retain[k]) continue;
-				Layer *ml = doc_layer_mut(d, s->move_idx[k]);
-				if (!(ml->ox || ml->oy) || ml->fx || ml->fx_stack) continue;
-				if (ml->kind == LAYER_RASTER || (all_kinds && (ml->kind == LAYER_TEXT || ml->kind == LAYER_SHAPE || ml->kind == LAYER_SMART || ml->kind == LAYER_FILL)))
-					par_ls[np++] = ml;
-			}
-			if (np >= 4) {
-				MoveCommitJob job = { par_ls, xmalloc((size_t)np * 2 * sizeof(int)), xmalloc((size_t)np * sizeof(Rect)) };
-				par_for(np, move_commit_raster_worker, &job);
-				/* the worker zeroed ox/oy, so layer_commit_offset below returns at once: run its rebuilds here */
-				for (int k = 0; k < np; k++)
-					if (par_ls[k]->kind != LAYER_RASTER) layer_commit_offset_after(s, par_ls[k], job.dxy[2 * k], job.dxy[2 * k + 1], job.old_b[k]);
-				xfree(job.dxy); xfree(job.old_b);
-			}
-			xfree(par_ls);
-		}
-		for (int k = 0; k < s->move_n; k++)
-			if (!retain[k]) layer_commit_offset(s, doc_layer_mut(d, s->move_idx[k]));
-		xfree(retain);
+		int kept = layers_commit_move(s, s->move_idx, s->move_n);
+		PC_ZONE_NOTE_ID(mo, "%d layers retained=%d", s->move_n, kept);
 		PC_ZONE_END_ID(mo);
 		if (s->move_dx || s->move_dy) {
 			int ngrp = 0;
@@ -1291,10 +1228,9 @@ static void tool_up_move(Session *s) {
 		}
 	} else if (l->ox || l->oy) { /* translate once; the composite already shows this, so nothing to invalidate */
 		uint64_t pid = l->parent_id;
-		bool whole = (l->ox % TILE_SIZE) == 0 && (l->oy % TILE_SIZE) == 0;
-		bool retain = move_retain_offset(l, CPHOTO_SW(CPHOTO_LIVE_MOVE));
+		bool retain = move_retain_offset(l);
 		PC_ZONE_BEGIN_ID(mo, "move.commit_offset", CAT_CPU);
-		PC_ZONE_NOTE_ID(mo, "1 layer whole_tile=%d retained=%d", (int)whole, (int)retain);
+		PC_ZONE_NOTE_ID(mo, "1 layer retained=%d", (int)retain);
 		if (!retain) layer_commit_offset(s, doc_active_mut(d));
 		PC_ZONE_END_ID(mo);
 		PC_ZONE_BEGIN_ID(mg, "move.group_fx", CAT_CPU);

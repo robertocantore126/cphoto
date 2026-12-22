@@ -28,7 +28,7 @@ static volatile int64_t g_packed, g_packs, g_unpacks;
 static volatile long g_paused, g_sweeping;
 /* clock registry */
 static Tile **g_reg;
-static int g_nreg, g_capreg, g_hand;
+static int g_nreg, g_nhot, g_capreg, g_hand; /* [0, g_nhot): tiles with bytes in memory (the sweep drops the others from it) */
 static PlatRw g_reg_lock;
 #define MAX_EXT_EVICTORS 16
 typedef struct { SpillEvictCb cb; void *ctx; } ExtEvictor;
@@ -160,7 +160,18 @@ static Tile *header_take(void) {
 	memset(t, 0, sizeof *t);
 	return t;
 }
-static Tile *reg_add(void) {
+static void reg_swap(int a, int b) {
+	Tile *x = g_reg[a], *y = g_reg[b];
+	g_reg[a] = y; y->reg = a;
+	g_reg[b] = x; x->reg = b;
+}
+/* t has bytes again. Call it after setting t->data. */
+static void reg_hot(Tile *t) {
+	plat_rw_exclusive(&g_reg_lock);
+	if (t->reg >= g_nhot) reg_swap(t->reg, g_nhot++);
+	plat_rw_exclusive_done(&g_reg_lock);
+}
+static Tile *reg_add(bool hot) {
 	plat_rw_exclusive(&g_reg_lock);
 	Tile *t = header_take();
 	if (g_nreg == g_capreg) {
@@ -169,14 +180,14 @@ static Tile *reg_add(void) {
 	}
 	t->reg = g_nreg;
 	g_reg[g_nreg++] = t;
+	if (hot) reg_swap(t->reg, g_nhot++);
 	plat_rw_exclusive_done(&g_reg_lock);
 	return t;
 }
 static void reg_remove(Tile *t) {
 	plat_rw_exclusive(&g_reg_lock);
-	Tile *last = g_reg[--g_nreg];
-	g_reg[t->reg] = last;
-	last->reg = t->reg;
+	if (t->reg < g_nhot) reg_swap(t->reg, --g_nhot);
+	reg_swap(t->reg, --g_nreg);
 	t->data = (uint8_t *)g_free_headers;
 	g_free_headers = t;
 	plat_rw_exclusive_done(&g_reg_lock);
@@ -190,7 +201,7 @@ static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode); static int6
 static int64_t ram_tier_cap(void) {
 	uint64_t p = plat_physical_memory();
 	int64_t cap = p ? (int64_t)(p / 4) : (1LL << 30);
-	int64_t b = g_budget > 0 ? g_budget : g_active;
+	int64_t b = g_active > 0 ? g_active : g_budget;
 	if (b > 0 && cap > b / 2) cap = b / 2;
 	if (cap < (1LL << 20)) cap = 1LL << 20;
 	return cap;
@@ -214,6 +225,8 @@ static bool tier_over(void) { return CPHOTO_SW(CPHOTO_RAM_TIER) && g_packed > ra
 static bool tier_hard_over(void) { int64_t cap = ram_tier_cap(); return CPHOTO_SW(CPHOTO_RAM_TIER) && g_packed > cap + cap / 8; }
 
 static uint32_t g_ui_tid;
+static uint64_t g_ui_swept; /* the UI thread's own */
+enum { UI_REST_MS = 16 };
 void spill_set_ui_thread(void) { g_ui_tid = plat_thread_id(); }
 
 static void maybe_evict(void) {
@@ -225,8 +238,13 @@ static void maybe_evict(void) {
 	if (r > b + b / 16 || tier_hard_over()) {
 		/* hard ceiling: every thread that adds a tile evicts a few itself (all cores compress, none
 		 * sleeps while another does it alone); the UI thread stops after 2 ms */
-		plat_add64(&g_waits, 1);
 		bool is_ui = (g_ui_tid != 0 && plat_thread_id() == g_ui_tid);
+		if (is_ui) { /* once in UI_REST_MS: 2 ms for every tile made kept the window waiting for minutes */
+			uint64_t now = plat_ticks();
+			if (now - g_ui_swept < plat_tick_freq() * UI_REST_MS / 1000) return;
+			g_ui_swept = now;
+		}
+		plat_add64(&g_waits, 1);
 		sweep_ex(b, is_ui || r > b + b / 8 ? 2 * (int64_t)g_nreg + 64 : SWEEP_HELP_SCAN, is_ui ? SWEEP_UI : SWEEP_HELP);
 	}
 }
@@ -272,7 +290,7 @@ void spill_pool_drain(void) {
 
 Tile *tile_new(size_t len) {
 	uint8_t *data = tile_buf_alloc(len);
-	Tile *t = reg_add();
+	Tile *t = reg_add(true);
 	t->len = (uint32_t)len; t->data = data; t->seq = (uint64_t)plat_add64(&g_tile_seq, 1); t->referenced = 1;
 	plat_barrier(); t->refs = 1; /* last: a sweep reading the registry skips a tile with no references */
 	PC_COUNT(C_TILE_CREATED, 1); plat_add64(&g_live, 1); resident_add((int64_t)len); maybe_evict();
@@ -281,7 +299,7 @@ Tile *tile_new(size_t len) {
 
 Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len) {
 	uint8_t *packed = pc_alloc(lz4_len, MEM_TILE); memcpy(packed, lz4_bytes, lz4_len);
-	Tile *t = reg_add();
+	Tile *t = reg_add(false);
 	t->len = (uint32_t)len; t->packed = packed; t->packed_len = lz4_len;
 	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1); t->referenced = 0;
 	plat_barrier(); t->refs = 1;
@@ -349,7 +367,7 @@ static bool unpack(Tile *t) {
 		if (!t->failed) { t->failed = 1; plat_add64(&g_failed, 1); }
 		return false;
 	}
-	t->data = d;
+	t->data = d; reg_hot(t);
 	pc_free(t->packed);
 	resident_add((int64_t)t->len);
 	packed_add(-(int64_t)t->packed_len);
@@ -372,7 +390,7 @@ void tile_recipe_release(TileRecipe *r) {
 }
 
 Tile *tile_new_deferred(size_t len, TileRecipe *r, int tx, int ty) {
-	Tile *t = reg_add();
+	Tile *t = reg_add(false);
 	t->len = (uint32_t)len; t->seq = (uint64_t)plat_add64(&g_tile_seq, 1); t->rx = tx; t->ry = ty;
 	plat_inc(&r->refs); t->recipe = r;
 	plat_barrier(); t->refs = 1;
@@ -409,7 +427,7 @@ static void recipe_run(Tile *t) {
 	if (t_peek_spare) pc_free(t_peek_spare);
 	t_peek_spare = t_peek; t_peek_spare_cap = t_peek_cap; t_peek = peek; t_peek_cap = cap;
 	if (r->rough) tile_mini_refine(t, d);
-	t->data = d;
+	t->data = d; reg_hot(t);
 	plat_add64(&g_deferred, -1); plat_add64(&g_recipe_runs, 1); PC_COUNT(C_TILE_RECIPE_RUN, 1);
 	resident_add((int64_t)t->len);
 	if (!r->cheap) recipe_drop(t);
@@ -418,7 +436,7 @@ static void recipe_run(Tile *t) {
 /* Fill t->data from memory or the scratch file (the caller holds t's lock exclusively). */
 static bool load(Tile *t) {
 	if (t->data) return true;
-	if (t->is_uniform) { uint32_t *d = (uint32_t *)tile_buf_alloc(t->len); for (size_t i = 0; i < t->len / 4u; i++) d[i] = t->uniform_px; t->data = (uint8_t *)d; t->is_uniform = 0; resident_add((int64_t)t->len); return true; }
+	if (t->is_uniform) { uint32_t *d = (uint32_t *)tile_buf_alloc(t->len); for (size_t i = 0; i < t->len / 4u; i++) d[i] = t->uniform_px; t->data = (uint8_t *)d; t->is_uniform = 0; reg_hot(t); resident_add((int64_t)t->len); return true; }
 	if (t->packed) return unpack(t);
 	if (t->recipe) { recipe_run(t); return true; }
 	char msg[160] = "a spilled tile has no scratch copy";
@@ -440,7 +458,7 @@ static bool load(Tile *t) {
 		if (!t->failed) { t->failed = 1; plat_add64(&g_failed, 1); }
 		return false;
 	}
-	t->data = d;
+	t->data = d; reg_hot(t);
 	if (t->failed) { t->failed = 0; plat_add64(&g_failed, -1); }
 	resident_add((int64_t)t->len);
 	plat_add64(&g_reloads, 1);
@@ -559,7 +577,7 @@ uint8_t *tile_pin_mut_discard(Tile *t) {
 		t->packed = NULL; t->packed_len = 0;
 	}
 	if (!t->data) {
-		t->data = tile_buf_alloc(t->len);
+		t->data = tile_buf_alloc(t->len); reg_hot(t);
 		if (t->failed) { t->failed = 0; plat_add64(&g_failed, -1); }
 		resident_add((int64_t)t->len);
 	}
@@ -681,12 +699,15 @@ static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
 		 * not badly short, and nobody walks more than SWEEP_HOLD tiles in one go */
 		if (ui_cap || (help && budgeted_resident() < target + target / 8)) { if (!plat_rw_try_exclusive(&g_reg_lock)) break; }
 		else plat_rw_exclusive(&g_reg_lock);
-		int n = g_nreg;
+		bool all = full || tier_over(); /* packed tiles are wanted too */
+		int n = all ? g_nreg : g_nhot;
+		if (max_scan > 3 * (int64_t)n + 64) max_scan = 3 * (int64_t)n + 64;
 		int64_t hold = scanned + SWEEP_HOLD;
 		while (nb < want && scanned < max_scan && scanned < hold && n > 0) {
 			if (g_hand >= n) g_hand = 0;
 			Tile *t = g_reg[g_hand++];
 			scanned++;
+			if (!all && !t->data) { reg_swap(--g_hand, --g_nhot); n = g_nhot; continue; } /* it left memory since the last pass */
 			if (t->is_uniform) continue; /* no heap bytes to free */
 			if (!t->data && (!t->packed || (!full && CPHOTO_SW(CPHOTO_RAM_TIER) && g_packed <= ram_tier_cap()))) continue;
 			if (t->frame_gen == (uint32_t)g_spill_frame && scanned < n) continue;
@@ -708,10 +729,16 @@ static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
 
 void spill_evict_to(int64_t target) { while (plat_cas(&g_sweeping, 1, 0) != 0) plat_sleep(1); sweep_ex(target, 2 * (int64_t)g_nreg + 64, SWEEP_FULL); plat_xchg(&g_sweeping, 0); }
 
+static void follow_free_memory(void) {
+	if (!plat_rw_try_exclusive(&g_cfg_lock)) return;
+	if (g_active > 0) g_active = spill_follow(g_active, g_budget, ram_resident(), plat_available_memory(), plat_physical_memory());
+	plat_rw_exclusive_done(&g_cfg_lock);
+}
+
 static void evictor(void *ctx) {
 	(void)ctx;
 	for (;;) {
-		plat_event_wait(g_wake, 1000); retry_if_due();
+		plat_event_wait(g_wake, 250); retry_if_due(); follow_free_memory();
 		int64_t b = g_active; if (!b) continue;
 		while (g_active && (budgeted_resident() > raw_budget(b) || tier_over())) {
 			if (plat_cas(&g_sweeping, 1, 0) != 0) { plat_sleep(1); continue; }

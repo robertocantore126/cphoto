@@ -138,6 +138,7 @@ typedef int64_t (*SpillEvictCb)(int64_t need_bytes, void *ctx);
 void spill_account_external(int64_t delta_bytes);
 /* Bytes left under the active budget (budget - resident, may be negative); INT64_MAX when no budget
  * is active. Lets a cache that is accounted here stay inside what the tiles leave over. */
+int64_t spill_follow(int64_t active, int64_t budget, int64_t resident, uint64_t avail, uint64_t total); /* the limit for now, from the free memory */
 int64_t spill_room(void);
 int64_t spill_active_budget(void); /* 0 when eviction is off */
 int64_t spill_configured_budget(void);

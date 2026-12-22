@@ -43,7 +43,13 @@ int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int ste
 	Tile **quick = pc_alloc(sizeof(Tile *) * WAIT_MAX, MEM_SCRATCH), **slow = pc_alloc(sizeof(Tile *) * WAIT_MAX, MEM_SCRATCH);
 	int nq = 0, ns = 0;
 	w->full = false;
+	uint64_t begun = plat_ticks(), room = (uint64_t)(fmax(wait_ms, 1.0) * (double)plat_tick_freq() / 1000.0);
 	for (int i = 0; i < n; i++) {
+		if (i % 4 == 0 && i) { /* a few at a time: the whole view at once took longer than a frame, and with little memory the first were gone before the last were made */
+			tiles_realize(quick, nq); /* about as fast as reading them */
+			nq = 0;
+			if (plat_ticks() - begun > room) { n = i; break; }
+		}
 		needs_of(w, d, (int)idx[i], tw, step);
 		for (int k = 0; k < w->n; k++) {
 			bool cheap = tile_recipe_is_cheap(w->t[k]);
@@ -51,7 +57,7 @@ int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int ste
 			else if (!cheap && ns < WAIT_MAX) slow[ns++] = w->t[k];
 		}
 	}
-	tiles_realize(quick, nq); /* about as fast as reading them */
+	tiles_realize(quick, nq);
 	uint64_t t0 = plat_ticks(), end = t0 + (uint64_t)(wait_ms * (double)plat_tick_freq() / 1000.0);
 	int left = ns;
 	if (ns) {

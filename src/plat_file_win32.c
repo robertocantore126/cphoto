@@ -49,6 +49,8 @@ void plat_thread_set_low_priority(bool on) {
 	SetThreadPriority(GetCurrentThread(), on ? THREAD_PRIORITY_BELOW_NORMAL : THREAD_PRIORITY_NORMAL);
 }
 
+void plat_thread_first(void) { SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_ABOVE_NORMAL); }
+
 void *plat_event_create(void) { return CreateEventA(NULL, FALSE, FALSE, NULL); }
 void plat_event_set(void *ev) { SetEvent((HANDLE)ev); }
 void plat_event_wait(void *ev, uint32_t ms) { WaitForSingleObject((HANDLE)ev, ms); }
@@ -67,8 +69,10 @@ bool plat_dir_exists(const wchar_t *dir) {
 }
 
 uint64_t plat_physical_memory(void) {
+	static volatile LONG64 total; /* asked for on every new tile: 40 us a call added up to seconds */
+	if (total) return (uint64_t)total;
 	MEMORYSTATUSEX ms = { sizeof ms };
-	return GlobalMemoryStatusEx(&ms) ? ms.ullTotalPhys : 0;
+	return GlobalMemoryStatusEx(&ms) ? (uint64_t)(total = (LONG64)ms.ullTotalPhys) : 0;
 }
 
 uint64_t plat_available_memory(void) {

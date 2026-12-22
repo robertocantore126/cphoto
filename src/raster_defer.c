@@ -198,7 +198,7 @@ void surface_defer_op(Surface *s, Rect area, const DeferOp *op) {
 
 /* ---- flips and quarter turns ---- */
 
-typedef struct { Surface src; PixMap m; Rect clip; } MapCtx;
+typedef struct { Surface src; PixMap m; Rect clip; bool whole; int ntiles; } MapCtx; /* whole: a shift without a clip, that made ntiles */
 
 static void map_free(void *p) { MapCtx *c = p; surface_free(&c->src); xfree(c); }
 
@@ -305,6 +305,26 @@ static Tile *known_uniform(const Surface *s, Rect sr) {
 	return first;
 }
 
+/* When s is still exactly what one cheap whole shift made of another surface: that shift. Shifting s again
+ * then reads the first pixels once more, however often a layer is moved, instead of a shift of a shift. */
+static const MapCtx *whole_shift(const Surface *s) {
+	const TileRecipe *r = NULL;
+	for (int i = 0; i < s->cap; i++) {
+		const Tile *t = s->slots[i].t;
+		if (!t || !t->recipe) continue;
+		if (r && t->recipe != r) return NULL;
+		r = t->recipe;
+		if (r->fn != map_tile || !r->cheap || t->rx != s->slots[i].x || t->ry != s->slots[i].y) return NULL; /* an edited tile has lost its recipe */
+	}
+	const MapCtx *c = r ? r->ctx : NULL;
+	if (!c || !c->whole || c->ntiles != s->count || !pf_eq(c->src.fmt, s->fmt) || memcmp(c->src.defbytes, s->defbytes, (size_t)pf_bpp(s->fmt)) != 0) return NULL;
+	for (int i = 0; i < s->cap; i++) {
+		const Tile *t = s->slots[i].t;
+		if (t && !t->recipe && known_uniform(&c->src, map_rect(c->m, tile_rect(s->slots[i].x, s->slots[i].y))) != t) return NULL;
+	}
+	return c;
+}
+
 void surface_defer_map(Surface *s, PixMap m, const Rect *clip) {
 	Surface out;
 	surface_init(&out, s->fmt, s->def);
@@ -332,6 +352,8 @@ void surface_defer_map(Surface *s, PixMap m, const Rect *clip) {
 				surface_put_tile(&out, tx, ty, u ? u : tile_new_deferred(bytes, r, tx, ty));
 			}
 	}
+	c->whole = !clip && m.xx == 1 && m.yy == 1;
+	c->ntiles = out.count;
 	Rect b;
 	if (surface_bounds_known(&c->src, &b)) surface_bounds_set(&out, rect_is_empty(b) ? b : rect_isect(map_rect(inv, b), c->clip));
 	tile_recipe_release(r);
@@ -341,9 +363,35 @@ void surface_defer_map(Surface *s, PixMap m, const Rect *clip) {
 	PC_ZONE_END();
 }
 
+/* Tiles of s's first pixels where s is a shift already; false: s is as before, and (*dx, *dy) still to do. */
+static bool shift_by_tiles(Surface *s, int *dx, int *dy) {
+	const MapCtx *c = whole_shift(s);
+	Surface from, moved;
+	if (c) {
+		*dx -= c->m.x0; *dy -= c->m.y0;
+		surface_clone(&from, &c->src);
+		from.may_defer = s->may_defer;
+		surface_free(s);
+		*s = from;
+	}
+	if (((*dx | *dy) & (TILE_SIZE - 1)) != 0) return false;
+	surface_translated(&moved, s, *dx, *dy);
+	moved.may_defer = s->may_defer;
+	surface_free(s);
+	*s = moved;
+	return true;
+}
+
+void surface_defer_move(Surface *s, int dx, int dy) {
+	if ((!dx && !dy) || !s->count || shift_by_tiles(s, &dx, &dy)) return;
+	bool plain = input_is_plain(s);
+	surface_defer_map(s, (PixMap){ 1, 0, -dx, 0, 1, -dy }, NULL);
+	if (!plain) defer_fill(s); /* else the bytes would only be a second copy of the ones it reads */
+}
+
 void surface_defer_shift(Surface *s, int dx, int dy) {
-	if (!dx && !dy) return;
-	if (s->count >= 4 && ((dx | dy) & (TILE_SIZE - 1)) != 0) { surface_defer_map(s, (PixMap){ 1, 0, -dx, 0, 1, -dy }, NULL); defer_fill(s); return; }
+	if ((!dx && !dy) || shift_by_tiles(s, &dx, &dy)) return;
+	if (s->count >= 4) { surface_defer_map(s, (PixMap){ 1, 0, -dx, 0, 1, -dy }, NULL); defer_fill(s); return; }
 	Surface moved;
 	surface_translated(&moved, s, dx, dy);
 	moved.may_defer = s->may_defer;

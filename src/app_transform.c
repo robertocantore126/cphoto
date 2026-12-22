@@ -1,6 +1,7 @@
 /* Interactive Free Transform UI & live projective preview (TO2, port of photocraft transform_tool/). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "app_drag_view.h"
 #include "engine_fx_later.h"
 #include "job.h"
 #include <stdio.h>
@@ -24,6 +25,7 @@ static struct {
 	TfHit drag_hit;
 	double drag_start[2], quad0[4][2], pivot0[2];
 
+	bool pictures;      /* shown by app_drag_view.c */
 	int *idx, n;        /* the layers transformed (app_tf_preview.c shows them) */
 	bool keep_ratio;    /* the link button: corners and sides keep proportions (Shift flips it) */
 	uint32_t bar_active;
@@ -192,34 +194,16 @@ static int transform_set(App *a, int *idx, Rect *frame, bool *use_sel) {
 	}
 	int n = 0;
 	*frame = rect_make(0, 0, 0, 0);
-	if (d->nlayers >= 64) {
-		Rect *cbs = xmalloc(sizeof(Rect) * (size_t)d->nlayers);
-		TfSetBoundsJob job = { d, cbs };
-		par_for(d->nlayers, tf_set_bounds_worker, &job);
-		for (int k = 0; k < d->nlayers; k++) {
-			if (rect_is_empty(cbs[k])) continue;
-			const Layer *m = d->layers[k];
-			idx[n++] = k;
-			*frame = rect_union(*frame, rect_make(cbs[k].x0 + m->ox, cbs[k].y0 + m->oy, cbs[k].x1 + m->ox, cbs[k].y1 + m->oy));
-		}
-		xfree(cbs);
-		return n;
-	}
+	Rect *cbs = xmalloc(sizeof(Rect) * (size_t)imax(1, d->nlayers));
+	TfSetBoundsJob job = { d, cbs };
+	par_for(d->nlayers, tf_set_bounds_worker, &job);
 	for (int k = 0; k < d->nlayers; k++) {
+		if (rect_is_empty(cbs[k])) continue;
 		const Layer *m = d->layers[k];
-		if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;
-		Rect cb;
-		if (m->kind == LAYER_FILL) cb = engine_fill_transform_bounds(d, m);
-		else {
-			cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_GROUP)
-			     ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
-			     : surface_content_bounds(&m->pixels);
-			if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
-		}
-		if (rect_is_empty(cb)) continue;
 		idx[n++] = k;
-		*frame = rect_union(*frame, rect_make(cb.x0 + m->ox, cb.y0 + m->oy, cb.x1 + m->ox, cb.y1 + m->oy));
+		*frame = rect_union(*frame, rect_make(cbs[k].x0 + m->ox, cbs[k].y0 + m->oy, cbs[k].x1 + m->ox, cbs[k].y1 + m->oy));
 	}
+	xfree(cbs);
 	return n;
 }
 
@@ -270,13 +254,15 @@ bool app_transform_start(App *a, TransformMode mode) {
 		g_tf.pivot[0] = (cquad[0][0] + cquad[1][0] + cquad[2][0] + cquad[3][0]) * 0.25;
 		g_tf.pivot[1] = (cquad[0][1] + cquad[1][1] + cquad[2][1] + cquad[3][1]) * 0.25;
 	}
-	tf_preview_begin(a, g_tf.idx, g_tf.n, use_sel, fb);
+	g_tf.pictures = !use_sel && app_drag_view_transform(a, g_tf.n);
+	if (!g_tf.pictures) tf_preview_begin(a, g_tf.idx, g_tf.n, use_sel, fb);
 	return true;
 }
 
 static void tf_close(App *a) {
 	g_tf.active = false;
 	g_tf.dragging = false;
+	app_drag_view_transform_end(a, false);
 	tf_preview_end(a);
 }
 
@@ -312,6 +298,7 @@ void app_transform_poll(App *a) {
 	tf_preview_end(a);
 	if (!engine_transform_bg_finish(&a->s, w))
 		engine_transform_chain_abort(&a->s);
+	app_drag_view_transform_end(a, true);
 	engine_transform_bg_free(w);
 	app_job_end(a);
 }
@@ -421,6 +408,11 @@ void app_transform_sync(App *a) {
 		return;
 	}
 	if (a->s.tool != g_tf.tool_at_open) { app_transform_commit(a); return; }
+	if (g_tf.pictures && !app_drag_view_pending()) { /* the canvas left the graphics card, or it refused */
+		g_tf.pictures = false;
+		tf_preview_begin(a, g_tf.idx, g_tf.n, false, rect_make((int)g_tf.rect[0], (int)g_tf.rect[1], (int)g_tf.rect[2], (int)g_tf.rect[3]));
+	}
+	app_drag_view_quad(g_tf.rect, g_tf.quad);
 	tf_preview_update(a, g_tf.rect, g_tf.quad); /* before the canvas composes this frame */
 }
 

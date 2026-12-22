@@ -468,6 +468,7 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 	const double quad[4][2], InterpMode interp, const char *label) {
 	if (!s || !s->doc || n <= 0) return NULL;
 	Document *d = s->doc;
+	doc_hot_settle(d); /* it asks about every layer */
 	bool sel = n == 1 && d->has_selection;
 	for (int i = 0; i < n; i++) {
 		if (idx[i] < 0 || idx[i] >= d->nlayers) return NULL;

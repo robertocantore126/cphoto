@@ -55,6 +55,18 @@ A real document, 3,806 x 4,978, 228 layers with effects (engine without the wind
 | 16 bit, grayscale | 3.6 to 4.1 s | 10 to 40 ms | 1.1 to 2.5 s |
 | Rotate by an angle | 8.2 s | 2 to 11 ms | 1.5 s (CPU canvas), 2.1 s (GPU) |
 
+Many layers moved or transformed at once (made-up documents, the engine and the drag view without the window; the limit is the memory
+for tiles). While the pointer moves, the graphics card lays three pictures over one another (`app_drag_view.c`), so a frame costs the
+same for any number of layers; after the release they stay until the document's own tiles are done:
+
+| | 600 layers, 6 GB | 600 layers, 450 MB | 7,900 layers, 3.5 GB |
+|---|---|---|---|
+| A frame of the drag, average / worst | 0.2 / 14 ms | 0.2 / 7 ms | 2 / 11 ms |
+| Picture there after the press | 66 ms | 59 ms | 55 ms (coarse at first) |
+| Release | 10 to 14 ms | 15 to 20 ms (was over 35 s) | 29 to 52 ms (Rob's file: 81 s) |
+| The document's own tiles done | 0.5 s | 2.4 to 3.8 s | 3 to 4.2 s, frames up to 35 ms |
+| Free Transform: commit returns / done | 4 ms / 0.9 s | not measured | 14 ms / 9 s |
+
 Adjustments, fill, filters and Free Transform return in 0 to 22 ms; Save lets Rob continue after 0.1 ms (was 2.4 s).
 
 ---
@@ -68,6 +80,10 @@ Most only need the layers they read: settle those alone.
 **1.2 Large masks and Smart Objects in Free Transform.** Masks are deferred now; not measured at 30,000².
 
 **1.3 Canvas Size on a full 30,000² layer** returns in 0.04 to 0.3 s, the first time slowest. The cause is not known yet: profile it first.
+
+**1.5 After moving many layers.** Frames of up to 35 ms while the document's own tiles are made behind the drag pictures: one batch can
+take longer than its share of a frame. Not yet checked in the window: Rob's own file, and the memory limit following free memory
+(`spill_follow`) on a PC that is really short of it.
 
 **1.4 The paint bucket** reads the whole area at once. Measure it at 30,000² first; the flood fill itself has to look at every pixel.
 
@@ -100,10 +116,10 @@ what it is (layer tiles in the pool, the output buffer, or upload copies kept by
 split. Then: send uploads through the one 16 MB ring, limit what is in flight, and wait for the GPU between large
 groups while no frame is due.
 
-**2.4 Follow the real video memory budget.** Read: the pool's size comes from the card's total memory
-(`plat_gpu_vram_bytes`), so other programs using the card are not seen. Use `IDXGIAdapter3::QueryVideoMemoryInfo`.
-When the budget drops, free prefetched tiles, then group results, then layer tiles not visible. If all layers do not
-fit, keep only what the view needs. Then remove the route that composes lower layers on the CPU (`GPU_ROUTE_PARTIAL`).
+**2.4 Video memory: what is left.** The pool now stays inside the budget Windows gives (`plat_gpu_slots_allowed`, read twice a second),
+and a card's own memory no longer counts as RAM. Open: when the budget drops, give memory back at once (prefetched tiles, then group
+results, then layer tiles not visible) instead of only when a new tile needs room. If all layers do not fit, keep only what the view
+needs. Then remove the route that composes lower layers on the CPU (`GPU_ROUTE_PARTIAL`).
 
 **2.5 The first view of 10,000 layers.** 1.8 s to be complete, the aim is 0.5 s. Show the document's saved preview until then.
 
@@ -137,7 +153,9 @@ fit, keep only what the view needs. Then remove the route that composes lower la
 
 ---
 
-## Part 4: files
+## Part 4: files, after everything else
+
+Opening faster is not a priority (Rob, 2026-12-22): editing comes first.
 
 A mistake here can lose work: check every item before the next one.
 
@@ -190,6 +208,12 @@ features set to 0. The gates have not been changed yet:
 - `test_cache_fuzz`: red before this plan was started, cause not looked for.
 - `test_invariants`, `test_chunks`: `CPHOTO_GRAPH` keeps each group at 8 bits per channel, so a pixel on
   screen can differ from the exact result by 1 of 255, and by up to 3 with deeply nested groups.
+
+---
+
+`test_compose_diff` is green but allows 1 of 255: about 100 of its 542 steps differ by that much where a 70% layer is on screen, with
+`CPHOTO_GRAPH` on or off. Older than the move work: the layers used to drift out of the picture during the gate, which hid it. Cause
+not looked for.
 
 ---
 

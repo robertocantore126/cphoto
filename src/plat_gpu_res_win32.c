@@ -367,20 +367,6 @@ static ID3D11ComputeShader *compile_cs(ID3D11Device *dev, const char *src, size_
 	ID3D11Device_CreateComputeShader(dev, ID3D10Blob_GetBufferPointer(*cache), ID3D10Blob_GetBufferSize(*cache), NULL, &cs);
 	return cs;
 }
-uint64_t plat_gpu_vram_bytes(PlatGpu *g) {
-	void *dv = NULL, *cv = NULL; if (!plat_gpu_raw(g, &dv, &cv) || !dv) return 4ULL << 30;
-	ID3D11Device *dev = (ID3D11Device *)dv; IDXGIDevice *dxgi = NULL; uint64_t vram = 4ULL << 30;
-	if (SUCCEEDED(ID3D11Device_QueryInterface(dev, &IID_IDXGIDevice, (void **)&dxgi))) {
-		IDXGIAdapter *ad = NULL;
-		if (SUCCEEDED(IDXGIDevice_GetAdapter(dxgi, &ad))) {
-			DXGI_ADAPTER_DESC desc; if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &desc)) && desc.DedicatedVideoMemory > 0) vram = (uint64_t)desc.DedicatedVideoMemory;
-			IDXGIAdapter_Release(ad);
-		}
-		IDXGIDevice_Release(dxgi);
-	}
-	return vram;
-}
-
 PlatGpuRes *plat_gpu_res_create(PlatGpu *g) {
 	void *dv = NULL, *cv = NULL;
 	if (!plat_gpu_raw(g, &dv, &cv) || !dv || !cv) return NULL;
@@ -458,7 +444,11 @@ void plat_gpu_res_destroy(PlatGpuRes *r) {
 }
 
 bool plat_gpu_res_alloc_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_slot) {
-	if (!r || (r->max_slots_vram > 0 && plat_gpu_res_used_slots(r) >= r->max_slots_vram)) return false;
+	if (!r) return false;
+	uint32_t have = 0, used = plat_gpu_res_used_slots(r); /* made, and in use */
+	for (uint32_t b = 0; b < r->nbufs; b++) have += r->pool[b].cap;
+	uint32_t may = plat_gpu_slots_allowed(r->gpu, have, RES_TILE_UINTS * 4u);
+	if ((r->max_slots_vram > 0 && used >= r->max_slots_vram) || used >= may) return false; /* the caller gives up old ones */
 	for (uint32_t b = 0; b < r->nbufs; b++) {
 		uint32_t cap = r->pool[b].cap;
 		if (r->pool[b].count < cap) {
@@ -474,6 +464,7 @@ bool plat_gpu_res_alloc_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_slo
 	}
 	if (r->nbufs >= RES_MAX_BUFS) return false;
 	uint32_t b = r->nbufs, cap = POOL_CAPS[b];
+	if (b > 0 && have + cap > may) return false;
 	r->pool[b].buf = res_sbuf(r->dev, 4, cap * RES_TILE_UINTS, false, &r->pool[b].srv, NULL);
 	if (!r->pool[b].buf) return false;
 	r->nbufs++; r->pool[b].cap = cap; r->pool[b].used[0] = 1; r->pool[b].count = 1; r->pool[b].next_hint = 1 % cap;

@@ -37,6 +37,7 @@ void plat_rw_exclusive_done(PlatRw *l);
 bool plat_thread_start(void (*fn)(void *), void *ctx, const char *name);
 void plat_thread_set_background(bool on);
 void plat_thread_set_low_priority(bool on);
+void plat_thread_first(void); /* the window's thread: it runs before the workers when every core is busy */
 void *plat_event_create(void);
 void plat_event_set(void *ev);
 void plat_event_wait(void *ev, uint32_t ms);
@@ -190,6 +191,11 @@ typedef struct {
 void plat_present_clear_overlays(void);
 void plat_present_add_overlay(const PlatGpuOverlay *ov);
 bool plat_gpu_raw(PlatGpu *g, void **out_dev, void **out_ctx);
+/* The view while layers are dragged (plat_gpu_drag_win32.c): pictures 0, 1, 2 laid over one another, premultiplied RGBA8,
+ * each covering doc_w x doc_h document pixels from (x0, y0); rgba NULL: none. draw: picture 1 through inv, from a document
+ * pixel to the one it shows; front: the sign of its w on the visible side; soft: 1 is sampled between its pixels. */
+bool plat_gpu_drag_set(PlatGpu *g, int which, const uint8_t *rgba, int w, int h, double x0, double y0, double doc_w, double doc_h);
+bool plat_gpu_drag_draw(PlatGpu *g, const PlatGpuViewParams *vp, const float inv[9], float front, bool soft);
 
 /* G1 (CPHOTO_GPU_DRAG): GPU drag overlay (BELOW + moved(offset/quad) + ABOVE). */
 typedef struct {
@@ -283,6 +289,8 @@ typedef struct {
 } GpuResRange;
 
 uint64_t plat_gpu_vram_bytes(PlatGpu *g);
+/* With have tiles of slot_bytes on the card: how many this program may have there now. */
+uint32_t plat_gpu_slots_allowed(PlatGpu *g, uint32_t have, uint32_t slot_bytes);
 PlatGpuRes *plat_gpu_res_create(PlatGpu *g);
 void plat_gpu_res_destroy(PlatGpuRes *r);
 bool plat_gpu_res_alloc_slot(PlatGpuRes *r, uint32_t *out_buf, uint32_t *out_slot);

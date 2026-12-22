@@ -36,6 +36,8 @@ typedef struct { int xx, xy, x0, yx, yy, y0; } PixMap;
 void surface_defer_map(Surface *s, PixMap m, const Rect *clip);
 /* The same for a whole number of tiles or a small surface at once, and for a cut: tiles inside r stay shared. */
 void surface_defer_shift(Surface *s, int dx, int dy);
+/* The same with no tile made at all, for a layer of any size; nothing computes them before they are read. */
+void surface_defer_move(Surface *s, int dx, int dy);
 void surface_defer_crop(Surface *s, Rect r);
 /* s in another pixel format, as surface_convert_format makes it (its empty tiles stay). */
 void surface_defer_convert(Surface *s, PixelFormat fmt);

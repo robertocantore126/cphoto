@@ -435,12 +435,10 @@ bool layer_group_delete(Session *s, int idx);
 bool layer_group_reorder(Session *s, int from, int to);
 bool layer_move_into_group(Session *s, int from, int group_idx);
 void layer_move_selected_into_group(Session *s, int group_idx);
-/* Move tool (engine_group.c): a layer shown shifted by (ox, oy) gets its pixels, mask, effect planes
+/* Move tool (engine_move_commit.c): a layer shown shifted by (ox, oy) gets its pixels, mask, effect planes
  * and vector origin translated once and the offset cleared; a group's layers all take one offset;
  * what a group's move can change. */
 void layer_commit_offset(Session *s, Layer *l);
-/* The rebuilds after the content moved: the parallel Move commit translates on workers, then calls this. */
-void layer_commit_offset_after(Session *s, Layer *l, int dx, int dy, Rect old_b);
 /* Several selected layers (engine_group.c). The active layer is always selected; Ctrl-click
  * toggles, Shift-click selects the run from the active layer; layer_select selects one again, and
  * anything else that makes another layer active does too. */

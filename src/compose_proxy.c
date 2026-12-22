@@ -148,7 +148,7 @@ static bool layer_effectively_visible(const Document *d, const Layer *l) {
 }
 
 /* ---------------- resident GPU progressive view driver ---------------- */
-static bool g_view_working, g_view_has_more, g_view_behind; static uint64_t g_view_synced_gen;
+static double g_view_ms = 14.0; void compose_gpu_view_budget(double ms) { g_view_ms = ms; } static bool g_view_working, g_view_has_more, g_view_behind; static uint64_t g_view_synced_gen;
 static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step, const uint32_t *batch, int nb, int step, uint8_t flag) {
 	if (nb <= 0) return true;
 	if (!compose_gpu_sync_view(cg, c, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) return false;
@@ -211,7 +211,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	render_thread_requeue_ready(c, d); render_thread_upload_prefetch(s_cg, d, s_ever_step, tw, nt); g_view_synced_gen = c->gpu_dirty_gen;
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
 	if (vp->mip_shift > cur_step && (vp->mip_shift == 2 || vp->mip_shift == 4 || vp->mip_shift == 8)) cur_step = vp->mip_shift;
-	if (compose_gpu_zoom_defer(cur_step, s_shown_step)) { g_view_has_more = true; g_view_working = true; PlatGpuViewParams pvp = *vp; pvp.mip_shift = s_shown_step; bool pres = compose_gpu_present(s_cg, g, &pvp); PC_ZONE_END(); return pres; }
+	double ms = g_view_ms; g_view_ms = 14.0; if ((ms <= 0.0 && s_shown_step > 0) || compose_gpu_zoom_defer(cur_step, s_shown_step)) { g_view_has_more = true; g_view_working = true; PlatGpuViewParams pvp = *vp; pvp.mip_shift = s_shown_step; bool pres = compose_gpu_present(s_cg, g, &pvp); PC_ZONE_END(); return pres; }
 	int vx0 = iclamp((int)floor(vp->pan_x), 0, d->w), vy0 = iclamp((int)floor(vp->pan_y), 0, d->h);
 	int vx1 = iclamp((int)ceil(vp->pan_x + vp->dst_w * vp->inv_zoom), 0, d->w);
 	int vy1 = iclamp((int)ceil(vp->pan_y + vp->dst_h * vp->inv_zoom), 0, d->h);
@@ -219,10 +219,10 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	if (vx0 < vx1 && vy0 < vy1) { vtx0 = vx0 >> 8; vty0 = vy0 >> 8; vtx1 = (vx1 - 1) >> 8; vty1 = (vy1 - 1) >> 8; }
 	int rtx0 = vtx1 >= vtx0 ? imax(0, vtx0 - 1) : 0, rty0 = vty1 >= vty0 ? imax(0, vty0 - 1) : 0;
 	int rtx1 = vtx1 >= vtx0 ? imin(tw - 1, vtx1 + 1) : -1, rty1 = vty1 >= vty0 ? imin(th - 1, vty1 + 1) : -1;
-	uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
+	uint64_t t0 = plat_ticks(), freq = plat_tick_freq(), budget = (uint64_t)((double)freq * fmax(ms, 1.0) / 1000.0);
 	bool zoom_out = s_shown_step > 0 && cur_step > s_shown_step && !CPHOTO_SW(CPHOTO_ZOOM_SYNC);
-	bool ok = zoom_out ? sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, imin(64, cur_step * 2), 0x80u, t0, (freq * 14ULL) / 1000ULL)
-		: sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, (freq * 14ULL) / 1000ULL);
+	bool ok = zoom_out ? sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, imin(64, cur_step * 2), 0x80u, t0, budget)
+		: sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, budget);
 	bool vis_dirty = false;
 	for (int ty = vty0; ty <= vty1; ty++) for (int tx = vtx0; tx <= vtx1; tx++) {
 		int idx = ty * tw + tx;

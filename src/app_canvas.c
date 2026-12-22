@@ -8,6 +8,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "io.h"
+#include "app_drag_view.h"
 #include "gui_dialog.h"
 #include "trace/trace.h"
 
@@ -441,7 +442,13 @@ static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int
 		.inv_zoom = 1.0 / a->zoom, .bg_argb = a->ui.t.canvas | 0xFF000000u, .checker_sz = 8,
 		.mip_shift = drag_mip_shift(a, d)
 	};
-	return compose_gpu_view_frame(plat_present_gpu(), &a->s.cache, d, &gvp);
+	int drag = app_drag_view_before(a, &gvp);
+	if (drag == DRAG_VIEW_DRAWN) return true;
+	/* what else a frame has to do fits in the rest of its 16.7 ms while the pointer is in use */
+	compose_gpu_view_budget(drag == DRAG_VIEW_HOLD ? 0.0 : a->s.dragging || a->gesture != GESTURE_NONE || app_drag_view_pending() ? 8.0 : 14.0);
+	bool ok = compose_gpu_view_frame(plat_present_gpu(), &a->s.cache, d, &gvp);
+	if (ok) app_drag_view_after(a, &gvp);
+	return ok;
 }
 
 static bool prep_gpu_view_all(App *a, const Document *d, Rect cr, int w, int h, Rect vis) {

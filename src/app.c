@@ -2,6 +2,7 @@
  * Nothing here draws a menu, a toolbar, a panel or a dialog body: it only places them. */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "app_drag_view.h"
 #include "engine_fx_later.h"
 #include "job.h"
 #include "gui_dialog.h"
@@ -433,6 +434,7 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 	double dx, dy;
 	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
 	tool_down(s, dx, dy, pressure, mods);
+	app_drag_view_pressed(a);
 	if (!s->dragging && !s->poly_active) a->gesture = GESTURE_NONE;
 	return true;
 }
@@ -499,7 +501,9 @@ void app_canvas_release(App *a, int sx, int sy, int mods) {
 				snprintf(s->status, sizeof s->status, "Object Selection in progress...");
 			return;
 		}
+		uint64_t serial = a->s.edit_serial;
 		if (a->s.dragging || a->s.poly_active) tool_up(&a->s, dx, dy, mods);
+		app_drag_view_released(a, serial);
 	}
 }
 

@@ -18,6 +18,21 @@ int64_t spill_default_budget(void) {
 	return half > (256LL << 20) ? (256LL << 20) : half;
 }
 
+/* The limit for tiles follows what the PC has free. Past that point Windows writes memory to its page file, and then
+ * any touch of a tile or of the window's own data can wait for the disk: the program looked frozen with 3.5 GB paged
+ * out. It goes down at once and comes back slowly. Small configured limits are kept as they are. */
+int64_t spill_follow(int64_t active, int64_t budget, int64_t resident, uint64_t avail, uint64_t total) {
+	const int64_t gib = 1LL << 30;
+	if (budget <= gib || total == 0) return budget;
+	int64_t low = (int64_t)(total / 12), have = (int64_t)avail;
+	if (low < 768LL << 20) low = 768LL << 20;
+	if (low > 3 * gib) low = 3 * gib;
+	int64_t to = active;
+	if (have < low) { int64_t less = resident - (low - have); if (less < to) to = less; }
+	else if (have > low + low / 2) to = active + (have - low) / 8;
+	return to < gib ? gib : to > budget ? budget : to;
+}
+
 void spill_memory_budgets(MemoryBudgets *out) {
 	if (!out) return;
 	memset(out, 0, sizeof *out);

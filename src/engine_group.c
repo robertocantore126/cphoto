@@ -339,55 +339,6 @@ bool layer_move_into_group(Session *s, int from, int group_idx) {
 
 /* ---- Move tool ---- */
 
-static void translate_surface(Surface *sf, int dx, int dy) {
-	Surface moved;
-	surface_translated(&moved, sf, dx, dy);
-	surface_free(sf);
-	*sf = moved;
-}
-
-void layer_commit_offset(Session *s, Layer *l) {
-	int dx = l->ox, dy = l->oy;
-	if (!dx && !dy) return;
-	Rect old_b = layer_tile_bounds(l);
-	translate_surface(&l->pixels, dx, dy);
-	if (l->has_mask) translate_surface(&l->mask, dx, dy); /* the mask travels with the layer it masks */
-	layer_fill_translate(l, dx, dy);
-	if (l->kind == LAYER_SMART) layer_smart_offset(l, dx, dy);
-	if (l->kind == LAYER_TEXT && l->text) text_translate(layer_text_mut(l), (double)dx, (double)dy);
-	if (l->kind == LAYER_SHAPE && l->shape) shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
-	if (l->fx && l->fx->has_ref) { Fx *fx = layer_fx_mut(l); fx->ref[0] += dx; fx->ref[1] += dy; }
-	l->ox = l->oy = 0;
-	layer_commit_offset_after(s, l, dx, dy, old_b);
-}
-void layer_commit_offset_after(Session *s, Layer *l, int dx, int dy, Rect old_b) { /* content already moved (also the parallel Move commit) */
-	if (l->kind == LAYER_FILL) session_invalidate_layer(s, l); /* keeps no offset: its fill geometry is baked */
-	bool sm_rebuilt = false;
-	if (l->kind == LAYER_SMART) sm_rebuilt = layer_smart_after_move(s->doc, l);
-	else if (l->kind == LAYER_SHAPE && l->shape) sm_rebuilt = layer_shape_after_move(s->doc, l, dx, dy);
-	bool fx_rebuilt = false;
-	if (sm_rebuilt || layer_fx_needs_rebuild_on_move(s->doc, l)) {
-		if (l->kind == LAYER_GROUP) {
-			tree_cache_inval_node_kind(&s->cache.tree, l->id, TREE_TILE_FULL);
-			compose_fx_set_tree(&s->cache.tree);
-		}
-		layer_rebuild_fx(s->doc, l);
-		if (l->kind == LAYER_GROUP) compose_fx_set_tree(NULL);
-		fx_rebuilt = true;
-	} else if (l->fx_stack) {
-		FxStack *st = layer_fx_stack_mut(l);
-		for (int k = 0; k < st->next; k++) translate_surface(&st->ext[k].pixels, dx, dy);
-		for (int k = 0; k < st->nover; k++) translate_surface(&st->over[k].pixels, dx, dy);
-	}
-	if (sm_rebuilt || fx_rebuilt) {
-		Rect u = rect_isect(rect_union(old_b, layer_tile_bounds(l)), doc_bounds(s->doc));
-		if (!rect_is_empty(u)) {
-			cache_invalidate_layer(&s->cache, s->doc, l, u);
-			s->damage = rect_union(s->damage, u);
-		}
-	}
-}
-
 /* Move > Auto-Select: the topmost layer showing a pixel at (px, py). Hidden layers, fully locked
  * ones, and anything inside a hidden or fully locked group are clicked through (Rob's rule: the
  * Layers panel is the only way into a locked layer); the layer mask counts. -1: none. */
