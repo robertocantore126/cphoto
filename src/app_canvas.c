@@ -444,6 +444,7 @@ static bool try_gpu_resident_view(App *a, const Document *d, Rect cr, int w, int
 	};
 	int drag = app_drag_view_before(a, &gvp);
 	if (drag == DRAG_VIEW_DRAWN) return true;
+	if (drag == DRAG_VIEW_WHOLE) compose_gpu_view_whole();
 	/* what else a frame has to do fits in the rest of its 16.7 ms while the pointer is in use */
 	compose_gpu_view_budget(drag == DRAG_VIEW_HOLD ? 0.0 : a->s.dragging || a->gesture != GESTURE_NONE || app_drag_view_pending() ? 8.0 : 14.0);
 	bool ok = compose_gpu_view_frame(plat_present_gpu(), &a->s.cache, d, &gvp);
@@ -520,6 +521,7 @@ void app_render_canvas(App *a) {
 		}
 	}
 	if (show_prep) { io_progress(1.0f, NULL); g_prepared_doc_id = d->id; }
+	app_drag_view_off();
 	tf_preview_to_cpu(a);
 	cache_count_visible(&a->s.cache, vis);
 	/* zoomed out, edits compose at this level first and are refined in app_tick (compose_cache.c) */

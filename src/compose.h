@@ -449,6 +449,8 @@ bool compose_gpu_view_active(void);
 bool compose_gpu_view_behind(void);
 /* For the next frame only: what it may spend on tiles; 0: none, it shows the last picture again. */
 void compose_gpu_view_budget(double ms);
+/* For the next frame only: while tiles are missing, leave the picture on screen as it is. */
+void compose_gpu_view_whole(void);
 typedef struct { uint64_t id; uint32_t off; int tw, th; Rect src, dst_bb; } GpuTfLayer;
 /* compose_gpu_tf.c: the open Free Transform sampled by the shader */
 bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const uint32_t *atlas, size_t n_uints);

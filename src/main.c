@@ -2,6 +2,7 @@
 /* cphoto: Win32 entry point. Owns the window, turns mouse/pen/keyboard messages into
  * app calls, and provides the platform services (file dialogs, messages) the engine asks for. */
 #include "app.h"
+#include "app_drag_view.h"
 #include "app_llm.h"
 #include "app_replay.h"
 #include "bench.h"
@@ -341,7 +342,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 			PC_ZONE_END();
 		}
 		EndPaint(hwnd, &ps);
-		if (a->s.doc && (a->s.cache.slice_pending || compose_gpu_view_pending(&a->s.cache))) InvalidateRect(hwnd, NULL, FALSE);
+		/* while pictures stand in for the document (app_drag_view.c) its own tiles wait: no frames for those */
+		if (a->s.doc && (a->s.cache.slice_pending || (app_drag_view_pending() ? app_drag_view_busy() : compose_gpu_view_pending(&a->s.cache)))) InvalidateRect(hwnd, NULL, FALSE);
 		if (g_input_tick) {
 			trace_gauge(G_INPUT_LATENCY_MS, (double)(plat_ticks() - g_input_tick) * 1000.0 / (double)plat_tick_freq());
 			g_input_tick = 0;

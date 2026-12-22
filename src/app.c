@@ -753,6 +753,7 @@ static bool app_rough_view_poll(App *a) {
 bool app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
 	bool refined = session_fx_later_poll(&a->s);
+	if (refined) app_drag_view_keep(a);
 	app_transform_poll(a);
 	app_ai_poll(a);
 	app_check_lazy_error(a);

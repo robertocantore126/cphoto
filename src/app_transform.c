@@ -25,7 +25,7 @@ static struct {
 	TfHit drag_hit;
 	double drag_start[2], quad0[4][2], pivot0[2];
 
-	bool pictures;      /* shown by app_drag_view.c */
+	bool pictures, sel; /* shown by app_drag_view.c; the selected pixels only */
 	int *idx, n;        /* the layers transformed (app_tf_preview.c shows them) */
 	bool keep_ratio;    /* the link button: corners and sides keep proportions (Shift flips it) */
 	uint32_t bar_active;
@@ -254,7 +254,8 @@ bool app_transform_start(App *a, TransformMode mode) {
 		g_tf.pivot[0] = (cquad[0][0] + cquad[1][0] + cquad[2][0] + cquad[3][0]) * 0.25;
 		g_tf.pivot[1] = (cquad[0][1] + cquad[1][1] + cquad[2][1] + cquad[3][1]) * 0.25;
 	}
-	g_tf.pictures = !use_sel && app_drag_view_transform(a, g_tf.n);
+	g_tf.pictures = !use_sel && app_drag_view_transform(a, g_tf.n, false);
+	g_tf.sel = use_sel;
 	if (!g_tf.pictures) tf_preview_begin(a, g_tf.idx, g_tf.n, use_sel, fb);
 	return true;
 }
@@ -285,7 +286,7 @@ bool app_transform_busy(const App *a) {
 
 void app_transform_poll(App *a) {
 	engine_xf_bake_poll(&a->s);
-	session_fx_later_poll(&a->s);
+	if (session_fx_later_poll(&a->s)) app_drag_view_keep(a);
 	if (!g_bg_tf) return;
 	if (a->job_cancel_req) engine_transform_bg_cancel(g_bg_tf);
 	if (!engine_transform_bg_done(g_bg_tf)) {
@@ -412,6 +413,7 @@ void app_transform_sync(App *a) {
 		g_tf.pictures = false;
 		tf_preview_begin(a, g_tf.idx, g_tf.n, false, rect_make((int)g_tf.rect[0], (int)g_tf.rect[1], (int)g_tf.rect[2], (int)g_tf.rect[3]));
 	}
+	if (!g_tf.pictures && app_drag_view_late() && !g_tf.sel && app_drag_view_transform(a, g_tf.n, true)) { tf_preview_end(a); g_tf.pictures = true; }
 	app_drag_view_quad(g_tf.rect, g_tf.quad);
 	tf_preview_update(a, g_tf.rect, g_tf.quad); /* before the canvas composes this frame */
 }

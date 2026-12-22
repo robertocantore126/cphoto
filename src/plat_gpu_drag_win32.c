@@ -1,5 +1,5 @@
 /* The canvas while layers are dragged: three pictures (compose_drag.h) laid over one another, the middle one through
- * the drag's transform. A frame is one compute pass over the view, whatever the document holds. */
+ * the drag's transform. Each is there twice: sharp for the part in view, and small for everything, where the sharp one ends. A frame is one compute pass over the view, whatever the document holds. */
 #define PC_MEM_TAG MEM_MISC
 #define COBJMACROS
 #define WIN32_LEAN_AND_MEAN
@@ -16,18 +16,23 @@ static const char *HLSL_DRAG_VIEW =
 "    float pan_x, pan_y, inv_zoom; uint checker;\n"
 "    float4 bg;\n"
 "    float4 inv0, inv1, inv2;\n" /* document -> where the pixel was; inv2.w: the sign of its w in front */
-"    float4 place[3];\n"         /* x0, y0, 1 / document width covered, 1 / height; width 0: no picture */
+"    float4 place[6];\n"         /* x0, y0, 1 / document width covered, 1 / height; width 0: no picture */
 "};\n"
 "Texture2D<float4> pic0 : register(t0);\n"
 "Texture2D<float4> pic1 : register(t1);\n"
 "Texture2D<float4> pic2 : register(t2);\n"
+"Texture2D<float4> all0 : register(t3);\n"
+"Texture2D<float4> all1 : register(t4);\n"
+"Texture2D<float4> all2 : register(t5);\n"
 "SamplerState smooth : register(s0);\n"
 "SamplerState hard : register(s1);\n"
 "RWTexture2D<float4> dst : register(u0);\n"
-"float4 look(Texture2D<float4> t, float4 pl, float2 d, bool soft) {\n"
-"    if (pl.z <= 0.0) return float4(0, 0, 0, 0);\n"
+"float4 look(Texture2D<float4> t, float4 pl, Texture2D<float4> w, float4 pa, float2 d, bool soft) {\n"
 "    float2 uv = (d - pl.xy) * pl.zw;\n"
-"    return soft ? t.SampleLevel(smooth, uv, 0) : t.SampleLevel(hard, uv, 0);\n" /* outside: nothing (border) */
+"    if (pl.z > 0.0 && all(uv >= 0.0) && all(uv <= 1.0)) return soft ? t.SampleLevel(smooth, uv, 0) : t.SampleLevel(hard, uv, 0);\n"
+"    uv = (d - pa.xy) * pa.zw;\n"
+"    if (pa.z > 0.0 && all(uv >= 0.0) && all(uv <= 1.0)) return w.SampleLevel(smooth, uv, 0);\n"
+"    return float4(0, 0, 0, 0);\n"
 "}\n"
 "[numthreads(16, 16, 1)]\n"
 "void main(uint3 id : SV_DispatchThreadID) {\n"
@@ -35,10 +40,10 @@ static const char *HLSL_DRAG_VIEW =
 "    float2 d = float2(pan_x, pan_y) + (float2(id.xy) + 0.5) * inv_zoom;\n"
 "    if (d.x < 0.0 || d.y < 0.0 || d.x >= float(doc_w) || d.y >= float(doc_h)) { dst[id.xy] = bg; return; }\n"
 "    bool soft = inv_zoom > 1.0;\n"
-"    float4 c = look(pic0, place[0], d, soft);\n"
+"    float4 c = look(pic0, place[0], all0, place[3], d, soft);\n"
 "    float3 q = float3(dot(inv0.xyz, float3(d, 1.0)), dot(inv1.xyz, float3(d, 1.0)), dot(inv2.xyz, float3(d, 1.0)));\n"
-"    if (q.z * inv2.w > 1e-6) { float4 m = look(pic1, place[1], q.xy / q.z, soft || inv0.w != 0.0); c = m + c * (1.0 - m.a); }\n"
-"    float4 o = look(pic2, place[2], d, soft); c = o + c * (1.0 - o.a);\n"
+"    if (q.z * inv2.w > 1e-6) { float4 m = look(pic1, place[1], all1, place[4], q.xy / q.z, soft || inv0.w != 0.0); c = m + c * (1.0 - m.a); }\n"
+"    float4 o = look(pic2, place[2], all2, place[5], d, soft); c = o + c * (1.0 - o.a);\n"
 "    uint cs = max(checker, 1u);\n"
 "    float chk = (((id.x / cs) + (id.y / cs)) & 1u) != 0u ? 0.80 : 0.96;\n"
 "    dst[id.xy] = float4(c.rgb + chk * (1.0 - c.a), 1.0);\n"
@@ -47,7 +52,7 @@ static const char *HLSL_DRAG_VIEW =
 typedef struct {
 	uint32_t dst_w, dst_h, doc_w, doc_h;
 	float pan_x, pan_y, inv_zoom; uint32_t checker;
-	float bg[4], inv[3][4], place[3][4];
+	float bg[4], inv[3][4], place[6][4];
 } DragCb;
 
 static struct {
@@ -56,8 +61,8 @@ static struct {
 	ID3D11ComputeShader *cs;
 	ID3D11Buffer *cb;
 	ID3D11SamplerState *samp[2];
-	ID3D11ShaderResourceView *srv[3];
-	float place[3][4];
+	ID3D11ShaderResourceView *srv[6];
+	float place[6][4];
 	bool failed;
 } g_dv;
 
@@ -92,7 +97,7 @@ static bool ready_locked(PlatGpu *g) {
 	if (FAILED(hr) || FAILED(ID3D11Device_CreateBuffer(g_dv.dev, &cbd, NULL, &g_dv.cb))) return false;
 	for (int i = 0; i < 2; i++) {
 		D3D11_SAMPLER_DESC sd = { .Filter = i ? D3D11_FILTER_MIN_MAG_MIP_POINT : D3D11_FILTER_MIN_MAG_LINEAR_MIP_POINT,
-			.AddressU = D3D11_TEXTURE_ADDRESS_BORDER, .AddressV = D3D11_TEXTURE_ADDRESS_BORDER, .AddressW = D3D11_TEXTURE_ADDRESS_BORDER,
+			.AddressU = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressV = D3D11_TEXTURE_ADDRESS_CLAMP, .AddressW = D3D11_TEXTURE_ADDRESS_CLAMP,
 			.ComparisonFunc = D3D11_COMPARISON_NEVER, .MaxLOD = D3D11_FLOAT32_MAX };
 		if (FAILED(ID3D11Device_CreateSamplerState(g_dv.dev, &sd, &g_dv.samp[i]))) return false;
 	}
@@ -101,7 +106,7 @@ static bool ready_locked(PlatGpu *g) {
 }
 
 bool plat_gpu_drag_set(PlatGpu *g, int which, const uint8_t *rgba, int w, int h, double x0, double y0, double doc_w, double doc_h) {
-	if (!g || which < 0 || which > 2) return false;
+	if (!g || which < 0 || which > 5) return false;
 	plat_gpu_lock(g);
 	bool ok = ready_locked(g);
 	if (ok) {
@@ -141,15 +146,15 @@ bool plat_gpu_drag_draw(PlatGpu *g, const PlatGpuViewParams *vp, const float inv
 		memcpy(c.place, g_dv.place, sizeof c.place);
 		memcpy(m.pData, &c, sizeof c);
 		ID3D11DeviceContext_Unmap(g_dv.ctx, (ID3D11Resource *)g_dv.cb, 0);
-		ID3D11ShaderResourceView *none[3] = { NULL };
+		ID3D11ShaderResourceView *none[6] = { NULL };
 		ID3D11DeviceContext_CSSetShader(g_dv.ctx, g_dv.cs, NULL, 0);
 		ID3D11DeviceContext_CSSetConstantBuffers(g_dv.ctx, 0, 1, &g_dv.cb);
 		ID3D11DeviceContext_CSSetSamplers(g_dv.ctx, 0, 2, g_dv.samp);
-		ID3D11DeviceContext_CSSetShaderResources(g_dv.ctx, 0, 3, g_dv.srv);
+		ID3D11DeviceContext_CSSetShaderResources(g_dv.ctx, 0, 6, g_dv.srv);
 		ID3D11DeviceContext_CSSetUnorderedAccessViews(g_dv.ctx, 0, 1, &target, NULL);
 		ID3D11DeviceContext_Dispatch(g_dv.ctx, (UINT)((vp->dst_w + 15) / 16), (UINT)((vp->dst_h + 15) / 16), 1);
 		ID3D11DeviceContext_CSSetUnorderedAccessViews(g_dv.ctx, 0, 1, &no_uav, NULL);
-		ID3D11DeviceContext_CSSetShaderResources(g_dv.ctx, 0, 3, none);
+		ID3D11DeviceContext_CSSetShaderResources(g_dv.ctx, 0, 6, none);
 	}
 	plat_gpu_view_target_end(g);
 	return ok;

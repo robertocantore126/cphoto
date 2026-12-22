@@ -83,7 +83,9 @@ Most only need the layers they read: settle those alone.
 
 **1.5 After moving many layers.** Frames of up to 35 ms while the document's own tiles are made behind the drag pictures: one batch can
 take longer than its share of a frame. Not yet checked in the window: Rob's own file, and the memory limit following free memory
-(`spill_follow`) on a PC that is really short of it.
+(`spill_follow`) on a PC that is really short of it. Shapes that lie partly outside the document are drawn cut at its edge until the
+release, when they are dragged back in: they are only kept as pixels inside the document. No gate covers `app_drag_view.c` (gates do
+not link the window's files): the view was compared frame by frame with the right picture by a probe, not kept here.
 
 **1.4 The paint bucket** reads the whole area at once. Measure it at 30,000² first; the flood fill itself has to look at every pixel.
 

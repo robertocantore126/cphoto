@@ -38,7 +38,7 @@ static int part_flags(const Document *d, const uint8_t *moving, int part, uint8_
 	for (int i = 0; i < d->nlayers; i++) if (moving[i]) hi = i;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		bool want = part == DRAG_MOVED ? moving[i] : !moving[i] && (part == DRAG_UNDER) == (i < hi);
+		bool want = part == DRAG_MOVED ? moving[i] : !moving[i] && (part == DRAG_UNDER) == (hi < 0 || i < hi);
 		if (!want || l->kind == LAYER_GROUP) continue; /* groups come with what is in them */
 		in[i] = 1;
 		n++;
