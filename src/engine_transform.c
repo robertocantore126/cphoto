@@ -63,6 +63,7 @@ bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 		return false;
 	}
 	if (layer_selected_count(d) > 1 || l->kind == LAYER_GROUP) {
+		doc_hot_settle(d);
 		bool any = false;
 		for (int k = 0; k < d->nlayers; k++) {
 			if (!layer_in_move_set(d, k)) continue;
@@ -360,6 +361,7 @@ bool engine_transform_apply_quad_layers(Session *s, const int *idx, int n, const
 /* The layers a group or multi-layer transform warps (the move set, minus groups without a mask and
  * empty layers) and the frame around them. Returns how many. */
 static int transform_move_set(const Document *d, int *idx, Rect *frame) {
+	doc_hot_settle(d);
 	int n = 0;
 	*frame = rect_make(0, 0, 0, 0);
 	for (int k = 0; k < d->nlayers; k++) {
