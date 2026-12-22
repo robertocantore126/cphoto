@@ -443,6 +443,7 @@ static void upload_flush(PlatGpuRes *r) {
 		ID3D11DeviceContext_CopySubresourceRegion(r->ctx, (ID3D11Resource *)r->pool[r->up_ops[i].buf].buf, 0, r->up_ops[i].dst_off, 0, 0, (ID3D11Resource *)r->upload_buf, 0, &sbox);
 	}
 	plat_gpu_timer_end(r->gpu, ts); plat_gpu_unlock(r->gpu); PC_ZONE_END();
+	trace_gauge(G_GPU_UPLOAD_MB, (double)r->upload_off / (1024.0 * 1024.0));
 	r->up_ptr = NULL; r->up_n = 0;
 }
 void plat_gpu_res_upload_begin(PlatGpuRes *r) { if (r) { upload_flush(r); r->up_batch = true; } }
@@ -452,11 +453,13 @@ static void upload_pool_bytes(PlatGpuRes *r, uint32_t buf, uint32_t off, uint32_
 	PC_ZONE_BEGIN("gpu.upload_pool", CAT_GPU);
 	const uint32_t RING = r->upload_ring ? r->upload_ring : (16u << 20);
 	if (r->up_batch && r->upload_buf && bytes <= RING) {
-		if (r->up_ptr && (r->upload_off + bytes > RING || r->up_n >= 512)) upload_flush(r);
+		if (r->up_ptr && (r->upload_off + bytes > RING || r->up_n >= 64)) upload_flush(r);
 		if (!r->up_ptr) {
-			D3D11_MAP mode = (r->upload_off + bytes > RING) ? (r->upload_off = 0, D3D11_MAP_WRITE_DISCARD) : D3D11_MAP_WRITE_NO_OVERWRITE;
+			bool wrap = r->upload_off + bytes > RING;
+			D3D11_MAP mode = wrap ? (r->upload_off = 0, D3D11_MAP_WRITE_DISCARD) : D3D11_MAP_WRITE_NO_OVERWRITE;
 			D3D11_MAPPED_SUBRESOURCE ms;
 			plat_gpu_lock(r->gpu);
+			if (wrap) ID3D11DeviceContext_Flush(r->ctx); /* cap in-flight driver staging copies */
 			HRESULT hr = ID3D11DeviceContext_Map(r->ctx, (ID3D11Resource *)r->upload_buf, 0, mode, 0, &ms);
 			plat_gpu_unlock(r->gpu);
 			if (SUCCEEDED(hr)) r->up_ptr = (uint8_t *)ms.pData;
@@ -470,7 +473,9 @@ static void upload_pool_bytes(PlatGpuRes *r, uint32_t buf, uint32_t off, uint32_
 	}
 	plat_gpu_lock(r->gpu);
 	if (r->upload_buf && bytes <= RING) {
-		D3D11_MAP mode = (r->upload_off + bytes > RING) ? (r->upload_off = 0, D3D11_MAP_WRITE_DISCARD) : D3D11_MAP_WRITE_NO_OVERWRITE;
+		bool wrap = r->upload_off + bytes > RING;
+		if (wrap) ID3D11DeviceContext_Flush(r->ctx);
+		D3D11_MAP mode = wrap ? (r->upload_off = 0, D3D11_MAP_WRITE_DISCARD) : D3D11_MAP_WRITE_NO_OVERWRITE;
 		D3D11_MAPPED_SUBRESOURCE ms;
 		if (SUCCEEDED(ID3D11DeviceContext_Map(r->ctx, (ID3D11Resource *)r->upload_buf, 0, mode, 0, &ms))) {
 			memcpy((uint8_t *)ms.pData + r->upload_off, src, bytes);

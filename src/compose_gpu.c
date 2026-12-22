@@ -765,7 +765,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 		cg->cpu_jobs[nlate++] = (GpuCpuJob){ (int)(tidx % (uint32_t)tw), (int)(tidx / (uint32_t)tw), 0, d->nlayers, step, tidx, true };
 	}
 	if (ok && nlate > 0) upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, nlate);
-	if (ok) gpu_graph_populate(cg->graph, cg->res, d, &cg->tree, cg->gen); { int64_t gb = cg->vram_bytes >= (1ULL << 30) ? 0 /* a card's own memory is not RAM */ : (int64_t)plat_gpu_res_used_slots(cg->res) * TILE_SIZE * TILE_SIZE * 4; if (gb != cg->acct_gpu_bytes) { spill_account_external(gb - cg->acct_gpu_bytes); cg->acct_gpu_bytes = gb; } } cg->in_sync = false; cg->cur_cache = NULL; PC_ZONE_END(); return ok;
+	if (ok) gpu_graph_populate(cg->graph, cg->res, d, &cg->tree, cg->gen); { uint32_t us = plat_gpu_res_used_slots(cg->res), vs = view_tiles_used_slots(cg->vpool); trace_gauge(G_GPU_LAYER_MB, (double)us * 0.25); trace_gauge(G_GPU_VIEW_MB, (double)vs * 0.25); int64_t gb = cg->vram_bytes >= (1ULL << 30) ? 0 /* a card's own memory is not RAM */ : (int64_t)us * TILE_SIZE * TILE_SIZE * 4; if (gb != cg->acct_gpu_bytes) { spill_account_external(gb - cg->acct_gpu_bytes); cg->acct_gpu_bytes = gb; } } cg->in_sync = false; cg->cur_cache = NULL; PC_ZONE_END(); return ok;
 }
 bool compose_gpu_sync(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty) { return compose_gpu_sync_view(cg, NULL, d, dirty_tiles, ndirty, 1); }
 bool compose_gpu_read_rect(CompGpu *cg, const Document *d, Rect r, uint8_t *out_rgba8, int out_stride_px) {
