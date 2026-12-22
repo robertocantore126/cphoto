@@ -102,6 +102,7 @@ typedef struct App {
 	const char *dlg_variant; /* which menu entry opened a one-field dialog (Feather/Expand/...) */
 	float new_w, new_h, new_dpi;
 	int new_bg, new_mode;
+	int after_save;      /* the same action, waiting for a save that runs in the background */
 	int save_action;     /* what to do once the unsaved-changes prompt is answered */
 	int discard_action;  /* action the user agreed to discard unsaved edits for (consumed on use/cancel) */
 	char layer_name[96];
@@ -605,6 +606,7 @@ void app_fit(App *a);
 void app_zoom_at(App *a, double factor_or_level, int sx, int sy, bool absolute);
 void app_command(App *a, const char *id);
 bool app_wants_close(App *a);
+bool app_save_poll(App *a);     /* gui_dlg_save.c: a background save ended */
 void app_ai_shutdown(void);
 void app_after_document(App *a);
 bool app_cursor_hidden(void);

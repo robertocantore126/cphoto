@@ -604,6 +604,7 @@ void llm_dispatch_tool(Session *s, const LlmHost *host, const char *tool_name,
 	g_guard_msg[0] = 0;
 	s->sv.pick_open_path = guard_pick_open;
 	s->sv.pick_save_path = guard_pick_save;
+	s->sv.save_in_background = false;
 	s->sv.new_document_dialog = guard_new_dialog;
 	s->sv.message = guard_message;
 	s->status[0] = 0;

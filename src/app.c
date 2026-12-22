@@ -526,6 +526,11 @@ void app_wheel(App *a, int sx, int sy, float delta, int mods, bool horizontal) {
 
 /* The unsaved-changes prompt, in the shell; `action` says what to do once it is answered. */
 static bool ask_save(App *a, int action) {
+	if (session_saving(&a->s) && a->discard_action != action) { /* goes on by itself when the file is written (app_save_poll) */
+		a->after_save = action;
+		snprintf(a->s.status, sizeof a->s.status, "Finishing the save first...");
+		return false;
+	}
 	if (!a->s.doc || !a->s.modified) { a->discard_action = 0; return true; }
 	if (a->discard_action == action) { a->discard_action = 0; return true; }
 	a->save_action = action;
@@ -748,6 +753,7 @@ bool app_tick(App *a) {
 	bool refined = app_smart_poll(a, false); /* an edited Smart Object's contents were saved */
 	if (a->dirty_chrome) refined = true;
 	if (app_rough_view_poll(a)) refined = true;
+	if (app_save_poll(a)) refined = true;
 	if (a->s.doc && !a->s.dragging && !a->gpu_canvas_active) {
 		int gen0 = a->s.cache.generation;
 		if (!CPHOTO_SW(CPHOTO_SYNC_COMPOSE)) {

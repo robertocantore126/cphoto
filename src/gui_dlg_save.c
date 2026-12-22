@@ -4,6 +4,43 @@
 #include "gui_dialog.h"
 #include <stdio.h>
 
+/* What the prompt was about, now that it is answered: 1 new, 2 open, 3 close, 4 quit, 5 revert. */
+static void do_action(App *self, int act, bool discard) {
+	self->discard_action = discard ? act : 0;
+	if (act == 1) { self->dialog = DLG_NEW; self->dlg_readonly = false; self->ui.focus = 0; }
+	else if (act == 2) {
+		uint64_t before = self->s.doc ? self->s.doc->id : 0;
+		cmd_run(&self->s, "file.open");
+		if ((self->s.doc ? self->s.doc->id : 0) != before) app_after_document(self);
+		self->discard_action = 0;
+	}
+	else if (act == 3) {
+		uint64_t before = self->s.doc ? self->s.doc->id : 0;
+		cmd_run(&self->s, "file.close");
+		if ((self->s.doc ? self->s.doc->id : 0) != before) app_after_document(self);
+		self->discard_action = 0;
+	}
+	else if (act == 4) PostMessageW(self->hwnd, WM_CLOSE, 0, 0);
+	else if (act == 5) {
+		cmd_run(&self->s, "file.revert");
+		self->discard_action = 0;
+	} else {
+		self->discard_action = 0;
+	}
+}
+
+bool app_save_poll(App *a) {
+	if (!session_save_poll(&a->s)) return false;
+	a->dirty_chrome = true;
+	int act = a->after_save;
+	if (!act || session_saving(&a->s)) return true;
+	a->after_save = 0;
+	if (!a->s.save_ok) return true; /* the message said why: nothing is closed */
+	if (!a->s.modified) do_action(a, act, false);
+	else { a->save_action = act; a->dialog = DLG_SAVE_PROMPT; a->ui.focus = 0; } /* changes made since */
+	return true;
+}
+
 void gui_dlg_save_prompt(App *a) {
 	Ui *u = &a->ui;
 	int w = S(u, 460), h = S(u, 180), y = 0;
@@ -30,33 +67,11 @@ void gui_dlg_save_prompt(App *a) {
 	if (go_save) {
 		a->dialog = DLG_NONE;
 		cmd_run(&a->s, "file.save");
+		if (session_saving(&a->s)) { a->after_save = action; a->save_action = 0; a->discard_action = 0; return; }
 		if (a->s.modified) { a->save_action = 0; a->discard_action = 0; return; } /* the save itself was cancelled */
 	}
 	if (!go_save && !go_dont) return;
 	a->dialog = DLG_NONE;
-	App *self = a;
-	int act = self->save_action;
-	self->save_action = 0;
-	self->discard_action = go_dont ? act : 0;
-	if (act == 1) { self->dialog = DLG_NEW; self->dlg_readonly = false; self->ui.focus = 0; }
-	else if (act == 2) {
-		uint64_t before = self->s.doc ? self->s.doc->id : 0;
-		cmd_run(&self->s, "file.open");
-		if ((self->s.doc ? self->s.doc->id : 0) != before) app_after_document(self);
-		self->discard_action = 0;
-	}
-	else if (act == 3) {
-		uint64_t before = self->s.doc ? self->s.doc->id : 0;
-		cmd_run(&self->s, "file.close");
-		if ((self->s.doc ? self->s.doc->id : 0) != before) app_after_document(self);
-		self->discard_action = 0;
-	}
-	else if (act == 4) PostMessageW(self->hwnd, WM_CLOSE, 0, 0);
-	else if (act == 5) {
-		cmd_run(&self->s, "file.revert");
-		self->discard_action = 0;
-	} else {
-		self->discard_action = 0;
-	}
-	(void)action;
+	a->save_action = 0;
+	do_action(a, action, go_dont);
 }

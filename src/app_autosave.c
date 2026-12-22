@@ -123,17 +123,6 @@ static void files_delete(void) {
 
 /* ---- saving ---- */
 
-/* The snapshot gets what File > Save does to the open document: hidden Smart Objects brought up to
- * date and kept Move offsets written into the pixels (a .pcc has no field for them). One hidden
- * layer is read at a time, so an edit that needs one never waits for all of them. */
-static bool save_snapshot(Document *d, const wchar_t *path, char *err, size_t cap) {
-	for (int i = 0; i < d->nlayers; i++) layer_ensure_loaded(d->layers[i]);
-	for (int i = 0; i < d->nlayers; i++)
-		if (d->layers[i]->smart_dirty) smart_rebuild_layer_force(d, doc_layer_mut(d, i));
-	engine_bake_all_offsets(d);
-	return io_save(d, path, 90, err, cap);
-}
-
 static bool commit_snapshot(const AutosaveJob *j, const wchar_t *fresh, char *err, size_t cap) {
 	wchar_t dest[520];
 	HANDLE m = recovery_lock(LOCK_WAIT_MS);
@@ -158,7 +147,7 @@ static void autosave_worker(void *ctx) {
 	plat_thread_set_low_priority(true);
 	bool ok = plat_wfmt(leaf, 64, L"recovery-new-%u.pcc", (unsigned)plat_process_id()) && recovery_file(leaf, fresh, 520);
 	if (!ok) snprintf(err, sizeof err, "the recovery folder could not be created");
-	if (ok) ok = save_snapshot(j->snap, fresh, err, sizeof err) && commit_snapshot(j, fresh, err, sizeof err);
+	if (ok) ok = doc_save_snapshot(j->snap, fresh, 90, err, sizeof err) && commit_snapshot(j, fresh, err, sizeof err);
 	if (!ok) {
 		snprintf(g_err, sizeof g_err, "%s", err);
 		plat_barrier();

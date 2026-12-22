@@ -56,6 +56,7 @@ typedef struct {
 	/* The font's glyph outlines as a path (plat_text_glyphs_win32.c), for Text to Vectors. */
 	bool (*text_glyph_path)(void *app, const TextData *td, float doc_dpi, PathData *out);
 	void *app;
+	bool save_in_background; /* a window that polls (session_save_poll); without it a save returns when the file is written */
 } Services;
 
 #define FX_CLIP_PATS (FX_MAX_EFFECTS * 2)
@@ -70,6 +71,8 @@ typedef struct Session {
 	uint32_t edit_serial;   /* bumps on every history push and restore: cached views of layers check it */
 	struct TfChain *tf_chain; /* engine_transform.c: the layers before a run of committed transforms */
 	bool modified;
+	bool saving;            /* engine_save.c: a worker is writing a snapshot; modified stays set until it is done */
+	bool save_ok;           /* how the last one ended */
 	CompCache cache;
 	Services sv;
 
@@ -210,7 +213,14 @@ void session_lock_warn(Session *s, const char *msg);
 void session_close_document(Session *s);
 void session_new_document(Session *s, int w, int h, int bg_kind /* 0 white, 1 black, 2 transparent, 3 background colour */, const char *name);
 bool session_open_path(Session *s, const wchar_t *path);
-bool session_save_path(Session *s, const wchar_t *path);
+bool session_save_path(Session *s, const wchar_t *path); /* returns when the file is written */
+/* File > Save, Save As, Export, Save a Copy: at once, the file is written in the background (engine_save.c). */
+bool session_save_start(Session *s, const wchar_t *path, bool copy);
+bool session_save_poll(Session *s);
+void session_save_finish(Session *s);
+bool session_saving(const Session *s);
+const wchar_t *session_save_target(const Session *s);
+bool doc_save_snapshot(Document *d, const wchar_t *path, int quality, char *err, size_t cap); /* any thread; d is a doc_clone */
 
 void history_push(Session *s, const char *label);
 void history_amend(Session *s); /* the newest step takes the document as it is now (one action, one step) */

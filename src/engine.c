@@ -152,6 +152,7 @@ void session_close_document(Session *s) {
 	cache_async_stop(&s->cache);
 	defer_fill_stop();
 	doc_lazy_prefetch_wait();
+	session_save_finish(s);
 	tool_cancel(s);
 	engine_transform_chain_drop(s);
 	history_clear(s);
@@ -209,6 +210,7 @@ void session_lock_warn(Session *s, const char *msg) {
 
 bool session_open_path(Session *s, const wchar_t *path) {
 	char err[256];
+	session_save_finish(s); /* it may be writing this very file */
 	Document *d = io_open(path, err, sizeof err);
 	if (!d) {
 		if (s->sv.message) s->sv.message(s->sv.app, "Open", err);
@@ -219,73 +221,6 @@ bool session_open_path(Session *s, const wchar_t *path) {
 	const char *notes = io_last_import_notes();
 	if (notes && notes[0]) snprintf(s->status, sizeof s->status, "Opened %s: %s", d->name, notes);
 	else status(s, "Opened %s", d->name);
-	return true;
-}
-
-static void doc_detach_lazy_in_place(Document *d) {
-	if (!d) return;
-	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = (Layer *)d->layers[i];
-		if (!l || !l->lazy) continue;
-		layer_ensure_loaded(l);
-		LayerLazy *lz = l->lazy;
-		if (l->lazy_state == 3) {
-			if (lz->close_handle && lz->ctx) lz->close_handle(lz->ctx);
-			continue;
-		}
-		l->lazy = NULL;
-		l->lazy_state = 2;
-		layer_lazy_release(lz);
-	}
-}
-
-static void collect_lazy_doc(const Document *d, Layer ***arr, int *n, int *cap) {
-	for (int i = 0; d && i < d->nlayers; i++) {
-		const Layer *l = d->layers[i];
-		if (!l || !l->lazy || l->lazy_state != 0) continue;
-		if (*n == *cap) { *cap = *cap ? *cap * 2 : 32; *arr = xrealloc(*arr, sizeof(Layer *) * (size_t)*cap); }
-		(*arr)[(*n)++] = (Layer *)l;
-	}
-}
-
-static void session_detach_lazy(Session *s) {
-	if (!s) return;
-	doc_lazy_prefetch_wait();
-	Layer **todo = NULL; int ntodo = 0, cap = 0;
-	collect_lazy_doc(s->doc, &todo, &ntodo, &cap);
-	for (int i = 0; i < s->nhist; i++) collect_lazy_doc(&s->hist[i].doc, &todo, &ntodo, &cap);
-	for (int i = 0; i < s->nsnaps; i++) collect_lazy_doc(s->snaps[i].doc, &todo, &ntodo, &cap);
-	if (ntodo > 1) doc_load_layers_batch(todo, ntodo, false, false);
-	xfree(todo);
-	doc_detach_lazy_in_place(s->doc);
-	for (int i = 0; i < s->nhist; i++) doc_detach_lazy_in_place(&s->hist[i].doc);
-	for (int i = 0; i < s->nsnaps; i++) doc_detach_lazy_in_place(s->snaps[i].doc);
-}
-
-bool session_save_path(Session *s, const wchar_t *path) {
-	char err[256];
-	if (!s->doc) return false;
-	cache_async_wait(&s->cache);
-	for (int i = 0; i < s->doc->nlayers; i++)
-		if (s->doc->layers[i]->smart_dirty) smart_rebuild_layer_force(s->doc, doc_layer_mut(s->doc, i));
-	engine_xf_bake_wait(s);
-	session_detach_lazy(s);
-	if (io_is_native(path)) engine_bake_all_offsets(s->doc); /* the .pcc file has no offset field */
-	if (!io_save(s->doc, path, s->jpeg_quality, err, sizeof err)) {
-		if (s->sv.message) s->sv.message(s->sv.app, "Save", err);
-		return false;
-	}
-	if (io_is_native(path)) {
-		wcsncpy(s->doc->path, path, 519);
-		const wchar_t *b = wcsrchr(path, L'\\');
-		b = b ? b + 1 : path;
-		plat_utf16_to_utf8(b, s->doc->name, sizeof s->doc->name);
-		s->modified = false;
-		/* the state the file now holds: Undo, then Redo back to it, leaves the title clean. With a
-		 * snapshot selected the file holds the snapshot, which is no state of the history. */
-		s->saved_pos = s->active_snap >= 0 ? -1 : s->hist_pos;
-	}
-	status(s, "Saved %s", s->doc->name);
 	return true;
 }
 
@@ -485,7 +420,7 @@ static void restore(Session *s, int pos) {
 	s->active_snap = -1;
 	s->sel_changed = true;
 	/* clean only on the state the file itself holds: undoing onto any other state is a difference */
-	s->modified = (pos != s->saved_pos);
+	s->modified = s->saving || pos != s->saved_pos;
 	PC_ZONE_END();
 }
 
@@ -1950,11 +1885,14 @@ static void c_save_as(Session *s) {
 	snprintf(name, sizeof name, "%s", s->doc->name);
 	char *dot = strrchr(name, '.');
 	if (dot) *dot = 0;
-	if (s->sv.pick_save_path && s->sv.pick_save_path(s->sv.app, p, 520, name, false)) session_save_path(s, p);
+	if (s->sv.pick_save_path && s->sv.pick_save_path(s->sv.app, p, 520, name, false)) session_save_start(s, p, false);
 }
 static void c_save(Session *s) {
-	if (s->doc->path[0] && io_is_native(s->doc->path)) session_save_path(s, s->doc->path);
-	else c_save_as(s);
+	wchar_t p[520] = L"";
+	const wchar_t *to = session_save_target(s);
+	if (!to) { c_save_as(s); return; }
+	plat_wfmt(p, 520, L"%s", to);
+	session_save_start(s, p, false);
 }
 static void c_export(Session *s) {
 	wchar_t p[520];
@@ -1962,27 +1900,17 @@ static void c_export(Session *s) {
 	snprintf(name, sizeof name, "%s", s->doc->name);
 	char *dot = strrchr(name, '.');
 	if (dot) *dot = 0;
-	if (s->sv.pick_save_path && s->sv.pick_save_path(s->sv.app, p, 520, name, true)) session_save_path(s, p);
+	if (s->sv.pick_save_path && s->sv.pick_save_path(s->sv.app, p, 520, name, true)) session_save_start(s, p, false);
 }
 /* File > Save a Copy: writes the file and keeps the document's own path, name and dirty flag. */
 static void c_save_a_copy(Session *s) {
 	wchar_t p[520];
-	char name[260], err[256];
+	char name[260];
 	snprintf(name, sizeof name, "%s", s->doc->name);
 	char *dot = strrchr(name, '.');
 	if (dot) *dot = 0;
 	if (!s->sv.pick_save_path || !s->sv.pick_save_path(s->sv.app, p, 520, name, false)) return;
-	cache_async_wait(&s->cache);
-	for (int i = 0; i < s->doc->nlayers; i++)
-		if (s->doc->layers[i]->smart_dirty) smart_rebuild_layer_force(s->doc, doc_layer_mut(s->doc, i));
-	engine_xf_bake_wait(s);
-	session_detach_lazy(s);
-	if (io_is_native(p)) engine_bake_all_offsets(s->doc);
-	if (!io_save(s->doc, p, s->jpeg_quality, err, sizeof err)) {
-		if (s->sv.message) s->sv.message(s->sv.app, "Save a Copy", err);
-		return;
-	}
-	status(s, "%s", "Saved a copy");
+	session_save_start(s, p, true);
 }
 
 /* File > Revert: reads the file again, so the edits are gone (the shell asks first). */
