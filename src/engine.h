@@ -411,6 +411,9 @@ void session_refresh_parents_fx(Session *s, const int *idx, int n);
 void session_refresh_ancestor_group_fx(Session *s, uint64_t parent_id);
 void session_refresh_all_fx(Session *s);
 void session_fx_settle(Session *s); /* before something reads the finished picture: waits for effects still being built */
+void session_fx_settle_layers(Session *s, const int *idx, int n);
+void session_fx_settle_range(Session *s, int lo, int hi);
+void session_fx_settle_visible(Session *s);
 void session_refresh_fx_but(Session *s, const uint8_t *keep);
 uint64_t session_fx_group_fp(const Document *d, uint64_t gid); /* everything a group's effects follow */
 uint8_t *session_fx_movable(const Session *s, Rect area, bool cut);

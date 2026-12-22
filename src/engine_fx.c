@@ -394,7 +394,7 @@ bool layer_fx_scale(Session *s, int i, float factor) {
 bool layer_fx_create_layers(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers) return false;
-	session_fx_settle(s);
+	session_fx_settle_layers(s, &i, 1);
 	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l) || !l->fx || l->fx->n <= 0) return false;
 	if (!l->fx->on) l->fx->on = true;

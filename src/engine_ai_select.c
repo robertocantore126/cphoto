@@ -577,7 +577,7 @@ static AiBgWork *ai_prepare(const Document *d, const CompCache *cache, bool all_
 
 AiBgWork *engine_ai_bg_prepare(Session *s, int kind, Rect box, int px, int py, SelOp op, bool aa) {
 	if (!s || !s->doc) return NULL;
-	session_fx_settle(s); render_thread_wait_deadline(100.0); return ai_prepare(s->doc, &s->cache, s->ai_sample_all, kind, box, px, py, op, aa);
+	if (s->ai_sample_all) session_fx_settle_visible(s); else { int ai = s->doc->active; session_fx_settle_layers(s, &ai, 1); } render_thread_wait_deadline(100.0); return ai_prepare(s->doc, &s->cache, s->ai_sample_all, kind, box, px, py, op, aa);
 }
 
 static void ai_bg_subject(AiBgWork *w) {

@@ -121,7 +121,7 @@ void engine_select_color_range(Session *s, const ColorRangeOptions *o) {
 
 void engine_select_subject(Session *s) {
 	if (!s || !s->doc) return;
-	session_fx_settle(s);
+	if (s->ai_sample_all) session_fx_settle_visible(s); else { int ai = s->doc->active; session_fx_settle_layers(s, &ai, 1); }
 	op_select_subject_cached(s->doc, &s->cache, s->ai_sample_all, s->sel_op, s->sel_aa);
 	sel_push_if_changed(s, "Select Subject");
 }

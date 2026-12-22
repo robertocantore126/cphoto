@@ -413,8 +413,15 @@ static void safe_stem(const char *name, char *out, size_t cap) {
 
 int m3_export_layers_to_dir(Session *s, const wchar_t *dir, bool jpeg, int quality, bool selected_only) {
 	if (!s || !s->doc || !dir || !dir[0]) return 0;
-	session_fx_settle(s);
 	Document *d = s->doc;
+	if (selected_only) {
+		int *idx = xmalloc(sizeof(int) * (size_t)imax(1, d->nlayers)), ns = 0;
+		for (int i = 0; i < d->nlayers; i++) if (d->layers[i]->kind != LAYER_GROUP && layer_is_selected(d, i)) idx[ns++] = i;
+		if (ns > 0) session_fx_settle_layers(s, idx, ns);
+		xfree(idx);
+	} else {
+		session_fx_settle_visible(s);
+	}
 	int done = 0;
 	for (int i = 0; i < d->nlayers; i++) {
 		if (d->layers[i]->kind == LAYER_GROUP) continue;
