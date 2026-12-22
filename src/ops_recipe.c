@@ -45,12 +45,12 @@ static void apply_adjust_buf(float *px, Rect r, const RecipeNode *n) {
 	if (rect_is_empty(is)) return;
 	int w = rect_w(r), iw = rect_w(is);
 	if (is.x0 == r.x0 && is.y0 == r.y0 && is.x1 == r.x1 && is.y1 == r.y1) {
-		adjust_apply(px, w * rect_h(r), &n->adj, 1.0f, NULL, 8);
+		adjust_apply(px, w * rect_h(r), &n->adj, 1.0f, NULL, 255);
 		return;
 	}
 	for (int y = is.y0; y < is.y1; y++) {
 		float *row = px + ((size_t)(y - r.y0) * (size_t)w + (size_t)(is.x0 - r.x0)) * 4u;
-		adjust_apply(row, iw, &n->adj, 1.0f, NULL, 8);
+		adjust_apply(row, iw, &n->adj, 1.0f, NULL, 255);
 	}
 }
 

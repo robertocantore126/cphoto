@@ -81,7 +81,7 @@ static void assemble_base_grid(GpuRecipeCache *rc, const Surface *s, int ox_l, i
 	for (int py = 0; py < h; py++) {
 		int ly = oy_l + (int)floorf((float)py * step);
 		if (ly < sb.y0 || ly >= sb.y1) continue;
-		int ty = tile_of(ly), my = (ly & 255) >> 4;
+		int ty = tile_of(ly), my = (ly & 255) / MINI_STEP;
 		uint8_t *row = out + (size_t)py * (size_t)w * 4u;
 		for (int px = 0; px < w; px++) {
 			int lx = ox_l + (int)floorf((float)px * step);
@@ -93,7 +93,7 @@ static void assemble_base_grid(GpuRecipeCache *rc, const Surface *s, int ox_l, i
 				mini = t ? tile_mini(t) : NULL;
 			}
 			if (!mini) continue;
-			const uint8_t *p = mini + ((size_t)my * MINI + (size_t)((lx & 255) >> 4)) * 4u;
+			const uint8_t *p = mini + ((size_t)my * MINI + (size_t)((lx & 255) / MINI_STEP)) * 4u;
 			memcpy(row + (size_t)px * 4u, p, 4u);
 		}
 	}

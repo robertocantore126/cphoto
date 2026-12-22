@@ -437,7 +437,7 @@ mask_done:;
 			}
 			if (!sh && (l->ox & 255) == 0 && (l->oy & 255) == 0 && cg->cur_step > 1 && gpu_mip_ensure(cg->mip_cache, cg->res, cg->pool_id, cg->gen, &l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8), cg->cur_step, &e)) { e.flags |= CG_FLAG_MIP; push_layer_entry(cg, l, nentries, &e); }
 			else if (sh ? ensure_shifted_quad(cg, &l->pixels, tx, ty, l->ox, l->oy, &e) : ensure_surface_tile_off(cg, &l->pixels, tx, ty, l->ox, l->oy, false, NULL, &buf, &slot, NULL)) { if (!sh) { e.op = GPU_OP_RASTER; e.buf = buf; e.slot = slot; } push_layer_entry(cg, l, nentries, &e); }
-			else if (l->pixels.def[3] > 0.0f) { e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pack_rgba_f(l->pixels.def); push_layer_entry(cg, l, nentries, &e); }
+			else if (!l->pixels.fmt.alpha || l->pixels.def[3] > 0.0f) { float dc[4] = { l->pixels.def[0], l->pixels.def[1], l->pixels.def[2], l->pixels.fmt.alpha ? l->pixels.def[3] : 1.0f }; e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pack_rgba_f(dc); push_layer_entry(cg, l, nentries, &e); }
 			else push_empty_base(cg, l, nentries);
 		}
 after_px:;
@@ -505,7 +505,7 @@ static int find_opaque_top_start(const CompGpu *cg, const Document *d, int from,
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->clipped || (l->has_mask && l->mask_enabled) || !layer_blend_if_is_default(l) || l->knockout != 0) continue;
 		if ((l->blend != BLEND_NORMAL && l->blend != BLEND_PASS_THROUGH) || l->opacity < 1.0f || l->fill_opacity < 1.0f) continue;
-		if (l->ox != 0 || l->oy != 0 || l->xf.active || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || compose_gpu_tf_find(l->id) || compose_gpu_tf_hidden(l->id)) continue;
+		if (l->ox != 0 || l->oy != 0 || l->xf.active || l->recipe || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || compose_gpu_tf_find(l->id) || compose_gpu_tf_hidden(l->id)) continue;
 		if (l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) continue;
 		if (l->kind == LAYER_FILL) { if (l->fill_kind == FILL_SOLID && l->fill_rgb[3] >= 1.0f) return i; continue; }
 		layer_ensure_loaded(l);

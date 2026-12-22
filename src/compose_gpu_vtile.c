@@ -19,7 +19,7 @@ static uint32_t pack_rgba_v(const float c[4]) {
 }
 
 bool compose_gpu_vtile_can_use(const Document *d, int step) {
-	if (!d || d->depth != 8 || d->mode != MODE_RGB) return false;
+	if (!d || d->depth != SAMPLE_U8 || d->mode != MODE_RGB) return false;
 	if (compose_gpu_tf_active() || compose_look_top_gpu_idx(d) >= 0) return false;
 	bool any_recipe = false;
 	for (int i = 0; i < d->nlayers; i++) {
@@ -28,7 +28,7 @@ bool compose_gpu_vtile_can_use(const Document *d, int step) {
 		if (l->recipe) any_recipe = true;
 		if (l->parent_id != 0 || l->fx_stack != NULL || l->knockout != 0 || !layer_blend_if_is_default(l)) return false;
 		if (l->kind == LAYER_RASTER) {
-			if (l->pixels.fmt.mode != MODE_RGB || l->pixels.fmt.sample != SAMPLE_U8 || !l->pixels.fmt.alpha) return false;
+			if (l->pixels.fmt.mode != MODE_RGB || l->pixels.fmt.sample != SAMPLE_U8) return false;
 			if (l->has_mask && l->mask_enabled && (l->mask.fmt.sample != SAMPLE_U8 || pf_bpp(l->mask.fmt) != 1)) return false;
 		} else if (l->kind == LAYER_FILL) {
 			if (l->fill_kind != FILL_SOLID) return false;
@@ -41,24 +41,32 @@ bool compose_gpu_vtile_can_use(const Document *d, int step) {
 }
 
 static bool assemble_rgba_vtile(const Surface *s, int ox, int oy, int vx, int vy, int step, int doc_w, int doc_h, uint8_t *out) {
-	memset(out, 0, (size_t)TILE_SIZE * TILE_SIZE * 4u);
-	if (!s || s->count == 0) return false;
+	bool has_a = s && s->fmt.alpha;
+	size_t bpp = has_a ? 4u : 3u;
+	if (!has_a && s) {
+		uint32_t def = pack_rgba_v((const float[4]){ s->def[0], s->def[1], s->def[2], 1.0f });
+		uint32_t *p32 = (uint32_t *)out;
+		for (int i = 0; i < TILE_SIZE * TILE_SIZE; i++) p32[i] = def;
+	} else {
+		memset(out, 0, (size_t)TILE_SIZE * TILE_SIZE * 4u);
+	}
+	if (!s || s->count == 0) return !has_a;
 	int span = TILE_SIZE * step;
 	int x0 = vx * span, y0 = vy * span;
 	int x1 = imin(x0 + span, doc_w), y1 = imin(y0 + span, doc_h);
 	Rect sb = surface_tile_bounds(s);
-	if (rect_is_empty(sb)) return false;
+	if (rect_is_empty(sb)) return !has_a;
 	int lx0 = sb.x0 + ox, ly0 = sb.y0 + oy, lx1 = sb.x1 + ox, ly1 = sb.y1 + oy;
-	if (lx1 <= x0 || ly1 <= y0 || lx0 >= x1 || ly0 >= y1) return false;
+	if (lx1 <= x0 || ly1 <= y0 || lx0 >= x1 || ly0 >= y1) return !has_a;
 	int px0 = imax(0, (lx0 - x0) / step), py0 = imax(0, (ly0 - y0) / step);
 	int px1 = imin(TILE_SIZE, (lx1 - x0 + step - 1) / step), py1 = imin(TILE_SIZE, (ly1 - y0 + step - 1) / step);
-	bool any = false;
+	bool any = !has_a;
 	int last_tx = INT32_MIN, last_ty = INT32_MIN;
 	const uint8_t *mini = NULL;
 	for (int py = py0; py < py1; py++) {
 		int Y = y0 + py * step;
 		if (Y >= y1) break;
-		int ly = Y - oy, ty = tile_of(ly), my = (ly & 255) >> 4;
+		int ly = Y - oy, ty = tile_of(ly), my = (ly & 255) / MINI_STEP;
 		uint8_t *row = out + (size_t)py * TILE_SIZE * 4u;
 		for (int px = px0; px < px1; px++) {
 			int X = x0 + px * step;
@@ -70,8 +78,13 @@ static bool assemble_rgba_vtile(const Surface *s, int ox, int oy, int vx, int vy
 				mini = t ? tile_mini(t) : NULL;
 			}
 			if (!mini) continue;
-			const uint8_t *p = mini + ((size_t)my * MINI + (size_t)((lx & 255) >> 4)) * 4u;
-			if (p[3]) { memcpy(row + (size_t)px * 4u, p, 4u); any = true; }
+			const uint8_t *p = mini + ((size_t)my * MINI + (size_t)((lx & 255) / MINI_STEP)) * bpp;
+			if (!has_a) {
+				row[(size_t)px * 4u + 0] = p[0]; row[(size_t)px * 4u + 1] = p[1];
+				row[(size_t)px * 4u + 2] = p[2]; row[(size_t)px * 4u + 3] = 255u;
+			} else if (p[3]) {
+				memcpy(row + (size_t)px * 4u, p, 4u); any = true;
+			}
 		}
 	}
 	return any;
@@ -89,7 +102,7 @@ static bool assemble_g8_vtile(const Surface *s, int ox, int oy, int vx, int vy, 
 	for (int py = 0; py < TILE_SIZE; py++) {
 		int Y = y0 + py * step;
 		if (Y >= y1) break;
-		int ly = Y - oy, ty = tile_of(ly), my = (ly & 255) >> 4;
+		int ly = Y - oy, ty = tile_of(ly), my = (ly & 255) / MINI_STEP;
 		uint8_t *row = out + (size_t)py * TILE_SIZE;
 		for (int px = 0; px < TILE_SIZE; px++) {
 			int X = x0 + px * step;
@@ -100,7 +113,7 @@ static bool assemble_g8_vtile(const Surface *s, int ox, int oy, int vx, int vy, 
 				Tile *t = surface_tile_get(s, tx, ty);
 				mini = t ? tile_mini(t) : NULL;
 			}
-			if (mini) row[px] = mini[(size_t)my * MINI + (size_t)((lx & 255) >> 4)];
+			if (mini) row[px] = mini[(size_t)my * MINI + (size_t)((lx & 255) / MINI_STEP)];
 		}
 	}
 	return true;
@@ -143,6 +156,8 @@ bool compose_gpu_vtile_sync(CompGpu *cg, CompCache *c, const Document *d, ViewTi
 			if (l->clipped) en.flags |= 2u;
 			if (l->kind == LAYER_FILL) {
 				en.op = GPU_OP_FILL_SOLID; en.buf = pack_rgba_v(l->fill_rgb); en.flags |= 8u;
+			} else if (!l->pixels.fmt.alpha && l->pixels.count == 0) {
+				en.op = GPU_OP_FILL_SOLID; en.buf = pack_rgba_v((const float[4]){ l->pixels.def[0], l->pixels.def[1], l->pixels.def[2], 1.0f }); en.flags |= 8u;
 			} else if (l->recipe != NULL) {
 				uint32_t b = 0, s = 0; uint64_t lgen = 0;
 				GpuLutSlot *luts = compose_gpu_luts(cg, &lgen);

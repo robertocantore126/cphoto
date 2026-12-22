@@ -665,7 +665,7 @@ static void update_layer_box(GpuLayerBox *b, const Layer *l, int tw, int th) {
 	if (b->id == l->id && b->key == key && b->ox == l->ox && b->oy == l->oy) return;
 	b->id = l->id; b->key = key; b->ox = l->ox; b->oy = l->oy; b->mask_fp = 0ULL;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL || l->pixels.def[3] > 0.0f || has_fx) {
+	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL || !l->pixels.fmt.alpha || l->pixels.def[3] > 0.0f || has_fx) {
 		b->x0 = 0; b->y0 = 0; b->x1 = (int16_t)(tw - 1); b->y1 = (int16_t)(th - 1); return;
 	}
 	Rect r = (l->lazy && l->lazy_state != 2) ? (l->lazy->has_bounds ? l->lazy->bounds : rect_make(0, 0, tw * TILE_SIZE, th * TILE_SIZE)) : layer_tile_bounds(l);
@@ -724,7 +724,7 @@ static uint64_t eval_layer_mask(GpuTreeState *ts, const Document *d, int i, uint
 		if (mm == 0ULL) goto cache_mask;
 	}
 	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) { res = mm; goto cache_mask; }
-	uint64_t m = (l->pixels.def[3] > 0.0f || l->recipe) ? all_bits : surface_dirty_bits(ts, &l->pixels, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+	uint64_t m = (!l->pixels.fmt.alpha || l->pixels.def[3] > 0.0f || l->recipe) ? all_bits : surface_dirty_bits(ts, &l->pixels, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
 	if (has_fx && m != all_bits) m |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
 	res = m & mm;
 cache_mask:

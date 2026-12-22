@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_STROKE
 #include "inpaint.h"
 #include "engine.h"
+#include "ops_recipe.h"
 #include "compose.h"
 #include "color.h"
 #include "trace/trace.h"
@@ -532,6 +533,7 @@ bool engine_retouch_down(Session *s, double x, double y, float pressure, int mod
 	Layer *l = doc_active_mut(d);
 	engine_bake_offset(d, l); /* the brush is in document coordinates */
 	bool mask = session_paints_mask(s, l);
+	if (!mask && l->recipe) ops_recipe_commit_deferred(l);
 	Surface *target = mask ? &l->mask : &l->pixels;
 	RetouchCtx *c = xcalloc(1, sizeof *c);
 	c->tool = s->tool;

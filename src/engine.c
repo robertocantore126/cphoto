@@ -935,6 +935,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		Layer *ml = doc_active_mut(d);
 		engine_bake_offset(d, ml); /* the stroke is in document coordinates */
 		bool mask = session_paints_mask(s, ml);
+		if (!mask && ml->recipe) ops_recipe_commit_deferred(ml);
 		Surface *target = mask ? &ml->mask : &ml->pixels;
 		if (mask) {
 			stroke_begin_mask(&s->stroke, &b, &ml->mask, d->has_selection ? &d->selection : NULL, doc_bounds(d));
