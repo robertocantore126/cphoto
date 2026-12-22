@@ -580,6 +580,7 @@ uint8_t *tile_pin_mut_discard(Tile *t) {
 		t->data = tile_buf_alloc(t->len); reg_hot(t);
 		if (t->failed) { t->failed = 0; plat_add64(&g_failed, -1); }
 		resident_add((int64_t)t->len);
+		if (g_active && budgeted_resident() > raw_budget(g_active) && g_wake) plat_event_set(g_wake);
 	}
 	t->seq = (uint64_t)plat_add64(&g_tile_seq, 1);
 	return t->data;
