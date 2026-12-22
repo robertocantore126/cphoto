@@ -172,6 +172,7 @@ static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t 
 		uint32_t idx = order[oi]; if (ever_step[idx] == 0 || (ever_step[idx] & 0x7Fu) > (uint8_t)step) has_cold = true;
 		batch[nb++] = idx; int max_lim = step >= 16 ? 64 : ((d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64));
 		uint64_t now = plat_ticks(); int limit = compose_gpu_adaptive_batch(d->id, step, (now - t0 < budget) ? (budget - (now - t0)) : 0, max_lim);
+		if (step >= 16) limit = imax(limit, imin(max_lim, d->nlayers / 160)); /* every batch looks at all the layers: small ones only repeat that */
 		if (nb >= limit) { uint64_t bt0 = plat_ticks(); if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag)) { ok = false; break; } compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); nb = 0; has_cold = false; if (compose_gpu_tf_failed() || plat_ticks() - t0 >= budget) break; }
 	}
 	if (ok && nb > 0) { uint64_t bt0 = plat_ticks(); ok = flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag); if (ok) compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); }

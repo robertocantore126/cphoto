@@ -290,8 +290,7 @@ typedef struct { const Document *d; const uint64_t *mask; const uint32_t *dirty;
 
 /* What the collecting loop and the upload would otherwise do one tile at a time on the UI thread:
  * the tile's statistics. */
-static void warm_layer(void *vp, int li) {
-	const WarmJob *j = vp;
+static void warm_layer(const WarmJob *j, int li) {
 	const Layer *l = j->d->layers[j->from + li];
 	const Surface *s = &l->pixels;
 	if ((j->mask && j->mask[j->from + li] == 0ULL) || !l->visible || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || l->opacity <= 0.0f) return;
@@ -305,13 +304,20 @@ static void warm_layer(void *vp, int li) {
 	}
 }
 
+enum { WARM_GROUP = 64 }; /* most layers have nothing here: too little work to hand out one by one */
+static void warm_group(void *vp, int g) {
+	const WarmJob *j = vp;
+	int n = j->d->nlayers - j->from;
+	for (int li = g * WARM_GROUP; li < imin(n, (g + 1) * WARM_GROUP); li++) warm_layer(j, li);
+}
+
 /* R5: collect missing (tile, level) mips for the dirty tiles, build them in parallel and upload
  * them in one batch before planning. Each entry is reserved here with tile->seq so planning hits it. */
 void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                      const Document *d, const uint64_t *layer_mask, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from) {
 	if (d && dirty_tiles && ndirty >= 8 && step > 1) {
 		WarmJob w = { d, ndirty <= 64 ? layer_mask : NULL, dirty_tiles, ndirty, tw, imax(from, 0), pool_id };
-		par_for(d->nlayers - w.from, warm_layer, &w);
+		par_for((d->nlayers - w.from + WARM_GROUP - 1) / WARM_GROUP, warm_group, &w);
 	}
 	if (!mc || !res || !d || !dirty_tiles || ndirty <= 0 || step <= 1 || !CPHOTO_SW(CPHOTO_GPU_LAYER_MIPS)) return;
 	if (from < 0) from = 0;
@@ -552,9 +558,27 @@ bool compose_gpu_zoom_defer(int cur_step, int shown_step) {
 	return d > -2 && d < 2;
 }
 
+static int cmp_u64(const void *a, const void *b) {
+	uint64_t x = *(const uint64_t *)a, y = *(const uint64_t *)b;
+	return (x > y) - (x < y);
+}
+
 /* Z3.2: Sort visible dirty tiles from viewport centre outwards for progressive zoom-in refinement. */
 void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy) {
 	if (!tiles || n <= 1 || tw <= 0 || CPHOTO_SW(CPHOTO_ZOOM_SYNC)) return;
+	if (n > 64) { /* a whole large document: distance, then the order they came in (as below) */
+		uint64_t *k = pc_alloc((size_t)n * (sizeof(uint64_t) + sizeof(uint32_t)), MEM_SCRATCH);
+		uint32_t *was = (uint32_t *)(k + n);
+		memcpy(was, tiles, (size_t)n * sizeof *was);
+		for (int i = 0; i < n; i++) {
+			int kx = (int)(was[i] % (uint32_t)tw) - cx, ky = (int)(was[i] / (uint32_t)tw) - cy;
+			k[i] = (uint64_t)(uint32_t)(kx * kx + ky * ky) << 32 | (uint32_t)i;
+		}
+		qsort(k, (size_t)n, sizeof *k, cmp_u64);
+		for (int i = 0; i < n; i++) tiles[i] = was[(uint32_t)k[i]];
+		pc_free(k);
+		return;
+	}
 	for (int i = 1; i < n; i++) {
 		uint32_t key = tiles[i];
 		int kx = (int)(key % (uint32_t)tw) - cx, ky = (int)(key / (uint32_t)tw) - cy;
