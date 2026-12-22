@@ -493,6 +493,7 @@ static bool ensure_cp_slot(CompGpu *cg, int row, int t, uint32_t *out_buf, uint3
 
 static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int nt, int from, int limit, int step, int *ncpu, int *nhits) {
 	*ncpu = 0; *nhits = 0;
+	bool cuts_ready = false;
 	for (int k = 0; k < ndirty && !compose_gpu_thread_cancelled(); k++) {
 		TileSyncState *ts = &cg->tstate[k]; memset(ts, 0, sizeof *ts);
 		uint32_t tidx = dirty_tiles[k];
@@ -520,7 +521,7 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 		if (!ts->has_seed && from > 0 && best_li <= from) {
 			PC_COUNT(C_GPU_TILE_PREFIX, 1); GpuCpuJob *job = &cg->cpu_jobs[(*ncpu)++]; *job = (GpuCpuJob){ tx, ty, 0, from, step, tidx, false };
 			if (ndirty > 64) continue;
-			if (*ncpu == 1) compose_below_cuts(cg, d);
+			if (!cuts_ready) { compose_below_cuts(cg, d); cuts_ready = true; }
 			compose_below_parts(cg, d, job, tbit); }
 	}
 }

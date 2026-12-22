@@ -306,6 +306,34 @@ static void h3_gpu_split_at_oob(void) {
 	doc_free(d);
 }
 
+static void h4_compose_below_cuts_after_cpu_tile(void) {
+	PlatGpu *g = plat_gpu_create();
+	if (!g) { printf("  H4 skipped (no GPU)\n"); return; }
+	float bg[4] = { 0.8f, 0.4f, 0.2f, 1.0f };
+	Document *d = doc_new(512, 256, MODE_RGB, SAMPLE_U8, bg, "h4");
+	/* Enough layers spanning both tiles to exceed tiny VRAM and force GPU_ROUTE_PARTIAL. */
+	for (int i = 0; i < 16; i++) {
+		Layer l; layer_init(&l, d, "L");
+		float c[4] = { 0.1f * (i % 5), 0.5f, 0.8f, 0.5f };
+		surface_fill_rect(&l.pixels, rect_make(0, 0, 512, 256), c);
+		doc_insert_layer(d, d->nlayers, &l);
+	}
+	/* Top layer with KNOCKOUT_DEEP ONLY on tile 0 -> tile 0 takes tile_needs_cpu, tile 1 takes prefix path. */
+	Layer dl; layer_init(&dl, d, "Knockout");
+	dl.knockout = 2;
+	float dc[4] = { 0.2f, 0.9f, 0.3f, 0.5f };
+	surface_fill_rect(&dl.pixels, rect_make(0, 0, 128, 128), dc);
+	doc_insert_layer(d, d->nlayers, &dl);
+	CompGpu *cg = compose_gpu_create(g);
+	cg->vram_bytes = 2ULL << 20; /* force GPU_ROUTE_PARTIAL */
+	uint32_t tids[2] = { 0, 1 };
+	bool ok = compose_gpu_sync(cg, d, tids, 2);
+	check(ok && cg->route == GPU_ROUTE_PARTIAL && cg->cuts.n > 0, "H4 full-CPU tile before prefix tile runs compose_below_cuts cleanly");
+	compose_gpu_destroy(cg);
+	doc_free(d);
+	plat_gpu_destroy(g);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -321,6 +349,7 @@ int main(void) {
 	h8_recipe_settle_waits_for_mask();
 	merge_down_invalidates_clipped();
 	h3_gpu_split_at_oob();
+	h4_compose_below_cuts_after_cpu_tile();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
