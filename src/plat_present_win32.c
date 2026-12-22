@@ -248,7 +248,9 @@ static bool ensure_size(int w, int h) {
 	if (g_p.tex_srv) { ID3D11ShaderResourceView_Release(g_p.tex_srv); g_p.tex_srv = NULL; }
 	if (g_p.tex) { ID3D11Texture2D_Release(g_p.tex); g_p.tex = NULL; }
 	if (g_p.w != w || g_p.h != h) {
+		if (g_p.gpu) plat_gpu_lock(g_p.gpu);
 		HRESULT hr = IDXGISwapChain_ResizeBuffers(g_p.sc, 0, (UINT)w, (UINT)h, DXGI_FORMAT_UNKNOWN, 0);
+		if (g_p.gpu) plat_gpu_unlock(g_p.gpu);
 		if (FAILED(hr)) return check_present_hr(hr);
 	}
 	ID3D11Texture2D *bb = NULL;
