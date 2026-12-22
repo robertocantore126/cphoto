@@ -396,7 +396,7 @@ bool gpu_recipe_view_tile(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlot
 	return true;
 }
 
-bool gpu_recipe_entry(GpuRecipeCache *rc, GpuMipCache *mc, struct PlatGpuRes *res, GpuLutSlot *luts, uint32_t pool_id, uint64_t gen,
+bool gpu_recipe_entry(GpuRecipeCache *rc, GpuMipCache *mc, struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
                       const Layer *l, int tx, int ty, int step, GpuResEntry *e) {
 	if (!compose_layer_approx_ok(l, step) || !compose_layer_tile_waits(l, tx, ty)) return false;
 	int sh = view_step_to_shift(step);
@@ -407,7 +407,7 @@ bool gpu_recipe_entry(GpuRecipeCache *rc, GpuMipCache *mc, struct PlatGpuRes *re
 	if (ok) {
 		e->op = GPU_OP_RASTER; e->buf = buf; e->slot = slot;
 		e->pad[0] = (uint32_t)(((ty & (step - 1)) * step + (tx & (step - 1))) << 8 | sh);
-	} else if (((l->ox | l->oy) & (TILE_SIZE - 1)) == 0) ok = gpu_mip_ensure(mc, res, pool_id, gen, &l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8), step, e);
+	} else if (((l->ox | l->oy) & (TILE_SIZE - 1)) == 0) ok = gpu_mip_ensure(mc, res, gen, &l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8), step, e);
 	if (!ok) return false;
 	e->flags |= CG_FLAG_MIP;
 	layer_recipe_shown(l);

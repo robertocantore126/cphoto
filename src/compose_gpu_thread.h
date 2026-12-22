@@ -13,7 +13,7 @@
  * Returns immediately without blocking the window thread. */
 bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt,
                                int tw, int step, int vtx0, int vty0, int vtx1, int vty1,
-                               int rtx0, int rty0, int rtx1, int rty1, bool zoom_out);
+                               int rtx0, int rty0, int rtx1, int rty1, bool zoom_out, bool whole); /* whole: all of what is on screen, however long it takes */
 
 /* For the jobs of work that is not on screen: they stop when something is asked for. 0: work that is, it goes on. */
 uint64_t compose_gpu_thread_ticket(void);
@@ -32,6 +32,9 @@ bool compose_gpu_thread_ok(void);
 
 /* Gives the worker this long to finish: most views are ready within a frame, and then no frame shows the tiles before. */
 void compose_gpu_thread_wait(double ms);
+
+/* The tiles on screen of the last request are not all there yet, and it is still being worked on. */
+bool compose_gpu_thread_drawing(void);
 
 /* Another document or device: waits, and how the last compose went no longer counts. */
 void compose_gpu_thread_forget(void);

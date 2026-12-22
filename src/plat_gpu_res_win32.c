@@ -155,7 +155,7 @@ static const char *HLSL_RES_MAIN =
 "        } else {\n"
 "            float4 s = ((en.flags & 8u) != 0u) ? unpack_rgba(en.buf)\n"
 "                : ((en.flags & 512u) != 0u) ? fetch_tf(en.buf, en.slot, en.p0, en.p1, en.p2, X, Y)\n"
-"                : ((en.flags & 128u) != 0u) ? fetch_shifted(en.buf, en.slot, en.p0, en.p1, lx, ly, en.p2)\n"
+"                : ((en.flags & 128u) != 0u) ? fetch_shifted(en.buf, en.slot, en.p0, en.p1, lx, ly, en.p2, st)\n"
 "                : ((en.flags & 4096u) != 0u) ? fetch_mip(en.buf, en.slot, en.p0, lx, ly)\n"
 "                : ((en.flags & 64u) != 0u) ? float4(unpack_rgba(en.p2).rgb, fetch_g8(en.buf, en.slot, pix))\n"
 "                : unpack_rgba(fetch(en.buf, en.slot * 65536u + pix));\n"

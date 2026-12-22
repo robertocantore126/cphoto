@@ -17,7 +17,7 @@ typedef struct {
 	int rtx0, rty0, rtx1, rty1;
 	uint32_t edits;
 	uint64_t seq;
-	bool zoom_out;
+	bool zoom_out, whole;
 	bool valid;
 } GpuComposeReq;
 
@@ -85,6 +85,18 @@ static bool worker_sync_box(CompGpu *cg, const Document *d, ViewTileStore *vt,
 	return ok;
 }
 
+/* One round takes a list of so many tiles at most, and leaves out those whose pixels are still being read: a whole picture needs them all. */
+static bool worker_rest(const GpuComposeReq *q, int step, bool *cancelled) {
+	enum { WAIT_MS = 400 }; /* so long without them */
+	uint64_t t0 = plat_ticks(), room = (uint64_t)plat_tick_freq() * WAIT_MS / 1000;
+	bool ok = true;
+	while (ok && !*cancelled && !view_tiles_all_vis_ready(q->vt, NULL, q->tw, q->vtx0, q->vty0, q->vtx1, q->vty1, step) && plat_ticks() - t0 < room) {
+		ok = worker_sync_box(q->cg, &q->snap, q->vt, q->tw, q->vtx0, q->vty0, q->vtx1, q->vty1, 0, q->vtx0, q->vty0, q->vtx1, q->vty1, step, t0, UINT64_MAX);
+		*cancelled = compose_gpu_thread_cancelled();
+	}
+	return ok;
+}
+
 /* Nothing is left to draw: the layer that is selected is the one to be changed next. */
 static void warm_below(const GpuComposeReq *q) {
 	if (compose_gpu_route(q->cg) != GPU_ROUTE_PARTIAL || q->tf_snap || q->step >= 16) return;
@@ -144,7 +156,7 @@ static void gct_worker_fn(void *arg) {
 
 		PC_ZONE_BEGIN("gpu_thread.compose", CAT_WORKER);
 		uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
-		uint64_t budget = (freq * 16ULL) / 1000ULL;
+		uint64_t budget = req.whole ? UINT64_MAX : (freq * 16ULL) / 1000ULL;
 		t_gct_req_seq = req.seq;
 		bool cancelled = compose_gpu_thread_cancelled(), ok = true;
 		if (!cancelled) {
@@ -159,6 +171,7 @@ static void gct_worker_fn(void *arg) {
 				: worker_sync_box(req.cg, &req.snap, req.vt, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, 0,
 				                  req.vtx0, req.vty0, req.vtx1, req.vty1, run_step, t0, budget);
 			cancelled = cancelled || compose_gpu_thread_cancelled();
+			if (ok && !cancelled && req.whole && how == VTILE_OTHER) ok = worker_rest(&req, run_step, &cancelled);
 			if (ok && !cancelled && !req.zoom_out && view_tiles_all_vis_ready(req.vt, NULL, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, req.step)) {
 				uint64_t rb = (freq * 4ULL) / 1000ULL;
 				t_unseen = true;
@@ -208,7 +221,7 @@ static bool gct_ensure_started(void) {
 /* The same picture asked again: starting over would only throw away what is done of it. */
 static bool same_request(const GpuComposeReq *a, const GpuComposeReq *b) {
 	return a->valid && a->cg == b->cg && a->vt == b->vt && a->snap.id == b->snap.id && a->snap.llist == b->snap.llist && a->snap.nlayers == b->snap.nlayers && a->snap.active == b->snap.active &&
-		a->tf_snap == b->tf_snap && a->tw == b->tw && a->step == b->step && a->edits == b->edits && a->zoom_out == b->zoom_out &&
+		a->tf_snap == b->tf_snap && a->tw == b->tw && a->step == b->step && a->edits == b->edits && a->zoom_out == b->zoom_out && a->whole == b->whole &&
 		!memcmp(&a->vtx0, &b->vtx0, 8 * sizeof(int));
 }
 
@@ -224,11 +237,11 @@ bool compose_gpu_thread_warm_due(CompGpu *cg, const Document *d, int step, int v
 
 bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt,
                                int tw, int step, int vtx0, int vty0, int vtx1, int vty1,
-                               int rtx0, int rty0, int rtx1, int rty1, bool zoom_out) {
+                               int rtx0, int rty0, int rtx1, int rty1, bool zoom_out, bool whole) {
 	if (!cg || !d || !vt) return false;
 	compose_kids_ensure(d);
 	GpuTfSnap *tf_snap = compose_gpu_tf_snap_hold();
-	GpuComposeReq req = { cg, vt, { 0 }, tf_snap, tw, step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, view_tiles_edits(vt), 0, zoom_out, true };
+	GpuComposeReq req = { cg, vt, { 0 }, tf_snap, tw, step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, view_tiles_edits(vt), 0, zoom_out, whole, true };
 	req.snap.id = d->id; req.snap.llist = d->llist; req.snap.nlayers = d->nlayers; req.snap.active = d->active; /* only to compare */
 	plat_rw_shared(&g_gct.lock);
 	bool same = g_gct.pending.valid ? same_request(&g_gct.pending, &req)
@@ -263,10 +276,12 @@ bool compose_gpu_thread_busy(void) {
 	return b;
 }
 
+bool compose_gpu_thread_drawing(void) { return compose_gpu_thread_busy() && g_gct.shown != g_gct.seq; }
+
 void compose_gpu_thread_wait(double ms) {
 	PC_ZONE_BEGIN("gpu_thread.wait", CAT_UI);
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
-	while (compose_gpu_thread_busy() && g_gct.shown != g_gct.seq) {
+	while (compose_gpu_thread_drawing()) {
 		double left = ms - (double)(plat_ticks() - t0) * 1000.0 / (double)freq;
 		if (left < 0.1) break;
 		plat_event_wait_fine(g_gct.idle_ev, left);

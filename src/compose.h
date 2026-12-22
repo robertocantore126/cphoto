@@ -392,7 +392,7 @@ GpuMipCache *gpu_mip_cache_create(void);
 uint64_t gpu_mip_epoch(const GpuMipCache *mc);
 void gpu_mip_cache_clear(GpuMipCache *mc, PlatGpuRes *res);
 void gpu_mip_cache_destroy(GpuMipCache *mc, PlatGpuRes *res);
-bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
+bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint64_t cur_gen,
                     const Surface *s, int tx, int ty, int step, GpuResEntry *out_e);
 void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                      const Document *d, const uint64_t *layer_mask, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from);
@@ -464,6 +464,8 @@ bool compose_gpu_view_pending(const CompCache *c);
 bool compose_gpu_view_active(void);
 /* The last GPU view frame left on-screen tiles unfinished (its time budget ran out). */
 bool compose_gpu_view_behind(void);
+/* How long the last complete picture took from the edit, or the one under way has taken so far. */
+double compose_gpu_view_took_ms(void);
 /* For the next frame only: what it may spend on tiles; 0: none, it shows the last picture again. */
 void compose_gpu_view_budget(double ms);
 /* For the next frame only: while tiles are missing, leave the picture on screen as it is. */

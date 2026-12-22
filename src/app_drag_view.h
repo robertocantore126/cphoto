@@ -9,7 +9,8 @@
 void app_drag_view_pressed(App *a);
 void app_drag_view_released(App *a, uint64_t serial_before);
 /* Free Transform on n layers: true when it is shown this way, so it needs no preview of its own. late: its own preview
- * did not keep up (app_drag_view_late, asked once per frame), so also for few layers, if they look the same this way. */
+ * did not keep up (app_drag_view_late, asked once per frame), so also for few layers. False too where the pictures would
+ * show wrong colors and the preview is not that slow. */
 bool app_drag_view_transform(App *a, int n, bool late);
 bool app_drag_view_late(void);
 void app_drag_view_transform_end(App *a, bool applied);

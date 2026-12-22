@@ -263,8 +263,10 @@ static bool ensure_shifted_quad(CompGpu *cg, const Surface *s, int tx, int ty, i
 	int x0 = tx * TILE_SIZE - ox, y0 = ty * TILE_SIZE - oy, stx = floor_div(x0, TILE_SIZE), sty = floor_div(y0, TILE_SIZE);
 	uint32_t q[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu }; bool any = false;
 	for (int k = 0; k < 4; k++) {
-		uint32_t b = 0, sl = 0;
-		if (ensure_tile_resident(cg, s, stx + (k & 1), sty + (k >> 1), false, NULL, &b, &sl, NULL)) { q[k] = (b << 16) | sl; any = true; }
+		uint32_t b = 0, sl = 0; GpuResEntry m = { 0 };
+		/* fetch_shifted: slot 16 bits, buffer 4, the place in the slot 6, level 2 */
+		if (cg->cur_step > 1 && gpu_mip_ensure(cg->mip_cache, cg->res, cg->gen, s, stx + (k & 1), sty + (k >> 1), cg->cur_step, &m)) { q[k] = m.slot | (m.buf << 16) | ((m.pad[0] >> 8) << 20) | ((m.pad[0] & 3u) << 26); any = true; }
+		else if (ensure_tile_resident(cg, s, stx + (k & 1), sty + (k >> 1), false, NULL, &b, &sl, NULL)) { q[k] = (b << 16) | sl; any = true; }
 	}
 	if (!any) return false;
 	e->op = GPU_OP_RASTER; e->flags |= CG_FLAG_SHIFTED; e->buf = q[0]; e->slot = q[1];
@@ -388,7 +390,7 @@ mask_done:;
 				e.pad[0] = (uint32_t)tfl->src.x0; e.pad[1] = (uint32_t)tfl->src.y0; e.pad[2] = (uint32_t)rect_w(tfl->src) | ((uint32_t)rect_h(tfl->src) << 16);
 				push_layer_entry(cg, l, nentries, &e);
 			} else push_empty_base(cg, l, nentries);
-		} else if (gpu_recipe_entry(cg->recipe_cache, cg->mip_cache, cg->res, cg->luts, cg->pool_id, cg->gen, l, tx, ty, cg->cur_step, &e)) {
+		} else if (gpu_recipe_entry(cg->recipe_cache, cg->mip_cache, cg->res, cg->luts, cg->gen, l, tx, ty, cg->cur_step, &e)) {
 			cg->plan_once = true; push_layer_entry(cg, l, nentries, &e);
 		} else {
 			uint32_t buf = 0, slot = 0; bool sh = ((l->ox & 255) != 0 || (l->oy & 255) != 0) && l->pixels.def[3] <= 0.0f;
@@ -401,7 +403,7 @@ mask_done:;
 					goto after_px;
 				}
 			}
-			if (!sh && (l->ox & 255) == 0 && (l->oy & 255) == 0 && cg->cur_step > 1 && gpu_mip_ensure(cg->mip_cache, cg->res, cg->pool_id, cg->gen, &l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8), cg->cur_step, &e)) { e.flags |= CG_FLAG_MIP; push_layer_entry(cg, l, nentries, &e); }
+			if (!sh && (l->ox & 255) == 0 && (l->oy & 255) == 0 && cg->cur_step > 1 && gpu_mip_ensure(cg->mip_cache, cg->res, cg->gen, &l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8), cg->cur_step, &e)) { e.flags |= CG_FLAG_MIP; push_layer_entry(cg, l, nentries, &e); }
 			else if (sh ? ensure_shifted_quad(cg, &l->pixels, tx, ty, l->ox, l->oy, &e) : ensure_surface_tile_off(cg, &l->pixels, tx, ty, l->ox, l->oy, false, NULL, &buf, &slot, NULL)) { if (!sh) { e.op = GPU_OP_RASTER; e.buf = buf; e.slot = slot; } push_layer_entry(cg, l, nentries, &e); }
 			else if (!l->pixels.fmt.alpha || l->pixels.def[3] > 0.0f) { float dc[4] = { l->pixels.def[0], l->pixels.def[1], l->pixels.def[2], l->pixels.fmt.alpha ? l->pixels.def[3] : 1.0f }; e.op = GPU_OP_FILL_SOLID; e.flags |= CG_FLAG_SOLID; e.buf = pack_rgba_f(dc); push_layer_entry(cg, l, nentries, &e); }
 			else push_empty_base(cg, l, nentries);

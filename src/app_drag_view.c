@@ -11,9 +11,9 @@
  * that a far drag, a pan or a zoom does not run past the edge of the sharp ones. When something else ends
  * a drag early (undo, cancel, another transform), a picture of the plain document is made the same way.
  *
- * The moving layers are flattened together: one that blends otherwise than Normal, and an adjustment,
- * act inside their picture only until release. So a small set keeps the exact canvas as long as that
- * keeps up with the pointer. */
+ * Each picture is flattened by itself: a layer that blends otherwise than Normal, an adjustment and a Photo
+ * Look act inside their picture only until release, which shows as wrong colors. So the exact canvas is kept
+ * as long as it keeps up with the pointer, and much longer where the pictures would look different (exact()). */
 #define PC_MEM_TAG MEM_UI
 #include "app_drag_view.h"
 #include "compose_drag.h"
@@ -21,6 +21,7 @@
 #include "trace/trace.h"
 
 enum { MANY = 64, LATE_FRAMES = 3 }; /* from MANY layers on at once, else after LATE_FRAMES frames that ran behind */
+enum { SLOW_MS = 40, TOO_SLOW_MS = 150 }; /* how long the canvas takes for a picture when it runs behind; and when wrong colors are better than that */
 enum { MOVED_PIXELS = 16 << 20, WHOLE_PIXELS = 1 << 19 };
 enum { ROUGH = 1000, ROUGH_SHIFT = 2 }; /* from ROUGH layers on, the first pictures are smaller: the exact ones take too long to wait for */
 enum { RUNNING, DONE, DROPPED };
@@ -37,6 +38,7 @@ typedef struct {
 } PicturesJob;
 
 static struct {
+	bool exact;                /* the pictures over one another look like the document */
 	bool use, transform, open; /* shown by pictures; Free Transform's; the button is down or the transform open */
 	bool shown, whole;         /* the sharp pictures, and the small ones of everything, are on the graphics card */
 	bool idle;                 /* the document's own tiles are done; kept for another drag of the same layers */
@@ -110,6 +112,29 @@ static bool move_drag(const Session *s) {
 	return s->dragging && s->drag_tool == TOOL_MOVE && !s->move_marquee && !s->move_has_sel;
 }
 
+/* Do the three pictures laid over one another give what the document gives? */
+static bool exact(const Document *d, const uint8_t *moving) {
+	int hi = -1, lo = d->nlayers;
+	for (int i = 0; i < d->nlayers; i++) if (moving[i] && d->layers[i]->kind != LAYER_GROUP) { hi = i; if (lo > i) lo = i; }
+	for (int i = lo; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (!l->visible) continue;
+		if (l->kind == LAYER_GROUP) { /* its layers may be in more than one picture */
+			if ((l->blend != BLEND_PASS_THROUGH && l->blend != BLEND_NORMAL) || l->opacity * l->fill_opacity < 1.0f || l->fx_stack || (l->has_mask && l->mask_enabled)) return false;
+			continue;
+		}
+		if (i < hi && !moving[i]) return false; /* between them: it would go under */
+		if (l->kind == LAYER_ADJUSTMENT || l->blend != BLEND_NORMAL || l->clipped || l->knockout || !layer_blend_if_is_default(l)) return false;
+	}
+	return true;
+}
+
+/* The canvas needs too long for a picture; want: what is too long. */
+static bool canvas_slow(int want) { return compose_gpu_view_behind() && compose_gpu_view_took_ms() > want; }
+
+/* So many layers that the canvas is not tried first. */
+static bool at_once(void) { return g.nmoving >= ROUGH || (g.nmoving >= MANY && g.exact); }
+
 static void begin(App *a, bool transform) {
 	Document *d = a->s.doc;
 	uint8_t *moving = xcalloc((size_t)imax(1, d->nlayers), 1);
@@ -134,7 +159,8 @@ static void begin(App *a, bool transform) {
 	g.reach = reach;
 	g.transform = transform;
 	g.open = true;
-	g.use = n >= MANY;
+	g.exact = exact(d, moving);
+	g.use = at_once();
 	g.inv = (Homography){ { 1, 0, 0, 0, 1, 0, 0, 0, 1 } };
 	g.front = 1.0f;
 }
@@ -163,25 +189,18 @@ void app_drag_view_released(App *a, uint64_t serial_before) {
 
 void app_drag_view_keep(App *a) { if (g.moving && !g.open) g.gen = a->s.cache.gpu_dirty_gen; }
 
-static bool looks_same(const Document *d) { /* together over the rest, as one by one */
-	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *l = d->layers[i];
-		if (layer_in_move_set(d, i) && (l->kind == LAYER_ADJUSTMENT || (l->kind != LAYER_GROUP && l->blend != BLEND_NORMAL))) return false;
-	}
-	return true;
-}
-
 bool app_drag_view_late(void) {
 	g_tf_open = true;
-	g_tf_late = compose_gpu_view_behind() ? g_tf_late + 1 : 0;
+	g_tf_late = canvas_slow(SLOW_MS) ? g_tf_late + 1 : 0;
 	return g_tf_late >= LATE_FRAMES;
 }
 
 bool app_drag_view_transform(App *a, int n, bool late) {
 	g_tf_late = 0;
-	if (!a->s.doc || (late ? !looks_same(a->s.doc) : n < MANY || !a->gpu_canvas_active)) return false;
+	bool slow = late && canvas_slow(TOO_SLOW_MS);
+	if (!a->s.doc || (!late && (n < MANY || !a->gpu_canvas_active))) return false;
 	begin(a, true);
-	g.use = g.nmoving > 0;
+	g.use = g.nmoving > 0 && (g.exact || slow || g.nmoving >= ROUGH);
 	if (!g.use) app_drag_view_drop();
 	return g.use;
 }
@@ -293,7 +312,7 @@ int app_drag_view_before(App *a, const PlatGpuViewParams *vp) {
 	if (!a->ui.down) g.gen = s->cache.gpu_dirty_gen;
 	if (g.idle) return DRAG_VIEW_NONE;
 	if (!g.use) { /* a small set, or none: only when the exact canvas cannot follow */
-		g.late = compose_gpu_view_behind() ? g.late + 1 : 0;
+		g.late = canvas_slow(g.nmoving && !g.exact ? TOO_SLOW_MS : SLOW_MS) ? g.late + 1 : 0;
 		if (g.late < LATE_FRAMES) return same ? DRAG_VIEW_WHOLE : DRAG_VIEW_NONE;
 		g.use = true;
 	}
@@ -311,8 +330,8 @@ int app_drag_view_before(App *a, const PlatGpuViewParams *vp) {
 		else if (!g.whole) job_start(a, vis, shift, dx, dy, true);
 	}
 	if (!g.open) return same ? DRAG_VIEW_WHOLE : DRAG_VIEW_NONE; /* the document's own tiles, then app_drag_view_after */
-	if (!g_covered && same) return g.shown || g.nmoving >= MANY || g.transform ? DRAG_VIEW_DRAWN : DRAG_VIEW_WHOLE; /* the picture on screen stays */
-	if (!g.shown) return g.nmoving >= MANY || g.transform ? DRAG_VIEW_HOLD : DRAG_VIEW_NONE;
+	if (!g_covered && same) return g.shown || at_once() || g.transform ? DRAG_VIEW_DRAWN : DRAG_VIEW_WHOLE; /* the picture on screen stays */
+	if (!g.shown) return at_once() || g.transform ? DRAG_VIEW_HOLD : DRAG_VIEW_NONE;
 	PC_ZONE_BEGIN("drag.view", CAT_UI);
 	bool ok = draw(a, vp);
 	PC_ZONE_END();

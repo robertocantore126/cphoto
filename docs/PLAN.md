@@ -126,7 +126,15 @@ call full `session_fx_settle` until measured.
 1.4 s), the document's own tiles done after 2.4 s, no frame over 10 ms meanwhile. The first selection box of a session takes 0.2 to 0.3 s
 (was 1.5 to 7 s), the next ones 10 ms; "completely inside" 0.2 s the first time (was 0.8 s). Still open: the 16 ms aim for
 the first box, frame times in the
-real window, Rob's own file, and `spill_follow` on a PC short of memory. No gate covers `app_drag_view.c`.
+real window, Rob's own file, and `spill_follow` on a PC short of memory. The three pictures are exact only when nothing from the moving layers up blends
+otherwise than Normal, adjusts, or is a Photo Look; elsewhere the exact canvas is kept up to 150 ms a picture (from 1,000 layers on the
+pictures always). `test_canvas_frames` judges every frame of small documents. With 3,000 of the 7,900 mixed layers moved, those pictures
+have wrong colors and the exact canvas takes 1 to 9 s after the release: it reads the tiles of effects, masks and layers back one at a
+time, about 1 ms each (`append_layer_list`). Read them ahead on all cores.
+
+**1.5b One way to look at a layer from far.** Zoomed out, the graphics card shows a layer from averaged copies, also a moved one, whatever
+was drawn before; the CPU, which draws the lower layers when not all fit on the card, takes every 4th pixel (`CPHOTO_CPU_PYR` is off). So a
+layer looks a little sharper or softer when it changes sides. Give the CPU the averaged copies without unpacking the tiles for it.
 
 **1.6 Free Transform right after a blur** returns in 0.13 s at 30,000²: it must know where the pixels end, so the tiles along the
 layer's edge are computed first (`scan_deferred`, raster_bounds.c).

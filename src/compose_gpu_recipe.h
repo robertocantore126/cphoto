@@ -30,7 +30,7 @@ bool gpu_recipe_view_tile(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlot
 
 /* The source of a layer's pixels for canvas tile (tx, ty) while those are still to be computed: its recipe, or its
  * small copy. False: they are there, or have to be computed. The entry is good for one dispatch. */
-bool gpu_recipe_entry(GpuRecipeCache *rc, GpuMipCache *mc, struct PlatGpuRes *res, GpuLutSlot *luts, uint32_t pool_id, uint64_t gen,
+bool gpu_recipe_entry(GpuRecipeCache *rc, GpuMipCache *mc, struct PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
                       const Layer *l, int tx, int ty, int step, GpuResEntry *e);
 
 /* Make the small copies of s's tiles in r (layer pixels) that are not there yet, on every core. */

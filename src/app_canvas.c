@@ -421,7 +421,7 @@ static void render_ants_standalone(App *a, Rect cr) {
 static int drag_mip_shift(App *a, const Document *d) {
 	static int s_shift, s_late, s_clean, s_need = 30, s_since_finer = 1000;
 	if (!app_transform_dragging(a)) { s_shift = s_late = s_clean = 0; s_need = 30; s_since_finer = 1000; return 0; }
-	if (compose_gpu_view_behind()) { s_clean = 0; s_late++; }
+	if (compose_gpu_view_behind() && compose_gpu_view_took_ms() > 40.0) { s_clean = 0; s_late++; }
 	else { s_late = 0; s_clean++; }
 	s_since_finer++;
 	int top = d->nlayers >= 256 ? 4 : 2;

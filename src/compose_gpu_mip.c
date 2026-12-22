@@ -19,7 +19,7 @@ static inline int mip_ctz64(uint64_t x) { unsigned long i = 0; _BitScanForward64
 static inline int mip_ctz64(uint64_t x) { int i = 0; while ((x & 1ULL) == 0ULL) { x >>= 1; i++; } return i; }
 #endif
 
-enum { MIP_HASH_CAP = 32768u };
+enum { MIP_HASH_CAP = 131072u }; /* 10,000 layers of a few tiles each, and it is never more than three quarters full */
 
 typedef struct {
 	uint32_t buf, slot;
@@ -201,6 +201,52 @@ static void warm_group(void *vp, int g) {
 	for (int li = g * WARM_GROUP; li < imin(n, (g + 1) * WARM_GROUP); li++) warm_layer(j, li);
 }
 
+typedef struct {
+	GpuMipCache *mc; PlatGpuRes *res; uint64_t gen; uint8_t lvl;
+	MipTask *tasks, *stack; int nt, cap, max;
+} MipCollect;
+
+/* One tile's mip: kept, or a place reserved and a task to make it. False: there is no more room. */
+static bool collect_mip(MipCollect *c, const Surface *s, Tile *t, bool drawn_elsewhere) {
+	GpuMipCache *mc = c->mc; uint8_t lvl = c->lvl; uint64_t cur_gen = c->gen;
+	if (c->nt >= c->max) return false;
+	if ((mc->count + mc->tombs) * 4u >= MIP_HASH_CAP * 3u) mip_evict_old(mc, c->res, cur_gen);
+	if ((mc->count + 1u) * 4u >= MIP_HASH_CAP * 3u) return false;
+	uint32_t h = mip_hash(t, lvl), ins = MIP_HASH_CAP; MipEntry *hit = NULL;
+	for (uint32_t p = 0; p < MIP_HASH_CAP; p++) {
+		MipEntry *e = &mc->ht[h];
+		if (e->used == 0) { if (ins == MIP_HASH_CAP) ins = h; break; }
+		if (e->used == 2 && ins == MIP_HASH_CAP) ins = h;
+		if (e->used == 1 && e->t == t && e->level == lvl) { hit = e; break; }
+		h = (h + 1u) & (MIP_HASH_CAP - 1u);
+	}
+	if (drawn_elsewhere && tile_is_deferred(t) && !tile_recipe_is_cheap(t)) return true;
+	bool rough = mip_from_mini(t, lvl); uint64_t seq = rough ? t->seq | MIP_ROUGH : t->seq;
+	if (hit && hit->seq == seq) { hit->last_gen = cur_gen; return true; }
+	if (t->is_uniform) return true;
+	if (t->data) { TileMeta tm; tile_meta_get(s, t, &tm); if (tm.uniform) return true; }
+	if (c->nt >= c->cap) {
+		int ncap = imin(c->cap * 2, c->max);
+		MipTask *ntasks = (MipTask *)pc_alloc((size_t)ncap * sizeof(MipTask), MEM_SCRATCH);
+		memcpy(ntasks, c->tasks, (size_t)c->nt * sizeof(MipTask));
+		if (c->tasks != c->stack) pc_free(c->tasks);
+		c->tasks = ntasks; c->cap = ncap;
+	}
+	if (hit) {
+		MipTask *tk = &c->tasks[c->nt++]; tk->t = t; tk->page_idx = hit->page_idx; tk->sub = hit->sub; tk->level = lvl; tk->rough = rough;
+		hit->seq = seq; hit->last_gen = cur_gen;
+	} else {
+		if (ins == MIP_HASH_CAP) return true;
+		uint32_t pi = 0; uint8_t sub = 0;
+		if (!mip_alloc_sub(mc, c->res, lvl, &pi, &sub)) { mip_evict_old(mc, c->res, cur_gen); return true; } /* may move the entries: gpu_mip_ensure makes it */
+		if (mc->ht[ins].used == 2) mc->tombs--;
+		mc->ht[ins] = (MipEntry){ t, seq, cur_gen, pi, lvl, sub, 1 };
+		mc->count++;
+		MipTask *tk = &c->tasks[c->nt++]; tk->t = t; tk->page_idx = pi; tk->sub = sub; tk->level = lvl; tk->rough = rough;
+	}
+	return true;
+}
+
 /* R5: collect missing (tile, level) mips for the dirty tiles, build them in parallel and upload
  * them in one batch before planning. Each entry is reserved here with tile->seq so planning hits it. */
 void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
@@ -215,77 +261,35 @@ void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_
 	int dim = TILE_SIZE >> lvl, nb = dim * dim * 4;
 	int max_tasks = (d->nlayers - from) * imin(ndirty, 16); if (max_tasks <= 0) return;
 	MipTask stack_tasks[256];
-	MipTask *tasks = stack_tasks;
-	int cap_tasks = 256, nt = 0;
-	for (int i = from; i < d->nlayers && nt < max_tasks; i++) {
+	MipCollect mk = { mc, res, cur_gen, lvl, stack_tasks, stack_tasks, 0, 256, max_tasks };
+	for (int i = from; i < d->nlayers && mk.nt < max_tasks; i++) {
 		uint64_t lm = layer_mask ? layer_mask[i] : ~0ULL;
 		if (lm == 0ULL) continue;
 		const Layer *l = d->layers[i];
 		if (!l->visible || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) continue;
 		const Surface *s = &l->pixels;
 		if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha || l->opacity <= 0.0f) continue;
-		if ((l->ox & 255) != 0 || (l->oy & 255) != 0) continue; /* shifted fallback */
+		if (((l->ox | l->oy) & 255) != 0 && s->def[3] > 0.0f) continue; /* drawn from tiles put together for it */
 		layer_ensure_loaded(l);
 		LayerRecipe *rec = lvl >= 2 && s->may_defer ? layer_recipe_hold(l) : NULL; /* only asked whether: it draws what waits */
 		layer_recipe_release(rec);
 		uint64_t bits = ndirty <= 64 ? (lm & (ndirty == 64 ? ~0ULL : ((1ULL << ndirty) - 1ULL))) : 0ULL;
-		for (int k = 0; (ndirty <= 64 ? (bits != 0ULL) : (k < ndirty)) && nt < max_tasks; ) {
+		for (int k = 0; (ndirty <= 64 ? (bits != 0ULL) : (k < ndirty)) && mk.nt < max_tasks; ) {
 			if (ndirty <= 64) { k = mip_ctz64(bits); bits &= bits - 1ULL; }
 			uint32_t tidx = dirty_tiles[k];
 			if (ndirty > 64) k++;
 			if ((int)(tidx / (uint32_t)tw) >= th) continue;
 			int tx = (int)(tidx % (uint32_t)tw) - (l->ox >> 8), ty = (int)(tidx / (uint32_t)tw) - (l->oy >> 8);
-			Tile *t = surface_tile_get(s, tx, ty);
-			if (!t) continue;
-			if (t->gpu_pool_id == pool_id && t->gpu_tag == 0u && t->gpu_seq == t->seq) continue;
-			if ((mc->count + mc->tombs) * 4u >= MIP_HASH_CAP * 3u) mip_evict_old(mc, res, cur_gen);
-			if ((mc->count + 1u) * 4u >= MIP_HASH_CAP * 3u) goto collect_done;
-			bool served = false;
-			for (uint8_t fl = 1; fl < lvl && !served; fl++) {
-				uint32_t hf = mip_hash(t, fl);
-				for (uint32_t p = 0; p < MIP_HASH_CAP; p++) {
-					MipEntry *e = &mc->ht[hf];
-					if (e->used == 0) break;
-					if (e->used == 1 && e->t == t && e->level == fl && e->seq == t->seq) { e->last_gen = cur_gen; served = true; break; }
-					hf = (hf + 1u) & (MIP_HASH_CAP - 1u);
-				}
-			}
-			if (served) continue;
-			uint32_t h = mip_hash(t, lvl), ins = MIP_HASH_CAP; MipEntry *hit = NULL;
-			for (uint32_t p = 0; p < MIP_HASH_CAP; p++) {
-				MipEntry *e = &mc->ht[h];
-				if (e->used == 0) { if (ins == MIP_HASH_CAP) ins = h; break; }
-				if (e->used == 2 && ins == MIP_HASH_CAP) ins = h;
-				if (e->used == 1 && e->t == t && e->level == lvl) { hit = e; break; }
-				h = (h + 1u) & (MIP_HASH_CAP - 1u);
-			}
-			if (rec && tile_is_deferred(t) && !tile_recipe_is_cheap(t)) continue;
-			bool rough = mip_from_mini(t, lvl); uint64_t seq = rough ? t->seq | MIP_ROUGH : t->seq;
-			if (hit && hit->seq == seq) { hit->last_gen = cur_gen; continue; }
-			if (t->is_uniform) continue;
-			if (t->data) { TileMeta tm; tile_meta_get(s, t, &tm); if (tm.uniform) continue; }
-			if (nt >= cap_tasks) {
-				int ncap = cap_tasks * 2; if (ncap > max_tasks) ncap = max_tasks;
-				MipTask *ntasks = (MipTask *)pc_alloc((size_t)ncap * sizeof(MipTask), MEM_SCRATCH);
-				memcpy(ntasks, tasks, (size_t)nt * sizeof(MipTask));
-				if (tasks != stack_tasks) pc_free(tasks);
-				tasks = ntasks; cap_tasks = ncap;
-			}
-			if (hit) {
-				MipTask *tk = &tasks[nt++]; tk->t = t; tk->page_idx = hit->page_idx; tk->sub = hit->sub; tk->level = lvl; tk->rough = rough;
-				hit->seq = seq; hit->last_gen = cur_gen;
-			} else {
-				if (ins == MIP_HASH_CAP) continue;
-				uint32_t pi = 0; uint8_t sub = 0;
-				if (!mip_alloc_sub(mc, res, lvl, &pi, &sub)) { mip_evict_old(mc, res, cur_gen); if (!mip_alloc_sub(mc, res, lvl, &pi, &sub)) continue; }
-				if (mc->ht[ins].used == 2) mc->tombs--;
-				mc->ht[ins] = (MipEntry){ t, seq, cur_gen, pi, lvl, sub, 1 };
-				mc->count++;
-				MipTask *tk = &tasks[nt++]; tk->t = t; tk->page_idx = pi; tk->sub = sub; tk->level = lvl; tk->rough = rough;
+			int mx = (l->ox & 255) != 0, my = (l->oy & 255) != 0; /* a shifted layer has up to four tiles in one of the canvas */
+			for (int q = 0; q < 4; q++) {
+				if (((q & 1) && !mx) || ((q >> 1) && !my)) continue;
+				Tile *t = surface_tile_get(s, tx - (q & 1), ty - (q >> 1));
+				if (t && !collect_mip(&mk, s, t, rec != NULL)) goto collect_done;
 			}
 		}
 	}
-collect_done:
+collect_done:;
+	MipTask *tasks = mk.tasks; int nt = mk.nt;
 	if (nt <= 0) { if (tasks != stack_tasks) pc_free(tasks); return; }
 	uint8_t *buf = (uint8_t *)pc_alloc((size_t)nt * (size_t)nb, MEM_SCRATCH);
 	MipDownCtx dc = { tasks, buf, nb };
@@ -313,42 +317,26 @@ static void mip_make(GpuMipCache *mc, PlatGpuRes *res, Tile *t, const MipPage *p
 	plat_gpu_res_upload_subtile(res, pg->buf, pg->slot, (uint32_t)sub * nb, nb, mc->scratch);
 }
 
-bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
+bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint64_t cur_gen,
                     const Surface *s, int tx, int ty, int step, GpuResEntry *out_e) {
 	if (!mc || !res || !s || step <= 1 || !CPHOTO_SW(CPHOTO_GPU_LAYER_MIPS)) return false;
 	if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
 	Tile *t = surface_tile_get(s, tx, ty);
 	if (!t) return false;
-	/* If level 0 is already resident in the pool for this tile, serve it for free. */
-	if (t->gpu_pool_id == pool_id && t->gpu_tag == 0u && t->gpu_seq == t->seq) return false;
+	/* Always this level, also when the tile itself or a finer level is on the card: single pixels of those look different,
+	 * and the picture would depend on what had been looked at or moved before. */
 	uint8_t lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
 	bool rough = mip_from_mini(t, lvl);
-	/* Check if a finer or equal mip level is already resident. */
-	for (uint8_t try_l = 1; try_l <= lvl; try_l++) {
-		uint32_t h = mip_hash(t, try_l);
-		for (uint32_t p = 0; p < MIP_HASH_CAP; p++) {
-			MipEntry *e = &mc->ht[h];
-			if (e->used == 0) break;
-			if (e->used == 1 && e->t == t && e->level == try_l) {
-				if (e->seq == t->seq || (rough && e->seq == (t->seq | MIP_ROUGH))) {
-					e->last_gen = cur_gen;
-					MipPage *pg = &mc->pages[e->page_idx];
-					out_e->op = GPU_OP_RASTER; out_e->buf = pg->buf; out_e->slot = pg->slot;
-					out_e->pad[0] = ((uint32_t)e->sub << 8) | try_l;
-					return true;
-				}
-				if (try_l == lvl) {
-					MipPage *pg = &mc->pages[e->page_idx];
-					mip_make(mc, res, t, pg, e->sub, lvl, rough);
-					e->seq = rough ? t->seq | MIP_ROUGH : t->seq; e->last_gen = cur_gen;
-					out_e->op = GPU_OP_RASTER; out_e->buf = pg->buf; out_e->slot = pg->slot;
-					out_e->pad[0] = ((uint32_t)e->sub << 8) | lvl;
-					return true;
-				}
-				break;
-			}
-			h = (h + 1u) & (MIP_HASH_CAP - 1u);
-		}
+	uint32_t h = mip_hash(t, lvl); uint64_t seq = rough ? t->seq | MIP_ROUGH : t->seq;
+	for (uint32_t p = 0; p < MIP_HASH_CAP && mc->ht[h].used != 0; p++, h = (h + 1u) & (MIP_HASH_CAP - 1u)) {
+		MipEntry *e = &mc->ht[h];
+		if (e->used != 1 || e->t != t || e->level != lvl) continue;
+		MipPage *pg = &mc->pages[e->page_idx];
+		if (e->seq != t->seq && e->seq != seq) { mip_make(mc, res, t, pg, e->sub, lvl, rough); e->seq = seq; }
+		e->last_gen = cur_gen;
+		out_e->op = GPU_OP_RASTER; out_e->buf = pg->buf; out_e->slot = pg->slot;
+		out_e->pad[0] = ((uint32_t)e->sub << 8) | lvl;
+		return true;
 	}
 	if ((mc->count + mc->tombs) * 4u >= MIP_HASH_CAP * 3u) mip_evict_old(mc, res, cur_gen);
 	if ((mc->count + 1u) * 4u >= MIP_HASH_CAP * 3u || mc->count >= MIP_HASH_CAP - 1u) return false;
@@ -359,10 +347,10 @@ bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t
 	}
 	MipPage *pg = &mc->pages[pi];
 	mip_make(mc, res, t, pg, sub, lvl, rough);
-	uint32_t h = mip_hash(t, lvl);
+	h = mip_hash(t, lvl);
 	while (mc->ht[h].used == 1) h = (h + 1u) & (MIP_HASH_CAP - 1u);
 	if (mc->ht[h].used == 2) mc->tombs--;
-	mc->ht[h] = (MipEntry){ t, rough ? t->seq | MIP_ROUGH : t->seq, cur_gen, pi, lvl, sub, 1 };
+	mc->ht[h] = (MipEntry){ t, seq, cur_gen, pi, lvl, sub, 1 };
 	mc->count++;
 	out_e->op = GPU_OP_RASTER; out_e->buf = pg->buf; out_e->slot = pg->slot;
 	out_e->pad[0] = ((uint32_t)sub << 8) | lvl;
@@ -374,7 +362,7 @@ static bool mip_layer_ok(const Layer *l) {
 	if (!l || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || !l->visible || l->opacity <= 0.0f) return false;
 	const Surface *s = &l->pixels;
 	if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
-	if (((l->ox & 255) != 0 || (l->oy & 255) != 0) && s->def[3] <= 0.0f) return false;
+	if (((l->ox & 255) != 0 || (l->oy & 255) != 0) && s->def[3] > 0.0f) return false; /* drawn from tiles put together for it */
 	return true;
 }
 

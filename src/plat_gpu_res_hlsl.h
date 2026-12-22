@@ -47,12 +47,14 @@ static const char *HLSL_RES_HEAD =
 "    uint4 q = uint4(clamp(c * 255.0 + 0.5, 0.0, 255.0));\n"
 "    return q.r | (q.g << 8) | (q.b << 16) | (q.a << 24);\n"
 "}\n"
-"float4 fetch_shifted(uint q00, uint q10, uint q01, uint q11, uint lx, uint ly, uint p2) {\n"
-"    uint px = lx + (p2 & 255u), py = ly + ((p2 >> 8) & 255u);\n"
+"float4 fetch_shifted(uint q00, uint q10, uint q01, uint q11, uint lx, uint ly, uint p2, uint st) {\n"
+"    uint hf = min(st, 8u) >> 1;\n" /* the averaged pixel nearest to the one asked for: rounding down put the layer up to a screen pixel off */
+"    uint px = lx + (p2 & 255u) + hf, py = ly + ((p2 >> 8) & 255u) + hf;\n"
 "    uint qi = ((py >> 8) << 1) | (px >> 8);\n"
 "    uint r = (qi == 0u) ? q00 : ((qi == 1u) ? q10 : ((qi == 2u) ? q01 : q11));\n"
 "    if (r == 0xFFFFFFFFu) return float4(0, 0, 0, 0);\n"
-"    return unpack_rgba(fetch(r >> 16, (r & 0xFFFFu) * 65536u + (py & 255u) * 256u + (px & 255u))); }\n"
+"    uint l = (r >> 26) & 3u, d = 256u >> l;\n" /* the averaged copy of the tile the zoom asks for, as fetch_mip */
+"    return unpack_rgba(fetch((r >> 16) & 15u, (r & 0xFFFFu) * 65536u + ((r >> 20) & 63u) * d * d + ((py & 255u) >> l) * d + ((px & 255u) >> l))); }\n"
 "float4 fetch_mip(uint b, uint s, uint p0, uint lx, uint ly) { uint l = p0 & 7u, sub = p0 >> 8, d = 256u >> l; return unpack_rgba(fetch(b, s * 65536u + sub * d * d + (ly >> l) * d + (lx >> l))); }\n";
 
 static const char *HLSL_RES_BLEND =
