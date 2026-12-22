@@ -25,7 +25,8 @@ typedef enum {
 	RECIPE_ADJUST = 1,        /* what a colour table can do: Levels, Curves, Hue/Saturation, ... */
 	RECIPE_GAUSSIAN_BLUR = 2, /* radius in layer pixels, edges held at dom */
 	RECIPE_TRANSFORM = 3,
-	RECIPE_FILL = 4           /* one colour */
+	RECIPE_FILL = 4,          /* one colour */
+	RECIPE_BOX_BLUR = 5       /* single-pass separable box blur, radius in layer pixels */
 } RecipeKind;
 
 typedef struct {

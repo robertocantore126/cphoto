@@ -389,7 +389,8 @@ typedef enum {
 	GPU_RECIPE_THRESHOLD = 3,
 	GPU_RECIPE_FILL = 4,
 	GPU_RECIPE_BLUR = 5,
-	GPU_RECIPE_TRANSFORM = 6
+	GPU_RECIPE_TRANSFORM = 6,
+	GPU_RECIPE_BOX_BLUR = 7
 } GpuRecipeOpKind;
 typedef struct {
 	int kind;                /* GpuRecipeOpKind */

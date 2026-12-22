@@ -381,10 +381,14 @@ bool plat_gpu_recipe_run_step(PlatGpuRecipe *gr, int buf_idx, int w, int h,
 	plat_gpu_lock(gr->gpu);
 	if (gr->bufs[buf_idx].cap < n) { plat_gpu_unlock(gr->gpu); return false; }
 	UINT gx = (UINT)((w + 15) / 16), gy = (UINT)((h + 15) / 16);
-	if (st->kind == GPU_RECIPE_BLUR) {
+	if (st->kind == GPU_RECIPE_BLUR || st->kind == GPU_RECIPE_BOX_BLUR) {
 		int r = st->blur_r;
 		if (r < 1 || r > REC_MAX_R || !ensure_f4_buf(gr, &gr->bufs[REC_NBUFS - 1], n)) { plat_gpu_unlock(gr->gpu); return false; }
-		float k[REC_MAX_TAPS]; build_gauss_kernel(st->p[0], r, k);
+		float k[REC_MAX_TAPS];
+		if (st->kind == GPU_RECIPE_BOX_BLUR) {
+			float wv = 1.0f / (float)(2 * r + 1);
+			for (int i = 0; i <= 2 * r; i++) k[i] = wv;
+		} else build_gauss_kernel(st->p[0], r, k);
 		bool ok = put(gr, gr->kern_buf, k, (size_t)(2 * r + 1) * sizeof(float));
 		int ts = plat_gpu_timer_begin(gr->gpu, GPU_TIMER_COMPOSE);
 		for (uint32_t pass = 0; pass < 2u && ok; pass++) {

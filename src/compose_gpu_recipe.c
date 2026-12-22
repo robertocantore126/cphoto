@@ -123,6 +123,7 @@ static uint8_t *base_grid(GpuRecipeCache *rc, const Surface *s, int ox, int oy, 
 }
 
 static int blur_reach(const RecipeNode *n, float step) {
+	if (n->kind == RECIPE_BOX_BLUR) return n->radius / step < 0.5f ? 0 : imax(1, (int)lroundf(n->radius / step));
 	if (n->kind != RECIPE_GAUSSIAN_BLUR || n->radius / step < 0.25f) return 0;
 	return imax(1, (int)ceilf(n->radius * 3.0f / step));
 }
@@ -167,10 +168,11 @@ static bool run_non_xform_node(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLu
 		st.blend = (int)n->fill_blend;
 		st.flags = n->preserve_alpha ? 1 : 0;
 		return plat_gpu_recipe_run_step(rc->gpu, buf_idx, w, h, ox_l, oy_l, step, &st);
-	case RECIPE_GAUSSIAN_BLUR: {
+	case RECIPE_GAUSSIAN_BLUR:
+	case RECIPE_BOX_BLUR: {
 		int r = blur_reach(n, step);
 		if (r <= 0) return true;
-		st.kind = GPU_RECIPE_BLUR;
+		st.kind = n->kind == RECIPE_BOX_BLUR ? GPU_RECIPE_BOX_BLUR : GPU_RECIPE_BLUR;
 		st.blur_r = r;
 		st.p[0] = n->radius / step;
 		/* the samples that lie on dom: beyond them the edge is repeated, as the filter does */
@@ -226,8 +228,10 @@ static bool eval_chain_gpu(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 		if (!plat_gpu_recipe_upload(rc->gpu, buf_idx, tmp, w, h)) return false;
 	} else {
 		int pad_src = 0;
-		for (int i = xf - 1; i >= 0 && r->nodes[i].kind != RECIPE_TRANSFORM; i--)
+		for (int i = xf - 1; i >= 0 && r->nodes[i].kind != RECIPE_TRANSFORM; i--) {
 			if (r->nodes[i].kind == RECIPE_GAUSSIAN_BLUR) pad_src += (int)ceilf(r->nodes[i].radius * 3.0f);
+			else if (r->nodes[i].kind == RECIPE_BOX_BLUR) pad_src += (int)ceilf(r->nodes[i].radius);
+		}
 		/* as many source samples as the result can show, no finer than the small copies */
 		float sstep = fmaxf((float)MINI_STEP, (float)imax(rect_w(sb), rect_h(sb)) / (1.5f * (float)imax(w, h)));
 		sstep = fmaxf(sstep, (float)pad_src / (float)REC_MAX_BLUR);

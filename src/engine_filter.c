@@ -323,9 +323,13 @@ bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_his
 	int grow = filter_ex_halo(&p);
 	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
 	Rect dom = (masked || gen) ? doc_bounds(d) : rect_union(doc_bounds(d), r);
-	LayerRecipe *draft = push_hist && !masked && !d->has_selection && k == FILTER_GAUSSIAN_BLUR ? layer_recipe_draft(l) : NULL;
+	bool rec_ok = push_hist && !masked && !d->has_selection && (k == FILTER_GAUSSIAN_BLUR || k == FILTER_BOX_BLUR);
+	LayerRecipe *draft = rec_ok ? layer_recipe_draft(l) : NULL;
 	bool later = filter_defer(d, sf, &p, r, dom, grow, gen);
-	layer_recipe_note(l, draft, later ? &(RecipeNode){ .kind = RECIPE_GAUSSIAN_BLUR, .area = r, .radius = p.base.radius, .dom = dom } : NULL);
+	if (draft) {
+		RecipeNode rn = { .kind = k == FILTER_BOX_BLUR ? RECIPE_BOX_BLUR : RECIPE_GAUSSIAN_BLUR, .area = r, .radius = p.base.radius, .dom = dom };
+		layer_recipe_note(l, draft, later ? &rn : NULL);
+	}
 	if (later) {
 		session_invalidate(s, rect_isect(r, doc_bounds(d)));
 		session_refresh_layer_fx(s, l);
