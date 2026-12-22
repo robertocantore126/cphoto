@@ -67,17 +67,18 @@ static void pic_keep(BelowPic *p) {
 	BelowPic *out[OUT + 1]; int n = 0;
 	int64_t cap = spill_active_budget() / 8, most = 256LL << 20;
 	if (cap <= 0 || cap > most) cap = most;
-	uint64_t now = plat_ticks(), rest = plat_tick_freq() * KEEP_MS / 1000;
+	uint64_t rest = plat_tick_freq() * KEEP_MS / 1000;
 	int s = set_of(p), at = -1;
-	p->use = now;
 	plat_rw_exclusive(&g_b.lock);
+	uint64_t now = plat_ticks();
+	p->use = now;
 	for (int i = s; i < s + WAYS && at < 0; i++) if (same_place(g_b.t[i], p)) at = i;
 	for (int i = s; i < s + WAYS && at < 0; i++) if (!g_b.t[i]) at = i;
-	for (int i = s; i < s + WAYS && at < 0; i++) if (now - g_b.t[i]->use > rest) at = i;
+	for (int i = s; i < s + WAYS && at < 0; i++) if (now > g_b.t[i]->use && now - g_b.t[i]->use > rest) at = i;
 	if (at >= 0 && g_b.t[at]) { g_b.bytes -= (int64_t)g_b.t[at]->bytes; out[n++] = g_b.t[at]; g_b.t[at] = NULL; }
 	while (at >= 0 && g_b.bytes + (int64_t)p->bytes > cap) {
 		int old = -1;
-		for (int i = 0; i < SETS * WAYS && n <= OUT; i++) if (g_b.t[i] && now - g_b.t[i]->use > rest && (old < 0 || g_b.t[i]->use < g_b.t[old]->use)) old = i;
+		for (int i = 0; i < SETS * WAYS && n <= OUT; i++) if (g_b.t[i] && now > g_b.t[i]->use && now - g_b.t[i]->use > rest && (old < 0 || g_b.t[i]->use < g_b.t[old]->use)) old = i;
 		if (old < 0) { at = -1; break; }
 		g_b.bytes -= (int64_t)g_b.t[old]->bytes; out[n++] = g_b.t[old]; g_b.t[old] = NULL;
 	}
@@ -164,24 +165,29 @@ void compose_below_parts(CompGpu *cg, const Document *d, GpuCpuJob *job, uint64_
 	enum { FEW = 5 };
 	BelowCuts *c = &cg->cuts;
 	const GpuTreeState *t = &cg->tree;
-	uint64_t none = 0xCBF29CE484222325ULL ^ d->id ^ ((uint64_t)d->depth << 40), all = none, h = none;
+	uint64_t none = 0xCBF29CE484222325ULL ^ d->id ^ ((uint64_t)d->depth << 40), all = none, h = none, glob = none;
 	int cut = 0, n = 0, lo = 0, nroots = t->kid_start[1] - t->kid_start[0];
+	bool area_look = false;
 	BelowUse use = BELOW_ALONE;
 	job->npart = 0;
 	for (int k = 0; k <= nroots; k++) {
 		int st = k < nroots ? root_lo(t, k) : job->end_li;
 		if (st >= job->end_li || (cut < c->n && st == c->at[cut])) {
 			int hi = imin(st, job->end_li);
-			job->part[job->npart++] = (BelowPart){ lo, hi, d->layers[lo]->id ^ d->layers[hi - 1]->id * 0x9E3779B97F4A7C15ULL, h, all, lo > 0 ? use : BELOW_ALONE, n < FEW };
+			uint64_t all_fp = area_look ? ((all ^ glob) * 0x100000001b3ULL) : all;
+			job->part[job->npart++] = (BelowPart){ lo, hi, d->layers[lo]->id ^ d->layers[hi - 1]->id * 0x9E3779B97F4A7C15ULL, h, all_fp, lo > 0 ? use : BELOW_ALONE, n < FEW };
 			if (hi >= job->end_li) return;
 			cut++; lo = hi; n = 0; h = none; use = BELOW_ALONE;
 		}
 		int root = t->kid_list[t->kid_start[0] + k];
 		bool any = false;
 		for (int i = st; i <= root; i++) {
+			const Layer *li = d->layers[i];
+			glob = (glob ^ t->lfp[i]) * 0x100000001b3ULL;
+			if (li->visible && li->kind == LAYER_ADJUSTMENT && li->adjust.kind == ADJ_PHOTO_LOOK && adj_look_needs_area(&li->adjust)) area_look = true;
 			bool here = (t->layer_mask[i] & bit) != 0ULL;
 			any |= here; n += here;
-			if (here || (d->layers[i]->kind == LAYER_GROUP && any)) { h = (h ^ t->lfp[i]) * 0x100000001b3ULL; all = (all ^ t->lfp[i]) * 0x100000001b3ULL; }
+			if (here || (li->kind == LAYER_GROUP && any)) { h = (h ^ t->lfp[i]) * 0x100000001b3ULL; all = (all ^ t->lfp[i]) * 0x100000001b3ULL; }
 		}
 		if (any && use != BELOW_READS) {
 			if (!c->use[k]) c->use[k] = (uint8_t)(1 + root_use(d, st, root));

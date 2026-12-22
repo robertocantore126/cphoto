@@ -168,10 +168,40 @@ static int test_h12_knockout_and_passthrough(void) {
 	return bad;
 }
 
+static int test_m9_spatial_look_neighbor(void) {
+	int bad = 0; long ndiff = 0;
+	/* Layer 1 touches ONLY tile 1 (x >= 256); spatial Photo Look above it bleeds halo into tile 0 (x < 256). */
+	Document *d = doc_new(W, H, MODE_RGB, SAMPLE_U8, (float[4]){ 0.5f, 0.5f, 0.5f, 1.0f }, "m9_look");
+	Layer n1; layer_init(&n1, d, "Neighbor");
+	surface_fill_rect(&n1.pixels, rect_make(256, 0, 512, 256), (float[4]){ 0.0f, 0.0f, 0.0f, 1.0f });
+	doc_insert_layer(d, d->nlayers, &n1);
+	for (int i = 0; i < 16; i++) {
+		Layer l; layer_init(&l, d, "pad");
+		surface_fill_rect(&l.pixels, rect_make(0, 0, 256, 256), (float[4]){ 0.5f, 0.5f, 0.5f, 0.2f });
+		doc_insert_layer(d, d->nlayers, &l);
+	}
+	Layer lk; layer_init(&lk, d, "Look");
+	lk.kind = LAYER_ADJUSTMENT;
+	lk.adjust = adjust_default(ADJ_PHOTO_LOOK);
+	adj_look_init_defaults(&lk.adjust);
+	lk.adjust.look_sharp_amt = 300.0f; lk.adjust.look_sharp_rad = 8.0f; lk.adjust.look_sharp_detail = 100.0f;
+	doc_insert_layer(d, d->nlayers, &lk);
+	CompGpu *cg = calloc(1, sizeof *cg); uint64_t *fp = NULL; int cap = 0;
+	cg->prefix_end = d->nlayers; cg->route = GPU_ROUTE_PARTIAL;
+	int w1 = compare(cg, &fp, &cap, d, d->nlayers, 1, &ndiff);
+	/* Edit Neighbor (only in tile 1) from black to white -> tile 0's halo at x=255 must update! */
+	surface_fill_rect(&doc_layer_mut(d, 1)->pixels, rect_make(256, 0, 512, 256), (float[4]){ 1.0f, 1.0f, 1.0f, 1.0f });
+	int w2 = compare(cg, &fp, &cap, d, d->nlayers, 1, &ndiff);
+	if (w1 > 1 || w2 > 1) { printf("  FAIL M9 spatial Photo Look neighbor edit stale PIC_ALL: off by %d / %d\n", w1, w2); bad++; }
+	compose_below_drop(); compose_gpu_tree_free(&cg->tree); pc_free(cg->cuts.use); pc_free(fp); free(cg); doc_free(d);
+	return bad;
+}
+
 int main(void) {
 	par_init(); trace_init();
 	int bad = 0, runs = 0; long ndiff = 0;
 	bad += test_h12_knockout_and_passthrough();
+	bad += test_m9_spatial_look_neighbor();
 	for (int c = 0; c < 24; c++) {
 		g_seed = 77u + (uint32_t)c * 1013u;
 		int plain = c % 4; bool base = c % 8 < 6;
