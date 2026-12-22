@@ -7,6 +7,7 @@
  * Each check fails without its fix. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "engine_fx_later.h"
 #include "ops.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -182,6 +183,32 @@ static void c2_chunks_runs_after_idx_inc(void) {
 	check(s.cache.runs_fp != 0 && cmp_fresh_cache(s.doc, s.cache.lvl[0]), "C2 duplicating raster layer with incremental index rebuilds CompRun");
 }
 
+static void h6_settle_subset_invalidates(void) {
+	Session s;
+	Services sv = { 0 };
+	sv.polls = true;
+	session_init(&s, sv);
+	session_new_document(&s, 128, 128, 0, "h6");
+	cmd_run(&s, "layer.new");
+	float red[4] = { 1, 0, 0, 1 };
+	surface_fill_rect(&doc_layer_mut(s.doc, 1)->pixels, rect_make(16, 32, 56, 72), red);
+	Fx fx = { 0 };
+	FxEffect *ds = fx_ensure_kind(&fx, FX_DROP_SHADOW);
+	ds->opacity = 1.0f; ds->distance = 14.0f; ds->size = 2.0f; ds->angle = 0.0f;
+	layer_fx_set(&s, 1, &fx, true);
+	settle(&s);
+	/* Flip horizontally: with polls=true, FX is marked stale and rebuilt later. */
+	cmd_run(&s, "image.flipCanvasHorizontal");
+	settle(&s);
+	check(s.doc->layers[1]->fx_stack && s.doc->layers[1]->fx_stack->stale, "H6 flip marks FX stale when polls=true");
+	s.damage = (Rect){ 0 };
+	if (s.cache.gpu_dirty) memset(s.cache.gpu_dirty, 0, (size_t)s.cache.tw * s.cache.th);
+	session_fx_settle_visible(&s);
+	bool marked = !rect_is_empty(s.damage) && (!s.cache.gpu_dirty || s.cache.gpu_dirty[0] != 0);
+	settle(&s);
+	check(marked && cmp_fresh_cache(s.doc, s.cache.lvl[0]), "H6 session_fx_settle_visible marks damage/gpu_dirty and matches fresh composite");
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -192,6 +219,7 @@ int main(void) {
 	b4_crop_moves_channels();
 	c1_fx_create_layers_cow();
 	c2_chunks_runs_after_idx_inc();
+	h6_settle_subset_invalidates();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }

@@ -242,17 +242,38 @@ void doc_fx_settle(Document *d) {
 static void settle_subset(Session *s, const int *cand, int ncand) {
 	if (!s || !s->doc || ncand <= 0) return;
 	Document *d = s->doc;
-	int *idx = xmalloc(sizeof(int) * (size_t)ncand);
+	size_t cap = (size_t)imax(1, d->nlayers);
+	uint8_t *want = xmalloc(cap);
+	memset(want, 0, cap);
+	for (int k = 0; k < ncand; k++) {
+		int i = cand[k];
+		if (i < 0 || i >= d->nlayers) continue;
+		want[i] = 1;
+		if (d->layers[i]->kind == LAYER_GROUP) {
+			int lo = doc_group_span(d, i);
+			for (int j = lo; j < i; j++) want[j] = 1;
+		}
+	}
+	int *idx = xmalloc(sizeof(int) * cap);
 	int n = 0;
 	for (int pass = 0; pass < 2; pass++)
-		for (int k = 0; k < ncand; k++) {
-			int i = cand[k];
-			if (i < 0 || i >= d->nlayers || !is_stale(d->layers[i])) continue;
-			if ((d->layers[i]->kind == LAYER_GROUP) == (pass == 1)) idx[n++] = i;
-		}
+		for (int i = 0; i < d->nlayers; i++)
+			if (want[i] && is_stale(d->layers[i]) && ((d->layers[i]->kind == LAYER_GROUP) == (pass == 1))) idx[n++] = i;
+	xfree(want);
 	if (n > 0) {
+		Rect *old_b = xmalloc(sizeof(Rect) * (size_t)n);
+		for (int k = 0; k < n; k++) old_b[k] = layer_fx_bounds(d->layers[idx[k]]);
 		build(d, idx, n, NULL, NULL);
-		for (int k = 0; k < n; k++) layer_fx_stack_mut(doc_layer_meta_mut(d, idx[k]))->stale = false;
+		for (int k = 0; k < n; k++) {
+			const Layer *l = d->layers[idx[k]];
+			if (l->fx_stack && l->fx_stack->stale) layer_fx_stack_mut(doc_layer_meta_mut(d, idx[k]))->stale = false;
+			Rect u = rect_isect(rect_union(old_b[k], layer_fx_bounds(d->layers[idx[k]])), doc_bounds(d));
+			if (rect_is_empty(u)) continue;
+			cache_invalidate_layer(&s->cache, d, d->layers[idx[k]], u);
+			s->damage = rect_union(s->damage, u);
+		}
+		tree_cache_inval_kind(&s->cache.tree, TREE_TILE_FULL);
+		xfree(old_b);
 	}
 	xfree(idx);
 }
