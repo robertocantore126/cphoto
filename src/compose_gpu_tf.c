@@ -8,7 +8,6 @@
  * its place in the same frame. */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
-#include "compose_gpu_thread.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <string.h>

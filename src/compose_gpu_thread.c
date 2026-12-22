@@ -28,9 +28,14 @@ static struct {
 	bool started;
 	bool working;
 	bool last_ok; /* how the last finished request went; a new one does not change it */
-	uint64_t seq;
+	volatile int64_t seq;
 	GpuComposeReq pending;
 } g_gct = { .last_ok = true };
+static __declspec(thread) uint64_t t_gct_req_seq = 0;
+
+bool compose_gpu_thread_cancelled(void) {
+	return t_gct_req_seq != 0 && (uint64_t)plat_add64(&g_gct.seq, 0) != t_gct_req_seq;
+}
 
 static bool worker_sync_box(CompGpu *cg, const Document *d, ViewTileStore *vt,
                             int tw, int tx0, int ty0, int tx1, int ty1, int pass_ring,
@@ -48,20 +53,27 @@ static bool worker_sync_box(CompGpu *cg, const Document *d, ViewTileStore *vt,
 		order[no++] = idx;
 	}
 	compose_gpu_sort_center_out(order, no, tw, (vtx0 + vtx1) / 2, (vty0 + vty1) / 2);
-	no = compose_ready_tiles_gpu(d, order, no, tw, step, pass_ring ? 0.0 : 6.0);
+	if (!compose_gpu_thread_cancelled()) no = compose_ready_tiles_gpu(d, order, no, tw, step, pass_ring ? 0.0 : 6.0);
+	else no = 0;
 	for (int oi = 0; oi < no; oi++) {
+		if (compose_gpu_thread_cancelled()) { nb = 0; break; }
 		batch[nb++] = order[oi];
 		int max_lim = step >= 16 ? 64 : (d->nlayers >= 256 ? 16 : 64);
 		if (nb >= max_lim) {
-			if (!compose_gpu_sync_view(cg, NULL, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) { ok = false; break; }
+			if (!compose_gpu_sync_view(cg, NULL, d, batch, nb, step)) { ok = false; break; }
+			if (compose_gpu_thread_cancelled()) { nb = 0; break; }
+			if (compose_gpu_route(cg) == GPU_ROUTE_CPU) { ok = false; break; }
 			for (int k = 0; k < nb; k++) view_tiles_doc_mark_ready(vt, step, batch[k]);
 			nb = 0;
 			if (plat_ticks() - t0 >= budget) break;
 		}
 	}
-	if (ok && nb > 0) {
-		if (!compose_gpu_sync_view(cg, NULL, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) ok = false;
-		else for (int k = 0; k < nb; k++) view_tiles_doc_mark_ready(vt, step, batch[k]);
+	if (ok && nb > 0 && !compose_gpu_thread_cancelled()) {
+		if (!compose_gpu_sync_view(cg, NULL, d, batch, nb, step)) ok = false;
+		else if (!compose_gpu_thread_cancelled()) {
+			if (compose_gpu_route(cg) == GPU_ROUTE_CPU) ok = false;
+			else for (int k = 0; k < nb; k++) view_tiles_doc_mark_ready(vt, step, batch[k]);
+		}
 	}
 	if (order != stack_ord) pc_free(order);
 	return ok;
@@ -87,31 +99,40 @@ static void gct_worker_fn(void *arg) {
 		PC_ZONE_BEGIN("gpu_thread.compose", CAT_WORKER);
 		uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
 		uint64_t budget = (freq * 16ULL) / 1000ULL;
-		view_tiles_composing(req.vt, req.edits);
-		compose_gpu_tf_snap_bind(req.tf_snap);
-		if (req.tf_snap) compose_gpu_tf_snap_apply(req.tf_snap, compose_gpu_res(req.cg));
-		compose_gpu_set_frame(req.cg, req.seq);
-		int run_step = req.zoom_out ? imin(64, req.step * 2) : req.step;
-		int how = compose_gpu_vtile_sync(req.cg, NULL, &req.snap, req.vt, run_step, req.vtx0, req.vty0, req.vtx1, req.vty1, t0, budget);
-		bool ok = how != VTILE_OTHER ? how == VTILE_DONE
-			: worker_sync_box(req.cg, &req.snap, req.vt, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, 0,
-			                  req.vtx0, req.vty0, req.vtx1, req.vty1, run_step, t0, budget);
-		if (ok && !req.zoom_out && view_tiles_all_vis_ready(req.vt, NULL, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, req.step)) {
-			uint64_t rb = (freq * 4ULL) / 1000ULL;
-			if (plat_ticks() - t0 < rb) {
-				how = compose_gpu_vtile_sync(req.cg, NULL, &req.snap, req.vt, req.step, req.rtx0, req.rty0, req.rtx1, req.rty1, t0, rb);
-				ok = how != VTILE_OTHER ? how == VTILE_DONE
-					: worker_sync_box(req.cg, &req.snap, req.vt, req.tw, req.rtx0, req.rty0, req.rtx1, req.rty1, 1,
-					                  req.vtx0, req.vty0, req.vtx1, req.vty1, req.step, t0, rb);
+		t_gct_req_seq = req.seq;
+		bool cancelled = compose_gpu_thread_cancelled(), ok = true;
+		if (!cancelled) {
+			view_tiles_composing(req.vt, req.edits);
+			compose_gpu_tf_snap_bind(req.tf_snap);
+			if (req.tf_snap) compose_gpu_tf_snap_apply(req.tf_snap, compose_gpu_res(req.cg));
+			compose_gpu_set_frame(req.cg, req.seq);
+			int run_step = req.zoom_out ? imin(64, req.step * 2) : req.step;
+			int how = compose_gpu_vtile_sync(req.cg, NULL, &req.snap, req.vt, run_step, req.vtx0, req.vty0, req.vtx1, req.vty1, t0, budget);
+			cancelled = how == VTILE_CANCELLED || compose_gpu_thread_cancelled();
+			ok = cancelled ? true : how != VTILE_OTHER ? how == VTILE_DONE
+				: worker_sync_box(req.cg, &req.snap, req.vt, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, 0,
+				                  req.vtx0, req.vty0, req.vtx1, req.vty1, run_step, t0, budget);
+			cancelled = cancelled || compose_gpu_thread_cancelled();
+			if (ok && !cancelled && !req.zoom_out && view_tiles_all_vis_ready(req.vt, NULL, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, req.step)) {
+				uint64_t rb = (freq * 4ULL) / 1000ULL;
+				if (plat_ticks() - t0 < rb) {
+					how = compose_gpu_vtile_sync(req.cg, NULL, &req.snap, req.vt, req.step, req.rtx0, req.rty0, req.rtx1, req.rty1, t0, rb);
+					cancelled = how == VTILE_CANCELLED || compose_gpu_thread_cancelled();
+					ok = cancelled ? true : how != VTILE_OTHER ? how == VTILE_DONE
+						: worker_sync_box(req.cg, &req.snap, req.vt, req.tw, req.rtx0, req.rty0, req.rtx1, req.rty1, 1,
+						                  req.vtx0, req.vty0, req.vtx1, req.vty1, req.step, t0, rb);
+					cancelled = cancelled || compose_gpu_thread_cancelled();
+				}
 			}
+			compose_gpu_tf_snap_bind(NULL);
 		}
-		compose_gpu_tf_snap_bind(NULL);
+		t_gct_req_seq = 0;
 		compose_gpu_tf_snap_release(req.tf_snap);
 		doc_free_fields_later(&req.snap);
 		PC_ZONE_END();
 
 		plat_rw_exclusive(&g_gct.lock);
-		g_gct.last_ok = ok;
+		if (!cancelled) g_gct.last_ok = ok; /* a cancelled job is not a failure */
 		if (!g_gct.pending.valid) {
 			g_gct.working = false;
 			if (g_gct.idle_ev) plat_event_set(g_gct.idle_ev);
@@ -149,7 +170,8 @@ bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt
 		compose_gpu_tf_snap_release(g_gct.pending.tf_snap);
 		doc_free_fields_later(&g_gct.pending.snap);
 	}
-	g_gct.pending = (GpuComposeReq){ cg, vt, snap, tf_snap, tw, step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, view_tiles_edits(vt), ++g_gct.seq, zoom_out, true };
+	uint64_t next_seq = (uint64_t)plat_add64(&g_gct.seq, 1);
+	g_gct.pending = (GpuComposeReq){ cg, vt, snap, tf_snap, tw, step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, view_tiles_edits(vt), next_seq, zoom_out, true };
 	plat_event_set(g_gct.wake_ev);
 	plat_rw_exclusive_done(&g_gct.lock);
 	return true;
@@ -192,6 +214,7 @@ void compose_gpu_thread_wait_idle(void) {
 	PC_ZONE_BEGIN("gpu_thread.wait_idle", CAT_UI);
 	for (;;) {
 		plat_rw_exclusive(&g_gct.lock);
+		plat_add64(&g_gct.seq, 1); /* cancel in-flight batch between tiles */
 		if (g_gct.pending.valid) {
 			compose_gpu_tf_snap_release(g_gct.pending.tf_snap);
 			doc_free_fields_later(&g_gct.pending.snap);

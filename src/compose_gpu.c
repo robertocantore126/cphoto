@@ -4,6 +4,7 @@
 #include "compose_view_tiles.h"
 #include "compose_gpu_cp.h"
 #include "compose_gpu_recipe.h"
+#include "compose_gpu_thread.h"
 #include "doc_recipe.h"
 #include "adjust.h"
 #include "doc.h"
@@ -582,7 +583,7 @@ static bool ensure_cp_slot(CompGpu *cg, int row, int t, uint32_t *out_buf, uint3
 
 static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int nt, int from, int limit, int step, int *ncpu, int *nhits) {
 	*ncpu = 0; *nhits = 0;
-	for (int k = 0; k < ndirty; k++) {
+	for (int k = 0; k < ndirty && !compose_gpu_thread_cancelled(); k++) {
 		TileSyncState *ts = &cg->tstate[k]; memset(ts, 0, sizeof *ts);
 		uint32_t tidx = dirty_tiles[k];
 		if ((int)tidx >= nt) { ts->done = true; continue; }
@@ -678,7 +679,7 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 	uint64_t doc_fp = (d->nlayers > 0 && cg->prefix_fp) ? cg->prefix_fp[d->nlayers - 1] : 0ULL;
 	uint64_t slot_ep = /* step, mip and graph epochs: the cached entry lists name mip and graph slots, chosen by step */ ((uint64_t)cg->cur_step << 56) ^ (gpu_mip_epoch(cg->mip_cache) * 0xD6E8FEB86659FD93ULL) ^ (gpu_graph_epoch(cg->graph) * 0x94D049BB133111EBULL), pass_fp = (doc_fp ^ slot_ep ^ cg->doc_id ^ (cg->evict_gen * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)cg->pool_id << 32) ^ (compose_gpu_tf_ver() * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)m->hi << 48)) | 1ULL;
 	plat_gpu_res_upload_begin(cg->res);
-	for (int k = 0; k < ndirty; k++) {
+	for (int k = 0; k < ndirty && !compose_gpu_thread_cancelled(); k++) {
 		TileSyncState *ts = &cg->tstate[k];
 		if (ts->done || (!final_pass && ts->cur_li >= m->hi)) continue;
 		uint32_t tidx = dirty_tiles[k]; int tx = (int)(tidx % (uint32_t)tw), ty = (int)(tidx / (uint32_t)tw), start = nentries, temp_k = cg->ntemps;
@@ -698,8 +699,8 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 		cg->ranges[nb] = (GpuResRange){ (uint32_t)start, (uint32_t)(nentries - start) }; cg->tlist_tmp[nb++] = (uint32_t)k;
 	}
 	plat_gpu_res_upload_end(cg->res);
-	bool ok = true;
-	if (nb > 0) {
+	bool ok = true, canc = compose_gpu_thread_cancelled();
+	if (nb > 0 && !canc) {
 		uint32_t *tids = (uint32_t *)pc_alloc((size_t)nb * 2u * sizeof(uint32_t), MEM_SCRATCH), *oslots = tids + nb;
 		for (int u = 0; u < nb; u++) { tids[u] = dirty_tiles[cg->tlist_tmp[u]]; oslots[u] = view_tiles_acquire_for_doc(cg->vpool, step, tids[u]); }
 		ok = plat_gpu_res_compose_slots(cg->res, d->w, d->h, cg->entries, nentries, cg->ranges, nb, tids, oslots, nb, step);
@@ -707,7 +708,7 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 	}
 	for (int i = temp_base; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
 	cg->ntemps = temp_base;
-	if (ok && m->cp_row >= 0 && step == 1) {
+	if (ok && !canc && m->cp_row >= 0 && step == 1) {
 		for (int u = 0; u < nb; u++) {
 			int k = (int)cg->tlist_tmp[u]; uint32_t tidx = dirty_tiles[k], buf = 0, slot = 0, os = view_tiles_slot_for_doc(cg->vpool, 1, tidx);
 			if (os == VIEW_TILE_NONE || !ensure_cp_slot(cg, m->cp_row, (int)tidx, &buf, &slot) || !plat_gpu_res_copy_out_to_pool(cg->res, os, buf, slot)) continue;
@@ -766,7 +767,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	cg->ntemps = 0;
 	upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, ncpu);
 	SyncMilestone ms[CG_MAX_CPS + 2]; int nm = build_milestones(cg, limit, ms), nlate = 0; bool ok = true;
-	for (int m = 0; ok && m < nm; m++) { if (m > 0) cg->gen++; ok = run_milestone_pass(cg, d, dirty_tiles, ndirty, tw, step, &ms[m], m == nm - 1); }
+	for (int m = 0; ok && m < nm && !compose_gpu_thread_cancelled(); m++) { if (m > 0) cg->gen++; ok = run_milestone_pass(cg, d, dirty_tiles, ndirty, tw, step, &ms[m], m == nm - 1); }
 	for (int i = 0; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
 	cg->ntemps = 0;
 	compose_look_gpu_forget(cg->look_pre_step, cg->look_pre_nt, dirty_tiles, ndirty); if (look_li < 0) cg->last_look_li = -1; else if (ok && !compose_gpu_tf_failed()) { int npre = 0; for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k] && (int)dirty_tiles[k] < nt) cg->tlist_tmp[npre++] = dirty_tiles[k]; if (npre > 0 && !compose_look_gpu_pass(&cg->look, cg->res, cg->vpool, cg->luts, cg->gen, d, look_li, cg->tlist_tmp, npre, &cg->look_pre_step, &cg->look_pre_nt, &cg->last_look_li, tw, th, step, c ? c->gpu_dirty : NULL)) for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k]) cg->late_cpu[k] = 1; }

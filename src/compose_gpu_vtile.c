@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_CACHE
 #include "compose_gpu_vtile.h"
 #include "compose_gpu_recipe.h"
+#include "compose_gpu_thread.h"
 #include "doc.h"
 #include "raster.h"
 #include "job.h"
@@ -234,9 +235,12 @@ bool compose_gpu_vtile_close_taken(void) { return g_close && plat_xchg(&g_close,
 static bool vt_flush(VtRun *v, CompGpu *cg, CompCache *c, ViewTileStore *vt) {
 	int sh = view_step_to_shift(v->step);
 	plat_gpu_res_upload_end(v->res);
-	bool ok = v->nvt == 0 || plat_gpu_res_compose_slots(v->res, v->d->w, v->d->h, v->entries, v->nentries, v->ranges, v->nvt, v->tkeys, v->oslots, v->nvt, v->step | VT_STEP_FLAG);
-	if (ok && v->nvt > 0 && v->step < 16) plat_xchg(&g_close, 1);
-	if (ok) for (int i = 0; i < v->nvt; i++) view_tiles_mark_vtile_ready(vt, sh, (int)(v->tkeys[i] & 65535u), (int)(v->tkeys[i] >> 16), c ? c->gpu_dirty : NULL);
+	bool cancelled = compose_gpu_thread_cancelled();
+	bool ok = cancelled || v->nvt == 0 || plat_gpu_res_compose_slots(v->res, v->d->w, v->d->h, v->entries, v->nentries, v->ranges, v->nvt, v->tkeys, v->oslots, v->nvt, v->step | VT_STEP_FLAG);
+	if (ok && !cancelled && !compose_gpu_thread_cancelled()) {
+		if (v->nvt > 0 && v->step < 16) plat_xchg(&g_close, 1);
+		for (int i = 0; i < v->nvt; i++) view_tiles_mark_vtile_ready(vt, sh, (int)(v->tkeys[i] & 65535u), (int)(v->tkeys[i] >> 16), c ? c->gpu_dirty : NULL);
+	}
 	for (int i = 0; i < v->ntemps; i++) {
 		if (v->temps[i].gray) plat_gpu_res_free_gray_slot(v->res, v->temps[i].buf, v->temps[i].slot);
 		else plat_gpu_res_free_slot(v->res, v->temps[i].buf, v->temps[i].slot);
@@ -266,6 +270,7 @@ int compose_gpu_vtile_sync(CompGpu *cg, CompCache *c, const Document *d, ViewTil
 	gpu_recipe_batch(compose_gpu_recipe_cache(cg));
 	plat_gpu_res_upload_begin(res);
 	for (v.vy = vy0; v.vy <= vy1 && how == VTILE_DONE; v.vy++) for (v.vx = vx0; v.vx <= vx1; v.vx++) {
+		if (compose_gpu_thread_cancelled()) { how = VTILE_CANCELLED; break; }
 		if (view_tiles_is_ready(vt, sh, v.vx, v.vy)) continue;
 		if (budget > 0 && v.nvt > 0 && plat_ticks() - t0 >= budget) break;
 		find_layers(&v);
@@ -280,6 +285,7 @@ int compose_gpu_vtile_sync(CompGpu *cg, CompCache *c, const Document *d, ViewTil
 		v.oslots[v.nvt++] = slot;
 	}
 	if (!vt_flush(&v, cg, c, vt)) how = VTILE_FAILED;
+	else if (compose_gpu_thread_cancelled()) how = VTILE_CANCELLED;
 	plat_gpu_res_upload_end(res);
 	pc_free(v.px); pc_free(v.in); pc_free(v.tkeys); pc_free(v.ranges); pc_free(v.temps); pc_free(v.entries);
 	PC_ZONE_END();

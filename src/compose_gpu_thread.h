@@ -18,6 +18,9 @@ bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt
 /* True while the background compose thread is working or has queued work. */
 bool compose_gpu_thread_busy(void);
 
+/* True on the GPU compose worker thread when a newer request has superseded the current one. */
+bool compose_gpu_thread_cancelled(void);
+
 /* False if the last background compose failed (e.g. GPU fell back to CPU route). */
 bool compose_gpu_thread_ok(void);
 

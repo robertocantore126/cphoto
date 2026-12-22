@@ -17,7 +17,7 @@ bool compose_gpu_vtile_can_use(const Document *d, int step);
 /* Closer in than 1/16 every layer in such a tile was drawn from small copies, not only the waiting one: true when that
  * happened since the last call, and all of the view is to be drawn again once the pixels are there. */
 bool compose_gpu_vtile_close_taken(void);
-enum { VTILE_FAILED, VTILE_DONE, VTILE_OTHER };
+enum { VTILE_FAILED, VTILE_DONE, VTILE_OTHER, VTILE_CANCELLED };
 int compose_gpu_vtile_sync(CompGpu *cg, CompCache *c, const Document *d, ViewTileStore *vt,
                            int step, int vtx0, int vty0, int vtx1, int vty1, uint64_t t0, uint64_t budget);
 
