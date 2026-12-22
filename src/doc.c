@@ -122,7 +122,7 @@ Rect layer_fx_bounds(const Layer *l) {
 }
 
 Rect layer_tile_bounds(const Layer *l) {
-	Rect r = surface_tile_bounds(&l->pixels);
+	Rect r = l->recipe ? layer_recipe_bounds(l->recipe) : surface_tile_bounds(&l->pixels);
 	if (l->fx_stack) {
 		for (int i = 0; i < l->fx_stack->next; i++) r = rect_union(r, surface_tile_bounds(&l->fx_stack->ext[i].pixels));
 		for (int i = 0; i < l->fx_stack->nover; i++) {
@@ -279,6 +279,8 @@ void layer_free(Layer *l) {
 	l->shape = NULL;
 	layer_lazy_release(l->lazy);
 	l->lazy = NULL;
+	layer_recipe_release(l->recipe);
+	l->recipe = NULL;
 }
 
 static void layer_copy_fields(Layer *dst, const Layer *src) {
@@ -291,6 +293,7 @@ static void layer_copy_fields(Layer *dst, const Layer *src) {
 	dst->shape = shape_retain(src->shape);
 	dst->fx = fx_retain(src->fx);
 	dst->fx_stack = fx_stack_retain(src->fx_stack);
+	dst->recipe = layer_recipe_retain(src->recipe);
 }
 
 void layer_clone(Layer *dst, const Layer *src) {
@@ -782,17 +785,10 @@ bool doc_layer_init_smart(const Document *d, Layer *l) {
 	surface_translated(&sd->source, &l->pixels, -sb.x0, -sb.y0);
 	float one[1] = { 1.0f };
 	surface_init(&sd->filter_mask, pf_make(MODE_GRAYSCALE, SAMPLE_U8, false), one);
-	sd->filters_enabled = true;
-	sd->filters_expanded = true;
-	sd->filter_mask_enabled = true;
-	sd->quad[0][0] = sb.x0; sd->quad[0][1] = sb.y0;
-	sd->quad[1][0] = sb.x1; sd->quad[1][1] = sb.y0;
-	sd->quad[2][0] = sb.x1; sd->quad[2][1] = sb.y1;
-	sd->quad[3][0] = sb.x0; sd->quad[3][1] = sb.y1;
-	l->kind = LAYER_SMART;
-	l->smart = sd;
-	l->is_background = false;
-	l->locks.position = false;
-	l->locks.transparent = false;
+	sd->filters_enabled = true; sd->filters_expanded = true; sd->filter_mask_enabled = true;
+	sd->quad[0][0] = sb.x0; sd->quad[0][1] = sb.y0; sd->quad[1][0] = sb.x1; sd->quad[1][1] = sb.y0;
+	sd->quad[2][0] = sb.x1; sd->quad[2][1] = sb.y1; sd->quad[3][0] = sb.x0; sd->quad[3][1] = sb.y1;
+	l->kind = LAYER_SMART; l->smart = sd; l->is_background = false;
+	l->locks.position = false; l->locks.transparent = false;
 	return true;
 }
