@@ -5,6 +5,7 @@
 #define PC_ENGINE_H
 
 #include "doc.h"
+#include "doc_recipe.h"
 #include "compose.h"
 #include "paint.h"
 #include "ops.h"
@@ -642,5 +643,13 @@ int m3_export_layers_to_dir(Session *s, const wchar_t *dir, bool jpeg, int quali
 
 /* M5 (engine_m5.c): Content-Aware Fill over the selection. Returns the pixels rebuilt, 0 on fail. */
 int m5_content_aware_fill(Session *s);
+
+/* Narrow-door editable LayerRecipe API (engine_defer.c): inspect, live-update earlier nodes,
+ * toggle individual steps, or explicitly materialize exact pixels on demand. */
+int engine_recipe_count(const Session *s, int layer_idx);
+bool engine_recipe_get(const Session *s, int layer_idx, int node_idx, RecipeNode *out);
+bool engine_recipe_update(Session *s, int layer_idx, int node_idx, const RecipeNode *node, bool commit, const char *label);
+bool engine_recipe_set_enabled(Session *s, int layer_idx, int node_idx, bool enabled);
+bool engine_recipe_materialize(Session *s, int layer_idx);
 
 #endif

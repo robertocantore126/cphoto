@@ -3,6 +3,7 @@
  * strokes in opposite corners dirty their own tiles, not the whole document between them. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "doc_recipe.h"
 #include "trace/trace.h"
 
 static void mark_for_layer(Session *s, const Layer *l, Rect r) {
@@ -53,6 +54,10 @@ void session_invalidate_layer(Session *s, const Layer *l) {
 		mark_for_layer(s, l, l->lazy->has_bounds ? l->lazy->bounds : doc_bounds(s->doc));
 		return;
 	}
+	if (l->recipe) {
+		Rect rb = l->recipe->bounds;
+		mark_for_layer(s, l, rect_make(rb.x0 + l->ox, rb.y0 + l->oy, rb.x1 + l->ox, rb.y1 + l->oy));
+	}
 	mark_surface(s, l, &l->pixels);
 	if (l->fx_stack) {
 		for (int k = 0; k < l->fx_stack->next; k++) mark_surface(s, l, &l->fx_stack->ext[k].pixels);
@@ -80,6 +85,7 @@ static bool same_props(const Layer *x, const Layer *y) {
 		memcmp(x->blend_if, y->blend_if, sizeof x->blend_if) == 0 &&
 		adjust_equal(&x->adjust, &y->adjust) && fx_equal(x->fx, y->fx) &&
 		x->has_mask == y->has_mask && x->mask_enabled == y->mask_enabled &&
+		layer_recipe_hash(x) == layer_recipe_hash(y) &&
 		memcmp(x->pixels.def, y->pixels.def, sizeof x->pixels.def) == 0 &&
 		memcmp(x->mask.def, y->mask.def, sizeof x->mask.def) == 0 &&
 		(x->kind != LAYER_FILL || (x->fill_kind == y->fill_kind &&

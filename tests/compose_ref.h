@@ -6,6 +6,7 @@
 
 #include "engine.h"
 #include "ops.h"
+#include "ops_recipe.h"
 #include <math.h>
 #include <string.h>
 
@@ -340,7 +341,8 @@ static void ref_compose_raster(const Layer *l, const Document *d, Rect lr, Rect 
 		float *shape = pc_alloc(n * sizeof(float), MEM_SCRATCH);
 		float *pl = pc_alloc(n * 4 * sizeof(float), MEM_SCRATCH);
 		float fill = fclamp(l->fill_opacity, 0.0f, 1.0f);
-		ref_read_rgba(&l->pixels, lr, w, h, level, src);
+		if (l->recipe) ops_recipe_read_rgba(l->recipe, lr, w, h, level, src);
+		else ref_read_rgba(&l->pixels, lr, w, h, level, src);
 		for (size_t i = 0; i < n; i++) {
 			shape[i] = src[i * 4 + 3];
 			src[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? fill : 0.0f;
@@ -369,7 +371,8 @@ static void ref_compose_raster(const Layer *l, const Document *d, Rect lr, Rect 
 		pc_free(pl); pc_free(shape); pc_free(src);
 		return;
 	} else {
-		ref_read_rgba(&l->pixels, lr, w, h, level, src);
+		if (l->recipe) ops_recipe_read_rgba(l->recipe, lr, w, h, level, src);
+		else ref_read_rgba(&l->pixels, lr, w, h, level, src);
 		ref_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
 			l->opacity * l->fill_opacity, NULL);
 	}
