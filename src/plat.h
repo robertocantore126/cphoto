@@ -402,8 +402,9 @@ typedef enum {
 typedef struct {
 	int kind;                /* GpuRecipeOpKind */
 	int ax0, ay0, ax1, ay1;  /* clipped layer-space area */
-	uint32_t lut_idx;        /* 1D or 3D LUT index in PlatGpuRes */
+	uint32_t lut_idx;        /* 1D or 3D LUT index in PlatGpuRes (DISTORT: wave seed) */
 	float p[4];              /* FILL: rgba; THRESHOLD: p[0]=thresh; BLUR: p[0]=sigma_view */
+	float ex[4];             /* DISTORT: extra shear/wave/edge params */
 	float opacity;           /* FILL: opacity */
 	int blend;               /* FILL: BlendMode */
 	int flags;               /* FILL: bit0=preserve_alpha; TRANSFORM: interp */

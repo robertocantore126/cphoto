@@ -31,7 +31,7 @@ typedef enum {
 	RECIPE_UNSHARP_MASK = 7,  /* radius, amount (%), threshold (levels) */
 	RECIPE_SURFACE_BLUR = 8,  /* edge-preserving bilateral blur (radius, threshold) */
 	RECIPE_RADIAL_BLUR = 9,   /* spin/zoom radial blur (amount, mode, quality, cx, cy) */
-	RECIPE_DISTORT = 10,      /* Twirl/Pinch/Spherize/Ripple/Polar */
+	RECIPE_DISTORT = 10,      /* Twirl/Pinch/Spherize/Ripple/Polar/Shear/Wave/ZigZag/self-Displace */
 	RECIPE_LIQUIFY = 11,      /* inverse-displacement grid (gw x gh float2) */
 	RECIPE_CAMERA_RAW = 12    /* 10-slider Camera Raw adjustment */
 } RecipeKind;
@@ -44,7 +44,14 @@ typedef struct {
 	float amount, threshold;  /* unsharp / surface / radial params */
 	float cx, cy;             /* radial / distort center (0..1) */
 	int mode, quality;        /* radial / distort mode and quality */
-	int sub_kind;             /* RECIPE_DISTORT: 0=twirl,1=pinch,2=spherize,3=ripple,4=polar */
+	int sub_kind;             /* RECIPE_DISTORT: 0=twirl,1=pinch,2=spherize,3=ripple,4=polar,5=shear,6=wave,7=zigzag,8=self-displace */
+	int waves, edge;          /* RECIPE_DISTORT: Wave/ZigZag count, edge mode */
+	unsigned seed;            /* RECIPE_DISTORT: Wave seed */
+	float wl_min, wl_max;     /* RECIPE_DISTORT: Wave wavelength range */
+	float amp_min, amp_max;   /* RECIPE_DISTORT: Wave amplitude range */
+	float dx, dy;             /* RECIPE_DISTORT: self-Displace scale */
+	bool stretch;             /* RECIPE_DISTORT: self-Displace stretch */
+	float shear_y[5];         /* RECIPE_DISTORT: Shear control points */
 	float *disp;              /* RECIPE_LIQUIFY: owned copy of gw*gh*2 displacements */
 	int disp_gw, disp_gh;
 	float disp_cell;

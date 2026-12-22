@@ -507,10 +507,11 @@ bool plat_gpu_recipe_run_transform(PlatGpuRecipe *gr, int src_idx, int sw, int s
 		if (!gr->cs_distort || gr->bufs[src_idx].cap < (uint32_t)sw * (uint32_t)sh || !ensure_f4_buf(gr, &gr->bufs[dst_idx], (uint32_t)dw * (uint32_t)dh)) {
 			plat_gpu_unlock(gr->gpu); return false;
 		}
-		struct { uint32_t sw, sh, dw, dh; float sox, soy, sstep, dstep, dox, doy, bx0, by0, bw, bh, sk, amt, mode, qual, p0, p1; } cb = {
+		struct { uint32_t sw, sh, dw, dh; float sox, soy, sstep, dstep, dox, doy, bx0, by0, bw, bh, sk, amt, mode, qual, p0, p1, p2, p3, p4, edge_f; uint32_t seed, pad0, pad1, pad2; } cb = {
 			(uint32_t)sw, (uint32_t)sh, (uint32_t)dw, (uint32_t)dh, (float)src_ox, (float)src_oy, src_step, dst_step,
 			(float)dst_ox, (float)dst_oy, (float)st->sx0, (float)st->sy0, (float)(st->sx1 - st->sx0), (float)(st->sy1 - st->sy0),
-			(float)st->flags, st->p[0], (float)st->blend, (float)st->blur_r, 0, 0 };
+			(float)st->flags, st->p[0], (float)st->blend, (float)st->blur_r, st->p[1], st->p[2], st->p[3], st->ex[0], st->ex[1], st->ex[2],
+			st->lut_idx, 0, 0, 0 };
 		if (!put(gr, gr->cb, &cb, sizeof cb)) { plat_gpu_unlock(gr->gpu); return false; }
 		ID3D11DeviceContext_CSSetShader(gr->ctx, gr->cs_distort, NULL, 0);
 		ID3D11DeviceContext_CSSetConstantBuffers(gr->ctx, 0, 1, &gr->cb);

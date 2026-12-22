@@ -38,6 +38,17 @@ static uint64_t node_hash(uint64_t h, const RecipeNode *n) {
 		h = fnv(h, &n->angle, sizeof n->angle);
 		h = fnv(h, &n->mode, sizeof n->mode);
 		h = fnv(h, &n->quality, sizeof n->quality);
+		h = fnv(h, &n->waves, sizeof n->waves);
+		h = fnv(h, &n->edge, sizeof n->edge);
+		h = fnv(h, &n->seed, sizeof n->seed);
+		h = fnv(h, &n->wl_min, sizeof n->wl_min);
+		h = fnv(h, &n->wl_max, sizeof n->wl_max);
+		h = fnv(h, &n->amp_min, sizeof n->amp_min);
+		h = fnv(h, &n->amp_max, sizeof n->amp_max);
+		h = fnv(h, &n->dx, sizeof n->dx);
+		h = fnv(h, &n->dy, sizeof n->dy);
+		h = fnv(h, &n->stretch, sizeof n->stretch);
+		h = fnv(h, n->shear_y, sizeof n->shear_y);
 		h = fnv(h, &n->dom, sizeof n->dom);
 		break;
 	case RECIPE_RADIAL_BLUR:

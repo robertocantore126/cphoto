@@ -263,8 +263,20 @@ static bool eval_chain_gpu(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 		int sw = imax(1, (int)ceilf((float)rect_w(sb) / sstep)), sh = imax(1, (int)ceilf((float)rect_h(sb) / sstep));
 		if (!eval_chain_gpu(rc, res, luts, gen, r, xf, buf_idx + 1, sb.x0, sb.y0, sw, sh, sstep)) return false;
 		GpuRecipeStep st = { .kind = GPU_RECIPE_DISTORT, .flags = xn->sub_kind, .blend = xn->mode, .blur_r = xn->quality,
-			.sx0 = sb.x0, .sy0 = sb.y0, .sx1 = sb.x1, .sy1 = sb.y1,
-			.p = { xn->sub_kind == 0 ? xn->angle : xn->amount, 0, 0, 0 } };
+			.sx0 = sb.x0, .sy0 = sb.y0, .sx1 = sb.x1, .sy1 = sb.y1, .lut_idx = (uint32_t)xn->seed,
+			.p = { xn->sub_kind == 0 ? xn->angle : xn->amount, 0, 0, 0 },
+			.ex = { 0, 0, (float)xn->edge, 0 } };
+		if (xn->sub_kind == 5) {
+			st.p[1] = xn->shear_y[0]; st.p[2] = xn->shear_y[1]; st.p[3] = xn->shear_y[2];
+			st.ex[0] = xn->shear_y[3]; st.ex[1] = xn->shear_y[4];
+		} else if (xn->sub_kind == 6) {
+			st.p[1] = (float)xn->waves; st.p[2] = xn->wl_min; st.p[3] = xn->wl_max;
+			st.ex[0] = xn->amp_min; st.ex[1] = xn->amp_max;
+		} else if (xn->sub_kind == 7) {
+			st.p[1] = (float)xn->waves;
+		} else if (xn->sub_kind == 8) {
+			st.p[1] = xn->dx; st.p[2] = xn->dy; st.p[3] = xn->stretch ? 1.0f : 0.0f;
+		}
 		if (!plat_gpu_recipe_run_transform(rc->gpu, buf_idx + 1, sw, sh, sb.x0, sb.y0, sstep, buf_idx, w, h, ox_l, oy_l, step, &st)) return false;
 		for (int i = xf + 1; i < n_nodes; i++)
 			if (!run_non_xform_node(rc, res, luts, gen, &r->nodes[i], buf_idx, ox_l, oy_l, w, h, step)) return false;
