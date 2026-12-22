@@ -2033,10 +2033,10 @@ static void c_merge_down(Session *s) {
 	} else {
 		cache_invalidate(&s->cache, rect_make(0, 0, 0, 0));
 	}
-	uint64_t pid = lo_c->parent_id;
-	doc_remove_layer(d, i);
-	d->active = i - 1;
+	uint64_t pid = lo_c->parent_id, left = up->parent_id;
+	doc_remove_layer(d, i); d->active = i - 1;
 	session_refresh_ancestor_group_fx(s, pid);
+	if (left != pid) session_refresh_ancestor_group_fx(s, left); /* the group it was in no longer shows it */
 	history_push(s, "Merge Down");
 }
 

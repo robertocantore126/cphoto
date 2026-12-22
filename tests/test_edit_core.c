@@ -4,7 +4,8 @@
  *  3. a shape moved past the canvas edge and back is the shape that was there, without being drawn again;
  *     one that was cut by the edge is drawn again
  *  4. a selection box finds the layers a pixel by pixel search finds
- *  5. layers that do not fit on the card are drawn soon, and right */
+ *  5. layers that do not fit on the card are drawn soon, and right
+ *  6. a layer merged into one below its group is gone from the group's effects too */
 #define PC_MEM_TAG MEM_MISC
 #include "compose.h"
 #include "doc_recipe.h"
@@ -13,6 +14,7 @@
 #include "io.h"
 #include "job.h"
 #include "plat.h"
+#include "psd_fx.h"
 #include "raster_defer.h"
 #include "spill.h"
 #include "trace/trace.h"
@@ -247,6 +249,35 @@ static void test_card_too_small(void) {
 	session_close_document(&s);
 }
 
+static void test_merge_out_of_group(void) {
+	Session s = { 0 };
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 900, 600, 0, "merge");
+	static const int X[3] = { 20, 600, 40 }; /* below the group, then two in it: the lower one far to the right */
+	uint64_t gid = next_id();
+	for (int i = 0; i < 4; i++) {
+		Layer l;
+		layer_init(&l, s.doc, i < 3 ? "Layer" : "Group");
+		if (i < 3) surface_fill_rect(&l.pixels, rect_xywh(X[i], 100, 150, 150), (float[4]){ 1, 0, 0, 1 });
+		else {
+			Fx fx = { 0 };
+			fx.on = true; fx.n = 1; fx.e[0] = fx_effect_default(FX_DROP_SHADOW); fx.e[0].enabled = true;
+			l.kind = LAYER_GROUP; l.id = gid; l.blend = BLEND_NORMAL;
+			layer_fx_assign(&l, &fx);
+		}
+		l.parent_id = i == 1 || i == 2 ? gid : 0;
+		doc_insert_layer(s.doc, s.doc->nlayers, &l);
+	}
+	int g = s.doc->nlayers - 1;
+	layer_rebuild_fx(s.doc, doc_layer_mut(s.doc, g));
+	Rect before = layer_fx_bounds(s.doc->layers[g]);
+	layer_select(&s, g - 2);
+	bool ran = cmd_run(&s, "layer.mergeDown");
+	Rect after = layer_fx_bounds(s.doc->layers[g - 1]);
+	check(ran && s.doc->nlayers == g && before.x1 > 600 && after.x1 > 0 && after.x1 <= 512, "a layer merged out of a group: the group's shadow no longer has it");
+	session_close_document(&s);
+}
+
 int main(void) {
 	setvbuf(stdout, NULL, _IONBF, 0);
 	par_init(); trace_init(); io_init(); spill_set_ui_thread();
@@ -254,6 +285,7 @@ int main(void) {
 	test_shape_moves();
 	test_select_box();
 	test_card_too_small();
+	test_merge_out_of_group();
 	g_gpu = plat_gpu_create();
 	if (g_gpu) {
 		test_transform_settles();

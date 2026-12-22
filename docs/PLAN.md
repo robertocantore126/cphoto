@@ -85,6 +85,23 @@ same for any number of layers; after the release they stay until the document's 
 | The document's own tiles done | 0.5 s | 2.4 to 3.8 s | 3 to 4.2 s, frames up to 35 ms |
 | Free Transform: commit returns / done | 4 ms / 0.9 s | not measured | 14 ms / 9 s |
 
+One layer changed again and again, as with a slider (2,048 MB for tiles, times until the picture is right; "ready" is the preparation in
+the background after the layer is selected, `compose_gpu_split.c`):
+
+| | Before | First change | Next ones, mean / worst | Ready |
+|---|---|---|---|---|
+| 7,900 layers, 100% zoom, one of the lower layers | 130 to 420 ms each | 5 to 28 ms | 5 to 11 / 15 ms | 0.5 to 1.6 s |
+| 7,900 layers, 25% | 3 to 28 ms | 4 to 11 ms | 5 to 9 / 17 ms | 0.05 to 0.6 s |
+| 228 layers with effects, a real document | not measured | 0.4 to 6 ms | 1 to 5 / 8 ms | 0.05 s |
+
+Brush, 8,000² document (pen down / worst move; zoomed out it is the same work plus more of the picture to show):
+
+| Soft tip, 100% | Before | Now |
+|---|---|---|
+| 1,000 px | 10 to 19 / 17 ms | 7 to 11 / 6 ms |
+| 2,000 px | 22 to 30 / 18 ms | 15 to 17 / 15 ms |
+| 5,000 px | 103 to 134 / 72 ms | 55 to 59 / 44 ms |
+
 Adjustments, fill, filters and Free Transform return in 0 to 22 ms; Save lets Rob continue after 0.1 ms (was 2.4 s).
 
 ---
@@ -102,7 +119,9 @@ call full `session_fx_settle` until measured.
 
 **1.5 After moving many layers.** Measured with 7,900 layers and 2 GB for tiles (engine without the window): release 30 to 56 ms (was 0.36 to
 1.4 s), the document's own tiles done after 2.4 s, no frame over 10 ms meanwhile. The first selection box of a session takes 0.2 to 0.3 s
-(was 1.5 to 7 s), the next ones 10 ms; "completely inside" 0.7 s the first time. Still open: the 16 ms aim for both, frame times in the
+(was 1.5 to 7 s), the next ones 10 ms; "completely inside" 0.2 s the first time (was 0.8 s). Still open: the 16 ms aim for both. The
+release is spread over the layers: with 2,160 that cannot keep an offset, 2 to 4 ms to detach them, 25 to 87 ms in `take_place`, where
+one shape cut by the canvas edge can take 5 to 30 ms to be drawn again. Frame times in the
 real window, Rob's own file, and `spill_follow` on a PC short of memory. No gate covers `app_drag_view.c`.
 
 **1.6 Free Transform right after a blur** returns in 0.13 s at 30,000²: it must know where the pixels end, so the tiles along the
@@ -123,7 +142,8 @@ upload ring wrap (`D3D11_MAP_WRITE_DISCARD`) to cap in-flight driver staging cop
 10,000-layer document and report it.
 
 **2.4 Video memory: what is left.** `GPU_ROUTE_PARTIAL` (the lower layers of a tile come from the CPU) has to stay for now: without it the
-first view of 7,900 layers took 7 s instead of 1 s and 2 GB more. It can go when item 2.7 makes the lower layers one cached picture.
+first view of 7,900 layers took 7 s instead of 1 s and 2 GB more. A change of a lower layer no longer pays for it (`compose_gpu_split.c`,
+`test_edit_split`), except the first time for a layer that is not selected, such as hiding it in the panel: 0.17 to 0.37 s at 100% zoom.
 Remaining CPU-only layer cases (`gpu_layer_cpu_reason`): knockout with fx/group/adjustment/background deep knockout, unsupported
 blend-if, `blend_interior` with fx, Equalize, unsupported spatial Look, and group fx with `blend_interior`/isolated.
 
@@ -136,15 +156,6 @@ blend-if, `blend_interior` with fx, Equalize, unsupported spatial Look, and grou
 - `compose_gpu_cp.c` (`gpu_cp_update_prefix_fp`) and `compose_gpu_graph.c` (`gpu_graph_sync`) cache per-layer fingerprints and skip
   recomputing unchanged prefixes and Normal runs / backdrop checkpoints. Per-group subtree skipping in `compose_gpu_build_masks` (needs
   a doc-level descendant dirty version to avoid stale bboxes) and incremental-vs-full fuzz verification remain open.
-
-**2.7 A tree of cached pictures over the layers.** The most promising next step. The render graph (`compose_gpu_graph.c`) already keeps closed
-groups, runs of Normal layers and what lies below the edited layer. Make the runs a balanced tree, so that changing one of 10,000 layers
-redraws about 14 merges and not a whole run. It holds only for layers that can be merged before what is below them is known: Normal, without
-clipping, blend-if or knockout. Multiply, adjustments and the like cut the run. Count first how much of a real document that leaves.
-Keep more than 8 bits per channel in the inner pictures, or rounding adds up (see `test_invariants` below).
-
-**2.8 Make the cached groups on the graphics card.** They are drawn on the processor (`pop_rgba`, `compose_gpu_graph.c`) and uploaded. Goes well
-together with 2.7.
 
 ---
 
@@ -199,9 +210,8 @@ Do not start without new measurements from the real app (2.1).
 
 - **Steady frames on 120 to 240 Hz screens.** `Present(0, 0)` shows frames as soon as they are ready. Try a waitable swap chain
   with one frame of delay.
-- **Brushes over 2,000 px.** Measured before Step 10: 64 ms on pen down and up to 20 ms per move at 5,000 px. *Code ready, unmeasured:*
-  `paint.c` now slab-allocates missing coverage tiles once per dab (`cov_slabs`) instead of per 64x64 tile, and SSE2-vectorizes the
-  `!j->lut` rim path for large hard tips.
+- **Soft brushes over 2,000 px.** 55 ms on pen down and up to 48 ms per dab at 5,000 px, and zoomed out the picture is one or two frames
+  behind: each dab changes up to 400 tiles, 100 MB. Below that needs the dabs drawn on the card, with the exact pixels computed after.
 - **Saving only what changed.** Saving after one stroke writes the whole file (3.7 GB). It needs a new file layout, and it is the
   riskiest change possible in this app. With saving in the background and 4.2 it may not be needed. Rob decides.
 
@@ -213,6 +223,10 @@ Do not start without new measurements from the real app (2.1).
   layer records.
 - Layers that live only in video memory: a lost device or a full card would lose work, and pixels at 100% would no longer be the exact ones.
 - DirectStorage and unpacking files on the card: opening is not a priority, and it does nothing for editing.
+- A tree of cached pictures over the layers. It can only merge runs of plain Normal layers at the top level, and there are none to speak of:
+  the longest is 11 layers in a real document of 228, and 10 in the made-up one of 7,900. Counted on 2026-12-22.
+- Making the cached groups on the graphics card. With no cached groups at all, a change takes the same time or less (7,900 layers: 5 to
+  8 ms without, 5 to 10 ms with them), so making them faster gains nothing. Measured on 2026-12-22.
 - Snapshots of the document in constant time and wide blurs on a coarser grid: both are there (`doc_clone_into`, `eval_tile`).
 - Vulkan, DirectX 12 with sparse textures, a new job scheduler, memory-mapped files, predicted pen input: no measurement points to them.
 - New features from Rob's list of 2026-12-21 (plugins, scripting, nodes, HDR, CMYK, RAW, new brush kinds, AI,

@@ -446,6 +446,8 @@ GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *o
 CompGpu *compose_gpu_create(PlatGpu *g);
 void compose_gpu_destroy(CompGpu *cg);
 void compose_gpu_reset_doc(CompGpu *cg);
+void compose_gpu_warm(CompGpu *cg, const Document *d, int li, const uint32_t *tiles, int nt, int step);
+void compose_gpu_note_todo(CompGpu *cg, int ntiles); /* how many tiles the coming syncs are going to draw */
 GpuRoute compose_gpu_route(const CompGpu *cg);
 void compose_gpu_set_vram_for_test(CompGpu *cg, uint64_t bytes);
 bool compose_gpu_sync(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty);

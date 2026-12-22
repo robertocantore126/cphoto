@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_STROKE
 #include "paint.h"
+#include "paint_simd.h"
 #include "job.h"
 #include "trace/trace.h"
 #include <emmintrin.h>
@@ -225,7 +226,11 @@ static inline void dab_rim_span(const DabJob *j, float *dst, int off, int px0, i
 			_mm_storeu_ps(dst + off, _mm_add_ps(cur, _mm_mul_ps(_mm_mul_ps(g, vflow), diff)));
 		}
 	}
-	if (j->lut && px1 - px0 >= 4) {
+	if (j->lut && px1 - px0 >= 8 && cpu_has_avx2()) {
+		int n = paint_simd_dab_span(dst + off, px1 - px0, j->lut, TIP_LUT_N, (float)px0, j->cx, dy2, j->inv_reach2_n, j->flow, j->ceil_);
+		px += n; off += n;
+	}
+	if (j->lut && px1 - px >= 4) {
 		const float *lut = j->lut;
 		__m128 vdy2 = _mm_set1_ps(dy2), vinv = _mm_set1_ps(j->inv_reach2_n);
 		__m128 vflow = _mm_set1_ps(j->flow), vceil = _mm_set1_ps(j->ceil_), vz = _mm_setzero_ps();
@@ -409,14 +414,15 @@ static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, flo
 	return dmg;
 }
 
-typedef struct { int tx, ty; Rect tr; Tile *pre, *dst; } ApplyTile;
-typedef struct { StrokeRenderer *s; ApplyTile *tiles; int nt; } ApplyJob;
+typedef struct { int tx, ty; Rect tr; Tile *pre, *dst; TileFill fill; } ApplyTile;
+typedef struct { StrokeRenderer *s; ApplyTile *tiles; int nt; const Surface *target; } ApplyJob;
 
 static void apply_mask_tile_g8(void *ctx, int idx) {
 	ApplyJob *j = ctx;
 	StrokeRenderer *s = j->s;
 	ApplyTile *at = &j->tiles[idx];
 	const uint8_t *pre = at->pre ? tile_pin(at->pre) : NULL;
+	surface_tile_fill(j->target, at->dst, &at->fill);
 	uint8_t *dst = tile_pin_mut(at->dst);
 	uint8_t def_g = s->pre.defbytes[0];
 	float op = fclamp(s->b.opacity, 0.0f, 1.0f);
@@ -474,6 +480,7 @@ static void apply_row_norm_sse2(uint8_t *dst, const uint8_t *pre, const uint8_t 
 	__m128i vsolid = _mm_set1_epi32((int)solid_px);
 	uint8_t sr8 = (uint8_t)solid_px, sg8 = (uint8_t)(solid_px >> 8), sb8 = (uint8_t)(solid_px >> 16);
 	int x = 0;
+	if (rw >= 8 && cpu_has_avx2()) { uint32_t dp; memcpy(&dp, def_b, 4); x = paint_simd_row_normal(dst, pre, dp, crow, srow, rw, op, src, solid_px, lock_alpha); }
 	for (; x + 4 <= rw; x += 4) {
 		__m128 vc = _mm_loadu_ps(crow + x);
 		if (srow) vc = _mm_mul_ps(vc, _mm_loadu_ps(srow + x));
@@ -534,6 +541,7 @@ static void apply_tile_rgba8(void *ctx, int idx) {
 	StrokeRenderer *s = j->s;
 	ApplyTile *at = &j->tiles[idx];
 	const uint8_t *pre = at->pre ? tile_pin(at->pre) : NULL;
+	surface_tile_fill(j->target, at->dst, &at->fill);
 	uint8_t *dst = tile_pin_mut(at->dst);
 	const uint8_t *def_b = s->pre.defbytes;
 	float op = fclamp(s->b.opacity, 0.0f, 1.0f);
@@ -595,10 +603,11 @@ static bool run_apply_tiles(StrokeRenderer *s, Rect r, Surface *target, void (*f
 	for (int ty = ty0; ty <= ty1; ty++) for (int tx = tx0; tx <= tx1; tx++) {
 		Rect tr = rect_isect(tile_rect(tx, ty), r);
 		if (!cov_rect_has_any(s, tr)) continue;
-		tiles[nt++] = (ApplyTile){ tx, ty, tr, surface_tile_get(&s->pre, tx, ty), surface_tile_mut(target, tx, ty) };
+		tiles[nt] = (ApplyTile){ tx, ty, tr, surface_tile_get(&s->pre, tx, ty), NULL, { NULL, false } };
+		tiles[nt].dst = surface_tile_claim(target, tx, ty, &tiles[nt].fill); nt++;
 	}
 	if (nt > 0) {
-		ApplyJob job = { s, tiles, nt };
+		ApplyJob job = { s, tiles, nt, target };
 		if (nt == 1) fn(&job, 0);
 		else par_for(nt, fn, &job);
 	}

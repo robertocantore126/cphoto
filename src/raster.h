@@ -65,6 +65,11 @@ void tile_meta_get(const Surface *s, Tile *t, TileMeta *out);
 bool tile_meta_known(const Surface *s, Tile *t, TileMeta *out);
 Rect surface_nonzero_bounds_in(const Surface *s, Rect lr);
 Tile *surface_tile_mut(Surface *s, int tx, int ty);   /* unique, created from default; pin_mut to write */
+/* The same in two halves, for many tiles at once: claim each on the thread that owns the surface, then fill them on any threads.
+ * Until it is filled nobody may read the tile. */
+typedef struct { Tile *from; bool todo; } TileFill;
+Tile *surface_tile_claim(Surface *s, int tx, int ty, TileFill *fill);
+void surface_tile_fill(const Surface *s, Tile *t, TileFill *fill);
 void surface_drop_tile(Surface *s, int tx, int ty);
 void surface_put_tile(Surface *s, int tx, int ty, Tile *t); /* takes the caller's reference */
 void surface_put_tile_raw(Surface *s, int tx, int ty, Tile *t); /* initial load: preserves pyr */

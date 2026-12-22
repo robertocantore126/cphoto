@@ -175,30 +175,38 @@ static void fill_default(const Surface *s, uint8_t *data) {
 	for (size_t p = 0; p < n; p++) memcpy(data + p * bpp, s->defbytes, bpp);
 }
 
-Tile *surface_tile_mut(Surface *s, int tx, int ty) {
+Tile *surface_tile_claim(Surface *s, int tx, int ty, TileFill *fill) {
 	s->ver = next_surface_ver();
 	surface_pyr_inval_tile(s, tx, ty);
 	surface_detach(s);
-	size_t bytes = surface_tile_bytes(s);
 	int i = find_slot(s, tx, ty);
-	if (i >= 0) {
-		Tile *t = s->slots[i].t;
-		if (t->refs == 1) return t;
-		Tile *c = tile_new(bytes);
-		uint8_t *d = tile_pin_mut(c);
-		memcpy(d, tile_pin(t), bytes);
-		tile_unpin(t);
-		tile_unpin_mut(c);
+	*fill = (TileFill){ NULL, false };
+	if (i >= 0 && s->slots[i].t->refs == 1) return s->slots[i].t;
+	Tile *c = tile_new(surface_tile_bytes(s));
+	fill->todo = true;
+	if (i >= 0) { fill->from = s->slots[i].t; s->slots[i].t = c; }
+	else insert_tile(s, tx, ty, c);
+	return c;
+}
+
+void surface_tile_fill(const Surface *s, Tile *t, TileFill *fill) {
+	if (!fill->todo) return;
+	uint8_t *d = tile_pin_mut(t);
+	if (fill->from) {
+		memcpy(d, tile_pin(fill->from), surface_tile_bytes(s));
+		tile_unpin(fill->from);
 		PC_COUNT(C_TILE_COW_COPY, 1);
-		s->slots[i].t = c;
-		tile_mark_cold(t); /* only the history holds the old bytes now: first to go to disk */
-		tile_release(t);
-		return c;
-	}
-	Tile *t = tile_new(bytes);
-	fill_default(s, tile_pin_mut(t));
+		tile_mark_cold(fill->from); /* only the history holds the old bytes now: first to go to disk */
+		tile_release(fill->from);
+	} else fill_default(s, d);
 	tile_unpin_mut(t);
-	insert_tile(s, tx, ty, t);
+	*fill = (TileFill){ NULL, false };
+}
+
+Tile *surface_tile_mut(Surface *s, int tx, int ty) {
+	TileFill fill;
+	Tile *t = surface_tile_claim(s, tx, ty, &fill);
+	surface_tile_fill(s, t, &fill);
 	return t;
 }
 

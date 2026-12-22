@@ -244,8 +244,8 @@ static void hot_recompute_visibility(DocHotTable *h) {
 			p = h->rows[p].parent_idx;
 		}
 		h->rows[i].depth = (uint8_t)dep;
-		h->rows[i].flags &= (uint16_t)~HOT_ANC_VIS;
-		if (avis) h->rows[i].flags |= HOT_ANC_VIS;
+		uint16_t fl = h->rows[i].flags & (uint16_t)~HOT_ANC_VIS; /* in one step, see hot_patch */
+		h->rows[i].flags = avis ? (uint16_t)(fl | HOT_ANC_VIS) : fl;
 	}
 }
 
@@ -316,9 +316,12 @@ static bool hot_patch(DocHotTable *h, const Document *d, bool settle) {
 		if (r->id != l->id || r->kind != l->kind || r->parent_idx != pidx) return false;
 		bool oldvis = (r->flags & HOT_VISIBLE) != 0;
 		int oldsel = (r->flags & HOT_SELECTED) != 0;
-		uint16_t anc = r->flags & HOT_ANC_VIS;
-		hot_fill_row(r, l);
-		r->flags |= anc;
+		/* Other threads read the rows meanwhile, without the lock: one written in two steps, first without HOT_ANC_VIS, was
+		 * a hidden layer to them, and a group's effects were built without it. */
+		HotLayer now = *r;
+		hot_fill_row(&now, l);
+		now.flags |= r->flags & HOT_ANC_VIS;
+		if (memcmp(&now, r, sizeof now)) *r = now;
 		if (oldvis != l->visible) vis_changed = true;
 		h->nselected_flag += ((r->flags & HOT_SELECTED) != 0) - oldsel;
 	}

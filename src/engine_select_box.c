@@ -54,6 +54,12 @@ static bool mini_shows(const Layer *l, Rect box) {
 	return false;
 }
 
+/* A pixel that shows outside box, by the small copies alone. */
+static bool mini_shows_outside(const Layer *l, Rect tb, Rect box) {
+	return mini_shows(l, rect_make(tb.x0, tb.y0, tb.x1, box.y0)) || mini_shows(l, rect_make(tb.x0, box.y1, tb.x1, tb.y1)) ||
+		mini_shows(l, rect_make(tb.x0, tb.y0, box.x0, tb.y1)) || mini_shows(l, rect_make(box.x1, tb.y0, tb.x1, tb.y1));
+}
+
 static bool mask_cuts(const Layer *l) { return l->has_mask && l->mask_enabled && l->mask.def[0] <= 0.5f / 255.0f; }
 
 typedef struct { const Document *d; const int *v; uint8_t *seen; Rect box; bool whole; } SeenJob;
@@ -64,11 +70,12 @@ static void seen_worker(void *ctx, int i) {
 	bool cut = mask_cuts(l), apart = rect_is_empty(rect_isect(tb, j->box));
 	if (!cut && j->whole && (apart || rect_in_rect(tb, j->box))) j->seen[j->v[i]] = mini_shows(l, tb) || !rect_is_empty(surface_content_bounds(&l->pixels));
 	else if (!cut && !j->whole && mini_shows(l, j->box)) j->seen[j->v[i]] = 1;
+	else if (!cut && j->whole && mini_shows_outside(l, tb, j->box)) j->seen[j->v[i]] = 2;
 	else if (!apart || j->whole) (void)layer_pick_bounds(j->d, l);
 }
 
 /* On every core, what the box decides on: 1 for a layer that shows a pixel in it (whole: one anywhere, asked for the
- * layers fully inside or outside), else its bounds are found and remembered with the surface. */
+ * layers fully inside or outside; 2 for one across the edge that shows a pixel outside), else its bounds are found and remembered with the surface. */
 static uint8_t *layers_seen(const Document *d, Rect box, bool whole, bool in_groups) {
 	uint8_t *seen = xcalloc((size_t)imax(1, d->nlayers), 1);
 	int n = 0, *v = xmalloc((size_t)imax(1, d->nlayers) * sizeof(int));
@@ -135,6 +142,7 @@ int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool w
 				if (!whole && rect_is_empty(rect_isect(tb, box))) continue;
 				if (!whole && seen[i]) { hit[target] = 1; continue; }
 				if (whole && !mask_cuts(l)) {
+					if (seen[i] == 2) { hit[target] = 2; continue; }
 					if (rect_in_rect(tb, box)) {
 						if (seen[i]) hit[target] = 1;
 						continue;

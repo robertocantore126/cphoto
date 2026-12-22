@@ -15,6 +15,9 @@ bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt
                                int tw, int step, int vtx0, int vty0, int vtx1, int vty1,
                                int rtx0, int rty0, int rtx1, int rty1, bool zoom_out);
 
+/* A request would get the tiles on screen ready for changes of the selected layer (compose_gpu_warm). */
+bool compose_gpu_thread_warm_due(CompGpu *cg, const Document *d, int step, int vtx0, int vty0, int vtx1, int vty1);
+
 /* True while the background compose thread is working or has queued work. */
 bool compose_gpu_thread_busy(void);
 

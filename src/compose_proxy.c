@@ -171,6 +171,7 @@ static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, ViewTile
 	}
 	compose_gpu_sort_center_out(order, no, tw, (vtx0 + vtx1) / 2, (vty0 + vty1) / 2);
 	no = compose_ready_tiles_gpu(d, order, no, tw, step, pass_ring ? 0.0 : 6.0);
+	compose_gpu_note_todo(cg, no);
 	for (int oi = 0; oi < no; oi++) {
 		uint32_t idx = order[oi]; if (!view_tiles_doc_is_ready(vt, step, idx)) has_cold = true;
 		batch[nb++] = idx; int max_lim = step >= 16 ? 64 : ((d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64));
@@ -225,7 +226,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	compose_gpu_xf_sync(s_cg, d);
 	if (CPHOTO_SW(CPHOTO_RENDER_THREAD)) {
 		more = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, rtx0, rty0, rtx1, rty1, cur_step);
-		ok = (!(vis_dirty || more) || compose_gpu_thread_submit(s_cg, d, vt, tw, cur_step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, zoom_out)) && compose_gpu_thread_ok();
+		ok = (!(vis_dirty || more || compose_gpu_thread_warm_due(s_cg, d, cur_step, vtx0, vty0, vtx1, vty1)) || compose_gpu_thread_submit(s_cg, d, vt, tw, cur_step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, zoom_out)) && compose_gpu_thread_ok();
 		if (!whole && vis_dirty && ok) { compose_gpu_thread_wait(fmin(ms, 10.0)); ok = compose_gpu_thread_ok(); vis_dirty = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step); }
 	} else {
 		compose_gpu_thread_wait_idle(); compose_gpu_tf_apply_current(compose_gpu_res(s_cg)); view_tiles_composing(vt, UINT32_MAX);

@@ -56,6 +56,7 @@ static bool worker_sync_box(CompGpu *cg, const Document *d, ViewTileStore *vt,
 	compose_gpu_sort_center_out(order, no, tw, (vtx0 + vtx1) / 2, (vty0 + vty1) / 2);
 	if (!compose_gpu_thread_cancelled()) no = compose_ready_tiles_gpu(d, order, no, tw, step, pass_ring ? 0.0 : 6.0);
 	else no = 0;
+	compose_gpu_note_todo(cg, no);
 	for (int oi = 0; oi < no; oi++) {
 		if (compose_gpu_thread_cancelled()) { nb = 0; break; }
 		batch[nb++] = order[oi];
@@ -78,6 +79,29 @@ static bool worker_sync_box(CompGpu *cg, const Document *d, ViewTileStore *vt,
 	}
 	if (order != stack_ord) pc_free(order);
 	return ok;
+}
+
+/* Nothing is left to draw: the layer that is selected is the one to be changed next. */
+static void warm_active(const GpuComposeReq *q) {
+	const Document *d = &q->snap;
+	if (compose_gpu_route(q->cg) != GPU_ROUTE_PARTIAL || q->tf_snap || q->step >= 16 || d->active < 0 || d->active >= d->nlayers) return;
+	if (!view_tiles_all_vis_ready(q->vt, NULL, q->tw, q->rtx0, q->rty0, q->rtx1, q->rty1, q->step)) return;
+	const Layer *l = d->layers[d->active];
+	int x0 = q->rtx0, y0 = q->rty0, x1 = q->rtx1, y1 = q->rty1; /* the ring round the view is drawn after every change too */
+	if (l->kind != LAYER_GROUP && l->kind != LAYER_ADJUSTMENT && l->kind != LAYER_FILL && l->pixels.count > 0) {
+		Rect b = surface_tile_bounds(&l->pixels); int m = l->fx_stack ? TILE_SIZE : 0; /* its shadow */
+		x0 = imax(x0, tile_of(b.x0 + l->ox - m)); y0 = imax(y0, tile_of(b.y0 + l->oy - m));
+		x1 = imin(x1, tile_of(b.x1 + l->ox - 1 + m)); y1 = imin(y1, tile_of(b.y1 + l->oy - 1 + m));
+	}
+	enum { MOST = 512 }; /* as many as the split keeps */
+	uint32_t t[MOST]; int n = 0;
+	for (int ty = y0; ty <= y1; ty++) for (int tx = x0; tx <= x1; tx++) {
+		uint32_t i = (uint32_t)(ty * q->tw + tx);
+		if (n == MOST) return;
+		if (view_tiles_doc_is_ready(q->vt, q->step, i)) t[n++] = i;
+	}
+	compose_gpu_sort_center_out(t, n, q->tw, (x0 + x1) / 2, (y0 + y1) / 2);
+	if (n > 0 && compose_ready_tiles_gpu(d, t, n, q->tw, q->step, 0.0) == n) compose_gpu_warm(q->cg, d, d->active, t, n, q->step);
 }
 
 static void gct_worker_fn(void *arg) {
@@ -126,6 +150,7 @@ static void gct_worker_fn(void *arg) {
 					cancelled = cancelled || compose_gpu_thread_cancelled();
 				}
 			}
+			if (ok && !cancelled) warm_active(&req);
 			compose_gpu_tf_snap_bind(NULL);
 		}
 		t_gct_req_seq = 0;
@@ -158,9 +183,19 @@ static bool gct_ensure_started(void) {
 
 /* The same picture asked again: starting over would only throw away what is done of it. */
 static bool same_request(const GpuComposeReq *a, const GpuComposeReq *b) {
-	return a->valid && a->cg == b->cg && a->vt == b->vt && a->snap.id == b->snap.id && a->snap.llist == b->snap.llist && a->snap.nlayers == b->snap.nlayers &&
+	return a->valid && a->cg == b->cg && a->vt == b->vt && a->snap.id == b->snap.id && a->snap.llist == b->snap.llist && a->snap.nlayers == b->snap.nlayers && a->snap.active == b->snap.active &&
 		a->tf_snap == b->tf_snap && a->tw == b->tw && a->step == b->step && a->edits == b->edits && a->zoom_out == b->zoom_out &&
 		!memcmp(&a->vtx0, &b->vtx0, 8 * sizeof(int));
+}
+
+/* Another layer is selected, or it is seen in another place: worth a request with nothing to draw. */
+bool compose_gpu_thread_warm_due(CompGpu *cg, const Document *d, int step, int vtx0, int vty0, int vtx1, int vty1) {
+	static uint64_t s_id; static int s_at[5];
+	if (compose_gpu_thread_busy() || compose_gpu_route(cg) != GPU_ROUTE_PARTIAL || d->active < 0 || d->active >= d->nlayers) return false;
+	int at[5] = { step, vtx0, vty0, vtx1, vty1 };
+	if (s_id == d->layers[d->active]->id && !memcmp(at, s_at, sizeof at)) return false;
+	s_id = d->layers[d->active]->id; memcpy(s_at, at, sizeof at);
+	return true;
 }
 
 bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt,
@@ -170,7 +205,7 @@ bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt
 	compose_kids_ensure(d);
 	GpuTfSnap *tf_snap = compose_gpu_tf_snap_hold();
 	GpuComposeReq req = { cg, vt, { 0 }, tf_snap, tw, step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, view_tiles_edits(vt), 0, zoom_out, true };
-	req.snap.id = d->id; req.snap.llist = d->llist; req.snap.nlayers = d->nlayers; /* only to compare */
+	req.snap.id = d->id; req.snap.llist = d->llist; req.snap.nlayers = d->nlayers; req.snap.active = d->active; /* only to compare */
 	plat_rw_shared(&g_gct.lock);
 	bool same = g_gct.pending.valid ? same_request(&g_gct.pending, &req)
 		: g_gct.working && same_request(&g_gct.run, &req) && g_gct.run.seq == (uint64_t)plat_add64(&g_gct.seq, 0);
