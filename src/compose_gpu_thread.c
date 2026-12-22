@@ -1,0 +1,169 @@
+/* Dedicated background GPU compose worker thread (Plan 2.2, Step 9). */
+#define PC_MEM_TAG MEM_CACHE
+#include "compose_gpu_thread.h"
+#include "compose_gpu_vtile.h"
+#include "doc.h"
+#include "plat.h"
+#include "trace/trace.h"
+#include <string.h>
+
+typedef struct {
+	CompGpu *cg;
+	ViewTileStore *vt;
+	Document snap;
+	int tw, step;
+	int vtx0, vty0, vtx1, vty1;
+	int rtx0, rty0, rtx1, rty1;
+	bool zoom_out;
+	bool valid;
+} GpuComposeReq;
+
+static struct {
+	PlatRw lock;
+	void *wake_ev;
+	void *idle_ev;
+	bool started;
+	bool working;
+	bool last_ok;
+	GpuComposeReq pending;
+} g_gct = { .last_ok = true };
+
+static bool worker_sync_box(CompGpu *cg, const Document *d, ViewTileStore *vt,
+                            int tw, int tx0, int ty0, int tx1, int ty1, int pass_ring,
+                            int vtx0, int vty0, int vtx1, int vty1, int step,
+                            uint64_t t0, uint64_t budget) {
+	uint32_t stack_ord[256], batch[64];
+	int max_o = (step >= 16 && !CPHOTO_SW(CPHOTO_ZOOM_MAX_STEP8)) ? 4096 : 256;
+	uint32_t *order = max_o > 256 ? (uint32_t *)pc_alloc((size_t)max_o * sizeof(uint32_t), MEM_SCRATCH) : stack_ord;
+	int no = 0, nb = 0;
+	bool ok = true;
+	for (int ty = ty0; ty <= ty1 && no < max_o; ty++) for (int tx = tx0; tx <= tx1 && no < max_o; tx++) {
+		if (pass_ring && tx >= vtx0 && tx <= vtx1 && ty >= vty0 && ty <= vty1) continue;
+		uint32_t idx = (uint32_t)(ty * tw + tx);
+		if (view_tiles_doc_is_ready(vt, step, idx)) continue;
+		order[no++] = idx;
+	}
+	compose_gpu_sort_center_out(order, no, tw, (vtx0 + vtx1) / 2, (vty0 + vty1) / 2);
+	no = compose_ready_tiles(d, order, no, tw, 1, pass_ring ? 0.0 : 6.0);
+	for (int oi = 0; oi < no; oi++) {
+		batch[nb++] = order[oi];
+		int max_lim = step >= 16 ? 64 : (d->nlayers >= 256 ? 16 : 64);
+		if (nb >= max_lim) {
+			if (!compose_gpu_sync_view(cg, NULL, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) { ok = false; break; }
+			for (int k = 0; k < nb; k++) view_tiles_doc_mark_ready(vt, step, batch[k]);
+			nb = 0;
+			if (plat_ticks() - t0 >= budget) break;
+		}
+	}
+	if (ok && nb > 0) {
+		if (!compose_gpu_sync_view(cg, NULL, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) ok = false;
+		else for (int k = 0; k < nb; k++) view_tiles_doc_mark_ready(vt, step, batch[k]);
+	}
+	if (order != stack_ord) pc_free(order);
+	return ok;
+}
+
+static void gct_worker_fn(void *arg) {
+	(void)arg;
+	trace_thread_name("gpu-compose");
+	for (;;) {
+		plat_rw_exclusive(&g_gct.lock);
+		if (!g_gct.pending.valid) {
+			g_gct.working = false;
+			if (g_gct.idle_ev) plat_event_set(g_gct.idle_ev);
+			plat_rw_exclusive_done(&g_gct.lock);
+			plat_event_wait(g_gct.wake_ev, 250);
+			continue;
+		}
+		GpuComposeReq req = g_gct.pending;
+		g_gct.pending.valid = false;
+		g_gct.working = true;
+		plat_rw_exclusive_done(&g_gct.lock);
+
+		PC_ZONE_BEGIN("gpu_thread.compose", CAT_WORKER);
+		uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
+		uint64_t budget = (freq * 16ULL) / 1000ULL;
+		int run_step = req.zoom_out ? imin(64, req.step * 2) : req.step;
+		bool ok = (run_step >= 16 && compose_gpu_vtile_can_use(&req.snap, run_step))
+			? compose_gpu_vtile_sync(req.cg, NULL, &req.snap, req.vt, run_step, req.vtx0, req.vty0, req.vtx1, req.vty1, t0, budget)
+			: worker_sync_box(req.cg, &req.snap, req.vt, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, 0,
+			                  req.vtx0, req.vty0, req.vtx1, req.vty1, run_step, t0, budget);
+		if (ok && !req.zoom_out && view_tiles_all_vis_ready(req.vt, NULL, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, req.step)) {
+			uint64_t rb = (freq * 4ULL) / 1000ULL;
+			if (plat_ticks() - t0 < rb) {
+				ok = worker_sync_box(req.cg, &req.snap, req.vt, req.tw, req.rtx0, req.rty0, req.rtx1, req.rty1, 1,
+				                     req.vtx0, req.vty0, req.vtx1, req.vty1, req.step, t0, rb);
+			}
+		}
+		doc_free_fields_later(&req.snap);
+		PC_ZONE_END();
+
+		plat_rw_exclusive(&g_gct.lock);
+		g_gct.last_ok = ok;
+		if (!g_gct.pending.valid) {
+			g_gct.working = false;
+			if (g_gct.idle_ev) plat_event_set(g_gct.idle_ev);
+		}
+		plat_rw_exclusive_done(&g_gct.lock);
+	}
+}
+
+static bool gct_ensure_started(void) {
+	if (g_gct.started) return true;
+	g_gct.wake_ev = plat_event_create();
+	g_gct.idle_ev = plat_event_create();
+	if (!g_gct.wake_ev || !g_gct.idle_ev) return false;
+	if (!plat_thread_start(gct_worker_fn, NULL, "gpu-compose")) return false;
+	g_gct.started = true;
+	return true;
+}
+
+bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt,
+                               int tw, int step, int vtx0, int vty0, int vtx1, int vty1,
+                               int rtx0, int rty0, int rtx1, int rty1, bool zoom_out) {
+	if (!cg || !d || !vt) return false;
+	compose_kids_ensure(d);
+	Document snap = { 0 };
+	doc_clone_into(&snap, d);
+	plat_rw_exclusive(&g_gct.lock);
+	if (!gct_ensure_started()) {
+		plat_rw_exclusive_done(&g_gct.lock);
+		doc_free_fields_later(&snap);
+		return false;
+	}
+	if (g_gct.pending.valid) doc_free_fields_later(&g_gct.pending.snap);
+	g_gct.pending = (GpuComposeReq){ cg, vt, snap, tw, step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, zoom_out, true };
+	g_gct.last_ok = true;
+	plat_event_set(g_gct.wake_ev);
+	plat_rw_exclusive_done(&g_gct.lock);
+	return true;
+}
+
+bool compose_gpu_thread_busy(void) {
+	plat_rw_shared(&g_gct.lock);
+	bool b = g_gct.working || g_gct.pending.valid;
+	plat_rw_shared_done(&g_gct.lock);
+	return b;
+}
+
+bool compose_gpu_thread_ok(void) {
+	plat_rw_shared(&g_gct.lock);
+	bool ok = g_gct.last_ok;
+	plat_rw_shared_done(&g_gct.lock);
+	return ok;
+}
+
+void compose_gpu_thread_wait_idle(void) {
+	if (!g_gct.started) return;
+	for (;;) {
+		plat_rw_exclusive(&g_gct.lock);
+		if (g_gct.pending.valid) {
+			doc_free_fields_later(&g_gct.pending.snap);
+			g_gct.pending.valid = false;
+		}
+		bool busy = g_gct.working;
+		plat_rw_exclusive_done(&g_gct.lock);
+		if (!busy) return;
+		plat_event_wait(g_gct.idle_ev, 10);
+	}
+}

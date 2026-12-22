@@ -64,11 +64,13 @@ static void build_test_doc(Session *s, int w, int h) {
 }
 
 static bool settle_view(PlatGpu *g, Session *s, const PlatGpuViewParams *vp, int max_frames) {
-	for (int f = 0; f < max_frames; f++) {
+	int lim = max_frames < 200 ? 200 : max_frames;
+	for (int f = 0; f < lim; f++) {
 		compose_gpu_view_budget(50.0);
 		if (!compose_gpu_view_frame(g, &s->cache, s->doc, vp)) return false;
 		plat_gpu_timer_frame_end(g);
 		if (!compose_gpu_view_behind()) return true;
+		plat_sleep(3);
 	}
 	return !compose_gpu_view_behind();
 }
@@ -315,6 +317,16 @@ static void test_30k_gpu_canvas(PlatGpu *g) {
 	int md_cp2 = ok_cp2 ? compare_100_vs_ref(s.doc, &vp_100, fb) : 255;
 	snprintf(msg, sizeof msg, "30,000^2 checkpoints (62 layers + top edit): diff1=%d diff2=%d (<=2)", md_cp1, md_cp2);
 	check(ok_cp1 && ok_cp2 && md_cp1 <= 2 && md_cp2 <= 2, msg);
+
+	/* Step 9: non-blocking UI frame on 62-layer 30,000^2 edit (composing runs on worker thread). */
+	layer_set_opacity(&s, s.doc->active, 0.45f, true);
+	uint64_t ut0 = plat_ticks();
+	bool nb_ok = compose_gpu_view_frame(g, &s.cache, s.doc, &vp_100);
+	double ui_ms = (double)(plat_ticks() - ut0) * 1000.0 / (double)plat_tick_freq();
+	bool ok_nb_done = nb_ok && settle_view(g, &s, &vp_100, 200) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	int md_nb = ok_nb_done ? compare_100_vs_ref(s.doc, &vp_100, fb) : 255;
+	snprintf(msg, sizeof msg, "async compose thread: UI frame %.2f ms (<15 ms), settled diff=%d/255", ui_ms, md_nb);
+	check(ok_nb_done && ui_ms < 15.0 && md_nb <= 2, msg);
 
 	pc_free(fb);
 	compose_gpu_view_drop();

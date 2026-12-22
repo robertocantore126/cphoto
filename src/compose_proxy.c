@@ -3,6 +3,7 @@
 #include "compose.h"
 #include "compose_view_tiles.h"
 #include "compose_gpu_vtile.h"
+#include "compose_gpu_thread.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <math.h>
@@ -187,6 +188,7 @@ CompGpu *compose_gpu_view_cg(void) { return g_view_cg; }
 /* The display's device is going away: drop what hangs from it now. A new device may land at the
  * same address, and by then this one's lock and context are freed. */
 void compose_gpu_view_drop(void) {
+	compose_gpu_thread_wait_idle();
 	render_thread_drop();
 	if (g_view_cg) compose_gpu_destroy(g_view_cg);
 	g_view_cg = NULL;
@@ -203,11 +205,11 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	if (nt != c->tw * c->th) { PC_ZONE_END(); return false; }
 	ViewTileStore *vt = compose_gpu_view_tiles(s_cg); static int s_shown_step = 0;
 	if (g_view_reset || view_tiles_ensure_doc(vt, d->id, d->w, d->h)) {
-		s_shown_step = 0; memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
-		compose_gpu_reset_doc(s_cg); view_tiles_ensure_doc(vt, d->id, d->w, d->h); g_view_reset = false;
+		compose_gpu_thread_wait_idle(); s_shown_step = 0; memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
+		compose_gpu_reset_doc(s_cg); view_tiles_ensure_doc(vt, d->id, d->w, d->h); plat_gpu_res_ensure_pool(compose_gpu_res(s_cg), 64); g_view_reset = false;
 	}
 	render_thread_requeue_ready(c, d); render_thread_upload_prefetch(s_cg, d, vt, tw);
-	if (c->gpu_dirty_gen != g_view_synced_gen) view_tiles_sync_dirty(vt, c->gpu_dirty, nt);
+	if (c->gpu_dirty_gen != g_view_synced_gen) { view_tiles_sync_dirty(vt, c->gpu_dirty, nt); if (!compose_gpu_tf_active()) memset(c->gpu_dirty, 0, (size_t)nt); }
 	g_view_synced_gen = c->gpu_dirty_gen;
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
 	if (vp->mip_shift > cur_step && (vp->mip_shift == 2 || vp->mip_shift == 4 || vp->mip_shift == 8)) cur_step = vp->mip_shift;
@@ -217,27 +219,25 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	bool vis_ready = view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step);
 	bool whole = g_view_whole; g_view_whole = false; double ms = g_view_ms; g_view_ms = 14.0;
 	if (!vis_ready && ((ms <= 0.0 && s_shown_step > 0) || compose_gpu_zoom_defer(cur_step, s_shown_step))) { g_view_has_more = true; g_view_working = true; PlatGpuViewParams pvp = *vp; pvp.mip_shift = s_shown_step; bool pres = compose_gpu_present(s_cg, g, &pvp); PC_ZONE_END(); return pres; }
-	int rtx0 = vtx1 >= vtx0 ? imax(0, vtx0 - 1) : 0, rty0 = vty1 >= vty0 ? imax(0, vty0 - 1) : 0;
-	int rtx1 = vtx1 >= vtx0 ? imin(tw - 1, vtx1 + 1) : -1, rty1 = vty1 >= vty0 ? imin(th - 1, vty1 + 1) : -1;
+	int rtx0 = vtx1 >= vtx0 ? imax(0, vtx0 - 1) : 0, rty0 = vty1 >= vty0 ? imax(0, vty0 - 1) : 0, rtx1 = vtx1 >= vtx0 ? imin(tw - 1, vtx1 + 1) : -1, rty1 = vty1 >= vty0 ? imin(th - 1, vty1 + 1) : -1;
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq(), budget = (uint64_t)((double)freq * fmax(ms, 1.0) / 1000.0);
-	bool zoom_out = s_shown_step > 0 && cur_step > s_shown_step && !CPHOTO_SW(CPHOTO_ZOOM_SYNC); int run_step = zoom_out ? imin(64, cur_step * 2) : cur_step;
-	bool ok = (run_step >= 16 && compose_gpu_vtile_can_use(d, run_step)) ? compose_gpu_vtile_sync(s_cg, c, d, vt, run_step, vtx0, vty0, vtx1, vty1, t0, budget) : sync_tile_box(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, run_step, zoom_out ? 0x80u : 0u, t0, budget);
-	bool vis_dirty = false;
-	for (int ty = vty0; ty <= vty1; ty++) for (int tx = vtx0; tx <= vtx1; tx++) {
-		uint32_t idx = (uint32_t)(ty * tw + tx);
-		if (c->gpu_dirty[idx] || !view_tiles_doc_is_ready(vt, cur_step, idx)) vis_dirty = true;
+	bool zoom_out = s_shown_step > 0 && cur_step > s_shown_step && !CPHOTO_SW(CPHOTO_ZOOM_SYNC), ok = true, vis_dirty = !vis_ready, more = false;
+	if (!whole && !compose_gpu_tf_active() && CPHOTO_SW(CPHOTO_RENDER_THREAD)) {
+		more = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, rtx0, rty0, rtx1, rty1, cur_step);
+		if (vis_dirty || more) compose_gpu_thread_submit(s_cg, d, vt, tw, cur_step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, zoom_out);
+		ok = compose_gpu_thread_ok();
+	} else {
+		compose_gpu_thread_wait_idle();
+		int run_step = zoom_out ? imin(64, cur_step * 2) : cur_step;
+		ok = (run_step >= 16 && compose_gpu_vtile_can_use(d, run_step)) ? compose_gpu_vtile_sync(s_cg, c, d, vt, run_step, vtx0, vty0, vtx1, vty1, t0, budget) : sync_tile_box(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, run_step, zoom_out ? 0x80u : 0u, t0, budget);
+		vis_dirty = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step);
+		uint64_t ring_budget = (freq * 4ULL) / 1000ULL;
+		if (ok && !vis_dirty && plat_ticks() - t0 < ring_budget) ok = sync_tile_box(s_cg, c, d, vt, tw, rtx0, rty0, rtx1, rty1, 1, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, ring_budget);
+		more = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, rtx0, rty0, rtx1, rty1, cur_step);
 	}
-	uint64_t ring_budget = (freq * 4ULL) / 1000ULL;
-	if (ok && !vis_dirty && plat_ticks() - t0 < ring_budget)
-		ok = sync_tile_box(s_cg, c, d, vt, tw, rtx0, rty0, rtx1, rty1, 1, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, ring_budget);
-	bool more = false;
-	for (int ty = rty0; !more && ty <= rty1; ty++) for (int tx = rtx0; tx <= rtx1; tx++) {
-		uint32_t idx = (uint32_t)(ty * tw + tx);
-		if (c->gpu_dirty[idx] || !view_tiles_doc_is_ready(vt, cur_step, idx)) { more = true; break; }
-	}
-	if (ok && !vis_dirty && !more && !render_thread_pending())
+	if (ok && !vis_dirty && !more && !render_thread_pending() && !compose_gpu_thread_busy())
 		compose_gpu_prefetch_next_zoom(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, cur_step, t0, freq);
-	g_view_has_more = more; g_view_behind = ok && vis_dirty; g_view_working = ok; if (ok) s_shown_step = cur_step;
+	g_view_has_more = more || compose_gpu_thread_busy(); g_view_behind = ok && vis_dirty; g_view_working = ok; if (ok) s_shown_step = cur_step;
 	if (!ok) { PC_ZONE_END(); return false; }
 	PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step;
 	PC_ZONE_BEGIN_ID(zp, "gpu.present", CAT_UI);
@@ -248,7 +248,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 }
 
 bool compose_gpu_view_pending(const CompCache *c) {
-	return g_view_working && c && c->gpu_dirty && (g_view_has_more || c->gpu_dirty_gen != g_view_synced_gen || render_thread_pending());
+	return g_view_working && c && c->gpu_dirty && (g_view_has_more || c->gpu_dirty_gen != g_view_synced_gen || render_thread_pending() || compose_gpu_thread_busy());
 }
 bool compose_gpu_view_behind(void) { return g_view_behind; }
 bool compose_gpu_view_active(void) { return g_view_working; }
