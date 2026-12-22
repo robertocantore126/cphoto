@@ -141,8 +141,7 @@ void compose_gpu_reset_doc(CompGpu *cg) {
 }
 static bool alloc_pool_slot(CompGpu *cg, uint32_t *out_buf, uint32_t *out_slot, bool is_g8) {
 	if (is_g8 ? plat_gpu_res_alloc_gray_slot(cg->res, out_buf, out_slot) : plat_gpu_res_alloc_slot(cg->res, out_buf, out_slot)) return true;
-	/* Budget eviction order: 1) prefetched/unpinned view tiles, 2) group graph cache, 3) non-visible layer tiles. */
-	view_tiles_evict_unpinned(cg->vpool, 128u);
+	/* Budget eviction order: 1) group graph cache, 2) non-visible layer tiles (view tiles live in their own store). */
 	if (gpu_graph_evict(cg->graph, cg->res, 256u) > 0 && (is_g8 ? plat_gpu_res_alloc_gray_slot(cg->res, out_buf, out_slot) : plat_gpu_res_alloc_slot(cg->res, out_buf, out_slot))) return true;
 	if (evict_old_slots(cg, false) && (is_g8 ? plat_gpu_res_alloc_gray_slot(cg->res, out_buf, out_slot) : plat_gpu_res_alloc_slot(cg->res, out_buf, out_slot))) return true;
 	if (cg->in_sync) return false;
@@ -704,7 +703,7 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 			gpu_cp_commit(cg->cp_cache, m->cp_row, 0, (int)tidx % tw, (int)tidx / tw, m->fp, (uint8_t)step);
 			cg->tstate[k].buf = buf; cg->tstate[k].slot = slot; cg->tstate[k].has_seed = true; cg->tstate[k].cur_li = m->hi;
 		}
-	} else if (ok && final_pass) for (int u = 0; u < nb; u++) cg->tstate[cg->tlist_tmp[u]].done = true;
+	} else if (ok && !canc && final_pass) for (int u = 0; u < nb; u++) cg->tstate[cg->tlist_tmp[u]].done = true;
 	PC_ZONE_END(); return ok;
 }
 
@@ -759,13 +758,14 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	for (int m = 0; ok && m < nm && !compose_gpu_thread_cancelled(); m++) { if (m > 0) cg->gen++; ok = run_milestone_pass(cg, d, dirty_tiles, ndirty, tw, step, &ms[m], m == nm - 1); }
 	for (int i = 0; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
 	cg->ntemps = 0;
-	compose_look_gpu_forget(cg->look_pre_step, cg->look_pre_nt, dirty_tiles, ndirty); if (look_li < 0) cg->last_look_li = -1; else if (ok && !compose_gpu_tf_failed()) { int npre = 0; for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k] && (int)dirty_tiles[k] < nt) cg->tlist_tmp[npre++] = dirty_tiles[k]; if (npre > 0 && !compose_look_gpu_pass(&cg->look, cg->res, cg->vpool, cg->luts, cg->gen, d, look_li, cg->tlist_tmp, npre, &cg->look_pre_step, &cg->look_pre_nt, &cg->last_look_li, tw, th, step, c ? c->gpu_dirty : NULL)) for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k]) cg->late_cpu[k] = 1; }
-	for (int k = 0; k < ndirty; k++) if (cg->late_cpu[k] == 1 && (int)dirty_tiles[k] < nt) {
+	bool canc = compose_gpu_thread_cancelled();
+	compose_look_gpu_forget(cg->look_pre_step, cg->look_pre_nt, dirty_tiles, ndirty); if (look_li < 0) cg->last_look_li = -1; else if (ok && !canc && !compose_gpu_tf_failed()) { int npre = 0; for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k] && (int)dirty_tiles[k] < nt) cg->tlist_tmp[npre++] = dirty_tiles[k]; if (npre > 0 && !compose_look_gpu_pass(&cg->look, cg->res, cg->vpool, cg->luts, cg->gen, d, look_li, cg->tlist_tmp, npre, &cg->look_pre_step, &cg->look_pre_nt, &cg->last_look_li, tw, th, step, c ? c->gpu_dirty : NULL)) for (int k = 0; k < ndirty; k++) if (!cg->late_cpu[k]) cg->late_cpu[k] = 1; }
+	for (int k = 0; k < ndirty && !canc; k++) if (cg->late_cpu[k] == 1 && (int)dirty_tiles[k] < nt) {
 		uint32_t tidx = dirty_tiles[k]; PC_COUNT(C_GPU_TILE_LATE, 1);
 		cg->cpu_jobs[nlate++] = (GpuCpuJob){ (int)(tidx % (uint32_t)tw), (int)(tidx / (uint32_t)tw), 0, d->nlayers, step, tidx, true };
 	}
-	if (ok && nlate > 0) upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, nlate);
-	if (ok) gpu_graph_populate(cg->graph, cg->res, d, &cg->tree, cg->gen); { uint32_t us = plat_gpu_res_used_slots(cg->res), vs = view_tiles_used_slots(cg->vpool); trace_gauge(G_GPU_LAYER_MB, (double)us * 0.25); trace_gauge(G_GPU_VIEW_MB, (double)vs * 0.25); int64_t gb = cg->vram_bytes >= (1ULL << 30) ? 0 /* a card's own memory is not RAM */ : (int64_t)us * TILE_SIZE * TILE_SIZE * 4; if (gb != cg->acct_gpu_bytes) { spill_account_external(gb - cg->acct_gpu_bytes); cg->acct_gpu_bytes = gb; } } cg->in_sync = false; cg->cur_cache = NULL; PC_ZONE_END(); return ok;
+	if (ok && !canc && nlate > 0) upload_cpu_results(cg, c, d, dirty_tiles, ndirty, from, step, nlate);
+	if (ok && !canc) gpu_graph_populate(cg->graph, cg->res, d, &cg->tree, cg->gen); { uint32_t us = plat_gpu_res_used_slots(cg->res), vs = view_tiles_used_slots(cg->vpool); trace_gauge(G_GPU_LAYER_MB, (double)us * 0.25); trace_gauge(G_GPU_VIEW_MB, (double)vs * 0.25); int64_t gb = cg->vram_bytes >= (1ULL << 30) ? 0 /* a card's own memory is not RAM */ : (int64_t)us * TILE_SIZE * TILE_SIZE * 4; if (gb != cg->acct_gpu_bytes) { spill_account_external(gb - cg->acct_gpu_bytes); cg->acct_gpu_bytes = gb; } } cg->in_sync = false; cg->cur_cache = NULL; PC_ZONE_END(); return ok;
 }
 bool compose_gpu_sync(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty) { return compose_gpu_sync_view(cg, NULL, d, dirty_tiles, ndirty, 1); }
 bool compose_gpu_read_rect(CompGpu *cg, const Document *d, Rect r, uint8_t *out_rgba8, int out_stride_px) {
