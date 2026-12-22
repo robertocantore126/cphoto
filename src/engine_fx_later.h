@@ -22,5 +22,9 @@ bool session_fx_later_pending(void);
 void session_fx_later_kick(void);
 /* session_fx_settle (engine.h) for a copy of the session's document. */
 void doc_fx_settle(Document *d);
+/* Settle only the layers in idx[0..n-1] (or [lo..hi] / visible layers) instead of the whole document. */
+void session_fx_settle_layers(Session *s, const int *idx, int n);
+void session_fx_settle_range(Session *s, int lo, int hi);
+void session_fx_settle_visible(Session *s);
 
 #endif

@@ -1,6 +1,7 @@
 /* Layer group hierarchy operations (EN1) and FX6 rasterization commands. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "engine_fx_later.h"
 #include "engine_defer.h"
 #include "compose.h"
 #include "ops_vector.h"
@@ -97,7 +98,6 @@ bool layer_ungroup(Session *s, int idx) {
 
 bool layer_merge_group(Session *s, int idx) {
 	if (!s || !s->doc) return false;
-	session_fx_settle(s);
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	if (!doc_layer_can(d, idx, LOCK_ACT_DELETE, false)) {
@@ -105,6 +105,7 @@ bool layer_merge_group(Session *s, int idx) {
 		return false;
 	}
 	int lo = doc_group_span(d, idx), cnt = idx - lo + 1;
+	session_fx_settle_range(s, lo, idx);
 	BlendMode orig_b = d->layers[idx]->blend;
 	Layer nl;
 	layer_init(&nl, d, d->layers[idx]->name);
@@ -143,7 +144,7 @@ static void init_default_blend_if(uint8_t bi[4][8]) {
 bool layer_rasterize_style(Session *s, int idx) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || idx < 0 || idx >= d->nlayers) return false;
-	session_fx_settle(s);
+	session_fx_settle_layers(s, &idx, 1);
 	Layer *l = doc_layer_mut(d, idx);
 	bool ok_kind = l->kind == LAYER_RASTER || l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE;
 	if (!ok_kind || !l->fx || l->fx->n <= 0) return false;

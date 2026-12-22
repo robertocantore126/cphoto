@@ -1367,7 +1367,7 @@ static bool tool_reads_picture(Tool t) {
 
 void tool_down(Session *s, double x, double y, float pressure, int mods) {
 	engine_xf_bake_wait(s);
-	if (tool_reads_picture(s->tool)) session_fx_settle(s);
+	if (tool_reads_picture(s->tool)) session_fx_settle_visible(s);
 	cache_async_wait(&s->cache);
 	PC_ZONE_BEGIN("tool.down", CAT_CPU);
 	if (s->doc) PC_ZONE_NOTE("%s on layer %d of %d, view level %d, at %.0f,%.0f", tool_name(s->tool), s->doc->active,
@@ -1995,7 +1995,6 @@ static void c_from_bg(Session *s) {
 
 /* Composite the active layer into the one below (Merge Down). */
 static void c_merge_down(Session *s) {
-	session_fx_settle(s); /* how far the layers reach depends on their effects */
 	Document *d = s->doc;
 	int i = d->active;
 	if (i >= 0 && i < d->nlayers && d->layers[i]->kind == LAYER_GROUP) {
@@ -2003,6 +2002,7 @@ static void c_merge_down(Session *s) {
 		return;
 	}
 	if (i <= 0) return;
+	session_fx_settle_range(s, i - 1, i); /* only the two layers being merged */
 	const Layer *up = d->layers[i];
 	const Layer *lo_c = d->layers[i - 1];
 	if (!doc_layer_can(d, i, LOCK_ACT_DELETE, false) || !doc_layer_can(d, i - 1, LOCK_ACT_PAINT, false)) {
@@ -2041,7 +2041,7 @@ static void c_merge_down(Session *s) {
 }
 
 static void c_flatten(Session *s) {
-	session_fx_settle(s);
+	session_fx_settle_visible(s);
 	Document *d = s->doc;
 	Rect db = doc_bounds(d);
 	Layer bg;

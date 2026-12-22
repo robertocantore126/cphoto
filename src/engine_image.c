@@ -539,7 +539,7 @@ bool engine_crop_with_angle(Session *s, Rect r, double frame_deg_cw, bool delete
 
 bool session_trim(Session *s, TrimBasedOn based, bool top, bool bottom, bool left, bool right) {
 	if (!s || !s->doc) return false;
-	session_fx_settle(s);
+	session_fx_settle_visible(s);
 	Document *d = s->doc;
 	int w = d->w, h = d->h;
 	float ref[4] = { 0 };

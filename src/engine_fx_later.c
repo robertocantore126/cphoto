@@ -238,3 +238,46 @@ void doc_fx_settle(Document *d) {
 	if (n) build(d, idx, n, NULL, NULL);
 	xfree(idx);
 }
+
+static void settle_subset(Session *s, const int *cand, int ncand) {
+	if (!s || !s->doc || ncand <= 0) return;
+	Document *d = s->doc;
+	int *idx = xmalloc(sizeof(int) * (size_t)ncand);
+	int n = 0;
+	for (int pass = 0; pass < 2; pass++)
+		for (int k = 0; k < ncand; k++) {
+			int i = cand[k];
+			if (i < 0 || i >= d->nlayers || !is_stale(d->layers[i])) continue;
+			if ((d->layers[i]->kind == LAYER_GROUP) == (pass == 1)) idx[n++] = i;
+		}
+	if (n > 0) {
+		build(d, idx, n, NULL, NULL);
+		for (int k = 0; k < n; k++) layer_fx_stack_mut(doc_layer_meta_mut(d, idx[k]))->stale = false;
+	}
+	xfree(idx);
+}
+
+void session_fx_settle_layers(Session *s, const int *idx, int n) {
+	settle_subset(s, idx, n);
+}
+
+void session_fx_settle_range(Session *s, int lo, int hi) {
+	if (!s || !s->doc || hi < lo) return;
+	int n = hi - lo + 1;
+	int *idx = xmalloc(sizeof(int) * (size_t)n);
+	for (int i = 0; i < n; i++) idx[i] = lo + i;
+	settle_subset(s, idx, n);
+	xfree(idx);
+}
+
+void session_fx_settle_visible(Session *s) {
+	if (!s || !s->doc) return;
+	Document *d = s->doc;
+	doc_hot_settle(d);
+	int *idx = xmalloc(sizeof(int) * (size_t)imax(1, d->nlayers));
+	int n = 0;
+	for (int i = 0; i < d->nlayers; i++)
+		if (is_stale(d->layers[i]) && d->layers[i]->visible && doc_layer_ancestors_visible(d, i)) idx[n++] = i;
+	if (n > 0) settle_subset(s, idx, n);
+	xfree(idx);
+}

@@ -3,6 +3,7 @@
  * shell; every function here changes the document in one history step. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "engine_fx_later.h"
 #include "io.h"
 #include "ops_vector.h"
 #include "plat.h"
@@ -324,7 +325,7 @@ bool m3_remove_matte(Session *s, bool black) {
 bool m3_duplicate_doc_write(Session *s, bool merged, wchar_t *out, size_t cap) {
 	if (!s || !s->doc || !out) return false;
 	cache_async_wait(&s->cache);
-	session_fx_settle(s);
+	if (merged) session_fx_settle_visible(s);
 	Document *d = doc_clone(s->doc);
 	if (!d) return false;
 	doc_detach_lazy(d);
@@ -387,7 +388,10 @@ static uint8_t *layer_export_rgba(const Document *d, int idx, Rect *out_r) {
 
 bool m3_export_layer_as(Session *s, const wchar_t *path) {
 	if (!s || !s->doc || !path || !path[0]) return false;
-	session_fx_settle(s);
+	int ai = s->doc->active;
+	if (ai >= 0 && ai < s->doc->nlayers && s->doc->layers[ai]->kind == LAYER_GROUP)
+		session_fx_settle_range(s, doc_group_span(s->doc, ai), ai);
+	else session_fx_settle_layers(s, &ai, 1);
 	Rect b;
 	uint8_t *rgba = layer_export_rgba(s->doc, s->doc->active, &b);
 	if (!rgba) return no_memory(s, "Export");
