@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
 #include "compose_view_tiles.h"
+#include "compose_gpu_vtile.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <math.h>
@@ -218,9 +219,8 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	int rtx0 = vtx1 >= vtx0 ? imax(0, vtx0 - 1) : 0, rty0 = vty1 >= vty0 ? imax(0, vty0 - 1) : 0;
 	int rtx1 = vtx1 >= vtx0 ? imin(tw - 1, vtx1 + 1) : -1, rty1 = vty1 >= vty0 ? imin(th - 1, vty1 + 1) : -1;
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq(), budget = (uint64_t)((double)freq * fmax(ms, 1.0) / 1000.0);
-	bool zoom_out = s_shown_step > 0 && cur_step > s_shown_step && !CPHOTO_SW(CPHOTO_ZOOM_SYNC);
-	bool ok = zoom_out ? sync_tile_box(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, imin(64, cur_step * 2), 0x80u, t0, budget)
-		: sync_tile_box(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, budget);
+	bool zoom_out = s_shown_step > 0 && cur_step > s_shown_step && !CPHOTO_SW(CPHOTO_ZOOM_SYNC); int run_step = zoom_out ? imin(64, cur_step * 2) : cur_step;
+	bool ok = (run_step >= 16 && compose_gpu_vtile_can_use(d, run_step)) ? compose_gpu_vtile_sync(s_cg, c, d, vt, run_step, vtx0, vty0, vtx1, vty1, t0, budget) : sync_tile_box(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, run_step, zoom_out ? 0x80u : 0u, t0, budget);
 	bool vis_dirty = false;
 	for (int ty = vty0; ty <= vty1; ty++) for (int tx = vtx0; tx <= vtx1; tx++) {
 		uint32_t idx = (uint32_t)(ty * tw + tx);

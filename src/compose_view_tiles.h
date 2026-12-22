@@ -35,6 +35,7 @@ void view_tiles_begin_frame(ViewTileStore *vt, const PlatGpuViewParams *vp, int 
 uint32_t view_tiles_lookup(const ViewTileStore *vt, int shift, int vx, int vy);
 uint32_t view_tiles_acquire(ViewTileStore *vt, int shift, int vx, int vy);
 void view_tiles_mark_ready(ViewTileStore *vt, int shift, int vx, int vy);
+void view_tiles_mark_vtile_ready(ViewTileStore *vt, int shift, int vx, int vy, uint8_t *gpu_dirty);
 bool view_tiles_is_ready(const ViewTileStore *vt, int shift, int vx, int vy);
 
 /* Convenience: resolve/acquire the view tile containing document tile doc_tidx at step. */

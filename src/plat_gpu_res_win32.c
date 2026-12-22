@@ -80,10 +80,17 @@ static const char *HLSL_RES_MAIN =
 "[numthreads(16, 16, 1)]\n"
 "void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {\n"
 "    uint t = tlist[gid.z].x, out_s = tlist[gid.z].y;\n"
-"    uint st = max(step, 1u);\n"
-"    uint lx = (gid.x * 16u + tid.x) * st, ly = (gid.y * 16u + tid.y) * st;\n"
-"    if (lx >= 256u || ly >= 256u) return;\n"
-"    uint X = (t % tiles_x) * 256u + lx, Y = (t / tiles_x) * 256u + ly;\n"
+"    bool vmode = (step & 65536u) != 0u;\n"
+"    uint st = max(step & 65535u, 1u);\n"
+"    uint lx, ly, X, Y;\n"
+"    if (vmode) {\n"
+"        lx = gid.x * 16u + tid.x; ly = gid.y * 16u + tid.y;\n"
+"        X = ((t & 65535u) * 256u + lx) * st; Y = ((t >> 16) * 256u + ly) * st;\n"
+"    } else {\n"
+"        lx = (gid.x * 16u + tid.x) * st; ly = (gid.y * 16u + tid.y) * st;\n"
+"        if (lx >= 256u || ly >= 256u) return;\n"
+"        X = (t % tiles_x) * 256u + lx; Y = (t / tiles_x) * 256u + ly;\n"
+"    }\n"
 "    if (X >= doc_w || Y >= doc_h) return;\n"
 /* base_a < 0 means "no clipping base loaded" (compose_ref.h base_loaded == false): a layer clipped
  * there composes unclipped. Flags: bit0 mask, bit1 clipped, bit2 pass-through group, bit3 solid
@@ -173,7 +180,7 @@ static const char *HLSL_RES_MAIN =
 "        if (to_isrc) isrc = res_px; else d = res_px;\n"
 "    }\n"
 "    uint packed = pack_rgba(d);\n"
-"    uint px = (X / st) & 255u, py = (Y / st) & 255u;\n"
+"    uint px = vmode ? lx : ((X / st) & 255u), py = vmode ? ly : ((Y / st) & 255u);\n"
 "    out_tiles[out_s * 65536u + py * 256u + px] = packed;\n"
 "}\n";
 
@@ -597,7 +604,10 @@ bool plat_gpu_res_compose_slots(PlatGpuRes *r, int doc_w, int doc_h,
                                 const GpuResRange *ranges, int nranges,
                                 const uint32_t *tlist, const uint32_t *out_slots, int ntlist, int step) {
 	if (!r || ntlist <= 0) return false;
-	if (step != 1 && step != 2 && step != 4 && step != 8 && step != 16 && step != 32 && step != 64) step = 1;
+	bool vmode = (step & 0x10000) != 0;
+	int st = step & 0xFFFF;
+	if (st != 1 && st != 2 && st != 4 && st != 8 && st != 16 && st != 32 && st != 64) st = 1;
+	step = vmode ? (st | 0x10000) : st;
 	uint32_t stk_pairs[256], max_slot = 0;
 	uint32_t *pairs = ntlist <= 128 ? stk_pairs : (uint32_t *)pc_alloc((size_t)ntlist * 2u * sizeof(uint32_t), MEM_SCRATCH);
 	for (int i = 0; i < ntlist; i++) {
@@ -632,7 +642,7 @@ bool plat_gpu_res_compose_slots(PlatGpuRes *r, int doc_w, int doc_h,
 	ID3D11DeviceContext_CSSetConstantBuffers(r->ctx, 0, 1, &r->cb_comp);
 	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 22, srvs);
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(r->ctx, 0, 1, &r->out_uav, NULL);
-	UINT gxy = step >= 16 ? 1u : (UINT)(16 / step);
+	UINT gxy = vmode ? 16u : (st >= 16 ? 1u : (UINT)(16 / st));
 	int ts = plat_gpu_timer_begin(r->gpu, GPU_TIMER_COMPOSE);
 	ID3D11DeviceContext_Dispatch(r->ctx, gxy, gxy, (UINT)ntlist);
 	plat_gpu_timer_end(r->gpu, ts);

@@ -187,6 +187,20 @@ void view_tiles_mark_ready(ViewTileStore *vt, int shift, int vx, int vy) {
 	}
 }
 
+void view_tiles_mark_vtile_ready(ViewTileStore *vt, int shift, int vx, int vy, uint8_t *gpu_dirty) {
+	if (!vt || shift < 0 || shift >= VIEW_TILE_LEVELS) return;
+	view_tiles_mark_ready(vt, shift, vx, vy);
+	int step = 1 << shift;
+	int tx0 = vx * step, ty0 = vy * step;
+	int tx1 = imin(tx0 + step, vt->tw), ty1 = imin(ty0 + step, vt->th);
+	uint8_t bit = (uint8_t)(1u << shift);
+	for (int ty = ty0; ty < ty1; ty++) for (int tx = tx0; tx < tx1; tx++) {
+		int idx = ty * vt->tw + tx;
+		if (vt->doc_ready) vt->doc_ready[idx] |= bit;
+		if (gpu_dirty) gpu_dirty[idx] = 0;
+	}
+}
+
 bool view_tiles_is_ready(const ViewTileStore *vt, int shift, int vx, int vy) {
 	uint32_t s = view_tiles_lookup(vt, shift, vx, vy);
 	return s != VIEW_TILE_NONE && vt->slots[s].ready && !vt->slots[s].stale;
