@@ -70,8 +70,10 @@ void cache_invalidate(CompCache *c, Rect r) {
 	if (cache_skip_manual_inval()) return; else c->id_inval_calls++;
 	r = rect_isect(r, rect_make(0, 0, c->w, c->h));
 	if (rect_is_empty(r)) return;
-	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
-	else c->idx_dirty = true;
+	if (c->edit_active && c->idx_tiles && !c->idx_dirty) {
+		c->idx_edit_dirty = true;
+		if (c->idx_edit_lo >= 0) { if (c->edit_lo < c->idx_edit_lo) c->idx_edit_lo = c->edit_lo; if (c->edit_hi > c->idx_edit_hi) c->idx_edit_hi = c->edit_hi; }
+	} else c->idx_dirty = true;
 	c->coarse_kept = false; /* a real change: its tiles may not wait */
 	if (!c->edit_active) {
 		tree_cache_inval_rect(&c->tree, r, TREE_TILE_FULL);
@@ -100,8 +102,10 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 	r = compose_look_spread(d, rect_isect(r, rect_make(0, 0, c->w, c->h)));
 	if (rect_is_empty(r)) return;
 	if (c->idx_tiles && !c->idx_dirty) {
-		if (c->edit_active) { c->idx_edit_dirty = true; }
-		else if (l && l->parent_id == 0 && !l->clipped && l->kind == LAYER_RASTER && !layer_has_fx_idx(l)) {
+		if (c->edit_active) {
+			c->idx_edit_dirty = true;
+			if (c->idx_edit_lo >= 0) { if (c->edit_lo < c->idx_edit_lo) c->idx_edit_lo = c->edit_lo; if (c->edit_hi > c->idx_edit_hi) c->idx_edit_hi = c->edit_hi; }
+		} else if (l && l->parent_id == 0 && !l->clipped && l->kind == LAYER_RASTER && !layer_has_fx_idx(l)) {
 			int li = doc_find_layer_by_id(d, l->id);
 			if (li >= 0) {
 				if (!c->idx_edit_dirty) { c->idx_edit_dirty = true; c->idx_edit_lo = c->idx_edit_hi = li; }

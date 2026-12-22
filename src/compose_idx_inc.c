@@ -73,6 +73,11 @@ static bool idx_remove(CompCache *c, const Document *d, int old_n, int words, si
 	return true;
 }
 
+static bool same_layer_idx(const LayerIdent *o, const Layer *l) {
+	return o->px_ver == l->pixels.ver && o->ox == l->ox && o->oy == l->oy &&
+		((o->meta_hash != 0) ? (l->gen == o->gen) : true);
+}
+
 static bool idx_move(CompCache *c, const Document *d, int n, int words, size_t ntiles) {
 	int lo = 0, hi = n - 1;
 	while (lo < n && c->id_snap[lo].id == d->layers[lo]->id && c->id_snap[lo].parent_id == d->layers[lo]->parent_id) lo++;
@@ -83,13 +88,13 @@ static bool idx_move(CompCache *c, const Document *d, int n, int words, size_t n
 	bool bwd = c->id_snap[hi].id == d->layers[lo]->id && c->id_snap[hi].parent_id == d->layers[lo]->parent_id;
 	if (fwd) {
 		for (int k = lo; k < hi; k++)
-			if (c->id_snap[k + 1].id != d->layers[k]->id || c->id_snap[k + 1].parent_id != d->layers[k]->parent_id) { fwd = false; break; }
-		if (fwd) { from = lo; to = hi; }
+			if (c->id_snap[k + 1].id != d->layers[k]->id || c->id_snap[k + 1].parent_id != d->layers[k]->parent_id || !same_layer_idx(&c->id_snap[k + 1], d->layers[k])) { fwd = false; break; }
+		if (fwd && same_layer_idx(&c->id_snap[lo], d->layers[hi])) { from = lo; to = hi; }
 	}
 	if (from < 0 && bwd) {
 		for (int k = lo; k < hi; k++)
-			if (c->id_snap[k].id != d->layers[k + 1]->id || c->id_snap[k].parent_id != d->layers[k + 1]->parent_id) { bwd = false; break; }
-		if (bwd) { from = hi; to = lo; }
+			if (c->id_snap[k].id != d->layers[k + 1]->id || c->id_snap[k].parent_id != d->layers[k + 1]->parent_id || !same_layer_idx(&c->id_snap[k], d->layers[k + 1])) { bwd = false; break; }
+		if (bwd && same_layer_idx(&c->id_snap[hi], d->layers[lo])) { from = hi; to = lo; }
 	}
 	if (from < 0) return false;
 	for (int k = lo; k <= hi; k++)
@@ -108,7 +113,7 @@ static bool idx_move(CompCache *c, const Document *d, int n, int words, size_t n
 }
 
 bool cache_idx_try_struct(CompCache *c, const Document *d) {
-	if (!c || !d || !c->idx_tiles || c->idx_dirty || !c->id_snap) return false;
+	if (!c || !d || !c->idx_tiles || c->idx_dirty || c->idx_edit_dirty || !c->id_snap) return false;
 	if (c->id_doc_id != d->id || c->id_w != d->w || c->id_h != d->h ||
 	    c->id_mode != (int)d->mode || c->id_depth != (int)d->depth) return false;
 	if (c->idx_tw != c->tw || c->idx_th != c->th || c->id_nlayers <= 0 || d->nlayers <= 0) return false;
