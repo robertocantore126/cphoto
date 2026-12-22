@@ -263,6 +263,28 @@ static void h8_recipe_settle_waits_for_mask(void) {
 	check(layer_recipe_settle(l) && l->approx_shown == 0, "H8 layer_recipe_settle settles once mask tiles finish");
 }
 
+static void merge_down_invalidates_clipped(void) {
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 512, 256, 0, "merge_clip");
+	float red[4] = { 1, 0, 0, 1 }, green[4] = { 0, 1, 0, 1 }, blue[4] = { 0, 0, 1, 1 };
+	/* Layer 0 spans both tiles; Layer 1 only spans tile 0; Layer 2 is clipped to Layer 1 and spans both tiles. */
+	surface_fill_rect(&doc_layer_mut(s.doc, 0)->pixels, rect_make(0, 0, 512, 256), red);
+	cmd_run(&s, "layer.new");
+	surface_fill_rect(&doc_layer_mut(s.doc, 1)->pixels, rect_make(0, 0, 128, 128), green);
+	cmd_run(&s, "layer.new");
+	surface_fill_rect(&doc_layer_mut(s.doc, 2)->pixels, rect_make(0, 0, 512, 256), blue);
+	doc_layer_mut(s.doc, 2)->clipped = true;
+	session_invalidate(&s, doc_bounds(s.doc));
+	settle(&s);
+	if (s.cache.gpu_dirty) memset(s.cache.gpu_dirty, 0, (size_t)s.cache.tw * s.cache.th);
+	layer_select(&s, 1);
+	cmd_run(&s, "layer.mergeDown");
+	bool tile1_dirty = !s.cache.gpu_dirty || s.cache.gpu_dirty[1] != 0;
+	settle(&s);
+	check(tile1_dirty && cmp_fresh_cache(s.doc, s.cache.lvl[0]), "Merge Down invalidates clipped layers above (tile 1 updates)");
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -276,6 +298,7 @@ int main(void) {
 	h6_settle_subset_invalidates();
 	h7_pixels_poll_after_undo_redo();
 	h8_recipe_settle_waits_for_mask();
+	merge_down_invalidates_clipped();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
