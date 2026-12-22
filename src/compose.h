@@ -472,6 +472,8 @@ bool compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs
 bool compose_gpu_tf_failed(void); /* a tile composed on the CPU would have shown a layer untransformed */
 CompGpu *compose_gpu_view_cg(void);
 struct ViewTileStore *compose_gpu_view_tiles(CompGpu *cg);
+struct GpuRecipeCache *compose_gpu_recipe_cache(CompGpu *cg);
+GpuLutSlot *compose_gpu_luts(CompGpu *cg, uint64_t *out_gen);
 void compose_set_mip_gpu(PlatGpu *g);
 void compose_gpu_view_drop(void); /* before the PlatGpu it was made with is destroyed */
 PlatGpuRes *compose_gpu_res(const CompGpu *cg);

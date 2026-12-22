@@ -1,9 +1,9 @@
 #define PC_MEM_TAG MEM_SCRATCH
 #include "compose.h"
 #include "ops.h"
+#include "ops_recipe.h"
 #include "trace/trace.h"
 #include <intrin.h>
-
 /* Per-worker scratch (docs/RULES.md 4.3: no allocation per item in a parallel loop). Slot 0 is
  * handed to callers through compose_scratch for compose_region's output; slots 1-2 are
  * compose_region's own. Buffers grow and are kept. */
@@ -141,7 +141,7 @@ static bool surface_touches(const Surface *s, Rect r) {
 }
 
 static bool layer_touches(const Layer *l, Rect r) {
-	return surface_touches(&l->pixels, r);
+	return l->recipe ? !rect_is_empty(rect_isect(layer_tile_bounds(l), r)) : surface_touches(&l->pixels, r);
 }
 
 static void blend_src(float *out, const float *src, int w, int h, Rect r, BlendMode mode, float opacity) {
@@ -401,7 +401,7 @@ static void compose_isolated(const Layer *l, Rect lr, Rect r, float *out, const 
 	float *shape = scratch_get(23, n), *pl = scratch_get(22, n * 4);
 	float fill = fclamp(l->fill_opacity, 0.0f, 1.0f);
 	bool grp_fill = l->blend_interior && fill < 1.0f;
-	if (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) compose_sample_xf_rgba(l, r, t_shift, src); else read_rgba(&l->pixels, lr, w, h, src);
+	if (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) compose_sample_xf_rgba(l, r, t_shift, src); else if (l->recipe) ops_recipe_read_rgba(l->recipe, lr, w, h, t_shift, src); else read_rgba(&l->pixels, lr, w, h, src);
 	for (size_t i = 0; i < n; i++) {
 		shape[i] = src[i * 4 + 3];
 		src[i * 4 + 3] = shape[i] > 0.5f / 255.0f ? (grp_fill ? 1.0f : fill) : 0.0f;
@@ -435,7 +435,7 @@ static Rect project_to_r(Rect lb, const Layer *l, int shift) {
 static Rect layer_subrect(const Layer *l, Rect r, Rect lr, bool masked) {
 	Rect sr = r;
 	if (l->kind != LAYER_FILL) {
-		sr = rect_isect(sr, (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) ? rect_make(l->xf.dst_bb.x0 >> t_shift, l->xf.dst_bb.y0 >> t_shift, (l->xf.dst_bb.x1 + (1 << t_shift) - 1) >> t_shift, (l->xf.dst_bb.y1 + (1 << t_shift) - 1) >> t_shift) : project_to_r(surface_step_nonzero_bounds(&l->pixels, lr, 1 << t_shift), l, t_shift));
+		sr = rect_isect(sr, (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) ? rect_make(l->xf.dst_bb.x0 >> t_shift, l->xf.dst_bb.y0 >> t_shift, (l->xf.dst_bb.x1 + (1 << t_shift) - 1) >> t_shift, (l->xf.dst_bb.y1 + (1 << t_shift) - 1) >> t_shift) : l->recipe ? project_to_r(rect_isect(layer_tile_bounds(l), lr), l, t_shift) : project_to_r(surface_step_nonzero_bounds(&l->pixels, lr, 1 << t_shift), l, t_shift));
 		if (rect_is_empty(sr)) return sr;
 	}
 	if (masked) sr = rect_isect(sr, project_to_r(surface_step_nonzero_bounds(&l->mask, lr, 1 << t_shift), l, t_shift));
@@ -450,7 +450,7 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 	float *sub_cov = masked ? scratch_get(24, sn) : NULL;
 	if (masked) { read_mask(&l->mask, sub_lr, sw, sh, sub_cov); PC_COUNT(C_MASKED_PIXELS, (int64_t)sn); }
 	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sr.x0, sr.y0, sw, sh, 1 << t_shift, src);
-	else if (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) compose_sample_xf_rgba(l, sr, t_shift, src); else read_rgba(&l->pixels, sub_lr, sw, sh, src);
+	else if (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) compose_sample_xf_rgba(l, sr, t_shift, src); else if (l->recipe) ops_recipe_read_rgba(l->recipe, sub_lr, sw, sh, t_shift, src); else read_rgba(&l->pixels, sub_lr, sw, sh, src);
 	bool full_w = (ox == 0 && sw == w);
 	if (!full_w && layer_blend_if_is_default(l) &&
 		(l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH || (compose_simd_blend_enabled() && compose_blend_simd_supported(l->blend)))) {
@@ -486,7 +486,7 @@ static void compose_raster_layer(const Layer *l, int li, const Document *d, Rect
 		if (!l->clipped) { memset(base_alpha, 0, n * sizeof(float)); *base_loaded = true; }
 		return;
 	}
-	if (!has_fx && !t_shift && d->depth == SAMPLE_U8 && l->knockout == 0 && !clipped && !l->clipped && !l->xf.active &&
+	if (!has_fx && !t_shift && d->depth == SAMPLE_U8 && l->knockout == 0 && !clipped && !l->clipped && !l->xf.active && !l->recipe &&
 		l->kind != LAYER_FILL && (l->blend == BLEND_NORMAL || l->blend == BLEND_PASS_THROUGH) &&
 		l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha && l->pixels.def[3] <= 0.0f &&
 		(!masked || (l->mask.fmt.mode == MODE_GRAYSCALE && l->mask.fmt.sample == SAMPLE_U8 && !l->mask.fmt.alpha)) &&
@@ -511,7 +511,7 @@ static void compose_raster_layer(const Layer *l, int li, const Document *d, Rect
 		compose_isolated(l, lr, r, out, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded, src);
 		return; /* the interior planes are in it */
 	} else {
-		if (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) compose_sample_xf_rgba(l, r, t_shift, src); else read_rgba(&l->pixels, lr, w, h, src);
+		if (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) compose_sample_xf_rgba(l, r, t_shift, src); else if (l->recipe) ops_recipe_read_rgba(l->recipe, lr, w, h, t_shift, src); else read_rgba(&l->pixels, lr, w, h, src);
 		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
 			l->opacity * l->fill_opacity, NULL);
 	}

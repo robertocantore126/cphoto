@@ -1,6 +1,7 @@
 /* Whole-view-tile GPU composing from layer small copies (tile_mini) (Plan 2.2, Step 7). */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose_gpu_vtile.h"
+#include "compose_gpu_recipe.h"
 #include "doc.h"
 #include "raster.h"
 #include "spill.h"
@@ -18,11 +19,13 @@ static uint32_t pack_rgba_v(const float c[4]) {
 }
 
 bool compose_gpu_vtile_can_use(const Document *d, int step) {
-	if (!d || step < 16 || d->depth != 8 || d->mode != MODE_RGB) return false;
+	if (!d || d->depth != 8 || d->mode != MODE_RGB) return false;
 	if (compose_gpu_tf_active() || compose_look_top_gpu_idx(d) >= 0) return false;
+	bool any_recipe = false;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible) continue;
+		if (l->recipe) any_recipe = true;
 		if (l->parent_id != 0 || l->fx_stack != NULL || l->knockout != 0 || !layer_blend_if_is_default(l)) return false;
 		if (l->kind == LAYER_RASTER) {
 			if (l->pixels.fmt.mode != MODE_RGB || l->pixels.fmt.sample != SAMPLE_U8 || !l->pixels.fmt.alpha) return false;
@@ -34,7 +37,7 @@ bool compose_gpu_vtile_can_use(const Document *d, int step) {
 			return false;
 		}
 	}
-	return true;
+	return step >= (any_recipe ? 4 : 16);
 }
 
 static bool assemble_rgba_vtile(const Surface *s, int ox, int oy, int vx, int vy, int step, int doc_w, int doc_h, uint8_t *out) {
@@ -140,6 +143,11 @@ bool compose_gpu_vtile_sync(CompGpu *cg, CompCache *c, const Document *d, ViewTi
 			if (l->clipped) en.flags |= 2u;
 			if (l->kind == LAYER_FILL) {
 				en.op = GPU_OP_FILL_SOLID; en.buf = pack_rgba_v(l->fill_rgb); en.flags |= 8u;
+			} else if (l->recipe != NULL) {
+				uint32_t b = 0, s = 0; uint64_t lgen = 0;
+				GpuLutSlot *luts = compose_gpu_luts(cg, &lgen);
+				if (!gpu_recipe_eval_vtile(compose_gpu_recipe_cache(cg), res, luts, lgen, d, l, vx, vy, step, &b, &s)) continue;
+				en.op = GPU_OP_RASTER; en.buf = b; en.slot = s;
 			} else {
 				if (!assemble_rgba_vtile(&l->pixels, l->ox, l->oy, vx, vy, step, d->w, d->h, rgba_tmp)) continue;
 				uint32_t b = 0, s = 0;

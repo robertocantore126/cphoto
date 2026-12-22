@@ -229,10 +229,10 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	} else {
 		compose_gpu_thread_wait_idle();
 		int run_step = zoom_out ? imin(64, cur_step * 2) : cur_step;
-		ok = (run_step >= 16 && compose_gpu_vtile_can_use(d, run_step)) ? compose_gpu_vtile_sync(s_cg, c, d, vt, run_step, vtx0, vty0, vtx1, vty1, t0, budget) : sync_tile_box(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, run_step, zoom_out ? 0x80u : 0u, t0, budget);
+		ok = compose_gpu_vtile_can_use(d, run_step) ? compose_gpu_vtile_sync(s_cg, c, d, vt, run_step, vtx0, vty0, vtx1, vty1, t0, budget) : sync_tile_box(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, run_step, zoom_out ? 0x80u : 0u, t0, budget);
 		vis_dirty = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step);
 		uint64_t ring_budget = (freq * 4ULL) / 1000ULL;
-		if (ok && !vis_dirty && plat_ticks() - t0 < ring_budget) ok = sync_tile_box(s_cg, c, d, vt, tw, rtx0, rty0, rtx1, rty1, 1, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, ring_budget);
+		if (ok && !vis_dirty && plat_ticks() - t0 < ring_budget) ok = compose_gpu_vtile_can_use(d, cur_step) ? compose_gpu_vtile_sync(s_cg, c, d, vt, cur_step, rtx0, rty0, rtx1, rty1, t0, ring_budget) : sync_tile_box(s_cg, c, d, vt, tw, rtx0, rty0, rtx1, rty1, 1, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, ring_budget);
 		more = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, rtx0, rty0, rtx1, rty1, cur_step);
 	}
 	if (ok && !vis_dirty && !more && !render_thread_pending() && !compose_gpu_thread_busy())
@@ -661,14 +661,14 @@ static uint64_t fx_dirty_bits(const GpuTreeState *ts, const Layer *l, uint64_t a
 }
 
 static void update_layer_box(GpuLayerBox *b, const Layer *l, int tw, int th) {
-	uint64_t key = l->gen ^ (l->pixels.ver * 0x9E3779B97F4A7C15ULL) ^ (l->mask.ver * 0xBF58476D1CE4E5B9ULL) ^ (((uint64_t)(uint32_t)tw << 16) ^ (uint64_t)(uint32_t)th) ^ ((uint64_t)(l->fx && l->fx->on) << 63) ^ ((uint64_t)(l->lazy ? l->lazy_state : 2) << 60) ^ ((uint64_t)(uintptr_t)l->fx_stack * 0x517CC1B727220A95ULL);
+	uint64_t key = l->gen ^ (l->pixels.ver * 0x9E3779B97F4A7C15ULL) ^ (l->mask.ver * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)(uintptr_t)l->recipe * 0xA0761D6478BD642FULL) ^ (((uint64_t)(uint32_t)tw << 16) ^ (uint64_t)(uint32_t)th) ^ ((uint64_t)(l->fx && l->fx->on) << 63) ^ ((uint64_t)(l->lazy ? l->lazy_state : 2) << 60) ^ ((uint64_t)(uintptr_t)l->fx_stack * 0x517CC1B727220A95ULL);
 	if (b->id == l->id && b->key == key && b->ox == l->ox && b->oy == l->oy) return;
 	b->id = l->id; b->key = key; b->ox = l->ox; b->oy = l->oy; b->mask_fp = 0ULL;
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL || l->pixels.def[3] > 0.0f || has_fx) {
 		b->x0 = 0; b->y0 = 0; b->x1 = (int16_t)(tw - 1); b->y1 = (int16_t)(th - 1); return;
 	}
-	Rect r = (l->lazy && l->lazy_state != 2) ? (l->lazy->has_bounds ? l->lazy->bounds : rect_make(0, 0, tw * TILE_SIZE, th * TILE_SIZE)) : surface_tile_bounds(&l->pixels);
+	Rect r = (l->lazy && l->lazy_state != 2) ? (l->lazy->has_bounds ? l->lazy->bounds : rect_make(0, 0, tw * TILE_SIZE, th * TILE_SIZE)) : layer_tile_bounds(l);
 	if (rect_is_empty(r)) { b->x0 = 1; b->y0 = 1; b->x1 = 0; b->y1 = 0; return; }
 	int x0 = imax(0, floor_div(r.x0 + l->ox, TILE_SIZE)), y0 = imax(0, floor_div(r.y0 + l->oy, TILE_SIZE));
 	int x1 = imin(tw - 1, floor_div(r.x1 + l->ox - 1, TILE_SIZE)), y1 = imin(th - 1, floor_div(r.y1 + l->oy - 1, TILE_SIZE));
@@ -724,7 +724,7 @@ static uint64_t eval_layer_mask(GpuTreeState *ts, const Document *d, int i, uint
 		if (mm == 0ULL) goto cache_mask;
 	}
 	if (l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) { res = mm; goto cache_mask; }
-	uint64_t m = (l->pixels.def[3] > 0.0f) ? all_bits : surface_dirty_bits(ts, &l->pixels, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+	uint64_t m = (l->pixels.def[3] > 0.0f || l->recipe) ? all_bits : surface_dirty_bits(ts, &l->pixels, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
 	if (has_fx && m != all_bits) m |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
 	res = m & mm;
 cache_mask:

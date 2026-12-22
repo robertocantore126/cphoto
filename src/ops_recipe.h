@@ -15,6 +15,9 @@ void ops_recipe_eval_rect(const LayerRecipe *r, Rect out_r, float *out_rgba);
 /* Evaluates a single 256x256 document tile (tx, ty) exactly into RGBA8. */
 void ops_recipe_eval_tile_rgba8(const LayerRecipe *r, int tx, int ty, uint8_t *out_rgba8);
 
+/* Reads layer-space rect lr at mip shift (0 = exact full-res) into w*h*4 float RGBA. */
+void ops_recipe_read_rgba(const LayerRecipe *r, Rect lr, int w, int h, int shift, float *out_rgba);
+
 /* Converts l->recipe into lazy per-tile deferred TileRecipes on l->pixels (O(tiles), 0 pixels
  * computed upfront) and clears l->recipe. Used before painting so only brushed tiles compute. */
 void ops_recipe_commit_deferred(Layer *l);

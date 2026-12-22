@@ -2,6 +2,7 @@
  * areas (PhotoCraft uniform.rs), and L5 area-averaged reduced views. */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "compose.h"
+#include "doc_recipe.h"
 #include "trace/trace.h"
 #include <stdlib.h>
 #include <string.h>
@@ -208,7 +209,7 @@ bool compose_area_is_uniform(const Document *d, Rect r, int shift, const uint64_
 		if (l->has_mask && l->mask_enabled && !surface_uniform_over(&l->mask, lr, shift)) return false;
 		if (l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) continue;
 		layer_ensure_loaded(l);
-		if (!surface_uniform_over(&l->pixels, lr, shift)) return false;
+		if (l->recipe || !surface_uniform_over(&l->pixels, lr, shift)) return false;
 	}
 	return true;
 }
@@ -285,6 +286,7 @@ static bool layer_batch_ok(const Document *d, const Layer *l, int li, uint64_t p
 	if ((l->has_mask && l->mask_enabled) || l->knockout != 0 || l->ox != 0 || l->oy != 0 || l->xf.active) return false;
 	if (l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return false;
 	if (!layer_blend_if_is_default(l)) return false;
+	if (l->recipe) return false;
 	if (l->pixels.fmt.mode != MODE_RGB || l->pixels.fmt.sample != SAMPLE_U8 || !l->pixels.fmt.alpha || l->pixels.def[3] > 0.0f) return false;
 	/* Must not be clipped into by the next sibling in the same list */
 	for (int j = li + 1; j < d->nlayers; j++) {
@@ -379,7 +381,7 @@ static LayerIdent layer_ident_of(const Layer *l) {
 	id.ptr = l;
 	id.id = l->id;
 	id.gen = l->gen;
-	id.px_ver = l->pixels.ver;
+	id.px_ver = l->pixels.ver ^ layer_recipe_hash(l);
 	id.mask_ver = l->mask.ver;
 	id.parent_id = l->parent_id;
 	id.ox = l->ox;

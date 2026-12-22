@@ -84,15 +84,17 @@ static void gct_worker_fn(void *arg) {
 		uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
 		uint64_t budget = (freq * 16ULL) / 1000ULL;
 		int run_step = req.zoom_out ? imin(64, req.step * 2) : req.step;
-		bool ok = (run_step >= 16 && compose_gpu_vtile_can_use(&req.snap, run_step))
+		bool ok = compose_gpu_vtile_can_use(&req.snap, run_step)
 			? compose_gpu_vtile_sync(req.cg, NULL, &req.snap, req.vt, run_step, req.vtx0, req.vty0, req.vtx1, req.vty1, t0, budget)
 			: worker_sync_box(req.cg, &req.snap, req.vt, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, 0,
 			                  req.vtx0, req.vty0, req.vtx1, req.vty1, run_step, t0, budget);
 		if (ok && !req.zoom_out && view_tiles_all_vis_ready(req.vt, NULL, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, req.step)) {
 			uint64_t rb = (freq * 4ULL) / 1000ULL;
 			if (plat_ticks() - t0 < rb) {
-				ok = worker_sync_box(req.cg, &req.snap, req.vt, req.tw, req.rtx0, req.rty0, req.rtx1, req.rty1, 1,
-				                     req.vtx0, req.vty0, req.vtx1, req.vty1, req.step, t0, rb);
+				ok = compose_gpu_vtile_can_use(&req.snap, req.step)
+					? compose_gpu_vtile_sync(req.cg, NULL, &req.snap, req.vt, req.step, req.rtx0, req.rty0, req.rtx1, req.rty1, t0, rb)
+					: worker_sync_box(req.cg, &req.snap, req.vt, req.tw, req.rtx0, req.rty0, req.rtx1, req.rty1, 1,
+					                  req.vtx0, req.vty0, req.vtx1, req.vty1, req.step, t0, rb);
 			}
 		}
 		doc_free_fields_later(&req.snap);

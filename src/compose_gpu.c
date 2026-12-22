@@ -3,6 +3,8 @@
 #include "compose.h"
 #include "compose_view_tiles.h"
 #include "compose_gpu_cp.h"
+#include "compose_gpu_recipe.h"
+#include "doc_recipe.h"
 #include "adjust.h"
 #include "doc.h"
 #include "raster.h"
@@ -21,7 +23,7 @@ typedef struct { int hi, cp_row; uint64_t fp; } SyncMilestone;
 struct CompGpu {
 	PlatGpu *gpu; PlatGpuRes *res; PlatGpuLook *look; uint8_t *look_pre_step; int look_pre_nt, last_look_li;
 	uint64_t vram_bytes, gen, doc_id, route_doc_id, route_vram, evict_gen; int64_t acct_gpu_bytes;
-	GpuPlanCache *plan_cache; GpuMipCache *mip_cache; GpuGraph *graph; CompCache *cur_cache; ViewTileStore *vpool;
+	GpuPlanCache *plan_cache; GpuMipCache *mip_cache; GpuGraph *graph; CompCache *cur_cache; ViewTileStore *vpool; GpuRecipeCache *recipe_cache;
 	GpuRoute route;
 	int doc_w, doc_h, prefix_end, route_nlayers, route_raw_tiles, route_step, cur_step;
 	TileSlotEntry *slots;
@@ -77,11 +79,11 @@ CompGpu *compose_gpu_create(PlatGpu *g) {
 	cg->gpu = g; cg->res = res; cg->pool_id = (uint32_t)plat_inc(&g_gpu_pool_epoch); cg->vram_bytes = plat_gpu_vram_bytes(g);
 	cg->slot_cap = CG_HASH_CAP; cg->slots = (TileSlotEntry *)pc_calloc(cg->slot_cap, sizeof(TileSlotEntry), MEM_CACHE);
 	cg->luts = (GpuLutSlot *)pc_calloc(CG_LUT_SLOTS, sizeof(GpuLutSlot), MEM_CACHE);
-	cg->tile_scratch = (uint8_t *)pc_alloc((size_t)TILE_SIZE * TILE_SIZE * 4u, MEM_CACHE); cg->mip_cache = gpu_mip_cache_create(); cg->graph = gpu_graph_create(); cg->vpool = view_tiles_create(); cg->cp_cache = gpu_cp_create(); cg->last_look_li = -1; return cg;
+	cg->tile_scratch = (uint8_t *)pc_alloc((size_t)TILE_SIZE * TILE_SIZE * 4u, MEM_CACHE); cg->mip_cache = gpu_mip_cache_create(); cg->graph = gpu_graph_create(); cg->vpool = view_tiles_create(); cg->cp_cache = gpu_cp_create(); cg->recipe_cache = gpu_recipe_cache_create(GPU_RECIPE_MAX_SLOTS); cg->last_look_li = -1; return cg;
 }
 void compose_gpu_destroy(CompGpu *cg) {
 	if (!cg) return;
-	compose_gpu_tf_forget(cg); gpu_cp_destroy(cg->cp_cache, cg->res); gpu_mip_cache_destroy(cg->mip_cache, cg->res); gpu_graph_destroy(cg->graph, cg->res); view_tiles_destroy(cg->vpool); if (cg->acct_gpu_bytes) spill_account_external(-cg->acct_gpu_bytes); plat_gpu_look_destroy(cg->look); pc_free(cg->look_pre_step); if (cg->res) plat_gpu_res_destroy(cg->res); compose_gpu_tree_free(&cg->tree); gpu_plan_cache_destroy(cg->plan_cache);
+	compose_gpu_tf_forget(cg); gpu_recipe_cache_destroy(cg->recipe_cache, cg->res); gpu_cp_destroy(cg->cp_cache, cg->res); gpu_mip_cache_destroy(cg->mip_cache, cg->res); gpu_graph_destroy(cg->graph, cg->res); view_tiles_destroy(cg->vpool); if (cg->acct_gpu_bytes) spill_account_external(-cg->acct_gpu_bytes); plat_gpu_look_destroy(cg->look); pc_free(cg->look_pre_step); if (cg->res) plat_gpu_res_destroy(cg->res); compose_gpu_tree_free(&cg->tree); gpu_plan_cache_destroy(cg->plan_cache);
 	pc_free(cg->slots); pc_free(cg->luts); pc_free(cg->entries); pc_free(cg->ranges); pc_free(cg->tlist_tmp); pc_free(cg->temps);
 	pc_free(cg->prefix_fp); pc_free(cg->prev_root_fp); pc_free(cg->lut_id); pc_free(cg->lut_gen); pc_free(cg->lut_idx); pc_free(cg->lut_3d);
 	pc_free(cg->tstate); pc_free(cg->late_cpu); pc_free(cg->cpu_jobs); pc_free(cg->tile_scratch); pc_free(cg->fbuf_scratch); pc_free(cg);
@@ -418,6 +420,10 @@ mask_done:;
 				e.pad[0] = (uint32_t)tfl->src.x0; e.pad[1] = (uint32_t)tfl->src.y0; e.pad[2] = (uint32_t)rect_w(tfl->src) | ((uint32_t)rect_h(tfl->src) << 16);
 				push_layer_entry(cg, l, nentries, &e);
 			} else push_empty_base(cg, l, nentries);
+		} else if (l->recipe != NULL) {
+			uint32_t buf = 0, slot = 0;
+			if (gpu_recipe_eval_doc_tile(cg->recipe_cache, cg->res, l, tx - (l->ox >> 8), ty - (l->oy >> 8), &buf, &slot)) { e.op = GPU_OP_RASTER; e.buf = buf; e.slot = slot; push_layer_entry(cg, l, nentries, &e); }
+			else push_empty_base(cg, l, nentries);
 		} else {
 			uint32_t buf = 0, slot = 0; bool sh = ((l->ox & 255) != 0 || (l->oy & 255) != 0) && l->pixels.def[3] <= 0.0f;
 			Tile *pt = (!sh && (l->ox & 255) == 0 && (l->oy & 255) == 0 && l->pixels.fmt.mode == MODE_RGB && l->pixels.fmt.sample == SAMPLE_U8 && l->pixels.fmt.alpha) ? surface_tile_get(&l->pixels, tx - (l->ox >> 8), ty - (l->oy >> 8)) : NULL;
@@ -515,7 +521,7 @@ static uint64_t layer_state_fp(const Layer *l) {
 	bool fx_on = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	uint64_t bif = 0, tfv = compose_gpu_tf_find(l->id) ? compose_gpu_tf_ver() : compose_gpu_tf_hidden(l->id) ? compose_gpu_tf_hid_ver() : l->xf.rev;
 	for (int c = 0; c < 4; c++) { uint64_t v = 0; memcpy(&v, l->blend_if[c], 8); bif = (bif ^ v) * 0x100000001b3ULL; }
-	return l->id ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ (l->pixels.ver * 0xBF58476D1CE4E5B9ULL) ^ (bif * 0x9E3779B185EBCA87ULL) ^ (tfv * 0xD6E8FEB86659FD93ULL) ^
+	return l->id ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ (l->pixels.ver * 0xBF58476D1CE4E5B9ULL) ^ (layer_recipe_hash(l) * 0xA0761D6478BD642FULL) ^ (bif * 0x9E3779B185EBCA87ULL) ^ (tfv * 0xD6E8FEB86659FD93ULL) ^
 		(l->mask.ver * 0x94D049BB133111EBULL) ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy ^
 		((uint64_t)op << 24) ^ (uint64_t)fop ^ ((uint64_t)(uintptr_t)l->fx_stack * 0x517cc1b727220a95ULL) ^
 		((uint64_t)l->visible << 60) ^ ((uint64_t)l->clipped << 61) ^ ((uint64_t)(l->has_mask && l->mask_enabled) << 62) ^
@@ -782,4 +788,4 @@ bool compose_gpu_read_rect(CompGpu *cg, const Document *d, Rect r, uint8_t *out_
 		for (int y = tr.y0; y < tr.y1; y++) memcpy(out_rgba8 + ((size_t)(y - r.y0) * out_stride_px + (tr.x0 - r.x0)) * 4u, tile + ((size_t)(y - ty * TILE_SIZE) * TILE_SIZE + (tr.x0 - tx * TILE_SIZE)) * 4u, (size_t)rw * 4u);
 	} return true;
 }
-bool compose_gpu_present(CompGpu *cg, PlatGpu *g, const PlatGpuViewParams *vp) { if (!cg || !cg->res || !g || !vp) return false; PlatGpuViewTable vt; view_tiles_build_table(cg->vpool, vp, vp->mip_shift > 0 ? vp->mip_shift : 1, &vt); return plat_gpu_res_present_vtable(cg->res, g, vp, &vt); } PlatGpuRes *compose_gpu_res(const CompGpu *cg) { return cg ? cg->res : NULL; } ViewTileStore *compose_gpu_view_tiles(CompGpu *cg) { return cg ? cg->vpool : NULL; }
+bool compose_gpu_present(CompGpu *cg, PlatGpu *g, const PlatGpuViewParams *vp) { if (!cg || !cg->res || !g || !vp) return false; PlatGpuViewTable vt; view_tiles_build_table(cg->vpool, vp, vp->mip_shift > 0 ? vp->mip_shift : 1, &vt); return plat_gpu_res_present_vtable(cg->res, g, vp, &vt); } PlatGpuRes *compose_gpu_res(const CompGpu *cg) { return cg ? cg->res : NULL; } ViewTileStore *compose_gpu_view_tiles(CompGpu *cg) { return cg ? cg->vpool : NULL; } GpuRecipeCache *compose_gpu_recipe_cache(CompGpu *cg) { return cg ? cg->recipe_cache : NULL; } GpuLutSlot *compose_gpu_luts(CompGpu *cg, uint64_t *out_gen) { if (out_gen) *out_gen = cg ? cg->gen : 0; return cg ? cg->luts : NULL; }

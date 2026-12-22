@@ -3,6 +3,7 @@
 #include "compose_gpu_recipe.h"
 #include "compose_view_tiles.h"
 #include "doc_recipe.h"
+#include "ops_recipe.h"
 #include "raster.h"
 #include "spill.h"
 #include "plat.h"
@@ -295,5 +296,31 @@ bool gpu_recipe_eval_vtile(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 	rc->used++;
 	*out_buf = b; *out_slot = s;
 	PC_ZONE_END();
+	return true;
+}
+
+bool gpu_recipe_eval_doc_tile(GpuRecipeCache *rc, struct PlatGpuRes *res, const Layer *l, int tx, int ty,
+                              uint32_t *out_buf, uint32_t *out_slot) {
+	if (!rc || !res || !l || !l->recipe) return false;
+	const LayerRecipe *r = l->recipe;
+	Rect tr = tile_rect(tx, ty);
+	if (rect_is_empty(rect_isect(tr, r->bounds))) return false;
+	bool hit = false;
+	int si = find_or_evict_slot(rc, res, l->id, r->hash, 0, tx, ty, 0, 0, &hit);
+	if (hit) {
+		trace_count(C_RECIPE_HIT, 1);
+		*out_buf = rc->slots[si].buf;
+		*out_slot = rc->slots[si].slot;
+		return true;
+	}
+	trace_count(C_RECIPE_MISS, 1);
+	uint32_t b = 0, s = 0;
+	if (!plat_gpu_res_alloc_slot(res, &b, &s)) return false;
+	uint8_t *tmp = ensure_scratch(rc, (size_t)TILE_SIZE * TILE_SIZE * 4u);
+	ops_recipe_eval_tile_rgba8(r, tx, ty, tmp);
+	plat_gpu_res_upload_tile(res, b, s, tmp);
+	rc->slots[si] = (RecipeSlot){ l->id, r->hash, 0, tx, ty, 0, 0, b, s, ++rc->clock, true };
+	rc->used++;
+	*out_buf = b; *out_slot = s;
 	return true;
 }

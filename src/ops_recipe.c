@@ -181,6 +181,27 @@ void ops_recipe_eval_tile_rgba8(const LayerRecipe *r, int tx, int ty, uint8_t *o
 	xfree(buf);
 }
 
+void ops_recipe_read_rgba(const LayerRecipe *r, Rect lr, int w, int h, int shift, float *out_rgba) {
+	if (!r || !out_rgba || w <= 0 || h <= 0) return;
+	if (shift <= 0) { ops_recipe_eval_rect(r, lr, out_rgba); return; }
+	int st = 1 << shift;
+	int fw = w * st, fh = h * st;
+	if ((int64_t)fw * fh <= 1024 * 1024) {
+		float *tmp = (float *)xmalloc((size_t)fw * (size_t)fh * 4u * sizeof(float));
+		ops_recipe_eval_rect(r, rect_make(lr.x0, lr.y0, lr.x0 + fw, lr.y0 + fh), tmp);
+		for (int y = 0; y < h; y++) for (int x = 0; x < w; x++)
+			memcpy(out_rgba + ((size_t)y * w + x) * 4u, tmp + ((size_t)(y * st) * fw + (x * st)) * 4u, 16u);
+		xfree(tmp);
+		return;
+	}
+	float px[4];
+	for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
+		int lx = lr.x0 + x * st, ly = lr.y0 + y * st;
+		ops_recipe_eval_rect(r, rect_make(lx, ly, lx + 1, ly + 1), px);
+		memcpy(out_rgba + ((size_t)y * w + x) * 4u, px, 16u);
+	}
+}
+
 static void recipe_tile_cb(void *ctx, int tx, int ty, uint8_t *out) {
 	ops_recipe_eval_tile_rgba8((const LayerRecipe *)ctx, tx, ty, out);
 }

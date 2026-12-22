@@ -24,4 +24,8 @@ bool gpu_recipe_eval_vtile(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
                            const Document *d, const Layer *l, int vx, int vy, int step,
                            uint32_t *out_buf, uint32_t *out_slot);
 
+/* Evaluate or fetch cached exact 100% doc tile (tx, ty) for layer `l`'s recipe into a GPU pool slot. */
+bool gpu_recipe_eval_doc_tile(GpuRecipeCache *rc, struct PlatGpuRes *res, const Layer *l, int tx, int ty,
+                              uint32_t *out_buf, uint32_t *out_slot);
+
 #endif
