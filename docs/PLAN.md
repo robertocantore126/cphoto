@@ -1,5 +1,20 @@
 # cphoto plan: performance up to 30,000 x 30,000 and 10,000 layers
 
+**Architectural goal:** a demand-driven, GPU-accelerated, multiresolution tile evaluation engine with a persistent rendering graph,
+selective invalidation, asynchronous scheduling, bounded memory, and an exact path (100% zoom, painting, saving, and export always
+produce exact pixels).
+
+**Roadmap:**
+1. **Screen-sized GPU canvas & async compose thread** *(done on `screen-sized-canvas`)*: fixed 512 MB LRU view-tile pool (`compose_view_tiles.c`),
+   multi-zoom clean-over-stale fallback, LRU checkpoints (`compose_gpu_cp.c`), whole-view-tile GPU composing from `tile_mini`
+   (`compose_gpu_vtile.c`), GPU timestamp + VRAM telemetry, and dedicated background GPU compose thread (`compose_gpu_thread.c`).
+2. **GPU multiresolution layer recipes** *(done on `screen-sized-canvas`)*: CoW `LayerRecipe` chains (`doc_recipe.c`, `ops_recipe.c`),
+   D3D11 compute recipe evaluator (`plat_gpu_recipe_win32.c`), bounded 128 MB LRU `GpuRecipeCache` (`compose_gpu_recipe.c`), live editable
+   earlier-node session API (`engine_recipe_*`), wired for Invert, Levels/Adjustments, Solid Fill, Gaussian Blur, and Free Transform,
+   with exact 100% GPU/CPU evaluation and on-demand per-tile deferred materialization for painting (`tests/test_recipe_engine.c`).
+3. **Remaining filters on GPU recipes** *(next)*: move Box Blur, Unsharp Mask, Motion/Radial/Surface Blur, Liquify/Distort, and
+   Camera Raw onto `LayerRecipe` one by one, keeping CPU filters as the exact reference.
+
 The only plan in this repository. Written on 2026-12-21; Claude did most of it by 2026-12-22 and removed what is done (see
 `git log --grep="Plan "`). What is below is still open.
 
@@ -27,16 +42,19 @@ picture of a document in 100 ms.
 i5-12400F, 15.8 GB RAM, RTX 3060, one run per case, measured on the engine without the window. "Zoomed out" is the time until the whole
 canvas is up to date; it fills in progressively and the old picture stays meanwhile.
 
-| One full 30,000² layer | Before, frozen | Command returns | On screen at 100% | Zoomed out |
+| One full 30,000² layer | Before, frozen | Command returns | On screen at 100% | Zoomed out (GPU recipe) |
 |---|---|---|---|---|
-| Invert | 5.5 s | 5 ms | 9 ms | 0.8 s |
+| Invert | 5.5 s | 1.5 ms | 9 ms | **10.7 ms (1 frame, was 0.8 s)** |
+| Levels / Adjustments | — | 1.2 ms | — | **8.1 ms (1 frame)** |
 | Rotate 90° | 10 to 19 s | under 10 ms | not measured again | 0.3 s |
-| Fill | 8 s | 7 ms | 25 ms | 0.8 s |
-| Free Transform | 3.5 s | 12 ms | 34 ms | 0.5 s |
+| Fill (Solid) | 8 s | 0.5 ms | 25 ms | **7.5 ms (1 frame, was 0.8 s)** |
+| Free Transform | 3.5 s | 0.5 ms | 34 ms | **10.5 ms (1 frame, was 0.5 s)** |
 | Crop | not measured | 20 ms | 24 ms | 0.4 s |
 | Image Size, Canvas Size | not measured | **0.1 / 0.3 s** | 65 / 93 ms | 0.5 s |
 | 16 bit, grayscale | not measured | 17 to 38 ms | 60 ms | 0.5 to 2.5 s |
-| Gaussian Blur | 42 s | 2 to 24 ms | 47 to 350 ms | 1.9 s |
+| Gaussian Blur (r=20) | 42 s | 0.5 ms | 47 to 350 ms | **9.3 ms (1 frame, was 1.9 s)** |
+| Edit earlier Levels in 5-op chain | undo & redo | 0.25 ms | exact on demand | **11.6 ms (1 frame)** |
+| Brush on pending recipe | full bake | 34.3 ms | exact on demand | **1 / 14,400 tiles realized** |
 
 | 10,000 layers | GPU, 22,000² | CPU, 30,000² |
 |---|---|---|
