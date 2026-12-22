@@ -194,8 +194,6 @@ void compose_gpu_view_drop(void) {
 	g_view_cg = NULL; g_view_g = NULL;
 }
 
-static bool any_live_xf(const Document *d) { for (int i = 0; i < d->nlayers; i++) if (d->layers[i]->visible && d->layers[i]->xf.active) return true; return false; }
-
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp) {
 	if (!g || !c || !d || !vp) return false;
 	PC_ZONE_BEGIN("gpu.view_frame", CAT_UI);
@@ -224,10 +222,11 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	int ring = cur_step <= 4 ? cur_step : 0, rtx0 = imax(0, vtx0 - ring), rty0 = imax(0, vty0 - ring), rtx1 = vtx1 >= vtx0 ? imin(tw - 1, vtx1 + ring) : -1, rty1 = vty1 >= vty0 ? imin(th - 1, vty1 + ring) : -1;
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq(), budget = (uint64_t)((double)freq * fmax(ms, 1.0) / 1000.0);
 	bool zoom_out = s_shown_step > 0 && cur_step > s_shown_step && !CPHOTO_SW(CPHOTO_ZOOM_SYNC), ok = true, vis_dirty = !vis_ready, more = false;
-	if (!whole && !compose_gpu_tf_active() && CPHOTO_SW(CPHOTO_RENDER_THREAD) && !any_live_xf(d)) {
+	compose_gpu_xf_sync(s_cg, d);
+	if (CPHOTO_SW(CPHOTO_RENDER_THREAD)) {
 		more = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, rtx0, rty0, rtx1, rty1, cur_step);
 		ok = (!(vis_dirty || more) || compose_gpu_thread_submit(s_cg, d, vt, tw, cur_step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, zoom_out)) && compose_gpu_thread_ok();
-		if (vis_dirty && ok) { compose_gpu_thread_wait(fmin(ms, 10.0)); ok = compose_gpu_thread_ok(); vis_dirty = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step); }
+		if (!whole && vis_dirty && ok) { compose_gpu_thread_wait(fmin(ms, 10.0)); ok = compose_gpu_thread_ok(); vis_dirty = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step); }
 	} else {
 		compose_gpu_thread_wait_idle(); view_tiles_composing(vt, UINT32_MAX);
 		int run_step = zoom_out ? imin(64, cur_step * 2) : cur_step;

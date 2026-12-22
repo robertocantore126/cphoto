@@ -746,7 +746,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 		}
 		if (all_cp) mask_from = cg->dyn_hi;
 	}
-	compose_gpu_xf_sync(cg, d); PC_ZONE_BEGIN_ID(zm, "gpu.masks", CAT_UI); compose_gpu_build_masks(&cg->tree, d, dirty_tiles, ndirty, tw, th, mask_from); PC_ZONE_END_ID(zm);
+	if (!compose_gpu_tf_snap_bound()) compose_gpu_xf_sync(cg, d); PC_ZONE_BEGIN_ID(zm, "gpu.masks", CAT_UI); compose_gpu_build_masks(&cg->tree, d, dirty_tiles, ndirty, tw, th, mask_from); PC_ZONE_END_ID(zm);
 	PC_ZONE_BEGIN_ID(zl, "gpu.luts", CAT_UI); compose_gpu_prebake_luts(cg->res, cg->luts, cg->gen, d, &cg->tree); PC_ZONE_END_ID(zl);
 	if (ndirty > cg->sync_cap) {
 		int nc = ndirty < 64 ? 64 : ndirty * 2;

@@ -13,68 +13,124 @@
 #include "trace/trace.h"
 #include <string.h>
 
-static struct {
-	CompGpu *cg;
+struct GpuTfSnap {
+	volatile int64_t refs;
 	GpuTfLayer *l;
-	uint32_t *ht;   /* layer id -> index + 1, open addressing: every layer of the document asks */
+	uint32_t *ht;
 	uint32_t cap;
 	int n;
 	uint64_t *hid_ht;
 	uint32_t hid_cap;
 	int nhid;
 	uint64_t ver, hid_ver;
+	float inv_m[9], front;
+};
+
+static struct {
+	CompGpu *cg;
+	GpuTfSnap *snap;
+	uint64_t ver, hid_ver;
 	bool failed, xf_owned, xf_multi;
 	uint64_t xf_id, xf_rev;
 } g_tf = { .ver = 1, .hid_ver = 1 };
-/* Writers are all on the UI thread, which reads without it; compose_gpu_tf_layer_ver takes it shared
- * for the compositor workers (S1 CPU graph lookup), which must not see the tables being freed. */
+/* Writers are all on the UI thread, which swaps immutable GpuTfSnap pointers under g_tf_lock.
+ * Workers hold a refcounted snapshot bound via t_tf_snap so they never race with UI updates. */
 static PlatRw g_tf_lock;
+static __declspec(thread) const GpuTfSnap *t_tf_snap = NULL;
 
-static uint32_t tf_hash(uint64_t id) { return (uint32_t)((id * 0x9E3779B97F4A7C15ull) >> 32) & (g_tf.cap - 1); }
+static void tf_snap_free(GpuTfSnap *s) {
+	if (!s) return;
+	pc_free(s->l); pc_free(s->ht); pc_free(s->hid_ht); pc_free(s);
+}
+
+static GpuTfSnap *tf_snap_clone(const GpuTfSnap *src, bool copy_layers, bool copy_hid) {
+	GpuTfSnap *s = (GpuTfSnap *)pc_calloc(1, sizeof(GpuTfSnap), MEM_CACHE);
+	s->refs = 1; s->ver = g_tf.ver; s->hid_ver = g_tf.hid_ver;
+	if (src) { memcpy(s->inv_m, src->inv_m, sizeof s->inv_m); s->front = src->front; }
+	else { s->inv_m[0] = s->inv_m[4] = s->inv_m[8] = 1.0f; s->front = 1.0f; }
+	if (src && copy_layers && src->n > 0) {
+		s->n = src->n; s->cap = src->cap;
+		s->l = (GpuTfLayer *)pc_alloc((size_t)s->n * sizeof(GpuTfLayer), MEM_CACHE);
+		memcpy(s->l, src->l, (size_t)s->n * sizeof(GpuTfLayer));
+		s->ht = (uint32_t *)pc_alloc((size_t)s->cap * sizeof(uint32_t), MEM_CACHE);
+		memcpy(s->ht, src->ht, (size_t)s->cap * sizeof(uint32_t));
+	}
+	if (src && copy_hid && src->nhid > 0) {
+		s->nhid = src->nhid; s->hid_cap = src->hid_cap;
+		s->hid_ht = (uint64_t *)pc_alloc((size_t)s->hid_cap * sizeof(uint64_t), MEM_CACHE);
+		memcpy(s->hid_ht, src->hid_ht, (size_t)s->hid_cap * sizeof(uint64_t));
+	}
+	return s;
+}
+
+GpuTfSnap *compose_gpu_tf_snap_hold(void) {
+	plat_rw_shared(&g_tf_lock);
+	GpuTfSnap *s = g_tf.snap;
+	if (s) plat_add64(&s->refs, 1);
+	plat_rw_shared_done(&g_tf_lock);
+	return s;
+}
+
+void compose_gpu_tf_snap_release(GpuTfSnap *s) {
+	if (s && plat_add64(&s->refs, -1) == 0) tf_snap_free(s);
+}
+
+void compose_gpu_tf_snap_bind(const GpuTfSnap *s) { t_tf_snap = s; }
+bool compose_gpu_tf_snap_bound(void) { return t_tf_snap != NULL; }
+void compose_gpu_tf_snap_apply(const GpuTfSnap *s, PlatGpuRes *res) {
+	if (s && s->n > 0 && res) plat_gpu_res_set_tf(res, s->inv_m, s->front);
+}
+
+static const GpuTfSnap *tf_cur(void) { return t_tf_snap ? t_tf_snap : g_tf.snap; }
+static uint32_t tf_hash_cap(uint64_t id, uint32_t cap) { return (uint32_t)((id * 0x9E3779B97F4A7C15ull) >> 32) & (cap - 1); }
 
 static void tf_drop(void) {
 	plat_rw_exclusive(&g_tf_lock);
-	pc_free(g_tf.l); pc_free(g_tf.ht); pc_free(g_tf.hid_ht);
-	g_tf.l = NULL; g_tf.ht = NULL; g_tf.hid_ht = NULL;
-	g_tf.n = 0; g_tf.cap = 0; g_tf.nhid = 0; g_tf.hid_cap = 0; g_tf.cg = NULL;
+	GpuTfSnap *old = g_tf.snap;
+	g_tf.snap = NULL; g_tf.cg = NULL;
 	g_tf.xf_owned = false; g_tf.xf_id = 0; g_tf.xf_rev = 0; g_tf.xf_multi = false;
 	g_tf.ver++; g_tf.hid_ver++;
 	plat_rw_exclusive_done(&g_tf_lock);
+	compose_gpu_tf_snap_release(old);
 }
 
-/* A preview starts or ends: the compose worker must not be reading it. It never gets here itself: a view with a live
- * transform is composed on the UI thread (compose_gpu_view_frame). */
+/* Updates the hidden layer set using an immutable snapshot swap (no UI thread wait). */
 void compose_gpu_tf_set_hidden(const uint64_t *ids, int n) {
-	compose_gpu_thread_wait_idle();
 	plat_rw_exclusive(&g_tf_lock);
-	pc_free(g_tf.hid_ht); g_tf.hid_ht = NULL; g_tf.hid_cap = 0; g_tf.nhid = 0;
-	if (!ids || n <= 0) { g_tf.ver++; g_tf.hid_ver++; plat_rw_exclusive_done(&g_tf_lock); return; }
-	uint32_t cap = 16u;
-	while (cap < (uint32_t)n * 2u) cap *= 2u;
-	g_tf.hid_ht = (uint64_t *)pc_calloc(cap, sizeof(uint64_t), MEM_CACHE);
-	g_tf.hid_cap = cap; g_tf.nhid = n;
-	for (int i = 0; i < n; i++) {
-		if (!ids[i]) continue;
-		uint32_t h = (uint32_t)((ids[i] * 0x9E3779B97F4A7C15ull) >> 32) & (cap - 1);
-		while (g_tf.hid_ht[h]) h = (h + 1) & (cap - 1);
-		g_tf.hid_ht[h] = ids[i];
-	}
+	GpuTfSnap *old = g_tf.snap;
 	g_tf.ver++; g_tf.hid_ver++;
+	GpuTfSnap *ns = tf_snap_clone(old, true, false);
+	if (ids && n > 0) {
+		uint32_t cap = 16u;
+		while (cap < (uint32_t)n * 2u) cap *= 2u;
+		ns->hid_ht = (uint64_t *)pc_calloc(cap, sizeof(uint64_t), MEM_CACHE);
+		ns->hid_cap = cap; ns->nhid = n;
+		for (int i = 0; i < n; i++) {
+			if (!ids[i]) continue;
+			uint32_t h = tf_hash_cap(ids[i], cap);
+			while (ns->hid_ht[h]) h = (h + 1) & (cap - 1);
+			ns->hid_ht[h] = ids[i];
+		}
+	}
+	g_tf.snap = (ns->n > 0 || ns->nhid > 0) ? ns : NULL;
+	if (!g_tf.snap) tf_snap_free(ns);
 	plat_rw_exclusive_done(&g_tf_lock);
+	compose_gpu_tf_snap_release(old);
 }
 
-bool compose_gpu_tf_hidden(uint64_t layer_id) {
-	if (!g_tf.nhid || !layer_id) return false;
-	for (uint32_t h = (uint32_t)((layer_id * 0x9E3779B97F4A7C15ull) >> 32) & (g_tf.hid_cap - 1);
-	     g_tf.hid_ht[h]; h = (h + 1) & (g_tf.hid_cap - 1))
-		if (g_tf.hid_ht[h] == layer_id) return true;
+static bool tf_snap_hidden(const GpuTfSnap *s, uint64_t layer_id) {
+	if (!s || !s->nhid || !layer_id) return false;
+	for (uint32_t h = tf_hash_cap(layer_id, s->hid_cap); s->hid_ht[h]; h = (h + 1) & (s->hid_cap - 1))
+		if (s->hid_ht[h] == layer_id) return true;
 	return false;
 }
+
+bool compose_gpu_tf_hidden(uint64_t layer_id) { return tf_snap_hidden(tf_cur(), layer_id); }
 
 /* S2: sync live Layer.xf onto the GPU warp shader when no interactive preview owns it. */
 void compose_gpu_xf_sync(CompGpu *cg, const Document *d) {
 	if (!cg || !d || !CPHOTO_SW(CPHOTO_LIVE_XF)) return;
-	if (g_tf.n > 0 && !g_tf.xf_owned) return;
+	if (g_tf.snap && g_tf.snap->n > 0 && !g_tf.xf_owned) return;
 	const Layer *xl = NULL;
 	int nact = 0;
 	for (int i = 0; i < d->nlayers; i++) {
@@ -156,7 +212,6 @@ void compose_gpu_xf_sync(CompGpu *cg, const Document *d) {
 }
 
 bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const uint32_t *atlas, size_t n_uints) {
-	compose_gpu_thread_wait_idle();
 	compose_gpu_tf_end();
 	PlatGpuRes *res = compose_gpu_res(cg);
 	if (!res || !layers || n <= 0 || !atlas || n_uints == 0) return false;
@@ -167,18 +222,23 @@ bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const ui
 	PC_ZONE_END();
 	if (!ok) return false;
 	plat_rw_exclusive(&g_tf_lock);
-	g_tf.l = (GpuTfLayer *)pc_alloc((size_t)n * sizeof(GpuTfLayer), MEM_CACHE);
-	memcpy(g_tf.l, layers, (size_t)n * sizeof(GpuTfLayer));
-	g_tf.cap = 16u;
-	while (g_tf.cap < (uint32_t)n * 2u) g_tf.cap *= 2u;
-	g_tf.ht = (uint32_t *)pc_calloc(g_tf.cap, sizeof(uint32_t), MEM_CACHE);
+	GpuTfSnap *old = g_tf.snap;
+	g_tf.ver++;
+	GpuTfSnap *ns = tf_snap_clone(NULL, false, false);
+	ns->l = (GpuTfLayer *)pc_alloc((size_t)n * sizeof(GpuTfLayer), MEM_CACHE);
+	memcpy(ns->l, layers, (size_t)n * sizeof(GpuTfLayer));
+	ns->cap = 16u;
+	while (ns->cap < (uint32_t)n * 2u) ns->cap *= 2u;
+	ns->ht = (uint32_t *)pc_calloc(ns->cap, sizeof(uint32_t), MEM_CACHE);
+	ns->n = n;
 	for (int i = 0; i < n; i++) {
-		uint32_t h = tf_hash(layers[i].id);
-		while (g_tf.ht[h]) h = (h + 1) & (g_tf.cap - 1);
-		g_tf.ht[h] = (uint32_t)i + 1;
+		uint32_t h = tf_hash_cap(layers[i].id, ns->cap);
+		while (ns->ht[h]) h = (h + 1) & (ns->cap - 1);
+		ns->ht[h] = (uint32_t)i + 1;
 	}
-	g_tf.cg = cg; g_tf.n = n; g_tf.ver++;
+	g_tf.snap = ns; g_tf.cg = cg;
 	plat_rw_exclusive_done(&g_tf_lock);
+	compose_gpu_tf_snap_release(old);
 	static const float identity[9] = { 1, 0, 0, 0, 1, 0, 0, 0, 1 };
 	plat_gpu_res_set_tf(res, identity, 1.0f);
 	return true;
@@ -186,16 +246,22 @@ bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const ui
 
 /* inv_m maps document pixels back to the untransformed document; dst_bbs: where each layer lands. */
 void compose_gpu_tf_update(const float inv_m[9], float front, const Rect *dst_bbs, int n) {
-	if (!g_tf.cg || n != g_tf.n) return;
+	if (!g_tf.cg) return;
 	plat_rw_exclusive(&g_tf_lock);
-	for (int i = 0; i < n; i++) g_tf.l[i].dst_bb = dst_bbs[i];
+	GpuTfSnap *old = g_tf.snap;
+	if (!old || n != old->n) { plat_rw_exclusive_done(&g_tf_lock); return; }
 	g_tf.ver++;
+	GpuTfSnap *ns = tf_snap_clone(old, true, true);
+	for (int i = 0; i < n; i++) ns->l[i].dst_bb = dst_bbs[i];
+	memcpy(ns->inv_m, inv_m, 9 * sizeof(float));
+	ns->front = front;
+	g_tf.snap = ns;
 	plat_rw_exclusive_done(&g_tf_lock);
+	compose_gpu_tf_snap_release(old);
 	plat_gpu_res_set_tf(compose_gpu_res(g_tf.cg), inv_m, front);
 }
 
 void compose_gpu_tf_end(void) {
-	compose_gpu_thread_wait_idle();
 	if (g_tf.cg) plat_gpu_res_clear_tf(compose_gpu_res(g_tf.cg));
 	tf_drop();
 	g_tf.failed = false;
@@ -208,21 +274,24 @@ void compose_gpu_tf_forget(const CompGpu *cg) {
 	g_tf.failed = true;
 }
 
-const GpuTfLayer *compose_gpu_tf_find(uint64_t layer_id) {
-	if (!g_tf.n) return NULL;
-	for (uint32_t h = tf_hash(layer_id); g_tf.ht[h]; h = (h + 1) & (g_tf.cap - 1))
-		if (g_tf.l[g_tf.ht[h] - 1].id == layer_id) return &g_tf.l[g_tf.ht[h] - 1];
+static const GpuTfLayer *tf_snap_find(const GpuTfSnap *s, uint64_t layer_id) {
+	if (!s || !s->n) return NULL;
+	for (uint32_t h = tf_hash_cap(layer_id, s->cap); s->ht[h]; h = (h + 1) & (s->cap - 1))
+		if (s->l[s->ht[h] - 1].id == layer_id) return &s->l[s->ht[h] - 1];
 	return NULL;
 }
 
-uint64_t compose_gpu_tf_ver(void) { return g_tf.ver; }
-uint64_t compose_gpu_tf_hid_ver(void) { return g_tf.hid_ver; }
-bool compose_gpu_tf_active(void) { return *(volatile int *)&g_tf.n > 0 || *(volatile int *)&g_tf.nhid > 0; }
+const GpuTfLayer *compose_gpu_tf_find(uint64_t layer_id) { return tf_snap_find(tf_cur(), layer_id); }
+
+uint64_t compose_gpu_tf_ver(void) { const GpuTfSnap *s = tf_cur(); return s ? s->ver : g_tf.ver; }
+uint64_t compose_gpu_tf_hid_ver(void) { const GpuTfSnap *s = tf_cur(); return s ? s->hid_ver : g_tf.hid_ver; }
+bool compose_gpu_tf_active(void) { const GpuTfSnap *s = tf_cur(); return s != NULL && (s->n > 0 || s->nhid > 0); }
 
 bool compose_gpu_tf_is_hidden(uint64_t layer_id) {
-	if (!*(volatile int *)&g_tf.nhid || !layer_id) return false;
+	if (!layer_id) return false;
+	if (t_tf_snap) return tf_snap_hidden(t_tf_snap, layer_id);
 	plat_rw_shared(&g_tf_lock);
-	bool h = compose_gpu_tf_hidden(layer_id);
+	bool h = tf_snap_hidden(g_tf.snap, layer_id);
 	plat_rw_shared_done(&g_tf_lock);
 	return h;
 }
@@ -230,22 +299,24 @@ bool compose_gpu_tf_is_hidden(uint64_t layer_id) {
 /* Any thread: the preview version when the layer is transformed or hidden by the preview, else
  * `otherwise`. Pointer-free, so nothing outlives the shared lock. */
 uint64_t compose_gpu_tf_layer_ver(uint64_t layer_id, uint64_t otherwise) {
-	if (!*(volatile int *)&g_tf.n && !*(volatile int *)&g_tf.nhid) return otherwise;
+	if (t_tf_snap) return tf_snap_find(t_tf_snap, layer_id) ? t_tf_snap->ver : tf_snap_hidden(t_tf_snap, layer_id) ? t_tf_snap->hid_ver : otherwise;
 	plat_rw_shared(&g_tf_lock);
-	uint64_t v = compose_gpu_tf_find(layer_id) ? g_tf.ver : compose_gpu_tf_hidden(layer_id) ? g_tf.hid_ver : otherwise;
+	const GpuTfSnap *s = g_tf.snap;
+	uint64_t v = s ? (tf_snap_find(s, layer_id) ? s->ver : tf_snap_hidden(s, layer_id) ? s->hid_ver : otherwise) : otherwise;
 	plat_rw_shared_done(&g_tf_lock);
 	return v;
 }
 bool compose_gpu_tf_failed(void) { return g_tf.failed || g_tf.xf_multi; }
 
 bool compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs) {
-	if (!g_tf.n && !g_tf.nhid) return false;
+	const GpuTfSnap *s = tf_cur();
+	if (!s || (!s->n && !s->nhid)) return false;
 	if (g_tf.failed) return true;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible) continue;
-		const GpuTfLayer *t = compose_gpu_tf_find(l->id);
-		bool hid = !t && compose_gpu_tf_hidden(l->id);
+		const GpuTfLayer *t = tf_snap_find(s, l->id);
+		bool hid = !t && tf_snap_hidden(s, l->id);
 		if (!t && !hid) continue;
 		Rect was = layer_tile_bounds(l);
 		Rect src = t ? t->src : rect_make(0, 0, 0, 0);

@@ -11,6 +11,7 @@ typedef struct {
 	CompGpu *cg;
 	ViewTileStore *vt;
 	Document snap;
+	GpuTfSnap *tf_snap;
 	int tw, step;
 	int vtx0, vty0, vtx1, vty1;
 	int rtx0, rty0, rtx1, rty1;
@@ -87,6 +88,8 @@ static void gct_worker_fn(void *arg) {
 		uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
 		uint64_t budget = (freq * 16ULL) / 1000ULL;
 		view_tiles_composing(req.vt, req.edits);
+		compose_gpu_tf_snap_bind(req.tf_snap);
+		if (req.tf_snap) compose_gpu_tf_snap_apply(req.tf_snap, compose_gpu_res(req.cg));
 		compose_gpu_set_frame(req.cg, req.seq);
 		int run_step = req.zoom_out ? imin(64, req.step * 2) : req.step;
 		int how = compose_gpu_vtile_sync(req.cg, NULL, &req.snap, req.vt, run_step, req.vtx0, req.vty0, req.vtx1, req.vty1, t0, budget);
@@ -102,6 +105,8 @@ static void gct_worker_fn(void *arg) {
 					                  req.vtx0, req.vty0, req.vtx1, req.vty1, req.step, t0, rb);
 			}
 		}
+		compose_gpu_tf_snap_bind(NULL);
+		compose_gpu_tf_snap_release(req.tf_snap);
 		doc_free_fields_later(&req.snap);
 		PC_ZONE_END();
 
@@ -132,14 +137,19 @@ bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt
 	compose_kids_ensure(d);
 	Document snap = { 0 };
 	doc_clone_into(&snap, d);
+	GpuTfSnap *tf_snap = compose_gpu_tf_snap_hold();
 	plat_rw_exclusive(&g_gct.lock);
 	if (!gct_ensure_started()) {
 		plat_rw_exclusive_done(&g_gct.lock);
+		compose_gpu_tf_snap_release(tf_snap);
 		doc_free_fields_later(&snap);
 		return false;
 	}
-	if (g_gct.pending.valid) doc_free_fields_later(&g_gct.pending.snap);
-	g_gct.pending = (GpuComposeReq){ cg, vt, snap, tw, step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, view_tiles_edits(vt), ++g_gct.seq, zoom_out, true };
+	if (g_gct.pending.valid) {
+		compose_gpu_tf_snap_release(g_gct.pending.tf_snap);
+		doc_free_fields_later(&g_gct.pending.snap);
+	}
+	g_gct.pending = (GpuComposeReq){ cg, vt, snap, tf_snap, tw, step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, view_tiles_edits(vt), ++g_gct.seq, zoom_out, true };
 	plat_event_set(g_gct.wake_ev);
 	plat_rw_exclusive_done(&g_gct.lock);
 	return true;
@@ -183,6 +193,7 @@ void compose_gpu_thread_wait_idle(void) {
 	for (;;) {
 		plat_rw_exclusive(&g_gct.lock);
 		if (g_gct.pending.valid) {
+			compose_gpu_tf_snap_release(g_gct.pending.tf_snap);
 			doc_free_fields_later(&g_gct.pending.snap);
 			g_gct.pending.valid = false;
 		}

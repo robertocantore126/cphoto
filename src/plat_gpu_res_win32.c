@@ -752,7 +752,12 @@ bool plat_gpu_res_upload_tf(PlatGpuRes *r, const uint32_t *rgba, size_t count_ui
 	if (ok) { D3D11_BOX bx = { 0, 0, 0, (UINT)(count_uints * 4u), 1, 1 }; ID3D11DeviceContext_UpdateSubresource(r->ctx, (ID3D11Resource *)r->tf_buf, 0, &bx, rgba, 0, 0); }
 	plat_gpu_unlock(r->gpu); return ok;
 }
-void plat_gpu_res_set_tf(PlatGpuRes *r, const float inv_m[9], float front) { if (r && inv_m) { memcpy(r->tf_inv, inv_m, 9 * sizeof(float)); r->tf_front = front; } }
+void plat_gpu_res_set_tf(PlatGpuRes *r, const float inv_m[9], float front) {
+	if (!r || !inv_m) return;
+	plat_gpu_lock(r->gpu);
+	memcpy(r->tf_inv, inv_m, 9 * sizeof(float)); r->tf_front = front;
+	plat_gpu_unlock(r->gpu);
+}
 void plat_gpu_res_clear_tf(PlatGpuRes *r) {
 	if (!r) return; plat_gpu_lock(r->gpu);
 	if (r->tf_srv) { ID3D11ShaderResourceView_Release(r->tf_srv); r->tf_srv = NULL; }

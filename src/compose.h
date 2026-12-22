@@ -458,6 +458,7 @@ void compose_gpu_view_budget(double ms);
 /* For the next frame only: while tiles are missing, leave the picture on screen as it is. */
 void compose_gpu_view_whole(void);
 typedef struct { uint64_t id; uint32_t off; int tw, th; Rect src, dst_bb; } GpuTfLayer;
+typedef struct GpuTfSnap GpuTfSnap;
 /* compose_gpu_tf.c: the open Free Transform sampled by the shader */
 bool compose_gpu_tf_begin(CompGpu *cg, const GpuTfLayer *layers, int n, const uint32_t *atlas, size_t n_uints);
 void compose_gpu_tf_set_hidden(const uint64_t *ids, int n);
@@ -474,6 +475,11 @@ bool compose_gpu_tf_active(void);
 void compose_gpu_tf_forget(const CompGpu *cg);
 bool compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs);
 bool compose_gpu_tf_failed(void); /* a tile composed on the CPU would have shown a layer untransformed */
+GpuTfSnap *compose_gpu_tf_snap_hold(void);
+void compose_gpu_tf_snap_release(GpuTfSnap *snap);
+void compose_gpu_tf_snap_bind(const GpuTfSnap *snap);
+bool compose_gpu_tf_snap_bound(void);
+void compose_gpu_tf_snap_apply(const GpuTfSnap *snap, PlatGpuRes *res);
 CompGpu *compose_gpu_view_cg(void);
 struct ViewTileStore *compose_gpu_view_tiles(CompGpu *cg);
 enum { CG_FLAG_MASK = 1u, CG_FLAG_CLIP = 2u, CG_FLAG_PASS = 4u, CG_FLAG_SOLID = 8u, CG_FLAG_PLANE = 16u, CG_FLAG_MASK_G8 = 32u, CG_FLAG_SRC_G8 = 64u, CG_FLAG_SHIFTED = 128u, CG_FLAG_BLEND_IF = 256u, CG_FLAG_WARP = 512u, CG_FLAG_KO_SHALLOW = 1024u, CG_FLAG_KO_DEEP = 2048u, CG_FLAG_MIP = 4096u }; /* GpuResEntry.flags, as the shader reads them */
