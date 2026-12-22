@@ -239,3 +239,46 @@ Rect paint_feather_sweep_segment(StrokeRenderer *s, StrokePoint a, StrokePoint b
 	PC_COUNT(C_DABS, 1);
 	return job.r;
 }
+
+int paint_symmetry_points(const SymmetryConfig *sym, double x, double y, float rot,
+                          double *out_x, double *out_y, float *out_rot, int cap) {
+	if (cap <= 0) return 0;
+	out_x[0] = x; out_y[0] = y; out_rot[0] = rot;
+	if (!sym || sym->mode == SYM_NONE) return 1;
+	int n = 1;
+	double dx = x - sym->cx, dy = y - sym->cy;
+	if (sym->mode == SYM_MIRROR_X) {
+		if (n < cap) { out_x[n] = sym->cx - dx; out_y[n] = y; out_rot[n] = -rot; n++; }
+	} else if (sym->mode == SYM_MIRROR_Y) {
+		if (n < cap) { out_x[n] = x; out_y[n] = sym->cy - dy; out_rot[n] = 180.0f - rot; n++; }
+	} else if (sym->mode == SYM_MIRROR_XY) {
+		if (n < cap) { out_x[n] = sym->cx - dx; out_y[n] = y; out_rot[n] = -rot; n++; }
+		if (n < cap) { out_x[n] = x; out_y[n] = sym->cy - dy; out_rot[n] = 180.0f - rot; n++; }
+		if (n < cap) { out_x[n] = sym->cx - dx; out_y[n] = sym->cy - dy; out_rot[n] = rot + 180.0f; n++; }
+	} else if (sym->mode == SYM_MANDALA) {
+		int k = iclamp(sym->mandala_n, 2, 16);
+		double step = 6.28318530717958647692 / (double)k;
+		for (int i = 1; i < k && n < cap; i++) {
+			double a = step * (double)i, c = cos(a), s_ = sin(a);
+			out_x[n] = sym->cx + dx * c - dy * s_;
+			out_y[n] = sym->cy + dx * s_ + dy * c;
+			out_rot[n] = rot + (float)(a * 57.29577951308232);
+			n++;
+		}
+		if (sym->mandala_reflect) {
+			for (int i = 0; i < k && n < cap; i++) {
+				double a = step * (double)i, c = cos(a), s_ = sin(a);
+				double rx = -dx, ry = dy;
+				out_x[n] = sym->cx + rx * c - ry * s_;
+				out_y[n] = sym->cy + rx * s_ + ry * c;
+				out_rot[n] = -rot + (float)(a * 57.29577951308232);
+				n++;
+			}
+		}
+	}
+	return n;
+}
+
+void stroke_set_symmetry(StrokeRenderer *s, SymmetryConfig sym) {
+	if (s) s->sym = sym;
+}

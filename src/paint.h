@@ -74,6 +74,8 @@ typedef struct {
 	Rect clip;            /* document bounds */
 	int ctw, cth;
 	float **cov;          /* COV_TILE^2 tiles over clip, lazily allocated */
+	float **cov_slabs;
+	int cov_nslabs, cov_capslabs;
 	Rect bounds;          /* everything painted so far */
 	StrokePoint last, prev_pt;
 	bool has_last, has_prev;

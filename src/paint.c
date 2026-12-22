@@ -67,9 +67,19 @@ void grid_center(double x, double y, float diameter, float *cx, float *cy) {
 	else { *cx = (float)round(x); *cy = (float)round(y); }
 }
 
+static void cov_slab_push(StrokeRenderer *s, float *slab) {
+	if (s->cov_nslabs >= s->cov_capslabs) {
+		int nc = s->cov_capslabs < 16 ? 16 : s->cov_capslabs * 2;
+		float **ns = xmalloc((size_t)nc * sizeof(float *));
+		if (s->cov_nslabs > 0) memcpy(ns, s->cov_slabs, (size_t)s->cov_nslabs * sizeof(float *));
+		xfree(s->cov_slabs); s->cov_slabs = ns; s->cov_capslabs = nc;
+	}
+	s->cov_slabs[s->cov_nslabs++] = slab;
+}
+
 float *paint_cov_tile(StrokeRenderer *s, int tx, int ty, bool create) {
 	int i = ty * s->ctw + tx;
-	if (!s->cov[i] && create) s->cov[i] = xcalloc(COV_TILE * COV_TILE, sizeof(float));
+	if (!s->cov[i] && create) { float *t = xcalloc(COV_TILE * COV_TILE, sizeof(float)); cov_slab_push(s, t); s->cov[i] = t; }
 	return s->cov[i];
 }
 
@@ -104,7 +114,8 @@ void stroke_begin_mask(StrokeRenderer *s, const BrushSettings *b, const Surface 
 }
 
 void stroke_end(StrokeRenderer *s) {
-	if (s->cov) { for (int i = 0; i < s->ctw * s->cth; i++) xfree(s->cov[i]); xfree(s->cov); }
+	if (s->cov_slabs) { for (int i = 0; i < s->cov_nslabs; i++) xfree(s->cov_slabs[i]); xfree(s->cov_slabs); }
+	xfree(s->cov);
 	surface_free(&s->pre);
 	memset(s, 0, sizeof *s);
 }
@@ -197,6 +208,23 @@ static inline void cov_accum_span(float *row, int x0, int x1, float v, float cei
 
 static inline void dab_rim_span(const DabJob *j, float *dst, int off, int px0, int px1, float dy2) {
 	int px = px0;
+	if (!j->lut && px1 - px0 >= 4) {
+		__m128 vdy2 = _mm_set1_ps(dy2), vcore = _mm_set1_ps(j->prof.core), vreach = _mm_set1_ps(j->prof.reach + 0.5f);
+		__m128 vinv_sh = _mm_set1_ps(1.0f / j->prof.shoulder), vk = _mm_set1_ps(1.0f / 64.0f);
+		__m128 vflow = _mm_set1_ps(j->flow), vceil = _mm_set1_ps(j->ceil_), vz = _mm_setzero_ps(), v1 = _mm_set1_ps(1.0f);
+		__m128 vstep = _mm_set_ps(3.5f, 2.5f, 1.5f, 0.5f), vcx = _mm_set1_ps(j->cx);
+		for (; px + 4 <= px1; px += 4, off += 4) {
+			__m128 dx = _mm_sub_ps(_mm_add_ps(_mm_set1_ps((float)px), vstep), vcx);
+			__m128 d = _mm_sqrt_ps(_mm_add_ps(_mm_mul_ps(dx, dx), vdy2));
+			__m128 x = _mm_mul_ps(_mm_max_ps(_mm_sub_ps(d, vcore), vz), vinv_sh);
+			__m128 g = _mm_max_ps(_mm_sub_ps(v1, _mm_mul_ps(_mm_mul_ps(x, x), vk)), vz);
+			for (int s = 0; s < 6; s++) g = _mm_mul_ps(g, g);
+			g = _mm_and_ps(g, _mm_cmplt_ps(d, vreach));
+			__m128 cur = _mm_loadu_ps(dst + off);
+			__m128 diff = _mm_max_ps(_mm_sub_ps(vceil, cur), vz);
+			_mm_storeu_ps(dst + off, _mm_add_ps(cur, _mm_mul_ps(_mm_mul_ps(g, vflow), diff)));
+		}
+	}
 	if (j->lut && px1 - px0 >= 4) {
 		const float *lut = j->lut;
 		__m128 vdy2 = _mm_set1_ps(dy2), vinv = _mm_set1_ps(j->inv_reach2_n);
@@ -345,63 +373,30 @@ static Rect place_dab_one(StrokeRenderer *s, double x, double y, float pressure,
 	/* only the coverage tiles the dab's disc reaches (an ellipse lies inside it too, 4x4 subsamples
 	 * within 0.53 px of it): the corners of a big round dab's square cover none */
 	float lim = job.prof.reach + 1.5f;
+	int nmax = (ctx1 - ctx0 + 1) * (cty1 - cty0 + 1), nmiss = 0;
+	int stk_m[256], *miss = nmax <= 256 ? stk_m : xmalloc((size_t)nmax * sizeof(int));
 	for (int ty = cty0; ty <= cty1; ty++) for (int tx = ctx0; tx <= ctx1; tx++) {
+		int ci = ty * s->ctw + tx;
+		if (s->cov[ci]) continue;
 		if (!job.aliased) {
 			float bx0 = (float)(s->clip.x0 + tx * COV_TILE), by0 = (float)(s->clip.y0 + ty * COV_TILE);
 			float nx = fclamp(job.cx, bx0, bx0 + COV_TILE) - job.cx, ny = fclamp(job.cy, by0, by0 + COV_TILE) - job.cy;
 			if (nx * nx + ny * ny > lim * lim) continue;
 		}
-		paint_cov_tile(s, tx, ty, true);
+		miss[nmiss++] = ci;
 	}
+	if (nmiss > 0) {
+		float *slab = xcalloc((size_t)nmiss * COV_TILE * COV_TILE, sizeof(float));
+		cov_slab_push(s, slab);
+		for (int k = 0; k < nmiss; k++) s->cov[miss[k]] = slab + (size_t)k * COV_TILE * COV_TILE;
+	}
+	if (miss != stk_m) xfree(miss);
 	int nb = (rect_h(job.r) + DAB_BAND - 1) / DAB_BAND;
 	if (nb >= 4 && (int64_t)rect_w(job.r) * rect_h(job.r) >= 16384) par_for(nb, dab_rows_worker, &job);
 	else for (int b = 0; b < nb; b++) dab_rows_worker(&job, b);
 	s->ndabs++;
 	PC_COUNT(C_DABS, 1);
 	return job.r;
-}
-
-int paint_symmetry_points(const SymmetryConfig *sym, double x, double y, float rot,
-                          double *out_x, double *out_y, float *out_rot, int cap) {
-	if (cap <= 0) return 0;
-	out_x[0] = x; out_y[0] = y; out_rot[0] = rot;
-	if (!sym || sym->mode == SYM_NONE) return 1;
-	int n = 1;
-	double dx = x - sym->cx, dy = y - sym->cy;
-	if (sym->mode == SYM_MIRROR_X) {
-		if (n < cap) { out_x[n] = sym->cx - dx; out_y[n] = y; out_rot[n] = -rot; n++; }
-	} else if (sym->mode == SYM_MIRROR_Y) {
-		if (n < cap) { out_x[n] = x; out_y[n] = sym->cy - dy; out_rot[n] = 180.0f - rot; n++; }
-	} else if (sym->mode == SYM_MIRROR_XY) {
-		if (n < cap) { out_x[n] = sym->cx - dx; out_y[n] = y; out_rot[n] = -rot; n++; }
-		if (n < cap) { out_x[n] = x; out_y[n] = sym->cy - dy; out_rot[n] = 180.0f - rot; n++; }
-		if (n < cap) { out_x[n] = sym->cx - dx; out_y[n] = sym->cy - dy; out_rot[n] = rot + 180.0f; n++; }
-	} else if (sym->mode == SYM_MANDALA) {
-		int k = iclamp(sym->mandala_n, 2, 16);
-		double step = 6.28318530717958647692 / (double)k;
-		for (int i = 1; i < k && n < cap; i++) {
-			double a = step * (double)i, c = cos(a), s_ = sin(a);
-			out_x[n] = sym->cx + dx * c - dy * s_;
-			out_y[n] = sym->cy + dx * s_ + dy * c;
-			out_rot[n] = rot + (float)(a * 57.29577951308232);
-			n++;
-		}
-		if (sym->mandala_reflect) {
-			for (int i = 0; i < k && n < cap; i++) {
-				double a = step * (double)i, c = cos(a), s_ = sin(a);
-				double rx = -dx, ry = dy;
-				out_x[n] = sym->cx + rx * c - ry * s_;
-				out_y[n] = sym->cy + rx * s_ + ry * c;
-				out_rot[n] = -rot + (float)(a * 57.29577951308232);
-				n++;
-			}
-		}
-	}
-	return n;
-}
-
-void stroke_set_symmetry(StrokeRenderer *s, SymmetryConfig sym) {
-	if (s) s->sym = sym;
 }
 
 static Rect place_dab(StrokeRenderer *s, double x, double y, float pressure, float tilt_x, float tilt_y, float pen_rot) {
