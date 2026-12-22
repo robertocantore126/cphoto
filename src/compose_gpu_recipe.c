@@ -123,6 +123,7 @@ static uint8_t *base_grid(GpuRecipeCache *rc, const Surface *s, int ox, int oy, 
 }
 
 static int blur_reach(const RecipeNode *n, float step) {
+	if (n->kind == RECIPE_MOTION_BLUR) return n->distance / step < 0.5f ? 0 : imax(1, (int)ceilf(n->distance * 0.5f / step) + 1);
 	if (n->kind == RECIPE_BOX_BLUR) return n->radius / step < 0.5f ? 0 : imax(1, (int)lroundf(n->radius / step));
 	if (n->kind != RECIPE_GAUSSIAN_BLUR || n->radius / step < 0.25f) return 0;
 	return imax(1, (int)ceilf(n->radius * 3.0f / step));
@@ -168,6 +169,14 @@ static bool run_non_xform_node(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLu
 		st.blend = (int)n->fill_blend;
 		st.flags = n->preserve_alpha ? 1 : 0;
 		return plat_gpu_recipe_run_step(rc->gpu, buf_idx, w, h, ox_l, oy_l, step, &st);
+	case RECIPE_MOTION_BLUR: {
+		if (n->distance / step < 0.5f) return true;
+		st.kind = GPU_RECIPE_MOTION_BLUR;
+		st.p[0] = n->angle; st.p[1] = n->distance / step;
+		st.ax0 = (int)ceilf((float)(n->dom.x0 - ox_l) / step); st.ay0 = (int)ceilf((float)(n->dom.y0 - oy_l) / step);
+		st.ax1 = (int)floorf((float)(n->dom.x1 - 1 - ox_l) / step); st.ay1 = (int)floorf((float)(n->dom.y1 - 1 - oy_l) / step);
+		return plat_gpu_recipe_run_step(rc->gpu, buf_idx, w, h, ox_l, oy_l, step, &st);
+	}
 	case RECIPE_GAUSSIAN_BLUR:
 	case RECIPE_BOX_BLUR: {
 		int r = blur_reach(n, step);

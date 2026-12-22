@@ -26,15 +26,17 @@ typedef enum {
 	RECIPE_GAUSSIAN_BLUR = 2, /* radius in layer pixels, edges held at dom */
 	RECIPE_TRANSFORM = 3,
 	RECIPE_FILL = 4,          /* one colour */
-	RECIPE_BOX_BLUR = 5       /* single-pass separable box blur, radius in layer pixels */
+	RECIPE_BOX_BLUR = 5,      /* single-pass separable box blur, radius in layer pixels */
+	RECIPE_MOTION_BLUR = 6    /* directional blur (angle, distance) */
 } RecipeKind;
 
 typedef struct {
 	RecipeKind kind;
 	Rect area;                /* the layer pixels it changes */
 	Adjust adj;               /* RECIPE_ADJUST */
-	float radius;             /* RECIPE_GAUSSIAN_BLUR */
-	Rect dom;                 /* RECIPE_GAUSSIAN_BLUR */
+	float radius;             /* RECIPE_GAUSSIAN_BLUR, RECIPE_BOX_BLUR */
+	float angle, distance;    /* RECIPE_MOTION_BLUR */
+	Rect dom;                 /* blur domain */
 	double inv[9];            /* RECIPE_TRANSFORM: result to source */
 	float front;              /* RECIPE_TRANSFORM: the sign of w on the side that shows */
 	int interp;               /* RECIPE_TRANSFORM (InterpMode) */
