@@ -265,7 +265,7 @@ static int64_t worst_reach(const FilterExParams *p, Rect dom, Rect r, int part) 
 }
 
 /* True: the layer now holds the result as deferred tiles. */
-static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p, Rect r, Rect dom, int grow, bool gen) {
+static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p, Rect r, Rect dom, int grow, bool gen, Rect view_rect) {
 	int64_t area = rect_area(r);
 	FilterOp o = { .p = *p, .dom = dom, .area = r, .step = 1, .grow = grow, .position = filter_ex_by_position(p) };
 	if (gen || area <= 512 * 512) return false;
@@ -286,6 +286,18 @@ static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p
 	if (o.has_sel) surface_clone(&o.sel, &d->selection);
 	surface_defer_op(sf, r, &(DeferOp){ .fn = filter_op, .rough_mini = filter_rough_mini, .params = &o, .psize = sizeof o, .free_params = filter_op_free,
 		.all_tiles = pf_channels(sf->fmt) < 4 || sf->def[pf_channels(sf->fmt) - 1] > 0.0f });
+	/* Compute the visible part first (Gaussian Blur r=60 at 100%, Radial Blur zoomed out). */
+	Rect vr = rect_isect(r, view_rect);
+	if (!rect_is_empty(vr)) {
+		Tile *vis[256];
+		int nvis = 0;
+		for (int ty = tile_of(vr.y0); ty <= tile_of(vr.y1 - 1) && nvis < 256; ty++)
+			for (int tx = tile_of(vr.x0); tx <= tile_of(vr.x1 - 1) && nvis < 256; tx++) {
+				Tile *t = surface_tile_get(sf, tx, ty);
+				if (t && tile_is_deferred(t)) vis[nvis++] = t;
+			}
+		if (nvis > 0) defer_fill_first(vis, nvis);
+	}
 	defer_fill(sf);
 	return true;
 }
@@ -326,7 +338,7 @@ bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_his
 	int dsub = k == FILTER_TWIRL ? 0 : k == FILTER_PINCH ? 1 : k == FILTER_SPHERIZE ? 2 : k == FILTER_RIPPLE ? 3 : k == FILTER_POLAR ? 4 : -1;
 	bool rec_ok = push_hist && !masked && !d->has_selection && (dsub >= 0 || k == FILTER_CAMERA_RAW || k == FILTER_GAUSSIAN_BLUR || k == FILTER_BOX_BLUR || k == FILTER_MOTION_BLUR || k == FILTER_UNSHARP_MASK || k == FILTER_SURFACE_BLUR || k == FILTER_RADIAL_BLUR);
 	LayerRecipe *draft = rec_ok ? layer_recipe_draft(l) : NULL;
-	bool later = filter_defer(d, sf, &p, r, dom, grow, gen);
+	bool later = filter_defer(d, sf, &p, r, dom, grow, gen, s->cache.view_rect);
 	if (draft) {
 		RecipeKind rk = dsub >= 0 ? RECIPE_DISTORT : k == FILTER_CAMERA_RAW ? RECIPE_CAMERA_RAW : k == FILTER_BOX_BLUR ? RECIPE_BOX_BLUR : k == FILTER_MOTION_BLUR ? RECIPE_MOTION_BLUR : k == FILTER_UNSHARP_MASK ? RECIPE_UNSHARP_MASK : k == FILTER_SURFACE_BLUR ? RECIPE_SURFACE_BLUR : k == FILTER_RADIAL_BLUR ? RECIPE_RADIAL_BLUR : RECIPE_GAUSSIAN_BLUR;
 		RecipeNode rn = { .kind = rk, .area = r, .radius = p.base.radius, .amount = p.base.amount, .threshold = p.base.threshold,
