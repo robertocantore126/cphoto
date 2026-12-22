@@ -354,6 +354,14 @@ static void m1_pic_state_reset(void) {
 	plat_gpu_destroy(g);
 }
 
+static void m2_empty_vis_ready(void) {
+	ViewTileStore *vt = view_tiles_create();
+	view_tiles_ensure_doc(vt, 1, 256, 256);
+	check(view_tiles_all_vis_ready(vt, NULL, 1, 0, 0, -1, -1, 1), "M2 view_tiles_all_vis_ready returns true for empty off-canvas rect");
+	check(!view_tiles_all_vis_ready(NULL, NULL, 1, 0, 0, -1, -1, 1), "M2 view_tiles_all_vis_ready returns false for NULL store");
+	view_tiles_destroy(vt);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -371,6 +379,7 @@ int main(void) {
 	h3_gpu_split_at_oob();
 	h4_compose_below_cuts_after_cpu_tile();
 	m1_pic_state_reset();
+	m2_empty_vis_ready();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }

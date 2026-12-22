@@ -312,7 +312,8 @@ bool view_tiles_doc_is_ready(const ViewTileStore *vt, int step, uint32_t doc_tid
 }
 
 bool view_tiles_all_vis_ready(const ViewTileStore *vt, const uint8_t *gpu_dirty, int tw, int vtx0, int vty0, int vtx1, int vty1, int step) {
-	if (!vt || vtx1 < vtx0 || vty1 < vty0) return false;
+	if (!vt) return false;
+	if (vtx1 < vtx0 || vty1 < vty0) return true;
 	plat_rw_shared((PlatRw *)&vt->lock);
 	bool ok = vt->doc_ready && vt->tw == tw;
 	int sh = view_step_to_shift(step);
