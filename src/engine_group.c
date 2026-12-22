@@ -5,6 +5,7 @@
 #include "compose.h"
 #include "ops_vector.h"
 #include "psd_fx.h"
+#include "trace/trace.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -472,6 +473,7 @@ static Rect layer_pick_bounds(const Document *d, const Layer *l) {
 int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool whole) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || rect_is_empty(box)) return 0;
+	PC_ZONE_BEGIN("select.in_rect", CAT_UI);
 	uint8_t *hit = xcalloc((size_t)d->nlayers, 1); /* 1 taken, 2 reaches outside the box */
 	int nhit = 0, top = -1;
 	for (int i = 0; i < d->nlayers; i++) {
@@ -504,6 +506,8 @@ int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool w
 		multi_make_active(s, top);
 	}
 	xfree(hit);
+	PC_ZONE_NOTE("%d of %d layers", nhit, d->nlayers);
+	PC_ZONE_END();
 	return nhit;
 }
 

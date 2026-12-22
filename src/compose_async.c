@@ -145,6 +145,7 @@ void cache_async_kick(CompCache *c, const Document *d) {
 void cache_async_wait(CompCache *c) {
 	CompAsync *a = c ? (CompAsync *)c->async : NULL;
 	if (!a) return;
+	PC_ZONE_BEGIN("cache_async.wait", CAT_UI);
 	for (;;) {
 		plat_rw_exclusive(&a->lock);
 		a->cancel = 1;
@@ -159,6 +160,7 @@ void cache_async_wait(CompCache *c) {
 		if (h.seq != 0) job_wait(h);
 		else plat_sleep(1);
 	}
+	PC_ZONE_END();
 }
 
 void cache_async_stop(CompCache *c) {

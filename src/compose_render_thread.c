@@ -298,13 +298,15 @@ void render_thread_upload_prefetch(CompGpu *cg, const Document *d, ViewTileStore
 /* S3 later: Synchronous tools (eyedropper, Sample All Layers, Select Subject) wait with a deadline. */
 bool render_thread_wait_deadline(double timeout_ms) {
 	if (!CPHOTO_SW(CPHOTO_RENDER_THREAD)) return true;
+	PC_ZONE_BEGIN("rt.wait_deadline", CAT_UI);
 	rt_harvest();
 	uint64_t deadline = job_deadline_from_ms(timeout_ms);
 	while (g_rt.nr > 0) {
 		rt_harvest();
-		if (g_rt.nr <= 0) return true;
-		if (job_deadline_expired(deadline)) return false;
+		if (g_rt.nr <= 0) { PC_ZONE_END(); return true; }
+		if (job_deadline_expired(deadline)) { PC_ZONE_END(); return false; }
 		plat_sleep(1);
 	}
+	PC_ZONE_END();
 	return true;
 }

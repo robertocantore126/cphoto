@@ -153,12 +153,14 @@ bool compose_gpu_thread_busy(void) {
 }
 
 void compose_gpu_thread_wait(double ms) {
+	PC_ZONE_BEGIN("gpu_thread.wait", CAT_UI);
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
 	while (compose_gpu_thread_busy()) {
 		double left = ms - (double)(plat_ticks() - t0) * 1000.0 / (double)freq;
-		if (left < 0.1) return;
+		if (left < 0.1) break;
 		plat_event_wait_fine(g_gct.idle_ev, left);
 	}
+	PC_ZONE_END();
 }
 
 bool compose_gpu_thread_ok(void) {
@@ -177,6 +179,7 @@ void compose_gpu_thread_forget(void) {
 
 void compose_gpu_thread_wait_idle(void) {
 	if (!g_gct.started) return;
+	PC_ZONE_BEGIN("gpu_thread.wait_idle", CAT_UI);
 	for (;;) {
 		plat_rw_exclusive(&g_gct.lock);
 		if (g_gct.pending.valid) {
@@ -185,7 +188,8 @@ void compose_gpu_thread_wait_idle(void) {
 		}
 		bool busy = g_gct.working;
 		plat_rw_exclusive_done(&g_gct.lock);
-		if (!busy) return;
+		if (!busy) break;
 		plat_event_wait(g_gct.idle_ev, 10);
 	}
+	PC_ZONE_END();
 }
