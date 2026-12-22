@@ -613,18 +613,26 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 		cg->ranges[nb] = (GpuResRange){ (uint32_t)start, (uint32_t)(nentries - start) }; cg->tlist_tmp[nb++] = (uint32_t)k;
 	}
 	plat_gpu_res_upload_end(cg->res);
-	bool ok = true, canc = compose_gpu_thread_cancelled();
+	bool ok = true, canc = compose_gpu_thread_cancelled(), cp_only = (m->cp_row >= 0 && step == 1 && !final_pass);
+	uint32_t scratch_base = cp_only ? view_tiles_need_slots(cg->vpool) : 0u;
 	if (nb > 0 && !canc) {
-		uint32_t *tids = (uint32_t *)pc_alloc((size_t)nb * 2u * sizeof(uint32_t), MEM_SCRATCH), *oslots = tids + nb;
-		for (int u = 0; u < nb; u++) { tids[u] = dirty_tiles[cg->tlist_tmp[u]]; oslots[u] = view_tiles_acquire_for_doc(cg->vpool, step, tids[u]); }
-		ok = plat_gpu_res_compose_slots(cg->res, d->w, d->h, cg->entries, nentries, cg->ranges, nb, tids, oslots, nb, step);
-		pc_free(tids);
+		if (cp_only && !plat_gpu_res_ensure_pool(cg->res, scratch_base + (uint32_t)nb)) ok = false;
+		if (ok) {
+			uint32_t *tids = (uint32_t *)pc_alloc((size_t)nb * 2u * sizeof(uint32_t), MEM_SCRATCH), *oslots = tids + nb;
+			for (int u = 0; u < nb; u++) {
+				tids[u] = dirty_tiles[cg->tlist_tmp[u]];
+				oslots[u] = cp_only ? (scratch_base + (uint32_t)u) : view_tiles_acquire_for_doc(cg->vpool, step, tids[u]);
+			}
+			ok = plat_gpu_res_compose_slots(cg->res, d->w, d->h, cg->entries, nentries, cg->ranges, nb, tids, oslots, nb, step);
+			pc_free(tids);
+		}
 	}
 	for (int i = temp_base; i < cg->ntemps; i++) plat_gpu_res_free_slot(cg->res, cg->temps[i].buf, cg->temps[i].slot);
 	cg->ntemps = temp_base;
 	if (ok && !canc && m->cp_row >= 0 && step == 1) {
 		for (int u = 0; u < nb; u++) {
-			int k = (int)cg->tlist_tmp[u]; uint32_t tidx = dirty_tiles[k], buf = 0, slot = 0, os = view_tiles_slot_for_doc(cg->vpool, 1, tidx);
+			int k = (int)cg->tlist_tmp[u]; uint32_t tidx = dirty_tiles[k], buf = 0, slot = 0;
+			uint32_t os = cp_only ? (scratch_base + (uint32_t)u) : view_tiles_slot_for_doc(cg->vpool, 1, tidx);
 			if (os == VIEW_TILE_NONE || !ensure_cp_slot(cg, m->cp_row, (int)tidx, &buf, &slot) || !plat_gpu_res_copy_out_to_pool(cg->res, os, buf, slot)) continue;
 			gpu_cp_commit(cg->cp_cache, m->cp_row, 0, (int)tidx % tw, (int)tidx / tw, m->fp, (uint8_t)step);
 			cg->tstate[k].buf = buf; cg->tstate[k].slot = slot; cg->tstate[k].has_seed = true; cg->tstate[k].cur_li = m->hi;
