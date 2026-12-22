@@ -144,7 +144,8 @@ static BelowUse root_use(const Document *d, int lo, int root) {
 	for (int i = root; i >= lo; i--) {
 		const Layer *l = d->layers[i];
 		while (n > 0 && in[n - 1].id != l->parent_id) n--;
-		bool closed = n > 0 && in[n - 1].closed, group = l->kind == LAYER_GROUP, through = group && l->blend == BLEND_PASS_THROUGH && !l->fx_stack;
+		bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+		bool closed = n > 0 && in[n - 1].closed, group = l->kind == LAYER_GROUP, through = group && l->blend == BLEND_PASS_THROUGH && !has_fx;
 		if (l->visible && l->knockout != 0) return BELOW_READS; /* through groups too */
 		if (group) {
 			if (n == DEEP) return BELOW_READS;
@@ -286,7 +287,9 @@ static void plan_tile(Tile1 *t, int from, int to, bool ahead) {
 	for (int i = imin(to, j->npart - 1); i >= from; i--) { /* from the top: below a picture of everything nothing else is needed */
 		const BelowPart *p = &j->part[i];
 		if (p->few && p->use != BELOW_READS) continue;
-		key.kind = p->use == BELOW_ALONE ? PIC_OWN : p->use == BELOW_MIX && opaque ? PIC_MIX : PIC_ALL;
+		bool opq_i = opaque;
+		for (int m = 1; opq_i && m < i; m++) if (j->part[m].use == BELOW_READS) opq_i = false;
+		key.kind = p->use == BELOW_ALONE ? PIC_OWN : p->use == BELOW_MIX && opq_i ? PIC_MIX : PIC_ALL;
 		key.id = p->id; key.fp = key.kind == PIC_ALL ? p->all_fp : p->fp;
 		t->pic[i] = pic_hold(&key);
 		if (t->pic[i] && key.kind == PIC_ALL) { t->from = i + 1; return; }

@@ -106,9 +106,72 @@ static int compare(CompGpu *cg, uint64_t **fp, int *cap, const Document *d, int 
 	return worst;
 }
 
+static int test_h12_knockout_and_passthrough(void) {
+	int bad = 0; long ndiff = 0;
+	uint32_t tiles[NT];
+	for (int i = 0; i < NT; i++) tiles[i] = (uint32_t)i;
+	/* 1. Opaque non-background base -> knockout section (BELOW_READS) -> Multiply + Normal section (BELOW_MIX) */
+	{
+		Document *d = doc_new(W, H, MODE_RGB, SAMPLE_U8, (float[4]){ 1, 1, 1, 1 }, "h12_ko");
+		doc_layer_mut(d, 0)->is_background = false;
+		for (int i = 0; i < 64; i++) {
+			Layer l; layer_init(&l, d, "l");
+			if (i == 24) { l.knockout = 2; l.fill_opacity = 0.0f; }
+			else if (i >= 44) { l.blend = (i == 44) ? BLEND_MULTIPLY : BLEND_NORMAL; }
+			surface_fill_rect(&l.pixels, rect_make(0, 0, W, H), (float[4]){ 0.2f, 0.4f, 0.9f, 1.0f });
+			doc_insert_layer(d, d->nlayers, &l);
+		}
+		CompGpu *cg = calloc(1, sizeof *cg); uint64_t *fp = NULL; int cap = 0;
+		cg->prefix_end = d->nlayers; cg->route = GPU_ROUTE_PARTIAL;
+		int w1 = compare(cg, &fp, &cap, d, d->nlayers, 1, &ndiff);
+		compose_gpu_warm_below(cg, d, tiles, NT, TW, 1);
+		/* Edit a lower layer so section 2 reuses its cached PIC_MIX over the knocked-out backdrop */
+		doc_layer_mut(d, 1)->opacity = 0.5f;
+		int w2 = compare(cg, &fp, &cap, d, d->nlayers, 1, &ndiff);
+		if (w1 > 1 || w2 > 1) { printf("  FAIL H12 knockout below PIC_MIX: off by %d / %d\n", w1, w2); bad++; }
+		compose_below_drop(); compose_gpu_tree_free(&cg->tree); pc_free(cg->cuts.use); pc_free(fp); free(cg); doc_free(d);
+	}
+	/* 2. Pass-Through group with disabled FX (fx->on == false, non-NULL fx_stack) containing Threshold */
+	{
+		Document *d = doc_new(W, H, MODE_RGB, SAMPLE_U8, (float[4]){ 0.4f, 0.4f, 0.4f, 1.0f }, "h12_pt");
+		for (int i = 0; i < 32; i++) {
+			Layer l; layer_init(&l, d, "l");
+			surface_fill_rect(&l.pixels, rect_make(0, 0, W, H), (float[4]){ 0.4f, 0.4f, 0.4f, 0.5f });
+			doc_insert_layer(d, d->nlayers, &l);
+		}
+		uint64_t gid = next_id();
+		Layer adj; layer_init(&adj, d, "Thresh");
+		adj.kind = LAYER_ADJUSTMENT; adj.adjust = adjust_default(ADJ_THRESHOLD); adj.parent_id = gid;
+		doc_insert_layer(d, d->nlayers, &adj);
+		Layer grp; layer_init(&grp, d, "PT");
+		grp.kind = LAYER_GROUP; grp.id = gid; grp.blend = BLEND_PASS_THROUGH;
+		Fx fx = { 0 }; fx.on = false; fx.n = 1; fx.e[0] = fx_effect_default(FX_DROP_SHADOW); fx.e[0].enabled = true;
+		layer_fx_assign(&grp, &fx);
+		grp.fx_stack = pc_calloc(1, sizeof(FxStack), MEM_DOC);
+		grp.fx_stack->refs = 1;
+		doc_insert_layer(d, d->nlayers, &grp);
+		for (int i = 0; i < 24; i++) {
+			Layer l; layer_init(&l, d, "m");
+			l.blend = BLEND_MULTIPLY;
+			surface_fill_rect(&l.pixels, rect_make(0, 0, W, H), (float[4]){ 0.8f, 0.8f, 0.8f, 0.8f });
+			doc_insert_layer(d, d->nlayers, &l);
+		}
+		CompGpu *cg = calloc(1, sizeof *cg); uint64_t *fp = NULL; int cap = 0;
+		cg->prefix_end = d->nlayers; cg->route = GPU_ROUTE_PARTIAL;
+		int w1 = compare(cg, &fp, &cap, d, d->nlayers, 1, &ndiff);
+		compose_gpu_warm_below(cg, d, tiles, NT, TW, 1);
+		doc_layer_mut(d, 1)->opacity = 0.5f;
+		int w2 = compare(cg, &fp, &cap, d, d->nlayers, 1, &ndiff);
+		if (w1 > 1 || w2 > 1) { printf("  FAIL H12 Pass-Through group with disabled fx_stack: off by %d / %d\n", w1, w2); bad++; }
+		compose_below_drop(); compose_gpu_tree_free(&cg->tree); pc_free(cg->cuts.use); pc_free(fp); free(cg); doc_free(d);
+	}
+	return bad;
+}
+
 int main(void) {
 	par_init(); trace_init();
 	int bad = 0, runs = 0; long ndiff = 0;
+	bad += test_h12_knockout_and_passthrough();
 	for (int c = 0; c < 24; c++) {
 		g_seed = 77u + (uint32_t)c * 1013u;
 		int plain = c % 4; bool base = c % 8 < 6;
