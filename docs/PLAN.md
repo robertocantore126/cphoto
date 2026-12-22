@@ -93,10 +93,6 @@ not link the window's files): the view was compared frame by frame with the righ
 
 ## Part 2: the canvas
 
-**2.1 Measure the GPU's own time.** Read: RULES 2.2 asks for it and it does not exist. Add D3D11 timestamp queries
-around upload, composing and presenting. Read them 2 or 3 frames later and never wait for them. Show them in the F12
-overlay, with the video memory in use.
-
 **2.2 A GPU canvas at 30,000².** Measured: it works at 23,000² and is refused at 24,000².
 `plat_gpu_res_ensure_target` (plat_gpu_res_win32.c:618) reserves a full-size tile of video memory for **every tile of the
 document**: 3.6 GB at 30,000², over its limit of 2 GB. Then every zoomed-out frame loses about 11 ms trying again.

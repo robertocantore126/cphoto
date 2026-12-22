@@ -35,10 +35,36 @@ static int sorted_zones(ZoneSite **out, int cap) {
 	return n;
 }
 
+static int hud_draw_gpu(App *a, Rect p, int y, Color head, Color hi, Color lo) {
+	Ui *u = &a->ui;
+	PlatGpu *g = plat_present_gpu();
+	if (!g) g = plat_gpu_shared();
+	if (!g) return y;
+	char t[200];
+	PlatGpuTiming gt;
+	plat_gpu_timer_stats(g, &gt);
+	y = hud_line(a, p, y + S(u, 4), "GPU (timestamp queries)     ms     avg   spans", head);
+	snprintf(t, sizeof t, "upload  %6.2f ms (avg %5.2f, %u)   compose %6.2f ms (avg %5.2f, %u)",
+		gt.last_ms[GPU_TIMER_UPLOAD], gt.avg_ms[GPU_TIMER_UPLOAD], gt.last_count[GPU_TIMER_UPLOAD],
+		gt.last_ms[GPU_TIMER_COMPOSE], gt.avg_ms[GPU_TIMER_COMPOSE], gt.last_count[GPU_TIMER_COMPOSE]);
+	y = hud_line(a, p, y, t, hi);
+	snprintf(t, sizeof t, "present %6.2f ms (avg %5.2f, %u)   frames %llu",
+		gt.last_ms[GPU_TIMER_PRESENT], gt.avg_ms[GPU_TIMER_PRESENT], gt.last_count[GPU_TIMER_PRESENT],
+		(unsigned long long)gt.frames);
+	y = hud_line(a, p, y, t, lo);
+	uint64_t used = 0, budget = 0, ded = 0;
+	if (plat_gpu_vram_info(g, &used, &budget, &ded)) {
+		snprintf(t, sizeof t, "VRAM    %.0f / %.0f MB budget   (%.0f MB dedicated)",
+			mb((int64_t)used), mb((int64_t)budget), mb((int64_t)ded));
+		y = hud_line(a, p, y, t, hi);
+	}
+	return y;
+}
+
 void app_draw_hud(App *a) {
 	Ui *u = &a->ui;
 	Fb *fb = &u->fb;
-	int w = S(u, 520), h = S(u, 665);
+	int w = S(u, 520), h = S(u, 730);
 	Rect p = rect_xywh(a->canvas_r.x1 - w - S(u, 10), a->canvas_r.y0 + S(u, 10), w, h);
 	fb_set_clip(fb, a->canvas_r);
 	fill_rrect(fb, p, u->t.radius * 2, rgba(20, 20, 20, 225));
@@ -114,6 +140,7 @@ void app_draw_hud(App *a) {
 	snprintf(t, sizeof t, "spill: %lld out, %lld back, %lld waits (frame %lld/%lld/%lld)%s", ss.evictions, ss.reloads, ss.waits,
 		trace_counter_last(C_SPILL_EVICT), trace_counter_last(C_SPILL_RELOAD), trace_counter_last(C_SPILL_WAIT), ss.failed ? "   READ FAILED" : "");
 	y = hud_line(a, p, y, t, lo);
+	y = hud_draw_gpu(a, p, y, head, hi, lo);
 
 	y = hud_line(a, p, y + S(u, 4), "TRACER", head);
 	double over = zones_total * trace_zone_cost_ns() / 1e6;

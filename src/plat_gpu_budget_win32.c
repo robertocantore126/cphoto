@@ -24,40 +24,66 @@ uint64_t plat_gpu_vram_bytes(PlatGpu *g) {
 	return vram;
 }
 
-/* Above the budget Windows moves textures out to RAM and back, and every frame waits for that. Other programs
- * move the budget, so it is read again twice a second. */
-uint32_t plat_gpu_slots_allowed(PlatGpu *g, uint32_t have, uint32_t slot_bytes) {
-	enum { LEAST = 1024, READ_MS = 500 };
-	static PlatRw lock;
-	static IDXGIAdapter3 *ad3;
-	static void *of; /* the device ad3 belongs to */
-	static uint64_t next;
-	static int64_t spare = INT64_MAX; /* budget - use; none known: no limit */
-	void *dv = NULL, *cv = NULL;
-	if (!plat_gpu_raw(g, &dv, &cv) || !dv) return UINT32_MAX;
-	plat_rw_exclusive(&lock);
-	if (of != dv) {
-		if (ad3) IDXGIAdapter3_Release(ad3);
-		ad3 = NULL; of = dv; next = 0; spare = INT64_MAX;
+static PlatRw g_vram_lock;
+static IDXGIAdapter3 *g_ad3;
+static void *g_ad3_of;
+static uint64_t g_vram_next;
+static uint64_t g_vram_used, g_vram_budget, g_vram_ded;
+static int64_t g_vram_spare = INT64_MAX;
+
+static void vram_refresh_locked(void *dv) {
+	enum { READ_MS = 500 };
+	if (g_ad3_of != dv) {
+		if (g_ad3) IDXGIAdapter3_Release(g_ad3);
+		g_ad3 = NULL; g_ad3_of = dv; g_vram_next = 0; g_vram_spare = INT64_MAX;
+		g_vram_used = 0; g_vram_budget = 0; g_vram_ded = 0;
 		IDXGIDevice *dxgi = NULL;
 		IDXGIAdapter *ad = NULL;
 		if (SUCCEEDED(ID3D11Device_QueryInterface((ID3D11Device *)dv, &IID_IDXGIDevice, (void **)&dxgi))) {
 			if (SUCCEEDED(IDXGIDevice_GetAdapter(dxgi, &ad))) {
-				if (FAILED(IDXGIAdapter_QueryInterface(ad, &ADAPTER3, (void **)&ad3))) ad3 = NULL;
+				DXGI_ADAPTER_DESC desc;
+				if (SUCCEEDED(IDXGIAdapter_GetDesc(ad, &desc))) g_vram_ded = (uint64_t)desc.DedicatedVideoMemory;
+				if (FAILED(IDXGIAdapter_QueryInterface(ad, &ADAPTER3, (void **)&g_ad3))) g_ad3 = NULL;
 				IDXGIAdapter_Release(ad);
 			}
 			IDXGIDevice_Release(dxgi);
 		}
 	}
 	uint64_t now = plat_ticks();
-	if (ad3 && now >= next) {
+	if (g_ad3 && now >= g_vram_next) {
 		DXGI_QUERY_VIDEO_MEMORY_INFO m;
-		next = now + plat_tick_freq() * READ_MS / 1000;
-		if (SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(ad3, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &m)) && m.Budget > 0)
-			spare = (int64_t)(m.Budget - m.Budget / 16) - (int64_t)m.CurrentUsage;
+		g_vram_next = now + plat_tick_freq() * READ_MS / 1000;
+		if (SUCCEEDED(IDXGIAdapter3_QueryVideoMemoryInfo(g_ad3, 0, DXGI_MEMORY_SEGMENT_GROUP_LOCAL, &m)) && m.Budget > 0) {
+			g_vram_used = m.CurrentUsage;
+			g_vram_budget = m.Budget;
+			g_vram_spare = (int64_t)(m.Budget - m.Budget / 16) - (int64_t)m.CurrentUsage;
+		}
 	}
-	int64_t s = spare;
-	plat_rw_exclusive_done(&lock);
+}
+
+bool plat_gpu_vram_info(PlatGpu *g, uint64_t *out_usage, uint64_t *out_budget, uint64_t *out_dedicated) {
+	void *dv = NULL, *cv = NULL;
+	if (!plat_gpu_raw(g, &dv, &cv) || !dv) return false;
+	plat_rw_exclusive(&g_vram_lock);
+	vram_refresh_locked(dv);
+	bool ok = g_vram_budget > 0 || g_vram_ded > 0;
+	if (out_usage) *out_usage = g_vram_used;
+	if (out_budget) *out_budget = g_vram_budget;
+	if (out_dedicated) *out_dedicated = g_vram_ded;
+	plat_rw_exclusive_done(&g_vram_lock);
+	return ok;
+}
+
+/* Above the budget Windows moves textures out to RAM and back, and every frame waits for that. Other programs
+ * move the budget, so it is read again twice a second. */
+uint32_t plat_gpu_slots_allowed(PlatGpu *g, uint32_t have, uint32_t slot_bytes) {
+	enum { LEAST = 1024 };
+	void *dv = NULL, *cv = NULL;
+	if (!plat_gpu_raw(g, &dv, &cv) || !dv) return UINT32_MAX;
+	plat_rw_exclusive(&g_vram_lock);
+	vram_refresh_locked(dv);
+	int64_t s = g_vram_spare;
+	plat_rw_exclusive_done(&g_vram_lock);
 	if (s == INT64_MAX) return UINT32_MAX;
 	int64_t n = (int64_t)have + s / (int64_t)slot_bytes;
 	return n < LEAST ? LEAST : n > (int64_t)UINT32_MAX ? UINT32_MAX : (uint32_t)n;

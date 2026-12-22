@@ -140,7 +140,7 @@ void plat_present_shutdown(void) {
 	plat_gpu_set_shared(NULL);
 	compose_gpu_view_drop();
 	compose_set_mip_gpu(NULL);
-	if (g_p.gpu) { plat_gpu_destroy(g_p.gpu); g_p.gpu = NULL; }
+	if (g_p.gpu) { plat_gpu_timer_shutdown(g_p.gpu); plat_gpu_destroy(g_p.gpu); g_p.gpu = NULL; }
 	if (g_p.ov_blend) { ID3D11BlendState_Release(g_p.ov_blend); g_p.ov_blend = NULL; }
 	if (g_p.ov_cb) { ID3D11Buffer_Release(g_p.ov_cb); g_p.ov_cb = NULL; }
 	if (g_p.ov_ps) { ID3D11PixelShader_Release(g_p.ov_ps); g_p.ov_ps = NULL; }
@@ -293,10 +293,15 @@ bool plat_present_d3d11(void *hwnd_ptr, const uint32_t *px, int w, int h) {
 	ID3D11Texture2D *bb = NULL;
 	HRESULT hr_bb = IDXGISwapChain_GetBuffer(g_p.sc, 0, &IID_ID3D11Texture2D, (void **)&bb);
 	if (FAILED(hr_bb)) return check_present_hr(hr_bb);
+	if (g_p.gpu) plat_gpu_lock(g_p.gpu);
+	int ts = g_p.gpu ? plat_gpu_timer_begin(g_p.gpu, GPU_TIMER_PRESENT) : -1;
 	upload_ui_dirty(px, w, h);
 	ID3D11DeviceContext_CopyResource(g_p.ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_p.tex);
 	ID3D11Texture2D_Release(bb);
-	return check_present_hr(IDXGISwapChain_Present(g_p.sc, 0, 0));
+	if (g_p.gpu) plat_gpu_timer_end(g_p.gpu, ts);
+	HRESULT hr = IDXGISwapChain_Present(g_p.sc, 0, 0);
+	if (g_p.gpu) { plat_gpu_timer_frame_end_locked(g_p.gpu); plat_gpu_unlock(g_p.gpu); }
+	return check_present_hr(hr);
 }
 
 bool plat_present_d3d11_view(void *hwnd_ptr, const uint32_t *ui_px, int w, int h, Rect cr, PlatGpu *g) {
@@ -311,6 +316,7 @@ bool plat_present_d3d11_view(void *hwnd_ptr, const uint32_t *ui_px, int w, int h
 	ID3D11Texture2D *bb = NULL;
 	HRESULT hr_bb = IDXGISwapChain_GetBuffer(g_p.sc, 0, &IID_ID3D11Texture2D, (void **)&bb);
 	if (FAILED(hr_bb)) { plat_gpu_unlock(g); return check_present_hr(hr_bb); }
+	int ts = plat_gpu_timer_begin(g, GPU_TIMER_PRESENT);
 	upload_ui_dirty(ui_px, w, h);
 	ID3D11DeviceContext_CopyResource(g_p.ctx, (ID3D11Resource *)bb, (ID3D11Resource *)g_p.tex);
 	ID3D11Texture2D_Release(bb);
@@ -351,7 +357,9 @@ bool plat_present_d3d11_view(void *hwnd_ptr, const uint32_t *ui_px, int w, int h
 		ID3D11DeviceContext_OMSetBlendState(g_p.ctx, NULL, bf, 0xFFFFFFFFu);
 	}
 	ID3D11DeviceContext_OMSetRenderTargets(g_p.ctx, 0, NULL, NULL);
+	plat_gpu_timer_end(g, ts);
 	HRESULT hr = IDXGISwapChain_Present(g_p.sc, 0, 0);
+	plat_gpu_timer_frame_end_locked(g);
 	plat_gpu_unlock(g);
 	return check_present_hr(hr);
 }

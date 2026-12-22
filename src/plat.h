@@ -290,6 +290,26 @@ typedef struct {
 } GpuResRange;
 
 uint64_t plat_gpu_vram_bytes(PlatGpu *g);
+bool plat_gpu_vram_info(PlatGpu *g, uint64_t *out_usage, uint64_t *out_budget, uint64_t *out_dedicated);
+/* Non-blocking D3D11 timestamp queries (plat_gpu_timer_win32.c). */
+typedef enum {
+	GPU_TIMER_UPLOAD = 0,
+	GPU_TIMER_COMPOSE = 1,
+	GPU_TIMER_PRESENT = 2,
+	GPU_TIMER_COUNT = 3
+} PlatGpuTimerKind;
+typedef struct {
+	double last_ms[GPU_TIMER_COUNT];
+	double avg_ms[GPU_TIMER_COUNT];
+	uint32_t last_count[GPU_TIMER_COUNT];
+	uint64_t frames;
+} PlatGpuTiming;
+int plat_gpu_timer_begin(PlatGpu *g, int kind);
+void plat_gpu_timer_end(PlatGpu *g, int span);
+void plat_gpu_timer_frame_end_locked(PlatGpu *g);
+void plat_gpu_timer_frame_end(PlatGpu *g);
+void plat_gpu_timer_stats(PlatGpu *g, PlatGpuTiming *out);
+void plat_gpu_timer_shutdown(PlatGpu *g);
 /* With have tiles of slot_bytes on the card: how many this program may have there now. */
 uint32_t plat_gpu_slots_allowed(PlatGpu *g, uint32_t have, uint32_t slot_bytes);
 PlatGpuRes *plat_gpu_res_create(PlatGpu *g);

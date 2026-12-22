@@ -529,11 +529,12 @@ static void upload_flush(PlatGpuRes *r) {
 	if (!r || !r->up_ptr) return;
 	PC_ZONE_BEGIN("gpu.upload", CAT_UI); plat_gpu_lock(r->gpu);
 	ID3D11DeviceContext_Unmap(r->ctx, (ID3D11Resource *)r->upload_buf, 0);
+	int ts = plat_gpu_timer_begin(r->gpu, GPU_TIMER_UPLOAD);
 	for (int i = 0; i < r->up_n; i++) {
 		D3D11_BOX sbox = { r->up_ops[i].ring_off, 0, 0, r->up_ops[i].ring_off + r->up_ops[i].bytes, 1, 1 };
 		ID3D11DeviceContext_CopySubresourceRegion(r->ctx, (ID3D11Resource *)r->pool[r->up_ops[i].buf].buf, 0, r->up_ops[i].dst_off, 0, 0, (ID3D11Resource *)r->upload_buf, 0, &sbox);
 	}
-	plat_gpu_unlock(r->gpu); PC_ZONE_END();
+	plat_gpu_timer_end(r->gpu, ts); plat_gpu_unlock(r->gpu); PC_ZONE_END();
 	r->up_ptr = NULL; r->up_n = 0;
 }
 void plat_gpu_res_upload_begin(PlatGpuRes *r) { if (r) { upload_flush(r); r->up_batch = true; } }
@@ -567,13 +568,15 @@ static void upload_pool_bytes(PlatGpuRes *r, uint32_t buf, uint32_t off, uint32_
 			memcpy((uint8_t *)ms.pData + r->upload_off, src, bytes);
 			ID3D11DeviceContext_Unmap(r->ctx, (ID3D11Resource *)r->upload_buf, 0);
 			D3D11_BOX sbox = { r->upload_off, 0, 0, r->upload_off + bytes, 1, 1 };
+			int ts = plat_gpu_timer_begin(r->gpu, GPU_TIMER_UPLOAD);
 			ID3D11DeviceContext_CopySubresourceRegion(r->ctx, (ID3D11Resource *)r->pool[buf].buf, 0, off, 0, 0, (ID3D11Resource *)r->upload_buf, 0, &sbox);
-			r->upload_off += bytes; plat_gpu_unlock(r->gpu); PC_ZONE_END(); return;
+			plat_gpu_timer_end(r->gpu, ts); r->upload_off += bytes; plat_gpu_unlock(r->gpu); PC_ZONE_END(); return;
 		}
 	}
 	D3D11_BOX box = { off, 0, 0, off + bytes, 1, 1 };
+	int ts = plat_gpu_timer_begin(r->gpu, GPU_TIMER_UPLOAD);
 	ID3D11DeviceContext_UpdateSubresource(r->ctx, (ID3D11Resource *)r->pool[buf].buf, 0, &box, src, 0, 0);
-	plat_gpu_unlock(r->gpu); PC_ZONE_END();
+	plat_gpu_timer_end(r->gpu, ts); plat_gpu_unlock(r->gpu); PC_ZONE_END();
 }
 
 void plat_gpu_res_upload_tile(PlatGpuRes *r, uint32_t buf, uint32_t slot, const uint8_t *rgba8_256x256) {
@@ -690,7 +693,9 @@ bool plat_gpu_res_compose_step(PlatGpuRes *r, int doc_w, int doc_h,
 	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 22, srvs);
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(r->ctx, 0, 1, &r->out_uav, NULL);
 	UINT gxy = step >= 16 ? 1u : (UINT)(16 / step);
+	int ts = plat_gpu_timer_begin(r->gpu, GPU_TIMER_COMPOSE);
 	ID3D11DeviceContext_Dispatch(r->ctx, gxy, gxy, (UINT)ntlist);
+	plat_gpu_timer_end(r->gpu, ts);
 
 	ID3D11UnorderedAccessView *nu = NULL;
 	ID3D11ShaderResourceView *ns[22] = { 0 };
@@ -754,7 +759,9 @@ bool plat_gpu_res_present_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParam
 	ID3D11DeviceContext_CSSetConstantBuffers(r->ctx, 0, 1, &r->cb_view);
 	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 1, &r->out_srv);
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(r->ctx, 0, 1, &target, NULL);
+	int ts = plat_gpu_timer_begin(r->gpu, GPU_TIMER_PRESENT);
 	ID3D11DeviceContext_Dispatch(r->ctx, (UINT)((vp->dst_w + 15) / 16), (UINT)((vp->dst_h + 15) / 16), 1);
+	plat_gpu_timer_end(r->gpu, ts);
 	ID3D11UnorderedAccessView *nu = NULL; ID3D11ShaderResourceView *ns = NULL;
 	ID3D11DeviceContext_CSSetUnorderedAccessViews(r->ctx, 0, 1, &nu, NULL);
 	ID3D11DeviceContext_CSSetShaderResources(r->ctx, 0, 1, &ns);
