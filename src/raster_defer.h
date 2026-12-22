@@ -44,6 +44,10 @@ Rect pixmap_moved(PixMap m, Rect src); /* where the pixels of src end up */
 /* For a command that makes its deferred tiles itself: a recipe with one reference (spill.h), and the
  * bytes of one tile of s, its default where it has none. */
 TileRecipe *tile_recipe_new(void (*fn)(void *, int, int, uint8_t *), void (*free_ctx)(void *), void *ctx, bool cheap);
+/* Something close to the small copy of a tile (tile_mini) of a warped or resized src, from src's: from gives the
+ * place in src of (x, y), false outside it. For a recipe's mini, with its rough set. */
+typedef bool (*MiniFrom)(const void *ctx, double x, double y, double *sx, double *sy);
+void mini_sample(const Surface *src, MiniFrom from, const void *ctx, int tx, int ty, uint8_t *out);
 void surface_tile_copy(const Surface *s, int tx, int ty, uint8_t *out);
 
 /* Compute s's deferred tiles in the background: only while nothing on screen waits for the cores and

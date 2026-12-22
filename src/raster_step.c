@@ -120,19 +120,20 @@ void surface_write_rgba_step_sparse(Surface *s, int x0, int y0, int w, int h, in
 }
 
 bool surface_step_opaque(const Surface *s, Rect r, int step) {
-	if (step < MINI_STEP || !is_rgba8(s->fmt)) return surface_region_opaque(s, r);
+	if (step < MINI_STEP || !s->fmt.alpha) return surface_region_opaque(s, r);
 	if (rect_is_empty(r)) return true;
+	int n = pf_channels(s->fmt), a = n - 1;
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			Rect tr = tile_rect(tx, ty), q = rect_isect(tr, r);
 			Tile *t = surface_tile_get(s, tx, ty);
-			if (!t) { if (s->def[3] < 1.0f) return false; continue; }
+			if (!t) { if (s->def[a] < 1.0f) return false; continue; }
 			TileMeta m;
 			if (tile_meta_known(s, t, &m)) { if (m.opaque) continue; if (rect_w(q) == TILE_SIZE && rect_h(q) == TILE_SIZE) return false; }
 			const uint8_t *p = tile_mini(t);
 			int x0 = (q.x0 - tr.x0) / MINI_STEP, x1 = (q.x1 - tr.x0 + MINI_STEP - 1) / MINI_STEP;
 			for (int y = (q.y0 - tr.y0) / MINI_STEP; y < (q.y1 - tr.y0 + MINI_STEP - 1) / MINI_STEP; y++)
-				for (int x = x0; x < x1; x++) if (p[((size_t)y * MINI + (size_t)x) * 4 + 3] != 255) return false;
+				for (int x = x0; x < x1; x++) if (read_sample(p, s->fmt.sample, ((size_t)y * MINI + (size_t)x) * (size_t)n + (size_t)a) < 1.0f) return false;
 		}
 	return true;
 }

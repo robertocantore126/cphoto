@@ -322,6 +322,7 @@ static void fill_row(void *ctx, int x0, int y, int n, float *px, const float *co
 		float c = cov ? cov[i] : 1.0f;
 		if (c <= 0.0f) continue;
 		float a = c * f->opacity;
+		if (f->atop && m == BLEND_NORMAL && f->mode != BLEND_DISSOLVE && a * f->rgba[3] == 1.0f) { memcpy(px, f->rgba, 3 * sizeof(float)); continue; }
 		if (f->mode == BLEND_DISSOLVE) a = dither_noise(x0 + i, y) < a ? 1.0f : 0.0f;
 		if (f->atop) composite_atop(m, px, f->rgba, a, px);
 		else composite(m, px, f->rgba, a, px);
@@ -339,7 +340,8 @@ static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode m
 		return r;
 	}
 	FillCtx f = { { rgba[0], rgba[1], rgba[2], rgba[3] }, mode, opacity, atop };
-	map_pixels(d, l, r, fill_row, &f);
+	ops_map_pixels_later(d, l, r, fill_row, &f, sizeof f, NULL, atop);
+	if (l->pixels.may_defer) return r;
 	TileInterner in = { 0 }; /* a solid fill costs one tile per value (E2) */
 	surface_share_uniform_in(&l->pixels, rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy), &in);
 	interner_free(&in);
@@ -583,7 +585,7 @@ static Rect op_bucket_impl(Document *d, Layer *l, int sx, int sy, const float rg
 typedef struct {
 	float x0, y0, dx, dy, len2, len;
 	float fg[4], bg[4];
-	const GradientOptions *o;
+	GradientOptions o;
 	bool has_lut;
 	FxGradLut lut;
 	bool atop;
@@ -622,7 +624,7 @@ static void grad_row(void *ctx, int x0, int y, int n, float *px, const float *co
 	const GradCtx *g = ctx;
 	float vy = (float)y + 0.5f - g->y0;
 	float inv_l2 = g->len2 > 0.0f ? 1.0f / g->len2 : 0.0f;
-	float dir_ang = g->o->type == GRAD_ANGLE ? atan2f(g->dy, g->dx) : 0.0f;
+	float dir_ang = g->o.type == GRAD_ANGLE ? atan2f(g->dy, g->dx) : 0.0f;
 	for (int i = 0; i < n; i++, px += 4) {
 		float c = cov ? cov[i] : 1.0f;
 		if (c <= 0.0f) continue;
@@ -630,7 +632,7 @@ static void grad_row(void *ctx, int x0, int y, int n, float *px, const float *co
 		float t_lin = g->len2 > 0.0f ? (vx * g->dx + vy * g->dy) * inv_l2 : 1.0f;
 		float u_y = g->len2 > 0.0f ? (-vx * g->dy + vy * g->dx) * inv_l2 : 1.0f;
 		float t;
-		switch (g->o->type) {
+		switch (g->o.type) {
 		case GRAD_RADIAL: t = g->len > 0.0f ? sqrtf(vx * vx + vy * vy) / g->len : 1.0f; break;
 		case GRAD_ANGLE: {
 			float a = atan2f(vy, vx) - dir_ang;
@@ -645,18 +647,18 @@ static void grad_row(void *ctx, int x0, int y, int n, float *px, const float *co
 		float col[4];
 		if (g->has_lut) {
 			float gt = fclamp(t, 0.0f, 1.0f);
-			if (g->o->reverse) gt = 1.0f - gt;
+			if (g->o.reverse) gt = 1.0f - gt;
 			op_gradient_lut_sample(&g->lut, gt, col);
-			if (!g->o->transparency) col[3] = 1.0f;
+			if (!g->o.transparency) col[3] = 1.0f;
 		} else {
-			op_gradient_eval_preset(g->o->preset, g->o->transparency, g->o->reverse, t, g->fg, g->bg, col);
+			op_gradient_eval_preset(g->o.preset, g->o.transparency, g->o.reverse, t, g->fg, g->bg, col);
 		}
-		if (g->o->dither) {
+		if (g->o.dither) {
 			float dn = (dither_noise(x0 + i, y) - 0.5f) / 255.0f;
 			for (int k = 0; k < 3; k++) col[k] = fclamp(col[k] + dn, 0.0f, 1.0f);
 		}
-		float a = c * g->o->opacity;
-		BlendMode m = g->o->mode;
+		float a = c * g->o.opacity;
+		BlendMode m = g->o.mode;
 		if (m == BLEND_DISSOLVE) { a = dither_noise(x0 + i, y) < a ? 1.0f : 0.0f; m = BLEND_NORMAL; }
 		if (g->atop) composite_atop(m, px, col, a, px);
 		else composite(m, px, col, a, px);
@@ -670,12 +672,12 @@ static Rect op_gradient_impl(Document *d, Layer *l, float x0, float y0, float x1
 	g.len = sqrtf(g.len2);
 	memcpy(g.fg, fg, sizeof g.fg);
 	memcpy(g.bg, bg, sizeof g.bg);
-	g.o = o;
+	g.o = *o;
 	g.has_lut = o->custom.nc >= 1;
 	if (g.has_lut) op_gradient_lut_build(&o->custom, &g.lut);
 	g.atop = doc_ptr_alpha_locked(d, l);
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
-	map_pixels(d, l, r, grad_row, &g);
+	ops_map_pixels_later(d, l, r, grad_row, &g, sizeof g, NULL, g.atop);
 	return r;
 }
 

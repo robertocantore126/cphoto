@@ -495,41 +495,31 @@ int op_gradient_del_alpha_stop(FxGradient *g, int idx) {
 	return iclamp(idx, 0, g->na - 1);
 }
 
+typedef struct { PatternTile pat; float inv_s, cs, sn, opacity; BlendMode mode; bool atop; } PatFill;
+static void pat_fill_free(void *p) { xfree(((PatFill *)p)->pat.rgba); }
+
+static void pat_row(void *ctx, int x0, int y, int n, float *px, const float *cov) {
+	const PatFill *f = ctx;
+	for (int i = 0; i < n; i++, px += 4) {
+		float sx = (float)(x0 + i), sy = (float)y, src[4], out[4];
+		float eff = f->opacity * (cov ? cov[i] : 1.0f);
+		if (eff <= 0.0f) continue;
+		sample_tile_bilinear(&f->pat, (sx * f->cs - sy * f->sn) * f->inv_s, (sx * f->sn + sy * f->cs) * f->inv_s, src);
+		if (f->atop) composite_atop(f->mode, px, src, eff, out);
+		else composite(f->mode, px, src, eff, out);
+		memcpy(px, out, sizeof out);
+	}
+}
+
 Rect op_fill_pattern(Document *d, Layer *l, const PatternTile *pat, float scale, float angle_deg, BlendMode mode, float opacity, bool preserve_alpha) {
 	if (!d || !l || !doc_ptr_can(d, l, LOCK_ACT_PAINT) || !pat || !pat->rgba || pat->w <= 0 || pat->h <= 0)
 		return rect_make(0, 0, 0, 0);
 	Rect r = d->has_selection ? rect_isect(sel_bounds(d), doc_bounds(d)) : doc_bounds(d);
 	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
-	int w = rect_w(r), h = rect_h(r);
-	float inv_s = 1.0f / fmax2(scale, 0.05f);
 	float rad = -angle_deg * 0.0174532925f;
-	float cs = cosf(rad), sn = sinf(rad);
-	bool atop = preserve_alpha || doc_ptr_alpha_locked(d, l);
-	float *dst = xmalloc((size_t)w * h * 4 * sizeof(float));
-	Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
-	surface_read_rgba_region(&l->pixels, lr, dst);
-	float *sel = NULL;
-	if (d->has_selection) {
-		sel = xmalloc((size_t)w * h * sizeof(float));
-		surface_read_mask_region(&d->selection, r, sel);
-	}
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			float sx = (float)(r.x0 + x), sy = (float)(r.y0 + y);
-			float u = (sx * cs - sy * sn) * inv_s;
-			float v = (sx * sn + sy * cs) * inv_s;
-			float src[4], out[4];
-			sample_tile_bilinear(pat, u, v, src);
-			float eff = opacity * (sel ? sel[y * w + x] : 1.0f);
-			if (eff <= 0.0f) continue;
-			float *dp = dst + ((size_t)y * w + x) * 4;
-			if (atop) composite_atop(mode, dp, src, eff, out);
-			else composite(mode, dp, src, eff, out);
-			memcpy(dp, out, sizeof out);
-		}
-	}
-	surface_write_rgba_region(&l->pixels, lr, dst);
-	xfree(dst);
-	xfree(sel);
+	PatFill f = { { pat->w, pat->h, xmalloc((size_t)pat->w * pat->h * 4) }, 1.0f / fmax2(scale, 0.05f), cosf(rad), sinf(rad), opacity, mode,
+		preserve_alpha || doc_ptr_alpha_locked(d, l) };
+	memcpy(f.pat.rgba, pat->rgba, (size_t)pat->w * pat->h * 4);
+	ops_map_pixels_later(d, l, r, pat_row, &f, sizeof f, pat_fill_free, f.atop);
 	return r;
 }

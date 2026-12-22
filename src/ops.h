@@ -27,6 +27,9 @@ void sel_normalize(Document *d); /* drops an empty selection */
 /* Paint rgba into the selection (or everywhere) with mode/opacity. */
 typedef void (*RowFn)(void *ctx, int x0, int y, int n, float *px, const float *cov);
 void ops_map_pixels(Document *d, Layer *l, Rect r, RowFn fn, void *ctx);
+/* The same for a large area without waiting (ops_later.c). ctx is copied; free_ctx (may be NULL) releases what the
+ * copy owns. inside: nothing changes where the layer is clear. */
+void ops_map_pixels_later(Document *d, Layer *l, Rect r, RowFn fn, const void *ctx, size_t size, void (*free_ctx)(void *), bool inside);
 Rect op_fill(Document *d, Layer *l, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha);
 /* Clear selected pixels (to transparent, or to bg on a Background layer). */
 Rect op_clear(Document *d, Layer *l, const float bg[4]);

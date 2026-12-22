@@ -669,9 +669,16 @@ void op_resize_surface_in_canvas(Surface *dst, const Surface *src, double sx, do
 
 /* ---- the last pass, tile by tile (raster_defer.h) ---- */
 
-typedef struct { Surface src; PassState st; } PassCtx;
+typedef struct { Surface src; PassState st; double sx, sy; } PassCtx;
 
 static void pass_ctx_free(void *p) { PassCtx *c = p; pass_state_free(&c->st); surface_free(&c->src); xfree(c); }
+
+static bool pass_from(const void *p, double x, double y, double *sx, double *sy) {
+	const PassCtx *c = p;
+	*sx = x / c->sx; *sy = y / c->sy;
+	return x >= c->st.dst.x0 && y >= c->st.dst.y0 && x < c->st.dst.x1 && y < c->st.dst.y1;
+}
+static bool pass_mini(void *p, int tx, int ty, uint8_t *out) { mini_sample(&((PassCtx *)p)->src, pass_from, p, tx, ty, out); return true; }
 
 /* The pass that makes only r of its output. */
 static PassState pass_part(const PassState *st, Rect r) {
@@ -720,6 +727,8 @@ void op_resize_surface_deferred(Surface *s, double sx, double sy, ResampleMode m
 	*s = out;
 	if (!pass_state_init(&c->st, &c->src, passes[np - 1], &canvas)) { surface_free(&c->src); xfree(c); return; }
 	TileRecipe *r = tile_recipe_new(pass_tile, pass_ctx_free, c, false);
+	c->sx = passes[np - 1].sx; c->sy = passes[np - 1].sy;
+	r->mini = pass_mini; r->rough = true;
 	Rect d = c->st.dst;
 	for (int ty = tile_of(d.y0); ty <= tile_of(d.y1 - 1); ty++)
 		for (int tx = tile_of(d.x0); tx <= tile_of(d.x1 - 1); tx++) {

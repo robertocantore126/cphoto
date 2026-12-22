@@ -155,7 +155,7 @@ Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *
 		} else {
 			Rect sb = surface_content_bounds(&l->pixels);
 			Surface moved;
-			op_warp_surface(&moved, &l->pixels, sb, h, interp);
+			op_warp_surface_deferred(&moved, &l->pixels, sb, h, interp);
 			surface_free(&l->pixels);
 			l->pixels = moved;
 		}

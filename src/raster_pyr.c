@@ -578,10 +578,13 @@ Rect surface_nonzero_bounds_in(const Surface *s, Rect lr) {
 	Rect out = rect_make(0, 0, 0, 0);
 	int tx0 = tile_of(lr.x0), tx1 = tile_of(lr.x1 - 1);
 	int ty0 = tile_of(lr.y0), ty1 = tile_of(lr.y1 - 1);
-	for (int ty = ty0; ty <= ty1; ty++) {
+	/* the border first: on a full layer it settles the box, and no other tile is read */
+	for (int pass = 0; pass < 2; pass++) for (int ty = ty0; ty <= ty1; ty++) {
 		for (int tx = tx0; tx <= tx1; tx++) {
+			if (pass == 0 && ty != ty0 && ty != ty1 && tx != tx0 && tx != tx1) { tx = tx1 - 1; continue; }
+			Rect tr = rect_isect(tile_rect(tx, ty), lr);
+			if (tr.x0 >= out.x0 && tr.y0 >= out.y0 && tr.x1 <= out.x1 && tr.y1 <= out.y1) continue;
 			Tile *t = surface_tile_get(s, tx, ty);
-			Rect tr;
 			if (!t) {
 				if (!def_nz) continue;
 				tr = tile_rect(tx, ty);

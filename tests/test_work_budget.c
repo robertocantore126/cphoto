@@ -14,6 +14,8 @@
  * that ratio is over-invalidation, reported, not asserted. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "raster_defer.h"
+#include "plat.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
@@ -38,6 +40,7 @@ static bool expect(bool ok, const char *fmt, const char *what, long long a, long
 
 /* Recompose until nothing is dirty, then close the frame so the next one starts at zero. */
 static void settle(void) {
+	while (defer_fill_busy()) plat_sleep(1); /* the last command's pixels, computed in the background: not this gesture's work */
 	while (!rect_is_empty(cache_update(&g_s.cache, g_s.doc))) {}
 	trace_frame_end();
 }

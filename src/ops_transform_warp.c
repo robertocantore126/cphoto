@@ -75,11 +75,20 @@ static void warp_tile(void *p, int tx, int ty, uint8_t *out) {
 	surface_free(&one);
 }
 
+static bool warp_from(const void *p, double x, double y, double *sx, double *sy) {
+	const WarpCtx *c = p;
+	if (x < c->target.x0 || y < c->target.y0 || x >= c->target.x1 || y >= c->target.y1 || homography_w(&c->j.inv, x, y) * c->j.side <= 0.0) return false;
+	homography_apply(&c->j.inv, x, y, sx, sy);
+	return *sx >= c->j.src_rect.x0 && *sy >= c->j.src_rect.y0 && *sx < c->j.src_rect.x1 && *sy < c->j.src_rect.y1;
+}
+static bool warp_mini(void *p, int tx, int ty, uint8_t *out) { mini_sample(&((WarpCtx *)p)->src, warp_from, p, tx, ty, out); return true; }
+
 static void warp_defer(Surface *dst, const WarpJob *job, Rect target) {
 	WarpCtx *c = xcalloc(1, sizeof *c);
 	surface_clone(&c->src, job->src);
 	c->j = *job; c->target = target; c->fmt = dst->fmt;
 	TileRecipe *r = tile_recipe_new(warp_tile, warp_ctx_free, c, false);
+	r->mini = warp_mini; r->rough = true;
 	for (int ty = tile_of(target.y0); ty <= tile_of(target.y1 - 1); ty++)
 		for (int tx = tile_of(target.x0); tx <= tile_of(target.x1 - 1); tx++) {
 			Rect foot = ops_warp_tile_footprint(job, rect_isect(tile_rect(tx, ty), target));

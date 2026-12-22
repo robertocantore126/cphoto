@@ -391,7 +391,7 @@ void composite_atop(BlendMode m, const float backdrop[4], const float source[4],
 		return;
 	}
 	float b[3];
-	if (m == BLEND_MERGE) { b[0] = source[0]; b[1] = source[1]; b[2] = source[2]; }
+	if (m == BLEND_NORMAL || m == BLEND_MERGE) { b[0] = source[0]; b[1] = source[1]; b[2] = source[2]; }
 	else blend_rgb(m, backdrop, source, b);
 	for (int i = 0; i < 3; i++) out[i] = (1.0f - as) * backdrop[i] + as * b[i];
 	out[3] = backdrop[3];

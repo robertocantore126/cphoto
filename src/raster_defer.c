@@ -5,6 +5,8 @@
 #include "plat.h"
 #include "trace/trace.h"
 #include <string.h>
+#include <limits.h>
+#include <math.h>
 
 /* ---- computing ---- */
 
@@ -95,12 +97,29 @@ static void op_tile(void *p, int tx, int ty, uint8_t *out) {
 	surface_free(&one);
 }
 
+/* One spare tile per thread: thousands of small copies are made at once, and the heap was the slow part. */
+static _Thread_local struct { Tile *t; size_t len; } t_spare;
+
+static Tile *spare_take(size_t len) {
+	Tile *t = t_spare.t;
+	t_spare.t = NULL;
+	if (t && t_spare.len == len) return t;
+	if (t) tile_release(t);
+	return tile_new(len);
+}
+
+static void spare_give(Tile *t, size_t len) {
+	if (t_spare.t || t->refs != 1 || t->recipe) { tile_release(t); return; }
+	t_spare.t = t; t_spare.len = len;
+}
+
 /* Every MINI_STEPth row, its pixels repeated from the input's small copy, through the same function. */
 static bool op_mini(void *p, int tx, int ty, uint8_t *out) {
 	const OpCtx *c = p;
 	size_t bpp = (size_t)pf_bpp(c->src.fmt);
-	Tile *in = surface_tile_get(&c->src, tx, ty), *t = tile_new(surface_tile_bytes(&c->src));
+	Tile *in = surface_tile_get(&c->src, tx, ty);
 	const uint8_t *m = in ? tile_mini(in) : NULL;
+	Tile *t = spare_take(surface_tile_bytes(&c->src));
 	uint8_t *d = tile_pin_mut(t);
 	for (int y = 0; y < MINI; y++) {
 		uint8_t *row = d + (size_t)y * MINI_STEP * TILE_SIZE * bpp;
@@ -118,7 +137,9 @@ static bool op_mini(void *p, int tx, int ty, uint8_t *out) {
 	for (int y = 0; y < MINI; y++)
 		for (int x = 0; x < MINI; x++, out += bpp) memcpy(out, q + ((size_t)y * TILE_SIZE + (size_t)x) * MINI_STEP * bpp, bpp);
 	tile_unpin(t);
+	tile_retain(t);
 	surface_free(&one);
+	spare_give(t, surface_tile_bytes(&c->src));
 	return true;
 }
 
@@ -207,6 +228,25 @@ static void map_copy(const uint8_t *src, int stx, int sty, uint8_t *out, int tx,
 			else for (int x = bx; x < ex; x++, at += step, o += bpp) memcpy(o, src + at * bpp, (size_t)bpp);
 		}
 	}
+}
+
+void mini_sample(const Surface *src, MiniFrom from, const void *ctx, int tx, int ty, uint8_t *out) {
+	size_t bpp = (size_t)pf_bpp(src->fmt);
+	const uint8_t *m = NULL;
+	int ltx = INT_MIN, lty = 0;
+	for (int y = 0; y < MINI; y++)
+		for (int x = 0; x < MINI; x++, out += bpp) {
+			double u, v;
+			memcpy(out, src->defbytes, bpp);
+			if (!from(ctx, tx * TILE_SIZE + x * MINI_STEP + 0.5, ty * TILE_SIZE + y * MINI_STEP + 0.5, &u, &v)) continue;
+			int sx = (int)floor(u), sy = (int)floor(v);
+			if (tile_of(sx) != ltx || tile_of(sy) != lty) {
+				ltx = tile_of(sx); lty = tile_of(sy);
+				Tile *t = surface_tile_get(src, ltx, lty);
+				m = t ? tile_mini(t) : NULL;
+			}
+			if (m) memcpy(out, m + ((size_t)((sy & (TILE_SIZE - 1)) / MINI_STEP) * MINI + (size_t)((sx & (TILE_SIZE - 1)) / MINI_STEP)) * bpp, bpp);
+		}
 }
 
 /* The samples of a moved picture fall between the input's: the nearest before is taken. */
@@ -363,20 +403,20 @@ static void conv_tile(void *p, int tx, int ty, uint8_t *out) {
 	conv_run(&c->src, c->fmt, tile_rect(tx, ty), out, TILE_SIZE);
 }
 
+/* Pixel by pixel, without a tile of its own: thousands are made at once, and the heap was the slow part. */
 static bool conv_mini(void *p, int tx, int ty, uint8_t *out) {
 	const ConvCtx *c = p;
-	size_t bpp = (size_t)pf_bpp(c->src.fmt);
-	Tile *in = surface_tile_get(&c->src, tx, ty), *t = tile_new(surface_tile_bytes(&c->src));
-	const uint8_t *m = in ? tile_mini(in) : NULL;
-	uint8_t *d = tile_pin_mut(t);
-	for (int y = 0; y < MINI; y++) for (int x = 0; x < MINI; x++)
-		memcpy(d + ((size_t)y * TILE_SIZE + (size_t)x) * bpp, m ? m + ((size_t)y * MINI + (size_t)x) * bpp : c->src.defbytes, bpp);
-	tile_unpin_mut(t);
-	Surface one;
-	surface_init(&one, c->src.fmt, c->src.def);
-	surface_put_tile(&one, 0, 0, t);
-	conv_run(&one, c->fmt, rect_make(0, 0, MINI, MINI), out, MINI);
-	surface_free(&one);
+	PixelFormat from = c->src.fmt, to = c->fmt;
+	int n = pf_channels(from), m = pf_channels(to);
+	Tile *in = surface_tile_get(&c->src, tx, ty);
+	const uint8_t *q = in ? tile_mini(in) : NULL;
+	for (int i = 0; i < MINI * MINI; i++) {
+		float px[MAX_CHANNELS], rgba[4];
+		for (int k = 0; k < n; k++) px[k] = q ? read_sample(q, from.sample, (size_t)i * n + k) : c->src.def[k];
+		pf_to_rgba(from, px, rgba);
+		pf_from_rgba(to, rgba, px);
+		for (int k = 0; k < m; k++) write_sample(out, to.sample, (size_t)i * m + k, px[k]);
+	}
 	return true;
 }
 
@@ -455,8 +495,10 @@ static bool fill_next(FillJob **job, Tile **t) {
 	bool room = !spill_active_budget() || spill_room() > spill_active_budget() / 4;
 	while (g_fill_head) {
 		FillJob *j = g_fill_head;
-		/* no room, or only this list still holds the surface: nobody needs the tiles now */
-		if (!room || (j->keep.slot_refs && *j->keep.slot_refs <= 1)) j->at = j->n;
+		if (!room) j->at = j->n;
+		/* an edit gives the layer a table of its own that shares the tiles it did not touch: when only this list holds
+		 * the old one, skip the tiles that nothing else holds */
+		if (j->keep.slot_refs && *j->keep.slot_refs <= 1) while (j->at < j->n && j->v[j->at]->refs <= 1) j->at++;
 		if (j->at < j->n) { *t = j->v[j->at++]; if (busy_locked(*t)) { *t = NULL; continue; } g_busy[par_worker_index()] = *t; j->users++; *job = j; break; }
 		fill_unlink_head_locked();
 		if (j->users == 0) { j->next = dead; dead = j; }
