@@ -403,8 +403,10 @@ bool plat_gpu_recipe_run_step(PlatGpuRecipe *gr, int buf_idx, int w, int h,
 		if (!gr->cs_surface || !ensure_f4_buf(gr, &gr->bufs[REC_NBUFS - 1], n)) { plat_gpu_unlock(gr->gpu); return false; }
 		uint32_t rad = (uint32_t)iclamp((int)lroundf(st->p[0]), 1, 24);
 		float thr = (fmaxf(st->p[1], 1.0f) / 255.0f) * 2.5f;
+		int lx0 = iclamp(st->ax0, 0, w - 1), ly0 = iclamp(st->ay0, 0, h - 1);
+		int lx1 = iclamp(st->ax1, lx0, w - 1), ly1 = iclamp(st->ay1, ly0, h - 1);
 		struct { uint32_t w, h, rad, p0; int lx0, ly0, lx1, ly1; float thr, f0, f1, f2; } cb = {
-			(uint32_t)w, (uint32_t)h, rad, 0, imax(0, st->ax0), imax(0, st->ay0), imin(w - 1, st->ax1), imin(h - 1, st->ay1), thr, 0, 0, 0 };
+			(uint32_t)w, (uint32_t)h, rad, 0, lx0, ly0, lx1, ly1, thr, 0, 0, 0 };
 		bool ok = put(gr, gr->cb, &cb, sizeof cb);
 		if (ok) {
 			ID3D11DeviceContext_CSSetShader(gr->ctx, gr->cs_surface, NULL, 0);
@@ -422,8 +424,10 @@ bool plat_gpu_recipe_run_step(PlatGpuRecipe *gr, int buf_idx, int w, int h,
 		if (!gr->cs_motion || !ensure_f4_buf(gr, &gr->bufs[REC_NBUFS - 1], n)) { plat_gpu_unlock(gr->gpu); return false; }
 		float dist = st->p[1], rad = -st->p[0] * (3.14159265f / 180.0f), half = dist * 0.5f;
 		uint32_t steps = (uint32_t)iclamp((int)ceilf(dist) * 2 + 1, 3, 255);
+		int lx0 = iclamp(st->ax0, 0, w - 1), ly0 = iclamp(st->ay0, 0, h - 1);
+		int lx1 = iclamp(st->ax1, lx0, w - 1), ly1 = iclamp(st->ay1, ly0, h - 1);
 		struct { uint32_t w, h, steps, p0; int lx0, ly0, lx1, ly1; float dx, dy, f0, f1; } cb = {
-			(uint32_t)w, (uint32_t)h, steps, 0, imax(0, st->ax0), imax(0, st->ay0), imin(w - 1, st->ax1), imin(h - 1, st->ay1),
+			(uint32_t)w, (uint32_t)h, steps, 0, lx0, ly0, lx1, ly1,
 			cosf(rad) * half, sinf(rad) * half, 0, 0 };
 		bool ok = put(gr, gr->cb, &cb, sizeof cb);
 		if (ok) {
@@ -451,7 +455,9 @@ bool plat_gpu_recipe_run_step(PlatGpuRecipe *gr, int buf_idx, int w, int h,
 		bool ok = put(gr, gr->kern_buf, k, (size_t)(2 * r + 1) * sizeof(float));
 		int ts = plat_gpu_timer_begin(gr->gpu, GPU_TIMER_COMPOSE);
 		for (uint32_t pass = 0; pass < 2u && ok; pass++) {
-			const int32_t cb[8] = { w, h, r, pass == 0u, imax(0, st->ax0), imax(0, st->ay0), imin(w - 1, st->ax1), imin(h - 1, st->ay1) };
+			int lx0 = iclamp(st->ax0, 0, w - 1), ly0 = iclamp(st->ay0, 0, h - 1);
+			int lx1 = iclamp(st->ax1, lx0, w - 1), ly1 = iclamp(st->ay1, ly0, h - 1);
+			const int32_t cb[8] = { w, h, r, pass == 0u, lx0, ly0, lx1, ly1 };
 			ok = put(gr, gr->cb, cb, sizeof cb);
 			ID3D11ShaderResourceView *srvs[2] = { pass == 0u ? gr->bufs[buf_idx].srv : gr->bufs[REC_NBUFS - 1].srv, gr->kern_srv };
 			ID3D11UnorderedAccessView *uav = pass == 0u ? gr->bufs[REC_NBUFS - 1].uav : (unsharp ? gr->bufs[3].uav : gr->bufs[buf_idx].uav);
