@@ -277,10 +277,13 @@ static int64_t fx_stack_delta_bytes(const FxStack *a, const FxStack *b) {
 	return n;
 }
 
-static int64_t history_delta_bytes(const Document *older, const Document *newer) {
-	if (!older) return 0;
+enum { DELTA_AT_ONCE = 256 };
+typedef struct { const Document *older, *newer; volatile int64_t bytes; } DeltaJob;
+static void delta_layers(void *ctx, int part) {
+	DeltaJob *j = ctx;
+	const Document *older = j->older, *newer = j->newer;
 	int64_t b = 0;
-	for (int i = 0; i < older->nlayers; i++) {
+	for (int i = part * DELTA_AT_ONCE; i < imin(older->nlayers, (part + 1) * DELTA_AT_ONCE); i++) {
 		const Layer *l = older->layers[i];
 		const Layer *m = newer ? history_find_layer(newer, i, l->id) : NULL;
 		if (m == l) continue;
@@ -289,6 +292,14 @@ static int64_t history_delta_bytes(const Document *older, const Document *newer)
 		b += smart_delta_bytes(l->smart, m ? m->smart : NULL);
 		b += fx_stack_delta_bytes(l->fx_stack, m ? m->fx_stack : NULL);
 	}
+	plat_add64(&j->bytes, b);
+}
+
+static int64_t history_delta_bytes(const Document *older, const Document *newer) {
+	if (!older) return 0;
+	DeltaJob j = { older, newer, 0 };
+	par_for((older->nlayers + DELTA_AT_ONCE - 1) / DELTA_AT_ONCE, delta_layers, &j);
+	int64_t b = j.bytes;
 	for (int i = 0; i < older->nchannels; i++)
 		b += surface_delta_bytes(&older->channels[i].data, (newer && i < newer->nchannels) ? &newer->channels[i].data : NULL);
 	if (older->has_selection)
@@ -934,7 +945,6 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		Layer *ml = doc_active_mut(d);
 		engine_bake_offset(d, ml); /* the stroke is in document coordinates */
 		bool mask = session_paints_mask(s, ml);
-		Surface *target = mask ? &ml->mask : &ml->pixels;
 		if (mask) {
 			stroke_begin_mask(&s->stroke, &b, &ml->mask, d->has_selection ? &d->selection : NULL, doc_bounds(d));
 		} else {
@@ -959,12 +969,10 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 		if (d->active >= 16 && !compose_gpu_view_active()) cache_backdrop_begin(&s->cache, d, d->active);
 		if ((mods & KMOD_SHIFT) && s->has_last_paint) { /* Shift-click: straight line from the last stroke */
 			StrokePoint a = { s->last_paint_x, s->last_paint_y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
-			Rect sr = rect_isect(stroke_add(&s->stroke, a, target), doc_bounds(d));
-			if (!rect_is_empty(sr)) { cache_invalidate_layer(&s->cache, d, ml, sr); s->damage = rect_union(s->damage, sr); }
+			engine_brush_add(s, a);
 		}
 		StrokePoint p = { x, y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
-		Rect sr = rect_isect(stroke_add(&s->stroke, p, target), doc_bounds(d));
-		if (!rect_is_empty(sr)) { cache_invalidate_layer(&s->cache, d, ml, sr); s->damage = rect_union(s->damage, sr); }
+		engine_brush_add(s, p);
 		return;
 	}
 	case TOOL_MOVE:
@@ -1057,10 +1065,8 @@ static void tool_move_impl(Session *s, double x, double y, float pressure, int m
 	switch (s->drag_tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
 	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER: {
-		Layer *ml = doc_active_mut(d);
 		StrokePoint p = { x, y, pressure, 0, s->pen_tilt_x, s->pen_tilt_y, s->pen_rotation };
-		Rect sr = rect_isect(stroke_add(&s->stroke, p, s->stroke.mask_mode ? &ml->mask : &ml->pixels), doc_bounds(d));
-		if (!rect_is_empty(sr)) { cache_invalidate_layer(&s->cache, d, ml, sr); s->damage = rect_union(s->damage, sr); }
+		engine_brush_add(s, p);
 		break;
 	}
 	case TOOL_MOVE: {
@@ -1151,34 +1157,6 @@ static void quick_select_finish(Session *s) {
 		sel_push_if_changed(s, "Quick Selection");
 	}
 	s->quick_npts = 0;
-}
-
-static void tool_up_paint(Session *s) {
-	Document *d = s->doc;
-	const Layer *l = doc_active(d);
-	PC_ZONE_BEGIN("tool.up.stroke_commit", CAT_CPU);
-	bool painted = s->stroke.ndabs > 0;
-	s->has_last_paint = true;
-	s->last_paint_x = s->stroke.last.x;
-	s->last_paint_y = s->stroke.last.y;
-	Tool t = s->drag_tool;
-	if (painted) {
-		PC_ZONE_BEGIN_ID(fd, "tool.up.fade", CAT_CPU);
-		session_record_fade(s, l, &s->stroke.pre, s->stroke.mask_mode);
-		PC_ZONE_END_ID(fd);
-	}
-	PC_ZONE_BEGIN_ID(se, "tool.up.stroke_end", CAT_CPU);
-	stroke_end(&s->stroke);
-	PC_ZONE_END_ID(se);
-	if (painted) {
-		PC_ZONE_BEGIN_ID(fx, "tool.up.fx_refresh", CAT_CPU);
-		session_refresh_layer_fx(s, doc_active_mut(d));
-		PC_ZONE_END_ID(fx);
-		PC_ZONE_BEGIN_ID(hp, "tool.up.history", CAT_CPU);
-		history_push(s, tool_name(t));
-		PC_ZONE_END_ID(hp);
-	}
-	PC_ZONE_END();
 }
 
 void session_tile_mem_note(const Session *s, char *out, size_t cap) {
@@ -1272,7 +1250,7 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 	switch (s->drag_tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
 	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER:
-		tool_up_paint(s);
+		engine_brush_up(s);
 		break;
 	case TOOL_MOVE:
 		tool_up_move(s);

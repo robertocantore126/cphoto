@@ -24,6 +24,8 @@ typedef struct {
 	double paid_ms;      /* what redrawing below the split has cost since the edits moved there */
 	uint32_t tile[SPLIT_MAX_TILES]; uint8_t step[SPLIT_MAX_TILES], ready[SPLIT_MAX_TILES]; int ntile; /* drawn the old way since the edits moved there, or prepared (ready) */
 } GpuSplit;
+/* Where the stack is cut into sections: layers, by id, so that the cuts stay when others come and go (compose_below.c). */
+typedef struct { uint64_t id[BELOW_CUTS]; int at[BELOW_CUTS + 1], n, nlayers; uint8_t *use; int use_cap; /* of each root, 0: not looked at yet */ } BelowCuts;
 struct CompGpu {
 	PlatGpu *gpu; PlatGpuRes *res; PlatGpuLook *look; uint8_t *look_pre_step; int look_pre_nt, last_look_li;
 	uint64_t vram_bytes, gen, doc_id, route_doc_id, route_vram, evict_gen; int64_t acct_gpu_bytes;
@@ -40,7 +42,7 @@ struct CompGpu {
 	TempSlot *temps; int temps_cap, ntemps;
 	uint8_t *tile_scratch; float *fbuf_scratch;
 	GpuCpCache *cp_cache; int cp_tw, ncps, cp_hi[CG_MAX_CPS], dyn_hi, last_changed_k;
-	GpuSplit split;
+	GpuSplit split; BelowCuts cuts;
 	uint64_t cp_fp[CG_MAX_CPS], dyn_fp, part_fp;
 	uint64_t *prefix_fp, *prev_root_fp; int prefix_fp_cap, prev_root_cap, prev_nroots;
 	TileSyncState *tstate; uint8_t *late_cpu; int sync_cap;
@@ -59,6 +61,9 @@ static inline void *grow_cache_buf(void *old_ptr, int *cap, int need, int min_ca
 	pc_free(old_ptr); *cap = nc; return nb;
 }
 
+void compose_below_cuts(CompGpu *cg, const Document *d);
+void compose_below_parts(CompGpu *cg, const Document *d, GpuCpuJob *job, uint64_t bit);
+void compose_below_drop(void); /* another document */
 void gpu_split_reset(GpuSplit *s);
 void gpu_track_changes(CompGpu *cg, const Document *d, int tw);
 int gpu_split_at(CompGpu *cg, const Document *d, const uint32_t *tiles, int nt, int step, bool changed);

@@ -406,6 +406,8 @@ void session_refresh_layer_fx(Session *s, Layer *l);
 /* the layer's own effects only, not its parent groups' (a caller moving several layers refreshes
  * those once, with session_refresh_parents_fx) */
 bool engine_layer_has_fx(const Layer *l);
+void engine_brush_add(Session *s, StrokePoint p); /* one pointer sample of the stroke in s->stroke */
+void engine_brush_up(Session *s);
 void session_refresh_layer_fx_own(Session *s, Layer *l);
 void session_refresh_parents_fx(Session *s, const int *idx, int n);
 void session_refresh_ancestor_group_fx(Session *s, uint64_t parent_id);

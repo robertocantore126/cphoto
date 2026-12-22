@@ -64,7 +64,8 @@ enum { SHUF_RGBA8_LEN = TILE_SIZE * TILE_SIZE * 4 };
 static _Thread_local uint8_t *t_shuf, *t_peek;
 static _Thread_local size_t t_peek_cap;
 static uint8_t *shuf_buf(void) { if (!t_shuf) t_shuf = pc_alloc(SHUF_RGBA8_LEN, MEM_SCRATCH); return t_shuf; }
-static uint8_t *peek_buf(size_t n) { if (t_peek_cap < n) { pc_free(t_peek); t_peek = pc_alloc(n, MEM_SCRATCH); t_peek_cap = n; } return t_peek; }
+static _Thread_local uint8_t *t_look[PEEKS]; static _Thread_local size_t t_look_cap[PEEKS]; /* 1 to 4; 0 is t_peek */
+static uint8_t *peek_buf(int i, size_t n) { uint8_t **b = i ? &t_look[i] : &t_peek; size_t *cap = i ? &t_look_cap[i] : &t_peek_cap; if (*cap < n) { pc_free(*b); *b = pc_alloc(n, MEM_SCRATCH); *cap = n; } return *b; }
 static bool spill_decompress_tile(const Tile *t, const uint8_t *in, size_t in_len, uint8_t *out) {
 	if (t->packed_fmt == 1 && t->len == SHUF_RGBA8_LEN) {
 		uint8_t *sb = shuf_buf();
@@ -171,8 +172,7 @@ static void reg_hot(Tile *t) {
 	if (t->reg >= g_nhot) reg_swap(t->reg, g_nhot++);
 	plat_rw_exclusive_done(&g_reg_lock);
 }
-static Tile *reg_add(bool hot) {
-	plat_rw_exclusive(&g_reg_lock);
+static Tile *reg_new(void) { /* the caller holds g_reg_lock */
 	Tile *t = header_take();
 	if (g_nreg == g_capreg) {
 		g_capreg = g_capreg ? g_capreg * 2 : 4096;
@@ -180,7 +180,18 @@ static Tile *reg_add(bool hot) {
 	}
 	t->reg = g_nreg;
 	g_reg[g_nreg++] = t;
+	return t;
+}
+/* Without bytes, thousands are made at once on every core: a thread takes some ahead, in the registry already, where a
+ * tile with no references is passed over. */
+static Tile *reg_add(bool hot) {
+	enum { AHEAD = 32 };
+	static _Thread_local Tile *t_new[AHEAD]; static _Thread_local int t_nnew;
+	if (!hot && t_nnew > 0) return t_new[--t_nnew];
+	plat_rw_exclusive(&g_reg_lock);
+	Tile *t = reg_new();
 	if (hot) reg_swap(t->reg, g_nhot++);
+	else while (t_nnew < AHEAD) t_new[t_nnew++] = reg_new();
 	plat_rw_exclusive_done(&g_reg_lock);
 	return t;
 }
@@ -212,9 +223,8 @@ static int64_t tier_held(void) {
 	return p < 0 ? 0 : (p < cap ? p : cap);
 }
 /* tile bytes in RAM, raw and packed (the tier moved packed out of g_resident only for the evictor's raw budget) */
-static volatile int64_t g_pooled; /* freed tile buffers kept for reuse (tile_buf_free): RAM the budget must see */
-static int64_t ram_resident(void) { return g_resident + g_pooled + (CPHOTO_SW(CPHOTO_RAM_TIER) ? g_packed : 0); }
-static int64_t budgeted_resident(void) { return g_resident + g_pooled; } /* with the tier on, raw bytes only; off, packed bytes are in g_resident as before */
+static int64_t ram_resident(void) { return g_resident + spill_pooled() + (CPHOTO_SW(CPHOTO_RAM_TIER) ? g_packed : 0); }
+static int64_t budgeted_resident(void) { return g_resident + spill_pooled(); } /* with the tier on, raw bytes only; off, packed bytes are in g_resident as before */
 static void packed_add(int64_t n) { plat_add64(&g_packed, n); if (!CPHOTO_SW(CPHOTO_RAM_TIER)) { if (n > 0) resident_add(n); else plat_add64(&g_resident, n); } }
 static int64_t raw_budget(int64_t b) {
 	if (!CPHOTO_SW(CPHOTO_RAM_TIER)) return b;
@@ -251,42 +261,8 @@ static void maybe_evict(void) {
 
 static volatile int64_t g_tile_seq = 1;
 
-/* Bounded recycle pool for 64/128/256 KB tile buffers: avoids Windows VirtualAlloc/VirtualFree
- * kernel page faults on high-churn transforms; drained automatically under spill pressure. */
-#define TPOOL_MAX 256 /* per size class, and TPOOL_BYTES in all */
-#define TPOOL_BYTES (64LL << 20)
-static uint8_t *g_tpool[3][TPOOL_MAX];
-static int g_tpool_n[3];
-static PlatRw g_tpool_lock;
-static inline int tpool_cls(size_t len) { return len == 262144u ? 2 : len == 131072u ? 1 : len == 65536u ? 0 : -1; }
-static uint8_t *tile_buf_alloc(size_t len) {
-	int c = tpool_cls(len);
-	if (c >= 0 && g_tpool_n[c] > 0) {
-		plat_rw_exclusive(&g_tpool_lock);
-		uint8_t *p = g_tpool_n[c] > 0 ? g_tpool[c][--g_tpool_n[c]] : NULL; if (p) plat_add64(&g_pooled, -(int64_t)len);
-		plat_rw_exclusive_done(&g_tpool_lock);
-		if (p) return p;
-	}
-	return pc_alloc(len, MEM_TILE);
-}
-static void tile_buf_free(uint8_t *p, size_t len) {
-	int c = tpool_cls(len);
-	if (c >= 0 && g_tpool_n[c] < TPOOL_MAX && g_pooled + (int64_t)len <= TPOOL_BYTES && (!g_active || budgeted_resident() < raw_budget(g_active))) {
-		plat_rw_exclusive(&g_tpool_lock);
-		if (g_tpool_n[c] < TPOOL_MAX && g_pooled + (int64_t)len <= TPOOL_BYTES) { g_tpool[c][g_tpool_n[c]++] = p; plat_add64(&g_pooled, (int64_t)len); plat_rw_exclusive_done(&g_tpool_lock); return; }
-		plat_rw_exclusive_done(&g_tpool_lock);
-	}
-	pc_free(p);
-}
-void spill_pool_drain(void) {
-	if (!g_tpool_n[0] && !g_tpool_n[1] && !g_tpool_n[2]) return;
-	uint8_t *tmp[3][TPOOL_MAX]; int n[3];
-	plat_rw_exclusive(&g_tpool_lock);
-	for (int c = 0; c < 3; c++) { n[c] = g_tpool_n[c]; if (n[c] > 0) memcpy(tmp[c], g_tpool[c], (size_t)n[c] * sizeof(uint8_t *)); g_tpool_n[c] = 0; }
-	plat_add64(&g_pooled, -((int64_t)n[0] * 65536 + (int64_t)n[1] * 131072 + (int64_t)n[2] * 262144));
-	plat_rw_exclusive_done(&g_tpool_lock);
-	for (int c = 0; c < 3; c++) for (int i = 0; i < n[c]; i++) pc_free(tmp[c][i]);
-}
+static uint8_t *tile_buf_alloc(size_t len) { return spill_pool_take(len); }
+static void tile_buf_free(uint8_t *p, size_t len) { spill_pool_give(p, len, !g_active || budgeted_resident() < raw_budget(g_active)); }
 
 Tile *tile_new(size_t len) {
 	uint8_t *data = tile_buf_alloc(len);
@@ -335,7 +311,7 @@ void spill_account_external(int64_t delta_bytes) {
 	}
 }
 
-int64_t spill_room(void) { int64_t b = g_active; return b ? b - g_resident - g_pooled - tier_held() : INT64_MAX; }
+int64_t spill_room(void) { int64_t b = g_active; return b ? b - g_resident - spill_pooled() - tier_held() : INT64_MAX; }
 int64_t spill_active_budget(void) { return g_active; }
 int64_t spill_configured_budget(void) { return g_budget; }
 int64_t spill_ram_resident(void) { return ram_resident(); }
@@ -426,7 +402,7 @@ static void recipe_run(Tile *t) {
 	par_serial_nested_end();
 	if (t_peek_spare) pc_free(t_peek_spare);
 	t_peek_spare = t_peek; t_peek_spare_cap = t_peek_cap; t_peek = peek; t_peek_cap = cap;
-	if (r->rough) tile_mini_refine(t, d);
+	if (r->rough) tile_mini_refine(t, d, r->rough == ROUGH_COUNTED);
 	t->data = d; reg_hot(t);
 	plat_add64(&g_deferred, -1); plat_add64(&g_recipe_runs, 1); PC_COUNT(C_TILE_RECIPE_RUN, 1);
 	resident_add((int64_t)t->len);
@@ -498,6 +474,30 @@ const uint8_t *tile_pin(Tile *t) {
 
 void tile_unpin(Tile *t) { plat_dec(&t->pin_state); }
 
+/* Without the tile's own copy: from its packed bytes or the scratch file. NULL: tile_pin does it, or says what is wrong. */
+static const uint8_t *decode_to(Tile *t, int buf) {
+	uint8_t *d = NULL;
+	plat_rw_shared(&t->lock);
+	if (!t->data && (t->packed || (t->ext_alloc && !t->is_uniform && g_file && buf))) {
+		const uint8_t *in = t->packed; size_t n = t->packed ? t->packed_len : t->ext_len;
+		char msg[160];
+		if (!in) {
+			uint8_t *b = work_buf(n);
+			if (plat_file_read_at(g_file, t->ext_off, b, n, msg, sizeof msg) && crc32_ieee(b, n) == t->ext_crc) in = b;
+		}
+		if (in) { d = peek_buf(buf, t->len); if (!spill_decompress_tile(t, in, n, d)) d = NULL; }
+	}
+	plat_rw_shared_done(&t->lock);
+	return d;
+}
+
+const uint8_t *tile_look(Tile *t, int buf, bool *out_pinned) {
+	bool room = !g_active || budgeted_resident() + (int64_t)t->len <= raw_budget(g_active);
+	const uint8_t *d = room || t->data ? NULL : decode_to(t, buf);
+	*out_pinned = !d;
+	return d ? d : tile_pin(t);
+}
+
 const uint8_t *tile_peek_ro(Tile *t, bool *out_pinned) {
 	long s = t->pin_state;
 	if ((s & PIN_LOCKED) == 0 && t->data != NULL && plat_cas(&t->pin_state, s + 1, s) == s) {
@@ -508,13 +508,13 @@ const uint8_t *tile_peek_ro(Tile *t, bool *out_pinned) {
 	plat_rw_shared(&t->lock);
 	if (t->data) { uint8_t *d = t->data; plat_inc(&t->pin_state); plat_rw_shared_done(&t->lock); *out_pinned = true; return d; }
 	if (t->is_uniform) {
-		uint32_t v = t->uniform_px, *d = (uint32_t *)peek_buf(t->len);
+		uint32_t v = t->uniform_px, *d = (uint32_t *)peek_buf(0, t->len);
 		plat_rw_shared_done(&t->lock);
 		for (size_t i = 0, n = t->len / 4u; i < n; i++) d[i] = v;
 		*out_pinned = false; return (const uint8_t *)d;
 	}
 	if (t->packed) {
-		uint8_t *d = peek_buf(t->len);
+		uint8_t *d = peek_buf(0, t->len);
 		bool ok = spill_decompress_tile(t, t->packed, t->packed_len, d);
 		plat_rw_shared_done(&t->lock);
 		if (ok) { *out_pinned = false; return d; }

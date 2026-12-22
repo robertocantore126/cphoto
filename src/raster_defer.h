@@ -59,5 +59,8 @@ void defer_fill(const Surface *s);
 void defer_fill_first(Tile *const *tiles, int n);
 void defer_fill_stop(void); /* a document closes: drop what is queued */
 bool defer_fill_busy(void);
+/* While a stroke goes on, the tiles around the screen change with every dab: nothing computes them ahead. */
+void defer_ahead_pause(bool on);
+bool defer_ahead_paused(void);
 
 #endif

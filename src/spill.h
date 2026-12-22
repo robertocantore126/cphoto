@@ -37,6 +37,7 @@
  * compose, with the tile's lock held: no job waits, and par_for runs inline. It may read other
  * deferred tiles, never its own. cheap: kept after the first run, so memory pressure drops the bytes
  * and computes them again instead of compressing them. */
+enum { ROUGH_NO, ROUGH_COUNTED /* tile_mini_refined tells it */, ROUGH_OWN /* whoever made the tile draws the view again */ };
 typedef struct TileRecipe {
 	volatile long refs;
 	void (*fn)(void *ctx, int tx, int ty, uint8_t *out); /* out: the whole tile, contents undefined */
@@ -45,7 +46,7 @@ typedef struct TileRecipe {
 	bool cheap;
 	/* the tile's small copy (tile_mini) without computing the tile; false: compute it. NULL: always compute it */
 	bool (*mini)(void *ctx, int tx, int ty, uint8_t *out);
-	bool rough; /* that copy is only close: made again when the tile is computed (tile_mini_refined) */
+	uint8_t rough; /* ROUGH_*: that copy is only close, and made again when the tile is computed */
 } TileRecipe;
 
 typedef struct Tile {
@@ -88,7 +89,8 @@ enum { MINI_STEP = 4, MINI = 64 };
 const uint8_t *tile_mini(Tile *t);
 bool tile_mini_waits(Tile *t);     /* it would take computing the whole tile */
 void tile_mini_keep(Tile *t, const uint8_t *data); /* the bytes are about to leave memory */
-void tile_mini_refine(Tile *t, const uint8_t *data); /* in place: a reader sees the old or the new pixel */
+void tile_mini_give(Tile *t, uint8_t *b); /* takes b (MEM_TILE), what a recipe's mini would have made */
+void tile_mini_refine(Tile *t, const uint8_t *data, bool count); /* in place: a reader sees the old or the new pixel */
 int64_t tile_mini_refined(void);   /* how many rough copies were made good so far: a view drawn before is out of date */
 void tile_mini_drop(Tile *t);      /* the caller holds the tile exclusively */
 void tile_recipe_release(TileRecipe *r);
@@ -97,6 +99,9 @@ void tile_release(Tile *t);
 void tile_set_cost(Tile *t, uint8_t cost);
 const uint8_t *tile_pin(Tile *t);  /* until tile_unpin; never NULL */
 void tile_unpin(Tile *t);
+enum { PEEKS = 5 };
+/* The same into buffer 0 to 4 of this thread, when there is no room to keep the tile unpacked; 0 is tile_peek_ro's. */
+const uint8_t *tile_look(Tile *t, int buf, bool *out_pinned);
 const uint8_t *tile_peek_ro(Tile *t, bool *out_pinned); /* zero-promotion RAM-tier read; unpin iff *out_pinned */
 void spill_shuffle_rgba8(const uint8_t *src, uint8_t *dst);
 void spill_unshuffle_rgba8(const uint8_t *src, uint8_t *dst);
@@ -127,6 +132,10 @@ bool spill_configure(const wchar_t *dir, int64_t budget);
 void spill_set_budget(int64_t budget);  /* 0 turns eviction off; spilled tiles still come back */
 void spill_stats(SpillStats *out);
 void spill_reset_peak(void);
+/* spill_pool.c, for spill.c: keep: there is room for it. */
+uint8_t *spill_pool_take(size_t len);
+void spill_pool_give(uint8_t *p, size_t len, bool keep);
+int64_t spill_pooled(void); /* RAM the budget must see */
 void spill_pool_drain(void); /* frees the recycled tile buffers (a closed document returns its RAM) */
 /* Evict down to target bytes now, on this thread (tests, and before a big allocation). */
 void spill_evict_to(int64_t target);

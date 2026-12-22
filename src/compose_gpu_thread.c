@@ -28,11 +28,15 @@ static struct {
 	bool started;
 	bool working;
 	bool last_ok; /* how the last finished request went; a new one does not change it */
-	volatile int64_t seq;
+	volatile int64_t seq, shown; /* shown: the request whose tiles on screen are all there; the worker may still be on others */
 	GpuComposeReq pending;
 	GpuComposeReq run; /* what the worker is on: to compare with, it owns nothing */
 } g_gct = { .last_ok = true };
 static __declspec(thread) uint64_t t_gct_req_seq = 0;
+static __declspec(thread) bool t_unseen; /* the worker is on something that is not on screen */
+
+uint64_t compose_gpu_thread_ticket(void) { return t_unseen ? t_gct_req_seq : 0; }
+bool compose_gpu_thread_late(uint64_t ticket) { return ticket != 0 && (uint64_t)plat_add64(&g_gct.seq, 0) != ticket; }
 
 bool compose_gpu_thread_cancelled(void) {
 	return t_gct_req_seq != 0 && (uint64_t)plat_add64(&g_gct.seq, 0) != t_gct_req_seq;
@@ -82,6 +86,22 @@ static bool worker_sync_box(CompGpu *cg, const Document *d, ViewTileStore *vt,
 }
 
 /* Nothing is left to draw: the layer that is selected is the one to be changed next. */
+static void warm_below(const GpuComposeReq *q) {
+	if (compose_gpu_route(q->cg) != GPU_ROUTE_PARTIAL || q->tf_snap || q->step >= 16) return;
+	enum { MOST = 256 };
+	uint32_t t[MOST]; int n = 0;
+	for (int ty = q->vty0; ty <= q->vty1; ty++) for (int tx = q->vtx0; tx <= q->vtx1; tx++) {
+		uint32_t i = (uint32_t)(ty * q->tw + tx);
+		if (n == MOST || !view_tiles_doc_is_ready(q->vt, q->step, i)) return; /* still drawing: later */
+		t[n++] = i;
+	}
+	/* a change has only just been drawn: the next one of a slider would wait for this */
+	enum { PAUSE_MS = 150, LOOK_MS = 5 };
+	for (int ms = 0; ms < PAUSE_MS; ms += LOOK_MS) { if (compose_gpu_thread_cancelled()) return; plat_event_wait(g_gct.wake_ev, LOOK_MS); }
+	compose_gpu_sort_center_out(t, n, q->tw, (q->vtx0 + q->vtx1) / 2, (q->vty0 + q->vty1) / 2);
+	compose_gpu_warm_below(q->cg, &q->snap, t, n, q->tw, q->step);
+}
+
 static void warm_active(const GpuComposeReq *q) {
 	const Document *d = &q->snap;
 	if (compose_gpu_route(q->cg) != GPU_ROUTE_PARTIAL || q->tf_snap || q->step >= 16 || d->active < 0 || d->active >= d->nlayers) return;
@@ -141,6 +161,9 @@ static void gct_worker_fn(void *arg) {
 			cancelled = cancelled || compose_gpu_thread_cancelled();
 			if (ok && !cancelled && !req.zoom_out && view_tiles_all_vis_ready(req.vt, NULL, req.tw, req.vtx0, req.vty0, req.vtx1, req.vty1, req.step)) {
 				uint64_t rb = (freq * 4ULL) / 1000ULL;
+				t_unseen = true;
+				plat_barrier(); g_gct.shown = (int64_t)req.seq;
+				if (g_gct.idle_ev) plat_event_set(g_gct.idle_ev);
 				if (plat_ticks() - t0 < rb) {
 					how = compose_gpu_vtile_sync(req.cg, NULL, &req.snap, req.vt, req.step, req.rtx0, req.rty0, req.rtx1, req.rty1, t0, rb);
 					cancelled = how == VTILE_CANCELLED || compose_gpu_thread_cancelled();
@@ -150,7 +173,8 @@ static void gct_worker_fn(void *arg) {
 					cancelled = cancelled || compose_gpu_thread_cancelled();
 				}
 			}
-			if (ok && !cancelled) warm_active(&req);
+			if (ok && !cancelled) { t_unseen = true; warm_active(&req); warm_below(&req); }
+			t_unseen = false;
 			compose_gpu_tf_snap_bind(NULL);
 		}
 		t_gct_req_seq = 0;
@@ -242,7 +266,7 @@ bool compose_gpu_thread_busy(void) {
 void compose_gpu_thread_wait(double ms) {
 	PC_ZONE_BEGIN("gpu_thread.wait", CAT_UI);
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
-	while (compose_gpu_thread_busy()) {
+	while (compose_gpu_thread_busy() && g_gct.shown != g_gct.seq) {
 		double left = ms - (double)(plat_ticks() - t0) * 1000.0 / (double)freq;
 		if (left < 0.1) break;
 		plat_event_wait_fine(g_gct.idle_ev, left);

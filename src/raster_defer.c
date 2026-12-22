@@ -166,7 +166,7 @@ void surface_defer_op(Surface *s, Rect area, const DeferOp *op) {
 	if (op->psize) memcpy(c->params, op->params, op->psize);
 	TileRecipe *r = tile_recipe_new(op_tile, op_free, c, op->cheap && input_is_plain(s));
 	if (op->sampled) r->mini = op_mini;
-	else if (op->rough_mini) { c->rough = op->rough_mini; r->mini = op_rough; r->rough = true; }
+	else if (op->rough_mini) { c->rough = op->rough_mini; r->mini = op_rough; r->rough = ROUGH_COUNTED; }
 	Surface out;
 	surface_init(&out, s->fmt, s->def);
 	size_t bytes = surface_tile_bytes(s);
@@ -588,6 +588,10 @@ static void fill_start_unlock(int want) {
 	JobDesc d = { .prio = JOB_PRIO_PREFETCH, .n = more, .fn = fill_worker };
 	(void)job_submit(&d); /* nobody waits for it */
 }
+
+static volatile long g_ahead_off;
+void defer_ahead_pause(bool on) { plat_xchg(&g_ahead_off, on); }
+bool defer_ahead_paused(void) { return g_ahead_off != 0; }
 
 void defer_fill(const Surface *s) {
 	if (!s || s->count == 0) return;

@@ -185,6 +185,8 @@ static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, ViewTile
 static CompGpu *g_view_cg = NULL; static PlatGpu *g_view_g = NULL;
 static bool g_view_reset; /* a new view has not marked every tile dirty yet */
 CompGpu *compose_gpu_view_cg(void) { return g_view_cg; }
+static int g_view_step = 1;
+int compose_gpu_view_shown_step(void) { return g_view_working ? g_view_step : 1; }
 
 /* The display's device is going away: drop what hangs from it now. A new device may land at the
  * same address, and by then this one's lock and context are freed. */
@@ -212,6 +214,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	if (c->gpu_dirty_gen != g_view_synced_gen) { view_tiles_sync_dirty(vt, c->gpu_dirty, nt); memset(c->gpu_dirty, 0, (size_t)nt); } /* from here the view tiles know what is old, during a transform too */
 	g_view_synced_gen = c->gpu_dirty_gen;
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
+	g_view_step = cur_step;
 	if (vp->mip_shift > cur_step && (vp->mip_shift == 2 || vp->mip_shift == 4 || vp->mip_shift == 8)) cur_step = vp->mip_shift;
 	view_tiles_begin_frame(vt, vp, cur_step);
 	int vx0 = iclamp((int)floor(vp->pan_x), 0, d->w), vy0 = iclamp((int)floor(vp->pan_y), 0, d->h), vx1 = iclamp((int)ceil(vp->pan_x + vp->dst_w * vp->inv_zoom), 0, d->w), vy1 = iclamp((int)ceil(vp->pan_y + vp->dst_h * vp->inv_zoom), 0, d->h);
@@ -369,69 +372,6 @@ uint32_t compose_gpu_ensure_lut(struct PlatGpuRes *res, GpuLutSlot *luts, uint64
 		plat_gpu_res_upload_lut1d(res, idx, lut);
 	}
 	return idx;
-}
-
-typedef struct {
-	CompCache *c;
-	const Document *d;
-	const GpuCpuJob *jobs;
-	uint8_t *out_rgba;
-} CpuBatchCtx;
-
-static void cpu_tile_job(void *ctx, int k) {
-	CpuBatchCtx *bc = (CpuBatchCtx *)ctx;
-	const GpuCpuJob *j = &bc->jobs[k];
-	const Document *d = bc->d;
-	CompCache *c = bc->c;
-	int st = j->step > 1 ? j->step : 1;
-	int L = (st >= 64) ? 6 : (st >= 32) ? 5 : (st >= 16) ? 4 : (st >= 8) ? 3 : (st >= 4) ? 2 : (st >= 2) ? 1 : 0;
-	Rect tr = rect_isect(tile_rect(j->tx, j->ty), rect_make(0, 0, d->w, d->h));
-	uint8_t *dst = bc->out_rgba + (size_t)k * TILE_SIZE * TILE_SIZE * 4u;
-	memset(dst, 0, (size_t)TILE_SIZE * TILE_SIZE * 4u);
-	if (rect_is_empty(tr)) return;
-	int m = (1 << L) - 1;
-	Rect r = rect_make(tr.x0 >> L, tr.y0 >> L, (tr.x1 + m) >> L, (tr.y1 + m) >> L);
-	int w = rect_w(r), h = rect_h(r);
-	if (w <= 0 || h <= 0) return;
-	size_t n = (size_t)w * (size_t)h;
-	float *scratch = compose_scratch(n * 5u), *fbuf = scratch, *base_alpha = scratch + n * 4u;
-	memset(fbuf, 0, n * 4u * sizeof(float));
-	uint64_t tmp_bits[256];
-	const uint64_t *bits = c ? cache_tile_bits(c, d, j->tx, j->ty, 0, tmp_bits, 256) : NULL;
-	int words = c ? c->idx_words : 0;
-	/* the level first: r is in its pixels, and the search for a covering layer reads it too */
-	compose_set_band_ctx(c, j->tx, j->ty, L, 0, false);
-	int start_li = (j->start_li == 0 && j->is_full) ? compose_first_layer_bits(d, r, bits, words) : j->start_li;
-	compose_range_bits(d, start_li, j->end_li, r, fbuf, base_alpha, bits, words);
-	compose_set_band_ctx(NULL, -1, -1, 0, 0, false);
-	for (int y = 0; y < h; y++) {
-		int ly0 = (r.y0 + y) * st - j->ty * TILE_SIZE, ly1 = imin(ly0 + st, TILE_SIZE);
-		if (ly1 <= 0 || ly0 >= TILE_SIZE) continue;
-		ly0 = imax(0, ly0);
-		for (int x = 0; x < w; x++) {
-			const float *p = fbuf + ((size_t)y * w + x) * 4u;
-			uint32_t px = (uint32_t)iclamp((int)(fclamp(p[0], 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255) |
-				((uint32_t)iclamp((int)(fclamp(p[1], 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255) << 8) |
-				((uint32_t)iclamp((int)(fclamp(p[2], 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255) << 16) |
-				((uint32_t)iclamp((int)(fclamp(p[3], 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255) << 24);
-			int lx0 = imax(0, (r.x0 + x) * st - j->tx * TILE_SIZE), lx1 = imin(lx0 + st, TILE_SIZE);
-			for (int yy = ly0; yy < ly1; yy++) {
-				uint32_t *row = (uint32_t *)(dst + ((size_t)yy * TILE_SIZE + lx0) * 4u);
-				for (int xx = lx0; xx < lx1; xx++) row[xx - lx0] = px;
-			}
-		}
-	}
-}
-
-void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba) {
-	if (!d || !jobs || njobs <= 0 || !out_rgba) return;
-	if (c) { cache_validate_identity(c, d); cache_ensure_index(c, d); }
-	if (compose_gpu_tf_note_cpu(d, jobs, njobs)) return;
-	CpuBatchCtx ctx = { c, d, jobs, out_rgba };
-	par_for(njobs, cpu_tile_job, &ctx);
-}
-void compose_gpu_run_cpu_jobs_bg(const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba) { /* render thread: the UI thread noted the preview */
-	if (d && jobs && njobs > 0 && out_rgba) { CpuBatchCtx ctx = { NULL, d, jobs, out_rgba }; par_for(njobs, cpu_tile_job, &ctx); }
 }
 
 /* ---------------- GPU census, route planner, tree & spatial dirty masks ---------------- */

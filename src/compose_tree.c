@@ -717,8 +717,13 @@ Rect cache_edit_area(const Document *d, int lo, int hi) {
 	return area;
 }
 
+/* Black on Multiply, what a drop shadow starts as, and white on Screen come out as on Normal, whatever is below. */
 static bool planes_normal(const FxPlane *p, int n) {
-	for (int i = 0; i < n; i++) if (p[i].blend != BLEND_NORMAL) return false;
+	for (int i = 0; i < n; i++) {
+		const float *c = p[i].solid_rgb;
+		bool black = p[i].is_solid && c[0] == 0.0f && c[1] == 0.0f && c[2] == 0.0f, white = p[i].is_solid && c[0] == 1.0f && c[1] == 1.0f && c[2] == 1.0f;
+		if (p[i].blend != BLEND_NORMAL && !(black && p[i].blend == BLEND_MULTIPLY) && !(white && p[i].blend == BLEND_SCREEN)) return false;
+	}
 	return true;
 }
 

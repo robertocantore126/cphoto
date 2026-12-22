@@ -109,6 +109,8 @@ void surface_mark_cold(const Surface *s);
 /* First channel of a mask surface as f32, rect_w*rect_h floats. */
 void surface_read_mask_region(const Surface *s, Rect r, float *out);
 void surface_write_mask_region(Surface *s, Rect r, const float *in);
+/* src, a whole straight RGBA8 tile: each 2^level x 2^level pixels averaged by their alpha into one (level 1 to 3). */
+void tile_downsample_rgba8(const uint8_t *src, uint8_t *dst, int level);
 /* Nearest-pixel reductions for previews: the samples at (x0 + i*step, y0 + j*step), i < w, j < h,
  * as the region reads give them (straight RGBA f32 / first channel f32), one pin per tile. */
 void surface_read_rgba_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out);

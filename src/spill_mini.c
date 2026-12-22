@@ -39,10 +39,12 @@ void tile_mini_keep(Tile *t, const uint8_t *data) {
 static volatile int64_t g_refined;
 int64_t tile_mini_refined(void) { return g_refined; }
 
-void tile_mini_refine(Tile *t, const uint8_t *data) {
+void tile_mini_give(Tile *t, uint8_t *b) { install(t, b); }
+
+void tile_mini_refine(Tile *t, const uint8_t *data, bool count) {
 	if (!t->mini) return;
 	sample(data, t->len / (SIDE * SIDE), t->mini);
-	plat_add64(&g_refined, 1);
+	if (count) plat_add64(&g_refined, 1);
 }
 
 void tile_mini_drop(Tile *t) {

@@ -99,7 +99,7 @@ void op_warp_mask_deferred(Surface *s, const Homography *h, InterpMode interp) {
 	surface_init(&out, s->fmt, s->def);
 	r = tile_recipe_new(flat_tile, flat_ctx_free, f, false);
 	r->mini = flat_mini;
-	r->rough = true;
+	r->rough = ROUGH_COUNTED;
 	for (int i = 0; i < warped.cap; i++) {
 		TileSlot e = warped.slots[i];
 		if (e.t) surface_put_tile(&out, e.x, e.y, tile_new_deferred(surface_tile_bytes(&out), r, e.x, e.y));

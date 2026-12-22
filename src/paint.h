@@ -74,8 +74,9 @@ typedef struct {
 	Rect clip;            /* document bounds */
 	int ctw, cth;
 	float **cov;          /* COV_TILE^2 tiles over clip, lazily allocated */
-	float **cov_slabs;
-	int cov_nslabs, cov_capslabs;
+	struct CovSlab *slabs; /* of the Feather Eraser's sweep; a tile's others are with its state (late) */
+	struct StrokeLate *late; /* the dabs so far and how far each tile has them (paint_late.c) */
+	bool mini;           /* cov, clip and what is blended are the small copies: one pixel in 4 x 4 */
 	Rect bounds;          /* everything painted so far */
 	StrokePoint last, prev_pt;
 	bool has_last, has_prev;
@@ -86,6 +87,7 @@ typedef struct {
 	float smooth_pr;
 	bool has_smooth;
 	SymmetryConfig sym;
+	Rect view; int step;  /* stroke_set_view; step 0: paint everything at once */
 } StrokeRenderer;
 
 void stroke_set_symmetry(StrokeRenderer *s, SymmetryConfig sym);
@@ -98,6 +100,11 @@ void stroke_begin_mask(StrokeRenderer *s, const BrushSettings *b, const Surface 
  * the damaged rect, which it returns. */
 Rect stroke_add(StrokeRenderer *s, StrokePoint p, Surface *target);
 void stroke_end(StrokeRenderer *s);
+/* What the screen shows: view in canvas pixels (empty: everything), one pixel of it in step x step, 1 when the picture
+ * needs them all. A big brush then paints these tiles at once; the others are computed when read, or by defer_fill. */
+void stroke_set_view(StrokeRenderer *s, Rect view, int step);
+/* Tiles were left to be computed; *minis: some of them were shown from small copies. Ask before stroke_end. */
+bool stroke_left_tiles(const StrokeRenderer *s, bool *minis);
 
 /* Retouch & Poisson kernels (src/paint_retouch.c) */
 typedef enum { TONE_SHADOWS = 0, TONE_MIDTONES = 1, TONE_HIGHLIGHTS = 2 } ToneRange;

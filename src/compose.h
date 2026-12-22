@@ -360,7 +360,11 @@ typedef struct CompGpu CompGpu;
 struct PlatGpuRes;
 #define CG_LUT_SLOTS 1024u /* = RES_MAX_LUTS: 707+ adjustment layers */
 typedef struct GpuLutSlot { uint64_t hash, sync_gen; Adjust adj; uint32_t lut_idx; bool is_3d, used; } GpuLutSlot;
-typedef struct { int tx, ty, start_li, end_li, step; uint32_t tile_idx; bool is_full; } GpuCpuJob;
+enum { BELOW_CUTS = 8 };
+/* Layers lo to hi - 1, and how they use what is below them (compose_below.c). few: not worth a picture. */
+typedef enum { BELOW_ALONE, BELOW_MIX, BELOW_READS } BelowUse;
+typedef struct { int lo, hi; uint64_t id, fp, all_fp; BelowUse use; bool few; } BelowPart;
+typedef struct { int tx, ty, start_li, end_li, step; uint32_t tile_idx; bool is_full; int npart; BelowPart part[BELOW_CUTS + 1]; } GpuCpuJob;
 typedef struct { uint64_t id, key, mask_fp, mask_val; int ox, oy; int16_t x0, y0, x1, y1; } GpuLayerBox;
 typedef struct GpuTreeState {
 	uint8_t *need_base;
@@ -446,6 +450,7 @@ GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *o
 CompGpu *compose_gpu_create(PlatGpu *g);
 void compose_gpu_destroy(CompGpu *cg);
 void compose_gpu_reset_doc(CompGpu *cg);
+void compose_gpu_warm_below(CompGpu *cg, const Document *d, const uint32_t *tiles, int nt, int tw, int step);
 void compose_gpu_warm(CompGpu *cg, const Document *d, int li, const uint32_t *tiles, int nt, int step);
 void compose_gpu_note_todo(CompGpu *cg, int ntiles); /* how many tiles the coming syncs are going to draw */
 GpuRoute compose_gpu_route(const CompGpu *cg);
@@ -488,6 +493,7 @@ bool compose_gpu_tf_snap_bound(void);
 void compose_gpu_tf_snap_apply(const GpuTfSnap *snap, PlatGpuRes *res);
 void compose_gpu_tf_apply_current(PlatGpuRes *res); /* UI thread, nothing composing */
 CompGpu *compose_gpu_view_cg(void);
+int compose_gpu_view_shown_step(void); /* one pixel of the card's canvas is step x step of the document; 1 when it is not in use */
 struct ViewTileStore *compose_gpu_view_tiles(CompGpu *cg);
 enum { CG_FLAG_MASK = 1u, CG_FLAG_CLIP = 2u, CG_FLAG_PASS = 4u, CG_FLAG_SOLID = 8u, CG_FLAG_PLANE = 16u, CG_FLAG_MASK_G8 = 32u, CG_FLAG_SRC_G8 = 64u, CG_FLAG_SHIFTED = 128u, CG_FLAG_BLEND_IF = 256u, CG_FLAG_WARP = 512u, CG_FLAG_KO_SHALLOW = 1024u, CG_FLAG_KO_DEEP = 2048u, CG_FLAG_MIP = 4096u }; /* GpuResEntry.flags, as the shader reads them */
 void compose_gpu_set_frame(CompGpu *cg, uint64_t key); /* for syncs without a CompCache: the document stays the same until another key */

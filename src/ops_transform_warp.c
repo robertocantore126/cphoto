@@ -88,7 +88,7 @@ static void warp_defer(Surface *dst, const WarpJob *job, Rect target) {
 	surface_clone(&c->src, job->src);
 	c->j = *job; c->target = target; c->fmt = dst->fmt;
 	TileRecipe *r = tile_recipe_new(warp_tile, warp_ctx_free, c, false);
-	r->mini = warp_mini; r->rough = true;
+	r->mini = warp_mini; r->rough = ROUGH_COUNTED;
 	for (int ty = tile_of(target.y0); ty <= tile_of(target.y1 - 1); ty++)
 		for (int tx = tile_of(target.x0); tx <= tile_of(target.x1 - 1); tx++) {
 			Rect foot = ops_warp_tile_footprint(job, rect_isect(tile_rect(tx, ty), target));

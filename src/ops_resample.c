@@ -728,7 +728,7 @@ void op_resize_surface_deferred(Surface *s, double sx, double sy, ResampleMode m
 	if (!pass_state_init(&c->st, &c->src, passes[np - 1], &canvas)) { surface_free(&c->src); xfree(c); return; }
 	TileRecipe *r = tile_recipe_new(pass_tile, pass_ctx_free, c, false);
 	c->sx = passes[np - 1].sx; c->sy = passes[np - 1].sy;
-	r->mini = pass_mini; r->rough = true;
+	r->mini = pass_mini; r->rough = ROUGH_COUNTED;
 	Rect d = c->st.dst;
 	for (int ty = tile_of(d.y0); ty <= tile_of(d.y1 - 1); ty++)
 		for (int tx = tile_of(d.x0); tx <= tile_of(d.x1 - 1); tx++) {

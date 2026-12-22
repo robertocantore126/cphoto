@@ -336,7 +336,7 @@ int compose_try_batch_run(const Document *d, uint64_t parent_id, int li, int end
 	}
 
 	BatchLayer bl[4];
-	Tile *pinned[4];
+	Tile *pinned[4]; /* NULL: a copy */
 	int nb = 0;
 	for (int k = 0; k < nrun; k++) {
 		if (!keep[k]) continue;
@@ -344,8 +344,9 @@ int compose_try_batch_run(const Document *d, uint64_t parent_id, int li, int end
 		Rect sr = rect_isect(r, rect_make(tx * TILE_SIZE + metas[k].nz_x0, ty * TILE_SIZE + metas[k].nz_y0,
 			tx * TILE_SIZE + metas[k].nz_x1, ty * TILE_SIZE + metas[k].nz_y1));
 		if (rect_is_empty(sr)) continue;
-		pinned[nb] = tiles[k];
-		bl[nb].px = tile_pin(tiles[k]);
+		bool pin;
+		bl[nb].px = tile_look(tiles[k], nb + 1, &pin);
+		pinned[nb] = pin ? tiles[k] : NULL;
 		bl[nb].stride = TILE_SIZE;
 		bl[nb].tile_x0 = tx * TILE_SIZE;
 		bl[nb].tile_y0 = ty * TILE_SIZE;
@@ -357,7 +358,7 @@ int compose_try_batch_run(const Document *d, uint64_t parent_id, int li, int end
 		uint64_t kt0 = g_trace_on ? plat_ticks() : 0;
 		compose_blend_batch_rgba8_over_f32(out, rect_w(r), r, bl, nb);
 		if (kt0) PC_COUNT(C_KIND_RASTER_TICKS, (int64_t)(plat_ticks() - kt0));
-		for (int k = 0; k < nb; k++) tile_unpin(pinned[k]);
+		for (int k = 0; k < nb; k++) if (pinned[k]) tile_unpin(pinned[k]);
 	}
 	return idxs[nrun - 1];
 }

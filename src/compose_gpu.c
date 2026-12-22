@@ -49,7 +49,7 @@ CompGpu *compose_gpu_create(PlatGpu *g) {
 void compose_gpu_destroy(CompGpu *cg) {
 	if (!cg) return;
 	compose_gpu_tf_forget(cg); gpu_recipe_cache_destroy(cg->recipe_cache, cg->res); gpu_cp_destroy(cg->cp_cache, cg->res); gpu_mip_cache_destroy(cg->mip_cache, cg->res); gpu_graph_destroy(cg->graph, cg->res); view_tiles_destroy(cg->vpool); if (cg->acct_gpu_bytes) spill_account_external(-cg->acct_gpu_bytes); plat_gpu_look_destroy(cg->look); pc_free(cg->look_pre_step); if (cg->res) plat_gpu_res_destroy(cg->res); compose_gpu_tree_free(&cg->tree); gpu_plan_cache_destroy(cg->plan_cache);
-	pc_free(cg->slots); pc_free(cg->luts); pc_free(cg->entries); pc_free(cg->ranges); pc_free(cg->tlist_tmp); pc_free(cg->temps);
+	pc_free(cg->slots); pc_free(cg->luts); pc_free(cg->entries); pc_free(cg->ranges); pc_free(cg->tlist_tmp); pc_free(cg->cuts.use); pc_free(cg->temps);
 	pc_free(cg->prefix_fp); pc_free(cg->prev_root_fp); pc_free(cg->lut_id); pc_free(cg->lut_gen); pc_free(cg->lut_idx); pc_free(cg->lut_3d);
 	pc_free(cg->tstate); pc_free(cg->late_cpu); pc_free(cg->cpu_jobs); pc_free(cg->tile_scratch); pc_free(cg->fbuf_scratch); pc_free(cg);
 }
@@ -97,6 +97,7 @@ static bool evict_old_slots(CompGpu *cg, bool evict_all) {
 }
 void compose_gpu_reset_doc(CompGpu *cg) {
 	if (!cg) return;
+	compose_below_drop();
 	cg->gen++; evict_old_slots(cg, true); free_cp_slots(cg, false); gpu_recipe_cache_clear(cg->recipe_cache, cg->res); gpu_plan_cache_clear(cg->plan_cache);
 	if (cg->luts) memset(cg->luts, 0, CG_LUT_SLOTS * sizeof(GpuLutSlot));
 	cg->route_doc_id = 0; cg->tree.tree_fp = 0; cg->prev_nroots = cg->dyn_hi = cg->ncps = 0; gpu_split_reset(&cg->split); cg->last_look_li = -1; if (cg->look_pre_step && cg->look_pre_nt > 0) memset(cg->look_pre_step, 0, (size_t)cg->look_pre_nt);
@@ -515,7 +516,10 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 		}
 		ts->cur_li = best_li;
 		if (!ts->has_seed && from > 0 && best_li <= from) {
-			PC_COUNT(C_GPU_TILE_PREFIX, 1); cg->cpu_jobs[(*ncpu)++] = (GpuCpuJob){ tx, ty, 0, from, step, tidx, false }; }
+			PC_COUNT(C_GPU_TILE_PREFIX, 1); GpuCpuJob *job = &cg->cpu_jobs[(*ncpu)++]; *job = (GpuCpuJob){ tx, ty, 0, from, step, tidx, false };
+			if (ndirty > 64) continue;
+			if (*ncpu == 1) compose_below_cuts(cg, d);
+			compose_below_parts(cg, d, job, tbit); }
 	}
 }
 
@@ -541,6 +545,7 @@ static void upload_cpu_results(CompGpu *cg, CompCache *c, const Document *d, con
 		if (ncpu <= 0) { PC_ZONE_END(); return; }
 	}
 	rgba = (uint8_t *)pc_alloc((size_t)ncpu * TILE_SIZE * TILE_SIZE * 4u, MEM_SCRATCH); compose_gpu_run_cpu_jobs(c, d, cg->cpu_jobs, ncpu, rgba);
+	if (compose_gpu_thread_late(compose_gpu_thread_ticket())) ncpu = 0; /* it stopped half way */
 	for (int j = 0; j < ncpu; j++) {
 		const uint8_t *tile = rgba + (size_t)j * TILE_SIZE * TILE_SIZE * 4u;
 		uint32_t tidx = cg->cpu_jobs[j].tile_idx;

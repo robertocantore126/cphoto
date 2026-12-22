@@ -99,7 +99,8 @@ static int ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step
 	tiles_realize(quick, nq);
 	uint64_t t0 = plat_ticks(), end = t0 + (uint64_t)(wait_ms * (double)plat_tick_freq() / 1000.0);
 	int left = ns;
-	if (ns) {
+	if (ns && wait_ms <= 0.0 && defer_ahead_paused()) left = ns;
+	else if (ns) {
 		defer_fill_first(slow, ns);
 		while (left > 0 && plat_ticks() < end) {
 			left = 0;

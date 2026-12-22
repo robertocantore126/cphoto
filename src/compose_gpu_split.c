@@ -16,7 +16,7 @@ void compose_gpu_note_todo(CompGpu *cg, int ntiles) { if (cg) cg->split.todo = n
 /* The first layer of root k, or of the one below that it is clipped to. */
 static int root_start(const CompGpu *cg, const Document *d, int k) {
 	int rk0 = cg->tree.kid_start[0];
-	for (; k > 0; k--) { int st = cg->tree.kid_list[rk0 + k - 1] + 1; if (!d->layers[st]->clipped) return st; }
+	for (; k > 0; k--) { if (!d->layers[cg->tree.kid_list[rk0 + k]]->clipped) return cg->tree.kid_list[rk0 + k - 1] + 1; }
 	return 0;
 }
 
@@ -96,6 +96,7 @@ static void set_split(CompGpu *cg, int hi, bool now) {
 }
 
 /* From which layer on these tiles are drawn on the card. */
+enum { WORTH = 6 }; /* it holds up the change that does it, and changes cost little with the sections kept (compose_below.c) */
 int gpu_split_at(CompGpu *cg, const Document *d, const uint32_t *tiles, int nt, int step, bool changed) {
 	GpuSplit *s = &cg->split;
 	if (cg->route != GPU_ROUTE_PARTIAL) { s->on = false; return 0; }
@@ -116,7 +117,7 @@ int gpu_split_at(CompGpu *cg, const Document *d, const uint32_t *tiles, int nt, 
 		else if (s->paid_ms > 0) { /* a megabyte takes about a millisecond */
 			int hi = s->on && s->hi <= s->edit_hi ? s->hi : s->edit_hi;
 			uint64_t cost = split_cost(d, hi, end, tiles, nt, cg->cp_tw, imax(s->todo, nt), step);
-			if (cost <= room && s->paid_ms * 1048576.0 > (double)cost) set_split(cg, hi, true);
+			if (cost <= room && s->paid_ms * 1048576.0 > WORTH * (double)cost) set_split(cg, hi, true);
 		}
 	}
 	if (!s->on || (s->edit_hi >= 0 && s->edit_hi < s->hi)) return end;

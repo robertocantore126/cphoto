@@ -331,12 +331,16 @@ static bool shape_inside(const Document *d, const ShapeData *sd, int dx, int dy)
 	return x - pad >= 0.0f && y - pad >= 0.0f && x + sd->w + pad <= (float)d->w && y + sd->h + pad <= (float)d->h;
 }
 
+static void note_whole(const Document *d, Layer *l) {
+	bool whole = shape_inside(d, l->shape, 0, 0);
+	if (whole || l->shape->whole_ver) layer_shape_mut(l)->whole_ver = whole ? l->pixels.ver : 0;
+}
+
 void layer_shape_rebuild(const Document *d, Layer *l) {
 	if (!d || !l || l->kind != LAYER_SHAPE || !l->shape) return;
 	op_rasterize_shape_surface(d, l->shape, &l->pixels);
 	surface_prune(&l->pixels);
-	bool whole = shape_inside(d, l->shape, 0, 0);
-	if (whole || l->shape->whole_ver) layer_shape_mut(l)->whole_ver = whole ? l->pixels.ver : 0;
+	note_whole(d, l);
 }
 
 /* A shape is drawn no further than the canvas, but a move takes along what goes past its edge: whole_ver
@@ -349,7 +353,8 @@ bool layer_shape_after_move(const Document *d, Layer *l, int dx, int dy, uint64_
 		layer_shape_mut(l)->whole_ver = old_ver ? l->pixels.ver : 0;
 		return false;
 	}
-	layer_shape_rebuild(d, l);
+	op_shape_surface_later(d, layer_shape_mut(l), &l->pixels); /* 5 to 30 ms each: not while the button is let go */
+	note_whole(d, l);
 	return true;
 }
 

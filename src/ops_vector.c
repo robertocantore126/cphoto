@@ -1,6 +1,8 @@
 /* Vector path flattening, shape geometry, and 4x4 supersampled scanline rasterizer (L2). */
 #define PC_MEM_TAG MEM_DOC
 #include "ops_vector.h"
+#include "raster_defer.h"
+#include "spill.h"
 #include <math.h>
 #include <string.h>
 
@@ -335,13 +337,52 @@ static float grad_dither_noise(int x, int y) {
 	return ((float)((h ^ (h >> 16)) & 0xFFFFu) / 65535.0f - 0.5f) / 255.0f;
 }
 
+static Rect shape_area(const Document *d, const ShapeData *sd, Rect b) {
+	int pad = (sd->stroke_kind > 0) ? (int)ceilf(sd->stroke_width) + 2 : 2;
+	return rect_isect(rect_make(b.x0 - pad, b.y0 - pad, b.x1 + pad, b.y1 + pad), doc_bounds(d));
+}
+
+/* ---- the same, when something reads it ---- */
+
+typedef struct { ShapeData *sd; Document size; PlatRw lock; bool drawn; Surface out; } ShapeLater;
+
+static void later_free(void *p) { ShapeLater *c = p; shape_release(c->sd); surface_free(&c->out); xfree(c); }
+
+/* The first tile asked for draws them all. */
+static void later_tile(void *p, int tx, int ty, uint8_t *out) {
+	ShapeLater *c = p;
+	plat_rw_exclusive(&c->lock);
+	if (!c->drawn) { op_rasterize_shape_surface(&c->size, c->sd, &c->out); c->drawn = true; }
+	plat_rw_exclusive_done(&c->lock);
+	surface_tile_copy(&c->out, tx, ty, out);
+}
+
+void op_shape_surface_later(const Document *d, ShapeData *sd, Surface *dst) {
+	PathData *pd = xmalloc(sizeof *pd);
+	op_shape_to_path(sd, pd);
+	Rect r = shape_area(d, sd, op_path_bounds(pd));
+	xfree(pd);
+	ShapeLater *c = xcalloc(1, sizeof *c);
+	c->sd = shape_retain(sd); c->size.w = d->w; c->size.h = d->h;
+	surface_init(&c->out, dst->fmt, dst->def);
+	Surface s;
+	surface_init(&s, dst->fmt, dst->def);
+	TileRecipe *rec = tile_recipe_new(later_tile, later_free, c, false);
+	if (!rect_is_empty(r))
+		for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
+			for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) surface_put_tile(&s, tx, ty, tile_new_deferred(surface_tile_bytes(&s), rec, tx, ty));
+	tile_recipe_release(rec);
+	surface_free(dst);
+	*dst = s;
+	dst->may_defer = true;
+	defer_fill(dst);
+}
+
 void op_rasterize_shape_surface(const Document *d, const ShapeData *sd, Surface *dst) {
 	if (!d || !sd || !dst) return;
 	PathData *pd = xmalloc(sizeof *pd);
 	op_shape_to_path(sd, pd);
-	Rect b = op_path_bounds(pd);
-	int pad = (sd->stroke_kind > 0) ? (int)ceilf(sd->stroke_width) + 2 : 2;
-	Rect r = rect_isect(rect_make(b.x0 - pad, b.y0 - pad, b.x1 + pad, b.y1 + pad), doc_bounds(d));
+	Rect b = op_path_bounds(pd), r = shape_area(d, sd, b);
 	surface_clear(dst);
 	if (rect_is_empty(r)) { xfree(pd); return; }
 	Poly polys[PATH_MAX_SUBPATHS];
