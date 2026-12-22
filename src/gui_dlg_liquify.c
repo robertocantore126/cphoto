@@ -130,32 +130,30 @@ static void liq_bilin_disp(const LiqDeferParams *p, double dx, double dy, double
 	}
 }
 
-static void liq_defer_fn(Surface *dst, const Surface *src, Rect r, const void *vp) {
-	const LiqDeferParams *p = vp;
-	if (!p || !p->d || rect_is_empty(r)) return;
+static void liq_defer_block(Surface *dst, const Surface *src, Rect br, const LiqDeferParams *p, Rect fb) {
 	double inv_c = 1.0 / fmax(p->cell, 1e-4);
-	int gi0 = iclamp((int)floor((r.x0 - p->bx0) * inv_c) - 1, 0, p->gw - 1);
-	int gj0 = iclamp((int)floor((r.y0 - p->by0) * inv_c) - 1, 0, p->gh - 1);
-	int gi1 = iclamp((int)ceil((r.x1 - p->bx0) * inv_c) + 1, 0, p->gw - 1);
-	int gj1 = iclamp((int)ceil((r.y1 - p->by0) * inv_c) + 1, 0, p->gh - 1);
+	int gi0 = iclamp((int)floor((br.x0 - p->bx0) * inv_c) - 1, 0, p->gw - 1);
+	int gj0 = iclamp((int)floor((br.y0 - p->by0) * inv_c) - 1, 0, p->gh - 1);
+	int gi1 = iclamp((int)ceil((br.x1 - p->bx0) * inv_c) + 1, 0, p->gw - 1);
+	int gj1 = iclamp((int)ceil((br.y1 - p->by0) * inv_c) + 1, 0, p->gh - 1);
 	float minx = 0.0f, miny = 0.0f, maxx = 0.0f, maxy = 0.0f;
 	for (int j = gj0; j <= gj1; j++) for (int i = gi0; i <= gi1; i++) {
 		const float *dp = p->d + ((size_t)j * (size_t)p->gw + (size_t)i) * 2;
 		if (dp[0] < minx) minx = dp[0]; if (dp[0] > maxx) maxx = dp[0];
 		if (dp[1] < miny) miny = dp[1]; if (dp[1] > maxy) maxy = dp[1];
 	}
-	Rect fb = rect_xywh(p->bx0, p->by0, p->bw, p->bh);
-	Rect g = rect_isect(rect_make(r.x0 + (int)floor(minx) - 2, r.y0 + (int)floor(miny) - 2,
-	                              r.x1 + (int)ceil(maxx) + 2, r.y1 + (int)ceil(maxy) + 2), fb);
+	Rect g = rect_isect(rect_make(br.x0 + (int)floor(minx) - 2, br.y0 + (int)floor(miny) - 2,
+	                              br.x1 + (int)ceil(maxx) + 2, br.y1 + (int)ceil(maxy) + 2), fb);
 	if (rect_is_empty(g)) return;
-	int gw = rect_w(g), gh = rect_h(g), rw = rect_w(r), rh = rect_h(r);
-	float *in = xmalloc((size_t)gw * (size_t)gh * 4 * sizeof(float));
-	float *out = xmalloc((size_t)rw * (size_t)rh * 4 * sizeof(float));
+	int gw = rect_w(g), gh = rect_h(g), rw = rect_w(br), rh = rect_h(br);
+	float *in = xmalloc_try((size_t)gw * (size_t)gh * 4 * sizeof(float));
+	float *out = in ? xmalloc_try((size_t)rw * (size_t)rh * 4 * sizeof(float)) : NULL;
+	if (!out) { xfree(in); return; }
 	surface_read_rgba_region(src, g, in);
 	for (int y = 0; y < rh; y++) {
-		double dy = (double)(r.y0 + y) + 0.5;
+		double dy = (double)(br.y0 + y) + 0.5;
 		for (int x = 0; x < rw; x++) {
-			double dx = (double)(r.x0 + x) + 0.5, dxy[2];
+			double dx = (double)(br.x0 + x) + 0.5, dxy[2];
 			liq_bilin_disp(p, dx, dy, dxy);
 			float sx = (float)(dx + dxy[0] - (double)g.x0) - 0.5f, sy = (float)(dy + dxy[1] - (double)g.y0) - 0.5f;
 			int x0 = iclamp((int)floorf(sx), 0, gw - 1), y0 = iclamp((int)floorf(sy), 0, gh - 1);
@@ -173,8 +171,17 @@ static void liq_defer_fn(Surface *dst, const Surface *src, Rect r, const void *v
 			o[3] = a;
 		}
 	}
-	surface_write_rgba_region(dst, r, out);
+	surface_write_rgba_region(dst, br, out);
 	xfree(out); xfree(in);
+}
+
+static void liq_defer_fn(Surface *dst, const Surface *src, Rect r, const void *vp) {
+	const LiqDeferParams *p = vp;
+	if (!p || !p->d || rect_is_empty(r)) return;
+	Rect fb = rect_xywh(p->bx0, p->by0, p->bw, p->bh);
+	for (int y = r.y0; y < r.y1; y += 64)
+		for (int x = r.x0; x < r.x1; x += 64)
+			liq_defer_block(dst, src, rect_make(x, y, imin(x + 64, r.x1), imin(y + 64, r.y1)), p, fb);
 }
 
 static void liq_commit(App *a) {
