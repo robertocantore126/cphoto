@@ -56,7 +56,7 @@ typedef struct {
 	/* The font's glyph outlines as a path (plat_text_glyphs_win32.c), for Text to Vectors. */
 	bool (*text_glyph_path)(void *app, const TextData *td, float doc_dpi, PathData *out);
 	void *app;
-	bool save_in_background; /* a window that polls (session_save_poll); without it a save returns when the file is written */
+	bool polls; /* a window that polls: saves and layer effects finish after the command (session_save_poll, session_fx_later_poll) */
 } Services;
 
 #define FX_CLIP_PATS (FX_MAX_EFFECTS * 2)
@@ -304,7 +304,7 @@ bool session_convert_depth(Session *s, SampleType depth);
 typedef enum { TF_FREE, TF_SCALE, TF_ROTATE, TF_SKEW, TF_DISTORT, TF_PERSPECTIVE } TransformMode;
 
 bool engine_transform_can_start(const Session *s, char *err, size_t err_cap);
-void engine_warp_mask_preserve(Surface *sf, const Homography *h, InterpMode interp);
+void engine_warm_bounds(const Document *d);
 /* engine_mask_warp.c: a G8 mask (layer offset ox, oy) through h for a preview, nearest, into out (computed within clip) */
 void engine_warp_mask_fast(const Surface *src, const Homography *h, int ox, int oy, Rect clip, Surface *out);
 Rect engine_transform_bounds(const Document *d, const Layer *l);
@@ -349,9 +349,6 @@ bool engine_bg_bake_pending(void);
 bool engine_xf_bake_running(void); /* a live transform's pixels are still being baked on a worker */ /* a live-transform bake or a group-effects rebuild has not landed yet */
 void session_tile_mem_note(const Session *s, char *out, size_t cap);
 /* T5.2: Background ancestor group FX rebuild after Move */
-void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid);
-void engine_group_fx_bg_poll(Session *s);
-void engine_group_fx_bg_wait(Session *s);
 
 /* Layer panel operations that take arguments (the panel calls these). */
 void layer_set_visible(Session *s, int index, bool visible);
@@ -410,7 +407,9 @@ void session_refresh_layer_fx_own(Session *s, Layer *l);
 void session_refresh_parents_fx(Session *s, const int *idx, int n);
 void session_refresh_ancestor_group_fx(Session *s, uint64_t parent_id);
 void session_refresh_all_fx(Session *s);
+void session_fx_settle(Session *s); /* before something reads the finished picture: waits for effects still being built */
 void session_refresh_fx_but(Session *s, const uint8_t *keep);
+uint64_t session_fx_group_fp(const Document *d, uint64_t gid); /* everything a group's effects follow */
 uint8_t *session_fx_movable(const Session *s, Rect area, bool cut);
 void session_fx_moved(Session *s, uint8_t *keep, int dx, int dy);
 bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l);

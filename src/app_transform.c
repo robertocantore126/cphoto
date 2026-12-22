@@ -1,6 +1,7 @@
 /* Interactive Free Transform UI & live projective preview (TO2, port of photocraft transform_tool/). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "engine_fx_later.h"
 #include "job.h"
 #include <stdio.h>
 
@@ -298,7 +299,7 @@ bool app_transform_busy(const App *a) {
 
 void app_transform_poll(App *a) {
 	engine_xf_bake_poll(&a->s);
-	engine_group_fx_bg_poll(&a->s);
+	session_fx_later_poll(&a->s);
 	if (!g_bg_tf) return;
 	if (a->job_cancel_req) engine_transform_bg_cancel(g_bg_tf);
 	if (!engine_transform_bg_done(g_bg_tf)) {

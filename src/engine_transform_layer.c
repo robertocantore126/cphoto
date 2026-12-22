@@ -83,57 +83,6 @@ static void composite_over_surface(Surface *dst, const Surface *src) {
 	surface_prune(dst);
 }
 
-static void warp_gray_preserve(Surface *sf, const Homography *h, InterpMode interp) {
-	Rect sb = surface_content_bounds(sf);
-	if (rect_is_empty(sb)) return;
-	PixelFormat ga = pf_make(MODE_GRAYSCALE, sf->fmt.sample, true);
-	float zero[4] = { 0, 0, 0, 0 };
-	Surface tmp, warped, out;
-	surface_init(&tmp, ga, zero);
-	for (int ty = tile_of(sb.y0); ty <= tile_of(sb.y1 - 1); ty++) {
-		for (int tx = tile_of(sb.x0); tx <= tile_of(sb.x1 - 1); tx++) {
-			Rect tr = rect_isect(tile_rect(tx, ty), sb);
-			if (rect_is_empty(tr)) continue;
-			int np = rect_w(tr) * rect_h(tr);
-			float *m = xmalloc((size_t)np * sizeof(float));
-			float *px = xmalloc((size_t)np * 2 * sizeof(float));
-			surface_read_mask_region(sf, tr, m);
-			for (int i = 0; i < np; i++) { px[i * 2 + 0] = m[i]; px[i * 2 + 1] = 1.0f; }
-			surface_write_region(&tmp, tr, px);
-			xfree(px);
-			xfree(m);
-		}
-	}
-	op_warp_surface(&warped, &tmp, sb, h, interp);
-	surface_free(&tmp);
-	surface_init(&out, sf->fmt, sf->def);
-	Rect wb = surface_tile_bounds(&warped);
-	if (!rect_is_empty(wb)) {
-		for (int ty = tile_of(wb.y0); ty <= tile_of(wb.y1 - 1); ty++) {
-			for (int tx = tile_of(wb.x0); tx <= tile_of(wb.x1 - 1); tx++) {
-				Rect tr = rect_isect(tile_rect(tx, ty), wb);
-				if (rect_is_empty(tr) || !surface_has_tiles_in(&warped, tr)) continue;
-				int np = rect_w(tr) * rect_h(tr);
-				float *px = xmalloc((size_t)np * 2 * sizeof(float));
-				float *m = xmalloc((size_t)np * sizeof(float));
-				surface_read_region(&warped, tr, px);
-				for (int i = 0; i < np; i++) m[i] = px[i * 2] * px[i * 2 + 1] + sf->def[0] * (1.0f - px[i * 2 + 1]);
-				surface_write_mask_region(&out, tr, m);
-				xfree(m);
-				xfree(px);
-			}
-		}
-	}
-	surface_free(&warped);
-	surface_prune(&out);
-	surface_free(sf);
-	*sf = out;
-}
-
-void engine_warp_mask_preserve(Surface *sf, const Homography *h, InterpMode interp) {
-	warp_gray_preserve(sf, h, interp);
-}
-
 /* One layer through h: its pixels (only the selected ones when sel), mask, smart object, text or
  * shape; the caller rebuilds the effects. A text layer's glyphs come in as text (see
  * engine_transform_text_prepare). Returns the area it covered before and after. */
@@ -155,7 +104,7 @@ Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *
 		} else {
 			Rect sb = surface_content_bounds(&l->pixels);
 			Surface moved;
-			op_warp_surface_deferred(&moved, &l->pixels, sb, h, interp);
+			op_warp_surface_deferred(&moved, &l->pixels, sb, h, interp, false);
 			surface_free(&l->pixels);
 			l->pixels = moved;
 		}
@@ -169,7 +118,7 @@ Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *
 	} else if (l->kind == LAYER_FILL) {
 		layer_fill_transform(l, h);
 	}
-	if (l->has_mask) warp_gray_preserve(&l->mask, h, interp);
+	if (l->has_mask) op_warp_mask_deferred(&l->mask, h, interp);
 	return rect_union(old_b, layer_tile_bounds(l));
 }
 
@@ -200,4 +149,22 @@ uint64_t engine_transform_warp_cost(const Layer *l, const Homography *h) {
 	double src = fmin((double)rect_w(b) * rect_h(b), most), dst = (x1 - x0) * (y1 - y0);
 	if (!(dst < most)) dst = most;
 	return (uint64_t)((src + dst) * 4.0 * sizeof(float));
+}
+
+typedef struct { const Surface **v; } WarmJob;
+static void warm_one(void *p, int i) { surface_content_bounds(((WarmJob *)p)->v[i]); }
+
+/* A command on the whole canvas asks for every layer's bounds, one by one: read them on every core first. */
+void engine_warm_bounds(const Document *d) {
+	WarmJob j = { xmalloc(sizeof *j.v * (size_t)imax(1, d->nlayers * 2)) };
+	int n = 0;
+	Rect b;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (layer_is_pending(l)) continue;
+		if (l->pixels.count && !surface_bounds_known(&l->pixels, &b)) j.v[n++] = &l->pixels;
+		if (l->has_mask && l->mask.count && !surface_bounds_known(&l->mask, &b)) j.v[n++] = &l->mask;
+	}
+	par_for(n, warm_one, &j);
+	xfree(j.v);
 }

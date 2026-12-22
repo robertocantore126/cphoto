@@ -195,7 +195,11 @@ int op_mag_lasso_trace(const Document *d, const Layer *l, double x0, double y0, 
 /* dst must be uninitialised or freed. clip == NULL skips clipping. */
 void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp);
 /* The same, computed tile by tile when something reads it: always on the CPU, so a value can differ from the GPU's by a rounding. */
-void op_warp_surface_deferred(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp);
+/* small_too: also below a megapixel, which otherwise is done at once (on the GPU when there is one). */
+void op_warp_surface_deferred(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, bool small_too);
+/* A mask: its default stays outside. And a plane that is only shown until the right one is built: nearest pixel. */
+void op_warp_mask_deferred(Surface *s, const Homography *h, InterpMode interp);
+void op_warp_plane_quick(Surface *s, const Homography *h);
 void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip);
 void op_warp_surface_clipped_for_crop(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip);
 void op_warp_surface_clipped_for_crop_in_canvas(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip, Rect canvas);

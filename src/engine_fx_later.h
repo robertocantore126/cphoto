@@ -1,0 +1,26 @@
+/* Layer effects built after the command that asked for them returned (engine_fx_later.c).
+ * A command on the whole canvas moves the built effects along with their layers and marks them stale
+ * (FxStack.stale); a job builds the right ones, and they replace the stale ones wherever the layer is
+ * still the one they were built from: in the document, its history states and its snapshots. */
+#ifndef PC_ENGINE_FX_LATER_H
+#define PC_ENGINE_FX_LATER_H
+
+#include "engine.h"
+#include "raster_defer.h"
+
+/* In a window that polls: marks the effects stale and returns true. keep (may be NULL): layers whose effects are right. */
+bool session_fx_later(Session *s, const uint8_t *keep);
+/* The groups around a layer that moved: later in a window that polls, else at once. */
+void session_refresh_ancestor_group_fx_later(Session *s, uint64_t pid);
+/* What to show meanwhile: the built effects put through the change their layers go through. Only in a window that polls. */
+void session_fx_carry_map(Session *s, PixMap m, const Rect *clip);
+void session_fx_carry_warp(Session *s, const Homography *h);
+
+bool session_fx_later_poll(Session *s); /* true: effects were put in, draw again */
+bool session_fx_later_pending(void);
+/* The document now shown may hold stale effects (Undo, Redo, a snapshot). */
+void session_fx_later_kick(void);
+/* session_fx_settle (engine.h) for a copy of the session's document. */
+void doc_fx_settle(Document *d);
+
+#endif

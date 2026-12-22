@@ -295,6 +295,7 @@ typedef struct {
 	int next;
 	FxPlane over[FX_MAX_LAYERS];
 	int nover;
+	bool stale;   /* runtime: shown until the background has built the right ones (engine_fx_later.h) */
 	bool clipped; /* runtime: built planes clipped at canvas+margin or used canvas-anchored pattern/gradient */
 } FxStack;
 

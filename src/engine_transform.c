@@ -1,6 +1,7 @@
 /* Free Transform & Edit > Transform engine operations (TO2). */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "engine_fx_later.h"
 #include "job.h"
 #include "psd_fx.h"
 #include "trace/trace.h"
@@ -675,7 +676,7 @@ static void xf_bake_worker(void *ctx, int i) {
 		op_warp_surface(&j->dst_px, &j->src_px, j->src_bb, &j->h, j->interp);
 		if (j->has_mask) {
 			surface_clone(&j->dst_mask, &j->src_mask);
-			engine_warp_mask_preserve(&j->dst_mask, &j->h, j->interp);
+			op_warp_mask_deferred(&j->dst_mask, &j->h, j->interp);
 		}
 		trace_caller_pop(tc);
 	}
@@ -738,7 +739,6 @@ static void xf_bake_wait_pending(Session *s) {
 
 void engine_xf_bake_start(Session *s, int idx) {
 	if (!s || !s->doc || idx < 0 || idx >= s->doc->nlayers) return;
-	engine_group_fx_bg_wait(s);
 	xf_bake_wait_pending(s);
 	const Layer *l = s->doc->layers[idx];
 	if (!l->xf.active || (l->kind != LAYER_RASTER && l->kind != LAYER_GROUP)) return;
@@ -773,8 +773,7 @@ void engine_xf_bake_start(Session *s, int idx) {
 	if (h.seq == 0 && plat_cas(&j->done, 0, 0) == 0) xf_bake_worker(j, 0);
 }
 
-bool engine_group_fx_bg_running(void);
-bool engine_bg_bake_pending(void) { return g_xf_bake != NULL || engine_group_fx_bg_running(); }
+bool engine_bg_bake_pending(void) { return g_xf_bake != NULL || session_fx_later_pending(); }
 bool engine_xf_bake_running(void) { return g_xf_bake != NULL; }
 
 void engine_xf_bake_poll(Session *s) {
@@ -785,7 +784,6 @@ void engine_xf_bake_poll(Session *s) {
 }
 
 void engine_xf_bake_wait(Session *s) {
-	engine_group_fx_bg_wait(s);
 	xf_bake_wait_pending(s);
 	if (!s || !s->doc) return;
 	for (int i = 0; i < s->doc->nlayers; i++) {

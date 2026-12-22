@@ -324,6 +324,7 @@ bool m3_remove_matte(Session *s, bool black) {
 bool m3_duplicate_doc_write(Session *s, bool merged, wchar_t *out, size_t cap) {
 	if (!s || !s->doc || !out) return false;
 	cache_async_wait(&s->cache);
+	session_fx_settle(s);
 	Document *d = doc_clone(s->doc);
 	if (!d) return false;
 	doc_detach_lazy(d);
@@ -386,6 +387,7 @@ static uint8_t *layer_export_rgba(const Document *d, int idx, Rect *out_r) {
 
 bool m3_export_layer_as(Session *s, const wchar_t *path) {
 	if (!s || !s->doc || !path || !path[0]) return false;
+	session_fx_settle(s);
 	Rect b;
 	uint8_t *rgba = layer_export_rgba(s->doc, s->doc->active, &b);
 	if (!rgba) return no_memory(s, "Export");
@@ -407,6 +409,7 @@ static void safe_stem(const char *name, char *out, size_t cap) {
 
 int m3_export_layers_to_dir(Session *s, const wchar_t *dir, bool jpeg, int quality, bool selected_only) {
 	if (!s || !s->doc || !dir || !dir[0]) return 0;
+	session_fx_settle(s);
 	Document *d = s->doc;
 	int done = 0;
 	for (int i = 0; i < d->nlayers; i++) {

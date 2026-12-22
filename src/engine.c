@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "engine_fx_later.h"
 #include "engine_defer.h"
 #include "raster_defer.h"
 #include "ops_vector.h"
@@ -391,6 +392,7 @@ static void restore(Session *s, int pos) {
 	int left_pos = s->hist_pos;
 	Document old = *cur;
 	doc_clone_into(cur, &s->hist[pos].doc);
+	session_fx_later_kick();
 	/* name and path belong to the file, not to the history state */
 	memcpy(cur->name, old.name, sizeof cur->name);
 	memcpy(cur->path, old.path, sizeof cur->path);
@@ -483,6 +485,7 @@ void history_select_snapshot(Session *s, int idx) {
 	memcpy(d->name, cur->name, sizeof d->name);
 	memcpy(d->path, cur->path, sizeof d->path);
 	s->doc = d;
+	session_fx_later_kick();
 	if (cur->w != d->w || cur->h != d->h || cur->mode != d->mode || cur->depth != d->depth)
 		session_resize_cache(s);
 	else
@@ -1278,7 +1281,7 @@ static void tool_up_move(Session *s) {
 				if (!pid || pid == done_pid) continue;
 				int pg = doc_find_layer_by_id(d, pid);
 				if (pg >= 0 && !layer_in_move_set(d, pg)) {
-					session_refresh_ancestor_group_fx_bg(s, pid);
+					session_refresh_ancestor_group_fx_later(s, pid);
 					done_pid = pid;
 					ngrp++;
 				}
@@ -1296,7 +1299,7 @@ static void tool_up_move(Session *s) {
 		PC_ZONE_END_ID(mo);
 		PC_ZONE_BEGIN_ID(mg, "move.group_fx", CAT_CPU);
 		PC_ZONE_NOTE_ID(mg, "%d groups", pid ? 1 : 0);
-		session_refresh_ancestor_group_fx_bg(s, pid);
+		session_refresh_ancestor_group_fx_later(s, pid);
 		PC_ZONE_END_ID(mg);
 	} else if (s->move_has_sel && (s->move_dx || s->move_dy)) {
 		session_refresh_layer_fx(s, doc_active_mut(d));
@@ -1419,8 +1422,15 @@ static void tool_up_impl(Session *s, double x, double y, int mods) {
 	}
 }
 
+/* Tools that may read the finished picture. */
+static bool tool_reads_picture(Tool t) {
+	return t == TOOL_BUCKET || t == TOOL_EYEDROPPER || t == TOOL_WAND || t == TOOL_MAG_LASSO || t == TOOL_OBJECT_SELECT ||
+		t == TOOL_QUICK_SELECT || engine_is_retouch_tool(t);
+}
+
 void tool_down(Session *s, double x, double y, float pressure, int mods) {
 	engine_xf_bake_wait(s);
+	if (tool_reads_picture(s->tool)) session_fx_settle(s);
 	cache_async_wait(&s->cache);
 	PC_ZONE_BEGIN("tool.down", CAT_CPU);
 	if (s->doc) PC_ZONE_NOTE("%s on layer %d of %d, view level %d, at %.0f,%.0f", tool_name(s->tool), s->doc->active,
@@ -2048,6 +2058,7 @@ static void c_from_bg(Session *s) {
 
 /* Composite the active layer into the one below (Merge Down). */
 static void c_merge_down(Session *s) {
+	session_fx_settle(s); /* how far the layers reach depends on their effects */
 	Document *d = s->doc;
 	int i = d->active;
 	if (i >= 0 && i < d->nlayers && d->layers[i]->kind == LAYER_GROUP) {
@@ -2093,6 +2104,7 @@ static void c_merge_down(Session *s) {
 }
 
 static void c_flatten(Session *s) {
+	session_fx_settle(s);
 	Document *d = s->doc;
 	Rect db = doc_bounds(d);
 	Layer bg;
@@ -2204,6 +2216,7 @@ static void c_flip(Session *s, bool horizontal) {
 	}
 	sel_none(d);
 	session_invalidate(s, db);
+	session_fx_carry_map(s, flip_map(db, horizontal), &db);
 	session_refresh_all_fx(s);
 	history_push(s, horizontal ? "Flip Canvas Horizontal" : "Flip Canvas Vertical");
 }

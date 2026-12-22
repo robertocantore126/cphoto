@@ -96,6 +96,7 @@ bool layer_ungroup(Session *s, int idx) {
 
 bool layer_merge_group(Session *s, int idx) {
 	if (!s || !s->doc) return false;
+	session_fx_settle(s);
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || d->layers[idx]->kind != LAYER_GROUP) return false;
 	if (!doc_layer_can(d, idx, LOCK_ACT_DELETE, false)) {
@@ -141,6 +142,7 @@ static void init_default_blend_if(uint8_t bi[4][8]) {
 bool layer_rasterize_style(Session *s, int idx) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || idx < 0 || idx >= d->nlayers) return false;
+	session_fx_settle(s);
 	Layer *l = doc_layer_mut(d, idx);
 	bool ok_kind = l->kind == LAYER_RASTER || l->kind == LAYER_SMART || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE;
 	if (!ok_kind || !l->fx || l->fx->n <= 0) return false;

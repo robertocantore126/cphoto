@@ -2,6 +2,7 @@
  * Nothing here draws a menu, a toolbar, a panel or a dialog body: it only places them. */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "engine_fx_later.h"
 #include "job.h"
 #include "gui_dialog.h"
 #include "gui_dlg_gradient.h"
@@ -747,10 +748,11 @@ static bool app_rough_view_poll(App *a) {
 
 bool app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
+	bool refined = session_fx_later_poll(&a->s);
 	app_transform_poll(a);
 	app_ai_poll(a);
 	app_check_lazy_error(a);
-	bool refined = app_smart_poll(a, false); /* an edited Smart Object's contents were saved */
+	if (app_smart_poll(a, false)) refined = true; /* an edited Smart Object's contents were saved */
 	if (a->dirty_chrome) refined = true;
 	if (app_rough_view_poll(a)) refined = true;
 	if (app_save_poll(a)) refined = true;

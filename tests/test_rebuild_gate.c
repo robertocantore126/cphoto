@@ -51,7 +51,7 @@ static void rebuild_doc_from_source(Document *d, Services sv) {
 	cache_init(&fs.cache, d->w, d->h);
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
-		l->ox = l->oy = 0;
+		engine_bake_offset(d, l); /* a Move is kept as an offset until something needs the pixels moved */
 		if (l->kind == LAYER_TEXT) {
 			layer_text_rebuild(&fs, l);
 		} else if (l->kind == LAYER_SHAPE) {
@@ -458,7 +458,7 @@ static void test_smart_filter_mask_warp(void) {
 	double q[4][2] = { { 45, 35 }, { 170, 50 }, { 155, 145 }, { 30, 125 } };
 	Homography h;
 	homography_rect_to_quad(sr, q, &h);
-	engine_warp_mask_preserve(&expected, &h, INTERP_BILINEAR);
+	op_warp_mask_deferred(&expected, &h, INTERP_BILINEAR);
 
 	engine_transform_apply_quad(&s, sr, q, INTERP_BILINEAR, "Warp Smart+Mask");
 	const Surface *got = &s.doc->layers[idx]->smart->filter_mask;

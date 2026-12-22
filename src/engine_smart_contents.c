@@ -253,6 +253,7 @@ static bool nested_bytes(const Document *nd, uint64_t id, uint8_t **raw, size_t 
  * holding them as a layered document, drawn where they were. */
 bool layer_convert_selection_to_smart(Session *s) {
 	if (!s || !s->doc) return false;
+	session_fx_settle(s);
 	Document *d = s->doc;
 	bool *take = xcalloc((size_t)d->nlayers, sizeof(bool));
 	int n = 0, top = -1;

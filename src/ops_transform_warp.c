@@ -101,7 +101,7 @@ static void warp_defer(Surface *dst, const WarpJob *job, Rect target) {
 }
 
 static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Homography *h_in, InterpMode interp,
-	const Rect *clip, bool crop_bilinear, const Rect *canvas, bool defer) {
+	const Rect *clip, bool crop_bilinear, const Rect *canvas, int64_t defer_min) {
 	PC_ZONE_BEGIN("ops.transform", CAT_CPU);
 	{ TraceCaller tc = trace_caller_get(); PC_ZONE_NOTE("caller=%s layer=%lld", tc.caller ? tc.caller : "unknown", (long long)tc.id); }
 	PixelFormat fmt = src->fmt;
@@ -164,7 +164,7 @@ static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Hom
 	else if (has_b) target = bounds;
 	else goto done;
 	if (rect_is_empty(target)) goto done;
-	if (defer && has_side && (int64_t)rect_w(target) * rect_h(target) >= DEFER_MIN_PX) {
+	if (defer_min >= 0 && has_side && (int64_t)rect_w(target) * rect_h(target) >= defer_min) {
 		WarpJob job = { cur, src_rect, inv, interp, has_side, has_front, false, side, w_lo, front, pf_channels(fmt), pf_channels(fmt) - 1, 0, NULL, NULL, { 0 } };
 		warp_defer(dst, &job, target);
 		goto done;
@@ -214,21 +214,21 @@ done:
 }
 
 void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp) {
-	warp_impl(dst, src, src_rect, h, interp, NULL, false, NULL, false);
+	warp_impl(dst, src, src_rect, h, interp, NULL, false, NULL, -1);
 }
 
 void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip) {
-	warp_impl(dst, src, src_rect, h, interp, &clip, false, NULL, false);
+	warp_impl(dst, src, src_rect, h, interp, &clip, false, NULL, -1);
 }
 
 void op_warp_surface_clipped_for_crop(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip) {
-	warp_impl(dst, src, src_rect, h, interp, &clip, true, NULL, false);
+	warp_impl(dst, src, src_rect, h, interp, &clip, true, NULL, -1);
 }
 
 void op_warp_surface_clipped_for_crop_in_canvas(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip, Rect canvas) {
-	warp_impl(dst, src, src_rect, h, interp, &clip, true, &canvas, false);
+	warp_impl(dst, src, src_rect, h, interp, &clip, true, &canvas, -1);
 }
 
-void op_warp_surface_deferred(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp) {
-	warp_impl(dst, src, src_rect, h, interp, NULL, false, NULL, true);
+void op_warp_surface_deferred(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, bool small_too) {
+	warp_impl(dst, src, src_rect, h, interp, NULL, false, NULL, small_too ? 0 : DEFER_MIN_PX);
 }

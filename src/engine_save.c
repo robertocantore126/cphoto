@@ -3,6 +3,7 @@
  * the snapshot: edits made meanwhile stay unsaved. Scripts and tests (session_save_path) wait for the file. */
 #define PC_MEM_TAG MEM_HISTORY
 #include "engine.h"
+#include "engine_fx_later.h"
 #include "io.h"
 #include "plat.h"
 #include "psd.h"
@@ -86,6 +87,7 @@ static bool save_now(Session *s, const wchar_t *path, bool copy) {
 	for (int i = 0; i < s->doc->nlayers; i++)
 		if (s->doc->layers[i]->smart_dirty) smart_rebuild_layer_force(s->doc, doc_layer_mut(s->doc, i));
 	engine_xf_bake_wait(s);
+	session_fx_settle(s);
 	session_detach_lazy(s);
 	if (io_is_native(path)) engine_bake_all_offsets(s->doc); /* the .pcc file has no offset field */
 	if (!io_save(s->doc, path, s->jpeg_quality, err, sizeof err)) return save_failed(s, copy, err);
@@ -116,6 +118,7 @@ bool doc_save_snapshot(Document *d, const wchar_t *path, int quality, char *err,
 	for (int i = 0; i < d->nlayers; i++) layer_ensure_loaded(d->layers[i]);
 	for (int i = 0; i < d->nlayers; i++)
 		if (d->layers[i]->smart_dirty) smart_rebuild_layer_force(d, doc_layer_mut(d, i));
+	doc_fx_settle(d);
 	if (io_is_native(path)) engine_bake_all_offsets(d);
 	return io_save(d, path, quality, err, cap);
 }
@@ -213,7 +216,7 @@ static bool save_end(Session *s) {
 
 bool session_save_start(Session *s, const wchar_t *path, bool copy) {
 	if (!s->doc) return false;
-	if (!s->sv.save_in_background || psd_is_path(path)) { /* writing a PSD changes the layers it reads */
+	if (!s->sv.polls || psd_is_path(path)) { /* writing a PSD changes the layers it reads */
 		session_save_finish(s);
 		return save_now(s, path, copy);
 	}

@@ -1,6 +1,7 @@
 /* Core LLM dispatcher and document/layer/command/history tools (L5). */
 #define PC_MEM_TAG MEM_MISC
 #include "llm.h"
+#include "engine_fx_later.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <stdio.h>
@@ -604,7 +605,8 @@ void llm_dispatch_tool(Session *s, const LlmHost *host, const char *tool_name,
 	g_guard_msg[0] = 0;
 	s->sv.pick_open_path = guard_pick_open;
 	s->sv.pick_save_path = guard_pick_save;
-	s->sv.save_in_background = false;
+	s->sv.polls = false;
+	session_fx_settle(s);
 	s->sv.new_document_dialog = guard_new_dialog;
 	s->sv.message = guard_message;
 	s->status[0] = 0;

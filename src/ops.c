@@ -348,7 +348,7 @@ static Rect op_fill_impl(Document *d, Layer *l, const float rgba[4], BlendMode m
 	return r;
 }
 
-typedef struct { const float *bg; bool to_bg; bool atop; } ClearCtx;
+typedef struct { float bg[4]; bool to_bg; bool atop; } ClearCtx;
 
 static void clear_row(void *ctx, int x0, int y, int n, float *px, const float *cov) {
 	const ClearCtx *k = ctx;
@@ -398,7 +398,7 @@ static void clear_tile_worker(void *ctx, int i) {
 Rect op_clear(Document *d, Layer *l, const float bg[4]) {
 	Rect r = d->has_selection ? sel_bounds(d) : doc_bounds(d);
 	bool alpha_locked = doc_ptr_alpha_locked(d, l);
-	ClearCtx k = { bg, l->is_background || alpha_locked, alpha_locked && !l->is_background };
+	ClearCtx k = { { bg[0], bg[1], bg[2], bg[3] }, l->is_background || alpha_locked, alpha_locked && !l->is_background };
 	if (!d->has_selection && !l->is_background && !alpha_locked) {
 		surface_clear(&l->pixels);
 		return r;
@@ -439,8 +439,8 @@ Rect op_clear(Document *d, Layer *l, const float bg[4]) {
 		surface_prune(&l->pixels);
 		return r;
 	}
-	map_pixels(d, l, r, clear_row, &k);
-	if (!l->is_background && !alpha_locked) surface_prune(&l->pixels);
+	ops_map_pixels_later(d, l, r, clear_row, &k, sizeof k, NULL, !l->is_background);
+	if (!l->is_background && !alpha_locked && !l->pixels.may_defer) surface_prune(&l->pixels);
 	return r;
 }
 

@@ -1,6 +1,6 @@
 /* A layer mask through a homography, fast enough for every step of a Free Transform drag: nearest
  * pixel, output tiles in parallel, and the mask's default wherever no stored tile maps (the
- * commit's engine_warp_mask_preserve keeps the default the same way, with filtered edges). The
+ * commit's op_warp_mask_deferred keeps the default the same way, with filtered edges). The
  * preview of a fill, adjustment or group layer moves only its mask, as the commit does. */
 #define PC_MEM_TAG MEM_TILE
 #include "engine.h"
@@ -76,7 +76,7 @@ void engine_warp_mask_fast(const Surface *src, const Homography *h, int ox, int 
 	if (src->fmt.mode != MODE_GRAYSCALE || src->fmt.sample != SAMPLE_U8 || src->fmt.alpha) { /* masks are G8; anything else: the commit's warp */
 		surface_free(out);
 		surface_clone(out, src);
-		engine_warp_mask_preserve(out, h, INTERP_NEAREST);
+		op_warp_mask_deferred(out, h, INTERP_NEAREST);
 		return;
 	}
 	/* where the stored content lands, in layer space, within clip */

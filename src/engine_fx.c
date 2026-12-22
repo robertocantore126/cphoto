@@ -1,7 +1,7 @@
 /* Layer style operations (engine.h): live editing, toggling and rebuilding of a layer's effects. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
-#include "raster_defer.h"
+#include "engine_fx_later.h"
 #include "job.h"
 #include "compose.h"
 #include "psd_fx.h"
@@ -102,6 +102,7 @@ uint8_t *session_fx_movable(const Session *s, Rect area, bool cut) {
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (l->kind != LAYER_RASTER || l->is_background || l->ox || l->oy || !engine_layer_has_fx(l) || layer_is_pending(l)) continue;
+		if (l->fx_stack && l->fx_stack->stale) continue;
 		if (!l->fx || !l->fx->on || !l->fx->n || !l->visible || l->opacity <= 0.0f || fx_canvas_bound(l->fx) || layer_fx_needs_rebuild_on_move(d, l)) continue;
 		if (cut) {
 			Rect b = surface_content_bounds(&l->pixels);
@@ -114,8 +115,8 @@ uint8_t *session_fx_movable(const Session *s, Rect area, bool cut) {
 
 void session_fx_moved(Session *s, uint8_t *keep, int dx, int dy) {
 	for (int i = 0; i < s->doc->nlayers; i++) {
-		if (!keep[i] || (!dx && !dy)) continue;
-		FxStack *st = layer_fx_stack_mut(doc_layer_mut(s->doc, i));
+		if ((!keep[i] && !s->sv.polls) || (!dx && !dy) || !s->doc->layers[i]->fx_stack) continue; /* the others: until theirs are built */
+		FxStack *st = layer_fx_stack_mut(doc_layer_meta_mut(s->doc, i));
 		for (int k = 0; k < st->next; k++) surface_defer_shift(&st->ext[k].pixels, dx, dy);
 		for (int k = 0; k < st->nover; k++) surface_defer_shift(&st->over[k].pixels, dx, dy);
 	}
@@ -197,7 +198,7 @@ void session_refresh_all_fx(Session *s) { session_refresh_fx_but(s, NULL); }
 
 /* keep (may be NULL): layers whose built effects are still right. */
 void session_refresh_fx_but(Session *s, const uint8_t *keep) {
-	if (!s || !s->doc) return;
+	if (!s || !s->doc || session_fx_later(s, keep)) return;
 	Document *d = s->doc;
 	Layer **v = xmalloc(sizeof(Layer *) * (size_t)imax(1, d->nlayers));
 	Rect *old_b = xmalloc(sizeof(Rect) * (size_t)imax(1, d->nlayers));
@@ -393,6 +394,7 @@ bool layer_fx_scale(Session *s, int i, float factor) {
 bool layer_fx_create_layers(Session *s, int i) {
 	Document *d = s ? s->doc : NULL;
 	if (!d || i < 0 || i >= d->nlayers) return false;
+	session_fx_settle(s);
 	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l) || !l->fx || l->fx->n <= 0) return false;
 	if (!l->fx->on) l->fx->on = true;
@@ -477,19 +479,9 @@ void doc_set_global_light(Session *s, float angle, float altitude, bool commit) 
 	if (commit) history_push(s, "Global Light");
 }
 
-/* ---- T5.2: Background ancestor group FX rebuild after Move (CPHOTO_MOVE_SYNC_GROUP_FX) ---- */
-typedef struct {
-	Document snap;
-	uint64_t doc_id, group_ids[32], fps[32];
-	const FxStack *stack0[32]; /* the group's effect when the job started */
-	int ngroups;
-	volatile long done;
-} GroupFxBgJob;
-
-/* Everything the group's effect reads: the group itself (its FX settings, mask, place), its
- * descendants, and the document's Global Light. Without the group, an edit to its own FX while the
- * job ran was overwritten by the job's result. */
-static uint64_t gfx_desc_fp(const Document *d, uint64_t gid) {
+/* Everything the group's effects follow: the group itself (its FX settings, mask, place), its descendants and the
+ * document's Global Light. */
+uint64_t session_fx_group_fp(const Document *d, uint64_t gid) {
 	uint64_t h = 0xCBF29CE484222325ULL;
 	uint32_t gla, glz; memcpy(&gla, &d->global_light_angle, 4); memcpy(&glz, &d->global_light_altitude, 4);
 	h = (h ^ (((uint64_t)gla << 32) | glz)) * 0x100000001b3ULL;
@@ -504,93 +496,4 @@ static uint64_t gfx_desc_fp(const Document *d, uint64_t gid) {
 		h = (h ^ (((uint64_t)(uint32_t)l->ox << 32) | (uint32_t)l->oy) ^ ((uint64_t)op << 1) ^ (uint64_t)l->visible) * 0x100000001b3ULL;
 	}
 	return h | 1ULL;
-}
-
-static GroupFxBgJob *g_gfx_bg;
-bool engine_group_fx_bg_running(void) { return g_gfx_bg != NULL; }
-
-static void gfx_bg_worker(void *ctx, int i) {
-	(void)i;
-	GroupFxBgJob *j = (GroupFxBgJob *)ctx;
-	for (int k = 0; k < j->ngroups; k++) {
-		int gi = doc_find_layer_by_id(&j->snap, j->group_ids[k]);
-		if (gi >= 0) layer_rebuild_fx(&j->snap, doc_layer_mut(&j->snap, gi));
-	}
-	plat_xchg(&j->done, 1);
-}
-
-void engine_group_fx_bg_poll(Session *s) {
-	if (!g_gfx_bg || plat_cas(&g_gfx_bg->done, 0, 0) == 0) return;
-	GroupFxBgJob *j = g_gfx_bg;
-	g_gfx_bg = NULL;
-	if (s && s->doc && s->doc->id == j->doc_id) {
-		for (int k = 0; k < j->ngroups; k++) {
-			int si = doc_find_layer_by_id(&j->snap, j->group_ids[k]);
-			int di = doc_find_layer_by_id(s->doc, j->group_ids[k]);
-			if (si < 0 || di < 0) continue;
-			if (gfx_desc_fp(s->doc, j->group_ids[k]) != j->fps[k]) { /* out of date: drop it */
-				/* still the effect from before the Move: it needs the rebuild this job was for. Anything
-				 * else (Undo restored one, an edit rebuilt it) is that state's own and stays clean. */
-				if (s->doc->layers[di]->fx_stack == j->stack0[k]) doc_layer_mut(s->doc, di)->fx_dirty = true;
-				continue;
-			}
-			Layer *dst = doc_layer_mut(s->doc, di);
-			const Layer *src = j->snap.layers[si];
-			Rect old_b = layer_fx_bounds(dst);
-			fx_stack_release(dst->fx_stack);
-			dst->fx_stack = src->fx_stack;
-			if (dst->fx_stack) plat_inc(&dst->fx_stack->refs);
-			dst->fx_dirty = false;
-			session_invalidate(s, rect_isect(rect_union(old_b, layer_fx_bounds(dst)), doc_bounds(s->doc)));
-			/* R6/T5.2: Move pushes its history state after this job starts, so reconcile the
-			 * current state whenever its descendants are still the ones this job was made for. */
-			if (s->hist_pos >= 0 && s->hist_pos < s->nhist) {
-				Document *h = &s->hist[s->hist_pos].doc;
-				int hi = doc_find_layer_by_id(h, j->group_ids[k]);
-				if (hi >= 0 && gfx_desc_fp(h, j->group_ids[k]) == j->fps[k]) {
-					Layer *hl = doc_layer_mut(h, hi);
-					fx_stack_release(hl->fx_stack);
-					hl->fx_stack = src->fx_stack;
-					if (hl->fx_stack) plat_inc(&hl->fx_stack->refs);
-					hl->fx_dirty = false;
-				}
-			}
-		}
-	}
-	doc_free_fields_later(&j->snap);
-	xfree(j);
-}
-
-void engine_group_fx_bg_wait(Session *s) {
-	while (g_gfx_bg) {
-		if (plat_cas(&g_gfx_bg->done, 0, 0) != 0) { engine_group_fx_bg_poll(s); break; }
-		plat_sleep(1);
-	}
-}
-
-void session_refresh_ancestor_group_fx_bg(Session *s, uint64_t pid) {
-	if (!s || !s->doc || !pid) return;
-	if (!CPHOTO_SW(CPHOTO_MOVE_BG_GROUP_FX)) { session_refresh_ancestor_group_fx(s, pid); return; }
-	uint64_t gids[32]; int ng = 0;
-	for (int guard = 0; pid != 0 && guard < 32; guard++) {
-		int gi = doc_find_layer_by_id(s->doc, pid);
-		if (gi < 0) break;
-		const Layer *gc = s->doc->layers[gi];
-		bool has_fx = (gc->fx && gc->fx->on && gc->fx->n > 0) ||
-			(gc->fx_stack && (gc->fx_stack->next > 0 || gc->fx_stack->nover > 0));
-		if (gc->kind == LAYER_GROUP && has_fx) gids[ng++] = gc->id;
-		pid = gc->parent_id;
-	}
-	if (ng == 0) return;
-	engine_group_fx_bg_wait(s);
-	GroupFxBgJob *j = xcalloc(1, sizeof *j);
-	doc_clone_into(&j->snap, s->doc);
-	j->doc_id = s->doc->id;
-	memcpy(j->group_ids, gids, (size_t)ng * sizeof(uint64_t));
-	for (int k = 0; k < ng; k++) { j->fps[k] = gfx_desc_fp(s->doc, gids[k]); int gi = doc_find_layer_by_id(s->doc, gids[k]); j->stack0[k] = gi >= 0 ? s->doc->layers[gi]->fx_stack : NULL; }
-	j->ngroups = ng;
-	g_gfx_bg = j;
-	JobDesc desc = { JOB_PRIO_COMMIT, 1, gfx_bg_worker, NULL, j, 0, NULL };
-	JobHandle h = job_submit(&desc);
-	if (h.seq == 0 && plat_cas(&j->done, 0, 0) == 0) gfx_bg_worker(j, 0);
 }

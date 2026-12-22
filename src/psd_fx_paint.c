@@ -650,6 +650,13 @@ void psd_fx_stack_free(FxStack *st) {
 	fx_stack_free(st);
 }
 
+/* A group's effects follow the picture of its layers: built over stale ones they are stale too. */
+static bool shows_stale(const Document *d, const Layer *g) {
+	for (int i = 0; i < d->nlayers; i++)
+		if (d->layers[i]->fx_stack && d->layers[i]->fx_stack->stale && doc_is_descendant(d, i, g->id)) return true;
+	return false;
+}
+
 bool layer_rebuild_fx_err(const Document *d, Layer *l, char *err, size_t cap) {
 	if (!d || !l) return true;
 	l->fx_skipped = false;
@@ -668,7 +675,8 @@ bool layer_rebuild_fx_err(const Document *d, Layer *l, char *err, size_t cap) {
 	l->fx_stack = NULL;
 	FxStack *st = layer_fx_stack_mut(l);
 	bool ok = psd_fx_build(l, l->fx, d, st, NULL, err, cap);
-	if (!ok || (st->next == 0 && st->nover == 0)) {
+	if (l->kind == LAYER_GROUP && shows_stale(d, l)) st->stale = true;
+	else if (!ok || (st->next == 0 && st->nover == 0)) {
 		fx_stack_release(l->fx_stack);
 		l->fx_stack = NULL;
 	}
@@ -680,10 +688,11 @@ void layer_rebuild_fx(const Document *d, Layer *l) {
 	layer_rebuild_fx_err(d, l, NULL, 0);
 }
 
-typedef struct { const Document *d; Layer *const *layers; char (*errs)[128]; const int *order; } FxLayersJob;
+typedef struct { const Document *d; Layer *const *layers; char (*errs)[128]; const int *order; const volatile long *stop; } FxLayersJob;
 
 static void fx_layer_job(void *vp, int i) {
 	const FxLayersJob *j = vp;
+	if (j->stop && *j->stop) return;
 	int k = j->order[i];
 	layer_rebuild_fx_err(j->d, j->layers[k], j->errs ? j->errs[k] : NULL, j->errs ? sizeof j->errs[k] : 0);
 }
@@ -696,7 +705,7 @@ static void fx_layer_job_inline(void *vp, int i) {
 
 /* One big layer among many small ones would be left to a single core: the big ones run first, one at
  * a time with their own loops on every core, then the small ones side by side. */
-void layers_rebuild_fx_par(const Document *d, Layer *const *layers, int n, char (*errs)[128]) {
+void layers_rebuild_fx_until(const Document *d, Layer *const *layers, int n, char (*errs)[128], const volatile long *stop) {
 	if (n <= 0) return;
 	int *order = xmalloc(sizeof(int) * (size_t)n), nbig = 0, at = 0;
 	for (int pass = 0; pass < 2; pass++)
@@ -706,8 +715,12 @@ void layers_rebuild_fx_par(const Document *d, Layer *const *layers, int n, char 
 			if (big == (pass == 0)) order[at++] = i;
 			if (big && pass == 0) nbig++;
 		}
-	FxLayersJob big = { d, layers, errs, order }, small = { d, layers, errs, order + nbig };
+	FxLayersJob big = { d, layers, errs, order, stop }, small = { d, layers, errs, order + nbig, stop };
 	for (int i = 0; i < nbig; i++) fx_layer_job(&big, i);
 	par_for(n - nbig, fx_layer_job_inline, &small);
 	xfree(order);
+}
+
+void layers_rebuild_fx_par(const Document *d, Layer *const *layers, int n, char (*errs)[128]) {
+	layers_rebuild_fx_until(d, layers, n, errs, NULL);
 }

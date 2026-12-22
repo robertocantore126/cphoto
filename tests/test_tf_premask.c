@@ -1,6 +1,6 @@
 /* Gate: the Free Transform preview of a mask-only layer (fill, adjustment, group) warps its mask
  * the way Enter does. engine_warp_mask_fast (each preview step) must agree with
- * engine_warp_mask_preserve (the commit), the mask's default included: a mask whose default is
+ * op_warp_mask_deferred (the commit), the mask's default included: a mask whose default is
  * white but whose canvas is painted black reveals the layer outside the box once it shrinks. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
@@ -21,7 +21,7 @@ static void check(const char *name, const Surface *src, int ox, int oy, const do
 	engine_warp_mask_fast(src, &h, ox, oy, rect_make(-100000, -100000, 100000, 100000), &fast);
 	double ms = (plat_ticks() - t0) * 1000.0 / plat_tick_freq();
 	surface_clone(&ref, src);
-	engine_warp_mask_preserve(&ref, &hl, INTERP_NEAREST); /* the commit works in layer space */
+	op_warp_mask_deferred(&ref, &hl, INTERP_NEAREST); /* the commit works in layer space */
 	int w = rect_w(area), hh = rect_h(area);
 	float *a = xmalloc((size_t)w * hh * sizeof(float)), *b = xmalloc((size_t)w * hh * sizeof(float));
 	Rect la = rect_make(area.x0 - ox, area.y0 - oy, area.x1 - ox, area.y1 - oy);

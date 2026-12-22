@@ -376,7 +376,7 @@ void layer_smart_warp(const Document *d, Layer *l, const Homography *h, InterpMo
 		homography_apply(h, sd->quad[i][0], sd->quad[i][1], &nx, &ny);
 		sd->quad[i][0] = nx; sd->quad[i][1] = ny;
 	}
-	if (sd->has_filter_mask) engine_warp_mask_preserve(&sd->filter_mask, h, interp);
+	if (sd->has_filter_mask) op_warp_mask_deferred(&sd->filter_mask, h, interp);
 	smart_rebuild_layer(d, l);
 }
 
@@ -458,7 +458,7 @@ bool layer_smart_reset_transform(Session *s, int idx) {
 		Homography q2s, s2n;
 		if (homography_quad_to_rect(sd->quad, sd->src_w, sd->src_h, &q2s) && homography_rect_to_quad(sr, nq, &s2n)) {
 			Homography delta = homography_mul(&s2n, &q2s);
-			engine_warp_mask_preserve(&sd->filter_mask, &delta, INTERP_BILINEAR);
+			op_warp_mask_deferred(&sd->filter_mask, &delta, INTERP_BILINEAR);
 		}
 	}
 	memcpy(sd->quad, nq, sizeof sd->quad);

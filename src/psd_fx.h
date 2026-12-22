@@ -37,6 +37,8 @@ void psd_fx_stack_free(FxStack *st);
 void layer_rebuild_fx(const Document *d, Layer *l);
 /* The same for several layers (no groups) at once; errs (may be NULL) gets each one's message. */
 void layers_rebuild_fx_par(const Document *d, Layer *const *layers, int n, char (*errs)[128]);
+/* Stops between two layers once *stop is set. */
+void layers_rebuild_fx_until(const Document *d, Layer *const *layers, int n, char (*errs)[128], const volatile long *stop);
 bool layer_rebuild_fx_err(const Document *d, Layer *l, char *err, size_t cap);
 
 #endif

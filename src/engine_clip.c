@@ -19,6 +19,7 @@ static Rect copy_rect(Document *d, bool merged) {
 
 /* Straight RGBA8 of r from the active layer (or the composite), cut to the selection. */
 static uint8_t *grab(Session *s, Rect r, bool merged) {
+	if (merged) session_fx_settle(s);
 	Document *d = s->doc;
 	const Layer *al = doc_active(d);
 	int w = rect_w(r), h = rect_h(r);

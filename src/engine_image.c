@@ -2,6 +2,7 @@
 #define PC_MEM_TAG MEM_DOC
 #include "raster_defer.h"
 #include "engine.h"
+#include "engine_fx_later.h"
 #include "ops_vector.h"
 #include "psd_fx.h"
 #include <stdio.h>
@@ -61,10 +62,6 @@ void session_resize_cache(Session *s) {
 	cache_init(&s->cache, s->doc->w, s->doc->h);
 }
 
-static void refresh_all_fx(Session *s) {
-	session_refresh_all_fx(s);
-}
-
 static void rebuild_all_smart(Session *s) {
 	Document *d = s->doc;
 	for (int i = 0; i < d->nlayers; i++) {
@@ -107,7 +104,8 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 		if (fabsf(d->dpi - dpi) < 1e-4f) return false;
 		d->dpi = dpi;
 		double ds = (double)old_dpi / (double)dpi;
-		for (int i = 0; i < d->nlayers; i++) {
+		engine_warm_bounds(d);
+	for (int i = 0; i < d->nlayers; i++) {
 			Layer *l = doc_layer_mut(d, i);
 			if (l->kind == LAYER_TEXT && l->text) {
 				TextData *td = layer_text_mut(l);
@@ -194,8 +192,9 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 	}
 	d->w = nw;
 	d->h = nh;
+	session_fx_carry_warp(s, &(Homography){{ sx, 0, 0, 0, sy, 0, 0, 0, 1 }});
 	rebuild_all_smart(s);
-	refresh_all_fx(s);
+	session_refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, "Image Size");
 	spill_release(ws_need);
@@ -434,8 +433,9 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 		s->sel_changed = true;
 	}
 	if (turns & 1) { d->w = oh; d->h = ow; }
+	session_fx_carry_map(s, turn_map(ow, oh, turns), NULL);
 	rebuild_all_smart(s);
-	refresh_all_fx(s);
+	session_refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, turns == 1 ? "Rotate Canvas 90 CW" : turns == 2 ? "Rotate Canvas 180" : "Rotate Canvas 90 CCW");
 	return true;
@@ -445,10 +445,10 @@ typedef struct { Homography h; InterpMode interp; } RotateLater;
 static void rotate_later(Layer *l, void *vp) {
 	const RotateLater *q = vp;
 	Surface rot;
-	op_warp_surface_deferred(&rot, &l->pixels, surface_content_bounds(&l->pixels), &q->h, q->interp);
+	op_warp_surface_deferred(&rot, &l->pixels, surface_content_bounds(&l->pixels), &q->h, q->interp, true);
 	surface_free(&l->pixels);
 	l->pixels = rot;
-	if (l->has_mask) engine_warp_mask_preserve(&l->mask, &q->h, q->interp);
+	if (l->has_mask) op_warp_mask_deferred(&l->mask, &q->h, q->interp);
 }
 
 static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homography *out_h) {
@@ -464,6 +464,7 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 	double cx = ow * 0.5, cy = oh * 0.5, nx = nw * 0.5, ny = nh * 0.5;
 	Homography h = {{ cs, -sn, nx - (cs * cx - sn * cy), sn, cs, ny - (sn * cx + cs * cy), 0.0, 0.0, 1.0 }};
 	float bg[4] = { s->bg[0], s->bg[1], s->bg[2], 1.0f };
+	engine_warm_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
 		if (is_pending_raster(d->layers[i]) && !d->layers[i]->is_background) {
 			RotateLater *q = xmalloc(sizeof *q);
@@ -475,7 +476,7 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 		if (l->kind == LAYER_RASTER) {
 			Rect sb = surface_content_bounds(&l->pixels);
 			Surface rot;
-			op_warp_surface_deferred(&rot, &l->pixels, sb, &h, interp);
+			op_warp_surface_deferred(&rot, &l->pixels, sb, &h, interp, true);
 			if (l->is_background) fill_bg_extension(&rot, rect_make(0, 0, nw, nh), rect_make(0, 0, 0, 0), bg);
 			surface_free(&l->pixels);
 			l->pixels = rot;
@@ -485,21 +486,22 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 				double nx = sd->quad[q][0], ny = sd->quad[q][1];
 				homography_apply(&h, nx, ny, &sd->quad[q][0], &sd->quad[q][1]);
 			}
-			if (sd->has_filter_mask) engine_warp_mask_preserve(&sd->filter_mask, &h, interp);
+			if (sd->has_filter_mask) op_warp_mask_deferred(&sd->filter_mask, &h, interp);
 		} else if (l->kind == LAYER_TEXT && l->text) {
 			text_apply_homography(layer_text_mut(l), &h);
 		} else if (l->kind == LAYER_SHAPE && l->shape) {
 			shape_transform(layer_shape_mut(l), &h, false);
 		}
-		if (l->has_mask) engine_warp_mask_preserve(&l->mask, &h, interp);
+		if (l->has_mask) op_warp_mask_deferred(&l->mask, &h, interp);
 	}
 	if (d->has_selection) {
-		engine_warp_mask_preserve(&d->selection, &h, INTERP_BILINEAR);
+		op_warp_mask_deferred(&d->selection, &h, INTERP_BILINEAR);
 		sel_normalize(d);
 		s->sel_changed = true;
 	}
 	d->w = nw;
 	d->h = nh;
+	session_fx_carry_warp(s, &h);
 	rebuild_all_smart(s);
 	if (out_h) *out_h = h;
 	return true;
@@ -507,7 +509,7 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 
 bool session_rotate_canvas_arbitrary(Session *s, double deg_cw, InterpMode interp) {
 	if (!rotate_doc_geom(s, deg_cw, interp, NULL)) return false;
-	refresh_all_fx(s);
+	session_refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, "Rotate Canvas");
 	return true;
@@ -537,6 +539,7 @@ bool engine_crop_with_angle(Session *s, Rect r, double frame_deg_cw, bool delete
 
 bool session_trim(Session *s, TrimBasedOn based, bool top, bool bottom, bool left, bool right) {
 	if (!s || !s->doc) return false;
+	session_fx_settle(s);
 	Document *d = s->doc;
 	int w = d->w, h = d->h;
 	float ref[4] = { 0 };
@@ -630,7 +633,7 @@ bool session_convert_mode(Session *s, ColorMode mode) {
 	PixelFormat dst = doc_layer_format(d);
 	for (int i = 0; i < d->nlayers; i++)
 		if (!convert_pending(d, i, dst)) convert_layer_format(d, doc_layer_mut(d, i), dst);
-	refresh_all_fx(s);
+	session_refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, mode == MODE_GRAYSCALE ? "Grayscale" : "RGB Color");
 	return true;
@@ -645,7 +648,7 @@ bool session_convert_depth(Session *s, SampleType depth) {
 	/* masks stay at 8 bits: new masks are, and so is the file (a 16-bit one could not be opened again) */
 	for (int i = 0; i < d->nlayers; i++)
 		if (!convert_pending(d, i, dst)) convert_layer_format(d, doc_layer_mut(d, i), dst);
-	refresh_all_fx(s);
+	session_refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, sample_name(depth));
 	return true;

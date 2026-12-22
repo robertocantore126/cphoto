@@ -2,6 +2,7 @@
  * the commands that replace layers by their composite (Flatten, Merge Down, Merge Group). */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "engine.h"
+#include "engine_fx_later.h"
 #include "engine_defer.h"
 #include "compose.h"
 #include "raster_defer.h"
@@ -187,6 +188,7 @@ done:
 void engine_defer_composite(Document *own, Surface *dst, Rect r, bool over_white, bool exact) {
 	if (rect_is_empty(r)) { doc_free(own); return; }
 	settle_composites(own);
+	doc_fx_settle(own);
 	CompCtx *c = xcalloc(1, sizeof *c);
 	c->doc = own; c->r = r; c->over_white = over_white; c->exact = exact;
 	surface_clone(&c->base, dst);

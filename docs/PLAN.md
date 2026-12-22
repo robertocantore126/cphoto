@@ -44,23 +44,32 @@ canvas is up to date; it fills in progressively and the old picture stays meanwh
 | Pan, average / worst | 8 / 20 ms | 1.3 ms |
 | Reorder one layer | **66 ms** | **64 ms** |
 
-A real document, 3,806 x 4,978, 228 layers with effects: adjustments, fill, filters and Free Transform return in 0 to 22 ms. Save lets
-Rob continue after 0.1 ms (was 2.4 s). Commands on the whole canvas still take **0.4 to 1.2 s**: see 1.1.
+A real document, 3,806 x 4,978, 228 layers with effects (engine without the window; "all right" is until the effects are the final ones):
+
+| Command | Before | Command returns | All right |
+|---|---|---|---|
+| Flip, rotate 90° | not measured | 4 to 15 ms | 0.7 s |
+| Crop | 1.5 to 4.5 s | 25 to 30 ms | 0.5 to 0.6 s |
+| Canvas Size | 1 s | 15 to 25 ms | 0.5 s |
+| Image Size 50% | 2 to 3.6 s | 16 to 20 ms | 0.4 s |
+| 16 bit, grayscale | 3.6 to 4.1 s | 10 to 40 ms | 1.1 to 2.5 s |
+| Rotate by an angle | 8.2 s | 2 to 11 ms | 1.5 s (CPU canvas), 2.1 s (GPU) |
+
+Adjustments, fill, filters and Free Transform return in 0 to 22 ms; Save lets Rob continue after 0.1 ms (was 2.4 s).
 
 ---
 
 ## Part 1: what still holds the window
 
-**1.1 Layer effects after a change of the whole canvas.** Measured on the real document: crop 0.4 s, flip, rotate 90°, 16 bit and
-grayscale 0.5 to 0.7 s, rotate by an angle 1.2 s. Almost all of it is `session_refresh_all_fx`, which rebuilds every effect before the
-command returns. Canvas Size already moves the finished effects instead (`session_fx_movable`, engine_fx.c). Build the others in the
-background: keep the old planes, turned or cropped with the layer, on screen until the new ones are ready.
+**1.1 What waits for unfinished effects.** Effects are built after the command (`engine_fx_later.c`), so Merge Down, Flatten, Copy Merged,
+Trim, an immediate save and the tools that read the finished picture wait for them when used within a second of a whole-canvas command.
+Most only need the layers they read: settle those alone.
 
-**1.2 Large masks.** Read: `warp_gray_preserve` (engine_transform_layer.c) resamples a whole mask before returning. Defer it like the pixels.
+**1.2 Large masks and Smart Objects in Free Transform.** Masks are deferred now; not measured at 30,000².
 
 **1.3 Canvas Size on a full 30,000² layer** returns in 0.04 to 0.3 s, the first time slowest. The cause is not known yet: profile it first.
 
-**1.4 Clear with a selection, and the paint bucket,** still work on the whole area at once. Use `ops_map_pixels_later` for Clear.
+**1.4 The paint bucket** reads the whole area at once. Measure it at 30,000² first; the flood fill itself has to look at every pixel.
 
 ---
 
@@ -178,7 +187,7 @@ features set to 0. The gates have not been changed yet:
 - `test_tree_cache`, `test_engine_plan`: they check a cache that `CPHOTO_GRAPH` replaces.
 - `test_perf_counters`: its limits were measured with the features off.
 - `test_psd_lazy`: it reads a hidden layer of a .pcc without loading it first.
-- `test_cache_fuzz`, `test_rebuild_gate`: red before this plan was started, cause not looked for.
+- `test_cache_fuzz`: red before this plan was started, cause not looked for.
 - `test_invariants`, `test_chunks`: `CPHOTO_GRAPH` keeps each group at 8 bits per channel, so a pixel on
   screen can differ from the exact result by 1 of 255, and by up to 3 with deeply nested groups.
 
