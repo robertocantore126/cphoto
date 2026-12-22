@@ -22,6 +22,9 @@ void ops_recipe_read_rgba(const LayerRecipe *r, Rect lr, int w, int h, int shift
  * computed upfront) and clears l->recipe. Used before painting so only brushed tiles compute. */
 void ops_recipe_commit_deferred(Layer *l);
 
+/* Converts every pending recipe layer in d into lazy per-tile deferred TileRecipes. */
+void ops_recipe_commit_doc_deferred(Document *d);
+
 /* Materializes all tiles of l->recipe into real pixels on l->pixels in parallel, clearing l->recipe. */
 void ops_recipe_materialize_layer(Layer *l);
 

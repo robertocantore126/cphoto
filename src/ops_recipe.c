@@ -268,6 +268,12 @@ void ops_recipe_materialize_layer(Layer *l) {
 	PC_ZONE_END();
 }
 
+void ops_recipe_commit_doc_deferred(Document *d) {
+	if (!d) return;
+	for (int i = 0; i < d->nlayers; i++)
+		if (d->layers[i]->recipe) ops_recipe_commit_deferred(doc_layer_mut(d, i));
+}
+
 void ops_recipe_materialize_doc(Document *d) {
 	if (!d) return;
 	for (int i = 0; i < d->nlayers; i++) {

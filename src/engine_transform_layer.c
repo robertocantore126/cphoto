@@ -2,6 +2,7 @@
  * text and shape through a homography. Nothing here touches the session, so a job can call it. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "ops_recipe.h"
 #include "ops_vector.h"
 #include <stdio.h>
 #include <math.h>
@@ -92,6 +93,7 @@ Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *
 	engine_bake_offset(d, l);
 	if (l->kind == LAYER_RASTER) {
 		if (sel) {
+			if (l->recipe) ops_recipe_commit_deferred(l);
 			Surface lifted, rest, moved;
 			engine_transform_split_selected(&l->pixels, &d->selection, &lifted, &rest);
 			Rect lsb = surface_content_bounds(&lifted);
@@ -101,6 +103,22 @@ Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *
 			surface_free(&moved);
 			surface_free(&l->pixels);
 			l->pixels = rest;
+		} else if (layer_recipe_eligible(l)) {
+			Rect sb = l->recipe ? l->recipe->bounds : surface_content_bounds(&l->pixels);
+			Rect dst_bb = { 0, 0, 0, 0 };
+			Homography inv;
+			if (!rect_is_empty(sb) && warp_output_bounds(sb, h, &dst_bb) && homography_inverse(h, &inv)) {
+				double cx = 0.0, cy = 0.0;
+				homography_apply(h, 0.5 * (sb.x0 + sb.x1), 0.5 * (sb.y0 + sb.y1), &cx, &cy);
+				RecipeNode n = { .kind = RECIPE_TRANSFORM, .enabled = true, .area = dst_bb,
+					.front = homography_w(&inv, cx, cy) < 0.0 ? -1.0f : 1.0f, .interp = (int)interp, .src_bb = sb };
+				memcpy(n.m, h->m, sizeof n.m);
+				memcpy(n.inv, inv.m, sizeof n.inv);
+				ops_recipe_append(l, &n);
+			} else {
+				layer_recipe_clear(l);
+				surface_clear(&l->pixels);
+			}
 		} else {
 			Rect sb = surface_content_bounds(&l->pixels);
 			Surface moved;

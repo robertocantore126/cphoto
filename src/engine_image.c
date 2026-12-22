@@ -3,10 +3,10 @@
 #include "raster_defer.h"
 #include "engine.h"
 #include "engine_fx_later.h"
+#include "ops_recipe.h"
 #include "ops_vector.h"
 #include "psd_fx.h"
 #include <stdio.h>
-
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -14,7 +14,7 @@
 void engine_bake_offset(const Document *d, Layer *l) {
 	if (!l || (!l->ox && !l->oy)) return;
 	int dx = l->ox, dy = l->oy;
-	if (l->kind == LAYER_RASTER) surface_defer_shift(&l->pixels, dx, dy);
+	if (l->kind == LAYER_RASTER) { if (l->recipe) ops_recipe_commit_deferred(l); surface_defer_shift(&l->pixels, dx, dy); }
 	else if (l->kind == LAYER_SMART) {
 		surface_defer_shift(&l->pixels, dx, dy);
 		layer_smart_offset(l, dx, dy);
@@ -95,7 +95,7 @@ static void resize_later(Layer *l, void *vp) {
 
 bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, ResampleMode mode, bool scale_styles) {
 	if (!s || !s->doc) return false;
-	Document *d = s->doc;
+	Document *d = s->doc; ops_recipe_commit_doc_deferred(d);
 	nw = iclamp(nw, 1, 300000);
 	nh = iclamp(nh, 1, 300000);
 	dpi = fclamp(dpi, 1.0f, 10000.0f);
@@ -272,7 +272,7 @@ static void translate_doc(Document *d, int dx, int dy) {
 		}
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
-		if (l->kind == LAYER_RASTER) surface_defer_shift(&l->pixels, dx, dy);
+		if (l->kind == LAYER_RASTER) { if (l->recipe) ops_recipe_commit_deferred(l); surface_defer_shift(&l->pixels, dx, dy); }
 		else if (l->kind == LAYER_SMART) {
 			surface_defer_shift(&l->pixels, dx, dy);
 			layer_smart_offset(l, dx, dy);
@@ -307,7 +307,7 @@ static void unlock_background_layer(Layer *bg) {
 
 bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKind ext) {
 	if (!s || !s->doc) return false;
-	Document *d = s->doc;
+	Document *d = s->doc; ops_recipe_commit_doc_deferred(d);
 	nw = iclamp(nw, 1, 300000);
 	nh = iclamp(nh, 1, 300000);
 	ax = iclamp(ax, 0, 2);
@@ -410,7 +410,7 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 		if (map_pending(d, i, turn_map(ow, oh, turns), NULL)) continue;
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
-		if (l->kind == LAYER_RASTER) rotate_surface_90(&l->pixels, ow, oh, turns);
+		if (l->kind == LAYER_RASTER) { if (l->recipe) ops_recipe_commit_deferred(l); rotate_surface_90(&l->pixels, ow, oh, turns); }
 		else if (l->kind == LAYER_SMART && l->smart) {
 			SmartData *sd = layer_smart_mut(l);
 			for (int q = 0; q < 4; q++) {
@@ -580,7 +580,7 @@ bool session_trim(Session *s, TrimBasedOn based, bool top, bool bottom, bool lef
 
 bool session_reveal_all(Session *s) {
 	if (!s || !s->doc) return false;
-	Document *d = s->doc;
+	Document *d = s->doc; ops_recipe_commit_doc_deferred(d);
 	Rect b = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
@@ -616,9 +616,8 @@ static bool convert_pending(Document *d, int i, PixelFormat dst) {
 }
 
 static void convert_layer_format(const Document *d, Layer *l, PixelFormat dst) {
-	if (l->kind == LAYER_RASTER) {
-		surface_defer_convert(&l->pixels, dst);
-	} else if (l->kind == LAYER_SMART && l->smart) {
+	if (l->kind == LAYER_RASTER) { if (l->recipe) ops_recipe_commit_deferred(l); surface_defer_convert(&l->pixels, dst); }
+	else if (l->kind == LAYER_SMART && l->smart) {
 		SmartData *sd = layer_smart_mut(l);
 		surface_defer_convert(&sd->source, dst);
 		smart_rebuild_layer(d, l);
@@ -627,7 +626,7 @@ static void convert_layer_format(const Document *d, Layer *l, PixelFormat dst) {
 
 bool session_convert_mode(Session *s, ColorMode mode) {
 	if (!s || !s->doc) return false;
-	Document *d = s->doc;
+	Document *d = s->doc; ops_recipe_commit_doc_deferred(d);
 	if (d->mode == mode) return false;
 	d->mode = mode;
 	PixelFormat dst = doc_layer_format(d);
@@ -641,7 +640,7 @@ bool session_convert_mode(Session *s, ColorMode mode) {
 
 bool session_convert_depth(Session *s, SampleType depth) {
 	if (!s || !s->doc) return false;
-	Document *d = s->doc;
+	Document *d = s->doc; ops_recipe_commit_doc_deferred(d);
 	if (d->depth == depth) return false;
 	d->depth = depth;
 	PixelFormat dst = doc_layer_format(d);
