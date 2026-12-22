@@ -323,11 +323,11 @@ bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_his
 	int grow = filter_ex_halo(&p);
 	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
 	Rect dom = (masked || gen) ? doc_bounds(d) : rect_union(doc_bounds(d), r);
-	bool rec_ok = push_hist && !masked && !d->has_selection && (k == FILTER_GAUSSIAN_BLUR || k == FILTER_BOX_BLUR || k == FILTER_MOTION_BLUR || k == FILTER_UNSHARP_MASK);
+	bool rec_ok = push_hist && !masked && !d->has_selection && (k == FILTER_GAUSSIAN_BLUR || k == FILTER_BOX_BLUR || k == FILTER_MOTION_BLUR || k == FILTER_UNSHARP_MASK || k == FILTER_SURFACE_BLUR);
 	LayerRecipe *draft = rec_ok ? layer_recipe_draft(l) : NULL;
 	bool later = filter_defer(d, sf, &p, r, dom, grow, gen);
 	if (draft) {
-		RecipeNode rn = { .kind = k == FILTER_BOX_BLUR ? RECIPE_BOX_BLUR : k == FILTER_MOTION_BLUR ? RECIPE_MOTION_BLUR : k == FILTER_UNSHARP_MASK ? RECIPE_UNSHARP_MASK : RECIPE_GAUSSIAN_BLUR,
+		RecipeNode rn = { .kind = k == FILTER_BOX_BLUR ? RECIPE_BOX_BLUR : k == FILTER_MOTION_BLUR ? RECIPE_MOTION_BLUR : k == FILTER_UNSHARP_MASK ? RECIPE_UNSHARP_MASK : k == FILTER_SURFACE_BLUR ? RECIPE_SURFACE_BLUR : RECIPE_GAUSSIAN_BLUR,
 			.area = r, .radius = p.base.radius, .amount = p.base.amount, .threshold = p.base.threshold, .angle = p.angle, .distance = p.distance, .dom = dom };
 		layer_recipe_note(l, draft, later ? &rn : NULL);
 	}

@@ -28,7 +28,8 @@ typedef enum {
 	RECIPE_FILL = 4,          /* one colour */
 	RECIPE_BOX_BLUR = 5,      /* single-pass separable box blur, radius in layer pixels */
 	RECIPE_MOTION_BLUR = 6,   /* directional blur (angle, distance) */
-	RECIPE_UNSHARP_MASK = 7   /* radius, amount (%), threshold (levels) */
+	RECIPE_UNSHARP_MASK = 7,  /* radius, amount (%), threshold (levels) */
+	RECIPE_SURFACE_BLUR = 8   /* edge-preserving bilateral blur (radius, threshold) */
 } RecipeKind;
 
 typedef struct {

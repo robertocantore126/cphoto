@@ -49,4 +49,30 @@ static const char *HLSL_REC_UNSHARP =
 "    orig_buf[i] = float4(r, o.a);\n"
 "}\n";
 
+static const char *HLSL_REC_SURFACE_BLUR =
+"cbuffer P : register(b0) { uint w, h, rad, p0; int lx0, ly0, lx1, ly1; float thresh, f0, f1, f2; };\n"
+"StructuredBuffer<float4> src : register(t0);\n"
+"RWStructuredBuffer<float4> dst : register(u0);\n"
+"[numthreads(16, 16, 1)]\n"
+"void main(uint3 id : SV_DispatchThreadID) {\n"
+"    if (id.x >= w || id.y >= h) return;\n"
+"    float4 me = src[id.y * w + id.x];\n"
+"    if (me.a <= 0.0) { dst[id.y * w + id.x] = me; return; }\n"
+"    int r = int(rad);\n"
+"    int y0 = max(int(id.y) - r, ly0), y1 = min(int(id.y) + r, ly1);\n"
+"    int x0 = max(int(id.x) - r, lx0), x1 = min(int(id.x) + r, lx1);\n"
+"    float3 num = float3(0, 0, 0), den = float3(0, 0, 0);\n"
+"    for (int yy = y0; yy <= y1; yy++) {\n"
+"        uint row = uint(yy) * w;\n"
+"        for (int xx = x0; xx <= x1; xx++) {\n"
+"            float4 c = src[row + uint(xx)];\n"
+"            if (c.a <= 0.0) continue;\n"
+"            float3 wt = max(1.0 - abs(c.rgb - me.rgb) / thresh, 0.0);\n"
+"            num += c.rgb * wt; den += wt;\n"
+"        }\n"
+"    }\n"
+"    float3 res = float3(den.r > 0.0 ? num.r / den.r : me.r, den.g > 0.0 ? num.g / den.g : me.g, den.b > 0.0 ? num.b / den.b : me.b);\n"
+"    dst[id.y * w + id.x] = float4(res, me.a);\n"
+"}\n";
+
 #endif
