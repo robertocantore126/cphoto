@@ -54,6 +54,7 @@ uint32_t view_tiles_used_slots(const ViewTileStore *vt);
 
 /* Per-doc-tile per-level readiness bitmask (bit sh = clean at step 1<<sh). */
 bool view_tiles_doc_is_ready(const ViewTileStore *vt, int step, uint32_t doc_tidx);
+bool view_tiles_all_vis_ready(const ViewTileStore *vt, const uint8_t *gpu_dirty, int tw, int vtx0, int vty0, int vtx1, int vty1, int step);
 void view_tiles_doc_mark_ready(ViewTileStore *vt, int step, uint32_t doc_tidx);
 void view_tiles_doc_invalidate(ViewTileStore *vt, uint32_t doc_tidx);
 void view_tiles_sync_dirty(ViewTileStore *vt, const uint8_t *gpu_dirty, int nt);

@@ -210,12 +210,11 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
 	if (vp->mip_shift > cur_step && (vp->mip_shift == 2 || vp->mip_shift == 4 || vp->mip_shift == 8)) cur_step = vp->mip_shift;
 	view_tiles_begin_frame(vt, vp, cur_step);
-	bool whole = g_view_whole; g_view_whole = false; double ms = g_view_ms; g_view_ms = 14.0; if ((ms <= 0.0 && s_shown_step > 0) || compose_gpu_zoom_defer(cur_step, s_shown_step)) { g_view_has_more = true; g_view_working = true; PlatGpuViewParams pvp = *vp; pvp.mip_shift = s_shown_step; bool pres = compose_gpu_present(s_cg, g, &pvp); PC_ZONE_END(); return pres; }
-	int vx0 = iclamp((int)floor(vp->pan_x), 0, d->w), vy0 = iclamp((int)floor(vp->pan_y), 0, d->h);
-	int vx1 = iclamp((int)ceil(vp->pan_x + vp->dst_w * vp->inv_zoom), 0, d->w);
-	int vy1 = iclamp((int)ceil(vp->pan_y + vp->dst_h * vp->inv_zoom), 0, d->h);
-	int vtx0 = 0, vty0 = 0, vtx1 = -1, vty1 = -1;
-	if (vx0 < vx1 && vy0 < vy1) { vtx0 = vx0 >> 8; vty0 = vy0 >> 8; vtx1 = (vx1 - 1) >> 8; vty1 = (vy1 - 1) >> 8; }
+	int vx0 = iclamp((int)floor(vp->pan_x), 0, d->w), vy0 = iclamp((int)floor(vp->pan_y), 0, d->h), vx1 = iclamp((int)ceil(vp->pan_x + vp->dst_w * vp->inv_zoom), 0, d->w), vy1 = iclamp((int)ceil(vp->pan_y + vp->dst_h * vp->inv_zoom), 0, d->h);
+	int vtx0 = 0, vty0 = 0, vtx1 = -1, vty1 = -1; if (vx0 < vx1 && vy0 < vy1) { vtx0 = vx0 >> 8; vty0 = vy0 >> 8; vtx1 = (vx1 - 1) >> 8; vty1 = (vy1 - 1) >> 8; }
+	bool vis_ready = view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step);
+	bool whole = g_view_whole; g_view_whole = false; double ms = g_view_ms; g_view_ms = 14.0;
+	if (!vis_ready && ((ms <= 0.0 && s_shown_step > 0) || compose_gpu_zoom_defer(cur_step, s_shown_step))) { g_view_has_more = true; g_view_working = true; PlatGpuViewParams pvp = *vp; pvp.mip_shift = s_shown_step; bool pres = compose_gpu_present(s_cg, g, &pvp); PC_ZONE_END(); return pres; }
 	int rtx0 = vtx1 >= vtx0 ? imax(0, vtx0 - 1) : 0, rty0 = vty1 >= vty0 ? imax(0, vty0 - 1) : 0;
 	int rtx1 = vtx1 >= vtx0 ? imin(tw - 1, vtx1 + 1) : -1, rty1 = vty1 >= vty0 ? imin(th - 1, vty1 + 1) : -1;
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq(), budget = (uint64_t)((double)freq * fmax(ms, 1.0) / 1000.0);

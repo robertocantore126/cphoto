@@ -166,11 +166,24 @@ static void test_zoom_pan_edit_undo(PlatGpu *g) {
 	float pre_center_b = fb[(256 * vw + 256) * 4 + 2];
 	check(pre_ok, "pre-edit 1/4 view settled");
 
+	/* Step 5: instant zoom-back: zoom to 100%, then back to 1/4 -> ready in 1 frame (0 behind). */
+	bool z100_ok = settle_view(g, &s, &vp100, 32);
+	compose_gpu_view_budget(0.0);
+	bool zback_ok = z100_ok && compose_gpu_view_frame(g, &s.cache, s.doc, &vp25) && !compose_gpu_view_behind();
+	check(zback_ok, "instant zoom-back to cached 1/4 view (1 frame, 0 behind)");
+
 	/* Edit via real command: invert the center yellow layer so blue jumps from 0.1 to 0.9. */
 	cmd_run(&s, "image.adjustments.invert");
 	bool ed100_ok = settle_view(g, &s, &vp100, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
 	int ed100_md = ed100_ok ? compare_100_vs_ref(s.doc, &vp100, fb) : 255;
 	check(ed100_ok && ed100_md <= 2, "post-edit 100%% matches reference (<= 2/255)");
+
+	/* Before 1/4 recomposes (0 ms budget), clean 100% tiles beat stale 1/4 tiles in the edited center. */
+	compose_gpu_view_budget(0.0);
+	bool fallback_ok = compose_gpu_view_frame(g, &s.cache, s.doc, &vp25) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	float fb_center_b = fb[(256 * vw + 256) * 4 + 2];
+	int fb_holes = fallback_ok ? count_holes(&vp25, fb) : -1;
+	check(fallback_ok && fb_holes == 0 && fabsf(fb_center_b - pre_center_b) > 0.5f, "clean-over-stale fallback shows new 100%% pixels before 1/4 recomposes");
 
 	bool ed25_ok = settle_view(g, &s, &vp25, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
 	float post_center_b = fb[(256 * vw + 256) * 4 + 2];

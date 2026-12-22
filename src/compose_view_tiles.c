@@ -241,6 +241,15 @@ bool view_tiles_doc_is_ready(const ViewTileStore *vt, int step, uint32_t doc_tid
 	return view_tiles_slot_for_doc(vt, step, doc_tidx) != VIEW_TILE_NONE;
 }
 
+bool view_tiles_all_vis_ready(const ViewTileStore *vt, const uint8_t *gpu_dirty, int tw, int vtx0, int vty0, int vtx1, int vty1, int step) {
+	if (!vt || !gpu_dirty || vtx1 < vtx0 || vty1 < vty0) return false;
+	for (int ty = vty0; ty <= vty1; ty++) for (int tx = vtx0; tx <= vtx1; tx++) {
+		uint32_t idx = (uint32_t)(ty * tw + tx);
+		if (gpu_dirty[idx] || !view_tiles_doc_is_ready(vt, step, idx)) return false;
+	}
+	return true;
+}
+
 void view_tiles_doc_mark_ready(ViewTileStore *vt, int step, uint32_t doc_tidx) {
 	if (!vt || !vt->doc_ready || (int)doc_tidx >= vt->nt) return;
 	int sh = view_step_to_shift(step);
@@ -342,8 +351,8 @@ void view_tiles_build_table(ViewTileStore *vt, const PlatGpuViewParams *vp, int 
 		uint32_t off = out_vt->lvl_info[sh][3];
 		for (int y = 0; y < gh[sh]; y++) for (int x = 0; x < gw[sh]; x++) {
 			uint32_t s = view_tiles_lookup(vt, sh, gx0[sh] + x, gy0[sh] + y);
-			/* Only expose view tiles that have been fully populated at least once (ready == 1). */
-			if (s != VIEW_TILE_NONE && !vt->slots[s].ready) s = VIEW_TILE_NONE;
+			/* Expose ready tiles; bit 31 flags stale tiles so cs_view prefers clean tiles at any zoom. */
+			if (s != VIEW_TILE_NONE) s = vt->slots[s].ready ? (s | (vt->slots[s].stale ? 0x80000000u : 0u)) : VIEW_TILE_NONE;
 			vt->vtable_buf[off + (uint32_t)y * (uint32_t)gw[sh] + (uint32_t)x] = s;
 		}
 	}
