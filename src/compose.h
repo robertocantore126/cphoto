@@ -243,6 +243,7 @@ typedef struct CompCache {
 	uint64_t *idx_tiles;
 	bool idx_dirty;
 	bool idx_edit_dirty;
+	int idx_edit_lo, idx_edit_hi;
 	float slice_ms;    /* if > 0, cache_update yields after this many ms and sets slice_pending */
 	bool slice_pending;
 	bool preview_seeded;
@@ -301,6 +302,7 @@ bool cache_refine_pending(const CompCache *c);
 bool cache_refine_step(CompCache *c, const Document *d, double budget_ms);
 void cache_refine_all(CompCache *c, const Document *d);
 void cache_ensure_index(CompCache *c, const Document *d);
+bool cache_idx_try_struct(CompCache *c, const Document *d);
 void cache_validate_identity(CompCache *c, const Document *d);
 /* H5: keeps the level-0 display of d as history state hist_id, only when d is that state (same
  * fingerprint as state); called by history restore, never per frame */

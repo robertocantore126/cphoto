@@ -443,6 +443,8 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 	}
 	if (struct_changed) {
 		bool first = (c->id_snap == NULL);
+		bool idx_ok = false;
+		if (!first) { cache_async_wait(c); idx_ok = cache_idx_try_struct(c, d); }
 		if (d->nlayers > c->id_cap) {
 			xfree(c->id_snap);
 			c->id_cap = imax(d->nlayers, 64);
@@ -452,8 +454,8 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 		c->id_doc_id = d->id; c->id_w = d->w; c->id_h = d->h;
 		c->id_mode = (int)d->mode; c->id_depth = (int)d->depth; c->id_nlayers = d->nlayers;
 		if (!first) {
-			cache_async_wait(c);
-			c->idx_dirty = true;
+			if (!idx_ok) c->idx_dirty = true;
+			c->idx_edit_dirty = false; c->idx_edit_lo = c->idx_edit_hi = -1;
 			tree_cache_inval_all(&c->tree);
 			comp_tile_cache_inval_all(c);
 			c->chunks_fp = 0; c->runs_fp = 0;
@@ -498,7 +500,10 @@ void cache_validate_identity(CompCache *c, const Document *d) {
 			else if (c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
 		} else {
 			if (c->split_valid) cache_split_inval_layer(c, d, l, full);
-			c->idx_dirty = true;
+			if (c->idx_tiles && !c->idx_dirty && l->parent_id == 0 && !l->clipped && l->kind == LAYER_RASTER) {
+				if (!c->idx_edit_dirty) { c->idx_edit_dirty = true; c->idx_edit_lo = c->idx_edit_hi = i; }
+				else { if (i < c->idx_edit_lo) c->idx_edit_lo = i; if (i > c->idx_edit_hi) c->idx_edit_hi = i; }
+			} else c->idx_dirty = true;
 		}
 	}
 	if (any_changed && (!manual_ran || g_skip_manual_inval)) {

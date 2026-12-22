@@ -41,6 +41,7 @@ void cache_init(CompCache *c, int w, int h) {
 	c->list = pc_alloc(sizeof(int) * nt, MEM_CACHE); c->pending = pc_calloc(nt, 1, MEM_CACHE);
 	if (dense_from > 0) c->bg_dirty = pc_calloc(nt, 1, MEM_CACHE);
 	c->idx_dirty = true;
+	c->idx_edit_lo = c->idx_edit_hi = -1;
 	tree_cache_init(&c->tree, tree_cache_default_budget());
 	chunk_ctrl_init(&c->bg_chunk, 4, 1, 32);
 	cache_invalidate_all(c);
@@ -89,13 +90,25 @@ void cache_invalidate(CompCache *c, Rect r) {
 		}
 }
 
+static bool layer_has_fx_idx(const Layer *l) {
+	return l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
+}
+
 void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rect r) {
 	cache_async_wait(c);
 	if (cache_skip_manual_inval()) return; else c->id_inval_calls++;
 	r = compose_look_spread(d, rect_isect(r, rect_make(0, 0, c->w, c->h)));
 	if (rect_is_empty(r)) return;
-	if (c->edit_active && c->idx_tiles && !c->idx_dirty) c->idx_edit_dirty = true;
-	else c->idx_dirty = true;
+	if (c->idx_tiles && !c->idx_dirty) {
+		if (c->edit_active) { c->idx_edit_dirty = true; }
+		else if (l && l->parent_id == 0 && !l->clipped && l->kind == LAYER_RASTER && !layer_has_fx_idx(l)) {
+			int li = doc_find_layer_by_id(d, l->id);
+			if (li >= 0) {
+				if (!c->idx_edit_dirty) { c->idx_edit_dirty = true; c->idx_edit_lo = c->idx_edit_hi = li; }
+				else { if (li < c->idx_edit_lo) c->idx_edit_lo = li; if (li > c->idx_edit_hi) c->idx_edit_hi = li; }
+			} else c->idx_dirty = true;
+		} else c->idx_dirty = true;
+	} else c->idx_dirty = true;
 	c->coarse_kept = false;
 	uint64_t pid = (l && l->kind == LAYER_GROUP) ? l->id : (l ? l->parent_id : 0);
 	for (int guard = 0; pid != 0 && guard < 32; guard++) {
@@ -122,7 +135,8 @@ void cache_invalidate_layer(CompCache *c, const Document *d, const Layer *l, Rec
 void cache_invalidate_all(CompCache *c) {
 	cache_async_wait(c);
 	if (cache_skip_manual_inval()) return; else c->id_inval_calls++;
-	c->idx_dirty = true; c->split_valid = false;
+	c->idx_dirty = true;
+	c->idx_edit_lo = c->idx_edit_hi = -1; c->split_valid = false;
 	tree_cache_inval_all(&c->tree);
 	comp_tile_cache_inval_all(c);
 	memset(c->dirty, 1, (size_t)c->tw * c->th); memset(c->gpu_dirty, 1, (size_t)c->tw * c->th); c->gpu_dirty_gen++;
@@ -149,10 +163,6 @@ bool cache_bg_pending(const CompCache *c) {
 	if (!c->bg_dirty || c->dense_from <= 0) return false;
 	for (int i = 0; i < c->tw * c->th; i++) if (c->bg_dirty[i]) return true;
 	return false;
-}
-
-static bool layer_has_fx_idx(const Layer *l) {
-	return l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next > 0 || l->fx_stack->nover > 0);
 }
 
 static void idx_set_tile(uint64_t *tiles, int tw, int words, int tx, int ty, int li) {
@@ -237,12 +247,14 @@ void cache_ensure_index(CompCache *c, const Document *d) {
 	int words = (d->nlayers + 63) >> 6;
 	if (!c->idx_dirty && c->idx_tiles && c->idx_nlayers == d->nlayers && c->idx_tw == c->tw && c->idx_th == c->th) {
 		if (!c->idx_edit_dirty) return;
-		if (c->edit_lo >= 0 && c->edit_hi >= c->edit_lo && c->edit_hi < d->nlayers && idx_update_range(c, d, c->edit_lo, c->edit_hi)) {
-			c->idx_edit_dirty = false;
+		int lo = c->idx_edit_lo >= 0 ? c->idx_edit_lo : c->edit_lo;
+		int hi = c->idx_edit_hi >= 0 ? c->idx_edit_hi : c->edit_hi;
+		if (lo >= 0 && hi >= lo && hi < d->nlayers && idx_update_range(c, d, lo, hi)) {
+			c->idx_edit_dirty = false; c->idx_edit_lo = c->idx_edit_hi = -1;
 			return;
 		}
 	}
-	c->idx_edit_dirty = false;
+	c->idx_edit_dirty = false; c->idx_edit_lo = c->idx_edit_hi = -1;
 	compose_kids_ensure(d);
 	size_t ntiles = (size_t)c->tw * c->th;
 	if (!c->idx_tiles || c->idx_words != words || c->idx_tw != c->tw || c->idx_th != c->th) {
