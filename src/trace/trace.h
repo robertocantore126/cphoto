@@ -158,6 +158,9 @@ typedef enum {
 	C_VPOOL_HIT,           /* GPU view tile pool hit */
 	C_VPOOL_MISS,          /* GPU view tile pool miss */
 	C_VPOOL_EVICT,         /* GPU view tile pool LRU eviction */
+	C_CP_HIT,              /* GPU layer checkpoint cache hit */
+	C_CP_MISS,             /* GPU layer checkpoint cache miss */
+	C_CP_EVICT,            /* GPU layer checkpoint cache eviction */
 	C_COUNT
 } CounterId;
 

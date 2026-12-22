@@ -299,6 +299,23 @@ static void test_30k_gpu_canvas(PlatGpu *g) {
 	snprintf(msg, sizeof msg, "30,000^2 GPU at 100%% center: max_diff=%d/255 (<=2)", md);
 	check(ok_100 && md <= 2, msg);
 
+	/* Step 6: checkpoints active at 30,000^2 with >= 60 layers; editing top layer stays exact. */
+	for (int k = 0; k < 60; k++) {
+		cmd_run(&s, "layer.new");
+		Layer *l = doc_layer_mut(s.doc, s.doc->active);
+		float col[4] = { (k & 1) ? 0.2f : 0.7f, 0.5f, (k & 2) ? 0.8f : 0.3f, 0.15f };
+		surface_fill_rect(&l->pixels, rect_make(14800, 14800, 15100, 15100), col);
+	}
+	session_invalidate(&s, rect_make(14744, 14744, 15256, 15256));
+	bool ok_cp1 = settle_view(g, &s, &vp_100, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	int md_cp1 = ok_cp1 ? compare_100_vs_ref(s.doc, &vp_100, fb) : 255;
+	/* Now edit only the top layer to exercise dynamic checkpoint reuse at 30,000^2. */
+	layer_set_opacity(&s, s.doc->active, 0.85f, true);
+	bool ok_cp2 = settle_view(g, &s, &vp_100, 32) && plat_gpu_read_view_rgba(g, vw, vh, fb);
+	int md_cp2 = ok_cp2 ? compare_100_vs_ref(s.doc, &vp_100, fb) : 255;
+	snprintf(msg, sizeof msg, "30,000^2 checkpoints (62 layers + top edit): diff1=%d diff2=%d (<=2)", md_cp1, md_cp2);
+	check(ok_cp1 && ok_cp2 && md_cp1 <= 2 && md_cp2 <= 2, msg);
+
 	pc_free(fb);
 	compose_gpu_view_drop();
 	session_close_document(&s);

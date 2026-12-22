@@ -213,6 +213,7 @@ static const char *COUNTER_NAMES[C_COUNT] = {
 	"scratch allocs", "scratch alloc bytes",
 	"tile deferred", "tile computed", "tile recompute drop",
 	"vpool hit", "vpool miss", "vpool evict",
+	"cp hit", "cp miss", "cp evict",
 };
 
 void trace_count(CounterId c, int64_t n) { plat_add64(&g_count_frame[c], n); }
