@@ -167,9 +167,15 @@ void session_invalidate_diff(Session *s, const Document *a, const Document *b) {
 
 bool session_pixels_poll(Session *s) {
 	static int64_t seen;
+	static uint64_t last_doc_id, last_rev;
+	static uint32_t last_serial;
+	static const Session *last_s;
 	static bool open; /* a layer still waits */
+	if (!s || !s->doc) return false;
 	int64_t ev = layer_recipe_events();
-	if (!s->doc || (ev == seen && !open)) return false;
+	bool same_state = (s == last_s && s->doc->id == last_doc_id && s->doc->struct_rev == last_rev && s->edit_serial == last_serial);
+	if (same_state && ev == seen && !open) return false;
+	last_s = s; last_doc_id = s->doc->id; last_rev = s->doc->struct_rev; last_serial = s->edit_serial;
 	seen = ev;
 	open = false;
 	bool any = false;

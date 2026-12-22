@@ -8,6 +8,7 @@
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "engine_fx_later.h"
+#include "doc_recipe.h"
 #include "ops.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -209,6 +210,28 @@ static void h6_settle_subset_invalidates(void) {
 	check(marked && cmp_fresh_cache(s.doc, s.cache.lvl[0]), "H6 session_fx_settle_visible marks damage/gpu_dirty and matches fresh composite");
 }
 
+static void h7_pixels_poll_after_undo_redo(void) {
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 64, 64, 0, "h7");
+	cmd_run(&s, "layer.new");
+	float red[4] = { 1, 0, 0, 1 };
+	surface_fill_rect(&doc_layer_mut(s.doc, 1)->pixels, rect_make(0, 0, 64, 64), red);
+	history_push(&s, "Fill");
+	cmd_run(&s, "image.adjustments.invert");
+	/* Simulate GPU having shown the recipe/approx preview on the post-edit layer (shared with history). */
+	layer_recipe_shown(s.doc->layers[1]);
+	check(history_undo(&s), "H7 undo to pre-edit state succeeds");
+	/* Poll on pre-edit state: sets static open=false, seen=ev. */
+	session_pixels_poll(&s);
+	check(history_redo(&s), "H7 redo back to post-edit state succeeds");
+	/* Realize the single deferred tile so layer_recipe_settle can now settle it. */
+	float px[4];
+	surface_read_rgba_region(&s.doc->layers[1]->pixels, rect_make(0, 0, 1, 1), px);
+	bool settled = session_pixels_poll(&s);
+	check(settled && !s.doc->layers[1]->approx_shown, "H7 session_pixels_poll settles approx_shown after undo/redo");
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -220,6 +243,7 @@ int main(void) {
 	c1_fx_create_layers_cow();
 	c2_chunks_runs_after_idx_inc();
 	h6_settle_subset_invalidates();
+	h7_pixels_poll_after_undo_redo();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
