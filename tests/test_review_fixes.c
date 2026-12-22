@@ -141,6 +141,47 @@ static void c1_fx_create_layers_cow(void) {
 	pc_free(before);
 }
 
+static bool cmp_fresh_cache(const Document *d, const uint8_t *got) {
+	CompCache ref = { 0 };
+	cache_init(&ref, d->w, d->h);
+	cache_invalidate_all(&ref);
+	while (!rect_is_empty(cache_update(&ref, d))) {}
+	bool eq = memcmp(got, ref.lvl[0], (size_t)d->w * d->h * 4) == 0;
+	cache_free(&ref);
+	return eq;
+}
+
+static void c2_chunks_runs_after_idx_inc(void) {
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 64, 64, 0, "c2");
+	float bg[4] = { 0.9f, 0.3f, 0.2f, 1.0f };
+	surface_fill_rect(&doc_layer_mut(s.doc, 0)->pixels, rect_make(0, 0, 64, 64), bg);
+	/* Layer 1 is Multiply so the CompRun starts at index 2 (not 0), above a non-empty backdrop. */
+	cmd_run(&s, "layer.new");
+	float mcol[4] = { 0.8f, 0.8f, 0.9f, 1.0f };
+	surface_fill_rect(&doc_layer_mut(s.doc, 1)->pixels, rect_make(0, 0, 64, 64), mcol);
+	layer_set_blend(&s, 1, BLEND_MULTIPLY);
+	for (int i = 0; i < 8; i++) {
+		cmd_run(&s, "layer.new");
+		float col[4] = { 0.3f + 0.05f * i, 0.6f - 0.04f * i, 0.7f, 0.25f };
+		surface_fill_rect(&doc_layer_mut(s.doc, s.doc->nlayers - 1)->pixels, rect_make(0, 0, 64, 64), col);
+	}
+	settle(&s);
+	check(s.cache.nruns > 0 && s.cache.runs[0].lo == 2, "C2 setup builds a cached CompRun starting at layer 2");
+	/* 1. Blend mode edit on a root raster layer inside the run */
+	layer_set_blend(&s, 3, BLEND_MULTIPLY);
+	settle(&s);
+	check(cmp_fresh_cache(s.doc, s.cache.lvl[0]), "C2 blend-mode change inside CompRun matches fresh composite");
+	/* 2. Structural insert of a filled raster layer with incremental index rebuilds runs_fp */
+	layer_set_blend(&s, 3, BLEND_NORMAL);
+	settle(&s);
+	layer_select(&s, 2);
+	cmd_run(&s, "layer.duplicate");
+	settle(&s);
+	check(s.cache.runs_fp != 0 && cmp_fresh_cache(s.doc, s.cache.lvl[0]), "C2 duplicating raster layer with incremental index rebuilds CompRun");
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -150,6 +191,7 @@ int main(void) {
 	b3_midpoint_range();
 	b4_crop_moves_channels();
 	c1_fx_create_layers_cow();
+	c2_chunks_runs_after_idx_inc();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }

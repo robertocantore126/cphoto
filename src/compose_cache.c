@@ -250,11 +250,16 @@ void cache_ensure_index(CompCache *c, const Document *d) {
 	if (!d || d->nlayers <= 0 || c->tw <= 0 || c->th <= 0) return;
 	int words = (d->nlayers + 63) >> 6;
 	if (!c->idx_dirty && c->idx_tiles && c->idx_nlayers == d->nlayers && c->idx_tw == c->tw && c->idx_th == c->th) {
-		if (!c->idx_edit_dirty) return;
+		if (!c->idx_edit_dirty) {
+			if (c->chunks_fp == 0 || c->runs_fp == 0) cache_chunks_build(c, d);
+			return;
+		}
 		int lo = c->idx_edit_lo >= 0 ? c->idx_edit_lo : c->edit_lo;
 		int hi = c->idx_edit_hi >= 0 ? c->idx_edit_hi : c->edit_hi;
 		if (lo >= 0 && hi >= lo && hi < d->nlayers && idx_update_range(c, d, lo, hi)) {
 			c->idx_edit_dirty = false; c->idx_edit_lo = c->idx_edit_hi = -1;
+			if (c->chunks_fp == 0 || c->runs_fp == 0) cache_chunks_build(c, d);
+			else cache_runs_build(c, d);
 			return;
 		}
 	}
