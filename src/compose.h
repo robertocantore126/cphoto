@@ -360,12 +360,13 @@ struct PlatGpuRes;
 typedef struct GpuLutSlot { uint64_t hash, sync_gen; Adjust adj; uint32_t lut_idx; bool is_3d, used; } GpuLutSlot;
 typedef struct { int tx, ty, start_li, end_li, step; uint32_t tile_idx; bool is_full; } GpuCpuJob;
 typedef struct { uint64_t id, key, mask_fp, mask_val; int ox, oy; int16_t x0, y0, x1, y1; } GpuLayerBox;
-typedef struct {
+typedef struct GpuTreeState {
 	uint8_t *need_base;
 	int *kid_start, *kid_list, tree_cap;
 	int *cpu_layers, ncpu_layers, cpu_layers_cap;
 	int *adj_layers, nadj_layers, adj_layers_cap;
 	uint64_t *layer_mask, tree_fp, dirty_fp; int layer_mask_cap;
+	uint64_t *lfp, *lfp_key; int lfp_cap;
 	int16_t *tile_bit; int tile_bit_cap;
 	GpuLayerBox *lbox; int lbox_cap;
 } GpuTreeState;

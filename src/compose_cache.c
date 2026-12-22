@@ -237,7 +237,7 @@ void cache_ensure_index(CompCache *c, const Document *d) {
 	int words = (d->nlayers + 63) >> 6;
 	if (!c->idx_dirty && c->idx_tiles && c->idx_nlayers == d->nlayers && c->idx_tw == c->tw && c->idx_th == c->th) {
 		if (!c->idx_edit_dirty) return;
-		if (c->edit_active && c->edit_lo >= 0 && c->edit_hi < d->nlayers && idx_update_range(c, d, c->edit_lo, c->edit_hi)) {
+		if (c->edit_lo >= 0 && c->edit_hi >= c->edit_lo && c->edit_hi < d->nlayers && idx_update_range(c, d, c->edit_lo, c->edit_hi)) {
 			c->idx_edit_dirty = false;
 			return;
 		}

@@ -1,6 +1,7 @@
 /* Fixed-budget LRU layer-stack checkpoint cache keyed by (row, shift, vx, vy) (Plan 2.2, Step 6). */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose_gpu_cp.h"
+#include "compose.h"
 #include "trace/trace.h"
 #include <string.h>
 
@@ -154,4 +155,52 @@ void gpu_cp_commit(GpuCpCache *cc, int row, int shift, int vx, int vy, uint64_t 
 
 uint32_t gpu_cp_count(const GpuCpCache *cc) {
 	return cc ? cc->count : 0u;
+}
+
+static uint64_t cp_layer_state_fp(const Layer *l) {
+	uint32_t op, fop; memcpy(&op, &l->opacity, 4); memcpy(&fop, &l->fill_opacity, 4);
+	bool fx_on = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+	uint64_t bif = 0, tfv = compose_gpu_tf_find(l->id) ? compose_gpu_tf_ver() : compose_gpu_tf_hidden(l->id) ? compose_gpu_tf_hid_ver() : l->xf.rev;
+	for (int c = 0; c < 4; c++) { uint64_t v = 0; memcpy(&v, l->blend_if[c], 8); bif = (bif ^ v) * 0x100000001b3ULL; }
+	return l->id ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ (l->pixels.ver * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)(l->approx_shown != 0) * 0xA0761D6478BD642FULL) ^ (bif * 0x9E3779B185EBCA87ULL) ^ (tfv * 0xD6E8FEB86659FD93ULL) ^
+		(l->mask.ver * 0x94D049BB133111EBULL) ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy ^
+		((uint64_t)op << 24) ^ (uint64_t)fop ^ ((uint64_t)(uintptr_t)l->fx_stack * 0x517cc1b727220a95ULL) ^
+		((uint64_t)l->visible << 60) ^ ((uint64_t)l->clipped << 61) ^ ((uint64_t)(l->has_mask && l->mask_enabled) << 62) ^
+		((uint64_t)l->mask_hides_fx << 63) ^ ((uint64_t)l->blend << 52) ^ ((uint64_t)fx_on << 50);
+}
+
+void gpu_cp_update_prefix_fp(const Document *d, GpuTreeState *ts,
+                             uint64_t **prefix_fp, int *prefix_fp_cap) {
+	int n = d->nlayers;
+	if (n + 1 > *prefix_fp_cap) {
+		int nc = *prefix_fp_cap < 128 ? 128 : *prefix_fp_cap * 2;
+		while (nc < n + 1) nc *= 2;
+		uint64_t *nb = (uint64_t *)pc_calloc((size_t)nc, sizeof(uint64_t), MEM_CACHE);
+		if (*prefix_fp && *prefix_fp_cap > 0) memcpy(nb, *prefix_fp, (size_t)*prefix_fp_cap * sizeof(uint64_t));
+		pc_free(*prefix_fp); *prefix_fp = nb; *prefix_fp_cap = nc;
+	}
+	if (n > ts->lfp_cap) {
+		int nc = ts->lfp_cap < 128 ? 128 : ts->lfp_cap * 2;
+		while (nc < n) nc *= 2;
+		uint64_t *nf = (uint64_t *)pc_calloc((size_t)nc, sizeof(uint64_t), MEM_CACHE);
+		uint64_t *nk = (uint64_t *)pc_calloc((size_t)nc, sizeof(uint64_t), MEM_CACHE);
+		if (ts->lfp && ts->lfp_cap > 0) {
+			memcpy(nf, ts->lfp, (size_t)ts->lfp_cap * sizeof(uint64_t));
+			memcpy(nk, ts->lfp_key, (size_t)ts->lfp_cap * sizeof(uint64_t));
+		}
+		pc_free(ts->lfp); pc_free(ts->lfp_key);
+		ts->lfp = nf; ts->lfp_key = nk; ts->lfp_cap = nc;
+	}
+	uint64_t tfg = compose_gpu_tf_ver() ^ (compose_gpu_tf_hid_ver() * 0xD6E8FEB86659FD93ULL);
+	int first_chg = n;
+	for (int i = 0; i < n; i++) {
+		const Layer *l = d->layers[i];
+		uint64_t k = (tfg ^ l->id ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ (l->pixels.ver * 0xBF58476D1CE4E5B9ULL) ^
+			(l->mask.ver * 0x94D049BB133111EBULL) ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy ^
+			((uint64_t)(uintptr_t)l->fx_stack * 0x517cc1b727220a95ULL) ^ (l->xf.rev * 0xA0761D6478BD642FULL) ^
+			((uint64_t)(l->approx_shown != 0) * 0xC2B2AE3D27D4EB4FULL)) | 1ULL;
+		if (ts->lfp_key[i] != k) { ts->lfp_key[i] = k; ts->lfp[i] = cp_layer_state_fp(l); if (i < first_chg) first_chg = i; }
+	}
+	uint64_t h = first_chg > 0 ? (*prefix_fp)[first_chg - 1] : 0xCBF29CE484222325ULL;
+	for (int i = first_chg; i < n; i++) { h = (h ^ ts->lfp[i]) * 0x100000001b3ULL; (*prefix_fp)[i] = h; }
 }

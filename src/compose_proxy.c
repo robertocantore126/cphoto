@@ -513,7 +513,7 @@ GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *o
 void compose_gpu_tree_free(GpuTreeState *ts) {
 	if (!ts) return;
 	pc_free(ts->need_base); pc_free(ts->kid_start); pc_free(ts->kid_list);
-	pc_free(ts->cpu_layers); pc_free(ts->adj_layers); pc_free(ts->layer_mask); pc_free(ts->tile_bit); pc_free(ts->lbox);
+	pc_free(ts->cpu_layers); pc_free(ts->adj_layers); pc_free(ts->layer_mask); pc_free(ts->lfp); pc_free(ts->lfp_key); pc_free(ts->tile_bit); pc_free(ts->lbox);
 	memset(ts, 0, sizeof *ts);
 }
 

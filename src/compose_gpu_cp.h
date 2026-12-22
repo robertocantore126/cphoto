@@ -24,4 +24,9 @@ bool gpu_cp_acquire(GpuCpCache *cc, PlatGpuRes *res, int row, int shift, int vx,
 void gpu_cp_commit(GpuCpCache *cc, int row, int shift, int vx, int vy, uint64_t fp, uint8_t step);
 uint32_t gpu_cp_count(const GpuCpCache *cc);
 
+struct Document;
+struct GpuTreeState;
+void gpu_cp_update_prefix_fp(const struct Document *d, struct GpuTreeState *ts,
+                             uint64_t **prefix_fp, int *prefix_fp_cap);
+
 #endif

@@ -516,26 +516,12 @@ static int find_opaque_top_start(const CompGpu *cg, const Document *d, int from,
 	return from;
 }
 
-static uint64_t layer_state_fp(const Layer *l) {
-	uint32_t op, fop; memcpy(&op, &l->opacity, 4); memcpy(&fop, &l->fill_opacity, 4);
-	bool fx_on = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-	uint64_t bif = 0, tfv = compose_gpu_tf_find(l->id) ? compose_gpu_tf_ver() : compose_gpu_tf_hidden(l->id) ? compose_gpu_tf_hid_ver() : l->xf.rev;
-	for (int c = 0; c < 4; c++) { uint64_t v = 0; memcpy(&v, l->blend_if[c], 8); bif = (bif ^ v) * 0x100000001b3ULL; }
-	return l->id ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ (l->pixels.ver * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)(l->approx_shown != 0) * 0xA0761D6478BD642FULL) ^ (bif * 0x9E3779B185EBCA87ULL) ^ (tfv * 0xD6E8FEB86659FD93ULL) ^
-		(l->mask.ver * 0x94D049BB133111EBULL) ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy ^
-		((uint64_t)op << 24) ^ (uint64_t)fop ^ ((uint64_t)(uintptr_t)l->fx_stack * 0x517cc1b727220a95ULL) ^
-		((uint64_t)l->visible << 60) ^ ((uint64_t)l->clipped << 61) ^ ((uint64_t)(l->has_mask && l->mask_enabled) << 62) ^
-		((uint64_t)l->mask_hides_fx << 63) ^ ((uint64_t)l->blend << 52) ^ ((uint64_t)fx_on << 50);
-}
-
 static bool cp_alloc_cb(void *ctx, uint32_t *ob, uint32_t *os) { return alloc_pool_slot((CompGpu *)ctx, ob, os, false); }
 
 static void plan_checkpoints(CompGpu *cg, const Document *d, int from, int tw) {
 	int n = d->nlayers;
 	cg->cp_tw = tw;
-	cg->prefix_fp = (uint64_t *)grow_cache_buf(cg->prefix_fp, &cg->prefix_fp_cap, n + 1, 128, sizeof(uint64_t), 0);
-	uint64_t h = 0xCBF29CE484222325ULL;
-	for (int i = 0; i < n; i++) { h = (h ^ layer_state_fp(d->layers[i])) * 0x100000001b3ULL; cg->prefix_fp[i] = h; }
+	gpu_cp_update_prefix_fp(d, &cg->tree, &cg->prefix_fp, &cg->prefix_fp_cap);
 	cg->part_fp = (from > 0 && from <= n) ? cg->prefix_fp[from - 1] : 0ULL;
 	cg->ncps = 0; cg->last_changed_k = -1;
 	if (!cg->cp_cache || n < 16) { cg->dyn_hi = 0; cg->prev_nroots = 0; return; }

@@ -51,6 +51,8 @@ struct GpuGraph {
 	int nnodes, node_cap;
 	int *layer_to_node;
 	int l2n_cap;
+	uint64_t *lfp, *lkey;
+	int lfp_cap;
 	GraphSlot *slots;
 	uint32_t hash_cap, hash_mask, max_slots;
 	uint32_t slot_count, tomb_count;
@@ -271,7 +273,7 @@ void gpu_graph_clear(GpuGraph *gg, PlatGpuRes *res) {
 void gpu_graph_destroy(GpuGraph *gg, PlatGpuRes *res) {
 	if (!gg) return;
 	gpu_graph_clear(gg, res);
-	pc_free(gg->nodes); pc_free(gg->layer_to_node); pc_free(gg->slots); pc_free(gg);
+	pc_free(gg->lfp); pc_free(gg->lkey); pc_free(gg->nodes); pc_free(gg->layer_to_node); pc_free(gg->slots); pc_free(gg);
 }
 
 static int gg_add_node(GpuGraph *gg, GraphNode n) {
@@ -409,27 +411,58 @@ void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts, boo
 	/* in-place edits (blend, clip, knockout, effects, a transform starting) change which layers form
 	 * a run or an isolated group without touching the topology */
 	uint64_t sig = gg_shape_sig(d);
+	bool rebuilt = false;
 	if (gg->doc_id != d->id || gg->nlayers != n || gg->topo_rev != d->topo_rev || gg->parent_rev != d->parent_rev || gg->shape_sig != sig) {
 		gg_build_nodes(gg, d, ts);
 		gg_size_table(gg, d);
 		gg->doc_id = d->id; gg->nlayers = n; gg->topo_rev = d->topo_rev; gg->parent_rev = d->parent_rev; gg->shape_sig = sig;
+		rebuilt = true;
+	}
+	if (n > gg->lfp_cap) {
+		int nc = n < 64 ? 64 : n * 2;
+		pc_free(gg->lfp); pc_free(gg->lkey);
+		gg->lfp = (uint64_t *)pc_calloc((size_t)nc, sizeof(uint64_t), MEM_CACHE);
+		gg->lkey = (uint64_t *)pc_calloc((size_t)nc, sizeof(uint64_t), MEM_CACHE);
+		gg->lfp_cap = nc;
+		rebuilt = true;
+	}
+	uint32_t gla, glz;
+	memcpy(&gla, &d->global_light_angle, 4); memcpy(&glz, &d->global_light_altitude, 4);
+	uint64_t gkey = ((uint64_t)gla << 17) ^ ((uint64_t)glz << 5) ^ (tfv * 0xD6E8FEB86659FD93ULL);
+	int first_chg = n;
+	for (int i = 0; i < n; i++) {
+		const Layer *l = d->layers[i];
+		uint64_t k = gkey ^ l->id ^ (l->gen * 0x9E3779B97F4A7C15ULL) ^ (l->pixels.ver * 0xBF58476D1CE4E5B9ULL) ^
+			(l->mask.ver * 0x94D049BB133111EBULL) ^ ((uint64_t)(uint32_t)l->ox << 32) ^ (uint32_t)l->oy ^
+			((uint64_t)(uintptr_t)l->fx_stack * 0x517cc1b727220a95ULL) ^ (l->xf.rev * 0xA0761D6478BD642FULL);
+		if (rebuilt || gg->lkey[i] != k || gg->lfp[i] == 0ULL) {
+			gg->lkey[i] = k;
+			gg->lfp[i] = gg_layer_fp(d, l) | 1ULL;
+			if (i < first_chg) first_chg = i;
+		}
 	}
 	uint64_t pref = 0x9E3779B97F4A7C15ULL; int pref_upto = 0;
 	for (int ni = 0; ni < gg->nnodes; ni++) {
 		GraphNode *gn = &gg->nodes[ni];
+		if (!rebuilt && gn->fp != 0ULL && first_chg >= n) { gg_refresh_stable(gn); continue; }
 		if (gn->kind == GNODE_ISO_GROUP) {
 			int cnt = 0;
 			gn->fp = gg_group_fp_doc(d, d->layers[gn->layer_idx]->id, &cnt, 0);
 			gn->nlayers = cnt;
 		} else if (gn->kind == GNODE_NORMAL_RUN) {
-			uint64_t h = 0x517cc1b727220a95ULL;
-			for (int k = gn->k0; k < gn->k1; k++)
-				h = (h ^ gg_layer_fp(d, d->layers[ts->kid_list[k]])) * 0x100000001b3ULL;
-			gn->fp = h | 1ULL;
+			bool chg = rebuilt || gn->fp == 0ULL;
+			for (int k = gn->k0; !chg && k < gn->k1; k++) if (ts->kid_list[k] >= first_chg) chg = true;
+			if (chg) {
+				uint64_t h = 0x517cc1b727220a95ULL;
+				for (int k = gn->k0; k < gn->k1; k++) h = (h ^ gg->lfp[ts->kid_list[k]]) * 0x100000001b3ULL;
+				gn->fp = h | 1ULL;
+			}
 		} else {
-			while (pref_upto < gn->layer_idx && pref_upto < n)
-				pref = (pref ^ gg_layer_fp(d, d->layers[pref_upto++])) * 0x100000001b3ULL;
-			gn->fp = pref | 1ULL;
+			if (rebuilt || gn->fp == 0ULL || first_chg < gn->layer_idx) {
+				while (pref_upto < gn->layer_idx && pref_upto < n)
+					pref = (pref ^ gg->lfp[pref_upto++]) * 0x100000001b3ULL;
+				gn->fp = pref | 1ULL;
+			}
 		}
 		gg_refresh_stable(gn);
 	}

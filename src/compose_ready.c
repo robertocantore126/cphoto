@@ -51,29 +51,37 @@ static uint8_t card_way(const Layer *l, int step) {
 	return ((l->ox | l->oy) & (TILE_SIZE - 1)) == 0 ? CARD_MINI : CARD_FULL;
 }
 
-static void needs_of(Waits *w, const Document *d, int idx, int tw, int step, const uint8_t *card) {
+typedef struct { int idx; uint8_t card; } ReadyLayer;
+
+static void needs_of(Waits *w, const Document *d, int idx, int tw, int step, const ReadyLayer *rl, int nrl) {
 	Rect r = tile_rect(idx % tw, idx / tw);
 	w->n = 0;
-	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *l = d->layers[i];
-		if (!l->visible || !(l->pixels.may_defer || l->mask.may_defer)) continue;
-		if (!card || card[i] != CARD_RECIPE) need(w, &l->pixels, l->ox, l->oy, r, card && card[i] == CARD_FULL ? 1 : step);
-		if (l->has_mask) need(w, &l->mask, l->ox, l->oy, r, card ? 1 : step);
+	for (int k = 0; k < nrl; k++) {
+		const Layer *l = d->layers[rl[k].idx];
+		uint8_t c = rl[k].card;
+		if (c != CARD_RECIPE) need(w, &l->pixels, l->ox, l->oy, r, c == CARD_FULL ? 1 : step);
+		if (l->has_mask) need(w, &l->mask, l->ox, l->oy, r, c ? 1 : step);
 	}
 }
 
 /* idx: canvas tiles, tw per row, most wanted first; step: the canvas reads one pixel in step x step. Moves the ones that can be drawn to the front,
  * keeping their order, and returns how many they are. */
 static int ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step, double wait_ms, bool gpu) {
-	bool any = false;
-	for (int i = 0; !any && i < d->nlayers; i++) any = d->layers[i]->visible && (d->layers[i]->pixels.may_defer || d->layers[i]->mask.may_defer);
-	if (!any || n <= 0) return n;
+	if (n <= 0) return n;
+	int nrl = 0;
+	for (int i = 0; i < d->nlayers; i++)
+		if (d->layers[i]->visible && (d->layers[i]->pixels.may_defer || d->layers[i]->mask.may_defer)) nrl++;
+	if (!nrl) return n;
 	PC_ZONE_BEGIN("compose.ready", CAT_UI);
+	ReadyLayer *rl = pc_alloc(sizeof *rl * (size_t)nrl, MEM_SCRATCH);
+	for (int i = 0, k = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (l->visible && (l->pixels.may_defer || l->mask.may_defer))
+			rl[k++] = (ReadyLayer){ i, gpu ? card_way(l, step) : CARD_NO };
+	}
 	Waits *w = pc_alloc(sizeof *w, MEM_SCRATCH);
 	Tile **quick = pc_alloc(sizeof(Tile *) * WAIT_MAX, MEM_SCRATCH), **slow = pc_alloc(sizeof(Tile *) * WAIT_MAX, MEM_SCRATCH);
 	int nq = 0, ns = 0;
-	uint8_t *card = gpu ? pc_alloc((size_t)d->nlayers, MEM_SCRATCH) : NULL;
-	if (card) for (int i = 0; i < d->nlayers; i++) card[i] = d->layers[i]->visible ? card_way(d->layers[i], step) : CARD_NO;
 	w->full = false;
 	uint64_t begun = plat_ticks(), room = (uint64_t)(fmax(wait_ms, 1.0) * (double)plat_tick_freq() / 1000.0);
 	for (int i = 0; i < n; i++) {
@@ -82,7 +90,7 @@ static int ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step
 			nq = 0;
 			if (plat_ticks() - begun > room) { n = i; break; }
 		}
-		needs_of(w, d, (int)idx[i], tw, step, card);
+		needs_of(w, d, (int)idx[i], tw, step, rl, nrl);
 		for (int k = 0; k < w->n; k++) {
 			bool cheap = tile_recipe_is_cheap(w->t[k]);
 			if (cheap && nq < WAIT_MAX) quick[nq++] = w->t[k];
@@ -106,14 +114,14 @@ static int ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step
 		int nl = 0;
 		ready = 0;
 		for (int i = 0; i < n; i++) {
-			needs_of(w, d, (int)idx[i], tw, step, card);
+			needs_of(w, d, (int)idx[i], tw, step, rl, nrl);
 			if (w->n) late[nl++] = idx[i]; else idx[ready++] = idx[i];
 		}
 		for (int i = 0; i < nl; i++) idx[ready + i] = late[i];
 		pc_free(late);
 	}
-	pc_free(card); pc_free(slow); pc_free(quick); pc_free(w);
-	PC_ZONE_NOTE("%d of %d tiles ready, %d quick, %d slow", ready, n, nq, ns);
+	pc_free(slow); pc_free(quick); pc_free(w); pc_free(rl);
+	PC_ZONE_NOTE("%d of %d tiles ready, %d quick, %d slow, %d def_layers", ready, n, nq, ns, nrl);
 	PC_ZONE_END();
 	return ready;
 }
