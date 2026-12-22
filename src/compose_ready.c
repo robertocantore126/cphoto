@@ -25,7 +25,6 @@ static void need(Waits *w, const Surface *s, int ox, int oy, Rect r, int step) {
 
 bool compose_layer_approx_ok(const Layer *l, int step) {
 	if (step < GPU_RECIPE_MIN_STEP || !l->pixels.may_defer || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT) return false;
-	if (l->fx && l->fx->on && l->fx_stack && l->fx_stack->next + l->fx_stack->nover > 0) return false;
 	PixelFormat f = l->pixels.fmt;
 	return f.mode == MODE_RGB && f.sample == SAMPLE_U8 && f.alpha && l->pixels.def[3] == 0.0f;
 }

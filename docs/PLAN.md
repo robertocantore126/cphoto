@@ -134,12 +134,12 @@ and group fx with `blend_interior`/isolated.
 **2.5 The first view of 10,000 layers.** 1.8 s to be complete, the aim is 0.5 s. Show the document's saved preview until then.
 
 **2.6 Small changes should cost little with 10,000 layers.** Measured before Step 4: reordering one layer takes about 65 ms. *Code ready, unmeasured:*
-- `cache_ensure_index` (`compose_cache.c`) now permits `idx_update_range` whenever `edit_lo..edit_hi` is valid even outside `edit_active`.
-  Full bit-shift updates on layer reorder/insert/remove are still open.
-- `compose_ready.c` pre-filters to visible layers with `may_defer` once per `ready_tiles` call.
+- `cache_ensure_index` (`compose_cache.c`) uses `idx_edit_lo..idx_edit_hi` for in-place root raster edits even outside `edit_active`, and
+  `cache_idx_try_struct` (`compose_idx_inc.c`) performs in-place bit shifts on single root insert, remove, and reorder within the same word count.
+- `compose_ready.c` pre-filters to visible layers with `may_defer` once per `ready_tiles` call and allows zoomed-out GPU recipes on layers with active effects.
 - `compose_gpu_cp.c` (`gpu_cp_update_prefix_fp`) and `compose_gpu_graph.c` (`gpu_graph_sync`) cache per-layer fingerprints and skip
-  recomputing unchanged prefixes and Normal runs / backdrop checkpoints. Per-group incremental `compose_gpu_build_masks` skipping and
-  incremental-vs-full fuzz verification remain open.
+  recomputing unchanged prefixes and Normal runs / backdrop checkpoints. Per-group subtree skipping in `compose_gpu_build_masks` (needs
+  a doc-level descendant dirty version to avoid stale bboxes) and incremental-vs-full fuzz verification remain open.
 
 ---
 
