@@ -167,7 +167,7 @@ static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t 
 		order[no++] = (uint32_t)idx;
 	}
 	compose_gpu_sort_center_out(order, no, tw, (vtx0 + vtx1) / 2, (vty0 + vty1) / 2);
-	no = compose_ready_tiles(d, order, no, tw, pass_ring ? 0.0 : 6.0);
+	no = compose_ready_tiles(d, order, no, tw, 1, pass_ring ? 0.0 : 6.0);
 	for (int oi = 0; oi < no; oi++) {
 		uint32_t idx = order[oi]; if (ever_step[idx] == 0 || (ever_step[idx] & 0x7Fu) > (uint8_t)step) has_cold = true;
 		batch[nb++] = idx; int max_lim = step >= 16 ? 64 : ((d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64));

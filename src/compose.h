@@ -96,7 +96,7 @@ typedef struct { ComposeNest nest; ComposeSide side; int shift; bool refine; Int
 void compose_alone_begin(ComposeAlone *s, bool exact);
 void compose_alone_end(const ComposeAlone *s);
 /* The tiles of idx whose pixels are computed, first; waits for the others at most wait_ms (compose_ready.c). */
-int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, double wait_ms);
+int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step, double wait_ms);
 void compose_kids_swap(DocKidTree *k); /* the calling thread's child index <-> *k */
 void compose_side_begin(ComposeSide *s, bool exact); /* what the other compose_*.c files keep per thread */
 void compose_side_end(const ComposeSide *s);
@@ -484,7 +484,7 @@ void cache_invalidate_all(CompCache *c);
  * changed (empty if nothing did). */
 Rect cache_update(CompCache *c, const Document *d);
 Rect cache_update_tiled(CompCache *c, const Document *d, int L); /* compose_tiled.c */
-bool cache_keep_ready(CompCache *c, const Document *d, int *list, int *count, int *in_view);
+bool cache_keep_ready(CompCache *c, const Document *d, int *list, int *count, int *in_view, int L);
 void cache_seed_preview(CompCache *c, const Document *d);
 /* While only layer li changes (a Move drag), compose each tile from li up over a kept composite of
  * the layers below it. Off when li is in a group, clipped, or 0. End it before anything else edits

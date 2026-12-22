@@ -251,7 +251,7 @@ int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, in
 		}
 		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
-		if (surface_region_opaque(&l->pixels, lr)) {
+		if (surface_step_opaque(&l->pixels, lr, 1 << t_shift)) {
 			PC_COUNT(C_LAYERS_COVERED, li);
 			res = li;
 			break;
@@ -435,10 +435,10 @@ static Rect project_to_r(Rect lb, const Layer *l, int shift) {
 static Rect layer_subrect(const Layer *l, Rect r, Rect lr, bool masked) {
 	Rect sr = r;
 	if (l->kind != LAYER_FILL) {
-		sr = rect_isect(sr, (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) ? rect_make(l->xf.dst_bb.x0 >> t_shift, l->xf.dst_bb.y0 >> t_shift, (l->xf.dst_bb.x1 + (1 << t_shift) - 1) >> t_shift, (l->xf.dst_bb.y1 + (1 << t_shift) - 1) >> t_shift) : project_to_r(surface_nonzero_bounds_in(&l->pixels, lr), l, t_shift));
+		sr = rect_isect(sr, (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) ? rect_make(l->xf.dst_bb.x0 >> t_shift, l->xf.dst_bb.y0 >> t_shift, (l->xf.dst_bb.x1 + (1 << t_shift) - 1) >> t_shift, (l->xf.dst_bb.y1 + (1 << t_shift) - 1) >> t_shift) : project_to_r(surface_step_nonzero_bounds(&l->pixels, lr, 1 << t_shift), l, t_shift));
 		if (rect_is_empty(sr)) return sr;
 	}
-	if (masked) sr = rect_isect(sr, project_to_r(surface_nonzero_bounds_in(&l->mask, lr), l, t_shift));
+	if (masked) sr = rect_isect(sr, project_to_r(surface_step_nonzero_bounds(&l->mask, lr, 1 << t_shift), l, t_shift));
 	return sr;
 }
 
@@ -670,7 +670,7 @@ static void compose_range_impl(const Document *d, uint64_t parent_id, int start_
 		}
 		if (l->kind == LAYER_ADJUSTMENT) {
 			if (masked && g_layer_subrect &&
-				rect_is_empty(surface_nonzero_bounds_in(&l->mask, lr))) {
+				rect_is_empty(surface_step_nonzero_bounds(&l->mask, lr, 1 << t_shift))) {
 				if (kt0) PC_COUNT(C_KIND_ADJ_TICKS, (int64_t)(plat_ticks() - kt0));
 				continue;
 			}

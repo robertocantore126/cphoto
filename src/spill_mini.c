@@ -1,0 +1,92 @@
+/* The small copy of a tile for zoomed-out views (spill.h, tile_mini). */
+#define PC_MEM_TAG MEM_TILE
+#include "spill.h"
+#include "plat.h"
+#include "job.h"
+#include "trace/trace.h"
+#include <string.h>
+
+enum { SIDE = MINI_STEP * MINI };
+static PlatRw g_install; /* a pointer swap long */
+
+static size_t mini_bytes(const Tile *t) { return t->len / (SIDE * SIDE) * (MINI * MINI); }
+static bool has_mini_size(const Tile *t) { return t->len % (SIDE * SIDE) == 0; }
+
+/* Takes b. The first one stays: others may be reading it. */
+static void install(Tile *t, uint8_t *b) {
+	plat_rw_exclusive(&g_install);
+	bool mine = !t->mini;
+	if (mine) { plat_barrier(); t->mini = b; }
+	plat_rw_exclusive_done(&g_install);
+	if (mine) spill_account_external((int64_t)mini_bytes(t)); else pc_free(b);
+}
+
+static void sample(const uint8_t *data, size_t bpp, uint8_t *b) {
+	for (int y = 0; y < MINI; y++) {
+		const uint8_t *s = data + (size_t)y * MINI_STEP * SIDE * bpp;
+		if (bpp == 4) for (int x = 0; x < MINI; x++, b += 4) memcpy(b, s + (size_t)x * MINI_STEP * 4, 4);
+		else for (int x = 0; x < MINI; x++, b += bpp) memcpy(b, s + (size_t)x * MINI_STEP * bpp, bpp);
+	}
+}
+
+void tile_mini_keep(Tile *t, const uint8_t *data) {
+	if (t->mini || !has_mini_size(t)) return;
+	uint8_t *b = pc_alloc(mini_bytes(t), MEM_TILE);
+	sample(data, t->len / (SIDE * SIDE), b);
+	install(t, b);
+}
+
+static volatile int64_t g_refined;
+int64_t tile_mini_refined(void) { return g_refined; }
+
+void tile_mini_refine(Tile *t, const uint8_t *data) {
+	if (!t->mini) return;
+	sample(data, t->len / (SIDE * SIDE), t->mini);
+	plat_add64(&g_refined, 1);
+}
+
+void tile_mini_drop(Tile *t) {
+	if (!t->mini) return;
+	pc_free(t->mini);
+	t->mini = NULL;
+	spill_account_external(-(int64_t)mini_bytes(t));
+}
+
+/* The recipe, held: another thread may be computing the tile and letting go of it. NULL also while it does. */
+static TileRecipe *hold_recipe(Tile *t) {
+	if (!t->recipe || t->data || !plat_rw_try_exclusive(&t->lock)) return NULL;
+	TileRecipe *r = t->data ? NULL : t->recipe;
+	if (r) plat_inc(&r->refs);
+	plat_rw_exclusive_done(&t->lock);
+	return r;
+}
+
+const uint8_t *tile_mini(Tile *t) {
+	if (t->mini) return t->mini;
+	uint8_t *b = pc_alloc(mini_bytes(t), MEM_TILE);
+	TileRecipe *r = hold_recipe(t);
+	bool ok = false;
+	if (r && r->mini) {
+		par_serial_nested_begin();
+		ok = r->mini(r->ctx, t->rx, t->ry, b);
+		par_serial_nested_end();
+	}
+	tile_recipe_release(r);
+	if (!ok) {
+		bool pinned;
+		const uint8_t *p = tile_peek_ro(t, &pinned);
+		sample(p, t->len / (SIDE * SIDE), b);
+		if (pinned) tile_unpin(t);
+	}
+	install(t, b);
+	return t->mini;
+}
+
+bool tile_mini_waits(Tile *t) {
+	if (t->mini || !tile_is_deferred(t)) return false;
+	TileRecipe *r = hold_recipe(t);
+	if (!r) return tile_is_deferred(t); /* being computed */
+	bool waits = !r->mini;
+	tile_recipe_release(r);
+	return waits;
+}

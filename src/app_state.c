@@ -8,6 +8,7 @@
  * F12 HUD, so a screenshot or a trace shows which state the app was in. */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
+#include "raster_defer.h"
 #include "app_type.h"
 #include "gui_dialog.h"
 #include "gui_blur_pins.h"
@@ -113,6 +114,7 @@ void app_edit_sync(App *a) {
  * ants, a drag, background compose/refine, a held toolbox button, stale thumbnails, a job, a
  * background transform commit, the text caret. Anything new that waits on a tick goes here. */
 bool app_wants_ticks(App *a) {
+	if (defer_fill_busy()) return true; /* app_rough_view_poll */
 	Session *s = &a->s;
 	if (a->dialog == DLG_COLOR_RANGE) return true;
 	if (s->doc && (s->doc->has_selection || s->dragging || s->poly_active ||

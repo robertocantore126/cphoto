@@ -22,6 +22,9 @@ typedef struct {
 	bool all_tiles;                     /* also the tiles of area that src does not have */
 	bool pointwise;                     /* a pixel depends on the same pixel only: equal tiles stay shared */
 	bool cheap;                         /* computing again costs less than compressing */
+	bool sampled;                       /* a pixel depends on the same pixel only (its place may matter): fn makes the small copy too */
+	/* or: something close to the small copy of the tile (tile_mini), from src's; out starts as src's own */
+	void (*rough_mini)(const Surface *src, int tx, int ty, uint8_t *out, const void *params);
 } DeferOp;
 /* s = op applied inside area; pixels outside area stay. */
 void surface_defer_op(Surface *s, Rect area, const DeferOp *op);

@@ -297,6 +297,7 @@ void tile_release(Tile *t) {
 	recipe_drop(t);
 	if (t->data) { tile_buf_free(t->data, t->len); plat_add64(&g_resident, -(int64_t)t->len); }
 	if (t->packed) { pc_free(t->packed); packed_add(-(int64_t)t->packed_len); }
+	tile_mini_drop(t);
 	if (t->ext_alloc) extent_free(t->ext_off, t->ext_alloc);
 	if (t->failed) plat_add64(&g_failed, -1);
 	plat_add64(&g_live, -1); PC_COUNT(C_TILE_FREED, 1);
@@ -407,6 +408,7 @@ static void recipe_run(Tile *t) {
 	par_serial_nested_end();
 	if (t_peek_spare) pc_free(t_peek_spare);
 	t_peek_spare = t_peek; t_peek_spare_cap = t_peek_cap; t_peek = peek; t_peek_cap = cap;
+	if (r->rough) tile_mini_refine(t, d);
 	t->data = d;
 	plat_add64(&g_deferred, -1); plat_add64(&g_recipe_runs, 1); PC_COUNT(C_TILE_RECIPE_RUN, 1);
 	resident_add((int64_t)t->len);
@@ -532,6 +534,7 @@ uint8_t *tile_pin_mut(Tile *t) {
 		if (!t->data && !load(t)) return sink_buf();
 	}
 	recipe_drop(t); /* the bytes are the tile's own from here on */
+	tile_mini_drop(t);
 	if (t->ext_alloc) { /* the disk copy is about to stop matching */
 		extent_free(t->ext_off, t->ext_alloc);
 		t->ext_alloc = 0; t->packed_fmt = 0;
@@ -547,7 +550,7 @@ uint8_t *tile_pin_mut_discard(Tile *t) {
 	plat_rw_exclusive(&t->lock);
 	for (;;) { long s = t->pin_state; if (plat_cas(&t->pin_state, s | PIN_LOCKED, s) == s) break; }
 	while ((t->pin_state & ~PIN_LOCKED) != 0) TILE_PAUSE();
-	recipe_drop(t);
+	recipe_drop(t); tile_mini_drop(t);
 	if (t->ext_alloc) { extent_free(t->ext_off, t->ext_alloc); t->ext_alloc = 0; }
 	t->packed_fmt = 0; t->is_uniform = 0; t->uniform_px = 0;
 	if (t->packed) {
@@ -604,6 +607,7 @@ static int64_t evict(Tile *t) {
 	char msg[160];
 	int64_t freed = 0;
 	if (!g_active || t->is_uniform || (!t->data && !t->packed)) goto done;
+	if (t->data) tile_mini_keep(t, t->data);
 	if (t->data && t->recipe) { drop_data(t); freed = t->len; plat_add64(&g_deferred, 1); plat_add64(&g_recipe_drops, 1); PC_COUNT(C_TILE_RECIPE_DROP, 1); }
 	else if (t->data && t->ext_alloc) { drop_data(t); freed = t->len; }
 	else if (t->data) {

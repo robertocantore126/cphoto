@@ -2218,7 +2218,7 @@ static void adjust_layer(Session *s, int kind, const char *label) {
 	AdjustOp a = { kind, d->has_selection, { 0 } };
 	if (a.has_sel) surface_clone(&a.sel, &d->selection);
 	bool clear = l != &stand && l->pixels.def[3] == 0.0f; /* nothing to change where the layer has no tile */
-	surface_defer_op(&l->pixels, r, &(DeferOp){ .fn = adjust_op, .params = &a, .psize = sizeof a, .free_params = adjust_op_free,
+	surface_defer_op(&l->pixels, r, &(DeferOp){ .fn = adjust_op, .sampled = true, .params = &a, .psize = sizeof a, .free_params = adjust_op_free,
 		.all_tiles = !clear, .pointwise = !a.has_sel, .cheap = true });
 	edit_end(s, l);
 	if (clear && !a.has_sel) session_invalidate_layer(s, doc_active(d)); else session_invalidate(s, r);

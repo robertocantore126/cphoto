@@ -135,6 +135,10 @@ bool tile_bytes_uniform(const uint8_t *d, int bpp);
 Tile *interner_tile(TileInterner *in, const Surface *s, const uint8_t *px);
 /* Every pixel of r has alpha 1 as the region readers convert it (no alpha channel: true). */
 bool surface_region_opaque(const Surface *s, Rect r);
+/* The same for a view that reads one pixel in step x step: decided from the pixels it reads when they are in the
+ * small copies (step a multiple of MINI_STEP), so no tile is unpacked or computed for it. */
+bool surface_step_opaque(const Surface *s, Rect r, int step);
+Rect surface_step_nonzero_bounds(const Surface *s, Rect r, int step); /* may be larger than needed, never smaller */
 Rect surface_tile_bounds(const Surface *s);    /* union of stored tiles */
 Rect surface_content_bounds(const Surface *s); /* pixels that differ from the default; kept per version */
 void surface_bounds_moved(const Surface *dst, const Surface *src, int dx, int dy);

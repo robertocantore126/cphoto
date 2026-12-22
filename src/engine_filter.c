@@ -101,7 +101,7 @@ static bool apply_filter_chunked(const Document *d, Surface *sf, const FilterExP
 
 /* ---- deferred ---- */
 
-typedef struct { FilterExParams p; Rect dom; int grow; bool position, has_sel, direct; Surface sel; float *whole; int64_t reserved; } FilterOp;
+typedef struct { FilterExParams p; Rect dom, area; int grow; bool position, has_sel, direct; int step; Surface sel; float *whole; int64_t reserved; } FilterOp;
 
 static void filter_op_free(void *vp) {
 	FilterOp *o = vp;
@@ -113,8 +113,14 @@ enum { FILTER_DEFER_AREA = 20000000, FILTER_WINDOW_MAX = 4000000, FILTER_WHOLE_M
 
 static int64_t rect_area(Rect r) { return (int64_t)rect_w(r) * rect_h(r); }
 
-/* g of the picture, repeated past the edges of dom. */
-static void read_repeated(const Surface *src, Rect dom, Rect g, float *in) {
+/* g of the picture; at step 4 dom, g and all else are in pixels of the small copies. */
+static void read_at(const Surface *src, int step, Rect g, float *in) {
+	if (step <= 1) surface_read_rgba_region(src, g, in);
+	else surface_read_rgba_step(src, g.x0 * step, g.y0 * step, rect_w(g), rect_h(g), step, in);
+}
+
+/* The same, repeated past the edges of dom. */
+static void read_repeated(const Surface *src, int step, Rect dom, Rect g, float *in) {
 	int w = rect_w(dom), h = rect_h(dom), gw = rect_w(g);
 	for (int y = g.y0, ny; y < g.y1; y = ny) {
 		int py = ((y - dom.y0) % h + h) % h;
@@ -124,7 +130,7 @@ static void read_repeated(const Surface *src, Rect dom, Rect g, float *in) {
 			nx = imin(g.x1, x + w - px);
 			Rect q = rect_xywh(dom.x0 + px, dom.y0 + py, nx - x, ny - y);
 			float *b = xmalloc((size_t)rect_w(q) * (size_t)rect_h(q) * 4 * sizeof(float));
-			surface_read_rgba_region(src, q, b);
+			read_at(src, step, q, b);
 			for (int k = 0; k < rect_h(q); k++) memcpy(in + ((size_t)(y - g.y0 + k) * (size_t)gw + (size_t)(x - g.x0)) * 4, b + (size_t)k * (size_t)rect_w(q) * 4, (size_t)rect_w(q) * 4 * sizeof(float));
 			xfree(b);
 		}
@@ -146,7 +152,7 @@ static void filter_radial_far(const FilterOp *o, const Surface *src, Rect r, flo
 		float u0 = (float)k / (float)parts, u1 = (float)(k + 1) / (float)parts; /* exact: parts is a power of two */
 		Rect g = filter_radial_reach(&o->p, o->dom, r, u0, u1);
 		float *in = xmalloc((size_t)rect_area(g) * 4 * sizeof(float));
-		surface_read_rgba_region(src, g, in);
+		read_at(src, o->step, g, in);
 		filter_radial_add(&o->p, o->dom, r, in, g, acc, u0, u1);
 		xfree(in);
 	}
@@ -168,8 +174,8 @@ static void filter_by_position(const FilterOp *o, const Surface *src, Rect r, fl
 		return;
 	}
 	float *in = xmalloc((size_t)rect_area(g) * 4 * sizeof(float));
-	if (filter_ex_wraps(&o->p) && (g.x0 < o->dom.x0 || g.y0 < o->dom.y0 || g.x1 > o->dom.x1 || g.y1 > o->dom.y1)) read_repeated(src, o->dom, g, in);
-	else surface_read_rgba_region(src, g, in);
+	if (filter_ex_wraps(&o->p) && (g.x0 < o->dom.x0 || g.y0 < o->dom.y0 || g.x1 > o->dom.x1 || g.y1 > o->dom.y1)) read_repeated(src, o->step, o->dom, g, in);
+	else read_at(src, o->step, g, in);
 	filter_ex_tile(&o->p, o->dom, r, in, g, out, stride);
 	xfree(in);
 }
@@ -190,6 +196,49 @@ static void filter_op(Surface *dst, const Surface *src, Rect r, const void *vp) 
 	else for (size_t i = 0; i < m; i++) { memcpy(wb + i * 4, out + i * 4, 3 * sizeof(float)); wb[i * 4 + 3] = in[i * 4 + 3]; } /* as the one-buffer route: no rounding through the blend */
 	surface_write_rgba_region(dst, r, wb);
 	xfree(in); xfree(sel); xfree(wb); xfree(out);
+}
+
+/* The filter for a picture 1/4 the size. False: its effect is too fine to see there. */
+static bool filter_quarter(FilterExParams *p) {
+	const float q = 1.0f / MINI_STEP;
+	switch (p->base.kind) {
+	case FILTER_REDUCE_NOISE: case FILTER_DESPECKLE: case FILTER_BLUR: case FILTER_BLUR_MORE: case FILTER_SHARPEN: case FILTER_SHARPEN_MORE:
+	case FILTER_SHARPEN_EDGES: case FILTER_FACET: case FILTER_FRAGMENT: case FILTER_CUSTOM: case FILTER_RIPPLE: case FILTER_DEINTERLACE: return false;
+	default: break;
+	}
+	p->base.radius *= q; p->distance *= q; p->cell *= q;
+	p->wl_min *= q; p->wl_max *= q; p->amp_min *= q; p->amp_max *= q;
+	return true;
+}
+
+static void filter_rough_mini(const Surface *src, int tx, int ty, uint8_t *out, const void *vp) {
+	FilterOp o = *(const FilterOp *)vp;
+	Rect tr = tile_rect(tx, ty);
+	if (!filter_quarter(&o.p)) return;
+	o.dom = rect_make(tile_of(o.dom.x0 * MINI), tile_of(o.dom.y0 * MINI), tile_of((o.dom.x1 + MINI_STEP - 1) * MINI), tile_of((o.dom.y1 + MINI_STEP - 1) * MINI)); /* / 4, downwards */
+	o.step = MINI_STEP; o.whole = NULL;
+	Rect r = rect_isect(rect_make(tr.x0 / MINI_STEP, tr.y0 / MINI_STEP, tr.x1 / MINI_STEP, tr.y1 / MINI_STEP), o.dom);
+	if (rect_is_empty(r)) return;
+	int grow = o.position ? 0 : filter_ex_halo(&o.p);
+	Rect g = rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), o.dom);
+	size_t n = (size_t)rect_area(g), m = (size_t)rect_area(r);
+	float *in = xmalloc(n * 4 * sizeof(float)), *res = xmalloc(n * 4 * sizeof(float)), *wb = xmalloc(m * 4 * sizeof(float)), *sel = o.has_sel ? xmalloc(m * sizeof(float)) : NULL;
+	read_at(src, MINI_STEP, g, in);
+	if (sel) surface_read_mask_step(&o.sel, r.x0 * MINI_STEP, r.y0 * MINI_STEP, rect_w(r), rect_h(r), MINI_STEP, sel);
+	FilterPass fp = { in, res, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
+	if (o.position) filter_by_position(&o, src, r, res, rect_w(r));
+	else filter_ex_apply(&o.p, &fp, rect_w(o.dom), rect_h(o.dom), o.dom.x0, o.dom.y0);
+	blend_filter_chunk(&fp, sel, o.p.base.kind, r, wb);
+	int ch = pf_channels(src->fmt);
+	for (int y = r.y0; y < r.y1; y++)
+		for (int x = r.x0; x < r.x1; x++) {
+			if (!rect_contains(o.area, x * MINI_STEP, y * MINI_STEP)) continue;
+			float px[MAX_CHANNELS];
+			pf_from_rgba(src->fmt, wb + ((size_t)(y - r.y0) * (size_t)rect_w(r) + (size_t)(x - r.x0)) * 4, px);
+			size_t at = ((size_t)(y - tr.y0 / MINI_STEP) * MINI + (size_t)(x - tr.x0 / MINI_STEP)) * (size_t)ch;
+			for (int c = 0; c < ch; c++) write_sample(out, src->fmt.sample, at + (size_t)c, px[c]);
+		}
+	xfree(in); xfree(res); xfree(wb); xfree(sel);
 }
 
 typedef struct { const Surface *s; Rect g; float *px; } ReadJob;
@@ -217,7 +266,7 @@ static int64_t worst_reach(const FilterExParams *p, Rect dom, Rect r, int part) 
 /* True: the layer now holds the result as deferred tiles. */
 static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p, Rect r, Rect dom, int grow, bool gen) {
 	int64_t area = rect_area(r);
-	FilterOp o = { .p = *p, .dom = dom, .grow = grow, .position = filter_ex_by_position(p) };
+	FilterOp o = { .p = *p, .dom = dom, .area = r, .step = 1, .grow = grow, .position = filter_ex_by_position(p) };
 	if (gen || area <= 512 * 512) return false;
 	if (o.position) {
 		int64_t whole = rect_area(dom);
@@ -234,7 +283,7 @@ static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p
 	o.has_sel = d->has_selection;
 	o.direct = !o.has_sel && rect_w(r) == rect_w(dom) && rect_h(r) == rect_h(dom);
 	if (o.has_sel) surface_clone(&o.sel, &d->selection);
-	surface_defer_op(sf, r, &(DeferOp){ .fn = filter_op, .params = &o, .psize = sizeof o, .free_params = filter_op_free,
+	surface_defer_op(sf, r, &(DeferOp){ .fn = filter_op, .rough_mini = filter_rough_mini, .params = &o, .psize = sizeof o, .free_params = filter_op_free,
 		.all_tiles = pf_channels(sf->fmt) < 4 || sf->def[pf_channels(sf->fmt) - 1] > 0.0f });
 	defer_fill(sf);
 	return true;

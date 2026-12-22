@@ -31,7 +31,7 @@ bool engine_defer_adjust(const Document *d, Surface *s, const Adjust *a, Rect r,
 	if (a->kind == ADJ_EQUALIZE || a->kind == ADJ_PHOTO_LOOK || (a->kind == ADJ_GRADIENT_MAP && a->grad_dither)) return false;
 	AdjOp j = { .a = *a, .has_sel = use_sel && d->has_selection };
 	if (j.has_sel) surface_clone(&j.sel, &d->selection);
-	surface_defer_op(s, r, &(DeferOp){ .fn = adj_op, .params = &j, .psize = sizeof j, .free_params = adj_op_free,
+	surface_defer_op(s, r, &(DeferOp){ .fn = adj_op, .sampled = true, .params = &j, .psize = sizeof j, .free_params = adj_op_free,
 		.all_tiles = pf_channels(s->fmt) < 4 || s->def[3] != 0.0f, .pointwise = !j.has_sel, .cheap = true });
 	defer_fill(s);
 	return true;
@@ -82,6 +82,36 @@ static void comp_tile(void *vp, int tx, int ty, uint8_t *t) {
 		}
 	}
 	xfree(buf);
+}
+
+/* The composite as the canvas makes it when zoomed out: from the layers' small copies. */
+static bool comp_mini(void *vp, int tx, int ty, uint8_t *t) {
+	const CompCtx *c = vp;
+	Rect tr = rect_isect(tile_rect(tx, ty), c->r);
+	PixelFormat fmt = c->base.fmt;
+	if ((rect_w(tr) < TILE_SIZE || rect_h(tr) < TILE_SIZE) && surface_tile_get(&c->base, tx, ty)) return false;
+	if ((tr.x0 | tr.y0) & (MINI_STEP - 1)) return false;
+	Rect q = rect_make(tr.x0 / MINI_STEP, tr.y0 / MINI_STEP, (tr.x1 + MINI_STEP - 1) / MINI_STEP, (tr.y1 + MINI_STEP - 1) / MINI_STEP);
+	int bpp = pf_bpp(fmt), ch = pf_channels(fmt), w = rect_w(q);
+	for (int i = 0; i < MINI * MINI; i++) memcpy(t + (size_t)i * (size_t)bpp, c->base.defbytes, (size_t)bpp);
+	float *buf = xmalloc((size_t)w * (size_t)rect_h(q) * 4 * sizeof(float));
+	ComposeAlone was;
+	compose_alone_begin(&was, c->exact);
+	compose_region_shift(c->doc, q, 2, buf);
+	compose_alone_end(&was);
+	for (int y = 0; y < rect_h(q); y++)
+		for (int x = 0; x < w; x++) {
+			float *p = buf + ((size_t)y * (size_t)w + (size_t)x) * 4, px[MAX_CHANNELS];
+			if (c->over_white) {
+				float a = fclamp(p[3], 0.0f, 1.0f), ia = 1.0f - a;
+				p[0] = p[0] * a + ia; p[1] = p[1] * a + ia; p[2] = p[2] * a + ia; p[3] = 1.0f;
+			}
+			pf_from_rgba(fmt, p, px);
+			size_t at = ((size_t)(q.y0 % MINI + y) * MINI + (size_t)(q.x0 % MINI + x)) * (size_t)ch;
+			for (int k = 0; k < ch; k++) write_sample(t, fmt.sample, at + (size_t)k, px[k]);
+		}
+	xfree(buf);
+	return true;
 }
 
 /* A composite of composites that nobody has computed yet would nest deeper with every command. */
@@ -164,6 +194,7 @@ void engine_defer_composite(Document *own, Surface *dst, Rect r, bool over_white
 	bool rgba8 = fmt.mode == MODE_RGB && fmt.sample == SAMPLE_U8 && fmt.alpha;
 	size_t bytes = surface_tile_bytes(dst);
 	TileRecipe *rc = tile_recipe_new(comp_tile, comp_free, c, false);
+	if (r.x0 >= 0 && r.y0 >= 0) rc->mini = comp_mini;
 	Tile **whole = rgba8 && exact ? whole_tiles(own) : NULL;
 	int tw = tile_of(own->w - 1) + 1;
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)

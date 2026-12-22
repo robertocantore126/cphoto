@@ -25,7 +25,7 @@ static int tiled_ready(CompCache *c, const Document *d, int L, LevelTile *v, int
 	for (int i = 0; i < n; i++)
 		for (int y = v[i].ty << L; y < imin((v[i].ty + 1) << L, c->th); y++)
 			for (int x = v[i].tx << L; x < imin((v[i].tx + 1) << L, c->tw); x++) idx[m++] = (uint32_t)(y * c->tw + x);
-	int ready = compose_ready_tiles(d, idx, m, c->tw, 6.0);
+	int ready = compose_ready_tiles(d, idx, m, c->tw, L > 0 ? 1 << (L - 1) : 1, 6.0);
 	for (int k = ready; k < m; k++) {
 		int tx = (int)idx[k] % c->tw >> L, ty = (int)idx[k] / c->tw >> L;
 		for (int i = 0; i < n; i++)

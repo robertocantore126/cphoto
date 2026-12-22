@@ -9,6 +9,7 @@
 #include "filters.h"
 #include "io.h"
 #include "plat.h"
+#include "raster_defer.h"
 #include "trace/trace.h"
 #include <stdio.h>
 
@@ -728,6 +729,17 @@ void app_key_up(App *a, int vk) {
 	app_extra_key_up(a, vk);
 }
 
+/* A zoomed-out view of a filter still being computed was drawn from quick, rough copies (spill.h, tile_mini):
+ * draw it again when the real ones are there. */
+static bool app_rough_view_poll(App *a) {
+	static int64_t drawn;
+	int64_t n = tile_mini_refined();
+	if (n == drawn || defer_fill_busy() || !a->s.doc || a->s.dragging) return false;
+	drawn = n;
+	cache_invalidate_all(&a->s.cache);
+	return true;
+}
+
 bool app_tick(App *a) {
 	a->ants_phase = (a->ants_phase + 1) & 7;
 	app_transform_poll(a);
@@ -735,6 +747,7 @@ bool app_tick(App *a) {
 	app_check_lazy_error(a);
 	bool refined = app_smart_poll(a, false); /* an edited Smart Object's contents were saved */
 	if (a->dirty_chrome) refined = true;
+	if (app_rough_view_poll(a)) refined = true;
 	if (a->s.doc && !a->s.dragging && !a->gpu_canvas_active) {
 		int gen0 = a->s.cache.generation;
 		if (!CPHOTO_SW(CPHOTO_SYNC_COMPOSE)) {

@@ -70,6 +70,7 @@ typedef struct {
 	Rect area;
 	DeferFn fn;
 	void (*free_params)(void *);
+	void (*rough)(const Surface *, int, int, uint8_t *, const void *);
 	void *params;
 } OpCtx;
 
@@ -94,6 +95,43 @@ static void op_tile(void *p, int tx, int ty, uint8_t *out) {
 	surface_free(&one);
 }
 
+/* Every MINI_STEPth row, its pixels repeated from the input's small copy, through the same function. */
+static bool op_mini(void *p, int tx, int ty, uint8_t *out) {
+	const OpCtx *c = p;
+	size_t bpp = (size_t)pf_bpp(c->src.fmt);
+	Tile *in = surface_tile_get(&c->src, tx, ty), *t = tile_new(surface_tile_bytes(&c->src));
+	const uint8_t *m = in ? tile_mini(in) : NULL;
+	uint8_t *d = tile_pin_mut(t);
+	for (int y = 0; y < MINI; y++) {
+		uint8_t *row = d + (size_t)y * MINI_STEP * TILE_SIZE * bpp;
+		for (int x = 0; x < TILE_SIZE; x++) memcpy(row + (size_t)x * bpp, m ? m + ((size_t)y * MINI + (size_t)(x / MINI_STEP)) * bpp : c->src.defbytes, bpp);
+	}
+	tile_unpin_mut(t);
+	Surface one = c->src;
+	one.slots = NULL; one.slot_refs = NULL; one.pyr = NULL; one.cap = one.count = 0;
+	surface_put_tile(&one, tx, ty, t);
+	Rect tr = tile_rect(tx, ty), a = rect_isect(tr, c->area);
+	for (int y = tr.y0; y < tr.y1; y += MINI_STEP)
+		if (y >= a.y0 && y < a.y1) c->fn(&one, &c->src, rect_make(a.x0, y, a.x1, y + 1), c->params);
+	t = surface_tile_get(&one, tx, ty);
+	const uint8_t *q = tile_pin(t);
+	for (int y = 0; y < MINI; y++)
+		for (int x = 0; x < MINI; x++, out += bpp) memcpy(out, q + ((size_t)y * TILE_SIZE + (size_t)x) * MINI_STEP * bpp, bpp);
+	tile_unpin(t);
+	surface_free(&one);
+	return true;
+}
+
+static bool op_rough(void *p, int tx, int ty, uint8_t *out) {
+	const OpCtx *c = p;
+	size_t bpp = (size_t)pf_bpp(c->src.fmt);
+	Tile *in = surface_tile_get(&c->src, tx, ty);
+	if (in) memcpy(out, tile_mini(in), bpp * MINI * MINI);
+	else for (int i = 0; i < MINI * MINI; i++) memcpy(out + (size_t)i * bpp, c->src.defbytes, bpp);
+	c->rough(&c->src, tx, ty, out, c->params);
+	return true;
+}
+
 #define SAME_SLOTS 256
 typedef struct { const Tile *in; Tile *out; } SameTile;
 
@@ -106,6 +144,8 @@ void surface_defer_op(Surface *s, Rect area, const DeferOp *op) {
 	c->params = xmalloc(op->psize ? op->psize : 1);
 	if (op->psize) memcpy(c->params, op->params, op->psize);
 	TileRecipe *r = tile_recipe_new(op_tile, op_free, c, op->cheap && input_is_plain(s));
+	if (op->sampled) r->mini = op_mini;
+	else if (op->rough_mini) { c->rough = op->rough_mini; r->mini = op_rough; r->rough = true; }
 	Surface out;
 	surface_init(&out, s->fmt, s->def);
 	size_t bytes = surface_tile_bytes(s);
@@ -169,6 +209,28 @@ static void map_copy(const uint8_t *src, int stx, int sty, uint8_t *out, int tx,
 	}
 }
 
+/* The samples of a moved picture fall between the input's: the nearest before is taken. */
+static bool map_mini(void *p, int tx, int ty, uint8_t *out) {
+	const MapCtx *c = p;
+	size_t bpp = (size_t)pf_bpp(c->src.fmt);
+	const uint8_t *m = NULL;
+	int ltx = 0, lty = 0;
+	bool have = false;
+	for (int y = 0; y < MINI; y++)
+		for (int x = 0; x < MINI; x++, out += bpp) {
+			int u = tx * TILE_SIZE + x * MINI_STEP, v = ty * TILE_SIZE + y * MINI_STEP;
+			int sx = c->m.xx * u + c->m.xy * v + c->m.x0, sy = c->m.yx * u + c->m.yy * v + c->m.y0;
+			if (u < c->clip.x0 || v < c->clip.y0 || u >= c->clip.x1 || v >= c->clip.y1) { memcpy(out, c->src.defbytes, bpp); continue; }
+			if (!have || tile_of(sx) != ltx || tile_of(sy) != lty) {
+				have = true; ltx = tile_of(sx); lty = tile_of(sy);
+				Tile *t = surface_tile_get(&c->src, ltx, lty);
+				m = t ? tile_mini(t) : NULL;
+			}
+			memcpy(out, m ? m + ((size_t)((sy & (TILE_SIZE - 1)) / MINI_STEP) * MINI + (size_t)((sx & (TILE_SIZE - 1)) / MINI_STEP)) * bpp : c->src.defbytes, bpp);
+		}
+	return true;
+}
+
 static void map_tile(void *p, int tx, int ty, uint8_t *out) {
 	const MapCtx *c = p;
 	int bpp = pf_bpp(c->src.fmt);
@@ -213,6 +275,7 @@ void surface_defer_map(Surface *s, PixMap m, const Rect *clip) {
 	c->m = m;
 	c->clip = clip ? *clip : rect_make(-(1 << 29), -(1 << 29), 1 << 29, 1 << 29);
 	TileRecipe *r = tile_recipe_new(map_tile, map_free, c, input_is_plain(s));
+	r->mini = map_mini;
 	size_t bytes = surface_tile_bytes(s);
 	bool small_px = pf_bpp(s->fmt) <= (int)sizeof(((TileMeta *)0)->uniform_px);
 	PixMap inv = map_inverse(m);

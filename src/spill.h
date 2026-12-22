@@ -43,6 +43,9 @@ typedef struct TileRecipe {
 	void (*free_ctx)(void *ctx);
 	void *ctx;
 	bool cheap;
+	/* the tile's small copy (tile_mini) without computing the tile; false: compute it. NULL: always compute it */
+	bool (*mini)(void *ctx, int tx, int ty, uint8_t *out);
+	bool rough; /* that copy is only close: made again when the tile is computed (tile_mini_refined) */
 } TileRecipe;
 
 typedef struct Tile {
@@ -70,6 +73,7 @@ typedef struct Tile {
 	uint64_t gpu_seq;          /* Tile->seq last uploaded to (gpu_buf, gpu_slot) */
 	TileRecipe *volatile recipe; /* deferred: runs for (rx, ry) when the tile has no bytes; NULL for most tiles */
 	int32_t rx, ry;
+	uint8_t *volatile mini;    /* tile_mini; stays when the bytes leave memory */
 } Tile;
 
 Tile *tile_new(size_t len);   /* resident, contents undefined */
@@ -77,6 +81,16 @@ Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len); /
 Tile *tile_new_deferred(size_t len, TileRecipe *r, int tx, int ty); /* retains r; no pixel memory until read */
 bool tile_recipe_is_cheap(Tile *t); /* computing it costs about as much as reading it */
 bool tile_is_deferred(const Tile *t); /* reading it would compute it (a hint: another thread may be doing so) */
+/* The small copy: pixels (MINI_STEP * i, MINI_STEP * j) of the tile, MINI x MINI of them. A zoomed-out view reads just
+ * these, so it needs neither the bytes of a packed tile nor a deferred one's (when the recipe can make
+ * them). Valid as long as the tile's bytes would be; never NULL for a TILE_SIZE tile. */
+enum { MINI_STEP = 4, MINI = 64 };
+const uint8_t *tile_mini(Tile *t);
+bool tile_mini_waits(Tile *t);     /* it would take computing the whole tile */
+void tile_mini_keep(Tile *t, const uint8_t *data); /* the bytes are about to leave memory */
+void tile_mini_refine(Tile *t, const uint8_t *data); /* in place: a reader sees the old or the new pixel */
+int64_t tile_mini_refined(void);   /* how many rough copies were made good so far: a view drawn before is out of date */
+void tile_mini_drop(Tile *t);      /* the caller holds the tile exclusively */
 void tile_recipe_release(TileRecipe *r);
 void tile_retain(Tile *t);
 void tile_release(Tile *t);

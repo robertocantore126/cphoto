@@ -166,7 +166,7 @@ int cache_prefetch_pan_ring(CompCache *c, int max_n) {
 
 void cache_refresh_mips(CompCache *c, int L, Rect changed) { cache_refresh_mips_to(c, L, changed, c->levels); }
 
-static bool surface_uniform_over(const Surface *s, Rect lr) {
+static bool surface_uniform_over(const Surface *s, Rect lr, int shift) {
 	int bpp = pf_bpp(s->fmt);
 	if (bpp <= 0 || bpp > 16) return false;
 	if (s->count == 0) return true;
@@ -180,7 +180,8 @@ static bool surface_uniform_over(const Surface *s, Rect lr) {
 			if (!t) {
 				px = s->defbytes;
 			} else {
-				tile_meta_get(s, t, &m);
+				if ((1 << shift) < MINI_STEP) tile_meta_get(s, t, &m);
+				else if (!tile_meta_known(s, t, &m)) return false; /* zoomed out: do not read it all to find out */
 				if (!m.uniform) return false;
 				px = m.uniform_px;
 			}
@@ -204,10 +205,10 @@ bool compose_area_is_uniform(const Document *d, Rect r, int shift, const uint64_
 		if (l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0)) return false;
 		if (l->kind == LAYER_FILL && l->fill_kind != FILL_SOLID) return false;
 		Rect lr = rect_make((r.x0 << shift) - l->ox, (r.y0 << shift) - l->oy, (r.x1 << shift) - l->ox, (r.y1 << shift) - l->oy);
-		if (l->has_mask && l->mask_enabled && !surface_uniform_over(&l->mask, lr)) return false;
+		if (l->has_mask && l->mask_enabled && !surface_uniform_over(&l->mask, lr, shift)) return false;
 		if (l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL) continue;
 		layer_ensure_loaded(l);
-		if (!surface_uniform_over(&l->pixels, lr)) return false;
+		if (!surface_uniform_over(&l->pixels, lr, shift)) return false;
 	}
 	return true;
 }

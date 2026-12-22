@@ -10,31 +10,31 @@
 enum { WAIT_MAX = 2048 };
 typedef struct { Tile *t[WAIT_MAX]; int n; bool full; } Waits;
 
-static void need(Waits *w, const Surface *s, int ox, int oy, Rect r) {
+static void need(Waits *w, const Surface *s, int ox, int oy, Rect r, int step) {
 	if (!s->may_defer) return;
 	r = rect_make(r.x0 - ox, r.y0 - oy, r.x1 - ox, r.y1 - oy);
 	for (int ty = tile_of(r.y0); ty <= tile_of(r.y1 - 1); ty++)
 		for (int tx = tile_of(r.x0); tx <= tile_of(r.x1 - 1); tx++) {
 			Tile *t = surface_tile_get(s, tx, ty);
-			if (!t || !tile_is_deferred(t)) continue;
+			if (!t || !tile_is_deferred(t) || (step % MINI_STEP == 0 && !tile_mini_waits(t))) continue;
 			if (w->n < WAIT_MAX) w->t[w->n++] = t; else w->full = true;
 		}
 }
 
-static void needs_of(Waits *w, const Document *d, int idx, int tw) {
+static void needs_of(Waits *w, const Document *d, int idx, int tw, int step) {
 	Rect r = tile_rect(idx % tw, idx / tw);
 	w->n = 0;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!l->visible || !(l->pixels.may_defer || l->mask.may_defer)) continue;
-		need(w, &l->pixels, l->ox, l->oy, r);
-		if (l->has_mask) need(w, &l->mask, l->ox, l->oy, r);
+		need(w, &l->pixels, l->ox, l->oy, r, step);
+		if (l->has_mask) need(w, &l->mask, l->ox, l->oy, r, step);
 	}
 }
 
-/* idx: canvas tiles, tw per row, most wanted first. Moves the ones that can be drawn to the front,
+/* idx: canvas tiles, tw per row, most wanted first; step: the canvas reads one pixel in step x step. Moves the ones that can be drawn to the front,
  * keeping their order, and returns how many they are. */
-int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, double wait_ms) {
+int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step, double wait_ms) {
 	bool any = false;
 	for (int i = 0; !any && i < d->nlayers; i++) any = d->layers[i]->visible && (d->layers[i]->pixels.may_defer || d->layers[i]->mask.may_defer);
 	if (!any || n <= 0) return n;
@@ -44,7 +44,7 @@ int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, double 
 	int nq = 0, ns = 0;
 	w->full = false;
 	for (int i = 0; i < n; i++) {
-		needs_of(w, d, (int)idx[i], tw);
+		needs_of(w, d, (int)idx[i], tw, step);
 		for (int k = 0; k < w->n; k++) {
 			bool cheap = tile_recipe_is_cheap(w->t[k]);
 			if (cheap && nq < WAIT_MAX) quick[nq++] = w->t[k];
@@ -68,7 +68,7 @@ int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, double 
 		int nl = 0;
 		ready = 0;
 		for (int i = 0; i < n; i++) {
-			needs_of(w, d, (int)idx[i], tw);
+			needs_of(w, d, (int)idx[i], tw, step);
 			if (w->n) late[nl++] = idx[i]; else idx[ready++] = idx[i];
 		}
 		for (int i = 0; i < nl; i++) idx[ready + i] = late[i];
@@ -81,9 +81,9 @@ int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, double 
 }
 
 /* The same for a list cache_update is about to compose: the tiles that wait stay dirty. False: none is ready. */
-bool cache_keep_ready(CompCache *c, const Document *d, int *list, int *count, int *in_view) {
+bool cache_keep_ready(CompCache *c, const Document *d, int *list, int *count, int *in_view, int L) {
 	if (!c->progressive || c->slice_ms <= 0.0f || c->edit_active) return true;
-	int ready = compose_ready_tiles(d, (uint32_t *)list, *count, c->tw, 6.0);
+	int ready = compose_ready_tiles(d, (uint32_t *)list, *count, c->tw, L > 0 && c->dense_from > 0 ? 1 << (L - 1) : 1 << L, 6.0);
 	if (ready == *count) return true;
 	c->slice_pending = true;
 	for (int i = ready; i < *count; i++) c->dirty[list[i]] = 1;
