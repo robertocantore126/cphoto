@@ -3,6 +3,8 @@
  * fast bilinear proxy canvas, then resamples the full-resolution layer on OK. */
 #define PC_MEM_TAG MEM_UI
 #include "gui_dialog.h"
+#include "doc_recipe.h"
+#include "raster_defer.h"
 #include <math.h>
 #include <stdio.h>
 #include <string.h>
@@ -99,12 +101,109 @@ static void draw_proxy_canvas(Ui *u, Rect vp) {
 	}
 }
 
+typedef struct {
+	int bx0, by0, bw, bh, gw, gh;
+	double cell;
+	float *d;
+} LiqDeferParams;
+
+static void liq_defer_free(void *vp) {
+	LiqDeferParams *p = vp;
+	if (p) { xfree(p->d); p->d = NULL; }
+}
+
+static void liq_bilin_disp(const LiqDeferParams *p, double dx, double dy, double out[2]) {
+	double inv_c = 1.0 / fmax(p->cell, 1e-4);
+	double gx = fmin(fmax((dx - p->bx0) * inv_c, 0.0), (double)(p->gw - 1));
+	double gy = fmin(fmax((dy - p->by0) * inv_c, 0.0), (double)(p->gh - 1));
+	int x0 = (int)floor(gx), y0 = (int)floor(gy);
+	int x1 = x0 + 1 < p->gw ? x0 + 1 : x0, y1 = y0 + 1 < p->gh ? y0 + 1 : y0;
+	double tx = gx - (double)x0, ty = gy - (double)y0;
+	const float *p00 = p->d + ((size_t)y0 * (size_t)p->gw + (size_t)x0) * 2;
+	const float *p10 = p->d + ((size_t)y0 * (size_t)p->gw + (size_t)x1) * 2;
+	const float *p01 = p->d + ((size_t)y1 * (size_t)p->gw + (size_t)x0) * 2;
+	const float *p11 = p->d + ((size_t)y1 * (size_t)p->gw + (size_t)x1) * 2;
+	for (int c = 0; c < 2; c++) {
+		double top = p00[c] + (p10[c] - p00[c]) * tx;
+		double bot = p01[c] + (p11[c] - p01[c]) * tx;
+		out[c] = top + (bot - top) * ty;
+	}
+}
+
+static void liq_defer_fn(Surface *dst, const Surface *src, Rect r, const void *vp) {
+	const LiqDeferParams *p = vp;
+	if (!p || !p->d || rect_is_empty(r)) return;
+	double inv_c = 1.0 / fmax(p->cell, 1e-4);
+	int gi0 = iclamp((int)floor((r.x0 - p->bx0) * inv_c) - 1, 0, p->gw - 1);
+	int gj0 = iclamp((int)floor((r.y0 - p->by0) * inv_c) - 1, 0, p->gh - 1);
+	int gi1 = iclamp((int)ceil((r.x1 - p->bx0) * inv_c) + 1, 0, p->gw - 1);
+	int gj1 = iclamp((int)ceil((r.y1 - p->by0) * inv_c) + 1, 0, p->gh - 1);
+	float minx = 0.0f, miny = 0.0f, maxx = 0.0f, maxy = 0.0f;
+	for (int j = gj0; j <= gj1; j++) for (int i = gi0; i <= gi1; i++) {
+		const float *dp = p->d + ((size_t)j * (size_t)p->gw + (size_t)i) * 2;
+		if (dp[0] < minx) minx = dp[0]; if (dp[0] > maxx) maxx = dp[0];
+		if (dp[1] < miny) miny = dp[1]; if (dp[1] > maxy) maxy = dp[1];
+	}
+	Rect fb = rect_xywh(p->bx0, p->by0, p->bw, p->bh);
+	Rect g = rect_isect(rect_make(r.x0 + (int)floor(minx) - 2, r.y0 + (int)floor(miny) - 2,
+	                              r.x1 + (int)ceil(maxx) + 2, r.y1 + (int)ceil(maxy) + 2), fb);
+	if (rect_is_empty(g)) return;
+	int gw = rect_w(g), gh = rect_h(g), rw = rect_w(r), rh = rect_h(r);
+	float *in = xmalloc((size_t)gw * (size_t)gh * 4 * sizeof(float));
+	float *out = xmalloc((size_t)rw * (size_t)rh * 4 * sizeof(float));
+	surface_read_rgba_region(src, g, in);
+	for (int y = 0; y < rh; y++) {
+		double dy = (double)(r.y0 + y) + 0.5;
+		for (int x = 0; x < rw; x++) {
+			double dx = (double)(r.x0 + x) + 0.5, dxy[2];
+			liq_bilin_disp(p, dx, dy, dxy);
+			float sx = (float)(dx + dxy[0] - (double)g.x0) - 0.5f, sy = (float)(dy + dxy[1] - (double)g.y0) - 0.5f;
+			int x0 = iclamp((int)floorf(sx), 0, gw - 1), y0 = iclamp((int)floorf(sy), 0, gh - 1);
+			int x1 = imin(x0 + 1, gw - 1), y1 = imin(y0 + 1, gh - 1);
+			float tx = fclamp(sx - (float)x0, 0.0f, 1.0f), ty = fclamp(sy - (float)y0, 0.0f, 1.0f);
+			const float *c00 = in + ((size_t)y0 * (size_t)gw + (size_t)x0) * 4;
+			const float *c10 = in + ((size_t)y0 * (size_t)gw + (size_t)x1) * 4;
+			const float *c01 = in + ((size_t)y1 * (size_t)gw + (size_t)x0) * 4;
+			const float *c11 = in + ((size_t)y1 * (size_t)gw + (size_t)x1) * 4;
+			float a00 = c00[3] * (1.0f - tx) * (1.0f - ty), a10 = c10[3] * tx * (1.0f - ty);
+			float a01 = c01[3] * (1.0f - tx) * ty, a11 = c11[3] * tx * ty;
+			float a = a00 + a10 + a01 + a11, *o = out + ((size_t)y * (size_t)rw + (size_t)x) * 4;
+			if (a > 1e-6f) for (int c = 0; c < 3; c++) o[c] = (c00[c] * a00 + c10[c] * a10 + c01[c] * a01 + c11[c] * a11) / a;
+			else o[0] = o[1] = o[2] = 0.0f;
+			o[3] = a;
+		}
+	}
+	surface_write_rgba_region(dst, r, out);
+	xfree(out); xfree(in);
+}
+
 static void liq_commit(App *a) {
 	Document *d = a->s.doc;
 	Layer *l = d ? doc_active_mut(d) : NULL;
 	if (!d || !l || !g_liq.lf.d) return;
 	Rect r = g_liq.bounds;
 	Surface *sf = g_liq.masked ? &l->mask : &l->pixels;
+	if (!g_liq.masked && !d->has_selection && sf->count >= RECIPE_MIN_TILES) {
+		size_t nb = (size_t)g_liq.lf.gw * (size_t)g_liq.lf.gh * 2u * sizeof(float);
+		float *dc = xmalloc_try(nb);
+		if (dc) {
+			memcpy(dc, g_liq.lf.d, nb);
+			LayerRecipe *draft = layer_recipe_draft(l);
+			LiqDeferParams lp = { g_liq.lf.bx0, g_liq.lf.by0, g_liq.lf.bw, g_liq.lf.bh, g_liq.lf.gw, g_liq.lf.gh, g_liq.lf.cell, dc };
+			DeferOp op = { .fn = liq_defer_fn, .params = &lp, .psize = sizeof lp, .free_params = liq_defer_free, .all_tiles = true };
+			surface_defer_op(sf, r, &op);
+			if (draft) {
+				RecipeNode rn = { .kind = RECIPE_LIQUIFY, .area = r, .dom = r,
+					.disp = g_liq.lf.d, .disp_gw = g_liq.lf.gw, .disp_gh = g_liq.lf.gh, .disp_cell = (float)g_liq.lf.cell };
+				layer_recipe_note(l, draft, &rn);
+			}
+			defer_fill(sf);
+			session_invalidate(&a->s, r);
+			session_refresh_layer_fx(&a->s, l);
+			history_push(&a->s, "Liquify");
+			return;
+		}
+	}
 	size_t n = (size_t)rect_w(r) * (size_t)rect_h(r);
 	float *in = xmalloc_try(n * 4 * sizeof(float)), *out = in ? xmalloc_try(n * 4 * sizeof(float)) : NULL;
 	if (!out) { xfree(in); if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", "Not enough memory for Liquify on a document this large."); return; }
