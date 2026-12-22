@@ -74,7 +74,8 @@ void compose_look_layer(const Document *d, uint64_t parent_id, int li, Rect r, f
 struct PlatGpuLook;
 struct PlatGpuRes;
 struct GpuLutSlot;
-bool compose_look_gpu_pass(struct PlatGpuLook **lk, struct PlatGpuRes *res, struct GpuLutSlot *luts, uint64_t gen,
+struct ViewTileStore;
+bool compose_look_gpu_pass(struct PlatGpuLook **lk, struct PlatGpuRes *res, struct ViewTileStore *vt, struct GpuLutSlot *luts, uint64_t gen,
                            const Document *d, int look_li, const uint32_t *pre_tids, int npre,
                            uint8_t **pre_step, int *pre_nt, int *last_li, int tw, int th, int step, const uint8_t *dirty);
 void compose_look_gpu_forget(uint8_t *pre_step, int pre_nt, const uint32_t *tids, int n);
@@ -392,7 +393,7 @@ void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy)
 int compose_gpu_adaptive_batch(uint64_t doc_id, int step, uint64_t rem_ticks, int max_limit);
 void compose_gpu_note_batch_time(uint64_t doc_id, int step, int ntiles, uint64_t dt_ticks);
 /* Z4: Idle-frame prefetch of next finer zoom level (respects spill_room budget) */
-bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
+bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, struct ViewTileStore *vt,
                                     int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq);
 /* S1: Retained GPU render graph (CPHOTO_GRAPH) */
 typedef struct GpuGraph GpuGraph;

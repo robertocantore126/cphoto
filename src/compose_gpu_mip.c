@@ -3,6 +3,7 @@
  * 256^2 pool slot, reducing GPU uploads, VRAM and driver commit by 4x / 16x / 64x. */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "compose_view_tiles.h"
 #include "plat.h"
 #include "raster.h"
 #include "spill.h"
@@ -624,9 +625,9 @@ void compose_gpu_note_batch_time(uint64_t doc_id, int step, int ntiles, uint64_t
 
 /* Z4/R6: When view is settled and memory budget allows, queue up to 2 visible tiles at the
  * next finer zoom level on the S3 render thread; the UI only uploads finished tiles. */
-bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step,
+bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, ViewTileStore *vt,
                                     int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq) {
-	if (!cg || !c || !d || !ever_step || cur_step <= 1) return false;
+	if (!cg || !c || !d || !vt || cur_step <= 1) return false;
 	if (!CPHOTO_SW(CPHOTO_ZOOM_PREFETCH) || !CPHOTO_SW(CPHOTO_RENDER_THREAD)) return false;
 	/* Never prefetch while a GPU transform preview is active (CPU worker cannot see it and would
 	 * overwrite out_buf with untransformed pixels) or under a GPU spatial Photo Look (different step
@@ -638,9 +639,9 @@ bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d
 	uint32_t batch[2]; int nb = 0;
 	for (int ty = vty0; ty <= vty1 && nb < 2; ty++) {
 		for (int tx = vtx0; tx <= vtx1 && nb < 2; tx++) {
-			int idx = ty * tw + tx;
-			if (!c->gpu_dirty[idx] && ever_step[idx] > (uint8_t)next_step && !(ever_step[idx] & 0x80u))
-				batch[nb++] = (uint32_t)idx;
+			uint32_t idx = (uint32_t)(ty * tw + tx);
+			if (!c->gpu_dirty[idx] && !view_tiles_doc_is_ready(vt, next_step, idx))
+				batch[nb++] = idx;
 		}
 	}
 	if (nb <= 0) return false;

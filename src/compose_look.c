@@ -5,6 +5,7 @@
  * says which tiles a change under such a layer touches (compose_look_spread). */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "compose.h"
+#include "compose_view_tiles.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <math.h>
@@ -139,27 +140,43 @@ void compose_look_gpu_forget(uint8_t *pre_step, int pre_nt, const uint32_t *tids
 	for (int i = 0; i < n; i++) if ((int)tids[i] < pre_nt) pre_step[tids[i]] = 0;
 }
 
-bool compose_look_gpu_pass(PlatGpuLook **lk, PlatGpuRes *res, GpuLutSlot *luts, uint64_t gen,
+bool compose_look_gpu_pass(PlatGpuLook **lk, PlatGpuRes *res, ViewTileStore *vt, GpuLutSlot *luts, uint64_t gen,
                            const Document *d, int look_li, const uint32_t *pre_tids, int npre,
                            uint8_t **pre_step, int *pre_nt, int *last_li, int tw, int th, int step, const uint8_t *dirty) {
-	if (!lk || !res || !d || look_li < 0 || look_li >= d->nlayers || npre <= 0) return true;
+	if (!lk || !res || !vt || !d || look_li < 0 || look_li >= d->nlayers || npre <= 0) return true;
 	int nt = tw * th;
 	if (*pre_nt != nt || !*pre_step) { pc_free(*pre_step); *pre_step = (uint8_t *)pc_calloc((size_t)nt, 1, MEM_CACHE); *pre_nt = nt; *last_li = look_li; }
 	else if (*last_li != look_li) { memset(*pre_step, 0, (size_t)nt); *last_li = look_li; }
 	if (!*lk) *lk = plat_gpu_look_create(res);
-	if (!*lk || !plat_gpu_look_copy_pre(*lk, res, pre_tids, npre)) return false;
+	uint32_t *pre_slots = (uint32_t *)pc_alloc((size_t)npre * sizeof(uint32_t), MEM_SCRATCH);
+	int nps = 0;
+	for (int i = 0; i < npre; i++) {
+		uint32_t s = view_tiles_slot_for_doc(vt, step, pre_tids[i]);
+		if (s == VIEW_TILE_NONE) continue;
+		bool dup = false;
+		for (int j = 0; j < nps && !dup; j++) dup = pre_slots[j] == s;
+		if (!dup) pre_slots[nps++] = s;
+	}
+	bool copy_ok = *lk && (nps == 0 || plat_gpu_look_copy_pre(*lk, res, pre_slots, nps));
+	pc_free(pre_slots);
+	if (!copy_ok) return false;
 	for (int i = 0; i < npre; i++) if ((int)pre_tids[i] < nt) (*pre_step)[pre_tids[i]] = (uint8_t)step;
 	const Layer *l = d->layers[look_li];
 	bool is_3d = false, miss = false;
 	uint32_t lut_idx = compose_gpu_ensure_lut(res, luts, gen, l, &is_3d, &miss);
 	GpuLookParams lp;
 	fill_gpu_look_params(l, d->w, d->h, step, lut_idx, !miss && is_3d, &lp);
-	uint32_t *ltids = (uint32_t *)pc_alloc((size_t)(npre * 5) * sizeof(uint32_t), MEM_SCRATCH);
+	uint32_t *ltids = (uint32_t *)pc_alloc((size_t)(npre * 5) * 2u * sizeof(uint32_t), MEM_SCRATCH);
+	uint32_t *lslots = ltids + npre * 5;
 	uint8_t *seen = (uint8_t *)pc_calloc((size_t)nt, 1, MEM_SCRATCH);
-	int nlook = 0;
+	int nlook = 0, sh = view_step_to_shift(step);
+	int vx0 = INT32_MAX, vy0 = INT32_MAX, vx1 = -1, vy1 = -1;
 	for (int i = 0; i < npre; i++) {
 		uint32_t t = pre_tids[i];
-		if ((int)t < nt && !seen[t]) { seen[t] = 1; ltids[nlook++] = t; }
+		if ((int)t < nt && !seen[t]) {
+			uint32_t s = view_tiles_slot_for_doc(vt, step, t);
+			if (s != VIEW_TILE_NONE) { seen[t] = 1; ltids[nlook] = t; lslots[nlook++] = s; }
+		}
 	}
 	if (lp.halo_r > 0u || (lp.flags & 16u)) {
 		static const int DX[4] = { -1, 1, 0, 0 }, DY[4] = { 0, 0, -1, 1 };
@@ -169,15 +186,33 @@ bool compose_look_gpu_pass(PlatGpuLook **lk, PlatGpuRes *res, GpuLutSlot *luts, 
 				int nx = tx + DX[k], ny = ty + DY[k];
 				if (nx < 0 || ny < 0 || nx >= tw || ny >= th) continue;
 				uint32_t ni = (uint32_t)(ny * tw + nx);
-				/* a neighbour still waiting in gpu_dirty is recomposed later and reads this tile's new
-				 * pre-look pixels then; its own stored ones are out of date */
-				if (!seen[ni] && (*pre_step)[ni] == (uint8_t)step && !(dirty && dirty[ni])) { seen[ni] = 1; ltids[nlook++] = ni; }
+				if (!seen[ni] && (*pre_step)[ni] == (uint8_t)step && !(dirty && dirty[ni])) {
+					uint32_t s = view_tiles_slot_for_doc(vt, step, ni);
+					if (s != VIEW_TILE_NONE) { seen[ni] = 1; ltids[nlook] = ni; lslots[nlook++] = s; }
+				}
 			}
 		}
 	}
-	PC_ZONE_BEGIN_ID(zlk, "gpu.look_spatial", CAT_GPU);
-	bool ok = plat_gpu_look_dispatch(*lk, res, &lp, ltids, nlook);
-	PC_ZONE_END_ID(zlk);
+	for (int i = 0; i < nlook; i++) {
+		int tx = (int)(ltids[i] % (uint32_t)tw), ty = (int)(ltids[i] / (uint32_t)tw);
+		int vx = tx >> sh, vy = ty >> sh;
+		if (vx < vx0) vx0 = vx; if (vy < vy0) vy0 = vy;
+		if (vx > vx1) vx1 = vx; if (vy > vy1) vy1 = vy;
+	}
+	bool ok = true;
+	if (nlook > 0 && vx1 >= vx0 && vy1 >= vy0) {
+		int gx0 = imax(0, vx0 - 1), gy0 = imax(0, vy0 - 1);
+		int gw = vx1 - gx0 + 2, gh = vy1 - gy0 + 2;
+		uint32_t *vtab = (uint32_t *)pc_alloc((size_t)(gw * gh) * sizeof(uint32_t), MEM_SCRATCH);
+		for (int y = 0; y < gh; y++) for (int x = 0; x < gw; x++)
+			vtab[y * gw + x] = view_tiles_lookup(vt, sh, gx0 + x, gy0 + y);
+		lp.v_shift = (uint32_t)sh; lp.v_vx0 = (uint32_t)gx0; lp.v_vy0 = (uint32_t)gy0;
+		lp.v_vw = (uint32_t)gw; lp.v_vh = (uint32_t)gh;
+		PC_ZONE_BEGIN_ID(zlk, "gpu.look_spatial", CAT_GPU);
+		ok = plat_gpu_look_dispatch(*lk, res, &lp, ltids, lslots, nlook, vtab, gw * gh);
+		PC_ZONE_END_ID(zlk);
+		pc_free(vtab);
+	}
 	pc_free(seen); pc_free(ltids);
 	return ok;
 }

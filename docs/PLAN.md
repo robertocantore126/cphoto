@@ -93,22 +93,6 @@ not link the window's files): the view was compared frame by frame with the righ
 
 ## Part 2: the canvas
 
-**2.2 A GPU canvas at 30,000².** Measured: it works at 23,000² and is refused at 24,000².
-`plat_gpu_res_ensure_target` (plat_gpu_res_win32.c:618) reserves a full-size tile of video memory for **every tile of the
-document**: 3.6 GB at 30,000², over its limit of 2 GB. Then every zoomed-out frame loses about 11 ms trying again.
-Replace the document-sized `out_buf`:
-- A view tile is (step, x, y): 256 x 256 pixels *at the zoom step shown* (1, 2, 4 ... 64). At step 16 it covers
-  4,096 x 4,096 document pixels, so a whole 30,000² canvas is 64 view tiles.
-- View tiles live in a pool with a fixed budget of 512 MB, least recently used out first, never a visible one. A small table
-  gives each view tile's slot to `cs_comp` and `cs_view`.
-- When a view tile is not ready, draw the best other step that covers it. Never a hole, and never back to blurry after
-  sharp unless the pixels changed.
-- An edit marks the view tiles it touches, at all steps, as stale.
-- Move to the same key everything that is now stored per document tile: `s_ever_step` (compose_proxy.c:202), the
-  checkpoints (`cp_tiles`, compose_gpu.c:529), the live transform and the Photo Look pass. Do this as separate commits.
-
-This is the largest item. Do it in steps that each build and draw correctly.
-
 **2.3 Less memory for the first view.** Measured: about 5 GB added to the process with 10,000 layers at 22,000². First find
 what it is (layer tiles in the pool, the output buffer, or upload copies kept by the graphics driver) and report the
 split. Then: send uploads through the one 16 MB ring, limit what is in flight, and wait for the GPU between large

@@ -155,7 +155,8 @@ static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, ViewT
 	if (nb <= 0) return true;
 	if (!compose_gpu_sync_view(cg, c, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) return false;
 	if (compose_gpu_tf_failed()) return true; /* leave gpu_dirty set: app_canvas switches to CPU preview */
-	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; view_tiles_doc_mark_ready(vt, step, batch[k]); view_tiles_set_step(vt, batch[k], (uint8_t)step | flag); } return true;
+	(void)flag;
+	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; view_tiles_doc_mark_ready(vt, step, batch[k]); } return true;
 }
 
 static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, ViewTileStore *vt, int tw, int tx0, int ty0, int tx1, int ty1, int pass_ring, int vtx0, int vty0, int vtx1, int vty1, int step, uint8_t flag, uint64_t t0, uint64_t budget) {
@@ -235,7 +236,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 		if (c->gpu_dirty[idx] || !view_tiles_doc_is_ready(vt, cur_step, idx)) { more = true; break; }
 	}
 	if (ok && !vis_dirty && !more && !render_thread_pending())
-		compose_gpu_prefetch_next_zoom(s_cg, c, d, view_tiles_ever_step_raw(vt), tw, vtx0, vty0, vtx1, vty1, cur_step, t0, freq);
+		compose_gpu_prefetch_next_zoom(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, cur_step, t0, freq);
 	g_view_has_more = more; g_view_behind = ok && vis_dirty; g_view_working = ok; if (ok) s_shown_step = cur_step;
 	if (!ok) { PC_ZONE_END(); return false; }
 	PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step;

@@ -31,7 +31,6 @@ struct ViewTileStore {
 	ViewSlot slots[VIEW_TILE_MAX_SLOTS];
 	uint32_t htab[VT_HASH_CAP]; /* VIEW_TILE_NONE = empty, else slot index */
 	uint8_t *doc_ready;         /* per doc tile: bitmask (bit sh = clean at shift sh) */
-	uint8_t *ever_step;         /* legacy bridge for prefetch until Step 8 */
 	uint32_t *vtable_buf;
 	uint32_t vtable_cap;
 };
@@ -73,7 +72,6 @@ ViewTileStore *view_tiles_create(void) {
 void view_tiles_destroy(ViewTileStore *vt) {
 	if (!vt) return;
 	pc_free(vt->doc_ready);
-	pc_free(vt->ever_step);
 	pc_free(vt->vtable_buf);
 	pc_free(vt);
 }
@@ -87,7 +85,6 @@ void view_tiles_reset(ViewTileStore *vt) {
 	vt->clock = 0;
 	vt->frame_gen = 0;
 	if (vt->doc_ready && vt->nt > 0) memset(vt->doc_ready, 0, (size_t)vt->nt);
-	if (vt->ever_step && vt->nt > 0) memset(vt->ever_step, 0, (size_t)vt->nt);
 	vt->doc_id = 0;
 }
 
@@ -100,9 +97,7 @@ bool view_tiles_ensure_doc(ViewTileStore *vt, uint64_t doc_id, int doc_w, int do
 		return false;
 	view_tiles_reset(vt);
 	pc_free(vt->doc_ready);
-	pc_free(vt->ever_step);
 	vt->doc_ready = nt > 0 ? (uint8_t *)pc_calloc((size_t)nt, 1, MEM_CACHE) : NULL;
-	vt->ever_step = nt > 0 ? (uint8_t *)pc_calloc((size_t)nt, 1, MEM_CACHE) : NULL;
 	vt->doc_id = doc_id;
 	vt->doc_w = doc_w;
 	vt->doc_h = doc_h;
@@ -380,20 +375,6 @@ uint32_t view_tiles_need_slots(const ViewTileStore *vt) {
 
 uint32_t view_tiles_used_slots(const ViewTileStore *vt) {
 	return vt ? vt->used_count : 0u;
-}
-
-uint8_t view_tiles_get_step(const ViewTileStore *vt, uint32_t doc_tidx) {
-	if (!vt || !vt->ever_step || (int)doc_tidx >= vt->nt) return 0;
-	return vt->ever_step[doc_tidx];
-}
-
-void view_tiles_set_step(ViewTileStore *vt, uint32_t doc_tidx, uint8_t step_flag) {
-	if (!vt || !vt->ever_step || (int)doc_tidx >= vt->nt) return;
-	vt->ever_step[doc_tidx] = step_flag;
-}
-
-uint8_t *view_tiles_ever_step_raw(ViewTileStore *vt) {
-	return vt ? vt->ever_step : NULL;
 }
 
 int view_tiles_doc_nt(const ViewTileStore *vt) {

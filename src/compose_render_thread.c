@@ -285,11 +285,9 @@ void render_thread_upload_prefetch(CompGpu *cg, const Document *d, ViewTileStore
 			if (b->consumed[j]) continue;
 			const GpuCpuJob *job = &b->jobs[j];
 			if ((int)job->tile_idx >= nt) { b->consumed[j] = 1; continue; }
-			uint8_t es = view_tiles_get_step(vt, job->tile_idx); /* the tile already shows this step or a finer one: keep it */
-			if (es != 0 && !(es & 0x80u) && es <= (uint8_t)b->step) { b->consumed[j] = 1; continue; }
+			if (view_tiles_doc_is_ready(vt, b->step, job->tile_idx)) { b->consumed[j] = 1; continue; }
 			const uint8_t *tile = b->rgba + (size_t)j * TILE_SIZE * TILE_SIZE * 4u;
 			compose_gpu_upload_render_tile(cg, job, b->step, 0, tile);
-			view_tiles_set_step(vt, job->tile_idx, (uint8_t)b->step);
 			b->consumed[j] = 1;
 		}
 		if (!left) rt_remove_ready(i); else i++;

@@ -59,9 +59,6 @@ bool view_tiles_all_vis_ready(const ViewTileStore *vt, const uint8_t *gpu_dirty,
 void view_tiles_doc_mark_ready(ViewTileStore *vt, int step, uint32_t doc_tidx);
 void view_tiles_doc_invalidate(ViewTileStore *vt, uint32_t doc_tidx);
 void view_tiles_sync_dirty(ViewTileStore *vt, const uint8_t *gpu_dirty, int nt);
-uint8_t view_tiles_get_step(const ViewTileStore *vt, uint32_t doc_tidx);
-void view_tiles_set_step(ViewTileStore *vt, uint32_t doc_tidx, uint8_t step_flag);
-uint8_t *view_tiles_ever_step_raw(ViewTileStore *vt);
 int view_tiles_doc_nt(const ViewTileStore *vt);
 
 #endif

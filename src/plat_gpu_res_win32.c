@@ -729,22 +729,6 @@ bool plat_gpu_res_present_vtable(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewPar
 	plat_gpu_view_target_end(g);
 	return true;
 }
-bool plat_gpu_res_present_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp) {
-	if (!r || !g || !vp) return false;
-	PlatGpuViewTable vt; memset(&vt, 0, sizeof vt);
-	int tw = (vp->doc_w + 255) / 256, th = (vp->doc_h + 255) / 256;
-	uint32_t nt = (uint32_t)(tw * th);
-	if (nt > RES_VPOOL_MAX_SLOTS) return false;
-	uint32_t *tab = (uint32_t *)pc_alloc((size_t)(nt ? nt : 1u) * sizeof(uint32_t), MEM_SCRATCH);
-	for (uint32_t i = 0; i < nt; i++) tab[i] = i;
-	vt.lvl_info[0][2] = (uint32_t)tw | ((uint32_t)th << 16);
-	vt.slots = tab; vt.nslots = nt; vt.cur_shift = 0;
-	bool ok = plat_gpu_res_present_vtable(r, g, vp, &vt);
-	pc_free(tab); return ok;
-}
-
-bool plat_gpu_res_drag_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp,
-                            uint32_t mov_buf, uint32_t mov_slot, const float inv_mat[6], float opacity) { (void)mov_buf; (void)mov_slot; (void)inv_mat; (void)opacity; return plat_gpu_res_present_view(r, g, vp); }
 void plat_gpu_res_d3d_handles(PlatGpuRes *r, void **dev, void **ctx, void **out_buf, void **out_uav, void **luts3d_srv, uint32_t *out_cap, PlatGpu **gpu) {
 	if (!r) return; *dev = r->dev; *ctx = r->ctx; *out_buf = r->out_buf; *out_uav = r->out_uav; *luts3d_srv = r->luts3d_srv; *out_cap = r->out_tiles_cap; *gpu = r->gpu;
 }

@@ -352,10 +352,7 @@ bool plat_gpu_res_compose_slots(PlatGpuRes *r, int doc_w, int doc_h,
                                 const GpuResRange *ranges, int nranges,
                                 const uint32_t *tlist, const uint32_t *out_slots, int ntlist, int step);
 bool plat_gpu_res_read_tile(PlatGpuRes *r, uint32_t slot, uint8_t *out_rgba8_256x256);
-bool plat_gpu_res_present_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp);
 bool plat_gpu_res_present_vtable(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp, const PlatGpuViewTable *vt);
-bool plat_gpu_res_drag_view(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewParams *vp,
-                            uint32_t mov_buf, uint32_t mov_slot, const float inv_mat[6], float opacity);
 bool plat_gpu_res_upload_tf(PlatGpuRes *r, const uint32_t *rgba, size_t count_uints);
 void plat_gpu_res_set_tf(PlatGpuRes *r, const float inv_m[9], float front);
 void plat_gpu_res_clear_tf(PlatGpuRes *r);
@@ -371,13 +368,16 @@ typedef struct {
 	float inv_feath, vig_p, vig_inv_p, vig_vhi;
 	uint32_t vig_style, g_step, halo_r, pad0;
 	float g_w0, g_w1, mix_str, pad1;
+	uint32_t v_shift, v_vx0, v_vy0, v_vw;
+	uint32_t v_vh, pad2, pad3, pad4;
 } GpuLookParams;
 
 PlatGpuLook *plat_gpu_look_create(PlatGpuRes *res);
 void plat_gpu_look_destroy(PlatGpuLook *lk);
-bool plat_gpu_look_copy_pre(PlatGpuLook *lk, PlatGpuRes *res, const uint32_t *tlist, int ntlist);
+bool plat_gpu_look_copy_pre(PlatGpuLook *lk, PlatGpuRes *res, const uint32_t *slots, int nslots);
 bool plat_gpu_look_dispatch(PlatGpuLook *lk, PlatGpuRes *res, const GpuLookParams *p,
-                            const uint32_t *tlist, int ntlist);
+                            const uint32_t *tlist, const uint32_t *out_slots, int ntlist,
+                            const uint32_t *vtable, int nvtable);
 
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */
