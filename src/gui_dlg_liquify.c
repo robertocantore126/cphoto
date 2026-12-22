@@ -130,6 +130,8 @@ static void liq_bilin_disp(const LiqDeferParams *p, double dx, double dy, double
 	}
 }
 
+enum { LIQ_PART_MAX = 1 << 20 }; /* pixels read for one piece */
+
 static void liq_defer_block(Surface *dst, const Surface *src, Rect br, const LiqDeferParams *p, Rect fb) {
 	double inv_c = 1.0 / fmax(p->cell, 1e-4);
 	int gi0 = iclamp((int)floor((br.x0 - p->bx0) * inv_c) - 1, 0, p->gw - 1);
@@ -146,15 +148,22 @@ static void liq_defer_block(Surface *dst, const Surface *src, Rect br, const Liq
 	                              br.x1 + (int)ceil(maxx) + 2, br.y1 + (int)ceil(maxy) + 2), fb);
 	if (rect_is_empty(g)) return;
 	int gw = rect_w(g), gh = rect_h(g), rw = rect_w(br), rh = rect_h(br);
-	float *in = xmalloc_try((size_t)gw * (size_t)gh * 4 * sizeof(float));
-	float *out = in ? xmalloc_try((size_t)rw * (size_t)rh * 4 * sizeof(float)) : NULL;
-	if (!out) { xfree(in); return; }
+	if ((int64_t)gw * gh > LIQ_PART_MAX && rw > 8 && rh > 8) { /* pixels pulled from far apart: each quarter reads less */
+		int mx = br.x0 + rw / 2, my = br.y0 + rh / 2;
+		for (int k = 0; k < 4; k++) liq_defer_block(dst, src, rect_make(k & 1 ? mx : br.x0, k & 2 ? my : br.y0, k & 1 ? br.x1 : mx, k & 2 ? br.y1 : my), p, fb);
+		return;
+	}
+	float *in = xmalloc((size_t)gw * (size_t)gh * 4 * sizeof(float)), *out = xmalloc((size_t)rw * (size_t)rh * 4 * sizeof(float));
 	surface_read_rgba_region(src, g, in);
 	for (int y = 0; y < rh; y++) {
 		double dy = (double)(br.y0 + y) + 0.5;
 		for (int x = 0; x < rw; x++) {
 			double dx = (double)(br.x0 + x) + 0.5, dxy[2];
 			liq_bilin_disp(p, dx, dy, dxy);
+			if (fabs(dxy[0]) < 1e-5 && fabs(dxy[1]) < 1e-5) { /* not moved: the pixel itself (filters_liquify.c) */
+				memcpy(out + ((size_t)y * (size_t)rw + (size_t)x) * 4, in + ((size_t)(br.y0 + y - g.y0) * (size_t)gw + (size_t)(br.x0 + x - g.x0)) * 4, 4 * sizeof(float));
+				continue;
+			}
 			float sx = (float)(dx + dxy[0] - (double)g.x0) - 0.5f, sy = (float)(dy + dxy[1] - (double)g.y0) - 0.5f;
 			int x0 = iclamp((int)floorf(sx), 0, gw - 1), y0 = iclamp((int)floorf(sy), 0, gh - 1);
 			int x1 = imin(x0 + 1, gw - 1), y1 = imin(y0 + 1, gh - 1);

@@ -199,13 +199,13 @@ static void run_cpu_tiles(PlatGpu *g) {
 	ti = make_doc(&s);
 	cg = compose_gpu_create(g);
 	compose_gpu_set_vram_for_test(cg, (uint64_t)compose_gpu_census(s.doc, NULL));
-	check(begin(cg, s.doc, ti), "begin under tight VRAM budget");
+	check(begin(cg, s.doc, ti), "begin on the partial route");
 	set_quad(far_q, &inv, &front);
 	bool synced = sync_tiles(cg, s.doc, NULL);
 	int prefix = 0;
 	compose_gpu_choose_route(s.doc, (uint64_t)compose_gpu_census(s.doc, NULL), &prefix);
-	check(synced && compose_gpu_route(cg) == GPU_ROUTE_FULL && prefix == 0 && !compose_gpu_tf_failed(),
-		"tight VRAM stays on GPU_ROUTE_FULL without CPU-prefix transform failure");
+	check(synced && compose_gpu_route(cg) == GPU_ROUTE_PARTIAL && compose_gpu_tf_failed() == (ti < prefix),
+		"partial route: fails exactly when the layer is in the CPU prefix");
 	compose_gpu_destroy(cg);
 	check(compose_gpu_tf_failed() && !compose_gpu_tf_find(s.doc->layers[ti]->id), "a destroyed compositor takes the transform with it");
 	compose_gpu_tf_end();

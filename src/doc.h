@@ -224,6 +224,7 @@ typedef struct {
 	int stroke_align;   /* 0=Center, 1=Inside, 2=Outside */
 	float line_x0, line_y0, line_x1, line_y1;
 	PathData *custom_path;
+	uint64_t whole_ver; /* version of the layer's pixels that hold all of the shape, also past the canvas; 0: unknown. Not saved. */
 } ShapeData;
 
 typedef struct {

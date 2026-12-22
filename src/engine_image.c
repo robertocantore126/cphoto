@@ -35,7 +35,7 @@ void engine_bake_offset(const Document *d, Layer *l) {
 	l->ox = l->oy = 0;
 	bool sm_rebuilt = false;
 	if (d && l->kind == LAYER_SMART) sm_rebuilt = layer_smart_after_move(d, l);
-	else if (d && l->kind == LAYER_SHAPE && l->shape) sm_rebuilt = layer_shape_after_move(d, l, dx, dy);
+	else if (d && l->kind == LAYER_SHAPE && l->shape) sm_rebuilt = layer_shape_after_move(d, l, dx, dy, 0);
 	if (d && (sm_rebuilt || layer_fx_needs_rebuild_on_move(d, l))) {
 		layer_rebuild_fx(d, l);
 	} else if (l->fx_stack) {

@@ -261,6 +261,7 @@ static bool eval_chain_gpu(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 		Rect sb = xn->dom;
 		float sstep = fmaxf((float)MINI_STEP, (float)imax(rect_w(sb), rect_h(sb)) / 512.0f);
 		int sw = imax(1, (int)ceilf((float)rect_w(sb) / sstep)), sh = imax(1, (int)ceilf((float)rect_h(sb) / sstep));
+		if (!eval_chain_gpu(rc, res, luts, gen, r, xf, buf_idx, ox_l, oy_l, w, h, step)) return false; /* its transparency stays */
 		if (!eval_chain_gpu(rc, res, luts, gen, r, xf, buf_idx + 1, sb.x0, sb.y0, sw, sh, sstep)) return false;
 		GpuRecipeStep st = { .kind = GPU_RECIPE_DISTORT, .flags = xn->sub_kind, .blend = xn->mode, .blur_r = xn->quality,
 			.sx0 = sb.x0, .sy0 = sb.y0, .sx1 = sb.x1, .sy1 = sb.y1, .lut_idx = (uint32_t)xn->seed,
@@ -286,6 +287,7 @@ static bool eval_chain_gpu(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 		Rect sb = xn->dom;
 		float sstep = fmaxf((float)MINI_STEP, (float)imax(rect_w(sb), rect_h(sb)) / 512.0f);
 		int sw = imax(1, (int)ceilf((float)rect_w(sb) / sstep)), sh = imax(1, (int)ceilf((float)rect_h(sb) / sstep));
+		if (!eval_chain_gpu(rc, res, luts, gen, r, xf, buf_idx, ox_l, oy_l, w, h, step)) return false; /* its transparency stays */
 		if (!eval_chain_gpu(rc, res, luts, gen, r, xf, buf_idx + 1, sb.x0, sb.y0, sw, sh, sstep)) return false;
 		GpuRecipeStep st = { .kind = GPU_RECIPE_RADIAL_BLUR, .blend = xn->mode,
 			.flags = xn->quality == 0 ? 16 : xn->quality == 2 ? 96 : 40,

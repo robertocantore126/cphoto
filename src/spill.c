@@ -718,7 +718,7 @@ static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
 			batch[nb++] = t;
 		}
 		plat_rw_exclusive_done(&g_reg_lock);
-		if (n == 0) break;
+		if (n == 0 && nb == 0) break; /* the list can run empty after some were taken: those are still to be released */
 		for (int i = 0; i < nb; i++) {
 			if ((SWEEP_CUR() > target || tier_over()) && !(inc && (ev_cnt >= 256 || (ev_cnt >= 1 && tlim && plat_ticks() - t0 >= tlim)))) { int64_t f = evict(batch[i]); freed += f; if (f > 0) ev_cnt++; }
 			tile_release(batch[i]);

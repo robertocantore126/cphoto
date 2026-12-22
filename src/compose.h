@@ -352,6 +352,7 @@ void cache_init(CompCache *c, int w, int h);
 /* A3: Resident-tile GPU compositor (compose_gpu.c). */
 typedef enum {
 	GPU_ROUTE_CPU = 0,
+	GPU_ROUTE_PARTIAL = 1, /* the lower layers of a tile come from the CPU: what does not fit on the card */
 	GPU_ROUTE_FULL = 2
 } GpuRoute;
 
@@ -406,7 +407,7 @@ typedef struct GpuGraph GpuGraph;
 GpuGraph *gpu_graph_create(void);
 uint64_t gpu_graph_epoch(const GpuGraph *gg);
 void gpu_graph_clear(GpuGraph *gg, PlatGpuRes *res);
-uint32_t gpu_graph_evict(GpuGraph *gg, PlatGpuRes *res, uint32_t target);
+uint32_t gpu_graph_evict(GpuGraph *gg, PlatGpuRes *res, uint32_t target, uint64_t cur_gen);
 void gpu_graph_destroy(GpuGraph *gg, PlatGpuRes *res);
 void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts, bool same_frame);
 bool gpu_graph_lookup(GpuGraph *gg, int li, int tx, int ty, int step, uint64_t cur_gen,
@@ -483,6 +484,7 @@ void compose_gpu_tf_snap_release(GpuTfSnap *snap);
 void compose_gpu_tf_snap_bind(const GpuTfSnap *snap);
 bool compose_gpu_tf_snap_bound(void);
 void compose_gpu_tf_snap_apply(const GpuTfSnap *snap, PlatGpuRes *res);
+void compose_gpu_tf_apply_current(PlatGpuRes *res); /* UI thread, nothing composing */
 CompGpu *compose_gpu_view_cg(void);
 struct ViewTileStore *compose_gpu_view_tiles(CompGpu *cg);
 enum { CG_FLAG_MASK = 1u, CG_FLAG_CLIP = 2u, CG_FLAG_PASS = 4u, CG_FLAG_SOLID = 8u, CG_FLAG_PLANE = 16u, CG_FLAG_MASK_G8 = 32u, CG_FLAG_SRC_G8 = 64u, CG_FLAG_SHIFTED = 128u, CG_FLAG_BLEND_IF = 256u, CG_FLAG_WARP = 512u, CG_FLAG_KO_SHALLOW = 1024u, CG_FLAG_KO_DEEP = 2048u, CG_FLAG_MIP = 4096u }; /* GpuResEntry.flags, as the shader reads them */

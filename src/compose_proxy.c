@@ -208,7 +208,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 		compose_gpu_reset_doc(s_cg); view_tiles_ensure_doc(vt, d->id, d->w, d->h); plat_gpu_res_ensure_pool(compose_gpu_res(s_cg), 64); g_view_reset = false;
 	}
 	if (!compose_gpu_thread_busy()) { render_thread_requeue_ready(c, d); render_thread_upload_prefetch(s_cg, d, vt, tw); }
-	if (c->gpu_dirty_gen != g_view_synced_gen) { view_tiles_sync_dirty(vt, c->gpu_dirty, nt); if (!compose_gpu_tf_active()) memset(c->gpu_dirty, 0, (size_t)nt); }
+	if (c->gpu_dirty_gen != g_view_synced_gen) { view_tiles_sync_dirty(vt, c->gpu_dirty, nt); memset(c->gpu_dirty, 0, (size_t)nt); } /* from here the view tiles know what is old, during a transform too */
 	g_view_synced_gen = c->gpu_dirty_gen;
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
 	if (vp->mip_shift > cur_step && (vp->mip_shift == 2 || vp->mip_shift == 4 || vp->mip_shift == 8)) cur_step = vp->mip_shift;
@@ -228,7 +228,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 		ok = (!(vis_dirty || more) || compose_gpu_thread_submit(s_cg, d, vt, tw, cur_step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, zoom_out)) && compose_gpu_thread_ok();
 		if (!whole && vis_dirty && ok) { compose_gpu_thread_wait(fmin(ms, 10.0)); ok = compose_gpu_thread_ok(); vis_dirty = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step); }
 	} else {
-		compose_gpu_thread_wait_idle(); view_tiles_composing(vt, UINT32_MAX);
+		compose_gpu_thread_wait_idle(); compose_gpu_tf_apply_current(compose_gpu_res(s_cg)); view_tiles_composing(vt, UINT32_MAX);
 		int run_step = zoom_out ? imin(64, cur_step * 2) : cur_step;
 		int how = compose_gpu_vtile_sync(s_cg, c, d, vt, run_step, vtx0, vty0, vtx1, vty1, t0, budget); ok = how != VTILE_OTHER ? how == VTILE_DONE : sync_tile_box(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, run_step, zoom_out ? 0x80u : 0u, t0, budget);
 		vis_dirty = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step);
@@ -478,7 +478,36 @@ size_t compose_gpu_census(const Document *d, int *out_unique_tiles) {
 GpuRoute compose_gpu_choose_route(const Document *d, uint64_t vram_bytes, int *out_prefix_end) {
 	if (out_prefix_end) *out_prefix_end = 0;
 	if (!d || vram_bytes == 0) return GPU_ROUTE_CPU;
-	return GPU_ROUTE_FULL;
+	if (CPHOTO_SW(CPHOTO_GPU_NO_PARTIAL)) return GPU_ROUTE_FULL;
+	uint64_t pool_cap = (uint64_t)plat_gpu_res_max_slots() * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL;
+	uint64_t pm = plat_physical_memory();
+	if (pm > 0 && ((pm * 15ULL) / 100ULL) < pool_cap) pool_cap = (pm * 15ULL) / 100ULL;
+	uint64_t vram_budget = (vram_bytes * 50ULL) / 100ULL, pool_budget = (pool_cap * 65ULL) / 100ULL;
+	uint64_t budget = vram_budget < pool_budget ? vram_budget : pool_budget, raw_tiles = 0;
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (!l->visible) continue;
+		raw_tiles += (uint64_t)l->pixels.count + (uint64_t)((l->has_mask && l->mask_enabled) ? (l->mask.count + 3) / 4 : 0);
+	}
+	if (raw_tiles * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL <= budget) return GPU_ROUTE_FULL;
+	int uniq = 0;
+	if ((uint64_t)compose_gpu_census(d, &uniq) <= budget) return GPU_ROUTE_FULL;
+	int prefix = 0; size_t acc = 0;
+	for (int i = d->nlayers - 1; i >= 0; i--) {
+		const Layer *l = d->layers[i];
+		if (!l->visible) continue;
+		size_t lb = (size_t)(l->pixels.count + ((l->has_mask && l->mask_enabled) ? (l->mask.count + 3) / 4 : 0)) * (size_t)TILE_SIZE * TILE_SIZE * 4u;
+		if ((uint64_t)(acc + lb) > budget / 2ULL) { prefix = i + 1; break; }
+		acc += lb;
+	}
+	while (prefix > 0 && prefix < d->nlayers) {
+		int top = prefix;
+		while (top < d->nlayers && d->layers[top]->parent_id != 0) top++;
+		if (d->layers[prefix - 1]->parent_id == 0 && top < d->nlayers && !d->layers[top]->clipped) break;
+		prefix--;
+	}
+	if (out_prefix_end) *out_prefix_end = prefix;
+	return GPU_ROUTE_PARTIAL;
 }
 
 void compose_gpu_tree_free(GpuTreeState *ts) {

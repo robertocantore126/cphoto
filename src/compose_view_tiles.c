@@ -473,29 +473,6 @@ uint32_t view_tiles_used_slots(const ViewTileStore *vt) {
 	return n;
 }
 
-uint32_t view_tiles_evict_unpinned(ViewTileStore *vt, uint32_t target) {
-	if (!vt || target == 0) return 0u;
-	plat_rw_exclusive(&vt->lock);
-	uint32_t freed = 0;
-	for (uint32_t i = 0; i < vt->high_water && freed < target; i++) {
-		ViewSlot *s = &vt->slots[i];
-		if (!s->used || s->pin_frame == vt->frame_gen) continue;
-		if (vt->doc_ready && vt->tw > 0) {
-			int span = 1 << s->shift, tx0 = s->vx * span, ty0 = s->vy * span;
-			int tx1 = imin(vt->tw, tx0 + span), ty1 = imin(vt->th, ty0 + span);
-			uint8_t clr = (uint8_t)~(1u << s->shift);
-			for (int ty = ty0; ty < ty1; ty++)
-				for (int tx = tx0; tx < tx1; tx++)
-					vt->doc_ready[ty * vt->tw + tx] &= clr;
-		}
-		s->used = 0; s->ready = 0; s->stale = 0;
-		vt->used_count--; freed++;
-	}
-	if (freed > 0) vt_rehash(vt);
-	plat_rw_exclusive_done(&vt->lock);
-	return freed;
-}
-
 int view_tiles_doc_nt(const ViewTileStore *vt) {
 	if (!vt) return 0;
 	plat_rw_shared((PlatRw *)&vt->lock);

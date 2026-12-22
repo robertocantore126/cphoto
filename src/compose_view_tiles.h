@@ -52,7 +52,6 @@ void view_tiles_build_table(ViewTileStore *vt, const PlatGpuViewParams *vp, int 
 /* Pool capacity / stats. */
 uint32_t view_tiles_need_slots(const ViewTileStore *vt);
 uint32_t view_tiles_used_slots(const ViewTileStore *vt);
-uint32_t view_tiles_evict_unpinned(ViewTileStore *vt, uint32_t target);
 
 /* Per-doc-tile per-level readiness bitmask (bit sh = clean at step 1<<sh). */
 bool view_tiles_doc_is_ready(const ViewTileStore *vt, int step, uint32_t doc_tidx);

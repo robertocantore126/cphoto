@@ -11,10 +11,9 @@ produce exact pixels).
    deferred tiles. While they are not there, the graphics card draws the zoomed-out view (1/4 and further) from the layer's recipe
    (`doc_recipe.c`, `compose_gpu_recipe.c`); when they are, `session_pixels_poll` redraws. At 100%, for painting and in files only
    the real pixels count.
-3. **Remaining filters on recipes** *(code ready, awaiting test sweep)*: Box Blur, Motion Blur, Unsharp Mask, Surface Blur, Radial Blur,
-   Distort (Twirl/Pinch/Spherize/Ripple/Polar), Liquify (engine evaluator ready; `gui_dlg_liquify.c:liq_commit` still runs synchronously),
-   and Camera Raw are wired in `plat_gpu_recipe_fx_hlsl.h`, `plat_gpu_recipe_win32.c`, `compose_gpu_recipe.c`, `doc_recipe.c`, and
-   `engine_filter.c`. Layers with active effects remain excluded from recipes so stale effect planes never mismatch post-edit pixels.
+3. **Remaining filters on recipes** *(done)*: Box, Motion, Surface and Radial Blur, Unsharp Mask, Distort (Twirl, Pinch, Spherize, Ripple,
+   Polar, Shear, Wave, ZigZag), Liquify and Camera Raw. A filter keeps the layer's transparency, and so does its recipe
+   (`test_edit_core`). Not compared with the real pixels yet: Liquify and Displace.
    Changing an earlier step of a chain has no command yet: it needs a panel first, so nothing of it is kept in the code.
 
 The only plan in this repository. Written on 2026-12-21; Claude did most of it by 2026-12-22 and removed what is done (see
@@ -101,12 +100,10 @@ call full `session_fx_settle` until measured.
 
 **1.3 Canvas Size on a full 30,000² layer** returns in 0.04 to 0.3 s, the first time slowest. The cause is not known yet: profile it first.
 
-**1.5 After moving many layers.** *Code ready, unmeasured:* trace zones added for `gpu_thread.wait`, `gpu_thread.wait_idle`,
-`cache_async.wait`, `rt.wait_deadline`, and `select.in_rect`; `DRAG_VIEW_WHOLE` and live transforms (`GpuTfSnap`) now submit to the
-GPU compose thread without UI idle waits; the worker cancels cleanly between tiles/batches without marking tiles ready or failing to
-the CPU canvas; `layer_select_in_rect` now uses `doc_hot_settle`, a single O(N) parent map, and tile-bounds checks before pixel scans.
-Still to verify in the window: frame times at 600 / 7,900 layers, Rob's own file, and `spill_follow` on a PC short of memory. Shapes
-that lie partly outside the document are drawn cut at its edge until release. No gate covers `app_drag_view.c`.
+**1.5 After moving many layers.** Measured with 7,900 layers and 2 GB for tiles (engine without the window): release 30 to 56 ms (was 0.36 to
+1.4 s), the document's own tiles done after 2.4 s, no frame over 10 ms meanwhile. The first selection box of a session takes 0.2 to 0.3 s
+(was 1.5 to 7 s), the next ones 10 ms; "completely inside" 0.7 s the first time. Still open: the 16 ms aim for both, frame times in the
+real window, Rob's own file, and `spill_follow` on a PC short of memory. No gate covers `app_drag_view.c`.
 
 **1.6 Free Transform right after a blur** returns in 0.13 s at 30,000²: it must know where the pixels end, so the tiles along the
 layer's edge are computed first (`scan_deferred`, raster_bounds.c).
@@ -125,11 +122,10 @@ added `G_GPU_LAYER_MB`, `G_GPU_VIEW_MB`, and `G_GPU_UPLOAD_MB` gauges; capped up
 upload ring wrap (`D3D11_MAP_WRITE_DISCARD`) to cap in-flight driver staging copies. Still open: measure the RAM/VRAM split on the
 10,000-layer document and report it.
 
-**2.4 Video memory: what is left.** *Code ready, unmeasured:* `GPU_ROUTE_PARTIAL` (lower layers on CPU) is removed; budget eviction in
-`alloc_pool_slot` now runs in order: (1) unpinned/prefetched view tiles (`view_tiles_evict_unpinned`), (2) group graph cache results
-(`gpu_graph_evict`), (3) non-visible layer tiles (`evict_old_slots`). Remaining CPU-only layer cases (`gpu_layer_cpu_reason`): knockout
-with fx/group/adjustment/background deep knockout, unsupported blend-if, `blend_interior` with fx, Equalize, unsupported spatial Look,
-and group fx with `blend_interior`/isolated.
+**2.4 Video memory: what is left.** `GPU_ROUTE_PARTIAL` (the lower layers of a tile come from the CPU) has to stay for now: without it the
+first view of 7,900 layers took 7 s instead of 1 s and 2 GB more. It can go when item 2.7 makes the lower layers one cached picture.
+Remaining CPU-only layer cases (`gpu_layer_cpu_reason`): knockout with fx/group/adjustment/background deep knockout, unsupported
+blend-if, `blend_interior` with fx, Equalize, unsupported spatial Look, and group fx with `blend_interior`/isolated.
 
 **2.5 The first view of 10,000 layers.** 1.8 s to be complete, the aim is 0.5 s. Show the document's saved preview until then.
 
@@ -140,6 +136,15 @@ and group fx with `blend_interior`/isolated.
 - `compose_gpu_cp.c` (`gpu_cp_update_prefix_fp`) and `compose_gpu_graph.c` (`gpu_graph_sync`) cache per-layer fingerprints and skip
   recomputing unchanged prefixes and Normal runs / backdrop checkpoints. Per-group subtree skipping in `compose_gpu_build_masks` (needs
   a doc-level descendant dirty version to avoid stale bboxes) and incremental-vs-full fuzz verification remain open.
+
+**2.7 A tree of cached pictures over the layers.** The most promising next step. The render graph (`compose_gpu_graph.c`) already keeps closed
+groups, runs of Normal layers and what lies below the edited layer. Make the runs a balanced tree, so that changing one of 10,000 layers
+redraws about 14 merges and not a whole run. It holds only for layers that can be merged before what is below them is known: Normal, without
+clipping, blend-if or knockout. Multiply, adjustments and the like cut the run. Count first how much of a real document that leaves.
+Keep more than 8 bits per channel in the inner pictures, or rounding adds up (see `test_invariants` below).
+
+**2.8 Make the cached groups on the graphics card.** They are drawn on the processor (`pop_rgba`, `compose_gpu_graph.c`) and uploaded. Goes well
+together with 2.7.
 
 ---
 
@@ -206,7 +211,10 @@ Do not start without new measurements from the real app (2.1).
 
 - Anything only needed above 30,000² or 10,000 layers: a sparse layer index, sparse changed-tile lists, smaller
   layer records.
-- Vulkan, DirectX 12, a new job scheduler, memory-mapped files, predicted pen input: no measurement points to them.
+- Layers that live only in video memory: a lost device or a full card would lose work, and pixels at 100% would no longer be the exact ones.
+- DirectStorage and unpacking files on the card: opening is not a priority, and it does nothing for editing.
+- Snapshots of the document in constant time and wide blurs on a coarser grid: both are there (`doc_clone_into`, `eval_tile`).
+- Vulkan, DirectX 12 with sparse textures, a new job scheduler, memory-mapped files, predicted pen input: no measurement points to them.
 - New features from Rob's list of 2026-12-21 (plugins, scripting, nodes, HDR, CMYK, RAW, new brush kinds, AI,
   collaboration). They need a plan of their own.
 
@@ -220,7 +228,7 @@ features set to 0. The gates have not been changed yet:
 - `test_tree_cache`, `test_engine_plan`: they check a cache that `CPHOTO_GRAPH` replaces.
 - `test_perf_counters`: its limits were measured with the features off.
 - `test_psd_lazy`: it reads a hidden layer of a .pcc without loading it first.
-- `test_cache_fuzz`: red before this plan was started, cause not looked for.
+- `test_cache_fuzz`: was red before this plan was started; green in single runs on 2026-12-22.
 - `test_invariants`, `test_chunks`: `CPHOTO_GRAPH` keeps each group at 8 bits per channel, so a pixel on
   screen can differ from the exact result by 1 of 255, and by up to 3 with deeply nested groups.
 

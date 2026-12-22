@@ -26,6 +26,7 @@ static void take_place(const Document *d, Moved *m) {
 	Layer *l = m->l;
 	int dx = m->dx = l->ox, dy = m->dy = l->oy;
 	m->old_b = layer_tile_bounds(l);
+	uint64_t ver = l->pixels.ver;
 	surface_defer_move(&l->pixels, dx, dy);
 	if (l->has_mask) surface_defer_move(&l->mask, dx, dy); /* the mask travels with the layer it masks */
 	layer_fill_translate(l, dx, dy);
@@ -34,7 +35,7 @@ static void take_place(const Document *d, Moved *m) {
 	else if (l->kind == LAYER_SHAPE && l->shape) shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
 	if (l->fx && l->fx->has_ref) { Fx *fx = layer_fx_mut(l); fx->ref[0] += dx; fx->ref[1] += dy; }
 	l->ox = l->oy = 0;
-	if (l->kind == LAYER_SHAPE && l->shape) m->redraw = layer_shape_after_move(d, l, dx, dy);
+	if (l->kind == LAYER_SHAPE && l->shape) m->redraw = layer_shape_after_move(d, l, dx, dy, ver);
 	if (l->fx_stack) {
 		FxStack *st = layer_fx_stack_mut(l);
 		for (int k = 0; k < st->next; k++) surface_defer_move(&st->ext[k].pixels, dx, dy);

@@ -30,6 +30,7 @@ static struct {
 	bool last_ok; /* how the last finished request went; a new one does not change it */
 	volatile int64_t seq;
 	GpuComposeReq pending;
+	GpuComposeReq run; /* what the worker is on: to compare with, it owns nothing */
 } g_gct = { .last_ok = true };
 static __declspec(thread) uint64_t t_gct_req_seq = 0;
 
@@ -94,6 +95,7 @@ static void gct_worker_fn(void *arg) {
 		GpuComposeReq req = g_gct.pending;
 		g_gct.pending.valid = false;
 		g_gct.working = true;
+		g_gct.run = req;
 		plat_rw_exclusive_done(&g_gct.lock);
 
 		PC_ZONE_BEGIN("gpu_thread.compose", CAT_WORKER);
@@ -127,6 +129,9 @@ static void gct_worker_fn(void *arg) {
 			compose_gpu_tf_snap_bind(NULL);
 		}
 		t_gct_req_seq = 0;
+		plat_rw_exclusive(&g_gct.lock);
+		g_gct.run.valid = false; /* before what it points at goes */
+		plat_rw_exclusive_done(&g_gct.lock);
 		compose_gpu_tf_snap_release(req.tf_snap);
 		doc_free_fields_later(&req.snap);
 		PC_ZONE_END();
@@ -151,14 +156,28 @@ static bool gct_ensure_started(void) {
 	return true;
 }
 
+/* The same picture asked again: starting over would only throw away what is done of it. */
+static bool same_request(const GpuComposeReq *a, const GpuComposeReq *b) {
+	return a->valid && a->cg == b->cg && a->vt == b->vt && a->snap.id == b->snap.id && a->snap.llist == b->snap.llist && a->snap.nlayers == b->snap.nlayers &&
+		a->tf_snap == b->tf_snap && a->tw == b->tw && a->step == b->step && a->edits == b->edits && a->zoom_out == b->zoom_out &&
+		!memcmp(&a->vtx0, &b->vtx0, 8 * sizeof(int));
+}
+
 bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt,
                                int tw, int step, int vtx0, int vty0, int vtx1, int vty1,
                                int rtx0, int rty0, int rtx1, int rty1, bool zoom_out) {
 	if (!cg || !d || !vt) return false;
 	compose_kids_ensure(d);
+	GpuTfSnap *tf_snap = compose_gpu_tf_snap_hold();
+	GpuComposeReq req = { cg, vt, { 0 }, tf_snap, tw, step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, view_tiles_edits(vt), 0, zoom_out, true };
+	req.snap.id = d->id; req.snap.llist = d->llist; req.snap.nlayers = d->nlayers; /* only to compare */
+	plat_rw_shared(&g_gct.lock);
+	bool same = g_gct.pending.valid ? same_request(&g_gct.pending, &req)
+		: g_gct.working && same_request(&g_gct.run, &req) && g_gct.run.seq == (uint64_t)plat_add64(&g_gct.seq, 0);
+	plat_rw_shared_done(&g_gct.lock);
+	if (same) { compose_gpu_tf_snap_release(tf_snap); return true; }
 	Document snap = { 0 };
 	doc_clone_into(&snap, d);
-	GpuTfSnap *tf_snap = compose_gpu_tf_snap_hold();
 	plat_rw_exclusive(&g_gct.lock);
 	if (!gct_ensure_started()) {
 		plat_rw_exclusive_done(&g_gct.lock);
@@ -170,8 +189,9 @@ bool compose_gpu_thread_submit(CompGpu *cg, const Document *d, ViewTileStore *vt
 		compose_gpu_tf_snap_release(g_gct.pending.tf_snap);
 		doc_free_fields_later(&g_gct.pending.snap);
 	}
-	uint64_t next_seq = (uint64_t)plat_add64(&g_gct.seq, 1);
-	g_gct.pending = (GpuComposeReq){ cg, vt, snap, tf_snap, tw, step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, view_tiles_edits(vt), next_seq, zoom_out, true };
+	req.seq = (uint64_t)plat_add64(&g_gct.seq, 1);
+	req.snap = snap;
+	g_gct.pending = req;
 	plat_event_set(g_gct.wake_ev);
 	plat_rw_exclusive_done(&g_gct.lock);
 	return true;

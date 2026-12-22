@@ -8,6 +8,7 @@
  * its place in the same frame. */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "compose_gpu_thread.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <string.h>
@@ -79,6 +80,8 @@ bool compose_gpu_tf_snap_bound(void) { return t_tf_snap != NULL; }
 void compose_gpu_tf_snap_apply(const GpuTfSnap *s, PlatGpuRes *res) {
 	if (s && s->n > 0 && res) plat_gpu_res_set_tf(res, s->inv_m, s->front);
 }
+
+void compose_gpu_tf_apply_current(PlatGpuRes *res) { compose_gpu_tf_snap_apply(g_tf.snap, res); }
 
 static const GpuTfSnap *tf_cur(void) { return t_tf_snap ? t_tf_snap : g_tf.snap; }
 static uint32_t tf_hash_cap(uint64_t id, uint32_t cap) { return (uint32_t)((id * 0x9E3779B97F4A7C15ull) >> 32) & (cap - 1); }
@@ -257,11 +260,15 @@ void compose_gpu_tf_update(const float inv_m[9], float front, const Rect *dst_bb
 	g_tf.snap = ns;
 	plat_rw_exclusive_done(&g_tf_lock);
 	compose_gpu_tf_snap_release(old);
-	plat_gpu_res_set_tf(compose_gpu_res(g_tf.cg), inv_m, front);
+	/* a running request keeps the matrix it started with (compose_gpu_tf_snap_apply); the next brings this one */
+	if (!compose_gpu_thread_busy()) plat_gpu_res_set_tf(compose_gpu_res(g_tf.cg), inv_m, front);
 }
 
 void compose_gpu_tf_end(void) {
-	if (g_tf.cg) plat_gpu_res_clear_tf(compose_gpu_res(g_tf.cg));
+	if (g_tf.cg) {
+		compose_gpu_thread_wait_idle(); /* cancels it: a pass on its way reads the texture dropped here */
+		plat_gpu_res_clear_tf(compose_gpu_res(g_tf.cg));
+	}
 	tf_drop();
 	g_tf.failed = false;
 }

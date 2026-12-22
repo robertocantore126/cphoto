@@ -142,7 +142,7 @@ void compose_gpu_reset_doc(CompGpu *cg) {
 static bool alloc_pool_slot(CompGpu *cg, uint32_t *out_buf, uint32_t *out_slot, bool is_g8) {
 	if (is_g8 ? plat_gpu_res_alloc_gray_slot(cg->res, out_buf, out_slot) : plat_gpu_res_alloc_slot(cg->res, out_buf, out_slot)) return true;
 	/* Budget eviction order: 1) group graph cache, 2) non-visible layer tiles (view tiles live in their own store). */
-	if (gpu_graph_evict(cg->graph, cg->res, 256u) > 0 && (is_g8 ? plat_gpu_res_alloc_gray_slot(cg->res, out_buf, out_slot) : plat_gpu_res_alloc_slot(cg->res, out_buf, out_slot))) return true;
+	if (gpu_graph_evict(cg->graph, cg->res, 256u, cg->gen) > 0 && (is_g8 ? plat_gpu_res_alloc_gray_slot(cg->res, out_buf, out_slot) : plat_gpu_res_alloc_slot(cg->res, out_buf, out_slot))) return true;
 	if (evict_old_slots(cg, false) && (is_g8 ? plat_gpu_res_alloc_gray_slot(cg->res, out_buf, out_slot) : plat_gpu_res_alloc_slot(cg->res, out_buf, out_slot))) return true;
 	if (cg->in_sync) return false;
 	free_cp_slots(cg, true);
@@ -724,7 +724,7 @@ bool compose_gpu_sync_view(CompGpu *cg, CompCache *c, const Document *d, const u
 	if (!tgt_ok) { cg->in_sync = false; PC_ZONE_END(); return false; }
 	if (!same_frame) { PC_ZONE_BEGIN_ID(zt, "gpu.tree", CAT_UI); compose_gpu_build_tree(&cg->tree, d); PC_ZONE_END_ID(zt); }
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th; gpu_graph_sync(cg->graph, d, &cg->tree, same_frame);
-	int from = 0;
+	int from = cg->route == GPU_ROUTE_PARTIAL ? cg->prefix_end : 0;
 	if (!same_frame || route_moved) { PC_ZONE_BEGIN_ID(zp, "gpu.plan_cp", CAT_UI); plan_checkpoints(cg, d, from, tw); PC_ZONE_END_ID(zp); cg->batch_dirty_gen = fkey; cg->batch_nlayers = d->nlayers; }
 	int mask_from = 0, look_li = compose_look_top_gpu_idx(d), limit = look_li >= 0 ? look_li : d->nlayers;
 	if (cg->dyn_hi > 0 && cg->dyn_hi < limit && cg->cp_cache && ndirty <= 64 && cg->tree.ncpu_layers == 0) {

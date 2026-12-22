@@ -3,6 +3,7 @@
 #include "engine.h"
 #include "engine_fx_later.h"
 #include "engine_defer.h"
+#include "engine_group.h"
 #include "compose.h"
 #include "ops_vector.h"
 #include "psd_fx.h"
@@ -344,8 +345,6 @@ bool layer_move_into_group(Session *s, int from, int group_idx) {
 /* Move > Auto-Select: the topmost layer showing a pixel at (px, py). Hidden layers, fully locked
  * ones, and anything inside a hidden or fully locked group are clicked through (Rob's rule: the
  * Layers panel is the only way into a locked layer); the layer mask counts. -1: none. */
-static inline bool layer_has_any_lock(const Layer *l) { return l->is_background || l->locks.all || l->locks.position || l->locks.pixels || l->locks.transparent; }
-static inline bool layer_is_unmasked_solid_fill(const Layer *l) { return l->kind == LAYER_FILL && l->fill_kind == FILL_SOLID && (!l->has_mask || !l->mask_enabled || l->mask.def[0] > 0.5f / 255.0f); }
 
 int layer_pick_at(const Document *d, int px, int py) {
 	if (!d || px < 0 || py < 0 || px >= d->w || py >= d->h) return -1;
@@ -393,7 +392,7 @@ int layer_selected_count(const Document *d) {
 }
 
 /* Make the flags say what is selected now (the active layer alone if they had lapsed). */
-static void multi_take(Document *d) {
+void multi_take(Document *d) {
 	if (!multi_live(d)) {
 		for (int k = 0; k < d->nlayers; k++)
 			if (d->layers[k]->selected) doc_layer_meta_mut(d, k)->selected = false;
@@ -402,7 +401,7 @@ static void multi_take(Document *d) {
 	d->multi_owner = d->layers[d->active]->id;
 }
 
-static void multi_make_active(Session *s, int i) {
+void multi_make_active(Session *s, int i) {
 	Document *d = s->doc;
 	if (d->active != i) s->mask_edit = false;
 	d->active = i;
@@ -438,128 +437,6 @@ void layer_select_keep(Session *s, int i) {
 	if (!d || i < 0 || i >= d->nlayers) return;
 	if (layer_selected_count(d) > 1 && layer_is_selected(d, i)) { multi_take(d); multi_make_active(s, i); }
 	else layer_select(s, i);
-}
-
-static Rect layer_pick_bounds(const Document *d, const Layer *l) {
-	Rect b;
-	if (l->kind == LAYER_FILL) {
-		b = doc_bounds(d);
-	} else {
-		b = surface_content_bounds(&l->pixels);
-		if (rect_is_empty(b)) return b;
-		b = rect_make(b.x0 + l->ox, b.y0 + l->oy, b.x1 + l->ox, b.y1 + l->oy);
-	}
-	if (l->has_mask && l->mask_enabled && l->mask.def[0] <= 0.5f / 255.0f) {
-		Rect mb = surface_content_bounds(&l->mask);
-		if (rect_is_empty(mb)) return mb;
-		mb = rect_make(mb.x0 + l->ox, mb.y0 + l->oy, mb.x1 + l->ox, mb.y1 + l->oy);
-		b = rect_isect(b, mb);
-	}
-	return b;
-}
-
-static bool surface_has_any_nz(const Surface *s) {
-	if (!s) return false;
-	if (!s->fmt.alpha || s->def[3] > 0.0f) return true;
-	if (s->count <= 0 || !s->slots) return false;
-	for (int j = 0; j < s->cap; j++) {
-		Tile *t = s->slots[j].t;
-		if (!t) continue;
-		TileMeta tm;
-		tile_meta_get(s, t, &tm);
-		if (tm.nz_x1 > tm.nz_x0 && tm.nz_y1 > tm.nz_y0) return true;
-	}
-	return false;
-}
-
-static bool rect_in_rect(Rect inner, Rect outer) {
-	return inner.x0 >= outer.x0 && inner.y0 >= outer.y0 && inner.x1 <= outer.x1 && inner.y1 <= outer.y1;
-}
-
-static uint32_t sel_id_find(const uint64_t *ht_id, const int *ht_idx, uint32_t mask, uint64_t id) {
-	uint32_t h = (uint32_t)((id * 0x9E3779B97F4A7C15ULL) >> 32) & mask;
-	while (ht_id[h] && ht_id[h] != id) h = (h + 1u) & mask;
-	return ht_id[h] == id ? (uint32_t)ht_idx[h] : UINT32_MAX;
-}
-
-/* whole: only layers with every pixel inside the box (a group: every pickable layer in it). */
-int layer_select_in_rect(Session *s, Rect box, bool add, bool pick_group, bool whole) {
-	Document *d = s ? s->doc : NULL;
-	if (!d || rect_is_empty(box)) return 0;
-	PC_ZONE_BEGIN("select.in_rect", CAT_UI);
-	doc_hot_settle(d);
-	int n = d->nlayers;
-	uint32_t cap = 16u;
-	while (cap < (uint32_t)(n + 1) * 2u) cap *= 2u;
-	uint64_t *ht_id = xcalloc(cap, sizeof(uint64_t));
-	int *ht_idx = xmalloc((size_t)cap * sizeof(int));
-	for (int i = 0; i < n; i++) {
-		uint64_t id = d->layers[i]->id;
-		uint32_t h = (uint32_t)((id * 0x9E3779B97F4A7C15ULL) >> 32) & (cap - 1u);
-		while (ht_id[h]) h = (h + 1u) & (cap - 1u);
-		ht_id[h] = id; ht_idx[h] = i;
-	}
-	int *parent = xmalloc((size_t)imax(1, n) * sizeof(int));
-	for (int i = 0; i < n; i++) {
-		uint64_t pid = d->layers[i]->parent_id;
-		uint32_t p = pid ? sel_id_find(ht_id, ht_idx, cap - 1u, pid) : UINT32_MAX;
-		parent[i] = p == UINT32_MAX ? -1 : (int)p;
-	}
-	xfree(ht_id); xfree(ht_idx);
-
-	uint8_t *hit = xcalloc((size_t)imax(1, n), 1); /* 1 taken, 2 reaches outside the box */
-	int nhit = 0, top = -1;
-	for (int i = 0; i < n; i++) {
-		const Layer *l = d->layers[i];
-		if (!l->visible || l->opacity <= 0.0f || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || layer_is_unmasked_solid_fill(l)) continue;
-		if (layer_has_any_lock(l) || !doc_layer_can(d, i, LOCK_ACT_MOVE, false) || !doc_layer_can(d, i, LOCK_ACT_STYLE, false)) continue;
-		bool ok = true;
-		int target = i;
-		for (int p = parent[i], guard = 0; p >= 0 && guard < 32; p = parent[p], guard++) {
-			const Layer *gl = d->layers[p];
-			if (!gl->visible || layer_has_any_lock(gl) || gl->opacity <= 0.0f) { ok = false; break; }
-			if (pick_group) target = p;
-		}
-		if (!ok) continue;
-		if (pick_group && target != i && (layer_has_any_lock(d->layers[target]) || !doc_layer_can(d, target, LOCK_ACT_MOVE, false))) continue;
-		if (hit[target] == 2 || (hit[target] && !whole)) continue;
-		if (l->kind != LAYER_FILL) {
-			if (l->pixels.count == 0 && l->pixels.fmt.alpha && l->pixels.def[3] <= 0.0f) continue;
-			if (l->pixels.fmt.alpha && l->pixels.def[3] <= 0.0f) {
-				Rect tb = layer_tile_bounds(l);
-				if (rect_is_empty(tb)) continue;
-				bool has_mask_cut = l->has_mask && l->mask_enabled && l->mask.def[0] <= 0.5f / 255.0f;
-				if (!whole && rect_is_empty(rect_isect(tb, box))) continue;
-				if (whole && !has_mask_cut) {
-					if (rect_in_rect(tb, box)) {
-						if (surface_has_any_nz(&l->pixels)) hit[target] = 1;
-						continue;
-					}
-					if (rect_is_empty(rect_isect(tb, box))) {
-						if (surface_has_any_nz(&l->pixels)) hit[target] = 2;
-						continue;
-					}
-				}
-			}
-		}
-		Rect b = layer_pick_bounds(d, l), in = rect_isect(b, box);
-		if (rect_is_empty(b) || (!whole && rect_is_empty(in))) continue;
-		hit[target] = whole && memcmp(&in, &b, sizeof b) ? 2 : 1;
-	}
-	for (int k = 0; k < n; k++) if (hit[k] == 1) { nhit++; top = k; }
-	if (nhit > 0) {
-		if (add) multi_take(d);
-		else for (int k = 0; k < n; k++)
-			if (d->layers[k]->selected) doc_layer_meta_mut(d, k)->selected = false;
-		for (int k = 0; k < n; k++)
-			if (hit[k] == 1 && !d->layers[k]->selected) doc_layer_meta_mut(d, k)->selected = true;
-		multi_make_active(s, top);
-	}
-	xfree(parent);
-	xfree(hit);
-	PC_ZONE_NOTE("%d of %d layers", nhit, n);
-	PC_ZONE_END();
-	return nhit;
 }
 
 /* What a Move drag or a multi-layer command acts on: the selected layers and everything inside a

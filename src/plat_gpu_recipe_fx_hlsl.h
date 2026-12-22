@@ -29,7 +29,8 @@ static const char *HLSL_REC_MOTION_BLUR =
 "        acc += sample_pm(float(id.x) + 0.5 + dx * t, float(id.y) + 0.5 + dy * t);\n"
 "    }\n"
 "    float inv = 1.0 / float(n); float a = acc.a * inv;\n"
-"    dst[id.y * w + id.x] = a > 1e-6 ? float4((acc.rgb * inv) / a, a) : float4(0, 0, 0, 0);\n"
+"    float keep = src[id.y * w + id.x].a; /* a filter moves colours: the transparency stays (blend_filter_chunk) */\n"
+"    dst[id.y * w + id.x] = a > 1e-6 ? float4((acc.rgb * inv) / a, keep) : float4(0, 0, 0, keep);\n"
 "}\n";
 
 static const char *HLSL_REC_UNSHARP =
@@ -114,7 +115,7 @@ static const char *HLSL_REC_RADIAL_BLUR =
 "        acc += sample_pm_r((sx - sox) / sstep, (sy - soy) / sstep);\n"
 "    }\n"
 "    float inv = 1.0 / float(n + 1); float a = acc.a * inv;\n"
-"    dst[id.y * dw + id.x] = a > 1e-6 ? float4((acc.rgb * inv) / a, a) : float4(0, 0, 0, 0);\n"
+"    dst[id.y * dw + id.x] = float4(a > 1e-6 ? (acc.rgb * inv) / a : float3(0, 0, 0), dst[id.y * dw + id.x].a); /* dst holds the picture before the filter: its transparency stays */\n"
 "}\n";
 
 static const char *HLSL_REC_DISTORT =
@@ -202,7 +203,7 @@ static const char *HLSL_REC_DISTORT =
 "        sx = px + (mp.r - 0.5) * 2.0 * (p0 / 100.0) * 128.0;\n"
 "        sy = py + (mp.g - 0.5) * 2.0 * (p1 / 100.0) * 128.0;\n"
 "    }\n"
-"    dst[id.y * dw + id.x] = sample_pm_d((sx - sox) / sstep, (sy - soy) / sstep, edge);\n"
+"    dst[id.y * dw + id.x] = float4(sample_pm_d((sx - sox) / sstep, (sy - soy) / sstep, edge).rgb, dst[id.y * dw + id.x].a); /* as the Radial Blur */\n"
 "}\n";
 
 static const char *HLSL_REC_LIQUIFY =

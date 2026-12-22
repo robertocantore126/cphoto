@@ -326,23 +326,29 @@ bool layer_rasterize_text(Session *s, int idx) {
 	return true;
 }
 
+static bool shape_inside(const Document *d, const ShapeData *sd, int dx, int dy) {
+	float pad = sd->stroke_width + 4.0f, x = sd->x + (float)dx, y = sd->y + (float)dy;
+	return x - pad >= 0.0f && y - pad >= 0.0f && x + sd->w + pad <= (float)d->w && y + sd->h + pad <= (float)d->h;
+}
+
 void layer_shape_rebuild(const Document *d, Layer *l) {
 	if (!d || !l || l->kind != LAYER_SHAPE || !l->shape) return;
 	op_rasterize_shape_surface(d, l->shape, &l->pixels);
 	surface_prune(&l->pixels);
+	bool whole = shape_inside(d, l->shape, 0, 0);
+	if (whole || l->shape->whole_ver) layer_shape_mut(l)->whole_ver = whole ? l->pixels.ver : 0;
 }
 
-bool layer_shape_after_move(const Document *d, Layer *l, int dx, int dy) {
+/* A shape is drawn no further than the canvas, but a move takes along what goes past its edge: whole_ver
+ * is the version of the pixels that miss nothing. old_ver: the pixels' version before they were moved as
+ * they are, 0 when they were cut too. True: drawn again. */
+bool layer_shape_after_move(const Document *d, Layer *l, int dx, int dy, uint64_t old_ver) {
 	if (!d || !l || l->kind != LAYER_SHAPE || !l->shape) return false;
-	const ShapeData *sd = l->shape;
-	float pad = sd->stroke_width + 4.0f;
-	float nx0 = sd->x - pad, ny0 = sd->y - pad;
-	float nx1 = sd->x + sd->w + pad, ny1 = sd->y + sd->h + pad;
-	float ox0 = nx0 - (float)dx, oy0 = ny0 - (float)dy;
-	float ox1 = nx1 - (float)dx, oy1 = ny1 - (float)dy;
-	bool old_clipped = ox0 < 0.0f || oy0 < 0.0f || ox1 > (float)d->w || oy1 > (float)d->h;
-	bool new_clipped = nx0 < 0.0f || ny0 < 0.0f || nx1 > (float)d->w || ny1 > (float)d->h;
-	if (!old_clipped && !new_clipped) return false;
+	bool was_in = shape_inside(d, l->shape, -dx, -dy);
+	if (old_ver ? was_in || l->shape->whole_ver == old_ver : was_in && shape_inside(d, l->shape, 0, 0)) {
+		layer_shape_mut(l)->whole_ver = old_ver ? l->pixels.ver : 0;
+		return false;
+	}
 	layer_shape_rebuild(d, l);
 	return true;
 }

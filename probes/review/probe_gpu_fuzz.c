@@ -109,7 +109,7 @@ static int compare(PlatGpu *g, Session *s, bool partial, int *over_out) {
 	compose_gpu_destroy(cg);
 	*over_out = over;
 	if (!ok) return -1;
-	if (partial && rt != GPU_ROUTE_FULL) return -2;
+	if (partial && rt != GPU_ROUTE_PARTIAL) return -2;
 	return maxd;
 }
 

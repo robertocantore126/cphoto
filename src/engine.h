@@ -611,7 +611,7 @@ void layer_text_discard(Session *s, uint64_t layer_id);
 void layer_text_commit(Session *s, uint64_t layer_id, const char *label);
 bool layer_rasterize_text(Session *s, int idx);
 void layer_shape_rebuild(const Document *d, Layer *l);
-bool layer_shape_after_move(const Document *d, Layer *l, int dx, int dy);
+bool layer_shape_after_move(const Document *d, Layer *l, int dx, int dy, uint64_t old_ver);
 bool layer_new_shape(Session *s, const ShapeData *sd, const char *name);
 bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit);
 bool layer_rasterize_shape(Session *s, int idx);

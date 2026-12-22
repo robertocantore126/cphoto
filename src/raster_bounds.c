@@ -46,25 +46,33 @@ static void scan_tile_bounds(Tile *t, int ox, int oy, int bpp, const uint8_t *de
 /* Content bounds already scanned, by surface version: the transform box asks for every selected
  * layer's after each edit, and an unchanged (or only moved) layer must not be read again. */
 #define BOUNDS_SLOTS 65536
+#define BOUNDS_WAYS 4 /* two layers on one slot read all their pixels again at every question */
 static struct { uint64_t ver; int count; uint8_t def[4]; Rect b; } g_bounds[BOUNDS_SLOTS];
 static PlatRw g_bounds_lock;
+
+static int bounds_set(uint64_t ver) { return (int)((ver * 0x9E3779B97F4A7C15ull) >> 32) & (BOUNDS_SLOTS - BOUNDS_WAYS); }
 
 static bool bounds_known(const Surface *s, Rect *b) {
 	bool hit = false;
 	plat_rw_shared(&g_bounds_lock);
-	int i = (int)(s->ver & (BOUNDS_SLOTS - 1));
 	/* only surface_prune (fewer tiles, same pixels) and raw inserts (more tiles) keep the version */
-	if (g_bounds[i].ver == s->ver && s->count <= g_bounds[i].count && !memcmp(g_bounds[i].def, s->defbytes, 4)) {
-		*b = g_bounds[i].b;
-		hit = true;
-	}
+	for (int i = bounds_set(s->ver), e = i + BOUNDS_WAYS; i < e && !hit; i++)
+		if (g_bounds[i].ver == s->ver && s->count <= g_bounds[i].count && !memcmp(g_bounds[i].def, s->defbytes, 4)) {
+			*b = g_bounds[i].b;
+			hit = true;
+		}
 	plat_rw_shared_done(&g_bounds_lock);
 	return hit;
 }
 
 static void bounds_keep(const Surface *s, Rect b) {
 	plat_rw_exclusive(&g_bounds_lock);
-	int i = (int)(s->ver & (BOUNDS_SLOTS - 1));
+	int i = bounds_set(s->ver), old = i;
+	for (int k = i; k < i + BOUNDS_WAYS; k++) { /* its own entry, else the oldest */
+		if (g_bounds[k].ver == s->ver) { old = k; break; }
+		if (g_bounds[k].ver < g_bounds[old].ver) old = k;
+	}
+	i = old;
 	g_bounds[i].ver = s->ver;
 	g_bounds[i].count = s->count;
 	memcpy(g_bounds[i].def, s->defbytes, 4);

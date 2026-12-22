@@ -65,6 +65,11 @@ static bool fx_fits(const Document *d, const Layer *l, Rect canvas) {
 	int pad = (int)ceilf(grow * 2.0f);
 	Rect lim = rect_make(canvas.x0 - pad, canvas.y0 - pad, canvas.x1 + pad, canvas.y1 + pad);
 	Rect r = rect_make(0, 0, 0, 0);
+	int g = (int)ceilf(grow);
+	if (l->kind != LAYER_GROUP) { /* whole tiles inside: no need to look at the pixels */
+		Rect t = rect_union(surface_tile_bounds(&l->pixels), surface_tile_bounds(&l->mask));
+		if (t.x0 - g >= lim.x0 && t.y0 - g >= lim.y0 && t.x1 + g <= lim.x1 && t.y1 + g <= lim.y1) return true;
+	}
 	if (l->kind == LAYER_GROUP) {
 		r = compose_group_bounds(d, l);
 	} else {
@@ -74,7 +79,6 @@ static bool fx_fits(const Document *d, const Layer *l, Rect canvas) {
 			rect_union(surface_tile_bounds(&l->pixels), surface_tile_bounds(&l->mask)));
 	}
 	if (rect_is_empty(r)) return true;
-	int g = (int)ceilf(grow);
 	return r.x0 - g >= lim.x0 && r.y0 - g >= lim.y0 && r.x1 + g <= lim.x1 && r.y1 + g <= lim.y1;
 }
 

@@ -157,19 +157,19 @@ static void random_stacks(PlatGpu *g, int nseeds) {
 		StackKinds k = build_random(&s, (uint32_t)sd);
 		long of = 0, op = 0, budget = (long)RW * RH / 100;
 		int mf = gpu_ref_diff(g, s.doc, 0, GPU_ROUTE_FULL, &of);
-		int mp = gpu_ref_diff(g, s.doc, (uint64_t)compose_gpu_census(s.doc, NULL), GPU_ROUTE_FULL, &op);
+		int mp = gpu_ref_diff(g, s.doc, (uint64_t)compose_gpu_census(s.doc, NULL), GPU_ROUTE_PARTIAL, &op);
 		int lim = k.lut3d ? 6 : 2;
 		bool okf = mf >= 0 && (k.step ? of <= budget : mf <= lim);
 		bool okp = mp >= 0 && (k.step ? op <= budget : mp <= lim);
 		if (!okf || !okp)
-			printf("  seed %3d (3d %d step %d): full max %d over %ld | tight-vram max %d over %ld\n", sd, k.lut3d, k.step, mf, of, mp, op);
+			printf("  seed %3d (3d %d step %d): full max %d over %ld | partial max %d over %ld\n", sd, k.lut3d, k.step, mf, of, mp, op);
 		bad_full += !okf; bad_part += !okp;
 		session_close_document(&s);
 	}
 	char msg[128];
 	snprintf(msg, sizeof msg, "A3: %d random stacks match the reference on the full route", nseeds);
 	check(bad_full == 0, msg);
-	snprintf(msg, sizeof msg, "A3: %d random stacks match the reference under tight VRAM budget", nseeds);
+	snprintf(msg, sizeof msg, "A3: %d random stacks match the reference on the partial route", nseeds);
 	check(bad_part == 0, msg);
 }
 
@@ -229,7 +229,7 @@ int main(void) {
 	GpuRoute rt = compose_gpu_choose_route(s.doc, plat_gpu_vram_bytes(g), &prefix);
 	check(rt == GPU_ROUTE_FULL && prefix == 0, "A3: route chooses GPU_ROUTE_FULL when census <= 70% VRAM");
 	GpuRoute rt_small = compose_gpu_choose_route(s.doc, 1024ULL * 1024ULL, &prefix);
-	check(rt_small == GPU_ROUTE_FULL && prefix == 0, "A3: route stays GPU_ROUTE_FULL when census > 70% VRAM");
+	check(rt_small == GPU_ROUTE_PARTIAL && prefix > 0, "A3: route chooses GPU_ROUTE_PARTIAL when census > 70% VRAM");
 	diff_gpu_vs_ref(cg, s.doc, 1, "A3: 8 blends + masks + clip + B/C <= 1/255");
 	session_close_document(&s);
 
