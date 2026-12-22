@@ -582,6 +582,7 @@ static void edit_split_start(CompCache *c, const Document *d, uint64_t gid, int 
 		c->split_id = c->edit_id; c->split_group = gid;
 		c->split_lo = lo; c->split_hi = hi; c->split_ab_from = c->edit_ab_from;
 	}
+	if (c->idx_edit_dirty) cache_ensure_index(c, d);
 	c->edit_active = true;
 	c->idx_edit_dirty = false;
 	c->lowres = pc_calloc((size_t)c->tw * c->th, 1, MEM_CACHE);

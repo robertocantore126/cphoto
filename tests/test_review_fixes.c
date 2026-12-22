@@ -462,6 +462,27 @@ static void m8_export_skips_hidden_group_children(void) {
 	check(exported == 1, "M8 m3_export_layers_to_dir skips visible children of hidden groups");
 }
 
+static void m11a_edit_split_flushes_idx_edit_dirty(void) {
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 512, 256, 0, "m11a");
+	cmd_run(&s, "layer.new");
+	surface_fill_rect(&doc_layer_mut(s.doc, 1)->pixels, rect_make(0, 0, 128, 128), (float[4]){ 1, 0, 0, 1 });
+	cmd_run(&s, "layer.new");
+	surface_fill_rect(&doc_layer_mut(s.doc, 2)->pixels, rect_make(0, 0, 128, 128), (float[4]){ 0, 1, 0, 1 });
+	settle(&s);
+	/* Move layer 1 into tile 1 and run cache_validate_identity (sets idx_edit_dirty=true) without cache_ensure_index. */
+	doc_layer_mut(s.doc, 1)->ox = 300;
+	cache_validate_identity(&s.cache, s.doc);
+	check(s.cache.idx_edit_dirty, "M11a setup leaves idx_edit_dirty pending for layer 1");
+	/* Starting a backdrop edit on layer 2 must flush pending idx_edit_dirty before composing TREE_TILE_BELOW. */
+	cache_backdrop_begin(&s.cache, s.doc, 2);
+	uint64_t tmp[4] = { 0 };
+	const uint64_t *bits = cache_tile_bits(&s.cache, s.doc, 1, 0, 0, tmp, 4);
+	check(bits && (bits[0] & (1ULL << 1)) != 0, "M11a edit_split_start flushes pending idx_edit_dirty into idx_tiles");
+	cache_backdrop_end(&s.cache);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -484,6 +505,7 @@ int main(void) {
 	h5_recipe_half_pixel_shift();
 	m6_smart_convert_settles_fx_first();
 	m8_export_skips_hidden_group_children();
+	m11a_edit_split_flushes_idx_edit_dirty();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
