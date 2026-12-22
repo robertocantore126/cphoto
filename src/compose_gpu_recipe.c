@@ -233,7 +233,8 @@ static bool eval_chain_gpu(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 	if (buf_idx >= 3) return false;
 	int xf = -1;
 	for (int i = n_nodes - 1; i >= 0; i--) {
-		if (r->nodes[i].kind == RECIPE_TRANSFORM || r->nodes[i].kind == RECIPE_RADIAL_BLUR) { xf = i; break; }
+		RecipeKind rk = r->nodes[i].kind;
+		if (rk == RECIPE_TRANSFORM || rk == RECIPE_RADIAL_BLUR || rk == RECIPE_DISTORT) { xf = i; break; }
 	}
 	if (xf < 0) {
 		if (!plat_gpu_recipe_upload(rc->gpu, buf_idx, base_grid(rc, &r->base, ox_l, oy_l, w, h, step), w, h)) return false;
@@ -243,6 +244,19 @@ static bool eval_chain_gpu(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 		return true;
 	}
 	const RecipeNode *xn = &r->nodes[xf];
+	if (xn->kind == RECIPE_DISTORT) {
+		Rect sb = xn->dom;
+		float sstep = fmaxf((float)MINI_STEP, (float)imax(rect_w(sb), rect_h(sb)) / 512.0f);
+		int sw = imax(1, (int)ceilf((float)rect_w(sb) / sstep)), sh = imax(1, (int)ceilf((float)rect_h(sb) / sstep));
+		if (!eval_chain_gpu(rc, res, luts, gen, r, xf, buf_idx + 1, sb.x0, sb.y0, sw, sh, sstep)) return false;
+		GpuRecipeStep st = { .kind = GPU_RECIPE_DISTORT, .flags = xn->sub_kind, .blend = xn->mode, .blur_r = xn->quality,
+			.sx0 = sb.x0, .sy0 = sb.y0, .sx1 = sb.x1, .sy1 = sb.y1,
+			.p = { xn->sub_kind == 0 ? xn->angle : xn->amount, 0, 0, 0 } };
+		if (!plat_gpu_recipe_run_transform(rc->gpu, buf_idx + 1, sw, sh, sb.x0, sb.y0, sstep, buf_idx, w, h, ox_l, oy_l, step, &st)) return false;
+		for (int i = xf + 1; i < n_nodes; i++)
+			if (!run_non_xform_node(rc, res, luts, gen, &r->nodes[i], buf_idx, ox_l, oy_l, w, h, step)) return false;
+		return true;
+	}
 	if (xn->kind == RECIPE_RADIAL_BLUR) {
 		Rect sb = xn->dom;
 		float sstep = fmaxf((float)MINI_STEP, (float)imax(rect_w(sb), rect_h(sb)) / 512.0f);

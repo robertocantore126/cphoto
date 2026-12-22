@@ -394,7 +394,8 @@ typedef enum {
 	GPU_RECIPE_MOTION_BLUR = 8,
 	GPU_RECIPE_UNSHARP_MASK = 9,
 	GPU_RECIPE_SURFACE_BLUR = 10,
-	GPU_RECIPE_RADIAL_BLUR = 11
+	GPU_RECIPE_RADIAL_BLUR = 11,
+	GPU_RECIPE_DISTORT = 12
 } GpuRecipeOpKind;
 typedef struct {
 	int kind;                /* GpuRecipeOpKind */

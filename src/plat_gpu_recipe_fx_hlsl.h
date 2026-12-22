@@ -117,4 +117,47 @@ static const char *HLSL_REC_RADIAL_BLUR =
 "    dst[id.y * dw + id.x] = a > 1e-6 ? float4((acc.rgb * inv) / a, a) : float4(0, 0, 0, 0);\n"
 "}\n";
 
+static const char *HLSL_REC_DISTORT =
+"cbuffer P : register(b0) { uint sw, sh, dw, dh; float sox, soy, sstep, dstep; float dox, doy, bx0, by0; float bw, bh, sub_kind, amt; float mode, qual, p0, p1; };\n"
+"StructuredBuffer<float4> src : register(t0);\n"
+"RWStructuredBuffer<float4> dst : register(u0);\n"
+"float4 sample_pm_d(float fx, float fy) {\n"
+"    float sx = fx - 0.5, sy = fy - 0.5;\n"
+"    int x0 = int(floor(sx)), y0 = int(floor(sy));\n"
+"    float tx = sx - float(x0), ty = sy - float(y0);\n"
+"    int xa = clamp(x0, 0, int(sw) - 1), xb = clamp(x0 + 1, 0, int(sw) - 1);\n"
+"    int ya = clamp(y0, 0, int(sh) - 1), yb = clamp(y0 + 1, 0, int(sh) - 1);\n"
+"    float4 p00 = src[uint(ya) * sw + uint(xa)], p10 = src[uint(ya) * sw + uint(xb)];\n"
+"    float4 p01 = src[uint(yb) * sw + uint(xa)], p11 = src[uint(yb) * sw + uint(xb)];\n"
+"    float a00 = p00.a * (1.0 - tx) * (1.0 - ty), a10 = p10.a * tx * (1.0 - ty);\n"
+"    float a01 = p01.a * (1.0 - tx) * ty, a11 = p11.a * tx * ty;\n"
+"    float a = a00 + a10 + a01 + a11;\n"
+"    return a > 1e-6 ? float4((p00.rgb * a00 + p10.rgb * a10 + p01.rgb * a01 + p11.rgb * a11) / a, a) : float4(0, 0, 0, 0);\n"
+"}\n"
+"[numthreads(16, 16, 1)]\n"
+"void main(uint3 id : SV_DispatchThreadID) {\n"
+"    if (id.x >= dw || id.y >= dh) return;\n"
+"    float px = dox + float(id.x) * dstep + 0.5, py = doy + float(id.y) * dstep + 0.5;\n"
+"    float hx = max(bw * 0.5, 1.0), hy = max(bh * 0.5, 1.0), rr = min(hx, hy);\n"
+"    float cx = bx0 + bw * 0.5, cy = by0 + bh * 0.5, sx = px, sy = py;\n"
+"    int sk = int(sub_kind + 0.5);\n"
+"    if (sk == 0) {\n" /* Twirl */
+"        float u = (px - cx) / hx, v = (py - cy) / hy, r = sqrt(u * u + v * v);\n"
+"        if (r < 1.0) { float t = amt * (3.14159265 / 180.0) * (1.0 - r), sn = sin(t), cs = cos(t); sx = cx + (u * cs - v * sn) * hx; sy = cy + (u * sn + v * cs) * hy; }\n"
+"    } else if (sk == 1) {\n" /* Pinch */
+"        float u = (px - cx) / hx, v = (py - cy) / hy, r = sqrt(u * u + v * v);\n"
+"        if (r > 0.0 && r < 1.0) { float k = pow(r, 1.0 - clamp(amt / 100.0, -1.0, 1.0) * 0.5) / r; sx = cx + u * k * hx; sy = cy + v * k * hy; }\n"
+"    } else if (sk == 2) {\n" /* Spherize */
+"        float a = clamp(amt / 100.0, -1.0, 1.0), u = mode > 1.5 ? 0.0 : (px - cx) / hx, v = (mode > 0.5 && mode < 1.5) ? 0.0 : (py - cy) / hy, r = sqrt(u * u + v * v);\n"
+"        if (r > 0.0 && r < 1.0) { float tgt = a >= 0.0 ? asin(r) * 2.0 / 3.14159265 : sin(r * 1.57079633); float k = (r + abs(a) * (tgt - r)) / r; if (mode < 1.5) sx = cx + u * k * hx; if (!(mode > 0.5 && mode < 1.5)) sy = cy + v * k * hy; }\n"
+"    } else if (sk == 3) {\n" /* Ripple */
+"        float len = qual < 0.5 ? 8.0 : qual > 1.5 ? 32.0 : 16.0, amp = (amt / 100.0) * len / 8.0;\n"
+"        sx = px + amp * sin(6.2831853 * (py - by0) / len); sy = py + amp * sin(6.2831853 * (px - bx0) / len);\n"
+"    } else if (sk == 4) {\n" /* Polar */
+"        if (mode < 0.5) { float th = atan2(-(px - 0.5 - cx), -(py - 0.5 - cy)); if (th <= 0.0) th += 6.2831853; float r = sqrt((px - 0.5 - cx) * (px - 0.5 - cx) + (py - 0.5 - cy) * (py - 0.5 - cy)); sx = bx0 + th / 6.2831853 * bw + 0.5; sy = by0 + r / rr * bh + 0.5; }\n"
+"        else { float th = (px - bx0 + 0.5) / max(bw, 1.0) * 6.2831853, r = (py - by0 - 0.5) / max(bh, 1.0) * rr; sx = cx - r * sin(th) + 0.5; sy = cy - r * cos(th) + 0.5; }\n"
+"    }\n"
+"    dst[id.y * dw + id.x] = sample_pm_d((sx - sox) / sstep, (sy - soy) / sstep);\n"
+"}\n";
+
 #endif
