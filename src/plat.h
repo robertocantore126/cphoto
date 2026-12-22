@@ -396,7 +396,8 @@ typedef enum {
 	GPU_RECIPE_SURFACE_BLUR = 10,
 	GPU_RECIPE_RADIAL_BLUR = 11,
 	GPU_RECIPE_DISTORT = 12,
-	GPU_RECIPE_LIQUIFY = 13
+	GPU_RECIPE_LIQUIFY = 13,
+	GPU_RECIPE_CAMERA_RAW = 14
 } GpuRecipeOpKind;
 typedef struct {
 	int kind;                /* GpuRecipeOpKind */
@@ -426,6 +427,7 @@ bool plat_gpu_recipe_run_liquify(PlatGpuRecipe *gr, int src_idx, int sw, int sh,
                                  int dst_idx, int dw, int dh,
                                  int dst_ox, int dst_oy, float dst_step,
                                  int dom_x0, int dom_y0, const float *disp, int gw, int gh, float cell);
+bool plat_gpu_recipe_run_camera_raw(PlatGpuRecipe *gr, int buf_idx, int w, int h, const float raw[10]);
 bool plat_gpu_recipe_store_slot(PlatGpuRecipe *gr, int buf_idx, int w, int h,
                                 int crop_x, int crop_y, int block, uint32_t dst_buf, uint32_t dst_slot);
 

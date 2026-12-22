@@ -32,7 +32,8 @@ typedef enum {
 	RECIPE_SURFACE_BLUR = 8,  /* edge-preserving bilateral blur (radius, threshold) */
 	RECIPE_RADIAL_BLUR = 9,   /* spin/zoom radial blur (amount, mode, quality, cx, cy) */
 	RECIPE_DISTORT = 10,      /* Twirl/Pinch/Spherize/Ripple/Polar */
-	RECIPE_LIQUIFY = 11       /* inverse-displacement grid (gw x gh float2) */
+	RECIPE_LIQUIFY = 11,      /* inverse-displacement grid (gw x gh float2) */
+	RECIPE_CAMERA_RAW = 12    /* 10-slider Camera Raw adjustment */
 } RecipeKind;
 
 typedef struct {
@@ -47,6 +48,7 @@ typedef struct {
 	float *disp;              /* RECIPE_LIQUIFY: owned copy of gw*gh*2 displacements */
 	int disp_gw, disp_gh;
 	float disp_cell;
+	float raw[10];            /* RECIPE_CAMERA_RAW: temp,tint,exp,contrast,hi,sh,wh,bl,vib,sat */
 	float angle, distance;    /* RECIPE_MOTION_BLUR */
 	Rect dom;                 /* blur domain */
 	double inv[9];            /* RECIPE_TRANSFORM: result to source */

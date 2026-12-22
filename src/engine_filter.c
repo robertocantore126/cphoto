@@ -324,13 +324,14 @@ bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_his
 	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
 	Rect dom = (masked || gen) ? doc_bounds(d) : rect_union(doc_bounds(d), r);
 	int dsub = k == FILTER_TWIRL ? 0 : k == FILTER_PINCH ? 1 : k == FILTER_SPHERIZE ? 2 : k == FILTER_RIPPLE ? 3 : k == FILTER_POLAR ? 4 : -1;
-	bool rec_ok = push_hist && !masked && !d->has_selection && (dsub >= 0 || k == FILTER_GAUSSIAN_BLUR || k == FILTER_BOX_BLUR || k == FILTER_MOTION_BLUR || k == FILTER_UNSHARP_MASK || k == FILTER_SURFACE_BLUR || k == FILTER_RADIAL_BLUR);
+	bool rec_ok = push_hist && !masked && !d->has_selection && (dsub >= 0 || k == FILTER_CAMERA_RAW || k == FILTER_GAUSSIAN_BLUR || k == FILTER_BOX_BLUR || k == FILTER_MOTION_BLUR || k == FILTER_UNSHARP_MASK || k == FILTER_SURFACE_BLUR || k == FILTER_RADIAL_BLUR);
 	LayerRecipe *draft = rec_ok ? layer_recipe_draft(l) : NULL;
 	bool later = filter_defer(d, sf, &p, r, dom, grow, gen);
 	if (draft) {
-		RecipeKind rk = dsub >= 0 ? RECIPE_DISTORT : k == FILTER_BOX_BLUR ? RECIPE_BOX_BLUR : k == FILTER_MOTION_BLUR ? RECIPE_MOTION_BLUR : k == FILTER_UNSHARP_MASK ? RECIPE_UNSHARP_MASK : k == FILTER_SURFACE_BLUR ? RECIPE_SURFACE_BLUR : k == FILTER_RADIAL_BLUR ? RECIPE_RADIAL_BLUR : RECIPE_GAUSSIAN_BLUR;
+		RecipeKind rk = dsub >= 0 ? RECIPE_DISTORT : k == FILTER_CAMERA_RAW ? RECIPE_CAMERA_RAW : k == FILTER_BOX_BLUR ? RECIPE_BOX_BLUR : k == FILTER_MOTION_BLUR ? RECIPE_MOTION_BLUR : k == FILTER_UNSHARP_MASK ? RECIPE_UNSHARP_MASK : k == FILTER_SURFACE_BLUR ? RECIPE_SURFACE_BLUR : k == FILTER_RADIAL_BLUR ? RECIPE_RADIAL_BLUR : RECIPE_GAUSSIAN_BLUR;
 		RecipeNode rn = { .kind = rk, .area = r, .radius = p.base.radius, .amount = p.base.amount, .threshold = p.base.threshold,
-			.angle = p.angle, .distance = p.distance, .cx = p.cx, .cy = p.cy, .mode = p.mode, .quality = p.quality, .sub_kind = dsub, .dom = dom };
+			.angle = p.angle, .distance = p.distance, .cx = p.cx, .cy = p.cy, .mode = p.mode, .quality = p.quality, .sub_kind = dsub, .dom = dom,
+			.raw = { p.dx, p.dy, p.base.amount, p.base.threshold, p.wl_min, p.wl_max, p.amp_min, p.amp_max, p.noise, p.sharpen } };
 		layer_recipe_note(l, draft, later ? &rn : NULL);
 	}
 	if (later) {

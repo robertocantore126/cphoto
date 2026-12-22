@@ -171,6 +171,8 @@ static bool run_non_xform_node(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLu
 		st.blend = (int)n->fill_blend;
 		st.flags = n->preserve_alpha ? 1 : 0;
 		return plat_gpu_recipe_run_step(rc->gpu, buf_idx, w, h, ox_l, oy_l, step, &st);
+	case RECIPE_CAMERA_RAW:
+		return plat_gpu_recipe_run_camera_raw(rc->gpu, buf_idx, w, h, n->raw);
 	case RECIPE_SURFACE_BLUR: {
 		if (n->radius / step < 0.5f) return true;
 		st.kind = GPU_RECIPE_SURFACE_BLUR;

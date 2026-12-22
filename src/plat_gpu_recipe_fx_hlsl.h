@@ -193,4 +193,28 @@ static const char *HLSL_REC_LIQUIFY =
 "    dst[id.y * dw + id.x] = sample_pm_l((dx + off.x - sox) / sstep, (dy + off.y - soy) / sstep);\n"
 "}\n";
 
+static const char *HLSL_REC_CAMERA_RAW =
+"cbuffer P : register(b0) { uint w, h, p0, p1; float exp_mul, wb_r, wb_g, wb_b; float c_fac, wp, bp, ends; float hi_s, sh_s, vib_s, sat_s; };\n"
+"RWStructuredBuffer<float4> buf : register(u0);\n"
+"[numthreads(16, 16, 1)]\n"
+"void main(uint3 id : SV_DispatchThreadID) {\n"
+"    if (id.x >= w || id.y >= h) return;\n"
+"    uint i = id.y * w + id.x;\n"
+"    float4 d = buf[i];\n"
+"    float r = clamp(d.r * exp_mul * wb_r, 0.0, 1.0);\n"
+"    float g = clamp(d.g * exp_mul * wb_g, 0.0, 1.0);\n"
+"    float b = clamp(d.b * exp_mul * wb_b, 0.0, 1.0);\n"
+"    float lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;\n"
+"    float hi_w = clamp((lum - 0.5) * 2.0, 0.0, 1.0);\n"
+"    float sh_w = clamp((0.5 - lum) * 2.0, 0.0, 1.0);\n"
+"    float adj = 1.0 + hi_s * hi_w + sh_s * sh_w;\n"
+"    r = clamp(((r * adj - bp) * ends - 0.5) * c_fac + 0.5, 0.0, 1.0);\n"
+"    g = clamp(((g * adj - bp) * ends - 0.5) * c_fac + 0.5, 0.0, 1.0);\n"
+"    b = clamp(((b * adj - bp) * ends - 0.5) * c_fac + 0.5, 0.0, 1.0);\n"
+"    float mx = max(r, max(g, b)), mn = min(r, min(g, b)), sat = mx - mn;\n"
+"    float vib = 1.0 + vib_s * (1.0 - sat) + sat_s;\n"
+"    float l2 = 0.2126 * r + 0.7152 * g + 0.0722 * b;\n"
+"    buf[i] = float4(clamp(l2 + (r - l2) * vib, 0.0, 1.0), clamp(l2 + (g - l2) * vib, 0.0, 1.0), clamp(l2 + (b - l2) * vib, 0.0, 1.0), d.a);\n"
+"}\n";
+
 #endif
