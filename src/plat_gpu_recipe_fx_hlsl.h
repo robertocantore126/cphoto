@@ -81,9 +81,8 @@ static const char *HLSL_REC_RADIAL_BLUR =
 "StructuredBuffer<float4> src : register(t0);\n"
 "RWStructuredBuffer<float4> dst : register(u0);\n"
 "float4 sample_pm_r(float fx, float fy) {\n"
-"    float sx = fx - 0.5, sy = fy - 0.5;\n"
-"    int x0 = int(floor(sx)), y0 = int(floor(sy));\n"
-"    float tx = sx - float(x0), ty = sy - float(y0);\n"
+"    int x0 = int(floor(fx)), y0 = int(floor(fy));\n"
+"    float tx = fx - float(x0), ty = fy - float(y0);\n"
 "    int xa = clamp(x0, 0, int(sw) - 1), xb = clamp(x0 + 1, 0, int(sw) - 1);\n"
 "    int ya = clamp(y0, 0, int(sh) - 1), yb = clamp(y0 + 1, 0, int(sh) - 1);\n"
 "    float4 p00 = src[uint(ya) * sw + uint(xa)], p10 = src[uint(ya) * sw + uint(xb)];\n"
@@ -112,7 +111,7 @@ static const char *HLSL_REC_RADIAL_BLUR =
 "            float sc = 1.0 - u * (amt / 200.0);\n"
 "            sx = cx + fx * sc; sy = cy + fy * sc;\n"
 "        }\n"
-"        acc += sample_pm_r((sx - sox) / sstep, (sy - soy) / sstep);\n"
+"        acc += sample_pm_r((sx - 0.5 - sox) / sstep, (sy - 0.5 - soy) / sstep);\n"
 "    }\n"
 "    float inv = 1.0 / float(n + 1); float a = acc.a * inv;\n"
 "    dst[id.y * dw + id.x] = float4(a > 1e-6 ? (acc.rgb * inv) / a : float3(0, 0, 0), dst[id.y * dw + id.x].a); /* dst holds the picture before the filter: its transparency stays */\n"
@@ -135,9 +134,8 @@ static const char *HLSL_REC_DISTORT =
 "    return src[uint(y) * sw + uint(x)];\n"
 "}\n"
 "float4 sample_pm_d(float fx, float fy, int edge) {\n"
-"    float sx = fx - 0.5, sy = fy - 0.5;\n"
-"    int x0 = int(floor(sx)), y0 = int(floor(sy));\n"
-"    float tx = sx - float(x0), ty = sy - float(y0);\n"
+"    int x0 = int(floor(fx)), y0 = int(floor(fy));\n"
+"    float tx = fx - float(x0), ty = fy - float(y0);\n"
 "    float4 p00 = get_d(x0, y0, edge), p10 = get_d(x0 + 1, y0, edge);\n"
 "    float4 p01 = get_d(x0, y0 + 1, edge), p11 = get_d(x0 + 1, y0 + 1, edge);\n"
 "    float a00 = p00.a * (1.0 - tx) * (1.0 - ty), a10 = p10.a * tx * (1.0 - ty);\n"
@@ -199,11 +197,11 @@ static const char *HLSL_REC_DISTORT =
 "            sx = cx + rs * cos(th); sy = cy + rs * sin(th);\n"
 "        }\n"
 "    } else if (sk == 8) {\n" /* self-Displace */
-"        float4 mp = sample_pm_d((px - sox) / sstep, (py - soy) / sstep, 1);\n"
+"        float4 mp = sample_pm_d((px - 0.5 - sox) / sstep, (py - 0.5 - soy) / sstep, 1);\n"
 "        sx = px + (mp.r - 0.5) * 2.0 * (p0 / 100.0) * 128.0;\n"
 "        sy = py + (mp.g - 0.5) * 2.0 * (p1 / 100.0) * 128.0;\n"
 "    }\n"
-"    dst[id.y * dw + id.x] = float4(sample_pm_d((sx - sox) / sstep, (sy - soy) / sstep, edge).rgb, dst[id.y * dw + id.x].a); /* as the Radial Blur */\n"
+"    dst[id.y * dw + id.x] = float4(sample_pm_d((sx - 0.5 - sox) / sstep, (sy - 0.5 - soy) / sstep, edge).rgb, dst[id.y * dw + id.x].a); /* as the Radial Blur */\n"
 "}\n";
 
 static const char *HLSL_REC_LIQUIFY =
@@ -212,9 +210,8 @@ static const char *HLSL_REC_LIQUIFY =
 "StructuredBuffer<float> disp : register(t1);\n"
 "RWStructuredBuffer<float4> dst : register(u0);\n"
 "float4 sample_pm_l(float fx, float fy) {\n"
-"    float sx = fx - 0.5, sy = fy - 0.5;\n"
-"    int x0 = int(floor(sx)), y0 = int(floor(sy));\n"
-"    float tx = sx - float(x0), ty = sy - float(y0);\n"
+"    int x0 = int(floor(fx)), y0 = int(floor(fy));\n"
+"    float tx = fx - float(x0), ty = fy - float(y0);\n"
 "    int xa = clamp(x0, 0, int(sw) - 1), xb = clamp(x0 + 1, 0, int(sw) - 1);\n"
 "    int ya = clamp(y0, 0, int(sh) - 1), yb = clamp(y0 + 1, 0, int(sh) - 1);\n"
 "    float4 p00 = src[uint(ya) * sw + uint(xa)], p10 = src[uint(ya) * sw + uint(xb)];\n"
@@ -237,7 +234,7 @@ static const char *HLSL_REC_LIQUIFY =
 "    float2 d00 = disp_at(uint(y0) * ugw + uint(x0)), d10 = disp_at(uint(y0) * ugw + uint(x1));\n"
 "    float2 d01 = disp_at(uint(y1) * ugw + uint(x0)), d11 = disp_at(uint(y1) * ugw + uint(x1));\n"
 "    float2 off = lerp(lerp(d00, d10, tx), lerp(d01, d11, tx), ty);\n"
-"    dst[id.y * dw + id.x] = sample_pm_l((dx + off.x - sox) / sstep, (dy + off.y - soy) / sstep);\n"
+"    dst[id.y * dw + id.x] = sample_pm_l((dx + off.x - 0.5 - sox) / sstep, (dy + off.y - 0.5 - soy) / sstep);\n"
 "}\n";
 
 static const char *HLSL_REC_CAMERA_RAW =

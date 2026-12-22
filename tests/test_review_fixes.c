@@ -362,6 +362,65 @@ static void m2_empty_vis_ready(void) {
 	view_tiles_destroy(vt);
 }
 
+static void h5_recipe_half_pixel_shift(void) {
+	PlatGpu *g = plat_gpu_create();
+	if (!g) { printf("  H5 skipped (no GPU)\n"); return; }
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 4096, 4096, 0, "h5");
+	cmd_run(&s, "layer.new");
+	/* Smooth horizontal wave (period 64 px) so a 0.5-screen-pixel shift at step=8 (4 px) is clearly visible. */
+	float *row = pc_alloc(4096u * 4u * sizeof(float), MEM_SCRATCH);
+	for (int x = 0; x < 4096; x++) {
+		float v = 0.5f + 0.5f * sinf((float)x * 6.2831853f / 64.0f);
+		row[x * 4 + 0] = v; row[x * 4 + 1] = v; row[x * 4 + 2] = v; row[x * 4 + 3] = 1.0f;
+	}
+	Layer *l = doc_layer_mut(s.doc, 1);
+	for (int y = 0; y < 4096; y += 256) {
+		float *band = pc_alloc(4096u * 256u * 4u * sizeof(float), MEM_SCRATCH);
+		for (int dy = 0; dy < 256; dy++) memcpy(band + (size_t)dy * 4096u * 4u, row, 4096u * 4u * sizeof(float));
+		surface_write_rgba_region(&l->pixels, rect_make(0, y, 4096, y + 256), band);
+		pc_free(band);
+	}
+	pc_free(row);
+	history_push(&s, "wave");
+	FilterExParams f;
+	filter_ex_defaults(FILTER_TWIRL, &f);
+	f.angle = 0.01f;
+	engine_filter_apply(&s, &f, true, NULL, 0);
+	defer_fill_stop();
+	check(s.doc->layers[1]->recipe != NULL, "H5 Twirl creates a deferred LayerRecipe");
+	PlatGpuViewParams vp = { .dst_w = 512, .dst_h = 512, .doc_w = 4096, .doc_h = 4096, .inv_zoom = 8.0, .mip_shift = 8, .bg_argb = 0xFF202020u, .checker_sz = 8 };
+	for (int n = 0; n < 200; n++) {
+		compose_gpu_view_frame(g, &s.cache, s.doc, &vp);
+		if (!compose_gpu_view_behind() && !compose_gpu_view_pending(&s.cache)) break;
+		plat_sleep(1);
+	}
+	float *gpu_px = pc_alloc(512u * 512u * 4u * sizeof(float), MEM_SCRATCH);
+	float *cpu_px = pc_alloc(512u * 512u * 4u * sizeof(float), MEM_SCRATCH);
+	bool rd = plat_gpu_read_view_rgba(g, 512, 512, gpu_px);
+	bool approx = s.doc->layers[1]->approx_shown != 0;
+	surface_realize(&s.doc->layers[1]->pixels);
+	session_pixels_poll(&s);
+	for (int n = 0; n < 200; n++) {
+		compose_gpu_view_frame(g, &s.cache, s.doc, &vp);
+		if (!compose_gpu_view_behind() && !compose_gpu_view_pending(&s.cache)) break;
+		plat_sleep(1);
+	}
+	rd = rd && plat_gpu_read_view_rgba(g, 512, 512, cpu_px);
+	double sum = 0.0; int cnt = 0;
+	for (int y = 128; y < 384; y++) for (int x = 128; x < 384; x++) {
+		sum += fabsf(gpu_px[(y * 512 + x) * 4] - cpu_px[(y * 512 + x) * 4]);
+		cnt++;
+	}
+	double mean = sum / (double)cnt;
+	printf("    H5 identity Twirl wave at step=8: mean diff %.4f (approx=%d, expect < 0.06)\n", mean, approx);
+	check(rd && approx && mean < 0.06, "H5 GPU recipe Distort matches realized CPU without 0.5-px shift");
+	pc_free(gpu_px); pc_free(cpu_px);
+	compose_gpu_view_drop();
+	plat_gpu_destroy(g);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -380,6 +439,7 @@ int main(void) {
 	h4_compose_below_cuts_after_cpu_tile();
 	m1_pic_state_reset();
 	m2_empty_vis_ready();
+	h5_recipe_half_pixel_shift();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
