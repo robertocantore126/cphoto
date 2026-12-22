@@ -1,6 +1,7 @@
 /* Free Transform projective warps (port of photocraft-algo transform.rs, EN9). */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "ops.h"
+#include "ops_warp.h"
 #include "job.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -40,7 +41,7 @@ double homography_w(const Homography *h, double x, double y) {
 	return h->m[6] * x + h->m[7] * y + h->m[8];
 }
 
-static double front_side(const Homography *h, double x0, double y0, double x1, double y1) {
+double ops_front_side(const Homography *h, double x0, double y0, double x1, double y1) {
 	double cx[4] = { x0, x1, x1, x0 }, cy[4] = { y0, y0, y1, y1 };
 	int ahead = 0;
 	for (int i = 0; i < 4; i++) if (homography_w(h, cx[i], cy[i]) > 0.0) ahead++;
@@ -194,7 +195,7 @@ void warp_quad_free_size(const double q[4][2], double cx, double cy, double *ow,
 	}
 }
 
-static bool corner_bounds(const double corners[4][2], Rect *out) {
+bool ops_corner_bounds(const double corners[4][2], Rect *out) {
 	double lim = (double)WARP_REACH;
 	double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
 	for (int i = 0; i < 4; i++) {
@@ -220,7 +221,7 @@ static bool compute_warp_corners(Rect r, const Homography *h, double corners[4][
 
 bool warp_output_bounds(Rect src_rect, const Homography *h, Rect *out) {
 	double corners[4][2];
-	return compute_warp_corners(src_rect, h, corners) && corner_bounds(corners, out);
+	return compute_warp_corners(src_rect, h, corners) && ops_corner_bounds(corners, out);
 }
 
 bool warp_output_clipped(Rect src_rect, const Homography *h) {
@@ -248,21 +249,6 @@ static __declspec(thread) Interrupt t_ops_intr;
 void ops_set_interrupt(Interrupt it) { t_ops_intr = it; }
 Interrupt ops_get_interrupt(void) { return t_ops_intr; }
 
-typedef struct { Rect r, cb; float *buf; Tile *tile; } WarpTileOut;
-
-typedef struct {
-	const Surface *src;
-	Rect src_rect;
-	Homography inv;
-	InterpMode interp;
-	bool has_side, has_front, crop_bilinear;
-	double side, w_lo, front;
-	int n, a, b0;
-	const Rect *tiles;
-	WarpTileOut *out;
-	Interrupt intr;
-} WarpJob;
-
 static int clip_tile_poly(const Homography *inv, Rect t, double s, double w_lo, double fp[6][2]) {
 	double tc[4][2] = { {t.x0, t.y0}, {t.x1, t.y0}, {t.x1, t.y1}, {t.x0, t.y1} };
 	double d[4];
@@ -281,7 +267,7 @@ static int clip_tile_poly(const Homography *inv, Rect t, double s, double w_lo, 
 	return np;
 }
 
-static Rect warp_tile_footprint(const WarpJob *j, Rect t) {
+Rect ops_warp_tile_footprint(const WarpJob *j, Rect t) {
 	Rect foot = j->src_rect;
 	if (j->has_side) {
 		double poly[6][2];
@@ -445,9 +431,10 @@ static inline bool warp_sample_ga_fast(const float *px, int fw, int ox, int oy,
 
 static _Thread_local float *t_warp_px;
 static _Thread_local size_t t_warp_cap;
+static _Thread_local bool t_warp_busy; /* reading the source may compute another deferred warp on this thread */
 
 static float *warp_px_acquire(size_t need, bool *own) {
-	if (need > (1u << 20)) { *own = true; return xmalloc_try(need * sizeof(float)); }
+	if (need > (1u << 20) || t_warp_busy) { *own = true; return xmalloc_try(need * sizeof(float)); }
 	*own = false;
 	if (need > t_warp_cap) {
 		float *nb = xmalloc_try(need * sizeof(float));
@@ -457,12 +444,19 @@ static float *warp_px_acquire(size_t need, bool *own) {
 	return t_warp_px;
 }
 
-static void warp_tile_worker(void *ctx, int idx) {
+static void warp_read(const Surface *src, Rect foot, float *px) {
+	bool was = t_warp_busy;
+	t_warp_busy = true;
+	surface_read_region(src, foot, px);
+	t_warp_busy = was;
+}
+
+void ops_warp_tile_worker(void *ctx, int idx) {
 	WarpJob *j = ctx;
 	Rect t = j->tiles[j->b0 + idx];
 	j->out[idx] = (WarpTileOut){ t, { 0, 0, 0, 0 }, NULL, NULL };
 	if (interrupt_cancelled(j->intr)) return;
-	Rect foot = warp_tile_footprint(j, t);
+	Rect foot = ops_warp_tile_footprint(j, t);
 	if (rect_is_empty(foot) || !surface_has_tiles_in(j->src, foot)) return;
 	int n = j->n, a = j->a, fw = rect_w(foot), fh = rect_h(foot);
 	bool use_crop_bi = j->crop_bilinear && j->interp == INTERP_BILINEAR;
@@ -471,7 +465,7 @@ static void warp_tile_worker(void *ctx, int idx) {
 	float *px = dense ? warp_px_acquire((size_t)fw * fh * n, &px_own) : NULL;
 	if (dense) {
 		if (!px) return;
-		surface_read_region(j->src, foot, px);
+		warp_read(j->src, foot, px);
 		size_t np = (size_t)fw * fh;
 #ifdef OPS_TF_SSE2
 		if (n == 4 && a == 3) {
@@ -606,7 +600,7 @@ static bool crop_surface_for_resize(const Surface *cur, Rect src_rect, Surface *
 	return true;
 }
 
-static bool warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, InterpMode interp,
+bool ops_warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, InterpMode interp,
 	const Rect *clip, const Rect *canvas, Surface *reduced) {
 	double cx = clip ? 0.0 : (src_rect->x0 + src_rect->x1) * 0.5;
 	double cy = clip ? 0.0 : (src_rect->y0 + src_rect->y1) * 0.5;
@@ -633,167 +627,4 @@ static bool warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, I
 	*h = homography_mul(h, &hs);
 	*src_rect = op_scaled_rect(*src_rect, f, f);
 	return true;
-}
-
-static bool warp_try_gpu(Surface *dst, const Surface *cur, Rect src_rect, Rect target,
-	const Homography *inv, InterpMode interp, bool has_front, double front) {
-	if (!CPHOTO_SW(CPHOTO_GPU_FILTERS) || cur->fmt.mode != MODE_RGB || !cur->fmt.alpha) return false;
-	uint64_t sn = (uint64_t)rect_w(src_rect) * (uint64_t)rect_h(src_rect);
-	uint64_t dn = (uint64_t)rect_w(target) * (uint64_t)rect_h(target);
-	if (dn < (256u << 10) || sn > (32u << 20) || dn > (32u << 20)) return false;
-	if (!surface_has_tiles_in(cur, src_rect)) return true;
-	PlatGpu *g = plat_gpu_shared();
-	if (!g) return false;
-	float *in_rgba = xmalloc_try((size_t)sn * 4 * sizeof(float));
-	float *out_rgba = xmalloc_try((size_t)dn * 4 * sizeof(float));
-	if (!in_rgba || !out_rgba) { xfree(in_rgba); xfree(out_rgba); return false; }
-	surface_read_rgba_region(cur, src_rect, in_rgba);
-	double mx = (target.x0 + target.x1) * 0.5, my = (target.y0 + target.y1) * 0.5, ox, oy, dx0, dx1, dy0, dy1;
-	homography_apply(inv, mx, my, &ox, &oy);
-	homography_apply(inv, mx + 1.0, my, &dx0, &dx1);
-	homography_apply(inv, mx, my + 1.0, &dy0, &dy1);
-	double fu = fabs(dx0 - ox) + fabs(dy0 - ox), fv = fabs(dx1 - oy) + fabs(dy1 - oy);
-	PlatGpuWarpParams wp = {
-		src_rect.x0, src_rect.y0, rect_w(src_rect), rect_h(src_rect),
-		target.x0, target.y0, rect_w(target), rect_h(target),
-		{ (float)inv->m[0], (float)inv->m[1], (float)inv->m[2], (float)inv->m[3], (float)inv->m[4],
-		  (float)inv->m[5], (float)inv->m[6], (float)inv->m[7], (float)inv->m[8] },
-		(float)((isfinite(fu) && fu > 1e-12) ? fu : 1.0),
-		(float)((isfinite(fv) && fv > 1e-12) ? fv : 1.0),
-		has_front ? (float)front : 0.0f, (int)interp
-	};
-	PC_ZONE_BEGIN("ops.transform.gpu", CAT_CPU);
-	bool ok = plat_gpu_warp(g, &wp, in_rgba, out_rgba);
-	PC_ZONE_END();
-	if (ok) {
-		surface_write_rgba_region(dst, target, out_rgba);
-		surface_prune(dst);
-	}
-	xfree(out_rgba);
-	xfree(in_rgba);
-	return ok;
-}
-
-static void warp_impl(Surface *dst, const Surface *src, Rect src_rect, const Homography *h_in, InterpMode interp,
-	const Rect *clip, bool crop_bilinear, const Rect *canvas) {
-	PC_ZONE_BEGIN("ops.transform", CAT_CPU);
-	{ TraceCaller tc = trace_caller_get(); PC_ZONE_NOTE("caller=%s layer=%lld", tc.caller ? tc.caller : "unknown", (long long)tc.id); }
-	PixelFormat fmt = src->fmt;
-	Surface converted = { 0 }, reduced = { 0 };
-	bool has_conv = false, has_red = false;
-	const Surface *cur = src;
-	if (!fmt.alpha) {
-		fmt = pf_make(fmt.mode, fmt.sample, true);
-		surface_convert_format(&converted, src, fmt);
-		cur = &converted;
-		has_conv = true;
-	}
-	float def[MAX_CHANNELS] = { 0 };
-	surface_init(dst, fmt, def);
-	Rect warp_cb = { 0, 0, 0, 0 };
-	if (rect_is_empty(src_rect) || (clip && rect_is_empty(*clip))) {
-		if (has_conv) surface_free(&converted);
-		PC_ZONE_END();
-		return;
-	}
-	Homography h = *h_in;
-	has_red = warp_prereduce(&cur, &src_rect, &h, interp, clip, canvas, &reduced);
-	Homography inv;
-	if (!homography_inverse(&h, &inv)) goto done;
-	double corners[4][2];
-	int sxs[4] = { src_rect.x0, src_rect.x1, src_rect.x1, src_rect.x0 };
-	int sys[4] = { src_rect.y0, src_rect.y0, src_rect.y1, src_rect.y1 };
-	for (int i = 0; i < 4; i++) homography_apply(&h, (double)sxs[i], (double)sys[i], &corners[i][0], &corners[i][1]);
-	double pxs[4] = { src_rect.x0 - 1.0, src_rect.x1 + 1.0, src_rect.x1 + 1.0, src_rect.x0 - 1.0 };
-	double pys[4] = { src_rect.y0 - 1.0, src_rect.y0 - 1.0, src_rect.y1 + 1.0, src_rect.y1 + 1.0 };
-	double max_fw = 0.0;
-	bool all_pos = true, all_neg = true;
-	for (int i = 0; i < 4; i++) {
-		double fw = homography_w(&h, pxs[i], pys[i]);
-		if (fw <= 0.0) all_pos = false;
-		if (fw >= 0.0) all_neg = false;
-		if (fabs(fw) > max_fw) max_fw = fabs(fw);
-	}
-	bool has_side = all_pos || all_neg;
-	double side = all_pos ? 1.0 : -1.0, w_lo = max_fw > 0.0 ? 1.0 / max_fw : 0.0;
-	bool has_front = !has_side;
-	double front = 1.0;
-	if (has_front) {
-		if (clip) {
-			bool cp = true, cn = true;
-			int cxs[4] = { clip->x0, clip->x1, clip->x1, clip->x0 }, cys[4] = { clip->y0, clip->y0, clip->y1, clip->y1 };
-			for (int i = 0; i < 4; i++) {
-				double w = homography_w(&inv, cxs[i], cys[i]);
-				if (w <= 0.0) cp = false; if (w >= 0.0) cn = false;
-			}
-			front = cp ? 1.0 : cn ? -1.0 : front_side(&h, src_rect.x0, src_rect.y0, src_rect.x1, src_rect.y1);
-		} else {
-			front = front_side(&h, src_rect.x0, src_rect.y0, src_rect.x1, src_rect.y1);
-		}
-	}
-	Rect bounds, target;
-	bool has_b = corner_bounds(corners, &bounds);
-	if (clip && has_b && has_side) target = rect_isect(bounds, *clip);
-	else if (clip) target = *clip;
-	else if (has_b) target = bounds;
-	else goto done;
-	if (rect_is_empty(target)) goto done;
-	if (!crop_bilinear && !interrupt_cancelled(t_ops_intr) &&
-		warp_try_gpu(dst, cur, src_rect, target, &inv, interp, has_front, front))
-		goto done;
-	int tx0 = tile_of(target.x0), tx1 = tile_of(target.x1 - 1);
-	int ty0 = tile_of(target.y0), ty1 = tile_of(target.y1 - 1);
-	int ntiles = (tx1 - tx0 + 1) * (ty1 - ty0 + 1), nt = 0;
-	Rect *tiles = xmalloc((size_t)ntiles * sizeof(Rect));
-	for (int ty = ty0; ty <= ty1; ty++)
-		for (int tx = tx0; tx <= tx1; tx++) {
-			Rect tr = rect_isect(tile_rect(tx, ty), target);
-			if (!rect_is_empty(tr)) tiles[nt++] = tr;
-		}
-	int n = pf_channels(fmt), a = n - 1;
-	int group = imax(par_threads() * 2, 1);
-	WarpTileOut *chunk = xmalloc((size_t)group * sizeof(WarpTileOut));
-	Interrupt intr = t_ops_intr;
-	for (int b0 = 0; b0 < nt; b0 += group) {
-		if (interrupt_cancelled(intr)) break;
-		int cnt = imin(group, nt - b0);
-		WarpJob job = { cur, src_rect, inv, interp, has_side, has_front, crop_bilinear, side, w_lo, front, n, a, b0, tiles, chunk, intr };
-		{ PC_ZONE_BEGIN("ops.transform_warp", CAT_WORKER); par_for(cnt, warp_tile_worker, &job); PC_ZONE_END(); }
-		{ PC_ZONE_BEGIN("ops.transform_write", CAT_WORKER);
-		for (int i = 0; i < cnt; i++) {
-			if (chunk[i].tile) {
-				if (!interrupt_cancelled(intr)) { surface_put_tile(dst, tile_of(chunk[i].r.x0), tile_of(chunk[i].r.y0), chunk[i].tile); warp_cb = rect_union(warp_cb, chunk[i].cb); }
-				else tile_release(chunk[i].tile);
-			} else if (chunk[i].buf) {
-				if (!interrupt_cancelled(intr)) { surface_write_region(dst, chunk[i].r, chunk[i].buf); warp_cb = rect_union(warp_cb, chunk[i].cb); }
-				xfree(chunk[i].buf);
-			}
-		}
-		PC_ZONE_END(); }
-		interrupt_progress(intr, (float)(b0 + cnt) / (float)nt);
-	}
-	xfree(chunk);
-	xfree(tiles);
-done:
-	if (has_red) surface_free(&reduced);
-	if (has_conv) surface_free(&converted);
-	if (!(fmt.sample == SAMPLE_U8 && fmt.alpha && (fmt.mode == MODE_RGB || fmt.mode == MODE_GRAYSCALE) && dst->def[0] == 0.0f && dst->def[pf_channels(fmt) - 1] == 0.0f)) surface_prune(dst);
-	if (!rect_is_empty(warp_cb) && !interrupt_cancelled(t_ops_intr)) surface_bounds_set(dst, warp_cb);
-	PC_ZONE_END();
-}
-
-void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp) {
-	warp_impl(dst, src, src_rect, h, interp, NULL, false, NULL);
-}
-
-void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip) {
-	warp_impl(dst, src, src_rect, h, interp, &clip, false, NULL);
-}
-
-void op_warp_surface_clipped_for_crop(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip) {
-	warp_impl(dst, src, src_rect, h, interp, &clip, true, NULL);
-}
-
-void op_warp_surface_clipped_for_crop_in_canvas(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip, Rect canvas) {
-	warp_impl(dst, src, src_rect, h, interp, &clip, true, &canvas);
 }

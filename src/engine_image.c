@@ -10,29 +10,21 @@
 #define M_PI 3.14159265358979323846
 #endif
 
-static void translate_inplace(Surface *sf, int dx, int dy) {
-	if (!dx && !dy) return;
-	Surface moved;
-	surface_translated(&moved, sf, dx, dy);
-	surface_free(sf);
-	*sf = moved;
-}
-
 void engine_bake_offset(const Document *d, Layer *l) {
 	if (!l || (!l->ox && !l->oy)) return;
 	int dx = l->ox, dy = l->oy;
-	if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, dx, dy);
+	if (l->kind == LAYER_RASTER) surface_defer_shift(&l->pixels, dx, dy);
 	else if (l->kind == LAYER_SMART) {
-		translate_inplace(&l->pixels, dx, dy);
+		surface_defer_shift(&l->pixels, dx, dy);
 		layer_smart_offset(l, dx, dy);
 	} else if (l->kind == LAYER_TEXT && l->text) {
-		translate_inplace(&l->pixels, dx, dy);
+		surface_defer_shift(&l->pixels, dx, dy);
 		text_translate(layer_text_mut(l), (double)dx, (double)dy);
 	} else if (l->kind == LAYER_SHAPE && l->shape) {
-		translate_inplace(&l->pixels, dx, dy);
+		surface_defer_shift(&l->pixels, dx, dy);
 		shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
 	}
-	if (l->has_mask) translate_inplace(&l->mask, dx, dy);
+	if (l->has_mask) surface_defer_shift(&l->mask, dx, dy);
 	layer_fill_translate(l, dx, dy);
 	if (l->fx && l->fx->has_ref) {
 		Fx *fx = layer_fx_mut(l);
@@ -47,8 +39,8 @@ void engine_bake_offset(const Document *d, Layer *l) {
 		layer_rebuild_fx(d, l);
 	} else if (l->fx_stack) {
 		FxStack *st = layer_fx_stack_mut(l);
-		for (int i = 0; i < st->next; i++) translate_inplace(&st->ext[i].pixels, dx, dy);
-		for (int i = 0; i < st->nover; i++) translate_inplace(&st->over[i].pixels, dx, dy);
+		for (int i = 0; i < st->next; i++) surface_defer_shift(&st->ext[i].pixels, dx, dy);
+		for (int i = 0; i < st->nover; i++) surface_defer_shift(&st->over[i].pixels, dx, dy);
 	}
 }
 
@@ -92,6 +84,16 @@ static void scale_fx_styles(Fx *fx, float k) {
 		e->distance *= k;
 		e->size *= k;
 	}
+}
+
+/* A hidden layer still in the file: a change waits with it. */
+static bool is_pending_raster(const Layer *l) { return l->kind == LAYER_RASTER && layer_is_pending(l) && !l->ox && !l->oy; }
+
+typedef struct { double sx, sy; ResampleMode mode; Rect canvas; } ResizeLater;
+static void resize_later(Layer *l, void *vp) {
+	const ResizeLater *q = vp;
+	op_resize_surface_deferred(&l->pixels, q->sx, q->sy, q->mode, q->canvas);
+	if (l->has_mask) op_resize_surface_deferred(&l->mask, q->sx, q->sy, RESAMPLE_BILINEAR, q->canvas);
 }
 
 bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, ResampleMode mode, bool scale_styles) {
@@ -142,13 +144,19 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 	float k = (float)((sx + sy) * 0.5);
 	Rect canvas = doc_bounds(d);
 	for (int i = 0; i < d->nlayers; i++) {
+		if (is_pending_raster(d->layers[i])) {
+			ResizeLater *q = xmalloc(sizeof *q);
+			*q = (ResizeLater){ sx, sy, mode, canvas };
+			Layer *m = doc_layer_meta_mut(d, i);
+			if (layer_lazy_then(m, resize_later, q, op_scaled_rect(m->lazy->bounds, sx, sy))) {
+				if (scale_styles && m->fx) scale_fx_styles(layer_fx_mut(m), k);
+				continue;
+			}
+		}
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
 		if (l->kind == LAYER_RASTER) {
-			Surface scaled;
-			op_resize_surface_in_canvas(&scaled, &l->pixels, sx, sy, mode, canvas);
-			surface_free(&l->pixels);
-			l->pixels = scaled;
+			op_resize_surface_deferred(&l->pixels, sx, sy, mode, canvas);
 		} else if (l->kind == LAYER_SMART && l->smart) {
 			SmartData *sd = layer_smart_mut(l);
 			for (int q = 0; q < 4; q++) { sd->quad[q][0] *= sx; sd->quad[q][1] *= sy; }
@@ -172,10 +180,7 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 			shape_transform(layer_shape_mut(l), &hs, true);
 		}
 		if (l->has_mask) {
-			Surface scaled;
-			op_resize_surface_in_canvas(&scaled, &l->mask, sx, sy, RESAMPLE_BILINEAR, canvas);
-			surface_free(&l->mask);
-			l->mask = scaled;
+			op_resize_surface_deferred(&l->mask, sx, sy, RESAMPLE_BILINEAR, canvas);
 		}
 		if (scale_styles && l->fx) scale_fx_styles(layer_fx_mut(l), k);
 	}
@@ -208,10 +213,29 @@ static void ext_rgba(const Session *s, ExtColorKind ext, float rgba[4]) {
 	}
 }
 
+/* r of dst with the colour vp under it. */
+static void colour_under(Surface *dst, const Surface *src, Rect r, const void *vp) {
+	(void)src;
+	const float *px = vp;
+	int n = pf_channels(dst->fmt), a = n - 1;
+	float pa = px[a];
+	size_t np = (size_t)rect_w(r) * rect_h(r);
+	float *d = xmalloc(np * n * sizeof(float));
+	surface_read_region(dst, r, d);
+	for (size_t i = 0; i < np; i++) {
+		float *p = d + i * n;
+		float ta = p[a], oa = ta + pa * (1.0f - ta);
+		for (int c = 0; c < a; c++) p[c] = oa > 0.0f ? (p[c] * ta + px[c] * pa * (1.0f - ta)) / oa : 0.0f;
+		p[a] = oa;
+	}
+	surface_write_region(dst, r, d);
+	xfree(d);
+}
+
 static void fill_bg_extension(Surface *surf, Rect canvas, Rect old, const float rgba[4]) {
 	float px[MAX_CHANNELS] = { 0 };
 	pf_from_rgba(surf->fmt, rgba, px);
-	Rect keep = rect_isect(rect_isect(surface_content_bounds(surf), old), canvas);
+	Rect keep = rect_is_empty(old) ? old : rect_isect(rect_isect(surface_content_bounds(surf), old), canvas);
 	Rect strips[4];
 	int ns = 0;
 	if (rect_is_empty(keep)) {
@@ -222,8 +246,6 @@ static void fill_bg_extension(Surface *surf, Rect canvas, Rect old, const float 
 		strips[ns++] = rect_make(canvas.x0, keep.y0, keep.x0, keep.y1);
 		strips[ns++] = rect_make(keep.x1, keep.y0, canvas.x1, keep.y1);
 	}
-	int n = pf_channels(surf->fmt), a = n - 1;
-	float pa = surf->fmt.alpha ? px[a] : 1.0f;
 	for (int s = 0; s < ns; s++) {
 		Rect r = strips[s];
 		if (rect_is_empty(r)) continue;
@@ -231,71 +253,50 @@ static void fill_bg_extension(Surface *surf, Rect canvas, Rect old, const float 
 			surface_fill_rect(surf, r, px);
 			continue;
 		}
-		size_t np = (size_t)rect_w(r) * rect_h(r);
-		float *d = xmalloc(np * n * sizeof(float));
-		surface_read_region(surf, r, d);
-		for (size_t i = 0; i < np; i++) {
-			float *p = d + i * n;
-			float ta = p[a], oa = ta + pa * (1.0f - ta);
-			for (int c = 0; c < a; c++) p[c] = oa > 0.0f ? (p[c] * ta + px[c] * pa * (1.0f - ta)) / oa : 0.0f;
-			p[a] = oa;
-		}
-		surface_write_region(surf, r, d);
-		xfree(d);
+		DeferOp op = { .fn = colour_under, .params = px, .psize = sizeof px, .all_tiles = true, .cheap = true, .sampled = true };
+		surface_defer_op(surf, r, &op);
 	}
+	defer_fill(surf);
+}
+
+static bool map_pending(Document *d, int i, PixMap m, const Rect *clip) {
+	return is_pending_raster(d->layers[i]) && layer_lazy_map(doc_layer_meta_mut(d, i), m, clip);
 }
 
 static void translate_doc(Document *d, int dx, int dy) {
 	if (!dx && !dy) return;
 	for (int i = 0; i < d->nlayers; i++) {
+		if (map_pending(d, i, (PixMap){ 1, 0, -dx, 0, 1, -dy }, NULL)) {
+			const Layer *c = d->layers[i];
+			if (c->fx && c->fx->has_ref) { Fx *fx = layer_fx_mut(doc_layer_meta_mut(d, i)); fx->ref[0] += dx; fx->ref[1] += dy; }
+			continue;
+		}
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
-		if (l->kind == LAYER_RASTER) translate_inplace(&l->pixels, dx, dy);
+		if (l->kind == LAYER_RASTER) surface_defer_shift(&l->pixels, dx, dy);
 		else if (l->kind == LAYER_SMART) {
-			translate_inplace(&l->pixels, dx, dy);
+			surface_defer_shift(&l->pixels, dx, dy);
 			layer_smart_offset(l, dx, dy);
 		} else if (l->kind == LAYER_TEXT && l->text) {
-			translate_inplace(&l->pixels, dx, dy);
+			surface_defer_shift(&l->pixels, dx, dy);
 			text_translate(layer_text_mut(l), (double)dx, (double)dy);
 		} else if (l->kind == LAYER_SHAPE && l->shape) {
-			translate_inplace(&l->pixels, dx, dy);
+			surface_defer_shift(&l->pixels, dx, dy);
 			shape_translate(layer_shape_mut(l), (float)dx, (float)dy);
 		}
-		if (l->has_mask) translate_inplace(&l->mask, dx, dy);
+		if (l->has_mask) surface_defer_shift(&l->mask, dx, dy);
 		if (l->fx && l->fx->has_ref) {
 			Fx *fx = layer_fx_mut(l);
 			fx->ref[0] += dx;
 			fx->ref[1] += dy;
 		}
 	}
-	if (d->has_selection) translate_inplace(&d->selection, dx, dy);
+	if (d->has_selection) surface_defer_shift(&d->selection, dx, dy);
 	/* saved alpha channels are document pixels too: Load Selection reads them in place */
-	for (int i = 0; i < d->nchannels; i++) translate_inplace(&d->channels[i].data, dx, dy);
+	for (int i = 0; i < d->nchannels; i++) surface_defer_shift(&d->channels[i].data, dx, dy);
 }
 
 void engine_doc_translate(Document *d, int dx, int dy) { translate_doc(d, dx, dy); }
-
-static void crop_surface_to(Surface *sf, Rect r, bool prune) {
-	Rect cr = rect_isect(surface_tile_bounds(sf), r);
-	Surface out;
-	surface_init(&out, sf->fmt, sf->def);
-	if (!rect_is_empty(cr)) {
-		int n = pf_channels(sf->fmt);
-		for (int ty = tile_of(cr.y0); ty <= tile_of(cr.y1 - 1); ty++) {
-			for (int tx = tile_of(cr.x0); tx <= tile_of(cr.x1 - 1); tx++) {
-				Rect tr = rect_isect(tile_rect(tx, ty), cr);
-				if (rect_is_empty(tr)) continue;
-				float *buf = xmalloc((size_t)rect_w(tr) * rect_h(tr) * n * sizeof(float));
-				surface_read_region(sf, tr, buf);
-				surface_write_region(&out, tr, buf);
-				xfree(buf);
-			}
-		}
-	}
-	if (prune) surface_prune(&out);
-	surface_free(sf);
-	*sf = out;
-}
 
 static void unlock_background_layer(Layer *bg) {
 	if (!bg || !bg->is_background) return;
@@ -316,6 +317,7 @@ bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKin
 	if (nw == ow && nh == oh) return false;
 	int dx = (int)llround((double)(nw - ow) * (ax * 0.5));
 	int dy = (int)llround((double)(nh - oh) * (ay * 0.5));
+	uint8_t *keep = session_fx_movable(s, rect_xywh(-dx, -dy, nw, nh), false);
 	translate_doc(d, dx, dy);
 	d->w = nw;
 	d->h = nh;
@@ -323,8 +325,8 @@ bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKin
 	ext_rgba(s, ext, rgba);
 	bool grew = nw > ow || nh > oh;
 	for (int i = 0; i < d->nlayers; i++) {
+		if (!d->layers[i]->is_background) continue; /* making it writable would load it */
 		Layer *l = doc_layer_mut(d, i);
-		if (!l->is_background) continue;
 		if (ext == EXT_TRANSPARENT && grew) unlock_background_layer(l);
 		else if (rgba[3] > 0.0f && l->kind == LAYER_RASTER)
 			fill_bg_extension(&l->pixels, doc_bounds(d), rect_xywh(dx, dy, ow, oh), rgba);
@@ -333,7 +335,7 @@ bool session_canvas_size(Session *s, int nw, int nh, int ax, int ay, ExtColorKin
 	sel_normalize(d);
 	s->sel_changed = true;
 	rebuild_all_smart(s);
-	refresh_all_fx(s);
+	session_fx_moved(s, keep, dx, dy);
 	session_resize_cache(s);
 	history_push(s, "Canvas Size");
 	return true;
@@ -343,22 +345,26 @@ static bool apply_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_ba
 	if (!s || !s->doc || rect_is_empty(r)) return false;
 	Document *d = s->doc;
 	int ow = d->w, oh = d->h;
+	uint8_t *keep = session_fx_movable(s, r, delete_pixels);
 	bool extends = r.x0 < 0 || r.y0 < 0 || r.x1 > ow || r.y1 > oh;
 	for (int i = 0; i < d->nlayers; i++) {
+		if (is_pending_raster(d->layers[i])) {
+			if (!delete_pixels || (!d->layers[i]->has_mask && map_pending(d, i, (PixMap){ 1, 0, 0, 0, 1, 0 }, &r))) continue;
+		}
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
-		if (delete_pixels && l->kind == LAYER_RASTER) crop_surface_to(&l->pixels, r, !l->is_background);
+		if (delete_pixels && l->kind == LAYER_RASTER) surface_defer_crop(&l->pixels, r);
 	}
 	if (delete_pixels)
-		for (int i = 0; i < d->nchannels; i++) crop_surface_to(&d->channels[i].data, r, true);
+		for (int i = 0; i < d->nchannels; i++) surface_defer_crop(&d->channels[i].data, r);
 	translate_doc(d, -r.x0, -r.y0);
 	d->w = rect_w(r);
 	d->h = rect_h(r);
 	if (extends) {
 		float bg[4] = { s->bg[0], s->bg[1], s->bg[2], 1.0f };
 		for (int i = 0; i < d->nlayers; i++) {
+			if (!d->layers[i]->is_background) continue; /* making it writable would load it */
 			Layer *l = doc_layer_mut(d, i);
-			if (!l->is_background) continue;
 			if (!delete_pixels && !keep_background) unlock_background_layer(l);
 			else if (l->kind == LAYER_RASTER)
 				fill_bg_extension(&l->pixels, doc_bounds(d), rect_xywh(-r.x0, -r.y0, ow, oh), bg);
@@ -368,7 +374,7 @@ static bool apply_crop_rect(Session *s, Rect r, bool delete_pixels, bool keep_ba
 	sel_none(d);
 	s->sel_changed = true;
 	rebuild_all_smart(s);
-	refresh_all_fx(s);
+	session_fx_moved(s, keep, -r.x0, -r.y0);
 	session_resize_cache(s);
 	return true;
 }
@@ -402,9 +408,7 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 			? (Homography){{ -1.0, 0.0, (double)ow, 0.0, -1.0, (double)oh, 0.0, 0.0, 1.0 }}
 			: (Homography){{ 0.0, 1.0, 0.0, -1.0, 0.0, (double)ow, 0.0, 0.0, 1.0 }});
 	for (int i = 0; i < d->nlayers; i++) {
-		const Layer *ro = d->layers[i];
-		if (ro->kind == LAYER_RASTER && layer_is_pending(ro) && !ro->ox && !ro->oy &&
-			layer_lazy_map(doc_layer_meta_mut(d, i), turn_map(ow, oh, turns), NULL)) continue;
+		if (map_pending(d, i, turn_map(ow, oh, turns), NULL)) continue;
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
 		if (l->kind == LAYER_RASTER) rotate_surface_90(&l->pixels, ow, oh, turns);
@@ -437,6 +441,16 @@ bool session_rotate_canvas_90(Session *s, int turns_cw) {
 	return true;
 }
 
+typedef struct { Homography h; InterpMode interp; } RotateLater;
+static void rotate_later(Layer *l, void *vp) {
+	const RotateLater *q = vp;
+	Surface rot;
+	op_warp_surface_deferred(&rot, &l->pixels, surface_content_bounds(&l->pixels), &q->h, q->interp);
+	surface_free(&l->pixels);
+	l->pixels = rot;
+	if (l->has_mask) engine_warp_mask_preserve(&l->mask, &q->h, q->interp);
+}
+
 static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homography *out_h) {
 	if (!s || !s->doc || !isfinite(deg_cw)) return false;
 	double rem = fmod(deg_cw, 360.0);
@@ -451,12 +465,17 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 	Homography h = {{ cs, -sn, nx - (cs * cx - sn * cy), sn, cs, ny - (sn * cx + cs * cy), 0.0, 0.0, 1.0 }};
 	float bg[4] = { s->bg[0], s->bg[1], s->bg[2], 1.0f };
 	for (int i = 0; i < d->nlayers; i++) {
+		if (is_pending_raster(d->layers[i]) && !d->layers[i]->is_background) {
+			RotateLater *q = xmalloc(sizeof *q);
+			*q = (RotateLater){ h, interp };
+			if (layer_lazy_then(doc_layer_meta_mut(d, i), rotate_later, q, rect_make(0, 0, nw, nh))) continue;
+		}
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
 		if (l->kind == LAYER_RASTER) {
 			Rect sb = surface_content_bounds(&l->pixels);
 			Surface rot;
-			op_warp_surface(&rot, &l->pixels, sb, &h, interp);
+			op_warp_surface_deferred(&rot, &l->pixels, sb, &h, interp);
 			if (l->is_background) fill_bg_extension(&rot, rect_make(0, 0, nw, nh), rect_make(0, 0, 0, 0), bg);
 			surface_free(&l->pixels);
 			l->pixels = rot;
@@ -583,18 +602,22 @@ bool session_reveal_all(Session *s) {
 	return session_crop_rect(s, b, false, true, "Reveal All");
 }
 
+static void convert_later(Layer *l, void *vp) { surface_defer_convert(&l->pixels, *(const PixelFormat *)vp); }
+
+static bool convert_pending(Document *d, int i, PixelFormat dst) {
+	if (!is_pending_raster(d->layers[i])) return false;
+	Layer *m = doc_layer_meta_mut(d, i);
+	PixelFormat *q = xmalloc(sizeof *q);
+	*q = dst;
+	return layer_lazy_then(m, convert_later, q, m->lazy->bounds);
+}
+
 static void convert_layer_format(const Document *d, Layer *l, PixelFormat dst) {
 	if (l->kind == LAYER_RASTER) {
-		Surface conv;
-		surface_convert_format(&conv, &l->pixels, dst);
-		surface_free(&l->pixels);
-		l->pixels = conv;
+		surface_defer_convert(&l->pixels, dst);
 	} else if (l->kind == LAYER_SMART && l->smart) {
 		SmartData *sd = layer_smart_mut(l);
-		Surface conv;
-		surface_convert_format(&conv, &sd->source, dst);
-		surface_free(&sd->source);
-		sd->source = conv;
+		surface_defer_convert(&sd->source, dst);
 		smart_rebuild_layer(d, l);
 	}
 }
@@ -606,7 +629,7 @@ bool session_convert_mode(Session *s, ColorMode mode) {
 	d->mode = mode;
 	PixelFormat dst = doc_layer_format(d);
 	for (int i = 0; i < d->nlayers; i++)
-		convert_layer_format(d, doc_layer_mut(d, i), dst);
+		if (!convert_pending(d, i, dst)) convert_layer_format(d, doc_layer_mut(d, i), dst);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, mode == MODE_GRAYSCALE ? "Grayscale" : "RGB Color");
@@ -619,16 +642,9 @@ bool session_convert_depth(Session *s, SampleType depth) {
 	if (d->depth == depth) return false;
 	d->depth = depth;
 	PixelFormat dst = doc_layer_format(d);
-	for (int i = 0; i < d->nlayers; i++) {
-		Layer *l = doc_layer_mut(d, i);
-		convert_layer_format(d, l, dst);
-		if (l->has_mask) {
-			Surface mconv;
-			surface_convert_format(&mconv, &l->mask, pf_make(MODE_GRAYSCALE, depth, false));
-			surface_free(&l->mask);
-			l->mask = mconv;
-		}
-	}
+	/* masks stay at 8 bits: new masks are, and so is the file (a 16-bit one could not be opened again) */
+	for (int i = 0; i < d->nlayers; i++)
+		if (!convert_pending(d, i, dst)) convert_layer_format(d, doc_layer_mut(d, i), dst);
 	refresh_all_fx(s);
 	session_resize_cache(s);
 	history_push(s, sample_name(depth));

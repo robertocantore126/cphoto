@@ -473,38 +473,65 @@ void layer_lazy_share(Layer *l) {
 
 bool layer_is_pending(const Layer *l) { return l->lazy && l->lazy_state != 2; }
 
-typedef struct { LayerLazy *in; PixMap m; bool clipped; Rect clip; } LazyMap;
+typedef struct { LayerLazy *in; PixMap m; bool clipped; Rect clip; LazyThen fn; void *arg; PixelFormat px_fmt, mask_fmt; float px_def[MAX_CHANNELS], mask_def[MAX_CHANNELS]; } LazyMap;
 
 static bool lazy_map_decode(Layer *l, void *vp) {
 	LazyMap *c = vp;
 	Layer t = *l; /* the file's own surfaces are loaded into the copy's fields, then moved into l */
 	t.lazy = c->in;
+	surface_init(&t.pixels, c->px_fmt, c->px_def); /* fn may change the format */
+	surface_init(&t.mask, c->mask_fmt, c->mask_def);
 	bool ok = layer_lazy_take(&t) || (c->in->decode ? c->in->decode(&t, c->in->ctx) : true);
 	if (ok) layer_lazy_share(&t);
 	l->pixels = t.pixels;
 	l->mask = t.mask;
 	if (!ok) return false;
+	if (c->fn) { c->fn(l, c->arg); return true; }
 	const Rect *clip = c->clipped ? &c->clip : NULL;
 	surface_defer_map(&l->pixels, c->m, clip);
 	if (l->has_mask) surface_defer_map(&l->mask, c->m, clip);
 	return true;
 }
 static void lazy_map_close(void *vp) { LazyMap *c = vp; if (c->in->close_handle) c->in->close_handle(c->in->ctx); }
-static void lazy_map_free(void *vp) { LazyMap *c = vp; layer_lazy_release(c->in); xfree(c); }
+static void lazy_map_free(void *vp) { LazyMap *c = vp; layer_lazy_release(c->in); xfree(c->arg); xfree(c); }
 
-bool layer_lazy_map(Layer *l, PixMap m, const Rect *clip) {
-	if (!l->lazy || plat_cas(&l->lazy_state, 1, 0) != 0) return false; /* held at "loading" while its loader is swapped */
+static LazyMap *lazy_wrap(Layer *l) {
+	if (!l->lazy || plat_cas(&l->lazy_state, 1, 0) != 0) return NULL; /* held at "loading" while its loader is swapped */
 	LazyMap *c = xcalloc(1, sizeof *c);
-	c->in = l->lazy; c->m = m; /* l's reference moves into the wrapper */
-	if (clip) { c->clipped = true; c->clip = *clip; }
+	c->in = l->lazy; /* l's reference moves into the wrapper */
+	c->px_fmt = l->pixels.fmt; c->mask_fmt = l->mask.fmt;
+	memcpy(c->px_def, l->pixels.def, sizeof c->px_def);
+	memcpy(c->mask_def, l->mask.def, sizeof c->mask_def);
+	return c;
+}
+
+static void lazy_attach(Layer *l, LazyMap *c, Rect bounds) {
 	LayerLazy *lz = xcalloc(1, sizeof *lz);
 	lz->refs = 1; lz->decode = lazy_map_decode; lz->close_handle = lazy_map_close; lz->free_ctx = lazy_map_free; lz->ctx = c;
 	lz->has_bounds = c->in->has_bounds;
-	lz->bounds = pixmap_moved(m, c->in->bounds);
-	if (clip) lz->bounds = rect_isect(lz->bounds, *clip);
+	lz->bounds = bounds;
 	l->lazy = lz;
 	plat_barrier();
 	plat_xchg(&l->lazy_state, 0);
+}
+
+/* Any other change: fn(l, arg) runs on the layer when it is loaded. arg (xmalloc) belongs to the layer now. */
+bool layer_lazy_then(Layer *l, LazyThen fn, void *arg, Rect bounds) {
+	LazyMap *c = lazy_wrap(l);
+	if (!c) { xfree(arg); return false; }
+	c->fn = fn; c->arg = arg;
+	fn(l, arg); /* the empty surfaces it shows until then take the new format; no other thread touches them yet */
+	lazy_attach(l, c, bounds);
+	return true;
+}
+
+bool layer_lazy_map(Layer *l, PixMap m, const Rect *clip) {
+	LazyMap *c = lazy_wrap(l);
+	if (!c) return false;
+	c->m = m;
+	if (clip) { c->clipped = true; c->clip = *clip; }
+	Rect b = pixmap_moved(m, c->in->bounds);
+	lazy_attach(l, c, clip ? rect_isect(b, *clip) : b);
 	return true;
 }
 

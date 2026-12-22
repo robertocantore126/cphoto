@@ -301,6 +301,115 @@ void surface_defer_map(Surface *s, PixMap m, const Rect *clip) {
 	PC_ZONE_END();
 }
 
+void surface_defer_shift(Surface *s, int dx, int dy) {
+	if (!dx && !dy) return;
+	if (s->count >= 4 && ((dx | dy) & (TILE_SIZE - 1)) != 0) { surface_defer_map(s, (PixMap){ 1, 0, -dx, 0, 1, -dy }, NULL); defer_fill(s); return; }
+	Surface moved;
+	surface_translated(&moved, s, dx, dy);
+	moved.may_defer = s->may_defer;
+	surface_free(s);
+	*s = moved;
+}
+
+void surface_defer_crop(Surface *s, Rect r) {
+	Surface out, edge;
+	surface_init(&out, s->fmt, s->def);
+	surface_init(&edge, s->fmt, s->def);
+	for (int i = 0; i < s->cap; i++) {
+		TileSlot e = s->slots[i];
+		Rect in = e.t ? rect_isect(tile_rect(e.x, e.y), r) : rect_make(0, 0, 0, 0);
+		if (rect_is_empty(in)) continue;
+		tile_retain(e.t);
+		surface_put_tile(rect_w(in) == TILE_SIZE && rect_h(in) == TILE_SIZE ? &out : &edge, e.x, e.y, e.t);
+	}
+	surface_defer_map(&edge, (PixMap){ 1, 0, 0, 0, 1, 0 }, &r);
+	for (int i = 0; i < edge.cap; i++) {
+		if (!edge.slots[i].t) continue;
+		tile_retain(edge.slots[i].t);
+		surface_put_tile(&out, edge.slots[i].x, edge.slots[i].y, edge.slots[i].t);
+	}
+	Rect b;
+	if (surface_bounds_known(s, &b)) surface_bounds_set(&out, rect_isect(b, r));
+	out.may_defer = s->may_defer || edge.may_defer;
+	surface_free(&edge);
+	surface_free(s);
+	*s = out;
+	defer_fill(s);
+}
+
+/* ---- another pixel format ---- */
+
+typedef struct { Surface src; PixelFormat fmt; } ConvCtx;
+
+static void conv_free(void *p) { ConvCtx *c = p; surface_free(&c->src); xfree(c); }
+
+static void conv_run(const Surface *in, PixelFormat fmt, Rect r, uint8_t *out, size_t row_px) {
+	float zero[MAX_CHANNELS] = { 0 }, *buf = xmalloc((size_t)rect_w(r) * (size_t)rect_h(r) * 4 * sizeof(float));
+	Surface one;
+	surface_init(&one, fmt, zero);
+	surface_read_rgba_region(in, r, buf);
+	surface_write_rgba_region(&one, r, buf);
+	Tile *t = surface_tile_get(&one, tile_of(r.x0), tile_of(r.y0));
+	size_t bpp = (size_t)pf_bpp(fmt);
+	const uint8_t *q = tile_pin(t);
+	for (int y = 0; y < rect_h(r); y++) memcpy(out + (size_t)y * row_px * bpp, q + (size_t)y * TILE_SIZE * bpp, (size_t)rect_w(r) * bpp);
+	tile_unpin(t);
+	surface_free(&one);
+	xfree(buf);
+}
+
+static void conv_tile(void *p, int tx, int ty, uint8_t *out) {
+	const ConvCtx *c = p;
+	conv_run(&c->src, c->fmt, tile_rect(tx, ty), out, TILE_SIZE);
+}
+
+static bool conv_mini(void *p, int tx, int ty, uint8_t *out) {
+	const ConvCtx *c = p;
+	size_t bpp = (size_t)pf_bpp(c->src.fmt);
+	Tile *in = surface_tile_get(&c->src, tx, ty), *t = tile_new(surface_tile_bytes(&c->src));
+	const uint8_t *m = in ? tile_mini(in) : NULL;
+	uint8_t *d = tile_pin_mut(t);
+	for (int y = 0; y < MINI; y++) for (int x = 0; x < MINI; x++)
+		memcpy(d + ((size_t)y * TILE_SIZE + (size_t)x) * bpp, m ? m + ((size_t)y * MINI + (size_t)x) * bpp : c->src.defbytes, bpp);
+	tile_unpin_mut(t);
+	Surface one;
+	surface_init(&one, c->src.fmt, c->src.def);
+	surface_put_tile(&one, 0, 0, t);
+	conv_run(&one, c->fmt, rect_make(0, 0, MINI, MINI), out, MINI);
+	surface_free(&one);
+	return true;
+}
+
+void surface_defer_convert(Surface *s, PixelFormat fmt) {
+	if (pf_eq(s->fmt, fmt)) return;
+	ConvCtx *c = xcalloc(1, sizeof *c);
+	surface_clone(&c->src, s);
+	c->fmt = fmt;
+	float rgba[4], def[MAX_CHANNELS] = { 0 };
+	pf_to_rgba(s->fmt, s->def, rgba);
+	pf_from_rgba(fmt, rgba, def);
+	Surface out;
+	surface_init(&out, fmt, def);
+	TileRecipe *r = tile_recipe_new(conv_tile, conv_free, c, input_is_plain(s));
+	r->mini = conv_mini;
+	SameTile same[SAME_SLOTS] = { { 0 } };
+	for (int i = 0; i < c->src.cap; i++) {
+		TileSlot e = c->src.slots[i];
+		if (!e.t) continue;
+		SameTile *sm = &same[((uintptr_t)e.t / sizeof(Tile)) % SAME_SLOTS];
+		if (sm->in == e.t) tile_retain(sm->out);
+		else { sm->in = e.t; sm->out = tile_new_deferred(surface_tile_bytes(&out), r, e.x, e.y); }
+		surface_put_tile(&out, e.x, e.y, sm->out);
+	}
+	Rect b;
+	if (s->fmt.alpha == fmt.alpha && surface_bounds_known(s, &b)) surface_bounds_set(&out, b);
+	tile_recipe_release(r);
+	surface_free(s);
+	*s = out;
+	s->may_defer = true;
+	defer_fill(s);
+}
+
 /* ---- the filler ---- */
 
 typedef struct FillJob { struct FillJob *next; Tile **v; int n, at, users; bool linked; Surface keep; } FillJob;

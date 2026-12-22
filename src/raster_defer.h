@@ -34,6 +34,11 @@ void surface_defer_op(Surface *s, Rect area, const DeferOp *op);
 typedef struct { int xx, xy, x0, yx, yy, y0; } PixMap;
 /* s = its own pixels moved by m; clip (may be NULL): default pixels outside it. */
 void surface_defer_map(Surface *s, PixMap m, const Rect *clip);
+/* The same for a whole number of tiles or a small surface at once, and for a cut: tiles inside r stay shared. */
+void surface_defer_shift(Surface *s, int dx, int dy);
+void surface_defer_crop(Surface *s, Rect r);
+/* s in another pixel format, as surface_convert_format makes it (its empty tiles stay). */
+void surface_defer_convert(Surface *s, PixelFormat fmt);
 Rect pixmap_moved(PixMap m, Rect src); /* where the pixels of src end up */
 
 /* For a command that makes its deferred tiles itself: a recipe with one reference (spill.h), and the

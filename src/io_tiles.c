@@ -519,3 +519,33 @@ bool pcc_rd_smart_raw(FILE *f, SmartData *sm, int32_t raw_len, int64_t file_size
 	smart_set_raw(sm, raw, (size_t)raw_len);
 	return true;
 }
+
+/* The mask of a layer of a 16 or 32 bit document. Masks have 8 bits, but until 2026-12-22 changing the depth
+ * changed them too and such a file could not be opened again: each tile tells how wide it is. */
+bool pcc_read_mask_any_depth(FILE *f, Surface *mask, int count) {
+	const size_t px = (size_t)TILE_SIZE * TILE_SIZE, cap = px * 4;
+	uint32_t max_n = (uint32_t)lz4_bound(cap);
+	uint8_t *in = xmalloc(max_n), *raw = xmalloc(cap);
+	bool ok = count >= 0;
+	for (int t = 0; ok && t < count; t++) {
+		int32_t xy[2];
+		uint8_t kind = 0;
+		uint32_t n = 0, crc = 0;
+		ok = rd(f, xy, 8) && rd(f, &kind, 1) && rd(f, &n, 4) && rd(f, &crc, 4) && n > 0 && n <= max_n && kind <= 2 &&
+			rd(f, in, n) && crc32_ieee(in, n) == crc;
+		if (!ok) break;
+		size_t len = kind == 2 ? lz4_decompress(in, n, raw, cap) : n, unit = kind == 1 ? 1 : px;
+		const uint8_t *v = kind == 2 ? raw : in;
+		if (len != unit && len != unit * 2 && len != unit * 4) { ok = false; break; }
+		SampleType st = len == unit ? SAMPLE_U8 : len == unit * 2 ? SAMPLE_U16 : SAMPLE_F32;
+		Tile *tile = tile_new(px);
+		uint8_t *d = tile_pin_mut(tile);
+		if (kind == 1) memset(d, (int)(fclamp(read_sample(v, st, 0), 0.0f, 1.0f) * 255.0f + 0.5f), px);
+		else for (size_t i = 0; i < px; i++) write_sample(d, SAMPLE_U8, i, read_sample(v, st, i));
+		tile_unpin_mut(tile);
+		surface_put_tile(mask, xy[0], xy[1], tile);
+	}
+	xfree(in);
+	xfree(raw);
+	return ok;
+}

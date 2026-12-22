@@ -1,6 +1,7 @@
 /* Layer style operations (engine.h): live editing, toggling and rebuilding of a layer's effects. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "raster_defer.h"
 #include "job.h"
 #include "compose.h"
 #include "psd_fx.h"
@@ -58,12 +59,11 @@ static float fx_reach_of(const Fx *fx) {
 	return fmin2(ceilf(m) + 2.0f, FX_REACH_MAX + 2.0f);
 }
 
-bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l) {
-	if (!d || !l || !l->fx || !l->fx->on || l->fx->n == 0 || !l->visible || l->opacity <= 0.0f) return false;
-	if (!l->fx_stack || l->fx_stack->clipped || l->fx_dirty) return true;
+/* The effects of l built for the canvas `canvas` (in l's coordinates) would not be cut by it. */
+static bool fx_fits(const Document *d, const Layer *l, Rect canvas) {
 	float grow = fx_reach_of(l->fx);
 	int pad = (int)ceilf(grow * 2.0f);
-	Rect lim = rect_make(-pad, -pad, d->w + pad, d->h + pad);
+	Rect lim = rect_make(canvas.x0 - pad, canvas.y0 - pad, canvas.x1 + pad, canvas.y1 + pad);
 	Rect r = rect_make(0, 0, 0, 0);
 	if (l->kind == LAYER_GROUP) {
 		r = compose_group_bounds(d, l);
@@ -73,9 +73,54 @@ bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l) {
 		r = rect_isect(rect_is_empty(sb) ? mb : (rect_is_empty(mb) ? sb : rect_union(sb, mb)),
 			rect_union(surface_tile_bounds(&l->pixels), surface_tile_bounds(&l->mask)));
 	}
-	if (rect_is_empty(r)) return false;
+	if (rect_is_empty(r)) return true;
 	int g = (int)ceilf(grow);
-	return r.x0 - g < lim.x0 || r.y0 - g < lim.y0 || r.x1 + g > lim.x1 || r.y1 + g > lim.y1;
+	return r.x0 - g >= lim.x0 && r.y0 - g >= lim.y0 && r.x1 + g <= lim.x1 && r.y1 + g <= lim.y1;
+}
+
+bool layer_fx_needs_rebuild_on_move(const Document *d, const Layer *l) {
+	if (!d || !l || !l->fx || !l->fx->on || l->fx->n == 0 || !l->visible || l->opacity <= 0.0f) return false;
+	if (!l->fx_stack || l->fx_stack->clipped || l->fx_dirty) return true;
+	return !fx_fits(d, l, doc_bounds(d));
+}
+
+/* Noise and patterns are laid out from the canvas, so they look different after a move. */
+static bool fx_canvas_bound(const Fx *fx) {
+	for (int i = 0; i < fx->n; i++) {
+		const FxEffect *e = &fx->e[i];
+		if (e->enabled && (e->noise > 0.0f || e->jitter > 0.0f || e->kind == FX_PATTERN_OVERLAY ||
+			(e->kind == FX_STROKE && e->fill_type == 2) || (e->kind == FX_BEVEL && e->bevel_tex))) return true;
+	}
+	return false;
+}
+
+/* Before the canvas becomes `area` (in today's coordinates; cut: pixels outside it are deleted): the layers whose
+ * built effects only have to move. Given to session_fx_moved when the layers are in their new place. */
+uint8_t *session_fx_movable(const Session *s, Rect area, bool cut) {
+	const Document *d = s->doc;
+	uint8_t *keep = xcalloc((size_t)imax(1, d->nlayers), 1);
+	for (int i = 0; i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		if (l->kind != LAYER_RASTER || l->is_background || l->ox || l->oy || !engine_layer_has_fx(l) || layer_is_pending(l)) continue;
+		if (!l->fx || !l->fx->on || !l->fx->n || !l->visible || l->opacity <= 0.0f || fx_canvas_bound(l->fx) || layer_fx_needs_rebuild_on_move(d, l)) continue;
+		if (cut) {
+			Rect b = surface_content_bounds(&l->pixels);
+			if (b.x0 < area.x0 || b.y0 < area.y0 || b.x1 > area.x1 || b.y1 > area.y1) continue;
+		}
+		keep[i] = fx_fits(d, l, area);
+	}
+	return keep;
+}
+
+void session_fx_moved(Session *s, uint8_t *keep, int dx, int dy) {
+	for (int i = 0; i < s->doc->nlayers; i++) {
+		if (!keep[i] || (!dx && !dy)) continue;
+		FxStack *st = layer_fx_stack_mut(doc_layer_mut(s->doc, i));
+		for (int k = 0; k < st->next; k++) surface_defer_shift(&st->ext[k].pixels, dx, dy);
+		for (int k = 0; k < st->nover; k++) surface_defer_shift(&st->over[k].pixels, dx, dy);
+	}
+	session_refresh_fx_but(s, keep);
+	xfree(keep);
 }
 
 static void refresh_one_fx_only(Session *s, Layer *l);
@@ -148,7 +193,10 @@ void session_refresh_parents_fx(Session *s, const int *idx, int n) {
 	xfree(mark);
 }
 
-void session_refresh_all_fx(Session *s) {
+void session_refresh_all_fx(Session *s) { session_refresh_fx_but(s, NULL); }
+
+/* keep (may be NULL): layers whose built effects are still right. */
+void session_refresh_fx_but(Session *s, const uint8_t *keep) {
 	if (!s || !s->doc) return;
 	Document *d = s->doc;
 	Layer **v = xmalloc(sizeof(Layer *) * (size_t)imax(1, d->nlayers));
@@ -156,7 +204,7 @@ void session_refresh_all_fx(Session *s) {
 	int n = 0;
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		if (l->kind == LAYER_GROUP || !engine_layer_has_fx(l)) continue;
+		if (l->kind == LAYER_GROUP || !engine_layer_has_fx(l) || (keep && keep[i])) continue;
 		if (!l->visible || l->opacity <= 0.0f || !doc_layer_ancestors_visible(d, i)) {
 			refresh_one_fx_only(s, doc_layer_meta_mut(d, i)); /* only marks it: its pixels need not be loaded */
 			continue;

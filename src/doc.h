@@ -397,6 +397,8 @@ bool layer_is_pending(const Layer *l); /* its pixels are still only in the file 
 /* Flip or quarter-turn a pending layer without loading it: it is loaded, then moved, when first read.
  * False: it is not pending any more (or its file could not be read): move its pixels instead. */
 bool layer_lazy_map(Layer *l, PixMap m, const Rect *clip);
+typedef void (*LazyThen)(Layer *l, void *arg);
+bool layer_lazy_then(Layer *l, LazyThen fn, void *arg, Rect bounds); /* doc_reclaim.c */
 bool layer_lazy_take_failure(char *name, size_t cap);
 typedef bool (*DocLazyBatchFn)(Layer *const *layers, int count, bool retry_failed, bool low_prio);
 void doc_set_lazy_batch_fn(DocLazyBatchFn fn);

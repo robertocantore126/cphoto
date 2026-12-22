@@ -430,7 +430,8 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 		}
 		size_t mb = surface_tile_bytes(&dl->mask);
 		if (ok && ver >= 6) {
-			if (lazy) ok = pcc_skip_tiles(f, &dl->mask, mcount, &mask_recs, &nmask);
+			if (d->depth != SAMPLE_U8) ok = pcc_read_mask_any_depth(f, &dl->mask, mcount);
+			else if (lazy) ok = pcc_skip_tiles(f, &dl->mask, mcount, &mask_recs, &nmask);
 			else ok = pcc_batch_read_tiles(f, &dl->mask, mcount, batch, in);
 		}
 		for (int t = 0; ok && ver < 6 && t < mcount; t++) {

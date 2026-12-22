@@ -82,6 +82,8 @@ typedef enum {
 const char *resample_name(ResampleMode m);
 Rect op_scaled_rect(Rect r, double sx, double sy);
 void op_resize_surface(Surface *dst, const Surface *src, double sx, double sy, ResampleMode mode);
+/* s itself, resized in its canvas; the last pass is computed tile by tile when something reads it. */
+void op_resize_surface_deferred(Surface *s, double sx, double sy, ResampleMode mode, Rect canvas);
 void op_resize_surface_in_canvas(Surface *dst, const Surface *src, double sx, double sy, ResampleMode mode, Rect canvas);
 
 typedef enum { INTERP_NEAREST, INTERP_BILINEAR, INTERP_BICUBIC, INTERP_COUNT } InterpMode;
@@ -189,6 +191,8 @@ int op_mag_lasso_trace(const Document *d, const Layer *l, double x0, double y0, 
 
 /* dst must be uninitialised or freed. clip == NULL skips clipping. */
 void op_warp_surface(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp);
+/* The same, computed tile by tile when something reads it: always on the CPU, so a value can differ from the GPU's by a rounding. */
+void op_warp_surface_deferred(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp);
 void op_warp_surface_clipped(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip);
 void op_warp_surface_clipped_for_crop(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip);
 void op_warp_surface_clipped_for_crop_in_canvas(Surface *dst, const Surface *src, Rect src_rect, const Homography *h, InterpMode interp, Rect clip, Rect canvas);
