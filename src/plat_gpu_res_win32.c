@@ -43,7 +43,7 @@ static const char *HLSL_RES_HEAD =
 "StructuredBuffer<uint> B14 : register(t14); StructuredBuffer<uint> B15 : register(t15);\n"
 "StructuredBuffer<GpuResEntry> entries : register(t16);\n"
 "StructuredBuffer<uint2> ranges : register(t17);\n"
-"StructuredBuffer<uint> tlist : register(t18);\n"
+"StructuredBuffer<uint2> tlist : register(t18);\n"
 "StructuredBuffer<uint> luts1d : register(t19);\n"
 "StructuredBuffer<uint> luts3d : register(t20);\n"
 "StructuredBuffer<uint> tf_tex : register(t21);\n"
@@ -131,7 +131,7 @@ static const char *HLSL_RES_MAIN =
 "}\n"
 "[numthreads(16, 16, 1)]\n"
 "void main(uint3 gid : SV_GroupID, uint3 tid : SV_GroupThreadID) {\n"
-"    uint t = tlist[gid.z];\n"
+"    uint t = tlist[gid.z].x, out_s = tlist[gid.z].y;\n"
 "    uint st = max(step, 1u);\n"
 "    uint lx = (gid.x * 16u + tid.x) * st, ly = (gid.y * 16u + tid.y) * st;\n"
 "    if (lx >= 256u || ly >= 256u) return;\n"
@@ -226,56 +226,13 @@ static const char *HLSL_RES_MAIN =
 "    }\n"
 "    uint packed = pack_rgba(d);\n"
 "    [branch] if (st == 1u) {\n"
-"        out_tiles[t * 65536u + pix] = packed;\n"
+"        out_tiles[out_s * 65536u + pix] = packed;\n"
 "    } else {\n"
-"        uint y1 = min(ly + st, 256u), x1 = min(lx + st, 256u), tbase = t * 65536u;\n"
+"        uint y1 = min(ly + st, 256u), x1 = min(lx + st, 256u), tbase = out_s * 65536u;\n"
 "        for (uint yy = ly; yy < y1; yy++)\n"
 "            for (uint xx = lx; xx < x1; xx++)\n"
 "                out_tiles[tbase + yy * 256u + xx] = packed;\n"
 "    }\n"
-"}\n";
-
-static const char *HLSL_RES_VIEW =
-"cbuffer ViewP : register(b0) {\n"
-"    uint v_dst_w, v_dst_h, v_doc_w, v_doc_h;\n"
-"    float v_pan_x, v_pan_y, v_inv_zoom;\n"
-"    uint v_tiles_x;\n"
-"    float4 v_bg_col;\n"
-"    uint v_checker_sz, v_p0, v_p1, v_p2;\n"
-"};\n"
-"StructuredBuffer<uint> out_tiles : register(t0);\n"
-"RWTexture2D<float4> dst_tex : register(u0);\n" /* the presenter's R32G32B32A32_FLOAT view texture */
-"float4 sample_pm(uint ix, uint iy) {\n"
-"    uint tx = ix >> 8, ty = iy >> 8, lx = ix & 255u, ly = iy & 255u;\n"
-"    uint v = out_tiles[(ty * v_tiles_x + tx) * 65536u + ly * 256u + lx];\n"
-"    float4 c = float4(v & 255u, (v >> 8) & 255u, (v >> 16) & 255u, v >> 24) / 255.0;\n"
-"    return float4(c.rgb * c.a, c.a);\n"
-"}\n"
-"[numthreads(16, 16, 1)]\n"
-"void main(uint3 tid : SV_DispatchThreadID) {\n"
-"    if (tid.x >= v_dst_w || tid.y >= v_dst_h) return;\n"
-"    float dx = v_pan_x + (float(tid.x) + 0.5) * v_inv_zoom;\n"
-"    float dy = v_pan_y + (float(tid.y) + 0.5) * v_inv_zoom;\n"
-"    if (dx < 0.0 || dy < 0.0 || dx >= float(v_doc_w) || dy >= float(v_doc_h)) {\n"
-"        dst_tex[tid.xy] = v_bg_col; return;\n"
-"    }\n"
-"    float4 pm;\n"
-"    [branch] if (v_inv_zoom > 1.0) {\n"
-"        uint st = max(v_p0, 1u); float fs = float(st);\n"
-"        float gx = max(dx - 0.5 * fs, 0.0) / fs, gy = max(dy - 0.5 * fs, 0.0) / fs;\n"
-"        uint x0 = min((uint)gx * st, v_doc_w - 1u), y0 = min((uint)gy * st, v_doc_h - 1u);\n"
-"        uint x1 = min(x0 + st, v_doc_w - 1u), y1 = min(y0 + st, v_doc_h - 1u);\n"
-"        float tx = frac(gx), ty = frac(gy);\n"
-"        float4 p00 = sample_pm(x0, y0), p10 = sample_pm(x1, y0);\n"
-"        float4 p01 = sample_pm(x0, y1), p11 = sample_pm(x1, y1);\n"
-"        pm = lerp(lerp(p00, p10, tx), lerp(p01, p11, tx), ty);\n"
-"    } else {\n"
-"        pm = sample_pm(min((uint)dx, v_doc_w - 1u), min((uint)dy, v_doc_h - 1u));\n"
-"    }\n"
-"    uint cs = max(v_checker_sz, 1u);\n"
-"    float chk = (((tid.x / cs) + (tid.y / cs)) & 1u) != 0u ? 0.80 : 0.96;\n"
-"    float3 rgb = pm.rgb + float3(chk, chk, chk) * (1.0 - pm.a);\n"
-"    dst_tex[tid.xy] = float4(rgb, 1.0);\n"
 "}\n";
 
 typedef struct {
@@ -661,20 +618,25 @@ static bool ensure_dyn_sbuf(PlatGpuRes *r, ID3D11Buffer **buf, ID3D11ShaderResou
 	return true;
 }
 
-bool plat_gpu_res_compose_step(PlatGpuRes *r, int doc_w, int doc_h,
-                               const GpuResEntry *entries, int nentries,
-                               const GpuResRange *ranges, int nranges,
-                               const uint32_t *tlist, int ntlist, int step) {
+bool plat_gpu_res_compose_slots(PlatGpuRes *r, int doc_w, int doc_h,
+                                const GpuResEntry *entries, int nentries,
+                                const GpuResRange *ranges, int nranges,
+                                const uint32_t *tlist, const uint32_t *out_slots, int ntlist, int step) {
 	if (!r || ntlist <= 0) return false;
 	if (step != 1 && step != 2 && step != 4 && step != 8 && step != 16 && step != 32 && step != 64) step = 1;
+	uint32_t stk_pairs[256];
+	uint32_t *pairs = ntlist <= 128 ? stk_pairs : (uint32_t *)pc_alloc((size_t)ntlist * 2u * sizeof(uint32_t), MEM_SCRATCH);
+	for (int i = 0; i < ntlist; i++) { pairs[i * 2] = tlist[i]; pairs[i * 2 + 1] = out_slots ? out_slots[i] : tlist[i]; }
 	plat_gpu_lock(r->gpu);
 	if (!plat_gpu_res_ensure_target(r, doc_w, doc_h) ||
 		!ensure_dyn_sbuf(r, &r->entries_buf, &r->entries_srv, &r->entries_cap, sizeof(GpuResEntry), (uint32_t)nentries, entries) ||
 		!ensure_dyn_sbuf(r, &r->ranges_buf, &r->ranges_srv, &r->ranges_cap, sizeof(GpuResRange), (uint32_t)nranges, ranges) ||
-		!ensure_dyn_sbuf(r, &r->tlist_buf, &r->tlist_srv, &r->tlist_cap, sizeof(uint32_t), (uint32_t)ntlist, tlist)) {
+		!ensure_dyn_sbuf(r, &r->tlist_buf, &r->tlist_srv, &r->tlist_cap, sizeof(uint32_t) * 2u, (uint32_t)ntlist, pairs)) {
 		plat_gpu_unlock(r->gpu);
+		if (pairs != stk_pairs) pc_free(pairs);
 		return false;
 	}
+	if (pairs != stk_pairs) pc_free(pairs);
 
 	D3D11_MAPPED_SUBRESOURCE m;
 	if (SUCCEEDED(ID3D11DeviceContext_Map(r->ctx, (ID3D11Resource *)r->cb_comp, 0, D3D11_MAP_WRITE_DISCARD, 0, &m))) {
@@ -705,11 +667,17 @@ bool plat_gpu_res_compose_step(PlatGpuRes *r, int doc_w, int doc_h,
 	return true;
 }
 
+bool plat_gpu_res_compose_step(PlatGpuRes *r, int doc_w, int doc_h,
+                               const GpuResEntry *entries, int nentries,
+                               const GpuResRange *ranges, int nranges,
+                               const uint32_t *tlist, int ntlist, int step) {
+	return plat_gpu_res_compose_slots(r, doc_w, doc_h, entries, nentries, ranges, nranges, tlist, NULL, ntlist, step);
+}
 bool plat_gpu_res_compose(PlatGpuRes *r, int doc_w, int doc_h,
                           const GpuResEntry *entries, int nentries,
                           const GpuResRange *ranges, int nranges,
                           const uint32_t *tlist, int ntlist) {
-	return plat_gpu_res_compose_step(r, doc_w, doc_h, entries, nentries, ranges, nranges, tlist, ntlist, 1);
+	return plat_gpu_res_compose_slots(r, doc_w, doc_h, entries, nentries, ranges, nranges, tlist, NULL, ntlist, 1);
 }
 
 bool plat_gpu_res_read_tile(PlatGpuRes *r, uint32_t tile_idx, uint8_t *out_rgba8_256x256) {

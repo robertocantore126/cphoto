@@ -1,6 +1,7 @@
 /* H5 (history cache swaps for last 2 states) and H6 (PhotoCraft proxy.rs reduced preview). */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "compose_view_tiles.h"
 #include "plat.h"
 #include "trace/trace.h"
 #include <math.h>
@@ -149,32 +150,32 @@ static bool layer_effectively_visible(const Document *d, const Layer *l) {
 
 /* ---------------- resident GPU progressive view driver ---------------- */
 static double g_view_ms = 14.0; void compose_gpu_view_budget(double ms) { g_view_ms = ms; } static bool g_view_whole; void compose_gpu_view_whole(void) { g_view_whole = true; } static bool g_view_working, g_view_has_more, g_view_behind; static uint64_t g_view_synced_gen;
-static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step, const uint32_t *batch, int nb, int step, uint8_t flag) {
+static bool flush_sync_batch(CompGpu *cg, CompCache *c, const Document *d, ViewTileStore *vt, const uint32_t *batch, int nb, int step, uint8_t flag) {
 	if (nb <= 0) return true;
 	if (!compose_gpu_sync_view(cg, c, d, batch, nb, step) || compose_gpu_route(cg) == GPU_ROUTE_CPU) return false;
 	if (compose_gpu_tf_failed()) return true; /* leave gpu_dirty set: app_canvas switches to CPU preview */
-	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; ever_step[batch[k]] = (uint8_t)step | flag; } return true;
+	for (int k = 0; k < nb; k++) { c->gpu_dirty[batch[k]] = 0; view_tiles_set_step(vt, batch[k], (uint8_t)step | flag); } return true;
 }
 
-static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, uint8_t *ever_step, int tw, int tx0, int ty0, int tx1, int ty1, int pass_ring, int vtx0, int vty0, int vtx1, int vty1, int step, uint8_t flag, uint64_t t0, uint64_t budget) {
+static bool sync_tile_box(CompGpu *cg, CompCache *c, const Document *d, ViewTileStore *vt, int tw, int tx0, int ty0, int tx1, int ty1, int pass_ring, int vtx0, int vty0, int vtx1, int vty1, int step, uint8_t flag, uint64_t t0, uint64_t budget) {
 	uint32_t stack_ord[256], batch[64]; int max_o = (step >= 16 && !CPHOTO_SW(CPHOTO_ZOOM_MAX_STEP8)) ? 4096 : 256;
 	uint32_t *order = max_o > 256 ? (uint32_t *)pc_alloc((size_t)max_o * sizeof(uint32_t), MEM_SCRATCH) : stack_ord;
 	int no = 0, nb = 0; bool has_cold = false, ok = true; for (int ty = ty0; ty <= ty1 && no < max_o; ty++) for (int tx = tx0; tx <= tx1 && no < max_o; tx++) {
 		if (pass_ring && tx >= vtx0 && tx <= vtx1 && ty >= vty0 && ty <= vty1) continue;
-		int idx = ty * tw + tx;
-		if (flag && ever_step[idx] != 0) continue;
-		if (!c->gpu_dirty[idx] && ever_step[idx] != 0 && !(ever_step[idx] & 0x80u) && ever_step[idx] <= (uint8_t)step) continue;
-		order[no++] = (uint32_t)idx;
+		uint32_t idx = (uint32_t)(ty * tw + tx); uint8_t es = view_tiles_get_step(vt, idx);
+		if (flag && es != 0) continue;
+		if (!c->gpu_dirty[idx] && es != 0 && !(es & 0x80u) && es <= (uint8_t)step) continue;
+		order[no++] = idx;
 	}
 	compose_gpu_sort_center_out(order, no, tw, (vtx0 + vtx1) / 2, (vty0 + vty1) / 2);
 	no = compose_ready_tiles(d, order, no, tw, 1, pass_ring ? 0.0 : 6.0);
 	for (int oi = 0; oi < no; oi++) {
-		uint32_t idx = order[oi]; if (ever_step[idx] == 0 || (ever_step[idx] & 0x7Fu) > (uint8_t)step) has_cold = true;
+		uint32_t idx = order[oi]; uint8_t es = view_tiles_get_step(vt, idx); if (es == 0 || (es & 0x7Fu) > (uint8_t)step) has_cold = true;
 		batch[nb++] = idx; int max_lim = step >= 16 ? 64 : ((d->nlayers >= 256) ? ((has_cold || step == 1) ? 8 : 16) : (has_cold ? 16 : 64));
 		uint64_t now = plat_ticks(); int limit = compose_gpu_adaptive_batch(d->id, step, (now - t0 < budget) ? (budget - (now - t0)) : 0, max_lim);
-		if (nb >= (step >= 16 ? imax(limit, imin(max_lim, d->nlayers / 160)) : limit)) { /* each batch looks at all layers */ uint64_t bt0 = plat_ticks(); if (!flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag)) { ok = false; break; } compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); nb = 0; has_cold = false; if (compose_gpu_tf_failed() || plat_ticks() - t0 >= budget) break; }
+		if (nb >= (step >= 16 ? imax(limit, imin(max_lim, d->nlayers / 160)) : limit)) { /* each batch looks at all layers */ uint64_t bt0 = plat_ticks(); if (!flush_sync_batch(cg, c, d, vt, batch, nb, step, flag)) { ok = false; break; } compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); nb = 0; has_cold = false; if (compose_gpu_tf_failed() || plat_ticks() - t0 >= budget) break; }
 	}
-	if (ok && nb > 0) { uint64_t bt0 = plat_ticks(); ok = flush_sync_batch(cg, c, d, ever_step, batch, nb, step, flag); if (ok) compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); }
+	if (ok && nb > 0) { uint64_t bt0 = plat_ticks(); ok = flush_sync_batch(cg, c, d, vt, batch, nb, step, flag); if (ok) compose_gpu_note_batch_time(d->id, step, nb, plat_ticks() - bt0); }
 	if (order != stack_ord) pc_free(order); return ok;
 }
 
@@ -199,16 +200,12 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	if (!s_cg || !c->gpu_dirty) { PC_ZONE_END(); return false; }
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
 	if (nt != c->tw * c->th) { PC_ZONE_END(); return false; }
-	static uint8_t *s_ever_step = NULL;
-	static uint64_t s_doc = 0; static int s_w = 0, s_h = 0, s_nt = 0, s_shown_step = 0;
-	if (g_view_reset || s_doc != d->id || s_w != d->w || s_h != d->h || s_nt != nt) {
-		xfree(s_ever_step); s_ever_step = (uint8_t *)xcalloc((size_t)nt, 1);
-		s_doc = d->id; s_w = d->w; s_h = d->h; s_nt = nt; s_shown_step = 0;
-		memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
-		compose_gpu_reset_doc(s_cg);
-		g_view_reset = false;
+	ViewTileStore *vt = compose_gpu_view_tiles(s_cg); static int s_shown_step = 0;
+	if (g_view_reset || view_tiles_ensure_doc(vt, d->id, d->w, d->h)) {
+		s_shown_step = 0; memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
+		compose_gpu_reset_doc(s_cg); view_tiles_ensure_doc(vt, d->id, d->w, d->h); g_view_reset = false;
 	}
-	render_thread_requeue_ready(c, d); render_thread_upload_prefetch(s_cg, d, s_ever_step, tw, nt); g_view_synced_gen = c->gpu_dirty_gen;
+	render_thread_requeue_ready(c, d); render_thread_upload_prefetch(s_cg, d, vt, tw); g_view_synced_gen = c->gpu_dirty_gen;
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
 	if (vp->mip_shift > cur_step && (vp->mip_shift == 2 || vp->mip_shift == 4 || vp->mip_shift == 8)) cur_step = vp->mip_shift;
 	bool whole = g_view_whole; g_view_whole = false; double ms = g_view_ms; g_view_ms = 14.0; if ((ms <= 0.0 && s_shown_step > 0) || compose_gpu_zoom_defer(cur_step, s_shown_step)) { g_view_has_more = true; g_view_working = true; PlatGpuViewParams pvp = *vp; pvp.mip_shift = s_shown_step; bool pres = compose_gpu_present(s_cg, g, &pvp); PC_ZONE_END(); return pres; }
@@ -221,23 +218,23 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	int rtx1 = vtx1 >= vtx0 ? imin(tw - 1, vtx1 + 1) : -1, rty1 = vty1 >= vty0 ? imin(th - 1, vty1 + 1) : -1;
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq(), budget = (uint64_t)((double)freq * fmax(ms, 1.0) / 1000.0);
 	bool zoom_out = s_shown_step > 0 && cur_step > s_shown_step && !CPHOTO_SW(CPHOTO_ZOOM_SYNC);
-	bool ok = zoom_out ? sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, imin(64, cur_step * 2), 0x80u, t0, budget)
-		: sync_tile_box(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, budget);
+	bool ok = zoom_out ? sync_tile_box(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, imin(64, cur_step * 2), 0x80u, t0, budget)
+		: sync_tile_box(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, 0, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, budget);
 	bool vis_dirty = false;
 	for (int ty = vty0; ty <= vty1; ty++) for (int tx = vtx0; tx <= vtx1; tx++) {
-		int idx = ty * tw + tx;
-		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || (s_ever_step[idx] & 0x80u) || s_ever_step[idx] > (uint8_t)cur_step) vis_dirty = true;
+		uint32_t idx = (uint32_t)(ty * tw + tx); uint8_t es = view_tiles_get_step(vt, idx);
+		if (c->gpu_dirty[idx] || es == 0 || (es & 0x80u) || es > (uint8_t)cur_step) vis_dirty = true;
 	}
 	uint64_t ring_budget = (freq * 4ULL) / 1000ULL;
 	if (ok && !vis_dirty && plat_ticks() - t0 < ring_budget)
-		ok = sync_tile_box(s_cg, c, d, s_ever_step, tw, rtx0, rty0, rtx1, rty1, 1, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, ring_budget);
+		ok = sync_tile_box(s_cg, c, d, vt, tw, rtx0, rty0, rtx1, rty1, 1, vtx0, vty0, vtx1, vty1, cur_step, 0u, t0, ring_budget);
 	bool more = false;
 	for (int ty = rty0; !more && ty <= rty1; ty++) for (int tx = rtx0; tx <= rtx1; tx++) {
-		int idx = ty * tw + tx;
-		if (c->gpu_dirty[idx] || s_ever_step[idx] == 0 || (s_ever_step[idx] & 0x80u) || s_ever_step[idx] > (uint8_t)cur_step) { more = true; break; }
+		uint32_t idx = (uint32_t)(ty * tw + tx); uint8_t es = view_tiles_get_step(vt, idx);
+		if (c->gpu_dirty[idx] || es == 0 || (es & 0x80u) || es > (uint8_t)cur_step) { more = true; break; }
 	}
 	if (ok && !vis_dirty && !more && !render_thread_pending())
-		compose_gpu_prefetch_next_zoom(s_cg, c, d, s_ever_step, tw, vtx0, vty0, vtx1, vty1, cur_step, t0, freq);
+		compose_gpu_prefetch_next_zoom(s_cg, c, d, view_tiles_ever_step_raw(vt), tw, vtx0, vty0, vtx1, vty1, cur_step, t0, freq);
 	g_view_has_more = more; g_view_behind = ok && vis_dirty; g_view_working = ok; if (ok) s_shown_step = cur_step;
 	if (!ok) { PC_ZONE_END(); return false; }
 	PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step;

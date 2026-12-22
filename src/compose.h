@@ -419,7 +419,8 @@ int render_thread_submit_missing(CompGpu *cg, const Document *d, GpuCpuJob *jobs
                                  int from, int step, uint64_t part_fp);
 bool compose_gpu_upload_render_tile(CompGpu *cg, const GpuCpuJob *job, int step, uint64_t part_fp, const uint8_t *rgba);
 bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int ntiles, int step, int tw);
-void render_thread_upload_prefetch(CompGpu *cg, const Document *d, uint8_t *ever_step, int tw, int nt);
+struct ViewTileStore;
+void render_thread_upload_prefetch(CompGpu *cg, const Document *d, struct ViewTileStore *vt, int tw);
 bool render_thread_wait_deadline(double timeout_ms);
 GpuPlanCache *gpu_plan_cache_create(void);
 void gpu_plan_cache_destroy(GpuPlanCache *pc);
@@ -469,6 +470,7 @@ void compose_gpu_tf_forget(const CompGpu *cg);
 bool compose_gpu_tf_note_cpu(const Document *d, const GpuCpuJob *jobs, int njobs);
 bool compose_gpu_tf_failed(void); /* a tile composed on the CPU would have shown a layer untransformed */
 CompGpu *compose_gpu_view_cg(void);
+struct ViewTileStore *compose_gpu_view_tiles(CompGpu *cg);
 void compose_set_mip_gpu(PlatGpu *g);
 void compose_gpu_view_drop(void); /* before the PlatGpu it was made with is destroyed */
 PlatGpuRes *compose_gpu_res(const CompGpu *cg);

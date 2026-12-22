@@ -6,6 +6,7 @@
  * (tile_idx, step, from, part_fp) and lands in CG_CP_PART; whole tiles keep struct_rev. */
 #define PC_MEM_TAG MEM_CACHE
 #include "compose.h"
+#include "compose_view_tiles.h"
 #include "job.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -270,8 +271,9 @@ bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int
 }
 
 /* Upload finished next-step prefetch tiles on the UI thread; drop results from an older document edit. */
-void render_thread_upload_prefetch(CompGpu *cg, const Document *d, uint8_t *ever_step, int tw, int nt) {
-	if (!cg || !d || !ever_step || !CPHOTO_SW(CPHOTO_RENDER_THREAD) || !CPHOTO_SW(CPHOTO_ZOOM_PREFETCH)) return;
+void render_thread_upload_prefetch(CompGpu *cg, const Document *d, ViewTileStore *vt, int tw) {
+	if (!cg || !d || !vt || !CPHOTO_SW(CPHOTO_RENDER_THREAD) || !CPHOTO_SW(CPHOTO_ZOOM_PREFETCH)) return;
+	int nt = view_tiles_doc_nt(vt);
 	rt_harvest();
 	bool tf_on = compose_gpu_tf_active();
 	for (int i = 0; i < g_rt.nready; ) {
@@ -283,11 +285,11 @@ void render_thread_upload_prefetch(CompGpu *cg, const Document *d, uint8_t *ever
 			if (b->consumed[j]) continue;
 			const GpuCpuJob *job = &b->jobs[j];
 			if ((int)job->tile_idx >= nt) { b->consumed[j] = 1; continue; }
-			uint8_t es = ever_step[job->tile_idx]; /* the tile already shows this step or a finer one: keep it */
+			uint8_t es = view_tiles_get_step(vt, job->tile_idx); /* the tile already shows this step or a finer one: keep it */
 			if (es != 0 && !(es & 0x80u) && es <= (uint8_t)b->step) { b->consumed[j] = 1; continue; }
 			const uint8_t *tile = b->rgba + (size_t)j * TILE_SIZE * TILE_SIZE * 4u;
 			compose_gpu_upload_render_tile(cg, job, b->step, 0, tile);
-			ever_step[job->tile_idx] = (uint8_t)b->step;
+			view_tiles_set_step(vt, job->tile_idx, (uint8_t)b->step);
 			b->consumed[j] = 1;
 		}
 		if (!left) rt_remove_ready(i); else i++;
