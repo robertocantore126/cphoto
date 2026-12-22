@@ -270,6 +270,19 @@ void gpu_graph_clear(GpuGraph *gg, PlatGpuRes *res) {
 	gg->doc_id = 0; gg->nnodes = 0;
 }
 
+uint32_t gpu_graph_evict(GpuGraph *gg, PlatGpuRes *res, uint32_t target) {
+	if (!gg || !res || !gg->slots || gg->slot_count == 0) return 0u;
+	uint32_t freed = 0;
+	for (uint32_t i = 0; i < gg->hash_cap && freed < target; i++) {
+		GraphSlot *s = &gg->slots[i];
+		if (s->used != 1) continue;
+		plat_gpu_res_free_slot(res, s->buf, s->slot);
+		s->used = 2; gg->slot_count--; gg->tomb_count++; freed++;
+	}
+	if (freed > 0) gg->epoch++;
+	return freed;
+}
+
 void gpu_graph_destroy(GpuGraph *gg, PlatGpuRes *res) {
 	if (!gg) return;
 	gpu_graph_clear(gg, res);

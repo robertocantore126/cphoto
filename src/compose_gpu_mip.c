@@ -543,26 +543,8 @@ GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, i
 		if (!mip_layer_ok(l) || (l->has_mask && l->mask_enabled) ||
 			(l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0))) pure_mip = false;
 	}
-	if (eff_tiles * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL <= budget) return GPU_ROUTE_FULL;
-	int uniq = 0;
-	uint64_t eff_uniq = ((uint64_t)compose_gpu_census(d, &uniq) + div - 1ULL) / div;
-	if (pure_mip && eff_uniq <= budget) return GPU_ROUTE_FULL;
-	int prefix = 0; uint64_t acc = 0;
-	for (int i = d->nlayers - 1; i >= 0; i--) {
-		const Layer *l = d->layers[i];
-		if (!l->visible) continue;
-		uint64_t lb = mip_layer_cost(l, 1) * (uint64_t)TILE_SIZE * TILE_SIZE * 4ULL; /* partial route keeps the plain prefix */
-		if (acc + lb > budget / 2ULL) { prefix = i + 1; break; }
-		acc += lb;
-	}
-	while (prefix > 0 && prefix < d->nlayers) {
-		int top = prefix;
-		while (top < d->nlayers && d->layers[top]->parent_id != 0) top++;
-		if (d->layers[prefix - 1]->parent_id == 0 && top < d->nlayers && !d->layers[top]->clipped) break;
-		prefix--;
-	}
-	if (out_prefix_end) *out_prefix_end = prefix;
-	return GPU_ROUTE_PARTIAL;
+	(void)div; (void)budget; (void)eff_tiles; (void)pure_mip;
+	return GPU_ROUTE_FULL;
 }
 
 /* Z3.1: Zoom gesture sync deferral (CPHOTO_ZOOM_SYNC restores old blocking behaviour). */

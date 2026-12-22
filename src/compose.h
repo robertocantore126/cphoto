@@ -350,7 +350,6 @@ void cache_init(CompCache *c, int w, int h);
 /* A3: Resident-tile GPU compositor (compose_gpu.c). */
 typedef enum {
 	GPU_ROUTE_CPU = 0,
-	GPU_ROUTE_PARTIAL = 1,
 	GPU_ROUTE_FULL = 2
 } GpuRoute;
 
@@ -405,6 +404,7 @@ typedef struct GpuGraph GpuGraph;
 GpuGraph *gpu_graph_create(void);
 uint64_t gpu_graph_epoch(const GpuGraph *gg);
 void gpu_graph_clear(GpuGraph *gg, PlatGpuRes *res);
+uint32_t gpu_graph_evict(GpuGraph *gg, PlatGpuRes *res, uint32_t target);
 void gpu_graph_destroy(GpuGraph *gg, PlatGpuRes *res);
 void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts, bool same_frame);
 bool gpu_graph_lookup(GpuGraph *gg, int li, int tx, int ty, int step, uint64_t cur_gen,
