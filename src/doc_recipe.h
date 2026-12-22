@@ -29,7 +29,8 @@ typedef enum {
 	RECIPE_BOX_BLUR = 5,      /* single-pass separable box blur, radius in layer pixels */
 	RECIPE_MOTION_BLUR = 6,   /* directional blur (angle, distance) */
 	RECIPE_UNSHARP_MASK = 7,  /* radius, amount (%), threshold (levels) */
-	RECIPE_SURFACE_BLUR = 8   /* edge-preserving bilateral blur (radius, threshold) */
+	RECIPE_SURFACE_BLUR = 8,  /* edge-preserving bilateral blur (radius, threshold) */
+	RECIPE_RADIAL_BLUR = 9    /* spin/zoom radial blur (amount, mode, quality, cx, cy) */
 } RecipeKind;
 
 typedef struct {
@@ -38,6 +39,8 @@ typedef struct {
 	Adjust adj;               /* RECIPE_ADJUST */
 	float radius;             /* blur / unsharp radius */
 	float amount, threshold;  /* unsharp / surface / radial params */
+	float cx, cy;             /* radial / distort center (0..1) */
+	int mode, quality;        /* radial / distort mode and quality */
 	float angle, distance;    /* RECIPE_MOTION_BLUR */
 	Rect dom;                 /* blur domain */
 	double inv[9];            /* RECIPE_TRANSFORM: result to source */

@@ -21,6 +21,14 @@ static uint64_t node_hash(uint64_t h, const RecipeNode *n) {
 	switch (n->kind) {
 	case RECIPE_INVERT: break;
 	case RECIPE_ADJUST: { uint64_t a = adjust_fingerprint(&n->adj); h = fnv(h, &a, sizeof a); break; }
+	case RECIPE_RADIAL_BLUR:
+		h = fnv(h, &n->amount, sizeof n->amount);
+		h = fnv(h, &n->cx, sizeof n->cx);
+		h = fnv(h, &n->cy, sizeof n->cy);
+		h = fnv(h, &n->mode, sizeof n->mode);
+		h = fnv(h, &n->quality, sizeof n->quality);
+		h = fnv(h, &n->dom, sizeof n->dom);
+		break;
 	case RECIPE_SURFACE_BLUR:
 		h = fnv(h, &n->radius, sizeof n->radius);
 		h = fnv(h, &n->threshold, sizeof n->threshold);
