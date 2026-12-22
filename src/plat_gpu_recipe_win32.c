@@ -329,6 +329,9 @@ PlatGpuRecipe *plat_gpu_recipe_create(PlatGpuRes *res) {
 	    !gr->cb || !gr->kern_srv || !gr->out_tile_uav) {
 		plat_gpu_recipe_destroy(gr); return NULL;
 	}
+	if (!gr->cs_motion || !gr->cs_unsharp || !gr->cs_surface || !gr->cs_radial || !gr->cs_distort || !gr->cs_liquify || !gr->cs_camraw)
+		PC_LOG(PC_LOG_GPU, "recipe fx shader compile missing: m=%d u=%d s=%d r=%d d=%d l=%d c=%d",
+		       !!gr->cs_motion, !!gr->cs_unsharp, !!gr->cs_surface, !!gr->cs_radial, !!gr->cs_distort, !!gr->cs_liquify, !!gr->cs_camraw);
 	return gr;
 }
 
