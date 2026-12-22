@@ -161,6 +161,9 @@ typedef enum {
 	C_CP_HIT,              /* GPU layer checkpoint cache hit */
 	C_CP_MISS,             /* GPU layer checkpoint cache miss */
 	C_CP_EVICT,            /* GPU layer checkpoint cache eviction */
+	C_RECIPE_HIT,          /* GPU recipe view-tile cache hit */
+	C_RECIPE_MISS,         /* GPU recipe view-tile cache miss */
+	C_RECIPE_EVICT,        /* GPU recipe view-tile cache eviction */
 	C_COUNT
 } CounterId;
 

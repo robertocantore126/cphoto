@@ -379,6 +379,43 @@ bool plat_gpu_look_dispatch(PlatGpuLook *lk, PlatGpuRes *res, const GpuLookParam
                             const uint32_t *tlist, const uint32_t *out_slots, int ntlist,
                             const uint32_t *vtable, int nvtable);
 
+/* Multiresolution GPU layer-recipe evaluator (plat_gpu_recipe_win32.c). */
+typedef struct PlatGpuRecipe PlatGpuRecipe;
+typedef enum {
+	GPU_RECIPE_INVERT = 0,
+	GPU_RECIPE_LUT1D = 1,
+	GPU_RECIPE_LUT3D = 2,
+	GPU_RECIPE_THRESHOLD = 3,
+	GPU_RECIPE_FILL = 4,
+	GPU_RECIPE_BLUR = 5,
+	GPU_RECIPE_TRANSFORM = 6
+} GpuRecipeOpKind;
+typedef struct {
+	int kind;                /* GpuRecipeOpKind */
+	int ax0, ay0, ax1, ay1;  /* clipped layer-space area */
+	uint32_t lut_idx;        /* 1D or 3D LUT index in PlatGpuRes */
+	float p[4];              /* FILL: rgba; THRESHOLD: p[0]=thresh; BLUR: p[0]=sigma_view */
+	float opacity;           /* FILL: opacity */
+	int blend;               /* FILL: BlendMode */
+	int flags;               /* FILL: bit0=preserve_alpha; TRANSFORM: interp */
+	int blur_r;              /* BLUR: half-width in view pixels (1..64) */
+	float inv_m[9];          /* TRANSFORM: dst layer -> src layer homography */
+	float front;             /* TRANSFORM: w sign */
+	int sx0, sy0, sx1, sy1;  /* TRANSFORM: src_bb in layer space */
+} GpuRecipeStep;
+PlatGpuRecipe *plat_gpu_recipe_create(PlatGpuRes *res);
+void plat_gpu_recipe_destroy(PlatGpuRecipe *gr);
+bool plat_gpu_recipe_upload(PlatGpuRecipe *gr, int buf_idx, const uint8_t *rgba8, int w, int h);
+bool plat_gpu_recipe_run_step(PlatGpuRecipe *gr, int buf_idx, int w, int h,
+                              int ox_l, int oy_l, float step, const GpuRecipeStep *st);
+bool plat_gpu_recipe_run_transform(PlatGpuRecipe *gr, int src_idx, int sw, int sh,
+                                   int src_ox, int src_oy, float src_step,
+                                   int dst_idx, int dw, int dh,
+                                   int dst_ox, int dst_oy, float dst_step,
+                                   const GpuRecipeStep *st);
+bool plat_gpu_recipe_store_slot(PlatGpuRecipe *gr, int buf_idx, int w, int h,
+                                int crop_x, int crop_y, uint32_t dst_buf, uint32_t dst_slot);
+
 /* AI segmentation (plat_ai_win32.c): runs BiRefNet-Lite (Select Subject) and EfficientSAM-ViTT
  * (Object Selection) via onnxruntime.dll when available; returns false if unavailable. */
 bool plat_ai_available(void);

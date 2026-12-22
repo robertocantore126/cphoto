@@ -732,6 +732,12 @@ bool plat_gpu_res_present_vtable(PlatGpuRes *r, PlatGpu *g, const PlatGpuViewPar
 void plat_gpu_res_d3d_handles(PlatGpuRes *r, void **dev, void **ctx, void **out_buf, void **out_uav, void **luts3d_srv, uint32_t *out_cap, PlatGpu **gpu) {
 	if (!r) return; *dev = r->dev; *ctx = r->ctx; *out_buf = r->out_buf; *out_uav = r->out_uav; *luts3d_srv = r->luts3d_srv; *out_cap = r->out_tiles_cap; *gpu = r->gpu;
 }
+void plat_gpu_res_recipe_handles(PlatGpuRes *r, void **dev, void **ctx, void **luts1d_srv, void **luts3d_srv, PlatGpu **gpu) {
+	if (!r) return; *dev = r->dev; *ctx = r->ctx; *luts1d_srv = r->luts1d_srv; *luts3d_srv = r->luts3d_srv; *gpu = r->gpu;
+}
+void *plat_gpu_res_pool_buf(PlatGpuRes *r, uint32_t buf) {
+	return (r && buf < r->nbufs) ? r->pool[buf].buf : NULL;
+}
 
 bool plat_gpu_res_upload_tf(PlatGpuRes *r, const uint32_t *rgba, size_t count_uints) {
 	if (!r || !rgba || count_uints == 0 || count_uints > (256u << 20)) return false;
