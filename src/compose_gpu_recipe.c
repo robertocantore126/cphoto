@@ -125,7 +125,8 @@ static uint8_t *base_grid(GpuRecipeCache *rc, const Surface *s, int ox, int oy, 
 static int blur_reach(const RecipeNode *n, float step) {
 	if (n->kind == RECIPE_MOTION_BLUR) return n->distance / step < 0.5f ? 0 : imax(1, (int)ceilf(n->distance * 0.5f / step) + 1);
 	if (n->kind == RECIPE_BOX_BLUR) return n->radius / step < 0.5f ? 0 : imax(1, (int)lroundf(n->radius / step));
-	if (n->kind != RECIPE_GAUSSIAN_BLUR || n->radius / step < 0.25f) return 0;
+	if (n->kind != RECIPE_GAUSSIAN_BLUR && n->kind != RECIPE_UNSHARP_MASK) return 0;
+	if (n->radius / step < 0.25f) return 0;
 	return imax(1, (int)ceilf(n->radius * 3.0f / step));
 }
 
@@ -178,12 +179,15 @@ static bool run_non_xform_node(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLu
 		return plat_gpu_recipe_run_step(rc->gpu, buf_idx, w, h, ox_l, oy_l, step, &st);
 	}
 	case RECIPE_GAUSSIAN_BLUR:
-	case RECIPE_BOX_BLUR: {
+	case RECIPE_BOX_BLUR:
+	case RECIPE_UNSHARP_MASK: {
 		int r = blur_reach(n, step);
 		if (r <= 0) return true;
-		st.kind = n->kind == RECIPE_BOX_BLUR ? GPU_RECIPE_BOX_BLUR : GPU_RECIPE_BLUR;
+		st.kind = n->kind == RECIPE_BOX_BLUR ? GPU_RECIPE_BOX_BLUR : n->kind == RECIPE_UNSHARP_MASK ? GPU_RECIPE_UNSHARP_MASK : GPU_RECIPE_BLUR;
 		st.blur_r = r;
 		st.p[0] = n->radius / step;
+		st.p[1] = n->amount / 100.0f;
+		st.p[2] = n->threshold / 255.0f;
 		/* the samples that lie on dom: beyond them the edge is repeated, as the filter does */
 		st.ax0 = (int)ceilf((float)(n->dom.x0 - ox_l) / step); st.ay0 = (int)ceilf((float)(n->dom.y0 - oy_l) / step);
 		st.ax1 = (int)floorf((float)(n->dom.x1 - 1 - ox_l) / step); st.ay1 = (int)floorf((float)(n->dom.y1 - 1 - oy_l) / step);
@@ -238,8 +242,9 @@ static bool eval_chain_gpu(GpuRecipeCache *rc, struct PlatGpuRes *res, GpuLutSlo
 	} else {
 		int pad_src = 0;
 		for (int i = xf - 1; i >= 0 && r->nodes[i].kind != RECIPE_TRANSFORM; i--) {
-			if (r->nodes[i].kind == RECIPE_GAUSSIAN_BLUR) pad_src += (int)ceilf(r->nodes[i].radius * 3.0f);
+			if (r->nodes[i].kind == RECIPE_GAUSSIAN_BLUR || r->nodes[i].kind == RECIPE_UNSHARP_MASK) pad_src += (int)ceilf(r->nodes[i].radius * 3.0f);
 			else if (r->nodes[i].kind == RECIPE_BOX_BLUR) pad_src += (int)ceilf(r->nodes[i].radius);
+			else if (r->nodes[i].kind == RECIPE_MOTION_BLUR) pad_src += (int)ceilf(r->nodes[i].distance * 0.5f) + 1;
 		}
 		/* as many source samples as the result can show, no finer than the small copies */
 		float sstep = fmaxf((float)MINI_STEP, (float)imax(rect_w(sb), rect_h(sb)) / (1.5f * (float)imax(w, h)));

@@ -32,4 +32,21 @@ static const char *HLSL_REC_MOTION_BLUR =
 "    dst[id.y * w + id.x] = a > 1e-6 ? float4((acc.rgb * inv) / a, a) : float4(0, 0, 0, 0);\n"
 "}\n";
 
+static const char *HLSL_REC_UNSHARP =
+"cbuffer P : register(b0) { uint w, h, p0, p1; float amount, thresh, f0, f1; };\n"
+"StructuredBuffer<float4> blur_buf : register(t0);\n"
+"RWStructuredBuffer<float4> orig_buf : register(u0);\n"
+"[numthreads(16, 16, 1)]\n"
+"void main(uint3 id : SV_DispatchThreadID) {\n"
+"    if (id.x >= w || id.y >= h) return;\n"
+"    uint i = id.y * w + id.x;\n"
+"    float4 o = orig_buf[i]; float4 b = blur_buf[i];\n"
+"    float3 d = o.rgb - b.rgb;\n"
+"    float3 r = float3(\n"
+"        (abs(d.r) + 1e-6 >= thresh) ? clamp(o.r + amount * d.r, 0.0, 1.0) : o.r,\n"
+"        (abs(d.g) + 1e-6 >= thresh) ? clamp(o.g + amount * d.g, 0.0, 1.0) : o.g,\n"
+"        (abs(d.b) + 1e-6 >= thresh) ? clamp(o.b + amount * d.b, 0.0, 1.0) : o.b);\n"
+"    orig_buf[i] = float4(r, o.a);\n"
+"}\n";
+
 #endif
