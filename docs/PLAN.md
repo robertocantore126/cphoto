@@ -11,8 +11,11 @@ produce exact pixels).
    deferred tiles. While they are not there, the graphics card draws the zoomed-out view (1/4 and further) from the layer's recipe
    (`doc_recipe.c`, `compose_gpu_recipe.c`); when they are, `session_pixels_poll` redraws. At 100%, for painting and in files only
    the real pixels count.
-3. **Remaining filters on recipes** *(next)*: Box Blur, Unsharp Mask, Motion, Radial and Surface Blur, Liquify, Distort, Camera Raw,
-   one by one. Changing an earlier step of a chain has no command yet: it needs a panel first, so nothing of it is kept in the code.
+3. **Remaining filters on recipes** *(code ready, awaiting test sweep)*: Box Blur, Motion Blur, Unsharp Mask, Surface Blur, Radial Blur,
+   Distort (Twirl/Pinch/Spherize/Ripple/Polar), Liquify (engine evaluator ready; `gui_dlg_liquify.c:liq_commit` still runs synchronously),
+   and Camera Raw are wired in `plat_gpu_recipe_fx_hlsl.h`, `plat_gpu_recipe_win32.c`, `compose_gpu_recipe.c`, `doc_recipe.c`, and
+   `engine_filter.c`. Layers with active effects remain excluded from recipes so stale effect planes never mismatch post-edit pixels.
+   Changing an earlier step of a chain has no command yet: it needs a panel first, so nothing of it is kept in the code.
 
 The only plan in this repository. Written on 2026-12-21; Claude did most of it by 2026-12-22 and removed what is done (see
 `git log --grep="Plan "`). What is below is still open.
@@ -89,24 +92,27 @@ Adjustments, fill, filters and Free Transform return in 0 to 22 ms; Save lets Ro
 
 ## Part 1: what still holds the window
 
-**1.1 What waits for unfinished effects.** Effects are built after the command (`engine_fx_later.c`), so Merge Down, Flatten, Copy Merged,
-Trim, an immediate save and the tools that read the finished picture wait for them when used within a second of a whole-canvas command.
-Most only need the layers they read: settle those alone.
+**1.1 What waits for unfinished effects.** *Code ready, unmeasured:* `session_fx_settle_layers`, `session_fx_settle_range`, and
+`session_fx_settle_visible` (`engine_fx_later.c`) are wired into Merge Down, Merge Group, Rasterize Style, Flatten, Copy Merged, Trim,
+Export Layer As, Duplicate Merged, and `tool_reads_picture`. An immediate save, Select Subject, and `engine_fx.c` / `llm_api.c` still
+call full `session_fx_settle` until measured.
 
 **1.2 Large masks and Smart Objects in Free Transform.** Masks are deferred now; not measured at 30,000².
 
 **1.3 Canvas Size on a full 30,000² layer** returns in 0.04 to 0.3 s, the first time slowest. The cause is not known yet: profile it first.
 
-**1.5 After moving many layers.** Frames of up to 35 ms while the document's own tiles are made behind the drag pictures: one batch can
-take longer than its share of a frame. Not yet checked in the window: Rob's own file, and the memory limit following free memory
-(`spill_follow`) on a PC that is really short of it. Shapes that lie partly outside the document are drawn cut at its edge until the
-release, when they are dragged back in: they are only kept as pixels inside the document. No gate covers `app_drag_view.c` (gates do
-not link the window's files): the view was compared frame by frame with the right picture by a probe, not kept here.
+**1.5 After moving many layers.** *Code ready, unmeasured:* trace zones added for `gpu_thread.wait`, `gpu_thread.wait_idle`,
+`cache_async.wait`, `rt.wait_deadline`, and `select.in_rect`; `DRAG_VIEW_WHOLE` and live transforms (`GpuTfSnap`) now submit to the
+GPU compose thread without UI idle waits; the worker cancels cleanly between tiles/batches without marking tiles ready or failing to
+the CPU canvas; `layer_select_in_rect` now uses `doc_hot_settle`, a single O(N) parent map, and tile-bounds checks before pixel scans.
+Still to verify in the window: frame times at 600 / 7,900 layers, Rob's own file, and `spill_follow` on a PC short of memory. Shapes
+that lie partly outside the document are drawn cut at its edge until release. No gate covers `app_drag_view.c`.
 
 **1.6 Free Transform right after a blur** returns in 0.13 s at 30,000²: it must know where the pixels end, so the tiles along the
 layer's edge are computed first (`scan_deferred`, raster_bounds.c).
 
-**1.7 Blur with a radius of 60 at 100% zoom** takes 1.8 s to be on screen (zoomed out: 30 ms).
+**1.7 Blur with a radius of 60 at 100% zoom** took 1.8 s to be on screen before Step 9 (zoomed out: 30 ms). *Code ready, unmeasured:*
+`engine_filter.c:filter_defer` now queues deferred tiles intersecting `s->cache.view_rect` via `defer_fill_first` before `defer_fill`.
 
 **1.4 The paint bucket** reads the whole area at once. Measure it at 30,000² first; the flood fill itself has to look at every pixel.
 
@@ -114,23 +120,26 @@ layer's edge are computed first (`scan_deferred`, raster_bounds.c).
 
 ## Part 2: the canvas
 
-**2.3 Less memory for the first view.** Measured: about 5 GB added to the process with 10,000 layers at 22,000². First find
-what it is (layer tiles in the pool, the output buffer, or upload copies kept by the graphics driver) and report the
-split. Then: send uploads through the one 16 MB ring, limit what is in flight, and wait for the GPU between large
-groups while no frame is due.
+**2.3 Less memory for the first view.** Measured before Step 6: about 5 GB added to the process with 10,000 layers at 22,000². *Code ready, unmeasured:*
+added `G_GPU_LAYER_MB`, `G_GPU_VIEW_MB`, and `G_GPU_UPLOAD_MB` gauges; capped upload batch flushes at 64 tiles (16 MB) and flush D3D11 on
+upload ring wrap (`D3D11_MAP_WRITE_DISCARD`) to cap in-flight driver staging copies. Still open: measure the RAM/VRAM split on the
+10,000-layer document and report it.
 
-**2.4 Video memory: what is left.** The pool now stays inside the budget Windows gives (`plat_gpu_slots_allowed`, read twice a second),
-and a card's own memory no longer counts as RAM. Open: when the budget drops, give memory back at once (prefetched tiles, then group
-results, then layer tiles not visible) instead of only when a new tile needs room. If all layers do not fit, keep only what the view
-needs. Then remove the route that composes lower layers on the CPU (`GPU_ROUTE_PARTIAL`).
+**2.4 Video memory: what is left.** *Code ready, unmeasured:* `GPU_ROUTE_PARTIAL` (lower layers on CPU) is removed; budget eviction in
+`alloc_pool_slot` now runs in order: (1) unpinned/prefetched view tiles (`view_tiles_evict_unpinned`), (2) group graph cache results
+(`gpu_graph_evict`), (3) non-visible layer tiles (`evict_old_slots`). Remaining CPU-only layer cases (`gpu_layer_cpu_reason`): knockout
+with fx/group/adjustment/background deep knockout, unsupported blend-if, `blend_interior` with fx, Equalize, unsupported spatial Look,
+and group fx with `blend_interior`/isolated.
 
 **2.5 The first view of 10,000 layers.** 1.8 s to be complete, the aim is 0.5 s. Show the document's saved preview until then.
 
-**2.6 Small changes should cost little with 10,000 layers.** Measured: reordering one layer takes about 65 ms.
-- `cache_ensure_index` (compose_cache.c:235) is rebuilt when a layer is moved, added or removed. Shift the bits in the
-  affected range instead.
-- `plan_checkpoints` (compose_gpu.c:529) and `compose_gpu_build_tree` (compose_proxy.c:546) go through all layers after
-  each edit. Keep one fingerprint per group and update only the changed layer and its parents.
+**2.6 Small changes should cost little with 10,000 layers.** Measured before Step 4: reordering one layer takes about 65 ms. *Code ready, unmeasured:*
+- `cache_ensure_index` (`compose_cache.c`) now permits `idx_update_range` whenever `edit_lo..edit_hi` is valid even outside `edit_active`.
+  Full bit-shift updates on layer reorder/insert/remove are still open.
+- `compose_ready.c` pre-filters to visible layers with `may_defer` once per `ready_tiles` call.
+- `compose_gpu_cp.c` (`gpu_cp_update_prefix_fp`) and `compose_gpu_graph.c` (`gpu_graph_sync`) cache per-layer fingerprints and skip
+  recomputing unchanged prefixes and Normal runs / backdrop checkpoints. Per-group incremental `compose_gpu_build_masks` skipping and
+  incremental-vs-full fuzz verification remain open.
 
 ---
 
@@ -152,7 +161,8 @@ needs. Then remove the route that composes lower layers on the CPU (`GPU_ROUTE_P
 **3.2 Preview only what is on screen.** Filter dialogs compute the visible area at the zoom step shown, from the small copies
 (`tile_mini`), and start again when a value changes.
 
-**3.3 Radial Blur zoomed out** takes 14 s to be complete at 30,000² (it fills in progressively).
+**3.3 Radial Blur zoomed out** took 14 s to be complete at 30,000² before Steps 8.5 & 9 (it fills in progressively). *Code ready, unmeasured:*
+Radial Blur now has a GPU recipe preview (`RECIPE_RADIAL_BLUR`) and visible-first `defer_fill_first` tile scheduling.
 
 ---
 
@@ -184,7 +194,9 @@ Do not start without new measurements from the real app (2.1).
 
 - **Steady frames on 120 to 240 Hz screens.** `Present(0, 0)` shows frames as soon as they are ready. Try a waitable swap chain
   with one frame of delay.
-- **Brushes over 2,000 px.** Measured: 64 ms on pen down and up to 20 ms per move at 5,000 px.
+- **Brushes over 2,000 px.** Measured before Step 10: 64 ms on pen down and up to 20 ms per move at 5,000 px. *Code ready, unmeasured:*
+  `paint.c` now slab-allocates missing coverage tiles once per dab (`cov_slabs`) instead of per 64x64 tile, and SSE2-vectorizes the
+  `!j->lut` rim path for large hard tips.
 - **Saving only what changed.** Saving after one stroke writes the whole file (3.7 GB). It needs a new file layout, and it is the
   riskiest change possible in this app. With saving in the background and 4.2 it may not be needed. Rob decides.
 
