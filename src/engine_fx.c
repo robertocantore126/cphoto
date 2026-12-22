@@ -401,7 +401,7 @@ bool layer_fx_create_layers(Session *s, int i) {
 	session_fx_settle_layers(s, &i, 1);
 	Layer *l = doc_layer_mut(d, i);
 	if (!fx_kind_supported(l) || !l->fx || l->fx->n <= 0) return false;
-	if (!l->fx->on) l->fx->on = true;
+	if (!l->fx->on) layer_fx_mut(l)->on = true;
 	if (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0) layer_rebuild_fx(d, l);
 	if (!l->fx_stack || l->fx_stack->next + l->fx_stack->nover == 0) return false;
 	Rect old_b = layer_fx_bounds(l);
@@ -409,7 +409,7 @@ bool layer_fx_create_layers(Session *s, int i) {
 	float lop = l->opacity;
 	char base[96];
 	snprintf(base, sizeof base, "%s", l->name);
-	FxStack *st = l->fx_stack;
+	FxStack *st = layer_fx_stack_mut(l);
 	l->fx_stack = NULL;
 	fx_release(l->fx); l->fx = NULL;
 	l->fx_expanded = false;

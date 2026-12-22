@@ -110,6 +110,37 @@ static void b4_crop_moves_channels(void) {
 	check(in_v > 0.99f && old_v < 0.01f && out_v < 0.01f, "B4 the crop moves the channel with the pixels (10,10 -> 5,5)");
 }
 
+static void c1_fx_create_layers_cow(void) {
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 128, 128, 0, "c1");
+	cmd_run(&s, "layer.new");
+	float red[4] = { 1, 0, 0, 1 };
+	surface_fill_rect(&doc_layer_mut(s.doc, 1)->pixels, rect_make(24, 24, 72, 72), red);
+	Fx fx = { 0 };
+	FxEffect *ds = fx_ensure_kind(&fx, FX_DROP_SHADOW);
+	ds->opacity = 0.8f; ds->distance = 10.0f; ds->size = 6.0f;
+	layer_fx_set(&s, 1, &fx, true);
+	settle(&s);
+	uint8_t *before = pc_alloc(128 * 128 * 4, MEM_SCRATCH);
+	memcpy(before, s.cache.lvl[0], 128 * 128 * 4);
+	check(layer_fx_create_layers(&s, 1), "C1 layer_fx_create_layers succeeds");
+	check(history_undo(&s), "C1 undo after Create Layers succeeds");
+	settle(&s);
+	const Layer *l = s.doc->layers[1];
+	bool stack_ok = l->fx_stack && l->fx_stack->next > 0 && l->fx_stack->ext[0].pixels.count > 0;
+	bool px_ok = memcmp(before, s.cache.lvl[0], 128 * 128 * 4) == 0;
+	check(stack_ok && px_ok, "C1 undo restores intact FxStack and identical composite (no UAF)");
+	/* Also verify CoW on l->fx when l->fx->on was false in history */
+	Fx off = *l->fx;
+	off.on = false;
+	layer_fx_set(&s, 1, &off, true);
+	check(layer_fx_create_layers(&s, 1), "C1 Create Layers with fx->on==false succeeds");
+	check(history_undo(&s), "C1 undo restores pre-Create-Layers state");
+	check(s.doc->layers[1]->fx && !s.doc->layers[1]->fx->on, "C1 shared history Fx.on stays false (CoW)");
+	pc_free(before);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -118,6 +149,7 @@ int main(void) {
 	b2_align_with_layer();
 	b3_midpoint_range();
 	b4_crop_moves_channels();
+	c1_fx_create_layers_cow();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
