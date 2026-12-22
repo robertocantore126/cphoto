@@ -21,6 +21,14 @@ static uint64_t node_hash(uint64_t h, const RecipeNode *n) {
 	switch (n->kind) {
 	case RECIPE_INVERT: break;
 	case RECIPE_ADJUST: { uint64_t a = adjust_fingerprint(&n->adj); h = fnv(h, &a, sizeof a); break; }
+	case RECIPE_LIQUIFY:
+		h = fnv(h, &n->disp_gw, sizeof n->disp_gw);
+		h = fnv(h, &n->disp_gh, sizeof n->disp_gh);
+		h = fnv(h, &n->disp_cell, sizeof n->disp_cell);
+		h = fnv(h, &n->dom, sizeof n->dom);
+		if (n->disp && n->disp_gw > 0 && n->disp_gh > 0)
+			h = fnv(h, n->disp, (size_t)n->disp_gw * (size_t)n->disp_gh * 2u * sizeof(float));
+		break;
 	case RECIPE_DISTORT:
 		h = fnv(h, &n->sub_kind, sizeof n->sub_kind);
 		h = fnv(h, &n->amount, sizeof n->amount);
@@ -78,6 +86,7 @@ LayerRecipe *layer_recipe_retain(LayerRecipe *r) { if (r) plat_inc(&r->refs); re
 
 void layer_recipe_release(LayerRecipe *r) {
 	if (!r || plat_dec(&r->refs) > 0) return;
+	for (int i = 0; i < r->count; i++) xfree(r->nodes[i].disp);
 	surface_free(&r->base);
 	xfree(r);
 }
@@ -136,6 +145,12 @@ LayerRecipe *layer_recipe_draft(const Layer *l) {
 		r->brief = was->brief;
 		r->hash = was->hash;
 		memcpy(r->nodes, was->nodes, sizeof r->nodes[0] * (size_t)was->count);
+		for (int i = 0; i < r->count; i++) {
+			if (r->nodes[i].disp && r->nodes[i].disp_gw > 0 && r->nodes[i].disp_gh > 0) {
+				size_t nb = (size_t)r->nodes[i].disp_gw * (size_t)r->nodes[i].disp_gh * 2u * sizeof(float);
+				float *cp = xmalloc(nb); memcpy(cp, r->nodes[i].disp, nb); r->nodes[i].disp = cp;
+			}
+		}
 		layer_recipe_release(was);
 	} else r->hash = 0xCBF29CE484222325ULL ^ (r->base.ver * 0x9E3779B97F4A7C15ULL);
 	return r;
@@ -148,6 +163,10 @@ void layer_recipe_note(Layer *l, LayerRecipe *r, const RecipeNode *node) {
 	r->brief = node->kind == RECIPE_FILL && (r->count == 0 || r->brief);
 	RecipeNode *n = &r->nodes[r->count++];
 	*n = *node;
+	if (n->disp && n->disp_gw > 0 && n->disp_gh > 0) {
+		size_t nb = (size_t)n->disp_gw * (size_t)n->disp_gh * 2u * sizeof(float);
+		float *cp = xmalloc(nb); memcpy(cp, n->disp, nb); n->disp = cp;
+	}
 	if (n->kind == RECIPE_ADJUST) adj_lut_prepare(&n->adj);
 	r->hash = node_hash(r->hash, n);
 	r->out_ver = l->pixels.ver;

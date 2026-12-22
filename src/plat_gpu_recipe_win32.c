@@ -206,7 +206,7 @@ struct PlatGpuRecipe {
 	ID3D11DeviceContext *ctx;
 	ID3D11ShaderResourceView *luts1d_srv;
 	ID3D11ShaderResourceView *luts3d_srv;
-	ID3D11ComputeShader *cs_unpack, *cs_pack, *cs_point, *cs_blur, *cs_xform, *cs_motion, *cs_unsharp, *cs_surface, *cs_radial, *cs_distort;
+	ID3D11ComputeShader *cs_unpack, *cs_pack, *cs_point, *cs_blur, *cs_xform, *cs_motion, *cs_unsharp, *cs_surface, *cs_radial, *cs_distort, *cs_liquify;
 	ID3D11Buffer *cb;
 	ID3D11Buffer *up_buf, *kern_buf, *out_tile_buf;
 	ID3D11ShaderResourceView *up_srv, *kern_srv;
@@ -307,6 +307,7 @@ PlatGpuRecipe *plat_gpu_recipe_create(PlatGpuRes *res) {
 	gr->cs_surface = compile_cs(gr->dev, HLSL_REC_SURFACE_BLUR, strlen(HLSL_REC_SURFACE_BLUR));
 	gr->cs_radial  = compile_cs(gr->dev, HLSL_REC_RADIAL_BLUR, strlen(HLSL_REC_RADIAL_BLUR));
 	gr->cs_distort = compile_cs(gr->dev, HLSL_REC_DISTORT, strlen(HLSL_REC_DISTORT));
+	gr->cs_liquify = compile_cs(gr->dev, HLSL_REC_LIQUIFY, strlen(HLSL_REC_LIQUIFY));
 	D3D11_BUFFER_DESC cbd = { 128u, D3D11_USAGE_DYNAMIC, D3D11_BIND_CONSTANT_BUFFER, D3D11_CPU_ACCESS_WRITE, 0, 0 };
 	ID3D11Device_CreateBuffer(gr->dev, &cbd, NULL, &gr->cb);
 	D3D11_BUFFER_DESC kbd = { REC_MAX_TAPS * 4u, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE,
@@ -343,6 +344,7 @@ void plat_gpu_recipe_destroy(PlatGpuRecipe *gr) {
 	if (gr->cs_surface) ID3D11ComputeShader_Release(gr->cs_surface);
 	if (gr->cs_radial)  ID3D11ComputeShader_Release(gr->cs_radial);
 	if (gr->cs_distort) ID3D11ComputeShader_Release(gr->cs_distort);
+	if (gr->cs_liquify) ID3D11ComputeShader_Release(gr->cs_liquify);
 	if (gr->cb)        ID3D11Buffer_Release(gr->cb);
 	if (gr->up_srv)    ID3D11ShaderResourceView_Release(gr->up_srv);
 	if (gr->up_buf)    ID3D11Buffer_Release(gr->up_buf);
@@ -553,6 +555,37 @@ bool plat_gpu_recipe_run_transform(PlatGpuRecipe *gr, int src_idx, int sw, int s
 	unbind_cs(gr->ctx);
 	plat_gpu_unlock(gr->gpu);
 	return true;
+}
+
+bool plat_gpu_recipe_run_liquify(PlatGpuRecipe *gr, int src_idx, int sw, int sh,
+                                 int src_ox, int src_oy, float src_step,
+                                 int dst_idx, int dw, int dh,
+                                 int dst_ox, int dst_oy, float dst_step,
+                                 int dom_x0, int dom_y0, const float *disp, int gw, int gh, float cell) {
+	if (!gr || !gr->cs_liquify || !disp || gw < 2 || gh < 2 || cell <= 0.0f) return false;
+	if (src_idx < 0 || dst_idx < 0 || src_idx >= REC_NBUFS - 1 || dst_idx >= REC_NBUFS - 1 || src_idx == dst_idx) return false;
+	uint32_t dcnt = (uint32_t)gw * (uint32_t)gh;
+	plat_gpu_lock(gr->gpu);
+	if (gr->bufs[src_idx].cap < (uint32_t)sw * (uint32_t)sh || !ensure_f4_buf(gr, &gr->bufs[dst_idx], (uint32_t)dw * (uint32_t)dh) || !ensure_u32_upload(gr, dcnt * 2u)) {
+		plat_gpu_unlock(gr->gpu); return false;
+	}
+	struct { uint32_t sw, sh, dw, dh; float sox, soy, sstep, dstep, dox, doy, bx0, by0, gw, gh, inv_c, p0; } cb = {
+		(uint32_t)sw, (uint32_t)sh, (uint32_t)dw, (uint32_t)dh, (float)src_ox, (float)src_oy, src_step, dst_step,
+		(float)dst_ox, (float)dst_oy, (float)dom_x0, (float)dom_y0, (float)gw, (float)gh, 1.0f / cell, 0 };
+	bool ok = put(gr, gr->up_buf, disp, (size_t)dcnt * 2u * sizeof(float)) && put(gr, gr->cb, &cb, sizeof cb);
+	if (ok) {
+		ID3D11ShaderResourceView *srvs[2] = { gr->bufs[src_idx].srv, gr->up_srv };
+		ID3D11DeviceContext_CSSetShader(gr->ctx, gr->cs_liquify, NULL, 0);
+		ID3D11DeviceContext_CSSetConstantBuffers(gr->ctx, 0, 1, &gr->cb);
+		ID3D11DeviceContext_CSSetShaderResources(gr->ctx, 0, 2, srvs);
+		ID3D11DeviceContext_CSSetUnorderedAccessViews(gr->ctx, 0, 1, &gr->bufs[dst_idx].uav, NULL);
+		int ts = plat_gpu_timer_begin(gr->gpu, GPU_TIMER_COMPOSE);
+		ID3D11DeviceContext_Dispatch(gr->ctx, (UINT)((dw + 15) / 16), (UINT)((dh + 15) / 16), 1);
+		plat_gpu_timer_end(gr->gpu, ts);
+		unbind_cs(gr->ctx);
+	}
+	plat_gpu_unlock(gr->gpu);
+	return ok;
 }
 
 bool plat_gpu_recipe_store_slot(PlatGpuRecipe *gr, int buf_idx, int w, int h,

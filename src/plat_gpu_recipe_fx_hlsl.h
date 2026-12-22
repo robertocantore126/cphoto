@@ -160,4 +160,37 @@ static const char *HLSL_REC_DISTORT =
 "    dst[id.y * dw + id.x] = sample_pm_d((sx - sox) / sstep, (sy - soy) / sstep);\n"
 "}\n";
 
+static const char *HLSL_REC_LIQUIFY =
+"cbuffer P : register(b0) { uint sw, sh, dw, dh; float sox, soy, sstep, dstep; float dox, doy, bx0, by0; float gw, gh, inv_c, p0; };\n"
+"StructuredBuffer<float4> src : register(t0);\n"
+"StructuredBuffer<float2> disp : register(t1);\n"
+"RWStructuredBuffer<float4> dst : register(u0);\n"
+"float4 sample_pm_l(float fx, float fy) {\n"
+"    float sx = fx - 0.5, sy = fy - 0.5;\n"
+"    int x0 = int(floor(sx)), y0 = int(floor(sy));\n"
+"    float tx = sx - float(x0), ty = sy - float(y0);\n"
+"    int xa = clamp(x0, 0, int(sw) - 1), xb = clamp(x0 + 1, 0, int(sw) - 1);\n"
+"    int ya = clamp(y0, 0, int(sh) - 1), yb = clamp(y0 + 1, 0, int(sh) - 1);\n"
+"    float4 p00 = src[uint(ya) * sw + uint(xa)], p10 = src[uint(ya) * sw + uint(xb)];\n"
+"    float4 p01 = src[uint(yb) * sw + uint(xa)], p11 = src[uint(yb) * sw + uint(xb)];\n"
+"    float a00 = p00.a * (1.0 - tx) * (1.0 - ty), a10 = p10.a * tx * (1.0 - ty);\n"
+"    float a01 = p01.a * (1.0 - tx) * ty, a11 = p11.a * tx * ty;\n"
+"    float a = a00 + a10 + a01 + a11;\n"
+"    return a > 1e-6 ? float4((p00.rgb * a00 + p10.rgb * a10 + p01.rgb * a01 + p11.rgb * a11) / a, a) : float4(0, 0, 0, 0);\n"
+"}\n"
+"[numthreads(16, 16, 1)]\n"
+"void main(uint3 id : SV_DispatchThreadID) {\n"
+"    if (id.x >= dw || id.y >= dh) return;\n"
+"    float dx = dox + float(id.x) * dstep + 0.5, dy = doy + float(id.y) * dstep + 0.5;\n"
+"    float gx = clamp((dx - bx0) * inv_c, 0.0, gw - 1.0), gy = clamp((dy - by0) * inv_c, 0.0, gh - 1.0);\n"
+"    int x0 = int(floor(gx)), y0 = int(floor(gy));\n"
+"    int x1 = min(x0 + 1, int(gw) - 1), y1 = min(y0 + 1, int(gh) - 1);\n"
+"    float tx = gx - float(x0), ty = gy - float(y0);\n"
+"    uint ugw = uint(gw);\n"
+"    float2 d00 = disp[uint(y0) * ugw + uint(x0)], d10 = disp[uint(y0) * ugw + uint(x1)];\n"
+"    float2 d01 = disp[uint(y1) * ugw + uint(x0)], d11 = disp[uint(y1) * ugw + uint(x1)];\n"
+"    float2 off = lerp(lerp(d00, d10, tx), lerp(d01, d11, tx), ty);\n"
+"    dst[id.y * dw + id.x] = sample_pm_l((dx + off.x - sox) / sstep, (dy + off.y - soy) / sstep);\n"
+"}\n";
+
 #endif
