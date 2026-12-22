@@ -194,7 +194,7 @@ static struct { PlatGpuViewParams vp; uint64_t doc_id, since; bool complete; dou
 double compose_gpu_view_took_ms(void) { return g_pic.since ? fmax(g_pic.took, ms_since(g_pic.since)) : g_pic.took; }
 static bool pic_same_view(const Document *d, const PlatGpuViewParams *vp) {
 	const PlatGpuViewParams *o = &g_pic.vp;
-	return g_pic.doc_id == d->id && o->dst_w == vp->dst_w && o->dst_h == vp->dst_h && o->pan_x == vp->pan_x && o->pan_y == vp->pan_y && o->inv_zoom == vp->inv_zoom && o->bg_argb == vp->bg_argb;
+	return g_pic.doc_id == d->id && o->doc_w == vp->doc_w && o->doc_h == vp->doc_h && o->dst_w == vp->dst_w && o->dst_h == vp->dst_h && o->pan_x == vp->pan_x && o->pan_y == vp->pan_y && o->inv_zoom == vp->inv_zoom && o->bg_argb == vp->bg_argb;
 }
 static void pic_done(void) { if (g_pic.since) { g_pic.took = ms_since(g_pic.since); g_pic.since = 0; } }
 /* The picture asked for before: shown when it is there, before the newer edits are looked at. True: not yet. */
@@ -220,6 +220,7 @@ void compose_gpu_view_drop(void) {
 	render_thread_drop();
 	if (g_view_cg) compose_gpu_destroy(g_view_cg);
 	g_view_cg = NULL; g_view_g = NULL;
+	memset(&g_pic, 0, sizeof g_pic);
 }
 
 bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const PlatGpuViewParams *vp) {
@@ -232,7 +233,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	if (nt != c->tw * c->th) { PC_ZONE_END(); return false; }
 	ViewTileStore *vt = compose_gpu_view_tiles(s_cg); static int s_shown_step = 0;
 	if (g_view_reset || !view_tiles_holds(vt, d->id, d->w, d->h)) {
-		compose_gpu_thread_forget(); s_shown_step = 0; memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
+		compose_gpu_thread_forget(); memset(&g_pic, 0, sizeof g_pic); s_shown_step = 0; memset(c->gpu_dirty, 1, (size_t)nt); c->gpu_dirty_gen++;
 		compose_gpu_reset_doc(s_cg); view_tiles_ensure_doc(vt, d->id, d->w, d->h); plat_gpu_res_ensure_pool(compose_gpu_res(s_cg), 64); g_view_reset = false;
 	}
 	int cur_step = compose_gpu_view_step(vp->inv_zoom);
@@ -243,7 +244,9 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	int vtx0 = 0, vty0 = 0, vtx1 = -1, vty1 = -1; if (vx0 < vx1 && vy0 < vy1) { vtx0 = vx0 >> 8; vty0 = vy0 >> 8; vtx1 = (vx1 - 1) >> 8; vty1 = (vy1 - 1) >> 8; }
 	/* whole view tiles: one is shown when all of it is there */ if (vtx1 >= 0) { int al = (s_shown_step > 0 && cur_step > s_shown_step ? imin(64, cur_step * 2) : cur_step) - 1; vtx0 &= ~al; vty0 &= ~al; vtx1 = imin(tw - 1, vtx1 | al); vty1 = imin(th - 1, vty1 | al); }
 	double ms = g_view_ms; g_view_ms = 14.0; uint64_t t0 = plat_ticks();
-	bool whole = (g_view_whole || (g_pic.complete && pic_same_view(d, vp))) && CPHOTO_SW(CPHOTO_RENDER_THREAD); g_view_whole = false;
+	bool same = pic_same_view(d, vp);
+	if (!same) memset(&g_pic, 0, sizeof g_pic);
+	bool whole = (g_view_whole || (g_pic.complete && same)) && CPHOTO_SW(CPHOTO_RENDER_THREAD); g_view_whole = false;
 	if (whole && pic_under_way(s_cg, g, vt, tw, vp, fmin(ms, 10.0))) { g_view_has_more = g_view_working = g_view_behind = true; PC_ZONE_END(); return true; }
 	if (whole && ms_since(t0) > 1.0) ms = fmax(1.0, ms - ms_since(t0));
 	if (!compose_gpu_thread_busy()) { render_thread_requeue_ready(c, d); render_thread_upload_prefetch(s_cg, d, vt, tw); }
@@ -272,7 +275,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	if (ok && !vis_dirty && !more && !compose_gpu_thread_busy() && !render_thread_pending())
 		compose_gpu_prefetch_next_zoom(s_cg, c, d, vt, tw, vtx0, vty0, vtx1, vty1, cur_step, t0, freq);
 	g_view_has_more = more || compose_gpu_thread_busy(); g_view_behind = ok && vis_dirty; g_view_working = ok; if (ok) s_shown_step = cur_step;
-	if (!ok) { PC_ZONE_END(); return false; } PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step; PC_ZONE_BEGIN_ID(zp, "gpu.present", CAT_UI);
+	if (!ok) { g_pic.since = 0; PC_ZONE_END(); return false; } PlatGpuViewParams pvp = *vp; pvp.mip_shift = cur_step; PC_ZONE_BEGIN_ID(zp, "gpu.present", CAT_UI);
 	bool pres = (whole && vis_dirty) || compose_gpu_present(s_cg, g, &pvp);
 	if (!vis_dirty) pic_done();
 	if (!whole || !vis_dirty) { g_pic.vp = *vp; g_pic.doc_id = d->id; g_pic.complete = pres && !vis_dirty; }

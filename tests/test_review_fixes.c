@@ -334,6 +334,26 @@ static void h4_compose_below_cuts_after_cpu_tile(void) {
 	plat_gpu_destroy(g);
 }
 
+static void m1_pic_state_reset(void) {
+	PlatGpu *g = plat_gpu_create();
+	if (!g) { printf("  M1 skipped (no GPU)\n"); return; }
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 256, 256, 0, "m1");
+	float col[4] = { 0.3f, 0.6f, 0.9f, 1.0f };
+	surface_fill_rect(&doc_layer_mut(s.doc, 0)->pixels, rect_make(0, 0, 256, 256), col);
+	PlatGpuViewParams vp = { .dst_w = 256, .dst_h = 256, .doc_w = 256, .doc_h = 256, .inv_zoom = 1.0, .bg_argb = 0xFF202020u, .checker_sz = 8 };
+	for (int n = 0; n < 200; n++) {
+		compose_gpu_view_frame(g, &s.cache, s.doc, &vp);
+		if (!compose_gpu_view_behind() && !compose_gpu_view_pending(&s.cache)) break;
+		plat_sleep(1);
+	}
+	check(compose_gpu_view_took_ms() > 0.0, "M1 completed frame records compose_gpu_view_took_ms > 0");
+	compose_gpu_view_drop();
+	check(compose_gpu_view_took_ms() == 0.0, "M1 compose_gpu_view_drop clears g_pic timer and state");
+	plat_gpu_destroy(g);
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -350,6 +370,7 @@ int main(void) {
 	merge_down_invalidates_clipped();
 	h3_gpu_split_at_oob();
 	h4_compose_below_cuts_after_cpu_tile();
+	m1_pic_state_reset();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
