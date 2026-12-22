@@ -265,13 +265,13 @@ bool layer_convert_selection_to_smart(Session *s) {
 			return false;
 		}
 		take[i] = true; n++; top = i;
-		b = rect_union(b, layer_extent(d, d->layers[i]));
 	}
 	if (n > 0) {
 		int *idx = xmalloc(sizeof(int) * (size_t)n), ni = 0;
 		for (int i = 0; i < d->nlayers; i++) if (take[i]) idx[ni++] = i;
 		session_fx_settle_layers(s, idx, ni);
 		xfree(idx);
+		for (int i = 0; i < d->nlayers; i++) if (take[i]) b = rect_union(b, layer_extent(d, d->layers[i]));
 	}
 	if (n == 0 || rect_is_empty(b)) {
 		snprintf(s->status, sizeof s->status, "Could not convert: the layers are empty");

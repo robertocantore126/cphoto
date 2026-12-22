@@ -421,6 +421,29 @@ static void h5_recipe_half_pixel_shift(void) {
 	plat_gpu_destroy(g);
 }
 
+static void m6_smart_convert_settles_fx_first(void) {
+	Session s;
+	Services sv = { 0 };
+	sv.polls = true;
+	session_init(&s, sv);
+	session_new_document(&s, 1024, 256, 0, "m6");
+	cmd_run(&s, "layer.new");
+	float red[4] = { 1, 0, 0, 1 };
+	surface_fill_rect(&doc_layer_mut(s.doc, 1)->pixels, rect_make(20, 20, 60, 60), red);
+	Fx fx = { 0 };
+	FxEffect *ds = fx_ensure_kind(&fx, FX_DROP_SHADOW);
+	ds->opacity = 1.0f; ds->distance = 30.0f; ds->size = 4.0f; ds->angle = 180.0f;
+	layer_fx_set(&s, 1, &fx, true);
+	/* Flip horizontally: pixels move to tile 3 [964, 1004], while stale FX remains in tile 0 [0, 256]. */
+	cmd_run(&s, "image.flipCanvasHorizontal");
+	layer_select(&s, 1);
+	check(layer_convert_selection_to_smart(&s), "M6 convert to Smart Object succeeds");
+	const Layer *sl = s.doc->layers[1];
+	int sw = sl->smart ? sl->smart->src_w : 0;
+	printf("    M6 Smart Object nested width: %d (expect <= 512; stale FX inflates to 1024)\n", sw);
+	check(sw > 40 && sw <= 512, "M6 Smart Object bounds computed after settling stale FX");
+}
+
 int main(void) {
 	par_init();
 	trace_init();
@@ -440,6 +463,7 @@ int main(void) {
 	m1_pic_state_reset();
 	m2_empty_vis_ready();
 	h5_recipe_half_pixel_shift();
+	m6_smart_convert_settles_fx_first();
 	printf(g_fail ? "test_review_fixes: %d FAILED\n" : "test_review_fixes: OK\n", g_fail);
 	return g_fail ? 1 : 0;
 }
