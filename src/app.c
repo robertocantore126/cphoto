@@ -127,6 +127,7 @@ void app_init(App *a, HWND hwnd, float scale) {
 }
 
 void app_after_document(App *a) {
+	app_drag_view_off();
 	a->view_fitted = false;
 	a->view_angle = 0.0;
 	if (a->gesture == GESTURE_ROTATE || a->gesture == GESTURE_ZOOM) app_canvas_gesture_end(a);
@@ -276,7 +277,7 @@ void app_frame(App *a) {
 	fb_resize(fb, cr.right, cr.bottom);
 	fb_reset_clip(fb);
 	u->t = tokens_for(a->theme);
-	if (a->s.doc && a->s.doc->id != g_last_doc_id) app_after_document(a);
+	if ((a->s.doc ? a->s.doc->id : 0) != g_last_doc_id) app_after_document(a);
 	app_transform_poll(a);
 	app_ai_poll(a);
 	/* input while a transform commits in the background: the layers still hold the preview, so
