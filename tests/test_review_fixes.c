@@ -355,6 +355,65 @@ static void m1_pic_state_reset(void) {
 	plat_gpu_destroy(g);
 }
 
+static void m1_whole_drag_pan_no_freeze(void) {
+	PlatGpu *g = plat_gpu_create();
+	if (!g) { printf("  M1-pan skipped (no GPU)\n"); return; }
+	Session s;
+	session_init(&s, (Services){ 0 });
+	session_new_document(&s, 1536, 1024, 0, "m1_pan");
+	/* Layer 1 moves at the bottom of a heavy stack so checkpoints cannot skip it and each frame takes > 1 ms. */
+	Layer bot; layer_init(&bot, s.doc, "Bot");
+	surface_fill_rect(&bot.pixels, rect_make(60, 60, 420, 420), (float[4]){ 1, 0, 0, 1 });
+	doc_insert_layer(s.doc, s.doc->nlayers, &bot);
+	for (int i = 0; i < 60; i++) {
+		Layer l; layer_init(&l, s.doc, "L");
+		float c[4] = { (float)((i * 37) & 255) / 255.0f, (float)((i * 73) & 255) / 255.0f, 0.5f, 0.15f };
+		surface_fill_rect(&l.pixels, rect_make(0, 0, 1536, 1024), c);
+		l.blend = (i % 3 == 0) ? BLEND_MULTIPLY : (i % 3 == 1) ? BLEND_OVERLAY : BLEND_SCREEN;
+		doc_insert_layer(s.doc, s.doc->nlayers, &l);
+	}
+	/* Spatial Photo Look + knockout above forces CPU spatial look (~30-60 ms/frame > 8 ms frame cadence). */
+	Layer lk; layer_init(&lk, s.doc, "Look");
+	lk.kind = LAYER_ADJUSTMENT; lk.adjust = adjust_default(ADJ_PHOTO_LOOK); adj_look_init_defaults(&lk.adjust);
+	lk.adjust.look_nr_color = 80.0f; lk.adjust.look_sharp_amt = 120.0f; lk.adjust.look_sharp_rad = 10.0f;
+	doc_insert_layer(s.doc, s.doc->nlayers, &lk);
+	Layer ko; layer_init(&ko, s.doc, "KO");
+	ko.knockout = 1;
+	surface_fill_rect(&ko.pixels, rect_make(0, 0, 1536, 1024), (float[4]){ 0, 0, 0, 0.01f });
+	doc_insert_layer(s.doc, s.doc->nlayers, &ko);
+	PlatGpuViewParams vp = { .dst_w = 1024, .dst_h = 768, .doc_w = 1536, .doc_h = 1024, .inv_zoom = 1.0, .bg_argb = 0xFF202020u, .checker_sz = 8 };
+	for (int n = 0; n < 400; n++) {
+		compose_gpu_view_frame(g, &s.cache, s.doc, &vp);
+		if (!compose_gpu_view_behind() && !compose_gpu_view_pending(&s.cache)) break;
+		plat_sleep(1);
+	}
+	size_t nfloats = 1024u * 768u * 4u;
+	float *prev = pc_alloc(nfloats * sizeof(float), MEM_SCRATCH);
+	float *cur = pc_alloc(nfloats * sizeof(float), MEM_SCRATCH);
+	plat_gpu_read_view_rgba(g, 1024, 768, prev);
+	/* Drag with compose_gpu_view_whole() every frame and change pan once mid-drag. */
+	vp.pan_x = 32.0;
+	int updates = 0;
+	for (int f = 0; f < 35; f++) {
+		Layer *ml = doc_layer_mut(s.doc, 1);
+		ml->ox = (f + 1) * 12;
+		session_invalidate(&s, doc_bounds(s.doc));
+		compose_gpu_view_whole();
+		compose_gpu_view_budget(1.0);
+		compose_gpu_view_frame(g, &s.cache, s.doc, &vp);
+		if (plat_gpu_read_view_rgba(g, 1024, 768, cur) && memcmp(prev, cur, nfloats * sizeof(float)) != 0) {
+			updates++;
+			memcpy(prev, cur, nfloats * sizeof(float));
+		}
+		plat_sleep(8);
+	}
+	printf("    M1 whole-drag after pan: %d new pictures presented (expect >= 2)\n", updates);
+	check(updates >= 2, "M1 changing pan mid-drag with compose_gpu_view_whole keeps presenting");
+	pc_free(prev); pc_free(cur);
+	compose_gpu_view_drop();
+	plat_gpu_destroy(g);
+}
+
 static void m2_empty_vis_ready(void) {
 	ViewTileStore *vt = view_tiles_create();
 	view_tiles_ensure_doc(vt, 1, 256, 256);
@@ -517,6 +576,7 @@ int main(void) {
 	h3_gpu_split_at_oob();
 	h4_compose_below_cuts_after_cpu_tile();
 	m1_pic_state_reset();
+	m1_whole_drag_pan_no_freeze();
 	m2_empty_vis_ready();
 	h5_recipe_half_pixel_shift();
 	m6_smart_convert_settles_fx_first();

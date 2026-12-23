@@ -244,9 +244,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	int vtx0 = 0, vty0 = 0, vtx1 = -1, vty1 = -1; if (vx0 < vx1 && vy0 < vy1) { vtx0 = vx0 >> 8; vty0 = vy0 >> 8; vtx1 = (vx1 - 1) >> 8; vty1 = (vy1 - 1) >> 8; }
 	/* whole view tiles: one is shown when all of it is there */ if (vtx1 >= 0) { int al = (s_shown_step > 0 && cur_step > s_shown_step ? imin(64, cur_step * 2) : cur_step) - 1; vtx0 &= ~al; vty0 &= ~al; vtx1 = imin(tw - 1, vtx1 | al); vty1 = imin(th - 1, vty1 | al); }
 	double ms = g_view_ms; g_view_ms = 14.0; uint64_t t0 = plat_ticks();
-	bool same = pic_same_view(d, vp);
-	if (!same) memset(&g_pic, 0, sizeof g_pic);
-	bool whole = (g_view_whole || (g_pic.complete && same)) && CPHOTO_SW(CPHOTO_RENDER_THREAD); g_view_whole = false;
+	bool whole = (g_view_whole || (g_pic.complete && pic_same_view(d, vp))) && CPHOTO_SW(CPHOTO_RENDER_THREAD); g_view_whole = false;
 	if (whole && pic_under_way(s_cg, g, vt, tw, vp, fmin(ms, 10.0))) { g_view_has_more = g_view_working = g_view_behind = true; PC_ZONE_END(); return true; }
 	if (whole && ms_since(t0) > 1.0) ms = fmax(1.0, ms - ms_since(t0));
 	if (!compose_gpu_thread_busy()) { render_thread_requeue_ready(c, d); render_thread_upload_prefetch(s_cg, d, vt, tw); }
