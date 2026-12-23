@@ -37,6 +37,7 @@ cphoto.exe --bench tools/bench.txt [--repeat 5] [--json obj/bench.json] [--basel
 
 - [docs/RULES.md](docs/RULES.md): rules for the code, for measuring and for this repository.
 - [docs/PLAN.md](docs/PLAN.md): the open work, in order.
+- [docs/FINDINGS.md](docs/FINDINGS.md): what the review of the core found, and the state of each finding.
 - [docs/LLM.md](docs/LLM.md): controlling cphoto from an LLM over MCP.
 
 ## Clipboard

@@ -132,9 +132,13 @@ pictures always). `test_canvas_frames` judges every frame of small documents. Wi
 have wrong colors and the exact canvas takes 1 to 9 s after the release: it reads the tiles of effects, masks and layers back one at a
 time, about 1 ms each (`append_layer_list`). Read them ahead on all cores.
 
-**1.5b One way to look at a layer from far.** Zoomed out, the graphics card shows a layer from averaged copies, also a moved one, whatever
-was drawn before; the CPU, which draws the lower layers when not all fit on the card, takes every 4th pixel (`CPHOTO_CPU_PYR` is off). So a
-layer looks a little sharper or softer when it changes sides. Give the CPU the averaged copies without unpacking the tiles for it.
+**1.5b One way to look at a layer from far.** Done: the processor and the graphics card draw every kind of layer the same zoomed out
+(`test_same_from_far`). A tile's small copy (`tile_mini`) is now the average of 4 x 4 pixels, the very copy the card uses, so the card also
+takes it from there without unpacking the tile. Left: with thousands of layers in modes like Hard Mix or Hue, a rounding step of 1 can still
+grow to 5 to 12 of 255 where the line between the two moves.
+
+**1.5c Ink right after a very big change.** While the whole picture of a document of thousands of layers is being drawn again, a new stroke
+appears with it, not before (up to 13 frames after a transform of 4,048 layers). Draw the ink over the kept picture meanwhile.
 
 **1.6 Free Transform right after a blur** returns in 0.13 s at 30,000²: it must know where the pixels end, so the tiles along the
 layer's edge are computed first (`scan_deferred`, raster_bounds.c).

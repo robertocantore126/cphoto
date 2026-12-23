@@ -75,6 +75,8 @@ typedef struct Tile {
 	TileRecipe *volatile recipe; /* deferred: runs for (rx, ry) when the tile has no bytes; NULL for most tiles */
 	int32_t rx, ry;
 	uint8_t *volatile mini;    /* tile_mini; stays when the bytes leave memory */
+	uint8_t mini_how;          /* MINI_*: what mini is made of; the surface that takes the tile tells it */
+	volatile uint8_t mini_real; /* made from the tile's own pixels, not by its recipe */
 } Tile;
 
 Tile *tile_new(size_t len);   /* resident, contents undefined */
@@ -82,16 +84,18 @@ Tile *tile_new_packed(size_t len, const uint8_t *lz4_bytes, uint32_t lz4_len); /
 Tile *tile_new_deferred(size_t len, TileRecipe *r, int tx, int ty); /* retains r; no pixel memory until read */
 bool tile_recipe_is_cheap(Tile *t); /* computing it costs about as much as reading it */
 bool tile_is_deferred(const Tile *t); /* reading it would compute it (a hint: another thread may be doing so) */
-/* The small copy: pixels (MINI_STEP * i, MINI_STEP * j) of the tile, MINI x MINI of them. A zoomed-out view reads just
+/* The small copy, MINI x MINI pixels: each the average of MINI_STEP x MINI_STEP of the tile (8-bit RGB with transparency,
+ * exactly the graphics card's copy: tile_downsample_rgba8), or the first of them (anything else). A zoomed-out view reads just
  * these, so it needs neither the bytes of a packed tile nor a deferred one's (when the recipe can make
  * them). Valid as long as the tile's bytes would be; never NULL for a TILE_SIZE tile. */
 enum { MINI_STEP = 4, MINI = 64 };
+enum { MINI_UNKNOWN, MINI_FIRST, MINI_AVERAGE };
 const uint8_t *tile_mini(Tile *t);
 bool tile_mini_waits(Tile *t);     /* it would take computing the whole tile */
 void tile_mini_keep(Tile *t, const uint8_t *data); /* the bytes are about to leave memory */
 void tile_mini_give(Tile *t, uint8_t *b); /* takes b (MEM_TILE), what a recipe's mini would have made */
-void tile_mini_refine(Tile *t, const uint8_t *data, bool count); /* in place: a reader sees the old or the new pixel */
-int64_t tile_mini_refined(void);   /* how many rough copies were made good so far: a view drawn before is out of date */
+void tile_mini_refine(Tile *t, const uint8_t *data, bool count); /* a recipe's copy becomes the real one, in place: a reader sees the old or the new pixel */
+int64_t tile_mini_refined(void);   /* how many copies changed when they were made good so far: a view drawn before is out of date */
 void tile_mini_drop(Tile *t);      /* the caller holds the tile exclusively */
 void tile_recipe_release(TileRecipe *r);
 void tile_retain(Tile *t);

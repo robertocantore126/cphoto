@@ -3,6 +3,7 @@
 #include "spill.h"
 #include "plat.h"
 #include "job.h"
+#include "raster.h"
 #include "trace/trace.h"
 #include <string.h>
 
@@ -13,15 +14,17 @@ static size_t mini_bytes(const Tile *t) { return t->len / (SIDE * SIDE) * (MINI 
 static bool has_mini_size(const Tile *t) { return t->len % (SIDE * SIDE) == 0; }
 
 /* Takes b. The first one stays: others may be reading it. */
-static void install(Tile *t, uint8_t *b) {
+static void install(Tile *t, uint8_t *b, bool real) {
 	plat_rw_exclusive(&g_install);
 	bool mine = !t->mini;
-	if (mine) { plat_barrier(); t->mini = b; }
+	if (mine) { t->mini_real = real; plat_barrier(); t->mini = b; }
 	plat_rw_exclusive_done(&g_install);
 	if (mine) spill_account_external((int64_t)mini_bytes(t)); else pc_free(b);
 }
 
-static void sample(const uint8_t *data, size_t bpp, uint8_t *b) {
+static void sample(const Tile *t, const uint8_t *data, uint8_t *b) {
+	size_t bpp = t->len / (SIDE * SIDE);
+	if (t->mini_how == MINI_AVERAGE) { tile_downsample_rgba8(data, b, 2); return; }
 	for (int y = 0; y < MINI; y++) {
 		const uint8_t *s = data + (size_t)y * MINI_STEP * SIDE * bpp;
 		if (bpp == 4) for (int x = 0; x < MINI; x++, b += 4) memcpy(b, s + (size_t)x * MINI_STEP * 4, 4);
@@ -30,27 +33,33 @@ static void sample(const uint8_t *data, size_t bpp, uint8_t *b) {
 }
 
 void tile_mini_keep(Tile *t, const uint8_t *data) {
-	if (t->mini || !has_mini_size(t)) return;
+	if (t->mini || t->mini_how == MINI_UNKNOWN || !has_mini_size(t)) return;
 	uint8_t *b = pc_alloc(mini_bytes(t), MEM_TILE);
-	sample(data, t->len / (SIDE * SIDE), b);
-	install(t, b);
+	sample(t, data, b);
+	install(t, b, true);
 }
 
 static volatile int64_t g_refined;
 int64_t tile_mini_refined(void) { return g_refined; }
 
-void tile_mini_give(Tile *t, uint8_t *b) { install(t, b); }
+void tile_mini_give(Tile *t, uint8_t *b) { install(t, b, false); }
 
 void tile_mini_refine(Tile *t, const uint8_t *data, bool count) {
-	if (!t->mini) return;
-	sample(data, t->len / (SIDE * SIDE), t->mini);
-	if (count) plat_add64(&g_refined, 1);
+	if (!t->mini || t->mini_real) return;
+	uint8_t *b = pc_alloc(mini_bytes(t), MEM_TILE);
+	sample(t, data, b);
+	bool same = memcmp(b, t->mini, mini_bytes(t)) == 0;
+	if (!same) memcpy(t->mini, b, mini_bytes(t));
+	t->mini_real = 1;
+	pc_free(b);
+	if (count && !same) plat_add64(&g_refined, 1);
 }
 
 void tile_mini_drop(Tile *t) {
 	if (!t->mini) return;
 	pc_free(t->mini);
 	t->mini = NULL;
+	t->mini_real = 0;
 	spill_account_external(-(int64_t)mini_bytes(t));
 }
 
@@ -74,13 +83,15 @@ const uint8_t *tile_mini(Tile *t) {
 		par_serial_nested_end();
 	}
 	tile_recipe_release(r);
-	if (!ok) {
+	if (t->data) ok = false; /* computed meanwhile */
+	bool real = !ok;
+	if (real) {
 		bool pinned;
 		const uint8_t *p = tile_peek_ro(t, &pinned);
-		sample(p, t->len / (SIDE * SIDE), b);
+		sample(t, p, b);
 		if (pinned) tile_unpin(t);
 	}
-	install(t, b);
+	install(t, b, real);
 	return t->mini;
 }
 

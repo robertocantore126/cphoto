@@ -109,86 +109,6 @@ static inline int floor_shr(int v, int s) {
 	return v >= 0 ? (v >> s) : -((-v + mask) >> s);
 }
 
-/* Z5: lazy per-tile RGBA8 mip cache (levels 1..4: 128, 64, 32, 16) keyed by immutable Tile->seq. */
-#define PYR_MIP_SHARDS 8
-#define PYR_MIP_SLOTS  32
-#define PYR_MIP_BYTES  ((128 * 128 + 64 * 64 + 32 * 32 + 16 * 16) * 4)
-static const uint32_t g_pyr_mip_off[5] = { 0, 0, 128 * 128 * 4, (128 * 128 + 64 * 64) * 4, (128 * 128 + 64 * 64 + 32 * 32) * 4 };
-typedef struct { uint64_t seq; uint8_t *px; } PyrMipSlot;
-typedef struct { PlatRw lock; uint32_t hand; PyrMipSlot s[PYR_MIP_SLOTS]; } PyrMipShard;
-static PyrMipShard g_pyr_mip[PYR_MIP_SHARDS];
-
-static void pyr_mip_box2(const uint8_t *src, int sw, uint8_t *dst) {
-	int dw = sw >> 1;
-	for (int y = 0; y < dw; y++) {
-		const uint8_t *r0 = src + (size_t)(y * 2) * sw * 4, *r1 = r0 + (size_t)sw * 4;
-		uint8_t *o = dst + (size_t)y * dw * 4;
-		for (int x = 0; x < dw; x++, r0 += 8, r1 += 8, o += 4) { /* straight alpha: weight colour by alpha, or clear pixels darken edges */
-			uint32_t a = (uint32_t)r0[3] + r0[7] + r1[3] + r1[7];
-			for (int c = 0; c < 3; c++) o[c] = a ? (uint8_t)(((uint32_t)r0[c] * r0[3] + r0[c + 4] * r0[7] + r1[c] * r1[3] + r1[c + 4] * r1[7] + (a >> 1)) / a) : 0;
-			o[3] = (uint8_t)((a + 2) >> 2); }
-	}
-}
-
-static void pyr_mip_build(Tile *t, uint8_t *buf) {
-	const uint8_t *src = tile_pin(t);
-	pyr_mip_box2(src, 256, buf + g_pyr_mip_off[1]);
-	tile_unpin(t);
-	pyr_mip_box2(buf + g_pyr_mip_off[1], 128, buf + g_pyr_mip_off[2]);
-	pyr_mip_box2(buf + g_pyr_mip_off[2], 64, buf + g_pyr_mip_off[3]);
-	pyr_mip_box2(buf + g_pyr_mip_off[3], 32, buf + g_pyr_mip_off[4]);
-}
-
-static void pyr_mip_sample_tile(Tile *t, int lvl, int x0, int y0, int step, int w, int i0, int i1, int j0, int j1, float *out) {
-	uint64_t seq = t->seq;
-	PyrMipShard *sh = &g_pyr_mip[(seq * 0x9e3779b97f4a7c15ULL >> 56) & (PYR_MIP_SHARDS - 1)];
-	int mw = TILE_SIZE >> lvl;
-	uint32_t off = g_pyr_mip_off[lvl];
-	plat_rw_shared(&sh->lock);
-	const uint8_t *mip = NULL;
-	for (int k = 0; k < PYR_MIP_SLOTS; k++) if (sh->s[k].seq == seq && sh->s[k].px) { mip = sh->s[k].px + off; break; }
-	if (!mip) {
-		plat_rw_shared_done(&sh->lock);
-		uint8_t *tmp = xmalloc(PYR_MIP_BYTES);
-		pyr_mip_build(t, tmp);
-		if (t->failed) { xfree(tmp); goto direct; } plat_rw_exclusive(&sh->lock); /* failed spill read: placeholder bytes, not cached */
-		int hit = -1;
-		for (int k = 0; k < PYR_MIP_SLOTS; k++) if (sh->s[k].seq == seq && sh->s[k].px) { hit = k; break; }
-		if (hit >= 0) xfree(tmp);
-		else { int vic = (int)(sh->hand++ & (PYR_MIP_SLOTS - 1)); xfree(sh->s[vic].px); sh->s[vic].seq = seq; sh->s[vic].px = tmp; }
-		plat_rw_exclusive_done(&sh->lock);
-		plat_rw_shared(&sh->lock);
-		for (int k = 0; k < PYR_MIP_SLOTS; k++) if (sh->s[k].seq == seq && sh->s[k].px) { mip = sh->s[k].px + off; break; }
-		if (!mip) {
-			plat_rw_shared_done(&sh->lock);
-		direct:; const uint8_t *p0 = tile_pin(t);
-			for (int j = j0; j < j1; j++) {
-				int ly = (y0 + j * step) & (TILE_SIZE - 1);
-				float *o = out + ((size_t)j * w + i0) * 4;
-				for (int i = i0; i < i1; i++, o += 4) {
-					const uint8_t *p = p0 + ((size_t)ly * TILE_SIZE + ((x0 + i * step) & (TILE_SIZE - 1))) * 4;
-					o[0] = p[0] * (1.0f / 255.0f); o[1] = p[1] * (1.0f / 255.0f); o[2] = p[2] * (1.0f / 255.0f); o[3] = p[3] * (1.0f / 255.0f);
-				}
-			}
-			tile_unpin(t);
-			return;
-		}
-	}
-	for (int j = j0; j < j1; j++) {
-		int my = ((y0 + j * step) & (TILE_SIZE - 1)) >> lvl;
-		const uint8_t *row = mip + (size_t)my * mw * 4;
-		float *o = out + ((size_t)j * w + i0) * 4;
-		for (int i = i0; i < i1; i++, o += 4) {
-			const uint8_t *p = row + (((x0 + i * step) & (TILE_SIZE - 1)) >> lvl) * 4;
-			o[0] = p[0] * (1.0f / 255.0f); o[1] = p[1] * (1.0f / 255.0f); o[2] = p[2] * (1.0f / 255.0f); o[3] = p[3] * (1.0f / 255.0f);
-		}
-	}
-	plat_rw_shared_done(&sh->lock);
-}
-
-static int pyr_ceil_div(int a, int b) { return a >= 0 ? (a + b - 1) / b : -((-a) / b); }
-static int pyr_tile_of(int x) { return x >= 0 ? x / TILE_SIZE : -((-x + TILE_SIZE - 1) / TILE_SIZE); }
-
 void surface_pyr_ensure(const Surface *s) { (void)s; }
 
 bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
@@ -198,28 +118,7 @@ bool surface_pyr_read_step(const Surface *s, int x0, int y0, int w, int h, int s
 		surface_read_rgba_step(&s->pyr->lvl[1], floor_shr(x0, 4), floor_shr(y0, 4), w, h, step >> 4, out);
 		return true;
 	}
-	if (!CPHOTO_SW(CPHOTO_CPU_PYR) || (step & (step - 1)) != 0 || s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
-	int lvl = 0;
-	for (int v = step; v > 1 && lvl < 4; v >>= 1) lvl++;
-	float defv[4];
-	pf_to_rgba(s->fmt, s->def, defv);
-	int xl = x0 + (w - 1) * step, yl = y0 + (h - 1) * step;
-	for (int ty = pyr_tile_of(y0); ty <= pyr_tile_of(yl); ty++) {
-		int j0 = imax(0, pyr_ceil_div(ty * TILE_SIZE - y0, step)), j1 = imin(h, pyr_ceil_div((ty + 1) * TILE_SIZE - y0, step));
-		if (j0 >= j1) continue;
-		for (int tx = pyr_tile_of(x0); tx <= pyr_tile_of(xl); tx++) {
-			int i0 = imax(0, pyr_ceil_div(tx * TILE_SIZE - x0, step)), i1 = imin(w, pyr_ceil_div((tx + 1) * TILE_SIZE - x0, step));
-			if (i0 >= i1) continue;
-			Tile *t = surface_tile_get(s, tx, ty);
-			if (!t) {
-				for (int j = j0; j < j1; j++) {
-					float *o = out + ((size_t)j * w + i0) * 4;
-					for (int i = i0; i < i1; i++, o += 4) memcpy(o, defv, 16);
-				}
-			} else pyr_mip_sample_tile(t, lvl, x0, y0, step, w, i0, i1, j0, j1, out);
-		}
-	}
-	return true;
+	return false;
 }
 
 static void downsample_tile_lvl1_only(const Surface *src, Tile *t, int tx, int ty, Surface *p1) {

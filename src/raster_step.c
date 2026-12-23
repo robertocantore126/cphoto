@@ -58,8 +58,58 @@ static void read_step(const Surface *s, int x0, int y0, int w, int h, int step, 
 	}
 }
 
+/* Four pixels as one: of the tile's own as tile_downsample_rgba8, of the small copy's as downsample_mini (compose_gpu_mip.c). */
+static void mean4(const uint8_t *p, size_t row, bool small, float *o) {
+	const uint8_t *q = p + row;
+	uint32_t a = (uint32_t)p[3] + p[7] + q[3] + q[7];
+	if (a < (small ? 1u : 2u)) { o[0] = o[1] = o[2] = o[3] = 0.0f; return; }
+	float k = 1.0f / (float)a;
+	for (int c = 0; c < 3; c++) {
+		uint32_t v = (uint32_t)p[c] * p[3] + (uint32_t)p[c + 4] * p[7] + (uint32_t)q[c] * q[3] + (uint32_t)q[c + 4] * q[7];
+		o[c] = (float)(small ? (v + a / 2) / a : (uint32_t)((float)v * k + 0.5f)) * (1.0f / 255);
+	}
+	o[3] = (float)((a + 2) >> 2) * (1.0f / 255);
+}
+
+/* Each pixel is the average of the square of the layer's grid it falls on (step x step, at most 8 x 8): what the graphics
+ * card draws, so a layer looks the same whichever of the two draws it (compose_gpu_mip.c, fetch_shifted). */
+static void read_averaged(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
+	int cell = imin(step, 8), xl, yl;
+	float defv[4];
+	pf_to_rgba(s->fmt, s->def, defv);
+	x0 += cell / 2; y0 += cell / 2;
+	xl = x0 + (w - 1) * step; yl = y0 + (h - 1) * step;
+	for (int ty = tile_of(y0); ty <= tile_of(yl); ty++) {
+		int j0, j1;
+		step_span(y0, step, h, ty * TILE_SIZE, (ty + 1) * TILE_SIZE, &j0, &j1);
+		if (j0 >= j1) continue;
+		for (int tx = tile_of(x0); tx <= tile_of(xl); tx++) {
+			int i0, i1;
+			step_span(x0, step, w, tx * TILE_SIZE, (tx + 1) * TILE_SIZE, &i0, &i1);
+			if (i0 >= i1) continue;
+			Tile *tile = surface_tile_get(s, tx, ty);
+			bool pinned = false;
+			const uint8_t *t = !tile ? NULL : cell >= MINI_STEP ? tile_mini(tile) : tile_peek_ro(tile, &pinned);
+			int unit = cell >= MINI_STEP ? MINI_STEP : 1; /* of the tile's pixels, one of t */
+			size_t row = (size_t)(TILE_SIZE / unit) * 4;
+			for (int j = j0; j < j1; j++) {
+				const uint8_t *line = t ? t + (size_t)(((y0 + j * step) & (TILE_SIZE - 1)) / cell * (cell / unit)) * row : NULL;
+				float *o = out + ((size_t)j * w + i0) * 4;
+				for (int i = i0; i < i1; i++, o += 4) {
+					if (!t) { memcpy(o, defv, sizeof defv); continue; }
+					const uint8_t *p = line + (size_t)(((x0 + i * step) & (TILE_SIZE - 1)) / cell * (cell / unit)) * 4;
+					if (cell == unit) { o[0] = p[0] * (1.0f / 255); o[1] = p[1] * (1.0f / 255); o[2] = p[2] * (1.0f / 255); o[3] = p[3] * (1.0f / 255); }
+					else mean4(p, row, unit == MINI_STEP, o);
+				}
+			}
+			if (pinned) tile_unpin(tile);
+		}
+	}
+}
+
 void surface_read_rgba_step(const Surface *s, int x0, int y0, int w, int h, int step, float *out) {
 	if (step >= 4 && surface_pyr_read_step(s, x0, y0, w, h, step, out)) return;
+	if (is_rgba8(s->fmt) && step > 1 && (step & (step - 1)) == 0) { read_averaged(s, x0, y0, w, h, step, out); return; }
 	read_step(s, x0, y0, w, h, step, out, 4);
 }
 

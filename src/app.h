@@ -428,6 +428,11 @@ bool app_transform_scripted(App *a, double scale, double angle_deg, double dx, d
 void app_transform_poll(App *a);
 bool app_transform_busy(const App *a);
 void app_transform_wait(App *a);
+/* app_later.c: what comes while a transform is being applied */
+bool app_later_settle(App *a);                    /* waits a moment; false: it takes longer */
+bool app_later_command(App *a, const char *id);   /* true: kept, it runs when the transform is there */
+void app_later_frame(App *a);                     /* before a frame's input is used */
+bool app_later_any(void);
 void app_transform_sync(App *a);
 bool app_transform_options_bar(App *a, Rect bar, int x);
 bool app_transform_press(App *a, int sx, int sy, int button, int mods);

@@ -30,8 +30,7 @@ typedef struct {
 	int done, sdone;     /* dabs in cov, in scov */
 	int hits;
 	uint8_t state;       /* what the target has here */
-	uint8_t avg_kind;    /* 0: avg not made */
-	uint8_t *avg;        /* the small copy before the stroke */
+	uint8_t *avg;        /* the small copy before the stroke; NULL: not made */
 	CovSlab *slabs;
 } LateTile;
 
@@ -73,15 +72,11 @@ static StrokeLog *log_new(const StrokeRenderer *s) {
 
 static Rect small_rect(Rect r) { return rect_make(r.x0 / MINI_STEP, r.y0 / MINI_STEP, (r.x1 + MINI_STEP - 1) / MINI_STEP, (r.y1 + MINI_STEP - 1) / MINI_STEP); }
 
-/* The small copy of the layer before the stroke: averaged, as the canvas shows it, or its very pixels further out. */
-static void small_before(const Surface *pre, int tx, int ty, bool averaged, uint8_t *out) {
+/* The small copy of the layer before the stroke. */
+static void small_before(const Surface *pre, int tx, int ty, uint8_t *out) {
 	Tile *t = surface_tile_get(pre, tx, ty);
 	if (!t) { for (int i = 0; i < MINI * MINI; i++) memcpy(out + i * 4, pre->defbytes, 4); return; }
-	if (!averaged || tile_is_deferred(t)) { memcpy(out, tile_mini(t), MINI * MINI * 4); return; }
-	bool pinned;
-	const uint8_t *p = tile_peek_ro(t, &pinned);
-	tile_downsample_rgba8(p, out, 2);
-	if (pinned) tile_unpin(t);
+	memcpy(out, tile_mini(t), MINI * MINI * 4);
 }
 
 typedef struct { StrokeLog *log; int n; } LateCtx;
@@ -117,7 +112,7 @@ static bool late_mini(void *p, int tx, int ty, uint8_t *out) {
 	StrokeRenderer g = c->log->look;
 	Rect tr = rect_isect(tile_rect(tx, ty), g.clip);
 	uint8_t *pre = xmalloc(MINI * MINI * 4);
-	small_before(&g.pre, tx, ty, true, pre);
+	small_before(&g.pre, tx, ty, pre);
 	memcpy(out, pre, MINI * MINI * 4);
 	float *cov[1] = { 0 };
 	CovSlab *slabs = NULL;
@@ -167,12 +162,7 @@ static void small_worker(void *vp, int i) {
 	StrokeRenderer q = *r->s;
 	q.mini = true; q.clip = small_rect(q.clip); q.cov = l->scov; q.ctw = l->tw; q.cth = l->th;
 	Rect whole = rect_isect(tile_rect(j->tx, j->ty), r->s->clip), sr = small_rect(whole);
-	uint8_t kind = l->step < 16 ? 1 : 2;
-	if (t->avg_kind != kind) {
-		if (!t->avg) t->avg = xmalloc(MINI * MINI * 4);
-		small_before(&q.pre, j->tx, j->ty, kind == 1, t->avg);
-		t->avg_kind = kind;
-	}
+	if (!t->avg) { t->avg = xmalloc(MINI * MINI * 4); small_before(&q.pre, j->tx, j->ty, t->avg); }
 	for (int k = imax(t->sdone, g->base); k < g->n; k++) {
 		const PaintDab *d = dab_at(g, k);
 		if (paint_dab_meets(d, &q.b, whole)) paint_dab_cover(&q, d, sr, &t->slabs);

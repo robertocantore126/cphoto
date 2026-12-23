@@ -273,6 +273,19 @@ static bool ensure_shifted_quad(CompGpu *cg, const Surface *s, int tx, int ty, i
 	e->pad[0] = q[2]; e->pad[1] = q[3]; e->pad[2] = (uint32_t)(((y0 - sty * TILE_SIZE) << 8) | (x0 - stx * TILE_SIZE)); return true;
 }
 
+/* The pixels of a layer or an effect that has colours: averaged when zoomed out, as every other layer. */
+static bool ensure_color_entry(CompGpu *cg, const Surface *s, int tx, int ty, int ox, int oy, GpuResEntry *e) {
+	uint32_t op = e->op;
+	bool off = ((ox | oy) & 255) != 0, ok = false;
+	if (cg->cur_step > 1 && s->def[3] <= 0.0f && s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha) {
+		if (off) ok = ensure_shifted_quad(cg, s, tx, ty, ox, oy, e);
+		else if (gpu_mip_ensure(cg->mip_cache, cg->res, cg->gen, s, tx - (ox >> 8), ty - (oy >> 8), cg->cur_step, e)) { e->flags |= CG_FLAG_MIP; ok = true; }
+		e->op = op;
+		if (ok || off) return ok;
+	}
+	return ensure_surface_tile_off(cg, s, tx, ty, ox, oy, false, NULL, &e->buf, &e->slot, NULL);
+}
+
 static void append_fx_planes(CompGpu *cg, const FxPlane *planes, int nplanes, float layer_op, int ox, int oy,
                              uint32_t flags, uint32_t mbuf, uint32_t mslot, int tx, int ty, int *nentries, bool shades_only) {
 	for (int k = 0; k < nplanes; k++) {
@@ -280,24 +293,22 @@ static void append_fx_planes(CompGpu *cg, const FxPlane *planes, int nplanes, fl
 		if (shades_only && !p->shades_composite) continue;
 		float op = fclamp(p->opacity * layer_op, 0.0f, 1.0f);
 		if (op <= 0.0f || p->no_pixels) continue;
-		uint32_t buf = 0, slot = 0; bool g8 = false;
-		if (!ensure_surface_tile_off(cg, &p->pixels, tx, ty, ox, oy, false, p->is_solid ? p->solid_rgb : NULL, &buf, &slot, &g8)) {
+		bool g8 = false;
+		GpuResEntry e = { GPU_OP_RASTER, 0, 0, (uint32_t)p->blend, op, flags | CG_FLAG_PLANE, mbuf, mslot, 0, { 0 } };
+		if (!(p->is_solid ? ensure_surface_tile_off(cg, &p->pixels, tx, ty, ox, oy, false, p->solid_rgb, &e.buf, &e.slot, &g8)
+		                  : ensure_color_entry(cg, &p->pixels, tx, ty, ox, oy, &e))) {
 			if (p->pixels.def[p->is_solid ? 0 : 3] > 0.0f) cg->miss = true;
 			continue;
 		}
-		GpuResEntry e = { GPU_OP_RASTER, buf, slot, (uint32_t)p->blend, op, flags | CG_FLAG_PLANE | (g8 ? CG_FLAG_SRC_G8 : 0u),
-			mbuf, mslot, 0, { 0, 0, g8 ? pack_rgb_f(p->solid_rgb) : 0u } };
+		if (g8) { e.flags |= CG_FLAG_SRC_G8; e.pad[2] = pack_rgb_f(p->solid_rgb); }
 		push_entry(cg, nentries, &e);
 	}
 }
 
 static void append_interior(CompGpu *cg, const Layer *l, uint32_t flags, uint32_t mbuf, uint32_t mslot, int tx, int ty, int *nentries) {
 	GpuResEntry b = { GPU_OP_INTERIOR_BEGIN, 0 };
-	float fill = fclamp(l->fill_opacity, 0.0f, 1.0f);
-	memcpy(&b.pad[0], &fill, sizeof fill);
-	uint32_t buf = 0, slot = 0;
-	if (ensure_surface_tile_off(cg, &l->pixels, tx, ty, l->ox, l->oy, false, NULL, &buf, &slot, NULL)) { b.buf = buf; b.slot = slot; }
-	else { b.flags = CG_FLAG_SOLID; b.buf = pack_rgba_f(l->pixels.def); }
+	b.opacity = fclamp(l->fill_opacity, 0.0f, 1.0f);
+	if (!ensure_color_entry(cg, &l->pixels, tx, ty, l->ox, l->oy, &b)) { b.flags = CG_FLAG_SOLID; b.buf = pack_rgba_f(l->pixels.def); }
 	push_entry(cg, nentries, &b);
 	const FxStack *st = l->fx_stack;
 	for (int k = 0; k < st->nover; k++) {
@@ -307,8 +318,9 @@ static void append_interior(CompGpu *cg, const Layer *l, uint32_t flags, uint32_
 		GpuResEntry e = { GPU_OP_INTERIOR_PLANE, 0, 0, (uint32_t)p->blend, op, 0, 0, 0, 0, { 0 } };
 		bool g8 = false;
 		if (p->no_pixels) { float c[4] = { p->solid_rgb[0], p->solid_rgb[1], p->solid_rgb[2], 1.0f }; e.flags = CG_FLAG_SOLID; e.buf = pack_rgba_f(c); e.pad[1] = 1u; }
-		else if (ensure_surface_tile_off(cg, &p->pixels, tx, ty, l->ox, l->oy, false, p->is_solid ? p->solid_rgb : NULL, &buf, &slot, &g8)) {
-			e.buf = buf; e.slot = slot; if (g8) { e.flags |= CG_FLAG_SRC_G8; e.pad[2] = pack_rgb_f(p->solid_rgb); }
+		else if (p->is_solid ? ensure_surface_tile_off(cg, &p->pixels, tx, ty, l->ox, l->oy, false, p->solid_rgb, &e.buf, &e.slot, &g8)
+		                     : ensure_color_entry(cg, &p->pixels, tx, ty, l->ox, l->oy, &e)) {
+			if (g8) { e.flags |= CG_FLAG_SRC_G8; e.pad[2] = pack_rgb_f(p->solid_rgb); }
 		} else { if (p->pixels.def[p->is_solid ? 0 : 3] > 0.0f) cg->miss = true; continue; }
 		push_entry(cg, nentries, &e);
 	}

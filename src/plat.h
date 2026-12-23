@@ -266,7 +266,7 @@ typedef enum {
 	GPU_OP_ADJUST_1D = 4,
 	GPU_OP_ADJUST_3D = 5,
 	GPU_OP_ADJUST_THRESHOLD = 6,
-	GPU_OP_INTERIOR_BEGIN = 7, /* layer colour at fill opacity (pad[0] = fill bits) inside its shape */
+	GPU_OP_INTERIOR_BEGIN = 7, /* layer colour at fill opacity (opacity) inside its shape */
 	GPU_OP_INTERIOR_PLANE = 8, /* an interior effect plane over it (pad[1] != 0: alpha = the shape) */
 	GPU_OP_INTERIOR_END = 9,   /* clip to the shape, mask, clip base, compose at the layer's opacity */
 	GPU_OP_BIF = 10,           /* P3.2.1: 4-channel (Gray/R/G/B) blend-if ranges for the next entry */

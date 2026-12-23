@@ -138,6 +138,7 @@ static bool mip_alloc_sub(GpuMipCache *mc, PlatGpuRes *res, uint8_t lvl, uint32_
 /* A tile still to be computed is drawn from its small copy, every 4th pixel of it; its mip is then marked, and made
  * again from the real pixels when they are there. */
 #define MIP_ROUGH (1ULL << 63)
+static bool mini_is_average(const Tile *t) { return t->mini && t->mini_real && t->mini_how == MINI_AVERAGE; } /* of the tile's own pixels */
 static bool mip_from_mini(Tile *t, int level) { return level >= 2 && tile_is_deferred(t) && !tile_recipe_is_cheap(t) && !tile_mini_waits(t); }
 
 static void downsample_mini(const uint8_t *m, uint8_t *dst, int level) {
@@ -151,6 +152,14 @@ static void downsample_mini(const uint8_t *m, uint8_t *dst, int level) {
 	}
 }
 
+/* A tile's pixels averaged: at 1/8 by way of the 1/4 copy, so the result is the same when that is already there. */
+static void downsample(const uint8_t *px, uint8_t *dst, int level) {
+	uint8_t quarter[MINI * MINI * 4];
+	if (level < 3) { tile_downsample_rgba8(px, dst, level); return; }
+	tile_downsample_rgba8(px, quarter, 2);
+	downsample_mini(quarter, dst, level);
+}
+
 typedef struct { Tile *t; uint32_t page_idx; uint8_t level, sub, ok; bool rough; } MipTask;
 typedef struct { MipTask *tasks; uint8_t *buf; int nb; } MipDownCtx;
 
@@ -158,10 +167,13 @@ static void mip_down_worker(void *ctx, int i) {
 	MipDownCtx *j = (MipDownCtx *)ctx;
 	MipTask *tk = &j->tasks[i];
 	bool pinned = false;
+	if (tk->level >= 2 && !tk->rough && mini_is_average(tk->t)) { /* it is the same average, without unpacking the tile */
+		downsample_mini(tk->t->mini, j->buf + (size_t)i * j->nb, tk->level); tk->ok = tk->t->failed ? 0 : 1; return;
+	}
 	if (tk->rough) { downsample_mini(tile_mini(tk->t), j->buf + (size_t)i * j->nb, tk->level); tk->ok = 1; return; }
 	const uint8_t *px = tile_peek_ro(tk->t, &pinned);
 	tk->ok = tk->t->failed ? 0 : 1; /* a failed spill read gives a placeholder, not pixels */
-	if (tk->ok) tile_downsample_rgba8(px, j->buf + (size_t)i * j->nb, tk->level);
+	if (tk->ok) downsample(px, j->buf + (size_t)i * j->nb, tk->level);
 	if (pinned) tile_unpin(tk->t);
 }
 
@@ -312,8 +324,8 @@ collect_done:;
 
 static void mip_make(GpuMipCache *mc, PlatGpuRes *res, Tile *t, const MipPage *pg, int sub, int lvl, bool rough) {
 	uint32_t nb = (uint32_t)(TILE_SIZE >> lvl) * (uint32_t)(TILE_SIZE >> lvl) * 4u;
-	if (rough) downsample_mini(tile_mini(t), mc->scratch, lvl);
-	else { tile_downsample_rgba8(tile_pin(t), mc->scratch, lvl); tile_unpin(t); }
+	if (rough || (lvl >= 2 && mini_is_average(t))) downsample_mini(tile_mini(t), mc->scratch, lvl);
+	else { downsample(tile_pin(t), mc->scratch, lvl); tile_unpin(t); }
 	plat_gpu_res_upload_subtile(res, pg->buf, pg->slot, (uint32_t)sub * nb, nb, mc->scratch);
 }
 

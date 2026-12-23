@@ -36,7 +36,8 @@ static uint32_t sel_id_find(const uint64_t *ht_id, const int *ht_idx, uint32_t m
 	return ht_id[h] == id ? (uint32_t)ht_idx[h] : UINT32_MAX;
 }
 
-/* A pixel that shows inside box, by the small copies alone: false when they show none or are not there. */
+/* A pixel that shows inside box, by the small copies alone: false when they show none or are not there. One of theirs stands
+ * for a square of pixels, so only squares that are all inside say something. */
 static bool mini_shows(const Layer *l, Rect box) {
 	const Surface *s = &l->pixels;
 	if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
@@ -46,8 +47,8 @@ static bool mini_shows(const Layer *l, Rect box) {
 		if (!m) continue;
 		Rect tr = tile_rect(s->slots[i].x, s->slots[i].y);
 		int ox = tr.x0 + l->ox, oy = tr.y0 + l->oy;
-		int x0 = imax(0, (box.x0 - ox + MINI_STEP - 1) / MINI_STEP), x1 = imin(MINI, (box.x1 - ox + MINI_STEP - 1) / MINI_STEP);
-		int y0 = imax(0, (box.y0 - oy + MINI_STEP - 1) / MINI_STEP), y1 = imin(MINI, (box.y1 - oy + MINI_STEP - 1) / MINI_STEP);
+		int x0 = imax(0, (box.x0 - ox + MINI_STEP - 1) / MINI_STEP), x1 = imin(MINI, (box.x1 - ox) / MINI_STEP);
+		int y0 = imax(0, (box.y0 - oy + MINI_STEP - 1) / MINI_STEP), y1 = imin(MINI, (box.y1 - oy) / MINI_STEP);
 		if (box.x1 <= ox || box.y1 <= oy) continue;
 		for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++) if (m[(y * MINI + x) * 4 + 3]) return true;
 	}

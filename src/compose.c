@@ -80,7 +80,7 @@ static Rect layer_rect(Rect r, const Layer *l) {
 /* lr from layer_rect, into rect_w(r) * rect_h(r) samples. */
 static void read_rgba(const Surface *s, Rect lr, int w, int h, float *out) {
 	if (!t_shift) surface_read_rgba_region(s, lr, out);
-	else if (!CPHOTO_SW(CPHOTO_CPU_PYR) || !surface_pyr_read_step(s, lr.x0, lr.y0, w, h, 1 << t_shift, out)) surface_read_rgba_step(s, lr.x0, lr.y0, w, h, 1 << t_shift, out);
+	else surface_read_rgba_step(s, lr.x0, lr.y0, w, h, 1 << t_shift, out);
 }
 
 static void read_mask(const Surface *s, Rect lr, int w, int h, float *out) {
@@ -156,7 +156,7 @@ static void blend_src(float *out, const float *src, int w, int h, Rect r, BlendM
 			if (mode == BLEND_DISSOLVE) {
 				/* per-pixel coverage decision from document coordinates (deterministic) */
 				float a = s[3] * opacity;
-				float keep = dither_noise(r.x0 + x, r.y0 + y) < a ? 1.0f : 0.0f;
+				float keep = dither_noise((r.x0 + x) << t_shift, (r.y0 + y) << t_shift) < a ? 1.0f : 0.0f;
 				float s2[4] = { s[0], s[1], s[2], keep };
 				composite(BLEND_NORMAL, o, s2, 1.0f, o);
 			} else {
@@ -251,7 +251,8 @@ int compose_first_layer_bits(const Document *d, Rect r, const uint64_t *bits, in
 		}
 		layer_ensure_loaded(l);
 		Rect lr = layer_rect(r, l);
-		if (surface_step_opaque(&l->pixels, lr, 1 << t_shift)) {
+		int more = t_shift && ((l->ox | l->oy) & ((1 << t_shift) - 1)) ? imin(1 << t_shift, 8) / 2 : 0; /* read_averaged reaches that far */
+		if (surface_step_opaque(&l->pixels, rect_make(lr.x0, lr.y0, lr.x1 + more, lr.y1 + more), 1 << t_shift)) {
 			PC_COUNT(C_LAYERS_COVERED, li);
 			res = li;
 			break;
@@ -426,10 +427,10 @@ static void compose_isolated(const Layer *l, Rect lr, Rect r, float *out, const 
 
 static Rect project_to_r(Rect lb, const Layer *l, int shift) {
 	if (rect_is_empty(lb)) return rect_make(0, 0, 0, 0);
-	int dx0 = lb.x0 + l->ox, dy0 = lb.y0 + l->oy;
-	int dx1 = lb.x1 + l->ox, dy1 = lb.y1 + l->oy;
+	int dx0 = lb.x0 + l->ox, dy0 = lb.y0 + l->oy, dx1 = lb.x1 + l->ox, dy1 = lb.y1 + l->oy;
 	if (!shift) return rect_make(dx0, dy0, dx1, dy1);
-	return rect_make(dx0 >> shift, dy0 >> shift, ((dx1 - 1) >> shift) + 1, ((dy1 - 1) >> shift) + 1);
+	int near = ((l->ox | l->oy) & ((1 << shift) - 1)) != 0; /* read_averaged takes the nearest square of the layer's own grid */
+	return rect_make((dx0 >> shift) - near, (dy0 >> shift) - near, ((dx1 - 1) >> shift) + 1 + near, ((dy1 - 1) >> shift) + 1 + near);
 }
 
 static Rect layer_subrect(const Layer *l, Rect r, Rect lr, bool masked) {
@@ -449,7 +450,7 @@ static void compose_raster_subrect(const Layer *l, const Document *d, Rect sr, R
 	Rect sub_lr = layer_rect(sr, l);
 	float *sub_cov = masked ? scratch_get(24, sn) : NULL;
 	if (masked) { read_mask(&l->mask, sub_lr, sw, sh, sub_cov); PC_COUNT(C_MASKED_PIXELS, (int64_t)sn); }
-	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sr.x0, sr.y0, sw, sh, 1 << t_shift, src);
+	if (l->kind == LAYER_FILL) compose_fill_layer_step(l, d, sr.x0 << t_shift, sr.y0 << t_shift, sw, sh, 1 << t_shift, src);
 	else if (l->xf.active && CPHOTO_SW(CPHOTO_LIVE_XF)) compose_sample_xf_rgba(l, sr, t_shift, src); else read_rgba(&l->pixels, sub_lr, sw, sh, src);
 	bool full_w = (ox == 0 && sw == w);
 	if (!full_w && layer_blend_if_is_default(l) &&
@@ -502,7 +503,7 @@ static void compose_raster_layer(const Layer *l, int li, const Document *d, Rect
 	if (has_fx && l->fx_stack->next > 0)
 		compose_fx_planes(l->fx_stack->ext, l->fx_stack->next, lr, r, w, h, l->opacity, clipped, base_alpha, mask_fx, masked ? cov : NULL, src, out);
 	if (l->kind == LAYER_FILL) {
-		compose_fill_layer_step(l, d, r.x0, r.y0, w, h, 1 << t_shift, src);
+		compose_fill_layer_step(l, d, r.x0 << t_shift, r.y0 << t_shift, w, h, 1 << t_shift, src);
 		compose_source_finish(l, w, h, r, out, src, knock_shallow, knock_deep, masked, cov, clipped, base_alpha, base_loaded,
 			l->opacity * l->fill_opacity, NULL);
 	} else if (!layer_touches(l, lr)) {

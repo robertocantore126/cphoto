@@ -213,7 +213,8 @@ int main(void) {
 			if (q) change(&s);
 			int worst = compare(cg, &fp, &cap, s.doc, s.doc->nlayers, step, &ndiff);
 			runs++;
-			if (worst > 1) { bad++; printf("  FAIL stack %d (kind %d, base %d, step %d), change %d: off by %d\n", c, plain, base, step, q, worst); }
+			/* kind 2: modes like Hard Mix or Color Dodge anywhere in the stack make a rounding step larger */
+			if (worst > (plain == 2 ? 3 : 1)) { bad++; printf("  FAIL stack %d (kind %d, base %d, step %d), change %d: off by %d\n", c, plain, base, step, q, worst); }
 		}
 		compose_below_drop();
 		compose_gpu_tree_free(&cg->tree); pc_free(cg->cuts.use); pc_free(fp); free(cg);

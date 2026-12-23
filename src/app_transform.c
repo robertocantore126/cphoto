@@ -302,6 +302,7 @@ void app_transform_poll(App *a) {
 	app_drag_view_transform_end(a, true);
 	engine_transform_bg_free(w);
 	app_job_end(a);
+	if (app_later_any()) InvalidateRect(a->hwnd, NULL, FALSE);
 }
 
 void app_transform_wait(App *a) {

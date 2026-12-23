@@ -402,7 +402,8 @@ static void recipe_run(Tile *t) {
 	par_serial_nested_end();
 	if (t_peek_spare) pc_free(t_peek_spare);
 	t_peek_spare = t_peek; t_peek_spare_cap = t_peek_cap; t_peek = peek; t_peek_cap = cap;
-	if (r->rough) { tile_mini_keep(t, d); tile_mini_refine(t, d, r->rough == ROUGH_COUNTED); }
+	tile_mini_refine(t, d, r->rough != ROUGH_OWN);
+	if (r->rough) tile_mini_keep(t, d);
 	t->data = d; reg_hot(t);
 	plat_add64(&g_deferred, -1); plat_add64(&g_recipe_runs, 1); PC_COUNT(C_TILE_RECIPE_RUN, 1);
 	resident_add((int64_t)t->len);

@@ -190,6 +190,7 @@ L6  plat_*  gfx  svg  ui  app  main       (Win32, GDI, GDI+)
   file con `Set-Content` di PowerShell o con `open(p, "w")` di Python: cambiano codifica e fine riga.
 - Fuori dal repository: `obj/`, eseguibili, `*.pdb`, `traces/`. Dati di test grandi su `E:\`.
 - Lo stato si dichiara da `git status` e `git log`, mai a memoria.
-- **Documenti:** `README.md`, `CLAUDE.md`, `docs/RULES.md`, `docs/PLAN.md` e `docs/LLM.md`. Il piano è
+- **Documenti:** `README.md`, `CLAUDE.md`, `docs/RULES.md`, `docs/PLAN.md`, `docs/FINDINGS.md` (cosa ha
+  trovato la revisione del nucleo, con lo stato di ogni voce) e `docs/LLM.md`. Il piano è
   uno solo; una voce finita si cancella. Niente report, audit o piani con la data: restano nei
   messaggi di commit.

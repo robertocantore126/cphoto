@@ -280,10 +280,7 @@ void app_frame(App *a) {
 	if ((a->s.doc ? a->s.doc->id : 0) != g_last_doc_id) app_after_document(a);
 	app_transform_poll(a);
 	app_ai_poll(a);
-	/* input while a transform commits in the background: the layers still hold the preview, so
-	 * let the commit land before any panel, key or wheel acts on them */
-	if (app_transform_busy(a) && (u->pressed || u->nkeys > 0 || (u->wheel != 0.0f && !rect_contains(a->canvas_r, u->mx, u->my))))
-		app_transform_wait(a);
+	app_later_frame(a);
 	gui_thumbs_frame(a);
 
 	/* a modal dialog takes the input: hide it from the workspace widgets */
@@ -397,7 +394,6 @@ bool app_canvas_wants(App *a, int sx, int sy) {
 bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods, bool pen) {
 	if (!app_canvas_wants(a, sx, sy)) return false;
 	cache_async_wait(&a->s.cache);
-	if (app_transform_busy(a)) app_transform_wait(a); /* a stroke must not land on the preview */
 	Session *s = &a->s;
 	a->gesture = GESTURE_TOOL; /* narrowed below; NONE again if the press finished at once */
 	a->pen_active = pen;
@@ -427,6 +423,11 @@ bool app_canvas_press(App *a, int sx, int sy, int button, float pressure, int mo
 		}
 		if (mods & KMOD_ALT) zoom_step(a, -1, sx, sy);
 		else zoom_step(a, 1, sx, sy);
+		a->gesture = GESTURE_NONE;
+		return true;
+	}
+	if (app_transform_busy(a) && !app_later_settle(a)) { /* a stroke must not land on the preview */
+		snprintf(s->status, sizeof s->status, "Finishing transform...");
 		a->gesture = GESTURE_NONE;
 		return true;
 	}
@@ -569,8 +570,8 @@ void app_command(App *a, const char *raw) {
 	/* an open transform shows its layers swapped for a preview (app_tf_preview.c): no command may
 	 * see that. Undo cancels it; anything else but the view and the transform's own applies it. */
 	if (app_transform_busy(a) && strncmp(id, "view.", 5) && strncmp(id, "window.", 7) && strncmp(id, "help.", 5)) {
-		if (!strcmp(id, "edit.undo") || !strncmp(id, "file.", 5)) app_transform_wait(a);
-		else { snprintf(s->status, sizeof s->status, "Finishing transform..."); return; }
+		if (!strncmp(id, "file.", 5)) app_transform_wait(a);
+		else if (app_later_command(a, id)) return;
 	}
 	if (app_puppet_active(a) && strncmp(id, "view.", 5) && strncmp(id, "window.", 7) && strncmp(id, "help.", 5) &&
 		strcmp(id, "edit.puppetWarp") && strcmp(id, "edit.transform.warp")) {
@@ -581,7 +582,8 @@ void app_command(App *a, const char *raw) {
 		strcmp(id, "edit.freeTransform") && strncmp(id, "edit.transform.", 15)) {
 		if (!strcmp(id, "edit.undo")) { app_transform_cancel(a); return; }
 		app_transform_commit(a);
-		app_transform_wait(a); /* it lands in the background: the command acts on its result, not the preview */
+		if (!strncmp(id, "file.", 5)) app_transform_wait(a);
+		else if (app_later_command(a, id)) return; /* it acts on the result, not the preview */
 	}
 	if (!strcmp(id, "view.zoomIn")) zoom_center(a, 1);
 	else if (!strcmp(id, "view.zoomOut")) zoom_center(a, -1);
@@ -784,6 +786,6 @@ bool app_tick(App *a) {
 	if (compose_gpu_view_pending(&a->s.cache)) return true; /* the resident GPU view is catching up */
 	Session *s = &a->s;
 	if (s->doc && (s->doc->has_selection || s->dragging || s->poly_active)) return true;
-	return a->ui_hold || a->thumbs_pending || a->job_active || app_transform_busy(a) || engine_bg_bake_pending() || app_type_editing() ||
+	return a->ui_hold || app_later_any() || a->thumbs_pending || a->job_active || app_transform_busy(a) || engine_bg_bake_pending() || app_type_editing() ||
 		(a->ui.tip_live && a->ui.tip_shown != a->ui.tip_cand);
 }

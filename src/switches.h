@@ -7,7 +7,6 @@
 
 #define PC_SWITCH_LIST(X) \
 	X(CPHOTO_CACHE_FIT, true) \
-	X(CPHOTO_CPU_PYR, false) \
 	X(CPHOTO_EAGER_PSD_OPEN, false) \
 	X(CPHOTO_FIXED_GPU_BATCH, false) \
 	X(CPHOTO_GPU_COMPOSE, false) \

@@ -35,6 +35,12 @@ static inline bool tool_is_eraser(Tool t) {
 	return t == TOOL_ERASER || t == TOOL_FEATHER_ERASER || t == TOOL_BLEND_ERASER;
 }
 
+/* What it draws follows the pointer: it needs every point of the way, not just the last one. */
+static inline bool tool_draws_freehand(Tool t) {
+	return t == TOOL_BRUSH || t == TOOL_PENCIL || tool_is_eraser(t) || t == TOOL_LASSO || t == TOOL_QUICK_SELECT || t == TOOL_PEN_FREEFORM
+		|| (t >= TOOL_SPOT_HEALING && t <= TOOL_SPONGE);
+}
+
 const char *tool_name(Tool t);
 const char *tool_icon(Tool t);   /* PhotoCraft icon id (assets/icons/<id>.svg) */
 const char *tool_key(Tool t);    /* shortcut letter */

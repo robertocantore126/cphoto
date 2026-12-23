@@ -97,7 +97,11 @@ static Diff diff_of(const float *a, const float *b) {
 	return d;
 }
 
-static void realize_all(Session *s) { for (int i = 0; i < s->doc->nlayers; i++) surface_realize(&s->doc->layers[i]->pixels); }
+static void realize_all(Session *s) {
+	int64_t n = tile_mini_refined();
+	for (int i = 0; i < s->doc->nlayers; i++) surface_realize(&s->doc->layers[i]->pixels);
+	if (tile_mini_refined() != n) cache_invalidate_all(&s->cache); /* app_rough_view_poll */
+}
 
 /* A composer that starts from nothing. */
 static bool fresh(Session *s, const PlatGpuViewParams *vp, float *out) {
@@ -159,8 +163,9 @@ static void one_op(int op, int step, int nlayers) {
 	Diff near = diff_of(g_a, g_b), same = diff_of(g_b, g_c);
 	bool used = made > 0;
 	/* The pattern's edges lie on multiples of 16, where one sample in 16 falls on one side or on the other: the worst
-	 * there is at 1/16. Closer in the real picture is a mean of the pixels, the recipe's a sample. */
-	static const double LIM[OP_COUNT][2] = { { 0.1, 0.1 }, { 2, 0.1 }, { 1, 0.5 }, { 3, 12 }, { 1, 7 }, { 1, 3 }, { 4, 6 }, { 4, 6 } };
+	 * there is at 1/16. Closer in the real picture is a mean of the pixels, the recipe's a sample. Invert and Levels: of the
+	 * mean, not the mean of them, a rounding step apart. */
+	static const double LIM[OP_COUNT][2] = { { 0.1, 0.6 }, { 2, 0.6 }, { 1, 0.5 }, { 3, 12 }, { 1, 7 }, { 1, 3 }, { 4, 6 }, { 4, 6 } };
 	double lim = LIM[op][step >= 16];
 	char m[200];
 	snprintf(m, sizeof m, "1/%-2d %-10s %d layer(s): from the recipe %d, mean diff %.2f, max %d%s", step, OP_NAME[op], nlayers, (int)made, near.mean, near.max, ok ? "" : " (NOT DRAWN)");

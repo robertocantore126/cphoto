@@ -142,6 +142,13 @@ static void grow(Surface *s) {
 	s->cap = ncap;
 }
 
+/* The tile takes the kind of small copy its surface wants. */
+static Tile *own_mini(const Surface *s, Tile *t) {
+	uint8_t how = s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha ? MINI_AVERAGE : MINI_FIRST;
+	if (t && t->mini_how != how) t->mini_how = how;
+	return t;
+}
+
 static void insert_tile(Surface *s, int x, int y, Tile *t) {
 	if ((s->count + 1) * 4 >= s->cap * 3) grow(s);
 	uint32_t m = (uint32_t)s->cap - 1;
@@ -149,7 +156,7 @@ static void insert_tile(Surface *s, int x, int y, Tile *t) {
 	while (s->slots[j].t) j = (j + 1) & m;
 	s->slots[j].x = x;
 	s->slots[j].y = y;
-	s->slots[j].t = t;
+	s->slots[j].t = own_mini(s, t);
 	s->count++;
 }
 
@@ -184,7 +191,7 @@ Tile *surface_tile_claim(Surface *s, int tx, int ty, TileFill *fill) {
 	if (i >= 0 && s->slots[i].t->refs == 1) return s->slots[i].t;
 	Tile *c = tile_new(surface_tile_bytes(s));
 	fill->todo = true;
-	if (i >= 0) { fill->from = s->slots[i].t; s->slots[i].t = c; }
+	if (i >= 0) { fill->from = s->slots[i].t; s->slots[i].t = own_mini(s, c); }
 	else insert_tile(s, tx, ty, c);
 	return c;
 }
@@ -407,7 +414,7 @@ static void put_tile_no_inval(Surface *s, int tx, int ty, Tile *t) {
 	surface_detach(s);
 	s->ver = next_surface_ver();
 	int i = find_slot(s, tx, ty);
-	if (i >= 0) { Tile *old = s->slots[i].t; s->slots[i].t = t; tile_release(old); return; }
+	if (i >= 0) { Tile *old = s->slots[i].t; s->slots[i].t = own_mini(s, t); tile_release(old); return; }
 	insert_tile(s, tx, ty, t);
 }
 void surface_put_tile_raw(Surface *s, int tx, int ty, Tile *t) { put_tile_no_inval(s, tx, ty, t); }
@@ -524,7 +531,7 @@ int surface_share_uniform_in(Surface *s, Rect r, TileInterner *in) {
 		}
 		surface_detach(s);
 		tile_retain(in->e[k].t);
-		s->slots[i].t = in->e[k].t;
+		s->slots[i].t = own_mini(s, in->e[k].t);
 		tile_release(t);
 		shared++;
 	}

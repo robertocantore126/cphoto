@@ -8,6 +8,7 @@
 #include "bench.h"
 #include "io.h"
 #include "plat.h"
+#include "plat_mouse.h"
 #include "trace/trace.h"
 #include <stdio.h>
 #include <stdlib.h>
@@ -382,10 +383,12 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp), mods = key_mods();
 		if (x == u->mx && y == u->my && mods == u->mods && a->gesture == GESTURE_NONE)
 			return 0;
-		u->mx = x;
-		u->my = y;
-		u->mods = mods;
-		if (a->gesture != GESTURE_NONE && !a->pen_active) app_canvas_motion(a, x, y, 1.0f, u->mods);
+		u->mx = x; u->my = y; u->mods = mods;
+		if (a->gesture != GESTURE_NONE && !a->pen_active) {
+			MousePoint way[MOUSE_POINTS_MAX];
+			int n = plat_mouse_points(hwnd, x, y, way);
+			for (int i = a->gesture == GESTURE_TOOL && tool_draws_freehand(a->s.drag_tool) ? 0 : n - 1; i < n; i++) app_canvas_motion(a, way[i].x, way[i].y, 1.0f, mods);
+		}
 		note_input();
 		InvalidateRect(hwnd, NULL, FALSE);
 		return 0;
@@ -393,9 +396,8 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
 		app_tool_swap_end(a, TOOL_SWAP_PEN_ERASER); /* the mouse is back: the pen's eraser end let go */
-		u->mx = x;
-		u->my = y;
-		u->mods = key_mods();
+		u->mx = x; u->my = y; u->mods = key_mods();
+		plat_mouse_begin(hwnd, x, y);
 		SetCapture(hwnd);
 		int button = msg == WM_MBUTTONDOWN ? 1 : msg == WM_RBUTTONDOWN ? 2 : 0;
 		if (button == 2) u->rdown = true;
@@ -426,9 +428,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	case WM_LBUTTONUP: case WM_MBUTTONUP: case WM_RBUTTONUP: {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
 		release_own_capture();
-		u->mx = x;
-		u->my = y;
-		u->mods = key_mods();
+		u->mx = x; u->my = y; u->mods = key_mods();
 		if (a->gesture != GESTURE_NONE) {
 			app_canvas_release(a, x, y, u->mods);
 		} else if (msg == WM_LBUTTONUP) {
