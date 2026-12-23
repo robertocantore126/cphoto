@@ -1,5 +1,5 @@
 #define PC_MEM_TAG MEM_DOC
-#include "engine.h"
+#include "engine_media.h"
 #include "engine_smart.h"
 #include "engine_fx_later.h"
 #include "engine_move_commit.h"
@@ -54,6 +54,11 @@ static const struct { const char *name, *icon, *key; } TOOLS[TOOL_COUNT] = {
 	[TOOL_SHAPE_STAR] = { "Star Tool", "star", "U" },
 	[TOOL_SHAPE_LINE] = { "Line Tool", "line", "U" },
 	[TOOL_SHAPE_CUSTOM] = { "Custom Shape Tool", "cloud", "U" },
+	[TOOL_SHAPE_FLOWER] = { "Flower Tool", "shape-flower", "U" },
+	[TOOL_SHAPE_RING] = { "Ring Tool", "shape-ring", "U" },
+	[TOOL_SHAPE_SPIRAL] = { "Spiral Tool", "shape-spiral", "U" },
+	[TOOL_SHAPE_WAVE] = { "Wave Tool", "shape-wave", "U" },
+	[TOOL_MEDIA] = { "Paint Brush Tool", "brush", "" },
 	[TOOL_PEN] = { "Pen Tool", "pen-tool", "P" },
 	[TOOL_PEN_FREEFORM] = { "Freeform Pen Tool", "pen-freeform", "P" },
 	[TOOL_PEN_ADD] = { "Add Anchor Point Tool", "pen-add-anchor", "" },
@@ -120,6 +125,7 @@ void session_init(Session *s, Services sv) {
 	s->jpeg_quality = 90;
 	s->tool = TOOL_BRUSH;
 	brush_default(&s->retouch_brush);
+	engine_media_init(s);
 	s->clone_aligned = true;
 	s->dodge_range = 1;
 	s->dodge_exposure = 0.5f;
@@ -543,6 +549,7 @@ BrushSettings *session_brush(Session *s) {
 	switch (s->tool) {
 	case TOOL_BRUSH: return &s->brush;
 	case TOOL_PENCIL: return &s->pencil;
+	case TOOL_MEDIA: return &s->media_brush[s->media];
 	case TOOL_ERASER: return &s->eraser;
 	case TOOL_FEATHER_ERASER: return &s->feather_eraser;
 	case TOOL_BLEND_ERASER: return &s->blend_eraser;

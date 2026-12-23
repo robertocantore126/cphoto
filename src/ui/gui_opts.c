@@ -1,7 +1,7 @@
 /* The options bar: shared field helpers, the Move / Eyedropper / Hand / Zoom bars, and the choice of
  * the bar that belongs to the current tool. Each family lives in gui_opts_*.c. */
 #define PC_MEM_TAG MEM_UI
-#include "app.h"
+#include "app_paint_mode.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -264,6 +264,7 @@ void gui_options_bar(App *a, Rect bar) {
 		int x = gui_bar_icon(a, bar, "move");
 		if (app_extra_options_bar(a, bar, x)) return;
 	}
+	if (app_paint_mode_bar(a, bar)) return;
 	switch (s->tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
 	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER:

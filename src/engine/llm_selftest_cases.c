@@ -85,6 +85,7 @@ const StCase ST_CASES[] = {
 	OP("layer.combineShapes.intersectShapeAreas", FX_SHAPES, "{}", EX_PIXELS, NULL),
 	OP("layer.combineShapes.excludeOverlappingShapes", FX_SHAPES, "{}", EX_PIXELS, NULL),
 	OP("layer.combineShapes.mergeShapeComponents", FX_SHAPES, "{}", EX_STEP, "merging keeps the pixels the components cover"),
+	OP("layer.combineShapes.vectorLayer", FX_SHAPES, "{}", EX_STEP, "one layer with both shapes shows the same picture"),
 	OP("layer.smartObjects.stackMode.none", FX_SMART, "{}", EX_STEP, "None is the stack mode a new Smart Object already has"),
 	OP("layer.smartObjects.stackMode.mean", FX_SMART, "{}", EX_PIXELS, NULL),
 	OP("layer.smartObjects.stackMode.median", FX_SMART, "{}", EX_PIXELS, NULL),

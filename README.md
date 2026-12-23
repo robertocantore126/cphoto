@@ -6,6 +6,8 @@ A fast, measurable image editor for Windows written in plain C17 (Win32 + GDI, n
 
 - **Layers:** groups, blend modes, opacity, fill, locks, clipping masks, layer masks, adjustment and fill layers, layer styles, Smart Objects with Smart Filters, undo/redo history and snapshots. Small, medium or large previews in the Layers panel (its "..." menu, or Preferences > Interface).
 - **Tools:** Move and Free Transform; marquees, lassos, Magic Wand, Quick and Object Selection; Brush, Pencil, Eraser, Clone Stamp, healing, Blur, Sharpen, Smudge, Dodge, Burn, Sponge; Gradient, Paint Bucket; Pen and shapes; Type; Crop and Perspective Crop; with pen pressure.
+- **Vector layers:** up to 256 shapes in one layer, each with its own fill, gradient and outline (also a gradient along the line). Rectangle, ellipse, polygon, star, flower, ring, spiral, wave, line, pen and freehand; a selection becomes a shape in one click. Pick, move, scale, turn and combine them on the canvas with the arrows (A), repeat them around a point, edit points and gradients in place.
+- **Paint Mode** (button at the right of the menu bar): a pixel pen, a pencil, shading, watercolor, a wash and an eraser in one bar, with the last colors at hand. Right-click a closed shape: the pixel pen fills it, the other brushes select it so that color stays inside; Shift adds another shape.
 - **Filters and adjustments:** 68 filters, all usual adjustments, Photo Look. A command gives the window back at once and its pixels follow, what is on screen first.
 - **Large documents:** made for up to 30,000 x 30,000 pixels and 10,000 layers.
 - **Files:** native layered `.pcc`; open PNG, JPEG, BMP, GIF, TIFF; export PNG, JPEG.
@@ -48,4 +50,4 @@ cphoto.exe --bench tools/bench.txt [--repeat 5] [--json obj/bench.json] [--basel
 
 ## License
 
-MIT/Apache-2.0 (see `LICENSE-MIT`, `LICENSE-APACHE`). Icons: Lucide (ISC), see `assets/icons`. Font: Inter (OFL), see `assets/fonts`.
+MIT/Apache-2.0 (see `LICENSE-MIT`, `LICENSE-APACHE`). Icons: Lucide (ISC), see `assets/icons`. Font: Inter (OFL), see `assets/fonts`. Brush papers in `assets/brushes`: from Krita's default resources (CC-0). Papers with other terms go in `assets/brushes/local`, which git ignores.

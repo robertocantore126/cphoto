@@ -587,9 +587,7 @@ bool session_reveal_all(Session *s) {
 		if (l->smart_dirty) smart_rebuild_layer_force(d, l);
 		Rect cb = rect_make(0, 0, 0, 0);
 		if (l->kind == LAYER_SHAPE && l->shape) {
-			float pad = l->shape->stroke_width + 2.0f;
-			cb = rect_make((int)floorf(l->shape->x - pad), (int)floorf(l->shape->y - pad),
-				(int)ceilf(l->shape->x + l->shape->w + pad), (int)ceilf(l->shape->y + l->shape->h + pad));
+			cb = op_shape_area(l->shape);
 		} else {
 			cb = surface_content_bounds(&l->pixels);
 		}

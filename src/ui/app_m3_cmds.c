@@ -1,7 +1,7 @@
 /* M3 in the shell: Place (file picker), Export As (save dialog), the Lock Layers and Defringe
  * dialogs, and the stack-mode / Combine Shapes dispatch. The document work is engine_m3.c. */
 #define PC_MEM_TAG MEM_UI
-#include "app.h"
+#include "app_vec.h"
 #include "gui_dialog.h"
 #include <stdio.h>
 #include <string.h>
@@ -91,8 +91,15 @@ bool app_m3_cmd(App *a, const char *id) {
 		if (k >= 0) m3_stack_mode(&a->s, k);
 		return true;
 	}
+	if (!strcmp(id, "select.convertToShape")) { app_shape_from_selection(a); return true; }
 	if (!strncmp(id, "layer.combineShapes.", 20)) {
 		int op = combine_op(id + 20);
+		if (!strcmp(id + 20, "vectorLayer")) { vec_merge_layers(&a->s); return true; }
+		if (op >= 0 && op < 4 && app_vec_count(a) > 1) { /* shapes picked inside one layer */
+			static const PathOp IN_LAYER[4] = { PATH_OP_COMBINE, PATH_OP_SUBTRACT, PATH_OP_INTERSECT, PATH_OP_EXCLUDE };
+			vec_combine(&a->s, a->s.doc->active, &g_vec.pick, IN_LAYER[op]);
+			return true;
+		}
 		if (op >= 0 && !m3_combine_shapes(&a->s, op)) status(a, "Combine Shapes: select two shape layers");
 		return true;
 	}

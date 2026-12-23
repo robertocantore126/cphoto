@@ -267,7 +267,7 @@ static void tool_down_impl(Session *s, double x, double y, float pressure, int m
 	if (engine_retouch_down(s, x, y, pressure, mods)) return;
 	switch (s->tool) {
 	case TOOL_BRUSH: case TOOL_PENCIL: case TOOL_ERASER:
-	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER: {
+	case TOOL_FEATHER_ERASER: case TOOL_BLEND_ERASER: case TOOL_MEDIA: {
 		if ((mods & KMOD_ALT) && !tool_is_eraser(s->tool)) { /* Alt: eyedropper while painting */
 			sample_color(s, x, y, false);
 			s->dragging = true;

@@ -2,7 +2,7 @@
  * with a submenu opening to the right on hover and keyboard navigation that skips dead items.
  * A dead item is drawn grey and does nothing; with CPHOTO_GUI_PREVIEW=1 it opens its shell. */
 #define PC_MEM_TAG MEM_UI
-#include "app.h"
+#include "app_paint_mode.h"
 #include "gui_dialog.h"
 #include "menu_catalog.h"
 #include <stdio.h>
@@ -545,6 +545,7 @@ void gui_menu_bar(App *a) {
 		}
 		x += w;
 	}
+	app_paint_mode_button(a, bar);
 	if (a->s.doc) {
 		char t[300];
 		snprintf(t, sizeof t, "%s%s", a->s.doc->name, a->s.modified ? "  \xE2\x80\xA2" : "");

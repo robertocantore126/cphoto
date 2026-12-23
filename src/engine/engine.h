@@ -26,8 +26,10 @@ typedef enum {
 	TOOL_ROTATE_VIEW,
 	TOOL_TYPE, TOOL_TYPE_VERT, TOOL_TYPE_MASK,
 	TOOL_SHAPE_RECT, TOOL_SHAPE_ELLIPSE, TOOL_SHAPE_TRIANGLE, TOOL_SHAPE_POLYGON, TOOL_SHAPE_STAR, TOOL_SHAPE_LINE, TOOL_SHAPE_CUSTOM,
+	TOOL_SHAPE_FLOWER, TOOL_SHAPE_RING, TOOL_SHAPE_SPIRAL, TOOL_SHAPE_WAVE, /* in the order of ShapeKind, from TOOL_SHAPE_RECT */
 	TOOL_PEN, TOOL_PEN_FREEFORM, TOOL_PEN_ADD, TOOL_PEN_DEL, TOOL_PEN_CONVERT, TOOL_PATH_SEL, TOOL_DIRECT_SEL,
 	TOOL_FEATHER_ERASER, TOOL_BLEND_ERASER,
+	TOOL_MEDIA, /* the pencils and watercolors of the Paint mode: Session.media says which */
 	TOOL_COUNT
 } Tool;
 
@@ -37,9 +39,11 @@ static inline bool tool_is_eraser(Tool t) {
 
 /* What it draws follows the pointer: it needs every point of the way, not just the last one. */
 static inline bool tool_draws_freehand(Tool t) {
-	return t == TOOL_BRUSH || t == TOOL_PENCIL || tool_is_eraser(t) || t == TOOL_LASSO || t == TOOL_QUICK_SELECT || t == TOOL_PEN_FREEFORM
+	return t == TOOL_BRUSH || t == TOOL_PENCIL || t == TOOL_MEDIA || tool_is_eraser(t) || t == TOOL_LASSO || t == TOOL_QUICK_SELECT || t == TOOL_PEN_FREEFORM
 		|| (t >= TOOL_SPOT_HEALING && t <= TOOL_SPONGE);
 }
+
+enum { MEDIA_PENCIL, MEDIA_SHADE, MEDIA_WATER, MEDIA_WASH, MEDIA_SUGI_LINE, MEDIA_SUGI_COLOR, MEDIA_COUNT };
 
 const char *tool_name(Tool t);
 const char *tool_icon(Tool t);   /* PhotoCraft icon id (assets/icons/<id>.svg) */
@@ -171,6 +175,9 @@ typedef struct Session {
 
 	/* M3 retouch & view state */
 	BrushSettings retouch_brush;
+	int media;                              /* the brush of TOOL_MEDIA */
+	BrushSettings media_brush[MEDIA_COUNT]; /* size and opacity (its density), and whether pressure counts (pressure_size) */
+	struct MediaStroke *media_stroke;
 	bool has_clone_src;
 	double clone_src_x, clone_src_y;
 	double clone_anchor_x, clone_anchor_y;
@@ -617,11 +624,15 @@ bool layer_rasterize_text(Session *s, int idx);
 void layer_shape_rebuild(const Document *d, Layer *l);
 bool layer_shape_after_move(const Document *d, Layer *l, int dx, int dy, uint64_t old_ver);
 bool layer_new_shape(Session *s, const ShapeData *sd, const char *name);
-bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit);
+bool layer_shape_begin(Session *s, const ShapeData *sd, const char *name); /* the same while it is being drawn: no step in History */
+bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit); /* the layer's shapes become these; only what changed is drawn again */
+bool layer_shape_put(Session *s, int idx, const ShapeData *sd, const char *step); /* step: the name in History, NULL while a drag goes on */
 bool layer_rasterize_shape(Session *s, int idx);
 int doc_add_path(Session *s, const char *name);
 bool doc_delete_path(Session *s, int p_idx);
+bool doc_drop_path(Session *s, int p_idx); /* no step in History */
 bool path_add_anchor(Session *s, int p_idx, float ax, float ay, float ix, float iy, float ox, float oy, bool has_handles, bool smooth);
+bool path_put_anchor(Session *s, int p_idx, float ax, float ay, float ix, float iy, float ox, float oy, bool has_handles, bool smooth); /* no step in History */
 bool path_close_subpath(Session *s, int p_idx);
 bool path_move_anchor(Session *s, int p_idx, int sub, int pt, float ax, float ay, int handle_mode);
 bool path_delete_anchor(Session *s, int p_idx, int sub, int pt);
@@ -631,7 +642,6 @@ bool path_stroke(Session *s, int p_idx, float width);
 bool selection_to_path(Session *s, float tolerance);
 bool path_to_shape_layer(Session *s, int p_idx, int fill_kind, const char *name);
 bool selection_to_shape_layer(Session *s, float tolerance);
-bool shape_sync_from_path(Session *s, int layer_idx, int p_idx, bool commit);
 
 /* M3 (engine_m3.c): Place/Linked, stack modes, Combine Shapes, locks, matting, duplicate, export. */
 bool m3_place(Session *s, const wchar_t *path, bool linked);

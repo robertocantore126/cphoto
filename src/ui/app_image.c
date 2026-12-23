@@ -1,6 +1,6 @@
 /* Image menu dialogs and extra command/key routing (UX1). */
 #define PC_MEM_TAG MEM_UI
-#include "app.h"
+#include "app_paint_mode.h"
 #include "gui_dialog.h"
 #include "llm.h"
 #include <stdio.h>
@@ -403,6 +403,9 @@ bool app_extra_key(App *a, int vk, int mods) {
 	if (ctrl && !shift && !alt && vk == 'K') { app_command(a, "edit.preferences.general"); return true; }
 	if (ctrl && shift && alt && vk == 'K') { app_command(a, "edit.keyboardShortcuts"); return true; }
 	if (app_puppet_key(a, vk, mods)) return true;
+	if (app_vec_key(a, vk, mods)) return true;
+	if (app_paint_mode_key(a, vk, mods)) return true;
+	if (app_pen_key(a, vk, mods)) return true;
 	if ((vk == VK_BACK || vk == VK_DELETE) && a->s.poly_active && session_lasso_pop_point(&a->s)) return true;
 	if (app_transform_key(a, vk, mods)) return true;
 	if (app_crop_key(a, vk, mods)) return true;
@@ -444,6 +447,7 @@ bool app_extra_options_bar(App *a, Rect bar, int x) {
 bool app_extra_canvas_press(App *a, int sx, int sy, int button, float pressure, int mods) {
 	(void)pressure;
 	if (app_puppet_press(a, sx, sy, button, mods)) return true;
+	if (app_paint_mode_press(a, sx, sy, button, mods)) return true;
 	if (button == 2 && (mods & KMOD_CTRL)) {
 		a->gesture = GESTURE_NONE;
 		app_command(a, "edit.freeTransform");
@@ -546,6 +550,7 @@ LPCWSTR app_extra_cursor(App *a, bool modal) {
 	if ((c = app_transform_cursor(a)) != NULL) return c;
 	if ((c = app_transform_controls_cursor(a)) != NULL) return c;
 	if ((c = app_crop_cursor(a)) != NULL) return c;
+	if ((c = app_vec_cursor(a)) != NULL) return c;
 	return app_persp_crop_cursor(a);
 }
 

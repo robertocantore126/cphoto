@@ -327,8 +327,8 @@ bool layer_rasterize_text(Session *s, int idx) {
 }
 
 static bool shape_inside(const Document *d, const ShapeData *sd, int dx, int dy) {
-	float pad = sd->stroke_width + 4.0f, x = sd->x + (float)dx, y = sd->y + (float)dy;
-	return x - pad >= 0.0f && y - pad >= 0.0f && x + sd->w + pad <= (float)d->w && y + sd->h + pad <= (float)d->h;
+	Rect r = op_shape_area(sd);
+	return r.x0 + dx >= 0 && r.y0 + dy >= 0 && r.x1 + dx <= d->w && r.y1 + dy <= d->h;
 }
 
 static void note_whole(const Document *d, Layer *l) {
@@ -338,8 +338,7 @@ static void note_whole(const Document *d, Layer *l) {
 
 void layer_shape_rebuild(const Document *d, Layer *l) {
 	if (!d || !l || l->kind != LAYER_SHAPE || !l->shape) return;
-	op_rasterize_shape_surface(d, l->shape, &l->pixels);
-	surface_prune(&l->pixels);
+	op_shape_surface_later(d, l->shape, &l->pixels);
 	note_whole(d, l);
 }
 
@@ -359,6 +358,12 @@ bool layer_shape_after_move(const Document *d, Layer *l, int dx, int dy, uint64_
 }
 
 bool layer_new_shape(Session *s, const ShapeData *sd, const char *name) {
+	if (!layer_shape_begin(s, sd, name)) return false;
+	history_push(s, doc_active(s->doc)->name);
+	return true;
+}
+
+bool layer_shape_begin(Session *s, const ShapeData *sd, const char *name) {
 	if (!s || !s->doc || !sd) return false;
 	Document *d = s->doc;
 	Layer l;
@@ -367,35 +372,32 @@ bool layer_new_shape(Session *s, const ShapeData *sd, const char *name) {
 	else doc_unique_layer_name(d, "Shape", nm, sizeof nm);
 	layer_init(&l, d, nm);
 	l.kind = LAYER_SHAPE;
-	ShapeData *ns = layer_shape_mut(&l);
-	*ns = *sd;
-	ns->refs = 1;
-	ns->custom_path = path_retain(sd->custom_path);
+	shape_copy(layer_shape_mut(&l), sd);
 	layer_shape_rebuild(d, &l);
 	d->active = doc_insert_above_active(d, &l);
 	session_invalidate_layer(s, d->layers[d->active]);
-	history_push(s, nm);
 	return true;
 }
 
-bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit) {
+bool layer_shape_set(Session *s, int idx, const ShapeData *sd, bool commit) { return layer_shape_put(s, idx, sd, commit ? "Edit Shape" : NULL); }
+
+bool layer_shape_put(Session *s, int idx, const ShapeData *sd, const char *step) {
 	if (!s || !s->doc || !sd) return false;
 	Document *d = s->doc;
 	if (idx < 0 || idx >= d->nlayers || !doc_layer_can(d, idx, LOCK_ACT_STYLE, false)) return false;
 	Layer *l = doc_layer_mut(d, idx);
 	if (l->kind != LAYER_SHAPE) return false;
-	Rect old_b = layer_tile_bounds(l);
-	ShapeData *ns = layer_shape_mut(l);
-	PathData *cp = path_retain(sd->custom_path);
-	path_release(ns->custom_path);
-	*ns = *sd;
-	ns->refs = 1;
-	ns->custom_path = cp;
-	layer_shape_rebuild(d, l);
-	session_refresh_layer_fx(s, l);
-	Rect nb = layer_tile_bounds(l);
-	session_invalidate(s, rect_isect(rect_union(old_b, nb), doc_bounds(d)));
-	if (commit) history_push(s, "Edit Shape");
+	bool fx = l->fx != NULL; /* effects change around the shape too */
+	engine_bake_offset(d, l);
+	Rect old_b = layer_tile_bounds(l), dirty = l->shape ? op_shape_changed(l->shape, sd) : doc_bounds(d);
+	shape_copy(layer_shape_mut(l), sd);
+	if (!rect_is_empty(dirty)) {
+		op_shape_surface_patch(d, l->shape, &l->pixels, dirty); /* the other shapes of the layer keep their pixels */
+		note_whole(d, l);
+		session_refresh_layer_fx(s, l);
+		session_invalidate(s, rect_isect(fx ? rect_union(old_b, layer_tile_bounds(l)) : dirty, doc_bounds(d)));
+	}
+	if (step) history_push(s, step);
 	return true;
 }
 
@@ -429,6 +431,12 @@ int doc_add_path(Session *s, const char *name) {
 }
 
 bool doc_delete_path(Session *s, int p_idx) {
+	if (!doc_drop_path(s, p_idx)) return false;
+	history_push(s, "Delete Path");
+	return true;
+}
+
+bool doc_drop_path(Session *s, int p_idx) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (p_idx < 0 || p_idx >= d->npaths) return false;
@@ -436,11 +444,16 @@ bool doc_delete_path(Session *s, int p_idx) {
 	for (int i = p_idx; i + 1 < d->npaths; i++) d->paths[i] = d->paths[i + 1];
 	d->npaths--;
 	if (d->active_path >= d->npaths) d->active_path = imax(0, d->npaths - 1);
-	history_push(s, "Delete Path");
 	return true;
 }
 
 bool path_add_anchor(Session *s, int p_idx, float ax, float ay, float ix, float iy, float ox, float oy, bool has_handles, bool smooth) {
+	if (!path_put_anchor(s, p_idx, ax, ay, ix, iy, ox, oy, has_handles, smooth)) return false;
+	history_push(s, "Add Anchor Point");
+	return true;
+}
+
+bool path_put_anchor(Session *s, int p_idx, float ax, float ay, float ix, float iy, float ox, float oy, bool has_handles, bool smooth) {
 	if (!s || !s->doc) return false;
 	Document *d = s->doc;
 	if (p_idx < 0 || p_idx >= d->npaths) return false;
@@ -458,7 +471,6 @@ bool path_add_anchor(Session *s, int p_idx, float ax, float ay, float ix, float 
 	a->ix = has_handles ? ix : ax; a->iy = has_handles ? iy : ay;
 	a->ox = has_handles ? ox : ax; a->oy = has_handles ? oy : ay;
 	a->has_in = has_handles; a->has_out = has_handles; a->smooth = smooth;
-	history_push(s, "Add Anchor Point");
 	return true;
 }
 
@@ -543,7 +555,7 @@ bool path_stroke(Session *s, int p_idx, float width) {
 	return true;
 }
 
-static void shape_init_from_session(const Session *s, ShapeData *sd, const PathData *pd, int fill_kind) {
+void shape_init_from_session(const Session *s, ShapeData *sd, const PathData *pd, int fill_kind) {
 	memset(sd, 0, sizeof *sd);
 	sd->refs = 1;
 	sd->kind = SHAPE_CUSTOM;
@@ -624,26 +636,5 @@ bool selection_to_shape_layer(Session *s, float tolerance) {
 	doc_unique_layer_name(d, "Vector Shape", nm, sizeof nm);
 	bool ok = layer_new_shape(s, &sd, nm);
 	path_release(pd);
-	return ok;
-}
-
-bool shape_sync_from_path(Session *s, int layer_idx, int p_idx, bool commit) {
-	if (!s || !s->doc) return false;
-	Document *d = s->doc;
-	if (layer_idx < 0 || layer_idx >= d->nlayers || p_idx < 0 || p_idx >= d->npaths) return false;
-	const Layer *l = d->layers[layer_idx];
-	const PathData *src = d->paths[p_idx];
-	if (!l || l->kind != LAYER_SHAPE || !l->shape || !src) return false;
-	ShapeData sd = *l->shape;
-	sd.kind = SHAPE_CUSTOM;
-	PathData *copy = xmalloc(sizeof *copy);
-	*copy = *src;
-	copy->refs = 1;
-	sd.custom_path = copy;
-	Rect b = op_path_bounds(copy);
-	sd.x = (float)b.x0; sd.y = (float)b.y0;
-	sd.w = (float)imax(1, rect_w(b)); sd.h = (float)imax(1, rect_h(b));
-	bool ok = layer_shape_set(s, layer_idx, &sd, commit);
-	path_release(copy);
 	return ok;
 }

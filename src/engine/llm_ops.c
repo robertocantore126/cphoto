@@ -2,6 +2,7 @@
  * Both the GUI dialogs and the LLM dispatcher call the same apply functions. */
 #define PC_MEM_TAG MEM_MISC
 #include "llm.h"
+#include "engine_vec.h"
 #include "plat.h"
 #include <stdio.h>
 #include <ctype.h>
@@ -441,6 +442,8 @@ static bool op_combine_2(Session *s, const JsonVal *a, char *e, size_t c) { (voi
 static bool op_combine_3(Session *s, const JsonVal *a, char *e, size_t c) { (void)a; return engine_said(s, m3_combine_shapes(s, 3), "combine failed", e, c); }
 static bool op_combine_4(Session *s, const JsonVal *a, char *e, size_t c) { (void)a; return engine_said(s, m3_combine_shapes(s, 4), "combine failed", e, c); }
 
+static bool op_vector_layer(Session *s, const JsonVal *a, char *e, size_t c) { (void)a; return engine_said(s, vec_merge_layers(s), "merge failed", e, c); }
+
 static bool op_stack_mode(Session *s, int k, char *e, size_t c) {
 	return engine_said(s, m3_stack_mode(s, k), "stack mode failed", e, c);
 }
@@ -533,6 +536,7 @@ static const LlmOpSpec LLM_OPS_1[] = {
 	{ "layer.combineShapes.intersectShapeAreas", "Intersect shape areas", E0, active_is_shape, op_combine_2 },
 	{ "layer.combineShapes.excludeOverlappingShapes", "Exclude overlapping shapes", E0, active_is_shape, op_combine_3 },
 	{ "layer.combineShapes.mergeShapeComponents", "Merge shape components", E0, active_is_shape, op_combine_4 },
+	{ "layer.combineShapes.vectorLayer", "Merge the selected shape layers into one Vector layer; every shape stays editable", E0, active_is_shape, op_vector_layer },
 	{ "layer.smartObjects.stackMode.none", "Smart Object stack mode: None", E0, active_is_smart, op_sm_0 },
 	{ "layer.smartObjects.stackMode.mean", "Smart Object stack mode: Mean", E0, active_is_smart, op_sm_1 },
 	{ "layer.smartObjects.stackMode.median", "Smart Object stack mode: Median", E0, active_is_smart, op_sm_2 },

@@ -123,7 +123,7 @@ static int ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step
 		while (left > 0 && plat_ticks() < end) {
 			left = 0;
 			for (int i = 0; i < ns; i++) left += tile_is_deferred(slow[i]);
-			if (left) plat_sleep(1);
+			if (left) plat_sleep_fine(0.2);
 		}
 	}
 	int ready = n;

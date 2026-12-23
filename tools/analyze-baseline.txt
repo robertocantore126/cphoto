@@ -2,7 +2,7 @@
 adjust_look.c C6011 1
 app_fx.c C6011 2
 app_fx_pages.c C6011 1
-app_pen.c C6011 2
+app_pen.c C6011 1
 app_persp_crop.c C6011 1
 app_replay.c C28199 1
 app_tf_preview.c C6011 1

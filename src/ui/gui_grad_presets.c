@@ -14,9 +14,9 @@ static int g_npresets;
 static int g_builtin_n;
 static bool g_inited;
 
-static const char *GRAD_GROUPS[13] = {
+static const char *GRAD_GROUPS[14] = {
 	"Basics", "Blues", "Purples", "Pinks", "Reds", "Oranges", "Greens",
-	"Grays", "Cloud", "Iridescent", "Pastels", "Neutrals", "Custom"
+	"Grays", "Chrome", "Cloud", "Iridescent", "Pastels", "Neutrals", "Custom"
 };
 
 static void make_stops(const char *group, const char *name, const uint32_t *cols, int nc, float a0, float a1) {
@@ -109,6 +109,18 @@ static void init_builtins(void) {
 	static const uint8_t GYLEN[6] = { 2, 2, 3, 3, 2, 3 };
 	add_seed_group("Grays", "Gray", GRAYS, GYLEN, 6);
 
+	/* hard light and dark bands, as polished metal has them */
+	static const uint32_t steel[8] = { 0xf4f7fb, 0x9aa7bd, 0xffffff, 0x5d6880, 0xdfe6f2, 0x39415a, 0xc3cde0, 0xffffff };
+	static const uint32_t gold[7] = { 0xfff6cf, 0xc98f2b, 0xfff9e3, 0x8a5716, 0xf7d774, 0xb87a1f, 0xfff1b8 };
+	static const uint32_t rose[7] = { 0xfff0f4, 0xe59ab4, 0xffffff, 0xb4607f, 0xffd3df, 0xd98aa6, 0xfff7fa };
+	static const uint32_t oil[8] = { 0xffd6f5, 0x9ec5ff, 0xe6fff4, 0xb59cff, 0xffffff, 0x7fe3e0, 0xffc2e0, 0xd9c8ff };
+	static const uint32_t pearl[7] = { 0xffffff, 0xffe3f1, 0xdff3ff, 0xfffbe0, 0xe8dcff, 0xe0fff3, 0xffffff };
+	make_stops("Chrome", "Steel", steel, 8, 1.0f, 1.0f);
+	make_stops("Chrome", "Gold", gold, 7, 1.0f, 1.0f);
+	make_stops("Chrome", "Rose gold", rose, 7, 1.0f, 1.0f);
+	make_stops("Chrome", "Oil", oil, 8, 1.0f, 1.0f);
+	make_stops("Chrome", "Pearl", pearl, 7, 1.0f, 1.0f);
+
 	static const uint32_t CLOUD[4][4] = {
 		{0x7a99b8,0xedf2f7}, {0x4d708c,0xb7c9db,0xf2f5fa},
 		{0xa0b8c9,0x6e90ab,0xe6edf5}, {0x364d63,0x90b0c9,0xdde5ed,0xfafbfc}
@@ -125,6 +137,10 @@ static void init_builtins(void) {
 	static const uint8_t ILEN[5] = { 3, 4, 3, 4, 2 };
 	make_stops("Iridescent", "Spectrum", SPEC, 7, 1.0f, 1.0f);
 	add_seed_group("Iridescent", "Iridescent", IRID, ILEN, 5);
+	static const uint32_t candy[6] = { 0xff9ecf, 0xc7a6ff, 0x8fd8ff, 0xa9ffd9, 0xfff3a6, 0xffb3a7 };
+	static const uint32_t lagoon[5] = { 0x5b5bff, 0x4fd0ff, 0xc9fff4, 0xff9df0, 0x7a4dff };
+	make_stops("Iridescent", "Candy", candy, 6, 1.0f, 1.0f);
+	make_stops("Iridescent", "Lagoon", lagoon, 5, 1.0f, 1.0f);
 
 	static const uint32_t PASTELS[4][4] = {
 		{0xe8c4c4,0xf5e6d8}, {0xd6e6f2,0xe6d6f2,0xf5edf7},

@@ -114,9 +114,8 @@ bool text_to_shape(Session *s) {
 	text_release(l->text);
 	l->text = NULL;
 	l->kind = LAYER_SHAPE;
-	ShapeData *ns = layer_shape_mut(l);
-	*ns = sd;
-	ns->refs = 1;
+	*layer_shape_mut(l) = sd; /* a new one: it holds nothing yet */
+	l->shape->refs = 1;
 	layer_shape_rebuild(d, l);
 	session_invalidate(s, rect_isect(rect_union(old_b, layer_tile_bounds(l)), doc_bounds(d)));
 	session_refresh_layer_fx(s, l);

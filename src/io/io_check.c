@@ -81,7 +81,7 @@ static void path(PathData *p) {
 }
 
 static void shape(ShapeData *s) {
-	if ((int)s->kind < SHAPE_RECT || (int)s->kind > SHAPE_CUSTOM) s->kind = s->custom_path ? SHAPE_CUSTOM : SHAPE_RECT;
+	if ((int)s->kind < SHAPE_RECT || (int)s->kind > SHAPE_WAVE) s->kind = s->custom_path ? SHAPE_CUSTOM : SHAPE_RECT;
 	float *at[] = { &s->x, &s->y, &s->w, &s->h, &s->line_x0, &s->line_y0, &s->line_x1, &s->line_y1 };
 	for (size_t i = 0; i < sizeof at / sizeof *at; i++) *at[i] = num(*at[i], -FAR_PX, FAR_PX, 0);
 	s->sides = iclamp(s->sides, 0, 1000);
@@ -89,6 +89,9 @@ static void shape(ShapeData *s) {
 	colours(s->fill_rgb, 4); colours(s->stroke_rgb, 4);
 	gradient(&s->fill_grad);
 	path(s->custom_path);
+	gradient(&s->stroke_grad);
+	s->rot = num(s->rot, -7, 7, 0);
+	for (int i = 0; i < s->nmore; i++) shape(s->more[i]);
 }
 
 static void smart(SmartData *s) {

@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_IO
 #include "io.h"
+#include "io_shape.h"
 #include "io_tiles.h"
 #include "io_text.h"
 #include "psd.h"
@@ -34,7 +35,8 @@ static void base_name(const wchar_t *path, char *out, size_t cap) {
  * 10 = 09 plus Color Lookup LUT and Fill layer content;
  * 09 = 08 plus layer groups, advanced blend options, and global light;
  * 08 = 07 plus alpha channels; 07 = 06 plus layer effects (Layer.fx); 06 compresses tiles (io_tiles.h). */
-#define PCC_MAGIC "PCCDOC25" /* 25: v24 + fill content homography and Pattern Link With Layer; 24: per-filter Smart Filter region/mask; 23: Gradient Map multi-stop; 22: color tag and Photo Look */
+#define PCC_MAGIC "PCCDOC25"
+#define PCC_MAGIC_26 "PCCDOC26" /* 26: Vector layers (io_shape.c), written only where the document has them; 25: v24 + fill content homography and Pattern Link With Layer; 24: per-filter Smart Filter region/mask; 23: Gradient Map multi-stop; 22: color tag and Photo Look */
 #define PCC_MAGIC_V16 "PCCDOC16"
 #define PCC_MAGIC_V3 "PCCDOC03"
 #define PCC_MAGIC_V2 "PCCDOC02"
@@ -205,7 +207,7 @@ static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 }
 
 static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
-	uint8_t kinds = (l->smart ? 1 : 0) | (l->text ? 2 : 0) | (l->shape ? 4 : 0);
+	uint8_t kinds = (l->smart ? 1 : 0) | (l->text ? 2 : 0) | (l->shape ? 4 : 0) | (pcc_shape_is_26(l->shape) ? 8 : 0);
 	bool ok = wr(f, &kinds, 1);
 	if (ok && l->smart) {
 		const SmartData *sm = l->smart;
@@ -227,21 +229,7 @@ static bool wr_v11_layer(FILE *f, const Layer *l, TileCodec *codec) {
 		if (ok) ok = wr(f, &stack, 4) && wr(f, sm->link, sizeof sm->link) && pcc_wr_smart_filters_v24(f, sm, codec); /* 20, 24 */
 	}
 	if (ok && l->text) ok = pcc_wr_text(f, l->text);
-	if (ok && l->shape) {
-		const ShapeData *sh = l->shape;
-		/* Zero-padded copy with custom_path cleared so heap pointers/padding never leak to disk. */
-		ShapeData sh_clean;
-		memset(&sh_clean, 0, sizeof sh_clean);
-		sh_clean.kind = sh->kind;
-		sh_clean.x = sh->x; sh_clean.y = sh->y; sh_clean.w = sh->w; sh_clean.h = sh->h;
-		sh_clean.sides = sh->sides; sh_clean.corner_r = sh->corner_r; sh_clean.inner_ratio = sh->inner_ratio;
-		sh_clean.fill_kind = sh->fill_kind; memcpy(sh_clean.fill_rgb, sh->fill_rgb, sizeof sh_clean.fill_rgb);
-		sh_clean.fill_grad = sh->fill_grad;
-		sh_clean.stroke_kind = sh->stroke_kind; memcpy(sh_clean.stroke_rgb, sh->stroke_rgb, sizeof sh_clean.stroke_rgb);
-		sh_clean.stroke_width = sh->stroke_width; sh_clean.stroke_align = sh->stroke_align;
-		sh_clean.line_x0 = sh->line_x0; sh_clean.line_y0 = sh->line_y0; sh_clean.line_x1 = sh->line_x1; sh_clean.line_y1 = sh->line_y1;
-		ok = wr(f, &sh_clean, PCC_SHAPE_BYTES) && pcc_wr_path(f, sh->custom_path);
-	}
+	if (ok && l->shape) ok = pcc_wr_shape(f, l->shape);
 	return ok;
 }
 
@@ -293,14 +281,7 @@ static bool rd_v11_layer(FILE *f, Document *d, Layer *l, TileReadBatch *batch, T
 		td->refs = 1;
 		l->text = td;
 	}
-	if (ok && (kinds & 4)) {
-		ShapeData *sh = xcalloc(1, sizeof *sh);
-		ok = pcc_rd_shape(f, ver, sh);
-		sh->refs = 1;
-		sh->custom_path = NULL;
-		if (ok) ok = pcc_rd_path(f, &sh->custom_path, ver);
-		l->shape = sh;
-	}
+	if (ok && (kinds & 4)) l->shape = pcc_rd_shapes(f, ver, ver >= 26 && (kinds & 8), &ok);
 	return ok;
 }
 
@@ -317,7 +298,7 @@ static bool save_native(const Document *d, const wchar_t *path, char *err, size_
 	setvbuf(f, iobuf, _IOFBF, 4u << 20);
 	bool v17 = true;
 	TileCodec codec = { 0 };
-	bool ok = wr(f, v17 ? PCC_MAGIC : PCC_MAGIC_V16, 8);
+	bool ok = wr(f, !v17 ? PCC_MAGIC_V16 : pcc_doc_is_26(d) ? PCC_MAGIC_26 : PCC_MAGIC, 8);
 	int32_t hdr[6] = { d->w, d->h, (int32_t)d->mode, (int32_t)d->depth, d->nlayers, d->active };
 	ok = ok && wr(f, hdr, sizeof hdr) && wr(f, &d->dpi, sizeof d->dpi);
 	if (ok && v17) ok = pcc_write_doc_preview(f, d);
@@ -502,7 +483,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
 	if (out_ver) *out_ver = ver;
-	bool okver = known && ver >= 1 && ver <= 25;
+	bool okver = known && ver >= 1 && ver <= 26;
 	if (ver_override > 0) ver = ver_override;
 	if (!okver || !rd(f, hdr, sizeof hdr) || !rd(f, &dpi, 4) ||
 		hdr[0] <= 0 || hdr[1] <= 0 || hdr[0] > 300000 || hdr[1] > 300000 || hdr[4] < 0 || hdr[4] > 100000 ||

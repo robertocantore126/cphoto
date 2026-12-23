@@ -1,6 +1,7 @@
 /* PhotoCraft-style compact Gradient Editor dialog (DLG_GRADIENT_EDITOR). */
 #define PC_MEM_TAG MEM_UI
 #include "gui_dlg_gradient.h"
+#include "app_vec.h"
 #include "gui_dialog.h"
 #include "gui_grad_presets.h"
 #include "gui_grad_stops.h"
@@ -51,10 +52,7 @@ static void ge_apply_grad(App *a, const FxGradient *src, bool commit) {
 		fx->on = true;
 		if (a->fx_preview) session_refresh_layer_fx(&a->s, l);
 	} else if (g_ge.target_kind == GRAD_TARGET_SHAPE && d && g_ge.layer_idx >= 0 && g_ge.layer_idx < d->nlayers && d->layers[g_ge.layer_idx]->shape) {
-		ShapeData next = *d->layers[g_ge.layer_idx]->shape;
-		next.fill_kind = 2;
-		next.fill_grad = val;
-		layer_shape_set(&a->s, g_ge.layer_idx, &next, commit);
+		app_vec_grad_put(a, &val, commit);
 	} else if (g_ge.target_kind == GRAD_TARGET_PRESET) {
 		if (commit && g_ge.preset_idx >= 0) grad_presets_update(g_ge.preset_idx, &val);
 	} else {
@@ -127,7 +125,8 @@ void gui_open_gradient_editor(App *a, int target_kind, FxGradient *fx_grad, int 
 				g_ge.fx_idx = a->fx_sel_idx;
 		}
 	} else if (target_kind == GRAD_TARGET_SHAPE && d && layer_idx >= 0 && layer_idx < d->nlayers && d->layers[layer_idx]->shape) {
-		g_ge.work = d->layers[layer_idx]->shape->fill_grad;
+		a->dialog = DLG_GRADIENT_EDITOR; /* says which of the shape's two gradients is asked for */
+		app_vec_grad(a, &g_ge.work, NULL);
 	} else if (target_kind == GRAD_TARGET_PRESET) {
 		const GradPreset *p = grad_presets_get(preset_idx);
 		if (p) {

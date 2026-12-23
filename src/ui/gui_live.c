@@ -64,7 +64,7 @@ static const char *const APP_COMMANDS[] = {
 	"layer.smartObjects.stackMode.variance",
 	"layer.combineShapes.unite", "layer.combineShapes.subtractFrontShape",
 	"layer.combineShapes.intersectShapeAreas", "layer.combineShapes.excludeOverlappingShapes",
-	"layer.combineShapes.mergeShapeComponents",
+	"layer.combineShapes.mergeShapeComponents", "layer.combineShapes.vectorLayer",
 	"layer.lockLayers", "layer.matting.defringe",
 	"layer.matting.removeBlackMatte", "layer.matting.removeWhiteMatte",
 	"filter.stylize.oilPaint", "filter.stylize.diffuse", "filter.stylize.extrude",

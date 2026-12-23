@@ -330,6 +330,10 @@ typedef struct {
 	bool all_layers;
 } WandOptions;
 
+/* The closed shape around a point, on all layers (ops_area.c). mask (grey, to be freed) and bounds: only when closed. */
+typedef enum { AREA_OPEN, AREA_CLOSED, AREA_TOO_BIG } AreaFound;
+typedef struct { float tolerance; int gap; bool soft; } AreaOptions; /* gap: px a line may be broken; soft: go under its edge */
+AreaFound op_closed_area(const Document *d, const Layer *l, int x, int y, const AreaOptions *o, Surface *mask, Rect *bounds);
 Rect op_magic_wand(Document *d, const Layer *l, int sx, int sy, const WandOptions *o, SelOp op);
 
 void edt_2d(float *d, int w, int h);

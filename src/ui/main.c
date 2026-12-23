@@ -2,6 +2,7 @@
 /* cphoto: Win32 entry point. Owns the window, turns mouse/pen/keyboard messages into
  * app calls, and provides the platform services (file dialogs, messages) the engine asks for. */
 #include "app.h"
+#include "engine_media.h"
 #include "app_drag_view.h"
 #include "app_llm.h"
 #include "app_replay.h"
@@ -632,6 +633,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	wchar_t *slash = wcsrchr(dir, L'\\');
 	if (slash) *slash = 0;
 	swprintf(g_app.ui.asset_dir, MAX_PATH, L"%s\\assets", dir);
+	media_set_folder(g_app.ui.asset_dir);
 	wchar_t fonts[MAX_PATH];
 	swprintf(fonts, MAX_PATH, L"%s\\fonts", g_app.ui.asset_dir);
 	gfx_load_fonts(fonts);

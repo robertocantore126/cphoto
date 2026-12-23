@@ -1,6 +1,6 @@
 /* Non-destructive on-canvas interactive Gradient control line (endpoints, stops, midpoints). */
 #define PC_MEM_TAG MEM_UI
-#include "app.h"
+#include "app_vec.h"
 #include <math.h>
 
 enum { GD_NONE = 0, GD_START, GD_END, GD_STOP, GD_MID };
@@ -12,19 +12,30 @@ static struct {
 	int sel_idx;
 } g_gd;
 
-static Layer *active_grad_layer(App *a) {
+/* The gradient on the canvas: a gradient fill layer's, or the selected shape's. g has its line. */
+static bool grad_get(App *a, FxGradient *g) {
 	Document *d = a && a->s.doc ? a->s.doc : NULL;
-	if (!d || a->s.tool != TOOL_GRADIENT) return NULL;
+	if (!d || a->s.tool != TOOL_GRADIENT) return false;
 	const Layer *l = doc_active(d);
-	if (!l || l->kind != LAYER_FILL || l->fill_kind != FILL_GRADIENT) return NULL;
-	return l;
+	Rect box = doc_bounds(d);
+	if (l && l->kind == LAYER_FILL && l->fill_kind == FILL_GRADIENT) *g = l->fill_grad;
+	else if (!l || l->kind != LAYER_SHAPE || g_vec.hold != VH_NONE || !app_vec_grad(a, g, &box)) return false;
+	if (!g->has_vec) op_gradient_ensure_vec(g, box);
+	return true;
+}
+
+static void grad_put(App *a, const FxGradient *g, bool commit) {
+	const Layer *l = doc_active(a->s.doc);
+	if (l->kind == LAYER_SHAPE) { app_vec_grad_put(a, g, commit); return; }
+	Layer next = *l;
+	next.fill_grad = *g;
+	layer_fill_set(&a->s, a->s.doc->active, &next, commit);
+	a->s.grad.custom = *g;
 }
 
 static void grad_line_scr(App *a, const FxGradient *g, double *sx0, double *sy0, double *sx1, double *sy1) {
-	FxGradient tmp = *g;
-	if (!tmp.has_vec) op_gradient_ensure_vec(&tmp, doc_bounds(a->s.doc));
-	app_doc_to_scr(a, tmp.x0, tmp.y0, sx0, sy0);
-	app_doc_to_scr(a, tmp.x1, tmp.y1, sx1, sy1);
+	app_doc_to_scr(a, g->x0, g->y0, sx0, sy0);
+	app_doc_to_scr(a, g->x1, g->y1, sx1, sy1);
 }
 
 static void proj_onto_line(double px, double py, double x0, double y0, double x1, double y1, double *out_u, double *out_perp) {
@@ -40,15 +51,11 @@ static void proj_onto_line(double px, double py, double x0, double y0, double x1
 bool app_gradient_press(App *a, int sx, int sy, int button, int mods) {
 	(void)mods;
 	if (button != 0) return false;
-	Layer *l = active_grad_layer(a);
-	if (!l) return false;
-
-	Layer next = *l;
-	if (!next.fill_grad.has_vec) op_gradient_ensure_vec(&next.fill_grad, doc_bounds(a->s.doc));
+	FxGradient work, *g = &work;
+	if (!grad_get(a, g)) return false;
 
 	double x0, y0, x1, y1;
-	app_doc_to_scr(a, next.fill_grad.x0, next.fill_grad.y0, &x0, &y0);
-	app_doc_to_scr(a, next.fill_grad.x1, next.fill_grad.y1, &x1, &y1);
+	grad_line_scr(a, g, &x0, &y0, &x1, &y1);
 	double sc = a->ui.sc;
 
 	if (hypot(sx - x0, sy - y0) <= 10.0 * sc) {
@@ -60,7 +67,6 @@ bool app_gradient_press(App *a, int sx, int sy, int button, int mods) {
 		return true;
 	}
 
-	FxGradient *g = &next.fill_grad;
 	for (int i = 0; i < g->nc; i++) {
 		double t = g->reverse ? 1.0 - g->cat[i] : g->cat[i];
 		double px = x0 + (x1 - x0) * t, py = y0 + (y1 - y0) * t;
@@ -94,8 +100,7 @@ bool app_gradient_press(App *a, int sx, int sy, int button, int mods) {
 		op_gradient_sample(g, gt, col);
 		int ni = op_gradient_add_color_stop(g, gt, col);
 		if (ni >= 0) {
-			layer_fill_set(&a->s, a->s.doc->active, &next, false);
-			a->s.grad.custom = next.fill_grad;
+			grad_put(a, g, false);
 			g_gd.mode = GD_STOP;
 			g_gd.idx = ni;
 			g_gd.sel_kind = 0;
@@ -108,12 +113,8 @@ bool app_gradient_press(App *a, int sx, int sy, int button, int mods) {
 
 bool app_gradient_motion(App *a, double sx, double sy, int mods) {
 	if (g_gd.mode == GD_NONE) return false;
-	Layer *l = active_grad_layer(a);
-	if (!l) { g_gd.mode = GD_NONE; return false; }
-
-	Layer next = *l;
-	FxGradient *g = &next.fill_grad;
-	if (!g->has_vec) op_gradient_ensure_vec(g, doc_bounds(a->s.doc));
+	FxGradient work, *g = &work;
+	if (!grad_get(a, g)) { g_gd.mode = GD_NONE; return false; }
 
 	if (g_gd.mode == GD_START || g_gd.mode == GD_END) {
 		double dx, dy;
@@ -130,8 +131,7 @@ bool app_gradient_motion(App *a, double sx, double sy, int mods) {
 		if (g_gd.mode == GD_START) { g->x0 = (float)dx; g->y0 = (float)dy; }
 		else { g->x1 = (float)dx; g->y1 = (float)dy; }
 		g->has_vec = true;
-		layer_fill_set(&a->s, a->s.doc->active, &next, false);
-		a->s.grad.custom = next.fill_grad;
+		grad_put(a, g, false);
 		return true;
 	}
 
@@ -143,8 +143,7 @@ bool app_gradient_motion(App *a, double sx, double sy, int mods) {
 	if (g_gd.mode == GD_STOP) {
 		if (g->nc > 2 && perp > 28.0 * a->ui.sc) {
 			g_gd.sel_idx = op_gradient_del_color_stop(g, g_gd.idx);
-			layer_fill_set(&a->s, a->s.doc->active, &next, true);
-			a->s.grad.custom = next.fill_grad;
+			grad_put(a, g, true);
 			g_gd.mode = GD_NONE;
 			return true;
 		}
@@ -152,8 +151,7 @@ bool app_gradient_motion(App *a, double sx, double sy, int mods) {
 		g->cat[g_gd.idx] = gt;
 		g_gd.idx = op_gradient_sort_color_stops(g, g_gd.idx);
 		g_gd.sel_idx = g_gd.idx;
-		layer_fill_set(&a->s, a->s.doc->active, &next, false);
-		a->s.grad.custom = next.fill_grad;
+		grad_put(a, g, false);
 		return true;
 	}
 
@@ -162,8 +160,7 @@ bool app_gradient_motion(App *a, double sx, double sy, int mods) {
 		float span = g->cat[g_gd.idx + 1] - g->cat[g_gd.idx];
 		if (span > 1e-4f) {
 			g->cmid[g_gd.idx] = fclamp((gt - g->cat[g_gd.idx]) / span, 0.05f, 0.95f);
-			layer_fill_set(&a->s, a->s.doc->active, &next, false);
-			a->s.grad.custom = next.fill_grad;
+			grad_put(a, g, false);
 		}
 		return true;
 	}
@@ -173,28 +170,24 @@ bool app_gradient_motion(App *a, double sx, double sy, int mods) {
 bool app_gradient_release(App *a, int sx, int sy, int mods) {
 	(void)sx; (void)sy; (void)mods;
 	if (g_gd.mode == GD_NONE) return false;
-	Layer *l = active_grad_layer(a);
-	if (l) {
-		Layer next = *l;
-		layer_fill_set(&a->s, a->s.doc->active, &next, true);
-		a->s.grad.custom = next.fill_grad;
-	}
+	FxGradient g;
+	if (grad_get(a, &g)) grad_put(a, &g, true);
 	g_gd.mode = GD_NONE;
 	return true;
 }
 
 void app_gradient_draw_overlay(App *a) {
-	Layer *l = active_grad_layer(a);
-	if (!l || (a->s.dragging && a->s.drag_tool == TOOL_GRADIENT)) return;
+	FxGradient work;
+	const FxGradient *g = &work;
+	if (!grad_get(a, &work) || (a->s.dragging && a->s.drag_tool == TOOL_GRADIENT)) return;
 	Fb *fb = &a->ui.fb;
 	float sc = a->ui.sc;
 	double x0, y0, x1, y1;
-	grad_line_scr(a, &l->fill_grad, &x0, &y0, &x1, &y1);
+	grad_line_scr(a, g, &x0, &y0, &x1, &y1);
 
 	draw_line(fb, (float)x0, (float)y0, (float)x1, (float)y1, 3.0f * sc, rgba(0, 0, 0, 170));
 	draw_line(fb, (float)x0, (float)y0, (float)x1, (float)y1, 1.4f * sc, rgb(255, 255, 255));
 
-	const FxGradient *g = &l->fill_grad;
 	/* Midpoint diamonds along line */
 	for (int i = 0; i < g->nc - 1; i++) {
 		float m = g->cmid[i] > 0.0f ? fclamp(g->cmid[i], 0.05f, 0.95f) : 0.5f;

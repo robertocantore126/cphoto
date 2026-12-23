@@ -54,9 +54,10 @@ void plat_thread_first(void) { SetThreadPriority(GetCurrentThread(), THREAD_PRIO
 void *plat_event_create(void) { return CreateEventA(NULL, FALSE, FALSE, NULL); }
 void plat_event_set(void *ev) { SetEvent((HANDLE)ev); }
 void plat_event_wait(void *ev, uint32_t ms) { WaitForSingleObject((HANDLE)ev, ms); }
+static HANDLE fine_timer(void) { return CreateWaitableTimerExW(NULL, NULL, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Windows 10 1803 */, TIMER_ALL_ACCESS); }
 void plat_event_wait_fine(void *ev, double ms) {
 	static HANDLE timer;
-	if (!timer) timer = CreateWaitableTimerExW(NULL, NULL, 0x2 /* CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, Windows 10 1803 */, TIMER_ALL_ACCESS);
+	if (!timer) timer = fine_timer();
 	LARGE_INTEGER due = { .QuadPart = -(LONGLONG)(ms * 10000.0) };
 	HANDLE h[2] = { (HANDLE)ev, timer };
 	if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForMultipleObjects(2, h, FALSE, INFINITE);
@@ -64,6 +65,13 @@ void plat_event_wait_fine(void *ev, double ms) {
 }
 void plat_event_destroy(void *ev) { if (ev) CloseHandle((HANDLE)ev); }
 void plat_sleep(uint32_t ms) { Sleep(ms); }
+void plat_sleep_fine(double ms) {
+	static __declspec(thread) HANDLE timer; /* the few threads that draw frames; they live as long as the program */
+	if (!timer) timer = fine_timer();
+	LARGE_INTEGER due = { .QuadPart = -(LONGLONG)(ms * 10000.0) };
+	if (timer && SetWaitableTimer(timer, &due, 0, NULL, NULL, FALSE)) WaitForSingleObject(timer, INFINITE);
+	else Sleep(1);
+}
 
 uint64_t plat_disk_free(const wchar_t *dir) {
 	ULARGE_INTEGER avail;

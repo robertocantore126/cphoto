@@ -208,8 +208,10 @@ static void warp_crop_layer(Document *d, Layer *l, const Homography *map, Interp
 	} else if (l->kind == LAYER_SHAPE && l->shape && keeps_vectors) {
 		ShapeData *sd = layer_shape_mut(l);
 		shape_transform(sd, map, false);
-		if (sd->stroke_kind > 0 && sd->stroke_width > 0.0f)
-			sd->stroke_width = (float)fmax(0.0, (double)sd->stroke_width * st_scale);
+		for (int i = 0; i < shape_count(sd); i++) {
+			ShapeData *it = i ? shape_own(&sd->more[i - 1]) : sd;
+			if (it->stroke_kind > 0 && it->stroke_width > 0.0f) it->stroke_width = (float)fmax(0.0, (double)it->stroke_width * st_scale);
+		}
 	}
 	if (l->has_mask) {
 		Surface wm;
@@ -261,7 +263,7 @@ bool engine_perspective_crop(Session *s, const double corners[4][2], double opt_
 	for (int i = 0; i < d->nlayers; i++) {
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
-		if (l->kind == LAYER_SHAPE && (!keeps_vectors || !l->shape || l->shape->kind != SHAPE_RECT)) {
+		if (l->kind == LAYER_SHAPE && (!keeps_vectors || !l->shape || (l->shape->kind != SHAPE_RECT && !l->shape->nmore))) {
 			shape_release(l->shape);
 			l->shape = NULL;
 			l->kind = LAYER_RASTER;

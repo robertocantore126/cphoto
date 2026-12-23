@@ -16,6 +16,7 @@ const MenuEntry MENU_CATALOG_2[] = {
 	{ "Layer/Combine Shapes", "Unite Shapes at Overlap", "", "layer.combineShapes.intersectShapeAreas" },
 	{ "Layer/Combine Shapes", "Subtract Shapes at Overlap", "", "layer.combineShapes.excludeOverlappingShapes" },
 	{ "Layer/Combine Shapes", "---", "", "---" },
+	{ "Layer/Combine Shapes", "Merge Into Vector Layer", "", "layer.combineShapes.vectorLayer" },
 	{ "Layer/Combine Shapes", "Merge Shape Components", "", "layer.combineShapes.mergeShapeComponents" },
 	{ "Layer/Align", "Top Edges", "", "layer.align.topEdges" },
 	{ "Layer/Align", "Vertical Centers", "", "layer.align.verticalCenters" },

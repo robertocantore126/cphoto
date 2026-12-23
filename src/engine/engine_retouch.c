@@ -1,7 +1,7 @@
 /* Retouch tools engine dispatch (TO5 Clone/Heal + TO6 Dodge/Burn/Sponge/Blur/Sharpen/Smudge). */
 #define PC_MEM_TAG MEM_STROKE
 #include "inpaint.h"
-#include "engine.h"
+#include "engine_media.h"
 #include "compose.h"
 #include "color.h"
 #include "trace/trace.h"
@@ -47,7 +47,7 @@ bool engine_is_retouch_tool(Tool t) {
 	switch (t) {
 	case TOOL_SPOT_HEALING: case TOOL_REMOVE: case TOOL_HEALING: case TOOL_CLONE_STAMP:
 	case TOOL_BLUR: case TOOL_SHARPEN: case TOOL_SMUDGE:
-	case TOOL_DODGE: case TOOL_BURN: case TOOL_SPONGE:
+	case TOOL_DODGE: case TOOL_BURN: case TOOL_SPONGE: case TOOL_MEDIA:
 		return true;
 	default:
 		return false;
@@ -511,6 +511,7 @@ static void ctx_free(Session *s, RetouchCtx *c) {
 
 bool engine_retouch_down(Session *s, double x, double y, float pressure, int mods) {
 	if (!s || !s->doc || !engine_is_retouch_tool(s->tool)) return false;
+	if (s->tool == TOOL_MEDIA) return engine_media_down(s, x, y, pressure, mods);
 	bool is_to5 = (s->tool == TOOL_SPOT_HEALING || s->tool == TOOL_REMOVE || s->tool == TOOL_HEALING || s->tool == TOOL_CLONE_STAMP);
 	(void)is_to5;
 	if ((s->tool == TOOL_CLONE_STAMP || s->tool == TOOL_HEALING) && (mods & KMOD_ALT)) {
@@ -577,6 +578,7 @@ bool engine_retouch_down(Session *s, double x, double y, float pressure, int mod
 
 void engine_retouch_move(Session *s, double x, double y, float pressure, int mods) {
 	(void)mods;
+	if (s && s->media_stroke) { engine_media_move(s, x, y, pressure); return; }
 	RetouchCtx *c = s ? s->retouch_ctx : NULL;
 	if (!c || !s->doc) return;
 	Layer *l = doc_active_mut(s->doc);
@@ -586,6 +588,7 @@ void engine_retouch_move(Session *s, double x, double y, float pressure, int mod
 
 void engine_retouch_up(Session *s, double x, double y, int mods) {
 	(void)x; (void)y; (void)mods;
+	if (s && s->media_stroke) { engine_media_up(s); return; }
 	RetouchCtx *c = s ? s->retouch_ctx : NULL;
 	if (!c || !s->doc) return;
 	Layer *l = doc_active_mut(s->doc);
@@ -600,6 +603,7 @@ void engine_retouch_up(Session *s, double x, double y, int mods) {
 }
 
 void engine_retouch_cancel(Session *s) {
+	if (s && s->media_stroke) { engine_media_cancel(s); return; }
 	RetouchCtx *c = s ? s->retouch_ctx : NULL;
 	if (!c || !s->doc) return;
 	Layer *l = doc_active_mut(s->doc);

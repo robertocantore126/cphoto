@@ -13,3 +13,5 @@ __pycache__/
 /docs/UX-AUDIT-*.md
 /docs/ux-audit/
 /tools/ux_*.py
+# brush papers that may not be given away with cphoto
+/assets/brushes/local/

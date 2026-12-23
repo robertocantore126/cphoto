@@ -205,10 +205,13 @@ typedef struct {
 } TextData;
 
 typedef enum {
-	SHAPE_RECT, SHAPE_ELLIPSE, SHAPE_TRIANGLE, SHAPE_POLYGON, SHAPE_STAR, SHAPE_LINE, SHAPE_CUSTOM
+	SHAPE_RECT, SHAPE_ELLIPSE, SHAPE_TRIANGLE, SHAPE_POLYGON, SHAPE_STAR, SHAPE_LINE, SHAPE_CUSTOM,
+	SHAPE_FLOWER, SHAPE_RING, SHAPE_SPIRAL, SHAPE_WAVE /* sides: petals, unused, turns, waves; inner_ratio: how deep, the hole, where it starts, unused */
 } ShapeKind;
+#define SHAPE_IS_OPEN(k) ((k) == SHAPE_LINE || (k) == SHAPE_SPIRAL || (k) == SHAPE_WAVE)
+#define VEC_MAX_ITEMS 256 /* shapes in one Vector layer */
 
-typedef struct {
+typedef struct ShapeData {
 	volatile long refs;
 	ShapeKind kind;
 	float x, y, w, h;
@@ -218,13 +221,20 @@ typedef struct {
 	int fill_kind;      /* 0=None, 1=Solid, 2=Gradient */
 	float fill_rgb[4];
 	FxGradient fill_grad;
-	int stroke_kind;    /* 0=None, 1=Solid */
+	int stroke_kind;    /* 0=None, 1=Solid, 2=Gradient (stroke_grad) */
 	float stroke_rgb[4];
 	float stroke_width;
 	int stroke_align;   /* 0=Center, 1=Inside, 2=Outside */
 	float line_x0, line_y0, line_x1, line_y1;
 	PathData *custom_path;
 	uint64_t whole_ver; /* version of the layer's pixels that hold all of the shape, also past the canvas; 0: unknown. Not saved. */
+	/* from here on saved on their own, only where they are used (io_shape.c) */
+	float rot;          /* radians, around the middle of x, y, w, h */
+	bool stroke_along;  /* the outline's gradient follows the line instead of crossing the shape */
+	FxGradient stroke_grad;
+	/* A Vector layer: the shapes over this one, each with its own fill and outline. They have none themselves. */
+	struct ShapeData **more;
+	int nmore;
 } ShapeData;
 
 typedef struct {
@@ -584,6 +594,15 @@ TextData *layer_text_mut(Layer *l);
 ShapeData *shape_retain(ShapeData *s);
 void shape_release(ShapeData *s);
 ShapeData *layer_shape_mut(Layer *l);
+/* The shapes of a Vector layer, 0 at the bottom (doc_shape.c). */
+void shape_copy(ShapeData *dst, const ShapeData *src);   /* dst holds a shape already; one all zeros is fine */
+static inline int shape_count(const ShapeData *s) { return s ? s->nmore + 1 : 0; }
+static inline const ShapeData *shape_item(const ShapeData *s, int i) { return i ? s->more[i - 1] : s; }
+int shape_to_list(const ShapeData *root, ShapeData **out);       /* VEC_MAX_ITEMS places; each with a reference */
+ShapeData *shape_from_list(ShapeData *const *v, int n);          /* the list keeps its own references */
+ShapeData *shape_own(ShapeData **p);                             /* makes *p unique, to write */
+void shape_list_free(ShapeData **v, int n);
+bool shape_same(const ShapeData *a, const ShapeData *b);         /* drawn the same; without the shapes over it */
 PathData *path_retain(PathData *p);
 void path_release(PathData *p);
 PathData *doc_path_mut(Document *d, int idx);

@@ -1,7 +1,7 @@
 /* Marquee and Lasso options: the selection-operation buttons and Anti-alias are live; Feather,
  * Style, Refine Edge and Select and Mask are PhotoCraft's shell of options, dead for now. */
 #define PC_MEM_TAG MEM_UI
-#include "app.h"
+#include "app_vec.h"
 
 void gui_opts_select(App *a, Rect bar) {
 	Ui *u = &a->ui;
@@ -65,8 +65,10 @@ void gui_opts_select(App *a, Rect bar) {
 	x += S(u, 122);
 	if (s->doc && s->doc->has_selection) {
 		if (ui_text_button(u, uid("opt.vec", 0), rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 118), S(u, 26)), "To Vector Shape", false, true))
-			app_command(a, "select.convertToShape");
+			app_shape_from_selection(a);
 		x += S(u, 124);
+		x = gui_label_at(a, x, bar, "Smooth:");
+		ui_number(u, uid("opt.vsm", 0), gui_field_at(a, &x, bar, S(u, 52)), &g_vec.smooth, 0.4f, 30, 0.05f, "px", 1);
 		if (ui_text_button(u, uid("opt.desel", 0), rect_xywh(x, (bar.y0 + bar.y1 - S(u, 26)) / 2, S(u, 84), S(u, 26)), "Deselect", false, true))
 			app_command(a, "select.deselect");
 	}

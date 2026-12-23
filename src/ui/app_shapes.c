@@ -1,231 +1,219 @@
-/* Shape tools & Shape Properties (TO8). */
+/* The shape tools and the two arrows: their options bar, and the canvas events that go to app_vec.c. */
 #define PC_MEM_TAG MEM_UI
-#include "app.h"
+#include "app_vec.h"
 #include "gui_dialog.h"
 #include "gui_dlg_gradient.h"
 #include "gui_grad_presets.h"
 #include <math.h>
 #include <stdio.h>
-#include <string.h>
 
-static struct {
-	bool dragging;
-	double x0, y0, x1, y1;
-	ShapeData def;
-	float pick_rgb[3];
-	int pick_which; /* 0=none, 1=fill, 2=stroke */
-	int pick_layer;
-} g_sh;
-
-static void init_shape_def(const App *a) {
-	if (g_sh.def.sides >= 3) return;
-	memset(&g_sh.def, 0, sizeof g_sh.def);
-	g_sh.def.refs = 1;
-	g_sh.def.sides = 5;
-	g_sh.def.inner_ratio = 0.45f;
-	g_sh.def.fill_kind = 1;
-	memcpy(g_sh.def.fill_rgb, a->s.fg, 16);
-	op_gradient_init_preset(&g_sh.def.fill_grad, 0, a->s.fg, a->s.bg);
-	g_sh.def.stroke_kind = 0;
-	memcpy(g_sh.def.stroke_rgb, a->s.bg, 16);
-	g_sh.def.stroke_width = 2.0f;
-}
-
-static bool is_shape_tool(Tool t) {
-	return t >= TOOL_SHAPE_RECT && t <= TOOL_SHAPE_CUSTOM;
-}
-
-static ShapeKind tool_to_shape_kind(Tool t) {
-	return (ShapeKind)(t - TOOL_SHAPE_RECT);
-}
+static bool ours(const App *a) { return a->s.doc && (vec_is_tool(a->s.tool) || vec_is_point_tool(a->s.tool) || a->s.tool == TOOL_GRADIENT); }
 
 bool app_shapes_press(App *a, int sx, int sy, int button, int mods) {
-	(void)mods;
-	if (button != 0 || !a->s.doc || !is_shape_tool(a->s.tool)) return false;
-	init_shape_def(a);
-	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &g_sh.x0, &g_sh.y0);
-	g_sh.x1 = g_sh.x0; g_sh.y1 = g_sh.y0;
-	g_sh.dragging = true;
-	return true;
+	double dx, dy;
+	if (button != 0 || !ours(a)) return false;
+	if (app_gradient_press(a, sx, sy, button, mods)) return true; /* a handle of the gradient that is there */
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
+	if (app_vec_press(a, dx, dy, sx, sy, mods)) return true;
+	/* the arrows take the points of a document path only where there is one: without it the pen would begin one */
+	return a->s.tool != TOOL_GRADIENT && !a->s.doc->npaths;
 }
 
 bool app_shapes_motion(App *a, double sx, double sy, int mods) {
-	if (!g_sh.dragging) return false;
-	double x1, y1;
-	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &x1, &y1);
-	if (mods & KMOD_SHIFT) {
-		double dx = x1 - g_sh.x0, dy = y1 - g_sh.y0;
-		double d = fmax(fabs(dx), fabs(dy));
-		x1 = g_sh.x0 + (dx < 0 ? -d : d);
-		y1 = g_sh.y0 + (dy < 0 ? -d : d);
-	}
-	g_sh.x1 = x1; g_sh.y1 = y1;
-	return true;
+	double dx, dy;
+	if (g_vec.hold == VH_NONE || !a->s.doc) return false;
+	app_scr_to_doc(a, sx + 0.5, sy + 0.5, &dx, &dy);
+	return app_vec_motion(a, dx, dy, mods);
 }
 
 bool app_shapes_release(App *a, int sx, int sy, int mods) {
-	if (!g_sh.dragging) return false;
-	app_shapes_motion(a, (double)sx, (double)sy, mods);
-	g_sh.dragging = false;
-	double rx0 = fmin(g_sh.x0, g_sh.x1), ry0 = fmin(g_sh.y0, g_sh.y1);
-	double rx1 = fmax(g_sh.x0, g_sh.x1), ry1 = fmax(g_sh.y0, g_sh.y1);
-	if (rx1 - rx0 < 2.0 && ry1 - ry0 < 2.0) return true;
-	ShapeData sd = g_sh.def;
-	sd.kind = tool_to_shape_kind(a->s.tool);
-	memcpy(sd.fill_rgb, a->s.fg, 16);
-	if (a->s.grad.has_custom && a->s.grad.custom.nc >= 2) sd.fill_grad = a->s.grad.custom;
-	else op_gradient_init_preset(&sd.fill_grad, a->s.grad.preset, a->s.fg, a->s.bg);
-	sd.fill_grad.has_vec = false;
-	sd.x = (float)rx0; sd.y = (float)ry0;
-	sd.w = (float)(rx1 - rx0); sd.h = (float)(ry1 - ry0);
-	sd.line_x0 = (float)g_sh.x0; sd.line_y0 = (float)g_sh.y0;
-	sd.line_x1 = (float)g_sh.x1; sd.line_y1 = (float)g_sh.y1;
-	layer_new_shape(&a->s, &sd, tool_name(a->s.tool));
-	return true;
+	if (g_vec.hold == VH_NONE) return false;
+	app_shapes_motion(a, sx, sy, mods);
+	return app_vec_release(a);
 }
 
-void app_shapes_draw_overlay(App *a) {
-	if (!g_sh.dragging || !a->s.doc) return;
-	double sx0, sy0, sx1, sy1;
-	app_doc_to_scr(a, fmin(g_sh.x0, g_sh.x1), fmin(g_sh.y0, g_sh.y1), &sx0, &sy0);
-	app_doc_to_scr(a, fmax(g_sh.x0, g_sh.x1), fmax(g_sh.y0, g_sh.y1), &sx1, &sy1);
-	stroke_rrect(&a->ui.fb, rect_make((int)sx0, (int)sy0, (int)sx1, (int)sy1), 0, 1.5f, a->ui.t.accent);
+void app_shapes_draw_overlay(App *a) { app_vec_draw(a); }
+
+/* ---- options bar ---- */
+
+/* The number that makes the kind what it is, 0: none. */
+static const char *sides_label(ShapeKind k) {
+	return k == SHAPE_POLYGON ? "Sides:" : k == SHAPE_STAR ? "Points:" : k == SHAPE_FLOWER ? "Petals:" : k == SHAPE_SPIRAL ? "Turns:" : k == SHAPE_WAVE ? "Waves:" : NULL;
+}
+static const char *inner_label(ShapeKind k) {
+	return k == SHAPE_STAR || k == SHAPE_FLOWER ? "Depth:" : k == SHAPE_RING ? "Hole:" : k == SHAPE_SPIRAL ? "Center:" : NULL;
 }
 
-bool app_shapes_options_bar(App *a, Rect bar, int x) {
-	if (!is_shape_tool(a->s.tool)) return false;
-	init_shape_def(a);
+/* The numbers of the kind of shape, in the bar. 1: changed, 2: and done. */
+static int kind_numbers(App *a, Rect bar, int *x, ShapeData *v) {
 	Ui *u = &a->ui;
-	static const char *fmodes[] = { "None", "Solid", "Gradient" };
-	int fk = iclamp(g_sh.def.fill_kind, 0, 2);
-	x = gui_label_at(a, x, bar, "Fill:");
-	if (ui_dropdown(u, uid("sh.fk", 0), gui_field_at(a, &x, bar, S(u, 88)), fmodes, 3, &fk, NULL))
-		g_sh.def.fill_kind = fk;
-	bool str_on = g_sh.def.stroke_kind > 0;
-	x = gui_label_at(a, x, bar, "Stroke:");
-	if (ui_checkbox(u, uid("sh.son", 0), gui_field_at(a, &x, bar, S(u, 48)), "On", &str_on))
-		g_sh.def.stroke_kind = str_on ? 1 : 0;
-	x = gui_label_at(a, x, bar, "Width:");
-	ui_number(u, uid("sh.sw", 0), gui_field_at(a, &x, bar, S(u, 64)), &g_sh.def.stroke_width, 0.5f, 100.0f, 0.5f, "px", 1);
-	if (a->s.tool == TOOL_SHAPE_RECT) {
-		x = gui_label_at(a, x, bar, "Radius:");
-		ui_number(u, uid("sh.cr", 0), gui_field_at(a, &x, bar, S(u, 64)), &g_sh.def.corner_r, 0.0f, 500.0f, 1.0f, "px", 0);
-	} else if (a->s.tool == TOOL_SHAPE_POLYGON || a->s.tool == TOOL_SHAPE_STAR) {
-		float sides = (float)g_sh.def.sides;
-		x = gui_label_at(a, x, bar, "Sides:");
-		if (ui_number(u, uid("sh.sd", 0), gui_field_at(a, &x, bar, S(u, 56)), &sides, 3.0f, 24.0f, 1.0f, "", 0))
-			g_sh.def.sides = iclamp((int)lroundf(sides), 3, 24);
+	int r = 0;
+	if (v->kind == SHAPE_RECT) {
+		*x = gui_label_at(a, *x, bar, "Radius:");
+		r = imax(r, ui_number(u, uid("sh.cr", 0), gui_field_at(a, x, bar, S(u, 58)), &v->corner_r, 0, 2000, 1, "px", 0));
 	}
-	return true;
+	const char *label = sides_label(v->kind);
+	if (label) {
+		float n = (float)v->sides;
+		*x = gui_label_at(a, *x, bar, label);
+		int c = ui_number(u, uid("sh.sd", 0), gui_field_at(a, x, bar, S(u, 44)), &n, v->kind == SHAPE_SPIRAL || v->kind == SHAPE_WAVE ? 1.0f : 3.0f, v->kind == SHAPE_SPIRAL ? 20.0f : v->kind == SHAPE_FLOWER ? 48.0f : v->kind == SHAPE_WAVE ? 60.0f : 24.0f, 0.2f, "", 0);
+		if (c) v->sides = (int)lroundf(n);
+		r = imax(r, c);
+	}
+	if ((label = inner_label(v->kind)) != NULL) {
+		bool depth = v->kind == SHAPE_STAR || v->kind == SHAPE_FLOWER;
+		float p = (depth ? 1.0f - v->inner_ratio : v->inner_ratio) * 100.0f;
+		*x = gui_label_at(a, *x, bar, label);
+		int c = ui_number(u, uid("sh.in", 0), gui_field_at(a, x, bar, S(u, 52)), &p, 0, 95, 1, "%", 0);
+		if (c) v->inner_ratio = fclamp(depth ? 1.0f - p * 0.01f : p * 0.01f, 0.0f, 0.98f);
+		r = imax(r, c);
+	}
+	return r;
 }
 
-static bool shape_color_row(App *a, Rect body, int *y, int pad, int fh, const char *lbl, uint32_t id, float rgb_io[4], int which) {
+/* Changes go to the selected shapes where there are any, and to the next one. */
+static void changed(App *a, const ShapeData *was, const ShapeData *now, bool commit) {
+	if (app_vec_shown(a)) { app_vec_paint(a, was, now, commit); return; }
+	ShapeData *st = app_vec_style(a);
+	*st = *now;
+	st->fill_grad.has_vec = st->stroke_grad.has_vec = false;
+}
+
+static bool paint_kind(App *a, Rect bar, int *x, int which, ShapeData *v) {
+	static const char *const LABEL[2] = { "Fill:", "Outline:" };
+	static const char *kinds[] = { "None", "Color", "Gradient" };
 	Ui *u = &a->ui;
-	int lw = S(u, 52);
-	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), lbl, FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	Rect sw = rect_xywh(body.x0 + pad + lw, *y + S(u, 2), S(u, 48), fh - S(u, 4));
-	fill_rrect(&u->fb, sw, u->t.radius_sm, color_f(rgb_io));
-	stroke_rrect(&u->fb, sw, u->t.radius_sm, fmax2(1, u->sc), u->t.field_border);
-	bool ch = false;
-	if (ui_clicked(u, id, sw)) {
-		memcpy(g_sh.pick_rgb, rgb_io, 12);
-		g_sh.pick_which = which;
-		g_sh.pick_layer = a->s.doc ? a->s.doc->active : -1;
-		app_open_color_for(a, g_sh.pick_rgb, DLG_NONE);
-	}
-	Rect fgb = rect_make(sw.x1 + S(u, 6), *y, body.x1 - pad, *y + fh);
-	if (ui_text_button(u, uid("ps.fg", which), fgb, "Use Foreground", false, true)) {
-		memcpy(rgb_io, a->s.fg, 12);
-		rgb_io[3] = 1.0f;
-		ch = true;
-	}
-	*y += fh + S(u, 6);
+	int *kind = which ? &v->stroke_kind : &v->fill_kind, k = iclamp(*kind, 0, 2);
+	*x = gui_label_at(a, *x, bar, LABEL[which]);
+	bool ch = ui_dropdown(u, uid("sh.kind", which), gui_field_at(a, x, bar, S(u, 98)), kinds, 3, &k, NULL);
+	if (ch) *kind = k;
 	return ch;
 }
 
-static void shape_grad_props(App *a, Rect body, int *y, int pad, int fh, ShapeData *copy, bool *ch, bool *commit) {
+/* 1: changed, 2: and done. */
+static int paint_numbers(App *a, Rect bar, int *x, ShapeData *v) {
 	Ui *u = &a->ui;
-	if (copy->fill_grad.nc < 2) op_gradient_init_preset(&copy->fill_grad, 0, a->s.fg, a->s.bg);
-	Rect bar = rect_make(body.x0 + pad, *y, body.x1 - pad, *y + S(u, 22));
-	grad_draw_ramp_rect(u, bar, &copy->fill_grad, false);
-	if (ui_clicked(u, uid("ps.gbar", 0), bar))
-		gui_open_gradient_editor(a, GRAD_TARGET_SHAPE, NULL, a->s.doc->active, -1, DLG_NONE, false);
-	*y += S(u, 26);
-	if (ui_text_button(u, uid("ps.ged", 0), rect_make(body.x0 + pad, *y, body.x1 - pad, *y + fh), "Edit Gradient...", false, true))
-		gui_open_gradient_editor(a, GRAD_TARGET_SHAPE, NULL, a->s.doc->active, -1, DLG_NONE, false);
-	*y += fh + S(u, 6);
-	static const char *styles[] = { "Linear", "Radial", "Angle", "Reflected", "Diamond" };
-	int st = iclamp(copy->fill_grad.style, 0, 4);
-	int lw = S(u, 52);
-	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), "Style", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	if (ui_dropdown(u, uid("ps.gst", 0), rect_make(body.x0 + pad + lw, *y, body.x1 - pad, *y + fh), styles, 5, &st, NULL) && st != copy->fill_grad.style) {
-		copy->fill_grad.style = st; *ch = *commit = true;
-	}
-	*y += fh + S(u, 6);
-	float ang = copy->fill_grad.angle, sc = fclamp(copy->fill_grad.scale > 0.0f ? copy->fill_grad.scale : 1.0f, 0.1f, 4.0f) * 100.0f;
-	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), "Angle", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	int ra = ui_number(u, uid("ps.gang", 0), rect_make(body.x0 + pad + lw, *y, body.x1 - pad, *y + fh), &ang, -180, 180, 1, "\xC2\xB0", 0);
-	if (ra) { copy->fill_grad.angle = ang; copy->fill_grad.has_vec = false; *ch = true; if (ra == 2) *commit = true; }
-	*y += fh + S(u, 6);
-	draw_text(&u->fb, rect_make(body.x0 + pad, *y, body.x0 + pad + lw, *y + fh), "Scale", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	int rs = ui_number(u, uid("ps.gsc", 0), rect_make(body.x0 + pad + lw, *y, body.x1 - pad, *y + fh), &sc, 10, 400, 1, "%", 0);
-	if (rs) { copy->fill_grad.scale = fclamp(sc * 0.01f, 0.1f, 4.0f); copy->fill_grad.has_vec = false; *ch = true; if (rs == 2) *commit = true; }
-	*y += fh + S(u, 6);
-	if (ui_checkbox(u, uid("ps.grev", 0), rect_xywh(body.x0 + pad, *y, S(u, 86), fh), "Reverse", &copy->fill_grad.reverse)) *ch = *commit = true;
-	if (ui_checkbox(u, uid("ps.gdth", 0), rect_make(body.x0 + pad + S(u, 90), *y, body.x1 - pad, *y + fh), "Dither", &copy->fill_grad.dither)) *ch = *commit = true;
-	*y += fh + S(u, 8);
+	int r = paint_kind(a, bar, x, 0, v) ? 2 : 0;
+	if (paint_kind(a, bar, x, 1, v)) r = 2;
+	return imax(r, ui_number(u, uid("sh.sw", 0), gui_field_at(a, x, bar, S(u, 58)), &v->stroke_width, 0.1f, 500.0f, 0.1f, "px", 1));
 }
 
-void app_shapes_properties(App *a, Rect body, Layer *l) {
-	if (!l || l->kind != LAYER_SHAPE || !l->shape) return;
+static void new_layer_box(App *a, Rect bar, int *x) {
 	Ui *u = &a->ui;
-	ShapeData copy = *l->shape;
-	int pad = S(u, 12), fh = S(u, 24), y = body.y0 + pad, lw = S(u, 52);
-	bool ch = false, commit = false;
-	if (g_sh.pick_which != 0 && a->s.doc && g_sh.pick_layer == a->s.doc->active) {
-		float *dst = g_sh.pick_which == 1 ? copy.fill_rgb : copy.stroke_rgb;
-		if (memcmp(dst, g_sh.pick_rgb, 12) != 0) { memcpy(dst, g_sh.pick_rgb, 12); dst[3] = 1.0f; ch = true; }
-		if (a->dialog != DLG_COLOR) { g_sh.pick_which = 0; commit = true; }
+	ui_checkbox(u, uid("sh.nl", 0), rect_xywh(*x, bar.y0, S(u, 96), rect_h(bar)), "New Layer", &g_vec.new_layer);
+	*x += S(u, 100);
+}
+
+bool app_vec_paint_bar(App *a, Rect bar, int *x) {
+	const ShapeData *shown = app_vec_shown(a);
+	ShapeData now = shown ? *shown : *app_vec_style(a), was = now;
+	int r = paint_numbers(a, bar, x, &now);
+	if (r) changed(a, &was, &now, r == 2);
+	new_layer_box(a, bar, x);
+	return r != 0;
+}
+
+static bool draw_bar(App *a, Rect bar, int x) {
+	const ShapeData *shown = app_vec_shown(a);
+	ShapeKind kind = (ShapeKind)(a->s.tool - TOOL_SHAPE_RECT);
+	bool same = shown && shown->kind == kind;
+	ShapeData now = shown ? *shown : *app_vec_style(a), was = now, next = *app_vec_style(a);
+	int r = paint_numbers(a, bar, &x, &now);
+	if (same) r = imax(r, kind_numbers(a, bar, &x, &now));
+	else {
+		next.kind = kind;
+		if (kind_numbers(a, bar, &x, &next)) { ShapeData *st = app_vec_style(a); st->sides = next.sides; st->corner_r = next.corner_r; st->inner_ratio = next.inner_ratio; }
 	}
-	draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), "Vector Shape", FONT_MEDIUM, u->t.text, ALIGN_LEFT);
-	y += fh + S(u, 8);
-	fill_rect(&u->fb, rect_make(body.x0 + pad, y, body.x1 - pad, y + imax(1, S(u, 1))), u->t.separator);
-	y += S(u, 8);
-	static const char *fmodes[] = { "None", "Solid Color", "Gradient" };
-	int fk = iclamp(copy.fill_kind, 0, 2);
-	draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Fill", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-	if (ui_dropdown(u, uid("ps.fk", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), fmodes, 3, &fk, NULL) && fk != copy.fill_kind) {
-		copy.fill_kind = fk;
-		if (fk == 2 && copy.fill_grad.nc < 2) op_gradient_init_preset(&copy.fill_grad, a->s.grad.preset, a->s.fg, a->s.bg);
-		ch = commit = true;
-	}
-	y += fh + S(u, 6);
-	if (copy.fill_kind == 1) {
-		if (shape_color_row(a, body, &y, pad, fh, "Color", uid("ps.fcol", 0), copy.fill_rgb, 1)) ch = commit = true;
-	} else if (copy.fill_kind == 2) {
-		shape_grad_props(a, body, &y, pad, fh, &copy, &ch, &commit);
-	}
-	bool son = copy.stroke_kind > 0;
-	if (ui_checkbox(u, uid("ps.son", 0), rect_make(body.x0 + pad, y, body.x1 - pad, y + fh), "Stroke", &son)) { copy.stroke_kind = son ? 1 : 0; ch = commit = true; }
-	y += fh + S(u, 6);
-	if (copy.stroke_kind > 0) {
-		if (shape_color_row(a, body, &y, pad, fh, "Color", uid("ps.scol", 0), copy.stroke_rgb, 2)) ch = commit = true;
-		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Width", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		int rw = ui_number(u, uid("ps.sw", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), &copy.stroke_width, 0.5f, 100.0f, 0.5f, "px", 1);
-		if (rw) { ch = true; if (rw == 2) commit = true; }
-		y += fh + S(u, 6);
-		static const char *aligns[] = { "Center", "Inside", "Outside" };
-		int al = iclamp(copy.stroke_align, 0, 2);
-		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Align", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		if (ui_dropdown(u, uid("ps.sal", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), aligns, 3, &al, NULL) && al != copy.stroke_align) {
-			copy.stroke_align = al; ch = commit = true;
-		}
-		y += fh + S(u, 6);
-	}
-	if (copy.kind == SHAPE_RECT) {
-		draw_text(&u->fb, rect_make(body.x0 + pad, y, body.x0 + pad + lw, y + fh), "Radius", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		int rc = ui_number(u, uid("ps.cr", 0), rect_make(body.x0 + pad + lw, y, body.x1 - pad, y + fh), &copy.corner_r, 0.0f, 500.0f, 1.0f, "px", 0);
-		if (rc) { ch = true; if (rc == 2) commit = true; }
-	}
-	if (ch || commit) layer_shape_set(&a->s, a->s.doc->active, &copy, commit);
+	new_layer_box(a, bar, &x);
+	if (r) changed(a, &was, &now, r == 2);
+	return true;
+}
+
+bool app_vec_grad_bar(App *a, Rect bar, int x) {
+	static const char *types[] = { "Linear", "Radial", "Angle", "Reflected", "Diamond" }, *where[] = { "Fill", "Outline" };
+	Ui *u = &a->ui;
+	const ShapeData *it = app_vec_shown(a);
+	if (!it) return false;
+	int line = app_vec_grad_on_line(it), h = S(u, 22);
+	FxGradient g;
+	app_vec_grad(a, &g, NULL);
+	Rect ramp = rect_xywh(x, (bar.y0 + bar.y1 - h) / 2, S(u, 96), h);
+	grad_draw_ramp_rect(u, ramp, &g, false);
+	if (ui_clicked(u, uid("vg.ramp", 0), ramp)) gui_open_gradient_editor(a, GRAD_TARGET_SHAPE, NULL, a->s.doc->active, -1, DLG_NONE, false);
+	x = ramp.x1 + S(u, 10);
+	x = gui_label_at(a, x, bar, "Shape:");
+	if (ui_dropdown(u, uid("vg.where", 0), gui_field_at(a, &x, bar, S(u, 86)), where, 2, &line, NULL)) g_vec.line_grad = line == 1;
+	int t = iclamp(g.style, 0, 4);
+	x = gui_label_at(a, x, bar, "Type:");
+	bool ch = ui_dropdown(u, uid("vg.type", 0), gui_field_at(a, &x, bar, S(u, 92)), types, 5, &t, NULL);
+	if (ch) g.style = t;
+	if (ui_checkbox(u, uid("vg.rev", 0), rect_xywh(x, bar.y0, S(u, 74), rect_h(bar)), "Reverse", &g.reverse)) ch = true;
+	if (ch) app_vec_grad_put(a, &g, true);
+	return true;
+}
+
+static bool icon_at(App *a, Rect bar, int *x, const char *icon, int id, bool on) {
+	Ui *u = &a->ui;
+	int b = S(u, 26);
+	bool hit = ui_icon_button(u, uid("va", id), rect_xywh(*x, (bar.y0 + bar.y1 - b) / 2, b, b), icon, false, on);
+	*x += b + S(u, 2);
+	return hit;
+}
+
+static bool text_at(App *a, Rect bar, int *x, const char *text, int w, int id, bool on) {
+	Ui *u = &a->ui;
+	return ui_text_button(u, uid("vt", id), gui_field_at(a, x, bar, S(u, w)), text, false, on);
+}
+
+static void repeat_bar(App *a, Rect bar, int x) {
+	Ui *u = &a->ui;
+	VecRepeat *r = &g_vec.rep;
+	float n = (float)r->n, z = r->scale * 100.0f;
+	int ch = 0;
+	x = gui_label_at(a, x, bar, "Copies:");
+	ch |= ui_number(u, uid("vr.n", 0), gui_field_at(a, &x, bar, S(u, 50)), &n, 1, 200, 0.2f, "", 0);
+	x = gui_label_at(a, x, bar, "Around:");
+	ch |= ui_number(u, uid("vr.a", 0), gui_field_at(a, &x, bar, S(u, 60)), &r->angle, -3600, 3600, 1, "\xC2\xB0", 0);
+	x = gui_label_at(a, x, bar, "Each:");
+	ch |= ui_number(u, uid("vr.z", 0), gui_field_at(a, &x, bar, S(u, 72)), &z, 50, 150, 0.2f, "%", 1);
+	if (ch) { r->n = (int)lroundf(n); r->scale = z * 0.01f; app_vec_repeat(a, 1); }
+	if (text_at(a, bar, &x, "Done", 60, 20, true)) app_vec_repeat(a, 2);
+	else if (text_at(a, bar, &x, "Cancel", 64, 21, true)) app_vec_repeat(a, 3);
+	else draw_text(&u->fb, rect_make(x + S(u, 6), bar.y0, bar.x1, bar.y1), "Drag on the canvas to place the middle", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+}
+
+static bool arrow_bar(App *a, Rect bar, int x) {
+	static const struct { const char *icon; PathOp op; } OPS[4] = { { "path-op-combine", PATH_OP_COMBINE }, { "path-op-subtract", PATH_OP_SUBTRACT }, { "path-op-intersect", PATH_OP_INTERSECT }, { "path-op-exclude", PATH_OP_EXCLUDE } };
+	Ui *u = &a->ui;
+	int idx = app_vec_layer(a), many = app_vec_count(a);
+	if (g_vec.repeat) { repeat_bar(a, bar, x); return true; }
+	if (icon_at(a, bar, &x, "copy", 0, many > 0)) { float by = (float)(12.0 * u->sc / a->zoom); vec_duplicate(&a->s, idx, &g_vec.pick, by, by); }
+	if (icon_at(a, bar, &x, "trash", 1, many > 0)) vec_delete(&a->s, idx, &g_vec.pick);
+	x += S(u, 8);
+	if (icon_at(a, bar, &x, "chevron-up", 2, many > 0)) vec_order(&a->s, idx, &g_vec.pick, GetKeyState(VK_SHIFT) < 0 ? VEC_TO_TOP : VEC_UP);
+	if (icon_at(a, bar, &x, "chevron-down", 3, many > 0)) vec_order(&a->s, idx, &g_vec.pick, GetKeyState(VK_SHIFT) < 0 ? VEC_TO_BOTTOM : VEC_DOWN);
+	x += S(u, 8);
+	for (int i = 0; i < 4; i++) if (icon_at(a, bar, &x, OPS[i].icon, 4 + i, many > 1)) vec_combine(&a->s, idx, &g_vec.pick, OPS[i].op);
+	x += S(u, 8);
+	if (text_at(a, bar, &x, "Repeat...", 78, 22, many > 0)) app_vec_repeat(a, 0);
+	if (text_at(a, bar, &x, "Select All", 80, 23, idx >= 0)) for (int i = 0; i < shape_count(a->s.doc->layers[idx]->shape); i++) g_vec.pick.on[i] = 1;
+	if (text_at(a, bar, &x, "Merge Layers", 100, 24, a->s.doc != NULL)) vec_merge_layers(&a->s);
+	return true;
+}
+
+bool app_shapes_options_bar(App *a, Rect bar, int x) {
+	if (vec_is_draw_tool(a->s.tool)) return draw_bar(a, bar, x);
+	if ((a->s.tool == TOOL_PATH_SEL || vec_is_point_tool(a->s.tool)) && (app_vec_layer(a) >= 0 || !a->s.doc || !a->s.doc->npaths)) return arrow_bar(a, bar, x);
+	return false;
+}
+
+/* The selection becomes a shape, painted as the next one would be, and is selected to go on with. */
+void app_shape_from_selection(App *a) {
+	ShapeData st = *app_vec_style(a);
+	if (st.fill_kind == 1) memcpy(st.fill_rgb, a->s.fg, sizeof st.fill_rgb);
+	if (!st.fill_kind && !st.stroke_kind) st.fill_kind = 1;
+	int at = selection_to_vec(&a->s, &st, g_vec.smooth, g_vec.new_layer);
+	if (at < 0) return;
+	session_set_tool(&a->s, TOOL_PATH_SEL);
+	app_vec_pick(a, at);
 }

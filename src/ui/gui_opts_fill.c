@@ -1,6 +1,6 @@
 /* Gradient and Paint Bucket options + live Gradient Swatch & Preset Popover. */
 #define PC_MEM_TAG MEM_UI
-#include "app.h"
+#include "app_vec.h"
 #include "gui_dialog.h"
 #include "gui_dlg_gradient.h"
 #include "gui_grad_stops.h"
@@ -114,6 +114,7 @@ void gui_opts_gradient(App *a, Rect bar) {
 	FxGradient *ag = grad_active_target(a, &is_layer, &scratch);
 
 	int x = gui_bar_icon(a, bar, "gradient");
+	if (app_vec_grad_bar(a, bar, x)) return;
 	int sw_h = S(u, 22), sw_w = S(u, 96);
 	Rect sw = rect_xywh(x, (bar.y0 + bar.y1 - sw_h) / 2, sw_w, sw_h);
 	draw_grad_ramp_fx(u, sw, ag);

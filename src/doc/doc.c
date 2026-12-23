@@ -213,40 +213,6 @@ TextData *layer_text_mut(Layer *l) {
 	return n;
 }
 
-ShapeData *shape_retain(ShapeData *s) {
-	if (s) plat_inc(&s->refs);
-	return s;
-}
-
-void shape_release(ShapeData *s) {
-	if (!s || plat_dec(&s->refs) > 0) return;
-	path_release(s->custom_path);
-	xfree(s);
-}
-
-ShapeData *layer_shape_mut(Layer *l) {
-	if (!l) return NULL;
-	if (!l->shape) {
-		l->shape = xcalloc(1, sizeof *l->shape);
-		l->shape->refs = 1;
-		l->shape->sides = 5;
-		l->shape->inner_ratio = 0.45f;
-		l->shape->fill_kind = 1;
-		l->shape->fill_rgb[3] = 1.0f;
-		l->shape->stroke_width = 2.0f;
-		l->shape->stroke_rgb[3] = 1.0f;
-		return l->shape;
-	}
-	if (l->shape->refs == 1) return l->shape;
-	ShapeData *n = xmalloc(sizeof *n);
-	*n = *l->shape;
-	n->refs = 1;
-	n->custom_path = path_retain(l->shape->custom_path);
-	shape_release(l->shape);
-	l->shape = n;
-	return n;
-}
-
 PathData *path_retain(PathData *p) {
 	if (p) plat_inc(&p->refs);
 	return p;

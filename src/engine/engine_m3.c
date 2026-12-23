@@ -166,18 +166,19 @@ bool m3_combine_shapes(Session *s, int op) {
 			}
 	PathData *acc = xcalloc(1, sizeof *acc), *tmp = xmalloc(sizeof *tmp);
 	bool full = false;
-	for (int k = 0; k < n && !full; k++) {
-		op_shape_to_path(d->layers[idx[k]]->shape, tmp); /* Rectangle, Ellipse... become their outline */
-		if (k == 0) { *acc = *tmp; continue; }
-		for (int j = 0; j < tmp->nsub; j++) {
-			if (acc->nsub >= PATH_MAX_SUBPATHS) { full = true; break; }
-			PathSubpath *sp = &acc->subs[acc->nsub++];
-			*sp = tmp->subs[j];
-			bool starts = j == 0 || sp->op != PATH_OP_JOIN;
-			if (op < 4) { if (starts) sp->op = COMBINE_OPS[op]; }
-			else if (j == 0) sp->op = PATH_OP_COMBINE;
+	for (int k = 0; k < n && !full; k++)
+		for (int i = 0; i < shape_count(d->layers[idx[k]]->shape) && !full; i++) {
+			op_shape_to_path(shape_item(d->layers[idx[k]]->shape, i), tmp); /* Rectangle, Ellipse... become their outline */
+			if (!acc->nsub) { *acc = *tmp; continue; }
+			for (int j = 0; j < tmp->nsub; j++) {
+				if (acc->nsub >= PATH_MAX_SUBPATHS) { full = true; break; }
+				PathSubpath *sp = &acc->subs[acc->nsub++];
+				*sp = tmp->subs[j];
+				bool starts = j == 0 || sp->op != PATH_OP_JOIN;
+				if (op < 4) { if (starts) sp->op = k ? COMBINE_OPS[op] : PATH_OP_COMBINE; } /* the shapes of one Vector layer stay together */
+				else if (j == 0) sp->op = PATH_OP_COMBINE;
+			}
 		}
-	}
 	xfree(tmp);
 	if (full) {
 		xfree(acc);
@@ -197,6 +198,9 @@ bool m3_combine_shapes(Session *s, int op) {
 	ns->w = (float)(rect_w(pb) - 4); ns->h = (float)(rect_h(pb) - 4);
 	path_release(ns->custom_path);
 	ns->custom_path = acc;
+	ns->rot = 0.0f;
+	shape_list_free(ns->more, ns->nmore);
+	ns->nmore = 0;
 	if (op < 4) top->visible = true; /* PhotoCraft: the four operations show their result */
 	layer_shape_rebuild(d, top);
 	for (int k = n - 2; k >= 0; k--) doc_remove_layer(d, idx[k]); /* all below keep: its index drops */

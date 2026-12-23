@@ -1,7 +1,7 @@
 /* Every frame the canvas shows during a brush stroke, and while the view is moved and zoomed (canvas_frames.h), also right
  * after an edit, when the other zoom levels still hold the picture before it. */
 #define PC_MEM_TAG MEM_MISC
-#include "engine.h"
+#include "engine_media.h"
 #include "plat.h"
 static PlatGpu *G;
 static PlatGpu *test_present_gpu(void) { if (!G) G = plat_gpu_create(); return G; }
@@ -33,6 +33,13 @@ static void brush_step(int k) { g_brush.tool = TOOL_BRUSH; g_brush.size = 90; g_
 static void soft_step(int k) { g_brush.tool = TOOL_BRUSH; g_brush.size = 420; g_brush.hardness = 0; g_brush.opacity = 0.7f; paint_step(k); }
 static void eraser_step(int k) { g_brush.tool = TOOL_ERASER; g_brush.size = 120; g_brush.hardness = 0.5f; g_brush.opacity = 1; paint_step(k); }
 
+static void media_step(int m, float size, int k) {
+	S.media = m; S.media_brush[m].size = size; S.media_brush[m].opacity = 1;
+	g_brush.tool = TOOL_MEDIA; paint_step(k);
+}
+static void pencil_step(int k) { media_step(MEDIA_PENCIL, 24, k); }
+static void water_step(int k) { media_step(MEDIA_WATER, 200, k); }
+
 static void nothing(void) { }
 static double g_z0; /* the zoom the action starts from */
 static void pan_step(int k) { if (!k) g_z0 = A.zoom; view(g_z0, (k + 1) * 41 / g_z0, (k + 1) * 23 / g_z0); }
@@ -53,10 +60,14 @@ static void zoom_edit_back(void) { layer_set_visible(&S, L, true); view_back(); 
 
 int main(void) {
 	if (!frames_start()) return 0;
+	plat_image_init();
+	media_set_folder(L"assets");
 	static const Action actions[] = {
 		{ "hard brush", brush_step, paint_end, undo, .late = STEPS / 2, .seen = 3 },
 		{ "large soft brush", soft_step, paint_end, undo, .late = STEPS / 2 },
 		{ "eraser", eraser_step, paint_end, undo, .late = STEPS / 2, .seen = 1 },
+		{ "pencil", pencil_step, paint_end, undo, .late = STEPS / 2, .seen = 1 },
+		{ "watercolor", water_step, paint_end, undo, .late = STEPS / 2, .seen = 1 },
 		{ "pan", pan_step, nothing, view_back, .late = STEPS / 2 },
 		{ "zoom in", zoom_in_step, nothing, view_back, .soft = true, .late = STEPS / 2 },
 		{ "zoom out", zoom_out_step, nothing, view_back, .soft = true, .late = STEPS / 2 },
@@ -65,7 +76,7 @@ int main(void) {
 	static const double zooms[] = { 0.4, 1.0 };
 	for (int look = 1; look >= 0; look--) {
 		document(look, 4);
-		for (int z = 0; z < 2; z++) for (int i = 0; i < 7; i++) run(&actions[i], look ? "Photo Look" : "plain", zooms[z]);
+		for (int z = 0; z < 2; z++) for (int i = 0; i < 9; i++) run(&actions[i], look ? "Photo Look" : "plain", zooms[z]);
 	}
 	self_check(&actions[0]);
 	return frames_end();

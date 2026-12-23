@@ -48,7 +48,8 @@ void plat_event_set(void *ev);
 void plat_event_wait(void *ev, uint32_t ms);
 void plat_event_wait_fine(void *ev, double ms); /* not rounded up to the system tick (15.6 ms); one thread only */
 void plat_event_destroy(void *ev);
-void plat_sleep(uint32_t ms);
+void plat_sleep(uint32_t ms); /* 1 is as long as the system tick, up to 15.6 ms */
+void plat_sleep_fine(double ms); /* not rounded up; for a thread that a frame waits for */
 
 /* Scratch file (plat_file_win32.c): created in dir, deleted when closed or when the process ends.
  * All I/O is positioned. Reads go through a pool of handles to the same file (one Windows handle

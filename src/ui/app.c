@@ -128,6 +128,7 @@ void app_init(App *a, HWND hwnd, float scale) {
 
 void app_after_document(App *a) {
 	app_drag_view_off();
+	app_vec_forget();
 	a->view_fitted = false;
 	a->view_angle = 0.0;
 	if (a->gesture == GESTURE_ROTATE || a->gesture == GESTURE_ZOOM) app_canvas_gesture_end(a);
@@ -677,7 +678,7 @@ bool app_key(App *a, int vk, int mods) {
 	}
 	if (alt && vk == VK_BACK) { app_command(a, "edit.fillForeground"); return true; }
 	if (vk == VK_MENU && !ctrl && !shift && a->gesture == GESTURE_NONE && a->tool_swap == TOOL_SWAP_NONE &&
-		(s->tool == TOOL_BRUSH || s->tool == TOOL_PENCIL || tool_is_eraser(s->tool) || s->tool == TOOL_BUCKET || s->tool == TOOL_GRADIENT)) {
+		(s->tool == TOOL_BRUSH || s->tool == TOOL_PENCIL || s->tool == TOOL_MEDIA || tool_is_eraser(s->tool) || s->tool == TOOL_BUCKET || s->tool == TOOL_GRADIENT)) {
 		app_tool_swap_begin(a, TOOL_SWAP_ALT_EYEDROPPER, TOOL_EYEDROPPER);
 		return true;
 	}

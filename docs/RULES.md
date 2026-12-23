@@ -186,6 +186,8 @@ nuovo ci finisce da solo, e se calcola tutto prima di tornare il gate fallisce. 
   prendono da `surface_bounds_outer`.
 - I tile che nessuno legge e che sono usati in parte restano in memoria solo come le loro celle da 32 px
   (`spill_cells.c`); `tile_pin` li rimette interi. Nessuno deve tenere il puntatore a un tile dopo `tile_unpin`.
+- Un thread che un frame aspetta non usa `plat_sleep(1)`: Windows lo arrotonda fino a 15,6 ms, un frame intero.
+  Si usa `plat_sleep_fine`.
 
 ## 5. Regole di codice (bug già incontrati)
 

@@ -347,11 +347,16 @@ bool app_shapes_motion(App *a, double sx, double sy, int mods);
 bool app_shapes_release(App *a, int sx, int sy, int mods);
 void app_shapes_draw_overlay(App *a);
 void app_shapes_properties(App *a, Rect body, Layer *l);
+void app_shape_from_selection(App *a);
+void app_vec_forget(void); /* another document: a drag on a shape of the old one is over */
+bool app_vec_key(App *a, int vk, int mods);
+LPCWSTR app_vec_cursor(App *a);
 
 bool app_pen_options_bar(App *a, Rect bar, int x);
 bool app_pen_press(App *a, int sx, int sy, int button, int mods);
 bool app_pen_motion(App *a, double sx, double sy, int mods);
 bool app_pen_release(App *a, int sx, int sy, int mods);
+bool app_pen_key(App *a, int vk, int mods);
 void app_pen_draw_overlay(App *a);
 void app_pen_panel_paths(App *a, Rect body);
 
