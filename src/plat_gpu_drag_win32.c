@@ -82,12 +82,22 @@ static ID3DBlob *shader_blob(void) {
 	return b;
 }
 
+static void drag_release_all(void) {
+	for (int i = 0; i < 6; i++) if (g_dv.srv[i]) ID3D11ShaderResourceView_Release(g_dv.srv[i]);
+	for (int i = 0; i < 2; i++) if (g_dv.samp[i]) ID3D11SamplerState_Release(g_dv.samp[i]);
+	if (g_dv.cb) ID3D11Buffer_Release(g_dv.cb);
+	if (g_dv.cs) ID3D11ComputeShader_Release(g_dv.cs);
+	memset(&g_dv, 0, sizeof g_dv);
+}
+
+void plat_gpu_drag_shutdown(void) { drag_release_all(); }
+
 /* The device's own objects, made once; again after the device changed. The lock is held. */
 static bool ready_locked(PlatGpu *g) {
 	void *dev = NULL, *ctx = NULL;
 	if (!plat_gpu_raw(g, &dev, &ctx)) return false;
 	if (g_dv.dev == dev) return !g_dv.failed;
-	memset(&g_dv, 0, sizeof g_dv); /* the old device took its objects with it */
+	drag_release_all();
 	g_dv.dev = dev; g_dv.ctx = ctx; g_dv.failed = true;
 	ID3DBlob *b = shader_blob();
 	if (!b) return false;

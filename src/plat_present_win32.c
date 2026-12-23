@@ -139,6 +139,7 @@ static void upload_ui_dirty(const uint32_t *px, int w, int h) {
 void plat_present_shutdown(void) {
 	plat_gpu_set_shared(NULL);
 	compose_gpu_view_drop();
+	plat_gpu_drag_shutdown();
 	compose_set_mip_gpu(NULL);
 	if (g_p.gpu) { plat_gpu_timer_shutdown(g_p.gpu); plat_gpu_destroy(g_p.gpu); g_p.gpu = NULL; }
 	if (g_p.ov_blend) { ID3D11BlendState_Release(g_p.ov_blend); g_p.ov_blend = NULL; }

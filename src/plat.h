@@ -198,6 +198,7 @@ bool plat_gpu_raw(PlatGpu *g, void **out_dev, void **out_ctx);
  * pixel to the one it shows; front: the sign of its w on the visible side; soft: 1 is sampled between its pixels. */
 bool plat_gpu_drag_set(PlatGpu *g, int which, const uint8_t *rgba, int w, int h, double x0, double y0, double doc_w, double doc_h);
 bool plat_gpu_drag_draw(PlatGpu *g, const PlatGpuViewParams *vp, const float inv[9], float front, bool soft);
+void plat_gpu_drag_shutdown(void);
 
 /* G1 (CPHOTO_GPU_DRAG): GPU drag overlay (BELOW + moved(offset/quad) + ABOVE). */
 typedef struct {

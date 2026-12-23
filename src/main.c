@@ -529,6 +529,7 @@ static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	case WM_DESTROY:
 		KillTimer(hwnd, AUTOSAVE_TIMER);
 		update_shutdown_block(hwnd, NULL);
+		app_drag_view_off();
 		plat_present_shutdown();
 		PostQuitMessage(0);
 		return 0;

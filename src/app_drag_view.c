@@ -55,6 +55,7 @@ static struct {
 	Homography inv;            /* the transform's */
 	float front;
 	PicturesJob *job;
+	PlatGpu *gpu;              /* device holding the uploaded drag textures */
 } g;
 
 static struct { PlatGpuViewParams vp; uint64_t doc_id; } g_last; /* the view on screen; dst_w 0: not drawn here */
@@ -265,6 +266,7 @@ static void job_take(void) {
 		ok = plat_gpu_drag_set(plat_present_gpu(), k + (j->whole ? DRAG_PICS : 0), p->px, p->w, p->h, p->area.x0 - dx, p->area.y0 - dy,
 			imax(1, rect_w(p->area)), imax(1, rect_h(p->area)));
 	}
+	if (ok) g.gpu = plat_present_gpu();
 	if (ok && j->whole) g.whole = true;
 	else if (ok) {
 		g.shown = true;
@@ -301,7 +303,7 @@ int app_drag_view_before(App *a, const PlatGpuViewParams *vp) {
 	Session *s = &a->s;
 	bool tf = g_tf_open && g_tf_late < LATE_FRAMES;
 	g_tf_open = false;
-	if (g.moving && (!s->doc || s->doc->id != g.doc_id)) app_drag_view_drop();
+	if (g.moving && (!s->doc || s->doc->id != g.doc_id || ((g.shown || g.whole) && g.gpu != plat_present_gpu()))) app_drag_view_drop();
 	if (!s->doc) return DRAG_VIEW_NONE;
 	bool same = same_view(vp, s->doc->id);
 	if (g.moving && (s->doc->nlayers != g.nlayers || overtaken(a))) {
