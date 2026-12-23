@@ -30,12 +30,36 @@ static void liq_free_all(void) {
 	g_liq.pw = g_liq.ph = 0;
 }
 
-static void downsample_proxy(const float *full, int fw, int fh, float *proxy, int pw, int ph) {
+static void sample_proxy(const Surface *sf, Rect b, float *proxy, int pw, int ph) {
+	int bw = rect_w(b), bh = rect_h(b);
+	if (bw <= 4096) {
+		float *row = xmalloc((size_t)bw * 4u * sizeof(float));
+		for (int y = 0; y < ph; y++) {
+			int sy = b.y0 + (y * bh) / ph;
+			surface_read_rgba_region(sf, rect_make(b.x0, sy, b.x1, sy + 1), row);
+			for (int x = 0; x < pw; x++) {
+				int sx = (x * bw) / pw;
+				memcpy(proxy + ((size_t)y * (size_t)pw + (size_t)x) * 4, row + (size_t)sx * 4, 16);
+			}
+		}
+		xfree(row);
+		return;
+	}
+	bool u8_rgba = (sf->fmt.mode == MODE_RGB && sf->fmt.sample == SAMPLE_U8 && sf->fmt.alpha);
+	float def[4] = { sf->def[0], sf->def[1], sf->def[2], sf->fmt.alpha ? sf->def[3] : 1.0f };
 	for (int y = 0; y < ph; y++) {
-		int sy = iclamp((y * fh) / ph, 0, fh - 1);
+		int sy = b.y0 + (y * bh) / ph, ty = tile_of(sy), my = (sy & 255) / MINI_STEP;
 		for (int x = 0; x < pw; x++) {
-			int sx = iclamp((x * fw) / pw, 0, fw - 1);
-			memcpy(proxy + ((size_t)y * (size_t)pw + (size_t)x) * 4, full + ((size_t)sy * (size_t)fw + (size_t)sx) * 4, 16);
+			int sx = b.x0 + (x * bw) / pw;
+			float *dst = proxy + ((size_t)y * (size_t)pw + (size_t)x) * 4;
+			if (u8_rgba) {
+				Tile *t = surface_tile_get(sf, tile_of(sx), ty);
+				if (!t) { memcpy(dst, def, 16); continue; }
+				const uint8_t *m = tile_mini(t) + ((size_t)my * MINI + (size_t)((sx & 255) / MINI_STEP)) * 4u;
+				for (int c = 0; c < 4; c++) dst[c] = (float)m[c] / 255.0f;
+			} else {
+				surface_read_rgba_region(sf, rect_make(sx, sy, sx + 1, sy + 1), dst);
+			}
 		}
 	}
 }
@@ -60,14 +84,10 @@ void gui_open_liquify_dialog(App *a) {
 	int maxs = 460;
 	g_liq.pw = bw >= bh ? imin(bw, maxs) : imax(1, (bw * maxs) / bh);
 	g_liq.ph = bh > bw ? imin(bh, maxs) : imax(1, (bh * maxs) / bw);
-	size_t full_n = (size_t)bw * (size_t)bh, prox_n = (size_t)g_liq.pw * (size_t)g_liq.ph;
-	float *full = xmalloc_try(full_n * 4 * sizeof(float));
-	if (!full) { liq_free_all(); if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", "Not enough memory for Liquify on a document this large."); return; }
-	surface_read_rgba_region(masked ? &l->mask : &l->pixels, b, full);
+	size_t prox_n = (size_t)g_liq.pw * (size_t)g_liq.ph;
 	g_liq.proxy_src = xmalloc(prox_n * 4 * sizeof(float));
 	g_liq.proxy_dst = xmalloc(prox_n * 4 * sizeof(float));
-	downsample_proxy(full, bw, bh, g_liq.proxy_src, g_liq.pw, g_liq.ph);
-	xfree(full);
+	sample_proxy(masked ? &l->mask : &l->pixels, b, g_liq.proxy_src, g_liq.pw, g_liq.ph);
 	g_liq.bounds = b; g_liq.masked = masked; g_liq.drawing = false;
 	if (g_liq.size <= 0.0f) {
 		g_liq.size = fclamp((float)imax(bw, bh) * 0.1f, 20.0f, 160.0f);
