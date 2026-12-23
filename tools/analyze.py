@@ -14,12 +14,13 @@ CODES = "6001 6011 6029 6053 6054 6064 6066 6067 6200 6201 6202 6203 6204 6259 6
 
 def main():
     os.makedirs(OUT, exist_ok=True)
-    files = glob.glob(os.path.join(ROOT, "src", "*.c")) + glob.glob(os.path.join(ROOT, "src", "trace", "*.c"))
+    files = glob.glob(os.path.join(ROOT, "src", "**", "*.c"), recursive=True)
+    inc = ["/I" + os.path.join(ROOT, "src")] + ["/I" + os.path.join(ROOT, "src", d) for d in ("base", "raster", "doc", "paint", "ops", "compose", "io", "engine", "plat", "ui")]
     rsp = os.path.join(OUT, "files.rsp")
     with open(rsp, "w", encoding="utf-8", newline="\n") as f:
         f.write("\n".join('"%s"' % p for p in files))
     cmd = ["cl", "/nologo", "/std:c17", "/MP", "/c", "/W0", "/analyze", "/analyze:stacksize", "40000", "/D_CRT_SECURE_NO_WARNINGS",
-           "/DUNICODE", "/D_UNICODE", "/DNDEBUG", "/Fo" + OUT + "\\", "@" + rsp]
+           "/DUNICODE", "/D_UNICODE", "/DNDEBUG"] + inc + ["/Fo" + OUT + "\\", "@" + rsp]
     r = subprocess.run(cmd, capture_output=True, text=True, errors="replace")
     if r.returncode:
         print(r.stdout[-3000:], r.stderr[-1000:])
@@ -29,11 +30,12 @@ def main():
         m = re.match(r"(.*?)\((\d+)\)\s*: warning C(\d+): (.*)", line)
         if not m or m[3] not in CODES or "\\src\\" not in m[1].lower():
             continue
-        name = re.split(r"\\src\\", m[1], flags=re.I)[-1].replace("\\", "/")
+        rel = re.split(r"\\src\\", m[1], flags=re.I)[-1].replace("\\", "/")
+        name = rel if rel.startswith("trace/") else os.path.basename(rel)
         if (name, m[2], m[3]) in seen:
             continue
         seen.add((name, m[2], m[3]))
-        where["%s C%s" % (name, m[3])].append("src/%s:%s: %s" % (name, m[2], m[4][:150]))
+        where["%s C%s" % (name, m[3])].append("src/%s:%s: %s" % (rel, m[2], m[4][:150]))
     now = {k: len(v) for k, v in where.items()}
     if "--write-baseline" in sys.argv:
         with open(BASE, "w", encoding="utf-8", newline="\n") as f:

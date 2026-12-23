@@ -10,8 +10,8 @@ if not exist obj\pgo mkdir obj\pgo
 del /q obj\pgo\*.pgd obj\pgo\*.pgc obj\pgo\*.obj 2>nul
 
 echo [PGO 1/3] Compiling with /GL /O2...
-cl /nologo /std:c17 /MP /O2 /GL /W3 /we4013 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Isrc ^
-	/Foobj\pgo\ src\*.c src\trace\*.c /c
+cl /nologo /std:c17 /MP /O2 /GL /W3 /we4013 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE %INC% ^
+	/Foobj\pgo\ %ALL_SRC% /c
 if errorlevel 1 exit /b 1
 
 echo [PGO 2/3] Linking instrumented cphoto_pgo.exe (/GENPROFILE)...

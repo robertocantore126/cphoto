@@ -1,8 +1,8 @@
 /* The only file allowed to call malloc/calloc/realloc/free (docs/RULES.md 4.3). */
 #include "alloc.h"
-#include "../switches.h"
+#include "switches.h"
 #include "trace.h"
-#include "../plat.h"
+#include "plat.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>

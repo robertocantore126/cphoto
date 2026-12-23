@@ -10,7 +10,7 @@ call "%~dp0sources.bat"
 if not exist obj\tests mkdir obj\tests
 echo start > obj\gates_all.log
 for %%f in (tests\test_*.c) do (
-	cl /nologo /std:c17 /MP /O2 /W3 /we4013 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Isrc /Foobj\tests\ %%f %ENGINE% %PLAT% /Fe:obj\tests\%%~nf.exe user32.lib gdi32.lib gdiplus.lib ole32.lib oleaut32.lib windowscodecs.lib d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib shell32.lib >nul || echo BUILD_FAIL %%~nf >> obj\gates_all.log
+	cl /nologo /std:c17 /MP /O2 /W3 /we4013 /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE %INC% /Foobj\tests\ %%f %ENGINE% %PLAT% /Fe:obj\tests\%%~nf.exe user32.lib gdi32.lib gdiplus.lib ole32.lib oleaut32.lib windowscodecs.lib d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib shell32.lib >nul || echo BUILD_FAIL %%~nf >> obj\gates_all.log
 	obj\tests\%%~nf.exe >> obj\gates_all.log 2>&1 || echo GATE_FAIL %%~nf >> obj\gates_all.log
 )
 if exist cphoto.exe (

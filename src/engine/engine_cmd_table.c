@@ -148,7 +148,8 @@ static void c_layer_dup(Session *s) {
 		return;
 	}
 	const Layer *src = doc_active(d);
-	if (src && src->kind == LAYER_GROUP) {
+	if (!src) return;
+	if (src->kind == LAYER_GROUP) {
 		layer_group_duplicate(s, d->active);
 		return;
 	}

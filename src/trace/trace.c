@@ -1,7 +1,7 @@
 #define PC_MEM_TAG MEM_TRACE
 #include "trace.h"
-#include "../switches.h"
-#include "../plat.h"
+#include "switches.h"
+#include "plat.h"
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>

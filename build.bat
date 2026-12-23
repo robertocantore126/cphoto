@@ -26,7 +26,7 @@ if "%1"=="debug" (
 )
 set GIT_REV=unknown
 for /f "delims=" %%g in ('git rev-parse --short HEAD 2^>nul') do set GIT_REV=%%g
-cl /nologo /std:c17 /MP %OPT% /W3 %BUGS% /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /DCPHOTO_GIT_REV=\"%GIT_REV%\" /Foobj\ src\*.c src\trace\*.c /Fe:obj\cphoto-candidate.exe ^
+cl /nologo /std:c17 /MP %OPT% /W3 %BUGS% /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /DCPHOTO_GIT_REV=\"%GIT_REV%\" %INC% /Foobj\ %ALL_SRC% /Fe:obj\cphoto-candidate.exe ^
 	user32.lib gdi32.lib comdlg32.lib shell32.lib gdiplus.lib ole32.lib oleaut32.lib windowscodecs.lib d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib shcore.lib dwmapi.lib ^
 	/link %LOPT% /SUBSYSTEM:WINDOWS || exit /b 1
 rem The LLM contract gate (src\llm_selftest.c): every filter, adjustment, operation and MCP tool
@@ -55,7 +55,7 @@ rem Gates (docs\RULES.md 6): each tests\test_*.c is built with the engine's plat
 rem Tests link the headless engine (L0-L5) and its platform layer, never the UI (L6).
 if not exist obj\tests mkdir obj\tests
 for %%f in (tests\test_*.c) do (
-	cl /nologo /std:c17 /MP /O2 /W3 %BUGS% /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Isrc /Foobj\tests\ %%f %ENGINE% %PLAT% /Fe:obj\tests\%%~nf.exe user32.lib gdi32.lib gdiplus.lib ole32.lib oleaut32.lib windowscodecs.lib d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib shell32.lib >nul || exit /b 1
+	cl /nologo /std:c17 /MP /O2 /W3 %BUGS% /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE %INC% /Foobj\tests\ %%f %ENGINE% %PLAT% /Fe:obj\tests\%%~nf.exe user32.lib gdi32.lib gdiplus.lib ole32.lib oleaut32.lib windowscodecs.lib d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib shell32.lib >nul || exit /b 1
 	obj\tests\%%~nf.exe || exit /b 1
 )
 exit /b 0

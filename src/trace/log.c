@@ -2,8 +2,8 @@
 #include "log.h"
 #include "trace.h"
 #include "alloc.h"
-#include "../plat.h"
-#include "../base.h"
+#include "plat.h"
+#include "base.h"
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>

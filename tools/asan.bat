@@ -5,7 +5,7 @@ rem   asan.bat            the standard set: every command, damaged files, tiles,
 rem   asan.bat test_x ... these gates
 set OUT=obj\asan
 if not exist %OUT% mkdir %OUT%
-set FLAGS=/nologo /std:c17 /MP /O1 /Zi /fsanitize=address /W3 %BUGS% /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /Isrc /Fd%OUT%\
+set FLAGS=/nologo /std:c17 /MP /O1 /Zi /fsanitize=address /W3 %BUGS% /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE %INC% /Fd%OUT%\
 set LIBS=user32.lib gdi32.lib gdiplus.lib ole32.lib oleaut32.lib windowscodecs.lib d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib shell32.lib
 set ASAN_OPTIONS=allocator_may_return_null=1
 cl %FLAGS% /c /Fo%OUT%\ %ENGINE% %PLAT% >%OUT%\build.txt || ( type %OUT%\build.txt & exit /b 1 )
