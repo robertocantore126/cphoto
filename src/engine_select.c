@@ -13,22 +13,36 @@ static bool sel_same_as_hist(const Session *s) {
 	if (!cur->has_selection) return true;
 	const Surface *a = &cur->selection, *b = &hd->selection;
 	if (a->slots == b->slots && a->defbytes[0] == b->defbytes[0]) return true;
+	if (a->may_defer || b->may_defer) return false;
 	if (cur->w != hd->w || cur->h != hd->h) return false;
-	float *ba = xmalloc((size_t)cur->w * TILE_SIZE * sizeof(float));
-	float *bb = xmalloc((size_t)cur->w * TILE_SIZE * sizeof(float));
-	bool same = true;
-	for (int y0 = 0; y0 < cur->h && same; y0 += TILE_SIZE) {
-		Rect band = rect_make(0, y0, cur->w, imin(cur->h, y0 + TILE_SIZE));
-		size_t bn = (size_t)rect_w(band) * rect_h(band);
-		surface_read_mask_region(a, band, ba);
-		surface_read_mask_region(b, band, bb);
-		for (size_t i = 0; i < bn; i++) {
-			if (fabsf(ba[i] - bb[i]) > 1e-4f) { same = false; break; }
+	Rect u = rect_isect(rect_union(surface_tile_bounds(a), surface_tile_bounds(b)), doc_bounds(cur));
+	if (rect_is_empty(u)) return a->defbytes[0] == b->defbytes[0];
+	size_t nbytes = (size_t)TILE_SIZE * TILE_SIZE;
+	for (int ty = tile_of(u.y0); ty <= tile_of(u.y1 - 1); ty++) {
+		for (int tx = tile_of(u.x0); tx <= tile_of(u.x1 - 1); tx++) {
+			Tile *ta = surface_tile_get(a, tx, ty), *tb = surface_tile_get(b, tx, ty);
+			if (ta == tb) continue;
+			if (ta && tb) {
+				bool pa_pin = false, pb_pin = false;
+				const uint8_t *pa = tile_peek_ro(ta, &pa_pin);
+				const uint8_t *pb = tile_look(tb, 1, &pb_pin);
+				bool eq = memcmp(pa, pb, nbytes) == 0;
+				if (pa_pin) tile_unpin(ta);
+				if (pb_pin) tile_unpin(tb);
+				if (!eq) return false;
+			} else {
+				Tile *t = ta ? ta : tb;
+				uint8_t def = ta ? b->defbytes[0] : a->defbytes[0];
+				bool pin = false;
+				const uint8_t *p = tile_peek_ro(t, &pin);
+				bool eq = true;
+				for (size_t i = 0; i < nbytes; i++) if (p[i] != def) { eq = false; break; }
+				if (pin) tile_unpin(t);
+				if (!eq) return false;
+			}
 		}
 	}
-	xfree(ba);
-	xfree(bb);
-	return same;
+	return true;
 }
 
 bool sel_push_if_changed(Session *s, const char *label) {

@@ -510,7 +510,7 @@ static int gpu_layer_cpu_reason(const GpuTreeState *ts, const Document *d, int i
 	bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
 	if (l->knockout != 0 && (CPHOTO_SW(CPHOTO_NO_GPU_KNOCKOUT) || has_fx || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || (l->knockout == 2 && d->nlayers > 0 && d->layers[0]->is_background))) return 1;
 	if (!layer_blend_if_is_default(l) && !blend_if_gpu_ok(l)) return 2;
-	if (l->blend_interior && has_fx && l->fx_stack->nover > 0) return 3;
+	if (l->blend_interior && has_fx && l->fx_stack->nover > 0 && (l->kind == LAYER_GROUP || l->kind == LAYER_FILL || l->kind == LAYER_ADJUSTMENT || !compose_fx_use_isolated(l))) return 3;
 	if (l->kind == LAYER_ADJUSTMENT && (l->adjust.kind == ADJ_EQUALIZE || (compose_look_is_spatial(l) && !compose_look_can_gpu_spatial(d, i)))) return 4;
 	if (l->kind == LAYER_GROUP && has_fx && (l->blend_interior || compose_fx_use_isolated(l) || CPHOTO_SW(CPHOTO_NO_GPU_GROUP_FX))) return 5;
 	if (l->kind == LAYER_GROUP && l->blend == BLEND_PASS_THROUGH && ts->need_base && ts->need_base[i] != 0 && CPHOTO_SW(CPHOTO_NO_GPU_PASS_BASE)) return 6;

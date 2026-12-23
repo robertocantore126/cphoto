@@ -55,6 +55,12 @@ static const char *HLSL_RES_HEAD =
 "    if (r == 0xFFFFFFFFu) return float4(0, 0, 0, 0);\n"
 "    uint l = (r >> 26) & 3u, d = 256u >> l;\n" /* the averaged copy of the tile the zoom asks for, as fetch_mip */
 "    return unpack_rgba(fetch((r >> 16) & 15u, (r & 0xFFFFu) * 65536u + ((r >> 20) & 63u) * d * d + ((py & 255u) >> l) * d + ((px & 255u) >> l))); }\n"
+"float fetch_shifted_g8(uint q00, uint q10, uint q01, uint q11, uint lx, uint ly, uint p2) {\n"
+"    uint px = lx + (p2 & 255u), py = ly + ((p2 >> 8) & 255u);\n"
+"    uint qi = ((py >> 8) << 1) | (px >> 8);\n"
+"    uint r = (qi == 0u) ? q00 : ((qi == 1u) ? q10 : ((qi == 2u) ? q01 : q11));\n"
+"    return (r == 0xFFFFFFFFu) ? 0.0 : fetch_g8((r >> 16) & 15u, r & 0xFFFFu, (py & 255u) * 256u + (px & 255u));\n"
+"}\n"
 "float4 fetch_mip(uint b, uint s, uint p0, uint lx, uint ly) { uint l = p0 & 7u, sub = p0 >> 8, d = 256u >> l; return unpack_rgba(fetch(b, s * 65536u + sub * d * d + (ly >> l) * d + (lx >> l))); }\n";
 
 static const char *HLSL_RES_BLEND =

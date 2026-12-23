@@ -250,97 +250,92 @@ Rect sel_work_rect(const Document *d, int pad) {
 	return rect_isect(b, doc_bounds(d));
 }
 
-Rect op_select_expand(Document *d, float radius) {
-	if (!d || !d->has_selection || radius <= 0.0f) return rect_make(0, 0, 0, 0);
-	/* CPHOTO_SELECT_OPS always on */
-	int pad = (int)ceilf(radius) + 3;
-	Rect r = sel_work_rect(d, pad);
-	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
-	int w = rect_w(r), h = rect_h(r);
-	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
-	float *dt = xmalloc_try((size_t)w * h * sizeof(float));
-	if (!mask || !dt) { xfree(mask); xfree(dt); return rect_make(0, 0, 0, 0); }
-	surface_read_mask_region(&d->selection, r, mask);
-	for (int i = 0; i < w * h; i++) dt[i] = mask[i] >= 0.5f ? 0.0f : 1e20f;
-	edt_2d(dt, w, h);
-	for (int i = 0; i < w * h; i++) {
-		float dist = dt[i];
-		float nv = dist <= radius - 0.5f ? 1.0f : (dist < radius + 0.5f ? radius + 0.5f - dist : 0.0f);
-		if (nv > mask[i]) mask[i] = nv;
-	}
-	surface_write_mask_region(&d->selection, r, mask);
-	sel_normalize(d);
-	xfree(mask); xfree(dt);
-	return r;
-}
+enum { SEL_MOD_EXPAND, SEL_MOD_CONTRACT, SEL_MOD_BORDER, SEL_MOD_SMOOTH, SEL_MOD_FEATHER };
+typedef struct { int kind, pad, dw, dh; float val; bool canvas_bounds; } SelModParams;
 
-Rect op_select_contract(Document *d, float radius, bool canvas_bounds) {
-	if (!d || !d->has_selection || radius <= 0.0f) return rect_make(0, 0, 0, 0);
-	/* CPHOTO_SELECT_OPS always on */
-	Rect r = sel_work_rect(d, 2);
-	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
-	int w = rect_w(r), h = rect_h(r);
-	int pw = w + 2, ph = h + 2;
-	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
-	float *dt = xmalloc_try((size_t)pw * ph * sizeof(float));
-	if (!mask || !dt) { xfree(mask); xfree(dt); return rect_make(0, 0, 0, 0); }
-	surface_read_mask_region(&d->selection, r, mask);
-	for (int i = 0; i < pw * ph; i++) dt[i] = 1e20f;
-	for (int y = 0; y < h; y++)
-		for (int x = 0; x < w; x++)
-			if (mask[(size_t)y * w + x] < 0.5f) dt[(size_t)(y + 1) * pw + (x + 1)] = 0.0f;
-	for (int x = 0; x < pw; x++) {
-		bool top_zero = canvas_bounds ? (r.y0 == 0) : false;
-		bool bot_zero = canvas_bounds ? (r.y1 == d->h) : false;
-		if (top_zero) dt[x] = 0.0f;
-		if (bot_zero) dt[(size_t)(ph - 1) * pw + x] = 0.0f;
-	}
-	for (int y = 0; y < ph; y++) {
-		if (canvas_bounds && r.x0 == 0) dt[(size_t)y * pw] = 0.0f;
-		if (canvas_bounds && r.x1 == d->w) dt[(size_t)y * pw + (pw - 1)] = 0.0f;
-	}
-	edt_2d(dt, pw, ph);
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
+static bool blur_mask_buf(float *buf, int w, int h, float radius, bool zero_pad);
+
+static void sel_mod_run_buf(float *mask, int w, int h, Rect sr, const SelModParams *p) {
+	size_t n = (size_t)w * (size_t)h;
+	if (p->kind == SEL_MOD_EXPAND) {
+		float *dt = xmalloc(n * sizeof(float));
+		for (size_t i = 0; i < n; i++) dt[i] = mask[i] >= 0.5f ? 0.0f : 1e20f;
+		edt_2d(dt, w, h);
+		for (size_t i = 0; i < n; i++) {
+			float dist = dt[i], nv = dist <= p->val - 0.5f ? 1.0f : (dist < p->val + 0.5f ? p->val + 0.5f - dist : 0.0f);
+			if (nv > mask[i]) mask[i] = nv;
+		}
+		xfree(dt);
+	} else if (p->kind == SEL_MOD_CONTRACT) {
+		int pw = w + 2, ph = h + 2;
+		float *dt = xmalloc((size_t)pw * ph * sizeof(float));
+		for (size_t i = 0; i < (size_t)pw * ph; i++) dt[i] = 1e20f;
+		for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) if (mask[(size_t)y * w + x] < 0.5f) dt[(size_t)(y + 1) * pw + (x + 1)] = 0.0f;
+		if (p->canvas_bounds) {
+			if (sr.y0 == 0) for (int x = 0; x < pw; x++) dt[x] = 0.0f;
+			if (sr.y1 == p->dh) for (int x = 0; x < pw; x++) dt[(size_t)(ph - 1) * pw + x] = 0.0f;
+			if (sr.x0 == 0) for (int y = 0; y < ph; y++) dt[(size_t)y * pw] = 0.0f;
+			if (sr.x1 == p->dw) for (int y = 0; y < ph; y++) dt[(size_t)y * pw + (pw - 1)] = 0.0f;
+		}
+		edt_2d(dt, pw, ph);
+		for (int y = 0; y < h; y++) for (int x = 0; x < w; x++) {
 			float dist = dt[(size_t)(y + 1) * pw + (x + 1)];
-			float keep = dist >= radius + 0.5f ? 1.0f : (dist > radius - 0.5f ? dist - (radius - 0.5f) : 0.0f);
+			float keep = dist >= p->val + 0.5f ? 1.0f : (dist > p->val - 0.5f ? dist - (p->val - 0.5f) : 0.0f);
 			mask[(size_t)y * w + x] = fmin2(mask[(size_t)y * w + x], keep);
 		}
+		xfree(dt);
+	} else if (p->kind == SEL_MOD_BORDER) {
+		float *d_in = xmalloc(n * sizeof(float)), *d_out = xmalloc(n * sizeof(float)), hw = p->val * 0.5f;
+		for (size_t i = 0; i < n; i++) { d_in[i] = mask[i] < 0.5f ? 0.0f : 1e20f; d_out[i] = mask[i] >= 0.5f ? 0.0f : 1e20f; }
+		edt_2d(d_in, w, h); edt_2d(d_out, w, h);
+		for (size_t i = 0; i < n; i++) { float sd = d_in[i] > 0.0f ? d_in[i] - 0.5f : 0.5f - d_out[i]; mask[i] = fclamp(hw + 0.5f - fabsf(sd), 0.0f, 1.0f); }
+		xfree(d_in); xfree(d_out);
+	} else {
+		blur_mask_buf(mask, w, h, p->val, p->kind == SEL_MOD_SMOOTH ? true : p->canvas_bounds);
+		if (p->kind == SEL_MOD_SMOOTH) for (size_t i = 0; i < n; i++) mask[i] = fclamp((mask[i] - 0.5f) * 8.0f + 0.5f, 0.0f, 1.0f);
 	}
+}
+
+static void sel_mod_tile_fn(Surface *dst, const Surface *src, Rect r, const void *vp) {
+	const SelModParams *p = (const SelModParams *)vp;
+	Rect sr = rect_isect(rect_make(r.x0 - p->pad, r.y0 - p->pad, r.x1 + p->pad, r.y1 + p->pad), rect_make(0, 0, p->dw, p->dh));
+	int sw = rect_w(sr), sh = rect_h(sr), rw = rect_w(r), rh = rect_h(r);
+	if (sw <= 0 || sh <= 0 || rw <= 0 || rh <= 0) return;
+	float *mask = xmalloc((size_t)sw * sh * sizeof(float));
+	surface_read_mask_region(src, sr, mask);
+	sel_mod_run_buf(mask, sw, sh, sr, p);
+	float *out = xmalloc((size_t)rw * rh * sizeof(float));
+	int ox = r.x0 - sr.x0, oy = r.y0 - sr.y0;
+	for (int y = 0; y < rh; y++) memcpy(out + (size_t)y * rw, mask + (size_t)(oy + y) * sw + ox, (size_t)rw * sizeof(float));
+	surface_write_mask_region(dst, r, out);
+	xfree(out); xfree(mask);
+}
+
+static Rect sel_mod_apply(Document *d, int kind, int pad, float val, bool canvas_bounds) {
+	if (!d || !d->has_selection || val <= 0.0f) return rect_make(0, 0, 0, 0);
+	Rect r = sel_work_rect(d, kind == SEL_MOD_CONTRACT ? 2 : pad);
+	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
+	SelModParams mp = { kind, pad, d->w, d->h, val, canvas_bounds };
+	if ((int64_t)rect_w(r) * rect_h(r) > 512LL * 512LL && pad <= 128) {
+		DeferOp op = { .fn = sel_mod_tile_fn, .params = &mp, .psize = sizeof mp, .all_tiles = true };
+		surface_defer_op(&d->selection, r, &op);
+		defer_fill(&d->selection);
+		return r;
+	}
+	int w = rect_w(r), h = rect_h(r);
+	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
+	if (!mask) return rect_make(0, 0, 0, 0);
+	surface_read_mask_region(&d->selection, r, mask);
+	sel_mod_run_buf(mask, w, h, r, &mp);
 	surface_write_mask_region(&d->selection, r, mask);
 	sel_normalize(d);
-	xfree(mask); xfree(dt);
+	xfree(mask);
 	return r;
 }
 
-Rect op_select_border(Document *d, float width) {
-	if (!d || !d->has_selection || width <= 0.0f) return rect_make(0, 0, 0, 0);
-	/* CPHOTO_SELECT_OPS always on */
-	int pad = (int)ceilf(width * 0.5f) + 3;
-	Rect r = sel_work_rect(d, pad);
-	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
-	int w = rect_w(r), h = rect_h(r);
-	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
-	float *d_in = xmalloc_try((size_t)w * h * sizeof(float));
-	float *d_out = xmalloc_try((size_t)w * h * sizeof(float));
-	if (!mask || !d_in || !d_out) { xfree(mask); xfree(d_in); xfree(d_out); return rect_make(0, 0, 0, 0); }
-	surface_read_mask_region(&d->selection, r, mask);
-	for (int i = 0; i < w * h; i++) {
-		d_in[i] = mask[i] < 0.5f ? 0.0f : 1e20f;
-		d_out[i] = mask[i] >= 0.5f ? 0.0f : 1e20f;
-	}
-	edt_2d(d_in, w, h);
-	edt_2d(d_out, w, h);
-	float hw = width * 0.5f;
-	for (int i = 0; i < w * h; i++) {
-		float sd = d_in[i] > 0.0f ? d_in[i] - 0.5f : 0.5f - d_out[i];
-		mask[i] = fclamp(hw + 0.5f - fabsf(sd), 0.0f, 1.0f);
-	}
-	surface_write_mask_region(&d->selection, r, mask);
-	sel_normalize(d);
-	xfree(mask); xfree(d_in); xfree(d_out);
-	return r;
-}
+Rect op_select_expand(Document *d, float radius) { return sel_mod_apply(d, SEL_MOD_EXPAND, (int)ceilf(radius) + 3, radius, false); }
+Rect op_select_contract(Document *d, float radius, bool canvas_bounds) { return sel_mod_apply(d, SEL_MOD_CONTRACT, (int)ceilf(radius) + 3, radius, canvas_bounds); }
+Rect op_select_border(Document *d, float width) { return sel_mod_apply(d, SEL_MOD_BORDER, (int)ceilf(width * 0.5f) + 3, width, false); }
 
 typedef struct { const float *src; float *dst; int w, h, rad; bool zero_pad; } BoxBlurJob;
 
@@ -404,40 +399,9 @@ static bool blur_mask_buf(float *buf, int w, int h, float radius, bool zero_pad)
 	return true;
 }
 
-Rect op_select_smooth(Document *d, float radius) {
-	if (!d || !d->has_selection || radius <= 0.0f) return rect_make(0, 0, 0, 0);
-	/* CPHOTO_SELECT_OPS always on */
-	int pad = (int)ceilf(radius * 3.0f) + 2;
-	Rect r = sel_work_rect(d, pad);
-	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
-	int w = rect_w(r), h = rect_h(r);
-	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
-	if (!mask) return rect_make(0, 0, 0, 0);
-	surface_read_mask_region(&d->selection, r, mask);
-	if (!blur_mask_buf(mask, w, h, radius, true)) { xfree(mask); return rect_make(0, 0, 0, 0); }
-	for (int i = 0; i < w * h; i++) mask[i] = fclamp((mask[i] - 0.5f) * 8.0f + 0.5f, 0.0f, 1.0f);
-	surface_write_mask_region(&d->selection, r, mask);
-	sel_normalize(d);
-	xfree(mask);
-	return r;
-}
+Rect op_select_smooth(Document *d, float radius) { return sel_mod_apply(d, SEL_MOD_SMOOTH, 3 * iclamp((int)(radius + 0.5f), 1, 250) + 2, radius, true); }
 
-Rect op_select_feather(Document *d, float radius, bool canvas_bounds) {
-	if (!d || !d->has_selection || radius <= 0.0f) return rect_make(0, 0, 0, 0);
-	/* CPHOTO_SELECT_OPS always on */
-	int pad = (int)ceilf(radius * 3.0f) + 2;
-	Rect r = sel_work_rect(d, pad);
-	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
-	int w = rect_w(r), h = rect_h(r);
-	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
-	if (!mask) return rect_make(0, 0, 0, 0);
-	surface_read_mask_region(&d->selection, r, mask);
-	if (!blur_mask_buf(mask, w, h, radius, canvas_bounds)) { xfree(mask); return rect_make(0, 0, 0, 0); }
-	surface_write_mask_region(&d->selection, r, mask);
-	sel_normalize(d);
-	xfree(mask);
-	return r;
-}
+Rect op_select_feather(Document *d, float radius, bool canvas_bounds) { return sel_mod_apply(d, SEL_MOD_FEATHER, 3 * iclamp((int)(radius + 0.5f), 1, 250) + 2, radius, canvas_bounds); }
 
 static bool sel_mean_color_tiled(const Document *d, const Layer *l, bool all_layers, uint8_t mean[4]) {
 	Rect sb = rect_isect(surface_tile_bounds(&d->selection), doc_bounds(d));
@@ -724,15 +688,61 @@ static void color_range_tile_worker(void *ctx, int ti) {
 	j->tile_out[ti] = out;
 }
 
+typedef struct { Surface src_px; int ox, oy, dw, dh; ColorRangeOptions o; SelOp op; } ColorRangeDefer;
+
+static void cr_defer_free(void *vp) { surface_free(&((ColorRangeDefer *)vp)->src_px); }
+
+static void cr_defer_tile_fn(Surface *dst, const Surface *old_sel, Rect r, const void *vp) {
+	const ColorRangeDefer *c = (const ColorRangeDefer *)vp;
+	int rw = rect_w(r), rh = rect_h(r);
+	if (rw <= 0 || rh <= 0) return;
+	size_t n = (size_t)rw * rh;
+	float *fb = xmalloc(n * 4u * sizeof(float)), *cur = xmalloc(n * sizeof(float));
+	surface_read_rgba_region(&c->src_px, rect_make(r.x0 - c->ox, r.y0 - c->oy, r.x1 - c->ox, r.y1 - c->oy), fb);
+	if (c->op != SEL_NEW) surface_read_mask_region(old_sel, r, cur);
+	for (int y = 0; y < rh; y++) for (int x = 0; x < rw; x++) {
+		size_t i = (size_t)y * rw + x;
+		uint8_t p[4] = {
+			(uint8_t)iclamp((int)(fb[i * 4] * 255.0f + 0.5f), 0, 255),
+			(uint8_t)iclamp((int)(fb[i * 4 + 1] * 255.0f + 0.5f), 0, 255),
+			(uint8_t)iclamp((int)(fb[i * 4 + 2] * 255.0f + 0.5f), 0, 255),
+			(uint8_t)iclamp((int)(fb[i * 4 + 3] * 255.0f + 0.5f), 0, 255),
+		};
+		float s = op_color_range_pixel(p, (float)(r.x0 + x), (float)(r.y0 + y), c->dw, c->dh, &c->o);
+		if (c->op == SEL_NEW) cur[i] = s;
+		else if (c->op == SEL_ADD) cur[i] = fmax2(cur[i], s);
+		else if (c->op == SEL_SUB) cur[i] = cur[i] * (1.0f - s);
+		else cur[i] = cur[i] * s;
+	}
+	surface_write_mask_region(dst, r, cur);
+	xfree(cur); xfree(fb);
+}
+
 Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, SelOp op) {
 	if (!d || !o) return rect_make(0, 0, 0, 0);
 	/* CPHOTO_SELECT_OPS always on */
 	const Layer *src_l = (l && l->kind == LAYER_RASTER) ? l : NULL;
-	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
-	uint8_t **tile_out = xcalloc((size_t)nt, sizeof(uint8_t *));
 	ColorRangeOptions oc = *o;
 	if (!oc.prepared) op_color_range_prepare(&oc);
 	cr_lin_init();
+	if (src_l && (int64_t)d->w * d->h > 512LL * 512LL) {
+		if (!d->has_selection && op == SEL_ADD) op = SEL_NEW;
+		if (!d->has_selection && (op == SEL_SUB || op == SEL_INTERSECT)) return rect_make(0, 0, 0, 0);
+		Rect db = doc_bounds(d), old = d->has_selection ? rect_isect(surface_tile_bounds(&d->selection), db) : rect_make(0, 0, 0, 0);
+		Rect work = op == SEL_INTERSECT ? old : db;
+		if (op == SEL_NEW) surface_clear(&d->selection);
+		if (!rect_is_empty(work)) {
+			ColorRangeDefer cd = { .ox = src_l->ox, .oy = src_l->oy, .dw = d->w, .dh = d->h, .o = oc, .op = op };
+			surface_clone(&cd.src_px, &src_l->pixels);
+			DeferOp dop = { .fn = cr_defer_tile_fn, .params = &cd, .psize = sizeof cd, .free_params = cr_defer_free, .all_tiles = true };
+			surface_defer_op(&d->selection, work, &dop);
+			d->has_selection = true;
+			defer_fill(&d->selection);
+		}
+		return rect_union(old, work);
+	}
+	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
+	uint8_t **tile_out = xcalloc((size_t)nt, sizeof(uint8_t *));
 	ColorRangeJob job = { d, src_l, &oc, tw, th, tile_out };
 	par_for(nt, color_range_tile_worker, &job);
 	Surface mask; float zero[1] = { 0.0f };

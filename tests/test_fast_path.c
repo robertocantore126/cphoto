@@ -24,12 +24,6 @@ static const double SLOW_MS = 25.0; /* what does the whole layer at once takes 6
 typedef struct { const char *id, *why; } Known;
 static const char OUTLINE[] = "a selection: its outline is drawn, and read by the next tool, at once";
 static const Known KNOWN[] = {
-	{ "select.modify.expand", OUTLINE },
-	{ "select.modify.contract", OUTLINE },
-	{ "select.modify.border", OUTLINE },
-	{ "select.modify.smooth", OUTLINE },
-	{ "select.modify.feather", OUTLINE },
-	{ "select.colorRange", OUTLINE },
 	{ "select.selectAndMask", OUTLINE },
 	{ "select.grow", OUTLINE },
 	{ "select.similar", OUTLINE },

@@ -302,6 +302,28 @@ static bool ensure_color_entry(CompGpu *cg, const Surface *s, int tx, int ty, in
 	return ensure_surface_tile_off(cg, s, tx, ty, ox, oy, false, NULL, &e->buf, &e->slot, NULL);
 }
 
+static bool ensure_shifted_g8_quad(CompGpu *cg, const Surface *s, int tx, int ty, int ox, int oy, const float *solid_rgb, GpuResEntry *e) {
+	int x0 = tx * TILE_SIZE - ox, y0 = ty * TILE_SIZE - oy, stx = floor_div(x0, TILE_SIZE), sty = floor_div(y0, TILE_SIZE);
+	uint32_t q[4] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu }; bool any = false;
+	for (int k = 0; k < 4; k++) {
+		uint32_t b = 0, sl = 0; bool g8 = false;
+		if (ensure_tile_resident(cg, s, stx + (k & 1), sty + (k >> 1), false, solid_rgb, &b, &sl, &g8) && g8) { q[k] = (b << 16) | sl; any = true; }
+	}
+	if (!any) return false;
+	e->flags |= CG_FLAG_SHIFTED | CG_FLAG_SRC_G8; e->buf = q[0]; e->slot = q[1];
+	e->pad[0] = q[2]; e->pad[1] = q[3]; e->pad[2] = (uint32_t)(((y0 - sty * TILE_SIZE) << 8) | (x0 - stx * TILE_SIZE));
+	e->lut_idx = pack_rgb_f(solid_rgb); return true;
+}
+
+static bool ensure_solid_fx_entry(CompGpu *cg, const FxPlane *p, int tx, int ty, int ox, int oy, GpuResEntry *e) {
+	bool off = ((ox | oy) & 255) != 0, g8 = false;
+	if (off && p->pixels.def[0] <= 0.0f && p->pixels.fmt.mode == MODE_GRAYSCALE && p->pixels.fmt.sample == SAMPLE_U8 && !p->pixels.fmt.alpha)
+		return ensure_shifted_g8_quad(cg, &p->pixels, tx, ty, ox, oy, p->solid_rgb, e);
+	if (!ensure_surface_tile_off(cg, &p->pixels, tx, ty, ox, oy, false, p->solid_rgb, &e->buf, &e->slot, &g8)) return false;
+	if (g8) { e->flags |= CG_FLAG_SRC_G8; e->pad[2] = pack_rgb_f(p->solid_rgb); }
+	return true;
+}
+
 static void append_fx_planes(CompGpu *cg, const FxPlane *planes, int nplanes, float layer_op, int ox, int oy,
                              uint32_t flags, uint32_t mbuf, uint32_t mslot, int tx, int ty, int *nentries, bool shades_only) {
 	for (int k = 0; k < nplanes; k++) {
@@ -309,40 +331,47 @@ static void append_fx_planes(CompGpu *cg, const FxPlane *planes, int nplanes, fl
 		if (shades_only && !p->shades_composite) continue;
 		float op = fclamp(p->opacity * layer_op, 0.0f, 1.0f);
 		if (op <= 0.0f || p->no_pixels) continue;
-		bool g8 = false;
 		GpuResEntry e = { GPU_OP_RASTER, 0, 0, (uint32_t)p->blend, op, flags | CG_FLAG_PLANE, mbuf, mslot, 0, { 0 } };
-		if (!(p->is_solid ? ensure_surface_tile_off(cg, &p->pixels, tx, ty, ox, oy, false, p->solid_rgb, &e.buf, &e.slot, &g8)
-		                  : ensure_color_entry(cg, &p->pixels, tx, ty, ox, oy, &e))) {
+		if (!(p->is_solid ? ensure_solid_fx_entry(cg, p, tx, ty, ox, oy, &e) : ensure_color_entry(cg, &p->pixels, tx, ty, ox, oy, &e))) {
 			if (p->pixels.def[p->is_solid ? 0 : 3] > 0.0f) cg->miss = true;
 			continue;
 		}
-		if (g8) { e.flags |= CG_FLAG_SRC_G8; e.pad[2] = pack_rgb_f(p->solid_rgb); }
+		push_entry(cg, nentries, &e);
+	}
+}
+
+static void append_interior_pass(CompGpu *cg, const Layer *l, int tx, int ty, int *nentries, bool grp_filter, bool want_grp) {
+	const FxStack *st = l->fx_stack;
+	for (int k = 0; k < st->nover; k++) {
+		const FxPlane *p = &st->over[k];
+		float op = fclamp(p->opacity, 0.0f, 1.0f);
+		if (p->shades_composite || op <= 0.0f || (grp_filter && p->in_interior_group != want_grp)) continue;
+		GpuResEntry e = { GPU_OP_INTERIOR_PLANE, 0, 0, (uint32_t)p->blend, op, 0, 0, 0, 0, { 0 } };
+		if (p->no_pixels) { float c[4] = { p->solid_rgb[0], p->solid_rgb[1], p->solid_rgb[2], 1.0f }; e.flags = CG_FLAG_SOLID; e.buf = pack_rgba_f(c); e.pad[1] = 1u; }
+		else if (!(p->is_solid ? ensure_solid_fx_entry(cg, p, tx, ty, l->ox, l->oy, &e) : ensure_color_entry(cg, &p->pixels, tx, ty, l->ox, l->oy, &e))) {
+			if (p->pixels.def[p->is_solid ? 0 : 3] > 0.0f) cg->miss = true;
+			continue;
+		}
 		push_entry(cg, nentries, &e);
 	}
 }
 
 static void append_interior(CompGpu *cg, const Layer *l, uint32_t flags, uint32_t mbuf, uint32_t mslot, int tx, int ty, int *nentries) {
+	float fill = fclamp(l->fill_opacity, 0.0f, 1.0f);
+	bool grp_fill = l->blend_interior && fill < 1.0f;
 	GpuResEntry b = { GPU_OP_INTERIOR_BEGIN, 0 };
-	b.opacity = fclamp(l->fill_opacity, 0.0f, 1.0f);
+	b.opacity = grp_fill ? 1.0f : fill;
 	if (!ensure_color_entry(cg, &l->pixels, tx, ty, l->ox, l->oy, &b)) { b.flags = CG_FLAG_SOLID; b.buf = pack_rgba_f(l->pixels.def); }
 	push_entry(cg, nentries, &b);
-	const FxStack *st = l->fx_stack;
-	for (int k = 0; k < st->nover; k++) {
-		const FxPlane *p = &st->over[k];
-		float op = fclamp(p->opacity, 0.0f, 1.0f);
-		if (p->shades_composite || op <= 0.0f) continue;
-		GpuResEntry e = { GPU_OP_INTERIOR_PLANE, 0, 0, (uint32_t)p->blend, op, 0, 0, 0, 0, { 0 } };
-		bool g8 = false;
-		if (p->no_pixels) { float c[4] = { p->solid_rgb[0], p->solid_rgb[1], p->solid_rgb[2], 1.0f }; e.flags = CG_FLAG_SOLID; e.buf = pack_rgba_f(c); e.pad[1] = 1u; }
-		else if (p->is_solid ? ensure_surface_tile_off(cg, &p->pixels, tx, ty, l->ox, l->oy, false, p->solid_rgb, &e.buf, &e.slot, &g8)
-		                     : ensure_color_entry(cg, &p->pixels, tx, ty, l->ox, l->oy, &e)) {
-			if (g8) { e.flags |= CG_FLAG_SRC_G8; e.pad[2] = pack_rgb_f(p->solid_rgb); }
-		} else { if (p->pixels.def[p->is_solid ? 0 : 3] > 0.0f) cg->miss = true; continue; }
-		push_entry(cg, nentries, &e);
-	}
+	if (grp_fill) {
+		append_interior_pass(cg, l, tx, ty, nentries, true, true);
+		GpuResEntry sc = { GPU_OP_INTERIOR_SCALE, 0, 0, 0, fill, 0, 0, 0, 0, { 0 } };
+		push_entry(cg, nentries, &sc);
+		append_interior_pass(cg, l, tx, ty, nentries, true, false);
+	} else append_interior_pass(cg, l, tx, ty, nentries, false, false);
 	GpuResEntry f = { GPU_OP_INTERIOR_END, 0, 0, (uint32_t)l->blend, l->opacity, flags, mbuf, mslot, 0, { 0 } };
 	push_entry(cg, nentries, &f);
-	append_fx_planes(cg, st->over, st->nover, l->opacity, l->ox, l->oy, l->clipped ? CG_FLAG_CLIP : 0u, 0, 0, tx, ty, nentries, true);
+	append_fx_planes(cg, l->fx_stack->over, l->fx_stack->nover, l->opacity, l->ox, l->oy, l->clipped ? CG_FLAG_CLIP : 0u, 0, 0, tx, ty, nentries, true);
 }
 
 static void push_base_reset(CompGpu *cg, int *nentries) { GpuResEntry e = { GPU_OP_ADJUST_1D, 0 }; push_entry(cg, nentries, &e); }
@@ -380,7 +409,7 @@ mask_done:;
 	uint32_t fx_flags = (l->clipped ? CG_FLAG_CLIP : 0u) | (l->mask_hides_fx ? (flags & (CG_FLAG_MASK | CG_FLAG_MASK_G8)) : 0u);
 	if (has_fx && l->fx_stack->next > 0)
 		append_fx_planes(cg, l->fx_stack->ext, l->fx_stack->next, l->opacity, l->ox, l->oy, fx_flags, mbuf, mslot, tx, ty, nentries, false);
-	if (has_fx && l->kind != LAYER_FILL && l->kind != LAYER_ADJUSTMENT && !l->blend_interior && compose_fx_use_isolated(l)) {
+	if (has_fx && l->kind != LAYER_FILL && l->kind != LAYER_ADJUSTMENT && compose_fx_use_isolated(l)) {
 		append_interior(cg, l, flags, mbuf, mslot, tx, ty, nentries);
 		return;
 	}
