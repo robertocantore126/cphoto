@@ -592,6 +592,7 @@ EditMode app_edit_mode(App *a);
 const char *app_edit_mode_name(EditMode m);
 void app_edit_sync(App *a);                       /* each frame: modes end when their doc/layer/tool goes */
 bool app_wants_ticks(App *a);
+bool app_rough_view_pending(void);
 uint64_t app_chrome_active_id(const App *a);
 const char *app_chrome_redraw_reason(App *a, int w, int h); /* NULL: the chrome can stay as drawn */                     /* keep the 120 ms frame timer running */
 bool app_tool_swap_begin(App *a, ToolSwap kind, Tool t); /* false: another swap holds the tool */

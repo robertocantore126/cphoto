@@ -165,25 +165,34 @@ void session_invalidate_diff(Session *s, const Document *a, const Document *b) {
 	PC_ZONE_END();
 }
 
+static int64_t g_px_seen;
+static uint64_t g_px_doc_id, g_px_rev;
+static uint32_t g_px_serial;
+static const Session *g_px_s;
+static bool g_px_open; /* a layer still waits */
+
+static bool px_same_state(const Session *s) {
+	return s == g_px_s && s->doc->id == g_px_doc_id && s->doc->struct_rev == g_px_rev && s->edit_serial == g_px_serial;
+}
+
+bool session_pixels_pending(const Session *s) {
+	if (!s || !s->doc) return false;
+	return g_px_open || layer_recipe_events() != g_px_seen || !px_same_state(s);
+}
+
 bool session_pixels_poll(Session *s) {
-	static int64_t seen;
-	static uint64_t last_doc_id, last_rev;
-	static uint32_t last_serial;
-	static const Session *last_s;
-	static bool open; /* a layer still waits */
 	if (!s || !s->doc) return false;
 	int64_t ev = layer_recipe_events();
-	bool same_state = (s == last_s && s->doc->id == last_doc_id && s->doc->struct_rev == last_rev && s->edit_serial == last_serial);
-	if (same_state && ev == seen && !open) return false;
-	last_s = s; last_doc_id = s->doc->id; last_rev = s->doc->struct_rev; last_serial = s->edit_serial;
-	seen = ev;
-	open = false;
+	if (px_same_state(s) && ev == g_px_seen && !g_px_open) return false;
+	g_px_s = s; g_px_doc_id = s->doc->id; g_px_rev = s->doc->struct_rev; g_px_serial = s->edit_serial;
+	g_px_seen = ev;
+	g_px_open = false;
 	bool any = false;
 	for (int i = 0; i < s->doc->nlayers; i++) {
 		const Layer *l = s->doc->layers[i];
 		if (!l->recipe && !l->approx_shown) continue;
 		if (layer_recipe_settle(l)) { if (any || !compose_gpu_vtile_close_taken()) session_invalidate_layer(s, l); else session_invalidate(s, doc_bounds(s->doc)); any = true; }
-		else if (l->recipe || l->approx_shown) open = true;
+		else if (l->recipe || l->approx_shown) g_px_open = true;
 	}
 	return any;
 }

@@ -233,7 +233,12 @@ static void h7_pixels_poll_after_undo_redo(void) {
 	float px[4];
 	surface_read_rgba_region(&s.doc->layers[1]->pixels, rect_make(0, 0, 1, 1), px);
 	bool settled = session_pixels_poll(&s);
-	check(settled && !s.doc->layers[1]->approx_shown, "H7 session_pixels_poll settles approx_shown after undo/redo");
+	check(settled && !s.doc->layers[1]->approx_shown && !session_pixels_pending(&s), "H7 session_pixels_poll settles approx_shown after undo/redo");
+	/* Verify session_pixels_pending reports true when approx_shown is set even if defer_fill is idle. */
+	layer_recipe_shown(s.doc->layers[1]);
+	check(session_pixels_pending(&s), "Gap2 session_pixels_pending stays true until session_pixels_poll settles");
+	session_pixels_poll(&s);
+	check(!session_pixels_pending(&s), "Gap2 session_pixels_pending clears after poll");
 }
 
 static void h8_recipe_settle_waits_for_mask(void) {

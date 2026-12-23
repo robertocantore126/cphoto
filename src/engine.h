@@ -240,6 +240,7 @@ void session_invalidate(Session *s, Rect r);
 /* The view may show a layer from its recipe or small copies while its pixels are computed (doc_recipe.h): marks the ones
  * whose pixels are there now to be drawn from them. True: something was. */
 bool session_pixels_poll(Session *s);
+bool session_pixels_pending(const Session *s);
 void session_invalidate_layer(Session *s, const Layer *l);   /* every composite tile the layer can affect */
 Rect move_shown_rect(const Session *s, int dx, int dy);
 void session_invalidate_diff(Session *s, const Document *a, const Document *b); /* where two snapshots differ */

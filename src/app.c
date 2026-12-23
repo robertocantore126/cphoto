@@ -741,11 +741,13 @@ void app_key_up(App *a, int vk) {
 
 /* A zoomed-out view of a filter still being computed was drawn from quick, rough copies (spill.h, tile_mini):
  * draw it again when the real ones are there. */
+static int64_t g_rough_drawn;
+bool app_rough_view_pending(void) { return tile_mini_refined() != g_rough_drawn; }
+
 static bool app_rough_view_poll(App *a) {
-	static int64_t drawn;
 	int64_t n = tile_mini_refined();
-	if (n == drawn || defer_fill_busy() || !a->s.doc || a->s.dragging) return false;
-	drawn = n;
+	if (n == g_rough_drawn || defer_fill_busy() || !a->s.doc || a->s.dragging) return false;
+	g_rough_drawn = n;
 	cache_invalidate_all(&a->s.cache);
 	return true;
 }
