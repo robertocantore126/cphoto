@@ -254,8 +254,8 @@ void trace_init(void) {
 	pc_log_init();
 	trace_thread_name("ui");
 	g_capture_t0 = plat_ticks();
-	g_slow_ticks = CPHOTO_SW(CPHOTO_TRACE_KEEP_SLOW) ? (int64_t)plat_tick_freq() * TRACE_SLOW_MS / 1000 : 0;
-	g_fine_sum = CPHOTO_SW(CPHOTO_TRACE_FINE_SUM);
+	g_slow_ticks = true ? (int64_t)plat_tick_freq() * TRACE_SLOW_MS / 1000 : 0;
+	g_fine_sum = true;
 	/* calibrate the cost of an enabled zone, so the HUD can state the tracer's own overhead */
 	static ZoneSite cal = { "trace.calibrate", CAT_CPU };
 	long was = g_trace_on;

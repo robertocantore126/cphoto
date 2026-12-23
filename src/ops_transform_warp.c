@@ -10,7 +10,7 @@
 
 static bool warp_try_gpu(Surface *dst, const Surface *cur, Rect src_rect, Rect target,
 	const Homography *inv, InterpMode interp, bool has_front, double front) {
-	if (!CPHOTO_SW(CPHOTO_GPU_FILTERS) || cur->fmt.mode != MODE_RGB || !cur->fmt.alpha) return false;
+	if (false || cur->fmt.mode != MODE_RGB || !cur->fmt.alpha) return false;
 	uint64_t sn = (uint64_t)rect_w(src_rect) * (uint64_t)rect_h(src_rect);
 	uint64_t dn = (uint64_t)rect_w(target) * (uint64_t)rect_h(target);
 	if (dn < (256u << 10) || sn > (32u << 20) || dn > (32u << 20)) return false;

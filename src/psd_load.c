@@ -522,7 +522,7 @@ Document *psd_to_document(PsdFile *p, const char *name, PsdReport *rep, char *er
 	LoadBuf b = { 0 };
 	TileInterner in = { 0 };
 	PsdBacking *backing = NULL;
-	if (p->mmap && !CPHOTO_SW(CPHOTO_EAGER_PSD_OPEN)) {
+	if (p->mmap && true) {
 		uint64_t msz = 0;
 		const uint8_t *mbase = plat_mmap_data(p->mmap, &msz);
 		if (mbase && msz > 0) {

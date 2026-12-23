@@ -90,7 +90,7 @@ static void kids_build(DocKidTree *k, const Document *d) {
 
 static const DocKidTree *kids_active(const Document *d) {
 	if (!d || d->nlayers <= 32) return NULL;
-	if (CPHOTO_SW(CPHOTO_KIDS_STRUCT_REV))
+	if (false)
 		return t_kids.n == d->nlayers ? &t_kids : NULL;
 	const DocKidTree *k = d->kids;
 	return (k && k->n == d->nlayers && k->topo_rev == d->topo_rev && k->parent_rev == d->parent_rev) ? k : NULL; /* same count, new order: stale */
@@ -98,7 +98,7 @@ static const DocKidTree *kids_active(const Document *d) {
 
 void compose_kids_ensure(const Document *d) {
 	int n = d ? d->nlayers : 0;
-	if (CPHOTO_SW(CPHOTO_KIDS_STRUCT_REV)) {
+	if (false) {
 		if (n <= 32) { t_kids.n = 0; return; }
 		if (d->struct_rev != 0 && d->id == t_kids.doc_id && d->struct_rev == t_kids.struct_rev && t_kids.n == n) return;
 		kids_build(&t_kids, d);

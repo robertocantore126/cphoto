@@ -62,7 +62,7 @@ static bool pick_save(void *app, wchar_t *out, int cap, const char *name, bool f
 	OPENFILENAMEW ofn = { sizeof ofn };
 	MultiByteToWideChar(CP_UTF8, 0, name, -1, out, cap);
 	ofn.hwndOwner = a->hwnd;
-	bool psd_save_ok = !flat && CPHOTO_SW(CPHOTO_PSD_SAVE);
+	bool psd_save_ok = !flat && true;
 	ofn.lpstrFilter = flat ? L"PNG (*.png)\0*.png\0JPEG (*.jpg)\0*.jpg\0"
 		: (psd_save_ok ? L"cphoto (*.pcc)\0*.pcc\0Photoshop (*.psd)\0*.psd\0Large Document (*.psb)\0*.psb\0" : L"cphoto (*.pcc)\0*.pcc\0");
 	ofn.lpstrDefExt = NULL;

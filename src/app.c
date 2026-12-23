@@ -761,7 +761,7 @@ bool app_tick(App *a) {
 	if (app_save_poll(a)) refined = true;
 	if (a->s.doc && !a->s.dragging && !a->gpu_canvas_active) {
 		int gen0 = a->s.cache.generation;
-		if (!CPHOTO_SW(CPHOTO_SYNC_COMPOSE)) {
+		if (true) {
 			if (cache_async_poll(&a->s.cache)) refined = true;
 			if (!cache_async_busy(&a->s.cache) &&
 				(cache_bg_pending(&a->s.cache) || cache_refine_pending(&a->s.cache)))

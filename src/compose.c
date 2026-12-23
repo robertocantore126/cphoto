@@ -322,7 +322,7 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	bool base_needed = !l->clipped && depth < 9 && next_sibling_clipped(d, li, l->parent_id);
 	if (pass && l->opacity >= 1.0f && l->fill_opacity >= 1.0f && !masked && !clipped &&
 		layer_blend_if_is_default(l) && l->knockout == 0) {
-		uint64_t pfp = 0; float *pg = (depth < 9 && t_tx >= 0 && t_band_x0 == 0 && t_band_y0 == 0 && CPHOTO_SW(CPHOTO_GRAPH)) ? scratch_get(4 + depth * 2, n * 4) : NULL;
+		uint64_t pfp = 0; float *pg = (depth < 9 && t_tx >= 0 && t_band_x0 == 0 && t_band_y0 == 0 && true) ? scratch_get(4 + depth * 2, n * 4) : NULL;
 		if (pg && compose_graph_cpu_group_get(d, l, t_tx, t_ty, t_shift, w, h, pg, &pfp)) { compose_source_finish_buf(l, w, h, r, out, pg, knock_shallow, knock_deep, false, cov, false, base_alpha, base_loaded, 1.0f, NULL); return; }
 		if (pg && pfp) { memset(pg, 0, n * 4 * sizeof(float)); compose_list(d, l->id, 0, r, pg, out, knock_deep, scratch_get(4 + depth * 2 + 1, n), depth + 1); if (!t_band_ro && !interrupt_cancelled(t_interrupt)) compose_graph_cpu_group_put(d, l, t_tx, t_ty, t_shift, w, h, pfp, pg); compose_source_finish_buf(l, w, h, r, out, pg, knock_shallow, knock_deep, false, cov, false, base_alpha, base_loaded, 1.0f, NULL); return; }
 		float *child_base = (depth < 9) ? scratch_get(4 + depth * 2 + 1, n) : base_alpha;
@@ -332,7 +332,7 @@ static void compose_group_layer(const Document *d, const Layer *l, int li, Rect 
 	}
 	if (depth >= 9) return;
 	float *grp = scratch_get(4 + depth * 2, n * 4), *child_base = scratch_get(4 + depth * 2 + 1, n);
-	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 && !CPHOTO_SW(CPHOTO_GRAPH) && (!t_cache->edit_active || (!group_is_ancestor(d, l->id, t_cache->edit_group) && !edit_touches_group(t_cache, l, li)));
+	bool can_tree = !pass && t_cache && t_tx >= 0 && l->knockout == 0 && false && (!t_cache->edit_active || (!group_is_ancestor(d, l->id, t_cache->edit_group) && !edit_touches_group(t_cache, l, li)));
 	uint64_t gfp = 0; TreeTile *cached = (!pass && t_tx >= 0 && t_band_x0 == 0 && t_band_y0 == 0 && compose_graph_cpu_group_get(d, l, t_tx, t_ty, t_shift, w, h, grp, &gfp)) ? (TreeTile *)(uintptr_t)1 : (can_tree ? tree_cache_get(&t_cache->tree, l->id, t_tx, t_ty, t_shift, TREE_TILE_FULL) : NULL);
 	if (cached == (TreeTile *)(uintptr_t)1) { /* served from lazy per-group CPU projection cache */ }
 	else if (cached && t_band_x0 + w <= cached->w && t_band_y0 + h <= cached->h) { tree_unpack_subrect(grp, cached, t_band_x0, t_band_y0, w, h); tree_tile_release(cached); }
@@ -774,7 +774,7 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	}
 	uint64_t tmp_bits[256];
 	const uint64_t *bits = cache_tile_bits(c, d, tx, ty, dst ? L : 0, tmp_bits, 256);
-	if (L == 0 && !c->edit_active && !CPHOTO_SW(CPHOTO_GPU_COMPOSE) && compose_try_direct_rgba8_tile(d, r, bits, c->idx_words, ob, os, ox, oy)) { PC_COUNT(C_TILES_COMPOSED, 1); PC_ZONE_END(); return; }
+	if (L == 0 && !c->edit_active && true && compose_try_direct_rgba8_tile(d, r, bits, c->idx_words, ob, os, ox, oy)) { PC_COUNT(C_TILES_COMPOSED, 1); PC_ZONE_END(); return; }
 	float *buf = compose_scratch((size_t)w * h * 4);
 	t_shift = L; t_cache = dst ? NULL : c; t_tx = tx; t_ty = ty;
 	int64_t n = (int64_t)w * h; CompCache *saved_c = t_cache;
@@ -782,7 +782,7 @@ void cache_compose_level_tile(CompCache *c, const Document *d, int tx, int ty, i
 	else {
 		t_cache = saved_c; memset(buf, 0, (size_t)n * 4 * sizeof(float));
 		float *base_alpha = scratch_get(2, (size_t)n); PC_COUNT(C_PIXELS_COMPOSED, n);
-		if (L == 0 && CPHOTO_SW(CPHOTO_GPU_COMPOSE)) compose_region_gpu(d, r, buf);
+		if (L == 0 && false) compose_region_gpu(d, r, buf);
 		else compose_range_bits(d, compose_first_layer_bits(d, r, bits, c->idx_words), d->nlayers, r, buf, base_alpha, bits, c->idx_words);
 	}
 	t_cache = NULL; t_tx = t_ty = -1; t_shift = 0;

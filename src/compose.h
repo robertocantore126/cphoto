@@ -373,7 +373,7 @@ typedef struct GpuTreeState {
 	int *adj_layers, nadj_layers, adj_layers_cap;
 	uint64_t *layer_mask, tree_fp, dirty_fp; int layer_mask_cap;
 	uint64_t tree_doc_id, tree_struct_rev, tree_topo_rev, tree_parent_rev;
-	int tree_nlayers; uint8_t tree_sw_bits;
+	int tree_nlayers;
 	uint64_t *lfp, *lfp_key; int lfp_cap;
 	int16_t *tile_bit; int tile_bit_cap;
 	GpuLayerBox *lbox; int lbox_cap;
@@ -511,7 +511,7 @@ void compose_set_mip_gpu(PlatGpu *g);
 void compose_gpu_view_drop(void); /* before the PlatGpu it was made with is destroyed */
 PlatGpuRes *compose_gpu_res(const CompGpu *cg);
 static inline int compose_gpu_view_step(double inv_zoom) {
-	if (!CPHOTO_SW(CPHOTO_ZOOM_MAX_STEP8)) {
+	if (true) {
 		if (inv_zoom >= 48.0) return 64;
 		if (inv_zoom >= 24.0) return 32;
 		if (inv_zoom >= 12.0) return 16;

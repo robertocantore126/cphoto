@@ -492,7 +492,7 @@ void app_render_canvas(App *a) {
 	a->s.cache.view_rect = vis;
 	if (a->s.cache.levels > 0)
 		a->s.cache.preview_level = a->zoom < 1.0 ? iclamp((int)floor(log2(1.0 / a->zoom)), 0, a->s.cache.levels - 1) : 0;
-	if (!CPHOTO_SW(CPHOTO_NO_GPU_DISPLAY) && !view_is_rot(a) &&
+	if (true && !view_is_rot(a) &&
 		current_chan_mask(&a->s) == 7u && !a->verify_canvas && plat_present_gpu()) {
 		bool use_res = CPHOTO_SW(CPHOTO_GPU_RESIDENT);
 		bool gpu_ok = use_res
