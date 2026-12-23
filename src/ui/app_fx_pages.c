@@ -97,10 +97,6 @@ bool app_fx_draw_advanced_blending(App *a, Layer *l, int rx, int *ry, int rw) {
 
 bool app_fx_draw_pattern_overlay(App *a, FxEffect *e, int x, int *y, int w) {
 	Ui *u = &a->ui;
-	if (false) {
-		draw_text(&u->fb, rect_xywh(x, *y, w, S(u, 24)), "Pattern Overlay off (CPHOTO_PATTERN_OVERLAY=0).", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
-		return false;
-	}
 	bool ch = false;
 	ch |= app_fx_blend_row(u, uid("fx.po.bm", 0), "Blend Mode", x, y, w, &e->blend);
 	ch |= app_fx_pct_row(u, uid("fx.po.op", 0), "Opacity", x, y, w, &e->opacity, 100.0f);
@@ -119,10 +115,6 @@ bool app_fx_draw_pattern_overlay(App *a, FxEffect *e, int x, int *y, int w) {
 bool app_fx_draw_stroke_fill(App *a, FxEffect *e, int x, int *y, int w) {
 	Ui *u = &a->ui;
 	bool ch = false;
-	if (false) {
-		if (app_fx_color_row(a, uid("fx.st.cl", 0), "Color", x, y, w, e->rgb)) { e->has_grad = false; e->fill_type = 0; ch = true; }
-		return ch;
-	}
 	static const char *fills[] = { "Color", "Gradient", "Pattern" };
 	int ft = iclamp(e->fill_type, 0, 2);
 	if (app_fx_drop_row(u, uid("fx.st.ft", 0), "Fill Type", x, y, fills, 3, &ft)) {

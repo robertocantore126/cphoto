@@ -149,7 +149,7 @@ static bool active_is_shape(Session *s) {
 	return s->doc && doc_active(s->doc)->kind == LAYER_SHAPE;
 }
 static bool rasterize_any_ok(Session *s) {
-	return s->doc && (true || true || true);
+	return s->doc != NULL;
 }
 static void c_text_rasterize(Session *s) { if (s->doc) layer_rasterize_text(s, s->doc->active); }
 static void c_shape_rasterize(Session *s) { if (s->doc) layer_rasterize_shape(s, s->doc->active); }

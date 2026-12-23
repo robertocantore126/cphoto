@@ -37,7 +37,7 @@ void cache_compose_level_band(CompCache *c, const Document *d, int tx, int ty, i
 	PC_ZONE_END();
 }
 
-/* L2: band-granular foreground slicing (CPHOTO_SLICE_BANDS). Processes tiles in `list` (in-view
+/* L2: band-granular foreground slicing. Processes tiles in `list` (in-view
  * first) as SLICE_BANDS horizontal bands, checking `budget` after each band batch. Incomplete
  * tiles stay dirty with their band_done progress preserved for the next frame. Returns how many
  * leading tiles in `list` finished completely. */
@@ -131,7 +131,7 @@ void cache_refresh_mips_to(CompCache *c, int L, Rect changed, int top) {
 		r = rect_make(r.x0 >> 1, r.y0 >> 1, (r.x1 + 1) >> 1, (r.y1 + 1) >> 1);
 		r = rect_isect(r, rect_make(0, 0, c->lw[k], c->lh[k]));
 		if (rect_is_empty(r)) break;
-		PlatGpu *gpu = true ? g_mip_gpu : NULL;
+		PlatGpu *gpu = g_mip_gpu;
 		if (gpu && r.x0 == 0 && r.y0 == 0 && rect_w(r) == c->lw[k] && rect_h(r) == c->lh[k] &&
 			(size_t)c->lw[k] * c->lh[k] >= 65536u &&
 			plat_gpu_mip_downsample(gpu, c->lvl[k - 1], c->lw[k - 1], c->lh[k - 1], c->lvl[k], c->lw[k], c->lh[k])) {
@@ -697,7 +697,6 @@ static bool run_layer_safe(const Document *d, int i) {
 }
 
 bool cache_checkpoints_fit(const CompCache *c, int per_tile) {
-	if (false) return true;
 	if (per_tile <= 0) return true;
 	uint64_t tile = (uint64_t)TILE_SIZE * TILE_SIZE * 4 * sizeof(uint16_t);
 	uint64_t need = (uint64_t)per_tile * (uint64_t)(c->tw * c->th) * tile * 4 / 3;
@@ -710,7 +709,7 @@ static int run_len_desc(const void *a, const void *b) {
 static int run_lo_asc(const void *a, const void *b) { return ((const CompRun *)a)->lo - ((const CompRun *)b)->lo; }
 
 void cache_runs_build(CompCache *c, const Document *d) {
-	int min_run = false ? 8 : 4;
+	int min_run = 4;
 	if (!c || !d || d->nlayers < min_run) {
 		if (c && c->nruns > 0) {
 			tree_cache_inval_kind(&c->tree, TREE_TILE_RUN);

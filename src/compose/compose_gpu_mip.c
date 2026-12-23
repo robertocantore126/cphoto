@@ -302,7 +302,7 @@ void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_
 		WarmJob w = { d, ndirty <= 64 ? layer_mask : NULL, dirty_tiles, ndirty, tw, imax(from, 0), step, pool_id };
 		par_for((d->nlayers - w.from + WARM_GROUP - 1) / WARM_GROUP, warm_group, &w);
 	}
-	if (!mc || !res || !d || !dirty_tiles || ndirty <= 0 || step <= 1 || false) return;
+	if (!mc || !res || !d || !dirty_tiles || ndirty <= 0 || step <= 1) return;
 	if (from < 0) from = 0;
 	uint8_t lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
 	int dim = TILE_SIZE >> lvl, nb = dim * dim * 4;
@@ -366,7 +366,7 @@ static void mip_make(GpuMipCache *mc, PlatGpuRes *res, Tile *t, const MipPage *p
 
 bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint64_t cur_gen,
                     const Surface *s, int tx, int ty, int step, GpuResEntry *out_e) {
-	if (!mc || !res || !s || step <= 1 || false) return false;
+	if (!mc || !res || !s || step <= 1) return false;
 	if (s->fmt.mode != MODE_RGB || s->fmt.sample != SAMPLE_U8 || !s->fmt.alpha) return false;
 	Tile *t = surface_tile_get(s, tx, ty);
 	if (!t) return false;
@@ -551,10 +551,7 @@ static uint64_t mip_layer_cost(const Layer *l, uint64_t div) {
 GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, int step, int *out_prefix_end) {
 	if (out_prefix_end) *out_prefix_end = 0;
 	if (!d || vram_bytes == 0) return GPU_ROUTE_CPU;
-	/* The graph and layer mips keep the whole stack resident; this switch removes the CPU prefix
-	 * route for testing that claim. Off by default: the pool can still run out on a small card. */
-	if (false) return GPU_ROUTE_FULL;
-	if (step <= 1 || false)
+	if (step <= 1)
 		return compose_gpu_choose_route(d, vram_bytes, out_prefix_end);
 	int lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
 	uint64_t div = 1ULL << (2 * lvl);
@@ -593,7 +590,7 @@ GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, i
 	return GPU_ROUTE_PARTIAL;
 }
 
-/* Z3.1: Zoom gesture sync deferral (CPHOTO_ZOOM_SYNC restores old blocking behaviour). */
+/* Z3.1: Zoom gesture sync deferral. */
 static uint64_t g_last_zoom_ticks;
 
 void compose_gpu_note_zoom(void) { g_last_zoom_ticks = plat_ticks(); }
@@ -601,7 +598,7 @@ void compose_gpu_note_zoom(void) { g_last_zoom_ticks = plat_ticks(); }
 static inline int step_to_lvl(int s) { return s >= 64 ? 6 : s >= 32 ? 5 : s >= 16 ? 4 : s >= 8 ? 3 : s >= 4 ? 2 : s >= 2 ? 1 : 0; }
 
 bool compose_gpu_zoom_defer(int cur_step, int shown_step) {
-	if (false || shown_step <= 0 || g_last_zoom_ticks == 0) return false;
+	if (shown_step <= 0 || g_last_zoom_ticks == 0) return false;
 	uint64_t freq = plat_tick_freq();
 	if (freq == 0 || (plat_ticks() - g_last_zoom_ticks) * 1000ULL >= freq * 120ULL) return false;
 	int d = step_to_lvl(cur_step) - step_to_lvl(shown_step);
@@ -615,7 +612,7 @@ static int cmp_u64(const void *a, const void *b) {
 
 /* Z3.2: Sort visible dirty tiles from viewport centre outwards for progressive zoom-in refinement. */
 void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy) {
-	if (!tiles || n <= 1 || tw <= 0 || false) return;
+	if (!tiles || n <= 1 || tw <= 0) return;
 	if (n > 64) { /* a whole large document: distance, then the order they came in (as below) */
 		uint64_t *k = pc_alloc((size_t)n * (sizeof(uint64_t) + sizeof(uint32_t)), MEM_SCRATCH);
 		uint32_t *was = (uint32_t *)(k + n);
@@ -644,40 +641,11 @@ void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy)
 	}
 }
 
-/* Ported from GIMP's GimpChunkIterator (3-sample sliding window of tiles/tick):
- * dynamically sizes each gpu.sync batch to fit the remaining frame budget instead of
- * submitting a fixed 8/16-tile batch that can stall for 500+ ms on dense documents. */
-static struct { double hist[3]; int hi, hn; uint64_t doc; int step; } g_chunk_rate;
-
-int compose_gpu_adaptive_batch(uint64_t doc_id, int step, uint64_t rem_ticks, int max_limit) {
-	if (false || max_limit <= 1) return max_limit;
-	if (g_chunk_rate.doc != doc_id || g_chunk_rate.step != step) {
-		g_chunk_rate.doc = doc_id; g_chunk_rate.step = step; g_chunk_rate.hi = 0; g_chunk_rate.hn = 0;
-		return imin(max_limit, 4);
-	}
-	if (g_chunk_rate.hn <= 0) return imin(max_limit, 4);
-	double sum = 0.0;
-	for (int i = 0; i < g_chunk_rate.hn; i++) sum += g_chunk_rate.hist[i];
-	int est = (int)((sum / (double)g_chunk_rate.hn) * (double)rem_ticks);
-	return iclamp(est, 1, max_limit);
-}
-
-void compose_gpu_note_batch_time(uint64_t doc_id, int step, int ntiles, uint64_t dt_ticks) {
-	if (ntiles <= 0 || dt_ticks == 0 || false) return;
-	if (g_chunk_rate.doc != doc_id || g_chunk_rate.step != step) {
-		g_chunk_rate.doc = doc_id; g_chunk_rate.step = step; g_chunk_rate.hi = 0; g_chunk_rate.hn = 0;
-	}
-	g_chunk_rate.hist[g_chunk_rate.hi] = (double)ntiles / (double)dt_ticks;
-	g_chunk_rate.hi = (g_chunk_rate.hi + 1) % 3;
-	if (g_chunk_rate.hn < 3) g_chunk_rate.hn++;
-}
-
 /* Z4/R6: When view is settled and memory budget allows, queue up to 2 visible tiles at the
  * next finer zoom level on the S3 render thread; the UI only uploads finished tiles. */
 bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, ViewTileStore *vt,
                                     int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq) {
 	if (!cg || !c || !d || !vt || cur_step <= 1) return false;
-	if (false || false) return false;
 	/* Never prefetch while a GPU transform preview is active (CPU worker cannot see it and would
 	 * overwrite out_buf with untransformed pixels) or under a GPU spatial Photo Look (different step
 	 * changes the sharpen kernel on screen and burns CPU on a pass the GPU does in <1 ms). */

@@ -1,4 +1,4 @@
-/* PSD / PSB writer (EN7, CPHOTO_PSD_SAVE). Port of the structure photocraft-io psd_export writes:
+/* PSD / PSB writer (EN7). Port of the structure photocraft-io psd_export writes:
  *
  *   - groups as Photoshop nests them: in file order (bottom to top) a section divider (lsct 3,
  *     "</Layer group>"), the group's children, then the group's own record (lsct 1 open, 2 closed,

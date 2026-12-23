@@ -1,11 +1,11 @@
 /* Layer effects built in the background (engine_fx_later.c) against effects built at once: random commands, with the
  * background result put in at random moments, must leave the same picture in the document and in every history state. */
 #define PC_MEM_TAG MEM_MISC
-#include "../src/engine_fx_later.h"
-#include "../src/compose.h"
-#include "../src/psd_fx.h"
-#include "../src/spill.h"
-#include "../src/trace/trace.h"
+#include "engine_fx_later.h"
+#include "compose.h"
+#include "psd_fx.h"
+#include "spill.h"
+#include "trace/trace.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>

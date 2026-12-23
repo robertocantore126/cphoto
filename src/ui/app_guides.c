@@ -1,4 +1,4 @@
-/* Rulers, Guides, Grid, and Snap (UX10, gated by CPHOTO_RULERS_GUIDES). */
+/* Rulers, Guides, Grid, and Snap (UX10). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include <math.h>

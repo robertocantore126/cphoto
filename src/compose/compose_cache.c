@@ -395,7 +395,7 @@ static Rect mip_rect_at_level(Rect r, int L) {
 void cache_refresh_mips_to(CompCache *c, int L, Rect changed, int top);
 #define refresh_mips_to cache_refresh_mips_to
 
-/* ---- progressive display (CPHOTO_PROGRESSIVE_COMPOSE, set by the canvas each frame) ----
+/* ---- progressive display (set by the canvas each frame) ----
  * Zoomed out, an edit composes its tiles at the level the canvas shows; pending[t] keeps that
  * level. cache_refine_step composes them again at full resolution a few at a time (app_tick), and
  * a pending tile that comes into view at a finer level is composed at once (pending_to_dirty). */

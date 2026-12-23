@@ -361,7 +361,7 @@ bool app_crop_motion(App *a, double sx, double sy, int mods) {
 
 bool app_crop_release(App *a, int sx, int sy, int mods) {
 	if (a->s.tool != TOOL_CROP || g_crop.drag == CROP_DRAG_NONE) return false;
-	app_crop_motion(a, sx + 0.5, sy + 0.5, mods);
+	app_crop_motion(a, sx, sy, mods);
 	if (g_crop.drag == CROP_DRAG_STRAIGHTEN) {
 		double vx = g_crop.ruler_b[0] - g_crop.ruler_a[0], vy = g_crop.ruler_b[1] - g_crop.ruler_a[1];
 		if (hypot(vx, vy) * a->zoom >= 8.0) {
@@ -454,7 +454,7 @@ void app_crop_draw(App *a) {
 	rect_center(g_crop.rect, &cx, &cy);
 	for (int i = 0; i < 4; i++) app_doc_to_scr(a, q[i][0], q[i][1], &sq[i][0], &sq[i][1]);
 	app_doc_to_scr(a, cx, cy, &scx, &scy);
-	double va = true ? a->view_angle * (180.0 / M_PI) : 0.0;
+	double va = a->view_angle * (180.0 / M_PI);
 	dim_outside_quad(fb, rect_isect(a->canvas_r, rect_make(0, 0, fb->w, fb->h)),
 		scx, scy, (g_crop.rect[2] - g_crop.rect[0]) * 0.5 * a->zoom,
 		(g_crop.rect[3] - g_crop.rect[1]) * 0.5 * a->zoom, g_crop.angle + va);

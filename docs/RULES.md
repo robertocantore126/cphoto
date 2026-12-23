@@ -115,6 +115,26 @@ L5  engine                                (headless: niente UI)
 L6  plat_*  gfx  svg  ui  app  main       (Win32, GDI, GDI+)
 ```
 
+Ogni file sta nella cartella del suo modulo [check]. Il modulo si riconosce dall'inizio del nome (tabella `MODULES` in
+`tools/check.c`):
+
+| Cartella | Contiene |
+|---|---|
+| `src/base` | tipi, job, colore, json, lz4, `plat.h` (l'interfaccia verso Windows) |
+| `src/trace` | tracer, log, allocatori |
+| `src/raster` | superfici, tile, tile differiti, spill |
+| `src/doc` | documento e livelli |
+| `src/paint` | pennelli e ritocco |
+| `src/ops` | operazioni, filtri, regolazioni (`adjust*` è L0: solo formule) |
+| `src/compose` | composizione, su CPU e su scheda video |
+| `src/io` | `.pcc`, immagini, PSD |
+| `src/engine` | sessione, comandi, storia, LLM, bench |
+| `src/plat` | implementazione Win32 e D3D11 |
+| `src/ui` | finestra, pannelli, dialoghi, `main.c` |
+
+- Un file nuovo entra nella build da solo (`tools/sources.bat` prende ogni `.c` delle cartelle). Solo i file di `src/ui` che
+  servono ai gate si elencano lì a mano.
+- Gli header si includono con il solo nome (`#include "doc.h"`), quindi due file non possono avere lo stesso nome [check].
 - Un file include solo header del suo livello o di livelli inferiori.
 - `windows.h` e le API Win32 compaiono solo nei file `plat_*.c` e in L6. L'engine (L0–L5) usa
   `plat.h` (thread, atomici, tempo, file, memoria di processo), così resta compilabile e
@@ -124,6 +144,8 @@ L6  plat_*  gfx  svg  ui  app  main       (Win32, GDI, GDI+)
 
 - **Massimo 800 righe per file** `.c` o `.h`.
 - **Massimo 120 righe per funzione.**
+- Quando si toglie un interruttore si toglie anche il ramo che non serve più: un `true` o un `false` scritto dentro una
+  condizione fa fallire la build [check].
 - Un file che si avvicina al limite si divide per responsabilità (per esempio `app.c` in
   `app_canvas.c`, `app_panels.c`, `app_options.c`, `app_input.c`), non per numero di righe.
 
@@ -210,6 +232,8 @@ nuovo ci finisce da solo, e se calcola tutto prima di tornare il gate fallisce. 
   di vederlo.
 - **Lavoro per gesto.** Frame fermo: 0 tile composti e 0 allocazioni. Dopo un comando ogni tile sporco
   si compone una volta sola (`tests/test_work_budget.c`).
+- **Ogni fotogramma, non solo l'ultimo.** Ciò che il canvas mostra durante un gesto si prova con
+  `tests/canvas_frames.h`: ogni frame deve essere uno stato intero del documento, e al rilascio l'immagine non cambia.
 - **Probe e gate sono diversi:** i probe (misure usa e getta) vivono in `probes/` e non bloccano
   nulla; i gate stanno in `tests/` e asseriscono un'invariante.
 

@@ -207,7 +207,6 @@ static void pattern_place(PsdBytes d, bool *link, float phase[2]) {
 	}
 }
 
-/* false for a pattern stroke when patterns are switched off (CPHOTO_PATTERN_OVERLAY=0). */
 static bool stroke_of(PsdBytes d, FxEffect *e) {
 	char pbuf[64], sbuf[64];
 	const char *paint = enum_key(d, "PntT", "SClr", pbuf, sizeof pbuf);

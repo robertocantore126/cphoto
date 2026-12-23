@@ -1,5 +1,5 @@
 /* Status bar metrics (Dimensions / Document Sizes / Scratch Sizes), active job progress +
- * Cancel button, and non-blocking bottom-right canvas toast cards (UX7, CPHOTO_STATUS_JOBS). */
+ * Cancel button, and non-blocking bottom-right canvas toast cards (UX7). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "spill.h"

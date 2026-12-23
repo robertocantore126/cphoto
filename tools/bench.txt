@@ -1,4 +1,4 @@
-# cphoto bench script (src/bench.h documents the verbs). Run it with:
+# cphoto bench script (src/engine/bench.h documents the verbs). Run it with:
 #   cphoto.exe --bench tools/bench.txt --repeat 5 --json obj/bench.json --baseline tools/bench-baseline.txt
 # Each step is measured with the composite catch-up it causes; the counters of the first repetition
 # are the ones tools/bench-baseline.txt holds, and they may only shrink.

@@ -1,4 +1,4 @@
-/* Smart Objects & non-destructive Smart Filters (EN4, CPHOTO_SMART_OBJECTS). */
+/* Smart Objects & non-destructive Smart Filters (EN4). */
 #define PC_MEM_TAG MEM_DOC
 #include "engine_smart.h"
 #include "ops_warp.h"

@@ -92,7 +92,7 @@ void compose_nest_begin(ComposeNest *s);
 void compose_nest_end(const ComposeNest *s);
 /* A composite of another document in the middle of anything: like a nest, at full size, and with none
  * of the state the running composite keeps for its own document. */
-typedef struct { bool exact; TreeCache *fx_tree; DocKidTree kids; const Layer *look; float *look_px; Rect look_r; } ComposeSide;
+typedef struct { bool exact; TreeCache *fx_tree; const Layer *look; float *look_px; Rect look_r; } ComposeSide;
 typedef struct { ComposeNest nest; ComposeSide side; int shift; bool refine; Interrupt it; uint64_t kind_sub; } ComposeAlone;
 void compose_alone_begin(ComposeAlone *s, bool exact);
 void compose_alone_end(const ComposeAlone *s);
@@ -102,7 +102,6 @@ int compose_ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int ste
 int compose_ready_tiles_gpu(const Document *d, uint32_t *idx, int n, int tw, int step, double wait_ms);
 bool compose_layer_approx_ok(const Layer *l, int step);
 bool compose_layer_tile_waits(const Layer *l, int tx, int ty); /* pixels of canvas tile (tx, ty) are still to be computed, at a cost */
-void compose_kids_swap(DocKidTree *k); /* the calling thread's child index <-> *k */
 void compose_side_begin(ComposeSide *s, bool exact); /* what the other compose_*.c files keep per thread */
 void compose_side_end(const ComposeSide *s);
 void compose_children(const Document *d, uint64_t parent_id, int start_li, int end_li, Rect r, float *out, float *base_alpha);
@@ -287,7 +286,7 @@ void cache_runs_build(CompCache *c, const Document *d);
 /* True when per_tile cached tiles for every level-0 tile (and their mips) fit in three quarters of
  * what the tree cache may hold now. C2 fine checkpoints, C4 runs and C5's cached refine only pay
  * when what they keep stays cached; on a document whose tiles fill the budget they only evict each
- * other (CPHOTO_CACHE_FIT, on by default). */
+ * other. */
 bool cache_checkpoints_fit(const CompCache *c, int per_tile);
 void cache_runs_inval_layer(CompCache *c, const Document *d, const Layer *l, Rect r);
 const CompRun *cache_find_run(const CompCache *c, int li, int start_li, int end_li);
@@ -313,7 +312,7 @@ bool cache_hist_clean(const CompCache *c);
 /* H5 per edit: whether keeping the state just left is cheaper than recomposing it on the way back:
  * the tiles now dirty times the measured cost of a tile against two copies of lvl[0] */
 bool cache_hist_worth(const CompCache *c, bool swapped);
-void cache_hist_set_cost_gate(int mode); /* test hook: -1 env (CPHOTO_HIST_COST_GATE), 0 off (always keep), 1 on */
+void cache_hist_set_cost_gate(int mode); /* test hook: 0 always keeps the pictures of a history step */
 bool cache_hist_has(const CompCache *c, const Document *d, uint64_t hist_id); /* a kept picture matches d */
 bool cache_hist_try_swap(CompCache *c, const Document *d, uint64_t hist_id);
 void cache_hist_free(CompCache *c);
@@ -407,12 +406,10 @@ GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, i
 void compose_gpu_note_zoom(void);
 bool compose_gpu_zoom_defer(int cur_step, int shown_step);
 void compose_gpu_sort_center_out(uint32_t *tiles, int n, int tw, int cx, int cy);
-int compose_gpu_adaptive_batch(uint64_t doc_id, int step, uint64_t rem_ticks, int max_limit);
-void compose_gpu_note_batch_time(uint64_t doc_id, int step, int ntiles, uint64_t dt_ticks);
 /* Z4: Idle-frame prefetch of next finer zoom level (respects spill_room budget) */
 bool compose_gpu_prefetch_next_zoom(CompGpu *cg, CompCache *c, const Document *d, struct ViewTileStore *vt,
                                     int tw, int vtx0, int vty0, int vtx1, int vty1, int cur_step, uint64_t t0, uint64_t freq);
-/* S1: Retained GPU render graph (CPHOTO_GRAPH) */
+/* S1: Retained GPU render graph */
 typedef struct GpuGraph GpuGraph;
 GpuGraph *gpu_graph_create(void);
 uint64_t gpu_graph_epoch(const GpuGraph *gg);
@@ -427,7 +424,7 @@ bool gpu_graph_seed_tile(GpuGraph *gg, int tx, int ty, int step, uint64_t cur_ge
                          int *io_best_li, uint32_t *out_buf, uint32_t *out_slot, bool *out_has_seed);
 bool compose_graph_cpu_group_get(const Document *d, const Layer *g, int tx, int ty, int shift, int w, int h, float *out_rgba, uint64_t *out_fp);
 void compose_graph_cpu_group_put(const Document *d, const Layer *g, int tx, int ty, int shift, int w, int h, uint64_t fp, const float *rgba);
-/* S3: Asynchronous render thread for CPU prefix & CPU tile jobs (CPHOTO_RENDER_THREAD) */
+/* S3: Asynchronous render thread for CPU prefix & CPU tile jobs */
 void render_thread_drop(void);
 bool render_thread_pending(void);
 void render_thread_requeue_ready(CompCache *c, const Document *d);
@@ -446,8 +443,6 @@ void gpu_plan_cache_destroy(GpuPlanCache *pc);
 void gpu_plan_cache_clear(GpuPlanCache *pc);
 bool gpu_plan_cache_get(const GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry **out, int *out_n);
 void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry *entries, int n);
-/* P4.1/P4.3: Frozen-group TreeCache tile -> RGBA8 for GPU planner. */
-bool gpu_frozen_group_unpack(TreeCache *tc, uint64_t group_id, int tx, int ty, uint64_t *out_stamp, uint8_t *out_rgba8);
 void compose_gpu_run_cpu_jobs(CompCache *c, const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba);
 void compose_gpu_run_cpu_jobs_bg(const Document *d, const GpuCpuJob *jobs, int njobs, uint8_t *out_rgba); /* render thread */
 
@@ -499,7 +494,6 @@ void compose_gpu_tf_snap_release(GpuTfSnap *snap);
 void compose_gpu_tf_snap_bind(const GpuTfSnap *snap);
 bool compose_gpu_tf_snap_bound(void);
 void compose_gpu_tf_snap_apply(const GpuTfSnap *snap, PlatGpuRes *res);
-void compose_gpu_tf_apply_current(PlatGpuRes *res); /* UI thread, nothing composing */
 CompGpu *compose_gpu_view_cg(void);
 int compose_gpu_view_shown_step(void); /* one pixel of the card's canvas is step x step of the document; 1 when it is not in use */
 struct ViewTileStore *compose_gpu_view_tiles(CompGpu *cg);
@@ -511,11 +505,9 @@ void compose_set_mip_gpu(PlatGpu *g);
 void compose_gpu_view_drop(void); /* before the PlatGpu it was made with is destroyed */
 PlatGpuRes *compose_gpu_res(const CompGpu *cg);
 static inline int compose_gpu_view_step(double inv_zoom) {
-	if (true) {
-		if (inv_zoom >= 48.0) return 64;
-		if (inv_zoom >= 24.0) return 32;
-		if (inv_zoom >= 12.0) return 16;
-	}
+	if (inv_zoom >= 48.0) return 64;
+	if (inv_zoom >= 24.0) return 32;
+	if (inv_zoom >= 12.0) return 16;
 	return inv_zoom >= 6.0 ? 8 : inv_zoom >= 3.0 ? 4 : inv_zoom >= 1.5 ? 2 : 1;
 }
 void cache_free(CompCache *c);

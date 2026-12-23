@@ -88,10 +88,10 @@ Every filter (`filter.*`) and adjustment (`image.adjustments.<key>` on the pixel
 
 ## The contract gate (every build)
 
-`build.bat` links a candidate `obj\cphoto-candidate.exe`, runs it with `--llm-selftest`, and only replaces `cphoto.exe` when it passes (`tests/test_llm_api.c` runs the same checks). The gate (`src/llm_selftest.c`) fails the build when:
+`build.bat` links a candidate `obj\cphoto-candidate.exe`, runs it with `--llm-selftest`, and only replaces `cphoto.exe` when it passes (`tests/test_llm_api.c` runs the same checks). The gate (`src/engine/llm_selftest.c`) fails the build when:
 
 - a `FilterKind` or `AdjustKind` has no parameter table, or a table entry is not in the menu;
-- a hand-written operation or MCP tool has no case in `src/llm_selftest_cases.c` (its fixture, settings, and what it must do);
+- a hand-written operation or MCP tool has no case in `src/engine/llm_selftest_cases.c` (its fixture, settings, and what it must do);
 - a schema lacks ranges or limits, or an out-of-range value, wrong choice or unknown key is accepted;
 - an operation is not exactly one undo step, does not change what it claims to, or undo does not restore the image;
 - a table parameter leaves the output the same at both ends of its range and 3/8 of the way;

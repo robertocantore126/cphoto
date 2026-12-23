@@ -1,4 +1,4 @@
-/* Extended filters Part 1: Blur, Sharpen, Noise and High Pass (FX8, CPHOTO_FILTERS_EX).
+/* Extended filters Part 1: Blur, Sharpen, Noise and High Pass (FX8).
  * Port of photocraft-algo's blur.rs, blur2.rs, sharpen.rs, noise.rs and denoise.rs. */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "filters.h"

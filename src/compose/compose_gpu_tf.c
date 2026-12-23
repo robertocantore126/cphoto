@@ -81,7 +81,6 @@ void compose_gpu_tf_snap_apply(const GpuTfSnap *s, PlatGpuRes *res) {
 	if (s && s->n > 0 && res) plat_gpu_res_set_tf(res, s->inv_m, s->front);
 }
 
-void compose_gpu_tf_apply_current(PlatGpuRes *res) { compose_gpu_tf_snap_apply(g_tf.snap, res); }
 
 static const GpuTfSnap *tf_cur(void) { return t_tf_snap ? t_tf_snap : g_tf.snap; }
 static uint32_t tf_hash_cap(uint64_t id, uint32_t cap) { return (uint32_t)((id * 0x9E3779B97F4A7C15ull) >> 32) & (cap - 1); }
@@ -375,7 +374,7 @@ static uint32_t plan_slot_idx(uint32_t tidx, uint64_t key) {
 }
 
 bool gpu_plan_cache_get(const GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry **out, int *out_n) {
-	if (!pc || !key || false) return false;
+	if (!pc || !key) return false;
 	const GpuPlanSlot *sl = &pc->s[plan_slot_idx(tidx, key)];
 	if (sl->key != key || sl->tidx != tidx) return false;
 	*out = sl->entries; *out_n = sl->count;
@@ -383,7 +382,7 @@ bool gpu_plan_cache_get(const GpuPlanCache *pc, uint32_t tidx, uint64_t key, con
 }
 
 void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const GpuResEntry *entries, int n) {
-	if (!pc || !key || n < 0 || n > 4096 || false) return;
+	if (!pc || !key || n < 0 || n > 4096) return;
 	GpuPlanSlot *sl = &pc->s[plan_slot_idx(tidx, key)];
 	if (n > sl->cap) {
 		int nc = sl->cap < 32 ? 32 : sl->cap * 2;
@@ -394,28 +393,4 @@ void gpu_plan_cache_put(GpuPlanCache *pc, uint32_t tidx, uint64_t key, const Gpu
 	}
 	if (n > 0) memcpy(sl->entries, entries, (size_t)n * sizeof(GpuResEntry));
 	sl->key = key; sl->tidx = tidx; sl->count = n;
-}
-
-/* ---- P4.1 / P4.3: Frozen-group TreeCache tile -> RGBA8 straight for GPU ---- */
-
-bool gpu_frozen_group_unpack(TreeCache *tc, uint64_t group_id, int tx, int ty, uint64_t *out_stamp, uint8_t *out_rgba8) {
-	if (!tc || !out_stamp || !out_rgba8 || false) return false;
-	TreeTile *tt = tree_cache_get(tc, group_id, tx, ty, 0, TREE_TILE_FULL);
-	if (!tt) return false;
-	if (tt->w != TILE_SIZE || tt->h != TILE_SIZE || !tt->px) { tree_tile_release(tt); return false; }
-	*out_stamp = tt->stamp;
-	const uint16_t *p = tt->px;
-	for (size_t i = 0; i < (size_t)TILE_SIZE * TILE_SIZE; i++) {
-		uint32_t a16 = p[i * 4 + 3];
-		if (a16 == 0u) { out_rgba8[i * 4 + 0] = out_rgba8[i * 4 + 1] = out_rgba8[i * 4 + 2] = out_rgba8[i * 4 + 3] = 0u; continue; }
-		uint32_t r = (uint32_t)p[i * 4 + 0] * 255u / a16;
-		uint32_t g = (uint32_t)p[i * 4 + 1] * 255u / a16;
-		uint32_t b = (uint32_t)p[i * 4 + 2] * 255u / a16;
-		out_rgba8[i * 4 + 0] = (uint8_t)(r > 255u ? 255u : r);
-		out_rgba8[i * 4 + 1] = (uint8_t)(g > 255u ? 255u : g);
-		out_rgba8[i * 4 + 2] = (uint8_t)(b > 255u ? 255u : b);
-		out_rgba8[i * 4 + 3] = (uint8_t)((a16 * 255u + 32767u) / 65535u);
-	}
-	tree_tile_release(tt);
-	return true;
 }

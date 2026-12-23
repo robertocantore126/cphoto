@@ -1,4 +1,4 @@
-/* Liquify displacement field and bicubic warp resampling (FX8, CPHOTO_FILTERS_EX).
+/* Liquify displacement field and bicubic warp resampling (FX8).
  * Port of photocraft-algo's liquify.rs: regular inverse-displacement node grid + Catmull-Rom
  * full-res resample + fast bilinear proxy renderer for the interactive dialog. */
 #define PC_MEM_TAG MEM_SCRATCH

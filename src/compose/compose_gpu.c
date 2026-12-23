@@ -563,7 +563,7 @@ static void init_tile_states(CompGpu *cg, const Document *d, const uint32_t *dir
 		PC_ZONE_BEGIN_ID(zo, "gpu.opaque_top", CAT_UI); int opq = find_opaque_top_start(cg, d, from, tx, ty, tbit); PC_ZONE_END_ID(zo); int best_li = opq; gpu_graph_seed_tile(cg->graph, tx, ty, step, cg->gen, &best_li, &ts->buf, &ts->slot, &ts->has_seed);
 		if (cg->cp_cache) {
 			uint32_t cb = 0, cs = 0;
-			if (from > 0 && best_li <= from && true &&
+			if (from > 0 && best_li <= from &&
 				gpu_cp_lookup(cg->cp_cache, CG_CP_PART, 0, tx, ty, cg->part_fp, (uint8_t)step, &cb, &cs))
 				{ best_li = from; ts->buf = cb; ts->slot = cs; ts->has_seed = true; (*nhits)++; }
 			for (int c = 0; c < cg->ncps; c++) if (cg->cp_hi[c] < limit && cg->cp_hi[c] > best_li &&
@@ -586,7 +586,7 @@ bool compose_gpu_upload_render_tile(CompGpu *cg, const GpuCpuJob *job, int step,
 	if (!cg || !cg->res || !job) return false;
 	if (job->is_full) { if (rgba) { view_tiles_upload_cpu_doc(cg->vpool, cg->res, job->tile_idx, step, rgba); compose_look_gpu_forget(cg->look_pre_step, cg->look_pre_nt, &job->tile_idx, 1); } return true; }
 	uint32_t buf = 0, slot = 0;
-	bool cp_ok = true && ensure_cp_slot(cg, CG_CP_PART, (int)job->tile_idx, &buf, &slot);
+	bool cp_ok = ensure_cp_slot(cg, CG_CP_PART, (int)job->tile_idx, &buf, &slot);
 	if (!cp_ok || !rgba) return cp_ok; /* never a temp slot: it was not freed, and nothing seeds from it */
 	plat_gpu_res_upload_tile(cg->res, buf, slot, rgba);
 	gpu_cp_commit(cg->cp_cache, CG_CP_PART, 0, (int)job->tile_idx % cg->cp_tw, (int)job->tile_idx / cg->cp_tw, part_fp, (uint8_t)step); return true;
@@ -597,7 +597,7 @@ static void upload_cpu_results(CompGpu *cg, CompCache *c, const Document *d, con
 	PC_ZONE_BEGIN("gpu.cpu_jobs", CAT_UI);
 	if (compose_gpu_tf_note_cpu(d, cg->cpu_jobs, ncpu)) { PC_ZONE_END(); return; }
 	uint8_t *rgba = NULL;
-	if (c && true) { /* it takes jobs [0, na); a prefix with no CG_CP_PART slot stays here */
+	if (c) { /* it takes jobs [0, na); a prefix with no CG_CP_PART slot stays here */
 		int na = render_thread_submit_missing(cg, d, cg->cpu_jobs, ncpu, from, step, cg->part_fp);
 		for (int j = 0; j < na; j++) for (int k = 0; k < ndirty; k++) if (dirty_tiles[k] == cg->cpu_jobs[j].tile_idx) cg->tstate[k].done = true;
 		memmove(cg->cpu_jobs, cg->cpu_jobs + na, (size_t)(ncpu - na) * sizeof(GpuCpuJob)); ncpu -= na;
@@ -610,7 +610,7 @@ static void upload_cpu_results(CompGpu *cg, CompCache *c, const Document *d, con
 		uint32_t tidx = cg->cpu_jobs[j].tile_idx;
 		if (cg->cpu_jobs[j].is_full) { view_tiles_upload_cpu_doc(cg->vpool, cg->res, tidx, step, tile); continue; }
 		uint32_t buf = 0, slot = 0;
-		bool cp_ok = true && ensure_cp_slot(cg, CG_CP_PART, (int)tidx, &buf, &slot);
+		bool cp_ok = ensure_cp_slot(cg, CG_CP_PART, (int)tidx, &buf, &slot);
 		if (!cp_ok && !alloc_temp_slot(cg, &buf, &slot)) { /* no room for the seed: the late pass composes the whole tile */
 			for (int k = 0; k < ndirty; k++) if (dirty_tiles[k] == tidx) { cg->late_cpu[k] = 1; cg->tstate[k].done = true; } continue; }
 		plat_gpu_res_upload_tile(cg->res, buf, slot, tile);

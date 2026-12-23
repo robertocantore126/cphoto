@@ -505,7 +505,7 @@ size_t job_arena_mark(void) { return t_arena_pos; }
 void *job_arena_alloc(size_t bytes) {
 	size_t aligned = (bytes + 15u) & ~(size_t)15u;
 	if (aligned == 0) aligned = 16u;
-	if (!t_arena && true)
+	if (!t_arena)
 		t_arena = (uint8_t *)pc_alloc(JOB_ARENA_CAP, MEM_SCRATCH);
 	if (t_arena && t_arena_pos + aligned <= JOB_ARENA_CAP) {
 		void *p = t_arena + t_arena_pos;

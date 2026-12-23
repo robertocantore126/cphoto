@@ -4,7 +4,7 @@
 #include <stdio.h>
 #include <string.h>
 
-/* ---- M1: unified memory budgets & working-set admission (CPHOTO_UNIFIED_BUDGET2) ---- */
+/* ---- M1: unified memory budgets & working-set admission ---- */
 
 static volatile int64_t g_reserved;
 static PlatRw g_res_lock;

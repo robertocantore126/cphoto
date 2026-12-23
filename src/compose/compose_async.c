@@ -36,7 +36,7 @@ static JobHandle submit_async_job(CompAsync *a, uint64_t gen) {
 		gen,
 		&a->gen
 	};
-	return true ? job_submit_deadline(&desc, 16.0) : job_submit(&desc);
+	return job_submit_deadline(&desc, 16.0);
 }
 
 static void async_job_fn(void *ctx, int i) {

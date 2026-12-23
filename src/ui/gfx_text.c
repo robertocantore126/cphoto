@@ -393,7 +393,7 @@ void draw_text(Fb *fb, Rect r, const char *s, FontId f, Color c, int align) {
 	}
 	const TextEntry *e = lookup(f, s);
 	if (e->w > rect_w(r)) {
-		if (true && rect_w(r) > 0) {
+		if (rect_w(r) > 0) {
 			e = lookup_fit(f, s, rect_w(r));
 		} else {
 			PC_COUNT(C_TEXT_FALLBACK, 1);

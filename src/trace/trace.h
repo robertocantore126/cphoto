@@ -134,6 +134,8 @@ typedef enum {
 	C_GALLERY_THUMB_HIT,
 	C_GALLERY_THUMB_MISS,
 	C_GALLERY_THUMB_EVICT,
+	C_GROUP_PIC_HIT,       /* the kept picture of a group in one tile (compose_graph_cpu_group_get) */
+	C_GROUP_PIC_MISS,
 	C_BOUNDS_SCAN, /* surface_content_bounds that read the pixels (not its kept answer) */
 	C_SUBRECT_COPY_BYTES, /* P0.3: bytes copied in compose_raster_subrect */
 	C_PRUNE_SCANNED,      /* P0.3: tiles scanned in surface_prune */

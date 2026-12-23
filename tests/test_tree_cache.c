@@ -1,6 +1,6 @@
 /* Gate for Step 2 (cached layer tree in premultiplied u16 RGBA):
- * 1. Isolated groups cache their tile composites (TREE_TILE_FULL); editing outside a group
- *    hits the group's cached tiles without recomposing its children.
+ * 1. Isolated groups keep the picture of each tile (compose_graph_cpu_group_get); editing outside a group
+ *    uses the kept pictures without recomposing its children.
  * 2. Moving a layer inside an isolated group uses splitting points (TREE_TILE_BELOW / ABOVE)
  *    and leaves unrelated sibling groups cached.
  * 3. Every step matches the independent per-pixel reference (compose_ref_region) within 1/255. */
@@ -45,7 +45,7 @@ static long long diff_vs_ref(const Session *s, int tol) {
 }
 
 int main(void) {
-	par_init(); trace_init();
+	par_init(); trace_init(); trace_set_enabled(true); /* the counters below */
 	printf("test_tree_cache: cached layer tree & splitting points\n");
 
 	Session s;
@@ -87,14 +87,21 @@ int main(void) {
 	cache_invalidate_all(&s.cache);
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	check(diff_vs_ref(&s, 1) == 0, "initial composite with isolated groups matches reference");
-	check(s.cache.tree.misses > 0, "group tree tiles populated on initial compose");
+	trace_frame_end();
+	check(trace_counter_total(C_GROUP_PIC_MISS) > 0, "pictures of the groups made on initial compose");
 
-	/* Edit top-level layer: GroupA and GroupB must hit TREE_TILE_FULL! */
-	long h0 = s.cache.tree.hits;
+	/* Everything again with nothing changed in the groups: their kept pictures are used, none is made again */
+	int64_t h0 = trace_counter_total(C_GROUP_PIC_HIT), m0 = trace_counter_total(C_GROUP_PIC_MISS);
+	cache_invalidate_all(&s.cache);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	trace_frame_end();
+	check(trace_counter_total(C_GROUP_PIC_HIT) > h0 && trace_counter_total(C_GROUP_PIC_MISS) == m0, "redrawing everything uses the kept pictures of the groups");
+
+	/* Edit top-level layer: neither GroupA nor GroupB is composed again */
 	stroke(&s, 40, 420, 460, 460, 0.8f, 0.8f, 0.1f);
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
-	long hits_after_top = s.cache.tree.hits - h0;
-	check(hits_after_top > 0, "editing top-level layer hits cached group tiles");
+	trace_frame_end();
+	check(trace_counter_total(C_GROUP_PIC_MISS) == m0, "editing top-level layer composes no group again");
 	check(diff_vs_ref(&s, 1) == 0, "composite after top-level edit matches reference");
 
 	/* Move middle layer inside GroupB: uses splitting points inside GroupB and hits GroupA! */
@@ -112,6 +119,11 @@ int main(void) {
 	tool_up(&s, 390, 200, 0);
 	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
 	check(diff_vs_ref(&s, 1) == 0, "post-drag composite matches reference");
+	m0 = trace_counter_total(C_GROUP_PIC_MISS);
+	cache_invalidate_all(&s.cache);
+	while (!rect_is_empty(cache_update(&s.cache, s.doc))) {}
+	trace_frame_end();
+	check(trace_counter_total(C_GROUP_PIC_MISS) > m0, "self-check: a group that changed is composed again");
 
 	/* Implicit chunk cache (>= 128 layers): editing 1 layer must hit cached chunks for all others */
 	session_new_document(&s, 512, 512, 0, "chunks");

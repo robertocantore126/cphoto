@@ -113,13 +113,7 @@ static void open_flyout(int slot) {
 }
 
 bool gui_tool_live(int idx) {
-	if (idx < 0 || idx >= NTOOLS || TOOLS[idx].engine < 0) return false;
-	int e = TOOLS[idx].engine;
-	if (e == TOOL_ROTATE_VIEW && false) return false;
-	if (e >= TOOL_TYPE && e <= TOOL_TYPE_MASK && false) return false;
-	if (e >= TOOL_SHAPE_RECT && e <= TOOL_SHAPE_CUSTOM && false) return false;
-	if (e >= TOOL_PEN && e <= TOOL_DIRECT_SEL && false) return false;
-	return true;
+	return idx >= 0 && idx < NTOOLS && TOOLS[idx].engine >= 0;
 }
 
 static int tools_in_slot(int slot, int *out, int max) {

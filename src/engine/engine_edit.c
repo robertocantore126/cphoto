@@ -125,7 +125,6 @@ static void fade_apply_surface(Session *s, float opacity, BlendMode mode) {
 }
 
 void engine_fade_preview(Session *s, float opacity, BlendMode mode) {
-	if (false) return;
 	fade_apply_surface(s, opacity, mode);
 }
 

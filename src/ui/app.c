@@ -761,17 +761,11 @@ bool app_tick(App *a) {
 	if (app_save_poll(a)) refined = true;
 	if (a->s.doc && !a->s.dragging && !a->gpu_canvas_active) {
 		int gen0 = a->s.cache.generation;
-		if (true) {
-			if (cache_async_poll(&a->s.cache)) refined = true;
-			if (!cache_async_busy(&a->s.cache) &&
-				(cache_bg_pending(&a->s.cache) || cache_refine_pending(&a->s.cache)))
-				cache_async_kick(&a->s.cache, a->s.doc);
-		} else {
-			uint64_t t0 = plat_ticks(), budget = plat_tick_freq() * 12 / 1000;
-			while (cache_step_bg(&a->s.cache, a->s.doc, 2) && plat_ticks() - t0 < budget) {}
-			double left = 8.0 - (double)(plat_ticks() - t0) * 1000.0 / (double)plat_tick_freq();
-			if (left > 1.0) cache_refine_step(&a->s.cache, a->s.doc, left);
-		}
+		if (cache_async_poll(&a->s.cache)) refined = true;
+		if (!cache_async_busy(&a->s.cache) &&
+			(cache_bg_pending(&a->s.cache) || cache_refine_pending(&a->s.cache)))
+			cache_async_kick(&a->s.cache, a->s.doc);
+
 		if (a->s.cache.generation != gen0) refined = true;
 	}
 	/* always pump damage */

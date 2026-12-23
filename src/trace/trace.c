@@ -58,8 +58,7 @@ typedef struct { ZoneEvent e; const ThreadRing *ring; uint64_t seq; } KeptEvent;
 #define KEEP_MAX_CHILDREN 4096
 static KeptEvent *g_kept;
 static uint64_t g_nkept, g_kept_upto;
-static int64_t g_slow_ticks; /* 0: keeping is off (CPHOTO_TRACE_KEEP_SLOW=0, or before trace_init) */
-static bool g_fine_sum;      /* CPHOTO_TRACE_FINE_SUM=0 records every gfx.* zone again */
+static int64_t g_slow_ticks; /* 0 before trace_init: keeping is off */
 
 /* the slow zone just written to r and every zone that ran inside it (they ended before it, so they
  * are the ring's last entries that started after it); zones a slow parent already kept are not
@@ -166,7 +165,7 @@ void trace_zone_end(ZoneSite *s, uint64_t t0) {
 	plat_add64(&s->frame_count, 1);
 	plat_max64(&s->max_ticks, d);
 	bool slow = g_slow_ticks > 0 && d >= g_slow_ticks;
-	if (s->fine && g_fine_sum && !slow) return; /* summed per frame (FrameSample.fine), not one event each */
+	if (s->fine && !slow) return; /* summed per frame (FrameSample.fine), not one event each */
 	if (g_capturing || g_trace_on) {
 		ThreadRing *r = my_ring();
 		if (r) {
@@ -205,6 +204,8 @@ static const char *COUNTER_NAMES[C_COUNT] = {
 	"gallery thumb hit",
 	"gallery thumb miss",
 	"gallery thumb evict",
+	"group picture hit",
+	"group picture miss",
 	"bounds scan",
 	"subrect copy bytes", "prune scanned", "intern memcmp", "pin_mut loads",
 	"gpu fb knockout", "gpu fb blend-if", "gpu fb blend-int", "gpu fb adj", "gpu fb group-fx", "gpu fb pass-base",
@@ -254,8 +255,7 @@ void trace_init(void) {
 	pc_log_init();
 	trace_thread_name("ui");
 	g_capture_t0 = plat_ticks();
-	g_slow_ticks = true ? (int64_t)plat_tick_freq() * TRACE_SLOW_MS / 1000 : 0;
-	g_fine_sum = true;
+	g_slow_ticks = (int64_t)plat_tick_freq() * TRACE_SLOW_MS / 1000;
 	/* calibrate the cost of an enabled zone, so the HUD can state the tracer's own overhead */
 	static ZoneSite cal = { "trace.calibrate", CAT_CPU };
 	long was = g_trace_on;
@@ -481,7 +481,7 @@ static void write_other_data(FILE *f, const Export *x, int nframes, bool rolling
 		"\"zone_summary_scope\":\"session\",\n\"zone_summary\":[",
 		rolling ? "last frames" : "capture", x->zones, x->dropped, x->short_threads, nframes, g_zone_cost_ns,
 		pm.private_bytes / 1048576.0, pm.working_set / 1048576.0, g_slow_ticks ? TRACE_SLOW_MS : 0, x->kept,
-		g_fine_sum ? "gfx.* summed per frame: tracks 'ui drawing ms' and 'ui drawing calls'" : "every zone recorded");
+		"gfx.* summed per frame: tracks 'ui drawing ms' and 'ui drawing calls'");
 	bool first = true;
 	for (ZoneSite *s = g_sites; s; s = s->next) {
 		if (!s->total_count && !s->last_count) continue;

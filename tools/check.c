@@ -6,7 +6,9 @@
  *
  * Rules: file-lines (> 800), func-lines (> 120), raw-alloc (malloc/calloc/realloc/free outside
  * src/trace/alloc.c), platform-include (Win32 headers in L0-L5), layer-include (a header from a
- * higher layer), unknown-module (a source file the layer table does not know). */
+ * higher layer), unknown-module (a source file the layer table does not know), folder (a file outside the
+ * folder of its module), same-name (two files with one name: headers are included by name alone),
+ * dead-switch (a condition with a literal true or false in it: a switch that was removed by half). */
 #define WIN32_LEAN_AND_MEAN
 #include <windows.h>
 #include <stdio.h>
@@ -34,22 +36,42 @@ static void add(const char *rule, const char *path, const char *name, const char
 
 /* ---- layers (docs/RULES.md 4.1) ---- */
 
-static int layer_of(const char *module) {
-	static const struct { const char *prefix; int layer; bool exact; } T[] = {
-		{ "base", 0, true }, { "switches", 0, true }, { "job", 0, true }, { "color", 0, true }, { "cms", 0, true }, { "raster", 0, true }, { "raster_", 0, false }, { "spill", 0, true }, { "spill_", 0, false }, { "lz4", 0, true }, { "json", 0, true }, { "trace", 0, true }, { "alloc", 0, true }, { "arena", 0, true }, { "log", 0, true }, { "adjust", 0, true }, { "adjust_", 0, false },
-		{ "plat", 0, true }, /* plat.h is the interface the engine may use; plat_*.c implement it in L6 */
-		{ "doc", 1, true }, { "doc_", 1, false },
-		{ "paint", 2, true }, { "paint_", 2, false }, { "ops", 2, true }, { "ops_", 2, false }, { "filters", 2, true }, { "filters_", 2, false }, { "inpaint", 2, true }, { "inpaint_", 2, false },
-		{ "compose", 3, true }, { "compose_", 3, false },
-		{ "io", 4, true }, { "io_", 4, false }, { "psd", 4, true }, { "psd_", 4, false },
-		{ "engine", 5, true }, { "engine_", 5, false }, { "bench", 5, true }, { "llm", 5, true }, { "llm_", 5, false },
-		{ "plat_", 6, false }, { "gfx", 6, true }, { "gfx_", 6, false }, { "svg", 6, true }, { "ui", 6, true }, { "app", 6, false }, { "gui_", 6, false }, { "menu_catalog", 6, false }, { "main", 6, true },
-	};
-	for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) {
-		size_t n = strlen(T[i].prefix);
-		if (T[i].exact ? strcmp(module, T[i].prefix) == 0 : strncmp(module, T[i].prefix, n) == 0) return T[i].layer;
+typedef struct { const char *prefix; int layer; bool exact; const char *folder; } Module;
+static const Module MODULES[] = {
+	{ "base", 0, true, "base" }, { "switches", 0, true, "base" }, { "job", 0, true, "base" }, { "color", 0, true, "base" }, { "cms", 0, true, "base" },
+	{ "lz4", 0, true, "base" }, { "json", 0, true, "base" },
+	{ "plat", 0, true, "base" }, /* plat.h is the interface the engine may use; plat_*.c implement it in L6 */
+	{ "raster", 0, true, "raster" }, { "raster_", 0, false, "raster" }, { "spill", 0, true, "raster" }, { "spill_", 0, false, "raster" },
+	{ "trace", 0, true, "trace" }, { "alloc", 0, true, "trace" }, { "arena", 0, true, "trace" }, { "log", 0, true, "trace" },
+	{ "adjust", 0, true, "ops" }, { "adjust_", 0, false, "ops" }, /* formulas only: they include nothing above L0, so doc.h may use them */
+	{ "doc", 1, true, "doc" }, { "doc_", 1, false, "doc" },
+	{ "paint", 2, true, "paint" }, { "paint_", 2, false, "paint" },
+	{ "ops", 2, true, "ops" }, { "ops_", 2, false, "ops" }, { "filters", 2, true, "ops" }, { "filters_", 2, false, "ops" }, { "inpaint", 2, true, "ops" }, { "inpaint_", 2, false, "ops" },
+	{ "compose", 3, true, "compose" }, { "compose_", 3, false, "compose" },
+	{ "io", 4, true, "io" }, { "io_", 4, false, "io" }, { "psd", 4, true, "io" }, { "psd_", 4, false, "io" },
+	{ "engine", 5, true, "engine" }, { "engine_", 5, false, "engine" }, { "bench", 5, true, "engine" }, { "llm", 5, true, "engine" }, { "llm_", 5, false, "engine" },
+	{ "plat_", 6, false, "plat" },
+	{ "gfx", 6, true, "ui" }, { "gfx_", 6, false, "ui" }, { "svg", 6, true, "ui" }, { "ui", 6, true, "ui" }, { "app", 6, false, "ui" }, { "gui_", 6, false, "ui" }, { "menu_catalog", 6, false, "ui" }, { "main", 6, true, "ui" },
+};
+
+static const Module *module_of(const char *module) {
+	for (size_t i = 0; i < sizeof MODULES / sizeof MODULES[0]; i++) {
+		const Module *m = &MODULES[i];
+		if (m->exact ? strcmp(module, m->prefix) == 0 : strncmp(module, m->prefix, strlen(m->prefix)) == 0) return m;
 	}
-	return -1;
+	return NULL;
+}
+
+static int layer_of(const char *module) {
+	const Module *m = module_of(module);
+	return m ? m->layer : -1;
+}
+
+/* path ends with "src/<folder>/<file>" */
+static bool in_folder(const char *path, const char *folder) {
+	const char *e = strrchr(path, '/');
+	size_t n = strlen(folder);
+	return e && (size_t)(e - path) > n + 4 && strncmp(e - n, folder, n) == 0 && strncmp(e - n - 5, "/src/", 5) == 0;
 }
 
 static void module_name(const char *file, char *out, size_t cap) {
@@ -73,6 +95,50 @@ static bool word_call(const char *line, const char *word) {
 	return false;
 }
 
+/* true or false as a part of a condition: "if (false)", "x && true", "true ? a : b" */
+static bool literal_condition(const char *code) {
+	static const char *lit[] = { "true", "false" };
+	for (int k = 0; k < 2; k++) {
+		size_t n = strlen(lit[k]);
+		for (const char *p = strstr(code, lit[k]); p; p = strstr(p + 1, lit[k])) {
+			const char *a = p, *b = p + n;
+			if ((a > code && (isalnum((unsigned char)a[-1]) || a[-1] == '_')) || isalnum((unsigned char)*b) || *b == '_') continue;
+			while (a > code && a[-1] == ' ') a--;
+			while (*b == ' ') b++;
+			bool compared = a - code >= 2 && a[-1] == '=' && strchr("=!<>", a[-2]);
+			if (compared) continue;
+			if (a - code >= 2 && (!strncmp(a - 2, "&&", 2) || !strncmp(a - 2, "||", 2))) return true;
+			if (!strncmp(b, "&&", 2) || !strncmp(b, "||", 2) || *b == '?') return true;
+			if (*b == ')' && a - code >= 3 && a[-1] == '(') {
+				a--;
+				while (a > code && a[-1] == ' ') a--;
+				if (a - code >= 2 && !strncmp(a - 2, "if", 2) && (a - code == 2 || !(isalnum((unsigned char)a[-3]) || a[-3] == '_'))) return true;
+			}
+		}
+	}
+	return false;
+}
+
+/* The rules below see what they are for, and leave ordinary code alone. */
+static bool self_test(void) {
+	static const char *bad[] = { "	if (false) return;", "x = a && true;", "if (!d || false) {", "n = true ? 4096 : 256;", "if (true && b)", "} else if (true) {" };
+	static const char *good[] = { "set(true);", "ok = a ? true : b;", "if (a == false && b)", "return x ? false : true;", "if (notify(true)) {", "is_true && b", "bool a = false, b;" };
+	for (size_t i = 0; i < sizeof bad / sizeof bad[0]; i++) if (!literal_condition(bad[i])) { printf("check: self-test missed: %s\n", bad[i]); return false; }
+	for (size_t i = 0; i < sizeof good / sizeof good[0]; i++) if (literal_condition(good[i])) { printf("check: self-test flagged: %s\n", good[i]); return false; }
+	if (!in_folder("./src/io/io_fx.c", "io") || in_folder("./src/ui/io_fx.c", "io") || in_folder("./src/io_fx.c", "io") || in_folder("./src/ui/old/gui_a.c", "ui")) { printf("check: self-test: folder\n"); return false; }
+	return true;
+}
+
+static struct { char name[128], path[MAX_PATH]; } g_names[2048];
+static int g_nnames;
+static void check_name(const char *path) {
+	const char *b = strrchr(path, '/') + 1;
+	for (int i = 0; i < g_nnames; i++) if (_stricmp(g_names[i].name, b) == 0) add("same-name", path, NULL, g_names[i].path);
+	if (g_nnames == 2048) { add("same-name", path, NULL, "more files than the checker's table holds"); return; }
+	snprintf(g_names[g_nnames].name, sizeof g_names[0].name, "%s", b);
+	snprintf(g_names[g_nnames++].path, sizeof g_names[0].path, "%s", path);
+}
+
 static bool has_doc_dims(const char *code) {
 	if (strstr(code, "d->w") && strstr(code, "d->h")) return true;
 	if (strstr(code, "doc->w") && strstr(code, "doc->h")) return true;
@@ -93,7 +159,10 @@ static void check_file(const char *path) {
 	char module[128];
 	module_name(path, module, sizeof module);
 	int layer = layer_of(module);
-	if (layer < 0) add("unknown-module", path, NULL, "add the module to the layer table in tools/check.c");
+	const Module *mod = module_of(module);
+	if (!mod) add("unknown-module", path, NULL, "add the module to the table in tools/check.c");
+	else if (!in_folder(path, mod->folder)) { char d[64]; snprintf(d, sizeof d, "belongs in src/%s", mod->folder); add("folder", path, NULL, d); }
+	check_name(path);
 	bool is_alloc = strstr(path, "src/trace/alloc.c") != NULL;
 	char line[4096];
 	int n = 0, fstart = 0, raw_allocs = 0;
@@ -122,6 +191,7 @@ static void check_file(const char *path) {
 			code[k++] = line[i];
 		}
 		code[k] = 0;
+		if (literal_condition(code)) { char d[64]; snprintf(d, sizeof d, "line %d: remove the literal, and the branch nothing reaches", n); add("dead-switch", path, fstart ? fname : NULL, d); }
 		/* functions: a definition starts at column 0 and ends with "{"; it closes with "}" at column 0 */
 		size_t len = strlen(line);
 		while (len && (line[len - 1] == '\n' || line[len - 1] == '\r')) line[--len] = 0;
@@ -242,6 +312,7 @@ int main(int argc, char **argv) {
 	if (argc < 2) { fprintf(stderr, "usage: check <repo> [--write-baseline]\n"); return 2; }
 	const char *root = argv[1];
 	bool write = argc > 2 && strcmp(argv[2], "--write-baseline") == 0;
+	if (!self_test()) return 2;
 	scan_dir(root, "src");
 	qsort(g_v, g_nv, sizeof(Violation), cmp_v);
 	char bpath[MAX_PATH];

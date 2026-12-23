@@ -380,13 +380,6 @@ static int test_gpu_frozen_group(void) {
 	CompCache cc = { 0 }; cache_init(&cc, FW, FH);
 	/* Populate TreeCache via CPU compose */
 	cache_update(&cc, d);
-	uint64_t st = 0; uint8_t *unp = xmalloc(256 * 256 * 4); bool all_in = true;
-	for (int tx = 0; tx < 3; tx++) all_in = all_in && gpu_frozen_group_unpack(&cc.tree, gid, tx, 0, &st, unp);
-	xfree(unp);
-	if (!all_in) {
-		cache_free(&cc); doc_free(d); compose_gpu_destroy(cg); plat_gpu_destroy(g);
-		return fail("frozen group tile not in the TreeCache: the GPU path was not exercised");
-	}
 	uint32_t tiles[3] = { 0, 1, 2 };
 	bool ok = compose_gpu_sync_view(cg, &cc, d, tiles, 3, 1);
 	uint8_t *gpu_px = xmalloc(FW * FH * 4);

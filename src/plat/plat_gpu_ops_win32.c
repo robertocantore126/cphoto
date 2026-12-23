@@ -239,7 +239,7 @@ static bool ops_ensure_dev(ID3D11Device *dev) {
 bool plat_gpu_drag_compose(PlatGpu *g, const PlatGpuDragParams *dp,
 	const float *below_rgba, const float *moved_rgba,
 	const float *moved_mask, const float *above_rgba, float *out_rgba) {
-	if (false || !g || !dp || !moved_rgba || !out_rgba) return false;
+	if (!g || !dp || !moved_rgba || !out_rgba) return false;
 	if (dp->w <= 0 || dp->h <= 0 || dp->mov_w <= 0 || dp->mov_h <= 0) return false;
 	void *vdev = NULL, *vctx = NULL;
 	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
@@ -309,7 +309,7 @@ static const char *HLSL_MIP_BOX =
 
 bool plat_gpu_mip_downsample(PlatGpu *g, const uint8_t *src_rgba8, int sw, int sh,
 	uint8_t *dst_rgba8, int dw, int dh) {
-	if (false || !g || !src_rgba8 || !dst_rgba8 || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
+	if (!g || !src_rgba8 || !dst_rgba8 || sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
 		return false;
 	void *vdev = NULL, *vctx = NULL;
 	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
@@ -344,7 +344,7 @@ bool plat_gpu_mip_downsample(PlatGpu *g, const uint8_t *src_rgba8, int sw, int s
 	return ok;
 }
 
-/* ---- G3: GPU compute shaders for heavy neighbourhood filters (CPHOTO_GPU_FILTERS) ---- */
+/* ---- G3: GPU compute shaders for heavy neighbourhood filters ---- */
 
 static const char *HLSL_FILT_SEP =
 "cbuffer FiltCB : register(b0) { uint w, h; int r; uint horiz; float p1, p2, p3, p4; };\n"
@@ -483,7 +483,7 @@ static void dispatch_2d(ID3D11DeviceContext *ctx, ID3D11ComputeShader *cs, ID3D1
 }
 
 bool plat_gpu_filter(PlatGpu *g, const PlatGpuFilterParams *fp, const float *in_rgba, float *out_rgba) {
-	if (false || !g || !fp || !in_rgba || !out_rgba || fp->w <= 0 || fp->h <= 0)
+	if (!g || !fp || !in_rgba || !out_rgba || fp->w <= 0 || fp->h <= 0)
 		return false;
 	void *vdev = NULL, *vctx = NULL;
 	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
@@ -637,7 +637,7 @@ static const char *HLSL_WARP =
 "}\n";
 
 bool plat_gpu_warp(PlatGpu *g, const PlatGpuWarpParams *wp, const float *in_rgba, float *out_rgba) {
-	if (false || !g || !wp || !in_rgba || !out_rgba ||
+	if (!g || !wp || !in_rgba || !out_rgba ||
 		wp->src_w <= 0 || wp->src_h <= 0 || wp->dst_w <= 0 || wp->dst_h <= 0) return false;
 	void *vdev = NULL, *vctx = NULL;
 	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
@@ -685,7 +685,7 @@ static const char *HLSL_FX_TENT =
 "}\n";
 
 bool plat_gpu_fx_tent(PlatGpu *g, float *map, int w, int h, int r, const float *kern) {
-	if (false || !g || !map || !kern || w <= 0 || h <= 0 || r <= 0) return false;
+	if (!g || !map || !kern || w <= 0 || h <= 0 || r <= 0) return false;
 	void *vdev = NULL, *vctx = NULL;
 	if (!plat_gpu_raw(g, &vdev, &vctx)) return false;
 	ID3D11Device *dev = vdev;

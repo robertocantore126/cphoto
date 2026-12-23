@@ -1,5 +1,5 @@
-/* S3 first slice: Asynchronous render thread for CPU prefix and CPU tile jobs
- * (CPHOTO_RENDER_THREAD). Moves compose_gpu_run_cpu_jobs off the UI thread onto a
+/* S3 first slice: Asynchronous render thread for CPU prefix and CPU tile jobs.
+ * Moves compose_gpu_run_cpu_jobs off the UI thread onto a
  * deadline-scheduled worker reading an immutable CoW Document snapshot, so the UI
  * presents the old tile contents immediately and swaps in finished tiles next frame.
  * R3: results are keyed per tile: a prefix result is valid for
@@ -101,7 +101,6 @@ void render_thread_drop(void) {
 }
 
 bool render_thread_pending(void) {
-	if (false) return false;
 	rt_harvest();
 	for (int i = 0; i < g_rt.nr; i++) if (!g_rt.run[i]->prefetch) return true;
 	for (int i = 0; i < g_rt.nready; i++) if (!g_rt.ready[i]->prefetch) return true;
@@ -109,7 +108,7 @@ bool render_thread_pending(void) {
 }
 
 void render_thread_requeue_ready(CompCache *c, const Document *d) {
-	if (!c || !d || !c->gpu_dirty || false) return;
+	if (!c || !d || !c->gpu_dirty) return;
 	rt_harvest();
 	int nt = c->tw * c->th;
 	if (g_rt.ndef > 0 && g_rt.nr < RT_MAX_RUN && g_rt.nr + g_rt.nready < RT_MAX_READY) { /* room again: the turned-away tiles get another sync */
@@ -151,7 +150,7 @@ static bool batch_covers(const RenderBatch *b, const Document *d, const GpuCpuJo
 /* Only this sync's tiles: a result consumed by another batch's sync was uploaded where nothing drew
  * it later (the view syncs 8 tiles at a time), and its tile stayed a hole. */
 void render_thread_upload_ready(CompGpu *cg, const Document *d, const uint32_t *tiles, int ntiles, int from, int step, uint64_t part_fp) {
-	if (!cg || !d || false) return;
+	if (!cg || !d) return;
 	rt_harvest();
 	g_rt.njust = 0; g_rt.just_rev = d->struct_rev;
 	for (int i = 0; i < g_rt.nready; ) {
@@ -182,7 +181,7 @@ void render_thread_upload_ready(CompGpu *cg, const Document *d, const uint32_t *
 /* Submit a new batch only for tiles not already running or ready (R3). */
 int render_thread_submit_missing(CompGpu *cg, const Document *d, GpuCpuJob *jobs, int njobs,
                                  int from, int step, uint64_t part_fp) {
-	if (!d || !jobs || njobs <= 0 || false) return 0;
+	if (!d || !jobs || njobs <= 0) return 0;
 	/* a prefix result lands only in its CG_CP_PART slot: in a temp slot it leaked and seeded nothing */
 	int na = 0;
 	for (int j = 0; j < njobs; j++)
@@ -231,7 +230,7 @@ int render_thread_submit_missing(CompGpu *cg, const Document *d, GpuCpuJob *jobs
 /* R6/Z4: Submit next-zoom prefetch tiles as a lowest-priority render-thread job. Never runs inline
  * on the UI thread; returns false when the job cannot be queued. */
 bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int ntiles, int step, int tw) {
-	if (!d || !tiles || ntiles <= 0 || step <= 1 || tw <= 0 || compose_gpu_tf_active() || false) return false;
+	if (!d || !tiles || ntiles <= 0 || step <= 1 || tw <= 0 || compose_gpu_tf_active()) return false;
 	rt_harvest();
 	if (g_rt.nr >= RT_MAX_RUN) return false;
 	GpuCpuJob jobs[2]; int nm = 0;
@@ -272,7 +271,7 @@ bool render_thread_submit_prefetch(const Document *d, const uint32_t *tiles, int
 
 /* Upload finished next-step prefetch tiles on the UI thread; drop results from an older document edit. */
 void render_thread_upload_prefetch(CompGpu *cg, const Document *d, ViewTileStore *vt, int tw) {
-	if (!cg || !d || !vt || false || false) return;
+	if (!cg || !d || !vt) return;
 	int nt = view_tiles_doc_nt(vt);
 	rt_harvest();
 	bool tf_on = compose_gpu_tf_active();
@@ -297,7 +296,6 @@ void render_thread_upload_prefetch(CompGpu *cg, const Document *d, ViewTileStore
 
 /* S3 later: Synchronous tools (eyedropper, Sample All Layers, Select Subject) wait with a deadline. */
 bool render_thread_wait_deadline(double timeout_ms) {
-	if (false) return true;
 	PC_ZONE_BEGIN("rt.wait_deadline", CAT_UI);
 	rt_harvest();
 	uint64_t deadline = job_deadline_from_ms(timeout_ms);

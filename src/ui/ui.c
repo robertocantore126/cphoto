@@ -491,7 +491,7 @@ int ui_number(Ui *u, uint32_t id, Rect r, float *v, float lo, float hi, float pe
 		else if (u->edit_commit) {
 			if (u->edit[0]) {
 				const char *ep = u->edit;
-				double val = true ? eval_expr_add(&ep) : atof(u->edit);
+				double val = eval_expr_add(&ep);
 				float nv = fclamp((float)val, lo, hi);
 				if (decimals <= 0) nv = roundf(nv);
 				*v = nv;

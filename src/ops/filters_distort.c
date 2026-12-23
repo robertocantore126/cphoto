@@ -1,4 +1,4 @@
-/* Extended filters Part 2: Pixelate, Distort, Render, Stylize, Other (FX8, CPHOTO_FILTERS_EX).
+/* Extended filters Part 2: Pixelate, Distort, Render, Stylize, Other (FX8).
  * Port of photocraft-algo's pixelate.rs, distort.rs, distort2.rs, render.rs, stylize.rs, other.rs. */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "filters.h"

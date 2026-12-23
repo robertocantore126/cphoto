@@ -5,6 +5,7 @@ tracer every subsystem must report to, measuring rules, and the git rules. `buil
 `tools/check.c` first; a new violation fails the build, and `tools/check-baseline.txt` (known
 debt) may only shrink. Open work is in `docs/PLAN.md`, the only plan.
 
+- Sources: one folder per module under `src/` (table in RULES 4.1). A new `.c` file is built automatically; its name decides its folder and layer.
 - Build: `build.bat` (about 40 s with its command contract). Rule check only: `build.bat check`.
 - After changing pointers, sizes or lifetimes: `build.bat asan` (memory errors) and `build.bat analyze`. See RULES 4.3.
 - A command must not make its pixels before it returns: RULES 4.4 says what to use, `tests/test_fast_path.c` checks it.

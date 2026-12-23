@@ -1,4 +1,4 @@
-/* Editable Keyboard Shortcuts modal and runtime override dispatch (IN9, gated by CPHOTO_SHORTCUTS). */
+/* Editable Keyboard Shortcuts modal and runtime override dispatch (IN9). */
 #define PC_MEM_TAG MEM_UI
 #include "gui_dialog.h"
 #include <shlobj.h>

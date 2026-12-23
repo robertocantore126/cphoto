@@ -468,6 +468,8 @@ LPCWSTR app_puppet_cursor(App *a);
 bool tf_preview_begin(App *a, const int *idx, int n, bool use_sel, Rect frame);
 void tf_preview_update(App *a, const double rect[4], const double quad[4][2]);
 /* app_tf_premask.c: the preview of layers whose commit moves only their mask (fill, adjustment, group) */
+bool tfp_all_sharp(const Document *d, const int *idx, int n, int tex_max, double scale); /* app_tf_flat.c */
+bool tfp_can_flatten(const Document *d, const int *idx, int n, bool any, int *out_rep, int *out_grp, int *out_lo, int *out_hi);
 int tfm_begin(Document *d, const int *idx, int n, int *keep);
 void tfm_update(Session *s, const Homography *h);
 void tfm_end(Session *s);

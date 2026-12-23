@@ -47,7 +47,7 @@ static bool worker_sync_box(CompGpu *cg, const Document *d, ViewTileStore *vt,
                             int vtx0, int vty0, int vtx1, int vty1, int step,
                             uint64_t t0, uint64_t budget) {
 	uint32_t stack_ord[256], batch[64];
-	int max_o = (step >= 16 && true) ? 4096 : 256;
+	int max_o = step >= 16 ? 4096 : 256;
 	uint32_t *order = max_o > 256 ? (uint32_t *)pc_alloc((size_t)max_o * sizeof(uint32_t), MEM_SCRATCH) : stack_ord;
 	int no = 0, nb = 0;
 	bool ok = true;

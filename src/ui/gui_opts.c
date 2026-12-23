@@ -307,8 +307,7 @@ void gui_options_bar(App *a, Rect bar) {
 		hand_zoom_bar(a, bar, "hand");
 		break;
 	case TOOL_ROTATE_VIEW:
-		if (true) rotate_view_bar(a, bar);
-		else preview_bar(a, bar, 4);
+		rotate_view_bar(a, bar);
 		break;
 	case TOOL_ZOOM:
 		hand_zoom_bar(a, bar, "zoom-in");

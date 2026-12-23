@@ -1,4 +1,4 @@
-/* Pen tools & Paths panel (TO9, CPHOTO_PEN_PATHS). */
+/* Pen tools & Paths panel (TO9). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include <math.h>

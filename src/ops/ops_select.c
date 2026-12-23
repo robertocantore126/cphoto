@@ -311,6 +311,38 @@ static void sel_mod_tile_fn(Surface *dst, const Surface *src, Rect r, const void
 	xfree(out); xfree(mask);
 }
 
+typedef struct { Tile **t; uint8_t def; volatile long found; } SelAny;
+
+static void sel_any_worker(void *ctx, int i) {
+	SelAny *a = ctx;
+	const uint8_t *p = tile_pin(a->t[i]);
+	size_t n = (size_t)TILE_SIZE * TILE_SIZE, k = 0;
+	while (k < n && p[k] == a->def) k++;
+	tile_unpin(a->t[i]);
+	if (k < n) plat_inc(&a->found);
+}
+
+/* sel_normalize for a selection whose tiles are not computed yet: a few of them, spread over the picture, until one has
+ * a selected pixel. Without this a selection with nothing in it stays on and every tool does nothing inside it. */
+static void sel_fill_or_drop(Document *d) {
+	Surface *s = &d->selection;
+	Tile **t = xmalloc(sizeof(Tile *) * (size_t)imax(1, s->count));
+	int n = 0, k = 0, nb = imin(par_threads(), 64);
+	for (int i = 0; i < s->cap && n < s->count; i++) if (s->slots[i].t) t[n++] = s->slots[i].t;
+	int groups = (n + nb - 1) / nb;
+	SelAny a = { NULL, s->defbytes[0], 0 };
+	for (int g = 0; g < groups && !a.found; g++) {
+		Tile *some[64];
+		for (k = 0; k < nb && g + k * groups < n; k++) some[k] = t[g + k * groups];
+		a.t = some;
+		par_for(k, sel_any_worker, &a);
+	}
+	xfree(t);
+	if (a.found) { defer_fill(s); return; }
+	surface_clear(s);
+	d->has_selection = false;
+}
+
 static Rect sel_mod_apply(Document *d, int kind, int pad, float val, bool canvas_bounds) {
 	if (!d || !d->has_selection || val <= 0.0f) return rect_make(0, 0, 0, 0);
 	Rect r = sel_work_rect(d, kind == SEL_MOD_CONTRACT ? 2 : pad);
@@ -319,7 +351,7 @@ static Rect sel_mod_apply(Document *d, int kind, int pad, float val, bool canvas
 	if ((int64_t)rect_w(r) * rect_h(r) > 512LL * 512LL && pad <= 128) {
 		DeferOp op = { .fn = sel_mod_tile_fn, .params = &mp, .psize = sizeof mp, .all_tiles = true };
 		surface_defer_op(&d->selection, r, &op);
-		defer_fill(&d->selection);
+		sel_fill_or_drop(d);
 		return r;
 	}
 	int w = rect_w(r), h = rect_h(r);
@@ -434,7 +466,6 @@ static bool sel_mean_color_tiled(const Document *d, const Layer *l, bool all_lay
 
 Rect op_select_grow(Document *d, const Layer *l, float tolerance, bool all_layers) {
 	if (!d || !d->has_selection) return rect_make(0, 0, 0, 0);
-	/* CPHOTO_SELECT_OPS always on */
 	uint8_t mean[4];
 	if (!sel_mean_color_tiled(d, l, all_layers, mean)) return rect_make(0, 0, 0, 0);
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
@@ -491,7 +522,6 @@ static void similar_tile_worker(void *ctx, int ti) {
 
 Rect op_select_similar(Document *d, const Layer *l, float tolerance, bool all_layers) {
 	if (!d || !d->has_selection) return rect_make(0, 0, 0, 0);
-	/* CPHOTO_SELECT_OPS always on */
 	uint8_t mean[4];
 	if (!sel_mean_color_tiled(d, l, all_layers, mean)) return rect_make(0, 0, 0, 0);
 	int tw = (d->w + TILE_SIZE - 1) / TILE_SIZE, th = (d->h + TILE_SIZE - 1) / TILE_SIZE, nt = tw * th;
@@ -720,7 +750,6 @@ static void cr_defer_tile_fn(Surface *dst, const Surface *old_sel, Rect r, const
 
 Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, SelOp op) {
 	if (!d || !o) return rect_make(0, 0, 0, 0);
-	/* CPHOTO_SELECT_OPS always on */
 	const Layer *src_l = (l && l->kind == LAYER_RASTER) ? l : NULL;
 	ColorRangeOptions oc = *o;
 	if (!oc.prepared) op_color_range_prepare(&oc);
@@ -737,7 +766,7 @@ Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, Sel
 			DeferOp dop = { .fn = cr_defer_tile_fn, .params = &cd, .psize = sizeof cd, .free_params = cr_defer_free, .all_tiles = true };
 			surface_defer_op(&d->selection, work, &dop);
 			d->has_selection = true;
-			defer_fill(&d->selection);
+			sel_fill_or_drop(d);
 		}
 		return rect_union(old, work);
 	}

@@ -185,7 +185,7 @@ void spill_unregister_evictor(SpillEvictCb cb, void *ctx);
 int64_t spill_evictors_run(int64_t target, bool wait, uint64_t until, int64_t most);
 int64_t spill_budgeted(void); /* the bytes the limit is compared with */
 
-/* M1 (CPHOTO_UNIFIED_BUDGET2): process-wide memory budgets and working-set admission control
+/* M1: process-wide memory budgets and working-set admission control
  * (ported from PhotoCraft crates/raster/src/memory.rs). */
 typedef struct {
 	int64_t ceiling;          /* configured unified budget (or default half RAM - 512 MB) */

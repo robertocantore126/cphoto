@@ -41,10 +41,6 @@ void chunk_ctrl_record(CompChunkCtrl *cc, int units, double elapsed_ms) {
 }
 
 /* ---- Shared CSR child index for CPU compositor (T4: keyed on topo_rev + parent_rev) ---- */
-static _Thread_local DocKidTree t_kids;
-
-void compose_kids_swap(DocKidTree *k) { DocKidTree t = t_kids; t_kids = *k; *k = t; }
-
 static void kids_build(DocKidTree *k, const Document *d) {
 	int n = d->nlayers;
 	PC_ZONE_BEGIN("compose.kids", CAT_WORKER);
@@ -90,20 +86,12 @@ static void kids_build(DocKidTree *k, const Document *d) {
 
 static const DocKidTree *kids_active(const Document *d) {
 	if (!d || d->nlayers <= 32) return NULL;
-	if (false)
-		return t_kids.n == d->nlayers ? &t_kids : NULL;
 	const DocKidTree *k = d->kids;
 	return (k && k->n == d->nlayers && k->topo_rev == d->topo_rev && k->parent_rev == d->parent_rev) ? k : NULL; /* same count, new order: stale */
 }
 
 void compose_kids_ensure(const Document *d) {
 	int n = d ? d->nlayers : 0;
-	if (false) {
-		if (n <= 32) { t_kids.n = 0; return; }
-		if (d->struct_rev != 0 && d->id == t_kids.doc_id && d->struct_rev == t_kids.struct_rev && t_kids.n == n) return;
-		kids_build(&t_kids, d);
-		return;
-	}
 	if (n <= 32) return;
 	Document *md = (Document *)d;
 	while (plat_cas(&md->kids_lock, 1, 0) != 0) {}

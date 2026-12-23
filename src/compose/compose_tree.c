@@ -160,7 +160,6 @@ static size_t g_tree_floor = 64ULL << 20;
 #define TREE_CACHE_FLOOR g_tree_floor
 void tree_cache_set_floor(size_t bytes) { g_tree_floor = bytes; }
 size_t tree_cache_limit(const TreeCache *tc) {
-	if (false) return tc->budget;
 	int64_t b = spill_active_budget();
 	if (b <= 0) return tc->budget;
 	int64_t allowed = (int64_t)tc->bytes + spill_room() - b / 10;
@@ -174,19 +173,17 @@ size_t tree_cache_limit(const TreeCache *tc) {
 static int64_t tree_cache_spill_cb(int64_t need_bytes, void *ctx) {
 	TreeCache *tc = (TreeCache *)ctx;
 	if (!tc || !tc->slots || need_bytes <= 0) return 0;
-	bool bounded = true;
 	int64_t freed = 0;
 	for (;;) {
 		int n = 0;
 		plat_rw_exclusive(&tc->lock);
-		bool keep_floor = bounded || true;
-		while (freed < need_bytes && (!bounded || n < 16) && (!keep_floor || tc->bytes > TREE_CACHE_FLOOR)) {
+		while (freed < need_bytes && n < 16 && tc->bytes > TREE_CACHE_FLOOR) {
 			TreeTile *v = tree_cache_pick_victim(tc, NULL);
 			if (!v) break;
 			size_t tb = tile_bytes(v); evict_one(tc, v); freed += (int64_t)tb; n++;
 		}
 		plat_rw_exclusive_done(&tc->lock);
-		if (!n || freed >= need_bytes || !bounded) break;
+		if (!n || freed >= need_bytes) break;
 	}
 	return freed;
 }

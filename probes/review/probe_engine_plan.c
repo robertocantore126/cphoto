@@ -34,13 +34,6 @@ static int frozen_group_probe(void) {
 
 	CompCache cc = { 0 }; cache_init(&cc, W, H);
 	cache_update(&cc, d);
-	uint8_t *tmp = xmalloc(256 * 256 * 4);
-	for (int tx = 0; tx < 3; tx++) {
-		uint64_t st = 0;
-		bool ok = gpu_frozen_group_unpack(&cc.tree, gid, tx, 0, &st, tmp);
-		printf("frozen: tile %d unpack=%d stamp=%llu\n", tx, ok, (unsigned long long)st);
-	}
-	xfree(tmp);
 	uint32_t tiles[3] = { 0, 1, 2 };
 	bool ok = compose_gpu_sync_view(cg, &cc, d, tiles, 3, 1);
 	uint8_t *gpu_px = xmalloc((size_t)W * H * 4);

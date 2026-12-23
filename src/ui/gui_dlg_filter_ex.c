@@ -1,4 +1,4 @@
-/* Extended Filter dialogs, live canvas preview, and Last Filter replay (FX8, CPHOTO_FILTERS_EX). */
+/* Extended Filter dialogs, live canvas preview, and Last Filter replay (FX8). */
 #define PC_MEM_TAG MEM_UI
 #include "gui_dialog.h"
 #include "gui_live.h"

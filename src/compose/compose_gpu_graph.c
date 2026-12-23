@@ -1,4 +1,4 @@
-/* S1 first slice: Retained GPU render graph (CPHOTO_GRAPH).
+/* S1 first slice: Retained GPU render graph.
  * Caches isolated groups and contiguous top-level Normal runs per (node, tile, level)
  * in the GPU pool so clean subtrees emit as a single GPU_OP_RASTER entry instead of
  * walking hundreds/thousands of layers per tile. Evicts by rebuild cost * recency.
@@ -404,7 +404,7 @@ static void gg_size_table(GpuGraph *gg, const Document *d) {
 }
 
 void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts, bool same_frame) {
-	if (!gg || !d || !ts || !ts->kid_start || false) return;
+	if (!gg || !d || !ts || !ts->kid_start) return;
 	gg->npending = 0;
 	int n = d->nlayers;
 	uint64_t tfv = compose_gpu_tf_ver();
@@ -488,7 +488,7 @@ void gpu_graph_sync(GpuGraph *gg, const Document *d, const GpuTreeState *ts, boo
 
 bool gpu_graph_lookup(GpuGraph *gg, int li, int tx, int ty, int step, uint64_t cur_gen,
                       uint32_t *out_buf, uint32_t *out_slot, int *out_skip_k) {
-	if (!gg || li < 0 || li >= gg->nlayers || false) return false;
+	if (!gg || li < 0 || li >= gg->nlayers) return false;
 	int ni = gg->layer_to_node[li];
 	if (ni < 0 || ni >= gg->nnodes) return false;
 	const GraphNode *gn = &gg->nodes[ni];
@@ -626,7 +626,7 @@ static void gg_pop_harvest(GpuGraph *gg, PlatGpuRes *res) {
 }
 
 void gpu_graph_populate(GpuGraph *gg, PlatGpuRes *res, const Document *d, const GpuTreeState *ts, uint64_t cur_gen) {
-	if (!gg || !res || !d || false) return;
+	if (!gg || !res || !d) return;
 	gg_pop_harvest(gg, res);
 	if (gg->npending <= 0 || gg->pop_running) { if (gg->npending > 0 && gg->pop_running) gg->npending = 0; return; }
 	int np = gg->npending;
@@ -658,7 +658,7 @@ void gpu_graph_populate(GpuGraph *gg, PlatGpuRes *res, const Document *d, const 
 /* S1 later: Seed a GPU tile from the highest clean pass-through/adjustment backdrop checkpoint. */
 bool gpu_graph_seed_tile(GpuGraph *gg, int tx, int ty, int step, uint64_t cur_gen,
                          int *io_best_li, uint32_t *out_buf, uint32_t *out_slot, bool *out_has_seed) {
-	if (!gg || false) return false;
+	if (!gg) return false;
 	const uint8_t lvl = 0;
 	if (step > 1) return false; /* see GraphNode */
 	bool hit = false;
@@ -686,7 +686,7 @@ bool gpu_graph_seed_tile(GpuGraph *gg, int tx, int ty, int step, uint64_t cur_ge
 /* GIMP-style lazy per-group CPU projection cache (works at any zoom shift and on render_thread). */
 bool compose_graph_cpu_group_get(const Document *d, const Layer *g, int tx, int ty, int shift, int w, int h, float *out_rgba, uint64_t *out_fp) {
 	if (out_fp) *out_fp = 0ULL;
-	if (!d || !g || tx < 0 || ty < 0 || shift < 0 || shift > 6 || w <= 0 || h <= 0 || false) return false;
+	if (!d || !g || tx < 0 || ty < 0 || shift < 0 || shift > 6 || w <= 0 || h <= 0) return false;
 	if (g->knockout != 0 || gg_fx_on(g) || gg_has_knockout_below(d, g->id, 0)) return false;
 	if (g->blend == BLEND_PASS_THROUGH && !gg_pass_group_iso_ok(d, g->id, 0)) return false;
 	int cnt = 0;
@@ -705,11 +705,12 @@ bool compose_graph_cpu_group_get(const Document *d, const Layer *g, int tx, int 
 		hit = true;
 	}
 	plat_rw_shared_done(lk);
+	if (hit) PC_COUNT(C_GROUP_PIC_HIT, 1); else PC_COUNT(C_GROUP_PIC_MISS, 1);
 	return hit;
 }
 
 void compose_graph_cpu_group_put(const Document *d, const Layer *g, int tx, int ty, int shift, int w, int h, uint64_t fp, const float *rgba) {
-	if (!d || !g || !rgba || !fp || tx < 0 || ty < 0 || shift < 0 || shift > 6 || w <= 0 || h <= 0 || false) return;
+	if (!d || !g || !rgba || !fp || tx < 0 || ty < 0 || shift < 0 || shift > 6 || w <= 0 || h <= 0) return;
 	uint8_t *tmp = (uint8_t *)pc_alloc((size_t)w * (size_t)h * 4u, MEM_SCRATCH);
 	raster_pack_rgba8_simd(tmp, rgba, w * h);
 	cpu_gg_put(d->id, g->id | (1ULL << 62), fp, tx, ty, (uint8_t)shift, w, h, tmp);

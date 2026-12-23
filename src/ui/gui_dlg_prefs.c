@@ -1,4 +1,4 @@
-/* Live Preferences modal and persistence (UX9, gated by CPHOTO_PREFS). */
+/* Live Preferences modal and persistence (UX9). */
 #define PC_MEM_TAG MEM_UI
 #include "gui_dialog.h"
 #include <shlobj.h>

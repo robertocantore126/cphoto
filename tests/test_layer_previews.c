@@ -1,7 +1,7 @@
 /* Gate: the Layers panel's previews (gui_thumbs.c, compiled in). Whatever the size of the document
  * and of the preview, it is the average of what it covers; it follows edits; making it never
  * computes or reads a large layer on the interface's thread; and what is kept stays bounded. */
-#include "../src/gui_thumbs.c"
+#include "gui_thumbs.c"
 #include "ops.h"
 #include <stdio.h>
 #include <string.h>

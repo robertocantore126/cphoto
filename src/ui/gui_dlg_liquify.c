@@ -1,4 +1,4 @@
-/* Interactive Liquify workspace dialog (FX8, CPHOTO_FILTERS_EX, Ctrl+Shift+X).
+/* Interactive Liquify workspace dialog (FX8, Ctrl+Shift+X).
  * Lets the user warp, reconstruct, smooth, twirl, pucker, bloat, push-left, freeze/thaw on a
  * fast bilinear proxy canvas, then resamples the full-resolution layer on OK. */
 #define PC_MEM_TAG MEM_UI

@@ -29,7 +29,7 @@ for /f "delims=" %%g in ('git rev-parse --short HEAD 2^>nul') do set GIT_REV=%%g
 cl /nologo /std:c17 /MP %OPT% /W3 %BUGS% /D_CRT_SECURE_NO_WARNINGS /DUNICODE /D_UNICODE /DCPHOTO_GIT_REV=\"%GIT_REV%\" %INC% /Foobj\ %ALL_SRC% /Fe:obj\cphoto-candidate.exe ^
 	user32.lib gdi32.lib comdlg32.lib shell32.lib gdiplus.lib ole32.lib oleaut32.lib windowscodecs.lib d3d11.lib d3dcompiler.lib d2d1.lib dwrite.lib shcore.lib dwmapi.lib ^
 	/link %LOPT% /SUBSYSTEM:WINDOWS || exit /b 1
-rem The LLM contract gate (src\llm_selftest.c): every filter, adjustment, operation and MCP tool
+rem The LLM contract gate (src\engine\llm_selftest.c): every filter, adjustment, operation and MCP tool
 rem is validated and exercised on the candidate; cphoto.exe is replaced only when it passes.
 if exist obj\llm_selftest.txt del obj\llm_selftest.txt
 start "" /wait obj\cphoto-candidate.exe --llm-selftest obj\llm_selftest.txt

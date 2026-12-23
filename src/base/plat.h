@@ -210,7 +210,7 @@ bool plat_gpu_drag_set(PlatGpu *g, int which, const uint8_t *rgba, int w, int h,
 bool plat_gpu_drag_draw(PlatGpu *g, const PlatGpuViewParams *vp, const float inv[9], float front, bool soft);
 void plat_gpu_drag_shutdown(void);
 
-/* G1 (CPHOTO_GPU_DRAG): GPU drag overlay (BELOW + moved(offset/quad) + ABOVE). */
+/* G1: GPU drag overlay (BELOW + moved(offset/quad) + ABOVE). */
 typedef struct {
 	int w, h;
 	int mov_w, mov_h;
@@ -225,11 +225,11 @@ bool plat_gpu_drag_compose(PlatGpu *g, const PlatGpuDragParams *dp,
                            const float *moved_mask, const float *above_rgba,
                            float *out_rgba);
 
-/* G2 (CPHOTO_GPU_MIPS): GPU box-filter display mip chain matching CPU mip_rows rounding exactly. */
+/* G2: GPU box-filter display mip chain matching CPU mip_rows rounding exactly. */
 bool plat_gpu_mip_downsample(PlatGpu *g, const uint8_t *src_rgba8, int sw, int sh,
                              uint8_t *dst_rgba8, int dw, int dh);
 
-/* G3 (CPHOTO_GPU_FILTERS): D3D11 compute shaders for heavy neighbourhood filters. */
+/* G3: D3D11 compute shaders for heavy neighbourhood filters. */
 typedef enum {
 	GPU_FILTER_GAUSSIAN = 0,
 	GPU_FILTER_BOX,

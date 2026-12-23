@@ -60,7 +60,7 @@ bool pcc_write_doc_preview(FILE *f, const Document *d) {
 		pw = d->preview->w;
 		ph = d->preview->h;
 	} else {
-		int shift = 0, lim = false ? 512 : 1024;
+		int shift = 0, lim = 1024;
 		while (shift < 10 && ((d->w >> shift) > lim || (d->h >> shift) > lim)) shift++;
 		pw = imax(1, (d->w + (1 << shift) - 1) >> shift);
 		ph = imax(1, (d->h + (1 << shift) - 1) >> shift);

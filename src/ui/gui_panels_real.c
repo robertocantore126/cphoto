@@ -1,4 +1,4 @@
-/* Real dock panel implementations (UX4, CPHOTO_PANELS_REAL): Navigator, Histogram, Info,
+/* Real dock panel implementations (UX4): Navigator, Histogram, Info,
  * Swatches, Gradients, Patterns, Channels and History (with Snapshots). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"

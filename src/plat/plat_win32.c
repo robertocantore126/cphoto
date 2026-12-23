@@ -118,13 +118,11 @@ size_t plat_utf8_to_utf16(const char *s, wchar_t *out, size_t cap) {
 
 void *plat_alloc_large(size_t bytes) {
 	if (bytes == 0) return NULL;
-	if (true) {
-		SIZE_T lp = GetLargePageMinimum();
-		if (lp > 0) {
-			size_t sz = (bytes + (size_t)lp - 1u) & ~((size_t)lp - 1u);
-			void *p = VirtualAlloc(NULL, sz, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
-			if (p) return p;
-		}
+	SIZE_T lp = GetLargePageMinimum();
+	if (lp > 0) {
+		size_t sz = (bytes + (size_t)lp - 1u) & ~((size_t)lp - 1u);
+		void *p = VirtualAlloc(NULL, sz, MEM_RESERVE | MEM_COMMIT | MEM_LARGE_PAGES, PAGE_READWRITE);
+		if (p) return p;
 	}
 	return pc_alloc(bytes, MEM_TILE);
 }

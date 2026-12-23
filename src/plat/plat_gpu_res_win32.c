@@ -304,7 +304,7 @@ PlatGpuRes *plat_gpu_res_create(PlatGpu *g) {
 	ID3D11Device_CreateBuffer(r->dev, &cbd, NULL, &r->cb_view);
 
 	r->luts1d_buf = res_sbuf(r->dev, 4, RES_MAX_LUTS * 256u, false, &r->luts1d_srv, NULL);
-	r->upload_ring = false ? (16u << 20) : (32u << 20);
+	r->upload_ring = 32u << 20;
 	D3D11_BUFFER_DESC ubd = { r->upload_ring, D3D11_USAGE_DYNAMIC, D3D11_BIND_SHADER_RESOURCE, D3D11_CPU_ACCESS_WRITE, 0, 0 };
 	if (FAILED(ID3D11Device_CreateBuffer(r->dev, &ubd, NULL, &r->upload_buf)) && r->upload_ring > (16u << 20)) {
 		r->upload_ring = 16u << 20; ubd.ByteWidth = r->upload_ring;

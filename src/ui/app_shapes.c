@@ -1,4 +1,4 @@
-/* Shape tools & Shape Properties (TO8, CPHOTO_SHAPES_TOOL). */
+/* Shape tools & Shape Properties (TO8). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "gui_dialog.h"

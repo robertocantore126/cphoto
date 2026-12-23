@@ -348,7 +348,7 @@ void doc_hot_mark(Document *d, int index) {
 }
 
 const DocHotTable *doc_hot_ensure(const Document *d) {
-	if (!d || false) return NULL;
+	if (!d) return NULL;
 	Document *md = (Document *)d;
 	while (plat_cas(&md->hot_lock, 1, 0) != 0) {}
 	DocHotTable *h = md->hot;

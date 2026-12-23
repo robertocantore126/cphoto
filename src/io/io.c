@@ -401,7 +401,7 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 	l.blend = (blend >= 0 && blend < BLEND_COUNT) ? (BlendMode)blend : BLEND_NORMAL;
 	int lidx = doc_insert_layer(d, d->nlayers, &l);
 	Layer *dl = (Layer *)d->layers[lidx];
-	size_t tb = surface_tile_bytes(&dl->pixels); bool lazy = true && ver >= 6 && dl->kind == LAYER_RASTER && !(flags[0] & 2) && (!dl->visible || dl->opacity <= 0.0f);
+	size_t tb = surface_tile_bytes(&dl->pixels); bool lazy = ver >= 6 && dl->kind == LAYER_RASTER && !(flags[0] & 2) && (!dl->visible || dl->opacity <= 0.0f);
 	PccLazyTile *px_recs = NULL, *mask_recs = NULL; int npx = 0, nmask = 0;
 	if (ok && ver >= 6) {
 		if (lazy) ok = pcc_skip_tiles(f, &dl->pixels, count, &px_recs, &npx);
@@ -753,7 +753,7 @@ bool io_save(const Document *d, const wchar_t *path, int jpeg_quality, char *err
 	if (io_is_native(path)) {
 		ok = pcc_prepare_save_layers(d, err, errcap) && save_native(d, path, err, errcap);
 		if (!ok && err && errcap && !err[0]) snprintf(err, errcap, "Could not write the document.");
-	} else if (psd_is_path(path) && true) {
+	} else if (psd_is_path(path)) {
 		ok = psd_save(d, path, _wcsicmp(ext_of(path), L"psb") == 0, err, errcap);
 	} else {
 		SpillStats ss;

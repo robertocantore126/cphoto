@@ -1,4 +1,4 @@
-/* Recent files list and start-screen integration (UX8, gated by CPHOTO_UX_FILES). */
+/* Recent files list and start-screen integration (UX8). */
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "plat.h"

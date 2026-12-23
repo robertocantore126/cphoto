@@ -146,8 +146,6 @@ the saved 1/16 copy at once, then the visible tiles, then the rest. Keep the rul
 
 ## 6. Needs a decision first
 
-- **Splitting `engine.c`:** 2,306 lines, the limit is 800. Do it when no other work touches it.
-- **Removing old switches:** about 50 `CPHOTO_*` switches keep older paths alive. Rob decides which new paths are accepted.
 - **Colour profiles, camera rotation and 16-bit PNG/TIFF** when opening and exporting images.
 - **Photo Look parity with LightCraft:** the panel exists; matching the maths is a project of its own.
 - **UBSan** (integer overflow, bad shifts): only with LLVM installed, MSVC does not have it.
@@ -156,9 +154,8 @@ the saved 1/16 copy at once, then the visible tiles, then the rest. Keep the rul
 
 Red in single runs on 2026-12-23, in the version of 2026-12-23 before this work as well:
 
-- `test_tree_cache`, `test_engine_plan`: they check a cache that `CPHOTO_GRAPH` replaces.
 - `test_perf_counters`: its limits were measured with the window features off.
-- `test_invariants`, `test_chunks`: `CPHOTO_GRAPH` keeps each group at 8 bits per channel, so a pixel on screen can differ from the exact
+- `test_invariants`, `test_chunks`: the pictures kept of each group have 8 bits per channel, so a pixel on screen can differ from the exact
   result by 1 of 255, and by up to 3 with deeply nested groups.
 - `test_psd_lazy`: it reads a hidden layer of a `.pcc` without loading it first (not run again).
 

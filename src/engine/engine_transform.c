@@ -379,7 +379,6 @@ static int transform_move_set(const Document *d, int *idx, Rect *frame) {
 }
 
 bool engine_transform_apply_quad(Session *s, const double src_rect[4], const double quad[4][2], InterpMode interp, const char *label) {
-	/* CPHOTO_TRANSFORM always on */
 	char err[128];
 	if (!engine_transform_can_start(s, err, sizeof err)) {
 		if (s) snprintf(s->status, sizeof s->status, "%s", err);
@@ -401,7 +400,6 @@ bool engine_transform_apply_quad(Session *s, const double src_rect[4], const dou
 }
 
 bool engine_transform_flip_rotate_layer(Session *s, bool flip_h, bool flip_v, double rot_deg_cw, const char *label) {
-	/* CPHOTO_TRANSFORM always on */
 	char err[128];
 	if (!engine_transform_can_start(s, err, sizeof err)) {
 		if (s) snprintf(s->status, sizeof s->status, "%s", err);

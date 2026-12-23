@@ -18,7 +18,6 @@ void filter_gpu_set_override(int mode) { g_fgpu_override = mode; }
 
 bool filter_gpu_try(int kind, const FilterPass *f, int r, const float *k, float p1, float p2, int cpu_taps) {
 	if (!f || !f->in || !f->out || f->w <= 0 || f->h <= 0 || g_fgpu_override == 0) return false;
-	if (false) return false;
 	uint64_t npix = (uint64_t)f->w * (uint64_t)f->h;
 	if (g_fgpu_override < 0 && (npix < (1u << 20) || npix > (64u << 20) || cpu_taps < GPU_FILTER_MIN_TAPS)) return false;
 	PlatGpu *g = plat_gpu_shared();

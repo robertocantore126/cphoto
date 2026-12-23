@@ -22,7 +22,6 @@ typedef struct {
 	uint8_t kind[CODEC_BATCH];
 	uint32_t n[CODEC_BATCH], crc[CODEC_BATCH];
 	bool ok[CODEC_BATCH];
-	bool lazy;                        /* defer LZ4 decompression until first tile_pin */
 	int64_t raw, uniform, packed;     /* tiles written or read per kind */
 } TileCodec;
 
@@ -44,13 +43,11 @@ typedef struct {
 	size_t buf_used, buf_cap;
 	JobHandle jh;
 	volatile long failed;
-	bool lazy;
 } TileDecodeChunk;
 
 typedef struct {
 	TileDecodeChunk chunks[2];
 	int cur;
-	bool lazy;
 	int prio;
 	int64_t raw, uniform, packed;
 } TileReadBatch;
@@ -101,7 +98,7 @@ bool pcc_read_tiles(FILE *f, Surface *s, int count, TileCodec *c, TileInterner *
 /* M2 (.pcc 17): embedded 1/16 RGBA8 layer preview so coarse open needs zero full-res tile unpacks. */
 bool pcc_write_preview(FILE *f, const Surface *s, TileCodec *c);
 bool pcc_read_preview(FILE *f, Surface *s, TileCodec *c, TileInterner *in);
-/* M3: test hook (-1 = env CPHOTO_PCC_STREAM_SAVE, 0 = serial, 1 = parallel streaming). */
+/* M3: test hook (-1 = the default, 0 = serial, 1 = parallel streaming). */
 void pcc_set_stream_save_override(int mode);
 /* A fill or shape layer's raw FxGradient / ShapeData (io_fx.c): .pcc 12 and older hold the
  * shorter gradient layout, converted here. */

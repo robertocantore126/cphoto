@@ -82,7 +82,7 @@ int filter_halo(const FilterParams *p);
  * to out. Both buffers are w x h; the samples outside the rectangle are scratch. */
 void filter_apply(const FilterParams *p, const FilterPass *f);
 
-/* Extended parameters & helpers for FX8 (CPHOTO_FILTERS_EX). Kept separate from FilterParams
+/* Extended parameters & helpers for FX8. Kept separate from FilterParams
  * so legacy callers using FilterParams initializers remain unaffected. */
 typedef struct {
 	FilterParams base;
@@ -179,7 +179,7 @@ void filter_blur_gallery_rgba(const float *in, float *out, int w, int h, int kin
 /* gui_dlg_m45.c: one line the filter dialog shows when the operation is an approximation. */
 const char *gui_m45_note(FilterKind k);
 
-/* G3: runs a neighbourhood filter on the GPU (plat_gpu_filter, CPHOTO_GPU_FILTERS) over the whole
+/* G3: runs a neighbourhood filter on the GPU (plat_gpu_filter) over the whole
  * pass buffer when it is worth it: at least 1 Mpx, at most 64 Mpx, and cpu_taps (the CPU's work
  * per pixel) at least GPU_FILTER_MIN_TAPS. False = not taken (CPU path runs). kind is a
  * PlatGpuFilterKind; k / r are the CPU's own taps for the Gaussian kinds. */

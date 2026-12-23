@@ -643,7 +643,7 @@ bool app_transform_motion(App *a, double sx, double sy, int mods) {
 
 bool app_transform_release(App *a, int sx, int sy, int mods) {
 	if (!app_transform_active(a) || !g_tf.dragging) return false;
-	app_transform_motion(a, sx + 0.5, sy + 0.5, mods);
+	app_transform_motion(a, sx, sy, mods);
 	TfHitKind hk = g_tf.drag_hit.kind;
 	bool moved = g_tf.drag_moved;
 	g_tf.dragging = false;

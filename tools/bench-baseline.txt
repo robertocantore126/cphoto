@@ -1,4 +1,4 @@
-# Bench baseline for tools/bench.txt (src/bench.h). Format: <tiles composed> <allocs> <step>.
+# Bench baseline for tools/bench.txt (src/engine/bench.h). Format: <tiles composed> <allocs> <step>.
 # One line per script step, in the script's order; tests/test_bench.c enforces it on every run.
 # The list may only shrink: fix a regression, then tighten the line to the new value.
 # The counters come from the tracer; pooled per-worker scratch/arena blocks are excluded from
