@@ -323,216 +323,131 @@ static LRESULT handle_query_endsession(HWND hwnd, const App *a) {
 	return g_shutdown_blocked ? FALSE : TRUE;
 }
 
+static LRESULT wnd_paint(HWND hwnd, App *a, Ui *u) {
+	PAINTSTRUCT ps;
+	HDC dc = BeginPaint(hwnd, &ps);
+	if (u->fb.w > 0 && u->fb.h > 0) plat_present_ensure(hwnd, u->fb.w, u->fb.h);
+	app_frame(a);
+	{
+		PC_ZONE_BEGIN("present", CAT_UI);
+		bool ok = a->gpu_canvas_active
+			? plat_present_d3d11_view(hwnd, u->fb.px, u->fb.w, u->fb.h, a->gpu_canvas_rect, plat_present_gpu())
+			: plat_present_d3d11(hwnd, u->fb.px, u->fb.w, u->fb.h);
+		if (!ok) BitBlt(dc, 0, 0, u->fb.w, u->fb.h, u->fb.dc, 0, 0, SRCCOPY);
+		PC_ZONE_END();
+	}
+	EndPaint(hwnd, &ps);
+	if (a->s.doc && (a->s.cache.slice_pending || (app_drag_view_pending() ? app_drag_view_busy() : compose_gpu_view_pending(&a->s.cache)))) InvalidateRect(hwnd, NULL, FALSE);
+	if (g_input_tick) { trace_gauge(G_INPUT_LATENCY_MS, (double)(plat_ticks() - g_input_tick) * 1000.0 / (double)plat_tick_freq()); g_input_tick = 0; }
+	trace_gauge(G_FRAME_MS, a->frame_ms); PC_COUNT(C_FRAMES, 1); trace_frame_end();
+	update_shutdown_block(hwnd, a); app_autosave_frame(a); update_ants_timer();
+	return 0;
+}
+
+static LRESULT wnd_mouse_down(HWND hwnd, UINT msg, LPARAM lp, App *a, Ui *u) {
+	int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+	app_tool_swap_end(a, TOOL_SWAP_PEN_ERASER);
+	u->mx = x; u->my = y; u->mods = key_mods();
+	plat_mouse_begin(hwnd, x, y);
+	SetCapture(hwnd);
+	int button = msg == WM_MBUTTONDOWN ? 1 : msg == WM_RBUTTONDOWN ? 2 : 0;
+	if (button == 2) u->rdown = true;
+	if (msg == WM_LBUTTONDBLCLK && a->s.poly_active && app_canvas_wants(a, x, y)) { tool_double_click(&a->s, x, y); paint_now(hwnd); return 0; }
+	if (app_canvas_press(a, x, y, button, 1.0f, u->mods, false)) { a->pen_active = false; update_ants_timer(); paint_now(hwnd); return 0; }
+	if (button == 0) { u->down = true; u->pressed = true; u->dbl = msg == WM_LBUTTONDBLCLK; u->press_x = x; u->press_y = y; }
+	else if (button == 2) u->rpressed = true;
+	paint_now(hwnd); update_ants_timer();
+	return 0;
+}
+
+static LRESULT wnd_mouse_up(HWND hwnd, UINT msg, LPARAM lp, App *a, Ui *u) {
+	int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
+	release_own_capture();
+	u->mx = x; u->my = y; u->mods = key_mods();
+	if (a->gesture != GESTURE_NONE) app_canvas_release(a, x, y, u->mods);
+	else if (msg == WM_LBUTTONUP) { u->down = false; u->released = true; }
+	else if (msg == WM_RBUTTONUP) { u->rdown = false; u->rreleased = true; }
+	update_ants_timer(); paint_now(hwnd);
+	return 0;
+}
+
+static LRESULT wnd_key_down(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp, App *a, Ui *u) {
+	int vk = (int)wp, mods = key_mods();
+	u->mods = mods;
+	if (vk == VK_SPACE && (lp & (1 << 30))) return 0;
+	if (app_key(a, vk, mods)) { update_ants_timer(); paint_now(hwnd); return 0; }
+	if (u->nkeys < 32) u->keys[u->nkeys++] = vk;
+	paint_now(hwnd);
+	if (msg == WM_SYSKEYDOWN && vk != VK_F4) return 0;
+	return msg == WM_SYSKEYDOWN ? DefWindowProcW(hwnd, msg, wp, lp) : 0;
+}
+
 static LRESULT CALLBACK wndproc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 	app_replay_record_msg(msg, wp, lp, key_mods());
-	App *a = &g_app;
-	Ui *u = &a->ui;
+	App *a = &g_app; Ui *u = &a->ui;
 	switch (msg) {
-	case WM_PAINT: {
-		PAINTSTRUCT ps;
-		HDC dc = BeginPaint(hwnd, &ps);
-		if (u->fb.w > 0 && u->fb.h > 0) plat_present_ensure(hwnd, u->fb.w, u->fb.h);
-		app_frame(a);
-		{
-			PC_ZONE_BEGIN("present", CAT_UI);
-			bool ok = a->gpu_canvas_active
-				? plat_present_d3d11_view(hwnd, u->fb.px, u->fb.w, u->fb.h, a->gpu_canvas_rect, plat_present_gpu())
-				: plat_present_d3d11(hwnd, u->fb.px, u->fb.w, u->fb.h);
-			if (!ok)
-				BitBlt(dc, 0, 0, u->fb.w, u->fb.h, u->fb.dc, 0, 0, SRCCOPY);
-			PC_ZONE_END();
-		}
-		EndPaint(hwnd, &ps);
-		/* while pictures stand in for the document (app_drag_view.c) its own tiles wait: no frames for those */
-		if (a->s.doc && (a->s.cache.slice_pending || (app_drag_view_pending() ? app_drag_view_busy() : compose_gpu_view_pending(&a->s.cache)))) InvalidateRect(hwnd, NULL, FALSE);
-		if (g_input_tick) {
-			trace_gauge(G_INPUT_LATENCY_MS, (double)(plat_ticks() - g_input_tick) * 1000.0 / (double)plat_tick_freq());
-			g_input_tick = 0;
-		}
-		trace_gauge(G_FRAME_MS, a->frame_ms);
-		PC_COUNT(C_FRAMES, 1);
-		trace_frame_end();
-		update_shutdown_block(hwnd, a);
-		app_autosave_frame(a);
-		update_ants_timer();
-		return 0;
-	}
-	case WM_ERASEBKGND:
-		return 1;
-	case WM_SIZE:
-		InvalidateRect(hwnd, NULL, FALSE);
-		return 0;
+	case WM_PAINT: return wnd_paint(hwnd, a, u);
+	case WM_ERASEBKGND: return 1;
+	case WM_SIZE: InvalidateRect(hwnd, NULL, FALSE); return 0;
 	case WM_GETMINMAXINFO: {
-		MINMAXINFO *mm = (MINMAXINFO *)lp;
-		float sc = a->ui.sc > 0.0f ? a->ui.sc : 1.0f;
-		mm->ptMinTrackSize.x = (LONG)(900 * sc);
-		mm->ptMinTrackSize.y = (LONG)(600 * sc);
+		MINMAXINFO *mm = (MINMAXINFO *)lp; float sc = a->ui.sc > 0.0f ? a->ui.sc : 1.0f;
+		mm->ptMinTrackSize.x = (LONG)(900 * sc); mm->ptMinTrackSize.y = (LONG)(600 * sc);
 		return 0;
 	}
 	case WM_DPICHANGED: {
-		app_set_scale(a, HIWORD(wp) / 96.0f);
-		a->dirty_chrome = true;
+		app_set_scale(a, HIWORD(wp) / 96.0f); a->dirty_chrome = true;
 		RECT *r = (RECT *)lp;
 		SetWindowPos(hwnd, NULL, r->left, r->top, r->right - r->left, r->bottom - r->top, SWP_NOZORDER | SWP_NOACTIVATE);
 		InvalidateRect(hwnd, NULL, FALSE);
 		return 0;
 	}
-	case WM_POINTERDOWN: case WM_POINTERUPDATE: case WM_POINTERUP:
-		return handle_pointer(hwnd, msg, wp, lp);
+	case WM_POINTERDOWN: case WM_POINTERUPDATE: case WM_POINTERUP: return handle_pointer(hwnd, msg, wp, lp);
 	case WM_MOUSEMOVE: {
 		int x = (short)LOWORD(lp), y = (short)HIWORD(lp), mods = key_mods();
-		if (x == u->mx && y == u->my && mods == u->mods && a->gesture == GESTURE_NONE)
-			return 0;
+		if (x == u->mx && y == u->my && mods == u->mods && a->gesture == GESTURE_NONE) return 0;
 		u->mx = x; u->my = y; u->mods = mods;
 		if (a->gesture != GESTURE_NONE && !a->pen_active) {
-			MousePoint way[MOUSE_POINTS_MAX];
-			int n = plat_mouse_points(hwnd, x, y, way);
+			MousePoint way[MOUSE_POINTS_MAX]; int n = plat_mouse_points(hwnd, x, y, way);
 			for (int i = a->gesture == GESTURE_TOOL && tool_draws_freehand(a->s.drag_tool) ? 0 : n - 1; i < n; i++) app_canvas_motion(a, way[i].x, way[i].y, 1.0f, mods);
 		}
-		note_input();
-		InvalidateRect(hwnd, NULL, FALSE);
-		return 0;
+		note_input(); InvalidateRect(hwnd, NULL, FALSE); return 0;
 	}
-	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: {
-		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-		app_tool_swap_end(a, TOOL_SWAP_PEN_ERASER); /* the mouse is back: the pen's eraser end let go */
-		u->mx = x; u->my = y; u->mods = key_mods();
-		plat_mouse_begin(hwnd, x, y);
-		SetCapture(hwnd);
-		int button = msg == WM_MBUTTONDOWN ? 1 : msg == WM_RBUTTONDOWN ? 2 : 0;
-		if (button == 2) u->rdown = true;
-		if (msg == WM_LBUTTONDBLCLK && a->s.poly_active && app_canvas_wants(a, x, y)) {
-			tool_double_click(&a->s, x, y);
-			paint_now(hwnd);
-			return 0;
-		}
-		if (app_canvas_press(a, x, y, button, 1.0f, u->mods, false)) {
-			a->pen_active = false;
-			update_ants_timer();
-			paint_now(hwnd);
-			return 0;
-		}
-		if (button == 0) {
-			u->down = true;
-			u->pressed = true;
-			u->dbl = msg == WM_LBUTTONDBLCLK;
-			u->press_x = x;
-			u->press_y = y;
-		} else if (button == 2) {
-			u->rpressed = true;
-		}
-		paint_now(hwnd);
-		update_ants_timer(); /* a held toolbox button (ui_hold, set by that frame) opens its flyout on the timer */
-		return 0;
-	}
-	case WM_LBUTTONUP: case WM_MBUTTONUP: case WM_RBUTTONUP: {
-		int x = (short)LOWORD(lp), y = (short)HIWORD(lp);
-		release_own_capture();
-		u->mx = x; u->my = y; u->mods = key_mods();
-		if (a->gesture != GESTURE_NONE) {
-			app_canvas_release(a, x, y, u->mods);
-		} else if (msg == WM_LBUTTONUP) {
-			u->down = false;
-			u->released = true;
-		} else if (msg == WM_RBUTTONUP) {
-			u->rdown = false;
-			u->rreleased = true;
-		}
-		update_ants_timer();
-		paint_now(hwnd);
-		return 0;
-	}
+	case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: case WM_MBUTTONDOWN: case WM_RBUTTONDOWN: return wnd_mouse_down(hwnd, msg, lp, a, u);
+	case WM_LBUTTONUP: case WM_MBUTTONUP: case WM_RBUTTONUP: return wnd_mouse_up(hwnd, msg, lp, a, u);
 	case WM_CAPTURECHANGED:
-		/* our own release on button-up: the up handler finishes the click; resetting here would
-		 * forget which button was pressed, and no toolbox or panel button could ever fire */
 		if (g_own_release) return 0;
-		if (a->gesture != GESTURE_NONE && (HWND)lp != hwnd) {
-			/* capture lost mid-stroke (e.g. a dialog): finish the stroke where it is */
-			app_canvas_release(a, u->mx, u->my, 0);
-		}
+		if (a->gesture != GESTURE_NONE && (HWND)lp != hwnd) app_canvas_release(a, u->mx, u->my, 0);
 		if ((HWND)lp != hwnd) { u->down = false; u->active = 0; }
 		return 0;
 	case WM_KILLFOCUS:
-		a->space = false;
-		app_tool_swap_end(a, a->tool_swap); /* Alt+Tab: the key-up never comes, give the tool back now */
-		u->down = false;
-		u->active = 0;
-		return 0;
+		a->space = false; app_tool_swap_end(a, a->tool_swap); u->down = false; u->active = 0; return 0;
 	case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL: {
-		POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) };
-		ScreenToClient(hwnd, &p);
-		float delta = (short)HIWORD(wp) / 120.0f;
-		if (msg == WM_MOUSEHWHEEL) delta = -delta;
-		app_wheel(a, p.x, p.y, delta, key_mods(), msg == WM_MOUSEHWHEEL);
-		u->mods = key_mods();
-		InvalidateRect(hwnd, NULL, FALSE);
-		return 0;
+		POINT p = { (short)LOWORD(lp), (short)HIWORD(lp) }; ScreenToClient(hwnd, &p);
+		float delta = (short)HIWORD(wp) / 120.0f; if (msg == WM_MOUSEHWHEEL) delta = -delta;
+		app_wheel(a, p.x, p.y, delta, key_mods(), msg == WM_MOUSEHWHEEL); u->mods = key_mods();
+		InvalidateRect(hwnd, NULL, FALSE); return 0;
 	}
-	case WM_KEYDOWN: case WM_SYSKEYDOWN: {
-		int vk = (int)wp;
-		int mods = key_mods();
-		u->mods = mods;
-		if (vk == VK_SPACE && (lp & (1 << 30))) return 0; /* auto-repeat */
-		if (app_key(a, vk, mods)) {
-			update_ants_timer();
-			paint_now(hwnd);
-			return 0;
-		}
-		if (u->nkeys < 32) u->keys[u->nkeys++] = vk;
-		paint_now(hwnd);
-		if (msg == WM_SYSKEYDOWN && vk != VK_F4) return 0;
-		return msg == WM_SYSKEYDOWN ? DefWindowProcW(hwnd, msg, wp, lp) : 0;
-	}
-	case WM_KEYUP: case WM_SYSKEYUP:
-		app_key_up(a, (int)wp);
-		u->mods = key_mods();
-		InvalidateRect(hwnd, NULL, FALSE);
-		return msg == WM_SYSKEYUP ? 0 : 0;
-	case WM_SYSCHAR:
-		return 0; /* no beep for Alt shortcuts */
+	case WM_KEYDOWN: case WM_SYSKEYDOWN: return wnd_key_down(hwnd, msg, wp, lp, a, u);
+	case WM_KEYUP: case WM_SYSKEYUP: app_key_up(a, (int)wp); u->mods = key_mods(); InvalidateRect(hwnd, NULL, FALSE); return 0;
+	case WM_SYSCHAR: return 0;
 	case WM_CHAR:
-		if (u->focus && u->nchars < 64) {
-			u->chars[u->nchars++] = (wchar_t)wp;
-			paint_now(hwnd);
-		} else if (app_char(a, (wchar_t)wp)) {
-			paint_now(hwnd);
-		}
+		if (u->focus && u->nchars < 64) { u->chars[u->nchars++] = (wchar_t)wp; paint_now(hwnd); }
+		else if (app_char(a, (wchar_t)wp)) paint_now(hwnd);
 		return 0;
 	case WM_TIMER:
-		if (wp == ANTS_TIMER) {
-			if (app_tick(a)) InvalidateRect(hwnd, NULL, FALSE);
-			update_ants_timer();
-		} else if (wp == AUTOSAVE_TIMER) {
-			app_autosave_poll(a);
-		}
+		if (wp == ANTS_TIMER) { if (app_tick(a)) InvalidateRect(hwnd, NULL, FALSE); update_ants_timer(); }
+		else if (wp == AUTOSAVE_TIMER) app_autosave_poll(a);
 		return 0;
 	case WM_SETCURSOR:
-		if (LOWORD(lp) == HTCLIENT) {
-			if (app_cursor_hidden()) SetCursor(NULL);
-			else SetCursor(LoadCursorW(NULL, u->cursor ? u->cursor : IDC_ARROW));
-			return TRUE;
-		}
+		if (LOWORD(lp) == HTCLIENT) { SetCursor(app_cursor_hidden() ? NULL : LoadCursorW(NULL, u->cursor ? u->cursor : IDC_ARROW)); return TRUE; }
 		break;
-	case WM_DROPFILES: {
-		drop_files(hwnd, (HDROP)wp);
-		DragFinish((HDROP)wp);
-		return 0;
-	}
-	case WM_APP_LLM_REQ:
-		app_llm_handle_msg(a, hwnd);
-		return 0;
-	case WM_QUERYENDSESSION:
-		return handle_query_endsession(hwnd, a);
-	case WM_CLOSE:
-		if (app_wants_close(a)) DestroyWindow(hwnd);
-		return 0;
+	case WM_DROPFILES: drop_files(hwnd, (HDROP)wp); DragFinish((HDROP)wp); return 0;
+	case WM_APP_LLM_REQ: app_llm_handle_msg(a, hwnd); return 0;
+	case WM_QUERYENDSESSION: return handle_query_endsession(hwnd, a);
+	case WM_CLOSE: if (app_wants_close(a)) DestroyWindow(hwnd); return 0;
 	case WM_DESTROY:
-		KillTimer(hwnd, AUTOSAVE_TIMER);
-		update_shutdown_block(hwnd, NULL);
-		app_drag_view_off();
-		plat_present_shutdown();
-		PostQuitMessage(0);
-		return 0;
+		KillTimer(hwnd, AUTOSAVE_TIMER); update_shutdown_block(hwnd, NULL);
+		app_drag_view_off(); plat_present_shutdown(); PostQuitMessage(0); return 0;
 	}
 	return DefWindowProcW(hwnd, msg, wp, lp);
 }

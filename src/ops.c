@@ -1,7 +1,7 @@
 #define PC_MEM_TAG MEM_SCRATCH
 #include "ops.h"
+#include "job.h"
 #include "trace/trace.h"
-#include "compose.h"
 
 /* ---------------- selection ---------------- */
 
@@ -235,10 +235,13 @@ static void map_tile_worker(void *p, int i) {
 	Rect tb = map_tile_rect(mc, i);
 	if (rect_is_empty(tb)) return;
 	int rw = rect_w(tb), rh = rect_h(tb);
-	size_t n = (size_t)rw * (size_t)rh;
-	float *buf = mc->direct_tiles ? compose_scratch_slot(25, n * 4) : (mc->px + (size_t)i * TILE_SIZE * TILE_SIZE * 4);
-	float *sel = mc->direct_tiles ? (mc->has_sel ? compose_scratch_slot(26, n) : NULL)
+	size_t n = (size_t)rw * (size_t)rh, mark = mc->direct_tiles ? job_arena_mark() : 0;
+	float *buf = mc->direct_tiles ? (float *)job_arena_alloc(n * 4 * sizeof(float)) : (mc->px + (size_t)i * TILE_SIZE * TILE_SIZE * 4);
+	float *sel = mc->direct_tiles ? (mc->has_sel ? (float *)job_arena_alloc(n * sizeof(float)) : NULL)
 		: (mc->sel ? mc->sel + (size_t)i * TILE_SIZE * TILE_SIZE : NULL);
+	bool heap_buf = mc->direct_tiles && !buf, heap_sel = mc->direct_tiles && mc->has_sel && !sel;
+	if (heap_buf) buf = xmalloc(n * 4 * sizeof(float));
+	if (heap_sel) sel = xmalloc(n * sizeof(float));
 	Rect ltb = rect_make(tb.x0 - mc->l->ox, tb.y0 - mc->l->oy, tb.x1 - mc->l->ox, tb.y1 - mc->l->oy);
 	surface_read_rgba_region(&mc->l->pixels, ltb, buf);
 	if (sel) surface_read_mask_region(&mc->d->selection, tb, sel);
@@ -265,6 +268,9 @@ static void map_tile_worker(void *p, int i) {
 			}
 		}
 		tile_unpin_mut(dt);
+		if (heap_sel) xfree(sel);
+		if (heap_buf) xfree(buf);
+		job_arena_reset(mark);
 	}
 }
 
@@ -444,37 +450,8 @@ Rect op_clear(Document *d, Layer *l, const float bg[4]) {
 	return r;
 }
 
-/* ---------------- sampling ---------------- */
-
-void op_sample(const Document *d, const Layer *l, int x, int y, bool all_layers, float rgba[4]) {
-	x = iclamp(x, 0, d->w - 1);
-	y = iclamp(y, 0, d->h - 1);
-	if (all_layers || !l) compose_region(d, rect_make(x, y, x + 1, y + 1), rgba);
-	else surface_read_rgba(&l->pixels, x - l->ox, y - l->oy, rgba);
-}
-
 /* ---------------- paint bucket ---------------- */
-
-typedef struct { const Document *d; const Layer *l; Rect r; bool all; uint8_t *out; } SrcJob;
-
-static void read_band(void *ctx, int i) {
-	SrcJob *j = ctx;
-	int y0 = j->r.y0 + i * TILE_SIZE, y1 = imin(y0 + TILE_SIZE, j->r.y1);
-	Rect b = rect_make(j->r.x0, y0, j->r.x1, y1);
-	size_t n = (size_t)rect_w(b) * rect_h(b);
-	float *buf = xmalloc(n * 4 * sizeof(float));
-	if (j->all || !j->l) compose_region(j->d, b, buf);
-	else surface_read_rgba_region(&j->l->pixels, rect_make(b.x0 - j->l->ox, b.y0 - j->l->oy, b.x1 - j->l->ox, b.y1 - j->l->oy), buf);
-	uint8_t *o = j->out + (size_t)(y0 - j->r.y0) * rect_w(j->r) * 4;
-	for (size_t k = 0; k < n * 4; k++) o[k] = (uint8_t)(fclamp(buf[k], 0, 1) * 255.0f + 0.5f);
-	xfree(buf);
-}
-
-void op_read_source_region_u8(const Document *d, const Layer *l, Rect r, bool all_layers, uint8_t *out) {
-	if (!d || !out || rect_is_empty(r)) return;
-	SrcJob job = { d, l, r, all_layers || !l, out };
-	par_for((rect_h(r) + TILE_SIZE - 1) / TILE_SIZE, read_band, &job);
-}
+/* op_sample and op_read_source_region_u8 live in compose_read.c (L3). */
 
 static Rect op_bucket_impl(Document *d, Layer *l, int sx, int sy, const float rgba[4], const BucketOptions *o) {
 	if (sx < 0 || sy < 0 || sx >= d->w || sy >= d->h) return rect_make(0, 0, 0, 0);
