@@ -372,6 +372,8 @@ typedef struct GpuTreeState {
 	int *cpu_layers, ncpu_layers, cpu_layers_cap;
 	int *adj_layers, nadj_layers, adj_layers_cap;
 	uint64_t *layer_mask, tree_fp, dirty_fp; int layer_mask_cap;
+	uint64_t tree_doc_id, tree_struct_rev, tree_topo_rev, tree_parent_rev;
+	int tree_nlayers; uint8_t tree_sw_bits;
 	uint64_t *lfp, *lfp_key; int lfp_cap;
 	int16_t *tile_bit; int tile_bit_cap;
 	GpuLayerBox *lbox; int lbox_cap;

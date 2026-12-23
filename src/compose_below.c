@@ -13,6 +13,7 @@
 #include "compose_tree.h"
 #include "doc.h"
 #include "job.h"
+#include "lz4.h"
 #include "plat.h"
 #include "spill.h"
 #include "trace/trace.h"
@@ -21,14 +22,14 @@
 
 /* One per section and tile. RGBA; for PIC_MIX the RGB over black and then over white, of each pixel. */
 enum { PIC_OWN, PIC_MIX, PIC_ALL /* with everything below it */ };
-typedef struct { uint64_t id, fp, use; int tx, ty, w, h; uint8_t level, kind; bool opaque; volatile long refs; size_t bytes; uint16_t *px; } BelowPic;
+typedef struct { uint64_t id, fp, use; int tx, ty, w, h; uint8_t level, kind; bool opaque; volatile long refs; size_t bytes, raw_bytes; uint16_t *px; uint8_t *packed; } BelowPic;
 enum { WAYS = 4, SETS = 1024, KEEP_MS = 300 };
-static struct { PlatRw lock; BelowPic *t[SETS * WAYS]; int64_t bytes; } g_b;
+static struct { PlatRw lock; BelowPic *t[SETS * WAYS]; int64_t bytes; int hand; } g_b;
 
 static void pic_release(BelowPic *p) {
 	if (!p || plat_dec(&p->refs) > 0) return;
 	spill_account_external(-(int64_t)p->bytes);
-	pc_free(p->px); pc_free(p);
+	pc_free(p->px); pc_free(p->packed); pc_free(p);
 }
 
 static int set_of(const BelowPic *k) {
@@ -42,29 +43,55 @@ static bool same_place(const BelowPic *p, const BelowPic *k) { return p && p->id
 static BelowPic *pic_hold(const BelowPic *k) {
 	BelowPic *hit = NULL;
 	int s = set_of(k);
-	plat_rw_exclusive(&g_b.lock);
+	plat_rw_shared(&g_b.lock);
 	for (int i = s; i < s + WAYS && !hit; i++) {
 		BelowPic *p = g_b.t[i];
 		if (same_place(p, k) && p->fp == k->fp && p->w == k->w && p->h == k->h) { hit = p; p->use = plat_ticks(); plat_inc(&p->refs); }
 	}
-	plat_rw_exclusive_done(&g_b.lock);
+	plat_rw_shared_done(&g_b.lock);
 	return hit;
 }
 
 static BelowPic *pic_new(const BelowPic *k) {
 	BelowPic *p = pc_alloc(sizeof *p, MEM_CACHE);
 	*p = *k;
-	p->refs = 1; p->bytes = (size_t)k->w * (size_t)k->h * (k->kind == PIC_MIX ? 12u : 8u);
-	p->px = pc_alloc(p->bytes, MEM_CACHE);
+	p->refs = 1; p->raw_bytes = p->bytes = (size_t)k->w * (size_t)k->h * (k->kind == PIC_MIX ? 12u : 8u);
+	p->px = pc_alloc(p->bytes, MEM_CACHE); p->packed = NULL;
 	spill_account_external((int64_t)p->bytes);
 	return p;
+}
+
+/* Pack p->px with LZ4 before publishing to g_b: shrinks 512-768 KB tiles 3-6x so 4K viewports fit in 256 MB. */
+static void pic_pack(BelowPic *p) {
+	if (!p || !p->px || p->packed || p->raw_bytes < 4096u) return;
+	uint8_t *tmp = pc_alloc(lz4_bound(p->raw_bytes), MEM_SCRATCH);
+	size_t clen = lz4_compress((const uint8_t *)p->px, p->raw_bytes, tmp);
+	if (clen > 0 && clen < (p->raw_bytes * 3u) / 4u) {
+		p->packed = pc_alloc(clen, MEM_CACHE);
+		memcpy(p->packed, tmp, clen);
+		pc_free(p->px); p->px = NULL;
+		spill_account_external((int64_t)clen - (int64_t)p->bytes);
+		p->bytes = clen;
+	}
+	pc_free(tmp);
+}
+
+static const uint16_t *pic_read(const BelowPic *p, size_t *out_mark) {
+	if (p->px) { *out_mark = (size_t)-1; return p->px; }
+	*out_mark = job_arena_mark();
+	uint16_t *dst = (uint16_t *)job_arena_alloc(p->raw_bytes);
+	if (!dst) { *out_mark = (size_t)-1; return NULL; }
+	size_t n = lz4_decompress(p->packed, p->bytes, (uint8_t *)dst, p->raw_bytes);
+	if (n != p->raw_bytes) memset(dst, 0, p->raw_bytes);
+	return dst;
 }
 
 /* Keeps p if there is room: an eighth of what the layers may use, 256 MB at most. One that was used a moment ago is not
  * put out for it: with more on screen than fits, each would be gone before its turn comes again. */
 static void pic_keep(BelowPic *p) {
-	enum { OUT = 16 };
+	enum { OUT = 16, NSLOTS = SETS * WAYS };
 	BelowPic *out[OUT + 1]; int n = 0;
+	pic_pack(p);
 	int64_t cap = spill_active_budget() / 8, most = 256LL << 20;
 	if (cap <= 0 || cap > most) cap = most;
 	uint64_t rest = plat_tick_freq() * KEEP_MS / 1000;
@@ -76,12 +103,14 @@ static void pic_keep(BelowPic *p) {
 	for (int i = s; i < s + WAYS && at < 0; i++) if (!g_b.t[i]) at = i;
 	for (int i = s; i < s + WAYS && at < 0; i++) if (now > g_b.t[i]->use && now - g_b.t[i]->use > rest) at = i;
 	if (at >= 0 && g_b.t[at]) { g_b.bytes -= (int64_t)g_b.t[at]->bytes; out[n++] = g_b.t[at]; g_b.t[at] = NULL; }
-	while (at >= 0 && g_b.bytes + (int64_t)p->bytes > cap) {
-		int old = -1;
-		for (int i = 0; i < SETS * WAYS && n <= OUT; i++) if (g_b.t[i] && now > g_b.t[i]->use && now - g_b.t[i]->use > rest && (old < 0 || g_b.t[i]->use < g_b.t[old]->use)) old = i;
-		if (old < 0) { at = -1; break; }
-		g_b.bytes -= (int64_t)g_b.t[old]->bytes; out[n++] = g_b.t[old]; g_b.t[old] = NULL;
+	int swept = 0;
+	while (at >= 0 && g_b.bytes + (int64_t)p->bytes > cap && n <= OUT && swept < NSLOTS) {
+		int idx = g_b.hand; g_b.hand = (g_b.hand + 1) & (NSLOTS - 1); swept++;
+		if (g_b.t[idx] && now > g_b.t[idx]->use && now - g_b.t[idx]->use > rest) {
+			g_b.bytes -= (int64_t)g_b.t[idx]->bytes; out[n++] = g_b.t[idx]; g_b.t[idx] = NULL;
+		}
 	}
+	if (at >= 0 && g_b.bytes + (int64_t)p->bytes > cap) at = -1;
 	if (at >= 0) { g_b.t[at] = p; g_b.bytes += (int64_t)p->bytes; plat_inc(&p->refs); }
 	plat_rw_exclusive_done(&g_b.lock);
 	for (int i = 0; i < n; i++) pic_release(out[i]);
@@ -271,12 +300,23 @@ static void tile_job(void *ctx, int k) {
 	int words = b->c ? b->c->idx_words : 0;
 	/* the level first: r is in its pixels, and the search for a covering layer reads it too */
 	compose_set_band_ctx(b->c, j->tx, j->ty, t->level, 0, false);
-	if (t->from > 0) tree_unpack_premul_u16(f, t->pic[t->from - 1]->px, n); else memset(f, 0, n * 4u * sizeof(float));
+	if (t->from > 0) {
+		size_t mk; const uint16_t *px = pic_read(t->pic[t->from - 1], &mk);
+		if (px) tree_unpack_premul_u16(f, px, n); else memset(f, 0, n * 4u * sizeof(float));
+		if (mk != (size_t)-1) job_arena_reset(mk);
+	} else memset(f, 0, n * 4u * sizeof(float));
 	if (!j->npart) compose_range_bits(b->d, j->start_li == 0 && j->is_full ? compose_first_layer_bits(b->d, t->r, bits, words) : j->start_li, j->end_li, t->r, f, base_alpha, bits, words);
 	for (int i = t->from; i < j->npart && !compose_gpu_thread_late(b->ticket); i++) {
 		const BelowPart *p = &j->part[i];
-		if (t->pic[i] && t->pic[i]->kind == PIC_OWN) { compose_u16_over_f32_straight(f, t->pic[i]->px, w, 0, 0, w, h); continue; }
-		if (t->pic[i] && t->pic[i]->kind == PIC_MIX) { put_mix(f, t->pic[i]->px, n); continue; }
+		if (t->pic[i] && (t->pic[i]->kind == PIC_OWN || t->pic[i]->kind == PIC_MIX)) {
+			size_t mk; const uint16_t *px = pic_read(t->pic[i], &mk);
+			if (px) {
+				if (t->pic[i]->kind == PIC_OWN) compose_u16_over_f32_straight(f, px, w, 0, 0, w, h);
+				else put_mix(f, px, n);
+			}
+			if (mk != (size_t)-1) job_arena_reset(mk);
+			continue;
+		}
 		compose_range_bits(b->d, p->lo, p->hi, t->r, f, base_alpha, bits, words);
 		if (t->make[i]) tree_pack_premul_u16(t->pic[i]->px, f, n);
 	}

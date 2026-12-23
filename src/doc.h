@@ -449,7 +449,9 @@ typedef struct {
 	uint8_t depth;        /* 40: group nesting depth */
 	uint8_t knockout;     /* 41 */
 	uint8_t pad[2];       /* 42..43 */
-	int32_t pad2[5];      /* 44..63: 64 bytes total */
+	int32_t pad1;         /* 44..47 */
+	uint64_t sub_ver;     /* 48..55: subtree content version (bumped on self or descendant mutation) */
+	int32_t pad2[2];      /* 56..63: 64 bytes total */
 } HotLayer;
 
 typedef struct DocHotTable {

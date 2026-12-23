@@ -159,8 +159,9 @@ static bool tile_is_rough(CompGpu *cg, Tile *t) {
 }
 #define SEQ_ROUGH (1ULL << 63)
 #define SEQ_SMALL (1ULL << 62) /* the same from a small copy that is the tile's own by now */
-static const uint8_t *tile_bytes(CompGpu *cg, Tile *t, bool rough, int bpp) {
-	if (!rough) return tile_pin(t);
+static const uint8_t *tile_bytes(CompGpu *cg, Tile *t, bool rough, int bpp, bool *out_pinned) {
+	if (!rough) return tile_peek_ro(t, out_pinned);
+	*out_pinned = false;
 	if (!cg->rough_scratch) cg->rough_scratch = (uint8_t *)pc_alloc((size_t)TILE_SIZE * TILE_SIZE * 4u, MEM_CACHE);
 	const uint8_t *m = tile_mini(t); if (!t->mini_real) defer_refine(t); size_t row = (size_t)TILE_SIZE * (size_t)bpp;
 	for (int y = 0; y < MINI; y++, m += MINI * bpp) {
@@ -171,16 +172,24 @@ static const uint8_t *tile_bytes(CompGpu *cg, Tile *t, bool rough, int bpp) {
 	}
 	return cg->rough_scratch;
 }
-static void tile_bytes_done(Tile *t, bool rough) { if (!rough) tile_unpin(t); }
+static void tile_bytes_done(Tile *t, bool pinned) { if (pinned) tile_unpin(t); }
 static void upload_tile_fast(CompGpu *cg, const Surface *s, Tile *t, int tx, int ty,
                              bool is_mask, const float *solid_rgb, uint32_t buf, uint32_t slot, bool rough) {
+	bool pinned = false;
 	if (!is_mask && !solid_rgb && s->fmt.mode == MODE_RGB && s->fmt.alpha) {
-		if (s->fmt.sample == SAMPLE_U8) { plat_gpu_res_upload_tile(cg->res, buf, slot, tile_bytes(cg, t, rough, 4)); tile_bytes_done(t, rough); return; }
+		if (s->fmt.sample == SAMPLE_U8) { plat_gpu_res_upload_tile(cg->res, buf, slot, tile_bytes(cg, t, rough, 4, &pinned)); tile_bytes_done(t, pinned); return; }
 		if (s->fmt.sample == SAMPLE_U16) {
-			const uint16_t *p = (const uint16_t *)tile_pin(t); uint8_t *d = cg->tile_scratch;
-			for (size_t i = 0; i < (size_t)TILE_SIZE * TILE_SIZE * 4u; i++) d[i] = (uint8_t)((p[i] * 255u + 32768u) / 65535u);
-			tile_unpin(t); plat_gpu_res_upload_tile(cg->res, buf, slot, d); return;
+			const uint16_t *p = (const uint16_t *)tile_peek_ro(t, &pinned); uint8_t *d = cg->tile_scratch;
+			for (size_t i = 0; i < (size_t)TILE_SIZE * TILE_SIZE * 4u; i++) { uint32_t v = (uint32_t)p[i] * 255u + 32768u; d[i] = (uint8_t)((v + (v >> 16)) >> 16); }
+			tile_bytes_done(t, pinned); plat_gpu_res_upload_tile(cg->res, buf, slot, d); return;
 		}
+	}
+	if (!is_mask && !solid_rgb && s->fmt.mode == MODE_GRAYSCALE && s->fmt.sample == SAMPLE_U8) {
+		const uint8_t *p = tile_bytes(cg, t, false, s->fmt.alpha ? 2 : 1, &pinned); uint8_t *d = cg->tile_scratch;
+		size_t np = (size_t)TILE_SIZE * TILE_SIZE;
+		if (s->fmt.alpha) for (size_t i = 0; i < np; i++) { uint8_t g = p[i * 2]; d[i * 4] = g; d[i * 4 + 1] = g; d[i * 4 + 2] = g; d[i * 4 + 3] = p[i * 2 + 1]; }
+		else for (size_t i = 0; i < np; i++) { uint8_t g = p[i]; d[i * 4] = g; d[i * 4 + 1] = g; d[i * 4 + 2] = g; d[i * 4 + 3] = 255; }
+		tile_bytes_done(t, pinned); plat_gpu_res_upload_tile(cg->res, buf, slot, d); return;
 	}
 	pack_surface_rect_fallback(cg, s, tile_rect(tx, ty), is_mask, solid_rgb);
 	plat_gpu_res_upload_tile(cg->res, buf, slot, cg->tile_scratch);
@@ -199,7 +208,7 @@ static bool ensure_tile_resident(CompGpu *cg, const Surface *s, int tx, int ty, 
 		}
 		bool up = false; uint16_t hi = 0;
 		if (!slot_cache_acquire(cg, t, seq, 2u, true, out_buf, out_slot, &hi, &up)) return false;
-		if (up) { plat_gpu_res_upload_gray_tile(cg->res, *out_buf, *out_slot, tile_bytes(cg, t, rough, 1)); tile_bytes_done(t, rough); }
+		if (up) { bool pinned = false; plat_gpu_res_upload_gray_tile(cg->res, *out_buf, *out_slot, tile_bytes(cg, t, rough, 1, &pinned)); tile_bytes_done(t, pinned); }
 		t->gpu_pool_id = cg->pool_id; t->gpu_tag = 2u; t->gpu_buf = (uint16_t)*out_buf; t->gpu_slot = (uint16_t)*out_slot; t->gpu_hidx = hi; t->gpu_seq = seq;
 		*out_is_g8 = true; return true;
 	}
@@ -238,13 +247,13 @@ static void read_shifted_tile(CompGpu *cg, const Surface *s, Rect lr, bool is_ma
 		Tile *t = surface_tile_get(s, stx, sty);
 		if (!t) continue;
 		Rect ov = rect_isect(lr, tile_rect(stx, sty)); int w = rect_w(ov);
-		bool rough = tile_is_rough(cg, t); const uint8_t *src = tile_bytes(cg, t, rough, rgba_u8 ? 4 : 1);
+		bool rough = tile_is_rough(cg, t), pinned = false; const uint8_t *src = tile_bytes(cg, t, rough, rgba_u8 ? 4 : 1, &pinned);
 		for (int y = ov.y0; y < ov.y1; y++) {
 			int sy = y - sty * TILE_SIZE, sx = ov.x0 - stx * TILE_SIZE, dy = y - lr.y0, dx = ov.x0 - lr.x0;
 			if (rgba_u8) memcpy(rgba8 + ((size_t)dy * TILE_SIZE + dx) * 4u, src + ((size_t)sy * TILE_SIZE + sx) * 4u, (size_t)w * 4u);
 			else { const uint8_t *sr = src + (size_t)sy * TILE_SIZE + sx; uint32_t *dr = dst + (size_t)dy * TILE_SIZE + dx; for (int x = 0; x < w; x++) dr[x] = rgb | ((uint32_t)sr[x] << 24); }
 		}
-		tile_bytes_done(t, rough);
+		tile_bytes_done(t, pinned);
 	}
 }
 
@@ -284,9 +293,9 @@ static bool ensure_shifted_quad(CompGpu *cg, const Surface *s, int tx, int ty, i
 static bool ensure_color_entry(CompGpu *cg, const Surface *s, int tx, int ty, int ox, int oy, GpuResEntry *e) {
 	uint32_t op = e->op;
 	bool off = ((ox | oy) & 255) != 0, ok = false;
-	if (cg->cur_step > 1 && s->def[3] <= 0.0f && s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha) {
+	if (s->def[3] <= 0.0f && s->fmt.mode == MODE_RGB && s->fmt.sample == SAMPLE_U8 && s->fmt.alpha) {
 		if (off) ok = ensure_shifted_quad(cg, s, tx, ty, ox, oy, e);
-		else if (gpu_mip_ensure(cg->mip_cache, cg->res, cg->gen, s, tx - (ox >> 8), ty - (oy >> 8), cg->cur_step, e)) { e->flags |= CG_FLAG_MIP; ok = true; }
+		else if (cg->cur_step > 1 && gpu_mip_ensure(cg->mip_cache, cg->res, cg->gen, s, tx - (ox >> 8), ty - (oy >> 8), cg->cur_step, e)) { e->flags |= CG_FLAG_MIP; ok = true; }
 		e->op = op;
 		if (ok || off) return ok;
 	}
@@ -613,6 +622,7 @@ static bool run_milestone_pass(CompGpu *cg, const Document *d, const uint32_t *d
 	if (!cg->plan_cache) cg->plan_cache = gpu_plan_cache_create();
 	uint64_t doc_fp = (d->nlayers > 0 && cg->prefix_fp) ? cg->prefix_fp[d->nlayers - 1] : 0ULL;
 	uint64_t slot_ep = /* step, mip and graph epochs: the cached entry lists name mip and graph slots, chosen by step */ ((uint64_t)cg->cur_step << 56) ^ (gpu_mip_epoch(cg->mip_cache) * 0xD6E8FEB86659FD93ULL) ^ (gpu_graph_epoch(cg->graph) * 0x94D049BB133111EBULL), pass_fp = (doc_fp ^ slot_ep ^ cg->doc_id ^ (cg->evict_gen * 0x9E3779B97F4A7C15ULL) ^ ((uint64_t)cg->pool_id << 32) ^ (compose_gpu_tf_ver() * 0xBF58476D1CE4E5B9ULL) ^ ((uint64_t)m->hi << 48)) | 1ULL;
+	gpu_prefetch_tiles(cg, d, dirty_tiles, ndirty, tw, step, m->hi, final_pass);
 	plat_gpu_res_upload_begin(cg->res);
 	for (int k = 0; k < ndirty && !compose_gpu_thread_cancelled(); k++) {
 		TileSyncState *ts = &cg->tstate[k];

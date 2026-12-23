@@ -520,7 +520,11 @@ static int gpu_layer_cpu_reason(const GpuTreeState *ts, const Document *d, int i
 void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 	doc_hot_settle(d); /* it queries every layer: make those queries O(1) */
 	int n = d->nlayers;
-	uint64_t fp = 0x5452454500000001ULL ^ d->id ^ ((uint64_t)n << 32);
+	uint8_t sw_bits = (uint8_t)((CPHOTO_SW(CPHOTO_NO_GPU_KNOCKOUT) ? 1 : 0) | (CPHOTO_SW(CPHOTO_NO_GPU_GROUP_FX) ? 2 : 0) | (CPHOTO_SW(CPHOTO_NO_GPU_PASS_BASE) ? 4 : 0));
+	if (ts->tree_fp != 0 && d->id == ts->tree_doc_id && d->struct_rev == ts->tree_struct_rev &&
+	    d->topo_rev == ts->tree_topo_rev && d->parent_rev == ts->tree_parent_rev &&
+	    n == ts->tree_nlayers && sw_bits == ts->tree_sw_bits) return;
+	uint64_t fp = 0x5452454500000001ULL ^ d->id ^ ((uint64_t)n << 32) ^ ((uint64_t)sw_bits << 56);
 	for (int i = 0; i < n; i++) {
 		const Layer *l = d->layers[i];
 		bool has_fx = l->fx && l->fx->on && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
@@ -531,6 +535,8 @@ void compose_gpu_build_tree(GpuTreeState *ts, const Document *d) {
 			((uint64_t)(l->knockout & 3) << 45) ^ ((uint64_t)blend_if_gpu_ok(l) << 44) ^ ((uint64_t)layer_blend_if_is_default(l) << 43) ^ ((uint64_t)l->blend_interior << 42) ^ (uint64_t)l->adjust.kind;
 		fp = (fp ^ v) * 0x100000001b3ULL;
 	}
+	ts->tree_doc_id = d->id; ts->tree_struct_rev = d->struct_rev; ts->tree_topo_rev = d->topo_rev;
+	ts->tree_parent_rev = d->parent_rev; ts->tree_nlayers = n; ts->tree_sw_bits = sw_bits;
 	if (fp == ts->tree_fp) return;
 	ts->tree_fp = fp;
 	if (n + 2 > ts->tree_cap) {
@@ -707,7 +713,7 @@ cache_mask:
 	return res;
 }
 
-static uint64_t propagate_masks(GpuTreeState *ts, const Document *d, int pslot, int start_idx, uint64_t all_bits,
+static uint64_t propagate_masks(GpuTreeState *ts, const Document *d, const DocHotTable *hot, bool tf_any, int pslot, int start_idx, uint64_t all_bits,
                                 const uint32_t *dirty_tiles, int ndirty, int tw, int th, const int16_t dbb[4]) {
 	uint64_t m = 0ULL, base_mask = 0ULL;
 	bool base_vis = false;
@@ -720,13 +726,33 @@ static uint64_t propagate_masks(GpuTreeState *ts, const Document *d, int pslot, 
 		if (l->kind == LAYER_GROUP) {
 			if (compose_gpu_tf_find(l->id)) { ts->layer_mask[i] = eval_layer_mask(ts, d, i, all_bits, dirty_tiles, ndirty, tw, th, dbb); }
 			else {
-				bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
-				uint64_t cm = propagate_masks(ts, d, i + 1, 0, all_bits, dirty_tiles, ndirty, tw, th, dbb);
-				if (has_fx) cm |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
-				if (l->has_mask && l->mask_enabled && l->mask.def[0] <= 0.0f && (!has_fx || l->mask_hides_fx)) {
-					layer_ensure_loaded(l); cm &= surface_dirty_bits(ts, &l->mask, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+				uint64_t gkey = (hot && i < hot->nlayers && !tf_any) ? (hot->rows[i].sub_ver ^ (((uint64_t)(uint32_t)tw << 16) | (uint64_t)(uint32_t)th)) : 0ULL;
+				GpuLayerBox *gb = (gkey && ts->lbox && i < ts->lbox_cap) ? &ts->lbox[i] : NULL;
+				if (gb && gb->id == l->id && gb->key == gkey && ((gb->x0 > dbb[2] || gb->x1 < dbb[0] || gb->y0 > dbb[3] || gb->y1 < dbb[1]) || (ts->dirty_fp && gb->mask_fp == ts->dirty_fp && gb->mask_val == 0ULL))) {
+					ts->layer_mask[i] = 0ULL;
+				} else {
+					bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+					uint64_t cm = propagate_masks(ts, d, hot, tf_any, i + 1, 0, all_bits, dirty_tiles, ndirty, tw, th, dbb);
+					if (has_fx) cm |= fx_dirty_bits(ts, l, all_bits, dirty_tiles, ndirty, tw, th);
+					if (l->has_mask && l->mask_enabled && l->mask.def[0] <= 0.0f && (!has_fx || l->mask_hides_fx)) {
+						layer_ensure_loaded(l); cm &= surface_dirty_bits(ts, &l->mask, l->ox, l->oy, dirty_tiles, ndirty, tw, th);
+					}
+					ts->layer_mask[i] = cm;
+					if (gb) {
+						int16_t x0 = has_fx ? 0 : (int16_t)tw, y0 = has_fx ? 0 : (int16_t)th, x1 = has_fx ? (int16_t)(tw - 1) : -1, y1 = has_fx ? (int16_t)(th - 1) : -1;
+						bool cvis = false;
+						for (int ck = ts->kid_start[i + 1]; !has_fx && ck < ts->kid_start[i + 2]; ck++) {
+							int ci = ts->kid_list[ck]; const Layer *cl = d->layers[ci];
+							if (!cl->clipped) cvis = cl->visible;
+							if (!cl->visible || (cl->clipped && !cvis) || (cl->kind != LAYER_GROUP && cl->opacity <= 0.0f && !ts->need_base[ci])) continue;
+							const GpuLayerBox *cb = &ts->lbox[ci];
+							if (cb->id != cl->id) { x0 = 0; y0 = 0; x1 = (int16_t)(tw - 1); y1 = (int16_t)(th - 1); break; }
+							if (cb->x0 <= cb->x1 && cb->y0 <= cb->y1) { if (cb->x0 < x0) x0 = cb->x0; if (cb->y0 < y0) y0 = cb->y0; if (cb->x1 > x1) x1 = cb->x1; if (cb->y1 > y1) y1 = cb->y1; }
+						}
+						gb->id = l->id; gb->key = gkey; gb->x0 = x0; gb->y0 = y0; gb->x1 = x1; gb->y1 = y1;
+						gb->mask_fp = ts->dirty_fp; gb->mask_val = cm;
+					}
 				}
-				ts->layer_mask[i] = cm;
 			}
 		} else {
 			ts->layer_mask[i] = eval_layer_mask(ts, d, i, all_bits, dirty_tiles, ndirty, tw, th, dbb);
@@ -762,13 +788,13 @@ void compose_gpu_build_masks(GpuTreeState *ts, const Document *d, const uint32_t
 	}
 	ts->dirty_fp = CPHOTO_SW(CPHOTO_NO_GPU_MASK_CACHE) ? 0ULL : (dfp | 1ULL);
 	uint64_t all_bits = (ndirty == 64) ? ~0ULL : ((1ULL << ndirty) - 1ULL);
+	memset(ts->layer_mask, 0, (size_t)n * sizeof(uint64_t));
 	if (min_root > 0) {
-		memset(ts->layer_mask, 0, (size_t)min_root * sizeof(uint64_t));
 		for (int c = 0; c < ts->ncpu_layers; c++) {
 			int i = ts->cpu_layers[c];
 			if (i < min_root) ts->layer_mask[i] = eval_layer_mask(ts, d, i, all_bits, dirty_tiles, ndirty, tw, th, dbb);
 		}
 	}
-	propagate_masks(ts, d, 0, min_root, all_bits, dirty_tiles, ndirty, tw, th, dbb);
+	propagate_masks(ts, d, doc_hot_ensure(d), compose_gpu_tf_active(), 0, min_root, all_bits, dirty_tiles, ndirty, tw, th, dbb);
 	for (int k = 0; k < ndirty; k++) if ((int)dirty_tiles[k] < nt) ts->tile_bit[dirty_tiles[k]] = -1;
 }

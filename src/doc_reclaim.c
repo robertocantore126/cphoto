@@ -293,6 +293,8 @@ static void hot_rebuild(DocHotTable *h, const Document *d) {
 		if (pid != 0) h->rows[i].parent_idx = hot_find_id(h, pid);
 	}
 	h->nlayers = n;
+	uint64_t sv = next_id();
+	for (int i = 0; i < n; i++) h->rows[i].sub_ver = sv;
 	h->nselected_flag = nsel;
 	h->has_groups = has_groups;
 	hot_recompute_visibility(h);
@@ -307,9 +309,11 @@ static void hot_rebuild(DocHotTable *h, const Document *d) {
 static bool hot_patch(DocHotTable *h, const Document *d, bool settle) {
 	if (!h->rows || !h->dirty || h->topo_rev != d->topo_rev || h->nlayers != d->nlayers) return false;
 	bool vis_changed = false;
+	uint64_t sv = h->nd > 0 ? next_id() : 0;
 	for (int k = 0; k < h->nd; k++) {
 		int i = h->dlist[k];
 		if (i < 0 || i >= d->nlayers) return false;
+		for (int p = i, dep = 0; p >= 0 && dep < 16; p = h->rows[p].parent_idx, dep++) h->rows[p].sub_ver = sv;
 		const Layer *l = d->layers[i];
 		HotLayer *r = &h->rows[i];
 		int pidx = l->parent_id ? hot_find_id(h, l->parent_id) : -1;

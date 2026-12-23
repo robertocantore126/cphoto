@@ -69,5 +69,6 @@ void gpu_track_changes(CompGpu *cg, const Document *d, int tw);
 int gpu_split_at(CompGpu *cg, const Document *d, const uint32_t *tiles, int nt, int step, bool changed);
 void gpu_split_paid(CompGpu *cg, const uint32_t *tiles, int nt, int step, double ms);
 void gpu_plan_checkpoints(CompGpu *cg, const Document *d, int from);
+void gpu_prefetch_tiles(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int step, int hi, bool final_pass);
 
 #endif

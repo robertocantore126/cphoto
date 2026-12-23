@@ -468,7 +468,7 @@ const uint8_t *tile_peek_ro(Tile *t, bool *out_pinned) {
 		for (size_t i = 0, n = t->len / 4u; i < n; i++) d[i] = v;
 		*out_pinned = false; return (const uint8_t *)d;
 	}
-	if (t->packed && t->packed_fmt != PACK_CELLS) { /* cells: in use again, and back at once */
+	if (t->packed) {
 		uint8_t *d = peek_buf(0, t->len);
 		bool ok = spill_decompress_tile(t, t->packed, t->packed_len, d);
 		plat_rw_shared_done(&t->lock);

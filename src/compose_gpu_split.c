@@ -7,6 +7,7 @@
 #include "compose_gpu_int.h"
 #include "compose_gpu_thread.h"
 #include "doc.h"
+#include "job.h"
 #include "plat.h"
 #include "trace/trace.h"
 
@@ -161,5 +162,80 @@ void gpu_plan_checkpoints(CompGpu *cg, const Document *d, int from) {
 		}
 		if (best <= prev_cp || best >= n) break;
 		cg->cp_hi[cg->ncps] = best; cg->cp_fp[cg->ncps] = cg->prefix_fp[best - 1]; cg->ncps++; prev_cp = best;
+	}
+}
+
+/* Parallel pre-materialization of packed/spilled/deferred tiles before append_layer_list runs. */
+enum { PREFETCH_MAX = 512, PREFETCH_HT = 1024 };
+
+static void prefetch_add(const CompGpu *cg, Tile *t, int step, Tile **todo, int *ntodo, Tile **ht) {
+	if (!t || *ntodo >= PREFETCH_MAX || t->data || t->is_uniform || t->packed) return;
+	if (t->gpu_pool_id == cg->pool_id && t->gpu_seq == t->seq) return;
+	if (tile_is_deferred(t) && (step >= GPU_RECIPE_MIN_STEP || (step >= MINI_STEP && !tile_recipe_is_cheap(t) && !tile_mini_waits(t)))) return;
+	uint32_t h = (uint32_t)(((uintptr_t)t * 0x9E3779B97F4A7C15ULL) >> 22) & (PREFETCH_HT - 1u);
+	while (ht[h]) { if (ht[h] == t) return; h = (h + 1u) & (PREFETCH_HT - 1u); }
+	ht[h] = t;
+	todo[(*ntodo)++] = t;
+}
+
+static void prefetch_surf(const CompGpu *cg, const Surface *s, int tx, int ty, int ox, int oy, int step, Tile **todo, int *ntodo, Tile **ht) {
+	if (!s || s->count <= 0) return;
+	if ((ox & 255) == 0 && (oy & 255) == 0) {
+		prefetch_add(cg, surface_tile_get(s, tx - (ox >> 8), ty - (oy >> 8)), step, todo, ntodo, ht);
+		return;
+	}
+	int x0 = tx * TILE_SIZE - ox, y0 = ty * TILE_SIZE - oy;
+	int tx0 = floor_div(x0, TILE_SIZE), ty0 = floor_div(y0, TILE_SIZE);
+	int tx1 = floor_div(x0 + TILE_SIZE - 1, TILE_SIZE), ty1 = floor_div(y0 + TILE_SIZE - 1, TILE_SIZE);
+	for (int sy = ty0; sy <= ty1 && *ntodo < PREFETCH_MAX; sy++)
+		for (int sx = tx0; sx <= tx1 && *ntodo < PREFETCH_MAX; sx++)
+			prefetch_add(cg, surface_tile_get(s, sx, sy), step, todo, ntodo, ht);
+}
+
+static void prefetch_worker(void *ctx, int k) {
+	Tile *t = ((Tile **)ctx)[k];
+	if (compose_gpu_thread_cancelled() || t->data || t->is_uniform) return;
+	tile_pin(t);
+	tile_unpin(t);
+}
+
+void gpu_prefetch_tiles(CompGpu *cg, const Document *d, const uint32_t *dirty_tiles, int ndirty, int tw, int step, int hi, bool final_pass) {
+	if (!cg || !d || ndirty <= 0 || ndirty > 64 || hi <= 0 || job_threads() <= 1) return;
+	uint64_t need = 0ULL;
+	int min_li = hi;
+	for (int k = 0; k < ndirty; k++) {
+		const TileSyncState *ts = &cg->tstate[k];
+		if (ts->done || (!final_pass && ts->cur_li >= hi)) continue;
+		need |= 1ULL << k;
+		if (ts->cur_li < min_li) min_li = ts->cur_li;
+	}
+	if (!need) return;
+	Tile *todo[PREFETCH_MAX];
+	Tile *ht[PREFETCH_HT];
+	memset(ht, 0, sizeof ht);
+	int ntodo = 0;
+	for (int i = min_li; i < hi && i < d->nlayers && ntodo < PREFETCH_MAX; i++) {
+		uint64_t bits = cg->tree.layer_mask[i] & need;
+		if (!bits) continue;
+		const Layer *l = d->layers[i];
+		if (!l->visible || l->kind == LAYER_ADJUSTMENT || l->kind == LAYER_FILL || compose_gpu_tf_hidden(l->id) || compose_gpu_tf_find(l->id)) continue;
+		bool has_fx = l->fx && l->fx->on && l->opacity > 0.0f && l->fx_stack && (l->fx_stack->next + l->fx_stack->nover > 0);
+		bool has_mask = l->has_mask && l->mask_enabled;
+		bool want_px = l->kind != LAYER_GROUP && (step == 1 || (l->ox & 255) != 0 || (l->oy & 255) != 0);
+		for (int k = 0; bits && k < ndirty && ntodo < PREFETCH_MAX; k++, bits >>= 1) {
+			if (!(bits & 1ULL) || cg->tstate[k].cur_li > i) continue;
+			int tx = (int)(dirty_tiles[k] % (uint32_t)tw), ty = (int)(dirty_tiles[k] / (uint32_t)tw);
+			if (has_mask) prefetch_surf(cg, &l->mask, tx, ty, l->ox, l->oy, step, todo, &ntodo, ht);
+			if (want_px) prefetch_surf(cg, &l->pixels, tx, ty, l->ox, l->oy, step, todo, &ntodo, ht);
+			if (has_fx) {
+				for (int f = 0; f < l->fx_stack->next; f++) prefetch_surf(cg, &l->fx_stack->ext[f].pixels, tx, ty, l->ox, l->oy, step, todo, &ntodo, ht);
+				for (int f = 0; f < l->fx_stack->nover; f++) prefetch_surf(cg, &l->fx_stack->over[f].pixels, tx, ty, l->ox, l->oy, step, todo, &ntodo, ht);
+			}
+		}
+	}
+	if (ntodo >= 2 && !compose_gpu_thread_cancelled()) {
+		PC_ZONE_BEGIN("gpu.prefetch_tiles", CAT_WORKER);
+		par_for(ntodo, prefetch_worker, todo);
+		PC_ZONE_END();
 	}
 }

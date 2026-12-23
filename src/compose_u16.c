@@ -45,32 +45,27 @@ void compose_u16_unpack_rgba8(uint8_t *dst_rgba8, const uint16_t *src, size_t n)
 		uint32_t a = s[3];
 		if (a == 0u) { d[0] = d[1] = d[2] = d[3] = 0; continue; }
 		if (a == 65535u) {
-			d[0] = (uint8_t)((s[0] * 255u + 32768u) / 65535u);
-			d[1] = (uint8_t)((s[1] * 255u + 32768u) / 65535u);
-			d[2] = (uint8_t)((s[2] * 255u + 32768u) / 65535u);
+			d[0] = (uint8_t)mul16(s[0], 255u);
+			d[1] = (uint8_t)mul16(s[1], 255u);
+			d[2] = (uint8_t)mul16(s[2], 255u);
 			d[3] = 255u;
 			continue;
 		}
 		d[0] = (uint8_t)imin(255, (int)((s[0] * 255u + (a >> 1)) / a));
 		d[1] = (uint8_t)imin(255, (int)((s[1] * 255u + (a >> 1)) / a));
 		d[2] = (uint8_t)imin(255, (int)((s[2] * 255u + (a >> 1)) / a));
-		d[3] = (uint8_t)((a * 255u + 32768u) / 65535u);
+		d[3] = (uint8_t)mul16(a, 255u);
 	}
 }
 
 /* SSE2 helper: rounded (v * s) / 65535 for 4 lanes in uint16_t (packed in low 64 bits). */
 static inline __m128i sse_mul16_lo(__m128i v, __m128i s) {
-	__m128i z = _mm_setzero_si128(), half = _mm_set1_epi32(32768);
-	__m128i v32 = _mm_unpacklo_epi16(v, z);
-	__m128i s32 = _mm_unpacklo_epi16(s, z);
-	/* Pure SSE2 16x16->32 multiply via mullo + mulhi + unpack */
+	__m128i half = _mm_set1_epi32(32768);
 	__m128i lo = _mm_mullo_epi16(v, s);
 	__m128i hi = _mm_mulhi_epu16(v, s);
 	__m128i p32 = _mm_unpacklo_epi16(lo, hi);
-	(void)v32; (void)s32;
 	__m128i t = _mm_add_epi32(p32, half);
 	__m128i res = _mm_srli_epi32(_mm_add_epi32(t, _mm_srli_epi32(t, 16)), 16);
-	/* Pack 4 unsigned 16-bit lanes back into low 64 bits */
 	__m128i sh = _mm_shufflelo_epi16(res, _MM_SHUFFLE(2, 0, 2, 0));
 	__m128i sh_hi = _mm_shufflehi_epi16(res, _MM_SHUFFLE(2, 0, 2, 0));
 	return _mm_unpacklo_epi32(sh, _mm_srli_si128(sh_hi, 8));
