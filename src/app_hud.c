@@ -58,13 +58,16 @@ static int hud_draw_gpu(App *a, Rect p, int y, Color head, Color hi, Color lo) {
 			mb((int64_t)used), mb((int64_t)budget), mb((int64_t)ded));
 		y = hud_line(a, p, y, t, hi);
 	}
+	snprintf(t, sizeof t, "pools   layer %.1f MB   view %.1f MB",
+		trace_gauge_last(G_GPU_LAYER_MB), trace_gauge_last(G_GPU_VIEW_MB));
+	y = hud_line(a, p, y, t, lo);
 	return y;
 }
 
 void app_draw_hud(App *a) {
 	Ui *u = &a->ui;
 	Fb *fb = &u->fb;
-	int w = S(u, 520), h = S(u, 730);
+	int w = S(u, 520), h = S(u, 745);
 	Rect p = rect_xywh(a->canvas_r.x1 - w - S(u, 10), a->canvas_r.y0 + S(u, 10), w, h);
 	fb_set_clip(fb, a->canvas_r);
 	fill_rrect(fb, p, u->t.radius * 2, rgba(20, 20, 20, 225));
