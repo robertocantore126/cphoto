@@ -95,6 +95,10 @@ bool tile_mini_waits(Tile *t);     /* it would take computing the whole tile */
 void tile_mini_keep(Tile *t, const uint8_t *data); /* the bytes are about to leave memory */
 void tile_mini_give(Tile *t, uint8_t *b); /* takes b (MEM_TILE), what a recipe's mini would have made */
 void tile_mini_refine(Tile *t, const uint8_t *data, bool count); /* a recipe's copy becomes the real one, in place: a reader sees the old or the new pixel */
+/* The rough copy of a tile that waits made real, and the tile left waiting: for when there is no memory for its pixels. */
+void tile_mini_refine_only(Tile *t);
+uint8_t *tile_recipe_bytes(TileRecipe *r, const Tile *t); /* what the recipe makes for t, given back with the next */
+void tile_recipe_bytes_free(uint8_t *d, const Tile *t);
 int64_t tile_mini_refined(void);   /* how many copies changed when they were made good so far: a view drawn before is out of date */
 void tile_mini_drop(Tile *t);      /* the caller holds the tile exclusively */
 void tile_recipe_release(TileRecipe *r);

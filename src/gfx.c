@@ -30,6 +30,12 @@ void fb_resize(Fb *fb, int w, int h) {
 	bi.bmiHeader.biCompression = BI_RGB;
 	void *bits = NULL;
 	fb->bmp = CreateDIBSection(fb->dc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+	if (!fb->bmp || !bits) { /* Windows has none left: nothing is drawn, and the next frame tries again */
+		if (fb->bmp) DeleteObject(fb->bmp);
+		fb->bmp = NULL; fb->px = NULL; fb->w = fb->h = 0;
+		fb_reset_clip(fb);
+		return;
+	}
 	fb->old = SelectObject(fb->dc, fb->bmp);
 	fb->px = bits;
 	fb->w = w;

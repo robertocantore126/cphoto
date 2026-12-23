@@ -446,10 +446,10 @@ static inline void add_scaled_row(float *d, const float *s, int cnt, float w) {
  * colour; otherwise white- and black-stored copies of one shape reached different distances past it
  * and the white one kept ringing alpha the black one lost. Tile metadata caches the box. */
 static Rect covered_bounds(const Surface *s) {
-	Rect content = surface_content_bounds(s);
-	int n = pf_channels(s->fmt);
-	if (!s->fmt.alpha || n < 2 || s->def[n - 1] > 0.0f || rect_is_empty(content)) return content;
-	return surface_nonzero_bounds_in(s, content);
+	SurfaceBox *b = surface_box_new(s, true);
+	Rect r = surface_box_exact(b);
+	surface_box_release(b);
+	return r;
 }
 
 static void tap_range(const TapTable *t, int none, int *out_lo, int *out_hi) {
@@ -463,9 +463,8 @@ static void tap_range(const TapTable *t, int none, int *out_lo, int *out_hi) {
 	*out_lo = lo; *out_hi = imax(lo, hi);
 }
 
-static bool pass_state_init(PassState *st, const Surface *s, PassSpec pass, const Rect *canvas) {
+static bool pass_state_init(PassState *st, const Surface *s, Rect content, PassSpec pass, const Rect *canvas) {
 	memset(st, 0, sizeof *st);
-	Rect content = covered_bounds(s);
 	Rect dst = op_scaled_rect(content, pass.sx, pass.sy);
 	if (rect_is_empty(dst)) return false;
 	bool has_edge = false;
@@ -602,7 +601,7 @@ static void compute_band(void *ctx, int idx) {
 static void resize_pass(Surface *out, const Surface *s, PassSpec pass, const Rect *canvas) {
 	surface_init(out, s->fmt, s->def);
 	PassState st;
-	if (!pass_state_init(&st, s, pass, canvas)) return;
+	if (!pass_state_init(&st, s, covered_bounds(s), pass, canvas)) return;
 	int nbands = (st.vy.count + RESAMPLE_BAND - 1) / RESAMPLE_BAND;
 	Interrupt intr = ops_get_interrupt();
 	if (nbands == 1) {
@@ -667,11 +666,11 @@ void op_resize_surface_in_canvas(Surface *dst, const Surface *src, double sx, do
 	resize_impl(dst, src, sx, sy, mode, &canvas);
 }
 
-/* ---- the last pass, tile by tile (raster_defer.h) ---- */
+/* ---- tile by tile (raster_defer.h) ---- */
 
-typedef struct { Surface src; PassState st; double sx, sy; } PassCtx;
+typedef struct { Surface src; PassState st; double sx, sy; SurfaceBox *box; } PassCtx; /* st: for box's outer one */
 
-static void pass_ctx_free(void *p) { PassCtx *c = p; pass_state_free(&c->st); surface_free(&c->src); xfree(c); }
+static void pass_ctx_free(void *p) { PassCtx *c = p; pass_state_free(&c->st); surface_box_release(c->box); surface_free(&c->src); xfree(c); }
 
 static bool pass_from(const void *p, double x, double y, double *sx, double *sy) {
 	const PassCtx *c = p;
@@ -694,9 +693,12 @@ static PassState pass_part(const PassState *st, Rect r) {
 static void pass_tile(void *p, int tx, int ty, uint8_t *out) {
 	const PassCtx *c = p;
 	Rect r = rect_isect(tile_rect(tx, ty), c->st.dst);
-	PassState q = pass_part(&c->st, r);
 	Surface one;
 	surface_init(&one, c->src.fmt, c->src.def);
+	if (!surface_box_holds(c->box, rect_make((int)floor(r.x0 / c->sx) - 1, (int)floor(r.y0 / c->sy) - 1, (int)ceil(r.x1 / c->sx) + 1, (int)ceil(r.y1 / c->sy) + 1)))
+		r = rect_isect(r, op_scaled_rect(surface_box_exact(c->box), c->sx, c->sy));
+	if (rect_is_empty(r)) { surface_tile_copy(&one, tx, ty, out); return; }
+	PassState q = pass_part(&c->st, r);
 	BandOut o[TILE_SIZE / RESAMPLE_BAND];
 	BandJob job = { &q, 0, o, { 0 } };
 	for (int b = 0; b * RESAMPLE_BAND < rect_h(r); b++) {
@@ -708,26 +710,18 @@ static void pass_tile(void *p, int tx, int ty, uint8_t *out) {
 	surface_free(&one);
 }
 
-void op_resize_surface_deferred(Surface *s, double sx, double sy, ResampleMode mode, Rect canvas) {
-	PassSpec passes[2];
-	int np = plan_passes(mode, sx, sy, passes);
-	Surface out;
-	if (mode == RESAMPLE_PRESERVE_DETAILS && (sx > 1.0 || sy > 1.0)) np = 0; /* its sharpening reads the result */
-	if (np == 0) { op_resize_surface_in_canvas(&out, s, sx, sy, mode, canvas); surface_free(s); *s = out; return; }
-	for (int i = 0; i + 1 < np; i++) {
-		resize_pass(&out, s, passes[i], &canvas);
-		surface_free(s);
-		*s = out;
-		canvas = op_scaled_rect(canvas, passes[i].sx, passes[i].sy);
-	}
+static void pass_defer(Surface *s, PassSpec p, const Rect *canvas) {
+	surface_chain_cut(s);
 	PassCtx *c = xcalloc(1, sizeof *c);
-	surface_clone(&c->src, s);
+	Surface out;
+	c->box = surface_box_new(s, true); c->sx = p.sx; c->sy = p.sy;
+	Rect o = surface_box_outer(c->box);
+	if (canvas && !rect_is_empty(*canvas) && (o.x0 < canvas->x0 || o.y0 < canvas->y0 || o.x1 > canvas->x1 || o.y1 > canvas->y1)) o = surface_box_exact(c->box);
+	c->src = *s;
+	surface_init(s, c->src.fmt, c->src.def);
+	if (!pass_state_init(&c->st, &c->src, o, p, canvas)) { pass_ctx_free(c); return; }
 	surface_init(&out, s->fmt, s->def);
-	surface_free(s);
-	*s = out;
-	if (!pass_state_init(&c->st, &c->src, passes[np - 1], &canvas)) { surface_free(&c->src); xfree(c); return; }
 	TileRecipe *r = tile_recipe_new(pass_tile, pass_ctx_free, c, false);
-	c->sx = passes[np - 1].sx; c->sy = passes[np - 1].sy;
 	r->mini = pass_mini; r->rough = ROUGH_COUNTED;
 	Rect d = c->st.dst;
 	for (int ty = tile_of(d.y0); ty <= tile_of(d.y1 - 1); ty++)
@@ -736,9 +730,28 @@ void op_resize_surface_deferred(Surface *s, double sx, double sy, ResampleMode m
 			int y0, y1;
 			tap_range(&q.vy, q.area.y0, &y0, &y1);
 			if (surface_has_tiles_in(&c->src, rect_make(q.x_lo, y0, q.x_hi, y1)))
-				surface_put_tile(s, tx, ty, tile_new_deferred(surface_tile_bytes(s), r, tx, ty));
+				surface_put_tile(&out, tx, ty, tile_new_deferred(surface_tile_bytes(&out), r, tx, ty));
 		}
+	surface_defer_from(&out, &c->src, fmax(p.sx, p.sy), fmin(p.sx, p.sy));
 	tile_recipe_release(r);
-	s->may_defer = true;
+	*s = out;
+	surface_bounds_outer_set(s, d);
+}
+
+void op_resize_surface_deferred(Surface *s, double sx, double sy, ResampleMode mode, const Rect *canvas) {
+	PassSpec passes[2];
+	int np = plan_passes(mode, sx, sy, passes);
+	if (mode == RESAMPLE_PRESERVE_DETAILS && (sx > 1.0 || sy > 1.0)) { /* its sharpening reads the result */
+		Surface out;
+		resize_impl(&out, s, sx, sy, mode, canvas);
+		surface_free(s);
+		*s = out;
+		return;
+	}
+	Rect box = canvas ? *canvas : rect_make(0, 0, 0, 0);
+	for (int i = 0; i < np; i++) {
+		pass_defer(s, passes[i], canvas ? &box : NULL);
+		box = op_scaled_rect(box, passes[i].sx, passes[i].sy);
+	}
 	defer_fill(s);
 }

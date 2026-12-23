@@ -10,7 +10,7 @@
 /* 16-byte header in front of every block: keeps the payload 16-byte aligned. */
 typedef struct {
 	uint64_t size;
-	uint32_t tag;
+	uint16_t tag, heap; /* heap: 0 the C runtime's, else a big block's own + 1 */
 	uint32_t magic;
 } Header;
 #define MAGIC 0x50434D41u /* "PCMA" */
@@ -46,33 +46,53 @@ static void account_free(MemTag tag, int64_t n) {
 	PC_COUNT(C_FREES, 1);
 }
 
+/* Windows' heap hands out small blocks on every core at once, the others behind one lock: small copies, tiles and
+ * working memory made all threads stand in line. Those come from several heaps, each thread using its own. */
+enum { BIG = 16 << 10 };
+static volatile long g_threads_seen;
+static _Thread_local int t_heap;
+
+static Header *raw_alloc(size_t n, bool zero) {
+	if (n > SIZE_MAX - sizeof(Header)) return NULL;
+	size_t all = sizeof(Header) + (n ? n : 1);
+	int heap = 0;
+#ifndef __SANITIZE_ADDRESS__ /* it watches the C runtime's */
+	if (all >= BIG) {
+		if (!t_heap) t_heap = (int)((unsigned)plat_inc(&g_threads_seen) % PLAT_HEAPS) + 1;
+		heap = t_heap;
+	}
+#endif
+	Header *h = heap ? plat_heap_alloc(heap - 1, all, zero) : zero ? calloc(1, all) : malloc(all);
+	if (h) h->heap = (uint16_t)heap;
+	return h;
+}
+
 static void *finish(Header *h, size_t n, MemTag tag) {
 	if (!h) plat_fatal("Out of memory");
 	h->size = n;
-	h->tag = (uint32_t)tag;
+	h->tag = (uint16_t)tag;
 	h->magic = MAGIC;
 	account_alloc(tag, (int64_t)n);
 	return h + 1;
 }
 
 void *pc_try_alloc(size_t n, MemTag tag) {
-	if (n > SIZE_MAX - sizeof(Header)) return NULL;
 	if ((unsigned)tag >= MEM_COUNT) tag = MEM_MISC;
-	Header *h = malloc(sizeof(Header) + (n ? n : 1));
+	Header *h = raw_alloc(n, false);
 	return h ? finish(h, n, tag) : NULL;
 }
 
 void *pc_alloc(size_t n, MemTag tag) {
 	if (n > SIZE_MAX - sizeof(Header)) plat_fatal("Allocation too large");
 	if ((unsigned)tag >= MEM_COUNT) tag = MEM_MISC;
-	return finish(malloc(sizeof(Header) + (n ? n : 1)), n, tag);
+	return finish(raw_alloc(n, false), n, tag);
 }
 
 void *pc_calloc(size_t n, size_t size, MemTag tag) {
 	if (size && n > (SIZE_MAX - sizeof(Header)) / size) plat_fatal("Allocation too large");
 	size_t bytes = n * size;
 	if ((unsigned)tag >= MEM_COUNT) tag = MEM_MISC;
-	return finish(calloc(1, sizeof(Header) + (bytes ? bytes : 1)), bytes, tag);
+	return finish(raw_alloc(bytes, true), bytes, tag);
 }
 
 static Header *header_of(void *p) {
@@ -86,7 +106,7 @@ void pc_free(void *p) {
 	Header *h = header_of(p);
 	account_free((MemTag)h->tag, (int64_t)h->size);
 	h->magic = 0;
-	free(h);
+	if (h->heap) plat_heap_free(h->heap - 1, h); else free(h);
 }
 
 void *pc_realloc(void *p, size_t n, MemTag tag) {
@@ -95,7 +115,8 @@ void *pc_realloc(void *p, size_t n, MemTag tag) {
 	Header *h = header_of(p);
 	MemTag old = (MemTag)h->tag;
 	int64_t old_size = (int64_t)h->size;
-	Header *g = realloc(h, sizeof(Header) + (n ? n : 1));
+	size_t all = sizeof(Header) + (n ? n : 1);
+	Header *g = h->heap ? plat_heap_realloc(h->heap - 1, h, all) : realloc(h, all);
 	if (!g) plat_fatal("Out of memory");
 	account_free(old, old_size);
 	return finish(g, n, old); /* a block keeps its first category */

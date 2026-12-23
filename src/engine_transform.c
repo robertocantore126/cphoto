@@ -18,7 +18,7 @@ Rect engine_transform_bounds(const Document *d, const Layer *l) {
 			if (!doc_is_descendant(d, k, l->id)) continue;
 			if (c->kind == LAYER_GROUP) {
 				if (c->has_mask) {
-					Rect mb = surface_content_bounds(&c->mask);
+					Rect mb = surface_bounds_seen(&c->mask);
 					if (!rect_is_empty(mb)) {
 						mb = rect_make(mb.x0 + c->ox, mb.y0 + c->oy, mb.x1 + c->ox, mb.y1 + c->oy);
 						gb = rect_union(gb, mb);
@@ -29,7 +29,7 @@ Rect engine_transform_bounds(const Document *d, const Layer *l) {
 			gb = rect_union(gb, engine_transform_bounds(d, c));
 		}
 		if (l->has_mask) {
-			Rect mb = surface_content_bounds(&l->mask);
+			Rect mb = surface_bounds_seen(&l->mask);
 			if (!rect_is_empty(mb)) {
 				mb = rect_make(mb.x0 + l->ox, mb.y0 + l->oy, mb.x1 + l->ox, mb.y1 + l->oy);
 				if (d->has_selection) mb = rect_isect(mb, sel_bounds(d));
@@ -41,10 +41,10 @@ Rect engine_transform_bounds(const Document *d, const Layer *l) {
 	bool is_smart = l->kind == LAYER_SMART;
 	bool has_px = l->kind == LAYER_RASTER || is_smart || l->kind == LAYER_TEXT || l->kind == LAYER_SHAPE;
 	Rect b = l->kind == LAYER_FILL ? engine_fill_transform_bounds(d, l)
-	         : has_px              ? surface_content_bounds(&l->pixels)
-	         : l->has_mask         ? surface_content_bounds(&l->mask)
+	         : has_px              ? surface_bounds_seen(&l->pixels)
+	         : l->has_mask         ? surface_bounds_seen(&l->mask)
 	                               : rect_make(0, 0, 0, 0);
-	if (l->kind != LAYER_FILL && rect_is_empty(b) && l->has_mask) b = surface_content_bounds(&l->mask);
+	if (l->kind != LAYER_FILL && rect_is_empty(b) && l->has_mask) b = surface_bounds_seen(&l->mask);
 	if (rect_is_empty(b)) return rect_make(0, 0, 0, 0);
 	b = rect_make(b.x0 + l->ox, b.y0 + l->oy, b.x1 + l->ox, b.y1 + l->oy);
 	if (d->has_selection && !is_smart) b = rect_isect(b, sel_bounds(d));
@@ -77,9 +77,9 @@ bool engine_transform_can_start(const Session *s, char *err, size_t err_cap) {
 			if (m->kind == LAYER_FILL) cb = engine_fill_transform_bounds(d, m);
 			else {
 				cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_GROUP)
-				     ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
-				     : surface_content_bounds(&m->pixels);
-				if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+				     ? (m->has_mask ? surface_bounds_seen(&m->mask) : rect_make(0, 0, 0, 0))
+				     : surface_bounds_seen(&m->pixels);
+				if (rect_is_empty(cb) && m->has_mask) cb = surface_bounds_seen(&m->mask);
 			}
 			if (!rect_is_empty(cb)) any = true;
 		}
@@ -368,9 +368,9 @@ static int transform_move_set(const Document *d, int *idx, Rect *frame) {
 		const Layer *m = d->layers[k];
 		if (!layer_in_move_set(d, k) || (m->kind == LAYER_GROUP && !m->has_mask)) continue;
 		Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
-		          ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
-		          : surface_content_bounds(&m->pixels);
-		if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+		          ? (m->has_mask ? surface_bounds_seen(&m->mask) : rect_make(0, 0, 0, 0))
+		          : surface_bounds_seen(&m->pixels);
+		if (rect_is_empty(cb) && m->has_mask) cb = surface_bounds_seen(&m->mask);
 		if (rect_is_empty(cb)) continue;
 		idx[n++] = k;
 		*frame = rect_union(*frame, rect_make(cb.x0 + m->ox, cb.y0 + m->oy, cb.x1 + m->ox, cb.y1 + m->oy));
@@ -458,7 +458,7 @@ struct TfBgWork {
 	double src_rect[4], quad[4][2];
 	InterpMode interp;
 	Homography h;
-	bool has_sel, ok;
+	bool has_sel, ok, polls; /* polls: effects are moved along and built after it */
 	char label[64], err[128];
 	volatile long done, cancel, step;
 	const int *batch;
@@ -499,7 +499,7 @@ TfBgWork *engine_transform_bg_prepare(Session *s, const int *idx, int n, const d
 	memcpy(w->quad, quad, sizeof w->quad);
 	w->interp = interp;
 	w->h = h;
-	w->has_sel = sel;
+	w->has_sel = sel; w->polls = s->sv.polls;
 	snprintf(w->label, sizeof w->label, "%s", label ? label : "Free Transform");
 	int at = 0;
 	for (int i = 0; i < n; i++) {
@@ -526,7 +526,7 @@ static bool tf_bg_cancel_cb(void *ctx) {
 
 static void tf_bg_cost(void *ctx, int i) {
 	TfBgWork *w = ctx;
-	w->l[i].cost = engine_transform_warp_cost(w->l[i].l, &w->h);
+	w->l[i].cost = w->has_sel ? engine_transform_warp_cost(w->l[i].l, &w->h) : 0; /* without one the pixels are left for later */
 }
 
 static void tf_bg_layer_worker(void *ctx, int i) {
@@ -540,9 +540,9 @@ static void tf_bg_layer_worker(void *ctx, int i) {
 	ops_set_interrupt(INTERRUPT_NONE);
 	/* the next transform box asks for these on the UI thread: have them ready, then mark
 	 * these off-screen tiles cold so spill packs them instead of evicting live viewport tiles */
-	surface_content_bounds(&t->l->pixels);
+	surface_bounds_seen(&t->l->pixels);
 	surface_mark_cold(&t->l->pixels);
-	if (t->l->has_mask) { surface_content_bounds(&t->l->mask); surface_mark_cold(&t->l->mask); }
+	if (t->l->has_mask) { surface_bounds_seen(&t->l->mask); surface_mark_cold(&t->l->mask); }
 	plat_inc(&w->step);
 }
 
@@ -565,6 +565,7 @@ void engine_transform_bg_run(TfBgWork *w) {
 		TfBgLayer *t = &w->l[i];
 		char err[128] = "";
 		if (t->fx_late || !engine_layer_has_fx(t->l)) continue;
+		if (w->polls && !w->has_sel && t->l->visible && t->l->opacity > 0.0f && t->l->fx && t->l->fx->on) { layer_fx_carry_warp(t->l, &w->h); continue; }
 		if (!layer_rebuild_fx_err(&w->doc, t->l, err, sizeof err) && err[0]) snprintf(w->err, sizeof w->err, "%s", err);
 	}
 	w->ok = !tf_bg_cancel_cb(w);
@@ -602,7 +603,7 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 		d->layers[t->idx] = nl;
 		t->l = old;
 		nl->gen = next_id();
-		if (t->fx_late) session_refresh_layer_fx_own(s, nl);
+		if (t->fx_late) session_fx_later_one(s, t->idx);
 		session_invalidate_layer(s, nl);
 		if ((nl->fx && nl->fx->on) || nl->kind != LAYER_RASTER)
 			session_invalidate(s, nl->kind == LAYER_GROUP ? doc_bounds(d) : rect_isect(t->touched, doc_bounds(d)));
@@ -610,11 +611,11 @@ bool engine_transform_bg_finish(Session *s, TfBgWork *w) {
 	doc_struct_changed(d);
 	if (w->err[0]) snprintf(s->status, sizeof s->status, "%s", w->err);
 	session_refresh_parents_fx(s, idx, w->n);
+	if (w->polls) session_fx_later_kick();
 	xfree(idx);
 	history_push(s, w->label[0] ? w->label : "Free Transform");
 	c->serial = s->edit_serial;
 	memcpy(c->quad, w->quad, sizeof c->quad);
-	if (c->n > 16 && !CPHOTO_SW(CPHOTO_KEEP_TF_CHAIN)) engine_transform_chain_drop(s);
 	return true;
 }
 

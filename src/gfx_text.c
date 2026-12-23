@@ -127,8 +127,8 @@ static HBITMAP g_rbmp, g_orig_bmp;
 static uint32_t *g_rbits;
 static int g_rw, g_rh;
 
-static void raster_target(int w, int h) {
-	if (g_rdc && w <= g_rw && h <= g_rh) return;
+static bool raster_target(int w, int h) {
+	if (g_rdc && g_rbits && w <= g_rw && h <= g_rh) return true;
 	if (!g_rdc) g_rdc = CreateCompatibleDC(NULL);
 	if (g_rbmp) {
 		if (g_orig_bmp) SelectObject(g_rdc, g_orig_bmp);
@@ -145,11 +145,13 @@ static void raster_target(int w, int h) {
 	bi.bmiHeader.biCompression = BI_RGB;
 	void *bits = NULL;
 	g_rbmp = CreateDIBSection(g_rdc, &bi, DIB_RGB_COLORS, &bits, NULL, 0);
+	g_rbits = bits;
+	if (!g_rbmp || !bits) { if (g_rbmp) DeleteObject(g_rbmp); g_rbmp = NULL; g_rbits = NULL; g_rw = g_rh = 0; return false; }
 	HBITMAP prev = (HBITMAP)SelectObject(g_rdc, g_rbmp);
 	if (!g_orig_bmp) g_orig_bmp = prev;
-	g_rbits = bits;
 	SetBkMode(g_rdc, TRANSPARENT);
 	SetTextColor(g_rdc, RGB(255, 255, 255));
+	return true;
 }
 
 static uint32_t text_hash(int font, int max_w, const char *s) {
@@ -198,7 +200,7 @@ static void ht_remove(uint32_t h, int idx) {
 
 static void raster_mask(FontId f, const wchar_t *w, int n, int gw, int gh, int max_w, uint8_t *mask) {
 	if (gw <= 0 || gh <= 0 || n <= 0) return;
-	raster_target(gw, gh);
+	if (!raster_target(gw, gh)) { memset(mask, 0, (size_t)gw * gh); return; }
 	for (int y = 0; y < gh; y++) memset(g_rbits + (size_t)y * g_rw, 0, (size_t)gw * 4);
 	HGDIOBJ o2 = SelectObject(g_rdc, g_fonts[f]);
 	if (max_w > 0) {

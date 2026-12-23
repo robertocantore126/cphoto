@@ -262,7 +262,7 @@ static void maybe_evict(void) {
 static volatile int64_t g_tile_seq = 1;
 
 static uint8_t *tile_buf_alloc(size_t len) { return spill_pool_take(len); }
-static void tile_buf_free(uint8_t *p, size_t len) { spill_pool_give(p, len, !g_active || budgeted_resident() < raw_budget(g_active)); }
+static void tile_buf_free(uint8_t *p, size_t len) { spill_pool_give(p, len, !g_active || spill_pooled() < (64LL << 20) || budgeted_resident() < raw_budget(g_active)); }
 
 Tile *tile_new(size_t len) {
 	uint8_t *data = tile_buf_alloc(len);
@@ -393,8 +393,7 @@ static void recipe_drop(Tile *t) {
 
 /* Compute t's bytes. The recipe may read packed tiles while a caller up the stack still reads this
  * thread's peek buffer (tile_peek_ro), so it gets another one. */
-static void recipe_run(Tile *t) {
-	TileRecipe *r = t->recipe;
+uint8_t *tile_recipe_bytes(TileRecipe *r, const Tile *t) {
 	uint8_t *d = tile_buf_alloc(t->len), *peek = t_peek; size_t cap = t_peek_cap;
 	t_peek = t_peek_spare; t_peek_cap = t_peek_spare_cap; t_peek_spare = NULL; t_peek_spare_cap = 0;
 	par_serial_nested_begin();
@@ -402,9 +401,14 @@ static void recipe_run(Tile *t) {
 	par_serial_nested_end();
 	if (t_peek_spare) pc_free(t_peek_spare);
 	t_peek_spare = t_peek; t_peek_spare_cap = t_peek_cap; t_peek = peek; t_peek_cap = cap;
-	tile_mini_refine(t, d, r->rough != ROUGH_OWN);
-	if (r->rough) tile_mini_keep(t, d);
-	t->data = d; reg_hot(t);
+	return d;
+}
+void tile_recipe_bytes_free(uint8_t *d, const Tile *t) { tile_buf_free(d, t->len); }
+static void recipe_run(Tile *t) {
+	TileRecipe *r = t->recipe;
+	uint8_t *d = tile_recipe_bytes(r, t); if (r->rough) tile_mini_keep(t, d);
+	t->data = d; plat_barrier(); reg_hot(t);
+	tile_mini_refine(t, d, r->rough != ROUGH_OWN); /* after data is there: tile_mini looks at it after it has put a rough one in */
 	plat_add64(&g_deferred, -1); plat_add64(&g_recipe_runs, 1); PC_COUNT(C_TILE_RECIPE_RUN, 1);
 	resident_add((int64_t)t->len);
 	if (!r->cheap) recipe_drop(t);
@@ -678,7 +682,7 @@ done:
 /* One bounded clock pass: evicts external caches (display tiles) first by rebuild cost,
  * then unreferenced resident tiles until resident <= target. */
 static int64_t sweep_ex(int64_t target, int64_t max_scan, int mode) {
-	spill_pool_drain();
+	if (mode == SWEEP_FULL || spill_pooled() > (64LL << 20)) spill_pool_drain(); /* some stay: what is evicted here makes room for the next */
 	int64_t freed = 0, scanned = 0; bool full = (mode == SWEEP_FULL), ui_cap = (mode == SWEEP_UI), help = (mode == SWEEP_HELP), inc = ui_cap || ((mode == SWEEP_BG) && !CPHOTO_SW(CPHOTO_SPILL_FULL_SWEEP));
 	uint64_t t0 = inc ? plat_ticks() : 0, tlim = inc ? (plat_tick_freq() * (ui_cap ? 2ULL : 4ULL)) / 1000ULL : 0;
 	if (budgeted_resident() > target && (help || ui_cap ? plat_rw_try_exclusive(&g_ext_exec_lock) : (plat_rw_exclusive(&g_ext_exec_lock), true))) {

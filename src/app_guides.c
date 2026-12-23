@@ -156,7 +156,7 @@ static Rect selected_bounds(App *a) {
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (!layer_is_selected(d, i) || l->kind == LAYER_GROUP) continue;
-		Rect b = surface_content_bounds(&l->pixels);
+		Rect b = surface_bounds_seen(&l->pixels);
 		if (rect_is_empty(b)) continue;
 		int ox = (int)lroundf((float)l->ox), oy = (int)lroundf((float)l->oy);
 		b = rect_make(b.x0 + ox, b.y0 + oy, b.x1 + ox, b.y1 + oy);

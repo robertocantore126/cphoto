@@ -9,8 +9,8 @@ int64_t spill_pooled(void) { return g_pooled; }
 
 /* Bounded recycle pool for 64/128/256 KB tile buffers: avoids Windows VirtualAlloc/VirtualFree
  * kernel page faults on high-churn transforms; drained automatically under spill pressure. */
-#define TPOOL_MAX 256 /* per size class, and TPOOL_BYTES in all */
-#define TPOOL_BYTES (64LL << 20)
+#define TPOOL_MAX 1024 /* per size class, and TPOOL_BYTES in all */
+#define TPOOL_BYTES (256LL << 20)
 static uint8_t *g_tpool[3][TPOOL_MAX];
 static int g_tpool_n[3];
 static PlatRw g_tpool_lock;

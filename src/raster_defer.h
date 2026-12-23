@@ -50,6 +50,11 @@ TileRecipe *tile_recipe_new(void (*fn)(void *, int, int, uint8_t *), void (*free
  * place in src of (x, y), false outside it. For a recipe's mini, with its rough set. */
 typedef bool (*MiniFrom)(const void *ctx, double x, double y, double *sx, double *sy);
 void mini_sample(const Surface *src, MiniFrom from, const void *ctx, int tx, int ty, uint8_t *out);
+/* s's tiles are deferred and read src's, a length there being scale times as long here at most, least at least. */
+void surface_defer_from(Surface *s, const Surface *src, double scale, double least);
+/* Before one more recipe on s: computes it when too many already stand on each other. */
+enum { CHAIN_MOST = 16 };
+void surface_chain_cut(const Surface *s);
 void surface_tile_copy(const Surface *s, int tx, int ty, uint8_t *out);
 
 /* Compute s's deferred tiles in the background: only while nothing on screen waits for the cores and
@@ -57,6 +62,7 @@ void surface_tile_copy(const Surface *s, int tx, int ty, uint8_t *out);
 void defer_fill(const Surface *s);
 /* These tiles before any other, replacing the last such list: what the screen is waiting for. */
 void defer_fill_first(Tile *const *tiles, int n);
+void defer_refine(Tile *t); /* it is on screen as its rough small copy: make that good some time, whatever the memory */
 void defer_fill_stop(void); /* a document closes: drop what is queued */
 bool defer_fill_busy(void);
 /* While a stroke goes on, the tiles around the screen change with every dab: nothing computes them ahead. */

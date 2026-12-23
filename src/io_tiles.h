@@ -2,7 +2,7 @@
  *   int32 x, int32 y, uint8 kind, uint32 n, uint32 crc, n bytes
  * kind 0 = raw tile bytes (n = tile bytes), 1 = uniform (n = bytes per pixel, one pixel repeated
  * over the tile), 2 = LZ4 block (decodes to the tile bytes). crc is the CRC-32 of the n bytes:
- * a damaged file is refused, never opened with wrong pixels. Tiles are encoded and decoded in
+ * a damaged tile is left out and counted (pcc_damaged_tiles), never shown with wrong pixels. Tiles are encoded and decoded in
  * batches on the worker pool; the file is read and written in order on the calling thread. */
 #ifndef PC_IO_TILES_H
 #define PC_IO_TILES_H
@@ -63,6 +63,13 @@ bool pcc_skip_tiles(FILE *f, Surface *s, int count, PccLazyTile **out, int *out_
 void pcc_lazy_attach(Layer *l, const wchar_t *path, PccLazyFile **shared, PccLazyTile *px, int npx, PccLazyTile *mask, int nmask);
 bool pcc_load_layers_batch(Layer *const *layers, int count, bool retry_failed, bool low_prio);
 bool pcc_prepare_save_layers(const Document *d, char *err, size_t errcap);
+
+/* Left out since the last call; first (may be NULL): the surface of the first. */
+int pcc_damaged_tiles(const Surface **first);
+/* io_check.c: the numbers of a file, which have no checksum. */
+void pcc_check_floats(float *v, size_t n);
+void pcc_check_parents(const Document *d, int32_t *parent);
+void pcc_check_document(Document *d, char *notes, size_t cap);
 
 void pcc_batch_init(TileReadBatch *b);
 bool pcc_submit_chunk(TileReadBatch *b);

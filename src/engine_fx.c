@@ -73,8 +73,8 @@ static bool fx_fits(const Document *d, const Layer *l, Rect canvas) {
 	if (l->kind == LAYER_GROUP) {
 		r = compose_group_bounds(d, l);
 	} else {
-		Rect sb = surface_content_bounds(&l->pixels);
-		Rect mb = (l->has_mask && l->mask_enabled) ? surface_content_bounds(&l->mask) : rect_make(0, 0, 0, 0);
+		Rect sb = surface_bounds_outer(&l->pixels);
+		Rect mb = (l->has_mask && l->mask_enabled) ? surface_bounds_outer(&l->mask) : rect_make(0, 0, 0, 0);
 		r = rect_isect(rect_is_empty(sb) ? mb : (rect_is_empty(mb) ? sb : rect_union(sb, mb)),
 			rect_union(surface_tile_bounds(&l->pixels), surface_tile_bounds(&l->mask)));
 	}
@@ -109,7 +109,7 @@ uint8_t *session_fx_movable(const Session *s, Rect area, bool cut) {
 		if (l->fx_stack && l->fx_stack->stale) continue;
 		if (!l->fx || !l->fx->on || !l->fx->n || !l->visible || l->opacity <= 0.0f || fx_canvas_bound(l->fx) || layer_fx_needs_rebuild_on_move(d, l)) continue;
 		if (cut) {
-			Rect b = surface_content_bounds(&l->pixels);
+			Rect b = surface_bounds_outer(&l->pixels);
 			if (b.x0 < area.x0 || b.y0 < area.y0 || b.x1 > area.x1 || b.y1 > area.y1) continue;
 		}
 		keep[i] = fx_fits(d, l, area);
@@ -193,7 +193,8 @@ void session_refresh_parents_fx(Session *s, const int *idx, int n) {
 		if (!mark[gi] || gc->kind != LAYER_GROUP) continue;
 		bool has_fx = (gc->fx && gc->fx->on && gc->fx->n > 0) ||
 			(gc->fx_stack && (gc->fx_stack->next > 0 || gc->fx_stack->nover > 0));
-		if (has_fx) refresh_one_fx_only(s, doc_layer_mut(d, gi));
+		if (has_fx && s->sv.polls) session_fx_later_one(s, gi);
+		else if (has_fx) refresh_one_fx_only(s, doc_layer_mut(d, gi));
 	}
 	xfree(mark);
 }

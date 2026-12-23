@@ -12,6 +12,10 @@
 bool session_fx_later(Session *s, const uint8_t *keep);
 /* The groups around a layer that moved: later in a window that polls, else at once. */
 void session_refresh_ancestor_group_fx_later(Session *s, uint64_t pid);
+/* One layer's, now shown as they are; at once when there is nothing to show or no window that polls. */
+void session_fx_later_one(Session *s, int i);
+/* A layer that belongs to no session yet, in a window that polls: its built effects through h, marked stale. */
+void layer_fx_carry_warp(Layer *l, const Homography *h);
 /* What to show meanwhile: the built effects put through the change their layers go through. Only in a window that polls. */
 void session_fx_carry_map(Session *s, PixMap m, const Rect *clip);
 void session_fx_carry_warp(Session *s, const Homography *h);

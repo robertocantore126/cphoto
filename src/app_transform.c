@@ -175,9 +175,9 @@ static void tf_set_bounds_worker(void *ctx, int k) {
 	if (m->kind == LAYER_FILL) cb = engine_fill_transform_bounds(d, m);
 	else {
 		cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_GROUP)
-		     ? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
-		     : surface_content_bounds(&m->pixels);
-		if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+		     ? (m->has_mask ? surface_bounds_seen(&m->mask) : rect_make(0, 0, 0, 0))
+		     : surface_bounds_seen(&m->pixels);
+		if (rect_is_empty(cb) && m->has_mask) cb = surface_bounds_seen(&m->mask);
 	}
 	j->cbs[k] = cb;
 }

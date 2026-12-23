@@ -89,8 +89,8 @@ static bool is_pending_raster(const Layer *l) { return l->kind == LAYER_RASTER &
 typedef struct { double sx, sy; ResampleMode mode; Rect canvas; } ResizeLater;
 static void resize_later(Layer *l, void *vp) {
 	const ResizeLater *q = vp;
-	op_resize_surface_deferred(&l->pixels, q->sx, q->sy, q->mode, q->canvas);
-	if (l->has_mask) op_resize_surface_deferred(&l->mask, q->sx, q->sy, RESAMPLE_BILINEAR, q->canvas);
+	op_resize_surface_deferred(&l->pixels, q->sx, q->sy, q->mode, &q->canvas);
+	if (l->has_mask) op_resize_surface_deferred(&l->mask, q->sx, q->sy, RESAMPLE_BILINEAR, &q->canvas);
 }
 
 bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, ResampleMode mode, bool scale_styles) {
@@ -154,7 +154,7 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
 		if (l->kind == LAYER_RASTER) {
-			op_resize_surface_deferred(&l->pixels, sx, sy, mode, canvas);
+			op_resize_surface_deferred(&l->pixels, sx, sy, mode, &canvas);
 		} else if (l->kind == LAYER_SMART && l->smart) {
 			SmartData *sd = layer_smart_mut(l);
 			for (int q = 0; q < 4; q++) { sd->quad[q][0] *= sx; sd->quad[q][1] *= sy; }
@@ -178,7 +178,7 @@ bool session_image_size(Session *s, int nw, int nh, float dpi, bool resample, Re
 			shape_transform(layer_shape_mut(l), &hs, true);
 		}
 		if (l->has_mask) {
-			op_resize_surface_deferred(&l->mask, sx, sy, RESAMPLE_BILINEAR, canvas);
+			op_resize_surface_deferred(&l->mask, sx, sy, RESAMPLE_BILINEAR, &canvas);
 		}
 		if (scale_styles && l->fx) scale_fx_styles(layer_fx_mut(l), k);
 	}
@@ -445,7 +445,7 @@ typedef struct { Homography h; InterpMode interp; } RotateLater;
 static void rotate_later(Layer *l, void *vp) {
 	const RotateLater *q = vp;
 	Surface rot;
-	op_warp_surface_deferred(&rot, &l->pixels, surface_content_bounds(&l->pixels), &q->h, q->interp, true);
+	op_warp_surface_deferred(&rot, &l->pixels, &q->h, q->interp);
 	surface_free(&l->pixels);
 	l->pixels = rot;
 	if (l->has_mask) op_warp_mask_deferred(&l->mask, &q->h, q->interp);
@@ -474,9 +474,8 @@ static bool rotate_doc_geom(Session *s, double deg_cw, InterpMode interp, Homogr
 		Layer *l = doc_layer_mut(d, i);
 		engine_bake_offset(d, l);
 		if (l->kind == LAYER_RASTER) {
-			Rect sb = surface_content_bounds(&l->pixels);
 			Surface rot;
-			op_warp_surface_deferred(&rot, &l->pixels, sb, &h, interp, true);
+			op_warp_surface_deferred(&rot, &l->pixels, &h, interp);
 			if (l->is_background) fill_bg_extension(&rot, rect_make(0, 0, nw, nh), rect_make(0, 0, 0, 0), bg);
 			surface_free(&l->pixels);
 			l->pixels = rot;

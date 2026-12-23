@@ -140,7 +140,7 @@ void app_after_document(App *a) {
 	g_last_doc_id = a->s.doc ? a->s.doc->id : 0;
 	if (a->s.doc && a->s.doc->path[0]) app_files_add(a->s.doc->path);
 	const char *notes = io_last_import_notes();
-	if (a->s.doc && notes && notes[0]) app_post_toast(a, "PSD Import Notes", notes, false);
+	if (a->s.doc && notes && notes[0]) app_post_toast(a, "Not everything could be read", notes, false);
 }
 
 static void draw_dialogs(App *a) {
@@ -275,6 +275,7 @@ void app_frame(App *a) {
 	RECT cr;
 	GetClientRect(a->hwnd, &cr);
 	fb_resize(fb, cr.right, cr.bottom);
+	if (!fb->px) { PC_ZONE_END(); return; }
 	fb_reset_clip(fb);
 	u->t = tokens_for(a->theme);
 	if ((a->s.doc ? a->s.doc->id : 0) != g_last_doc_id) app_after_document(a);

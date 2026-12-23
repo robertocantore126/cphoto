@@ -40,7 +40,7 @@ struct CompGpu {
 	GpuResRange *ranges; int ranges_cap;
 	uint32_t *tlist_tmp; int tlist_cap;
 	TempSlot *temps; int temps_cap, ntemps;
-	uint8_t *tile_scratch; float *fbuf_scratch;
+	uint8_t *tile_scratch, *rough_scratch; float *fbuf_scratch;
 	GpuCpCache *cp_cache; int cp_tw, ncps, cp_hi[CG_MAX_CPS], dyn_hi, last_changed_k;
 	GpuSplit split; BelowCuts cuts;
 	uint64_t cp_fp[CG_MAX_CPS], dyn_fp, part_fp;

@@ -183,6 +183,7 @@ static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 	int32_t kind;
 	float v[5 + 4 * 5];
 	if (!rd(f, &kind, 4) || !rd(f, v, sizeof v)) return false;
+	pcc_check_floats(v, sizeof v / sizeof *v);
 	*a = adjust_default(kind > ADJ_NONE && kind < ADJ_KIND_COUNT ? (AdjustKind)kind : ADJ_NONE);
 	a->brightness = v[0]; a->contrast = v[1]; a->hue = v[2]; a->saturation = v[3]; a->lightness = v[4];
 	for (int i = 0; i < 4; i++) {
@@ -192,12 +193,12 @@ static bool rd_adjust(FILE *f, Adjust *a, int ver) {
 	}
 	if (ver >= 4) {
 		float x[ADJ_EXTRA];
-		if (!rd(f, x, sizeof x)) return false;
+		if (!rd(f, x, sizeof x)) return false; pcc_check_floats(x, ADJ_EXTRA);
 		adjust_from_extra(a, x);
 	}
 	if (ver >= 5) {
 		float x[ADJ_EXTRA5];
-		if (!rd(f, x, sizeof x)) return false;
+		if (!rd(f, x, sizeof x)) return false; pcc_check_floats(x, ADJ_EXTRA5);
 		adjust_from_extra5(a, x);
 	}
 	return true;
@@ -484,6 +485,9 @@ static bool open_native_layer(FILE *f, Document *d, int ver, TileReadBatch *batc
 	return ok;
 }
 
+/* What the last file opened without, for the status bar: features of a PSB that are not drawn, damaged tiles. */
+static char g_import[200];
+
 static Document *open_native_try(const wchar_t *path, int ver_override, int *out_ver, char *err, size_t errcap) {
 	if (err && errcap) err[0] = 0;
 	FILE *f = _wfopen(path, L"rb");
@@ -493,9 +497,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	_fseeki64(f, 0, SEEK_SET);
 	char *iobuf = xmalloc(4u << 20);
 	setvbuf(f, iobuf, _IOFBF, 4u << 20);
-	char magic[8];
-	int32_t hdr[6];
-	float dpi;
+	char magic[8]; int32_t hdr[6]; float dpi; pcc_damaged_tiles(NULL);
 	bool known = rd(f, magic, 8) != 0;
 	int ver = (known && memcmp(magic, "PCCDOC", 6) == 0 && magic[6] >= '0' && magic[6] <= '9' && magic[7] >= '0' && magic[7] <= '9')
 		? (magic[6] - '0') * 10 + (magic[7] - '0') : 0;
@@ -524,7 +526,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 			char id[FX_PAT_ID], pname[64];
 			int32_t wh[2];
 			ok = rd(f, id, sizeof id) && rd(f, pname, sizeof pname) && rd(f, wh, sizeof wh) &&
-				wh[0] > 0 && wh[1] > 0 && wh[0] <= 30000 && wh[1] <= 30000;
+				wh[0] > 0 && wh[1] > 0 && wh[0] <= 30000 && wh[1] <= 30000 && (int64_t)wh[0] * wh[1] * 4 <= fsz - _ftelli64(f);
 			if (!ok) break;
 			id[sizeof id - 1] = pname[sizeof pname - 1] = 0;
 			uint8_t *rgba = xmalloc((size_t)wh[0] * wh[1] * 4);
@@ -543,7 +545,7 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 		ok = open_native_layer(f, d, ver, &batch, &in, pidx ? &pidx[i] : NULL, path, &lazy_file, fsz, err, errcap);
 	}
 	pcc_lazy_file_release(lazy_file);
-	if (ok && ver >= 9 && pidx) {
+	if (ok && ver >= 9 && pidx) { pcc_check_parents(d, pidx);
 		for (int i = 0; i < d->nlayers; i++)
 			if (pidx[i] >= 0 && pidx[i] < d->nlayers) doc_set_parent(d, i, d->layers[pidx[i]]->id);
 	}
@@ -584,14 +586,14 @@ static Document *open_native_try(const wchar_t *path, int ver_override, int *out
 	interner_free(&in);
 	fclose(f);
 	xfree(iobuf);
-	if (ok) doc_rebuild_all_fx_par(d);
+	wcsncpy(d->path, path, 519);
+	if (ok) { pcc_check_document(d, g_import, sizeof g_import); doc_rebuild_all_fx_par(d); }
 	if (!ok || d->nlayers == 0) {
 		doc_free(d);
 		if (err && errcap && !err[0]) snprintf(err, errcap, "The document is damaged or truncated.");
 		return NULL;
 	}
 	d->active = iclamp(hdr[5], 0, d->nlayers - 1);
-	wcsncpy(d->path, path, 519);
 	return d;
 }
 
@@ -654,10 +656,6 @@ static Document *open_flat(const wchar_t *path, char *err, size_t errcap) {
 	wcsncpy(d->path, path, 519);
 	return d;
 }
-
-/* What the last import could not draw, for the status bar: a PSB can leave whole features out
- * (effects, adjustment layers, groups), and the engine already counts them. */
-static char g_import[200];
 
 const char *io_last_import_notes(void) { return g_import; }
 

@@ -120,11 +120,11 @@ Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *
 			surface_free(&l->pixels);
 			l->pixels = rest;
 		} else {
-			Rect sb = surface_content_bounds(&l->pixels);
+			Rect sb = surface_bounds_outer(&l->pixels);
 			Surface moved;
 			RecipeNode node;
 			LayerRecipe *draft = layer_recipe_draft(l);
-			op_warp_surface_deferred(&moved, &l->pixels, sb, h, interp, false);
+			op_warp_surface_deferred(&moved, &l->pixels, h, interp);
 			surface_free(&l->pixels);
 			l->pixels = moved;
 			layer_recipe_note(l, draft, draft && warp_node(h, sb, interp, &node) ? &node : NULL);
@@ -156,8 +156,8 @@ void engine_transform_text_prepare(Session *s, Layer *l, const Homography *h, Te
 /* Working memory of one layer's warp: the float copies of what it reads and writes when the GPU
  * takes it. The batches of a background commit are cut by it. */
 uint64_t engine_transform_warp_cost(const Layer *l, const Homography *h) {
-	Rect b = surface_content_bounds(&l->pixels);
-	if (l->has_mask) b = rect_union(b, surface_content_bounds(&l->mask));
+	Rect b = surface_bounds_outer(&l->pixels);
+	if (l->has_mask) b = rect_union(b, surface_bounds_outer(&l->mask));
 	if (rect_is_empty(b)) return 0;
 	double c[4][2] = { { b.x0, b.y0 }, { b.x1, b.y0 }, { b.x1, b.y1 }, { b.x0, b.y1 } };
 	double x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
@@ -183,8 +183,8 @@ void engine_warm_bounds(const Document *d) {
 	for (int i = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
 		if (layer_is_pending(l)) continue;
-		if (l->pixels.count && !surface_bounds_known(&l->pixels, &b)) j.v[n++] = &l->pixels;
-		if (l->has_mask && l->mask.count && !surface_bounds_known(&l->mask, &b)) j.v[n++] = &l->mask;
+		if (l->pixels.count && !surface_bounds_known(&l->pixels, &b) && !surface_waits(&l->pixels)) j.v[n++] = &l->pixels;
+		if (l->has_mask && l->mask.count && !surface_bounds_known(&l->mask, &b) && !surface_waits(&l->mask)) j.v[n++] = &l->mask;
 	}
 	par_for(n, warm_one, &j);
 	xfree(j.v);

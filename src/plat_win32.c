@@ -46,6 +46,18 @@ bool cpu_has_avx2(void) {
 
 uint32_t plat_thread_id(void) { return GetCurrentThreadId(); }
 
+static HANDLE volatile g_heaps[PLAT_HEAPS];
+void *plat_heap_alloc(int heap, size_t n, bool zero) {
+	if (!g_heaps[heap]) {
+		HANDLE h = HeapCreate(0, 0, 0);
+		if (!h) return NULL;
+		if (InterlockedCompareExchangePointer((PVOID volatile *)&g_heaps[heap], h, NULL)) HeapDestroy(h);
+	}
+	return HeapAlloc(g_heaps[heap], zero ? HEAP_ZERO_MEMORY : 0, n);
+}
+void *plat_heap_realloc(int heap, void *p, size_t n) { return HeapReAlloc(g_heaps[heap], 0, p, n); }
+void plat_heap_free(int heap, void *p) { HeapFree(g_heaps[heap], 0, p); }
+
 int plat_cpu_count(void) {
 	SYSTEM_INFO si;
 	GetSystemInfo(&si);

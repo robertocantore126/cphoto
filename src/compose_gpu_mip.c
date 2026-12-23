@@ -40,6 +40,7 @@ struct GpuMipCache {
 	MipEntry *ht;
 	uint32_t count, tombs;
 	uint64_t epoch; /* bumped whenever a slot an entry list may name is freed */
+	int room[4], unused; /* no page before room[level] has a free place of that level, none before unused is empty */
 	uint8_t scratch[128 * 128 * 4];
 };
 uint64_t gpu_mip_epoch(const GpuMipCache *mc) { return mc ? mc->epoch : 0; }
@@ -68,6 +69,7 @@ void gpu_mip_cache_clear(GpuMipCache *mc, PlatGpuRes *res) {
 			if (mc->pages[i].used_mask) plat_gpu_res_free_slot(res, mc->pages[i].buf, mc->pages[i].slot);
 	}
 	mc->npages = 0; mc->count = 0; mc->tombs = 0; mc->epoch++;
+	memset(mc->room, 0, sizeof mc->room); mc->unused = 0;
 	if (mc->ht) memset(mc->ht, 0, MIP_HASH_CAP * sizeof(MipEntry));
 }
 
@@ -86,7 +88,11 @@ static void mip_evict_old(GpuMipCache *mc, PlatGpuRes *res, uint64_t cur_gen) {
 		if (e->used != 1 || cur_gen < e->last_gen || cur_gen - e->last_gen <= 4ULL) continue;
 		MipPage *p = &mc->pages[e->page_idx];
 		p->used_mask &= ~(1ULL << e->sub);
-		if (p->used_mask == 0ULL && res) plat_gpu_res_free_slot(res, p->buf, p->slot);
+		mc->room[p->level] = imin(mc->room[p->level], (int)e->page_idx);
+		if (p->used_mask == 0ULL) {
+			mc->unused = imin(mc->unused, (int)e->page_idx);
+			if (res) plat_gpu_res_free_slot(res, p->buf, p->slot);
+		}
 		e->used = 2; mc->count--; mc->tombs++; any = true;
 	}
 	if (any) mc->epoch++; /* cached plans may name the freed sub-slots */
@@ -106,9 +112,10 @@ static void mip_evict_old(GpuMipCache *mc, PlatGpuRes *res, uint64_t cur_gen) {
 static bool mip_alloc_sub(GpuMipCache *mc, PlatGpuRes *res, uint8_t lvl, uint32_t *out_page, uint8_t *out_sub) {
 	uint64_t full = mip_full_mask(lvl);
 	int nsub = 1 << (2 * lvl);
-	for (int i = 0; i < mc->npages; i++) {
+	for (int i = mc->room[lvl]; i < mc->npages; i++) {
 		MipPage *p = &mc->pages[i];
 		if (p->used_mask == 0ULL || p->level != lvl || p->used_mask == full) continue;
+		mc->room[lvl] = i;
 		for (int s = 0; s < nsub; s++) {
 			if (!(p->used_mask & (1ULL << s))) {
 				p->used_mask |= 1ULL << s;
@@ -117,19 +124,22 @@ static bool mip_alloc_sub(GpuMipCache *mc, PlatGpuRes *res, uint8_t lvl, uint32_
 			}
 		}
 	}
+	mc->room[lvl] = mc->npages;
 	uint32_t buf = 0, slot = 0;
 	if (!plat_gpu_res_alloc_slot(res, &buf, &slot)) return false;
-	int pi = -1;
-	for (int i = 0; i < mc->npages; i++) if (mc->pages[i].used_mask == 0ULL) { pi = i; break; }
-	if (pi < 0) {
+	int pi = mc->unused;
+	while (pi < mc->npages && mc->pages[pi].used_mask != 0ULL) pi++;
+	if (pi == mc->npages) {
 		if (mc->npages >= mc->page_cap) {
 			int nc = mc->page_cap < 64 ? 64 : mc->page_cap * 2;
 			MipPage *np = (MipPage *)pc_alloc((size_t)nc * sizeof(MipPage), MEM_CACHE);
 			if (mc->npages > 0) memcpy(np, mc->pages, (size_t)mc->npages * sizeof(MipPage));
 			pc_free(mc->pages); mc->pages = np; mc->page_cap = nc;
 		}
-		pi = mc->npages++;
+		mc->npages++;
 	}
+	mc->unused = pi + 1;
+	mc->room[lvl] = imin(mc->room[lvl], pi);
 	mc->pages[pi] = (MipPage){ buf, slot, 1ULL, lvl };
 	*out_page = (uint32_t)pi; *out_sub = 0;
 	return true;
@@ -138,6 +148,8 @@ static bool mip_alloc_sub(GpuMipCache *mc, PlatGpuRes *res, uint8_t lvl, uint32_
 /* A tile still to be computed is drawn from its small copy, every 4th pixel of it; its mip is then marked, and made
  * again from the real pixels when they are there. */
 #define MIP_ROUGH (1ULL << 63)
+#define MIP_SMALL (1ULL << 62) /* from the small copy too, which is the tile's own by now */
+static uint64_t mip_seq(const Tile *t, bool rough) { return !rough ? t->seq : t->seq | (t->mini && t->mini_real ? MIP_SMALL : MIP_ROUGH); }
 static bool mini_is_average(const Tile *t) { return t->mini && t->mini_real && t->mini_how == MINI_AVERAGE; } /* of the tile's own pixels */
 static bool mip_from_mini(Tile *t, int level) { return level >= 2 && tile_is_deferred(t) && !tile_recipe_is_cheap(t) && !tile_mini_waits(t); }
 
@@ -163,6 +175,9 @@ static void downsample(const uint8_t *px, uint8_t *dst, int level) {
 typedef struct { Tile *t; uint32_t page_idx; uint8_t level, sub, ok; bool rough; } MipTask;
 typedef struct { MipTask *tasks; uint8_t *buf; int nb; } MipDownCtx;
 
+/* The copy just drawn may be rough: say so. */
+static void want_real(Tile *t) { if (!t->mini_real) defer_refine(t); }
+
 static void mip_down_worker(void *ctx, int i) {
 	MipDownCtx *j = (MipDownCtx *)ctx;
 	MipTask *tk = &j->tasks[i];
@@ -170,7 +185,7 @@ static void mip_down_worker(void *ctx, int i) {
 	if (tk->level >= 2 && !tk->rough && mini_is_average(tk->t)) { /* it is the same average, without unpacking the tile */
 		downsample_mini(tk->t->mini, j->buf + (size_t)i * j->nb, tk->level); tk->ok = tk->t->failed ? 0 : 1; return;
 	}
-	if (tk->rough) { downsample_mini(tile_mini(tk->t), j->buf + (size_t)i * j->nb, tk->level); tk->ok = 1; return; }
+	if (tk->rough) { downsample_mini(tile_mini(tk->t), j->buf + (size_t)i * j->nb, tk->level); want_real(tk->t); tk->ok = 1; return; }
 	const uint8_t *px = tile_peek_ro(tk->t, &pinned);
 	tk->ok = tk->t->failed ? 0 : 1; /* a failed spill read gives a placeholder, not pixels */
 	if (tk->ok) downsample(px, j->buf + (size_t)i * j->nb, tk->level);
@@ -188,13 +203,33 @@ static void mip_entry_inval(GpuMipCache *mc, Tile *t, uint8_t lvl) {
 	}
 }
 
-typedef struct { const Document *d; const uint64_t *mask; const uint32_t *dirty; int ndirty, tw, from; uint32_t pool; } WarmJob;
+typedef struct { const Document *d; const uint64_t *mask; const uint32_t *dirty; int ndirty, tw, from, step; uint32_t pool; } WarmJob;
+
+/* The small copies of one mask or effect that the pass will read, which the planning would make one by one. */
+static void warm_minis(const WarmJob *j, const Layer *l, uint64_t bits, const Surface *s) {
+	if (s->count == 0 || !s->may_defer) return;
+	for (int k = 0; k < j->ndirty; k++) {
+		if (!(bits >> (k & 63) & 1)) continue;
+		int tx = (int)(j->dirty[k] % (uint32_t)j->tw) - (l->ox >> 8), ty = (int)(j->dirty[k] / (uint32_t)j->tw) - (l->oy >> 8);
+		for (int q = 0; q < 4; q++) { /* up to four of its tiles in one of the canvas */
+			if (((q & 1) && !(l->ox & 255)) || ((q >> 1) && !(l->oy & 255))) continue;
+			Tile *t = surface_tile_get(s, tx - (q & 1), ty - (q >> 1));
+			if (t && !t->mini && mip_from_mini(t, 2)) tile_mini(t);
+		}
+	}
+}
 
 /* What the collecting loop and the upload would otherwise do one tile at a time on the UI thread:
  * the tile's statistics. */
 static void warm_layer(const WarmJob *j, int li) {
 	const Layer *l = j->d->layers[j->from + li];
 	const Surface *s = &l->pixels;
+	if (j->step >= MINI_STEP && l->visible && l->opacity > 0.0f && !(j->mask && j->mask[j->from + li] == 0ULL)) {
+		uint64_t bits = j->mask ? j->mask[j->from + li] : ~0ULL;
+		if (l->has_mask && l->mask_enabled) warm_minis(j, l, bits, &l->mask);
+		const FxStack *st = l->fx && l->fx->on ? l->fx_stack : NULL;
+		for (int k = 0; st && k < st->next + st->nover; k++) warm_minis(j, l, bits, k < st->next ? &st->ext[k].pixels : &st->over[k - st->next].pixels);
+	}
 	if ((j->mask && j->mask[j->from + li] == 0ULL) || !l->visible || l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT || l->opacity <= 0.0f) return;
 	if (((l->ox | l->oy) & 255) || layer_is_pending(l) || s->count == 0) return;
 	for (int k = 0; k < j->ndirty; k++) {
@@ -233,7 +268,7 @@ static bool collect_mip(MipCollect *c, const Surface *s, Tile *t, bool drawn_els
 		h = (h + 1u) & (MIP_HASH_CAP - 1u);
 	}
 	if (drawn_elsewhere && tile_is_deferred(t) && !tile_recipe_is_cheap(t)) return true;
-	bool rough = mip_from_mini(t, lvl); uint64_t seq = rough ? t->seq | MIP_ROUGH : t->seq;
+	bool rough = mip_from_mini(t, lvl); uint64_t seq = mip_seq(t, rough);
 	if (hit && hit->seq == seq) { hit->last_gen = cur_gen; return true; }
 	if (t->is_uniform) return true;
 	if (t->data) { TileMeta tm; tile_meta_get(s, t, &tm); if (tm.uniform) return true; }
@@ -263,8 +298,8 @@ static bool collect_mip(MipCollect *c, const Surface *s, Tile *t, bool drawn_els
  * them in one batch before planning. Each entry is reserved here with tile->seq so planning hits it. */
 void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                      const Document *d, const uint64_t *layer_mask, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from) {
-	if (d && dirty_tiles && ndirty >= 8 && step > 1) {
-		WarmJob w = { d, ndirty <= 64 ? layer_mask : NULL, dirty_tiles, ndirty, tw, imax(from, 0), pool_id };
+	if (d && dirty_tiles && (ndirty >= 8 || step >= MINI_STEP) && step > 1) {
+		WarmJob w = { d, ndirty <= 64 ? layer_mask : NULL, dirty_tiles, ndirty, tw, imax(from, 0), step, pool_id };
 		par_for((d->nlayers - w.from + WARM_GROUP - 1) / WARM_GROUP, warm_group, &w);
 	}
 	if (!mc || !res || !d || !dirty_tiles || ndirty <= 0 || step <= 1 || !CPHOTO_SW(CPHOTO_GPU_LAYER_MIPS)) return;
@@ -324,7 +359,7 @@ collect_done:;
 
 static void mip_make(GpuMipCache *mc, PlatGpuRes *res, Tile *t, const MipPage *pg, int sub, int lvl, bool rough) {
 	uint32_t nb = (uint32_t)(TILE_SIZE >> lvl) * (uint32_t)(TILE_SIZE >> lvl) * 4u;
-	if (rough || (lvl >= 2 && mini_is_average(t))) downsample_mini(tile_mini(t), mc->scratch, lvl);
+	if (rough || (lvl >= 2 && mini_is_average(t))) { downsample_mini(tile_mini(t), mc->scratch, lvl); if (rough) want_real(t); }
 	else { downsample(tile_pin(t), mc->scratch, lvl); tile_unpin(t); }
 	plat_gpu_res_upload_subtile(res, pg->buf, pg->slot, (uint32_t)sub * nb, nb, mc->scratch);
 }
@@ -339,7 +374,7 @@ bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint64_t cur_gen,
 	 * and the picture would depend on what had been looked at or moved before. */
 	uint8_t lvl = step >= 8 ? 3 : step >= 4 ? 2 : 1;
 	bool rough = mip_from_mini(t, lvl);
-	uint32_t h = mip_hash(t, lvl); uint64_t seq = rough ? t->seq | MIP_ROUGH : t->seq;
+	uint32_t h = mip_hash(t, lvl); uint64_t seq = mip_seq(t, rough);
 	for (uint32_t p = 0; p < MIP_HASH_CAP && mc->ht[h].used != 0; p++, h = (h + 1u) & (MIP_HASH_CAP - 1u)) {
 		MipEntry *e = &mc->ht[h];
 		if (e->used != 1 || e->t != t || e->level != lvl) continue;
@@ -366,6 +401,129 @@ bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint64_t cur_gen,
 	mc->count++;
 	out_e->op = GPU_OP_RASTER; out_e->buf = pg->buf; out_e->slot = pg->slot;
 	out_e->pad[0] = ((uint32_t)sub << 8) | lvl;
+	return true;
+}
+
+/* ---- gradient and pattern fill layers ---- */
+
+/* They have no tiles: a place is found by the layer and the canvas tile, and holds what the fill looked like (seq). */
+static const Tile *fill_key(const Layer *l, int tx, int ty) {
+	return (const Tile *)(uintptr_t)((1ULL << 63) | (l->id << 28) | (uint64_t)(ty & 0x3FFF) << 14 | (uint64_t)(tx & 0x3FFF));
+}
+
+static uint64_t look_bytes(uint64_t h, const void *p, size_t n) {
+	for (const uint8_t *b = p; n--; b++) h = (h ^ *b) * 0x100000001b3ULL;
+	return h;
+}
+
+static uint64_t fill_look(const Layer *l, const Document *d) {
+	struct { int32_t kind, w, h, ox, oy, pat; float scale, angle, fg[4], bg[4], inv[9]; } k = { l->fill_kind, d->w, d->h, 0, 0, l->fill_pat_kind, l->fill_pat_scale, l->fill_pat_angle };
+	if (layer_fill_content_linked(l)) { k.ox = l->ox; k.oy = l->oy; }
+	memcpy(k.fg, l->fill_pat_fg, sizeof k.fg); memcpy(k.bg, l->fill_pat_bg, sizeof k.bg); memcpy(k.inv, l->fill_inv, sizeof k.inv);
+	uint64_t h = look_bytes(0xCBF29CE484222325ULL, &k, sizeof k);
+	if (l->fill_kind == FILL_GRADIENT) h = look_bytes(h, &l->fill_grad, sizeof l->fill_grad);
+	return h | 1ULL;
+}
+
+static uint8_t fill_level(int step) { return step >= 8 ? 3 : step >= 4 ? 2 : step >= 2 ? 1 : 0; }
+
+/* The place of key at this level, new or known; NULL: no room. *make: its pixels are not there yet. */
+static MipEntry *fill_place(GpuMipCache *mc, PlatGpuRes *res, uint64_t gen, const Tile *key, uint64_t seq, uint8_t lvl, bool *make) {
+	for (int tries = 0; tries < 2; tries++) {
+		uint32_t h = mip_hash(key, lvl), ins = MIP_HASH_CAP;
+		for (uint32_t p = 0; p < MIP_HASH_CAP; p++, h = (h + 1u) & (MIP_HASH_CAP - 1u)) {
+			MipEntry *e = &mc->ht[h];
+			if (e->used == 2 && ins == MIP_HASH_CAP) ins = h;
+			if (e->used == 0) { if (ins == MIP_HASH_CAP) ins = h; break; }
+			if (e->used != 1 || e->t != key || e->level != lvl) continue;
+			*make = e->seq != seq;
+			e->seq = seq; e->last_gen = gen;
+			return e;
+		}
+		uint32_t pi = 0; uint8_t sub = 0;
+		if ((mc->count + mc->tombs) * 4u < MIP_HASH_CAP * 3u && ins < MIP_HASH_CAP && mip_alloc_sub(mc, res, lvl, &pi, &sub)) {
+			if (mc->ht[ins].used == 2) mc->tombs--;
+			mc->ht[ins] = (MipEntry){ key, seq, gen, pi, lvl, sub, 1 };
+			mc->count++;
+			*make = true;
+			return &mc->ht[ins];
+		}
+		mip_evict_old(mc, res, gen);
+	}
+	return NULL;
+}
+
+/* Every pixel the canvas reads at this level, the first of each block, as the processor draws a fill layer. */
+static void fill_pixels(const Layer *l, const Document *d, int tx, int ty, uint8_t lvl, uint8_t *out) {
+	int dim = TILE_SIZE >> lvl;
+	size_t n = (size_t)dim * (size_t)dim * 4u;
+	float *f = pc_alloc(n * sizeof *f, MEM_SCRATCH);
+	compose_fill_layer_step(l, d, tx * TILE_SIZE, ty * TILE_SIZE, dim, dim, 1 << lvl, f);
+	for (size_t i = 0; i < n; i++) out[i] = (uint8_t)iclamp((int)(fclamp(f[i], 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
+	pc_free(f);
+}
+
+typedef struct { const Layer *l; int tx, ty; uint32_t buf, slot, sub; } FillTask;
+typedef struct { const Document *d; const FillTask *v; uint8_t *px; size_t nb; uint8_t lvl; } FillJob;
+static void fill_one(void *vp, int i) {
+	const FillJob *j = vp;
+	fill_pixels(j->v[i].l, j->d, j->v[i].tx, j->v[i].ty, j->lvl, j->px + (size_t)i * j->nb);
+}
+
+enum { FILL_BATCH = 64 };
+static void fill_flush(PlatGpuRes *res, FillJob *j, int *n) {
+	if (!*n) return;
+	par_for(*n, fill_one, j);
+	plat_gpu_res_upload_begin(res);
+	for (int i = 0; i < *n; i++) plat_gpu_res_upload_subtile(res, j->v[i].buf, j->v[i].slot, j->v[i].sub * (uint32_t)j->nb, (uint32_t)j->nb, j->px + (size_t)i * j->nb);
+	plat_gpu_res_upload_end(res);
+	*n = 0;
+}
+
+/* All that these canvas tiles need, on every core: one by one, on the thread that draws, it was most of a picture's time. */
+void gpu_mip_fills(GpuMipCache *mc, PlatGpuRes *res, uint64_t gen, const Document *d, const uint64_t *layer_mask,
+                   const uint32_t *dirty, int ndirty, int tw, int step, int from) {
+	FillTask v[FILL_BATCH];
+	uint8_t lvl = fill_level(step);
+	size_t nb = ((size_t)TILE_SIZE >> lvl) * ((size_t)TILE_SIZE >> lvl) * 4u;
+	FillJob j = { d, v, NULL, nb, lvl };
+	int n = 0;
+	for (int i = imax(from, 0); i < d->nlayers; i++) {
+		const Layer *l = d->layers[i];
+		uint64_t lm = layer_mask && ndirty <= 64 ? layer_mask[i] : ~0ULL;
+		if (l->kind != LAYER_FILL || l->fill_kind == FILL_SOLID || !l->visible || l->opacity <= 0.0f || lm == 0ULL) continue;
+		uint64_t look = fill_look(l, d);
+		for (int k = 0; k < ndirty; k++) {
+			if (ndirty <= 64 && !(lm >> k & 1ULL)) continue;
+			int tx = (int)(dirty[k] % (uint32_t)tw), ty = (int)(dirty[k] / (uint32_t)tw);
+			bool make = false;
+			MipEntry *e = fill_place(mc, res, gen, fill_key(l, tx, ty), look, lvl, &make);
+			if (!e || !make) continue;
+			if (!j.px) j.px = pc_alloc(nb * FILL_BATCH, MEM_SCRATCH);
+			v[n++] = (FillTask){ l, tx, ty, mc->pages[e->page_idx].buf, mc->pages[e->page_idx].slot, e->sub };
+			if (n == FILL_BATCH) fill_flush(res, &j, &n);
+		}
+	}
+	fill_flush(res, &j, &n);
+	pc_free(j.px);
+}
+
+bool gpu_mip_fill_entry(GpuMipCache *mc, PlatGpuRes *res, uint64_t gen, const Document *d, const Layer *l, int tx, int ty, int step, GpuResEntry *out) {
+	uint8_t lvl = fill_level(step);
+	bool make = false;
+	MipEntry *e = fill_place(mc, res, gen, fill_key(l, tx, ty), fill_look(l, d), lvl, &make);
+	if (!e) return false;
+	const MipPage *pg = &mc->pages[e->page_idx];
+	if (make) {
+		uint32_t nb = (uint32_t)(TILE_SIZE >> lvl) * (uint32_t)(TILE_SIZE >> lvl) * 4u;
+		uint8_t *px = pc_alloc(nb, MEM_SCRATCH);
+		fill_pixels(l, d, tx, ty, lvl, px);
+		plat_gpu_res_upload_subtile(res, pg->buf, pg->slot, e->sub * nb, nb, px);
+		pc_free(px);
+	}
+	out->op = GPU_OP_RASTER; out->buf = pg->buf; out->slot = pg->slot;
+	out->pad[0] = ((uint32_t)e->sub << 8) | lvl;
+	out->flags |= CG_FLAG_MIP;
 	return true;
 }
 

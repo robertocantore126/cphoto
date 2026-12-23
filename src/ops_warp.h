@@ -24,4 +24,10 @@ Rect ops_warp_tile_footprint(const WarpJob *j, Rect t);
 void ops_warp_tile_worker(void *ctx, int idx); /* tiles[b0 + idx] into out[idx] */
 bool ops_warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, InterpMode interp, const Rect *clip, const Rect *canvas, Surface *reduced);
 
+/* What a bicubic warp of the content in r is made smaller by first, >= 0.5: nothing. */
+double ops_warp_reduction(const Homography *h, Rect r, InterpMode interp);
+void ops_warp_stretch(const Homography *h, Rect r, double *most, double *least);
+/* op_warp_surface_deferred with the box its edges fade at given. */
+void ops_warp_box_deferred(Surface *dst, const Surface *src, SurfaceBox *box, const Homography *h, InterpMode interp);
+
 #endif

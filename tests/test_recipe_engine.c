@@ -109,8 +109,8 @@ static bool fresh(Session *s, const PlatGpuViewParams *vp, float *out) {
 	return settle(s, vp, out);
 }
 
-enum { OP_INVERT, OP_LEVELS, OP_FILL, OP_BLUR4, OP_BLUR20, OP_BLUR60, OP_WARP, OP_CHAIN, OP_COUNT };
-static const char *OP_NAME[] = { "Invert", "Levels", "Fill", "Blur 4", "Blur 20", "Blur 60", "Transform", "Chain of 5" };
+enum { OP_INVERT, OP_LEVELS, OP_FILL, OP_BLUR4, OP_BLUR20, OP_BLUR60, OP_WARP, OP_WARP4, OP_CHAIN, OP_COUNT };
+static const char *OP_NAME[] = { "Invert", "Levels", "Fill", "Blur 4", "Blur 20", "Blur 60", "Transform", "4 in a row", "Chain of 5" };
 static void blur(Session *s, float r) {
 	FilterExParams f = { .base = { .kind = FILTER_GAUSSIAN_BLUR, .radius = r } };
 	engine_filter_apply(s, &f, true, NULL, 0);
@@ -133,6 +133,7 @@ static void run_op(Session *s, int op) {
 		history_push(s, "Transform");
 		break;
 	}
+	case OP_WARP4: for (int i = 0; i < 4; i++) run_op(s, OP_WARP); break; /* one matrix for the card, else it has no room for them */
 	default: run_op(s, OP_BLUR4); defer_fill_stop(); run_op(s, OP_LEVELS); run_op(s, OP_WARP); defer_fill_stop(); run_op(s, OP_INVERT); run_op(s, OP_FILL); break;
 	}
 	defer_fill_stop(); /* the pixels stay to be computed for as long as the test wants */
@@ -165,7 +166,7 @@ static void one_op(int op, int step, int nlayers) {
 	/* The pattern's edges lie on multiples of 16, where one sample in 16 falls on one side or on the other: the worst
 	 * there is at 1/16. Closer in the real picture is a mean of the pixels, the recipe's a sample. Invert and Levels: of the
 	 * mean, not the mean of them, a rounding step apart. */
-	static const double LIM[OP_COUNT][2] = { { 0.1, 0.6 }, { 2, 0.6 }, { 1, 0.5 }, { 3, 12 }, { 1, 7 }, { 1, 3 }, { 4, 6 }, { 4, 6 } };
+	static const double LIM[OP_COUNT][2] = { { 0.1, 0.6 }, { 2, 0.6 }, { 1, 0.5 }, { 3, 12 }, { 1, 7 }, { 1, 3 }, { 4, 6 }, { 6, 8 }, { 4, 6 } };
 	double lim = LIM[op][step >= 16];
 	char m[200];
 	snprintf(m, sizeof m, "1/%-2d %-10s %d layer(s): from the recipe %d, mean diff %.2f, max %d%s", step, OP_NAME[op], nlayers, (int)made, near.mean, near.max, ok ? "" : " (NOT DRAWN)");
@@ -177,7 +178,7 @@ static void one_op(int op, int step, int nlayers) {
 
 static void test_ops(void) {
 	printf("\n1-2. the recipe's picture and the real one\n");
-	for (int op = 0; op < OP_COUNT; op++) for (int step = 4; step <= 16; step *= 2) one_op(op, step, 1);
+	for (int op = 0; op < OP_COUNT; op++) for (int step = op == OP_WARP4 ? 8 : 4; step <= 16; step *= 2) one_op(op, step, 1); /* four times smaller: off the view at 1/4 */
 	one_op(OP_BLUR20, 4, 11); /* many layers: canvas tiles, not whole view tiles */
 	one_op(OP_WARP, 8, 11);
 	one_op(OP_CHAIN, 4, 11);

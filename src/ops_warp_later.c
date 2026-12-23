@@ -1,6 +1,6 @@
 /* Masks and effect planes through a homography, tile by tile when something reads them (raster_defer.h). */
 #define PC_MEM_TAG MEM_TILE
-#include "ops.h"
+#include "ops_warp.h"
 #include "raster_defer.h"
 #include "spill.h"
 #include <math.h>
@@ -9,19 +9,19 @@
 /* ---- masks ---- */
 
 /* A mask is warped as gray + alpha, opaque inside its content box: what comes from outside is its default. */
-typedef struct { Surface src; Rect box; } MaskCtx;
+typedef struct { Surface src; SurfaceBox *box; } MaskCtx;
 
-static void mask_ctx_free(void *p) { MaskCtx *c = p; surface_free(&c->src); xfree(c); }
+static void mask_ctx_free(void *p) { MaskCtx *c = p; surface_box_release(c->box); surface_free(&c->src); xfree(c); }
 
-static void box_line(const MaskCtx *c, const uint8_t *in, int y, int x0, int n, int step, uint8_t *out) {
+static void box_line(const MaskCtx *c, Rect box, const uint8_t *in, int y, int x0, int n, int step, uint8_t *out) {
 	SampleType st = c->src.fmt.sample;
 	size_t b = (size_t)sample_bytes(st);
 	uint8_t one[4];
 	write_sample(one, st, 0, 1.0f);
-	if (y < c->box.y0 || y >= c->box.y1) return;
+	if (y < box.y0 || y >= box.y1) return;
 	for (int i = 0; i < n; i++) {
 		int x = x0 + i * step;
-		if (x < c->box.x0 || x >= c->box.x1) continue;
+		if (x < box.x0 || x >= box.x1) continue;
 		memcpy(out + (size_t)i * 2 * b, in ? in + (size_t)i * b : c->src.defbytes, b);
 		memcpy(out + ((size_t)i * 2 + 1) * b, one, b);
 	}
@@ -33,7 +33,8 @@ static void box_tile(void *p, int tx, int ty, uint8_t *out) {
 	memset(out, 0, row * 2 * TILE_SIZE);
 	Tile *t = surface_tile_get(&c->src, tx, ty);
 	const uint8_t *in = t ? tile_pin(t) : NULL;
-	for (int y = 0; y < TILE_SIZE; y++) box_line(c, in ? in + row * y : NULL, ty * TILE_SIZE + y, tx * TILE_SIZE, TILE_SIZE, 1, out + row * 2 * y);
+	Rect r = tile_rect(tx, ty), box = surface_box_holds(c->box, r) ? r : surface_box_exact(c->box);
+	for (int y = 0; y < TILE_SIZE; y++) box_line(c, box, in ? in + row * y : NULL, ty * TILE_SIZE + y, tx * TILE_SIZE, TILE_SIZE, 1, out + row * 2 * y);
 	if (t) tile_unpin(t);
 }
 
@@ -43,7 +44,8 @@ static bool box_mini(void *p, int tx, int ty, uint8_t *out) {
 	memset(out, 0, row * 2 * MINI);
 	Tile *t = surface_tile_get(&c->src, tx, ty);
 	const uint8_t *in = t ? tile_mini(t) : NULL;
-	for (int y = 0; y < MINI; y++) box_line(c, in ? in + row * y : NULL, ty * TILE_SIZE + y * MINI_STEP, tx * TILE_SIZE, MINI, MINI_STEP, out + row * 2 * y);
+	Rect box = surface_box_outer(c->box);
+	for (int y = 0; y < MINI; y++) box_line(c, box, in ? in + row * y : NULL, ty * TILE_SIZE + y * MINI_STEP, tx * TILE_SIZE, MINI, MINI_STEP, out + row * 2 * y);
 	return true;
 }
 
@@ -75,12 +77,14 @@ static bool flat_mini(void *p, int tx, int ty, uint8_t *out) {
 }
 
 void op_warp_mask_deferred(Surface *s, const Homography *h, InterpMode interp) {
-	Rect box = surface_content_bounds(s);
-	if (rect_is_empty(box)) return;
+	surface_chain_cut(s);
+	SurfaceBox *edge = surface_box_new(s, false);
+	Rect box = surface_box_outer(edge);
+	if (rect_is_empty(box)) { surface_box_release(edge); return; }
 	float zero[MAX_CHANNELS] = { 0 };
 	MaskCtx *m = xcalloc(1, sizeof *m);
 	surface_clone(&m->src, s);
-	m->box = box;
+	m->box = edge;
 	Surface ga, warped, out;
 	surface_init(&ga, pf_make(MODE_GRAYSCALE, s->fmt.sample, true), zero);
 	TileRecipe *r = tile_recipe_new(box_tile, mask_ctx_free, m, false);
@@ -89,9 +93,10 @@ void op_warp_mask_deferred(Surface *s, const Homography *h, InterpMode interp) {
 		for (int tx = tile_of(box.x0); tx <= tile_of(box.x1 - 1); tx++)
 			surface_put_tile(&ga, tx, ty, tile_new_deferred(surface_tile_bytes(&ga), r, tx, ty));
 	tile_recipe_release(r);
-	ga.may_defer = true;
-	op_warp_surface_deferred(&warped, &ga, box, h, interp, true);
+	surface_defer_from(&ga, s, 1.0, 1.0);
+	ops_warp_box_deferred(&warped, &ga, edge, h, interp);
 	surface_free(&ga);
+	Rect reach = surface_bounds_outer(&warped);
 
 	FlatCtx *f = xcalloc(1, sizeof *f);
 	f->src = warped;
@@ -105,9 +110,12 @@ void op_warp_mask_deferred(Surface *s, const Homography *h, InterpMode interp) {
 		if (e.t) surface_put_tile(&out, e.x, e.y, tile_new_deferred(surface_tile_bytes(&out), r, e.x, e.y));
 	}
 	tile_recipe_release(r);
-	out.may_defer = true;
+	double most, least;
+	ops_warp_stretch(h, box, &most, &least);
+	surface_defer_from(&out, s, most, least);
 	surface_free(s);
 	*s = out;
+	surface_bounds_outer_set(s, reach);
 	defer_fill(s);
 }
 
@@ -171,7 +179,8 @@ void op_warp_plane_quick(Surface *s, const Homography *h) {
 		for (int tx = tile_of(to.x0); tx <= tile_of(to.x1 - 1); tx++)
 			surface_put_tile(&out, tx, ty, tile_new_deferred(surface_tile_bytes(&out), r, tx, ty));
 	tile_recipe_release(r);
-	out.may_defer = true;
+	surface_defer_from(&out, &c->src, 1.0, 1.0);
+	out.slack = SLACK_UNKNOWN;
 	surface_free(s);
 	*s = out;
 }

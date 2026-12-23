@@ -9,7 +9,7 @@
 #include "plat.h"
 #include "trace/trace.h"
 
-enum { WAIT_MAX = 2048 };
+enum { WAIT_MAX = 8192 };
 typedef struct { Tile *t[WAIT_MAX]; int n; bool full; } Waits;
 
 static void need(Waits *w, const Surface *s, int ox, int oy, Rect r, int step) {
@@ -39,15 +39,27 @@ bool compose_layer_tile_waits(const Layer *l, int tx, int ty) {
 	return false;
 }
 
-/* how the card gets a layer's pixels: whole tiles, or also their small copies, or from its recipe */
-enum { CARD_NO, CARD_FULL, CARD_MINI, CARD_RECIPE };
+/* how the card gets a layer's pixels: from their tiles or small copies, or from its recipe */
+enum { CARD_NO, CARD_TILES, CARD_RECIPE };
 static uint8_t card_way(const Layer *l, int step) {
-	if (!compose_layer_approx_ok(l, step)) return CARD_FULL;
+	if (!compose_layer_approx_ok(l, step)) return CARD_TILES;
 	LayerRecipe *r = layer_recipe_hold(l);
 	bool waits = r && (!r->brief || layer_pixels_wait(l));
 	layer_recipe_release(r);
-	if (waits) return CARD_RECIPE;
-	return ((l->ox | l->oy) & (TILE_SIZE - 1)) == 0 ? CARD_MINI : CARD_FULL;
+	return waits ? CARD_RECIPE : CARD_TILES;
+}
+
+/* The card takes small copies of these formats only (tile_bytes, collect_mip); of the others it needs whole tiles. */
+static int card_step(const Surface *s, int step) {
+	PixelFormat f = s->fmt;
+	return f.sample == SAMPLE_U8 && (f.mode == MODE_RGB ? f.alpha : f.mode == MODE_GRAYSCALE && !f.alpha) ? step : 1;
+}
+
+static bool fx_defer(const Layer *l) {
+	if (!l->fx || !l->fx->on || !l->fx_stack) return false;
+	for (int k = 0; k < l->fx_stack->next + l->fx_stack->nover; k++)
+		if ((k < l->fx_stack->next ? &l->fx_stack->ext[k] : &l->fx_stack->over[k - l->fx_stack->next])->pixels.may_defer) return true;
+	return false;
 }
 
 typedef struct { int idx; uint8_t card; } ReadyLayer;
@@ -58,10 +70,16 @@ static void needs_of(Waits *w, const Document *d, int idx, int tw, int step, con
 	for (int k = 0; k < nrl; k++) {
 		const Layer *l = d->layers[rl[k].idx];
 		uint8_t c = rl[k].card;
-		if (c != CARD_RECIPE) need(w, &l->pixels, l->ox, l->oy, r, c == CARD_FULL ? 1 : step);
-		if (l->has_mask) need(w, &l->mask, l->ox, l->oy, r, c ? 1 : step);
+		if (c != CARD_RECIPE) need(w, &l->pixels, l->ox, l->oy, r, c ? card_step(&l->pixels, step) : step);
+		if (l->has_mask) need(w, &l->mask, l->ox, l->oy, r, c ? card_step(&l->mask, step) : step);
+		if (c && fx_defer(l)) for (int e = 0; e < l->fx_stack->next + l->fx_stack->nover; e++) {
+			const FxPlane *p = e < l->fx_stack->next ? &l->fx_stack->ext[e] : &l->fx_stack->over[e - l->fx_stack->next];
+			if (!p->no_pixels) need(w, &p->pixels, l->ox, l->oy, r, card_step(&p->pixels, step));
+		}
 	}
 }
+
+static bool waits_maybe(const Layer *l, bool gpu) { return l->visible && (l->pixels.may_defer || l->mask.may_defer || (gpu && fx_defer(l))); }
 
 /* idx: canvas tiles, tw per row, most wanted first; step: the canvas reads one pixel in step x step. Moves the ones that can be drawn to the front,
  * keeping their order, and returns how many they are. */
@@ -69,13 +87,13 @@ static int ready_tiles(const Document *d, uint32_t *idx, int n, int tw, int step
 	if (n <= 0) return n;
 	int nrl = 0;
 	for (int i = 0; i < d->nlayers; i++)
-		if (d->layers[i]->visible && (d->layers[i]->pixels.may_defer || d->layers[i]->mask.may_defer)) nrl++;
+		if (waits_maybe(d->layers[i], gpu)) nrl++;
 	if (!nrl) return n;
 	PC_ZONE_BEGIN("compose.ready", CAT_UI);
 	ReadyLayer *rl = pc_alloc(sizeof *rl * (size_t)nrl, MEM_SCRATCH);
 	for (int i = 0, k = 0; i < d->nlayers; i++) {
 		const Layer *l = d->layers[i];
-		if (l->visible && (l->pixels.may_defer || l->mask.may_defer))
+		if (waits_maybe(l, gpu))
 			rl[k++] = (ReadyLayer){ i, gpu ? card_way(l, step) : CARD_NO };
 	}
 	Waits *w = pc_alloc(sizeof *w, MEM_SCRATCH);

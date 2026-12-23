@@ -26,7 +26,8 @@ bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool
 	const Surface *sf = masked ? &l->mask : &l->pixels;
 	bool gen = k == FILTER_CLOUDS || k == FILTER_DIFF_CLOUDS || k == FILTER_FIBERS;
 	Rect db = doc_bounds(d);
-	Rect extent = (masked || gen) ? db : rect_isect(surface_tile_bounds(sf), rect_union(db, surface_content_bounds(sf)));
+	Rect o = surface_bounds_outer(sf); /* all on the canvas: no need to know where exactly */
+	Rect extent = (masked || gen) ? db : rect_isect(surface_tile_bounds(sf), o.x0 >= db.x0 && o.y0 >= db.y0 && o.x1 <= db.x1 && o.y1 <= db.y1 ? db : rect_union(db, surface_content_bounds(sf)));
 	if (rect_is_empty(extent) && !masked && !gen && sf->def[3] > 0.0f) extent = db;
 	Rect r = d->has_selection ? rect_isect(sel_bounds(d), rect_isect(extent, db)) : extent;
 	if (rect_is_empty(r)) return false;

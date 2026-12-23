@@ -304,18 +304,30 @@ bool pcc_read_preview(FILE *f, Surface *s, TileCodec *c, TileInterner *in) {
 	return ok;
 }
 
+static volatile long g_damaged;
+static const Surface *volatile g_damaged_in;
+static void tile_damaged(const Surface *s) { if (plat_inc(&g_damaged) == 1) g_damaged_in = s; }
+int pcc_damaged_tiles(const Surface **first) {
+	int n = (int)plat_xchg(&g_damaged, 0);
+	if (first) *first = n ? g_damaged_in : NULL;
+	return n;
+}
+
+/* A tile this far away was not written by cphoto: walking the space between would never end. */
+static bool place_ok(const int32_t xy[2]) { return xy[0] > -4096 && xy[0] < 4096 && xy[1] > -4096 && xy[1] < 4096; }
+
 static void batch_decode_worker(void *ctx, int i) {
 	PC_ZONE_BEGIN("io.pcc.decode_batch", CAT_WORKER);
 	TileDecodeChunk *ch = (TileDecodeChunk *)ctx;
 	TileDecodeItem *it = &ch->items[i];
 	const uint8_t *in = ch->buf + it->off;
 	if (crc32_ieee(in, it->n) != it->crc) {
-		plat_xchg(&ch->failed, 1);
+		tile_damaged(it->s);
 		PC_ZONE_END();
 		return;
 	}
 	if (it->kind == 2 && ch->lazy) {
-		if (it->n == 0) plat_xchg(&ch->failed, 1);
+		if (it->n == 0) tile_damaged(it->s);
 		else it->tile = tile_new_packed(it->len, in, it->n);
 		PC_ZONE_END();
 		return;
@@ -327,7 +339,7 @@ static void batch_decode_worker(void *ctx, int i) {
 	if (ok) it->tile = t;
 	else {
 		tile_release(t);
-		plat_xchg(&ch->failed, 1);
+		tile_damaged(it->s);
 	}
 	PC_ZONE_END();
 }
@@ -416,7 +428,7 @@ bool pcc_skip_tiles(FILE *f, Surface *s, int count, PccLazyTile **out, int *out_
 		ok = rd(f, xy, 8) && rd(f, &kind, 1) && rd(f, &n, 4) && rd(f, &crc, 4);
 		if (!ok) break;
 		bool fits = (kind == 0 && n == len) || (kind == 1 && n == (uint32_t)bpp && n <= MAX_CHANNELS * 4u) || (kind == 2 && n > 0 && n <= slot_max);
-		if (!fits) { ok = false; break; }
+		if (!fits || !place_ok(xy)) { ok = false; break; }
 		r[t].x = xy[0]; r[t].y = xy[1]; r[t].kind = kind; r[t].n = n; r[t].crc = crc;
 		r[t].off = _ftelli64(f);
 		if (r[t].off < 0 || _fseeki64(f, (long long)n, SEEK_CUR) != 0) { ok = false; break; }
@@ -444,7 +456,8 @@ bool pcc_batch_read_tiles(FILE *f, Surface *s, int count, TileReadBatch *b, Tile
 		if (!fits) { ok = false; break; }
 		if (kind == 1) {
 			uint8_t px[MAX_CHANNELS * 4] = { 0 };
-			if (!rd(f, px, n) || crc32_ieee(px, n) != crc) { ok = false; break; }
+			if (!rd(f, px, n)) { ok = false; break; }
+			if (crc32_ieee(px, n) != crc || !place_ok(xy)) { tile_damaged(s); continue; }
 			surface_put_tile(s, xy[0], xy[1], interner_tile(in, s, px));
 			b->uniform++;
 			continue;
@@ -457,6 +470,7 @@ bool pcc_batch_read_tiles(FILE *f, Surface *s, int count, TileReadBatch *b, Tile
 			ch->buf_cap = nc;
 		}
 		if (!rd(f, ch->buf + ch->buf_used, n)) { ok = false; break; }
+		if (!place_ok(xy)) { tile_damaged(s); continue; }
 		TileDecodeItem *it = &ch->items[ch->count++];
 		it->s = s; it->tile = NULL; it->x = xy[0]; it->y = xy[1];
 		it->kind = kind; it->n = n; it->crc = crc; it->len = len; it->off = ch->buf_used;
@@ -532,8 +546,9 @@ bool pcc_read_mask_any_depth(FILE *f, Surface *mask, int count) {
 		uint8_t kind = 0;
 		uint32_t n = 0, crc = 0;
 		ok = rd(f, xy, 8) && rd(f, &kind, 1) && rd(f, &n, 4) && rd(f, &crc, 4) && n > 0 && n <= max_n && kind <= 2 &&
-			rd(f, in, n) && crc32_ieee(in, n) == crc;
+			rd(f, in, n);
 		if (!ok) break;
+		if (crc32_ieee(in, n) != crc || !place_ok(xy)) { tile_damaged(mask); continue; }
 		size_t len = kind == 2 ? lz4_decompress(in, n, raw, cap) : n, unit = kind == 1 ? 1 : px;
 		const uint8_t *v = kind == 2 ? raw : in;
 		if (len != unit && len != unit * 2 && len != unit * 4) { ok = false; break; }

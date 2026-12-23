@@ -9,6 +9,7 @@
 
 enum { SIDE = MINI_STEP * MINI };
 static PlatRw g_install; /* a pointer swap long */
+static PlatRw g_refine;  /* one small copy long */
 
 static size_t mini_bytes(const Tile *t) { return t->len / (SIDE * SIDE) * (MINI * MINI); }
 static bool has_mini_size(const Tile *t) { return t->len % (SIDE * SIDE) == 0; }
@@ -48,9 +49,11 @@ void tile_mini_refine(Tile *t, const uint8_t *data, bool count) {
 	if (!t->mini || t->mini_real) return;
 	uint8_t *b = pc_alloc(mini_bytes(t), MEM_TILE);
 	sample(t, data, b);
-	bool same = memcmp(b, t->mini, mini_bytes(t)) == 0;
+	plat_rw_exclusive(&g_refine);
+	bool same = t->mini_real || memcmp(b, t->mini, mini_bytes(t)) == 0;
 	if (!same) memcpy(t->mini, b, mini_bytes(t));
 	t->mini_real = 1;
+	plat_rw_exclusive_done(&g_refine);
 	pc_free(b);
 	if (count && !same) plat_add64(&g_refined, 1);
 }
@@ -92,7 +95,22 @@ const uint8_t *tile_mini(Tile *t) {
 		if (pinned) tile_unpin(t);
 	}
 	install(t, b, real);
+	plat_barrier();
+	if (!real && t->data) { /* computed after the look above: nobody else would make it the tile's own */
+		tile_mini_refine(t, tile_pin(t), true);
+		tile_unpin(t);
+	}
 	return t->mini;
+}
+
+void tile_mini_refine_only(Tile *t) {
+	if (!t->mini || t->mini_real) return;
+	TileRecipe *r = hold_recipe(t);
+	if (!r) return;
+	uint8_t *d = tile_recipe_bytes(r, t);
+	tile_mini_refine(t, d, r->rough != ROUGH_OWN);
+	tile_recipe_bytes_free(d, t);
+	tile_recipe_release(r);
 }
 
 bool tile_mini_waits(Tile *t) {

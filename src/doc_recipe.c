@@ -170,19 +170,47 @@ LayerRecipe *layer_recipe_draft(const Layer *l) {
 	return r;
 }
 
+/* b after a, both transforms, as one: how often a layer is transformed must not make its picture dearer. False: two
+ * perspectives, whose horizons one matrix cannot tell apart. */
+static bool join_transforms(const RecipeNode *a, const RecipeNode *b, RecipeNode *out) {
+	if (a->kind != RECIPE_TRANSFORM || b->kind != RECIPE_TRANSFORM) return false;
+	if ((a->inv[6] != 0.0 || a->inv[7] != 0.0) && (b->inv[6] != 0.0 || b->inv[7] != 0.0)) return false;
+	*out = *b;
+	for (int i = 0; i < 9; i++) { /* from b's result to its source, which is a's result, to a's source */
+		out->inv[i] = 0.0;
+		for (int k = 0; k < 3; k++) out->inv[i] += a->inv[i / 3 * 3 + k] * b->inv[k * 3 + i % 3];
+	}
+	out->src_bb = a->src_bb;
+	out->front = a->front * b->front;
+	return true;
+}
+
+/* The card has room for the pictures between two of these (plat_gpu_recipe_win32.c). */
+static bool fits_card(const LayerRecipe *r) {
+	int n = 0;
+	for (int i = 0; i < r->count; i++) {
+		RecipeKind k = r->nodes[i].kind;
+		n += k == RECIPE_TRANSFORM || k == RECIPE_RADIAL_BLUR || k == RECIPE_DISTORT || k == RECIPE_LIQUIFY;
+	}
+	return n <= 2;
+}
+
 void layer_recipe_note(Layer *l, LayerRecipe *r, const RecipeNode *node) {
 	if (!r) return;
 	bool waits = node && l->pixels.ver != r->base.ver && surface_waits(&l->pixels);
 	if (!waits && !(node && node->kind == RECIPE_FILL && l->pixels.may_defer)) { layer_recipe_release(r); return; }
 	r->brief = node->kind == RECIPE_FILL && (r->count == 0 || r->brief);
+	RecipeNode one;
 	RecipeNode *n = &r->nodes[r->count++];
-	*n = *node;
+	if (r->count > 1 && join_transforms(n - 1, node, &one)) { r->count--; *--n = one; }
+	else *n = *node;
 	if (n->disp && n->disp_gw > 0 && n->disp_gh > 0) {
 		size_t nb = (size_t)n->disp_gw * (size_t)n->disp_gh * 2u * sizeof(float);
 		float *cp = xmalloc(nb); memcpy(cp, n->disp, nb); n->disp = cp;
 	}
 	if (n->kind == RECIPE_ADJUST) adj_lut_prepare(&n->adj);
 	r->hash = node_hash(r->hash, n);
+	if (!fits_card(r)) { layer_recipe_release(r); return; } /* drawn from its small copies */
 	r->out_ver = l->pixels.ver;
 	set_recipe(l, r);
 	plat_add64(&g_events, 1);

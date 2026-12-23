@@ -600,6 +600,15 @@ static bool crop_surface_for_resize(const Surface *cur, Rect src_rect, Surface *
 	return true;
 }
 
+static double reduction_at(const Homography *h, double cx, double cy, InterpMode interp) {
+	double scale = homography_local_scale(h, cx, cy);
+	/* 4-tap Keys bicubic (A=-0.75) handles scales >= 0.5 cleanly in one pass; pre-reducing above 0.5
+	 * caused a double bicubic resample + U8 quantization that softened mild downscales and rotations. */
+	if (interp != INTERP_BICUBIC || !isfinite(scale) || scale <= 0.0) return 1.0;
+	return fmax(scale, 1.0 / 64.0);
+}
+double ops_warp_reduction(const Homography *h, Rect r, InterpMode interp) { return reduction_at(h, (r.x0 + r.x1) * 0.5, (r.y0 + r.y1) * 0.5, interp); }
+
 bool ops_warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, InterpMode interp,
 	const Rect *clip, const Rect *canvas, Surface *reduced) {
 	double cx = clip ? 0.0 : (src_rect->x0 + src_rect->x1) * 0.5;
@@ -607,11 +616,8 @@ bool ops_warp_prereduce(const Surface **cur, Rect *src_rect, Homography *h, Inte
 	Homography inv0;
 	if (clip && homography_inverse(h, &inv0))
 		homography_apply(&inv0, (clip->x0 + clip->x1) * 0.5, (clip->y0 + clip->y1) * 0.5, &cx, &cy);
-	double scale = homography_local_scale(h, cx, cy);
-	/* 4-tap Keys bicubic (A=-0.75) handles scales >= 0.5 cleanly in one pass; pre-reducing above 0.5
-	 * caused a double bicubic resample + U8 quantization that softened mild downscales and rotations. */
-	if (interp != INTERP_BICUBIC || !isfinite(scale) || scale >= 0.5 || scale <= 0.0) return false;
-	double f = fmax(scale, 1.0 / 64.0);
+	double f = reduction_at(h, cx, cy, interp);
+	if (f >= 0.5) return false;
 	TraceCaller ptc = trace_caller_push("transform.prereduce", trace_caller_get().id);
 	if (canvas) {
 		op_resize_surface_in_canvas(reduced, *cur, f, f, RESAMPLE_BICUBIC, *canvas);

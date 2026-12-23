@@ -15,6 +15,11 @@ uint64_t plat_tick_freq(void);
 
 /* threads and atomics */
 uint32_t plat_thread_id(void);
+/* Heaps beside the C runtime's, for trace/alloc.c alone. NULL: no memory. */
+enum { PLAT_HEAPS = 16 };
+void *plat_heap_alloc(int heap, size_t n, bool zero);
+void *plat_heap_realloc(int heap, void *p, size_t n);
+void plat_heap_free(int heap, void *p);
 int plat_cpu_count(void);
 long plat_inc(volatile long *v);
 long plat_dec(volatile long *v);

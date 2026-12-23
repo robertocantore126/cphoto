@@ -67,8 +67,10 @@ static void zoom(double inv) {
 
 static float *picture(void) { /* when nothing is left to do */
 	int calm = 0;
+	static int64_t refined;
 	for (int n = 0; n < 3000 && calm < 8; n++) {
 		bool b = session_fx_later_poll(&s);
+		if (!defer_fill_busy() && refined != tile_mini_refined()) { refined = tile_mini_refined(); cache_invalidate_all(&s.cache); b = true; } /* app_rough_view_poll */
 		compose_gpu_view_budget(8);
 		compose_gpu_view_frame(G, &s.cache, s.doc, &V);
 		calm = b || compose_gpu_view_behind() || compose_gpu_view_pending(&s.cache) || session_fx_later_pending() || defer_fill_busy() ? 0 : calm + 1;

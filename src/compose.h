@@ -396,6 +396,10 @@ bool gpu_mip_ensure(GpuMipCache *mc, PlatGpuRes *res, uint64_t cur_gen,
                     const Surface *s, int tx, int ty, int step, GpuResEntry *out_e);
 void gpu_mip_prepare(GpuMipCache *mc, PlatGpuRes *res, uint32_t pool_id, uint64_t cur_gen,
                      const Document *d, const uint64_t *layer_mask, const uint32_t *dirty_tiles, int ndirty, int tw, int th, int step, int from);
+/* The same for the fill layers with a gradient or a pattern, at any step. */
+void gpu_mip_fills(GpuMipCache *mc, PlatGpuRes *res, uint64_t gen, const Document *d, const uint64_t *layer_mask,
+                   const uint32_t *dirty, int ndirty, int tw, int step, int from);
+bool gpu_mip_fill_entry(GpuMipCache *mc, PlatGpuRes *res, uint64_t gen, const Document *d, const Layer *l, int tx, int ty, int step, GpuResEntry *out);
 GpuRoute compose_gpu_choose_route_step(const Document *d, uint64_t vram_bytes, int step, int *out_prefix_end);
 /* Z3.1: defer GPU view sync while a zoom gesture is active (< 120 ms between events) */
 void compose_gpu_note_zoom(void);

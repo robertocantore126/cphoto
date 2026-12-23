@@ -254,9 +254,33 @@ void op_gradient_sample(const FxGradient *g, float t, float rgba[4]) {
 	}
 }
 
+/* The last tables made: a gradient is asked for once per tile and per effect, and a table costs more than the pixels
+ * of a small tile. A table is found by all that op_gradient_sample reads. */
+typedef struct { int nc, na, method; float smooth, v[FX_MAX_STOPS * 8]; } LutKey;
+enum { LUTS = 64 };
+static struct { LutKey key; FxGradLut lut; bool set; } g_luts[LUTS];
+static PlatRw g_luts_lock;
+
 void op_gradient_lut_build(const FxGradient *g, FxGradLut *lut) {
+	LutKey k;
+	memset(&k, 0, sizeof k); /* compared as bytes */
+	k.nc = iclamp(g->nc, 0, FX_MAX_STOPS); k.na = iclamp(g->na, 0, FX_MAX_STOPS); k.method = g->method; k.smooth = g->smoothness;
+	float *v = k.v;
+	for (int i = 0; i < k.nc; i++) { *v++ = g->cat[i]; *v++ = g->cmid[i]; memcpy(v, g->crgb[i], 3 * sizeof *v); v += 3; }
+	for (int i = 0; i < k.na; i++) { *v++ = g->aat[i]; *v++ = g->amid[i]; *v++ = g->aalpha[i]; }
+	uint64_t h = 1469598103934665603ULL;
+	for (size_t i = 0; i < sizeof k / 4; i++) { uint32_t w; memcpy(&w, (const char *)&k + i * 4, 4); h = (h ^ w) * 1099511628211ULL; }
+	int at = (int)(h >> 40 & (LUTS - 1));
+	plat_rw_shared(&g_luts_lock);
+	bool have = g_luts[at].set && memcmp(&g_luts[at].key, &k, sizeof k) == 0;
+	if (have) *lut = g_luts[at].lut;
+	plat_rw_shared_done(&g_luts_lock);
+	if (have) return;
 	for (int i = 0; i < FX_GRAD_LUT_N; i++)
 		op_gradient_sample(g, (float)i / (float)(FX_GRAD_LUT_N - 1), lut->rgba[i]);
+	plat_rw_exclusive(&g_luts_lock);
+	g_luts[at].key = k; g_luts[at].lut = *lut; g_luts[at].set = true;
+	plat_rw_exclusive_done(&g_luts_lock);
 }
 
 /* What a gradient at 100 % spans in a w x h frame along the direction (c, s): the chord through the

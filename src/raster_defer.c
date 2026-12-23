@@ -58,6 +58,18 @@ void surface_tile_copy(const Surface *s, int tx, int ty, uint8_t *out) {
 	tile_unpin(t);
 }
 
+void surface_defer_from(Surface *s, const Surface *src, double scale, double least) {
+	bool waits = surface_waits(src);
+	double slack = waits ? src->slack : 0.0, left = (waits ? 1.0 - src->shrunk / 255.0 : 1.0) * fmin(least, 1.0);
+	s->may_defer = true;
+	s->chain = (uint8_t)imin(255, (waits ? src->chain : 0) + 1);
+	if (scale != 1.0 || least != 1.0) slack = (slack + 2 * MINI_STEP + 2) * scale + MINI_STEP;
+	s->slack = left < 0.4 || !(slack < SLACK_UNKNOWN) ? SLACK_UNKNOWN : (uint8_t)ceil(slack);
+	s->shrunk = (uint8_t)(255.0 * (1.0 - fmax(left, 0.0)));
+}
+
+void surface_chain_cut(const Surface *s) { if (s->chain >= CHAIN_MOST && surface_waits(s)) surface_realize(s); }
+
 /* A cheap recipe is kept with its input. When the input is itself kept that way or not computed yet,
  * keeping this one too would hold a chain of old surfaces: then the bytes are the tile's own. */
 static bool input_is_plain(const Surface *s) {
@@ -190,9 +202,10 @@ void surface_defer_op(Surface *s, Rect area, const DeferOp *op) {
 			for (int tx = tile_of(area.x0); tx <= tile_of(area.x1 - 1); tx++)
 				if (!surface_tile_get(&c->src, tx, ty)) surface_put_tile(&out, tx, ty, tile_new_deferred(bytes, r, tx, ty));
 	tile_recipe_release(r);
+	surface_defer_from(&out, &c->src, 1.0, 1.0);
+	if (op->rough_mini) out.slack = SLACK_UNKNOWN;
 	surface_free(s);
 	*s = out;
-	s->may_defer = true;
 	PC_ZONE_END();
 }
 
@@ -230,7 +243,38 @@ static void map_copy(const uint8_t *src, int stx, int sty, uint8_t *out, int tx,
 	}
 }
 
+/* RGBA8's small copies are averages: the four around the place, by their distance to it, colours by their alpha. */
+static void mini_sample_smooth(const Surface *src, MiniFrom from, const void *ctx, int tx, int ty, uint8_t *out) {
+	const uint8_t *near = NULL; /* the small copy of the tile (ltx, lty) */
+	int ltx = INT_MIN, lty = 0;
+	for (int y = 0; y < MINI; y++)
+		for (int x = 0; x < MINI; x++, out += 4) {
+			double u, v;
+			memcpy(out, src->defbytes, 4);
+			if (!from(ctx, tx * TILE_SIZE + (x + 0.5) * MINI_STEP, ty * TILE_SIZE + (y + 0.5) * MINI_STEP, &u, &v)) continue;
+			double mu = u / MINI_STEP - 0.5, mv = v / MINI_STEP - 0.5;
+			int iu = (int)floor(mu), iv = (int)floor(mv);
+			float fu = (float)(mu - iu), fv = (float)(mv - iv), sum[4] = { 0 };
+			for (int k = 0; k < 4; k++) {
+				int cx = iu + (k & 1), cy = iv + (k >> 1), stx = floor_div(cx, MINI), sty = floor_div(cy, MINI);
+				float w = (k & 1 ? fu : 1.0f - fu) * (k >> 1 ? fv : 1.0f - fv);
+				if (stx != ltx || sty != lty) {
+					ltx = stx; lty = sty;
+					Tile *t = surface_tile_get(src, stx, sty);
+					near = t ? tile_mini(t) : NULL;
+				}
+				const uint8_t *p = near ? near + ((size_t)(cy - sty * MINI) * MINI + (size_t)(cx - stx * MINI)) * 4 : src->defbytes;
+				float a = w * p[3];
+				sum[0] += a * p[0]; sum[1] += a * p[1]; sum[2] += a * p[2]; sum[3] += a;
+			}
+			if (sum[3] < 0.5f) { memset(out, 0, 4); continue; }
+			for (int c = 0; c < 3; c++) out[c] = (uint8_t)(sum[c] / sum[3] + 0.5f);
+			out[3] = (uint8_t)(sum[3] + 0.5f);
+		}
+}
+
 void mini_sample(const Surface *src, MiniFrom from, const void *ctx, int tx, int ty, uint8_t *out) {
+	if (src->fmt.mode == MODE_RGB && src->fmt.alpha && src->fmt.sample == SAMPLE_U8) { mini_sample_smooth(src, from, ctx, tx, ty, out); return; }
 	size_t bpp = (size_t)pf_bpp(src->fmt);
 	const uint8_t *m = NULL;
 	int ltx = INT_MIN, lty = 0;
@@ -356,10 +400,13 @@ void surface_defer_map(Surface *s, PixMap m, const Rect *clip) {
 	c->ntiles = out.count;
 	Rect b;
 	if (surface_bounds_known(&c->src, &b)) surface_bounds_set(&out, rect_is_empty(b) ? b : rect_isect(map_rect(inv, b), c->clip));
+	else if (surface_waits(&c->src) && !rect_is_empty(b = surface_bounds_outer(&c->src))) surface_bounds_outer_set(&out, rect_isect(map_rect(inv, b), c->clip));
+	surface_defer_from(&out, &c->src, 1.0, 1.0);
+	if (out.slack != SLACK_UNKNOWN) out.slack = (uint8_t)imin(SLACK_UNKNOWN, out.slack + MINI_STEP);
+	if (clip && surface_waits(&c->src)) out.slack = SLACK_UNKNOWN; /* what a small copy shows may be cut off */
 	tile_recipe_release(r);
 	surface_free(s);
 	*s = out;
-	s->may_defer = true;
 	PC_ZONE_END();
 }
 
@@ -370,13 +417,13 @@ static bool shift_by_tiles(Surface *s, int *dx, int *dy) {
 	if (c) {
 		*dx -= c->m.x0; *dy -= c->m.y0;
 		surface_clone(&from, &c->src);
-		from.may_defer = s->may_defer;
+		from.may_defer |= s->may_defer;
 		surface_free(s);
 		*s = from;
 	}
 	if (((*dx | *dy) & (TILE_SIZE - 1)) != 0) return false;
 	surface_translated(&moved, s, *dx, *dy);
-	moved.may_defer = s->may_defer;
+	moved.may_defer = s->may_defer; moved.chain = s->chain; moved.slack = s->slack; moved.shrunk = s->shrunk;
 	surface_free(s);
 	*s = moved;
 	return true;
@@ -394,7 +441,7 @@ void surface_defer_shift(Surface *s, int dx, int dy) {
 	if (s->count >= 4) { surface_defer_map(s, (PixMap){ 1, 0, -dx, 0, 1, -dy }, NULL); defer_fill(s); return; }
 	Surface moved;
 	surface_translated(&moved, s, dx, dy);
-	moved.may_defer = s->may_defer;
+	moved.may_defer = s->may_defer; moved.chain = s->chain; moved.slack = s->slack; moved.shrunk = s->shrunk;
 	surface_free(s);
 	*s = moved;
 }
@@ -419,6 +466,8 @@ void surface_defer_crop(Surface *s, Rect r) {
 	Rect b;
 	if (surface_bounds_known(s, &b)) surface_bounds_set(&out, rect_isect(b, r));
 	out.may_defer = s->may_defer || edge.may_defer;
+	out.chain = (uint8_t)imax(s->chain, edge.chain);
+	out.slack = out.may_defer ? SLACK_UNKNOWN : 0;
 	surface_free(&edge);
 	surface_free(s);
 	*s = out;
@@ -491,10 +540,11 @@ void surface_defer_convert(Surface *s, PixelFormat fmt) {
 	}
 	Rect b;
 	if (s->fmt.alpha == fmt.alpha && surface_bounds_known(s, &b)) surface_bounds_set(&out, b);
+	else if (s->fmt.alpha == fmt.alpha && surface_waits(s)) surface_bounds_outer_set(&out, surface_bounds_outer(s));
+	surface_defer_from(&out, s, 1.0, 1.0);
 	tile_recipe_release(r);
 	surface_free(s);
 	*s = out;
-	s->may_defer = true;
 	defer_fill(s);
 }
 
@@ -515,24 +565,39 @@ static void fill_unlink_head_locked(void) {
 
 /* What the screen waits for goes first (defer_fill_first), and nobody waits for a tile another worker is
  * already computing. All under g_fill_lock. */
-enum { FRONT_MAX = 512 };
-static Tile *g_front[FRONT_MAX], *g_busy[PAR_MAX_THREADS];
-static int g_nfront;
+enum { FRONT_MAX = 8192, FRONT_LEAST = 512 };
+static Tile *g_front[FRONT_MAX], *g_busy[PAR_MAX_THREADS]; /* from g_front_at on: a canvas tile of a document with thousands of layers waits for thousands */
+static int g_front_at, g_nfront;
 
 static bool busy_locked(const Tile *t) { for (int i = 0; i < PAR_MAX_THREADS; i++) if (g_busy[i] == t) return true; return false; }
 
 static Tile *front_take_locked(void) {
-	while (g_nfront > 0) {
-		Tile *t = g_front[0];
-		memmove(g_front, g_front + 1, sizeof *g_front * (size_t)--g_nfront);
+	while (g_front_at < g_nfront) {
+		Tile *t = g_front[g_front_at++];
 		if (tile_is_deferred(t) && !busy_locked(t)) return t; /* its reference goes with it */
 		tile_release(t);
 	}
 	return NULL;
 }
 
+/* Tiles shown from a rough small copy (defer_refine), after everything else. */
+enum { REFINE_MAX = 16384 };
+static Tile *g_refine[REFINE_MAX];
+static int g_nrefine;
+
+static Tile *refine_take_locked(void) {
+	while (g_nrefine > 0) {
+		Tile *t = g_refine[--g_nrefine];
+		if (t->refs > 1 && t->mini && !t->mini_real && tile_is_deferred(t) && !busy_locked(t)) return t;
+		tile_release(t);
+	}
+	return NULL;
+}
+
 /* The next tile to compute, with its job held in *job; false when there is nothing left to do. */
-static bool fill_next(FillJob **job, Tile **t) {
+typedef enum { FILL_NOW, FILL_KEEP, FILL_COPY_ONLY /* there is no room for its pixels */ } FillKind;
+static bool fill_next(FillJob **job, Tile **t, FillKind *kind) {
+	*kind = FILL_NOW;
 	FillJob *dead = NULL, *prev = *job;
 	*t = NULL;
 	plat_rw_exclusive(&g_fill_lock);
@@ -551,21 +616,24 @@ static bool fill_next(FillJob **job, Tile **t) {
 		fill_unlink_head_locked();
 		if (j->users == 0) { j->next = dead; dead = j; }
 	}
-	if (!*job) g_fill_workers--;
+	*kind = room ? FILL_KEEP : FILL_COPY_ONLY;
+	if (!*job && (*t = refine_take_locked())) g_busy[par_worker_index()] = *t;
+	if (!*t) g_fill_workers--;
 	plat_rw_exclusive_done(&g_fill_lock);
 	while (dead) { FillJob *n = dead->next; fill_free(dead); dead = n; }
-	return *job != NULL;
+	return *t != NULL;
 }
 
 static void fill_worker(void *ctx, int item) {
 	(void)ctx; (void)item;
 	FillJob *j = NULL;
 	Tile *t;
-	while (fill_next(&j, &t)) {
+	FillKind kind;
+	while (fill_next(&j, &t, &kind)) {
 		PC_ZONE_BEGIN("defer.fill", CAT_WORKER);
-		if (tile_is_deferred(t)) realize_worker(&t, 0);
+		if (tile_is_deferred(t)) { if (kind != FILL_COPY_ONLY) realize_worker(&t, 0); else tile_mini_refine_only(t); }
 		PC_ZONE_END();
-		if (!j) tile_release(t);
+		if (!j) { tile_release(t); if (kind != FILL_NOW && job_frame_pending()) plat_sleep(1); }
 		if (!j || !job_frame_pending()) continue; /* the frame itself waits for the first kind */
 		/* a frame wants the cores: go behind it in the queue (still counted in g_fill_workers) */
 		plat_rw_exclusive(&g_fill_lock);
@@ -589,6 +657,14 @@ static void fill_start_unlock(int want) {
 	(void)job_submit(&d); /* nobody waits for it */
 }
 
+void defer_refine(Tile *t) {
+	if (t->mini_real || !tile_is_deferred(t)) return;
+	plat_rw_exclusive(&g_fill_lock);
+	if (g_nrefine < REFINE_MAX) { tile_retain(t); g_refine[g_nrefine++] = t; }
+	if (g_fill_workers < imin(job_threads() / 2, 1 + g_nrefine / 4)) fill_start_unlock(imin(job_threads() / 2, 1 + g_nrefine / 4));
+	else plat_rw_exclusive_done(&g_fill_lock);
+}
+
 static volatile long g_ahead_off;
 void defer_ahead_pause(bool on) { plat_xchg(&g_ahead_off, on); }
 bool defer_ahead_paused(void) { return g_ahead_off != 0; }
@@ -610,22 +686,25 @@ void defer_fill(const Surface *s) {
 }
 
 void defer_fill_first(Tile *const *tiles, int n) {
-	Tile *old[FRONT_MAX];
-	n = imin(n, FRONT_MAX);
+	int64_t fit = spill_active_budget() ? spill_active_budget() / 4 / (TILE_SIZE * TILE_SIZE * 4) : FRONT_MAX; /* more would push each other out */
+	n = imin(n, imax((int)(fit > FRONT_MAX ? FRONT_MAX : fit), FRONT_LEAST));
+	Tile **old = xmalloc(sizeof *old * FRONT_MAX);
 	for (int i = 0; i < n; i++) tile_retain(tiles[i]);
 	plat_rw_exclusive(&g_fill_lock);
-	int nold = g_nfront;
-	memcpy(old, g_front, sizeof *old * (size_t)nold);
-	memcpy(g_front, tiles, sizeof *g_front * (size_t)n);
-	g_nfront = n;
+	int nold = g_nfront - g_front_at;
+	memcpy(old, g_front + g_front_at, sizeof *old * (size_t)nold);
+	if (n) memcpy(g_front, tiles, sizeof *g_front * (size_t)n);
+	g_front_at = 0; g_nfront = n;
 	if (n) fill_start_unlock(job_threads() - 2); /* leaves the window's thread and one more */
 	else plat_rw_exclusive_done(&g_fill_lock);
 	for (int i = 0; i < nold; i++) tile_release(old[i]);
+	xfree(old);
 }
 
 void defer_fill_stop(void) {
 	defer_fill_first(NULL, 0);
 	plat_rw_exclusive(&g_fill_lock);
+	while (g_nrefine > 0) tile_release(g_refine[--g_nrefine]);
 	FillJob *dead = NULL;
 	while (g_fill_head) {
 		FillJob *j = g_fill_head;

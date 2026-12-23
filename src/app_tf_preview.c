@@ -135,7 +135,7 @@ static void build_tex_worker(void *ctx, int i) {
 	const Layer *mask = l->has_mask && l->mask_enabled ? l : NULL;
 	Rect sr = engine_transform_bounds(j->d, l);
 	if (j->n > 1 || j->d->has_selection) {
-		Rect cb = surface_content_bounds(&l->pixels);
+		Rect cb = surface_bounds_seen(&l->pixels);
 		sr = rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy);
 	}
 	build_tex(t, &l->pixels, mask, l->ox, l->oy, rect_is_empty(sr) ? j->frame : sr, j->tex_max);
@@ -144,9 +144,9 @@ static void build_tex_worker(void *ctx, int i) {
 static bool tfp_is_set_hole(const Layer *m) {
 	if (!m->has_mask && (m->kind == LAYER_GROUP || m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL)) return true;
 	Rect cb = (m->kind == LAYER_ADJUSTMENT || m->kind == LAYER_FILL || m->kind == LAYER_GROUP)
-		? (m->has_mask ? surface_content_bounds(&m->mask) : rect_make(0, 0, 0, 0))
-		: surface_content_bounds(&m->pixels);
-	if (rect_is_empty(cb) && m->has_mask) cb = surface_content_bounds(&m->mask);
+		? (m->has_mask ? surface_bounds_seen(&m->mask) : rect_make(0, 0, 0, 0))
+		: surface_bounds_seen(&m->pixels);
+	if (rect_is_empty(cb) && m->has_mask) cb = surface_bounds_seen(&m->mask);
 	return rect_is_empty(cb);
 }
 
@@ -439,7 +439,7 @@ static void preview_begin(App *a, const int *idx, int n, bool use_sel, Rect fram
 			} else {
 				Rect sr = engine_transform_bounds(d, l);
 				if (n > 1 || d->has_selection) { /* the whole layer */
-					Rect cb = surface_content_bounds(&l->pixels);
+					Rect cb = surface_bounds_seen(&l->pixels);
 					sr = rect_make(cb.x0 + l->ox, cb.y0 + l->oy, cb.x1 + l->ox, cb.y1 + l->oy);
 				}
 				build_tex(t, &l->pixels, mask, l->ox, l->oy, rect_is_empty(sr) ? frame : sr, tex_max_for(n));

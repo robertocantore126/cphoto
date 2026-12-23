@@ -28,6 +28,16 @@ void session_fx_later_kick(void) { g_look = true; g_look_since = plat_ticks(); }
 
 /* ---- what is shown meanwhile ---- */
 
+void layer_fx_carry_warp(Layer *l, const Homography *h) {
+	FxStack *st = layer_fx_stack_mut(l);
+	for (int k = 0; k < st->next + st->nover; k++) {
+		FxPlane *p = k < st->next ? &st->ext[k] : &st->over[k - st->next];
+		if (!p->no_pixels) op_warp_plane_quick(&p->pixels, h);
+	}
+	st->stale = true;
+	l->fx_dirty = false;
+}
+
 /* By m and clip, or by h. */
 static void carry(Session *s, const PixMap *m, const Rect *clip, const Homography *h) {
 	if (!s->sv.polls) return;
@@ -108,7 +118,7 @@ static void job_start(Session *s) {
 	for (int k = 0; k < n; k++)
 		if (j->snap.layers[idx[k]]->kind == LAYER_GROUP) j->group_fp[k] = session_fx_group_fp(&j->snap, j->snap.layers[idx[k]]->id);
 	g_job = j;
-	JobDesc desc = { JOB_PRIO_COMMIT, 1, worker, NULL, j, 0, NULL };
+	JobDesc desc = { JOB_PRIO_REFINE, 1, worker, NULL, j, 0, NULL };
 	JobHandle h = job_submit(&desc);
 	if (h.seq == 0 && plat_cas(&j->state, FXL_RUNNING, FXL_RUNNING) == FXL_RUNNING) worker(j, 0);
 }
@@ -207,6 +217,14 @@ bool session_fx_later(Session *s, const uint8_t *keep) {
 	return true;
 }
 
+void session_fx_later_one(Session *s, int i) {
+	Layer *m = doc_layer_meta_mut(s->doc, i);
+	if (!s->sv.polls || !m->fx || !m->fx->on || !m->fx->n || !m->visible || m->opacity <= 0.0f || !doc_layer_ancestors_visible(s->doc, i)) { session_refresh_layer_fx_own(s, m); return; }
+	layer_fx_stack_mut(m)->stale = true;
+	m->fx_dirty = false;
+	session_fx_later_kick();
+}
+
 void session_refresh_ancestor_group_fx_later(Session *s, uint64_t pid) {
 	if (!s || !s->doc) return;
 	if (!s->sv.polls) { session_refresh_ancestor_group_fx(s, pid); return; }
@@ -215,12 +233,7 @@ void session_refresh_ancestor_group_fx_later(Session *s, uint64_t pid) {
 		if (gi < 0) break;
 		const Layer *g = s->doc->layers[gi];
 		pid = g->parent_id;
-		if (g->kind != LAYER_GROUP || !engine_layer_has_fx(g)) continue;
-		Layer *m = doc_layer_meta_mut(s->doc, gi);
-		if (!m->fx || !m->fx->on || !m->visible || m->opacity <= 0.0f || !doc_layer_ancestors_visible(s->doc, gi)) { session_refresh_layer_fx_own(s, m); continue; }
-		layer_fx_stack_mut(m)->stale = true;
-		m->fx_dirty = false;
-		session_fx_later_kick();
+		if (g->kind == LAYER_GROUP && engine_layer_has_fx(g)) session_fx_later_one(s, gi);
 	}
 }
 

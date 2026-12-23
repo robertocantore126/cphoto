@@ -196,6 +196,9 @@ static bool pic_same_view(const Document *d, const PlatGpuViewParams *vp) {
 	const PlatGpuViewParams *o = &g_pic.vp;
 	return g_pic.doc_id == d->id && o->doc_w == vp->doc_w && o->doc_h == vp->doc_h && o->dst_w == vp->dst_w && o->dst_h == vp->dst_h && o->pan_x == vp->pan_x && o->pan_y == vp->pan_y && o->inv_zoom == vp->inv_zoom && o->bg_argb == vp->bg_argb;
 }
+/* How long the window's thread waits for a picture: most are there at once. One that already takes long will not be, and the
+ * wait only makes the pointer slow. */
+static double pic_wait(double ms) { return fmin(ms, g_pic.since && ms_since(g_pic.since) > 40.0 ? 3.0 : 10.0); }
 static void pic_done(void) { if (g_pic.since) { g_pic.took = ms_since(g_pic.since); g_pic.since = 0; } }
 /* The picture asked for before: shown when it is there, before the newer edits are looked at. True: not yet. */
 static bool pic_under_way(CompGpu *cg, PlatGpu *g, ViewTileStore *vt, int tw, const PlatGpuViewParams *vp, double ms) {
@@ -245,7 +248,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 	/* whole view tiles: one is shown when all of it is there */ if (vtx1 >= 0) { int al = (s_shown_step > 0 && cur_step > s_shown_step ? imin(64, cur_step * 2) : cur_step) - 1; vtx0 &= ~al; vty0 &= ~al; vtx1 = imin(tw - 1, vtx1 | al); vty1 = imin(th - 1, vty1 | al); }
 	double ms = g_view_ms; g_view_ms = 14.0; uint64_t t0 = plat_ticks();
 	bool whole = (g_view_whole || (g_pic.complete && pic_same_view(d, vp))) && CPHOTO_SW(CPHOTO_RENDER_THREAD); g_view_whole = false;
-	if (whole && pic_under_way(s_cg, g, vt, tw, vp, fmin(ms, 10.0))) { g_view_has_more = g_view_working = g_view_behind = true; PC_ZONE_END(); return true; }
+	if (whole && pic_under_way(s_cg, g, vt, tw, vp, pic_wait(ms))) { g_view_has_more = g_view_working = g_view_behind = true; PC_ZONE_END(); return true; }
 	if (whole && ms_since(t0) > 1.0) ms = fmax(1.0, ms - ms_since(t0));
 	if (!compose_gpu_thread_busy()) { render_thread_requeue_ready(c, d); render_thread_upload_prefetch(s_cg, d, vt, tw); }
 	if (c->gpu_dirty_gen != g_view_synced_gen) { view_tiles_sync_dirty(vt, c->gpu_dirty, nt); memset(c->gpu_dirty, 0, (size_t)nt); } /* from here the view tiles know what is old, during a transform too */
@@ -260,7 +263,7 @@ bool compose_gpu_view_frame(PlatGpu *g, CompCache *c, const Document *d, const P
 		more = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, rtx0, rty0, rtx1, rty1, cur_step);
 		ok = (!(vis_dirty || more || compose_gpu_thread_warm_due(s_cg, d, cur_step, vtx0, vty0, vtx1, vty1)) || compose_gpu_thread_submit(s_cg, d, vt, tw, cur_step, vtx0, vty0, vtx1, vty1, rtx0, rty0, rtx1, rty1, zoom_out, whole)) && compose_gpu_thread_ok();
 		if (vis_dirty) { g_pic.step = cur_step; g_pic.x0 = vtx0; g_pic.y0 = vty0; g_pic.x1 = vtx1; g_pic.y1 = vty1; if (!g_pic.since) g_pic.since = plat_ticks(); }
-		if (vis_dirty && ok) { compose_gpu_thread_wait(fmin(ms, 10.0)); ok = compose_gpu_thread_ok(); vis_dirty = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step); }
+		if (vis_dirty && ok) { compose_gpu_thread_wait(pic_wait(ms)); ok = compose_gpu_thread_ok(); vis_dirty = !view_tiles_all_vis_ready(vt, c->gpu_dirty, tw, vtx0, vty0, vtx1, vty1, cur_step); }
 	} else {
 		compose_gpu_thread_wait_idle(); compose_gpu_tf_apply_current(compose_gpu_res(s_cg)); view_tiles_composing(vt, UINT32_MAX);
 		int run_step = zoom_out ? imin(64, cur_step * 2) : cur_step;

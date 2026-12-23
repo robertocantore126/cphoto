@@ -26,6 +26,9 @@ typedef struct Surface {
 	uint64_t ver;                     /* C0: bumped on every surface mutation (tile_mut/clear/assign) */
 	int cap, count;
 	bool may_defer;                   /* some tiles may still be recipes (raster_defer.h); copies keep it */
+	/* of those recipes (surface_defer_from): how deep they may stand on each other; their small copies show content at
+	 * most slack pixels from where it is (SLACK_UNKNOWN: maybe further); 255 * (1 - the scale they made smaller by) */
+	uint8_t chain, slack, shrunk;
 } Surface;
 
 SurfacePyr *surface_pyr_retain(SurfacePyr *p);
@@ -147,7 +150,25 @@ bool surface_region_opaque(const Surface *s, Rect r);
 bool surface_step_opaque(const Surface *s, Rect r, int step);
 Rect surface_step_nonzero_bounds(const Surface *s, Rect r, int step); /* may be larger than needed, never smaller */
 Rect surface_tile_bounds(const Surface *s);    /* union of stored tiles */
-Rect surface_content_bounds(const Surface *s); /* pixels that differ from the default; kept per version */
+Rect surface_content_bounds(const Surface *s);
+/* Some tiles are still to be computed, by more than a read of them would cost. */
+bool surface_waits(const Surface *s);
+enum { SLACK_UNKNOWN = 255 };
+/* The next two never compute a tile that waits; without such tiles they are the content bounds.
+ * Outer: no content outside it. Seen: what the small copies show, a few pixels off, never empty when there is something. */
+Rect surface_bounds_outer(const Surface *s);
+void surface_bounds_outer_set(const Surface *s, Rect b);
+Rect surface_bounds_seen(const Surface *s);
+/* For a recipe that has to know where the content of s ends: outer is there at once, exact is worked out by the first tile
+ * that needs it. holds: r lies inside the content's box, whatever that is exactly. Any thread. */
+typedef struct SurfaceBox SurfaceBox;
+SurfaceBox *surface_box_new(const Surface *s, bool covered); /* covered: clear pixels are no content, whatever their colour */
+SurfaceBox *surface_box_known(Rect r);
+SurfaceBox *surface_box_retain(SurfaceBox *b);
+void surface_box_release(SurfaceBox *b);
+Rect surface_box_outer(const SurfaceBox *b);
+bool surface_box_holds(SurfaceBox *b, Rect r);
+Rect surface_box_exact(SurfaceBox *b); /* pixels that differ from the default; kept per version */
 void surface_bounds_moved(const Surface *dst, const Surface *src, int dx, int dy);
 bool surface_bounds_known(const Surface *s, Rect *b); /* true when they are known without reading pixels */
 void surface_bounds_set(const Surface *s, Rect b); /* dst is src moved: its bounds too */
