@@ -36,7 +36,7 @@ static void add(const char *rule, const char *path, const char *name, const char
 
 static int layer_of(const char *module) {
 	static const struct { const char *prefix; int layer; bool exact; } T[] = {
-		{ "base", 0, true }, { "switches", 0, true }, { "job", 0, true }, { "color", 0, true }, { "cms", 0, true }, { "raster", 0, true }, { "raster_", 0, false }, { "spill", 0, true }, { "spill_", 0, false }, { "lz4", 0, true }, { "json", 0, true }, { "trace", 0, true }, { "alloc", 0, true }, { "log", 0, true }, { "adjust", 0, true }, { "adjust_", 0, false },
+		{ "base", 0, true }, { "switches", 0, true }, { "job", 0, true }, { "color", 0, true }, { "cms", 0, true }, { "raster", 0, true }, { "raster_", 0, false }, { "spill", 0, true }, { "spill_", 0, false }, { "lz4", 0, true }, { "json", 0, true }, { "trace", 0, true }, { "alloc", 0, true }, { "arena", 0, true }, { "log", 0, true }, { "adjust", 0, true }, { "adjust_", 0, false },
 		{ "plat", 0, true }, /* plat.h is the interface the engine may use; plat_*.c implement it in L6 */
 		{ "doc", 1, true }, { "doc_", 1, false },
 		{ "paint", 2, true }, { "paint_", 2, false }, { "ops", 2, true }, { "ops_", 2, false }, { "filters", 2, true }, { "filters_", 2, false }, { "inpaint", 2, true }, { "inpaint_", 2, false },
@@ -161,6 +161,11 @@ static void check_file(const char *path) {
 				func_flagged_doc_alloc = true;
 			}
 		}
+		/* writes without knowing how much room there is */
+		static const char *unbounded[] = { "strcpy", "strcat", "sprintf", "vsprintf", "gets", "wcscpy", "wcscat", "alloca", "_alloca" };
+		for (size_t i = 0; i < sizeof unbounded / sizeof unbounded[0]; i++)
+			if (word_call(code, unbounded[i])) add("unbounded-call", path, unbounded[i], "use snprintf / swprintf with the size of the buffer, or xmalloc");
+		if (word_call(code, "sscanf") && (strstr(line, "%s") || strstr(line, "%["))) add("unbounded-call", path, "sscanf", "give %s and %[ a width");
 		if (!is_alloc && (word_call(code, "malloc") || word_call(code, "calloc") || word_call(code, "realloc") || word_call(code, "free"))) raw_allocs++;
 		if (!strncmp(line, "#include", 8)) {
 			char inc[128];

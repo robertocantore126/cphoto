@@ -41,6 +41,8 @@ bool job_frame_pending(void); /* L3: true when a FRAME job/par_for is queued or 
 void par_set_serial(bool on); /* test hook: force par_for to execute serially on caller thread */
 void par_serial_nested_begin(void); /* par_for on this thread runs inline until the matching end */
 void par_serial_nested_end(void);
+int par_nested_suspend(void); /* par_for uses every core again until the matching resume, whatever the scopes around it */
+void par_nested_resume(int depth);
 
 /* Submit an async job. Returns JOB_HANDLE_NONE if n <= 0 or already cancelled. */
 JobHandle job_submit(const JobDesc *desc);

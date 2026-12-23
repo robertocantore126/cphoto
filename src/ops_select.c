@@ -244,7 +244,7 @@ void edt_2d(float *d, int w, int h) {
 	par_for((h + 63) / 64, edt_rows_worker, &j);
 }
 
-static Rect sel_work_rect(const Document *d, int pad) {
+Rect sel_work_rect(const Document *d, int pad) {
 	Rect b = rect_isect(surface_tile_bounds(&d->selection), doc_bounds(d));
 	b.x0 -= pad; b.y0 -= pad; b.x1 += pad; b.y1 += pad;
 	return rect_isect(b, doc_bounds(d));
@@ -748,48 +748,5 @@ Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, Sel
 	SurfShapeCtx ctx = { &mask };
 	Rect r = sel_apply_shape(d, doc_bounds(d), surf_shape_fn, &ctx, op);
 	surface_free(&mask);
-	return r;
-}
-
-Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha) {
-	if (!d || !l || !d->has_selection || !doc_ptr_can(d, l, LOCK_ACT_PAINT) || width <= 0.0f) return rect_make(0, 0, 0, 0);
-	/* CPHOTO_EDIT_OPS always on */
-	int pad = (int)ceilf(width) + 3;
-	Rect r = sel_work_rect(d, pad);
-	if (rect_is_empty(r)) return rect_make(0, 0, 0, 0);
-	int w = rect_w(r), h = rect_h(r);
-	float *mask = xmalloc_try((size_t)w * h * sizeof(float));
-	float *d_in = xmalloc_try((size_t)w * h * sizeof(float));
-	float *d_out = xmalloc_try((size_t)w * h * sizeof(float));
-	float *dst = xmalloc_try((size_t)w * h * 4 * sizeof(float));
-	if (!mask || !d_in || !d_out || !dst) {
-		xfree(mask); xfree(d_in); xfree(d_out); xfree(dst);
-		return rect_make(0, 0, 0, 0);
-	}
-	surface_read_mask_region(&d->selection, r, mask);
-	for (int i = 0; i < w * h; i++) {
-		d_in[i] = mask[i] < 0.5f ? 0.0f : 1e20f;
-		d_out[i] = mask[i] >= 0.5f ? 0.0f : 1e20f;
-	}
-	edt_2d(d_in, w, h);
-	edt_2d(d_out, w, h);
-	Rect lr = rect_make(r.x0 - l->ox, r.y0 - l->oy, r.x1 - l->ox, r.y1 - l->oy);
-	surface_read_rgba_region(&l->pixels, lr, dst);
-	bool atop = preserve_alpha || doc_ptr_alpha_locked(d, l);
-	float hw = width * 0.5f;
-	for (int i = 0; i < w * h; i++) {
-		float sd = d_in[i] > 0.0f ? d_in[i] - 0.5f : 0.5f - d_out[i];
-		float cov = position == 0 ? fclamp(fmin2(sd + 0.5f, width + 0.5f - sd), 0.0f, 1.0f)
-		          : position == 2 ? fclamp(fmin2(-sd + 0.5f, width + 0.5f + sd), 0.0f, 1.0f)
-		          : fclamp(hw + 0.5f - fabsf(sd), 0.0f, 1.0f);
-		float eff = cov * opacity;
-		if (eff <= 0.0f) continue;
-		float out[4];
-		if (atop) composite_atop(mode, dst + i * 4, rgba, eff, out);
-		else composite(mode, dst + i * 4, rgba, eff, out);
-		memcpy(dst + i * 4, out, sizeof out);
-	}
-	surface_write_rgba_region(&l->pixels, lr, dst);
-	xfree(dst); xfree(d_out); xfree(d_in); xfree(mask);
 	return r;
 }

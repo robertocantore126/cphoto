@@ -1,6 +1,9 @@
 /* Gate: Round 5 — tracer provenance + LLM digest, SubInterrupt, babl row-conv + zero-copy tile pin, Smart ROI propagation. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "engine_smart.h"
+#include "raster_defer.h"
+#include "spill.h"
 #include "filters.h"
 #include "trace/trace.h"
 #include <math.h>
@@ -24,6 +27,8 @@ static bool file_contains(const wchar_t *path, const char *needle) {
 	xfree(buf);
 	return found;
 }
+
+static int64_t computed(void) { SpillStats ss; spill_stats(&ss); return ss.recipe_runs; } /* deferred tiles, so far */
 
 int main(void) {
 	trace_init(); par_init();
@@ -73,15 +78,16 @@ int main(void) {
 	FilterExParams blur; filter_ex_defaults(FILTER_GAUSSIAN_BLUR, &blur); blur.base.radius = 2.0f;
 	layer_smart_add_filter(&s, 0, (int)FILTER_GAUSSIAN_BLUR, "Gaussian Blur", &blur, sizeof blur);
 
-	smart_tile_cache_clear();
 	Layer *ml = doc_layer_mut(s.doc, 0);
+	surface_realize(&ml->pixels);
+	int64_t first = computed();
 	if (!smart_rebuild_layer_roi(s.doc, ml, rect_make(32, 32, 64, 64))) {
 		fprintf(stderr, "FAIL: smart_rebuild_layer_roi returned false\n"); return 1;
 	}
-	int64_t hits = 0, misses = 0, evicts = 0, fb = 0;
-	smart_tile_cache_stats(&hits, &misses, &evicts, &fb);
-	if (misses != 1) {
-		fprintf(stderr, "FAIL: expected 1 tile recomputed for 32x32 ROI in tile (0,0), got misses=%lld\n", (long long)misses);
+	surface_realize(&ml->pixels);
+	int64_t misses = computed() - first;
+	if (misses > 1) { /* 0: one tile is little enough to be made at once */
+		fprintf(stderr, "FAIL: expected at most 1 tile recomputed for 32x32 ROI in tile (0,0), got misses=%lld\n", (long long)misses);
 		return 1;
 	}
 	session_close_document(&s);
@@ -109,13 +115,14 @@ int main(void) {
 		float blk[40 * 40 * 4];
 		for (int i = 0; i < 40 * 40; i++) { blk[i * 4] = 1; blk[i * 4 + 1] = 0; blk[i * 4 + 2] = 0; blk[i * 4 + 3] = 1; }
 		surface_write_rgba_region(&layer_smart_mut(l2)->source, dirty, blk);
-		smart_tile_cache_clear();
+		surface_realize(&l2->pixels);
+		int64_t before = computed();
 		if (!smart_rebuild_layer_roi(s2.doc, l2, dirty)) { fprintf(stderr, "FAIL: ROI rebuild (2 filters) returned false\n"); return 1; }
-		int64_t h2 = 0, m2 = 0, e2 = 0, f2b = 0;
-		smart_tile_cache_stats(&h2, &m2, &e2, &f2b);
+		surface_realize(&l2->pixels);
+		int64_t m2 = computed() - before;
 		float *roi_px = malloc((size_t)W2 * H2 * 4 * sizeof(float)), *full_px = malloc((size_t)W2 * H2 * 4 * sizeof(float));
 		surface_read_rgba_region(&l2->pixels, rect_make(0, 0, W2, H2), roi_px);
-		smart_tile_cache_clear();
+		smart_stages_clear();
 		smart_rebuild_layer_force(s2.doc, l2);
 		surface_read_rgba_region(&l2->pixels, rect_make(0, 0, W2, H2), full_px);
 		size_t bad = 0;

@@ -3,7 +3,7 @@
  * Explorer). Writes "PNG", CF_DIBV5 (32-bit with alpha) and CF_DIB (24-bit over white, for apps
  * that ignore alpha). */
 #define PC_MEM_TAG MEM_IO
-#include "plat.h"
+#include "plat_clipboard_win32.h"
 #include "base.h"
 #include "trace/trace.h"
 #define WIN32_LEAN_AND_MEAN
@@ -16,7 +16,10 @@ static UINT png_format(void) {
 	return f;
 }
 
-uint32_t plat_clipboard_sequence(void) { return GetClipboardSequenceNumber(); }
+uint32_t plat_clipboard_sequence(void) { /* Windows counts an offered picture again when somebody asks for it */
+	uint32_t seq;
+	return clip_late_sequence(&seq) ? seq : GetClipboardSequenceNumber();
+}
 
 bool plat_clipboard_has_image(void) {
 	return IsClipboardFormatAvailable(png_format()) || IsClipboardFormatAvailable(CF_DIBV5) || IsClipboardFormatAvailable(CF_DIB) ||
@@ -117,6 +120,7 @@ static bool read_file_drop(int *w, int *h, uint8_t **rgba) {
 }
 
 bool plat_clipboard_get_image(int *w, int *h, uint8_t **rgba) {
+	if (clip_late_read(w, h, rgba)) return true;
 	PC_ZONE_BEGIN("clipboard.get", CAT_IO);
 	bool ok = false;
 	if (OpenClipboard(NULL)) {
@@ -135,7 +139,9 @@ bool plat_clipboard_get_image(int *w, int *h, uint8_t **rgba) {
 static HGLOBAL global_copy(const void *data, size_t n) {
 	HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n);
 	if (!g) return NULL;
-	memcpy(GlobalLock(g), data, n);
+	void *p = GlobalLock(g);
+	if (!p) { GlobalFree(g); return NULL; }
+	memcpy(p, data, n);
 	GlobalUnlock(g);
 	return g;
 }
@@ -145,6 +151,7 @@ static HGLOBAL make_dibv5(int w, int h, const uint8_t *rgba) {
 	HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, sizeof(BITMAPV5HEADER) + px);
 	if (!g) return NULL;
 	uint8_t *p = GlobalLock(g);
+	if (!p) { GlobalFree(g); return NULL; }
 	BITMAPV5HEADER *v = (BITMAPV5HEADER *)p;
 	memset(v, 0, sizeof *v);
 	v->bV5Size = sizeof *v;
@@ -174,6 +181,7 @@ static HGLOBAL make_dib24(int w, int h, const uint8_t *rgba) {
 	HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE | GMEM_ZEROINIT, sizeof(BITMAPINFOHEADER) + stride * h);
 	if (!g) return NULL;
 	uint8_t *p = GlobalLock(g);
+	if (!p) { GlobalFree(g); return NULL; }
 	BITMAPINFOHEADER *bi = (BITMAPINFOHEADER *)p;
 	bi->biSize = sizeof *bi;
 	bi->biWidth = w;
@@ -194,26 +202,29 @@ static HGLOBAL make_dib24(int w, int h, const uint8_t *rgba) {
 	return g;
 }
 
+unsigned clip_format(int i) { return i == 0 ? png_format() : i == 1 ? CF_DIBV5 : CF_DIB; }
+
+void *clip_encode(int i, int w, int h, const uint8_t *rgba) {
+	if (i == 1) return make_dibv5(w, h, rgba);
+	if (i == 2) return make_dib24(w, h, rgba);
+	uint8_t *png = NULL;
+	size_t n = 0;
+	HGLOBAL g = plat_image_encode_png_memory(w, h, rgba, &png, &n) ? global_copy(png, n) : NULL;
+	xfree(png);
+	return g;
+}
+
 bool plat_clipboard_set_image(int w, int h, const uint8_t *rgba) {
 	PC_ZONE_BEGIN("clipboard.set", CAT_IO);
-	bool ok = false;
-	uint8_t *png = NULL;
-	size_t npng = 0;
-	bool have_png = plat_image_encode_png_memory(w, h, rgba, &png, &npng);
-	if (OpenClipboard(NULL)) {
+	bool ok = OpenClipboard(NULL);
+	if (ok) {
 		EmptyClipboard();
-		ok = true;
-		if (have_png) {
-			HGLOBAL g = global_copy(png, npng);
-			if (!g || !SetClipboardData(png_format(), g)) { if (g) GlobalFree(g); ok = false; }
+		for (int i = 0; i < CLIP_NFORMATS; i++) {
+			HGLOBAL g = clip_encode(i, w, h, rgba);
+			if (!g || !SetClipboardData(clip_format(i), g)) { if (g) GlobalFree(g); ok = false; }
 		}
-		HGLOBAL v5 = make_dibv5(w, h, rgba);
-		if (!v5 || !SetClipboardData(CF_DIBV5, v5)) { if (v5) GlobalFree(v5); ok = false; }
-		HGLOBAL d24 = make_dib24(w, h, rgba);
-		if (!d24 || !SetClipboardData(CF_DIB, d24)) { if (d24) GlobalFree(d24); ok = false; }
 		CloseClipboard();
 	}
-	xfree(png);
 	PC_ZONE_END();
 	return ok;
 }

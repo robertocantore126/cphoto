@@ -16,6 +16,8 @@
  *   90% of the budget once it is exceeded; a thread that pushes memory past 125% helps.
  * - Clean tiles are free to drop. A tile written to disk and not changed since keeps its extent,
  *   so evicting it again only frees memory; pinning it for writing frees the extent.
+ * - Idle and mostly empty. While memory is not short either, the background thread leaves a tile that nobody
+ *   read for a second or two with only its used cells (spill_cells.c), when they are three quarters of it or less.
  * - History first. A tile a write replaced (copy-on-write) is left only to the undo history: it
  *   loses its reference bit, so the hand takes it on its first pass.
  * - Off by default. Until spill_configure sets a directory and a budget nothing is evicted.
@@ -47,8 +49,12 @@ typedef struct TileRecipe {
 	/* the tile's small copy (tile_mini) without computing the tile; false: compute it. NULL: always compute it */
 	bool (*mini)(void *ctx, int tx, int ty, uint8_t *out);
 	uint8_t rough; /* ROUGH_*: that copy is only close, and made again when the tile is computed */
+	bool fn_self;  /* fn gets the recipe in place of ctx */
+	volatile uint8_t pending;   /* all its tiles come from one result that is not there yet (raster_whole.c) */
+	struct TileRecipe *over;    /* a pending one its input stands on, held; NULL: none */
 } TileRecipe;
 
+enum { PACK_LZ4, PACK_PLANES /* RGBA8 as 4 planes, then LZ4 */, PACK_CELLS /* spill_cells.c */ };
 typedef struct Tile {
 	volatile long refs;
 	volatile long referenced;  /* clock bit: touched since the hand passed */
@@ -64,8 +70,10 @@ typedef struct Tile {
 	volatile long failed;      /* the disk copy could not be read back */
 	uint64_t seq;              /* unique content version (bumped on create and tile_pin_mut) */
 	uint32_t frame_gen;        /* L7: frame epoch when tile was last pinned (held by clock evictor) */
+	uint32_t idle_gen;         /* frame_gen + 1 on the thinner's last round, 0 after a look (tile_peek_ro): the same again, nobody read the tile since */
+	uint32_t dense_seq;        /* the content (seq) it found used all over */
 	uint8_t cost;              /* rebuild cost tier: 0 = default layer, 1 = cheap mip, 2+ = high */
-	uint8_t packed_fmt;        /* X7: 0 = raw LZ4, 1 = 4-plane byte-shuffled RGBA8 + LZ4 */
+	uint8_t packed_fmt;        /* PACK_* */
 	uint8_t is_uniform;        /* S4: 1 = tile is a single RGBA32 value stored in uniform_px (0 heap bytes) */
 	uint32_t uniform_px;
 	uint32_t gpu_pool_id;      /* resident GPU pool epoch owning (gpu_buf, gpu_slot); 0 = not resident */
@@ -92,6 +100,8 @@ enum { MINI_STEP = 4, MINI = 64 };
 enum { MINI_UNKNOWN, MINI_FIRST, MINI_AVERAGE };
 const uint8_t *tile_mini(Tile *t);
 bool tile_mini_waits(Tile *t);     /* it would take computing the whole tile */
+TileRecipe *tile_recipe_pending(Tile *t); /* the one t has to wait for (see over), held; NULL: none */
+bool tile_waits_whole(Tile *t);    /* the same as a question */
 void tile_mini_keep(Tile *t, const uint8_t *data); /* the bytes are about to leave memory */
 void tile_mini_give(Tile *t, uint8_t *b); /* takes b (MEM_TILE), what a recipe's mini would have made */
 void tile_mini_refine(Tile *t, const uint8_t *data, bool count); /* a recipe's copy becomes the real one, in place: a reader sees the old or the new pixel */
@@ -113,9 +123,16 @@ const uint8_t *tile_look(Tile *t, int buf, bool *out_pinned);
 const uint8_t *tile_peek_ro(Tile *t, bool *out_pinned); /* zero-promotion RAM-tier read; unpin iff *out_pinned */
 void spill_shuffle_rgba8(const uint8_t *src, uint8_t *dst);
 void spill_unshuffle_rgba8(const uint8_t *src, uint8_t *dst);
-uint64_t spill_ext_alloc(uint64_t bytes, uint64_t *end_io);
-void spill_ext_free(uint64_t off, uint64_t bytes, uint64_t *end_io);
-void spill_ext_reset(void);
+/* spill_alloc.c, for spill.c: room in the scratch file. */
+uint64_t spill_extent_take(uint32_t bytes);
+bool spill_extent_give(PlatFile *f, uint64_t off, uint32_t bytes); /* false: the file could not be made shorter */
+bool spill_extent_check_due(void); /* it has grown enough to look at the volume's free space again */
+int64_t spill_extents_used(void);
+/* spill_cells.c, for spill.c: a tile of len bytes as its cells that are not one common colour. */
+size_t cells_most(size_t len);
+size_t cells_pack(const uint8_t *px, size_t len, uint8_t *out); /* out: cells_most; 0: it is used nearly all over */
+bool cells_unpack(const uint8_t *in, size_t n, uint8_t *out, size_t len);
+bool cells_uniform(const uint8_t *in, uint32_t *px); /* no cell was kept: a 32-bit tile that is all px */
 uint8_t *tile_pin_mut(Tile *t);    /* the caller must hold the only reference; until tile_unpin_mut */
 uint8_t *tile_pin_mut_discard(Tile *t); /* P6.5: exclusive, discards old pixels (no spill/LZ4 load) */
 void tile_unpin_mut(Tile *t);
@@ -128,6 +145,7 @@ typedef struct {
 	bool active, paused;
 	int64_t evictions, reloads, written_bytes, read_bytes, waits;
 	int64_t packed_bytes, packs, unpacks; /* the in-memory tier: bytes held, tiles packed, unpacked */
+	int64_t thinned;                 /* idle tiles left with only their used cells */
 	int64_t deferred, recipe_runs, recipe_drops; /* tiles not computed yet; computed; dropped to compute again */
 	int64_t scratch_used;            /* bytes of the scratch file in use */
 	int64_t failed;                  /* tiles whose disk copy could not be read */
@@ -147,6 +165,7 @@ int64_t spill_pooled(void); /* RAM the budget must see */
 void spill_pool_drain(void); /* frees the recycled tile buffers (a closed document returns its RAM) */
 /* Evict down to target bytes now, on this thread (tests, and before a big allocation). */
 void spill_evict_to(int64_t target);
+void spill_thin_round(void); /* one round of the thinner over every tile, now (the background thread, tests) */
 void spill_set_ui_thread(void);
 void spill_frame_begin(void); /* L7: advance frame epoch so clock evictor holds current-frame tiles */
 
@@ -162,6 +181,9 @@ int64_t spill_configured_budget(void);
 int64_t spill_ram_resident(void); /* tile bytes in RAM, raw and packed */
 void spill_register_evictor(SpillEvictCb cb, void *ctx);
 void spill_unregister_evictor(SpillEvictCb cb, void *ctx);
+/* For spill.c: until (plat_ticks, 0: none) and at most `most` bytes from each; wait: for another thread that does the same. */
+int64_t spill_evictors_run(int64_t target, bool wait, uint64_t until, int64_t most);
+int64_t spill_budgeted(void); /* the bytes the limit is compared with */
 
 /* M1 (CPHOTO_UNIFIED_BUDGET2): process-wide memory budgets and working-set admission control
  * (ported from PhotoCraft crates/raster/src/memory.rs). */
@@ -177,6 +199,7 @@ int64_t spill_default_budget(void);
 void spill_memory_budgets(MemoryBudgets *out);
 bool spill_reserve(int64_t bytes, char *err, size_t err_cap);
 bool spill_reserve_op(int64_t bytes, char *err, size_t err_cap);
+bool spill_op_fits(int64_t bytes, char *err, size_t err_cap); /* the same question without reserving: would it fit alone? */
 void spill_release(int64_t bytes);
 
 #endif

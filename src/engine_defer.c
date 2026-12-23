@@ -6,6 +6,7 @@
 #include "engine_defer.h"
 #include "compose.h"
 #include "raster_defer.h"
+#include "trace/arena.h"
 #include <string.h>
 
 /* ---- adjustments ---- */
@@ -36,6 +37,31 @@ bool engine_defer_adjust(const Document *d, Surface *s, const Adjust *a, Rect r,
 		.all_tiles = pf_channels(s->fmt) < 4 || s->def[3] != 0.0f, .pointwise = !j.has_sel, .cheap = true });
 	defer_fill(s);
 	return true;
+}
+
+typedef struct { AdjOp a; Rect r; } AdjWhole;
+enum { ADJ_NOW = 256 * 256 };
+
+static void adj_whole(Surface *s, void *vp) {
+	const AdjWhole *w = vp;
+	size_t n = (size_t)rect_w(w->r) * (size_t)rect_h(w->r);
+	Arena mem = { 0 };
+	float *px = arena_floats(&mem, n * 4), *cov = w->a.has_sel ? arena_floats(&mem, n) : NULL;
+	if (!px || (w->a.has_sel && !cov)) { defer_whole_failed(); arena_free(&mem); return; }
+	surface_read_rgba_region(s, w->r, px);
+	if (cov) surface_read_mask_region(&w->a.sel, w->r, cov);
+	adjust_apply(px, (int)n, &w->a.a, 1.0f, cov, 8);
+	surface_write_rgba_region(s, w->r, px);
+	arena_free(&mem);
+}
+static void adj_whole_free(void *vp) { adj_op_free(&((AdjWhole *)vp)->a); }
+
+void engine_defer_adjust_whole(const Document *d, Surface *s, const Adjust *a, Rect r) {
+	AdjWhole w = { .a = { .a = *a, .has_sel = d->has_selection }, .r = r };
+	if (w.a.has_sel) surface_clone(&w.a.sel, &d->selection);
+	if ((int64_t)rect_w(r) * rect_h(r) <= ADJ_NOW) { adj_whole(s, &w); adj_whole_free(&w); return; }
+	surface_defer_whole(s, r, &(WholeOp){ .fn = adj_whole, .params = &w, .psize = sizeof w, .free_params = adj_whole_free,
+		.all_tiles = pf_channels(s->fmt) < 4 || s->def[3] != 0.0f });
 }
 
 /* ---- composites ---- */

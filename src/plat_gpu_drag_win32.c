@@ -144,7 +144,7 @@ bool plat_gpu_drag_draw(PlatGpu *g, const PlatGpuViewParams *vp, const float inv
 	if (!g || !vp || vp->dst_w <= 0 || vp->dst_h <= 0) return false;
 	ID3D11UnorderedAccessView *target = plat_gpu_view_target_begin(g, vp->dst_w, vp->dst_h), *no_uav = NULL;
 	if (!target) return false;
-	D3D11_MAPPED_SUBRESOURCE m;
+	D3D11_MAPPED_SUBRESOURCE m = { 0 };
 	bool ok = ready_locked(g) && SUCCEEDED(ID3D11DeviceContext_Map(g_dv.ctx, (ID3D11Resource *)g_dv.cb, 0, D3D11_MAP_WRITE_DISCARD, 0, &m));
 	if (ok) {
 		DragCb c = { (uint32_t)vp->dst_w, (uint32_t)vp->dst_h, (uint32_t)vp->doc_w, (uint32_t)vp->doc_h,

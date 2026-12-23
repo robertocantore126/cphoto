@@ -13,6 +13,7 @@
  * at 60% opacity, so every tile differs and every layer shows (docs/RULES.md 3.3). */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
+#include "filters.h"
 #include "spill.h"
 #include "plat.h"
 #include "trace/trace.h"
@@ -61,6 +62,10 @@ static void run(uint8_t *out[3]) {
 		double a = n * 0.37;
 		tool_down(&s, W / 2.0 - cos(a) * W / 2, H / 2.0 - sin(a) * H / 2, 1.0f, 0);
 		tool_up(&s, W / 2.0 + cos(a) * W / 2, H / 2.0 + sin(a) * H / 2, 0);
+		if (n % 2) continue;
+		FilterExParams noise; /* gradients alone pack so small that they never need the disk */
+		filter_ex_defaults(FILTER_ADD_NOISE, &noise);
+		engine_filter_apply(&s, &noise, true, NULL, 0);
 	}
 	out[0] = snapshot(&s);
 	/* a stroke on the first layer, whose tiles went to disk long ago in the budgeted run */

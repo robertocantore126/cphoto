@@ -1,5 +1,6 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "engine_smart.h"
 #include "engine_fx_later.h"
 #include "engine_move_commit.h"
 #include "engine_defer.h"
@@ -165,7 +166,7 @@ void session_close_document(Session *s) {
 	if (s->doc) {
 		doc_free(s->doc);
 		cache_free(&s->cache);
-		smart_tile_cache_clear(); /* its stage tiles belong to the closed document's Smart Objects */
+		smart_stages_clear();     /* they belong to the closed document's Smart Objects */
 		spill_pool_drain();       /* and the recycled tile buffers go back to the system */
 	}
 	s->doc = NULL;

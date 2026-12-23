@@ -623,6 +623,66 @@ static void check_cases(const Services *sv) {
 	}
 }
 
+/* ---- memory (docs/RULES.md 4.3) ---- */
+
+/* What a command may not leave behind once its document is closed. Tiles and caches are left out: they
+ * keep things on purpose, within a budget. */
+static int64_t live_now(void) {
+	static const MemTag T[] = { MEM_DOC, MEM_SCRATCH, MEM_STROKE, MEM_HISTORY, MEM_IO, MEM_MISC };
+	int64_t sum = 0;
+	for (size_t i = 0; i < sizeof T / sizeof T[0]; i++) { MemStats m; pc_mem_stats(T[i], &m); sum += m.live; }
+	return sum;
+}
+
+/* Runs the same call on a new document again and again: memory that grows every time is a leak. One run
+ * that does not grow ends it: each thread keeps a working buffer, which grows only in its first runs. */
+enum { LEAK_RUNS = 13 };
+static int64_t leak_of(const char *name, StFixture f, const char *args, void **inject) {
+	enum { RUNS = LEAK_RUNS };
+	int64_t least = INT64_MAX, before = 0;
+	for (int run = 0; run < RUNS; run++) {
+		fixture(f);
+		LlmResult r;
+		run_op_text(name, args, &r);
+		llm_result_free(&r);
+		if (inject) inject[run] = xmalloc(64);
+		fixture(FX_NONE);
+		int64_t now = live_now();
+		for (int k = 0; k < 40 && run && now > before; k++) { plat_sleep(5); now = live_now(); } /* the background still frees */
+		if (run && now - before < least) least = now - before;
+		if (least <= 0) break;
+		before = now;
+	}
+	return least;
+}
+
+static void check_leak(const char *name, StFixture f, const char *args) {
+	int64_t least = leak_of(name, f, args, NULL);
+	char d[80];
+	snprintf(d, sizeof d, "%lld bytes more after every run", (long long)least);
+	st_check(least <= 0, "leaks memory", name, d);
+}
+
+static void check_leaks(void) {
+	void *left[LEAK_RUNS] = { 0 }; /* the check must see a leak made on purpose */
+	st_check(leak_of("edit.fill", FX_RASTER, "{}", left) >= 64, "the leak check does not see a leak", "memory", NULL);
+	for (int i = 0; i < LEAK_RUNS; i++) xfree(left[i]);
+	for (int i = 0; i < ST_NCASES; i++)
+		if (!ST_CASES[i].tool) check_leak(ST_CASES[i].name, ST_CASES[i].fixture, ST_CASES[i].args);
+	for (int k = 0; k < FILTER_KIND_COUNT; k++) {
+		const FilterSpec *sp = k == FILTER_GALLERY ? NULL : filter_spec((FilterKind)k);
+		if (sp && llm_op_find(sp->id)) check_leak(sp->id, FX_RASTER, "{}");
+	}
+	for (int i = 0; i < adjust_spec_count(); i++) {
+		char id[96];
+		snprintf(id, sizeof id, "image.adjustments.%s", adjust_spec_at(i)->key);
+		if (llm_op_find(id)) check_leak(id, FX_RASTER, "{}");
+	}
+	const char *first;
+	int faults = pc_mem_faults(&first);
+	st_check(faults == 0, "a memory block was damaged or freed twice", "memory", first);
+}
+
 static void check_exemptions_used(void) {
 	for (int i = 0; i < ST_NEXEMPT && i < 256; i++)
 		if (!g.used_exempt[i]) {
@@ -652,6 +712,7 @@ int llm_selftest(Services sv, const LlmMenuItem *menu, int nmenu, char *report, 
 	check_filters();
 	check_adjustments();
 	check_exemptions_used();
+	check_leaks();
 	if (g.s->doc) session_close_document(g.s);
 	xfree(g.s);
 	g.s = NULL;

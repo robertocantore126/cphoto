@@ -20,6 +20,7 @@ static inline Rect rect_xywh(int x, int y, int w, int h) { Rect r = { x, y, x + 
 static inline bool rect_is_empty(Rect r) { return r.x1 <= r.x0 || r.y1 <= r.y0; }
 static inline int rect_w(Rect r) { return r.x1 - r.x0; }
 static inline int rect_h(Rect r) { return r.y1 - r.y0; }
+static inline int64_t rect_area(Rect r) { return (int64_t)rect_w(r) * rect_h(r); }
 static inline int imin(int a, int b) { return a < b ? a : b; }
 static inline int imax(int a, int b) { return a > b ? a : b; }
 static inline int iclamp(int v, int lo, int hi) { return v < lo ? lo : v > hi ? hi : v; }

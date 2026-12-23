@@ -43,7 +43,7 @@ static void ref_tile_fn(void *ctx, int i) {
 }
 
 /* Bytes of the cached composite that differ from the independent per-pixel reference by more than 1 of 255.
- * Differences of 1 are rounding with translucent layers (docs/PLAN.md, known red gates): counted and printed. */
+ * Differences of 1 are rounding with translucent layers (docs/PLAN.md, 2.5): counted and printed. */
 static int g_rounded;
 static long long stale_bytes(void) {
 	settle();

@@ -380,6 +380,7 @@ void op_color_range_subtract(float lo[3], float hi[3], const float lab[3], float
 float op_color_range_coverage(const float lab[3], const float lo[3], const float hi[3], float fuzziness); /* 8-bit Lab grid */
 float op_color_range_pixel(const uint8_t p[4], float px, float py, int w, int h, const ColorRangeOptions *o);
 Rect op_color_range(Document *d, const Layer *l, const ColorRangeOptions *o, SelOp op);
+Rect sel_work_rect(const Document *d, int pad); /* the selection and pad pixels around it, inside the canvas */
 Rect op_stroke_selection(Document *d, Layer *l, float width, int position, const float rgba[4], BlendMode mode, float opacity, bool preserve_alpha);
 Rect op_quick_select(Document *d, const Layer *l, const float *pts, int npts, float size, bool all_layers, SelOp op);
 

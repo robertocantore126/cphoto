@@ -1,5 +1,6 @@
 /* Layer effects built in the background (engine_fx_later.c) against effects built at once: random commands, with the
  * background result put in at random moments, must leave the same picture in the document and in every history state. */
+#define PC_MEM_TAG MEM_MISC
 #include "../src/engine_fx_later.h"
 #include "../src/compose.h"
 #include "../src/psd_fx.h"
@@ -140,12 +141,42 @@ static int run(unsigned seed, bool polls, Picture *out, int *order) {
 	return n;
 }
 
+/* An adjusted layer that is rotated at once is the one that was looked at first (its exact edge is found at another time). */
+static float *rotated(const char *cmd, bool look) {
+	static Session s;
+	session_init(&s, (Services){ .message = msg, .polls = true });
+	Document *d = make();
+	for (int i = 0; i < d->nlayers; i++) layer_fx_assign(d->layers[i], &(Fx){ 0 });
+	session_set_document(&s, d, "Open");
+	layer_select(&s, 3);
+	cmd_run(&s, cmd);
+	float *p = xmalloc((size_t)1000 * 1000 * 16);
+	if (look) surface_read_rgba_region(&s.doc->layers[3]->pixels, rect_make(0, 0, 1000, 1000), p);
+	session_rotate_canvas_arbitrary(&s, 12, INTERP_BILINEAR);
+	surface_read_rgba_region(&s.doc->layers[3]->pixels, rect_make(0, 0, 1000, 1000), p);
+	session_close_document(&s);
+	return p;
+}
+
+static int rotations(void) {
+	static const char *const CMD[] = { "image.adjustments.desaturate", "image.adjustments.equalize", "image.adjustments.invert" };
+	int bad = 0;
+	for (int k = 0; k < 3; k++) {
+		float *a = rotated(CMD[k], true), *b = rotated(CMD[k], false);
+		int n = 0;
+		for (size_t i = 0; i < (size_t)1000 * 1000 * 4; i++) n += a[i] != b[i];
+		if (n) { bad++; printf("FAIL %s, then a rotation: %d values depend on when the layer was computed\n", CMD[k], n); }
+		xfree(a); xfree(b);
+	}
+	return bad;
+}
+
 int main(int argc, char **argv) {
 	setvbuf(stdout, NULL, _IONBF, 0);
 	par_init();
 	trace_init();
 	spill_configure(NULL, spill_default_budget());
-	int bad = 0, states = 0, from = argc > 1 ? atoi(argv[1]) : 1, to = argc > 2 ? atoi(argv[2]) : from + (argc > 1 ? 0 : 19);
+	int bad = argc > 1 ? 0 : rotations(), states = 0, from = argc > 1 ? atoi(argv[1]) : 1, to = argc > 2 ? atoi(argv[2]) : from + (argc > 1 ? 0 : 19);
 	for (int seed = from; seed <= to; seed++) {
 		Picture a[PICTURES], b[PICTURES];
 		int ops[STEPS], na = run((unsigned)seed * 7919u, false, a, ops), nb = run((unsigned)seed * 7919u, true, b, ops);

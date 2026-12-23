@@ -59,22 +59,6 @@ static void snap_restore(App *a) {
 
 static const char NO_TARGET[] = "Could not apply the filter because the target is hidden, locked or empty.";
 
-typedef struct { App *a; const char *name; bool show_prog; } FilterIntCtx;
-
-static bool filter_ui_cancel(void *ctx) {
-	FilterIntCtx *c = (FilterIntCtx *)ctx;
-	MSG m;
-	PeekMessageW(&m, NULL, 0, 0, PM_NOREMOVE);
-	if (c->show_prog && (GetAsyncKeyState(VK_ESCAPE) & 0x8000)) return true;
-	return false;
-}
-
-static void filter_ui_progress(void *ctx, float frac) {
-	FilterIntCtx *c = (FilterIntCtx *)ctx;
-	if (!c->show_prog || !c->a) return;
-	snprintf(c->a->s.status, sizeof c->a->s.status, "%s... %d%% (Esc to cancel)", c->name, (int)(frac * 100.0f + 0.5f));
-}
-
 static bool s_split_preview = false;
 static float s_split_pos = 50.0f;
 
@@ -135,12 +119,10 @@ static bool apply_ex_on_target(App *a, const FilterExParams *pin, bool push_hist
 	}
 	FilterExParams p = *pin;
 	p.map_rgba = a->f_displace_map; p.map_w = a->f_displace_w; p.map_h = a->f_displace_h;
-	FilterIntCtx ic = { a, filter_ex_name(k), push_hist };
-	Interrupt it = { filter_ui_cancel, filter_ui_progress, &ic };
 	char err[256] = { 0 };
-	bool ok = engine_filter_apply_ex(&a->s, &p, push_hist, it, err, sizeof err);
+	bool ok = engine_filter_apply(&a->s, &p, push_hist, err, sizeof err);
 	if (ok && !push_hist && s_split_preview) apply_split_left_restore(a);
-	if (push_hist) snprintf(a->s.status, sizeof a->s.status, ok ? "%s applied" : "Cancelled %s", filter_ex_name(k));
+	if (push_hist) snprintf(a->s.status, sizeof a->s.status, ok ? "%s applied" : "Could not apply %s", filter_ex_name(k));
 	if (!ok && err[0] && a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", err);
 	return ok;
 }

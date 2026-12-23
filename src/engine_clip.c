@@ -19,9 +19,7 @@ static Rect copy_rect(Document *d, bool merged) {
 }
 
 /* Straight RGBA8 of r from the active layer (or the composite), cut to the selection. */
-static uint8_t *grab(Session *s, Rect r, bool merged) {
-	if (merged) session_fx_settle_visible(s);
-	Document *d = s->doc;
+static uint8_t *grab(const Document *d, Rect r, bool merged) {
 	const Layer *al = doc_active(d);
 	int w = rect_w(r), h = rect_h(r);
 	/* A document-sized copy: out of memory refuses the copy, it never ends the app. */
@@ -49,6 +47,27 @@ static uint8_t *grab(Session *s, Rect r, bool merged) {
 	xfree(buf);
 	xfree(sel);
 	return out;
+}
+
+typedef struct { Document *doc; Rect r; bool merged; } ClipPicture; /* doc: a snapshot nobody changes */
+enum { CLIP_NOW = 256 * 256 };
+
+static uint8_t *picture_make(void *vp) { const ClipPicture *p = vp; return grab(p->doc, p->r, p->merged); }
+static void picture_drop(void *vp) { ClipPicture *p = vp; doc_free(p->doc); xfree(p); }
+
+/* r on the clipboard: a small picture at once, a larger one when a program asks for it. */
+static bool put_picture(Session *s, Rect r, bool merged) {
+	if (merged) session_fx_settle_visible(s);
+	int w = rect_w(r), h = rect_h(r);
+	if ((int64_t)w * h > CLIP_NOW) {
+		ClipPicture *p = xmalloc(sizeof *p);
+		*p = (ClipPicture){ doc_clone(s->doc), r, merged };
+		return plat_clipboard_offer_image(w, h, picture_make, p, picture_drop);
+	}
+	uint8_t *px = grab(s->doc, r, merged);
+	bool ok = px && plat_clipboard_set_image(w, h, px);
+	pc_free(px);
+	return ok;
 }
 
 static void clip_layers_clear(Session *s) {
@@ -159,9 +178,7 @@ static bool copy_layers_to_clipboard(Session *s) {
 	r = rect_isect(r, doc_bounds(d));
 	bool no_image = false; /* the layers are copied, the picture for other programs is not */
 	if (!rect_is_empty(r)) {
-		uint8_t *px = grab(s, r, true);
-		no_image = !px || !plat_clipboard_set_image(rect_w(r), rect_h(r), px);
-		xfree(px);
+		no_image = !put_picture(s, r, true);
 		s->clip_x = r.x0; s->clip_y = r.y0;
 	}
 	s->clip_seq = plat_clipboard_sequence();
@@ -186,14 +203,7 @@ static bool copy_to_clipboard(Session *s, bool merged) {
 		snprintf(s->status, sizeof s->status, "Could not copy: the selected area is empty.");
 		return false;
 	}
-	uint8_t *px = grab(s, r, eff_merged);
-	if (!px) {
-		snprintf(s->status, sizeof s->status, "Could not copy: not enough free memory for %d \xC3\x97 %d px",
-			rect_w(r), rect_h(r));
-		return false;
-	}
-	bool ok = plat_clipboard_set_image(rect_w(r), rect_h(r), px);
-	xfree(px);
+	bool ok = put_picture(s, r, eff_merged);
 	if (!ok) {
 		if (s->sv.message) s->sv.message(s->sv.app, "Copy", "Could not put the image on the clipboard.");
 		return false;

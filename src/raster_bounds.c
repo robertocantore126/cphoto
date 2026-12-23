@@ -295,9 +295,10 @@ static void box_look(SurfaceBox *b) {
 }
 
 bool surface_box_holds(SurfaceBox *b, Rect r) {
-	if (b->state == 2) return true;
-	box_look(b);
-	return b->state == 2 || (!rect_is_empty(b->inner) && inside(r, b->inner));
+	if (b->state != 2) box_look(b);
+	/* exact by now, but the caller's plan may be older and stand on the outer one: near the edge it has to look again */
+	if (b->state == 2) return inside(r, b->exact);
+	return !rect_is_empty(b->inner) && inside(r, b->inner);
 }
 
 Rect surface_box_exact(SurfaceBox *b) {

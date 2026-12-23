@@ -73,8 +73,7 @@ bool spill_reserve(int64_t bytes, char *err, size_t err_cap) {
 	return false;
 }
 
-bool spill_reserve_op(int64_t bytes, char *err, size_t err_cap) {
-	if (bytes <= 0) return true;
+static bool op_fits(int64_t bytes, int64_t *room, char *err, size_t err_cap) {
 	MemoryBudgets b;
 	spill_memory_budgets(&b);
 	PlatMemory pm;
@@ -89,6 +88,15 @@ bool spill_reserve_op(int64_t bytes, char *err, size_t err_cap) {
 				(double)bytes / (1024.0 * 1024.0), (double)available / (1024.0 * 1024.0));
 		return false;
 	}
+	*room = available;
+	return true;
+}
+bool spill_op_fits(int64_t bytes, char *err, size_t err_cap) { int64_t room; return op_fits(bytes, &room, err, err_cap); }
+
+bool spill_reserve_op(int64_t bytes, char *err, size_t err_cap) {
+	if (bytes <= 0) return true;
+	int64_t available;
+	if (!op_fits(bytes, &available, err, err_cap)) return false;
 	/* Fits alone: wait briefly for concurrent working sets to finish. */
 	uint64_t t0 = plat_ticks(), freq = plat_tick_freq();
 	uint64_t limit_ticks = freq ? freq * 5 : 1;
@@ -109,4 +117,47 @@ void spill_release(int64_t bytes) {
 	g_reserved -= bytes;
 	if (g_reserved < 0) g_reserved = 0;
 	plat_rw_exclusive_done(&g_res_lock);
+}
+
+/* ---- the caches that give memory back before tiles do ---- */
+
+enum { MAX_EVICTORS = 16 };
+typedef struct { SpillEvictCb cb; void *ctx; } ExtEvictor;
+static ExtEvictor g_evictors[MAX_EVICTORS];
+static int g_nevictors;
+static PlatRw g_evictors_lock, g_running_lock;
+
+void spill_register_evictor(SpillEvictCb cb, void *ctx) {
+	if (!cb) return;
+	plat_rw_exclusive(&g_evictors_lock);
+	bool there = false;
+	for (int i = 0; i < g_nevictors; i++) there |= g_evictors[i].cb == cb && g_evictors[i].ctx == ctx;
+	if (!there && g_nevictors < MAX_EVICTORS) g_evictors[g_nevictors++] = (ExtEvictor){ cb, ctx };
+	plat_rw_exclusive_done(&g_evictors_lock);
+}
+
+void spill_unregister_evictor(SpillEvictCb cb, void *ctx) {
+	plat_rw_exclusive(&g_evictors_lock);
+	for (int i = 0; i < g_nevictors; i++)
+		if (g_evictors[i].cb == cb && g_evictors[i].ctx == ctx) { g_evictors[i] = g_evictors[--g_nevictors]; break; }
+	plat_rw_exclusive_done(&g_evictors_lock);
+	/* a call that uses ctx may still be running: it has returned before this does */
+	plat_rw_exclusive(&g_running_lock); plat_rw_exclusive_done(&g_running_lock);
+}
+
+int64_t spill_evictors_run(int64_t target, bool wait, uint64_t until, int64_t most) {
+	if (wait) plat_rw_exclusive(&g_running_lock);
+	else if (!plat_rw_try_exclusive(&g_running_lock)) return 0;
+	ExtEvictor cbs[MAX_EVICTORS];
+	plat_rw_exclusive(&g_evictors_lock);
+	int n = g_nevictors;
+	memcpy(cbs, g_evictors, sizeof cbs[0] * (size_t)n);
+	plat_rw_exclusive_done(&g_evictors_lock);
+	int64_t freed = 0;
+	for (int i = 0; i < n && spill_budgeted() > target && !(until && plat_ticks() >= until); i++) {
+		int64_t need = spill_budgeted() - target;
+		freed += cbs[i].cb(need > most ? most : need, cbs[i].ctx);
+	}
+	plat_rw_exclusive_done(&g_running_lock);
+	return freed;
 }

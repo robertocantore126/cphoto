@@ -4,6 +4,7 @@
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
 #include "engine_fx_later.h"
+#include "raster_defer.h"
 #include "io.h"
 #include "ops_vector.h"
 #include "plat.h"
@@ -228,92 +229,90 @@ bool m3_lock_layers(Session *s, const Locks *lock) {
 
 /* ---------------------------------------------------------------- matting */
 
-static bool no_memory(Session *s, const char *what) {
-	snprintf(s->status, sizeof s->status, "%s: not enough free memory for this layer", what);
-	return false;
+typedef struct { Rect dom; int rad; } DefringeOp;
+
+static void defringe_op(Surface *dst, const Surface *src, Rect r, const void *vp) {
+	const DefringeOp *o = vp;
+	Rect g = rect_isect(rect_make(r.x0 - o->rad, r.y0 - o->rad, r.x1 + o->rad, r.y1 + o->rad), o->dom);
+	int w = rect_w(g), rad = o->rad, rw = rect_w(r);
+	float *in = xmalloc((size_t)w * rect_h(g) * 4 * sizeof(float)), *px = xmalloc((size_t)rw * rect_h(r) * 4 * sizeof(float));
+	surface_read_rgba_region(src, g, in);
+	surface_read_rgba_region(src, r, px);
+	for (int y = r.y0; y < r.y1; y++) {
+		for (int x = r.x0; x < r.x1; x++) {
+			float *q = px + ((size_t)(y - r.y0) * rw + (x - r.x0)) * 4, a = q[3];
+			if (a <= 0.01f || a >= 0.99f) continue;
+			float sr = 0, sg = 0, sb = 0, sw = 0;
+			for (int yy = imax(y - rad, g.y0); yy <= imin(y + rad, g.y1 - 1); yy++) {
+				for (int xx = imax(x - rad, g.x0); xx <= imin(x + rad, g.x1 - 1); xx++) {
+					const float *s = in + ((size_t)(yy - g.y0) * w + (xx - g.x0)) * 4;
+					if (s[3] < 0.99f) continue;
+					float wg = 1.0f / (1.0f + (float)((xx - x) * (xx - x) + (yy - y) * (yy - y)));
+					sr += s[0] * wg; sg += s[1] * wg; sb += s[2] * wg; sw += wg;
+				}
+			}
+			if (sw <= 0.0f) continue;
+			float t = 1.0f - a;
+			q[0] = q[0] * (1.0f - t) + (sr / sw) * t;
+			q[1] = q[1] * (1.0f - t) + (sg / sw) * t;
+			q[2] = q[2] * (1.0f - t) + (sb / sw) * t;
+		}
+	}
+	surface_write_rgba_region(dst, r, px);
+	xfree(in); xfree(px);
+}
+
+static void matte_op(Surface *dst, const Surface *src, Rect r, const void *vp) {
+	(void)src;
+	float base = *(const float *)vp;
+	size_t n = (size_t)rect_w(r) * rect_h(r);
+	float *px = xmalloc(n * 4 * sizeof(float));
+	surface_read_rgba_region(dst, r, px);
+	for (size_t i = 0; i < n; i++) {
+		float a = px[i * 4 + 3];
+		if (a <= 0.004f || a >= 0.996f) continue;
+		for (int c = 0; c < 3; c++) px[i * 4 + c] = fclamp((px[i * 4 + c] - (1.0f - a) * base) / a, 0.0f, 1.0f);
+	}
+	surface_write_rgba_region(dst, r, px);
+	xfree(px);
+}
+
+/* The active layer's pixels through op, computed when something needs them. */
+static bool matting(Session *s, const DeferOp *op, Rect r, const char *label) {
+	Layer *l = doc_layer_mut(s->doc, s->doc->active);
+	surface_defer_op(&l->pixels, r, op);
+	defer_fill(&l->pixels);
+	session_invalidate_layer(s, l);
+	history_push(s, label);
+	return true;
+}
+
+static bool matting_target(Session *s, Rect *b) {
+	Document *d = s ? s->doc : NULL;
+	if (!d || d->active < 0 || d->active >= d->nlayers || !doc_layer_can(d, d->active, LOCK_ACT_PAINT, false)) return false;
+	Layer *l = doc_layer_mut(d, d->active);
+	engine_bake_offset(d, l);
+	*b = surface_tile_bounds(&l->pixels); /* where there are no pixels neither does anything */
+	return !rect_is_empty(*b);
 }
 
 /* Defringe: every partly transparent pixel takes the colour of the opaque pixels near it,
  * within `width` px, before it is blended over the canvas. */
 bool m3_defringe(Session *s, float width) {
-	if (!s || !s->doc) return false;
-	Document *d = s->doc;
-	int idx = d->active;
-	if (idx < 0 || idx >= d->nlayers || !doc_layer_can(d, idx, LOCK_ACT_PAINT, false)) return false;
-	Layer *l = doc_layer_mut(d, idx);
-	engine_bake_offset(d, l);
-	Rect b = surface_content_bounds(&l->pixels);
-	if (rect_is_empty(b)) return false;
-	Rect r = rect_isect(rect_make(b.x0 - 1, b.y0 - 1, b.x1 + 1, b.y1 + 1), doc_bounds(d));
-	int w = rect_w(r), h = rect_h(r), rad = iclamp((int)ceilf(width), 1, 32);
-	float *px = xmalloc_try((size_t)w * h * 4 * sizeof(float));
-	float *src = xmalloc_try((size_t)w * h * 4 * sizeof(float));
-	if (!px || !src) { xfree(px); xfree(src); return no_memory(s, "Defringe"); }
-	surface_read_rgba_region(&l->pixels, r, px);
-	memcpy(src, px, (size_t)w * h * 4 * sizeof(float));
-	for (int y = 0; y < h; y++) {
-		for (int x = 0; x < w; x++) {
-			size_t i = (size_t)y * w + x;
-			float a = src[i * 4 + 3];
-			if (a <= 0.01f || a >= 0.99f) continue;
-			float sr = 0, sg = 0, sb = 0, sw = 0;
-			for (int dy = -rad; dy <= rad; dy++) {
-				int yy = y + dy;
-				if ((unsigned)yy >= (unsigned)h) continue;
-				for (int dx = -rad; dx <= rad; dx++) {
-					int xx = x + dx;
-					if ((unsigned)xx >= (unsigned)w) continue;
-					size_t j = (size_t)yy * w + xx;
-					if (src[j * 4 + 3] < 0.99f) continue;
-					float wg = 1.0f / (1.0f + (float)(dx * dx + dy * dy));
-					sr += src[j * 4] * wg; sg += src[j * 4 + 1] * wg; sb += src[j * 4 + 2] * wg; sw += wg;
-				}
-			}
-			if (sw <= 0.0f) continue;
-			float t = 1.0f - a;
-			px[i * 4] = src[i * 4] * (1.0f - t) + (sr / sw) * t;
-			px[i * 4 + 1] = src[i * 4 + 1] * (1.0f - t) + (sg / sw) * t;
-			px[i * 4 + 2] = src[i * 4 + 2] * (1.0f - t) + (sb / sw) * t;
-		}
-	}
-	surface_write_rgba_region(&l->pixels, r, px);
-	xfree(src); xfree(px);
-	session_invalidate_layer(s, l);
-	history_push(s, "Defringe");
-	return true;
+	Rect b;
+	if (!matting_target(s, &b)) return false;
+	DefringeOp o = { doc_bounds(s->doc), iclamp((int)ceilf(width), 1, 32) };
+	Rect r = rect_isect(b, o.dom);
+	return !rect_is_empty(r) && matting(s, &(DeferOp){ .fn = defringe_op, .params = &o, .psize = sizeof o }, r, "Defringe");
 }
 
 /* Remove a black or white matte: the stored colour is a blend with the matte; divide it out. */
 bool m3_remove_matte(Session *s, bool black) {
-	if (!s || !s->doc) return false;
-	Document *d = s->doc;
-	int idx = d->active;
-	if (idx < 0 || idx >= d->nlayers || !doc_layer_can(d, idx, LOCK_ACT_PAINT, false)) return false;
-	Layer *l = doc_layer_mut(d, idx);
-	engine_bake_offset(d, l);
-	Rect b = surface_content_bounds(&l->pixels);
-	if (rect_is_empty(b)) return false;
-	int w = rect_w(b), h = rect_h(b);
-	float *px = xmalloc_try((size_t)w * h * 4 * sizeof(float));
-	if (!px) return no_memory(s, "Remove Matte");
-	surface_read_rgba_region(&l->pixels, b, px);
+	Rect b;
+	if (!matting_target(s, &b)) return false;
 	float base = black ? 0.0f : 1.0f;
-	int touched = 0;
-	for (size_t i = 0; i < (size_t)w * h; i++) {
-		float a = px[i * 4 + 3];
-		if (a <= 0.004f || a >= 0.996f) continue;
-		for (int c = 0; c < 3; c++) {
-			float v = (px[i * 4 + c] - (1.0f - a) * base) / a;
-			px[i * 4 + c] = fclamp(v, 0.0f, 1.0f);
-		}
-		touched++;
-	}
-	surface_write_rgba_region(&l->pixels, b, px);
-	xfree(px);
-	session_invalidate_layer(s, l);
-	history_push(s, black ? "Remove Black Matte" : "Remove White Matte");
-	snprintf(s->status, sizeof s->status, "%d edge pixel%s cleaned", touched, touched == 1 ? "" : "s");
-	return true;
+	return matting(s, &(DeferOp){ .fn = matte_op, .params = &base, .psize = sizeof base, .pointwise = true, .cheap = true, .sampled = true }, b,
+		black ? "Remove Black Matte" : "Remove White Matte");
 }
 
 /* ---------------------------------------------------------------- document */
@@ -394,7 +393,10 @@ bool m3_export_layer_as(Session *s, const wchar_t *path) {
 	else session_fx_settle_layers(s, &ai, 1);
 	Rect b;
 	uint8_t *rgba = layer_export_rgba(s->doc, s->doc->active, &b);
-	if (!rgba) return no_memory(s, "Export");
+	if (!rgba) {
+		snprintf(s->status, sizeof s->status, "Export: not enough free memory for this layer");
+		return false;
+	}
 	const wchar_t *dot = wcsrchr(path, L'.');
 	bool jpeg = dot && (_wcsicmp(dot, L".jpg") == 0 || _wcsicmp(dot, L".jpeg") == 0);
 	bool ok = plat_image_encode(path, rect_w(b), rect_h(b), rgba, jpeg, s->jpeg_quality > 0 ? s->jpeg_quality : 90);
@@ -540,7 +542,7 @@ int m3_refresh_linked(Session *s) {
 			r->fail_mtime = mt; r->fails = 0; r->next_try_ms = 0; r->gave_up = false;
 		}
 		wchar_t path[260];
-		wcscpy(path, l->smart->link);
+		swprintf(path, sizeof path / sizeof path[0], L"%s", l->smart->link);
 		if (layer_smart_replace_contents(s, i, path)) {
 			SmartData *nsd = (SmartData *)s->doc->layers[i]->smart;
 			if (nsd) nsd->link_mtime = mt;

@@ -74,6 +74,7 @@ static void draw_mask_thumb(App *a, Rect r, const Layer *l) {
 	Ui *u = &a->ui;
 	Document *d = a->s.doc;
 	PC_ZONE_BEGIN("ui.mask_thumbnail", CAT_UI);
+	r = gui_thumb_rect(d, r); /* the document's shape, as the pixels beside it */
 	fill_rect(&u->fb, r, u->t.field);
 	gui_thumb_draw(a, r, l, 1); /* cached: gui_thumbs.c */
 	bool editing = a->s.mask_edit && d->nlayers && d->layers[d->active] == l;
@@ -98,6 +99,12 @@ static bool g_vis_valid;
 static uint64_t g_vis_doc_id;
 static int g_vis_nlayers, g_vis_filter, g_vis_rh, g_vis_srh, g_vis_total;
 static uint32_t g_vis_serial;
+
+/* A row's height at 100%: as tall as the previews are, so a wide document's rows are lower. */
+static int row_height(const App *a, const Document *d) {
+	int px = gui_preview_px(a->layer_previews);
+	return imax(gui_preview_px(PREVIEW_SMALL), imin(px, (int)((int64_t)px * d->h / imax(1, d->w)) + 1)) + PREVIEW_PAD;
+}
 
 static int hash_find(const Document *d, uint64_t id) {
 	for (uint32_t h = (uint32_t)(id * 0x9E3779B97F4A7C15ull >> 32) & (g_hcap - 1);; h = (h + 1) & (g_hcap - 1)) {
@@ -179,7 +186,7 @@ static void vis_compute(const App *a, const Document *d, int rh, int srh) {
 }
 
 static bool layer_row_visible(const App *a, const Document *d, int idx) {
-	if (!g_vis_valid) vis_compute(a, d, g_vis_rh > 0 ? g_vis_rh : LAYER_ROW_H, g_vis_srh > 0 ? g_vis_srh : LAYER_SUBROW_H);
+	if (!g_vis_valid) vis_compute(a, d, g_vis_rh > 0 ? g_vis_rh : row_height(a, d), g_vis_srh > 0 ? g_vis_srh : LAYER_SUBROW_H);
 	return g_vis[idx];
 }
 
@@ -347,11 +354,16 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	} else {
 		xcur += S(u, 2);
 	}
-	Rect th = rect_xywh(xcur, row.y0 + S(u, 4), rh - S(u, 8), rh - S(u, 8));
+	/* a narrow panel makes them smaller rather than leaving no room for the name */
+	int tall = rh - S(u, PREVIEW_PAD), room = (row.x1 - xcur - S(u, 90)) / (l->has_mask ? 2 : 1);
+	int wide = imin(S(u, gui_preview_px(a->layer_previews)), imax(S(u, 40), room)), icon = imin(tall, S(u, 40));
+	wide = imax(S(u, 24), rect_w(gui_thumb_rect(d, rect_xywh(0, 0, wide, tall)))); /* the document's shape */
+	bool only_icon = l->kind == LAYER_GROUP || l->kind == LAYER_ADJUSTMENT;
+	Rect th = only_icon ? rect_xywh(xcur, row.y0 + (rh - icon) / 2, icon, icon) : rect_xywh(xcur, row.y0 + (rh - tall) / 2, wide, tall);
 	draw_thumb(a, th, l);
 	Rect mth = th;
 	if (l->has_mask) { /* the mask sits next to the pixels; a click switches what the brush paints */
-		mth = rect_xywh(th.x1 + S(u, 4), th.y0, rect_w(th), rect_h(th));
+		mth = rect_xywh(th.x1 + S(u, 4), row.y0 + (rh - tall) / 2, wide, tall);
 		draw_mask_thumb(a, mth, l);
 	}
 	int right_x = row.x1 - S(u, 6);
@@ -361,7 +373,7 @@ static void draw_layer_row(App *a, Rect list, Rect row, int i, int rh) {
 	Rect nr = rect_make(mth.x1 + S(u, 10), row.y0, right_x, row.y1);
 	if (a->rename_index == i && u->focus == uid("lp.rename", 0)) {
 		bool done;
-		Rect er = rect_make(nr.x0, row.y0 + S(u, 8), nr.x1, row.y1 - S(u, 8));
+		Rect er = rect_make(nr.x0, row.y0 + (rh - S(u, 32)) / 2, nr.x1, row.y0 + (rh + S(u, 32)) / 2);
 		ui_text_field(u, uid("lp.rename", 0), er, a->rename_buf, sizeof a->rename_buf, &done);
 		if (done) layer_rename(s, i, a->rename_buf);
 	} else {
@@ -623,7 +635,7 @@ void gui_panel_layers(App *a, Rect body) {
 	int y = body.y0 + pad + 3 * (fh + S(u, 6)) + S(u, 2);
 	int footer_h = S(u, 32);
 	Rect list = rect_make(body.x0, y, body.x1, body.y1 - footer_h);
-	int rh = S(u, LAYER_ROW_H), srh = S(u, LAYER_SUBROW_H);
+	int rh = S(u, row_height(a, d)), srh = S(u, LAYER_SUBROW_H);
 	if (!g_vis_valid ||
 		g_vis_doc_id != d->id || g_vis_nlayers != d->nlayers || g_vis_filter != a->layer_filter ||
 		g_vis_serial != s->edit_serial ||

@@ -172,6 +172,10 @@ static bool file_exists_w(const wchar_t *p) {
 }
 
 static bool find_ort_dll(wchar_t *out, size_t cap) {
+#ifdef __SANITIZE_ADDRESS__ /* onnxruntime.dll reads two bytes past a block of its own: it would end every memory check here */
+	(void)out; (void)cap;
+	return false;
+#endif
 	wchar_t env[MAX_PATH];
 	if (GetEnvironmentVariableW(L"CPHOTO_ORT_DYLIB", env, MAX_PATH) > 0 && file_exists_w(env)) {
 		wcsncpy_s(out, cap, env, _TRUNCATE);
@@ -395,59 +399,37 @@ static bool sam2_encode_locked(uint64_t image_key, const float *nchw_rgb, int w,
 	return ok;
 }
 
-static void upsample_logits_256(const float *src3, int dw, int dh, float *dst3) {
-	const int sw = 256, sh = 256;
-	float sx = (float)sw / (float)dw, sy = (float)sh / (float)dh;
-	for (int k = 0; k < 3; k++) {
-		const float *s = src3 + (size_t)k * sw * sh;
-		float *d = dst3 + (size_t)k * (size_t)dw * (size_t)dh;
-		for (int y = 0; y < dh; y++) {
-			float fy = ((float)y + 0.5f) * sy - 0.5f;
-			int y0 = iclamp((int)floorf(fy), 0, sh - 1), y1 = imin(y0 + 1, sh - 1);
-			float wy = fclamp(fy - (float)y0, 0.0f, 1.0f);
-			const float *r0 = s + (size_t)y0 * sw, *r1 = s + (size_t)y1 * sw;
-			float *dr = d + (size_t)y * dw;
-			for (int x = 0; x < dw; x++) {
-				float fx = ((float)x + 0.5f) * sx - 0.5f;
-				int x0 = iclamp((int)floorf(fx), 0, sw - 1), x1 = imin(x0 + 1, sw - 1);
-				float wx = fclamp(fx - (float)x0, 0.0f, 1.0f);
-				float t0 = r0[x0] + (r0[x1] - r0[x0]) * wx;
-				float t1 = r1[x0] + (r1[x1] - r1[x0]) * wx;
-				dr[x] = t0 + (t1 - t0) * wy;
-			}
-		}
-	}
+static bool take_masks(PlatSamMasks *out, OrtValue *masks, OrtValue *scores, int n, int w, int h) {
+	float *m = NULL, *q = NULL;
+	if (!ort_ok(g_ai.api->GetTensorMutableData(masks, (void **)&m)) || !ort_ok(g_ai.api->GetTensorMutableData(scores, (void **)&q)) || !m || !q) return false;
+	size_t bytes = (size_t)n * w * h * sizeof(float);
+	out->m = xmalloc(bytes);
+	if (!out->m) return false;
+	memcpy(out->m, m, bytes);
+	memcpy(out->iou, q, (size_t)n * sizeof(float));
+	out->n = n; out->w = w; out->h = h;
+	return true;
 }
 
-static bool sam2_decode_locked(int enc_w, int enc_h, const float *pt_coords, const float *pt_labels, int npts,
-                               float *out_masks_3hw, float *out_ious_3) {
-	bool is_box = npts == 2 && pt_labels[0] == 2.0f && pt_labels[1] == 3.0f;
-	float box_buf[4] = { 0 }, dummy_pt[2] = { 0 };
-	int64_t lbl_buf[32] = { 0 };
-	int np = is_box ? 0 : imin(npts, 32), nb = is_box ? 1 : 0;
-	if (is_box) memcpy(box_buf, pt_coords, sizeof box_buf);
-	else for (int i = 0; i < np; i++) lbl_buf[i] = (int64_t)pt_labels[i];
-
+static bool sam2_decode_locked(const float *boxes, int nb, const float *point, PlatSamMasks *out) {
+	float none[4] = { 0 };
+	int64_t label = 1;
+	int np = nb ? 0 : 1;
+	const float *pt_coords = np ? point : none, *box_buf = nb ? boxes : none;
 	int64_t pts_sh[4] = { 1, 1, np, 2 }, lbl_sh[3] = { 1, 1, np }, box_sh[3] = { 1, nb, 4 };
 	int64_t hr0_sh[4] = { 1, 32, 256, 256 }, hr1_sh[4] = { 1, 64, 128, 128 }, emb_sh[4] = { 1, 256, 64, 64 };
 	OrtValue *in_vals[6] = { 0 }, *out_vals[2] = { 0 };
 	bool ok = false;
-	if (ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, np ? (void *)pt_coords : (void *)dummy_pt, (size_t)np * 2 * sizeof(float), pts_sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[0])) &&
-	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, lbl_buf, (size_t)np * sizeof(int64_t), lbl_sh, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &in_vals[1])) &&
-	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, box_buf, (size_t)nb * 4 * sizeof(float), box_sh, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[2])) &&
+	if (ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, (void *)pt_coords, (size_t)np * 2 * sizeof(float), pts_sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[0])) &&
+	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, &label, (size_t)np * sizeof(int64_t), lbl_sh, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &in_vals[1])) &&
+	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, (void *)box_buf, (size_t)nb * 4 * sizeof(float), box_sh, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[2])) &&
 	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, g_ai.cached_hr0, (size_t)SAM2_HR0_FLOATS * sizeof(float), hr0_sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[3])) &&
 	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, g_ai.cached_hr1, (size_t)SAM2_HR1_FLOATS * sizeof(float), hr1_sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[4])) &&
 	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, g_ai.cached_emb, (size_t)SAM_EMB_FLOATS * sizeof(float), emb_sh, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[5]))) {
 		const char *in_names[6] = { "input_points", "input_labels", "input_boxes", "image_embeddings.0", "image_embeddings.1", "image_embeddings.2" };
 		const char *out_names[2] = { "pred_masks", "iou_scores" };
 		if (ort_ok(g_ai.api->Run(g_ai.sam_dec, NULL, in_names, (const OrtValue *const *)in_vals, 6, out_names, 2, out_vals)) && out_vals[0] && out_vals[1]) {
-			float *mptr = NULL, *iptr = NULL;
-			if (ort_ok(g_ai.api->GetTensorMutableData(out_vals[0], (void **)&mptr)) &&
-			    ort_ok(g_ai.api->GetTensorMutableData(out_vals[1], (void **)&iptr)) && mptr && iptr) {
-				upsample_logits_256(mptr, enc_w, enc_h, out_masks_3hw);
-				memcpy(out_ious_3, iptr, 3 * sizeof(float));
-				ok = true;
-			}
+			ok = take_masks(out, out_vals[0], out_vals[1], 3 * imax(nb, 1), 256, 256);
 		}
 	}
 	for (int i = 0; i < 6; i++) if (in_vals[i]) g_ai.api->ReleaseValue(in_vals[i]);
@@ -498,10 +480,8 @@ bool plat_ai_sam_encode(uint64_t image_key, const float *nchw_rgb, int w, int h)
 	return ok;
 }
 
-bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h,
-                        const float *pt_coords, const float *pt_labels, int npts,
-                        float *out_masks_3hw, float *out_ious_3) {
-	if (!pt_coords || !pt_labels || npts <= 0 || !out_masks_3hw || !out_ious_3) return false;
+bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h, const float *boxes, int nboxes, const float *point, PlatSamMasks *out) {
+	if (!out || nboxes < 0 || nboxes > 3 || (nboxes ? !boxes : !point)) return false;
 	plat_rw_exclusive(&g_ai.lock);
 	if (!g_ai.ready || !g_ai.cached_emb || g_ai.cached_key != image_key ||
 	    g_ai.cached_w != enc_w || g_ai.cached_h != enc_h) {
@@ -510,11 +490,14 @@ bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h,
 	}
 	if (!ensure_sam_sessions(true)) { plat_rw_exclusive_done(&g_ai.lock); return false; }
 	if (g_ai.sam2) {
-		bool ok = sam2_decode_locked(enc_w, enc_h, pt_coords, pt_labels, npts, out_masks_3hw, out_ious_3);
+		bool ok = sam2_decode_locked(boxes, nboxes, point, out);
 		plat_rw_exclusive_done(&g_ai.lock);
 		return ok;
 	}
 
+	int npts = nboxes ? 2 : 1; /* a box is its two corners, labelled 2 and 3 */
+	const float *pt_coords = nboxes ? boxes : point;
+	float pt_labels[2] = { nboxes ? 2.0f : 1.0f, 3.0f };
 	int64_t emb_shape[4] = { 1, 256, 64, 64 };
 	int64_t pts_shape[4] = { 1, 1, npts, 2 };
 	int64_t lbl_shape[3] = { 1, 1, npts };
@@ -528,7 +511,7 @@ bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h,
 	                                                     emb_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[0])) &&
 	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, (void *)pt_coords, (size_t)npts * 2 * sizeof(float),
 	                                                     pts_shape, 4, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[1])) &&
-	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, (void *)pt_labels, (size_t)npts * sizeof(float),
+	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, pt_labels, (size_t)npts * sizeof(float),
 	                                                     lbl_shape, 3, ONNX_TENSOR_ELEMENT_DATA_TYPE_FLOAT, &in_vals[2])) &&
 	    ort_ok(g_ai.api->CreateTensorWithDataAsOrtValue(g_ai.mem, orig_sz, sizeof orig_sz,
 	                                                     orig_shape, 1, ONNX_TENSOR_ELEMENT_DATA_TYPE_INT64, &in_vals[3]))) {
@@ -536,13 +519,7 @@ bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h,
 		const char *out_names[2] = { "output_masks", "iou_predictions" };
 		if (ort_ok(g_ai.api->Run(g_ai.sam_dec, NULL, in_names, (const OrtValue *const *)in_vals, 4,
 		                         out_names, 2, out_vals)) && out_vals[0] && out_vals[1]) {
-			float *mptr = NULL, *iptr = NULL;
-			if (ort_ok(g_ai.api->GetTensorMutableData(out_vals[0], (void **)&mptr)) &&
-			    ort_ok(g_ai.api->GetTensorMutableData(out_vals[1], (void **)&iptr)) && mptr && iptr) {
-				memcpy(out_masks_3hw, mptr, (size_t)3 * (size_t)enc_w * (size_t)enc_h * sizeof(float));
-				memcpy(out_ious_3, iptr, 3 * sizeof(float));
-				ok = true;
-			}
+			ok = take_masks(out, out_vals[0], out_vals[1], 3, enc_w, enc_h);
 		}
 	}
 	for (int i = 0; i < 4; i++) if (in_vals[i]) g_ai.api->ReleaseValue(in_vals[i]);

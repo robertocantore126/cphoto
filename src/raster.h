@@ -167,7 +167,7 @@ SurfaceBox *surface_box_known(Rect r);
 SurfaceBox *surface_box_retain(SurfaceBox *b);
 void surface_box_release(SurfaceBox *b);
 Rect surface_box_outer(const SurfaceBox *b);
-bool surface_box_holds(SurfaceBox *b, Rect r);
+bool surface_box_holds(SurfaceBox *b, Rect r); /* r is well inside the content, wherever exactly that ends */
 Rect surface_box_exact(SurfaceBox *b); /* pixels that differ from the default; kept per version */
 void surface_bounds_moved(const Surface *dst, const Surface *src, int dx, int dy);
 bool surface_bounds_known(const Surface *s, Rect *b); /* true when they are known without reading pixels */

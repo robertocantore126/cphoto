@@ -639,7 +639,7 @@ static void start_scratch(void) {
 	if (!explicit_budget) budget = spill_default_budget();
 	if (budget <= 0) return;
 	if (!dir[0]) {
-		if (plat_dir_exists(L"E:\\")) wcscpy(dir, L"E:\\cphoto-scratch");
+		if (plat_dir_exists(L"E:\\")) swprintf(dir, sizeof dir / sizeof dir[0], L"E:\\cphoto-scratch");
 		else if (!GetTempPathW(MAX_PATH, dir)) return;
 	}
 	CreateDirectoryW(dir, NULL); /* may exist; a real failure is reported by spill_configure */
@@ -713,7 +713,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	plat_temp_cleanup_old(L"cphoto-smart", 7);
 	wchar_t exe[MAX_PATH], dir[MAX_PATH];
 	GetModuleFileNameW(NULL, exe, MAX_PATH);
-	wcscpy(dir, exe);
+	swprintf(dir, sizeof dir / sizeof dir[0], L"%s", exe);
 	wchar_t *slash = wcsrchr(dir, L'\\');
 	if (slash) *slash = 0;
 	swprintf(g_app.ui.asset_dir, MAX_PATH, L"%s\\assets", dir);
@@ -794,6 +794,7 @@ int WINAPI wWinMain(HINSTANCE inst, HINSTANCE prev, PWSTR cmd, int show) {
 	app_autosave_shutdown();
 	app_llm_server_stop();
 	app_replay_record_stop();
+	plat_clipboard_finish();
 	app_ai_shutdown();
 	return 0;
 }

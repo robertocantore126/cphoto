@@ -177,7 +177,7 @@ void app_toggle_capture(App *a) {
 	swprintf(dir, MAX_PATH, L"%s", a->ui.asset_dir);
 	wchar_t *slash = wcsrchr(dir, L'\\');
 	if (slash) *slash = 0;
-	wcscat(dir, L"\\traces");
+	wcsncat(dir, L"\\traces", sizeof dir / sizeof dir[0] - wcslen(dir) - 1);
 	_wmkdir(dir);
 	time_t now = time(NULL);
 	struct tm tm;

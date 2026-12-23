@@ -530,7 +530,7 @@ void ops_warp_tile_worker(void *ctx, int idx) {
 				continue;
 			}
 #endif
-			CropBilinearPlan plan;
+			CropBilinearPlan plan = { 0 };
 			int plan_res = use_crop_bi ? op_crop_bilinear_plan(&j->inv, x, y, j->src_rect, &plan) : 0;
 			if (plan_res < 0) continue;
 			if (plan_res == 0 && (u < j->src_rect.x0 - 1.0 || v < j->src_rect.y0 - 1.0 || u > j->src_rect.x1 || v > j->src_rect.y1)) continue;

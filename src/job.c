@@ -178,6 +178,8 @@ static JobNode *dequeue_next_locked(int *out_item, bool *out_finish_cancelled) {
 static __declspec(thread) int t_par_depth;
 void par_serial_nested_begin(void) { t_par_depth++; }
 void par_serial_nested_end(void) { t_par_depth--; }
+int par_nested_suspend(void) { int d = t_par_depth; t_par_depth = 0; return d; }
+void par_nested_resume(int depth) { t_par_depth = depth; }
 
 static void job_worker_main(void *arg) {
 	int w = (int)(intptr_t)arg;

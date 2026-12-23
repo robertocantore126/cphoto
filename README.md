@@ -4,11 +4,12 @@ A fast, measurable image editor for Windows written in plain C17 (Win32 + GDI, n
 
 ## Features
 
-- **Layers:** blend modes, opacity, fill, locks, visibility, clipping masks, layer masks, adjustment layers, undo/redo history.
-- **Tools:** Move, Rectangular/Elliptical Marquee, Lasso, Polygonal Lasso, Brush, Pencil, Eraser, Gradient, Paint Bucket, Eyedropper, Hand, Zoom — with pen pressure.
-- **Panels:** Color/Swatches, Properties/Adjustments, History, Layers.
-- **Files:** open PNG, JPEG, BMP, GIF, TIFF; export PNG, JPEG; native layered `.pcc`.
-- **Also:** text, shapes, Smart Objects, transforms and filters.
+- **Layers:** groups, blend modes, opacity, fill, locks, clipping masks, layer masks, adjustment and fill layers, layer styles, Smart Objects with Smart Filters, undo/redo history and snapshots. Small, medium or large previews in the Layers panel (its "..." menu, or Preferences > Interface).
+- **Tools:** Move and Free Transform; marquees, lassos, Magic Wand, Quick and Object Selection; Brush, Pencil, Eraser, Clone Stamp, healing, Blur, Sharpen, Smudge, Dodge, Burn, Sponge; Gradient, Paint Bucket; Pen and shapes; Type; Crop and Perspective Crop; with pen pressure.
+- **Filters and adjustments:** 68 filters, all usual adjustments, Photo Look. A command gives the window back at once and its pixels follow, what is on screen first.
+- **Large documents:** made for up to 30,000 x 30,000 pixels and 10,000 layers.
+- **Files:** native layered `.pcc`; open PNG, JPEG, BMP, GIF, TIFF; export PNG, JPEG.
+- **From an LLM:** every command over MCP ([docs/LLM.md](docs/LLM.md)).
 
 ## PSD files are not a priority
 
@@ -19,9 +20,11 @@ A fast, measurable image editor for Windows written in plain C17 (Win32 + GDI, n
 Requires Visual Studio Build Tools (installed in `C:\BuildTools`).
 
 ```
-build.bat           build cphoto.exe (about 2 seconds)
+build.bat           build cphoto.exe (about 40 seconds with its checks)
 build.bat check     rule check only
 build.bat test      rule check + tests
+build.bat asan      memory errors: tests under AddressSanitizer
+build.bat analyze   static analysis against tools/analyze-baseline.txt
 cphoto.exe [--trace] [--verify-canvas] [file]
 cphoto.exe --bench tools/bench.txt [--repeat 5] [--json obj/bench.json] [--baseline tools/bench-baseline.txt]
 ```
@@ -37,7 +40,6 @@ cphoto.exe --bench tools/bench.txt [--repeat 5] [--json obj/bench.json] [--basel
 
 - [docs/RULES.md](docs/RULES.md): rules for the code, for measuring and for this repository.
 - [docs/PLAN.md](docs/PLAN.md): the open work, in order.
-- [docs/FINDINGS.md](docs/FINDINGS.md): what the review of the core found, and the state of each finding.
 - [docs/LLM.md](docs/LLM.md): controlling cphoto from an LLM over MCP.
 
 ## Clipboard

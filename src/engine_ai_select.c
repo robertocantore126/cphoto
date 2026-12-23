@@ -1,7 +1,8 @@
-/* AI Object Selection (EfficientSAM ViT-T) and Select Subject (BiRefNet-Lite) with CPU Lab
+/* AI Object Selection (SAM 2.1 small, or EfficientSAM ViT-T without it) and Select Subject (BiRefNet-Lite) with CPU Lab
  * colour-object segmentation fallback when ONNX Runtime or models are unavailable. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "engine_ai_mask.h"
 #include "job.h"
 #include "trace/alloc.h"
 #include "compose.h"
@@ -9,6 +10,11 @@
 #include <math.h>
 #include <stdlib.h>
 #include <string.h>
+
+/* An object may run past the box drawn around it by this part of the box; Photoshop finishes it too. */
+#ifndef AI_BOX_ROOM
+#define AI_BOX_ROOM 0.10f
+#endif
 
 static volatile long g_ai_prewarm_started = 0;
 
@@ -24,9 +30,11 @@ void engine_ai_prewarm(void) {
 static uint64_t hash_bytes(const void *data, size_t n, uint64_t seed) {
 	const uint8_t *p = (const uint8_t *)data;
 	uint64_t h = 14695981039346656037ULL ^ seed;
-	for (size_t i = 0; i < n; i++) {
-		h ^= p[i];
-		h *= 1099511628211ULL;
+	for (size_t i = 0; i < n; i += 8) { /* the whole model input, 12 MB, is hashed on every click */
+		uint64_t v = 0;
+		memcpy(&v, p + i, n - i < 8 ? n - i : 8);
+		h = (h ^ v) * 0x9E3779B97F4A7C15ULL;
+		h ^= h >> 32;
 	}
 	return h;
 }
@@ -77,6 +85,38 @@ static bool cache_is_clean(const CompCache *c) {
 	return true;
 }
 
+typedef struct { const float *strip; float *out; Rect roi, lb; int dw, dh, sy0, sy1, read_y1, dy0; } LayerRows;
+
+/* One output row of render_active_layer_rgb, bilinear from the strip that holds it. */
+static void layer_row(void *vctx, int i) {
+	const LayerRows *c = (const LayerRows *)vctx;
+	Rect roi = c->roi, lb = c->lb;
+	int rw = rect_w(roi), lw = rect_w(lb), dy = c->dy0 + i;
+	float fy = (float)roi.y0 + ((float)dy + 0.5f) * (float)rect_h(roi) / (float)c->dh - 0.5f;
+	int iy0 = iclamp((int)floorf(fy), roi.y0, roi.y1 - 1);
+	if (iy0 < c->sy0 || iy0 >= c->sy1) return;
+	int iy1 = imin(iy0 + 1, c->read_y1 - 1);
+	float wy = fclamp(fy - (float)iy0, 0.0f, 1.0f);
+	const float *r0 = c->strip + (size_t)(iy0 - c->sy0) * (size_t)lw * 4;
+	const float *r1 = c->strip + (size_t)(iy1 - c->sy0) * (size_t)lw * 4;
+	for (int dx = 0; dx < c->dw; dx++) {
+		float fx = (float)roi.x0 + ((float)dx + 0.5f) * (float)rw / (float)c->dw - 0.5f;
+		int ix0 = iclamp((int)floorf(fx), roi.x0, roi.x1 - 1);
+		if (ix0 < lb.x0 || ix0 >= lb.x1) continue;
+		int ix1 = imin(ix0 + 1, lb.x1 - 1);
+		float wx = fclamp(fx - (float)ix0, 0.0f, 1.0f);
+		const float *p00 = r0 + (size_t)(ix0 - lb.x0) * 4, *p10 = r0 + (size_t)(ix1 - lb.x0) * 4;
+		const float *p01 = r1 + (size_t)(ix0 - lb.x0) * 4, *p11 = r1 + (size_t)(ix1 - lb.x0) * 4;
+		float a00 = fclamp(p00[3], 0.0f, 1.0f), a10 = fclamp(p10[3], 0.0f, 1.0f), a01 = fclamp(p01[3], 0.0f, 1.0f), a11 = fclamp(p11[3], 0.0f, 1.0f);
+		float *o = c->out + ((size_t)dy * (size_t)c->dw + (size_t)dx) * 3;
+		for (int k = 0; k < 3; k++) {
+			float c00 = p00[k] * a00 + (1.0f - a00), c10 = p10[k] * a10 + (1.0f - a10);
+			float c01 = p01[k] * a01 + (1.0f - a01), c11 = p11[k] * a11 + (1.0f - a11);
+			o[k] = fclamp((c00 + (c10 - c00) * wx) * (1.0f - wy) + (c01 + (c11 - c01) * wx) * wy, 0.0f, 1.0f);
+		}
+	}
+}
+
 /* Only the active layer over white, `roi` into `dw x dh` RGB floats (bilinear sampled). */
 static bool render_active_layer_rgb(const Document *d, const Layer *l, Rect roi, int dw, int dh, float *out_rgb3) {
 	int rw = rect_w(roi), rh = rect_h(roi);
@@ -92,37 +132,12 @@ static bool render_active_layer_rgb(const Document *d, const Layer *l, Rect roi,
 	if (!strip) return false;
 	for (int sy0 = lb.y0; sy0 < lb.y1; sy0 += strip_h) {
 		int sy1 = imin(lb.y1, sy0 + strip_h), read_y1 = imin(lb.y1, sy1 + 1);
-		bool read = false;
-		for (int dy = 0; dy < dh; dy++) {
-			float fy = (float)roi.y0 + ((float)dy + 0.5f) * (float)rh / (float)dh - 0.5f;
-			int iy0 = iclamp((int)floorf(fy), roi.y0, roi.y1 - 1);
-			if (iy0 < sy0 || iy0 >= sy1) continue;
-			if (!read) {
-				surface_read_rgba_region(&l->pixels, rect_make(lb.x0 - l->ox, sy0 - l->oy, lb.x1 - l->ox, read_y1 - l->oy), strip);
-				read = true;
-			}
-			int iy1 = imin(iy0 + 1, read_y1 - 1);
-			float wy = fclamp(fy - (float)iy0, 0.0f, 1.0f);
-			const float *r0 = strip + (size_t)(iy0 - sy0) * (size_t)lw * 4;
-			const float *r1 = strip + (size_t)(iy1 - sy0) * (size_t)lw * 4;
-			for (int dx = 0; dx < dw; dx++) {
-				float fx = (float)roi.x0 + ((float)dx + 0.5f) * (float)rw / (float)dw - 0.5f;
-				int ix0 = iclamp((int)floorf(fx), roi.x0, roi.x1 - 1);
-				if (ix0 < lb.x0 || ix0 >= lb.x1) continue;
-				int ix1 = imin(ix0 + 1, lb.x1 - 1);
-				float wx = fclamp(fx - (float)ix0, 0.0f, 1.0f);
-				const float *p00 = r0 + (size_t)(ix0 - lb.x0) * 4, *p10 = r0 + (size_t)(ix1 - lb.x0) * 4;
-				const float *p01 = r1 + (size_t)(ix0 - lb.x0) * 4, *p11 = r1 + (size_t)(ix1 - lb.x0) * 4;
-				float *o = out_rgb3 + ((size_t)dy * (size_t)dw + (size_t)dx) * 3;
-				for (int k = 0; k < 3; k++) {
-					float c00 = p00[k] * fclamp(p00[3], 0.0f, 1.0f) + (1.0f - fclamp(p00[3], 0.0f, 1.0f));
-					float c10 = p10[k] * fclamp(p10[3], 0.0f, 1.0f) + (1.0f - fclamp(p10[3], 0.0f, 1.0f));
-					float c01 = p01[k] * fclamp(p01[3], 0.0f, 1.0f) + (1.0f - fclamp(p01[3], 0.0f, 1.0f));
-					float c11 = p11[k] * fclamp(p11[3], 0.0f, 1.0f) + (1.0f - fclamp(p11[3], 0.0f, 1.0f));
-					o[k] = fclamp((c00 + (c10 - c00) * wx) * (1.0f - wy) + (c01 + (c11 - c01) * wx) * wy, 0.0f, 1.0f);
-				}
-			}
-		}
+		/* the output rows that can fall in this strip, one to spare on both sides: layer_row checks */
+		int dy0 = iclamp((int)((double)(sy0 - roi.y0) * dh / rh) - 1, 0, dh), dy1 = iclamp((int)((double)(sy1 - roi.y0 + 1) * dh / rh) + 2, 0, dh);
+		if (dy1 <= dy0) continue;
+		surface_read_rgba_region(&l->pixels, rect_make(lb.x0 - l->ox, sy0 - l->oy, lb.x1 - l->ox, read_y1 - l->oy), strip);
+		LayerRows c = { strip, out_rgb3, roi, lb, dw, dh, sy0, sy1, read_y1, dy0 };
+		par_for(dy1 - dy0, layer_row, &c);
 	}
 	xfree(strip);
 	return true;
@@ -259,276 +274,6 @@ static Rect ai_roi(const Document *d, bool all_layers, int kind, Rect box, int p
 	return base;
 }
 
-static void rgb_to_lab_px(float r, float g, float b, float *L, float *A, float *B) {
-	float rl = r <= 0.04045f ? r / 12.92f : powf((r + 0.055f) / 1.055f, 2.4f);
-	float gl = g <= 0.04045f ? g / 12.92f : powf((g + 0.055f) / 1.055f, 2.4f);
-	float bl = b <= 0.04045f ? b / 12.92f : powf((b + 0.055f) / 1.055f, 2.4f);
-	float x = (0.4124f * rl + 0.3576f * gl + 0.1805f * bl) / 0.95047f;
-	float y = (0.2126f * rl + 0.7152f * gl + 0.0722f * bl);
-	float z = (0.0193f * rl + 0.1192f * gl + 0.9505f * bl) / 1.08883f;
-	float fx = x > 0.008856f ? cbrtf(x) : 7.787f * x + 16.0f / 116.0f;
-	float fy = y > 0.008856f ? cbrtf(y) : 7.787f * y + 16.0f / 116.0f;
-	float fz = z > 0.008856f ? cbrtf(z) : 7.787f * z + 16.0f / 116.0f;
-	*L = 116.0f * fy - 16.0f;
-	*A = 500.0f * (fx - fy);
-	*B = 200.0f * (fy - fz);
-}
-
-/* Floods one 4-connected component of `bin` starting at `seed`, writing `cid` into `labels`. */
-static int ai_bfs_comp(const uint8_t *bin, int32_t *labels, int *queue, int w, int h,
-                       int seed, int32_t cid, int bx0, int by0, int bx1, int by1, int *out_inbox) {
-	int head = 0, tail = 0, inbox = 0;
-	labels[seed] = cid;
-	queue[tail++] = seed;
-	while (head < tail) {
-		int cur = queue[head++], cx = cur % w, cy = cur / w;
-		if (cx >= bx0 && cx < bx1 && cy >= by0 && cy < by1) inbox++;
-		const int dx4[4] = { -1, 1, 0, 0 }, dy4[4] = { 0, 0, -1, 1 };
-		for (int k = 0; k < 4; k++) {
-			int nx = cx + dx4[k], ny = cy + dy4[k];
-			if ((unsigned)nx >= (unsigned)w || (unsigned)ny >= (unsigned)h) continue;
-			int nidx = ny * w + nx;
-			if (bin[nidx] && labels[nidx] == 0) {
-				labels[nidx] = cid;
-				queue[tail++] = nidx;
-			}
-		}
-	}
-	if (out_inbox) *out_inbox = inbox;
-	return tail;
-}
-
-/* Filters foreground components on `bin`: mode 0 drops tiny speckles; mode 1 keeps components
- * inside [bx0..bx1, by0..by1] that are >= 2% of the largest; mode 2 keeps only the click component. */
-static void ai_filter_components(uint8_t *bin, int w, int h, int mode,
-                                 int bx0, int by0, int bx1, int by1, int px, int py) {
-	size_t n = (size_t)w * (size_t)h;
-	int32_t *labels = (int32_t *)xcalloc(n, sizeof(int32_t));
-	int *queue = (int *)xmalloc(n * sizeof(int));
-	if (!labels || !queue) { xfree(labels); xfree(queue); return; }
-	if (mode == 2) {
-		int sx = iclamp(px, 0, w - 1), sy = iclamp(py, 0, h - 1), best = -1, best_d2 = 1 << 30;
-		for (int dy = -6; dy <= 6; dy++) {
-			for (int dx = -6; dx <= 6; dx++) {
-				int nx = iclamp(sx + dx, 0, w - 1), ny = iclamp(sy + dy, 0, h - 1), idx = ny * w + nx;
-				if (bin[idx] && dx * dx + dy * dy < best_d2) { best_d2 = dx * dx + dy * dy; best = idx; }
-			}
-		}
-		if (best >= 0) ai_bfs_comp(bin, labels, queue, w, h, best, 1, 0, 0, w, h, NULL);
-		for (size_t i = 0; i < n; i++) bin[i] = labels[i] == 1 ? 1 : 0;
-		xfree(queue); xfree(labels);
-		return;
-	}
-	int cap = 64, ncomp = 0, max_box = 0, total_fg = 0;
-	int *area = (int *)xmalloc((size_t)cap * sizeof(int));
-	int *inbox = (int *)xmalloc((size_t)cap * sizeof(int));
-	for (size_t i = 0; i < n; i++) {
-		if (!bin[i] || labels[i] != 0) continue;
-		if (ncomp + 1 >= cap) {
-			cap *= 2;
-			area = (int *)xrealloc(area, (size_t)cap * sizeof(int));
-			inbox = (int *)xrealloc(inbox, (size_t)cap * sizeof(int));
-		}
-		int cid = ++ncomp, ib = 0;
-		int a = ai_bfs_comp(bin, labels, queue, w, h, (int)i, cid, bx0, by0, bx1, by1, &ib);
-		area[cid] = a; inbox[cid] = ib;
-		total_fg += a;
-		if (ib > max_box) max_box = ib;
-	}
-	int min_keep = (mode == 1) ? imin(max_box, imax(16, max_box / 50)) : imin(total_fg, imax(16, total_fg / 1000));
-	for (size_t i = 0; i < n; i++) {
-		int cid = labels[i];
-		if (cid <= 0) { bin[i] = 0; continue; }
-		int val = (mode == 1) ? inbox[cid] : area[cid];
-		bin[i] = (val > 0 && val >= min_keep) ? 1 : 0;
-	}
-	xfree(inbox); xfree(area); xfree(queue); xfree(labels);
-}
-
-/* Fills small enclosed interior holes in `bin` while preserving real background gaps. */
-static void ai_fill_small_holes(uint8_t *bin, int w, int h) {
-	if (w <= 2 || h <= 2) return;
-	size_t n = (size_t)w * (size_t)h;
-	uint8_t *vis = (uint8_t *)xcalloc(n, 1);
-	int *queue = (int *)xmalloc(n * sizeof(int));
-	if (!vis || !queue) { xfree(vis); xfree(queue); return; }
-	int fg = 0, head = 0, tail = 0;
-	for (size_t i = 0; i < n; i++) fg += bin[i];
-	int max_hole = imin(128, imax(24, fg / 500));
-	for (int x = 0; x < w; x++) {
-		int t = x, b = (h - 1) * w + x;
-		if (!bin[t] && !vis[t]) { vis[t] = 1; queue[tail++] = t; }
-		if (!bin[b] && !vis[b]) { vis[b] = 1; queue[tail++] = b; }
-	}
-	for (int y = 1; y < h - 1; y++) {
-		int l = y * w, r = y * w + w - 1;
-		if (!bin[l] && !vis[l]) { vis[l] = 1; queue[tail++] = l; }
-		if (!bin[r] && !vis[r]) { vis[r] = 1; queue[tail++] = r; }
-	}
-	const int dx4[4] = { -1, 1, 0, 0 }, dy4[4] = { 0, 0, -1, 1 };
-	while (head < tail) {
-		int cur = queue[head++], cx = cur % w, cy = cur / w;
-		for (int k = 0; k < 4; k++) {
-			int nx = cx + dx4[k], ny = cy + dy4[k];
-			if ((unsigned)nx >= (unsigned)w || (unsigned)ny >= (unsigned)h) continue;
-			int ni = ny * w + nx;
-			if (!bin[ni] && !vis[ni]) { vis[ni] = 1; queue[tail++] = ni; }
-		}
-	}
-	for (size_t i = 0; i < n; i++) {
-		if (bin[i] || vis[i]) continue;
-		head = 0; tail = 0;
-		vis[i] = 1; queue[tail++] = (int)i;
-		while (head < tail) {
-			int cur = queue[head++], cx = cur % w, cy = cur / w;
-			for (int k = 0; k < 4; k++) {
-				int nx = cx + dx4[k], ny = cy + dy4[k];
-				if ((unsigned)nx >= (unsigned)w || (unsigned)ny >= (unsigned)h) continue;
-				int ni = ny * w + nx;
-				if (!bin[ni] && !vis[ni]) { vis[ni] = 1; queue[tail++] = ni; }
-			}
-		}
-		if (tail <= max_hole) for (int k = 0; k < tail; k++) bin[queue[k]] = 1;
-	}
-	xfree(queue); xfree(vis);
-}
-
-/* Carves enclosed interior background pockets (key rings, handles, letters) on coherent backgrounds. */
-static void ai_carve_bg_holes(const float *rgb3, uint8_t *bin, int w, int h, int rx0, int ry0, int rx1, int ry1) {
-	if (!rgb3 || !bin || rx1 - rx0 < 8 || ry1 - ry0 < 8) return;
-	double sl = 0, sa = 0, sb = 0, sl2 = 0, sa2 = 0, sb2 = 0; int bgn = 0;
-	for (int y = ry0; y < ry1; y += 2) for (int x = rx0; x < rx1; x += 2) {
-		if (bin[(size_t)y * w + x]) continue;
-		if (!((x >= rx0 + 6 && bin[(size_t)y * w + x - 6]) || (x + 6 < rx1 && bin[(size_t)y * w + x + 6]) ||
-		      (y >= ry0 + 6 && bin[(size_t)(y - 6) * w + x]) || (y + 6 < ry1 && bin[(size_t)(y + 6) * w + x]))) continue;
-		const float *p = rgb3 + ((size_t)y * w + x) * 3;
-		float L, A, B; rgb_to_lab_px(p[0], p[1], p[2], &L, &A, &B);
-		sl += L; sa += A; sb += B; sl2 += L * L; sa2 += A * A; sb2 += B * B; bgn++;
-	}
-	if (bgn < 16) return;
-	float ml = (float)(sl / bgn), ma = (float)(sa / bgn), mb = (float)(sb / bgn);
-	float bstd = (float)sqrt(fmax(0.0, sl2 / bgn - ml * ml) + fmax(0.0, sa2 / bgn - ma * ma) + fmax(0.0, sb2 / bgn - mb * mb));
-	if (bstd > 14.0f) return;
-	float thr = fmaxf(11.0f, 2.5f * bstd), thr2 = thr * thr;
-	size_t n = (size_t)w * h;
-	uint8_t *cand = (uint8_t *)xcalloc(n, 1), *vis = (uint8_t *)xcalloc(n, 1);
-	int *q = (int *)xmalloc(n * sizeof(int));
-	if (!cand || !vis || !q) { xfree(cand); xfree(vis); xfree(q); return; }
-	for (int y = ry0; y < ry1; y++) for (int x = rx0; x < rx1; x++) {
-		size_t idx = (size_t)y * w + x;
-		if (!bin[idx]) continue;
-		const float *p = rgb3 + idx * 3;
-		float L, A, B; rgb_to_lab_px(p[0], p[1], p[2], &L, &A, &B);
-		float dl = L - ml, da = A - ma, db = B - mb;
-		if (dl * dl + da * da + db * db <= thr2) cand[idx] = 1;
-	}
-	const int dx4[4] = { -1, 1, 0, 0 }, dy4[4] = { 0, 0, -1, 1 };
-	for (int y = ry0 + 1; y < ry1 - 1; y++) for (int x = rx0 + 1; x < rx1 - 1; x++) {
-		int seed = y * w + x;
-		if (!cand[seed] || vis[seed]) continue;
-		int hd = 0, tl = 0, rn = 0; bool outer = false; double rsum = 0;
-		vis[seed] = 1; q[tl++] = seed;
-		while (hd < tl) {
-			int cur = q[hd++], cx = cur % w, cy = cur / w;
-			for (int k = 0; k < 4; k++) {
-				int nx = cx + dx4[k], ny = cy + dy4[k];
-				if (nx < rx0 || nx >= rx1 || ny < ry0 || ny >= ry1 || !bin[ny * w + nx]) { outer = true; continue; }
-				int ni = ny * w + nx;
-				if (cand[ni]) { if (!vis[ni]) { vis[ni] = 1; q[tl++] = ni; } }
-				else {
-					const float *p = rgb3 + (size_t)ni * 3; float L, A, B; rgb_to_lab_px(p[0], p[1], p[2], &L, &A, &B);
-					float dl = L - ml, da = A - ma, db = B - mb; rsum += sqrt((double)(dl * dl + da * da + db * db)); rn++;
-				}
-			}
-		}
-		if (!outer && tl >= 24 && rn > 0 && rsum / rn >= 14.0) for (int k = 0; k < tl; k++) bin[q[k]] = 0;
-	}
-	xfree(q); xfree(vis); xfree(cand);
-}
-
-/* Converts raw model logits into a solid interior mask with a 1px gradient-normalized AA edge. */
-static void ai_logits_to_clean_mask(const float *logits, const float *rgb3, float *out_mask, int w, int h,
-                                    int rx0, int ry0, int rx1, int ry1,
-                                    int mode, int bx0, int by0, int bx1, int by1, int px, int py) {
-	size_t n = (size_t)w * (size_t)h;
-	uint8_t *bin = (uint8_t *)xcalloc(n, 1);
-	if (!bin) return;
-	for (int y = ry0; y < ry1; y++) {
-		const float *lr = logits + (size_t)y * (size_t)w;
-		uint8_t *br = bin + (size_t)y * (size_t)w;
-		for (int x = rx0; x < rx1; x++) br[x] = lr[x] >= 0.0f ? 1 : 0;
-	}
-	ai_filter_components(bin, w, h, mode, bx0, by0, bx1, by1, px, py);
-	ai_fill_small_holes(bin, w, h);
-	ai_carve_bg_holes(rgb3, bin, w, h, rx0, ry0, rx1, ry1);
-	uint8_t *sm = (uint8_t *)xmalloc(n);
-	if (sm) {
-		memcpy(sm, bin, n);
-		for (int y = imax(1, ry0); y < imin(h - 1, ry1); y++) for (int x = imax(1, rx0); x < imin(w - 1, rx1); x++) {
-			size_t idx = (size_t)y * w + x;
-			int cnt = sm[idx - w - 1] + sm[idx - w] + sm[idx - w + 1] + sm[idx - 1] + sm[idx + 1] + sm[idx + w - 1] + sm[idx + w] + sm[idx + w + 1];
-			if (sm[idx] && cnt <= 2) bin[idx] = 0; else if (!sm[idx] && cnt >= 6) bin[idx] = 1;
-		}
-		xfree(sm);
-	}
-	ops_ai_refine_edge(rgb3, logits, bin, out_mask, w, h, rx0, ry0, rx1, ry1, 5);
-	xfree(bin);
-}
-
-/* CPU Lab colour-object fallback when ONNX Runtime or models are unavailable. */
-static void fallback_lab_object_box(const float *rgb3, int w, int h, int bx0, int by0, int bx1, int by1, float *out_mask) {
-	memset(out_mask, 0, (size_t)w * (size_t)h * sizeof(float));
-	bx0 = iclamp(bx0, 0, w - 1); by0 = iclamp(by0, 0, h - 1);
-	bx1 = iclamp(bx1, bx0 + 1, w); by1 = iclamp(by1, by0 + 1, h);
-	float bg_l = 0, bg_a = 0, bg_b = 0, fg_l = 0, fg_a = 0, fg_b = 0;
-	int bg_n = 0, fg_n = 0;
-	int ytop = imax(0, by0 - 2), ybot = imin(h - 1, by1 + 1), xleft = imax(0, bx0 - 2), xright = imin(w - 1, bx1 + 1);
-	for (int x = bx0; x < bx1; x++) {
-		const int ys[2] = { ytop, ybot };
-		for (int k = 0; k < 2; k++) {
-			size_t idx = ((size_t)ys[k] * w + x) * 3; float L, A, B;
-			rgb_to_lab_px(rgb3[idx], rgb3[idx + 1], rgb3[idx + 2], &L, &A, &B);
-			bg_l += L; bg_a += A; bg_b += B; bg_n++;
-		}
-	}
-	for (int y = by0; y < by1; y++) {
-		const int xs[2] = { xleft, xright };
-		for (int k = 0; k < 2; k++) {
-			size_t idx = ((size_t)y * w + xs[k]) * 3; float L, A, B;
-			rgb_to_lab_px(rgb3[idx], rgb3[idx + 1], rgb3[idx + 2], &L, &A, &B);
-			bg_l += L; bg_a += A; bg_b += B; bg_n++;
-		}
-	}
-	if (bg_n > 0) { bg_l /= bg_n; bg_a /= bg_n; bg_b /= bg_n; }
-	int fx0 = bx0 + (bx1 - bx0) * 3 / 10, fx1 = bx0 + (bx1 - bx0) * 7 / 10;
-	int fy0 = by0 + (by1 - by0) * 3 / 10, fy1 = by0 + (by1 - by0) * 7 / 10;
-	if (fx1 <= fx0) { fx0 = bx0; fx1 = bx1; }
-	if (fy1 <= fy0) { fy0 = by0; fy1 = by1; }
-	for (int y = fy0; y < fy1; y++) for (int x = fx0; x < fx1; x++) {
-		size_t idx = ((size_t)y * w + x) * 3; float L, A, B;
-		rgb_to_lab_px(rgb3[idx], rgb3[idx + 1], rgb3[idx + 2], &L, &A, &B);
-		fg_l += L; fg_a += A; fg_b += B; fg_n++;
-	}
-	if (fg_n > 0) { fg_l /= fg_n; fg_a /= fg_n; fg_b /= fg_n; }
-	for (int y = by0; y < by1; y++) for (int x = bx0; x < bx1; x++) {
-		size_t idx = ((size_t)y * w + x) * 3; float L, A, B;
-		rgb_to_lab_px(rgb3[idx], rgb3[idx + 1], rgb3[idx + 2], &L, &A, &B);
-		float d_bg = (L - bg_l) * (L - bg_l) + (A - bg_a) * (A - bg_a) + (B - bg_b) * (B - bg_b);
-		float d_fg = (L - fg_l) * (L - fg_l) + (A - fg_a) * (A - fg_a) + (B - fg_b) * (B - fg_b);
-		if (d_bg > 18.0f * 18.0f && d_fg < d_bg * 1.35f) out_mask[(size_t)y * w + x] = 1.0f;
-	}
-	size_t n = (size_t)w * h;
-	uint8_t *bin = (uint8_t *)xcalloc(n, 1);
-	if (bin) {
-		for (size_t i = 0; i < n; i++) bin[i] = out_mask[i] > 0.5f ? 1 : 0;
-		ai_filter_components(bin, w, h, 1, bx0, by0, bx1, by1, (bx0 + bx1) / 2, (by0 + by1) / 2);
-		ai_fill_small_holes(bin, w, h);
-		ai_carve_bg_holes(rgb3, bin, w, h, bx0, by0, bx1, by1);
-		for (size_t i = 0; i < n; i++) out_mask[i] = bin[i] ? 1.0f : 0.0f;
-		xfree(bin);
-	}
-}
-
 /* One AI selection: prepared on the UI thread (renders the roi), run anywhere, applied to the doc.
  * The synchronous op_* functions and the app's background job share it. */
 struct AiBgWork {
@@ -594,7 +339,7 @@ static void ai_bg_subject(AiBgWork *w) {
 			nchw[npix * 2 + i] = (w->rgb3[i * 3 + 2] - mean[2]) / stdv[2];
 		}
 		if (nchw && logits && plat_ai_subject(nchw, w->ew, w->eh, logits)) {
-			ai_logits_to_clean_mask(logits, w->rgb3, w->mask, w->ew, w->eh, 0, 0, w->cw, w->ch, 0, 0, 0, 0, 0, 0, 0);
+			ai_mask_from_logits(logits, w->ew, w->eh, w->rgb3, w->ew, w->eh, rect_make(0, 0, w->cw, w->ch), AI_KEEP_ALL, rect_make(0, 0, 0, 0), 0, 0, w->mask);
 			w->sb = mask_nonzero_doc_bounds(w->mask, w->cw, w->ch, w->ew, w->roi);
 			w->ok = true;
 		}
@@ -602,66 +347,10 @@ static void ai_bg_subject(AiBgWork *w) {
 		xfree(nchw);
 	}
 	if (!w->ok) {
-		fallback_lab_object_box(w->rgb3, w->ew, w->eh, 0, 0, w->ew, w->eh, w->mask);
+		ai_colour_object(w->rgb3, w->ew, w->eh, 0, 0, w->ew, w->eh, w->mask);
 		w->sb = w->roi;
 		w->ok = true;
 	}
-}
-
-/* Of SAM's three box masks, the whole object: the largest one that stays inside the box and does
- * not run along its sides (background fills the box up to its edges, an object touches them only
- * where it is tightest). SAM's predicted IoU picked a part or the background on stylised art
- * (provac.pcc); it only decides when every mask looks like background. */
-static int sam_pick_box_mask(const float *m3, const float *ious, int ew, int eh, int bx0, int by0, int bx1, int by1,
-                             int tol) {
-	size_t npix = (size_t)ew * (size_t)eh;
-	int best = -1, best_iou = 0;
-	double best_fill = -1.0;
-	for (int k = 0; k < 3; k++) {
-		const float *mk = m3 + (size_t)k * npix;
-		double tot = 0, in_b = 0, side = 0, nside = 0;
-		for (int y = 0; y < eh; y += 2) for (int x = 0; x < ew; x += 2) {
-			bool on = mk[(size_t)y * ew + x] > 0.0f;
-			bool ib = x >= bx0 - tol && x < bx1 + tol && y >= by0 - tol && y < by1 + tol;
-			tot += on; in_b += on && ib;
-			bool rim = x >= bx0 && x < bx1 && y >= by0 && y < by1 &&
-				(x < bx0 + 2 || x >= bx1 - 2 || y < by0 + 2 || y >= by1 - 2);
-			nside += rim; side += rim && on;
-		}
-		if (ious[k] > ious[best_iou]) best_iou = k;
-		double fill = in_b / fmax(1.0, ((double)(bx1 - bx0) * (by1 - by0)) / 4.0); /* samples: every 2nd pixel both ways */
-		double rim_frac = side / fmax(1.0, nside);
-		bool is_bg_fill = fill > 0.90 && rim_frac > 0.75;
-		bool object = tot > 0 && in_b / tot >= 0.80 && rim_frac < 0.45 && fill >= 0.02 && !is_bg_fill;
-		double score = (double)ious[k] * (1.0 - 0.5 * rim_frac);
-		if (object && score > best_fill) { best_fill = score; best = k; }
-	}
-	return best >= 0 ? best : best_iou;
-}
-
-/* Of SAM's three click masks, pick the highest-IoU non-background mask containing the click. */
-static int sam_pick_point_mask(const float *m3, const float *ious, int cw, int ch, int ew, int eh, int px, int py) {
-	size_t npix = (size_t)ew * (size_t)eh;
-	int best = -1, best_iou = 0;
-	double best_score = -1.0;
-	int xlo = iclamp(1, 0, cw - 1), xhi = iclamp(cw - 2, 0, cw - 1);
-	int ylo = iclamp(1, 0, ch - 1), yhi = iclamp(ch - 2, 0, ch - 1);
-	for (int k = 0; k < 3; k++) {
-		const float *mk = m3 + (size_t)k * npix;
-		double on = 0, n = 0, side = 0, nside = 0;
-		for (int y = 0; y < ch; y += 2) for (int x = 0; x < cw; x += 2) {
-			bool v = mk[(size_t)y * ew + x] > 0.0f, rim = x < 2 || y < 2 || x >= cw - 2 || y >= ch - 2;
-			on += v; n++; nside += rim; side += rim && v;
-		}
-		if (ious[k] > ious[best_iou]) best_iou = k;
-		int corners = (mk[(size_t)ylo * ew + xlo] > 0.0f) + (mk[(size_t)ylo * ew + xhi] > 0.0f) +
-		              (mk[(size_t)yhi * ew + xlo] > 0.0f) + (mk[(size_t)yhi * ew + xhi] > 0.0f);
-		double cover = on / fmax(1.0, n), rim_frac = side / fmax(1.0, nside);
-		bool is_bg = cover > 0.80 || (rim_frac > 0.55 && cover > 0.55) || (corners >= 3 && cover > 0.50);
-		bool object = mk[(size_t)py * ew + px] > 0.0f && !is_bg;
-		if (object && (double)ious[k] > best_score) { best_score = (double)ious[k]; best = k; }
-	}
-	return best >= 0 ? best : best_iou;
 }
 
 static void ai_bg_sam(AiBgWork *w) {
@@ -690,19 +379,28 @@ static void ai_bg_sam(AiBgWork *w) {
 		int by1 = iclamp((int)ceilf((float)(w->box.y1 - w->roi.y0) * sy), by0 + 1, w->ch);
 		bool dec = false;
 		if (has_sam) {
-			float *m3 = xmalloc(npix * 3 * sizeof(float));
-			float ious[3] = { 0 }, coords[4] = { (float)bx0, (float)by0, (float)(bx1 - 1), (float)(by1 - 1) }, labels[2] = { 2, 3 };
-			if (m3 && plat_ai_sam_decode(key, w->ew, w->eh, coords, labels, 2, m3, ious)) {
-				int tol = imax(4, (int)(0.03f * (float)imax(bx1 - bx0, by1 - by0)));
-				int rx0 = imax(0, bx0 - tol), ry0 = imax(0, by0 - tol), rx1 = imin(w->cw, bx1 + tol), ry1 = imin(w->ch, by1 + tol);
-				int best = sam_pick_box_mask(m3, ious, w->ew, w->eh, bx0, by0, bx1, by1, tol);
-				ai_logits_to_clean_mask(m3 + (size_t)best * npix, w->rgb3, w->mask, w->ew, w->eh,
-				                        rx0, ry0, rx1, ry1, 1, bx0, by0, bx1, by1, 0, 0);
+			/* the box as drawn, a little larger and a little smaller: a box is a rough gesture, and the
+			 * answers' average does not jump when it moves by a few pixels */
+			float dx = 0.06f * (float)(bx1 - bx0), dy = 0.06f * (float)(by1 - by0), b[12];
+			for (int i = 0; i < 3; i++) {
+				float g = i == 0 ? 0.0f : i == 1 ? 1.0f : -1.0f;
+				b[i * 4 + 0] = fmax2(0.0f, (float)bx0 - g * dx); b[i * 4 + 1] = fmax2(0.0f, (float)by0 - g * dy);
+				b[i * 4 + 2] = fmin2((float)(w->cw - 1), (float)(bx1 - 1) + g * dx); b[i * 4 + 3] = fmin2((float)(w->ch - 1), (float)(by1 - 1) + g * dy);
+			}
+			PlatSamMasks m = { 0 };
+			if (plat_ai_sam_decode(key, w->ew, w->eh, b, 3, NULL, &m)) {
+				float kx = (float)m.w / (float)w->ew, ky = (float)m.h / (float)w->eh, mb[4] = { bx0 * kx, by0 * ky, bx1 * kx, by1 * ky };
+				float *lo = xmalloc((size_t)m.w * m.h * sizeof(float));
+				ai_pick_box(&m, mb, lo);
+				int tx = imax(4, (int)(AI_BOX_ROOM * (float)(bx1 - bx0))), ty = imax(4, (int)(AI_BOX_ROOM * (float)(by1 - by0)));
+				Rect box = rect_make(bx0, by0, bx1, by1), room = rect_isect(rect_make(bx0 - tx, by0 - ty, bx1 + tx, by1 + ty), rect_make(0, 0, w->cw, w->ch));
+				ai_mask_from_logits(lo, m.w, m.h, w->rgb3, w->ew, w->eh, room, AI_KEEP_BOX, box, 0, 0, w->mask);
+				xfree(lo);
 				dec = true;
 			}
-			xfree(m3);
+			xfree(m.m);
 		}
-		if (!dec) fallback_lab_object_box(w->rgb3, w->ew, w->eh, bx0, by0, bx1, by1, w->mask);
+		if (!dec) ai_colour_object(w->rgb3, w->ew, w->eh, bx0, by0, bx1, by1, w->mask);
 		w->sb = mask_nonzero_doc_bounds(w->mask, w->cw, w->ch, w->ew, w->roi);
 		w->ok = true;
 	} else {
@@ -710,19 +408,19 @@ static void ai_bg_sam(AiBgWork *w) {
 		int py = iclamp((int)floorf(((float)(w->py - w->roi.y0) + 0.5f) * sy), 0, w->ch - 1);
 		bool dec = false;
 		if (has_sam) {
-			float *m3 = xmalloc(npix * 3 * sizeof(float));
-			float ious[3] = { 0 }, coords[2] = { (float)px, (float)py }, labels[1] = { 1 };
-			if (m3 && plat_ai_sam_decode(key, w->ew, w->eh, coords, labels, 1, m3, ious)) {
-				int best = sam_pick_point_mask(m3, ious, w->cw, w->ch, w->ew, w->eh, px, py);
-				ai_logits_to_clean_mask(m3 + (size_t)best * npix, w->rgb3, w->mask, w->ew, w->eh,
-				                        0, 0, w->cw, w->ch, 2, 0, 0, 0, 0, px, py);
+			float pt[2] = { (float)px, (float)py };
+			PlatSamMasks m = { 0 };
+			if (plat_ai_sam_decode(key, w->ew, w->eh, NULL, 0, pt, &m)) {
+				int k = ai_pick_point(&m, px * m.w / w->ew, py * m.h / w->eh);
+				ai_mask_from_logits(m.m + (size_t)k * m.w * m.h, m.w, m.h, w->rgb3, w->ew, w->eh, rect_make(0, 0, w->cw, w->ch),
+				                    AI_KEEP_CLICK, rect_make(0, 0, 0, 0), px, py, w->mask);
 				dec = true;
 			}
-			xfree(m3);
+			xfree(m.m);
 		}
 		if (!dec) {
 			int rad = imax(16, imin(w->ew, w->eh) / 4);
-			fallback_lab_object_box(w->rgb3, w->ew, w->eh, px - rad, py - rad, px + rad, py + rad, w->mask);
+			ai_colour_object(w->rgb3, w->ew, w->eh, px - rad, py - rad, px + rad, py + rad, w->mask);
 		}
 		w->sb = mask_nonzero_doc_bounds(w->mask, w->cw, w->ch, w->ew, w->roi);
 		w->ok = true;

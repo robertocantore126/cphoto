@@ -75,6 +75,21 @@ static TileRecipe *hold_recipe(Tile *t) {
 	return r;
 }
 
+TileRecipe *tile_recipe_pending(Tile *t) {
+	if (!tile_is_deferred(t)) return NULL;
+	TileRecipe *r = hold_recipe(t);
+	TileRecipe *on = !r ? NULL : r->pending ? r : r->over && r->over->pending ? r->over : NULL;
+	if (on && on != r) plat_inc(&on->refs);
+	if (r && on != r) tile_recipe_release(r);
+	return on;
+}
+
+bool tile_waits_whole(Tile *t) {
+	TileRecipe *r = tile_recipe_pending(t);
+	tile_recipe_release(r);
+	return r != NULL;
+}
+
 const uint8_t *tile_mini(Tile *t) {
 	if (t->mini) return t->mini;
 	uint8_t *b = pc_alloc(mini_bytes(t), MEM_TILE);
@@ -117,7 +132,7 @@ bool tile_mini_waits(Tile *t) {
 	if (t->mini || !tile_is_deferred(t)) return false;
 	TileRecipe *r = hold_recipe(t);
 	if (!r) return tile_is_deferred(t); /* being computed */
-	bool waits = !r->mini;
+	bool waits = !r->mini || r->pending || (r->over && r->over->pending);
 	tile_recipe_release(r);
 	return waits;
 }

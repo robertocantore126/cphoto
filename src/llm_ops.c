@@ -192,7 +192,7 @@ static bool op_fade(Session *s, const JsonVal *a, char *err, size_t cap) {
 static bool op_caf(Session *s, const JsonVal *a, char *err, size_t cap) {
 	(void)a;
 	if (!has_sel(s) || !can_edit_px(s)) { snprintf(err, cap, "content-aware fill requires a selection and editable layer"); return false; }
-	if (m5_content_aware_fill(s) <= 0) { snprintf(err, cap, "content-aware fill produced no pixels"); return false; }
+	if (!m5_content_aware_fill(s)) { snprintf(err, cap, "content-aware fill produced no pixels"); return false; }
 	return true;
 }
 

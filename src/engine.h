@@ -532,7 +532,6 @@ void engine_define_pattern(Session *s);
 /* engine_filter.c */
 bool engine_filter_target_rect(const Session *s, FilterKind k, Rect *out_r, bool *out_masked);
 bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, char *err, size_t err_cap);
-bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_hist, Interrupt it, char *err, size_t err_cap);
 bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_hist, char *err, size_t err_cap);
 bool engine_can_fade(const Session *s);
 void engine_fade_preview(Session *s, float opacity, BlendMode mode);
@@ -551,10 +550,6 @@ void engine_retouch_cancel(Session *s);
 void smart_rebuild_layer(const Document *d, Layer *l);
 void smart_rebuild_layer_force(const Document *d, Layer *l);
 bool smart_rebuild_layer_roi(const Document *d, Layer *l, Rect dirty_roi);
-bool smart_apply_filter_tiled(const Document *d, const SmartData *sd, Surface *res,
-                              const SmartFilterEntry *fe, uint64_t stage_key, const Rect *dirty_roi, bool *out_clipped);
-void smart_tile_cache_clear(void);
-void smart_tile_cache_stats(int64_t *hits, int64_t *misses, int64_t *evicts, int64_t *fallbacks);
 bool layer_smart_set_filter_mask(Session *s, int idx, int f_idx, const Surface *mask);
 bool smart_render_below_filter(const Document *d, const Layer *l, int f_idx, Surface *out);
 void layer_smart_offset(Layer *l, int dx, int dy);
@@ -656,6 +651,6 @@ bool m3_export_layer_as(Session *s, const wchar_t *path);
 int m3_export_layers_to_dir(Session *s, const wchar_t *dir, bool jpeg, int quality, bool selected_only);
 
 /* M5 (engine_m5.c): Content-Aware Fill over the selection. Returns the pixels rebuilt, 0 on fail. */
-int m5_content_aware_fill(Session *s);
+bool m5_content_aware_fill(Session *s);
 
 #endif

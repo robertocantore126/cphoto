@@ -14,6 +14,40 @@ typedef struct {
 	uint32_t magic;
 } Header;
 #define MAGIC 0x50434D41u /* "PCMA" */
+#define FREED 0x46524545u
+
+/* Behind every block stand 8 known bytes, looked at when it is freed: code that wrote past the end is
+ * found out, and a small overrun has hurt nothing but them. AddressSanitizer needs the space itself. */
+#ifdef __SANITIZE_ADDRESS__
+enum { GUARD = 0 };
+#else
+enum { GUARD = 8 };
+#endif
+static const uint8_t GUARD_BYTES[8] = { 0xC5, 0x3A, 0x5C, 0xA3, 0xC5, 0x3A, 0x5C, 0xA3 };
+
+static const char *TAG_NAMES[MEM_COUNT] = { "tile", "cache", "scratch", "stroke", "doc", "history", "ui", "io", "trace", "misc" };
+const char *mem_tag_name(MemTag tag) { return (unsigned)tag < MEM_COUNT ? TAG_NAMES[tag] : "?"; }
+
+static volatile long g_faults;
+#ifdef NDEBUG
+static bool g_faults_stop = false;
+#else
+static bool g_faults_stop = true;
+#endif
+static char g_first_fault[160];
+/* A fault found in Rob's session is not worth his unsaved work: the block is left alone (a small leak),
+ * the window says so once (app.c). In every other build it stops the program where it was found. */
+static void fault(const char *what, const Header *h) {
+	char msg[160];
+	bool known = h->magic == MAGIC && h->tag < MEM_COUNT;
+	snprintf(msg, sizeof msg, "%s (%s block of %llu bytes)", what, known ? mem_tag_name((MemTag)h->tag) : "unknown", known ? (unsigned long long)h->size : 0ull);
+	if (plat_inc(&g_faults) == 1) memcpy(g_first_fault, msg, sizeof msg);
+	fprintf(stderr, "cphoto memory fault: %s\n", msg);
+	fflush(stderr);
+	if (g_faults_stop) plat_fatal(msg);
+}
+void pc_mem_faults_stop(bool on) { g_faults_stop = on; }
+int pc_mem_faults(const char **first) { if (first) *first = g_first_fault; return (int)g_faults; }
 
 typedef struct {
 	volatile int64_t live, peak, allocs, frees, bytes;
@@ -22,8 +56,6 @@ typedef struct {
 static Slot g_slots[MEM_COUNT];
 static Slot g_total;
 
-static const char *TAG_NAMES[MEM_COUNT] = { "tile", "cache", "scratch", "stroke", "doc", "history", "ui", "io", "trace", "misc" };
-const char *mem_tag_name(MemTag tag) { return (unsigned)tag < MEM_COUNT ? TAG_NAMES[tag] : "?"; }
 
 static void account_alloc(MemTag tag, int64_t n) {
 	Slot *s = &g_slots[tag];
@@ -53,8 +85,8 @@ static volatile long g_threads_seen;
 static _Thread_local int t_heap;
 
 static Header *raw_alloc(size_t n, bool zero) {
-	if (n > SIZE_MAX - sizeof(Header)) return NULL;
-	size_t all = sizeof(Header) + (n ? n : 1);
+	if (n > SIZE_MAX - sizeof(Header) - GUARD - 1) return NULL;
+	size_t all = sizeof(Header) + (n ? n : 1) + GUARD;
 	int heap = 0;
 #ifndef __SANITIZE_ADDRESS__ /* it watches the C runtime's */
 	if (all >= BIG) {
@@ -72,6 +104,7 @@ static void *finish(Header *h, size_t n, MemTag tag) {
 	h->size = n;
 	h->tag = (uint16_t)tag;
 	h->magic = MAGIC;
+	memcpy((uint8_t *)(h + 1) + n, GUARD_BYTES, GUARD);
 	account_alloc(tag, (int64_t)n);
 	return h + 1;
 }
@@ -83,39 +116,44 @@ void *pc_try_alloc(size_t n, MemTag tag) {
 }
 
 void *pc_alloc(size_t n, MemTag tag) {
-	if (n > SIZE_MAX - sizeof(Header)) plat_fatal("Allocation too large");
+	if (n > SIZE_MAX - sizeof(Header) - GUARD - 1) plat_fatal("Allocation too large");
 	if ((unsigned)tag >= MEM_COUNT) tag = MEM_MISC;
 	return finish(raw_alloc(n, false), n, tag);
 }
 
 void *pc_calloc(size_t n, size_t size, MemTag tag) {
-	if (size && n > (SIZE_MAX - sizeof(Header)) / size) plat_fatal("Allocation too large");
+	if (size && n > (SIZE_MAX - sizeof(Header) - GUARD - 1) / size) plat_fatal("Allocation too large");
 	size_t bytes = n * size;
 	if ((unsigned)tag >= MEM_COUNT) tag = MEM_MISC;
 	return finish(raw_alloc(bytes, true), bytes, tag);
 }
 
-static Header *header_of(void *p) {
-	Header *h = (Header *)p - 1;
-	if (h->magic != MAGIC) plat_fatal("pc_free/pc_realloc on a block not from pc_alloc (or freed twice)");
-	return h;
+static bool block_ok(const Header *h) {
+	if (h->magic != MAGIC) { fault(h->magic == FREED ? "a block was freed twice" : "a block was freed that pc_alloc did not make", h); return false; }
+	if (memcmp((const uint8_t *)(h + 1) + h->size, GUARD_BYTES, GUARD)) fault("something wrote past the end of a block", h);
+	return true;
 }
 
 void pc_free(void *p) {
 	if (!p) return;
-	Header *h = header_of(p);
+	Header *h = (Header *)p - 1;
+	if (!block_ok(h)) return;
 	account_free((MemTag)h->tag, (int64_t)h->size);
-	h->magic = 0;
+#if !defined NDEBUG && !defined __SANITIZE_ADDRESS__
+	if (h->size <= 64 << 10) memset(p, 0xDD, h->size); /* whoever still reads it gets nonsense at once, not by chance */
+#endif
+	h->magic = FREED;
 	if (h->heap) plat_heap_free(h->heap - 1, h); else free(h);
 }
 
 void *pc_realloc(void *p, size_t n, MemTag tag) {
 	if (!p) return pc_alloc(n, tag);
-	if (n > SIZE_MAX - sizeof(Header)) plat_fatal("Allocation too large");
-	Header *h = header_of(p);
+	if (n > SIZE_MAX - sizeof(Header) - GUARD - 1) plat_fatal("Allocation too large");
+	Header *h = (Header *)p - 1;
+	if (!block_ok(h)) return pc_calloc(1, n, tag); /* nothing of the old block can be trusted */
 	MemTag old = (MemTag)h->tag;
 	int64_t old_size = (int64_t)h->size;
-	size_t all = sizeof(Header) + (n ? n : 1);
+	size_t all = sizeof(Header) + (n ? n : 1) + GUARD;
 	Header *g = h->heap ? plat_heap_realloc(h->heap - 1, h, all) : realloc(h, all);
 	if (!g) plat_fatal("Out of memory");
 	account_free(old, old_size);

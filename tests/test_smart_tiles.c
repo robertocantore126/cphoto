@@ -1,12 +1,17 @@
-/* Gate: per-tile Smart Filter evaluation (differential vs monolithic + tile cache hit/miss counts). */
+/* Gate: a Smart Filter left to be computed tile by tile gives the pixels of the filter over the whole picture, and
+ * a stage already made is not made again. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "io.h"
 #include "filters.h"
+#include "raster_defer.h"
+#include "spill.h"
 #include "trace/trace.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+
+static int64_t computed(void) { SpillStats ss; spill_stats(&ss); return ss.recipe_runs; } /* deferred tiles, so far */
 
 static void fill_varied(Surface *sf, int w, int h) {
 	float *buf = xmalloc((size_t)w * (size_t)h * 4 * sizeof(float));
@@ -36,40 +41,22 @@ int main(void) {
 	filter_ex_defaults(FILTER_GAUSSIAN_BLUR, &blur);
 	blur.base.radius = 5.0f;
 
-	smart_tile_cache_clear();
 	layer_smart_add_filter(&s, 0, (int)FILTER_GAUSSIAN_BLUR, "Gaussian Blur", &blur, sizeof blur);
-
-	int64_t h1 = 0, m1 = 0, e1 = 0, fb1 = 0;
-	smart_tile_cache_stats(&h1, &m1, &e1, &fb1);
-	if (m1 != 9 || h1 != 0 || fb1 != 0) {
-		fprintf(stderr, "FAIL: cold smart tile eval expected 9 misses / 0 hits, got hits=%lld misses=%lld fb=%lld\n",
-			(long long)h1, (long long)m1, (long long)fb1);
-		return 1;
-	}
 
 	/* Read tiled result */
 	float *tiled_px = xmalloc((size_t)W * (size_t)H * 4 * sizeof(float));
 	surface_read_rgba_region(&doc_active(s.doc)->pixels, rect_make(0, 0, W, H), tiled_px);
 
-	/* Re-run tiled filter directly with same stage key -> must get 9 hits, 0 new misses */
+	/* the same stage asked for again: from the kept ones, no tile computed */
 	const Layer *sl = doc_active(s.doc);
-	Surface tmp; surface_clone(&tmp, &sl->smart->source);
-	bool clipped = false;
-	/* Note: smart_apply_filter_tiled used keys[1]; test cache reuse via explicit key */
-	smart_tile_cache_clear();
-	if (!smart_apply_filter_tiled(s.doc, sl->smart, &tmp, &sl->smart->filters[0], 0x12345678ULL, NULL, &clipped)) {
-		fprintf(stderr, "FAIL: smart_apply_filter_tiled cold returned false\n"); return 1;
-	}
-	Surface tmp2; surface_clone(&tmp2, &sl->smart->source);
-	if (!smart_apply_filter_tiled(s.doc, sl->smart, &tmp2, &sl->smart->filters[0], 0x12345678ULL, NULL, &clipped)) {
-		fprintf(stderr, "FAIL: smart_apply_filter_tiled warm returned false\n"); return 1;
-	}
-	smart_tile_cache_stats(&h1, &m1, &e1, &fb1);
-	if (h1 != 9 || m1 != 9) {
-		fprintf(stderr, "FAIL: expected 9 hits and 9 misses across cold+warm, got hits=%lld misses=%lld\n",
-			(long long)h1, (long long)m1);
-		return 1;
-	}
+	surface_realize(&sl->pixels);
+	int64_t runs = computed();
+	if (runs < 9) { fprintf(stderr, "FAIL: 9 tiles were to be computed, counted %lld\n", (long long)runs); return 1; }
+	smart_rebuild_layer_force(s.doc, doc_active_mut(s.doc));
+	sl = doc_active(s.doc);
+	surface_realize(&sl->pixels);
+	runs = computed() - runs;
+	if (runs != 0) { fprintf(stderr, "FAIL: a stage that was kept: %lld tiles computed again\n", (long long)runs); return 1; }
 
 	/* Differential check against direct monolithic filter_ex_apply on source */
 	float *in = xmalloc((size_t)W * (size_t)H * 4 * sizeof(float));
@@ -118,9 +105,8 @@ int main(void) {
 	}
 	doc_free(rd);
 	plat_file_delete(pcc_path);
-	surface_free(&tmp); surface_free(&tmp2);
 	xfree(tiled_px); xfree(in); xfree(out);
 	session_close_document(&s);
-	printf("test_smart_tiles: PASS (max_diff=%.6f, hits=%lld, misses=%lld)\n", max_diff, (long long)h1, (long long)m1);
+	printf("test_smart_tiles: PASS (max_diff=%.6f)\n", max_diff);
 	return 0;
 }

@@ -6,7 +6,7 @@
 #include <string.h>
 
 #define CTX_MAX 48 /* menu rows, well under POPUP_MAX */
-enum { CTX_NONE, CTX_CMD_LIST, CTX_MOVE_HIT, CTX_PAINT_PRESETS };
+enum { CTX_NONE, CTX_CMD_LIST, CTX_MOVE_HIT, CTX_PAINT_PRESETS, CTX_PREVIEWS };
 
 static int g_ctx_mode;
 static int g_ctx_n;
@@ -52,6 +52,17 @@ static void add_canvas_tools(App *a) {
 void app_layer_context_menu(App *a, int layer_idx) {
 	if (!a) return;
 	gui_radial_open_layer(a, a->ui.mx, a->ui.my, layer_idx);
+}
+
+void app_layers_panel_menu(App *a, Rect under) {
+	static const char *SIZES[PREVIEW_COUNT] = { "Small Previews", "Medium Previews", "Large Previews" };
+	g_ctx_mode = CTX_PREVIEWS;
+	g_ctx_n = 0;
+	ui_open_popup(&a->ui, POPUP_MENU, uid("ctx.menu", 0), under);
+	for (int i = 0; i < PREVIEW_COUNT; i++) {
+		g_ctx_tools[g_ctx_n++] = -1;
+		ui_popup_item(&a->ui, SIZES[i], NULL, true, false, a->layer_previews == (PreviewSize)i);
+	}
 }
 
 void app_layer_context_menu_classic(App *a, int layer_idx) {
@@ -210,6 +221,8 @@ void app_context_menu_poll(App *a) {
 		int h = g_ctx_hits[pick];
 		if (h >= 0) layer_select(&a->s, h);
 		else if (h == -2) a->s.move_auto_select = !a->s.move_auto_select;
+	} else if (g_ctx_mode == CTX_PREVIEWS && pick < PREVIEW_COUNT) {
+		app_set_layer_previews(a, (PreviewSize)pick);
 	} else if (g_ctx_mode == CTX_PAINT_PRESETS) {
 		BrushSettings *b = active_paint_brush(&a->s);
 		static const float sz[] = { 5, 15, 30, 60, 120 };

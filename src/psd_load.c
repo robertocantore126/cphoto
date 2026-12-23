@@ -435,8 +435,8 @@ static bool flat_layer(PsdFile *p, Document *d, TileInterner *in, char *err, siz
 }
 
 static void attach_psd_fx(const PsdLayer *pl, const Document *d, Layer *l, PsdReport *rep) {
-	Fx fx;
-	FxStats st;
+	Fx fx = { 0 };
+	FxStats st = { 0 };
 	bool has_fx = pl->fx_len && psd_fx_parse(pl, &fx, &st);
 	if (!pl->fx_len && pl->lrfx_len) has_fx = psd_fx_parse_legacy(pl->lrfx, pl->lrfx_len, &fx, &st);
 	if (has_fx) {

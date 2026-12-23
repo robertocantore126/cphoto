@@ -3,6 +3,7 @@
 #define PC_MEM_TAG MEM_UI
 #include "app.h"
 #include "spill.h"
+#include "raster_defer.h"
 #include "trace/trace.h"
 #include <stdio.h>
 #include <math.h>
@@ -77,6 +78,12 @@ void gui_status_bar_real(App *a, Rect r) {
 				app_download_trace_json(a);
 			right_end = tb.x0 - S(u, 8);
 		}
+	}
+	if (!a->job_active && defer_whole_busy()) { /* the last command goes on in the background: app_tick draws this again when it ends */
+		static const char *text = "Computing\xE2\x80\xA6";
+		int w = text_width(FONT_SMALL, text) + S(u, 12);
+		draw_text(&u->fb, rect_make(right_end - w, r.y0, right_end, r.y1), text, FONT_SMALL, u->t.text, ALIGN_RIGHT);
+		right_end -= w + S(u, 8);
 	}
 	if (!s->doc) {
 		draw_text(&u->fb, rect_make(r.x0 + S(u, 12), r.y0, right_end, r.y1), s->status, FONT_SMALL, u->t.text_dim, ALIGN_LEFT);
@@ -207,4 +214,27 @@ void app_job_update(App *a, float progress) {
 
 void app_job_end(App *a) {
 	if (a) a->job_active = false;
+}
+
+/* What went wrong away from a command, told once; every frame. */
+void app_tell_failures(App *a) {
+	static bool computing;
+	if (computing != defer_whole_busy()) { computing = !computing; a->dirty_chrome = true; } /* the "Computing" above */
+	static bool told;
+	const char *what;
+	if (!told && pc_mem_faults(&what)) { /* alloc.c caught it and went on */
+		told = true;
+		char m[400];
+		snprintf(m, sizeof m, "cphoto found a memory error in itself: %s.\n\nYour work is still here. Save it under a new name, then restart cphoto.", what);
+		if (a->s.sv.message) a->s.sv.message(a->s.sv.app, "cphoto", m);
+	}
+	if (defer_whole_take_failure()) {
+		snprintf(a->s.status, sizeof a->s.status, "Not enough memory: the layer is unchanged");
+		a->dirty_chrome = true;
+	}
+	char failed[96];
+	if (layer_lazy_take_failure(failed, sizeof failed)) {
+		snprintf(a->s.status, sizeof a->s.status, "Could not read layer \"%s\" from disk", failed);
+		a->dirty_chrome = true;
+	}
 }

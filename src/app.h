@@ -31,7 +31,8 @@ typedef struct {
 
 /* Layers panel rows, unscaled px: a layer, and an effect or smart filter under it (Rob: compact,
  * as Photopea's, so more layers show) */
-#define LAYER_ROW_H 48 /* Larger layer rows for crisp 40px thumbnails */
+typedef enum { PREVIEW_SMALL, PREVIEW_MEDIUM, PREVIEW_LARGE, PREVIEW_COUNT } PreviewSize; /* the Layers panel's: 40, 64 or 112 px */
+#define PREVIEW_PAD 8 /* a layer row is this much taller than its preview */
 #define LAYER_SUBROW_H 20
 
 /* What a press on the canvas is doing until its release (app_state.c).
@@ -92,6 +93,7 @@ typedef struct App {
 	bool layer_dragging;
 	int layer_scroll;
 	float opacity_live, fill_live;
+	PreviewSize layer_previews;
 	int layer_filter;
 	uint64_t last_reveal_doc_id, last_reveal_layer_id;
 	int fx_drag_src;
@@ -280,6 +282,7 @@ bool app_fx_contour_row(Ui *u, uint32_t id, const char *label, int x, int *y, Fx
 bool app_fx_contour_aa_row(Ui *u, uint32_t id, const char *label, int x, int *y, FxContour *c, bool *aa);
 bool app_fx_draw_shadow_tail(Ui *u, FxEffect *e, int x, int *y, int w, bool inner);
 bool app_fx_draw_global_light_chk(App *a, FxEffect *e, int x, int *y, int w);
+void app_layers_panel_menu(App *a, Rect under); /* the panel's "...": the size of the previews */
 void app_layer_context_menu(App *a, int layer_idx);
 void app_layer_context_menu_classic(App *a, int layer_idx);
 void app_canvas_context_menu(App *a, int sx, int sy);
@@ -358,6 +361,7 @@ void app_files_clear(void);
 void app_files_draw_recent(App *a, Rect r);
 void app_prefs_load(App *a);
 void app_prefs_open(App *a, int tab);
+void app_set_layer_previews(App *a, PreviewSize s); /* and saves it */
 int app_prefs_autosave_minutes(void); /* 0: off */
 bool gui_dlg_prefs_live(App *a);
 void app_guides_draw(App *a);
@@ -433,6 +437,7 @@ bool app_later_settle(App *a);                    /* waits a moment; false: it t
 bool app_later_command(App *a, const char *id);   /* true: kept, it runs when the transform is there */
 void app_later_frame(App *a);                     /* before a frame's input is used */
 bool app_later_any(void);
+void app_tell_failures(App *a);                   /* gui_status_jobs.c: memory, reading and background faults */
 void app_transform_sync(App *a);
 bool app_transform_options_bar(App *a, Rect bar, int x);
 bool app_transform_press(App *a, int sx, int sy, int button, int mods);
@@ -570,6 +575,7 @@ void app_job_end(App *a);
 void gui_doc_tab(App *a, Rect r);
 void gui_start_screen(App *a, Rect r);
 /* gui_thumbs.c: cached Layers panel thumbnails */
+int gui_preview_px(PreviewSize s); /* at 100% scale */
 void gui_thumbs_frame(App *a);
 bool gui_thumb_draw(App *a, Rect r, const Layer *l, int kind);
 Rect gui_thumb_rect(const Document *d, Rect r);

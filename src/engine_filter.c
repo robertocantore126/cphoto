@@ -1,6 +1,7 @@
 /* Engine-side filter application on the active layer's pixels or mask (honouring the selection). */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "engine.h"
+#include "engine_smart.h"
 #include "raster_defer.h"
 #include "doc_recipe.h"
 #include "job.h"
@@ -51,56 +52,6 @@ static void blend_filter_chunk(const FilterPass *fp, const float *sel, FilterKin
 	}
 }
 
-static bool apply_filter_chunked(const Document *d, Surface *sf, const FilterExParams *p, Rect r, Rect dom,
-                                 int grow, Interrupt it, char *err, size_t err_cap) {
-	PC_ZONE_BEGIN("filter.chunked", CAT_CPU);
-	const int CHUNK = 512;
-	int cw_max = imin(CHUNK, rect_w(r)), ch_max = imin(CHUNK, rect_h(r));
-	size_t max_g = (size_t)(cw_max + 2 * grow) * (size_t)(ch_max + 2 * grow);
-	size_t max_m = (size_t)cw_max * (size_t)ch_max;
-	int64_t ws_need = (int64_t)(max_g * 8 * sizeof(float) + max_m * (d->has_selection ? 5 : 4) * sizeof(float));
-	if (!spill_reserve_op(ws_need, err, err_cap)) { PC_ZONE_END(); return false; }
-	float *in = xmalloc_try(max_g * 4 * sizeof(float));
-	float *out = xmalloc_try(max_g * 4 * sizeof(float));
-	float *wb = xmalloc_try(max_m * 4 * sizeof(float));
-	float *sel = d->has_selection ? xmalloc_try(max_m * sizeof(float)) : NULL;
-	if (!in || !out || !wb || (d->has_selection && !sel)) {
-		xfree(in); xfree(out); xfree(wb); xfree(sel); spill_release(ws_need);
-		if (err && err_cap > 0) snprintf(err, err_cap, "Not enough memory for filter chunk buffers.");
-		PC_ZONE_END(); return false;
-	}
-	Surface tmp; surface_clone(&tmp, sf);
-	int64_t total_px = (int64_t)rect_w(r) * (int64_t)rect_h(r), done_px = 0;
-	bool cancelled = false;
-	for (int cy = r.y0; cy < r.y1 && !cancelled; cy += CHUNK) {
-		for (int cx = r.x0; cx < r.x1; cx += CHUNK) {
-			if (interrupt_cancelled(it)) { cancelled = true; break; }
-			Rect cr = rect_make(cx, cy, imin(cx + CHUNK, r.x1), imin(cy + CHUNK, r.y1));
-			Rect g = rect_isect(rect_make(cr.x0 - grow, cr.y0 - grow, cr.x1 + grow, cr.y1 + grow), dom);
-			surface_read_rgba_region(sf, g, in);
-			if (sel) surface_read_mask_region(&d->selection, cr, sel);
-			FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, cr.x0 - g.x0, cr.y0 - g.y0, rect_w(cr), rect_h(cr) };
-			filter_ex_apply(p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
-			blend_filter_chunk(&fp, sel, p->base.kind, cr, wb);
-			surface_write_rgba_region(&tmp, cr, wb);
-			done_px += (int64_t)rect_w(cr) * (int64_t)rect_h(cr);
-			interrupt_progress(it, total_px > 0 ? (float)done_px / (float)total_px : 1.0f);
-		}
-	}
-	xfree(in); xfree(out); xfree(wb); xfree(sel);
-	spill_release(ws_need);
-	if (cancelled) {
-		surface_free(&tmp);
-		PC_LOG(PC_LOG_FILTER, "chunked filter cancelled kind=%d", (int)p->base.kind);
-		PC_ZONE_END();
-		return false;
-	}
-	surface_free(sf);
-	*sf = tmp;
-	PC_ZONE_END();
-	return true;
-}
-
 /* ---- deferred ---- */
 
 typedef struct { FilterExParams p; Rect dom, area; int grow; bool position, has_sel, direct; int step; Surface sel; float *whole; int64_t reserved; } FilterOp;
@@ -111,9 +62,10 @@ static void filter_op_free(void *vp) {
 	if (o->whole) { xfree(o->whole); spill_release(o->reserved); }
 }
 
-enum { FILTER_DEFER_AREA = 20000000, FILTER_WINDOW_MAX = 4000000, FILTER_WHOLE_MAX = 32000000, FILTER_PART_MIN = 16 };
+/* Up to FILTER_NOW_AREA (part by part) or FILTER_NOW_WHOLE (in one buffer) a filter is done at once: some ms. */
+enum { FILTER_NOW_AREA = 256 * 256, FILTER_NOW_WHOLE = 512 * 512, FILTER_WINDOW_MAX = 4000000, FILTER_WHOLE_MAX = 32000000, FILTER_PART_MIN = 16,
+	FILTER_ONE_BUFFER = 512 << 20 /* bytes */ };
 
-static int64_t rect_area(Rect r) { return (int64_t)rect_w(r) * rect_h(r); }
 
 /* g of the picture; at step 4 dom, g and all else are in pixels of the small copies. */
 static void read_at(const Surface *src, int step, Rect g, float *in) {
@@ -243,6 +195,11 @@ static void filter_rough_mini(const Surface *src, int tx, int ty, uint8_t *out, 
 	xfree(in); xfree(res); xfree(wb); xfree(sel);
 }
 
+void engine_filter_mini(const FilterExParams *p, Rect dom, Rect area, int grow, const Surface *src, int tx, int ty, uint8_t *out) {
+	FilterOp o = { .p = *p, .dom = dom, .area = area, .step = 1, .grow = grow };
+	filter_rough_mini(src, tx, ty, out, &o);
+}
+
 typedef struct { const Surface *s; Rect g; float *px; } ReadJob;
 static void read_rows(void *vp, int i) {
 	const ReadJob *j = vp;
@@ -269,7 +226,7 @@ static int64_t worst_reach(const FilterExParams *p, Rect dom, Rect r, int part) 
 static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p, Rect r, Rect dom, int grow, bool gen, Rect view_rect) {
 	int64_t area = rect_area(r);
 	FilterOp o = { .p = *p, .dom = dom, .area = r, .step = 1, .grow = grow, .position = filter_ex_by_position(p) };
-	if (gen || area <= 512 * 512) return false;
+	if (area <= (o.position ? FILTER_NOW_WHOLE : FILTER_NOW_AREA)) return false;
 	if (o.position) {
 		int64_t whole = rect_area(dom);
 		if (whole > FILTER_WHOLE_MAX) {
@@ -281,12 +238,13 @@ static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p
 			ReadJob j = { sf, dom, o.whole };
 			par_for((rect_h(dom) + TILE_SIZE - 1) / TILE_SIZE, read_rows, &j);
 		}
-	} else if (filter_ex_needs_full(p->base.kind) || area < FILTER_DEFER_AREA || grow > TILE_SIZE) return false; /* small: the graphics card does it in ms */
+	} else if (filter_ex_needs_full(p->base.kind) || grow > TILE_SIZE) return false; /* a tile would read more than it makes: in larger parts */
 	o.has_sel = d->has_selection;
 	o.direct = o.position && !o.has_sel && rect_w(r) == rect_w(dom) && rect_h(r) == rect_h(dom);
 	if (o.has_sel) surface_clone(&o.sel, &d->selection);
-	surface_defer_op(sf, r, &(DeferOp){ .fn = filter_op, .rough_mini = filter_rough_mini, .params = &o, .psize = sizeof o, .free_params = filter_op_free,
-		.all_tiles = pf_channels(sf->fmt) < 4 || sf->def[pf_channels(sf->fmt) - 1] > 0.0f });
+	surface_defer_op(sf, r, &(DeferOp){ .fn = filter_op, .rough_mini = gen ? NULL : filter_rough_mini, /* noise has no smaller version of itself */
+		 .params = &o, .psize = sizeof o, .free_params = filter_op_free,
+		.all_tiles = gen || pf_channels(sf->fmt) < 4 || sf->def[pf_channels(sf->fmt) - 1] > 0.0f });
 	/* Compute the visible part first (Gaussian Blur r=60 at 100%, Radial Blur zoomed out). */
 	Rect vr = rect_isect(r, view_rect);
 	if (!rect_is_empty(vr)) {
@@ -303,7 +261,107 @@ static bool filter_defer(const Document *d, Surface *sf, const FilterExParams *p
 	return true;
 }
 
-bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_hist, Interrupt it, char *err, size_t err_cap) {
+/* ---- all in one buffer ---- */
+
+typedef struct {
+	FilterExParams p;
+	GalleryStack *gallery; /* instead of p; owned */
+	float *map;            /* Displace's own copy of its map */
+	Rect r, g, dom;        /* what changes, what is read, the picture */
+	bool direct, has_sel, failed;
+	int part, grow;        /* side of the parts r is made in, one after the other, each with what it reads around it; 0: all in one */
+	Surface sel;
+	float *in, *out, *wb, *cov;
+	int64_t need;
+} FilterWhole;
+
+static void filter_whole_free(void *vp) {
+	FilterWhole *w = vp;
+	xfree(w->in); xfree(w->out); xfree(w->wb); xfree(w->cov); xfree(w->gallery); xfree(w->map);
+	if (w->has_sel) surface_free(&w->sel);
+}
+
+/* The working memory, so that nothing can fail once the command has returned. */
+static bool filter_whole_init(FilterWhole *w, const Document *d, char *err, size_t cap) {
+	size_t n = (size_t)rect_area(w->g), m = (size_t)rect_area(w->r);
+	if (w->part) {
+		int pw = imin(w->part, rect_w(w->r)), ph = imin(w->part, rect_h(w->r));
+		n = (size_t)(pw + 2 * w->grow) * (size_t)(ph + 2 * w->grow); m = (size_t)pw * (size_t)ph;
+	}
+	w->direct = !w->part && !w->gallery && !d->has_selection && !memcmp(&w->g, &w->r, sizeof w->g);
+	w->need = (int64_t)((n * 8 + (w->direct ? 0 : m * (d->has_selection ? 5 : 4))) * sizeof(float));
+	if (!spill_op_fits(w->need, err, cap)) return false;
+	w->in = xmalloc_try(n * 4 * sizeof(float));
+	w->out = xmalloc_try(n * 4 * sizeof(float));
+	if (!w->direct) w->wb = xmalloc_try(m * 4 * sizeof(float));
+	if (d->has_selection) w->cov = xmalloc_try(m * sizeof(float));
+	if (!w->in || !w->out || (!w->direct && !w->wb) || (d->has_selection && !w->cov)) {
+		if (err && cap > 0) snprintf(err, cap, "Not enough memory to apply the filter to an area this large.");
+		return false;
+	}
+	if ((w->has_sel = d->has_selection)) surface_clone(&w->sel, &d->selection);
+	return true;
+}
+
+static void filter_parts_run(Surface *sf, FilterWhole *w) {
+	Surface src;
+	surface_clone(&src, sf);
+	for (int y = w->r.y0; y < w->r.y1; y += w->part)
+		for (int x = w->r.x0; x < w->r.x1; x += w->part) {
+			Rect c = rect_isect(rect_make(x, y, x + w->part, y + w->part), w->r);
+			Rect g = rect_isect(rect_make(c.x0 - w->grow, c.y0 - w->grow, c.x1 + w->grow, c.y1 + w->grow), w->dom);
+			surface_read_rgba_region(&src, g, w->in);
+			if (w->has_sel) surface_read_mask_region(&w->sel, c, w->cov);
+			FilterPass fp = { w->in, w->out, rect_w(g), rect_h(g), g.x0, g.y0, c.x0 - g.x0, c.y0 - g.y0, rect_w(c), rect_h(c) };
+			filter_ex_apply(&w->p, &fp, rect_w(w->dom), rect_h(w->dom), w->dom.x0, w->dom.y0);
+			blend_filter_chunk(&fp, w->has_sel ? w->cov : NULL, w->p.base.kind, c, w->wb);
+			surface_write_rgba_region(sf, c, w->wb);
+		}
+	surface_free(&src);
+	surface_prune(sf);
+}
+
+static void filter_whole_run(Surface *sf, void *vp) {
+	FilterWhole *w = vp;
+	if (w->part) { filter_parts_run(sf, w); return; }
+	bool held = spill_reserve_op(w->need, NULL, 0); /* only so that others wait: the memory is there */
+	FilterKind k = w->gallery ? FILTER_GALLERY : w->p.base.kind;
+	Rect r = w->r, g = w->g, dom = w->dom;
+	surface_read_rgba_region(sf, g, w->in);
+	if (w->has_sel) surface_read_mask_region(&w->sel, r, w->cov);
+	FilterPass fp = { w->in, w->out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
+	if (w->gallery) w->failed = !fg_apply_stack(w->gallery, &fp, dom.x0, dom.y0, rect_w(dom), rect_h(dom));
+	else filter_ex_apply(&w->p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
+	if (w->failed) defer_whole_failed();
+	else if (w->direct) {
+		if (k != FILTER_CLOUDS && k != FILTER_FIBERS)
+			for (size_t i = 0, n = (size_t)rect_area(g); i < n; i++) w->out[i * 4 + 3] = w->in[i * 4 + 3];
+		surface_write_rgba_region(sf, r, w->out);
+	} else {
+		blend_filter_chunk(&fp, w->has_sel ? w->cov : NULL, k, r, w->wb);
+		surface_write_rgba_region(sf, r, w->wb);
+	}
+	surface_prune(sf);
+	if (held) spill_release(w->need);
+}
+
+/* Changes sf now when that takes ms, else leaves it as tiles a job is working on. Takes w. */
+static bool filter_whole(const Document *d, Surface *sf, FilterWhole *w, bool all_tiles, char *err, size_t cap) {
+	bool ok = filter_whole_init(w, d, err, cap);
+	if (!ok) { filter_whole_free(w); return false; }
+	if (rect_area(w->g) <= FILTER_NOW_WHOLE) {
+		filter_whole_run(sf, w);
+		ok = !w->failed;
+		if (!ok) (void)defer_whole_take_failure(); /* said below */
+		if (!ok && err && cap > 0) snprintf(err, cap, "Not enough memory to apply Filter Gallery.");
+		filter_whole_free(w);
+		return ok;
+	}
+	surface_defer_whole(sf, w->r, &(WholeOp){ .fn = filter_whole_run, .params = w, .psize = sizeof *w, .free_params = filter_whole_free, .all_tiles = all_tiles });
+	return true;
+}
+
+bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, char *err, size_t err_cap) {
 	engine_xf_bake_wait(s);
 	if (err && err_cap > 0) err[0] = 0;
 	if (!s || !s->doc || !pin) return false;
@@ -355,58 +413,20 @@ bool engine_filter_apply_ex(Session *s, const FilterExParams *pin, bool push_his
 		session_invalidate(s, rect_isect(r, doc_bounds(d)));
 		session_refresh_layer_fx(s, l);
 		if (push_hist) history_push(s, filter_ex_name(k));
-		interrupt_progress(it, 1.0f);
 		return true;
 	}
-	if (!full && !CPHOTO_SW(CPHOTO_NO_CHUNKED_FILTER) && (int64_t)rect_w(r) * (int64_t)rect_h(r) > 512 * 512) {
-		if (!apply_filter_chunked(d, sf, &p, r, dom, grow, it, err, err_cap)) return false;
-		surface_prune(sf);
-		session_invalidate(s, rect_isect(r, doc_bounds(d)));
-		session_refresh_layer_fx(s, l);
-		if (push_hist) history_push(s, filter_ex_name(k));
-		return true;
+	FilterWhole w = { .p = p, .r = r, .dom = dom,
+		.g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom) };
+	if (!full && rect_area(w.g) * 32 > FILTER_ONE_BUFFER) { w.grow = grow; w.part = iclamp(2 * grow, 512, 1024); }
+	if (k == FILTER_DISPLACE && p.map_rgba && p.map_w > 0 && p.map_h > 0) { /* the dialog may load another before it is read */
+		size_t bytes = (size_t)p.map_w * (size_t)p.map_h * 4 * sizeof(float);
+		w.p.map_rgba = w.map = memcpy(xmalloc(bytes), p.map_rgba, bytes);
 	}
-	if (interrupt_cancelled(it)) return false;
-	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
-	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g);
-	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
-	bool direct_out = !d->has_selection && g.x0 == r.x0 && g.y0 == r.y0 && g.x1 == r.x1 && g.y1 == r.y1;
-	int64_t ws_need = (int64_t)(n * 8 * sizeof(float) + (direct_out ? 0 : m * (d->has_selection ? 5 : 4) * sizeof(float)));
-	if (!spill_reserve_op(ws_need, err, err_cap)) return false;
-	float *in = xmalloc_try(n * 4 * sizeof(float));
-	float *out = xmalloc_try(n * 4 * sizeof(float));
-	float *write_buf = direct_out ? NULL : xmalloc_try(m * 4 * sizeof(float));
-	float *sel = d->has_selection ? xmalloc_try(m * sizeof(float)) : NULL;
-	if (!in || !out || (!direct_out && !write_buf) || (d->has_selection && !sel)) {
-		xfree(in); xfree(out); xfree(write_buf); xfree(sel);
-		spill_release(ws_need);
-		if (err && err_cap > 0) snprintf(err, err_cap, "Not enough memory to apply the filter to an area this large.");
-		return false;
-	}
-	surface_read_rgba_region(sf, g, in);
-	if (sel) surface_read_mask_region(&d->selection, r, sel);
-	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
-	filter_ex_apply(&p, &fp, rect_w(dom), rect_h(dom), dom.x0, dom.y0);
-	if (direct_out) {
-		if (k != FILTER_CLOUDS && k != FILTER_FIBERS)
-			for (size_t i = 0; i < n; i++) out[i * 4 + 3] = in[i * 4 + 3];
-		surface_write_rgba_region(sf, r, out);
-	} else {
-		blend_filter_chunk(&fp, sel, k, r, write_buf);
-		surface_write_rgba_region(sf, r, write_buf);
-	}
-	surface_prune(sf);
+	if (!filter_whole(d, sf, &w, gen || (sf->fmt.alpha ? sf->def[pf_channels(sf->fmt) - 1] > 0.0f : true), err, err_cap)) return false;
 	session_invalidate(s, rect_isect(r, doc_bounds(d)));
 	session_refresh_layer_fx(s, l);
 	if (push_hist) history_push(s, filter_ex_name(k));
-	xfree(in); xfree(out); xfree(write_buf); xfree(sel);
-	spill_release(ws_need);
-	interrupt_progress(it, 1.0f);
 	return true;
-}
-
-bool engine_filter_apply(Session *s, const FilterExParams *pin, bool push_hist, char *err, size_t err_cap) {
-	return engine_filter_apply_ex(s, pin, push_hist, INTERRUPT_NONE, err, err_cap);
 }
 
 bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_hist, char *err, size_t err_cap) {
@@ -435,47 +455,12 @@ bool engine_filter_apply_gallery(Session *s, const GalleryStack *st, bool push_h
 	bool full = fg_stack_is_global(st);
 	int grow = fg_stack_reach(st);
 	Rect dom = masked ? doc_bounds(d) : rect_union(doc_bounds(d), r);
-	Rect g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom);
-	size_t n = (size_t)rect_w(g) * (size_t)rect_h(g);
-	size_t m = (size_t)rect_w(r) * (size_t)rect_h(r);
-	int64_t ws_need = (int64_t)(n * 8 * sizeof(float) + m * (d->has_selection ? 5 : 4) * sizeof(float));
-	if (!spill_reserve_op(ws_need, err, err_cap)) return false;
-	float *in = xmalloc_try(n * 4 * sizeof(float));
-	float *out = xmalloc_try(n * 4 * sizeof(float));
-	float *write_buf = xmalloc_try(m * 4 * sizeof(float));
-	float *sel = d->has_selection ? xmalloc_try(m * sizeof(float)) : NULL;
-	if (!in || !out || !write_buf || (d->has_selection && !sel)) {
-		xfree(in); xfree(out); xfree(write_buf); xfree(sel);
-		spill_release(ws_need);
-		if (err && err_cap > 0) snprintf(err, err_cap, "Not enough memory to apply the filter to an area this large.");
-		return false;
-	}
-	surface_read_rgba_region(sf, g, in);
-	if (sel) surface_read_mask_region(&d->selection, r, sel);
-	FilterPass fp = { in, out, rect_w(g), rect_h(g), g.x0, g.y0, r.x0 - g.x0, r.y0 - g.y0, rect_w(r), rect_h(r) };
-	bool ok = fg_apply_stack(st, &fp, dom.x0, dom.y0, rect_w(dom), rect_h(dom));
-	if (!ok) {
-		xfree(in); xfree(out); xfree(write_buf); xfree(sel);
-		spill_release(ws_need);
-		if (err && err_cap > 0) snprintf(err, err_cap, "Not enough memory to apply Filter Gallery.");
-		return false;
-	}
-	size_t rw = (size_t)rect_w(r);
-	for (int y = 0; y < rect_h(r); y++) {
-		for (int x = 0; x < rect_w(r); x++) {
-			size_t si = ((size_t)(fp.ry + y) * (size_t)fp.w + (size_t)(fp.rx + x)) * 4;
-			size_t di = ((size_t)y * rw + (size_t)x) * 4;
-			float cov = sel ? sel[(size_t)y * rw + (size_t)x] : 1.0f;
-			for (int c = 0; c < 3; c++) write_buf[di + c] = in[si + c] + (out[si + c] - in[si + c]) * cov;
-			write_buf[di + 3] = in[si + 3];
-		}
-	}
-	surface_write_rgba_region(sf, r, write_buf);
-	surface_prune(sf);
+	FilterWhole w = { .gallery = xmalloc(sizeof *st), .r = r, .dom = dom,
+		.g = full ? dom : rect_isect(rect_make(r.x0 - grow, r.y0 - grow, r.x1 + grow, r.y1 + grow), dom) };
+	*w.gallery = *st;
+	if (!filter_whole(d, sf, &w, sf->fmt.alpha ? sf->def[pf_channels(sf->fmt) - 1] > 0.0f : true, err, err_cap)) return false;
 	session_invalidate(s, rect_isect(r, doc_bounds(d)));
 	session_refresh_layer_fx(s, l);
 	if (push_hist) history_push(s, "Filter Gallery");
-	xfree(in); xfree(out); xfree(write_buf); xfree(sel);
-	spill_release(ws_need);
 	return true;
 }

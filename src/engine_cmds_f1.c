@@ -414,21 +414,7 @@ bool engine_adjust_pixels(Session *s, const Adjust *a, const char *label, char *
 	if (rect_is_empty(b)) { if (err) snprintf(err, cap, "nothing to adjust: the layer is empty%s", s->doc->has_selection ? " inside the selection" : ""); return false; }
 	Adjust adj = *a;
 	adj_lut_prepare(&adj);
-	if (!adjust_later(s->doc, l, &adj, b, true)) {
-		size_t np = (size_t)rect_w(b) * rect_h(b);
-		float *px = xmalloc_try(np * 4 * sizeof(float));
-		float *cov = s->doc->has_selection ? xmalloc_try(np * sizeof(float)) : NULL;
-		if (!px || (s->doc->has_selection && !cov)) {
-			xfree(px); xfree(cov);
-			if (err) snprintf(err, cap, "not enough memory to adjust an area this large");
-			return false;
-		}
-		surface_read_rgba_region(&l->pixels, b, px);
-		if (cov) surface_read_mask_region(&s->doc->selection, b, cov);
-		adjust_apply(px, (int)np, &adj, 1.0f, cov, 8);
-		surface_write_rgba_region(&l->pixels, b, px);
-		xfree(px); xfree(cov);
-	}
+	if (!adjust_later(s->doc, l, &adj, b, true)) engine_defer_adjust_whole(s->doc, &l->pixels, &adj, b);
 	session_invalidate_layer(s, l);
 	history_push(s, label);
 	return true;

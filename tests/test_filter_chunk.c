@@ -1,15 +1,16 @@
-/* Gate: chunked cancellable filter apply (differential vs monolithic + cancel rollback). */
+/* Gate: a filter that returns before its pixels are made gives those of the filter over the whole picture: tile by
+ * tile, and in one background job when its reach is wider than a tile. Undo while it is made gives the original back. */
 #define PC_MEM_TAG MEM_MISC
 #include "engine.h"
 #include "filters.h"
+#include "spill.h"
 #include "trace/trace.h"
 #include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 
-typedef struct { int calls, cancel_after, prog_calls; float last_prog; } CancelCtx;
-static bool test_cancel(void *p) { CancelCtx *c = (CancelCtx *)p; return ++c->calls > c->cancel_after; }
-static void test_prog(void *p, float f) { CancelCtx *c = (CancelCtx *)p; c->prog_calls++; c->last_prog = f; }
+static int64_t deferred(void) { SpillStats ss; spill_stats(&ss); return ss.deferred + ss.recipe_runs; } /* tiles left for later, so far */
 
 static void fill_pattern(Surface *sf, int w, int h) {
 	float *buf = xmalloc((size_t)w * (size_t)h * 4 * sizeof(float));
@@ -25,70 +26,52 @@ static void fill_pattern(Surface *sf, int w, int h) {
 	xfree(buf);
 }
 
+/* The document of s, filtered, against filter_ex_apply over all of it. */
+static float worst(Session *s, const FilterExParams *fp, int w, int h) {
+	size_t n = (size_t)w * h;
+	float *in2 = xmalloc(n * 4 * sizeof(float)), *out2 = xmalloc(n * 4 * sizeof(float)), *out1 = xmalloc(n * 4 * sizeof(float));
+	surface_read_rgba_region(&doc_active(s->doc)->pixels, rect_make(0, 0, w, h), in2);
+	FilterPass pass = { in2, out2, w, h, 0, 0, 0, 0, w, h };
+	filter_ex_apply(fp, &pass, w, h, 0, 0);
+	int64_t before = deferred();
+	float most = engine_filter_apply(s, fp, true, NULL, 0) && deferred() > before ? 0.0f : 99.0f; /* 99: made before it returned */
+	surface_read_rgba_region(&doc_active(s->doc)->pixels, rect_make(0, 0, w, h), out1);
+	for (size_t i = 0; i < n * 4; i++) most = fmaxf(most, i % 4 == 3 ? fabsf(out1[i] - in2[i]) : fabsf(out1[i] - out2[i]));
+	xfree(in2); xfree(out2); xfree(out1);
+	return most;
+}
+
 int main(void) {
 	trace_init(); par_init();
-	const int W = 768, H = 768; /* > 512x512 triggers chunked path */
+	enum { W = 768, H = 768 };
 	Services sv = { 0 };
-	Session s1, s2;
-	session_init(&s1, sv); session_init(&s2, sv);
+	Session s;
+	session_init(&s, sv);
 	float bg[4] = { 0, 0, 0, 0 };
-	session_set_document(&s1, doc_new(W, H, MODE_RGB, SAMPLE_U8, bg, "Chunk"), "New");
-	session_set_document(&s2, doc_new(W, H, MODE_RGB, SAMPLE_U8, bg, "Mono"), "New");
-	fill_pattern(&doc_active_mut(s1.doc)->pixels, W, H);
-	fill_pattern(&doc_active_mut(s2.doc)->pixels, W, H);
-
-	FilterExParams fp;
-	filter_ex_defaults(FILTER_GAUSSIAN_BLUR, &fp);
-	fp.base.radius = 4.0f;
-
-	/* 1. Cancel after 1 chunk: document must remain byte-identical to original */
-	float *orig = xmalloc((size_t)W * (size_t)H * 4 * sizeof(float));
-	surface_read_rgba_region(&doc_active(s1.doc)->pixels, rect_make(0, 0, W, H), orig);
-	CancelCtx cc = { 0, 1, 0, 0.0f };
-	Interrupt it_cancel = { test_cancel, test_prog, &cc };
-	MemStats ms_before, ms_after;
-	pc_mem_stats(MEM_SCRATCH, &ms_before);
-	bool ok_cancel = engine_filter_apply_ex(&s1, &fp, true, it_cancel, NULL, 0);
-	pc_mem_stats(MEM_SCRATCH, &ms_after);
-	if (ok_cancel) { fprintf(stderr, "FAIL: cancelled filter returned true\n"); return 1; }
-	if (ms_after.live > ms_before.live) { fprintf(stderr, "FAIL: scratch leak on cancel\n"); return 1; }
-	float *after_c = xmalloc((size_t)W * (size_t)H * 4 * sizeof(float));
-	surface_read_rgba_region(&doc_active(s1.doc)->pixels, rect_make(0, 0, W, H), after_c);
-	if (memcmp(orig, after_c, (size_t)W * (size_t)H * 4 * sizeof(float)) != 0) {
-		fprintf(stderr, "FAIL: cancelled filter mutated document\n"); return 1;
+	session_set_document(&s, doc_new(W, H, MODE_RGB, SAMPLE_U8, bg, "Filter"), "New");
+	fill_pattern(&doc_active_mut(s.doc)->pixels, W, H);
+	history_push(&s, "Pattern");
+	float *orig = xmalloc((size_t)W * H * 4 * sizeof(float)), *back = xmalloc((size_t)W * H * 4 * sizeof(float));
+	surface_read_rgba_region(&doc_active(s.doc)->pixels, rect_make(0, 0, W, H), orig);
+	static const float RADIUS[] = { 4.0f, 100.0f };
+	float most = 0.0f;
+	for (int i = 0; i < 2; i++) {
+		FilterExParams fp;
+		filter_ex_defaults(FILTER_GAUSSIAN_BLUR, &fp);
+		fp.base.radius = RADIUS[i];
+		if (i == 1 && filter_ex_halo(&fp) <= TILE_SIZE) { fprintf(stderr, "FAIL: radius %.0f no longer reads past a tile\n", fp.base.radius); return 1; }
+		most = fmaxf(most, worst(&s, &fp, W, H));
+		history_undo(&s);
+		for (int k = 0; k < 6; k++) { /* undone at once, before or while the job runs */
+			if (!engine_filter_apply(&s, &fp, true, NULL, 0)) { fprintf(stderr, "FAIL: the filter was refused\n"); return 1; }
+			history_undo(&s);
+		}
+		surface_read_rgba_region(&doc_active(s.doc)->pixels, rect_make(0, 0, W, H), back);
+		if (memcmp(orig, back, (size_t)W * H * 4 * sizeof(float)) != 0) { fprintf(stderr, "FAIL: undo does not give the original back\n"); return 1; }
 	}
-	xfree(orig); xfree(after_c);
-
-	/* 2. Full chunked run vs monolithic run (differential check) */
-	CancelCtx cp = { 0, 9999, 0, 0.0f };
-	Interrupt it_prog = { test_cancel, test_prog, &cp };
-	if (!engine_filter_apply_ex(&s1, &fp, false, it_prog, NULL, 0)) {
-		fprintf(stderr, "FAIL: chunked filter failed\n"); return 1;
-	}
-	if (cp.prog_calls < 4 || cp.last_prog < 0.99f) {
-		fprintf(stderr, "FAIL: expected >=4 progress updates, got %d (last=%.2f)\n", cp.prog_calls, cp.last_prog); return 1;
-	}
-	/* Run monolithic by setting CPHOTO_NO_CHUNKED_FILTER=1 in-process before first lookup?
-	 * Already cached; instead run filter_ex_apply directly on s2 as ground truth */
-	float *in2 = xmalloc((size_t)W * (size_t)H * 4 * sizeof(float));
-	float *out2 = xmalloc((size_t)W * (size_t)H * 4 * sizeof(float));
-	surface_read_rgba_region(&doc_active(s2.doc)->pixels, rect_make(0, 0, W, H), in2);
-	FilterPass pass = { in2, out2, W, H, 0, 0, 0, 0, W, H };
-	filter_ex_apply(&fp, &pass, W, H, 0, 0);
-	for (size_t i = 0; i < (size_t)W * (size_t)H; i++) out2[i * 4 + 3] = in2[i * 4 + 3];
-
-	float *out1 = xmalloc((size_t)W * (size_t)H * 4 * sizeof(float));
-	surface_read_rgba_region(&doc_active(s1.doc)->pixels, rect_make(0, 0, W, H), out1);
-	float max_diff = 0.0f;
-	for (size_t i = 0; i < (size_t)W * (size_t)H * 4; i++) {
-		float d = fabsf(out1[i] - out2[i]);
-		if (d > max_diff) max_diff = d;
-	}
-	if (max_diff > 1.0f / 255.0f + 1e-4f) {
-		fprintf(stderr, "FAIL: chunked vs monolithic max_diff=%.6f\n", max_diff); return 1;
-	}
-	xfree(in2); xfree(out2); xfree(out1);
-	session_close_document(&s1); session_close_document(&s2);
-	printf("test_filter_chunk: PASS (max_diff=%.6f, chunks=%d)\n", max_diff, cp.prog_calls);
+	if (most > 1.0f / 255.0f + 1e-4f) { fprintf(stderr, "FAIL: differs from the filter over the whole picture by %.6f\n", most); return 1; }
+	xfree(orig); xfree(back);
+	session_close_document(&s);
+	printf("test_filter_chunk: PASS (max_diff=%.6f)\n", most);
 	return 0;
 }

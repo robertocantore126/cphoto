@@ -29,6 +29,22 @@ typedef struct {
 /* s = op applied inside area; pixels outside area stay. */
 void surface_defer_op(Surface *s, Rect area, const DeferOp *op);
 
+/* For an operation that needs all of the picture for any pixel (raster_whole.c). fn changes s inside area, once, on
+ * any thread, with par_for; it reads only s and params. The tiles have no small copy before that. */
+typedef void (*WholeFn)(Surface *s, void *params);
+typedef struct {
+	WholeFn fn;
+	const void *params;                 /* psize bytes, copied */
+	size_t psize;
+	void (*free_params)(void *params);  /* releases what the copy owns, as soon as fn is done; may be NULL */
+	bool all_tiles;                     /* also the tiles of area that s does not have */
+} WholeOp;
+void surface_defer_whole(Surface *s, Rect area, const WholeOp *op);
+bool defer_whole_busy(void);
+void defer_whole_failed(void);      /* fn had no memory and left s as it was */
+bool defer_whole_take_failure(void); /* since the last call */
+void surface_defer_over(Surface *out, const Surface *s); /* surface_defer_from does it */
+
 /* The pixel at (x, y) comes from (xx * x + xy * y + x0, yx * x + yy * y + y0); one of xx, xy and one
  * of yx, yy is 1 or -1, the others 0. */
 typedef struct { int xx, xy, x0, yx, yy, y0; } PixMap;
@@ -65,6 +81,7 @@ void defer_fill_first(Tile *const *tiles, int n);
 void defer_refine(Tile *t); /* it is on screen as its rough small copy: make that good some time, whatever the memory */
 void defer_fill_stop(void); /* a document closes: drop what is queued */
 bool defer_fill_busy(void);
+void defer_fill_resume(void); /* a pending result is there: what stood on it can be computed */
 /* While a stroke goes on, the tiles around the screen change with every dab: nothing computes them ahead. */
 void defer_ahead_pause(bool on);
 bool defer_ahead_paused(void);

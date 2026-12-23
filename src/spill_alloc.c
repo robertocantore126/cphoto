@@ -1,5 +1,5 @@
 /* Coalescing scratch extent allocator (L0): keeps free extents sorted by file offset and merges
- * neighbouring free ranges on release. Caller holds g_alloc_lock. */
+ * neighbouring free ranges on release. */
 #define PC_MEM_TAG MEM_SCRATCH
 #include "spill.h"
 #include <string.h>
@@ -8,11 +8,7 @@ typedef struct { uint64_t off, size; } FreeExt;
 static FreeExt *g_exts;
 static int g_nexts, g_capexts;
 
-void spill_ext_reset(void) {
-	g_nexts = 0;
-}
-
-uint64_t spill_ext_alloc(uint64_t bytes, uint64_t *end_io) {
+static uint64_t ext_alloc(uint64_t bytes, uint64_t *end_io) {
 	int best = -1;
 	for (int i = 0; i < g_nexts; i++) {
 		if (g_exts[i].size < bytes) continue;
@@ -35,7 +31,7 @@ uint64_t spill_ext_alloc(uint64_t bytes, uint64_t *end_io) {
 	return off;
 }
 
-void spill_ext_free(uint64_t off, uint64_t bytes, uint64_t *end_io) {
+static void ext_free(uint64_t off, uint64_t bytes, uint64_t *end_io) {
 	if (bytes == 0) return;
 	int lo = 0, hi = g_nexts;
 	while (lo < hi) {
@@ -74,3 +70,45 @@ void spill_ext_free(uint64_t off, uint64_t bytes, uint64_t *end_io) {
 		g_nexts--;
 	}
 }
+
+/* ---- what spill.c asks ---- */
+
+#define SPACE_CHECK_EVERY (64ll << 20)
+static PlatRw g_lock;
+static uint64_t g_end, g_next_check;
+static volatile int64_t g_used;
+
+uint64_t spill_extent_take(uint32_t bytes) {
+	plat_rw_exclusive(&g_lock);
+	uint64_t off = ext_alloc(bytes, &g_end);
+	plat_add64(&g_used, (int64_t)bytes);
+	plat_rw_exclusive_done(&g_lock);
+	return off;
+}
+
+bool spill_extent_give(PlatFile *f, uint64_t off, uint32_t bytes) {
+	bool ok = true;
+	plat_rw_exclusive(&g_lock);
+	uint64_t prev_end = g_end;
+	ext_free(off, bytes, &g_end);
+	if (plat_add64(&g_used, -(int64_t)bytes) == 0) { /* empty: start the file over */
+		g_nexts = 0;
+		g_end = g_next_check = 0;
+		ok = !f || plat_file_truncate(f, 0);
+	} else if (f && g_end + (4ull << 20) <= prev_end) {
+		ok = plat_file_truncate(f, g_end);
+		if (g_next_check > g_end) g_next_check = g_end;
+	}
+	plat_rw_exclusive_done(&g_lock);
+	return ok;
+}
+
+bool spill_extent_check_due(void) {
+	plat_rw_exclusive(&g_lock);
+	bool due = g_end > g_next_check;
+	if (due) g_next_check = g_end + SPACE_CHECK_EVERY;
+	plat_rw_exclusive_done(&g_lock);
+	return due;
+}
+
+int64_t spill_extents_used(void) { return g_used; }

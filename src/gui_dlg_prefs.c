@@ -16,9 +16,10 @@ typedef struct {
 	float grid_spacing;
 	bool auto_update;
 	int autosave_min;   /* 0: off */
+	int previews;       /* PreviewSize */
 } LivePrefs;
 
-static LivePrefs g_pr = { 0, 2, 100.0f, 50.0f, 512.0f, 0.0f, false, 32.0f, false, 10 };
+static LivePrefs g_pr = { 0, 2, 100.0f, 50.0f, 512.0f, 0.0f, false, 32.0f, false, 10, PREVIEW_MEDIUM };
 static const int k_autosave_min[] = { 0, 5, 10, 30 };
 static int g_autosave_sel; /* the dropdown's choice, taken on OK */
 static bool g_pr_loaded;
@@ -49,6 +50,7 @@ void app_prefs_load(App *a) {
 	if (g_pr_loaded) return;
 	g_pr_loaded = true;
 	g_pr.mem_gb = prefs_default_mem_gb();
+	if (a) a->layer_previews = (PreviewSize)g_pr.previews;
 	wchar_t p[520];
 	prefs_path(p, 520);
 	FILE *f = _wfopen(p, L"rb");
@@ -64,12 +66,14 @@ void app_prefs_load(App *a) {
 		else if (sscanf(line, "mem_gb=%f", &fv) == 1) { g_pr.mem_gb = fclamp(fv, 0.5f, prefs_max_mem_gb()); g_pr.mem_gb_custom = true; }
 		else if (sscanf(line, "grid_spacing=%f", &fv) == 1) g_pr.grid_spacing = fclamp(fv, 8.0f, 256.0f);
 		else if (sscanf(line, "auto_update=%d", &iv) == 1) g_pr.auto_update = iv != 0;
+		else if (sscanf(line, "layer_previews=%d", &iv) == 1) g_pr.previews = iclamp(iv, 0, PREVIEW_COUNT - 1);
 		else if (sscanf(line, "autosave_min=%d", &iv) == 1) g_pr.autosave_min = iclamp(iv, 0, 120);
 	}
 	fclose(f);
 	if (g_pr.mem_gb_custom)
 		spill_set_budget((int64_t)((double)g_pr.mem_gb * 1024.0 * 1024.0 * 1024.0));
 	if (a) {
+		a->layer_previews = (PreviewSize)g_pr.previews;
 		a->theme = g_pr.theme_idx == 2 ? THEME_PHOTOPEA : g_pr.theme_idx == 1 ? THEME_PRO_MEDIUM : THEME_PRO_DARK;
 		a->ui.t = tokens_for(a->theme);
 	}
@@ -81,10 +85,19 @@ static void prefs_save(void) {
 	if (!plat_atomic_temp_path(p, tmp, 600)) return;
 	FILE *f = _wfopen(tmp, L"wb");
 	if (!f) return;
-	bool ok = fprintf(f, "theme=%d\nui_scale=%.0f\nhistory_states=%.0f\ncache_mb=%.0f\nmem_gb=%.1f\ngrid_spacing=%.0f\nauto_update=%d\nautosave_min=%d\n",
-		g_pr.theme_idx, g_pr.ui_scale, g_pr.history_states, g_pr.cache_mb, g_pr.mem_gb, g_pr.grid_spacing, g_pr.auto_update ? 1 : 0, g_pr.autosave_min) >= 0;
+	bool ok = fprintf(f, "theme=%d\nui_scale=%.0f\nhistory_states=%.0f\ncache_mb=%.0f\nmem_gb=%.1f\ngrid_spacing=%.0f\nauto_update=%d\nautosave_min=%d\nlayer_previews=%d\n",
+		g_pr.theme_idx, g_pr.ui_scale, g_pr.history_states, g_pr.cache_mb, g_pr.mem_gb, g_pr.grid_spacing, g_pr.auto_update ? 1 : 0, g_pr.autosave_min, g_pr.previews) >= 0;
 	if (ok) plat_atomic_commit_file(f, tmp, p);
 	else plat_atomic_abort_file(f, tmp);
+}
+
+void app_set_layer_previews(App *a, PreviewSize s) {
+	app_prefs_load(a);
+	g_pr.previews = s;
+	a->layer_previews = s;
+	a->last_reveal_doc_id = 0; /* the rows moved: bring the active one back into view */
+	a->dirty_chrome = true;
+	prefs_save();
 }
 
 int app_prefs_autosave_minutes(void) { return g_pr.autosave_min; }
@@ -138,6 +151,10 @@ bool gui_dlg_prefs_live(App *a) {
 		py += S(u, 34);
 		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "UI Scale:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 		ui_number(u, uid("pr.usc", 0), rect_xywh(px0 + S(u, 120), py, S(u, 90), S(u, 24)), &g_pr.ui_scale, 75, 200, 1, "%", 0);
+		static const char *previews[PREVIEW_COUNT] = { "Small", "Medium", "Large" };
+		py += S(u, 34);
+		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "Layer Previews:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
+		ui_dropdown(u, uid("pr.prv", 0), rect_xywh(px0 + S(u, 120), py, S(u, 150), S(u, 24)), previews, PREVIEW_COUNT, &g_pr.previews, NULL);
 	} else {
 		draw_text(&u->fb, rect_xywh(px0, py, S(u, 110), S(u, 24)), "History States:", FONT_BODY, u->t.text_dim, ALIGN_LEFT);
 		ui_number(u, uid("pr.hst", 0), rect_xywh(px0 + S(u, 120), py, S(u, 90), S(u, 24)), &g_pr.history_states, 10, 200, 1, "", 0);
@@ -156,9 +173,10 @@ bool gui_dlg_prefs_live(App *a) {
 		g_pr.autosave_min = k_autosave_min[g_autosave_sel];
 		g_pr.mem_gb_custom = true;
 		spill_set_budget((int64_t)((double)g_pr.mem_gb * 1024.0 * 1024.0 * 1024.0));
-		prefs_save();
+		app_set_layer_previews(a, (PreviewSize)g_pr.previews); /* saves them all */
 		a->dialog = DLG_NONE;
 	} else if (go_can) {
+		g_pr.previews = a->layer_previews;
 		a->dialog = DLG_NONE;
 	}
 	return true;

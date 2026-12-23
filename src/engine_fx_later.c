@@ -24,7 +24,7 @@ enum { FIRST_MS = 30, WAIT_MS = 400 }; /* the picture with the moved effects com
 
 static bool is_stale(const Layer *l) { return l->fx_stack && l->fx_stack->stale; }
 bool session_fx_later_pending(void) { return g_job != NULL || g_look; }
-void session_fx_later_kick(void) { g_look = true; g_look_since = plat_ticks(); }
+void session_fx_later_kick(void) { if (!g_look) g_look_since = plat_ticks(); g_look = true; }
 
 /* ---- what is shown meanwhile ---- */
 
@@ -130,10 +130,10 @@ static bool same_doc(const Document *a, const Document *b) {
 		a->global_light_angle == b->global_light_angle && a->global_light_altitude == b->global_light_altitude;
 }
 
-static bool same_layer(const Layer *a, const Layer *b) {
+static bool same_layer(const Layer *a, const Layer *b, bool any_style) {
 	bool ma = a->has_mask && a->mask_enabled, mb = b->has_mask && b->mask_enabled;
 	return a->kind == b->kind && a->pixels.ver == b->pixels.ver && ma == mb && (!ma || a->mask.ver == b->mask.ver) &&
-		a->fill_opacity == b->fill_opacity && a->blend == b->blend && (a->fx == b->fx || fx_equal(a->fx, b->fx));
+		(any_style || (a->fill_opacity == b->fill_opacity && a->blend == b->blend && (a->fx == b->fx || fx_equal(a->fx, b->fx))));
 }
 
 /* One document's stale layers get the job's effects. s: it is the one on screen. */
@@ -147,7 +147,9 @@ static void put(const FxLaterJob *j, Document *d, Session *s) {
 		if (at[k] < 0 || !is_stale(d->layers[at[k]])) continue;
 		const Layer *a = d->layers[at[k]];
 		if (b->fx_dirty && a->visible && a->opacity > 0.0f && doc_layer_ancestors_visible(d, at[k])) continue; /* hidden then, not now */
-		ok[k] = b->kind == LAYER_GROUP ? session_fx_group_fp(d, a->id) == j->group_fp[k] : same_layer(a, b);
+		ok[k] = b->kind == LAYER_GROUP ? session_fx_group_fp(d, a->id) == j->group_fp[k] : same_layer(a, b, false);
+		/* a slider that moves on all the time: the style of a moment ago is nearer than the one shown, and still stale */
+		if (!ok[k] && s && b->kind != LAYER_GROUP && a->fx && a->fx->on && same_layer(a, b, true)) ok[k] = 2;
 	}
 	for (int k = 0; k < j->n; k++) {
 		if (!ok[k]) continue;
@@ -157,6 +159,7 @@ static void put(const FxLaterJob *j, Document *d, Session *s) {
 		fx_stack_release(a->fx_stack);
 		a->fx_stack = b->fx_stack;
 		if (a->fx_stack) plat_inc(&a->fx_stack->refs);
+		if (ok[k] == 2) layer_fx_stack_mut(a)->stale = true;
 		a->fx_dirty = b->fx_dirty;
 		a->fx_skipped = b->fx_skipped;
 		if (!s) continue;
@@ -223,6 +226,19 @@ void session_fx_later_one(Session *s, int i) {
 	layer_fx_stack_mut(m)->stale = true;
 	m->fx_dirty = false;
 	session_fx_later_kick();
+}
+
+enum { FX_NOW_TILES = 9 }; /* about 700 x 700 pixels: 5 to 15 ms */
+
+bool session_fx_later_big(Session *s, Layer *l) {
+	if (!s->sv.polls || !l->fx || !l->fx->on || !l->fx->n || !l->visible || l->opacity <= 0.0f) return false;
+	if (l->kind != LAYER_GROUP && l->pixels.count + (l->has_mask ? l->mask.count : 0) < FX_NOW_TILES) return false;
+	int i = doc_find_layer_by_id(s->doc, l->id);
+	if (i < 0 || !doc_layer_ancestors_visible(s->doc, i)) return false;
+	layer_fx_stack_mut(l)->stale = true;
+	l->fx_dirty = false;
+	session_fx_later_kick();
+	return true;
 }
 
 void session_refresh_ancestor_group_fx_later(Session *s, uint64_t pid) {

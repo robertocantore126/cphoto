@@ -11,7 +11,7 @@ e attivate a runtime, repository locale.
 
 ## 1. Obiettivo
 
-Un editor di immagini veloce da modificare (build completa in pochi secondi) e misurabile in ogni
+Un editor di immagini veloce da modificare (build completa in meno di un minuto) e misurabile in ogni
 sua parte. PhotoCraft (Rust) resta il riferimento per le formule e le scelte dell'engine;
 Photoshop resta il riferimento per il comportamento.
 
@@ -134,6 +134,36 @@ L6  plat_*  gfx  svg  ui  app  main       (Win32, GDI, GDI+)
 - Nessuna allocazione per elemento dentro un ciclo parallelo: ogni worker ha il suo buffer di
   lavoro riusato. (Una `malloc` per tile in 12 thread ha dimezzato il throughput di un salvataggio
   in Fotox, e un probe isolato non lo mostrava.)
+- **Memoria di lavoro di un'operazione:** due o più buffer si prendono da un'`Arena` (`trace/arena.h`) e si
+  restituiscono tutti con una sola `arena_free`, anche nelle uscite anticipate. I tile non ci stanno: hanno
+  un conteggio dei riferimenti (`tile_retain`/`tile_release`).
+- Quanto dipende dalla dimensione del documento si chiede con `xmalloc_try` o `arena_try`, e senza memoria il
+  documento resta com'era e l'utente lo sa. `xmalloc` è per il resto.
+- `strcpy`, `strcat`, `sprintf`, `gets` e simili sono vietati [check]: si usano `snprintf` e copie con la dimensione.
+- **Chi scrive oltre un blocco o lo libera due volte viene preso:** ogni blocco ha byte di guardia che
+  `pc_free` controlla, in ogni build. L'app avvisa di salvare con un altro nome; un gate si ferma lì.
+- **Dopo aver toccato puntatori, dimensioni o durata di un oggetto:** `build.bat asan` (AddressSanitizer, si ferma alla
+  riga dell'errore; anche con i nomi dei gate da eseguire) e `build.bat analyze` (analisi statica; la lista
+  `tools/analyze-baseline.txt` può solo scendere). Il contratto LLM di ogni build controlla anche che nessun
+  comando perda memoria. UBSan non c'è in MSVC.
+
+### 4.4 Un comando non aspetta i suoi pixel
+
+Un comando ritorna entro un frame; prima si calcola ciò che è sullo schermo, il resto in background o quando serve.
+`tests/test_fast_path.c` prova ogni filtro, regolazione, operazione e comando delle tabelle su un layer grande: uno
+nuovo ci finisce da solo, e se calcola tutto prima di tornare il gate fallisce. La sua lista di eccezioni può solo scendere.
+
+| Il pixel del risultato dipende da | Si usa |
+|---|---|
+| se stesso, o i vicini entro un raggio | `surface_defer_op` (`raster_defer.h`), un tile alla volta |
+| tutta l'immagine (statistiche, riempimenti, contorni) | `surface_defer_whole`: una volta sola, in background |
+| il layer intero, per un effetto | `session_fx_later_one` (`engine_fx_later.h`) |
+| ciò che un altro programma chiederà, forse | `plat_clipboard_offer_image`: si produce alla richiesta |
+
+- Su un risultato differito non si chiamano `surface_prune` né `surface_content_bounds`: li calcolano. I confini si
+  prendono da `surface_bounds_outer`.
+- I tile che nessuno legge e che sono usati in parte restano in memoria solo come le loro celle da 32 px
+  (`spill_cells.c`); `tile_pin` li rimette interi. Nessuno deve tenere il puntatore a un tile dopo `tile_unpin`.
 
 ## 5. Regole di codice (bug già incontrati)
 
@@ -149,7 +179,8 @@ L6  plat_*  gfx  svg  ui  app  main       (Win32, GDI, GDI+)
 4. **Le cache si chiavano sui loro input**, non su un numero di versione globale. Si evince per
    costo di ricostruzione, non solo per dimensione. Non si sfratta ciò che il consumatore leggerà
    subito dopo. Una cache a uno slot sotto input variabile va in thrashing.
-5. **Il fingerprint di "è cambiato?" include ogni campo** che il risultato usa.
+5. **Il fingerprint di "è cambiato?" include ogni campo** che il risultato usa, e nient'altro: i byte di riempimento di
+   una `struct` non hanno un valore, quindi si azzera prima la `struct` o si calcola l'hash campo per campo.
 6. **I buffer di output riusati falsano i confronti:** copia il risultato prima di chiamare di
    nuovo la funzione che lo produce.
 7. **Le flag di avvio si impostano su tutti i percorsi**, anche in caso di errore.
@@ -190,7 +221,5 @@ L6  plat_*  gfx  svg  ui  app  main       (Win32, GDI, GDI+)
   file con `Set-Content` di PowerShell o con `open(p, "w")` di Python: cambiano codifica e fine riga.
 - Fuori dal repository: `obj/`, eseguibili, `*.pdb`, `traces/`. Dati di test grandi su `E:\`.
 - Lo stato si dichiara da `git status` e `git log`, mai a memoria.
-- **Documenti:** `README.md`, `CLAUDE.md`, `docs/RULES.md`, `docs/PLAN.md`, `docs/FINDINGS.md` (cosa ha
-  trovato la revisione del nucleo, con lo stato di ogni voce) e `docs/LLM.md`. Il piano è
-  uno solo; una voce finita si cancella. Niente report, audit o piani con la data: restano nei
-  messaggi di commit.
+- **Documenti:** `README.md`, `CLAUDE.md`, `docs/RULES.md`, `docs/PLAN.md` e `docs/LLM.md`. Il piano è uno solo e contiene solo
+  lavoro aperto: una voce finita si cancella. Niente report, audit o piani con la data: restano nei messaggi di commit.

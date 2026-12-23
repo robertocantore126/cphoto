@@ -2,6 +2,7 @@
  * text and shape through a homography. Nothing here touches the session, so a job can call it. */
 #define PC_MEM_TAG MEM_DOC
 #include "engine.h"
+#include "raster_defer.h"
 #include "ops_vector.h"
 #include "ops_warp.h"
 #include "doc_recipe.h"
@@ -85,6 +86,39 @@ static void composite_over_surface(Surface *dst, const Surface *src) {
 	surface_prune(dst);
 }
 
+typedef struct { Surface sel; Homography h; InterpMode interp; } SelWarp;
+enum { SEL_NOW = 512 * 512 };
+static void sel_warp_free(void *vp) { surface_free(&((SelWarp *)vp)->sel); }
+
+/* Lifts the selected pixels of s, moves them by h and puts them back over the rest. */
+static void sel_warp_run(Surface *s, void *vp) {
+	SelWarp *o = vp;
+	Surface lifted, rest, moved;
+	engine_transform_split_selected(s, &o->sel, &lifted, &rest);
+	op_warp_surface(&moved, &lifted, surface_content_bounds(&lifted), &o->h, o->interp);
+	composite_over_surface(&rest, &moved);
+	surface_free(&lifted);
+	surface_free(&moved);
+	surface_free(s);
+	*s = rest;
+}
+
+static void sel_warp(const Document *d, Surface *s, const Homography *h, InterpMode interp) {
+	SelWarp o = { .h = *h, .interp = interp };
+	Rect b = rect_isect(surface_bounds_outer(&d->selection), surface_bounds_outer(s)), to;
+	double c[4][2] = { { b.x0, b.y0 }, { b.x1, b.y0 }, { b.x1, b.y1 }, { b.x0, b.y1 } };
+	bool front = true;
+	if (rect_is_empty(b)) return;
+	for (int i = 0; i < 4; i++) {
+		front = front && homography_w(h, c[i][0], c[i][1]) * homography_w(h, b.x0, b.y0) > 0.0;
+		homography_apply(h, c[i][0], c[i][1], &c[i][0], &c[i][1]);
+	}
+	surface_clone(&o.sel, &d->selection);
+	if (rect_area(b) <= SEL_NOW || !front || !ops_corner_bounds(c, &to) || rect_area(to) > 8 * rect_area(b) + SEL_NOW) { sel_warp_run(s, &o); sel_warp_free(&o); return; }
+	surface_defer_whole(s, rect_union(b, rect_make(to.x0 - 4, to.y0 - 4, to.x1 + 4, to.y1 + 4)),
+		&(WholeOp){ .fn = sel_warp_run, .params = &o, .psize = sizeof o, .free_params = sel_warp_free, .all_tiles = true });
+}
+
 /* What warping the pixels of sb by h is, for the card. False: the picture crosses the horizon. */
 static bool warp_node(const Homography *h, Rect sb, InterpMode interp, RecipeNode *n) {
 	Homography inv;
@@ -110,15 +144,7 @@ Rect engine_transform_warp_layer(const Document *d, Layer *l, const Homography *
 	engine_bake_offset(d, l);
 	if (l->kind == LAYER_RASTER) {
 		if (sel) {
-			Surface lifted, rest, moved;
-			engine_transform_split_selected(&l->pixels, &d->selection, &lifted, &rest);
-			Rect lsb = surface_content_bounds(&lifted);
-			op_warp_surface(&moved, &lifted, lsb, h, interp);
-			composite_over_surface(&rest, &moved);
-			surface_free(&lifted);
-			surface_free(&moved);
-			surface_free(&l->pixels);
-			l->pixels = rest;
+			sel_warp(d, &l->pixels, h, interp);
 		} else {
 			Rect sb = surface_bounds_outer(&l->pixels);
 			Surface moved;

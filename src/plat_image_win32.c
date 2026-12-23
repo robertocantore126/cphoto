@@ -72,6 +72,7 @@ bool plat_image_decode_memory(const void *bytes, size_t n, int *w, int *h, uint8
 	HGLOBAL g = GlobalAlloc(GMEM_MOVEABLE, n);
 	if (g) {
 		void *p = GlobalLock(g);
+		if (!p) { GlobalFree(g); PC_ZONE_END(); return false; }
 		memcpy(p, bytes, n);
 		GlobalUnlock(g);
 		IStream *st = NULL;
@@ -113,10 +114,11 @@ bool plat_image_encode_png_memory(int w, int h, const uint8_t *rgba, uint8_t **o
 			LARGE_INTEGER zero = { 0 };
 			IStream_Seek(st, zero, STREAM_SEEK_CUR, &pos);
 			HGLOBAL g = NULL;
-			if (GetHGlobalFromStream(st, &g) == S_OK) {
+			const void *png = GetHGlobalFromStream(st, &g) == S_OK ? GlobalLock(g) : NULL;
+			if (png) {
 				*n = (size_t)pos.QuadPart;
 				*out = xmalloc(*n);
-				memcpy(*out, GlobalLock(g), *n);
+				memcpy(*out, png, *n);
 				GlobalUnlock(g);
 				ok = true;
 			}

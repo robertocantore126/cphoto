@@ -124,7 +124,7 @@ static const char *const TRACKED_SWITCHES[] = {
 	"CPHOTO_GRAPH", "CPHOTO_LIVE_XF", "CPHOTO_RENDER_THREAD",
 	"CPHOTO_RAM_TIER", "CPHOTO_GPU_LAYER_MIPS", "CPHOTO_ZOOM_PREFETCH",
 	"CPHOTO_LIVE_MOVE", "CPHOTO_LAZY_PCC",
-	"CPHOTO_NO_SIMD", "CPHOTO_SMART_TILES", "CPHOTO_NO_CHUNKED_FILTER",
+	"CPHOTO_NO_SIMD",
 	"CPHOTO_LOG", "CPHOTO_LOG_FILE"
 };
 
@@ -217,12 +217,12 @@ void pc_log_write_digest(FILE *out, const double *frame_ms, int nframes) {
 	}
 
 	int64_t ch = trace_counter_total(C_COMP_CACHE_HIT), cm = trace_counter_total(C_COMP_CACHE_MISS);
-	int64_t sh = trace_counter_total(C_SMART_TILE_HIT), sm = trace_counter_total(C_SMART_TILE_MISS);
+	int64_t sh = trace_counter_total(C_SMART_STAGE_HIT), sm = trace_counter_total(C_SMART_STAGE_MISS);
 	int64_t th = trace_counter_total(C_TEXT_HIT), tm = trace_counter_total(C_TEXT_MISS);
 	int64_t sw = trace_counter_total(C_SPILL_WAIT);
 	int64_t fb = trace_counter_total(C_GPU_FB_KO) + trace_counter_total(C_GPU_FB_BIF) + trace_counter_total(C_GPU_FB_BI) +
 		trace_counter_total(C_GPU_FB_ADJ) + trace_counter_total(C_GPU_FB_GFX) + trace_counter_total(C_GPU_FB_GPT);
-	fprintf(out, "\ncaches: comp=%d%%(%lld/%lld) smart_tile=%d%%(%lld/%lld) text=%d%%(%lld/%lld)\n",
+	fprintf(out, "\ncaches: comp=%d%%(%lld/%lld) smart_stage=%d%%(%lld/%lld) text=%d%%(%lld/%lld)\n",
 		pct_i64(ch, cm), (long long)ch, (long long)(ch + cm),
 		pct_i64(sh, sm), (long long)sh, (long long)(sh + sm),
 		pct_i64(th, tm), (long long)th, (long long)(th + tm));

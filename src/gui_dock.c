@@ -114,7 +114,13 @@ static Rect draw_header(App *a, Rect r, int g) {
 	}
 	fb_reset_clip(&u->fb);
 	ui_icon(u, "ellipsis", (menu.x0 + menu.x1) / 2, (menu.y0 + menu.y1) / 2, S(u, 14), u->t.text_faint);
-	if (u->pressed && !u->press_consumed && rect_contains(menu, u->mx, u->my)) {
+	if (g == G_LAYERS && *sel == 0) { /* the Layers tab itself: its menu is real */
+		if (ui_hover(u, menu)) ui_icon(u, "ellipsis", (menu.x0 + menu.x1) / 2, (menu.y0 + menu.y1) / 2, S(u, 14), u->t.icon);
+		if (u->pressed && !u->press_consumed && rect_contains(menu, u->mx, u->my)) {
+			app_layers_panel_menu(a, menu);
+			u->press_consumed = true;
+		}
+	} else if (u->pressed && !u->press_consumed && rect_contains(menu, u->mx, u->my)) {
 		ui_open_popup(u, POPUP_DROPDOWN, uid("dockmenu", g), menu);
 		static const char *items[] = { "Float Panel", "Group with", "Close Panel", "Close Tab Group" };
 		for (int i = 0; i < 4; i++) ui_popup_item(u, items[i], NULL, false, false, false);

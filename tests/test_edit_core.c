@@ -143,7 +143,6 @@ static void test_filter_alpha(void) {
 	free(a); free(b); free(c);
 }
 
-static int64_t rect_area(Rect r) { return (int64_t)rect_w(r) * rect_h(r); }
 static uint64_t surface_sum(const Surface *f, Rect r) {
 	float *px = xmalloc((size_t)rect_area(r) * 4 * sizeof(float));
 	surface_read_rgba_region(f, r, px);

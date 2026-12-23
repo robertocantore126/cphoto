@@ -66,6 +66,7 @@ void surface_defer_from(Surface *s, const Surface *src, double scale, double lea
 	if (scale != 1.0 || least != 1.0) slack = (slack + 2 * MINI_STEP + 2) * scale + MINI_STEP;
 	s->slack = left < 0.4 || !(slack < SLACK_UNKNOWN) ? SLACK_UNKNOWN : (uint8_t)ceil(slack);
 	s->shrunk = (uint8_t)(255.0 * (1.0 - fmax(left, 0.0)));
+	surface_defer_over(s, src);
 }
 
 void surface_chain_cut(const Surface *s) { if (s->chain >= CHAIN_MOST && surface_waits(s)) surface_realize(s); }
@@ -574,7 +575,7 @@ static bool busy_locked(const Tile *t) { for (int i = 0; i < PAR_MAX_THREADS; i+
 static Tile *front_take_locked(void) {
 	while (g_front_at < g_nfront) {
 		Tile *t = g_front[g_front_at++];
-		if (tile_is_deferred(t) && !busy_locked(t)) return t; /* its reference goes with it */
+		if (tile_is_deferred(t) && !busy_locked(t) && !tile_waits_whole(t)) return t; /* its reference goes with it. A pending one: the canvas asks again */
 		tile_release(t);
 	}
 	return NULL;
@@ -612,6 +613,7 @@ static bool fill_next(FillJob **job, Tile **t, FillKind *kind) {
 		/* an edit gives the layer a table of its own that shares the tiles it did not touch: when only this list holds
 		 * the old one, skip the tiles that nothing else holds */
 		if (j->keep.slot_refs && *j->keep.slot_refs <= 1) while (j->at < j->n && j->v[j->at]->refs <= 1) j->at++;
+		if (j->at < j->n && tile_waits_whole(j->v[j->at])) break; /* no thread sits and waits: defer_fill_resume */
 		if (j->at < j->n) { *t = j->v[j->at++]; if (busy_locked(*t)) { *t = NULL; continue; } g_busy[par_worker_index()] = *t; j->users++; *job = j; break; }
 		fill_unlink_head_locked();
 		if (j->users == 0) { j->next = dead; dead = j; }
@@ -716,4 +718,9 @@ void defer_fill_stop(void) {
 	while (dead) { FillJob *n = dead->next; fill_free(dead); dead = n; }
 }
 
-bool defer_fill_busy(void) { return g_fill_workers > 0; }
+bool defer_fill_busy(void) { return g_fill_workers > 0 || defer_whole_busy(); }
+
+void defer_fill_resume(void) {
+	plat_rw_exclusive(&g_fill_lock);
+	if (g_fill_head) fill_start_unlock(job_threads() / 2); else plat_rw_exclusive_done(&g_fill_lock);
+}

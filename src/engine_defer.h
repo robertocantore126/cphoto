@@ -7,6 +7,8 @@
 /* s = a applied inside r (and inside the selection when use_sel). False: a needs all of its pixels at
  * once, nothing was done. */
 bool engine_defer_adjust(const Document *d, Surface *s, const Adjust *a, Rect r, bool use_sel);
+/* The same for the adjustments it refuses: made as a whole, in the background when that takes longer than a frame. */
+void engine_defer_adjust_whole(const Document *d, Surface *s, const Adjust *a, Rect r);
 /* dst = the composite of own inside r, on white when over_white. Takes own over: a snapshot
  * (doc_clone) that nobody changes afterwards. exact: Photo Look without its lookup table. */
 void engine_defer_composite(Document *own, Surface *dst, Rect r, bool over_white, bool exact);

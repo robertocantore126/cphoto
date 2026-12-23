@@ -97,6 +97,9 @@ typedef enum {
 	C_STROKE_PIXELS,
 	C_CANVAS_PIXELS,
 	C_THUMB_PIXELS,
+	C_THUMB_HIT,       /* layer panel previews (gui_thumbs.c) */
+	C_THUMB_MISS,
+	C_THUMB_EVICT,
 	C_TEXT_HIT,
 	C_TEXT_MISS,
 	C_TEXT_EVICT,
@@ -143,10 +146,9 @@ typedef enum {
 	C_GPU_FB_GFX,
 	C_GPU_FB_GPT,
 	C_HIST_EXPIRED,       /* history snapshots evicted by memory budget */
-	C_SMART_TILE_HIT,     /* per-tile smart filter stage cache */
-	C_SMART_TILE_MISS,
-	C_SMART_TILE_EVICT,
-	C_SMART_TILE_FALLBACK,
+	C_SMART_STAGE_HIT,    /* results kept between the filters of a Smart Object */
+	C_SMART_STAGE_MISS,
+	C_SMART_STAGE_EVICT,
 	C_GPU_TILE_CPU,        /* P3: whole tiles sent to the CPU because a CPU-only layer touches them */
 	C_GPU_TILE_PREFIX,     /* GPU partial route: tiles whose bottom stack is composed on the CPU */
 	C_GPU_TILE_LATE,       /* GPU planner miss: whole tile composed on the CPU after the passes */

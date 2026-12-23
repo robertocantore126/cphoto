@@ -32,6 +32,9 @@ void *pc_calloc(size_t n, size_t size, MemTag tag);
 void *pc_realloc(void *p, size_t n, MemTag tag);
 void pc_free(void *p);
 char *pc_strdup(const char *s, MemTag tag);
+/* Blocks found damaged or freed twice so far, and what the first one was. Only a release build goes on. */
+int pc_mem_faults(const char **first);
+void pc_mem_faults_stop(bool on); /* off: count them and go on, as a release build does (tests) */
 
 typedef struct {
 	int64_t live;            /* bytes allocated now */

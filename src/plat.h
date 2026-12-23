@@ -100,7 +100,7 @@ typedef struct {
 	uint64_t page_faults;
 } PlatMemory;
 void plat_process_memory(PlatMemory *m);
-void plat_fatal(const char *msg);
+_Noreturn void plat_fatal(const char *msg);
 void plat_crash_handler_install(void);
 void *plat_alloc_large(size_t bytes); /* X11: MEM_LARGE_PAGES with silent fallback to pc_alloc */
 
@@ -128,6 +128,11 @@ bool plat_image_encode_png_memory(int w, int h, const uint8_t *rgba, uint8_t **o
 bool plat_clipboard_has_image(void);
 bool plat_clipboard_get_image(int *w, int *h, uint8_t **rgba);
 bool plat_clipboard_set_image(int w, int h, const uint8_t *rgba);
+/* The same for a large image, made only when a program asks for it: make(ctx) returns it (pc_free), on
+ * any thread, more than once; NULL without memory. drop(ctx) when another copy replaces it. */
+typedef uint8_t *(*ClipImageFn)(void *ctx);
+bool plat_clipboard_offer_image(int w, int h, ClipImageFn make, void *ctx, void (*drop)(void *));
+void plat_clipboard_finish(void); /* before the program ends: an offered image is made, so that it stays */
 uint32_t plat_clipboard_sequence(void);
 bool plat_clipboard_set_text(const char *utf8, const char *html_fragment);
 bool plat_clipboard_get_text(char **out_utf8, char **out_html);
@@ -447,9 +452,11 @@ void plat_ai_warmup(void);
 void plat_ai_shutdown(void);
 bool plat_ai_subject(const float *nchw_rgb, int w, int h, float *out_logits);
 bool plat_ai_sam_encode(uint64_t image_key, const float *nchw_rgb, int w, int h);
-bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h,
-                        const float *pt_coords, const float *pt_labels, int npts,
-                        float *out_masks_3hw, float *out_ious_3);
+/* SAM's answers: three per prompt, logits in the model's own mask size. m is xmalloc'ed for the caller. */
+typedef struct { int n, w, h; float *m, iou[9]; } PlatSamMasks;
+/* Up to three boxes (x0 y0 x1 y1) asked at once, or one point, in encoder pixels. The model without
+ * batches answers the first box only. */
+bool plat_ai_sam_decode(uint64_t image_key, int enc_w, int enc_h, const float *boxes, int nboxes, const float *point, PlatSamMasks *out);
 
 bool plat_gpu_dxbc_load(const char *src, size_t len, const char *entry, const char *target, void **out_data, size_t *out_len);
 void plat_gpu_dxbc_save(const char *src, size_t len, const char *entry, const char *target, const void *data, size_t data_len);

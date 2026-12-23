@@ -138,7 +138,7 @@ bool engine_layer_has_fx(const Layer *l) {
 }
 
 static void refresh_one_fx_only(Session *s, Layer *l) {
-	if (!s || !s->doc || !engine_layer_has_fx(l)) return;
+	if (!s || !s->doc || !engine_layer_has_fx(l) || session_fx_later_big(s, l)) return;
 	Rect old_b = layer_fx_bounds(l);
 	char err[128] = "";
 	if (l->kind == LAYER_GROUP) {
